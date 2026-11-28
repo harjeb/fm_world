@@ -441,7 +441,8 @@ html.pk-modal-lock body {
   transform: none;
 }
 .penalty-lab .repeat,
-.penalty-lab .replay {
+.penalty-lab .replay,
+.penalty-lab .next-stage {
   height: 40px;
   padding: 0 15px;
   border-radius: 10px;
@@ -453,6 +454,23 @@ html.pk-modal-lock body {
   transition:
     background-color 140ms ease,
     border-color 140ms ease;
+}
+.penalty-lab .next-stage {
+  border-color: rgba(50, 245, 152, 0.55);
+  background: linear-gradient(135deg, #52f7ad 0%, #24c986 100%);
+  color: #051c12;
+  font-weight: 800;
+  box-shadow: 0 4px 16px rgba(50, 245, 152, 0.28);
+}
+.penalty-lab .next-stage:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.penalty-lab .next-stage:disabled {
+  opacity: 0.48;
+  background: #23303d;
+  color: #93a6b6;
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
 }
 .penalty-lab .replay {
   border-color: rgba(205, 243, 63, 0.42);
@@ -466,6 +484,36 @@ html.pk-modal-lock body {
 .penalty-lab .replay:hover {
   background: rgba(205, 243, 63, 0.22);
   border-color: rgba(205, 243, 63, 0.72);
+}
+.penalty-lab .trail-toggle {
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.045);
+  color: #cddbe8;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.penalty-lab .trail-toggle:has(input:checked) {
+  border-color: rgba(255, 226, 106, 0.52);
+  background: rgba(255, 226, 106, 0.12);
+  color: #fff0a8;
+}
+.penalty-lab .trail-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #ffe26a;
+  cursor: pointer;
 }
 .penalty-lab .lab-note {
   color: #7c92a6;
@@ -492,9 +540,9 @@ html.pk-modal-lock body {
   flex-wrap: wrap;
   padding: 3px 6px;
   border-radius: 999px;
-  background: rgba(8, 15, 24, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  backdrop-filter: blur(6px);
+  background: rgba(8, 15, 24, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
 }
 .penalty-lab .cam-tip {
   font-size: 10.5px;
@@ -541,7 +589,8 @@ html.pk-modal-lock body {
     max-width: calc(100% - 70px);
   }
   .penalty-lab .replay,
-  .penalty-lab .repeat {
+  .penalty-lab .repeat,
+  .penalty-lab .trail-toggle {
     height: 38px;
     padding: 0 11px;
     font-size: 12px;

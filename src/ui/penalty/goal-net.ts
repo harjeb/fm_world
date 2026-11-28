@@ -63,14 +63,13 @@ export function makeGoalNet() {
           rest[3 * i + 2] - hit.point.z,
         )
     }
+    const arr = attr.array as Float32Array
     for (let i = 0; i < attr.count; i++) {
       const k = pin[i] * ripple(dist[i], t, hit.speed)
-      attr.setXYZ(
-        i,
-        rest[3 * i] + k * hit.normal.x,
-        rest[3 * i + 1] + k * hit.normal.y,
-        rest[3 * i + 2] + k * hit.normal.z,
-      )
+      const o = 3 * i
+      arr[o] = rest[o] + k * hit.normal.x
+      arr[o + 1] = rest[o + 1] + k * hit.normal.y
+      arr[o + 2] = rest[o + 2] + k * hit.normal.z
     }
     attr.needsUpdate = true
   }

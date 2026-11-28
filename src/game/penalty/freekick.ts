@@ -6,6 +6,7 @@ import {
   HALF,
   HEIGHT,
   keeperAt,
+  powerCycle,
   R,
   type Ability,
   type Dive,
@@ -121,12 +122,11 @@ export function fkBand(style: FreeKickStyle, a: FreeKickAbility, env?: PitchEnvi
   const skill = style === 'loft_pass' ? 0.65 * a.passing + 0.35 * a.vision : 0.7 * a.shooting + 0.3 * a.passing
   const center = FREEKICK_STYLES[style].sweet + (style === 'knuckle' ? 0.04 * a.strength : 0)
   let green = (0.044 + 0.082 * skill) * (style === 'knuckle' ? 0.8 : 1)
-  let cycle = 1.48 + 1.18 * a.composure
+  const cycle = powerCycle(a.composure, env)
   if (env && !isStandardEnvironment(env)) {
     const ep = environmentPhysics(env)
     if (style === 'knuckle') green *= ep.driveGreenScale
     if (style === 'loft_pass') green *= ep.chipGreenScale
-    cycle *= ep.cycleScale + (1 - ep.cycleScale) * 0.45 * a.composure
   }
   return { center, green, yellow: 0.045 + 0.04 * skill, cycle }
 }
@@ -235,13 +235,13 @@ export function makeFreeKickShot(
     if (env.surface === 'mud' && style === 'knuckle' && delta > b.green) {
       targetY += excess * 2.2
     }
-    const loftFactor = style === 'loft_pass' ? 1.35 : style === 'low_drive' ? 0.45 : 0.88 + arc * 0.28
-    speed = Math.max(6.5, speed - ep.windZ * 0.26 * loftFactor)
+    const loftFactor = style === 'loft_pass' ? 1.18 : style === 'low_drive' ? 0.45 : 0.9 + arc * 0.26
+    speed = Math.max(6.5, speed - ep.windZ * 0.3 * loftFactor)
     const endZ = style === 'loft_pass' ? spot.headerTarget.z : 0
     const travelZ = Math.max(8, spot.z - endZ)
     const flightTime = (dist * (travelZ / spot.z)) / speed
-    const driftX = 0.22 * ep.windX * loftFactor * flightTime * flightTime
-    const driftY = -0.05 * ep.windZ * loftFactor * flightTime * flightTime
+    const driftX = 0.28 * ep.windX * loftFactor * flightTime * flightTime
+    const driftY = -0.095 * ep.windZ * loftFactor * flightTime
     targetX += driftX
     targetY = Math.max(R, targetY + driftY)
     curve -= driftX * 0.25

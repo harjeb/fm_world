@@ -5,7 +5,9 @@ export const HALF = 3.66,
   HEIGHT = 2.44,
   R = 0.11,
   SPOT = 11,
-  GLOVE_Z = 0.55
+  GLOVE_Z = 0.55,
+  AIM_HALF = HALF + 4.2,
+  AIM_HEIGHT = HEIGHT + 1.8
 export const clamp = (n: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n))
 export type Point = { x: number; y: number }
 export type Ability = {
@@ -31,15 +33,22 @@ export const KICKS = {
   chip: { label: '勺子点球', feet: ['脚尖'], sweet: 0.62, speed: 14, arc: 1.28 },
 } as const
 export type Kick = keyof typeof KICKS
+export function powerCycle(composure: number, env?: PitchEnvironment): number {
+  let cycle = 0.92 + 0.78 * clamp(composure)
+  if (env && !isStandardEnvironment(env)) {
+    const ep = environmentPhysics(env)
+    cycle *= ep.cycleScale + (1 - ep.cycleScale) * 0.45 * clamp(composure)
+  }
+  return cycle
+}
 export function band(k: Kick, a: Ability, env?: PitchEnvironment) {
   const center = KICKS[k].sweet + (k === 'drive' ? 0.05 * a.strength : 0)
   let green = (0.045 + 0.085 * a.shooting) * (k === 'drive' ? 0.78 : 1)
-  let cycle = 1.45 + 1.2 * a.composure
+  const cycle = powerCycle(a.composure, env)
   if (env && !isStandardEnvironment(env)) {
     const ep = environmentPhysics(env)
     if (k === 'drive') green *= ep.driveGreenScale
     if (k === 'chip') green *= ep.chipGreenScale
-    cycle *= ep.cycleScale + (1 - ep.cycleScale) * 0.45 * a.composure
   }
   return { center, green, yellow: 0.045 + 0.04 * a.shooting, cycle }
 }
@@ -135,13 +144,13 @@ export function makeShot(
     if (env.surface === 'mud' && k === 'drive' && delta > b.green) {
       targetY += excess * 2.1
     }
-    // Longitudinal wind: tailwind (-windZ) boosts flight speed & slight lift; headwind (+windZ) slows & presses down
-    const loftFactor = k === 'chip' ? 1.38 : 0.85 + arc * 0.45
-    speed = Math.max(5.5, speed - ep.windZ * 0.24 * loftFactor)
+    // Longitudinal wind: tailwind (-windZ) boosts flight speed & lift; headwind (+windZ) slows & presses down
+    const loftFactor = k === 'chip' ? 1.05 : 0.9 + arc * 0.35
+    speed = Math.max(5.5, speed - ep.windZ * 0.3 * loftFactor)
     const flightTime = SPOT / speed
     // Lateral wind drift = 0.5 * a_wind * t^2; exact parabolic curve shift -driftX/4 keeps ballAt & netImpact continuous
-    const driftX = 0.21 * ep.windX * loftFactor * flightTime * flightTime
-    const driftY = -0.045 * ep.windZ * loftFactor * flightTime * flightTime
+    const driftX = 0.42 * ep.windX * loftFactor * flightTime * flightTime
+    const driftY = -0.11 * ep.windZ * loftFactor * flightTime
     targetX += driftX
     targetY = Math.max(R, targetY + driftY)
     curve -= driftX * 0.25

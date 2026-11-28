@@ -9,6 +9,7 @@ import { FORMATIONS } from '../../game/data/formations.ts'
 import { lineupRating } from '../../game/club-rating.ts'
 import { hasLegendBook, legendBookLabel } from '../../game/legend-books.ts'
 import {
+  canPlayerJoinStage,
   currentSeasonEnvironment,
   DRAFT_RANK_REWARDS,
   DRAFT_REWARD_BOOKS,
@@ -19,8 +20,10 @@ import {
   featuredEventForSeason,
   FREEKICK_REWARD_BOOKS,
   FREEKICK_STAGES,
+  MAX_STAGES_PER_PLAYER,
   PENALTY_REWARD_BOOKS,
   PENALTY_STAGES,
+  playerParticipatedStages,
   STAGE_3_REWARD_COINS,
   STAGE_6_REWARD_COINS,
   type SeasonEventMode,
@@ -40,50 +43,40 @@ import {
 } from '../../game/events/draft-cup.ts'
 import { environmentHudSummary, SURFACE_LABELS, WEATHER_LABELS } from '../../game/penalty/environment.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
-import { bookTitle, caHeat, icon, pageHead, panel, tag, tile } from '../components.ts'
+import { displayAttr } from '../../game/rating.ts'
+import { bookTitle, caHeat, icon, panel, tag } from '../components.ts'
 import { countdownText, esc } from '../format.ts'
 import { game, ui } from '../state.ts'
 
 const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: string }> = {
   penalty: {
     name: '十二码之夜',
-    tag: '3D 点球大战',
-    desc: '九关递进手动点球与扑救挑战，本季统一固定球场环境；支持无门将空门自由训练。',
+    tag: '第 1–9 关',
+    desc: '',
   },
   freekick: {
     name: '任意球实验室',
-    tag: '3D 定位球攻防',
-    desc: '禁区外多球位弧线绕墙、电梯球急坠、贴地钻墙与后点冲顶配合；支持无门将/无人墙练习。',
+    tag: '3D 定位球',
+    desc: '',
   },
   draft: {
     name: '星秀轮抽杯',
     tag: '2D 八人轮抽瑞士轮',
-    desc: '与 7 名不同流派 AI 同桌传包轮抽（每包 12 人先选 1 人传余包），选满 20 名 CA 800–1400 成品卡踢 2D 瑞士轮排位赛。',
+    desc: '',
   },
 }
 
 function renderEnvironmentCard(): string {
   const env = currentSeasonEnvironment(game)
   const info = environmentHudSummary(env)
-  const tips =
-    env.id === 'sahara'
-      ? '狂沙横逆风下高球偏移显著，可瞄准门柱外侧借风兜入死角；松软沙地更利好挑射与后点高球配合。'
-      : env.id === 'blizzard'
-        ? '积雪球场启用冬歇期亮橙比赛用球！低平贴地球擦雪面会打滑窜射提速，慎用慢速高飘球顶逆风。'
-        : env.id === 'monsoon'
-          ? '暴雨湿滑大幅提高门将扑救脱手率，泥泞草地会拖慢贴地滚球，推荐半高重炮轰门制造脱手！'
-          : env.id === 'gale'
-            ? '16m/s 强劲东风横吹球门，远距离任意球可打出夸张外围大弧线，点球抽射更抗风偏。'
-            : '晴朗无风标准草皮，最适合打磨各脚法绿区节奏与门将读秒预判。'
-  return `<div class="env-showcase" data-weather="${env.weather}">
+  return `<div class="env-showcase env-showcase-compact" data-weather="${env.weather}">
     <div class="env-meta">
-      <div>${tag(`第 ${game.season.index} 赛季主场环境`, 'gold')} <b>${esc(env.label)} · ${esc(env.subtitle)}</b></div>
-      <small>${esc(tips)}</small>
+      <div>${tag(`S${game.season.index} 球场环境`, 'gold')} <b>${esc(env.label)}</b></div>
     </div>
     <div class="env-pills">
-      ${tag(`风场：${info.windText}`, info.hasWind ? 'warn' : '')}
-      ${tag(`天气：${WEATHER_LABELS[env.weather]}`, '')}
-      ${tag(`场地：${SURFACE_LABELS[env.surface]}`, 'good')}
+      ${tag(info.windText, info.hasWind ? 'warn' : '')}
+      ${tag(WEATHER_LABELS[env.weather], '')}
+      ${tag(SURFACE_LABELS[env.surface], 'good')}
     </div>
   </div>`
 }
@@ -101,37 +94,38 @@ function renderRewardBooksPanel(mode: 'penalty' | 'freekick'): string {
       const owned = hasLegendBook(game, bookId, 'rainbow')
       const chosen = track.chosenBook === bookId
       const sk = SKILLS[bookId]
-      return `<div class="reward-book-card">
-        <div>
-          <div class="row-between">${bookTitle(legendBookLabel({ id: bookId, tier: 'rainbow' }), 'rainbow')} ${
-            chosen ? tag('本季已选', 'gold') : owned ? tag('已拥有', 'good') : tag('可选大奖', '')
+      return `<div class="reward-book-card is-single">
+        <div class="reward-book-meta">
+          <div class="row-between" style="gap:8px">${bookTitle(legendBookLabel({ id: bookId, tier: 'rainbow' }), 'rainbow')} ${
+            chosen ? tag('已领取', 'gold') : allOwned ? tag(`已拥有 · 折算 +${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 点券`, 'good') : tag('通关彩书 ×1', 'gold')
           }</div>
-          <p class="hint" style="margin:8px 0 0">${esc(sk?.desc ?? '')}</p>
+          ${sk?.desc ? `<small class="muted">${esc(sk.desc)}</small>` : ''}
         </div>
-        <button class="btn ${cleared9 && !done && (!owned || allOwned) ? 'primary' : 'small'}" data-action="event-claim-book" data-event-mode="${mode}" data-book="${bookId}" ${
-          !cleared9 || done || (owned && !allOwned) ? 'disabled' : ''
+        <button class="btn ${cleared9 && !done ? 'primary' : 'small'}" data-action="event-claim-book" data-event-mode="${mode}" data-book="${bookId}" ${
+          !cleared9 || done ? 'disabled' : ''
         }>${
           chosen
             ? '已领取'
-            : allOwned
-              ? `全齐折算 +${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 点券`
-              : owned
-                ? '已拥有此书'
+            : done
+              ? '已领折算'
+              : allOwned
+                ? `领取 +${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 点券`
                 : cleared9
-                  ? '选择领取此彩书'
-                  : '通关第 9 关解锁'
+                  ? '领取彩书'
+                  : '第 9 关解锁'
         }</button>
       </div>`
     })
     .join('')
 
   return panel(
-    `通关奖励 · 第 3/6 关首通发金币，第 9 关主题彩书三选一`,
-    `<div class="pad" style="padding-bottom:0">
-      <span>第 3 关首通：<b>${STAGE_3_REWARD_COINS.toLocaleString()} 金币</b> ${track.stage3Claimed ? tag('已到账', 'good') : tag('待通关自动发放', '')}</span>
-      <span style="margin-left:16px">第 6 关首通：<b>${STAGE_6_REWARD_COINS.toLocaleString()} 金币</b> ${track.stage6Claimed ? tag('已到账', 'good') : tag('待通关自动发放', '')}</span>
+    `活动奖励`,
+    `<div class="event-milestones pad">
+      <span class="event-milestone-pill"><b>3 关</b> ${(STAGE_3_REWARD_COINS / 10_000).toFixed(0)}万金币 ${track.stage3Claimed ? tag('已发', 'good') : tag('自动', '')}</span>
+      <span class="event-milestone-pill"><b>6 关</b> ${(STAGE_6_REWARD_COINS / 10_000).toFixed(0)}万金币 ${track.stage6Claimed ? tag('已发', 'good') : tag('自动', '')}</span>
+      <span class="event-milestone-pill"><b>9 关</b> 彩书 ×1</span>
     </div>
-    <div class="reward-books-row">${cards}</div>`,
+    <div class="reward-books-row is-single">${cards}</div>`,
     { flush: true },
   )
 }
@@ -144,39 +138,59 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
   const currentStage = Math.min(EVENT_STAGE_COUNT, track.cleared + 1)
   const practiceAction = mode === 'penalty' ? 'penalty-training' : 'freekick-training'
 
+  const outfielders = game.roster.filter((p) => !p.positions.GK)
+  const eligible = outfielders.filter((p) => canPlayerJoinStage(track, p.id, currentStage))
+  const selectedId =
+    ui.eventStrikerId && eligible.some((p) => p.id === ui.eventStrikerId)
+      ? ui.eventStrikerId
+      : eligible[0]?.id ?? outfielders[0]?.id ?? ''
+  const strikerOptions = outfielders
+    .map((p) => {
+      const used = playerParticipatedStages(track, p.id)
+      const full = !canPlayerJoinStage(track, p.id, currentStage)
+      const shotVal = Math.round(displayAttr('shooting', p.attrs.shooting, false))
+      return `<option value="${esc(p.id)}" ${p.id === selectedId ? 'selected' : ''} ${full ? 'disabled' : ''}>${esc(p.name)} · 射术 ${shotVal} · ${used.length}/${MAX_STAGES_PER_PLAYER}关${full ? '（已满）' : ''}</option>`
+    })
+    .join('')
+
   const stageCards = stages
     .map((st) => {
       const isDone = st.stage <= track.cleared
       const isCurrent = st.stage === currentStage && track.cleared < EVENT_STAGE_COUNT
       const isLocked = st.stage > track.cleared + 1
-      const canStart = !isLocked && quota.remaining > 0 && !game.activeMatch
+      const hasPlayerSlot = !selectedId || canPlayerJoinStage(track, selectedId, st.stage)
+      const canStart = !isLocked && quota.remaining > 0 && !game.activeMatch && hasPlayerSlot
       return `<article class="event-stage-card ${isCurrent ? 'is-current' : ''} ${isDone ? 'is-done' : ''} ${isLocked ? 'is-locked' : ''}">
         <div>
           <div class="event-stage-top">
-            <span class="event-stage-num">STAGE 0${st.stage}</span>
-            ${isDone ? tag('已过关', 'good') : isCurrent ? tag('当前挑战', 'gold') : tag('待解锁', '')}
+            <span class="event-stage-num">${String(st.stage).padStart(2, '0')}</span>
+            ${isDone ? tag('已过', 'good') : isCurrent ? tag('当前', 'gold') : tag('未解锁', '')}
           </div>
-          <h4 style="margin:6px 0 4px">${esc(st.title)} <small class="muted">· ${esc(st.sceneDesc)}</small></h4>
-          <p class="event-stage-goal">${esc(st.goalDesc)}</p>
+          <div class="event-stage-head">
+            <h4>${esc(st.title)}</h4>
+            <span class="event-stage-goal">${esc(st.goalDesc)}${st.sceneDesc ? ` · ${esc(st.sceneDesc)}` : ''}</span>
+          </div>
         </div>
         <button class="btn ${isCurrent ? 'primary' : 'small'}" data-action="event-start-stage" data-event-mode="${mode}" data-stage="${st.stage}" ${
           canStart ? '' : 'disabled'
-        }>${isLocked ? '需先过上一关' : quota.remaining <= 0 ? '今日次数已用完' : isDone ? '重温本关（扣1次）' : `挑战第 ${st.stage} 关`}</button>
+        }>${isLocked ? '未解锁' : quota.remaining <= 0 ? '今日次数已完' : !hasPlayerSlot ? '需换球员' : isDone ? '重打' : '出战'}</button>
       </article>`
     })
     .join('')
 
   return `
     ${renderEnvironmentCard()}
-    <div class="toolbar">
-      <strong>3D 自由训练场（含无门将空门模式 & 全赛季环境切换）</strong>
-      <button class="btn primary" data-action="${practiceAction}">${icon('play', 14)}进入${mode === 'penalty' ? ' 3D 点球训练场' : ' 3D 任意球实验室'}</button>
-      <small class="muted">不扣每日挑战次数 · 可自由练无门将空门、狂风沙暴与雪地亮橙球</small>
+    <div class="toolbar event-lineup-bar">
+      <div class="event-striker-pick">
+        <span class="muted">主罚手</span>
+        <select id="event-striker-select">${strikerOptions || '<option value="">暂无外场球员</option>'}</select>
+        ${tag(`每人限 ${MAX_STAGES_PER_PLAYER} 关`, '')}
+      </div>
+      <button class="btn small" data-action="${practiceAction}">${icon('play', 14)}自由练习</button>
     </div>
     ${panel(
-      `${EVENT_TITLES[mode].name} · 九关挑战进度（已过 ${track.cleared} / ${EVENT_STAGE_COUNT} 关）`,
-      `<p class="hint pad" style="padding-bottom:0">每次开启正式关卡消耗 1 次今日挑战机会（失败留在本关，过关推进进度；北京时间每日 00:00 刷新 ${quota.limit} 次，下次刷新：${esc(countdownText(quota.resetAt - now))}）。活动不消耗联赛体能、不产生伤病。</p>
-      <div class="event-stage-grid">${stageCards}</div>`,
+      `关卡进度 ${track.cleared}/${EVENT_STAGE_COUNT} · 今日 ${quota.remaining}/${quota.limit} 次`,
+      `<div class="event-stage-grid">${stageCards}</div>`,
       { flush: true },
     )}
     ${renderRewardBooksPanel(mode)}
@@ -458,56 +472,23 @@ export function renderSeasonEvents(): string {
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ev = ensureSeasonEvents(game, now)
   const quota = eventDailyQuota(game, now)
-  const featured = featuredEventForSeason(game.season.index)
-  const activeMode: SeasonEventMode = ui.seasonEventMode ?? featured
+  const activeMode = 'penalty' as const
   const meta = EVENT_TITLES[activeMode]
-  const env = currentSeasonEnvironment(game)
-
-  const summaryStatus =
-    activeMode === 'draft'
-      ? ev.draft
-        ? ev.draft.phase === 'drafting'
-          ? `轮抽进行中（已选 ${ev.draft.seats[0].players.length}/${DRAFT_SQUAD_TARGET} 人）`
-          : ev.draft.phase === 'swiss'
-            ? `瑞士轮第 ${ev.draft.swissRound}/${DRAFT_SWISS_ROUNDS} 轮`
-            : `本轮完赛（最佳第 ${ev.draft.bestRank ?? computeDraftStandings(ev.draft).find((r) => r.isPlayer)?.rank ?? '-'} 名）`
-        : '首轮免费开启八人轮抽'
-      : `已过 ${ev[activeMode].cleared}/${EVENT_STAGE_COUNT} 关`
+  const summaryStatus = `${ev.penalty.cleared}/${EVENT_STAGE_COUNT} 关`
 
   return `
-    ${pageHead({
-      kicker: `SEASON EVENT · 第 ${game.season.index} 赛季主题活动`,
-      title: meta.name,
-      sub: meta.desc,
-    })}
     <div class="events-hero">
       <div class="events-hero-main">
         <div class="events-hero-strip">
-          ${tag(meta.tag, 'gold')}
-          <b>${esc(meta.name)}</b>
+          ${tag(`S${game.season.index} 活动`, 'gold')}
+          <b class="events-hero-title">${esc(meta.name)}</b>
           <span class="events-sep">｜</span>
-          <span>进度：<b>${esc(summaryStatus)}</b></span>
+          <span>进度 <b>${esc(summaryStatus)}</b></span>
           <span class="events-sep">｜</span>
-          <span>今日剩余：<b>${quota.remaining} / ${quota.limit} 次</b></span>
-          <span class="events-sep">｜</span>
-          <span>${activeMode === 'draft' ? `卡池：<b>${esc(DRAFT_POOL_THEMES[ev.draft?.themeId ?? draftThemeForSeason(game.season.index).id].label)}</b>` : `本季环境：<b>${esc(env.label)}（${esc(env.subtitle)}）</b>`}</span>
+          <span>次数 <b>${quota.remaining}/${quota.limit}</b> <small class="muted">(${esc(countdownText(quota.resetAt - now))})</small></span>
         </div>
       </div>
-      <div class="seg" aria-label="切换活动玩法">
-        ${(['penalty', 'freekick', 'draft'] as const)
-          .map(
-            (m) =>
-              `<button class="${activeMode === m ? 'active' : ''}" data-action="switch-event-mode" data-event-mode="${m}">${EVENT_TITLES[m].name}${featured === m ? ' · 本季主打' : ''}</button>`,
-          )
-          .join('')}
-      </div>
     </div>
-    <div class="kpi-row">
-      ${tile('当前模式', meta.tag)}
-      ${tile('活动进度', summaryStatus)}
-      ${tile('今日剩余挑战', `${quota.remaining} / ${quota.limit}`, `00:00 刷新 · ${countdownText(quota.resetAt - now)}`)}
-      ${tile('主大奖', activeMode === 'draft' ? '前二自选彩书 + 百万奖金' : '第9关自选主题彩书')}
-    </div>
-    ${activeMode === 'draft' ? renderDraftEvent(now) : render3DStageEvent(activeMode, now)}
+    ${render3DStageEvent(activeMode, now)}
   `
 }

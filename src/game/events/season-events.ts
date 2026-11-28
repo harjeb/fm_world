@@ -26,13 +26,15 @@ import {
 
 export const EVENT_DAILY_LIMIT = 4
 export const EVENT_STAGE_COUNT = 9
+export const MAX_STAGES_PER_PLAYER = 3
 export const STAGE_3_REWARD_COINS = 350_000
 export const STAGE_6_REWARD_COINS = 650_000
 export const DUPLICATE_ALL_BOOKS_SHOP_POINTS = 300
 
 export type SeasonEventMode = 'penalty' | 'freekick' | 'draft'
 
-export const PENALTY_REWARD_BOOKS: readonly SkillBookId[] = ['lg_low_drive', 'lg_chip', 'lg_peak_keeper']
+export const PENALTY_GRAND_REWARD_BOOK: SkillBookId = 'lg_low_drive'
+export const PENALTY_REWARD_BOOKS: readonly SkillBookId[] = [PENALTY_GRAND_REWARD_BOOK]
 export const FREEKICK_REWARD_BOOKS: readonly SkillBookId[] = ['lg_knuckleball', 'lg_set_piece_iq', 'lg_diving_header']
 export const DRAFT_REWARD_BOOKS: readonly SkillBookId[] = ['lg_calm_mind', 'lg_vision_master', 'lg_peak_striker']
 
@@ -42,6 +44,8 @@ export interface StageTrackProgress {
   stage6Claimed?: boolean
   chosenBook?: SkillBookId
   shopFallbackClaimed?: boolean
+  /** Distinct stage numbers (1..9) each player has participated in (capped at MAX_STAGES_PER_PLAYER). */
+  playerStages?: Record<string, number[]>
 }
 
 export interface SeasonEventsState {
@@ -55,10 +59,8 @@ export interface SeasonEventsState {
   draftBookChosen?: SkillBookId
 }
 
-export function featuredEventForSeason(seasonIndex: number): SeasonEventMode {
-  const s = Math.max(3, Math.floor(seasonIndex))
-  const modes: readonly SeasonEventMode[] = ['penalty', 'freekick', 'draft']
-  return modes[(s - 3) % modes.length]
+export function featuredEventForSeason(_seasonIndex: number): SeasonEventMode {
+  return 'penalty'
 }
 
 export function ensureSeasonEvents(game: GameState, now = Date.now()): SeasonEventsState {
@@ -104,7 +106,7 @@ export function consumeEventAttempt(game: GameState, now = Date.now()): { ok: bo
 export interface PenaltyStageDef {
   stage: number
   title: string
-  sceneDesc: string
+  sceneDesc?: string
   goalDesc: string
   keeperless?: boolean
   forcedKick?: Kick
@@ -113,16 +115,42 @@ export interface PenaltyStageDef {
 }
 
 export const PENALTY_STAGES: readonly PenaltyStageDef[] = [
-  { stage: 1, title: '找准脚感', sceneDesc: '无门将空门大目标', goalDesc: '三罚内命中球门内目标 1 次', keeperless: true },
-  { stage: 2, title: '贴地推射', sceneDesc: '瞄准左右死角下沿', goalDesc: '三罚内攻入 1 粒贴地下角球（高度 ≤ 1.0m 且偏离中路）', forcedKick: 'push' },
-  { stage: 3, title: '攻守换位', sceneDesc: '自由选踢法 + 首次手动守门教学', goalDesc: '三罚进 2 球，并完成 1 次手动守门回合' },
-  { stage: 4, title: '半步之差', sceneDesc: '高反应门将站位靠前', goalDesc: '三罚内攻入 2 球，推荐尝试正脚背大力射门' },
-  { stage: 5, title: '外脚背挑战', sceneDesc: '门将偏守右侧', goalDesc: '三罚内用外脚背抽射破门 1 次', forcedKick: 'snap', forcedOutside: true, keeperBias: 'right' },
-  { stage: 6, title: '门将先动', sceneDesc: '对手门将会提前大幅侧扑', goalDesc: '三罚进 2 球，可选勺子轻挑中路或打反方向', keeperBias: 'early' },
-  { stage: 7, title: '轮换主罚', sceneDesc: '适应不同节奏连罚三脚', goalDesc: '三罚内攻入 2 球' },
-  { stage: 8, title: '第五罚残局', sceneDesc: '前四轮战平，最后决胜轮（一射一扑）', goalDesc: '第五轮赢下对手（平局进入突然死亡）' },
-  { stage: 9, title: '十二码决赛', sceneDesc: '五轮制点球大战总决战（攻守交替）', goalDesc: '赢下五轮制点球大战（平局进入突然死亡）' },
+  { stage: 1, title: '校准脚感', goalDesc: '1/3 球', keeperless: true },
+  { stage: 2, title: '贴地下角', sceneDesc: '推射 · 下角', goalDesc: '1/3 球', forcedKick: 'push' },
+  { stage: 3, title: '自由主罚', goalDesc: '2/3 球' },
+  { stage: 4, title: '门前决胜', goalDesc: '2/3 球' },
+  { stage: 5, title: '外脚背', sceneDesc: '外脚背', goalDesc: '1/3 球', forcedKick: 'snap', forcedOutside: true, keeperBias: 'right' },
+  { stage: 6, title: '先动门将', sceneDesc: '预判扑救', goalDesc: '2/3 球', keeperBias: 'early' },
+  { stage: 7, title: '连续点射', goalDesc: '2/3 球' },
+  { stage: 8, title: '高压对决', goalDesc: '3/4 球', keeperBias: 'mixed' },
+  { stage: 9, title: '十二码决赛', sceneDesc: '决赛', goalDesc: '4/5 球', keeperBias: 'mixed' },
 ]
+
+export function playerParticipatedStages(track: StageTrackProgress, playerId: string): number[] {
+  const list = track.playerStages?.[playerId]
+  return Array.isArray(list) ? list : []
+}
+
+export function canPlayerJoinStage(track: StageTrackProgress, playerId: string, stage: number): boolean {
+  const used = playerParticipatedStages(track, playerId)
+  return used.includes(stage) || used.length < MAX_STAGES_PER_PLAYER
+}
+
+export function recordPlayerStageParticipation(
+  track: StageTrackProgress,
+  playerId: string,
+  stage: number,
+): { ok: boolean; error?: string } {
+  if (!canPlayerJoinStage(track, playerId, stage)) {
+    return { ok: false, error: `每名球员最多参与 ${MAX_STAGES_PER_PLAYER} 关，请更换主罚球员` }
+  }
+  track.playerStages ??= {}
+  const prev = track.playerStages[playerId] ?? []
+  if (!prev.includes(stage)) {
+    track.playerStages[playerId] = [...prev, stage]
+  }
+  return { ok: true }
+}
 
 export interface FreeKickStageDef {
   stage: number
@@ -182,14 +210,15 @@ export function markEventStageCleared(
 export function claimStage9ThemeBook(
   game: GameState,
   mode: 'penalty' | 'freekick',
-  bookId: SkillBookId,
+  bookId?: SkillBookId,
 ): { ok: boolean; error?: string; fallbackPoints?: number } {
   const ev = ensureSeasonEvents(game)
   const track = ev[mode]
-  if (track.cleared < EVENT_STAGE_COUNT) return { ok: false, error: '通关第 9 关后才能领取主题彩书' }
-  if (track.chosenBook || track.shopFallbackClaimed) return { ok: false, error: '本活动终极奖励已领取' }
+  if (track.cleared < EVENT_STAGE_COUNT) return { ok: false, error: '通关第 9 关后才能领取彩书奖励' }
+  if (track.chosenBook || track.shopFallbackClaimed) return { ok: false, error: '通关彩书奖励已领取' }
   const allowed = mode === 'penalty' ? PENALTY_REWARD_BOOKS : FREEKICK_REWARD_BOOKS
-  if (!allowed.includes(bookId)) return { ok: false, error: '不在可选主题彩书列表中' }
+  const targetBook = bookId ?? allowed[0]
+  if (!allowed.includes(targetBook)) return { ok: false, error: '不在可领取奖励列表中' }
 
   ensureLegendBooks(game)
   const allOwned = allowed.every((id) => hasLegendBook(game, id, 'rainbow'))
@@ -199,11 +228,11 @@ export function claimStage9ThemeBook(
     track.shopFallbackClaimed = true
     return { ok: true, fallbackPoints: DUPLICATE_ALL_BOOKS_SHOP_POINTS }
   }
-  if (hasLegendBook(game, bookId, 'rainbow')) {
+  if (hasLegendBook(game, targetBook, 'rainbow')) {
     return { ok: false, error: '你已拥有这本彩色技能书，请选择尚未拥有的另一本' }
   }
-  addLegendBook(game, bookId, 'rainbow')
-  track.chosenBook = bookId
+  addLegendBook(game, targetBook, 'rainbow')
+  track.chosenBook = targetBook
   return { ok: true }
 }
 
@@ -299,7 +328,7 @@ export function claimDraftRankReward(
   return { ok: true, moneyDelta, pointsDelta }
 }
 
-/** Build stateful 9-stage challenge controller for 3D Penalty Shootout. */
+/** Build stateful 9-stage challenge controller for 3D Penalty Shootout (kick-only). */
 export function buildPenaltyStageController(
   stage: number,
   env: PitchEnvironment,
@@ -308,16 +337,22 @@ export function buildPenaltyStageController(
   const def = PENALTY_STAGES[stage - 1] ?? PENALTY_STAGES[0]
   let kicksTaken = 0
   let playerGoals = 0
-  let oppKicks = 0
-  let oppGoals = 0
 
   const isGoal = (r: Result) => r === '进球' || r === '碰到仍进'
+  const maxKicks = stage === 8 ? 4 : stage === 9 ? 5 : 3
+  const needed = stage === 1 || stage === 2 || stage === 5 ? 1 : stage === 8 ? 3 : stage === 9 ? 4 : 2
 
   return {
+    stage: def.stage,
     title: `第 ${def.stage} 关 · ${def.title}`,
-    eyebrow: `S3 十二码之夜 · 第 ${def.stage}/9 关`,
+    eyebrow: `第 ${def.stage}/${EVENT_STAGE_COUNT} 关`,
     env,
-    prompt: `过关条件：${def.goalDesc}（本季环境：${env.subtitle}）`,
+    prompt:
+      stage === 2
+        ? `目标 ${needed}/${maxKicks} 球 · 贴地两侧死角`
+        : stage === 5
+          ? `目标 ${needed}/${maxKicks} 球 · 外脚背`
+          : `目标 ${needed}/${maxKicks} 球`,
     role: 'kick' as const,
     keeperless: def.keeperless,
     forcedKick: def.forcedKick,
@@ -331,87 +366,6 @@ export function buildPenaltyStageController(
       aim: Point
       landing: Point
     }) {
-      // Stages 8 & 9: alternating shootout rounds!
-      if (stage === 8 || stage === 9) {
-        const baseRounds = stage === 8 ? 1 : 5
-        if (!outcome.defend) {
-          kicksTaken++
-          if (isGoal(outcome.result)) playerGoals++
-          const prefix = stage === 8 ? `决胜轮比分 ${(4 + playerGoals)}:${(4 + oppGoals)}` : `点球比分 ${playerGoals}:${oppGoals}`
-          return {
-            finished: false,
-            nextRole: 'keep' as const,
-            message: `${prefix}。轮到你镇守球门！`,
-            buttonLabel: '切换守门回合',
-          }
-        } else {
-          oppKicks++
-          if (isGoal(outcome.result)) oppGoals++
-          const remPlayer = Math.max(0, baseRounds - kicksTaken)
-          const remOpp = Math.max(0, baseRounds - oppKicks)
-          // Early clinch check during first 5 rounds, or sudden death after baseRounds
-          const decided =
-            kicksTaken >= baseRounds && oppKicks >= baseRounds
-              ? playerGoals !== oppGoals
-              : playerGoals > oppGoals + remOpp || oppGoals > playerGoals + remPlayer
-          if (decided) {
-            const passed = playerGoals > oppGoals
-            if (passed) onCleared()
-            return {
-              finished: true,
-              passed,
-              message: passed
-                ? `最终比分 ${stage === 8 ? `${4 + playerGoals}:${4 + oppGoals}` : `${playerGoals}:${oppGoals}`}，恭喜通关第 ${stage} 关！`
-                : `最终比分 ${stage === 8 ? `${4 + playerGoals}:${4 + oppGoals}` : `${playerGoals}:${oppGoals}`}，惜败对手，可再次挑战。`,
-              buttonLabel: '返回活动页',
-            }
-          }
-          const sudden = kicksTaken >= baseRounds ? '（突然死亡加赛！）' : ''
-          return {
-            finished: false,
-            nextRole: 'kick' as const,
-            message: `当前比分 ${stage === 8 ? `${4 + playerGoals}:${4 + oppGoals}` : `${playerGoals}:${oppGoals}`}${sudden}，轮到你主罚下一轮！`,
-            buttonLabel: '继续主罚',
-          }
-        }
-      }
-
-      // Stage 3: 3 kicks (score >= 2) + 1 mandatory keeper round
-      if (stage === 3) {
-        if (!outcome.defend) {
-          kicksTaken++
-          if (isGoal(outcome.result)) playerGoals++
-          if (kicksTaken < 3 && playerGoals < 2 && 3 - kicksTaken + playerGoals >= 2) {
-            return {
-              finished: false,
-              nextRole: 'kick' as const,
-              message: `已罚 ${kicksTaken}/3 球（进 ${playerGoals} 球），还需进 ${2 - playerGoals} 球后进入守门教学。`,
-            }
-          }
-          if (playerGoals >= 2) {
-            return {
-              finished: false,
-              nextRole: 'keep' as const,
-              message: `主罚达标（进 ${playerGoals} 球）！现在体验 1 次手动守门即可过关。`,
-              buttonLabel: '进入守门回合',
-            }
-          }
-          return {
-            finished: true,
-            passed: false,
-            message: `三罚仅进 ${playerGoals} 球，未达两球目标。`,
-          }
-        } else {
-          onCleared()
-          return {
-            finished: true,
-            passed: true,
-            message: '完成攻守换位教学，恭喜通关第 3 关！',
-          }
-        }
-      }
-
-      // Stages 1, 2, 4, 5, 6, 7: 3 kicks to meet target
       kicksTaken++
       let validHit = isGoal(outcome.result)
       if (stage === 2) {
@@ -421,23 +375,22 @@ export function buildPenaltyStageController(
       }
       if (validHit) playerGoals++
 
-      const needed = stage === 1 || stage === 2 || stage === 5 ? 1 : 2
       if (playerGoals >= needed) {
         onCleared()
         return {
           finished: true,
           passed: true,
-          message: `达成目标（${playerGoals}/${needed}），恭喜通关第 ${stage} 关！`,
+          message: `过关！${playerGoals}/${needed}`,
         }
       }
-      if (kicksTaken >= 3 || playerGoals + (3 - kicksTaken) < needed) {
+      if (kicksTaken >= maxKicks || playerGoals + (maxKicks - kicksTaken) < needed) {
         return {
           finished: true,
           passed: false,
           message:
             stage === 2 && isGoal(outcome.result) && !validHit
-              ? '虽进球但落点不够贴地下角（需高度 ≤1.0m 且靠近两侧门柱），本关未达成。'
-              : `三罚结束（有效命中 ${playerGoals}/${needed}），差一点就过关了！`,
+              ? `未中下角 · ${playerGoals}/${needed}`
+              : `未过关 · ${playerGoals}/${needed}`,
         }
       }
       return {
@@ -446,8 +399,8 @@ export function buildPenaltyStageController(
         nextKeeperless: def.keeperless,
         message:
           stage === 2 && isGoal(outcome.result) && !validHit
-            ? `球进了但位置偏中或偏高！剩余 ${3 - kicksTaken} 罚，请瞄准左右下角。`
-            : `进度 ${playerGoals}/${needed}，剩余 ${3 - kicksTaken} 次主罚机会。`,
+            ? `未中下角 · 余 ${maxKicks - kicksTaken} 罚`
+            : `${playerGoals}/${needed} · 余 ${maxKicks - kicksTaken} 罚`,
       }
     },
   }
@@ -579,9 +532,9 @@ export function buildFreeKickStageController(
 }
 
 export type SeasonEventActionBody =
-  | { action: 'start_stage'; mode: 'penalty' | 'freekick'; stage: number }
-  | { action: 'clear_stage'; mode: 'penalty' | 'freekick'; stage: number }
-  | { action: 'claim_book'; mode: 'penalty' | 'freekick'; bookId: SkillBookId }
+  | { action: 'start_stage'; mode: 'penalty' | 'freekick'; stage: number; playerId?: string }
+  | { action: 'clear_stage'; mode: 'penalty' | 'freekick'; stage: number; playerId?: string }
+  | { action: 'claim_book'; mode: 'penalty' | 'freekick'; bookId?: SkillBookId }
   | { action: 'draft_start'; themeId?: DraftPoolThemeId }
   | { action: 'draft_pick'; cardId: string }
   | {
@@ -610,13 +563,25 @@ export function applySeasonEventAction(
       const stage = Math.floor(Number(body.stage))
       if (stage < 1 || stage > EVENT_STAGE_COUNT) return { ok: false, error: '关卡编号无效' }
       if (stage > ev[body.mode].cleared + 1) return { ok: false, error: '请先通关前置关卡' }
-      return consumeEventAttempt(game, now)
+      const pid = typeof body.playerId === 'string' && body.playerId ? body.playerId : undefined
+      if (pid && !canPlayerJoinStage(ev[body.mode], pid, stage)) {
+        return { ok: false, error: `每名球员最多参与 ${MAX_STAGES_PER_PLAYER} 关，请更换主罚球员` }
+      }
+      const quota = consumeEventAttempt(game, now)
+      if (!quota.ok) return quota
+      if (pid) recordPlayerStageParticipation(ev[body.mode], pid, stage)
+      return quota
     }
     case 'clear_stage': {
       if (body.mode !== 'penalty' && body.mode !== 'freekick') return { ok: false, error: '未知活动类型' }
       const stage = Math.floor(Number(body.stage))
       if (stage < 1 || stage > EVENT_STAGE_COUNT || stage > ev[body.mode].cleared + 1) {
         return { ok: false, error: '关卡进度不合法' }
+      }
+      const pid = typeof body.playerId === 'string' && body.playerId ? body.playerId : undefined
+      if (pid) {
+        const rec = recordPlayerStageParticipation(ev[body.mode], pid, stage)
+        if (!rec.ok) return rec
       }
       const res = markEventStageCleared(game, body.mode, stage)
       return { ok: true, autoCoins: res.autoCoins }
