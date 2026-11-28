@@ -29,8 +29,64 @@
 .events-hero-strip b {
   color: var(--text);
 }
+.events-hero-title {
+  font-size: 16px;
+}
 .events-sep {
   color: var(--text-3);
+}
+.event-lineup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.event-striker-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.event-striker-pick select {
+  min-width: 220px;
+}
+.event-stage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.event-stage-head h4 {
+  margin: 0;
+}
+.event-milestones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 0;
+}
+.event-milestone-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.reward-book-card.is-single {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.reward-book-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .env-showcase {

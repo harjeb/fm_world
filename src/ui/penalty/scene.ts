@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { HALF, HEIGHT, SPOT, R, clamp, keeperAt, type Point } from '../../game/penalty/practice.ts'
+import { AIM_HALF, AIM_HEIGHT, SPOT, R, clamp, keeperAt, type Point } from '../../game/penalty/practice.ts'
 import {
   ENVIRONMENT_PRESETS,
   environmentPhysics,
@@ -8,6 +8,7 @@ import {
 } from '../../game/penalty/environment.ts'
 import { stadium } from './stadium.ts'
 import { makeGoalNet } from './goal-net.ts'
+import { createPitchWindFlags, createWindsock3D } from './wind-vane.ts'
 import type { Impact } from '../../game/penalty/net.ts'
 import type { loadMatchday } from './matchday.ts'
 export type Inspection = 'play' | 'player' | 'keeper' | 'ball'
@@ -51,9 +52,31 @@ const FOG_SETTINGS: Record<WeatherId, { color: number; density: number }> = {
   sandstorm: { color: 0xb08048, density: 0.036 },
 }
 
+let cachedSoftWebGL: boolean | null = null
+function isSoftwareWebGL(): boolean {
+  if (cachedSoftWebGL !== null) return cachedSoftWebGL
+  try {
+    const c = document.createElement('canvas')
+    c.width = c.height = 1
+    const gl = c.getContext('webgl2') || c.getContext('webgl')
+    if (!gl) {
+      cachedSoftWebGL = false
+      return false
+    }
+    const ext = gl.getExtension('WEBGL_debug_renderer_info')
+    const r = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? '') : String(gl.getParameter(gl.RENDERER) ?? '')
+    cachedSoftWebGL = /swiftshader|llvmpipe|softpipe|microsoft basic/i.test(r)
+    gl.getExtension('WEBGL_lose_context')?.loseContext()
+  } catch {
+    cachedSoftWebGL = false
+  }
+  return cachedSoftWebGL
+}
+
 export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof loadMatchday>>, bannerTitle?: string) {
-  const renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'low-power' })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6))
+  const soft = isSoftwareWebGL()
+  const renderer = new T.WebGLRenderer({ antialias: !soft, powerPreference: 'high-performance' })
+  renderer.setPixelRatio(soft ? 0.72 : Math.min(devicePixelRatio, 1.35))
   host.append(renderer.domElement)
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(39, 1, 0.1, 140)
@@ -71,8 +94,9 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
   const horizon = new T.CanvasTexture(sky)
   horizon.colorSpace = T.SRGBColorSpace
   scene.background = horizon
-  renderer.shadowMap.enabled = true
+  renderer.shadowMap.enabled = !soft
   renderer.shadowMap.type = T.PCFShadowMap
+  renderer.shadowMap.autoUpdate = false
   const fog = new T.FogExp2(0x273e55, 0.011)
   scene.fog = fog
   const hemi = new T.HemisphereLight(0xdcebff, 0x5c8b66, 1.75)
@@ -80,8 +104,8 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
   const sun = new T.DirectionalLight(0xfff0d8, 2.25)
   sun.position.set(-7, 12, 13)
   sun.target.position.set(0, 0, 6)
-  sun.castShadow = true
-  sun.shadow.mapSize.setScalar(host.clientWidth < 600 ? 512 : 1024)
+  sun.castShadow = !soft
+  sun.shadow.mapSize.setScalar(host.clientWidth < 600 ? 512 : 768)
   Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 0.5, far: 48 })
   sun.shadow.normalBias = 0.012
   sun.shadow.bias = -0.0004
@@ -89,18 +113,14 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
   rim.position.set(6, 9.5, -10)
   rim.target.position.set(0, 1, 6)
   scene.add(sun, sun.target, rim, rim.target)
-  art.objects.traverse((n) => {
-    if (n instanceof T.Mesh) {
-      n.castShadow = true
-      n.receiveShadow = true
-    }
-  })
   const venue = stadium(art, renderer.capabilities.getMaxAnisotropy())
   if (bannerTitle) venue.setBanner(bannerTitle)
   scene.add(venue.root)
   const net = makeGoalNet()
+  const pitchFlags = createPitchWindFlags(art.club.color)
+  const windVane = createWindsock3D()
   const extras = new T.Group()
-  scene.add(net.object, art.objects, extras)
+  scene.add(net.object, pitchFlags.group, art.objects, extras)
   const { ball } = art
   const projected = new T.Vector3()
   const trailMat = new T.MeshBasicMaterial({
@@ -109,7 +129,8 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
     opacity: 0.86,
     depthTest: false,
   })
-  const trail = new T.Mesh(new T.BufferGeometry(), trailMat)
+  const dummyCurve = new T.LineCurve3(new T.Vector3(0, -10, 0), new T.Vector3(0, -10, 1))
+  const trail = new T.Mesh(new T.TubeGeometry(dummyCurve, 4, 0.022, 6, false), trailMat)
   trail.visible = false
   trail.frustumCulled = false
   trail.renderOrder = 2
@@ -168,13 +189,20 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
   let spotZ = SPOT
 
   function updateWeatherParticles(timeSec: number) {
-    if (currentEnv.weather === 'clear') {
+    if (currentEnv.weather === 'clear' && currentEnv.windSpeed <= 0.1) {
       weatherPoints.visible = false
       return
     }
     weatherPoints.visible = true
     const ep = environmentPhysics(currentEnv)
-    const fallSpeed = currentEnv.weather === 'rain' ? 13.5 : currentEnv.weather === 'snow' ? 2.5 : 1.1
+    const fallSpeed =
+      currentEnv.weather === 'rain'
+        ? 13.5
+        : currentEnv.weather === 'snow'
+          ? 2.5
+          : currentEnv.weather === 'sandstorm'
+            ? 1.1
+            : 0.25
     const spanX = 28
     const spanY = 10
     const spanZ = Math.max(18, spotZ + 4)
@@ -229,24 +257,42 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
       sun.color.setHex(0xfff0d8)
       sun.intensity = 2.25
       hemi.intensity = 1.75
+      particleMat.color.setHex(0xd8ecff)
+      particleMat.size = 0.085
+      particleMat.opacity = clamp(0.16 + env.windSpeed * 0.022, 0.18, 0.48)
     }
     revision++
   }
 
-  function path(points: { x: number; y: number; z: number }[], showRing = true) {
-    trail.geometry.dispose()
+  let hasPath = false
+  let pathVisible = false
+  let pathShowRing = true
+
+  function syncPathVisibility() {
+    const show = hasPath && pathVisible
+    trail.visible = show
+    impactRing.visible = show && pathShowRing
+  }
+
+  function path(points: { x: number; y: number; z: number }[], showRing?: boolean) {
+    if (showRing !== undefined) {
+      pathShowRing = showRing
+      if (!showRing) pathVisible = true
+    } else {
+      pathShowRing = true
+    }
     if (points.length >= 2) {
+      trail.geometry.dispose()
       const curve = new T.CatmullRomCurve3(points.map((p) => new T.Vector3(p.x, p.y, p.z)))
       trail.geometry = new T.TubeGeometry(curve, 44, 0.022, 6, false)
-      trail.visible = true
       const end = points[points.length - 1]
       impactRing.position.set(end.x, end.y, end.z)
-      impactRing.visible = showRing
+      hasPath = true
     } else {
-      trail.geometry = new T.BufferGeometry()
-      trail.visible = false
-      impactRing.visible = false
+      hasPath = false
     }
+    syncPathVisibility()
+    revision++
   }
   let inspecting: Inspection = 'play'
   let defending = false
@@ -288,11 +334,42 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
     camera.updateMatrixWorld()
   }
 
+  let viewW = 1
+  let viewH = 1
+  let vaneHost: HTMLElement | null = null
+  const vaneBox = { x: 0, y: 0, w: 0, h: 0 }
+
+  function updateVaneBounds() {
+    if (!vaneHost || !viewW || !viewH) {
+      vaneBox.w = vaneBox.h = 0
+      return
+    }
+    const cRect = renderer.domElement.getBoundingClientRect()
+    const vRect = vaneHost.getBoundingClientRect()
+    if (!cRect.width || !cRect.height || !vRect.width || !vRect.height) {
+      vaneBox.w = vaneBox.h = 0
+      return
+    }
+    const pad = 1
+    const left = vRect.left - cRect.left + pad
+    const top = vRect.top - cRect.top + pad
+    const w = Math.max(0, vRect.width - pad * 2)
+    const h = Math.max(0, vRect.height - pad * 2)
+    vaneBox.x = Math.round(left)
+    vaneBox.y = Math.round(cRect.height - (top + h))
+    vaneBox.w = Math.round(w)
+    vaneBox.h = Math.round(h)
+    windVane.camera.aspect = w / h
+    windVane.camera.updateProjectionMatrix()
+  }
+
   function resize() {
     revision++
     const w = host.clientWidth,
       h = host.clientHeight
     if (!w || !h) return
+    viewW = w
+    viewH = h
     renderer.setSize(w, h, false)
     camera.aspect = w / h
     if (defending) {
@@ -313,20 +390,32 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
     }
     if (!customCam) camTarget.copy(defTarget)
     applyCamera()
+    updateVaneBounds()
   }
   const ro = new ResizeObserver(resize)
   ro.observe(host)
   resize()
+  let shadowDirty = true
+  let lastShadowPoseSig = ''
+  // Reusable Raycaster objects for aimAt (avoid per-pointermove allocations)
+  const raycaster = new T.Raycaster()
+  const rayNdc = new T.Vector2()
+  const aimPlane = new T.Plane(new T.Vector3(0, 0, 1), 0)
+  const aimHit = new T.Vector3()
+  const inspectTarget = new T.Vector3()
+
+  pitchFlags.update(0, 0, 0)
+  windVane.update(0, 0, 0, camera)
+  // Precompile shaders (including hidden trail, impactRing, weather particles & 3D wind vane) up front to prevent first-shot stutter.
+  renderer.shadowMap.needsUpdate = true
+  renderer.compile(scene, camera)
+  renderer.compile(windVane.scene, windVane.camera)
   function aimAt(clientX: number, clientY: number): Point | null {
-    const rect = host.getBoundingClientRect(),
-      ray = new T.Raycaster(),
-      hit = new T.Vector3()
-    ray.setFromCamera(
-      new T.Vector2((2 * (clientX - rect.left)) / rect.width - 1, 1 - (2 * (clientY - rect.top)) / rect.height),
-      camera,
-    )
-    return ray.ray.intersectPlane(new T.Plane(new T.Vector3(0, 0, 1), 0), hit)
-      ? { x: clamp(hit.x, -HALF, HALF), y: clamp(hit.y, R, HEIGHT) }
+    const rect = host.getBoundingClientRect()
+    rayNdc.set((2 * (clientX - rect.left)) / rect.width - 1, 1 - (2 * (clientY - rect.top)) / rect.height)
+    raycaster.setFromCamera(rayNdc, camera)
+    return raycaster.ray.intersectPlane(aimPlane, aimHit)
+      ? { x: clamp(aimHit.x, -AIM_HALF, AIM_HALF), y: clamp(aimHit.y, R, AIM_HEIGHT) }
       : null
   }
   return {
@@ -448,8 +537,25 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
       renderer.render(scene, camera)
     },
     path,
+    setPathVisible(visible: boolean) {
+      pathVisible = visible
+      syncPathVisibility()
+      revision++
+    },
     extras,
     canvas: renderer.domElement,
+    setVaneHost(el: HTMLElement | null) {
+      vaneHost = el
+      updateVaneBounds()
+      revision++
+    },
+    compile() {
+      shadowDirty = true
+      renderer.compile(scene, camera)
+    },
+    invalidateShadows() {
+      shadowDirty = true
+    },
     get revision() {
       return revision
     },
@@ -457,12 +563,14 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
     setEnvironment,
     setKeeperless(keeperless: boolean) {
       art.setKeeperVisible(!keeperless)
+      shadowDirty = true
       revision++
     },
     setSpot(x: number, z: number) {
       spotX = x
       spotZ = z
       customCam = false
+      shadowDirty = true
       resize()
     },
     inspect(value: Inspection) {
@@ -474,6 +582,7 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
       defending = keep
       customCam = false
       net.keeperView(keep)
+      shadowDirty = true
       resize()
     },
     draw(
@@ -489,29 +598,56 @@ export function createGround(host: HTMLElement, art: Awaited<ReturnType<typeof l
       art.pose(pose, run, spotX, spotZ, afterContact, pose.landed ?? 0)
       net.move(hit, sinceImpact)
       updateWeatherParticles(timeSec)
+      const ep = environmentPhysics(currentEnv)
+      pitchFlags.update(timeSec, ep.windX, ep.windZ)
+      windVane.update(timeSec, ep.windX, ep.windZ, camera)
       ball.position.set(p.x, p.y, p.z)
       ball.rotation.x = -p.z * 2
       if (inspecting !== 'play') {
         const obj = inspecting === 'player' ? art.kicker : inspecting === 'keeper' ? art.keeper : ball
-        const target = obj.position.clone()
-        if (inspecting !== 'ball') target.y += 0.01
+        inspectTarget.copy(obj.position)
+        if (inspecting !== 'ball') inspectTarget.y += 0.01
         const angle = turn + 0.22 + (inspecting === 'keeper' ? Math.PI : 0),
           r = inspecting === 'ball' ? 0.52 : 2.98
         camera.fov = inspecting === 'ball' ? 32 : 40
         camera.position.set(
-          target.x + Math.sin(angle) * r,
-          target.y + (inspecting === 'ball' ? 0.14 : 0.34),
-          target.z + Math.cos(angle) * r,
+          inspectTarget.x + Math.sin(angle) * r,
+          inspectTarget.y + (inspecting === 'ball' ? 0.14 : 0.34),
+          inspectTarget.z + Math.cos(angle) * r,
         )
-        camera.lookAt(target)
+        camera.lookAt(inspectTarget)
         camera.updateProjectionMatrix()
       }
+      const shadowSig = `${p.x.toFixed(2)}:${p.y.toFixed(2)}:${p.z.toFixed(2)}:${run.toFixed(3)}:${afterContact.toFixed(2)}:${pose.body.x.toFixed(2)}:${pose.body.y.toFixed(2)}:${art.keeper.visible ? 1 : 0}`
+      if (shadowDirty || shadowSig !== lastShadowPoseSig) {
+        lastShadowPoseSig = shadowSig
+        shadowDirty = false
+        renderer.shadowMap.needsUpdate = true
+      }
+      renderer.setScissorTest(false)
+      renderer.setViewport(0, 0, viewW, viewH)
       renderer.render(scene, camera)
+      if (inspecting === 'play' && vaneHost) {
+        if (vaneBox.w <= 0) updateVaneBounds()
+        if (vaneBox.w > 2 && vaneBox.h > 2) {
+          const prevAutoClear = renderer.autoClear
+          renderer.autoClear = false
+          renderer.clearDepth()
+          renderer.setScissorTest(true)
+          renderer.setViewport(vaneBox.x, vaneBox.y, vaneBox.w, vaneBox.h)
+          renderer.setScissor(vaneBox.x, vaneBox.y, vaneBox.w, vaneBox.h)
+          renderer.render(windVane.scene, windVane.camera)
+          renderer.setScissorTest(false)
+          renderer.autoClear = prevAutoClear
+        }
+      }
     },
     dispose() {
       ro.disconnect()
       scene.remove(art.objects, extras)
       venue.dispose()
+      pitchFlags.dispose()
+      windVane.dispose()
       art.dispose()
       scene.traverse((o) => {
         if (o instanceof T.Mesh || o instanceof T.Line || o instanceof T.Points) o.geometry.dispose()

@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import modelUrl from './art/matchday.glb?url'
 import type { Player } from '../../game/types.ts'
 import { assetUrl, distinctKit, inkOn, type ClubLook } from '../components.ts'
@@ -427,6 +428,153 @@ export async function loadMatchday(club: Team) {
       }
     })
   register(source)
+  const sharedBodyMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.68, metalness: 0.06 })
+  const sharedGloveMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.04 })
+  materials.add(sharedBodyMat)
+  materials.add(sharedGloveMat)
+
+  interface ColorSlice {
+    matName: string
+    startVert: number
+    vertCount: number
+    baseLinear: T.Color
+  }
+  interface BoneTemplate {
+    parentName: string
+    posAttr: T.BufferAttribute
+    normAttr: T.BufferAttribute
+    index: T.BufferAttribute | null
+    baseColors: Float32Array
+    slices: ColorSlice[]
+    castShadow: boolean
+  }
+
+  function buildBoneTemplate(node: T.Object3D, excludeMats: Set<string>, castShadow: boolean): BoneTemplate | null {
+    const meshes: T.Mesh[] = []
+    for (const child of node.children) {
+      if (child instanceof T.Mesh) {
+        const m = child.material as T.MeshStandardMaterial
+        if (!excludeMats.has(m.name)) meshes.push(child)
+      }
+    }
+    if (!meshes.length) return null
+    const geos: T.BufferGeometry[] = []
+    const slices: ColorSlice[] = []
+    let vertCursor = 0
+    for (const mesh of meshes) {
+      mesh.updateMatrix()
+      const g = mesh.geometry.clone()
+      g.applyMatrix4(mesh.matrix)
+      if (!g.attributes.normal) g.computeVertexNormals()
+      for (const attr of Object.keys(g.attributes)) {
+        if (attr !== 'position' && attr !== 'normal') g.deleteAttribute(attr)
+      }
+      const mat = mesh.material as T.MeshStandardMaterial
+      const vc = g.attributes.position.count
+      slices.push({ matName: mat.name, startVert: vertCursor, vertCount: vc, baseLinear: mat.color.clone() })
+      vertCursor += vc
+      geos.push(g)
+    }
+    const useIndexed = geos.every((g) => Boolean(g.index))
+    const normGeos = useIndexed ? geos : geos.map((g) => (g.index ? g.toNonIndexed() : g))
+    if (!useIndexed) {
+      let c = 0
+      for (let i = 0; i < normGeos.length; i++) {
+        const vc = normGeos[i].attributes.position.count
+        slices[i].startVert = c
+        slices[i].vertCount = vc
+        c += vc
+      }
+      vertCursor = c
+    }
+    const merged = mergeGeometries(normGeos, false)!
+    for (const g of geos) g.dispose()
+    if (!useIndexed) {
+      for (const g of normGeos) if (!geos.includes(g)) g.dispose()
+    }
+    geometries.add(merged)
+    const baseColors = new Float32Array(vertCursor * 3)
+    for (const s of slices) {
+      for (let i = s.startVert; i < s.startVert + s.vertCount; i++) {
+        baseColors[i * 3] = s.baseLinear.r
+        baseColors[i * 3 + 1] = s.baseLinear.g
+        baseColors[i * 3 + 2] = s.baseLinear.b
+      }
+    }
+    return {
+      parentName: node.name,
+      posAttr: merged.attributes.position as T.BufferAttribute,
+      normAttr: merged.attributes.normal as T.BufferAttribute,
+      index: merged.index,
+      baseColors,
+      slices,
+      castShadow,
+    }
+  }
+
+  const BONE_SHADOW_SET = new Set(['Athlete', 'Head', 'HipL', 'HipR', 'KneeL', 'KneeR', 'AnkleL', 'AnkleR', 'ShoulderL', 'ShoulderR', 'ElbowL', 'ElbowR'])
+  const athleteSrc = source.getObjectByName('Athlete')!
+  const EXCLUDE_SHIRT = new Set(['shirt'])
+  const athleteBoneTemplates: BoneTemplate[] = []
+  athleteSrc.traverse((n) => {
+    if (n.name.startsWith('Hair') || n.name === 'Beard') return
+    const tpl = buildBoneTemplate(n, EXCLUDE_SHIRT, BONE_SHADOW_SET.has(n.name))
+    if (tpl) athleteBoneTemplates.push(tpl)
+  })
+  const gloveTemplates: Record<'GloveL' | 'GloveR', BoneTemplate | null> = {
+    GloveL: buildBoneTemplate(source.getObjectByName('GloveL')!, new Set(), false),
+    GloveR: buildBoneTemplate(source.getObjectByName('GloveR')!, new Set(), false),
+  }
+
+  function applyMergedBoneTemplates(
+    root: T.Object3D,
+    templates: BoneTemplate[],
+    mat: T.Material,
+  ): { slices: ColorSlice[]; colors: Float32Array; colorAttr: T.BufferAttribute }[] {
+    const out: { slices: ColorSlice[]; colors: Float32Array; colorAttr: T.BufferAttribute }[] = []
+    for (const tpl of templates) {
+      const parent = tpl.parentName === root.name ? root : root.getObjectByName(tpl.parentName)
+      if (!parent) continue
+      // Remove original direct child meshes except textured shirt
+      for (const ch of [...parent.children]) {
+        if (ch instanceof T.Mesh && (ch.material as T.Material).name !== 'shirt') {
+          ch.removeFromParent()
+        }
+      }
+      const g = new T.BufferGeometry()
+      if (tpl.index) g.setIndex(tpl.index)
+      g.setAttribute('position', tpl.posAttr)
+      g.setAttribute('normal', tpl.normAttr)
+      const colors = tpl.baseColors.slice()
+      const colorAttr = new T.BufferAttribute(colors, 3)
+      g.setAttribute('color', colorAttr)
+      geometries.add(g)
+      const mesh = new T.Mesh(g, mat)
+      mesh.castShadow = tpl.castShadow
+      mesh.receiveShadow = false
+      parent.add(mesh)
+      out.push({ slices: tpl.slices, colors, colorAttr })
+    }
+    return out
+  }
+
+  function paintMergedColors(
+    bindings: { slices: ColorSlice[]; colors: Float32Array; colorAttr: T.BufferAttribute }[],
+    palette: Map<string, T.Color>,
+  ) {
+    for (const b of bindings) {
+      for (const s of b.slices) {
+        const col = palette.get(s.matName) ?? s.baseLinear
+        for (let i = s.startVert; i < s.startVert + s.vertCount; i++) {
+          b.colors[i * 3] = col.r
+          b.colors[i * 3 + 1] = col.g
+          b.colors[i * 3 + 2] = col.b
+        }
+      }
+      b.colorAttr.needsUpdate = true
+    }
+  }
+
   function part(name: string) {
     const original = source.getObjectByName(name)
     if (!original) throw Error('Missing matchday asset: ' + name)
@@ -435,8 +583,9 @@ export async function loadMatchday(club: Team) {
   function figure(isKeeper: boolean, initialClub: Team = club, initialBadge: CanvasImageSource = badge) {
     const root = part('Athlete'),
       mats = new Map<string, T.MeshStandardMaterial>()
+    const mergedBindings = applyMergedBoneTemplates(root, athleteBoneTemplates, sharedBodyMat)
     root.traverse((n) => {
-      if (n instanceof T.Mesh) {
+      if (n instanceof T.Mesh && n.material !== sharedBodyMat) {
         const m = n.material as T.MeshStandardMaterial
         if (!mats.has(m.name)) {
           const copy = m.clone()
@@ -444,8 +593,9 @@ export async function loadMatchday(club: Team) {
           materials.add(copy)
         }
         n.material = mats.get(m.name)!
-        n.castShadow = true
-        n.receiveShadow = true
+        const isHairOrBeard = Boolean(n.parent && (n.parent.name.startsWith('Hair') || n.parent.name === 'Beard'))
+        n.castShadow = !isHairOrBeard
+        n.receiveShadow = !isHairOrBeard
       }
     })
     const canvas = document.createElement('canvas')
@@ -456,6 +606,19 @@ export async function loadMatchday(club: Team) {
     fabric.colorSpace = T.SRGBColorSpace
     textures.add(fabric)
     mats.get('shirt')!.map = fabric
+    const initTone = isKeeper ? keeperColor(initialClub.color) : initialClub.color
+    const palette = new Map<string, T.Color>([
+      ['sleeve', new T.Color(initTone)],
+      ['trim', new T.Color(isKeeper ? initialClub.color : inkOn(initTone))],
+      ['sock', new T.Color(initTone)],
+      ['shorts', new T.Color(isKeeper ? '#182430' : initialClub.color).multiplyScalar(isKeeper ? 1 : 0.34)],
+      ['skin', new T.Color()],
+      ['hair', new T.Color()],
+      ['boot', new T.Color()],
+      ['bootAccent', new T.Color()],
+      ['bootSole', new T.Color()],
+    ])
+    mats.get('trim')?.color.set(isKeeper ? initialClub.color : inkOn(initTone))
 
     const bandMat = new T.MeshStandardMaterial({
       color: '#f5f8fc',
@@ -464,7 +627,6 @@ export async function loadMatchday(club: Team) {
     })
     materials.add(bandMat)
 
-    const gloveTrimMats: T.MeshStandardMaterial[] = []
     const head = root.getObjectByName('Head')!,
       glbHairs = Array.from({ length: GLB_HAIR_COUNT }, (_, i) => root.getObjectByName('Hair' + i)!),
       extraHairs = buildProceduralHairStyles(mats.get('hair')!, bandMat, (g) => {
@@ -480,26 +642,28 @@ export async function loadMatchday(club: Team) {
       elbows = ['L', 'R'].map((s) => root.getObjectByName('Elbow' + s)!)
     for (const eh of extraHairs) {
       eh.visible = false
+      eh.traverse((n) => {
+        if (n instanceof T.Mesh) {
+          n.castShadow = false
+          n.receiveShadow = false
+        }
+      })
       head.add(eh)
     }
+    const gloveTrimCol = new T.Color(initialClub.color)
+    const glovePalette = new Map<string, T.Color>([['trim', gloveTrimCol]])
+    const gloveBindings: ReturnType<typeof applyMergedBoneTemplates> = []
     const gloves = isKeeper
-      ? ['L', 'R'].map((s) => {
-          root.getObjectByName('Hand' + s)!.visible = false
-          const g = part('Glove' + s)
-          // Match glove cuff accent cleanly to club color
-          g.traverse((n) => {
-            if (n instanceof T.Mesh) {
-              const m = (n.material as T.MeshStandardMaterial).clone()
-              materials.add(m)
-              if (m.name === 'trim') {
-                m.color.set(initialClub.color)
-                gloveTrimMats.push(m)
-              }
-              n.material = m
-              n.castShadow = true
-              n.receiveShadow = true
-            }
-          })
+      ? (['GloveL', 'GloveR'] as const).map((gName) => {
+          const side = gName.slice(-1)
+          root.getObjectByName('Hand' + side)!.visible = false
+          const g = part(gName)
+          const tpl = gloveTemplates[gName]
+          if (tpl) {
+            const gBindings = applyMergedBoneTemplates(g, [tpl], sharedGloveMat)
+            paintMergedColors(gBindings, glovePalette)
+            gloveBindings.push(...gBindings)
+          }
           return g
         })
       : []
@@ -511,11 +675,15 @@ export async function loadMatchday(club: Team) {
 
     function applyColorsAndAppearance(targetClub: Team, targetBadge: CanvasImageSource, p?: Wearer) {
       const tone = isKeeper ? keeperColor(targetClub.color) : targetClub.color
-      mats.get('sleeve')!.color.set(tone)
-      mats.get('trim')!.color.set(isKeeper ? targetClub.color : inkOn(tone))
-      mats.get('sock')!.color.set(tone)
-      mats.get('shorts')!.color.set(isKeeper ? '#182430' : targetClub.color).multiplyScalar(isKeeper ? 1 : 0.34)
-      for (const gm of gloveTrimMats) gm.color.set(targetClub.color)
+      palette.get('sleeve')!.set(tone)
+      palette.get('trim')!.set(isKeeper ? targetClub.color : inkOn(tone))
+      palette.get('sock')!.set(tone)
+      palette.get('shorts')!.set(isKeeper ? '#182430' : targetClub.color).multiplyScalar(isKeeper ? 1 : 0.34)
+      mats.get('trim')?.color.set(isKeeper ? targetClub.color : inkOn(tone))
+      if (gloveBindings.length) {
+        gloveTrimCol.set(targetClub.color)
+        paintMergedColors(gloveBindings, glovePalette)
+      }
 
       tailor(ctx, targetClub, p, isKeeper, targetBadge)
       fabric.needsUpdate = true
@@ -526,12 +694,14 @@ export async function loadMatchday(club: Team) {
         isKeeper,
       )
 
-      mats.get('skin')!.color.set(app.skinHex)
-      mats.get('hair')!.color.set(app.hairColorHex)
+      palette.get('skin')!.set(app.skinHex)
+      palette.get('hair')!.set(app.hairColorHex)
+      palette.get('boot')!.set(app.boot.main)
+      palette.get('bootAccent')!.set(app.boot.accent)
+      palette.get('bootSole')!.set(app.boot.sole)
+      paintMergedColors(mergedBindings, palette)
+      mats.get('hair')?.color.set(app.hairColorHex)
       bandMat.color.set(app.bandColorHex)
-      mats.get('boot')!.color.set(app.boot.main)
-      mats.get('bootAccent')!.color.set(app.boot.accent)
-      mats.get('bootSole')!.color.set(app.boot.sole)
 
       root.scale.set(app.scaleXZ, app.scaleY, app.scaleXZ)
       // Counter-scale head X/Z slightly when body build is wide/lean so head & hair stay naturally proportioned
@@ -550,11 +720,7 @@ export async function loadMatchday(club: Team) {
       `${c.name}|${c.color}|${p?.id ?? ''}|${p?.name ?? ''}|${p?.number ?? ''}|${p?.height ?? ''}|${p?.appearanceId ?? ''}|${p?.country ?? ''}`
 
     // Initialize default kit colors right away
-    const initTone = isKeeper ? keeperColor(initialClub.color) : initialClub.color
-    mats.get('sleeve')!.color.set(initTone)
-    mats.get('trim')!.color.set(isKeeper ? initialClub.color : inkOn(initTone))
-    mats.get('sock')!.color.set(initTone)
-    mats.get('shorts')!.color.set(isKeeper ? '#182430' : initialClub.color).multiplyScalar(isKeeper ? 1 : 0.34)
+    paintMergedColors(mergedBindings, palette)
 
     function dress(p?: Wearer) {
       if (p === current) return
@@ -602,6 +768,8 @@ export async function loadMatchday(club: Team) {
       const m = (n.material as T.MeshStandardMaterial).clone()
       materials.add(m)
       n.material = m
+      n.castShadow = m.name !== 'print'
+      n.receiveShadow = m.name !== 'print'
       ballBaseColors.set(m, m.color.clone())
       if (m.name === 'print') {
         m.color.set(club.color)
@@ -631,7 +799,7 @@ export async function loadMatchday(club: Team) {
     for (const g of keeper.gloves) g.visible = visible
   }
   async function spawnKitFigure(kitClub: Team, wearer?: Wearer) {
-    const kitBadge = await clubBadge(kitClub)
+    const kitBadge = kitClub.name === club.name && kitClub.color === club.color ? badge : await clubBadge(kitClub)
     const fig = figure(false, kitClub, kitBadge)
     fig.dress(wearer)
     return fig
@@ -665,6 +833,10 @@ export async function loadMatchday(club: Team) {
     fig.root.updateMatrixWorld(true)
   }
 
+  let lastKickerIdleKey = ''
+  let lastKeeperIdleKey = ''
+  let prevKeeperVisible = true
+
   function pose(
     k: ReturnType<typeof keeperAt>,
     run: number,
@@ -675,86 +847,110 @@ export async function loadMatchday(club: Team) {
   ) {
     // --- STRIKER ---
     const sc = kicker.root.scale.y
-    const aimYaw = Math.atan2(-spotX, spotZ)
-    const settle = afterContact > 0 ? clamp(afterContact / 0.54) : 0
-    const settleEase = settle * (2 - settle)
-    const approachX = spotX - 0.14 - 0.04 * clamp(run / 0.82) + 0.06 * settleEase
-    const approachZ = spotZ + 0.22 + 1.66 * (1 - run) - 0.34 * settleEase
-    const runLift = run > 0 && run < 0.96 ? Math.abs(Math.sin(4 * Math.PI * run)) * 0.035 : 0
-    kicker.root.position.set(approachX, 0.96 * sc, approachZ)
+    const kickerIdleKey = run <= 0.001 && afterContact <= 0 ? `${spotX.toFixed(3)}:${spotZ.toFixed(3)}:${sc.toFixed(3)}` : ''
+    if (!kickerIdleKey || kickerIdleKey !== lastKickerIdleKey) {
+      lastKickerIdleKey = kickerIdleKey
+      const aimYaw = Math.atan2(-spotX, spotZ)
+      const settle = afterContact > 0 ? clamp(afterContact / 0.54) : 0
+      const settleEase = settle * (2 - settle)
+      const approachX = spotX - 0.14 - 0.04 * clamp(run / 0.82) + 0.06 * settleEase
+      const approachZ = spotZ + 0.22 + 1.66 * (1 - run) - 0.34 * settleEase
+      const runLift = run > 0 && run < 0.96 ? Math.abs(Math.sin(4 * Math.PI * run)) * 0.035 : 0
+      kicker.root.position.set(approachX, 0.96 * sc, approachZ)
 
-    if (run <= 0.001) {
-      const rootX = -0.05
-      kicker.root.rotation.set(rootX, 0.12 + aimYaw * 0.65, 0, 'YXZ')
-      kicker.legs[0].rotation.set(0.11, 0, -0.05)
-      kicker.knees[0].rotation.set(-0.18, 0, 0)
-      kicker.ankles[0].rotation.set(-(rootX + 0.11 - 0.18), 0, 0.05)
-      kicker.legs[1].rotation.set(-0.14, 0, 0.06)
-      kicker.knees[1].rotation.set(-0.2, 0, 0)
-      kicker.ankles[1].rotation.set(-(rootX - 0.14 - 0.2) * 0.85, 0, -0.06)
-      kicker.arms[0].rotation.set(0.12, 0, -0.14)
-      kicker.elbows[0].rotation.set(0.46, 0, 0)
-      kicker.arms[1].rotation.set(-0.08, 0, 0.14)
-      kicker.elbows[1].rotation.set(0.5, 0, 0)
-      plantFeetOnTurf(kicker, 0)
-    } else if (run < 0.78) {
-      const u = run / 0.78
-      const stride = Math.sin(3.5 * Math.PI * u)
-      const rootX = -0.14
-      kicker.root.rotation.set(rootX, 0.12 * (1 - u), -0.05 * stride, 'YXZ')
-      kicker.legs[0].rotation.set(0.44 * stride, 0, -0.04)
-      kicker.legs[1].rotation.set(-0.44 * stride, 0, 0.04)
-      kicker.knees[0].rotation.set(-0.14 - 0.56 * Math.max(0, -stride), 0, 0)
-      kicker.knees[1].rotation.set(-0.14 - 0.56 * Math.max(0, stride), 0, 0)
-      kicker.ankles[0].rotation.set(-0.12, 0, 0)
-      kicker.ankles[1].rotation.set(-0.12, 0, 0)
-      kicker.arms[0].rotation.set(-0.42 * stride, 0, -0.18)
-      kicker.arms[1].rotation.set(0.42 * stride, 0, 0.18)
-      kicker.elbows[0].rotation.set(0.85, 0, 0)
-      kicker.elbows[1].rotation.set(0.85, 0, 0)
-      plantFeetOnTurf(kicker, runLift)
-    } else if (afterContact <= 0) {
-      const w = clamp((run - 0.78) / 0.22)
-      const swing = w < 0.35 ? -0.62 * (w / 0.35) : -0.62 + 1.56 * ((w - 0.35) / 0.65)
-      const rootX = -0.15 + 0.11 * w
-      kicker.root.rotation.set(rootX, -0.14 * w, 0.13 * w, 'YXZ')
-      kicker.legs[0].rotation.set(0.15, 0, -0.06)
-      kicker.knees[0].rotation.set(-0.24, 0, 0)
-      kicker.ankles[0].rotation.set(-(rootX + 0.15 - 0.24), 0, 0.06)
-      kicker.legs[1].rotation.set(swing, 0, 0.08)
-      kicker.knees[1].rotation.set(w < 0.5 ? -0.66 : -0.66 * (1 - (w - 0.5) * 1.4), 0, 0)
-      kicker.ankles[1].rotation.set(-0.22, 0, 0)
-      kicker.arms[0].rotation.set(0.32, 0, -0.45 - 0.3 * w)
-      kicker.arms[1].rotation.set(-0.38 * w, 0, 0.28)
-      kicker.elbows[0].rotation.set(0.55, 0, 0)
-      kicker.elbows[1].rotation.set(0.65, 0, 0)
-      plantFeetOnTurf(kicker, 0)
-    } else {
-      // Smooth post-strike follow-through: kicking leg swings down into a balanced forward step + idle breathing
-      const breathe = afterContact > 0.54 ? Math.sin((afterContact - 0.54) * 2.8) * 0.018 : 0
-      const rootX = -0.04 * (1 - settleEase) - 0.03 * settleEase + breathe * 0.5
-      const rootY = -0.14 * (1 - settleEase) + aimYaw * 0.45 * settleEase
-      const rootZ = 0.13 * (1 - settleEase)
-      kicker.root.rotation.set(rootX, rootY, rootZ, 'YXZ')
+      if (run <= 0.001) {
+        const rootX = -0.05
+        kicker.root.rotation.set(rootX, 0.12 + aimYaw * 0.65, 0, 'YXZ')
+        kicker.legs[0].rotation.set(0.11, 0, -0.05)
+        kicker.knees[0].rotation.set(-0.18, 0, 0)
+        kicker.ankles[0].rotation.set(-(rootX + 0.11 - 0.18), 0, 0.05)
+        kicker.legs[1].rotation.set(-0.14, 0, 0.06)
+        kicker.knees[1].rotation.set(-0.2, 0, 0)
+        kicker.ankles[1].rotation.set(-(rootX - 0.14 - 0.2) * 0.85, 0, -0.06)
+        kicker.arms[0].rotation.set(0.12, 0, -0.14)
+        kicker.elbows[0].rotation.set(0.46, 0, 0)
+        kicker.arms[1].rotation.set(-0.08, 0, 0.14)
+        kicker.elbows[1].rotation.set(0.5, 0, 0)
+        plantFeetOnTurf(kicker, 0)
+      } else if (run < 0.78) {
+        const u = run / 0.78
+        const startEase = clamp(u / 0.22)
+        const startBlend = startEase * startEase * (3 - 2 * startEase)
+        const plantRaw = clamp((u - 0.68) / 0.32)
+        const plantBlend = plantRaw * plantRaw * (3 - 2 * plantRaw)
+        const runGain = startBlend * (1 - plantBlend)
+        const stride = Math.sin(3.5 * Math.PI * u)
+        const runVal = (ready: number, mid: number, plant: number) =>
+          (ready + (mid - ready) * startBlend) * (1 - plantBlend) + plant * plantBlend
 
-      const hipL = 0.15 * (1 - settleEase) + 0.18 * settleEase
-      const kneeL = -0.24 * (1 - settleEase) - 0.2 * settleEase
-      kicker.legs[0].rotation.set(hipL, 0, -0.06)
-      kicker.knees[0].rotation.set(kneeL, 0, 0)
-      kicker.ankles[0].rotation.set(-(rootX + hipL + kneeL), 0, 0.06)
+        const rootX = runVal(-0.05, -0.14, -0.15)
+        const rootY = (0.12 + aimYaw * 0.65) * (1 - startBlend) + 0.12 * (1 - u) * runGain
+        const rootZ = -0.05 * stride * runGain
+        kicker.root.rotation.set(rootX, rootY, rootZ, 'YXZ')
 
-      // Right kicking leg lowers smoothly from +0.94 rad high follow-through down onto the turf (-0.14 rad forward stance)
-      const hipR = 0.94 * (1 - settleEase) - 0.14 * settleEase
-      const kneeR = -0.198 * (1 - settleEase) - 0.22 * settleEase - Math.sin(settle * Math.PI) * 0.24
-      kicker.legs[1].rotation.set(hipR, 0, 0.07)
-      kicker.knees[1].rotation.set(kneeR, 0, 0)
-      kicker.ankles[1].rotation.set(-0.22 * (1 - settleEase) - (rootX + hipR + kneeR) * 0.85 * settleEase, 0, -0.05)
+        kicker.legs[0].rotation.set(runVal(0.11, 0.44 * stride, 0.15), 0, -0.05 - 0.01 * plantBlend)
+        kicker.legs[1].rotation.set(runVal(-0.14, -0.44 * stride, 0), 0, 0.06 + 0.02 * plantBlend)
+        kicker.knees[0].rotation.set(runVal(-0.18, -0.14 - 0.56 * Math.max(0, -stride), -0.24), 0, 0)
+        kicker.knees[1].rotation.set(runVal(-0.2, -0.14 - 0.56 * Math.max(0, stride), -0.66), 0, 0)
+        kicker.ankles[0].rotation.set(runVal(0.12, -0.12, 0.24), 0, 0.05 * (1 - startBlend) + 0.06 * plantBlend)
+        kicker.ankles[1].rotation.set(runVal(0.3315, -0.12, -0.22), 0, -0.06 * (1 - startBlend))
 
-      kicker.arms[0].rotation.set(0.32 * (1 - settleEase) + (0.08 + breathe) * settleEase, 0, -0.75 * (1 - settleEase) - 0.15 * settleEase)
-      kicker.arms[1].rotation.set(-0.38 * (1 - settleEase) - (0.06 - breathe) * settleEase, 0, 0.28 * (1 - settleEase) + 0.15 * settleEase)
-      kicker.elbows[0].rotation.set(0.55 * (1 - settleEase) + 0.44 * settleEase, 0, 0)
-      kicker.elbows[1].rotation.set(0.65 * (1 - settleEase) + 0.48 * settleEase, 0, 0)
-      plantFeetOnTurf(kicker, 0)
+        kicker.arms[0].rotation.set(
+          runVal(0.12, -0.42 * stride, 0.32),
+          0,
+          runVal(-0.14, -0.18, -0.45),
+        )
+        kicker.arms[1].rotation.set(
+          runVal(-0.08, 0.42 * stride, 0),
+          0,
+          runVal(0.14, 0.18, 0.28),
+        )
+        kicker.elbows[0].rotation.set(runVal(0.46, 0.85, 0.55), 0, 0)
+        kicker.elbows[1].rotation.set(runVal(0.5, 0.85, 0.65), 0, 0)
+        plantFeetOnTurf(kicker, runLift * runGain)
+      } else if (afterContact <= 0) {
+        const w = clamp((run - 0.78) / 0.22)
+        const swing = w < 0.35 ? -0.62 * (w / 0.35) : -0.62 + 1.56 * ((w - 0.35) / 0.65)
+        const rootX = -0.15 + 0.11 * w
+        kicker.root.rotation.set(rootX, -0.14 * w, 0.13 * w, 'YXZ')
+        kicker.legs[0].rotation.set(0.15, 0, -0.06)
+        kicker.knees[0].rotation.set(-0.24, 0, 0)
+        kicker.ankles[0].rotation.set(-(rootX + 0.15 - 0.24), 0, 0.06)
+        kicker.legs[1].rotation.set(swing, 0, 0.08)
+        kicker.knees[1].rotation.set(w < 0.5 ? -0.66 : -0.66 * (1 - (w - 0.5) * 1.4), 0, 0)
+        kicker.ankles[1].rotation.set(-0.22, 0, 0)
+        kicker.arms[0].rotation.set(0.32, 0, -0.45 - 0.3 * w)
+        kicker.arms[1].rotation.set(-0.38 * w, 0, 0.28)
+        kicker.elbows[0].rotation.set(0.55, 0, 0)
+        kicker.elbows[1].rotation.set(0.65, 0, 0)
+        plantFeetOnTurf(kicker, 0)
+      } else {
+        // Smooth post-strike follow-through: kicking leg swings down into a balanced forward step + idle breathing
+        const breathe = afterContact > 0.54 ? Math.sin((afterContact - 0.54) * 2.8) * 0.018 : 0
+        const rootX = -0.04 * (1 - settleEase) - 0.03 * settleEase + breathe * 0.5
+        const rootY = -0.14 * (1 - settleEase) + aimYaw * 0.45 * settleEase
+        const rootZ = 0.13 * (1 - settleEase)
+        kicker.root.rotation.set(rootX, rootY, rootZ, 'YXZ')
+
+        const hipL = 0.15 * (1 - settleEase) + 0.18 * settleEase
+        const kneeL = -0.24 * (1 - settleEase) - 0.2 * settleEase
+        kicker.legs[0].rotation.set(hipL, 0, -0.06)
+        kicker.knees[0].rotation.set(kneeL, 0, 0)
+        kicker.ankles[0].rotation.set(-(rootX + hipL + kneeL), 0, 0.06)
+
+        // Right kicking leg lowers smoothly from +0.94 rad high follow-through down onto the turf (-0.14 rad forward stance)
+        const hipR = 0.94 * (1 - settleEase) - 0.14 * settleEase
+        const kneeR = -0.198 * (1 - settleEase) - 0.22 * settleEase - Math.sin(settle * Math.PI) * 0.24
+        kicker.legs[1].rotation.set(hipR, 0, 0.07)
+        kicker.knees[1].rotation.set(kneeR, 0, 0)
+        kicker.ankles[1].rotation.set(-0.22 * (1 - settleEase) - (rootX + hipR + kneeR) * 0.85 * settleEase, 0, -0.05)
+
+        kicker.arms[0].rotation.set(0.32 * (1 - settleEase) + (0.08 + breathe) * settleEase, 0, -0.75 * (1 - settleEase) - 0.15 * settleEase)
+        kicker.arms[1].rotation.set(-0.38 * (1 - settleEase) - (0.06 - breathe) * settleEase, 0, 0.28 * (1 - settleEase) + 0.15 * settleEase)
+        kicker.elbows[0].rotation.set(0.55 * (1 - settleEase) + 0.44 * settleEase, 0, 0)
+        kicker.elbows[1].rotation.set(0.65 * (1 - settleEase) + 0.48 * settleEase, 0, 0)
+        plantFeetOnTurf(kicker, 0)
+      }
     }
 
     poseKeeper(k, keeperLand)
@@ -762,6 +958,23 @@ export async function loadMatchday(club: Team) {
 
   function poseKeeper(k: ReturnType<typeof keeperAt>, keeperLand = 0) {
     // --- GOALKEEPER ---
+    if (!keeper.root.visible) {
+      prevKeeperVisible = false
+      return
+    }
+    const keeperIdleKey =
+      Math.abs(k.body.x) < 0.002 &&
+      Math.abs(k.body.y - 1.06) < 0.002 &&
+      keeperLand === 0 &&
+      Math.abs(k.left.x + 0.34) < 0.01 &&
+      Math.abs(k.right.x - 0.34) < 0.01 &&
+      prevKeeperVisible
+        ? `${keeper.root.scale.y.toFixed(3)}:${k.left.y.toFixed(3)}:${k.right.y.toFixed(3)}`
+        : ''
+    prevKeeperVisible = true
+    if (keeperIdleKey && keeperIdleKey === lastKeeperIdleKey) return
+    lastKeeperIdleKey = keeperIdleKey
+
     const diveMag = clamp(Math.max(Math.abs(k.body.x) / 1.35, keeperLand))
     const rootX = -0.14 * (1 - diveMag)
     const sideSign = Math.sign(k.body.x) || 1
@@ -873,6 +1086,8 @@ export async function loadMatchday(club: Team) {
     dress(s?: Wearer, g?: Wearer) {
       kicker.dress(s)
       keeper.dress(g)
+      lastKickerIdleKey = ''
+      lastKeeperIdleKey = ''
     },
     dispose() {
       for (const g of geometries) g.dispose()

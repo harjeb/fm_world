@@ -1,15 +1,15 @@
 import './training.css'
-import { createHud, shotHud } from './hud.ts'
+import { createHud, renderPlayerAttrChips, shotHud } from './hud.ts'
 import { lockSetPieceFrame } from './frame-lock.ts'
 import { attachCameraControls } from './camera-controls.ts'
 import { attrRating } from '../../game/scale.ts'
 import type { Player } from '../../game/types.ts'
 import {
+  AIM_HALF,
+  AIM_HEIGHT,
   clamp,
   fromKeeperPad,
   GLOVE_Z,
-  HALF,
-  HEIGHT,
   keeperAt,
   meter,
   postKeeperPose,
@@ -43,10 +43,10 @@ import {
   type WallShift,
 } from '../../game/penalty/freekick.ts'
 import {
-  ENVIRONMENT_LIST,
   ENVIRONMENT_PRESETS,
   type PitchEnvironment,
 } from '../../game/penalty/environment.ts'
+import { bindEnvControls, ENV_SELECT_HTML } from './env-controls.ts'
 import { createGround } from './scene.ts'
 import { loadMatchday, type Team } from './matchday.ts'
 import { finishBall, netImpact, POST_DURATION, SETTLE, settleNonGoalBall, type Impact } from '../../game/penalty/net.ts'
@@ -106,20 +106,6 @@ function fkAbility(striker?: Player, keeper?: Player, headerMate?: Player): Free
   return s
 }
 
-function ratingTier(score: number) {
-  return score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'base'
-}
-function renderRatings(host: HTMLElement, rows: [string, number][]) {
-  host.innerHTML =
-    `<span class="ratings-title">定位球评分</span>` +
-    rows
-      .map(
-        ([label, score]) =>
-          `<span class="rating-chip" data-tier="${ratingTier(score)}" style="--score:${score}%"><span>${label}</span><b>${score}</b></span>`,
-      )
-      .join('')
-}
-
 export async function openFreeKickLab(
   roster: readonly Player[],
   club: Team,
@@ -154,19 +140,20 @@ export async function openFreeKickLab(
     <p class="call" role="status" data-tone="info"></p>
     <div class="ratings" aria-live="polite"></div>
     <div class="settings">
-      <label><span>训练模式</span><select class="role"><option value="kick">我来主罚（有人墙+门将）</option><option value="open">无门将练习（保留人墙）</option><option value="empty">无门将无人墙（纯空门）</option><option value="keep">我来防守（布人墙+扑救）</option></select></label>
+      <label><span>训练模式</span><select class="role"><option value="kick">我来主罚（有人墙+门将）</option><option value="open">无门将练习（保留人墙）</option><option value="empty">无门将无人墙（纯空门）</option></select></label>
       <label><span>球位选择</span><select class="fk-spot"></select></label>
       <label><span>主罚球员</span><select class="striker"></select></label>
       <label><span>踢法 / 战术</span><select class="fk-style"></select></label>
       <label><span>弧度旋向</span><select class="fk-curve"></select></label>
       <label><span>人墙动作</span><select class="fk-wall-action"></select></label>
       <label><span>人墙站位</span><select class="fk-wall-shift"><option value="0">标准封近角</option><option value="-1">向左微移半步</option><option value="1">向右微移半步</option></select></label>
-      <label><span>球场环境</span><select class="env"></select></label>
+      ${ENV_SELECT_HTML}
     </div>
     <footer class="lab-foot">
       <div class="lab-actions">
         <button class="go" type="button" data-phase="ready"></button>
         <button class="replay" type="button" hidden>重放动画</button>
+        <label class="trail-toggle" hidden><input type="checkbox" class="show-trail" /><span>显示轨迹线</span></label>
       </div>
       <small class="lab-note">${stageCtx ? '活动关卡 · 配合破门同样计过关' : '支持进球回放与拖拽移动视角 · 可切换无门将/人墙与全环境'}</small>
     </footer>`
@@ -231,6 +218,7 @@ export async function openFreeKickLab(
     return
   }
   const view = ground
+  view.setVaneHost(hud.vaneEl)
 
   // Spawn 4 wall defenders + 1 draft-stopper lying defender + 1 box teammate + 1 box marker
   const oppKit: Team = { name: '防守人墙', color: club.color.toLowerCase() === '#24588a' ? '#2c6b56' : '#24588a' }
@@ -252,6 +240,7 @@ export async function openFreeKickLab(
 
   for (const wf of wallFigures) view.extras.add(wf.root)
   view.extras.add(lieFigure.root, mateFigure.root, markerFigure.root)
+  view.compile()
 
   pitch.hidden = false
   el('.settings').hidden = false
@@ -264,8 +253,7 @@ export async function openFreeKickLab(
     styleSel = el<HTMLSelectElement>('.fk-style'),
     curveSel = el<HTMLSelectElement>('.fk-curve'),
     wallActSel = el<HTMLSelectElement>('.fk-wall-action'),
-    wallShiftSel = el<HTMLSelectElement>('.fk-wall-shift'),
-    envSelect = el<HTMLSelectElement>('.env')
+    wallShiftSel = el<HTMLSelectElement>('.fk-wall-shift')
 
   const strikers = roster.filter((p) => !p.positions.GK),
     keepers = roster.filter((p) => p.positions.GK > 0)
@@ -274,14 +262,11 @@ export async function openFreeKickLab(
   options(styleSel, (Object.keys(FREEKICK_STYLES) as FreeKickStyle[]).map((k) => [k, FREEKICK_STYLES[k].label]))
   options(curveSel, (Object.keys(CURVE_OPTIONS) as CurveOption[]).map((k) => [k, CURVE_OPTIONS[k].label]))
   options(wallActSel, (Object.keys(WALL_ACTIONS) as WallAction[]).map((k) => [k, WALL_ACTIONS[k]]))
-  options(envSelect, ENVIRONMENT_LIST.map((e) => [e.id, `${e.label}（${e.subtitle}）`]))
 
   if (stageCtx) {
-    envSelect.value = stageCtx.env.id in ENVIRONMENT_PRESETS ? stageCtx.env.id : 'standard'
-    envSelect.disabled = true
     spotSel.value = stageCtx.spotId
     spotSel.disabled = true
-    role.value = stageCtx.wallless ? 'empty' : stageCtx.keeperless ? 'open' : stageCtx.role
+    role.value = stageCtx.wallless ? 'empty' : stageCtx.keeperless ? 'open' : 'kick'
     role.disabled = true
     if (stageCtx.aiWallAction && stageCtx.role !== 'keep') {
       wallActSel.value = stageCtx.aiWallAction
@@ -321,11 +306,21 @@ export async function openFreeKickLab(
     bounds = fkBand(style, ability, currentEnv),
     impact: Impact | null = null,
     replaying = false,
-    replayOrigin = 0
+    replayOrigin = 0,
+    pendingFlightOrigin = false
 
   const camCtrl = attachCameraControls(d, pitch, stage, view, () => phase, ctrl.signal)
   const sightEl = pitch.querySelector<HTMLElement>('.pk-sight')
   const replayBtn = el<HTMLButtonElement>('.replay')
+  const trailToggle = el<HTMLLabelElement>('.trail-toggle')
+  const trailCheck = el<HTMLInputElement>('.show-trail')
+  trailCheck.addEventListener(
+    'change',
+    () => {
+      view.setPathVisible(trailCheck.checked)
+    },
+    opts,
+  )
   replayBtn.addEventListener(
     'click',
     () => {
@@ -347,12 +342,19 @@ export async function openFreeKickLab(
     activePointer = null
   }
 
+  let lastWallPoseKey = ''
   function poseWallAndBox(flightTime: number) {
     const wg = wallGeometry(spot, wallShift)
     const jumpLift =
       !wallless && (wallAction === 'jump' || wallAction === 'lie') && flightTime > 0.02
         ? Math.max(0, Math.sin(clamp(flightTime / 0.58) * Math.PI)) * 0.46
         : 0
+    const showBoxPair = style === 'loft_pass' || spot.id === 'far_flank'
+    const mateRunIn = showBoxPair && flightTime > 0 && shot ? clamp(flightTime / shot.time) : 0
+    const poseKey = `${spot.id}|${wallShift}|${wallless}|${wallAction}|${showBoxPair}|${jumpLift.toFixed(3)}|${mateRunIn.toFixed(3)}|${flightTime > 0 && shot?.style === 'loft_pass' ? flightTime.toFixed(3) : ''}`
+    if (poseKey === lastWallPoseKey) return
+    lastWallPoseKey = poseKey
+    view.invalidateShadows()
     for (let i = 0; i < wallFigures.length; i++) {
       const wf = wallFigures[i]
       if (wallless || i >= wg.count) {
@@ -389,7 +391,6 @@ export async function openFreeKickLab(
     }
 
     // Back-post teammate & defender for loft_pass or far_flank
-    const showBoxPair = style === 'loft_pass' || spot.id === 'far_flank'
     mateFigure.root.visible = showBoxPair
     markerFigure.root.visible = showBoxPair
     if (showBoxPair) {
@@ -418,11 +419,15 @@ export async function openFreeKickLab(
     outcomePlan = null
     dive = null
     replaying = false
+    pendingFlightOrigin = false
     origin = performance.now()
     clearPad()
     camCtrl.reset()
     replayBtn.hidden = true
-    currentEnv = stageCtx?.env ?? (ENVIRONMENT_PRESETS[envSelect.value] ?? ENVIRONMENT_PRESETS.standard)
+    trailToggle.hidden = true
+    trailCheck.checked = false
+    view.setPathVisible(false)
+    currentEnv = envCtrl.read()
     defend = role.value === 'keep'
     keeperless = role.value === 'open' || role.value === 'empty'
     wallless = role.value === 'empty' || Boolean(stageCtx?.wallless)
@@ -437,26 +442,11 @@ export async function openFreeKickLab(
     ability = fkAbility(currentStriker, currentKeeper, headerMatePlayer)
     bounds = fkBand(style, ability, currentEnv)
 
-    const rating = (n: number) => Math.round(n * 100)
-    renderRatings(
+    renderPlayerAttrChips(
       el('.ratings'),
-      defend
-        ? [
-            ['扑救反应', rating(ability.reflexes)],
-            ['爆发', rating(ability.acceleration)],
-            ['手控', rating(ability.handling)],
-          ]
-        : style === 'loft_pass'
-          ? [
-              ['传球视野', rating(0.6 * ability.passing + 0.4 * ability.vision)],
-              ['队友跑位', rating(ability.teammateOffBall)],
-              ['队友头球', rating(ability.teammateHeading)],
-            ]
-          : [
-              ['射术', rating(ability.shooting)],
-              ['弧线视野', rating(0.5 * ability.passing + 0.5 * ability.vision)],
-              ['力量', rating(ability.strength)],
-            ],
+      currentStriker,
+      keeperless ? undefined : currentKeeper,
+      '球员属性',
     )
     view.dress(currentStriker, currentKeeper)
     view.setSpot(spot.x, spot.z)
@@ -490,7 +480,7 @@ export async function openFreeKickLab(
             ? '挑传后点配合：瞄准后点队友区域并锁定绿区，由队友冲顶完成破门！'
             : keeperless
               ? '无门将模式：尽情测试 18m/s 狂风绕人墙、电梯球下坠与钻墙底贴地斩。'
-              : '拖动门内准星，结合风向与弧度绕过人墙或钻起跳人墙脚下。',
+              : '拖动准星（可拖到门框外预判风偏与弧线），结合风向绕过人墙或钻起跳人墙脚下。',
       'info',
     )
   }
@@ -503,7 +493,8 @@ export async function openFreeKickLab(
     },
     opts,
   )
-  for (const sel of [role, spotSel, strikerSel, curveSel, wallActSel, wallShiftSel, envSelect]) {
+  const envCtrl = bindEnvControls(d, reset, ctrl.signal, stageCtx?.env)
+  for (const sel of [role, spotSel, strikerSel, curveSel, wallActSel, wallShiftSel]) {
     sel.addEventListener('change', () => reset(), opts)
   }
 
@@ -551,10 +542,14 @@ export async function openFreeKickLab(
       dive = keeperless ? null : planFreeKickKeeperDive(shot, ability, rnd)
     }
     replayBtn.hidden = true
+    trailToggle.hidden = true
+    trailCheck.checked = false
+    view.setPathVisible(false)
     replaying = false
     camCtrl.setReplayReady(false)
     outcomePlan = resolveCurrent()
     origin = performance.now()
+    pendingFlightOrigin = true
     phase = 'flight'
     go.disabled = true
     go.dataset.phase = 'flight'
@@ -630,7 +625,7 @@ export async function openFreeKickLab(
       e.preventDefault()
       if (defend) commitDive(...dir)
       else if (phase === 'ready')
-        aim = { x: clamp(aim.x + 0.16 * dir[0], -HALF, HALF), y: clamp(aim.y + 0.16 * dir[1], R, HEIGHT) }
+        aim = { x: clamp(aim.x + 0.16 * dir[0], -AIM_HALF, AIM_HALF), y: clamp(aim.y + 0.16 * dir[1], R, AIM_HEIGHT) }
     },
     opts,
   )
@@ -651,11 +646,17 @@ export async function openFreeKickLab(
 
   let lastAim: Point | null = null,
     lastPhase: Phase | null = null,
-    lastRevision = -1
+    lastRevision = -1,
+    lastIdleWeatherAt = 0
 
   function tick() {
     frame = requestAnimationFrame(tick)
     if (paused !== null) return
+    const now = performance.now()
+    if (pendingFlightOrigin) {
+      pendingFlightOrigin = false
+      if (!dive) origin = performance.now()
+    }
     elapsed = clock()
     if (phase === 'power') hud.value(meter(elapsed, bounds.cycle))
     let animT = -2
@@ -697,6 +698,9 @@ export async function openFreeKickLab(
         }
         replayBtn.hidden = false
         replayBtn.textContent = isGoal ? '重放进球' : '重放动画'
+        trailToggle.hidden = false
+        trailCheck.checked = false
+        view.setPathVisible(false)
         camCtrl.setReplayReady(true)
         const mappedHudResult = isGoal
           ? '进球'
@@ -748,17 +752,18 @@ export async function openFreeKickLab(
     const netMoving = !!impact && sinceImpact >= -0.2 && sinceImpact < SETTLE
     const postMoving =
       phase === 'done' && (replaying || (elapsed - lead() - stopAt < POST_DURATION + 0.12))
-    const weatherAnimating = currentEnv.weather !== 'clear'
-    if (
+    const weatherAnimating = currentEnv.weather !== 'clear' || currentEnv.windSpeed > 0.1
+    const idleWeatherOnly =
       !netMoving &&
       !postMoving &&
-      !weatherAnimating &&
       phase !== 'flight' &&
+      phase !== 'power' &&
       lastPhase === phase &&
       lastAim === aim &&
       lastRevision === view.revision
-    )
-      return
+    if (idleWeatherOnly && !weatherAnimating) return
+    if (idleWeatherOnly && now - lastIdleWeatherAt < 22) return
+    lastIdleWeatherAt = now
     lastPhase = netMoving || postMoving ? null : phase
     lastAim = aim
     lastRevision = view.revision

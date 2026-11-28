@@ -109,6 +109,37 @@ export const ENVIRONMENT_PRESETS: Record<string, PitchEnvironment> = {
 
 export const ENVIRONMENT_LIST: readonly PitchEnvironment[] = Object.values(ENVIRONMENT_PRESETS)
 
+export const WIND_SPEED_OPTIONS: readonly { speed: number; tier: string }[] = [
+  { speed: 0, tier: '无风' },
+  { speed: 4, tier: '微风' },
+  { speed: 8, tier: '和风' },
+  { speed: 11, tier: '清风' },
+  { speed: 14, tier: '劲风' },
+  { speed: 16, tier: '强风' },
+  { speed: 18, tier: '狂风' },
+  { speed: 22, tier: '极限妖风' },
+]
+
+export function buildCustomEnvironment(opts: {
+  windDir: WindCompass
+  windSpeed: number
+  weather: WeatherId
+  surface: SurfaceId
+}): PitchEnvironment {
+  const speed = Math.max(0, Math.min(22, Math.round(opts.windSpeed)))
+  const dir = WIND_DIRECTIONS[opts.windDir] ?? WIND_DIRECTIONS.S
+  const windText = speed > 0 ? `${dir.label} ${speed}m/s` : '无风'
+  return {
+    id: 'custom',
+    label: '自定义球场',
+    subtitle: `${windText} · ${WEATHER_LABELS[opts.weather]} · ${SURFACE_LABELS[opts.surface]}`,
+    windDir: opts.windDir in WIND_DIRECTIONS ? opts.windDir : 'S',
+    windSpeed: speed,
+    weather: opts.weather,
+    surface: opts.surface,
+  }
+}
+
 /** One unified environment per season for 3D set-piece events (S3 starts with standard night pitch). */
 const SEASON_ENV_ROTATION = ['standard', 'sahara', 'blizzard', 'monsoon', 'gale', 'winter_tailwind'] as const
 

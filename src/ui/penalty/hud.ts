@@ -1,5 +1,8 @@
-import { clamp, type band, type Result, type Zone, type Point } from '../../game/penalty/practice.ts'
+import { clamp, STANDARD, type band, type Result, type Zone, type Point } from '../../game/penalty/practice.ts'
 import { environmentHudSummary, type PitchEnvironment } from '../../game/penalty/environment.ts'
+import type { AttrKey, Player } from '../../game/types.ts'
+import { caOf } from '../../game/ca.ts'
+import { attrRating, attrStorage, displayAttr } from '../../game/rating.ts'
 import './hud.css'
 
 // Screen-space broadcast HUD. Never intercepts pointer input; target math stays on the 3D goal plane.
@@ -10,10 +13,15 @@ export const shotHud = `<div class="pk-hud" data-state="aim" data-mode="kick">
     <span class="pk-banner-detail"></span>
   </div>
   <div class="pk-env" aria-hidden="true" data-weather="clear">
-    <svg class="pk-wind-icon" viewBox="-10 -10 20 20"><path d="M0 -7L4.5 5 0 2.2 -4.5 5Z" fill="currentColor"/></svg>
-    <span class="pk-env-wind"></span>
-    <span class="pk-banner-sep"></span>
-    <span class="pk-env-detail"></span>
+    <div class="pk-vane-box" title="3D 实时风向标"></div>
+    <div class="pk-env-info">
+      <div class="pk-env-top">
+        <svg class="pk-wind-icon" viewBox="-10 -10 20 20"><path d="M0 -7L4.5 5 0 2.2 -4.5 5Z" fill="currentColor"/></svg>
+        <span class="pk-env-wind"></span>
+        <span class="pk-env-badge"></span>
+      </div>
+      <span class="pk-env-detail"></span>
+    </div>
   </div>
   <div class="pk-toast" aria-hidden="true" hidden>
     <strong class="pk-toast-main"></strong>
@@ -39,7 +47,7 @@ export const shotHud = `<div class="pk-hud" data-state="aim" data-mode="kick">
           <div class="pk-grad-full"></div>
           <div class="pk-grad-veil"></div>
           <div class="pk-grad-sheen"></div>
-          <i class="pk-cap" aria-hidden="true"></i>
+          <div class="pk-cap-track"><i class="pk-cap" aria-hidden="true"></i></div>
         </div>
       </div>
       <div class="pk-bounds" aria-hidden="true">
@@ -47,7 +55,7 @@ export const shotHud = `<div class="pk-hud" data-state="aim" data-mode="kick">
         <i class="pk-bound-span"></i>
         <i class="pk-bound pk-bound-lo"></i>
       </div>
-      <i class="pk-needle" aria-hidden="true"></i>
+      <div class="pk-needle-track"><i class="pk-needle" aria-hidden="true"></i></div>
     </div>
     <div class="pk-readout" aria-hidden="true">
       <b class="pk-value">00</b>
@@ -65,36 +73,92 @@ function outcomeTone(result: Result, defend: boolean): OutcomeTone {
   return defend ? 'miss' : 'goal'
 }
 
+export function renderPlayerAttrChips(
+  host: HTMLElement,
+  striker?: Player,
+  keeper?: Player,
+  title = '主罚属性',
+) {
+  const mainChip = (p: Player | undefined, key: AttrKey, label: string, gk: boolean) => {
+    const raw = p ? p.attrs[key] : attrStorage(key, (STANDARD[key as keyof typeof STANDARD] ?? 0.55) * 100, gk)
+    const value = Math.round(displayAttr(key, raw, gk))
+    const pct = clamp(attrRating(key, raw, gk) / 100) * 100
+    const tier = value >= 1000 ? 'hi' : value >= 650 ? 'mid' : 'base'
+    return { label, value, pct, tier }
+  }
+  const chips = [
+    mainChip(striker, 'shooting', '射术', false),
+    mainChip(striker, 'strength', '力量', false),
+    mainChip(striker, 'passing', '传球', false),
+  ]
+  if (striker) {
+    const ca = Math.round(caOf(striker.attrs, striker.positions.GK > 0))
+    chips.push({
+      label: 'CA',
+      value: ca,
+      pct: clamp(ca / 1000) * 100,
+      tier: ca >= 450 ? 'hi' : ca >= 260 ? 'mid' : 'base',
+    })
+  }
+  if (keeper) {
+    chips.push(mainChip(keeper, 'reflexes', '门将反应', true))
+    chips.push(mainChip(keeper, 'handling', '门将手控', true))
+  }
+  host.innerHTML =
+    `<span class="ratings-title">${title}</span>` +
+    chips
+      .map(
+        (c) =>
+          `<span class="rating-chip" data-tier="${c.tier}" style="--score:${c.pct.toFixed(1)}%"><span>${c.label}</span><b>${c.value}</b></span>`,
+      )
+      .join('')
+}
+
 export function createHud(parent: HTMLElement) {
   const root = parent.querySelector<HTMLElement>('.pk-hud')!,
     gauge = root.querySelector<HTMLElement>('.pk-gauge')!,
+    veil = root.querySelector<HTMLElement>('.pk-grad-veil')!,
+    capTrack = root.querySelector<HTMLElement>('.pk-cap-track')!,
+    needleTrack = root.querySelector<HTMLElement>('.pk-needle-track')!,
     sight = root.querySelector<SVGSVGElement>('.pk-sight')!,
     num = root.querySelector('.pk-value')!,
     label = root.querySelector('.pk-label')!,
     bannerTag = root.querySelector('.pk-banner-tag')!,
     bannerDetail = root.querySelector('.pk-banner-detail')!,
     envPill = root.querySelector<HTMLElement>('.pk-env')!,
+    vaneEl = root.querySelector<HTMLElement>('.pk-vane-box')!,
     windIcon = root.querySelector<SVGElement>('.pk-wind-icon')!,
     envWind = root.querySelector('.pk-env-wind')!,
+    envBadge = root.querySelector('.pk-env-badge')!,
     envDetail = root.querySelector('.pk-env-detail')!,
     toast = root.querySelector<HTMLElement>('.pk-toast')!,
     toastMain = root.querySelector('.pk-toast-main')!,
     toastSub = root.querySelector('.pk-toast-sub')!
 
   let last = -1
+  let lastNorm = -1
+  let lastSightX = NaN
+  let lastSightY = NaN
 
   function value(power: number) {
-    const pct = 100 * clamp(power),
-      rounded = Math.round(pct)
-    gauge.style.setProperty('--pk-power', `${pct}%`)
+    const norm = clamp(power),
+      q = Math.round(norm * 500) / 500
+    if (q !== lastNorm) {
+      lastNorm = q
+      const remPct = ((1 - q) * 100).toFixed(2)
+      veil.style.transform = `scaleY(${(1 - q).toFixed(4)})`
+      capTrack.style.transform = `translate3d(0, ${remPct}%, 0)`
+      needleTrack.style.transform = `translate3d(0, ${remPct}%, 0)`
+    }
+    const rounded = Math.round(norm * 100)
     if (rounded !== last) {
       num.textContent = String(rounded).padStart(2, '0')
-      gauge.setAttribute('aria-valuenow', String(rounded))
       last = rounded
     }
   }
 
   return {
+    vaneEl,
     reset(visible: boolean, defend: boolean, b: ReturnType<typeof band>) {
       root.hidden = !visible
       root.dataset.mode = defend ? 'keep' : 'kick'
@@ -109,6 +173,7 @@ export function createHud(parent: HTMLElement) {
       gauge.style.setProperty('--pk-lo', `${lo * 100}%`)
       gauge.style.setProperty('--pk-hi', `${hi * 100}%`)
       value(0)
+      gauge.setAttribute('aria-valuenow', '0')
     },
     meta(tag: string, detail: string) {
       bannerTag.textContent = tag
@@ -120,6 +185,10 @@ export function createHud(parent: HTMLElement) {
       envPill.dataset.wind = info.hasWind ? 'active' : 'calm'
       windIcon.style.transform = `rotate(${info.screenDeg}deg)`
       envWind.textContent = info.windText
+      const spd = Math.round(env.windSpeed)
+      const tier = !info.hasWind ? '无风' : spd >= 15 ? '狂风' : spd >= 10 ? '劲风' : '微风'
+      envPill.dataset.windTier = !info.hasWind ? 'calm' : spd >= 15 ? 'gale' : spd >= 10 ? 'strong' : 'breeze'
+      envBadge.textContent = tier
       envDetail.textContent = info.detailText
     },
     outcome(result: Result | null, defend: boolean, sub = '') {
@@ -139,6 +208,7 @@ export function createHud(parent: HTMLElement) {
     value,
     lock(power: number, zone: Zone) {
       value(power)
+      gauge.setAttribute('aria-valuenow', String(Math.round(100 * clamp(power))))
       root.dataset.state = 'lock'
       root.dataset.zone = zone === '合适' ? 'good' : zone === '欠力' || zone === '过力' ? 'bad' : 'near'
       label.textContent = zone
@@ -148,8 +218,12 @@ export function createHud(parent: HTMLElement) {
       else delete root.dataset.drag
     },
     locate(p: Point) {
-      sight.style.left = `${p.x}px`
-      sight.style.top = `${p.y}px`
+      const rx = Math.round(p.x * 2) / 2
+      const ry = Math.round(p.y * 2) / 2
+      if (rx === lastSightX && ry === lastSightY) return
+      lastSightX = rx
+      lastSightY = ry
+      sight.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`
     },
   }
 }

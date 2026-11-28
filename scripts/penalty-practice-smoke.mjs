@@ -125,29 +125,47 @@ try {
   await click('.penalty-lab .go')
   await wait('document.querySelector(".go").textContent === "再练一球"')
   assert.match(await evaluate('document.querySelector(".penalty-lab .call").textContent'), /力度/)
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .trail-toggle").hidden'), false)
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .show-trail").checked'), false)
+  await click('.penalty-lab .show-trail')
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .show-trail").checked'), true)
   assert.equal(await evaluate('document.querySelector(".penalty-lab .replay").hidden'), false)
   assert.equal(await evaluate('document.querySelector(".penalty-lab .cam-presets").hidden'), false)
   await click('.penalty-lab [data-preset="behind_goal"]')
   await click('.penalty-lab .replay')
   await sleep(180)
+  assert.equal(await evaluate('document.querySelector(\'.penalty-lab .role option[value="keep"]\')'), null)
+  await evaluate(`(() => {
+    for (const [cls, val] of [['.env-wind-dir', 'E'], ['.env-wind-speed', '16'], ['.env-weather', 'rain'], ['.env-surface', 'snow']]) {
+      const el = document.querySelector('.penalty-lab ' + cls);
+      el.value = val;
+      el.dispatchEvent(new Event('change'));
+    }
+  })()`)
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .pk-env-wind").textContent'), '东风 16m/s')
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .pk-env-detail").textContent'), '倾盆暴雨 · 积雪球场')
   await evaluate(
-    'const role=document.querySelector(".penalty-lab .role");role.value="keep";role.dispatchEvent(new Event("change"))',
+    'const role=document.querySelector(".penalty-lab .role");role.value="open";role.dispatchEvent(new Event("change"))',
   )
+  await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+  // Verify aiming reticle can move outside the goalframe for wind compensation
+  const sightBefore = await evaluate('document.querySelector(".penalty-lab .pk-sight").getBoundingClientRect().left')
+  await evaluate(`(() => {
+    const dlg = document.querySelector('.penalty-lab');
+    for (let i = 0; i < 20; i++) dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  })()`)
+  await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+  const sightAfter = await evaluate('document.querySelector(".penalty-lab .pk-sight").getBoundingClientRect().left')
+  assert.ok(sightAfter > sightBefore + 30, `Expected reticle to move outside goalframe, moved ${sightAfter - sightBefore}px`)
   await click('.penalty-lab .go')
-  const { x, y } = await evaluate(
-    '(()=>{const r=document.querySelector(".penalty-lab .pad").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()',
-  )
-  for (const [type, points] of [
-    ['touchStart', [{ x, y }]],
-    ['touchMove', [{ x: x + 28, y: y - 20 }]],
-    ['touchEnd', []],
-  ])
-    await send('Input.dispatchTouchEvent', { type, touchPoints: points })
+  await sleep(320)
+  await click('.penalty-lab .go')
   await wait('document.querySelector(".go").textContent === "再练一球"')
-  assert.match(await evaluate('document.querySelector(".penalty-lab .call").textContent'), /手套/)
-  await click('.penalty-lab .repeat')
-  await wait('document.querySelector(".go").textContent === "再练一球"')
-  assert.match(await evaluate('document.querySelector(".penalty-lab .call").textContent'), /留在中路/)
+  assert.match(await evaluate('document.querySelector(".penalty-lab .call").textContent'), /力度/)
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .trail-toggle").hidden'), false)
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .show-trail").checked'), false)
+  await click('.penalty-lab .show-trail')
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .show-trail").checked'), true)
   await click('.penalty-lab .leave')
   await wait('!document.querySelector(".penalty-lab")')
   assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), false)
@@ -184,6 +202,26 @@ try {
   assert.ok(pcRect.gh >= 460, `Expected PC 3D pitch height >= 460px, got ${pcRect.gh}`)
   await click('.penalty-lab .leave')
   await wait('!document.querySelector(".penalty-lab")')
+  // Verify Season Events Hub: concise UI, 1-book reward, 3-stage limit badge, and direct next-stage button
+  await click('[data-nav="events"]')
+  await wait('!!document.querySelector("#event-striker-select")')
+  const eventsText = await evaluate('document.body.innerText')
+  assert.ok(eventsText.includes('彩书 ×1'), 'Expected single rainbow book reward')
+  assert.ok(!eventsText.includes('仅点球'), 'Should not display 仅点球 hint')
+  assert.ok(!eventsText.includes('无门将空门大目标'), 'Should not display 无门将空门大目标 hint')
+  await click('[data-action="event-start-stage"][data-stage="1"]')
+  await wait('!!document.querySelector(".penalty-lab canvas") && !document.querySelector(".penalty-lab .go").hidden')
+  await click('.penalty-lab .go')
+  await sleep(360)
+  await click('.penalty-lab .go')
+  await wait('!document.querySelector(".penalty-lab .next-stage").hidden')
+  assert.match(await evaluate('document.querySelector(".penalty-lab .next-stage").textContent'), /下一关（第 2 关）/)
+  await click('.penalty-lab .next-stage')
+  await wait('document.querySelector("#penalty-title").textContent.includes("第 2 关")')
+  await click('.penalty-lab .leave')
+  await wait('!document.querySelector(".penalty-lab")')
+  await click('[data-nav="challenge"]')
+  await wait('!!document.querySelector("[data-action=\\"penalty-training\\"]")')
   await evaluate(
     `const get=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(type,...args){return type==='webgl2'?null:get.call(this,type,...args)}`,
   )

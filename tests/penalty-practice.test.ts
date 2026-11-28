@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { ENVIRONMENT_PRESETS } from '../src/game/penalty/environment.ts'
 import {
+  AIM_HALF,
+  AIM_HEIGHT,
   ballAt,
   band,
   fromKeeperPad,
@@ -11,6 +14,7 @@ import {
   meter,
   planPenaltyKeeperDive,
   postKeeperPose,
+  powerCycle,
   R,
   resolve,
   SPOT,
@@ -45,6 +49,9 @@ describe('3D penalty practice', () => {
     expect(band('snap', a).center).toBeGreaterThan(band('push', a).center)
     expect(band('drive', a).center).toBeGreaterThan(band('snap', a).center)
     expect(band('drive', expert).center + band('drive', expert).green).toBeLessThan(1)
+    expect(powerCycle(1)).toBeGreaterThan(powerCycle(0.5))
+    expect(powerCycle(0.5)).toBeGreaterThan(powerCycle(0))
+    expect(powerCycle(0.55)).toBeLessThan(1.5)
     expect([0, b.cycle / 2, b.cycle].map((t) => meter(t, b.cycle))).toEqual([0, 1, 0])
     const snap = makeShot('snap', true, aim, band('snap', a).center, a, 42),
       straight = { ...snap, curve: 0 }
@@ -124,5 +131,19 @@ describe('3D penalty practice', () => {
     expect(midAir.landed).toBe(0)
     expect(landed.body.y).toBeCloseTo(0.26, 1)
     expect(landed.landed).toBe(1)
+  })
+  it('allows aiming outside the goalframe so crosswind drift can bend shots back inside', () => {
+    expect(AIM_HALF).toBeGreaterThan(HALF)
+    expect(AIM_HEIGHT).toBeGreaterThan(HEIGHT)
+    // Aiming inside left half without compensating blows wide in 16m/s East gale
+    const uncompensated = makeShot('push', false, { x: -2.0, y: 1.2 }, band('push', a, ENVIRONMENT_PRESETS.gale).center, a, 7, ENVIRONMENT_PRESETS.gale)
+    expect(resolve(uncompensated, null, a, { keeperless: true }).result).toBe('偏出')
+    // Aiming outside right goalpost misses in calm weather, but bends cleanly back into goal in East gale
+    const outsideAim = { x: HALF + 1.0, y: 1.2 }
+    const calm = makeShot('push', false, outsideAim, band('push', a).center, a, 7, ENVIRONMENT_PRESETS.standard)
+    expect(resolve(calm, null, a, { keeperless: true }).result).toBe('偏出')
+    const gale = makeShot('push', false, outsideAim, band('push', a, ENVIRONMENT_PRESETS.gale).center, a, 7, ENVIRONMENT_PRESETS.gale)
+    expect(gale.target.x).toBeLessThan(HALF - 0.5)
+    expect(resolve(gale, null, a, { keeperless: true }).result).toBe('进球')
   })
 })

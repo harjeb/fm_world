@@ -86,6 +86,7 @@ export type UIState = {
   seasonCupTab: import('../game/season-cups.ts').SeasonCupId
   /** 赛季活动页当前选中的模式（null 时默认取本赛季主打活动）。 */
   seasonEventMode: import('../game/events/season-events.ts').SeasonEventMode | null
+  eventStrikerId: string | null
   draftThemePreview: import('../game/events/draft-cup.ts').DraftPoolThemeId | null
   draftSwapPlayerId: string | null
   draftChosenBookId: import('../game/types.ts').SkillBookId | null
@@ -274,6 +275,7 @@ export const ui: UIState = {
   cupPreviewId: null,
   challengeDivision: null,
   seasonEventMode: null,
+  eventStrikerId: null,
   draftThemePreview: null,
   draftSwapPlayerId: null,
   draftChosenBookId: null,
