@@ -580,9 +580,12 @@ export function rolloverOwnerlessTeams(
   const freshTeams = buildOwnerlessTeams(nextWorld, seed)
   const out: Record<string, AITeam> = {}
   const claimedIds = new Set<string>(excludedPlayerIds)
-  const buildAITeam = (club: WorldClub, players: Player[]): AITeam => {
+  const buildAITeam = (club: WorldClub, players: Player[], signingFilter?: (player: Player) => boolean): AITeam => {
     const ai = aiClubs?.[club.squadKey ?? club.id]
-    const squad = ai ? mergeSignings(ai, players) : players
+    const mergeSource = ai && signingFilter && ai.signings.length
+      ? { ...ai, signings: ai.signings.filter(signingFilter) }
+      : ai
+    const squad = mergeSource ? mergeSignings(mergeSource, players) : players
     if (ai) equipAICards(ai, squad)
     const lineup = autoFillLineup(squad, club.formationId, club.tactics)
     applyAITacticsToLineup(lineup, {
@@ -605,14 +608,16 @@ export function rolloverOwnerlessTeams(
       out[club.id] = fresh
       continue
     }
+    const claimedBeforeClub = new Set(claimedIds)
+    const targetStars = new Set(club.starPlayerIds)
+    const allowSigning = (p: Player) => !claimedBeforeClub.has(p.id) && (!isRealStar(p) || targetStars.has(p.id))
     const prev = previousTeams[club.id]
     if (!prev?.players?.length) {
       const available = fresh.players.filter((p) => !claimedIds.has(p.id))
-      out[club.id] = buildAITeam(club, available.length >= MIN_SQUAD ? available : fresh.players)
+      out[club.id] = buildAITeam(club, available.length >= MIN_SQUAD ? available : fresh.players, allowSigning)
       for (const p of out[club.id].players) claimedIds.add(p.id)
       continue
     }
-    const targetStars = new Set(club.starPlayerIds)
     const kept: Player[] = []
     const keptIds = new Set<string>()
     const keptNames = new Set<string>()
@@ -663,7 +668,8 @@ export function rolloverOwnerlessTeams(
       if (dropIndex < 0) break
       kept.splice(dropIndex, 1)
     }
-    out[club.id] = buildAITeam(club, kept)
+    out[club.id] = buildAITeam(club, kept, allowSigning)
+    for (const p of out[club.id].players) claimedIds.add(p.id)
   }
   return out
 }
@@ -2124,7 +2130,12 @@ export function healInjuriesByMs(injuries: GameState['injuries'], deltaMs: numbe
   }
 }
 
-export function advanceWorldSeason(game: GameState, now = Date.now(), protectedClubs: ReadonlySet<string> = new Set(), fillMarket = true): { ok: boolean; error?: string } {
+export function advanceWorldSeason(
+  game: GameState,
+  now = Date.now(),
+  protectedClubs: ReadonlySet<string> = new Set(),
+  fillMarket = true,
+): { ok: boolean; error?: string; survivedAITeams?: Record<string, AITeam> } {
   if (!game.world) return { ok: false, error: '世界数据不存在' }
   if (game.activeMatch || !game.season.finished) return { ok: false, error: '赛季尚未结束或比赛进行中' }
   syncPlayerDivision(game)
@@ -2137,6 +2148,11 @@ export function advanceWorldSeason(game: GameState, now = Date.now(), protectedC
   retireAndRegen(game)
   expireContracts(game)
   refillClubStars(game.world, game, protectedClubs)
+  // 在重建新赛季赛区名单前先快照经 retireAndRegen 老化/退役后的全部 AI 原班名单：
+  // 联机全服换季需要完整保留所有级别（冠联/精英/先锋）的 AI 培养成果，单机换季也需保留本分区存量 AI 阵容。
+  const survivedAITeams: Record<string, AITeam> = Object.fromEntries(
+    (game.aiTeams ?? []).map((team) => [team.id, team]),
+  )
   // 自由市场保持至少 250 人；不足时从储备补入。
   while (fillMarket && game.freeStars.length < 250 && (game.reserveStars?.length ?? 0) > 0) game.freeStars.push(game.reserveStars!.shift()!)
   const world = game.world
@@ -2165,8 +2181,21 @@ export function advanceWorldSeason(game: GameState, now = Date.now(), protectedC
   playerDivision = world.playerDivisionId
   const next = world.divisions.find((division) => division.divisionId === playerDivision)!
   game.season = next
-  const teams = buildWorldDivisionTeams(world, playerDivision, splitSeed(game.seed, `world-teams-${world.seasonIndex}`), { roster: game.roster, lineup: game.lineup, reserved: game.freeStars }, game.aiClubs)
-  game.aiTeams = teams.aiTeams
+  if (fillMarket) {
+    const teamSeed = splitSeed(game.seed, `world-teams-${world.seasonIndex}`)
+    const nextAiIds = new Set((next.clubIds ?? []).filter((id) => id !== 'player'))
+    const excluded = new Set<string>([
+      ...game.roster.map((p) => p.id),
+      ...game.freeStars.map((p) => p.id),
+      ...(game.market?.listings.map((listing) => listing.player.id) ?? []),
+    ])
+    const skipIds = new Set<string>(world.clubs.filter((club) => !nextAiIds.has(club.id)).map((club) => club.id))
+    const rolledTeams = rolloverOwnerlessTeams(world, teamSeed, survivedAITeams, game.aiClubs, excluded, skipIds)
+    game.aiTeams = (next.clubIds ?? [])
+      .filter((id) => id !== 'player')
+      .map((id) => rolledTeams[id])
+      .filter((team): team is AITeam => !!team)
+  }
   // 签入的人已经并进新赛季名单，账本不再重复合并；同时按新赛季级别发放商店技能书并核对球星守恒。
   for (const state of Object.values(game.aiClubs ?? {})) state.signings = []
   grantAllAISeasonShopBooks(world, game.aiClubs, game.seed)
@@ -2181,7 +2210,7 @@ export function advanceWorldSeason(game: GameState, now = Date.now(), protectedC
       allowUnloadedClubStars: true,
     })
   }
-  game.clubName = teams.playerTeam.name
+  game.clubName = clubById(world, 'player').name
   const repaired = repairLineup(game.roster, game.lineup)
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
   game.economy = economyOf(game)
@@ -2189,7 +2218,7 @@ export function advanceWorldSeason(game: GameState, now = Date.now(), protectedC
   evaluateAndRollBoardSeason(game, oldBoardContext)
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
   ensurePve(game)
-  return { ok: true }
+  return { ok: true, survivedAITeams }
 }
 
 function divisionForClub(base: WorldState, clubId: string): SeasonState {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ELEVEN_SQUAD_SIZE } from '../src/game/eleven.ts'
-import { createWorldGame, payWorldWages, d2ClubChoices, createOwnerlessWorld, createWorldGameFromWorld, advanceOwnerlessWorld, buildOwnerlessTeams, rolloverOwnerlessTeams, worldTransferTeams } from '../src/game/world.ts'
-import { seedAIClubs, equipAICards, playerCa } from '../src/game/ai-club.ts'
+import { advanceWorldSeason, createWorldGame, payWorldWages, d2ClubChoices, createOwnerlessWorld, createWorldGameFromWorld, advanceOwnerlessWorld, buildOwnerlessTeams, expandWorldConference, ownerlessWorldFromClub, rolloverOwnerlessTeams, worldForClub, worldTransferTeams } from '../src/game/world.ts'
+import { catchUpExpansionAIClub, createAIClub, equipAICards, playerCa, recoverWipedAITeamCards, seedAIClubs } from '../src/game/ai-club.ts'
+import { lineupRating } from '../src/game/club-rating.ts'
 import { createSeason, startLeagueMatch, startNextSeason, updateSeasonTable } from '../src/game/season.ts'
 import { seasonEndAt, seasonStartForRound } from '../src/game/calendar.ts'
 import { aiTransferOffers, buyFreeAgent, joinRoster, releasePlayer, renewContract, sellerSquadError, signWorldClubPlayer, transferWindowOpen, playerMarketValue } from '../src/game/market.ts'
@@ -290,5 +291,87 @@ describe('三级共享世界', () => {
     expect(keptStar).toBeDefined()
     expect(playerCa(keptRandom!)).toBeGreaterThanOrEqual(randomCaBefore - 1)
     expect(playerCa(keptStar!)).toBeGreaterThanOrEqual(starCaBefore - 1)
+  })
+
+  it('精英联赛扩充南北双区换季时，全服存量 AI 球队（含精英/冠联）保留培养战力不重置，新增扩编队自动补齐战力', () => {
+    // 1. 构造含 4 个先锋赛区（触发精英联赛单区 → 南北双区扩充）的共享世界
+    const ownerless = createOwnerlessWorld(202633)
+    expandWorldConference(ownerless.world, 202634)
+    expandWorldConference(ownerless.world, 202635)
+    const aiClubs = seedAIClubs(ownerless.world, 202633)
+    const s1Teams = buildOwnerlessTeams(ownerless.world, 202633, aiClubs)
+
+    // 模拟精英联赛存量 AI 球队经多季培养达到高战力（~10,000+）且球员年轻不退役
+    const d1Club = ownerless.world.clubs.find((c) => c.tier === 'division1')!
+    const d1TeamBefore = s1Teams[d1Club.id]
+    for (const p of d1TeamBefore.players) {
+      p.age = 23
+      if (p.era === 'random') {
+        for (const key of Object.keys(p.attrs) as (keyof typeof p.attrs)[]) {
+          p.attrs[key] = Math.min(99, p.attrs[key] + 30)
+        }
+      }
+    }
+    equipAICards(aiClubs[d1Club.id], d1TeamBefore.players)
+    aiClubs[d1Club.id].trained = 180
+    const d1RatingBefore = lineupRating(d1TeamBefore.players, d1TeamBefore.lineup)
+    const trackedRandom = d1TeamBefore.players.find((p) => p.era === 'random')!
+    const trackedRandomCa = playerCa(trackedRandom)
+
+    // 模拟全服 representative（在先锋联赛）执行 advanceWorldSeason(..., fillMarket=false)
+    const repId = ownerless.world.clubs.find((c) => c.tier === 'division2')!.id
+    const rep = createWorldGameFromWorld(ownerless.world, repId, 202633, ownerless.world.seasonStartedAt, [], [])
+    rep.world = worldForClub(ownerless.world, repId)
+    rep.season = rep.world.divisions.find((d) => d.clubIds?.includes('player'))!
+    rep.aiTeams = Object.entries(s1Teams).filter(([id]) => id !== repId).map(([, team]) => structuredClone(team))
+    finishSeason(rep)
+
+    const rolled = advanceWorldSeason(rep, seasonEndAt(ownerless.world.seasonStartedAt) + 1, new Set(), false)
+    expect(rolled.ok).toBe(true)
+    // 关键回归断言：advanceWorldSeason 必须完整返回全服各级别（包括精英联赛与冠军联赛）的 survivedAITeams，不被本分区重建覆盖
+    expect(rolled.survivedAITeams?.[d1Club.id]).toBeDefined()
+    expect(Object.keys(rolled.survivedAITeams ?? {}).length).toBeGreaterThanOrEqual(ownerless.world.clubs.length - 1)
+
+    const nextWorld = ownerlessWorldFromClub(rep.world!, repId)
+    const nextD1Divs = nextWorld.divisions.filter((d) => d.tier === 'division1')
+    expect(nextD1Divs.length).toBe(2)
+
+    // 用 survivedAITeams 滚动全服球队，验证存量精英 AI 球队战力与随机主力培养卡完整保留
+    for (const club of nextWorld.clubs) {
+      if (!aiClubs[club.id]) aiClubs[club.id] = createAIClub(club, 202633 + club.id.length)
+    }
+    const nextTeams = rolloverOwnerlessTeams(nextWorld, 999888, rolled.survivedAITeams!, aiClubs)
+    const d1TeamAfter = nextTeams[d1Club.id]
+    expect(d1TeamAfter).toBeDefined()
+    const keptRandom = d1TeamAfter.players.find((p) => p.id === trackedRandom.id)
+    expect(keptRandom).toBeDefined()
+    expect(playerCa(keptRandom!)).toBeGreaterThanOrEqual(trackedRandomCa - 1)
+    expect(lineupRating(d1TeamAfter.players, d1TeamAfter.lineup)).toBeGreaterThanOrEqual(d1RatingBefore - 50)
+
+    // 2. 验证新增的精英联赛扩编球队（如 d1_21）经 catchUpExpansionAIClub 后战力显著提升，不再停留在原始 1 季白板
+    const expandedClub = nextWorld.clubs.find((c) => c.tier === 'division1' && !s1Teams[c.id])!
+    expect(expandedClub).toBeDefined()
+    const expandedTeam = nextTeams[expandedClub.id]
+    const expandedState = aiClubs[expandedClub.id]
+    const expandedRatingBefore = lineupRating(expandedTeam.players, expandedTeam.lineup)
+    catchUpExpansionAIClub(expandedState, expandedClub, expandedTeam, 3, 202633)
+    const expandedRatingAfter = lineupRating(expandedTeam.players, expandedTeam.lineup)
+    expect(expandedState.trained).toBeGreaterThan(100)
+    expect(expandedRatingAfter).toBeGreaterThan(expandedRatingBefore + 400)
+
+    // 3. 验证 recoverWipedAITeamCards 能识别并恢复被旧版换季重置的存量 AI 球队，且严格幂等
+    const wipedClub = nextWorld.clubs.find((c) => c.id === d1Club.id)!
+    const wipedFreshTeam = buildOwnerlessTeams(nextWorld, 777777)[wipedClub.id]
+    const wipedState = structuredClone(aiClubs[wipedClub.id])
+    wipedState.trained = 180
+    equipAICards(wipedState, wipedFreshTeam.players)
+    const wipedRatingBefore = lineupRating(wipedFreshTeam.players, wipedFreshTeam.lineup)
+    expect(recoverWipedAITeamCards(wipedState, wipedClub, wipedFreshTeam, 3, 202633)).toBe(true)
+    const wipedRatingAfter = lineupRating(wipedFreshTeam.players, wipedFreshTeam.lineup)
+    expect(wipedRatingAfter).toBeGreaterThan(wipedRatingBefore + 400)
+    // 二次调用严格幂等，不再重复补训
+    expect(recoverWipedAITeamCards(wipedState, wipedClub, wipedFreshTeam, 3, 202633)).toBe(false)
+    // 未被重置的正常球队直接跳过
+    expect(recoverWipedAITeamCards(aiClubs[d1Club.id], d1Club, d1TeamAfter, 3, 202633)).toBe(false)
   })
 })

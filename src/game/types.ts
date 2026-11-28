@@ -1512,6 +1512,12 @@ export type BoardSeasonMandate = {
   locked: boolean
   /** 本赛季三档方案快照，供开季第 1–3 轮切换对比。 */
   options: BoardGoalOption[]
+  /** 休赛期预选时的预览目标（仅当换季分完组后该档目标名次/杯赛要求变化时记录，供前 3 轮提醒核对）。 */
+  previewTargetBeforeRoll?: {
+    powerRank: number
+    leagueTarget: number
+    cupTarget: BoardCupStage
+  }
 }
 
 export type BoardOffseasonPreview = {
@@ -1526,6 +1532,8 @@ export type BoardOffseasonPreview = {
   options: BoardGoalOption[]
   /** 升级杯尚未决出结果时附带的「若升入一级联赛」三档只读参考方案。 */
   promotionOptions?: BoardGoalOption[]
+  promotionPowerRank?: number
+  promotionTotalClubs?: number
   /** 低信任度（<45）或上季 C/D 评级时锁定「野心档」。 */
   ambitiousLocked?: boolean
   ambitiousLockReason?: string

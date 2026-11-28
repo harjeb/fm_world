@@ -66,7 +66,7 @@ import { absorbFreeAgents, aiClubIdOf, committedFunds, leadingBid, minimumBid, p
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, normalizeClubName } from '../src/game/club-name.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
@@ -152,6 +152,8 @@ type SharedWorld = {
   aiCardSkillsVersion?: 1
   /** AI 历史级别转播分成差额补发版本（1 = 按历季真实级别补齐漏发的顶级/一级转播分成）。 */
   aiTierIncomeBackfillVersion?: 1
+  /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（1 = 已核查修复）。 */
+  aiRolloverRecoveryVersion?: 1
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */
@@ -266,6 +268,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     marketRandomCaVersion: loadedWorld ? loadedWorld.marketRandomCaVersion : 2,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
+    aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -377,7 +380,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   if (!sharedWorld.aiClubs) sharedWorld.aiClubs = seedAIClubs(sharedWorld.world, sharedWorld.seed)
   if (!sharedWorld.teams || Object.keys(sharedWorld.teams).length !== sharedWorld.world.clubs.length) {
-    sharedWorld.teams = buildOwnerlessTeams(sharedWorld.world, sharedWorld.seed, sharedWorld.aiClubs)
+    const startupTeamSeed = sharedWorld.world.seasonIndex > 1
+      ? splitSeed(sharedWorld.seed, `world-teams-${sharedWorld.world.seasonIndex}`)
+      : sharedWorld.seed
+    sharedWorld.teams = sharedWorld.teams && Object.keys(sharedWorld.teams).length > 0
+      ? rolloverOwnerlessTeams(sharedWorld.world, startupTeamSeed, sharedWorld.teams, sharedWorld.aiClubs)
+      : buildOwnerlessTeams(sharedWorld.world, startupTeamSeed, sharedWorld.aiClubs)
     // 兼容旧服务器：先保留已有账号的球队名单，不重新生成已培养的球员。
     for (const account of db.accounts) {
       const clubId = Object.keys(sharedWorld.owners).find((id) => sharedWorld.owners[id] === account.id)
@@ -553,6 +561,43 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   // 赛季初商店技能书幂等补发：旧服重启升级后，当季无主 AI 球队立刻拿到对应级别的当季商店金书。
   const grantedAIShopBooks = grantAllAISeasonShopBooks(sharedWorld.world, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.owners) > 0
+  // 一次性历史修复：恢复因旧版换季 Bug（advanceWorldSeason 提前覆盖 representative.aiTeams）被清空培养卡的存量 AI 球队，
+  // 以及已扩编进高级别（如精英双区新增 d1_21..d1_40）但尚未补齐历史培养进度的新球队。
+  let recoveredAITeams = false
+  if (sharedWorld.aiRolloverRecoveryVersion !== 1) {
+    if (sharedWorld.world.seasonIndex >= 2) {
+      let caughtUpExpansion = 0
+      let recoveredWiped = 0
+      for (const club of sharedWorld.world.clubs) {
+        if (club.isPlayer || sharedWorld.owners[club.id]) continue
+        const state = sharedWorld.aiClubs[club.id] ??= createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`))
+        const team = sharedWorld.teams?.[club.id]
+        if (!team) continue
+        let changed = false
+        if (club.tier !== 'division2' && state.trained < 30) {
+          catchUpExpansionAIClub(state, club, team, sharedWorld.world.seasonIndex, sharedWorld.seed)
+          if (state.trained > 0) {
+            caughtUpExpansion++
+            changed = true
+          }
+        } else if (recoverWipedAITeamCards(state, club, team, sharedWorld.world.seasonIndex, sharedWorld.seed)) {
+          recoveredWiped++
+          changed = true
+        }
+        if (changed) {
+          recoveredAITeams = true
+          if (sharedWorld.cupOpening?.seasonIndex === sharedWorld.world.seasonIndex && (sharedWorld.aiRound ?? 0) === 0) {
+            sharedWorld.cupOpening.teams[club.id] = structuredClone(team)
+          }
+        }
+      }
+      if (caughtUpExpansion > 0 || recoveredWiped > 0) {
+        console.info(`AI 球队战力修复完成：补齐高级别扩编新队 ${caughtUpExpansion} 支，恢复换季重置培养卡 ${recoveredWiped} 支`)
+      }
+    }
+    sharedWorld.aiRolloverRecoveryVersion = 1
+    recoveredAITeams = true
+  }
   // 启动时核对全服 500 名真实球星归属与守恒：同步 AI 购入但未登记的球星，并找回因旧版换季漏记失踪的球星。
   sharedWorld.reserveStars ??= []
   const startupOwnerIds = new Set(Object.values(sharedWorld.owners))
@@ -603,7 +648,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return chemistryForPlayersFromIndex(chemistryIndex, ids, at, gameDayMs)
   }
-  let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || reconciledStars
+  let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars
   let worldWriteUrgent = false
   let worldWriteGen = 0
   let worldWriteTimer: ReturnType<typeof setTimeout> | null = null
@@ -2810,10 +2855,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const next = ownerlessWorldFromClub(representative.world!, representativeId)
       const nextReserveStars = representative.reserveStars ?? []
       const nextFreeStars = representative.freeStars
-      // 保留经 retireAndRegen 老化/退役后的原班 AI 名单（避免换季推倒重建导致 AI 培养卡与随机主力归零）。
-      const survivedAITeams: Record<string, AITeam> = Object.fromEntries(
-        (representative.aiTeams ?? []).map((team) => [team.id, team]),
-      )
+      // 保留经 retireAndRegen 老化/退役后的全服原班 AI 名单（避免换季推倒重建导致 AI 培养卡与随机主力归零）。
+      const survivedAITeams: Record<string, AITeam> = {
+        ...(result.survivedAITeams ?? Object.fromEntries((representative.aiTeams ?? []).map((team) => [team.id, team]))),
+      }
       if (!sample && sharedWorld.teams?.[representativeId]) {
         survivedAITeams[representativeId] = {
           ...sharedWorld.teams[representativeId],
@@ -2821,13 +2866,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           lineup: representative.lineup,
         }
       }
+      const repProvisional: AITeam | null = sample && sharedWorld.teams?.[representativeId]
+        ? {
+            ...sharedWorld.teams[representativeId],
+            players: representative.roster,
+            lineup: representative.lineup,
+          }
+        : null
       representative = null
       const teamSeed = splitSeed(sharedWorld.seed, `world-teams-${next.seasonIndex}`)
       const marketPoolIds = new Set(market.pool.map((player) => player.id))
+      const managedClubIdsPre = new Set(managed.map(({ clubId }) => clubId))
+      const newlyExpandedClubIds = new Set<string>()
       const provisionalAiClubs = sharedWorld.aiClubs ? structuredClone(sharedWorld.aiClubs) : {}
       for (const club of next.clubs) {
         if (!provisionalAiClubs[club.id]) {
           provisionalAiClubs[club.id] = createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`))
+          if (!survivedAITeams[club.id] && !managedClubIdsPre.has(club.id) && club.tier !== 'division2' && next.seasonIndex > 1) {
+            newlyExpandedClubIds.add(club.id)
+          }
         }
       }
       let provisional: Record<string, AITeam> | null = rolloverOwnerlessTeams(
@@ -2837,6 +2894,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         provisionalAiClubs,
         marketPoolIds,
       )
+      if (repProvisional) provisional[representativeId] = repProvisional
+      // 换季新增的高级别扩编球队（例如精英联赛扩充南北双区新增的 d1_21..d1_40）补齐历史赛季设施与培养进度，
+      // 避免与同级存量 AI 球队出现数千战力断层；随后复用至最终 teams，避免重复模拟。
+      for (const clubId of newlyExpandedClubIds) {
+        const club = next.clubs.find((item) => item.id === clubId)
+        const team = provisional[clubId]
+        const state = provisionalAiClubs[clubId]
+        if (club && team && state) {
+          catchUpExpansionAIClub(state, club, team, next.seasonIndex, sharedWorld.seed)
+          survivedAITeams[clubId] = structuredClone(team)
+        }
+      }
       const drafts = managed.map(({ account, clubId }) => {
         const game = cloneGameForSeasonRoll(account.game)
         if (game.season.index === old.seasonIndex) {
@@ -2870,7 +2939,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.aiClubs ??= {}
       for (const club of next.clubs) {
         if (!sharedWorld.aiClubs[club.id]) {
-          sharedWorld.aiClubs[club.id] = createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`))
+          sharedWorld.aiClubs[club.id] = newlyExpandedClubIds.has(club.id) && provisionalAiClubs[club.id]
+            ? provisionalAiClubs[club.id]
+            : createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`))
         }
       }
       const teams = rolloverOwnerlessTeams(next, teamSeed, survivedAITeams, sharedWorld.aiClubs, excludedForAI, managedClubIds)

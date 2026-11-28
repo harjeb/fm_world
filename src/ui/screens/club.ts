@@ -13,6 +13,7 @@ import {
   BOARD_CHOICE_MAX_ROUND,
   BOARD_COMMERCIAL_WAGE_SHARE,
   BOARD_CRISIS_CONFIDENCE,
+  BOARD_CUP_ACTUAL_STAGE_LABELS,
   BOARD_CUP_LABELS,
   BOARD_CUP_STAGE_LABELS,
   BOARD_CUP_STAGE_RANK,
@@ -325,20 +326,25 @@ function boardTab(): string {
 
     const canSwitch = canSwitchCurrentBoardAmbition(game)
     const ambitionLabel = BOARD_AMBITION_META[m.ambition].label
+    const cupOptional = m.cupTarget === 'none'
+    const cupProgressTone = cupStatus.cupPresent && (cupOptional ? cupStatus.stage !== 'none' : cupOnTrack) ? 'up' : 'muted'
+    const shiftedBanner = m.previewTargetBeforeRoll
+      ? `<div class="banner gold" style="margin-bottom:10px">${icon('flag', 16)}<b>换季分完组后战力排位变化，开季目标已按新分区重算</b><span>休赛期预览「${esc(ambitionLabel)}」为联赛前 ${m.previewTargetBeforeRoll.leagueTarget} 名 / ${esc(BOARD_CUP_STAGE_LABELS[m.previewTargetBeforeRoll.cupTarget])}（预估第 ${m.previewTargetBeforeRoll.powerRank}），换季实测新分区战力第 ${m.powerRank} 名，现为联赛前 ${m.leagueTarget} 名 / ${esc(BOARD_CUP_STAGE_LABELS[m.cupTarget])}。第 ${BOARD_CHOICE_MAX_ROUND} 轮前可随时改选下方其他档位。</span></div>`
+      : ''
 
     currentSection = `
       <div class="grid two board-grid">
         ${panel(`第 ${m.seasonIndex} 赛季董事会目标`, `
           <div class="board-targets">
             <div class="board-target-item">
-              <span class="muted small">联赛目标（权重 70%）</span>
+              <span class="muted small">联赛目标（权重 ${cupOptional ? '100%' : '70%'}）</span>
               <b>${esc(worldTierLabel(m.tier))} · 前 ${m.leagueTarget} 名</b>
               <span class="small ${currentRank ? (leagueOnTrack ? 'up' : 'down') : 'muted'}">${currentRank ? `当前第 ${currentRank} 名 · ${leagueOnTrack ? '达标区间' : '暂未达标'}` : '开赛后统计'}</span>
             </div>
             <div class="board-target-item">
-              <span class="muted small">${esc(BOARD_CUP_LABELS[m.cupId])}目标（权重 30%）</span>
+              <span class="muted small">${esc(BOARD_CUP_LABELS[m.cupId])}目标（${cupOptional ? '无硬性要求 · 额外加分' : '权重 30%'}）</span>
               <b>${esc(BOARD_CUP_STAGE_LABELS[m.cupTarget])}</b>
-              <span class="small ${cupStatus.cupPresent ? (cupOnTrack ? 'up' : 'muted') : 'muted'}">${cupStatus.cupPresent ? `当前进度：${esc(BOARD_CUP_STAGE_LABELS[cupStatus.stage])}` : '第 6 轮后按排名抽签产生'}</span>
+              <span class="small ${cupProgressTone}">${cupStatus.cupPresent ? `当前进度：${esc(BOARD_CUP_ACTUAL_STAGE_LABELS[cupStatus.stage])}` : '第 6 轮后按排名抽签产生'}</span>
             </div>
           </div>
           <div class="board-meta-strip">
@@ -393,6 +399,7 @@ function boardTab(): string {
         `)}
       </div>
       ${canSwitch ? panel(`开季目标确认与档位切换（第 ${game.season.round} / ${BOARD_CHOICE_MAX_ROUND} 轮可调）`, `
+        ${shiftedBanner}
         <p class="hint">开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算与工资帽，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND + 1} 轮起自动锁定。</p>
         <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null)).join('')}</div>
         <div class="board-lock-row">
@@ -427,7 +434,7 @@ function boardTab(): string {
           <span>升精英预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '（默认）'} · 留先锋预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '（默认）'}</span>
         </div>
         <p class="hint">预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入精英」和「留在先锋」两套意向都选好，换季时系统自动按升级杯最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
-        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若升级杯成功升入「精英联赛」· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若升级杯成功升入「精英联赛」${prev.promotionPowerRank ? `（战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
         <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedD1, 'offseason', false, 'division1', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
         <h4 class="board-scenario-title">${tag('情景二', 'info')} 若升级杯未出线留在「先锋联赛」（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
         <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedD2, 'offseason', false, 'division2', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
@@ -454,7 +461,7 @@ function boardTab(): string {
       <td>${esc(worldTierLabel(entry.tier))}</td>
       <td>${esc(BOARD_AMBITION_META[entry.ambition].label)}</td>
       <td class="num">前 ${entry.leagueTarget} / <b>第 ${entry.leagueActual}</b></td>
-      <td>${esc(BOARD_CUP_LABELS[entry.cupId])} ${esc(BOARD_CUP_STAGE_LABELS[entry.cupTarget])} / <b>${esc(BOARD_CUP_STAGE_LABELS[entry.cupActual])}</b></td>
+      <td>${esc(BOARD_CUP_LABELS[entry.cupId])} ${esc(BOARD_CUP_STAGE_LABELS[entry.cupTarget])} / <b>${esc(BOARD_CUP_ACTUAL_STAGE_LABELS[entry.cupActual])}</b></td>
       <td>${tag(grade.label, grade.tone)}</td>
       <td class="num ${delta >= 0 ? 'up' : 'down'}">${entry.confidenceBefore} → ${entry.confidenceAfter} (${delta >= 0 ? '+' : ''}${delta})</td>
       <td class="num">${entry.bonusPaid > 0 ? `+${entry.bonusPaid.toLocaleString()}` : '<span class="muted">—</span>'}</td>

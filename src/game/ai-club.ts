@@ -651,6 +651,105 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
 }
 
 /**
+ * 换季扩编新球队（如精英联赛扩充南北双区时新增的 d1_21..d1_40）补齐历史赛季的
+ * 设施升级、商店技能书与真实培养进度，使其开季战力与同级存量 AI 球队对齐。
+ */
+export function catchUpExpansionAIClub(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam | undefined,
+  nextSeasonIndex: number,
+  worldSeed: number,
+  maxCatchupSeasons = 3,
+): void {
+  if (!team?.players?.length || nextSeasonIndex <= 1) return
+  const priorSeasons = Math.min(nextSeasonIndex - 1, maxCatchupSeasons)
+  const startSeason = Math.max(1, nextSeasonIndex - priorSeasons)
+  const chunkRounds = [6, 6, 6, 6, 7, 7]
+  for (let s = startSeason; s < nextSeasonIndex; s++) {
+    let roundCursor = 0
+    for (const chunk of chunkRounds) {
+      roundCursor += chunk
+      advanceAIClub(
+        state,
+        club,
+        team,
+        chunk,
+        splitSeed(worldSeed, `ai-expand-catchup-${club.id}-s${s}-r${roundCursor}`),
+        true,
+        s,
+        worldSeed,
+      )
+    }
+  }
+  refreshAILineup(team)
+}
+
+/**
+ * 一次性存量修复：检测因历史换季 Bug 导致随机球员培养卡被整体清空的存量 AI 球队
+ * （已历练 >= 40 次且拥有多名随机球员，但全部随机球员均处于原始未培养 CA），
+ * 在不额外赠送资金与设施升级的前提下，按球队现有设施、技能书与历史培养次数补跑培养并恢复阵容战力。幂等。
+ */
+export function recoverWipedAITeamCards(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam | undefined,
+  seasonIndex: number,
+  worldSeed: number,
+): boolean {
+  if (!team?.players?.length || seasonIndex <= 1 || state.trained < 40) return false
+  const randoms = team.players.filter((p) => !isRealStar(p))
+  if (randoms.length < 6) return false
+  // 正常历练 >= 40 次（每圈轮询 25 人）后至少会有多名随机主力保留培养增益；
+  // 仅当几乎全部随机球员都跌回原始未培养 CA（最多允许新赛季刚开踢 1–2 轮新练出的极少数人）时才判定为换季重置。
+  const trainedRandomCount = randoms.filter((p) => playerCa(p) > originalCa(p) + 2).length
+  if (trainedRandomCount > Math.min(3, Math.floor(randoms.length / 4))) return false
+
+  const players = team.players
+  equipAICards(state, players)
+  const sessions = Math.min(Math.max(state.trained, 60), 240)
+  const cupBonus = cupCeilingBonusFromClaims(state.cupCeilingClaims)
+  const seed = splitSeed(worldSeed, `ai-recover-wiped-${club.id}-s${seasonIndex}`)
+  let equipped = false
+  for (let step = 0; step < sessions; step++) {
+    const slot = pickSlot(state, players)
+    if (slot < 0) break
+    const base = players[slot]
+    if (!base) break
+    const card = cardOf(state, slot, base)
+    const trainedPlayer = simulateAITrainingRound(
+      base,
+      splitSeed(seed, `program-${step}-${slot}`),
+      state.economy,
+      seasonIndex,
+      cupBonus,
+      players,
+      state.books,
+    )
+    const rating = playerCa(trainedPlayer)
+    const trainedSkills = [...trainedPlayer.skills]
+    const trainedSkillTiers = trainedPlayer.skillTiers ? { ...trainedPlayer.skillTiers } : {}
+    const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers)
+    const oldSkillScore = aiSkillScore(card.skills ?? base.skills, card.skills ? card.skillTiers : base.skillTiers)
+    const betterRating = rating > card.rating + 0.4 && (rating + newSkillScore >= card.rating + oldSkillScore)
+    const betterSkillsAtSameCa = rating >= card.rating - 0.4 && newSkillScore > oldSkillScore
+    if (betterRating || betterSkillsAtSameCa) {
+      state.cards[String(slot)] = {
+        rating,
+        attrs: { ...trainedPlayer.attrs },
+        skills: trainedSkills,
+        skillTiers: trainedSkillTiers,
+        ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
+        owner: card.owner,
+      }
+      if (equipSlot(state, players, slot)) equipped = true
+    }
+  }
+  if (equipped) refreshAILineup(team)
+  return equipped
+}
+
+/**
  * 一次性存量迁移：为此前已练过卡、但旧版未保存技能的 AI 球员补跑一轮真实培养（含同队队友技能传承），
  * 保留其现有最高 CA 属性不回退，并把学会的技能写入卡片与现役名单。幂等。
  */

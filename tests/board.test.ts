@@ -9,6 +9,8 @@ import {
   BOARD_AMBITIOUS_MIN_CONFIDENCE,
   BOARD_CHOICE_MAX_ROUND,
   BOARD_CRISIS_CONFIDENCE,
+  BOARD_CUP_ACTUAL_STAGE_LABELS,
+  BOARD_CUP_STAGE_LABELS,
   BOARD_INITIAL_CONFIDENCE,
   BOARD_TIER_BASE,
   BOARD_WAGE_SLIDER_ROUNDS,
@@ -23,6 +25,7 @@ import {
   confidenceBudgetMultiplier,
   confidenceWageCapMultiplier,
   ensureBoard,
+  estimateDivisionPowerRank,
   evaluateAndRollBoardSeason,
   evaluateClubCupStage,
   isAmbitiousAllowed,
@@ -44,6 +47,7 @@ import { createAIClub } from '../src/game/ai-club.ts'
 import type { SeasonCups } from '../src/game/season-cups.ts'
 import type { GameState, Player, TierId } from '../src/game/types.ts'
 import { renderClub } from '../src/ui/screens/club.ts'
+import { renderHome } from '../src/ui/screens/home.ts'
 import { renderTransfer } from '../src/ui/screens/transfer.ts'
 import { setGame, ui } from '../src/ui/state.ts'
 
@@ -793,6 +797,199 @@ describe('赛季末考核奖惩与下赛季预算变化', () => {
     expect(crisisGame.board!.confidence).toBeGreaterThanOrEqual(BOARD_CRISIS_CONFIDENCE)
     expect(rollRecover.mandate!.initialTransferBudget).toBeGreaterThan(0)
     expect(rollRecover.mandate!.initialFacilityBudget).toBeGreaterThan(0)
+  })
+
+  it('跨级休赛期预览用真实阵容对比目标级别球队，且换季目标变化时在前 3 轮给出核对提醒', () => {
+    const game = createWorldGame(202618)
+    game.season.finished = true
+    game.season.playerFinish = 1
+    game.season.tier = 'division2'
+    const clubId = 'd2n_05'
+    const playerClub = game.world!.clubs.find((c) => c.id === 'player')!
+    playerClub.squadKey = clubId
+    // 抬高玩家全队属性，使其一阵战力远高于目标级别所有球队
+    for (const p of game.roster) {
+      for (const k of Object.keys(p.attrs) as (keyof typeof p.attrs)[]) {
+        p.attrs[k] = 95
+      }
+    }
+    const d1Div = game.world!.divisions.find((d) => d.tier === 'division1')!
+    const teamsById = Object.fromEntries(
+      (d1Div.clubIds ?? []).map((id) => [
+        id,
+        {
+          ...structuredClone(game.aiTeams[0]),
+          id,
+        },
+      ]),
+    )
+
+    // 传入 teamsById 时，跨级预览应直接评为第 1 名，而非旧版硬编码 powerRank=16
+    const projected = estimateDivisionPowerRank(game, 'division1', teamsById)
+    expect(projected.powerRank).toBe(1)
+    expect(projected.totalClubs).toBe(d1Div.clubIds!.length)
+
+    // 升级杯进行中的双情景预览应把一级联赛情景一同步评为第 1 名（野心档第 1 名）
+    game.world!.seasonCups = {
+      version: 1,
+      seasonIndex: 1,
+      qualificationRound: 6,
+      createdAt: 1000,
+      delayedLeagueRounds: [],
+      cups: [{
+        id: 'promotion',
+        name: '升级杯',
+        entrants: [clubId, 'c2', 'c3', 'c4', 'c5', 'c6'],
+        dates: [1000, 2000],
+        rounds: [
+          { round: 1, kickoffAt: 1000, byes: [clubId], fixtures: [] },
+          { round: 2, kickoffAt: 2000, stage: 'group', byes: [], fixtures: [{ id: 'g1', cupId: 'promotion', round: 2, stage: 'group', groupIndex: 0, homeId: clubId, awayId: 'c2', kickoffAt: 2000, played: false }] },
+        ],
+        groups: [{ index: 0, name: 'A 组', teamIds: [clubId, 'c2', 'c4'], table: [] }],
+        promotedIds: [],
+      }],
+    }
+    refreshOffseasonBoardPreview(game, clubId, teamsById)
+    expect(game.board!.offseasonPreview?.promotionPowerRank).toBe(1)
+    expect(game.board!.offseasonPreview?.promotionOptions?.find((o) => o.ambition === 'ambitious')?.leagueTarget).toBe(1)
+
+    // 若休赛期预览时尚未拿到对手数据（兜底为前 10 名），换季进入精英后实测第 1 名：应记录 previewTargetBeforeRoll 并在 UI 提醒
+    const shiftGame = structuredClone(game)
+    shiftGame.board!.offseasonPreview = undefined
+    refreshOffseasonBoardPreview(shiftGame, clubId)
+    expect(ensureBoard(shiftGame).offseasonPreview?.promotionPowerRank).toBe(16)
+    expect(chooseBoardAmbition(shiftGame, 'ambitious', { scope: 'offseason', tier: 'division1', clubId }).ok).toBe(true)
+    shiftGame.season.index = 2
+    shiftGame.season.tier = 'division1'
+    shiftGame.season.round = 1
+    shiftGame.season.finished = false
+    d1Div.clubIds![0] = clubId
+    shiftGame.world!.divisions.find((d) => d.tier === 'division1')!.clubIds![0] = clubId
+    const rolled = evaluateAndRollBoardSeason(shiftGame, {
+      seasonIndex: 1,
+      tier: 'division2',
+      finish: 1,
+      totalTeams: 20,
+      clubIds: [clubId, 'player'],
+    }, teamsById)
+    expect(rolled.mandate?.leagueTarget).toBe(1)
+    expect(rolled.mandate?.previewTargetBeforeRoll).toEqual({
+      powerRank: 16,
+      leagueTarget: 10,
+      cupTarget: 'r16',
+    })
+
+    setGame(shiftGame)
+    ui.clubTab = 'board'
+    expect(renderClub()).toContain('换季分完组后战力排位变化，开季目标已按新分区重算')
+    expect(renderHome()).toContain('换季分完组后目标由前 10 名调整为前 1 名')
+
+    // 玩家在第 1 轮改选档位后，变动提醒自动清除
+    expect(chooseBoardAmbition(shiftGame, 'expected', { scope: 'current' }).ok).toBe(true)
+    expect(shiftGame.board!.current!.previewTargetBeforeRoll).toBeUndefined()
+  })
+
+  it('修复考核评分边界（第 1 名双冠可评 S、前 3 拿第 2 可评 S、杯赛无硬性要求按 100% 联赛权重）与「未参赛」文案', () => {
+    expect(BOARD_CUP_STAGE_LABELS.none).toBe('无硬性要求')
+    expect(BOARD_CUP_ACTUAL_STAGE_LABELS.none).toBe('未参赛')
+
+    // 1. 目标第 1 名 + 杯赛决赛：联赛+杯赛双冠王评 S；精准达标（联赛第 1 + 决赛）评 A
+    const doubleGame = makeSeason2Game('division1', 'ambitious', 811)
+    doubleGame.board!.current!.leagueTarget = 1
+    doubleGame.board!.current!.cupTarget = 'final'
+    doubleGame.season.index = 3
+    const doubleRoll = evaluateAndRollBoardSeason(doubleGame, {
+      seasonIndex: 2,
+      tier: 'division1',
+      finish: 1,
+      totalTeams: 20,
+      seasonCups: makeTestCup('league', 'player', 'champion'),
+      clubIds: ['player'],
+    })
+    expect(doubleRoll.evaluation?.grade).toBe('S')
+
+    const exactTopGame = makeSeason2Game('division1', 'ambitious', 812)
+    exactTopGame.board!.current!.leagueTarget = 1
+    exactTopGame.board!.current!.cupTarget = 'final'
+    exactTopGame.season.index = 3
+    const exactTopRoll = evaluateAndRollBoardSeason(exactTopGame, {
+      seasonIndex: 2,
+      tier: 'division1',
+      finish: 1,
+      totalTeams: 20,
+      seasonCups: makeTestCup('league', 'player', 'final'),
+      clubIds: ['player'],
+    })
+    expect(exactTopRoll.evaluation?.grade).toBe('A')
+
+    // 2. 目标前 3 + 杯赛 4 强：实际联赛第 2 + 杯赛决赛（双双超额）应评 S
+    const top3Game = makeSeason2Game('division2', 'expected', 813)
+    top3Game.board!.current!.leagueTarget = 3
+    top3Game.board!.current!.cupTarget = 'sf'
+    top3Game.season.index = 3
+    const top3Roll = evaluateAndRollBoardSeason(top3Game, {
+      seasonIndex: 2,
+      tier: 'division2',
+      finish: 2,
+      totalTeams: 20,
+      seasonCups: makeTestCup('community', 'player', 'final'),
+      clubIds: ['player'],
+    })
+    expect(top3Roll.evaluation?.grade).toBe('S')
+
+    // 3. 目标前 3 + 社区杯无硬性要求：实际第 2 + 未参赛不应被杯赛权重稀释，且文案必须显示「未参赛」而非「无硬性要求」
+    const noCupReqGame = makeSeason2Game('division2', 'expected', 814)
+    noCupReqGame.board!.current!.leagueTarget = 3
+    noCupReqGame.board!.current!.cupTarget = 'none'
+    noCupReqGame.season.index = 3
+    const noCupReqRoll = evaluateAndRollBoardSeason(noCupReqGame, {
+      seasonIndex: 2,
+      tier: 'division2',
+      finish: 2,
+      totalTeams: 20,
+      seasonCups: makeTestCup('community', 'player', 'none'),
+      clubIds: ['player'],
+    })
+    expect(noCupReqRoll.evaluation?.grade).toBe('S')
+    expect(noCupReqRoll.evaluation?.summary).toContain('目标「无硬性要求」实际「未参赛」')
+
+    // 前端历史表与当前进度均把 cupActual='none' 渲染为「未参赛」
+    noCupReqGame.world!.seasonCups = makeTestCup('community', 'player', 'none')
+    noCupReqGame.board!.current!.cupTarget = 'none'
+    setGame(noCupReqGame)
+    ui.clubTab = 'board'
+    const html = renderClub()
+    expect(html).toContain('联赛目标（权重 100%）')
+    expect(html).toContain('当前进度：未参赛')
+    expect(html).toContain('社区杯 无硬性要求 / <b>未参赛</b>')
+
+    // 4. 目标前 14 + 杯赛无硬性要求：仅超 1 名（第 13）未参赛评 A；加杯赛 16 强评 S；惨败第 18 未参赛评 D（不虚抬）
+    const midA = makeSeason2Game('division2', 'safe', 815)
+    midA.board!.current!.leagueTarget = 14
+    midA.board!.current!.cupTarget = 'none'
+    midA.season.index = 3
+    expect(evaluateAndRollBoardSeason(midA, {
+      seasonIndex: 2, tier: 'division2', finish: 13, totalTeams: 20,
+      seasonCups: makeTestCup('community', 'player', 'none'), clubIds: ['player'],
+    }).evaluation?.grade).toBe('A')
+
+    const midS = makeSeason2Game('division2', 'safe', 816)
+    midS.board!.current!.leagueTarget = 14
+    midS.board!.current!.cupTarget = 'none'
+    midS.season.index = 3
+    expect(evaluateAndRollBoardSeason(midS, {
+      seasonIndex: 2, tier: 'division2', finish: 13, totalTeams: 20,
+      seasonCups: makeTestCup('community', 'player', 'r16'), clubIds: ['player'],
+    }).evaluation?.grade).toBe('S')
+
+    const midD = makeSeason2Game('division2', 'safe', 817)
+    midD.board!.current!.leagueTarget = 14
+    midD.board!.current!.cupTarget = 'none'
+    midD.season.index = 3
+    expect(evaluateAndRollBoardSeason(midD, {
+      seasonIndex: 2, tier: 'division2', finish: 18, totalTeams: 20,
+      seasonCups: makeTestCup('community', 'player', 'none'), clubIds: ['player'],
+    }).evaluation?.grade).toBe('D')
   })
 })
 

@@ -148,6 +148,12 @@ export const BOARD_CUP_STAGE_LABELS: Record<BoardCupStage, string> = {
   champion: '夺得冠军',
 }
 
+/** 杯赛实际进度/最终战绩文案（区分目标「无硬性要求」与实际「未参赛」）。 */
+export const BOARD_CUP_ACTUAL_STAGE_LABELS: Record<BoardCupStage, string> = {
+  ...BOARD_CUP_STAGE_LABELS,
+  none: '未参赛',
+}
+
 export const BOARD_GRADE_META: Record<BoardGrade, { label: string; tone: 'gold' | 'good' | 'info' | 'warn' | 'bad' }> = {
   S: { label: 'S · 大超预期', tone: 'gold' },
   A: { label: 'A · 达成目标', tone: 'good' },
@@ -282,6 +288,7 @@ export function syncBoardLockState(game: Pick<GameState, 'board' | 'season'>): b
   const mandate = game.board!.current!
   if (!mandate.locked && ((game.season?.round ?? 1) > BOARD_CHOICE_MAX_ROUND || game.season?.finished)) {
     mandate.locked = true
+    delete mandate.previewTargetBeforeRoll
     return true
   }
   return false
@@ -464,7 +471,7 @@ export function buildBoardGoalOptions(
   })
 }
 
-/** 估算玩家球队在当前所属分区的一阵战力排位（1 = 最强）。 */
+/** 估算玩家球队在目标级别分区的一阵战力排位（1 = 最强）。 */
 export function estimateDivisionPowerRank(
   game: Pick<GameState, 'roster' | 'lineup' | 'cards' | 'aiTeams' | 'season' | 'world'>,
   tierOverride?: TierId,
@@ -474,20 +481,22 @@ export function estimateDivisionPowerRank(
     ? lineupRating(game.roster, game.lineup, game.cards)
     : 0
   const world = game.world
-  const targetTier = tierOverride ?? game.season?.tier ?? 'division2'
+  const currentTier = game.season?.tier ?? 'division2'
+  const targetTier = tierOverride ?? currentTier
 
-  // 优先与目标级别的同区真实阵容对比（新赛季已建分区时最准确；若 world.divisions 已裁剪则回退 game.season.clubIds）
+  // 1. 优先与目标级别的真实阵容对比（新赛季已建分区时最准确；若 world.divisions 已裁剪则回退 game.season.clubIds）
   if (teamsById) {
     const myClub = world?.clubs.find((club) => club.id === 'player')
     const myRealId = myClub?.squadKey ?? 'player'
-    const division = world?.divisions?.find((item) => item.tier === targetTier && item.clubIds?.some((id) => id === 'player' || id === myRealId))
-      ?? world?.divisions?.find((item) => item.tier === targetTier)
-    const ids = division?.clubIds?.length
-      ? division.clubIds
-      : (targetTier === (game.season?.tier ?? 'division2') ? (game.season?.clubIds ?? []) : [])
-    if (ids.length >= 2) {
+    const ownDivision = world?.divisions?.find(
+      (item) => item.tier === targetTier && item.clubIds?.some((id) => id === 'player' || id === myRealId),
+    )
+    const ownIds = ownDivision?.clubIds?.length
+      ? ownDivision.clubIds
+      : (targetTier === currentTier ? (game.season?.clubIds ?? []) : [])
+    if (ownIds.length >= 2) {
       const entries: { id: string; rating: number }[] = []
-      for (const id of ids) {
+      for (const id of ownIds) {
         if (id === 'player' || id === myRealId) {
           entries.push({ id: 'player', rating: myRating })
         } else {
@@ -500,13 +509,38 @@ export function estimateDivisionPowerRank(
       if (entries.length >= 2 && entries.some((item) => item.id === 'player')) {
         entries.sort((a, b) => b.rating - a.rating || a.id.localeCompare(b.id))
         const rank = entries.findIndex((item) => item.id === 'player') + 1
-        return { powerRank: Math.max(1, rank), totalClubs: ids.length }
+        return { powerRank: Math.max(1, rank), totalClubs: ownIds.length }
       }
+    }
+
+    // 1b. 跨级预览（如休赛期升班马预览精英/冠联，或降级预览下级联赛）：
+    // 玩家尚未编入目标级别分区时，拿玩家真实一阵战力直接对比目标级别现有全部球队，
+    // 再按目标分区规模映射到 1..totalClubs，避免硬编码兜底导致休赛期预览与开季目标严重脱节。
+    const targetDivisions = world?.divisions?.filter((item) => item.tier === targetTier && (item.clubIds?.length ?? 0) >= 2) ?? []
+    const targetClubIds = targetDivisions.length
+      ? [...new Set(targetDivisions.flatMap((d) => d.clubIds ?? []))]
+      : (world?.clubs.filter((club) => club.tier === targetTier).map((club) => club.squadKey ?? club.id) ?? [])
+    const opponentRatings: number[] = []
+    for (const id of targetClubIds) {
+      if (id === 'player' || id === myRealId) continue
+      const team = teamsById[id]
+      if (team?.players?.length && team.lineup) {
+        opponentRatings.push(lineupRating(team.players, team.lineup))
+      }
+    }
+    if (opponentRatings.length >= 1) {
+      const avgDivSize = targetDivisions.length
+        ? Math.round(targetDivisions.reduce((sum, d) => sum + (d.clubIds?.length ?? 20), 0) / targetDivisions.length)
+        : Math.max(2, Math.min(20, opponentRatings.length + 1))
+      const totalClubs = Math.max(2, avgDivSize)
+      const strongerCount = opponentRatings.filter((rating) => rating > myRating).length
+      const projectedRank = clamp(1 + Math.round((strongerCount / opponentRatings.length) * (totalClubs - 1)), 1, totalClubs)
+      return { powerRank: projectedRank, totalClubs }
     }
   }
 
-  // 回退使用本分区当前 aiTeams（单机或休赛期同级对比）
-  const sameTier = !tierOverride || tierOverride === (game.season?.tier ?? 'division2')
+  // 2. 回退使用本分区当前 aiTeams（单机或休赛期同级对比）
+  const sameTier = !tierOverride || tierOverride === currentTier
   if (sameTier && game.aiTeams?.length) {
     const entries: { id: string; rating: number }[] = [
       { id: 'player', rating: myRating },
@@ -517,8 +551,7 @@ export function estimateDivisionPowerRank(
     return { powerRank: Math.max(1, rank), totalClubs: entries.length }
   }
 
-  // 跨级预测（例如刚升级或刚降级尚未重建下赛季分区）：新升班马保守排在下游，新降班马排在上游
-  const currentTier = game.season?.tier ?? 'division2'
+  // 3. 无对手阵容数据时的跨级兜底（如单机休赛期尚未生成目标级别球队）：新升班马保守排在下游，新降班马排在上游
   const order: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
   if (order[targetTier] > order[currentTier]) return { powerRank: 16, totalClubs: 20 }
   if (order[targetTier] < order[currentTier]) return { powerRank: 4, totalClubs: 20 }
@@ -683,8 +716,12 @@ export function refreshOffseasonBoardPreview(
   const inTrustCrisis = isBoardTrustCrisis(previewConfidence)
   const options = buildBoardGoalOptions(projection.tier, powerRank, totalClubs, previewConfidence, previewGrade)
   let promotionOptions: BoardGoalOption[] | undefined
+  let promotionPowerRank: number | undefined
+  let promotionTotalClubs: number | undefined
   if (!projection.confirmed && projection.tier === 'division2') {
     const d1Rank = estimateDivisionPowerRank(game, 'division1', teamsById)
+    promotionPowerRank = d1Rank.powerRank
+    promotionTotalClubs = d1Rank.totalClubs
     promotionOptions = buildBoardGoalOptions('division1', d1Rank.powerRank, d1Rank.totalClubs, previewConfidence, previewGrade)
   }
 
@@ -729,7 +766,7 @@ export function refreshOffseasonBoardPreview(
     wageMultiplier,
     retentionRate,
     options,
-    ...(promotionOptions ? { promotionOptions } : {}),
+    ...(promotionOptions ? { promotionOptions, promotionPowerRank, promotionTotalClubs } : {}),
     ambitiousLocked: !!lockReason,
     ...(lockReason ? { ambitiousLockReason: lockReason } : {}),
     inTrustCrisis,
@@ -742,6 +779,8 @@ export function refreshOffseasonBoardPreview(
     && prev.confirmed === nextPreview.confirmed
     && prev.powerRank === nextPreview.powerRank
     && prev.totalClubs === nextPreview.totalClubs
+    && (prev.promotionPowerRank ?? null) === (nextPreview.promotionPowerRank ?? null)
+    && (prev.promotionTotalClubs ?? null) === (nextPreview.promotionTotalClubs ?? null)
     && prev.budgetMultiplier === nextPreview.budgetMultiplier
     && prev.wageMultiplier === nextPreview.wageMultiplier
     && prev.retentionRate === nextPreview.retentionRate
@@ -821,6 +860,7 @@ export function chooseBoardAmbition(
 
   if (mandate.ambition === ambition) {
     if (options.lock) mandate.locked = true
+    delete mandate.previewTargetBeforeRoll
     return { ok: true }
   }
 
@@ -863,6 +903,7 @@ export function chooseBoardAmbition(
   mandate.wageCap = nextWageCap
   mandate.meetBonus = picked.meetBonus
   mandate.exceedBonus = picked.exceedBonus
+  delete mandate.previewTargetBeforeRoll
   if (options.lock) mandate.locked = true
   return { ok: true }
 }
@@ -977,7 +1018,7 @@ function scoreSeasonMandate(
   cupPresent: boolean,
   confidenceBefore: number,
 ): BoardEvaluation {
-  // 1. 联赛得分（70% 权重）
+  // 1. 联赛得分（杯赛有硬性要求时占 70% 权重；杯赛无硬性要求或未启用时占 100% 基础权重）
   const relegated = mandate.tier !== 'division2' && leagueActual > totalTeams - 3
   const expectedRelegationAvoid = mandate.leagueTarget <= totalTeams - 3
   let leagueScore: number
@@ -985,6 +1026,15 @@ function scoreSeasonMandate(
     leagueScore = 0
   } else if ((leagueActual === 1 && mandate.leagueTarget > 1) || leagueActual <= mandate.leagueTarget - 3) {
     leagueScore = 1.2
+  } else if (mandate.leagueTarget === 1 && leagueActual === 1) {
+    // 兑现「夺冠」最高目标：配杯赛决赛评 A，配杯赛夺冠（双冠王）可评 S（1.08×0.7 + 1.20×0.3 = 1.116）
+    leagueScore = 1.08
+  } else if (mandate.leagueTarget <= 4 && leagueActual < mandate.leagueTarget) {
+    // 前 2–4 的紧目标已无「-3」空间，实际高于目标（如目标前 3 拿第 2）记明显超额
+    leagueScore = 1.12
+  } else if (leagueActual < mandate.leagueTarget) {
+    // 略高于目标（超 1–2 名）：单靠联赛不白送 S，但配杯赛超额可稳定评 S
+    leagueScore = 1.06
   } else if (leagueActual <= mandate.leagueTarget) {
     leagueScore = 1.0
   } else if (leagueActual <= mandate.leagueTarget + 2) {
@@ -995,23 +1045,28 @@ function scoreSeasonMandate(
     leagueScore = 0.0
   }
 
-  // 2. 杯赛得分（30% 权重；若本季未启用正式杯赛或杯赛未生成，按联赛权重 100% 评分）
+  // 2. 杯赛得分（有硬性要求时占 30% 权重；无硬性要求时仅作额外加分，不稀释或虚抬联赛成绩）
   const targetStageRank = BOARD_CUP_STAGE_RANK[mandate.cupTarget]
   const actualStageRank = BOARD_CUP_STAGE_RANK[cupActual]
-  let cupScore = 1.0
-  if (targetStageRank === 0) {
-    cupScore = actualStageRank >= 2 ? 1.2 : 1.0
-  } else if (actualStageRank > targetStageRank) {
-    cupScore = 1.2
-  } else if (actualStageRank === targetStageRank) {
-    cupScore = 1.0
-  } else if (actualStageRank === targetStageRank - 1) {
-    cupScore = 0.55
+  let totalScore: number
+  if (!cupPresent) {
+    totalScore = leagueScore
+  } else if (targetStageRank === 0) {
+    const cupBonus = actualStageRank >= 3 ? 0.10 : actualStageRank >= 2 ? 0.06 : actualStageRank >= 1 ? 0.03 : 0
+    totalScore = leagueScore + cupBonus
   } else {
-    cupScore = 0.15
+    let cupScore: number
+    if (actualStageRank > targetStageRank || (actualStageRank === targetStageRank && targetStageRank >= BOARD_CUP_STAGE_RANK.champion)) {
+      cupScore = 1.2
+    } else if (actualStageRank === targetStageRank) {
+      cupScore = 1.0
+    } else if (actualStageRank === targetStageRank - 1) {
+      cupScore = 0.55
+    } else {
+      cupScore = 0.15
+    }
+    totalScore = leagueScore * 0.70 + cupScore * 0.30
   }
-
-  const totalScore = cupPresent ? leagueScore * 0.70 + cupScore * 0.30 : leagueScore
   let grade: BoardGrade
   let confidenceDelta: number
   let bonusPaid = 0
@@ -1039,7 +1094,7 @@ function scoreSeasonMandate(
   const confidenceAfter = clamp(confidenceBefore + confidenceDelta, BOARD_MIN_CONFIDENCE, BOARD_MAX_CONFIDENCE)
   const nextBudgetMultiplier = confidenceBudgetMultiplier(confidenceAfter, grade)
   const cupText = cupPresent
-    ? `，${BOARD_CUP_LABELS[mandate.cupId]}目标「${BOARD_CUP_STAGE_LABELS[mandate.cupTarget]}」实际「${BOARD_CUP_STAGE_LABELS[cupActual]}」`
+    ? `，${BOARD_CUP_LABELS[mandate.cupId]}目标「${BOARD_CUP_STAGE_LABELS[mandate.cupTarget]}」实际「${BOARD_CUP_ACTUAL_STAGE_LABELS[cupActual]}」`
     : ''
   const bonusText = bonusPaid > 0 ? `，发放奖金 ${bonusPaid.toLocaleString()}` : ''
   const nextBudgetNote = nextBudgetMultiplier === 0
@@ -1133,6 +1188,7 @@ export function evaluateAndRollBoardSeason(
     board.history = [evaluation, ...board.history.filter((entry) => entry.seasonIndex !== evaluation!.seasonIndex)].slice(0, BOARD_HISTORY_LIMIT)
   }
 
+  const prevPreview = board.offseasonPreview
   const nextSeasonIndex = game.season?.index ?? 1
   delete board.offseasonPreview
   if (nextSeasonIndex < 2) {
@@ -1157,6 +1213,24 @@ export function evaluateAndRollBoardSeason(
   const picked = options.find((item) => item.ambition === chosenAmbition) ?? options[1] ?? options[0]
   const retentionRate = transferRetentionRate(board.confidence)
 
+  let previewTargetBeforeRoll: BoardSeasonMandate['previewTargetBeforeRoll']
+  if (prevPreview && prevPreview.nextSeasonIndex === nextSeasonIndex) {
+    const matchedList = prevPreview.projectedTier === nextTier
+      ? prevPreview.options
+      : (nextTier === 'division1' ? prevPreview.promotionOptions : undefined)
+    const matchedRank = prevPreview.projectedTier === nextTier
+      ? prevPreview.powerRank
+      : (nextTier === 'division1' ? prevPreview.promotionPowerRank : undefined)
+    const prevOpt = matchedList?.find((opt) => opt.ambition === picked.ambition)
+    if (prevOpt && (prevOpt.leagueTarget !== picked.leagueTarget || prevOpt.cupTarget !== picked.cupTarget)) {
+      previewTargetBeforeRoll = {
+        powerRank: matchedRank ?? prevPreview.powerRank,
+        leagueTarget: prevOpt.leagueTarget,
+        cupTarget: prevOpt.cupTarget,
+      }
+    }
+  }
+
   // 转会预算与设施预算均作为董事会独立专用池发放，不混入俱乐部自有余额（两者互不冲突）
   const mandate: BoardSeasonMandate = {
     seasonIndex: nextSeasonIndex,
@@ -1179,6 +1253,7 @@ export function evaluateAndRollBoardSeason(
     exceedBonus: picked.exceedBonus,
     locked: false,
     options,
+    ...(previewTargetBeforeRoll ? { previewTargetBeforeRoll } : {}),
   }
   board.current = mandate
   delete board.pendingChoice
