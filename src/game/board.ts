@@ -471,6 +471,50 @@ export function buildBoardGoalOptions(
   })
 }
 
+/** 董事会旧问题补偿：仅免除第 2 赛季考核产生的「下季预算倍率」惩罚（只此一次）。 */
+export const BOARD_MULTIPLIER_WAIVER_SEASON = 2
+
+/**
+ * 一次性免除董事会旧问题造成的「下季预算倍率」惩罚：
+ * - 第 2 赛季考核记录里低于 100% 的倍率改按 100% 记录并打上免罚标记（原倍率另存，界面显示绿色 100% 与说明）；
+ * - 若当前赛季董事会预算正是按该倍率发放，则把转会 / 设施预算按 100% 倍率补足（只补不扣，工资帽不动）。
+ * 幂等：已免罚、倍率本就不低于 100% 的记录不会再动。返回是否有改动。
+ */
+export function waiveBoardBudgetMultiplierPenalty(game: GameState): boolean {
+  const board = game.board
+  if (!board || !Array.isArray(board.history)) return false
+  const entry = board.history.find((item) => item.seasonIndex === BOARD_MULTIPLIER_WAIVER_SEASON)
+  if (!entry || entry.budgetMultiplierWaived || !(entry.nextBudgetMultiplier < 1)) return false
+
+  entry.originalBudgetMultiplier = entry.nextBudgetMultiplier
+  entry.nextBudgetMultiplier = 1
+  entry.budgetMultiplierWaived = true
+  entry.summary = entry.summary
+    .replace(/下季预算倍率 \d+%/, '下季预算倍率 100%（免罚）')
+    .replace('信任危机停发下季独立预算', '下季预算倍率 100%（免罚）')
+
+  const mandate = board.current
+  if (mandate && mandate.seasonIndex === entry.seasonIndex + 1) {
+    const full = buildBoardGoalOptions(mandate.tier, mandate.powerRank, mandate.totalClubs, BOARD_INITIAL_CONFIDENCE)
+    const mine = full.find((option) => option.ambition === mandate.ambition)
+    if (mine) {
+      const transferDelta = Math.max(0, mine.transferGrant - mandate.initialTransferBudget)
+      const facilityDelta = Math.max(0, mine.facilityGrant - mandate.initialFacilityBudget)
+      mandate.initialTransferBudget += transferDelta
+      mandate.transferBudget += transferDelta
+      mandate.initialFacilityBudget += facilityDelta
+      mandate.facilityBudget += facilityDelta
+    }
+    for (const option of mandate.options ?? []) {
+      const target = full.find((item) => item.ambition === option.ambition)
+      if (!target) continue
+      option.transferGrant = Math.max(option.transferGrant, target.transferGrant)
+      option.facilityGrant = Math.max(option.facilityGrant, target.facilityGrant)
+    }
+  }
+  return true
+}
+
 /** 估算玩家球队在目标级别分区的一阵战力排位（1 = 最强）。 */
 export function estimateDivisionPowerRank(
   game: Pick<GameState, 'roster' | 'lineup' | 'cards' | 'aiTeams' | 'season' | 'world'>,

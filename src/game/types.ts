@@ -1555,6 +1555,9 @@ export type BoardEvaluation = {
   confidenceAfter: number
   bonusPaid: number
   nextBudgetMultiplier: number
+  /** 因董事会旧问题被一次性免罚：nextBudgetMultiplier 已按 100% 记录，原倍率保存在 originalBudgetMultiplier。 */
+  budgetMultiplierWaived?: true
+  originalBudgetMultiplier?: number
   summary: string
 }
 

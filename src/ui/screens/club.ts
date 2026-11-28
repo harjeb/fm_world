@@ -1,4 +1,4 @@
-import type { BoardAmbition, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
+import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { worldTierLabel, worldWageBill } from '../../game/world.ts'
@@ -38,6 +38,7 @@ import { legendBookLabel } from '../../game/legend-books.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import { assetUrl, caHeat, icon, meter, ownName, pageHead, panel, posBadge, primaryPosition, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
+import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
 import { game, ui, type ClubTab } from '../state.ts'
 
@@ -453,6 +454,13 @@ function boardTab(): string {
     }
   }
 
+  const budgetMultiplierCell = (entry: BoardEvaluation): string => {
+    if (!entry.budgetMultiplierWaived) return `${Math.round(entry.nextBudgetMultiplier * 100)}%`
+    const original = entry.originalBudgetMultiplier !== undefined ? `（原倍率 ${Math.round(entry.originalBudgetMultiplier * 100)}%）` : ''
+    const tip = `董事会此前存在问题，导致本次考核的「下季预算倍率」被错误压低。已对所有教练一次性免除这项处罚，倍率按 100% 计算${original}，并已把当前赛季的转会与设施预算按 100% 补足。仅此一次，之后恢复正常规则。`
+    return `<span class="mul-waived">100%</span><span class="help-dot" ${tipAttrs('预算倍率免罚', tip)}>?</span>`
+  }
+
   const historyRows = board.history.map((entry) => {
     const grade = BOARD_GRADE_META[entry.grade]
     const delta = entry.confidenceAfter - entry.confidenceBefore
@@ -465,7 +473,7 @@ function boardTab(): string {
       <td>${tag(grade.label, grade.tone)}</td>
       <td class="num ${delta >= 0 ? 'up' : 'down'}">${entry.confidenceBefore} → ${entry.confidenceAfter} (${delta >= 0 ? '+' : ''}${delta})</td>
       <td class="num">${entry.bonusPaid > 0 ? `+${entry.bonusPaid.toLocaleString()}` : '<span class="muted">—</span>'}</td>
-      <td class="num">${Math.round(entry.nextBudgetMultiplier * 100)}%</td>
+      <td class="num">${budgetMultiplierCell(entry)}</td>
     </tr>`
   }).join('')
 

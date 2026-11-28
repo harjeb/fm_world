@@ -73,6 +73,9 @@ abbr[title] { text-decoration: none; cursor: help; }
 .small { font-size: 12px; }
 .pad { padding: 12px; }
 .up, .ok { color: var(--good); }
+.mul-waived { color: var(--good); font-weight: 700; }
+.help-dot { display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 5px; border: 1px solid var(--line-2); border-radius: 50%; font-size: 11px; line-height: 1; color: var(--text-2); cursor: help; vertical-align: 1px; }
+.help-dot:hover, .help-dot:focus-visible { color: var(--good); border-color: var(--good); }
 .down { color: var(--bad); }
 .warn-text { color: var(--warn); }
 .num-text { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
