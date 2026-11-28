@@ -2,7 +2,7 @@ import type { AITeam, GameState, MatchContext, MatchRecord, PveLegendRecord, Pve
 import { ensureCupSeason } from './cup.ts'
 import { cupTeamAvailable, recordCupResult } from './cup-run.ts'
 import { archivePastCups } from './pve-season.ts'
-import { addLegendBook, awardLegendReward, ensureLegendBooks } from './legend-books.ts'
+import { addLegendBook, awardLegendReward, ensureLegendBooks, hasLegendBook } from './legend-books.ts'
 import { PEAK_SKILL_STAGES, peakSkillForStage } from './data/peak-skills.ts'
 import { ensureCupCeilingClaims } from './cup-rewards.ts'
 import { awardPeakMilestone, ensurePeakMilestones } from './peak-milestones.ts'
@@ -63,10 +63,10 @@ export function ensurePve(game: GameState, worldTeams?: readonly AITeam[]): bool
     pve.peak.cleared = 0
     changed = true
   }
-  for (const [stage, id] of Object.entries(PEAK_SKILL_STAGES)) {
-    if (pve.peak.cleared >= Number(stage) && addLegendBook(game, id, 'rainbow')) changed = true
-  }
   const booksChanged = ensureLegendBooks(game)
+  for (const [stage, id] of Object.entries(PEAK_SKILL_STAGES)) {
+    if (pve.peak.cleared >= Number(stage) && !hasLegendBook(game, id, 'rainbow') && addLegendBook(game, id, 'rainbow')) changed = true
+  }
   const cupsChanged = ensureCupCeilingClaims(game)
   const peakChanged = ensurePeakMilestones(game)
   const shopChanged = ensureShop(game)

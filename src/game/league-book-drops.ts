@@ -33,7 +33,7 @@ function statPlayerId(stat: PlayerMatchStats): string {
 
 /**
  * 联赛赛后掉书：场上（上场分钟 > 0）每名球员独立判定，命中后从其尚未收集到（同档或更高档）的技能里随机一项，
- * 按该球员的技能档位入库（最高封顶金色，彩虹技能降为金书）。不设个数上限；同一场里先掉的书会让后面的同技能同档不再重复。
+ * 按该球员的技能档位入库（最高封顶金色，彩虹技能降为金书）。同一场掉落同技能的不同档位，只记录最高档。
  */
 export function awardLeagueBookDrops(game: GameState, input: LeagueBookDropInput): LeagueBookDrop[] {
   ensureLegendBooks(game)
@@ -43,7 +43,7 @@ export function awardLeagueBookDrops(game: GameState, input: LeagueBookDropInput
     .filter((stat) => stat.minutes > 0)
     .slice()
     .sort((a, b) => a.side.localeCompare(b.side) || statPlayerId(a).localeCompare(statPlayerId(b)))
-  const drops: LeagueBookDrop[] = []
+  const drops = new Map<SkillId, LeagueBookDrop>()
   for (const stat of stats) {
     // 每人都消耗一次随机数，结果不受其他人是否有可掉技能影响。
     const roll = rng.float()
@@ -60,7 +60,7 @@ export function awardLeagueBookDrops(game: GameState, input: LeagueBookDropInput
     const id = eligible[Math.min(eligible.length - 1, Math.floor(pickRoll * eligible.length))]
     const tier = cappedLeagueDropTier(getSkillTier(player, id))
     if (!addLegendBook(game, id, tier)) continue
-    drops.push({ playerId: player.id, playerName: stat.name || player.name, side: stat.side, id, tier, minutes: Math.round(stat.minutes) })
+    drops.set(id, { playerId: player.id, playerName: stat.name || player.name, side: stat.side, id, tier, minutes: Math.round(stat.minutes) })
   }
-  return drops
+  return [...drops.values()]
 }

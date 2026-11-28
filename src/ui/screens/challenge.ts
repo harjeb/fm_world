@@ -112,7 +112,7 @@ function legendBooksPanel(): string {
   }).join('')
   return panel(
     `技能书库存 <small>${books.length}</small>`,
-    `<p class="hint pad">技能书按稀有度分为银色、金色与彩虹色，悬停或点击书本可查看详细效果；前往培养页选择球员并配置到书槽。</p><div class="book-shelf" role="list" aria-label="技能书库存书架">${items}</div><div class="btn-row pad"><button class="btn small" data-nav="training">去培养配置技能卡 ${icon('right', 12)}</button></div>`,
+    `<p class="hint pad">获得更高稀有度时自动升级同名技能书。悬停或点击书本可查看详细效果；前往培养页选择球员并配置到书槽。</p><div class="book-shelf" role="list" aria-label="技能书库存书架">${items}</div><div class="btn-row pad"><button class="btn small" data-nav="training">去培养配置技能卡 ${icon('right', 12)}</button></div>`,
     { flush: true, aside: summary ? `<span class="book-tier-summary">${summary}</span>` : undefined },
   )
 }

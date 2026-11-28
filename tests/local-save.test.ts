@@ -63,6 +63,25 @@ it('压缩也写不进去时保留旧档，且不阻断联机存档', () => {
   expect(items.get(SAVE_KEY)).toBe(old)
 })
 
+it('离线旧档加载时合并同名技能书，并保存升级后的书槽', () => {
+  const { items } = stubStorage(5 * 1024 * 1024)
+  const game = createInitialGame(93)
+  const playerId = game.roster[0].id
+  game.legendBooks = [
+    { id: 'lg_drill_master', tier: 'rainbow' },
+    { id: 'lg_drill_master', tier: 'gold' },
+  ]
+  game.trainingBooksByPlayer = { [playerId]: ['lg_drill_master:gold'] }
+  items.set(SAVE_KEY, JSON.stringify(game))
+
+  const restored = loadGame()!
+  const stored = JSON.parse(items.get(SAVE_KEY)!)
+  expect(restored.legendBooks).toEqual([{ id: 'lg_drill_master', tier: 'rainbow' }])
+  expect(restored.trainingBooksByPlayer?.[playerId]).toEqual(['lg_drill_master:rainbow'])
+  expect(stored.legendBooks).toEqual(restored.legendBooks)
+  expect(stored.trainingBooksByPlayer).toEqual(restored.trainingBooksByPlayer)
+})
+
 it('联机会话写在独立缓存中，不覆盖离线进度或缓存按需对手池', () => {
   const { items } = stubStorage(5 * 1024 * 1024)
   const offline = createInitialGame(91)

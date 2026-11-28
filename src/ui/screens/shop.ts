@@ -1,7 +1,7 @@
 import { SHOP_GROUP_LABELS } from '../../game/data/shop-skills.ts'
 import { SKILLS } from '../../game/data/skills.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
-import { hasBookAtOrAbove } from '../../game/legend-books.ts'
+import { hasBookAtOrAbove, hasLegendBook } from '../../game/legend-books.ts'
 import { bookRequirementText } from '../../game/legend-learning.ts'
 import {
   MAX_PEAK_SHOP_POINTS,
@@ -32,18 +32,20 @@ function currentRank(): number | null {
 function renderOfferCard(offer: ShopOffer, points: number): string {
   const def = SKILLS[offer.id]
   const owned = hasBookAtOrAbove(game, offer.id, 'gold')
+  const tier = hasLegendBook(game, offer.id, 'rainbow') ? 'rainbow' : offer.tier
   const affordable = points >= offer.price
+  const action = hasLegendBook(game, offer.id, 'silver') ? '升级' : '兑换'
   const button = owned
     ? `<button class="btn small" disabled>已拥有</button>`
-    : `<button class="btn small ${affordable ? 'primary' : ''}" data-action="buy-shop-book" data-skill="${esc(offer.id)}" ${affordable ? '' : 'disabled'}>${affordable ? `兑换（${offer.price} 点）` : `需 ${offer.price} 点`}</button>`
+    : `<button class="btn small ${affordable ? 'primary' : ''}" data-action="buy-shop-book" data-skill="${esc(offer.id)}" ${affordable ? '' : 'disabled'}>${affordable ? `${action}（${offer.price} 点）` : `需 ${offer.price} 点`}</button>`
   const badgeTone = offer.category === 'auxiliary' ? 'good' : offer.scope === 'gk' ? 'info' : ''
   const originTag = offer.isDebut ? tag('首发', 'gold') : tag('返场', '')
   return `<article class="shop-card ${owned ? 'owned' : ''}" data-shop-book="${esc(offer.id)}">
     <div class="shop-card-head">
       <div class="shop-card-lead">
-        ${bookArt('gold', 44, def.name)}
+        ${bookArt(tier, 44, def.name)}
         <div class="shop-card-title">
-          ${bookTitle(def.name, 'gold')}
+          ${bookTitle(def.name, tier)}
           ${originTag}
           ${tag(SHOP_GROUP_LABELS[offer.group], badgeTone)}
           ${offer.category === 'auxiliary' ? tag('辅助槽', '') : ''}
@@ -51,8 +53,8 @@ function renderOfferCard(offer: ShopOffer, points: number): string {
       </div>
       <span class="shop-price">${owned ? tag('已入库', 'good') : `<b>${offer.price}</b> 点`}</span>
     </div>
-    <p class="shop-effect">${esc(skillEffectText(offer.id, 'gold'))}</p>
-    <p class="muted small shop-meta">条件：${esc(def.condition)} · 门槛：${esc(bookRequirementText(offer))}</p>
+    <p class="shop-effect">${esc(skillEffectText(offer.id, tier))}</p>
+    <p class="muted small shop-meta">条件：${esc(def.condition)} · 门槛：${esc(bookRequirementText({ id: offer.id, tier }))}</p>
     <div class="shop-card-foot">
       <span class="muted small">${esc(def.desc)}</span>
       ${button}

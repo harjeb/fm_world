@@ -23,6 +23,7 @@ import {
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
 import { addTrainedCard, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve } from '../src/game/pve.ts'
+import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { WAGE_CAP } from '../src/game/wages.ts'
@@ -4645,9 +4646,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!hadLegendStar && incomingGame.legendBooks?.length) {
         incomingGame.legendBooks = incomingGame.legendBooks.filter((book) => book.id !== LEGEND_STAR_BOOK_ID)
       }
-      const bookKeys = new Set((incomingGame.legendBooks ?? []).map((book) => `${book.id}:${book.tier}`))
-      const serverBooks = (account.game.legendBooks ?? []).filter((book) => !bookKeys.has(`${book.id}:${book.tier}`))
-      if (serverBooks.length) incomingGame.legendBooks = [...(incomingGame.legendBooks ?? []), ...serverBooks]
+      // 同技能只保留最高稀有度；旧页面也不能让书降档。
+      incomingGame.legendBooks = [...(incomingGame.legendBooks ?? []), ...(account.game.legendBooks ?? [])]
+      ensureLegendBooks(incomingGame)
       for (const player of incomingGame.roster) {
         const known = account.game.roster.find((item) => item.id === player.id)
         // 联机比赛体能由已发布的服务器结果决定；旧页面不能把赛后体能恢复成赛前值。

@@ -21,6 +21,7 @@ import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { serverNow } from '../../online.ts'
 import { filterTrainingBookIds } from '../training-books.ts'
+import { upgradeTrainingBookKeys } from '../../game/legend-books.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
 import { youthBadge } from '../components.ts'
 import {
@@ -355,14 +356,13 @@ export function renderBatchBookOverlay(): string {
     const key = bookKey(book)
     const check = canChooseTrainingBook(base, book)
     const checked = selected.has(key)
-    const duplicate = !checked && books.some((other) => other.id === book.id && selected.has(bookKey(other)))
-    const reason = !check.ok ? ` · ${check.reason}` : duplicate ? ' · 已选同技能其他档位' : ''
+    const reason = !check.ok ? ` · ${check.reason}` : ''
     const passive = isPassiveTrainingBook(book.id)
     const metaText = passive
       ? `培养期携带生效 · 不占实战技能槽${reason}`
       : `要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
-    return `<label class="check-field training-book-option tier-${book.tier} ${check.ok && !duplicate ? '' : 'muted'}" title="${esc(reason)}">
-      <input type="checkbox" data-batch-book-toggle="${esc(key)}" data-player="${esc(player.id)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || duplicate || selected.size >= maxBooks) ? 'disabled' : ''}>
+    return `<label class="check-field training-book-option tier-${book.tier} ${check.ok ? '' : 'muted'}" title="${esc(reason)}">
+      <input type="checkbox" data-batch-book-toggle="${esc(key)}" data-player="${esc(player.id)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || selected.size >= maxBooks) ? 'disabled' : ''}>
       ${bookArt(book.tier, 32)}
       <span><span class="book-option-head">${bookTitle(bookName(book.id), book.tier)}</span><small>${esc(SKILLS[book.id]?.desc ?? '')} ${esc(skillEffectText(book.id, book.tier))}</small><small class="muted">${esc(metaText)}</small></span>
     </label>`
@@ -591,7 +591,7 @@ function bookPicker(player: Player): string {
   const basicIds = new Set<string>(basic)
   const books = (game.legendBooks ?? []).filter((book) => !basicIds.has(book.id))
   const maxBooks = maxTrainingBooks(game)
-  ui.trainingBookIds = filterTrainingBookIds(player, ui.trainingBookIds)
+  ui.trainingBookIds = [...new Set(upgradeTrainingBookKeys(game, filterTrainingBookIds(player, ui.trainingBookIds)))]
   const selected = new Set(ui.trainingBookIds)
   const saved = trainingBookLoadout(game, player.id)
   const hiddenSaved = filterTrainingBookIds(player, saved).length !== saved.length
@@ -600,14 +600,13 @@ function bookPicker(player: Player): string {
     const key = bookKey(book)
     const check = canChooseTrainingBook(base, book)
     const checked = selected.has(key)
-    const duplicate = !checked && books.some((other) => other.id === book.id && selected.has(bookKey(other)))
-    const reason = !check.ok ? ` · ${check.reason}` : duplicate ? ' · 已选同技能的其他档位' : ''
+    const reason = !check.ok ? ` · ${check.reason}` : ''
     const passive = isPassiveTrainingBook(book.id)
     const metaText = passive
       ? `培养期携带生效 · 不占实战技能槽${reason}`
       : `要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
-    return `<label class="check-field training-book-option tier-${book.tier} ${check.ok && !duplicate ? '' : 'muted'}" title="${esc(reason)}">
-      <input type="checkbox" data-training-book="${esc(key)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || duplicate || selected.size >= maxBooks) ? 'disabled' : ''}>
+    return `<label class="check-field training-book-option tier-${book.tier} ${check.ok ? '' : 'muted'}" title="${esc(reason)}">
+      <input type="checkbox" data-training-book="${esc(key)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || selected.size >= maxBooks) ? 'disabled' : ''}>
       ${bookArt(book.tier, 34)}
       <span><span class="book-option-head">${bookTitle(bookName(book.id), book.tier)}</span><small>${esc(SKILLS[book.id]?.desc ?? '')} ${esc(skillEffectText(book.id, book.tier))}</small><small class="muted">${esc(metaText)}</small></span>
     </label>`

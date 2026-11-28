@@ -43,6 +43,22 @@ afterEach(() => {
 })
 
 describe('库存页（技能书分页与紧凑球员卡布局）', () => {
+  it('载入旧书库后，同名金书和彩书只显示一本彩书', () => {
+    const oldSave = createInitialGame(3344)
+    oldSave.legendBooks = [
+      { id: 'lg_drill_master', tier: 'gold' },
+      { id: 'lg_drill_master', tier: 'rainbow' },
+    ]
+    setGame(oldSave)
+    ui.inventoryTab = 'books'
+    const html = renderInventory()
+    expect(html).toContain('技能书 <small>1</small>')
+    expect(html).toContain('<b class="book-name skill-rainbow">训练狂人</b>')
+    expect(html).not.toContain('<b class="book-name skill-gold">训练狂人</b>')
+    ui.inventoryBookTier = 'gold'
+    expect(renderInventory()).not.toContain('训练狂人')
+  })
+
   it('顶部展示球员卡与技能书双分页及数量；技能书分页按彩/金/银展示并支持筛选与搜索', () => {
     game.legendBooks = [
       { id: 'box_hunter', tier: 'silver' },

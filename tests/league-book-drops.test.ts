@@ -68,6 +68,7 @@ describe('联赛技能书掉落', () => {
     let upgrade
     for (let seed = 0; seed < 500 && !upgrade; seed++) upgrade = awardLeagueBookDrops(silverOwner, { players: [player], stats, seed, label: 'u' })[0]
     expect(upgrade?.tier).toBe('gold')
+    expect(silverOwner.legendBooks).toEqual([{ id: 'long_shot', tier: 'gold' }])
 
     // 真实球星身上的彩虹招牌技能：联赛掉落封顶金色（绝不掉彩书），已有金书后不再重复掉落
     const rainbowStar: DropPlayer = { id: 'messi', name: '梅西', skills: ['box_hunter'], skillTiers: { box_hunter: 'rainbow' } }
@@ -78,6 +79,19 @@ describe('联赛技能书掉落', () => {
     expect(starDrop).toMatchObject({ id: 'box_hunter', tier: 'gold' })
     expect(starGame.legendBooks).toEqual([{ id: 'box_hunter', tier: 'gold' }])
     for (let seed = 0; seed < 500; seed++) expect(awardLeagueBookDrops(starGame, { players: [rainbowStar], stats: starStats, seed, label: 'star2' })).toEqual([])
+  })
+
+  it('同一场命中两档同名技能书时，库存和掉落记录只保留最高档', () => {
+    const players: DropPlayer[] = [
+      { id: 'a', name: '甲', skills: ['long_shot'], skillTiers: { long_shot: 'silver' } },
+      { id: 'b', name: '乙', skills: ['long_shot'], skillTiers: { long_shot: 'gold' } },
+    ]
+    const stats = players.map((player) => ({ playerId: `home:${player.id}`, sourceId: player.id, name: player.name, side: 'home', minutes: 90 }) as PlayerMatchStats)
+    const game = blankGame()
+    const input = { players, stats, seed: 205, label: 'upgrade' }
+    expect(awardLeagueBookDrops(blankGame(), { ...input, stats: stats.slice(0, 1) })[0]?.tier).toBe('silver')
+    expect(awardLeagueBookDrops(game, input)).toMatchObject([{ id: 'long_shot', tier: 'gold', playerId: 'b' }])
+    expect(game.legendBooks).toEqual([{ id: 'long_shot', tier: 'gold' }])
   })
 
   it('基础技能书可以入库、配置并按单项属性计算门槛', () => {
@@ -155,5 +169,17 @@ describe('联机联赛掉书（服务器）', () => {
     const final = await load()
     expect(final.game.legendBooks).toContainEqual({ id: 'long_shot', tier: 'silver' })
     for (const drop of record.bookDrops!) expect(final.game.legendBooks).toContainEqual({ id: drop.id, tier: drop.tier })
+
+    // 合并客户端升档与服务端旧书；再用带有低档书和旧书槽的页面保存，不能降档或复活旧书。
+    final.game.legendBooks!.push({ id: 'long_shot', tier: 'rainbow' })
+    expect((await save(final)).status).toBe(200)
+    const staleTier = await load()
+    const playerId = staleTier.game.roster[0].id
+    staleTier.game.legendBooks = [{ id: 'long_shot', tier: 'silver' }]
+    staleTier.game.trainingBooksByPlayer = { [playerId]: ['long_shot:silver'] }
+    expect((await save(staleTier)).status).toBe(200)
+    const upgraded = (await load()).game
+    expect(upgraded.legendBooks?.filter((book) => book.id === 'long_shot')).toEqual([{ id: 'long_shot', tier: 'rainbow' }])
+    expect(upgraded.trainingBooksByPlayer?.[playerId]).toEqual(['long_shot:rainbow'])
   })
 })

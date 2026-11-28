@@ -1632,7 +1632,7 @@ export type GameState = {
   lineup: Lineup
   autoSubs?: AutoSubPlan
   training: Record<string, TrainingSession>
-  /** 已获得的传奇/巅峰技能书；只增不减，学习不消耗。 */
+  /** 已获得的技能书；每个技能只保留最高稀有度，学习不消耗。 */
   legendBooks?: LegendBook[]
   /** 按球员保存的培养技能书配置，key 为 id:tier。 */
   trainingBooksByPlayer?: Record<string, string[]>

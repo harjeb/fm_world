@@ -33,7 +33,8 @@ import { eventById } from './data/events.ts'
 import { attrLabel } from './data/attributes.ts'
 import { keyAttrsOf } from './data/key-attrs.ts'
 import { isGoalkeeper } from './ca.ts'
-import { bookKey, bookLearnChance, canChooseTrainingBook, eventForSession, trainingSkillChance } from './legend-learning.ts'
+import { bookLearnChance, canChooseTrainingBook, eventForSession, trainingSkillChance } from './legend-learning.ts'
+import { bookKey, upgradeTrainingBookKeys } from './legend-books.ts'
 import { canLearnSkill, skillCategory } from './data/skills.ts'
 import { getSkillTier } from './inheritance.ts'
 import { maxBooksForSeason } from './data/legend-skills.ts'
@@ -64,10 +65,10 @@ function validateTrainingBooks(game: GameState, playerId: string, keys: string[]
   if (!Array.isArray(keys) || keys.some((key) => typeof key !== 'string') || new Set(keys).size !== keys.length) return { error: '技能卡配置无效或有重复' }
   const maxBooks = maxTrainingBooks(game)
   if (keys.length > maxBooks) return { error: `一轮培养最多带 ${maxBooks} 本技能书` }
-  const books = keys.map((key) => game.legendBooks?.find((book) => bookKey(book) === key))
+  const books = upgradeTrainingBookKeys(game, keys).map((key) => game.legendBooks?.find((book) => bookKey(book) === key))
   if (books.some((book) => !book)) return { error: '技能书不在库存里，可能已被移除' }
   const selected = books as NonNullable<GameState['legendBooks']>
-  if (new Set(selected.map((book) => book.id)).size !== selected.length) return { error: '同一个技能只能选择一种档位' }
+  if (new Set(selected.map((book) => book.id)).size !== selected.length) return { error: '同一个技能不能重复装备' }
   const base = untrainedPlayer(player)
   const unusable = selected.find((book) => !canChooseTrainingBook(base, book).ok)
   if (unusable) return { error: `这本书本轮不能使用：${canChooseTrainingBook(base, unusable).reason ?? '位置或技能槽不匹配'}` }
@@ -77,7 +78,7 @@ function validateTrainingBooks(game: GameState, playerId: string, keys: string[]
 export function setTrainingBookLoadout(game: GameState, playerId: string, keys: string[]): { ok: boolean; error?: string } {
   const check = validateTrainingBooks(game, playerId, keys)
   if (check.error) return { ok: false, error: check.error }
-  game.trainingBooksByPlayer = { ...game.trainingBooksByPlayer, [playerId]: [...keys] }
+  game.trainingBooksByPlayer = { ...game.trainingBooksByPlayer, [playerId]: check.books!.map(bookKey) }
   saveGame(game)
   return { ok: true }
 }
@@ -118,7 +119,7 @@ export function startTraining(game: GameState, playerId: string, seed?: number, 
   delete session.candidate.energyAt
   delete session.candidate.unhappy
   game.training[playerId] = session
-  game.trainingBooksByPlayer = { ...game.trainingBooksByPlayer, [playerId]: [...keys] }
+  game.trainingBooksByPlayer = { ...game.trainingBooksByPlayer, [playerId]: books.map(bookKey) }
   if (persist) saveGame(game)
   return { ok: true }
 }

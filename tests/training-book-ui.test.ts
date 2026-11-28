@@ -4,7 +4,7 @@ import { createTrainingSession, trainingActionsForSeason } from '../src/game/tra
 import { game, ui } from '../src/ui/state.ts'
 import { basicSkillsFor } from '../src/game/data/skills.ts'
 import { trainingBookLoadout } from '../src/ui/training-books.ts'
-import { bookKey } from '../src/game/legend-learning.ts'
+import { addLegendBook, bookKey } from '../src/game/legend-books.ts'
 
 describe('培养技能书槽 UI', () => {
   it('开始培养前在培养面板下方醒目展示技能书槽，支持多种稀有度并去掉冗余说明', () => {
@@ -41,6 +41,23 @@ describe('培养技能书槽 UI', () => {
     expect(bookPanelStart).toBeGreaterThan(html.indexOf('培养起点：原始属性'))
     const between = html.slice(gridTwoStart, bookPanelStart)
     expect(between).toContain('</div>')
+  })
+
+  it('装备界面的未保存选择跟随稀有度升级，且只显示一本', () => {
+    const previousBooks = game.legendBooks
+    const player = game.roster.find((item) => item.positions.GK === 0)!
+    try {
+      game.legendBooks = [{ id: 'lg_drill_master', tier: 'gold' }]
+      ui.trainingPlayerId = player.id
+      ui.trainingBookIds = ['lg_drill_master:gold']
+      addLegendBook(game, 'lg_drill_master', 'rainbow')
+      const html = renderTraining()
+      expect(ui.trainingBookIds).toEqual(['lg_drill_master:rainbow'])
+      expect(html).toContain('data-training-book="lg_drill_master:rainbow" checked')
+      expect(html).not.toContain('data-training-book="lg_drill_master:gold"')
+    } finally {
+      game.legendBooks = previousBooks
+    }
   })
 
   it('按技能 ID 隐藏本位置基础池各档位，旧配置过滤并提示未保存，不修改库存', () => {

@@ -22,6 +22,7 @@ import { attrHardLimit, mainAttrsFor } from './scale.ts'
 import { attrLabel } from './data/attributes.ts'
 import { eventById } from './data/events.ts'
 import { derivedRng } from './rng.ts'
+import { bookKey } from './legend-books.ts'
 
 const RANK: Record<string, number> = { silver: 0, gold: 1, rainbow: 2 }
 
@@ -41,9 +42,7 @@ function peakDef(id: SkillBookId) {
   return (PEAK_SKILLS as unknown as Record<string, import('./data/peak-skills.ts').PeakSkillDef>)[id]
 }
 
-export function bookKey(book: Pick<LegendBook, 'id' | 'tier'>): string {
-  return `${book.id}:${book.tier}`
-}
+export { bookKey }
 
 export function bookTierLabel(tier: LegendBookTier): string {
   return tier === 'rainbow' ? '彩书' : tier === 'gold' ? '金书' : '银书'

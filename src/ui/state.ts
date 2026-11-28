@@ -1,6 +1,7 @@
 import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
+import { ensureLegendBooks } from '../game/legend-books.ts'
 import { createWorldGame, type ClubPreview } from '../game/world.ts'
 import { ensurePve } from '../game/pve.ts'
 import { ensureAchievements } from '../game/achievements.ts'
@@ -225,6 +226,7 @@ export function startOfflineGame(): void {
 }
 
 export function setGame(next: GameState): void {
+  ensureLegendBooks(next)
   game = next
 }
 

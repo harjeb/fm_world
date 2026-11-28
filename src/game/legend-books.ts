@@ -12,6 +12,50 @@ const TIER_REWARD: Record<string, { fans: number; money: number }> = {
   B: { fans: 300, money: 300_000 },
 }
 
+const BOOK_RANK: Record<LegendBookTier, number> = { silver: 0, gold: 1, rainbow: 2 }
+
+function isBookTier(tier: unknown): tier is LegendBookTier {
+  return tier === 'silver' || tier === 'gold' || tier === 'rainbow'
+}
+
+function isBookId(id: unknown): id is SkillBookId {
+  return typeof id === 'string' && Object.hasOwn(SKILLS, id) && !isExclusiveSkill(id)
+}
+
+export function bookKey(book: LegendBook): string {
+  return `${book.id}:${book.tier}`
+}
+
+function upgradeBookKey(key: string, owned: ReadonlyMap<string, LegendBook>): string {
+  if (typeof key !== 'string') return key
+  const separator = key.lastIndexOf(':')
+  if (separator < 0) return key
+  const tier = key.slice(separator + 1)
+  const book = owned.get(key.slice(0, separator))
+  return book && isBookTier(tier) && BOOK_RANK[book.tier] > BOOK_RANK[tier] ? bookKey(book) : key
+}
+
+/** 兼容旧页面和批量培养队列中的低档书槽键；不更改进行中的培养快照。 */
+export function upgradeTrainingBookKeys(game: GameState, keys: string[]): string[] {
+  const owned = new Map<string, LegendBook>(game.legendBooks?.map((book) => [book.id, book]))
+  return keys.map((key) => upgradeBookKey(key, owned))
+}
+
+function upgradeSavedBookLoadouts(game: GameState, owned: ReadonlyMap<string, LegendBook>): boolean {
+  const loadouts = game.trainingBooksByPlayer
+  if (!loadouts) return false
+  let changed = false
+  for (const [playerId, keys] of Object.entries(loadouts)) {
+    if (!Array.isArray(keys)) continue
+    const upgraded = [...new Set(keys.map((key) => upgradeBookKey(key, owned)))]
+    if (upgraded.length === keys.length && upgraded.every((key, i) => key === keys[i])) continue
+    loadouts[playerId] = upgraded
+    changed = true
+  }
+  return changed
+}
+
+/** 旧存档同技能多档合并为一本，只保留最高稀有度。 */
 export function ensureLegendBooks(game: GameState): boolean {
   let changed = false
   if (!Array.isArray(game.legendBooks)) {
@@ -22,36 +66,42 @@ export function ensureLegendBooks(game: GameState): boolean {
     game.legendRepeatFans = {}
     changed = true
   }
-  const seen = new Set<string>()
-  const valid = game.legendBooks.filter((book) => {
-    if (!book || !Object.hasOwn(SKILLS, book.id) || isExclusiveSkill(book.id) || (book.tier !== 'silver' && book.tier !== 'gold' && book.tier !== 'rainbow')) return false
-    const key = `${book.id}:${book.tier}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
-  if (valid.length !== game.legendBooks.length) {
-    game.legendBooks = valid
+  const owned = new Map<string, LegendBook>()
+  for (const book of game.legendBooks) {
+    if (!book || !isBookId(book.id) || !isBookTier(book.tier)) continue
+    const current = owned.get(book.id)
+    if (!current || BOOK_RANK[book.tier] > BOOK_RANK[current.tier]) owned.set(book.id, book)
+  }
+  if (owned.size !== game.legendBooks.length) {
+    game.legendBooks = [...owned.values()]
     changed = true
   }
-  return changed
+  return upgradeSavedBookLoadouts(game, owned) || changed
 }
 
 export function hasLegendBook(game: GameState, id: SkillBookId, tier?: LegendBookTier): boolean {
   return !!game.legendBooks?.some((book) => book.id === id && (tier === undefined || book.tier === tier))
 }
 
-const BOOK_RANK: Record<LegendBookTier, number> = { silver: 0, gold: 1, rainbow: 2 }
-
 /** 库存里已有同档或更高档的同技能书。 */
 export function hasBookAtOrAbove(game: GameState, id: SkillBookId, tier: LegendBookTier): boolean {
   return !!game.legendBooks?.some((book) => book.id === id && BOOK_RANK[book.tier] >= BOOK_RANK[tier])
 }
 
+/** 新书或稀有度提升返回 true；同档、低档不入库。 */
 export function addLegendBook(game: GameState, id: SkillBookId, tier: LegendBookTier): boolean {
+  if (!isBookId(id) || !isBookTier(tier)) return false
   ensureLegendBooks(game)
-  if (hasLegendBook(game, id, tier)) return false
-  game.legendBooks!.push({ id, tier })
+  const books = game.legendBooks!
+  const index = books.findIndex((book) => book.id === id)
+  const book = { id, tier }
+  if (index < 0) {
+    books.push(book)
+  } else {
+    if (BOOK_RANK[tier] <= BOOK_RANK[books[index].tier]) return false
+    books[index] = book
+  }
+  upgradeSavedBookLoadouts(game, new Map([[id, book]]))
   return true
 }
 
@@ -89,10 +139,8 @@ export function awardLegendReward(game: GameState, legendId: string, result: 'wi
     } else if (addLegendBook(game, skillId, 'rainbow')) {
       reward.book = { id: skillId, tier: 'rainbow' }
     }
-  } else if (result === 'draw') {
-    if (!hasLegendBook(game, skillId, 'rainbow') && !hasLegendBook(game, skillId, 'gold')) {
-      if (addLegendBook(game, skillId, 'gold')) reward.book = { id: skillId, tier: 'gold' }
-    }
+  } else if (result === 'draw' && addLegendBook(game, skillId, 'gold')) {
+    reward.book = { id: skillId, tier: 'gold' }
   }
   if (firstWin && result === 'win') {
     const def = LEGEND_TEAMS.find((team) => team.id === legendId)

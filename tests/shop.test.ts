@@ -46,7 +46,7 @@ import { createInitialGame } from '../src/game/state.ts'
 import { ensurePve, applyPveResult } from '../src/game/pve.ts'
 import { bookLearnChance, bookRequirementText, bookScopeMatches, canChooseTrainingBook, drawTrainingSkills } from '../src/game/legend-learning.ts'
 import { createTrainingSession } from '../src/game/training.ts'
-import { hasLegendBook } from '../src/game/legend-books.ts'
+import { addLegendBook, hasLegendBook } from '../src/game/legend-books.ts'
 import { game as uiGame, ui } from '../src/ui/state.ts'
 import { renderShop } from '../src/ui/screens/shop.ts'
 import { renderChallenge } from '../src/ui/screens/challenge.ts'
@@ -251,11 +251,12 @@ describe('技能书商店与点数系统', () => {
     game.shop!.points = 500
     expect(buyShopBook(game, offShelf).ok).toBe(false)
 
-    // 正常购买外场金书与门将金书
+    // 已有银书时兑换直接升级，不能同时持有银书和金书
+    addLegendBook(game, outfieldOffer.id, 'silver')
     const buy1 = buyShopBook(game, outfieldOffer.id)
     expect(buy1.ok).toBe(true)
     expect(shopPointsOf(game)).toBe(400)
-    expect(hasLegendBook(game, outfieldOffer.id, 'gold')).toBe(true)
+    expect(game.legendBooks).toEqual([{ id: outfieldOffer.id, tier: 'gold' }])
 
     // 不可重复购买同金书
     expect(buyShopBook(game, outfieldOffer.id).ok).toBe(false)
@@ -311,6 +312,17 @@ describe('技能书商店与点数系统', () => {
     expect(html).toContain('精英联赛')
     expect(html).toContain('冠军联赛')
     expect(html).toContain('首发')
+
+    const offer = shopCatalog(uiGame.seed, uiGame.world?.seasonIndex ?? uiGame.season.index)[0]
+    const originalBooks = uiGame.legendBooks
+    try {
+      uiGame.legendBooks = [{ id: offer.id, tier: 'rainbow' }]
+      const ownedHtml = renderShop()
+      expect(ownedHtml).toContain(`<b class="book-name skill-rainbow">${SKILLS[offer.id].name}</b>`)
+      expect(ownedHtml).not.toContain(`<b class="book-name skill-gold">${SKILLS[offer.id].name}</b>`)
+    } finally {
+      uiGame.legendBooks = originalBooks
+    }
 
     // S4 货架应同时出现「首发」和「返场」标签，且不显示任何稀有度字样
     const origSeason = uiGame.season.index
