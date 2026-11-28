@@ -24,6 +24,7 @@ import {
   chooseBoardAmbition,
   confidenceBudgetMultiplier,
   confidenceWageCapMultiplier,
+  effectivePowerRankFromRatings,
   ensureBoard,
   estimateDivisionPowerRank,
   evaluateAndRollBoardSeason,
@@ -31,6 +32,7 @@ import {
   isAmbitiousAllowed,
   isBoardBudgetActive,
   isBoardTrustCrisis,
+  recalibrateActiveBoardMandate,
   refreshOffseasonBoardPreview,
   syncBoardLockState,
   transferRetentionRate,
@@ -187,6 +189,78 @@ describe('董事会核心公式与目标生成', () => {
     expect(transferRetentionRate(35)).toBe(0.50)
     expect(transferRetentionRate(60)).toBe(0.75)
     expect(transferRetentionRate(80)).toBe(0.85)
+  })
+
+  it('按球队真实 RANK 动态定档：弱队不要求保底 6 强，同档/大差距不被误归为争冠档，且支持旧档温和重校准', () => {
+    // 1. 全 20 排位三档严格递进且随排位单调放宽，RANK 最低队（19–20）稳妥仅需前 19（绝非保底 6 强）
+    let prevAmb = 0
+    let prevExp = 0
+    let prevSafe = 0
+    for (let r = 1; r <= 20; r++) {
+      const [safe, expected, ambitious] = buildBoardGoalOptions('division1', r, 20, BOARD_INITIAL_CONFIDENCE)
+      expect(ambitious.leagueTarget).toBeLessThan(expected.leagueTarget)
+      expect(expected.leagueTarget).toBeLessThan(safe.leagueTarget)
+      expect(ambitious.leagueTarget).toBeGreaterThanOrEqual(prevAmb)
+      expect(expected.leagueTarget).toBeGreaterThanOrEqual(prevExp)
+      expect(safe.leagueTarget).toBeGreaterThanOrEqual(prevSafe)
+      prevAmb = ambitious.leagueTarget
+      prevExp = expected.leagueTarget
+      prevSafe = safe.leagueTarget
+    }
+
+    const top1 = buildBoardGoalOptions('champions', 1, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(top1.map((o) => o.leagueTarget)).toEqual([6, 3, 1])
+
+    const bottom20 = buildBoardGoalOptions('champions', 20, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(bottom20.map((o) => o.leagueTarget)).toEqual([19, 17, 15])
+    expect(bottom20.find((o) => o.ambition === 'safe')!.cupTarget).toBe('none')
+    expect(bottom20.find((o) => o.ambition === 'expected')!.cupTarget).toBe('none')
+
+    // 2. effectivePowerRankFromRatings：
+    // - 真正断层第 1 仍为第 1
+    expect(effectivePowerRankFromRatings(9500, Array(19).fill(6500), 20)).toBe(1)
+    // - 仅领先十几分（与 9 队同档 ±3% 内）不再被硬算作第 1 争冠豪门
+    const clusteredOpps = [...Array(9).fill(2305), ...Array(10).fill(2160)]
+    expect(effectivePowerRankFromRatings(2324, clusteredOpps, 20)).toBeGreaterThanOrEqual(4)
+    // - 虽然排第 3，但 RANK 落后榜首 20% 以上，不强迫争冠（不进第 1–2 档）
+    const behindWhales = [9500, 9000, ...Array(17).fill(4200)]
+    expect(effectivePowerRankFromRatings(5500, behindWhales, 20)).toBeGreaterThanOrEqual(5)
+    // - RANK 全分区垫底 -> 第 20
+    expect(effectivePowerRankFromRatings(2200, Array.from({ length: 19 }, (_, i) => 3500 + i * 250), 20)).toBe(20)
+    // - 20 队 RANK 完全相同 -> 中游第 10（不受 clubId 字母序偏置）
+    expect(effectivePowerRankFromRatings(4000, Array(19).fill(4000), 20)).toBe(10)
+
+    // 3. recalibrateActiveBoardMandate：弱队旧档被错误定为前 6 时立即放宽且不动预算；已锁定强队不被临时收紧
+    const weakGame = makeSeason2Game('division1', 'safe', 909)
+    for (const p of weakGame.roster) {
+      for (const k of Object.keys(p.attrs) as (keyof typeof p.attrs)[]) p.attrs[k] = 10
+    }
+    weakGame.cards = []
+    const weakMandate = weakGame.board!.current!
+    weakMandate.powerRank = 1
+    weakMandate.leagueTarget = 6
+    weakMandate.cupTarget = 'qf'
+    weakMandate.locked = true
+    const savedTransfer = weakMandate.transferBudget
+    const savedFacility = weakMandate.facilityBudget
+    const savedWage = weakMandate.wageCap
+
+    const highRatings: Record<string, number> = Object.fromEntries(
+      weakGame.aiTeams.map((t, idx) => [t.id, 6000 + idx * 100]),
+    )
+    expect(recalibrateActiveBoardMandate(weakGame, undefined, highRatings)).toBe(true)
+    expect(weakMandate.powerRank).toBe(20)
+    expect(weakMandate.leagueTarget).toBe(19)
+    expect(weakMandate.cupTarget).toBe('none')
+    expect(weakMandate.transferBudget).toBe(savedTransfer)
+    expect(weakMandate.facilityBudget).toBe(savedFacility)
+    expect(weakMandate.wageCap).toBe(savedWage)
+
+    // 已锁定的宽松目标不会因为球队变强而被中途收紧
+    weakMandate.leagueTarget = 16
+    const lowRatings: Record<string, number> = Object.fromEntries(weakGame.aiTeams.map((t) => [t.id, 100]))
+    recalibrateActiveBoardMandate(weakGame, undefined, lowRatings)
+    expect(weakMandate.leagueTarget).toBe(16)
   })
 
   it('杯赛战绩阶段解析覆盖未入围到夺冠全部阶段', () => {
@@ -875,14 +949,14 @@ describe('赛季末考核奖惩与下赛季预算变化', () => {
     expect(rolled.mandate?.leagueTarget).toBe(1)
     expect(rolled.mandate?.previewTargetBeforeRoll).toEqual({
       powerRank: 16,
-      leagueTarget: 10,
+      leagueTarget: 12,
       cupTarget: 'r16',
     })
 
     setGame(shiftGame)
     ui.clubTab = 'board'
     expect(renderClub()).toContain('换季分完组后战力排位变化，开季目标已按新分区重算')
-    expect(renderHome()).toContain('换季分完组后目标由前 10 名调整为前 1 名')
+    expect(renderHome()).toContain('换季分完组后目标由前 12 名调整为前 1 名')
 
     // 玩家在第 1 轮改选档位后，变动提醒自动清除
     expect(chooseBoardAmbition(shiftGame, 'expected', { scope: 'current' }).ok).toBe(true)

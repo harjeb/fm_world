@@ -1485,6 +1485,8 @@ export type BoardSeasonMandate = {
   tier: TierId
   powerRank: number
   totalClubs: number
+  /** 赛季初评估时的球队 RANK（首发最强卡 CA 之和）。 */
+  teamRating?: number
   ambition: BoardAmbition
   leagueTarget: number
   cupId: BoardCupId
@@ -1526,6 +1528,8 @@ export type BoardOffseasonPreview = {
   confirmed: boolean
   powerRank: number
   totalClubs: number
+  /** 休赛期评估时的球队 RANK（首发最强卡 CA 之和）。 */
+  teamRating?: number
   budgetMultiplier: number
   wageMultiplier: number
   retentionRate: number

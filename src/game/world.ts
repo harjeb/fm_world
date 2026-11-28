@@ -2243,7 +2243,7 @@ export function advanceSharedAccountSeason(
   nextWorld: WorldState,
   clubId: string,
   teams: Record<string, AITeam>,
-  options?: { deferWorldHydration?: boolean },
+  options?: { deferWorldHydration?: boolean; deferBoardRoll?: boolean },
 ): void {
   const previousDivision = divisionForClub(oldWorld, clubId)
   game.season = previousDivision
@@ -2299,7 +2299,9 @@ export function advanceSharedAccountSeason(
   }
   game.economy = economyOf(game)
   game.economy.lastIncomeRound = 0
-  evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(oldWorld, clubId), teams)
+  if (!options?.deferBoardRoll) {
+    evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(oldWorld, clubId), teams)
+  }
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
   archivePastCups(game)
 }

@@ -1,5 +1,6 @@
 import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
+import { lineupRating } from '../../game/club-rating.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { worldTierLabel, worldWageBill } from '../../game/world.ts'
 import { previewContractRenewal } from '../../game/wages.ts'
@@ -325,6 +326,7 @@ function boardTab(): string {
     const previewBaseWage = m.wageCap + draftWageDelta
     const previewEffWage = previewBaseWage + commercialBonus
 
+    const liveRankScore = Math.round(m.teamRating ?? lineupRating(game.roster, game.lineup, game.cards))
     const canSwitch = canSwitchCurrentBoardAmbition(game)
     const ambitionLabel = BOARD_AMBITION_META[m.ambition].label
     const cupOptional = m.cupTarget === 'none'
@@ -350,7 +352,7 @@ function boardTab(): string {
           </div>
           <div class="board-meta-strip">
             <span>档位：<b>${esc(ambitionLabel)}</b> ${m.locked ? tag('已锁定', '') : tag(`第 ${BOARD_CHOICE_MAX_ROUND} 轮前可调`, 'gold')}</span>
-            <span>赛季初战力预估：<b>第 ${m.powerRank} / ${m.totalClubs}</b></span>
+            <span>赛季初战力：<b>RANK ${liveRankScore.toLocaleString()} · 第 ${m.powerRank} / ${m.totalClubs}</b></span>
             <span>达标 / 超额奖金：<b class="num-text">${m.meetBonus.toLocaleString()} / ${m.exceedBonus.toLocaleString()}</b></span>
           </div>
           <div class="board-budget-kpis">
@@ -401,7 +403,7 @@ function boardTab(): string {
       </div>
       ${canSwitch ? panel(`开季目标确认与档位切换（第 ${game.season.round} / ${BOARD_CHOICE_MAX_ROUND} 轮可调）`, `
         ${shiftedBanner}
-        <p class="hint">开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算与工资帽，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND + 1} 轮起自动锁定。</p>
+        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算与工资帽，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND + 1} 轮起自动锁定。</p>
         <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null)).join('')}</div>
         <div class="board-lock-row">
           <button class="btn small ghost" data-action="board-choose" data-ambition="${m.ambition}" data-scope="current" data-lock="1">确认并立即锁定「${esc(ambitionLabel)}」</button>
@@ -423,6 +425,7 @@ function boardTab(): string {
     const prev = board.offseasonPreview
     const prevLock = prev.ambitiousLockReason ?? null
     const budgetText = prev.inTrustCrisis ? '0%（信任危机停发）' : `${Math.round(prev.budgetMultiplier * 100)}%`
+    const prevRankScore = Math.round(prev.teamRating ?? lineupRating(game.roster, game.lineup, game.cards))
     if (!prev.confirmed) {
       const pickedD1: BoardAmbition = board.pendingChoicesByTier?.division1 ?? 'expected'
       const pickedD2: BoardAmbition = board.pendingChoicesByTier?.division2 ?? 'expected'
@@ -432,12 +435,12 @@ function boardTab(): string {
         <div class="banner gold">
           ${icon('clock', 16)}
           <b>正在争夺升级席位 · 支持双情景提前预选（换季自动匹配真实级别）</b>
-          <span>升精英预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '（默认）'} · 留先锋预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '（默认）'}</span>
+          <span>当前 RANK ${prevRankScore.toLocaleString()} · 升精英预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '（默认）'} · 留先锋预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '（默认）'}</span>
         </div>
-        <p class="hint">预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入精英」和「留在先锋」两套意向都选好，换季时系统自动按升级杯最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
-        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若升级杯成功升入「精英联赛」${prev.promotionPowerRank ? `（战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入精英」和「留在先锋」两套意向都选好，换季时系统自动按升级杯最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
+        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若升级杯成功升入「精英联赛」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
         <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedD1, 'offseason', false, 'division1', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
-        <h4 class="board-scenario-title">${tag('情景二', 'info')} 若升级杯未出线留在「先锋联赛」（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        <h4 class="board-scenario-title">${tag('情景二', 'info')} 若升级杯未出线留在「先锋联赛」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
         <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedD2, 'offseason', false, 'division2', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
       `)
     } else {
@@ -446,9 +449,9 @@ function boardTab(): string {
         <div class="banner ${prev.inTrustCrisis ? 'bad' : 'good'}">
           ${icon('star', 16)}
           <b>下赛季级别已确认：${esc(worldTierLabel(prev.projectedTier))}</b>
-          <span>战力预估第 ${prev.powerRank}/${prev.totalClubs} · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}% · 当前预选：<b>${esc(BOARD_AMBITION_META[picked].label)}</b></span>
+          <span>当前 RANK ${prevRankScore.toLocaleString()}（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}% · 当前预选：<b>${esc(BOARD_AMBITION_META[picked].label)}</b></span>
         </div>
-        <p class="hint">休赛期可随时更改预选档位，换季开启第 ${prev.nextSeasonIndex} 赛季时自动按所选档位发放独立转会预算与设施预算（未选默认「基准档」）；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可最后调整一次。</p>
+        <p class="hint">三档目标按本队当前 RANK 在本分区的战力排位动态生成；休赛期可随时更改预选档位，换季开启第 ${prev.nextSeasonIndex} 赛季时自动按所选档位发放独立转会预算与设施预算（未选默认「基准档」）；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可最后调整一次。</p>
         <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === picked, 'offseason', false, prev.projectedTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
       `)
     }

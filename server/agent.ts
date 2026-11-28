@@ -161,6 +161,7 @@ export type AgentOptions = {
   committedAuctions?: () => number
   clubId?: () => string | undefined
   teamsById?: () => Record<string, AITeam> | undefined
+  ratingsById?: () => Record<string, number> | undefined
   /** 按需从 SQLite 补全已拆离存储的战报复盘明细（解说/关键事件/技能统计）。 */
   resolveMatchRecord?: (record: GameState['matchHistory'][number]) => GameState['matchHistory'][number]
 }
@@ -721,7 +722,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       const board = ensureBoard(game)
       syncBoardLockState(game)
       if (game.season.finished && !board.offseasonPreview) {
-        refreshOffseasonBoardPreview(game, options.clubId?.(), options.teamsById?.())
+        refreshOffseasonBoardPreview(game, options.clubId?.(), options.teamsById?.(), options.ratingsById?.())
       }
       const active = isBoardBudgetActive(game)
       const economy = economyOf(game)
@@ -1294,6 +1295,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
         committedAuctions: options.committedAuctions?.() ?? 0,
         clubId: options.clubId?.(),
         teamsById: options.teamsById?.(),
+        ratingsById: options.ratingsById?.(),
       })
       return result.ok ? { ok: true, result: { ok: true, board: game.board } } : result
     }

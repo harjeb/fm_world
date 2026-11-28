@@ -47,7 +47,7 @@ import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, awardRoundIncome, awardSeasonPrize, economyOf, matchPerformanceOf, payWageBill, upgradeFacility, type FacilityId } from '../src/game/economy.ts'
-import { adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, isBoardAmbition, isBoardBudgetActive, isBoardTier, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
@@ -155,6 +155,8 @@ type SharedWorld = {
   aiTierIncomeBackfillVersion?: 1
   /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（2 = 含全量随机替补卡恢复）。 */
   aiRolloverRecoveryVersion?: 1 | 2
+  /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（1 = 已校准）。 */
+  boardRankCalibrationVersion?: 1
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */
@@ -270,6 +272,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
+    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -1613,6 +1616,58 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (removedPreparation) persistAccount(account)
   }
 
+  /** 构建全服各俱乐部的一阵最强卡 RANK 映射（玩家与 AI 统一口径，用于董事会目标按 RANK 动态定档）。 */
+  function boardRatingsByClubId(
+    teamsMap: Record<string, AITeam> | undefined = sharedWorld.teams,
+    overrides?: Iterable<{ clubId: string; game: GameState }>,
+  ): Record<string, number> {
+    const out: Record<string, number> = {}
+    if (teamsMap) {
+      for (const [id, team] of Object.entries(teamsMap)) {
+        if (team?.players?.length && team.lineup) {
+          out[id] = lineupRating(team.players, team.lineup)
+        }
+      }
+    }
+    if (overrides) {
+      for (const { clubId, game } of overrides) {
+        if (game?.roster?.length && game.lineup) {
+          out[clubId] = lineupRating(game.roster, game.lineup, game.cards)
+        }
+      }
+    } else {
+      for (const account of db.accounts) {
+        const clubId = ownedClubId(account)
+        if (!clubId || !account.game?.roster?.length || !account.game.lineup) continue
+        out[clubId] = lineupRating(account.game.roster, account.game.lineup, account.game.cards)
+      }
+    }
+    return out
+  }
+
+  // 一次性历史校准：按真实球队 RANK 重新校准本季进行中的董事会目标（已锁定档位只放宽不收紧，不动预算）。
+  if (sharedWorld.boardRankCalibrationVersion !== 1) {
+    const startupRatings = boardRatingsByClubId()
+    let recalibrated = 0
+    for (const account of db.accounts) {
+      const clubId = ownedClubId(account)
+      if (!clubId || !account.game) continue
+      const changed = account.game.season?.finished
+        ? refreshOffseasonBoardPreview(account.game, clubId, sharedWorld.teams, startupRatings)
+        : recalibrateActiveBoardMandate(account.game, sharedWorld.teams, startupRatings)
+      if (changed) {
+        account.revision++
+        persistAccount(account)
+        recalibrated++
+      }
+    }
+    sharedWorld.boardRankCalibrationVersion = 1
+    persistWorld({ world: true })
+    if (recalibrated > 0) {
+      console.info(`已按球队真实 RANK 重校准 ${recalibrated} 支俱乐部的董事会目标档位`)
+    }
+  }
+
   function enqueueClientTask(client: EventClient, task: () => Promise<void> | void): void {
     client.queue = client.queue
       .then(() => {
@@ -2597,7 +2652,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         : false
       const boardLocked = syncBoardLockState(account.game)
       const boardPreviewed = account.game.season.finished
-        ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams)
+        ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, boardRatingsByClubId())
         : false
       const youthChanged = settleYouth(account.game, now())
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
@@ -2925,6 +2980,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const drafts = managed.map(({ account, clubId }) => {
         const game = cloneGameForSeasonRoll(account.game)
+        let rolledBoard = false
         if (game.season.index === old.seasonIndex) {
           const oldDiv = old.divisions.find((division) => division.clubIds?.includes(clubId))
           const coachedInOld = oldDiv?.fixtures.some((fixture) => (fixture.homeId === clubId || fixture.awayId === clubId) && fixture.played && (fixture.kickoffAt ?? 0) > account.createdAt)
@@ -2932,12 +2988,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             const finish = oldDiv.table.findIndex((row) => row.teamId === clubId) + 1
             if (finish > 0) awardSeasonShopPoints(game, { index: old.seasonIndex, tier: oldDiv.tier, finished: true, playerFinish: finish })
           }
-          advanceSharedAccountSeason(game, old, next, clubId, provisional!, { deferWorldHydration: true })
+          // 董事会换季重算推迟到最终 teams（含全部真实教练新季阵容）生成后执行，避免用临时 provisional 误算战力排位。
+          advanceSharedAccountSeason(game, old, next, clubId, provisional!, { deferWorldHydration: true, deferBoardRoll: true })
+          rolledBoard = true
         } else {
           // 兼容此前由个人存档提前进入下一赛季的账号，不能再给球员老化一次；先校验赛区存在性。
           if (!next.divisions.some((division) => division.clubIds?.includes(clubId))) throw new Error('找不到球队所在赛区')
         }
-        return { account, clubId, game }
+        return { account, clubId, game, rolledBoard }
       })
       provisional = null
       // 真实教练名单覆盖预生成的 AI 名册，球星归属也以实际签约名单为准。
@@ -2964,6 +3022,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const teams = rolloverOwnerlessTeams(next, teamSeed, survivedAITeams, sharedWorld.aiClubs, excludedForAI, managedClubIds)
       for (const { clubId, game } of drafts) {
         teams[clubId] = { ...teams[clubId], players: structuredClone(game.roster), lineup: structuredClone(game.lineup) }
+      }
+      const nextRatingsById = boardRatingsByClubId(teams, drafts)
+      for (const { clubId, game, rolledBoard } of drafts) {
+        if (rolledBoard) {
+          evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(old, clubId), teams, nextRatingsById)
+        }
       }
       syncAllClubLiveTactics(next, teams)
       sharedWorld.world = next
@@ -3501,6 +3565,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         committedAuctions: () => committedFunds(market.auctions, agentAccount.id),
         clubId: () => ownedClubId(agentAccount),
         teamsById: () => sharedWorld.teams,
+        ratingsById: () => boardRatingsByClubId(),
         resolveMatchRecord: (record) => hydrateAccountMatchRecord(agentAccount.id, record),
       }
       const agentState = () => {
@@ -4078,6 +4143,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           committedAuctions: committedFunds(market.auctions, account.id),
           clubId: ownedClubId(account),
           teamsById: sharedWorld.teams,
+          ratingsById: boardRatingsByClubId(),
         })
       } else if (url.pathname === '/api/board/slider') {
         if (typeof body.transferDelta !== 'number' || !Number.isSafeInteger(body.transferDelta)) return json(res, 400, { error: '预算调整额度必须是整数' })
