@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.0'
+export const APP_VERSION = 'v1.2.1'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,20 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.1',
+    date: '2026-11-28',
+    headline: '董事会等问题补偿 100 万资金到账 & 联机直接改账号密码、转会市场位置筛选与排序、联赛分级配色升级',
+    summary: '为补偿近期董事会等问题给大家带来的影响，所有教练账号一次性发放 100 万资金；同时上线联机状态下直接修改账号 / 密码、转会市场位置筛选与多维度排序、联赛页分级配色卡片、卡片锁定图标化，并修复董事会目标预览与考核、网页偶发掉线等问题。',
+    items: [
+      { badge: '补偿', tone: 'gold', title: '董事会等问题补偿：全体教练账号发放 100 万资金', desc: '为补偿近期董事会等问题带来的影响，所有教练账号已一次性发放 100 万资金，登录后可在顶栏余额直接查看。' },
+      { badge: '账号', tone: 'good', title: '无需退出登录即可修改账号与密码', desc: '在账号弹窗和俱乐部页均可直接修改用户名与密码，修改后其它设备需重新登录。' },
+      { badge: '转会市场', tone: 'good', title: '新增位置筛选，支持按 CA、年龄、身价、出场时间排序', desc: '转会市场可按位置过滤球员，并按 CA、年龄、身价、报价与出场时间排序，新增「仅看可谈」快速筛选。' },
+      { badge: '界面', tone: '', title: '联赛页分级配色分组，卡片锁定改为图标显示', desc: '联赛页按级别用彩色边框分组，分区卡片改为 4 列紧凑布局；球员卡片的锁定 / 解锁改为图标按钮。' },
+      { badge: '修复', tone: 'good', title: '修复董事会目标预览与考核结算问题，技能书说明按稀有度显示', desc: '修复跨级别赛季的董事会目标预览与考核评分异常，技能书说明按书本稀有度正确展示；3D 点球活动同步优化性能，新增风向旗与回放轨迹开关。' },
+      { badge: '稳定性', tone: '', title: '优化服务更新流程，减少网页掉线', desc: '优化服务器更新重启时的连接收尾，网页偶发掉线情况将明显减少。' },
+    ],
+  },
   {
     version: 'v1.2.0',
     date: '2026-11-27',

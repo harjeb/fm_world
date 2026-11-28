@@ -1592,6 +1592,8 @@ export type AchievementState = {
   welfareBackfillChecked?: boolean
   /** 最近一次为老存档自动补发的 1.0 巅峰首胜福利金额（用于界面提示）。 */
   welfareBackfillMoney?: number
+  /** 一次性补偿发放账本：补偿 ID -> 发放时间戳（服务器维护，防重复发放；存档保存时不信任客户端）。 */
+  compensations?: Record<string, number>
 }
 
 export type GameState = {
