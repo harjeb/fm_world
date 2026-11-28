@@ -333,7 +333,7 @@ function boardTab(): string {
     const cupOptional = m.cupTarget === 'none'
     const cupProgressTone = cupStatus.cupPresent && (cupOptional ? cupStatus.stage !== 'none' : cupOnTrack) ? 'up' : 'muted'
     const shiftedBanner = m.previewTargetBeforeRoll
-      ? `<div class="banner gold" style="margin-bottom:10px">${icon('flag', 16)}<b>换季分完组后战力排位变化，开季目标已按新分区重算</b><span>休赛期预览「${esc(ambitionLabel)}」为联赛前 ${m.previewTargetBeforeRoll.leagueTarget} 名 / ${esc(BOARD_CUP_STAGE_LABELS[m.previewTargetBeforeRoll.cupTarget])}（预估第 ${m.previewTargetBeforeRoll.powerRank}），换季实测新分区战力第 ${m.powerRank} 名，现为联赛前 ${m.leagueTarget} 名 / ${esc(BOARD_CUP_STAGE_LABELS[m.cupTarget])}。第 ${BOARD_CHOICE_MAX_ROUND} 轮前可随时改选下方其他档位。</span></div>`
+      ? `<div class="banner gold" style="margin-bottom:10px">${icon('flag', 16)}<b>换季分完组后战力排位变化，开季目标已按新分区重算</b><span>休赛期预览「${esc(ambitionLabel)}」为联赛前 ${m.previewTargetBeforeRoll.leagueTarget} 名 / ${esc(BOARD_CUP_STAGE_LABELS[m.previewTargetBeforeRoll.cupTarget])}（预估第 ${m.previewTargetBeforeRoll.powerRank}），换季实测新分区战力第 ${m.powerRank} 名，现为联赛前 ${m.leagueTarget} 名 / ${esc(BOARD_CUP_STAGE_LABELS[m.cupTarget])}。第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可随时改选下方其他档位。</span></div>`
       : ''
 
     currentSection = `
@@ -352,7 +352,7 @@ function boardTab(): string {
             </div>
           </div>
           <div class="board-meta-strip">
-            <span>档位：<b>${esc(ambitionLabel)}</b> ${m.locked ? tag('已锁定', '') : tag(`第 ${BOARD_CHOICE_MAX_ROUND} 轮前可调`, 'gold')}</span>
+            <span>档位：<b>${esc(ambitionLabel)}</b> ${m.locked ? tag('已锁定', '') : tag(`第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可调`, 'gold')}</span>
             <span>赛季初战力：<b>RANK ${liveRankScore.toLocaleString()} · 第 ${m.powerRank} / ${m.totalClubs}</b></span>
             <span>达标 / 超额奖金：<b class="num-text">${m.meetBonus.toLocaleString()} / ${m.exceedBonus.toLocaleString()}</b></span>
           </div>
@@ -404,7 +404,7 @@ function boardTab(): string {
       </div>
       ${canSwitch ? panel(`开季目标确认与档位切换（第 ${game.season.round} / ${BOARD_CHOICE_MAX_ROUND} 轮可调）`, `
         ${shiftedBanner}
-        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算与工资帽，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND + 1} 轮起自动锁定。</p>
+        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算与工资帽，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
         <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null)).join('')}</div>
         <div class="board-lock-row">
           <button class="btn small ghost" data-action="board-choose" data-ambition="${m.ambition}" data-scope="current" data-lock="1">确认并立即锁定「${esc(ambitionLabel)}」</button>

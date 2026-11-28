@@ -3,8 +3,8 @@
  *
  * 核心设计：
  * 1. 赛季目标：联赛排名目标（70% 权重）+ 本级正式赛季杯赛目标（30% 权重），提供三档雄心可选
- *    （稳妥 safe / 基准推荐 expected / 野心 ambitious）；休赛期可预选，开季第 1–3 轮可最后确认或切换，
- *    第 4 轮自动锁定。
+ *    （稳妥 safe / 基准推荐 expected / 野心 ambitious）；休赛期可预选，开季第 1–6 轮可最后确认或切换，
+ *    第 6 轮结束（进入第 7 轮）后自动锁定。
  * 2. 独立预算拨款：每赛季开启时董事会独立发放「转会预算」与「设施预算」（均不混入俱乐部余额）。
  *    - 买人/竞拍优先扣除「转会预算」（不扣俱乐部余额），预算不足或用完时自动使用俱乐部自有余额补足；卖人收入 100% 归入俱乐部余额。
  *    - 升级设施优先扣除「设施预算」（不扣俱乐部余额），预算不足或用完时自动使用俱乐部自有余额补足，两者均与自有资金互不冲突。
@@ -50,8 +50,8 @@ export const BOARD_AMBITIOUS_MIN_CONFIDENCE = 45
 export const BOARD_CRISIS_CONFIDENCE = 40
 /** 转会预算 ↔ 每轮工资帽滑块换算比率：1 赛季 38 轮联赛。 */
 export const BOARD_WAGE_SLIDER_ROUNDS = 38
-/** 开季后允许确认/调整目标档位的最大轮次（第 1–3 轮可调，第 4 轮起锁定）。 */
-export const BOARD_CHOICE_MAX_ROUND = 3
+/** 开季后允许确认/调整目标档位的最大轮次（第 1–6 轮可调，第 6 轮结束进入第 7 轮后锁定）。 */
+export const BOARD_CHOICE_MAX_ROUND = 6
 /** 球迷商店 + 赞助商每轮收入的 30% 折算为额外商业工资帽空间。 */
 export const BOARD_COMMERCIAL_WAGE_SHARE = 0.30
 const BOARD_HISTORY_LIMIT = 20
@@ -273,7 +273,7 @@ export function boardEffectiveWageCap(game: GameState): number | null {
   return mandate.wageCap + boardCommercialWageBonus(economy)
 }
 
-/** 赛季是否仍处于开季目标确认/切换窗口（第 1–3 轮且未锁定且未结束）。 */
+/** 赛季是否仍处于开季目标确认/切换窗口（第 1–6 轮且未锁定且未结束）。 */
 export function canSwitchCurrentBoardAmbition(game: Pick<GameState, 'board' | 'season'>): boolean {
   if (!isBoardBudgetActive(game)) return false
   const mandate = game.board!.current!
@@ -282,7 +282,7 @@ export function canSwitchCurrentBoardAmbition(game: Pick<GameState, 'board' | 's
   return round <= BOARD_CHOICE_MAX_ROUND
 }
 
-/** 轮次推进到第 4 轮或赛季结束时自动锁定当季目标档位。 */
+/** 第 6 轮结束（推进至第 7 轮）或赛季结束时自动锁定当季目标档位。 */
 export function syncBoardLockState(game: Pick<GameState, 'board' | 'season'>): boolean {
   if (!isBoardBudgetActive(game)) return false
   const mandate = game.board!.current!
@@ -398,7 +398,8 @@ export function checkWageCapForRenewal(
 
 function targetPairForRank(tier: TierId, powerRank: number, totalClubs: number): Record<BoardAmbition, { leagueTarget: number; cupTarget: BoardCupStage }> {
   const total = Math.max(2, totalClubs)
-  const cap = Math.max(1, total - 1)
+  // 不把 19–20 等垫底名次作为可选目标（20 队联赛最松止步于前 17 名保级线）。
+  const cap = total >= 6 ? Math.max(3, total - 3) : Math.max(1, total - 1)
   // 按 20 队标准联赛映射相对排位（兼容任意分区规模），保证 RANK 越低要求越宽松、且三档严格递进。
   const rank20 = total === 20
     ? clamp(Math.round(powerRank), 1, 20)
@@ -426,23 +427,16 @@ function targetPairForRank(tier: TierId, powerRank: number, totalClubs: number):
   }
   const d2 = tier === 'division2'
 
-  if (rank20 <= 2) return buildTargets(1, 3, 6, 'final', 'sf', 'qf')
-  if (rank20 <= 4) return buildTargets(2, 4, 7, 'sf', 'qf', 'r16')
-  if (rank20 <= 6) return buildTargets(3, 6, 9, 'sf', 'qf', 'r16')
-  if (rank20 <= 8) return buildTargets(5, 8, 11, 'qf', 'r16', 'qualified')
-  if (rank20 <= 10) return buildTargets(6, 10, 13, 'qf', 'r16', 'qualified')
-  if (rank20 <= 12) return buildTargets(8, 12, 15, 'r16', 'qualified', d2 ? 'none' : 'qualified')
-  if (rank20 <= 14) return buildTargets(10, 14, 16, 'r16', 'qualified', 'none')
-  if (rank20 <= 16) return buildTargets(12, 15, 17, d2 ? 'qualified' : 'r16', d2 ? 'none' : 'qualified', 'none')
-  if (rank20 <= 18) return buildTargets(14, 17, 18, 'qualified', 'none', 'none')
-  // 分区 RANK 最低档（19–20）：稳妥仅要求不垫底（前 19），基准保级/前 17，野心前 15，彻底告别弱队被迫保底 6 强。
-  return buildTargets(15, 17, 19, d2 ? 'none' : 'qualified', 'none', 'none')
+  // 每 6 个排名为一组（1–6 / 7–12 / 13–20），最弱档稳妥止步前 17（不提供 19–20 目标）。
+  if (rank20 <= 6) return buildTargets(1, 3, 6, 'final', 'sf', 'qf')
+  if (rank20 <= 12) return buildTargets(5, 9, 12, 'qf', 'r16', 'qualified')
+  return buildTargets(10, 14, 17, d2 ? 'qualified' : 'r16', d2 ? 'none' : 'qualified', 'none')
 }
 
 /**
  * 根据本队 RANK 与对手 RANK 分布估算有效战力排位（1 = 绝对最强，totalClubs = 最弱）：
- * 1. ±3%（至少 80 分）内的对手视作同档势均力敌，按中位分摊，避免仅领先十几分 RANK 就被直接归为「第 1 争冠豪门」；
- * 2. 若本队 RANK 显著落后于分区领头羊（>10% / >20%），不强行划入第 1–2 争冠档（第一/前三/前六）。
+ * 1. ±3%（至少 80 分）内的对手视作同档势均力敌，按中位分摊，避免仅领先十几分 RANK 就被直接归为第 1；
+ * 2. 若本队 RANK 落后分区领头羊超过 15%，不强行划入第 1–6 争冠组（第一/前三/前六）。
  */
 export function effectivePowerRankFromRatings(
   myRating: number,
@@ -466,11 +460,8 @@ export function effectivePowerRankFromRatings(
     ? rawEffective
     : 1 + Math.round(((rawEffective - 1) / count) * (total - 1))
   let rank = clamp(scaled, 1, total)
-  if (topRating > 0 && myRating < topRating * 0.90 && rank <= 2 && total >= 6) {
-    rank = 3
-  }
-  if (topRating > 0 && myRating < topRating * 0.80 && rank <= 4 && total >= 8) {
-    rank = 5
+  if (topRating > 0 && myRating < topRating * 0.85 && rank <= 6 && total >= 8) {
+    rank = 7
   }
   return rank
 }
@@ -883,7 +874,7 @@ export type BoardActionOutcome = { ok: boolean; error?: string }
 /**
  * 选择或切换董事会目标档位：
  * - 休赛期（`season.finished` 或 `scope === 'offseason'`）：写入 `board.pendingChoice`，下赛季开赛生效；
- * - 开季第 1–3 轮（`scope === 'current'` 或当前赛季激活且未锁定）：按新旧档位差额精确调整余额与三项预算。
+ * - 开季第 1–6 轮（`scope === 'current'` 或当前赛季激活且未锁定）：按新旧档位差额精确调整预算与工资帽。
  */
 export function isBoardTier(value: unknown): value is TierId {
   return value === 'division2' || value === 'division1' || value === 'champions'
@@ -1348,13 +1339,14 @@ export function evaluateAndRollBoardSeason(
 /**
  * 按球队当前真实 RANK 重校准本赛季进行中的董事会目标（供升级旧服一次性迁移使用）：
  * - 绝不改动已发放的转会预算、设施预算、工资帽、滑块偏移与奖金；
- * - 未锁定（第 1–3 轮）时同步更新三档选项与当前档目标；
- * - 已锁定（第 4 轮起）时只向更宽松方向放宽目标（绝不临时收紧或加压）。
+ * - 未锁定（第 1–6 轮）时同步更新三档选项与当前档目标；
+ * - 已锁定（第 6 轮结束后）时只向更宽松方向放宽目标（绝不临时收紧或加压）。
  */
 export function recalibrateActiveBoardMandate(
   game: GameState,
   teamsById?: Record<string, AITeam>,
   ratingsById?: Readonly<Record<string, number>>,
+  options?: { unlockWithinWindow?: boolean },
 ): boolean {
   if (!isBoardBudgetActive(game) || game.season?.finished) return false
   const mandate = game.board!.current!
@@ -1362,6 +1354,10 @@ export function recalibrateActiveBoardMandate(
   const targets = targetPairForRank(mandate.tier, clamp(powerRank, 1, Math.max(1, totalClubs)), Math.max(2, totalClubs))
 
   let changed = false
+  if (options?.unlockWithinWindow && mandate.locked && (game.season?.round ?? 1) <= BOARD_CHOICE_MAX_ROUND) {
+    mandate.locked = false
+    changed = true
+  }
   if (mandate.powerRank !== powerRank) {
     mandate.powerRank = powerRank
     changed = true

@@ -1510,11 +1510,11 @@ export type BoardSeasonMandate = {
   /** 达标 / 超额奖金（赛季末考核后发放至余额）。 */
   meetBonus: number
   exceedBonus: number
-  /** 本赛季目标档位是否已锁定（第 4 轮起或手动确认锁定后不可更改）。 */
+  /** 本赛季目标档位是否已锁定（第 6 轮结束后或手动确认锁定后不可更改）。 */
   locked: boolean
-  /** 本赛季三档方案快照，供开季第 1–3 轮切换对比。 */
+  /** 本赛季三档方案快照，供开季第 1–6 轮切换对比。 */
   options: BoardGoalOption[]
-  /** 休赛期预选时的预览目标（仅当换季分完组后该档目标名次/杯赛要求变化时记录，供前 3 轮提醒核对）。 */
+  /** 休赛期预选时的预览目标（仅当换季分完组后该档目标名次/杯赛要求变化时记录，供前 6 轮提醒核对）。 */
   previewTargetBeforeRoll?: {
     powerRank: number
     leagueTarget: number

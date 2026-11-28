@@ -339,7 +339,7 @@ function lineupPanel(): string {
     </div>`, { aside: `<button class="link" data-nav="lineup">调整 ${icon('right', 12)}</button>` })
 }
 
-/** 休赛期或开季前 3 轮的董事会目标提示条：直达「俱乐部 → 董事会」。 */
+/** 休赛期或开季前 6 轮的董事会目标提示条：直达「俱乐部 → 董事会」。 */
 function boardAlert(): string {
   const board = ensureBoard(game)
   syncBoardLockState(game)
@@ -366,8 +366,8 @@ function boardAlert(): string {
   if (canSwitchCurrentBoardAmbition(game) && board.current) {
     const m = board.current
     const shiftText = m.previewTargetBeforeRoll
-      ? `换季分完组后目标由前 ${m.previewTargetBeforeRoll.leagueTarget} 名调整为前 ${m.leagueTarget} 名，请在第 ${BOARD_CHOICE_MAX_ROUND} 轮前核对或改选档位`
-      : `第 ${BOARD_CHOICE_MAX_ROUND} 轮前可切换档位，并可用滑块调节转会预算与工资帽`
+      ? `换季分完组后目标由前 ${m.previewTargetBeforeRoll.leagueTarget} 名调整为前 ${m.leagueTarget} 名，请在第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前核对或改选档位`
+      : `第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可切换档位，并可用滑块调节转会预算与工资帽`
     return `<section class="offer-alert board-alert" role="status">
       <div class="offer-alert-head">${icon('flag', 18)}<b>第 ${m.seasonIndex} 赛季董事会目标待确认（当前：${esc(BOARD_AMBITION_META[m.ambition].label)} · 联赛前 ${m.leagueTarget} 名）</b>
         <span class="muted">${shiftText}</span>

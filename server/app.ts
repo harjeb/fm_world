@@ -47,7 +47,7 @@ import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, awardRoundIncome, awardSeasonPrize, economyOf, matchPerformanceOf, payWageBill, upgradeFacility, type FacilityId } from '../src/game/economy.ts'
-import { adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
@@ -169,8 +169,8 @@ type SharedWorld = {
   aiTierIncomeBackfillVersion?: 1
   /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（2 = 含全量随机替补卡恢复）。 */
   aiRolloverRecoveryVersion?: 1 | 2
-  /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（1 = 已校准）。 */
-  boardRankCalibrationVersion?: 1
+  /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（2 = 6名一组精简档位）。 */
+  boardRankCalibrationVersion?: 1 | 2
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */
@@ -286,7 +286,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
-    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 1,
+    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 2,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -1660,22 +1660,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   // 一次性历史校准：按真实球队 RANK 重新校准本季进行中的董事会目标（已锁定档位只放宽不收紧，不动预算）。
-  if (sharedWorld.boardRankCalibrationVersion !== 1) {
+  if (sharedWorld.boardRankCalibrationVersion !== 2) {
     const startupRatings = boardRatingsByClubId()
     let recalibrated = 0
     for (const account of db.accounts) {
       const clubId = ownedClubId(account)
       if (!clubId || !account.game) continue
+      const round = account.game.season?.round ?? 1
       const changed = account.game.season?.finished
         ? refreshOffseasonBoardPreview(account.game, clubId, sharedWorld.teams, startupRatings)
-        : recalibrateActiveBoardMandate(account.game, sharedWorld.teams, startupRatings)
+        : recalibrateActiveBoardMandate(account.game, sharedWorld.teams, startupRatings, {
+            unlockWithinWindow: round > 3 && round <= BOARD_CHOICE_MAX_ROUND,
+          })
       if (changed) {
         account.revision++
         persistAccount(account)
         recalibrated++
       }
     }
-    sharedWorld.boardRankCalibrationVersion = 1
+    sharedWorld.boardRankCalibrationVersion = 2
     persistWorld({ world: true })
     if (recalibrated > 0) {
       console.info(`已按球队真实 RANK 重校准 ${recalibrated} 支俱乐部的董事会目标档位`)

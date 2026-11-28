@@ -208,23 +208,30 @@ describe('董事会核心公式与目标生成', () => {
       prevSafe = safe.leagueTarget
     }
 
-    const top1 = buildBoardGoalOptions('champions', 1, 20, BOARD_INITIAL_CONFIDENCE)
-    expect(top1.map((o) => o.leagueTarget)).toEqual([6, 3, 1])
+    const topGroup = buildBoardGoalOptions('champions', 6, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(topGroup.map((o) => o.leagueTarget)).toEqual([6, 3, 1])
+
+    const midGroup = buildBoardGoalOptions('champions', 10, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(midGroup.map((o) => o.leagueTarget)).toEqual([12, 9, 5])
+
+    const lowerGroup = buildBoardGoalOptions('champions', 16, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(lowerGroup.map((o) => o.leagueTarget)).toEqual([17, 14, 10])
 
     const bottom20 = buildBoardGoalOptions('champions', 20, 20, BOARD_INITIAL_CONFIDENCE)
-    expect(bottom20.map((o) => o.leagueTarget)).toEqual([19, 17, 15])
+    expect(bottom20.map((o) => o.leagueTarget)).toEqual([17, 14, 10])
+    expect(bottom20.every((o) => o.leagueTarget <= 17)).toBe(true)
     expect(bottom20.find((o) => o.ambition === 'safe')!.cupTarget).toBe('none')
-    expect(bottom20.find((o) => o.ambition === 'expected')!.cupTarget).toBe('none')
+    expect(bottom20.find((o) => o.ambition === 'expected')!.cupTarget).toBe('qualified')
 
     // 2. effectivePowerRankFromRatings：
     // - 真正断层第 1 仍为第 1
     expect(effectivePowerRankFromRatings(9500, Array(19).fill(6500), 20)).toBe(1)
-    // - 仅领先十几分（与 9 队同档 ±3% 内）不再被硬算作第 1 争冠豪门
+    // - 仅领先十几分（与 9 队同档 ±3% 内）不再被硬算作第 1
     const clusteredOpps = [...Array(9).fill(2305), ...Array(10).fill(2160)]
     expect(effectivePowerRankFromRatings(2324, clusteredOpps, 20)).toBeGreaterThanOrEqual(4)
-    // - 虽然排第 3，但 RANK 落后榜首 20% 以上，不强迫争冠（不进第 1–2 档）
+    // - 虽然排第 3，但 RANK 落后榜首 15% 以上，落入第 7–12 组而不强迫进争冠组（第一/前三/前六）
     const behindWhales = [9500, 9000, ...Array(17).fill(4200)]
-    expect(effectivePowerRankFromRatings(5500, behindWhales, 20)).toBeGreaterThanOrEqual(5)
+    expect(effectivePowerRankFromRatings(5500, behindWhales, 20)).toBe(7)
     // - RANK 全分区垫底 -> 第 20
     expect(effectivePowerRankFromRatings(2200, Array.from({ length: 19 }, (_, i) => 3500 + i * 250), 20)).toBe(20)
     // - 20 队 RANK 完全相同 -> 中游第 10（不受 clubId 字母序偏置）
@@ -250,7 +257,7 @@ describe('董事会核心公式与目标生成', () => {
     )
     expect(recalibrateActiveBoardMandate(weakGame, undefined, highRatings)).toBe(true)
     expect(weakMandate.powerRank).toBe(20)
-    expect(weakMandate.leagueTarget).toBe(19)
+    expect(weakMandate.leagueTarget).toBe(17)
     expect(weakMandate.cupTarget).toBe('none')
     expect(weakMandate.transferBudget).toBe(savedTransfer)
     expect(weakMandate.facilityBudget).toBe(savedFacility)
@@ -653,15 +660,17 @@ describe('转会预算 ↔ 工资帽 38:1 双向滑块与开季档位切换', ()
     expect(overPull.error).toContain('工资帽下限')
   })
 
-  it('开季第 1–3 轮可切换目标档位并独立调整预算差额（不动余额）；已超额花费或第 4 轮后禁止更改', () => {
+  it('开季第 1–6 轮可切换目标档位并独立调整预算差额（不动余额）；已超额花费或第 6 轮结束后禁止更改', () => {
+    expect(BOARD_CHOICE_MAX_ROUND).toBe(6)
     const game = makeSeason2Game('division2', 'expected')
     const economy = economyOf(game)
     const mandate = game.board!.current!
     const ambitiousOpt = mandate.options.find((o) => o.ambition === 'ambitious')!
     const balBefore = economy.balance
 
-    // 第 2 轮升级至野心档
-    game.season.round = 2
+    // 第 6 轮仍未结束，允许升级至野心档
+    game.season.round = BOARD_CHOICE_MAX_ROUND
+    expect(syncBoardLockState(game)).toBe(false)
     expect(chooseBoardAmbition(game, 'ambitious', { scope: 'current' }).ok).toBe(true)
     expect(mandate.ambition).toBe('ambitious')
     expect(mandate.transferBudget).toBe(ambitiousOpt.transferGrant)
@@ -674,7 +683,7 @@ describe('转会预算 ↔ 工资帽 38:1 双向滑块与开季档位切换', ()
     expect(blockedDown.ok).toBe(false)
     expect(blockedDown.error).toContain('设施预算')
 
-    // 推进至第 4 轮后自动锁定
+    // 第 6 轮结束推进至第 7 轮后自动锁定
     game.season.round = BOARD_CHOICE_MAX_ROUND + 1
     expect(syncBoardLockState(game)).toBe(true)
     expect(mandate.locked).toBe(true)
@@ -949,14 +958,14 @@ describe('赛季末考核奖惩与下赛季预算变化', () => {
     expect(rolled.mandate?.leagueTarget).toBe(1)
     expect(rolled.mandate?.previewTargetBeforeRoll).toEqual({
       powerRank: 16,
-      leagueTarget: 12,
+      leagueTarget: 10,
       cupTarget: 'r16',
     })
 
     setGame(shiftGame)
     ui.clubTab = 'board'
     expect(renderClub()).toContain('换季分完组后战力排位变化，开季目标已按新分区重算')
-    expect(renderHome()).toContain('换季分完组后目标由前 12 名调整为前 1 名')
+    expect(renderHome()).toContain('换季分完组后目标由前 10 名调整为前 1 名')
 
     // 玩家在第 1 轮改选档位后，变动提醒自动清除
     expect(chooseBoardAmbition(shiftGame, 'expected', { scope: 'current' }).ok).toBe(true)
