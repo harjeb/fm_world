@@ -24,6 +24,7 @@ export type NegotiationDraft = {
 }
 import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
+import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState } from '../game/batch-training.ts'
 
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
 export type ClubTab = 'board' | 'facilities' | 'contracts' | 'history'
@@ -117,6 +118,14 @@ export type UIState = {
   trainingPointSpend: 0 | 10 | 20 | 30
   /** 本轮培养准备携带的传奇技能书 key（id:tier）。 */
   trainingBookIds: string[]
+  /** 批量培养：按球员保存的选择、次数、培养点草稿（技能书复用 game.trainingBooksByPlayer）。 */
+  batchPlayerConfigs: Record<string, BatchPlayerConfig>
+  /** 批量培养快捷自动分解规则（例如 CA < 500 自动分解）。 */
+  batchRecycleRule: BatchRecycleRule
+  /** 批量培养：单独为某名球员配置技能书的弹窗对象 ID。 */
+  batchBookPlayerId: string | null
+  /** 当前运行/暂停/刚完成的串行批量培养任务状态。 */
+  batchRun: BatchRunState | null
   trainingKind: TrainingActionId
   trainingActivity: TrainingActivityId | null
   trainingTeammateIds: string[]
@@ -288,6 +297,10 @@ export const ui: UIState = {
   trainingPlayerId: null,
   trainingPointSpend: 0,
   trainingBookIds: [],
+  batchPlayerConfigs: {},
+  batchRecycleRule: { enabled: false, maxCa: 500 },
+  batchBookPlayerId: null,
+  batchRun: null,
   trainingKind: 'drill',
   trainingActivity: null,
   trainingTeammateIds: [],

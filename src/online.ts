@@ -1089,6 +1089,11 @@ export async function recycleCardsOnline(cardIds: string[], baseRevision: number
   return protectedGameAction('/api/cards/recycle', { cardIds, baseRevision })
 }
 
+/** 批量培养自动分解使用：先等排队存档落盘，再按最新服务器 revision 原子回收新卡。 */
+export async function autoRecycleCardsOnline(cardIds: string[]): Promise<GameState> {
+  return protectedGameAction('/api/cards/recycle', () => ({ cardIds, baseRevision: onlineState.revision }))
+}
+
 export async function setCardRecycleLockOnline(cardId: string, locked: boolean): Promise<GameState> {
   return protectedGameAction('/api/cards/lock', { cardId, locked })
 }

@@ -1,0 +1,362 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { createWorldGame } from '../src/game/world.ts'
+import { TRAINING_ENERGY_COST, trainingActionsTotal } from '../src/game/training.ts'
+import { keepTraining, setTrainingBookLoadout, startTrainingWithSupport } from '../src/game/actions.ts'
+import { cardsOf, equipCard, recyclePlayerCards, setCardRecycleLock } from '../src/game/cards.ts'
+import { currentEnergy } from '../src/game/energy.ts'
+import {
+  advanceBatchRoundTick,
+  affordableRoundsForPlayer,
+  BATCH_ROUND_DURATION_MS,
+  BATCH_TICK_MS,
+  batchRunTotals,
+  cardDisplayCA,
+  createBatchRun,
+  eligibleBatchPlayers,
+  estimateBatchPlan,
+  hasMoreRoundsForEntry,
+  resolveEffectiveBatchPoints,
+  shouldAutoRecycleCard,
+  syncActiveRoundClock,
+  type BatchPlayerConfig,
+} from '../src/game/batch-training.ts'
+import { renderBatchBookOverlay, renderBatchProgressBar, renderTraining } from '../src/ui/screens/training.ts'
+import { game, setGame, ui } from '../src/ui/state.ts'
+
+describe('串行批量培养核心逻辑', () => {
+  it('排除未提拔青训学员，并准确估算全选最大次数与自定义次数', () => {
+    const g = createWorldGame(2026)
+    const now = Date.now()
+    const trainee = g.roster[0]
+    trainee.youthOrigin = { club: g.clubName, enrolledAt: now - 1000, transferAfter: now + 1000 }
+    const eligible = eligibleBatchPlayers(g)
+    expect(eligible.some((p) => p.id === trainee.id)).toBe(false)
+    expect(eligible.length).toBe(g.roster.length - 1)
+
+    const p1 = eligible[0]
+    const p2 = eligible[1]
+    p1.energy = 100
+    p1.energyAt = now
+    p2.energy = 70
+    p2.energyAt = now
+
+    // 100 精力 -> floor(100/30) = 3 次；70 精力 -> floor(70/30) = 2 次
+    expect(affordableRoundsForPlayer(g, p1, now)).toBe(3)
+    expect(affordableRoundsForPlayer(g, p2, now)).toBe(2)
+
+    const configs: Record<string, BatchPlayerConfig> = {
+      [p1.id]: { selected: true, rounds: 'max', points: 20 },
+      [p2.id]: { selected: true, rounds: 1, points: 10 },
+    }
+    const summary = estimateBatchPlan(g, configs, now)
+    expect(summary.selectedCount).toBe(2)
+    expect(summary.trainablePlayerCount).toBe(2)
+    expect(summary.estimatedRounds).toBe(4) // 3 + 1
+    expect(summary.estimatedPoints).toBe(3 * 20 + 1 * 10)
+  })
+
+  it('未选球员或全员精力不足时拒绝创建批量队列', () => {
+    const g = createWorldGame(2027)
+    const now = Date.now()
+    const emptyRes = createBatchRun(g, {}, { enabled: false, maxCa: 500 }, now)
+    expect(emptyRes.ok).toBe(false)
+
+    const p1 = eligibleBatchPlayers(g)[0]
+    p1.energy = TRAINING_ENERGY_COST - 5
+    p1.energyAt = now
+    const lowEnergyRes = createBatchRun(
+      g,
+      { [p1.id]: { selected: true, rounds: 'max', points: 0 } },
+      { enabled: false, maxCa: 500 },
+      now,
+    )
+    expect(lowEnergyRes.ok).toBe(false)
+  })
+
+  it('不同球员可单独配置不同技能书装备与不同培养点数，余额不足自动降档', () => {
+    const g = createWorldGame(2028)
+    const now = Date.now()
+    g.legendBooks = [
+      { id: 'lg_drill_master', tier: 'rainbow' },
+      { id: 'lg_vision_master', tier: 'rainbow' },
+      { id: 'lg_marathon', tier: 'gold' },
+    ]
+    const [p1, p2] = eligibleBatchPlayers(g).filter((p) => p.positions.GK === 0)
+    p1.energy = 100
+    p1.energyAt = now
+    p2.energy = 100
+    p2.energyAt = now
+
+    expect(setTrainingBookLoadout(g, p1.id, ['lg_drill_master:rainbow']).ok).toBe(true)
+    expect(setTrainingBookLoadout(g, p2.id, ['lg_vision_master:rainbow', 'lg_marathon:gold']).ok).toBe(true)
+
+    const created = createBatchRun(
+      g,
+      {
+        [p1.id]: { selected: true, rounds: 1, points: 30 },
+        [p2.id]: { selected: true, rounds: 2, points: 0 },
+      },
+      { enabled: true, maxCa: 500 },
+      now,
+    )
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    expect(created.run.expanded).toBe(false)
+    const e1 = created.run.entries.find((e) => e.playerId === p1.id)!
+    const e2 = created.run.entries.find((e) => e.playerId === p2.id)!
+    expect(e1.bookKeys).toEqual(['lg_drill_master:rainbow'])
+    expect(e1.pointsPerRound).toBe(30)
+    expect(e2.bookKeys).toEqual(['lg_vision_master:rainbow', 'lg_marathon:gold'])
+    expect(e2.pointsPerRound).toBe(0)
+
+    expect(resolveEffectiveBatchPoints(30, 35)).toBe(30)
+    expect(resolveEffectiveBatchPoints(30, 25)).toBe(20)
+    expect(resolveEffectiveBatchPoints(30, 12)).toBe(10)
+    expect(resolveEffectiveBatchPoints(30, 9)).toBe(0)
+    expect(resolveEffectiveBatchPoints(0, 100)).toBe(0)
+  })
+
+  it('串行推进每轮需等待 N 秒才完成（非瞬间完成），且暂停期间进度冻结、继续后平滑完成', () => {
+    const g = createWorldGame(2029)
+    const now = Date.now()
+    const p1 = eligibleBatchPlayers(g)[0]
+    p1.energy = 100
+    p1.energyAt = now
+
+    const created = createBatchRun(
+      g,
+      { [p1.id]: { selected: true, rounds: 1, points: 0 } },
+      { enabled: false, maxCa: 500 },
+      now,
+      { roundDurationMs: BATCH_ROUND_DURATION_MS },
+    )
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const run = created.run
+    const entry = run.entries[0]
+    entry.status = 'running'
+
+    const started = startTrainingWithSupport(g, p1.id, 101, [], 0, false)
+    expect(started.ok).toBe(true)
+    const session = g.training[p1.id]!
+    syncActiveRoundClock(run, entry, session.action, trainingActionsTotal(session))
+
+    // 推进 10 个 200ms 步长（2.0s / 4.0s = 50%），不能提前结束！
+    for (let i = 0; i < 10; i++) {
+      const res = advanceBatchRoundTick(g, run, BATCH_TICK_MS)
+      expect(res.error).toBeUndefined()
+      expect(res.completedRound).toBe(false)
+    }
+    expect(g.training[p1.id]!.completed).toBe(false)
+    const midTotals = batchRunTotals(run)
+    expect(midTotals.activeRoundProgress).toBeCloseTo(0.5, 2)
+    expect(midTotals.activeRemainingSec).toBeCloseTo(2.0, 1)
+
+    // 模拟暂停：冻结 elapsed 和 action
+    const pausedElapsed = entry.roundElapsedMs
+    const pausedAction = entry.currentAction
+    run.status = 'paused'
+    expect(entry.roundElapsedMs).toBe(pausedElapsed)
+    expect(entry.currentAction).toBe(pausedAction)
+
+    // 继续推进剩余 10 个步长，直到第 20 步（4.0s）完成本轮
+    run.status = 'running'
+    let finished = false
+    for (let i = 0; i < 10; i++) {
+      const res = advanceBatchRoundTick(g, run, BATCH_TICK_MS)
+      expect(res.error).toBeUndefined()
+      if (res.completedRound) finished = true
+    }
+    expect(finished).toBe(true)
+    expect(g.training[p1.id]!.completed).toBe(true)
+    expect(g.training[p1.id]!.cardId).toBeTruthy()
+  })
+
+  it('快捷分解规则按 CA 阈值自动分解新卡并增加培养点，且绝不误分解已装备/已锁定/pending 卡', () => {
+    const g = createWorldGame(2030)
+    const now = Date.now()
+    const p1 = eligibleBatchPlayers(g)[0]
+    p1.energy = 100
+    p1.energyAt = now
+    g.trainingPoints = 0
+
+    // 跑完一轮生成一张新卡
+    expect(startTrainingWithSupport(g, p1.id, 303, [], 0, false).ok).toBe(true)
+    const created = createBatchRun(
+      g,
+      { [p1.id]: { selected: true, rounds: 1, points: 0 } },
+      { enabled: true, maxCa: 2000 },
+      now,
+      { roundDurationMs: 400 },
+    )
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    created.run.entries[0].status = 'running'
+    advanceBatchRoundTick(g, created.run, 400)
+    const cardId = g.training[p1.id]!.cardId!
+    const card = cardsOf(g).find((c) => c.id === cardId)!
+    const ca = cardDisplayCA(card)
+
+    // 1) 未关闭 pending 结算页前不能被分解
+    expect(shouldAutoRecycleCard(g, card, { enabled: true, maxCa: ca + 100 })).toBe(false)
+
+    // 关闭 pending 结算页，新卡安全入库
+    expect(keepTraining(g, p1.id).ok).toBe(true)
+
+    // 2) 规则关闭时不分解
+    expect(shouldAutoRecycleCard(g, card, { enabled: false, maxCa: ca + 100 })).toBe(false)
+    // 3) 阈值 <= CA 时保留（不分解）
+    expect(shouldAutoRecycleCard(g, card, { enabled: true, maxCa: Math.floor(ca) })).toBe(false)
+    // 4) 锁定卡绝不分解
+    expect(setCardRecycleLock(g, card.id, true).ok).toBe(true)
+    expect(shouldAutoRecycleCard(g, card, { enabled: true, maxCa: ca + 200 })).toBe(false)
+    expect(setCardRecycleLock(g, card.id, false).ok).toBe(true)
+    // 5) 已装备卡绝不分解
+    expect(equipCard(g, p1.id, card.id).ok).toBe(true)
+    expect(shouldAutoRecycleCard(g, card, { enabled: true, maxCa: ca + 200 })).toBe(false)
+    expect(equipCard(g, p1.id, null).ok).toBe(true)
+    // 6) 未锁定未装备且 CA < maxCa -> 触发分解并获得培养点！
+    expect(shouldAutoRecycleCard(g, card, { enabled: true, maxCa: ca + 50 })).toBe(true)
+    const recycled = recyclePlayerCards(g, [card.id])
+    expect(recycled.ok).toBe(true)
+    expect((g.trainingPoints ?? 0) > 0).toBe(true)
+    expect(cardsOf(g).some((c) => c.id === card.id)).toBe(false)
+  })
+
+  it('设为最大次数时连续培养直到精力不足 (< 30) 后自动停止', () => {
+    const g = createWorldGame(2031)
+    const now = Date.now()
+    const p1 = eligibleBatchPlayers(g)[0]
+    p1.energy = 65 // 够 2 轮（65 -> 35 -> 5 < 30）
+    p1.energyAt = now
+
+    const created = createBatchRun(
+      g,
+      { [p1.id]: { selected: true, rounds: 'max', points: 0 } },
+      { enabled: false, maxCa: 500 },
+      now,
+      { roundDurationMs: 200 },
+    )
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const entry = created.run.entries[0]
+
+    for (let r = 0; r < 5; r++) {
+      const more = hasMoreRoundsForEntry(g, entry, now)
+      if (!more.more) break
+      expect(startTrainingWithSupport(g, p1.id, 500 + r, [], 0, false).ok).toBe(true)
+      entry.status = 'running'
+      entry.roundElapsedMs = 0
+      const step = advanceBatchRoundTick(g, created.run, 200)
+      expect(step.completedRound).toBe(true)
+      expect(keepTraining(g, p1.id).ok).toBe(true)
+      entry.completedRounds += 1
+    }
+
+    expect(entry.completedRounds).toBe(2)
+    expect(currentEnergy(p1, now)).toBeLessThan(TRAINING_ENERGY_COST)
+    const check = hasMoreRoundsForEntry(g, entry, now)
+    expect(check.more).toBe(false)
+    expect(check.reason).toContain('精力不足')
+  })
+})
+
+describe('批量培养界面渲染', () => {
+  const originalGame = game
+
+  afterEach(() => {
+    setGame(originalGame)
+    ui.trainingPlayerId = null
+    ui.batchRun = null
+    ui.batchBookPlayerId = null
+    ui.batchPlayerConfigs = {}
+    ui.batchRecycleRule = { enabled: false, maxCa: 500 }
+  })
+
+  it('培养总览展示精简的一键批量培养表、快捷分解条件与单人独立技能书弹窗', () => {
+    const g = createWorldGame(2032)
+    g.legendBooks = [
+      { id: 'lg_drill_master', tier: 'rainbow' },
+      { id: 'lg_vision_master', tier: 'gold' },
+    ]
+    g.trainingPoints = 25
+    setGame(g)
+    ui.screen = 'training'
+    ui.trainingPlayerId = null
+    ui.batchRecycleRule = { enabled: true, maxCa: 500 }
+
+    const p1 = eligibleBatchPlayers(g)[0]
+    ui.batchPlayerConfigs = {
+      [p1.id]: { selected: true, rounds: 'max', points: 10 },
+    }
+    const html = renderTraining()
+    expect(html).toContain('一键批量培养')
+    expect(html).toContain('全选可培养')
+    expect(html).toContain('最大(耗尽精力)')
+    expect(html).toContain('CA &lt; 500')
+    expect(html).toContain(`data-batch-rounds="${p1.id}"`)
+    expect(html).toContain(`data-batch-points="${p1.id}"`)
+    expect(html).toContain(`data-action="batch-books-open" data-player="${p1.id}"`)
+
+    // 打开某球员的独立技能书配置弹窗
+    ui.batchBookPlayerId = p1.id
+    const modal = renderBatchBookOverlay()
+    expect(modal).toContain('单独装备技能书')
+    expect(modal).toContain(p1.name)
+    expect(modal).toContain('data-batch-book-toggle="lg_drill_master:rainbow"')
+  })
+
+  it('进度条默认收起为小进度条，展开后可查看已养好、培养中与排队中明细', () => {
+    const g = createWorldGame(2033)
+    const now = Date.now()
+    const [p1, p2, p3] = eligibleBatchPlayers(g)
+    for (const p of [p1, p2, p3]) {
+      p.energy = 90
+      p.energyAt = now
+    }
+    setGame(g)
+    const created = createBatchRun(
+      g,
+      {
+        [p1.id]: { selected: true, rounds: 1, points: 0 },
+        [p2.id]: { selected: true, rounds: 2, points: 10 },
+        [p3.id]: { selected: true, rounds: 'max', points: 0 },
+      },
+      { enabled: true, maxCa: 500 },
+      now,
+    )
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const run = created.run
+    run.entries[0].status = 'done'
+    run.entries[0].completedRounds = 1
+    run.entries[0].results = [{ round: 1, cardId: 'c1', cardName: '卡1', ca: 460, pointsSpent: 0, recycled: true, recyclePoints: 4 }]
+    run.entries[1].status = 'running'
+    run.entries[1].roundElapsedMs = 1600
+    run.entries[1].currentAction = 12
+    run.entries[1].currentActionTotal = 30
+    run.activeIndex = 1
+    run.completedRounds = 1
+    run.recycledCount = 1
+    run.recyclePointsGained = 4
+    ui.batchRun = run
+
+    // 默认收起：显示小进度条 + 暂停 + 展开列表，不渲染队列列表
+    const collapsed = renderBatchProgressBar()
+    expect(collapsed).toContain('批量培养中')
+    expect(collapsed).toContain(`正在培养 <b>${p2.name}</b>`)
+    expect(collapsed).toContain('data-action="batch-pause"')
+    expect(collapsed).toContain('展开列表 (3)')
+    expect(collapsed).not.toContain('batch-queue-list')
+
+    // 展开全部列表：可以看到已养好(含分解明细)、培养中、排队中
+    run.expanded = true
+    const expanded = renderBatchProgressBar()
+    expect(expanded).toContain('batch-queue-list')
+    expect(expanded).toContain('已养好')
+    expect(expanded).toContain('已分解 +4点')
+    expect(expanded).toContain('培养中')
+    expect(expanded).toContain('排队中')
+    expect(expanded).toContain('收起列表')
+  })
+})

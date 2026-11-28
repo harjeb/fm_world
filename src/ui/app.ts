@@ -44,7 +44,28 @@ import {
   trainingEventChoice,
   reserveCoachPause,
 } from '../game/actions.ts'
-import { TRAINING_POINT_TIERS, type TrainingActionId } from '../game/training.ts'
+import { TRAINING_POINT_TIERS, trainingActionsTotal, type TrainingActionId } from '../game/training.ts'
+import {
+  advanceBatchRoundTick,
+  affordableRoundsForPlayer,
+  BATCH_TICK_MS,
+  batchConfigFor,
+  cardDisplayCA,
+  createBatchRun,
+  eligibleBatchPlayers,
+  findNextPendingEntryIndex,
+  hasMoreRoundsForEntry,
+  hasUnfinishedTrainingSession,
+  normalizeBatchPoints,
+  normalizeBatchRounds,
+  normalizeRecycleRule,
+  resolveEffectiveBatchPoints,
+  shouldAutoRecycleCard,
+  syncActiveRoundClock,
+  type BatchListFilter,
+  type BatchQueueEntry,
+  type BatchRunState,
+} from '../game/batch-training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import { autoAssignLineup, autoFillLineup, clearStarter, movePlayer, type LineupTarget } from '../game/squad.ts'
 import {
@@ -82,7 +103,7 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, localMarketClubs, respondToOffer } from '../game/transfers.ts'
 import { UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -138,7 +159,7 @@ import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
 import { renderMarketTicker, renderMobileNavSheet, renderSidebar, renderTopbar } from './screens/shell.ts'
-import { buildTrainingRequest, renderAutoStrategyOverlay, renderTraining } from './screens/training.ts'
+import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderTraining } from './screens/training.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
 import { returnToChallengeAfterWin } from './match-completion.ts'
@@ -380,6 +401,7 @@ function render(): void {
       <div class="workspace">
         ${renderTopbar()}
         ${renderMarketTicker()}
+        ${ui.screen !== 'training' ? renderBatchProgressBar({ compactShell: true }) : ''}
         <main class="content ${ui.screen === 'lineup' ? 'wide' : ''}">${renderScreen()}</main>
         <footer class="footer">真实球星和俱乐部名称仅用于原型玩法测试；正式发行需取得相应授权。固定 PCG32 随机；同种子同输入可复现。<span class="muted"> · 构建 ${BUILD_ID}</span></footer>
       </div>
@@ -392,6 +414,7 @@ function render(): void {
     ${renderClubOverlay()}
     ${renderAccountOverlay()}
     ${renderAutoStrategyOverlay()}
+    ${renderBatchBookOverlay()}
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
     ${renderNotice()}
@@ -408,6 +431,7 @@ function render(): void {
   syncNoticeTimer()
   syncTooltip()
   syncAutoTraining()
+  syncBatchTraining()
   syncKickoffSnapshot()
   if (ui.screen === 'match') {
     drawPitch()
@@ -565,6 +589,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   const wasMatch = ui.screen === 'match'
   const clubChanged = firstLoad || next.clubName !== game.clubName || next.season.index !== game.season.index
   if (clubChanged) {
+    clearBatchState(true)
     ui.recycleSelectedIds = []
     ui.recycleConfirm = false
     ui.trainingPointSpend = 0
@@ -1003,6 +1028,7 @@ function commitOfflineTransaction(action: () => { ok: boolean; error?: string })
 
 async function beginTraining(playerId: string): Promise<{ ok: boolean; error?: string }> {
   if (trainingStartPending) return { ok: false, error: '正在开始培养，请稍候' }
+  if (batchAsyncBusy) return { ok: false, error: '批量培养正在同步服务器，请稍候' }
   if (sharedActionUnavailable()) return { ok: false, error: '联机连接已断开，请先重新连接服务器' }
   const points = ui.trainingPointSpend
   const player = game.roster.find((item) => item.id === playerId)
@@ -1111,7 +1137,7 @@ let autoTrainTimer: number | null = null
  */
 function syncAutoTraining(): void {
   const id = ui.trainingPlayerId
-  const active = !trainingStartPending && !cardActionPending && ui.screen === 'training' && !!id && autoTrainingConfig(game, id).autopilot === true && autoTrainingRunnable(game, id)
+  const active = !trainingStartPending && !cardActionPending && ui.batchRun?.status !== 'running' && ui.screen === 'training' && !!id && autoTrainingConfig(game, id).autopilot === true && autoTrainingRunnable(game, id)
   if (!active) {
     if (autoTrainTimer !== null) window.clearTimeout(autoTrainTimer)
     autoTrainTimer = null
@@ -1142,6 +1168,314 @@ function tickAutoTraining(): void {
   }
   persist()
   render()
+}
+
+/* ---------- 串行批量培养：逐名球员依次等待 N 秒完成，支持随时暂停与快捷分解 ---------- */
+
+let batchTimer: number | null = null
+let batchAsyncBusy = false
+let batchRunSeq = 0
+let batchActiveRoundPoints = 0
+
+function clearBatchTimer(): void {
+  if (batchTimer !== null) window.clearTimeout(batchTimer)
+  batchTimer = null
+}
+
+function clearBatchState(resetConfigs = false): void {
+  clearBatchTimer()
+  batchAsyncBusy = false
+  batchActiveRoundPoints = 0
+  ui.batchRun = null
+  ui.batchBookPlayerId = null
+  if (resetConfigs) ui.batchPlayerConfigs = {}
+}
+
+function pauseBatchRun(reason?: string): void {
+  clearBatchTimer()
+  const run = ui.batchRun
+  if (!run || run.status === 'done') return
+  run.status = 'paused'
+  run.pauseReason = reason
+  if (reason) ui.notice = `批量培养已暂停：${reason}`
+  persist()
+  render()
+}
+
+function finishBatchRun(run: BatchRunState): void {
+  clearBatchTimer()
+  run.status = 'done'
+  run.finishedAt = serverNow()
+  run.pauseReason = undefined
+  ui.notice = `批量培养已完成：共培养 ${run.completedRounds} 次，保留 ${run.keptCount} 张，自动分解 ${run.recycledCount} 张${run.recyclePointsGained > 0 ? `（+${run.recyclePointsGained} 培养点）` : ''}。`
+  persist()
+  render()
+}
+
+async function startBatchRoundForPlayer(playerId: string, books: string[], points: number): Promise<{ ok: boolean; error?: string }> {
+  if (sharedActionUnavailable()) return { ok: false, error: '联机连接已断开，请先重新连接服务器' }
+  if (isOnlineMode()) {
+    batchAsyncBusy = true
+    clearBatchTimer()
+    try {
+      await startTrainingOnline(playerId, books, points)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '无法开始培养' }
+    } finally {
+      batchAsyncBusy = false
+    }
+  }
+  return commitOfflineTransaction(() => startTrainingWithSupport(game, playerId, undefined, books, points, false))
+}
+
+async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
+  const session = game.training[entry.playerId]
+  const cardId = session?.cardId
+  const card = cardId ? cardsOf(game).find((item) => item.id === cardId) : undefined
+  const ca = card ? cardDisplayCA(card) : 0
+  const label = card ? cardName(card) : `${entry.playerName} 新卡`
+
+  const kept = keepTraining(game, entry.playerId)
+  if (!kept.ok) {
+    delete game.training[entry.playerId]
+    delete game.candidates[entry.playerId]
+  }
+  persist()
+
+  let recycled = false
+  let recyclePoints = 0
+  let roundNote: string | undefined
+
+  if (shouldAutoRecycleCard(game, card, run.recycleRule) && card) {
+    const beforePoints = game.trainingPoints ?? 0
+    if (isOnlineMode()) {
+      batchAsyncBusy = true
+      clearBatchTimer()
+      try {
+        await flushOnlineNow()
+        if (ui.batchRun?.id !== runId) return
+        if (!isOnlineMode() || onlineState.error) {
+          throw new Error(onlineState.error || '联机同步中断，自动分解已跳过')
+        }
+        await autoRecycleCardsOnline([card.id])
+        if (ui.batchRun?.id !== runId) return
+        recycled = true
+        recyclePoints = Math.max(1, (game.trainingPoints ?? 0) - beforePoints)
+      } catch (error) {
+        roundNote = `自动分解失败（新卡已保留）：${error instanceof Error ? error.message : '未知错误'}`
+      } finally {
+        batchAsyncBusy = false
+      }
+    } else {
+      const res = commitOfflineTransaction(() => recyclePlayerCards(game, [card.id]))
+      if (res.ok) {
+        recycled = true
+        recyclePoints = Math.max(1, (game.trainingPoints ?? 0) - beforePoints)
+      } else {
+        roundNote = `自动分解失败（新卡已保留）：${res.error ?? '未知错误'}`
+      }
+    }
+  }
+
+  if (ui.batchRun?.id !== runId) return
+
+  entry.completedRounds += 1
+  entry.roundElapsedMs = 0
+  entry.currentAction = 0
+  entry.currentActionTotal = 0
+  entry.results.push({
+    round: entry.completedRounds,
+    cardId: card?.id ?? '',
+    cardName: label,
+    ca,
+    pointsSpent: batchActiveRoundPoints,
+    recycled,
+    recyclePoints,
+    note: roundNote,
+  })
+  batchActiveRoundPoints = 0
+
+  run.completedRounds += 1
+  if (recycled) {
+    run.recycledCount += 1
+    run.recyclePointsGained += recyclePoints
+  } else {
+    run.keptCount += 1
+  }
+
+  const now = serverNow()
+  const player = game.roster.find((item) => item.id === entry.playerId)
+  if (player && entry.plannedRounds === 'max') {
+    entry.estimatedRounds = entry.completedRounds + affordableRoundsForPlayer(game, player, now)
+  }
+
+  const nextCheck = hasMoreRoundsForEntry(game, entry, now)
+  if (!nextCheck.more) {
+    entry.status = 'done'
+    entry.note = nextCheck.reason
+    const nextIdx = findNextPendingEntryIndex(run, run.activeIndex + 1)
+    if (nextIdx < 0) {
+      finishBatchRun(run)
+      return
+    }
+    run.activeIndex = nextIdx
+  }
+  render()
+}
+
+async function stepBatchRun(): Promise<void> {
+  const run = ui.batchRun
+  if (!run || run.status !== 'running' || batchAsyncBusy || trainingStartPending || cardActionPending) {
+    syncBatchTraining()
+    return
+  }
+  if (sharedActionUnavailable()) {
+    pauseBatchRun('联机连接已断开，请重连后继续')
+    return
+  }
+  const runId = run.id
+  let entry = run.entries[run.activeIndex]
+  if (!entry || (entry.status !== 'pending' && entry.status !== 'running')) {
+    const nextIdx = findNextPendingEntryIndex(run, run.activeIndex + 1)
+    if (nextIdx < 0) {
+      finishBatchRun(run)
+      return
+    }
+    run.activeIndex = nextIdx
+    entry = run.entries[nextIdx]
+  }
+
+  const now = serverNow()
+  const existingSession = game.training[entry.playerId]
+  const needsStart = entry.status === 'pending' || !existingSession || existingSession.completed || !!game.candidates[entry.playerId]
+
+  if (needsStart) {
+    // 若开始批量前该球员留有已结算但未收起的旧卡，先安全留在库存，不误触批量自动分解。
+    if (entry.status === 'pending' && (existingSession?.completed || game.candidates[entry.playerId])) {
+      keepTraining(game, entry.playerId)
+      persist()
+    }
+    const check = hasMoreRoundsForEntry(game, entry, now)
+    if (!check.more) {
+      entry.status = entry.completedRounds > 0 ? 'done' : 'skipped'
+      entry.note = check.reason
+      entry.roundElapsedMs = 0
+      const nextIdx = findNextPendingEntryIndex(run, run.activeIndex + 1)
+      if (nextIdx < 0) finishBatchRun(run)
+      else {
+        run.activeIndex = nextIdx
+        render()
+      }
+      return
+    }
+
+    entry.status = 'running'
+    entry.roundElapsedMs = 0
+    entry.note = undefined
+
+    if (hasUnfinishedTrainingSession(game, entry.playerId)) {
+      const resumed = game.training[entry.playerId]!
+      batchActiveRoundPoints = resumed.qualityBonusPoints ?? 0
+      syncActiveRoundClock(run, entry, resumed.action, trainingActionsTotal(resumed))
+      render()
+      return
+    }
+
+    const player = game.roster.find((item) => item.id === entry.playerId)
+    if (!player) {
+      entry.status = entry.completedRounds > 0 ? 'done' : 'skipped'
+      entry.note = '球员已离队'
+      render()
+      return
+    }
+    const freshBooks = filterTrainingBookIds(player, trainingBookLoadout(game, player.id))
+    entry.bookKeys = freshBooks
+    const desiredPoints = entry.pointsPerRound
+    const actualPoints = resolveEffectiveBatchPoints(desiredPoints, game.trainingPoints ?? 0)
+    if (desiredPoints > 0 && actualPoints < desiredPoints) {
+      entry.note = `培养点不足，降档使用 ${actualPoints} 点`
+    }
+    const started = await startBatchRoundForPlayer(player.id, freshBooks, actualPoints)
+    if (ui.batchRun?.id !== runId) return
+    if (!started.ok) {
+      const err = started.error ?? '无法开始培养'
+      if (/精力不足/.test(err)) {
+        entry.status = entry.completedRounds > 0 ? 'done' : 'skipped'
+        entry.note = entry.completedRounds > 0 ? '精力不足停止' : '精力不足跳过'
+        const nextIdx = findNextPendingEntryIndex(run, run.activeIndex + 1)
+        if (nextIdx < 0) finishBatchRun(run)
+        else {
+          run.activeIndex = nextIdx
+          render()
+        }
+        return
+      }
+      pauseBatchRun(err)
+      return
+    }
+    batchActiveRoundPoints = actualPoints
+    run.pointsSpentTotal += actualPoints
+    const live = game.training[player.id]
+    if (live) syncActiveRoundClock(run, entry, live.action, trainingActionsTotal(live))
+    render()
+    return
+  }
+
+  const tick = advanceBatchRoundTick(game, run, BATCH_TICK_MS)
+  if (tick.error) {
+    pauseBatchRun(tick.error)
+    return
+  }
+  if (!tick.completedRound) {
+    render()
+    return
+  }
+
+  await settleCompletedBatchRound(run, entry, runId)
+}
+
+function syncBatchTraining(): void {
+  const run = ui.batchRun
+  const active = !!run && run.status === 'running' && !batchAsyncBusy && !trainingStartPending && !cardActionPending && !ui.bootGate
+  if (!active) {
+    clearBatchTimer()
+    return
+  }
+  if (batchTimer !== null) return
+  batchTimer = window.setTimeout(() => {
+    batchTimer = null
+    void stepBatchRun()
+  }, BATCH_TICK_MS)
+}
+
+function startBatchTraining(): void {
+  if (sharedActionUnavailable()) {
+    showNotice('联机连接已断开，请先重新连接服务器')
+    return
+  }
+  if (ui.batchRun && ui.batchRun.status !== 'done') {
+    showNotice('当前已有批量培养任务，请先继续或停止。')
+    return
+  }
+  const now = serverNow()
+  const created = createBatchRun(game, ui.batchPlayerConfigs, ui.batchRecycleRule, now, {
+    runId: ++batchRunSeq,
+    bookKeysFor: (id) => {
+      const player = game.roster.find((item) => item.id === id)
+      return player ? filterTrainingBookIds(player, trainingBookLoadout(game, id)) : []
+    },
+  })
+  if (!created.ok) {
+    showNotice(created.error)
+    return
+  }
+  ui.batchRun = created.run
+  ui.batchBookPlayerId = null
+  ui.notice = `已开始串行批量培养（${created.run.entries.length} 名球员），可随时暂停或展开查看明细。`
+  render()
+  // 立即启动第一名球员，无需多等一个空拍。
+  void stepBatchRun()
 }
 
 function chooseEvent(optionId: string): void {
@@ -2063,6 +2397,7 @@ document.addEventListener('click', async (event) => {
         if (!local) setTeamPickPending(true)
         stopTimer()
         stopReplay()
+        clearBatchState(true)
         Object.assign(ui, { screen: 'home', accountOpen: false, accountEditError: '', accountEditBusy: false, matchEngine: null, matchPlaying: false, completing: false, lineupDraft: null, autoSubsDraft: null, detailPlayerId: null, clubViewId: null, trainingPlayerId: null, reviewId: null })
         if (teamPickPending()) openNewGamePicker(true)
         ui.recycleSelectedIds = []
@@ -2098,6 +2433,7 @@ document.addEventListener('click', async (event) => {
       // 新档写入成功后再切换，不先清空旧存档。
       if (!cacheGameLocally(next)) { showNotice('存档保存失败：新游戏未创建，原有存档未改动。请检查浏览器存储设置和空间。'); break }
       stopTimer()
+      clearBatchState(true)
       setGame(next)
       ui.newGameOpen = false
       ui.newGamePreview = null
@@ -2152,6 +2488,135 @@ document.addEventListener('click', async (event) => {
     }
     case 'open-training':
       if (playerId) openTraining(playerId)
+      break
+    case 'training-back-batch':
+      ui.trainingPlayerId = null
+      ui.autoStrategyOpen = false
+      ui.autoStrategyDetail = false
+      render()
+      break
+    case 'batch-select-trainable': {
+      const now = serverNow()
+      const next = { ...ui.batchPlayerConfigs }
+      for (const player of eligibleBatchPlayers(game)) {
+        const cur = batchConfigFor(next, player.id)
+        next[player.id] = { ...cur, selected: affordableRoundsForPlayer(game, player, now) > 0 }
+      }
+      ui.batchPlayerConfigs = next
+      render()
+      break
+    }
+    case 'batch-select-all': {
+      const next = { ...ui.batchPlayerConfigs }
+      for (const player of eligibleBatchPlayers(game)) {
+        const cur = batchConfigFor(next, player.id)
+        next[player.id] = { ...cur, selected: true }
+      }
+      ui.batchPlayerConfigs = next
+      render()
+      break
+    }
+    case 'batch-select-none': {
+      const next = { ...ui.batchPlayerConfigs }
+      for (const player of eligibleBatchPlayers(game)) {
+        const cur = batchConfigFor(next, player.id)
+        next[player.id] = { ...cur, selected: false }
+      }
+      ui.batchPlayerConfigs = next
+      render()
+      break
+    }
+    case 'batch-global-rounds': {
+      const rounds = normalizeBatchRounds(actionEl.dataset.rounds)
+      const players = eligibleBatchPlayers(game)
+      const hasSelected = players.some((player) => batchConfigFor(ui.batchPlayerConfigs, player.id).selected)
+      const next = { ...ui.batchPlayerConfigs }
+      for (const player of players) {
+        const cur = batchConfigFor(next, player.id)
+        if (!hasSelected || cur.selected) next[player.id] = { ...cur, rounds }
+      }
+      ui.batchPlayerConfigs = next
+      ui.notice = `已将${hasSelected ? '已选球员' : '全队'}培养次数设为：${rounds === 'max' ? '最大（耗尽精力）' : `${rounds} 次`}。`
+      render()
+      break
+    }
+    case 'batch-recycle-preset': {
+      const ca = Number(actionEl.dataset.ca ?? 0)
+      ui.batchRecycleRule = ca > 0
+        ? normalizeRecycleRule({ enabled: true, maxCa: ca })
+        : { ...ui.batchRecycleRule, enabled: false }
+      render()
+      break
+    }
+    case 'batch-start':
+      startBatchTraining()
+      break
+    case 'batch-pause':
+      pauseBatchRun('已手动暂停')
+      break
+    case 'batch-resume':
+      if (ui.batchRun && ui.batchRun.status === 'paused') {
+        ui.batchRun.status = 'running'
+        ui.batchRun.pauseReason = undefined
+        ui.notice = '已继续批量培养。'
+        render()
+      }
+      break
+    case 'batch-stop':
+      if (ui.batchRun && ui.batchRun.status !== 'done') {
+        clearBatchTimer()
+        for (const entry of ui.batchRun.entries) {
+          if (entry.status === 'running' || entry.status === 'pending') {
+            entry.status = entry.completedRounds > 0 ? 'done' : 'stopped'
+            entry.note = '已手动停止'
+          }
+        }
+        ui.batchRun.status = 'done'
+        ui.batchRun.finishedAt = serverNow()
+        ui.batchRun.pauseReason = undefined
+        ui.notice = '已停止批量培养；进行中的单人培养仍保留在培养页，可随时继续或放弃。'
+        persist()
+        render()
+      }
+      break
+    case 'batch-dismiss':
+      if (ui.batchRun?.status === 'done') {
+        ui.batchRun = null
+        render()
+      }
+      break
+    case 'batch-toggle-expand':
+      if (ui.batchRun) {
+        ui.batchRun.expanded = !ui.batchRun.expanded
+        render()
+      }
+      break
+    case 'batch-filter': {
+      const filter = actionEl.dataset.filter as BatchListFilter | undefined
+      if (ui.batchRun && (filter === 'all' || filter === 'running' || filter === 'done' || filter === 'pending')) {
+        ui.batchRun.filter = filter
+        render()
+      }
+      break
+    }
+    case 'batch-books-open':
+      if (playerId) {
+        ui.batchBookPlayerId = playerId
+        render()
+      }
+      break
+    case 'batch-books-close':
+      ui.batchBookPlayerId = null
+      render()
+      break
+    case 'batch-books-clear':
+      if (playerId) {
+        const res = setTrainingBookLoadout(game, playerId, [])
+        if (!res.ok) { showNotice(res.error ?? '无法清空技能书'); break }
+        if (ui.trainingPlayerId === playerId) ui.trainingBookIds = []
+        persist()
+        render()
+      }
       break
     case 'training-books-save': {
       const id = playerId ?? ui.trainingPlayerId
@@ -3659,6 +4124,82 @@ document.addEventListener('change', (event) => {
     render()
     return
   }
+  if (target.id === 'batch-select-header') {
+    const checked = (target as HTMLInputElement).checked
+    const next = { ...ui.batchPlayerConfigs }
+    for (const player of eligibleBatchPlayers(game)) {
+      const cur = batchConfigFor(next, player.id)
+      next[player.id] = { ...cur, selected: checked }
+    }
+    ui.batchPlayerConfigs = next
+    render()
+    return
+  }
+  if (target.dataset.batchSelect !== undefined) {
+    const id = target.dataset.batchSelect
+    const cur = batchConfigFor(ui.batchPlayerConfigs, id)
+    ui.batchPlayerConfigs = { ...ui.batchPlayerConfigs, [id]: { ...cur, selected: (target as HTMLInputElement).checked } }
+    render()
+    return
+  }
+  if (target.dataset.batchRounds !== undefined) {
+    const id = target.dataset.batchRounds
+    const cur = batchConfigFor(ui.batchPlayerConfigs, id)
+    ui.batchPlayerConfigs = { ...ui.batchPlayerConfigs, [id]: { ...cur, rounds: normalizeBatchRounds(target.value) } }
+    render()
+    return
+  }
+  if (target.dataset.batchPoints !== undefined) {
+    const id = target.dataset.batchPoints
+    const cur = batchConfigFor(ui.batchPlayerConfigs, id)
+    ui.batchPlayerConfigs = { ...ui.batchPlayerConfigs, [id]: { ...cur, points: normalizeBatchPoints(target.value) } }
+    render()
+    return
+  }
+  if (target.dataset.batchPreset !== undefined) {
+    const id = target.dataset.batchPreset
+    const preset = target.value as AutoTrainingPresetId
+    if (preset && preset !== 'custom') {
+      applyAutoTrainingPreset(game, id, preset)
+      persist()
+      render()
+    }
+    return
+  }
+  if (target.dataset.batchBookToggle !== undefined) {
+    const key = target.dataset.batchBookToggle
+    const id = target.dataset.player
+    if (id) {
+      const player = game.roster.find((item) => item.id === id)
+      const current = player ? filterTrainingBookIds(player, trainingBookLoadout(game, id)) : []
+      const checked = (target as HTMLInputElement).checked
+      const maxBooks = maxTrainingBooks(game)
+      const nextKeys = checked
+        ? [...new Set([...current, key])].slice(0, maxBooks)
+        : current.filter((item) => item !== key)
+      const res = setTrainingBookLoadout(game, id, nextKeys)
+      if (!res.ok) showNotice(res.error ?? '无法保存技能书配置')
+      else {
+        if (ui.trainingPlayerId === id) ui.trainingBookIds = nextKeys
+        persist()
+      }
+      render()
+    }
+    return
+  }
+  if (target.id === 'batch-recycle-enabled') {
+    ui.batchRecycleRule = normalizeRecycleRule({ ...ui.batchRecycleRule, enabled: (target as HTMLInputElement).checked })
+    render()
+    return
+  }
+  if (target.id === 'batch-recycle-ca') {
+    const val = Number((target as HTMLInputElement).value)
+    if (Number.isFinite(val)) {
+      ui.batchRecycleRule = normalizeRecycleRule({ enabled: true, maxCa: val })
+      render()
+    }
+    return
+  }
   if (target.id === 'legend-era') { ui.legendEra = target.value; render(); return }
   if (target.id === 'legend-country') { ui.legendCountry = target.value; render(); return }
   if (target instanceof HTMLInputElement && target.matches('[data-rp-seek]')) {
@@ -3969,6 +4510,8 @@ document.addEventListener('keydown', (event) => {
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()
+    } else if (ui.batchBookPlayerId) {
+      ui.batchBookPlayerId = null
     } else if (ui.autoStrategyOpen) {
       if (ui.autoStrategyDetail) ui.autoStrategyDetail = false
       else ui.autoStrategyOpen = false

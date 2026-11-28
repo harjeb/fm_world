@@ -15,7 +15,7 @@ import { getSkillTier } from '../../game/inheritance.ts'
 import { bookKey, bookLearnChance, bookName, bookRequirementText, canChooseTrainingBook, eventForSession, legendStarTriggersUsed, trainingSkillChance } from '../../game/legend-learning.ts'
 import { isPassiveTrainingBook, LEGEND_STAR_MAX_TRIGGERS } from '../../game/data/legend-cup-skill.ts'
 import { keyAttrsOf } from '../../game/data/key-attrs.ts'
-import { activityColor, assetUrl, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, caHeat, cardName, cardSelect, icon, mainAttrs, meter, pageHead, panel, playerPortrait, posBadge, primaryPosition, skillGroups, tag, tile, traitLabel } from '../components.ts'
+import { activityColor, assetUrl, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, posBadge, primaryPosition, skillGroups, tag, tile, traitLabel } from '../components.ts'
 import { attrLabel, attrValue, caDelta, displayEventHint, esc, gainHtml, gainText, pct, playerCA, positionLabel, skillName, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
@@ -23,6 +23,19 @@ import { serverNow } from '../../online.ts'
 import { filterTrainingBookIds } from '../training-books.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
 import { youthBadge } from '../components.ts'
+import {
+  affordableRoundsForPlayer,
+  BATCH_RECYCLE_PRESETS,
+  BATCH_ROUND_OPTIONS,
+  batchConfigFor,
+  batchRunTotals,
+  eligibleBatchPlayers,
+  estimateBatchPlan,
+  hasUnfinishedTrainingSession,
+  type BatchEntryStatus,
+  type BatchListFilter,
+  type BatchQueueEntry,
+} from '../../game/batch-training.ts'
 
 const DAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
@@ -63,12 +76,15 @@ export function buildTrainingRequest(): TrainingRequest {
 }
 
 function playerSelect(): string {
-  return `<label class="field-inline training-select"><span>选择球员</span>
-    <select id="training-player-select">
-      <option value="">— 选择 —</option>
-      ${game.roster.map((player) => `<option value="${esc(player.id)}" ${ui.trainingPlayerId === player.id ? 'selected' : ''}>${esc(player.name)} · ${POSITION_LABELS[primaryPosition(player)]} · CA ${playerCA(player).toFixed(1)}</option>`).join('')}
-    </select>
-  </label>`
+  return `<div class="training-head-actions">
+    ${ui.trainingPlayerId ? `<button type="button" class="btn ghost small" data-action="training-back-batch">${icon('left', 14)}返回批量培养</button>` : ''}
+    <label class="field-inline training-select"><span>单人培养</span>
+      <select id="training-player-select">
+        <option value="">— 批量培养总览 —</option>
+        ${game.roster.map((player) => `<option value="${esc(player.id)}" ${ui.trainingPlayerId === player.id ? 'selected' : ''}>${esc(player.name)} · ${POSITION_LABELS[primaryPosition(player)]} · CA ${playerCA(player).toFixed(1)}</option>`).join('')}
+      </select>
+    </label>
+  </div>`
 }
 
 function sessionStrip(): string {
@@ -85,28 +101,293 @@ function sessionStrip(): string {
   }).join('')}</div>`
 }
 
-function overviewTable(): string {
-  const rows = [...game.roster].sort((a, b) => playerCA(b) - playerCA(a)).map((player) => {
+function batchEntryStatusTag(status: BatchEntryStatus): string {
+  switch (status) {
+    case 'running': return tag('培养中', 'info')
+    case 'done': return tag('已养好', 'good')
+    case 'skipped': return tag('已跳过', 'gold')
+    case 'stopped': return tag('已停止', '')
+    default: return '<span class="muted small">排队中</span>'
+  }
+}
+
+function matchesBatchFilter(entry: BatchQueueEntry, filter: BatchListFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'running') return entry.status === 'running'
+  if (filter === 'done') return entry.status === 'done' || entry.status === 'skipped' || entry.status === 'stopped'
+  return entry.status === 'pending'
+}
+
+/** 串行批量培养进度条：默认收起为小进度条，可随时暂停/继续或展开查看全部球员状态。 */
+export function renderBatchProgressBar(options: { compactShell?: boolean } = {}): string {
+  const run = ui.batchRun
+  if (!run) return ''
+  if (options.compactShell && run.status === 'done') return ''
+  const totals = batchRunTotals(run)
+  const pctText = `${Math.round(totals.overallProgress * 100)}%`
+  const statusLabel = run.status === 'running' ? '批量培养中' : run.status === 'paused' ? '已暂停' : '批量完成'
+  const statusClass = run.status === 'running' ? 'is-running' : run.status === 'paused' ? 'is-paused' : 'is-done'
+  const active = totals.activeEntry
+  const activeSummary = active
+    ? `正在培养 <b>${esc(active.playerName)}</b> · 第 ${active.completedRounds + 1}/${active.plannedRounds === 'max' ? '最大' : active.plannedRounds} 次${active.currentActionTotal > 0 ? ` · 行动 ${active.currentAction}/${active.currentActionTotal}` : ''} · 约剩 ${totals.activeRemainingSec.toFixed(1)}s`
+    : run.status === 'paused'
+      ? `已暂停${run.pauseReason ? ` · ${esc(run.pauseReason)}` : ''}`
+      : `已完成 ${totals.donePlayers}/${totals.totalPlayers} 名球员 · 共 ${run.completedRounds} 次培养`
+
+  const ruleText = run.recycleRule.enabled ? `CA < ${run.recycleRule.maxCa} 自动分解` : '不自动分解'
+  const metaText = `已完成 ${run.completedRounds}/${totals.totalPlannedRounds} 次 · 保留 ${run.keptCount} · 分解 ${run.recycledCount}${run.recyclePointsGained > 0 ? ` (+${run.recyclePointsGained}点)` : ''}`
+
+  const filteredEntries = run.entries.filter((entry) => matchesBatchFilter(entry, run.filter))
+  const expandedHtml = run.expanded
+    ? `<div class="batch-expand-body">
+        <div class="batch-expand-meta">
+          <div class="batch-expand-stats">
+            <span>球员 <b>${totals.finishedPlayers}/${totals.totalPlayers}</b></span>
+            <span>轮次 <b>${run.completedRounds}/${totals.totalPlannedRounds}</b></span>
+            <span>保留 <b class="up">${run.keptCount}</b></span>
+            <span>分解 <b class="warn-text">${run.recycledCount}</b>${run.recyclePointsGained > 0 ? ` <small class="up">(+${run.recyclePointsGained}点)</small>` : ''}</span>
+            ${run.pointsSpentTotal > 0 ? `<span>消耗培养点 <b>${run.pointsSpentTotal}</b></span>` : ''}
+            <span class="muted">${esc(ruleText)}</span>
+          </div>
+          <div class="seg batch-filter-seg" role="group" aria-label="筛选批量培养列表">
+            <button type="button" class="${run.filter === 'all' ? 'active' : ''}" data-action="batch-filter" data-filter="all">全部 (${run.entries.length})</button>
+            <button type="button" class="${run.filter === 'running' ? 'active' : ''}" data-action="batch-filter" data-filter="running">培养中 (${totals.activeEntry ? 1 : 0})</button>
+            <button type="button" class="${run.filter === 'done' ? 'active' : ''}" data-action="batch-filter" data-filter="done">已养好 (${totals.finishedPlayers})</button>
+            <button type="button" class="${run.filter === 'pending' ? 'active' : ''}" data-action="batch-filter" data-filter="pending">排队中 (${totals.pendingPlayers})</button>
+          </div>
+        </div>
+        <div class="batch-queue-list">
+          ${filteredEntries.length ? filteredEntries.map((entry) => {
+            const isActive = entry.status === 'running'
+            const roundPct = isActive ? Math.round(totals.activeRoundProgress * 100) : entry.status === 'done' ? 100 : 0
+            const planLabel = entry.plannedRounds === 'max' ? '最大' : `${entry.plannedRounds}次`
+            const resultsHtml = entry.results.length
+              ? `<div class="batch-res-chips">${entry.results.map((r) => `<span class="batch-res-chip ${r.recycled ? 'recycled' : 'kept'}">第${r.round}次 CA ${r.ca.toFixed(0)} · ${r.recycled ? `已分解 +${r.recyclePoints}点` : '已保留'}${r.pointsSpent > 0 ? ` · 用${r.pointsSpent}点` : ''}</span>`).join('')}</div>`
+              : ''
+            return `<div class="batch-queue-row is-${entry.status}" data-key="${esc(entry.playerId)}" data-batch-entry="${esc(entry.playerId)}">
+              <div class="batch-queue-top">
+                <div class="batch-queue-who">
+                  ${posBadge(entry.pos)}
+                  <b>${esc(entry.playerName)}</b>
+                  ${batchEntryStatusTag(entry.status)}
+                  <span class="muted small">次数 ${entry.completedRounds}/${esc(planLabel)}</span>
+                  ${entry.pointsPerRound > 0 ? `<span class="tag gold">${entry.pointsPerRound}点/次</span>` : ''}
+                  ${entry.bookKeys.length > 0 ? `<span class="tag">${entry.bookKeys.length} 本书</span>` : ''}
+                </div>
+                ${entry.note ? `<span class="muted small">${esc(entry.note)}</span>` : ''}
+              </div>
+              ${isActive ? `<div class="batch-row-live">
+                <span class="batch-mini-track"><i style="width:${roundPct}%"></i></span>
+                <small class="num-text">第 ${entry.completedRounds + 1} 次 · 行动 ${entry.currentAction}/${entry.currentActionTotal || '…'} · 约剩 ${totals.activeRemainingSec.toFixed(1)}s</small>
+              </div>` : ''}
+              ${resultsHtml}
+            </div>`
+          }).join('') : '<p class="muted small pad">当前筛选条件下暂无球员。</p>'}
+        </div>
+      </div>`
+    : ''
+
+  return `<section class="batch-progress-card ${statusClass} ${options.compactShell ? 'in-shell' : ''}" role="region" aria-label="批量培养进度">
+    <div class="batch-mini-bar">
+      <div class="batch-mini-main">
+        <div class="batch-mini-headline">
+          <span class="batch-status-pill ${statusClass}"><i class="batch-dot"></i>${statusLabel}</span>
+          <span class="batch-mini-current">${activeSummary}</span>
+        </div>
+        <div class="batch-mini-track-row">
+          <div class="batch-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(totals.overallProgress * 100)}"><i style="width:${pctText}"></i></div>
+          <span class="batch-mini-meta num-text">${pctText} · ${esc(metaText)}</span>
+        </div>
+      </div>
+      <div class="batch-mini-actions">
+        ${run.status === 'running' ? `<button type="button" class="btn small" data-action="batch-pause">${icon('pause', 13)}暂停</button>` : ''}
+        ${run.status === 'paused' ? `<button type="button" class="btn primary small" data-action="batch-resume">${icon('play', 13)}继续</button>` : ''}
+        ${run.status !== 'done' ? `<button type="button" class="btn ghost small" data-action="batch-stop">停止</button>` : `<button type="button" class="btn ghost small" data-action="batch-dismiss">关闭</button>`}
+        <button type="button" class="btn ghost small" data-action="batch-toggle-expand" aria-expanded="${run.expanded}">${run.expanded ? '收起列表 ▴' : `展开列表 (${run.entries.length}) ▾`}</button>
+        ${options.compactShell ? `<button type="button" class="btn ghost small" data-nav="training">培养页</button>` : ''}
+      </div>
+    </div>
+    ${expandedHtml}
+  </section>`
+}
+
+function batchBookSummary(player: Player): { count: number; max: number; label: string; title: string } {
+  const max = maxTrainingBooks(game)
+  const keys = filterTrainingBookIds(player, trainingBookLoadout(game, player.id))
+  if (!keys.length) return { count: 0, max, label: `技能书 0/${max}`, title: '点击单独为该球员装备技能书' }
+  const names = keys.map((key) => bookName(key.split(':')[0] as SkillId))
+  const preview = names.length <= 2 ? names.join('、') : `${names.slice(0, 2).join('、')} +${names.length - 2}`
+  return { count: keys.length, max, label: `${keys.length}/${max} · ${preview}`, title: `已装备：${names.join('、')}` }
+}
+
+function batchSetupPanel(): string {
+  const now = serverNow()
+  const players = eligibleBatchPlayers(game)
+  const youthCount = game.roster.length - players.length
+  const summary = estimateBatchPlan(game, ui.batchPlayerConfigs, now)
+  const balance = game.trainingPoints ?? 0
+  const running = ui.batchRun?.status === 'running'
+  const paused = ui.batchRun?.status === 'paused'
+  const busy = running || paused
+  const rule = ui.batchRecycleRule
+
+  const toolbar = `<div class="batch-toolbar">
+    <div class="batch-toolbar-row">
+      <div class="batch-btn-group">
+        <button type="button" class="btn small" data-action="batch-select-trainable" title="全选当前精力足够培养的球员">全选可培养</button>
+        <button type="button" class="btn small" data-action="batch-select-all" title="全选所有可制卡球员">全选全部 (${players.length})</button>
+        <button type="button" class="btn ghost small" data-action="batch-select-none" ${summary.selectedCount === 0 ? 'disabled' : ''}>清空选择</button>
+        <span class="batch-sep" aria-hidden="true"></span>
+        <span class="muted small">统一次数：</span>
+        <div class="seg">
+          <button type="button" data-action="batch-global-rounds" data-rounds="max" title="所选球员全部设为培养到精力不够">最大(耗尽精力)</button>
+          <button type="button" data-action="batch-global-rounds" data-rounds="1">1次</button>
+          <button type="button" data-action="batch-global-rounds" data-rounds="2">2次</button>
+          <button type="button" data-action="batch-global-rounds" data-rounds="3">3次</button>
+        </div>
+      </div>
+      <div class="batch-start-group">
+        ${busy
+          ? `<button type="button" class="btn ${paused ? 'primary' : ''}" data-action="${paused ? 'batch-resume' : 'batch-pause'}">${icon(paused ? 'play' : 'pause', 14)}${paused ? '继续批量培养' : '暂停批量培养'}</button>`
+          : `<button type="button" class="btn primary batch-start-btn" data-action="batch-start" ${summary.estimatedRounds <= 0 ? 'disabled' : ''}>${icon('play', 14)}一键批量培养${summary.selectedCount > 0 ? `（${summary.selectedCount}人 · 约${summary.estimatedRounds}次）` : ''}</button>`}
+      </div>
+    </div>
+    <div class="batch-toolbar-row batch-rule-row">
+      <div class="batch-recycle-bar">
+        <span class="muted small">快捷分解：</span>
+        <div class="seg">
+          <button type="button" class="${!rule.enabled ? 'active' : ''}" data-action="batch-recycle-preset" data-ca="0">不分解</button>
+          ${BATCH_RECYCLE_PRESETS.map((ca) => `<button type="button" class="${rule.enabled && rule.maxCa === ca ? 'active' : ''}" data-action="batch-recycle-preset" data-ca="${ca}">CA &lt; ${ca}</button>`).join('')}
+        </div>
+        <label class="batch-custom-ca" title="自定义自动分解 CA 阈值（新卡 CA 低于该值时自动分解，不影响已装备/已锁定的卡）">
+          <input type="checkbox" id="batch-recycle-enabled" ${rule.enabled ? 'checked' : ''}>
+          <span>CA &lt;</span>
+          <input type="number" id="batch-recycle-ca" min="100" max="2000" step="50" value="${rule.maxCa}">
+        </label>
+      </div>
+      <div class="batch-points-info small">
+        <span>培养点余额 <b class="num-text">${balance}</b></span>
+        ${summary.estimatedPoints > 0 ? `<span class="${summary.estimatedPoints > balance ? 'warn-text' : 'dim'}" title="自动分解新卡会实时补充培养点；余额不足时将自动降档使用">预计消耗 <b class="num-text">${summary.estimatedPoints}</b> 点</span>` : ''}
+        <span class="muted">串行培养 · 每轮约 4 秒 · 随时暂停</span>
+      </div>
+    </div>
+  </div>`
+
+  const rows = players.map((player) => {
+    const cfg = batchConfigFor(ui.batchPlayerConfigs, player.id)
+    const energy = currentEnergy(player, now)
+    const affordable = affordableRoundsForPlayer(game, player, now)
     const session = game.training[player.id]
     const candidate = game.candidates[player.id]
-    const state = candidate || session?.completed
-      ? tag('新卡', 'good')
-      : session
-        ? tag(session.pendingEventId ? '待处理事件' : `培养中 ${session.action}/${trainingActionsTotal(session)}`, session.pendingEventId ? 'gold' : 'info')
-        : '<span class="muted small">空闲</span>'
-    const energy = currentEnergy(player, serverNow())
-    return `<tr tabindex="0" class="clickable" data-action="open-training" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
+    const unfinished = hasUnfinishedTrainingSession(game, player.id)
+    const bookInfo = batchBookSummary(player)
+    const autoCfg = autoTrainingConfig(game, player.id)
+    const presets = autoTrainingPresetsFor(player)
+    const activePreset = resolveAutoPresetId(player, autoCfg)
+    const stateTag = candidate || session?.completed
+      ? tag('新卡待收', 'good')
+      : unfinished
+        ? tag(`进行中 ${session!.action}/${trainingActionsTotal(session!)}`, 'info')
+        : ''
+    const roundOptions = BATCH_ROUND_OPTIONS.map((opt) => {
+      const value = opt === 'max' ? 'max' : String(opt)
+      const label = opt === 'max' ? `最大 (${affordable}次)` : `${opt} 次`
+      return `<option value="${value}" ${cfg.rounds === opt ? 'selected' : ''}>${label}</option>`
+    }).join('')
+    const customRoundOpt = typeof cfg.rounds === 'number' && !BATCH_ROUND_OPTIONS.includes(cfg.rounds)
+      ? `<option value="${cfg.rounds}" selected>${cfg.rounds} 次</option>`
+      : ''
+    const pointsOptions = TRAINING_POINT_TIERS.map(({ points }) => `<option value="${points}" ${cfg.points === points ? 'selected' : ''}>${points === 0 ? '0 点' : `${points} 点`}</option>`).join('')
+    const presetOptions = presets.map((p) => `<option value="${p.id}" ${activePreset === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')
+      + (activePreset === 'custom' ? '<option value="custom" selected>自定义</option>' : '')
+
+    return `<tr class="batch-row ${cfg.selected ? 'is-selected' : ''} ${affordable <= 0 ? 'is-low-energy' : ''}" data-key="${esc(player.id)}">
+      <td class="batch-check-col"><input type="checkbox" data-batch-select="${esc(player.id)}" aria-label="选择 ${esc(player.name)}" ${cfg.selected ? 'checked' : ''}></td>
       <td>${posBadge(primaryPosition(player))}</td>
-      <td class="name-cell"><span class="name-plain">${esc(player.name)}</span><small>${esc(player.enName)}</small></td>
-      <td class="num">${player.age ?? 24}</td>
-      <td class="t-card">${playerCards(game, player.id).length ? cardSelect(player) : '<span class="muted small">原始</span>'}</td>
-      <td class="num strong">${caHeat(playerCA(player))}</td>
-      <td class="num dim">${initialDisplayCA(player).toFixed(0)}</td>
-      <td class="meter-cell">${meter(energy, 100, { good: TRAINING_ENERGY_COST + 20, warn: TRAINING_ENERGY_COST })}</td>
-      <td>${state}</td>
+      <td class="name-cell">
+        <button type="button" class="link batch-player-link" data-action="open-training" data-player="${esc(player.id)}" title="进入该球员单人培养详情">${esc(player.name)}</button>
+        <small>CA ${playerCA(player).toFixed(0)} / 原始 ${initialDisplayCA(player).toFixed(0)} ${stateTag}</small>
+      </td>
+      <td class="meter-cell">
+        ${meter(energy, 100, { good: TRAINING_ENERGY_COST + 20, warn: TRAINING_ENERGY_COST })}
+        <small class="muted batch-afford">可练 ${affordable} 次</small>
+      </td>
+      <td>
+        <select class="batch-select" data-batch-rounds="${esc(player.id)}" aria-label="${esc(player.name)} 培养次数">${roundOptions}${customRoundOpt}</select>
+      </td>
+      <td>
+        <select class="batch-select ${cfg.points > 0 ? 'is-accent' : ''}" data-batch-points="${esc(player.id)}" aria-label="${esc(player.name)} 培养点数">${pointsOptions}</select>
+      </td>
+      <td>
+        <button type="button" class="btn small batch-book-btn ${bookInfo.count > 0 ? 'has-books' : 'ghost'}" data-action="batch-books-open" data-player="${esc(player.id)}" title="${esc(bookInfo.title)}">${esc(bookInfo.label)}</button>
+      </td>
+      <td>
+        <select class="batch-select batch-preset-select" data-batch-preset="${esc(player.id)}" aria-label="${esc(player.name)} 培养方向">${presetOptions}</select>
+      </td>
+      <td>
+        <button type="button" class="btn ghost small" data-action="open-training" data-player="${esc(player.id)}">单人</button>
+      </td>
     </tr>`
   }).join('')
-  return panel('全队培养状态', `<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th>当前卡</th><th class="num">当前 CA</th><th class="num">原始 CA</th><th>精力</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true, aside: `<span class="muted small">开始一轮消耗 ${TRAINING_ENERGY_COST} 精力，比赛日恢复</span>` })
+
+  const footerNote = youthCount > 0 ? `<p class="hint pad">另有 ${youthCount} 名青训在营学员需在青训页正式提拔后才可参与培养制卡。</p>` : ''
+
+  return panel(
+    '一键批量培养',
+    `${toolbar}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书（单独配）</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
+    { flush: true, className: 'batch-panel', aside: `<span class="muted small">每轮消耗 ${TRAINING_ENERGY_COST} 精力 · 勾选后即可串行批量培养</span>` },
+  )
+}
+
+/** 批量培养：为单个球员独立配置技能书的弹窗（与单人培养共用持久化书槽）。 */
+export function renderBatchBookOverlay(): string {
+  if (!ui.batchBookPlayerId) return ''
+  const player = game.roster.find((item) => item.id === ui.batchBookPlayerId)
+  if (!player) return ''
+  const base = { ...player, ...baseBuild(player) }
+  const basicIds = new Set<string>(basicSkillsFor(base))
+  const books = (game.legendBooks ?? []).filter((book) => !basicIds.has(book.id))
+  const maxBooks = maxTrainingBooks(game)
+  const currentKeys = filterTrainingBookIds(player, trainingBookLoadout(game, player.id))
+  const selected = new Set(currentKeys)
+
+  const rows = books.map((book) => {
+    const key = bookKey(book)
+    const check = canChooseTrainingBook(base, book)
+    const checked = selected.has(key)
+    const duplicate = !checked && books.some((other) => other.id === book.id && selected.has(bookKey(other)))
+    const reason = !check.ok ? ` · ${check.reason}` : duplicate ? ' · 已选同技能其他档位' : ''
+    const passive = isPassiveTrainingBook(book.id)
+    const metaText = passive
+      ? `培养期携带生效 · 不占实战技能槽${reason}`
+      : `要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
+    return `<label class="check-field training-book-option tier-${book.tier} ${check.ok && !duplicate ? '' : 'muted'}" title="${esc(reason)}">
+      <input type="checkbox" data-batch-book-toggle="${esc(key)}" data-player="${esc(player.id)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || duplicate || selected.size >= maxBooks) ? 'disabled' : ''}>
+      ${bookArt(book.tier, 32)}
+      <span><span class="book-option-head">${bookTitle(bookName(book.id), book.tier)}</span><small>${esc(SKILLS[book.id]?.desc ?? '')} ${esc(skillEffectText(book.id, book.tier))}</small><small class="muted">${esc(metaText)}</small></span>
+    </label>`
+  }).join('')
+
+  const empty = (game.legendBooks ?? []).length
+    ? '没有适合该球员装备的技能书。'
+    : '还没有技能书（联赛掉落、传奇挑战和巅峰之路均可获得）。'
+
+  return `<div class="overlay" data-action="batch-books-close">
+    <div class="modal batch-book-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="单独配置技能书">
+      <button type="button" class="modal-close" data-action="batch-books-close" aria-label="关闭">${icon('close', 16)}</button>
+      <div class="kicker">单独装备技能书 · ${selected.size} / ${maxBooks}</div>
+      <h1>${posBadge(primaryPosition(player))} ${esc(player.name)} <small class="muted">仅对这名球员生效，修改即自动保存</small></h1>
+      <div class="batch-book-list">
+        ${books.length ? `<div class="check-grid">${rows}</div>` : `<p class="muted pad">${empty}</p>`}
+      </div>
+      <div class="auto-modal-foot">
+        <button type="button" class="btn ghost small" data-action="batch-books-clear" data-player="${esc(player.id)}" ${selected.size === 0 ? 'disabled' : ''}>清空该球员技能书</button>
+        <div class="auto-modal-actions">
+          <button type="button" class="btn primary" data-action="batch-books-close">${icon('check', 14)}完成</button>
+        </div>
+      </div>
+    </div>
+  </div>`
 }
 
 export function renderTraining(): string {
@@ -120,8 +401,9 @@ export function renderTraining(): string {
       bannerPosition: '76% 50%',
       accent: '#cdf33f',
     })}
+    ${renderBatchProgressBar()}
     ${sessionStrip()}
-    ${selected ? renderTrainingPlayer(selected) : `<p class="hint">先选择球员，再在开始培养前配置携带的技能书（支持银、金、彩多种稀有度）。</p>${overviewTable()}`}
+    ${selected ? renderTrainingPlayer(selected) : batchSetupPanel()}
   `
 }
 
