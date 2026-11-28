@@ -109,13 +109,14 @@ flock -n 9 || { echo "另一部署已占用发布锁"; exit 1; }
 echo "== 准备发布目录 $release"
 mkdir -p "$release"
 git -C "$repo" archive "$rev" | tar -x -C "$release"
-# node_modules 不再每次发布整份复制：按 package-lock.json 哈希在 /opt/fm-world/node_modules 下只保留一份共享副本，
-# 发布目录里用软链指向它（依赖变更时才会新建一份）。dist 仍随发布目录单独保留。
+# node_modules 不再每次发布整份复制：按 package-lock.json 哈希在 /opt/fm-world/deps/<hash>/node_modules 下只保留一份共享副本，
+# 目录末尾保持为 "node_modules"，确保 Node ESM 解析 tsx -> esbuild 等同级依赖时向上查找到正确目录；dist 仍随发布目录单独保留。
 lock_hash=$(sha256sum "$repo/package-lock.json" | cut -c1-16)
-shared_modules="/opt/fm-world/node_modules/$lock_hash"
+shared_deps_dir="/opt/fm-world/deps/$lock_hash"
+shared_modules="$shared_deps_dir/node_modules"
 if [[ ! -d $shared_modules ]]; then
   echo "== 依赖有变化，创建共享 node_modules ($lock_hash)"
-  mkdir -p /opt/fm-world/node_modules
+  mkdir -p "$shared_deps_dir"
   rm -rf "$shared_modules.tmp"
   cp -a --reflink=auto "$repo/node_modules" "$shared_modules.tmp"
   mv "$shared_modules.tmp" "$shared_modules"
@@ -126,6 +127,15 @@ printf "FM_STATIC_DIR=%s/dist\n" "$release" > "$release/service.env"
 chmod 600 "$release/service.env"
 printf "%s\n" "$rev" > "$release/.verified-commit"
 chmod 600 "$release/.verified-commit"
+
+# 停服前用与 systemd 一致的 node --import tsx 预检新目录的依赖解析，失败则中止且不触碰线上服务
+node_bin=$(command -v node || true)
+[[ -x $node_bin ]] || node_bin=/root/.local/share/fnm/node-versions/v26.13.0/installation/bin/node
+(cd "$release" && "$node_bin" --import tsx -e "await import('./server/app.ts'); await import('./src/game/pve-content.ts')") || {
+  echo "发布预检失败：依赖解析异常，取消停服"
+  rm -rf -- "$release"
+  exit 1
+}
 
 # 真正停服前再次复核是否有人刚刚上线或进入比赛窗口
 require_no_online_players
@@ -220,7 +230,7 @@ PY
 # 发布成功后不保留旧发布版本：只留当前运行的这一份，旧发布目录和不再使用的共享 node_modules 全部清理。
 prune_old_releases() {
   set +e
-  local dir current_modules
+  local dir current_modules current_deps_dir
   # 安全保护：当前发布目录必须有效且正是正在运行的版本，否则一律不清理，避免误删线上运行中的目录。
   if [[ -z ${release:-} || ! -s "$release/dist/index.html" || $(systemctl show -p WorkingDirectory --value "$service") != "$release" ]]; then
     echo "跳过清理：当前发布目录校验未通过"
@@ -232,10 +242,15 @@ prune_old_releases() {
     ionice -c3 nice -n 19 rm -rf -- "$dir"
   done
   current_modules=$(readlink -f "$release/node_modules")
-  for dir in /opt/fm-world/node_modules/*; do
-    [[ $(readlink -f "$dir") == "$current_modules" ]] && continue
+  current_deps_dir=$(dirname "$current_modules")
+  for dir in /opt/fm-world/deps/*; do
+    [[ $(readlink -f "$dir") == "$current_deps_dir" ]] && continue
     ionice -c3 nice -n 19 rm -rf -- "$dir"
   done
+  # 清理历史遗留的 /opt/fm-world/node_modules 缓存目录（仅当当前版本未指向它时）
+  if [[ -d /opt/fm-world/node_modules && $current_modules != /opt/fm-world/node_modules/* ]]; then
+    ionice -c3 nice -n 19 rm -rf -- /opt/fm-world/node_modules
+  fi
   echo "已清理旧发布版本，仅保留当前: $release"
 }
 prune_old_releases
