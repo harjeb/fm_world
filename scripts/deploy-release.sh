@@ -109,7 +109,18 @@ flock -n 9 || { echo "另一部署已占用发布锁"; exit 1; }
 echo "== 准备发布目录 $release"
 mkdir -p "$release"
 git -C "$repo" archive "$rev" | tar -x -C "$release"
-cp -a --reflink=auto "$repo/node_modules" "$release/node_modules"
+# node_modules 不再每次发布整份复制：按 package-lock.json 哈希在 /opt/fm-world/node_modules 下只保留一份共享副本，
+# 发布目录里用软链指向它（依赖变更时才会新建一份）。dist 仍随发布目录单独保留。
+lock_hash=$(sha256sum "$repo/package-lock.json" | cut -c1-16)
+shared_modules="/opt/fm-world/node_modules/$lock_hash"
+if [[ ! -d $shared_modules ]]; then
+  echo "== 依赖有变化，创建共享 node_modules ($lock_hash)"
+  mkdir -p /opt/fm-world/node_modules
+  rm -rf "$shared_modules.tmp"
+  cp -a --reflink=auto "$repo/node_modules" "$shared_modules.tmp"
+  mv "$shared_modules.tmp" "$shared_modules"
+fi
+ln -s "$shared_modules" "$release/node_modules"
 cp -a --reflink=auto "$repo/dist" "$release/dist"
 printf "FM_STATIC_DIR=%s/dist\n" "$release" > "$release/service.env"
 chmod 600 "$release/service.env"
@@ -205,3 +216,26 @@ health = json.load(open(sys.argv[1]))
 assert health["ok"]
 print("公网首页和健康检查通过")
 PY
+
+# 发布成功后不保留旧发布版本：只留当前运行的这一份，旧发布目录和不再使用的共享 node_modules 全部清理。
+prune_old_releases() {
+  set +e
+  local dir current_modules
+  # 安全保护：当前发布目录必须有效且正是正在运行的版本，否则一律不清理，避免误删线上运行中的目录。
+  if [[ -z ${release:-} || ! -s "$release/dist/index.html" || $(systemctl show -p WorkingDirectory --value "$service") != "$release" ]]; then
+    echo "跳过清理：当前发布目录校验未通过"
+    return 0
+  fi
+  shopt -s nullglob
+  for dir in /opt/fm-world/releases/[0-9]*-*; do
+    [[ $dir == "$release" ]] && continue
+    ionice -c3 nice -n 19 rm -rf -- "$dir"
+  done
+  current_modules=$(readlink -f "$release/node_modules")
+  for dir in /opt/fm-world/node_modules/*; do
+    [[ $(readlink -f "$dir") == "$current_modules" ]] && continue
+    ionice -c3 nice -n 19 rm -rf -- "$dir"
+  done
+  echo "已清理旧发布版本，仅保留当前: $release"
+}
+prune_old_releases
