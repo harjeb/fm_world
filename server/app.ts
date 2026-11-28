@@ -103,12 +103,26 @@ import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionPr
 import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
+  DEFAULT_BOOK_SHARE_TEXT,
+  DEFAULT_BOOKS_SHARE_TEXT,
   DEFAULT_CARD_SHARE_TEXT,
+  DEFAULT_FACILITIES_SHARE_TEXT,
   DEFAULT_GOAL_SHARE_TEXT,
+  DEFAULT_HONORS_SHARE_TEXT,
+  DEFAULT_LINEUP_SHARE_TEXT,
   DEFAULT_MATCH_SHARE_TEXT,
+  DEFAULT_TACTICS_SHARE_TEXT,
+  DEFAULT_YOUTH_SHARE_TEXT,
+  buildChatSharedBook,
+  buildChatSharedBooks,
   buildChatSharedCard,
+  buildChatSharedFacilities,
   buildChatSharedGoal,
+  buildChatSharedHonors,
+  buildChatSharedLineup,
   buildChatSharedMatch,
+  buildChatSharedTactics,
+  buildChatSharedYouth,
   isValidChatMessage,
   parseChatShareRequest,
   sanitizeChatColor,
@@ -1998,6 +2012,45 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!built) return { ok: false, error: '找不到这粒进球记录，可能该场没有进球明细或索引超出范围', status: 400 }
       share = built
       fallbackText = DEFAULT_GOAL_SHARE_TEXT
+    } else if (parsedShare?.kind === 'facilities') {
+      if (!account.game) return { ok: false, error: '存档尚未同步，无法分享俱乐部设施', status: 400 }
+      share = buildChatSharedFacilities(account.game)
+      fallbackText = DEFAULT_FACILITIES_SHARE_TEXT
+    } else if (parsedShare?.kind === 'book') {
+      const built = account.game ? buildChatSharedBook(account.game, parsedShare.bookId, parsedShare.tier) : null
+      if (!built) return { ok: false, error: '书库里找不到这本技能书，请先确认存档已同步', status: 400 }
+      share = built
+      fallbackText = DEFAULT_BOOK_SHARE_TEXT
+    } else if (parsedShare?.kind === 'books') {
+      const built = account.game ? buildChatSharedBooks(account.game) : null
+      if (!built) return { ok: false, error: '你的技能书库还是空的，先收集几本技能书再晒吧', status: 400 }
+      share = built
+      fallbackText = DEFAULT_BOOKS_SHARE_TEXT
+    } else if (parsedShare?.kind === 'tactics') {
+      const built = account.game ? buildChatSharedTactics(account.game, parsedShare.presetId) : null
+      if (!built) {
+        return {
+          ok: false,
+          error: parsedShare.presetId ? '找不到这套战术预设，请先保存后再分享' : '当前战术尚未就绪，请先同步存档',
+          status: 400,
+        }
+      }
+      share = built
+      fallbackText = DEFAULT_TACTICS_SHARE_TEXT
+    } else if (parsedShare?.kind === 'lineup') {
+      const built = account.game ? buildChatSharedLineup(account.game) : null
+      if (!built) return { ok: false, error: '当前首发阵容未排满，请先排好首发再分享', status: 400 }
+      share = built
+      fallbackText = DEFAULT_LINEUP_SHARE_TEXT
+    } else if (parsedShare?.kind === 'honors') {
+      if (!account.game) return { ok: false, error: '存档尚未同步，无法分享俱乐部荣誉', status: 400 }
+      share = buildChatSharedHonors(account.game)
+      fallbackText = DEFAULT_HONORS_SHARE_TEXT
+    } else if (parsedShare?.kind === 'youth') {
+      const built = account.game ? buildChatSharedYouth(account.game, parsedShare.playerId, now()) : null
+      if (!built) return { ok: false, error: '青训营里找不到这位小妖，可能已正式提拔或解约', status: 400 }
+      share = built
+      fallbackText = DEFAULT_YOUTH_SHARE_TEXT
     }
 
     const valid = validateChatText(rawText, fallbackText)

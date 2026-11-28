@@ -67,7 +67,14 @@ import {
   type BatchRunState,
 } from '../game/batch-training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
-import { autoAssignLineup, autoFillLineup, clearStarter, movePlayer, type LineupTarget } from '../game/squad.ts'
+import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearStarter, findTacticPreset, movePlayer, presetNameError, saveTacticPreset, type LineupTarget } from '../game/squad.ts'
+import type { ChatShareRequest, ChatSharedTactics } from '../game/chat.ts'
+import { lineupRating } from '../game/club-rating.ts'
+import { DETAILED_POSITION_LABELS } from '../game/detailed-positions.ts'
+import { legendBookLabel } from '../game/legend-books.ts'
+import { PEAK_STAGE_COUNT } from '../game/peak.ts'
+import { youthCA, youthPlayer } from '../game/youth.ts'
+import { youthStars } from '../game/youth-rating.ts'
 import {
   cloneInstructions,
   instructionsFromLegacyTactics,
@@ -96,7 +103,7 @@ import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { emptyAutoSubs } from '../game/match/management.ts'
 import { SHOUT_META, isShoutKind } from '../game/match/shouts.ts'
-import { economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
+import { FACILITIES, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier } from '../game/board.ts'
 import { leadingBid, type Auction, type AuctionResult } from '../game/auction.ts'
 import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent } from '../game/market.ts'
@@ -108,7 +115,7 @@ import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, localMarketClubs, respondToOffer } from '../game/transfers.ts'
 import { UNHAPPY_HOURS } from '../game/transfer-rules.ts'
 import { assetUrl, cardName, clubLook, findAnyPlayer } from './components.ts'
-import { clockText, countdownText, esc, pct, playerCA } from './format.ts'
+import { clockText, countdownText, esc, lineupStyleLabel, pct, playerCA } from './format.ts'
 import { icon } from './icons.ts'
 import { morph } from './morph.ts'
 import { installTooltips, syncTooltip } from './tooltip.ts'
@@ -823,6 +830,33 @@ function shareGoalFromRecord(rec: MatchRecord, goalIndex: number): void {
   })
 }
 
+function buildLineupFromSharedTactics(shared: ChatSharedTactics): Lineup {
+  const baseLineup = ui.lineupDraft ?? game.lineup
+  const slotRoles: Record<string, RoleId> = {}
+  for (const slot of shared.slots) slotRoles[slot.slotId] = slot.roleId
+  const imported = applyTacticStructureToRoster(game.roster, baseLineup, {
+    formationId: shared.formationId,
+    tacticalStyle: shared.styleId,
+    tacticalInstructions: cloneInstructions(shared.instructions),
+    tactics: { ...shared.tactics },
+    ...(shared.customPositions ? { customPositions: structuredClone(shared.customPositions) } : {}),
+    slotRoles,
+  })
+  imported.matchPlan = shared.matchPlanId
+  return imported
+}
+
+function uniqueImportedPresetName(lineup: Lineup, rawBase: string): string {
+  const cleaned = rawBase.trim().slice(0, 16) || '导入战术'
+  if (!presetNameError(lineup, cleaned)) return cleaned
+  for (let i = 2; i <= 99; i++) {
+    const suffix = ` ${i}`
+    const candidate = `${cleaned.slice(0, 20 - suffix.length)}${suffix}`
+    if (!presetNameError(lineup, candidate)) return candidate
+  }
+  return cleaned
+}
+
 async function submitChat(): Promise<void> {
   if (!isOnlineMode()) {
     ui.chatError = '请先登录联机账号后再发送消息。'
@@ -833,12 +867,11 @@ async function submitChat(): Promise<void> {
   const text = input?.value.trim() ?? ''
   const pending = ui.chatPendingShare
   if (!text && !pending) return
-  const reqShare = pending
-    ? pending.kind === 'card'
-      ? { kind: 'card' as const, cardId: pending.cardId }
-      : pending.kind === 'goal'
-        ? { kind: 'goal' as const, recordId: pending.recordId, goalIndex: pending.goalIndex }
-        : { kind: 'match' as const, recordId: pending.recordId }
+  const reqShare: ChatShareRequest | undefined = pending
+    ? (() => {
+        const { label: _label, ...rest } = pending
+        return rest
+      })()
     : undefined
   ui.chatError = ''
   render()
@@ -3946,6 +3979,141 @@ document.addEventListener('click', async (event) => {
           label: `${latest.homeName} ${latest.score.home}:${latest.score.away} ${latest.awayName}`,
         })
       }
+      break
+    }
+    case 'chat-share-facilities': {
+      const eco = economyOf(game)
+      const ids = Object.keys(FACILITIES) as FacilityId[]
+      const totalStages = ids.reduce((sum, id) => sum + Math.max(1, Math.min(MAX_FACILITY_STAGE, Math.round(eco[id] ?? 1))), 0)
+      openChatWithShare({
+        kind: 'facilities',
+        label: `${game.clubName} 俱乐部设施（总阶段 ${totalStages}/${ids.length * MAX_FACILITY_STAGE}）`,
+      })
+      break
+    }
+    case 'chat-share-book': {
+      const bookId = actionEl.dataset.bookId ?? ''
+      const bookTier = actionEl.dataset.bookTier
+      if (bookTier !== 'silver' && bookTier !== 'gold' && bookTier !== 'rainbow') break
+      const book = (game.legendBooks ?? []).find((b) => b.id === bookId && b.tier === bookTier)
+      if (!book) break
+      const tierText = book.tier === 'rainbow' ? '彩虹' : book.tier === 'gold' ? '金色' : '银色'
+      openChatWithShare({
+        kind: 'book',
+        bookId: book.id,
+        tier: book.tier,
+        label: `${legendBookLabel(book)}（${tierText}技能书）`,
+      })
+      break
+    }
+    case 'chat-share-books': {
+      const books = game.legendBooks ?? []
+      if (!books.length) break
+      const r = books.filter((b) => b.tier === 'rainbow').length
+      const g = books.filter((b) => b.tier === 'gold').length
+      const s = books.filter((b) => b.tier === 'silver').length
+      openChatWithShare({
+        kind: 'books',
+        label: `技能书库 · 共 ${books.length} 本（彩 ${r} · 金 ${g} · 银 ${s}）`,
+      })
+      break
+    }
+    case 'chat-share-tactics': {
+      const presetId = actionEl.dataset.presetId?.trim() || undefined
+      if (presetId) {
+        const preset = findTacticPreset(game.lineup, presetId)
+        if (!preset) {
+          showNotice('请先保存这套战术预设后再分享到聊天。')
+          break
+        }
+        openChatWithShare({
+          kind: 'tactics',
+          presetId: preset.id,
+          label: `战术预设「${preset.name}」（${preset.lineup.formationId} · ${lineupStyleLabel(preset.lineup)}）`,
+        })
+      } else {
+        openChatWithShare({
+          kind: 'tactics',
+          label: `${game.lineup.formationId} · ${lineupStyleLabel(game.lineup)}`,
+        })
+      }
+      break
+    }
+    case 'chat-share-lineup': {
+      if (!game.lineup.starters.length) break
+      const rank = Math.round(lineupRating(game.roster, game.lineup, game.cards))
+      openChatWithShare({
+        kind: 'lineup',
+        label: `${game.lineup.formationId} 首发十一人（RANK ${rank.toLocaleString()}）`,
+      })
+      break
+    }
+    case 'chat-share-honors': {
+      const trophyCount = game.pve?.trophies?.length ?? 0
+      const peakCleared = game.pve?.peak?.cleared ?? 0
+      openChatWithShare({
+        kind: 'honors',
+        label: `${game.clubName} 俱乐部荣誉（奖杯 ${trophyCount} · 巅峰 ${peakCleared}/${PEAK_STAGE_COUNT}）`,
+      })
+      break
+    }
+    case 'chat-share-youth': {
+      const targetPlayerId = actionEl.dataset.player ?? ''
+      const member = game.youth?.members?.find((m) => m.player.id === targetPlayerId)
+      if (!member) break
+      const player = youthPlayer(game, member)
+      const potStars = youthStars(Math.max(youthCA(player), member.ceiling))
+      openChatWithShare({
+        kind: 'youth',
+        playerId: player.id,
+        label: `${player.name}（${player.age}岁 · ${DETAILED_POSITION_LABELS[member.plan.position]} · 潜力 ${potStars.toFixed(1)}★）`,
+      })
+      break
+    }
+    case 'chat-import-tactics': {
+      const msgId = actionEl.dataset.msgId || ui.chatPreviewMsgId || ''
+      const msg = chatState.messages.find((m) => m.id === msgId)
+      if (!msg || msg.share?.kind !== 'tactics') break
+      if (isOnlineMode() && lineupLockState(game).locked) {
+        showNotice('本轮阵容已锁定，锁定期结束后再载入这套战术方案。')
+        break
+      }
+      const imported = buildLineupFromSharedTactics(msg.share)
+      ui.lineupDraft = imported
+      ui.lineupSlot = null
+      ui.chatPreviewMsgId = null
+      ui.chatOpen = false
+      go('lineup')
+      showNotice(`已将「${msg.share.presetName || msg.share.formationLabel}」载入战术板草稿（已自动匹配你的阵容），点击顶部「保存阵容」即可生效。`)
+      break
+    }
+    case 'chat-save-tactics-preset': {
+      const msgId = actionEl.dataset.msgId || ui.chatPreviewMsgId || ''
+      const msg = chatState.messages.find((m) => m.id === msgId)
+      if (!msg || msg.share?.kind !== 'tactics') break
+      if (isOnlineMode() && lineupLockState(game).locked) {
+        showNotice('本轮阵容已锁定，锁定期结束后再保存战术预设。')
+        break
+      }
+      const imported = buildLineupFromSharedTactics(msg.share)
+      const next = structuredClone(game.lineup)
+      const baseName = msg.share.presetName || `${msg.clubName.slice(0, 8)}·${msg.share.formationLabel}`
+      const presetName = uniqueImportedPresetName(next, baseName)
+      const outcome = saveTacticPreset(next, presetName, Date.now(), imported)
+      if (!outcome.ok) {
+        showNotice(outcome.error ?? '保存战术预设失败')
+        break
+      }
+      const saved = setLineup(game, next, game.autoSubs ?? emptyAutoSubs())
+      if (!saved.ok) {
+        showNotice(`保存战术预设失败：${saved.errors[0]}`)
+        break
+      }
+      if (ui.lineupDraft) ui.lineupDraft.presets = structuredClone(game.lineup.presets)
+      ui.chatPreviewMsgId = null
+      persist()
+      render()
+      showNotice(`已存为战术预设「${presetName}」，可在战术页右侧「战术预设」随时应用。`)
       break
     }
     case 'chat-clear-share':

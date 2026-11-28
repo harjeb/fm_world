@@ -351,6 +351,7 @@ function renderBookItem(book: LegendBook): string {
         ${bookTitle(label, book.tier)}
         <span class="tag">${BOOK_CAT_LABEL[cat]}</span>
         <span class="muted small inv-book-req">${esc(reqText)}</span>
+        <button type="button" class="btn small ghost inv-book-share" data-action="chat-share-book" data-book-id="${esc(book.id)}" data-book-tier="${book.tier}" title="晒这本技能书到全服聊天">${icon('chat', 12)}晒</button>
       </div>
       <p class="inv-book-desc">${esc(effect || def?.desc || '')}</p>
     </div>
@@ -400,6 +401,7 @@ function renderBooksTab(): string {
         <button class="${ui.inventoryBookCat === 'passive' ? 'active' : ''}" data-inventory-book-cat="passive">培养专属</button>
       </div>
       <span class="muted toolbar-count">${filtered.length} / ${books.length} 本</span>
+      <button type="button" class="btn small ghost" data-action="chat-share-books" title="把技能书库总览晒到全服聊天">${icon('chat', 12)}晒书库</button>
     </div>
     ${filtered.length
       ? `<div class="inv-book-grid" role="list" aria-label="技能书库存">${filtered.map(renderBookItem).join('')}</div>`

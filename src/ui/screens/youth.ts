@@ -31,7 +31,10 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
         ${playerPortrait(player, 44, { youth: true })}
         <div><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${player.age} 岁 · ${esc(DETAILED_POSITION_LABELS[member.plan.position])} · ${esc(player.country)}</small></div>
       </div>
-      ${member.compensationId === YOUTH_DOWNTIME_COMPENSATION_ID ? tag('宕机补偿', 'gold') : ''}
+      <div class="youth-card-head-right">
+        ${member.compensationId === YOUTH_DOWNTIME_COMPENSATION_ID ? tag('宕机补偿', 'gold') : ''}
+        ${!candidate ? `<button type="button" class="btn small ghost" data-action="chat-share-youth" data-player="${esc(player.id)}" title="把这位青训小妖晒到全服聊天">${icon('chat', 12)}晒小妖</button>` : ''}
+      </div>
     </header>
     ${youthRatingSummary(current, member.ceiling)}
     ${candidate ? `<p class="hint">可免费签入青训营</p><button class="btn primary" data-action="youth-sign" data-player="${esc(player.id)}" ${game.youth!.members.length >= YOUTH_CAPACITY || game.youth!.intake.signed.length >= YOUTH_INTAKE_KEEP ? 'disabled' : ''}>免费签入</button>` : `

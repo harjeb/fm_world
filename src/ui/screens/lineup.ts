@@ -536,6 +536,7 @@ function presetItem(preset: NonNullable<Lineup['presets']>[number]): string {
     <div class="preset-actions">
       <button class="btn small primary" data-preset-apply="${esc(preset.id)}" title="整套恢复首发、替补、阵型与战术">应用</button>
       <button class="btn small ghost" data-preset-tactic-only="${esc(preset.id)}" title="仅套用阵型、摆位、职责和十二项指令，自动适配当前名单（卖人后也能用）">仅战术</button>
+      <button class="btn small ghost" data-action="chat-share-tactics" data-preset-id="${esc(preset.id)}" title="分享这套战术预设到全服聊天（其他教练可一键导入）">${icon('chat', 12)}晒</button>
       <button class="btn small ghost" data-preset-rename="${esc(preset.id)}">重命名</button>
       <button class="btn small ghost danger" data-preset-delete="${esc(preset.id)}">删除</button>
     </div>
@@ -990,7 +991,7 @@ export function renderLineup(): string {
     ${pageHead({
       title: `战术 ${dirty ? '<span class="tag gold head-tag">未保存</span>' : ''}`,
       sub: contextLine(),
-      actions: `<select id="lineup-auto-mode" class="auto-mode" aria-label="自动填充方式" ${onlineLock ? 'disabled' : ''}><option value="best" ${ui.lineupAutoMode === 'best' ? 'selected' : ''}>最强阵容（CA·熟练度）</option><option value="half" ${ui.lineupAutoMode === 'half' ? 'selected' : ''}>部分轮换（体能优先）</option><option value="full" ${ui.lineupAutoMode === 'full' ? 'selected' : ''}>全部轮换（体能优先）</option></select><button class="btn" data-action="lineup-auto" ${onlineLock ? 'disabled' : ''}>自动填充</button><button class="btn primary" data-action="lineup-save" ${onlineLock ? 'disabled' : ''}>${icon('check', 14)}保存阵容</button>`,
+      actions: `<button type="button" class="btn ghost" data-action="chat-share-lineup" title="把已保存的首发十一人晒到全服聊天">${icon('chat', 13)}晒首发</button><button type="button" class="btn ghost" data-action="chat-share-tactics" title="把已保存的战术方案分享到全服聊天（其他教练可一键导入）">${icon('tactics', 13)}晒战术</button><select id="lineup-auto-mode" class="auto-mode" aria-label="自动填充方式" ${onlineLock ? 'disabled' : ''}><option value="best" ${ui.lineupAutoMode === 'best' ? 'selected' : ''}>最强阵容（CA·熟练度）</option><option value="half" ${ui.lineupAutoMode === 'half' ? 'selected' : ''}>部分轮换（体能优先）</option><option value="full" ${ui.lineupAutoMode === 'full' ? 'selected' : ''}>全部轮换（体能优先）</option></select><button class="btn" data-action="lineup-auto" ${onlineLock ? 'disabled' : ''}>自动填充</button><button class="btn primary" data-action="lineup-save" ${onlineLock ? 'disabled' : ''}>${icon('check', 14)}保存阵容</button>`,
     })}
     ${lockBanner}
     <div class="tactics">

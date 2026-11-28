@@ -155,7 +155,7 @@ export function renderAchievements(): string {
       kicker: '经营 · 1.0 成就体系',
       title: '俱乐部成就',
       sub: `常规成就奖励商店点券、主属性上限（独立叠加）与 1.0 福利；另有 ${summary.hiddenTotal} 项高难隐藏挑战（未解锁前显示为「？？？」），达成后自动揭晓，后续将开放球迷、彩虹技能书等专属奖励。`,
-      actions: `${claimAllBtn}<button class="btn ghost" data-nav="shop">前往技能书商店 ${icon('right', 13)}</button>`,
+      actions: `${claimAllBtn}<button type="button" class="btn ghost" data-action="chat-share-honors" title="把俱乐部荣誉与成就进度晒到全服聊天">${icon('chat', 13)}晒荣誉</button><button class="btn ghost" data-nav="shop">前往技能书商店 ${icon('right', 13)}</button>`,
       banner: assetUrl('assets/banners/banner-achievements.webp'),
       bannerPosition: '78% 48%',
       accent: '#f2b84b',

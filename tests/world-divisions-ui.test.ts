@@ -86,5 +86,18 @@ describe('世界页扩展赛区去重', () => {
     expect(html).toContain('<b>东区</b>')
     expect(html).toMatch(/class="tier mine" data-world-div="d2-north"/)
     expect(html).toMatch(/class="tier active" data-world-div="d2-zone3"/)
+
+    // 进度改为按轮次显示（0/38 轮 → 第 1 轮 10 场完赛后显示 1/38 轮），不再显示 10/380 场或球星数量说明
+    expect(html).toContain('0/38 轮')
+    expect(html).not.toContain('/380 场')
+    expect(html).not.toContain('球星')
+
+    const northDiv = game.world!.divisions.find((d) => d.divisionId === 'd2-north')!
+    for (const fx of northDiv.fixtures) {
+      if (fx.round === 1) fx.played = true
+    }
+    const afterRound1 = renderWorld()
+    expect(afterRound1).toContain('1/38 轮')
+    expect(afterRound1).not.toContain('10/380 场')
   })
 })

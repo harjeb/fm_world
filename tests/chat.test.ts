@@ -3,16 +3,26 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
+import { AccountStore } from '../server/account-store.ts'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
   CHAT_MAX_LENGTH,
   appendChatMessage,
+  isDefaultShareText,
   normalizeChatText,
+  parseChatShareRequest,
   validateChatText,
   type ChatMessage,
+  type ChatSharedTactics,
 } from '../src/game/chat.ts'
+import { createInitialGame } from '../src/game/state.ts'
+import { applyTacticStructureToRoster, saveTacticPreset } from '../src/game/squad.ts'
+import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
+import { chatState, onlineState } from '../src/online.ts'
+import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
+import { game as uiGame, setGame, ui } from '../src/ui/state.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -292,10 +302,13 @@ describe('全服聊天（纯函数与服务端）', () => {
       },
     ]
 
+    const latestBeforePut = await (await fetch(`${base}/api/game`, {
+      headers: { Authorization: `Bearer ${alice.token}` },
+    })).json() as { revision: number }
     const putRes = await fetch(`${base}/api/game`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ game: alice.game, baseRevision: 1 }),
+      body: JSON.stringify({ game: alice.game, baseRevision: latestBeforePut.revision }),
     })
     expect(putRes.status).toBe(200)
 
@@ -369,5 +382,298 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(afterBody.messages[0].share?.kind).toBe('card')
     expect(afterBody.messages[1].share?.kind).toBe('match')
     expect(afterBody.messages[2].share?.kind).toBe('goal')
+  })
+
+  it('支持分享设施、单本技能书、技能书库、战术方案、首发阵容、俱乐部荣誉与青训小妖，且重启恢复、严格脱敏并支持一键导入战术', async () => {
+    // 1. 请求解析校验
+    expect(parseChatShareRequest({ kind: 'facilities' })).toEqual({ kind: 'facilities' })
+    expect(parseChatShareRequest({ kind: 'book', bookId: 'box_hunter', tier: 'gold' })).toEqual({ kind: 'book', bookId: 'box_hunter', tier: 'gold' })
+    expect(parseChatShareRequest({ kind: 'book', bookId: 'box_hunter', tier: 'mythic' })).toBe('invalid')
+    expect(parseChatShareRequest({ kind: 'books' })).toEqual({ kind: 'books' })
+    expect(parseChatShareRequest({ kind: 'tactics' })).toEqual({ kind: 'tactics' })
+    expect(parseChatShareRequest({ kind: 'tactics', presetId: 'p-1' })).toEqual({ kind: 'tactics', presetId: 'p-1' })
+    expect(parseChatShareRequest({ kind: 'lineup' })).toEqual({ kind: 'lineup' })
+    expect(parseChatShareRequest({ kind: 'honors' })).toEqual({ kind: 'honors' })
+    expect(parseChatShareRequest({ kind: 'youth', playerId: 'y-1' })).toEqual({ kind: 'youth', playerId: 'y-1' })
+    expect(parseChatShareRequest({ kind: 'youth', playerId: '' })).toBe('invalid')
+
+    let clock = 1_700_000_000_000
+    const { app, base, dir } = await start(() => clock)
+    const alice = await register(base, 'rich_share_coach')
+
+    // 空书库、不存在的书/预设/青训都会被服务端 400 拒绝
+    const emptyBooksRes = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '', share: { kind: 'books' } }),
+    })
+    expect(emptyBooksRes.status).toBe(400)
+
+    const missingBookRes = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '', share: { kind: 'book', bookId: 'lg_stamina_regen', tier: 'rainbow' } }),
+    })
+    expect(missingBookRes.status).toBe(400)
+
+    const missingPresetRes = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '', share: { kind: 'tactics', presetId: 'preset-404' } }),
+    })
+    expect(missingPresetRes.status).toBe(400)
+
+    const missingYouthRes = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '', share: { kind: 'youth', playerId: 'youth-404' } }),
+    })
+    expect(missingYouthRes.status).toBe(400)
+
+    // 写入设施、技能书、战术预设、荣誉进度并保留注册时自动生成的青训小妖
+    alice.game.economy.stadium = 25
+    alice.game.economy.academy = 15
+    alice.game.economy.tactics = 20
+    alice.game.economy.fans = 24000
+    alice.game.legendBooks = [
+      { id: 'box_hunter', tier: 'silver' },
+      { id: 'lg_stamina_regen', tier: 'gold' },
+      { id: 'lg_drill_master', tier: 'rainbow' },
+    ]
+    const presetLineup = structuredClone(alice.game.lineup)
+    presetLineup.formationId = '4-3-3'
+    presetLineup.tacticalStyle = 'highPress'
+    presetLineup.tacticalInstructions = structuredClone(STYLES_REV3.highPress.instructions)
+    presetLineup.matchPlan = 'fastStart'
+    presetLineup.customPositions = { st: { x: 0.78, y: 0.5 } }
+    alice.game.lineup.presets = [
+      { id: 'preset-press', name: '疯狗高位433', createdAt: clock, lineup: presetLineup },
+    ]
+    alice.game.pve.peak.cleared = 12
+    alice.game.pve.legends = { lg_test: { played: 1, won: 1, drawn: 0, lost: 0, goals: 3, conceded: 1 } }
+    alice.game.pve.trophies = [
+      {
+        cupId: 'season-community',
+        cupName: '社区杯',
+        seasonIndex: 1,
+        wonAt: clock,
+        finalOpponent: '决赛对手',
+        finalScore: { home: 2, away: 0 },
+      },
+    ]
+
+    const latestBeforePut = await (await fetch(`${base}/api/game`, {
+      headers: { Authorization: `Bearer ${alice.token}` },
+    })).json() as { revision: number }
+    const putRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game: alice.game, baseRevision: latestBeforePut.revision }),
+    })
+    expect(putRes.status).toBe(200)
+    const putBody = await putRes.json() as { game?: Record<string, any> }
+    const syncedYouthId: string = (putBody.game?.youth?.members?.[0] ?? alice.game.youth?.members?.[0])?.player?.id
+    expect(syncedYouthId).toBeTruthy()
+
+    // 赛季官方杯赛奖杯由服务端权威写入，通过 AccountStore 注入后重启服务以模拟真实夺冠记录
+    await app.shutdown()
+    servers.splice(servers.indexOf(app), 1)
+    const store = new AccountStore(dir)
+    const savedAlice = store.accounts.find((a) => a.id === alice.user.id)!
+    savedAlice.game.pve!.trophies.push({
+      cupId: 'season-community',
+      cupName: '社区杯',
+      seasonIndex: 1,
+      wonAt: clock,
+      finalOpponent: '决赛对手',
+      finalScore: { home: 2, away: 0 },
+    })
+    savedAlice.game.pve!.peak.cleared = 12
+    savedAlice.game.pve!.legends = { lg_test: { played: 1, won: 1, drawn: 0, lost: 0, goals: 3, conceded: 1 } }
+    store.save(savedAlice)
+    store.flushSync()
+    store.close()
+
+    const live = await start(() => clock, dir)
+    const liveBase = live.base
+
+    // 2. 拥有金书但伪造彩书依然被 400 拒绝
+    const wrongTierRes = await fetch(`${liveBase}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '', share: { kind: 'book', bookId: 'lg_stamina_regen', tier: 'rainbow' } }),
+    })
+    expect(wrongTierRes.status).toBe(400)
+
+    async function postShare(share: Record<string, unknown>, text = ''): Promise<ChatMessage> {
+      clock += CHAT_COOLDOWN_MS + 100
+      const res = await fetch(`${liveBase}/api/chat`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, share }),
+      })
+      expect(res.status).toBe(200)
+      const data = await res.json() as { ok: boolean; message: ChatMessage }
+      expect(data.ok).toBe(true)
+      return data.message
+    }
+
+    const msgFacilities = await postShare({ kind: 'facilities' })
+    expect(isDefaultShareText(msgFacilities.text)).toBe(true)
+    expect(msgFacilities.share?.kind).toBe('facilities')
+    if (msgFacilities.share?.kind === 'facilities') {
+      expect(msgFacilities.share.items).toHaveLength(7)
+      expect(msgFacilities.share.maxedCount).toBe(1)
+      expect(msgFacilities.share.items.find((i) => i.id === 'stadium')?.level).toBe(5)
+      expect((msgFacilities.share as Record<string, unknown>).balance).toBeUndefined()
+    }
+
+    // 单本技能书：严格按金书稀有度输出效果，不混入彩书数值
+    const msgBook = await postShare({ kind: 'book', bookId: 'lg_stamina_regen', tier: 'gold' })
+    expect(msgBook.share?.kind).toBe('book')
+    if (msgBook.share?.kind === 'book') {
+      expect(msgBook.share.label).toBe('呼吸法')
+      expect(msgBook.share.tier).toBe('gold')
+      expect(msgBook.share.effect).toContain('+10%')
+      expect(msgBook.share.effect).not.toContain('+14%')
+    }
+
+    const msgBooks = await postShare({ kind: 'books' })
+    expect(msgBooks.share?.kind).toBe('books')
+    if (msgBooks.share?.kind === 'books') {
+      expect(msgBooks.share.total).toBe(3)
+      expect(msgBooks.share.rainbow).toBe(1)
+      expect(msgBooks.share.gold).toBe(1)
+      expect(msgBooks.share.silver).toBe(1)
+      expect(msgBooks.share.featured[0].tier).toBe('rainbow')
+    }
+
+    const msgTactics = await postShare({ kind: 'tactics', presetId: 'preset-press' }, '这套高位逼抢很好用')
+    expect(msgTactics.text).toBe('这套高位逼抢很好用')
+    expect(msgTactics.share?.kind).toBe('tactics')
+    if (msgTactics.share?.kind === 'tactics') {
+      expect(msgTactics.share.presetName).toBe('疯狗高位433')
+      expect(msgTactics.share.formationId).toBe('4-3-3')
+      expect(msgTactics.share.styleId).toBe('highPress')
+      expect(msgTactics.share.matchPlanId).toBe('fastStart')
+      expect(msgTactics.share.customPositions?.st).toEqual({ x: 0.78, y: 0.5 })
+      expect(msgTactics.share.slots).toHaveLength(11)
+      expect((msgTactics.share.slots[0] as Record<string, unknown>).playerId).toBeUndefined()
+    }
+
+    const msgLineup = await postShare({ kind: 'lineup' })
+    expect(msgLineup.share?.kind).toBe('lineup')
+    if (msgLineup.share?.kind === 'lineup') {
+      expect(msgLineup.share.starters).toHaveLength(11)
+      expect(msgLineup.share.rating).toBeGreaterThan(0)
+      expect((msgLineup.share.starters[0] as Record<string, unknown>).condition).toBeUndefined()
+    }
+
+    const msgHonors = await postShare({ kind: 'honors' })
+    expect(msgHonors.share?.kind).toBe('honors')
+    if (msgHonors.share?.kind === 'honors') {
+      expect(msgHonors.share.trophyTotal).toBe(1)
+      expect(msgHonors.share.peakCleared).toBe(12)
+      expect(msgHonors.share.legendWins).toBe(1)
+      expect(msgHonors.share.trophies[0].cupName).toBe('社区杯')
+    }
+
+    const msgYouth = await postShare({ kind: 'youth', playerId: syncedYouthId })
+    expect(msgYouth.share?.kind).toBe('youth')
+    if (msgYouth.share?.kind === 'youth') {
+      expect(msgYouth.share.playerId).toBe(syncedYouthId)
+      expect(msgYouth.share.currentStars).toBeGreaterThan(0)
+      expect(msgYouth.share.potentialStars).toBeGreaterThanOrEqual(msgYouth.share.currentStars)
+      expect((msgYouth.share as Record<string, unknown>).speed).toBeUndefined()
+      expect((msgYouth.share as Record<string, unknown>).ceiling).toBeUndefined()
+    }
+
+    // 3. 重启服务端，验证所有 7 种新附件均通过 isValidChatMessage 校验并完整保留
+    await live.app.shutdown()
+    servers.splice(servers.indexOf(live.app), 1)
+    const restarted = await start(() => clock, dir)
+    const afterRes = await fetch(`${restarted.base}/api/chat`)
+    const afterBody = await afterRes.json() as { messages: ChatMessage[] }
+    expect(afterBody.messages.map((m) => m.share?.kind)).toEqual([
+      'facilities',
+      'book',
+      'books',
+      'tactics',
+      'lineup',
+      'honors',
+      'youth',
+    ])
+
+    // 4. 验证一键导入他人分享的战术方案到另一支完全不同的球队（无球员 ID 冲突）
+    const sharedTactics = msgTactics.share as ChatSharedTactics
+    const viewerGame = createInitialGame(9988)
+    const slotRoles = Object.fromEntries(sharedTactics.slots.map((s) => [s.slotId, s.roleId]))
+    const importedLineup = applyTacticStructureToRoster(viewerGame.roster, viewerGame.lineup, {
+      formationId: sharedTactics.formationId,
+      tacticalStyle: sharedTactics.styleId,
+      tacticalInstructions: structuredClone(sharedTactics.instructions),
+      tactics: { ...sharedTactics.tactics },
+      customPositions: sharedTactics.customPositions ? structuredClone(sharedTactics.customPositions) : undefined,
+      slotRoles,
+    })
+    importedLineup.matchPlan = sharedTactics.matchPlanId
+    expect(importedLineup.formationId).toBe('4-3-3')
+    expect(importedLineup.tacticalStyle).toBe('highPress')
+    expect(importedLineup.matchPlan).toBe('fastStart')
+    expect(importedLineup.customPositions?.st).toEqual({ x: 0.78, y: 0.5 })
+    expect(importedLineup.starters).toHaveLength(11)
+    const viewerRosterIds = new Set(viewerGame.roster.map((p) => p.id))
+    expect(importedLineup.starters.every((s) => viewerRosterIds.has(s.playerId))).toBe(true)
+
+    const savedPreset = saveTacticPreset(viewerGame.lineup, '导入的疯狗433', clock, importedLineup)
+    expect(savedPreset.ok).toBe(true)
+
+    // 5. 验证聊天抽屉与 7 种分享详情弹窗均可正常渲染
+    const prevGame = uiGame
+    const prevOpen = ui.chatOpen
+    const prevPreview = ui.chatPreviewMsgId
+    const prevMessages = chatState.messages
+    const prevStatus = onlineState.status
+    const prevUser = onlineState.user
+    try {
+      setGame(viewerGame)
+      onlineState.status = 'online'
+      onlineState.user = { id: 'viewer-1', username: 'viewer' }
+      chatState.messages = afterBody.messages
+      ui.chatOpen = true
+
+      const drawerHtml = renderChatDrawer()
+      expect(drawerHtml).toContain('chat-embed-facilities')
+      expect(drawerHtml).toContain('chat-embed-book')
+      expect(drawerHtml).toContain('chat-embed-books')
+      expect(drawerHtml).toContain('chat-embed-tactics')
+      expect(drawerHtml).toContain('chat-embed-lineup')
+      expect(drawerHtml).toContain('chat-embed-honors')
+      expect(drawerHtml).toContain('chat-embed-youth')
+      expect(drawerHtml).toContain('data-action="chat-share-facilities"')
+      expect(drawerHtml).toContain('data-action="chat-share-tactics"')
+
+      for (const msg of afterBody.messages) {
+        ui.chatPreviewMsgId = msg.id
+        const modalHtml = renderChatShareModal()
+        expect(modalHtml).toContain('share-preview-modal')
+        if (msg.share?.kind === 'tactics') {
+          expect(modalHtml).toContain('data-action="chat-import-tactics"')
+          expect(modalHtml).toContain('data-action="chat-save-tactics-preset"')
+          expect(modalHtml).toContain('疯狗高位433')
+        }
+        if (msg.share?.kind === 'book') {
+          expect(modalHtml).toContain('+10%')
+          expect(modalHtml).not.toContain('+14%')
+        }
+      }
+    } finally {
+      setGame(prevGame)
+      ui.chatOpen = prevOpen
+      ui.chatPreviewMsgId = prevPreview
+      chatState.messages = prevMessages
+      onlineState.status = prevStatus
+      onlineState.user = prevUser
+    }
   })
 })

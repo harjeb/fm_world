@@ -21,15 +21,15 @@ function allTierMetas(world: WorldState): DivisionTierMeta[] {
   ]
   const dualD1 = extraIds.includes('d1-north') || extraIds.includes('d1-south') || hasDualD1(world)
   const items: DivisionTierMeta[] = [
-    { id: 'champions', label: '冠军联赛', shortLabel: '冠军联赛', note: '20 队 · 顶级 3-4 名真实球星', tier: 'champions' },
+    { id: 'champions', label: '冠军联赛', shortLabel: '冠军联赛', note: '20 队', tier: 'champions' },
     ...(dualD1
       ? [
-          { id: 'd1-north', label: '精英联赛 · 群英区', shortLabel: '群英区', note: '20 队 · 1-2 名真实球星', tier: 'division1' as TierId },
-          { id: 'd1-south', label: '精英联赛 · 豪强区', shortLabel: '豪强区', note: '20 队 · 1-2 名真实球星', tier: 'division1' as TierId },
+          { id: 'd1-north', label: '精英联赛 · 群英区', shortLabel: '群英区', note: '20 队', tier: 'division1' as TierId },
+          { id: 'd1-south', label: '精英联赛 · 豪强区', shortLabel: '豪强区', note: '20 队', tier: 'division1' as TierId },
         ]
-      : [{ id: 'division1', label: '精英联赛', shortLabel: '精英联赛', note: '20 队 · 1-2 名真实球星', tier: 'division1' as TierId }]),
-    { id: 'd2-north', label: '先锋联赛 · 北区', shortLabel: '北区', note: '20 队 · 无真实球星', tier: 'division2' },
-    { id: 'd2-south', label: '先锋联赛 · 南区', shortLabel: '南区', note: '20 队 · 无真实球星', tier: 'division2' },
+      : [{ id: 'division1', label: '精英联赛', shortLabel: '精英联赛', note: '20 队', tier: 'division1' as TierId }]),
+    { id: 'd2-north', label: '先锋联赛 · 北区', shortLabel: '北区', note: '20 队', tier: 'division2' },
+    { id: 'd2-south', label: '先锋联赛 · 南区', shortLabel: '南区', note: '20 队', tier: 'division2' },
   ]
   const seen = new Set(items.map((item) => item.id))
   for (const id of extraIds) {
@@ -44,11 +44,27 @@ function allTierMetas(world: WorldState): DivisionTierMeta[] {
       id,
       label,
       shortLabel,
-      note: tier === 'division1' ? '20 队 · 1-2 名真实球星' : '20 队 · 扩展赛区',
+      note: tier === 'division1' ? '20 队' : '20 队 · 扩展赛区',
       tier,
     })
   }
   return items
+}
+
+function divisionRoundProgress(fixtures: readonly Fixture[] | undefined): { completed: number; total: number } {
+  if (!fixtures || fixtures.length === 0) return { completed: 0, total: 0 }
+  const byRound = new Map<number, { played: number; total: number }>()
+  for (const fx of fixtures) {
+    const stat = byRound.get(fx.round) ?? { played: 0, total: 0 }
+    stat.total++
+    if (fx.played) stat.played++
+    byRound.set(fx.round, stat)
+  }
+  let completed = 0
+  for (const stat of byRound.values()) {
+    if (stat.total > 0 && stat.played >= stat.total) completed++
+  }
+  return { completed, total: byRound.size }
 }
 
 function tierButton(world: WorldState, item: DivisionTierMeta, activeId: string): string {
@@ -56,8 +72,7 @@ function tierButton(world: WorldState, item: DivisionTierMeta, activeId: string)
   const division = snapshot?.divisions.find((entry) => entry.id === item.id) ?? world.divisions.find((entry) => entry.divisionId === item.id)
   const topScorer = division ? divisionLeaders(division, 'goals', 1)[0] : undefined
   const topAssist = division ? divisionLeaders(division, 'assists', 1)[0] : undefined
-  const played = division?.fixtures.filter((fixture) => fixture.played).length ?? 0
-  const total = division?.fixtures.length ?? 0
+  const { completed: playedRounds, total: totalRounds } = divisionRoundProgress(division?.fixtures)
   const leaderId = division?.table[0]?.teamId
   const leader = snapshot?.clubs.find((club) => club.id === leaderId) ?? world.clubs.find((club) => club.id === leaderId)
   const ownId = snapshot?.ownClubId ?? PLAYER_TEAM_ID
@@ -67,7 +82,7 @@ function tierButton(world: WorldState, item: DivisionTierMeta, activeId: string)
   const mine = world.playerDivisionId === item.id
   const cls = ['tier', activeId === item.id ? 'active' : '', mine ? 'mine' : ''].filter(Boolean).join(' ')
   return `<button type="button" class="${cls}" data-world-div="${esc(item.id)}" title="${esc(item.label)}">
-    <span class="tier-title"><b>${esc(item.shortLabel)}</b>${mine ? tag('你在这里', 'solid') : ''}<span class="tier-progress num-text">${played}/${total} 场</span></span>
+    <span class="tier-title"><b>${esc(item.shortLabel)}</b>${mine ? tag('你在这里', 'solid') : ''}<span class="tier-progress num-text">${playedRounds}/${totalRounds} 轮</span></span>
     <span class="tier-meta">${leader ? `<span class="club tier-leader-club">${crest({ name: leaderName, color: leader.color }, 14)}<span class="tier-leader-name">${styledClubName(leaderDisplayId, leaderName, leaderIsOwn)}${humanMark(leaderDisplayId ?? leader.id)}</span></span><span class="tier-lead-badge">领跑</span>` : '<span class="muted">暂无领跑球队</span>'}</span>
     ${topScorer || topAssist ? `<span class="tier-leaders">
       ${topScorer ? `<span class="tier-leader" title="射手榜首：${esc(topScorer.name)} ${topScorer.goals} 球"><small>射手</small><span class="tier-leader-player">${esc(topScorer.name)}</span><b class="num-text">${topScorer.goals}</b></span>` : ''}
@@ -249,9 +264,9 @@ export function renderWorld(): string {
     })}
     ${inPostseason(game) ? `<div class="banner info">${icon('clock', 18)}<b>赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}</b><span>升级杯正在进行；所有球队都可以约友谊赛，升级杯全部结束后将自动更新下赛季联赛球队。</span></div>` : ''}
     <div class="pyramid">
-      ${pyramidLevelBox('l1', 'L1', '冠军联赛', '20 队 · 顶级 3-4 名真实球星', l1Tiers, world, activeId)}
-      ${pyramidLevelBox('l2', 'L2', '精英联赛', dualD1 ? '每区 20 队 · 1-2 名真实球星' : '20 队 · 1-2 名真实球星', d1Tiers, world, activeId)}
-      ${pyramidLevelBox('l3', 'L3', '先锋联赛', '每区 20 队 · 无真实球星', d2Tiers, world, activeId)}
+      ${pyramidLevelBox('l1', 'L1', '冠军联赛', '20 队', l1Tiers, world, activeId)}
+      ${pyramidLevelBox('l2', 'L2', '精英联赛', dualD1 ? '每区 20 队' : '20 队', d1Tiers, world, activeId)}
+      ${pyramidLevelBox('l3', 'L3', '先锋联赛', '每区 20 队', d2Tiers, world, activeId)}
     </div>
     <div class="grid season-grid">
       ${panel(esc(activeDivLabel), division ? leagueTable(visibleTable, { tier: active.tier, fixtures: visibleFixtures, browseClubs: true, clubLabels, ratings: divisionRatings(world, visibleTable.map((row) => row.teamId)) }) : '<p class="muted pad">当前联赛不存在。</p>', { flush: true, aside: `<span class="muted small">点击球队查看排名走势与球员名单 · ${esc(active.note)}</span>` })}

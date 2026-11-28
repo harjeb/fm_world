@@ -1,4 +1,5 @@
 import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId } from '../game/types.ts'
+import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { createWorldGame, type ClubPreview } from '../game/world.ts'
 import { ensurePve } from '../game/pve.ts'
@@ -181,12 +182,8 @@ export type UIState = {
   /** 全服聊天侧边抽屉是否打开。 */
   chatOpen: boolean
   chatError: string
-  /** 待发送到全服聊天的角色卡名片、整场战报或单粒 3D 进球附件草稿。 */
-  chatPendingShare: (
-    | { kind: 'card'; cardId: string; label: string }
-    | { kind: 'match'; recordId: string; label: string }
-    | { kind: 'goal'; recordId: string; goalIndex: number; label: string }
-  ) | null
+  /** 待发送到全服聊天的分享附件草稿（角色卡/战报/进球/设施/技能书/战术/首发/荣誉/青训）。 */
+  chatPendingShare: (ChatShareRequest & { label: string }) | null
   /** 正在弹窗预览的全服聊天分享消息 ID。 */
   chatPreviewMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */

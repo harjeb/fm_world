@@ -1,12 +1,64 @@
-import type { AttrKey, GameState, MatchRecord, PlayerCard, Position, RouteId, SkillId, SkillTier } from './types.ts'
+import type {
+  AttrKey,
+  DetailedPosition,
+  FacilityId,
+  FormationId,
+  GameState,
+  MatchRecord,
+  PlayerCard,
+  Position,
+  RoleId,
+  RouteId,
+  SkillId,
+  SkillTier,
+  Tactics,
+} from './types.ts'
 import { POSITIONS } from './types.ts'
+import { achievementSummary } from './achievements.ts'
+import { playerAppearanceId } from './appearance.ts'
+import { boardCommercialWageBonus } from './board.ts'
 import { caOf } from './ca.ts'
 import { cardDisplayName, cardsOf } from './cards.ts'
-import { SKILLS } from './data/skills.ts'
+import { lineupRating } from './club-rating.ts'
+import { achievementCeilingBonus, cupCeilingBonus } from './cup-rewards.ts'
+import { FORMATIONS } from './data/formations.ts'
+import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
+import { LEGEND_TEAMS } from './data/legend-teams.ts'
+import { ROLES } from './data/roles.ts'
+import { skillEffectText } from './data/skill-effects.ts'
+import { SKILLS, skillCategory } from './data/skills.ts'
+import { conferenceLabel } from './data/world-clubs.ts'
+import { DETAILED_POSITION_LABELS } from './detailed-positions.ts'
+import {
+  economyOf,
+  FACILITIES,
+  facilityLevel,
+  facilityStageInLevel,
+  homeAtmosphereBonus,
+  MAX_FACILITY_STAGE,
+} from './economy.ts'
+import { legendBookLabel } from './legend-books.ts'
+import { bookRequirementText } from './legend-learning.ts'
 import { displayClock, LOGIC_MATCH_SECONDS } from './match/time.ts'
+import { PEAK_STAGE_COUNT } from './peak.ts'
+import { isMatchPlanId, MATCH_PLANS, type MatchPlanId } from './pes/match-plan.ts'
+import {
+  inferStyleForInstructions,
+  instructionsFromLegacyTactics,
+  isStyleId,
+  legacyTacticsFromInstructions,
+  normalizeInstructions,
+  STYLES_REV3,
+  tryValidateInstructions,
+  type StyleId,
+  type TacticalInstructionsV2,
+} from './pes/tactics.ts'
 import { extractMatchHighlights } from './review.ts'
-import { mainAttrsFor } from './scale.ts'
-import { playerAppearanceId } from './appearance.ts'
+import { MAIN_ATTR_SCALE, mainAttrsFor } from './scale.ts'
+import { computeLineupFamiliarity, findTacticPreset, slotPosition } from './squad.ts'
+import { worldTierLabel } from './world.ts'
+import { YOUTH_FOCUSES, YOUTH_TIERS, youthCA, youthPlayer, type YouthTier } from './youth.ts'
+import { youthStars } from './youth-rating.ts'
 
 /** 全服聊天：内存中与落盘均只保留最新的 50 条消息。 */
 export const CHAT_HISTORY_LIMIT = 50
@@ -16,11 +68,42 @@ export const CHAT_COOLDOWN_MS = 1_500
 export const DEFAULT_CARD_SHARE_TEXT = '[晒出角色卡]'
 export const DEFAULT_MATCH_SHARE_TEXT = '[分享比赛战报]'
 export const DEFAULT_GOAL_SHARE_TEXT = '[分享3D进球]'
+export const DEFAULT_FACILITIES_SHARE_TEXT = '[晒出俱乐部设施]'
+export const DEFAULT_BOOK_SHARE_TEXT = '[晒出技能书]'
+export const DEFAULT_BOOKS_SHARE_TEXT = '[晒出技能书库]'
+export const DEFAULT_TACTICS_SHARE_TEXT = '[分享战术方案]'
+export const DEFAULT_LINEUP_SHARE_TEXT = '[晒出首发阵容]'
+export const DEFAULT_HONORS_SHARE_TEXT = '[晒出俱乐部荣誉]'
+export const DEFAULT_YOUTH_SHARE_TEXT = '[晒出青训小妖]'
+
+const DEFAULT_SHARE_TEXT_SET = new Set<string>([
+  DEFAULT_CARD_SHARE_TEXT,
+  DEFAULT_MATCH_SHARE_TEXT,
+  DEFAULT_GOAL_SHARE_TEXT,
+  DEFAULT_FACILITIES_SHARE_TEXT,
+  DEFAULT_BOOK_SHARE_TEXT,
+  DEFAULT_BOOKS_SHARE_TEXT,
+  DEFAULT_TACTICS_SHARE_TEXT,
+  DEFAULT_LINEUP_SHARE_TEXT,
+  DEFAULT_HONORS_SHARE_TEXT,
+  DEFAULT_YOUTH_SHARE_TEXT,
+])
+
+export function isDefaultShareText(text: string): boolean {
+  return DEFAULT_SHARE_TEXT_SET.has(text)
+}
 
 export type ChatShareRequest =
   | { kind: 'card'; cardId: string }
   | { kind: 'match'; recordId: string }
   | { kind: 'goal'; recordId: string; goalIndex: number }
+  | { kind: 'facilities' }
+  | { kind: 'book'; bookId: string; tier: SkillTier }
+  | { kind: 'books' }
+  | { kind: 'tactics'; presetId?: string }
+  | { kind: 'lineup' }
+  | { kind: 'honors' }
+  | { kind: 'youth'; playerId: string }
 
 export type ChatSharedCard = {
   kind: 'card'
@@ -99,7 +182,174 @@ export type ChatSharedGoalClip = {
   keeperNumber?: number
 }
 
-export type ChatAttachment = ChatSharedCard | ChatSharedMatch | ChatSharedGoalClip
+export type ChatSharedFacilityEntry = {
+  id: FacilityId
+  label: string
+  level: number
+  stage: number
+  stageInLevel: number
+  maxStage: number
+  maxed: boolean
+}
+
+export type ChatSharedFacilities = {
+  kind: 'facilities'
+  tierLabel: string
+  seasonIndex: number
+  fans: number
+  totalStages: number
+  maxTotalStages: number
+  maxedCount: number
+  homeAtmosphereAttrBonus: number
+  commercialWageBonus: number
+  items: ChatSharedFacilityEntry[]
+}
+
+export type ChatSharedBookCategory = 'primary' | 'auxiliary' | 'passive'
+
+export type ChatSharedBook = {
+  kind: 'book'
+  bookId: SkillId
+  tier: SkillTier
+  label: string
+  category: ChatSharedBookCategory
+  desc: string
+  /** 严格对应书本自身稀有度的效果文本，不混列其他档位数值。 */
+  effect: string
+  requirement: string
+}
+
+export type ChatSharedBookSummary = {
+  id: SkillId
+  tier: SkillTier
+  label: string
+  category: ChatSharedBookCategory
+}
+
+export type ChatSharedBooks = {
+  kind: 'books'
+  total: number
+  rainbow: number
+  gold: number
+  silver: number
+  featured: ChatSharedBookSummary[]
+}
+
+export type ChatSharedTacticsSlot = {
+  slotId: string
+  label: string
+  position: Position
+  roleId: RoleId
+  roleLabel: string
+  x: number
+  y: number
+}
+
+export type ChatSharedTactics = {
+  kind: 'tactics'
+  presetName?: string
+  formationId: FormationId
+  formationLabel: string
+  styleId: StyleId
+  styleName: string
+  styleAdjusted: boolean
+  instructions: TacticalInstructionsV2
+  tactics: Tactics
+  slots: ChatSharedTacticsSlot[]
+  customPositions?: Record<string, { x: number; y: number }>
+  matchPlanId: MatchPlanId
+  matchPlanName: string
+  customRuleCount: number
+  backupCount: number
+  familiarityPct: number
+}
+
+export type ChatSharedLineupStarter = {
+  slotId: string
+  slotLabel: string
+  position: Position
+  roleLabel: string
+  x: number
+  y: number
+  playerName: string
+  ca: number
+  country?: string
+  age?: number
+  cardTitle?: string
+  skills: SkillId[]
+  skillTiers?: Partial<Record<SkillId, SkillTier>>
+}
+
+export type ChatSharedLineup = {
+  kind: 'lineup'
+  formationId: FormationId
+  formationLabel: string
+  styleName: string
+  rating: number
+  avgCa: number
+  familiarityPct: number
+  tierLabel: string
+  starters: ChatSharedLineupStarter[]
+}
+
+export type ChatSharedTrophyGroup = {
+  cupId: string
+  cupName: string
+  count: number
+  lastSeason: number
+}
+
+export type ChatSharedHonors = {
+  kind: 'honors'
+  seasonIndex: number
+  tierLabel: string
+  leagueRank: number | null
+  leagueSize: number
+  rating: number
+  fans: number
+  trophyTotal: number
+  trophies: ChatSharedTrophyGroup[]
+  leagueTitles: number
+  peakCleared: number
+  peakTotal: number
+  legendWins: number
+  legendTotal: number
+  achUnlocked: number
+  achTotal: number
+  cupCeilingBonus: number
+  achCeilingBonus: number
+}
+
+export type ChatSharedYouth = {
+  kind: 'youth'
+  playerId: string
+  playerName: string
+  age: number
+  country: string
+  position: DetailedPosition
+  positionLabel: string
+  focusLabel: string
+  tier: YouthTier
+  tierLabel: string
+  currentStars: number
+  potentialStars: number
+  calledUp: boolean
+  completed: boolean
+  growthCount: number
+  appearanceId?: string
+}
+
+export type ChatAttachment =
+  | ChatSharedCard
+  | ChatSharedMatch
+  | ChatSharedGoalClip
+  | ChatSharedFacilities
+  | ChatSharedBook
+  | ChatSharedBooks
+  | ChatSharedTactics
+  | ChatSharedLineup
+  | ChatSharedHonors
+  | ChatSharedYouth
 
 export type ChatMessage = {
   id: string
@@ -168,6 +418,31 @@ export function parseChatShareRequest(raw: unknown): ChatShareRequest | null | '
     obj.goalIndex < 30
   ) {
     return { kind: 'goal', recordId: obj.recordId.trim(), goalIndex: obj.goalIndex }
+  }
+  if (obj.kind === 'facilities') return { kind: 'facilities' }
+  if (
+    obj.kind === 'book' &&
+    typeof obj.bookId === 'string' &&
+    obj.bookId.trim().length > 0 &&
+    obj.bookId.length <= 80 &&
+    (obj.tier === 'silver' || obj.tier === 'gold' || obj.tier === 'rainbow')
+  ) {
+    return { kind: 'book', bookId: obj.bookId.trim(), tier: obj.tier }
+  }
+  if (obj.kind === 'books') return { kind: 'books' }
+  if (obj.kind === 'tactics') {
+    if (obj.presetId === undefined || obj.presetId === null || obj.presetId === '') {
+      return { kind: 'tactics' }
+    }
+    if (typeof obj.presetId === 'string' && obj.presetId.trim().length > 0 && obj.presetId.length <= 80) {
+      return { kind: 'tactics', presetId: obj.presetId.trim() }
+    }
+    return 'invalid'
+  }
+  if (obj.kind === 'lineup') return { kind: 'lineup' }
+  if (obj.kind === 'honors') return { kind: 'honors' }
+  if (obj.kind === 'youth' && typeof obj.playerId === 'string' && obj.playerId.trim().length > 0 && obj.playerId.length <= 80) {
+    return { kind: 'youth', playerId: obj.playerId.trim() }
   }
   return 'invalid'
 }
@@ -383,6 +658,326 @@ export function buildChatSharedGoal(
   }
 }
 
+const FACILITY_DISPLAY_ORDER: readonly FacilityId[] = [
+  'stadium',
+  'academy',
+  'medical',
+  'psychology',
+  'tactics',
+  'shop',
+  'sponsor',
+]
+
+const BOOK_TIER_ORDER: Record<SkillTier, number> = { rainbow: 0, gold: 1, silver: 2 }
+
+function bookCategoryOf(id: SkillId): ChatSharedBookCategory {
+  if (isPassiveTrainingBook(id)) return 'passive'
+  return skillCategory(id) === 'auxiliary' ? 'auxiliary' : 'primary'
+}
+
+function tierLabelOf(game: GameState): string {
+  const tier = game.season?.tier
+  if (!tier) return '联赛'
+  const base = worldTierLabel(tier)
+  if ((tier === 'division1' || tier === 'division2') && game.season?.conference) {
+    return `${base} · ${conferenceLabel(game.season.conference, tier)}`
+  }
+  return base
+}
+
+/** 从玩家权威存档生成俱乐部设施等级名片（不含资金余额与欠薪等财务隐私）。 */
+export function buildChatSharedFacilities(game: GameState): ChatSharedFacilities {
+  const eco = economyOf(game)
+  const items: ChatSharedFacilityEntry[] = FACILITY_DISPLAY_ORDER.map((id) => {
+    const raw = eco[id]
+    const stage = typeof raw === 'number' && Number.isFinite(raw) ? Math.min(MAX_FACILITY_STAGE, Math.max(1, Math.round(raw))) : 1
+    return {
+      id,
+      label: FACILITIES[id].label,
+      level: facilityLevel(stage),
+      stage,
+      stageInLevel: facilityStageInLevel(stage),
+      maxStage: MAX_FACILITY_STAGE,
+      maxed: stage >= MAX_FACILITY_STAGE,
+    }
+  })
+  const totalStages = items.reduce((sum, item) => sum + item.stage, 0)
+  const maxedCount = items.filter((item) => item.maxed).length
+  const homeAtmosphereAttrBonus = Math.round(homeAtmosphereBonus(eco.stadium) * MAIN_ATTR_SCALE)
+  const commercialWageBonus = boardCommercialWageBonus(eco)
+  return {
+    kind: 'facilities',
+    tierLabel: tierLabelOf(game),
+    seasonIndex: Math.max(1, game.season?.index ?? 1),
+    fans: Math.max(0, Math.round(eco.fans ?? 0)),
+    totalStages,
+    maxTotalStages: FACILITY_DISPLAY_ORDER.length * MAX_FACILITY_STAGE,
+    maxedCount,
+    homeAtmosphereAttrBonus,
+    commercialWageBonus,
+    items,
+  }
+}
+
+/** 从玩家权威书库生成单本技能书分享名片（严格按所拥有稀有度生成效果文本）。 */
+export function buildChatSharedBook(game: GameState, bookId: string, tier: SkillTier): ChatSharedBook | null {
+  const owned = game.legendBooks?.find((b) => b.id === bookId && b.tier === tier)
+  if (!owned || !Object.hasOwn(SKILLS, owned.id)) return null
+  const id = owned.id as SkillId
+  const def = SKILLS[id]
+  const category = bookCategoryOf(id)
+  return {
+    kind: 'book',
+    bookId: id,
+    tier: owned.tier,
+    label: legendBookLabel(owned),
+    category,
+    desc: def.desc,
+    effect: skillEffectText(id, owned.tier) || def.desc,
+    requirement: category === 'passive' ? '培养期携带生效 · 不占实战技能槽' : bookRequirementText(owned),
+  }
+}
+
+/** 从玩家权威书库生成技能书收藏总览名片。 */
+export function buildChatSharedBooks(game: GameState): ChatSharedBooks | null {
+  const books = (game.legendBooks ?? []).filter((b) => Object.hasOwn(SKILLS, b.id))
+  if (books.length === 0) return null
+  let rainbow = 0
+  let gold = 0
+  let silver = 0
+  for (const book of books) {
+    if (book.tier === 'rainbow') rainbow++
+    else if (book.tier === 'gold') gold++
+    else silver++
+  }
+  const sorted = [...books].sort(
+    (a, b) => BOOK_TIER_ORDER[a.tier] - BOOK_TIER_ORDER[b.tier] || legendBookLabel(a).localeCompare(legendBookLabel(b), 'zh-CN'),
+  )
+  const featured: ChatSharedBookSummary[] = sorted.slice(0, 24).map((b) => ({
+    id: b.id as SkillId,
+    tier: b.tier,
+    label: legendBookLabel(b),
+    category: bookCategoryOf(b.id as SkillId),
+  }))
+  return {
+    kind: 'books',
+    total: books.length,
+    rainbow,
+    gold,
+    silver,
+    featured,
+  }
+}
+
+/** 从当前战术或指定战术预设生成可分享、可一键导入的纯战术方案快照（不含具体球员 ID 或体能隐私）。 */
+export function buildChatSharedTactics(game: GameState, presetId?: string): ChatSharedTactics | null {
+  let targetLineup = game.lineup
+  let presetName: string | undefined
+  if (presetId) {
+    const preset = findTacticPreset(game.lineup, presetId)
+    if (!preset) return null
+    targetLineup = preset.lineup
+    presetName = preset.name
+  }
+  const formation = FORMATIONS[targetLineup.formationId]
+  if (!formation) return null
+  const rawInstructions = targetLineup.tacticalInstructions
+    ? normalizeInstructions(targetLineup.tacticalInstructions)
+    : instructionsFromLegacyTactics(targetLineup.tactics)
+  const styleInfo = inferStyleForInstructions(rawInstructions, targetLineup.tacticalStyle)
+  const styleName = STYLES_REV3[styleInfo.styleId]?.name ?? '自定义'
+  const legacyTactics = legacyTacticsFromInstructions(rawInstructions)
+  const slots: ChatSharedTacticsSlot[] = formation.slots.map((slot) => {
+    const starter = targetLineup.starters.find((s) => s.slotId === slot.id)
+    const roleId: RoleId = starter?.role && ROLES[starter.role]?.position === slot.position ? starter.role : slot.defaultRole
+    const pos = slotPosition(targetLineup, slot)
+    return {
+      slotId: slot.id,
+      label: slot.label,
+      position: slot.position,
+      roleId,
+      roleLabel: ROLES[roleId]?.label ?? roleId,
+      x: Math.round(pos.x * 1000) / 1000,
+      y: Math.round(pos.y * 1000) / 1000,
+    }
+  })
+  let customPositions: Record<string, { x: number; y: number }> | undefined
+  if (targetLineup.customPositions) {
+    const validIds = new Set(formation.slots.map((s) => s.id))
+    const entries = Object.entries(targetLineup.customPositions)
+      .filter(([id, pt]) => validIds.has(id) && pt && Number.isFinite(pt.x) && Number.isFinite(pt.y))
+      .map(([id, pt]) => [id, { x: Math.round(pt.x * 1000) / 1000, y: Math.round(pt.y * 1000) / 1000 }] as const)
+    if (entries.length > 0) customPositions = Object.fromEntries(entries)
+  }
+  const matchPlanId: MatchPlanId = targetLineup.matchPlan && isMatchPlanId(targetLineup.matchPlan) ? targetLineup.matchPlan : 'standard'
+  const customRuleCount = (targetLineup.matchPlanRules ?? []).filter((r) => r.enabled).length
+  const backupCount = targetLineup.backupTactics?.length ?? 0
+  const familiarityPct = Math.round(computeLineupFamiliarity(game.roster, targetLineup, game.economy?.tactics ?? 1) * 100)
+  return {
+    kind: 'tactics',
+    ...(presetName ? { presetName } : {}),
+    formationId: formation.id,
+    formationLabel: formation.label,
+    styleId: styleInfo.styleId,
+    styleName,
+    styleAdjusted: styleInfo.adjusted,
+    instructions: rawInstructions,
+    tactics: legacyTactics,
+    slots,
+    ...(customPositions ? { customPositions } : {}),
+    matchPlanId,
+    matchPlanName: MATCH_PLANS[matchPlanId].name,
+    customRuleCount,
+    backupCount,
+    familiarityPct,
+  }
+}
+
+/** 从当前首发阵容生成公开首发十一人名片（不含隐藏属性、体能、伤停或替补细节）。 */
+export function buildChatSharedLineup(game: GameState): ChatSharedLineup | null {
+  const lineup = game.lineup
+  const formation = FORMATIONS[lineup?.formationId]
+  if (!formation) return null
+  const byId = new Map(game.roster.map((p) => [p.id, p]))
+  const cardById = new Map(cardsOf(game).map((c) => [c.id, c]))
+  const rawInstructions = lineup.tacticalInstructions
+    ? normalizeInstructions(lineup.tacticalInstructions)
+    : instructionsFromLegacyTactics(lineup.tactics)
+  const styleInfo = inferStyleForInstructions(rawInstructions, lineup.tacticalStyle)
+  const styleName = STYLES_REV3[styleInfo.styleId]?.name ?? '自定义'
+
+  const starters: ChatSharedLineupStarter[] = []
+  let caSum = 0
+  for (const slot of formation.slots) {
+    const entry = lineup.starters.find((s) => s.slotId === slot.id)
+    const player = entry ? byId.get(entry.playerId) : undefined
+    if (!entry || !player) continue
+    const isGk = player.positions.GK > 0
+    const ca = Math.round(caOf(player.attrs, isGk) * 10) / 10
+    caSum += ca
+    const pos = slotPosition(lineup, slot)
+    const equippedCard = player.equippedCardId ? cardById.get(player.equippedCardId) : undefined
+    const validSkills = (player.skills ?? []).filter((id): id is SkillId => Object.hasOwn(SKILLS, id)).slice(0, 6)
+    const tiers: Partial<Record<SkillId, SkillTier>> = {}
+    for (const s of validSkills) {
+      const t = player.skillTiers?.[s]
+      if (t === 'silver' || t === 'gold' || t === 'rainbow') tiers[s] = t
+    }
+    const roleId = ROLES[entry.role] ? entry.role : slot.defaultRole
+    starters.push({
+      slotId: slot.id,
+      slotLabel: slot.label,
+      position: slot.position,
+      roleLabel: ROLES[roleId]?.label ?? roleId,
+      x: Math.round(pos.x * 1000) / 1000,
+      y: Math.round(pos.y * 1000) / 1000,
+      playerName: player.name,
+      ca,
+      ...(player.country ? { country: player.country } : {}),
+      ...(typeof player.age === 'number' ? { age: player.age } : {}),
+      ...(equippedCard ? { cardTitle: cardDisplayName(equippedCard) } : {}),
+      skills: validSkills,
+      ...(Object.keys(tiers).length > 0 ? { skillTiers: tiers } : {}),
+    })
+  }
+  if (starters.length === 0) return null
+  const rating = Math.round(lineupRating(game.roster, lineup, game.cards))
+  const avgCa = Math.round((caSum / starters.length) * 10) / 10
+  const familiarityPct = Math.round(computeLineupFamiliarity(game.roster, lineup, game.economy?.tactics ?? 1) * 100)
+  return {
+    kind: 'lineup',
+    formationId: formation.id,
+    formationLabel: formation.label,
+    styleName: styleInfo.adjusted ? `${styleName}·微调` : styleName,
+    rating,
+    avgCa,
+    familiarityPct,
+    tierLabel: tierLabelOf(game),
+    starters,
+  }
+}
+
+/** 从玩家权威存档生成俱乐部荣誉与全模式进度名片。 */
+export function buildChatSharedHonors(game: GameState): ChatSharedHonors {
+  const eco = economyOf(game)
+  const table = game.season?.table ?? []
+  const rankIdx = table.findIndex((row) => row.teamId === 'player')
+  const leagueRank = rankIdx >= 0 ? rankIdx + 1 : null
+  const rating = Math.round(lineupRating(game.roster, game.lineup, game.cards))
+  const rawTrophies = game.pve?.trophies ?? []
+  const grouped = new Map<string, ChatSharedTrophyGroup>()
+  for (const t of rawTrophies) {
+    const row = grouped.get(t.cupId) ?? { cupId: t.cupId, cupName: t.cupName, count: 0, lastSeason: 0 }
+    row.count += 1
+    row.lastSeason = Math.max(row.lastSeason, t.seasonIndex)
+    grouped.set(t.cupId, row)
+  }
+  const trophies = [...grouped.values()].sort((a, b) => b.count - a.count || b.lastSeason - a.lastSeason)
+
+  const seenSeasons = new Set<number>()
+  let leagueTitles = 0
+  for (const s of [...(game.seasonHistory ?? []), game.season]) {
+    if (!s || seenSeasons.has(s.index)) continue
+    seenSeasons.add(s.index)
+    if (s.finished && s.champion === 'player') leagueTitles++
+  }
+
+  const peakCleared = Math.max(0, Math.min(PEAK_STAGE_COUNT, game.pve?.peak?.cleared ?? 0))
+  const legendWins = Object.values(game.pve?.legends ?? {}).filter((row) => (row?.won ?? 0) > 0).length
+  const ach = achievementSummary(game)
+
+  return {
+    kind: 'honors',
+    seasonIndex: Math.max(1, game.season?.index ?? 1),
+    tierLabel: tierLabelOf(game),
+    leagueRank,
+    leagueSize: table.length,
+    rating,
+    fans: Math.max(0, Math.round(eco.fans ?? 0)),
+    trophyTotal: rawTrophies.length,
+    trophies,
+    leagueTitles,
+    peakCleared,
+    peakTotal: PEAK_STAGE_COUNT,
+    legendWins,
+    legendTotal: LEGEND_TEAMS.length,
+    achUnlocked: ach.unlocked,
+    achTotal: ach.total,
+    cupCeilingBonus: cupCeilingBonus(game),
+    achCeilingBonus: achievementCeilingBonus(game),
+  }
+}
+
+/** 从玩家权威青训营生成公开青训小妖名片（仅含星级、年龄、目标位置与成长方向，不泄露成长速度/隐藏属性/性格）。 */
+export function buildChatSharedYouth(game: GameState, playerId: string, now = Date.now()): ChatSharedYouth | null {
+  const member = game.youth?.members?.find((m) => m.player.id === playerId)
+  if (!member) return null
+  const player = youthPlayer(game, member)
+  const currentCa = youthCA(player)
+  const currentStars = youthStars(currentCa)
+  const potentialStars = youthStars(Math.max(currentCa, member.ceiling))
+  const tierMeta = YOUTH_TIERS[member.tier] ?? YOUTH_TIERS.ordinary
+  const focusMeta = YOUTH_FOCUSES[member.plan.focus] ?? YOUTH_FOCUSES.balanced
+  return {
+    kind: 'youth',
+    playerId: player.id,
+    playerName: player.name,
+    age: player.age ?? member.initialAge,
+    country: player.country,
+    position: member.plan.position,
+    positionLabel: DETAILED_POSITION_LABELS[member.plan.position] ?? member.plan.position,
+    focusLabel: focusMeta.label,
+    tier: member.tier,
+    tierLabel: tierMeta.label,
+    currentStars,
+    potentialStars,
+    calledUp: member.calledUp,
+    completed: now >= member.endsAt,
+    growthCount: member.growth.filter((g) => g.caAfter > g.caBefore + 1e-8).length,
+    appearanceId: playerAppearanceId(player),
+  }
+}
+
 function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
   if (!raw || typeof raw !== 'object') return false
   const obj = raw as Record<string, unknown>
@@ -447,6 +1042,125 @@ function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
       typeof goal.minute === 'string' &&
       typeof goal.playerName === 'string' &&
       (goal.side === 'home' || goal.side === 'away')
+    )
+  }
+  if (obj.kind === 'facilities') {
+    return (
+      typeof obj.tierLabel === 'string' &&
+      typeof obj.seasonIndex === 'number' &&
+      Number.isFinite(obj.seasonIndex) &&
+      typeof obj.fans === 'number' &&
+      Number.isFinite(obj.fans) &&
+      typeof obj.totalStages === 'number' &&
+      typeof obj.maxTotalStages === 'number' &&
+      typeof obj.maxedCount === 'number' &&
+      typeof obj.homeAtmosphereAttrBonus === 'number' &&
+      typeof obj.commercialWageBonus === 'number' &&
+      Array.isArray(obj.items) &&
+      obj.items.every(
+        (item) =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).id === 'string' &&
+          typeof (item as Record<string, unknown>).label === 'string' &&
+          typeof (item as Record<string, unknown>).level === 'number' &&
+          typeof (item as Record<string, unknown>).stage === 'number',
+      )
+    )
+  }
+  if (obj.kind === 'book') {
+    return (
+      typeof obj.bookId === 'string' &&
+      (obj.tier === 'silver' || obj.tier === 'gold' || obj.tier === 'rainbow') &&
+      typeof obj.label === 'string' &&
+      (obj.category === 'primary' || obj.category === 'auxiliary' || obj.category === 'passive') &&
+      typeof obj.desc === 'string' &&
+      typeof obj.effect === 'string' &&
+      typeof obj.requirement === 'string'
+    )
+  }
+  if (obj.kind === 'books') {
+    return (
+      typeof obj.total === 'number' &&
+      typeof obj.rainbow === 'number' &&
+      typeof obj.gold === 'number' &&
+      typeof obj.silver === 'number' &&
+      Array.isArray(obj.featured)
+    )
+  }
+  if (obj.kind === 'tactics') {
+    return (
+      typeof obj.formationId === 'string' &&
+      Object.hasOwn(FORMATIONS, obj.formationId) &&
+      typeof obj.formationLabel === 'string' &&
+      isStyleId(obj.styleId) &&
+      typeof obj.styleName === 'string' &&
+      typeof obj.styleAdjusted === 'boolean' &&
+      tryValidateInstructions(obj.instructions).ok &&
+      !!obj.tactics &&
+      typeof obj.tactics === 'object' &&
+      Array.isArray(obj.slots) &&
+      typeof obj.matchPlanId === 'string' &&
+      isMatchPlanId(obj.matchPlanId) &&
+      typeof obj.matchPlanName === 'string' &&
+      typeof obj.customRuleCount === 'number' &&
+      typeof obj.backupCount === 'number' &&
+      typeof obj.familiarityPct === 'number'
+    )
+  }
+  if (obj.kind === 'lineup') {
+    return (
+      typeof obj.formationId === 'string' &&
+      Object.hasOwn(FORMATIONS, obj.formationId) &&
+      typeof obj.formationLabel === 'string' &&
+      typeof obj.styleName === 'string' &&
+      typeof obj.rating === 'number' &&
+      Number.isFinite(obj.rating) &&
+      typeof obj.avgCa === 'number' &&
+      Number.isFinite(obj.avgCa) &&
+      typeof obj.familiarityPct === 'number' &&
+      typeof obj.tierLabel === 'string' &&
+      Array.isArray(obj.starters) &&
+      obj.starters.length > 0
+    )
+  }
+  if (obj.kind === 'honors') {
+    return (
+      typeof obj.seasonIndex === 'number' &&
+      typeof obj.tierLabel === 'string' &&
+      (obj.leagueRank === null || typeof obj.leagueRank === 'number') &&
+      typeof obj.leagueSize === 'number' &&
+      typeof obj.rating === 'number' &&
+      typeof obj.fans === 'number' &&
+      typeof obj.trophyTotal === 'number' &&
+      Array.isArray(obj.trophies) &&
+      typeof obj.leagueTitles === 'number' &&
+      typeof obj.peakCleared === 'number' &&
+      typeof obj.peakTotal === 'number' &&
+      typeof obj.legendWins === 'number' &&
+      typeof obj.legendTotal === 'number' &&
+      typeof obj.achUnlocked === 'number' &&
+      typeof obj.achTotal === 'number' &&
+      typeof obj.cupCeilingBonus === 'number' &&
+      typeof obj.achCeilingBonus === 'number'
+    )
+  }
+  if (obj.kind === 'youth') {
+    return (
+      typeof obj.playerId === 'string' &&
+      typeof obj.playerName === 'string' &&
+      typeof obj.age === 'number' &&
+      typeof obj.country === 'string' &&
+      typeof obj.position === 'string' &&
+      typeof obj.positionLabel === 'string' &&
+      typeof obj.focusLabel === 'string' &&
+      typeof obj.tier === 'string' &&
+      typeof obj.tierLabel === 'string' &&
+      typeof obj.currentStars === 'number' &&
+      typeof obj.potentialStars === 'number' &&
+      typeof obj.calledUp === 'boolean' &&
+      typeof obj.completed === 'boolean' &&
+      typeof obj.growthCount === 'number'
     )
   }
   return false

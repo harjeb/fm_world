@@ -89,6 +89,7 @@ function trophyCabinet(): string {
     achBonus > 0 ? `<span class="tag gold">成就上限 +${achBonus}（独立叠加）</span>` : '',
   ].filter(Boolean)
   if (cupBonus > 0 && achBonus > 0) bonusParts.push(`<span class="tag info">总上限 +${totalBonus}</span>`)
+  bonusParts.push(`<button type="button" class="btn small ghost" data-action="chat-share-honors" title="把俱乐部荣誉与全模式进度晒到全服聊天">${icon('chat', 12)}晒荣誉</button>`)
   const aside = bonusParts.join(' ')
   if (trophies.length === 0) {
     return panel('荣誉橱窗', '<p class="muted pad">还没有奖杯。赢得杯赛冠军后，奖杯和决赛记录会陈列在这里。</p>', { flush: true, aside })
@@ -550,7 +551,7 @@ function facilitiesTab(): string {
     ? `<div class="banner ${facilityBudget! > 0 ? 'info' : 'gold'}">${icon('coin', 16)}<b>本赛季独立设施预算：剩余 ${facilityBudget!.toLocaleString()} / 初始 ${initialFacilityBudget!.toLocaleString()}</b><span>升级设施优先扣除独立设施预算（不扣余额）；设施预算不足或用完后，自动使用俱乐部余额补足，两者互不冲突。</span><button class="btn small ghost" data-action="go-club" data-tab="board">查看董事会</button></div>`
     : ''
   return `${budgetBanner}<div class="grid club-grid">
-    ${panel('俱乐部设施', `<div class="facility-cards">${cards}</div>`)}
+    ${panel('俱乐部设施', `<div class="facility-cards">${cards}</div>`, { aside: `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>` })}
     ${panel('设施规则', `<ul class="rule-list">
       <li>${icon('coin', 13)}每轮保底 ${BASE_ROUND_INCOME.toLocaleString()}；球迷每人贡献 2，球场、商店、赞助收入随球迷规模增长（最多按 4 倍计算）；其中<b>球场门票仅联赛主场发放</b>。</li>
       <li>${icon('stadium', 13)}球场在联赛/杯赛主场为全队提供微弱主场氛围加成（LV1 约 +${minAtmo} 至 LV5 满级约 +${maxAtmo} 主属性有效值），客场及中立挑战赛不生效。</li>
