@@ -686,9 +686,10 @@ export function catchUpExpansionAIClub(
 }
 
 /**
- * 一次性存量修复：检测因历史换季 Bug 导致随机球员培养卡被整体清空的存量 AI 球队
- * （已历练 >= 40 次且拥有多名随机球员，但全部随机球员均处于原始未培养 CA），
- * 在不额外赠送资金与设施升级的前提下，按球队现有设施、技能书与历史培养次数补跑培养并恢复阵容战力。幂等。
+ * 一次性存量修复：检测并定向恢复因历史换季 Bug 导致随机球员（尤其是替补席随机球员）
+ * 培养卡被清空的存量 AI 球队。
+ * 在不额外赠送资金与设施升级的前提下，按球队现有设施、技能书与历史平均每名球员培养次数，
+ * 仅针对当前仍停留在原始未培养 CA 的随机球员补跑培养并装备回球队。幂等。
  */
 export function recoverWipedAITeamCards(
   state: AIClubState,
@@ -698,51 +699,52 @@ export function recoverWipedAITeamCards(
   worldSeed: number,
 ): boolean {
   if (!team?.players?.length || seasonIndex <= 1 || state.trained < 40) return false
-  const randoms = team.players.filter((p) => !isRealStar(p))
-  if (randoms.length < 6) return false
-  // 正常历练 >= 40 次（每圈轮询 25 人）后至少会有多名随机主力保留培养增益；
-  // 仅当几乎全部随机球员都跌回原始未培养 CA（最多允许新赛季刚开踢 1–2 轮新练出的极少数人）时才判定为换季重置。
-  const trainedRandomCount = randoms.filter((p) => playerCa(p) > originalCa(p) + 2).length
-  if (trainedRandomCount > Math.min(3, Math.floor(randoms.length / 4))) return false
-
   const players = team.players
   equipAICards(state, players)
-  const sessions = Math.min(Math.max(state.trained, 60), 240)
+  const targetSlots: number[] = []
+  for (let slot = 0; slot < players.length; slot++) {
+    const p = players[slot]
+    if (!p || isRealStar(p)) continue
+    if (playerCa(p) <= originalCa(p) + 2) targetSlots.push(slot)
+  }
+  if (!targetSlots.length) return false
+
+  const perPlayerSessions = Math.min(10, Math.max(4, Math.floor(state.trained / Math.max(1, players.length))))
   const cupBonus = cupCeilingBonusFromClaims(state.cupCeilingClaims)
   const seed = splitSeed(worldSeed, `ai-recover-wiped-${club.id}-s${seasonIndex}`)
   let equipped = false
-  for (let step = 0; step < sessions; step++) {
-    const slot = pickSlot(state, players)
-    if (slot < 0) break
+  for (const slot of targetSlots) {
     const base = players[slot]
-    if (!base) break
-    const card = cardOf(state, slot, base)
-    const trainedPlayer = simulateAITrainingRound(
-      base,
-      splitSeed(seed, `program-${step}-${slot}`),
-      state.economy,
-      seasonIndex,
-      cupBonus,
-      players,
-      state.books,
-    )
-    const rating = playerCa(trainedPlayer)
-    const trainedSkills = [...trainedPlayer.skills]
-    const trainedSkillTiers = trainedPlayer.skillTiers ? { ...trainedPlayer.skillTiers } : {}
-    const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers)
-    const oldSkillScore = aiSkillScore(card.skills ?? base.skills, card.skills ? card.skillTiers : base.skillTiers)
-    const betterRating = rating > card.rating + 0.4 && (rating + newSkillScore >= card.rating + oldSkillScore)
-    const betterSkillsAtSameCa = rating >= card.rating - 0.4 && newSkillScore > oldSkillScore
-    if (betterRating || betterSkillsAtSameCa) {
-      state.cards[String(slot)] = {
-        rating,
-        attrs: { ...trainedPlayer.attrs },
-        skills: trainedSkills,
-        skillTiers: trainedSkillTiers,
-        ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
-        owner: card.owner,
+    if (!base) continue
+    for (let step = 0; step < perPlayerSessions; step++) {
+      const card = cardOf(state, slot, base)
+      const trainedPlayer = simulateAITrainingRound(
+        base,
+        splitSeed(seed, `program-${slot}-${step}`),
+        state.economy,
+        seasonIndex,
+        cupBonus,
+        players,
+        state.books,
+      )
+      const rating = playerCa(trainedPlayer)
+      const trainedSkills = [...trainedPlayer.skills]
+      const trainedSkillTiers = trainedPlayer.skillTiers ? { ...trainedPlayer.skillTiers } : {}
+      const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers)
+      const oldSkillScore = aiSkillScore(card.skills ?? base.skills, card.skills ? card.skillTiers : base.skillTiers)
+      const betterRating = rating > card.rating + 0.4 && (rating + newSkillScore >= card.rating + oldSkillScore)
+      const betterSkillsAtSameCa = rating >= card.rating - 0.4 && newSkillScore > oldSkillScore
+      if (betterRating || betterSkillsAtSameCa) {
+        state.cards[String(slot)] = {
+          rating,
+          attrs: { ...trainedPlayer.attrs },
+          skills: trainedSkills,
+          skillTiers: trainedSkillTiers,
+          ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
+          owner: card.owner,
+        }
+        if (equipSlot(state, players, slot)) equipped = true
       }
-      if (equipSlot(state, players, slot)) equipped = true
     }
   }
   if (equipped) refreshAILineup(team)

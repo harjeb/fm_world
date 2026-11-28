@@ -186,3 +186,60 @@ it('保留名单内的用户（默认含 harjeb，且支持额外配置）离线
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }, 60_000)
+
+it('在全服聊天发过言的账号自动加入永久保留，改用户名或改俱乐部名后均永不失效', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-chat-protected-'))
+  let clock = Date.UTC(2026, 10, 9, 8, 15)
+  let app: AppServer | undefined
+  let base = ''
+  const open = async () => {
+    app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock, protectedUsernames: ['EnvVip'] })
+    await new Promise<void>(resolve => app!.server.listen(0, '127.0.0.1', resolve))
+    const addr = app.server.address()
+    if (!addr || typeof addr === 'string') throw new Error('missing address')
+    base = `http://127.0.0.1:${addr.port}`
+  }
+  const stop = async () => { await app!.shutdown(); app = undefined }
+  const request = (url: string, body?: object, token?: string) => fetch(base + url, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body && JSON.stringify(body),
+  })
+  const register = async (username: string, clubId: string, password: string) => {
+    const res = await request('/api/register', { username, password, clubId })
+    expect(res.status).toBe(201)
+    return await res.json() as { user: { id: string }; token: string }
+  }
+  try {
+    await open()
+    const chatter = await register('chatter_old', 'd2n_01', 'pass-1234')
+    const envVip = await register('EnvVip', 'd2n_02', 'pass-1234')
+    const silent = await register('silent_idle', 'd2n_03', 'pass-1234')
+    expect(app!.accountCount()).toBe(3)
+
+    // 1. chatter_old 在全服聊天发言，自动绑定永久保留标记
+    const chatRes = await request('/api/chat', { text: '大家好，我来踢球了' }, chatter.token)
+    expect(chatRes.status).toBe(200)
+
+    // 2. 改用户名 + 改俱乐部名后，永久保留依然有效（envVip 改名同样不失效）
+    const renameChatter = await request('/api/account/credentials', { currentPassword: 'pass-1234', username: 'chatter_new' }, chatter.token)
+    expect(renameChatter.status).toBe(200)
+    const renameClubRes = await request('/api/club/rename', { name: '常青树联' }, chatter.token)
+    expect(renameClubRes.status).toBe(200)
+    const renameVip = await request('/api/account/credentials', { currentPassword: 'pass-1234', username: 'EnvVipRenamed' }, envVip.token)
+    expect(renameVip.status).toBe(200)
+
+    // 3. 推进 30 天后重启触发 sweepIdleCoaches：未发言的 silent_idle 被清理，发过言且改名的 chatter_new 与改名的 EnvVipRenamed 永久保留
+    await stop()
+    clock += 30 * 24 * 60 * 60_000
+    await open()
+
+    expect(app!.accountCount()).toBe(2)
+    expect((await request('/api/game', undefined, silent.token)).status).toBe(401)
+    expect((await request('/api/game', undefined, chatter.token)).status).toBe(200)
+    expect((await request('/api/game', undefined, envVip.token)).status).toBe(200)
+  } finally {
+    if (app) await stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)

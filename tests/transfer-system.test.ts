@@ -6,9 +6,12 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import {
   AI_SEASON_BUY_LIMIT,
+  AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   UNHAPPY_ENERGY_RATE,
+  YOUNG_STARTER_PREMIUM,
   aiBuysLeft,
+  aiUntouchableIds,
   assessRelease,
   minutesShareOf,
   noteAIBuy,
@@ -93,11 +96,45 @@ function easyTarget(game: GameState, budget = Infinity): { teamId: string; playe
 }
 
 describe('玩家向 AI 球队买人', () => {
+  it('AI 球队最多只有 3 名最重要的核心非卖品；非核心年轻主力也可按高溢价谈判', () => {
+    const game = createWorldGame(2103)
+    const team = game.aiTeams[0]
+    // 即使首发里有多名 ≤24 岁的年轻球员，每支 AI 球队的非卖品名额也严格限制为 3 名
+    for (const starter of team.lineup.starters) {
+      const p = team.players.find((item) => item.id === starter.playerId)!
+      p.age = 21
+    }
+    const untouchables = aiUntouchableIds(team)
+    expect(untouchables.size).toBe(AI_UNTOUCHABLE_LIMIT)
+    expect(AI_UNTOUCHABLE_LIMIT).toBe(3)
+    // 3 个名额必须全部来自首发阵容
+    const starterSet = new Set(team.lineup.starters.map((s) => s.playerId))
+    for (const id of untouchables) expect(starterSet.has(id)).toBe(true)
+
+    const offers = aiTransferOffers(game).filter((o) => o.team.id === team.id)
+    const untouchableOffers = offers.filter((o) => o.asking === null || o.blocked !== null)
+    expect(untouchableOffers).toHaveLength(AI_UNTOUCHABLE_LIMIT)
+
+    // 其余非核心年轻主力不再是非卖品，可正常给出报价并谈判
+    const otherYoungStarter = offers.find((o) => starterSet.has(o.player.id) && !untouchables.has(o.player.id))!
+    expect(otherYoungStarter).toBeDefined()
+    expect(otherYoungStarter.asking).not.toBeNull()
+    expect(otherYoungStarter.blocked).toBeNull()
+    expect(otherYoungStarter.terms.requiredPremium!).toBeGreaterThanOrEqual(YOUNG_STARTER_PREMIUM)
+
+    // 3 名核心非卖品依旧直接拒绝
+    const coreId = [...untouchables][0]
+    expect(signClubPlayer(game, team.id, coreId, 99_000_000, { goal: 'title', role: 'star' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('非卖品'),
+    })
+  })
+
   it('非卖品和低于要价的报价直接拒绝；成交后人离开对方、钱进对方账本、不占对方买人名额', () => {
     const game = createWorldGame(2101)
     const team = game.aiTeams[0]
-    const youngStarter = team.players.find((player) => (player.age ?? 24) <= 24 && team.lineup.starters.some((starter) => starter.playerId === player.id))
-    if (youngStarter) expect(signClubPlayer(game, team.id, youngStarter.id, 99_000_000, { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('非卖品') })
+    const coreId = [...aiUntouchableIds(team)][0]
+    expect(signClubPlayer(game, team.id, coreId, 99_000_000, { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('非卖品') })
     economyOf(game).balance = 100_000_000
     const { teamId, player, offer } = easyTarget(game)
     expect(signClubPlayer(game, teamId, player.id, Math.floor(playerMarketValue(player) * 0.9), { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('要价') })

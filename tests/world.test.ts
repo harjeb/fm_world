@@ -371,6 +371,24 @@ describe('三级共享世界', () => {
     expect(wipedRatingAfter).toBeGreaterThan(wipedRatingBefore + 400)
     // 二次调用严格幂等，不再重复补训
     expect(recoverWipedAITeamCards(wipedState, wipedClub, wipedFreshTeam, 3, 202633)).toBe(false)
+    // 仅替补席 3 名随机球员卡丢失（主力仍保留高卡）时，也能精准定向恢复这 3 名替补，不受人数门槛限制
+    const partialWipedTeam = structuredClone(d1TeamAfter)
+    const benchRandoms = partialWipedTeam.players
+      .filter((p) => p.era === 'random' && !partialWipedTeam.lineup.starters.some((s) => s.playerId === p.id))
+      .slice(0, 3)
+    expect(benchRandoms.length).toBeGreaterThan(0)
+    const partialState = structuredClone(aiClubs[d1Club.id])
+    for (const b of benchRandoms) {
+      b.attrs = { ...b.baseAttrs }
+      for (const [k, c] of Object.entries(partialState.cards)) {
+        if (c.owner === `${b.id}|${b.enName}`) delete partialState.cards[k]
+      }
+    }
+    expect(recoverWipedAITeamCards(partialState, d1Club, partialWipedTeam, 3, 202633)).toBe(true)
+    for (const b of benchRandoms) {
+      expect(playerCa(b)).toBeGreaterThan(playerCa({ ...b, attrs: b.baseAttrs }) + 5)
+    }
+    expect(recoverWipedAITeamCards(partialState, d1Club, partialWipedTeam, 3, 202633)).toBe(false)
     // 未被重置的正常球队直接跳过
     expect(recoverWipedAITeamCards(aiClubs[d1Club.id], d1Club, d1TeamAfter, 3, 202633)).toBe(false)
   })

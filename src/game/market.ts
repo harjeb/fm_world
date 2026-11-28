@@ -4,7 +4,7 @@ import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
 import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
-import { assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
+import { aiUntouchableIds, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
 import { derivedRng } from './rng.ts'
@@ -125,13 +125,12 @@ export function freeAgentAsking(game: Pick<GameState, 'cards'>, player: Player):
   return bestMarketValue(game, player)
 }
 
-function isDepthShortageSub(
+function isDepthShortage(
   team: Pick<AITeam, 'lineup'> & { players?: Player[] },
   player: Player,
   depth?: AIDepth,
 ): boolean {
   if (!team.players?.length) return false
-  if (team.lineup.starters.some((starter) => starter.playerId === player.id)) return false
   return !(depth ?? analyzeAIDepth(team as Pick<AITeam, 'players' | 'lineup'>)).expendable.has(player.id)
 }
 
@@ -144,13 +143,18 @@ export function clubSaleTerms(
   team: Pick<AITeam, 'lineup'> & { players?: Player[] },
   player: Player,
   depth?: AIDepth,
+  untouchables?: ReadonlySet<string>,
 ): ReleaseAssessment {
+  const untouchable = team.players?.length
+    ? (untouchables ?? aiUntouchableIds(team as Pick<AITeam, 'players' | 'lineup'>)).has(player.id)
+    : undefined
   return assessRelease({
     player,
     lineup: team.lineup,
     minutes: game.appearances?.[player.id],
     value: bestMarketValue(game, player),
-    depthShortage: isDepthShortageSub(team, player, depth),
+    depthShortage: untouchable ? false : isDepthShortage(team, player, depth),
+    untouchable,
   })
 }
 
@@ -177,8 +181,9 @@ export function aiTransferOffers(
     .filter((team) => !isManaged(team.id))
     .flatMap(team => {
       const depth = analyzeAIDepth(team)
+      const untouchables = aiUntouchableIds(team)
       return team.players.map(player => {
-        const terms = clubSaleTerms(game, team, player, depth)
+        const terms = clubSaleTerms(game, team, player, depth, untouchables)
         return { team, player, asking: terms.asking, terms, blocked: sellerSquadError(team, player, depth) }
       })
     })
@@ -218,7 +223,7 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
   }
 }
 
-/** 卖掉这名球员后对方还剩一套完整比赛名单、至少两个门将，且主力未被抽空？替补缺替代者允许高溢价谈判。 */
+/** 卖掉这名球员后对方是否仍保有一套完整合法比赛名单（≥ 18 人、≥ 2 名门将、可排出 1 套合法首发）。 */
 export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, player: Player, depth?: AIDepth): string | null {
   if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
   const rest = team.players.filter((item) => item.id !== player.id)
@@ -226,8 +231,6 @@ export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, playe
   if (player.positions.GK > 0 && rest.filter((item) => item.positions.GK > 0).length < 2) return '对方门将不够，不放门将'
   const d = depth ?? analyzeAIDepth(team)
   if (!d.expendable.has(player.id)) {
-    const isStarter = team.lineup.starters.some((starter) => starter.playerId === player.id)
-    if (isStarter) return '两套阵容需要这名主力，缺少可替代球员，属于非卖品'
     const repaired = repairLineup(rest, team.lineup)
     if (!validateLineup(rest, repaired.lineup).valid) return '卖掉后对方无法组成合法首发，属于非卖品'
   }

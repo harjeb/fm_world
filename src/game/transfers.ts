@@ -28,6 +28,7 @@ import {
   OFFER_RESPONSE_MS,
   UNHAPPY_HOURS,
   aiBuysLeft,
+  aiUntouchableIds,
   assessRelease,
   makeUnhappy,
   noteAIBuy,
@@ -94,11 +95,13 @@ export function aiPoachRound(input: {
   // 每轮对卖方计算一次；实际成交后再复核名册和位置深度。
   const listed = clubs.flatMap(seller => {
     const depth = analyzeAIDepth(seller.team)
+    const untouchables = aiUntouchableIds(seller.team)
     return seller.team.players.flatMap(player => {
       if (sellerSquadError(seller.team, player, depth)) return []
       const value = basePlayerMarketValue(player)
-      const depthShortage = !depth.expendable.has(player.id) && !seller.team.lineup.starters.some((starter) => starter.playerId === player.id)
-      const terms = assessRelease({ player, lineup: seller.team.lineup, minutes: input.appearances?.[player.id], value, depthShortage })
+      const untouchable = untouchables.has(player.id)
+      const depthShortage = !untouchable && !depth.expendable.has(player.id)
+      const terms = assessRelease({ player, lineup: seller.team.lineup, minutes: input.appearances?.[player.id], value, depthShortage, untouchable })
       return terms.asking === null ? [] : [{ seller, player, price: terms.asking, value, terms, ca: caOfPlayer(player), depthShortage }]
     })
   }).sort(strongestFirst)

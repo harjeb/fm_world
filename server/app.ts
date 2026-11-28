@@ -152,8 +152,8 @@ type SharedWorld = {
   aiCardSkillsVersion?: 1
   /** AI 历史级别转播分成差额补发版本（1 = 按历季真实级别补齐漏发的顶级/一级转播分成）。 */
   aiTierIncomeBackfillVersion?: 1
-  /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（1 = 已核查修复）。 */
-  aiRolloverRecoveryVersion?: 1
+  /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（2 = 含全量随机替补卡恢复）。 */
+  aiRolloverRecoveryVersion?: 1 | 2
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */
@@ -224,8 +224,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       .map((name) => name.trim().toLowerCase())
       .filter(Boolean),
   )
-  const isProtectedAccount = (account: Pick<Account, 'username'>): boolean =>
-    protectedUsernameKeys.has(account.username.trim().toLowerCase())
+  const isProtectedAccount = (account: Pick<Account, 'username' | 'protected'>): boolean =>
+    Boolean(account.protected) || protectedUsernameKeys.has(account.username.trim().toLowerCase())
   /* 邀请码模式没配邀请码会锁死注册，直接报错，避免部署后没人能注册。 */
   if (registrationMode === 'invite' && !inviteCode) throw new Error('registration=invite 需要配置 inviteCode')
   fs.mkdirSync(dataDir, { recursive: true })
@@ -268,7 +268,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     marketRandomCaVersion: loadedWorld ? loadedWorld.marketRandomCaVersion : 2,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
-    aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 1,
+    aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -564,7 +564,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   // 一次性历史修复：恢复因旧版换季 Bug（advanceWorldSeason 提前覆盖 representative.aiTeams）被清空培养卡的存量 AI 球队，
   // 以及已扩编进高级别（如精英双区新增 d1_21..d1_40）但尚未补齐历史培养进度的新球队。
   let recoveredAITeams = false
-  if (sharedWorld.aiRolloverRecoveryVersion !== 1) {
+  if (sharedWorld.aiRolloverRecoveryVersion !== 2) {
     if (sharedWorld.world.seasonIndex >= 2) {
       let caughtUpExpansion = 0
       let recoveredWiped = 0
@@ -595,7 +595,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         console.info(`AI 球队战力修复完成：补齐高级别扩编新队 ${caughtUpExpansion} 支，恢复换季重置培养卡 ${recoveredWiped} 支`)
       }
     }
-    sharedWorld.aiRolloverRecoveryVersion = 1
+    sharedWorld.aiRolloverRecoveryVersion = 2
     recoveredAITeams = true
   }
   // 启动时核对全服 500 名真实球星归属与守恒：同步 AI 购入但未登记的球星，并找回因旧版换季漏记失踪的球星。
@@ -772,6 +772,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const chatMessages: ChatMessage[] = Array.isArray(loadedChat)
     ? loadedChat.filter(isValidChatMessage).slice(-CHAT_HISTORY_LIMIT)
     : []
+  // 凡在全服聊天发过言或在保留用户名单中的账号，自动把永久保留标记绑定到账号 ID（改名/历史消息滚动后均永不失效）。
+  const chattedAccountIds = new Set(chatMessages.map((msg) => msg.accountId).filter(Boolean))
+  for (const account of db.accounts) {
+    if (isVacantSeat(account.id) || account.protected) continue
+    if (chattedAccountIds.has(account.id) || protectedUsernameKeys.has(account.username.trim().toLowerCase())) {
+      account.protected = true
+      persistAccount(account)
+    }
+  }
   const persistChat = () => writeJson(chatPath, chatMessages)
   const chatLastSentAt = new Map<string, number>()
   let chatSeq = 0
@@ -1957,6 +1966,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     chatMessages.push(message)
     if (chatMessages.length > CHAT_HISTORY_LIMIT) {
       chatMessages.splice(0, chatMessages.length - CHAT_HISTORY_LIMIT)
+    }
+    if (!account.protected) {
+      account.protected = true
+      persistAccount(account)
     }
     persistChat()
     broadcastChatAppend(message)
@@ -3754,6 +3767,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
 
       const prevUsername = account.username
+      const prevProtected = account.protected
       const prevSalt = account.salt
       const prevPasswordHash = account.passwordHash
       const prevUpdatedAt = account.updatedAt
@@ -3763,6 +3777,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       let nextToken: string | undefined
 
       try {
+        // 改名前已在保留名单或已获得永久保留标记的账号，将标记绑定到账号 ID，改名永不失效。
+        if (wantsUsername && isProtectedAccount(account)) account.protected = true
         if (wantsUsername) account.username = rawUsername
         if (wantsPassword) {
           const nextSalt = crypto.randomBytes(16).toString('hex')
@@ -3779,6 +3795,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await accountStore.flush()
       } catch {
         account.username = prevUsername
+        account.protected = prevProtected
         account.salt = prevSalt
         account.passwordHash = prevPasswordHash
         account.updatedAt = prevUpdatedAt

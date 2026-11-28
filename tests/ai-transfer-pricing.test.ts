@@ -5,7 +5,7 @@ import { caOf } from '../src/game/ca.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
 import { untrainedPlayer } from '../src/game/cards.ts'
 import { aiTransferOffers, bestMarketValue, clubSaleTerms, previewClubSigning, sellerSquadError, signClubPlayer } from '../src/game/market.ts'
-import { DEPTH_SHORTAGE_PREMIUM } from '../src/game/transfer-rules.ts'
+import { AI_UNTOUCHABLE_LIMIT, DEPTH_SHORTAGE_PREMIUM, aiUntouchableIds } from '../src/game/transfer-rules.ts'
 import { analyzeAIDepth } from '../src/game/ai-depth.ts'
 import { DEFAULT_FORMATION, FORMATIONS } from '../src/game/data/formations.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION, detailedPositionForSlot } from '../src/game/detailed-positions.ts'
@@ -113,13 +113,18 @@ describe('AI transfer base-player pricing', () => {
     expect(depth.missing).toBe(0)
     expect(depth.expendable.size).toBe(0)
 
-    const starterST = team.players.find((p) => p.id.startsWith('starter-ST'))!
+    const untouchables = aiUntouchableIds(team)
+    expect(untouchables.size).toBe(AI_UNTOUCHABLE_LIMIT)
+    const nonCoreStarter = team.players.find((p) => p.id.startsWith('starter-') && p.positions.GK === 0 && !untouchables.has(p.id))!
     const subST = team.players.find((p) => p.id.startsWith('sub-ST'))!
     const subGK = team.players.find((p) => p.id.startsWith('sub-GK'))!
 
-    // 缺少替代者的主力与仅剩两门将时的替补门将仍是非卖品。
-    expect(sellerSquadError(team, starterST, depth)).toContain('非卖品')
+    // 仅剩两门将时的替补门将仍受门将底线保护；非核心主力即使缺少两套替补深度也允许高溢价谈判，不再全员锁成非卖品。
+    expect(sellerSquadError(team, nonCoreStarter, depth)).toBeNull()
     expect(sellerSquadError(team, subGK, depth)).toContain('门将')
+    const starterTerms = clubSaleTerms(game, team, nonCoreStarter, depth, untouchables)
+    expect(starterTerms.asking).not.toBeNull()
+    expect(starterTerms.requiredPremium!).toBeGreaterThanOrEqual(0.5 + DEPTH_SHORTAGE_PREMIUM - 1e-6)
 
     // 缺少替代者的非首发外场替补允许谈判，但俱乐部要价叠加额外高溢价。
     expect(sellerSquadError(team, subST, depth)).toBeNull()

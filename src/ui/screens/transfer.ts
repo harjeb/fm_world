@@ -1,7 +1,7 @@
 import type { Player, Position, TransferOffer } from '../../game/types.ts'
 import { POSITIONS } from '../../game/types.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
-import { AI_SEASON_BUY_LIMIT, HIGH_OFFER_RATIO, SQUAD_STATUS_LABELS, UNHAPPY_HOURS, type SquadStatus } from '../../game/transfer-rules.ts'
+import { AI_SEASON_BUY_LIMIT, AI_UNTOUCHABLE_LIMIT, HIGH_OFFER_RATIO, SQUAD_STATUS_LABELS, UNHAPPY_HOURS, type SquadStatus } from '../../game/transfer-rules.ts'
 import { isHighOffer } from '../../game/transfers.ts'
 import { MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
@@ -199,8 +199,8 @@ function marketTab(): string {
       <div class="dash-col">
         ${panel('怎么买 AI 球队的人', `<ul class="rule-list">
           <li>${icon('swap', 13)}到「从 AI 球队买人」里找人谈判：先过俱乐部这关，再过球员本人这关。</li>
-          <li>${icon('star', 13)}年轻主力（24 岁及以下）是非卖品，除非最近很少上场；当打之年的主力至少多给 50%，29 岁以上的主力至少多给 30%。</li>
-          <li>${icon('clock', 13)}轮换球员按最近 20 场的出场时间要价（多给 10%–40%），冷板凳多给 5% 就能谈；若对方该位置缺少替补但仍保有一套首发，替补仍可谈判，但需额外支付 80% 高溢价。达到要价后溢价越多越容易成交。</li>
+          <li>${icon('star', 13)}每支 AI 球队最多将队内最重要的 ${AI_UNTOUCHABLE_LIMIT} 名核心球员列为非卖品，其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力至少多给 50%，29 岁以上主力至少多给 30%。</li>
+          <li>${icon('clock', 13)}轮换球员按最近 20 场的出场时间要价（多给 10%–40%），冷板凳多给 5% 就能谈；若对方两套阵容缺少该位置替代者但仍保有一套合法首发，仍可谈判，但需额外支付 80% 高溢价。达到要价后溢价越多越容易成交。</li>
           <li>${icon('info', 13)}所有 AI 可同时参与：未补齐两套阵容前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
         </ul>`)}
       </div>
@@ -404,8 +404,8 @@ function aiTab(): string {
       <td>${tag(SQUAD_STATUS_LABELS[terms.status], STATUS_TONE[terms.status])}</td>
       <td class="num" title="${terms.recorded >= 5 ? `最近 ${terms.recorded} 场的出场时间` : '记录不足 5 场，按阵容角色估算'}">${pctText(terms.minutesShare)}${terms.recorded >= 5 ? '' : '<small class="muted">*</small>'}</td>
       <td class="num dim">${terms.value.toLocaleString()}</td>
-      <td class="num"${blocked ? ` title="${esc(blocked)}"` : ''}>${asking === null || blocked ? tag('非卖品', 'bad') : asking.toLocaleString()}</td>
-      <td class="num"><button class="btn small" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${blocked ? `title="${esc(blocked)}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || asking === null || blocked || game.activeMatch ? 'disabled' : ''}>谈判</button></td>
+      <td class="num"${blocked || asking === null ? ` title="${esc(blocked ?? terms.reasons[0] ?? '球队核心非卖品')}"` : ''}>${asking === null || blocked ? tag('非卖品', 'bad') : asking.toLocaleString()}</td>
+      <td class="num"><button class="btn small" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${blocked ? `title="${esc(blocked)}"` : asking === null ? `title="${esc(terms.reasons[0] ?? '球队核心非卖品')}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || asking === null || blocked || game.activeMatch ? 'disabled' : ''}>谈判</button></td>
     </tr>`).join('')
   const teamOptions = ['<option value="ALL">全部球队</option>', ...teams.map(([id, name]) => `<option value="${esc(id)}" ${ui.aiBuyTeam === id ? 'selected' : ''}>${esc(name)}</option>`)].join('')
   const posOptions = [['ALL', '全部位置'], ['GK', '门将'], ['CB', '中卫'], ['W', '边路'], ['CM', '中场'], ['ST', '前锋']].map(([id, label]) => `<option value="${id}" ${ui.aiBuyPos === id ? 'selected' : ''}>${label}</option>`).join('')

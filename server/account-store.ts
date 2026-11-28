@@ -30,6 +30,8 @@ export type Account = {
   lastOnlineAt?: number
   lastOnlineSeason?: number
   aiTakeoverKey?: string
+  /** 永久保留标记（在全服聊天发过言或列入保留名单后自动绑定到账号 ID，改名不失效）。 */
+  protected?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -43,15 +45,16 @@ export const ACCOUNT_DB_FILE = 'accounts.sqlite'
 export const ACCOUNT_WRITE_BATCH_SIZE = 2
 const ACCOUNT_SQL = `INSERT INTO accounts
   (id, username, username_key, salt, password_hash, agent_token, game_json, revision,
-   last_user_revision, applied_match_ids, offer_key, last_online_at, ai_takeover_key, created_at, updated_at, last_online_season)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   last_user_revision, applied_match_ids, offer_key, last_online_at, ai_takeover_key, created_at, updated_at, last_online_season, protected)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
     username=excluded.username, username_key=excluded.username_key, salt=excluded.salt,
     password_hash=excluded.password_hash, agent_token=excluded.agent_token,
     game_json=excluded.game_json, revision=excluded.revision,
     last_user_revision=excluded.last_user_revision, applied_match_ids=excluded.applied_match_ids,
     offer_key=excluded.offer_key, last_online_at=excluded.last_online_at, ai_takeover_key=excluded.ai_takeover_key,
-    created_at=excluded.created_at, updated_at=excluded.updated_at, last_online_season=excluded.last_online_season`
+    created_at=excluded.created_at, updated_at=excluded.updated_at, last_online_season=excluded.last_online_season,
+    protected=excluded.protected`
 const SESSION_SQL = 'INSERT INTO sessions (token, account_id) VALUES (?, ?) ON CONFLICT(token) DO UPDATE SET account_id=excluded.account_id'
 const DELETE_SESSION_SQL = 'DELETE FROM sessions WHERE token = ?'
 type ClubHandover = { club_id: string; holder: string; initial_name: string }
@@ -79,7 +82,8 @@ function accountValues(account: Account, gameJson: string): Values {
   return [account.id, account.username, account.username.toLowerCase(), account.salt, account.passwordHash,
     account.agentToken ?? null, gameJson, account.revision,
     account.lastUserRevision ?? null, account.appliedMatchIds ? JSON.stringify(account.appliedMatchIds) : null,
-    account.offerKey ?? null, account.lastOnlineAt ?? null, account.aiTakeoverKey ?? null, account.createdAt, account.updatedAt, account.lastOnlineSeason ?? null]
+    account.offerKey ?? null, account.lastOnlineAt ?? null, account.aiTakeoverKey ?? null, account.createdAt, account.updatedAt, account.lastOnlineSeason ?? null,
+    account.protected ? 1 : null]
 }
 
 function transaction(db: DatabaseSync, run: () => void): void {
@@ -173,6 +177,7 @@ export class AccountStore {
       if (!columns.has('last_online_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_at INTEGER')
       if (!columns.has('ai_takeover_key')) this.db.exec('ALTER TABLE accounts ADD COLUMN ai_takeover_key TEXT')
       if (!columns.has('last_online_season')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_season INTEGER')
+      if (!columns.has('protected')) this.db.exec('ALTER TABLE accounts ADD COLUMN protected INTEGER')
       this.migrateLegacy(dataDir)
 
       const accountIds = this.db.prepare('SELECT id FROM accounts ORDER BY rowid').all().map((row) => row.id as string)
@@ -210,6 +215,7 @@ export class AccountStore {
           ...(row.last_online_at !== null ? { lastOnlineAt: row.last_online_at as number } : {}),
           ...(row.last_online_season !== null ? { lastOnlineSeason: row.last_online_season as number } : {}),
           ...(row.ai_takeover_key !== null ? { aiTakeoverKey: row.ai_takeover_key as string } : {}),
+          ...(row.protected ? { protected: true } : {}),
           createdAt: row.created_at as number,
           updatedAt: row.updated_at as number,
         }

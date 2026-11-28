@@ -1,21 +1,27 @@
 /**
  * 转会规则：俱乐部肯不肯放人、AI 一赛季最多买几个人、拒绝高价报价后球员的不满。
  *
- * 放人看四件事：是不是主力、年龄、最近 20 场的出场时间、对方给的溢价（报价 / 身价 − 1）。
- * - 年龄大的主力（29 岁及以上）：至少多给 30% 才肯放。
- * - 当打之年的主力（25–28 岁）：至少多给 50%。
- * - 年轻主力（24 岁及以下）：非卖品；除非他最近上场时间很少，那就按轮换球员算。
- * - 轮换球员：要的溢价随出场时间涨（10%–40%），年轻的再多 10%。
- * - 冷板凳（最近几乎不上场）：身价多给 5% 就能谈。
+ * 放人看核心名额、角色、年龄、最近 20 场出场时间与对方给的溢价（报价 / 身价 − 1）：
+ * - AI 球队最多只保留 3 名最重要的核心球员作为非卖品（AI_UNTOUCHABLE_LIMIT = 3）；
+ * - 其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力（25–28 岁）至少多给 50%，老将主力（29 岁及以上）至少多给 30%；
+ * - 轮换球员：要的溢价随出场时间涨（10%–40%），年轻的再多 10%；
+ * - 冷板凳（最近几乎不上场）：身价多给 5% 就能谈；
+ * - 两套阵容缺少替代者时（仍保有一套合法首发），需额外支付高溢价。
  * 达到要价也不是一定成交，溢价越多越容易；同一份报价的结果固定（种子 + 报价决定），换报价才重新判定。
  * 这里只有纯规则，存档读写在 market.ts / transfers.ts。
  */
-import type { AIClubState, Lineup, Player } from './types.ts'
+import type { AIClubState, AITeam, Lineup, Player } from './types.ts'
+import { caOf } from './ca.ts'
+import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { GAME_DAY_MS, HOUR_MS } from './calendar.ts'
 
 /** AI 俱乐部一个赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
 export const AI_SEASON_BUY_LIMIT = 5
+/** 每支 AI 俱乐部最多保留几名最重要的核心球员作为非卖品。 */
+export const AI_UNTOUCHABLE_LIMIT = 3
+/** 非核心年轻主力（不在队内 3 个非卖品名额中）的起步溢价要求。 */
+export const YOUNG_STARTER_PREMIUM = 0.65
 /** 看最近多少场的出场时间。 */
 export const RECENT_MATCHES = 20
 /** 24 岁及以下算年轻球员。 */
@@ -93,14 +99,51 @@ export function minutesShareOf(minutes: readonly number[] | undefined, lineup: P
 
 const roundPrice = (value: number): number => Math.ceil(value / 1000) * 1000
 
+/**
+ * 选出 AI 球队最重要的若干名非卖品（默认最多 3 名）：
+ * - 优先从首发阵容中挑选；
+ * - 综合基础实力（原始 CA）、当前实力（装备卡 CA）、潜力（PA）、真实球星身份与年龄核心权重确定性排序；
+ * - 列表展示、谈判预览、成交校验与 AI 互挖共用此名单。
+ */
+export function aiUntouchableIds(
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  limit = AI_UNTOUCHABLE_LIMIT,
+): Set<string> {
+  if (limit <= 0 || !team.players?.length) return new Set()
+  const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
+  const importance = (player: Player): number => {
+    const gk = player.positions.GK > 0
+    const currentCa = caOf(player.attrs, gk)
+    const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
+    const pa = player.pa ?? baseCa
+    const age = player.age ?? 24
+    const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
+    const ageBonus = age <= YOUNG_MAX_AGE ? 18 : age < VETERAN_MIN_AGE ? 10 : age <= 32 ? 0 : -15
+    return (
+      (starterIds.has(player.id) ? 10_000 : 0)
+      + baseCa * 1.4
+      + currentCa * 0.4
+      + pa * 0.25
+      + (isStar ? 45 : 0)
+      + ageBonus
+    )
+  }
+  const ranked = [...team.players]
+    .filter((player) => !isTsubasaPlayer(player))
+    .sort((a, b) => importance(b) - importance(a) || a.id.localeCompare(b.id))
+  return new Set(ranked.slice(0, limit).map((player) => player.id))
+}
+
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、要价、非卖品。 */
 export function assessRelease(input: {
   player: Pick<Player, 'id' | 'age'>
   lineup: Pick<Lineup, 'starters' | 'bench'>
   minutes?: readonly number[]
   value: number
-  /** 对方两套阵容缺少该位置替代者（仅用于非首发替补）：可卖，但需要额外高额溢价。 */
+  /** 对方两套阵容缺少该位置替代者：可卖，但需要额外高额溢价。 */
   depthShortage?: boolean
+  /** 是否属于该 AI 球队的 3 名核心非卖品之一；传 false 时非核心年轻主力也可溢价谈判。 */
+  untouchable?: boolean
 }): ReleaseAssessment {
   const age = input.player.age ?? 24
   const ageBand = ageBandOf(age)
@@ -111,10 +154,18 @@ export function assessRelease(input: {
   // 首发但最近上场很少（刚伤愈、刚被换下来）：按轮换算。
   if (status === 'key' && share < 0.5) status = share < BENCH_WARMER_SHARE ? 'fringe' : 'rotation'
   let required: number | null
-  if (status === 'key') {
+  if (input.untouchable === true) {
+    required = null
+    reasons.push(`球队核心非卖品（队内最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
+  } else if (status === 'key') {
     if (ageBand === 'young') {
-      required = null
-      reasons.push('年轻主力，俱乐部不卖')
+      if (input.untouchable === false) {
+        required = YOUNG_STARTER_PREMIUM
+        reasons.push(`年轻主力：至少多给 ${Math.round(YOUNG_STARTER_PREMIUM * 100)}% 才肯放`)
+      } else {
+        required = null
+        reasons.push('年轻主力，俱乐部不卖')
+      }
     } else if (ageBand === 'veteran') {
       required = 0.3
       reasons.push(`${age} 岁的主力：至少多给 30% 才肯放`)
@@ -129,8 +180,8 @@ export function assessRelease(input: {
     required = 0.05
     reasons.push('坐冷板凳，身价多给一点就能谈')
   }
-  // 年轻主力最近几乎不上场，俱乐部也愿意谈（按轮换算）。
-  if (status === 'key' && ageBand === 'young' && share < YOUNG_STARTER_LOW_SHARE) {
+  // 年轻主力最近几乎不上场，俱乐部也愿意谈（按轮换算；已被列为队内核心非卖品除外）。
+  if (input.untouchable !== true && status === 'key' && ageBand === 'young' && share < YOUNG_STARTER_LOW_SHARE) {
     status = 'rotation'
     required = 0.2 + 0.3 * share
     reasons.splice(0, reasons.length, `年轻主力但最近出场只有 ${Math.round(share * 100)}%：至少多给 ${Math.round(required * 100)}%`)
