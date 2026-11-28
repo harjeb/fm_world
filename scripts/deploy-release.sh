@@ -7,6 +7,7 @@
 # 用法：
 #   bash scripts/deploy-release.sh --check-only   # 仅检查当前是否允许重启
 #   bash scripts/deploy-release.sh                # 确认无人在线且不在比赛窗口后发布 HEAD
+#   bash scripts/deploy-release.sh --allow-online # 运维已明确授权、并已提前通知玩家时，允许有人在线重启（仍拒绝比赛窗口）
 set -Eeuo pipefail
 umask 077
 
@@ -16,9 +17,25 @@ drop=/etc/systemd/system/fm-world.service.d/90-production-release.conf
 local_url=http://127.0.0.1:8787
 public_url=https://fm.fzhj.pro
 check_only=0
-if [[ ${1:-} == "--check-only" ]]; then
-  check_only=1
-fi
+allow_online=0
+for arg in "$@"; do
+  case "$arg" in
+    --check-only) check_only=1 ;;
+    --allow-online) allow_online=1 ;;
+    *) echo "未知参数: $arg"; exit 64 ;;
+  esac
+done
+
+# 在线检查：默认有人在线直接拒绝；仅在显式传入 --allow-online（运维已授权并已通知玩家）时放行，比赛窗口检查不受影响。
+require_no_online_players() {
+  local rc=0
+  check_online_players || rc=$?
+  if [[ $rc -eq 2 && $allow_online -eq 1 ]]; then
+    echo "已显式授权（--allow-online）：忽略在线玩家，继续发布。"
+    return 0
+  fi
+  return $rc
+}
 
 check_online_players() {
   local health_json
@@ -65,7 +82,7 @@ for job in jobs:
 PY
 }
 
-check_online_players
+require_no_online_players
 if ! safe_window; then
   echo "拒绝重启：当前处于比赛锁定/计算/直播窗口内！"
   exit 3
@@ -100,7 +117,7 @@ printf "%s\n" "$rev" > "$release/.verified-commit"
 chmod 600 "$release/.verified-commit"
 
 # 真正停服前再次复核是否有人刚刚上线或进入比赛窗口
-check_online_players
+require_no_online_players
 safe_window || { echo "出现新的比赛任务，取消重启"; exit 3; }
 
 systemctl is-active --quiet "$service"
