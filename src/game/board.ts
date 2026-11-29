@@ -197,7 +197,10 @@ export function ensureBoard(game: GameState): BoardState {
   } else {
     if (game.board.version !== 1) game.board.version = 1
     if (!Number.isFinite(game.board.confidence)) game.board.confidence = BOARD_INITIAL_CONFIDENCE
-    game.board.confidence = clamp(Math.round(game.board.confidence), BOARD_MIN_CONFIDENCE, BOARD_MAX_CONFIDENCE)
+    // 读档不削减已有高信任度；常规考核仍按原有上限结算。
+    if (game.board.confidence <= BOARD_MAX_CONFIDENCE) {
+      game.board.confidence = Math.max(BOARD_MIN_CONFIDENCE, Math.round(game.board.confidence))
+    }
     if (!Array.isArray(game.board.history)) game.board.history = []
   }
   return game.board

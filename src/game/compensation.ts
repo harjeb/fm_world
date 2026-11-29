@@ -1,4 +1,5 @@
 import { economyOf } from './economy.ts'
+import { ensureBoard } from './board.ts'
 import type { GameState } from './types.ts'
 
 /** 董事会等问题的一次性资金补偿活动标识与数值配置（全体既有教练账号各发放一次）。 */
@@ -21,4 +22,24 @@ export function grantBoardBugCompensation(game: GameState, accountCreatedAt: num
   economy.balance += BOARD_BUG_COMPENSATION_MONEY
   ledger[BOARD_BUG_COMPENSATION_ID] = at
   return BOARD_BUG_COMPENSATION_MONEY
+}
+
+/** 上赛季董事会异常的一次性信任度补偿，与此前的资金、预算补偿分别记账。 */
+export const BOARD_TRUST_RECOVERY_ID = 'board-trust-recovery-s2'
+const BOARD_TRUST_RECOVERY_FLOOR = 100
+
+export function markBoardTrustRecoveryProcessed(game: GameState, at: number): boolean {
+  const achievements = (game.achievements ??= { version: 1, claimed: {} })
+  const ledger = (achievements.compensations ??= {})
+  if (Object.hasOwn(ledger, BOARD_TRUST_RECOVERY_ID)) return false
+  ledger[BOARD_TRUST_RECOVERY_ID] = at
+  return true
+}
+
+/** 只提高信任度，不重算历史考核或已发放的预算；无须提高的账号也要记账。 */
+export function restoreBoardTrustAfterBug(game: GameState, at: number): boolean {
+  if (!markBoardTrustRecoveryProcessed(game, at)) return false
+  const board = ensureBoard(game)
+  board.confidence = Math.max(board.confidence, BOARD_TRUST_RECOVERY_FLOOR)
+  return true
 }

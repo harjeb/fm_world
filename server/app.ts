@@ -91,7 +91,7 @@ import { emptyMatchBook, matchJobId, seasonCupJobId, recordForClub, type LockedT
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, ensureAchievements, syncUnlockedAchievements } from '../src/game/achievements.ts'
-import { grantBoardBugCompensation } from '../src/game/compensation.ts'
+import { grantBoardBugCompensation, markBoardTrustRecoveryProcessed, restoreBoardTrustAfterBug } from '../src/game/compensation.ts'
 import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
@@ -2771,7 +2771,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const achResult = ensureAchievements(account.game, now())
       // 董事会等问题的一次性补偿：只发给活跃账号（空缺托管席没有教练），账本幂等。
       const compensationMoney = isVacantSeat(account.id) ? 0 : grantBoardBugCompensation(account.game, account.createdAt, now())
-      const boardMultiplierWaived = isVacantSeat(account.id) ? false : waiveBoardBudgetMultiplierPenalty(account.game)
+      const boardMultiplierWaived = !isVacantSeat(account.id) && waiveBoardBudgetMultiplierPenalty(account.game)
+      const boardTrustProcessed = !isVacantSeat(account.id) && restoreBoardTrustAfterBug(account.game, now())
       const needLegacyPlayerMigration = needsMigration && (
         account.game.namesVersion !== NAMES_VERSION
         || account.game.traitsVersion !== TRAITS_VERSION
@@ -2809,7 +2810,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
-      let migrated = achResult.changed || compensationMoney > 0 || boardMultiplierWaived || youthChanged || seasonShopAwarded || boardLocked || boardPreviewed || markedShared || elevenUpgraded || signaturesAdded || cardsAdded || pveAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || sharedTeamsChanged || sharedFixturesChanged || sharedWorldChanged || publishedMatches.changed || rested || energySettled || absorbInto(account)
+      let migrated = achResult.changed || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || youthChanged || seasonShopAwarded || boardLocked || boardPreviewed || markedShared || elevenUpgraded || signaturesAdded || cardsAdded || pveAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || sharedTeamsChanged || sharedFixturesChanged || sharedWorldChanged || publishedMatches.changed || rested || energySettled || absorbInto(account)
       const economyAdded = account.game.economy == null || account.game.economy.fans === undefined
       economyOf(account.game)
       const progressingLeague = !!account.game.activeMatch?.context.isLeague
@@ -2834,8 +2835,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       pullSharedWorld(account)
       account.revision++
       if (youthChanged) markYouthChanged(account)
-      // 杯赛/商店/成就福利补发后，旧客户端基于奖励前的余额不能再覆盖该账号。
-      if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived) account.lastUserRevision = account.revision
+      // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
+      if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed) account.lastUserRevision = account.revision
       // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
       // 否则这些服务端变化会把玩家的下一次保存判成冲突。
       account.updatedAt = now()
@@ -3648,6 +3649,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         createdAt: now(),
         updatedAt: now(),
       }
+      // 新注册或接手空缺球队的教练不参与上赛季的一次性补偿。
+      markBoardTrustRecoveryProcessed(account.game, account.createdAt)
       accountYouthRevision.set(account, account.revision)
       const initialTeam = sharedWorld.teams?.[club.id]
       if (initialTeam && !previous) {
