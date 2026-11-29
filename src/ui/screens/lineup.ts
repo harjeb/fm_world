@@ -8,6 +8,7 @@ import { PLAYABLE_PROFICIENCY, positionMultiplier } from '../../game/ca.ts'
 import { formOf, recentAnalysis, squadForm, type PlayerForm } from '../../game/form.ts'
 import { injuryUntil } from '../../game/injury.ts'
 import { lineupAgeAnalysis } from '../../game/age-profile.ts'
+import { lineupMatchup } from '../../game/lineup-matchup.ts'
 import { emptyAutoSubs, validateAutoSubPlan } from '../../game/match/management.ts'
 import { LINEUP_LOCK_MS, PLAYER_TEAM_ID, lineupLockState, matchdayCountdown, playerFixture, teamName } from '../../game/season.ts'
 import { isOnlineMode } from '../../online.ts'
@@ -323,9 +324,11 @@ function coachCheck(draft: Lineup): string {
       : plan.conditionFactor >= 1.12 && avgCond < 78
         ? `<li class="check-line warn">${icon('alert', 14)}<span>下场计划「${esc(plan.name)}」高耗能，当前首发平均体能 ${Math.round(avgCond)}%，联赛出战需提防末段崩盘（挑战赛满体能不受影响）。</span></li>`
         : `<li class="check-line good">${icon('check', 14)}<span>下场计划「${esc(plan.name)}」已部署：将同步作用于赛季联赛与挑战赛。</span></li>`
+  const matchup = check.valid ? lineupMatchup(draft) : null
   const line = (tone: string, iconName: 'alert' | 'check' | 'cross' | 'flag', text: string) => `<li class="check-line ${tone}">${icon(iconName, 14)}<span>${esc(text)}</span></li>`
   return `<ul class="check-list">
     ${check.valid ? line('good', 'check', '阵容合法，可以开始比赛。') : check.errors.map((error) => line('bad', 'alert', error)).join('')}
+    ${matchup ? `<li class="check-line warn">${icon('alert', 14)}<span><b>被克制阵容：</b>${esc(FORMATIONS[matchup.formation].label)} ${esc(matchup.style)}<br>${esc(matchup.reason)}<br><b>教练建议：</b>${esc(matchup.advice)}</span></li>` : ''}
     ${planLine}
     ${autoErrors.map((error) => line('bad', 'alert', error)).join('')}
     ${check.warnings.map((warning) => line('warn', 'alert', warning)).join('')}

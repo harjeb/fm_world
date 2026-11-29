@@ -5,6 +5,8 @@ import { addTrainedCard } from '../src/game/cards.ts'
 import { detailedPositionValue } from '../src/game/detailed-positions.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
 import { emptyAutoSubs } from '../src/game/match/management.ts'
+import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
+import { autoFillLineup } from '../src/game/squad.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
 
 let renderTraining: typeof import('../src/ui/screens/training.ts').renderTraining
@@ -31,6 +33,21 @@ beforeEach(() => {
 })
 
 describe('教练检查', () => {
+  it('只显示一条「被克制阵容」，并随未保存的战术变化', () => {
+    const draft = autoFillLineup(game.roster, '4-3-3')
+    ui.lineupDraft = draft
+    const check = () => renderLineup().match(/<h3>教练检查<\/h3>([\s\S]*?)<\/section>/)![1]
+    const first = check()
+    expect(first).toContain('<b>被克制阵容：</b>5-3-2 低位直传反击')
+    expect(first).toContain('教练建议：')
+    expect(first.match(/被克制阵容：/g)).toHaveLength(1)
+    expect(first).not.toContain('最怕遇到')
+    draft.tacticalInstructions = structuredClone(STYLES_REV3.blank.instructions)
+    expect(check()).toContain('<b>被克制阵容：</b>4-3-3 高位压迫')
+    draft.starters.pop()
+    expect(check()).not.toContain('被克制阵容：')
+  })
+
   it('停赛仅显示本队仍在停赛的球员姓名，不显示对手和离队球员的编号', () => {
     const [suspended, cleared] = game.roster
     const opponent = game.aiTeams[0].players[0]
