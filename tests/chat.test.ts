@@ -23,7 +23,7 @@ import { createInitialGame } from '../src/game/state.ts'
 import { applyTacticStructureToRoster, saveTacticPreset } from '../src/game/squad.ts'
 import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
 import { chatState, onlineState } from '../src/online.ts'
-import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, chatMentionDraft, chatMentionTokens } from '../src/game/chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, chatMentionDraft, chatMentionTokens, matchChatMentionNames } from '../src/game/chat-mentions.ts'
 import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
 import { game as uiGame, setGame, ui } from '../src/ui/state.ts'
 
@@ -111,6 +111,16 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(chatMentionDraft('hi @', 4)?.query).toBe('')
   })
 
+  it('按完整球队名匹配 @，支持空格、标点和单字队名', () => {
+    const names = ['蓝月', '蓝月 联队', '星·海FC', '光', '小助手']
+    const text = '看下 @蓝月 联队，＠星·海fc！@光 @蓝月联队 @蓝月-其他 @光华 alice@光'
+    const mentions = matchChatMentionNames(text, names)
+    expect(mentions.map(mention => mention.name)).toEqual(['蓝月 联队', '星·海FC', '光'])
+    expect(mentions.map(mention => text.slice(mention.start, mention.end))).toEqual(['@蓝月 联队', '＠星·海fc', '@光'])
+    expect(chatMentionDraft('问 @蓝月 联', 7, names)?.query).toBe('蓝月 联')
+    expect(chatMentionDraft('@蓝月 联队 你好', 9, names)).toBeNull()
+  })
+
   it('聊天界面包含 @ 搜索和针对本人的安全高亮', () => {
     const old = { ...ui }, oldOnline = { ...onlineState }, oldChat = { ...chatState }
     try {
@@ -121,12 +131,19 @@ describe('全服聊天（纯函数与服务端）', () => {
         clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7', at: Date.now(),
         text: '@蓝月 联队 先看[[nav:lineup|战术]]，[[club:club-1|球队名单]] <script>alert(1)</script> @其他人',
         mentions: [{ accountId: 'owner', username: '教练甲', clubName: '蓝月 联队' }],
+      }, {
+        id: 'b', accountId: 'another', username: '不得显示的用户名',
+        clubId: 'club-1', clubName: '白云 联队', clubColor: '#2684c7', at: Date.now(),
+        text: '@蓝月 联队 你好', mentions: [{ accountId: 'owner', clubName: '蓝月 联队' }],
       }]
       const html = renderChatDrawer()
       expect(html).toContain('class="btn chat-ask-btn" data-action="chat-mention" data-mention="小助手"')
       expect(html).toContain('>@小助手</button>')
       expect(html).toContain('<b class="chat-mention is-me">@蓝月 联队</b>')
       expect(html).not.toContain('@教练甲')
+      expect(html).not.toContain('不得显示的用户名')
+      expect(html).toContain('data-mention="白云 联队"')
+      expect(html).toContain('aria-label="提及球队"')
       expect(html).toContain('&lt;script&gt;')
       expect(html).toContain('data-nav="lineup">战术</button>')
       expect(html).toContain('data-club-open="club-1" title="查看球队名单">球队名单</button>')
@@ -141,17 +158,20 @@ describe('全服聊天（纯函数与服务端）', () => {
     const { base } = await start(() => clock)
     const alice = await register(base, 'alice_mention')
     const bob = await register(base, '角球小组')
+    const clubName = '蓝月 联队'
+    expect((await fetch(`${base}/api/club/rename`, {
+      method: 'POST', headers: { Authorization: `Bearer ${bob.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: clubName }),
+    })).status).toBe(200)
     const headers = { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' }
     const post = (text: string) => fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({
       text, mentions: [{ accountId: alice.user.id, username: alice.user.username }], accountId: CHAT_ASSISTANT_ID,
     }) })
     expect((await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`)).status).toBe(401)
-    expect(await (await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`, { headers })).json()).toEqual({ usernames: ['角球小组'] })
-    const sent = await (await post('@角球小组 @角球小组 @没人知道')).json() as { message: ChatMessage }
+    expect(await (await fetch(`${base}/api/chat/mentions?q=${encodeURIComponent('蓝月联')}`, { headers })).json()).toEqual({ clubNames: [clubName] })
+    expect(await (await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`, { headers })).json()).toEqual({ clubNames: [] })
+    const sent = await (await post(`@${clubName} @角球小组 @${clubName} @没人知道`)).json() as { message: ChatMessage }
     expect(sent.message.accountId).toBe(alice.user.id)
-    expect(sent.message.mentions).toEqual([
-      { accountId: bob.user.id, username: bob.user.username },
-    ])
+    expect(sent.message.mentions).toEqual([{ accountId: bob.user.id, clubName }])
     clock += CHAT_COOLDOWN_MS
     expect((await post(`@${CHAT_ASSISTANT_NAME} 批量培养怎么用培养点？`)).status).toBe(200)
     const list = async () => (await (await fetch(`${base}/api/chat`)).json() as { messages: ChatMessage[] }).messages
@@ -161,7 +181,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(reply.text.startsWith(`@${alice.game.clubName} `)).toBe(true)
     expect(reply.text).not.toContain('@alice_mention')
     expect(reply.text).toContain('自动降档')
-    expect(reply.mentions).toEqual([{ accountId: alice.user.id, username: alice.user.username, clubName: alice.game.clubName }])
+    expect(reply.mentions).toEqual([{ accountId: alice.user.id, clubName: alice.game.clubName }])
 
     clock += CHAT_COOLDOWN_MS
     const lineup = await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({
@@ -193,7 +213,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(reserved.status).toBe(409)
   })
 
-  it('旧小助手历史回复恢复时只换队名，保留提醒对象和回答正文', async () => {
+  it('旧玩家和小助手聊天恢复时都把已确认的用户名提及换成队名', async () => {
     const first = await start()
     const { user, game } = await register(first.base, 'old_reply_user')
     await first.app.shutdown()
@@ -203,12 +223,15 @@ describe('全服聊天（纯函数与服务端）', () => {
       clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7', at: Date.now(),
       text: '@old_reply_user 原来的回答。', mentions: [{ accountId: user.id, username: user.username }],
     }
-    fs.writeFileSync(path.join(first.dir, 'chat.json'), JSON.stringify([oldReply]))
+    const oldHuman = { ...oldReply, id: 'old-human', accountId: 'coach-2', username: 'another', clubId: 'club-2', clubName: '光华', text: '欢迎 @old_reply_user！@普通正文' }
+    fs.writeFileSync(path.join(first.dir, 'chat.json'), JSON.stringify([oldReply, oldHuman]))
     const restarted = await start(undefined, first.dir)
     const { messages } = await (await fetch(`${restarted.base}/api/chat`)).json() as { messages: ChatMessage[] }
     expect(messages).toEqual([{
       ...oldReply, text: `@${game.clubName} 原来的回答。`,
-      mentions: [{ accountId: user.id, username: user.username, clubName: game.clubName }],
+      mentions: [{ accountId: user.id, clubName: game.clubName }],
+    }, {
+      ...oldHuman, text: `欢迎 @${game.clubName}！@普通正文`, mentions: [{ accountId: user.id, clubName: game.clubName }],
     }])
   })
 

@@ -7,6 +7,7 @@ import { setGame, ui } from '../src/ui/state.ts'
 import { renderSeason } from '../src/ui/screens/season.ts'
 import { renderWorld } from '../src/ui/screens/world.ts'
 import { leaderPanels } from '../src/ui/leaderboard.ts'
+import { renderRankTrendChart } from '../src/ui/rank-chart.ts'
 
 describe('联赛排名变化轨迹与世界页历史比赛记录', () => {
   it('射手榜和助攻榜使用所选联赛的名称，包括联机公开数据', () => {
@@ -61,6 +62,17 @@ describe('联赛排名变化轨迹与世界页历史比赛记录', () => {
     expect(trend.worstRank).toBe(4)
     expect(trend.deltaFromPrev).toBe(1)
     expect(latestPlayedRound(fixtures)).toBe(4)
+  })
+
+  it('双区精英排名图只把第 1 名标为直升，第 2 名单独标为跨区比较', () => {
+    const teamIds = Array.from({ length: 20 }, (_, i) => `t${i + 1}`)
+    const trend = computeTeamRankTrend({ teamId: teamIds[0], teamIds, fixtures: [] })
+    const html = renderRankTrendChart(trend, { tier: 'division1', dualD1: true })
+    expect(html).toContain('第 1 名直升')
+    expect(html).toContain('第 2 名跨区比较')
+    expect(html).toContain('class="rank-zone promote"')
+    expect(html).toContain('class="rank-zone playoff"')
+    expect(html).not.toContain('前 3 名直升')
   })
 
   it('赛季页渲染己队排名变化折线图，世界页渲染各级联赛比赛记录与选中球队排名折线图', () => {

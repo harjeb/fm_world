@@ -6,6 +6,7 @@
  * 以及「精彩集锦」自动连播关键镜头。这里不判定任何结果，只推进和绘制。
  */
 import type { CommentaryEntry, MatchRecord } from '../game/types.ts'
+import type { CommentaryTeamNames } from '../game/match/commentary.ts'
 import type { MatchState } from '../game/match/types.ts'
 import { isPesState, PesEngine } from '../game/pes/engine.ts'
 import { displayClock, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS, MATCH_DISPLAY_SECONDS } from '../game/match/time.ts'
@@ -43,7 +44,7 @@ type ReplayHooks = {
   /** 整页重绘（按钮文字、载入完成）。 */
   refresh(): void
   /** 把最近的文字直播渲染成 HTML（复用复盘页的行样式）。 */
-  feed(entries: CommentaryEntry[], durationSeconds: number): string
+  feed(entries: CommentaryEntry[], durationSeconds: number, names: CommentaryTeamNames): string
 }
 let hooks: ReplayHooks | null = null
 export function setReplay2DHooks(next: ReplayHooks): void {
@@ -184,7 +185,7 @@ function syncDom(sim: PesEngine): void {
   if (commentary.length !== replay2d.feedCount) {
     replay2d.feedCount = commentary.length
     const feed = document.querySelector<HTMLElement>('[data-rp-feed]')
-    if (feed && hooks) feed.innerHTML = hooks.feed(commentary.slice(-FEED_LINES).reverse(), replay2d.duration)
+    if (feed && hooks) feed.innerHTML = hooks.feed(commentary.slice(-FEED_LINES).reverse(), replay2d.duration, { homeName: sim.state.teams[0].name, awayName: sim.state.teams[1].name })
   }
 }
 
@@ -460,6 +461,6 @@ export function renderReplay2D(record: MatchRecord): string {
       </div>
     </div>
     ${chipsHtml}
-    <div class="event-log commentary-log rp-feed" data-rp-feed>${hooks ? hooks.feed(feed, duration) : ''}</div>
+    <div class="event-log commentary-log rp-feed" data-rp-feed>${hooks ? hooks.feed(feed, duration, record) : ''}</div>
   `, { className: 'replay2d-panel', aside: `<span class="muted small">${record.hasReplay ? '服务器保存的开球状态' : '本场开球快照'} · 与公布的比分一致</span>` })
 }

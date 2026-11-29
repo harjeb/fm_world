@@ -203,6 +203,7 @@ export function renderMatch(): string {
   const state = engine.state
   const home = state.teams[0]
   const away = state.teams[1]
+  const names = { homeName: home.name, awayName: away.name }
   const homeStats = state.stats.home
   const awayStats = state.stats.away
   const active = game.activeMatch
@@ -261,7 +262,7 @@ export function renderMatch(): string {
             ${panel('场上球员', `<div class="status-grid">${playerStatusTable(mine, mine.name, mineKit, true, state.clock)}${playerStatusTable(theirs, theirs.name, theirKit, false, state.clock)}</div>`)}
           </div>
         </div>
-        ${panel('文字直播', `<div class="event-log live commentary-log">${state.commentary ? state.commentary.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds)).join('') : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds)).join('')}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">${state.commentary ? '全部已发生事件' : '旧存档 · 仅日志'}</span>` })}
+        ${panel('文字直播', `<div class="event-log live commentary-log">${state.commentary ? state.commentary.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('') : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">${state.commentary ? '全部已发生事件' : '旧存档 · 仅日志'}</span>` })}
       </div>
     </div>
   `

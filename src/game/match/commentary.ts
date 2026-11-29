@@ -40,10 +40,24 @@ export function commentPossession(state: MatchState, carrier: MatchPlayerState):
   add(state, { clock: Math.floor(state.clock * 10) / 10, half: state.half, type: 'info', team: carrier.side, text: options[hashString(`${state.seed}:context:${state.step}`) % options.length] })
 }
 
+export type CommentaryTeamNames = { homeName: string; awayName: string }
+
+/** 以事件归属方为准，不能按视角或比分猜是哪队在调整。旧播报也可复用，不重复加前缀。 */
+export function tacticCommentaryText(entry: Pick<MatchLogEntry, 'type' | 'team' | 'text'>, names?: CommentaryTeamNames): string {
+  if (entry.type !== 'tactic' || entry.team === 'none' || !names) return entry.text
+  const name = entry.team === 'home' ? names.homeName : names.awayName
+  if (!name || entry.text.startsWith(`${name}教练`) || entry.text.startsWith(`${name}：`)) return entry.text
+  return entry.text.startsWith('教练') ? `${name}${entry.text}` : `${name}：${entry.text}`
+}
+
+function textForLog(state: MatchState, entry: MatchLogEntry): string {
+  return entry.type === 'tactic' ? tacticCommentaryText(entry, { homeName: state.teams[0].name, awayName: state.teams[1].name }) : entry.text
+}
+
 export function commentLog(state: MatchState, entry: MatchLogEntry): void {
   const options = prefixes[entry.type]
   const prefix = options ? options[hashString(`${state.seed}:commentary:${entry.seq}`) % options.length] : ''
-  add(state, { clock: entry.clock, half: entry.half, type: entry.type, team: entry.team, text: `${prefix}${entry.text}` })
+  add(state, { clock: entry.clock, half: entry.half, type: entry.type, team: entry.team, text: `${prefix}${textForLog(state, entry)}` })
 }
 
 /** Older active saves have a complete log but no commentary snapshots. */
@@ -55,6 +69,6 @@ export function restoreCommentary(state: MatchState): void {
     if (entry.type === 'goal' && entry.team !== 'none') score[entry.team]++
     const shootout = entry.type === 'penalty' ? /点球大战\s*(\d+)\s*:\s*(\d+)/.exec(entry.text) : null
     if (shootout) shootoutScore = { home: Number(shootout[1]), away: Number(shootout[2]) }
-    return { seq: index + 1, clock: entry.clock, half: entry.half, type: entry.type, team: entry.team, text: entry.text, score: { ...score }, ...(shootoutScore ? { shootoutScore: { ...shootoutScore } } : {}) }
+    return { seq: index + 1, clock: entry.clock, half: entry.half, type: entry.type, team: entry.team, text: textForLog(state, entry), score: { ...score }, ...(shootoutScore ? { shootoutScore: { ...shootoutScore } } : {}) }
   })
 }

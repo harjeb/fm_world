@@ -309,7 +309,7 @@ function exchangeLineup(game: GameState, playerId: string): Lineup {
   return validateLineup(game.roster, lineup).valid ? lineup : game.lineup
 }
 
-function simulateTrainingExchange(game: GameState, session: TrainingSession): TrainingExchange {
+function simulateTrainingExchange(game: GameState, session: TrainingSession, now: number): TrainingExchange {
   const week = trainingDate(session.action + 1).week
   const scheduleSeed = session.scheduleSeed ?? session.seed
   // 交流赛用当前保存的首发（各自当前装备的属性）；培养中的球员一定上场，不在首发就顶替同位置最弱的人。
@@ -326,7 +326,7 @@ function simulateTrainingExchange(game: GameState, session: TrainingSession): Tr
     { tacticsStage: game.economy?.tactics ?? 1 },
   )
   if (game.autoSubs) home.autoSubs = structuredClone(game.autoSubs)
-  withChemistry(home, game.chemistry, Date.now(), game.season.gameDayMs)
+  withChemistry(home, game.chemistry, now, game.season.gameDayMs)
   const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent), knockout: false })
   const score = engine.simulate().score
   return { week, opponentId: opponent.id, opponentName: opponent.name, ownRating: Math.round(ownRating), opponentRating: Math.round(picked.rating), homeScore: score.home, awayScore: score.away, result: score.home > score.away ? 'win' : score.home < score.away ? 'loss' : 'draw' }
@@ -357,7 +357,7 @@ export function trainingAction(game: GameState, playerId: string, request: Train
   let exchange: TrainingExchange | undefined
   if (request.kind === 'activity' && request.activityId === 'exchange') {
     try {
-      exchange = simulateTrainingExchange(game, game.training[playerId])
+      exchange = simulateTrainingExchange(game, game.training[playerId], now)
     } catch (error) {
       return { ok: false, error: `交流赛无法进行：${error instanceof Error ? error.message : String(error)}`, completed: false }
     }
@@ -698,17 +698,19 @@ function autoEventOption(session: TrainingSession, event: EventDef, weights: Aut
   return best
 }
 
+type AutoTrainingStepOptions = { preferEquippedBooks?: boolean; now?: number; persist?: boolean }
+
 /**
  * 自动培养一步：没有进行中的培养就先开始一轮；有待处理事件就按目标收益选一个（批量优先尝试技能书）；
  * 否则结合当前失败率与剩余回合判断休息或挑选收益最高的项目执行。
  */
-export function autoTrainingStep(game: GameState, playerId: string, { preferEquippedBooks = false, persist = true }: { preferEquippedBooks?: boolean; persist?: boolean } = {}): AutoTrainingStepResult {
+export function autoTrainingStep(game: GameState, playerId: string, { preferEquippedBooks = false, now = Date.now(), persist = true }: AutoTrainingStepOptions = {}): AutoTrainingStepResult {
   const player = game.roster.find((item) => item.id === playerId)
   if (!player) return { ok: false, error: '球员不存在', completed: false, kind: 'done' }
   let session = game.training[playerId]
   if (session?.completed) return { ok: true, completed: true, kind: 'done', label: '本轮培养已完成' }
   if (!session) {
-    const started = startTraining(game, playerId, undefined, undefined, 0, persist)
+    const started = startTraining(game, playerId, undefined, undefined, 0, persist, now)
     if (!started.ok) return { ok: false, error: started.error ?? '无法开始培养', completed: false, kind: 'start' }
     session = game.training[playerId]
     return { ok: true, completed: false, kind: 'start', label: '开始新一轮培养' }
@@ -744,7 +746,7 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
     if (activity.cost !== undefined && session.fatigue + trainingFatigueCost(session, activity.cost) > 100) {
       activity = options.find((item) => item.id === 'rest') ?? options.find((item) => item.id === 'mentor') ?? activity
     }
-    const result = trainingAction(game, playerId, { kind: 'activity', activityId: activity.id }, undefined, persist)
+    const result = trainingAction(game, playerId, { kind: 'activity', activityId: activity.id }, now, persist)
     if (!result.ok) return { ok: false, error: result.error ?? '自动训练失败', completed: false, kind: 'action' }
     return { ok: true, completed: result.completed, kind: 'action', label: activity.label }
   }
@@ -754,16 +756,16 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
   const drillCost = trainingFatigueCost(session, 12)
   const needRest = session.fatigue + drillCost > 100 || (remaining > 1 && failureChance(100 - session.fatigue) > 0)
   const request: TrainingRequest = needRest || !top ? { kind: 'rest' } : { kind: 'drill', attr: top.key }
-  const result = trainingAction(game, playerId, request, undefined, persist)
+  const result = trainingAction(game, playerId, request, now, persist)
   if (!result.ok) return { ok: false, error: result.error ?? '自动训练失败', completed: false, kind: 'action' }
   return { ok: true, completed: result.completed, kind: 'action', label: request.kind === 'drill' ? `专项训练 · ${attrLabel(request.attr)}` : '休息' }
 }
 
 /** 连续自动培养，直到本轮结束或用完步数（默认 120 步，足够跑完第 3 赛季 50 时段加事件）。 */
-export function runAutoTraining(game: GameState, playerId: string, maxSteps = 120): AutoTrainingRunResult {
+export function runAutoTraining(game: GameState, playerId: string, maxSteps = 120, options?: AutoTrainingStepOptions): AutoTrainingRunResult {
   let steps = 0
   for (let guard = 0; guard < maxSteps; guard++) {
-    const step = autoTrainingStep(game, playerId)
+    const step = autoTrainingStep(game, playerId, options)
     steps++
     if (!step.ok) return { ok: false, steps, error: step.error, completed: step.completed }
     if (step.completed) return { ok: true, steps, completed: true }

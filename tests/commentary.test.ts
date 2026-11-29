@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { changeMatchTactics, makeSubstitution, restoreActiveEngine, startLeague } from '../src/game/actions.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
+import { commentLog } from '../src/game/match/commentary.ts'
+import { renderCommentary } from '../src/ui/screens/review.ts'
 import { MATCH_TACTICS } from '../src/game/match/management.ts'
 import { createMatchRecord } from '../src/game/match/setup.ts'
 import { chooseShotFoot, chooseShotTarget } from '../src/game/match/shooting.ts'
@@ -179,6 +181,20 @@ describe('文字直播与进球', () => {
     }
   })
 
+  it('临场战术播报按事件归属标球队名，旧播报显示时可补齐且不重复', () => {
+    const state = match(9).state
+    state.score = { home: 6, away: 0 }
+    const entry = { seq: 1, clock: 400, half: 2 as const, type: 'tactic' as const, team: 'away' as const, text: '教练临场调整：放慢节奏。' }
+    commentLog(state, entry)
+    const latest = state.commentary!.at(-1)!
+    expect(latest.text).toBe('客队教练临场调整：放慢节奏。')
+    const names = { homeName: '主队', awayName: '客队' }
+    expect(renderCommentary(latest, 600, names)).not.toContain('客队客队')
+    expect(renderCommentary({ ...latest, text: entry.text }, 600, names)).toContain('客队教练临场调整')
+    commentLog(state, { ...entry, team: 'home', text: '触发赛前预案「控球」。' })
+    expect(state.commentary!.at(-1)!.text).toBe('主队：触发赛前预案「控球」。')
+  })
+
   it('玩家客场时，教练操作及事件归属客队而非对手', () => {
     const game = createInitialGame(1)
     startLeague(game)
@@ -190,6 +206,7 @@ describe('文字直播与进球', () => {
     expect(engine.getTeam('home').tactics).toEqual(before)
     expect(engine.state.commentary!.at(-1)!.team).toBe('away')
     const own = engine.getTeam('away')
+    expect(engine.state.commentary!.at(-1)!.text).toContain(`${own.name}教练调整战术`)
     const pair = own.players.flatMap((out) => engine.availableBench('away').filter((input) => input.positions[out.position] > 0).map((input) => ({ out, input })))[0]
     expect(pair).toBeDefined()
     expect(makeSubstitution(game, engine, pair.out.id, pair.input.id).ok).toBe(true)

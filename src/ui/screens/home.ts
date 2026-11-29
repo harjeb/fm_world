@@ -12,8 +12,9 @@ import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, emptyState, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
 import { isHighOffer } from '../../game/transfers.ts'
-import { countdownText, cupRoundLabel, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, shortName } from '../format.ts'
+import { countdownText, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
 import { game, ui } from '../state.ts'
+import { worldLeagueZones } from '../league-zones.ts'
 import type { IconName } from '../icons.ts'
 import type { MatchRecord } from '../../game/types.ts'
 
@@ -123,7 +124,7 @@ function nextMatchPanel(): string {
   const startButton = !isOnlineMode() && !cupFirst && fixture.round === season.round
     ? `<button class="btn primary nm-go" data-action="start-league">${icon('play', 14)}跳至比赛日</button>` : ''
   const cupRoundText = cupFirst
-    ? cupRoundLabel(cup!.fixture.round, cup!.cup.dates.length, !cup!.cup.groups?.length && (cup!.cup.rounds[0]?.byes.length ?? 0) > 0, cup!.fixture.stage, cup!.fixture.leg, cup!.cup.id)
+    ? seasonCupRoundLabel(cup!.cup, cup!.fixture)
     : `第 ${fixture.round} 轮`
   return panel('下一轮预告', `<div class="nm-stack" data-next-round="${fixture.round}"><div class="nm-body">
       ${nextMatchSide(fixture.homeId, 'left', homeIsMe)}
@@ -158,7 +159,7 @@ function tablePanel(): string {
   const myIndex = Math.max(0, table.findIndex((row) => row.teamId === PLAYER_TEAM_ID))
   const span = 12
   const from = Math.max(0, Math.min(myIndex - 5, table.length - span))
-  return panel('积分榜', leagueTable(table, { tier: game.season.tier, fixtures: game.season.fixtures, compact: true, window: { from, to: from + span } }), {
+  return panel('积分榜', leagueTable(table, { tier: game.season.tier, ...worldLeagueZones(game.world), fixtures: game.season.fixtures, compact: true, window: { from, to: from + span } }), {
     flush: true,
     aside: `<button class="link" data-nav="season">完整榜单 ${icon('right', 12)}</button>`,
     className: 'span-4',

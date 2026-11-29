@@ -68,7 +68,7 @@ import {
 } from '../game/batch-training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearStarter, findTacticPreset, movePlayer, presetNameError, saveTacticPreset, type LineupTarget } from '../game/squad.ts'
-import { chatMentionDraft, isChatUsername } from '../game/chat-mentions.ts'
+import { CHAT_ASSISTANT_NAME, chatMentionDraft, isChatClubMentionName } from '../game/chat-mentions.ts'
 import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
 import { DETAILED_POSITION_LABELS } from '../game/detailed-positions.ts'
@@ -866,40 +866,54 @@ function uniqueImportedPresetName(lineup: Lineup, rawBase: string): string {
 
 let chatMentionTimer: ReturnType<typeof setTimeout> | undefined
 let chatMentionRequest: AbortController | undefined
+let lastMentionedClub: string | undefined
 
 function setChatMentionQuery(query: string | null): void {
   if (query === ui.chatMentionQuery) return
   ui.chatMentionQuery = query
-  chatState.mentionUsers = []
+  chatState.mentionClubs = []
   chatMentionRequest?.abort()
   clearTimeout(chatMentionTimer)
   render()
-  if (!query) return
+  if (query === null) return
   const req = new AbortController()
   chatMentionRequest = req
   chatMentionTimer = setTimeout(async () => {
     try {
-      const users = await searchChatMentionsOnline(query, req.signal)
+      const clubs = await searchChatMentionsOnline(query, req.signal)
       if (!req.signal.aborted && ui.chatOpen && ui.chatMentionQuery === query) {
-        chatState.mentionUsers = users
+        chatState.mentionClubs = clubs
         render()
       }
     } catch { /* Recent speakers can still be mentioned if search is unavailable. */ }
   }, 170)
 }
 
-function insertChatMention(username?: string): void {
+function activeChatMentionDraft(input: HTMLInputElement) {
+  if (!/[@＠]/u.test(input.value)) return null
+  const names = [
+    CHAT_ASSISTANT_NAME,
+    ...(lastMentionedClub ? [lastMentionedClub] : []),
+    ...chatState.mentionClubs,
+    ...chatState.messages.map(message => message.clubName),
+    ...(publicWorld?.clubs.filter(club => club.managed).map(club => club.name) ?? []),
+  ]
+  return chatMentionDraft(input.value, input.selectionStart ?? input.value.length, names)
+}
+
+function insertChatMention(clubName?: string): void {
   const input = document.getElementById('chat-input') as HTMLInputElement | null
-  if (!input || input.disabled || (username !== undefined && !isChatUsername(username))) return
+  if (!input || input.disabled || (clubName !== undefined && !isChatClubMentionName(clubName))) return
   const start = input.selectionStart ?? input.value.length
-  const token = chatMentionDraft(input.value, start)
+  const token = activeChatMentionDraft(input)
   const from = token?.start ?? start
   const to = token?.end ?? input.selectionEnd ?? start
   const prefix = !token && from > 0 && !/\s/u.test(input.value[from - 1]) ? ' ' : ''
-  const value = `${prefix}@${username ? `${username} ` : ''}`
+  const value = `${prefix}@${clubName ? `${clubName} ` : ''}`
   if (input.value.length + value.length - (to - from) > input.maxLength) return
   input.setRangeText(value, from, to, 'end')
-  setChatMentionQuery(username ? null : '')
+  lastMentionedClub = clubName
+  setChatMentionQuery(clubName ? null : '')
   input.focus()
 }
 
@@ -4676,7 +4690,7 @@ document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
   if (target.id === 'chat-input') {
-    if (!(event as InputEvent).isComposing) setChatMentionQuery(chatMentionDraft(target.value, target.selectionStart ?? target.value.length)?.query ?? null)
+    if (!(event as InputEvent).isComposing) setChatMentionQuery(activeChatMentionDraft(target)?.query ?? null)
     return
   }
   if (target.id === 'board-budget-slider') {
@@ -4902,7 +4916,7 @@ window.addEventListener('beforeunload', () => {
 setLeagueClock(serverNow)
 setReplay2DHooks({
   refresh: () => render(),
-  feed: (entries, durationSeconds) => entries.map((entry) => renderCommentary(entry, durationSeconds)).join(''),
+  feed: (entries, durationSeconds, names) => entries.map((entry) => renderCommentary(entry, durationSeconds, names)).join(''),
 })
 setPesViewHooks({
   refresh: () => render(),

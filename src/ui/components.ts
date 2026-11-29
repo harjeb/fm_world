@@ -1,4 +1,4 @@
-import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TierId, TraitId } from '../game/types.ts'
+import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TraitId } from '../game/types.ts'
 import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue } from '../game/detailed-positions.ts'
@@ -20,6 +20,7 @@ import { latestRoundRankChanges } from '../game/standings-history.ts'
 import { isOnlineMode, marketState, onlineState, publicWorld } from '../online.ts'
 import { esc, playerCA, positionClass, positionLabel, skillName, traitName } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
+import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
 import { icon } from './icons.ts'
 import { game, ui } from './state.ts'
 
@@ -635,26 +636,32 @@ export function recordResult(result: 'win' | 'draw' | 'loss'): FormResult {
 
 type Zone = 'champion' | 'legend' | 'promote' | 'playoff' | 'cup' | 'relegate' | ''
 
-function tableZone(tier: TierId | undefined, index: number, total: number): Zone {
+function tableZone({ tier, dualD1, division2Zones = 2 }: LeagueZoneOptions, index: number, total: number): Zone {
   if (tier === 'champions') return index === 0 ? 'champion' : index < 4 ? 'legend' : index >= total - 3 ? 'relegate' : ''
-  if (tier === 'division1') return index < 3 ? 'promote' : index < 8 ? 'cup' : index >= total - 3 ? 'relegate' : ''
-  if (tier === 'division2') return index < 3 ? 'playoff' : index < 8 ? 'cup' : ''
+  if (tier === 'division1') {
+    if (index < directPromotionRanks(dualD1)) return 'promote'
+    if (dualD1 && index === 1) return 'playoff'
+    return index < (dualD1 ? 4 : 8) ? 'cup' : index >= total - 3 ? 'relegate' : ''
+  }
+  if (tier === 'division2') return index < promotionCupRankLimit(division2Zones) ? 'playoff' : division2Zones <= 4 && index < 8 ? 'cup' : ''
   return ''
 }
 
-function zoneLegend(tier: TierId | undefined): string {
+function zoneLegend({ tier, dualD1, division2Zones = 2 }: LeagueZoneOptions): string {
   const items: [Zone, string][] = tier === 'champions'
     ? [['champion', '冠军 · 传奇杯'], ['legend', '传奇杯资格（前 4）'], ['relegate', '降入精英联赛']]
     : tier === 'division1'
-      ? [['promote', '直升冠军联赛（前 3）'], ['cup', '星联杯区（第 6 轮前 8）'], ['relegate', '降入先锋联赛']]
+      ? dualD1
+        ? [['promote', '直升冠军联赛（第 1）'], ['playoff', '两区第 2 名比较成绩（取 1 队）'], ['cup', '星联杯区（第 6 轮各区前 4）'], ['relegate', '降入先锋联赛']]
+        : [['promote', '直升冠军联赛（单区前 3）'], ['cup', '星联杯区（第 6 轮前 8）'], ['relegate', '降入先锋联赛']]
       : tier === 'division2'
-        ? [['playoff', '升级杯区（前 3）'], ['cup', '社区杯区（第 6 轮前 8）']]
+        ? [['playoff', promotionCupZoneLabel(division2Zones)], ['cup', division2Zones > 4 ? '社区杯资格按第 6 轮全先锋总榜取前 32' : '社区杯区（第 6 轮前 8）']]
         : []
   if (items.length === 0) return ''
   return `<div class="legend table-legend">${items.map(([zone, label]) => `<span class="legend-item"><i class="swatch zone-${zone}"></i>${label}</span>`).join('')}</div>`
 }
 
-export function leagueTable(rows: SeasonTableRow[], options: { tier?: TierId; fixtures?: Fixture[]; compact?: boolean; window?: { from: number; to: number }; browseClubs?: boolean; clubLabels?: Record<string, { name: string; color: string }>; ratings?: Map<string, number> } = {}): string {
+export function leagueTable(rows: SeasonTableRow[], options: LeagueZoneOptions & { fixtures?: Fixture[]; compact?: boolean; window?: { from: number; to: number }; browseClubs?: boolean; clubLabels?: Record<string, { name: string; color: string }>; ratings?: Map<string, number> } = {}): string {
   const from = options.window?.from ?? 0
   const to = options.window?.to ?? rows.length
   const shown = rows.slice(from, to)
@@ -667,7 +674,7 @@ export function leagueTable(rows: SeasonTableRow[], options: { tier?: TierId; fi
   const body = shown.map((row, offset) => {
     const index = from + offset
     const diff = row.gf - row.ga
-    const zone = tableZone(options.tier, index, rows.length)
+    const zone = tableZone(options, index, rows.length)
     const cells = options.compact
       ? `<td class="num">${row.played}</td><td class="num">${diff > 0 ? '+' : ''}${diff}</td>`
       : `<td class="num">${row.played}</td><td class="num">${row.won}</td><td class="num">${row.drawn}</td><td class="num">${row.lost}</td><td class="num">${row.gf}</td><td class="num">${row.ga}</td><td class="num">${diff > 0 ? '+' : ''}${diff}</td>`
@@ -683,7 +690,7 @@ export function leagueTable(rows: SeasonTableRow[], options: { tier?: TierId; fi
     const browse = `<button type="button" class="club club-btn${row.teamId === PLAYER_TEAM_ID ? ' own' : ''}" data-club-open="${esc(row.teamId)}" aria-label="查看${esc(look?.name ?? row.teamId)}球员">${crest(look ?? clubLook(row.teamId))}<span class="${nameCls}"${legendAttrs}>${esc(look?.name ?? clubLook(row.teamId).name)}</span>${clubCrossTrophy(row.teamId)}${humanMark(row.teamId)}</button>`
     return `<tr class="${row.teamId === PLAYER_TEAM_ID ? 'me' : ''}"><td class="num rank ${zone ? `zone-${zone}` : ''}">${index + 1}</td><td>${rankChange}${browse}</td>${cells}${options.ratings ? `<td class="num dim">${Math.round(options.ratings.get(row.teamId) ?? 0) || ''}</td>` : ''}<td class="num strong">${row.points}</td>${form}</tr>`
   }).join('')
-  return `<div class="table-scroll"><table class="dt league"><thead><tr>${head.replace('<th class="num">分</th>', `${ratingHead}<th class="num">分</th>`)}</tr></thead><tbody>${body}</tbody></table></div>${options.compact ? '' : zoneLegend(options.tier)}`
+  return `<div class="table-scroll"><table class="dt league"><thead><tr>${head.replace('<th class="num">分</th>', `${ratingHead}<th class="num">分</th>`)}</tr></thead><tbody>${body}</tbody></table></div>${options.compact ? '' : zoneLegend(options)}`
 }
 
 export function fixtureRow(fixture: Fixture, options: { pending?: string; highlightTeamId?: string | null; showRound?: boolean } = {}): string {

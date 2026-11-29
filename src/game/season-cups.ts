@@ -56,7 +56,7 @@ export type SeasonCup = {
   rounds: SeasonCupRound[]
   /** 含小组赛赛制（传奇杯 / 升级杯）的分组与积分榜；纯淘汰赛缺省。 */
   groups?: SeasonCupGroup[]
-  /** 升级杯已确定的升级球队（至多 3 支：A/B 组第 1 + 小组第二附加赛胜者）。 */
+  /** 升级杯已确定升入精英联赛的球队；按赛区规模分为 3 席和 6 席。 */
   promotedIds?: string[]
   championId?: string
 }
@@ -541,7 +541,7 @@ export function collectPromotionCupSlots(world: WorldState, now: number, totalRo
  * - 3 席模式（≤3 个二级区且一级单区）：每区第 1 轮空，第 2/3 名踢资格赛 → 2 组循环 + 亚军附加赛决出 3 席；
  * - 6 席模式（≥4 个二级区或一级双区）：凑齐精确 12 支小组赛球队 → A/B/C 3 组 × 4 队完整单循环 + 3 场跨组附加赛决出 6 席。
  */
-export function promotionCupQualifiers(world: WorldState): {
+export function promotionCupQualifiers(world: WorldState, throughRound?: number): {
   champions: string[]
   qualifierPairs: { homeId: string; awayId: string }[]
   entrants: string[]
@@ -557,7 +557,7 @@ export function promotionCupQualifiers(world: WorldState): {
   const entrants: string[] = []
   const tables = d2Zones.map(division => (
     division.clubIds?.length
-      ? computeWorldTable(division.clubIds, division.fixtures, names)
+      ? computeWorldTable(division.clubIds, throughRound === undefined ? division.fixtures : division.fixtures.filter(fixture => fixture.round <= throughRound), names)
       : division.table
   ))
 

@@ -632,7 +632,7 @@ export function evaluateAICoachTactics(
       inst,
       0.62,
       1.05,
-      '教练临场调整：两球落后，提前前压阵型加快反击推进！',
+      '教练临场调整：落后至少两球，提前前压阵型加快反击推进！',
     )
   }
 
@@ -652,7 +652,7 @@ export function evaluateAICoachTactics(
       inst,
       0.38,
       0.88,
-      '教练临场调整：两球优势在握，放慢节奏稳控球权节省体能。',
+      '教练临场调整：领先至少两球，放慢节奏稳控球权节省体能。',
     )
   }
 

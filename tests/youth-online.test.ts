@@ -107,6 +107,17 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   expect((await get()).game.roster.some(p => p.id === releasedId)).toBe(false)
   const market = await (await fetch(`${base}/api/market`)).json() as { pool: GameState['roster'] }
   expect(market.pool.find(p => p.id === releasedId)).toMatchObject({ releasedToMarket: true, youthOrigin: { promotedAt: now } })
+
+  state = await get()
+  expect((await youth({ action: 'promote', playerId: ids[3] })).status).toBe(200)
+  const { token: agentToken } = await (await post('/api/agent/token', {})).json() as { token: string }
+  const agentRelease = await fetch(`${base}/api/agent/action`, {
+    method: 'POST',
+    headers: { ...headers, Authorization: `Bearer ${agentToken}` },
+    body: JSON.stringify({ action: 'release_player', playerId: ids[3] }),
+  })
+  expect(agentRelease.status, await agentRelease.text()).toBe(200)
+  expect((await get()).game.roster.some(p => p.id === ids[3])).toBe(false)
 })
 
 it('联机账号下期青训招募按「下期重点」一次性发放宕机补偿 5★ 即战力，且客户端无法清空账本重领', async () => {

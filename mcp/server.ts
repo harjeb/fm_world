@@ -198,7 +198,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     years: z.number().int().min(3).max(5).optional().describe('新合同年限（3-5 年，须晚于当前到期赛季）；省略时按球员要求年限续约'),
   }, (args) => action('renew_contract', args))
 
-  register('release_player', '解约', '解约球员，球员进入自由市场；阵容至少保留 18 人（一套完整比赛名单）。', {
+  register('release_player', '一线队解约', '解约后球员进入自由市场。青训球员正式提拔后无需等 7 天即可解约；尚在青训营（含临时征召）请用 youth_action。比赛中不可解约，解约后须保留至少 18 人及合法阵容。', {
     playerId: z.string().min(1),
   }, (args) => action('release_player', args))
 
@@ -255,7 +255,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     all: z.boolean().optional().describe('传 true 一键领取当前所有已达成且有奖励的未领成就'),
   }, (args) => action('claim_achievement', args))
 
-  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。buy_guidance 消耗商店碎片，为指定在营球员兑换并立即使用指导；商品见 get_state.shop.youthGuidance。正式提拔永久停止基础成长；解约不返资源。', {
+  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。buy_guidance 消耗商店碎片，为指定在营球员兑换并立即使用指导；商品见 get_state.shop.youthGuidance。正式提拔永久停止基础成长；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
     youth: z.object({
       action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'buy_guidance']),
       playerId: z.string().optional(),
@@ -328,6 +328,16 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     maxSteps: z.number().int().min(1).max(200).optional().describe('最多推进几步，默认 120（足够跑完第 3 赛季 50 时段及事件）'),
   }, (args) => action('run_auto_training', args))
 
+  register('run_batch_training', '批量培养', '按列表顺序执行，每次请求最多 3 轮。接续已有培养，不够精力时跳过；新一轮点数不足会降档。抽到已装备的技能书时默认优先尝试；生成的新卡保留在库存，不自动装备。', {
+    players: z.array(z.object({
+      playerId: z.string().min(1),
+      rounds: z.number().int().min(1).max(3).optional().describe('该球员最多培养多少轮，默认 1；所有球员合计最多 3 轮'),
+      points: z.union([z.literal(0), z.literal(10), z.literal(20), z.literal(30)]).optional().describe('新开一轮投入的培养点，默认 0'),
+      bookKeys: z.array(z.string()).max(5).optional().describe('新开一轮使用并保存的装备书 key；省略则沿用已保存的配置'),
+    })).min(1).max(3).refine(players => players.reduce((sum, player) => sum + (player.rounds ?? 1), 0) <= 3, '每次请求合计最多 3 轮'),
+    recycleBelowCa: z.number().int().min(100).max(2000).optional().describe('仅回收本次新卡中 CA 严格低于此值的卡，不可逆；省略则不自动回收'),
+  }, (args) => action('run_batch_training', args))
+
   register('equip_card', '给球员换卡', '把球员自己的一张球员卡装备到他身上；cardId 为 null 换回原始属性。换卡同步激活该卡携带的培养路线球风烙印（routeId，共 12 条路线、不占 4+2 技能槽、直通 2D 引擎）；比赛进行中不能换，体能、精力、伤病和停赛不受换卡影响。', {
     playerId: z.string(),
     cardId: z.string().nullable().describe('来自 get_state 的 cards[].id；null 表示原始属性'),
@@ -387,7 +397,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
 
   register('get_world', '查看全服世界', '读取全服所有球队（名单、RANK、是否有教练执教、电脑球队设施）以及各分区的积分榜和赛程，和世界页 / 球队详情一致。', {}, () => action('get_world'))
 
-  register('get_chat', '读取全服聊天', '读取最新最多 50 条全服聊天，含教练、俱乐部、文字、时间及可选内嵌分享名片 share（角色卡 kind=card 或比赛战报 kind=match）。', {}, () => action('get_chat'))
+  register('get_chat', '读取全服聊天', '读取最新最多 50 条全服聊天，含教练、俱乐部、文字、时间及可选的分享卡片、@ 提及和小助手跳转链接。', {}, () => action('get_chat'))
 
   const chatShareSchema = z.discriminatedUnion('kind', [
     z.object({
@@ -403,11 +413,19 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
       recordId: z.string().min(1).describe('要分享单粒进球的比赛战报 ID，来自 get_state.matchHistory[].id 或 challengeHistory[].id'),
       goalIndex: z.number().int().min(0).max(29).describe('该场战报第几粒进球（从 0 开始，对应 get_match.record.goalDetails 数组下标）'),
     }),
+    z.object({ kind: z.literal('facilities') }),
+    z.object({ kind: z.literal('book'), bookId: z.string().min(1).max(80), tier: z.enum(['silver', 'gold', 'rainbow']) }),
+    z.object({ kind: z.literal('books') }),
+    z.object({ kind: z.literal('tactics'), presetId: z.string().max(80).nullable().optional() }),
+    z.object({ kind: z.literal('lineup') }),
+    z.object({ kind: z.literal('honors') }),
+    z.object({ kind: z.literal('achievement'), achievementId: z.string().min(1).max(80) }),
+    z.object({ kind: z.literal('youth'), playerId: z.string().min(1).max(80) }),
   ])
 
-  register('send_chat', '发送全服聊天 / 晒卡晒战报晒进球', '发送一条最多 200 字的全服聊天消息，或附带 share 晒出一张角色卡名片 / 一场比赛战报 / 单个进球的 3D 动画卡片（由服务器权威提取公开数据，传 share 时 text 可省略或留空），受发言间隔限制。', {
+  register('send_chat', '发送全服聊天或分享卡片', '支持 @球队名 和 @小助手；可附战报、首发或战术卡请小助手分析，回复异步进入聊天记录。分享内容从账号存档提取公开数据，受发言间隔限制。', {
     text: z.string().max(200).optional().describe('聊天文字（最多 200 字）；不传 share 时必填非空，传 share 时可省略自动配默认文案'),
-    share: chatShareSchema.optional().describe('可选：晒角色卡（{kind:"card",cardId}）、晒战报（{kind:"match",recordId}）或晒单个 3D 进球（{kind:"goal",recordId,goalIndex}）'),
+    share: chatShareSchema.optional().describe('可分享角色卡、战报、进球、设施、单本技能书、书库、战术、首发、荣誉、单项成就或在营青训球员'),
   }, (args) => action('send_chat', args))
 
   register('rename_club', '俱乐部改名', '联机时修改俱乐部名字：最多 8 个字，不能和全服已有球队（AI 球队或其他教练的球队）重名；比赛进行中不能改。', {

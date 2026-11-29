@@ -40,6 +40,7 @@ describe('Agent API 和手动界面能做的事一致', () => {
     expect(player.contract).toMatchObject({ wage: expect.any(Number), expiresSeason: expect.any(Number) })
     expect(typeof game.market.transferWindowOpen).toBe('boolean')
     expect(game.market.clubOffers.length).toBeGreaterThan(0)
+    expect(game.lineupAnalysis.matchup).toMatchObject({ formation: expect.any(String), style: expect.any(String), advice: expect.any(String) })
     // 本联赛 AI 球队的全部球员，每人带俱乐部态度和要价（非卖品为 null）
     expect(game.market.clubOffers.length).toBeGreaterThan(18)
     for (const offer of game.market.clubOffers) {
@@ -147,6 +148,23 @@ describe('Agent API 和手动界面能做的事一致', () => {
     expect(run.body.result.steps.length).toBeLessThanOrEqual(4)
     const session = run.body.game.trainingSessions.find((item: any) => item.playerId === playerId)
     expect(session.autoTraining.mode).toBe('max')
+  })
+
+  it('Agent HTTP 批量培养并把新卡留在库存', async () => {
+    const { action, state } = await setup()
+    const before = await state()
+    const player = before.roster.find((item: any) => item.energy >= 30)
+    expect(player).toBeTruthy()
+    const rejected = await action({ action: 'run_batch_training', players: [{ playerId: player.id, rounds: 4 }] })
+    expect(rejected.status).toBe(400)
+    const trained = await action({ action: 'run_batch_training', players: [{ playerId: player.id, points: 30 }] })
+    expect(trained.status, trained.body.error).toBe(200)
+    expect(trained.body.result.completedRounds).toBe(1)
+    const [round] = trained.body.result.players[0].rounds
+    expect(round).toMatchObject({ pointsSpent: 0, recycled: false })
+    const after = await state()
+    expect(after.cards).toContainEqual(expect.objectContaining({ id: round.cardId, playerId: player.id, equipped: false }))
+    expect(after.trainingSessions.some((item: any) => item.playerId === player.id)).toBe(false)
   })
 
   it('可以约战全服任意一支球队，且 Agent 接口公开 12 条路线目录、助教诊断/高光与战报分享', async () => {

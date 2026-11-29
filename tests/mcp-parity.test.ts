@@ -58,6 +58,35 @@ describe('MCP 与 Agent API 完整同步校验', () => {
     }
   })
 
+  it('透传批量培养和新版聊天分享，并提示一线队可立即解约', async () => {
+    const { client, fetchMock, close } = await connectMcp()
+    try {
+      const { tools } = await client.listTools()
+      expect(tools.find(tool => tool.name === 'release_player')?.description).toContain('无需等 7 天')
+      const batch = { players: [{ playerId: 'p1', rounds: 2, points: 20, bookKeys: ['lg_drill_master:gold'] }, { playerId: 'p2' }], recycleBelowCa: 500 }
+      const shares = [
+        { kind: 'facilities' }, { kind: 'book', bookId: 'lg_drill_master', tier: 'gold' }, { kind: 'books' },
+        { kind: 'tactics', presetId: 'preset-1' }, { kind: 'lineup' }, { kind: 'honors' },
+        { kind: 'achievement', achievementId: 'feat_league_streak_5' }, { kind: 'youth', playerId: 'academy-1' },
+      ]
+      const requests = [
+        { name: 'run_batch_training', arguments: batch },
+        { name: 'release_player', arguments: { playerId: 'academy-2' } },
+        ...shares.map(share => ({ name: 'send_chat', arguments: { text: '@小助手 看看这个', share } })),
+      ]
+      for (const [index, request] of requests.entries()) {
+        expect((await client.callTool(request)).isError).toBeFalsy()
+        const [, init] = fetchMock.mock.calls[index] as unknown as [string, RequestInit]
+        expect(JSON.parse(String(init.body))).toEqual({ action: request.name, ...request.arguments })
+      }
+      const invalid = await client.callTool({ name: 'run_batch_training', arguments: { players: [{ playerId: 'p1', rounds: 3 }, { playerId: 'p2' }] } })
+      expect(invalid.isError).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(requests.length)
+    } finally {
+      await close()
+    }
+  })
+
   it('新增与扩展参数（喊话、成就领取、autoShout、高级自动换人、2000 目标值）均完整透传不被 Zod 吞掉', async () => {
     const { client, fetchMock, close } = await connectMcp()
     try {

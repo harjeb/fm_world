@@ -69,7 +69,7 @@ import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
-import { clubNameError, normalizeClubName } from '../src/game/club-name.ts'
+import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
@@ -108,7 +108,7 @@ import { settleSquadEnergy } from '../src/game/energy.ts'
 import { TRAINING_ENERGY_COST } from '../src/game/training.ts'
 import { SCOUT_LEVELS, startScouting, deleteScoutReport, visibleScoutReports, scoutKeepsOnMarket } from '../src/game/scouting.ts'
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
-import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatMentionQuery, isChatUsername, type ChatMention } from '../src/game/chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
 import { clubLinkMarker } from './chat-assistant-links.ts'
@@ -848,15 +848,30 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const chatMessages: ChatMessage[] = Array.isArray(loadedChat)
     ? loadedChat.filter(isValidChatMessage).slice(-CHAT_HISTORY_LIMIT)
     : []
-  const assistantMentionClub = (account: Account | undefined): string => normalizeChatText(account?.game?.clubName) || '教练'
-  // 旧版小助手回复以用户名开头。恢复历史时只替换这段称呼，保留收件人账号 ID。
+  const accountClubName = (account: Account | undefined): string => normalizeChatText(account?.game?.clubName)
+  // 旧记录只把已确认的 @用户名 改为队名，不把普通正文或伪造的 @ 变成提醒。
+  const historicalChatClubs = new Map(chatMessages.map(message => [message.accountId, message.clubName]))
   for (const message of chatMessages) {
-    const target = message.mentions?.[0]
-    if (message.accountId !== CHAT_ASSISTANT_ID || message.mentions?.length !== 1 || !target || target.clubName) continue
-    const prefix = `@${target.username} `
-    if (!message.text.startsWith(prefix)) continue
-    target.clubName = assistantMentionClub(db.accounts.find(account => account.id === target.accountId))
-    message.text = `@${target.clubName} ${message.text.slice(prefix.length)}`
+    if (!message.mentions?.length) continue
+    const oldNames = new Map<string, string>()
+    for (const target of message.mentions) {
+      if (!target.clubName && target.username) {
+        target.clubName = target.accountId === CHAT_ASSISTANT_ID ? CHAT_ASSISTANT_NAME
+          : accountClubName(db.accounts.find(account => account.id === target.accountId)) || historicalChatClubs.get(target.accountId) || '教练'
+        oldNames.set(chatUsernameKey(target.username), target.clubName)
+      }
+      delete target.username
+    }
+    if (!oldNames.size) continue
+    let end = 0
+    let text = ''
+    for (const token of chatMentionTokens(message.text)) {
+      const name = oldNames.get(chatUsernameKey(token.username))
+      if (!name) continue
+      text += message.text.slice(end, token.start) + `@${name}`
+      end = token.end
+    }
+    message.text = text + message.text.slice(end)
   }
   // 凡在全服聊天发过言或在保留用户名单中的账号，自动把永久保留标记绑定到账号 ID（改名/历史消息滚动后均永不失效）。
   const chattedAccountIds = new Set(chatMessages.map((msg) => msg.accountId).filter(Boolean))
@@ -2125,11 +2140,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     broadcastChatAppend(message)
   }
 
-  function answerChatQuestion(account: Account, text: string, share?: ChatAttachment): string | undefined {
+  function answerChatQuestion(account: Account, text: string, assistantTokens: readonly ChatMentionMatch[], share?: ChatAttachment): string | undefined {
     let question = ''
     let cursor = 0
-    for (const token of chatMentionTokens(text)) {
-      if (!isChatAssistantName(token.username)) continue
+    for (const token of assistantTokens) {
       question += text.slice(cursor, token.start)
       cursor = token.end
     }
@@ -2140,29 +2154,38 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     void result.answer.then(answer => {
       if (closed) return
       const t = now()
-      const clubName = assistantMentionClub(account)
+      const clubName = accountClubName(account) || '教练'
       appendPublicChat({
         id: chatId(t), at: t, accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
         clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7',
         text: `@${clubName} ${answer}`,
-        mentions: [{ accountId: account.id, username: account.username, clubName }],
+        mentions: [{ accountId: account.id, clubName }],
       })
     }).catch(() => { console.warn('无法发布小助手回复。') })
   }
 
-  function resolveChatMentions(text: string): ChatMention[] {
+  function chatMentionClubs(): { accountId: string; clubName: string }[] {
+    return db.accounts.flatMap(account => {
+      if (isVacantSeat(account.id)) return []
+      const clubName = accountClubName(account)
+      return isChatClubMentionName(clubName) && !isChatAssistantName(clubName) ? [{ accountId: account.id, clubName }] : []
+    })
+  }
+
+  function resolveChatMentions(text: string): { mentions: ChatMention[]; assistantTokens: ChatMentionMatch[] } {
+    if (!/[@＠]/u.test(text)) return { mentions: [], assistantTokens: [] }
+    const clubs = new Map(chatMentionClubs().map(club => [club.clubName, club]))
+    const tokens = matchChatMentionNames(text, [CHAT_ASSISTANT_NAME, ...clubs.keys()])
+    const assistantTokens = tokens.filter(token => isChatAssistantName(token.name))
     const found = new Map<string, ChatMention>()
-    // Always include the bot if explicitly asked; unknown names are just text.
-    const usernames = new Set(chatMentionTokens(text).map(token => chatUsernameKey(token.username)))
-    if (usernames.delete(chatUsernameKey(CHAT_ASSISTANT_NAME))) {
-      found.set(CHAT_ASSISTANT_ID, { accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME })
-    }
-    for (const name of usernames) {
+    // 小助手不被前面的普通提及挤掉；未知队名仅作为普通文字。
+    if (assistantTokens.length) found.set(CHAT_ASSISTANT_ID, { accountId: CHAT_ASSISTANT_ID, clubName: CHAT_ASSISTANT_NAME })
+    for (const token of tokens) {
       if (found.size >= CHAT_MENTION_LIMIT) break
-      const target = db.accounts.find(a => !isVacantSeat(a.id) && chatUsernameKey(a.username) === name)
-      if (target) found.set(target.id, { accountId: target.id, username: target.username })
+      const target = clubs.get(token.name)
+      if (target) found.set(target.accountId, target)
     }
-    return [...found.values()]
+    return { mentions: [...found.values()], assistantTokens }
   }
 
   type RestartNotice = { restartAt: number; reason: string; issuedAt: number }
@@ -2315,7 +2338,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return { ok: false, error: '发言太快了，请稍等片刻', status: 429 }
     }
     chatLastSentAt.set(account.id, t)
-    const mentions = resolveChatMentions(valid.text)
+    const { mentions, assistantTokens } = resolveChatMentions(valid.text)
     const message: ChatMessage = {
       id: chatId(t),
       accountId: account.id,
@@ -2333,8 +2356,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
     appendPublicChat(message)
-    const assistantNotice = mentions.some(mention => mention.accountId === CHAT_ASSISTANT_ID)
-      ? answerChatQuestion(account, message.text, share)
+    const assistantNotice = assistantTokens.length
+      ? answerChatQuestion(account, message.text, assistantTokens, share)
       : undefined
     return { ok: true, message, assistantNotice }
   }
@@ -2347,6 +2370,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const name = normalizeClubName(rawName)
     if (name === account.game.clubName) return { ok: true, name }
     const taken = [
+      CHAT_ASSISTANT_NAME,
       ...sharedWorld.world.clubs.filter((club) => club.id !== clubId).flatMap((club) => [club.name, initialClubName(club) ?? club.name]),
       ...Object.entries(sharedWorld.teams ?? {}).filter(([id]) => id !== clubId).map(([, team]) => team.name),
       ...db.accounts.filter((item) => item.id !== account.id && item.game).map((item) => item.game.clubName),
@@ -3977,6 +4001,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(400, { ok: false, error: '阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算', revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'release_player' && !agentAccount.game.activeMatch && liveMatchFor(agentAccount)) {
+          await sendJson(400, { ok: false, error: '比赛进行中不能解约', revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'youth_action') {
           const game = structuredClone(agentAccount.game)
           const outcome = applyYouthAction(game, body.youth, now(), officialLineupLocked(agentAccount, now()) || !!liveMatchFor(agentAccount))
@@ -5111,13 +5139,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (url.pathname === '/api/chat/mentions' && req.method === 'GET') {
-      const query = chatUsernameKey(url.searchParams.get('q') ?? '')
-      if (!query || !isChatMentionQuery(query)) return json(res, 200, { usernames: [] })
-      const usernames = db.accounts
-        .filter(a => a.id !== account.id && !isVacantSeat(a.id) && !isChatAssistantName(a.username) && chatUsernameKey(a.username).startsWith(query))
+      const rawQuery = url.searchParams.get('q') ?? ''
+      if (!isChatMentionQuery(rawQuery)) return json(res, 200, { clubNames: [] })
+      const query = clubNameKey(rawQuery)
+      const clubNames = chatMentionClubs()
+        .filter(club => club.accountId !== account.id && clubNameKey(club.clubName).startsWith(query))
+        .map(club => club.clubName)
+        .sort((a, b) => a.localeCompare(b, 'zh-CN'))
         .slice(0, CHAT_MENTION_SUGGESTIONS)
-        .map(a => a.username)
-      return json(res, 200, { usernames })
+      return json(res, 200, { clubNames })
     }
 
     if (url.pathname === '/api/chat' && req.method === 'POST') {

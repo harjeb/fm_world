@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createOwnerlessWorld, createWorldGameFromWorld } from '../src/game/world.ts'
-import { applySeasonCupPlan, planSeasonCups } from '../src/game/season-cups.ts'
+import { advanceSeasonCup, applySeasonCupPlan, planSeasonCups, seasonCupEntrants } from '../src/game/season-cups.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { game as originalGame, setGame } from '../src/ui/state.ts'
 import { onlineState } from '../src/online.ts'
@@ -23,7 +23,66 @@ function setup() {
   return { game, own }
 }
 
+function entrantsBadge(html: string): string {
+  return html.match(/<span class="sc-entrants-badge[^>]*>[^<]*<\/span>/)?.[0] ?? ''
+}
+
 describe('独立杯赛页', () => {
+  it('暂定名单只随最新完整联赛轮次更新，并显示较上轮的进出球队', () => {
+    const { game } = setup()
+    const world = game.world!
+    delete world.seasonCups
+    for (const division of world.divisions) for (const fixture of division.fixtures) {
+      fixture.played = false
+      delete fixture.score
+    }
+    expect(entrantsBadge(renderSeasonCups(game))).toContain('待首轮结算')
+    const finishRound = (round: number) => {
+      for (const division of world.divisions) for (const fixture of division.fixtures) {
+        if (fixture.round !== round) continue
+        fixture.played = true
+        fixture.score = round === 1 ? { home: 1, away: 0 } : { home: 0, away: 12 }
+      }
+    }
+    finishRound(1)
+    const afterOne = entrantsBadge(renderSeasonCups(game))
+    expect(afterOne).toContain('暂定 16 队')
+    expect(afterOne).toContain('按联赛第 1 轮完整积分榜推算')
+    const early = world.divisions[0].fixtures.find(f => f.round === 2)!
+    early.played = true
+    early.score = { home: 0, away: 12 }
+    expect(entrantsBadge(renderSeasonCups(game))).toBe(afterOne)
+
+    finishRound(2)
+    const afterTwo = entrantsBadge(renderSeasonCups(game))
+    const entered = seasonCupEntrants(world, 2).community.find(id => !seasonCupEntrants(world, 1).community.includes(id))
+    expect(entered).toBeTruthy()
+    expect(afterTwo).toContain('按联赛第 2 轮完整积分榜推算')
+    expect(afterTwo).toContain('本轮进入：')
+    expect(afterTwo).toContain(world.clubs.find(club => club.id === entered)!.name)
+    expect(afterTwo).toContain('本轮跌出：')
+    expect(afterTwo).toContain('第 6 轮后以官方公布为准')
+  })
+
+  it('签表公布后列出实际参赛名单，并在 tooltip 保留已公布的各轮球队', () => {
+    const { game } = setup()
+    const season = game.world!.seasonCups!
+    const cup = season.cups.find(item => item.id === 'community')!
+    const initial = entrantsBadge(renderSeasonCups(game))
+    expect(initial).toContain('当前参赛队伍 · 16 强 16 队')
+    expect(initial).toContain('已公布')
+    expect(initial).not.toContain('暂定')
+    for (const fixture of cup.rounds[0].fixtures) {
+      fixture.played = true
+      fixture.score = { home: 2, away: 1 }
+      fixture.winnerId = fixture.homeId
+    }
+    advanceSeasonCup(cup, season.seasonIndex, season.drawSeed!)
+    const next = entrantsBadge(renderSeasonCups(game))
+    expect(next).toContain('当前参赛队伍 · 四分之一决赛 8 队')
+    expect(next).toContain('16 强 · 16 队：')
+    expect(next).not.toContain('半决赛')
+  })
   it('四项杯赛可切换，树图含真实对阵、球队队徽与执教人像', () => {
     const { game } = setup()
     const html = renderSeasonCups(game, 'community')

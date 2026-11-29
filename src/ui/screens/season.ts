@@ -4,9 +4,10 @@ import { hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/wo
 import { clubRatings } from '../../game/club-rating.ts'
 import { leaderPanels } from '../leaderboard.ts'
 import { renderRankTrendChart } from '../rank-chart.ts'
+import { worldLeagueZones } from '../league-zones.ts'
 import { isOnlineMode, onlineKickoffPending, serverNow } from '../../online.ts'
 import { clubLook, clubName, crest, emptyState, fixtureRow, icon, leagueTable, ownName, pageHead, panel, teamForm, resultPill, tag, type FormResult } from '../components.ts'
-import { cupRoundLabel, esc, kickoffTimeLabel } from '../format.ts'
+import { esc, kickoffTimeLabel, seasonCupRoundLabel } from '../format.ts'
 import { game, ui } from '../state.ts'
 
 function tierNote(): string {
@@ -14,13 +15,13 @@ function tierNote(): string {
   const promoSpots = game.world ? promotionSpotCount(game.world) : 3
   if (game.season.tier === 'division2') {
     return promoSpots === 6
-      ? '先锋升级杯（6 席方案）：首轮资格赛决出 12 强，分 A/B/C 三组踢 3 轮单循环，各组第 1 直接升级，3 场跨组附加赛（A2vB3、B2vC3、C2vA3）胜者升级，共 6 队升入精英联赛。'
+      ? '先锋升级杯（6 席）：按各区最终成绩入围，必要时先踢资格赛。小组头名和跨组附加赛胜者升入精英联赛。'
       : '先锋每个赛区前 3 名进升级杯：各区第 1 轮空，2/3 名先加赛，然后随机分两组打循环，小组第一直接升级，两个小组第二再战决出第 3 个名额。'
   }
   if (game.season.tier === 'division1') {
     return dualD1
-      ? '精英联赛双区（群英区 / 豪强区）第 1 名及成绩更好的第 2 名（共 3 队）升入冠军联赛；两区各自后三名（共 6 队）降入先锋联赛。'
-      : '精英联赛前三升入冠军联赛，后三降入先锋联赛。'
+      ? '精英联赛各区第 1 名直升冠军联赛；两区第 2 名比成绩，择优取 1 队。两区各自后 3 名降入先锋联赛。'
+      : '精英联赛为单区时，前 3 名直升冠军联赛，后 3 名降入先锋联赛。'
   }
   if (game.season.tier === 'champions') return '冠军联赛前四获得下赛季传奇杯资格，后三降入精英联赛。'
   return ''
@@ -38,7 +39,7 @@ type MyFixtureRow = {
   score?: { home: number; away: number }
 }
 
-/** 我的联赛赛程：开赛时间跟赛季日历走，杯赛日的联赛顺延也会反映在 kickoffAt 上。 */
+/** 我的联赛赛程：开赛时间跟赛季日历走，不受杯赛加赛影响。 */
 function myLeagueFixtures(): MyFixtureRow[] {
   return game.season.fixtures.filter((fixture) => fixture.isPlayer).map((fixture) => {
     const home = fixture.homeId === PLAYER_TEAM_ID
@@ -63,7 +64,6 @@ function myCupFixtures(): MyFixtureRow[] {
   if (!world || !cups || world.seasonCupMode !== 1 || cups.seasonIndex !== game.season.index) return []
   const ownId = world.clubs.find((club) => club.id === PLAYER_TEAM_ID)?.squadKey ?? PLAYER_TEAM_ID
   return cups.cups.flatMap((cup) => {
-    const prelim = !cup.groups?.length && (cup.rounds[0]?.byes.length ?? 0) > 0
     return cup.rounds.flatMap((round) => round.fixtures
       .filter((fixture) => fixture.homeId === ownId || fixture.awayId === ownId)
       .map((fixture) => {
@@ -73,7 +73,7 @@ function myCupFixtures(): MyFixtureRow[] {
           kickoffAt: Number.isFinite(fixture.kickoffAt) ? fixture.kickoffAt : cup.dates[round.round - 1] ?? 0,
           competition: cup.name,
           competitionTone: 'info',
-          roundLabel: cupRoundLabel(round.round, cup.dates.length, prelim, round.stage, round.leg, cup.id),
+          roundLabel: seasonCupRoundLabel(cup, round),
           home,
           opponent: home ? fixture.awayId : fixture.homeId,
           played: fixture.played,
@@ -134,6 +134,7 @@ function myRankTrendPanel(divisionLabel: string): string {
     '本赛季排名变化',
     renderRankTrendChart(trend, {
       tier: season.tier,
+      ...worldLeagueZones(game.world),
       color: look.color,
       isPlayer: true,
       clubNames: names,
@@ -167,12 +168,12 @@ export function renderSeason(): string {
     ${pageHead({
       kicker: `第 ${season.index} 赛季 · ${esc(division)}`,
       title: season.finished ? '赛季结束' : `第 ${season.round} / 38 轮`,
-      sub: `20 队双循环：每天北京时间 02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 固定 6 轮（每 4 小时一轮，一周一赛季）；杯赛在 12:00 / 20:00 额外加赛。联赛允许平局，比赛显示 90 分钟（现实约 10 分钟）。${season.finished ? '' : `距下一轮自动结算：${esc(matchdayCountdown(game))}。`}${tierNote()}`,
+      sub: `20 队双循环：每天北京时间 02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 固定 6 轮（每 4 小时一轮，一周一赛季）；杯赛另行排期，联赛不顺延。联赛允许平局，比赛显示 90 分钟（现实约 10 分钟）。${season.finished ? '' : `距下一轮自动结算：${esc(matchdayCountdown(game))}。`}${tierNote()}`,
       actions,
     })}
     ${season.finished ? `<div class="banner ${inPostseason(game) ? 'info' : 'good'}">${icon(inPostseason(game) ? 'clock' : 'star', 18)}<b>${inPostseason(game) ? `赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}` : '赛季结束'}</b><span>冠军：${ownName(teamName(game, season.champion ?? ''), season.champion === PLAYER_TEAM_ID)} · 你的最终排名：第 ${season.playerFinish ?? '—'} 名${inPostseason(game) ? ' · 休整期间可以约友谊赛，升级杯正在进行' : ''}</span></div>` : ''}
     <div class="grid season-grid">
-      ${panel('积分榜', leagueTable(season.table, { tier: season.tier, fixtures: season.fixtures, ratings: clubRatings(game) }), { flush: true })}
+      ${panel('积分榜', leagueTable(season.table, { tier: season.tier, ...worldLeagueZones(game.world), fixtures: season.fixtures, ratings: clubRatings(game) }), { flush: true })}
       <div class="dash-col">
         ${panel(`第 ${viewRound} 轮赛程`, `<div class="fx-list">${roundFixtures.map((item) => fixtureRow(item)).join('') || emptyState('本轮没有比赛。')}</div>
           ${viewRound === season.round && !fixture && !season.finished ? '<p class="hint pad">本轮没有你的比赛，等待服务器结算。</p>' : ''}`, {

@@ -18,8 +18,9 @@ import {
   type ChatSharedTactics,
   type ChatSharedYouth,
 } from '../../game/chat.ts'
-import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatUsername } from '../../game/chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, isChatClubMentionName, matchChatMentionNames } from '../../game/chat-mentions.ts'
 import { cardsOf } from '../../game/cards.ts'
+import { clubNameKey } from '../../game/club-name.ts'
 import { ATTR_META } from '../../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
 import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
@@ -368,15 +369,13 @@ function renderChatText(msg: ChatMessage, me?: string): string {
       : renderAssistantLinks(rest)
   }
   if (!msg.mentions?.length) return esc(msg.text)
-  const target = msg.mentions[0]
-  const resolved = new Map(msg.mentions.map(mention => [chatUsernameKey(mention.username), mention.accountId]))
+  const resolved = new Map(msg.mentions.flatMap(mention => mention.clubName ? [[mention.clubName, mention.accountId] as const] : []))
   let html = ''
   let start = 0
-  for (const token of chatMentionTokens(msg.text)) {
-    const id = resolved.get(chatUsernameKey(token.username))
-    if (!id) continue
+  for (const token of matchChatMentionNames(msg.text, [...resolved.keys()])) {
+    const id = resolved.get(token.name)
     html += esc(msg.text.slice(start, token.start))
-      + `<b class="chat-mention ${id === me ? 'is-me' : ''}">${esc(msg.text.slice(token.start, token.end))}</b>`
+      + `<b class="chat-mention ${id === me ? 'is-me' : ''}">@${esc(token.name)}</b>`
     start = token.end
   }
   return html + esc(msg.text.slice(start))
@@ -385,13 +384,14 @@ function renderChatText(msg: ChatMessage, me?: string): string {
 function renderMentionPicker(): string {
   const query = ui.chatMentionQuery
   if (query === null) return ''
-  const key = chatUsernameKey(query)
-  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id && m.accountId !== CHAT_ASSISTANT_ID).map(m => m.username)
-  const candidates = [...new Map([CHAT_ASSISTANT_NAME, ...chatState.mentionUsers, ...recent]
-    .filter(name => isChatUsername(name) && chatUsernameKey(name).startsWith(key))
-    .map(name => [chatUsernameKey(name), name])).values()].slice(0, CHAT_MENTION_SUGGESTIONS)
-  return `<div class="chat-mentions" role="group" aria-label="提及用户">
-    ${candidates.length ? candidates.map(name => `<button type="button" class="btn small ghost" data-action="chat-mention" data-mention="${esc(name)}">@${esc(name)}${name === CHAT_ASSISTANT_NAME ? ' · 官方' : ''}</button>`).join('') : '<span class="muted small">输入用户名查找</span>'}
+  const key = clubNameKey(query)
+  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id && m.accountId !== CHAT_ASSISTANT_ID).map(m => m.clubName)
+  const candidates = [...new Map([...recent, ...chatState.mentionClubs, CHAT_ASSISTANT_NAME]
+    .filter(name => isChatClubMentionName(name) && clubNameKey(name).startsWith(key))
+    .map(name => [clubNameKey(name), name])).values()]
+  if (candidates.includes(CHAT_ASSISTANT_NAME)) candidates.splice(0, 0, ...candidates.splice(candidates.indexOf(CHAT_ASSISTANT_NAME), 1))
+  return `<div class="chat-mentions" role="group" aria-label="提及球队">
+    ${candidates.length ? candidates.slice(0, CHAT_MENTION_SUGGESTIONS).map(name => `<button type="button" class="btn small ghost" data-action="chat-mention" data-mention="${esc(name)}">@${esc(name)}${name === CHAT_ASSISTANT_NAME ? ' · 官方' : ''}</button>`).join('') : '<span class="muted small">输入球队名查找</span>'}
   </div>`
 }
 
@@ -436,9 +436,9 @@ export function renderChatDrawer(): string {
                     ${assistant ? '' : clubNode}
                     ${assistant
                       ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="向小助手提问">@${esc(CHAT_ASSISTANT_NAME)}</button>`
-                      : !mine && isChatUsername(msg.username)
-                      ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(msg.username)}" title="提及此用户">@${esc(msg.username)}</button>`
-                      : `<span class="chat-user">@${esc(msg.username)}</span>`}
+                      : !mine && isChatClubMentionName(msg.clubName)
+                        ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(msg.clubName)}" title="提及这支球队">@${esc(msg.clubName)}</button>`
+                        : ''}
                     ${assistant ? '<span class="tag">官方</span>' : ''}
                     ${mine ? '<span class="chat-mine-tag">我</span>' : ''}
                     <time class="chat-time num-text">${esc(formatChatTime(msg.at, now))}</time>
@@ -472,9 +472,9 @@ export function renderChatDrawer(): string {
       </div>
       <div class="chat-mention-slot">${renderMentionPicker()}</div>
       <div class="chat-composer">
-        <button type="button" class="btn ghost chat-at-btn" data-action="chat-mention" aria-label="提及用户" ${chatState.sending ? 'disabled' : ''}>@</button>
+        <button type="button" class="btn ghost chat-at-btn" data-action="chat-mention" aria-label="提及球队" ${chatState.sending ? 'disabled' : ''}>@</button>
         <button type="button" class="btn chat-ask-btn" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="点击插入提及；可附战报或首发请小助手分析" ${chatState.sending ? 'disabled' : ''}>@${esc(CHAT_ASSISTANT_NAME)}</button>
-        <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending ? '配一句留言（留空也可直接发送）…' : `输入消息或 @ 用户（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
+        <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending ? '配一句留言（留空也可直接发送）…' : `输入消息或 @ 球队（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
         <button class="btn primary chat-send-btn" data-action="chat-send" ${chatState.sending ? 'disabled' : ''}>${icon('send', 14)}<span>${chatState.sending ? '发送中' : '发送'}</span></button>
       </div>`
 

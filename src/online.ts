@@ -1,7 +1,7 @@
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
-import { isChatUsername } from './game/chat-mentions.ts'
+import { isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { AITeam, Attributes, FacilityId, GameState, MatchRecord, Player, SeasonTableRow, Fixture, TierId, ConferenceId } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
@@ -146,7 +146,7 @@ export const chatState = {
   messages: [] as ChatMessage[],
   unread: 0,
   mentionUnread: 0,
-  mentionUsers: [] as string[],
+  mentionClubs: [] as string[],
   sending: false,
 }
 
@@ -606,7 +606,7 @@ export async function logoutOnline(): Promise<void> {
   onlineState.restartNotice = null
   Object.assign(marketState, { pool: [], auctions: [], log: [], version: 0 })
   clearAITransferMarket()
-  Object.assign(chatState, { messages: [], unread: 0, mentionUnread: 0, mentionUsers: [], sending: false })
+  Object.assign(chatState, { messages: [], unread: 0, mentionUnread: 0, mentionClubs: [], sending: false })
   ++publicWorldRequest
   publicWorld = null
   notify()
@@ -913,9 +913,9 @@ export async function refreshChatOnline(): Promise<void> {
 export async function searchChatMentionsOnline(query: string, signal: AbortSignal): Promise<string[]> {
   if (!isOnlineMode()) return []
   const epoch = sessionEpoch
-  const data = await requestJson<{ usernames: string[] }>(`/api/chat/mentions?q=${encodeURIComponent(query)}`, { signal })
-  if (epoch !== sessionEpoch || !Array.isArray(data.usernames)) return []
-  return data.usernames.filter(name => typeof name === 'string' && isChatUsername(name))
+  const data = await requestJson<{ clubNames: string[] }>(`/api/chat/mentions?q=${encodeURIComponent(query)}`, { signal })
+  if (epoch !== sessionEpoch || !Array.isArray(data.clubNames)) return []
+  return data.clubNames.filter(name => typeof name === 'string' && isChatClubMentionName(name))
 }
 
 export async function sendChatOnline(text: string, share?: ChatShareRequest): Promise<{ message: ChatMessage; assistantNotice?: string }> {

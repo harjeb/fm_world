@@ -1,4 +1,4 @@
-import type { Fixture, TierId } from '../game/types.ts'
+import type { Fixture } from '../game/types.ts'
 import { computeTeamRankTrend, type RankTrendSummary } from '../game/standings-history.ts'
 import { PLAYER_TEAM_ID, teamName } from '../game/season.ts'
 import { worldDivisionLabel } from '../game/world.ts'
@@ -6,6 +6,7 @@ import { onlineState, publicWorld } from '../online.ts'
 import { clubLook, crest, panel, styledClubName, tag } from './components.ts'
 import { esc } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
+import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, worldLeagueZones, type LeagueZoneOptions } from './league-zones.ts'
 import { game } from './state.ts'
 import { isLightTheme } from './theme.ts'
 
@@ -38,8 +39,7 @@ function uniqueSorted(nums: number[]): number[] {
 
 export function renderRankTrendChart(
   trend: RankTrendSummary,
-  options: {
-    tier?: TierId
+  options: LeagueZoneOptions & {
     color?: string
     isPlayer?: boolean
     clubNames?: ReadonlyMap<string, string>
@@ -69,9 +69,9 @@ export function renderRankTrendChart(
   if (options.tier === 'champions') {
     zones = `${bandRect(1, 1, 'champion')}${totalTeams >= 4 ? bandRect(2, 4, 'legend') : ''}${totalTeams >= 6 ? bandRect(totalTeams - 2, totalTeams, 'relegate') : ''}`
   } else if (options.tier === 'division1') {
-    zones = `${bandRect(1, Math.min(3, totalTeams), 'promote')}${totalTeams >= 6 ? bandRect(totalTeams - 2, totalTeams, 'relegate') : ''}`
+    zones = `${bandRect(1, Math.min(directPromotionRanks(options.dualD1), totalTeams), 'promote')}${options.dualD1 ? bandRect(2, 2, 'playoff') : ''}${totalTeams >= 6 ? bandRect(totalTeams - 2, totalTeams, 'relegate') : ''}`
   } else if (options.tier === 'division2') {
-    zones = bandRect(1, Math.min(3, totalTeams), 'playoff')
+    zones = bandRect(1, Math.min(promotionCupRankLimit(options.division2Zones), totalTeams), 'playoff')
   }
 
   const yRanks = uniqueSorted(
@@ -146,9 +146,9 @@ export function renderRankTrendChart(
   const zoneLegend = options.tier === 'champions'
     ? '<span class="legend-item"><i class="swatch zone-champion"></i>榜首争冠</span><span class="legend-item"><i class="swatch zone-legend"></i>前四传奇杯</span><span class="legend-item"><i class="swatch zone-relegate"></i>降级区</span>'
     : options.tier === 'division1'
-      ? '<span class="legend-item"><i class="swatch zone-promote"></i>前三升级区</span><span class="legend-item"><i class="swatch zone-relegate"></i>后三降级区</span>'
+      ? `<span class="legend-item"><i class="swatch zone-promote"></i>${options.dualD1 ? '第 1 名直升' : '单区前 3 名直升'}</span>${options.dualD1 ? '<span class="legend-item"><i class="swatch zone-playoff"></i>第 2 名跨区比较</span>' : ''}<span class="legend-item"><i class="swatch zone-relegate"></i>后三降级区</span>`
       : options.tier === 'division2'
-        ? '<span class="legend-item"><i class="swatch zone-playoff"></i>前三升级杯区</span>'
+        ? `<span class="legend-item"><i class="swatch zone-playoff"></i>${promotionCupZoneLabel(options.division2Zones)}</span>`
         : ''
 
   return `<div class="rank-chart-wrap">
@@ -211,6 +211,8 @@ export function renderClubRankTrendPanel(clubId: string, options: { extraAside?:
       title,
       renderRankTrendChart(trend, {
         tier: division.tier,
+        dualD1: snapshot.divisions.filter(div => div.tier === 'division1').length >= 2,
+        division2Zones: snapshot.divisions.filter(div => div.tier === 'division2').length,
         color,
         isPlayer: targetId === PLAYER_TEAM_ID,
         clubNames: names,
@@ -242,6 +244,7 @@ export function renderClubRankTrendPanel(clubId: string, options: { extraAside?:
       title,
       renderRankTrendChart(trend, {
         tier: division.tier,
+        ...worldLeagueZones(world),
         color: look.color,
         isPlayer: clubId === PLAYER_TEAM_ID,
         clubNames: names,

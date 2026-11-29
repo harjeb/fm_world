@@ -100,6 +100,16 @@ export function cupRoundLabel(round: number, total: number, prelim: boolean, sta
   return `${2 ** (remaining + 1)} 强`
 }
 
+/** 已公布赛季杯轮次，升级杯可能直接从小组赛开打。 */
+export function seasonCupRoundLabel(cup: import('../game/season-cups.ts').SeasonCup, round: Pick<import('../game/season-cups.ts').SeasonCupRound, 'round' | 'stage' | 'leg'>): string {
+  if (cup.id === 'promotion') {
+    const hasQualifier = cup.rounds[0]?.stage !== 'group'
+    if (round.stage === 'group') return `小组赛第 ${round.round - (hasQualifier ? 1 : 0)} 轮`
+    return round.round === 1 && hasQualifier ? '资格赛' : '升级附加赛'
+  }
+  return cupRoundLabel(round.round, cup.dates.length, !cup.groups?.length && !!cup.rounds[0]?.byes.length, round.stage, round.leg)
+}
+
 export function shortName(name: string): string {
   return name.split('·').pop() || name
 }

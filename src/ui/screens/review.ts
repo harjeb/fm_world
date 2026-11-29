@@ -1,6 +1,7 @@
 import type { CommentaryEntry, MatchLogEntry, MatchRecord } from '../../game/types.ts'
 import { SKILLS } from '../../game/data/skills.ts'
 import { displayClock } from '../../game/match/time.ts'
+import { tacticCommentaryText, type CommentaryTeamNames } from '../../game/match/commentary.ts'
 import { shotPositionText } from '../../game/match/shooting.ts'
 import { buildAssistantDiagnosis, buildReview, extractMatchHighlights } from '../../game/review.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
@@ -30,17 +31,17 @@ function probabilityText(probs: Record<string, number>): string {
   return Object.entries(probs).map(([key, value]) => `${labels[key] ?? key} ${(value * 100).toFixed(0)}%`).join(' / ')
 }
 
-export function renderCommentary(entry: CommentaryEntry, durationSeconds = 600): string {
+export function renderCommentary(entry: CommentaryEntry, durationSeconds = 600, names?: CommentaryTeamNames): string {
   const shootout = entry.shootoutScore ? ` · 点球 ${entry.shootoutScore.home}:${entry.shootoutScore.away}` : ''
-  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${esc(entry.text)} <small>${entry.score.home}:${entry.score.away}${shootout}</small></p></div>`
+  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${esc(tacticCommentaryText(entry, names))} <small>${entry.score.home}:${entry.score.away}${shootout}</small></p></div>`
 }
 
-export function renderEvent(entry: MatchLogEntry, durationSeconds = 600): string {
+export function renderEvent(entry: MatchLogEntry, durationSeconds = 600, names?: CommentaryTeamNames): string {
   const chance = entry.shotChance ? ` <small class="tag">${esc(entry.shotChance.label)} · 保底 ${(entry.shotChance.floor * 100).toFixed(0)}%</small>` : ['shot', 'goal', 'save', 'block', 'miss'].includes(entry.type) ? ' <small class="tag">旧版未记录机会类型</small>' : ''
   const probs = entry.probabilities ? ` <small>${probabilityText(entry.probabilities)}</small>` : ''
   const ratings = entry.ratings ? ` <small class="ratings">${ratingText(entry.ratings)}</small>` : ''
   const skill = entry.skill ? ` <small class="tag" ${tipAttrs(skillName(entry.skill.id), `${skillEffectText(entry.skill.id)}（银级数值）`)}>${esc(skillName(entry.skill.id))}${entry.skill.condition ? ' 生效' : ' 未满足'}</small>` : ''
-  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${esc(entry.text)}${chance}${probs}${ratings}${skill}</p></div>`
+  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${esc(tacticCommentaryText(entry, names))}${chance}${probs}${ratings}${skill}</p></div>`
 }
 
 function recordKits(record: MatchRecord): string {
@@ -89,13 +90,13 @@ function renderReplay(record: MatchRecord): string {
         .filter((e) => !replay.highlightsOnly || isKeyCommentaryEntry(e))
         .slice()
         .reverse()
-        .map((entry) => renderCommentary(entry, duration))
+        .map((entry) => renderCommentary(entry, duration, record))
         .join('')
     : record.keyEvents
         .slice(0, replay.index)
         .filter((e) => !replay.highlightsOnly || isKeyCommentaryEntry(e))
         .reverse()
-        .map((entry) => renderEvent(entry, duration))
+        .map((entry) => renderEvent(entry, duration, record))
         .join('')
 
   return panel('文字播放器', `
@@ -224,7 +225,7 @@ function renderRecord(record: MatchRecord): string {
           ${panel('详细指标提示', review.map((item) => `<div class="advice ${item.tone}"><b>${esc(item.title)}</b><p>${esc(item.detail)}</p></div>`).join('') || '<p class="muted">没有特别的建议。</p>')}
         </div>
         <div class="grid two">
-          ${panel('关键事件', `<div class="event-log">${record.keyEvents.slice().reverse().map((entry) => renderEvent(entry, record.durationSeconds ?? 600)).join('')}</div>`, { flush: true })}
+          ${panel('关键事件', `<div class="event-log">${record.keyEvents.slice().reverse().map((entry) => renderEvent(entry, record.durationSeconds ?? 600, record)).join('')}</div>`, { flush: true })}
           ${panel('技能 / 失败原因', `
             ${record.skillStats.filter((skill) => skill.conditions > 0).length === 0 ? '<p class="muted">本场没有技能触发。</p>' : `<table class="dt plain"><tbody>${record.skillStats.filter((skill) => skill.conditions > 0).map((skill) => `<tr><td>${esc(skill.name)} · ${esc(SKILLS[skill.skillId].name)} <small class="muted">${skill.side === playerSide ? '你' : '对手'}</small></td><td class="num">条件 ${skill.conditions} / 生效 ${skill.applied}</td></tr>`).join('')}</tbody></table>`}
             <div class="divider"></div>

@@ -160,6 +160,12 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
   - `playerId`
   - `maxSteps?`: 1–200，默认 120（足够跑完第 3 赛季 50 时段及事件）
 
+- `run_batch_training` — 按请求顺序串行培养，每次请求合计最多 3 轮，直接返回结算结果，不另建后台队列。默认沿用球员的自动培养策略；交流赛后抽到已装备的技能书时优先尝试，抽到多本时选当前成功率最高的一本，不改变抽取率或学习成功率。
+  - `players`: 1–3 名不同球员，每项传 `playerId`、可选 `rounds`（默认 1，合计最多 3）、`points`（0/10/20/30，默认 0）、`bookKeys`（省略沿用保存的装备书；传空数组清空）。已有未完成的一轮会先接着做，沿用该轮书槽和档位，不重复扣精力或点数；新开一轮时余额不足则自动降档。
+  - `recycleBelowCa?`: 100–2000 的整数。只回收本次新产出且 CA **低于**阈值的卡（不可逆）；省略则留在库存。不自动装备任何新卡。
+  - 返回 `result.completedRounds`、`result.trainingPoints` 和 `result.players[]`（含 `playerId`、精力不足而跳过的 `skippedRounds`、逐轮 `rounds[]`：卡 ID、CA、本次实扣点数和回收结果）。若所有指定球员均无法培养，或执行遇到无效配置等错误，本次不提交。
+  - 示例：`{"action":"run_batch_training","players":[{"playerId":"p1","rounds":2,"points":10},{"playerId":"p2"}],"recycleBelowCa":500}`。
+
 ### 青训
 
 `state.youth` 提供在营名单、当前能力星级 `abilityStars`、潜力星级 `potentialStars`（0–5，支持半星）、培养方向、近期成长记录和本期候选人；不公开精确 CA 或青训上限。星级为固定青训基础能力尺度，不随一线队换卡变化。`roster[].youthOrigin` 是永久青训出身标记。
@@ -176,7 +182,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 初始免费 6 人，容量 8；每现实周提供 5 名固定候选人，可留 2 人，不累计名额。每 24 小时自动成长，离线补算；改方向从下个周期生效。正式比赛按开球顺序每周期最多计入 90 分钟，友谊赛和重复挑战不计。18 岁所在赛季结束停止成长。
 
-临时征召加入一线队、继续青训，但不能制作或装备球员卡；征召与提拔后工资 100 金币/联赛轮。正式提拔不可逆，基础属性定型，开放现有培养卡体系，满一周后可转会。上下放保留体能和伤停；解约不返资源、不补发青年。名单操作遵守比赛中与赛前锁阵限制。
+临时征召加入一线队、继续青训，但不能制作或装备球员卡；征召与提拔后工资 100 金币/联赛轮。正式提拔不可逆，基础属性定型，开放现有培养卡体系，满一周后可挂牌或接受转会报价。正式提拔后可立即用 `release_player` 解约；`youth_action` 的 `release` 只用于尚在营的球员（含临时征召），不返资源、不补发青年。上下放保留体能和伤停。名单操作遵守比赛中与赛前锁阵限制。
 
 ### 球员卡
 
@@ -260,7 +266,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `set_not_for_sale` — `playerId`、`notForSale`（布尔）：将指定球员标记或取消「非卖品」，标记后 AI 俱乐部不再对其发起报价（`roster[].notForSale` 可查看当前状态）。
 - AI 俱乐部每赛季最多**买进** 5 人：竞拍赢下、直接签自由球员、从其他 AI 球队挖人、接受你的报价都算；你从 AI 手里买人、AI 被别人挖走不占名额。联机时 AI 也会按需对自由球员开拍，其他 AI 和玩家照常跟价。
 - `renew_contract` — `playerId`、可选 `years`（3–5 年，从当前赛季起算且须晚于原到期赛季；省略时按球员要求年限续约）：续约或提前续约；每次续约按当前工资、能力成长与年限要求渐进加薪，可先查看球员 `renewal` 字段了解要求年限、薪资与涨幅；返回新合同。
-- `release_player` — `playerId`：解约，球员进入自由市场；阵容至少保留 18 人（一套完整的比赛名单），解约后必须还能组成合法阵容。挂牌出售同样要求至少保留 18 人。
+- `release_player` — `playerId`：解约一线队球员并送入自由市场。青训球员正式提拔后无需等待即可解约；7 天限制仍适用于挂牌和接受转会报价。比赛中不能解约，解约后须保留至少 18 人及合法阵容。
 
 ### 比赛
 
@@ -310,21 +316,23 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 `commentary` 是按 `seq` 排序的已发生播报，每条含 90 分钟显示时钟、类型、文字、该时刻常规比分，以及（进入点球大战后）`shootoutScore`。多次读取时可用 `seq` 去重。一次 `advance_match` 可能产生多条；比赛结束后从结果的 `record.commentary`，或用 `get_match(matchId)` 获取完整记录。`recentLog` 的射门事件包含 `shotChance`（机会类型、基础射正、保底、上限、距离/角度/压力/封堵），`ratings` 包含最终射正、射正后进球、终结和门将评分。`goalDetails` 记录常规比赛进球（含机会类型 `chance`）：射门位置 `origin`（主队进攻方向为 x 增大，客队相反）、距离、左右脚或头球、射门方式、比赛情境和入球区域 `target`；入球区域左/右以进攻方为视角，不包含点球大战。
 
-联赛每天固定 6 轮：北京时间（UTC+8）02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 开赛（每 4 小时一轮），一个赛季 38 轮共 6 天 8 小时，常规赛结束后有 16 小时的赛后休整（整 7 天一赛季）；赛季杯赛在 12:00 / 20:00 黄金档加赛，联赛不顺延。`state.season.currentFixture` 和赛程里的 `kickoffAt` 是开赛时间（Unix 毫秒）。开球前 30 分钟，服务器持久化双方阵容、职责、战术、自动换人、自动喊话与球员属性/状态快照；低优先级单任务子进程提前计算，结果不外发。开球后比赛直播 10 分钟（浏览器按现实时钟播放 2D 画面，Agent 可通过 `get_state.activeMatch` / `get_match` 查看实时局势并在第 85 分钟前调用 `match_shout` 触发服务器实时重算后半场），开球 10 分钟后比分、积分榜和战报全服统一公布。之后的培养、换卡或转会不会改变本场已锁定的输入，也不会被发布时的旧快照覆盖。关闭网页或断开 Agent 不影响队列；重启复用已保存的输入和结果，未完成任务用原快照继续。读取 `GET /api/agent/state` 查看公布后的比分，再从 `matchHistory` 的 `id` 调用 `get_match(matchId)`。双方教练看到的是同一个任务、同一份比分；提前计算期间不会泄露伤病、停赛或出场记录。友谊赛保留手动推进与跳过。
+联赛每天固定 6 轮：北京时间（UTC+8）02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 开赛（每 4 小时一轮），一个赛季 38 轮共 6 天 8 小时，常规赛结束后有 16 小时的赛后休整（整 7 天一赛季）；常规杯赛优先在 12:00 / 20:00 加赛，档期不足时启用 16:00、08:00 等补充时段；联赛不顺延。`state.season.currentFixture` 和赛程里的 `kickoffAt` 是开赛时间（Unix 毫秒）。开球前 30 分钟，服务器持久化双方阵容、职责、战术、自动换人、自动喊话与球员属性/状态快照；低优先级单任务子进程提前计算，结果不外发。开球后比赛直播 10 分钟（浏览器按现实时钟播放 2D 画面，Agent 可通过 `get_state.activeMatch` / `get_match` 查看实时局势并在第 85 分钟前调用 `match_shout` 触发服务器实时重算后半场），开球 10 分钟后比分、积分榜和战报全服统一公布。之后的培养、换卡或转会不会改变本场已锁定的输入，也不会被发布时的旧快照覆盖。关闭网页或断开 Agent 不影响队列；重启复用已保存的输入和结果，未完成任务用原快照继续。读取 `GET /api/agent/state` 查看公布后的比分，再从 `matchHistory` 的 `id` 调用 `get_match(matchId)`。双方教练看到的是同一个任务、同一份比分；提前计算期间不会泄露伤病、停赛或出场记录。友谊赛保留手动推进与跳过。
 
-**赛季杯赛**：`state.seasonCups` / `get_world.seasonCups` 提供各正式赛季杯赛的已公开签表、小组积分榜、赛程及已公布比赛的射手、助攻和精简个人统计；未来赛果不会提前下发。跨级杯名为「星联杯」；常规 4 项杯赛冠军提供俱乐部主属性上限加成（社区 +100 / 联盟 +150 / 冠军 +200 / 星联 +250），**多项奖杯上限唯一生效、只取最高值不叠加**，但与成就上限（如联赛 5 连胜 +50 / 10 连胜 +100，各项独立叠加）互不冲突、直接相加（统一封顶 2000）。常规赛第 38 轮全部结束后，**「升级杯」（`id: "promotion"`）**自动在 16 小时赛后休整期内分轮排期并纳入 `seasonCups`（赛前 30 分钟锁阵、2D 实时直播与复盘，不发放金币，决出 3 支先锋联赛球队升入精英联赛，可通过 `promotedIds` 读取已锁定升级球队）。第 2 赛季起新增 16 队「传奇杯」（上赛季冠军联赛最终前 4 + 12 支真实历史最强俱乐部，一俱乐部一支，首发 CA 1300–1600，ID 以 `lcup-` 为前缀，可通过 `GET /api/world/club?id=lcup-...` 查看完整名单）：开季即完成分组，赛程从第 5 轮起一直延续至赛季结束前（决赛于赛季收官阶段压轴举行），采用欧冠赛制——4 组 × 4 队单循环小组赛（3 轮，允许平局，不发参赛金币）+ 各组前 2 名晋级 8 强（1/4 决赛与半决赛主客场两回合按总比分决胜、总比分战平于次回合点球，决赛单场决胜；淘汰赛每轮发放一次参赛金，冠军另获 3,000,000 金币；**首次夺冠不叠加主属性上限，改为发放唯一彩书《传奇之星》（`lg_legend_star:rainbow`）**——培养前带入书槽（第 1–2 赛季 4 格、第 3 赛季起 5 格）之一即全程生效、不占球员实战技能槽，每次常规行动 10% 独立触发彩色事件，从 2 项随机未满上限主属性中二选一直接 +100，每轮最多 3 次）。`state.honors` 返回俱乐部 `trophies`、奖杯上限 `cupCeilingBonus`、成就上限 `achievementCeilingBonus`、合计俱乐部上限 `clubCeilingBonus`、已领取的 `cupCeilingClaims` 和杯赛金币账本 `seasonCupGoldClaims`。
+**赛季杯赛**：`state.seasonCups` / `get_world.seasonCups` 提供各正式赛季杯赛的已公开签表、小组积分榜、赛程及已公布比赛的射手、助攻和精简个人统计；未来赛果不会提前下发。跨级杯名为「星联杯」；常规 4 项杯赛冠军提供俱乐部主属性上限加成（社区 +100 / 联盟 +150 / 冠军 +200 / 星联 +250），**多项奖杯上限唯一生效、只取最高值不叠加**，但与成就上限（如联赛 5 连胜 +50 / 10 连胜 +100，各项独立叠加）互不冲突、直接相加（统一封顶 2000）。常规赛第 38 轮全部结束后，**「升级杯」（`id: "promotion"`）**自动在 16 小时赛后休整期内分轮排期并纳入 `seasonCups`（赛前 30 分钟锁阵、2D 实时直播与复盘，不发放金币，视赛区规模决出 3 或 6 支先锋联赛球队升入精英联赛，可通过 `promotedIds` 读取已锁定升级球队）。第 2 赛季起新增 16 队「传奇杯」（上赛季冠军联赛最终前 4 + 12 支真实历史最强俱乐部，一俱乐部一支，首发 CA 1300–1600，ID 以 `lcup-` 为前缀，可通过 `GET /api/world/club?id=lcup-...` 查看完整名单）：开季即完成分组，赛程从第 5 轮起一直延续至赛季结束前（决赛于赛季收官阶段压轴举行），采用欧冠赛制——4 组 × 4 队单循环小组赛（3 轮，允许平局，不发参赛金币）+ 各组前 2 名晋级 8 强（1/4 决赛与半决赛主客场两回合按总比分决胜、总比分战平于次回合点球，决赛单场决胜；淘汰赛每轮发放一次参赛金，冠军另获 3,000,000 金币；**首次夺冠不叠加主属性上限，改为发放唯一彩书《传奇之星》（`lg_legend_star:rainbow`）**——培养前带入书槽（第 1–2 赛季 4 格、第 3 赛季起 5 格）之一即全程生效、不占球员实战技能槽，每次常规行动 10% 独立触发彩色事件，从 2 项随机未满上限主属性中二选一直接 +100，每轮最多 3 次）。`state.honors` 返回俱乐部 `trophies`、奖杯上限 `cupCeilingBonus`、成就上限 `achievementCeilingBonus`、合计俱乐部上限 `clubCeilingBonus`、已领取的 `cupCeilingClaims` 和杯赛金币账本 `seasonCupGoldClaims`。
 
-`state.lineupAnalysis.starters[]` 的 `detailedPosition` 是该战术槽对应的细分位置，`proficiency` 按该细分位置熟练度计算；`state.formations[].slots[]` 也返回 `detailedPosition`。
+`state.lineupAnalysis.starters[]` 的 `detailedPosition` 是该战术槽对应的细分位置，`proficiency` 按该细分位置熟练度计算；`state.formations[].slots[]` 也返回 `detailedPosition`。`state.lineupAnalysis.matchup` 返回与战术页相同的被克制阵容和建议（`formation`、`style`、`reason`、`advice`）；阵容无效时为 `null`。
+
+**升降级与常规杯赛资格**：精英联赛双区各区第 1 名直升冠军联赛，两区第 2 名按积分、净胜球、进球比较再取 1 队；单区赛制才是前 3 名直升。冠军联赛后 3 名降入精英联赛，精英联赛每区后 3 名降入先锋联赛。四项常规杯赛以全服第 6 轮完整积分榜为准：冠军杯为冠军联赛全员；联盟杯单区全员、双区各取前 16；星联杯为冠军联赛全员，加精英单区前 8 或双区各前 4，再加先锋 4 队；社区杯在先锋不超过 4 区时各区取前 8，超过 4 区时按全先锋总榜取前 32。正式参赛名单为 `seasonCups.cups[].entrants`，具体轮次见 `rounds[].fixtures` 与 `rounds[].byes`。
 
 **联赛技能书掉落**：比赛公布时，服务器为每支真人执教的球队独立判定（AI 球队不参与）：双方所有上场球员每人掉落概率 = 5% × 上场分钟 / 90，命中后从该球员技能中随机一项、按其技能档位（最高封顶金色，彩虹技能掉落为金书，保留球员身上彩技的唯一性）转为技能书放入 `state.legendBooks`；库存已有同档或更高档的同技能书不会再掉，不设每场上限（11 人制满场期望约 1 本）。随机数由比赛种子 + 比赛 ID + 球队决定，可重放、不受刷新影响。`matchHistory[].bookDrops` 列出本场掉落（`playerName`、`side`、`id`、`tier`、`minutes`、`key`、`name`），无掉落时为空数组。基础技能书也可在 `set_training_books` 中配置，门槛为对应单项属性（主属性 银 600 / 金 750 / 彩 900，隐藏属性 银 8 / 金 11 / 彩 14）。
 
 ### 全服世界
 
 - `get_world` — 读取全服快照，和世界页 / 球队详情一致：`ownClubId`、`clubs[]`（`id`、`name`、`tier`、`conference`、`managed` 是否有教练执教、`rating` RANK、`players` 公开名单、电脑球队的 `facilities`）以及 `divisions[]`（各分区 `round`、`table`、`fixtures`）。只读。
-- `get_chat` — 读取全服聊天记录（最多返回最新的 50 条消息，含发送教练 `username`、所属俱乐部 `clubId` / `clubName`、消息 `text`、时间戳 `at`，以及可选内嵌分享名片 `share`——角色卡名片 `kind: "card"`、比赛战报 `kind: "match"` 或单个 3D 进球动画 `kind: "goal"` 的权威公开快照）。只读。
-- `send_chat` — 在全服聊天频道发送消息，支持纯文字或附带晒角色卡 / 晒战报 / 晒单个 3D 进球（含发言间隔限制）：
-  - `text?`：最多 200 字（自动折叠换行）；不传 `share` 时必填非空，传 `share` 时可省略或留空（服务器自动配默认分享文案）。可在正文写 `@用户名`，用户名后接空格或标点；消息的 `mentions` 由服务端解析并返回。写 `@小助手 问题` 可以公开提问；附上战报、首发或战术卡片时可请求分析。回复异步进入聊天记录。每个账号最近 10 分钟内最多提问 10 次，超额时聊天消息仍发送，但响应会附 `assistantNotice`。
-  - `share?`：`{ "kind": "card", "cardId": "..." }`（来自 `state.cards[].id`）、`{ "kind": "match", "recordId": "..." }`（来自 `state.matchHistory[].id` 或 `challengeHistory[].id`）或 `{ "kind": "goal", "recordId": "...", "goalIndex": 0 }`（对应战报 `goalDetails` 下标）。服务器直接从本账号库存/战报提取公开属性、CA、球风烙印、技能、比分/xG/进球明细或单球 3D 坐标与外观，剥离隐藏属性且拒绝伪造。
+- `get_chat` — 只读，返回最新最多 50 条全服聊天消息：教练 `username`、俱乐部 `clubId` / `clubName`、正文 `text`、时间戳 `at`，以及可选的分享卡片 `share`、提及 `mentions`；小助手的站内跳转和球队链接以 `[[nav:页面ID|标题]]`、`[[club:球队ID|名称]]` 标记写在 `text` 中。
+- `send_chat` — 发送全服聊天文字或分享卡片（受发言间隔限制）：
+  - `text?`：最多 200 字（自动折叠换行）；不传 `share` 时必填非空，传 `share` 时可省略或留空（服务器自动配默认分享文案）。可在正文写 `@球队名`，完整队名后接空格或标点；`mentions` 由服务端解析为球队名和收件账号 ID，不接受客户端自填。写 `@小助手 问题` 可以公开提问；附上战报、首发或战术卡片时可请求分析。回复异步进入聊天记录。每个账号最近 10 分钟内最多提问 10 次，超额时聊天消息仍发送，但响应会附 `assistantNotice`。
+  - `share?`：`{ "kind": "card", "cardId": "..." }`（来自 `state.cards[].id`）、`{ "kind": "match", "recordId": "..." }`（来自 `state.matchHistory[].id` 或 `challengeHistory[].id`）或 `{ "kind": "goal", "recordId": "...", "goalIndex": 0 }`（对应战报 `goalDetails` 下标）。也支持 `facilities`（设施）、`book`（单本，需 `bookId` 和 `tier`）、`books`（书库）、`tactics`（可选 `presetId`，省略分享当前战术）、`lineup`（首发）、`honors`（俱乐部荣誉）、`achievement`（单项成就，需 `achievementId`）和 `youth`（在营球员，需 `playerId`）。服务器从本账号权威数据提取公开快照，不接受自填卡片内容。
 - `rename_club` — `name`：联机时修改俱乐部名字。最多 8 个字（按字符算），去掉首尾空格；不能和全服任何其他球队重名（AI 球队或其他教练的球队，比较时忽略大小写和空格）；比赛进行中不能改。改名后全服看到的都是新名字。普通存档保存不能修改俱乐部名字。
 球队只能在注册时选择，注册完成后不能换队，Agent 也不能例外。注册前可用 `GET /api/registration/clubs` 预览可接管的先锋联赛球队及连续两个完整赛季无人上线后释放的各级别球队名单，在 `POST /api/register` 中传入 `clubId` 确认；旧的 `choose_club` 操作与 `/api/world/choose-club` 接口均返回错误。注册只继承球队已经存在的全服战绩及已锁定比赛，不重算历史，不增加注册准备期，正式联赛固定在北京时间 02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 开球。
 
@@ -332,14 +340,14 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 1. `GET /api/agent/state`。
 2. 用 `auto_lineup` 或 `set_lineup` 确定首发和战术，并按需用 `set_auto_subs` 设置下场自动换人；`state.lineupAnalysis` 有合法性和位置折损。
-3. 对精力足够的球员 `start_training`，每次先用 `preview_training` 看收益，再 `training_action`；遇到事件用 `training_event_choice`；最后 `confirm_training`。
+3. 对精力足够的球员 `start_training`，每次先用 `preview_training` 看收益，再 `training_action`；遇到事件用 `training_event_choice`；最后 `confirm_training`。想一次培养多名球员或多轮时，直接用 `run_batch_training`。
 4. 联机联赛与赛季杯赛开赛前 30 分钟锁定完整比赛快照，后台提前计算，开球后进入 10 分钟直播、到点统一公布；要在锁定前排好阵容、装备好球员卡并设置 `set_auto_subs` / `set_auto_shout`，直播期间（第 85 分钟前）可通过 `get_match` 关注局势并调用 `match_shout` 临场喊话触发重算，赛后从 `matchHistory` / `get_match` 看结果。单机可以 `start_league` 手动开赛。友谊赛、巅峰之路（`start_peak_challenge`）与传奇挑战（`start_legend_challenge`）随时可开，并可用 `advance_match` / `match_shout` / `play_match` 推进结算。
 5. 用 `get_match` 看完整记录和复盘，及时用 `claim_achievement` 领取已达成的成就奖励。
 6. 重复 1–5，直到赛季结束。
 
 ## 5. MCP
 
-本仓库自带 stdio MCP 服务 `mcp/index.ts`（实现见 `mcp/server.ts`），与上面的联机 HTTP 动作保持 100% 同步（含 `match_shout`、`set_auto_shout`、`claim_achievement`、`save_lineup_preset`、`apply_lineup_preset`、`board_choose_ambition`、`board_adjust_budget`、`get_world`、`get_pve`、`start_peak_challenge`、`start_legend_challenge`、`use_peak_breakthrough`、`claim_peak_reward`、`preview_signing`、`sign_club_player`、`run_auto_training`、`start_scouting`、`get_scout_reports`、`recycle_cards`、`lock_card`、`rename_card`、`get_chat`、`send_chat`、`set_match_auto_subs` 等；已废弃的 `choose_club` 与单机专用 `buy_free_agent` 不注册），另有只读工具 `get_state`、`get_docs` 及文档资源 `fm://agent-api.md`。
+本仓库自带 stdio MCP 服务 `mcp/index.ts`（实现见 `mcp/server.ts`），与上面的联机 HTTP 动作保持 100% 同步（含 `match_shout`、`set_auto_shout`、`claim_achievement`、`save_lineup_preset`、`apply_lineup_preset`、`board_choose_ambition`、`board_adjust_budget`、`get_world`、`get_pve`、`start_peak_challenge`、`start_legend_challenge`、`use_peak_breakthrough`、`claim_peak_reward`、`preview_signing`、`sign_club_player`、`release_player`、`run_auto_training`、`run_batch_training`、`start_scouting`、`get_scout_reports`、`recycle_cards`、`lock_card`、`rename_card`、`get_chat`、`send_chat`、`set_match_auto_subs` 等；已废弃的 `choose_club` 与单机专用 `buy_free_agent` 不注册），另有只读工具 `get_state`、`get_docs` 及文档资源 `fm://agent-api.md`。
 
 ```bash
 FM_AGENT_TOKEN=fm_... FM_SERVER=http://127.0.0.1:8787 npm run mcp

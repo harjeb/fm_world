@@ -60,6 +60,7 @@ import { ROLES, ROLES_BY_POSITION } from '../src/game/data/roles.ts'
 import { bookKey, bookLearnChance, bookName, bookRequirementText, eventForSession, trainingSkillChance } from '../src/game/legend-learning.ts'
 import { branchProbability, eventChance, trainingActionsTotal, trainingMaxBooks, eventGrowthScale, trainingQualityChances, TRAINING_ACTION_INFO, TRAINING_POINT_TIERS } from '../src/game/training.ts'
 import { computeLineupFamiliarity, lineupSlots, setSlotPosition, validateLineup } from '../src/game/squad.ts'
+import { lineupMatchup } from '../src/game/lineup-matchup.ts'
 import { ageProfileOf, lineupAgeAnalysis } from '../src/game/age-profile.ts'
 import {
   STYLE_LIST_REV3,
@@ -101,7 +102,7 @@ import {
 import { injuryUntil } from '../src/game/injury.ts'
 import { currentEnergy } from '../src/game/energy.ts'
 import { buildAssistantDiagnosis, buildReview, extractMatchHighlights } from '../src/game/review.ts'
-import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
+import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { skillEffectText, traitEffectText } from '../src/game/data/skill-effects.ts'
 import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
 import { SHOP_BOOK_PRICE, buyShopBook, peakStageShopPoints, shopCatalog, shopPointsOf, shopSeasonIndex } from '../src/game/shop.ts'
@@ -150,6 +151,7 @@ import {
 } from '../src/game/actions.ts'
 import { dueRound, lineupLockState, matchdayCountdown, playerFixture, seasonRoundLabel, teamName } from '../src/game/season.ts'
 import { displayEventHint, trainingLogText } from '../src/ui/format.ts'
+import { recycleAgentCards, runAgentBatchTraining } from './agent-batch-training.ts'
 
 export type AgentOutcome = { ok: boolean; error?: string; result?: unknown }
 
@@ -779,6 +781,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     autoSubErrors: validateAutoSubPlan(game.roster, game.lineup, game.autoSubs ?? emptyAutoSubs()),
     lineupAnalysis: {
       validation: lineupCheck,
+      matchup: lineupCheck.valid ? lineupMatchup(game.lineup) : null,
       tacticalFamiliarity: computeLineupFamiliarity(game.roster, game.lineup, economyOf(game).tactics),
       ageSummary: lineupAgeAnalysis(game.roster, game.lineup),
       starters: slots.map((slot) => ({
@@ -1193,13 +1196,10 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const result = startTrainingWithSupport(game, text(body.playerId), undefined, body.bookKeys as string[] | undefined, points)
       return { ...result, result: result.ok ? { ok: true, pointsSpent: points, trainingPoints: game.trainingPoints ?? 0 } : result }
     }
+    case 'run_batch_training': return runAgentBatchTraining(game, body, now)
     case 'recycle_cards': {
       if (!Array.isArray(body.cardIds) || body.cardIds.some(id => typeof id !== 'string')) return { ok: false, error: 'cardIds 必须是球员卡 ID 数组' }
-      const result = recyclePlayerCards(game, body.cardIds as string[])
-      if (result.ok) {
-        const privateGame = game as GameState & { recycledCardIds?: string[] }
-        privateGame.recycledCardIds = [...new Set([...(privateGame.recycledCardIds ?? []), ...body.cardIds as string[]])]
-      }
+      const result = recycleAgentCards(game, body.cardIds as string[])
       return result.ok ? { ok: true, result: { ...result, trainingPoints: game.trainingPoints ?? 0 } } : result
     }
     case 'lock_card': {
@@ -1381,7 +1381,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const steps: { kind: string; label: string | null }[] = []
       let completed = false
       while (steps.length < maxSteps && autoTrainingRunnable(game, playerId)) {
-        const step = autoTrainingStep(game, playerId)
+        const step = autoTrainingStep(game, playerId, { now })
         if (!step.ok) return { ok: false, error: `自动培养已停止：${step.error ?? '无法继续'}`, result: { steps, completed } }
         steps.push({ kind: step.kind, label: step.label ?? null })
         if (step.completed) { completed = true; break }

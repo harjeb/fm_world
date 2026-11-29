@@ -4,11 +4,12 @@ import { esc } from './format.ts'
  * 全局提示框。放在 #app 之外，重绘不会碰它，也不会被表格的滚动容器裁掉。
  * 元素带上 tipAttrs() 的属性就有提示：鼠标悬停、键盘聚焦都会显示，触屏上点一下显示。
  */
-export function tipAttrs(title: string, body: string): string {
-  return `data-tip-title="${esc(title)}" data-tip="${esc(body)}" tabindex="0" aria-label="${esc(`${title}：${body}`)}"`
+export function tipAttrs(title: string, body: string, options?: { details?: boolean }): string {
+  return `data-tip-title="${esc(title)}" data-tip="${esc(body)}"${options?.details ? ' data-tip-details' : ''} tabindex="0" aria-label="${esc(`${title}：${body}`)}"`
 }
 
 const SHOW_DELAY = 120
+const DETAILS_HIDE_DELAY = 200
 const VIEW_MARGIN = 8
 
 let box: HTMLDivElement | null = null
@@ -34,12 +35,14 @@ function place(el: HTMLElement, tip: HTMLDivElement): void {
 function show(el: HTMLElement): void {
   if (!box) return
   anchor = el
+  box.classList.toggle('tooltip-details', el.hasAttribute('data-tip-details'))
   const title = document.createElement('b')
   title.textContent = el.dataset.tipTitle ?? ''
   const body = document.createElement('p')
   body.textContent = el.dataset.tip ?? ''
   box.replaceChildren(title, body)
   box.hidden = false
+  box.scrollTop = 0
   place(el, box)
 }
 
@@ -50,6 +53,11 @@ function hide(): void {
   if (box) box.hidden = true
 }
 
+function hideDetailsLater(): void {
+  if (timer !== null) window.clearTimeout(timer)
+  timer = window.setTimeout(hide, DETAILS_HIDE_DELAY)
+}
+
 function showLater(el: HTMLElement): void {
   if (timer !== null) window.clearTimeout(timer)
   timer = window.setTimeout(() => {
@@ -58,9 +66,11 @@ function showLater(el: HTMLElement): void {
   }, SHOW_DELAY)
 }
 
-/** 重绘后调用：提示指向的元素可能已经不在页面上。 */
+/** 重绘后检查锚点，长名单原地更新时也刷新已打开的提示。 */
 export function syncTooltip(): void {
-  if (anchor && !anchor.isConnected) hide()
+  if (!anchor) return
+  if (!anchor.isConnected) hide()
+  else if (box?.classList.contains('tooltip-details') && box.lastElementChild?.textContent !== anchor.dataset.tip) show(anchor)
 }
 
 export function installTooltips(): void {
@@ -74,12 +84,19 @@ export function installTooltips(): void {
   document.addEventListener('mouseover', (event) => {
     if (lastPointer === 'touch') return
     const el = tipTarget(event.target)
-    if (el && el !== anchor) showLater(el)
-    else if (!el) hide()
+    if (box?.contains(event.target as Node) || (el && el === anchor)) {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = null
+    } else if (el) showLater(el)
+    else if (!box?.classList.contains('tooltip-details') || box.hidden) hide()
   })
   document.addEventListener('mouseout', (event) => {
     const el = tipTarget(event.target)
-    if (el && !el.contains(event.relatedTarget as Node | null)) hide()
+    const to = event.relatedTarget as Node | null
+    if (el?.contains(to) || box?.contains(to)) return
+    if (box?.classList.contains('tooltip-details') && !box.hidden) {
+      if ((el || box.contains(event.target as Node)) && !anchor?.contains(to)) hideDetailsLater()
+    } else if (el) hide()
   })
   document.addEventListener('focusin', (event) => {
     const el = tipTarget(event.target)
@@ -92,7 +109,7 @@ export function installTooltips(): void {
   document.addEventListener('click', (event) => {
     if (lastPointer !== 'touch') return
     const target = event.target as HTMLElement | null
-    if (target?.closest('button, [data-action], input, select, textarea, a')) return
+    if (box?.contains(target) || target?.closest('button, [data-action], input, select, textarea, a')) return
     const el = tipTarget(event.target)
     if (!el) {
       hide()
@@ -103,7 +120,16 @@ export function installTooltips(): void {
     if (anchor === el) hide()
     else show(el)
   }, true)
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') hide() }, true)
-  window.addEventListener('scroll', hide, true)
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') hide()
+    if (!anchor || event.target !== anchor || !box?.classList.contains('tooltip-details')) return
+    const offsets: Partial<Record<string, number>> = { ArrowUp: -32, ArrowDown: 32, PageUp: -box.clientHeight, PageDown: box.clientHeight }
+    const scroll = offsets[event.key]
+    if (scroll !== undefined) {
+      event.preventDefault()
+      box.scrollTop += scroll
+    }
+  }, true)
+  window.addEventListener('scroll', (event) => { if (event.target !== box) hide() }, true)
   window.addEventListener('resize', hide)
 }

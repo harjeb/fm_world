@@ -1526,6 +1526,7 @@ circle.pm-5 { fill: var(--h6); }
 .tag[data-tip]:hover { border-color: currentColor; }
 .has-tip { border-bottom: 1px dotted var(--text-3); }
 .tooltip { position: fixed; z-index: 120; max-width: 300px; padding: 8px 10px; background: #070a0d; border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); font-size: 12px; line-height: 1.5; pointer-events: none; }
+.tooltip-details { width: max-content; max-width: min(520px, calc(100vw - 16px)); max-height: min(56dvh, 420px); overflow: auto; overscroll-behavior: contain; pointer-events: auto; }
 .tooltip[hidden] { display: none; }
 .tooltip b { display: block; margin-bottom: 2px; color: var(--text); font-weight: 600; }
 .tooltip p { margin: 0; color: var(--text-2); white-space: pre-line; }
@@ -2195,6 +2196,7 @@ circle.pm-5 { fill: var(--h6); }
 
 /* 赛季杯赛：横向可滚动淘汰树，球队队徽和执教人像复用联赛组件。 */
 .sc-tabs { flex-wrap: wrap; margin-bottom: 14px; }
+.sc-entrants-badge { cursor: help; margin-top: 4px; }
 .sc-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); font-size: 13px; }
 .sc-summary span { color: var(--text-2); }
 .sc-summary b { color: var(--text); }

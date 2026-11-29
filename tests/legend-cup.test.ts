@@ -887,7 +887,7 @@ describe('传奇杯奖金规则（小组赛 0 金币，淘汰赛每轮发一次�
     s2w.seasonCupMode = 1
     const earlyGame = createWorldGameFromWorld(s2w, s2Top4[0], 708, start, s2Free, s2Res)
     setGame(earlyGame)
-    expect(renderSeasonCups(earlyGame, 'community')).toContain('传奇杯已提前开赛')
+    expect(renderSeasonCups(earlyGame, 'community')).toContain('传奇杯签表已公布')
     expect(renderSeasonCups(earlyGame, 'legend')).toContain('小组赛积分榜与赛果')
   })
 })

@@ -269,19 +269,19 @@ export function renderWorld(): string {
       ${pyramidLevelBox('l3', 'L3', '先锋联赛', '每区 20 队', d2Tiers, world, activeId)}
     </div>
     <div class="grid season-grid">
-      ${panel(esc(activeDivLabel), division ? leagueTable(visibleTable, { tier: active.tier, fixtures: visibleFixtures, browseClubs: true, clubLabels, ratings: divisionRatings(world, visibleTable.map((row) => row.teamId)) }) : '<p class="muted pad">当前联赛不存在。</p>', { flush: true, aside: `<span class="muted small">点击球队查看排名走势与球员名单 · ${esc(active.note)}</span>` })}
+      ${panel(esc(activeDivLabel), division ? leagueTable(visibleTable, { tier: active.tier, dualD1, division2Zones: d2Tiers.length, fixtures: visibleFixtures, browseClubs: true, clubLabels, ratings: divisionRatings(world, visibleTable.map((row) => row.teamId)) }) : '<p class="muted pad">当前联赛不存在。</p>', { flush: true, aside: `<span class="muted small">点击球队查看排名走势与球员名单 · ${esc(active.note)}</span>` })}
       <div class="dash-col">
         ${divisionMatchHistoryPanel(activeDivLabel, visibleTable, visibleFixtures, clubLabels, normalizedSelectedId)}
         ${leaderPanels(division, { limit: 5 })}
         ${panel('升降级', `
           <ul class="rule-list">
             ${dualD1
-              ? `<li>${icon('flag', 13)}精英联赛双区（群英区 / 豪强区）第 1 名直接升入冠军联赛，两区第 2 名按积分/净胜球/进球比较，成绩更好者拿到第 3 个升级名额；冠军联赛后三降入精英联赛。</li>
+              ? `<li>${icon('flag', 13)}精英联赛群英区、豪强区各自第 1 名直升冠军联赛；两区第 2 名按积分、净胜球、进球比较，择优取 1 队。冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛双区各自后三名（共 6 队）降入先锋联赛。</li>`
-              : `<li>${icon('flag', 13)}精英联赛前三升入冠军联赛；冠军联赛后三降入精英联赛。</li>
+              : `<li>${icon('flag', 13)}精英联赛为单区时，前 3 名直升冠军联赛；冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛后三降入先锋联赛。${promoSpots === 6 ? '（下赛季起精英联赛扩编为群英 / 豪强双区，本季先锋升 6 队）' : ''}</li>`}
             ${promoSpots === 6
-              ? `<li>${icon('flag', 13)}先锋升级杯（6 席方案）：首轮资格赛决出 12 强，分 A / B / C 3 个 4 队小组踢 3 轮单循环；各组第 1 直接升级（3 队），3 场跨组附加赛（A2vB3、B2vC3、C2vA3）胜者升级（3 队），共 6 队升入精英联赛。</li>`
+              ? `<li>${icon('flag', 13)}先锋升级杯（6 席）：按各区最终成绩入围，必要时先踢资格赛。小组头名和跨组附加赛胜者升入精英联赛，具体分组与对阵见杯赛页。</li>`
               : `<li>${icon('flag', 13)}先锋每个赛区的前 3 名进入升级杯：各区第 1 轮空，2/3 名先加赛一轮；出线球队与轮空球队随机分成两组踢单循环，小组第一直接升级，两个小组第二附加赛决出第 3 个升级名额。</li>`}
           </ul>
           ${playoff
