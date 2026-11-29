@@ -148,9 +148,19 @@ export function sliceTraceWindowMeta(
   const maxCommentaryCount = lastCp?.commentaryCount ?? 0
   const maxHomeShouts = lastCp?.shoutCounts[0] ?? 0
   const maxAwayShouts = lastCp?.shoutCounts[1] ?? 0
+  let maxTacticsIdx = -1
+  for (const cp of checkpoints) {
+    for (const team of cp.teams) {
+      if (team.tacticsIdx !== undefined && team.tacticsIdx > maxTacticsIdx) maxTacticsIdx = team.tacticsIdx
+    }
+  }
+  const tacticsPool = header.tacticsPool
+    ? header.tacticsPool.slice(0, maxTacticsIdx + 1)
+    : undefined
 
   return {
     ...baseHeader,
+    ...(tacticsPool ? { tacticsPool } : {}),
     chunks: revealedChunks,
     checkpoints,
     log: header.log.slice(0, maxLogCount),

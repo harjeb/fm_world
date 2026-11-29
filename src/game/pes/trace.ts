@@ -71,29 +71,54 @@ export type TraceFxEvent = {
   y: number
 }
 
+/** 紧凑球员实时统计元组：与 livePlayerRating / 进球标记所需字段逐项对齐，替代整份 30 字段 PlayerMatchStats。 */
+export type TracePlayerStatsTuple = [
+  goals: number,
+  assists: number,
+  shots: number,
+  shotsOnTarget: number,
+  passes: number,
+  passesCompleted: number,
+  tackles: number,
+  tackleAttempts: number,
+  interceptions: number,
+  saves: number,
+  onMinute: number,
+]
+
 export type TracePlayerUi = {
   id: string
-  sourceId: string
-  name: string
-  number: number
-  position: Position
-  detailedPosition?: DetailedPosition
-  role: RoleId
-  slotId: string
+  /** 仅在场上角色/槽位相对开球快照变化时记录；静态身份与最大体力直接从开球 baseState 还原。 */
+  role?: RoleId
+  slotId?: string
   stamina: number
-  maxStamina: number
-  yellowCards: number
-  sentOff: boolean
+  yellowCards?: number
+  sentOff?: boolean
   injured?: boolean
   shoutState?: PlayerShoutState
-  stats: PlayerMatchStats
+  /** 紧凑统计元组（全零时省略）；保留可选 stats 以兼容旧格式测试数据。 */
+  s?: TracePlayerStatsTuple
+  sourceId?: string
+  name?: string
+  number?: number
+  position?: Position
+  detailedPosition?: DetailedPosition
+  maxStamina?: number
+  stats?: PlayerMatchStats
+}
+
+export type TraceTacticsPreset = {
+  tactics: Tactics
+  instructions?: TacticalInstructionsV2
 }
 
 export type TraceTeamUi = {
   subsUsed: number
   formationId: FormationId
   mentality?: MatchMentality
-  tactics: Tactics
+  /** 指向 TraceHeader.tacticsPool 的索引，整场去重避免每个检查点重复写入战术与指令对象。 */
+  tacticsIdx?: number
+  tactics?: Tactics
   instructions?: TacticalInstructionsV2
   activeRuleName?: string
   activePlanPhase?: string
@@ -136,6 +161,7 @@ export type TraceHeader = {
   frameCount: number
   pitch: TracePitchSpec
   roster: TraceRosterPlayer[]
+  tacticsPool?: TraceTacticsPreset[]
   lineupChanges: TraceLineupChange[]
   restarts: TraceRestartEvent[]
   fx: TraceFxEvent[]
@@ -368,45 +394,72 @@ export function decodeTraceChunk(bytes: Uint8Array, posScale = TRACE_POS_SCALE):
   return { count: n, times, flags, owner, ballX, ballY, ballZ, px, py, ang, stam }
 }
 
-function captureTeamUi(team: MatchTeamState): TraceTeamUi {
+function compactTeamStats(stats: MatchTeamStats): MatchTeamStats {
+  return {
+    ...stats,
+    possession: round2(stats.possession),
+    xg: round2(stats.xg),
+    distance: round2(stats.distance),
+  }
+}
+
+function captureTeamUi(
+  team: MatchTeamState,
+  originById: ReadonlyMap<string, { role: RoleId; slotId: string }>,
+  internTactics: (team: MatchTeamState) => number,
+): TraceTeamUi {
   const seen = new Set<string>()
   const players: TracePlayerUi[] = []
   for (const player of [...team.players, ...team.bench]) {
     if (!player.onPitch || seen.has(player.id)) continue
     seen.add(player.id)
+    const origin = originById.get(player.id)
+    const st = player.stats
+    const statsTuple: TracePlayerStatsTuple = [
+      st.goals,
+      st.assists ?? 0,
+      st.shots,
+      st.shotsOnTarget ?? 0,
+      st.passes,
+      st.passesCompleted,
+      st.tackles,
+      st.tackleAttempts ?? st.tackles,
+      st.interceptions,
+      st.saves ?? 0,
+      st.onMinute ?? 0,
+    ]
+    const hasStats = statsTuple.some((v) => v !== 0)
     players.push({
       id: player.id,
-      sourceId: player.sourceId,
-      name: player.name,
-      number: player.number,
-      position: player.position,
-      ...(player.detailedPosition ? { detailedPosition: player.detailedPosition } : {}),
-      role: player.role,
-      slotId: player.slotId,
-      stamina: Math.round(player.stamina * 10) / 10,
-      maxStamina: player.maxStamina,
-      yellowCards: player.yellowCards,
-      sentOff: player.sentOff,
+      ...(origin?.role !== player.role ? { role: player.role } : {}),
+      ...(origin?.slotId !== player.slotId ? { slotId: player.slotId } : {}),
+      stamina: Math.round(player.stamina),
+      ...(player.yellowCards > 0 ? { yellowCards: player.yellowCards } : {}),
+      ...(player.sentOff ? { sentOff: true } : {}),
       ...(player.injured ? { injured: true } : {}),
       ...(player.shoutState ? { shoutState: { ...player.shoutState } } : {}),
-      stats: { ...player.stats },
+      ...(hasStats ? { s: statsTuple } : {}),
     })
   }
   return {
     subsUsed: team.subsUsed,
     formationId: team.formationId,
     ...(team.mentality ? { mentality: team.mentality } : {}),
-    tactics: { ...team.tactics },
-    ...(team.instructions ? { instructions: structuredClone(team.instructions) } : {}),
+    tacticsIdx: internTactics(team),
     ...(team.activeRuleName ? { activeRuleName: team.activeRuleName } : {}),
     ...(team.activePlanPhase ? { activePlanPhase: team.activePlanPhase } : {}),
-    ...(team.shoutsUsed !== undefined ? { shoutsUsed: team.shoutsUsed } : {}),
-    ...(team.shoutCooldownUntil !== undefined ? { shoutCooldownUntil: team.shoutCooldownUntil } : {}),
+    ...(team.shoutsUsed !== undefined && team.shoutsUsed > 0 ? { shoutsUsed: team.shoutsUsed } : {}),
+    ...(team.shoutCooldownUntil !== undefined && team.shoutCooldownUntil > 0 ? { shoutCooldownUntil: round1(team.shoutCooldownUntil) } : {}),
     players,
   }
 }
 
-function captureCheckpoint(engine: PesEngine, frame: number): TraceCheckpoint {
+function captureCheckpoint(
+  engine: PesEngine,
+  frame: number,
+  originById: ReadonlyMap<string, { role: RoleId; slotId: string }>,
+  internTactics: (team: MatchTeamState) => number,
+): TraceCheckpoint {
   const g = engine.state
   return {
     frame,
@@ -417,13 +470,16 @@ function captureCheckpoint(engine: PesEngine, frame: number): TraceCheckpoint {
     score: { home: g.score.home, away: g.score.away },
     shootout: g.shootout ? { ...g.shootout } : null,
     stats: {
-      home: { ...g.stats.home },
-      away: { ...g.stats.away },
+      home: compactTeamStats(g.stats.home),
+      away: compactTeamStats(g.stats.away),
     },
     logCount: g.log.length,
     commentaryCount: g.commentary?.length ?? 0,
     shoutCounts: [g.teams[0].shoutHistory?.length ?? 0, g.teams[1].shoutHistory?.length ?? 0],
-    teams: [captureTeamUi(g.teams[0]), captureTeamUi(g.teams[1])],
+    teams: [
+      captureTeamUi(g.teams[0], originById, internTactics),
+      captureTeamUi(g.teams[1], originById, internTactics),
+    ],
   }
 }
 
@@ -467,6 +523,26 @@ export function recordPesTrace(
 ): { state: MatchState; header: TraceHeader; rawChunks: Uint8Array[] } {
   const m = engine.game.match
   const rosterMap = new Map<number, TraceRosterPlayer>()
+  const tacticsPool: TraceTacticsPreset[] = []
+  const tacticsPoolIndex = new Map<string, number>()
+  const internTactics = (team: MatchTeamState): number => {
+    const key = JSON.stringify([team.tactics, team.instructions ?? null])
+    const existing = tacticsPoolIndex.get(key)
+    if (existing !== undefined) return existing
+    const idx = tacticsPool.length
+    tacticsPool.push({
+      tactics: { ...team.tactics },
+      ...(team.instructions ? { instructions: structuredClone(team.instructions) } : {}),
+    })
+    tacticsPoolIndex.set(key, idx)
+    return idx
+  }
+  const initialPlayerOrigin = new Map<string, { role: RoleId; slotId: string }>()
+  for (const team of engine.state.teams) {
+    for (const p of [...team.players, ...team.bench]) {
+      if (!initialPlayerOrigin.has(p.id)) initialPlayerOrigin.set(p.id, { role: p.role, slotId: p.slotId })
+    }
+  }
   const lineupChanges: TraceLineupChange[] = []
   const restarts: TraceRestartEvent[] = []
   const fx: TraceFxEvent[] = []
@@ -596,14 +672,16 @@ export function recordPesTrace(
       g.teams[1].shoutsUsed ?? 0,
       g.teams[0].formationId,
       g.teams[1].formationId,
+      g.teams[0].mentality ?? '',
+      g.teams[1].mentality ?? '',
       g.teams[0].activeRuleName ?? '',
       g.teams[1].activeRuleName ?? '',
       g.teams[0].activePlanPhase ?? '',
       g.teams[1].activePlanPhase ?? '',
       g.shootout ? `${g.shootout.home}:${g.shootout.away}` : '',
     ].join('|')
-    if (forceCheckpoint || cpSig !== lastCheckpointSig || g.clock - lastCheckpointClock >= 6) {
-      checkpoints.push(captureCheckpoint(engine, f))
+    if (forceCheckpoint || cpSig !== lastCheckpointSig || g.clock - lastCheckpointClock >= 12) {
+      checkpoints.push(captureCheckpoint(engine, f, initialPlayerOrigin, internTactics))
       lastCheckpointClock = g.clock
       lastCheckpointSig = cpSig
     }
@@ -643,6 +721,7 @@ export function recordPesTrace(
       GOAL_HALF: P.GOAL_HALF,
     },
     roster: [...rosterMap.values()].sort((a, b) => a.pid - b.pid),
+    tacticsPool,
     lineupChanges,
     restarts,
     fx,
@@ -886,12 +965,54 @@ export function buildTraceMatchState(
   const buildTeam = (idx: 0 | 1): MatchTeamState => {
     const baseTeam = baseState.teams[idx]
     const teamCp = cp.teams[idx]
+    const preset = teamCp.tacticsIdx !== undefined ? meta.tacticsPool?.[teamCp.tacticsIdx] : undefined
     const baseById = new Map<string, MatchPlayerState>()
     for (const p of [...baseTeam.players, ...baseTeam.bench]) baseById.set(p.id, p)
     const players: MatchPlayerState[] = teamCp.players.map((up) => {
       const origin = baseById.get(up.id)
+      const maxStamina = up.maxStamina ?? origin?.maxStamina ?? 100
       const liveFrac = liveStamByRef.get(up.id)
-      const stamina = liveFrac !== undefined ? liveFrac * up.maxStamina : up.stamina
+      const stamina = liveFrac !== undefined ? liveFrac * maxStamina : up.stamina
+      const baseStats = origin?.stats
+      const stats: PlayerMatchStats = up.stats ?? {
+        ...(baseStats ?? {
+          playerId: up.id,
+          sourceId: up.sourceId ?? origin?.sourceId ?? up.id,
+          name: up.name ?? origin?.name ?? '',
+          position: up.position ?? origin?.position ?? 'CM',
+          side: baseTeam.side,
+          minutes: 0,
+          goals: 0,
+          assists: 0,
+          shots: 0,
+          shotsOnTarget: 0,
+          passes: 0,
+          passesCompleted: 0,
+          tackles: 0,
+          tackleAttempts: 0,
+          interceptions: 0,
+          saves: 0,
+          distance: 0,
+          yellowCards: 0,
+          redCards: 0,
+          xg: 0,
+          staminaLeft: 0,
+          touches: 0,
+        }),
+        goals: up.s?.[0] ?? 0,
+        assists: up.s?.[1] ?? 0,
+        shots: up.s?.[2] ?? 0,
+        shotsOnTarget: up.s?.[3] ?? 0,
+        passes: up.s?.[4] ?? 0,
+        passesCompleted: up.s?.[5] ?? 0,
+        tackles: up.s?.[6] ?? 0,
+        tackleAttempts: up.s?.[7] ?? 0,
+        interceptions: up.s?.[8] ?? 0,
+        saves: up.s?.[9] ?? 0,
+        onMinute: up.s?.[10] ?? baseStats?.onMinute ?? 0,
+        yellowCards: up.yellowCards ?? 0,
+        redCards: up.sentOff ? 1 : 0,
+      }
       return {
         ...(origin ?? {
           attrs: {} as MatchPlayerState['attrs'],
@@ -904,32 +1025,34 @@ export function buildTraceMatchState(
           y: 34,
         }),
         id: up.id,
-        sourceId: up.sourceId,
-        name: up.name,
-        number: up.number,
+        sourceId: up.sourceId ?? origin?.sourceId ?? up.id,
+        name: up.name ?? origin?.name ?? '',
+        number: up.number ?? origin?.number ?? 0,
         side: baseTeam.side,
-        position: up.position,
-        ...(up.detailedPosition ? { detailedPosition: up.detailedPosition } : {}),
-        role: up.role,
-        slotId: up.slotId,
+        position: up.position ?? origin?.position ?? 'CM',
+        ...((up.detailedPosition ?? origin?.detailedPosition) ? { detailedPosition: up.detailedPosition ?? origin?.detailedPosition } : {}),
+        role: up.role ?? origin?.role ?? baseTeam.players[0]?.role ?? ('cm_box' as RoleId),
+        slotId: up.slotId ?? origin?.slotId ?? '',
         stamina,
-        maxStamina: up.maxStamina,
+        maxStamina,
         onPitch: true,
         cameOff: false,
-        yellowCards: up.yellowCards,
-        sentOff: up.sentOff,
-        ...(up.injured ? { injured: true } : { injured: false }),
+        yellowCards: up.yellowCards ?? 0,
+        sentOff: !!up.sentOff,
+        injured: !!up.injured,
         ...(up.shoutState ? { shoutState: up.shoutState } : { shoutState: undefined }),
-        stats: up.stats,
+        stats,
       }
     })
+    const tactics = preset?.tactics ?? teamCp.tactics ?? baseTeam.tactics
+    const instructions = preset?.instructions ?? teamCp.instructions ?? baseTeam.instructions
     return {
       ...baseTeam,
       subsUsed: teamCp.subsUsed,
       formationId: teamCp.formationId,
       ...(teamCp.mentality ? { mentality: teamCp.mentality } : {}),
-      tactics: teamCp.tactics,
-      ...(teamCp.instructions ? { instructions: teamCp.instructions } : {}),
+      tactics,
+      ...(instructions ? { instructions } : {}),
       activeRuleName: teamCp.activeRuleName,
       activePlanPhase: teamCp.activePlanPhase,
       shoutsUsed: teamCp.shoutsUsed ?? 0,

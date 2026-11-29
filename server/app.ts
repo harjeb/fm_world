@@ -2531,10 +2531,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 没有初始状态的（纯电脑对电脑、测试里的假结果）也记下来，免得每秒反复读盘。
     const entry = { input, state: result.initialState }
     liveStates.set(id, entry)
-    while (liveStates.size > 8) liveStates.delete(liveStates.keys().next().value!)
+    const maxLiveStates = memoryMonitor.isUnderPressure() ? 4 : 8
+    while (liveStates.size > maxLiveStates) liveStates.delete(liveStates.keys().next().value!)
     return entry
   }
-  /** 直播轨迹文件头部的轻量 LRU（每条约 25 KB，不含帧块字节，重算后即清）。 */
+  /** 直播轨迹文件头部的轻量 LRU（精简检查点后每条约 150–450 KB JSON，不含帧块字节，重算后即清）。 */
   const liveTraceHeaders = new Map<string, { filePath: string; header: StoredTraceHeader; dataStart: number } | null>()
   function liveTraceHeaderOf(id: string): { filePath: string; header: StoredTraceHeader; dataStart: number } | null {
     if (liveTraceHeaders.has(id)) return liveTraceHeaders.get(id) ?? null
@@ -2542,7 +2543,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const parsed = filePath ? readTraceHeader(filePath) : null
     const entry = filePath && parsed ? { filePath, ...parsed } : null
     liveTraceHeaders.set(id, entry)
-    while (liveTraceHeaders.size > 8) liveTraceHeaders.delete(liveTraceHeaders.keys().next().value!)
+    const maxTraceHeaders = memoryMonitor.isUnderPressure() ? 4 : 6
+    while (liveTraceHeaders.size > maxTraceHeaders) liveTraceHeaders.delete(liveTraceHeaders.keys().next().value!)
     return entry
   }
 

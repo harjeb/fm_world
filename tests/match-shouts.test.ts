@@ -359,6 +359,7 @@ describe('方向 2：联机正式赛直播实时喊话 → 服务端按需重算
       staticDir: path.resolve('dist'),
       tickMs: 25,
       now: () => clockNow,
+      memoryPressure: () => false,
       matchQueue: {
         intervalMs: 0,
         compute: async (job) => {

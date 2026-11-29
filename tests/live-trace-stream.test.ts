@@ -9,7 +9,8 @@ import { computeMatchJob, computeMatchJobWithTrace, matchJobId } from '../server
 import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta } from '../server/match-trace-store.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
-import { decodeTraceChunk, findCheckpointForFrame, recordPesTrace, sampleInterpolatedFrame } from '../src/game/pes/trace.ts'
+import { decodeTraceChunk, findCheckpointForFrame, recordPesTrace, sampleInterpolatedFrame, buildTraceMatchState } from '../src/game/pes/trace.ts'
+import { livePlayerRating } from '../src/game/match/shouts.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import type { GameState } from '../src/game/types.ts'
 
@@ -85,6 +86,20 @@ describe('服务端权威 2D 直播轨迹流', () => {
     const lastCp = header.checkpoints.at(-1)!
     expect(lastCp.finished).toBe(true)
     expect(lastCp.score).toEqual(plain.record.score)
+    // 瘦身检查：整场轨迹头解压 JSON 保持轻量（远小于旧版 ~3.4 MB），且战术配置去重入池
+    expect(Buffer.byteLength(JSON.stringify(header))).toBeLessThan(700 * 1024)
+    expect((header.tacticsPool?.length ?? 0)).toBeGreaterThanOrEqual(1)
+    expect((header.tacticsPool?.length ?? 0)).toBeLessThanOrEqual(20)
+
+    // 校验精简检查点经 buildTraceMatchState 还原后，球员静态信息、进球、评分与战术完整无损
+    const fullWin = sliceTraceWindowMeta(header, header.durationSeconds, true, false)
+    const rebuiltFinal = buildTraceMatchState(withTrace.result.initialState!, fullWin, header.frameCount - 1)
+    expect(rebuiltFinal.score).toEqual(plain.record.score)
+    expect(rebuiltFinal.teams[0].players.length).toBeGreaterThanOrEqual(7)
+    for (const p of rebuiltFinal.teams[0].players) {
+      expect(p.name.length).toBeGreaterThan(0)
+      expect(livePlayerRating(p, 90)).toBeGreaterThanOrEqual(1)
+    }
 
     // 校验所有分块均可独立按字节偏移读取并解码
     const lastChunkIdx = header.chunks.length - 1
