@@ -451,6 +451,43 @@ describe('方向 2：联机正式赛直播实时喊话 → 服务端按需重算
     expect(body1.liveShouts).toHaveLength(1)
     expect(body1.game.activeMatch.liveShouts).toHaveLength(1)
 
+    // 1b. 用喊话前的旧 baseRevision 提交 PUT /api/game（模拟并发保存）：服务端应标记 resync: true 提醒客户端补拉喊话
+    const stalePut = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${reg.token}` },
+      body: JSON.stringify({ game: { ...liveGame, activeMatch: undefined }, baseRevision: body1.revision - 1 }),
+    })
+    expect(stalePut.status).toBe(200)
+    const stalePutBody = await stalePut.json() as { ok: boolean; revision: number; resync?: boolean }
+    expect(stalePutBody.ok).toBe(true)
+    expect(stalePutBody.resync).toBe(true)
+
+    // 1c. 带着同 revision 但旧 liveShouts 重连 /api/events：服务端应立即下发含最新 liveShouts 的 activeMatch 补丁
+    const sseAbort = new AbortController()
+    const sseRes = await fetch(
+      `${base}/api/events?token=${reg.token}&client=shout-reconnect&lazyCup=1&slim=1&delta=1&sinceRevision=${stalePutBody.revision}&hasLive=1&liveShouts=`,
+      { signal: sseAbort.signal },
+    )
+    const reader = sseRes.body!.getReader()
+    const dec = new TextDecoder()
+    let sseBuf = ''
+    let firstEvent: any = null
+    while (!firstEvent) {
+      const { value, done } = await reader.read()
+      if (done) break
+      sseBuf += dec.decode(value, { stream: true })
+      const idx = sseBuf.indexOf('\n\n')
+      if (idx >= 0) {
+        const block = sseBuf.slice(0, idx)
+        sseBuf = sseBuf.slice(idx + 2)
+        const dataLine = block.split('\n').find((line) => line.startsWith('data:'))
+        if (dataLine) firstEvent = JSON.parse(dataLine.slice(5).trim())
+      }
+    }
+    sseAbort.abort()
+    expect(firstEvent?.type).toBe('state-patch')
+    expect(firstEvent?.patch?.activeMatch?.liveShouts).toHaveLength(1)
+
     // 2. 冷却期内再喊被服务端拒绝
     const shoutBlocked = await fetch(`${base}/api/match/action`, {
       method: 'POST',

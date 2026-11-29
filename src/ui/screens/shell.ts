@@ -270,6 +270,16 @@ export function renderMarketTicker(): string {
   </div>`
 }
 
+/** 客户端版本落后于服务端时在顶栏显示提醒：避免旧标签页跑旧比赛引擎导致直播与赛果不一致。 */
+export function renderUpdateBanner(): string {
+  if (!onlineState.updateAvailable) return ''
+  return `<div class="update-banner" role="alert" aria-live="polite">
+    ${icon('alert', 16)}
+    <span><b>版本已更新：</b>服务器已部署新版本，请立即刷新页面加载最新比赛引擎，避免直播比分与最终赛果不一致。</span>
+    <button type="button" class="btn small primary" data-action="reload-page">立即刷新</button>
+  </div>`
+}
+
 /** 全服维护重启倒计时横幅：服务端广播后在所有联机玩家顶栏实时显示。 */
 export function renderRestartBanner(): string {
   if (!isOnlineMode()) return ''

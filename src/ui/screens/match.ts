@@ -18,7 +18,7 @@ import type { MatchPlayerState, MatchTeamState } from '../../game/match/types.ts
 import { leagueDisplayClock, leagueMatchClock } from '../../game/realtime.ts'
 import { lineupLockState, PLAYER_TEAM_ID } from '../../game/season.ts'
 import { MAX_SUBS } from '../../game/squad.ts'
-import { isOnlineMode } from '../../online.ts'
+import { isOnlineMode, onlineState } from '../../online.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
 import { clubLook, compareRow, crest, distinctKit, emptyState, icon, meter, ownName, panel, posBadge, primaryPosition, tag } from '../components.ts'
 import { clockText, esc, positionLabel, teamStatusTacticBadge, teamTacticSummary } from '../format.ts'
@@ -233,7 +233,7 @@ export function renderMatch(): string {
             ? `<span class="tag gold">计划：${esc(matchPlanLabel(mine.matchPlan))}${matchPlanPhaseName(mine.activePlanPhase) ? ` · ${esc(matchPlanPhaseName(mine.activePlanPhase))}` : ''}</span>`
             : ''}
         ${active.preplayed
-          ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，按现实时间直播整场（约 10 分钟）；${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，结束后统一公布比分和战报。</span>`
+          ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，按现实时间直播整场（约 10 分钟）；${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，结束后统一公布比分和战报。</span>${onlineState.updateAvailable ? `<button type="button" class="btn small primary" data-action="reload-page">服务器已更新，点此刷新对齐直播</button>` : ''}`
           : active.context.isLeague
           ? `<span class="muted small">联赛按现实时间进行，不可暂停、加速或跳过。</span><button class="btn small ${ui.coachPanel ? 'active' : ''}" data-action="match-coach">${icon('coach', 13)}教练调整</button>`
           : `<span class="muted small steps">${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>

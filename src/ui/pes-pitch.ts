@@ -13,11 +13,28 @@
 import { displayClock, LEAGUE_REALTIME_SECONDS } from '../game/match/time.ts'
 import { SHOUT_META, SHOUT_MOOD_META } from '../game/match/shouts.ts'
 import { convexHull } from '../game/match/visualization.ts'
+import type { MatchSide, MatchState } from '../game/match/types.ts'
 import { PesEngine, type GameEngine } from '../game/pes/engine.ts'
 import type { PesMatch } from '../game/pes/sim.ts'
-import type { PesPlayer, PitchSpec, RestartType } from '../game/pes/spec.ts'
+import type { PesPhase, PitchSpec, RestartType } from '../game/pes/spec.ts'
+import {
+  buildTraceMatchState,
+  decodeTraceChunk,
+  findCheckpointForFrame,
+  findFrameForClock,
+  findRestartForFrame,
+  sampleInterpolatedFrame,
+  traceFrameTime,
+  type DecodedTraceChunk,
+  type InterpolatedTraceFrame,
+  type TraceFxKind,
+  type TracePitchSpec,
+  type TraceRosterPlayer,
+  type TraceWindowMeta,
+} from '../game/pes/trace.ts'
 import { leagueMatchClock } from '../game/realtime.ts'
 import type { MatchLogEntry } from '../game/types.ts'
+import { fetchLiveTraceChunk, fetchLiveTraceMeta, isOnlineMode } from '../online.ts'
 import { inkOn } from './components.ts'
 import { clockText, shortName } from './format.ts'
 import { game, ui } from './state.ts'
@@ -85,11 +102,48 @@ interface PitchFx {
   dur: number
 }
 
+export interface PesTraceLoader {
+  fetchMeta(matchId: string, full?: boolean): Promise<TraceWindowMeta>
+  fetchChunk(matchId: string, chunkIndex: number, rev?: string): Promise<{ status: 'ok'; bytes: Uint8Array; rev?: string } | { status: 'stale'; rev?: string }>
+}
+
+let traceLoaderOverride: PesTraceLoader | null = null
+
+export function setPesTraceLoaderForTest(loader: PesTraceLoader | null): void {
+  traceLoaderOverride = loader
+}
+
+interface TracePlaybackState {
+  jobId: string
+  targetRev: string
+  meta: TraceWindowMeta | null
+  rosterByPid: Map<number, TraceRosterPlayer>
+  chunks: Map<number, DecodedTraceChunk>
+  loadingChunks: Set<number>
+  loadingMeta: boolean
+  pendingMeta: TraceWindowMeta | null
+  pendingChunks: Map<number, DecodedTraceChunk>
+  pendingLoadingChunks: Set<number>
+  lastMetaFetchAt: number
+  cursorFrame: number
+  initialized: boolean
+  fxSeen: number
+  logSeen: number
+  lastSample: InterpolatedTraceFrame | null
+  viewKey: string
+  viewEngine: GameEngine | null
+  retryAfter: number
+  consecutiveErrors: number
+  fallbackToLocal: boolean
+}
+
 const pv = {
   key: '',
   /** 画面推进、绘制的那份引擎：友谊赛 = ui.matchEngine 本身，联赛 = 私有副本 */
   sim: null as PesEngine | null,
   owned: false,
+  /** 服务端权威 2D 直播轨迹状态（存在 liveTraceRev 时优先使用，避免跨浏览器分叉）。 */
+  trace: null as TracePlaybackState | null,
   /** 上一次和哪份权威存档核对过（引擎对象 + 指令数 + 事件数），没变就不用再核对 */
   authRef: null as PesEngine | null,
   authSig: '',
@@ -137,6 +191,7 @@ function clearView(): void {
   pv.frame = null
   pv.sim = null
   pv.owned = false
+  pv.trace = null
   pv.authRef = null
   pv.authSig = ''
   pv.liveShoutsSig = ''
@@ -160,13 +215,369 @@ export function resetPesView(): void {
   pv.key = ''
 }
 
+function wantsServerTrace(): { jobId: string; rev: string } | null {
+  const active = game.activeMatch
+  if (!active?.preplayed || !active.liveJobId || !active.liveTraceRev) return null
+  if (!isOnlineMode() && !traceLoaderOverride) return null
+  return { jobId: active.liveJobId, rev: active.liveTraceRev }
+}
+
+function activeTraceLoader(): PesTraceLoader {
+  return traceLoaderOverride ?? { fetchMeta: fetchLiveTraceMeta, fetchChunk: fetchLiveTraceChunk }
+}
+
+function chunkIndexForClock(meta: TraceWindowMeta, clock: number): number {
+  let picked = meta.chunks[0]?.index ?? 0
+  for (const item of meta.chunks) {
+    if (item.startTime <= clock) picked = item.index
+    if (item.endTime >= clock) return item.index
+  }
+  return picked
+}
+
+function countFxAtOrBefore(meta: TraceWindowMeta, frame: number): number {
+  let lo = 0
+  let hi = meta.fx.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (meta.fx[mid].frame <= frame) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+function makeTraceState(jobId: string, rev: string): TracePlaybackState {
+  return {
+    jobId,
+    targetRev: rev,
+    meta: null,
+    rosterByPid: new Map(),
+    chunks: new Map(),
+    loadingChunks: new Set(),
+    loadingMeta: false,
+    pendingMeta: null,
+    pendingChunks: new Map(),
+    pendingLoadingChunks: new Set(),
+    lastMetaFetchAt: 0,
+    cursorFrame: 0,
+    initialized: false,
+    fxSeen: 0,
+    logSeen: 0,
+    lastSample: null,
+    viewKey: '',
+    viewEngine: null,
+    retryAfter: 0,
+    consecutiveErrors: 0,
+    fallbackToLocal: false,
+  }
+}
+
+function isUsingServerTrace(tr: TracePlaybackState | null): tr is TracePlaybackState {
+  return !!tr && !tr.fallbackToLocal
+}
+
+function scheduleNextFrameIfNeeded(): void {
+  if (pv.frame === null && (isLive() || pv.banner || pv.bubbles.length > 0)) {
+    pv.frame = window.requestAnimationFrame(frame)
+  }
+}
+
+function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkIndex: number, isPending: boolean): void {
+  if (!meta.chunks.some((item) => item.index === chunkIndex)) return
+  const targetMap = isPending ? tr.pendingChunks : tr.chunks
+  const loadingSet = isPending ? tr.pendingLoadingChunks : tr.loadingChunks
+  if (targetMap.has(chunkIndex) || loadingSet.has(chunkIndex)) return
+  loadingSet.add(chunkIndex)
+  const expectedRev = meta.rev
+  void activeTraceLoader().fetchChunk(tr.jobId, chunkIndex, expectedRev).then((res) => {
+    loadingSet.delete(chunkIndex)
+    if (pv.trace !== tr || tr.fallbackToLocal) return
+    if (res.status === 'stale') {
+      if (res.rev) tr.targetRev = res.rev
+      tr.pendingMeta = null
+      tr.pendingChunks.clear()
+      tr.pendingLoadingChunks.clear()
+      tr.lastMetaFetchAt = 0
+      tr.retryAfter = 0
+      scheduleNextFrameIfNeeded()
+      return
+    }
+    const decoded = decodeTraceChunk(res.bytes, meta.posScale)
+    if (isPending) {
+      if (tr.pendingMeta?.rev === expectedRev) {
+        tr.pendingChunks.set(chunkIndex, decoded)
+        tr.consecutiveErrors = 0
+        tryCommitPendingTrace(tr)
+      }
+    } else if (tr.meta?.rev === expectedRev) {
+      tr.chunks.set(chunkIndex, decoded)
+      tr.consecutiveErrors = 0
+    }
+    scheduleNextFrameIfNeeded()
+  }).catch(() => {
+    loadingSet.delete(chunkIndex)
+    if (pv.trace !== tr) return
+    tr.consecutiveErrors++
+    tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
+    if (!tr.initialized && tr.consecutiveErrors >= 3) {
+      tr.fallbackToLocal = true
+      hooks?.refresh()
+    }
+  })
+}
+
+function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
+  const pending = tr.pendingMeta
+  const active = game.activeMatch
+  if (!pending || !active) return false
+  const targetClock = leagueMatchClock(active)
+  const needChunk = chunkIndexForClock(pending, targetClock)
+  if (!tr.pendingChunks.has(needChunk)) return false
+
+  const prevRev = tr.meta?.rev ?? ''
+  tr.meta = pending
+  tr.chunks = tr.pendingChunks
+  tr.loadingChunks = tr.pendingLoadingChunks
+  tr.rosterByPid = new Map(pending.roster.map((item) => [item.pid, item]))
+  tr.pendingMeta = null
+  tr.pendingChunks = new Map()
+  tr.pendingLoadingChunks = new Set()
+
+  const nextFrame = findFrameForClock(tr.chunks, tr.meta, targetClock)
+  tr.cursorFrame = nextFrame
+  const cp = findCheckpointForFrame(tr.meta.checkpoints, nextFrame)
+  if (!tr.initialized) {
+    tr.initialized = true
+    tr.logSeen = cp?.logCount ?? 0
+    tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
+  } else if (prevRev !== tr.meta.rev) {
+    // 喊话重算切换到新轨迹：保留较小的 logSeen 让新触发的喊话/进球正常弹横幅，不重播更早的旧横幅
+    tr.logSeen = Math.min(tr.logSeen, cp?.logCount ?? 0)
+    tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
+  }
+  tr.viewKey = ''
+  tr.viewEngine = null
+  pv.fx = []
+  pv.trail = []
+  hooks?.refresh()
+  return true
+}
+
+function requestTraceMeta(tr: TracePlaybackState, now: number): void {
+  if (tr.loadingMeta || now < tr.retryAfter) return
+  tr.loadingMeta = true
+  tr.lastMetaFetchAt = now
+  void activeTraceLoader().fetchMeta(tr.jobId, false).then((nextMeta) => {
+    tr.loadingMeta = false
+    if (pv.trace !== tr || tr.fallbackToLocal) return
+    tr.consecutiveErrors = 0
+    const active = game.activeMatch
+    const targetClock = active ? leagueMatchClock(active) : 0
+    if (tr.meta && tr.meta.rev === nextMeta.rev) {
+      // 同版本窗口向后推进：无缝保留已缓存帧块，只追加新解锁的窗口与下一块
+      tr.meta = nextMeta
+      if (tr.rosterByPid.size !== nextMeta.roster.length) {
+        tr.rosterByPid = new Map(nextMeta.roster.map((item) => [item.pid, item]))
+      }
+      const needChunk = chunkIndexForClock(nextMeta, targetClock)
+      requestTraceChunk(tr, nextMeta, needChunk, false)
+      requestTraceChunk(tr, nextMeta, needChunk + 1, false)
+    } else {
+      // 首次载入或喊话重算产出新版本：先在后台拉取新版本当前块，就绪后原子切换
+      tr.pendingMeta = nextMeta
+      tr.pendingChunks = new Map()
+      tr.pendingLoadingChunks = new Set()
+      if (nextMeta.rev !== tr.targetRev) tr.targetRev = nextMeta.rev
+      const needChunk = chunkIndexForClock(nextMeta, targetClock)
+      requestTraceChunk(tr, nextMeta, needChunk, true)
+      requestTraceChunk(tr, nextMeta, needChunk + 1, true)
+      tryCommitPendingTrace(tr)
+    }
+    scheduleNextFrameIfNeeded()
+  }).catch((error) => {
+    tr.loadingMeta = false
+    if (pv.trace !== tr) return
+    const status = (error as { status?: number } | null)?.status
+    tr.consecutiveErrors++
+    tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
+    // 404（旧任务无轨迹文件）或首次加载连续失败：平滑降级到本地引擎，保证直播不黑屏
+    if (status === 404 || (!tr.initialized && tr.consecutiveErrors >= 3)) {
+      tr.fallbackToLocal = true
+      hooks?.refresh()
+    }
+  })
+}
+
+function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState | null {
+  const key = keyOf(engine)
+  if (pv.key !== key) {
+    clearView()
+    pv.key = key
+  }
+  const want = wantsServerTrace()
+  if (!want) {
+    pv.trace = null
+    return null
+  }
+  if (!pv.trace || pv.trace.jobId !== want.jobId) {
+    pv.trace = makeTraceState(want.jobId, want.rev)
+  }
+  const tr = pv.trace
+  if (tr.fallbackToLocal) return null
+  if (tr.targetRev !== want.rev) {
+    tr.targetRev = want.rev
+    tr.pendingMeta = null
+    tr.pendingChunks.clear()
+    tr.pendingLoadingChunks.clear()
+    tr.lastMetaFetchAt = 0
+    tr.retryAfter = 0
+  }
+  const active = game.activeMatch
+  const targetClock = active ? leagueMatchClock(active) : 0
+
+  // 需要首次加载或切换到新版本
+  if (!tr.meta || tr.meta.rev !== tr.targetRev) {
+    if (tr.pendingMeta && tr.pendingMeta.rev === tr.targetRev) {
+      if (!tryCommitPendingTrace(tr)) {
+        const need = chunkIndexForClock(tr.pendingMeta, targetClock)
+        requestTraceChunk(tr, tr.pendingMeta, need, true)
+        requestTraceChunk(tr, tr.pendingMeta, need + 1, true)
+      }
+    } else if (now - tr.lastMetaFetchAt >= 1200 || tr.lastMetaFetchAt === 0) {
+      requestTraceMeta(tr, now)
+    }
+  }
+
+  // 稳态播映：预取当前块与下一块，接近防剧透窗口边缘时提前拉新窗口，释放更早的旧块
+  if (tr.meta) {
+    const curChunk = Math.floor(tr.cursorFrame / tr.meta.chunkFrames)
+    const needChunk = chunkIndexForClock(tr.meta, targetClock)
+    requestTraceChunk(tr, tr.meta, curChunk, false)
+    requestTraceChunk(tr, tr.meta, needChunk, false)
+    requestTraceChunk(tr, tr.meta, needChunk + 1, false)
+    const keepFrom = Math.max(0, Math.min(curChunk, needChunk) - 2)
+    for (const cachedIdx of tr.chunks.keys()) {
+      if (cachedIdx < keepFrom) tr.chunks.delete(cachedIdx)
+    }
+    const nearEdge = !tr.meta.complete && (
+      tr.meta.allowedClock - targetClock < 18
+      || needChunk >= tr.meta.chunks.length - 1
+      || tr.meta.recomputing
+    )
+    if (nearEdge && now - tr.lastMetaFetchAt >= 2000) {
+      requestTraceMeta(tr, now)
+    }
+  }
+  return tr
+}
+
+function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): void {
+  const meta = tr.meta
+  if (!meta || !tr.initialized) return
+  const maxAllowed = Math.min(meta.allowedFrame, Math.max(0, meta.frameCount - 1))
+  const curIdx = Math.min(maxAllowed, Math.max(0, Math.floor(tr.cursorFrame)))
+  const curTime = traceFrameTime(tr.chunks, meta, curIdx)
+  if (curTime === null) {
+    const needChunk = chunkIndexForClock(meta, targetClock)
+    if (tr.chunks.has(needChunk)) {
+      const jumped = findFrameForClock(tr.chunks, meta, targetClock)
+      tr.cursorFrame = jumped
+      const cp = findCheckpointForFrame(meta.checkpoints, jumped)
+      if (cp) tr.logSeen = cp.logCount
+      tr.fxSeen = countFxAtOrBefore(meta, jumped)
+      pv.fx = []
+    }
+    return
+  }
+
+  const lag = targetClock - curTime
+  if (lag > RESYNC_LAG) {
+    const needChunk = chunkIndexForClock(meta, targetClock)
+    if (tr.chunks.has(needChunk)) {
+      const jumped = findFrameForClock(tr.chunks, meta, targetClock)
+      tr.cursorFrame = jumped
+      const cp = findCheckpointForFrame(meta.checkpoints, jumped)
+      if (cp) tr.logSeen = cp.logCount
+      tr.fxSeen = countFxAtOrBefore(meta, jumped)
+      pv.fx = []
+      return
+    }
+  }
+
+  const phase = findRestartForFrame(meta.restarts, curIdx)?.phase ?? 'play'
+  const base = (meta.durationSeconds / LEAGUE_REALTIME_SECONDS) * meta.hz
+  const boost = Math.min(5, (phase === 'play' ? 1 : 1.35) * (1 + 0.25 * Math.max(0, Math.min(8, lag))))
+  let budget = dt * base * boost
+  let cursor = tr.cursorFrame
+  let guard = 0
+
+  while (budget > 1e-6 && guard++ < 80) {
+    const f = Math.floor(cursor)
+    if (f >= maxAllowed) {
+      cursor = maxAllowed
+      break
+    }
+    const nextF = f + 1
+    const t0 = traceFrameTime(tr.chunks, meta, f)
+    const t1 = traceFrameTime(tr.chunks, meta, nextF)
+    if (t0 === null || t1 === null) break
+
+    const nextPhase = findRestartForFrame(meta.restarts, nextF)?.phase ?? 'play'
+    if (nextPhase === 'play' && t0 >= targetClock - 1e-4 && t1 > targetClock + 1e-4) {
+      break
+    }
+    const toNext = nextF - cursor
+    if (nextPhase === 'play' && t1 > targetClock + 1e-4 && t1 > t0 + 1e-4) {
+      const fracCap = Math.max(0, Math.min(1, (targetClock - t0) / (t1 - t0)))
+      const maxCursor = f + fracCap
+      cursor = Math.min(maxCursor, cursor + budget)
+      break
+    }
+    if (budget >= toNext) {
+      cursor = nextF
+      budget -= toNext
+    } else {
+      cursor += budget
+      budget = 0
+    }
+  }
+
+  tr.cursorFrame = Math.min(maxAllowed, Math.max(0, cursor))
+}
+
+function traceViewEngineOf(baseEngine: PesEngine, tr: TracePlaybackState): GameEngine {
+  const meta = tr.meta
+  if (!meta || !tr.initialized) return baseEngine
+  const frameIdx = Math.floor(tr.cursorFrame)
+  const cp = findCheckpointForFrame(meta.checkpoints, frameIdx)
+  const bucket = Math.floor(frameIdx / 5)
+  const key = `${meta.rev}|${cp?.frame ?? -1}|${bucket}`
+  if (tr.viewEngine && tr.viewKey === key) return tr.viewEngine
+  const state = buildTraceMatchState(baseEngine.state, meta, frameIdx, tr.lastSample?.time, tr.lastSample?.players)
+  const view = {
+    kind: 'pes' as const,
+    ruleSet: 'pes' as const,
+    state,
+    getTeam: (side: MatchSide) => state.teams[side === 'home' ? 0 : 1],
+    availableBench: () => [],
+  } as unknown as GameEngine
+  tr.viewKey = key
+  tr.viewEngine = view
+  return view
+}
+
 /**
- * 比赛页 HTML 应该读哪份引擎：联赛里取画面引擎和权威存档中“事件较少”的那份——
- * 比分和文字直播既不会比球场上的动作早到（画面引擎落后时读它），也不会出现还没被权威存档确认的事件（画面引擎领先时读权威存档）。
+ * 比赛页 HTML 应该读哪份引擎：
+ * - 服务端权威轨迹流生效时直接读服务端检查点构造的视图（100% 与终场赛果对齐）；
+ * - 本地预模拟/联赛则取画面引擎和权威存档中“事件较少”的那份。
  */
 export function pesViewEngine(engine: GameEngine): GameEngine {
-  if (!isPesEngine(engine) || !pv.owned || !pv.sim || pv.key !== keyOf(engine)) return engine
-  // 服务器预先算好的直播回放：权威存档永远停在开球那一刻，画面引擎本来就不会比现实时钟快，直接读它。
+  if (!isPesEngine(engine)) return engine
+  if (pv.key === keyOf(engine) && isUsingServerTrace(pv.trace) && pv.trace.initialized && pv.trace.meta) {
+    return traceViewEngineOf(engine, pv.trace)
+  }
+  if (!pv.owned || !pv.sim || pv.key !== keyOf(engine)) return engine
+  // 服务器预先算好的直播回放（无轨迹时的降级路径）：权威存档永远停在开球那一刻，直接读画面引擎。
   if (game.activeMatch?.preplayed) return pv.sim
   return pv.sim.game.match.events.length <= engine.game.match.events.length ? pv.sim : engine
 }
@@ -174,6 +585,29 @@ export function pesViewEngine(engine: GameEngine): GameEngine {
 /** 球场正在推进 / 绘制的那份引擎（排查和测试用）。 */
 export function pesDisplayEngine(): PesEngine | null {
   return pv.sim
+}
+
+/** 服务端轨迹流当前播放状态（排查和测试用）。 */
+export function pesTraceStatus(): {
+  active: boolean
+  rev: string | null
+  frame: number
+  loadedChunks: number
+  score: { home: number; away: number } | null
+} {
+  const tr = pv.trace
+  if (!isUsingServerTrace(tr) || !tr.meta || !tr.initialized) {
+    return { active: false, rev: tr?.meta?.rev ?? null, frame: 0, loadedChunks: tr?.chunks.size ?? 0, score: null }
+  }
+  const frameIdx = Math.floor(tr.cursorFrame)
+  const cp = findCheckpointForFrame(tr.meta.checkpoints, frameIdx)
+  return {
+    active: true,
+    rev: tr.meta.rev,
+    frame: frameIdx,
+    loadedChunks: tr.chunks.size,
+    score: cp ? { ...cp.score } : null,
+  }
 }
 
 /** 教练的手动指令数；自动换人、比赛计划阶段与 AI 教练调整都由比赛时钟/比分确定性触发，画面引擎自己会走到同一刻，不算。 */
@@ -236,14 +670,18 @@ function prepare(engine: PesEngine): PesEngine {
       pv.sim = copyOf(engine)
       pv.owned = true
     } else {
-      // 联机直播中途收到新喊话：若生效时钟尚未越过当前画面时刻，直接无缝注入，不倒带不跳帧。
+      // 联机直播中途收到新喊话：只有生效整数秒严格晚于当前画面整数秒，才能无缝注入；
+      // 否则当前整数秒的 applyShouts() 已经执行过，必须从开球快照重演到当前时刻以保证与服务器逐帧一致。
       const liveShouts = game.activeMatch.liveShouts ?? []
       const nextSig = liveShouts.map((item) => item.id).join(',')
       if (nextSig !== pv.liveShoutsSig) {
-        const known = new Set((pv.sim.state.scheduledShouts ?? []).map((item) => item.id))
+        const currentScheduled = pv.sim.state.scheduledShouts ?? []
+        const known = new Set(currentScheduled.map((item) => item.id))
+        const liveIds = new Set(liveShouts.map((item) => item.id))
+        const removed = currentScheduled.some((item) => !liveIds.has(item.id))
         const added = liveShouts.filter((item) => !known.has(item.id))
         const nowClock = Math.floor(pv.sim.game.match.time)
-        if (added.every((item) => item.atClock >= nowClock)) {
+        if (!removed && added.every((item) => item.atClock > nowClock)) {
           pv.sim.scheduleShouts(liveShouts)
           pv.liveShoutsSig = nextSig
         } else {
@@ -349,28 +787,72 @@ function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
   }
 }
 
+function applyLogEntryUi(entry: MatchLogEntry, now: number): void {
+  const banner = bannerOf(entry)
+  if (banner) pv.banner = { ...banner, since: now, until: now + BANNER_MS }
+  if (entry.type === 'shout' && entry.shout?.reactions?.length) {
+    for (const reaction of entry.shout.reactions) {
+      const meta = SHOUT_MOOD_META[reaction.mood]
+      pv.bubbles = pv.bubbles.filter((item) => item.playerId !== reaction.playerId)
+      pv.bubbles.push({
+        playerId: reaction.playerId,
+        icon: meta.icon,
+        label: meta.shortLabel,
+        color: meta.bubbleColor,
+        since: now,
+        until: now + 3800,
+      })
+    }
+  }
+}
+
+function pushFxRipple(kind: TraceFxKind, x: number, y: number, now: number): void {
+  if (kind === 'block') pv.fx.push({ x, y, color: '#ffae42', r0: 0.5, r1: 2.4, alpha: 0.78, width: 2.2, since: now, dur: 340 })
+  else if (kind === 'shot') pv.fx.push({ x, y, color: '#ffe894', r0: 0.5, r1: 2.2, alpha: 0.72, width: 2.0, since: now, dur: 280 })
+  else if (kind === 'save') pv.fx.push({ x, y, color: '#78e3ff', r0: 0.7, r1: 3.3, alpha: 0.85, width: 2.4, since: now, dur: 420 })
+  else if (kind === 'tackle') pv.fx.push({ x, y, color: '#ffd166', r0: 0.45, r1: 2.3, alpha: 0.75, width: 2.0, since: now, dur: 320 })
+  else if (kind === 'foul') pv.fx.push({ x, y, color: '#f26d6a', r0: 0.6, r1: 3.0, alpha: 0.82, width: 2.2, since: now, dur: 460 })
+  else if (kind === 'pass') pv.fx.push({ x, y, color: '#ffffff', r0: 0.4, r1: 1.45, alpha: 0.30, width: 1.3, since: now, dur: 200 })
+}
+
+/** 服务端轨迹流：同步当前帧对应的文字直播横幅、喊话气泡与球场涟漪；返回文字直播是否增长。 */
+function noteTraceEvents(tr: TracePlaybackState, now: number): boolean {
+  const meta = tr.meta
+  if (!meta || !tr.initialized) return false
+  const frameIdx = Math.floor(tr.cursorFrame)
+  const cp = findCheckpointForFrame(meta.checkpoints, frameIdx)
+  const logLen = cp ? Math.min(meta.log.length, cp.logCount) : 0
+  let grew = false
+  if (logLen < tr.logSeen) {
+    tr.logSeen = logLen
+  } else if (logLen > tr.logSeen) {
+    grew = true
+    for (; tr.logSeen < logLen; tr.logSeen++) {
+      applyLogEntryUi(meta.log[tr.logSeen], now)
+    }
+  }
+  const fxLimit = countFxAtOrBefore(meta, frameIdx)
+  if (fxLimit < tr.fxSeen) {
+    tr.fxSeen = fxLimit
+    pv.fx = []
+  } else if (fxLimit - tr.fxSeen > 12) {
+    tr.fxSeen = fxLimit
+  } else {
+    for (; tr.fxSeen < fxLimit; tr.fxSeen++) {
+      const item = meta.fx[tr.fxSeen]
+      pushFxRipple(item.kind, item.x, item.y, now)
+    }
+    if (pv.fx.length > 24) pv.fx.splice(0, pv.fx.length - 24)
+  }
+  return grew
+}
+
 /** 看一眼新出现的文字直播与动作事件，决定弹横幅和球场视觉反馈；返回文字直播有没有新条目。 */
 function noteEvents(sim: PesEngine, now: number): boolean {
   const log = sim.state.log
   const grew = log.length > pv.logSeen
   for (; pv.logSeen < log.length; pv.logSeen++) {
-    const entry = log[pv.logSeen]
-    const banner = bannerOf(entry)
-    if (banner) pv.banner = { ...banner, since: now, until: now + BANNER_MS }
-    if (entry.type === 'shout' && entry.shout?.reactions?.length) {
-      for (const reaction of entry.shout.reactions) {
-        const meta = SHOUT_MOOD_META[reaction.mood]
-        pv.bubbles = pv.bubbles.filter((item) => item.playerId !== reaction.playerId)
-        pv.bubbles.push({
-          playerId: reaction.playerId,
-          icon: meta.icon,
-          label: meta.shortLabel,
-          color: meta.bubbleColor,
-          since: now,
-          until: now + 3800,
-        })
-      }
-    }
+    applyLogEntryUi(log[pv.logSeen], now)
   }
   const m = sim.game.match
   const evs = m.events
@@ -388,22 +870,20 @@ function noteEvents(sim: PesEngine, now: number): boolean {
         const isBlock = ev.meta?.result === 'block'
         const blk = isBlock && typeof ev.meta?.blocker === 'number' ? m.players[ev.meta.blocker] : undefined
         const pt = blk?.pos ?? a0?.pos ?? m.ball
-        pv.fx.push(isBlock
-          ? { x: pt.x, y: pt.y, color: '#ffae42', r0: 0.5, r1: 2.4, alpha: 0.78, width: 2.2, since: now, dur: 340 }
-          : { x: pt.x, y: pt.y, color: '#ffe894', r0: 0.5, r1: 2.2, alpha: 0.72, width: 2.0, since: now, dur: 280 })
+        pushFxRipple(isBlock ? 'block' : 'shot', pt.x, pt.y, now)
       } else if (ev.type === 'save') {
         const pt = a0?.pos ?? m.ball
-        pv.fx.push({ x: pt.x, y: pt.y, color: '#78e3ff', r0: 0.7, r1: 3.3, alpha: 0.85, width: 2.4, since: now, dur: 420 })
+        pushFxRipple('save', pt.x, pt.y, now)
       } else if (ev.type === 'tackle') {
         const x = a0 && a1 ? (a0.pos.x + a1.pos.x) / 2 : (a0?.pos.x ?? m.ball.x)
         const y = a0 && a1 ? (a0.pos.y + a1.pos.y) / 2 : (a0?.pos.y ?? m.ball.y)
-        pv.fx.push({ x, y, color: '#ffd166', r0: 0.45, r1: 2.3, alpha: 0.75, width: 2.0, since: now, dur: 320 })
+        pushFxRipple('tackle', x, y, now)
       } else if (ev.type === 'foul') {
         const x = typeof ev.meta?.x === 'number' ? ev.meta.x : (a1?.pos.x ?? a0?.pos.x ?? m.ball.x)
         const y = typeof ev.meta?.y === 'number' ? ev.meta.y : (a1?.pos.y ?? a0?.pos.y ?? m.ball.y)
-        pv.fx.push({ x, y, color: '#f26d6a', r0: 0.6, r1: 3.0, alpha: 0.82, width: 2.2, since: now, dur: 460 })
+        pushFxRipple('foul', x, y, now)
       } else if (ev.type === 'pass' && a0) {
-        pv.fx.push({ x: a0.pos.x, y: a0.pos.y, color: '#ffffff', r0: 0.4, r1: 1.45, alpha: 0.30, width: 1.3, since: now, dur: 200 })
+        pushFxRipple('pass', a0.pos.x, a0.pos.y, now)
       }
     }
     if (pv.fx.length > 24) pv.fx.splice(0, pv.fx.length - 24)
@@ -413,7 +893,34 @@ function noteEvents(sim: PesEngine, now: number): boolean {
 
 /* ------------------------------ 绘制 ------------------------------ */
 
-function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: PitchSpec, s: number): void {
+interface RenderPlayer {
+  pid: number
+  ti: 0 | 1
+  slot: number
+  role: string
+  num: number
+  name: string
+  ref: string
+  x: number
+  y: number
+  vx: number
+  vy: number
+  fx: number
+  fy: number
+  stamina: number
+  bobPhase: number
+}
+
+interface RenderScene {
+  pitch: TracePitchSpec
+  flip: boolean
+  phase: PesPhase
+  restart: { type: RestartType; x: number; y: number } | null
+  ball: { x: number; y: number; z: number; vx: number; vy: number; owner: number; frozen: boolean; shotFlying: boolean }
+  players: RenderPlayer[]
+}
+
+function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: TracePitchSpec | PitchSpec, s: number): void {
   const X = (x: number) => w / 2 + x * s
   const Y = (y: number) => h / 2 + y * s
   const grass = ctx.createLinearGradient(0, 0, 0, h)
@@ -475,7 +982,7 @@ function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: Pitc
 
 function paintPlayer(
   ctx: CanvasRenderingContext2D,
-  p: PesPlayer,
+  p: Pick<RenderPlayer, 'pid' | 'ti' | 'slot' | 'role' | 'num' | 'name' | 'stamina'>,
   owner: number,
   px: number,
   py: number,
@@ -584,17 +1091,76 @@ function drawBanner(ctx: CanvasRenderingContext2D, w: number, unit: number, now:
   ctx.restore()
 }
 
-function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
+function sceneFromSim(sim: PesEngine): RenderScene {
+  const m: PesMatch = sim.game.match
+  const players: RenderPlayer[] = []
+  for (const team of m.teams) {
+    for (const p of team.players) {
+      players.push({
+        pid: p.pid,
+        ti: p.ti as 0 | 1,
+        slot: p.slot,
+        role: p.role,
+        num: p.num,
+        name: p.name,
+        ref: p.ref,
+        x: p.pos.x,
+        y: p.pos.y,
+        vx: p.vel.x,
+        vy: p.vel.y,
+        fx: p.facing.x,
+        fy: p.facing.y,
+        stamina: p.stamina,
+        bobPhase: p.distance * 3.2,
+      })
+    }
+  }
+  const b = m.ball
+  return {
+    pitch: m.spec,
+    flip: m.teams[0].dir < 0,
+    phase: m.phase,
+    restart: (m.phase === 'restart' || m.phase === 'kickoff') && m.restart
+      ? { type: m.restart.type, x: m.restart.x, y: m.restart.y }
+      : null,
+    ball: {
+      x: b.x,
+      y: b.y,
+      z: b.z,
+      vx: b.vx,
+      vy: b.vy,
+      owner: b.owner,
+      frozen: b.frozen,
+      shotFlying: b.meta?.type === 'shot' && !b.frozen && b.owner < 0,
+    },
+    players,
+  }
+}
+
+function sceneFromTrace(sampled: InterpolatedTraceFrame, pitch: TracePitchSpec): RenderScene {
+  return {
+    pitch,
+    flip: sampled.flip,
+    phase: sampled.phase,
+    restart: sampled.restart,
+    ball: sampled.ball,
+    players: sampled.players.map((p) => ({
+      ...p,
+      bobPhase: sampled.frame * 0.45 + p.pid * 0.7,
+    })),
+  }
+}
+
+function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
-  const m: PesMatch = sim.game.match
-  const P = m.spec
+  const P = scene.pitch
   const w = canvas.width
   const h = canvas.height
   const pad = 30
   const s = Math.min((w - pad * 2) / P.L, (h - pad * 2) / P.W)
   // 下半场两队换边；画面里主队始终从左往右攻，和比赛里的坐标换算（settle.ts 的 toGame）一致
-  const flip = m.teams[0].dir < 0
+  const flip = scene.flip
   const X = (x: number) => w / 2 + (flip ? -x : x) * s
   const Y = (y: number) => h / 2 + (flip ? -y : y) * s
   const unit = canvas.clientWidth > 0 ? w / canvas.clientWidth : 1
@@ -612,9 +1178,9 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
   ctx.drawImage(pv.ground, 0, 0)
 
   // 死球：标出球会在哪里重新开出
-  if ((m.phase === 'restart' || m.phase === 'kickoff') && m.restart) {
-    const rx = X(m.restart.x)
-    const ry = Y(m.restart.y)
+  if ((scene.phase === 'restart' || scene.phase === 'kickoff') && scene.restart) {
+    const rx = X(scene.restart.x)
+    const ry = Y(scene.restart.y)
     const pulse = 1 + 0.12 * Math.sin(now / 170)
     ctx.beginPath()
     ctx.arc(rx, ry, 11 * unit * pulse, 0, Math.PI * 2)
@@ -626,7 +1192,7 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
     ctx.textBaseline = 'middle'
     ctx.lineWidth = 3 * unit
     ctx.strokeStyle = 'rgba(8,14,10,.85)'
-    const label = RESTART_LABEL[m.restart.type]
+    const label = RESTART_LABEL[scene.restart.type]
     ctx.strokeText(label, rx, ry - 20 * unit)
     ctx.fillStyle = '#ffe98a'
     ctx.fillText(label, rx, ry - 20 * unit)
@@ -634,9 +1200,9 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
 
   if (ui.pitchView === 'tracking') {
     // 战术轨迹：阵型包络 + 速度箭头，只解释已经算好的跑位
-    for (const team of m.teams) {
-      const color = team.side === 'home' ? pv.kits.home : pv.kits.away
-      const hull = convexHull(team.players.filter((p) => p.role !== 'GK').map((p) => ({ x: X(p.pos.x), y: Y(p.pos.y) })))
+    for (const ti of [0, 1] as const) {
+      const color = ti === 0 ? pv.kits.home : pv.kits.away
+      const hull = convexHull(scene.players.filter((p) => p.ti === ti && p.role !== 'GK').map((p) => ({ x: X(p.x), y: Y(p.y) })))
       if (hull.length < 3) continue
       ctx.beginPath()
       hull.forEach((point, index) => (index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y)))
@@ -652,24 +1218,22 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
     }
     ctx.strokeStyle = 'rgba(255,255,255,.7)'
     ctx.lineWidth = 1.3 * unit
-    for (const team of m.teams) {
-      for (const p of team.players) {
-        const speed = Math.hypot(p.vel.x, p.vel.y)
-        if (speed < 0.8) continue
-        const sign = flip ? -1 : 1
-        const px = X(p.pos.x)
-        const py = Y(p.pos.y)
-        const tx = px + sign * p.vel.x * s * 0.42
-        const ty = py + sign * p.vel.y * s * 0.42
-        const angle = Math.atan2(ty - py, tx - px)
-        ctx.beginPath()
-        ctx.moveTo(px, py)
-        ctx.lineTo(tx, ty)
-        ctx.moveTo(tx - Math.cos(angle - 0.5) * 5 * unit, ty - Math.sin(angle - 0.5) * 5 * unit)
-        ctx.lineTo(tx, ty)
-        ctx.lineTo(tx - Math.cos(angle + 0.5) * 5 * unit, ty - Math.sin(angle + 0.5) * 5 * unit)
-        ctx.stroke()
-      }
+    const sign = flip ? -1 : 1
+    for (const p of scene.players) {
+      const speed = Math.hypot(p.vx, p.vy)
+      if (speed < 0.8) continue
+      const px = X(p.x)
+      const py = Y(p.y)
+      const tx = px + sign * p.vx * s * 0.42
+      const ty = py + sign * p.vy * s * 0.42
+      const angle = Math.atan2(ty - py, tx - px)
+      ctx.beginPath()
+      ctx.moveTo(px, py)
+      ctx.lineTo(tx, ty)
+      ctx.moveTo(tx - Math.cos(angle - 0.5) * 5 * unit, ty - Math.sin(angle - 0.5) * 5 * unit)
+      ctx.lineTo(tx, ty)
+      ctx.lineTo(tx - Math.cos(angle + 0.5) * 5 * unit, ty - Math.sin(angle + 0.5) * 5 * unit)
+      ctx.stroke()
     }
   }
 
@@ -692,27 +1256,27 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
 
   // 球员：按真实物理坐标直接绘制（允许人物自然重叠），先画远端（y 小）再画近端，重叠时靠下的盖在上面
   const sign = flip ? -1 : 1
-  const shotFlying = m.ball.meta?.type === 'shot' && !m.ball.frozen && m.ball.owner < 0
-  const everyone = m.teams.flatMap((team) => team.players).sort((a, b) => (flip ? -a.pos.y : a.pos.y) - (flip ? -b.pos.y : b.pos.y))
+  const shotFlying = scene.ball.shotFlying
+  const everyone = [...scene.players].sort((a, b) => (flip ? -a.y : a.y) - (flip ? -b.y : b.y))
   for (const p of everyone) {
-    const gkDive = shotFlying && p.role === 'GK' && Math.hypot(p.vel.x, p.vel.y) > 2.2
-      ? Math.atan2(sign * p.vel.y, sign * p.vel.x)
+    const gkDive = shotFlying && p.role === 'GK' && Math.hypot(p.vx, p.vy) > 2.2
+      ? Math.atan2(sign * p.vy, sign * p.vx)
       : null
-    paintPlayer(ctx, p, m.ball.owner, X(p.pos.x), Y(p.pos.y), { x: sign * p.facing.x, y: sign * p.facing.y }, unit, showNames, gkDive)
+    paintPlayer(ctx, p, scene.ball.owner, X(p.x), Y(p.y), { x: sign * p.fx, y: sign * p.fy }, unit, showNames, gkDive)
   }
 
   // 球：落地影子 + 离地高度；快球拖一段尾迹；带球时加轻微推球律动（仅视觉）
-  const b = m.ball
+  const b = scene.ball
   let bwx = b.x
   let bwy = b.y
   if (b.owner >= 0 && !b.frozen) {
-    const carrier = m.players[b.owner]
+    const carrier = scene.players.find((item) => item.pid === b.owner)
     if (carrier) {
-      const bob = Math.hypot(carrier.vel.x, carrier.vel.y) > 0.6
-        ? 0.48 + 0.14 * Math.sin(carrier.distance * 3.2)
+      const bob = Math.hypot(carrier.vx, carrier.vy) > 0.6
+        ? 0.48 + 0.14 * Math.sin(carrier.bobPhase)
         : 0.5
-      bwx = carrier.pos.x + carrier.facing.x * bob
-      bwy = carrier.pos.y + carrier.facing.y * bob
+      bwx = carrier.x + carrier.fx * bob
+      bwy = carrier.y + carrier.fy * bob
     }
   }
   const bx = X(bwx)
@@ -763,8 +1327,8 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
         const remain = bubble.until - now
         const alpha = Math.min(1, age / 180, remain / 550)
         const rise = Math.min(12 * unit, (age / 3800) * 14 * unit)
-        const bxPos = X(p.pos.x)
-        const byPos = Y(p.pos.y) - 24 * unit - rise
+        const bxPos = X(p.x)
+        const byPos = Y(p.y) - 24 * unit - rise
         const text = `${bubble.icon} ${bubble.label}`
         const bw = ctx.measureText(text).width + 12 * unit
         const bh = 20 * unit
@@ -787,6 +1351,10 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
   pv.frames++
 }
 
+function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
+  paintScene(canvas, sceneFromSim(sim), now)
+}
+
 /* ------------------------------ 循环 ------------------------------ */
 
 function frame(now: number): void {
@@ -797,11 +1365,50 @@ function frame(now: number): void {
     pv.last = 0
     return
   }
-  const isLeague = !!game.activeMatch?.context.isLeague || !!game.activeMatch?.preplayed
-  let sim = prepare(engine)
   const dt = pv.last ? Math.min(0.1, Math.max(0, (now - pv.last) / 1000)) : 0
   pv.last = now
   const live = isLive()
+
+  const trace = ensureTracePlayback(engine, now)
+  if (trace) {
+    const active = game.activeMatch!
+    const target = leagueMatchClock(active)
+    if (live && trace.initialized && trace.meta) {
+      advanceTrace(trace, dt, target)
+    }
+    const sampled = trace.initialized && trace.meta
+      ? sampleInterpolatedFrame(trace.chunks, trace.meta, trace.rosterByPid, trace.cursorFrame)
+      : null
+    if (sampled && trace.meta) {
+      trace.lastSample = sampled
+      const grew = noteTraceEvents(trace, now)
+      if (!reducedMotion() || now - pv.paintAt > 250) {
+        pv.paintAt = now
+        paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
+      }
+      const clock = document.querySelector<HTMLElement>('[data-pes-clock]')
+      if (clock) clock.textContent = clockText(displayClock(sampled.time, trace.meta.durationSeconds))
+      if (hooks) {
+        const cp = findCheckpointForFrame(trace.meta.checkpoints, sampled.frame)
+        const scoreKey = cp ? `${cp.score.home}:${cp.score.away}` : pv.scoreKey
+        const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
+        pv.scoreKey = scoreKey
+        if (scoreChanged || (grew && now - pv.refreshAt > 600) || (now - pv.refreshAt > 2500)) {
+          pv.refreshAt = now
+          hooks.refresh()
+        }
+      }
+    } else if (!reducedMotion() || now - pv.paintAt > 250) {
+      // 首块轨迹加载中的极短窗口（通常 < 100ms）：先画出开球阵型，不启动本地重算
+      pv.paintAt = now
+      paint(canvas, engine, now)
+    }
+    scheduleNextFrameIfNeeded()
+    return
+  }
+
+  const isLeague = !!game.activeMatch?.context.isLeague || !!game.activeMatch?.preplayed
+  let sim = prepare(engine)
   if (live && !sim.state.finished) {
     if (isLeague) advanceLeague(sim, dt)
     else advanceFriendly(sim, dt)
@@ -838,23 +1445,51 @@ function frame(now: number): void {
       pv.refreshAt = now
       hooks.refresh()
     }
-  } else if (isLeague && hooks && grew && now - pv.refreshAt > 600) {
-    pv.refreshAt = now
-    hooks.refresh()
+  } else if (isLeague && hooks) {
+    const scoreKey = `${sim.state.score.home}:${sim.state.score.away}`
+    const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
+    pv.scoreKey = scoreKey
+    if (scoreChanged || (grew && now - pv.refreshAt > 600)) {
+      pv.refreshAt = now
+      hooks.refresh()
+    }
   }
-  if (pv.frame === null && (isLive() || pv.banner || pv.bubbles.length > 0)) pv.frame = window.requestAnimationFrame(frame)
+  scheduleNextFrameIfNeeded()
 }
 
 /** 画一帧；比赛在走的话顺带保证循环在跑。 */
 export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits: { home: string; away: string }): void {
   pv.kits = kits
+  const now = performance.now()
+  const trace = ensureTracePlayback(engine, now)
+  if (trace) {
+    const sampled = trace.initialized && trace.meta
+      ? sampleInterpolatedFrame(trace.chunks, trace.meta, trace.rosterByPid, trace.cursorFrame)
+      : null
+    if (sampled && trace.meta) {
+      trace.lastSample = sampled
+      paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
+    } else {
+      paint(canvas, engine, now)
+    }
+    if (pv.frame === null && (isLive() || pv.banner)) pv.frame = window.requestAnimationFrame(frame)
+    return
+  }
   const sim = prepare(engine)
-  paint(canvas, sim, performance.now())
+  paint(canvas, sim, now)
   if (pv.frame === null && (isLive() || pv.banner)) pv.frame = window.requestAnimationFrame(frame)
 }
 
 /** 当前画面里每名球员的位置与速度，给冒烟测试和排查用。 */
 export function pesMotionSnapshot(): { id: string; x: number; y: number; speed: number }[] {
+  if (isUsingServerTrace(pv.trace) && pv.trace.lastSample) {
+    return pv.trace.lastSample.players.map((p) => ({
+      id: p.ref || String(p.pid),
+      x: p.x,
+      y: p.y,
+      speed: Math.hypot(p.vx, p.vy),
+    }))
+  }
   const m = pv.sim?.game.match
   if (!m) return []
   return m.teams.flatMap((team) => team.players.map((p) => ({ id: p.ref || String(p.pid), x: p.pos.x, y: p.pos.y, speed: Math.hypot(p.vel.x, p.vel.y) })))

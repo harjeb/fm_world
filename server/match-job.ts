@@ -9,7 +9,9 @@ import { facilityLevel } from '../src/game/economy.ts'
 import { LOGIC_MATCH_SECONDS, matchRealSeconds } from '../src/game/match/time.ts'
 import { matchConditionLoss } from '../src/game/condition.ts'
 import { effectiveMatchConditionFactor } from '../src/game/pes/tactical-plan.ts'
+import { recordPesTrace } from '../src/game/pes/trace.ts'
 import type { SeasonCupId, SeasonCupStage } from '../src/game/season-cups.ts'
+import { packMatchTrace, traceRevOf } from './match-trace-store.ts'
 
 export type MatchBook = {
   injuries: Record<string, number>
@@ -88,8 +90,11 @@ export function seasonCupJobId(season: number, cupId: SeasonCupId, fixtureId: st
   return `q-${crypto.createHash('sha256').update(JSON.stringify(['seasonCup', season, cupId, fixtureId])).digest('hex')}`
 }
 
-/** 纯计算：只读锁定快照，不访问账号、共享世界、网络或真实时钟。 */
-export function computeMatchJob(job: MatchJob): MatchJobResult {
+/** 纯计算（含可选服务端权威 2D 直播轨迹）：只读锁定快照，不访问账号、共享世界、网络或真实时钟。 */
+export function computeMatchJobWithTrace(
+  job: MatchJob,
+  options: { recordTrace?: boolean } = {},
+): { result: MatchJobResult; trace?: Buffer } {
   const input = (locked: LockedTeam) => {
     // 欠薪的球队按锁定时的状态只发挥一半（见 economy.ts）。
     const factor = locked.performance ?? 1
@@ -121,7 +126,10 @@ export function computeMatchJob(job: MatchJob): MatchJobResult {
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   if (live && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
   const initialState = live ? engine.serialize() : undefined
-  const state = engine.simulate()
+  const recorded = live && options.recordTrace !== false
+    ? recordPesTrace(engine as PesEngine, traceRevOf(job.liveShouts))
+    : null
+  const state = recorded ? recorded.state : engine.simulate()
   const injuries: Record<string, number> = {}
   for (const entry of state.log) {
     const injury = entry.type === 'injury' ? entry.injury : undefined
@@ -133,6 +141,9 @@ export function computeMatchJob(job: MatchJob): MatchJobResult {
     injury.recoverAt = until
     injuries[injury.personId] = Math.max(injuries[injury.personId] ?? 0, until)
   }
+  const trace = recorded
+    ? packMatchTrace({ ...recorded.header, log: structuredClone(state.log) }, recorded.rawChunks)
+    : undefined
   const record = createMatchRecord({ season: { index: job.season }, lineup: job.home.team.lineup }, state, {
     isLeague: !isSeasonCup, ...(job.competition ? { mode: 'cup' as const, cupId: `season-${job.competition.cupId}`, cupFixtureId: job.competition.fixtureId } : {}),
     ...(shootoutOffset ? { shootoutOffset } : {}),
@@ -153,7 +164,13 @@ export function computeMatchJob(job: MatchJob): MatchJobResult {
     appearances[id] = Math.round(stat.minutes)
   }
   const cards = state.log.flatMap((entry) => entry.card && entry.playerId ? [{ card: entry.card, playerId: entry.playerId }] : [])
-  return { id: job.id, ...(initialState ? { initialState } : {}), record, fixture: { score: { ...record.score }, ...(record.shootout ? { shootout: { ...record.shootout } } : {}), matchId: job.id, ...fixtureScorers(state), autoSimulated: true }, injuries, conditionLoss, appearances, cards }
+  const result: MatchJobResult = { id: job.id, ...(initialState ? { initialState } : {}), record, fixture: { score: { ...record.score }, ...(record.shootout ? { shootout: { ...record.shootout } } : {}), matchId: job.id, ...fixtureScorers(state), autoSimulated: true }, injuries, conditionLoss, appearances, cards }
+  return { result, ...(trace ? { trace } : {}) }
+}
+
+/** 纯计算：只读锁定快照，不访问账号、共享世界、网络或真实时钟。 */
+export function computeMatchJob(job: MatchJob): MatchJobResult {
+  return computeMatchJobWithTrace(job, { recordTrace: false }).result
 }
 
 /** 同一个全服战报映射给双方教练，各自看到自己的球队 ID、阵容和胜负。 */

@@ -314,4 +314,51 @@ describe('新球场：联赛画面引擎', () => {
     expect(after).not.toBe(before)
     expect(timeOf(after)).toBeGreaterThan(400)
   })
+
+  it('联机 preplayed 直播在 atClock === Math.floor(time) 时必须倒带重演，与服务端逐帧同比分；未来秒则无缝注入', async () => {
+    const { game, ui, actions, pitch, fresh } = await modules()
+    const { PesEngine } = await import('../src/game/pes/engine.ts')
+    fresh(77)
+    expect(actions.startLeague(game).ok).toBe(true)
+    const active = game.activeMatch!
+    active.preplayed = true
+    active.startedAt = 1_000_000
+    active.liveShouts = []
+    ui.screen = 'match'
+    ui.matchPlaying = false
+    const kickoffAuth = actions.restoreActiveEngine(game) as PesEngine
+    ui.matchEngine = kickoffAuth
+
+    // 1. 画面推进到 200.4 逻辑秒（此时 Math.floor(time) === 200，第 200 秒的 applyShouts 已经执行过）
+    const duration = active.context.durationSeconds ?? 900
+    vi.setSystemTime(1_000_000 + Math.round((200.4 / duration) * 600_000))
+    pitch.drawPesPitch(fakeCanvas, kickoffAuth, kits)
+    runFrame(1000)
+    runFrame(1050)
+    const beforeShout = pitch.pesDisplayEngine()!
+    expect(Math.floor(beforeShout.game.match.time)).toBe(200)
+
+    // 2. 收到 atClock = 200 的喊话：虽然 200 >= 200，但必须倒带重演，绝不能推迟到 201 秒触发
+    const shoutAt200 = { id: 'sh-home-200-1', side: 'home' as const, kind: 'fire_up' as const, atClock: 200 }
+    active.liveShouts = [shoutAt200]
+    pitch.drawPesPitch(fakeCanvas, kickoffAuth, kits)
+    const afterRewind = pitch.pesDisplayEngine()!
+    expect(afterRewind).not.toBe(beforeShout)
+    expect(afterRewind.state.commentary?.find((entry) => entry.type === 'shout')?.clock).toBe(200)
+
+    // 3. 再收到严格大于当前整数秒的未来喊话（atClock = 205 > 200）：应无缝注入，不倒带
+    const shoutAt205 = { id: 'sh-away-205-1', side: 'away' as const, kind: 'demand_more' as const, atClock: 205 }
+    active.liveShouts = [shoutAt200, shoutAt205]
+    pitch.drawPesPitch(fakeCanvas, kickoffAuth, kits)
+    expect(pitch.pesDisplayEngine()).toBe(afterRewind)
+
+    // 4. 跑到终场，比分必须与服务器从开球带同一批 liveShouts 一次算出的权威结果 100% 一致
+    const serverRef = PesEngine.restore(kickoffAuth.serialize())
+    serverRef.scheduleShouts([shoutAt200, shoutAt205])
+    const expected = serverRef.simulate()
+    const liveFinal = afterRewind.simulate()
+    expect(liveFinal.score).toEqual(expected.score)
+    expect(liveFinal.commentary?.filter((entry) => entry.type === 'shout').map((entry) => entry.clock))
+      .toEqual(expected.commentary?.filter((entry) => entry.type === 'shout').map((entry) => entry.clock))
+  })
 })

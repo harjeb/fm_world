@@ -3,6 +3,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { fork, type ChildProcess } from 'node:child_process'
 import type { MatchJob, MatchJobResult } from './match-job.ts'
+import { writeMatchTraceAtomic } from './match-trace-store.ts'
 
 export type JobEntry = Pick<MatchJob, 'id' | 'season' | 'divisionId' | 'round' | 'kickoffAt' | 'lockedAt'> & {
   status: 'queued' | 'running' | 'ready' | 'published' | 'pruning'
@@ -12,10 +13,14 @@ export type JobEntry = Pick<MatchJob, 'id' | 'season' | 'divisionId' | 'round' |
   /** 直播中途收到新喊话后置为 true：保持直播可读的同时优先重算，重算完成前阻止发布旧结果。 */
   pendingRecompute?: boolean
 }
+export type MatchQueueComputeOutput =
+  | MatchJobResult
+  | { result: MatchJobResult; trace?: Buffer | Uint8Array }
+
 export type MatchQueueOptions = {
   intervalMs?: number
   /** 测试用确定性执行器；生产默认由唯一的低优先级子进程计算。 */
-  compute?: (job: MatchJob) => Promise<MatchJobResult>
+  compute?: (job: MatchJob) => Promise<MatchQueueComputeOutput>
   /** 任务结果被写入/重算覆盖后触发，用于刷新服务器直播缓存。 */
   onResultUpdated?: (id: string) => void
 }
@@ -31,6 +36,7 @@ export class MatchQueue {
   private readonly indexPath: string
   private busy = false
   private recomputingId: string | null = null
+  private readonly recomputeGen = new Map<string, number>()
   private closed = false
   private nextRunAt = 0
   private child: ChildProcess | null = null
@@ -71,7 +77,7 @@ export class MatchQueue {
     for (const entry of this.entries.values()) {
       if (entry.status !== 'pruning') continue
       try {
-        for (const kind of ['input', 'result'] as const) fs.rmSync(this.file(entry.id, kind), { force: true })
+        for (const kind of ['input', 'result', 'trace'] as const) fs.rmSync(this.file(entry.id, kind), { force: true })
         this.entries.delete(entry.id)
         changed = true
       } catch (error) { console.error(`旧比赛任务 ${entry.id} 清理失败，下次重试`, error) }
@@ -79,11 +85,27 @@ export class MatchQueue {
     if (changed) this.persist()
   }
 
-  private file(id: string, kind: 'input' | 'result'): string {
+  private file(id: string, kind: 'input' | 'result' | 'trace'): string {
     if (!/^q-[a-f0-9]{64}$/.test(id)) throw new Error('无效比赛任务 ID')
-    return path.join(this.dir, `${id}.${kind}.json`)
+    return kind === 'trace' ? path.join(this.dir, `${id}.trace`) : path.join(this.dir, `${id}.${kind}.json`)
   }
   private persist(): void { atomicJson(this.indexPath, [...this.entries.values()]) }
+
+  /** 返回该任务已落盘的权威轨迹文件路径（纯 AI 赛或旧版任务不存在，返回 null）。 */
+  traceFile(id: string): string | null {
+    try {
+      const target = this.file(id, 'trace')
+      return fs.existsSync(target) ? target : null
+    } catch {
+      return null
+    }
+  }
+
+  /** 是否存在待完成或正在执行中的直播喊话重算。 */
+  isRecomputing(id: string): boolean {
+    const entry = this.entries.get(id)
+    return !!entry?.pendingRecompute || this.recomputingId === id
+  }
 
   enqueue(input: MatchJob, deferPersist = false): boolean {
     if (this.entries.has(input.id)) return false
@@ -121,6 +143,7 @@ export class MatchQueue {
     const input = JSON.parse(fs.readFileSync(this.file(id, 'input'), 'utf8')) as MatchJob
     mutate(input)
     atomicJson(this.file(id, 'input'), input)
+    this.recomputeGen.set(id, (this.recomputeGen.get(id) ?? 0) + 1)
     entry.pendingRecompute = true
     delete entry.retryAt
     this.persist()
@@ -163,9 +186,9 @@ export class MatchQueue {
     if (!entry.pendingRecompute && performance.now() < this.nextRunAt) return
     this.busy = true
     const wasRecompute = !!entry.pendingRecompute
+    const startGen = this.recomputeGen.get(entry.id) ?? 0
     if (wasRecompute) {
       this.recomputingId = entry.id
-      entry.pendingRecompute = false
     } else {
       entry.status = 'running'
     }
@@ -173,11 +196,21 @@ export class MatchQueue {
     if (!this.options.compute) this.persist()
     try {
       const input = JSON.parse(fs.readFileSync(this.file(entry.id, 'input'), 'utf8')) as MatchJob
-      const result = await (this.options.compute ? this.options.compute(input) : this.computeInWorker(input))
+      const raw = await (this.options.compute ? this.options.compute(input) : this.computeInWorker(input))
       if (this.closed) return
+      const unpacked = raw && typeof raw === 'object' && 'result' in raw
+        ? raw
+        : { result: raw as MatchJobResult, trace: undefined }
+      const { result, trace } = unpacked
       if (result.id !== entry.id || result.record.id !== entry.id || !Number.isFinite(result.record.score.home) || !Number.isFinite(result.record.score.away)) throw new Error('比赛计算结果与任务不一致')
+      if (trace && trace.byteLength > 0) {
+        writeMatchTraceAtomic(this.file(entry.id, 'trace'), Buffer.isBuffer(trace) ? trace : Buffer.from(trace))
+      }
       atomicJson(this.file(entry.id, 'result'), result)
       entry.status = 'ready'
+      if (wasRecompute && (this.recomputeGen.get(entry.id) ?? 0) === startGen) {
+        entry.pendingRecompute = false
+      }
       delete entry.error
       delete entry.retryAt
       this.options.onResultUpdated?.(entry.id)
@@ -200,7 +233,7 @@ export class MatchQueue {
     }
   }
 
-  private computeInWorker(input: MatchJob): Promise<MatchJobResult> {
+  private computeInWorker(input: MatchJob): Promise<{ result: MatchJobResult; trace?: Buffer }> {
     if (!this.child) {
       this.child = fork(new URL('./match-worker.ts', import.meta.url), [], {
         execArgv: ['--import', 'tsx', '--max-old-space-size=256'],
@@ -222,10 +255,16 @@ export class MatchQueue {
       }
       const fail = (error: Error) => { cleanup(); reject(error) }
       const exit = (code: number | null) => fail(new Error(`计算子进程退出 (${code})`))
-      const message = (reply: { ok: boolean; result?: MatchJobResult; error?: string }) => {
+      const message = (reply: { ok: boolean; result?: MatchJobResult; traceBase64?: string; error?: string }) => {
         cleanup()
-        if (reply.ok && reply.result) resolve(reply.result)
-        else reject(new Error(reply.error ?? '比赛计算失败'))
+        if (reply.ok && reply.result) {
+          resolve({
+            result: reply.result,
+            ...(reply.traceBase64 ? { trace: Buffer.from(reply.traceBase64, 'base64') } : {}),
+          })
+        } else {
+          reject(new Error(reply.error ?? '比赛计算失败'))
+        }
       }
       this.cancelCompute = fail
       child.once('message', message)

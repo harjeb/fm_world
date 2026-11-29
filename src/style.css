@@ -1394,6 +1394,15 @@ button.nm-recent:hover { background: var(--raised); }
 .club-rename { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
 .club-rename label { font-size: 12px; color: var(--text-3); }
 .club-rename input { width: 160px; height: 28px; }
+/* 客户端版本过期横幅：提示旧标签页刷新以匹配最新服务端比赛引擎。 */
+.update-banner {
+  position: sticky; top: 48px; z-index: 26; flex: none;
+  display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 16px; font-size: 13px; line-height: 1.4;
+  color: #ecfeff; background: linear-gradient(90deg, rgba(14, 116, 144, 0.96), rgba(30, 64, 175, 0.94));
+  border-bottom: 1px solid rgba(103, 232, 249, 0.5); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.update-banner .ico { flex: none; color: #67e8f9; }
 /* 全服重启倒计时横幅：置顶于内容区上方，维护重启前醒目提醒。 */
 .restart-banner {
   position: sticky; top: 48px; z-index: 25; flex: none;

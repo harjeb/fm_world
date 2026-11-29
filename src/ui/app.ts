@@ -167,7 +167,7 @@ import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
-import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar } from './screens/shell.ts'
+import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner } from './screens/shell.ts'
 import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderTraining } from './screens/training.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
@@ -409,6 +409,7 @@ function render(): void {
       ${renderSidebar()}
       <div class="workspace">
         ${renderTopbar()}
+        ${renderUpdateBanner()}
         ${renderRestartBanner()}
         ${renderMarketTicker()}
         ${ui.screen !== 'training' ? renderBatchProgressBar({ compactShell: true }) : ''}
@@ -558,8 +559,11 @@ function maybeCacheFinishedReplay(record: { id: string; seed: number; durationSe
 
 function openFinishedLeague(previous: NonNullable<GameState['activeMatch']>): void {
   const record = previous.preplayed && previous.context.mode === 'cup'
-    ? game.challengeHistory.find(item => item.cupFixtureId === previous.context.cupFixtureId)
-    : game.matchHistory.find(item => item.round === previous.context.round)
+    ? game.challengeHistory.find(item => (previous.liveJobId && item.id === previous.liveJobId) || item.cupFixtureId === previous.context.cupFixtureId)
+    : game.matchHistory.find(item =>
+      (previous.liveJobId && item.id === previous.liveJobId)
+      || (item.round === previous.context.round && (item.seasonIndex === game.season.index || (item.seasonIndex === undefined && game.season.index === 1))),
+    )
   if (ui.screen !== 'match') return
   // 直播已经结束但战报还没到（极端情况下公布晚了）：别停在空的比赛页，回首页等公布。
   if (!record) {
@@ -3709,6 +3713,9 @@ document.addEventListener('click', async (event) => {
       if (!ui.matchEngine || game.activeMatch?.context.isLeague || game.activeMatch?.preplayed) break
       ui.matchEngine.simulate()
       completeMatch()
+      break
+    case 'reload-page':
+      window.location.reload()
       break
     case 'boot-online':
       onlineSessionRequested = true

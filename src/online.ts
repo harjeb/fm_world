@@ -4,6 +4,7 @@ import type { CupSeasonState } from './game/cup.ts'
 import { isChatUsername } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { AITeam, Attributes, FacilityId, GameState, MatchRecord, Player, SeasonTableRow, Fixture, TierId, ConferenceId } from './game/types.ts'
+import type { TraceWindowMeta } from './game/pes/trace.ts'
 import type { ReleaseAssessment } from './game/transfer-rules.ts'
 import type { NegotiationDemands } from './game/negotiation.ts'
 import { setRemoteSaver, saveGame, withoutDeferredCupPool } from './game/state.ts'
@@ -30,6 +31,8 @@ export const onlineState: {
   lastSync: number
   clubCoaches: ClubCoaches | null
   restartNotice: RestartNotice | null
+  updateAvailable: boolean
+  serverBuildToken: string | null
 } = {
   status: 'offline',
   user: null,
@@ -39,6 +42,8 @@ export const onlineState: {
   lastSync: 0,
   clubCoaches: null,
   restartNotice: null,
+  updateAvailable: false,
+  serverBuildToken: null,
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
@@ -190,9 +195,10 @@ export async function loadPublicConfig(): Promise<PublicConfig> {
   try {
     const response = await fetch('/api/public-config', { headers: { Accept: 'application/json' } })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = (await response.json()) as { registration?: string; turnstileSiteKey?: string }
+    const data = (await response.json()) as { registration?: string; turnstileSiteKey?: string; buildToken?: string }
     publicConfig.registration = data.registration === 'invite' || data.registration === 'closed' ? data.registration : 'open'
     publicConfig.turnstileSiteKey = typeof data.turnstileSiteKey === 'string' ? data.turnstileSiteKey : ''
+    syncServerBuild(data.buildToken)
   } catch {
     publicConfig.registration = 'unknown'
     publicConfig.turnstileSiteKey = ''
@@ -200,10 +206,11 @@ export async function loadPublicConfig(): Promise<PublicConfig> {
   return publicConfig
 }
 
-type AuthResponse = CoachSnapshot & { token: string; user: OnlineUser; revision: number; game: GameState }
-type StateResponse = CoachSnapshot & { type: 'state'; revision: number; serverTime?: number; game: GameState; source?: string }
-type StateSyncResponse = CoachSnapshot & { type: 'state-sync'; revision: number; serverTime?: number; source?: string }
-type StatePatchResponse = CoachSnapshot & {
+type BuildTagged = { buildToken?: string }
+type AuthResponse = CoachSnapshot & BuildTagged & { token: string; user: OnlineUser; revision: number; game: GameState }
+type StateResponse = CoachSnapshot & BuildTagged & { type: 'state'; revision: number; serverTime?: number; game: GameState; source?: string }
+type StateSyncResponse = CoachSnapshot & BuildTagged & { type: 'state-sync'; revision: number; serverTime?: number; source?: string }
+type StatePatchResponse = CoachSnapshot & BuildTagged & {
   type: 'state-patch'
   baseRevision: number
   revision: number
@@ -213,10 +220,10 @@ type StatePatchResponse = CoachSnapshot & {
   remove?: string[]
   source?: string
 }
-type StateStaleResponse = CoachSnapshot & { type: 'state-stale'; revision: number; serverTime?: number; source?: string }
+type StateStaleResponse = CoachSnapshot & BuildTagged & { type: 'state-stale'; revision: number; serverTime?: number; source?: string }
 type AccountSseMessage = { type: 'account'; user: OnlineUser }
 type AuthRevokedSseMessage = { type: 'auth-revoked'; reason?: string }
-type RestartNoticeSseMessage = { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
+type RestartNoticeSseMessage = BuildTagged & { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
 type SsePayload = StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage
 
 const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -385,6 +392,26 @@ function syncServerClock(serverTime: unknown): void {
   if (typeof serverTime === 'number' && Number.isFinite(serverTime)) marketState.serverOffset = serverTime - Date.now()
 }
 
+const DEFAULT_CLIENT_BUILD_TOKEN = typeof __BUILD_TOKEN__ === 'string' ? __BUILD_TOKEN__ : 'dev'
+let clientBuildToken = DEFAULT_CLIENT_BUILD_TOKEN
+
+/** 仅测试使用：覆盖当前页面构建标识并重置更新提示状态。 */
+export function setClientBuildTokenForTest(next: string): void {
+  clientBuildToken = next
+  onlineState.updateAvailable = false
+  onlineState.serverBuildToken = null
+}
+
+/** 对比服务端构建标识：发版更新后提示旧标签页刷新，避免直播回放与服务端引擎版本不一致。 */
+function syncServerBuild(serverBuildToken: unknown): void {
+  if (typeof serverBuildToken !== 'string' || !serverBuildToken) return
+  onlineState.serverBuildToken = serverBuildToken
+  if (clientBuildToken !== 'dev' && serverBuildToken !== clientBuildToken && !onlineState.updateAvailable) {
+    onlineState.updateAvailable = true
+    notify()
+  }
+}
+
 class OnlineTimeoutError extends Error {
   constructor() { super('服务器响应超时，请检查网络连接。') }
 }
@@ -418,6 +445,7 @@ async function requestJson<T>(url: string, init?: RequestInit, timeoutMs?: numbe
     const data = await response.json().catch(() => ({}))
     signal?.throwIfAborted()
     syncServerClock((data as { serverTime?: unknown } | null)?.serverTime)
+    syncServerBuild((data as { buildToken?: unknown } | null)?.buildToken)
     if (!response.ok) {
       const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined
       throw new HttpError((payload?.error as string | undefined) ?? `请求失败 (${response.status})`, response.status, payload)
@@ -454,8 +482,35 @@ export async function refreshAITransferMarket(): Promise<void> {
 }
 
 /** 赛后 2D 重看：开球时的引擎初始状态（只给参赛的教练，比赛公布之后才有）。 */
-export async function fetchMatchReplay(matchId: string): Promise<{ engineState: unknown; homeAway: 'home' | 'away'; durationSeconds: number }> {
+export async function fetchMatchReplay(matchId: string): Promise<{ engineState: unknown; homeAway: 'home' | 'away'; durationSeconds: number; liveTraceRev?: string }> {
   return requestJson(`/api/match/replay?id=${encodeURIComponent(matchId)}`)
+}
+
+/** 联机直播/赛后回放：拉取服务端权威 2D 轨迹窗口元数据（直播期间防剧透裁剪）。 */
+export async function fetchLiveTraceMeta(matchId: string, full = false): Promise<TraceWindowMeta> {
+  return requestJson<TraceWindowMeta>(`/api/match/live-trace?id=${encodeURIComponent(matchId)}${full ? '&full=1' : ''}`)
+}
+
+/** 联机直播/赛后回放：拉取单个预压缩二进制轨迹块（浏览器自动解压 gzip；若服务端已重算新版本返回 stale）。 */
+export async function fetchLiveTraceChunk(
+  matchId: string,
+  chunkIndex: number,
+  rev?: string,
+): Promise<{ status: 'ok'; bytes: Uint8Array; rev?: string } | { status: 'stale'; rev?: string }> {
+  const qs = new URLSearchParams({ id: matchId, chunk: String(chunkIndex) })
+  if (rev) qs.set('rev', rev)
+  const response = await fetch(`/api/match/live-trace-chunk?${qs.toString()}`, { headers: authHeaders() })
+  if (response.status === 409) {
+    const payload = await response.json().catch(() => ({})) as { rev?: string }
+    return { status: 'stale', rev: typeof payload.rev === 'string' ? payload.rev : undefined }
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as { error?: string }
+    throw new HttpError(payload.error ?? `轨迹块请求失败 (${response.status})`, response.status, payload as Record<string, unknown>)
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  const headerRev = response.headers.get('x-fm-trace-rev') ?? undefined
+  return { status: 'ok', bytes, rev: headerRev }
 }
 
 export async function registerOnline(
@@ -630,6 +685,10 @@ function connectEvents(): void {
   if (syncedGame && Number.isSafeInteger(onlineState.revision) && onlineState.revision > 0) {
     params.set('sinceRevision', String(onlineState.revision))
     params.set('hasLive', syncedGame.activeMatch?.preplayed ? '1' : '0')
+    if (syncedGame.activeMatch?.preplayed) {
+      params.set('liveShouts', (syncedGame.activeMatch.liveShouts ?? []).map((item) => item.id).join(','))
+      params.set('liveTraceRev', syncedGame.activeMatch.liveTraceRev ?? '')
+    }
   }
   eventSource = new EventSource(`/api/events?${params.toString()}`)
   eventSource.onopen = () => {
@@ -658,6 +717,7 @@ function connectEvents(): void {
       }
       if (parsed.type === 'restart-notice') {
         syncServerClock(parsed.serverTime)
+        syncServerBuild(parsed.buildToken)
         onlineState.restartNotice = parsed.notice ?? null
         notify()
         return
@@ -687,6 +747,7 @@ function connectEvents(): void {
       }
       if (parsed.type === 'state-sync') {
         syncServerClock(parsed.serverTime)
+        syncServerBuild(parsed.buildToken)
         if (parsed.revision < onlineState.revision) return
         if (parsed.clubCoaches) onlineState.clubCoaches = parsed.clubCoaches
         onlineState.lastSync = Date.now()
@@ -697,6 +758,7 @@ function connectEvents(): void {
       }
       if (parsed.type === 'state-stale') {
         syncServerClock(parsed.serverTime)
+        syncServerBuild(parsed.buildToken)
         if (parsed.clubCoaches) onlineState.clubCoaches = parsed.clubCoaches
         onlineState.connected = true
         if (parsed.revision > onlineState.revision || !syncedGame) {
@@ -708,6 +770,7 @@ function connectEvents(): void {
       }
       if (parsed.type === 'state-patch') {
         syncServerClock(parsed.serverTime)
+        syncServerBuild(parsed.buildToken)
         if (parsed.revision < onlineState.revision) return
         if (parsed.clubCoaches) onlineState.clubCoaches = parsed.clubCoaches
         onlineState.lastSync = Date.now()
@@ -739,6 +802,7 @@ function connectEvents(): void {
       const data = parsed as StateResponse
       if (data.type !== 'state' || !data.game) return
       syncServerClock(data.serverTime)
+      syncServerBuild(data.buildToken)
       if (data.revision < onlineState.revision) return
       hydrateOnlineGame(data.game)
       if (data.clubCoaches) onlineState.clubCoaches = data.clubCoaches
@@ -906,18 +970,20 @@ async function flushSave(): Promise<void> {
   const baseRevision = pendingRevision
   pendingGame = null
   try {
-    const result = await requestJson<{ ok: boolean; revision: number; updatedAt: number }>('/api/game', {
+    const result = await requestJson<{ ok: boolean; revision: number; updatedAt: number; resync?: boolean }>('/api/game', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       // 联赛直播回放、服务端权威共享字段与已入库挑战战报不重复上传，避免大存档触发 413。
       body: JSON.stringify({ game: prepareUploadGame(game), baseRevision }),
     }, SAVE_TIMEOUT_MS)
     if (epoch !== sessionEpoch || !isOnlineMode()) return
+    const missedServerUpdates = result.resync === true || result.revision > baseRevision + 1
     if (pendingGame && pendingRevision === baseRevision) pendingRevision = result.revision
     onlineState.revision = Math.max(onlineState.revision, result.revision)
     noteSyncedGame(game)
     onlineState.lastSync = result.updatedAt
     onlineState.error = ''
+    if (missedServerUpdates) deferredResync = true
   } catch (error) {
     if (epoch !== sessionEpoch || !isOnlineMode()) return
     // 保存失败不等于退出联机会话；保留服务器球队快照，不能切到本地推进逻辑。
@@ -972,7 +1038,13 @@ async function flushSave(): Promise<void> {
         deferredPatches = []
         let applied = false
         for (const patch of queued) {
-          if (patch.revision <= onlineState.revision) continue
+          if (patch.revision <= onlineState.revision) {
+            // 保存期间收到的服务端/对手直播状态变更（如开球推流、对手喊话）不能因本地保存递增版本而被吞掉。
+            if (patch.revision >= baseRevision && ('activeMatch' in patch.patch || patch.remove?.includes('activeMatch'))) {
+              deferredResync = true
+            }
+            continue
+          }
           if (syncedGame && patch.baseRevision === onlineState.revision) {
             noteSyncedGame(applyStatePatch(syncedGame, patch))
             onlineState.revision = patch.revision

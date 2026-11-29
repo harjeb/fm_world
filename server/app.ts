@@ -88,6 +88,7 @@ import { validateLegacyCupSave } from './legacy-cup-guard.ts'
 import { MatchQueue, type MatchQueueOptions } from './match-queue.ts'
 import { MatchScheduler } from './match-scheduler.ts'
 import { emptyMatchBook, matchJobId, seasonCupJobId, recordForClub, type LockedTeam, type MatchBook, type MatchJob } from './match-job.ts'
+import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta, type StoredTraceHeader } from './match-trace-store.ts'
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, ensureAchievements, syncUnlockedAchievements } from '../src/game/achievements.ts'
@@ -220,6 +221,8 @@ export type AppServerOptions = {
   memoryPressure?: () => boolean
   /** 不配置模型时，小助手仅回答内置的玩法问题。 */
   chatLlm?: ChatLlmConfig
+  /** 测试用前端构建标识；省略时自动从 staticDir/index.html 读取。 */
+  buildToken?: string
 }
 
 export type AppServer = {
@@ -242,6 +245,31 @@ const CHAT_FILE = 'chat.json'
 export function createAppServer(options: AppServerOptions = {}): AppServer {
   const dataDir = path.resolve(options.dataDir ?? 'data')
   const staticDir = path.resolve(options.staticDir ?? 'dist')
+  const explicitBuildToken = options.buildToken?.trim() || undefined
+  let cachedBuildMeta: { checkedAt: number; mtimeMs: number; token?: string } = { checkedAt: 0, mtimeMs: -1 }
+  function currentBuildToken(): string | undefined {
+    if (explicitBuildToken) return explicitBuildToken
+    const t = Date.now()
+    if (t - cachedBuildMeta.checkedAt < 5000) return cachedBuildMeta.token
+    cachedBuildMeta.checkedAt = t
+    try {
+      const indexFile = path.join(staticDir, 'index.html')
+      const stat = fs.statSync(indexFile)
+      if (stat.mtimeMs !== cachedBuildMeta.mtimeMs) {
+        const html = fs.readFileSync(indexFile, 'utf8')
+        const metaMatch = html.match(/<meta\s+name="fm-build"\s+content="([^"]+)"/i)
+        const scriptMatch = !metaMatch ? html.match(/src="[^"]*\/assets\/(index-[^"]+\.js)"/i) : null
+        cachedBuildMeta = { checkedAt: t, mtimeMs: stat.mtimeMs, token: metaMatch?.[1] ?? scriptMatch?.[1] }
+      }
+    } catch {
+      cachedBuildMeta = { checkedAt: t, mtimeMs: -1, token: undefined }
+    }
+    return cachedBuildMeta.token
+  }
+  const buildTokenField = (): { buildToken?: string } => {
+    const token = currentBuildToken()
+    return token ? { buildToken: token } : {}
+  }
   const now = options.now ?? Date.now
   const tickMs = options.tickMs ?? 30_000
   const memoryMonitor = createMemoryMonitor(options.memoryPressure)
@@ -1047,6 +1075,23 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     ...options.matchQueue,
     onResultUpdated: (id) => {
       liveStates.delete(id)
+      liveTraceHeaders.delete(id)
+      const entry = matchQueue.entries.get(id)
+      const t = now()
+      if (entry && entry.status !== 'published' && entry.status !== 'pruning' && t >= entry.kickoffAt && t < entry.kickoffAt + LEAGUE_REALTIME_MS + LIVE_GRACE_MS) {
+        try {
+          const { input } = matchQueue.read(id)
+          const coachIds = new Set<string>()
+          if (input.home.coachId) coachIds.add(input.home.coachId)
+          if (input.away.coachId) coachIds.add(input.away.coachId)
+          for (const cid of coachIds) {
+            const targetAccount = db.accounts.find((item) => item.id === cid)
+            if (!targetAccount || !clients.has(cid)) continue
+            targetAccount.revision++
+            broadcast(targetAccount)
+          }
+        } catch { /* 任务读取失败不影响主流程 */ }
+      }
       options.matchQueue?.onResultUpdated?.(id)
     },
   })
@@ -2130,6 +2175,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     type: 'restart-notice' as const,
     notice: currentRestartNotice(),
     serverTime: now(),
+    ...buildTokenField(),
   })
 
   function broadcastRestartNotice(): number {
@@ -2488,6 +2534,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     while (liveStates.size > 8) liveStates.delete(liveStates.keys().next().value!)
     return entry
   }
+  /** 直播轨迹文件头部的轻量 LRU（每条约 25 KB，不含帧块字节，重算后即清）。 */
+  const liveTraceHeaders = new Map<string, { filePath: string; header: StoredTraceHeader; dataStart: number } | null>()
+  function liveTraceHeaderOf(id: string): { filePath: string; header: StoredTraceHeader; dataStart: number } | null {
+    if (liveTraceHeaders.has(id)) return liveTraceHeaders.get(id) ?? null
+    const filePath = matchQueue.traceFile(id)
+    const parsed = filePath ? readTraceHeader(filePath) : null
+    const entry = filePath && parsed ? { filePath, ...parsed } : null
+    liveTraceHeaders.set(id, entry)
+    while (liveTraceHeaders.size > 8) liveTraceHeaders.delete(liveTraceHeaders.keys().next().value!)
+    return entry
+  }
 
   /**
    * 开球后到公布前（10 分钟，LEAGUE_REALTIME_MS），这位教练能“看直播”的那场比赛。
@@ -2527,6 +2584,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const home = live.input.home.team.id === clubId
       const mine = home ? live.input.home : live.input.away
       const theirs = home ? live.input.away : live.input.home
+      const traceInfo = liveTraceHeaderOf(id)
       return {
         context: { isLeague: true, round: live.input.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
         engineState: live.state,
@@ -2537,6 +2595,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         preplayed: true,
         liveJobId: id,
         liveShouts: [...(live.input.liveShouts ?? [])],
+        ...(traceInfo ? { liveTraceRev: traceInfo.header.rev } : {}),
       }
     }
     for (const cup of sharedWorld.world.seasonCups?.cups ?? []) for (const round of cup.rounds) for (const fixture of round.fixtures) {
@@ -2548,11 +2607,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const mine = home ? live.input.home : live.input.away
       const theirs = home ? live.input.away : live.input.home
       if (!live.state || mine.coachId !== account.id) continue
+      const traceInfo = liveTraceHeaderOf(id)
       return {
         context: { isLeague: false, mode: 'cup', cupId: `season-${cup.id}`, cupFixtureId: fixture.id, round: fixture.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
         engineState: live.state, instructions: [], lineup: structuredClone(mine.team.lineup), startedAt: live.input.kickoffAt, coachPausesLeft: 0, preplayed: true,
         liveJobId: id,
         liveShouts: [...(live.input.liveShouts ?? [])],
+        ...(traceInfo ? { liveTraceRev: traceInfo.header.rev } : {}),
       }
     }
     return undefined
@@ -2587,7 +2648,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return { ok: false, error: `本场 ${SHOUT_MAX_PER_MATCH} 次喊话已用完` }
     }
     const cutoffClock = Math.max(1, shoutLiveCutoffSeconds(LOGIC_MATCH_SECONDS) - 1)
-    const atClock = Math.min(cutoffClock, Math.max(1, Math.ceil(currentClock) + 1))
+    // 预留 5 逻辑秒（约 3.3 现实秒）的重算与广播余量，正常负载下后台子进程在画面抵达 atClock 前即可产出新轨迹，无缝切换。
+    const atClock = Math.min(cutoffClock, Math.max(1, Math.ceil(currentClock) + 5))
     const cooldownSec = shoutCooldownSeconds(LOGIC_MATCH_SECONDS)
     const last = existing.at(-1)
     if (last && atClock < last.atClock + cooldownSec) {
@@ -2708,7 +2770,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function announceLiveMatches(): void {
     const t = now()
     if (!inLiveWindow(t)) {
-      if (memoryMonitor.isUnderPressure() && liveStates.size > 0) liveStates.clear()
+      if (memoryMonitor.isUnderPressure()) {
+        if (liveStates.size > 0) liveStates.clear()
+        if (liveTraceHeaders.size > 0) liveTraceHeaders.clear()
+      }
       return
     }
     for (const key of liveAnnounced) if (Number(key.split('@')[1]) + 60 * 60_000 <= t) liveAnnounced.delete(key)
@@ -2753,6 +2818,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const serverTime = now()
         const rev = account.revision
         const sourceField = pending.source ? { source: pending.source } : {}
+        const buildField = buildTokenField()
 
         if (client.delta && client.lastDigest) {
           const nextDigest = digestGameSections(projected, fastSectionTokens(account, client.slim))
@@ -2761,13 +2827,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (!delta.changed) {
             client.lastRevision = rev
             client.lastDigest = nextDigest
-            client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-sync', revision: rev, clubCoaches: coaches, serverTime, ...sourceField })}\n\n`)
+            client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-sync', revision: rev, clubCoaches: coaches, serverTime, ...buildField, ...sourceField })}\n\n`)
             return
           }
           if (delta.heavy && memoryMonitor.isUnderPressure()) {
             client.lastDigest = null
             client.lastRevision = rev
-            client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-stale', revision: rev, clubCoaches: coaches, serverTime, ...sourceField })}\n\n`)
+            client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-stale', revision: rev, clubCoaches: coaches, serverTime, ...buildField, ...sourceField })}\n\n`)
             return
           }
           client.lastRevision = rev
@@ -2783,6 +2849,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
               patch: delta.patch,
               ...(delta.prepend ? { prepend: delta.prepend } : {}),
               ...(delta.remove ? { remove: delta.remove } : {}),
+              ...buildField,
               ...sourceField,
             },
             memoryMonitor.isUnderPressure,
@@ -2793,7 +2860,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (client.delta && memoryMonitor.isUnderPressure()) {
           client.lastDigest = null
           client.lastRevision = rev
-          client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-stale', revision: rev, clubCoaches: coaches, serverTime, ...sourceField })}\n\n`)
+          client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-stale', revision: rev, clubCoaches: coaches, serverTime, ...buildField, ...sourceField })}\n\n`)
           return
         }
 
@@ -2803,7 +2870,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         await client.sink.writeEventAsync(
           rev,
-          { type: 'state', revision: rev, clubCoaches: coaches, serverTime, game: projected, ...sourceField },
+          { type: 'state', revision: rev, clubCoaches: coaches, serverTime, game: projected, ...buildField, ...sourceField },
           memoryMonitor.isUnderPressure,
         )
       })
@@ -3632,6 +3699,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         memory: memoryMonitor.snapshot(),
         ...onlinePlayerStats(),
         restartNotice: currentRestartNotice(),
+        ...buildTokenField(),
       })
       return
     }
@@ -3696,7 +3764,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/public-config' && req.method === 'GET') {
       /* 只暴露注册模式与 sitekey，邀请码与 secret 永不下发。 */
-      json(res, 200, { registration: registrationMode, turnstileSiteKey, accounts: aliveAccountIds().length, slots: slotInfo() })
+      json(res, 200, { registration: registrationMode, turnstileSiteKey, accounts: aliveAccountIds().length, slots: slotInfo(), ...buildTokenField() })
       return
     }
 
@@ -3800,7 +3868,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
       advanceAccount(account)
       await accountStore.flush()
-      await sendJson(201, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), game: publicGame(account) }, true)
+      await sendJson(201, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), ...buildTokenField(), game: publicGame(account) }, true)
       return
     }
 
@@ -3815,7 +3883,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const token = createSession(account.id)
       advanceAccount(account)
       await accountStore.flush()
-      await sendJson(200, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), game: publicGame(account) }, true)
+      await sendJson(200, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), ...buildTokenField(), game: publicGame(account) }, true)
       return
     }
 
@@ -4248,7 +4316,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     // 赛后 2D 重看：只给参赛的教练，且比赛已经公布（战报在他的历史里）。返回开球时的引擎初始状态，
-    // 浏览器从头回放，和公布的比分一致。
+    // 浏览器从头回放，和公布的比分一致；若有服务端轨迹则一并给出 liveTraceRev。
     if (url.pathname === '/api/match/replay' && req.method === 'GET') {
       const id = url.searchParams.get('id') ?? ''
       const clubId = ownedClubId(account)
@@ -4256,7 +4324,87 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!clubId || !record?.hasReplay || !matchQueue.ready(id)) return json(res, 404, { error: '没有这场比赛的 2D 回放' })
       const { input, state } = liveStateOf(id)
       if (!state) return json(res, 404, { error: '没有这场比赛的 2D 回放' })
-      await sendJson(200, { id, engineState: state, homeAway: input.home.team.id === clubId ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS }, true)
+      const traceInfo = liveTraceHeaderOf(id)
+      await sendJson(200, {
+        id,
+        engineState: state,
+        homeAway: input.home.team.id === clubId ? 'home' : 'away',
+        durationSeconds: LOGIC_MATCH_SECONDS,
+        ...(traceInfo ? { liveTraceRev: traceInfo.header.rev } : {}),
+      }, true)
+      return
+    }
+
+    // 服务端权威 2D 直播轨迹窗口元数据（直播中按当前时钟 + 30 逻辑秒裁剪防剧透；赛后返回全量）。
+    if (url.pathname === '/api/match/live-trace' && req.method === 'GET') {
+      const id = url.searchParams.get('id') ?? ''
+      if (!/^q-[a-f0-9]{64}$/.test(id)) return json(res, 404, { error: '无效的比赛 ID' })
+      const live = liveMatchFor(account)
+      const isLive = !!live && live.liveJobId === id
+      const finishedRecord = !isLive
+        ? [...account.game.matchHistory, ...account.game.challengeHistory].find((item) => item.id === id)
+        : undefined
+      if (!isLive && !finishedRecord) return json(res, 404, { error: '没有权限查看该场直播轨迹' })
+      const traceInfo = liveTraceHeaderOf(id)
+      if (!traceInfo) return json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
+      const t = now()
+      const allowedClock = isLive
+        ? Math.min(traceInfo.header.durationSeconds, leagueMatchClock(live, t) + 30)
+        : traceInfo.header.durationSeconds
+      const meta = sliceTraceWindowMeta(traceInfo.header, allowedClock, !isLive, matchQueue.isRecomputing(id))
+      await sendJson(200, { ...meta, serverTime: t }, true)
+      return
+    }
+
+    // 服务端权威 2D 直播轨迹单块字节（从磁盘按偏移直读预压缩 gzip 块原样透传，主进程零解压零内存拷贝）。
+    if (url.pathname === '/api/match/live-trace-chunk' && req.method === 'GET') {
+      const id = url.searchParams.get('id') ?? ''
+      const chunkParam = url.searchParams.get('chunk')
+      const expectedRev = url.searchParams.get('rev')
+      const chunkIndex = chunkParam !== null && /^\d+$/.test(chunkParam) ? Number.parseInt(chunkParam, 10) : -1
+      if (!/^q-[a-f0-9]{64}$/.test(id) || chunkIndex < 0) return json(res, 400, { error: '无效的轨迹块参数' })
+      const live = liveMatchFor(account)
+      const isLive = !!live && live.liveJobId === id
+      const finishedRecord = !isLive
+        ? [...account.game.matchHistory, ...account.game.challengeHistory].find((item) => item.id === id)
+        : undefined
+      if (!isLive && !finishedRecord) return json(res, 404, { error: '没有权限查看该场直播轨迹' })
+      const traceInfo = liveTraceHeaderOf(id)
+      if (!traceInfo) return json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
+      if (expectedRev && traceInfo.header.rev !== expectedRev) {
+        return json(res, 409, { error: '轨迹版本已更新', rev: traceInfo.header.rev })
+      }
+      const chunkMeta = traceInfo.header.chunks[chunkIndex]
+      if (!chunkMeta) return json(res, 404, { error: '轨迹块不存在' })
+      if (isLive) {
+        const allowedClock = Math.min(traceInfo.header.durationSeconds, leagueMatchClock(live, now()) + 30)
+        if (chunkIndex > 0 && chunkMeta.startTime > allowedClock) {
+          return json(res, 403, { error: '该直播片段尚未到播映时间' })
+        }
+      }
+      const gz = readTraceChunkGz(traceInfo.filePath, traceInfo.header, traceInfo.dataStart, chunkIndex)
+      if (!gz) return json(res, 404, { error: '轨迹块读取失败' })
+      const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase()
+      const cacheControl = expectedRev ? 'private, max-age=300' : 'no-store'
+      if (acceptEncoding.includes('gzip')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Encoding': 'gzip',
+          'Content-Length': String(gz.byteLength),
+          'Cache-Control': cacheControl,
+          'X-FM-Trace-Rev': traceInfo.header.rev,
+        })
+        res.end(gz)
+      } else {
+        const raw = zlib.gunzipSync(gz)
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(raw.byteLength),
+          'Cache-Control': cacheControl,
+          'X-FM-Trace-Rev': traceInfo.header.rev,
+        })
+        res.end(raw)
+      }
       return
     }
 
@@ -4286,7 +4434,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/game' && req.method === 'GET') {
       advanceAccount(account)
-      const snapshot = { user: publicAccount(account), game: publicGame(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now() }
+      const snapshot = { user: publicAccount(account), game: publicGame(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), ...buildTokenField() }
       await sendJson(200, snapshot, true)
       return
     }
@@ -4652,8 +4800,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
       const baseRevision = Number(body.baseRevision)
+      const revisionBeforeSave = account.revision
       // 客户端基于“最后一次玩家保存”之后的版本都算安全：中间的 revision 增长来自服务器
-      // （AI 训练、共享赛程、自动结算），保存后服务端会重新拉取这些共享数据。
+      // （AI 训练、共享赛程、自动结算、直播喊话），保存后服务端会通知客户端补拉最新权威状态。
       const serverAdvanced = baseRevision >= (account.lastUserRevision ?? account.revision)
       const onlyLeagueProgress = account.game.activeMatch?.context.isLeague && serverAdvanced && baseRevision < account.revision
       if (!Number.isInteger(baseRevision) || baseRevision > account.revision || (baseRevision !== account.revision && !serverAdvanced && !onlyLeagueProgress)) {
@@ -4929,12 +5078,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       pullSharedFixtures(account)
       pullSharedWorld(account)
       ensureAchievements(account.game, now())
+      const missedServerRevision = baseRevision < revisionBeforeSave
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
       accountStore.save(account)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
-      json(res, 200, { ok: true, revision: account.revision, updatedAt: account.updatedAt })
+      json(res, 200, {
+        ok: true,
+        revision: account.revision,
+        updatedAt: account.updatedAt,
+        ...(missedServerRevision ? { resync: true } : {}),
+      })
       return
     }
 
@@ -4996,6 +5151,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     group.add(client)
     const clientRev = parseEventRevision(req.headers['last-event-id']) ?? parseEventRevision(url.searchParams.get('sinceRevision'))
     const hasLiveParam = url.searchParams.get('hasLive')
+    const liveShoutsParam = url.searchParams.get('liveShouts')
+    const liveTraceRevParam = url.searchParams.get('liveTraceRev')
 
     enqueueClientTask(client, async () => {
       if (client.closed || client.sink.isClosed()) return
@@ -5004,26 +5161,39 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const coaches = clubCoaches()
       const serverTime = now()
       const rev = account.revision
+      const buildField = buildTokenField()
+      const serverLiveShouts = projected.activeMatch?.preplayed
+        ? (projected.activeMatch.liveShouts ?? []).map((item) => item.id).join(',')
+        : ''
+      const liveShoutsMismatch = !!projected.activeMatch?.preplayed
+        && liveShoutsParam !== null
+        && liveShoutsParam !== serverLiveShouts
+      const serverLiveTraceRev = projected.activeMatch?.preplayed
+        ? (projected.activeMatch.liveTraceRev ?? '')
+        : ''
+      const liveTraceMismatch = !!projected.activeMatch?.preplayed
+        && liveTraceRevParam !== null
+        && liveTraceRevParam !== serverLiveTraceRev
 
       if (client.delta && clientRev !== undefined && clientRev === rev) {
         const digest = digestGameSections(projected, fastSectionTokens(account, client.slim))
         client.lastRevision = rev
         client.lastDigest = digest
-        if (projected.activeMatch && hasLiveParam === '0') {
+        if (projected.activeMatch && (hasLiveParam === '0' || liveShoutsMismatch || liveTraceMismatch)) {
           await client.sink.writeEventAsync(
             rev,
-            { type: 'state-patch', baseRevision: rev, revision: rev, clubCoaches: coaches, serverTime, patch: { activeMatch: projected.activeMatch } },
+            { type: 'state-patch', baseRevision: rev, revision: rev, clubCoaches: coaches, serverTime, ...buildField, patch: { activeMatch: projected.activeMatch } },
             memoryMonitor.isUnderPressure,
           )
         } else if (!projected.activeMatch && hasLiveParam === '1') {
-          client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-patch', baseRevision: rev, revision: rev, clubCoaches: coaches, serverTime, patch: {}, remove: ['activeMatch'] })}\n\n`)
+          client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-patch', baseRevision: rev, revision: rev, clubCoaches: coaches, serverTime, ...buildField, patch: {}, remove: ['activeMatch'] })}\n\n`)
         } else {
-          client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-sync', revision: rev, clubCoaches: coaches, serverTime })}\n\n`)
+          client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-sync', revision: rev, clubCoaches: coaches, serverTime, ...buildField })}\n\n`)
         }
       } else if (client.delta && clientRev !== undefined && memoryMonitor.isUnderPressure()) {
         client.lastRevision = rev
         client.lastDigest = null
-        client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-stale', revision: rev, clubCoaches: coaches, serverTime })}\n\n`)
+        client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-stale', revision: rev, clubCoaches: coaches, serverTime, ...buildField })}\n\n`)
       } else {
         if (client.delta) {
           client.lastDigest = digestGameSections(projected, fastSectionTokens(account, client.slim))
@@ -5031,7 +5201,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         await client.sink.writeEventAsync(
           rev,
-          { type: 'state', revision: rev, clubCoaches: coaches, serverTime, game: projected },
+          { type: 'state', revision: rev, clubCoaches: coaches, serverTime, ...buildField, game: projected },
           memoryMonitor.isUnderPressure,
         )
       }

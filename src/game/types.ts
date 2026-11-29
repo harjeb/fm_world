@@ -1775,6 +1775,8 @@ export type ActiveMatchSave = {
   liveJobId?: string
   /** 联机正式赛中由双方教练在直播期间下达的带时间戳喊话列表。 */
   liveShouts?: ScheduledMatchShout[]
+  /** 服务器预生成直播轨迹流的版本指纹；存在时前端直接播放服务端权威帧流，不再本地重算物理。 */
+  liveTraceRev?: string
 }
 
 export type ReviewRecommendation = {
