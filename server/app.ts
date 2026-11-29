@@ -103,6 +103,7 @@ import { SCOUT_LEVELS, startScouting, deleteScoutReport, visibleScoutReports, sc
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatMentionQuery, isChatUsername, type ChatMention } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
+import { highestPublicCA } from './chat-assistant-public.ts'
 import { upgradeNamedKeeper } from '../src/game/keeper-profiles.ts'
 import {
   CHAT_COOLDOWN_MS,
@@ -845,6 +846,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const chatAssistant = createChatAssistant(options.chatLlm, now, {
     onlinePlayers: connectedPlayerCount,
     seasonIndex: () => sharedWorld.world.seasonIndex,
+    strongestPlayers: () => highestPublicCA(publicLeaguePlayerRatings()),
     nextLeagueAt: (after) => {
       let next: number | undefined
       for (const division of sharedWorld.world.divisions) {
@@ -1634,12 +1636,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!economy) return undefined
     return { stadium: economy.stadium, academy: economy.academy, medical: economy.medical, shop: economy.shop, sponsor: economy.sponsor, psychology: economy.psychology, tactics: economy.tactics }
   }
+  const publicPlayerCA = (player: Player): number => displayCA(caOf(player.attrs, player.positions.GK > 0))
+
   function publicPlayer(player: Player) {
     const { id, name, enName, country, era, age, foot, height, positions, detailedPositions, attrs, baseAttrs, traitId, skills, skillTiers } = player
     const visible = Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]]))
     // ca 是现在装备的那张卡；baseCa 是没练过的原始属性，两者之差就是卡带来的提升。
     const baseCa = baseAttrs ? displayCA(caOf(baseAttrs, positions.GK > 0)) : undefined
-    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: player.positionProfile?.primary, attrs: visible, traitId, skills, skillTiers, ca: displayCA(caOf(attrs, positions.GK > 0)), baseCa, youthOrigin: player.youthOrigin }
+    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: player.positionProfile?.primary, attrs: visible, traitId, skills, skillTiers, ca: publicPlayerCA(player), baseCa, youthOrigin: player.youthOrigin }
   }
   // 清理旧版新账号准备期并补齐真实在线时间戳。
   for (const account of db.accounts) {
@@ -1960,19 +1964,33 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   const publicAccount = (account: Account) => ({ id: account.id, username: account.username })
-  function publicWorldClub(club: WorldClub, includeRoster: boolean) {
-    const owner = db.accounts.find((item) => item.id === sharedWorld.owners[club.id])
+  function worldClubSource(club: WorldClub) {
+    const owner = db.accounts.find(item => item.id === sharedWorld.owners[club.id])
     const team = sharedWorld.teams?.[club.id]
-    const validOwner = owner?.game.world?.clubs.find((item) => item.id === 'player')?.squadKey === club.id
+    const controller = owner?.game.world?.clubs.find(item => item.id === 'player')?.squadKey === club.id ? owner : undefined
+    return { owner, controller, team, name: controller?.game.clubName ?? club.name, players: controller?.game.roster ?? team?.players ?? [] }
+  }
+
+  function* publicLeaguePlayerRatings() {
+    for (const club of sharedWorld.world.clubs) {
+      const { name: clubName, players } = worldClubSource(club)
+      for (const player of players) {
+        yield { name: player.name, clubName, ca: publicPlayerCA(player) }
+      }
+    }
+  }
+
+  function publicWorldClub(club: WorldClub, includeRoster: boolean) {
+    const { owner, controller, team, name, players } = worldClubSource(club)
     return {
-      id: club.id, name: validOwner ? owner.game.clubName : club.name, color: club.color,
+      id: club.id, name, color: club.color,
       tier: club.tier, conference: club.conference, managed: !!owner && !isVacantSeat(owner.id), aiTakeover: !!owner && !isVacantSeat(owner.id) && isAccountAITakeover(owner),
       ...(isClubPlayerLocked(club) ? { playerLocked: true } : {}),
-      formationId: validOwner ? owner.game.lineup.formationId : team?.formationId ?? club.formationId,
-      players: includeRoster ? (validOwner ? owner.game.roster : team?.players ?? []).map(publicPlayer) : [],
+      formationId: controller?.game.lineup.formationId ?? team?.formationId ?? club.formationId,
+      players: includeRoster ? players.map(publicPlayer) : [],
       ...(includeRoster ? {} : { rosterDeferred: true }),
       // RANK and public facilities do not reveal cards or finances of managed clubs.
-      rating: validOwner ? Math.round(lineupRating(owner.game.roster, owner.game.lineup)) : team ? Math.round(lineupRating(team.players, team.lineup)) : undefined,
+      rating: controller ? Math.round(lineupRating(controller.game.roster, controller.game.lineup)) : team ? Math.round(lineupRating(team.players, team.lineup)) : undefined,
       facilities: owner ? undefined : publicFacilities(sharedWorld.aiClubs?.[club.id]?.economy),
     }
   }

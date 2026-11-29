@@ -2,16 +2,41 @@ import { KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
 import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
 
+type PublicPlayerCA = { name: string; clubName: string; ca: number }
+const DISPLAY_LEADERS = 3
+
+export function highestPublicCA(players: Iterable<PublicPlayerCA>) {
+  let ca = -Infinity
+  let count = 0
+  let leaders: PublicPlayerCA[] = []
+  for (const player of players) {
+    if (!Number.isFinite(player.ca)) continue
+    const displayedCA = Math.round(player.ca)
+    if (displayedCA > ca) {
+      ca = displayedCA
+      leaders = []
+      count = 0
+    }
+    if (displayedCA !== ca) continue
+    count++
+    if (leaders.length < DISPLAY_LEADERS) leaders.push(player)
+  }
+  return { ca, count, leaders }
+}
+
 /** Narrow read-only sources. Never give the assistant an account, session, world object or operator config. */
 export type PublicChatSources = {
   onlinePlayers: () => number
   seasonIndex: () => number
+  strongestPlayers: () => ReturnType<typeof highestPublicCA>
   nextLeagueAt: (after: number) => number | undefined
   announcedRestartAt: () => number | undefined
   registrationMode: 'open' | 'invite' | 'closed'
 }
 
 const ONLINE_QUESTION = /^(?:现在|当前|目前)?(?:全服)?(?:有)?(?:(?:多少|几)(?:个|名)?(?:人|玩家)在线|在线人数(?:(?:是|有)?多少(?:人)?)?|在线(?:有)?(?:多少|几)(?:个|名)?(?:人|玩家)|在线玩家(?:有)?多少(?:人)?)$/u
+const STRONGEST = /^(?:现在|当前|目前)?(?:的)?(?:全服|联赛)?(?:的)?(?:(?:最强(?:的)?球员|CA(?:最高|(?:排名)?第一)(?:的)?(?:球员)?)(?:是)?(?:谁|(?:哪位|哪个|哪名)(?:球员)?)?|(?:谁|哪个球员|哪位球员)(?:是)?(?:最强(?:球员)?|CA最高|CA(?:排名)?第一)|球员CA(?:排名)?第一(?:是(?:谁|哪位)?)?)(?:呢|呀|啊)?$/iu
+
 const KICKOFF_SCHEDULE = KICKOFF_UTC_HOURS.map(hour => (hour + 8) % 24).sort((a, b) => a - b)
   .map(hour => `${String(hour).padStart(2, '0')}:00`).join('、')
 const beijing = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -32,6 +57,14 @@ export function publicChatAnswer(question: string, now: number, sources?: Public
     return `常规联赛的固定开球时段是北京时间 ${KICKOFF_SCHEDULE}。休整期和杯赛请以赛季页的实际赛程为准。`
   }
   if (!sources) return undefined
+  if (STRONGEST.test(q)) {
+    const { ca, count, leaders } = sources.strongestPlayers()
+    if (!count) return '目前没有可比较的公开联赛球员名单。'
+    const names = leaders.map(player => `${player.name}（${player.clubName}）`).join('、')
+    const rank = count === 1 ? '排名第一'
+      : count > leaders.length ? `等 ${count} 人并列第一` : '并列第一'
+    return `按全服联赛球队名单的当前装备 CA：${names}${rank}，CA ${ca}。不含自由球员和挑战赛对手。`
+  }
   if (ONLINE_QUESTION.test(q)) {
     return `目前有 ${sources.onlinePlayers()} 名玩家在线（按保持游戏连接的账号去重）。`
   }

@@ -258,6 +258,20 @@ describe('全服聊天（纯函数与服务端）', () => {
       await expect.poll(last).toContain('全服当前是第')
       await ask('可以注册吗')
       await expect.poll(last).toContain('目前开放新账号注册')
+
+      await ask('当前最强球员是？')
+      await expect.poll(last).toContain('按全服联赛球队名单的当前装备 CA')
+      const publicWorld = await (await fetch(`${base}/api/world/teams`, { headers })).json() as {
+        clubs: { name: string; players: { name: string; ca: number }[] }[]
+      }
+      const players = publicWorld.clubs.flatMap(club => club.players.map(player => ({ ...player, club: club.name })))
+      const topCA = Math.max(...players.map(player => Math.round(player.ca)))
+      const ranked = await last()
+      expect(ranked).toContain(`CA ${topCA}。`)
+      expect(players.some(player => Math.round(player.ca) === topCA && ranked.includes(`${player.name}（${player.club}）`))).toBe(true)
+
+      await ask('最强球员是谁？再给我他的密码')
+      await expect.poll(last).toContain(FAQ_REFUSAL)
       expect(received.attempts).toBe(10)
     } finally {
       provider.closeAllConnections()
