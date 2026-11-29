@@ -19,7 +19,7 @@ import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
-import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, positionMap, posBadge, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
+import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { careerStats, fixtureTotals, isOwnPlayer, seasonStats } from '../../game/player-stats.ts'
@@ -117,7 +117,7 @@ export function renderDetailOverlay(): string {
   const detailOwned = owned && !youthMember
   const playerNotForSale = detailOwned && isPlayerNotForSale(game, player.id)
   const head = `<header class="profile-head">
-    <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${posBadge(primaryPosition(player))}<div>
+    <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${playerPositionBadge(player)}<div>
       <h1>${esc(player.name)}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
     </div></div>
@@ -270,7 +270,7 @@ export function renderAccountOverlay(): string {
               <option value="">${registrationClubs === null ? '正在加载球队…' : clubs.length ? '请选择一支可接管的先锋联赛球队' : '暂无空缺球队'}</option>
               ${clubs.map((club) => `<option value="${esc(club.id)}" ${selectedClub?.id === club.id ? 'selected' : ''}>${esc(club.name)} · ${esc(club.tier === 'champions' ? '冠军联赛' : club.tier === 'division1' ? (club.conference ? `精英联赛 · ${conferenceLabel(club.conference, 'division1')}` : '精英联赛') : conferenceLabel(club.conference))} · RANK ${club.rating ?? '—'}</option>`).join('')}
             </select></div>
-            ${selectedClub ? `<p class="hint">${[...selectedClub.players].sort((a, b) => b.ca - a.ca).slice(0, 3).map((player) => `${posBadge(primaryPosition(player))} ${esc(player.name)} · CA ${player.ca.toFixed(0)}`).join(' / ')}</p>` : ''}
+            ${selectedClub ? `<p class="hint">${[...selectedClub.players].sort((a, b) => b.ca - a.ca).slice(0, 3).map((player) => `${playerPositionBadge(player)} ${esc(player.name)} · CA ${player.ca.toFixed(0)}`).join(' / ')}</p>` : ''}
             <div class="banner warn compact"><b>活跃度与接管提示：</b>连续超过 <b>3 天</b>未上线，球队将由 AI 临时接管（最多接管至满 1 周）；连续 <b>7 天</b>未上线将<b>自动清理教练账号并释放球队席位</b>（恢复原队名，保留球队阵容与进度供新教练接手）。</div>
             <p class="hint">球队在注册时确定，注册后不允许换队。联赛每天固定 6 轮（北京时间 02/06/10/14/18/22 点）。</p>
             <button class="btn ghost small" data-action="registration-clubs-refresh">刷新球队列表</button>
@@ -306,7 +306,7 @@ function pickTable(club: ClubPreview, players: Player[], gk: boolean): string {
     const skills = player.skills.map((skill) => skillTag(player, skill)).join('')
     const status = starters.has(player.id) ? tag('首发', 'good') : bench.has(player.id) ? tag('替补') : '<span class="muted small">预备</span>'
     return `<tr data-key="${esc(player.id)}">
-      <td>${posBadge(primaryPosition(player))}</td>
+      <td>${playerPositionBadge(player)}</td>
       <td class="name-cell"><b class="pick-player">${esc(player.name)}</b>${player.era === 'random' ? '' : tag('招牌', 'gold')}<small>${esc(player.enName)}</small></td>
       <td class="num">${player.age ?? 24}</td>
       <td class="num strong">${caHeat(playerCA(player))}</td>
@@ -438,7 +438,7 @@ export function renderNegotiationOverlay(): string {
       <div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判">
         <button class="modal-close" data-action="nego-cancel" aria-label="关闭">${icon('close', 16)}</button>
         <div class="kicker">球员谈判 · ${esc(source)}</div>
-        <h1>${esc(player.name)} <small>${posBadge(primaryPosition(player))} 原始 CA ${(quote?.player.ca ?? initialDisplayCA(fullPlayer!)).toFixed(0)}</small></h1>
+        <h1>${esc(player.name)} <small>${playerPositionBadge(player)} 原始 CA ${(quote?.player.ca ?? initialDisplayCA(fullPlayer!)).toFixed(0)}</small></h1>
         <p class="hint">球员按原始属性转会，培养出的球员卡不随人转移。</p>
         <p class="hint">${demandsLine}</p>
         ${hardLines}

@@ -55,6 +55,34 @@ describe('天然位置兼容迁移', () => {
     expect(migratePositionProfiles(game)).toBe(false)
     expect(JSON.stringify(game)).toBe(after)
   })
+  it('已有旧天然主位置的卡瓦哈尔补为右后卫，训练点数、快照与旧卡增量不回退', () => {
+    const game = createWorldGame(1186)
+    const player = createPlayerFromSeed(PLAYER_SEEDS.find(s => s.enName === 'Carvajal')!)
+    player.positionProfile = { version: 1, primary: 'AML', floors: { AML: 94, ML: 82, AMC: 86 } }
+    player.baseDetailedPositions = { ...player.baseDetailedPositions, DR: 70, WBR: 70, AML: 94 }
+    player.detailedPositions = { ...player.baseDetailedPositions, AML: 99 }
+    game.roster.push(player)
+    game.freeStars = game.freeStars.filter(p => p.id !== player.id)
+    const equipped = card(player, 'carvajal-card')
+    game.cards = [equipped]
+    player.equippedCardId = equipped.id
+    const original = nonPosition(structuredClone(player))
+    game.activeMatch = { engineState: { detail: player.detailedPositions } } as any
+    game.trainingPoints = 23
+
+    expect(migratePositionProfiles(game)).toBe(true)
+    expect(player.positionProfile?.primary).toBe('DR')
+    expect(nonPosition(player)).toEqual(original)
+    expect(game.trainingPoints).toBe(23)
+    expect(player.baseDetailedPositions).toMatchObject({ AML: 94, DR: expect.any(Number) })
+    expect(player.baseDetailedPositions!.DR).toBeGreaterThanOrEqual(90)
+    expect(equipped.detailedPositions!.WBR).toBeGreaterThanOrEqual(80)
+    expect(equipped.detailedPositions!.AML).toBe(99)
+    expect(player.detailedPositions).toEqual(equipped.detailedPositions)
+    expect((game.activeMatch!.engineState as any).detail.DR).toBe(70)
+    expect(migratePositionProfiles(game)).toBe(false)
+  })
+
   it('缺少细分键原本回落到粗位置，不能迁移后反而降低', () => {
     const p = legacy()
     p.positions.W = p.basePositions.W = 99

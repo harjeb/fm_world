@@ -162,7 +162,7 @@ type SharedWorld = {
   auctions?: Auction[]
   auctionLog?: AuctionResult[]
   marketVersion?: number
-  positionProfilesVersion?: 1
+  positionProfilesVersion?: 1 | 2
   randomBaseCaVersion?: 1
   /** 自由市场每日随机补充球员基础 CA 升级版本（2 = 200-230 区间，小概率 230.5-240）。 */
   marketRandomCaVersion?: 2
@@ -530,8 +530,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     ...Object.values(sharedWorld.world.transferTeams ?? {}).flatMap(team => team.players),
   ]) migrateLivePlayerPositions(player)
   // Clients cache the free-player pool by market version.
-  if (sharedWorld.positionProfilesVersion !== 1) {
-    sharedWorld.positionProfilesVersion = 1
+  if (sharedWorld.positionProfilesVersion !== 2) {
+    sharedWorld.positionProfilesVersion = 2
     sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
   // 方案 A 存量随机球员基础 CA 回调（自由市场 + 无主 AI 球队），不改动真人执教球队名单与进行中的竞拍。
@@ -1609,7 +1609,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const visible = Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]]))
     // ca 是现在装备的那张卡；baseCa 是没练过的原始属性，两者之差就是卡带来的提升。
     const baseCa = baseAttrs ? displayCA(caOf(baseAttrs, positions.GK > 0)) : undefined
-    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, attrs: visible, traitId, skills, skillTiers, ca: displayCA(caOf(attrs, positions.GK > 0)), baseCa, youthOrigin: player.youthOrigin }
+    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: player.positionProfile?.primary, attrs: visible, traitId, skills, skillTiers, ca: displayCA(caOf(attrs, positions.GK > 0)), baseCa, youthOrigin: player.youthOrigin }
   }
   // 清理旧版新账号准备期并补齐真实在线时间戳。
   for (const account of db.accounts) {

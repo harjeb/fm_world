@@ -50,7 +50,11 @@ export function migratePositionProfiles(game: GameState, trustedStored = true): 
   let changed = migrateGamePositions(game, { skipFrozenShared: true })
   const profileById = new Map<string, PositionProfile>()
   // Prefer roster identities over auxiliary copies, and explicit academy intake roles over generic fallbacks.
-  for (const player of [...players].reverse()) if (player.positionProfile) profileById.set(player.id, naturalPositionProfile(player))
+  // A browser PUT already received the server's saved profiles; only trusted storage may refresh
+  // curated profiles from the player's identity fields.
+  for (const player of [...players].reverse()) {
+    if (player.positionProfile) profileById.set(player.id, trustedStored ? naturalPositionProfile(player) : player.positionProfile)
+  }
   for (const member of [...(game.youth?.members ?? []), ...(game.youth?.intake.candidates ?? [])]) {
     if (!profileById.has(member.player.id)) {
       const intake = member.growth[0]?.plan ?? member.plans[0]?.plan ?? member.plan

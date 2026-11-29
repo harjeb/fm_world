@@ -295,7 +295,8 @@ describe('批量培养界面渲染', () => {
     expect(html).toContain('最大(耗尽精力)')
     expect(html).toContain('CA &lt; 500')
     expect(html).toContain(`data-batch-rounds="${p1.id}"`)
-    expect(html).toContain(`data-batch-points="${p1.id}"`)
+    expect(html).toMatch(new RegExp(`data-batch-points="${p1.id}"[^>]*>[^]*?<option value="10" selected>10 点</option>`))
+    expect(html).toContain('进行中的培养沿用原档；余额不足会自动降档。')
     expect(html).toContain(`data-action="batch-books-open" data-player="${p1.id}"`)
 
     // 打开某球员的独立技能书配置弹窗

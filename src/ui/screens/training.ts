@@ -1,7 +1,6 @@
 import type { DetailedPosition, Player, Position, SkillId, TrainingLogEntry, TrainingSession } from '../../game/types.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue, isDetailedPosition } from '../../game/detailed-positions.ts'
 import { eventById, ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
-import { POSITION_LABELS } from '../../game/data/attributes.ts'
 import { SKILLS, basicSkillsFor, canLearnSkill, skillCategory } from '../../game/data/skills.ts'
 import { autoPresetLabel, autoTrainingConfig, autoTrainingPresetsFor, autoTrainingRunnable, maxTrainingBooks, previewTraining, resolveAutoPresetId, trainingBookLoadout, trainingSeasonIndex } from '../../game/actions.ts'
 import { displayCA, initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
@@ -15,7 +14,7 @@ import { getSkillTier } from '../../game/inheritance.ts'
 import { bookKey, bookLearnChance, bookName, bookRequirementText, canChooseTrainingBook, eventForSession, legendStarTriggersUsed, trainingSkillChance } from '../../game/legend-learning.ts'
 import { isPassiveTrainingBook, LEGEND_STAR_MAX_TRIGGERS } from '../../game/data/legend-cup-skill.ts'
 import { keyAttrsOf } from '../../game/data/key-attrs.ts'
-import { activityColor, assetUrl, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, posBadge, primaryPosition, skillGroups, tag, tile, traitLabel } from '../components.ts'
+import { activityColor, assetUrl, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
 import { attrLabel, attrValue, caDelta, displayEventHint, esc, gainHtml, gainText, pct, playerCA, positionLabel, skillName, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
@@ -82,7 +81,7 @@ function playerSelect(): string {
     <label class="field-inline training-select"><span>单人培养</span>
       <select id="training-player-select">
         <option value="">— 批量培养总览 —</option>
-        ${game.roster.map((player) => `<option value="${esc(player.id)}" ${ui.trainingPlayerId === player.id ? 'selected' : ''}>${esc(player.name)} · ${POSITION_LABELS[primaryPosition(player)]} · CA ${playerCA(player).toFixed(1)}</option>`).join('')}
+        ${game.roster.map((player) => `<option value="${esc(player.id)}" ${ui.trainingPlayerId === player.id ? 'selected' : ''}>${esc(player.name)} · ${playerPositionLabel(player)} · CA ${playerCA(player).toFixed(1)}</option>`).join('')}
       </select>
     </label>
   </div>`
@@ -163,7 +162,7 @@ export function renderBatchProgressBar(options: { compactShell?: boolean } = {})
             const roundPct = isActive ? Math.round(totals.activeRoundProgress * 100) : entry.status === 'done' ? 100 : 0
             const planLabel = entry.plannedRounds === 'max' ? '最大' : `${entry.plannedRounds}次`
             const resultsHtml = entry.results.length
-              ? `<div class="batch-res-chips">${entry.results.map((r) => `<span class="batch-res-chip ${r.recycled ? 'recycled' : 'kept'}">第${r.round}次 CA ${r.ca.toFixed(0)} · ${r.recycled ? `已分解 +${r.recyclePoints}点` : '已保留'}${r.pointsSpent > 0 ? ` · 用${r.pointsSpent}点` : ''}</span>`).join('')}</div>`
+              ? `<div class="batch-res-chips">${entry.results.map((r) => `<span class="batch-res-chip ${r.recycled ? 'recycled' : 'kept'}">第${r.round}次 CA ${r.ca.toFixed(0)} · ${r.recycled ? `已分解 +${r.recyclePoints}点` : '已保留'}${r.pointsSpent > 0 || entry.pointsPerRound > 0 ? ` · 用${r.pointsSpent}点` : ''}</span>`).join('')}</div>`
               : ''
             return `<div class="batch-queue-row is-${entry.status}" data-key="${esc(entry.playerId)}" data-batch-entry="${esc(entry.playerId)}">
               <div class="batch-queue-top">
@@ -304,7 +303,7 @@ function batchSetupPanel(): string {
 
     return `<tr class="batch-row ${cfg.selected ? 'is-selected' : ''} ${affordable <= 0 ? 'is-low-energy' : ''}" data-key="${esc(player.id)}">
       <td class="batch-check-col"><input type="checkbox" data-batch-select="${esc(player.id)}" aria-label="选择 ${esc(player.name)}" ${cfg.selected ? 'checked' : ''}></td>
-      <td>${posBadge(primaryPosition(player))}</td>
+      <td>${playerPositionBadge(player)}</td>
       <td class="name-cell">
         <button type="button" class="link batch-player-link" data-action="open-training" data-player="${esc(player.id)}" title="进入该球员单人培养详情">${esc(player.name)}</button>
         <small>CA ${playerCA(player).toFixed(0)} / 原始 ${initialDisplayCA(player).toFixed(0)} ${stateTag}</small>
@@ -331,11 +330,12 @@ function batchSetupPanel(): string {
     </tr>`
   }).join('')
 
+  const pointsNote = '<p class="hint pad">开始批量培养前，可在每名球员的「培养点」栏选档。只有新开一轮才扣点，进行中的培养沿用原档；余额不足会自动降档。</p>'
   const footerNote = youthCount > 0 ? `<p class="hint pad">另有 ${youthCount} 名青训在营学员需在青训页正式提拔后才可参与培养制卡。</p>` : ''
 
   return panel(
     '一键批量培养',
-    `${toolbar}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书（单独配）</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
+    `${toolbar}${pointsNote}<div class="table-scroll"><table class="dt batch-table"><thead><tr><th class="batch-check-col"><input type="checkbox" id="batch-select-header" aria-label="全选或取消全选" ${players.length > 0 && summary.selectedCount === players.length ? 'checked' : ''}></th><th>位置</th><th>球员</th><th>精力</th><th>培养次数</th><th>培养点</th><th>技能书（单独配）</th><th>方向</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>${footerNote}`,
     { flush: true, className: 'batch-panel', aside: `<span class="muted small">每轮消耗 ${TRAINING_ENERGY_COST} 精力 · 勾选后即可串行批量培养</span>` },
   )
 }
@@ -376,7 +376,7 @@ export function renderBatchBookOverlay(): string {
     <div class="modal batch-book-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="单独配置技能书">
       <button type="button" class="modal-close" data-action="batch-books-close" aria-label="关闭">${icon('close', 16)}</button>
       <div class="kicker">单独装备技能书 · ${selected.size} / ${maxBooks}</div>
-      <h1>${posBadge(primaryPosition(player))} ${esc(player.name)} <small class="muted">仅对这名球员生效，修改即自动保存</small></h1>
+      <h1>${playerPositionBadge(player)} ${esc(player.name)} <small class="muted">仅对这名球员生效，修改即自动保存</small></h1>
       <div class="batch-book-list">
         ${books.length ? `<div class="check-grid">${rows}</div>` : `<p class="muted pad">${empty}</p>`}
       </div>
@@ -502,7 +502,7 @@ export function renderAutoStrategyOverlay(): string {
         <div class="modal auto-modal auto-modal-l1" data-stop="true" role="dialog" aria-modal="true" aria-label="自动培养">
           <button class="modal-close" data-action="auto-strategy-close" aria-label="关闭">${icon('close', 16)}</button>
           <div class="kicker">自动培养 · 快捷方向</div>
-          <h1>${esc(player.name)} <small class="muted">${POSITION_LABELS[primaryPosition(player)]} · 招牌：${keyAttrs.map(attrLabel).join(' / ')}</small></h1>
+          <h1>${esc(player.name)} <small class="muted">${playerPositionLabel(player)} · 招牌：${keyAttrs.map(attrLabel).join(' / ')}</small></h1>
           <div class="auto-preset-grid">
             ${cards}
             ${customCard}
@@ -656,7 +656,7 @@ function renderTrainingStart(player: Player): string {
         <button class="btn primary" data-action="start-training" data-player="${esc(player.id)}" ${enough ? '' : 'disabled'}>${enough ? `${icon('play', 14)}开始培养` : '精力不足，等待恢复'}</button>
         ${autoControls(player)}
       </div>
-    `, { className: 'training-start', aside: posBadge(primaryPosition(player)) })}
+    `, { className: 'training-start', aside: playerPositionBadge(player) })}
     ${panel('培养起点：原始属性', `<div class="radar-pair">${attributeRadar(base, undefined, 208, true)}<div>${attrList(base)}</div></div>`)}
   </div>
   ${bookPicker(player)}`
@@ -716,7 +716,7 @@ function trainingHeader(current: Player, session: TrainingSession, cand: Player)
     <div class="train-lead">
       <div class="train-id">
         ${playerPortrait(current, 50)}
-        ${posBadge(primaryPosition(current))}
+        ${playerPositionBadge(current)}
         <div>
           <h2>${esc(current.name)} <small>${esc(current.enName)}</small>${campNow ? ` ${tag(`国外特训 ×${OVERSEAS_CAMP_MULTIPLIER}`, 'gold')}` : ''}</h2>
           <p class="muted small">${when} · 行动 ${session.action}/${total} · ${traitLabel(current.traitId)} · <span${routeTip}>${esc(route)}</span></p>
@@ -825,7 +825,7 @@ function optionPartnerList(session: TrainingSession, optionId: string): string {
   if (!session.partnerIds?.length) return ''
   const players = optionPartners(session, optionId)
   return `<div class="training-teammates"><span class="field-title">本项陪练 ${players.length}/${session.partnerIds.length}</span>
-    <div class="check-grid">${players.map((mate) => `<span class="check-field muted"><span>${posBadge(primaryPosition(mate))} ${esc(mate.name)}</span></span>`).join('') || '<span class="muted small">无</span>'}</div>
+    <div class="check-grid">${players.map((mate) => `<span class="check-field muted"><span>${playerPositionBadge(mate)} ${esc(mate.name)}</span></span>`).join('') || '<span class="muted small">无</span>'}</div>
   </div>`
 }
 
@@ -835,7 +835,7 @@ function squadRoster(session: TrainingSession): string {
   if (!ids.length) return ''
   const players = ids.map((id) => game.roster.find((item) => item.id === id)).filter((item): item is Player => !!item)
   return `<div class="training-teammates"><span class="field-title">陪练队友（整轮固定，只给主角加成长）</span>
-    <div class="check-grid">${players.map((mate) => `<span class="check-field muted"><span>${posBadge(primaryPosition(mate))} ${esc(mate.name)}</span></span>`).join('')}</div>
+    <div class="check-grid">${players.map((mate) => `<span class="check-field muted"><span>${playerPositionBadge(mate)} ${esc(mate.name)}</span></span>`).join('')}</div>
   </div>`
 }
 

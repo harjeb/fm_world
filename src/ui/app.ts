@@ -1839,7 +1839,7 @@ document.addEventListener('click', async (event) => {
   }
   const clubPos = target.closest<HTMLElement>('[data-club-pos]')
   if (clubPos?.dataset.clubPos) {
-    ui.clubPos = clubPos.dataset.clubPos as Position | 'ALL'
+    ui.clubPos = clubPos.dataset.clubPos as typeof ui.clubPos
     ui.clubPage = 0
     render()
     return
@@ -1870,7 +1870,7 @@ document.addEventListener('click', async (event) => {
   }
   const sellPos = target.closest<HTMLElement>('[data-sell-pos]')
   if (sellPos?.dataset.sellPos) {
-    ui.sellPos = sellPos.dataset.sellPos as Position | 'ALL'
+    ui.sellPos = sellPos.dataset.sellPos as typeof ui.sellPos
     render()
     return
   }

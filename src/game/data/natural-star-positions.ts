@@ -3,7 +3,8 @@ import type { DetailedPosition } from '../types.ts'
 /** Curated primary + principal secondary roles. Unlisted stars retain style-based inference.
  * Keys use the dataset's English names (including controlled abbreviated aliases), never a random name match.
  */
-export const NATURAL_STAR_POSITIONS: Readonly<Record<string, readonly DetailedPosition[]>> = {
+// Frozen v1 inputs for rebuilding world squads. Updating them would regenerate random teammates.
+export const NATURAL_STAR_POSITIONS_V1: Readonly<Record<string, readonly DetailedPosition[]>> = {
   'Paolo Maldini': ['DC', 'DL'], 'Sergio Ramos': ['DC', 'DR'],
   'Giorgio Chiellini': ['DC', 'DL'], 'Joško Gvardiol': ['DC', 'DL'],
   'David Alaba': ['DL', 'DC', 'DM'], 'D. Alaba': ['DL', 'DC', 'DM'],
@@ -69,4 +70,64 @@ export const NATURAL_STAR_POSITIONS: Readonly<Record<string, readonly DetailedPo
   'J. Maddison': ['AMC', 'MC'], 'Luis Alberto': ['AMC', 'MC'],
   'S. Berghuis': ['AMR', 'AMC'], 'J. Ward-Prowse': ['MC', 'MR'],
   'S. Azmoun': ['ST', 'AMC'],
+}
+
+export const NATURAL_STAR_POSITIONS: Readonly<Record<string, readonly DetailedPosition[]>> = {
+  ...NATURAL_STAR_POSITIONS_V1,
+  'Gianluca Zambrotta': ['DR', 'DL', 'WBR', 'WBL'], 'Philipp Lahm': ['DR', 'DL', 'DM', 'WBR', 'WBL'],
+  'João Cancelo': ['DR', 'DL', 'WBR', 'WBL'], 'Gareth Bale': ['AMR', 'AML', 'ML', 'DL'],
+
+  // Imported fullbacks and wingbacks. Their legacy seed often says W with a winger style.
+  Carvajal: ['DR', 'WBR'], 'F. Mendy': ['DL', 'WBL'],
+  'Ricardo Pereira': ['DR', 'WBR', 'MR'], Grimaldo: ['WBL', 'DL', 'ML'], Gayà: ['DL', 'WBL'],
+  'R. Guerreiro': ['DL', 'WBL', 'MC'], 'L. Spinazzola': ['WBL', 'DL', 'ML'],
+  'Yuri Berchiche': ['DL', 'WBL'], 'D. Raum': ['DL', 'WBL', 'ML'], 'N. Tagliafico': ['DL', 'WBL'],
+  'R. Baku': ['DR', 'WBR', 'MR'], 'R. Karsdorp': ['WBR', 'DR'],
+  'H. Hateboer': ['WBR', 'DR'], 'V. Coufal': ['DR', 'WBR'],
+  Jonny: ['DL', 'DR', 'WBL', 'WBR'], 'S. Aurier': ['DR', 'WBR'],
+  'D. Zappacosta': ['WBR', 'DR', 'WBL'], 'Š. Vrsaljko': ['DR', 'WBR'],
+  'P. Hincapié': ['DC', 'DL'], 'Diogo Dalot': ['DR', 'DL', 'WBR'],
+  'B. Sosa': ['WBL', 'DL'], 'Pablo Maffeo': ['DR', 'WBR'],
+  'T. Castagne': ['DR', 'DL', 'WBR', 'WBL'], 'J. Tavernier': ['DR', 'WBR', 'MR'],
+  'B. Henrichs': ['DR', 'DL', 'WBR'], 'M. Targett': ['DL', 'WBL'],
+  'Hugo Mallo': ['DR', 'WBR'], 'De Marcos': ['DR', 'WBR', 'MR'],
+
+  // Imported wingers, wide midfielders and attacking players originally grouped under W.
+  'M. Mount': ['AMC', 'MC', 'AML'], 'L. Díaz': ['AML', 'ML'],
+  Oyarzabal: ['AML', 'ST', 'ML'], 'J. Grealish': ['AML', 'AMC', 'ML'],
+  Muniain: ['AML', 'AMC', 'ML'], Canales: ['AMC', 'MR', 'MC'],
+  'L. Insigne': ['AML', 'ML'], 'A. Gómez': ['AMC', 'AML', 'ML'],
+  'C. Gakpo': ['AML', 'ST'], 'A. Danjuma': ['AML', 'ST'],
+  Otávio: ['MR', 'MC', 'AMC'], 'W. Zaha': ['AML', 'AMR', 'ST'],
+  Coutinho: ['AMC', 'AML', 'MC'], 'D. Kulusevski': ['AMR', 'MR', 'AMC'],
+  'Pedro Gonçalves': ['AML', 'AMC', 'MC'], 'A. Saint-Maximin': ['AML', 'AMR'],
+  'M. Terrier': ['AML', 'ST'], 'A. Januzaj': ['AMR', 'AMC', 'AML'],
+  'J. Corona': ['AMR', 'MR', 'DR', 'WBR'], 'J. Hofmann': ['MR', 'AMR', 'AMC'],
+  'V. Grifo': ['ML', 'AML'], 'E. Forsberg': ['AMC', 'ML', 'AML'],
+  'C. Vela': ['AMR', 'ST'], 'H. Barnes': ['AML', 'ML'],
+  'S. Bergwijn': ['AML', 'AMR'], 'J. Bowen': ['AMR', 'MR', 'ST'],
+  Hulk: ['AMR', 'ST'], 'D. Szoboszlai': ['AMC', 'MC', 'ML'],
+  'Pablo Fornals': ['AMC', 'ML', 'MC'], 'Felipe Anderson': ['AMR', 'AML', 'MR'],
+  Juanmi: ['AML', 'ST'], 'C. Baumgartner': ['AMC', 'ST', 'AML'],
+  'Pedro Neto': ['AMR', 'AML'], 'M. Almirón': ['AMR', 'AMC', 'MR'],
+  'A. Plea': ['ST', 'AML', 'AMC'], 'K. Toko Ekambi': ['AML', 'ST'],
+  'I. Sarr': ['AMR', 'AML'], 'R. Doan': ['AMR', 'MR', 'AMC'],
+  'A. Živković': ['AMR', 'AML', 'MR'], 'Brais Méndez': ['AMC', 'MC', 'MR'],
+  'Hwang Hee Chan': ['AML', 'ST', 'AMR'], 'S. Al Dawsari': ['AML', 'ML', 'AMC'],
+  Vitolo: ['ML', 'MR', 'AML'], Nani: ['AMR', 'AML', 'MR'],
+
+  // Players filed under other coarse positions who regularly played on the flank.
+  Azpilicueta: ['DR', 'DC', 'DL', 'WBR'], 'Carles Puyol': ['DC', 'DR'],
+  'Ronald Araújo': ['DC', 'DR'], 'Jérôme Boateng': ['DC', 'DR'],
+  'J. Vertonghen': ['DC', 'DL'], 'D. Blind': ['DC', 'DL', 'DM'],
+  'M. Simakan': ['DC', 'DR'], 'M. Rojo': ['DC', 'DL'],
+  'K. Laimer': ['MC', 'DM', 'DR'], 'A. Guardado': ['MC', 'ML', 'DL'],
+  'Kylian Mbappé': ['ST', 'AML', 'AMR'], 'Thierry Henry': ['ST', 'AML'],
+  'Hristo Stoichkov': ['ST', 'AML'], Rivaldo: ['AMC', 'AML', 'ST'],
+  'Samuel Eto\'o': ['ST', 'AMR'], "S. Eto'o": ['ST', 'AMR'],
+  'D. Tadić': ['AML', 'AMC', 'ST'], 'D. Payet': ['AMC', 'AML', 'ML'],
+  'Gabriel Jesus': ['ST', 'AMR'], 'T. Werner': ['ST', 'AML'],
+  Deulofeu: ['AMR', 'AML', 'ST'], 'N. Lang': ['AML', 'AMR'],
+  'N. Zaniolo': ['AMC', 'AMR', 'ST'], 'J. Lingard': ['AMC', 'AMR'],
+  'P. Groß': ['MC', 'AMC', 'DR'],
 }

@@ -37,7 +37,7 @@ import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/tr
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
-import { assetUrl, caHeat, icon, meter, ownName, pageHead, panel, posBadge, primaryPosition, staffAvatar, tag, tile, trophyImage } from '../components.ts'
+import { assetUrl, caHeat, icon, meter, ownName, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
@@ -593,7 +593,7 @@ function contractsTab(): string {
         ? `<select class="contract-years-select" data-renew-years="${esc(player.id)}" aria-label="续约年限">${preview.availableYears.map((y) => `<option value="${y}" ${y === preview.years ? 'selected' : ''}>${y} 年${y === preview.preferredYears ? '·要求' : ''}</option>`).join('')}</select><button class="btn small ${preview.isEarlyRenewal ? '' : 'primary'}" data-action="contract-renew" data-player="${esc(player.id)}" data-years="${preview.years}">${preview.isEarlyRenewal ? '提前续约' : '续约'}</button>`
         : `<button class="btn small" disabled title="${esc(preview.reason ?? '已签满 5 年')}">已签满</button>`
       return `<tr data-key="${esc(player.id)}">
-        <td>${posBadge(primaryPosition(player))}</td>
+        <td>${playerPositionBadge(player)}</td>
         ${nameCell(player)}
         <td class="num">${player.age ?? 24}</td>
         <td class="num strong">${caHeat(playerCA(player))}</td>

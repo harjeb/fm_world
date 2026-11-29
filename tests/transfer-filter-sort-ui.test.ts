@@ -118,6 +118,32 @@ describe('转会市场位置筛选与 CA 等排序', () => {
     expect(rowOrder(renderTransfer())).toEqual(['p-st-high', 'p-st-mid'])
   })
 
+  it('按主位置分开筛选边后卫和边锋，不因历史熟练度重叠', () => {
+    const template = game.roster.find(p => p.positions.GK === 0)!
+    const fb = makePlayer(template, 'fb', '边后卫', 'W', 860, 23)
+    fb.positionProfile = { version: 1, primary: 'DR', floors: { DR: 92 } }
+    fb.detailedPositions = { DR: 92, WBR: 83, AMR: 97 }
+    const winger = makePlayer(template, 'wg', '边锋', 'W', 860, 23)
+    winger.positionProfile = { version: 1, primary: 'AML', floors: { AML: 95 } }
+    winger.detailedPositions = { AML: 95, DL: 92 }
+    const old = makePlayer(template, 'old', '旧边路', 'W', 860, 23)
+    delete old.positionProfile
+    delete old.detailedPositions
+    marketState.pool = [fb, winger, old]
+    onlineState.status = 'online'
+
+    ui.clubPos = 'FB'
+    const defenders = renderTransfer()
+    expect(rowOrder(defenders)).toEqual(['fb'])
+    expect(defenders).toContain('title="DR">右后卫')
+    ui.clubPos = 'WG'
+    const forwards = renderTransfer()
+    expect(rowOrder(forwards)).toEqual(['wg'])
+    expect(forwards).toContain('title="AML">左边锋')
+    ui.clubPos = 'W'
+    expect(rowOrder(renderTransfer())).toHaveLength(3)
+  })
+
   it('从 AI 球队买人支持 CA / 要价 / 年龄排序、仅看可谈筛选与位置过滤', () => {
     const team = game.aiTeams[0]
     const baseField = game.roster.find((p) => p.positions.GK === 0)!

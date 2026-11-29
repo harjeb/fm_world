@@ -10,7 +10,7 @@ import { bookRequirementText } from '../../game/legend-learning.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
 import { saveGame } from '../../game/state.ts'
 import { isOnlineMode, renameCardOnline } from '../../online.ts'
-import { attrHeat, bookArt, bookTitle, caHeat, cardRoute, cardRouteEffect, emptyState, findAnyPlayer, icon, mainAttrs, pageHead, panel, playerPortrait, posBadge, primaryPosition, skillTag, tag } from '../components.ts'
+import { attrHeat, bookArt, bookTitle, caHeat, cardRoute, cardRouteEffect, emptyState, findAnyPlayer, icon, mainAttrs, pageHead, panel, playerPortrait, playerPositionBadge, primaryPosition, skillTag, tag } from '../components.ts'
 import { attrLabel, esc, playerCA, positionClass, positionLabel, skillName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { game, ui } from '../state.ts'
@@ -278,7 +278,7 @@ function groupHead(group: Group): string {
   const hasEquippedCard = !!owner?.equippedCardId
   return `<header class="card-owner">
     ${avatar}
-    ${posBadge(group.position)}
+    ${playerPositionBadge(known ?? group.cards[group.cards.length - 1])}
     ${owner ? `<button class="name-btn" data-action="detail" data-player="${esc(owner.id)}">${esc(group.name)}</button>` : `<b>${esc(group.name)}</b>`}
     <span class="muted small">${group.cards.length} 卡</span>
     ${owner

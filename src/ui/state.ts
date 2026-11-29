@@ -51,7 +51,7 @@ export type UIState = {
   renewYearsByPlayer: Record<string, number>
   transferTab: TransferTab
   clubSearch: string
-  clubPos: Position | 'ALL'
+  clubPos: Position | 'FB' | 'WG' | 'ALL'
   clubSort: FreeTransferSortKey
   clubSortDir: 1 | -1
   clubPage: number
@@ -64,7 +64,7 @@ export type UIState = {
   aiBuyOnlyAvailable: boolean
   aiBuyPage: number
   /** 「挂牌出售」列表的筛选与排序。 */
-  sellPos: Position | 'ALL'
+  sellPos: Position | 'FB' | 'WG' | 'ALL'
   sellSort: SellTransferSortKey
   sellSortDir: 1 | -1
   academySearch: string

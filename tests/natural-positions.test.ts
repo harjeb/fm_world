@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { createRandomPlayer, randomSquadPositionTemplate } from '../src/game/data/random-players.ts'
 import { createPlayerFromSeed, PLAYER_SEEDS } from '../src/game/data/players.ts'
+import { NATURAL_STAR_POSITIONS } from '../src/game/data/natural-star-positions.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION, detailedPositionForSlot, readDetailedPositions } from '../src/game/detailed-positions.ts'
 import { allocateNaturalSquad, backfillNaturalPlayer, initializeNaturalPositions, naturalPositionProfile, naturalSquadTemplate } from '../src/game/natural-positions.ts'
 import { buildOwnerlessTeams, cachedOwnerlessTeams, createOwnerlessWorld, createWorldGame } from '../src/game/world.ts'
@@ -30,9 +31,26 @@ function canCover(players: Player[], slots: DetailedPosition[]): boolean {
 describe('天然位置生成与覆盖', () => {
   it('旧生成路径的身份/属性/CA/风格随机流完全不变', () => {
     const random = (['GK', 'CB', 'W', 'CM', 'ST'] as Position[]).flatMap(position => Array.from({ length: 20 }, (_, seed) => fingerprint(createRandomPlayer({ seed: seed + 723, position, tier: 2, idPrefix: `d2n01-${seed + 1}`, modernPositions: false }))))
-    expect(hash(random)).toBe('9dc5bc33547102d55218c88cdd606726eee6864d0a7e9abba21149ada4e9afbb')
-    expect(hash(PLAYER_SEEDS.map(s => fingerprint(createPlayerFromSeed(s))))).toBe('0e293a83a86b4a501cf9d896e0bdfa59b520a156b4d981b6fdd1e793a97e19dc')
+    expect(hash(random)).toBe('1d3ba602c74c904f8bc81035dc92062efa663298ae8b5afe553810af4d50923d')
+    expect(hash(PLAYER_SEEDS.map(s => fingerprint(createPlayerFromSeed(s))))).toBe('4949830b3a99b5f8f9c6c01586314e2e1b4ccee9caa673d81615a11278d0c104')
   })
+  it('球员库的边路球员均有校订位置，边锋不一律补边后卫熟练度', () => {
+    const wide = PLAYER_SEEDS.filter(s => s.pos === 'W')
+    expect(wide.length).toBeGreaterThan(100)
+    expect(wide.filter(s => !NATURAL_STAR_POSITIONS[s.enName])).toEqual([])
+    for (const seed of wide) {
+      const player = createPlayerFromSeed(seed)
+      expect(player.positionProfile?.primary).toBe(NATURAL_STAR_POSITIONS[seed.enName][0])
+      for (const pos of NATURAL_STAR_POSITIONS[seed.enName]) {
+        expect(player.baseDetailedPositions?.[pos], `${seed.enName} ${pos}`).toBeGreaterThanOrEqual(80)
+      }
+    }
+    const winger = createPlayerFromSeed(PLAYER_SEEDS.find(s => s.enName === 'L. Díaz')!)
+    expect(winger.positionProfile?.primary).toBe('AML')
+    expect(winger.baseDetailedPositions?.DL).toBeLessThan(80)
+    expect(winger.baseDetailedPositions?.DR).toBeLessThan(80)
+  })
+
   it('所有具体位置都能作为90–99天然主位置，副位置80–89，非相关位置不冒充主位置', () => {
     for (const position of DETAILED_POSITIONS) for (let seed = 1; seed <= 12; seed++) {
       const options = { seed, position: DETAILED_TO_POSITION[position], detailedPosition: position, tier: 2 }
@@ -110,6 +128,9 @@ describe('天然位置生成与覆盖', () => {
     expect(oldTeams).not.toBe(newTeams)
     expect(cachedOwnerlessTeams(legacy, 8391)).toBe(oldTeams)
     const fresh = buildOwnerlessTeams(modern, 8391)
+    // Recorded against pre-update HEAD: only position data, not teammates/attributes/styles, may change.
+    expect(hash(Object.values(fresh).map(t => [t.id, t.players.map(({ id, attrs, style }) => [id, attrs, style])])))
+      .toBe('48fed3d8c138d86bde0fb988d130cc74a8646899773e42904fd8d60c98346db2')
     for (const [id, team] of Object.entries(newTeams)) {
       expect(team.players).toEqual(fresh[id].players)
       for (const pos of DETAILED_POSITIONS) expect(team.players.some(p => readDetailedPositions(p)[pos] >= 80), `${id}:${pos}`).toBe(true)

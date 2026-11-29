@@ -7,7 +7,7 @@ import { attrRating, mainAttrsFor } from '../game/rating.ts'
 import { loadedPublicClub, publicWorld, onlineState, type WorldPublicClub, type WorldPublicPlayer } from '../online.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById, legendCupTeamById } from '../game/data/legend-cup-teams.ts'
-import { attrHeat, attributeRadar, caHeat, humanMark, icon, panel, posBadge, positionMap, primaryPosition, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
+import { attrHeat, attributeRadar, caHeat, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
 import { attrLabel, esc, playerCA } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
@@ -74,8 +74,8 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
       tier: 'champions',
       formationId: legendTeam.formationId,
       rating: Math.round(lineupRating(legendTeam.players, legendTeam.lineup)),
-      players: legendTeam.players.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
-        id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, youthOrigin,
+      players: legendTeam.players.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
+        id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin,
         attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
         traitId, skills, skillTiers, ca: playerCA({ attrs, positions }),
         baseCa: baseAttrs ? playerCA({ attrs: baseAttrs, positions }) : undefined,
@@ -101,8 +101,8 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     formationId: club.formationId,
     ...(deferred ? { rosterDeferred: true as const } : {}),
     facilities: id === PLAYER_TEAM_ID ? undefined : publicFacilityStages(game.aiClubs?.[id]?.economy),
-    players: roster.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
-      id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, youthOrigin,
+    players: roster.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
+      id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin,
       attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
       traitId, skills, skillTiers, ca: playerCA({ attrs, positions }),
       baseCa: baseAttrs ? playerCA({ attrs: baseAttrs, positions }) : undefined,
@@ -158,7 +158,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   if (club.rosterDeferred) return '<p class="hint pad" role="status">正在加载球队名单；如未加载成功，可重新打开该球队。</p>'
   const selected = selectedId ? club.players.find((player) => player.id === selectedId) : undefined
   const rows = [...club.players].sort((a, b) => b.ca - a.ca).map((player) => `<tr class="${player.id === selectedId ? 'me' : ''}">
-    <td>${posBadge(primaryPosition(player))}</td>
+    <td>${playerPositionBadge(player)}</td>
     <td><button class="name-btn" data-club-player="${esc(player.id)}" data-club="${esc(club.id)}">${esc(player.name)}</button>${youthBadge(player)}</td>
     <td class="num">${player.age ?? 24}</td><td class="num strong">${caHeat(player.ca)}</td>
     <td>${equippedCardCell(player)}</td>

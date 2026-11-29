@@ -1,6 +1,6 @@
 import type { Lineup, Player, Position, RoleId } from '../../game/types.ts'
 import { playerCards } from '../../game/cards.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue, slotPositionValue } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionForSlot, detailedPositionValue, slotPositionValue } from '../../game/detailed-positions.ts'
 import { setLineup } from '../../game/actions.ts'
 import { FORMATIONS, FORMATION_LIST, type FormationDef, type FormationSlot } from '../../game/data/formations.ts'
 import { ROLES, ROLES_BY_POSITION, roleFit } from '../../game/data/roles.ts'
@@ -45,7 +45,7 @@ import {
 } from '../../game/pes/tactics.ts'
 import { MATCH_PLANS, MATCH_PLAN_GROUPS, isMatchPlanId, type MatchPlanId } from '../../game/pes/match-plan.ts'
 import { worldDivisionLabel } from '../../game/world.ts'
-import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, caHeat, cardSelect, clampSpot, clubLook, fitHeat, formBars, heatLegend, icon, injuryLabel, inkOn, meter, pageHead, panel, pick, posBadge, primaryPosition, tag } from '../components.ts'
+import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, fitHeat, formBars, heatLegend, icon, injuryLabel, inkOn, mainDetailedPosition, meter, pageHead, panel, pick, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, playerCA, positionClass, positionLabel, shortName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
@@ -168,8 +168,7 @@ function benchPlayerOptions(index: number, draft: Lineup, formation: FormationDe
   const candidates = [...game.roster].sort((a, b) => playerCA(b) - playerCA(a))
   return `<option value="" ${currentId ? '' : 'selected'}>— 未安排 —</option>${candidates.map((player) => {
     const place = player.id === currentId ? '' : placeOf(player.id, draft, formation)
-    const own = primaryPosition(player)
-    return `<option value="${esc(player.id)}" ${player.id === currentId ? 'selected' : ''}>${esc(player.name)} · ${positionLabel(own)} 熟练 ${Math.round(player.positions[own])} · CA ${playerCA(player).toFixed(0)}${place ? ` · 现${esc(place)}` : ''}${statusNote(player)}</option>`
+    return `<option value="${esc(player.id)}" ${player.id === currentId ? 'selected' : ''}>${esc(player.name)} · ${preferredPositionSummary(player)} · CA ${playerCA(player).toFixed(0)}${place ? ` · 现${esc(place)}` : ''}${statusNote(player)}</option>`
   }).join('')}`
 }
 
@@ -180,7 +179,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
   return `<div class="bench-slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'}" data-drop="${benchTarget(index)}" data-key="${id}">
     <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}" style="background:${esc(color)};color:${inkOn(color)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? bestRoleForPlayer(player, primaryPosition(player)).fit.toFixed(0) : icon('plus', 13)}</div>
     ${pick(player ? esc(shortName(player.name)) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
-    <small>${player ? `${positionLabel(primaryPosition(player))}${statusNote(player)}` : `替补 ${index + 1}`}</small>
+    <small>${player ? `${playerPositionLabel(player)}${statusNote(player)}` : `替补 ${index + 1}`}</small>
   </div>`
 }
 
@@ -356,19 +355,32 @@ function notesSection(draft: Lineup): string {
 
 /* ---------- 球员表 ---------- */
 
-type RowInfo = { position: Position; label: string; fit: number; proficiency: number }
+type RowInfo = { label: string; fit: number; proficiency: number }
+
+function preferredPositionValue(player: Player): number {
+  const detailed = mainDetailedPosition(player)
+  return detailed ? detailedPositionValue(player, detailed) : player.positions[primaryPosition(player)]
+}
+
+function preferredPositionSummary(player: Player): string {
+  return `${playerPositionLabel(player)} 熟练 ${Math.round(preferredPositionValue(player))}`
+}
 
 /** 选中了首发位置时，全表按这个位置算熟练和有效，方便比较候选。 */
 function rowInfo(player: Player, draft: Lineup, formation: FormationDef, selected: FormationSlot | null): RowInfo {
   if (selected) {
     const role = draft.starters.find((item) => item.slotId === selected.id)?.role ?? selected.defaultRole
-    return { position: selected.position, label: selected.label, fit: effectiveFit(player, role, selected.position, selected), proficiency: slotPositionValue(player, selected) }
+    return { label: selected.label, fit: effectiveFit(player, role, selected.position, selected), proficiency: slotPositionValue(player, selected) }
   }
   const starter = draft.starters.find((item) => item.playerId === player.id)
   const slot = starter && formation.slots.find((item) => item.id === starter.slotId)
-  if (starter && slot) return { position: slot.position, label: slot.label, fit: effectiveFit(player, starter.role, slot.position, slot), proficiency: slotPositionValue(player, slot) }
+  if (starter && slot) return { label: slot.label, fit: effectiveFit(player, starter.role, slot.position, slot), proficiency: slotPositionValue(player, slot) }
   const position = primaryPosition(player)
-  return { position, label: positionLabel(position), fit: bestRoleForPlayer(player, position).fit, proficiency: player.positions[position] }
+  const detailed = mainDetailedPosition(player)
+  const fit = detailed
+    ? Math.max(...ROLES_BY_POSITION[DETAILED_TO_POSITION[detailed]].map(role => roleFit(player.attrs, role, player.positions.GK > 0))) * positionMultiplier(preferredPositionValue(player))
+    : bestRoleForPlayer(player, position).fit
+  return { label: playerPositionLabel(player), fit, proficiency: preferredPositionValue(player) }
 }
 
 function moveOptions(player: Player, draft: Lineup, formation: FormationDef): string {
@@ -378,9 +390,8 @@ function moveOptions(player: Player, draft: Lineup, formation: FormationDef): st
     const other = playerOf(draft.starters.find((item) => item.slotId === slot.id)?.playerId)
     return `<option value="${slotTarget(slot.id)}" ${here === slot.id ? 'selected' : ''}>${esc(slot.label)} · 熟练 ${Math.round(slotPositionValue(player, slot))}${other && other.id !== player.id ? ` · 换下 ${esc(other.name)}` : ''}</option>`
   }).join('')
-  // 替补席和未入选都没有固定位置，按这名球员最擅长的位置给熟练度，选人时好比较。
-  const own = primaryPosition(player)
-  const ownLine = `${positionLabel(own)} 熟练 ${Math.round(player.positions[own])}`
+  // 替补席和未入选没有固定位置，展示球员主位置的熟练度。
+  const ownLine = preferredPositionSummary(player)
   const benchCount = Math.min(BENCH_SLOTS, draft.bench.length + (benchAt >= 0 ? 0 : 1))
   const bench = Array.from({ length: benchCount }, (_, index) => {
     const other = playerOf(draft.bench[index])
@@ -400,11 +411,14 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
   const isPicked = selectedId !== null && (placement.slot?.id === selectedId || (placement.benchIndex !== undefined && benchSlotId(placement.benchIndex) === selectedId))
   const assignable = selectedId !== null && !isPicked
   const dropTarget = placement.slot ? slotTarget(placement.slot.id) : placement.benchIndex !== undefined ? benchTarget(placement.benchIndex) : 'reserve'
+  const place = placement.slot?.position === 'W'
+    ? detailedPositionBadge(detailedPositionForSlot(placement.slot))
+    : `${placement.slot ? posBadge(placement.slot.position) : playerPositionBadge(player)}<span>${esc(placeLabel)}</span>`
   const positions = DETAILED_POSITIONS.filter((pos) => detailedPositionValue(player, pos) >= PLAYABLE_PROFICIENCY).sort((a, b) => detailedPositionValue(player, b) - detailedPositionValue(player, a))
   const winRate = form.apps > 0 ? pct(form.wins / form.apps) : '—'
   const gk = player.positions.GK > 0
   return `<tr class="${isPicked ? 'me' : ''} ${assignable ? 'clickable' : ''}" data-key="${esc(player.id)}" data-drop="${dropTarget}" ${assignable ? `tabindex="0" data-action="lineup-assign" data-player="${esc(player.id)}"` : ''}>
-    <td class="t-place ${placement.slot || placement.benchIndex !== undefined ? '' : 'reserve'}">${pick(`${posBadge(placement.slot?.position ?? primaryPosition(player))}<span>${esc(placeLabel)}</span>`, `<select data-move-player="${esc(player.id)}" aria-label="${esc(player.name)}的位置">${moveOptions(player, draft, formation)}</select>`)}</td>
+    <td class="t-place ${placement.slot || placement.benchIndex !== undefined ? '' : 'reserve'}">${pick(place, `<select data-move-player="${esc(player.id)}" aria-label="${esc(player.name)}的位置">${moveOptions(player, draft, formation)}</select>`)}</td>
     <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}${playerFlags(player)}</td>
     <td class="num t-prof" title="${esc(info.label)}熟练度 ${Math.round(info.proficiency)} / 100，属性折损 ${pct(1 - positionMultiplier(info.proficiency))}">${proficiencyBar(info.proficiency)}</td>
     <td class="num t-cond" title="体能 ${Math.round(player.condition ?? 100)} / 100，比赛开始时映射为初始体力">${fitnessHeart(player.condition ?? 100)}</td>
