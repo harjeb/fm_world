@@ -3,7 +3,8 @@ export const CHAT_ASSISTANT_ID = 'system:chat-assistant'
 export const CHAT_MENTION_LIMIT = 5
 export const CHAT_MENTION_SUGGESTIONS = 8
 
-export type ChatMention = { accountId: string; username: string }
+/** Assistant replies display clubName; accountId still drives highlighting and notifications. */
+export type ChatMention = { accountId: string; username: string; clubName?: string }
 
 export const chatUsernameKey = (name: string): string => name.toLowerCase()
 export const isChatAssistantName = (name: string): boolean => chatUsernameKey(name) === chatUsernameKey(CHAT_ASSISTANT_NAME)

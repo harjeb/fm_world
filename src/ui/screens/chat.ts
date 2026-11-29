@@ -343,6 +343,14 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
 
 function renderChatText(msg: ChatMessage, me?: string): string {
   if (!msg.mentions?.length) return esc(msg.text)
+  const target = msg.mentions[0]
+  if (msg.accountId === CHAT_ASSISTANT_ID && target.clubName) {
+    // Club names can contain spaces and aren't username tokens. Only highlight the trusted leading mention.
+    const label = `@${target.clubName}`
+    if (msg.text.startsWith(`${label} `)) {
+      return `<b class="chat-mention ${target.accountId === me ? 'is-me' : ''}">${esc(label)}</b>${esc(msg.text.slice(label.length))}`
+    }
+  }
   const resolved = new Map(msg.mentions.map(mention => [chatUsernameKey(mention.username), mention.accountId]))
   let html = ''
   let start = 0

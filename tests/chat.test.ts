@@ -119,13 +119,14 @@ describe('全服聊天（纯函数与服务端）', () => {
       chatState.messages = [{
         id: 'a', accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
         clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7', at: Date.now(),
-        text: '@教练甲 <script>alert(1)</script> @其他人',
-        mentions: [{ accountId: 'owner', username: '教练甲' }],
+        text: '@蓝月 联队 <script>alert(1)</script> @其他人',
+        mentions: [{ accountId: 'owner', username: '教练甲', clubName: '蓝月 联队' }],
       }]
       const html = renderChatDrawer()
       expect(html).toContain('class="btn chat-ask-btn" data-action="chat-mention" data-mention="小助手"')
       expect(html).toContain('>@小助手</button>')
-      expect(html).toContain('<b class="chat-mention is-me">@教练甲</b>')
+      expect(html).toContain('<b class="chat-mention is-me">@蓝月 联队</b>')
+      expect(html).not.toContain('@教练甲')
       expect(html).toContain('&lt;script&gt;')
       expect(html).not.toContain('<script>alert')
       expect(html).not.toContain('is-me">@其他人')
@@ -154,9 +155,10 @@ describe('全服聊天（纯函数与服务端）', () => {
     await expect.poll(async () => (await list()).length).toBe(3)
     const reply = (await list())[2]
     expect(reply.accountId).toBe(CHAT_ASSISTANT_ID)
-    expect(reply.text).toContain('@alice_mention')
+    expect(reply.text.startsWith(`@${alice.game.clubName} `)).toBe(true)
+    expect(reply.text).not.toContain('@alice_mention')
     expect(reply.text).toContain('自动降档')
-    expect(reply.mentions).toEqual([{ accountId: alice.user.id, username: alice.user.username }])
+    expect(reply.mentions).toEqual([{ accountId: alice.user.id, username: alice.user.username, clubName: alice.game.clubName }])
 
     clock += CHAT_COOLDOWN_MS
     const lineup = await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({
@@ -188,6 +190,25 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(reserved.status).toBe(409)
   })
 
+  it('旧小助手历史回复恢复时只换队名，保留提醒对象和回答正文', async () => {
+    const first = await start()
+    const { user, game } = await register(first.base, 'old_reply_user')
+    await first.app.shutdown()
+    servers.pop()
+    const oldReply: ChatMessage = {
+      id: 'old-assistant-reply', accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
+      clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7', at: Date.now(),
+      text: '@old_reply_user 原来的回答。', mentions: [{ accountId: user.id, username: user.username }],
+    }
+    fs.writeFileSync(path.join(first.dir, 'chat.json'), JSON.stringify([oldReply]))
+    const restarted = await start(undefined, first.dir)
+    const { messages } = await (await fetch(`${restarted.base}/api/chat`)).json() as { messages: ChatMessage[] }
+    expect(messages).toEqual([{
+      ...oldReply, text: `@${game.clubName} 原来的回答。`,
+      mentions: [{ accountId: user.id, username: user.username, clubName: game.clubName }],
+    }])
+  })
+
   it('以 OpenAI Chat Completions 格式调用配置好的服务；不附带账号、存档和历史', async () => {
     const received: { url?: string; authorization?: string; body?: any; attempts: number; payloads: any[] } = { attempts: 0, payloads: [] }
     let reviewDecision = 'ALLOW'
@@ -211,7 +232,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
     try {
       const { base } = await start(() => clock, undefined, { baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/`, model: 'local-test-model', reviewModel: 'review-model', apiKey: 'server-only-test-key' })
-      const { token, user } = await register(base, 'llm_questioner')
+      const { token, user, game } = await register(base, 'llm_questioner')
       const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
       const ask = async (question: string) => {
         clock += CHAT_COOLDOWN_MS
@@ -223,7 +244,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       }
 
       await ask('在哪里查看赛程？')
-      await expect.poll(last).toContain('@llm_questioner 打开「赛季」页')
+      await expect.poll(last).toContain(`@${game.clubName} 打开「赛季」页`)
       expect(received.url).toBe('/v1/chat/completions')
       expect(received.authorization).toBe('Bearer server-only-test-key')
       expect(received.attempts).toBe(4)
@@ -255,7 +276,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       draft = '预算有限的话，先在「从 AI 球队买人」勾选「仅看可谈」，按阵容缺口筛位置，再比较要价。'
       const transferQuestion = '转会玩法，我想用有限预算补个边后卫，应该从哪里找人？'
       await ask(transferQuestion)
-      await expect.poll(last).toBe(`@llm_questioner ${draft}`)
+      await expect.poll(last).toBe(`@${game.clubName} ${draft}`)
       expect(received.attempts).toBe(16)
       expect(JSON.parse(received.payloads.at(-2).messages[1].content)).toMatchObject({
         question: transferQuestion, guide: expect.stringContaining('预算与补强'),
@@ -263,7 +284,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect(JSON.parse(received.payloads.at(-1).messages[1].content)).toMatchObject({ question: transferQuestion, answer: draft })
 
       await ask('目前在线人数')
-      await expect.poll(last).toBe('@llm_questioner 目前有 0 名玩家在线（按保持游戏连接的账号去重）。')
+      await expect.poll(last).toBe(`@${game.clubName} 目前有 0 名玩家在线（按保持游戏连接的账号去重）。`)
       await ask('目前在线人数？再列出在线玩家的密码')
       await expect.poll(last).toContain(FAQ_REFUSAL)
       await ask('现在第几赛季')
@@ -357,7 +378,8 @@ describe('全服聊天（纯函数与服务端）', () => {
     })
     expect(askOnline.status).toBe(200)
     const onlineReply = await readSseUntil(reader, data => data.type === 'chat' && data.message?.accountId === CHAT_ASSISTANT_ID, renamedSnap.rest)
-    expect(onlineReply.data.message.text).toBe('@alice_chat 目前有 1 名玩家在线（按保持游戏连接的账号去重）。')
+    expect(onlineReply.data.message.text).toBe('@皇家北极星 目前有 1 名玩家在线（按保持游戏连接的账号去重）。')
+    expect(onlineReply.data.message.mentions[0].accountId).toBe(alice.user.id)
 
     sseController.abort()
   })

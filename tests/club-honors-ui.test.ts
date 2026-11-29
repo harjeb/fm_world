@@ -175,7 +175,7 @@ describe('俱乐部杯赛荣誉展示与世界页历届荣誉/席位调整', () 
     await expect.poll(async () => {
       const chat = await (await fetch(`${base2}/api/chat`)).json() as { messages: { text: string }[] }
       return chat.messages.at(-1)?.text
-    }).toBe(`@s2observer 第 2 赛季星联杯冠军是${auth.game.clubName}。`)
+    }).toBe(`@${observer.game.clubName} 第 2 赛季星联杯冠军是${auth.game.clubName}。`)
 
     const sessionRes = await fetch(`${base2}/api/game`, {
       headers: { Authorization: `Bearer ${auth.token}` },

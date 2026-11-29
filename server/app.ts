@@ -131,6 +131,7 @@ import {
   buildChatSharedTactics,
   buildChatSharedYouth,
   isValidChatMessage,
+  normalizeChatText,
   parseChatShareRequest,
   sanitizeChatColor,
   validateChatText,
@@ -812,6 +813,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const chatMessages: ChatMessage[] = Array.isArray(loadedChat)
     ? loadedChat.filter(isValidChatMessage).slice(-CHAT_HISTORY_LIMIT)
     : []
+  const assistantMentionClub = (account: Account | undefined): string => normalizeChatText(account?.game?.clubName) || '教练'
+  // 旧版小助手回复以用户名开头。恢复历史时只替换这段称呼，保留收件人账号 ID。
+  for (const message of chatMessages) {
+    const target = message.mentions?.[0]
+    if (message.accountId !== CHAT_ASSISTANT_ID || message.mentions?.length !== 1 || !target || target.clubName) continue
+    const prefix = `@${target.username} `
+    if (!message.text.startsWith(prefix)) continue
+    target.clubName = assistantMentionClub(db.accounts.find(account => account.id === target.accountId))
+    message.text = `@${target.clubName} ${message.text.slice(prefix.length)}`
+  }
   // 凡在全服聊天发过言或在保留用户名单中的账号，自动把永久保留标记绑定到账号 ID（改名/历史消息滚动后均永不失效）。
   const chattedAccountIds = new Set(chatMessages.map((msg) => msg.accountId).filter(Boolean))
   for (const account of db.accounts) {
@@ -2070,11 +2081,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     void result.answer.then(answer => {
       if (closed) return
       const t = now()
+      const clubName = assistantMentionClub(account)
       appendPublicChat({
         id: chatId(t), at: t, accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
         clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7',
-        text: `@${account.username} ${answer}`,
-        mentions: [{ accountId: account.id, username: account.username }],
+        text: `@${clubName} ${answer}`,
+        mentions: [{ accountId: account.id, username: account.username, clubName }],
       })
     }).catch(() => { console.warn('无法发布小助手回复。') })
   }

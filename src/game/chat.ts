@@ -60,7 +60,7 @@ import { worldTierLabel } from './world.ts'
 import { YOUTH_FOCUSES, YOUTH_TIERS, youthCA, youthPlayer, type YouthTier } from './youth.ts'
 import { youthStars } from './youth-rating.ts'
 
-import { CHAT_MENTION_LIMIT, isChatUsername, type ChatMention } from './chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_MENTION_LIMIT, isChatUsername, type ChatMention } from './chat-mentions.ts'
 
 /** 全服聊天：内存中与落盘均只保留最新的 50 条消息。 */
 export const CHAT_HISTORY_LIMIT = 50
@@ -1222,7 +1222,9 @@ export function isValidChatMessage(value: unknown): value is ChatMessage {
   const item = value as Record<string, unknown>
   if (item.share !== undefined && !isValidChatAttachment(item.share)) return false
   if (item.mentions !== undefined && (!Array.isArray(item.mentions) || item.mentions.length > CHAT_MENTION_LIMIT ||
-    !item.mentions.every(m => m && typeof m.accountId === 'string' && m.accountId.length > 0 && typeof m.username === 'string' && isChatUsername(m.username)))) return false
+    !item.mentions.every(m => m && typeof m.accountId === 'string' && m.accountId.length > 0 &&
+      typeof m.username === 'string' && isChatUsername(m.username) &&
+      (m.clubName === undefined || (item.accountId === CHAT_ASSISTANT_ID && typeof m.clubName === 'string' && !!m.clubName.trim()))))) return false
   return (
     typeof item.id === 'string' &&
     item.id.length > 0 &&
