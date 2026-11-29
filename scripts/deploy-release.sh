@@ -316,3 +316,23 @@ prune_old_releases() {
   echo "已清理旧发布版本，仅保留当前: $release"
 }
 prune_old_releases
+
+# 发布成功后自动滚动清理旧备份：只保留最新的 3 份停服备份，避免备份无限堆积占满磁盘。
+prune_old_backups() {
+  set +e
+  local keep=3 count=0 dir
+  if [[ -z ${backup:-} || ! -s "$backup/data/accounts.sqlite" ]]; then
+    echo "跳过备份清理：当前备份目录校验未通过"
+    return 0
+  fi
+  while IFS= read -r dir; do
+    [[ -n $dir ]] || continue
+    if [[ $dir == "$backup" ]] || (( count < keep )); then
+      count=$((count + 1))
+      continue
+    fi
+    ionice -c3 nice -n 19 rm -rf -- "$dir"
+  done < <(find /var/backups/fm-world -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-*' | sort -r)
+  echo "已滚动清理旧备份，仅保留最新 ${keep} 份（含当前: $backup）"
+}
+prune_old_backups
