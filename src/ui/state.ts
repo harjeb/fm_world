@@ -183,6 +183,8 @@ export type UIState = {
   /** 全服聊天侧边抽屉是否打开。 */
   chatOpen: boolean
   chatError: string
+  chatNotice: string
+  chatMentionQuery: string | null
   /** 待发送到全服聊天的分享附件草稿（角色卡/战报/进球/设施/技能书/战术/首发/荣誉/青训）。 */
   chatPendingShare: (ChatShareRequest & { label: string }) | null
   /** 正在弹窗预览的全服聊天分享消息 ID。 */
@@ -340,6 +342,8 @@ export const ui: UIState = {
   changelogOpen: false,
   chatOpen: false,
   chatError: '',
+  chatNotice: '',
+  chatMentionQuery: null,
   chatPendingShare: null,
   chatPreviewMsgId: null,
   mobileNavOpen: false,

@@ -1,5 +1,6 @@
 import { createAppServer, PROTECTED_USERNAMES, type RegistrationMode } from './app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
+import { chatLlmFromEnv } from './chat-assistant.ts'
 
 const port = Number(process.env.PORT ?? 8787)
 // PvE 对手快照很大，启动时只在这里读一次；普通页面不会下载它。
@@ -38,6 +39,7 @@ const app = createAppServer({
   turnstileSiteKey: process.env.FM_TURNSTILE_SITEKEY?.trim(),
   registerLimitPerHour: Number(process.env.FM_REGISTER_LIMIT_PER_HOUR ?? 5),
   protectedUsernames: extraProtectedUsers,
+  chatLlm: chatLlmFromEnv(process.env),
 })
 
 const { server } = app

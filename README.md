@@ -58,6 +58,20 @@ npm run server   # 打开 http://localhost:8787
 - 共享世界仍存放在 `data/world.json`，比赛任务在 `data/match-jobs/`。本次不改变共享数据副本或 SSE 协议。
 - 备份时先正常停服，再备份整个 `data/` 目录。不要在运行中只复制 `.sqlite`：WAL 模式下还可能有 `accounts.sqlite-wal` / `accounts.sqlite-shm`。
 
+## 全服聊天小助手（可选）
+
+登录后可在全服聊天发送 `@游戏小助手 批量培养怎么用培养点？`。不配置模型时，助手回答内置的常见玩法问题。要启用 LLM，在**服务器环境**配置 OpenAI 兼容的 API：
+
+```dotenv
+FM_CHAT_LLM_BASE_URL=https://api.openai.com/v1
+FM_CHAT_LLM_MODEL=填写服务商支持的模型名
+FM_CHAT_LLM_API_KEY=填写服务端密钥
+```
+
+基址填到 `/v1`（或服务商指定的兼容 API 前缀），服务端会追加 `/chat/completions`。本地无认证服务可留空 API Key。Docker Compose 从部署目录的 `.env` 读取这些值；其他部署在服务进程的环境文件中配置（参考 `deploy/env.example`）。配置后重启服务，不要把真实密钥提交到仓库或做成前端变量。
+
+只有显式 @ 小助手的提问才可能发送给模型服务。模型只收到该问题和公开玩法说明，不会收到账号、存档或聊天历史。回复发在全服频道，不是私聊；请勿在提问中填入隐私或密钥。外部服务超时或不可用时，回退到内置回答。
+
 ## 免责声明
 
 - 本项目是个人开发的非商业原型游戏，与任何足球联赛、俱乐部、球员及其经纪方，以及 Football Manager / Sports Interactive / SEGA 等游戏厂商均无关联，也未获得其授权或认可。

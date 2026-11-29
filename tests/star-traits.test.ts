@@ -71,8 +71,8 @@ function neutralize(engine: MatchEngine): void {
 
 const attrTrait = (attr: 'tackling' | 'shooting' | 'passing' | 'strength', chance = 100, bonus = 90): StarEffect => ({ kind: 'attr', attr, chance, bonus })
 
-describe('球星专属特性数据', () => {
-  const all = () => PLAYER_SEEDS.map((seed) => STAR_TRAITS[starTraitId(seed.id)])
+describe('冻结的初版 500 个球星特性数据（旧比赛仍引用）', () => {
+  const all = () => PLAYER_SEEDS.map((seed) => STAR_TRAITS[`star_${seed.id}`])
 
   it('500 名球星每人一个，id、名字和效果都不重复', () => {
     expect(PLAYER_SEEDS).toHaveLength(500)
@@ -101,7 +101,7 @@ describe('球星专属特性数据', () => {
   it('名字是中文，不和通用特性重名；数值都在合理范围内', () => {
     const generic = new Set(Object.values(TRAITS).map((trait) => trait.name))
     for (const seed of PLAYER_SEEDS) {
-      const trait = STAR_TRAITS[starTraitId(seed.id)]
+      const trait = STAR_TRAITS[`star_${seed.id}`]
       const where = `${seed.name} ${JSON.stringify(trait)}`
       expect(generic.has(trait.name), where).toBe(false)
       expect(trait.name, where).toMatch(/^[一-龥]+$/)
@@ -172,7 +172,7 @@ describe('球星专属特性数据', () => {
     for (const tier of [3, 4, 5]) {
       const attrs = PLAYER_SEEDS.filter((seed) => seed.tier === tier && seed.pos !== 'GK')
         .flatMap((seed) => {
-          const trait = STAR_TRAITS[starTraitId(seed.id)]
+          const trait = STAR_TRAITS[`star_${seed.id}`]
           return trait.kind === 'attr' && trait.when === 'any' ? [trait] : []
         })
         .sort((a, b) => a.chance - b.chance)
@@ -195,7 +195,7 @@ describe('球星专属特性数据', () => {
   it('星级越高，平均来说特性越强', () => {
     const byTier = (value: (trait: StarTrait) => number | null) => [3, 4, 5].map((tier) => {
       const values = PLAYER_SEEDS.filter((seed) => seed.tier === tier).flatMap((seed) => {
-        const result = value(STAR_TRAITS[starTraitId(seed.id)])
+        const result = value(STAR_TRAITS[`star_${seed.id}`])
         return result === null ? [] : [result]
       })
       return values.reduce((sum, item) => sum + item, 0) / values.length
@@ -211,7 +211,7 @@ describe('球星专属特性数据', () => {
   })
 
   it('真实球星拿专属特性，随机球员还是 20 个通用特性', () => {
-    for (const seed of PLAYER_SEEDS.slice(0, 40)) expect(createPlayerFromSeed(seed).traitId).toBe(`star_${seed.id}`)
+    for (const seed of PLAYER_SEEDS.slice(0, 40)) expect(createPlayerFromSeed(seed).traitId).toBe(starTraitId(seed.id))
     for (let index = 0; index < 40; index++) {
       const player = createRandomPlayer({ seed: 300 + index, position: 'W', tier: 2 })
       expect(Object.hasOwn(TRAITS, player.traitId), player.traitId).toBe(true)
@@ -736,10 +736,10 @@ describe('旧存档和 Agent', () => {
     const random = game.roster.find((player) => player.era === 'random')!
     const randomTrait = random.traitId
     expect(upgradeStarTraits(game)).toBe(true)
-    expect(star.traitId).toBe(`star_${star.seedId}`)
-    expect(rosterStar.traitId).toBe(`star_${rosterStar.seedId}`)
-    expect(reserveStar.traitId).toBe(`star_${reserveStar.seedId}`)
-    expect(teamStar.traitId).toBe(`star_${teamStar.seedId}`)
+    expect(star.traitId).toBe(starTraitId(star.seedId))
+    expect(rosterStar.traitId).toBe(starTraitId(rosterStar.seedId))
+    expect(reserveStar.traitId).toBe(starTraitId(reserveStar.seedId))
+    expect(teamStar.traitId).toBe(starTraitId(teamStar.seedId))
     expect(star.attrs).toEqual(attrs)
     expect(random.traitId).toBe(randomTrait)
     star.traitId = 'iron'
@@ -754,14 +754,14 @@ describe('旧存档和 Agent', () => {
     const regen = { ...structuredClone(star), id: 'regen-x', traitId: 'iron' } as Player
     game.freeStars = [regen]
     upgradeStarTraits(game)
-    expect(regen.traitId).toBe(`star_${star.seedId}`)
+    expect(regen.traitId).toBe(starTraitId(star.seedId))
   })
 
   it('共享世界里的球星也会升级', () => {
     const star = { ...createPlayerFromSeed(PLAYER_SEEDS[0]), traitId: 'iron' } as Player
     const shared = { freeStars: [star], reserveStars: [] }
     expect(upgradeSharedWorldNames(shared)).toBe(true)
-    expect(star.traitId).toBe(`star_${PLAYER_SEEDS[0].id}`)
+    expect(star.traitId).toBe(starTraitId(PLAYER_SEEDS[0].id))
     expect(upgradeSharedWorldNames(shared)).toBe(false)
   })
 

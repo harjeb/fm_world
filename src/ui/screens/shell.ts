@@ -190,7 +190,10 @@ function auctionChip(): string {
 /** 全服聊天入口：未读消息数在顶栏提示。 */
 function chatChip(): string {
   const unread = isOnlineMode() && !ui.chatOpen ? chatState.unread : 0
-  const badge = unread > 0 ? `<span class="chat-unread">${unread > 99 ? '99+' : unread}</span>` : ''
+  const mentions = isOnlineMode() && !ui.chatOpen ? chatState.mentionUnread : 0
+  const badge = mentions > 0
+    ? `<span class="chat-unread is-mention" title="${mentions} 条消息提到你">@${mentions}</span>`
+    : unread > 0 ? `<span class="chat-unread">${unread > 99 ? '99+' : unread}</span>` : ''
   return `<button class="btn ghost top-chat ${ui.chatOpen ? 'active' : ''}" data-action="chat-toggle" title="全服聊天（保留最新 50 条）">${icon('chat', 15)}<span class="optional">聊天</span>${badge}</button>`
 }
 

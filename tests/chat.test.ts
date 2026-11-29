@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { AccountStore } from '../server/account-store.ts'
-import { createAppServer, type AppServer } from '../server/app.ts'
+import { createAppServer, type AppServer, type AppServerOptions } from '../server/app.ts'
 import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
@@ -21,16 +22,17 @@ import { createInitialGame } from '../src/game/state.ts'
 import { applyTacticStructureToRoster, saveTacticPreset } from '../src/game/squad.ts'
 import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
 import { chatState, onlineState } from '../src/online.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, chatMentionDraft, chatMentionTokens } from '../src/game/chat-mentions.ts'
 import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
 import { game as uiGame, setGame, ui } from '../src/ui/state.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
 
-async function start(now?: () => number, dir?: string) {
+async function start(now?: () => number, dir?: string, chatLlm?: AppServerOptions['chatLlm']) {
   const dataDir = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fm-chat-test-'))
   if (!dirs.includes(dataDir)) dirs.push(dataDir)
-  const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now })
+  const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now, chatLlm })
   servers.push(app)
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
   const port = (app.server.address() as AddressInfo).port
@@ -99,6 +101,109 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(list).toHaveLength(CHAT_HISTORY_LIMIT)
     expect(list[0].id).toBe('m-6')
     expect(list[list.length - 1].id).toBe('m-55')
+  })
+
+  it('识别中英文提及，不把邮箱、过长昵称或伪造提及当成提醒', () => {
+    const text = 'hi @Coach-A，＠角球队；alice@example.com；@' + 'a'.repeat(25)
+    expect(chatMentionTokens(text).map(m => m.username)).toEqual(['Coach-A', '角球队'])
+    expect(chatMentionDraft('问下 @游戏小助手 怎么用', 7)).toEqual({ start: 3, end: 9, query: '游戏小' })
+    expect(chatMentionDraft('hi @', 4)?.query).toBe('')
+  })
+
+  it('聊天界面包含 @ 搜索和针对本人的安全高亮', () => {
+    const old = { ...ui }, oldOnline = { ...onlineState }, oldChat = { ...chatState }
+    try {
+      Object.assign(ui, { chatOpen: true, chatMentionQuery: '', chatPendingShare: null })
+      Object.assign(onlineState, { status: 'online', user: { id: 'owner', username: '教练甲' } })
+      chatState.messages = [{
+        id: 'a', accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
+        clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7', at: Date.now(),
+        text: '@教练甲 <script>alert(1)</script> @其他人',
+        mentions: [{ accountId: 'owner', username: '教练甲' }],
+      }]
+      const html = renderChatDrawer()
+      expect(html).toContain('data-mention="游戏小助手"')
+      expect(html).toContain('<b class="chat-mention is-me">@教练甲</b>')
+      expect(html).toContain('&lt;script&gt;')
+      expect(html).not.toContain('<script>alert')
+      expect(html).not.toContain('is-me">@其他人')
+    } finally { Object.assign(ui, old); Object.assign(onlineState, oldOnline); Object.assign(chatState, oldChat) }
+  })
+
+  it('服务端解析真实玩家并用官方身份回答 FAQ；不会让客户端伪造提醒', async () => {
+    let clock = Date.now()
+    const { base } = await start(() => clock)
+    const alice = await register(base, 'alice_mention')
+    const bob = await register(base, '角球小组')
+    const headers = { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' }
+    const post = (text: string) => fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({
+      text, mentions: [{ accountId: alice.user.id, username: alice.user.username }], accountId: CHAT_ASSISTANT_ID,
+    }) })
+    expect((await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`)).status).toBe(401)
+    expect(await (await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`, { headers })).json()).toEqual({ usernames: ['角球小组'] })
+    const sent = await (await post(`@角球小组 @角球小组 @没人知道 @${CHAT_ASSISTANT_NAME} 批量培养怎么用培养点？`)).json() as { message: ChatMessage }
+    expect(sent.message.accountId).toBe(alice.user.id)
+    expect(sent.message.mentions).toEqual([
+      { accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME },
+      { accountId: bob.user.id, username: bob.user.username },
+    ])
+    const list = async () => (await (await fetch(`${base}/api/chat`)).json() as { messages: ChatMessage[] }).messages
+    await expect.poll(async () => (await list()).length).toBe(2)
+    const reply = (await list())[1]
+    expect(reply.accountId).toBe(CHAT_ASSISTANT_ID)
+    expect(reply.text).toContain('@alice_mention')
+    expect(reply.text).toContain('自动降档')
+    expect(reply.mentions).toEqual([{ accountId: alice.user.id, username: alice.user.username }])
+
+    clock += CHAT_COOLDOWN_MS
+    const limited = await post(`@${CHAT_ASSISTANT_NAME} 帮助`)
+    expect(limited.status).toBe(200)
+    expect((await limited.json()).assistantNotice).toContain('请等一会儿')
+    expect((await list()).filter(m => m.accountId === CHAT_ASSISTANT_ID)).toHaveLength(1)
+
+    const reserved = await fetch(`${base}/api/register`, { method: 'POST', headers, body: JSON.stringify({ username: CHAT_ASSISTANT_NAME, password: 'secret123' }) })
+    expect(reserved.status).toBe(409)
+  })
+
+  it('以 OpenAI Chat Completions 格式调用配置好的服务；不附带账号、存档和历史', async () => {
+    const received: { url?: string; authorization?: string; body?: any; attempts: number } = { attempts: 0 }
+    const provider = createServer(async (req, res) => {
+      received.url = req.url
+      received.authorization = req.headers.authorization
+      const chunks: Buffer[] = []
+      for await (const part of req) chunks.push(Buffer.from(part))
+      received.body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      res.setHeader('Content-Type', 'application/json')
+      received.attempts++
+      if (received.body.max_tokens) {
+        res.statusCode = 400
+        return res.end(JSON.stringify({ error: { param: 'max_tokens', message: 'Use max_completion_tokens instead' } }))
+      }
+      res.end(JSON.stringify({ choices: [{ message: { content: '模型回复：可以在比赛页查看赛程。' } }] }))
+    })
+    await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
+    try {
+      const { base } = await start(undefined, undefined, { baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/`, model: 'local-test-model', apiKey: 'server-only-test-key' })
+      const { token, user } = await register(base, 'llm_questioner')
+      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+      expect((await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ text: `@${CHAT_ASSISTANT_NAME} 在哪里查看赛程？` }) })).status).toBe(200)
+      await expect.poll(async () => {
+        const list = await (await fetch(`${base}/api/chat`, { headers })).json() as { messages: ChatMessage[] }
+        return list.messages.at(-1)?.text
+      }).toBe('@llm_questioner 模型回复：可以在比赛页查看赛程。')
+      expect(received.url).toBe('/v1/chat/completions')
+      expect(received.authorization).toBe('Bearer server-only-test-key')
+      expect(received.attempts).toBe(2)
+      expect(received.body.model).toBe('local-test-model')
+      expect(received.body.max_completion_tokens).toBe(400)
+      expect(received.body.messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user'])
+      expect(received.body.messages[1].content).toBe('在哪里查看赛程？')
+      expect(JSON.stringify(received.body)).not.toContain(user.id)
+      expect(JSON.stringify(received.body)).not.toContain(user.username)
+    } finally {
+      provider.closeAllConnections()
+      await new Promise<void>(resolve => provider.close(() => resolve()))
+    }
   })
 
   it('支持实时 SSE 广播、冷却限流与未登录拦截', async () => {

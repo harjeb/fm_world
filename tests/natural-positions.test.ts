@@ -32,7 +32,14 @@ describe('天然位置生成与覆盖', () => {
   it('旧生成路径的身份/属性/CA/风格随机流完全不变', () => {
     const random = (['GK', 'CB', 'W', 'CM', 'ST'] as Position[]).flatMap(position => Array.from({ length: 20 }, (_, seed) => fingerprint(createRandomPlayer({ seed: seed + 723, position, tier: 2, idPrefix: `d2n01-${seed + 1}`, modernPositions: false }))))
     expect(hash(random)).toBe('1d3ba602c74c904f8bc81035dc92062efa663298ae8b5afe553810af4d50923d')
-    expect(hash(PLAYER_SEEDS.map(s => fingerprint(createPlayerFromSeed(s))))).toBe('4949830b3a99b5f8f9c6c01586314e2e1b4ccee9caa673d81615a11278d0c104')
+    const stars = PLAYER_SEEDS.map(s => {
+      const player = fingerprint(createPlayerFromSeed(s))
+      if (s.pos !== 'GK') return player
+      // Goalkeeper signature/trait updates are intentional; keep the pre-update hash of all other fields.
+      const { traitId, signatureSkill, skills, skillTiers, ...other } = player
+      return other
+    })
+    expect(hash(stars)).toBe('7e9c6e966e45a934f0ec28aa0a1d4fbca04bd1befec6eea32e851aa1b6b926a5')
   })
   it('球员库的边路球员均有校订位置，边锋不一律补边后卫熟练度', () => {
     const wide = PLAYER_SEEDS.filter(s => s.pos === 'W')

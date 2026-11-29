@@ -2,6 +2,7 @@ import type { AttrKey, TraitId } from '../types.ts'
 import { ATTR_META } from './attributes.ts'
 import { TRAITS, type BaseTraitId } from './skills.ts'
 import { STAR_TRAITS } from './star-traits.generated.ts'
+import { starKeeperProfile, starKeeperTrait } from './star-keepers.ts'
 import { TSUBASA_TRAITS, type TsubasaTraitId } from './tsubasa-specials.ts'
 
 /**
@@ -124,11 +125,12 @@ const PASS_SCOPE_TEXT: Record<PassScope, string> = {
 }
 
 export function starTraitId(seedId: string): TraitId {
-  return `star_${seedId}`
+  return starKeeperProfile(seedId)?.traitId ?? `star_${seedId}`
 }
 
 export function starTraitOf(id: TraitId): StarTrait | undefined {
-  return STAR_TRAITS[id] ?? TSUBASA_TRAITS[id as TsubasaTraitId]
+  // New keeper identities use new trait IDs; old snapshots keep their original mechanics.
+  return starKeeperTrait(id) ?? STAR_TRAITS[id] ?? TSUBASA_TRAITS[id as TsubasaTraitId]
 }
 
 export function traitNameOf(id: TraitId): string {

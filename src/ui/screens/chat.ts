@@ -18,6 +18,7 @@ import {
   type ChatSharedTactics,
   type ChatSharedYouth,
 } from '../../game/chat.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatUsername } from '../../game/chat-mentions.ts'
 import { cardsOf } from '../../game/cards.ts'
 import { ATTR_META } from '../../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
@@ -340,6 +341,34 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
   }
 }
 
+function renderChatText(msg: ChatMessage, me?: string): string {
+  if (!msg.mentions?.length) return esc(msg.text)
+  const resolved = new Map(msg.mentions.map(mention => [chatUsernameKey(mention.username), mention.accountId]))
+  let html = ''
+  let start = 0
+  for (const token of chatMentionTokens(msg.text)) {
+    const id = resolved.get(chatUsernameKey(token.username))
+    if (!id) continue
+    html += esc(msg.text.slice(start, token.start))
+      + `<b class="chat-mention ${id === me ? 'is-me' : ''}">${esc(msg.text.slice(token.start, token.end))}</b>`
+    start = token.end
+  }
+  return html + esc(msg.text.slice(start))
+}
+
+function renderMentionPicker(): string {
+  const query = ui.chatMentionQuery
+  if (query === null) return ''
+  const key = chatUsernameKey(query)
+  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id).map(m => m.username)
+  const candidates = [...new Map([CHAT_ASSISTANT_NAME, ...chatState.mentionUsers, ...recent]
+    .filter(name => isChatUsername(name) && chatUsernameKey(name).startsWith(key))
+    .map(name => [chatUsernameKey(name), name])).values()].slice(0, CHAT_MENTION_SUGGESTIONS)
+  return `<div class="chat-mentions" role="group" aria-label="提及用户">
+    ${candidates.length ? candidates.map(name => `<button type="button" class="btn small ghost" data-action="chat-mention" data-mention="${esc(name)}">@${esc(name)}${name === CHAT_ASSISTANT_NAME ? ' · 官方' : ''}</button>`).join('') : '<span class="muted small">输入用户名查找</span>'}
+  </div>`
+}
+
 function shouldShowCaption(msg: ChatMessage): boolean {
   if (!msg.share) return true
   return !isDefaultShareText(msg.text)
@@ -367,27 +396,35 @@ export function renderChatDrawer(): string {
           ? '<div class="chat-empty">暂时还没有人发言，晒出一张得意角色卡、战术或设施进度打个招呼吧！</div>'
           : messages.map((msg) => {
               const mine = msg.accountId === me
+              const assistant = msg.accountId === CHAT_ASSISTANT_ID
+              const mentioned = msg.mentions?.some(m => m.accountId === me)
               const color = sanitizeChatColor(msg.clubColor)
               const clubNode = msg.clubId
                 ? `<button class="link chat-club" data-club-open="${esc(msg.clubId)}" title="查看球队名单">${styledClubName(msg.clubId, msg.clubName, mine)}</button>`
                 : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine)}</b>`
               const embed = msg.share ? renderAttachmentEmbed(msg.id, msg.share) : ''
-              return `<div class="chat-msg ${mine ? 'mine' : ''}" data-key="${esc(msg.id)}">
+              return `<div class="chat-msg ${mine ? 'mine' : ''} ${mentioned && !mine ? 'is-mentioned' : ''}" data-key="${esc(msg.id)}">
                 ${crest({ name: msg.clubName, color }, 26)}
                 <div class="chat-msg-body">
                   <div class="chat-msg-meta">
                     ${clubNode}
-                    <span class="chat-user">@${esc(msg.username)}</span>
+                    ${!mine && isChatUsername(msg.username)
+                      ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(msg.username)}" title="提及此用户">@${esc(msg.username)}</button>`
+                      : `<span class="chat-user">@${esc(msg.username)}</span>`}
+                    ${assistant ? '<span class="tag">官方助手</span>' : ''}
                     ${mine ? '<span class="chat-mine-tag">我</span>' : ''}
                     <time class="chat-time num-text">${esc(formatChatTime(msg.at, now))}</time>
                   </div>
-                  ${shouldShowCaption(msg) ? `<p class="chat-text">${esc(msg.text)}</p>` : ''}
+                  ${shouldShowCaption(msg) ? `<p class="chat-text">${renderChatText(msg, me)}</p>` : ''}
                   ${embed}
                 </div>
               </div>`
             }).join('')}
       </div>
-      ${ui.chatError ? `<div class="chat-error" role="alert">${icon('alert', 13)}<span>${esc(ui.chatError)}</span></div>` : ''}
+      <div class="chat-feedback">
+        ${ui.chatError ? `<div class="chat-error" role="alert">${icon('alert', 13)}<span>${esc(ui.chatError)}</span></div>` : ''}
+        ${ui.chatNotice ? `<div class="chat-notice" role="status">${esc(ui.chatNotice)}</div>` : ''}
+      </div>
       <div class="chat-share-bar">
         ${pending
           ? `<div class="chat-pending-pill">
@@ -405,8 +442,10 @@ export function renderChatDrawer(): string {
               <button type="button" class="btn small ghost" data-action="chat-share-honors">${icon('star', 12)}荣誉</button>
             </div>`}
       </div>
+      <div class="chat-mention-slot">${renderMentionPicker()}</div>
       <div class="chat-composer">
-        <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending ? '配一句留言（留空也可直接发送）…' : `输入消息，按 Enter 发送（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
+        <button type="button" class="btn ghost chat-at-btn" data-action="chat-mention" aria-label="提及用户" ${chatState.sending ? 'disabled' : ''}>@</button>
+        <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending ? '配一句留言（留空也可直接发送）…' : `输入消息或 @ 用户（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
         <button class="btn primary chat-send-btn" data-action="chat-send" ${chatState.sending ? 'disabled' : ''}>${icon('send', 14)}<span>${chatState.sending ? '发送中' : '发送'}</span></button>
       </div>`
 
@@ -420,7 +459,7 @@ export function renderChatDrawer(): string {
         </div>
         <button class="modal-close chat-close" data-action="chat-close" aria-label="关闭全服聊天">${icon('close', 16)}</button>
       </header>
-      <div class="chat-sub">全服执教教练实时频道 · 支持晒卡、战报、设施、技能书、战术、首发、荣誉、成就与青训小妖</div>
+      <div class="chat-sub">全服执教教练实时频道 · ${online ? `可 @ 玩家，或 @${CHAT_ASSISTANT_NAME} 公开提问` : '登录后可发言与分享'}</div>
       ${body}
     </aside>
   </div>`

@@ -6,6 +6,7 @@ import { derivedRng } from './rng.ts'
 import { HIDDEN_ATTR_MAX, HIDDEN_ATTR_SCALE, MAIN_ATTR_SCALE } from './scale.ts'
 import { starTraitId } from './data/star-traits.ts'
 import { isTsubasaPlayer, tsubasaLoadoutFor } from './data/tsubasa-specials.ts'
+import { keeperLoadoutFor, upgradeKeeperSignature, upgradeNamedKeeper } from './keeper-profiles.ts'
 import { LEGACY_CLUB_RENAMES } from './data/world-clubs.ts'
 
 /**
@@ -15,8 +16,8 @@ import { LEGACY_CLUB_RENAMES } from './data/world-clubs.ts'
  * 第 3 版：同一个人不能同时出现在两个地方，见 removeDuplicatePeople。
  */
 export const NAMES_VERSION = 3
-/** 第 1 版：真实球星从 20 个通用特性换成每人一个专属特性；第 2 版：足球小将全明星升级为原著唯一特性与唯一彩虹技能。 */
-export const TRAITS_VERSION = 2
+/** 第 2 版：足球小将专属；第 3 版：细分名将门将招牌技能与特性。 */
+export const TRAITS_VERSION = 3
 /** 第 1 版：爆发（acceleration）从隐藏属性升成外场球员的主属性，存档单位从 0-20 换成 0-1500，比赛评分不变。 */
 export const ATTRS_VERSION = 1
 
@@ -106,6 +107,8 @@ function upgradeTsubasaPlayer(player: Player): boolean {
 /** 真实球星（包括他的下一代）换成专属特性；足球小将换成原著唯一特性与技能；随机球员不变。 */
 function upgradeStarTrait(player: Player): boolean {
   if (upgradeTsubasaPlayer(player)) return true
+  const keeper = keeperLoadoutFor(player)
+  if (keeper) return upgradeNamedKeeper(player, keeper)
   const seed = seedById(player.seedId)
   if (!seed || seed.enName !== player.enName) return false
   const trait = starTraitId(seed.id)
@@ -249,9 +252,25 @@ function removeDuplicatePeople(game: GameState): void {
 
 export function upgradeStarTraits(game: GameState): boolean {
   if (game.traitsVersion === TRAITS_VERSION) return false
+  const legacy = (game.traitsVersion ?? 0) < 2
   game.traitsVersion = TRAITS_VERSION
+  const keeperOwners = new Map<string, NonNullable<ReturnType<typeof keeperLoadoutFor>>>()
   const tsubasaOwners = new Map<string, { loadout: NonNullable<ReturnType<typeof tsubasaLoadoutFor>>; prevSig?: Player['signatureSkill'] }>()
-  for (const player of allPlayers(game)) {
+  const players = allPlayers(game)
+  const candidates = new Set([...Object.values(game.training ?? {}).map(session => session?.candidate), ...Object.values(game.candidates ?? {})])
+  const aiExtras = [
+    ...Object.values(game.aiClubs ?? {}).flatMap(club => club.signings ?? []),
+    ...Object.values(game.world?.transferTeams ?? {}).flatMap(team => team.players ?? []),
+  ]
+  for (const player of [...players, ...aiExtras]) {
+    if (Object.isFrozen(player)) continue
+    const keeper = keeperLoadoutFor(player)
+    if (keeper) {
+      upgradeNamedKeeper(player, keeper, candidates.has(player))
+      keeperOwners.set(player.id, keeper)
+      continue
+    }
+    if (!legacy) continue
     const prevSig = player.signatureSkill
     upgradeStarTrait(player)
     if (isTsubasaPlayer(player)) {
@@ -260,6 +279,11 @@ export function upgradeStarTraits(game: GameState): boolean {
     }
   }
   for (const card of game.cards ?? []) {
+    const keeper = keeperOwners.get(card.playerId)
+    if (keeper) {
+      upgradeKeeperSignature(card, keeper)
+      continue
+    }
     const owner = tsubasaOwners.get(card.playerId)
     if (!owner) continue
     const { loadout, prevSig } = owner

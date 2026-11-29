@@ -18,6 +18,9 @@ services:
       FM_TURNSTILE_SITEKEY: "${FM_TURNSTILE_SITEKEY:-}"
       FM_TURNSTILE_SECRET: "${FM_TURNSTILE_SECRET:-}"
       FM_REGISTER_LIMIT_PER_HOUR: "${FM_REGISTER_LIMIT_PER_HOUR:-5}"
+      FM_CHAT_LLM_BASE_URL: "${FM_CHAT_LLM_BASE_URL:-}"
+      FM_CHAT_LLM_MODEL: "${FM_CHAT_LLM_MODEL:-}"
+      FM_CHAT_LLM_API_KEY: "${FM_CHAT_LLM_API_KEY:-}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
       # 存档目录：账号、共享世界、会话。必须挂宿主机目录，否则重建容器会清档。

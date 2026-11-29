@@ -6,6 +6,7 @@ import { AVERAGE_ROUND_GAME_DAYS } from './calendar.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { untrainedPlayer } from './cards.ts'
+import { keeperLoadoutFor, upgradeKeeperSignature } from './keeper-profiles.ts'
 import { isOnMarketToday } from './market-window.ts'
 import { attrHardLimit, attrMax, isMainAttr } from './scale.ts'
 import { cupCeilingBonusFromClaims } from './cup-rewards.ts'
@@ -308,6 +309,8 @@ function cardOf(state: AIClubState, slot: number, base: Player): AICard {
   // 老账本的卡没有 owner：认作槽位上现在这个人的。
   if (existing && (existing.owner === undefined || existing.owner === owner)) {
     existing.owner = owner
+    const keeper = keeperLoadoutFor(base)
+    if (keeper) upgradeKeeperSignature(existing, keeper)
     return existing
   }
   const card: AICard = { rating: playerCa(base), attrs: { ...base.attrs }, owner }
@@ -408,6 +411,10 @@ export function equipAICards(state: AIClubState, players: Player[]): boolean {
       }
     }
     const current = playerCa(player)
+    if (card) {
+      const keeper = keeperLoadoutFor(player)
+      if (keeper && upgradeKeeperSignature(card, keeper)) changed = true
+    }
     if (!card) {
       nextCards[key] = { rating: current, attrs: { ...player.attrs }, owner }
       continue

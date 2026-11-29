@@ -1,5 +1,6 @@
 import type { AttrKey, Attributes, BaseTraitId, Foot, Position, PositionTable, Player, SkillId, StyleId, TraitId } from '../types.ts'
 import { starTraitId, traitNameOf } from './star-traits.ts'
+import { starKeeperProfile } from './star-keepers.ts'
 import { inferDetailedPositions } from '../detailed-positions.ts'
 import { backfillNaturalPlayer } from '../natural-positions.ts'
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS } from '../types.ts'
@@ -540,7 +541,7 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
   const finalCeilings = normalizeCeilings(attrs, ceilings, (key) => attrLimit(key, isGk))
   const skillChance = seed.tier >= 5 ? 0.68 : seed.tier === 4 ? 0.42 : 0.2
   const rolledSkill = rng() < skillChance
-  const signatureSkill = seed.era === 'random' ? undefined : STYLE_SKILL[seed.style]
+  const signatureSkill = seed.era === 'random' ? undefined : starKeeperProfile(seed.id)?.skill ?? STYLE_SKILL[seed.style]
   const skills: SkillId[] = signatureSkill ? [signatureSkill] : rolledSkill ? [STYLE_SKILL[seed.style]] : []
   const player = {
     id: seed.id,
@@ -614,7 +615,7 @@ export function addLegacySignature(player: Player): boolean {
   if (player.signatureSkill || !Array.isArray(player.skills)) return false
   const seed = seedById(player.seedId)
   if (!seed || seed.name !== player.name || seed.enName !== player.enName) return false
-  const skill = STYLE_SKILL[seed.style]
+  const skill = starKeeperProfile(seed.id)?.skill ?? STYLE_SKILL[seed.style]
   if (!player.skills.includes(skill) && !canLearnSkill(player.skills, skill)) return false
   if (!player.skills.includes(skill)) player.skills.push(skill)
   player.signatureSkill = skill

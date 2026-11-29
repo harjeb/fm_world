@@ -2474,6 +2474,17 @@ circle.pm-5 { fill: var(--h6); }
   max-width: 165px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chat-user { color: var(--text-3); font-size: 11px; }
+.chat-user.link:hover, .chat-mention { color: var(--accent); }
+.chat-msg.is-mentioned { border-color: var(--accent); }
+.chat-mention.is-me { background: var(--accent-soft); padding: 0 3px; border-radius: 3px; }
+.chat-unread.is-mention { background: var(--accent); }
+.chat-mentions {
+  flex: none; padding: 6px 12px; border-top: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px; background: var(--panel-2);
+}
+.chat-feedback, .chat-mention-slot { flex: none; }
+.chat-notice { flex: none; padding: 6px 12px; color: var(--text-2); font-size: 12px; }
+.chat-at-btn { flex: none; padding: 0 8px; height: 32px; }
 .chat-mine-tag {
   padding: 0 4px; border-radius: 2px;
   background: var(--accent-soft); border: 1px solid rgba(205, 243, 63, 0.4);

@@ -68,6 +68,7 @@ import {
 } from '../game/batch-training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearStarter, findTacticPreset, movePlayer, presetNameError, saveTacticPreset, type LineupTarget } from '../game/squad.ts'
+import { chatMentionDraft, isChatUsername } from '../game/chat-mentions.ts'
 import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
 import { DETAILED_POSITION_LABELS } from '../game/detailed-positions.ts'
@@ -110,7 +111,7 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -859,7 +860,47 @@ function uniqueImportedPresetName(lineup: Lineup, rawBase: string): string {
   return cleaned
 }
 
+let chatMentionTimer: ReturnType<typeof setTimeout> | undefined
+let chatMentionRequest: AbortController | undefined
+
+function setChatMentionQuery(query: string | null): void {
+  if (query === ui.chatMentionQuery) return
+  ui.chatMentionQuery = query
+  chatState.mentionUsers = []
+  chatMentionRequest?.abort()
+  clearTimeout(chatMentionTimer)
+  render()
+  if (!query) return
+  const req = new AbortController()
+  chatMentionRequest = req
+  chatMentionTimer = setTimeout(async () => {
+    try {
+      const users = await searchChatMentionsOnline(query, req.signal)
+      if (!req.signal.aborted && ui.chatOpen && ui.chatMentionQuery === query) {
+        chatState.mentionUsers = users
+        render()
+      }
+    } catch { /* Recent speakers can still be mentioned if search is unavailable. */ }
+  }, 170)
+}
+
+function insertChatMention(username?: string): void {
+  const input = document.getElementById('chat-input') as HTMLInputElement | null
+  if (!input || input.disabled || (username !== undefined && !isChatUsername(username))) return
+  const start = input.selectionStart ?? input.value.length
+  const token = chatMentionDraft(input.value, start)
+  const from = token?.start ?? start
+  const to = token?.end ?? input.selectionEnd ?? start
+  const prefix = !token && from > 0 && !/\s/u.test(input.value[from - 1]) ? ' ' : ''
+  const value = `${prefix}@${username ? `${username} ` : ''}`
+  if (input.value.length + value.length - (to - from) > input.maxLength) return
+  input.setRangeText(value, from, to, 'end')
+  setChatMentionQuery(username ? null : '')
+  input.focus()
+}
+
 async function submitChat(): Promise<void> {
+  if (chatState.sending) return
   if (!isOnlineMode()) {
     ui.chatError = '请先登录联机账号后再发送消息。'
     render()
@@ -876,9 +917,12 @@ async function submitChat(): Promise<void> {
       })()
     : undefined
   ui.chatError = ''
+  ui.chatNotice = ''
+  setChatMentionQuery(null)
   render()
   try {
-    await sendChatOnline(text, reqShare)
+    const result = await sendChatOnline(text, reqShare)
+    ui.chatNotice = result.assistantNotice ?? ''
     ui.chatPendingShare = null
     const after = document.getElementById('chat-input') as HTMLInputElement | null
     if (after) after.value = ''
@@ -3929,6 +3973,8 @@ document.addEventListener('click', async (event) => {
     case 'chat-toggle':
       ui.chatOpen = !ui.chatOpen
       ui.chatError = ''
+      ui.chatNotice = ''
+      if (!ui.chatOpen) setChatMentionQuery(null)
       if (ui.chatOpen) {
         markChatSeen()
         if (isOnlineMode() && !chatState.messages.length) void refreshChatOnline()
@@ -3944,7 +3990,12 @@ document.addEventListener('click', async (event) => {
     case 'chat-close':
       ui.chatOpen = false
       ui.chatError = ''
+      ui.chatNotice = ''
+      setChatMentionQuery(null)
       render()
+      break
+    case 'chat-mention':
+      insertChatMention(actionEl.dataset.mention)
       break
     case 'chat-send':
       void submitChat()
@@ -4602,6 +4653,10 @@ document.addEventListener('change', (event) => {
 document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
+  if (target.id === 'chat-input') {
+    if (!(event as InputEvent).isComposing) setChatMentionQuery(chatMentionDraft(target.value, target.selectionStart ?? target.value.length)?.query ?? null)
+    return
+  }
   if (target.id === 'board-budget-slider') {
     const raw = Math.trunc(Number(target.value) || 0)
     const wageDelta = raw === 0
@@ -4731,11 +4786,16 @@ document.addEventListener('keydown', (event) => {
     else if (ui.clubViewId) { ui.clubViewId = null; ui.clubViewPlayerId = null }
     else if (ui.detailPlayerId) ui.detailPlayerId = null
     else if (ui.chatPreviewMsgId) ui.chatPreviewMsgId = null
-    else if (ui.chatOpen) { ui.chatOpen = false; ui.chatError = '' }
+    else if (ui.chatOpen && ui.chatMentionQuery !== null) { setChatMentionQuery(null); return }
+    else if (ui.chatOpen) { ui.chatOpen = false; ui.chatError = ''; ui.chatNotice = '' }
     else if (ui.mobileNavOpen) ui.mobileNavOpen = false
     else return
     render()
     return
+  }
+  if (event.key === 'ArrowDown' && target.id === 'chat-input' && ui.chatMentionQuery !== null) {
+    const first = document.querySelector<HTMLButtonElement>('.chat-mentions button')
+    if (first) { event.preventDefault(); first.focus(); return }
   }
   if (event.key === 'Enter' && !event.isComposing && target.id === 'chat-input') {
     event.preventDefault()

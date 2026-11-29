@@ -101,6 +101,9 @@ import { settleSquadEnergy } from '../src/game/energy.ts'
 import { TRAINING_ENERGY_COST } from '../src/game/training.ts'
 import { SCOUT_LEVELS, startScouting, deleteScoutReport, visibleScoutReports, scoutKeepsOnMarket } from '../src/game/scouting.ts'
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatMentionQuery, isChatUsername, type ChatMention } from '../src/game/chat-mentions.ts'
+import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
+import { upgradeNamedKeeper } from '../src/game/keeper-profiles.ts'
 import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
@@ -163,6 +166,7 @@ type SharedWorld = {
   auctionLog?: AuctionResult[]
   marketVersion?: number
   positionProfilesVersion?: 1 | 2
+  keeperProfilesVersion?: 1
   randomBaseCaVersion?: 1
   /** 自由市场每日随机补充球员基础 CA 升级版本（2 = 200-230 区间，小概率 230.5-240）。 */
   marketRandomCaVersion?: 2
@@ -211,6 +215,8 @@ export type AppServerOptions = {
   protectedUsernames?: readonly string[]
   /** 测试用内存压力钩子；省略时按 RSS / 堆占比 / 可用物理内存自动判定。 */
   memoryPressure?: () => boolean
+  /** 不配置模型时，小助手仅回答内置的玩法问题。 */
+  chatLlm?: ChatLlmConfig
 }
 
 export type AppServer = {
@@ -289,6 +295,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     auctionLog: loadedWorld?.auctionLog ?? [],
     marketVersion: loadedWorld?.marketVersion ?? 1,
     positionProfilesVersion: loadedWorld?.positionProfilesVersion,
+    keeperProfilesVersion: loadedWorld?.keeperProfilesVersion,
     randomBaseCaVersion: loadedWorld ? loadedWorld.randomBaseCaVersion : 1,
     marketRandomCaVersion: loadedWorld ? loadedWorld.marketRandomCaVersion : 2,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
@@ -513,8 +520,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   // 统一迁移账号与共享世界的实时球员；已锁定的比赛任务、回放和杯赛开赛快照不改。
   for (const account of db.accounts) {
     const posChanged = account.game ? migratePositionProfiles(account.game) : false
+    const keeperChanged = account.game ? upgradeStarTraits(account.game) : false
     const wageFixed = account.game ? repairInflatedContractWages(account.game.roster) : false
-    if (posChanged || wageFixed) {
+    if (posChanged || keeperChanged || wageFixed) {
       account.revision++
       account.lastUserRevision = account.revision
       persistAccount(account)
@@ -528,10 +536,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     ...sharedWorld.freeStars, ...sharedWorld.reserveStars,
     ...Object.values(sharedWorld.aiClubs ?? {}).flatMap(club => club.signings ?? []),
     ...Object.values(sharedWorld.world.transferTeams ?? {}).flatMap(team => team.players),
-  ]) migrateLivePlayerPositions(player)
+  ]) {
+    migrateLivePlayerPositions(player)
+    upgradeNamedKeeper(player)
+  }
   // Clients cache the free-player pool by market version.
-  if (sharedWorld.positionProfilesVersion !== 2) {
+  if (sharedWorld.positionProfilesVersion !== 2 || sharedWorld.keeperProfilesVersion !== 1) {
     sharedWorld.positionProfilesVersion = 2
+    sharedWorld.keeperProfilesVersion = 1
     sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
   // 方案 A 存量随机球员基础 CA 回调（自由市场 + 无主 AI 球队），不改动真人执教球队名单与进行中的竞拍。
@@ -810,7 +822,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   const persistChat = () => writeJson(chatPath, chatMessages)
   const chatLastSentAt = new Map<string, number>()
+  const chatAssistant = createChatAssistant(options.chatLlm, now)
   let chatSeq = 0
+  const chatId = (at: number) => `${at.toString(36)}-${(++chatSeq).toString(36)}-${crypto.randomBytes(3).toString('hex')}`
   const sessions = accountStore.sessions
   type EventClient = {
     res: ServerResponse
@@ -1994,6 +2008,52 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     for (const group of clients.values()) for (const client of group) sendClientRaw(client, payload)
   }
 
+  function appendPublicChat(message: ChatMessage): void {
+    chatMessages.push(message)
+    if (chatMessages.length > CHAT_HISTORY_LIMIT) {
+      chatMessages.splice(0, chatMessages.length - CHAT_HISTORY_LIMIT)
+    }
+    persistChat()
+    broadcastChatAppend(message)
+  }
+
+  function answerChatQuestion(account: Account, text: string): string | undefined {
+    let question = ''
+    let cursor = 0
+    for (const token of chatMentionTokens(text)) {
+      question += text.slice(cursor, token.start)
+      cursor = token.end
+    }
+    question = (question + text.slice(cursor)).trim() || '帮助'
+    const result = chatAssistant.ask(account.id, question)
+    if (!result.ok) return result.error
+    void result.answer.then(answer => {
+      if (closed) return
+      const t = now()
+      appendPublicChat({
+        id: chatId(t), at: t, accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
+        clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7',
+        text: `@${account.username} ${answer}`,
+        mentions: [{ accountId: account.id, username: account.username }],
+      })
+    }).catch(() => { console.warn('无法发布游戏小助手回复。') })
+  }
+
+  function resolveChatMentions(text: string): ChatMention[] {
+    const found = new Map<string, ChatMention>()
+    // Always include the bot if explicitly asked; unknown names are just text.
+    const usernames = new Set(chatMentionTokens(text).map(token => chatUsernameKey(token.username)))
+    if (usernames.delete(chatUsernameKey(CHAT_ASSISTANT_NAME))) {
+      found.set(CHAT_ASSISTANT_ID, { accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME })
+    }
+    for (const name of usernames) {
+      if (found.size >= CHAT_MENTION_LIMIT) break
+      const target = db.accounts.find(a => !isVacantSeat(a.id) && chatUsernameKey(a.username) === name)
+      if (target) found.set(target.id, { accountId: target.id, username: target.username })
+    }
+    return [...found.values()]
+  }
+
   type RestartNotice = { restartAt: number; reason: string; issuedAt: number }
   let activeRestartNotice: RestartNotice | null = null
 
@@ -2047,7 +2107,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     account: Account,
     rawText: unknown,
     rawShare?: unknown,
-  ): { ok: true; message: ChatMessage } | { ok: false; error: string; status: number } {
+  ): { ok: true; message: ChatMessage; assistantNotice?: string } | { ok: false; error: string; status: number } {
     const parsedShare = parseChatShareRequest(rawShare)
     if (parsedShare === 'invalid') {
       return { ok: false, error: '分享附件格式无效', status: 400 }
@@ -2143,8 +2203,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return { ok: false, error: '发言太快了，请稍等片刻', status: 429 }
     }
     chatLastSentAt.set(account.id, t)
+    const mentions = resolveChatMentions(valid.text)
     const message: ChatMessage = {
-      id: `${t.toString(36)}-${(++chatSeq).toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      id: chatId(t),
       accountId: account.id,
       username: account.username,
       clubId,
@@ -2153,18 +2214,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       text: valid.text,
       at: t,
       ...(share ? { share } : {}),
-    }
-    chatMessages.push(message)
-    if (chatMessages.length > CHAT_HISTORY_LIMIT) {
-      chatMessages.splice(0, chatMessages.length - CHAT_HISTORY_LIMIT)
+      ...(mentions.length ? { mentions } : {}),
     }
     if (!account.protected) {
       account.protected = true
       persistAccount(account)
     }
-    persistChat()
-    broadcastChatAppend(message)
-    return { ok: true, message }
+    appendPublicChat(message)
+    const assistantNotice = mentions.some(mention => mention.accountId === CHAT_ASSISTANT_ID)
+      ? answerChatQuestion(account, message.text)
+      : undefined
+    return { ok: true, message, assistantNotice }
   }
 
   /** 联机改俱乐部名字：最多 8 个字，不能和全服任何其他球队（AI 球队或别的教练的球队）重名。 */
@@ -3603,9 +3663,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const username = String(body.username ?? '').trim()
       const password = String(body.password ?? '')
-      if (!USERNAME_RE.test(username)) return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
+      if (!isChatUsername(username)) return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
       if (password.length < 6) return json(res, 400, { error: '密码至少 6 位' })
       if (password.length > MAX_PASSWORD_LENGTH) return json(res, 400, { error: `密码不能超过 ${MAX_PASSWORD_LENGTH} 位` })
+      if (isChatAssistantName(username)) return json(res, 409, { error: '该名称由游戏小助手保留' })
       if (db.accounts.some((account) => account.username.toLowerCase() === username.toLowerCase())) return json(res, 409, { error: '用户名已存在' })
       const salt = crypto.randomBytes(16).toString('hex')
       // 接管前把全服到点的比赛统一结算，账号只继承球队已有战绩，注册本身不产生比赛。
@@ -4007,9 +4068,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return json(res, 400, { error: '请输入新的用户名或新密码' })
       }
       if (wantsUsername) {
-        if (!USERNAME_RE.test(rawUsername)) {
+        if (!isChatUsername(rawUsername)) {
           return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
         }
+        if (isChatAssistantName(rawUsername)) return json(res, 409, { error: '该名称由游戏小助手保留' })
         if (db.accounts.some((item) => item.id !== account.id && item.username.toLowerCase() === rawUsername.toLowerCase())) {
           return json(res, 409, { error: '用户名已存在' })
         }
@@ -4816,12 +4878,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/chat/mentions' && req.method === 'GET') {
+      const query = chatUsernameKey(url.searchParams.get('q') ?? '')
+      if (!query || !isChatMentionQuery(query)) return json(res, 200, { usernames: [] })
+      const usernames = db.accounts
+        .filter(a => a.id !== account.id && !isVacantSeat(a.id) && !isChatAssistantName(a.username) && chatUsernameKey(a.username).startsWith(query))
+        .slice(0, CHAT_MENTION_SUGGESTIONS)
+        .map(a => a.username)
+      return json(res, 200, { usernames })
+    }
+
     if (url.pathname === '/api/chat' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (body.share !== undefined) advanceAccount(account)
       const sent = postChat(account, body.text, body.share)
       if (!sent.ok) return json(res, sent.status, { error: sent.error })
-      json(res, 200, { ok: true, message: sent.message, messages: chatMessages, serverTime: now() })
+      json(res, 200, { ...sent, messages: chatMessages, serverTime: now() })
       return
     }
 
@@ -5052,6 +5124,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function stopServer(): Promise<void> {
     if (stopped) return stopped
     closed = true
+    chatAssistant.close()
     if (timer) clearInterval(timer)
     if (matchTimer) clearInterval(matchTimer)
     if (jobTimer) clearInterval(jobTimer)
@@ -5092,7 +5165,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 }
 
-const USERNAME_RE = /^[\p{L}\p{N}_-]{2,24}$/u
 const MAX_PASSWORD_LENGTH = 128
 
 function hashPassword(password: string, salt: string): string {

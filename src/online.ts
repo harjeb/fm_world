@@ -1,6 +1,7 @@
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
+import { isChatUsername } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { AITeam, Attributes, FacilityId, GameState, MatchRecord, Player, SeasonTableRow, Fixture, TierId, ConferenceId } from './game/types.ts'
 import type { ReleaseAssessment } from './game/transfer-rules.ts'
@@ -139,6 +140,8 @@ const CHAT_SEEN_KEY = 'fm-chat-seen-at'
 export const chatState = {
   messages: [] as ChatMessage[],
   unread: 0,
+  mentionUnread: 0,
+  mentionUsers: [] as string[],
   sending: false,
 }
 
@@ -153,18 +156,21 @@ export function subscribeChat(listener: (event: ChatUpdateEvent) => void): () =>
 
 function readChatSeenAt(): number {
   if (typeof localStorage === 'undefined') return 0
-  const raw = Number(localStorage.getItem(CHAT_SEEN_KEY) ?? 0)
+  const key = onlineState.user?.id ? `${CHAT_SEEN_KEY}:${onlineState.user.id}` : CHAT_SEEN_KEY
+  const raw = Number(localStorage.getItem(key) ?? 0)
   return Number.isFinite(raw) && raw > 0 ? raw : 0
 }
 
 function writeChatSeenAt(at: number): void {
   if (typeof localStorage !== 'undefined' && Number.isFinite(at) && at > 0) {
-    localStorage.setItem(CHAT_SEEN_KEY, String(Math.floor(at)))
+    const key = onlineState.user?.id ? `${CHAT_SEEN_KEY}:${onlineState.user.id}` : CHAT_SEEN_KEY
+    localStorage.setItem(key, String(Math.floor(at)))
   }
 }
 
 export function markChatSeen(): void {
   chatState.unread = 0
+  chatState.mentionUnread = 0
   const latest = Math.max(readChatSeenAt(), chatState.messages.at(-1)?.at ?? 0, serverNow())
   writeChatSeenAt(latest)
 }
@@ -537,7 +543,7 @@ export async function logoutOnline(): Promise<void> {
   onlineState.restartNotice = null
   Object.assign(marketState, { pool: [], auctions: [], log: [], version: 0 })
   clearAITransferMarket()
-  Object.assign(chatState, { messages: [], unread: 0, sending: false })
+  Object.assign(chatState, { messages: [], unread: 0, mentionUnread: 0, mentionUsers: [], sending: false })
   ++publicWorldRequest
   publicWorld = null
   notify()
@@ -791,12 +797,12 @@ function applyChat(data: ChatSseMessage): void {
     if (seenAt <= 0) {
       writeChatSeenAt(Math.max(chatState.messages.at(-1)?.at ?? 0, serverNow()))
       chatState.unread = 0
+      chatState.mentionUnread = 0
     } else {
       const me = onlineState.user?.id
-      chatState.unread = Math.min(
-        CHAT_HISTORY_LIMIT,
-        chatState.messages.filter((item) => item.at > seenAt && item.accountId !== me).length,
-      )
+      const unread = chatState.messages.filter(item => item.at > seenAt && item.accountId !== me)
+      chatState.unread = unread.length
+      chatState.mentionUnread = unread.filter(item => item.mentions?.some(mention => mention.accountId === me)).length
     }
     for (const listener of chatListeners) listener({ kind: 'snapshot' })
     notify()
@@ -806,8 +812,12 @@ function applyChat(data: ChatSseMessage): void {
     const alreadyHad = chatState.messages.some((item) => item.id === data.message.id)
     chatState.messages = appendChatMessage(chatState.messages, data.message, CHAT_HISTORY_LIMIT)
     if (!alreadyHad) {
-      if (data.message.accountId !== onlineState.user?.id) {
+      const me = onlineState.user?.id
+      if (data.message.accountId !== me) {
         chatState.unread = Math.min(CHAT_HISTORY_LIMIT, chatState.unread + 1)
+        if (data.message.mentions?.some(mention => mention.accountId === me)) {
+          chatState.mentionUnread = Math.min(CHAT_HISTORY_LIMIT, chatState.mentionUnread + 1)
+        }
       }
       for (const listener of chatListeners) listener({ kind: 'append', added: data.message })
     }
@@ -825,26 +835,39 @@ export async function refreshChatOnline(): Promise<void> {
   }
 }
 
-export async function sendChatOnline(text: string, share?: ChatShareRequest): Promise<ChatMessage> {
+export async function searchChatMentionsOnline(query: string, signal: AbortSignal): Promise<string[]> {
+  if (!isOnlineMode()) return []
+  const epoch = sessionEpoch
+  const data = await requestJson<{ usernames: string[] }>(`/api/chat/mentions?q=${encodeURIComponent(query)}`, { signal })
+  if (epoch !== sessionEpoch || !Array.isArray(data.usernames)) return []
+  return data.usernames.filter(name => typeof name === 'string' && isChatUsername(name))
+}
+
+export async function sendChatOnline(text: string, share?: ChatShareRequest): Promise<{ message: ChatMessage; assistantNotice?: string }> {
+  const epoch = sessionEpoch
   chatState.sending = true
   notify()
   try {
     if (share) await flushOnlineNow()
-    const data = await requestJson<{ ok: boolean; message: ChatMessage; serverTime?: number }>('/api/chat', {
+    if (epoch !== sessionEpoch) throw new Error('联机会话已变化')
+    const data = await requestJson<{ message: ChatMessage; assistantNotice?: string }>('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(share ? { text, share } : { text }),
     })
+    if (epoch !== sessionEpoch) throw new Error('联机会话已变化')
     const alreadyHad = chatState.messages.some((item) => item.id === data.message.id)
     chatState.messages = appendChatMessage(chatState.messages, data.message, CHAT_HISTORY_LIMIT)
     markChatSeen()
     if (!alreadyHad) {
       for (const listener of chatListeners) listener({ kind: 'append', added: data.message })
     }
-    return data.message
+    return data
   } finally {
-    chatState.sending = false
-    notify()
+    if (epoch === sessionEpoch) {
+      chatState.sending = false
+      notify()
+    }
   }
 }
 
