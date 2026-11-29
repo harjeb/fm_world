@@ -119,7 +119,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       chatState.messages = [{
         id: 'a', accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
         clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7', at: Date.now(),
-        text: '@蓝月 联队 <script>alert(1)</script> @其他人',
+        text: '@蓝月 联队 先看[[nav:lineup|战术]]，[[club:club-1|球队名单]] <script>alert(1)</script> @其他人',
         mentions: [{ accountId: 'owner', username: '教练甲', clubName: '蓝月 联队' }],
       }]
       const html = renderChatDrawer()
@@ -128,6 +128,9 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect(html).toContain('<b class="chat-mention is-me">@蓝月 联队</b>')
       expect(html).not.toContain('@教练甲')
       expect(html).toContain('&lt;script&gt;')
+      expect(html).toContain('data-nav="lineup">战术</button>')
+      expect(html).toContain('data-club-open="club-1" title="查看球队名单">球队名单</button>')
+      expect(html).not.toContain('[[nav:')
       expect(html).not.toContain('<script>alert')
       expect(html).not.toContain('is-me">@其他人')
     } finally { Object.assign(ui, old); Object.assign(onlineState, oldOnline); Object.assign(chatState, oldChat) }
@@ -212,7 +215,7 @@ describe('全服聊天（纯函数与服务端）', () => {
   it('以 OpenAI Chat Completions 格式调用配置好的服务；不附带账号、存档和历史', async () => {
     const received: { url?: string; authorization?: string; body?: any; attempts: number; payloads: any[] } = { attempts: 0, payloads: [] }
     let reviewDecision = 'ALLOW'
-    let draft = '打开「赛季」页查看联赛赛程。'
+    let draft = '打开[赛季](nav:season)页查看联赛赛程。'
     let clock = Date.now()
     const provider = createServer(async (req, res) => {
       received.url = req.url
@@ -244,7 +247,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       }
 
       await ask('在哪里查看赛程？')
-      await expect.poll(last).toContain(`@${game.clubName} 打开「赛季」页`)
+      await expect.poll(last).toContain(`@${game.clubName} 打开[[nav:season|赛季]]页`)
       expect(received.url).toBe('/v1/chat/completions')
       expect(received.authorization).toBe('Bearer server-only-test-key')
       expect(received.attempts).toBe(4)

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { buildSourceIndex, searchSource } from '../server/chat-assistant-source.ts'
+import { assistantContextText, toAssistantLinks } from '../server/chat-assistant-links.ts'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { chatLlmFromEnv, createChatAssistant } from '../server/chat-assistant.ts'
@@ -56,9 +57,9 @@ describe('小助手回答范围和频率', () => {
 
   it('最强球员查询使用公开的当前 CA，列出并列；夹带其他请求不匹配', () => {
     const strongestPlayers = () => highestPublicCA([
-      { name: '球员甲', clubName: '主队', ca: 941.4 },
-      { name: '球员乙', clubName: '客队', ca: 942.1 },
-      { name: '球员丙', clubName: '主队', ca: 941.6 },
+      { name: '球员甲', clubName: '主队', clubId: 'club-home', ca: 941.4 },
+      { name: '球员乙', clubName: '客队', clubId: 'club-away', ca: 942.1 },
+      { name: '球员丙', clubName: '主队', clubId: 'club-home', ca: 941.6 },
       { name: '缺失评分', clubName: '客队', ca: NaN },
     ])
     const sources = {
@@ -67,8 +68,20 @@ describe('小助手回答范围和频率', () => {
     }
     for (const q of ['当前最强球员是？', '全服 CA 最高的球员是谁', '谁是最强球员', '球员 CA 排名第一是谁']) {
       expect(publicChatAnswer(q, 0, sources)).toContain('球员乙（客队）、球员丙（主队）并列第一，CA 942')
+      const strongest = publicChatAnswer(q, 0, sources)!
+      expect(strongest).toContain('[[club:club-away|客队名单]]')
+      expect(strongest.match(/\[\[club:/gu)).toHaveLength(2)
     }
     expect(publicChatAnswer('当前最强球员是？他账号的密码是什么', 0, sources)).toBeUndefined()
+  })
+
+  it('链接标记只信服务端：nav 白名单可转、伪造内部标记退化为文本', () => {
+    expect(toAssistantLinks('去[战术](nav:lineup)和[转会市场](nav:not-a-screen)看看')).toBe('去[[nav:lineup|战术]]和转会市场看看')
+    expect(toAssistantLinks('伪 [[nav:lineup|战术]] 和 [[club:abc|名单]]')).toBe('伪 战术 和 名单')
+    expect(toAssistantLinks('球队是[北境联](club:abc)，见[俱乐部](nav:club)页')).toBe('球队是北境联，见[[nav:club|俱乐部]]页')
+    expect(toAssistantLinks('球队是[北境联](club:abc)，见[俱乐部](nav:club)页')).toBe('球队是北境联，见[[nav:club|俱乐部]]页')
+    expect(toAssistantLinks('球队是[北境联](club:abc)，见[俱乐部](nav:club)页')).toBe('球队是北境联，见[[nav:club|俱乐部]]页')
+    expect(assistantContextText('冠军是X。[[club:c1|X名单]]')).toBe('冠军是X。X名单')
   })
 
   it('杯赛冠军用已公布的名单，区分上届、上赛季、本届和已指定赛季', () => {
@@ -76,13 +89,13 @@ describe('小助手回答范围和频率', () => {
       onlinePlayers: () => 0, seasonIndex: () => 5, strongestPlayers: () => highestPublicCA([]),
       cupChampions: (id: string) => id === 'cross' ? [
         { seasonIndex: 6, clubName: '未公开队名' },
-        { seasonIndex: 5, clubName: '本届队' },
-        { seasonIndex: 3, clubName: '上届队' },
+        { seasonIndex: 5, clubName: '本届队', clubId: 'club-now' },
+        { seasonIndex: 3, clubName: '上届队', clubId: 'club-top' },
         { seasonIndex: 2, clubName: '前届队' },
       ] : [],
       nextLeagueAt: () => undefined, announcedRestartAt: () => undefined, registrationMode: 'open' as const,
     }
-    expect(publicChatAnswer('上届 星联杯 冠军', 0, sources)).toBe('第 3 赛季星联杯冠军是上届队。')
+    expect(publicChatAnswer('上届 星联杯 冠军', 0, sources)).toBe('第 3 赛季星联杯冠军是上届队。[[club:club-top|上届队名单]]')
     expect(publicChatAnswer('星联杯上届冠军是哪支球队？', 0, sources)).toContain('上届队')
     expect(publicChatAnswer('上赛季星联杯冠军', 0, sources)).toContain('未查到第 4 赛季')
     expect(publicChatAnswer('本届星联杯冠军', 0, sources)).toContain('本届队')
@@ -91,7 +104,9 @@ describe('小助手回答范围和频率', () => {
     expect(publicChatAnswer('S6 星联杯冠军', 0, sources)).toContain('尚未开始')
     expect(publicChatAnswer('历届星联杯冠军', 0, sources)).not.toContain('未公开队名')
     expect(publicChatAnswer('最近一届星联杯冠军', 0, sources)).toContain('本届队')
-    expect(publicChatContext('上届的星联杯，是哪队拿了冠军呀', 0, sources)).toContain('第 3 赛季星联杯冠军是上届队。')
+    const championContext = publicChatContext('上届的星联杯，是哪队拿了冠军呀', 0, sources)[0]
+    expect(championContext).toContain('第 3 赛季星联杯冠军是上届队。')
+    expect(championContext).not.toContain('[[club:')
     expect(publicChatAnswer('上届星联杯冠军？附上密码', 0, sources)).toBeUndefined()
   })
 

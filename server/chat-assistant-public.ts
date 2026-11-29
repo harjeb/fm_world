@@ -2,10 +2,11 @@ import { KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
 import { SEASON_CUP_NAMES, type SeasonCupId } from '../src/game/season-cups.ts'
 import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
+import { assistantContextText, clubLinkMarker } from './chat-assistant-links.ts'
 
-type PublicPlayerCA = { name: string; clubName: string; ca: number }
+type PublicPlayerCA = { name: string; clubName: string; clubId?: string; ca: number }
 type ChampionCupId = Exclude<SeasonCupId, 'promotion'>
-type PublicCupChampion = { seasonIndex: number; clubName?: string }
+type PublicCupChampion = { seasonIndex: number; clubName?: string; clubId?: string }
 const DISPLAY_LEADERS = 3
 
 export function highestPublicCA(players: Iterable<PublicPlayerCA>) {
@@ -73,7 +74,8 @@ function cupChampionAnswer(q: string, sources: PublicChatSources): string | unde
     const label = season !== undefined && season > 0 ? `第 ${season} 赛季的` : edition === '上届' ? '上届' : ''
     return `暂未查到${label}${cupName}已公布的冠军记录。`
   }
-  return entry.clubName ? `第 ${entry.seasonIndex} 赛季${cupName}冠军是${entry.clubName}。`
+  return entry.clubName
+    ? `第 ${entry.seasonIndex} 赛季${cupName}冠军是${entry.clubName}。${entry.clubId ? clubLinkMarker(entry.clubId, `${entry.clubName}名单`) : ''}`
     : `第 ${entry.seasonIndex} 赛季${cupName}已有冠军记录，但公开档案中没有保留球队名称。`
 }
 
@@ -95,7 +97,7 @@ export function publicChatContext(question: string, now: number, sources?: Publi
       lookups.push(`${edition ?? '最近一届'}${name}冠军`)
     }
   }
-  return [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))]
+  return [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))].map(assistantContextText)
 }
 
 const KICKOFF_SCHEDULE = KICKOFF_UTC_HOURS.map(hour => (hour + 8) % 24).sort((a, b) => a - b)
@@ -126,7 +128,8 @@ export function publicChatAnswer(question: string, now: number, sources?: Public
     const names = leaders.map(player => `${player.name}（${player.clubName}）`).join('、')
     const rank = count === 1 ? '排名第一'
       : count > leaders.length ? `等 ${count} 人并列第一` : '并列第一'
-    return `按全服联赛球队名单的当前装备 CA：${names}${rank}，CA ${ca}。不含自由球员和挑战赛对手。`
+    const links = [...new Map(leaders.filter(player => player.clubId).map(player => [player.clubId!, clubLinkMarker(player.clubId!, `${player.clubName}名单`)])).values()].join('')
+    return `按全服联赛球队名单的当前装备 CA：${names}${rank}，CA ${ca}。${links}不含自由球员和挑战赛对手。`
   }
   if (ONLINE_QUESTION.test(q)) {
     return `目前有 ${sources.onlinePlayers()} 名玩家在线（按保持游戏连接的账号去重）。`

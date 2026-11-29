@@ -341,16 +341,34 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
   }
 }
 
+const ASSISTANT_LINK = /\[\[(nav:[a-z]+|club:[A-Za-z0-9_-]+)\|([^\[\]\n]{1,24})\]\]/gu
+
+/** 小助手消息里由服务端生成的站内跳转链接；其他消息按纯文本转义。 */
+function renderAssistantLinks(text: string): string {
+  let html = ''
+  let start = 0
+  for (const match of text.matchAll(ASSISTANT_LINK)) {
+    const [kind, id] = match[1].split(':')
+    html += esc(text.slice(start, match.index))
+      + (kind === 'nav'
+        ? `<button type="button" class="link chat-nav" data-nav="${esc(id)}">${esc(match[2])}</button>`
+        : `<button type="button" class="link chat-club" data-club-open="${esc(id)}" title="查看球队名单">${esc(match[2])}</button>`)
+    start = match.index + match[0].length
+  }
+  return html + esc(text.slice(start))
+}
+
 function renderChatText(msg: ChatMessage, me?: string): string {
+  if (msg.accountId === CHAT_ASSISTANT_ID) {
+    const target = msg.mentions?.[0]
+    const label = target?.clubName ? `@${target.clubName}` : ''
+    const rest = target?.clubName && msg.text.startsWith(`${label} `) ? msg.text.slice(label.length + 1) : msg.text
+    return rest !== msg.text
+      ? `<b class="chat-mention ${target!.accountId === me ? 'is-me' : ''}">${esc(label)}</b> ${renderAssistantLinks(rest)}`
+      : renderAssistantLinks(rest)
+  }
   if (!msg.mentions?.length) return esc(msg.text)
   const target = msg.mentions[0]
-  if (msg.accountId === CHAT_ASSISTANT_ID && target.clubName) {
-    // Club names can contain spaces and aren't username tokens. Only highlight the trusted leading mention.
-    const label = `@${target.clubName}`
-    if (msg.text.startsWith(`${label} `)) {
-      return `<b class="chat-mention ${target.accountId === me ? 'is-me' : ''}">${esc(label)}</b>${esc(msg.text.slice(label.length))}`
-    }
-  }
   const resolved = new Map(msg.mentions.map(mention => [chatUsernameKey(mention.username), mention.accountId]))
   let html = ''
   let start = 0

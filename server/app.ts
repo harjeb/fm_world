@@ -104,6 +104,7 @@ import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionPr
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatMentionQuery, isChatUsername, type ChatMention } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
+import { clubLinkMarker } from './chat-assistant-links.ts'
 import { upgradeNamedKeeper } from '../src/game/keeper-profiles.ts'
 import {
   CHAT_COOLDOWN_MS,
@@ -860,7 +861,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     strongestPlayers: () => highestPublicCA(publicLeaguePlayerRatings()),
     cupChampions: (id) => seasonCupChampions({ world: sharedWorld.world }, id).map(entry => {
       const club = sharedWorld.world.clubs.find(item => item.id === entry.championId || item.squadKey === entry.championId)
-      return { seasonIndex: entry.seasonIndex, clubName: club ? worldClubSource(club).name : legendCupTeamById(entry.championId)?.name }
+      return {
+        seasonIndex: entry.seasonIndex,
+        clubName: club ? worldClubSource(club).name : legendCupTeamById(entry.championId)?.name,
+        clubId: club ? canonicalClubId(club) : undefined,
+      }
     }),
     nextLeagueAt: (after) => {
       let next: number | undefined
@@ -1990,10 +1995,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     for (const club of sharedWorld.world.clubs) {
       const { name: clubName, players } = worldClubSource(club)
       for (const player of players) {
-        yield { name: player.name, clubName, ca: publicPlayerCA(player) }
+        yield { name: player.name, clubName, clubId: canonicalClubId(club), ca: publicPlayerCA(player) }
       }
     }
   }
+
+  // 聊天里的球队链接要能直接打开名单：优先用 canonical 的 squadKey，避免误开成观察者自己的球队。
+  const canonicalClubId = (club: WorldClub): string => club.id === 'player' ? club.squadKey ?? 'player' : club.id
 
   function publicWorldClub(club: WorldClub, includeRoster: boolean) {
     const { owner, controller, team, name, players } = worldClubSource(club)
