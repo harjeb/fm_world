@@ -48,7 +48,7 @@ export function setTeamPickPending(pending: boolean): void {
 }
 export const GAME_VERSION = 3
 
-type RemoteSaver = (game: GameState) => void
+type RemoteSaver = (game: GameState, delayMs?: number) => void
 let remoteSaver: RemoteSaver | null = null
 
 export function setRemoteSaver(saver: RemoteSaver | null): void {
@@ -118,13 +118,14 @@ export function cacheGameLocally(game: GameState, key = SAVE_KEY): boolean {
   }
 }
 
-export function saveGame(game: GameState): boolean {
+export function saveGame(game: GameState, remoteDelayMs?: number): boolean {
   if (!remoteSaver && !game.shared && typeof localStorage !== 'undefined') syncUnlockedAchievements(game)
   pruneChemistry(game.chemistry, Date.now(), game.season.gameDayMs)
   game.ui = { ...(game.ui ?? { screen: 'home' }) }
   const local = remoteSaver ? cacheOnlineGame(game) : cacheGameLocally(game)
   try {
-    remoteSaver?.(game)
+    if (remoteDelayMs === undefined) remoteSaver?.(game)
+    else remoteSaver?.(game, remoteDelayMs)
     return local || !!remoteSaver
   } catch {
     return local

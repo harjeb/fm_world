@@ -4693,6 +4693,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           return json(res, 400, { error: '成就 ID 无效' })
         }
       } else {
+        // 批量客户端带上原始版本：超时后的迟到请求不能在另一轮完成后再次扣点。旧客户端可不传。
+        if (body.baseRevision !== undefined && (!Number.isSafeInteger(body.baseRevision) ||
+            Number(body.baseRevision) > account.revision || Number(body.baseRevision) < (account.lastUserRevision ?? account.revision))) {
+          return json(res, 409, { error: '培养存档已变化，请同步后再继续。' })
+        }
         if (typeof body.playerId !== 'string' || !body.playerId || !Array.isArray(body.bookKeys) || !body.bookKeys.every(key => typeof key === 'string') || typeof body.points !== 'number') return json(res, 400, { error: '培养参数无效' })
         settleSquadEnergy(game, now())
         outcome = startTrainingWithSupport(game, body.playerId, undefined, body.bookKeys as string[], body.points as number, false, now())

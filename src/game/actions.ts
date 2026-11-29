@@ -337,7 +337,7 @@ export function previewTraining(game: GameState, playerId: string, request: Trai
   return error ? { error } : { plan }
 }
 
-export function trainingAction(game: GameState, playerId: string, request: TrainingRequest, now = Date.now()): PerformResult {
+export function trainingAction(game: GameState, playerId: string, request: TrainingRequest, now = Date.now(), persist = true): PerformResult {
   const current = game.training[playerId]
   // 陪练队友只按人数给主角加成长，不参与行动、不消耗精力、不涨属性。
   const support = current ? partnersAt(current, request) : 0
@@ -383,16 +383,16 @@ export function trainingAction(game: GameState, playerId: string, request: Train
     syncCandidate(game, prepared.ids[i])
   }
   recordTrainingChemistry(game, trainingPairs, now, game.season.gameDayMs)
-  saveGame(game)
+  if (persist) saveGame(game)
   return exchange ? { ...primaryResult!, exchange } : primaryResult!
 }
 
-export function trainingEventChoice(game: GameState, playerId: string, optionId: string, replaceSkill?: import('./types.ts').SkillId): ResolveResult {
+export function trainingEventChoice(game: GameState, playerId: string, optionId: string, replaceSkill?: import('./types.ts').SkillId, persist = true): ResolveResult {
   const session = game.training[playerId]
   if (!session) return { ok: false, error: '没有进行中的培养', completed: false }
   const result = resolveTrainingEvent(session, optionId, replaceSkill)
   if (result.ok) syncCandidate(game, playerId)
-  saveGame(game)
+  if (persist) saveGame(game)
   return result
 }
 
@@ -702,13 +702,13 @@ function autoEventOption(session: TrainingSession, event: EventDef, weights: Aut
  * 自动培养一步：没有进行中的培养就先开始一轮；有待处理事件就按目标收益选一个（批量优先尝试技能书）；
  * 否则结合当前失败率与剩余回合判断休息或挑选收益最高的项目执行。
  */
-export function autoTrainingStep(game: GameState, playerId: string, { preferEquippedBooks = false }: { preferEquippedBooks?: boolean } = {}): AutoTrainingStepResult {
+export function autoTrainingStep(game: GameState, playerId: string, { preferEquippedBooks = false, persist = true }: { preferEquippedBooks?: boolean; persist?: boolean } = {}): AutoTrainingStepResult {
   const player = game.roster.find((item) => item.id === playerId)
   if (!player) return { ok: false, error: '球员不存在', completed: false, kind: 'done' }
   let session = game.training[playerId]
   if (session?.completed) return { ok: true, completed: true, kind: 'done', label: '本轮培养已完成' }
   if (!session) {
-    const started = startTraining(game, playerId)
+    const started = startTraining(game, playerId, undefined, undefined, 0, persist)
     if (!started.ok) return { ok: false, error: started.error ?? '无法开始培养', completed: false, kind: 'start' }
     session = game.training[playerId]
     return { ok: true, completed: false, kind: 'start', label: '开始新一轮培养' }
@@ -727,7 +727,7 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
     const replace = targetSkill && !canLearnSkill(session.candidate.skills, targetSkill)
       ? session.candidate.skills.filter((id) => skillCategory(id) === skillCategory(targetSkill)).sort((a, b) => rank[getSkillTier(session.candidate, a)] - rank[getSkillTier(session.candidate, b)])[0]
       : undefined
-    const result = trainingEventChoice(game, playerId, option.id, replace)
+    const result = trainingEventChoice(game, playerId, option.id, replace, persist)
     if (!result.ok) return { ok: false, error: result.error ?? '事件结算失败', completed: false, kind: 'event' }
     return { ok: true, completed: result.completed, kind: 'event', label: `${event.title} · ${option.label}` }
   }
@@ -744,7 +744,7 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
     if (activity.cost !== undefined && session.fatigue + trainingFatigueCost(session, activity.cost) > 100) {
       activity = options.find((item) => item.id === 'rest') ?? options.find((item) => item.id === 'mentor') ?? activity
     }
-    const result = trainingAction(game, playerId, { kind: 'activity', activityId: activity.id })
+    const result = trainingAction(game, playerId, { kind: 'activity', activityId: activity.id }, undefined, persist)
     if (!result.ok) return { ok: false, error: result.error ?? '自动训练失败', completed: false, kind: 'action' }
     return { ok: true, completed: result.completed, kind: 'action', label: activity.label }
   }
@@ -754,7 +754,7 @@ export function autoTrainingStep(game: GameState, playerId: string, { preferEqui
   const drillCost = trainingFatigueCost(session, 12)
   const needRest = session.fatigue + drillCost > 100 || (remaining > 1 && failureChance(100 - session.fatigue) > 0)
   const request: TrainingRequest = needRest || !top ? { kind: 'rest' } : { kind: 'drill', attr: top.key }
-  const result = trainingAction(game, playerId, request)
+  const result = trainingAction(game, playerId, request, undefined, persist)
   if (!result.ok) return { ok: false, error: result.error ?? '自动训练失败', completed: false, kind: 'action' }
   return { ok: true, completed: result.completed, kind: 'action', label: request.kind === 'drill' ? `专项训练 · ${attrLabel(request.attr)}` : '休息' }
 }

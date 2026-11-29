@@ -307,6 +307,7 @@ export function advanceBatchRoundTick(
   game: GameState,
   run: BatchRunState,
   tickMs = BATCH_TICK_MS,
+  persist = true,
 ): { stepped: boolean; completedRound: boolean; error?: string } {
   const entry = run.entries[run.activeIndex]
   if (!entry || entry.status !== 'running') return { stepped: false, completedRound: false }
@@ -337,7 +338,7 @@ export function advanceBatchRoundTick(
       return { stepped, completedRound: true }
     }
     if (!finishNow && !live.pendingEventId && live.action >= targetAction) break
-    const res = autoTrainingStep(game, entry.playerId, { preferEquippedBooks: true })
+    const res = autoTrainingStep(game, entry.playerId, { preferEquippedBooks: true, persist })
     if (!res.ok) {
       return { stepped, completedRound: false, error: res.error ?? '自动培养推进失败' }
     }

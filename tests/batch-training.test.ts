@@ -408,5 +408,20 @@ describe('批量培养界面渲染', () => {
     expect(expanded).toContain('培养中')
     expect(expanded).toContain('排队中')
     expect(expanded).toContain('收起列表')
+
+    run.entries[1].currentAction = 0
+    run.entries[1].currentActionTotal = 0
+    run.entries[1].roundElapsedMs = 0
+    const preparing = renderBatchProgressBar()
+    expect(preparing).toContain(`准备开训 <b>${p2.name}</b>`)
+    expect(preparing).not.toContain('约剩 4.0s')
+
+    run.status = 'paused'
+    run.pauseReason = '开训前的存档同步未确认，请稍后点「继续」。'
+    const paused = renderBatchProgressBar()
+    expect(paused).toContain(run.pauseReason)
+    expect(paused).toContain('data-action="batch-resume"')
+    expect(paused).not.toContain('正在培养')
+    expect(paused).not.toContain('约剩 4.0s')
   })
 })

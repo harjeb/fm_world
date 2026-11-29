@@ -238,6 +238,8 @@ const syncedChallengeIds = new Set<string>()
 let resyncPending: Promise<void> | null = null
 let pendingGame: GameState | null = null
 let pendingRevision = 0
+let pendingSaveDelayMs = 250
+let interruptedSave: { game: GameState; baseRevision: number; epoch: number } | null = null
 let saveTimer: number | null = null
 let saving = false
 let saveFinished: Promise<void> | null = null
@@ -439,6 +441,11 @@ class HttpError extends Error {
   }
 }
 
+function interruptedRequest(error: unknown): boolean {
+  return error instanceof OnlineTimeoutError || error instanceof TypeError ||
+    (error instanceof HttpError && [408, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.status))
+}
+
 async function requestJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   const request = async (signal = init?.signal) => {
     const response = await fetch(url, { ...init, signal, headers: { ...(init?.headers ?? {}), ...authHeaders() } })
@@ -573,6 +580,7 @@ export async function updateAccountCredentialsOnline(payload: {
 export async function logoutOnline(): Promise<void> {
   ++sessionEpoch
   await flushOnlineNow()
+  interruptedSave = null
   try {
     await requestJson('/api/logout', { method: 'POST' })
   } catch {
@@ -607,6 +615,7 @@ export async function logoutOnline(): Promise<void> {
 async function restoreSession(): Promise<GameState | null> {
   if (!token) return null
   ++sessionEpoch
+  interruptedSave = null
   ++publicWorldRequest
   publicWorld = null
   syncedChallengeIds.clear()
@@ -630,7 +639,7 @@ async function restoreSession(): Promise<GameState | null> {
     onlineState.error = ''
     onlineState.status = 'online'
     onlineState.lastSync = Date.now()
-    setRemoteSaver((next) => queueSave(next))
+    setRemoteSaver(queueSave)
     connectEvents()
     notify()
     return snapshot.game
@@ -648,6 +657,7 @@ async function restoreSession(): Promise<GameState | null> {
 
 function acceptSession(data: AuthResponse): void {
   ++sessionEpoch
+  interruptedSave = null
   ++publicWorldRequest
   publicWorld = null
   syncedChallengeIds.clear()
@@ -667,7 +677,7 @@ function acceptSession(data: AuthResponse): void {
   onlineState.connected = false
   onlineState.error = ''
   onlineState.lastSync = Date.now()
-  setRemoteSaver((next) => queueSave(next))
+  setRemoteSaver(queueSave)
   connectEvents()
   notify()
 }
@@ -729,6 +739,7 @@ function connectEvents(): void {
           saveTimer = null
         }
         pendingGame = null
+        interruptedSave = null
         deferredState = null
         deferredPatches = []
         deferredResync = false
@@ -945,18 +956,23 @@ export async function bidOnline(playerId: string, amount: number): Promise<void>
   applyMarket(data)
 }
 
-function queueSave(game: GameState): void {
-  if (!token) return
-  pendingGame = structuredClone(game)
-  pendingRevision = onlineState.revision
+function scheduleSave(): void {
   if (saveTimer !== null) window.clearTimeout(saveTimer)
   saveTimer = window.setTimeout(() => {
     saveTimer = null
     void flushSave()
-  }, 250)
+  }, pendingSaveDelayMs)
 }
 
-async function flushSave(): Promise<void> {
+function queueSave(game: GameState, delayMs = 250): void {
+  if (!token) return
+  pendingGame = structuredClone(game)
+  pendingRevision = onlineState.revision
+  pendingSaveDelayMs = delayMs
+  scheduleSave()
+}
+
+async function flushSave(): Promise<'conflict' | void> {
   if (saving) {
     await saveFinished
     return
@@ -977,6 +993,7 @@ async function flushSave(): Promise<void> {
       body: JSON.stringify({ game: prepareUploadGame(game), baseRevision }),
     }, SAVE_TIMEOUT_MS)
     if (epoch !== sessionEpoch || !isOnlineMode()) return
+    interruptedSave = null
     const missedServerUpdates = result.resync === true || result.revision > baseRevision + 1
     if (pendingGame && pendingRevision === baseRevision) pendingRevision = result.revision
     onlineState.revision = Math.max(onlineState.revision, result.revision)
@@ -991,6 +1008,7 @@ async function flushSave(): Promise<void> {
     const status = error instanceof HttpError ? error.status : undefined
     const payload = error instanceof HttpError ? error.payload : undefined
     const isOtherDevice = message.includes('另一设备')
+    interruptedSave = interruptedRequest(error) ? { game, baseRevision, epoch } : null
     onlineState.error = message
     if (status === 409 || isOtherDevice) {
       try {
@@ -1015,6 +1033,7 @@ async function flushSave(): Promise<void> {
       } catch {
         // 留到下一次 SSE/手动刷新。
       }
+      return 'conflict'
     }
   } finally {
     saving = false
@@ -1065,13 +1084,7 @@ async function flushSave(): Promise<void> {
       }
     }
     notify()
-    if (pendingGame) {
-      if (saveTimer !== null) window.clearTimeout(saveTimer)
-      saveTimer = window.setTimeout(() => {
-        saveTimer = null
-        void flushSave()
-      }, 250)
-    }
+    if (pendingGame) scheduleSave()
   }
 }
 
@@ -1079,6 +1092,26 @@ export async function flushOnlineNow(): Promise<void> {
   if (saveTimer !== null) window.clearTimeout(saveTimer)
   saveTimer = null
   while (token && (pendingGame || saving)) await flushSave()
+}
+
+/** 批量培养只重送一次中断的存档，必须使用原版本；不能把旧快照改成最新版本覆盖服务器。 */
+async function syncBatchTrainingOnline(epoch: number, canStart: () => boolean): Promise<void> {
+  await flushOnlineNow()
+  if (epoch !== sessionEpoch || !isOnlineMode() || !canStart()) throw new Error('本次操作已取消')
+  const interrupted = interruptedSave
+  if (interrupted?.epoch === epoch) {
+    pendingGame = interrupted.game
+    pendingRevision = interrupted.baseRevision
+    const result = await flushSave()
+    if (epoch !== sessionEpoch || !isOnlineMode() || !canStart()) throw new Error('本次操作已取消')
+    if (result === 'conflict') throw new Error('存档版本已变化，请确认上一轮的球员卡后再继续。')
+    await flushOnlineNow()
+  }
+  if (epoch !== sessionEpoch || !isOnlineMode() || !canStart()) throw new Error('本次操作已取消')
+  if (onlineState.error) {
+    if (interruptedSave?.epoch === epoch) throw new Error('开训前的存档同步未确认，请稍后点「继续」。')
+    throw new Error(onlineState.error)
+  }
 }
 
 export function hasOnlineSession(): boolean {
@@ -1350,6 +1383,39 @@ export async function startTrainingOnline(playerId: string, bookKeys: string[], 
   return protectedGameAction('/api/training/start', { playerId, bookKeys, points })
 }
 
+export async function startBatchTrainingRoundOnline(
+  playerId: string, bookKeys: string[], points: number, canStart: () => boolean,
+): Promise<'started' | 'resumed'> {
+  const epoch = sessionEpoch
+  await syncBatchTrainingOnline(epoch, canStart)
+  const inProgress = (current: GameState) => current.training[playerId] && !current.training[playerId].completed && !current.candidates[playerId]
+  if (syncedGame && inProgress(syncedGame)) return 'resumed'
+  const baseRevision = onlineState.revision
+  try {
+    await submitGameAction('/api/training/start', { playerId, bookKeys, points, baseRevision }, ACTION_TIMEOUT_MS)
+    return 'started'
+  } catch (error) {
+    const uncertain = interruptedRequest(error)
+    if (!uncertain && !(error instanceof HttpError && error.status === 409)) throw error
+    // POST 可能已扣点成功，只查权威状态，不自动发第二次开训请求。
+    try {
+      const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
+      if (epoch === sessionEpoch && isOnlineMode() && !saving && !pendingGame && current.game &&
+          Number.isSafeInteger(current.revision) && current.revision >= onlineState.revision) {
+        hydrateOnlineGame(current.game)
+        onlineState.revision = current.revision
+        onlineState.lastSync = Date.now()
+        noteSyncedGame(current.game)
+        remoteGameHandler?.(current.game)
+        notify()
+        if (inProgress(current.game)) return uncertain ? 'started' : 'resumed'
+      }
+    } catch { /* 结果未确认，保留队列供玩家稍后继续。 */ }
+    if (uncertain) throw new Error('服务器开训结果尚未确认，请稍后点「继续」。')
+    throw error
+  }
+}
+
 export async function buyShopBookOnline(skillId: string): Promise<GameState> {
   return protectedGameAction('/api/shop/buy', { skillId })
 }
@@ -1395,11 +1461,13 @@ async function onlineGameAction(endpoint: string, body: Record<string, unknown>)
 }
 
 async function submitGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), timeoutMs?: number): Promise<GameState> {
+  const epoch = sessionEpoch
   const result = await requestJson<{ revision: number; game?: GameState; patch?: Partial<GameState> }>(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(typeof body === 'function' ? body() : body),
   }, timeoutMs)
+  if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
   if (!Number.isSafeInteger(result.revision)) throw new Error('服务器返回的存档无效，请刷新检查。')
   let nextGame: GameState | null = result.game ?? null
   if (!nextGame && result.patch) {
@@ -1412,6 +1480,7 @@ async function submitGameAction(endpoint: string, body: Record<string, unknown> 
     }
   }
   if (!nextGame) throw new Error('服务器返回的存档无效，请刷新检查。')
+  if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
   hydrateOnlineGame(nextGame)
   if (result.revision >= onlineState.revision) {
     onlineState.revision = result.revision

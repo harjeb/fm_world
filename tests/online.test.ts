@@ -187,6 +187,106 @@ it.each(['PUT', 'POST'])('青训等待中的 %s 超时后取消请求，不自�
   }
 })
 
+it.each([200, 409])('批量开训前的 PUT 断流：原版本最多重送一次，重送结果 %i', async (retryStatus) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(38)
+  const playerId = game.roster[0].id
+  const putBodies: string[] = []
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'test-token', user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/game' && init?.method === 'PUT') {
+      putBodies.push(String(init.body))
+      if (putBodies.length === 1) return stallRequest(init)
+      if (retryStatus === 409) return Response.json({ error: '存档已在另一设备更新', game, revision: 2 }, { status: 409 })
+      return Response.json({ ok: true, revision: 2, updatedAt: Date.now() })
+    }
+    if (url === '/api/training/start') {
+      expect(JSON.parse(String(init?.body))).toEqual({ playerId, bookKeys: [], points: 0, baseRevision: 2 })
+      return Response.json({ game, revision: 3 })
+    }
+    throw new Error('unexpected request: ' + url)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const online = await import('../src/online.ts')
+  await online.loginOnline('u', 'password')
+  saveGame(game)
+  const op = online.startBatchTrainingRoundOnline(playerId, [], 0, () => true)
+  const result = retryStatus === 200 ? expect(op).resolves.toBe('started') : expect(op).rejects.toThrow('存档版本已变化')
+  await vi.advanceTimersByTimeAsync(20_000)
+  await result
+  expect(putBodies).toHaveLength(2)
+  expect(putBodies[1]).toBe(putBodies[0])
+  expect(fetchMock.mock.calls.filter(([url]) => url === '/api/training/start')).toHaveLength(retryStatus === 200 ? 1 : 0)
+})
+
+it.each([true, false])('批量开训 POST 响应超时只读权威存档，不重发（已提交=%s）', async (committed) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  const { createInitialGame } = await import('../src/game/state.ts')
+  const { startTrainingWithSupport } = await import('../src/game/actions.ts')
+  const game = createInitialGame(38)
+  game.trainingPoints = 10
+  const playerId = game.roster[0].id
+  const serverGame = structuredClone(game)
+  if (committed) expect(startTrainingWithSupport(serverGame, playerId, 42, [], 10, false).ok).toBe(true)
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'test-token', user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/training/start') return stallRequest(init!)
+    if (url === '/api/game') return Response.json({ game: serverGame, revision: committed ? 2 : 1 })
+    throw new Error('unexpected request: ' + url)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const online = await import('../src/online.ts')
+  const handler = vi.fn()
+  online.setRemoteGameHandler(handler)
+  await online.loginOnline('u', 'password')
+  const op = online.startBatchTrainingRoundOnline(playerId, [], 10, () => true)
+  const result = committed ? expect(op).resolves.toBe('started') : expect(op).rejects.toThrow('开训结果尚未确认')
+  await vi.advanceTimersByTimeAsync(25_000)
+  await result
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/login', '/api/training/start', '/api/game'])
+  expect(handler).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ trainingPoints: committed ? 0 : 10 }))
+  if (committed) {
+    await expect(online.startBatchTrainingRoundOnline(playerId, [], 10, () => true)).resolves.toBe('resumed')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  }
+})
+
+it('批量培养中间进度合并到结算存档，等待同步期间停止不再开新一轮', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(38)
+  const playerId = game.roster[0].id
+  let release!: (response: Response) => void
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'test-token', user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/game' && init?.method === 'PUT') return new Promise<Response>(resolve => { release = resolve })
+    throw new Error('unexpected request: ' + url)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const online = await import('../src/online.ts')
+  await online.loginOnline('u', 'password')
+  for (let i = 0; i < 10; ++i) {
+    saveGame(game, 4000)
+    await vi.advanceTimersByTimeAsync(200)
+  }
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/login'])
+  saveGame({ ...game, clubName: '最终快照' })
+  let running = true
+  const result = expect(online.startBatchTrainingRoundOnline(playerId, [], 0, () => running)).rejects.toThrow('操作已取消')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).game.clubName).toBe('最终快照')
+  running = false
+  release(Response.json({ ok: true, revision: 2, updatedAt: Date.now() }))
+  await result
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/login', '/api/game'])
+})
+
 it('另一设备更新冲突拉回最新存档后清空错误、丢弃过期队列，并恢复青训招募位置保存', async () => {
   vi.stubGlobal('window', { setTimeout, clearTimeout })
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })

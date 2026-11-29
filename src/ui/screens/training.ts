@@ -128,11 +128,14 @@ export function renderBatchProgressBar(options: { compactShell?: boolean } = {})
   const statusLabel = run.status === 'running' ? '批量培养中' : run.status === 'paused' ? '已暂停' : '批量完成'
   const statusClass = run.status === 'running' ? 'is-running' : run.status === 'paused' ? 'is-paused' : 'is-done'
   const active = totals.activeEntry
-  const activeSummary = active
-    ? `正在培养 <b>${esc(active.playerName)}</b> · 第 ${active.completedRounds + 1}/${active.plannedRounds === 'max' ? '最大' : active.plannedRounds} 次${active.currentActionTotal > 0 ? ` · 行动 ${active.currentAction}/${active.currentActionTotal}` : ''} · 约剩 ${totals.activeRemainingSec.toFixed(1)}s`
-    : run.status === 'paused'
-      ? `已暂停${run.pauseReason ? ` · ${esc(run.pauseReason)}` : ''}`
-      : `已完成 ${totals.donePlayers}/${totals.totalPlayers} 名球员 · 共 ${run.completedRounds} 次培养`
+  const roundLabel = active ? `<b>${esc(active.playerName)}</b> · 第 ${active.completedRounds + 1}/${active.plannedRounds === 'max' ? '最大' : active.plannedRounds} 次` : ''
+  const activeSummary = run.status === 'paused'
+    ? [roundLabel, run.pauseReason && esc(run.pauseReason)].filter(Boolean).join(' · ')
+    : active
+      ? active.currentActionTotal > 0
+        ? `正在培养 ${roundLabel} · 行动 ${active.currentAction}/${active.currentActionTotal} · 约剩 ${totals.activeRemainingSec.toFixed(1)}s`
+        : `准备开训 ${roundLabel}`
+      : run.status === 'running' ? '等待开始下一轮' : `已完成 ${totals.donePlayers}/${totals.totalPlayers} 名球员 · 共 ${run.completedRounds} 次培养`
 
   const ruleText = run.recycleRule.enabled ? `CA < ${run.recycleRule.maxCa} 自动分解` : '不自动分解'
   const metaText = `已完成 ${run.completedRounds}/${totals.totalPlannedRounds} 次 · 保留 ${run.keptCount} · 分解 ${run.recycledCount}${run.recyclePointsGained > 0 ? ` (+${run.recyclePointsGained}点)` : ''}`
@@ -169,7 +172,9 @@ export function renderBatchProgressBar(options: { compactShell?: boolean } = {})
                 <div class="batch-queue-who">
                   ${posBadge(entry.pos)}
                   <b>${esc(entry.playerName)}</b>
-                  ${batchEntryStatusTag(entry.status)}
+                  ${isActive && run.status === 'paused' ? tag('已暂停', 'gold')
+                    : isActive && !entry.currentActionTotal ? tag('准备开训', 'info')
+                    : batchEntryStatusTag(entry.status)}
                   <span class="muted small">次数 ${entry.completedRounds}/${esc(planLabel)}</span>
                   ${entry.pointsPerRound > 0 ? `<span class="tag gold">${entry.pointsPerRound}点/次</span>` : ''}
                   ${entry.bookKeys.length > 0 ? `<span class="tag">${entry.bookKeys.length} 本书</span>` : ''}
@@ -178,7 +183,9 @@ export function renderBatchProgressBar(options: { compactShell?: boolean } = {})
               </div>
               ${isActive ? `<div class="batch-row-live">
                 <span class="batch-mini-track"><i style="width:${roundPct}%"></i></span>
-                <small class="num-text">第 ${entry.completedRounds + 1} 次 · 行动 ${entry.currentAction}/${entry.currentActionTotal || '…'} · 约剩 ${totals.activeRemainingSec.toFixed(1)}s</small>
+                <small class="num-text">${run.status === 'paused' ? '已暂停' : entry.currentActionTotal > 0
+                  ? `第 ${entry.completedRounds + 1} 次 · 行动 ${entry.currentAction}/${entry.currentActionTotal} · 约剩 ${totals.activeRemainingSec.toFixed(1)}s`
+                  : '准备开训'}</small>
               </div>` : ''}
               ${resultsHtml}
             </div>`

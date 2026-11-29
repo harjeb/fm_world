@@ -50,5 +50,17 @@ it('concurrent starts for different players cannot overspend shared points', asy
   expect(starts.map(response => response.status).sort()).toEqual([200, 400])
   state = await get()
   expect(state.game.trainingPoints).toBe(balance - 10)
-  expect(players.filter(p => state.game.training[p.id]?.qualityBonusPoints === 10)).toHaveLength(1)
+  const trained = players.filter(p => state.game.training[p.id]?.qualityBonusPoints === 10)
+  expect(trained).toHaveLength(1)
+
+  // A delayed start request cannot open another round, even after the active session is removed.
+  const playerId = trained[0].id
+  delete state.game.training[playerId]
+  expect((await fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game: state.game, baseRevision: state.revision }) })).status).toBe(200)
+  const delayedStart = { playerId, bookKeys: [], points: 0, baseRevision: state.revision }
+  expect((await post('/api/training/start', delayedStart)).status).toBe(409)
+  const latest = await get()
+  expect(latest.game.training[playerId]).toBeUndefined()
+  expect(latest.game.trainingPoints).toBe(balance - 10)
+  expect((await post('/api/training/start', { ...delayedStart, baseRevision: latest.revision })).status).toBe(200)
 }, 120_000)

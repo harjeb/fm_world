@@ -111,7 +111,7 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -179,9 +179,9 @@ initTheme()
 const app = document.getElementById('app')!
 const SAVE_FAILURE_NOTICE = '存档保存失败：浏览器未能写入本地存档。请勿刷新或关闭页面。'
 
-function persist(): void {
+function persist(remoteDelayMs?: number): void {
   if (ui.screen) game.ui = { screen: ui.screen }
-  if (!saveGame(game)) ui.notice = SAVE_FAILURE_NOTICE
+  if (!saveGame(game, remoteDelayMs)) ui.notice = SAVE_FAILURE_NOTICE
   else if (ui.notice === SAVE_FAILURE_NOTICE) ui.notice = ''
 }
 
@@ -1275,14 +1275,14 @@ function clearBatchState(resetConfigs = false): void {
   if (resetConfigs) ui.batchPlayerConfigs = {}
 }
 
-function pauseBatchRun(reason?: string): void {
+function pauseBatchRun(reason: string, saveProgress = true): void {
   clearBatchTimer()
   const run = ui.batchRun
   if (!run || run.status === 'done') return
   run.status = 'paused'
   run.pauseReason = reason
-  if (reason) ui.notice = `批量培养已暂停：${reason}`
-  persist()
+  ui.notice = `批量培养已暂停：${reason}`
+  if (saveProgress && !batchAsyncBusy && run.entries[run.activeIndex]?.currentActionTotal > 0) persist()
   render()
 }
 
@@ -1296,14 +1296,15 @@ function finishBatchRun(run: BatchRunState): void {
   render()
 }
 
-async function startBatchRoundForPlayer(playerId: string, books: string[], points: number): Promise<{ ok: boolean; error?: string }> {
+async function startBatchRoundForPlayer(playerId: string, books: string[], points: number, canStart: () => boolean): Promise<{ ok: boolean; error?: string; resumed?: boolean }> {
   if (sharedActionUnavailable()) return { ok: false, error: '联机连接已断开，请先重新连接服务器' }
   if (isOnlineMode()) {
     batchAsyncBusy = true
     clearBatchTimer()
+    render()
     try {
-      await startTrainingOnline(playerId, books, points)
-      return { ok: true }
+      const result = await startBatchTrainingRoundOnline(playerId, books, points, canStart)
+      return { ok: true, resumed: result === 'resumed' }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : '无法开始培养' }
     } finally {
@@ -1415,7 +1416,7 @@ async function stepBatchRun(): Promise<void> {
     return
   }
   if (sharedActionUnavailable()) {
-    pauseBatchRun('联机连接已断开，请重连后继续')
+    pauseBatchRun('联机连接已断开，请重连后继续', false)
     return
   }
   const runId = run.id
@@ -1456,6 +1457,8 @@ async function stepBatchRun(): Promise<void> {
 
     entry.status = 'running'
     entry.roundElapsedMs = 0
+    entry.currentAction = 0
+    entry.currentActionTotal = 0
     entry.note = undefined
 
     if (hasUnfinishedTrainingSession(game, entry.playerId)) {
@@ -1480,9 +1483,15 @@ async function stepBatchRun(): Promise<void> {
     if (desiredPoints > 0 && actualPoints < desiredPoints) {
       entry.note = `培养点不足，降档使用 ${actualPoints} 点`
     }
-    const started = await startBatchRoundForPlayer(player.id, freshBooks, actualPoints)
-    if (ui.batchRun?.id !== runId) return
+    const started = await startBatchRoundForPlayer(player.id, freshBooks, actualPoints,
+      () => ui.batchRun?.id === runId && ui.batchRun.status === 'running')
+    const currentRun = ui.batchRun
+    if (currentRun?.id !== runId || currentRun.status === 'done') return
     if (!started.ok) {
+      if (currentRun.status === 'paused') {
+        render()
+        return
+      }
       const err = started.error ?? '无法开始培养'
       if (/精力不足/.test(err)) {
         entry.status = entry.completedRounds > 0 ? 'done' : 'skipped'
@@ -1495,23 +1504,28 @@ async function stepBatchRun(): Promise<void> {
         }
         return
       }
-      pauseBatchRun(err)
+      pauseBatchRun(err, false)
       return
     }
-    batchActiveRoundPoints = actualPoints
-    run.pointsSpentTotal += actualPoints
     const live = game.training[player.id]
-    if (live) syncActiveRoundClock(run, entry, live.action, trainingActionsTotal(live))
+    if (live) {
+      batchActiveRoundPoints = live.qualityBonusPoints ?? 0
+      if (!started.resumed) run.pointsSpentTotal += batchActiveRoundPoints
+      syncActiveRoundClock(run, entry, live.action, trainingActionsTotal(live))
+    }
     render()
     return
   }
 
-  const tick = advanceBatchRoundTick(game, run, BATCH_TICK_MS)
+  const online = isOnlineMode()
+  const tick = advanceBatchRoundTick(game, run, BATCH_TICK_MS, !online)
   if (tick.error) {
     pauseBatchRun(tick.error)
     return
   }
   if (!tick.completedRound) {
+    // 缓存进度并让 SSE 等待存档，正常情况下只在本轮结算时上传一次整份存档。
+    if (online && tick.stepped) persist(run.roundDurationMs)
     render()
     return
   }
@@ -2714,6 +2728,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'batch-stop':
       if (ui.batchRun && ui.batchRun.status !== 'done') {
+        const hasProgress = ui.batchRun.entries[ui.batchRun.activeIndex]?.currentActionTotal > 0
         clearBatchTimer()
         for (const entry of ui.batchRun.entries) {
           if (entry.status === 'running' || entry.status === 'pending') {
@@ -2725,7 +2740,7 @@ document.addEventListener('click', async (event) => {
         ui.batchRun.finishedAt = serverNow()
         ui.batchRun.pauseReason = undefined
         ui.notice = '已停止批量培养；进行中的单人培养仍保留在培养页，可随时继续或放弃。'
-        persist()
+        if (!batchAsyncBusy && hasProgress) persist()
         render()
       }
       break
