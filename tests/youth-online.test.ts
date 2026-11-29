@@ -10,6 +10,7 @@ import type { GameState } from '../src/game/types.ts'
 import { YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_WEEK_MS, youthCA } from '../src/game/youth.ts'
 import { youthStars } from '../src/game/youth-rating.ts'
 import { trainingOptions } from '../src/game/training-calendar.ts'
+import { releasePlayer } from '../src/game/market.ts'
 
 beforeAll(loadPveContent)
 const apps: AppServer[] = []
@@ -94,6 +95,18 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   state = await get()
   expect(state.game.training[ids[1]]).toBeTruthy()
   expect(state.game.training[ids[1]].candidate.baseAttrs).toEqual(original.baseAttrs)
+
+  // 用同一时刻提拔和解约，验证浏览器存档不会被旧的一周限制挡住。
+  const releasedId = ids[2]
+  expect((await youth({ action: 'promote', playerId: releasedId })).status).toBe(200)
+  state = await get()
+  expect(state.game.roster.find(p => p.id === releasedId)?.youthOrigin?.transferAfter).toBe(now + YOUTH_WEEK_MS)
+  expect(releasePlayer(state.game, releasedId).ok).toBe(true)
+  const releaseSave = await save(state.game, state.revision)
+  expect(releaseSave.status, await releaseSave.text()).toBe(200)
+  expect((await get()).game.roster.some(p => p.id === releasedId)).toBe(false)
+  const market = await (await fetch(`${base}/api/market`)).json() as { pool: GameState['roster'] }
+  expect(market.pool.find(p => p.id === releasedId)).toMatchObject({ releasedToMarket: true, youthOrigin: { promotedAt: now } })
 })
 
 it('联机账号下期青训招募按「下期重点」一次性发放宕机补偿 5★ 即战力，且客户端无法清空账本重领', async () => {

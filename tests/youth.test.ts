@@ -407,6 +407,26 @@ describe('征召、提拔、保护与服务器权威', () => {
     expect(startTraining(game, id, 123, [], 0, false).ok).toBe(true)
     expect(game.training[id].candidate.baseAttrs).toEqual(player.baseAttrs)
   })
+  it('正式提拔后可以立即解约，但一周内仍不能挂牌', () => {
+    const previous = fixture(), id = previous.youth!.members[1].player.id
+    expect(applyYouthAction(previous, { action: 'promote', playerId: id }, NOW).ok).toBe(true)
+    const player = previous.roster.find(p => p.id === id)!
+    expect(player.youthOrigin?.transferAfter).toBe(NOW + YOUTH_WEEK_MS)
+
+    const released = structuredClone(previous)
+    expect(releasePlayer(released, id).ok).toBe(true)
+    expect(released.roster.some(p => p.id === id)).toBe(false)
+    const freeAgent = released.freeStars.find(p => p.id === id)!
+    expect(freeAgent.contract).toBeUndefined()
+    expect(freeAgent.releasedToMarket).toBe(true)
+
+    const listed = structuredClone(released)
+    listed.freeStars = listed.freeStars.filter(p => p.id !== id)
+    listed.market = { listings: [{ player: structuredClone(player), price: 100, listedRound: 1 }], lastSettledRound: 0 }
+    expect(preserveYouthState(previous, listed, NOW)).toContain('不能挂牌')
+    expect(preserveYouthState(previous, released, NOW)).toBeNull()
+    expect(released.freeStars.find(p => p.id === id)?.youthOrigin).toEqual(player.youthOrigin)
+  })
   it('阵容锁定、比赛中和一线队人数上限均不能绕过', () => {
     const game = fixture(), id = game.youth!.members[0].player.id
     expect(applyYouthAction(game, { action: 'call_up', playerId: id }, NOW, true).ok).toBe(false)

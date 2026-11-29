@@ -1,5 +1,6 @@
 import type { GameState, Player } from './types.ts'
 import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
+import { MIN_SQUAD, validateLineup } from './squad.ts'
 
 /** Ordinary browser saves cannot mint, promote, retrain or rewrite an academy player. */
 export function preserveYouthState(previous: GameState, incoming: GameState, now: number): string | null {
@@ -12,7 +13,21 @@ export function preserveYouthState(previous: GameState, incoming: GameState, now
   const rosterIds = new Set(previous.roster.map(p => p.id))
   const campIds = new Set(previous.youth?.members.map(m => m.player.id) ?? [])
   for (const player of previous.roster) {
-    if (youthTransferBlocked(player, now) && !incoming.roster.some(p => p.id === player.id)) return '青训球员的征召、提拔及离队请使用青训页面'
+    if (!youthTransferBlocked(player, now) || incoming.roster.some(p => p.id === player.id)) continue
+    if (isYouthTrainee(player)) return '在营青训球员的征召、提拔及离队请使用青训页面'
+    // 正式提拔后一周内仍不可出售，但可以直接解约进入自由市场。
+    const releases = incoming.freeStars.filter(p => p.id === player.id)
+    const released = releases[0]
+    if (releases.length !== 1 || released.releasedToMarket !== true || released.contract
+      || incoming.market?.listings.some(l => l.player.id === player.id)) {
+      return '正式提拔满一周前不能挂牌或转会，只能解约'
+    }
+    if (previous.activeMatch) return '比赛进行中不能解约'
+    if (incoming.roster.length < MIN_SQUAD) return `阵容必须保留至少 ${MIN_SQUAD} 人`
+    if (!validateLineup(incoming.roster, incoming.lineup).valid) return '解约后无法组成合法阵容'
+    const freeAgent: Player = { ...structuredClone(player), contract: undefined, releasedToMarket: true }
+    delete freeAgent.marketDay
+    incoming.freeStars[incoming.freeStars.indexOf(released)] = freeAgent
   }
   const destinations = [incoming.roster, incoming.freeStars, incoming.reserveStars ?? [], ...(incoming.market?.listings.map(l => [l.player]) ?? [])]
   for (const players of destinations) for (let i = 0; i < players.length; i++) {

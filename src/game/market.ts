@@ -557,12 +557,12 @@ export function releasePlayer(game: GameState, playerId: string): MarketOutcome 
   const player = game.roster.find((item) => item.id === playerId)
   if (!player) return fail('球员不在你的阵容')
   if (isYouthTrainee(player)) return fail('在营青年请在青训页面退回或解约')
-  if (youthTransferBlocked(player)) return fail('青训球员提拔满一周后才能离队')
   const roster = game.roster.filter((item) => item.id !== playerId)
   const repaired = repairLineup(roster, game.lineup)
   if (!validateLineup(roster, repaired.lineup).valid) return fail('解约后无法组成合法阵容')
   game.roster = roster
   game.lineup = repaired.lineup
+  if (game.autoSubs) game.autoSubs = sanitizeAutoSubPlan(roster, game.lineup, game.autoSubs)
   player.contract = undefined
   delete player.marketDay
   player.releasedToMarket = true
