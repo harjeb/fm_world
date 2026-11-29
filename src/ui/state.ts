@@ -26,7 +26,7 @@ export type NegotiationDraft = {
 }
 import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
-import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState } from '../game/batch-training.ts'
+import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
 export type ClubTab = 'board' | 'facilities' | 'contracts' | 'history'
@@ -126,6 +126,8 @@ export type UIState = {
   batchRecycleRule: BatchRecycleRule
   /** 批量培养：单独为某名球员配置技能书的弹窗对象 ID。 */
   batchBookPlayerId: string | null
+  /** 开始前确认终止的全队未完成培养；联机时记录预览版本。 */
+  batchStartConfirm: { sessions: BatchUnfinishedTraining[]; labels: { name: string; total: number }[]; revision: number | null; selectedCount: number; rounds: number } | null
   /** 当前运行/暂停/刚完成的串行批量培养任务状态。 */
   batchRun: BatchRunState | null
   trainingKind: TrainingActionId
@@ -301,6 +303,7 @@ export const ui: UIState = {
   batchPlayerConfigs: {},
   batchRecycleRule: { enabled: false, maxCa: 500 },
   batchBookPlayerId: null,
+  batchStartConfirm: null,
   batchRun: null,
   trainingKind: 'drill',
   trainingActivity: null,

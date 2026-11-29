@@ -47,9 +47,11 @@ import {
 import { TRAINING_POINT_TIERS, trainingActionsTotal, type TrainingActionId } from '../game/training.ts'
 import {
   advanceBatchRoundTick,
+  affordableNewRoundsForPlayer,
   affordableRoundsForPlayer,
   BATCH_TICK_MS,
   batchConfigFor,
+  cancelUnfinishedTraining,
   cardDisplayCA,
   createBatchRun,
   eligibleBatchPlayers,
@@ -62,6 +64,7 @@ import {
   resolveEffectiveBatchPoints,
   shouldAutoRecycleCard,
   syncActiveRoundClock,
+  unfinishedTrainingSnapshot,
   type BatchListFilter,
   type BatchQueueEntry,
   type BatchRunState,
@@ -98,7 +101,7 @@ import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
 import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
-import { fetchFriendlyTeam, flushOnlineNow, isOnlineMode } from '../online.ts'
+import { cancelBatchUnfinishedOnline, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
@@ -168,7 +171,7 @@ import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
 import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner } from './screens/shell.ts'
-import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderTraining } from './screens/training.ts'
+import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining } from './screens/training.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
 import { returnToChallengeAfterWin } from './match-completion.ts'
@@ -426,6 +429,7 @@ function render(): void {
     ${renderAccountOverlay()}
     ${renderAutoStrategyOverlay()}
     ${renderBatchBookOverlay()}
+    ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
     ${renderNotice()}
@@ -1235,7 +1239,7 @@ let autoTrainTimer: number | null = null
  */
 function syncAutoTraining(): void {
   const id = ui.trainingPlayerId
-  const active = !trainingStartPending && !cardActionPending && ui.batchRun?.status !== 'running' && ui.screen === 'training' && !!id && autoTrainingConfig(game, id).autopilot === true && autoTrainingRunnable(game, id)
+  const active = !trainingStartPending && !cardActionPending && !ui.batchStartConfirm && ui.batchRun?.status !== 'running' && ui.screen === 'training' && !!id && autoTrainingConfig(game, id).autopilot === true && autoTrainingRunnable(game, id)
   if (!active) {
     if (autoTrainTimer !== null) window.clearTimeout(autoTrainTimer)
     autoTrainTimer = null
@@ -1285,6 +1289,7 @@ function clearBatchState(resetConfigs = false): void {
   batchAsyncBusy = false
   batchActiveRoundPoints = 0
   ui.batchRun = null
+  ui.batchStartConfirm = null
   ui.batchBookPlayerId = null
   if (resetConfigs) ui.batchPlayerConfigs = {}
 }
@@ -1561,7 +1566,17 @@ function syncBatchTraining(): void {
   }, BATCH_TICK_MS)
 }
 
-function startBatchTraining(): void {
+function makeBatchRun(runId: number) {
+  return createBatchRun(game, ui.batchPlayerConfigs, ui.batchRecycleRule, serverNow(), {
+    runId,
+    bookKeysFor: (id) => {
+      const player = game.roster.find((item) => item.id === id)
+      return player ? filterTrainingBookIds(player, trainingBookLoadout(game, id)) : []
+    },
+  })
+}
+
+async function startBatchTraining(): Promise<void> {
   if (sharedActionUnavailable()) {
     showNotice('联机连接已断开，请先重新连接服务器')
     return
@@ -1570,24 +1585,74 @@ function startBatchTraining(): void {
     showNotice('当前已有批量培养任务，请先继续或停止。')
     return
   }
-  const now = serverNow()
-  const created = createBatchRun(game, ui.batchPlayerConfigs, ui.batchRecycleRule, now, {
-    runId: ++batchRunSeq,
-    bookKeysFor: (id) => {
-      const player = game.roster.find((item) => item.id === id)
-      return player ? filterTrainingBookIds(player, trainingBookLoadout(game, id)) : []
-    },
-  })
-  if (!created.ok) {
-    showNotice(created.error)
+  const initial = makeBatchRun(batchRunSeq + 1)
+  if (!initial.ok) { showNotice(initial.error); return }
+  trainingStartPending = true
+  syncAutoTraining()
+  render()
+  try {
+    if (isOnlineMode()) await prepareBatchTrainingOnline()
+    else if (sharedActionUnavailable()) throw new Error('联机连接已断开，请先重新连接服务器')
+    const created = makeBatchRun(batchRunSeq + 1)
+    if (!created.ok) throw new Error(created.error)
+    const sessions = unfinishedTrainingSnapshot(game)
+    ui.batchStartConfirm = {
+      sessions,
+      labels: sessions.map(({ playerId }) => ({
+        name: game.roster.find((player) => player.id === playerId)?.name ?? game.training[playerId]?.candidate?.name ?? playerId,
+        total: trainingActionsTotal(game.training[playerId]),
+      })),
+      revision: isOnlineMode() ? onlineState.revision : null,
+      selectedCount: created.run.entries.length,
+      rounds: created.run.entries.reduce((sum, entry) => sum + entry.estimatedRounds, 0),
+    }
+  } catch (error) {
+    ui.notice = error instanceof Error ? error.message : '无法确认培养状态，请重试。'
+  } finally {
+    trainingStartPending = false
+    render()
+  }
+}
+
+async function confirmBatchTraining(): Promise<void> {
+  const preview = ui.batchStartConfirm
+  if (!preview) return
+  if (sharedActionUnavailable() || (preview.revision === null) !== !isOnlineMode()) {
+    ui.batchStartConfirm = null
+    showNotice('联机状态已变化，请重新确认。')
     return
   }
-  ui.batchRun = created.run
-  ui.batchBookPlayerId = null
-  ui.notice = `已开始串行批量培养（${created.run.entries.length} 名球员），可随时暂停或展开查看明细。`
+  const created = makeBatchRun(batchRunSeq + 1)
+  if (!created.ok) { ui.batchStartConfirm = null; showNotice(created.error); return }
+  trainingStartPending = true
+  syncAutoTraining()
   render()
-  // 立即启动第一名球员，无需多等一个空拍。
-  void stepBatchRun()
+  let started = false
+  try {
+    if (preview.revision !== null) {
+      await cancelBatchUnfinishedOnline(preview.sessions, preview.revision)
+    } else {
+      const result = commitOfflineTransaction(() => cancelUnfinishedTraining(game, preview.sessions))
+      if (!result.ok) throw new Error(result.error ?? '终止培养失败')
+    }
+    if (ui.batchStartConfirm !== preview) return
+    if (unfinishedTrainingSnapshot(game).length) throw new Error('仍有未完成的培养，请重新确认。')
+    const fresh = makeBatchRun(batchRunSeq + 1)
+    if (!fresh.ok) throw new Error(fresh.error)
+    batchRunSeq++
+    ui.batchStartConfirm = null
+    ui.batchRun = fresh.run
+    ui.batchBookPlayerId = null
+    ui.notice = `已开始串行批量培养（${fresh.run.entries.length} 名球员），可随时暂停或展开查看明细。`
+    started = true
+  } catch (error) {
+    ui.batchStartConfirm = null
+    ui.notice = error instanceof Error ? error.message : '终止培养失败，请重新确认。'
+  } finally {
+    trainingStartPending = false
+    render()
+  }
+  if (started) void stepBatchRun()
 }
 
 function chooseEvent(optionId: string): void {
@@ -2678,7 +2743,7 @@ document.addEventListener('click', async (event) => {
       const next = { ...ui.batchPlayerConfigs }
       for (const player of eligibleBatchPlayers(game)) {
         const cur = batchConfigFor(next, player.id)
-        next[player.id] = { ...cur, selected: affordableRoundsForPlayer(game, player, now) > 0 }
+        next[player.id] = { ...cur, selected: affordableNewRoundsForPlayer(player, now) > 0 }
       }
       ui.batchPlayerConfigs = next
       render()
@@ -2727,7 +2792,14 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'batch-start':
-      startBatchTraining()
+      await startBatchTraining()
+      break
+    case 'batch-start-cancel':
+      ui.batchStartConfirm = null
+      render()
+      break
+    case 'batch-start-confirm':
+      await confirmBatchTraining()
       break
     case 'batch-pause':
       pauseBatchRun('已手动暂停')

@@ -24,7 +24,7 @@ import { upgradeTrainingBookKeys } from '../../game/legend-books.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
 import { youthBadge } from '../components.ts'
 import {
-  affordableRoundsForPlayer,
+  affordableNewRoundsForPlayer,
   BATCH_RECYCLE_PRESETS,
   BATCH_ROUND_OPTIONS,
   batchConfigFor,
@@ -283,7 +283,7 @@ function batchSetupPanel(): string {
   const rows = players.map((player) => {
     const cfg = batchConfigFor(ui.batchPlayerConfigs, player.id)
     const energy = currentEnergy(player, now)
-    const affordable = affordableRoundsForPlayer(game, player, now)
+    const affordable = affordableNewRoundsForPlayer(player, now)
     const session = game.training[player.id]
     const candidate = game.candidates[player.id]
     const unfinished = hasUnfinishedTrainingSession(game, player.id)
@@ -337,7 +337,7 @@ function batchSetupPanel(): string {
     </tr>`
   }).join('')
 
-  const pointsNote = '<p class="hint pad">开始批量培养前，可在每名球员的「培养点」栏选档。只有新开一轮才扣点，进行中的培养沿用原档；余额不足会自动降档。</p>'
+  const pointsNote = '<p class="hint pad">开始批量培养前须确认终止全队未完成的培养；每名球员可单独选择培养点档位，余额不足会自动降档。</p>'
   const footerNote = youthCount > 0 ? `<p class="hint pad">另有 ${youthCount} 名青训在营学员需在青训页正式提拔后才可参与培养制卡。</p>` : ''
 
   return panel(
@@ -394,6 +394,32 @@ export function renderBatchBookOverlay(): string {
           <button type="button" class="btn primary" data-action="batch-books-close">${icon('check', 14)}完成</button>
         </div>
       </div>
+    </div>
+  </div>`
+}
+
+export function renderBatchStartConfirm(): string {
+  const preview = ui.batchStartConfirm
+  if (!preview) return ''
+  const count = preview.sessions.length
+  const rows = preview.sessions.map((session, index) => {
+    const label = preview.labels[index]
+    return `<li><b>${esc(label?.name ?? session.playerId)}</b> · ${session.action}/${label?.total ?? '?'}${session.pendingEventId ? ' · 待处理事件' : ''}</li>`
+  }).join('')
+  return `<div class="overlay" data-action="batch-start-cancel">
+    <div class="modal auto-modal" data-stop="true" role="dialog" aria-modal="true" aria-labelledby="batch-start-confirm-title">
+      <button type="button" class="modal-close" data-action="batch-start-cancel" aria-label="关闭">${icon('close', 16)}</button>
+      <div class="kicker">批量培养 · 开始前确认</div>
+      <h1 id="batch-start-confirm-title">确认开始批量培养？</h1>
+      <p>已选择 ${preview.selectedCount} 名球员，预计新开 ${preview.rounds} 次培养。</p>
+      ${count ? `<p><strong>开始前将终止全队 ${count} 个未完成的培养（包括未勾选的球员）：</strong></p>
+        <div class="batch-book-list"><ul>${rows}</ul></div>
+        <p class="hint">终止后培养进度无法恢复，已消耗的精力和培养点不退还。已完成的球员卡和技能书会保留。</p>`
+      : '<p class="hint">当前没有未完成的培养，可以直接开始。</p>'}
+      <div class="auto-modal-foot"><div class="auto-modal-actions">
+        <button type="button" class="btn ghost" data-action="batch-start-cancel">取消</button>
+        <button type="button" class="btn primary" data-action="batch-start-confirm">${count ? '确认终止并开始' : '确认开始'}</button>
+      </div></div>
     </div>
   </div>`
 }

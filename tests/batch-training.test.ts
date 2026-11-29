@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
 import { TRAINING_ENERGY_COST, trainingActionsTotal } from '../src/game/training.ts'
-import { keepTraining, setTrainingBookLoadout, startTrainingWithSupport } from '../src/game/actions.ts'
+import { autoTrainingConfig, keepTraining, setAutoTrainingConfig, setTrainingBookLoadout, startTrainingWithSupport } from '../src/game/actions.ts'
 import { cardsOf, equipCard, recyclePlayerCards, setCardRecycleLock } from '../src/game/cards.ts'
 import { currentEnergy } from '../src/game/energy.ts'
 import { basicSkillsFor } from '../src/game/data/skills.ts'
@@ -14,6 +14,7 @@ import {
   BATCH_ROUND_DURATION_MS,
   BATCH_TICK_MS,
   batchRunTotals,
+  cancelUnfinishedTraining,
   cardDisplayCA,
   createBatchRun,
   eligibleBatchPlayers,
@@ -22,12 +23,68 @@ import {
   resolveEffectiveBatchPoints,
   shouldAutoRecycleCard,
   syncActiveRoundClock,
+  unfinishedTrainingSnapshot,
   type BatchPlayerConfig,
 } from '../src/game/batch-training.ts'
-import { renderBatchBookOverlay, renderBatchProgressBar, renderTraining } from '../src/ui/screens/training.ts'
+import { renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining } from '../src/ui/screens/training.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
 
 describe('串行批量培养核心逻辑', () => {
+  it('确认后仅终止全队未完成培养，保留已完成卡、精力、培养点和技能书', () => {
+    const g = createWorldGame(2190)
+    const [first, second, finished] = g.roster
+    g.trainingPoints = 30
+    g.legendBooks = [{ id: 'lg_drill_master', tier: 'rainbow' }]
+    expect(startTrainingWithSupport(g, first.id, 11, [], 10, false).ok).toBe(true)
+    expect(startTrainingWithSupport(g, second.id, 12, [], 10, false).ok).toBe(true)
+    expect(startTrainingWithSupport(g, finished.id, 13, [], 0, false).ok).toBe(true)
+    const created = createBatchRun(g, { [finished.id]: { selected: true, rounds: 1, points: 0 } }, { enabled: false, maxCa: 500 }, Date.now(), { roundDurationMs: 200 })
+    if (!created.ok) throw new Error(created.error)
+    created.run.entries[0].status = 'running'
+    expect(advanceBatchRoundTick(g, created.run, 200, false).completedRound).toBe(true)
+    const cardId = g.training[finished.id].cardId!
+    const done = structuredClone(g.training[finished.id])
+    const points = g.trainingPoints
+    const energy = g.roster.map(player => player.energy)
+    const books = structuredClone(g.legendBooks)
+    setAutoTrainingConfig(g, first.id, { autopilot: true })
+    const snapshot = unfinishedTrainingSnapshot(g)
+    expect(snapshot.map(item => item.playerId).sort()).toEqual([first.id, second.id].sort())
+
+    const stale = structuredClone(snapshot)
+    g.training[first.id].action++
+    expect(cancelUnfinishedTraining(g, stale)).toMatchObject({ ok: false, error: expect.stringContaining('已变化') })
+    expect(g.training[first.id]).toBeTruthy()
+    expect(g.training[second.id]).toBeTruthy()
+    g.training[first.id].action--
+    expect(cancelUnfinishedTraining(g, snapshot)).toEqual({ ok: true })
+    expect(unfinishedTrainingSnapshot(g)).toEqual([])
+    expect(g.training[first.id]).toBeUndefined()
+    expect(g.training[second.id]).toBeUndefined()
+    expect(g.training[finished.id]).toEqual(done)
+    expect(g.candidates[finished.id]).toBeTruthy()
+    expect(cardsOf(g).some(card => card.id === cardId)).toBe(true)
+    expect(g.trainingPoints).toBe(points)
+    expect(g.roster.map(player => player.energy)).toEqual(energy)
+    expect(g.legendBooks).toEqual(books)
+    expect(autoTrainingConfig(g, first.id).autopilot).toBe(false)
+  })
+
+  it('待终止的旧培养不计入新批量预计次数和培养点', () => {
+    const g = createWorldGame(2191)
+    const player = g.roster[0]
+    player.energy = 60
+    player.energyAt = Date.now()
+    expect(startTrainingWithSupport(g, player.id, 50, [], 0, false).ok).toBe(true)
+    const config = { [player.id]: { selected: true, rounds: 'max' as const, points: 10 as const } }
+    expect(estimateBatchPlan(g, config, Date.now())).toMatchObject({ estimatedRounds: 1, estimatedPoints: 10 })
+    player.energy = 0
+    player.energyAt = Date.now()
+    const result = createBatchRun(g, config, { enabled: false, maxCa: 500 }, Date.now())
+    expect(result.ok).toBe(false)
+    expect(g.training[player.id]).toBeTruthy()
+  })
+
   it('排除未提拔青训学员，并准确估算全选最大次数与自定义次数', () => {
     const g = createWorldGame(2026)
     const now = Date.now()
@@ -316,6 +373,7 @@ describe('批量培养界面渲染', () => {
     setGame(originalGame)
     ui.trainingPlayerId = null
     ui.batchRun = null
+    ui.batchStartConfirm = null
     ui.batchBookPlayerId = null
     ui.batchPlayerConfigs = {}
     ui.batchRecycleRule = { enabled: false, maxCa: 500 }
@@ -344,7 +402,7 @@ describe('批量培养界面渲染', () => {
     expect(html).toContain('CA &lt; 500')
     expect(html).toContain(`data-batch-rounds="${p1.id}"`)
     expect(html).toMatch(new RegExp(`data-batch-points="${p1.id}"[^>]*>[^]*?<option value="10" selected>10 点</option>`))
-    expect(html).toContain('进行中的培养沿用原档；余额不足会自动降档。')
+    expect(html).toContain('开始批量培养前须确认终止全队未完成的培养')
     expect(html).toContain(`data-action="batch-books-open" data-player="${p1.id}"`)
 
     // 打开某球员的独立技能书配置弹窗
@@ -354,6 +412,28 @@ describe('批量培养界面渲染', () => {
     expect(modal).toContain('若抽到已装备的技能书，会优先尝试学习')
     expect(modal).toContain(p1.name)
     expect(modal).toContain('data-batch-book-toggle="lg_drill_master:rainbow"')
+  })
+
+  it('开始确认列出所有未完成培养并明确取消、不可恢复和不退还', () => {
+    const g = createWorldGame(2192)
+    setGame(g)
+    expect(startTrainingWithSupport(g, g.roster[0].id, 10, [], 0, false).ok).toBe(true)
+    expect(startTrainingWithSupport(g, g.roster[1].id, 11, [], 0, false).ok).toBe(true)
+    const sessions = unfinishedTrainingSnapshot(g)
+    ui.batchStartConfirm = {
+      sessions, revision: 3, selectedCount: 1, rounds: 2,
+      labels: sessions.map(({ playerId }) => ({ name: g.roster.find(p => p.id === playerId)!.name, total: 40 })),
+    }
+    const html = renderBatchStartConfirm()
+    expect(html).toContain('包括未勾选的球员')
+    expect(html).toContain('已消耗的精力和培养点不退还')
+    expect(html).toContain('已完成的球员卡和技能书会保留')
+    expect(html).toContain(g.roster[0].name)
+    expect(html).toContain(g.roster[1].name)
+    expect(html).toContain('data-action="batch-start-cancel"')
+    expect(html).toContain('data-action="batch-start-confirm"')
+    ui.batchStartConfirm.sessions = []
+    expect(renderBatchStartConfirm()).toContain('当前没有未完成的培养')
   })
 
   it('进度条默认收起为小进度条，展开后可查看已养好、培养中与排队中明细', () => {

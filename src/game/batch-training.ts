@@ -3,7 +3,7 @@ import { caOf } from './ca.ts'
 import { currentEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
 import { TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, trainingActionsTotal } from './training.ts'
-import { autoTrainingStep, trainingBookLoadout } from './actions.ts'
+import { autoTrainingConfig, autoTrainingStep, trainingBookLoadout } from './actions.ts'
 
 /** 每培养好一名球员的一轮需要等待的串行时长（毫秒），非瞬间完成。 */
 export const BATCH_ROUND_DURATION_MS = 4000
@@ -126,14 +126,63 @@ export function hasUnfinishedTrainingSession(game: GameState, playerId: string):
   return !!session && !session.completed && !game.candidates[playerId]
 }
 
-/** 当前精力（加上未完成的进行中培养）最多可完成的轮次。 */
+/** 开始新批量前会终止旧培养，预计次数只计算当前精力能新开的轮次。 */
+export function affordableNewRoundsForPlayer(player: Player, now: number): number {
+  return Math.floor(Math.max(0, currentEnergy(player, now)) / TRAINING_ENERGY_COST)
+}
+
+/** 包括未完成培养，用于支持接续已有课程的 Agent 接口。 */
 export function affordableRoundsForPlayer(game: GameState, player: Player, now: number): number {
-  const energyRounds = Math.floor(Math.max(0, currentEnergy(player, now)) / TRAINING_ENERGY_COST)
-  return energyRounds + (hasUnfinishedTrainingSession(game, player.id) ? 1 : 0)
+  return affordableNewRoundsForPlayer(player, now) + (hasUnfinishedTrainingSession(game, player.id) ? 1 : 0)
+}
+
+/** 确认窗口展示的未完成培养快照，用于防止误终止确认后新开的培养。 */
+export type BatchUnfinishedTraining = {
+  playerId: string
+  seed: number | null
+  startedAt: number | null
+  action: number
+  pendingEventId: string | null
+}
+
+export function unfinishedTrainingSnapshot(game: GameState): BatchUnfinishedTraining[] {
+  return Object.entries(game.training ?? {})
+    .filter(([, session]) => !!session && !session.completed)
+    .map(([playerId, session]) => ({
+      playerId,
+      seed: session.seed ?? null,
+      startedAt: session.startedAt ?? null,
+      action: session.action,
+      pendingEventId: session.pendingEventId ?? null,
+    }))
+    .sort((a, b) => a.playerId.localeCompare(b.playerId))
+}
+
+/** 只终止确认过且仍完全匹配的未完成培养；完成的结果和库存卡一律保留。 */
+export function cancelUnfinishedTraining(game: GameState, expected: unknown): { ok: boolean; error?: string } {
+  if (!Array.isArray(expected) || expected.some((item) => !item || typeof item !== 'object' || Array.isArray(item) ||
+      typeof item.playerId !== 'string' || (typeof item.seed !== 'number' && item.seed !== null) ||
+      (typeof item.startedAt !== 'number' && item.startedAt !== null) || !Number.isSafeInteger(item.action) ||
+      (typeof item.pendingEventId !== 'string' && item.pendingEventId !== null))) {
+    return { ok: false, error: '培养确认清单无效，请重新确认。' }
+  }
+  const actual = unfinishedTrainingSnapshot(game)
+  const confirmed = expected.map(({ playerId, seed, startedAt, action, pendingEventId }) => ({ playerId, seed, startedAt, action, pendingEventId }))
+    .sort((a, b) => a.playerId.localeCompare(b.playerId))
+  if (JSON.stringify(actual) !== JSON.stringify(confirmed)) return { ok: false, error: '培养状态已变化，请重新确认。' }
+  if (actual.some(({ playerId }) => !!game.candidates?.[playerId])) {
+    return { ok: false, error: '培养结果状态异常，请先检查单人培养结果后再开始批量培养。' }
+  }
+  for (const { playerId } of actual) {
+    const config = autoTrainingConfig(game, playerId)
+    if (config.autopilot) game.trainingAutoByPlayer = { ...(game.trainingAutoByPlayer ?? {}), [playerId]: { ...config, autopilot: false } }
+    delete game.training[playerId]
+  }
+  return { ok: true }
 }
 
 export function plannedRoundsEstimate(game: GameState, player: Player, setting: BatchRoundsSetting, now: number): number {
-  const affordable = affordableRoundsForPlayer(game, player, now)
+  const affordable = affordableNewRoundsForPlayer(player, now)
   if (setting === 'max') return affordable
   return Math.min(setting, affordable)
 }
@@ -165,9 +214,7 @@ export function estimateBatchPlan(
     const rounds = plannedRoundsEstimate(game, player, cfg.rounds, now)
     if (rounds > 0) trainablePlayerCount += 1
     estimatedRounds += rounds
-    // 若已有进行中的培养，第 1 轮不再重复扣点。
-    const paidRounds = hasUnfinishedTrainingSession(game, player.id) ? Math.max(0, rounds - 1) : rounds
-    estimatedPoints += paidRounds * cfg.points
+    estimatedPoints += rounds * cfg.points
   }
   return { selectedCount, trainablePlayerCount, estimatedRounds, estimatedPoints }
 }
@@ -221,7 +268,7 @@ export function createBatchRun(
   const entries: BatchQueueEntry[] = selected.map((player) => {
     const cfg = batchConfigFor(configs, player.id)
     const planned = normalizeBatchRounds(cfg.rounds)
-    const affordable = affordableRoundsForPlayer(game, player, now)
+    const affordable = affordableNewRoundsForPlayer(player, now)
     const est = planned === 'max' ? affordable : Math.min(planned, affordable)
     const books = options?.bookKeysFor ? options.bookKeysFor(player.id) : trainingBookLoadout(game, player.id)
     return {

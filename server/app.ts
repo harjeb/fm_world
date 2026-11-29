@@ -79,6 +79,7 @@ import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/mark
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
 import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
+import { cancelUnfinishedTraining } from '../src/game/batch-training.ts'
 import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch } from '../src/game/season-cup-rewards.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { clubCeilingBonus, ensureCupCeilingClaims } from '../src/game/cup-rewards.ts'
@@ -4725,7 +4726,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
-    if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/shop/buy', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
+    if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       advanceAccount(account)
@@ -4748,6 +4749,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else if (url.pathname === '/api/cards/rename') {
         if (typeof body.cardId !== 'string' || !body.cardId || typeof body.name !== 'string') return json(res, 400, { error: '球员卡或名称无效' })
         outcome = renameCard(game, body.cardId, body.name)
+      } else if (url.pathname === '/api/training/cancel-unfinished') {
+        if (!Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '培养确认版本无效，请重新确认。' })
+        if (Number(body.baseRevision) > account.revision || Number(body.baseRevision) < (account.lastUserRevision ?? account.revision)) {
+          await sendJson(409, { error: '培养状态已变化，请重新确认。', revision: account.revision, game: publicGame(account) }, true)
+          return
+        }
+        outcome = cancelUnfinishedTraining(game, body.sessions)
+        if (!outcome.ok) {
+          await sendJson(outcome.error?.includes('已变化') ? 409 : 400, { ...outcome, revision: account.revision, game: publicGame(account) }, true)
+          return
+        }
+        if (Array.isArray(body.sessions) && body.sessions.length === 0) {
+          await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+          return
+        }
       } else if (url.pathname === '/api/shop/buy') {
         if (typeof body.skillId !== 'string' || !body.skillId) return json(res, 400, { error: '技能书 ID 无效' })
         outcome = buyShopBook(game, body.skillId)

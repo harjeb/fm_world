@@ -1383,33 +1383,68 @@ export async function startTrainingOnline(playerId: string, bookKeys: string[], 
   return protectedGameAction('/api/training/start', { playerId, bookKeys, points })
 }
 
+/** 确认窗口必须预览服务器最新的全部培养，而不是只看页面里的缓存。 */
+export async function prepareBatchTrainingOnline(): Promise<void> {
+  const epoch = sessionEpoch
+  await syncBatchTrainingOnline(epoch, () => true)
+  const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
+  if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化，请重新操作。')
+  if (saving || pendingGame || onlineState.error || !current.game || !Number.isSafeInteger(current.revision) || current.revision < onlineState.revision) {
+    throw new Error('培养状态正在变化，请重新确认。')
+  }
+  hydrateOnlineGame(current.game)
+  onlineState.revision = current.revision
+  onlineState.lastSync = Date.now()
+  noteSyncedGame(current.game)
+  remoteGameHandler?.(current.game)
+  notify()
+}
+
+/** 只终止确认窗口展示过的服务器培养；版本或清单变化时不执行。 */
+export async function cancelBatchUnfinishedOnline(
+  sessions: import('./game/batch-training.ts').BatchUnfinishedTraining[], baseRevision: number,
+): Promise<GameState> {
+  return protectedGameAction('/api/training/cancel-unfinished', { sessions, baseRevision })
+}
+
 export async function startBatchTrainingRoundOnline(
   playerId: string, bookKeys: string[], points: number, canStart: () => boolean,
 ): Promise<'started' | 'resumed'> {
   const epoch = sessionEpoch
   await syncBatchTrainingOnline(epoch, canStart)
-  const inProgress = (current: GameState) => current.training[playerId] && !current.training[playerId].completed && !current.candidates[playerId]
-  if (syncedGame && inProgress(syncedGame)) return 'resumed'
+  const inProgress = (current: GameState) => current.training?.[playerId] && !current.training[playerId].completed && !current.candidates?.[playerId]
+  if (syncedGame && inProgress(syncedGame)) {
+    // flush 后的同步快照可能不是页面当前对象，必须先交给页面，才能从已有进度继续。
+    remoteGameHandler?.(syncedGame)
+    return 'resumed'
+  }
   const baseRevision = onlineState.revision
   try {
     await submitGameAction('/api/training/start', { playerId, bookKeys, points, baseRevision }, ACTION_TIMEOUT_MS)
     return 'started'
   } catch (error) {
     const uncertain = interruptedRequest(error)
-    if (!uncertain && !(error instanceof HttpError && error.status === 409)) throw error
-    // POST 可能已扣点成功，只查权威状态，不自动发第二次开训请求。
+    const alreadyTraining = error instanceof HttpError && error.status === 400 && error.message === '该球员已有一轮培养'
+    if (!uncertain && !alreadyTraining && !(error instanceof HttpError && error.status === 409)) throw error
+    // POST 可能已扣点成功，或服务器已有本地未见到的培养；只恢复权威状态，不重复开训。
+    const applyCurrent = (current: { game: GameState; revision: number }): boolean => {
+      if (epoch !== sessionEpoch || !isOnlineMode() || saving || pendingGame || !current.game ||
+          !Number.isSafeInteger(current.revision) || current.revision < onlineState.revision) return false
+      hydrateOnlineGame(current.game)
+      onlineState.revision = current.revision
+      onlineState.lastSync = Date.now()
+      noteSyncedGame(current.game)
+      remoteGameHandler?.(current.game)
+      notify()
+      return !!inProgress(current.game)
+    }
     try {
+      // 400 响应通常已携带拒绝开训时的存档；旧服务端或过期响应再主动读取。
+      if (alreadyTraining && error instanceof HttpError && error.payload?.game &&
+          typeof error.payload.revision === 'number' &&
+          applyCurrent({ game: error.payload.game as GameState, revision: error.payload.revision })) return 'resumed'
       const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
-      if (epoch === sessionEpoch && isOnlineMode() && !saving && !pendingGame && current.game &&
-          Number.isSafeInteger(current.revision) && current.revision >= onlineState.revision) {
-        hydrateOnlineGame(current.game)
-        onlineState.revision = current.revision
-        onlineState.lastSync = Date.now()
-        noteSyncedGame(current.game)
-        remoteGameHandler?.(current.game)
-        notify()
-        if (inProgress(current.game)) return uncertain ? 'started' : 'resumed'
-      }
+      if (applyCurrent(current)) return uncertain ? 'started' : 'resumed'
     } catch { /* 结果未确认，保留队列供玩家稍后继续。 */ }
     if (uncertain) throw new Error('服务器开训结果尚未确认，请稍后点「继续」。')
     throw error

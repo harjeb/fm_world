@@ -35,6 +35,7 @@ function pendingBookRound() {
 describe('Agent 批量培养', () => {
   it('接续原轮、不重复扣费，优先学习低成功率的装备书，并跳过缺少精力的球员', () => {
     const { game, player, other, book } = pendingBookRound()
+    player.energy = 0 // Agent 仍可接续已扣过精力的旧轮，不受页面新批量确认流程影响。
     const energy = player.energy
     other.energy = 0
     other.energyAt = now
