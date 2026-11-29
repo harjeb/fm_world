@@ -255,10 +255,11 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     all: z.boolean().optional().describe('传 true 一键领取当前所有已达成且有奖励的未领成就'),
   }, (args) => action('claim_achievement', args))
 
-  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训：设置位置与能力方向、招募、临时征召、返回、正式提拔或解约。正式提拔永久停止基础成长；解约不返资源。', {
+  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。buy_guidance 消耗商店碎片，为指定在营球员兑换并立即使用指导；商品见 get_state.shop.youthGuidance。正式提拔永久停止基础成长；解约不返资源。', {
     youth: z.object({
-      action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release']),
+      action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'buy_guidance']),
       playerId: z.string().optional(),
+      guidanceId: z.enum(['advanced', 'elite']).optional().describe('buy_guidance 时必填：高级或特级指导'),
       position: z.enum(['GK', 'DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR', 'ST']).optional(),
       plan: z.object({
         position: z.enum(['GK', 'DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR', 'ST']),

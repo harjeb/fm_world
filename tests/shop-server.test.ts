@@ -133,5 +133,32 @@ describe('联机服务器商店与巅峰点数补发', () => {
     expect(agentBought.ok).toBe(true)
     expect(agentBought.game.shop.points).toBe(expectedPts - 2 * SHOP_BOOK_PRICE)
     expect(agentBought.game.shop.catalog[1].owned).toBe(true)
+    expect(agentBought.game.shop.youthGuidance).toMatchObject([{ id: 'advanced', price: 100 }, { id: 'elite', price: 200 }])
+
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    const load = async () => await (await fetch(`${restarted.base}/api/game`, { headers })).json() as { game: Record<string, any>; revision: number }
+    const current = await load()
+    const playerId = current.game.youth.members[0].player.id
+    const buy = () => fetch(`${restarted.base}/api/youth/action`, {
+      method: 'POST', headers, body: JSON.stringify({ action: 'buy_guidance', guidanceId: 'elite', playerId, baseRevision: current.revision }),
+    })
+    const concurrent = await Promise.all([buy(), buy()])
+    expect(concurrent.map(r => r.status).sort()).toEqual([200, 409])
+    const afterGuidance = await load()
+    expect(afterGuidance.game.youth.members[0].guidance).toEqual({ elite: true })
+    expect(afterGuidance.game.shop.points).toBe(expectedPts - 2 * SHOP_BOOK_PRICE - 200)
+
+    // 普通存档不能篡改已应用的指导或碎片余额。
+    const forgedGuidance = structuredClone(afterGuidance.game)
+    delete forgedGuidance.youth.members[0].guidance
+    forgedGuidance.youth.members[1].guidance = { elite: true }
+    forgedGuidance.shop.points = expectedPts
+    expect((await fetch(`${restarted.base}/api/game`, {
+      method: 'PUT', headers, body: JSON.stringify({ game: forgedGuidance, baseRevision: afterGuidance.revision }),
+    })).status).toBe(200)
+    const saved = await load()
+    expect(saved.game.youth.members[0].guidance).toEqual({ elite: true })
+    expect(saved.game.youth.members[1].guidance).toBeUndefined()
+    expect(saved.game.shop.points).toBe(afterGuidance.game.shop.points)
   })
 })

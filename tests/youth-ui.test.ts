@@ -116,6 +116,33 @@ it('阵容锁定时说明名单按钮不可用的原因，培养方向仍可保�
   }
 })
 
+it('商店显示 100 / 200 碎片指导，且过滤已兑换该指导或到期的球员', async () => {
+  const { setGame } = await import('../src/ui/state.ts')
+  const { renderShop } = await import('../src/ui/screens/shop.ts')
+  const { renderYouth } = await import('../src/ui/screens/youth.ts')
+  const now = Date.now()
+  const game = createWorldGame(8091)
+  ensureYouth(game, now)
+  game.shop!.points = 300
+  const [guided, expired, available] = game.youth!.members
+  guided.guidance = { advancedAt: now }
+  expired.endsAt = now
+  setGame(game)
+  const html = renderShop()
+  const advanced = html.split('data-shop-guidance="advanced"')[1].split('</article>')[0]
+  const elite = html.split('data-shop-guidance="elite"')[1].split('</article>')[0]
+  expect(advanced).toContain('青训高级指导')
+  expect(advanced).toContain('<b>100</b> 碎片')
+  expect(advanced).toContain('成长速度 ×3')
+  expect(advanced).not.toContain(guided.player.id)
+  expect(elite).toContain('青训特级指导')
+  expect(elite).toContain('<b>200</b> 碎片')
+  expect(elite).toContain(guided.player.id)
+  expect(advanced).toContain(available.player.id)
+  expect(elite).not.toContain(expired.player.id)
+  expect(renderYouth()).toContain('高级指导 · ×3')
+})
+
 it('MCP exposes youth actions with typed position/focus and forwards them to the authoritative endpoint', async () => {
   const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json' } }))
   vi.stubGlobal('fetch', fetchMock)
@@ -129,6 +156,10 @@ it('MCP exposes youth actions with typed position/focus and forwards them to the
     expect(result.isError).toBeFalsy()
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(JSON.parse(String(init.body))).toEqual({ action: 'youth_action', youth })
+    const purchase = { action: 'buy_guidance', playerId: 'academy-test', guidanceId: 'elite' }
+    expect((await client.callTool({ name: 'youth_action', arguments: { youth: purchase } })).isError).toBeFalsy()
+    const [, buy] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(buy.body))).toEqual({ action: 'youth_action', youth: purchase })
   } finally {
     await client.close()
     await server.close()

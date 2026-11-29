@@ -165,7 +165,8 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 `state.youth` 提供在营名单、当前能力星级 `abilityStars`、潜力星级 `potentialStars`（0–5，支持半星）、培养方向、近期成长记录和本期候选人；不公开精确 CA 或青训上限。星级为固定青训基础能力尺度，不随一线队换卡变化。`roster[].youthOrigin` 是永久青训出身标记。
 
 - `youth_action` — 参数放在 `youth` 对象内：
-  - `action`: `plan`（培养方向）、`recruit_position`（下期重点招募位置）、`sign`（免费签入）、`call_up`（临时征召）、`return`（返回青训营）、`promote`（正式提拔）、`release`（青训解约）。
+  - `action`: `plan`（培养方向）、`recruit_position`（下期重点招募位置）、`sign`（免费签入）、`call_up`（临时征召）、`return`（返回青训营）、`promote`（正式提拔）、`release`（青训解约）、`buy_guidance`（兑换青训指导）。
+  - `buy_guidance` 额外传 `guidanceId`：`advanced`（100 碎片，之后成长速度 ×3）或 `elite`（200 碎片，留营到期必达潜力上限）。商品见 `state.shop.youthGuidance`；碎片使用 `state.shop.points` 余额，兑换后立即应用于指定的在营球员，每人每种限一次。
   - `playerId`: 除 `recruit_position` 外必填，来自 `state.youth.members` 或候选人。
   - `plan`: `plan` 操作必填，包含 `position` 与 `focus`。
   - `position`: 细分位置 `GK/DL/DC/DR/WBL/WBR/DM/ML/MC/MR/AML/AMC/AMR/ST`；`recruit_position` 在 `youth.position` 传入。

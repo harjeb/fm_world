@@ -2538,6 +2538,8 @@ circle.pm-5 { fill: var(--h6); }
 .shop-effect { color: var(--text); font-size: 12.5px; line-height: 1.45; }
 .shop-meta { margin: 0; }
 .shop-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); }
+.shop-guidance-target { display: grid; gap: 4px; flex: 1; min-width: 0; font-size: 12px; }
+.shop-guidance-target select { width: 100%; min-width: 0; }
 .pad-grid { padding: 0 12px 12px; }
 .sub-head { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--text-2); }
 @media (max-width: 840px) {

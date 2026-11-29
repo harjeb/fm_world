@@ -5,8 +5,9 @@ import { SQUAD_LIMIT } from './market.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
 import { lineupLockState } from './season.ts'
+import { buyYouthGuidance, type YouthGuidanceId } from './youth-guidance.ts'
 
-export type YouthAction = { action: 'plan' | 'recruit_position' | 'sign' | 'call_up' | 'return' | 'promote' | 'release'; playerId?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS }
+export type YouthAction = { action: 'plan' | 'recruit_position' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'buy_guidance'; playerId?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId }
 export type YouthOutcome = { ok: boolean; error?: string }
 const fail = (error: string): YouthOutcome => ({ ok: false, error })
 
@@ -14,6 +15,7 @@ const fail = (error: string): YouthOutcome => ({ ok: false, error })
 export function applyYouthAction(game: GameState, raw: unknown, now = Date.now(), locked = false): YouthOutcome {
   if (!raw || typeof raw !== 'object') return fail('青训操作无效')
   const body = raw as YouthAction
+  if (body.action === 'buy_guidance') return buyYouthGuidance(game, body.guidanceId, body.playerId, now)
   if (!['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release'].includes(body.action)) return fail('不支持的青训操作')
   settleYouth(game, now)
   const youth = game.youth!

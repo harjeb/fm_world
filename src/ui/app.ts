@@ -151,6 +151,7 @@ import { renderAchievements } from './screens/achievements.ts'
 import { achievementCeilingBonus, claimAchievement, claimAllAchievements } from '../game/achievements.ts'
 import { renderShop } from './screens/shop.ts'
 import { buyShopBook } from '../game/shop.ts'
+import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance.ts'
 import { SKILLS } from '../game/data/skills.ts'
 import { renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
 import { renderTransfer } from './screens/transfer.ts'
@@ -299,7 +300,7 @@ function go(screen: Screen): void {
   ui.detailPlayerId = null
   ui.lineupSlot = null
   ui.screen = screen
-  if (screen === 'youth' && !isOnlineMode() && !sharedActionUnavailable()) settleYouth(game, Date.now())
+  if ((screen === 'youth' || screen === 'shop') && !isOnlineMode() && !sharedActionUnavailable()) settleYouth(game, Date.now())
   if (screen === 'home') ui.newsDivision = null
   if (screen === 'season') ui.seasonRound = null
   if (screen === 'world' || screen === 'cups') void refreshPublicWorld()
@@ -1995,9 +1996,11 @@ document.addEventListener('click', async (event) => {
         focus: (card?.querySelector<HTMLSelectElement>('[data-youth-focus]')?.value ?? '') as YouthPlan['focus'],
       }
       if (kind === 'recruit_position') body.position = (document.querySelector<HTMLSelectElement>('#youth-recruit-position')?.value ?? '') as YouthAction['position']
-      if (kind === 'promote' && !window.confirm('正式提拔后，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。确定提拔？')) break
-      if (kind === 'release' && !window.confirm('解约不返金币、材料或球员卡，也不会补发新人。确定放弃这名青年？')) break
-      const messages: Record<YouthAction['action'], string> = { plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', release: '已解约。' }
+      const member = game.youth?.members.find(m => m.player.id === playerId)
+      const guidanceWarning = member?.guidance && (isOnlineMode() ? serverNow() : Date.now()) < member.endsAt ? ' 当前青训指导将终止，不退碎片。' : ''
+      if (kind === 'promote' && !window.confirm(`正式提拔后，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning} 确定提拔？`)) break
+      if (kind === 'release' && !window.confirm(`解约不返金币、材料或球员卡，也不会补发新人。${guidanceWarning} 确定放弃这名青年？`)) break
+      const messages: Record<YouthAction['action'], string> = { plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2015,6 +2018,35 @@ document.addEventListener('click', async (event) => {
         ui.notice = messages[kind]
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '青训操作失败，请刷新检查'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
+    case 'buy-youth-guidance': {
+      const guidanceId = actionEl.dataset.guidance
+      if (!isYouthGuidanceId(guidanceId)) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const playerId = document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)?.value
+      const member = game.youth?.members.find(m => m.player.id === playerId)
+      if (!member || !playerId) break
+      const { name, price } = YOUTH_GUIDANCE_OFFERS[guidanceId]
+      if (!window.confirm(`确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
+      const body: YouthAction = { action: 'buy_guidance', playerId, guidanceId }
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          ui.notice = '正在兑换青训指导，请稍候…'
+          render()
+          await youthActionOnline(body)
+        } else {
+          const result = commitOfflineTransaction(() => applyYouthAction(game, body))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = `「${member.player.name}」已获得${name}。`
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '青训指导兑换失败'
       } finally {
         cardActionPending = false
         render()

@@ -33,6 +33,8 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
       </div>
       <div class="youth-card-head-right">
         ${member.compensationId === YOUTH_DOWNTIME_COMPENSATION_ID ? tag('宕机补偿', 'gold') : ''}
+        ${member.guidance?.advancedAt !== undefined ? tag('高级指导 · ×3', 'info') : ''}
+        ${member.guidance?.elite ? tag('特级指导 · 到期满成长', 'gold') : ''}
         ${!candidate ? `<button type="button" class="btn small ghost" data-action="chat-share-youth" data-player="${esc(player.id)}" title="把这位青训小妖晒到全服聊天">${icon('chat', 12)}晒小妖</button>` : ''}
       </div>
     </header>
@@ -63,9 +65,9 @@ export function renderYouth(): string {
     : lineupLockState(game, now).locked ? '阵容已锁定，暂不能征召、下放、提拔或解约；仍可保存培养方向。' : ''
   const candidates = youth.intake.candidates.filter(m => !youth.intake.signed.includes(m.player.id))
   const called = youth.members.filter(m => m.calledUp).length
-  return `${pageHead({ kicker: 'YOUTH ACADEMY', title: '青训', sub: '发现苗子，塑造位置，培养属于俱乐部的未来。', banner: assetUrl('assets/banners/banner-youth.webp'), bannerPosition: '78% 58%', accent: '#4fd08a' })}
+  return `${pageHead({ kicker: 'YOUTH ACADEMY', title: '青训', sub: '发现苗子，塑造位置，培养属于俱乐部的未来。', actions: '<button class="btn ghost" data-nav="shop">前往商店兑换青训指导</button>', banner: assetUrl('assets/banners/banner-youth.webp'), bannerPosition: '78% 58%', accent: '#4fd08a' })}
     <div class="youth-overview"><div><span>在营人数</span><b>${youth.members.length}<small> / ${YOUTH_CAPACITY}</small></b></div><div><span>临时征召</span><b>${called}</b></div><div><span>本期可签</span><b>${youth.intake.period > 0 ? Math.max(0, YOUTH_INTAKE_KEEP - youth.intake.signed.length) : 0}</b></div><div><span>下一期招募</span><b class="youth-countdown">${duration(youthNextIntakeAt(game) - now)}</b></div></div>
-    ${panel('在营球员', `<p class="hint">按「位置＋重点能力」自动培养，每 24 小时结算一次，离线同样成长。修改方向从下个培养周期生效。星级为青训基础能力与潜力评价，潜力不保证完全兑现；18 岁所在赛季结束后停止成长。</p>${lockNotice ? `<p class="hint">${lockNotice}</p>` : ''}<div class="youth-grid">${youth.members.map(m => memberCard(m, now, !!lockNotice)).join('') || '<p class="hint">青训营暂无球员，等待下期招募。解约不会自动补发新人。</p>'}</div>`)}
+    ${panel('在营球员', `<p class="hint">按「位置＋重点能力」自动培养，每 24 小时结算一次，离线同样成长。修改方向从下个培养周期生效。星级为青训基础能力与潜力评价，18 岁所在赛季结束后停止成长。普通培养不保证兑现全部潜力；使用特级指导后，留营到期必达潜力上限。</p>${lockNotice ? `<p class="hint">${lockNotice}</p>` : ''}<div class="youth-grid">${youth.members.map(m => memberCard(m, now, !!lockNotice)).join('') || '<p class="hint">青训营暂无球员，等待下期招募。解约不会自动补发新人。</p>'}</div>`)}
     ${panel('本期招募', `${pendingYouthDowntimeCompensation(game) ? `<div class="banner gold">${icon('star', 16)}<b>服务器宕机补偿 · 下期青训保底 5★ 即战力</b><span>下期招募将额外保底出现 1 名 <b>17 岁 · 当前 4★ · 潜力 5★</b> 的即战力新星（位置严格按下方「下期重点寻找」生成，下赛季可直接征召上场），请在刷新前选好心仪位置。</span></div>` : ''}<div class="youth-recruit">${staffAvatar('youth-director', 40, '青训总监')}<label>下期重点寻找<select id="youth-recruit-position">${positionOptions(youth.recruitPosition)}</select></label><button class="btn" data-action="youth-recruit_position">保存招募方向</button></div><p class="hint">首次提供 6 名青年；之后每现实周提供 5 名候选人，可免费留下 2 人。至少一人符合重点位置；青训设施等级越高，越容易发现高潜力、五星黄金苗子与 14–15 岁年轻苗子。下期：${esc(date(youthNextIntakeAt(game)))}。</p><div class="youth-grid">${candidates.map(m => memberCard(m, now, false, true)).join('') || '<p class="hint">本期没有待签候选人。</p>'}</div>`)}
     ${panel('征召与提拔', `<div class="youth-rules"><p><b>临时征召</b>：进入一线队名单，可以踢正式比赛，仍继续青训成长；返回青训营不重置体能、伤病或停赛。不能制作、装备球员卡。</p><p><b>正式提拔</b>：免费转为正式球员，基础属性永久定型，之后使用现有培养卡体系。不可退回青训继续涨基础。</p><p><b>比赛成长</b>：联赛、正式杯赛的出场与表现影响本周期成长，每周期按开球顺序最多计入 90 分钟。友谊赛和可重复挑战不计；表现较差只降低成长效率，不扣已有属性。</p><p><b>合同与转会</b>：征召或提拔后工资 ${YOUTH_WAGE} 金币／联赛轮，在营不收工资。正式提拔满一周后才可转会；青训解约不返金币、材料或球员卡。</p></div>`)}
   `

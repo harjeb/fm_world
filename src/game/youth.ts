@@ -17,6 +17,7 @@ export const YOUTH_WEEK_MS = 7 * DAY_MS
 export const YOUTH_WAGE = 100
 /** Calibrated over the 1–5 remaining weekly seasons so academy prospects reliably approach potential before graduation. */
 export const YOUTH_BASE_GROWTH = 6.0
+export const YOUTH_ADVANCED_GUIDANCE_MULTIPLIER = 3
 /** 服务器宕机一次性青训补偿活动标识与数值配置（仅联机账号下一期招募生效一次）。 */
 export const YOUTH_DOWNTIME_COMPENSATION_ID = 'downtime-2026-11'
 export const YOUTH_DOWNTIME_COMPENSATION = {
@@ -55,6 +56,8 @@ export type YouthMember = {
   balanceVersion?: 2
   /** 特殊活动或补偿来源标识（如服务器宕机补偿），用于界面标记，不影响结算权限。 */
   compensationId?: string
+  /** 仅对该球员本次在营培养生效，高级指导按购买时间计算。 */
+  guidance?: { advancedAt?: number; elite?: true }
   player: Player
   initialCa: number
   ceiling: number
@@ -377,7 +380,9 @@ export function growYouthAttributes(player: Player, plan: YouthPlan, budget: num
     const available = keys.filter(key => player.baseAttrs[key] < attrLimit(key, gk))
     for (const key of available) weights[key] = (weights[key] ?? 0) + share / available.length
   }
-  const build = (amount: number): Attributes => Object.fromEntries(ALL_ATTRIBUTES.map(key => [key, Math.min(attrLimit(key, gk), player.baseAttrs[key] + attrStorage(key, amount * (weights[key] ?? 0), gk))])) as Attributes
+  const build = (amount: number): Attributes => Object.fromEntries(ALL_ATTRIBUTES.map(key => [
+    key, Math.max(player.baseAttrs[key], Math.min(attrLimit(key, gk), player.baseAttrs[key] + attrStorage(key, amount * (weights[key] ?? 0), gk))),
+  ])) as Attributes
   let lo = 0, hi = 1000
   for (let step = 0; step < 60; step++) {
     const mid = (lo + hi) / 2
@@ -388,6 +393,26 @@ export function growYouthAttributes(player: Player, plan: YouthPlan, budget: num
   player.attrs = { ...player.baseAttrs }
   return Math.max(0, youthCA(player) - before)
 }
+/** 到期兑现潜力，优先按培养方向分配；该方向点满后用其他可成长属性补足。 */
+function completeYouthPotential(player: Player, plan: YouthPlan, ceiling: number): void {
+  growYouthAttributes(player, plan, ceiling - youthCA(player), ceiling)
+  if (youthCA(player) >= ceiling - 1e-8) return
+
+  const gk = player.basePositions.GK > 0
+  const base = player.baseAttrs
+  const attrsAt = (fraction: number): Attributes => Object.fromEntries(ALL_ATTRIBUTES.map(key => [
+    key, base[key] + Math.max(0, attrLimit(key, gk) - base[key]) * fraction,
+  ])) as Attributes
+  let lo = 0, hi = 1
+  for (let step = 0; step < 60; step++) {
+    const mid = (lo + hi) / 2
+    if (caOf(attrsAt(mid), gk) <= ceiling) lo = mid
+    else hi = mid
+  }
+  player.baseAttrs = attrsAt(lo)
+  player.attrs = { ...player.baseAttrs }
+}
+
 function pendingOfficialMatch(game: GameState, from: number, to: number): boolean {
   if (game.activeMatch?.context.isLeague && game.activeMatch.startedAt >= from && game.activeMatch.startedAt < to) return true
   if (game.season.fixtures.some(f => f.isPlayer && !f.played && f.kickoffAt !== undefined && f.kickoffAt >= from && f.kickoffAt < to)) return true
@@ -416,10 +441,12 @@ export function settleYouth(game: GameState, now = Date.now()): boolean {
     // Age remains aligned with the club season, including offline catch-up.
     const age = Math.min(19, member.initialAge + Math.max(0, game.season.index - member.joinedSeason))
     if (player.age !== age) { player.age = age; changed = true }
+    const guaranteeDue = member.guidance?.elite === true && now >= member.endsAt
     for (let steps = 0; steps < 40 && member.settledAt < member.endsAt; steps++) {
       const from = member.settledAt
-      const to = Math.min(from + DAY_MS, member.endsAt)
-      if (to > now || pendingOfficialMatch(game, from, to)) break
+      // 到期保底不等尚未公布的比赛；旧档遇到超长未结算周期也在本次收尾。
+      const to = guaranteeDue && steps === 39 ? member.endsAt : Math.min(from + DAY_MS, member.endsAt)
+      if (to > now || (!guaranteeDue && pendingOfficialMatch(game, from, to))) break
       const plan = [...member.plans].reverse().find(p => p.at <= from)?.plan ?? member.plans[0].plan
       const stage = [...youth.facilities].reverse().find(f => f.at <= from)?.stage ?? 1
       const before = youthCA(player)
@@ -429,10 +456,14 @@ export function settleYouth(game: GameState, now = Date.now()): boolean {
       const trainingAge = 18 - Math.max(0, Math.ceil(daysRemaining / 7) - 1)
       const ageFactor = trainingAge >= 18 ? 1.45 : trainingAge >= 16 ? 1.18 : 1.0
       const match = youthMatchFactor(youth, player.id, from, to)
-      const budget = YOUTH_BASE_GROWTH * potentialScale * member.speed * ageFactor * (1 - 0.35 * progress) * youthDailyRoll(game.seed, player.id, member.growth.length, stage) * match.factor * (to - from) / DAY_MS
-      growYouthAttributes(player, plan, budget, member.ceiling)
+      const advancedAt = member.guidance?.advancedAt
+      const boostedMs = advancedAt === undefined ? 0 : Math.max(0, to - Math.max(from, advancedAt))
+      const growthDays = (to - from + (YOUTH_ADVANCED_GUIDANCE_MULTIPLIER - 1) * boostedMs) / DAY_MS
+      const budget = YOUTH_BASE_GROWTH * potentialScale * member.speed * ageFactor * (1 - 0.35 * progress) * youthDailyRoll(game.seed, player.id, member.growth.length, stage) * match.factor * growthDays
+      if (guaranteeDue && to === member.endsAt) completeYouthPotential(player, plan, member.ceiling)
+      else growYouthAttributes(player, plan, budget, member.ceiling)
       const coarse = DETAILED_TO_POSITION[plan.position]
-      const proficiency = Math.min(100, (player.baseDetailedPositions?.[plan.position] ?? 0) + 3 * (to - from) / DAY_MS)
+      const proficiency = Math.min(100, (player.baseDetailedPositions?.[plan.position] ?? 0) + 3 * growthDays)
       player.baseDetailedPositions = { ...player.baseDetailedPositions, [plan.position]: proficiency }
       player.detailedPositions = { ...player.baseDetailedPositions }
       player.basePositions[coarse] = Math.max(player.basePositions[coarse], proficiency)
@@ -476,6 +507,7 @@ export function shiftYouthClock(game: GameState, delta: number): void {
     member.enrolledAt -= delta
     member.settledAt -= delta
     member.endsAt -= delta
+    if (member.guidance?.advancedAt !== undefined) member.guidance.advancedAt -= delta
     for (const plan of member.plans) plan.at -= delta
     for (const growth of member.growth) growth.at -= delta
     if (!member.calledUp && member.player.recoveryAt !== undefined) member.player.recoveryAt -= delta
@@ -499,7 +531,7 @@ export function youthView(game: GameState, now = Date.now()) {
   if (!youth) return null
   const view = (member: YouthMember) => {
     const player = youthPlayer(game, member)
-    return { id: player.id, name: player.name, age: player.age, youthOrigin: player.youthOrigin, ...(member.compensationId ? { compensation: true } : {}), abilityStars: youthStars(youthCA(player)), potentialStars: youthStars(Math.max(youthCA(player), member.ceiling)), plan: member.plan, calledUp: member.calledUp, endsAt: member.endsAt, nextGrowthAt: member.settledAt < member.endsAt ? Math.min(member.settledAt + DAY_MS, member.endsAt) : null, completed: now >= member.endsAt, growth: member.growth.slice(-7).map(g => ({ at: g.at, abilityStars: youthStars(g.caAfter), improved: g.caAfter > g.caBefore + 1e-8, minutes: g.minutes, matchFactor: g.matchFactor, plan: g.plan })) }
+    return { id: player.id, name: player.name, age: player.age, youthOrigin: player.youthOrigin, ...(member.compensationId ? { compensation: true } : {}), abilityStars: youthStars(youthCA(player)), potentialStars: youthStars(Math.max(youthCA(player), member.ceiling)), plan: member.plan, calledUp: member.calledUp, ...(member.guidance ? { guidance: { advanced: member.guidance.advancedAt !== undefined, elite: member.guidance.elite === true } } : {}), endsAt: member.endsAt, nextGrowthAt: member.settledAt < member.endsAt ? Math.min(member.settledAt + DAY_MS, member.endsAt) : null, completed: now >= member.endsAt, growth: member.growth.slice(-7).map(g => ({ at: g.at, abilityStars: youthStars(g.caAfter), improved: g.caAfter > g.caBefore + 1e-8, minutes: g.minutes, matchFactor: g.matchFactor, plan: g.plan })) }
   }
   return { capacity: YOUTH_CAPACITY, wage: YOUTH_WAGE, pendingCompensation: pendingYouthDowntimeCompensation(game), members: youth.members.map(view), intake: { period: youth.intake.period, remaining: Math.max(0, YOUTH_INTAKE_KEEP - youth.intake.signed.length), nextAt: youthNextIntakeAt(game), candidates: youth.intake.candidates.filter(m => !youth.intake.signed.includes(m.player.id)).map(view) }, recruitPosition: youth.recruitPosition }
 }

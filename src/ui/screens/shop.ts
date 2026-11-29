@@ -17,6 +17,8 @@ import {
 } from '../../game/shop.ts'
 import type { TierId } from '../../game/types.ts'
 import { worldTierLabel } from '../../game/world.ts'
+import { YOUTH_GUIDANCE_OFFERS, youthGuidanceIssue, type YouthGuidanceId } from '../../game/youth-guidance.ts'
+import { isOnlineMode, serverNow } from '../../online.ts'
 import { assetUrl, bookArt, bookTitle, pageHead, panel, tag, tile } from '../components.ts'
 import { esc } from '../format.ts'
 import { icon } from '../icons.ts'
@@ -60,6 +62,26 @@ function renderOfferCard(offer: ShopOffer, points: number): string {
       ${button}
     </div>
   </article>`
+}
+
+function renderYouthGuidance(points: number): string {
+  const now = isOnlineMode() ? serverNow() : Date.now()
+  const cards = (Object.keys(YOUTH_GUIDANCE_OFFERS) as YouthGuidanceId[]).map(id => {
+    const offer = YOUTH_GUIDANCE_OFFERS[id]
+    const eligible = (game.youth?.members ?? []).filter(member => !youthGuidanceIssue(game, member, id, now))
+    const selectId = `shop-youth-${id}`
+    const options = eligible.map(member => `<option value="${esc(member.player.id)}">${esc(member.player.name)} · ${member.player.age} 岁</option>`).join('')
+    const canBuy = eligible.length > 0 && points >= offer.price
+    return `<article class="shop-card" data-shop-guidance="${id}">
+      <div class="shop-card-head"><b>${offer.name}</b><span class="shop-price"><b>${offer.price}</b> 碎片</span></div>
+      <p class="shop-effect">${offer.description}</p>
+      <div class="shop-card-foot">
+        <label class="shop-guidance-target">指导球员 <select id="${selectId}" aria-label="${offer.name}的指导球员" ${eligible.length ? '' : 'disabled'}>${options || '<option value="">暂无符合条件的在营球员</option>'}</select></label>
+        <button type="button" class="btn small ${canBuy ? 'primary' : ''}" data-action="buy-youth-guidance" data-guidance="${id}" ${canBuy ? '' : 'disabled'}>${!eligible.length ? '不可兑换' : canBuy ? '兑换并使用' : '碎片不足'}</button>
+      </div>
+    </article>`
+  }).join('')
+  return panel('青训指导', `<p class="hint pad">碎片与商店点券共用余额。兑换后立即用于所选球员，每种指导每人限用一次；提前提拔或解约不退碎片。</p><div class="shop-grid">${cards}</div>`, { flush: true, aside: '<button class="btn small ghost" data-nav="youth">前往青训营</button>' })
 }
 
 function renderPointsGuide(tier: TierId, rank: number | null): string {
@@ -123,7 +145,7 @@ export function renderShop(): string {
     ${pageHead({
       kicker: '经营 · 每赛季更新',
       title: '技能书商店',
-      sub: '每赛季上架 8 本外场、2 本守门员与 2 本辅助技能书（共 12 本，统一 100 点）；S4 起一半返场、一半从对策备用池首发。购买后永久入库，不消耗。',
+      sub: '用商店点数兑换青训指导或当季技能书。技能书永久入库，青训指导直接用于指定的在营球员。',
       actions: `<button class="btn ghost" data-nav="achievements">${icon('star', 13)}前往成就领点券</button><button class="btn ghost" data-nav="training">前往培养配置技能卡 ${icon('right', 13)}</button>`,
       banner: assetUrl('assets/banners/banner-shop.webp'),
       bannerPosition: '80% 48%',
@@ -131,11 +153,12 @@ export function renderShop(): string {
     })}
     ${backfillNote}
     <div class="kpi-row">
-      ${tile('当前商店点数', String(points), `可兑换 ${Math.floor(points / SHOP_BOOK_PRICE)} 本`)}
+      ${tile('当前商店点数', String(points), `可兑换 ${Math.floor(points / SHOP_BOOK_PRICE)} 本技能书`)}
       ${tile(`第 ${season} 赛季货架`, `${ownedTotal} / ${catalog.length}`, '下赛季开赛时刷新')}
       ${tile('本季预计结算', projected !== null ? `+${projected} 点` : '—', `${worldTierLabel(tier)}${rank ? ` · 暂列第 ${rank}` : ''}`)}
       ${tile('巅峰之路额外点数', `${claimedPeakPts} / ${MAX_PEAK_SHOP_POINTS}`, `已领 ${claimedStages.length} / 100 关`)}
     </div>
+    ${renderYouthGuidance(points)}
     ${panel(`外场技能书 <small>${outfieldOwned} / ${outfield.length}</small>`, `<div class="shop-grid">${outfield.map((offer) => renderOfferCard(offer, points)).join('')}</div>`, { flush: true, aside: tag('每本 100 点', 'gold') })}
     ${panel(`守门员技能书 <small>${gkOwned} / ${gk.length}</small>`, `<div class="shop-grid">${gk.map((offer) => renderOfferCard(offer, points)).join('')}</div>`, { flush: true, aside: tag('每本 100 点', 'info') })}
     ${panel(`辅助技能书 <small>${auxOwned} / ${aux.length}</small>`, `<div class="shop-grid">${aux.map((offer) => renderOfferCard(offer, points)).join('')}</div>`, { flush: true, aside: tag('占辅助槽 · 通用 · 100 点', 'good') })}

@@ -40,6 +40,7 @@ import { legendTeamById } from '../src/game/legend.ts'
 import { pveContentReady } from '../src/game/pve-content.ts'
 import { ensurePve, legendRecordOf } from '../src/game/pve.ts'
 import { youthView } from '../src/game/youth.ts'
+import { YOUTH_GUIDANCE_OFFERS } from '../src/game/youth-guidance.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import type { TrainingRequest } from '../src/game/training.ts'
 import { isOverseasCampAction, trainingDate, trainingOptions, type TrainingActivityId } from '../src/game/training-calendar.ts'
@@ -832,6 +833,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       points: shopPointsOf(game),
       seasonIndex: shopSeasonIndex(game),
       price: SHOP_BOOK_PRICE,
+      youthGuidance: Object.entries(YOUTH_GUIDANCE_OFFERS).map(([id, offer]) => ({ id, ...offer })),
       peakClaimedStages: (game.shop?.peakClaimedStages ?? []).length,
       seasonClaims: game.shop?.seasonClaims ?? {},
       catalog: shopCatalog(game.seed, shopSeasonIndex(game)).map((offer) => ({
