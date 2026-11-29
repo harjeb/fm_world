@@ -36,13 +36,18 @@ function readLinuxMemAvailableBytes(): number {
   return os.freemem()
 }
 
+/** RSS 压力阈值：小机器上不能固定 768MB，否则 2GB 机器长期处于降级模式（SSE 只能发整份存档）。 */
+export function memoryPressureRssLimitMb(totalMb: number): number {
+  return Math.max(384, Math.min(1200, Math.round(totalMb * 0.55)))
+}
+
 /** 轻量内存压力采样器（2 秒缓存一次，避免每次请求重复 syscall）。 */
 export function createMemoryMonitor(override?: () => boolean): MemoryMonitor {
   const totalMb = os.totalmem() / (1024 * 1024)
   const envLimitMb = Number(process.env.FM_MEM_PRESSURE_MB)
   const rssLimitMb = Number.isFinite(envLimitMb) && envLimitMb > 0
     ? envLimitMb
-    : Math.max(384, Math.min(768, Math.round(totalMb * 0.42)))
+    : memoryPressureRssLimitMb(totalMb)
   const minAvailMb = Math.min(220, Math.round(totalMb * 0.12))
   let cachedAt = 0
   let cached: MemorySnapshot | null = null

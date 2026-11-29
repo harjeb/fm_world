@@ -316,6 +316,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return false
     }
   }
+  // Agent 接口按账号串行：客户端多开或重试时会同时序列化整份存档（约 1MB），把主线程和内存打满。
+  const agentChains = new Map<string, Promise<void>>()
+  async function acquireAgentSlot(accountId: string): Promise<() => void> {
+    const previous = agentChains.get(accountId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => { release = resolve })
+    const chained = previous.then(() => current)
+    agentChains.set(accountId, chained)
+    await previous.catch(() => {})
+    return () => {
+      if (agentChains.get(accountId) === chained) agentChains.delete(accountId)
+      release()
+    }
+  }
   const worldPath = path.join(dataDir, WORLD_FILE)
   const loadedWorld = readJson<Partial<SharedWorld> | null>(worldPath, null)
   const sharedWorld: SharedWorld = {
@@ -3980,6 +3994,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!agentAccount) return json(res, 401, { error: 'Agent 令牌无效，请在游戏账号面板重新生成' })
       if (pendingAccountCommits.has(agentAccount.id) && !await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       touchAccountOnline(agentAccount)
+      const releaseAgentSlot = await acquireAgentSlot(agentAccount.id)
+      try {
       // 联机时有教练执教的球队不能从 AI 购买入口买人，和转会页一致。
       const agentOptions: AgentOptions = {
         isManaged: (clubId) => !!sharedWorld.owners[clubId],
@@ -4113,6 +4129,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       json(res, 404, { error: 'Agent 接口不存在' })
       return
+      } finally {
+        releaseAgentSlot()
+      }
     }
 
     const account = accountFromToken(tokenFromRequest(req))
