@@ -70,6 +70,43 @@ describe('谈判', () => {
     expect(SQUAD_ROLE_LABELS[demands.role]).toBeTruthy()
   })
 
+  it('承诺更高的赛季目标和队内位置时，成功率单调不降且不会倒挂', () => {
+    const goals = ['survival', 'top-half', 'promotion', 'title'] as const
+    const roles = ['rotation', 'first-team', 'star'] as const
+    for (const demandGoal of goals) {
+      const chances = goals.map((goal) => negotiationTerms({
+        demands: { goal: demandGoal, role: 'first-team', minTier: null, wantsClubId: null, wantsClubName: null, greed: 1 },
+        value: 1_000_000,
+        asking: 1_000_000,
+        offer: 1_000_000,
+        answers: { goal, role: 'first-team' },
+        clubTier: 'division2',
+        clubId: 'player',
+      }).chance)
+      for (let i = 1; i < chances.length; i++) {
+        expect(chances[i]).toBeGreaterThanOrEqual(chances[i - 1])
+      }
+      if (demandGoal === 'promotion') {
+        expect(chances[3]).toBeGreaterThan(chances[2])
+        expect(chances[2]).toBeGreaterThan(chances[1])
+      }
+    }
+    for (const demandRole of roles) {
+      const chances = roles.map((role) => negotiationTerms({
+        demands: { goal: 'promotion', role: demandRole, minTier: null, wantsClubId: null, wantsClubName: null, greed: 1 },
+        value: 1_000_000,
+        asking: 1_000_000,
+        offer: 1_000_000,
+        answers: { goal: 'promotion', role },
+        clubTier: 'division2',
+        clubId: 'player',
+      }).chance)
+      for (let i = 1; i < chances.length; i++) {
+        expect(chances[i]).toBeGreaterThanOrEqual(chances[i - 1])
+      }
+    }
+  })
+
   it('同一份报价结果固定，换报价才重新掷骰', () => {
     const game = createWorldGame(20241107)
     const player = game.freeStars[0]

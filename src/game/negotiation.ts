@@ -115,19 +115,30 @@ export function negotiationTerms(input: NegotiationInput): NegotiationTerms {
   let chance = 0.45 + (over - 1) * 1.5 / demands.greed
   reasons.push(`报价是底价的 ${(over * 100).toFixed(0)}%`)
 
-  if (GOAL_RANK[answers.goal] >= GOAL_RANK[demands.goal]) {
-    chance += GOAL_RANK[answers.goal] > GOAL_RANK[demands.goal] ? 0.12 : 0.18
-    reasons.push(`球队目标「${SEASON_GOAL_LABELS[answers.goal]}」符合他的期待`)
+  const goalDiff = GOAL_RANK[answers.goal] - GOAL_RANK[demands.goal]
+  if (goalDiff >= 0) {
+    // 承诺的目标越高只增不减：满足底线给 +18%，高于期待再每高一档 +2%（封顶 +24%）。
+    chance += 0.18 + Math.min(0.06, goalDiff * 0.02)
+    reasons.push(
+      goalDiff > 0
+        ? `球队目标「${SEASON_GOAL_LABELS[answers.goal]}」比他期待的更有野心`
+        : `球队目标「${SEASON_GOAL_LABELS[answers.goal]}」符合他的期待`,
+    )
   } else {
-    chance -= 0.3
+    chance -= 0.28 + Math.min(0.12, (-goalDiff - 1) * 0.04)
     reasons.push(`他想听到「${SEASON_GOAL_LABELS[demands.goal]}」，你的目标不够有野心`)
   }
 
-  if (ROLE_RANK[answers.role] >= ROLE_RANK[demands.role]) {
-    chance += 0.15
-    reasons.push(`承诺的位置「${SQUAD_ROLE_LABELS[answers.role]}」他满意`)
+  const roleDiff = ROLE_RANK[answers.role] - ROLE_RANK[demands.role]
+  if (roleDiff >= 0) {
+    chance += 0.15 + Math.min(0.06, roleDiff * 0.03)
+    reasons.push(
+      roleDiff > 0
+        ? `承诺的位置「${SQUAD_ROLE_LABELS[answers.role]}」高于他的要求`
+        : `承诺的位置「${SQUAD_ROLE_LABELS[answers.role]}」他满意`,
+    )
   } else {
-    chance -= 0.32
+    chance -= 0.3 + Math.min(0.06, (-roleDiff - 1) * 0.06)
     reasons.push(`他要求「${SQUAD_ROLE_LABELS[demands.role]}」，你只给了「${SQUAD_ROLE_LABELS[answers.role]}」`)
   }
 
