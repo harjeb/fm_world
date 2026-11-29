@@ -8,7 +8,13 @@ import {
   AI_SEASON_BUY_LIMIT,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
+  MAX_OFFERS_PER_ROUND,
+  MAX_PENDING_OFFERS,
+  OFFER_PLAYER_COOLDOWN_MS,
+  STARTER_HIGH_OFFER_RATIO,
   UNHAPPY_ENERGY_RATE,
+  UNHAPPY_HOURS,
+  UNHAPPY_MS,
   YOUNG_STARTER_PREMIUM,
   aiBuysLeft,
   aiUntouchableIds,
@@ -17,7 +23,7 @@ import {
   noteAIBuy,
   releaseChance,
 } from '../src/game/transfer-rules.ts'
-import { aiPoachRound, expireOffers, generateAIOffers, joinAIClub, localMarketClubs, respondToOffer, type MarketClub } from '../src/game/transfers.ts'
+import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { aiBidFor, aiSignFreeAgents, playerValue } from '../src/game/ai-club.ts'
 import { aiTransferOffers, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
 import { refreshAILineups, validateLineup } from '../src/game/squad.ts'
@@ -281,24 +287,38 @@ describe('AI 给玩家报价', () => {
     expect(respondToOffer(game, offer.id, true, now + 2000, buyer, game.season.index).ok).toBe(false)
   })
 
-  it('拒绝高价报价：球员不满 8 个游戏日，精力恢复只剩一成；拒绝普通报价没有影响', () => {
+  it('拒绝超高价报价：仅短暂不满 4 小时且保留 50% 精力恢复；主力不受 1.6 倍普通溢价影响', () => {
     const game = createWorldGame(2402)
     const clubs = localMarketClubs(game)
     const now = Date.now()
     const offer = firstOffer(game, clubs, now)
-    offer.amount = Math.ceil(offer.value * HIGH_OFFER_RATIO)
     const player = game.roster.find((item) => item.id === offer.playerId)!
+    const isStarter = game.lineup.starters.some((s) => s.playerId === player.id)
+
+    // 主力面对 1.6 倍普通溢价不算超高价（仅 ≥1.8 倍触发）
+    if (isStarter) {
+      offer.amount = Math.ceil(offer.value * HIGH_OFFER_RATIO)
+      expect(isHighOffer(offer, game)).toBe(false)
+      offer.amount = Math.ceil(offer.value * STARTER_HIGH_OFFER_RATIO)
+      expect(isHighOffer(offer, game)).toBe(true)
+    } else {
+      offer.amount = Math.ceil(offer.value * HIGH_OFFER_RATIO)
+      expect(isHighOffer(offer, game)).toBe(true)
+    }
+
     const result = respondToOffer(game, offer.id, false, now, clubs.find((club) => club.id === offer.clubId), game.season.index)
     expect(result).toMatchObject({ ok: true, unhappy: true })
-    expect(player.unhappy?.until).toBe(now + 8 * GAME_DAY_MS)
+    expect(UNHAPPY_HOURS).toBe(4)
+    expect(UNHAPPY_ENERGY_RATE).toBe(0.5)
+    expect(player.unhappy?.until).toBe(now + UNHAPPY_MS)
     player.energy = 0
     player.energyAt = now
     settleEnergy(player, now + GAME_DAY_MS)
     expect(player.energy).toBeCloseTo(50 * UNHAPPY_ENERGY_RATE, 5)
-    // 不满结束后恢复正常速度
-    settleEnergy(player, now + 9 * GAME_DAY_MS)
+    // 4 小时（2 个游戏日）结束后立刻恢复正常速度
+    settleEnergy(player, now + UNHAPPY_MS + GAME_DAY_MS)
     expect(player.unhappy).toBeUndefined()
-    expect(player.energy).toBeGreaterThan(30)
+    expect(player.energy).toBeGreaterThan(70)
 
     const calm = firstOffer(game, clubs, now)
     calm.amount = Math.floor(calm.value * 1.1)
@@ -308,12 +328,12 @@ describe('AI 给玩家报价', () => {
     expect(other.unhappy).toBeUndefined()
   })
 
-  it('24 小时内不回复算拒绝（高价同样会不满）；球员离队时撤回报价', () => {
+  it('24 小时内不回复算拒绝（超高价同样短暂不满）；球员离队时撤回报价', () => {
     const game = createWorldGame(2403)
     const clubs = localMarketClubs(game)
     const now = Date.now()
     const offer = firstOffer(game, clubs, now)
-    offer.amount = Math.ceil(offer.value * 1.5)
+    offer.amount = Math.ceil(offer.value * STARTER_HIGH_OFFER_RATIO)
     expireOffers(game, offer.expiresAt - 1)
     expect(offer.status).toBe('pending')
     expireOffers(game, offer.expiresAt)
@@ -324,6 +344,78 @@ describe('AI 给玩家报价', () => {
     game.roster = game.roster.filter((item) => item.id !== next.playerId)
     expireOffers(game, now)
     expect(next.status).toBe('withdrawn')
+  })
+
+  it('控频上限与冷却期：每轮最多 1 份、待处理上限 3 份、同人同时最多 1 份、被拒后 48 小时免打扰且同家 AI 同季不再报', () => {
+    const game = createWorldGame(2404)
+    const clubs = localMarketClubs(game)
+    economyOf(game)
+    for (const club of clubs) club.state.economy.balance = 300_000_000
+    const baseNow = Date.now()
+
+    // 连续推多轮，每轮最多新增 MAX_OFFERS_PER_ROUND 份，待处理总数封顶 MAX_PENDING_OFFERS，且无同人重复待处理报价
+    for (let round = 1; round <= 10; round++) {
+      const before = pendingOffers(game).length
+      generateAIOffers({ game, clubs, season: game.season.index, round, now: baseNow + round * 1000, seed: game.seed })
+      const after = pendingOffers(game)
+      expect(after.length - before).toBeLessThanOrEqual(MAX_OFFERS_PER_ROUND)
+      expect(after.length).toBeLessThanOrEqual(MAX_PENDING_OFFERS)
+      expect(new Set(after.map((o) => o.playerId)).size).toBe(after.length)
+    }
+    expect(pendingOffers(game).length).toBe(MAX_PENDING_OFFERS)
+
+    // 拒绝其中一份报价：48 小时冷却期内任何 AI 都不会再对该球员报价
+    const targetOffer = pendingOffers(game)[0]!
+    const targetId = targetOffer.playerId
+    const rejectedClubId = targetOffer.clubId
+    // 把其他球员都设为非卖品，仅留 targetId 开放，用来验证冷却与同家 AI 屏蔽
+    for (const p of game.roster) {
+      if (p.id !== targetId) setPlayerNotForSale(game, p.id, true)
+    }
+    // 撤回其它待处理报价腾出收件箱空位
+    for (const o of pendingOffers(game)) {
+      if (o.id !== targetOffer.id) o.status = 'withdrawn'
+    }
+    const rejectTime = baseNow + 20_000
+    expect(respondToOffer(game, targetOffer.id, false, rejectTime, undefined, game.season.index).ok).toBe(true)
+
+    // 48 小时冷却期内（比如 +24 小时）不会收到任何关于该球员的报价
+    expect(generateAIOffers({ game, clubs, season: game.season.index, round: 11, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS - 1000, seed: game.seed })).toBeNull()
+
+    // 超过 48 小时后，同家被拒 AI 本赛季仍不会再向他报价
+    const onlyRejectedClub = clubs.filter((c) => c.id === rejectedClubId)
+    expect(generateAIOffers({ game, clubs: onlyRejectedClub, season: game.season.index, round: 12, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS + 1000, seed: game.seed })).toBeNull()
+
+    // 超过 48 小时后，其它 AI 可以再次向该球员报价；若设为非卖品则全部屏蔽
+    const otherClubs = clubs.filter((c) => c.id !== rejectedClubId)
+    const reopened = generateAIOffers({ game, clubs: otherClubs, season: game.season.index, round: 13, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS + 2000, seed: game.seed })
+    expect(reopened?.playerId).toBe(targetId)
+    expect(reopened?.clubId).not.toBe(rejectedClubId)
+
+    // 拒绝并顺手设为非卖品：即便过了 48 小时，任何 AI 都不再对他报价
+    expect(respondToOffer(game, reopened!.id, false, rejectTime + OFFER_PLAYER_COOLDOWN_MS + 3000, undefined, game.season.index, true)).toMatchObject({ ok: true, markedNotForSale: true })
+    expect(isPlayerNotForSale(game, targetId)).toBe(true)
+    expect(generateAIOffers({ game, clubs, season: game.season.index, round: 14, now: rejectTime + OFFER_PLAYER_COOLDOWN_MS * 3, seed: game.seed })).toBeNull()
+  })
+
+  it('cleanupFloodedOffers：同人去重留最高、待处理裁剪至 3 份，并解除历史遗留不满状态', () => {
+    const game = createWorldGame(2405)
+    const now = Date.now()
+    const [p1, p2, p3, p4] = game.roster
+    p1.unhappy = { until: now + 10 * 3600_000, reason: '旧不满' }
+    game.transferOffers = [
+      { id: 'o1', clubId: 'c1', clubName: 'A', tier: 'champions', playerId: p1.id, playerName: p1.name, amount: 1_000_000, value: 800_000, createdAt: now - 10, expiresAt: now + 1000, status: 'pending' },
+      { id: 'o2', clubId: 'c2', clubName: 'B', tier: 'champions', playerId: p1.id, playerName: p1.name, amount: 1_500_000, value: 800_000, createdAt: now - 5, expiresAt: now + 1000, status: 'pending' },
+      { id: 'o3', clubId: 'c3', clubName: 'C', tier: 'champions', playerId: p2.id, playerName: p2.name, amount: 2_000_000, value: 1_500_000, createdAt: now - 4, expiresAt: now + 1000, status: 'pending' },
+      { id: 'o4', clubId: 'c4', clubName: 'D', tier: 'champions', playerId: p3.id, playerName: p3.name, amount: 1_200_000, value: 900_000, createdAt: now - 3, expiresAt: now + 1000, status: 'pending' },
+      { id: 'o5', clubId: 'c5', clubName: 'E', tier: 'champions', playerId: p4.id, playerName: p4.name, amount: 500_000, value: 400_000, createdAt: now - 2, expiresAt: now + 1000, status: 'pending' },
+    ]
+    const cleaned = cleanupFloodedOffers(game, now)
+    expect(cleaned).toEqual({ changed: true, withdrawnOffers: 2, clearedUnhappy: 1 })
+    const left = pendingOffers(game)
+    expect(left.map((o) => o.id).sort()).toEqual(['o2', 'o3', 'o4'])
+    expect(p1.unhappy).toBeUndefined()
+    expect(cleanupFloodedOffers(game, now).changed).toBe(false)
   })
 })
 
@@ -470,5 +562,52 @@ describe('联机：向 AI 球队买人走服务器', () => {
     expect(world.clubs.find((club) => club.id === teamId)!.players.some((item) => item.id === player.id)).toBe(false)
     const duplicate = await fetch(`${base}/api/transfer/ai-buy`, { method: 'POST', headers, body: JSON.stringify({ teamId, playerId: player.id, offer, goal: 'title', role: 'star' }) })
     expect(duplicate.status).toBe(400)
+  })
+
+  it('联机非卖品接口与 PUT /api/game 权威保护生效，支持 Agent set_not_for_sale', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-notforsale-'))
+    dirs.push(dataDir)
+    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    const reg = await (await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'nfs_coach', password: 'secret123' }) })).json() as { token: string; game: GameState; revision: number }
+    const headers = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+    const target = reg.game.roster[0]!
+
+    const lockedRes = await fetch(`${base}/api/transfer/not-for-sale`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ playerId: target.id, notForSale: true }),
+    })
+    expect(lockedRes.status).toBe(200)
+    const lockedBody = await lockedRes.json() as { ok: boolean; game: GameState; revision: number }
+    expect(lockedBody.ok).toBe(true)
+    expect(lockedBody.game.notForSalePlayerIds).toContain(target.id)
+
+    // 旧页面 PUT /api/game 清掉 notForSalePlayerIds 不能覆盖服务器权威值
+    const stale = structuredClone(lockedBody.game)
+    delete stale.notForSalePlayerIds
+    const putRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ game: stale, baseRevision: lockedBody.revision }),
+    })
+    expect(putRes.status).toBe(200)
+    const afterPut = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState }
+    expect(afterPut.game.notForSalePlayerIds).toContain(target.id)
+
+    // 通过 Agent API 取消非卖品并验证 state 视图
+    const tokenRes = await (await fetch(`${base}/api/agent/token`, { method: 'POST', headers, body: '{}' })).json() as { token: string }
+    const agentHeaders = { Authorization: `Bearer ${tokenRes.token}`, 'Content-Type': 'application/json' }
+    const unsetRes = await fetch(`${base}/api/agent/action`, {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({ action: 'set_not_for_sale', playerId: target.id, notForSale: false }),
+    })
+    expect(unsetRes.status).toBe(200)
+    const unsetBody = await unsetRes.json() as { ok: boolean; game: { roster: { id: string; notForSale: boolean }[] } }
+    expect(unsetBody.ok).toBe(true)
+    expect(unsetBody.game.roster.find((p) => p.id === target.id)?.notForSale).toBe(false)
   })
 })

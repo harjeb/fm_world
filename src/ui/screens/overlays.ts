@@ -15,6 +15,8 @@ import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/a
 import { checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
 import { releaseChance, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
+import { isPlayerNotForSale } from '../../game/transfers.ts'
+import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
 import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, positionMap, posBadge, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
@@ -113,9 +115,10 @@ export function renderDetailOverlay(): string {
   const gk = player.positions.GK > 0
   const youthMember = ui.screen === 'youth' ? [...(game.youth?.members ?? []), ...(game.youth?.intake.candidates ?? [])].find(m => m.player.id === player.id) : undefined
   const detailOwned = owned && !youthMember
+  const playerNotForSale = detailOwned && isPlayerNotForSale(game, player.id)
   const head = `<header class="profile-head">
     <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${posBadge(primaryPosition(player))}<div>
-      <h1>${esc(player.name)}${youthBadge(player)} <small>${esc(player.enName)}</small></h1>
+      <h1>${esc(player.name)}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
     </div></div>
     ${youthMember ? youthRatingSummary(youthCA(player), youthMember.ceiling) : `<div class="big-ca"><span>${transferPreview ? '原始 CA' : 'CA'}</span><b>${caHeat(playerCA(player), 1)}</b><small>${transferPreview ? '转会不包含球员卡' : `原始 CA ${initialDisplayCA(player).toFixed(1)}`}</small></div>`}
@@ -206,6 +209,7 @@ export function renderDetailOverlay(): string {
             ${isYouthTrainee(player) ? `<p class="hint">在营青年通过青训页面培养基础能力；正式提拔后才能培养角色卡。</p><button class="btn wide" data-nav="youth">前往青训</button>` : owned ? (session || candidate
               ? `<div class="banner good compact split"><b>${candidate || session?.completed ? '培养出了新球员卡' : '正在培养'}</b><button class="btn primary small" data-action="open-training" data-player="${esc(player.id)}">查看培养</button></div>`
               : `<button class="btn primary wide" data-action="open-training" data-player="${esc(player.id)}">${icon('play', 14)}培养角色卡</button>`) : '<p class="hint">这名球员不在你的阵容中。</p>'}
+            ${detailOwned && !isYouthTrainee(player) && !isTsubasaPlayer(player) ? `<button type="button" class="btn wide ${playerNotForSale ? '' : 'ghost'}" style="margin-top:8px" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${playerNotForSale ? '已设为非卖品，AI 不会对该球员报价；点击恢复接收报价' : '标记为非卖品后，AI 不会对该球员发起转会报价'}">${icon(playerNotForSale ? 'lock' : 'unlock', 14)}${playerNotForSale ? '已设为非卖品（点击取消）' : '设为非卖品（屏蔽 AI 报价）'}</button>` : ''}
           </section>
         </div>
         ${owned && player.history?.length ? `<section class="profile-history"><h3>${worn ? `${esc(cardName(worn))}的培养记录` : '培养记录'}</h3><div class="log compact">${player.history.slice(-8).reverse().map((entry) => `<div class="log-row"><div class="log-head"><b>${esc(entry.title)}</b></div><p>${esc(trainingLogText(entry, gk))}</p></div>`).join('')}</div></section>` : ''}

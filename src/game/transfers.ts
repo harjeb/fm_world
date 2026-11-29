@@ -5,7 +5,8 @@
  * - 挖人：AI 按需（缺位置 / 同位置明显更强 / 人手不够，沿用 aiBidFor 的判断）向同级或更低级别的
  *   AI 球队报价；卖方按主力 / 年龄 / 最近出场 / 溢价决定放不放人。
  * - 给玩家报价：同样按需挑人、按这名球员在玩家队里的地位出价，4 个游戏日（现实 24 小时）内不回复算拒绝。
- *   拒绝高价报价（不低于身价 1.3 倍）球员会不满，之后 8 个游戏日精力恢复只剩一成。
+ *   每轮最多新发 1 份、待处理上限 3 份、同一球员同时最多 1 份；被拒或过期后 48 小时内不再被任何 AI 报价，同家 AI 本赛季不重复询价；
+ *   设为「非卖品」或正处于不满状态的球员不会被报价；仅超高价报价（轮换/替补 ≥ 1.6 倍身价，主力 ≥ 1.8 倍）被拒才触发 4 小时 50% 精力恢复减速。
  * 这里不碰存档的读写方式：单机传 game 里的球队和账本，服务器传共享名册和共享账本。
  */
 import type { AIClubState, AITeam, GameState, Player, TierId, TransferOffer } from './types.ts'
@@ -25,7 +26,12 @@ import { economyOf } from './economy.ts'
 import { creditTransferSale } from './board.ts'
 import {
   HIGH_OFFER_RATIO,
+  MAX_OFFERS_PER_ROUND,
+  MAX_PENDING_OFFERS,
+  OFFER_PLAYER_COOLDOWN_MS,
   OFFER_RESPONSE_MS,
+  STARTER_HIGH_OFFER_RATIO,
+  UNHAPPY_ENERGY_RATE,
   UNHAPPY_HOURS,
   aiBuysLeft,
   aiUntouchableIds,
@@ -149,20 +155,161 @@ function trimOffers(game: GameState): void {
   game.transferOffers = [...pending, ...done]
 }
 
+/** 判断玩家是否将指定球员设为「非卖品」。 */
+export function isPlayerNotForSale(game: Pick<GameState, 'notForSalePlayerIds'>, playerId: string): boolean {
+  return Boolean(game.notForSalePlayerIds?.includes(playerId))
+}
+
+/** 设置或取消玩家指定球员的「非卖品」标记（标记后 AI 不再向其报价）。 */
+export function setPlayerNotForSale(
+  game: GameState,
+  playerId: string,
+  notForSale: boolean,
+): { ok: boolean; error?: string; playerId?: string; notForSale?: boolean } {
+  const player = game.roster.find((item) => item.id === playerId)
+  if (!player) return { ok: false, error: '球员不在阵容中' }
+  const rosterIds = new Set(game.roster.map((item) => item.id))
+  const next = new Set((game.notForSalePlayerIds ?? []).filter((id) => rosterIds.has(id)))
+  if (notForSale) next.add(playerId)
+  else next.delete(playerId)
+  if (next.size > 0) game.notForSalePlayerIds = [...next]
+  else delete game.notForSalePlayerIds
+  return { ok: true, playerId, notForSale }
+}
+
+const clubCooldownKey = (clubId: string, playerId: string): string => `${clubId}:${playerId}`
+
+/** 球员是否仍处于被拒/过期后的 48 小时报价保护期内。 */
+export function isPlayerInOfferCooldown(game: Pick<GameState, 'offerCooldowns'>, playerId: string, now: number): boolean {
+  const until = game.offerCooldowns?.byPlayer?.[playerId]
+  return typeof until === 'number' && until > now
+}
+
+/** 同一家 AI 俱乐部本赛季是否已被这名球员拒绝/过期过。 */
+export function isClubInOfferCooldown(game: Pick<GameState, 'offerCooldowns'>, clubId: string, playerId: string, season: number): boolean {
+  return game.offerCooldowns?.byClubSeason?.[clubCooldownKey(clubId, playerId)] === season
+}
+
+function recordOfferCooldown(game: GameState, offer: Pick<TransferOffer, 'clubId' | 'playerId'>, at: number): void {
+  const season = game.season?.index ?? 1
+  const store = (game.offerCooldowns ??= {})
+  const byPlayer = (store.byPlayer ??= {})
+  byPlayer[offer.playerId] = Math.max(byPlayer[offer.playerId] ?? 0, at + OFFER_PLAYER_COOLDOWN_MS)
+  const byClubSeason = (store.byClubSeason ??= {})
+  byClubSeason[clubCooldownKey(offer.clubId, offer.playerId)] = season
+}
+
+function pruneOfferCooldowns(game: GameState, now: number, season: number): void {
+  const rosterIds = new Set(game.roster.map((item) => item.id))
+  if (game.notForSalePlayerIds) {
+    const cleaned = game.notForSalePlayerIds.filter((id) => rosterIds.has(id))
+    if (cleaned.length > 0) game.notForSalePlayerIds = cleaned
+    else delete game.notForSalePlayerIds
+  }
+  const store = game.offerCooldowns
+  if (!store) return
+  if (store.byPlayer) {
+    for (const [playerId, until] of Object.entries(store.byPlayer)) {
+      if (!rosterIds.has(playerId) || !(until > now)) delete store.byPlayer[playerId]
+    }
+    if (Object.keys(store.byPlayer).length === 0) delete store.byPlayer
+  }
+  if (store.byClubSeason) {
+    for (const [key, recordedSeason] of Object.entries(store.byClubSeason)) {
+      const playerId = key.slice(key.indexOf(':') + 1)
+      if (recordedSeason !== season || !rosterIds.has(playerId)) delete store.byClubSeason[key]
+    }
+    if (Object.keys(store.byClubSeason).length === 0) delete store.byClubSeason
+  }
+  if (!store.byPlayer && !store.byClubSeason) delete game.offerCooldowns
+}
+
 /**
- * 各买家在两套阵容未齐前按缺口均摊预算并优先求购预算内原始 CA 最强的缺位球员，齐整后再逐步考虑补强；多家可同时询问同一球员。
- * 只返回第一份用于兼容调用方的变更检测，全部报价保存在收件箱。
+ * 一次性清理历史堆积的重复/过量待处理报价，并清除旧规则（16 小时 / 10% 恢复）遗留的不满状态：
+ * - 同一球员若有多份待处理报价，仅保留报价最高的一份；
+ * - 若全队待处理报价仍超过 MAX_PENDING_OFFERS，按报价从高到低保留前 3 份，其余撤回；
+ * - 清除球员身上残留的旧不满状态，让精力立刻恢复正常。
+ */
+export function cleanupFloodedOffers(game: GameState, now: number): { changed: boolean; withdrawnOffers: number; clearedUnhappy: number } {
+  let withdrawnOffers = 0
+  let clearedUnhappy = 0
+  const pending = pendingOffers(game)
+  if (pending.length > 0) {
+    const bestByPlayer = new Map<string, TransferOffer>()
+    for (const offer of pending) {
+      const prev = bestByPlayer.get(offer.playerId)
+      if (!prev || offer.amount > prev.amount || (offer.amount === prev.amount && offer.createdAt > prev.createdAt)) {
+        bestByPlayer.set(offer.playerId, offer)
+      }
+    }
+    const kept = new Set<TransferOffer>(bestByPlayer.values())
+    for (const offer of pending) {
+      if (!kept.has(offer)) {
+        offer.status = 'withdrawn'
+        offer.resolvedAt = now
+        offer.note = '系统已合并重复报价'
+        withdrawnOffers++
+      }
+    }
+    const survivors = [...kept].sort((a, b) => b.amount - a.amount || b.createdAt - a.createdAt)
+    for (const offer of survivors.slice(MAX_PENDING_OFFERS)) {
+      offer.status = 'withdrawn'
+      offer.resolvedAt = now
+      offer.note = '系统已清理过量报价'
+      withdrawnOffers++
+    }
+    if (withdrawnOffers > 0) trimOffers(game)
+  }
+  for (const player of game.roster) {
+    if (player.unhappy) {
+      delete player.unhappy
+      clearedUnhappy++
+    }
+  }
+  return { changed: withdrawnOffers > 0 || clearedUnhappy > 0, withdrawnOffers, clearedUnhappy }
+}
+
+/**
+ * 各买家在两套阵容未齐前按缺口均摊预算并优先求购预算内原始 CA 最强的缺位球员，齐整后再逐步考虑补强。
+ * 为避免报价刷屏与连续拒绝锁死精力：每轮最多生成 MAX_OFFERS_PER_ROUND 份、全队待处理上限 MAX_PENDING_OFFERS 份、
+ * 同一球员同时最多 1 份，并跳过非卖品、48 小时冷却期内与当前不满的球员；同家 AI 本赛季不重复向被拒球员报价。
  */
 export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; season: number; round: number; now: number; seed: number }): TransferOffer | null {
   const { game, clubs, season, round, now } = input
   if (!transferWindowOpen(game) || game.activeMatch) return null
-  const pending = pendingOffers(game)
   if (game.roster.length <= MIN_SQUAD) return null
+  pruneOfferCooldowns(game, now, season)
+  const pending = pendingOffers(game)
+  if (pending.length >= MAX_PENDING_OFFERS) return null
+  const remainingSlots = Math.min(MAX_OFFERS_PER_ROUND, MAX_PENDING_OFFERS - pending.length)
+  if (remainingSlots <= 0) return null
+
   const seen = new Set((game.transferOffers ?? []).map(o => o.id))
-  const targets = game.roster.filter(player => !isTsubasaPlayer(player) && !youthTransferBlocked(player, now) && !(game.training[player.id] && !game.training[player.id].completed))
+  const pendingPlayerIds = new Set(pending.map((o) => o.playerId))
+  const notForSale = new Set(game.notForSalePlayerIds ?? [])
+  const targets = game.roster
+    .filter((player) => !isTsubasaPlayer(player)
+      && !youthTransferBlocked(player, now)
+      && !(game.training[player.id] && !game.training[player.id].completed)
+      && !pendingPlayerIds.has(player.id)
+      && !notForSale.has(player.id)
+      && !isPlayerInOfferCooldown(game, player.id, now)
+      && !(player.unhappy && player.unhappy.until > now))
     .map(player => ({ player, terms: humanSaleTerms(game, player), value: basePlayerMarketValue(player), ca: caOfPlayer(player) }))
+  if (targets.length === 0) return null
+
+  // 按固定种子打乱买家顺序，防止每次都被排名最前的同一批 AI 占满本轮名额。
+  const buyers = [...clubs].sort((a, b) => a.id.localeCompare(b.id))
+  const rng = derivedRng(input.seed, 'offer-buyers', season, round)
+  for (let i = buyers.length - 1; i > 0; i--) {
+    const j = rng.int(i + 1)
+    ;[buyers[i], buyers[j]] = [buyers[j], buyers[i]]
+  }
+
   let first: TransferOffer | null = null
-  for (const buyer of clubs) {
+  let created = 0
+  for (const buyer of buyers) {
+    if (created >= remainingSlots) break
     const orders = pending.filter(o => o.clubId === buyer.id)
     const promised = orders.flatMap(o => game.roster.find(p => p.id === o.playerId) ?? [])
     const squad = [...plannedSquad(buyer), ...promised]
@@ -173,10 +320,16 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去向玩家求购补强目标。
     if (!depth.missing && squad.length > buyer.team.players.length && analyzeAIDepth(buyer.team).missing > 0) continue
     const budget = aiTransferCashBudget(buyer.state, buyer.tier, committed, depth)
-    const ranked = targets.filter(t => !promised.includes(t.player) && (!depth.missing || depth.improves(t.player))).map(t => {
-      const price = Math.max(t.value, roundPrice(t.value * (1 + (t.terms.requiredPremium ?? 0.6))))
-      return { ...t, price }
-    }).sort(strongestFirst)
+    const ranked = targets
+      .filter((t) => !pendingPlayerIds.has(t.player.id)
+        && !promised.includes(t.player)
+        && !isClubInOfferCooldown(game, buyer.id, t.player.id, season)
+        && (!depth.missing || depth.improves(t.player)))
+      .map(t => {
+        const price = Math.max(t.value, roundPrice(t.value * (1 + (t.terms.requiredPremium ?? 0.6))))
+        return { ...t, price }
+      })
+      .sort(strongestFirst)
     for (const { player, price, value } of ranked) {
       const id = `offer-${season}-${round}-${buyer.id}-${player.id}`
       if (seen.has(id)) continue
@@ -186,7 +339,9 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       const offer: TransferOffer = { id, clubId: buyer.id, clubName: buyer.name, tier: buyer.tier, playerId: player.id, playerName: player.name,
         amount: price, value, createdAt: now, expiresAt: now + OFFER_RESPONSE_MS, status: 'pending' }
       ;(game.transferOffers ??= []).push(offer)
+      pendingPlayerIds.add(player.id)
       first ??= offer
+      created++
       break
     }
   }
@@ -194,17 +349,36 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
   return first
 }
 
-export const isHighOffer = (offer: Pick<TransferOffer, 'amount' | 'value'>): boolean => offer.amount >= offer.value * HIGH_OFFER_RATIO
+/**
+ * 判断这份报价是否属于“高价报价”（拒绝后会引发短暂不满）：
+ * - 球队核心主力不受普通溢价报价影响，仅极高溢价（≥ 身价 1.8 倍）触发；
+ * - 轮换 / 替补球员在报价 ≥ 身价 1.6 倍时触发。
+ */
+export const isHighOffer = (
+  offer: Pick<TransferOffer, 'amount' | 'value' | 'playerId'>,
+  game?: Pick<GameState, 'roster' | 'lineup' | 'appearances'>,
+): boolean => {
+  if (!(offer.value > 0)) return false
+  let ratio = HIGH_OFFER_RATIO
+  if (game) {
+    const player = game.roster.find((item) => item.id === offer.playerId)
+    if (player && humanSaleTerms(game, player).status === 'key') {
+      ratio = STARTER_HIGH_OFFER_RATIO
+    }
+  }
+  return offer.amount >= offer.value * ratio
+}
 
-/** 拒绝（或过期）：高价报价会让球员不满。 */
+/** 拒绝（或过期）：记录 48 小时球员冷却与本赛季同俱乐部冷却；仅超高价报价会让球员短暂不满。 */
 function declineOffer(game: GameState, offer: TransferOffer, status: 'rejected' | 'expired', at: number): boolean {
   offer.status = status
   offer.resolvedAt = at
-  if (!isHighOffer(offer)) return false
+  recordOfferCooldown(game, offer, at)
+  if (!isHighOffer(offer, game)) return false
   const player = game.roster.find((item) => item.id === offer.playerId)
   if (!player) return false
   makeUnhappy(player, `${offer.clubName} 出价 ${offer.amount.toLocaleString()} 被拒绝`, at)
-  offer.note = `${player.name} 不满：${UNHAPPY_HOURS} 小时内精力恢复只剩一成`
+  offer.note = `${player.name} 短暂不满：${UNHAPPY_HOURS} 小时内精力恢复降至 ${Math.round(UNHAPPY_ENERGY_RATE * 100)}%`
   return true
 }
 
@@ -238,21 +412,34 @@ export function expireOffers(game: GameState, now: number): boolean {
   return changed
 }
 
-export type OfferResponse = { ok: boolean; error?: string; offer?: TransferOffer; unhappy?: boolean }
+export type OfferResponse = { ok: boolean; error?: string; offer?: TransferOffer; unhappy?: boolean; markedNotForSale?: boolean }
 
 /**
- * 玩家回复报价。接受：球员转去对方（对方扣钱、占一个买进名额），我方收钱；拒绝：高价报价会让球员不满。
+ * 玩家回复报价。接受：球员转去对方（对方扣钱、占一个买进名额），我方收钱；拒绝：记录冷却，超高价报价会让球员短暂不满；
+ * 可同时传入 markNotForSale=true 在拒绝时把该球员标记为「非卖品」。
  * buyer 是对方俱乐部的名单和账本（单机在 game 里，联机是服务器的共享名册）。
  */
-export function respondToOffer(game: GameState, offerId: string, accept: boolean, now: number, buyer: MarketClub | undefined, season: number): OfferResponse {
+export function respondToOffer(
+  game: GameState,
+  offerId: string,
+  accept: boolean,
+  now: number,
+  buyer: MarketClub | undefined,
+  season: number,
+  markNotForSale = false,
+): OfferResponse {
   expireOffers(game, now)
   const offer = (game.transferOffers ?? []).find((item) => item.id === offerId)
   if (!offer) return { ok: false, error: '找不到这份报价' }
   if (offer.status !== 'pending') return { ok: false, error: offer.status === 'expired' ? '报价已经过期' : (offer.note ?? '报价已经处理过了'), offer }
   if (!accept) {
     const unhappy = declineOffer(game, offer, 'rejected', now)
+    let markedNotForSale = false
+    if (markNotForSale && setPlayerNotForSale(game, offer.playerId, true).ok) {
+      markedNotForSale = true
+    }
     trimOffers(game)
-    return { ok: true, offer, unhappy }
+    return { ok: true, offer, unhappy, ...(markedNotForSale ? { markedNotForSale: true } : {}) }
   }
   if (game.activeMatch) return { ok: false, error: '比赛进行中不能转会' }
   if (!transferWindowOpen(game)) return { ok: false, error: '转会窗口已关闭' }
@@ -272,6 +459,12 @@ export function respondToOffer(game: GameState, offerId: string, accept: boolean
   if (!validateLineup(roster, repaired.lineup).valid) return { ok: false, error: '卖掉他之后无法组成合法阵容' }
   game.roster = roster
   game.lineup = repaired.lineup
+  if (game.notForSalePlayerIds) {
+    const remaining = game.notForSalePlayerIds.filter((id) => id !== player.id)
+    if (remaining.length > 0) game.notForSalePlayerIds = remaining
+    else delete game.notForSalePlayerIds
+  }
+  if (game.offerCooldowns?.byPlayer) delete game.offerCooldowns.byPlayer[player.id]
   if (game.autoSubs && validateAutoSubPlan(game.roster, game.lineup, game.autoSubs).length) {
     game.autoSubs = sanitizeAutoSubPlan(game.roster, game.lineup, game.autoSubs)
   }

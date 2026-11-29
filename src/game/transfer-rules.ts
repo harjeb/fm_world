@@ -34,18 +34,27 @@ export const BENCH_WARMER_SHARE = 0.15
 export const YOUNG_STARTER_LOW_SHARE = 0.35
 /** 两套阵容缺少替代者时（仍保有一套合法首发），替补球员需要额外支付的高溢价。 */
 export const DEPTH_SHORTAGE_PREMIUM = 0.8
-/** 报价不低于身价的这个倍数算“高价”：拒绝高价报价，球员会不满。 */
-export const HIGH_OFFER_RATIO = 1.3
-/** 不满持续现实小时数（16 小时 = 4 轮联赛）。 */
-export const UNHAPPY_HOURS = 16
+/** 报价不低于身价的这个倍数算“高价”（轮换/替补）：拒绝高价报价，球员会短暂不满。 */
+export const HIGH_OFFER_RATIO = 1.6
+/** 球队主力面对普通溢价报价不会闹情绪；只有极高溢价（不低于身价 1.8 倍）被拒才会短暂不满。 */
+export const STARTER_HIGH_OFFER_RATIO = 1.8
+/** 不满持续现实小时数（大幅缩短至 4 小时 = 1 轮联赛，避免长期卡死精力恢复）。 */
+export const UNHAPPY_HOURS = 4
 export const UNHAPPY_MS = UNHAPPY_HOURS * HOUR_MS
 export const UNHAPPY_GAME_DAYS = UNHAPPY_MS / GAME_DAY_MS
-/** 不满期间精力恢复只剩这么多。 */
-export const UNHAPPY_ENERGY_RATE = 0.1
+/** 不满期间精力恢复倍率（保留 50% 恢复速度，而非锁死）。 */
+export const UNHAPPY_ENERGY_RATE = 0.5
 /** AI 给玩家球队的报价，现实 24 小时内不回复就算拒绝。 */
 export const OFFER_RESPONSE_HOURS = 24
 export const OFFER_RESPONSE_MS = OFFER_RESPONSE_HOURS * HOUR_MS
 export const OFFER_RESPONSE_GAME_DAYS = OFFER_RESPONSE_MS / GAME_DAY_MS
+/** 每轮向单个玩家最多生成的新报价数量。 */
+export const MAX_OFFERS_PER_ROUND = 1
+/** 玩家收件箱同时待处理（pending）的报价总数上限。 */
+export const MAX_PENDING_OFFERS = 3
+/** 某名球员的报价被拒绝或过期后，全服 AI 在此现实小时数内不再对其报价（48 小时 = 12 轮）。 */
+export const OFFER_PLAYER_COOLDOWN_HOURS = 48
+export const OFFER_PLAYER_COOLDOWN_MS = OFFER_PLAYER_COOLDOWN_HOURS * HOUR_MS
 
 export type SquadStatus = 'key' | 'rotation' | 'fringe'
 export type AgeBand = 'young' | 'prime' | 'veteran'
@@ -238,14 +247,14 @@ export function noteAIBuy(state: AIClubState, season: number): void {
 
 /* ---------- 不满 ---------- */
 
-/** 拒绝高价报价后球员不满：之后 16 小时内精力恢复只剩一成。连续拒绝会把时间续满，不叠加。 */
+/** 拒绝高价报价后球员短暂不满：之后 4 小时内精力恢复降至 50%。连续拒绝会把时间续满，不叠加。 */
 export function makeUnhappy(player: Player, reason: string, now: number): void {
   const until = now + UNHAPPY_MS
   player.unhappy = { until: Math.max(player.unhappy?.until ?? 0, until), reason }
 }
 
 /**
- * [from, to] 这段时间的精力恢复倍率：落在不满期间的那部分按一成算。
+ * [from, to] 这段时间的精力恢复倍率：落在不满期间的那部分按 UNHAPPY_ENERGY_RATE（50%）算。
  * 不满已经过去就顺手清掉。
  */
 export function energyRateFactor(player: Player, from: number, to: number): number {

@@ -163,15 +163,15 @@ describe('AI 的两套阵容与市场', () => {
     expect(aiBidFor({ state: poor, tier: club.tier, squad: club.team.players, depth: analyzeAIDepth(club.team), player: cheap, value: 1000, minimum: 1000 })).toBeNull()
   })
 
-  it('玩家队里同样按缺位均摊预算并挑最强，四家 AI 可以同时求购同一目标', () => {
+  it('玩家队里同样按缺位均摊预算并挑最强，同一球员每轮仅生成 1 份待处理报价（防止刷屏）', () => {
     const { club, game, player, playerPriced } = setup()
     club.team.players.splice(club.team.players.findIndex(p => p.positions.GK > 0), 1)
     const cheaper = playerPriced('替补门将', ['GK'], 150_000), higher = playerPriced('明星门将', ['GK'], 800_000)
     game.roster = [...Array.from({ length: 20 }, (_, i) => player('前锋' + i, ['ST'], 60)), higher, cheaper]
     const clubs = Array.from({ length: 4 }, (_, i) => ({ ...club, id: `b${i}` }))
     generateAIOffers({ game, clubs, season: 1, round: 1, seed: 1, now: 100 })
-    expect(game.transferOffers).toHaveLength(4)
-    expect(game.transferOffers!.every(o => o.playerId === higher.id)).toBe(true)
+    expect(game.transferOffers).toHaveLength(1)
+    expect(game.transferOffers![0].playerId).toBe(higher.id)
 
     // 当买家差 5 个名额且可用资金只有 100 万（单名额预算 20 万）时，转向预算内的替补门将。
     const gaps: DetailedPosition[] = ['DL', 'DR', 'ML', 'MR']

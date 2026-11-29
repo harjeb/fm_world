@@ -182,10 +182,16 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     goal: goalSchema, role: roleSchema,
   }, (args) => action('sign_club_player', args))
 
-  register('respond_offer', '回复报价', 'AI 俱乐部给你球员的报价（state.transferOffers 里 status 为 pending 的）：accept=true 接受（球员转走、钱到账），false 拒绝。现实 24 小时内不回复算拒绝；拒绝高价报价（high=true，不低于身价 1.3 倍）球员会不满 16 小时，期间精力恢复只剩一成。', {
+  register('respond_offer', '回复报价', 'AI 俱乐部给你球员的报价（state.transferOffers 里 status 为 pending 的）：accept=true 接受（球员转走、钱到账），false 拒绝（可传 markNotForSale=true 顺手设为非卖品）。拒绝或过期后该球员 48 小时内不再收到任何 AI 报价、同家 AI 本赛季不再重复询价；仅超高价报价（high=true，轮换/替补 ≥ 1.6 倍、主力 ≥ 1.8 倍身价）被拒球员会短暂不满 4 小时，期间精力恢复降至 50%。', {
     offerId: z.string().min(1),
     accept: z.boolean(),
+    markNotForSale: z.boolean().optional().describe('拒绝时顺手将该球员设为非卖品（AI 不再对其报价）'),
   }, (args) => action('respond_offer', args))
+
+  register('set_not_for_sale', '设置球员非卖品标记', '将阵中指定球员标记为「非卖品」（notForSale=true）或取消标记（false）。标记为非卖品后，AI 俱乐部不会对该球员发起转会报价。', {
+    playerId: z.string().min(1),
+    notForSale: z.boolean(),
+  }, (args) => action('set_not_for_sale', args))
 
   register('renew_contract', '续约 / 提前续约', '给自己的球员续约或提前续约（3-5 年新合同，从当前赛季起算且须晚于原到期赛季）。每次续约均按当前工资、能力成长与年限要求加薪；可先查看 get_state 中球员的 renewal 字段了解要求的年限、薪资与涨幅。', {
     playerId: z.string().min(1),

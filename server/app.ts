@@ -71,7 +71,7 @@ import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITe
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, normalizeClubName } from '../src/game/club-name.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
-import { aiPoachRound, expireOffers, generateAIOffers, respondToOffer, type MarketClub } from '../src/game/transfers.ts'
+import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
 import { aiBuysLeft, noteAIBuy } from '../src/game/transfer-rules.ts'
@@ -174,6 +174,8 @@ type SharedWorld = {
   aiRolloverRecoveryVersion?: 1 | 2
   /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（2 = 6名一组精简档位）。 */
   boardRankCalibrationVersion?: 1 | 2
+  /** 一次性清理历史堆积的重复/过量 AI 报价与旧规则遗留的长期不满状态（1 = 已清理）。 */
+  offerFloodCleanupVersion?: 1
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */
@@ -293,6 +295,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
     boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 2,
+    offerFloodCleanupVersion: loadedWorld ? loadedWorld.offerFloodCleanupVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -1691,6 +1694,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
 
+  // 一次性历史清理：将旧版无上限报价堆积下来的重复/过量 pending 报价收口到新上限，并解除旧 16 小时不满状态。
+  if (sharedWorld.offerFloodCleanupVersion !== 1) {
+    let cleanedAccounts = 0
+    let withdrawnOffers = 0
+    let clearedUnhappy = 0
+    const t = now()
+    for (const account of db.accounts) {
+      if (isVacantSeat(account.id) || !account.game) continue
+      const res = cleanupFloodedOffers(account.game, t)
+      if (!res.changed) continue
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      persistAccount(account)
+      cleanedAccounts++
+      withdrawnOffers += res.withdrawnOffers
+      clearedUnhappy += res.clearedUnhappy
+    }
+    sharedWorld.offerFloodCleanupVersion = 1
+    persistWorld({ world: true })
+    if (cleanedAccounts > 0) {
+      console.info(`已清理历史过量报价：整理 ${cleanedAccounts} 个账号，撤回 ${withdrawnOffers} 份重复/过量报价，解除 ${clearedUnhappy} 名球员旧不满状态`)
+    }
+  }
+
   function enqueueClientTask(client: EventClient, task: () => Promise<void> | void): void {
     client.queue = client.queue
       .then(() => {
@@ -2244,13 +2272,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
 
-  /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（对方扣钱、占买进名额）；拒绝高价报价球员会不满。 */
+  /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（对方扣钱、占买进名额）；拒绝记录 48 小时冷却，可顺手设为非卖品。 */
   function answerOffer(account: Account, body: Record<string, unknown>): ServerReply {
     const offerId = String(body.offerId ?? '')
     const accept = body.accept === true
+    const markNotForSale = body.markNotForSale === true
     const offer = account.game.transferOffers?.find((item) => item.id === offerId)
     const buyer = offer ? sharedMarketClubs([offer.clubId], account)[0] : undefined
-    const result = respondToOffer(account.game, offerId, accept, now(), buyer, serverSeason())
+    const result = respondToOffer(account.game, offerId, accept, now(), buyer, serverSeason(), markNotForSale)
     if (result.ok) {
       if (accept) {
         if (offer && buyer) {
@@ -2261,6 +2290,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         persistWorld()
       }
       publishClub(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      persistAccount(account)
+      broadcast(account)
+    }
+    return { status: result.ok ? 200 : 400, payload: { ...result } }
+  }
+
+  /** 玩家设置或取消指定球员的「非卖品」标记（标记后 AI 不再对其发起报价）。 */
+  function toggleNotForSale(account: Account, body: Record<string, unknown>): ServerReply {
+    const playerId = String(body.playerId ?? '')
+    const notForSale = body.notForSale === true
+    const result = setPlayerNotForSale(account.game, playerId, notForSale)
+    if (result.ok) {
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -3811,6 +3855,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/transfer/not-for-sale' && req.method === 'POST') {
+      advanceAccount(account)
+      const reply = toggleNotForSale(account, await readJsonBody(req))
+      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
     if (url.pathname === '/api/club/rename' && req.method === 'POST') {
       advanceAccount(account)
       const body = await readJsonBody(req)
@@ -4290,7 +4341,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else {
         if (typeof body.playerId !== 'string' || !body.playerId || !Array.isArray(body.bookKeys) || !body.bookKeys.every(key => typeof key === 'string') || typeof body.points !== 'number') return json(res, 400, { error: '培养参数无效' })
         settleSquadEnergy(game, now())
-        outcome = startTrainingWithSupport(game, body.playerId, undefined, body.bookKeys as string[], body.points as number, false)
+        outcome = startTrainingWithSupport(game, body.playerId, undefined, body.bookKeys as string[], body.points as number, false, now())
       }
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
       account.game = game
@@ -4644,8 +4695,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (incomingGame.market?.listings?.some((listing) => isTsubasaPlayer(listing.player))) {
         return json(res, 400, { error: '足球小将联动球员不允许出售', revision: account.revision, game: publicGame(account) })
       }
-      // 报价、出场记录、球员的不满都以服务器为准。
+      // 报价、报价冷却、非卖品标记、出场记录、球员的不满都以服务器为准。
       incomingGame.transferOffers = account.game.transferOffers
+      incomingGame.offerCooldowns = account.game.offerCooldowns
+      incomingGame.notForSalePlayerIds = account.game.notForSalePlayerIds
       incomingGame.appearances = account.game.appearances
       incomingGame.suspensions = account.game.suspensions
       incomingGame.yellowCounts = account.game.yellowCounts

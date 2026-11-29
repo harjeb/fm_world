@@ -246,7 +246,7 @@ function inboxItems(): InboxItem[] {
   }
   for (const player of game.roster) {
     if (!player.unhappy || player.unhappy.until <= serverNow()) continue
-    items.push({ tone: 'warn', icon: 'alert', title: `${player.name} 不满`, detail: `${player.unhappy.reason}；${countdownText(player.unhappy.until - serverNow())} 内精力恢复只剩一成。`, attrs: `data-action="detail" data-player="${esc(player.id)}"` })
+    items.push({ tone: 'warn', icon: 'alert', title: `${player.name} 短暂不满`, detail: `${player.unhappy.reason}；${countdownText(player.unhappy.until - serverNow())} 内精力恢复降至 50%。`, attrs: `data-action="detail" data-player="${esc(player.id)}"` })
   }
   const inLineup = new Set([...game.lineup.starters.map((starter) => starter.playerId), ...game.lineup.bench])
   for (const id of Object.keys(game.suspensions ?? {})) {

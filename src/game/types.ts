@@ -1647,6 +1647,13 @@ export type GameState = {
   appearances?: Record<string, number[]>
   /** AI 俱乐部发来的报价（收件箱）。 */
   transferOffers?: TransferOffer[]
+  /** 玩家标记的「非卖品」球员 ID 列表：AI 不会向列表内的球员发起转会报价。 */
+  notForSalePlayerIds?: string[]
+  /** AI 报价冷却记录：byPlayer 记录球员被拒/过期后的保护截止时间，byClubSeason 记录同赛季已拒过的 AI 俱乐部与球员组合。 */
+  offerCooldowns?: {
+    byPlayer?: Record<string, number>
+    byClubSeason?: Record<string, number>
+  }
   transferNews?: MarketReport[]
   /** 联机账号：世界、电脑球队和自由市场由服务器维护，本地不另算。 */
   shared?: true

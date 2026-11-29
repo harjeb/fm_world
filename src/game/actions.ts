@@ -83,7 +83,7 @@ export function setTrainingBookLoadout(game: GameState, playerId: string, keys: 
   return { ok: true }
 }
 
-export function startTraining(game: GameState, playerId: string, seed?: number, bookKeys?: string[], points: number = 0, persist = true): { ok: boolean; error?: string } {
+export function startTraining(game: GameState, playerId: string, seed?: number, bookKeys?: string[], points: number = 0, persist = true, now = Date.now()): { ok: boolean; error?: string } {
   const balance = game.trainingPoints === undefined ? 0 : game.trainingPoints
   if (!TRAINING_POINT_TIERS.some((tier) => tier.points === points) || !Number.isSafeInteger(balance) || balance < 0 || balance < points) return { ok: false, error: '训练点数无效或不足' }
   const running = game.training[playerId]
@@ -96,10 +96,10 @@ export function startTraining(game: GameState, playerId: string, seed?: number, 
   if (checked.error) return { ok: false, error: checked.error }
   const books = checked.books!
   const settledPlayer = { ...player }
-  settleEnergy(settledPlayer, Date.now())
+  settleEnergy(settledPlayer, now)
   const energy = settledPlayer.energy ?? 100
   if (!Number.isFinite(energy) || energy < TRAINING_ENERGY_COST) {
-    const unhappy = player.unhappy ? `（他正在闹情绪：${player.unhappy.reason}，精力恢复很慢）` : ''
+    const unhappy = player.unhappy ? `（他正在短暂不满：${player.unhappy.reason}，精力恢复降至一半）` : ''
     return { ok: false, error: `精力不足：开始一轮培养需要 ${TRAINING_ENERGY_COST} 点，当前 ${Math.round(energy)} 点；每小时恢复 25 点${unhappy}。` }
   }
   // 上一轮的新卡已经在库存里，不需要先处理结果页才能开始下一轮。
@@ -189,13 +189,13 @@ export function pickSupportPartners(
 }
 
 /** 开始一轮带陪练的培养：系统自动选 6 人，陪练不消耗精力、不涨属性。 */
-export function startTrainingWithSupport(game: GameState, playerId: string, seed?: number, bookKeys?: string[], points: number = 0, persist = true): { ok: boolean; error?: string } {
+export function startTrainingWithSupport(game: GameState, playerId: string, seed?: number, bookKeys?: string[], points: number = 0, persist = true, now = Date.now()): { ok: boolean; error?: string } {
   const running = game.training[playerId]
   if (running && !running.completed) return { ok: false, error: '该球员已有一轮培养' }
   const trainingSeed = seed ?? newTrainingSeed(game, playerId)
   const partners = pickSupportPartners(game, playerId, trainingSeed)
   if (!partners) return { ok: false, error: '陪练队友不足：需要 6 名其他球员，外场球员还要有至少 1 名其他门将' }
-  const result = startTraining(game, playerId, trainingSeed, bookKeys, points, false)
+  const result = startTraining(game, playerId, trainingSeed, bookKeys, points, false, now)
   if (!result.ok) return result
   game.training[playerId].partnerIds = partners
   if (persist) saveGame(game)

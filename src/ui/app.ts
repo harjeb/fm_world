@@ -110,10 +110,10 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
-import { isHighOffer, localMarketClubs, respondToOffer } from '../game/transfers.ts'
-import { UNHAPPY_HOURS } from '../game/transfer-rules.ts'
+import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
+import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
 import { assetUrl, cardName, clubLook, findAnyPlayer } from './components.ts'
 import { clockText, countdownText, esc, formatAchievementValue, lineupStyleLabel, pct, playerCA } from './format.ts'
 import { icon } from './icons.ts'
@@ -2099,25 +2099,60 @@ document.addEventListener('click', async (event) => {
       render()
       break
     case 'offer-accept':
-    case 'offer-reject': {
+    case 'offer-reject':
+    case 'offer-reject-lock': {
       const offerId = actionEl.dataset.offer
       const offer = game.transferOffers?.find((item) => item.id === offerId)
       if (!offerId || !offer) break
       const accept = action === 'offer-accept'
+      const markNotForSale = action === 'offer-reject-lock'
+      const unhappyPct = Math.round(UNHAPPY_ENERGY_RATE * 100)
       if (accept && !window.confirm(`以 ${offer.amount.toLocaleString()} 把 ${offer.playerName} 卖给 ${offer.clubName}？`)) break
-      if (!accept && isHighOffer(offer) && !window.confirm(`这是高价报价（身价的 ${(offer.amount / offer.value).toFixed(2)} 倍）。拒绝后 ${offer.playerName} 会不满 ${UNHAPPY_HOURS} 小时，精力恢复只剩一成。确定拒绝？`)) break
+      if (!accept && isHighOffer(offer, game) && !window.confirm(`这是超高价报价（身价的 ${(offer.amount / offer.value).toFixed(2)} 倍）。拒绝后 ${offer.playerName} 会短暂不满 ${UNHAPPY_HOURS} 小时，精力恢复降至 ${unhappyPct}%。确定拒绝？`)) break
       try {
         if (isOnlineMode()) {
-          const next = await respondOfferOnline(offerId, accept)
-          applyOnlineGame(next, accept ? `${offer.playerName} 以 ${offer.amount.toLocaleString()} 转会 ${offer.clubName}。` : `已拒绝 ${offer.clubName} 的报价。`)
+          const next = await respondOfferOnline(offerId, accept, markNotForSale)
+          const msg = accept
+            ? `${offer.playerName} 以 ${offer.amount.toLocaleString()} 转会 ${offer.clubName}。`
+            : markNotForSale
+              ? `已拒绝 ${offer.clubName} 的报价，并将 ${offer.playerName} 设为非卖品（AI 不再对其报价）。`
+              : `已拒绝 ${offer.clubName} 的报价。`
+          applyOnlineGame(next, msg)
         } else {
           const buyer = localMarketClubs(game).find((club) => club.id === offer.clubId)
-          const result = respondToOffer(game, offerId, accept, Date.now(), buyer, game.season.index)
+          const result = respondToOffer(game, offerId, accept, Date.now(), buyer, game.season.index, markNotForSale)
           if (!result.ok) { showNotice(result.error ?? '操作失败'); break }
           ui.lineupDraft = null
           ui.autoSubsDraft = null
           persist()
-          showNotice(accept ? `${offer.playerName} 以 ${offer.amount.toLocaleString()} 转会 ${offer.clubName}。` : result.unhappy ? `已拒绝。${offer.playerName} 对此不满，接下来 ${UNHAPPY_HOURS} 小时精力恢复很慢。` : `已拒绝 ${offer.clubName} 的报价。`)
+          const msg = accept
+            ? `${offer.playerName} 以 ${offer.amount.toLocaleString()} 转会 ${offer.clubName}。`
+            : markNotForSale
+              ? `已拒绝并将 ${offer.playerName} 设为非卖品${result.unhappy ? `（短暂不满 ${UNHAPPY_HOURS} 小时，精力恢复降至 ${unhappyPct}%）` : ''}。`
+              : result.unhappy
+                ? `已拒绝。${offer.playerName} 短暂不满 ${UNHAPPY_HOURS} 小时，精力恢复降至 ${unhappyPct}%。`
+                : `已拒绝 ${offer.clubName} 的报价。`
+          showNotice(msg)
+        }
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : '操作失败')
+      }
+      break
+    }
+    case 'toggle-not-for-sale': {
+      const playerId = actionEl.dataset.player
+      const player = playerId ? game.roster.find((item) => item.id === playerId) : undefined
+      if (!playerId || !player) break
+      const nextFlag = !isPlayerNotForSale(game, playerId)
+      try {
+        if (isOnlineMode()) {
+          const next = await setPlayerNotForSaleOnline(playerId, nextFlag)
+          applyOnlineGame(next, nextFlag ? `已将 ${player.name} 设为非卖品，AI 不再对其发起报价。` : `已取消 ${player.name} 的非卖品标记。`)
+        } else {
+          const result = setPlayerNotForSale(game, playerId, nextFlag)
+          if (!result.ok) { showNotice(result.error ?? '操作失败'); break }
+          persist()
+          showNotice(nextFlag ? `已将 ${player.name} 设为非卖品，AI 不再对其发起报价。` : `已取消 ${player.name} 的非卖品标记。`)
         }
       } catch (error) {
         showNotice(error instanceof Error ? error.message : '操作失败')

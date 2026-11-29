@@ -1057,9 +1057,14 @@ export async function buyFromAIClubOnline(body: { teamId: string; playerId: stri
   return onlineGameAction('/api/transfer/ai-buy', body)
 }
 
-/** 联机回复 AI 俱乐部的报价。 */
-export async function respondOfferOnline(offerId: string, accept: boolean): Promise<GameState> {
-  return onlineGameAction('/api/transfer/offer', { offerId, accept })
+/** 联机回复 AI 俱乐部的报价；拒绝时可顺手设为非卖品。 */
+export async function respondOfferOnline(offerId: string, accept: boolean, markNotForSale = false): Promise<GameState> {
+  return onlineGameAction('/api/transfer/offer', { offerId, accept, ...(markNotForSale ? { markNotForSale: true } : {}) })
+}
+
+/** 联机设置或取消阵中球员的「非卖品」标记（AI 不再对其发报价）。 */
+export async function setPlayerNotForSaleOnline(playerId: string, notForSale: boolean): Promise<GameState> {
+  return onlineGameAction('/api/transfer/not-for-sale', { playerId, notForSale })
 }
 
 /** 响应丢失或并发失败时先取回权威状态：请求可能已提交，不能盲目在本地重做。 */

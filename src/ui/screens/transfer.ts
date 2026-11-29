@@ -1,8 +1,20 @@
 import type { Player, Position, TransferOffer } from '../../game/types.ts'
 import { POSITIONS } from '../../game/types.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
-import { AI_SEASON_BUY_LIMIT, AI_UNTOUCHABLE_LIMIT, HIGH_OFFER_RATIO, SQUAD_STATUS_LABELS, UNHAPPY_HOURS, type SquadStatus } from '../../game/transfer-rules.ts'
-import { isHighOffer } from '../../game/transfers.ts'
+import {
+  AI_SEASON_BUY_LIMIT,
+  AI_UNTOUCHABLE_LIMIT,
+  HIGH_OFFER_RATIO,
+  MAX_OFFERS_PER_ROUND,
+  MAX_PENDING_OFFERS,
+  OFFER_PLAYER_COOLDOWN_HOURS,
+  SQUAD_STATUS_LABELS,
+  STARTER_HIGH_OFFER_RATIO,
+  UNHAPPY_ENERGY_RATE,
+  UNHAPPY_HOURS,
+  type SquadStatus,
+} from '../../game/transfer-rules.ts'
+import { isHighOffer, isPlayerNotForSale } from '../../game/transfers.ts'
 import { MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
@@ -162,6 +174,7 @@ function marketTab(): string {
   const sellRows = sellCandidates.map((player) => {
     const tsubasaBlocked = isTsubasaPlayer(player)
     const youthBlocked = youthTransferBlocked(player, isOnlineMode() ? serverNow() : Date.now())
+    const notForSale = isPlayerNotForSale(game, player.id)
     const listTitle = tsubasaBlocked
       ? '足球小将联动球员不允许出售'
       : youthBlocked
@@ -173,13 +186,17 @@ function marketTab(): string {
       <td class="num strong">${caHeat(initialDisplayCA(player))}</td>
       <td class="num dim">${bestMarketValue(game, player).toLocaleString()}</td>
       <td class="num">${suggestedPrice(game, player).toLocaleString()}</td>
+      <td>${tsubasaBlocked
+        ? '<span class="muted small">联动锁定</span>'
+        : `<button type="button" class="btn small ${notForSale ? '' : 'ghost'}" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${notForSale ? '已设为非卖品，AI 不会对该球员报价；点击取消' : '设为非卖品后 AI 不再对该球员发起报价'}">${icon(notForSale ? 'lock' : 'unlock', 12)}${notForSale ? '非卖品' : '接受报价'}</button>`}</td>
       <td class="price-cell"><input type="number" class="compact" min="1" max="9007199254740991" step="1" value="${suggestedPrice(game, player)}" aria-label="${esc(player.name)} 的要价" data-club-price="${esc(player.id)}" ${tsubasaBlocked ? `disabled title="${listTitle}"` : ''}><button class="btn small" data-action="club-list" data-player="${esc(player.id)}" ${tsubasaBlocked || youthBlocked ? `disabled title="${listTitle}"` : ''}>${tsubasaBlocked ? '不可出售' : '挂牌'}</button></td>
     </tr>`
   }).join('')
+  const notForSaleCount = (game.notForSalePlayerIds ?? []).filter((id) => game.roster.some((p) => p.id === id)).length
   const sell = `<div class="toolbar in-panel">
       ${posSeg(ui.sellPos, 'data-sell-pos')}
       ${sortSelect('sell-sort', ui.sellSort, ui.sellSortDir, SELL_SORT_OPTIONS)}
-      <span class="muted small">${sellCandidates.length} / ${game.roster.length} 人</span>
+      <span class="muted small">${sellCandidates.length} / ${game.roster.length} 人${notForSaleCount > 0 ? ` · 非卖品 ${notForSaleCount} 人` : ''}</span>
     </div>
     ${sellRows ? `<div class="table-scroll"><table class="dt"><thead><tr>
       ${sortHead('data-sell-sort', 'pos', ui.sellSort, ui.sellSortDir, '位置')}
@@ -187,6 +204,7 @@ function marketTab(): string {
       ${sortHead('data-sell-sort', 'ca', ui.sellSort, ui.sellSortDir, '原始 CA', 'num')}
       ${sortHead('data-sell-sort', 'value', ui.sellSort, ui.sellSortDir, '估值', 'num')}
       ${sortHead('data-sell-sort', 'suggested', ui.sellSort, ui.sellSortDir, '建议价', 'num')}
+      <th>AI 报价</th>
       <th>要价</th>
     </tr></thead><tbody>${sellRows}</tbody></table></div>` : '<p class="muted pad">该位置没有可展示的球员。</p>'}`
   return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.world ? '转会窗口常开' : '市场开放'}</b><span>仅与本地 NPC 交易，并非玩家之间的市场。</span></div>
@@ -448,7 +466,8 @@ function offersTab(): string {
   const rows = pending.map((offer) => {
     const player = game.roster.find((item) => item.id === offer.playerId)
     const premium = offer.value > 0 ? offer.amount / offer.value - 1 : 0
-    const high = isHighOffer(offer)
+    const high = isHighOffer(offer, game)
+    const alreadyLocked = isPlayerNotForSale(game, offer.playerId)
     return `<tr data-key="${esc(offer.id)}">
       <td>${clubName(offer.clubId, 14)}</td>
       <td>${player ? posBadge(primaryPosition(player)) : ''}</td>
@@ -456,18 +475,20 @@ function offersTab(): string {
       <td class="num strong">${offer.amount.toLocaleString()}</td>
       <td class="num dim">${offer.value.toLocaleString()}</td>
       <td class="num ${premium >= 0 ? 'up' : 'down'}">${premium >= 0 ? '+' : ''}${Math.round(premium * 100)}%</td>
-      <td>${high ? tag('高价：拒绝他会不满', 'gold') : '<span class="muted small">拒绝没有影响</span>'}</td>
+      <td>${high ? tag(`超高价：拒绝短暂不满 ${UNHAPPY_HOURS}h`, 'gold') : '<span class="muted small">拒绝无影响</span>'}</td>
       <td class="num"><span class="countdown" data-countdown-end="${offer.expiresAt}">${countdownText(offer.expiresAt - serverNow())}</span></td>
-      <td class="num actions-cell"><button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${game.activeMatch || !transferWindowOpen(game) ? 'disabled' : ''}>接受</button><button class="btn small ghost" data-action="offer-reject" data-offer="${esc(offer.id)}">拒绝</button></td>
+      <td class="num actions-cell"><button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${game.activeMatch || !transferWindowOpen(game) ? 'disabled' : ''}>接受</button><button class="btn small ghost" data-action="offer-reject" data-offer="${esc(offer.id)}">拒绝</button>${!alreadyLocked ? `<button class="btn small ghost" data-action="offer-reject-lock" data-offer="${esc(offer.id)}" title="拒绝这份报价并将该球员设为非卖品，之后不再收到 AI 报价">${icon('lock', 11)}拒绝并设非卖</button>` : ''}</td>
     </tr>`
   }).join('')
   const history = done.map((offer) => `<li><b>${esc(offer.clubName)}</b> 出价 ${offer.amount.toLocaleString()} 求购 <b>${esc(offer.playerName)}</b> · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
+  const unhappyPct = Math.round(UNHAPPY_ENERGY_RATE * 100)
   return `${panel(`待回复的报价 <small>${pending.length}</small>`, rows
       ? `<div class="table-scroll"><table class="dt"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价</th><th class="num">身价</th><th class="num">溢价</th><th></th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : emptyState('暂时没有报价。转会窗口里，AI 俱乐部会按两套阵容的位置缺口给你的球员报价。'), { flush: true })}
     ${panel('规则', `<ul class="rule-list">
-      <li>${icon('clock', 13)}报价 24 小时内有效，不回复算拒绝。</li>
-      <li>${icon('alert', 13)}报价不低于身价 ${HIGH_OFFER_RATIO} 倍算高价。拒绝（或放过期）高价报价，这名球员会不满 ${UNHAPPY_HOURS} 小时：精力恢复只剩一成，很难开新的培养。</li>
+      <li>${icon('clock', 13)}每轮最多收到 ${MAX_OFFERS_PER_ROUND} 份新报价，收件箱待处理上限 ${MAX_PENDING_OFFERS} 份，同一球员同时最多 1 份；报价 24 小时内有效，不回复算拒绝。</li>
+      <li>${icon('lock', 13)}拒绝或过期后，该球员进入 ${OFFER_PLAYER_COOLDOWN_HOURS} 小时保护期（期间任何 AI 不再对其报价），且同一家 AI 本赛季不再重复询价；设为「非卖品」的球员不会收到 AI 报价。</li>
+      <li>${icon('alert', 13)}仅超高价报价（轮换/替补不低于身价 ${HIGH_OFFER_RATIO} 倍，主力不低于 ${STARTER_HIGH_OFFER_RATIO} 倍）被拒或过期才会触发短暂不满：${UNHAPPY_HOURS} 小时内精力恢复降至 ${unhappyPct}%（不满期间免受新报价）。</li>
       <li>${icon('swap', 13)}接受后钱立刻到账，球员去对方队；阵容至少要留 ${MIN_SQUAD} 人，正在培养的球员要等培养结束。</li>
     </ul>`)}
     ${history ? panel('最近处理的报价', `<ul class="auction-log">${history}</ul>`) : ''}`

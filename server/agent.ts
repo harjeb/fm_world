@@ -48,6 +48,7 @@ import { ROUTE_EFFECT_DESC, ROUTE_LABELS, ROUTE_SKILL } from '../src/game/data/e
 import { SKILLS, canLearnSkill, skillCategory } from '../src/game/data/skills.ts'
 import { economyOf, payWageArrears, upgradeFacility, FACILITIES, facilityLevel, facilityRoundIncome, facilityStageChance, facilityStageInLevel, facilityUpgradeCost, homeAtmosphereBonus, type FacilityId } from '../src/game/economy.ts'
 import { aiTransferOffers, previewClubSigning, bestMarketValue, buyFreeAgent, listPlayer, cancelListing, releasePlayer, renewContract, signClubPlayer, transferWindowOpen } from '../src/game/market.ts'
+import { isHighOffer, isPlayerNotForSale, setPlayerNotForSale } from '../src/game/transfers.ts'
 import { negotiationDemands, negotiationTerms, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
 import { ALL_ATTRIBUTES, POSITIONS } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
@@ -288,8 +289,10 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     skillTiers: player.skillTiers ?? {},
     condition: player.condition,
     energy: Math.round(currentEnergy(player, now) * 10) / 10,
-    /** 不满（拒绝了高价报价）：截止时间前精力恢复只剩一成。 */
+    /** 不满（拒绝了超高价报价）：截止时间前精力恢复降至 50%。 */
     unhappy: player.unhappy ? { until: player.unhappy.until, reason: player.unhappy.reason } : null,
+    /** 是否被玩家标记为「非卖品」（AI 不会对其发报价）。 */
+    notForSale: isPlayerNotForSale(game, player.id),
     injuryUntil: injuryUntil(game, player, now),
     equippedCardId: player.equippedCardId ?? null,
     cardIds: playerCards(game, player.id).map((card) => card.id),
@@ -765,8 +768,8 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       freeAgents: game.freeStars.map((player) => ({ player: playerView(untrainedPlayer(player), game, now), price: bestMarketValue(game, player) })),
       listings: (game.market?.listings ?? []).map(({ player, price }) => ({ player: playerView(untrainedPlayer(player), game, now), price })),
     },
-    // AI 俱乐部发来的报价：pending 的要在 expiresAt 前用 respond_offer 回复，过期算拒绝；高价（≥ 身价 1.3 倍）被拒绝球员会不满。
-    transferOffers: (game.transferOffers ?? []).map((offer) => ({ ...offer, high: offer.amount >= offer.value * 1.3 })),
+    // AI 俱乐部发来的报价：pending 的要在 expiresAt 前用 respond_offer 回复，过期算拒绝；仅超高价（轮换/替补 ≥ 1.6 倍，主力 ≥ 1.8 倍）被拒球员会短暂不满 4 小时（精力恢复降至 50%）。
+    transferOffers: (game.transferOffers ?? []).map((offer) => ({ ...offer, high: isHighOffer(offer, game) })),
     teams: game.aiTeams.map((team) => ({ id: team.id, name: team.name, strength: team.strength, style: team.style, formationId: team.formationId })),
     youth: youthView(game, now),
     roster: game.roster.map((player) => playerView(player, game, now)),
@@ -1354,6 +1357,10 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'release_player': {
       const result = releasePlayer(game, text(body.playerId))
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'set_not_for_sale': {
+      const result = setPlayerNotForSale(game, text(body.playerId), body.notForSale === true)
       return result.ok ? { ok: true, result } : result
     }
     case 'set_auto_training': {
