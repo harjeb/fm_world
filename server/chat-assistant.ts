@@ -26,7 +26,7 @@ const FAQ: readonly { topic: string; match: RegExp; answer: string }[] = [
   { topic: '转会与非卖品', match: /转会|非卖品|竞拍/,
     answer: '在「转会」页可挂牌出售、向 AI 球队谈判或去自由球员市场。联机自由球员通过竞拍签约；不想收到 AI 报价的球员，可以在挂牌出售页设为「非卖品」。' },
   { topic: '全服聊天与小助手', match: /^(你好|你是谁|帮助|菜单|能问什么|能做什么|怎么用)[?？!！。 ]*$/,
-    answer: '我是游戏小助手，可以公开回答游戏玩法问题。试试问我「批量培养怎么用培养点？」或「青训特级指导有什么用？」' },
+    answer: '我是小助手，可以公开回答游戏玩法问题。试试问我「批量培养怎么用培养点？」或「青训特级指导有什么用？」' },
 ]
 
 export function faqAnswer(question: string): string | undefined {
@@ -59,7 +59,7 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
   let url: URL | undefined
   if (config) {
     try { url = completionUrl(config) }
-    catch { console.warn('游戏小助手模型地址无效，使用内置 FAQ。') }
+    catch { console.warn('小助手模型地址无效，使用内置 FAQ。') }
   }
   let recent: number[] = []
   let inFlight = 0
@@ -103,10 +103,10 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
     ask(accountId: string, question: string): { ok: true; answer: Promise<string> } | { ok: false; error: string } {
       const t = now()
       for (const [id, sent] of lastAsked) if (t - sent >= USER_COOLDOWN_MS) lastAsked.delete(id)
-      if (lastAsked.has(accountId)) return { ok: false, error: '请等一会儿再向游戏小助手提问。' }
+      if (lastAsked.has(accountId)) return { ok: false, error: '请等一会儿再向小助手提问。' }
       recent = recent.filter(sent => t - sent < GLOBAL_WINDOW_MS)
       if (recent.length >= GLOBAL_LIMIT || (url && inFlight >= 2)) {
-        return { ok: false, error: '游戏小助手有点忙，请稍后再提问。普通聊天不受影响。' }
+        return { ok: false, error: '小助手有点忙，请稍后再提问。普通聊天不受影响。' }
       }
       recent.push(t)
       lastAsked.set(accountId, t)

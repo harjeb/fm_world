@@ -60,7 +60,7 @@ npm run server   # 打开 http://localhost:8787
 
 ## 全服聊天小助手（可选）
 
-登录后可在全服聊天发送 `@游戏小助手 批量培养怎么用培养点？`。不配置模型时，助手回答内置的常见玩法问题。要启用 LLM，在**服务器环境**配置 OpenAI 兼容的 API：
+登录后可在全服聊天发送 `@小助手 批量培养怎么用培养点？`。不配置模型时，助手回答内置的常见玩法问题。要启用 LLM，在**服务器环境**配置 OpenAI 兼容的 API：
 
 ```dotenv
 FM_CHAT_LLM_BASE_URL=https://api.openai.com/v1

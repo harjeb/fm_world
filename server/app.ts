@@ -2036,7 +2036,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         text: `@${account.username} ${answer}`,
         mentions: [{ accountId: account.id, username: account.username }],
       })
-    }).catch(() => { console.warn('无法发布游戏小助手回复。') })
+    }).catch(() => { console.warn('无法发布小助手回复。') })
   }
 
   function resolveChatMentions(text: string): ChatMention[] {
@@ -3666,7 +3666,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!isChatUsername(username)) return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
       if (password.length < 6) return json(res, 400, { error: '密码至少 6 位' })
       if (password.length > MAX_PASSWORD_LENGTH) return json(res, 400, { error: `密码不能超过 ${MAX_PASSWORD_LENGTH} 位` })
-      if (isChatAssistantName(username)) return json(res, 409, { error: '该名称由游戏小助手保留' })
+      if (isChatAssistantName(username)) return json(res, 409, { error: '该名称由小助手保留' })
       if (db.accounts.some((account) => account.username.toLowerCase() === username.toLowerCase())) return json(res, 409, { error: '用户名已存在' })
       const salt = crypto.randomBytes(16).toString('hex')
       // 接管前把全服到点的比赛统一结算，账号只继承球队已有战绩，注册本身不产生比赛。
@@ -4071,7 +4071,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!isChatUsername(rawUsername)) {
           return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
         }
-        if (isChatAssistantName(rawUsername)) return json(res, 409, { error: '该名称由游戏小助手保留' })
+        if (isChatAssistantName(rawUsername)) return json(res, 409, { error: '该名称由小助手保留' })
         if (db.accounts.some((item) => item.id !== account.id && item.username.toLowerCase() === rawUsername.toLowerCase())) {
           return json(res, 409, { error: '用户名已存在' })
         }

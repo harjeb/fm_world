@@ -360,7 +360,7 @@ function renderMentionPicker(): string {
   const query = ui.chatMentionQuery
   if (query === null) return ''
   const key = chatUsernameKey(query)
-  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id).map(m => m.username)
+  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id && m.accountId !== CHAT_ASSISTANT_ID).map(m => m.username)
   const candidates = [...new Map([CHAT_ASSISTANT_NAME, ...chatState.mentionUsers, ...recent]
     .filter(name => isChatUsername(name) && chatUsernameKey(name).startsWith(key))
     .map(name => [chatUsernameKey(name), name])).values()].slice(0, CHAT_MENTION_SUGGESTIONS)
@@ -407,11 +407,13 @@ export function renderChatDrawer(): string {
                 ${crest({ name: msg.clubName, color }, 26)}
                 <div class="chat-msg-body">
                   <div class="chat-msg-meta">
-                    ${clubNode}
-                    ${!mine && isChatUsername(msg.username)
+                    ${assistant ? '' : clubNode}
+                    ${assistant
+                      ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="向小助手提问">@${esc(CHAT_ASSISTANT_NAME)}</button>`
+                      : !mine && isChatUsername(msg.username)
                       ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(msg.username)}" title="提及此用户">@${esc(msg.username)}</button>`
                       : `<span class="chat-user">@${esc(msg.username)}</span>`}
-                    ${assistant ? '<span class="tag">官方助手</span>' : ''}
+                    ${assistant ? '<span class="tag">官方</span>' : ''}
                     ${mine ? '<span class="chat-mine-tag">我</span>' : ''}
                     <time class="chat-time num-text">${esc(formatChatTime(msg.at, now))}</time>
                   </div>

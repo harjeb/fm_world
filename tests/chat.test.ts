@@ -106,7 +106,7 @@ describe('全服聊天（纯函数与服务端）', () => {
   it('识别中英文提及，不把邮箱、过长昵称或伪造提及当成提醒', () => {
     const text = 'hi @Coach-A，＠角球队；alice@example.com；@' + 'a'.repeat(25)
     expect(chatMentionTokens(text).map(m => m.username)).toEqual(['Coach-A', '角球队'])
-    expect(chatMentionDraft('问下 @游戏小助手 怎么用', 7)).toEqual({ start: 3, end: 9, query: '游戏小' })
+    expect(chatMentionDraft('问下 @小助手 怎么用', 6)).toEqual({ start: 3, end: 7, query: '小助' })
     expect(chatMentionDraft('hi @', 4)?.query).toBe('')
   })
 
@@ -122,7 +122,7 @@ describe('全服聊天（纯函数与服务端）', () => {
         mentions: [{ accountId: 'owner', username: '教练甲' }],
       }]
       const html = renderChatDrawer()
-      expect(html).toContain('data-mention="游戏小助手"')
+      expect(html).toContain('data-mention="小助手"')
       expect(html).toContain('<b class="chat-mention is-me">@教练甲</b>')
       expect(html).toContain('&lt;script&gt;')
       expect(html).not.toContain('<script>alert')

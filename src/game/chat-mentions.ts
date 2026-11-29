@@ -1,4 +1,4 @@
-export const CHAT_ASSISTANT_NAME = '游戏小助手'
+export const CHAT_ASSISTANT_NAME = '小助手'
 export const CHAT_ASSISTANT_ID = 'system:chat-assistant'
 export const CHAT_MENTION_LIMIT = 5
 export const CHAT_MENTION_SUGGESTIONS = 8
