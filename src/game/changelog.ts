@@ -38,6 +38,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       { badge: '技能书', tone: 'good', title: '同名技能书自动升级稀有度', desc: '技能书库同名只保留最高稀有度，已有重复的书会自动合并，已保存的培养书槽会跟随升级。' },
       { badge: '成就', tone: 'good', title: '成就显示最高纪录，可单独分享到聊天', desc: '已解锁的成就会显示你的历史最高纪录，也可单独晒到全服聊天。' },
       { badge: '比赛', tone: 'good', title: '门前更果断起脚', desc: '球员在门前有起脚机会时更愿意自己射门，减少无谓的横传和回传。' },
+      { badge: '点球活动', tone: 'good', title: '修复下一关衔接，挑战统一使用活动门将', desc: '通关保存后可继续下一关；正式挑战由活动专用门将守门，自由练习仍可选择门将。' },
     ],
   },
   {

@@ -31,9 +31,12 @@ import {
   buildPenaltyStageController,
   canPlayerJoinStage,
   EVENT_DAILY_LIMIT,
+  eventDailyQuota,
+  eventStageStartIssue,
   featuredEventForSeason,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
+  PENALTY_EVENT_KEEPER,
   PENALTY_REWARD_BOOKS,
   PENALTY_STAGES,
   playerParticipatedStages,
@@ -187,6 +190,13 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
     const p2 = game.roster.filter((p) => !p.positions.GK)[1]!
 
     expect(PENALTY_REWARD_BOOKS).toHaveLength(1)
+    const keeper = game.roster.find((p) => p.positions.GK)!
+    const next = (playerId = p1.id, stage = 2) => applySeasonEventAction(game, { action: 'start_stage', mode: 'penalty', stage, playerId }, now)
+    expect(next()).toEqual({ ok: false, error: '请先通关前置关卡' })
+    expect(next(keeper.id, 1)).toEqual({ ok: false, error: '请选择可出战的外场主罚球员' })
+    expect(next(PENALTY_EVENT_KEEPER.id, 1).ok).toBe(false)
+    expect(next(p1.id, NaN).ok).toBe(false)
+    expect(eventDailyQuota(game, now).remaining).toBe(EVENT_DAILY_LIMIT)
 
     for (let i = 0; i < EVENT_DAILY_LIMIT; i++) {
       expect(applySeasonEventAction(game, { action: 'start_stage', mode: 'penalty', stage: 1, playerId: p1.id }, now).ok).toBe(true)
@@ -199,6 +209,10 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
       expect(applySeasonEventAction(game, { action: 'start_stage', mode: 'penalty', stage: st, playerId: p1.id }, day2).ok).toBe(true)
       expect(applySeasonEventAction(game, { action: 'clear_stage', mode: 'penalty', stage: st, playerId: p1.id }, day2).ok).toBe(true)
     }
+    expect(eventDailyQuota(game, day2).remaining).toBe(1)
+    expect(applySeasonEventAction(game, { action: 'clear_stage', mode: 'penalty', stage: 3, playerId: p1.id }, day2)).toEqual({ ok: true, autoCoins: 0 })
+    expect(eventDailyQuota(game, day2).remaining).toBe(1)
+    expect(eventStageStartIssue(game, 'penalty', 4, p2.id, day2)).toBeUndefined()
     expect(playerParticipatedStages(game.seasonEvents!.penalty, p1.id)).toEqual([1, 2, 3])
     expect(canPlayerJoinStage(game.seasonEvents!.penalty, p1.id, 4)).toBe(false)
     expect(MAX_STAGES_PER_PLAYER).toBe(3)
@@ -214,6 +228,7 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
       expect(applySeasonEventAction(game, { action: 'clear_stage', mode: 'penalty', stage: st, playerId: pid }, day2).ok).toBe(true)
     }
     expect(game.economy!.balance).toBe(startBalance + STAGE_3_REWARD_COINS + STAGE_6_REWARD_COINS)
+    expect(eventDailyQuota(game, day2).remaining).toBe(0)
 
     // Grand clear gives 1 single rainbow book (and rejects duplicate claim or other books)
     expect(applySeasonEventAction(game, { action: 'claim_book', mode: 'penalty', bookId: 'lg_chip' }, day2).ok).toBe(false)
@@ -262,6 +277,7 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
     expect(html).toContain('十二码之夜')
     expect(html).toContain('彩书 ×1')
     expect(html).toContain('每人限 3 关')
+    expect(html).toContain(PENALTY_EVENT_KEEPER.name)
     expect(html).not.toContain('data-event-mode="freekick"')
     expect(html).not.toContain('data-event-mode="draft"')
     expect(html).not.toContain('仅点球')

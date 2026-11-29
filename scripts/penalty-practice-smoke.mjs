@@ -85,6 +85,15 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
   await send('Emulation.setTouchEmulationEnabled', { enabled: true })
   await send('Page.navigate', { url: vite.resolvedUrls.local[0] })
+  await wait('!!document.querySelector(\'[data-action="boot-offline"]\')')
+  await evaluate(`(async () => {
+    const { createWorldGame } = await import('/src/game/world.ts')
+    const { saveGame } = await import('/src/game/state.ts')
+    const game = createWorldGame(9124)
+    game.season.index = 3
+    game.world.seasonIndex = 3
+    if (!saveGame(game)) throw new Error('Cannot seed S3 local save')
+  })()`)
   await click('[data-action="boot-offline"]')
   await click('[data-nav="challenge"]')
   await click('[data-action="penalty-training"]')
@@ -169,27 +178,30 @@ try {
   await click('.penalty-lab .leave')
   await wait('!document.querySelector(".penalty-lab")')
   assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), false)
-  // Verify Free Kick Lab mobile frame scroll-lock as well
-  await click('[data-action="freekick-training"]')
-  await wait('!!document.querySelector(".freekick-lab canvas")')
-  assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), true)
-  assert.equal(await evaluate('getComputedStyle(document.querySelector(".freekick-lab")).overflow'), 'hidden')
-  const { fkX, fkY } = await evaluate(
-    '(()=>{const r=document.querySelector(".freekick-lab .ground").getBoundingClientRect();return {fkX:r.x+r.width/2,fkY:r.y+r.height/2}})()',
-  )
-  for (const [type, points] of [
-    ['touchStart', [{ x: fkX, y: fkY }]],
-    ['touchMove', [{ x: fkX + 50, y: fkY - 60 }]],
-    ['touchEnd', []],
-  ])
-    await send('Input.dispatchTouchEvent', { type, touchPoints: points })
-  assert.deepEqual(
-    await evaluate('({ winY: window.scrollY, dlgY: document.querySelector(".freekick-lab").scrollTop })'),
-    { winY: 0, dlgY: 0 },
-  )
-  await click('.freekick-lab .leave')
-  await wait('!document.querySelector(".penalty-lab")')
-  assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), false)
+  // The Free Kick Lab may be closed in the current season.
+  if (await evaluate(`!!document.querySelector('[data-action="freekick-training"]')`)) {
+    // Verify Free Kick Lab mobile frame scroll-lock as well
+    await click('[data-action="freekick-training"]')
+    await wait('!!document.querySelector(".freekick-lab canvas")')
+    assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), true)
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".freekick-lab")).overflow'), 'hidden')
+    const { fkX, fkY } = await evaluate(
+      '(()=>{const r=document.querySelector(".freekick-lab .ground").getBoundingClientRect();return {fkX:r.x+r.width/2,fkY:r.y+r.height/2}})()',
+    )
+    for (const [type, points] of [
+      ['touchStart', [{ x: fkX, y: fkY }]],
+      ['touchMove', [{ x: fkX + 50, y: fkY - 60 }]],
+      ['touchEnd', []],
+    ])
+      await send('Input.dispatchTouchEvent', { type, touchPoints: points })
+    assert.deepEqual(
+      await evaluate('({ winY: window.scrollY, dlgY: document.querySelector(".freekick-lab").scrollTop })'),
+      { winY: 0, dlgY: 0 },
+    )
+    await click('.freekick-lab .leave')
+    await wait('!document.querySelector(".penalty-lab")')
+    assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), false)
+  }
   await click('[data-action="penalty-training"]')
   await wait('!!document.querySelector(".penalty-lab canvas")')
   // Verify enlarged desktop layout dimensions (1440x900 PC viewport)
@@ -211,13 +223,78 @@ try {
   assert.ok(!eventsText.includes('无门将空门大目标'), 'Should not display 无门将空门大目标 hint')
   await click('[data-action="event-start-stage"][data-stage="1"]')
   await wait('!!document.querySelector(".penalty-lab canvas") && !document.querySelector(".penalty-lab .go").hidden')
-  await click('.penalty-lab .go')
-  await sleep(360)
-  await click('.penalty-lab .go')
+  assert.equal(await evaluate('!!document.querySelector(".penalty-lab select.keeper")'), false)
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .event-keeper").textContent'), '本关无门将')
+  await evaluate(`(async () => {
+    const { game } = await import('/src/ui/state.ts')
+    const { playerPenaltyAbility } = await import('/src/ui/penalty/training.ts')
+    const { band } = await import('/src/game/penalty/practice.ts')
+    const { currentSeasonEnvironment } = await import('/src/game/events/season-events.ts')
+    const strikers = game.roster.filter(p => !p.positions.GK)
+    const taker = strikers[Number(document.querySelector('.penalty-lab .striker').value)]
+    const power = band('push', playerPenaltyAbility(taker), currentSeasonEnvironment(game))
+    const go = document.querySelector('.penalty-lab .go')
+    const now = performance.now()
+    try {
+      performance.now = () => now
+      go.click()
+      performance.now = () => now + 500 * power.cycle * power.center
+      go.click()
+    } finally { delete performance.now }
+  })()`)
   await wait('!document.querySelector(".penalty-lab .next-stage").hidden')
   assert.match(await evaluate('document.querySelector(".penalty-lab .next-stage").textContent'), /下一关（第 2 关）/)
   await click('.penalty-lab .next-stage')
   await wait('document.querySelector("#penalty-title").textContent.includes("第 2 关")')
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .event-keeper").textContent'), '活动专用门将')
+  assert.equal(await evaluate('!!document.querySelector(".penalty-lab select.keeper")'), false)
+  assert.deepEqual(await evaluate(`import('/src/ui/state.ts').then(({ game }) => [
+    game.seasonEvents.penalty.cleared, game.seasonEvents.dailyAttempts.used
+  ])`), [1, 2])
+  await click('.penalty-lab .leave')
+  await wait('!document.querySelector(".penalty-lab")')
+
+  // A slow or failed save must not unlock Next, and retry must not replay the shot.
+  await evaluate(`(async () => {
+    const { game } = await import('/src/ui/state.ts')
+    const { openPenaltyTraining } = await import('/src/ui/penalty/training.ts')
+    const { currentSeasonEnvironment } = await import('/src/game/events/season-events.ts')
+    const strikers = game.roster.filter(p => !p.positions.GK)
+    const probe = globalThis.penaltyProbe = { clears: 0, starts: 0, nextPlayerId: '' }
+    const ctx = {
+      stage: 3, totalStages: 9, title: '第 3 关', eyebrow: '测试',
+      env: currentSeasonEnvironment(game), prompt: '射门', role: 'kick',
+      initialPlayerId: strikers[0].id, maxStagesPerPlayer: 3,
+      playerStages: { [strikers[0].id]: [1, 2, 3] },
+      onAttempt: () => ({ finished: true, passed: true, message: '过关！' }),
+      onClear: () => {
+        probe.clears++
+        return new Promise((resolve, reject) => { probe.confirm = resolve; probe.fail = () => reject(Error('测试存档失败')) })
+      },
+      nextStageIssue: (id) => id && id !== strikers[0].id ? undefined : '需换球员',
+      onNextStage: async (id) => {
+        probe.starts++
+        probe.nextPlayerId = id
+        return { ...ctx, stage: 4, title: '第 4 关', initialPlayerId: id }
+      },
+    }
+    await openPenaltyTraining(game.roster, { name: '活动测试', color: '#27a86b' }, ctx)
+  })()`)
+  await click('.penalty-lab .go')
+  await click('.penalty-lab .go')
+  await wait('penaltyProbe.clears === 1')
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .next-stage").hidden'), true)
+  await evaluate('penaltyProbe.fail()')
+  await wait('document.querySelector(".penalty-lab .go").textContent === "重试保存通关"')
+  assert.equal(await evaluate('document.querySelector(".penalty-lab .next-stage").hidden'), true)
+  await click('.penalty-lab .go')
+  await wait('penaltyProbe.clears === 2')
+  await evaluate('penaltyProbe.confirm()')
+  await wait('!document.querySelector(".penalty-lab .next-stage").hidden')
+  assert.notEqual(await evaluate('document.querySelector(".penalty-lab .striker").value'), '0')
+  await click('.penalty-lab .next-stage')
+  await wait('document.querySelector("#penalty-title").textContent.includes("第 4 关")')
+  assert.equal(await evaluate('penaltyProbe.starts'), 1)
   await click('.penalty-lab .leave')
   await wait('!document.querySelector(".penalty-lab")')
   await click('[data-nav="challenge"]')
@@ -228,8 +305,14 @@ try {
   await click('[data-action="penalty-training"]')
   await wait('document.querySelector(".penalty-lab .call")?.textContent.includes("WebGL 2")')
   await click('.penalty-lab .leave')
+  await wait('!document.querySelector(".penalty-lab")')
+  await click('[data-nav="events"]')
+  await click('[data-action="event-start-stage"][data-stage="2"]')
+  await wait('document.querySelector(".penalty-lab .call")?.textContent.includes("WebGL 2")')
+  assert.equal(await evaluate("import('/src/ui/state.ts').then(({ game }) => game.seasonEvents.dailyAttempts.used)"), 2)
+  await click('.penalty-lab .leave')
   assert.deepEqual(errors, [])
-  console.log('PASS: challenge → shoot → touch dive → close/reopen → WebGL fallback')
+  console.log('PASS: practice, fixed event keeper, next stage, save retry, and WebGL fallback')
 } finally {
   chrome.kill('SIGKILL')
   await closed

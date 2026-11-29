@@ -136,7 +136,7 @@ import {
   currentSeasonEnvironment,
   ensureSeasonEvents,
   EVENT_STAGE_COUNT,
-  eventDailyQuota,
+  eventStageStartIssue,
   isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
@@ -1031,6 +1031,7 @@ function openTraining(playerId: string): void {
   render()
 }
 
+let penaltyStageOpening = false
 let trainingStartPending = false
 let cardActionPending = false
 let onlineSessionRequested = false
@@ -3276,116 +3277,79 @@ document.addEventListener('click', async (event) => {
       return
     }
     case 'event-start-stage': {
-      const mode = actionEl.dataset.eventMode as 'penalty' | 'freekick'
       const stage = Number(actionEl.dataset.stage)
-      if (!stage || mode !== 'penalty') break
-      const strikerSel = document.querySelector<HTMLSelectElement>('#event-striker-select')
-      const evState = ensureSeasonEvents(game)
+      const mode = 'penalty'
+      if (!Number.isInteger(stage) || actionEl.dataset.eventMode !== mode || penaltyStageOpening || document.querySelector('.penalty-lab')) break
+      const now = () => isOnlineMode() ? serverNow() : Date.now()
       const outfield = game.roster.filter((p) => !p.positions.GK)
-      const firstPlayerId =
-        strikerSel?.value ||
-        (ui.eventStrikerId && outfield.some((p) => p.id === ui.eventStrikerId) ? ui.eventStrikerId : '') ||
-        outfield.find((p) => canPlayerJoinStage(evState.penalty, p.id, stage))?.id ||
-        outfield[0]?.id ||
-        ''
-      ui.eventStrikerId = firstPlayerId || null
+      const track = ensureSeasonEvents(game, now()).penalty
+      const preferred = document.querySelector<HTMLSelectElement>('#event-striker-select')?.value
+      const eligible = outfield.filter((p) => canPlayerJoinStage(track, p.id, stage))
+      const firstPlayerId = (eligible.find((p) => p.id === preferred) ?? eligible[0])?.id ?? ''
+      const issue = eventStageStartIssue(game, mode, stage, firstPlayerId, now())
+      if (issue) { showNotice(issue); return }
 
-      const startStageOnServerOrOffline = async (targetStage: number, pid: string) => {
-        const runBody: SeasonEventActionBody = {
-          action: 'start_stage',
-          mode,
-          stage: targetStage,
-          playerId: pid || undefined,
+      async function playStage(action: 'start_stage' | 'clear_stage', targetStage: number, playerId: string) {
+        const body: SeasonEventActionBody = { action, mode, stage: targetStage, playerId }
+        if (isOnlineMode()) {
+          await seasonEventActionOnline(body)
+        } else {
+          let coins = 0
+          const result = commitOfflineTransaction(() => {
+            const outcome = applySeasonEventAction(game, body, now())
+            coins = outcome.autoCoins ?? 0
+            return outcome
+          })
+          if (!result.ok) throw new Error(result.error)
+          if (coins > 0) ui.notice = `通关第 ${targetStage} 关！+${coins.toLocaleString()} 金币`
         }
-        if (isOnlineMode()) await seasonEventActionOnline(runBody)
-        else {
-          const r = commitOfflineTransaction(() => applySeasonEventAction(game, runBody, Date.now()))
-          if (!r.ok) throw new Error(r.error)
-        }
+        render()
       }
 
-      try {
-        await startStageOnServerOrOffline(stage, firstPlayerId)
-      } catch (err) {
-        showNotice(err instanceof Error ? err.message : '无法开启关卡')
-        return
-      }
-      render()
-      const env = currentSeasonEnvironment(game)
-
-      const makePenaltyStageCtx = (targetStage: number, activePlayerId: string): import('./penalty/training.ts').PenaltyStageContext => {
-        let clearedPid = activePlayerId
-        const ctrl = buildPenaltyStageController(targetStage, env, () => {
-          const clearBody: SeasonEventActionBody = {
-            action: 'clear_stage',
-            mode,
-            stage: targetStage,
-            playerId: clearedPid || undefined,
-          }
-          if (isOnlineMode()) {
-            void seasonEventActionOnline(clearBody).then(() => render()).catch(() => {})
-          } else {
-            let bonusCoins = 0
-            const out = commitOfflineTransaction(() => {
-              const res = applySeasonEventAction(game, clearBody, Date.now())
-              bonusCoins = res.autoCoins ?? 0
-              return res
-            })
-            if (out.ok && bonusCoins > 0) {
-              ui.notice = `通关第 ${targetStage} 关！+${bonusCoins.toLocaleString()} 金币`
-            } else {
-              ui.notice = `通关第 ${targetStage} 关！`
-            }
-            render()
-          }
-        })
-        return {
-          ...ctrl,
-          stage: targetStage,
-          totalStages: EVENT_STAGE_COUNT,
-          initialPlayerId: activePlayerId,
-          maxStagesPerPlayer: MAX_STAGES_PER_PLAYER,
-          get playerStages() {
-            return ensureSeasonEvents(game).penalty.playerStages ?? {}
-          },
-          nextStageCheck(nextPlayerId: string) {
-            const nowTs = isOnlineMode() ? serverNow() : Date.now()
-            const q = eventDailyQuota(game, nowTs)
-            if (q.remaining <= 0) return { ok: false, error: '今日挑战次数已用完' }
-            const track = ensureSeasonEvents(game, nowTs).penalty
-            if (nextPlayerId && !canPlayerJoinStage(track, nextPlayerId, targetStage + 1)) {
-              return { ok: false, error: `每名球员最多参与 ${MAX_STAGES_PER_PLAYER} 关` }
-            }
-            return { ok: true }
-          },
-          async onNextStage(nextPlayerId: string) {
-            const nextNum = targetStage + 1
-            if (nextNum > EVENT_STAGE_COUNT) return null
-            const pid = nextPlayerId || activePlayerId
-            try {
-              await startStageOnServerOrOffline(nextNum, pid)
-              ui.eventStrikerId = pid || null
-              render()
-              return makePenaltyStageCtx(nextNum, pid)
-            } catch (err) {
-              showNotice(err instanceof Error ? err.message : '无法进入下一关')
-              return null
-            }
-          },
-          onAttempt(outcome) {
-            if (outcome.playerId) clearedPid = outcome.playerId
-            return ctrl.onAttempt(outcome)
-          },
-        }
-      }
-
+      penaltyStageOpening = true
       try {
         const { openPenaltyTraining } = await import('./penalty/training.ts')
-        await openPenaltyTraining(game.roster, clubLook(PLAYER_TEAM_ID), makePenaltyStageCtx(stage, firstPlayerId))
-      } catch {
-        showNotice('3D 场景加载失败，请稍后重试。')
+        const env = currentSeasonEnvironment(game)
+
+        const makeStage = (targetStage: number, playerId: string): import('./penalty/training.ts').PenaltyStageContext => ({
+          ...buildPenaltyStageController(targetStage, env),
+          stage: targetStage,
+          totalStages: EVENT_STAGE_COUNT,
+          initialPlayerId: playerId,
+          maxStagesPerPlayer: MAX_STAGES_PER_PLAYER,
+          get playerStages() {
+            return ensureSeasonEvents(game, now()).penalty.playerStages ?? {}
+          },
+          async onClear() {
+            try {
+              await playStage('clear_stage', targetStage, playerId)
+            } catch (err) {
+              // 联机请求可能已落盘但响应丢失；以重新同步到的关卡进度为准。
+              if (!isOnlineMode() || (game.seasonEvents?.penalty.cleared ?? 0) < targetStage) throw err
+            }
+          },
+          nextStageIssue(nextPlayerId: string) {
+            return eventStageStartIssue(game, mode, targetStage + 1, nextPlayerId, now())
+          },
+          async onNextStage(nextPlayerId: string) {
+            const next = targetStage + 1
+            const error = eventStageStartIssue(game, mode, next, nextPlayerId, now())
+            if (error) throw new Error(error)
+            await playStage('start_stage', next, nextPlayerId)
+            ui.eventStrikerId = nextPlayerId
+            return makeStage(next, nextPlayerId)
+          },
+        })
+        await openPenaltyTraining(game.roster, clubLook(PLAYER_TEAM_ID), makeStage(stage, firstPlayerId), async () => {
+          await playStage('start_stage', stage, firstPlayerId)
+          ui.eventStrikerId = firstPlayerId
+        })
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '无法开启关卡')
+      } finally {
+        penaltyStageOpening = false
+        render()
       }
-      render()
       return
     }
     case 'event-claim-book': {

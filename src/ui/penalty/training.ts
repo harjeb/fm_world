@@ -3,6 +3,7 @@ import { createHud, renderPlayerAttrChips, shotHud } from './hud.ts'
 import { lockSetPieceFrame } from './frame-lock.ts'
 import { attachCameraControls } from './camera-controls.ts'
 import { attrRating } from '../../game/scale.ts'
+import { PENALTY_EVENT_KEEPER } from '../../game/events/season-events.ts'
 import type { Player } from '../../game/types.ts'
 import {
   AIM_HALF,
@@ -39,8 +40,8 @@ import { loadMatchday, type Team } from './matchday.ts'
 import { finishBall, netImpact, POST_DURATION, SETTLE, settleNonGoalBall, type Impact } from '../../game/penalty/net.ts'
 
 export interface PenaltyStageContext {
-  stage?: number
-  totalStages?: number
+  stage: number
+  totalStages: number
   title: string
   eyebrow: string
   env: PitchEnvironment
@@ -50,13 +51,13 @@ export interface PenaltyStageContext {
   forcedKick?: Kick
   forcedOutside?: boolean
   keeperBias?: 'left' | 'right' | 'early' | 'mixed'
-  initialPlayerId?: string
-  maxStagesPerPlayer?: number
-  playerStages?: Record<string, number[]>
-  nextStageCheck?: (playerId: string) => { ok: boolean; error?: string }
-  onNextStage?: (playerId: string) => Promise<PenaltyStageContext | null>
+  initialPlayerId: string
+  maxStagesPerPlayer: number
+  playerStages: Record<string, number[]>
+  onClear: () => Promise<void>
+  nextStageIssue: (playerId: string) => string | undefined
+  onNextStage: (playerId: string) => Promise<PenaltyStageContext>
   onAttempt(outcome: {
-    playerId: string
     result: Result
     defend: boolean
     kick: Kick
@@ -81,6 +82,7 @@ export async function openPenaltyTraining(
   roster: readonly Player[],
   club: Team,
   stageCtx?: PenaltyStageContext,
+  onStart?: () => Promise<void>,
 ) {
   if (document.querySelector('.penalty-lab')) return
   const d = document.createElement('dialog')
@@ -112,8 +114,8 @@ export async function openPenaltyTraining(
     <div class="ratings" aria-live="polite"></div>
     <div class="settings">
       <label><span>视角</span><select class="role"><option value="kick">我来主罚</option><option value="open">无门将练习</option></select></label>
-      <label><span>主罚手</span><select class="striker"></select></label>
-      <label><span>门将</span><select class="keeper"></select></label>
+      <label><span class="striker-label">主罚手</span><select class="striker"></select></label>
+      ${stageCtx ? '<div class="event-keeper"></div>' : '<label><span>门将</span><select class="keeper"></select></label>'}
       <label><span>踢法</span><select class="kick"></select></label>
       <label><span>触球脚面</span><select class="foot"></select></label>
       <label><span>装备特写</span><select class="inspect"><option value="play">返回训练镜头</option><option value="player">主罚手球衣</option><option value="keeper">门将球衣</option><option value="ball">比赛用球</option></select></label>
@@ -145,7 +147,9 @@ export async function openPenaltyTraining(
     ground?.dispose()
     d.remove()
   }
-  el('.leave').addEventListener('click', () => d.close(), opts)
+  const leave = el<HTMLButtonElement>('.leave')
+  leave.addEventListener('click', () => d.close(), opts)
+  d.addEventListener('cancel', (e) => { if (leave.disabled) e.preventDefault() }, opts)
   d.addEventListener('close', end, { once: true })
   d.addEventListener('keydown', (e) => e.stopPropagation(), opts)
   d.showModal()
@@ -163,12 +167,13 @@ export async function openPenaltyTraining(
   }
   const failed = () => {
     cancelAnimationFrame(frame)
+    el('.next-stage').hidden = true
     pitch.hidden = true
     el('.settings').hidden = true
     el('.ratings').hidden = true
     go.hidden = true
     el('.repeat').hidden = true
-    setStatus('无法显示 3D 球场：请使用支持 WebGL 2 的浏览器并开启硬件加速。未消耗次数。', 'bad')
+    setStatus('无法显示 3D 球场：请使用支持 WebGL 2 的浏览器并开启硬件加速。', 'bad')
   }
   pitch.hidden = true
   el('.settings').hidden = true
@@ -188,9 +193,6 @@ export async function openPenaltyTraining(
     return
   }
   pitch.hidden = false
-  el('.settings').hidden = false
-  el('.ratings').hidden = false
-  go.hidden = false
   try {
     ground = createGround(stage, art, '十二码之夜')
   } catch (error) {
@@ -202,20 +204,34 @@ export async function openPenaltyTraining(
   const view = ground
   view.setVaneHost(hud.vaneEl)
   view.canvas.addEventListener('webglcontextlost', failed, opts)
+  if (onStart) {
+    leave.disabled = true
+    setStatus('正在开启关卡…')
+    try {
+      await onStart()
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : '无法开启关卡', 'bad')
+      return
+    } finally {
+      leave.disabled = false
+    }
+    if (!d.open || pitch.hidden) return
+  }
+  el('.settings').hidden = false
+  el('.ratings').hidden = false
+  go.hidden = false
   const inspection = el<HTMLSelectElement>('.inspect')
   const role = el<HTMLSelectElement>('.role'),
     ss = el<HTMLSelectElement>('.striker'),
-    gs = el<HTMLSelectElement>('.keeper'),
+    gs = d.querySelector<HTMLSelectElement>('.keeper'),
     ks = el<HTMLSelectElement>('.kick'),
     fs = el<HTMLSelectElement>('.foot')
   let activeStageCtx = stageCtx
-  const strikers = roster.filter((p) => !p.positions.GK),
-    keepers = roster.filter((p) => p.positions.GK > 0)
-  for (const [sel, list, fallback] of [
-    [ss, strikers, '训练前锋'],
-    [gs, keepers, '训练门将'],
-  ] as const)
-    options(sel, list.length ? list.map((p, i) => [String(i), p.name]) : [['0', fallback]])
+  const strikers = roster.filter((p) => !p.positions.GK)
+  const keepers = gs ? roster.filter((p) => p.positions.GK > 0) : []
+  const selectedStriker = () => ss.selectedIndex >= 0 ? strikers[Number(ss.value)] : undefined
+  options(ss, strikers.length ? strikers.map((p, i) => [String(i), p.name]) : [['0', '训练前锋']])
+  if (gs) options(gs, keepers.length ? keepers.map((p, i) => [String(i), p.name]) : [['0', '训练门将']])
   options(
     ks,
     (Object.keys(KICKS) as Kick[]).map((k) => [k, KICKS[k].label]),
@@ -228,13 +244,11 @@ export async function openPenaltyTraining(
   feet()
 
   function syncStrikerOptions(forStage: number, lockSelect: boolean, preferPlayerId?: string) {
-    if (!activeStageCtx) {
-      options(ss, strikers.length ? strikers.map((p, i) => [String(i), p.name]) : [['0', '训练前锋']])
-      ss.disabled = false
-      return
-    }
-    const maxP = activeStageCtx.maxStagesPerPlayer ?? 3
-    const pStages = activeStageCtx.playerStages ?? {}
+    if (!activeStageCtx) return
+    const maxP = activeStageCtx.maxStagesPerPlayer
+    const pStages = activeStageCtx.playerStages
+    const targetId = preferPlayerId ?? selectedStriker()?.id
+    el('.striker-label').textContent = lockSelect ? '主罚手' : '下一关主罚手'
     ss.replaceChildren(
       ...(strikers.length
         ? strikers.map((p, i) => {
@@ -246,12 +260,12 @@ export async function openPenaltyTraining(
           })
         : [new Option('训练前锋', '0')]),
     )
-    const targetId = preferPlayerId ?? strikers[Number(ss.value)]?.id
     let nextIdx = targetId ? strikers.findIndex((p) => p.id === targetId) : -1
     if (nextIdx >= 0 && ss.options[nextIdx]?.disabled) nextIdx = -1
     if (nextIdx < 0) nextIdx = [...ss.options].findIndex((o) => !o.disabled)
     if (nextIdx >= 0) ss.value = String(nextIdx)
-    ss.disabled = lockSelect
+    else ss.selectedIndex = -1
+    ss.disabled = lockSelect || nextIdx < 0
   }
 
   function applyStageCtxControls() {
@@ -260,6 +274,7 @@ export async function openPenaltyTraining(
     el('#penalty-title').textContent = activeStageCtx.title
     role.value = activeStageCtx.keeperless ? 'open' : 'kick'
     role.disabled = true
+    el('.event-keeper').textContent = activeStageCtx.keeperless ? '本关无门将' : PENALTY_EVENT_KEEPER.name
     inspection.disabled = true
     if (activeStageCtx.forcedKick) {
       ks.value = activeStageCtx.forcedKick
@@ -275,7 +290,7 @@ export async function openPenaltyTraining(
       ks.disabled = false
       fs.disabled = false
     }
-    syncStrikerOptions(activeStageCtx.stage ?? 1, true, activeStageCtx.initialPlayerId)
+    syncStrikerOptions(activeStageCtx.stage, true, activeStageCtx.initialPlayerId)
   }
   applyStageCtxControls()
 
@@ -321,48 +336,81 @@ export async function openPenaltyTraining(
   const trailToggle = el<HTMLLabelElement>('.trail-toggle')
   const trailCheck = el<HTMLInputElement>('.show-trail')
   const repeat = el<HTMLButtonElement>('.repeat')
+  let progressSaved = false
+  let saveFailed = false
+  let transitionPending = false
+  const hasNextStage = () => !!activeStageCtx && activeStageCtx.stage < activeStageCtx.totalStages
+
   function refreshNextStageBtn() {
-    if (!activeStageCtx || !stageFinished || !activeStageCtx.onNextStage) {
-      nextStageBtn.hidden = true
-      return
-    }
-    const nextStage = (activeStageCtx.stage ?? 9) + 1
-    if (nextStage > (activeStageCtx.totalStages ?? 9)) {
-      nextStageBtn.hidden = true
-      return
-    }
-    const pid = strikers[Number(ss.value)]?.id ?? ''
-    const check = activeStageCtx.nextStageCheck ? activeStageCtx.nextStageCheck(pid) : { ok: true }
-    nextStageBtn.hidden = false
-    nextStageBtn.disabled = !check.ok
-    nextStageBtn.textContent = check.ok ? `下一关（第 ${nextStage} 关）` : check.error?.includes('次数') ? '今日次数已完' : '已满3关需换人'
+    const ctx = activeStageCtx
+    const show = !!ctx && progressSaved && hasNextStage() && !pitch.hidden
+    nextStageBtn.hidden = !show
+    if (!show) return
+    const issue = ctx.nextStageIssue(selectedStriker()?.id ?? '')
+    nextStageBtn.disabled = transitionPending || !!issue
+    nextStageBtn.title = issue ?? ''
+    nextStageBtn.textContent = transitionPending ? '正在进入下一关…' : `下一关（第 ${ctx.stage + 1} 关）`
   }
-  nextStageBtn.addEventListener(
-    'click',
-    async () => {
-      if (!activeStageCtx?.onNextStage) return
-      const pid = strikers[Number(ss.value)]?.id ?? ''
-      nextStageBtn.disabled = true
-      go.disabled = true
-      try {
-        const nextCtx = await activeStageCtx.onNextStage(pid)
-        if (!nextCtx || !d.open) {
-          refreshNextStageBtn()
-          go.disabled = false
-          return
-        }
-        activeStageCtx = nextCtx
-        stageFinished = false
-        nextStageBtn.hidden = true
-        applyStageCtxControls()
-        reset()
-      } catch {
-        refreshNextStageBtn()
-        go.disabled = false
-      }
-    },
-    opts,
-  )
+
+  async function saveClear() {
+    const ctx = activeStageCtx
+    if (!ctx || transitionPending || progressSaved) return
+    transitionPending = true
+    saveFailed = false
+    leave.disabled = go.disabled = true
+    go.textContent = '正在保存通关…'
+    setStatus(`${ctx.prompt} · 正在保存通关…`)
+    try {
+      await ctx.onClear()
+      if (!d.open) return
+      progressSaved = true
+      if (hasNextStage()) syncStrikerOptions(ctx.stage + 1, false, ctx.initialPlayerId)
+      go.textContent = hasNextStage() ? '返回活动页' : '通关 · 返回领奖'
+      const issue = hasNextStage() ? ctx.nextStageIssue(selectedStriker()?.id ?? '') : undefined
+      setStatus(issue ? `${ctx.prompt} · ${issue}` : ctx.prompt, issue ? 'warn' : 'good')
+    } catch (err) {
+      if (!d.open) return
+      saveFailed = true
+      go.textContent = '重试保存通关'
+      setStatus(`通关尚未保存：${err instanceof Error ? err.message : '请重试'}`, 'bad')
+    } finally {
+      transitionPending = false
+      leave.disabled = go.disabled = false
+      refreshNextStageBtn()
+    }
+  }
+
+  nextStageBtn.addEventListener('click', async () => {
+    const ctx = activeStageCtx
+    const pid = selectedStriker()?.id ?? ''
+    if (!ctx || !progressSaved || transitionPending || !hasNextStage()) return
+    const issue = ctx.nextStageIssue(pid)
+    if (issue) {
+      setStatus(issue, 'warn')
+      refreshNextStageBtn()
+      return
+    }
+    transitionPending = true
+    leave.disabled = go.disabled = ss.disabled = true
+    refreshNextStageBtn()
+    try {
+      const nextCtx = await ctx.onNextStage(pid)
+      if (!d.open) return
+      activeStageCtx = nextCtx
+      stageFinished = progressSaved = false
+      aim = { x: 1.9, y: 1.15 }
+      applyStageCtxControls()
+      reset()
+    } catch (err) {
+      if (!d.open) return
+      syncStrikerOptions(ctx.stage + 1, false, pid)
+      setStatus(err instanceof Error ? err.message : '无法进入下一关，请重试', 'bad')
+    } finally {
+      transitionPending = false
+      leave.disabled = go.disabled = false
+      refreshNextStageBtn()
+    }
+  }, opts)
   trailCheck.addEventListener(
     'change',
     () => {
@@ -380,7 +428,7 @@ export async function openPenaltyTraining(
     },
     opts,
   )
-    repeat.addEventListener(
+  repeat.addEventListener(
     'click',
     () => {
       if (lastOpponentShot && defend && !activeStageCtx) {
@@ -411,10 +459,10 @@ export async function openPenaltyTraining(
     currentEnv = envCtrl.read()
     defend = role.value === 'keep'
     keeperless = role.value === 'open'
-    const currentStriker = strikers[Number(ss.value)]
-    const currentKeeper = keepers[Number(gs.value)]
+    const currentStriker = selectedStriker()
+    const currentKeeper = gs ? keepers[Number(gs.value)] : undefined
     shooter = playerPenaltyAbility(currentStriker)
-    goalie = playerPenaltyAbility(currentKeeper)
+    goalie = activeStageCtx ? PENALTY_EVENT_KEEPER.ability : playerPenaltyAbility(currentKeeper)
     kick = ks.value as Kick
     bounds = band(kick, shooter, currentEnv)
     renderPlayerAttrChips(
@@ -423,7 +471,7 @@ export async function openPenaltyTraining(
       keeperless ? undefined : currentKeeper,
       '球员属性',
     )
-    view.dress(currentStriker, currentKeeper)
+    view.dress(currentStriker, activeStageCtx ? PENALTY_EVENT_KEEPER : currentKeeper)
     view.setEnvironment(currentEnv)
     view.setKeeperless(keeperless)
     const inspecting = inspection.value !== 'play'
@@ -434,11 +482,11 @@ export async function openPenaltyTraining(
     view.path([])
     repeat.hidden = Boolean(activeStageCtx) || !defend || !lastOpponentShot
     pad.hidden = !defend || inspecting
-    gs.disabled = keeperless
+    if (gs) gs.disabled = keeperless
     hud.reset(!inspecting, defend, bounds)
     hud.environment(currentEnv)
     hud.meta(
-      defend ? '守门训练' : keeperless ? '自由练习' : activeStageCtx ? activeStageCtx.eyebrow : '主罚训练',
+      activeStageCtx?.eyebrow ?? (defend ? '守门训练' : keeperless ? '自由练习' : '主罚训练'),
       defend
         ? currentKeeper?.name ?? '训练门将'
         : `${KICKS[kick].label} · ${fs.value}`,
@@ -465,18 +513,19 @@ export async function openPenaltyTraining(
   }
   const envCtrl = bindEnvControls(d, reset, ctrl.signal, activeStageCtx?.env)
   for (const select of [role, ss, gs, ks, fs, inspection])
-    select.addEventListener(
+    select?.addEventListener(
       'change',
       () => {
         if (select === ks) feet()
         if (select === role && role.value === 'open' && inspection.value === 'keeper') {
           inspection.value = 'play'
         }
-        if (select === ss && stageFinished && activeStageCtx) {
-          const picked = strikers[Number(ss.value)]
-          view.dress(picked, keepers[Number(gs.value)])
-          renderPlayerAttrChips(el('.ratings'), picked, keeperless ? undefined : keepers[Number(gs.value)], '球员属性')
-          refreshNextStageBtn()
+        if (stageFinished && activeStageCtx) {
+          if (select === ss) {
+            const issue = activeStageCtx.nextStageIssue(selectedStriker()?.id ?? '')
+            setStatus(issue ? `${activeStageCtx.prompt} · ${issue}` : activeStageCtx.prompt, issue ? 'warn' : 'good')
+            refreshNextStageBtn()
+          }
           return
         }
         reset()
@@ -485,7 +534,10 @@ export async function openPenaltyTraining(
     )
   function start(previous?: Shot) {
     if (stageFinished) {
-      d.close()
+      if (!transitionPending) {
+        if (saveFailed) void saveClear()
+        else d.close()
+      }
       return
     }
     if (phase === 'done') {
@@ -495,6 +547,7 @@ export async function openPenaltyTraining(
     if (phase === 'flight') return
     if (!defend && phase === 'ready') {
       phase = 'power'
+      if (activeStageCtx) ks.disabled = fs.disabled = true
       hud.charge()
       origin = performance.now()
       go.dataset.phase = 'power'
@@ -697,9 +750,7 @@ export async function openPenaltyTraining(
                 ? 'good'
                 : 'bad'
         if (activeStageCtx) {
-          const currentPid = strikers[Number(ss.value)]?.id ?? ''
           const step = activeStageCtx.onAttempt({
-            playerId: currentPid,
             result: out.result,
             defend,
             kick,
@@ -714,13 +765,8 @@ export async function openPenaltyTraining(
             stageFinished = true
             go.disabled = false
             go.dataset.phase = 'done'
-            const hasNext = Boolean(step.passed && activeStageCtx.onNextStage && (activeStageCtx.stage ?? 9) < (activeStageCtx.totalStages ?? 9))
-            go.textContent = step.buttonLabel ?? (step.passed && !hasNext ? '通关 · 返回领奖' : '返回活动页')
-            if (hasNext) {
-              const nextSt = (activeStageCtx.stage ?? 1) + 1
-              syncStrikerOptions(nextSt, false, currentPid)
-              refreshNextStageBtn()
-            }
+            go.textContent = step.buttonLabel ?? '返回活动页'
+            if (step.passed) void saveClear()
           } else {
             go.disabled = false
             go.dataset.phase = 'done'

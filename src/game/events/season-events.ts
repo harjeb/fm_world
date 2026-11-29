@@ -9,7 +9,7 @@ import { economyOf } from '../economy.ts'
 import { addLegendBook, ensureLegendBooks, hasLegendBook } from '../legend-books.ts'
 import { ensureShop } from '../shop.ts'
 import { seasonEnvironmentFor, type PitchEnvironment } from '../penalty/environment.ts'
-import type { Kick, Point, Result } from '../penalty/practice.ts'
+import { STANDARD, type Kick, type Point, type Result } from '../penalty/practice.ts'
 import type { FreeKickResult, FreeKickSpot, FreeKickStyle, WallAction } from '../penalty/freekick.ts'
 import {
   computeDraftStandings,
@@ -32,6 +32,15 @@ export const STAGE_6_REWARD_COINS = 650_000
 export const DUPLICATE_ALL_BOOKS_SHOP_POINTS = 300
 
 export type SeasonEventMode = 'penalty' | 'freekick' | 'draft'
+
+/** 正式挑战使用同一名对手；不读取俱乐部阵容或门将属性。 */
+export const PENALTY_EVENT_KEEPER = {
+  id: 'event-penalty-keeper',
+  name: '活动专用门将',
+  number: 1,
+  height: 190,
+  ability: { ...STANDARD },
+} as const
 
 export const PENALTY_GRAND_REWARD_BOOK: SkillBookId = 'lg_low_drive'
 export const PENALTY_REWARD_BOOKS: readonly SkillBookId[] = [PENALTY_GRAND_REWARD_BOOK]
@@ -189,6 +198,22 @@ export const FREEKICK_STAGES: readonly FreeKickStageDef[] = [
   { stage: 9, title: '任意球大师决战', spotId: 'arc_center', sceneDesc: '三攻三守定位球总决赛', goalDesc: '三轮攻守总进球多于对手（平局加赛决胜）', aiWallAction: 'lie' },
 ]
 
+export function eventStageStartIssue(
+  game: GameState,
+  mode: 'penalty' | 'freekick',
+  stage: number,
+  playerId: string,
+  now = Date.now(),
+): string | undefined {
+  if (!Number.isInteger(stage) || stage < 1 || stage > EVENT_STAGE_COUNT) return '关卡编号无效'
+  const track = ensureSeasonEvents(game, now)[mode]
+  if (stage > track.cleared + 1) return '请先通关前置关卡'
+  if (game.activeMatch) return '比赛进行中，稍后再挑战'
+  if (eventDailyQuota(game, now).remaining <= 0) return '今日挑战次数已用完'
+  if (!game.roster.some((p) => p.id === playerId && !p.positions.GK)) return '请选择可出战的外场主罚球员'
+  if (!canPlayerJoinStage(track, playerId, stage)) return `每名球员最多参与 ${MAX_STAGES_PER_PLAYER} 关，请更换主罚球员`
+}
+
 export function currentSeasonEnvironment(game: GameState): PitchEnvironment {
   return seasonEnvironmentFor(game.season.index)
 }
@@ -197,8 +222,9 @@ export function markEventStageCleared(
   game: GameState,
   mode: 'penalty' | 'freekick',
   stage: number,
+  now = Date.now(),
 ): { newlyCleared: boolean; autoCoins: number } {
-  const ev = ensureSeasonEvents(game)
+  const ev = ensureSeasonEvents(game, now)
   const track = ev[mode]
   let newlyCleared = false
   let autoCoins = 0
@@ -223,8 +249,9 @@ export function claimStage9ThemeBook(
   game: GameState,
   mode: 'penalty' | 'freekick',
   bookId?: SkillBookId,
+  now = Date.now(),
 ): { ok: boolean; error?: string; fallbackPoints?: number } {
-  const ev = ensureSeasonEvents(game)
+  const ev = ensureSeasonEvents(game, now)
   const track = ev[mode]
   if (track.cleared < EVENT_STAGE_COUNT) return { ok: false, error: '通关第 9 关后才能领取彩书奖励' }
   if (track.chosenBook || track.shopFallbackClaimed) return { ok: false, error: '通关彩书奖励已领取' }
@@ -344,7 +371,7 @@ export function claimDraftRankReward(
 export function buildPenaltyStageController(
   stage: number,
   env: PitchEnvironment,
-  onCleared: () => void,
+  onCleared?: () => void,
 ) {
   const def = PENALTY_STAGES[stage - 1] ?? PENALTY_STAGES[0]
   let kicksTaken = 0
@@ -388,7 +415,7 @@ export function buildPenaltyStageController(
       if (validHit) playerGoals++
 
       if (playerGoals >= needed) {
-        onCleared()
+        onCleared?.()
         return {
           finished: true,
           passed: true,
@@ -544,8 +571,7 @@ export function buildFreeKickStageController(
 }
 
 export type SeasonEventActionBody =
-  | { action: 'start_stage'; mode: 'penalty' | 'freekick'; stage: number; playerId?: string }
-  | { action: 'clear_stage'; mode: 'penalty' | 'freekick'; stage: number; playerId?: string }
+  | { action: 'start_stage' | 'clear_stage'; mode: 'penalty' | 'freekick'; stage: number; playerId: string }
   | { action: 'claim_book'; mode: 'penalty' | 'freekick'; bookId?: SkillBookId }
   | { action: 'draft_start'; themeId?: DraftPoolThemeId }
   | { action: 'draft_pick'; cardId: string }
@@ -574,37 +600,30 @@ export function applySeasonEventAction(
     case 'start_stage': {
       if (body.mode !== 'penalty' && body.mode !== 'freekick') return { ok: false, error: '未知活动类型' }
       if (!isSeasonEventModeEnabled(body.mode)) return { ok: false, error: '当前仅开放点球活动「十二码之夜」' }
-      const stage = Math.floor(Number(body.stage))
-      if (stage < 1 || stage > EVENT_STAGE_COUNT) return { ok: false, error: '关卡编号无效' }
-      if (stage > ev[body.mode].cleared + 1) return { ok: false, error: '请先通关前置关卡' }
-      const pid = typeof body.playerId === 'string' && body.playerId ? body.playerId : undefined
-      if (pid && !canPlayerJoinStage(ev[body.mode], pid, stage)) {
-        return { ok: false, error: `每名球员最多参与 ${MAX_STAGES_PER_PLAYER} 关，请更换主罚球员` }
-      }
-      const quota = consumeEventAttempt(game, now)
-      if (!quota.ok) return quota
-      if (pid) recordPlayerStageParticipation(ev[body.mode], pid, stage)
-      return quota
+      const pid = typeof body.playerId === 'string' ? body.playerId : ''
+      const error = eventStageStartIssue(game, body.mode, body.stage, pid, now)
+      if (error) return { ok: false, error }
+      consumeEventAttempt(game, now)
+      return recordPlayerStageParticipation(ev[body.mode], pid, body.stage)
     }
     case 'clear_stage': {
       if (body.mode !== 'penalty' && body.mode !== 'freekick') return { ok: false, error: '未知活动类型' }
       if (!isSeasonEventModeEnabled(body.mode)) return { ok: false, error: '当前仅开放点球活动「十二码之夜」' }
-      const stage = Math.floor(Number(body.stage))
-      if (stage < 1 || stage > EVENT_STAGE_COUNT || stage > ev[body.mode].cleared + 1) {
+      const stage = body.stage
+      if (!Number.isInteger(stage) || stage < 1 || stage > EVENT_STAGE_COUNT || stage > ev[body.mode].cleared + 1) {
         return { ok: false, error: '关卡进度不合法' }
       }
-      const pid = typeof body.playerId === 'string' && body.playerId ? body.playerId : undefined
-      if (pid) {
-        const rec = recordPlayerStageParticipation(ev[body.mode], pid, stage)
-        if (!rec.ok) return rec
-      }
-      const res = markEventStageCleared(game, body.mode, stage)
+      const pid = typeof body.playerId === 'string' ? body.playerId : ''
+      if (!game.roster.some((p) => p.id === pid && !p.positions.GK)) return { ok: false, error: '主罚球员无效' }
+      const rec = recordPlayerStageParticipation(ev[body.mode], pid, stage)
+      if (!rec.ok) return rec
+      const res = markEventStageCleared(game, body.mode, stage, now)
       return { ok: true, autoCoins: res.autoCoins }
     }
     case 'claim_book': {
       if (body.mode !== 'penalty' && body.mode !== 'freekick') return { ok: false, error: '未知活动类型' }
       if (!isSeasonEventModeEnabled(body.mode)) return { ok: false, error: '当前仅开放点球活动「十二码之夜」' }
-      return claimStage9ThemeBook(game, body.mode, body.bookId)
+      return claimStage9ThemeBook(game, body.mode, body.bookId, now)
     }
     case 'draft_start': {
       if (!isSeasonEventModeEnabled('draft')) return { ok: false, error: '当前仅开放点球活动「十二码之夜」' }

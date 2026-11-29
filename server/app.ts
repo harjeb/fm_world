@@ -4210,7 +4210,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       advanceAccount(account)
-      if (!Number.isSafeInteger(body.baseRevision) || body.baseRevision !== account.revision) {
+      const baseRevision = typeof body.baseRevision === 'number' ? body.baseRevision : NaN
+      const exact = baseRevision === account.revision
+      // 后台推进体能、赛果等也会涨 revision；活动关卡仍按最新进度和限次校验。
+      const stageAction = body.action === 'start_stage' || body.action === 'clear_stage'
+      const onlyServerAdvanced = stageAction && baseRevision >= (account.lastUserRevision ?? account.revision) && baseRevision < account.revision
+      if (!Number.isSafeInteger(body.baseRevision) || (!exact && !onlyServerAdvanced)) {
         await sendJson(409, { error: '活动状态已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
         return
       }

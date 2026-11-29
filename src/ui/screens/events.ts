@@ -147,7 +147,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
   const outfielders = game.roster.filter((p) => !p.positions.GK)
   const eligible = outfielders.filter((p) => canPlayerJoinStage(track, p.id, currentStage))
   const selectedId =
-    ui.eventStrikerId && eligible.some((p) => p.id === ui.eventStrikerId)
+    ui.eventStrikerId && outfielders.some((p) => p.id === ui.eventStrikerId)
       ? ui.eventStrikerId
       : eligible[0]?.id ?? outfielders[0]?.id ?? ''
   const strikerOptions = outfielders
@@ -155,7 +155,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
       const used = playerParticipatedStages(track, p.id)
       const full = !canPlayerJoinStage(track, p.id, currentStage)
       const shotVal = Math.round(displayAttr('shooting', p.attrs.shooting, false))
-      return `<option value="${esc(p.id)}" ${p.id === selectedId ? 'selected' : ''} ${full ? 'disabled' : ''}>${esc(p.name)} · 射术 ${shotVal} · ${used.length}/${MAX_STAGES_PER_PLAYER}关${full ? '（已满）' : ''}</option>`
+      return `<option value="${esc(p.id)}" ${p.id === selectedId ? 'selected' : ''}>${esc(p.name)} · 射术 ${shotVal} · ${used.length}/${MAX_STAGES_PER_PLAYER}关${full ? '（已满）' : ''}</option>`
     })
     .join('')
 
@@ -164,7 +164,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
       const isDone = st.stage <= track.cleared
       const isCurrent = st.stage === currentStage && track.cleared < EVENT_STAGE_COUNT
       const isLocked = st.stage > track.cleared + 1
-      const hasPlayerSlot = !selectedId || canPlayerJoinStage(track, selectedId, st.stage)
+      const hasPlayerSlot = !!selectedId && canPlayerJoinStage(track, selectedId, st.stage)
       const canStart = !isLocked && quota.remaining > 0 && !game.activeMatch && hasPlayerSlot
       return `<article class="event-stage-card ${isCurrent ? 'is-current' : ''} ${isDone ? 'is-done' : ''} ${isLocked ? 'is-locked' : ''}">
         <div>
@@ -191,6 +191,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
         <span class="muted">主罚手</span>
         <select id="event-striker-select">${strikerOptions || '<option value="">暂无外场球员</option>'}</select>
         ${tag(`每人限 ${MAX_STAGES_PER_PLAYER} 关`, '')}
+        ${mode === 'penalty' ? tag('活动专用门将', '') : ''}
       </div>
       <button class="btn small" data-action="${practiceAction}">${icon('play', 14)}自由练习</button>
     </div>

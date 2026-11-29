@@ -379,6 +379,14 @@ html.pk-modal-lock body {
   color: #8ea3b5;
   letter-spacing: 0.03em;
 }
+.penalty-lab .event-keeper {
+  align-self: end;
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  color: #b5c7d6;
+  font-size: 13px;
+}
 .penalty-lab select {
   width: 100%;
   min-width: 0;
