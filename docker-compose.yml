@@ -22,6 +22,7 @@ services:
       FM_CHAT_LLM_MODEL: "${FM_CHAT_LLM_MODEL:-}"
       FM_CHAT_LLM_REVIEW_MODEL: "${FM_CHAT_LLM_REVIEW_MODEL:-}"
       FM_CHAT_LLM_API_KEY: "${FM_CHAT_LLM_API_KEY:-}"
+      FM_CHAT_LLM_REASONING_EFFORT: "${FM_CHAT_LLM_REASONING_EFFORT:-max}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
       # 存档目录：账号、共享世界、会话。必须挂宿主机目录，否则重建容器会清档。

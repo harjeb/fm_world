@@ -69,6 +69,7 @@ FM_CHAT_LLM_BASE_URL=https://api.openai.com/v1
 FM_CHAT_LLM_MODEL=填写服务商支持的模型名
 FM_CHAT_LLM_REVIEW_MODEL=可选审核模型名
 FM_CHAT_LLM_API_KEY=填写服务端密钥
+FM_CHAT_LLM_REASONING_EFFORT=max   # 可选推理强度（默认 max；可选 none/minimal/low/medium/high/xhigh/max）
 ```
 
 基址填到 `/v1`（或服务商指定的兼容 API 前缀），服务端会追加 `/chat/completions`。本地无认证服务可留空 API Key。Docker Compose 从部署目录的 `.env` 读取这些值；其他部署在服务进程的环境文件中配置（参考 `deploy/env.example`）。配置后重启服务，不要把真实密钥提交到仓库或做成前端变量。

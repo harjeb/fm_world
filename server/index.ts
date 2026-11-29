@@ -25,6 +25,8 @@ if (registration === 'invite' && !inviteCode) {
   console.error('FM_REGISTRATION=invite 但缺少 FM_INVITE_CODE，已改为 closed（只允许登录）。')
 }
 
+const chatLlm = chatLlmFromEnv(process.env)
+
 const app = createAppServer({
   dataDir: process.env.FM_DATA_DIR ?? 'data',
   staticDir: process.env.FM_STATIC_DIR ?? 'dist',
@@ -39,7 +41,7 @@ const app = createAppServer({
   turnstileSiteKey: process.env.FM_TURNSTILE_SITEKEY?.trim(),
   registerLimitPerHour: Number(process.env.FM_REGISTER_LIMIT_PER_HOUR ?? 5),
   protectedUsernames: extraProtectedUsers,
-  chatLlm: chatLlmFromEnv(process.env),
+  chatLlm,
 })
 
 const { server } = app
@@ -68,6 +70,7 @@ server.listen(port, '0.0.0.0', () => {
     `注册入口: ${registration === 'invite' && !inviteCode ? 'closed（缺少 FM_INVITE_CODE）' : registration}`
       + `${process.env.FM_TURNSTILE_SECRET ? ' · Turnstile 已启用' : ''}`
       + ` · 单 IP 每小时 ${process.env.FM_REGISTER_LIMIT_PER_HOUR ?? 5} 次`
-      + (allProtectedUsers.length ? ` · 永久保留名单: ${allProtectedUsers.join(', ')}` : ''),
+      + (allProtectedUsers.length ? ` · 永久保留名单: ${allProtectedUsers.join(', ')}` : '')
+      + (chatLlm ? ` · 小助手模型: ${chatLlm.model} (effort=${chatLlm.reasoningEffort ?? 'default'})` : ''),
   )
 })

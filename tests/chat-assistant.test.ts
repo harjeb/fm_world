@@ -1,5 +1,7 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { createChatAssistant } from '../server/chat-assistant.ts'
+import { chatLlmFromEnv, createChatAssistant } from '../server/chat-assistant.ts'
 import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { analysisReplies } from '../server/chat-assistant-analysis.ts'
 import { buildChatSharedLineup } from '../src/game/chat.ts'
@@ -70,5 +72,68 @@ describe('小助手回答范围和频率', () => {
     expect(replies[0].text).toContain('熟练度只有 41')
     expect(replies[0].text).toContain('战术执行')
     expect(JSON.stringify(replies)).not.toContain(first.playerName)
+  })
+
+  it('环境变量默认启用 max 推理强度，并在启用时传 reasoning.effort 与 sharedCardKind（不兼容时自动回退）', async () => {
+    expect(chatLlmFromEnv({})).toBeUndefined()
+    expect(chatLlmFromEnv({
+      FM_CHAT_LLM_BASE_URL: 'https://openrouter.ai/api/v1',
+      FM_CHAT_LLM_MODEL: 'deepseek/deepseek-v4.1-flash-1017',
+      FM_CHAT_LLM_API_KEY: 'test-key',
+    })).toEqual({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+      reviewModel: undefined,
+      apiKey: 'test-key',
+      reasoningEffort: 'max',
+    })
+    expect(chatLlmFromEnv({
+      FM_CHAT_LLM_BASE_URL: 'https://openrouter.ai/api/v1',
+      FM_CHAT_LLM_MODEL: 'deepseek/deepseek-v4.1-flash-1017',
+      FM_CHAT_LLM_REASONING_EFFORT: 'none',
+    })?.reasoningEffort).toBe('none')
+
+    const seen: any[] = []
+    let rejectReasoningOnce = true
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.from(c))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      seen.push(body)
+      res.setHeader('Content-Type', 'application/json')
+      if (rejectReasoningOnce && body.reasoning) {
+        rejectReasoningOnce = false
+        res.statusCode = 400
+        return res.end(JSON.stringify({ error: { param: 'reasoning', message: 'Unknown parameter: reasoning' } }))
+      }
+      const userPayload = JSON.parse(body.messages[1].content)
+      const content = userPayload.candidates ? userPayload.candidates[0].id : 'ALLOW'
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = (server.address() as AddressInfo).port
+      const assistant = createChatAssistant({
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        apiKey: 'test-key',
+        reasoningEffort: 'max',
+      }, () => 1_000)
+      const res = assistant.ask('u1', '为什么我输了？', match)
+      expect(res.ok).toBe(true)
+      if (res.ok) {
+        expect(await res.answer).toContain('比分 0–1')
+      }
+      // 首次带 reasoning 被 400 拒绝后自动重试无 reasoning；审核阶段仍带 reasoning.effort='max' 与 sharedCardKind='match'
+      expect(seen).toHaveLength(3)
+      expect(seen[0].reasoning).toEqual({ effort: 'max' })
+      expect(seen[0].max_tokens).toBe(4096)
+      expect(seen[1].reasoning).toBeUndefined()
+      expect(seen[2].reasoning).toEqual({ effort: 'max' })
+      expect(JSON.parse(seen[2].messages[1].content).sharedCardKind).toBe('match')
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })
