@@ -337,7 +337,7 @@ export function advanceBatchRoundTick(
       return { stepped, completedRound: true }
     }
     if (!finishNow && !live.pendingEventId && live.action >= targetAction) break
-    const res = autoTrainingStep(game, entry.playerId)
+    const res = autoTrainingStep(game, entry.playerId, { preferEquippedBooks: true })
     if (!res.ok) {
       return { stepped, completedRound: false, error: res.error ?? '自动培养推进失败' }
     }

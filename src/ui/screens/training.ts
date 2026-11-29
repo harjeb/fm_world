@@ -377,6 +377,7 @@ export function renderBatchBookOverlay(): string {
       <button type="button" class="modal-close" data-action="batch-books-close" aria-label="关闭">${icon('close', 16)}</button>
       <div class="kicker">单独装备技能书 · ${selected.size} / ${maxBooks}</div>
       <h1>${playerPositionBadge(player)} ${esc(player.name)} <small class="muted">仅对这名球员生效，修改即自动保存</small></h1>
+      <p class="hint">批量培养时，交流赛后若抽到已装备的技能书，会优先尝试学习。</p>
       <div class="batch-book-list">
         ${books.length ? `<div class="check-grid">${rows}</div>` : `<p class="muted pad">${empty}</p>`}
       </div>

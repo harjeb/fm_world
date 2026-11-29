@@ -4,6 +4,10 @@ import { TRAINING_ENERGY_COST, trainingActionsTotal } from '../src/game/training
 import { keepTraining, setTrainingBookLoadout, startTrainingWithSupport } from '../src/game/actions.ts'
 import { cardsOf, equipCard, recyclePlayerCards, setCardRecycleLock } from '../src/game/cards.ts'
 import { currentEnergy } from '../src/game/energy.ts'
+import { basicSkillsFor } from '../src/game/data/skills.ts'
+import { bookKey, bookLearnChance, bookName, MATCH_BOOK_EVENT_ID } from '../src/game/legend-learning.ts'
+import { derivedRng } from '../src/game/rng.ts'
+import type { LegendBook } from '../src/game/types.ts'
 import {
   advanceBatchRoundTick,
   affordableRoundsForPlayer,
@@ -114,6 +118,50 @@ describe('串行批量培养核心逻辑', () => {
     expect(resolveEffectiveBatchPoints(30, 12)).toBe(10)
     expect(resolveEffectiveBatchPoints(30, 9)).toBe(0)
     expect(resolveEffectiveBatchPoints(0, 100)).toBe(0)
+  })
+
+  it.each([
+    ['抽到多本已装备的书时优先尝试成功率最高的书', true, true],
+    ['尝试失败时不改学基础技能，也不消耗技能书', true, false],
+    ['没抽到书时沿用原有自动选择', false, false],
+  ] as const)('%s', (_name, offersBooks, learnsBook) => {
+    const g = createWorldGame(2028)
+    const now = Date.now()
+    const player = eligibleBatchPlayers(g).find((item) => item.positions.GK === 0)!
+    const book: LegendBook = { id: 'lg_drill_master', tier: 'rainbow' }
+    const lowerChanceBook: LegendBook = { id: 'lg_vision_master', tier: 'rainbow' }
+    g.legendBooks = [book, lowerChanceBook]
+    const started = startTrainingWithSupport(g, player.id, 1, g.legendBooks.map(bookKey), 0, false, now)
+    expect(started.ok, started.error).toBe(true)
+    const session = g.training[player.id]
+    session.action = 1
+    session.candidate.skills = []
+    session.candidate.skillTiers = {}
+    session.candidate.attrs.teamwork = 11.5
+    session.candidate.attrs.vision = 0
+    const basic = basicSkillsFor(session.candidate)[0]
+    const chance = bookLearnChance(session.candidate, book)
+    expect(chance).toBeGreaterThan(bookLearnChance(session.candidate, lowerChanceBook))
+    expect(chance).toBeLessThan(0.5) // 旧规则会优先学必定成功的基础技能。
+    session.pendingEventId = MATCH_BOOK_EVENT_ID
+    session.pendingEventAction = session.action
+    session.pendingSkillChoices = [{ source: 'basic', id: basic }]
+    if (offersBooks) {
+      session.pendingSkillChoices.push({ source: 'book', ...lowerChanceBook }, { source: 'book', ...book })
+      const roll = () => derivedRng(session.seed, 'event-outcome', player.id, MATCH_BOOK_EVENT_ID, bookKey(book), session.action).float()
+      while ((roll() < chance) !== learnsBook) session.seed++
+    }
+
+    const created = createBatchRun(
+      g, { [player.id]: { selected: true, rounds: 1, points: 0 } }, { enabled: false, maxCa: 500 }, now,
+    )
+    if (!created.ok) throw new Error(created.error)
+    created.run.entries[0].status = 'running'
+    expect(advanceBatchRoundTick(g, created.run, 1)).toEqual({ stepped: true, completedRound: false })
+    expect(session.pendingEventId).toBeNull()
+    expect(session.candidate.skills).toEqual(offersBooks ? (learnsBook ? [book.id] : []) : [basic])
+    if (offersBooks) expect(session.log.at(-1)?.title).toContain(bookName(book.id))
+    expect(g.legendBooks).toEqual([book, lowerChanceBook])
   })
 
   it('串行推进每轮需等待 N 秒才完成（非瞬间完成），且暂停期间进度冻结、继续后平滑完成', () => {
@@ -303,6 +351,7 @@ describe('批量培养界面渲染', () => {
     ui.batchBookPlayerId = p1.id
     const modal = renderBatchBookOverlay()
     expect(modal).toContain('单独装备技能书')
+    expect(modal).toContain('若抽到已装备的技能书，会优先尝试学习')
     expect(modal).toContain(p1.name)
     expect(modal).toContain('data-batch-book-toggle="lg_drill_master:rainbow"')
   })

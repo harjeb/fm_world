@@ -653,7 +653,7 @@ function autoFallbackActivity(session: TrainingSession, options: TrainingActivit
 }
 
 /** 事件自动选项：支持技能书事件，按目标属性期望收益排序；低体力时兼顾疲劳增减。 */
-function autoEventOption(session: TrainingSession, event: EventDef, weights: AutoWeight[]): EventOption {
+function autoEventOption(session: TrainingSession, event: EventDef, weights: AutoWeight[], preferEquippedBooks: boolean): EventOption {
   const weightOf = new Map(weights.map((item) => [item.key, item.weight]))
   const lowStamina = 100 - session.fatigue <= FAILURE_STAMINA + 8
   const score = (effect: EventEffect | undefined): number => {
@@ -669,9 +669,12 @@ function autoEventOption(session: TrainingSession, event: EventDef, weights: Aut
     if (lowStamina && effect?.fatigue) total -= effect.fatigue * 0.15
     return total
   }
-  let best = event.options[0]
+  // 批量培养遇到可选的装备书时，只在书之间比成功率，不让基础或队友技能抢走尝试机会。
+  const bookOptions = preferEquippedBooks ? event.options.filter((option) => option.trainingSkill?.source === 'book' || option.book) : []
+  const options = bookOptions.length ? bookOptions : event.options
+  let best = options[0]
   let bestScore = -Infinity
-  for (const option of event.options) {
+  for (const option of options) {
     const value = option.rainbowInherit
       ? 1000
       : option.trainingSkill
@@ -696,10 +699,10 @@ function autoEventOption(session: TrainingSession, event: EventDef, weights: Aut
 }
 
 /**
- * 自动培养一步：没有进行中的培养就先开始一轮；有待处理事件就按目标收益选一个；
+ * 自动培养一步：没有进行中的培养就先开始一轮；有待处理事件就按目标收益选一个（批量优先尝试技能书）；
  * 否则结合当前失败率与剩余回合判断休息或挑选收益最高的项目执行。
  */
-export function autoTrainingStep(game: GameState, playerId: string): AutoTrainingStepResult {
+export function autoTrainingStep(game: GameState, playerId: string, { preferEquippedBooks = false }: { preferEquippedBooks?: boolean } = {}): AutoTrainingStepResult {
   const player = game.roster.find((item) => item.id === playerId)
   if (!player) return { ok: false, error: '球员不存在', completed: false, kind: 'done' }
   let session = game.training[playerId]
@@ -716,7 +719,7 @@ export function autoTrainingStep(game: GameState, playerId: string): AutoTrainin
   if (session.pendingEventId) {
     const event = eventForSession(session, session.pendingEventId) ?? eventById(session.pendingEventId)
     if (!event) return { ok: false, error: '未知的事件配置', completed: false, kind: 'event' }
-    const option = autoEventOption(session, event, weights)
+    const option = autoEventOption(session, event, weights, preferEquippedBooks)
     const choice = option.trainingSkill
     const inheritSkill = option.rainbowInherit?.skill
     const rank = { silver: 0, gold: 1, rainbow: 2 }
