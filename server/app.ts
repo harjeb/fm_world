@@ -1865,6 +1865,26 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const onSomeRoster = (playerId: string, except?: Account) =>
     db.accounts.some((account) => account !== except && account.game?.roster?.some((player) => player.id === playerId))
 
+  /** 接受解约后，旧标签页可能在市场推送到达前重传旧自由球员列表；只丢弃已有权威去向的副本。 */
+  function discardSettledYouthReleases(account: Account, incoming: GameState): boolean {
+    if (!incoming.freeStars.length) return false
+    const owned = new Set(account.game.roster.map(player => player.id))
+    for (const listing of account.game.market?.listings ?? []) owned.add(listing.player.id)
+    const submitted = incoming.freeStars.filter(player => !owned.has(player.id) && (player.youthOrigin || player.id.startsWith('academy-')))
+    if (!submitted.length) return false
+    const targets = new Set(submitted.map(player => player.id))
+    const settled = new Set<string>()
+    const mark = (player: Player) => { if (targets.has(player.id)) settled.add(player.id) }
+    for (const player of market.pool) mark(player)
+    if (settled.size < targets.size) {
+      for (const team of Object.values(sharedWorld.teams ?? {})) for (const player of team.players) mark(player)
+      for (const id of targets) if (!settled.has(id) && onSomeRoster(id, account)) settled.add(id)
+    }
+    if (!settled.size) return false
+    incoming.freeStars = incoming.freeStars.filter(player => !settled.has(player.id))
+    return true
+  }
+
   /** 账号里放出来的自由球员进全服市场。别人已经签走的人不会回来。 */
   function absorbInto(account: Account): boolean {
     if (!account.game?.freeStars?.length) return false
@@ -4856,6 +4876,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       if (!isGameState(body.game)) return json(res, 400, { error: '无效的游戏存档' })
       if (!body.game.training || typeof body.game.training !== 'object' || Array.isArray(body.game.training) || Object.values(body.game.training).some(session => session != null && (typeof session !== 'object' || Array.isArray(session)))) return json(res, 400, { error: '无效的培养状态' })
+      const discardedSettledReleases = discardSettledYouthReleases(account, body.game)
       preservePositionProfiles(account.game, body.game)
       const youthError = preserveYouthState(account.game, body.game, now())
       if (youthError) { await sendJson(400, { error: youthError, revision: account.revision, game: publicGame(account) }, true); return }
@@ -5119,7 +5140,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       observeYouthFacility(account.game, now())
       pullSharedTeams(account)
       publishClub(account)
-      absorbInto(account)
+      const absorbedFreeAgents = absorbInto(account)
       pullSharedFixtures(account)
       pullSharedWorld(account)
       ensureAchievements(account.game, now())
@@ -5133,7 +5154,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ok: true,
         revision: account.revision,
         updatedAt: account.updatedAt,
-        ...(missedServerRevision ? { resync: true } : {}),
+        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases ? { resync: true } : {}),
       })
       return
     }

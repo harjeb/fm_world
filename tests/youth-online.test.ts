@@ -103,10 +103,43 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   expect(state.game.roster.find(p => p.id === releasedId)?.youthOrigin?.transferAfter).toBe(now + YOUTH_WEEK_MS)
   expect(releasePlayer(state.game, releasedId).ok).toBe(true)
   const releaseSave = await save(state.game, state.revision)
-  expect(releaseSave.status, await releaseSave.text()).toBe(200)
+  const releaseResult = await releaseSave.json() as { revision: number; resync?: boolean; error?: string }
+  expect(releaseSave.status, releaseResult.error).toBe(200)
+  expect(releaseResult.resync).toBe(true)
   expect((await get()).game.roster.some(p => p.id === releasedId)).toBe(false)
-  const market = await (await fetch(`${base}/api/market`)).json() as { pool: GameState['roster'] }
-  expect(market.pool.find(p => p.id === releasedId)).toMatchObject({ releasedToMarket: true, youthOrigin: { promotedAt: now } })
+  const fetchPool = async () => ((await (await fetch(`${base}/api/market`)).json()) as { pool: GameState['roster'] }).pool
+  const originalReleased = (await fetchPool()).find(p => p.id === releasedId)!
+  expect(originalReleased).toMatchObject({ releasedToMarket: true, youthOrigin: { promotedAt: now } })
+
+  // 市场 SSE 尚未到达时，点击开战先保存；旧浏览器快照仍带着已进入市场的青训球员。
+  const staleRelease = structuredClone(state.game)
+  staleRelease.freeStars.find(p => p.id === releasedId)!.baseAttrs.passing = 9999
+  const beforeChallenge = await save(staleRelease, releaseResult.revision)
+  const beforeResult = await beforeChallenge.json() as { resync?: boolean; error?: string }
+  expect(beforeChallenge.status, beforeResult.error).toBe(200)
+  expect(beforeResult.resync).toBe(true)
+  expect((await fetchPool()).filter(p => p.id === releasedId)).toEqual([originalReleased])
+  const startLegend = await post('/api/legend/start', { legendId: 'milan-1988-89' })
+  expect(startLegend.status, await startLegend.text()).toBe(200)
+  state = await get()
+  expect(state.game.activeMatch?.context.mode).toBe('legend')
+  expect(state.game.pve?.legendDailyAttempts?.count).toBe(1)
+  expect(state.game.freeStars).toEqual([])
+  delete state.game.activeMatch
+  expect((await save(state.game, state.revision)).status).toBe(200)
+
+  const clonedRelease = await get()
+  clonedRelease.game.roster.push(originalReleased)
+  clonedRelease.game.freeStars.push(originalReleased)
+  const cloned = await save(clonedRelease.game, clonedRelease.revision)
+  expect(cloned.status).toBe(400)
+  expect((await cloned.json()).error).toBe('不能通过普通存档创建青训球员')
+
+  const forgedRelease = structuredClone(await get())
+  forgedRelease.game.freeStars.push({ ...originalReleased, id: 'academy-forged' })
+  const blocked = await save(forgedRelease.game, forgedRelease.revision)
+  expect(blocked.status).toBe(400)
+  expect((await blocked.json()).error).toBe('不能通过普通存档创建青训球员')
 
   state = await get()
   expect((await youth({ action: 'promote', playerId: ids[3] })).status).toBe(200)
