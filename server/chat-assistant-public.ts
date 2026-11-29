@@ -1,8 +1,11 @@
 import { KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
+import { SEASON_CUP_NAMES, type SeasonCupId } from '../src/game/season-cups.ts'
 import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
 
 type PublicPlayerCA = { name: string; clubName: string; ca: number }
+type ChampionCupId = Exclude<SeasonCupId, 'promotion'>
+type PublicCupChampion = { seasonIndex: number; clubName?: string }
 const DISPLAY_LEADERS = 3
 
 export function highestPublicCA(players: Iterable<PublicPlayerCA>) {
@@ -29,6 +32,7 @@ export type PublicChatSources = {
   onlinePlayers: () => number
   seasonIndex: () => number
   strongestPlayers: () => ReturnType<typeof highestPublicCA>
+  cupChampions: (cupId: ChampionCupId) => readonly PublicCupChampion[]
   nextLeagueAt: (after: number) => number | undefined
   announcedRestartAt: () => number | undefined
   registrationMode: 'open' | 'invite' | 'closed'
@@ -36,6 +40,63 @@ export type PublicChatSources = {
 
 const ONLINE_QUESTION = /^(?:现在|当前|目前)?(?:全服)?(?:有)?(?:(?:多少|几)(?:个|名)?(?:人|玩家)在线|在线人数(?:(?:是|有)?多少(?:人)?)?|在线(?:有)?(?:多少|几)(?:个|名)?(?:人|玩家)|在线玩家(?:有)?多少(?:人)?)$/u
 const STRONGEST = /^(?:现在|当前|目前)?(?:的)?(?:全服|联赛)?(?:的)?(?:(?:最强(?:的)?球员|CA(?:最高|(?:排名)?第一)(?:的)?(?:球员)?)(?:是)?(?:谁|(?:哪位|哪个|哪名)(?:球员)?)?|(?:谁|哪个球员|哪位球员)(?:是)?(?:最强(?:球员)?|CA最高|CA(?:排名)?第一)|球员CA(?:排名)?第一(?:是(?:谁|哪位)?)?)(?:呢|呀|啊)?$/iu
+
+const CHAMPION_CUPS = ['community', 'league', 'champions', 'cross', 'legend'] as const satisfies readonly ChampionCupId[]
+const CUP_BY_NAME = new Map<string, ChampionCupId>(CHAMPION_CUPS.map(id => [SEASON_CUP_NAMES[id], id]))
+CUP_BY_NAME.set('跨级杯', 'cross') // 旧称，回复统一使用游戏展示名。
+const CUP_NAME = [...CUP_BY_NAME.keys()].join('|')
+const CUP_EDITION = '上届|上赛季|最近一届|最近|本届|本赛季|当前|现在|历届|第[1-9][0-9]{0,3}赛季|S[1-9][0-9]{0,3}(?![0-9])'
+const CUP_CHAMPION = new RegExp(`^(?:(${CUP_EDITION})?(?:的)?(${CUP_NAME})|(${CUP_NAME})(${CUP_EDITION}))(?:的)?冠军(?:是)?(?:谁|哪(?:支球队|支队|个队|队))?(?:呢|呀|啊)?$`, 'iu')
+
+function cupChampionAnswer(q: string, sources: PublicChatSources): string | undefined {
+  const match = CUP_CHAMPION.exec(q)
+  if (!match) return undefined
+  const cupId = CUP_BY_NAME.get(match[2] ?? match[3])!
+  const cupName = SEASON_CUP_NAMES[cupId]
+  const edition = match[1] ?? match[4]
+  const current = sources.seasonIndex()
+  const history = sources.cupChampions(cupId).filter(entry => entry.seasonIndex <= current)
+    .sort((a, b) => b.seasonIndex - a.seasonIndex)
+  if (edition === '历届') {
+    if (!history.length) return `暂未查到已公布的${cupName}冠军记录。`
+    const names = history.slice(0, 5).map(entry => `S${entry.seasonIndex} ${entry.clubName ?? '队名缺失'}`).join('；')
+    return `${cupName}${history.length > 5 ? '最近 5 届' : '历届'}冠军：${names}。可在「杯赛 → 历届冠军」查看更多。`
+  }
+  const specified = /^(?:S(\d+)|第(\d+)赛季)$/iu.exec(edition ?? '')
+  const season = specified ? Number(specified[1] ?? specified[2])
+    : edition === '上赛季' ? current - 1
+      : edition && ['本届', '本赛季', '当前', '现在'].includes(edition) ? current : undefined
+  if (season !== undefined && season > current) return `第 ${season} 赛季尚未开始，没有已公布的冠军记录。`
+  const entry = season !== undefined ? history.find(item => item.seasonIndex === season)
+    : edition === '上届' ? history.find(item => item.seasonIndex < current) : history[0]
+  if (!entry) {
+    const label = season !== undefined && season > 0 ? `第 ${season} 赛季的` : edition === '上届' ? '上届' : ''
+    return `暂未查到${label}${cupName}已公布的冠军记录。`
+  }
+  return entry.clubName ? `第 ${entry.seasonIndex} 赛季${cupName}冠军是${entry.clubName}。`
+    : `第 ${entry.seasonIndex} 赛季${cupName}已有冠军记录，但公开档案中没有保留球队名称。`
+}
+
+// For natural phrasing that doesn't match an exact lookup, provide only relevant public facts.
+// This is context selection, not a whitelist: unrecognized phrasing still gets drafted and reviewed.
+export function publicChatContext(question: string, now: number, sources?: PublicChatSources): string[] {
+  const q = normalizeFaqQuestion(question)
+  const lookups: string[] = []
+  if (/在线(?:人数|几人|玩家)|多少人在线|多少玩家在线/u.test(q)) lookups.push('当前在线人数')
+  if (/版本|更新公告/u.test(q)) lookups.push('当前版本')
+  if (/赛程|开球|开赛|赛季/u.test(q)) lookups.push('现在第几赛季', '联赛开赛时间', '下一轮联赛几点开球')
+  if (/维护|重启/u.test(q)) lookups.push('什么时候重启')
+  if (/注册/u.test(q)) lookups.push('注册状态')
+  if (/最强(?:的)?球员|球员.{0,6}CA.{0,4}(?:最高|第一)|CA.{0,4}(?:最高|第一)/iu.test(q)) lookups.push('当前最强球员')
+  if (/冠军|夺冠|夺得/u.test(q)) {
+    for (const name of CUP_BY_NAME.keys()) {
+      if (!q.includes(name)) continue
+      const edition = new RegExp(CUP_EDITION, 'iu').exec(q)?.[0]
+      lookups.push(`${edition ?? '最近一届'}${name}冠军`)
+    }
+  }
+  return [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))]
+}
 
 const KICKOFF_SCHEDULE = KICKOFF_UTC_HOURS.map(hour => (hour + 8) % 24).sort((a, b) => a - b)
   .map(hour => `${String(hour).padStart(2, '0')}:00`).join('、')
@@ -57,6 +118,8 @@ export function publicChatAnswer(question: string, now: number, sources?: Public
     return `常规联赛的固定开球时段是北京时间 ${KICKOFF_SCHEDULE}。休整期和杯赛请以赛季页的实际赛程为准。`
   }
   if (!sources) return undefined
+  const cupChampion = cupChampionAnswer(q, sources)
+  if (cupChampion !== undefined) return cupChampion
   if (STRONGEST.test(q)) {
     const { ca, count, leaders } = sources.strongestPlayers()
     if (!count) return '目前没有可比较的公开联赛球员名单。'

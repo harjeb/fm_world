@@ -33,7 +33,7 @@ import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickEx
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
+import { completedWorldRound, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
 import { legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, PairChemistry, Player, ScheduledMatchShout, WorldClub, WorldState } from '../src/game/types.ts'
@@ -847,6 +847,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     onlinePlayers: connectedPlayerCount,
     seasonIndex: () => sharedWorld.world.seasonIndex,
     strongestPlayers: () => highestPublicCA(publicLeaguePlayerRatings()),
+    cupChampions: (id) => seasonCupChampions({ world: sharedWorld.world }, id).map(entry => {
+      const club = sharedWorld.world.clubs.find(item => item.id === entry.championId || item.squadKey === entry.championId)
+      return { seasonIndex: entry.seasonIndex, clubName: club ? worldClubSource(club).name : legendCupTeamById(entry.championId)?.name }
+    }),
     nextLeagueAt: (after) => {
       let next: number | undefined
       for (const division of sharedWorld.world.divisions) {

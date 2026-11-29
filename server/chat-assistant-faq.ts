@@ -1,4 +1,4 @@
-export const FAQ_REFUSAL = '我只回答《FM 世界》的公开玩法。可以问我在线人数、赛程、版本、注册状态，也可以问培养、阵容或转会玩法。'
+export const FAQ_REFUSAL = '我只回答《FM 世界》的公开玩法。可以问我在线人数、赛程、杯赛冠军、版本、注册状态，也可以问培养、阵容或转会玩法。'
 
 export type ApprovedReply = { id: string; topic: string; text: string }
 type Topic = { match: RegExp; replies: readonly ApprovedReply[] }
@@ -7,8 +7,7 @@ const POINTS = '(?:培养点|训练点|技能点)'
 const BATCH = '(?:一键)?批量(?:培养|训练)'
 const HOW = '(?:怎么|如何|哪里|在哪(?:里)?)'
 
-// Entire-question matches, not keyword substring matches. Never split a mixed request
-// and never send raw model text to chat. Keep prompts and answers limited to published game content.
+// These whole-question matches are only the built-in fallback, not a gate for the configured LLM.
 const TOPICS: readonly Topic[] = [
   {
     match: new RegExp(`^(?:${[
@@ -53,14 +52,25 @@ const TOPICS: readonly Topic[] = [
     ],
   },
   {
-    match: /^(?:(?:转会|挂牌|竞拍|非卖品|自由球员)(?:怎么(?:买|卖|签|设置|取消|竞拍|出价)|是什么|有什么用)?|(?:怎么|如何)(?:买|签)(?:自由球员|AI球队的球员)|(?:怎么|如何)(?:设置|取消)非卖品|(?:怎么|如何)挂牌(?:出售)?球员)$/iu,
-    replies: [{ id: 'transfers', topic: '转会、竞拍和非卖品', text: '在「转会」页可挂牌出售、向 AI 球队谈判或去自由球员市场。联机自由球员通过竞拍签约；不想收到 AI 报价的球员，可以在挂牌出售页设为「非卖品」。' }],
+    match: /^(?:(?:转会|挂牌|竞拍|非卖品|自由球员)(?:玩法|怎么玩|怎么(?:买|卖|签|设置|取消|竞拍|出价)|是什么|有什么用)?|(?:怎么|如何)(?:买|签)(?:自由球员|AI球队的球员)|(?:怎么|如何)(?:设置|取消)非卖品|(?:怎么|如何)挂牌(?:出售)?球员)$/iu,
+    replies: [{ id: 'transfers', topic: '转会、竞拍和非卖品', text: '在「转会」页可挂牌出售、向 AI 球队谈判或去自由球员市场。联机自由球员通过「全服竞拍」签约；不想收到 AI 报价的球员，可以在挂牌出售页设为「非卖品」。' }],
   },
   {
     match: /^(?:你好|你是谁|帮助|菜单|能问什么|能做什么|怎么用|如何提问)$/u,
     replies: [{ id: 'help', topic: '小助手能做什么', text: '我是小助手，只回答《FM 世界》的公开玩法。试试问我「批量培养怎么用培养点？」或「青训特级指导有什么用？」' }],
   },
 ]
+
+/** Player-visible knowledge only; never include source code, private records or unreleased designs. */
+export const PUBLIC_GAME_GUIDE = [
+  ...TOPICS.flatMap(topic => topic.replies.map(({ topic, text }) => `${topic}：${text}`)),
+  '从 AI 球队买人：打开「转会 → 从 AI 球队买人」，按球队、位置或姓名找球员，可勾选「仅看可谈」。比较要价与可用转会资金，选好目标后点「谈判」，俱乐部与球员都同意才能签约。非卖品不可谈，不是出价就保证成交。',
+  '买自由球员：联机打开「转会 → 全服竞拍」，查看起拍价、当前价、剩余时间及可用资金；竞拍进行中的其他出价会占用可用资金。单机自由球员走谈判。',
+  '卖人：打开「转会 → 挂牌出售」，为球员设置要价并挂牌，可取消挂牌。挂牌出售成交后，该球员的所有培养卡会销毁，锁定卡也不例外；挂牌前可先回收不需要的卡。',
+  '预算与补强：转会页显示可用转会预算、自有余额和竞拍占用。预算有限时，可以先按阵容缺口筛位置，再比较可谈球员的要价与原始 CA；不猜实际签约价格。没有公开的球员或名单数据时，请引导去转会页查看。',
+  '公开数据位置：在「世界」查看各赛区与公开球队名单；在「杯赛」选择赛事可查看历届冠军；顶栏版本号打开更新说明。没有当前统计或具体结果时，不得编造。',
+  '战报、首发和战术分析只依据本条消息附带的公开分享摘要。没有相应附件时，提示先附「战报」「首发」或「战术」卡片。',
+].join('\n')
 
 export function normalizeFaqQuestion(question: string): string {
   return question.normalize('NFKC').replace(/\s+/gu, '')

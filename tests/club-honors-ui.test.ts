@@ -164,8 +164,18 @@ describe('俱乐部杯赛荣誉展示与世界页历届荣誉/席位调整', () 
       body: JSON.stringify({ username: 's2observer', password: 'secret123' }),
     })
     expect(obsReg.status).toBe(201)
-    const observer = await obsReg.json() as { game: any }
+    const observer = await obsReg.json() as { game: any; token: string }
     expect(clubCupHonorsFor(observer.game, champRealClubId).crossSeasons).toContain(2)
+    const ask = await fetch(`${base2}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${observer.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '@小助手 上届 星联杯 冠军' }),
+    })
+    expect(ask.status).toBe(200)
+    await expect.poll(async () => {
+      const chat = await (await fetch(`${base2}/api/chat`)).json() as { messages: { text: string }[] }
+      return chat.messages.at(-1)?.text
+    }).toBe(`@s2observer 第 2 赛季星联杯冠军是${auth.game.clubName}。`)
 
     const sessionRes = await fetch(`${base2}/api/game`, {
       headers: { Authorization: `Bearer ${auth.token}` },
