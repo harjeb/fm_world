@@ -266,3 +266,18 @@ export function renderMarketTicker(): string {
     </div></div>
   </div>`
 }
+
+/** 全服维护重启倒计时横幅：服务端广播后在所有联机玩家顶栏实时显示。 */
+export function renderRestartBanner(): string {
+  if (!isOnlineMode()) return ''
+  const notice = onlineState.restartNotice
+  if (!notice) return ''
+  const now = serverNow()
+  if (now > notice.restartAt + 60_000) return ''
+  const left = notice.restartAt - now
+  const text = left <= 0 ? '0 秒（正在重启…）' : `${Math.ceil(left / 1000)} 秒`
+  return `<div class="restart-banner" role="alert" aria-live="assertive">
+    ${icon('alert', 16)}
+    <span><b>维护提醒：</b>${esc(notice.reason)}，预计 <b class="restart-countdown" data-restart-countdown="${notice.restartAt}">${text}</b> 后重启，请及时保存当前操作。</span>
+  </div>`
+}

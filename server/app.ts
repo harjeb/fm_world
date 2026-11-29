@@ -1994,6 +1994,46 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     for (const group of clients.values()) for (const client of group) sendClientRaw(client, payload)
   }
 
+  type RestartNotice = { restartAt: number; reason: string; issuedAt: number }
+  let activeRestartNotice: RestartNotice | null = null
+
+  function currentRestartNotice(): RestartNotice | null {
+    if (!activeRestartNotice) return null
+    if (now() > activeRestartNotice.restartAt + 60_000) {
+      activeRestartNotice = null
+      return null
+    }
+    return activeRestartNotice
+  }
+
+  const restartNoticePayload = () => ({
+    type: 'restart-notice' as const,
+    notice: currentRestartNotice(),
+    serverTime: now(),
+  })
+
+  function broadcastRestartNotice(): number {
+    let notified = 0
+    if (clients.size === 0) return 0
+    const payload = `data: ${JSON.stringify(restartNoticePayload())}\n\n`
+    for (const group of clients.values()) {
+      for (const client of group) {
+        if (!client.closed && !client.sink.isClosed()) {
+          sendClientRaw(client, payload)
+          notified++
+        }
+      }
+    }
+    return notified
+  }
+
+  function isDirectLoopbackRequest(req: http.IncomingMessage): boolean {
+    const remote = req.socket.remoteAddress ?? ''
+    if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false
+    if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.headers.forwarded) return false
+    return true
+  }
+
   function resolveMatchTeamColor(account: Account, teamId: string, myClubColor: string): string {
     if (teamId === 'player') return myClubColor
     const wClub = sharedWorld.world.clubs.find((item) => item.id === teamId)
@@ -3470,8 +3510,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         worldSeasonStartedAt: sharedWorld.startedAt,
         memory: memoryMonitor.snapshot(),
         ...onlinePlayerStats(),
+        restartNotice: currentRestartNotice(),
       })
       return
+    }
+
+    // 仅允许本机直连（禁止经过反代/公网访问）触发或清除全服重启倒计时横幅。
+    if (url.pathname === '/api/internal/restart-notice' && req.method === 'POST') {
+      if (!isDirectLoopbackRequest(req)) {
+        return json(res, 403, { error: '仅允许本机维护脚本调用' })
+      }
+      const body = await readJsonBody(req)
+      if (body.clear === true || body.seconds === 0) {
+        activeRestartNotice = null
+        const notifiedConnections = broadcastRestartNotice()
+        return json(res, 200, { ok: true, notice: null, notifiedConnections })
+      }
+      const rawSeconds = Number(body.seconds ?? 30)
+      if (!Number.isFinite(rawSeconds) || rawSeconds < 1 || rawSeconds > 600) {
+        return json(res, 400, { error: '倒计时秒数须在 1–600 之间' })
+      }
+      const seconds = Math.round(rawSeconds)
+      const reason = String(body.reason ?? '服务器即将更新重启').trim().slice(0, 80) || '服务器即将更新重启'
+      const issuedAt = now()
+      activeRestartNotice = { restartAt: issuedAt + seconds * 1000, reason, issuedAt }
+      const notifiedConnections = broadcastRestartNotice()
+      return json(res, 200, { ok: true, seconds, notice: activeRestartNotice, notifiedConnections })
     }
 
     if (url.pathname === '/api/world' && req.method === 'GET') {
@@ -4839,6 +4903,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (client.closed || client.sink.isClosed()) return
       client.sink.writeRaw(`data: ${JSON.stringify(marketPayload())}\n\n`)
       client.sink.writeRaw(`data: ${JSON.stringify(chatSnapshotPayload())}\n\n`)
+      client.sink.writeRaw(`data: ${JSON.stringify(restartNoticePayload())}\n\n`)
     })
 
     const heartbeat = setInterval(() => {

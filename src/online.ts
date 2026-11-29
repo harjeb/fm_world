@@ -18,6 +18,7 @@ type CoachSnapshot = { clubCoaches?: ClubCoaches }
 
 export type OnlineUser = { id: string; username: string }
 export type OnlineStatus = 'offline' | 'connecting' | 'online'
+export type RestartNotice = { restartAt: number; reason: string; issuedAt: number }
 
 export const onlineState: {
   status: OnlineStatus
@@ -27,6 +28,7 @@ export const onlineState: {
   error: string
   lastSync: number
   clubCoaches: ClubCoaches | null
+  restartNotice: RestartNotice | null
 } = {
   status: 'offline',
   user: null,
@@ -35,6 +37,7 @@ export const onlineState: {
   error: '',
   lastSync: 0,
   clubCoaches: null,
+  restartNotice: null,
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
@@ -207,7 +210,8 @@ type StatePatchResponse = CoachSnapshot & {
 type StateStaleResponse = CoachSnapshot & { type: 'state-stale'; revision: number; serverTime?: number; source?: string }
 type AccountSseMessage = { type: 'account'; user: OnlineUser }
 type AuthRevokedSseMessage = { type: 'auth-revoked'; reason?: string }
-type SsePayload = StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage
+type RestartNoticeSseMessage = { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
+type SsePayload = StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage
 
 const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
@@ -530,6 +534,7 @@ export async function logoutOnline(): Promise<void> {
   onlineState.connected = false
   onlineState.revision = 0
   onlineState.error = ''
+  onlineState.restartNotice = null
   Object.assign(marketState, { pool: [], auctions: [], log: [], version: 0 })
   clearAITransferMarket()
   Object.assign(chatState, { messages: [], unread: 0, sending: false })
@@ -642,6 +647,12 @@ function connectEvents(): void {
       }
       if (parsed.type === 'account' && parsed.user) {
         onlineState.user = parsed.user
+        notify()
+        return
+      }
+      if (parsed.type === 'restart-notice') {
+        syncServerClock(parsed.serverTime)
+        onlineState.restartNotice = parsed.notice ?? null
         notify()
         return
       }

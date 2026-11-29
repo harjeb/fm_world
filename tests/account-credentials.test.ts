@@ -177,6 +177,73 @@ describe('修改账号与密码接口', () => {
     await app.shutdown()
     servers.pop()
   })
+
+  it('/api/internal/restart-notice 仅允许本机直连并向 SSE 客户端实时广播与清除倒计时', async () => {
+    const { app, base } = await start()
+    const reg = await postJson(base, '/api/register', { username: 'restart_watch', password: 'password1' })
+    const token = reg.body.token as string
+
+    // 携带代理头的请求一律拒绝（防公网反代访问）
+    const proxied = await fetch(`${base}/api/internal/restart-notice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '1.2.3.4' },
+      body: JSON.stringify({ seconds: 30 }),
+    })
+    expect(proxied.status).toBe(403)
+
+    // 建立 SSE 连接并收集推送事件
+    const ctrl = new AbortController()
+    const sse = await fetch(`${base}/api/events?token=${encodeURIComponent(token)}&client=r1`, { signal: ctrl.signal })
+    expect(sse.status).toBe(200)
+    const reader = sse.body!.getReader()
+    const decoder = new TextDecoder()
+    const received: Record<string, any>[] = []
+    const readUntil = async (predicate: () => boolean) => {
+      const deadline = Date.now() + 3000
+      let buf = ''
+      while (!predicate() && Date.now() < deadline) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+        for (const chunk of buf.split('\n\n')) {
+          const line = chunk.trim()
+          if (!line.startsWith('data:')) continue
+          try { received.push(JSON.parse(line.slice(5).trim())) } catch {}
+        }
+        buf = buf.endsWith('\n\n') ? '' : buf.slice(buf.lastIndexOf('\n\n') + 2)
+      }
+    }
+
+    // 等待初始连接事件（包含空的 restart-notice）
+    await readUntil(() => received.some((e) => e.type === 'restart-notice'))
+
+    // 触发 30 秒倒计时广播
+    const sent = await postJson(base, '/api/internal/restart-notice', { seconds: 30, reason: '版本 v1.2.4 更新维护' })
+    expect(sent.status).toBe(200)
+    expect(sent.body.ok).toBe(true)
+    expect(sent.body.seconds).toBe(30)
+    expect(sent.body.notifiedConnections).toBe(1)
+    expect(sent.body.notice.reason).toBe('版本 v1.2.4 更新维护')
+
+    await readUntil(() => received.some((e) => e.type === 'restart-notice' && e.notice?.reason === '版本 v1.2.4 更新维护'))
+    const health = await getJson(base, '/api/health')
+    expect(health.body.restartNotice?.reason).toBe('版本 v1.2.4 更新维护')
+
+    // 清除倒计时
+    const cleared = await postJson(base, '/api/internal/restart-notice', { clear: true })
+    expect(cleared.status).toBe(200)
+    expect(cleared.body.notice).toBeNull()
+    await readUntil(() => {
+      const notices = received.filter((e) => e.type === 'restart-notice')
+      return notices.length >= 3 && notices.at(-1)?.notice === null
+    })
+    const healthAfter = await getJson(base, '/api/health')
+    expect(healthAfter.body.restartNotice).toBeNull()
+
+    ctrl.abort()
+    await app.shutdown()
+    servers.pop()
+  })
 })
 
 describe('账号弹窗与俱乐部页修改入口 UI', () => {
@@ -211,9 +278,17 @@ describe('账号弹窗与俱乐部页修改入口 UI', () => {
       const clubHtml = renderClub()
       expect(clubHtml).toContain('data-action="account-open-credentials"')
       expect(clubHtml).toContain('修改账号 / 密码')
+
+      const { renderRestartBanner } = await import('../src/ui/screens/shell.ts')
+      expect(renderRestartBanner()).toBe('')
+      onlineState.restartNotice = { restartAt: Date.now() + 30_000, reason: '版本更新重启', issuedAt: Date.now() }
+      const bannerHtml = renderRestartBanner()
+      expect(bannerHtml).toContain('restart-banner')
+      expect(bannerHtml).toContain('版本更新重启')
+      expect(bannerHtml).toContain('data-restart-countdown=')
     } finally {
       Object.assign(ui, prevUi)
-      Object.assign(onlineState, prevOnline)
+      Object.assign(onlineState, prevOnline, { restartNotice: null })
     }
   })
 })

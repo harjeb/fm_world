@@ -165,7 +165,7 @@ import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
-import { renderMarketTicker, renderMobileNavSheet, renderSidebar, renderTopbar } from './screens/shell.ts'
+import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar } from './screens/shell.ts'
 import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderTraining } from './screens/training.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
@@ -407,6 +407,7 @@ function render(): void {
       ${renderSidebar()}
       <div class="workspace">
         ${renderTopbar()}
+        ${renderRestartBanner()}
         ${renderMarketTicker()}
         ${ui.screen !== 'training' ? renderBatchProgressBar({ compactShell: true }) : ''}
         <main class="content ${ui.screen === 'lineup' ? 'wide' : ''}">${renderScreen()}</main>
@@ -4812,6 +4813,14 @@ window.setInterval(() => {
     const left = Number(element.dataset.countdownEnd) - clock
     element.textContent = countdownText(left)
     element.classList.toggle('urgent', left < 60_000)
+  }
+  for (const element of document.querySelectorAll<HTMLElement>('[data-restart-countdown]')) {
+    const left = Number(element.dataset.restartCountdown) - serverNow()
+    if (left <= 0) {
+      element.textContent = '0 秒（正在重启…）'
+    } else {
+      element.textContent = `${Math.ceil(left / 1000)} 秒`
+    }
   }
   const pveReset = document.querySelector<HTMLElement>('[data-peak-reset-at], [data-legend-reset-at]')
   const pveResetAt = Number(pveReset?.dataset.peakResetAt ?? pveReset?.dataset.legendResetAt)
