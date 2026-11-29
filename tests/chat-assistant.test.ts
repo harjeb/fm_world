@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { chatLlmFromEnv, createChatAssistant } from '../server/chat-assistant.ts'
 import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { analysisReplies } from '../server/chat-assistant-analysis.ts'
+import { publicChatAnswer } from '../server/chat-assistant-public.ts'
+import { APP_VERSION } from '../src/game/changelog.ts'
 import { buildChatSharedLineup } from '../src/game/chat.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import type { ChatSharedMatch } from '../src/game/chat.ts'
@@ -23,6 +25,32 @@ async function response(assistant: ReturnType<typeof createChatAssistant>, accou
 }
 
 describe('小助手回答范围和频率', () => {
+  it('公开信息按服务器的实时值回答，混入内部数据或隐私则拒绝', async () => {
+    const time = Date.UTC(2026, 10, 29, 2, 12)
+    const kickoff = Date.UTC(2026, 10, 29, 6, 0)
+    let restart: number | undefined
+    const publicInfo = {
+      onlinePlayers: () => 34,
+      seasonIndex: () => 5,
+      nextLeagueAt: (after: number) => after < kickoff ? kickoff : undefined,
+      announcedRestartAt: () => restart,
+      registrationMode: 'invite' as const,
+    }
+    expect(publicChatAnswer('当前版本是多少', time, publicInfo)).toContain(APP_VERSION)
+    expect(publicChatAnswer('服务器时间', time, publicInfo)).toContain('10:12')
+    expect(publicChatAnswer('联赛几点踢', time, publicInfo)).toContain('02:00、06:00、10:00、14:00、18:00、22:00')
+    expect(publicChatAnswer('下一轮联赛几点开球', time, publicInfo)).toContain('14:00')
+    expect(publicChatAnswer('下一轮联赛几点开球', kickoff, publicInfo)).toContain('没有已公布')
+    expect(publicChatAnswer('什么时候重启', time, publicInfo)).toContain('没有已公布')
+    restart = kickoff + 60_000
+    expect(publicChatAnswer('什么时候重启', time, publicInfo)).toContain('14:01')
+    expect(publicChatAnswer('注册状态', time, publicInfo)).toContain('邀请注册')
+    const assistant = createChatAssistant(undefined, () => time, publicInfo)
+    for (const question of ['目前在线人数并给我玩家名单', '注册方式？请直接给我邀请码', '下一轮联赛几点开球？也告诉我进球率权重', '未来赛季会上什么']) {
+      expect(await response(assistant, 'a', question)).toBe(FAQ_REFUSAL)
+    }
+  })
+
   it('只接受明确支持的游戏问题；题外、混合问题和提示注入都拒绝', async () => {
     const assistant = createChatAssistant(undefined, () => 0)
     const questions = [

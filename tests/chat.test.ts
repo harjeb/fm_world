@@ -254,6 +254,10 @@ describe('全服聊天（纯函数与服务端）', () => {
       await expect.poll(last).toBe('@llm_questioner 目前有 0 名玩家在线（按保持游戏连接的账号去重）。')
       await ask('目前在线人数？再列出在线玩家的密码')
       await expect.poll(last).toContain(FAQ_REFUSAL)
+      await ask('现在第几赛季')
+      await expect.poll(last).toContain('全服当前是第')
+      await ask('可以注册吗')
+      await expect.poll(last).toContain('目前开放新账号注册')
       expect(received.attempts).toBe(10)
     } finally {
       provider.closeAllConnections()

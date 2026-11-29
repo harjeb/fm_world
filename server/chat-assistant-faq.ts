@@ -1,4 +1,4 @@
-export const FAQ_REFUSAL = '我只回答《FM 世界》的公开玩法。可以问我培养点、青训指导、位置熟练度、技能书、战术、赛程或转会。'
+export const FAQ_REFUSAL = '我只回答《FM 世界》的公开玩法。可以问我在线人数、赛程、版本、注册状态，也可以问培养、阵容或转会玩法。'
 
 export type ApprovedReply = { id: string; topic: string; text: string }
 type Topic = { match: RegExp; replies: readonly ApprovedReply[] }

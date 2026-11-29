@@ -842,7 +842,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   const clients = new Map<string, Set<EventClient>>()
   const connectedPlayerCount = () => clients.size
-  const chatAssistant = createChatAssistant(options.chatLlm, now, connectedPlayerCount)
+  const chatAssistant = createChatAssistant(options.chatLlm, now, {
+    onlinePlayers: connectedPlayerCount,
+    seasonIndex: () => sharedWorld.world.seasonIndex,
+    nextLeagueAt: (after) => {
+      let next: number | undefined
+      for (const division of sharedWorld.world.divisions) {
+        for (const fixture of division.fixtures) {
+          const at = fixture.kickoffAt
+          if (!fixture.played && typeof at === 'number' && Number.isFinite(at) && at > after && (next === undefined || at < next)) next = at
+        }
+      }
+      return next
+    },
+    announcedRestartAt: () => currentRestartNotice()?.restartAt,
+    registrationMode,
+  })
   const lastBrowserActivityAt = new Map<string, number>()
   const RECENT_BROWSER_WINDOW_MS = 2 * 60 * 1000
   const touchBrowserActivity = (accountId: string): void => {
