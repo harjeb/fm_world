@@ -43,3 +43,28 @@ export function restoreBoardTrustAfterBug(game: GameState, at: number): boolean 
   board.confidence = Math.max(board.confidence, BOARD_TRUST_RECOVERY_FLOOR)
   return true
 }
+
+/** 2026-11-29 联机直播比分不一致与批量培养技能书等问题的一次性资金补偿（全体既有教练账号各发放 100 万）。 */
+export const LIVE_MATCH_BUG_COMPENSATION_ID = 'live-match-bug-20261129'
+export const LIVE_MATCH_BUG_COMPENSATION_MONEY = 1_000_000
+/** 仅补偿该时间点（2026-11-29 21:00 北京时间）前已注册的账号，此后新注册账号不发放。 */
+export const LIVE_MATCH_BUG_COMPENSATION_CUTOFF = Date.UTC(2026, 10, 29, 13, 0, 0)
+
+export function markLiveMatchBugCompensationProcessed(game: GameState, at: number): boolean {
+  const achievements = (game.achievements ??= { version: 1, claimed: {} })
+  const ledger = (achievements.compensations ??= {})
+  if (Object.hasOwn(ledger, LIVE_MATCH_BUG_COMPENSATION_ID)) return false
+  ledger[LIVE_MATCH_BUG_COMPENSATION_ID] = at
+  return true
+}
+
+export function grantLiveMatchBugCompensation(game: GameState, accountCreatedAt: number, at: number): number {
+  if (!game.achievements || accountCreatedAt > LIVE_MATCH_BUG_COMPENSATION_CUTOFF) return 0
+  const ledger = game.achievements.compensations ?? (game.achievements.compensations = {})
+  if (Object.hasOwn(ledger, LIVE_MATCH_BUG_COMPENSATION_ID)) return 0
+  const economy = economyOf(game)
+  if (!Number.isSafeInteger(economy.balance + LIVE_MATCH_BUG_COMPENSATION_MONEY)) return 0
+  economy.balance += LIVE_MATCH_BUG_COMPENSATION_MONEY
+  ledger[LIVE_MATCH_BUG_COMPENSATION_ID] = at
+  return LIVE_MATCH_BUG_COMPENSATION_MONEY
+}

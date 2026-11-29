@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.5'
+export const APP_VERSION = 'v1.2.6'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,18 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.6',
+    date: '2026-11-29',
+    headline: '修复联机直播喊话比分不一致与批量培养技能书问题、全体补偿 100 万资金 & 小助手支持站内直达跳转',
+    summary: '彻底修复联机正式赛直播喊话后画面比分与最终结算结果不一致的问题，并修复批量培养未优先使用已装备技能书的异常；为补偿上述问题对大家体验的影响，全体既有教练账号一次性发放 100 万资金；同时小助手升级支持自然语言自由提问、公开实时信息查询以及站内直达跳转与球队名单入口。',
+    items: [
+      { badge: '补偿', tone: 'gold', title: '全体既有教练账号一次性发放 100 万补偿资金', desc: '为补偿近期联机直播比分显示异常及批量培养技能书问题带来的影响，所有现有教练账号已一次性发放 100 万资金，登录后可在顶栏余额直接查看。' },
+      { badge: '直播修复', tone: 'gold', title: '联机正式赛改为服务端权威 2D 直播画面，彻底解决比分不一致', desc: '联机联赛与杯赛直播及场边喊话重算现统一采用服务端权威画面流，确保直播过程与终场公布的比分和战报完全一致；服务端发版更新时页面也会主动提醒刷新对齐。' },
+      { badge: '批量培养', tone: 'good', title: '修复批量培养未优先使用已装备技能书的问题', desc: '批量培养现会优先按球员当前已装备的技能书安排培养，避免技能书漏用影响培养效果。' },
+      { badge: '小助手', tone: 'good', title: '全服聊天小助手支持自由提问、公开查询与站内直达跳转', desc: '小助手现支持自然语言玩法问答，可查询在线人数、赛程、杯赛冠军、最高 CA 球员与维护公告等公开信息，回复中附带可点击的球队名单与页面跳转入口。' },
+    ],
+  },
   {
     version: 'v1.2.5',
     date: '2026-11-29',

@@ -9,7 +9,11 @@ import {
   BOARD_BUG_COMPENSATION_ID,
   BOARD_BUG_COMPENSATION_MONEY,
   BOARD_TRUST_RECOVERY_ID,
+  LIVE_MATCH_BUG_COMPENSATION_CUTOFF,
+  LIVE_MATCH_BUG_COMPENSATION_ID,
+  LIVE_MATCH_BUG_COMPENSATION_MONEY,
   grantBoardBugCompensation,
+  grantLiveMatchBugCompensation,
   restoreBoardTrustAfterBug,
 } from '../src/game/compensation.ts'
 import { economyOf } from '../src/game/economy.ts'
@@ -138,5 +142,74 @@ describe('董事会等问题一次性补偿 100 万', () => {
     const durable = readStoredAccounts(dir).accounts[0].game
     expect(durable.board?.confidence).toBe(100)
     expect(durable.achievements?.compensations?.[BOARD_TRUST_RECOVERY_ID]).toBe(clock)
+  }, 60_000)
+
+  it('2026-11-29 直播比分与批量培养问题一次性补偿 100 万：旧账号自动到账且幂等，新注册账号不发放', async () => {
+    const early = createInitialGame(2011)
+    ensureAchievements(early, 1)
+    const before = economyOf(early).balance
+    expect(grantLiveMatchBugCompensation(early, LIVE_MATCH_BUG_COMPENSATION_CUTOFF - 1, 77)).toBe(LIVE_MATCH_BUG_COMPENSATION_MONEY)
+    expect(economyOf(early).balance).toBe(before + LIVE_MATCH_BUG_COMPENSATION_MONEY)
+    expect(early.achievements?.compensations?.[LIVE_MATCH_BUG_COMPENSATION_ID]).toBe(77)
+    expect(grantLiveMatchBugCompensation(early, LIVE_MATCH_BUG_COMPENSATION_CUTOFF - 1, 88)).toBe(0)
+    expect(economyOf(early).balance).toBe(before + LIVE_MATCH_BUG_COMPENSATION_MONEY)
+
+    const late = createInitialGame(2012)
+    ensureAchievements(late, 1)
+    const lateBefore = economyOf(late).balance
+    expect(grantLiveMatchBugCompensation(late, LIVE_MATCH_BUG_COMPENSATION_CUTOFF + 1, 77)).toBe(0)
+    expect(economyOf(late).balance).toBe(lateBefore)
+
+    // 联机端到端：旧存档启动自动补 100 万，重启与旧客户端回传不重复入账，新注册账号不领取
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-live-comp-test-'))
+    dirs.push(dir)
+    const clock = Date.UTC(2026, 10, 29, 12, 0, 0)
+    const open = async () => {
+      const app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock, memoryPressure: () => false })
+      servers.push(app)
+      await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+      return { app, base: `http://127.0.0.1:${(app.server.address() as AddressInfo).port}` }
+    }
+    const req = async (base: string, pathname: string, init: { body?: object; token?: string; method?: string } = {}) => {
+      const res = await fetch(base + pathname, {
+        method: init.method ?? (init.body ? 'POST' : 'GET'),
+        headers: { 'Content-Type': 'application/json', ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}) },
+        body: init.body && JSON.stringify(init.body),
+      })
+      return { status: res.status, body: (await res.json()) as Record<string, any> }
+    }
+
+    const first = await open()
+    const reg = await req(first.base, '/api/register', { body: { username: 'existing_coach', password: 'password1' } })
+    expect(reg.status).toBe(201)
+    const token = reg.body.token as string
+    const initialGame = await req(first.base, '/api/game', { token })
+    const baseBalance = initialGame.body.game.economy.balance as number
+    // 新注册账号已标记跳过本次补偿
+    expect(initialGame.body.game.achievements.compensations[LIVE_MATCH_BUG_COMPENSATION_ID]).toBe(clock)
+    first.app.close()
+
+    // 模拟线上既有的老账号（尚未记录 LIVE_MATCH_BUG_COMPENSATION_ID）
+    const stored = readStoredAccounts(dir)
+    delete stored.accounts[0].game.achievements!.compensations![LIVE_MATCH_BUG_COMPENSATION_ID]
+    writeStoredAccounts(dir, stored)
+
+    const second = await open()
+    const relogin = await req(second.base, '/api/login', { body: { username: 'existing_coach', password: 'password1' } })
+    const after = await req(second.base, '/api/game', { token: relogin.body.token as string })
+    expect(after.body.game.economy.balance).toBe(baseBalance + LIVE_MATCH_BUG_COMPENSATION_MONEY)
+    expect(after.body.game.achievements.compensations[LIVE_MATCH_BUG_COMPENSATION_ID]).toBe(clock)
+
+    // 旧客户端清掉账本回传并重启：不再重复入账
+    const forged = structuredClone(after.body.game)
+    delete forged.achievements.compensations[LIVE_MATCH_BUG_COMPENSATION_ID]
+    expect((await req(second.base, '/api/game', { method: 'PUT', token: relogin.body.token as string, body: { game: forged, baseRevision: after.body.revision } })).status).toBe(200)
+    second.app.close()
+
+    const third = await open()
+    const relogin3 = await req(third.base, '/api/login', { body: { username: 'existing_coach', password: 'password1' } })
+    const after3 = await req(third.base, '/api/game', { token: relogin3.body.token as string })
+    expect(after3.body.game.economy.balance).toBe(baseBalance + LIVE_MATCH_BUG_COMPENSATION_MONEY)
+    third.app.close()
   }, 60_000)
 })

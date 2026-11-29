@@ -92,7 +92,13 @@ import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta, type StoredTra
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, ensureAchievements, syncUnlockedAchievements } from '../src/game/achievements.ts'
-import { grantBoardBugCompensation, markBoardTrustRecoveryProcessed, restoreBoardTrustAfterBug } from '../src/game/compensation.ts'
+import {
+  grantBoardBugCompensation,
+  grantLiveMatchBugCompensation,
+  markBoardTrustRecoveryProcessed,
+  markLiveMatchBugCompensationProcessed,
+  restoreBoardTrustAfterBug,
+} from '../src/game/compensation.ts'
 import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
@@ -2958,8 +2964,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const cardsAdded = ensureCards(account.game)
       const pveAdded = ensurePve(account.game, cupOpeningTeams())
       const achResult = ensureAchievements(account.game, now())
-      // 董事会等问题的一次性补偿：只发给活跃账号（空缺托管席没有教练），账本幂等。
-      const compensationMoney = isVacantSeat(account.id) ? 0 : grantBoardBugCompensation(account.game, account.createdAt, now())
+      // 历史问题的一次性资金补偿：只发给既有活跃账号（空缺托管席没有教练），账本幂等。
+      const compensationMoney = isVacantSeat(account.id)
+        ? 0
+        : grantBoardBugCompensation(account.game, account.createdAt, now())
+          + grantLiveMatchBugCompensation(account.game, account.createdAt, now())
       const boardMultiplierWaived = !isVacantSeat(account.id) && waiveBoardBudgetMultiplierPenalty(account.game)
       const boardTrustProcessed = !isVacantSeat(account.id) && restoreBoardTrustAfterBug(account.game, now())
       const needLegacyPlayerMigration = needsMigration && (
@@ -3840,8 +3849,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         createdAt: now(),
         updatedAt: now(),
       }
-      // 新注册或接手空缺球队的教练不参与上赛季的一次性补偿。
+      // 新注册或接手空缺球队的教练不参与既有历史问题的一次性补偿。
       markBoardTrustRecoveryProcessed(account.game, account.createdAt)
+      markLiveMatchBugCompensationProcessed(account.game, account.createdAt)
       accountYouthRevision.set(account, account.revision)
       const initialTeam = sharedWorld.teams?.[club.id]
       if (initialTeam && !previous) {
