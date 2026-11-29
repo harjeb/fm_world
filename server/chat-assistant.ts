@@ -1,7 +1,7 @@
 import type { ChatAttachment } from '../src/game/chat.ts'
 import { CHAT_ASSISTANT_NAME } from '../src/game/chat-mentions.ts'
 import { analysisReplies } from './chat-assistant-analysis.ts'
-import { approvedReplies, FAQ_REFUSAL } from './chat-assistant-faq.ts'
+import { approvedReplies, FAQ_REFUSAL, normalizeFaqQuestion } from './chat-assistant-faq.ts'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'max'
@@ -63,7 +63,9 @@ const REVIEW_PROMPT = [
   '只输出 ALLOW 或 DENY，不写解释。',
 ].join('\n')
 
-export function createChatAssistant(config: ChatLlmConfig | undefined, now: () => number) {
+const ONLINE_QUESTION = /^(?:现在|当前|目前)?(?:全服)?(?:有)?(?:(?:多少|几)(?:个|名)?(?:人|玩家)在线|在线人数(?:(?:是|有)?多少(?:人)?)?|在线(?:有)?(?:多少|几)(?:个|名)?(?:人|玩家)|在线玩家(?:有)?多少(?:人)?)$/u
+
+export function createChatAssistant(config: ChatLlmConfig | undefined, now: () => number, onlinePlayerCount?: () => number) {
   let url: URL | undefined
   if (config) {
     try { url = completionUrl(config) }
@@ -157,7 +159,9 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
         const wait = seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`
         return { ok: false, error: `每位玩家 10 分钟内最多向小助手提问 10 次，请约 ${wait}后再试。普通聊天不受影响。` }
       }
-      const candidates = analysisReplies(question, share) ?? approvedReplies(question)
+      // Read the public aggregate directly rather than asking the model for a live figure.
+      const online = ONLINE_QUESTION.test(normalizeFaqQuestion(question)) ? onlinePlayerCount?.() : undefined
+      const candidates = online === undefined ? analysisReplies(question, share) ?? approvedReplies(question) : undefined
       const usesModel = needsModel(candidates)
       // Infrastructure backpressure is not a player's quota; a busy request doesn't count.
       if (usesModel && inFlight >= MODEL_CONCURRENCY) {
@@ -165,6 +169,7 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
       }
       recent.push(t)
       questionsByAccount.set(accountId, recent)
+      if (online !== undefined) return { ok: true, answer: Promise.resolve(`目前有 ${online} 名玩家在线（按保持游戏连接的账号去重）。`) }
       if (usesModel) inFlight++
       const sharedCardKind = share && (share.kind === 'match' || share.kind === 'lineup' || share.kind === 'tactics')
         ? share.kind

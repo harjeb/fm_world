@@ -822,7 +822,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   const persistChat = () => writeJson(chatPath, chatMessages)
   const chatLastSentAt = new Map<string, number>()
-  const chatAssistant = createChatAssistant(options.chatLlm, now)
   let chatSeq = 0
   const chatId = (at: number) => `${at.toString(36)}-${(++chatSeq).toString(36)}-${crypto.randomBytes(3).toString('hex')}`
   const sessions = accountStore.sessions
@@ -842,6 +841,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     cleanup?: () => void
   }
   const clients = new Map<string, Set<EventClient>>()
+  const connectedPlayerCount = () => clients.size
+  const chatAssistant = createChatAssistant(options.chatLlm, now, connectedPlayerCount)
   const lastBrowserActivityAt = new Map<string, number>()
   const RECENT_BROWSER_WINDOW_MS = 2 * 60 * 1000
   const touchBrowserActivity = (accountId: string): void => {
@@ -857,7 +858,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       else lastBrowserActivityAt.delete(id)
     }
     return {
-      onlinePlayers: clients.size,
+      onlinePlayers: connectedPlayerCount(),
       onlineConnections,
       recentBrowserPlayers,
     }
