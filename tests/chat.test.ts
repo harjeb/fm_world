@@ -279,8 +279,9 @@ describe('全服聊天（纯函数与服务端）', () => {
       await expect.poll(last).toBe(`@${game.clubName} ${draft}`)
       expect(received.attempts).toBe(16)
       expect(JSON.parse(received.payloads.at(-2).messages[1].content)).toMatchObject({
-        question: transferQuestion, guide: expect.stringContaining('预算与补强'),
+        question: transferQuestion, guide: expect.stringContaining('预算与补强'), source: expect.any(Array),
       })
+      expect(JSON.parse(received.payloads.at(-2).messages[1].content).source.join('')).toContain('transfer.ts')
       expect(JSON.parse(received.payloads.at(-1).messages[1].content)).toMatchObject({ question: transferQuestion, answer: draft })
 
       await ask('目前在线人数')
