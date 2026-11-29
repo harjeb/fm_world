@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
-import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, AUCTION_RAISE_FEE_MIN, absorbFreeAgents, auctionRaiseFee, committedFunds, leadingBid, minimumBid, placeBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { SQUAD_LIMIT, VALUE_CAP, playerMarketValue, releasePlayer, squadLimitError } from '../src/game/market.ts'
@@ -444,12 +444,11 @@ describe('全服自由市场', () => {
     expect(price).toBeGreaterThan(0)
     await first.app.shutdown()
     servers.pop()
-    const worldFile = path.join(first.dir, 'world.json')
-    const world = JSON.parse(fs.readFileSync(worldFile, 'utf8')) as { freeStars: GameState['freeStars'] }
+    const world = readStoredWorld<{ freeStars: GameState['freeStars'] } & Record<string, unknown>>(first.dir)
     const released = world.freeStars.find((player) => player.id === original.id)!
     for (const key of mainAttrsFor(false)) released.attrs[key] = 1400
     expect(playerMarketValue(released)).toBe(VALUE_CAP)
-    fs.writeFileSync(worldFile, JSON.stringify(world))
+    writeStoredWorld(first.dir, world)
     const { base } = await start(() => clock, first.dir)
     const one = await register(base, 'alpha')
     const { token } = await (await fetch(`${base}/api/agent/token`, { method: 'POST', headers: one.headers })).json() as { token: string }

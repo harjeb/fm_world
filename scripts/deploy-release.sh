@@ -241,11 +241,23 @@ cp -a --reflink=auto "$repo/data/." "$backup/data/"
 python3 - "$backup/data" <<'PY'
 import json, pathlib, sqlite3, sys
 path = pathlib.Path(sys.argv[1])
-with (path / "world.json").open() as file:
-    assert json.load(file)["world"]["divisions"], "missing world divisions"
 with sqlite3.connect((path / "accounts.sqlite").as_uri() + "?mode=ro", uri=True) as db:
     assert db.execute("pragma quick_check").fetchall() == [("ok",)], "SQLite quick_check failed"
-print("存档备份校验通过")
+    has_world_parts_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='world_parts'"
+    ).fetchone() is not None
+    world_parts_count = db.execute("SELECT count(*) FROM world_parts").fetchone()[0] if has_world_parts_table else 0
+    if world_parts_count > 0:
+        world_row = db.execute("SELECT data FROM world_parts WHERE name = 'world'").fetchone()
+        assert world_row is not None, "SQLite world_parts missing world row"
+        assert json.loads(world_row[0]).get("divisions"), "SQLite world_parts missing world divisions"
+        assert db.execute("SELECT 1 FROM world_parts WHERE name = 'meta'").fetchone() is not None, "SQLite world_parts missing meta row"
+        assert db.execute("SELECT count(*) FROM world_parts WHERE name LIKE 'team:%'").fetchone()[0] > 0, "SQLite world_parts missing team rows"
+world_json = path / "world.json"
+if world_json.exists() or world_parts_count == 0:
+    with world_json.open() as file:
+        assert json.load(file)["world"]["divisions"], "missing world.json divisions"
+print(f"存档备份校验通过（world_parts={world_parts_count}，world.json={'ok' if world_json.exists() else 'absent'}）")
 PY
 
 echo "== 切换版本并启动 $service ($rev)"

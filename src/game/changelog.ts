@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.6'
+export const APP_VERSION = 'v1.2.7'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,18 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.7',
+    date: '2026-11-30',
+    headline: '批量培养前支持确认清理未完成培养、修复转会谈判目标/定位加成、青训一线队可立即解约 & 联机存档保存提速',
+    summary: '批量培养新增未完成培养确认与一键清理及启动中断恢复；修复转会谈判中赛季目标与球队定位加成方向反置的问题；青训升入一线队球员现可直接解约并修复旧页同步冲突；同时全面优化全服数据保存与页面响应流畅度，并进一步完善联赛、杯赛、聊天、解说及 Agent/MCP 体验。',
+    items: [
+      { badge: '批量培养', tone: 'gold', title: '开跑前自动检测未完成培养，支持确认清理与中断恢复', desc: '启动批量培养前若检测到仍有进行中的培养，会先弹窗列出明细供确认清理后再执行（已完成的球员卡不受影响）；若批量启动中途意外中断，再次进入时也会自动恢复衔接。' },
+      { badge: '转会修复', tone: 'gold', title: '修复转会谈判赛季目标与球队定位加成反置问题', desc: '修正转会谈判中承诺赛季目标与球队角色定位的计算方向，更高目标与更重要角色现会正确提升球员加盟意愿。' },
+      { badge: '青训营', tone: 'good', title: '青训升入一线队后支持直接解约，修复旧页保存误带回', desc: '刚从青训营提拔进一线队的球员现可直接解约释放，不再受额外等待限制；同时修复多端或旧页面保存时可能把已解约青训球员重新带回的同步问题。' },
+      { badge: '性能与体验', tone: 'good', title: '全服联机存档写入提速，优化联赛、杯赛与聊天展示', desc: '升级全服共享数据存储方式，显著降低常规保存耗时与高负载时的波动；同步优化联赛分区、赛季杯赛页面、全服聊天 @ 提醒、比赛解说展示与 Agent/MCP 工具支持。' },
+    ],
+  },
   {
     version: 'v1.2.6',
     date: '2026-11-29',

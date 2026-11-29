@@ -9,6 +9,7 @@ import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
 import { renderChallenge } from '../src/ui/screens/challenge.ts'
 import { setGame, ui } from '../src/ui/state.ts'
 import { fastMatchResult } from './queued-server-helpers.ts'
+import { readStoredWorld } from './account-storage-helpers.ts'
 
 const DEFAULT_TACTICS = { attack: 'balanced', passing: 'mixed', tempo: 'normal', line: 'mid', press: 'mid' } as const
 
@@ -136,8 +137,8 @@ describe('扩展赛区战术迁移与跨赛区友谊赛展示', () => {
     const port = (app.server.address() as AddressInfo).port
     const base = `http://127.0.0.1:${port}`
 
-    // 落盘的 world.json 已完成迁移且同步了实时战术摘要
-    const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'world.json'), 'utf8'))
+    // 落盘的共享世界已完成迁移且同步了实时战术摘要
+    const persisted = readStoredWorld<any>(dataDir)
     const zone3 = persisted.world.clubs.filter((club: { conference?: string }) => club.conference === 'zone3')
     expect(zone3).toHaveLength(20)
     expect(new Set(zone3.map((club: { tactics: unknown }) => JSON.stringify(club.tactics))).size).toBe(5)

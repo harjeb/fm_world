@@ -8,10 +8,10 @@ import { createAppServer, IDLE_COACH_RELEASE_MS, PROTECTED_USERNAMES, type AppSe
 import { seasonEndAt } from '../src/game/calendar.ts'
 import { computeWorldTable } from '../src/game/world.ts'
 import type { GameState, WorldState } from '../src/game/types.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 
 it('连续 7 天未上线自动清理教练账号并释放球队（保留进度、恢复原名），未满 7 天保留，换季清任务安全回滚', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-retention-'))
-  const worldFile = path.join(dir, 'world.json')
   const queueDir = path.join(dir, 'match-jobs')
   const jobId = `q-${'b'.repeat(64)}`
   const resultFile = path.join(queueDir, `${jobId}.result.json`)
@@ -30,7 +30,7 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
     expect(response.status).toBe(201)
     return await response.json() as { user: { id: string }; token: string; game: GameState }
   }
-  const stored = () => JSON.parse(fs.readFileSync(worldFile, 'utf8')) as { world: WorldState; owners: Record<string, string> }
+  const stored = () => readStoredWorld<{ world: WorldState; owners: Record<string, string> } & Record<string, unknown>>(dir)
   const roll = async (failAccountCommit = false) => {
     await stop()
     const state = stored()
@@ -40,7 +40,7 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
       d.table = computeWorldTable(d.clubIds!, d.fixtures, names)
       d.finished = true; d.round = 38; d.champion = d.table[0].teamId
     }
-    fs.writeFileSync(worldFile, JSON.stringify(state))
+    writeStoredWorld(dir, state)
     clock = seasonEndAt(state.world.seasonStartedAt) + 1
     if (failAccountCommit) {
       const failure = new Error('模拟换季账号落盘失败')
@@ -94,7 +94,7 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
     // 把 orphan_idle 从 world.owners 移除，模拟无球队孤儿账号
     const worldNoOrphan = stored()
     delete worldNoOrphan.owners['d2n_03']
-    fs.writeFileSync(worldFile, JSON.stringify(worldNoOrphan))
+    writeStoredWorld(dir, worldNoOrphan)
     // 推进 4 天让 active 打卡续命，再推进 3 天 + 1 秒让 mid_idle 与 orphan_idle 都满 7 天
     clock += 4 * 24 * 60 * 60_000
     await open()
@@ -108,10 +108,10 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
     expect((await request('/api/game', undefined, orphan.token)).status).toBe(401)
 
     await stop()
-    // 模拟交接事务成功后，旧 world.json 尚未替换即重启。
+    // 模拟交接事务成功后，旧世界分节尚未替换即重启。
     const stale = stored(); stale.owners[club] = first.user.id
     stale.world.clubs.find(c => c.id === club)!.name = '回收测试队'
-    fs.writeFileSync(worldFile, JSON.stringify(stale))
+    writeStoredWorld(dir, stale)
     await open()
     const available = await (await request('/api/registration/clubs')).json()
     expect(available.clubs.find((c: {id: string}) => c.id === club)).toMatchObject({ name: originalName, managed: false })

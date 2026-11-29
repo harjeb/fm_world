@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import type { Player } from '../src/game/types.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 
 let app: AppServer | undefined
 let dir = ''
@@ -28,15 +29,14 @@ it('online market reports use the transferable base build instead of an equipped
   expect(target).toBeDefined()
   await app!.shutdown(); app = undefined
 
-  const worldPath = path.join(dir, 'world.json')
-  const world = JSON.parse(fs.readFileSync(worldPath, 'utf8')) as { freeStars: Player[] }
+  const world = readStoredWorld<{ freeStars: Player[] } & Record<string, unknown>>(dir)
   const player = world.freeStars.find(item => item.id === target.id)!
   player.version = 3
   player.equippedCardId = 'old-equipped-card'
   player.attrs.passing = Math.min(1500, player.baseAttrs.passing + 300)
   const originalPassing = player.baseAttrs.passing
   expect(player.attrs.passing).not.toBe(originalPassing)
-  fs.writeFileSync(worldPath, JSON.stringify(world))
+  writeStoredWorld(dir, world)
 
   await boot()
   const result = await fetch(`${base}/api/scouting/start`, { method: 'POST', headers, body: JSON.stringify({ source: 'market', playerId: target.id, level: 5 }) })

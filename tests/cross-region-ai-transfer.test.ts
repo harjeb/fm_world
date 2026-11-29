@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 
 let app: AppServer | undefined
 let dir = ''
@@ -42,7 +43,7 @@ it('shares authoritative cross-division offers and commits a purchase only once'
     if (preview.data.result?.club.chance >= 0.97 && preview.data.result?.playerChance >= 0.98) { deal = { teamId: candidate.teamId, playerId: candidate.player.id, offer: amount, goal: 'title', role: 'star' }; break }
   }
   expect(deal).toBeDefined()
-  const worldBefore = JSON.parse(fs.readFileSync(path.join(dir, 'world.json'), 'utf8'))
+  const worldBefore = readStoredWorld<any>(dir)
   const managedId = Object.keys(worldBefore.owners).find(id => worldBefore.teams[id].players.some((p: any) => p.id === otherGame.roster[0].id))!
   expect((await req('/api/transfer/ai-buy', a.token, { ...deal, teamId: managedId, playerId: otherGame.roster[0].id })).status).toBe(400)
   const before = (await req('/api/game', a.token)).data.game
@@ -53,7 +54,7 @@ it('shares authoritative cross-division offers and commits a purchase only once'
   await app!.flush(); await app!.shutdown()
   const signed = worldBefore.teams[deal.teamId].players.find((p: any) => p.id === deal.playerId)
   worldBefore.aiClubs[deal.teamId].signings.push(signed)
-  fs.writeFileSync(path.join(dir, 'world.json'), JSON.stringify(worldBefore))
+  writeStoredWorld(dir, worldBefore)
   app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
   await new Promise<void>(resolve => app!.server.listen(0, '127.0.0.1', resolve))
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
@@ -70,7 +71,7 @@ it('shares authoritative cross-division offers and commits a purchase only once'
   app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
   await new Promise<void>(resolve => app!.server.listen(0, '127.0.0.1', resolve))
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
-  const worldAfter = JSON.parse(fs.readFileSync(path.join(dir, 'world.json'), 'utf8'))
+  const worldAfter = readStoredWorld<any>(dir)
   expect(worldAfter.aiClubs[deal.teamId].economy.balance).toBe(worldBefore.aiClubs[deal.teamId].economy.balance + deal.offer)
   expect(worldAfter.teams[deal.teamId].players.some((p: any) => p.id === deal.playerId)).toBe(false)
   expect(worldAfter.aiClubs[deal.teamId].signings.some((p: any) => p.id === deal.playerId)).toBe(false)

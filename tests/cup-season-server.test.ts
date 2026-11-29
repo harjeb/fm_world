@@ -8,6 +8,7 @@ import type { AITeam, GameState, WorldState } from '../src/game/types.ts'
 import { fastMatchResult } from './queued-server-helpers.ts'
 import { computeWorldTable } from '../src/game/world.ts'
 import { seasonEndAt } from '../src/game/calendar.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 
 const servers: AppServer[] = []
 const directories: string[] = []
@@ -41,8 +42,7 @@ describe('shared seasonal cup opening rosters', () => {
     first.app.close()
     servers.splice(servers.indexOf(first.app), 1)
     // Settlement is covered by queue tests; this fixture isolates the season-opening transaction.
-    const file = path.join(directory, 'world.json')
-    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as { world: WorldState; cupOpening: { seasonIndex: number; teams: Record<string, AITeam> } }
+    const stored = readStoredWorld<{ world: WorldState; cupOpening: { seasonIndex: number; teams: Record<string, AITeam> } } & Record<string, unknown>>(directory)
     const names = new Map(stored.world.clubs.map(club => [club.id, club.name]))
     for (const division of stored.world.divisions) {
       for (const fixture of division.fixtures) { fixture.played = true; fixture.score = { home: 0, away: 0 } }
@@ -52,7 +52,7 @@ describe('shared seasonal cup opening rosters', () => {
       division.champion = division.table[0].teamId
     }
     clock = seasonEndAt(stored.world.seasonStartedAt) + 1
-    fs.writeFileSync(file, JSON.stringify(stored))
+    writeStoredWorld(directory, stored)
     const restarted = await open()
     const currentResponse = await fetch(`${restarted.base}/api/game`, { headers: { Authorization: `Bearer ${account.token}` } })
     expect(currentResponse.status).toBe(200)
@@ -60,7 +60,7 @@ describe('shared seasonal cup opening rosters', () => {
     expect(game.season.index).toBe(2)
     expect(game.pve!.cupSeason!.seasonIndex).toBe(2)
     expect(game.pve!.cupSeason!.fields.community.randomDefs.every(def => !oldIds.includes(def.id))).toBe(true)
-    const opening = (JSON.parse(fs.readFileSync(file, 'utf8')) as typeof stored).cupOpening
+    const opening = readStoredWorld<typeof stored>(directory).cupOpening
     expect(opening.seasonIndex).toBe(2)
     for (const [id, team] of Object.entries(game.pve!.cupSeason!.worldTeams)) expect(team.players).toEqual(opening.teams[id].players)
     const late = await fetch(`${restarted.base}/api/register`, {
@@ -86,14 +86,13 @@ describe('shared seasonal cup opening rosters', () => {
     const first = await open()
     first.app.close()
     servers.splice(servers.indexOf(first.app), 1)
-    const file = path.join(directory, 'world.json')
-    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as { teams: Record<string, AITeam>; cupOpening: { seasonIndex: number; teams: Record<string, AITeam> } }
+    const stored = readStoredWorld<{ teams: Record<string, AITeam>; cupOpening: { seasonIndex: number; teams: Record<string, AITeam> } } & Record<string, unknown>>(directory)
     const opening = structuredClone(stored.cupOpening)
     for (const team of Object.values(stored.teams)) {
       team.name = `Midseason ${team.id}`
       team.players[0].attrs.passing = 1
     }
-    fs.writeFileSync(file, JSON.stringify(stored))
+    writeStoredWorld(directory, stored)
     const restarted = await open()
     const pools = []
     for (const username of ['cup_coach_one', 'cup_coach_two']) {
@@ -115,7 +114,7 @@ describe('shared seasonal cup opening rosters', () => {
     for (const id of Object.keys(pools[0].worldTeams)) {
       if (pools[1].worldTeams[id]) expect(pools[1].worldTeams[id]).toEqual(pools[0].worldTeams[id])
     }
-    const after = JSON.parse(fs.readFileSync(file, 'utf8')) as typeof stored
+    const after = readStoredWorld<typeof stored>(directory)
     expect(after.cupOpening).toEqual(opening)
   })
 })

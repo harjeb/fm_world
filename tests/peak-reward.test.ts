@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { AccountStore } from '../server/account-store.ts'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 beforeAll(loadPveContent)
 import { caOf } from '../src/game/ca.ts'
@@ -16,10 +17,9 @@ import { boardEffectiveWageCap, ensureBoard, evaluateAndRollBoardSeason } from '
 import { TSUBASA_WAGE, previewContractRenewal, repairInflatedContractWages, wageForPlayer, worldWageBill } from '../src/game/wages.ts'
 
 function setupPeak50TightBoardAccount(dir: string, userId: string): void {
-  const worldPath = path.join(dir, 'world.json')
-  const rawWorld = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+  const rawWorld = readStoredWorld<any>(dir)
   rawWorld.world.seasonIndex = 2
-  fs.writeFileSync(worldPath, JSON.stringify(rawWorld))
+  writeStoredWorld(dir, rawWorld)
 
   const store = new AccountStore(dir)
   const account = store.accounts.find((a) => a.id === userId)!

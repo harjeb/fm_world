@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { INITIAL_CHAMPIONS_CLUB_IDS } from '../src/game/data/world-clubs.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -29,9 +30,8 @@ describe('初始冠军联赛球队锁定（降级到二级也不允许玩家选�
     first.app.close()
     servers.pop()
 
-    // 模拟线上旧 world.json：移除所有 playerLocked 标记，并把 ai_13（多特蒙德）与 d1_11（谢菲尔德星期三）同时降入二级联赛
-    const worldPath = path.join(first.dir, 'world.json')
-    const saved = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+    // 模拟线上旧存档：移除所有 playerLocked 标记，并把 ai_13（多特蒙德）与 d1_11（谢菲尔德星期三）同时降入二级联赛
+    const saved = readStoredWorld<any>(first.dir)
     for (const club of saved.world.clubs) delete club.playerLocked
     const champ = saved.world.clubs.find((club: any) => club.id === 'ai_13')
     const d1 = saved.world.clubs.find((club: any) => club.id === 'd1_11')
@@ -39,11 +39,11 @@ describe('初始冠军联赛球队锁定（降级到二级也不允许玩家选�
     champ.conference = 'north'
     d1.tier = 'division2'
     d1.conference = 'south'
-    fs.writeFileSync(worldPath, JSON.stringify(saved))
+    writeStoredWorld(first.dir, saved)
 
     // 重启服务器：应自动为全部 20 支初始冠军队回填 playerLocked = true 并落盘
     const restarted = await start(first.dir)
-    const persisted = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+    const persisted = readStoredWorld<any>(first.dir)
     const lockedIds = persisted.world.clubs.filter((club: any) => club.playerLocked).map((club: any) => club.id)
     expect(new Set(lockedIds)).toEqual(INITIAL_CHAMPIONS_CLUB_IDS)
 
@@ -88,8 +88,7 @@ describe('初始冠军联赛球队锁定（降级到二级也不允许玩家选�
     first.app.close()
     servers.pop()
 
-    const worldPath = path.join(first.dir, 'world.json')
-    const saved = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+    const saved = readStoredWorld<any>(first.dir)
     // 1. 原二级队 d2n_01 升入精英联赛，且前任教练释放成空缺托管席（club:d2n_01）
     const promotedD2 = saved.world.clubs.find((club: any) => club.id === 'd2n_01')
     promotedD2.tier = 'division1'
@@ -122,7 +121,7 @@ describe('初始冠军联赛球队锁定（降级到二级也不允许玩家选�
     d1Relegated.conference = 'south'
     delete d1Relegated.playerLocked
 
-    fs.writeFileSync(worldPath, JSON.stringify(saved))
+    writeStoredWorld(first.dir, saved)
 
     const restarted = await start(first.dir)
     const regClubsRes = await fetch(`${restarted.base}/api/registration/clubs`)

@@ -1,11 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
-import { prepareAccountParts, prepareColdDataWriters } from './account-parts-sql.mjs'
+import { prepareAccountParts, prepareColdDataWriters, prepareWorldPartsWriter } from './account-parts-sql.mjs'
 
 let db
 let saveAccount
 let saveParts
 let saveColdData
+let saveWorldParts
 let saveSession
 let deleteSession
 let startupError
@@ -15,6 +16,7 @@ try {
   saveAccount = db.prepare(workerData.accountSql)
   saveParts = prepareAccountParts(db)
   saveColdData = prepareColdDataWriters(db)
+  saveWorldParts = prepareWorldPartsWriter(db)
   saveSession = db.prepare(workerData.sessionSql)
   deleteSession = db.prepare(workerData.deleteSessionSql)
 } catch (error) {
@@ -34,14 +36,17 @@ parentPort.on('message', (message) => {
       if (startupError) throw startupError
       db.exec('BEGIN IMMEDIATE')
       transaction = true
-      for (const { id, values, parts, matchDetails, seasonFixtures } of message.accounts) {
+      for (const { id, values, parts, matchDetails, seasonFixtures } of message.accounts ?? []) {
         saveAccount.run(...values)
         saveParts(id, parts)
         saveColdData(id, matchDetails, seasonFixtures)
       }
-      for (const [token, accountId] of message.sessions) {
+      for (const [token, accountId] of message.sessions ?? []) {
         if (accountId === null) deleteSession.run(token)
         else saveSession.run(token, accountId)
+      }
+      if (message.worldParts?.length || message.deletedWorldParts?.length) {
+        saveWorldParts(message.worldParts, message.deletedWorldParts)
       }
       db.exec('COMMIT')
       transaction = false

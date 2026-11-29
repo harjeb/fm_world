@@ -8,6 +8,7 @@ import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { LINEUP_LOCK_MS } from '../src/game/season.ts'
 import type { MatchJob } from '../server/match-job.ts'
 import { drainServerQueue, fastMatchResult } from './queued-server-helpers.ts'
+import { readStoredWorld } from './account-storage-helpers.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -82,8 +83,7 @@ describe('超过 3 天未上线玩家球队自动 AI 接管与恢复', () => {
     expect(clock - Date.UTC(2026, 10, 9, 2, 0, 0)).toBeGreaterThan(AI_TAKEOVER_INACTIVE_MS)
 
     // 把 awayCoach 的几名首发在全服名册与伤病簿里设成受伤/体能极低，测试下一轮锁阵时 AI 是否自动轮换。
-    const worldFile = path.join(dir, 'world.json')
-    const persistedWorld = JSON.parse(fs.readFileSync(worldFile, 'utf8')) as any
+    const persistedWorld = readStoredWorld<any>(dir)
     const nextRound = persistedWorld.world.divisions[0].fixtures.find((f: any) => !f.played)?.round ?? 8
     const nextKickoff = kickoffAtForRound(persistedWorld.world.seasonStartedAt, nextRound)
     // 将其中一名外场首发设为重伤（恢复时间晚于开球），确保进入下一轮锁阵窗口时 AI 将其换下。

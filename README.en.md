@@ -56,7 +56,7 @@ The game's interface is in Chinese.
 - Accounts, password hashes, Agent tokens, game saves and login sessions live in `data/accounts.sqlite`. Only changed accounts are updated.
 - Ordinary saves are coalesced in an approximately one-second window and written by a background worker. Normal shutdown (`SIGINT` / `SIGTERM`) flushes pending changes; power loss or `kill -9` can still lose changes in that short window.
 - On first startup, legacy `accounts.json` / `sessions.json` are imported together in a transaction and retained unchanged. SQLite is authoritative afterward; legacy files are not re-imported. Invalid legacy data stops startup rather than silently creating an empty account store.
-- The shared world remains in `data/world.json`, with match jobs in `data/match-jobs/`. Shared-data deduplication and the SSE protocol are unchanged.
+- The shared world is stored in the `world_parts` table inside `data/accounts.sqlite`, persisting only dirty parts in a single transaction. If `world_parts` is empty on first startup, legacy `data/world.json` is imported once and retained unchanged; a full `data/world.json` snapshot is exported on graceful shutdown and daily (or dual-written when `FM_WORLD_DUAL_WRITE=1`). Match jobs remain in `data/match-jobs/`.
 - Stop the server normally before backing up the whole `data/` directory. Do not copy only the `.sqlite` file while running: WAL mode may also use `accounts.sqlite-wal` / `accounts.sqlite-shm`.
 
 ## Disclaimer

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
-import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
 import { readDetailedPositions } from '../src/game/detailed-positions.ts'
 import type { GameState } from '../src/game/types.ts'
 
@@ -42,8 +42,7 @@ it('migrates legacy live profiles on restart, protects authoritative roles/cards
   const oldGame = structuredClone(account.game)
   delete account.game.world!.positionGenerationVersion
   writeStoredAccounts(dir, db)
-  const worldFile = path.join(dir, 'world.json')
-  const shared = JSON.parse(fs.readFileSync(worldFile, 'utf8'))
+  const shared = readStoredWorld<any>(dir)
   delete shared.world.positionGenerationVersion
   delete shared.positionProfilesVersion
   for (const team of Object.values(shared.teams) as any[]) for (const p of team.players) if (p.id === id) {
@@ -51,7 +50,7 @@ it('migrates legacy live profiles on restart, protects authoritative roles/cards
     p.detailedPositions = { ...player.detailedPositions }
     p.baseDetailedPositions = { ...player.baseDetailedPositions }
   }
-  fs.writeFileSync(worldFile, JSON.stringify(shared))
+  writeStoredWorld(dir, shared)
   running = await start()
   expect((await save(oldGame, oldRevision)).status).toBe(409)
   let state = await get()

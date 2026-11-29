@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { FREE_MARKET_TARGET, MARKET_RANDOM_CA_MAX, MARKET_RANDOM_CA_MIN, MARKET_RANDOM_CA_RARE_MAX, marketDayOf, refreshFreeMarket, refreshLocalFreeMarket } from '../src/game/free-market.ts'
 import { caOf } from '../src/game/ca.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
@@ -136,10 +137,9 @@ describe('联机：全服自由市场每天补到 200 人', () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-free-market-upgrade-'))
     dirs.push(dataDir)
     const app1 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
-    const worldPath = path.join(dataDir, 'world.json')
     app1.close()
-    // 模拟旧版 world.json：移除 marketRandomCaVersion，并把今天的随机人压低到 ~185 CA
-    const raw = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+    // 模拟旧版自由市场存档：移除 marketRandomCaVersion，并把今天的随机人压低到 ~185 CA
+    const raw = readStoredWorld<any>(dataDir)
     delete raw.marketRandomCaVersion
     const originalStars = raw.freeStars.filter((p: Player) => p.marketDay === undefined).map((p: Player) => p.id)
     for (const p of raw.freeStars) {
@@ -148,7 +148,7 @@ describe('联机：全服自由市场每天补到 200 人', () => {
         p.baseAttrs = { ...p.attrs }
       }
     }
-    fs.writeFileSync(worldPath, JSON.stringify(raw))
+    writeStoredWorld(dataDir, raw)
 
     const app2 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
     servers.push(app2)
@@ -161,7 +161,7 @@ describe('联机：全服自由市场每天补到 200 人', () => {
       const ca = caOf(p.attrs, p.positions.GK > 0)
       return ca >= MARKET_RANDOM_CA_MIN - 0.2 && ca <= MARKET_RANDOM_CA_RARE_MAX + 0.2
     })).toBe(true)
-    const upgradedWorld = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+    const upgradedWorld = readStoredWorld<any>(dataDir)
     expect(upgradedWorld.marketRandomCaVersion).toBe(2)
     const afterStars = upgradedWorld.freeStars.filter((p: Player) => p.marketDay === undefined).map((p: Player) => p.id)
     expect(afterStars).toEqual(originalStars)

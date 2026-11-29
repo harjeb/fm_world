@@ -27,6 +27,12 @@ if (registration === 'invite' && !inviteCode) {
 
 const chatLlm = chatLlmFromEnv(process.env)
 
+const rawExportInterval = process.env.FM_WORLD_EXPORT_INTERVAL_MS
+const parsedExportInterval = rawExportInterval !== undefined && rawExportInterval.trim() !== '' ? Number(rawExportInterval) : undefined
+const worldExportIntervalMs = parsedExportInterval !== undefined && Number.isFinite(parsedExportInterval) && parsedExportInterval >= 0
+  ? parsedExportInterval
+  : undefined
+
 const app = createAppServer({
   dataDir: process.env.FM_DATA_DIR ?? 'data',
   staticDir: process.env.FM_STATIC_DIR ?? 'dist',
@@ -35,6 +41,9 @@ const app = createAppServer({
   seasonCups: process.env.FM_SEASON_CUPS !== '0',
   // Explicit rollout after an SQLite backup. Reading both formats is always supported.
   compactAccountWrites: process.env.FM_ACCOUNT_COMPACT_WRITES === '1',
+  // 上线初期可选双写 world.json，确认稳定后关闭以获得最低写放大。
+  worldDualWrite: process.env.FM_WORLD_DUAL_WRITE === '1',
+  ...(worldExportIntervalMs !== undefined ? { worldExportIntervalMs } : {}),
   registration: registration === 'invite' && !inviteCode ? 'closed' : registration,
   inviteCode,
   turnstileSecret: process.env.FM_TURNSTILE_SECRET?.trim(),

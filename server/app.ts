@@ -160,46 +160,7 @@ const ONLINE_PERSIST_INTERVAL_MS = 5 * 60_000
 
 import { AccountStore, isVacantSeat, vacantSeatId, type Account } from './account-store.ts'
 import { hydrateMatchRecord, hydrateSeasonHistoryEntry } from './account-parts.ts'
-
-type SharedWorld = {
-  seed: number
-  startedAt: number
-  owners: Record<string, string>
-  world: WorldState
-  /** 全服唯一的球队名册；已接管球队的名单由教练存档同步回来。 */
-  teams?: Record<string, AITeam>
-  /** Opening rosters shared by all cup draws, including coaches joining midseason. */
-  cupOpening?: { seasonIndex: number; teams: Record<string, AITeam> }
-  /** 全服共用的自由球员池，只有服务器能改。 */
-  freeStars: Player[]
-  reserveStars: Player[]
-  auctions?: Auction[]
-  auctionLog?: AuctionResult[]
-  marketVersion?: number
-  positionProfilesVersion?: 1 | 2
-  keeperProfilesVersion?: 1
-  randomBaseCaVersion?: 1
-  /** 自由市场每日随机补充球员基础 CA 升级版本（2 = 200-230 区间，小概率 230.5-240）。 */
-  marketRandomCaVersion?: 2
-  /** AI 培养卡补齐技能版本（1 = 为历史已练卡但无技能字段的 AI 球员补齐培养技能）。 */
-  aiCardSkillsVersion?: 1
-  /** AI 历史级别转播分成差额补发版本（1 = 按历季真实级别补齐漏发的顶级/一级转播分成）。 */
-  aiTierIncomeBackfillVersion?: 1
-  /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（2 = 含全量随机替补卡恢复）。 */
-  aiRolloverRecoveryVersion?: 1 | 2
-  /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（2 = 6名一组精简档位）。 */
-  boardRankCalibrationVersion?: 1 | 2
-  /** 一次性清理历史堆积的重复/过量 AI 报价与旧规则遗留的长期不满状态（1 = 已清理）。 */
-  offerFloodCleanupVersion?: 1
-  /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
-  aiClubs?: Record<string, AIClubState>
-  /** 自由市场最近一次每日补充是第几个游戏日。 */
-  freeMarketDay?: number
-  /** 仅含已经公布的比赛影响；未公布结果永远留在私有任务目录。 */
-  matchBook?: MatchBook
-  /** 电脑球队已经算到第几轮，防止每个 tick 都推进一次。 */
-  aiRound?: number
-}
+import { diffWorldParts, unpackWorldParts, type SharedWorld, type WorldPartScope } from './world-parts.ts'
 
 export type RegistrationMode = 'open' | 'invite' | 'closed'
 
@@ -211,6 +172,12 @@ export type AppServerOptions = {
   /** 赛季杯赛开发期显式启用，默认关闭以保护现有生产赛程。 */
   seasonCups?: boolean
   compactAccountWrites?: boolean
+  /** 上线初期回滚安全开关：开启后除 SQLite world_parts 外同步双写 world.json（默认关闭）。 */
+  worldDualWrite?: boolean
+  /** 后台定期导出 world.json 的间隔（毫秒，默认 24 小时；0 表示仅停服导出）。 */
+  worldExportIntervalMs?: number
+  /** 优雅停服（shutdown）时是否导出 world.json（默认 true）。 */
+  exportWorldOnShutdown?: boolean
   now?: () => number
   /** 注册入口：open 谁都能注册；invite 需要邀请码；closed 只能登录。默认 open。 */
   registration?: RegistrationMode
@@ -239,6 +206,8 @@ export type AppServer = {
   shutdown: () => Promise<void>
   /** 等待账号和会话落盘（正常请求由后台合并保存）。 */
   flush: () => Promise<void>
+  /** 立即导出完整 world.json 快照（供运维 / 审计 / 测试使用）。 */
+  exportWorldJson: () => void
   accountCount: () => number
   /** 运维 / 测试驱动一次后台队列，仍受服务器时间和统一公布规则约束。 */
   runMatchQueue: () => Promise<void>
@@ -332,7 +301,33 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   const worldPath = path.join(dataDir, WORLD_FILE)
-  const loadedWorld = readJson<Partial<SharedWorld> | null>(worldPath, null)
+  const worldDualWrite = options.worldDualWrite === true
+  const worldExportIntervalMs = options.worldExportIntervalMs ?? 24 * 60 * 60_000
+  const exportWorldOnShutdown = options.exportWorldOnShutdown !== false
+  let committedWorldHashes = new Map<string, string>()
+  let loadedWorld: Partial<SharedWorld> | null = null
+  if (accountStore.hasWorldParts()) {
+    try {
+      const unpacked = unpackWorldParts(accountStore.loadWorldParts())
+      loadedWorld = unpacked.world
+      committedWorldHashes = unpacked.hashes
+    } catch (error) {
+      accountStore.close()
+      throw error
+    }
+  } else if (fs.existsSync(worldPath)) {
+    // 损坏或无权限的 world.json 必须让启动失败，不能静默创建空白新世界覆盖生产存档。
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('world.json 格式错误，无法导入 world_parts')
+      }
+      loadedWorld = parsed as Partial<SharedWorld>
+    } catch (error) {
+      accountStore.close()
+      throw error
+    }
+  }
   const sharedWorld: SharedWorld = {
     seed: loadedWorld?.seed ?? crypto.randomInt(1, 0x7fffffff),
     // 全新世界从当前时间之后的固定开球点开始；已有世界沿用其赛程，不为注册补造比赛。
@@ -741,33 +736,146 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars
   let worldWriteUrgent = false
-  let worldWriteGen = 0
+  let worldPendingFullScan = true
+  let worldPendingIncludeChemistry = true
+  const worldPendingScopes = new Set<WorldPartScope>()
+  const worldPendingTeamIds = new Set<string>()
+  const worldPendingAiClubIds = new Set<string>()
+  let worldCommitGen = 0
+  let worldDirtySinceExport = !fs.existsSync(worldPath)
   let worldWriteTimer: ReturnType<typeof setTimeout> | null = null
   let worldWriteTimerDelayMs = 0
   let worldWriteInFlight: Promise<void> | null = null
+  let worldExportInFlight: Promise<void> | null = null
   let worldPersistDeferDepth = 0
 
-  function flushWorldSync(): void {
-    if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null; worldWriteTimerDelayMs = 0 }
-    if (!worldDirty) return
+  type PendingWorldWork = {
+    fullScan: boolean
+    includeChemistry: boolean
+    scopes: Set<WorldPartScope>
+    teamIds: Set<string>
+    aiClubIds: Set<string>
+    urgent: boolean
+  }
+
+  function takePendingWorldWork(forceFullScan = false): PendingWorldWork {
+    const work: PendingWorldWork = {
+      fullScan: forceFullScan || worldPendingFullScan || committedWorldHashes.size === 0,
+      includeChemistry: forceFullScan || worldPendingIncludeChemistry || committedWorldHashes.size === 0,
+      scopes: new Set(worldPendingScopes),
+      teamIds: new Set(worldPendingTeamIds),
+      aiClubIds: new Set(worldPendingAiClubIds),
+      urgent: worldWriteUrgent,
+    }
     worldDirty = false
     worldWriteUrgent = false
-    worldWriteGen++
+    worldPendingFullScan = false
+    worldPendingIncludeChemistry = false
+    worldPendingScopes.clear()
+    worldPendingTeamIds.clear()
+    worldPendingAiClubIds.clear()
+    return work
+  }
+
+  function restorePendingWorldWork(work: PendingWorldWork): void {
+    worldDirty = true
+    if (work.urgent) worldWriteUrgent = true
+    if (work.fullScan) worldPendingFullScan = true
+    if (work.includeChemistry) worldPendingIncludeChemistry = true
+    for (const scope of work.scopes) worldPendingScopes.add(scope)
+    for (const id of work.teamIds) worldPendingTeamIds.add(id)
+    for (const id of work.aiClubIds) worldPendingAiClubIds.add(id)
+  }
+
+  function exportWorldJsonSync(): void {
+    const gen = worldCommitGen
     writeJsonChunkedSync(worldPath, sharedWorld)
+    if (gen === worldCommitGen) worldDirtySinceExport = false
+  }
+
+  async function exportWorldJsonAsync(): Promise<void> {
+    if (worldExportInFlight) return worldExportInFlight
+    const gen = worldCommitGen
+    const run = writeJsonChunkedAsync(worldPath, sharedWorld, memoryMonitor.isUnderPressure, () => !closed && gen === worldCommitGen)
+      .then(() => {
+        if (gen === worldCommitGen) worldDirtySinceExport = false
+      })
+      .catch((error) => {
+        console.error('world.json 导出失败', error)
+      })
+      .finally(() => {
+        if (worldExportInFlight === run) worldExportInFlight = null
+      })
+    worldExportInFlight = run
+    return run
+  }
+
+  function flushWorldSync(forceFullScan = false): void {
+    if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null; worldWriteTimerDelayMs = 0 }
+    // 先同步等待在途 SQLite worker 批次提交并刷新 committedWorldHashes，防止旧快照反覆盖新状态。
+    accountStore.waitForInFlightSync()
+    if (!worldDirty && !forceFullScan) return
+    const work = takePendingWorldWork(forceFullScan)
+    const diff = diffWorldParts(sharedWorld, committedWorldHashes, {
+      fullScan: work.fullScan,
+      includeChemistry: work.includeChemistry,
+      scopes: work.scopes,
+      teamIds: work.teamIds,
+      aiClubIds: work.aiClubIds,
+    }, now())
+    if (diff.upserts.length || diff.deletes.length) {
+      try {
+        accountStore.writeWorldPartsSync(diff.upserts, diff.deletes)
+      } catch (error) {
+        restorePendingWorldWork(work)
+        throw error
+      }
+      committedWorldHashes = diff.nextHashes
+      worldCommitGen++
+      worldDirtySinceExport = true
+    }
+    if (worldDualWrite && (diff.upserts.length || diff.deletes.length || !fs.existsSync(worldPath))) {
+      exportWorldJsonSync()
+    }
   }
 
   async function flushWorldAsync(): Promise<void> {
     if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null; worldWriteTimerDelayMs = 0 }
-    while (worldWriteInFlight || worldDirty) {
+    while (worldWriteInFlight || (worldDirty && !closed)) {
       if (worldWriteInFlight) { await worldWriteInFlight; continue }
-      if (!worldDirty) break
-      worldDirty = false
-      worldWriteUrgent = false
-      const gen = ++worldWriteGen
-      const run = writeJsonChunkedAsync(worldPath, sharedWorld, memoryMonitor.isUnderPressure, () => gen === worldWriteGen)
+      if (!worldDirty || closed) break
+      let wrote = false
+      const run = accountStore.writeWorldPartsAsync(() => {
+        if (!worldDirty) return null
+        const work = takePendingWorldWork(false)
+        const diff = diffWorldParts(sharedWorld, committedWorldHashes, {
+          fullScan: work.fullScan,
+          includeChemistry: work.includeChemistry,
+          scopes: work.scopes,
+          teamIds: work.teamIds,
+          aiClubIds: work.aiClubIds,
+        }, now())
+        if (!diff.upserts.length && !diff.deletes.length) return null
+        return {
+          upserts: diff.upserts,
+          deletes: diff.deletes,
+          onSettled: (ok) => {
+            if (ok) {
+              committedWorldHashes = diff.nextHashes
+              worldCommitGen++
+              worldDirtySinceExport = true
+              wrote = true
+            } else {
+              restorePendingWorldWork(work)
+            }
+          },
+        }
+      })
+        .then(async () => {
+          if (worldDualWrite && wrote && !closed) await exportWorldJsonAsync()
+        })
         .catch((error) => {
-          if (gen === worldWriteGen) worldDirty = true
-          console.error('world.json 异步写入失败', error)
+          console.error('world_parts 异步写入失败', error)
           throw error
         })
         .finally(() => { if (worldWriteInFlight === run) worldWriteInFlight = null })
@@ -798,13 +906,37 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     worldWriteTimer.unref?.()
   }
 
-  type PersistWorldReason = { world?: boolean; teams?: boolean; matchBook?: boolean; immediate?: boolean; lowPriority?: boolean }
+  type PersistWorldReason = {
+    world?: boolean
+    teams?: boolean
+    matchBook?: boolean
+    immediate?: boolean
+    lowPriority?: boolean
+    /** 仅在严格审计过的窄热路径 / 低优先级路径启用增量扫描；其他路径一律走全部分节内容哈希比较兜底。 */
+    incremental?: boolean
+    parts?: readonly WorldPartScope[]
+    teamIds?: readonly string[]
+    aiClubIds?: readonly string[]
+  }
   function persistWorld(reason: PersistWorldReason = { world: true, teams: true, matchBook: true }): void {
     if (reason.world) sharedWorldVersion++
     if (reason.teams) sharedTeamsPublicVersion++
     if (reason.matchBook) sharedMatchBookVersion++
     worldDirty = true
     if (!reason.lowPriority) worldWriteUrgent = true
+    if (reason.incremental) {
+      if (reason.world) worldPendingScopes.add('world')
+      if (reason.matchBook) worldPendingScopes.add('matchBook:chemistry')
+      if (reason.parts) for (const scope of reason.parts) worldPendingScopes.add(scope)
+      if (reason.teamIds) for (const id of reason.teamIds) worldPendingTeamIds.add(id)
+      if (reason.aiClubIds) for (const id of reason.aiClubIds) worldPendingAiClubIds.add(id)
+    } else {
+      worldPendingFullScan = true
+      if (reason.matchBook !== false) worldPendingIncludeChemistry = true
+      if (reason.parts) for (const scope of reason.parts) worldPendingScopes.add(scope)
+      if (reason.teamIds) for (const id of reason.teamIds) worldPendingTeamIds.add(id)
+      if (reason.aiClubIds) for (const id of reason.aiClubIds) worldPendingAiClubIds.add(id)
+    }
     if (worldPersistDeferDepth > 0 && !reason.immediate) return
     if (tickMs === 0 || reason.immediate) {
       flushWorldSync()
@@ -826,7 +958,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
 
-  writeJsonChunkedSync(worldPath, sharedWorld)
+  // 启动落盘：首次从 world.json 导入或新建时原子写入全部 world_parts；已有 world_parts 时仅提交启动迁移变更的分节。
+  worldDirty = true
+  worldPendingFullScan = true
+  worldPendingIncludeChemistry = true
+  flushWorldSync()
 
   type AccountSyncState = {
     worldVer: number
@@ -1661,6 +1797,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const team = sharedWorld.teams[clubId]
     let anyChanged = false
     let worldChanged = false
+    let teamMutated = false
     let teamsPublicChanged = false
     let matchBookChanged = false
     const book = sharedWorld.matchBook!
@@ -1678,6 +1815,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (rosterDiff.anyChanged || lineupChanged || nameChanged) {
       sharedWorld.teams[clubId] = { ...team, name: account.game.clubName, players: structuredClone(account.game.roster), lineup: structuredClone(account.game.lineup) }
       anyChanged = true
+      teamMutated = true
       if (rosterDiff.publicChanged || lineupChanged || nameChanged) teamsPublicChanged = true
     }
     const sharedClub = sharedWorld.world.clubs.find((item) => item.id === clubId)
@@ -1729,7 +1867,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     if (anyChanged) {
       const conditionOnly = !worldChanged && !teamsPublicChanged && !matchBookChanged
-      persistWorld({ world: worldChanged, teams: teamsPublicChanged, matchBook: matchBookChanged, lowPriority: conditionOnly })
+      const parts: WorldPartScope[] = []
+      if (worldChanged) parts.push('world')
+      if (matchBookChanged) parts.push('matchBook:chemistry')
+      persistWorld({
+        world: worldChanged,
+        teams: teamsPublicChanged,
+        matchBook: matchBookChanged,
+        lowPriority: conditionOnly,
+        incremental: true,
+        parts,
+        ...(teamMutated ? { teamIds: [clubId] } : {}),
+      })
     }
   }
 
@@ -3122,13 +3271,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   /** 无主 AI 球队的体能结算到现在（有教练的球队走账号，见 settleAccountConditions）。 */
   function settleSharedConditions(): void {
     const book = sharedWorld.matchBook!
-    let changed = false
+    const changedClubIds: string[] = []
     for (const [clubId, team] of Object.entries(sharedWorld.teams ?? {})) {
       if (sharedWorld.owners[clubId]) continue
-      for (const player of team.players) if (settleCondition(player, now(), sharedGameDayMs(), book.conditionAt[player.id])) changed = true
+      let clubChanged = false
+      for (const player of team.players) if (settleCondition(player, now(), sharedGameDayMs(), book.conditionAt[player.id])) clubChanged = true
+      if (clubChanged) changedClubIds.push(clubId)
     }
-    // 无主 AI 的隐藏体能变化可按时钟确定性重算，低优先级合批落盘，避免每 30 秒重写整份 19 MB world.json。
-    if (changed) persistWorld({ world: false, teams: false, matchBook: false, lowPriority: true })
+    // 无主 AI 的隐藏体能变化可按时钟确定性重算，低优先级增量落盘，仅更新变动的 AI 球队分节。
+    if (changedClubIds.length) persistWorld({ world: false, teams: false, matchBook: false, lowPriority: true, incremental: true, teamIds: changedClubIds })
   }
 
   /** 同步全服公开赛果；仿真只在后台队列子进程中运行，和是否有人在线无关。 */
@@ -3518,8 +3669,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         persistAccount(account)
       }
       accountStore.flushSync()
-      // 临时文件 rename 只保证原子可见。回收不可逆，先同步世界文件及其目录项。
-      for (const file of process.platform === 'win32' ? [worldPath] : [worldPath, dataDir]) {
+      // SQLite WAL + synchronous=FULL 已保证 world_parts 与账号事务落盘；双写模式或目录项再同步一次。
+      const fsyncTargets = worldDualWrite && fs.existsSync(worldPath)
+        ? (process.platform === 'win32' ? [worldPath] : [worldPath, dataDir])
+        : (process.platform === 'win32' ? [] : [dataDir])
+      for (const file of fsyncTargets) {
         const fd = fs.openSync(file, 'r')
         try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
       }
@@ -5442,6 +5596,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       .finally(() => { matchQueueInFlight = false })
   }, Math.min(1000, tickMs)) : null
   jobTimer?.unref?.()
+  const worldExportTimer = tickMs > 0 && !worldDualWrite && worldExportIntervalMs > 0
+    ? setInterval(() => {
+        if (closed || !worldDirtySinceExport || worldExportInFlight) return
+        void exportWorldJsonAsync()
+      }, worldExportIntervalMs)
+    : null
+  worldExportTimer?.unref?.()
 
   // 启动时恢复的是整个共享世界，而不是等账号注册 / 登录时再为它单独生成比分。
   cupOpeningTeams()
@@ -5461,6 +5622,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (timer) clearInterval(timer)
     if (matchTimer) clearInterval(matchTimer)
     if (jobTimer) clearInterval(jobTimer)
+    if (worldExportTimer) clearInterval(worldExportTimer)
     if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null }
     matchQueue.close()
     for (const group of [...clients.values()]) {
@@ -5475,22 +5637,40 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return stopped
   }
 
+  let persistenceClosed = false
   return {
     server,
     flush: async () => {
       await accountStore.flush()
       await flushWorldAsync()
     },
+    exportWorldJson: () => {
+      exportWorldJsonSync()
+    },
     shutdown: async () => {
       await stopServer()
+      if (persistenceClosed) return
+      persistenceClosed = true
       if (worldWriteInFlight) await worldWriteInFlight.catch(() => {})
-      flushWorldSync()
-      accountStore.close()
+      if (worldExportInFlight) await worldExportInFlight.catch(() => {})
+      try {
+        flushWorldSync(true)
+        if (exportWorldOnShutdown && (worldDirtySinceExport || !fs.existsSync(worldPath))) {
+          exportWorldJsonSync()
+        }
+      } finally {
+        accountStore.close()
+      }
     },
     close: () => {
       void stopServer()
-      flushWorldSync()
-      accountStore.close()
+      if (persistenceClosed) return
+      persistenceClosed = true
+      try {
+        flushWorldSync(true)
+      } finally {
+        accountStore.close()
+      }
     },
     accountCount: () => aliveAccountIds().length,
     runMatchQueue,

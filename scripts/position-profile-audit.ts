@@ -5,10 +5,31 @@ import { createHash } from 'node:crypto'
 import { DETAILED_POSITIONS, readDetailedPositions } from '../src/game/detailed-positions.ts'
 import { livePositionPlayers, migrateLivePlayerPositions, migratePositionProfiles } from '../src/game/position-profile-migration.ts'
 import type { AITeam, GameState, Player } from '../src/game/types.ts'
+import { unpackWorldParts } from '../server/world-parts.ts'
 
 // Read-only production audit. Transform only parsed in-memory copies; NEVER persist to the supplied directory.
 const dir = process.argv[2] ?? 'data'
-const world = JSON.parse(fs.readFileSync(path.join(dir, 'world.json'), 'utf8'))
+function loadWorldReadOnly(dataDir: string): any {
+  const dbPath = path.join(dataDir, 'accounts.sqlite')
+  if (fs.existsSync(dbPath)) {
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='world_parts'").get()
+      if (hasTable) {
+        const rows = db.prepare('SELECT name, data, updated_at FROM world_parts ORDER BY name').all().map((row) => ({
+          name: row.name as string,
+          data: row.data as string,
+          updatedAt: row.updated_at as number,
+        }))
+        if (rows.length > 0) return unpackWorldParts(rows).world
+      }
+    } finally {
+      db.close()
+    }
+  }
+  return JSON.parse(fs.readFileSync(path.join(dataDir, 'world.json'), 'utf8'))
+}
+const world = loadWorldReadOnly(dir)
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 function untouched(p: Player) {
   const { detailedPositions, baseDetailedPositions, detailedPositionsVersion, baseDetailedPositionsVersion, positionProfile, ...rest } = p

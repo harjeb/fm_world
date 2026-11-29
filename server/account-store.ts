@@ -12,7 +12,8 @@ import {
   type SeasonFixturesWrite,
   type UnpackAccountMeta,
 } from './account-parts.ts'
-import { prepareAccountParts, prepareColdDataWriters } from './account-parts-sql.mjs'
+import { prepareAccountParts, prepareColdDataWriters, prepareWorldPartsWriter } from './account-parts-sql.mjs'
+import type { WorldPartRow } from './world-parts.ts'
 
 export type Account = {
   id: string
@@ -76,6 +77,8 @@ type Batch = {
   done: Promise<void>
   complete: () => void
   error?: string
+  worldOnly?: boolean
+  onSettled?: (ok: boolean) => void
 }
 
 function accountValues(account: Account, gameJson: string): Values {
@@ -172,6 +175,11 @@ export class AccountStore {
           season_index INTEGER NOT NULL,
           fixtures_json TEXT NOT NULL,
           PRIMARY KEY (account_id, season_index)
+        );
+        CREATE TABLE IF NOT EXISTS world_parts (
+          name TEXT PRIMARY KEY,
+          data TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
         );`)
       const columns = new Set(this.db.prepare('PRAGMA table_info(accounts)').all().map((row) => row.name as string))
       if (!columns.has('last_online_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_at INTEGER')
@@ -518,9 +526,104 @@ export class AccountStore {
       }
       this.schedule()
     }
+    batch.onSettled?.(ok)
     this.worker?.unref()
     batch.complete()
     return ok
+  }
+
+  /** 是否已在 SQLite 中初始化 world_parts（空表代表尚未迁移，应回退导入 world.json）。 */
+  hasWorldParts(): boolean {
+    this.assertOpen()
+    return this.db.prepare('SELECT 1 FROM world_parts LIMIT 1').get() !== undefined
+  }
+
+  /** 读取当前 SQLite 中的全部 world_parts 分节。 */
+  loadWorldParts(): WorldPartRow[] {
+    this.assertOpen()
+    return this.db.prepare('SELECT name, data, updated_at FROM world_parts ORDER BY name').all().map((row) => ({
+      name: row.name as string,
+      data: row.data as string,
+      updatedAt: row.updated_at as number,
+    }))
+  }
+
+  /** 等待正在执行的后台 SQLite worker 事务结束（同步屏障）。 */
+  waitForInFlightSync(): void {
+    if (this.closed || !this.inFlight) return
+    const batch = this.inFlight
+    const deadline = Date.now() + 15_000
+    while (Atomics.load(batch.status, 0) === 0) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new Error('等待账号 SQLite 后台写入超时')
+      Atomics.wait(batch.status, 0, 0, remaining)
+    }
+    this.finishBatch(batch)
+  }
+
+  /** 在单个 SQLite 事务内同步写入脏世界分节（WAL + synchronous=FULL）。 */
+  writeWorldPartsSync(upserts: readonly WorldPartRow[], deletes: readonly string[]): void {
+    this.assertOpen()
+    if (!upserts.length && !deletes.length) return
+    this.waitForInFlightSync()
+    transaction(this.db, () => {
+      prepareWorldPartsWriter(this.db)(upserts, deletes)
+    })
+  }
+
+  /**
+   * 复用单线程 SQLite worker 异步提交世界脏分节，与账号事务串行避免锁竞争。
+   * `prepare` 仅在无在途批次时同步执行，保证不会拿旧快照覆盖已完成的同步写入。
+   */
+  async writeWorldPartsAsync(
+    prepare: () => { upserts: WorldPartRow[]; deletes: string[]; onSettled?: (ok: boolean) => void } | null,
+  ): Promise<boolean> {
+    if (this.closed) return false
+    while (!this.closed) {
+      if (this.inFlight) {
+        const current = this.inFlight
+        await current.done
+        this.finishBatch(current)
+        continue
+      }
+      const prepared = prepare()
+      if (!prepared || (!prepared.upserts.length && !prepared.deletes.length)) return false
+      const worker = this.getWorker()
+      worker.ref()
+      let complete!: () => void
+      const done = new Promise<void>((resolve) => { complete = resolve })
+      const status = new Int32Array(new SharedArrayBuffer(4))
+      const id = ++this.nextBatchId
+      const batch: Batch = {
+        id,
+        accounts: [],
+        sessions: new Map(),
+        matchDetails: new Map(),
+        seasonFixtures: new Map(),
+        status,
+        done,
+        complete,
+        worldOnly: true,
+        onSettled: prepared.onSettled,
+      }
+      this.inFlight = batch
+      try {
+        worker.postMessage({
+          id,
+          accounts: [],
+          sessions: [],
+          worldParts: prepared.upserts,
+          deletedWorldParts: prepared.deletes,
+          status: status.buffer,
+        })
+      } catch (error) {
+        this.workerFailed(worker, String(error))
+      }
+      await batch.done
+      if (!this.finishBatch(batch)) throw new Error(batch.error ?? 'SQLite 世界分节写入失败')
+      return true
+    }
+    return false
   }
 
   /** 等到当前所有脏账号落盘；正常请求不必等待它。 */
@@ -563,7 +666,8 @@ export class AccountStore {
       }
       const batch = this.inFlight!
       await batch.done
-      if (!this.finishBatch(batch)) throw new Error(batch.error ?? 'SQLite 写入失败')
+      const ok = this.finishBatch(batch)
+      if (!ok && !batch.worldOnly) throw new Error(batch.error ?? 'SQLite 写入失败')
     }
   }
 
@@ -571,16 +675,7 @@ export class AccountStore {
   flushSync(): void {
     if (this.closed) return
     this.clearTimer()
-    if (this.inFlight) {
-      const batch = this.inFlight
-      const deadline = Date.now() + 15_000
-      while (Atomics.load(batch.status, 0) === 0) {
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) throw new Error('等待账号 SQLite 后台写入超时')
-        Atomics.wait(batch.status, 0, 0, remaining)
-      }
-      this.finishBatch(batch)
-    }
+    this.waitForInFlightSync()
     const accounts = [...this.dirty.values()]
     const sessions = [...this.dirtySessions]
     if (!accounts.length && !sessions.length) return

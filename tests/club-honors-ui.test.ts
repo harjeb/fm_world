@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { AccountStore } from '../server/account-store.ts'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { clubCupHonorsFor, seasonCupChampions } from '../src/game/season-cups.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { clubName, leagueTable, styledClubName } from '../src/ui/components.ts'
@@ -146,11 +147,10 @@ describe('俱乐部杯赛荣誉展示与世界页历届荣誉/席位调整', () 
     store.flushSync()
     store.close()
 
-    const worldPath = path.join(dir, 'world.json')
-    const rawWorld = JSON.parse(fs.readFileSync(worldPath, 'utf8'))
+    const rawWorld = readStoredWorld<any>(dir)
     rawWorld.world.seasonIndex = 3
     delete rawWorld.world.seasonCupHistory
-    fs.writeFileSync(worldPath, JSON.stringify(rawWorld))
+    writeStoredWorld(dir, rawWorld)
 
     const app2 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
     servers.push(app2)

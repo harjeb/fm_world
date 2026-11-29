@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { readStoredWorld } from './account-storage-helpers.ts'
 import {
   AI_SEASON_BUY_LIMIT,
   AI_UNTOUCHABLE_LIMIT,
@@ -543,7 +544,7 @@ describe('联机：向 AI 球队买人走服务器', () => {
     expect(sneaked.status).toBe(400)
 
     // 别赛区同样属于共享世界，不能绕过谈判从普通存档偷人。
-    const shared = JSON.parse(fs.readFileSync(path.join(dataDir, 'world.json'), 'utf8')) as { teams: Record<string, { players: GameState['roster'] }> }
+    const shared = readStoredWorld<{ teams: Record<string, { players: GameState['roster'] }> }>(dataDir)
     const localIds = new Set(current.game.aiTeams.map((team) => team.id))
     const foreign = Object.entries(shared.teams).find(([id]) => !localIds.has(id) && id !== current.game.world?.clubs.find((club) => club.id === 'player')?.squadKey)![1]
     const crossDivisionSneak = structuredClone(current.game)

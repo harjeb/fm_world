@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
-import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
 import { applyAgentAction } from '../server/agent.ts'
 import { computeWorldTable, createWorldGame } from '../src/game/world.ts'
 import { kickoffAtForRound, seasonStartForRound } from '../src/game/calendar.ts'
@@ -141,14 +141,13 @@ describe('注册时选队，注册后不能换队', () => {
     first.app.close()
     servers.splice(servers.indexOf(first.app), 1)
 
-    const worldFile = path.join(dataDir, 'world.json')
-    const storedWorld = JSON.parse(fs.readFileSync(worldFile, 'utf8')) as {
+    const storedWorld = readStoredWorld<{
       startedAt: number
       owners: Record<string, string>
       world: WorldState
       cupOpening: unknown
       aiRound?: number
-    }
+    } & Record<string, unknown>>(dataDir)
     const opening = structuredClone(storedWorld.cupOpening)
     const storedAccounts = readStoredAccounts(dataDir)
     const templateAccount = storedAccounts.accounts[0]
@@ -174,7 +173,7 @@ describe('注册时选队，注册后不能换队', () => {
       division.table = computeWorldTable(division.clubIds!, division.fixtures, clubNames)
     }
     storedWorld.aiRound = 6
-    fs.writeFileSync(worldFile, JSON.stringify(storedWorld))
+    writeStoredWorld(dataDir, storedWorld)
     writeStoredAccounts(dataDir, storedAccounts)
     clock = kickoffAtForRound(storedWorld.startedAt, 6) + 15 * 60_000
 
@@ -207,7 +206,7 @@ describe('注册时选队，注册后不能换队', () => {
     expect(freeAfter).toHaveLength(19)
     expect(freeAfter.some((club) => club.id === target.id)).toBe(false)
 
-    const worldAfter = JSON.parse(fs.readFileSync(worldFile, 'utf8')) as { cupOpening: unknown }
+    const worldAfter = readStoredWorld<{ cupOpening: unknown }>(dataDir)
     expect(worldAfter.cupOpening).toEqual(opening)
   })
 })

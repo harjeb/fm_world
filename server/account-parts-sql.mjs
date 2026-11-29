@@ -43,3 +43,21 @@ export function prepareColdDataWriters(db) {
     }
   }
 }
+
+export function prepareWorldPartsWriter(db) {
+  const upsert = db.prepare(`INSERT INTO world_parts (name, data, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`)
+  const remove = db.prepare('DELETE FROM world_parts WHERE name = ?')
+  return (upserts, deletes) => {
+    if (Array.isArray(upserts)) {
+      for (const { name, data, updatedAt } of upserts) {
+        upsert.run(name, data, updatedAt)
+      }
+    }
+    if (Array.isArray(deletes)) {
+      for (const name of deletes) {
+        remove.run(name)
+      }
+    }
+  }
+}
