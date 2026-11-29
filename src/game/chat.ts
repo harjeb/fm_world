@@ -28,7 +28,7 @@ import { ROLES } from './data/roles.ts'
 import { skillEffectText } from './data/skill-effects.ts'
 import { SKILLS, skillCategory } from './data/skills.ts'
 import { conferenceLabel } from './data/world-clubs.ts'
-import { DETAILED_POSITION_LABELS } from './detailed-positions.ts'
+import { DETAILED_POSITION_LABELS, slotPositionValue } from './detailed-positions.ts'
 import {
   economyOf,
   FACILITIES,
@@ -278,6 +278,7 @@ export type ChatSharedLineupStarter = {
   y: number
   playerName: string
   ca: number
+  proficiency?: number
   country?: string
   age?: number
   cardTitle?: string
@@ -895,6 +896,7 @@ export function buildChatSharedLineup(game: GameState): ChatSharedLineup | null 
       y: Math.round(pos.y * 1000) / 1000,
       playerName: player.name,
       ca,
+      proficiency: Math.round(slotPositionValue(player, slot)),
       ...(player.country ? { country: player.country } : {}),
       ...(typeof player.age === 'number' ? { age: player.age } : {}),
       ...(equippedCard ? { cardTitle: cardDisplayName(equippedCard) } : {}),

@@ -2484,7 +2484,8 @@ circle.pm-5 { fill: var(--h6); }
 }
 .chat-feedback, .chat-mention-slot { flex: none; }
 .chat-notice { flex: none; padding: 6px 12px; color: var(--text-2); font-size: 12px; }
-.chat-at-btn { flex: none; padding: 0 8px; height: 32px; }
+.chat-at-btn, .chat-ask-btn { flex: none; padding: 0 8px; height: 32px; }
+.chat-ask-btn { white-space: nowrap; }
 .chat-mine-tag {
   padding: 0 4px; border-radius: 2px;
   background: var(--accent-soft); border: 1px solid rgba(205, 243, 63, 0.4);

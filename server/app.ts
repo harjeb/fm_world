@@ -2017,15 +2017,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     broadcastChatAppend(message)
   }
 
-  function answerChatQuestion(account: Account, text: string): string | undefined {
+  function answerChatQuestion(account: Account, text: string, share?: ChatAttachment): string | undefined {
     let question = ''
     let cursor = 0
     for (const token of chatMentionTokens(text)) {
+      if (!isChatAssistantName(token.username)) continue
       question += text.slice(cursor, token.start)
       cursor = token.end
     }
-    question = (question + text.slice(cursor)).trim() || '帮助'
-    const result = chatAssistant.ask(account.id, question)
+    const analyze = share?.kind === 'match' || share?.kind === 'lineup' || share?.kind === 'tactics'
+    question = (question + text.slice(cursor)).trim() || (analyze ? '分析' : '帮助')
+    const result = chatAssistant.ask(account.id, question, share)
     if (!result.ok) return result.error
     void result.answer.then(answer => {
       if (closed) return
@@ -2222,7 +2224,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     appendPublicChat(message)
     const assistantNotice = mentions.some(mention => mention.accountId === CHAT_ASSISTANT_ID)
-      ? answerChatQuestion(account, message.text)
+      ? answerChatQuestion(account, message.text, share)
       : undefined
     return { ok: true, message, assistantNotice }
   }

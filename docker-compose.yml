@@ -20,6 +20,7 @@ services:
       FM_REGISTER_LIMIT_PER_HOUR: "${FM_REGISTER_LIMIT_PER_HOUR:-5}"
       FM_CHAT_LLM_BASE_URL: "${FM_CHAT_LLM_BASE_URL:-}"
       FM_CHAT_LLM_MODEL: "${FM_CHAT_LLM_MODEL:-}"
+      FM_CHAT_LLM_REVIEW_MODEL: "${FM_CHAT_LLM_REVIEW_MODEL:-}"
       FM_CHAT_LLM_API_KEY: "${FM_CHAT_LLM_API_KEY:-}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:

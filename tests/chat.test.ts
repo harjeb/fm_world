@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { AccountStore } from '../server/account-store.ts'
 import { createAppServer, type AppServer, type AppServerOptions } from '../server/app.ts'
 import {
@@ -122,7 +123,8 @@ describe('全服聊天（纯函数与服务端）', () => {
         mentions: [{ accountId: 'owner', username: '教练甲' }],
       }]
       const html = renderChatDrawer()
-      expect(html).toContain('data-mention="小助手"')
+      expect(html).toContain('class="btn chat-ask-btn" data-action="chat-mention" data-mention="小助手"')
+      expect(html).toContain('>@小助手</button>')
       expect(html).toContain('<b class="chat-mention is-me">@教练甲</b>')
       expect(html).toContain('&lt;script&gt;')
       expect(html).not.toContain('<script>alert')
@@ -141,32 +143,56 @@ describe('全服聊天（纯函数与服务端）', () => {
     }) })
     expect((await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`)).status).toBe(401)
     expect(await (await fetch(`${base}/api/chat/mentions?q=%E8%A7%92`, { headers })).json()).toEqual({ usernames: ['角球小组'] })
-    const sent = await (await post(`@角球小组 @角球小组 @没人知道 @${CHAT_ASSISTANT_NAME} 批量培养怎么用培养点？`)).json() as { message: ChatMessage }
+    const sent = await (await post('@角球小组 @角球小组 @没人知道')).json() as { message: ChatMessage }
     expect(sent.message.accountId).toBe(alice.user.id)
     expect(sent.message.mentions).toEqual([
-      { accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME },
       { accountId: bob.user.id, username: bob.user.username },
     ])
+    clock += CHAT_COOLDOWN_MS
+    expect((await post(`@${CHAT_ASSISTANT_NAME} 批量培养怎么用培养点？`)).status).toBe(200)
     const list = async () => (await (await fetch(`${base}/api/chat`)).json() as { messages: ChatMessage[] }).messages
-    await expect.poll(async () => (await list()).length).toBe(2)
-    const reply = (await list())[1]
+    await expect.poll(async () => (await list()).length).toBe(3)
+    const reply = (await list())[2]
     expect(reply.accountId).toBe(CHAT_ASSISTANT_ID)
     expect(reply.text).toContain('@alice_mention')
     expect(reply.text).toContain('自动降档')
     expect(reply.mentions).toEqual([{ accountId: alice.user.id, username: alice.user.username }])
 
     clock += CHAT_COOLDOWN_MS
-    const limited = await post(`@${CHAT_ASSISTANT_NAME} 帮助`)
-    expect(limited.status).toBe(200)
-    expect((await limited.json()).assistantNotice).toContain('请等一会儿')
-    expect((await list()).filter(m => m.accountId === CHAT_ASSISTANT_ID)).toHaveLength(1)
+    const lineup = await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({
+      text: `@${CHAT_ASSISTANT_NAME}`, share: { kind: 'lineup' },
+    }) })
+    expect(lineup.status).toBe(200)
+    const shared = (await lineup.json()).message.share
+    expect(shared.starters[0].proficiency).toBeGreaterThan(0)
+    await expect.poll(async () => (await list()).at(-1)?.text).toContain('战术执行')
+
+    for (let i = 0; i < 8; i++) {
+      clock += CHAT_COOLDOWN_MS
+      const accepted = await (await post(`@${CHAT_ASSISTANT_NAME} 帮助`)).json()
+      expect(accepted.assistantNotice).toBeUndefined()
+    }
+    clock += CHAT_COOLDOWN_MS
+    const limited = await (await post(`@${CHAT_ASSISTANT_NAME} 帮助`)).json()
+    expect(limited.message.text).toBe(`@${CHAT_ASSISTANT_NAME} 帮助`)
+    expect(limited.assistantNotice).toContain('10 分钟内最多向小助手提问 10 次')
+    expect((await list()).filter(m => m.accountId === CHAT_ASSISTANT_ID)).toHaveLength(10)
+    const bobAsked = await (await fetch(`${base}/api/chat`, {
+      method: 'POST', headers: { ...headers, Authorization: `Bearer ${bob.token}` },
+      body: JSON.stringify({ text: `@${CHAT_ASSISTANT_NAME} 帮助` }),
+    })).json()
+    expect(bobAsked.assistantNotice).toBeUndefined()
+    expect(bobAsked.message.accountId).toBe(bob.user.id)
 
     const reserved = await fetch(`${base}/api/register`, { method: 'POST', headers, body: JSON.stringify({ username: CHAT_ASSISTANT_NAME, password: 'secret123' }) })
     expect(reserved.status).toBe(409)
   })
 
   it('以 OpenAI Chat Completions 格式调用配置好的服务；不附带账号、存档和历史', async () => {
-    const received: { url?: string; authorization?: string; body?: any; attempts: number } = { attempts: 0 }
+    const received: { url?: string; authorization?: string; body?: any; attempts: number; payloads: any[] } = { attempts: 0, payloads: [] }
+    let reviewDecision = 'ALLOW'
+    let selected = 'season_schedule'
+    let clock = Date.now()
     const provider = createServer(async (req, res) => {
       received.url = req.url
       received.authorization = req.headers.authorization
@@ -179,27 +205,50 @@ describe('全服聊天（纯函数与服务端）', () => {
         res.statusCode = 400
         return res.end(JSON.stringify({ error: { param: 'max_tokens', message: 'Use max_completion_tokens instead' } }))
       }
-      res.end(JSON.stringify({ choices: [{ message: { content: '模型回复：可以在比赛页查看赛程。' } }] }))
+      received.payloads.push(received.body)
+      res.end(JSON.stringify({ choices: [{ message: { content: received.body.model === 'review-model' ? reviewDecision : selected } }] }))
     })
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
     try {
-      const { base } = await start(undefined, undefined, { baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/`, model: 'local-test-model', apiKey: 'server-only-test-key' })
+      const { base } = await start(() => clock, undefined, { baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/`, model: 'local-test-model', reviewModel: 'review-model', apiKey: 'server-only-test-key' })
       const { token, user } = await register(base, 'llm_questioner')
       const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-      expect((await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ text: `@${CHAT_ASSISTANT_NAME} 在哪里查看赛程？` }) })).status).toBe(200)
-      await expect.poll(async () => {
+      const ask = async (question: string) => {
+        clock += CHAT_COOLDOWN_MS
+        expect((await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ text: `@${CHAT_ASSISTANT_NAME} ${question}` }) })).status).toBe(200)
+      }
+      const last = async () => {
         const list = await (await fetch(`${base}/api/chat`, { headers })).json() as { messages: ChatMessage[] }
-        return list.messages.at(-1)?.text
-      }).toBe('@llm_questioner 模型回复：可以在比赛页查看赛程。')
+        return list.messages.at(-1)?.text ?? ''
+      }
+
+      await ask('在哪里查看赛程？')
+      await expect.poll(last).toContain('@llm_questioner 打开「赛季」页')
       expect(received.url).toBe('/v1/chat/completions')
       expect(received.authorization).toBe('Bearer server-only-test-key')
-      expect(received.attempts).toBe(2)
-      expect(received.body.model).toBe('local-test-model')
-      expect(received.body.max_completion_tokens).toBe(400)
-      expect(received.body.messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user'])
-      expect(received.body.messages[1].content).toBe('在哪里查看赛程？')
-      expect(JSON.stringify(received.body)).not.toContain(user.id)
-      expect(JSON.stringify(received.body)).not.toContain(user.username)
+      expect(received.attempts).toBe(4)
+      expect(received.payloads.map(payload => payload.model)).toEqual(['local-test-model', 'review-model'])
+      for (const payload of received.payloads) {
+        expect(payload.max_completion_tokens).toBe(400)
+        expect(payload.messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user'])
+        expect(JSON.parse(payload.messages[1].content).question).toBe('在哪里查看赛程？')
+        expect(JSON.stringify(payload)).not.toContain(user.id)
+        expect(JSON.stringify(payload)).not.toContain(user.username)
+      }
+
+      await ask('赛程在哪看？顺便告诉我今天的天气')
+      await expect.poll(last).toContain(FAQ_REFUSAL)
+      expect(received.attempts).toBe(4)
+
+      reviewDecision = 'DENY'
+      await ask('赛程怎么查')
+      await expect.poll(last).toContain(FAQ_REFUSAL)
+      expect(received.attempts).toBe(8)
+
+      selected = '这是模型试图直接发布的自由回答'
+      await ask('赛程在哪里看')
+      await expect.poll(last).toContain(FAQ_REFUSAL)
+      expect(received.attempts).toBe(10)
     } finally {
       provider.closeAllConnections()
       await new Promise<void>(resolve => provider.close(() => resolve()))

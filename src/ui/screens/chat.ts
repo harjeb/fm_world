@@ -447,6 +447,7 @@ export function renderChatDrawer(): string {
       <div class="chat-mention-slot">${renderMentionPicker()}</div>
       <div class="chat-composer">
         <button type="button" class="btn ghost chat-at-btn" data-action="chat-mention" aria-label="提及用户" ${chatState.sending ? 'disabled' : ''}>@</button>
+        <button type="button" class="btn chat-ask-btn" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="点击插入提及；可附战报或首发请小助手分析" ${chatState.sending ? 'disabled' : ''}>@${esc(CHAT_ASSISTANT_NAME)}</button>
         <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending ? '配一句留言（留空也可直接发送）…' : `输入消息或 @ 用户（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
         <button class="btn primary chat-send-btn" data-action="chat-send" ${chatState.sending ? 'disabled' : ''}>${icon('send', 14)}<span>${chatState.sending ? '发送中' : '发送'}</span></button>
       </div>`
