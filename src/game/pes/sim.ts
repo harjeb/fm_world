@@ -1194,8 +1194,14 @@ export class PesMatch {
     let best: Choice = { type: 'carry', score: 0.1 }
     const finish = this.finishingContext(p, opps)
     const shotScore = dGoal < 32 * K ? this.shootValue(p, press, opps, finish) : 0
+    const closeFinish = this.v2 && this.rules.directFinishing === true && p.shotCd <= 0 && dGoal <= 20 * K && finish.angle >= 0.26
+    const directFinish = closeFinish && this.hasCloseFinishLane(p, finish)
+    // 门前有线路就敢射；还有调整空间就少做保险传球；被贴住时减弱偏好、保留出球选择。
+    const canAdjust = closeFinish && !directFinish && press < 0.62 && this.nearestOpp(p.pos, opps) > 1.25
+    const finishBias = !closeFinish ? 0 : directFinish ? 1 : canAdjust ? 0.85 : 0.40
+    const shotChoice = directFinish ? shotScore * 1.25 + 0.12 + 0.10 * clamp01((20 * K - dGoal) / (6 * K)) : shotScore
 
-    if (p.shotCd <= 0 && shotScore > best.score) best = { type: 'shoot', score: shotScore }
+    if (p.shotCd <= 0 && shotChoice > best.score) best = { type: 'shoot', score: shotChoice }
     const spaceEnabled = this.tacticalMechanics && t.tactics.instructions?.advanced?.possession?.receiving === 'space' && this.openPlay.phase === 'open'
     const mates = spaceEnabled ? t.players.slice().sort((a, b) => a.pid - b.pid) : t.players
     let spaceCandidates = 0
@@ -1204,13 +1210,17 @@ export class PesMatch {
       // 同一队友的普通候选和空当候选共用一次噪声，不因候选数增加而抽额外随机数。
       const noise: { value?: number } | undefined = spaceEnabled ? {} : undefined
       const s = this.passValue(p, mate, press, opps, shotScore, finish, undefined, noise)
-      if (s > best.score) best = { type: 'pass', score: s, mate }
+      // 只给明显更好的做球免罚；自己已有出脚线路时，队友需比常规情况更占优。
+      const limitPass = finishBias > 0 && s >= 0 && !this.isFinishingAssist(p, mate, opps, shotScore + (directFinish ? 0.10 : 0.04))
+      const passChoice = limitPass ? this.closeFinishPassValue(p, mate.pos, s, finishBias) : s
+      if (passChoice > best.score) best = { type: 'pass', score: passChoice, mate }
       if (spaceEnabled && s >= 0) {
         const target = this.spacePassTarget(p, mate, opps)
         if (target) {
           spaceCandidates++
           const spaceScore = this.passValue(p, mate, press, opps, shotScore, finish, target, noise)
-          if (spaceScore > best.score) best = { type: 'pass', score: spaceScore, mate, target }
+          const spaceChoice = limitPass ? this.closeFinishPassValue(p, target, spaceScore, finishBias) : spaceScore
+          if (spaceChoice > best.score) best = { type: 'pass', score: spaceChoice, mate, target }
         }
       }
     }
@@ -1236,7 +1246,7 @@ export class PesMatch {
 
     // 已进入明确的单刀终结窗口时，不再用随机噪声取消出脚；simV2 下镇定同样减少关键决策犹豫。
     const steady = this.v2 ? (0.60 * p.ab.control + 0.40 * (p.ab.composure ?? 0.65)) : p.ab.control
-    if (!finishNow && best.type !== 'carry' && this.rng.float() < 0.08 * (1 - steady)) {
+    if (!finishNow && !(directFinish && best.type === 'shoot') && best.type !== 'carry' && this.rng.float() < 0.08 * (1 - steady)) {
       if (best.type === 'cross' && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.crossCanceled(p.ti, 'control')
       best = { type: 'carry', score: sCarry }
     }
@@ -1509,6 +1519,21 @@ export class PesMatch {
       keeperDistance: keeper ? dist(p.pos, keeper.pos) : Infinity,
       clear: distance <= 28 * K && angle >= 0.25 && !blocked,
     }
+  }
+
+  private hasCloseFinishLane(p: PesPlayer, finish: FinishView): boolean {
+    const P = this.spec
+    if (finish.clear) return true
+    // 中路被挡时也检查两个门角；门将威胁已计入原来的射门评分。
+    const goal = this.oppGoalOf(this.teams[p.ti])
+    const corner = P.GOAL_HALF * 0.82
+    return this.laneClearance(p.pos, { x: goal.x, y: -corner }, finish.defenders) >= 1.8
+      || this.laneClearance(p.pos, { x: goal.x, y: corner }, finish.defenders) >= 1.8
+  }
+
+  private closeFinishPassValue(p: PesPlayer, aim: Vec2, value: number, finishBias: number): number {
+    const backPass = (aim.x - p.pos.x) * this.teams[p.ti].dir < -2 * this.spec.K
+    return value <= 0 ? value : value * (1 - finishBias * (backPass ? 0.85 : 0.70))
   }
 
   private isFinishingAssist(p: PesPlayer, mate: PesPlayer, opps: PesPlayer[], ownShot: number): boolean {

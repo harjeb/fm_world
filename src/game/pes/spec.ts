@@ -378,6 +378,8 @@ export interface PesRules {
    * 旧回放快照缺省为 false，保证历史 2D 回放与既有比分逐位一致；原生 pes-diff 保持 false。
    */
   simV2?: boolean
+  /** 新比赛在门前更倾向自己终结；旧快照缺省保持原来的决策。 */
+  directFinishing?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -389,7 +391,7 @@ export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e
  * 比赛存档自带 fatiguePerMeter，因此进行中的旧比赛保持原来的消耗系数。
  */
 export const GAME_FATIGUE_PER_METER = 3.8e-4
-export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true }
+export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true, directFinishing: true }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */
 export interface PesSetPiece {

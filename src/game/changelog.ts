@@ -37,6 +37,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       { badge: '联赛页', tone: 'good', title: '世界联赛分区进度改为按「轮次」展示', desc: '联赛页各分区卡片的赛程进度现直接以「已完成轮次 / 总轮次」展示，并精简各级联赛标题说明，查阅各区走势更直观。' },
       { badge: '技能书', tone: 'good', title: '同名技能书自动升级稀有度', desc: '技能书库同名只保留最高稀有度，已有重复的书会自动合并，已保存的培养书槽会跟随升级。' },
       { badge: '成就', tone: 'good', title: '成就显示最高纪录，可单独分享到聊天', desc: '已解锁的成就会显示你的历史最高纪录，也可单独晒到全服聊天。' },
+      { badge: '比赛', tone: 'good', title: '门前更果断起脚', desc: '球员在门前有起脚机会时更愿意自己射门，减少无谓的横传和回传。' },
     ],
   },
   {
