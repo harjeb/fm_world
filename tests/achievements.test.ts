@@ -72,9 +72,9 @@ afterEach(() => {
 })
 
 describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
-  it('版本号更新至 v1.0.0 且与更新日志首条一致', () => {
-    expect(APP_VERSION).toBe('v1.0.0')
-    expect(CHANGELOG_RELEASES[0]?.version).toBe('v1.0.0')
+  it('当前版本与最新更新日志一致，并保留 v1.0.0 福利公告', () => {
+    expect(CHANGELOG_RELEASES[0]?.version).toBe(APP_VERSION)
+    expect(CHANGELOG_RELEASES.some((release) => release.version === 'v1.0.0')).toBe(true)
   })
 
   it('老存档已打过巅峰第 1 关自动幂等补发 100 万金币；新存档通关后可手动领取且不可重复领', () => {
@@ -460,12 +460,23 @@ describe('47 项高难隐藏成就（未解锁显示 ？？？，奖励待配置
     expect(byId.get('feat_five_goals_player')?.claimable).toBe(true)
     expect(byId.get('feat_five_goals_player')?.reward.ceilingBonus).toBe(50)
 
-    // 即使清空历史战报，已永久记账的 unlocked 仍保持揭晓状态
+    // 达成后仍能刷新纪录，且不会重置解锁时间。
+    const hatTrick = byId.get('feat_hat_trick')!
+    expect(hatTrick.current).toBe(6)
+    expect(hatTrick.target).toBe(3)
+    game.matchHistory[0].playerStats[0].goals = 8
+    expect(syncUnlockedAchievements(game, 110_000)).toBe(true)
+    expect(game.achievements?.unlocked?.feat_hat_trick).toBe(99_000)
+    expect(game.achievements?.bestProgress?.feat_hat_trick).toBe(8)
+    expect(syncUnlockedAchievements(game, 120_000)).toBe(false)
+
+    // 即使清空历史战报，仍保留揭晓状态和最高纪录。
     game.matchHistory = []
     game.challengeHistory = []
     const pubAfterPrune = publicAchievementSummary(game)
     expect(pubAfterPrune.items.find((i) => i.id === 'feat_team_10_goals')?.title).toBe('十全十美')
     expect(pubAfterPrune.items.find((i) => i.id === 'feat_shootout_win')?.title).toBe('十二码心脏')
+    expect(pubAfterPrune.items.find((i) => i.id === 'feat_hat_trick')?.current).toBe(8)
 
     setGame(game)
     const rendered = renderAchievements()
@@ -473,6 +484,17 @@ describe('47 项高难隐藏成就（未解锁显示 ？？？，奖励待配置
     expect(rendered).toContain('大四喜')
     expect(rendered).toContain('十二码心脏')
     expect(rendered).toContain('隐藏已揭晓')
+    const hatTrickCard = rendered.split('data-achievement-card="feat_hat_trick"')[1].split('</article>')[0]
+    expect(hatTrickCard).toContain('最高纪录 8 球')
+    expect(hatTrickCard).toContain('data-action="chat-share-achievement" data-achievement="feat_hat_trick"')
+    const lockedCard = rendered.split('data-achievement-card="feat_peak_80"')[1].split('</article>')[0]
+    expect(lockedCard).not.toContain('chat-share-achievement')
+    expect(lockedCard).not.toContain('最高纪录')
+
+    // 旧档只有解锁记录，不能把门槛误报为确切纪录。
+    delete game.achievements!.bestProgress
+    const legacyCard = renderAchievements().split('data-achievement-card="feat_hat_trick"')[1].split('</article>')[0]
+    expect(legacyCard).toContain('最高纪录 ≥ 3 球')
   })
 
   it('联赛 5 连胜 (+50) 与 10 连胜 (+100) 主属性上限独立叠加，并与奖杯上限叠加且实时同步培养', () => {

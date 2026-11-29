@@ -384,7 +384,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(afterBody.messages[2].share?.kind).toBe('goal')
   })
 
-  it('支持分享设施、单本技能书、技能书库、战术方案、首发阵容、俱乐部荣誉与青训小妖，且重启恢复、严格脱敏并支持一键导入战术', async () => {
+  it('支持分享设施、技能书、战术、阵容、荣誉、单项成就与青训，且重启恢复、严格脱敏并支持一键导入战术', async () => {
     // 1. 请求解析校验
     expect(parseChatShareRequest({ kind: 'facilities' })).toEqual({ kind: 'facilities' })
     expect(parseChatShareRequest({ kind: 'book', bookId: 'box_hunter', tier: 'gold' })).toEqual({ kind: 'book', bookId: 'box_hunter', tier: 'gold' })
@@ -394,6 +394,8 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(parseChatShareRequest({ kind: 'tactics', presetId: 'p-1' })).toEqual({ kind: 'tactics', presetId: 'p-1' })
     expect(parseChatShareRequest({ kind: 'lineup' })).toEqual({ kind: 'lineup' })
     expect(parseChatShareRequest({ kind: 'honors' })).toEqual({ kind: 'honors' })
+    expect(parseChatShareRequest({ kind: 'achievement', achievementId: ' feat_hat_trick ', best: 9999 })).toEqual({ kind: 'achievement', achievementId: 'feat_hat_trick' })
+    expect(parseChatShareRequest({ kind: 'achievement', achievementId: ' ' })).toBe('invalid')
     expect(parseChatShareRequest({ kind: 'youth', playerId: 'y-1' })).toEqual({ kind: 'youth', playerId: 'y-1' })
     expect(parseChatShareRequest({ kind: 'youth', playerId: '' })).toBe('invalid')
 
@@ -449,6 +451,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     alice.game.lineup.presets = [
       { id: 'preset-press', name: '疯狗高位433', createdAt: clock, lineup: presetLineup },
     ]
+    alice.game.achievements = { version: 1, unlocked: { feat_peak_80: clock }, bestProgress: { feat_peak_80: 100 }, claimed: {} }
     alice.game.pve.peak.cleared = 12
     alice.game.pve.legends = { lg_test: { played: 1, won: 1, drawn: 0, lost: 0, goals: 3, conceded: 1 } }
     alice.game.pve.trophies = [
@@ -488,7 +491,8 @@ describe('全服聊天（纯函数与服务端）', () => {
       finalOpponent: '决赛对手',
       finalScore: { home: 2, away: 0 },
     })
-    savedAlice.game.pve!.peak.cleared = 12
+    expect(savedAlice.game.achievements?.bestProgress?.peak_clear_5).toBe(12)
+    savedAlice.game.pve!.peak.cleared = 7
     savedAlice.game.pve!.legends = { lg_test: { played: 1, won: 1, drawn: 0, lost: 0, goals: 3, conceded: 1 } }
     store.save(savedAlice)
     store.flushSync()
@@ -504,6 +508,14 @@ describe('全服聊天（纯函数与服务端）', () => {
       body: JSON.stringify({ text: '', share: { kind: 'book', bookId: 'lg_stamina_regen', tier: 'rainbow' } }),
     })
     expect(wrongTierRes.status).toBe(400)
+
+    // 客户端伪造解锁或进度均不能晒出未解锁的隐藏成就。
+    const hiddenRes = await fetch(`${liveBase}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ share: { kind: 'achievement', achievementId: 'feat_peak_80', best: 100 } }),
+    })
+    expect(hiddenRes.status).toBe(400)
 
     async function postShare(share: Record<string, unknown>, text = ''): Promise<ChatMessage> {
       clock += CHAT_COOLDOWN_MS + 100
@@ -573,10 +585,18 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(msgHonors.share?.kind).toBe('honors')
     if (msgHonors.share?.kind === 'honors') {
       expect(msgHonors.share.trophyTotal).toBe(1)
-      expect(msgHonors.share.peakCleared).toBe(12)
+      expect(msgHonors.share.peakCleared).toBe(7)
       expect(msgHonors.share.legendWins).toBe(1)
       expect(msgHonors.share.trophies[0].cupName).toBe('社区杯')
     }
+
+    const msgAchievement = await postShare({ kind: 'achievement', achievementId: 'peak_clear_5', title: '伪造标题', best: 9999 })
+    expect(isDefaultShareText(msgAchievement.text)).toBe(true)
+    expect(msgAchievement.share).toMatchObject({
+      kind: 'achievement', achievementId: 'peak_clear_5', best: 12, unit: '关', badge: 'standard',
+    })
+    expect(msgAchievement.share).not.toHaveProperty('title', '伪造标题')
+    expect(msgAchievement.share).not.toHaveProperty('claimed')
 
     const msgYouth = await postShare({ kind: 'youth', playerId: syncedYouthId })
     expect(msgYouth.share?.kind).toBe('youth')
@@ -588,7 +608,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect((msgYouth.share as Record<string, unknown>).ceiling).toBeUndefined()
     }
 
-    // 3. 重启服务端，验证所有 7 种新附件均通过 isValidChatMessage 校验并完整保留
+    // 3. 重启服务端，验证分享附件均通过 isValidChatMessage 校验并完整保留
     await live.app.shutdown()
     servers.splice(servers.indexOf(live.app), 1)
     const restarted = await start(() => clock, dir)
@@ -601,6 +621,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       'tactics',
       'lineup',
       'honors',
+      'achievement',
       'youth',
     ])
 
@@ -628,7 +649,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     const savedPreset = saveTacticPreset(viewerGame.lineup, '导入的疯狗433', clock, importedLineup)
     expect(savedPreset.ok).toBe(true)
 
-    // 5. 验证聊天抽屉与 7 种分享详情弹窗均可正常渲染
+    // 5. 验证聊天抽屉与分享详情弹窗均可正常渲染
     const prevGame = uiGame
     const prevOpen = ui.chatOpen
     const prevPreview = ui.chatPreviewMsgId
@@ -649,6 +670,8 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect(drawerHtml).toContain('chat-embed-tactics')
       expect(drawerHtml).toContain('chat-embed-lineup')
       expect(drawerHtml).toContain('chat-embed-honors')
+      expect(drawerHtml).toContain('chat-embed-achievement')
+      expect(drawerHtml).toContain('最高纪录 12 关')
       expect(drawerHtml).toContain('chat-embed-youth')
       expect(drawerHtml).toContain('data-action="chat-share-facilities"')
       expect(drawerHtml).toContain('data-action="chat-share-tactics"')
@@ -661,6 +684,11 @@ describe('全服聊天（纯函数与服务端）', () => {
           expect(modalHtml).toContain('data-action="chat-import-tactics"')
           expect(modalHtml).toContain('data-action="chat-save-tactics-preset"')
           expect(modalHtml).toContain('疯狗高位433')
+        }
+        if (msg.share?.kind === 'achievement') {
+          expect(modalHtml).toContain('最高纪录')
+          expect(modalHtml).toContain('12 关')
+          expect(modalHtml).toContain('达成条件')
         }
         if (msg.share?.kind === 'book') {
           expect(modalHtml).toContain('+10%')

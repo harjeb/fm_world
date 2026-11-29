@@ -31,6 +31,13 @@ export function matchModeLabel(record: Pick<MatchRecord, 'isLeague' | 'round' | 
   return record.isLeague ? `联赛第 ${record.round} 轮` : pveModeLabel(record.mode, record.stage)
 }
 
+export function formatAchievementValue(value: number, unit: string, lowerBound = false): string {
+  const prefix = lowerBound ? '≥ ' : ''
+  if (unit === '分×10') return `${prefix}${(value / 10).toFixed(1)} 分`
+  if (unit === '%') return `${prefix}${value.toLocaleString()}%`
+  return `${prefix}${value.toLocaleString()}${unit ? ` ${unit}` : ''}`
+}
+
 export function pct(value: number, digits = 0): string {
   return `${(value * 100).toFixed(digits)}%`
 }

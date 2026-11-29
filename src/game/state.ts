@@ -17,7 +17,7 @@ import { addLegacySignature } from './data/players.ts'
 import { ensureCards } from './cards.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeStarTraits } from './names.ts'
 import { ensurePve } from './pve.ts'
-import { ensureAchievements } from './achievements.ts'
+import { ensureAchievements, syncUnlockedAchievements } from './achievements.ts'
 import { pruneChemistry } from './chemistry.ts'
 import { migratePositionProfiles } from './position-profile-migration.ts'
 
@@ -119,6 +119,7 @@ export function cacheGameLocally(game: GameState, key = SAVE_KEY): boolean {
 }
 
 export function saveGame(game: GameState): boolean {
+  if (!remoteSaver && !game.shared && typeof localStorage !== 'undefined') syncUnlockedAchievements(game)
   pruneChemistry(game.chemistry, Date.now(), game.season.gameDayMs)
   game.ui = { ...(game.ui ?? { screen: 'home' }) }
   const local = remoteSaver ? cacheOnlineGame(game) : cacheGameLocally(game)

@@ -104,6 +104,7 @@ import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionPr
 import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
+  DEFAULT_ACHIEVEMENT_SHARE_TEXT,
   DEFAULT_BOOK_SHARE_TEXT,
   DEFAULT_BOOKS_SHARE_TEXT,
   DEFAULT_CARD_SHARE_TEXT,
@@ -114,6 +115,7 @@ import {
   DEFAULT_MATCH_SHARE_TEXT,
   DEFAULT_TACTICS_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
+  buildChatSharedAchievement,
   buildChatSharedBook,
   buildChatSharedBooks,
   buildChatSharedCard,
@@ -250,7 +252,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   const accountStore = new AccountStore(dataDir, undefined, options.compactAccountWrites)
   const db = { accounts: accountStore.accounts }
-  const persistAccount = (account: Account) => accountStore.save(account)
+  const persistAccount = (account: Account) => {
+    syncUnlockedAchievements(account.game, now())
+    accountStore.save(account)
+  }
   // 关键操作未确认落盘时，不能通过 GET、SSE 或 Agent 把内存里的结果当作已提交。
   const pendingAccountCommits = new Map<string, symbol>()
   async function confirmAccountCommit(account: Account): Promise<boolean> {
@@ -2050,6 +2055,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!account.game) return { ok: false, error: '存档尚未同步，无法分享俱乐部荣誉', status: 400 }
       share = buildChatSharedHonors(account.game)
       fallbackText = DEFAULT_HONORS_SHARE_TEXT
+    } else if (parsedShare?.kind === 'achievement') {
+      const built = account.game ? buildChatSharedAchievement(account.game, parsedShare.achievementId) : null
+      if (!built) return { ok: false, error: '找不到已解锁的成就，解锁后才能分享', status: 400 }
+      share = built
+      fallbackText = DEFAULT_ACHIEVEMENT_SHARE_TEXT
     } else if (parsedShare?.kind === 'youth') {
       const built = account.game ? buildChatSharedYouth(account.game, parsedShare.playerId, now()) : null
       if (!built) return { ok: false, error: '青训营里找不到这位小妖，可能已正式提拔或解约', status: 400 }
@@ -4595,8 +4605,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!owned.legend) delete body.game.pve.cupCeilingClaims.legend
         ensureCupCeilingClaims(body.game)
       }
-      ensureAchievements(body.game, now())
-      syncUnlockedAchievements(body.game, now())
       preservePeakAttempts(account.game, body.game)
       preserveLegendAttempts(account.game, body.game)
       if (body.game.namesVersion !== NAMES_VERSION || body.game.traitsVersion !== TRAITS_VERSION || body.game.attrsVersion !== ATTRS_VERSION) {
@@ -4673,10 +4681,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       absorbInto(account)
       pullSharedFixtures(account)
       pullSharedWorld(account)
+      ensureAchievements(account.game, now())
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
-      persistAccount(account)
+      accountStore.save(account)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       json(res, 200, { ok: true, revision: account.revision, updatedAt: account.updatedAt })
       return

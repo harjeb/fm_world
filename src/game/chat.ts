@@ -14,7 +14,7 @@ import type {
   Tactics,
 } from './types.ts'
 import { POSITIONS } from './types.ts'
-import { achievementSummary } from './achievements.ts'
+import { achievementSummary, evaluateAchievements } from './achievements.ts'
 import { playerAppearanceId } from './appearance.ts'
 import { boardCommercialWageBonus } from './board.ts'
 import { caOf } from './ca.ts'
@@ -74,6 +74,7 @@ export const DEFAULT_BOOKS_SHARE_TEXT = '[晒出技能书库]'
 export const DEFAULT_TACTICS_SHARE_TEXT = '[分享战术方案]'
 export const DEFAULT_LINEUP_SHARE_TEXT = '[晒出首发阵容]'
 export const DEFAULT_HONORS_SHARE_TEXT = '[晒出俱乐部荣誉]'
+export const DEFAULT_ACHIEVEMENT_SHARE_TEXT = '[晒出成就]'
 export const DEFAULT_YOUTH_SHARE_TEXT = '[晒出青训小妖]'
 
 const DEFAULT_SHARE_TEXT_SET = new Set<string>([
@@ -86,6 +87,7 @@ const DEFAULT_SHARE_TEXT_SET = new Set<string>([
   DEFAULT_TACTICS_SHARE_TEXT,
   DEFAULT_LINEUP_SHARE_TEXT,
   DEFAULT_HONORS_SHARE_TEXT,
+  DEFAULT_ACHIEVEMENT_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
 ])
 
@@ -103,6 +105,7 @@ export type ChatShareRequest =
   | { kind: 'tactics'; presetId?: string }
   | { kind: 'lineup' }
   | { kind: 'honors' }
+  | { kind: 'achievement'; achievementId: string }
   | { kind: 'youth'; playerId: string }
 
 export type ChatSharedCard = {
@@ -320,6 +323,17 @@ export type ChatSharedHonors = {
   achCeilingBonus: number
 }
 
+export type ChatSharedAchievement = {
+  kind: 'achievement'
+  achievementId: string
+  title: string
+  desc: string
+  best: number
+  recordLowerBound?: true
+  unit: string
+  badge: 'standard' | 'hidden-unlocked' | 'welfare'
+}
+
 export type ChatSharedYouth = {
   kind: 'youth'
   playerId: string
@@ -349,6 +363,7 @@ export type ChatAttachment =
   | ChatSharedTactics
   | ChatSharedLineup
   | ChatSharedHonors
+  | ChatSharedAchievement
   | ChatSharedYouth
 
 export type ChatMessage = {
@@ -441,6 +456,9 @@ export function parseChatShareRequest(raw: unknown): ChatShareRequest | null | '
   }
   if (obj.kind === 'lineup') return { kind: 'lineup' }
   if (obj.kind === 'honors') return { kind: 'honors' }
+  if (obj.kind === 'achievement' && typeof obj.achievementId === 'string' && obj.achievementId.trim() && obj.achievementId.length <= 80) {
+    return { kind: 'achievement', achievementId: obj.achievementId.trim() }
+  }
   if (obj.kind === 'youth' && typeof obj.playerId === 'string' && obj.playerId.trim().length > 0 && obj.playerId.length <= 80) {
     return { kind: 'youth', playerId: obj.playerId.trim() }
   }
@@ -948,6 +966,22 @@ export function buildChatSharedHonors(game: GameState): ChatSharedHonors {
   }
 }
 
+/** 只公开分享者已解锁的一个成就，数值以分享时记录为准。 */
+export function buildChatSharedAchievement(game: GameState, achievementId: string): ChatSharedAchievement | null {
+  const item = evaluateAchievements(game).find((row) => row.id === achievementId && row.unlocked)
+  if (!item) return null
+  return {
+    kind: 'achievement',
+    achievementId: item.id,
+    title: item.title,
+    desc: item.desc,
+    best: item.current,
+    ...(item.recordLowerBound ? { recordLowerBound: true } : {}),
+    unit: item.unit,
+    badge: item.hidden ? 'hidden-unlocked' : item.category === 'welfare' ? 'welfare' : 'standard',
+  }
+}
+
 /** 从玩家权威青训营生成公开青训小妖名片（仅含星级、年龄、目标位置与成长方向，不泄露成长速度/隐藏属性/性格）。 */
 export function buildChatSharedYouth(game: GameState, playerId: string, now = Date.now()): ChatSharedYouth | null {
   const member = game.youth?.members?.find((m) => m.player.id === playerId)
@@ -1143,6 +1177,17 @@ function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
       typeof obj.achTotal === 'number' &&
       typeof obj.cupCeilingBonus === 'number' &&
       typeof obj.achCeilingBonus === 'number'
+    )
+  }
+  if (obj.kind === 'achievement') {
+    return (
+      typeof obj.achievementId === 'string' &&
+      typeof obj.title === 'string' &&
+      typeof obj.desc === 'string' &&
+      typeof obj.best === 'number' && Number.isSafeInteger(obj.best) && obj.best >= 0 &&
+      (obj.recordLowerBound === undefined || obj.recordLowerBound === true) &&
+      typeof obj.unit === 'string' &&
+      (obj.badge === 'standard' || obj.badge === 'hidden-unlocked' || obj.badge === 'welfare')
     )
   }
   if (obj.kind === 'youth') {

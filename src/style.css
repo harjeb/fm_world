@@ -2830,6 +2830,7 @@ circle.pm-5 { fill: var(--h6); }
 .ach-card.is-welfare .ach-bar > i, .ach-card.is-claimable .ach-bar > i { background: linear-gradient(90deg, var(--warn), #fde68a); }
 .ach-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--line); margin-top: auto; }
 .ach-reward { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ach-share { flex-shrink: 0; }
 .ach-alert { border-color: rgba(242, 184, 75, 0.55); background: rgba(242, 184, 75, 0.08); }
 .ach-card.is-hidden-locked { border-style: dashed; border-color: rgba(148, 163, 184, 0.28); background: rgba(15, 23, 42, 0.45); }
 .ach-card.is-hidden-locked .ach-mystery-title { letter-spacing: 2px; color: var(--text-2); }

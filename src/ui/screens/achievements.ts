@@ -7,7 +7,7 @@ import {
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { SHOP_BOOK_PRICE, shopPointsOf } from '../../game/shop.ts'
 import { achievementBadgeArt, assetUrl, bookTitle, icon, pageHead, panel, tag, tile } from '../components.ts'
-import { esc } from '../format.ts'
+import { esc, formatAchievementValue } from '../format.ts'
 import { game, ui, type AchievementFilter } from '../state.ts'
 
 function rewardPills(item: AchievementItemView): string {
@@ -34,6 +34,7 @@ function rewardPills(item: AchievementItemView): string {
 }
 
 function progressText(item: AchievementItemView): string {
+  if (item.unlocked) return `最高纪录 ${formatAchievementValue(item.current, item.unit, item.recordLowerBound)}`
   if (item.unit === '分×10') {
     return `${(item.current / 10).toFixed(1)} / ${(item.target / 10).toFixed(1)} 分`
   }
@@ -99,6 +100,7 @@ function renderCard(item: AchievementItemView): string {
     <div class="ach-card-foot">
       <span class="muted small">奖励</span>
       <span class="ach-reward">${rewardPills(item)}</span>
+      ${item.unlocked ? `<button type="button" class="btn small ghost ach-share" data-action="chat-share-achievement" data-achievement="${esc(item.id)}">${icon('chat', 12)}晒成就</button>` : ''}
     </div>
   </article>`
 }

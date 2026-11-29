@@ -3,6 +3,7 @@ import { gunzipSync } from 'node:zlib'
 import { cacheGameLocally, createInitialGame, loadGame, ONLINE_CACHE_KEY, saveGame, SAVE_KEY, setRemoteSaver } from '../src/game/state.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { ensureYouth } from '../src/game/youth.ts'
+import { evaluateAchievements } from '../src/game/achievements.ts'
 
 function stubStorage(limit: number) {
   const items = new Map<string, string>()
@@ -80,6 +81,21 @@ it('离线旧档加载时合并同名技能书，并保存升级后的书槽', (
   expect(restored.trainingBooksByPlayer?.[playerId]).toEqual(['lg_drill_master:rainbow'])
   expect(stored.legendBooks).toEqual(restored.legendBooks)
   expect(stored.trainingBooksByPlayer).toEqual(restored.trainingBooksByPlayer)
+})
+
+it('离线保存历史最高成就进度，当前数值降低后读档仍保留纪录', () => {
+  stubStorage(5 * 1024 * 1024)
+  const game = createInitialGame(94)
+  game.economy!.fans = 24_000
+  expect(saveGame(game)).toBe(true)
+  game.economy!.fans = 8_000
+  expect(saveGame(game)).toBe(true)
+
+  const restored = loadGame()!
+  expect(restored.economy?.fans).toBe(8_000)
+  expect(evaluateAchievements(restored).find((item) => item.id === 'fans_10k')).toMatchObject({
+    unlocked: true, current: 24_000, target: 10_000,
+  })
 })
 
 it('联机会话写在独立缓存中，不覆盖离线进度或缓存按需对手池', () => {

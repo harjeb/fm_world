@@ -1346,7 +1346,10 @@ export type AchievementItemView = {
   category: AchievementCategory
   title: string
   desc: string
+  /** 历史最高进度，不受达成门槛限制。 */
   current: number
+  /** 旧档只保留达成记录时，显示的是已知下限。 */
+  recordLowerBound?: true
   target: number
   unit: string
   reward: AchievementReward
@@ -1393,26 +1396,32 @@ export type AchievementClaimResult =
     }
   | { ok: false; error: string }
 
-/**
- * 扫描当前存档并把已达成但尚未记账的成就永久写入 `achievements.unlocked`。
- * 不写入 `claimed`，确保暂未配置奖励的隐藏成就在未来更新奖励后仍可正常领取。
- */
+function progressValue(value: number | undefined): number {
+  return typeof value === 'number' && value > 0 && value <= Number.MAX_SAFE_INTEGER ? Math.floor(value) : 0
+}
+
+function bestAchievementProgress(ctx: AchievementContext, def: AchievementDef): number {
+  return Math.max(progressValue(def.progressOf(ctx)), progressValue(ctx.game.achievements?.bestProgress?.[def.id]))
+}
+
+/** 持久化最高进度与解锁时间，防止战报裁剪、换季或球员离队后纪录下降。不改领取状态。 */
 export function syncUnlockedAchievements(game: GameState, now = Date.now()): boolean {
-  if (!game.achievements) return false
-  const unlockedMap = (game.achievements.unlocked ??= {})
-  const claimedMap = game.achievements.claimed ?? {}
+  const state = game.achievements
+  if (!state) return false
+  const unlockedMap = (state.unlocked ??= {})
+  const claimedMap = state.claimed ?? {}
   const ctx = buildAchievementContext(game)
   let changed = false
   for (const def of ACHIEVEMENTS) {
+    const best = bestAchievementProgress(ctx, def)
+    if (best > progressValue(state.bestProgress?.[def.id])) {
+      (state.bestProgress ??= {})[def.id] = best
+      changed = true
+    }
     if (unlockedMap[def.id] !== undefined) continue
     const claim = claimedMap[def.id]
-    if (claim) {
-      unlockedMap[def.id] = claim.claimedAt
-      changed = true
-      continue
-    }
-    if (def.progressOf(ctx) >= def.target) {
-      unlockedMap[def.id] = now
+    if (claim || best >= def.target) {
+      unlockedMap[def.id] = claim?.claimedAt ?? now
       changed = true
     }
   }
@@ -1444,6 +1453,10 @@ export function ensureAchievements(game: GameState, now = Date.now()): { changed
     state.unlocked = {}
     changed = true
   }
+  if (state.bestProgress !== undefined && (!state.bestProgress || typeof state.bestProgress !== 'object' || Array.isArray(state.bestProgress))) {
+    delete state.bestProgress
+    changed = true
+  }
   if (state.welfareBackfillChecked !== true) {
     const cleared = Math.max(0, Math.floor(game.pve?.peak?.cleared ?? 0))
     if (cleared >= 1 && !state.claimed[PEAK_WELFARE_ACHIEVEMENT_ID]) {
@@ -1466,18 +1479,20 @@ export function evaluateAchievements(game: GameState): AchievementItemView[] {
   const unlockedMap = game.achievements?.unlocked ?? {}
   const ctx = buildAchievementContext(game)
   return ACHIEVEMENTS.map((def) => {
-    const raw = Math.max(0, Math.floor(def.progressOf(ctx)))
+    const best = bestAchievementProgress(ctx, def)
     const claim = claimedMap[def.id]
     const claimed = !!claim
     const unlockedAt = unlockedMap[def.id] ?? claim?.claimedAt
-    const unlocked = claimed || unlockedAt !== undefined || raw >= def.target
+    const unlocked = claimed || unlockedAt !== undefined || best >= def.target
     const rewardExists = hasAchievementReward(def.reward)
     return {
       id: def.id,
       category: def.category,
       title: def.title,
       desc: def.desc,
-      current: Math.min(def.target, unlocked ? def.target : raw),
+      // 旧存档若只剩达成记录，门槛是能够确认的最低纪录。
+      current: Math.max(best, unlocked ? def.target : 0),
+      ...(unlocked && best < def.target ? { recordLowerBound: true as const } : {}),
       target: def.target,
       unit: def.unit,
       reward: def.reward,
@@ -1566,7 +1581,7 @@ export function claimableAchievementCount(game: GameState): number {
   const ctx = buildAchievementContext(game)
   let count = 0
   for (const def of rewardDefs) {
-    if (unlockedMap[def.id] !== undefined || def.progressOf(ctx) >= def.target) count++
+    if (unlockedMap[def.id] !== undefined || bestAchievementProgress(ctx, def) >= def.target) count++
   }
   return count
 }

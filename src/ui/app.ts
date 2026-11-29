@@ -68,7 +68,7 @@ import {
 } from '../game/batch-training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearStarter, findTacticPreset, movePlayer, presetNameError, saveTacticPreset, type LineupTarget } from '../game/squad.ts'
-import type { ChatShareRequest, ChatSharedTactics } from '../game/chat.ts'
+import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
 import { DETAILED_POSITION_LABELS } from '../game/detailed-positions.ts'
 import { legendBookLabel } from '../game/legend-books.ts'
@@ -115,7 +115,7 @@ import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, localMarketClubs, respondToOffer } from '../game/transfers.ts'
 import { UNHAPPY_HOURS } from '../game/transfer-rules.ts'
 import { assetUrl, cardName, clubLook, findAnyPlayer } from './components.ts'
-import { clockText, countdownText, esc, lineupStyleLabel, pct, playerCA } from './format.ts'
+import { clockText, countdownText, esc, formatAchievementValue, lineupStyleLabel, pct, playerCA } from './format.ts'
 import { icon } from './icons.ts'
 import { morph } from './morph.ts'
 import { installTooltips, syncTooltip } from './tooltip.ts'
@@ -4055,6 +4055,17 @@ document.addEventListener('click', async (event) => {
         kind: 'honors',
         label: `${game.clubName} 俱乐部荣誉（奖杯 ${trophyCount} · 巅峰 ${peakCleared}/${PEAK_STAGE_COUNT}）`,
       })
+      break
+    }
+    case 'chat-share-achievement': {
+      const shared = buildChatSharedAchievement(game, actionEl.dataset.achievement ?? '')
+      if (shared) {
+        openChatWithShare({
+          kind: 'achievement',
+          achievementId: shared.achievementId,
+          label: `${shared.title} · ${formatAchievementValue(shared.best, shared.unit, shared.recordLowerBound)}`,
+        })
+      }
       break
     }
     case 'chat-share-youth': {

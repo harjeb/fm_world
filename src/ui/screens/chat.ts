@@ -6,6 +6,7 @@ import {
   type ChatAttachment,
   type ChatMessage,
   type ChatShareRequest,
+  type ChatSharedAchievement,
   type ChatSharedBook,
   type ChatSharedBooks,
   type ChatSharedCard,
@@ -26,6 +27,7 @@ import { mainAttrsFor } from '../../game/scale.ts'
 import { POSITIONS, type FacilityId } from '../../game/types.ts'
 import { chatState, isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import {
+  achievementBadgeArt,
   attrHeat,
   attributeRadar,
   boardMarkings,
@@ -44,7 +46,7 @@ import {
   tag,
   trophyImage,
 } from '../components.ts'
-import { esc, positionLabel, shortName } from '../format.ts'
+import { esc, formatAchievementValue, positionLabel, shortName } from '../format.ts'
 import { icon, type IconName } from '../icons.ts'
 import { starRating } from '../stars.ts'
 import { game, ui } from '../state.ts'
@@ -84,6 +86,7 @@ function pendingKindLabel(kind: ChatShareRequest['kind']): string {
     case 'tactics': return '战术方案'
     case 'lineup': return '首发阵容'
     case 'honors': return '俱乐部荣誉'
+    case 'achievement': return '成就'
     case 'youth': return '青训小妖'
   }
 }
@@ -284,6 +287,22 @@ function renderHonorsEmbed(msgId: string, shared: ChatSharedHonors): string {
   </button>`
 }
 
+function renderAchievementEmbed(msgId: string, shared: ChatSharedAchievement): string {
+  return `<button type="button" class="chat-embed chat-embed-achievement" data-action="chat-preview-msg" data-msg-id="${esc(msgId)}" aria-label="查看成就 ${esc(shared.title)}">
+    <div class="chat-embed-card-top">
+      ${achievementBadgeArt(shared.badge, 38)}
+      <div class="chat-embed-card-main">
+        <div class="chat-embed-card-name"><b>${esc(shared.title)}</b>${tag('成就', 'gold')}</div>
+        <div class="chat-embed-card-sub num-text">最高纪录 ${esc(formatAchievementValue(shared.best, shared.unit, shared.recordLowerBound))}</div>
+      </div>
+    </div>
+    <div class="chat-embed-foot">
+      <span class="muted small">${esc(shared.desc)}</span>
+      <span class="chat-embed-cta">查看成就 ${icon('right', 11)}</span>
+    </div>
+  </button>`
+}
+
 function renderYouthEmbed(msgId: string, shared: ChatSharedYouth): string {
   const pos = DETAILED_TO_POSITION[shared.position] ?? 'CM'
   return `<button type="button" class="chat-embed chat-embed-youth${shared.tier === 'genius' ? ' is-genius' : ''}" data-action="chat-preview-msg" data-msg-id="${esc(msgId)}" aria-label="查看青训小妖 ${esc(shared.playerName)}">
@@ -316,6 +335,7 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
     case 'tactics': return renderTacticsEmbed(msgId, share)
     case 'lineup': return renderLineupEmbed(msgId, share)
     case 'honors': return renderHonorsEmbed(msgId, share)
+    case 'achievement': return renderAchievementEmbed(msgId, share)
     case 'youth': return renderYouthEmbed(msgId, share)
   }
 }
@@ -400,7 +420,7 @@ export function renderChatDrawer(): string {
         </div>
         <button class="modal-close chat-close" data-action="chat-close" aria-label="关闭全服聊天">${icon('close', 16)}</button>
       </header>
-      <div class="chat-sub">全服执教教练实时频道 · 支持晒卡、战报、设施、技能书、战术、首发、荣誉与青训小妖</div>
+      <div class="chat-sub">全服执教教练实时频道 · 支持晒卡、战报、设施、技能书、战术、首发、荣誉、成就与青训小妖</div>
       ${body}
     </aside>
   </div>`
@@ -718,6 +738,22 @@ function renderSharedHonorsModalBody(msg: ChatMessage, shared: ChatSharedHonors)
     </div>`
 }
 
+function renderSharedAchievementModalBody(msg: ChatMessage, shared: ChatSharedAchievement): string {
+  return `
+    <div class="share-modal-head">
+      ${achievementBadgeArt(shared.badge, 54)}
+      <div class="share-modal-title">
+        <h1>${esc(shared.title)} <small>成就</small></h1>
+        <p class="hint">${esc(msg.clubName)} · @${esc(msg.username)}</p>
+      </div>
+      <div class="share-modal-ca"><small>最高纪录</small><b class="num-text share-big-num">${esc(formatAchievementValue(shared.best, shared.unit, shared.recordLowerBound))}</b></div>
+    </div>
+    <div class="share-card-sec">
+      <h3>达成条件</h3>
+      <p class="muted">${esc(shared.desc)}</p>
+    </div>`
+}
+
 function renderSharedYouthModalBody(msg: ChatMessage, shared: ChatSharedYouth): string {
   const pos = DETAILED_TO_POSITION[shared.position] ?? 'CM'
   return `
@@ -754,6 +790,7 @@ function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatShare
     case 'tactics': return `${share.presetName || '战术方案'} (${share.formationLabel})`
     case 'lineup': return `${msg.clubName} 首发阵容`
     case 'honors': return `${msg.clubName} 俱乐部荣誉`
+    case 'achievement': return `${share.title} 成就详情`
     case 'youth': return `${share.playerName} 青训小妖名片`
   }
 }
@@ -774,6 +811,7 @@ export function renderChatShareModal(): string {
     case 'tactics': content = renderSharedTacticsModalBody(msg, share); break
     case 'lineup': content = renderSharedLineupModalBody(msg, share); break
     case 'honors': content = renderSharedHonorsModalBody(msg, share); break
+    case 'achievement': content = renderSharedAchievementModalBody(msg, share); break
     case 'youth': content = renderSharedYouthModalBody(msg, share); break
   }
   return `<div class="overlay chat-share-overlay" data-action="chat-preview-close">
