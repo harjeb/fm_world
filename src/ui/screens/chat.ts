@@ -5,6 +5,7 @@ import {
   sanitizeChatColor,
   type ChatAttachment,
   type ChatMessage,
+  type ChatPublicEntityCard,
   type ChatShareRequest,
   type ChatSharedAchievement,
   type ChatSharedBook,
@@ -20,6 +21,7 @@ import {
 } from '../../game/chat.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, isChatClubMentionName, matchChatMentionNames } from '../../game/chat-mentions.ts'
 import { cardsOf } from '../../game/cards.ts'
+import { worldTierLabel } from '../../game/world.ts'
 import { clubNameKey } from '../../game/club-name.ts'
 import { ATTR_META } from '../../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
@@ -122,6 +124,28 @@ function renderCardEmbed(msgId: string, card: ChatSharedCard): string {
       <div class="chat-embed-ca"><small>CA</small>${caHeat(card.ca)}</div>
     </div>
     ${topSkills ? `<div class="chat-embed-skills">${topSkills}${extraCount > 0 ? `<span class="muted small">+${extraCount}</span>` : ''}<span class="chat-embed-cta">查看属性 ${icon('right', 11)}</span></div>` : `<div class="chat-embed-skills"><span class="muted small">无装备技能</span><span class="chat-embed-cta">查看属性 ${icon('right', 11)}</span></div>`}
+  </button>`
+}
+
+function renderPublicEntityCard(card: ChatPublicEntityCard): string {
+  if (card.kind === 'club') {
+    return `<button type="button" class="chat-embed chat-embed-card chat-entity-club" data-club-open="${esc(card.clubId)}" aria-label="查看球队 ${esc(card.name)} 名单">
+      <div class="chat-embed-card-top">
+        ${crest({ name: card.name, color: sanitizeChatColor(card.color) }, 38)}
+        <div class="chat-embed-card-main"><div class="chat-embed-card-name"><b>${esc(card.name)}</b></div>
+          <div class="chat-embed-card-sub"><span>${esc(card.tier === 'legend' ? '传奇杯特邀' : worldTierLabel(card.tier))}</span><span>· 公开球队</span></div></div>
+        <span class="chat-embed-cta">查看球队 ${icon('right', 11)}</span>
+      </div>
+    </button>`
+  }
+  return `<button type="button" class="chat-embed chat-embed-card chat-entity-player" data-chat-public-player="${esc(card.playerId)}" data-club="${esc(card.clubId)}" aria-label="查看球员 ${esc(card.name)} 的公开资料">
+    <div class="chat-embed-card-top">
+      ${playerPortrait({ id: card.playerId, name: card.name, country: card.country ?? '', age: card.age, positions: { [card.position]: 100 } }, 38)}
+      <div class="chat-embed-card-main"><div class="chat-embed-card-name">${posBadge(card.position)}<b>${esc(card.name)}</b></div>
+        <div class="chat-embed-card-sub"><span>${esc(card.clubName)}</span>${card.country ? `<span>· ${esc(card.country)}</span>` : ''}${card.age !== undefined ? `<span>· ${card.age}岁</span>` : ''}</div></div>
+      <div class="chat-embed-ca"><small>CA</small>${caHeat(card.ca)}</div>
+    </div>
+    <div class="chat-embed-foot"><span class="muted small">公开球员 · 发送时数据</span><span class="chat-embed-cta">查看资料 ${icon('right', 11)}</span></div>
   </button>`
 }
 
@@ -429,6 +453,7 @@ export function renderChatDrawer(): string {
                 ? `<button class="link chat-club" data-club-open="${esc(msg.clubId)}" title="查看球队名单">${styledClubName(msg.clubId, msg.clubName, mine)}</button>`
                 : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine)}</b>`
               const embed = msg.share ? renderAttachmentEmbed(msg.id, msg.share) : ''
+              const entities = assistant && msg.entityCards?.length ? `<div class="chat-entity-list">${msg.entityCards.map(renderPublicEntityCard).join('')}</div>` : ''
               return `<div class="chat-msg ${mine ? 'mine' : ''} ${mentioned && !mine ? 'is-mentioned' : ''}" data-key="${esc(msg.id)}">
                 ${crest({ name: msg.clubName, color }, 26)}
                 <div class="chat-msg-body">
@@ -445,6 +470,7 @@ export function renderChatDrawer(): string {
                   </div>
                   ${shouldShowCaption(msg) ? `<p class="chat-text">${renderChatText(msg, me)}</p>` : ''}
                   ${embed}
+                  ${entities}
                 </div>
               </div>`
             }).join('')}

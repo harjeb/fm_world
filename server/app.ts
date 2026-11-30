@@ -34,7 +34,7 @@ import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
 import { completedWorldRound, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
-import { legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
+import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, PairChemistry, Player, ScheduledMatchShout, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
@@ -112,6 +112,7 @@ import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionPr
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
+import { assistantEntityCards, type AssistantPublicClub } from './chat-assistant-entities.ts'
 import { clubLinkMarker } from './chat-assistant-links.ts'
 import { upgradeNamedKeeper } from '../src/game/keeper-profiles.ts'
 import {
@@ -1061,10 +1062,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     strongestPlayers: () => highestPublicCA(publicLeaguePlayerRatings()),
     cupChampions: (id) => seasonCupChampions({ world: sharedWorld.world }, id).map(entry => {
       const club = sharedWorld.world.clubs.find(item => item.id === entry.championId || item.squadKey === entry.championId)
+      const legend = club ? undefined : legendCupMetaById(entry.championId)
       return {
         seasonIndex: entry.seasonIndex,
-        clubName: club ? worldClubSource(club).name : legendCupTeamById(entry.championId)?.name,
-        clubId: club ? canonicalClubId(club) : undefined,
+        clubName: club ? worldClubSource(club).name : legend?.name,
+        clubId: club ? canonicalClubId(club) : legend?.id,
       }
     }),
     nextLeagueAt: (after) => {
@@ -2253,6 +2255,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   // 聊天里的球队链接要能直接打开名单：优先用 canonical 的 squadKey，避免误开成观察者自己的球队。
   const canonicalClubId = (club: WorldClub): string => club.id === 'player' ? club.squadKey ?? 'player' : club.id
 
+  function* assistantPublicClubs(): Iterable<AssistantPublicClub> {
+    for (const club of sharedWorld.world.clubs) {
+      const { name, players } = worldClubSource(club)
+      yield { id: canonicalClubId(club), name, color: club.color, tier: club.tier, players }
+    }
+    // 只加入已公布的传奇杯冠军；未开放或未夺冠的特邀队不会被回答提前暴露。
+    const emitted = new Set<string>()
+    for (const champion of seasonCupChampions({ world: sharedWorld.world }, 'legend')) {
+      if (champion.seasonIndex > sharedWorld.world.seasonIndex || emitted.has(champion.championId)) continue
+      const team = legendCupMetaById(champion.championId)
+      if (!team) continue
+      emitted.add(team.id)
+      yield { id: team.id, name: team.name, color: team.color, tier: 'legend', players: [] }
+    }
+  }
+
   function publicWorldClub(club: WorldClub, includeRoster: boolean) {
     const { owner, controller, team, name, players } = worldClubSource(club)
     return {
@@ -2339,10 +2357,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (closed) return
       const t = now()
       const clubName = accountClubName(account) || '教练'
+      // 只根据已审核回答匹配服务器公开名单，不接受模型或玩家提供的卡片数据。
+      let entityCards: ReturnType<typeof assistantEntityCards> = []
+      try { entityCards = assistantEntityCards(answer, assistantPublicClubs(), publicPlayerCA) }
+      catch { console.warn('小助手公开名片生成失败，继续发布文字回复。') }
       appendPublicChat({
         id: chatId(t), at: t, accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME,
         clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#2684c7',
         text: `@${clubName} ${answer}`,
+        ...(entityCards.length ? { entityCards } : {}),
         mentions: [{ accountId: account.id, clubName }],
       })
     }).catch(() => { console.warn('无法发布小助手回复。') })

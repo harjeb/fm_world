@@ -1778,9 +1778,13 @@ function autoFillLineupDraft(): Lineup {
   return structuredClone(lineup)
 }
 
-function loadClubRoster(id: string): void {
+function loadClubRoster(id: string, focusPlayerId?: string): void {
   if (!isOnlineMode()) return
-  void refreshPublicClub(id).catch(error => {
+  void refreshPublicClub(id).then(() => {
+    if (focusPlayerId && ui.clubViewId === id && ui.clubViewPlayerId === focusPlayerId) {
+      document.getElementById('club-player-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }).catch(error => {
     if (ui.clubViewId === id || (ui.screen === 'world' && ui.worldClubId === id)) {
       showNotice(error instanceof Error ? error.message : '球队名单加载失败，可重新点击球队重试。')
     }
@@ -1893,6 +1897,15 @@ document.addEventListener('click', async (event) => {
     ui.worldClubId = null
     ui.worldPlayerId = null
     render()
+    return
+  }
+  // 小助手的公开球员名片直接打开所属球队并选中该球员，名单按需从服务器加载。
+  const chatPublicPlayer = target.closest<HTMLElement>('[data-chat-public-player]')
+  if (chatPublicPlayer?.dataset.chatPublicPlayer && chatPublicPlayer.dataset.club && insideStop(chatPublicPlayer)) {
+    ui.clubViewId = chatPublicPlayer.dataset.club
+    ui.clubViewPlayerId = chatPublicPlayer.dataset.chatPublicPlayer
+    render()
+    loadClubRoster(chatPublicPlayer.dataset.club, chatPublicPlayer.dataset.chatPublicPlayer)
     return
   }
   // 任何界面的球队名都能点开名单：世界页（非弹层/聊天抽屉内）就地展开，其它情况用弹层。

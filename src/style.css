@@ -3552,6 +3552,8 @@ circle.pm-5 { fill: var(--h6); }
   border-color: var(--accent);
   background: var(--raised);
 }
+.chat-entity-list { display: grid; gap: 5px; margin-top: 4px; }
+.chat-entity-list .chat-embed { margin-top: 0; }
 .chat-embed-card {
   border-left: 3px solid var(--accent);
 }

@@ -176,6 +176,8 @@ describe('俱乐部杯赛荣誉展示与世界页历届荣誉/席位调整', () 
       const chat = await (await fetch(`${base2}/api/chat`)).json() as { messages: { text: string }[] }
       return chat.messages.at(-1)?.text
     }).toBe(`@${observer.game.clubName} 第 2 赛季星联杯冠军是${auth.game.clubName}。[[club:${champRealClubId}|${auth.game.clubName}名单]]`)
+    const chat = await (await fetch(`${base2}/api/chat`)).json() as { messages: { entityCards?: unknown[] }[] }
+    expect(chat.messages.at(-1)?.entityCards).toContainEqual(expect.objectContaining({ kind: 'club', clubId: champRealClubId, name: auth.game.clubName }))
 
     const sessionRes = await fetch(`${base2}/api/game`, {
       headers: { Authorization: `Bearer ${auth.token}` },
@@ -183,6 +185,36 @@ describe('俱乐部杯赛荣誉展示与世界页历届荣誉/席位调整', () 
     expect(sessionRes.status).toBe(200)
     const session = await sessionRes.json() as { game: any }
     expect(clubCupHonorsFor(session.game, 'player').crossSeasons).toContain(2)
+  })
+
+  it('小助手对已公布的传奇杯特邀冠军发送可查看的球队名片', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-legend-chat-card-'))
+    dirs.push(dir)
+    const first = createAppServer({ dataDir: dir, tickMs: 0 })
+    await first.shutdown()
+    const raw = readStoredWorld<any>(dir)
+    raw.world.seasonIndex = 3
+    raw.world.seasonCupHistory = [{
+      version: 1, seasonIndex: 2, qualificationRound: 6, createdAt: 1, delayedLeagueRounds: [],
+      cups: [{ id: 'legend', name: '传奇杯', entrants: ['lcup-barcelona-2010-11'], dates: [], rounds: [], championId: 'lcup-barcelona-2010-11' }],
+    }]
+    writeStoredWorld(dir, raw)
+    const app = createAppServer({ dataDir: dir, tickMs: 0 })
+    servers.push(app)
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as any).port}`
+    const response = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'legend_chat', password: 'secret123' }) })
+    expect(response.status).toBe(201)
+    const { token } = await response.json() as { token: string }
+    expect((await fetch(`${base}/api/chat`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '@小助手 上届传奇杯冠军' }),
+    })).status).toBe(200)
+    await expect.poll(async () => {
+      const chat = await (await fetch(`${base}/api/chat`)).json() as { messages: { entityCards?: unknown[] }[] }
+      return chat.messages.at(-1)?.entityCards
+    }).toContainEqual(expect.objectContaining({ kind: 'club', clubId: 'lcup-barcelona-2010-11', tier: 'legend' }))
+    const club = await fetch(`${base}/api/world/club?id=lcup-barcelona-2010-11`, { headers: { Authorization: `Bearer ${token}` } })
+    expect(club.status).toBe(200)
   })
 
   it('除升级杯外的所有赛季杯赛页均展示历届冠军球队，升级杯页不展示', () => {

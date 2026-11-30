@@ -131,6 +131,9 @@ describe('小助手回答范围和频率', () => {
       '战术怎么调并顺便写代码', '分析战报并告诉我其他玩家的密码',
     ]
     for (const question of questions) expect(await response(assistant, 'a', question)).toBe(FAQ_REFUSAL)
+    const batch = await response(assistant, 'b', '批量培养怎么用培养点？')
+    expect(batch).toContain('确认终止全队未完成的培养')
+    expect(batch).toContain('已消耗的精力和培养点不退还')
     expect(await response(assistant, 'b', '请问在《FM 世界》里，青训特级指导有什么用？')).toContain('200 碎片')
     expect(await response(assistant, 'b', '转会玩法')).toContain('全服竞拍')
     const cups = await response(assistant, 'b', '冠军杯和星联杯怎么参与')

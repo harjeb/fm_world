@@ -12,6 +12,7 @@ import type {
   SkillId,
   SkillTier,
   Tactics,
+  TierId,
 } from './types.ts'
 import { POSITIONS } from './types.ts'
 import { achievementSummary, evaluateAchievements } from './achievements.ts'
@@ -60,7 +61,7 @@ import { worldTierLabel } from './world.ts'
 import { YOUTH_FOCUSES, YOUTH_TIERS, youthCA, youthPlayer, type YouthTier } from './youth.ts'
 import { youthStars } from './youth-rating.ts'
 
-import { CHAT_MENTION_LIMIT, isChatClubMentionName, isChatUsername, type ChatMention } from './chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_MENTION_LIMIT, isChatClubMentionName, isChatUsername, type ChatMention } from './chat-mentions.ts'
 
 /** 全服聊天：内存中与落盘均只保留最新的 50 条消息。 */
 export const CHAT_HISTORY_LIMIT = 50
@@ -369,6 +370,13 @@ export type ChatAttachment =
   | ChatSharedAchievement
   | ChatSharedYouth
 
+/** 小助手从联赛公开名单生成的实体快照，不包含体能、精力、潜力或其他私有属性。 */
+export type ChatPublicEntityCard =
+  | { kind: 'player'; playerId: string; name: string; clubId: string; clubName: string; position: Position; ca: number; country?: string; age?: number }
+  | { kind: 'club'; clubId: string; name: string; color: string; tier: TierId | 'legend' }
+
+export const CHAT_PUBLIC_ENTITY_LIMIT = 6
+
 export type ChatMessage = {
   id: string
   accountId: string
@@ -379,6 +387,8 @@ export type ChatMessage = {
   text: string
   at: number
   share?: ChatAttachment
+  /** 仅小助手可发布，由服务器从公开球队与球员名单生成。 */
+  entityCards?: ChatPublicEntityCard[]
   /** Resolved by the server. Never trust mention targets submitted by the sender. */
   mentions?: ChatMention[]
 }
@@ -1217,10 +1227,29 @@ function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
   return false
 }
 
+function isValidPublicEntityCard(raw: unknown): raw is ChatPublicEntityCard {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const card = raw as Record<string, unknown>
+  const text = (value: unknown, max = 120) => typeof value === 'string' && value.length > 0 && value.length <= max
+  if (!text(card.clubId) || !text(card.name)) return false
+  if (card.kind === 'club') {
+    return text(card.color, 32) && ['champions', 'division1', 'division2', 'legend'].includes(String(card.tier))
+  }
+  if (card.kind === 'player') {
+    return text(card.playerId) && text(card.clubName) && POSITIONS.includes(card.position as Position) &&
+      typeof card.ca === 'number' && Number.isFinite(card.ca) &&
+      (card.country === undefined || text(card.country)) &&
+      (card.age === undefined || (typeof card.age === 'number' && Number.isFinite(card.age)))
+  }
+  return false
+}
+
 export function isValidChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object') return false
   const item = value as Record<string, unknown>
   if (item.share !== undefined && !isValidChatAttachment(item.share)) return false
+  if (item.entityCards !== undefined && (item.accountId !== CHAT_ASSISTANT_ID || !Array.isArray(item.entityCards) ||
+    item.entityCards.length > CHAT_PUBLIC_ENTITY_LIMIT || !item.entityCards.every(isValidPublicEntityCard))) return false
   if (item.mentions !== undefined && (!Array.isArray(item.mentions) || item.mentions.length > CHAT_MENTION_LIMIT ||
     !item.mentions.every(m => m && typeof m.accountId === 'string' && m.accountId.length > 0 &&
       (m.username === undefined || (typeof m.username === 'string' && isChatUsername(m.username))) &&
