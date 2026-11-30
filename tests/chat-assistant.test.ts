@@ -320,9 +320,11 @@ describe('小助手回答范围和频率', () => {
       // 首次带 reasoning 被 400 拒绝后自动重试无 reasoning；审核阶段仍带 reasoning.effort='max' 与 sharedCardKind='match'
       expect(seen).toHaveLength(3)
       expect(seen[0].reasoning).toEqual({ effort: 'max' })
-      expect(seen[0].max_tokens).toBe(4096)
+      expect(seen[0].max_tokens).toBe(100_000)
       expect(seen[1].reasoning).toBeUndefined()
+      expect(seen[1].max_tokens).toBe(100_000)
       expect(seen[2].reasoning).toEqual({ effort: 'max' })
+      expect(seen[2].max_tokens).toBe(100_000)
       expect(seen[0].messages[0].content).toContain('不要输出「建议回看比赛」')
       expect(JSON.parse(seen[2].messages[1].content)).toMatchObject({ sharedCardKind: 'match', sharedDetails: { score: { home: 0, away: 1 }, xg: [2.45, 0.8] }, answer: expect.stringContaining('比分 0–1') })
       expect(JSON.stringify(seen)).not.toContain(match.homeName)

@@ -391,7 +391,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect(received.attempts).toBe(4)
       expect(received.payloads.map(payload => payload.model)).toEqual(['local-test-model', 'review-model'])
       for (const payload of received.payloads) {
-        expect(payload.max_completion_tokens).toBe(4096)
+        expect(payload.max_completion_tokens).toBe(100_000)
         expect(payload.messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user'])
         expect(JSON.parse(payload.messages[1].content).question).toBe('在哪里查看赛程？')
         expect(JSON.stringify(payload)).not.toContain(user.id)

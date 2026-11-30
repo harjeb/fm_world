@@ -23,6 +23,7 @@ export type ChatLlmConfig = {
 const PLAYER_WINDOW_MS = 10 * 60_000
 const PLAYER_QUESTION_LIMIT = 10
 const MODEL_CONCURRENCY = 2
+export const DEFAULT_MAX_OUTPUT_TOKENS = 100_000
 const MODEL_TIMEOUT_MS = 90_000
 const REASONING_TIMEOUT_MS = 120_000
 const TEMPORARY_FAILURE = '小助手暂时没能完成回答或审核，请稍后再试。'
@@ -118,7 +119,7 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
     if (!endpoint || !config) return undefined
     const apiKey = config.apiKey
     const activeEffort = config.reasoningEffort && config.reasoningEffort !== 'none' ? config.reasoningEffort : undefined
-    const tokenBudget = 4096
+    const tokenBudget = DEFAULT_MAX_OUTPUT_TOKENS
     const call = (limit: 'max_tokens' | 'max_completion_tokens', includeReasoning: boolean) => fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
