@@ -2394,11 +2394,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
           .slice(0, /最近几场|最近几轮|近几场|近几轮|总是|总被|老被|经常|一直|老是/u.test(question) ? 3 : 1)
         : []
+    const wantsTrace = share?.kind === 'match' || share?.kind === 'goal' || matchTopic
     const loadEvidence = selected.length ? () => selected.flatMap(summary => {
       const record = publishedAccountMatchRecord(account, summary)
       if (!record) return []
       const entry = matchQueue.entries.get(record.id)
-      const trace = entry ? matchQueue.traceFile(record.id) ?? undefined : undefined
+      const trace = wantsTrace && entry ? matchQueue.traceFile(record.id) ?? undefined : undefined
       return [buildAssistantMatchEvidence(record, trace, share?.kind === 'goal' ? share.goalIndex : undefined, entry ? 'published_job' : 'account_archive')]
     }) : undefined
     const result = chatAssistant.ask(account.id, question, share, loadEvidence)

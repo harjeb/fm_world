@@ -333,4 +333,67 @@ describe('小助手回答范围和频率', () => {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
+
+  it('分享战术卡且无比赛关键词时不重复拉取比赛源码，审核阶段省略源码并宽容孤立 ALLOW 标点', async () => {
+    const seen: any[] = []
+    let reviewRaw = '`ALLOW`.'
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      seen.push({ system: body.messages[0].content, payload: JSON.parse(body.messages[1].content) })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      const content = seen.length % 2 === 1
+        ? '你的 4-3-3 高位逼抢整体压得较前，注意后腰与中卫间身后保护。'
+        : reviewRaw
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      let now = 10_000
+      const assistant = createChatAssistant({
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        apiKey: 'test-key',
+      }, () => now)
+      const g = createInitialGame(360)
+      const tactics = buildChatSharedTactics(g)!
+      const res = assistant.ask('u1', '看看战术', tactics, () => [{
+        source: 'published_job',
+        ownSide: 'home',
+        playedAt: 9_000,
+        result: 'win',
+        score: { home: 2, away: 1 },
+        matchKind: 'league',
+        round: 1,
+        stats: { home: undefined, away: undefined },
+        ownLineup: { formation: '4-3-3' },
+        players: [],
+        publicPlayers: {},
+        goals: [],
+        events: [],
+        trace: { available: false },
+        detailDeferred: false,
+      }])
+      expect(res.ok).toBe(true)
+      if (res.ok) expect(await res.answer).toContain('4-3-3')
+      expect(seen).toHaveLength(2)
+      expect(seen[0].payload.sharedCardKind).toBe('tactics')
+      expect(seen[0].payload.source.join('\n')).toContain('game/pes/tactics.ts')
+      expect(seen[0].payload.source.join('\n')).not.toContain('game/review.ts')
+      expect(seen[1].payload.source).toBeUndefined()
+      expect(seen[1].payload.matchEvidence).toEqual(seen[0].payload.matchEvidence)
+      expect(seen[1].system).toContain('不得因此判 DENY')
+
+      now += 10_000
+      reviewRaw = 'ALLOW（附加解释，不属于严格通过）'
+      const strictRes = assistant.ask('u2', '看看战术', tactics)
+      expect(strictRes.ok).toBe(true)
+      if (strictRes.ok) expect(await strictRes.answer).toBe(FAQ_REFUSAL)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 })
