@@ -194,3 +194,17 @@ export function detailedPositionValue(source: PositionSource, position: Detailed
 export function readDetailedPositions(source: PositionSource): Record<DetailedPosition, number> {
   return Object.fromEntries(DETAILED_POSITIONS.map(position => [position, detailedPositionValue(source, position)])) as Record<DetailedPosition, number>
 }
+
+export type MainDetailedPositionSource = Pick<Player, 'positions' | 'detailedPositions' | 'positionProfile'> & {
+  primaryDetailedPosition?: DetailedPosition
+}
+
+/** Natural main position (not the deployed slot or the highest rating after training). */
+export function mainDetailedPosition(player: MainDetailedPositionSource): DetailedPosition | undefined {
+  const natural = player.positionProfile?.primary ?? player.primaryDetailedPosition
+  if (natural) return natural
+  return DETAILED_POSITIONS.reduce<DetailedPosition | undefined>((best, pos) => {
+    const value = player.detailedPositions?.[pos] ?? 0
+    return value > (best ? player.detailedPositions?.[best] ?? 0 : 0) ? pos : best
+  }, undefined)
+}

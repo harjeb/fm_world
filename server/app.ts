@@ -361,6 +361,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     keeperProfilesVersion: loadedWorld?.keeperProfilesVersion,
     randomBaseCaVersion: loadedWorld ? loadedWorld.randomBaseCaVersion : 1,
     marketRandomCaVersion: loadedWorld ? loadedWorld.marketRandomCaVersion : 2,
+    marketPositionBalanceVersion: loadedWorld ? loadedWorld.marketPositionBalanceVersion : 1,
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
@@ -2149,10 +2150,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const auctionIds = new Set(market.auctions.map((auction) => auction.playerId))
     const busy = (id: string) => auctionIds.has(id) || keptIds.has(id)
     const needsMarketCaUpgrade = sharedWorld.marketRandomCaVersion !== 2
-    if (needsMarketCaUpgrade) {
+    const needsPositionBalanceUpgrade = sharedWorld.marketPositionBalanceVersion !== 1
+    if (needsMarketCaUpgrade || needsPositionBalanceUpgrade) {
       market.pool = market.pool.filter((player) => player.marketDay === undefined || busy(player.id))
       sharedWorld.freeMarketDay = undefined
       sharedWorld.marketRandomCaVersion = 2
+      sharedWorld.marketPositionBalanceVersion = 1
     }
     if (sharedWorld.freeMarketDay === day) {
       const pool = market.pool.filter(player => player.marketDay === undefined || player.marketDay >= day || busy(player.id))
@@ -2166,7 +2169,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     sharedWorld.freeMarketDay = day
     const result = refreshFreeMarket({ pool: market.pool, anchor, now: t, seed: sharedWorld.seed, busy })
-    if (result.changed || needsMarketCaUpgrade) {
+    if (result.changed || needsMarketCaUpgrade || needsPositionBalanceUpgrade) {
       market.pool = result.pool
       market.version += 1
       persistMarket()

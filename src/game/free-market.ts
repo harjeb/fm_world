@@ -3,7 +3,8 @@
  * 不足 200 人就用当天生成的随机球员补满。随机补充的人带着 marketDay 标记，第二天还没人买就销毁
  * （正在竞拍或球探保护期内的先留着），所以名单不会越滚越大。
  */
-import type { GameState, Player, Position } from './types.ts'
+import type { DetailedPosition, GameState, Player } from './types.ts'
+import { DETAILED_TO_POSITION, mainDetailedPosition } from './detailed-positions.ts'
 import { createRandomPlayer } from './data/random-players.ts'
 import { beijingDayIndex } from './calendar.ts'
 import { isOnMarketToday } from './market-window.ts'
@@ -19,8 +20,25 @@ export const MARKET_RANDOM_CA_MAX = 230
 export const MARKET_RANDOM_CA_RARE_MAX = 240
 export const MARKET_RANDOM_RARE_CHANCE = 0.06
 
-/** 补充球员的位置配比（和 25 人名单的比例接近）。 */
-const FILLER_POSITIONS: Position[] = ['GK', 'CB', 'CB', 'W', 'W', 'W', 'CM', 'CM', 'ST', 'ST', 'CB', 'W', 'CM', 'ST', 'W', 'CM']
+/**
+ * 补充球员的细分位置配比（25 人一轮）：
+ * 将边后卫（DL/DR）与翼卫（WBL/WBR）分别单列并显著提高占比（各 24%，合计 48%）。
+ */
+export const FILLER_POSITIONS: readonly DetailedPosition[] = [
+  'DL', 'WBL', 'DC', 'MC', 'ST',
+  'DR', 'WBR', 'ML', 'DM', 'AML',
+  'DL', 'WBR', 'GK', 'AMC', 'MR',
+  'DR', 'WBL', 'DC', 'MC', 'ST',
+  'DL', 'WBL', 'DR', 'WBR', 'AMR',
+]
+
+/** 即便释放/解约球员使可见名单超过 200 人，仍保证每日自由市场有充足的边后卫与翼卫可选（各细分位置下限）。 */
+export const FREE_MARKET_POSITION_FLOORS: Partial<Record<DetailedPosition, number>> = {
+  DL: 15,
+  DR: 15,
+  WBL: 15,
+  WBR: 15,
+}
 
 type MarketAnchor = Pick<GameState, 'world' | 'createdAt'> & Partial<Pick<GameState, 'season'>>
 
@@ -64,13 +82,24 @@ export function refreshFreeMarket(input: {
     changed = true
     return false
   })
-  const visible = pool.filter((player) => input.busy?.(player.id) || isOnMarketToday(anchor, player, now)).length
-  const need = FREE_MARKET_TARGET - visible
-  if (need <= 0) return { pool, changed }
+  const visiblePool = pool.filter((player) => input.busy?.(player.id) || isOnMarketToday(anchor, player, now))
+  const need = FREE_MARKET_TARGET - visiblePool.length
+  const counts = new Map<DetailedPosition, number>()
+  for (const player of visiblePool) {
+    const pos = mainDetailedPosition(player)
+    if (pos) counts.set(pos, (counts.get(pos) ?? 0) + 1)
+  }
+  const seqPattern = new RegExp(`^fa${day}-(\\d+)-`)
+  let nextIndex = pool.reduce((max, player) => {
+    if (player.marketDay !== day) return max
+    const match = seqPattern.exec(player.id)
+    return match ? Math.max(max, Number(match[1]) + 1) : max
+  }, pool.filter((player) => player.marketDay === day).length)
   const used = new Set(pool.flatMap((player) => [player.name, player.enName]))
-  const today = pool.filter((player) => player.marketDay === day).length
   const rng = derivedRng(splitSeed(input.seed, 'free-market-fillers'), day)
-  for (let index = today; index < today + need; index++) {
+
+  const spawnFiller = (detailedPosition: DetailedPosition): void => {
+    const index = nextIndex++
     const rareRoll = rng.float()
     const spread = rng.float()
     const targetBaseCa = rareRoll < MARKET_RANDOM_RARE_CHANCE
@@ -79,7 +108,8 @@ export function refreshFreeMarket(input: {
     const tier = targetBaseCa > MARKET_RANDOM_CA_MAX ? 4 : targetBaseCa >= 218 ? 3 : 2
     const player = createRandomPlayer({
       seed: splitSeed(input.seed, `free-market-${day}-${index}`),
-      position: FILLER_POSITIONS[index % FILLER_POSITIONS.length],
+      position: DETAILED_TO_POSITION[detailedPosition],
+      detailedPosition,
       tier,
       targetBaseCa,
       usedNames: used,
@@ -87,8 +117,19 @@ export function refreshFreeMarket(input: {
     })
     player.marketDay = day
     pool.push(player)
+    counts.set(detailedPosition, (counts.get(detailedPosition) ?? 0) + 1)
+    changed = true
   }
-  return { pool, changed: true }
+
+  for (let step = 0; step < need; step++) {
+    spawnFiller(FILLER_POSITIONS[nextIndex % FILLER_POSITIONS.length])
+  }
+  for (const [pos, floor] of Object.entries(FREE_MARKET_POSITION_FLOORS) as [DetailedPosition, number][]) {
+    while ((counts.get(pos) ?? 0) < floor) {
+      spawnFiller(pos)
+    }
+  }
+  return { pool, changed }
 }
 
 /** 单机：存档自己的自由市场（联机账号的市场在服务器上，不在这里补）。 */

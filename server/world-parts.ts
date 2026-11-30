@@ -23,6 +23,8 @@ export type SharedWorld = {
   randomBaseCaVersion?: 1
   /** 自由市场每日随机补充球员基础 CA 升级版本（2 = 200-230 区间，小概率 230.5-240）。 */
   marketRandomCaVersion?: 2
+  /** 自由市场每日补充位置配比升级版本（1 = 单列并提高边后卫/翼卫占比与下限）。 */
+  marketPositionBalanceVersion?: 1
   /** AI 培养卡补齐技能版本（1 = 为历史已练卡但无技能字段的 AI 球员补齐培养技能）。 */
   aiCardSkillsVersion?: 1
   /** AI 历史级别转播分成差额补发版本（1 = 按历季真实级别补齐漏发的顶级/一级转播分成）。 */

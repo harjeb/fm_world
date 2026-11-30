@@ -1,5 +1,6 @@
 import type { DetailedPosition, Player, Position, TransferOffer } from '../../game/types.ts'
 import { POSITIONS } from '../../game/types.ts'
+import { DETAILED_POSITIONS } from '../../game/detailed-positions.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
   AI_SEASON_BUY_LIMIT,
@@ -44,25 +45,35 @@ const TABS: { id: TransferTab; label: string }[] = [
 const STATUS_TONE: Record<SquadStatus, string> = { key: 'good', rotation: 'info', fringe: '' }
 const pctText = (share: number) => `${Math.round(share * 100)}%`
 
-const EDGE_FILTERS: Record<'FB' | 'WG', readonly DetailedPosition[]> = {
-  FB: ['DL', 'DR', 'WBL', 'WBR'],
+const EDGE_FILTERS: Record<'FB' | 'WB' | 'WG', readonly DetailedPosition[]> = {
+  FB: ['DL', 'DR'],
+  WB: ['WBL', 'WBR'],
   WG: ['AML', 'AMR'],
 }
 
 const TRANSFER_POSITIONS = [
-  ['GK', positionLabel('GK')], ['CB', positionLabel('CB')], ['FB', '边后卫 / 翼卫（主）'],
+  ['GK', positionLabel('GK')], ['CB', positionLabel('CB')],
+  ['FB', '边后卫（主）'], ['WB', '翼卫（主）'],
   ['CM', positionLabel('CM')], ['WG', '边锋（主）'], ['W', '全部边路'], ['ST', positionLabel('ST')],
 ] as const
 
 function matchesPos(player: Parameters<typeof mainDetailedPosition>[0], pos: string): boolean {
   if (pos === 'ALL') return true
-  // 主位置筛选：老档可能保留许多可踢位置，不能让这些值把同一球员挤进两个分组。
-  if (pos === 'FB' || pos === 'WG') {
+  // 主位置筛选：老档可能保留许多可踢位置，不能让这些值把同一球员挤进多个分组。
+  if (pos === 'FB' || pos === 'WB' || pos === 'WG') {
     const main = mainDetailedPosition(player)
     return main !== undefined && EDGE_FILTERS[pos].includes(main)
   }
   const key = pos as Position
   return primaryPosition(player) === key || (player.positions[key] ?? 0) >= PLAYABLE_PROFICIENCY
+}
+
+function comparePlayerPosition(a: Parameters<typeof mainDetailedPosition>[0], b: Parameters<typeof mainDetailedPosition>[0]): number {
+  const coarseDiff = POSITIONS.indexOf(primaryPosition(a)) - POSITIONS.indexOf(primaryPosition(b))
+  if (coarseDiff !== 0) return coarseDiff
+  const da = mainDetailedPosition(a)
+  const db = mainDetailedPosition(b)
+  return (da ? DETAILED_POSITIONS.indexOf(da) : DETAILED_POSITIONS.length) - (db ? DETAILED_POSITIONS.indexOf(db) : DETAILED_POSITIONS.length)
 }
 
 function posSeg(active: string, attr: string): string {
@@ -134,7 +145,7 @@ function sortFreeAgents<T extends { player: Player; ca: number; price: number }>
   return [...items].sort((a, b) => {
     let diff = 0
     switch (key) {
-      case 'pos': diff = POSITIONS.indexOf(primaryPosition(a.player)) - POSITIONS.indexOf(primaryPosition(b.player)); break
+      case 'pos': diff = comparePlayerPosition(a.player, b.player); break
       case 'name': diff = a.player.name.localeCompare(b.player.name, 'zh-CN'); break
       case 'age': diff = (a.player.age ?? 24) - (b.player.age ?? 24); break
       case 'price': diff = a.price - b.price; break
@@ -152,7 +163,7 @@ function sortSellRoster(roster: readonly Player[], key: SellTransferSortKey, dir
     const caB = initialDisplayCA(b)
     let diff = 0
     switch (key) {
-      case 'pos': diff = POSITIONS.indexOf(primaryPosition(a)) - POSITIONS.indexOf(primaryPosition(b)); break
+      case 'pos': diff = comparePlayerPosition(a, b); break
       case 'name': diff = a.name.localeCompare(b.name, 'zh-CN'); break
       case 'value': diff = bestMarketValue(game, a) - bestMarketValue(game, b); break
       case 'suggested': diff = suggestedPrice(game, a) - suggestedPrice(game, b); break
@@ -414,7 +425,7 @@ function aiTab(): string {
       }
       let diff = 0
       switch (sortKey) {
-        case 'pos': diff = POSITIONS.indexOf(primaryPosition(a.player)) - POSITIONS.indexOf(primaryPosition(b.player)); break
+        case 'pos': diff = comparePlayerPosition(a.player, b.player); break
         case 'name': diff = a.player.name.localeCompare(b.player.name, 'zh-CN'); break
         case 'age': diff = (a.player.age ?? 24) - (b.player.age ?? 24); break
         case 'value': diff = a.terms.value - b.terms.value; break

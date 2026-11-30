@@ -1,7 +1,7 @@
 import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TraitId } from '../game/types.ts'
 import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue } from '../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
 import type { DetailedPosition } from '../game/types.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../game/data/events.ts'
@@ -271,20 +271,9 @@ export function posBadge(pos: Position): string {
   return `<span class="pos ${positionClass(pos)}">${positionLabel(pos)}</span>`
 }
 
-type PositionBadgePlayer = Pick<Player, 'positions' | 'detailedPositions' | 'positionProfile'> & {
-  primaryDetailedPosition?: DetailedPosition
-}
+type PositionBadgePlayer = MainDetailedPositionSource
 
-/** Natural main position (not the deployed slot or the highest rating after training). */
-export function mainDetailedPosition(player: PositionBadgePlayer): DetailedPosition | undefined {
-  const natural = player.positionProfile?.primary ?? player.primaryDetailedPosition
-  if (natural) return natural
-  // Card/public snapshots may carry proficiency without a profile. Don't guess from coarse 'W' alone.
-  return DETAILED_POSITIONS.reduce<DetailedPosition | undefined>((best, pos) => {
-    const value = player.detailedPositions?.[pos] ?? 0
-    return value > (best ? player.detailedPositions?.[best] ?? 0 : 0) ? pos : best
-  }, undefined)
-}
+export { mainDetailedPosition }
 
 export function playerPositionLabel(player: PositionBadgePlayer): string {
   const pos = mainDetailedPosition(player)

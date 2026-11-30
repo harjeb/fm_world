@@ -5,7 +5,8 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
-import { FREE_MARKET_TARGET, MARKET_RANDOM_CA_MAX, MARKET_RANDOM_CA_MIN, MARKET_RANDOM_CA_RARE_MAX, marketDayOf, refreshFreeMarket, refreshLocalFreeMarket } from '../src/game/free-market.ts'
+import { FILLER_POSITIONS, FREE_MARKET_POSITION_FLOORS, FREE_MARKET_TARGET, MARKET_RANDOM_CA_MAX, MARKET_RANDOM_CA_MIN, MARKET_RANDOM_CA_RARE_MAX, marketDayOf, refreshFreeMarket, refreshLocalFreeMarket } from '../src/game/free-market.ts'
+import { mainDetailedPosition } from '../src/game/detailed-positions.ts'
 import { caOf } from '../src/game/ca.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { buyFreeAgent } from '../src/game/market.ts'
@@ -165,5 +166,53 @@ describe('联机：全服自由市场每天补到 200 人', () => {
     expect(upgradedWorld.marketRandomCaVersion).toBe(2)
     const afterStars = upgradedWorld.freeStars.filter((p: Player) => p.marketDay === undefined).map((p: Player) => p.id)
     expect(afterStars).toEqual(originalStars)
+  })
+
+  it('提高每日补充中边后卫与翼卫占比；即便超编池已满 200 人也保底补齐', () => {
+    const fbShare = FILLER_POSITIONS.filter((pos) => pos === 'DL' || pos === 'DR').length / FILLER_POSITIONS.length
+    const wbShare = FILLER_POSITIONS.filter((pos) => pos === 'WBL' || pos === 'WBR').length / FILLER_POSITIONS.length
+    expect(fbShare).toBeGreaterThanOrEqual(0.24)
+    expect(wbShare).toBeGreaterThanOrEqual(0.24)
+
+    const game = createWorldGame(3115)
+    const now = game.world!.calendarStartAt! + 3 * DAY_MS + 1000
+    const bloatedPool = Array.from({ length: 240 }, (_, i) => {
+      const p = structuredClone(game.freeStars[i % game.freeStars.length])
+      p.id = `released-gk-${i}`
+      p.name = `冗员${i}`
+      p.enName = `Spare ${i}`
+      p.releasedToMarket = true
+      p.positions = { GK: 95, CB: 0, W: 0, CM: 0, ST: 0 }
+      p.detailedPositions = { GK: 95 }
+      p.positionProfile = { version: 1, primary: 'GK', floors: { GK: 95 } }
+      return p
+    })
+    const { pool, changed } = refreshFreeMarket({ pool: bloatedPool, anchor: game, now, seed: game.seed })
+    expect(changed).toBe(true)
+    for (const pos of ['DL', 'DR', 'WBL', 'WBR'] as const) {
+      const count = pool.filter((p) => mainDetailedPosition(p) === pos).length
+      expect(count).toBeGreaterThanOrEqual(FREE_MARKET_POSITION_FLOORS[pos]!)
+    }
+  })
+
+  it('已到当天的存量自由市场升级 marketPositionBalanceVersion 后会立即补齐边后卫与翼卫', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-market-pos-balance-'))
+    dirs.push(dataDir)
+    const app1 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    app1.close()
+    const raw = readStoredWorld<any>(dataDir)
+    delete raw.marketPositionBalanceVersion
+    raw.freeStars = raw.freeStars.filter((p: Player) => !['DL', 'DR', 'WBL', 'WBR'].includes(mainDetailedPosition(p) ?? ''))
+    writeStoredWorld(dataDir, raw)
+
+    const app2 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(app2)
+    await new Promise<void>((resolve) => app2.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app2.server.address() as AddressInfo).port}`
+    const market = await (await fetch(`${base}/api/market`)).json() as { pool: Player[] }
+    for (const pos of ['DL', 'DR', 'WBL', 'WBR'] as const) {
+      expect(market.pool.filter((p) => mainDetailedPosition(p) === pos).length).toBeGreaterThanOrEqual(FREE_MARKET_POSITION_FLOORS[pos]!)
+    }
+    expect(readStoredWorld<any>(dataDir).marketPositionBalanceVersion).toBe(1)
   })
 })
