@@ -22,13 +22,15 @@ import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands,
 import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
-import { careerStats, fixtureTotals, isOwnPlayer, seasonStats } from '../../game/player-stats.ts'
+import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
+import { aggregatePerformance } from '../../game/player-performance.ts'
 import { APP_VERSION, CHANGELOG_RELEASES } from '../../game/changelog.ts'
 import { chemistryPartners } from '../chemistry.ts'
 import { comparisonCandidates, renderPlayerComparison } from './player-comparison.ts'
 import { publicPlayerPanel } from '../club-view.ts'
 import { renderPlayerPerformance } from './player-performance.ts'
 import { renderRelativePositionRatings, renderScoutControls } from './scouting.ts'
+import { leaguePositionSubjects } from '../../game/scout-rating.ts'
 import { ageProfileOf } from '../../game/age-profile.ts'
 import { appearanceSummaryText } from '../../game/appearance.ts'
 
@@ -51,29 +53,28 @@ function cardRows(player: Player): string {
 function statsBlock(player: Player): string {
   const gk = (player.positions?.GK ?? 0) > 0
   const own = isOwnPlayer(game, player.id)
-  const totals = own
-    ? (ui.playerStatsTab === 'career' ? careerStats(game, player.id) : seasonStats(game, player.id))
-    : null
+  const totals = own ? aggregatePerformance(game, player.id, ui.playerStatsTab, 'all') : null
   const other = own || gk ? null : fixtureTotals(game, player.id)
-  const passPct = totals && totals.passes ? `${Math.round((totals.passesCompleted / totals.passes) * 100)}%` : '—'
-  const savePct = totals && totals.saveRate !== null ? `${Math.round(totals.saveRate * 100)}%` : '—'
+  const pct = (success: number | null, attempts: number | null) => success !== null && attempts !== null && attempts > 0 && success <= attempts ? `${Math.round(success / attempts * 100)}%` : '—'
+  const perMatch = (value: number | null, matches: number) => value !== null && matches > 0 ? (value / matches).toFixed(2) : '—'
+  const passPct = totals ? pct(totals.passesCompleted, totals.passes) : '—'
   const rows: [string, number | string][] = totals
     ? gk
       ? [
-          ['出场', totals.apps],
-          ['零封', totals.concededKnownApps ? totals.cleanSheets : '—'],
-          ['扑救', totals.savesKnownApps ? totals.saves : '—'],
-          ['失球', totals.concededKnownApps ? totals.goalsConceded : '—'],
-          ['扑救成功率', savePct],
-          ['场均扑救', totals.savesKnownApps ? totals.savesPerMatch.toFixed(2) : '—'],
-          ['场均失球', totals.concededKnownApps ? totals.concededPerMatch.toFixed(2) : '—'],
+          ['出场', totals.appearances],
+          ['零封', totals.coverage.goalsConceded ? totals.cleanSheets : '—'],
+          ['扑救', totals.saves ?? '—'],
+          ['失球', totals.goalsConceded ?? '—'],
+          ['扑救成功率', pct(totals.saveRate.success, totals.saveRate.attempts)],
+          ['场均扑救', perMatch(totals.saves, totals.coverage.saves)],
+          ['场均失球', perMatch(totals.goalsConceded, totals.coverage.goalsConceded)],
           ['传球成功', passPct],
           ['出场分钟', Math.round(totals.minutes)],
         ]
       : [
-          ['出场', totals.apps], ['进球', totals.goals], ['助攻', totals.assists], ['每场进球', totals.goalsPerMatch.toFixed(2)],
-          ['射门', totals.shots], ['传球成功', passPct],
-          ['抢断', totals.tackles], ['拦截', totals.interceptions], ['出场分钟', Math.round(totals.minutes)],
+          ['出场', totals.appearances], ['进球', totals.goals ?? '—'], ['助攻', totals.assists ?? '—'], ['每场进球', perMatch(totals.goals, totals.appearances)],
+          ['射门', totals.shots ?? '—'], ['传球成功', passPct],
+          ['抢断', totals.tackles ?? '—'], ['拦截', totals.interceptions ?? '—'], ['出场分钟', Math.round(totals.minutes)],
         ]
     : gk
       ? [
@@ -88,6 +89,7 @@ function statsBlock(player: Player): string {
       ${own ? `<button class="tab ${ui.playerStatsTab === 'career' ? 'active' : ''}" data-player-stats-tab="career">生涯</button>` : ''}
     </div>
     <dl class="facts">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
+    ${own ? `<button type="button" class="btn small" data-action="chat-share-performance" data-player="${esc(player.id)}" data-period="${ui.playerStatsTab}" data-competition="all">发送${ui.playerStatsTab === 'career' ? '生涯' : '赛季'}数据到聊天</button>` : ''}
     ${own ? '' : gk ? '<p class="hint">别队门将未在赛程中记录完整扑救与失球数据；可在「球员表现」查看交手战报。</p>' : '<p class="hint">进球与助攻来自赛程记录；未记录完整出场次数。</p>'}
   </section>`
 }
@@ -188,7 +190,7 @@ export function renderDetailOverlay(): string {
           <section class="profile-col">
             <h3>位置熟练度</h3>
             ${positionMap(player)}
-            ${owned ? `<h3>位置星级</h3>${renderRelativePositionRatings(player, game.roster)}` : ''}
+            ${owned ? `<h3>位置星级</h3>${renderRelativePositionRatings(player, leaguePositionSubjects(game))}` : ''}
             <h3>特性与技能</h3>
             <div class="tag-row">${traitLabel(player.traitId, true)}${routeLabel(player.routeId ?? worn?.routeId)}</div>
             ${skillGroups(player)}

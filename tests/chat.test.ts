@@ -604,6 +604,64 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(sendChatBody.result.messages[49].text).toBe('Agent 第 56 条问候')
   })
 
+  it('球员数据由服务器按本队已保存正式赛统计，支持筛选、门将、界面预览及重启恢复', async () => {
+    let clock = 1_700_000_000_000
+    const first = await start(() => clock)
+    const alice = await register(first.base, 'performance_coach')
+    const field = alice.game.roster.find((p: any) => !p.positions.GK)
+    const keeper = alice.game.roster.find((p: any) => p.positions.GK)
+    await first.app.shutdown()
+    servers.splice(servers.indexOf(first.app), 1)
+    const store = new AccountStore(first.dir)
+    const account = store.accounts.find(item => item.id === alice.user.id)!
+    const row = (player: any, patch: Record<string, unknown> = {}) => ({ playerId: `home:${player.id}`, sourceId: player.id, name: player.name, side: 'home', minutes: 90, goals: 2, assists: 1, shots: 4, passes: 10, passesCompleted: 8, tackles: 2, interceptions: 1, distance: 100, touches: 12, staminaLeft: 60, ...patch })
+    const record = (id: string, patch: Record<string, unknown> = {}) => ({ id, seed: 123, createdAt: clock, seasonIndex: 1, isLeague: true, homeId: 'player', awayId: 'other', homeName: '我队', awayName: '对手', score: { home: 2, away: 1 }, result: 'win', playerStats: [row(field), row(keeper, { goals: 0, saves: 4, goalsConceded: 1 })], keyEvents: [], skillStats: [], failureStats: [], instructions: [], ...patch }) as any
+    account.game.matchHistory = [record('stats-league'), record('stats-previous', { seasonIndex: 2 })]
+    account.game.challengeHistory = [record('stats-cup', { isLeague: false, mode: 'cup', cupId: 'season-community' }), record('stats-friendly', { isLeague: false, mode: 'friendly', playerStats: [row(field, { goals: 99 })] })]
+    store.save(account); store.flushSync(); store.close()
+    const live = await start(() => clock, first.dir)
+    const headers = { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' }
+    const post = async (share: object) => {
+      clock += CHAT_COOLDOWN_MS + 100
+      return fetch(`${live.base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ text: '', share }) })
+    }
+    const request = { kind: 'performance', playerId: field.id, period: 'season', competition: 'all' }
+    expect((await post({ ...request, playerId: 'not-my-player' })).status).toBe(400)
+    expect((await post({ ...request, period: 'other' })).status).toBe(400)
+    const res = await post({ ...request, totals: { appearances: 999, goals: 999 }, playerName: '伪造' })
+    expect(res.status).toBe(200)
+    const message = ((await res.json()) as { message: ChatMessage }).message
+    expect(message.share).toMatchObject({ kind: 'performance', playerName: field.name, totals: { appearances: 2, goals: 4, assists: 2 } })
+    expect(JSON.stringify(message.share)).not.toMatch(/伪造|consistency|personality/)
+    const league = await (await post({ ...request, competition: 'league' })).json() as { message: ChatMessage }
+    expect(league.message.share).toMatchObject({ totals: { appearances: 1, goals: 2 } })
+    const career = await (await post({ ...request, period: 'career' })).json() as { message: ChatMessage }
+    expect(career.message.share).toMatchObject({ totals: { appearances: 3, goals: 6 } })
+    const goalie = await (await post({ ...request, playerId: keeper.id })).json() as { message: ChatMessage }
+    expect(goalie.message.share).toMatchObject({ isGk: true, totals: { saves: 8, goalsConceded: 2 } })
+    const oldMessages = chatState.messages
+    const oldPreview = ui.chatPreviewMsgId
+    const oldOpen = ui.chatOpen
+    const oldStatus = onlineState.status
+    try {
+      chatState.messages = [message, goalie.message]
+      onlineState.status = 'online'
+      ui.chatOpen = true
+      expect(renderChatDrawer()).toContain('查看数据')
+      ui.chatPreviewMsgId = message.id
+      expect(renderChatShareModal()).toContain('进球')
+      expect(renderChatShareModal()).toContain('快照')
+      ui.chatPreviewMsgId = goalie.message.id
+      expect(renderChatShareModal()).toContain('扑救')
+    } finally { chatState.messages = oldMessages; ui.chatPreviewMsgId = oldPreview; ui.chatOpen = oldOpen; onlineState.status = oldStatus }
+    await live.app.shutdown()
+    servers.splice(servers.indexOf(live.app), 1)
+    const restarted = await start(() => clock, first.dir)
+    const messages = ((await (await fetch(`${restarted.base}/api/chat`)).json()) as { messages: ChatMessage[] }).messages
+    expect(messages.map(item => item.share?.kind)).toEqual(['performance', 'performance', 'performance', 'performance'])
+    expect(messages[0].share).toEqual(message.share)
+  })
+
   it('支持权威校验的角色卡名片与比赛战报分享（不泄露隐藏属性、防伪造并支持持久化恢复）', async () => {
     let clock = 1_700_000_000_000
     const { app, base, dir } = await start(() => clock)

@@ -120,6 +120,8 @@ describe('player performance', () => {
     try {
       const perfHtml = renderPlayerPerformance(gk, 'season', 'all')
       expect(perfHtml).toContain('GOALKEEPER PERFORMANCE')
+      expect(perfHtml).toContain(`data-action="chat-share-performance" data-player="${gk.id}" data-period="season" data-competition="all"`)
+      expect(renderPlayerPerformance(gk, 'career', 'cup')).toContain(`data-period="career" data-competition="cup"`)
       expect(perfHtml).toContain('门线扑救')
       expect(perfHtml).toContain('失球与零封')
       expect(perfHtml).toContain('出球组织')
@@ -139,6 +141,9 @@ describe('player performance', () => {
       ui.playerDetailView = 'profile'
       ui.playerStatsTab = 'season'
       const profileHtml = renderDetailOverlay()
+      expect(profileHtml).toContain('发送赛季数据到聊天')
+      ui.playerStatsTab = 'career'
+      expect(renderDetailOverlay()).toContain('发送生涯数据到聊天')
       expect(profileHtml).toContain('<dt>零封</dt><dd>1</dd>')
       expect(profileHtml).toContain('<dt>扑救</dt><dd>6</dd>')
       expect(profileHtml).toContain('<dt>失球</dt><dd>2</dd>')

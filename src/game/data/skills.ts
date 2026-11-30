@@ -4,20 +4,10 @@ import { PEAK_SKILLS } from './peak-skills.ts'
 import { SHOP_SKILLS } from './shop-skills.ts'
 import { SPECIAL_BOOK_SKILLS } from './legend-cup-skill.ts'
 import { TSUBASA_SKILLS } from './tsubasa-specials.ts'
+import { skillCapacity, skillCategory } from '../skill-categories.ts'
 
 export type { BaseTraitId }
-
-export type SkillCategory = 'main' | 'auxiliary'
-export const MAIN_SKILL_CAPACITY = 4
-export const AUXILIARY_SKILL_CAPACITY = 2
-
-export function skillCategory(id: SkillId): SkillCategory {
-  return id === 'injury_prevention' || id === 'injury_resilience' || id.startsWith('sh_aux_') ? 'auxiliary' : 'main'
-}
-
-export function skillCapacity(category: SkillCategory): number {
-  return category === 'main' ? MAIN_SKILL_CAPACITY : AUXILIARY_SKILL_CAPACITY
-}
+export { AUXILIARY_SKILL_CAPACITY, MAIN_SKILL_CAPACITY, RECOVERY_AUXILIARY_SKILLS, skillCapacity, skillCategory, type SkillCategory } from '../skill-categories.ts'
 
 export function canLearnSkill(skills: readonly SkillId[], id: SkillId): boolean {
   const category = skillCategory(id)

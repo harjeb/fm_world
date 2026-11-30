@@ -10,6 +10,11 @@ const pair = (value: unknown): (number | null)[] | undefined => Array.isArray(va
 /** 只取玩家主动分享的已公开数值和受控枚举；不传名字、账号、存档、自由文本。 */
 export function assistantShareDetails(share?: ChatAttachment): object | undefined {
   if (!share) return undefined
+  if (share.kind === 'performance') return {
+    kind: 'performance', period: share.period, competition: share.competition, seasonIndex: finite(share.seasonIndex), isGk: share.isGk,
+    totals: Object.fromEntries(['appearances', 'minutes', 'wins', 'resultsKnown', 'goals', 'assists', 'shots', 'shotsOnTarget', 'xg', 'chancesCreated', 'xa', 'passes', 'passesCompleted', 'tackles', 'interceptions', 'saves', 'goalsConceded', 'cleanSheets', 'claims', 'xgConceded', 'rating'].map(key => [key, finite(share.totals[key as keyof typeof share.totals])])),
+    coverage: Object.fromEntries(Object.entries(share.totals.coverage).map(([key, value]) => [key, finite(value)])),
+  }
   if (share.kind === 'match') return {
     kind: 'match', score: { home: finite(share.score.home), away: finite(share.score.away) },
     ...(share.shootout ? { shootout: { home: finite(share.shootout.home), away: finite(share.shootout.away) } } : {}),

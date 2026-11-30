@@ -85,7 +85,10 @@ function positionRow(player: Pick<Player, 'positions' | 'detailedPositions'>): s
 
 function skillRow(card: Pick<PlayerCard, 'skills' | 'skillTiers'>): string {
   if (!card.skills.length) return ''
-  return `<div class="pcard-skills tag-row">${card.skills.map((skill) => skillTag(card, skill)).join('')}</div>`
+  return (['main', 'auxiliary'] as const).map(category => {
+    const skills = card.skills.filter(skill => skillCategory(skill) === category)
+    return skills.length ? `<div class="pcard-skills tag-row"><span class="muted small">${category === 'main' ? '主技能' : '辅助技能'}</span>${skills.map(skill => skillTag(card, skill)).join('')}</div>` : ''
+  }).join('')
 }
 
 function deleteControls(card: PlayerCard, equipped: boolean): string {

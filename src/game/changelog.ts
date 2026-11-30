@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.8'
+export const APP_VERSION = 'v1.2.9'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,17 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.9',
+    date: '2026-11-30',
+    headline: '位置星级以联赛为参照，球员数据支持分享，恢复类技能调整为辅助',
+    summary: '球员与球探报告的位置星级改为参照当前联赛；本队球员的赛季和生涯数据可分享到全服聊天；部分恢复及省力技能调整为辅助技能。',
+    items: [
+      { badge: '球员', tone: 'gold', title: '位置星级参照当前联赛', desc: '球员档案与球探报告的位置星级现以当前联赛的同位置球员为参照。' },
+      { badge: '聊天', tone: 'good', title: '分享球员赛季与生涯数据', desc: '在球员档案或球员表现页面，可将本队球员数据发送到全服聊天，点击卡片查看详情。' },
+      { badge: '技能', tone: 'good', title: '恢复及省力技能调整为辅助技能', desc: '部分恢复及省力技能改占辅助技能槽；已有球员卡和技能书同步调整分类，原有技能保留。' },
+    ],
+  },
   {
     version: 'v1.2.8',
     date: '2026-11-30',

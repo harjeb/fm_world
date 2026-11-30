@@ -226,7 +226,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 ### 球探
 
-`state.scouting.levels` 给出 1–5 级球探的费用、耗时游戏日和隐藏属性最大误差；`state.scoutReports` 含进行中和已完成报告。考察其他球队/自由市场球员时立即扣费，到期前不返回位置、估计属性或星级；完成后返回 `estimatedAttrs`、`positions`、`detailedPositions`、`isGk` 和相对本队的 `positionRatings`（明细位置、职责、评分、参照分和 0–5 星）。报告基于估计属性，本队阵容变化会改变星级；每个目标同一时刻只能有一份未完成报告，最多保存 500 份。自由市场目标会暂留市场，删除报告可能提前结束暂留。
+`state.scouting.levels` 给出 1–5 级球探的费用、耗时游戏日和隐藏属性最大误差；`state.scoutReports` 含进行中和已完成报告。考察其他球队/自由市场球员时立即扣费，到期前不返回位置、估计属性或星级；完成后返回 `estimatedAttrs`、`positions`、`detailedPositions`、`isGk` 和相对当前联赛的 `positionRatings`（明细位置、职责、评分、参照分和 0–5 星）。参照是联赛同位置最多三名最强可踢球员的平均分；报告基于估计属性，联赛阵容变化会改变星级；每个目标同一时刻只能有一份未完成报告，最多保存 500 份。自由市场目标会暂留市场，删除报告可能提前结束暂留。
 
 - `start_scouting` — 委托球探考察其他球队或自由市场球员。`source`: `club`（考察装备版本）、`transfer`（考察可转会的原始版本）或 `market`；`clubId` 在 club/transfer 时必填。不能考察本队球员。
   - `playerId`
@@ -332,7 +332,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `get_chat` — 只读，返回最新最多 50 条全服聊天消息：教练 `username`、俱乐部 `clubId` / `clubName`、正文 `text`、时间戳 `at`，以及可选的分享卡片 `share`、提及 `mentions`；小助手的站内跳转和球队链接以 `[[nav:页面ID|标题]]`、`[[club:球队ID|名称]]` 标记写在 `text` 中。
 - `send_chat` — 发送全服聊天文字或分享卡片（受发言间隔限制）：
   - `text?`：最多 200 字（自动折叠换行）；不传 `share` 时必填非空，传 `share` 时可省略或留空（服务器自动配默认分享文案）。可在正文写 `@球队名`，完整队名后接空格或标点；`mentions` 由服务端解析为球队名和收件账号 ID，不接受客户端自填。写 `@小助手 问题` 可以公开提问；附上战报、首发或战术卡片时可请求分析。回复异步进入聊天记录。每个账号最近 10 分钟内最多提问 10 次，超额时聊天消息仍发送，但响应会附 `assistantNotice`。
-  - `share?`：`{ "kind": "card", "cardId": "..." }`（来自 `state.cards[].id`）、`{ "kind": "match", "recordId": "..." }`（来自 `state.matchHistory[].id` 或 `challengeHistory[].id`）或 `{ "kind": "goal", "recordId": "...", "goalIndex": 0 }`（对应战报 `goalDetails` 下标）。也支持 `facilities`（设施）、`book`（单本，需 `bookId` 和 `tier`）、`books`（书库）、`tactics`（可选 `presetId`，省略分享当前战术）、`lineup`（首发）、`honors`（俱乐部荣誉）、`achievement`（单项成就，需 `achievementId`）和 `youth`（在营球员，需 `playerId`）。服务器从本账号权威数据提取公开快照，不接受自填卡片内容。
+  - `share?`：`{ "kind": "card", "cardId": "..." }`（来自 `state.cards[].id`）、`{ "kind": "match", "recordId": "..." }`（来自 `state.matchHistory[].id` 或 `challengeHistory[].id`）或 `{ "kind": "goal", "recordId": "...", "goalIndex": 0 }`（对应战报 `goalDetails` 下标）。也支持 `facilities`（设施）、`book`（单本，需 `bookId` 和 `tier`）、`books`（书库）、`tactics`（可选 `presetId`，省略分享当前战术）、`lineup`（首发）、`honors`（俱乐部荣誉）、`achievement`（单项成就，需 `achievementId`）、`youth`（在营球员，需 `playerId`）和 `performance`（本队球员数据，需 `playerId`、`period: "season" | "career"`、`competition: "all" | "league" | "cup"`）。服务器从本账号已保存数据提取公开快照，不接受自填卡片内容；生涯数据只包含仍保留的战报。
 - `rename_club` — `name`：联机时修改俱乐部名字。最多 8 个字（按字符算），去掉首尾空格；不能和全服任何其他球队重名（AI 球队或其他教练的球队，比较时忽略大小写和空格）；比赛进行中不能改。改名后全服看到的都是新名字。普通存档保存不能修改俱乐部名字。
 球队只能在注册时选择，注册完成后不能换队，Agent 也不能例外。注册前可用 `GET /api/registration/clubs` 预览可接管的先锋联赛球队及连续两个完整赛季无人上线后释放的各级别球队名单，在 `POST /api/register` 中传入 `clubId` 确认；旧的 `choose_club` 操作与 `/api/world/choose-club` 接口均返回错误。注册只继承球队已经存在的全服战绩及已锁定比赛，不重算历史，不增加注册准备期，正式联赛固定在北京时间 02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 开球。
 

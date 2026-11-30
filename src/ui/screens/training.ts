@@ -367,7 +367,7 @@ export function renderBatchBookOverlay(): string {
     const passive = isPassiveTrainingBook(book.id)
     const metaText = passive
       ? `培养期携带生效 · 不占实战技能槽${reason}`
-      : `要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
+      : `${skillCategory(book.id) === 'auxiliary' ? '辅助技能槽' : '主技能槽'} · 要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
     return `<label class="check-field training-book-option tier-${book.tier} ${check.ok ? '' : 'muted'}" title="${esc(reason)}">
       <input type="checkbox" data-batch-book-toggle="${esc(key)}" data-player="${esc(player.id)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || selected.size >= maxBooks) ? 'disabled' : ''}>
       ${bookArt(book.tier, 32)}
@@ -638,7 +638,7 @@ function bookPicker(player: Player): string {
     const passive = isPassiveTrainingBook(book.id)
     const metaText = passive
       ? `培养期携带生效 · 不占实战技能槽${reason}`
-      : `要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
+      : `${skillCategory(book.id) === 'auxiliary' ? '辅助技能槽' : '主技能槽'} · 要求 ${bookRequirementText(book)} · 起点成功率 ${Math.round(bookLearnChance(base, book) * 100)}%${reason}`
     return `<label class="check-field training-book-option tier-${book.tier} ${check.ok ? '' : 'muted'}" title="${esc(reason)}">
       <input type="checkbox" data-training-book="${esc(key)}" ${checked ? 'checked' : ''} ${!checked && (!check.ok || selected.size >= maxBooks) ? 'disabled' : ''}>
       ${bookArt(book.tier, 34)}
@@ -663,7 +663,7 @@ function bookLoadout(session: TrainingSession): string {
       return `<div class="row-line"><span>${bookTitle(bookName(book.id), book.tier)} <small class="muted">携带生效 · 不占技能槽</small></span><b>${used}/${LEGEND_STAR_MAX_TRIGGERS} 次</b></div>`
     }
     const check = canChooseTrainingBook(session.candidate, book)
-    return `<div class="row-line"><span>${bookTitle(bookName(book.id), book.tier)} <small class="muted">${check.ok ? esc(bookRequirementText(book)) : esc(check.reason ?? '')}</small></span><b>${check.ok ? `${Math.round(bookLearnChance(session.candidate, book) * 100)}%` : '—'}</b></div>`
+    return `<div class="row-line"><span>${bookTitle(bookName(book.id), book.tier)} <small class="muted">${skillCategory(book.id) === 'auxiliary' ? '辅助槽' : '主技能槽'} · ${check.ok ? esc(bookRequirementText(book)) : esc(check.reason ?? '')}</small></span><b>${check.ok ? `${Math.round(bookLearnChance(session.candidate, book) * 100)}%` : '—'}</b></div>`
   }).join('')
   return panel(`本轮技能书槽 <small>${session.books.length} / ${maxBooks}</small>`, `<div class="rows">${rows}</div>${teachers}`, { flush: true, className: 'book-slot-panel' })
 }

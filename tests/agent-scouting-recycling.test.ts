@@ -7,6 +7,7 @@ import { createFmMcpServer } from '../mcp/server.ts'
 import { TRAINING_POINT_TIERS } from '../src/game/training.ts'
 import type { PlayerCard } from '../src/game/types.ts'
 import { detailedPositionForSlot, detailedPositionValue } from '../src/game/detailed-positions.ts'
+import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -21,7 +22,7 @@ function cardFor(game: ReturnType<typeof createInitialGame>): PlayerCard {
 }
 
 describe('Agent API：球探、回收培养点和细分位置', () => {
-  it('球探可委托、到期后可读估计属性与相对本队位置星级，并可删除', () => {
+  it('球探可委托、到期后可读估计属性与相对联赛位置星级，并可删除', () => {
     const game = createInitialGame(9001)
     const team = game.aiTeams[0]
     const target = team.players.find(player => !game.roster.some(own => own.id === player.id))!
@@ -38,6 +39,10 @@ describe('Agent API：球探、回收培养点和细分位置', () => {
     expect(ready.reports[0].estimatedAttrs).toBeTruthy()
     expect(ready.reports[0].ready).toBe(true)
     expect(Array.isArray(ready.reports[0].positionRatings)).toBe(true)
+    const report = ready.reports[0]
+    const expected = preferredRatingsWithReferences({ attrs: report.estimatedAttrs, positions: report.positions, detailedPositions: report.detailedPositions }, positionReferences(leaguePositionSubjects(game)))
+    expect(report.positionRatings.map((r: any) => [r.position, r.stars])).toEqual(expected.map(r => [r.position, r.stars]))
+    expect(report.positionRatings.map((r: any) => r.reference)).toEqual(expected.map(r => Math.round(r.reference * 100) / 100))
     const deleted = applyAgentAction(game, { action: 'delete_scout_report', reportId: ready.reports[0].id }, readyAt)
     expect(deleted.ok).toBe(true)
     expect((deleted.result as any).reports).toHaveLength(0)
@@ -100,6 +105,7 @@ describe('Agent API：球探、回收培养点和细分位置', () => {
       }
       const training = tools.find(tool => tool.name === 'start_training')!
       expect(JSON.stringify(training.inputSchema)).toContain('points')
+      expect(JSON.stringify(tools.find(tool => tool.name === 'send_chat')!.inputSchema)).toContain('performance')
     } finally {
       await client.close()
       await server.close()

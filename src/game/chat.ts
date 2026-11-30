@@ -42,6 +42,7 @@ import { legendBookLabel } from './legend-books.ts'
 import { bookRequirementText } from './legend-learning.ts'
 import { displayClock, LOGIC_MATCH_SECONDS } from './match/time.ts'
 import { PEAK_STAGE_COUNT } from './peak.ts'
+import { aggregatePerformance, type PerformanceCompetition, type PerformancePeriod, type PerformanceTotals } from './player-performance.ts'
 import { isMatchPlanId, MATCH_PLANS, type MatchPlanId } from './pes/match-plan.ts'
 import {
   inferStyleForInstructions,
@@ -79,6 +80,7 @@ export const DEFAULT_LINEUP_SHARE_TEXT = '[晒出首发阵容]'
 export const DEFAULT_HONORS_SHARE_TEXT = '[晒出俱乐部荣誉]'
 export const DEFAULT_ACHIEVEMENT_SHARE_TEXT = '[晒出成就]'
 export const DEFAULT_YOUTH_SHARE_TEXT = '[晒出青训小妖]'
+export const DEFAULT_PERFORMANCE_SHARE_TEXT = '[分享球员数据]'
 
 const DEFAULT_SHARE_TEXT_SET = new Set<string>([
   DEFAULT_CARD_SHARE_TEXT,
@@ -92,6 +94,7 @@ const DEFAULT_SHARE_TEXT_SET = new Set<string>([
   DEFAULT_HONORS_SHARE_TEXT,
   DEFAULT_ACHIEVEMENT_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
+  DEFAULT_PERFORMANCE_SHARE_TEXT,
 ])
 
 export function isDefaultShareText(text: string): boolean {
@@ -110,6 +113,7 @@ export type ChatShareRequest =
   | { kind: 'honors' }
   | { kind: 'achievement'; achievementId: string }
   | { kind: 'youth'; playerId: string }
+  | { kind: 'performance'; playerId: string; period: PerformancePeriod; competition: PerformanceCompetition }
 
 export type ChatSharedCard = {
   kind: 'card'
@@ -357,6 +361,18 @@ export type ChatSharedYouth = {
   appearanceId?: string
 }
 
+/** 服务端根据本人已保存的正式赛战报生成的数据快照。 */
+export type ChatSharedPerformance = {
+  kind: 'performance'
+  playerId: string
+  playerName: string
+  isGk: boolean
+  period: PerformancePeriod
+  competition: PerformanceCompetition
+  seasonIndex: number
+  totals: PerformanceTotals
+}
+
 export type ChatAttachment =
   | ChatSharedCard
   | ChatSharedMatch
@@ -369,6 +385,7 @@ export type ChatAttachment =
   | ChatSharedHonors
   | ChatSharedAchievement
   | ChatSharedYouth
+  | ChatSharedPerformance
 
 /** 小助手从联赛公开名单生成的实体快照，不包含体能、精力、潜力或其他私有属性。 */
 export type ChatPublicEntityCard =
@@ -449,6 +466,10 @@ export function parseChatShareRequest(raw: unknown): ChatShareRequest | null | '
   ) {
     return { kind: 'goal', recordId: obj.recordId.trim(), goalIndex: obj.goalIndex }
   }
+  if (obj.kind === 'performance' && typeof obj.playerId === 'string' && obj.playerId.trim().length > 0 && obj.playerId.length <= 80 &&
+    (obj.period === 'season' || obj.period === 'career') && (obj.competition === 'all' || obj.competition === 'league' || obj.competition === 'cup')) {
+    return { kind: 'performance', playerId: obj.playerId.trim(), period: obj.period, competition: obj.competition }
+  }
   if (obj.kind === 'facilities') return { kind: 'facilities' }
   if (
     obj.kind === 'book' &&
@@ -478,6 +499,16 @@ export function parseChatShareRequest(raw: unknown): ChatShareRequest | null | '
     return { kind: 'youth', playerId: obj.playerId.trim() }
   }
   return 'invalid'
+}
+
+/** 只允许分享本队球员；客户端提交筛选条件，不能提交统计数值。 */
+export function buildChatSharedPerformance(game: GameState, playerId: string, period: PerformancePeriod, competition: PerformanceCompetition): ChatSharedPerformance | null {
+  const player = game.roster.find(item => item.id === playerId)
+  if (!player) return null
+  return {
+    kind: 'performance', playerId: player.id, playerName: player.name, isGk: (player.positions.GK ?? 0) > 0,
+    period, competition, seasonIndex: game.season.index, totals: aggregatePerformance(game, player.id, period, competition),
+  }
 }
 
 /** 从玩家权威存档生成安全公开的角色卡名片快照（仅含主属性，不含隐藏属性或性格）。 */
@@ -1031,6 +1062,23 @@ export function buildChatSharedYouth(game: GameState, playerId: string, now = Da
 function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
   if (!raw || typeof raw !== 'object') return false
   const obj = raw as Record<string, unknown>
+  if (obj.kind === 'performance') {
+    const totals = obj.totals as Record<string, unknown> | undefined
+    const finiteNonnegative = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0
+    const basic = ['goals', 'assists', 'shots', 'passes', 'passesCompleted', 'tackles', 'interceptions', 'distance', 'touches', 'yellowCards', 'redCards']
+    const advanced = ['shotsOnTarget', 'xg', 'chancesCreated', 'chancesConverted', 'xa', 'tackleAttempts', 'rating', 'saves', 'goalsConceded', 'claims', 'xgConceded']
+    const cov = totals?.coverage as Record<string, unknown> | undefined
+    const minutes = totals?.metricMinutes as Record<string, unknown> | undefined
+    const rates = ['tackleRate', 'chanceRate', 'saveRate'].map(key => totals?.[key] as Record<string, unknown> | undefined)
+    const delta = totals?.goalsPrevented as Record<string, unknown> | undefined
+    return typeof obj.playerId === 'string' && typeof obj.playerName === 'string' && typeof obj.isGk === 'boolean' &&
+      (obj.period === 'season' || obj.period === 'career') && (obj.competition === 'all' || obj.competition === 'league' || obj.competition === 'cup') &&
+      finiteNonnegative(obj.seasonIndex) && !!totals && ['appearances', 'minutes', 'wins', 'resultsKnown', 'cleanSheets'].every(key => finiteNonnegative(totals[key])) &&
+      [...basic, ...advanced].every(key => totals[key] === null || finiteNonnegative(totals[key])) &&
+      !!cov && advanced.every(key => finiteNonnegative(cov[key])) && !!minutes && finiteNonnegative(minutes.saves) && finiteNonnegative(minutes.goalsConceded) &&
+      rates.every(rate => !!rate && finiteNonnegative(rate.success) && finiteNonnegative(rate.attempts) && finiteNonnegative(rate.matches)) &&
+      !!delta && typeof delta.value === 'number' && Number.isFinite(delta.value) && finiteNonnegative(delta.matches)
+  }
   if (obj.kind === 'card') {
     return (
       typeof obj.cardId === 'string' &&

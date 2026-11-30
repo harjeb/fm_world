@@ -4125,6 +4125,17 @@ document.addEventListener('click', async (event) => {
     case 'chat-send':
       void submitChat()
       break
+    case 'chat-share-performance': {
+      const player = game.roster.find(item => item.id === actionEl.dataset.player)
+      const period = actionEl.dataset.period === 'career' ? 'career' : 'season'
+      const competition = actionEl.dataset.competition === 'league' || actionEl.dataset.competition === 'cup' ? actionEl.dataset.competition : 'all'
+      if (player) {
+        const competitionLabel = competition === 'league' ? '联赛' : competition === 'cup' ? '赛季杯赛' : '全部正式赛'
+        ui.detailPlayerId = null
+        openChatWithShare({ kind: 'performance', playerId: player.id, period, competition, label: `${player.name} · ${period === 'career' ? '生涯' : '本赛季'} · ${competitionLabel}` })
+      }
+      break
+    }
     case 'chat-share-card': {
       const targetCardId = actionEl.dataset.card ?? ''
       const card = cardsOf(game).find((item) => item.id === targetCardId)

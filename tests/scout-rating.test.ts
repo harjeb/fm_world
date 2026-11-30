@@ -5,7 +5,8 @@ import { detailedPositionForSlot } from '../src/game/detailed-positions.ts'
 import { roleFit, rolesForSlot } from '../src/game/data/roles.ts'
 import { attrStorage } from '../src/game/scale.ts'
 import { FIELD_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type DetailedPosition } from '../src/game/types.ts'
-import { positionRelativeRating, preferredPositionRatings, type ScoutSubject } from '../src/game/scout-rating.ts'
+import { leaguePositionSubjects, positionReferences, positionRelativeRating, preferredPositionRatings, preferredRatingsWithReferences, type ScoutSubject } from '../src/game/scout-rating.ts'
+import { createInitialGame } from '../src/game/state.ts'
 
 function player(rating = 60, position: DetailedPosition = 'ST', gk = false): ScoutSubject {
   const attrs = Object.fromEntries([...FIELD_ATTRIBUTES, ...GK_ATTRIBUTES].map(key => [key, attrStorage(key as AttrKey, rating, gk)]))
@@ -80,6 +81,24 @@ describe('position-relative scout ratings', () => {
     expect(positionRelativeRating(next, 'ST', [old])!.stars).toBe(4)
     const legacy = { ...old, detailedPositions: undefined, positions: { ...old.positions, ST: 100 } }
     expect(positionRelativeRating(legacy, 'ST', [old])!.stars).toBe(3)
+  })
+
+  it('uses all and only the current division, including the current roster, and refuses an incomplete snapshot', () => {
+    const game = createInitialGame(782)
+    const [included, excluded] = game.aiTeams
+    game.season.clubIds = ['player', included.id]
+    const pool = leaguePositionSubjects(game)
+    expect(pool).toHaveLength(game.roster.length + included.players.length)
+    expect(pool).toContain(game.roster[0])
+    expect(pool).toContain(included.players[0])
+    expect(pool).not.toContain(excluded.players[0])
+    const refs = positionReferences(pool)
+    for (const subject of [game.roster[0], included.players[0]]) {
+      expect(preferredRatingsWithReferences(subject, refs)).toEqual(preferredPositionRatings(subject, pool))
+    }
+    game.season.clubIds.push('missing-team')
+    expect(leaguePositionSubjects(game)).toEqual([])
+    expect(preferredRatingsWithReferences(game.roster[0], positionReferences(leaguePositionSubjects(game)))).toEqual([])
   })
 
   it('orders playable preferred positions by score rather than relative stars', () => {

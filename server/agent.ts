@@ -22,7 +22,7 @@ import { worldWageBill } from '../src/game/world.ts'
 import { previewContractRenewal } from '../src/game/wages.ts'
 import { detailedPositionForSlot, isDetailedPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visibleScoutReports, type ScoutReport, type ScoutSource, type ScoutTarget, type VisibleScoutReport } from '../src/game/scouting.ts'
-import { preferredPositionRatings } from '../src/game/scout-rating.ts'
+import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
 import { PEAK_STAGES } from '../src/game/data/peak-stages.generated.ts'
@@ -216,14 +216,14 @@ function cardView(card: PlayerCard, game: GameState) {
   }
 }
 
-/** 球探报告只返回服务器已允许公开的字段；完成后附相对本队的明细位置星级。 */
-function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date.now()) {
+/** 球探报告只返回服务器已允许公开的字段；完成后附相对当前联赛的明细位置星级。 */
+function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date.now(), references?: ReturnType<typeof positionReferences>) {
   const full = 'estimatedAttrs' in report && report.estimatedAttrs && 'positions' in report && report.positions ? report as ScoutReport : undefined
-  const positionRatings = full ? preferredPositionRatings({
+  const positionRatings = full ? preferredRatingsWithReferences({
     attrs: full.estimatedAttrs,
     positions: full.positions,
     ...(full.detailedPositions ? { detailedPositions: full.detailedPositions } : {}),
-  }, game.roster).map(rating => ({
+  }, references ?? positionReferences(leaguePositionSubjects(game))).map(rating => ({
     position: rating.position,
     role: rating.role,
     roleLabel: ROLES[rating.role].label,
@@ -697,7 +697,11 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     trainingPointTiers: TRAINING_POINT_TIERS,
     seasonCups: game.world?.seasonCups ?? null,
     scouting: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS },
-    scoutReports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now)),
+    scoutReports: (() => {
+      const reports = visibleScoutReports(game, now)
+      const references = reports.some(report => 'estimatedAttrs' in report && report.estimatedAttrs) ? positionReferences(leaguePositionSubjects(game)) : {}
+      return reports.map(report => scoutReportView(report, game, now, references))
+    })(),
     honors: {
       trophies: (game.pve?.trophies ?? []).map(trophy => ({ ...trophy })),
       cupCeilingBonus: cupCeilingBonus(game),
@@ -1222,11 +1226,14 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       return { ok: true, result: { report, trainingPoints: game.trainingPoints ?? 0, balance: economyOf(game).balance } }
     }
     case 'get_scout_reports': {
-      return { ok: true, result: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now)) } }
+      const references = positionReferences(leaguePositionSubjects(game))
+      return { ok: true, result: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
     }
     case 'delete_scout_report': {
       const result = deleteScoutReport(game, body.reportId, now)
-      return result.ok ? { ok: true, result: { ...result, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now)) } } : result
+      if (!result.ok) return result
+      const references = positionReferences(leaguePositionSubjects(game))
+      return { ok: true, result: { ...result, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
     }
     case 'preview_training': {
       const playerId = text(body.playerId)

@@ -14,6 +14,7 @@ import { peakSkillForStage } from '../../game/data/peak-skills.ts'
 import { SQUAD_LIMIT } from '../../game/market.ts'
 import { legendRecordOf } from '../../game/pve.ts'
 import { legendSkillForTeam } from '../../game/data/legend-skills.ts'
+import { skillCategory } from '../../game/data/skills.ts'
 import { SKILLS } from '../../game/data/skills.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
@@ -137,7 +138,7 @@ function renderLegend(): string {
       const drop = legendSkillForTeam(def.id)
       const statusClass = record.won > 0 ? 'legend-row-won' : record.drawn > 0 ? 'legend-row-drawn' : ''
       const statusTag = record.won > 0 ? tag('已击败', 'good') : record.drawn > 0 ? tag('已打平', 'gold') : ''
-      return `<tr${statusClass ? ` class="${statusClass}"` : ''}><td>${tag(def.tier, def.tier === 'S+' ? 'gold' : '')} ${pveTeamButton(`legend:${def.id}`, def.club)}<details><summary>历史注解</summary>${esc(def.note)}</details></td><td>${def.season}</td><td>${esc(def.coach)}</td><td class="num strong">${Math.round(lineupRating(team.players, team.lineup))}</td><td>${esc(coreNames(team))}</td><td>${drop ? tag(esc(drop.name), 'skill-rainbow') : '—'}</td><td>${statusTag ? `${statusTag} ` : ''}${record.played ? `${record.won}胜 ${record.drawn}平 ${record.lost}负 · ${record.goals}:${record.conceded}` : '尚未挑战'}</td><td><button class="btn small" data-action="start-legend-challenge" data-team="${def.id}" ${startDisabled ? 'disabled' : ''}>${quota.remaining <= 0 ? '次数已用完' : '开战'}</button></td></tr>`
+      return `<tr${statusClass ? ` class="${statusClass}"` : ''}><td>${tag(def.tier, def.tier === 'S+' ? 'gold' : '')} ${pveTeamButton(`legend:${def.id}`, def.club)}<details><summary>历史注解</summary>${esc(def.note)}</details></td><td>${def.season}</td><td>${esc(def.coach)}</td><td class="num strong">${Math.round(lineupRating(team.players, team.lineup))}</td><td>${esc(coreNames(team))}</td><td>${drop ? `${tag(esc(drop.name), 'skill-rainbow')} ${tag(skillCategory(drop.id) === 'auxiliary' ? '辅助' : '主技能')}` : '—'}</td><td>${statusTag ? `${statusTag} ` : ''}${record.played ? `${record.won}胜 ${record.drawn}平 ${record.lost}负 · ${record.goals}:${record.conceded}` : '尚未挑战'}</td><td><button class="btn small" data-action="start-legend-challenge" data-team="${def.id}" ${startDisabled ? 'disabled' : ''}>${quota.remaining <= 0 ? '次数已用完' : '开战'}</button></td></tr>`
     }).join('')}</tbody></table></div>` : '<p class="muted pad">没有符合条件的球队，请修改筛选。</p>', { flush: true })}
     ${legendBooksPanel()}
     ${recordsPanel(game.challengeHistory.filter((record) => record.mode === 'legend'), '传奇战报')}`

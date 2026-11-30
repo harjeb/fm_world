@@ -281,7 +281,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     clubId: z.string().optional().describe('source=club 或 transfer 时必填，来自 get_world 的 clubs[].id'),
   }, (args) => action('start_scouting', args))
 
-  register('get_scout_reports', '读取球探报告', '读取进行中和已完成的球探报告；已完成报告附相对本队的明细位置星级。', {}, () => action('get_scout_reports', {}))
+  register('get_scout_reports', '读取球探报告', '读取进行中和已完成的球探报告；已完成报告附相对当前联赛的明细位置星级。', {}, () => action('get_scout_reports', {}))
 
   register('delete_scout_report', '删除球探报告', '删除已完成的球探报告，不退费。', {
     reportId: z.string().min(1),
@@ -421,11 +421,12 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     z.object({ kind: z.literal('honors') }),
     z.object({ kind: z.literal('achievement'), achievementId: z.string().min(1).max(80) }),
     z.object({ kind: z.literal('youth'), playerId: z.string().min(1).max(80) }),
+    z.object({ kind: z.literal('performance'), playerId: z.string().min(1).max(80), period: z.enum(['season', 'career']), competition: z.enum(['all', 'league', 'cup']) }),
   ])
 
   register('send_chat', '发送全服聊天或分享卡片', '支持 @球队名 和 @小助手；可附战报、首发或战术卡请小助手分析，回复异步进入聊天记录。分享内容从账号存档提取公开数据，受发言间隔限制。', {
     text: z.string().max(200).optional().describe('聊天文字（最多 200 字）；不传 share 时必填非空，传 share 时可省略自动配默认文案'),
-    share: chatShareSchema.optional().describe('可分享角色卡、战报、进球、设施、单本技能书、书库、战术、首发、荣誉、单项成就或在营青训球员'),
+    share: chatShareSchema.optional().describe('可分享角色卡、球员数据、战报、进球、设施、单本技能书、书库、战术、首发、荣誉、单项成就或在营青训球员'),
   }, (args) => action('send_chat', args))
 
   register('rename_club', '俱乐部改名', '联机时修改俱乐部名字：最多 8 个字，不能和全服已有球队（AI 球队或其他教练的球队）重名；比赛进行中不能改。', {

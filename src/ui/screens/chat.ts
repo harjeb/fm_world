@@ -16,6 +16,7 @@ import {
   type ChatSharedHonors,
   type ChatSharedLineup,
   type ChatSharedMatch,
+  type ChatSharedPerformance,
   type ChatSharedTactics,
   type ChatSharedYouth,
 } from '../../game/chat.ts'
@@ -45,6 +46,7 @@ import {
   playerPortrait,
   posBadge,
   primaryPosition,
+  skillGroups,
   skillTag,
   styledClubName,
   tag,
@@ -92,6 +94,7 @@ function pendingKindLabel(kind: ChatShareRequest['kind']): string {
     case 'honors': return '俱乐部荣誉'
     case 'achievement': return '成就'
     case 'youth': return '青训小妖'
+    case 'performance': return '球员数据'
   }
 }
 
@@ -350,6 +353,20 @@ function renderYouthEmbed(msgId: string, shared: ChatSharedYouth): string {
   </button>`
 }
 
+const performancePeriodLabel = (share: ChatSharedPerformance): string => share.period === 'season' ? `第 ${share.seasonIndex} 赛季` : '生涯'
+const performanceCompetitionLabel = (share: ChatSharedPerformance): string => share.competition === 'league' ? '联赛' : share.competition === 'cup' ? '赛季杯赛' : '全部正式赛'
+const performanceValue = (value: number | null, digits = 0): string => value === null || !Number.isFinite(value) ? '—' : value.toFixed(digits)
+
+function renderPerformanceEmbed(msgId: string, shared: ChatSharedPerformance): string {
+  const t = shared.totals
+  const values = shared.isGk ? `扑救 ${performanceValue(t.saves)} · 失球 ${performanceValue(t.goalsConceded)}` : `进球 ${performanceValue(t.goals)} · 助攻 ${performanceValue(t.assists)}`
+  return `<button type="button" class="chat-embed" data-action="chat-preview-msg" data-msg-id="${esc(msgId)}" aria-label="查看 ${esc(shared.playerName)} 的球员数据">
+    <div class="chat-embed-card-top"><div class="chat-embed-card-main"><div class="chat-embed-card-name"><b>${esc(shared.playerName)}</b>${tag('球员数据', 'info')}</div>
+    <div class="chat-embed-card-sub">${esc(performancePeriodLabel(shared))} · ${esc(performanceCompetitionLabel(shared))}</div></div></div>
+    <div class="chat-embed-foot"><span>出场 ${t.appearances} · ${esc(values)}</span><span class="chat-embed-cta">查看数据 ${icon('right', 11)}</span></div>
+  </button>`
+}
+
 function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
   switch (share.kind) {
     case 'card': return renderCardEmbed(msgId, share)
@@ -363,6 +380,7 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
     case 'honors': return renderHonorsEmbed(msgId, share)
     case 'achievement': return renderAchievementEmbed(msgId, share)
     case 'youth': return renderYouthEmbed(msgId, share)
+    case 'performance': return renderPerformanceEmbed(msgId, share)
   }
 }
 
@@ -565,9 +583,6 @@ function renderSharedCardModalBody(msg: ChatMessage, card: ChatSharedCard): stri
     .sort((a, b) => (card.positions[b] ?? 0) - (card.positions[a] ?? 0))
     .map((p) => `<span class="tag">${esc(positionLabel(p))} ${Math.round(card.positions[p])}</span>`)
     .join('')
-  const skillsHtml = card.skills.length
-    ? card.skills.map((s) => skillTag({ skillTiers: card.skillTiers }, s)).join('')
-    : '<span class="muted small">未装备实战技能</span>'
   const attrRows = keys.map((k) => {
     const val = Math.round(card.attrs[k] ?? 0)
     const pct = Math.max(4, Math.min(100, (val / 1500) * 100))
@@ -606,7 +621,7 @@ function renderSharedCardModalBody(msg: ChatMessage, card: ChatSharedCard): stri
     </div>` : ''}
     <div class="share-card-sec">
       <h3>实战技能 <small class="muted">（悬停查看效果）</small></h3>
-      <div class="tag-row">${skillsHtml}</div>
+      ${skillGroups(card)}
     </div>`
 }
 
@@ -909,6 +924,38 @@ function renderSharedYouthModalBody(msg: ChatMessage, shared: ChatSharedYouth): 
     </div>`
 }
 
+function renderSharedPerformanceModalBody(msg: ChatMessage, shared: ChatSharedPerformance): string {
+  const t = shared.totals
+  const count = (value: number | null, label: string, coverage?: number, digits = 0): [string, string] => [
+    coverage === undefined ? label : `${label}（${coverage}/${t.appearances} 场）`, performanceValue(value, digits),
+  ]
+  const pct = (success: number | null, attempts: number | null): string => success === null || attempts === null || attempts <= 0 || success > attempts ? '—' : `${Math.round(success / attempts * 100)}%`
+  const per90 = (value: number | null, minutes: number): string => value === null || minutes <= 0 ? '—' : performanceValue(value / minutes * 90, 2)
+  const rows: [string, string][] = [
+    ['出场', String(t.appearances)], ['出场时间', `${performanceValue(t.minutes)} 分钟`], ['胜场 / 已知赛果', `${t.wins} / ${t.resultsKnown}`], ['胜率（已知赛果）', pct(t.wins, t.resultsKnown)],
+    ...(shared.isGk ? [
+      count(t.saves, '扑救', t.coverage.saves), [`扑救 / 90（${t.coverage.saves}/${t.appearances} 场）`, per90(t.saves, t.metricMinutes.saves)] as [string, string],
+      count(t.goalsConceded, '失球', t.coverage.goalsConceded), [`失球 / 90（${t.coverage.goalsConceded}/${t.appearances} 场）`, per90(t.goalsConceded, t.metricMinutes.goalsConceded)] as [string, string],
+      count(t.coverage.goalsConceded ? t.cleanSheets : null, '零封', t.coverage.goalsConceded), [`零封率（${t.coverage.goalsConceded}/${t.appearances} 场）`, pct(t.coverage.goalsConceded ? t.cleanSheets : null, t.coverage.goalsConceded)] as [string, string],
+      [`扑救成功率（${t.saveRate.matches}/${t.appearances} 场）`, pct(t.saveRate.success, t.saveRate.attempts)] as [string, string],
+      count(t.claims, '出击摘球', t.coverage.claims), count(t.xgConceded, '面对预期失球', t.coverage.xgConceded, 2),
+      count(t.goalsPrevented.matches ? t.goalsPrevented.value : null, '阻止失球', t.goalsPrevented.matches, 2),
+    ] : [
+      count(t.goals, '进球'), ['进球 / 90', per90(t.goals, t.minutes)] as [string, string], count(t.assists, '助攻'), ['助攻 / 90', per90(t.assists, t.minutes)] as [string, string],
+      count(t.shots, '射门'), ['射门 / 90', per90(t.shots, t.minutes)] as [string, string], count(t.shotsOnTarget, '射正', t.coverage.shotsOnTarget), count(t.xg, '预期进球', t.coverage.xg, 2),
+      count(t.chancesCreated, '创造机会', t.coverage.chancesCreated), count(t.chancesConverted, '创造机会转化', t.coverage.chancesConverted), count(t.xa, '预期助攻', t.coverage.xa, 2),
+      [`机会转化率（${t.chanceRate.matches}/${t.appearances} 场）`, pct(t.chanceRate.success, t.chanceRate.attempts)] as [string, string],
+    ]),
+    count(t.passes, '传球'), count(t.passesCompleted, '成功传球'), ['成功传球 / 90', per90(t.passesCompleted, t.minutes)], ['传球成功率', pct(t.passesCompleted, t.passes)],
+    count(t.tackles, '抢断'), count(t.tackleAttempts, '抢断尝试', t.coverage.tackleAttempts), [`抢断成功率（${t.tackleRate.matches}/${t.appearances} 场）`, pct(t.tackleRate.success, t.tackleRate.attempts)],
+    count(t.interceptions, '拦截'), ['拦截 / 90', per90(t.interceptions, t.minutes)], count(t.touches, '触球'), count(t.distance, '跑动距离（米）'), ['跑动距离 / 90（米）', per90(t.distance, t.minutes)], count(t.yellowCards, '黄牌'), count(t.redCards, '红牌'),
+    count(t.rating !== null && t.coverage.rating ? t.rating / t.coverage.rating : null, '平均评分', t.coverage.rating, 1),
+  ]
+  return `<div class="share-modal-head"><div class="share-modal-title"><h1>${esc(shared.playerName)} <small>球员数据</small></h1><p class="hint">${esc(msg.clubName)} · @${esc(msg.username)} · ${esc(performancePeriodLabel(shared))} · ${esc(performanceCompetitionLabel(shared))}</p></div></div>
+    <div class="share-card-sec"><h3>正式赛事数据</h3><dl class="facts">${rows.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></div>
+    <p class="hint">仅统计分享时已保存的联赛与赛季杯赛战报；未收录的场次不计入。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次；— 表示无法计算。该卡片为分享时快照，不会自动更新。</p>`
+}
+
 function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatSharedGoalClip>): string {
   switch (share.kind) {
     case 'card': return `${share.playerName} 角色卡名片`
@@ -921,6 +968,7 @@ function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatShare
     case 'honors': return `${msg.clubName} 俱乐部荣誉`
     case 'achievement': return `${share.title} 成就详情`
     case 'youth': return `${share.playerName} 青训小妖名片`
+    case 'performance': return `${share.playerName} 球员数据`
   }
 }
 
@@ -956,6 +1004,7 @@ export function renderChatShareModal(): string {
     case 'honors': content = renderSharedHonorsModalBody(msg, share); break
     case 'achievement': content = renderSharedAchievementModalBody(msg, share); break
     case 'youth': content = renderSharedYouthModalBody(msg, share); break
+    case 'performance': content = renderSharedPerformanceModalBody(msg, share); break
   }
   return `<div class="overlay chat-share-overlay" data-action="chat-preview-close">
     <div class="modal share-preview-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(modalLabelOf(msg, share))}">

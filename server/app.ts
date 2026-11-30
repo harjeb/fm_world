@@ -128,6 +128,7 @@ import {
   DEFAULT_HONORS_SHARE_TEXT,
   DEFAULT_LINEUP_SHARE_TEXT,
   DEFAULT_MATCH_SHARE_TEXT,
+  DEFAULT_PERFORMANCE_SHARE_TEXT,
   DEFAULT_TACTICS_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
   buildChatSharedAchievement,
@@ -139,6 +140,7 @@ import {
   buildChatSharedHonors,
   buildChatSharedLineup,
   buildChatSharedMatch,
+  buildChatSharedPerformance,
   buildChatSharedTactics,
   buildChatSharedYouth,
   isValidChatMessage,
@@ -2544,6 +2546,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!built) return { ok: false, error: '找不到这粒进球记录，可能该场没有进球明细或索引超出范围', status: 400 }
       share = built
       fallbackText = DEFAULT_GOAL_SHARE_TEXT
+    } else if (parsedShare?.kind === 'performance') {
+      if (!account.game?.roster.some(player => player.id === parsedShare.playerId)) {
+        return { ok: false, error: '只能分享本队球员数据，请先确认存档已同步', status: 400 }
+      }
+      // 对仍有权威任务的比赛核验已公布与教练归属；旧存档没有任务时只使用已保存摘要。
+      const records = (items: GameState['matchHistory']) => items.flatMap(record => {
+        if (!(record.isLeague || (record.mode === 'cup' && record.cupId?.startsWith('season-')))) return []
+        if (parsedShare.period === 'season' && (record.seasonIndex ?? 1) !== account.game.season.index) return []
+        if (parsedShare.competition === 'league' && !record.isLeague) return []
+        if (parsedShare.competition === 'cup' && record.isLeague) return []
+        if (!matchQueue.entries.has(record.id)) return [record]
+        const verified = publishedAccountMatchRecord(account, record)
+        return verified ? [slimMatchRecord(verified, ownedClubId(account))] : []
+      })
+      const source = { ...account.game, matchHistory: records(account.game.matchHistory ?? []), challengeHistory: records(account.game.challengeHistory ?? []) }
+      const built = buildChatSharedPerformance(source, parsedShare.playerId, parsedShare.period, parsedShare.competition)
+      if (!built) return { ok: false, error: '找不到这位球员，请先确认存档已同步', status: 400 }
+      share = built
+      fallbackText = DEFAULT_PERFORMANCE_SHARE_TEXT
     } else if (parsedShare?.kind === 'facilities') {
       if (!account.game) return { ok: false, error: '存档尚未同步，无法分享俱乐部设施', status: 400 }
       share = buildChatSharedFacilities(account.game)

@@ -1,124 +1,15 @@
-import type { GameState, MatchRecord, Player, PlayerMatchStats } from '../../game/types.ts'
-import { isOfficialPlayerStatRecord, matchKeeperConceded } from '../../game/player-stats.ts'
+import type { Player } from '../../game/types.ts'
+import { aggregatePerformance, averageRating, type PerformanceCompetition, type PerformancePeriod, type PerformanceTotals } from '../../game/player-performance.ts'
+export { aggregatePerformance, averageRating } from '../../game/player-performance.ts'
+export type { AdvancedMetric, PerformanceCompetition, PerformancePeriod, PerformanceTotals } from '../../game/player-performance.ts'
 import { game } from '../state.ts'
 import { esc } from '../format.ts'
 
-export type PerformanceCompetition = 'all' | 'league' | 'cup'
-export type PerformancePeriod = 'season' | 'career'
-
-type Metric = 'goals' | 'assists' | 'shots' | 'passes' | 'passesCompleted' | 'tackles' | 'interceptions' | 'distance' | 'touches' | 'yellowCards' | 'redCards'
-const metrics: Metric[] = ['goals', 'assists', 'shots', 'passes', 'passesCompleted', 'tackles', 'interceptions', 'distance', 'touches', 'yellowCards', 'redCards']
-export type AdvancedMetric = 'shotsOnTarget' | 'xg' | 'chancesCreated' | 'chancesConverted' | 'xa' | 'tackleAttempts' | 'rating' | 'saves' | 'goalsConceded' | 'claims' | 'xgConceded'
-const directAdvancedMetrics: Exclude<AdvancedMetric, 'goalsConceded'>[] = ['shotsOnTarget', 'xg', 'chancesCreated', 'chancesConverted', 'xa', 'tackleAttempts', 'rating', 'saves', 'claims', 'xgConceded']
-const advancedMetrics: AdvancedMetric[] = [...directAdvancedMetrics, 'goalsConceded']
-type RateTotals = { success: number; attempts: number; matches: number }
-type DeltaTotals = { value: number; matches: number }
-export type PerformanceTotals = {
-  appearances: number
-  minutes: number
-  wins: number
-  resultsKnown: number
-  cleanSheets: number
-  coverage: Record<AdvancedMetric, number>
-  metricMinutes: { saves: number; goalsConceded: number }
-  tackleRate: RateTotals
-  chanceRate: RateTotals
-  saveRate: RateTotals
-  goalsPrevented: DeltaTotals
-} & Record<Metric | AdvancedMetric, number | null>
 const competitions: { id: PerformanceCompetition; label: string }[] = [
   { id: 'all', label: '全部正式赛' },
   { id: 'league', label: '联赛' },
   { id: 'cup', label: '赛季杯赛' },
 ]
-
-function category(record: MatchRecord): PerformanceCompetition {
-  return record.isLeague ? 'league' : 'cup'
-}
-function belongs(stats: PlayerMatchStats, id: string): boolean {
-  if (stats.sourceId != null) return stats.sourceId === id
-  // Engine IDs may have a side prefix; source IDs themselves can contain colons.
-  return stats.playerId === id || stats.playerId.slice(stats.playerId.indexOf(':') + 1) === id
-}
-function valid(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
-/** Basic totals require complete history. New metrics use only recorded appearances and expose coverage. */
-export function aggregatePerformance(state: Pick<GameState, 'matchHistory' | 'challengeHistory' | 'season'>, playerId: string, period: PerformancePeriod, competition: PerformanceCompetition): PerformanceTotals {
-  const totals = {
-    appearances: 0,
-    minutes: 0,
-    wins: 0,
-    resultsKnown: 0,
-    cleanSheets: 0,
-    ...Object.fromEntries(metrics.map(key => [key, 0])),
-    ...Object.fromEntries(advancedMetrics.map(key => [key, null])),
-    coverage: Object.fromEntries(advancedMetrics.map(key => [key, 0])),
-    metricMinutes: { saves: 0, goalsConceded: 0 },
-    tackleRate: { success: 0, attempts: 0, matches: 0 },
-    chanceRate: { success: 0, attempts: 0, matches: 0 },
-    saveRate: { success: 0, attempts: 0, matches: 0 },
-    goalsPrevented: { value: 0, matches: 0 },
-  } as PerformanceTotals
-  const seen = new Set<string>()
-  for (const record of [...(state.matchHistory ?? []), ...(state.challengeHistory ?? [])]) {
-    if (!isOfficialPlayerStatRecord(record)) continue
-    if (period === 'season' && (record.seasonIndex ?? 1) !== state.season.index) continue
-    if (competition !== 'all' && category(record) !== competition) continue
-    if (record.id && seen.has(record.id)) continue
-    const stats = (record.playerStats ?? []).find(row => belongs(row, playerId) && valid(row.minutes) && row.minutes > 0)
-    if (!stats) continue
-    if (record.id) seen.add(record.id)
-    totals.appearances++
-    totals.minutes += stats.minutes
-    if ((stats.side === 'home' || stats.side === 'away') && valid(record.score?.home) && valid(record.score?.away)) {
-      totals.resultsKnown++
-      if (record.score[stats.side] > record.score[stats.side === 'home' ? 'away' : 'home']) totals.wins++
-    }
-    for (const key of metrics) {
-      // 两代引擎从初版起只在领牌时写入字段；缺省表示零，不能误当成旧数据缺失。
-      const value = key === 'yellowCards' || key === 'redCards' ? stats[key] ?? 0 : stats[key]
-      if (!valid(value)) totals[key] = null
-      else if (totals[key] !== null) totals[key] += value
-    }
-    for (const key of directAdvancedMetrics) {
-      const value = stats[key]
-      if (!valid(value) || (key === 'rating' && (value < 1 || value > 10))) continue
-      totals[key] = (totals[key] ?? 0) + value
-      totals.coverage[key]++
-    }
-    if (valid(stats.saves)) totals.metricMinutes.saves += stats.minutes
-    const { conceded, cleanSheet } = matchKeeperConceded(record, stats)
-    if (conceded !== null) {
-      totals.goalsConceded = (totals.goalsConceded ?? 0) + conceded
-      totals.coverage.goalsConceded++
-      totals.metricMinutes.goalsConceded += stats.minutes
-      if (cleanSheet) totals.cleanSheets++
-    }
-    if (valid(stats.saves) && conceded !== null) {
-      totals.saveRate.success += stats.saves
-      totals.saveRate.attempts += stats.saves + conceded
-      totals.saveRate.matches++
-    }
-    if (valid(stats.xgConceded) && conceded !== null) {
-      totals.goalsPrevented.value += stats.xgConceded - conceded
-      totals.goalsPrevented.matches++
-    }
-    if (valid(stats.tackles) && valid(stats.tackleAttempts) && stats.tackles <= stats.tackleAttempts) {
-      totals.tackleRate.success += stats.tackles
-      totals.tackleRate.attempts += stats.tackleAttempts
-      totals.tackleRate.matches++
-    }
-    if (valid(stats.chancesCreated) && valid(stats.chancesConverted) && stats.chancesConverted <= stats.chancesCreated) {
-      totals.chanceRate.success += stats.chancesConverted
-      totals.chanceRate.attempts += stats.chancesCreated
-      totals.chanceRate.matches++
-    }
-  }
-  if (!totals.appearances) for (const key of metrics) totals[key] = null
-  return totals
-}
 
 const number = (value: number | null, digits = 0): string => value === null || !Number.isFinite(value) ? '—' : value.toFixed(digits)
 const signedNumber = (value: number | null, digits = 2): string => {
@@ -130,8 +21,9 @@ const ratio = (numerator: number | null, denominator: number | null, scale: numb
   numerator === null || denominator === null || denominator <= 0 || numerator < 0 || numerator > denominator && scale === 100 ? '—' : `${number(numerator / denominator * scale, digits)}${suffix}`
 const per90 = (value: number | null, minutes: number): string => ratio(value, minutes, 90, 2)
 const percent = (value: number | null, total: number | null): string => ratio(value, total, 100, 0, '%')
-export const averageRating = (total: PerformanceTotals): number | null => total.rating !== null && total.coverage.rating > 0 ? total.rating / total.coverage.rating : null
 const coverage = (matches: number, appearances: number): string => `（${matches}/${appearances} 场）`
+const shareButton = (player: Player, period: PerformancePeriod, competition: PerformanceCompetition): string => game.roster.some(item => item.id === player.id)
+  ? `<button type="button" class="btn small pp-share" data-action="chat-share-performance" data-player="${esc(player.id)}" data-period="${period}" data-competition="${competition}">发送数据到聊天</button>` : ''
 const item = (label: string, value: string): string => `<div class="pp-item"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`
 const block = (title: string, accent: string, primary: string, label: string, details: string, ringLabel: string, numerator: number | null, denominator: number | null): string => {
   const ratioValue = numerator !== null && denominator !== null && denominator > 0 && numerator >= 0 && numerator <= denominator ? numerator / denominator : null
@@ -152,7 +44,7 @@ function renderKeeperPerformance(player: Player, period: PerformancePeriod, comp
   const prevented = total.goalsPrevented.matches > 0 ? signedNumber(total.goalsPrevented.value, 2) : '—'
   return `<section class="player-performance" aria-label="${esc(player.name)}的比赛表现">
     <header class="pp-header"><div><span class="pp-eyebrow">GOALKEEPER PERFORMANCE</span><h2>${esc(player.name)} · 比赛表现</h2></div><div class="pp-toggle" aria-label="统计时段">${(['season', 'career'] as const).map(p => `<button type="button" data-performance-period="${p}" aria-pressed="${p === period}" class="${p === period ? 'is-active' : ''}">${p === 'season' ? '本赛季' : '生涯'}</button>`).join('')}</div></header>
-    <p class="pp-note">仅统计正式赛事（联赛与赛季杯赛）的已保存战报和实际出场，不计入挑战数据；未收录场次不计入，无法计算时显示 —。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次。零封指单场出场不少于 60 分钟且未失球；扑救成功率 = 扑救 ÷ (扑救 + 失球)；阻止失球 = 面对预期失球 − 实际失球（正值代表扑救表现优于预期）；出击摘球指主动出击没收传中或高空球。评分为依据扑救、传球和红黄牌计算的游戏估算。胜场按常规比分计算。</p>
+    ${shareButton(player, period, competition)}<p class="pp-note">仅统计正式赛事（联赛与赛季杯赛）的已保存战报和实际出场，不计入挑战数据；未收录场次不计入，无法计算时显示 —。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次。零封指单场出场不少于 60 分钟且未失球；扑救成功率 = 扑救 ÷ (扑救 + 失球)；阻止失球 = 面对预期失球 − 实际失球（正值代表扑救表现优于预期）；出击摘球指主动出击没收传中或高空球。评分为依据扑救、传球和红黄牌计算的游戏估算。胜场按常规比分计算。</p>
     <div class="pp-table-wrap"><table class="pp-table"><thead><tr><th scope="col">比赛</th><th scope="col">出场</th><th scope="col">扑救</th><th scope="col">失球</th><th scope="col">零封</th><th scope="col">扑救成功率</th><th scope="col">黄 / 红牌</th><th scope="col">传球成功率</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="pp-summary"><h3>门将赛事数据 <span>${esc(competitions.find(c => c.id === competition)?.label ?? '')}</span></h3><div class="pp-summary-grid">${item('出场', number(total.appearances))}${item('胜场 / 已知赛果', `${total.wins} / ${total.resultsKnown}`)}${item('出场时间', `${number(total.minutes)} 分钟`)}${item(`零封${coverage(total.coverage.goalsConceded, total.appearances)}`, cleanCount)}${item('触球', number(total.touches))}</div></div>
     <div class="pp-analytics">
@@ -174,7 +66,7 @@ export function renderPlayerPerformance(player: Player, period: PerformancePerio
   }).join('')
   return `<section class="player-performance" aria-label="${esc(player.name)}的比赛表现">
     <header class="pp-header"><div><span class="pp-eyebrow">PLAYER PERFORMANCE</span><h2>${esc(player.name)} · 比赛表现</h2></div><div class="pp-toggle" aria-label="统计时段">${(['season', 'career'] as const).map(p => `<button type="button" data-performance-period="${p}" aria-pressed="${p === period}" class="${p === period ? 'is-active' : ''}">${p === 'season' ? '本赛季' : '生涯'}</button>`).join('')}</div></header>
-    <p class="pp-note">仅统计正式赛事（联赛与赛季杯赛）的已保存战报和实际出场，不计入挑战数据；未收录场次不计入，无法计算时显示 —。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次。创造机会指直接创造队友射门的传球，预期助攻为这些射门的 xG 之和；抢断尝试含上抢犯规。评分为依据进球、助攻、射正、传球、防守、扑救和红黄牌计算的游戏估算。胜场按常规比分计算。</p>
+    ${shareButton(player, period, activeCompetition)}<p class="pp-note">仅统计正式赛事（联赛与赛季杯赛）的已保存战报和实际出场，不计入挑战数据；未收录场次不计入，无法计算时显示 —。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次。创造机会指直接创造队友射门的传球，预期助攻为这些射门的 xG 之和；抢断尝试含上抢犯规。评分为依据进球、助攻、射正、传球、防守、扑救和红黄牌计算的游戏估算。胜场按常规比分计算。</p>
     <div class="pp-table-wrap"><table class="pp-table"><thead><tr><th scope="col">比赛</th><th scope="col">出场</th><th scope="col">进球</th><th scope="col">助攻</th><th scope="col">射门</th><th scope="col">黄牌</th><th scope="col">红牌</th><th scope="col">传球成功率</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="pp-summary"><h3>赛事数据 <span>${esc(competitions.find(c => c.id === activeCompetition)?.label ?? '')}</span></h3><div class="pp-summary-grid">${item('出场', number(total.appearances))}${item('胜场 / 已知赛果', `${total.wins} / ${total.resultsKnown}`)}${item('出场时间', `${number(total.minutes)} 分钟`)}${item('触球', number(total.touches))}${item('跑动距离 / 90（米）', per90(total.distance, total.minutes))}</div></div>
     <div class="pp-analytics">

@@ -19,7 +19,7 @@ describe('球探 UI', () => {
     const redacted = visibleScoutReports(game, 100)[0]
     expect(renderScoutReport(redacted, game.roster, report.readyAt + 1)).toContain('等待报告刷新')
     const done = renderScoutReport(report, game.roster, report.readyAt)
-    expect(done).toContain('估计属性有随机误差'); expect(done).toContain('相对本队'); expect(done).toContain(report.snapshotLabel)
+    expect(done).toContain('估计属性有随机误差'); expect(done).toContain('相对当前联赛'); expect(done).toContain(report.snapshotLabel)
   })
   it('控件按目标隔离，面板保留离开市场的报告', () => {
     const game = createInitialGame(123); economyOf(game).balance = 100000; setGame(game)

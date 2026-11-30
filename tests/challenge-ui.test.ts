@@ -109,7 +109,9 @@ describe('挑战页面', () => {
       ui.legendEra = 'ALL'
       const html = renderChallenge()
       expect(html).toContain('掉落技能书')
-      expect(html).toContain('<td><span class="tag skill-rainbow"><span class="skill-label">训练狂人</span></span></td>')
+      expect(html).toContain('<td><span class="tag skill-rainbow"><span class="skill-label">训练狂人</span></span> <span class="tag ">主技能</span></td>')
+      ui.legendSearch = '凯尔特人'
+      expect(renderChallenge()).toContain('<span class="skill-label">呼吸法</span></span> <span class="tag ">辅助</span>')
       expect(html).toContain('技能书库存')
       expect(html).toContain('class="book-shelf"')
       expect(html).toContain('class="book-card tier-rainbow"')

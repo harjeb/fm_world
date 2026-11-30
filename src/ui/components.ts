@@ -341,7 +341,8 @@ export function traitLabel(id: TraitId, asTag = false): string {
 export function skillGroups(player: Pick<Player, 'skills' | 'skillTiers'>): string {
   return (['main', 'auxiliary'] as const).map((category) => {
     const skills = player.skills.filter((skill) => skillCategory(skill) === category)
-    return `<div class="skill-group"><span class="skill-title">${category === 'main' ? '主技能' : '辅助技能'} ${skills.length}/${skillCapacity(category)}</span><div class="tag-row">${skills.map((skill) => skillTag(player, skill)).join('') || '<span class="muted small">无</span>'}</div></div>`
+    const overflow = skills.length > skillCapacity(category)
+    return `<div class="skill-group"><span class="skill-title">${category === 'main' ? '主技能' : '辅助技能'} ${skills.length}/${skillCapacity(category)}</span><div class="tag-row">${skills.map((skill) => skillTag(player, skill)).join('') || '<span class="muted small">无</span>'}</div>${overflow ? '<p class="hint">原有技能全部保留；槽位已满，新技能需替换同类技能。</p>' : ''}</div>`
   }).join('')
 }
 

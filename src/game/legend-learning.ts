@@ -85,24 +85,34 @@ export function bookRequirementText(book: { id: SkillBookId; tier: LegendBookTie
     .join(' + ')
 }
 
-export function canUseBookOnPlayer(player: Pick<Player, 'positions' | 'skills' | 'skillTiers'>, book: LegendBook): { ok: boolean; reason?: string } {
+export function canUseBookOnPlayer(player: Pick<Player, 'positions' | 'skills' | 'skillTiers'>, book: LegendBook, replace?: SkillId): { ok: boolean; reason?: string } {
   if (!bookScopeMatches(player, book)) return { ok: false, reason: '位置不匹配' }
   if (isPassiveTrainingBook(book.id)) return { ok: true }
   const current = player.skills.includes(book.id) ? (player.skillTiers?.[book.id] ?? 'silver') : null
   if (current && RANK[current] >= RANK[book.tier]) return { ok: false, reason: '已经掌握同等或更高档位' }
-  if (!current && !canLearnSkill(player.skills, book.id)) {
-    return { ok: false, reason: skillCategory(book.id) === 'auxiliary' ? '辅助技能槽已满（2/2）' : '主技能槽已满（4/4）' }
+  const category = skillCategory(book.id)
+  if (replace !== undefined && (current || !player.skills.includes(replace) || skillCategory(replace) !== category || canLearnSkill(player.skills, book.id))) {
+    return { ok: false, reason: '只能在技能槽已满时替换同类别技能' }
+  }
+  if (!current && !canLearnSkill(player.skills, book.id) && !replace) {
+    const count = player.skills.filter(id => skillCategory(id) === category).length
+    return { ok: false, reason: category === 'auxiliary' ? `辅助技能槽已满（${count}/2）` : `主技能槽已满（${count}/4）` }
   }
   return { ok: true }
 }
 
 /** 学会书上的技能；书本身不在这里扣除。 */
-export function grantBookSkill(session: TrainingSession, book: LegendBook): { ok: boolean; upgraded: boolean; reason?: string } {
+export function grantBookSkill(session: TrainingSession, book: LegendBook, replace?: SkillId): { ok: boolean; upgraded: boolean; reason?: string } {
   if (isPassiveTrainingBook(book.id)) return { ok: false, upgraded: false, reason: '被动技能书带入书槽即生效，无需占技能槽' }
-  const check = canUseBookOnPlayer(session.candidate, book)
+  const check = canUseBookOnPlayer(session.candidate, book, replace)
   if (!check.ok) return { ok: false, upgraded: false, reason: check.reason }
   const had = session.candidate.skills.includes(book.id)
-  if (!had) session.candidate.skills = [...session.candidate.skills, book.id]
+  if (replace) {
+    session.candidate.skills = [...session.candidate.skills.filter(id => id !== replace), book.id]
+    const tiers = { ...session.candidate.skillTiers }
+    delete tiers[replace]
+    session.candidate.skillTiers = tiers
+  } else if (!had) session.candidate.skills = [...session.candidate.skills, book.id]
   session.candidate.skillTiers = { ...session.candidate.skillTiers, [book.id]: book.tier }
   const peak = peakDef(book.id)
   if (peak && !had) {
@@ -128,14 +138,18 @@ export function bookEvents(session: TrainingSession): EventDef[] {
   return books.flatMap((book, index) => {
     if (isPassiveTrainingBook(book.id)) return []
     const def = bookDef(book.id)
-    if (!def || !canUseBookOnPlayer(session.candidate, book).ok) return []
+    const id = `book-${book.id}-${book.tier}`
+    // 分类调整后旧课程的待处理事件可能不再满足槽位条件；仍保留事件供玩家收起，避免卡住进度。
+    const pending = session.pendingEventId === id
+    const usable = canUseBookOnPlayer(session.candidate, book).ok
+    if (!def || (!pending && !usable)) return []
     const current = session.candidate.skills.includes(book.id) ? (session.candidate.skillTiers?.[book.id] ?? 'silver') : null
-    if (current && RANK[current] >= RANK[book.tier]) return []
+    if (!pending && current && RANK[current] >= RANK[book.tier]) return []
     const latestAction = Math.min(total, 12 + index * 2)
     const action = session.action
-    if (action > latestAction + 1) return []
+    if (!pending && action > latestAction + 1) return []
     return [{
-      id: `book-${book.id}-${book.tier}`,
+      id,
       title: `技能书 ·《${def.name}》`,
       category: 'training' as const,
       weight: 30,
@@ -143,14 +157,14 @@ export function bookEvents(session: TrainingSession): EventDef[] {
       once: false,
       maxTimes: 2,
       trigger: { latestAction },
-      text: `书上的分解动作被画成一格一格的。要求：${bookRequirementText(book)}；可以先看成功率再决定。`,
+      text: usable ? `书上的分解动作被画成一格一格的。要求：${bookRequirementText(book)}；可以先看成功率再决定。` : '技能槽状态已变化，本次先收起技能书即可继续培养。',
       options: [
-        {
+        ...(usable ? [{
           id: 'learn',
           label: '照着练',
           hint: `成功率 ${Math.round(bookLearnChance(session.candidate, book) * 100)}% · 要求 ${bookRequirementText(book)}`,
           book: { id: book.id, tier: book.tier },
-        },
+        }] : []),
         {
           id: 'put_away',
           label: '先收起来',
@@ -236,17 +250,16 @@ export function skillChoiceReplacementError(session: TrainingSession, choice: Tr
 export function grantTrainingSkill(session: TrainingSession, choice: TrainingSkillChoice, tier: SkillTier, replace?: SkillId): { ok: boolean; reason?: string } {
   const error = skillChoiceReplacementError(session, choice, replace)
   if (error) return { ok: false, reason: error }
-  if (replace) {
-    session.candidate.skills = session.candidate.skills.filter((id) => id !== replace)
-    const tiers = { ...session.candidate.skillTiers }
-    delete tiers[replace]
-    session.candidate.skillTiers = tiers
-  }
   if (choice.id.startsWith('lg_')) {
-    const result = grantBookSkill(session, { id: choice.id as SkillBookId, tier })
+    const result = grantBookSkill(session, { id: choice.id as SkillBookId, tier }, replace)
     if (!result.ok) return { ok: false, reason: result.reason }
   } else {
-    session.candidate.skills = [...session.candidate.skills, choice.id]
+    if (replace) {
+      session.candidate.skills = [...session.candidate.skills.filter(id => id !== replace), choice.id]
+      const tiers = { ...session.candidate.skillTiers }
+      delete tiers[replace]
+      session.candidate.skillTiers = tiers
+    } else session.candidate.skills = [...session.candidate.skills, choice.id]
     session.candidate.skillTiers = { ...session.candidate.skillTiers, [choice.id]: tier }
   }
   return { ok: true }

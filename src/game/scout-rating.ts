@@ -1,8 +1,17 @@
-import type { AttrKey, Attributes, DetailedPosition, DetailedPositionTable, Foot, PositionTable, RoleId, StyleId } from './types.ts'
+import type { AttrKey, Attributes, DetailedPosition, DetailedPositionTable, Foot, GameState, PositionTable, RoleId, StyleId } from './types.ts'
 import { PLAYABLE_PROFICIENCY, positionMultiplier } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { ROLES, roleFit, rolesForSlot } from './data/roles.ts'
 import { DETAILED_POSITIONS, detailedPositionForSlot, detailedPositionValue, isDetailedPosition } from './detailed-positions.ts'
+
+/** 本赛区所有球队的当前阵容；不混入其他赛区或候选球员。数据未加载齐时不伪造联赛参照。 */
+export function leaguePositionSubjects(game: Pick<GameState, 'roster' | 'aiTeams' | 'season'>): ScoutSubject[] {
+  const ids = game.season.clubIds?.filter(id => id !== 'player')
+  const teams = game.aiTeams ?? []
+  if (!teams.length || (ids && !ids.length) || ids?.some(id => !teams.some(team => team.id === id))) return []
+  const inLeague = ids ? teams.filter(team => ids.includes(team.id)) : teams
+  return [...game.roster, ...inLeague.flatMap(team => team.players)]
+}
 
 /** Only supplied information is used. Attribute values use normal storage units, not 0–100 ratings. */
 export type ScoutSubject = {
@@ -18,7 +27,7 @@ export type PositionRelativeRating = {
   role: RoleId
   /** Role fit (rating scale) multiplied by position proficiency. */
   score: number
-  /** Mean of the strongest up to three eligible roster scores at this position. */
+  /** Mean of the strongest up to three eligible reference-pool scores at this position. */
   reference: number
   stars: number
 }
@@ -53,8 +62,8 @@ function positionScore(subject: ScoutSubject, position: DetailedPosition): { rol
 }
 
 /**
- * Compare with the mean of the top three (or all, if fewer) eligible roster players.
- * Baseline is exactly the supplied roster, including the subject if present: this makes
+ * Compare with the mean of the top three (or all, if fewer) eligible reference players.
+ * Baseline is exactly the supplied pool, including the subject if present: this makes
  * comparing alternate versions reproducible without silently replacing the current player.
  * 3 stars means equal to the baseline; each 10% difference adds/subtracts 0.5 stars,
  * rounded to the nearest half and clamped to 0–5. No positive reference => null.
@@ -70,6 +79,28 @@ export function positionRelativeRating(subject: ScoutSubject, position: Detailed
   const reference = scores.reduce((sum, score) => sum + score, 0) / scores.length
   const stars = Math.max(0, Math.min(5, Math.round((3 + (result.score / reference - 1) * 5) * 2) / 2))
   return { position, ...result, reference, stars }
+}
+
+/** Precompute one reference per position, so multiple scout reports share the same league snapshot. */
+export function positionReferences(pool: readonly ScoutSubject[]): Partial<Record<DetailedPosition, number>> {
+  const references: Partial<Record<DetailedPosition, number>> = {}
+  for (const position of DETAILED_POSITIONS) {
+    const scores = pool.map(player => positionScore(player, position)?.score)
+      .filter((score): score is number => score !== undefined && Number.isFinite(score) && score > 0)
+      .sort((a, b) => b - a).slice(0, 3)
+    if (scores.length) references[position] = scores.reduce((sum, score) => sum + score, 0) / scores.length
+  }
+  return references
+}
+
+export function preferredRatingsWithReferences(subject: ScoutSubject, references: Partial<Record<DetailedPosition, number>>): PositionRelativeRating[] {
+  return DETAILED_POSITIONS.flatMap(position => {
+    const result = positionScore(subject, position)
+    const reference = references[position]
+    if (!result || !reference || !Number.isFinite(reference) || reference <= 0) return []
+    const stars = Math.max(0, Math.min(5, Math.round((3 + (result.score / reference - 1) * 5) * 2) / 2))
+    return [{ position, ...result, reference, stars }]
+  }).sort((a, b) => b.score - a.score)
 }
 
 /** All playable positions with a usable baseline, strongest score first; ties follow the canonical position order. */

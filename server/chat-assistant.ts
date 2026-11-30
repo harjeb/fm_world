@@ -190,7 +190,7 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
     try {
       const timeoutMs = config.reasoningEffort && config.reasoningEffort !== 'none' ? REASONING_TIMEOUT_MS : MODEL_TIMEOUT_MS
       const stageSignal = () => AbortSignal.any([abort.signal, AbortSignal.timeout(timeoutMs)])
-      const sharedCardKind = share && (share.kind === 'match' || share.kind === 'goal' || share.kind === 'lineup' || share.kind === 'tactics')
+      const sharedCardKind = share && (share.kind === 'match' || share.kind === 'goal' || share.kind === 'lineup' || share.kind === 'tactics' || share.kind === 'performance')
         ? share.kind
         : undefined
       // Give the models only the sanitized facts from the explicitly shared card, even for a novel question.
