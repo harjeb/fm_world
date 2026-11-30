@@ -619,6 +619,8 @@ function attrCompareTable(current: Player, candidate: Player): string {
   return `<table class="dt"><thead><tr><th>属性</th><th class="num">当前</th><th class="num">新卡</th><th class="num">变化</th></tr></thead><tbody>${rows}</tbody></table>`
 }
 
+const TRAINING_BOOK_TIER_LABELS = { ALL: '全部', rainbow: '彩虹', gold: '金色', silver: '银色' } as const
+
 function bookPicker(player: Player): string {
   const base = { ...player, ...baseBuild(player) }
   const basic = basicSkillsFor(base)
@@ -630,7 +632,19 @@ function bookPicker(player: Player): string {
   const saved = trainingBookLoadout(game, player.id)
   const hiddenSaved = filterTrainingBookIds(player, saved).length !== saved.length
   const dirty = saved.length !== selected.size || saved.some((key) => !selected.has(key))
-  const rows = books.map((book) => {
+  const tier = ui.trainingBookTier
+  const visible = tier === 'ALL' ? books : books.filter((book) => book.tier === tier)
+  const tierCounts = { ALL: books.length, rainbow: 0, gold: 0, silver: 0 }
+  let hiddenSelected = 0
+  for (const book of books) {
+    tierCounts[book.tier]++
+    if (tier !== 'ALL' && book.tier !== tier && selected.has(bookKey(book))) hiddenSelected++
+  }
+  const filters = books.length ? `<div class="toolbar in-panel">
+    <div class="seg" role="group" aria-label="技能卡稀有度">${(Object.keys(TRAINING_BOOK_TIER_LABELS) as (keyof typeof TRAINING_BOOK_TIER_LABELS)[]).map((value) => `<button type="button" data-training-book-tier="${value}" class="${value === tier ? 'active' : ''}" aria-pressed="${value === tier}">${TRAINING_BOOK_TIER_LABELS[value]} ${tierCounts[value]}</button>`).join('')}</div>
+    ${hiddenSelected ? `<span class="muted small">另有 ${hiddenSelected} 张已选技能卡未显示，仍占用书槽。</span>` : ''}
+  </div>` : ''
+  const rows = visible.map((book) => {
     const key = bookKey(book)
     const check = canChooseTrainingBook(base, book)
     const checked = selected.has(key)
@@ -647,8 +661,13 @@ function bookPicker(player: Player): string {
   }).join('')
   const basicList = `<details class="training-basic-skills"><summary>本位置基础技能池（${basic.length} 项）</summary><div class="rows">${basic.map((id) => `<div class="row-line"><span><b>${esc(SKILLS[id].name)}</b> ${base.skills.includes(id) ? '<small class="muted">已掌握</small>' : ''}<small class="muted"> · ${esc(SKILLS[id].desc)} ${esc(skillEffectText(id, 'silver'))}</small></span></div>`).join('')}</div></details>`
   const missing = [...selected].filter((key) => !books.some((book) => bookKey(book) === key)).map((key) => `<label class="check-field muted"><input type="checkbox" data-training-book="${esc(key)}" checked><span>已不在库存：${esc(key)}（请取消选择）</span></label>`).join('')
-  const empty = (game.legendBooks ?? []).length ? '没有可显示的技能卡。' : `还没有技能书（支持银、金、彩多种稀有度）。联赛比赛场上球员会随机掉落技能书，传奇挑战与巅峰之路也能获得。 <button class="link" data-nav="challenge">前往挑战 ${icon('right', 12)}</button>`
-  const body = `${hiddenSaved ? '<p class="hint pad" role="status">旧配置中的本位置基础技能卡已从选择中移除，库存不受影响；请保存配置，或开始培养时保存。</p>' : ''}${books.length || missing ? `<div class="check-grid">${rows}${missing}</div>` : `<p class="muted pad">${empty}</p>`}${books.length || missing || dirty ? `<div class="btn-row pad"><button class="btn small" data-action="training-books-save" data-player="${esc(player.id)}">保存当前配置</button><span class="muted small">${dirty ? '有未保存的修改；开始培养时也会保存' : '已保存，按球员分别记住'}</span></div>` : ''}`
+  const empty = books.length ? `没有${TRAINING_BOOK_TIER_LABELS[tier]}技能卡。`
+    : (game.legendBooks ?? []).length ? '没有可显示的技能卡。'
+    : `还没有技能书（支持银、金、彩多种稀有度）。联赛比赛场上球员会随机掉落技能书，传奇挑战与巅峰之路也能获得。 <button class="link" data-nav="challenge">前往挑战 ${icon('right', 12)}</button>`
+  const body = `${hiddenSaved ? '<p class="hint pad" role="status">旧配置中的本位置基础技能卡已从选择中移除，库存不受影响；请保存配置，或开始培养时保存。</p>' : ''}
+    ${filters}${!visible.length && (books.length || !missing) ? `<p class="muted pad">${empty}</p>` : ''}
+    ${rows || missing ? `<div class="check-grid">${rows}${missing}</div>` : ''}
+    ${books.length || missing || dirty ? `<div class="btn-row pad"><button class="btn small" data-action="training-books-save" data-player="${esc(player.id)}">保存当前配置</button><span class="muted small">${dirty ? '有未保存的修改；开始培养时也会保存' : '已保存，按球员分别记住'}</span></div>` : ''}`
   return panel(`装备技能卡 <small>${selected.size} / ${maxBooks}</small>`, `${basicList}${body}`, { flush: true, className: 'book-slot-panel' })
 }
 

@@ -2076,6 +2076,12 @@ document.addEventListener('click', async (event) => {
     render()
     return
   }
+  const trainingBookTier = target.closest<HTMLElement>('[data-training-book-tier]')?.dataset.trainingBookTier
+  if (trainingBookTier === 'ALL' || trainingBookTier === 'rainbow' || trainingBookTier === 'gold' || trainingBookTier === 'silver') {
+    ui.trainingBookTier = trainingBookTier
+    render()
+    return
+  }
   const activity = target.closest<HTMLElement>('[data-training-activity]')
   if (activity?.dataset.trainingActivity) {
     ui.trainingActivity = activity.dataset.trainingActivity as TrainingActivityId

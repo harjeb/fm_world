@@ -1,4 +1,4 @@
-import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId } from '../game/types.ts'
+import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId, SkillTier } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
@@ -120,6 +120,8 @@ export type UIState = {
   trainingPointSpend: 0 | 10 | 20 | 30
   /** 本轮培养准备携带的传奇技能书 key（id:tier）。 */
   trainingBookIds: string[]
+  /** 只筛选单人培养的技能卡列表，不影响已选书槽。 */
+  trainingBookTier: SkillTier | 'ALL'
   /** 批量培养：按球员保存的选择、次数、培养点草稿（技能书复用 game.trainingBooksByPlayer）。 */
   batchPlayerConfigs: Record<string, BatchPlayerConfig>
   /** 批量培养快捷自动分解规则（例如 CA < 500 自动分解）。 */
@@ -303,6 +305,7 @@ export const ui: UIState = {
   trainingPlayerId: null,
   trainingPointSpend: 0,
   trainingBookIds: [],
+  trainingBookTier: 'ALL',
   batchPlayerConfigs: {},
   batchRecycleRule: { enabled: false, maxCa: 500 },
   batchBookPlayerId: null,

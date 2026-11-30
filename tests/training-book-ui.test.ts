@@ -43,6 +43,53 @@ describe('培养技能书槽 UI', () => {
     expect(between).toContain('</div>')
   })
 
+  it('单人装备按稀有度筛选，切换不会取消其他稀有度的选择', () => {
+    const previousBooks = game.legendBooks
+    const previous = { player: ui.trainingPlayerId, keys: ui.trainingBookIds, tier: ui.trainingBookTier }
+    const player = game.roster.find((item) => item.positions.GK === 0)!
+    try {
+      game.legendBooks = [
+        { id: 'lg_drill_master', tier: 'rainbow' },
+        { id: 'lg_vision_master', tier: 'gold' },
+        { id: 'lg_marathon', tier: 'silver' },
+        { id: basicSkillsFor(player)[0], tier: 'gold' },
+      ]
+      ui.trainingPlayerId = player.id
+      ui.trainingBookIds = ['lg_drill_master:rainbow', 'lg_vision_master:gold']
+      ui.trainingBookTier = 'gold'
+      const gold = renderTraining()
+      expect(gold).toContain('data-training-book-tier="gold" class="active" aria-pressed="true">金色 1')
+      expect(gold).toContain('data-training-book="lg_vision_master:gold" checked')
+      expect(gold).not.toContain('data-training-book="lg_drill_master:rainbow"')
+      expect(gold).not.toContain('data-training-book="lg_marathon:silver"')
+      expect(gold).toContain('另有 1 张已选技能卡未显示，仍占用书槽。')
+      expect(gold).toContain('保存当前配置')
+      expect(gold).not.toContain('已不在库存')
+
+      ui.trainingBookTier = 'silver'
+      const silver = renderTraining()
+      expect(silver).toContain('data-training-book="lg_marathon:silver"')
+      expect(silver).not.toContain('data-training-book="lg_vision_master:gold"')
+      expect(silver).toContain('另有 2 张已选技能卡未显示，仍占用书槽。')
+      ui.trainingBookTier = 'rainbow'
+      expect(renderTraining()).toContain('data-training-book="lg_drill_master:rainbow" checked')
+      game.legendBooks = game.legendBooks.filter(book => book.tier !== 'silver')
+      ui.trainingBookTier = 'silver'
+      expect(renderTraining()).toContain('没有银色技能卡。')
+      expect(ui.trainingBookIds).toEqual(['lg_drill_master:rainbow', 'lg_vision_master:gold'])
+      ui.trainingBookTier = 'ALL'
+      const all = renderTraining()
+      expect(all).toContain('data-training-book-tier="ALL" class="active" aria-pressed="true">全部 2')
+      expect(all).toContain('data-training-book="lg_drill_master:rainbow" checked')
+      expect(all).toContain('data-training-book="lg_vision_master:gold" checked')
+    } finally {
+      game.legendBooks = previousBooks
+      ui.trainingPlayerId = previous.player
+      ui.trainingBookIds = previous.keys
+      ui.trainingBookTier = previous.tier
+    }
+  })
+
   it('装备界面的未保存选择跟随稀有度升级，且只显示一本', () => {
     const previousBooks = game.legendBooks
     const player = game.roster.find((item) => item.positions.GK === 0)!
@@ -146,9 +193,10 @@ describe('培养技能书槽 UI', () => {
     delete game.training[player.id]
 
     try {
-      // S2：选满 4 张后，第 5 张被禁用
+      // S2：选满 4 张后，即使隐藏其他稀有度，仍不能勾选第 5 张。
       game.season.index = 2
       if (game.world) game.world.seasonIndex = 2
+      ui.trainingBookTier = 'gold'
       ui.trainingBookIds = sixBooks.slice(0, 4).map(bookKey)
       let html = renderTraining()
       expect(html).toContain('装备技能卡 <small>4 / 4</small>')
@@ -173,6 +221,7 @@ describe('培养技能书槽 UI', () => {
       expect(html).toContain('本轮技能书槽 <small>5 / 5</small>')
     } finally {
       delete game.training[player.id]
+      ui.trainingBookTier = 'ALL'
       player.skills = prevSkills
       player.baseSkills = prevBaseSkills
       game.season.index = prevSeason
