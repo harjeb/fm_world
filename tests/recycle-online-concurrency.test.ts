@@ -58,9 +58,20 @@ it('concurrent starts for different players cannot overspend shared points', asy
   delete state.game.training[playerId]
   expect((await fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game: state.game, baseRevision: state.revision }) })).status).toBe(200)
   const delayedStart = { playerId, bookKeys: [], points: 0, baseRevision: state.revision }
-  expect((await post('/api/training/start', delayedStart)).status).toBe(409)
+  const conflictRes = await post('/api/training/start', delayedStart)
+  expect(conflictRes.status).toBe(409)
+  const conflictBody = await conflictRes.json() as { error: string; revision: number; game: GameState }
   const latest = await get()
+  expect(conflictBody.revision).toBe(latest.revision)
+  expect(conflictBody.game.clubName).toBe(state.game.clubName)
   expect(latest.game.training[playerId]).toBeUndefined()
   expect(latest.game.trainingPoints).toBe(balance - 10)
-  expect((await post('/api/training/start', { ...delayedStart, baseRevision: latest.revision })).status).toBe(200)
+  const freshRes = await post('/api/training/start', { ...delayedStart, baseRevision: latest.revision, requestId: 'req-single-1' })
+  expect(freshRes.status).toBe(200)
+  const energyAfterFirst = latest.game.roster.find(p => p.id === playerId)!.energy! - 30
+  // 同一 requestId 重复到达时幂等返回，绝不二次扣精力；原回合结束后再拿旧 requestId 则返回 409。
+  const replayRes = await post('/api/training/start', { ...delayedStart, baseRevision: latest.revision, requestId: 'req-single-1' })
+  expect(replayRes.status).toBe(200)
+  const afterReplay = await get()
+  expect(Math.round(afterReplay.game.roster.find(p => p.id === playerId)!.energy!)).toBe(Math.round(energyAfterFirst))
 }, 120_000)

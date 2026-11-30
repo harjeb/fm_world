@@ -118,6 +118,7 @@ export class AccountStore {
   private readonly pendingMatchDetails = new Map<string, Map<string, string>>()
   private readonly pendingPrunedMatchIds = new Map<string, Set<string>>()
   private readonly pendingSeasonFixtures = new Map<string, Map<number, string>>()
+  private readonly priorityFlushCounts = new Map<string, number>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private worker: Worker | null = null
   private inFlight: Batch | null = null
@@ -686,53 +687,99 @@ export class AccountStore {
     return false
   }
 
-  /** 等到当前所有脏账号落盘；正常请求不必等待它。 */
-  async flush(): Promise<void> {
-    if (this.closed) return
-    this.clearTimer()
-    while (!this.closed) {
-      if (!this.inFlight) {
-        if (!this.dirty.size && !this.dirtySessions.size) return
-        const accounts = [...this.dirty.values()].slice(0, ACCOUNT_WRITE_BATCH_SIZE)
-        // Session foreign keys may refer to accounts in a later batch: commit them last.
-        const sessions = accounts.length === this.dirty.size ? new Map(this.dirtySessions) : new Map<string, string | null>()
-        // 先序列化成功再清脏标记，异常不会吞掉待保存数据。
-        const values = accounts.map(account => this.prepareWrite(account))
-        const batchMatchDetails = new Map<string, Map<string, string>>()
-        const batchPrunedMatchIds = new Map<string, Set<string>>()
-        const batchSeasonFixtures = new Map<string, Map<number, string>>()
-        for (const write of values) {
-          if (write.matchDetails.length) {
-            batchMatchDetails.set(write.id, new Map(write.matchDetails.map(d => [d.matchId, d.detailJson])))
-          }
-          if (write.prunedMatchIds.length) {
-            batchPrunedMatchIds.set(write.id, new Set(write.prunedMatchIds))
-          }
-          if (write.seasonFixtures.length) {
-            batchSeasonFixtures.set(write.id, new Map(write.seasonFixtures.map(s => [s.seasonIndex, s.fixturesJson])))
-          }
-        }
-        const worker = this.getWorker()
-        worker.ref() // 显式 await flush 时，进程必须等这笔事务完成。
-        let complete!: () => void
-        const done = new Promise<void>((resolve) => { complete = resolve })
-        const status = new Int32Array(new SharedArrayBuffer(4))
-        for (const account of accounts) {
-          this.dirty.delete(account.id)
-          this.pendingMatchDetails.delete(account.id)
-          this.pendingPrunedMatchIds.delete(account.id)
-          this.pendingSeasonFixtures.delete(account.id)
-        }
-        for (const token of sessions.keys()) this.dirtySessions.delete(token)
-        const id = ++this.nextBatchId
-        this.inFlight = { id, accounts, sessions, matchDetails: batchMatchDetails, prunedMatchIds: batchPrunedMatchIds, seasonFixtures: batchSeasonFixtures, status, done, complete }
-        try { worker.postMessage({ id, accounts: values, sessions: [...sessions], status: status.buffer }) }
-        catch (error) { this.workerFailed(worker, String(error)) }
+  private takeNextAccounts(): Account[] {
+    const accounts: Account[] = []
+    for (const id of this.priorityFlushCounts.keys()) {
+      const account = this.dirty.get(id)
+      if (account) {
+        accounts.push(account)
+        if (accounts.length >= ACCOUNT_WRITE_BATCH_SIZE) return accounts
       }
-      const batch = this.inFlight!
-      await batch.done
-      const ok = this.finishBatch(batch)
-      if (!ok && !batch.worldOnly) throw new Error(batch.error ?? 'SQLite 写入失败')
+    }
+    // 关键操作优先单独落盘，避免捆绑其他大存档拖慢当前玩家确认响应。
+    if (accounts.length > 0) return accounts
+    for (const account of this.dirty.values()) {
+      accounts.push(account)
+      if (accounts.length >= ACCOUNT_WRITE_BATCH_SIZE) break
+    }
+    return accounts
+  }
+
+  private dispatchNextAccountBatch(): Batch | null {
+    if (this.inFlight || (!this.dirty.size && !this.dirtySessions.size)) return null
+    const accounts = this.takeNextAccounts()
+    // Session foreign keys may refer to accounts in a later batch: commit them last.
+    const sessions = accounts.length === this.dirty.size ? new Map(this.dirtySessions) : new Map<string, string | null>()
+    // 先序列化成功再清脏标记，异常不会吞掉待保存数据。
+    const values = accounts.map(account => this.prepareWrite(account))
+    const batchMatchDetails = new Map<string, Map<string, string>>()
+    const batchPrunedMatchIds = new Map<string, Set<string>>()
+    const batchSeasonFixtures = new Map<string, Map<number, string>>()
+    for (const write of values) {
+      if (write.matchDetails.length) {
+        batchMatchDetails.set(write.id, new Map(write.matchDetails.map(d => [d.matchId, d.detailJson])))
+      }
+      if (write.prunedMatchIds.length) {
+        batchPrunedMatchIds.set(write.id, new Set(write.prunedMatchIds))
+      }
+      if (write.seasonFixtures.length) {
+        batchSeasonFixtures.set(write.id, new Map(write.seasonFixtures.map(s => [s.seasonIndex, s.fixturesJson])))
+      }
+    }
+    const worker = this.getWorker()
+    worker.ref() // 显式 await flush 时，进程必须等这笔事务完成。
+    let complete!: () => void
+    const done = new Promise<void>((resolve) => { complete = resolve })
+    const status = new Int32Array(new SharedArrayBuffer(4))
+    for (const account of accounts) {
+      this.dirty.delete(account.id)
+      this.pendingMatchDetails.delete(account.id)
+      this.pendingPrunedMatchIds.delete(account.id)
+      this.pendingSeasonFixtures.delete(account.id)
+    }
+    for (const token of sessions.keys()) this.dirtySessions.delete(token)
+    const id = ++this.nextBatchId
+    const batch: Batch = { id, accounts, sessions, matchDetails: batchMatchDetails, prunedMatchIds: batchPrunedMatchIds, seasonFixtures: batchSeasonFixtures, status, done, complete }
+    this.inFlight = batch
+    try { worker.postMessage({ id, accounts: values, sessions: [...sessions], status: status.buffer }) }
+    catch (error) { this.workerFailed(worker, String(error)) }
+    return batch
+  }
+
+  /**
+   * 落盘脏账号：无参数时等到全部脏账号落盘；传入 accountId 时优先并仅等到该账号落盘，
+   * 避免单玩家确认动作被无关后台脏账号队列拖慢。
+   */
+  async flush(priorityAccountId?: string): Promise<void> {
+    if (this.closed) return
+    if (priorityAccountId) {
+      this.priorityFlushCounts.set(priorityAccountId, (this.priorityFlushCounts.get(priorityAccountId) ?? 0) + 1)
+    } else {
+      this.clearTimer()
+    }
+    try {
+      while (!this.closed) {
+        if (priorityAccountId) {
+          const hasDirty = this.dirty.has(priorityAccountId)
+          const inFlightTarget = !!this.inFlight && !this.inFlight.worldOnly && this.inFlight.accounts.some(a => a.id === priorityAccountId)
+          if (!hasDirty && !inFlightTarget) {
+            if (this.dirty.size || this.dirtySessions.size) this.schedule()
+            return
+          }
+          if (!this.inFlight) this.clearTimer()
+        }
+        if (!this.inFlight && !this.dispatchNextAccountBatch()) return
+        const batch = this.inFlight!
+        await batch.done
+        const ok = this.finishBatch(batch)
+        if (!ok && !batch.worldOnly) throw new Error(batch.error ?? 'SQLite 写入失败')
+      }
+    } finally {
+      if (priorityAccountId) {
+        const count = this.priorityFlushCounts.get(priorityAccountId) ?? 0
+        if (count <= 1) this.priorityFlushCounts.delete(priorityAccountId)
+        else this.priorityFlushCounts.set(priorityAccountId, count - 1)
+      }
     }
   }
 

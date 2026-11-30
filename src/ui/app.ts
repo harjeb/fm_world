@@ -377,7 +377,7 @@ function syncNoticeTimer(): void {
   lastNotice = ui.notice
   if (noticeTimer !== null) window.clearTimeout(noticeTimer)
   noticeTimer = null
-  if (!ui.notice || /令牌已复制|存档保存失败|正在提交青训操作/.test(ui.notice)) return
+  if (!ui.notice || /令牌已复制|存档保存失败|正在提交青训操作|服务器正在确认/.test(ui.notice)) return
   noticeTimer = window.setTimeout(() => {
     ui.notice = ''
     render()
@@ -1133,6 +1133,8 @@ function commitOfflineTransaction(action: () => { ok: boolean; error?: string })
   }
 }
 
+const TRAINING_CONFIRM_NOTICE = '服务器正在确认培养，请稍候…'
+
 async function beginTraining(playerId: string): Promise<{ ok: boolean; error?: string }> {
   if (trainingStartPending) return { ok: false, error: '正在开始培养，请稍候' }
   if (batchAsyncBusy) return { ok: false, error: '批量培养正在同步服务器，请稍候' }
@@ -1145,10 +1147,11 @@ async function beginTraining(playerId: string): Promise<{ ok: boolean; error?: s
     return { ok: false, error: '已移除本位置基础技能池中的技能卡，请检查配置后重新开始培养。' }
   }
   trainingStartPending = true
+  ui.trainingStartPendingPlayerId = playerId
   syncAutoTraining()
   try {
     if (isOnlineMode()) {
-      ui.notice = '服务器正在确认培养，请稍候…'
+      ui.notice = TRAINING_CONFIRM_NOTICE
       render()
       await startTrainingOnline(playerId, books, points)
     } else {
@@ -1161,6 +1164,8 @@ async function beginTraining(playerId: string): Promise<{ ok: boolean; error?: s
     return { ok: false, error: error instanceof Error ? error.message : '无法开始培养' }
   } finally {
     trainingStartPending = false
+    ui.trainingStartPendingPlayerId = null
+    if (ui.notice === TRAINING_CONFIRM_NOTICE) ui.notice = ''
     syncAutoTraining()
   }
 }

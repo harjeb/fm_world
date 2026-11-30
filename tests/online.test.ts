@@ -591,3 +591,109 @@ it('联机共享存档 PUT /api/game 上传前剥离服务端权威大字段并�
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('单人开训 POST 超时但服务端已提交时直接恢复进行中回合，二次点击也不重复扣精力', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  vi.stubGlobal('EventSource', FakeEvents)
+  const { createInitialGame } = await import('../src/game/state.ts')
+  const { startTrainingWithSupport } = await import('../src/game/actions.ts')
+  const { TRAINING_ENERGY_COST } = await import('../src/game/training.ts')
+  const game = createInitialGame(61)
+  const playerId = game.roster[0].id
+  const initialEnergy = game.roster[0].energy ?? 100
+  const serverGame = structuredClone(game)
+  let serverRev = 1
+  const requests: { url: string; body?: Record<string, unknown> }[] = []
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'tok', user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/training/start') {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      requests.push({ url, body: parsed })
+      if (requests.length === 1) {
+        expect(startTrainingWithSupport(serverGame, playerId, 77, [], 0, false).ok).toBe(true)
+        serverRev = 2
+        return stallRequest(init!)
+      }
+      return Response.json({ error: '该球员已有一轮培养', revision: serverRev, game: serverGame }, { status: 400 })
+    }
+    if (url === '/api/game') {
+      requests.push({ url })
+      // 模拟第一次恢复 GET 也短暂失败，迫使用户再次点击开始培养
+      if (requests.filter((r) => r.url === '/api/game').length === 1) {
+        return Response.json({ error: '服务暂时繁忙' }, { status: 503 })
+      }
+      return Response.json({ game: serverGame, revision: serverRev })
+    }
+    throw new Error('unexpected request: ' + url)
+  }))
+
+  const online = await import('../src/online.ts')
+  const handler = vi.fn()
+  online.setRemoteGameHandler(handler)
+  await online.loginOnline('u', 'password')
+
+  const firstAttempt = online.startTrainingOnline(playerId, [], 0)
+  const firstOutcome = expect(firstAttempt).rejects.toThrow('服务器响应超时')
+  await vi.advanceTimersByTimeAsync(25_000)
+  await firstOutcome
+
+  const secondResult = await online.startTrainingOnline(playerId, [], 0)
+  const firstStart = requests.find((r) => r.url === '/api/training/start')!
+  const secondStart = requests.filter((r) => r.url === '/api/training/start')[1]!
+  expect(firstStart.body?.baseRevision).toBe(1)
+  expect(typeof firstStart.body?.requestId).toBe('string')
+  expect(secondStart.body?.requestId).toBe(firstStart.body?.requestId)
+  expect(secondResult.training[playerId]?.completed).toBe(false)
+  expect(secondResult.roster[0].energy).toBe(initialEnergy - TRAINING_ENERGY_COST)
+  expect(online.onlineState.revision).toBe(2)
+  expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({
+    training: expect.objectContaining({ [playerId]: expect.objectContaining({ completed: false }) }),
+  }))
+
+  // 超时后若紧接着的恢复 GET 能正常返回（例如服务端刚提交完），则直接确认成功并进入培养页
+  const player2Id = game.roster[1].id
+  let mode: 'timeout-and-recover' | 'fail' = 'timeout-and-recover'
+  const secondFetch = fetch
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/training/start' && mode === 'timeout-and-recover') {
+      expect(startTrainingWithSupport(serverGame, player2Id, 78, [], 0, false).ok).toBe(true)
+      serverRev = 3
+      return stallRequest(init!)
+    }
+    if (url === '/api/game' && mode === 'timeout-and-recover') {
+      return Response.json({ game: serverGame, revision: serverRev })
+    }
+    return secondFetch(url, init)
+  }))
+  const recoverPromise = online.startTrainingOnline(player2Id, [], 0)
+  await vi.advanceTimersByTimeAsync(25_000)
+  const recovered = await recoverPromise
+  expect(recovered.training[player2Id]?.completed).toBe(false)
+  expect(online.onlineState.revision).toBe(3)
+})
+
+it('收到 revision 超前的 state-sync 时主动拉取权威存档，避免旧快照推进版本号后覆盖服务器', async () => {
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  vi.stubGlobal('EventSource', FakeEvents)
+  const { createInitialGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(73)
+  const latest = { ...structuredClone(game), clubName: '已更新最新队名' }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/login') return Response.json({ token: 'tok', user: { id: '1', username: 'u' }, game, revision: 2 })
+    if (url === '/api/game') return Response.json({ game: latest, revision: 5 })
+    throw new Error('unexpected request: ' + url)
+  }))
+  const online = await import('../src/online.ts')
+  const handler = vi.fn()
+  online.setRemoteGameHandler(handler)
+  await online.loginOnline('u', 'password')
+  expect(online.onlineState.revision).toBe(2)
+
+  FakeEvents.current.emit({ type: 'state-sync', revision: 5, serverTime: Date.now() })
+  await vi.waitFor(() => expect(online.onlineState.revision).toBe(5))
+  expect(handler).toHaveBeenCalledWith(expect.objectContaining({ clubName: '已更新最新队名' }))
+})

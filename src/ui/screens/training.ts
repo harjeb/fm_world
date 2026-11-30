@@ -485,8 +485,9 @@ function autoConfirmButton(player: Player): string {
     return `<button class="btn" data-action="auto-strategy-close">保存策略（请先处理新卡）</button>`
   }
   const energy = currentEnergy(player, serverNow())
+  const pendingConfirm = ui.trainingStartPendingPlayerId === player.id
   if (energy >= TRAINING_ENERGY_COST) {
-    return `<button class="btn primary" data-action="training-auto-confirm" data-player="${esc(player.id)}">${icon('play', 14)}开始并自动培养（-${TRAINING_ENERGY_COST} 精力）</button>`
+    return `<button class="btn primary" data-action="training-auto-confirm" data-player="${esc(player.id)}" ${pendingConfirm ? 'disabled' : ''}>${pendingConfirm ? '服务器确认中…' : `${icon('play', 14)}开始并自动培养（-${TRAINING_ENERGY_COST} 精力）`}</button>`
   }
   return `<button class="btn" data-action="auto-strategy-close">保存策略（精力不足 ${TRAINING_ENERGY_COST}）</button>`
 }
@@ -690,6 +691,7 @@ function bookLoadout(session: TrainingSession): string {
 function renderTrainingStart(player: Player): string {
   const energy = currentEnergy(player, serverNow())
   const enough = energy >= TRAINING_ENERGY_COST
+  const pendingConfirm = ui.trainingStartPendingPlayerId === player.id
   const base = { ...baseBuild(player) }
   const gk = player.positions.GK > 0
   const ceilingCa = caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game)), gk)
@@ -706,7 +708,7 @@ function renderTrainingStart(player: Player): string {
       </div>
       ${trainingPointsPicker(player)}
       <div class="btn-row">
-        <button class="btn primary" data-action="start-training" data-player="${esc(player.id)}" ${enough ? '' : 'disabled'}>${enough ? `${icon('play', 14)}开始培养` : '精力不足，等待恢复'}</button>
+        <button class="btn primary" data-action="start-training" data-player="${esc(player.id)}" ${enough && !pendingConfirm ? '' : 'disabled'}>${pendingConfirm ? '服务器确认中…' : enough ? `${icon('play', 14)}开始培养` : '精力不足，等待恢复'}</button>
         ${autoControls(player)}
       </div>
     `, { className: 'training-start', aside: playerPositionBadge(player) })}

@@ -116,6 +116,8 @@ export type UIState = {
   worldClubId: string | null
   worldPlayerId: string | null
   trainingPlayerId: string | null
+  /** 正在向服务器确认单人开训的球员 ID，避免超时前按钮看似可再点且缺少确认中提示。 */
+  trainingStartPendingPlayerId: string | null
   /** 下次手动或自动开始培养时选择的点数档位，不写入存档。 */
   trainingPointSpend: 0 | 10 | 20 | 30
   /** 本轮培养准备携带的传奇技能书 key（id:tier）。 */
@@ -303,6 +305,7 @@ export const ui: UIState = {
   worldClubId: null,
   worldPlayerId: null,
   trainingPlayerId: null,
+  trainingStartPendingPlayerId: null,
   trainingPointSpend: 0,
   trainingBookIds: [],
   trainingBookTier: 'ALL',

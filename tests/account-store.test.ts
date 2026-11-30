@@ -335,4 +335,23 @@ describe('SQLite 账号存储', () => {
     expect(reloaded.getMatchDetail(handed.id, 'm-coach_a-1')).toContain('精彩远射破门！')
     expect(reloaded.getSeasonHistoryFixtures(handed.id, 1)).toContain('"played":true')
   })
+
+  it('flush(accountId) 优先落盘目标账号，无需等待无关脏账号排队全写完', async () => {
+    const dir = directory()
+    const store = open(dir)
+    const background = Array.from({ length: ACCOUNT_WRITE_BATCH_SIZE * 4 }, (_, i) => account(`bg_${i}`))
+    const target = account('urgent_user')
+    for (const item of [...background, target]) store.save(item)
+
+    await store.flush(target.id)
+    const dirtyMap = (store as unknown as { dirty: Map<string, Account> }).dirty
+    expect(dirtyMap.has(target.id)).toBe(false)
+    expect(dirtyMap.size).toBe(background.length)
+
+    await store.flush()
+    store.close()
+    const reloaded = open(dir)
+    expect(reloaded.accounts.some((item) => item.id === target.id)).toBe(true)
+    expect(reloaded.accounts).toHaveLength(background.length + 1)
+  })
 })

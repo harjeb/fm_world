@@ -289,11 +289,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   // 关键操作未确认落盘时，不能通过 GET、SSE 或 Agent 把内存里的结果当作已提交。
   const pendingAccountCommits = new Map<string, symbol>()
+  const completedTrainingStarts = new WeakMap<Account, Map<string, { revision: number; playerId: string; startedAt: number }>>()
   async function confirmAccountCommit(account: Account): Promise<boolean> {
     try {
       let commit: symbol | undefined
       while ((commit = pendingAccountCommits.get(account.id))) {
-        await accountStore.flush()
+        await accountStore.flush(account.id)
         // 另一笔提交可能在等待落盘期间开始；只清除刚刚确认的那一笔。
         if (pendingAccountCommits.get(account.id) === commit) pendingAccountCommits.delete(account.id)
       }
@@ -5030,6 +5031,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // (and call saveGame) even before returning an error.
       const game = structuredClone(account.game)
       let outcome: { ok: boolean; error?: string }
+      let recordedTrainingRequest: { playerId: string; requestId: string; startedAt: number } | undefined
       if (url.pathname === '/api/cards/recycle') {
         if (!Array.isArray(body.cardIds) || !body.cardIds.every(id => typeof id === 'string') || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '球员卡列表或预览版本无效' })
         if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请重新预览球员卡', revision: account.revision, game: publicGame(account) }, true); return }
@@ -5071,14 +5073,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           return json(res, 400, { error: '成就 ID 无效' })
         }
       } else {
+        const requestId = typeof body.requestId === 'string' && body.requestId.trim() && body.requestId.length <= 80 ? body.requestId.trim() : null
+        if (typeof body.playerId !== 'string' || !body.playerId || !Array.isArray(body.bookKeys) || !body.bookKeys.every(key => typeof key === 'string') || typeof body.points !== 'number') return json(res, 400, { error: '培养参数无效' })
+        const recorded = requestId ? completedTrainingStarts.get(account)?.get(requestId) : undefined
+        if (recorded && recorded.playerId === body.playerId) {
+          const active = account.game.training?.[recorded.playerId]
+          if (active && !active.completed && active.startedAt === recorded.startedAt) {
+            broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+            await sendJson(200, { ok: true, idempotent: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+            return
+          }
+          await sendJson(409, { error: '培养存档已变化，请同步后再继续。', revision: account.revision, game: publicGame(account) }, true)
+          return
+        }
         // 批量客户端带上原始版本：超时后的迟到请求不能在另一轮完成后再次扣点。旧客户端可不传。
         if (body.baseRevision !== undefined && (!Number.isSafeInteger(body.baseRevision) ||
             Number(body.baseRevision) > account.revision || Number(body.baseRevision) < (account.lastUserRevision ?? account.revision))) {
-          return json(res, 409, { error: '培养存档已变化，请同步后再继续。' })
+          await sendJson(409, { error: '培养存档已变化，请同步后再继续。', revision: account.revision, game: publicGame(account) }, true)
+          return
         }
-        if (typeof body.playerId !== 'string' || !body.playerId || !Array.isArray(body.bookKeys) || !body.bookKeys.every(key => typeof key === 'string') || typeof body.points !== 'number') return json(res, 400, { error: '培养参数无效' })
         settleSquadEnergy(game, now())
         outcome = startTrainingWithSupport(game, body.playerId, undefined, body.bookKeys as string[], body.points as number, false, now())
+        if (outcome.ok && requestId) {
+          const startedAt = game.training[body.playerId]?.startedAt
+          if (typeof startedAt === 'number') recordedTrainingRequest = { playerId: body.playerId, requestId, startedAt }
+        }
       }
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
       account.game = game
@@ -5086,6 +5105,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
+      if (recordedTrainingRequest) {
+        let map = completedTrainingStarts.get(account)
+        if (!map) { map = new Map(); completedTrainingStarts.set(account, map) }
+        map.set(recordedTrainingRequest.requestId, { revision: account.revision, playerId: recordedTrainingRequest.playerId, startedAt: recordedTrainingRequest.startedAt })
+        if (map.size > 32) {
+          const oldest = map.keys().next().value
+          if (oldest !== undefined) map.delete(oldest)
+        }
+      }
       pendingAccountCommits.set(account.id, Symbol('recycling-commit'))
       persistAccount(account)
       // 确认前等待 SQLite 事务：卡片、点数、培养快照和防重账本一起落盘。
