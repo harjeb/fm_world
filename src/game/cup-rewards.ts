@@ -7,7 +7,7 @@ import { createPlayerFromSeed, seedById } from './data/players.ts'
 import { normalizeCeilings } from './data/attr-profile.ts'
 import { legendValue } from './legend-bonus.ts'
 import { addLegendBook } from './legend-books.ts'
-import { attrHardLimit, isMainAttr, mainAttrsFor } from './scale.ts'
+import { attrHardLimit, HIDDEN_ATTR_MAX, isMainAttr, mainAttrsFor } from './scale.ts'
 
 /** 每种杯赛对应一个俱乐部主属性上限档位；多项冠军只取最高值，不叠加。传奇杯不给上限（改为专属彩书）。 */
 export const CUP_CEILING_BONUS: Record<SeasonCupId, number> = {
@@ -47,15 +47,19 @@ export function clubCeilingBonus(game: Pick<GameState, 'pve' | 'achievements'>):
 
 /**
  * 计算培养使用的实际上限：球员个人上限 + 俱乐部奖杯/成就 + 个人技能。
- * 不修改球员的个人上限；主属性最终不超过 2000，隐藏属性统一为 20（外场门将属性为 0）。
+ * 不修改球员的个人上限；主属性最终不超过 2000，隐藏属性新课程上限为 40（外场门将属性为 0）。
  * 当前属性如果已超过计算出的上限则原样保留，不因此再额外叠加加成。
  */
-export function effectiveClubCeilings(player: Pick<Player, 'attrs' | 'ceilings' | 'positions'>, clubBonus: number, skillBonus = 0): Attributes {
+export function effectiveClubCeilings(player: Pick<Player, 'attrs' | 'ceilings' | 'positions'>, clubBonus: number, skillBonus = 0, legacyHiddenCeiling = false): Attributes {
   const gk = player.positions.GK > 0
   const result = normalizeCeilings(player.attrs, player.ceilings, (key) => attrHardLimit(key, gk))
-  // 隐藏属性不再设个人单独上限，统一放开到 20（外场门将属性保持 0），兼容旧存档。
+  // 旧课程沿用开训时的 20 点上限；新课程放开至 40。绝不下调已有属性。
   for (const key of Object.keys(result) as AttrKey[]) {
-    if (!isMainAttr(key, gk)) result[key] = attrHardLimit(key, gk)
+    if (!isMainAttr(key, gk)) {
+      const hard = attrHardLimit(key, gk)
+      const cap = legacyHiddenCeiling ? Math.min(hard, HIDDEN_ATTR_MAX) : hard
+      result[key] = Math.max(Math.min(player.attrs[key], hard), cap)
+    }
   }
   const bonus = Math.max(0, clubBonus) + Math.max(0, skillBonus)
   if (!bonus) return result
@@ -207,5 +211,5 @@ export function ensureCupCeilingClaims(game: GameState): boolean {
 export function effectiveTrainingCeilings(session: TrainingSession): Attributes {
   const bonus = session.cupCeilingBonus
   const clubBonus = typeof bonus === 'number' && Number.isFinite(bonus) ? Math.max(0, bonus) : 0
-  return effectiveClubCeilings(session.candidate, clubBonus, legendValue(session.candidate, 'lg_ceiling_break', 200))
+  return effectiveClubCeilings(session.candidate, clubBonus, legendValue(session.candidate, 'lg_ceiling_break', 200), session.hiddenCeilingVersion !== 1)
 }

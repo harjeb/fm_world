@@ -113,7 +113,7 @@ export function grantBookSkill(session: TrainingSession, book: LegendBook): { ok
       // 奖杯本身不写进个人 ceilings，换队/入队后仍由俱乐部实时加成。
       const personal = Math.min(hard, (session.candidate.ceilings[attr] ?? hard) + peak.ceiling)
       session.candidate.ceilings = { ...session.candidate.ceilings, [attr]: personal }
-      const effective = effectiveClubCeilings(session.candidate, session.cupCeilingBonus ?? 0, 0)
+      const effective = effectiveClubCeilings(session.candidate, session.cupCeilingBonus ?? 0, 0, session.hiddenCeilingVersion !== 1)
       const current = Math.min(effective[attr] ?? personal, (session.candidate.attrs[attr] ?? 0) + peak.current)
       session.candidate.attrs = { ...session.candidate.attrs, [attr]: current }
     }

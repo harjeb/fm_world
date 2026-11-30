@@ -1,7 +1,7 @@
 import type { AITeam } from './types.ts'
 import { caOf } from './ca.ts'
 import { ALL_ATTRIBUTES } from './types.ts'
-import { attrHardLimit, attrLimit, attrRating, attrStorage, mainAttrsFor } from './scale.ts'
+import { attrHardLimit, attrLimit, attrRating, attrStorage, isMainAttr, mainAttrsFor } from './scale.ts'
 
 /** 以实际首发而非名单前 11 人/最高 CA 的 11 人核算。 */
 export function startingCa(team: AITeam): number {
@@ -63,7 +63,8 @@ export function alignHighCaTeam(source: AITeam, target: number): AITeam {
       const player = team.players[i], base = source.players[i]
       const gk = player.positions.GK > 0
       for (const key of ALL_ATTRIBUTES) {
-        const hard = attrHardLimit(key, gk)
+        // 冻结既有对手生成口径：只有玩家/AI 新培养可突破隐藏属性，不改变 PvE 阵容。
+        const hard = isMainAttr(key, gk) ? attrHardLimit(key, gk) : attrLimit(key, gk)
         if (hard === 0) {
           player.attrs[key] = 0
           continue

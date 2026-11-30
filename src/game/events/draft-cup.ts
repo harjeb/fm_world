@@ -19,7 +19,7 @@ import type {
 } from '../types.ts'
 import { ALL_ATTRIBUTES } from '../types.ts'
 import { caOf } from '../ca.ts'
-import { attrHardLimit, attrStorage, isMainAttr } from '../scale.ts'
+import { attrHardLimit, attrLimit, attrStorage, isMainAttr } from '../scale.ts'
 import { createRandomPlayer } from '../data/random-players.ts'
 import { DETAILED_TO_POSITION } from '../detailed-positions.ts'
 import { autoFillLineup, validateLineup } from '../squad.ts'
@@ -324,7 +324,8 @@ export function buildMaturedDraftPlayer(options: {
   const buildAtScale = (k: number): Attributes => {
     const out = {} as Attributes
     for (const key of ALL_ATTRIBUTES) {
-      const limit = attrHardLimit(key, isGk)
+      // 轮抽球员维持原有生成口径，不因培养突破而改变固定种子结果。
+      const limit = isMainAttr(key, isGk) ? attrHardLimit(key, isGk) : attrLimit(key, isGk)
       if (limit <= 0) {
         out[key] = 0
         continue
@@ -345,7 +346,7 @@ export function buildMaturedDraftPlayer(options: {
   player.attrs = buildAtScale(lo)
   player.baseAttrs = { ...player.attrs }
   player.ceilings = Object.fromEntries(
-    ALL_ATTRIBUTES.map((key) => [key, Math.max(player.attrs[key], attrHardLimit(key, isGk))]),
+    ALL_ATTRIBUTES.map((key) => [key, Math.max(player.attrs[key], isMainAttr(key, isGk) ? attrHardLimit(key, isGk) : attrLimit(key, isGk))]),
   ) as Attributes
   player.pa = 2000
   player.version = targetCa >= 1260 ? 3 : targetCa >= 1060 ? 2 : 1

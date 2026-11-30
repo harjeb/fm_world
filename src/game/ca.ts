@@ -43,7 +43,7 @@ export type GainResult = {
 }
 
 /**
- * 按给定参数截断成长；单项成长受传入 ceilings 与硬上限（主属性 2000、隐藏属性 20）约束，
+ * 按给定参数截断成长；单项成长受传入 ceilings 与硬上限（主属性 2000、隐藏属性 40）约束，
  * 整体受 pa（当前培养为 CA_MAX）约束。内部保留小数，显示层再取整；预览与正式应用共用。
  */
 export function applyGains(

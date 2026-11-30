@@ -26,6 +26,7 @@
     "balance": "tsx scripts/balance.ts",
     "balance:youth": "tsx scripts/youth-balance.ts",
     "audit:positions": "tsx scripts/position-profile-audit.ts",
+    "audit:hidden-attributes": "tsx scripts/hidden-attribute-audit.ts",
     "balance:pve": "tsx scripts/balance-pve.ts",
     "pve:freeze": "tsx scripts/freeze-pve.ts",
     "smoke:pve": "tsx scripts/pve-ui-smoke.ts",

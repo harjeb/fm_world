@@ -30,7 +30,7 @@ import { effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendMultiplier, legendValue } from './legend-bonus.ts'
 import { isOverseasCampAction, OVERSEAS_CAMP_MIN_ACTIONS, OVERSEAS_CAMP_MULTIPLIER, partnerAssignment, trainingDate, trainingLowMood, trainingOptions, type TrainingActivityId } from './training-calendar.ts'
 import { ROLES } from './data/roles.ts'
-import { mainAttrsFor } from './scale.ts'
+import { hiddenOverflowGain, mainAttrsFor } from './scale.ts'
 import { DETAILED_TO_POSITION, POSITION_TO_DETAILED, detailedPositionValue, isDetailedPosition, readDetailedPositions } from './detailed-positions.ts'
 
 export const BASE_TRAINING_DAYS = 15
@@ -217,6 +217,7 @@ export function createTrainingSession(player: Player, seed: number, snapshot: Tr
   }
   return {
     scheduleVersion: 1,
+    hiddenCeilingVersion: 1,
     scheduleSeed: seed,
     playerId: player.id,
     seed,
@@ -339,8 +340,17 @@ function facilityGains(session: TrainingSession, gains: Partial<Record<AttrKey, 
     [key, value > 0 ? value + facilityGrowthBonus(session, key) * attrMax(key, gk) / MAIN_ATTR_MAX : value]))
 }
 
-function applyTrainingGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>) {
+function applyPlannedTrainingGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>) {
   return applyGains(session.candidate.attrs, trainingCeilings(session), CA_MAX, gains, candidateIsGk(session))
+}
+
+function applyTrainingGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>) {
+  const gk = candidateIsGk(session)
+  const adjusted = session.hiddenCeilingVersion === 1
+    ? Object.fromEntries((Object.entries(gains) as [AttrKey, number][]).map(([key, gain]) =>
+      [key, hiddenOverflowGain(key, session.candidate.attrs[key], gain, gk)]))
+    : gains
+  return applyPlannedTrainingGains(session, adjusted)
 }
 
 function moodGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>, action: number) {
@@ -887,7 +897,8 @@ export function performTrainingAction(session: TrainingSession, request: Trainin
     } else if (id === 'prevention' || id === 'resilience') {
       session.candidate.skills = [...session.candidate.skills, id === 'prevention' ? 'injury_prevention' : 'injury_resilience']
     }
-    const result = applyTrainingGains(session, plan.gains)
+    // 预览已经换算过 20 以上的成长，落地不能再衰减一次。
+    const result = applyPlannedTrainingGains(session, plan.gains)
     session.candidate.attrs = result.attrs
     for (const key of Object.keys(plan.gains) as AttrKey[]) {
       session.trained[key] = (session.trained[key] ?? 0) + 1
@@ -896,7 +907,7 @@ export function performTrainingAction(session: TrainingSession, request: Trainin
     }
     session.log.push({ action: session.action + 1, week: sessionWeek(session, session.action + 1), kind: 'action', title: `${plan.label}${plan.quality ? `（${plan.quality.label}）` : ''}`, text: plan.text, gains: result.actual, fatigue: plan.fatigue })
   } else if (request.kind === 'drill') {
-    const result = applyTrainingGains(session, plan.gains)
+    const result = applyPlannedTrainingGains(session, plan.gains)
     session.candidate.attrs = result.attrs
     session.trained[request.attr] = (session.trained[request.attr] ?? 0) + 1
     session.trainedSinceEvent[request.attr] = (session.trainedSinceEvent[request.attr] ?? 0) + 1
@@ -911,7 +922,7 @@ export function performTrainingAction(session: TrainingSession, request: Trainin
       fatigue: plan.fatigue,
     })
   } else if (request.kind === 'combo' || request.kind === 'match') {
-    const result = applyTrainingGains(session, plan.gains)
+    const result = applyPlannedTrainingGains(session, plan.gains)
     session.candidate.attrs = result.attrs
     const keys = Object.keys(plan.gains) as AttrKey[]
     for (const key of keys) {

@@ -364,7 +364,9 @@ function applyCardSkills(player: Player, card: AICard): boolean {
 
 function clampAttrs(attrs: Attributes, gk: boolean, clubBonus = 0): void {
   for (const key of ALL_ATTRIBUTES) {
-    const max = clubBonus > 0 && isMainAttr(key, gk) ? attrHardLimit(key, gk) : attrMax(key, gk)
+    const max = isMainAttr(key, gk)
+      ? (clubBonus > 0 ? attrHardLimit(key, gk) : attrMax(key, gk))
+      : Math.max(attrMax(key, gk), attrHardLimit(key, gk))
     if (!Number.isFinite(attrs[key])) attrs[key] = 0
     if (attrs[key] > max) attrs[key] = max
     if (attrs[key] < 0) attrs[key] = 0

@@ -2,7 +2,7 @@ import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS, type Attributes, type Detaile
 import { GAME_DAY_MS } from './calendar.ts'
 import { economyOf } from './economy.ts'
 import { derivedRng } from './rng.ts'
-import { isMainAttr } from './scale.ts'
+import { HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from './scale.ts'
 
 export type ScoutLevel = 1 | 2 | 3 | 4 | 5
 export type ScoutSource = 'club' | 'transfer' | 'market'
@@ -58,7 +58,7 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   if (reports.some(r => r && r.source === target.source && (r.clubId?.trim() || undefined) === clubId && r.playerId === player.id && r.readyAt > now)) return fail('已有未完成的球探报告')
   if (!POSITIONS.every(key => Number.isFinite(player.positions[key]) && player.positions[key] >= 0 && player.positions[key] <= 100)) return fail('位置无效')
   const isGk = player.positions.GK > 0
-  if (!ALL_ATTRIBUTES.every(key => Number.isFinite(player.attrs[key]) && player.attrs[key] >= 0 && (isMainAttr(key, isGk) || (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) || player.attrs[key] <= 20))) return fail('属性无效')
+  if (!ALL_ATTRIBUTES.every(key => Number.isFinite(player.attrs[key]) && player.attrs[key] >= 0 && (isMainAttr(key, isGk) || (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) || player.attrs[key] <= HIDDEN_ATTR_HARD_MAX))) return fail('属性无效')
   const detached = { ...game, economy: game.economy && { ...game.economy } }
   const economy = economyOf(detached)
   if (!Number.isSafeInteger(economy.balance) || economy.balance < config.fee) return fail('余额不足或无效')
@@ -71,7 +71,8 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
     else if (isMainAttr(key, isGk)) estimatedAttrs[key] = value
     else {
       const min = Math.max(0, Math.ceil(value - config.maxError))
-      const max = Math.min(20, Math.floor(value + config.maxError))
+      // 老范围仍沿用原来的报告分布；实际突破 20 后才使用新上限。
+      const max = Math.min(value <= HIDDEN_ATTR_MAX ? HIDDEN_ATTR_MAX : HIDDEN_ATTR_HARD_MAX, Math.floor(value + config.maxError))
       estimatedAttrs[key] = min + rng.int(max - min + 1)
     }
   }

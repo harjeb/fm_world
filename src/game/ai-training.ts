@@ -33,7 +33,7 @@ import { SHOP_SKILLS, type ShopSkillGroup } from './data/shop-skills.ts'
 import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
 import { facilityLevel, facilityStageChance } from './economy.ts'
-import { attrMax, attrRating, authoredGain, MAIN_ATTR_MAX } from './scale.ts'
+import { attrMax, attrRating, authoredGain, hiddenOverflowGain, MAIN_ATTR_MAX } from './scale.ts'
 import { keyAttrsOf } from './data/key-attrs.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caOf } from './ca.ts'
@@ -207,7 +207,8 @@ function scoreActivity(
     if (before + 0.5 >= ceiling) continue
     const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
     const raw = (authoredGain(attr, points, gk) + (partnerPerMate * teammates + expectedFacilityBonus(session, attr)) * scaleRatio) * moodScale * campScale
-    const delta = caDeltaForAttr(attr, before, ceiling, raw, gk)
+    const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, before, raw, gk) : raw
+    const delta = caDeltaForAttr(attr, before, ceiling, gain, gk)
     if (delta > 0) total += keyAttrs.has(attr) ? delta * 1.08 : delta
   }
   return total
@@ -306,12 +307,14 @@ function optionScore(session: TrainingSession, option: EventOption, keyAttrs: Re
       if (!(points > 0)) continue
       const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
       const raw = (authoredGain(attr, points * scale, gk) + expectedFacilityBonus(session, attr) * scaleRatio) * moodScale
-      const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], raw, gk)
+      const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, attrs[attr], raw, gk) : raw
+      const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], gain, gk)
       if (delta > 0) total += (keyAttrs.has(attr) ? delta * 1.08 : delta) * 1000
     }
     for (const [attr, flat] of Object.entries(effect.flatAttrs ?? {}) as [AttrKey, number][]) {
       if (!(flat > 0)) continue
-      const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], flat, gk)
+      const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, attrs[attr], flat, gk) : flat
+      const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], gain, gk)
       if (delta > 0) total += (keyAttrs.has(attr) ? delta * 1.08 : delta) * 1000
     }
     if (lowStamina && effect.fatigue) total -= effect.fatigue * 0.4

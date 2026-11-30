@@ -1,6 +1,6 @@
 import { GK_ATTRIBUTES, type AttrKey } from './types.ts'
 
-/** 存档中的主属性基础 0-1500（奖励可叠加到 2000），隐藏属性 0-20。 */
+/** 存档中的主属性基础 0-1500（奖励可叠加到 2000），隐藏属性基础 0-20、培养硬上限 40。 */
 export const MAIN_FIELD_ATTRS = ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'] as const
 export const MAIN_GK_ATTRS = ['reflexes', 'handling', 'rushing', 'oneOnOne', 'passing', 'composure'] as const
 
@@ -9,6 +9,12 @@ export const HIDDEN_ATTR_SCALE = 5
 export const MAIN_ATTR_MAX = 1500
 export const MAIN_ATTR_HARD_MAX = 2000
 export const HIDDEN_ATTR_MAX = 20
+/** 保持原始/青训生成和设施加成基准 20，仅新培养允许突破至 40。 */
+export const HIDDEN_ATTR_HARD_MAX = 40
+/** 20 以上每一点只增加 0.5 评分；0–20 的评分及原有 CA 完全不变。 */
+export const HIDDEN_ATTR_OVERFLOW_SLOPE = 0.5
+/** 新培养超过旧上限后，剩余成长按半速计，避免全员快速顶到新上限。 */
+export const HIDDEN_ATTR_OVERFLOW_GROWTH = 0.5
 export const CA_MAX = 2000
 export const MAX_ATTR_RATING = 100 * MAIN_ATTR_HARD_MAX / MAIN_ATTR_MAX
 
@@ -40,17 +46,29 @@ export function attrLimit(key: AttrKey, gk: boolean): number {
 /** 道具/技能叠加后的硬上限；基础生成仍用 attrLimit。 */
 export function attrHardLimit(key: AttrKey, gk: boolean): number {
   if (!gk && (GK_ATTRIBUTES as readonly string[]).includes(key)) return 0
-  return isMainAttr(key, gk) ? MAIN_ATTR_HARD_MAX : HIDDEN_ATTR_MAX
+  return isMainAttr(key, gk) ? MAIN_ATTR_HARD_MAX : HIDDEN_ATTR_HARD_MAX
 }
 
-/** 把存档值换成 0-100 的比赛/角色评分。 */
+/** 把存档值换成比赛/角色评分；旧的 0–20 隐藏属性使用原公式。 */
 export function attrRating(key: AttrKey, value: number, gk: boolean): number {
-  return isMainAttr(key, gk) ? value / MAIN_ATTR_SCALE : value * HIDDEN_ATTR_SCALE
+  if (isMainAttr(key, gk)) return value / MAIN_ATTR_SCALE
+  return value <= HIDDEN_ATTR_MAX ? value * HIDDEN_ATTR_SCALE
+    : HIDDEN_ATTR_MAX * HIDDEN_ATTR_SCALE + (value - HIDDEN_ATTR_MAX) * HIDDEN_ATTR_OVERFLOW_SLOPE
 }
 
-/** 把 0-100 的生成值换成存档值。 */
+/** 比赛/角色评分到存档值的逆映射，兼容高于 100 的隐藏属性评分。 */
 export function attrStorage(key: AttrKey, rating: number, gk: boolean): number {
-  return isMainAttr(key, gk) ? rating * MAIN_ATTR_SCALE : rating / HIDDEN_ATTR_SCALE
+  if (isMainAttr(key, gk)) return rating * MAIN_ATTR_SCALE
+  const threshold = HIDDEN_ATTR_MAX * HIDDEN_ATTR_SCALE
+  return rating <= threshold ? rating / HIDDEN_ATTR_SCALE
+    : HIDDEN_ATTR_MAX + (rating - threshold) / HIDDEN_ATTR_OVERFLOW_SLOPE
+}
+
+/** 只降低新课程中超过 20 的增量；原 0–20 的属性成长完全不变。 */
+export function hiddenOverflowGain(key: AttrKey, current: number, gain: number, gk: boolean): number {
+  if (isMainAttr(key, gk) || !(gain > 0)) return gain
+  const below = Math.min(gain, Math.max(0, HIDDEN_ATTR_MAX - current))
+  return below + (gain - below) * HIDDEN_ATTR_OVERFLOW_GROWTH
 }
 
 /** 事件/训练文本里的 +1/+2 是“点数”：主属性 ×15，隐藏属性原样。 */

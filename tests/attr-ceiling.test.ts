@@ -7,8 +7,9 @@ import {
   profileFromWeights,
 } from '../src/game/data/attr-profile.ts'
 import { createPlayerFromSeed, PLAYER_SEEDS } from '../src/game/data/players.ts'
-import { effectiveClubCeilings } from '../src/game/cup-rewards.ts'
-import { attrMax, HIDDEN_ATTR_MAX, isMainAttr } from '../src/game/scale.ts'
+import { effectiveClubCeilings, effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
+import { createTrainingSession } from '../src/game/training.ts'
+import { attrMax, HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from '../src/game/scale.ts'
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type Attributes } from '../src/game/types.ts'
 import { attrCeiling } from '../src/ui/format.ts'
 
@@ -71,7 +72,7 @@ describe('属性上限映射', () => {
     expect(fixed.speed).toBe(1500) // 非法值回退绝对上限
   })
 
-  it('所有球员的隐藏属性上限统一为 20，不再设单独上限（外场门将属性仍为 0）', () => {
+  it('隐藏属性生成基准仍为 20，新培养上限 40，旧课程继续使用 20', () => {
     const players = PLAYER_SEEDS.map(createPlayerFromSeed)
     const fieldPlayer = players.find((p) => p.positions.GK === 0)!
     const gkPlayer = players.find((p) => p.positions.GK > 0)!
@@ -102,24 +103,29 @@ describe('属性上限映射', () => {
       }
     }
 
-    // 旧存档中个人隐藏属性上限低于 20 时，培养计算与展示也统一抬升到 20
+    // 旧存档中个人隐藏属性上限低于 20 时，新培养与展示可到 40，旧课程保留 20。
     const legacyOutfield = structuredClone(fieldPlayer)
     legacyOutfield.ceilings.vision = 13.4
     legacyOutfield.ceilings.composure = 12.1
     legacyOutfield.ceilings.reflexes = 15
     const effOutfield = effectiveClubCeilings(legacyOutfield, 0)
-    expect(effOutfield.vision).toBe(20)
-    expect(effOutfield.composure).toBe(20)
+    expect(effOutfield.vision).toBe(HIDDEN_ATTR_HARD_MAX)
+    expect(effOutfield.composure).toBe(HIDDEN_ATTR_HARD_MAX)
     expect(effOutfield.reflexes).toBe(0)
-    expect(attrCeiling(legacyOutfield, 'vision')).toBe(20)
+    expect(attrCeiling(legacyOutfield, 'vision')).toBe(HIDDEN_ATTR_HARD_MAX)
+    const oldSession = createTrainingSession(legacyOutfield, 42)
+    delete oldSession.hiddenCeilingVersion
+    expect(effectiveTrainingCeilings(oldSession).vision).toBe(HIDDEN_ATTR_MAX)
+    const newSession = createTrainingSession(legacyOutfield, 42)
+    expect(effectiveTrainingCeilings(newSession).vision).toBe(HIDDEN_ATTR_HARD_MAX)
     expect(attrCeiling(legacyOutfield, 'reflexes')).toBe(0)
 
     const legacyGk = structuredClone(gkPlayer)
     legacyGk.ceilings.vision = 11.5
     legacyGk.ceilings.heading = 9.2
     const effGk = effectiveClubCeilings(legacyGk, 0)
-    expect(effGk.vision).toBe(20)
-    expect(effGk.heading).toBe(20)
-    expect(attrCeiling(legacyGk, 'vision')).toBe(20)
+    expect(effGk.vision).toBe(HIDDEN_ATTR_HARD_MAX)
+    expect(effGk.heading).toBe(HIDDEN_ATTR_HARD_MAX)
+    expect(attrCeiling(legacyGk, 'vision')).toBe(HIDDEN_ATTR_HARD_MAX)
   })
 })

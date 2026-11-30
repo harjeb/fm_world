@@ -58,6 +58,16 @@ function state(balance: number, tier: 'champions' | 'division1' | 'division2' = 
 }
 
 describe('电脑球队账本', () => {
+  it('AI 换卡时保留突破 20 的隐藏属性，不改变合法上限内的培养成果', () => {
+    const player = createWorldGame(177).roster.find(item => item.positions.GK === 0)!
+    const ai = state(100_000)
+    const attrs = { ...player.attrs, vision: 30, teamwork: 39 }
+    ai.cards['0'] = { rating: playerCa(player) + 200, attrs }
+    expect(equipAICards(ai, [player])).toBe(true)
+    expect(player.attrs.vision).toBe(30)
+    expect(player.attrs.teamwork).toBe(39)
+  })
+
   it('世界里每支非玩家球队都有一本账，级别越高家底越厚', () => {
     const world = game().world!
     const book = seedAIClubs(world, 4242)
