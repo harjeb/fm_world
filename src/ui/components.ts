@@ -200,12 +200,12 @@ export function styledClubName(id: string | undefined, name: string, own = false
 }
 
 /** 球队名：任何界面都能点开这支球队的球员名单。 */
-export function clubName(id: string, size = 18): string {
+export function clubName(id: string, size = 18, recordedName?: string): string {
   const look = clubLook(id)
   const own = id === PLAYER_TEAM_ID ? ' own' : ''
   const legendAttrs = clubLegendTipAttrs(id)
   const nameCls = legendAttrs ? 'club-name club-name-rainbow' : 'club-name'
-  return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}" ${look.enName ? `title="${esc(look.enName)}"` : ''}>${crest(look, size)}<span class="${nameCls}"${legendAttrs}>${esc(look.name)}</span>${clubCrossTrophy(id)}${humanMark(id)}</button>`
+  return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}" ${look.enName ? `title="${esc(look.enName)}"` : ''}>${crest(look, size)}<span class="${nameCls}"${legendAttrs}>${esc(recordedName || look.name)}</span>${clubCrossTrophy(id)}${humanMark(id)}</button>`
 }
 
 /* ---------- 数值着色 ---------- */

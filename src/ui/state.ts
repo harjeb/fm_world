@@ -153,6 +153,7 @@ export type UIState = {
   /** 球员详情里“本赛季 / 生涯”数据选项卡。 */
   playerStatsTab: 'season' | 'career'
   reviewId: string | null
+  reviewFilter: 'all' | 'league' | 'cup' | 'other'
   /** 刚踢完实时比赛直达复盘页时默认展开完整报告；从列表点进时默认收起防剧透。 */
   reviewAutoOpen: boolean
   /** 正在进行的球员谈判（自由球员 / AI 球队买人 / 联机竞拍）。 */
@@ -325,6 +326,7 @@ export const ui: UIState = {
   clubViewPlayerId: null,
   playerStatsTab: 'season',
   reviewId: null,
+  reviewFilter: 'all',
   reviewAutoOpen: false,
   negotiation: null,
   notice: '',

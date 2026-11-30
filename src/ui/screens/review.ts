@@ -7,7 +7,7 @@ import { buildAssistantDiagnosis, buildReview, extractMatchHighlights } from '..
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, icon, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
-import { clockText, esc, matchModeLabel, pveModeLabel, skillName } from '../format.ts'
+import { clockText, esc, isCupMatchRecord, matchModeLabel, seasonCupRoundLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { game, replay, resetReplay, ui } from '../state.ts'
 import { hasReplay2D, renderReplay2D } from '../replay-2d.ts'
@@ -181,6 +181,20 @@ function renderBookDrops(record: MatchRecord): string {
     : '<p class="muted pad">本场没有掉落新的技能书。场上球员每人按上场时间有约 5% 概率掉落其一项未收集技能。</p>', { flush: true, className: 'book-slot-panel' })
 }
 
+function reviewCompetitionLabel(record: MatchRecord): string {
+  const name = matchModeLabel(record)
+  if (!isCupMatchRecord(record)) return name
+
+  const world = game.world
+  const current = world?.seasonCups
+  const schedule = current?.seasonIndex === record.seasonIndex ? current
+    : world?.seasonCupHistory?.find(season => season.seasonIndex === record.seasonIndex)
+  const cup = schedule?.cups.find(item => `season-${item.id}` === record.cupId)
+  const round = cup?.rounds.find(item => item.fixtures.some(fixture => fixture.played && (fixture.id === record.cupFixtureId || fixture.matchId === record.id)))
+  const roundLabel = cup && round ? seasonCupRoundLabel(cup, round) : record.round ? `第 ${record.round} 轮` : ''
+  return [name, record.seasonIndex ? `第 ${record.seasonIndex} 赛季` : '', roundLabel].filter(Boolean).join(' · ')
+}
+
 function renderRecord(record: MatchRecord): string {
   if (replay.id !== record.id) resetReplay(record.id)
   const review = buildReview(record)
@@ -190,7 +204,7 @@ function renderRecord(record: MatchRecord): string {
   const passRate = (stats: typeof home) => (stats.passes > 0 ? Math.round((stats.passesCompleted / stats.passes) * 100) : 0)
   return `
     ${pageHead({
-      kicker: `<button class="link" data-action="back-review">${icon('left', 12)} 返回记录</button><span class="kicker-sep">${record.isLeague ? `联赛第 ${record.round} 轮` : pveModeLabel(record.mode, record.stage)} · 种子 ${record.seed}</span>`,
+      kicker: `<button class="link" data-action="back-review">${icon('left', 12)} 返回记录</button><span class="kicker-sep">${esc(reviewCompetitionLabel(record))} · 种子 ${record.seed}</span>`,
       title: `${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)} vs ${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}`,
       actions: `<button class="btn small hl3d-entry-btn" data-action="open-highlight-3d" data-record="${esc(record.id)}" title="打开半场禁区 3D 进球与神扑特写剧场">🎬 3D 高光剧场</button><button class="btn small ghost" data-action="chat-share-match" data-record="${esc(record.id)}" title="把这场战报分享到全服聊天">${icon('chat', 13)}晒战报到聊天</button>`,
     })}
@@ -200,9 +214,9 @@ function renderRecord(record: MatchRecord): string {
     <details class="review-details"${ui.reviewAutoOpen ? ' open' : ''}><summary>${icon('review', 15)}展开完整赛后复盘与助教战术诊断（含最终结果）</summary>
       <div class="report" style="${recordKits(record)}">
         <section class="report-score">
-          ${clubName(record.homeId, 28)}
+          ${clubName(record.homeId, 28, record.homeName)}
           <div class="report-digits"><b>${record.score.home} : ${record.score.away}</b>${record.shootout ? `<small>点球 ${record.shootout.home}:${record.shootout.away}</small>` : ''}<span>${resultPill(recordResult(record.result))} ${record.result === 'win' ? '胜利' : record.result === 'loss' ? '失利' : '平局'}</span></div>
-          ${clubName(record.awayId, 28)}
+          ${clubName(record.awayId, 28, record.awayName)}
         </section>
         ${renderAssistantDiagnosis(record)}
         ${renderBookDrops(record)}
@@ -240,22 +254,36 @@ function renderRecord(record: MatchRecord): string {
   `
 }
 
+const REVIEW_FILTER_LABELS = { all: '全部比赛', league: '联赛', cup: '杯赛', other: '其他比赛' } as const
+
 export function renderReview(): string {
   const records = [...game.matchHistory, ...game.challengeHistory]
   const record = ui.reviewId ? records.find((item) => item.id === ui.reviewId) : null
   if (record) return renderRecord(record)
+
+  records.sort((a, b) => b.createdAt - a.createdAt)
+  const groups: Record<keyof typeof REVIEW_FILTER_LABELS, MatchRecord[]> = { all: records, league: [], cup: [], other: [] }
+  for (const item of records) groups[item.isLeague ? 'league' : isCupMatchRecord(item) ? 'cup' : 'other'].push(item)
+  const matches = groups[ui.reviewFilter]
+  const filterBar = `<div class="toolbar"><div class="seg" role="group" aria-label="筛选复盘赛事">${(Object.keys(REVIEW_FILTER_LABELS) as (keyof typeof REVIEW_FILTER_LABELS)[]).map(filter => {
+    const active = filter === ui.reviewFilter
+    return `<button type="button" data-action="review-filter" data-filter="${filter}" class="${active ? 'active' : ''}" aria-pressed="${active}">${REVIEW_FILTER_LABELS[filter]} ${groups[filter].length}</button>`
+  }).join('')}</div></div>`
+  const emptyMessage = ui.reviewFilter === 'cup' ? '暂无已保存的杯赛战报。比赛结束并公布后，可在这里查看。'
+    : ui.reviewFilter === 'all' ? '还没有比赛记录。' : '暂无该类比赛的战报。'
   return `
     ${pageHead({
       kicker: '复盘',
       title: '比赛记录',
-      sub: '概率、技能条件、失败原因与建议都在这里。表现层不改写比赛结果。',
+      sub: '查看已保存的联赛、杯赛和其他比赛战报。',
     })}
-    ${records.length === 0 ? emptyState('还没有比赛。先去赛季或挑战打一场。') : panel(`全部比赛 <small>${records.length}</small>`, `<div class="table-scroll"><table class="dt records"><thead><tr><th>赛事</th><th class="num">主队</th><th class="center">比分</th><th>客队</th><th>结果</th><th class="num">射门</th><th class="num">xG</th><th class="num">种子</th><th></th></tr></thead><tbody>
-      ${records.map((item) => `<tr tabindex="0" class="clickable" data-action="open-review" data-record="${esc(item.id)}" data-key="${esc(item.id)}">
-        <td class="dim">${matchModeLabel(item)}${item.bookDrops?.length ? ` <span class="tag skill-gold" title="赛后掉落技能书">书 ×${item.bookDrops.length}</span>` : ''}</td>
-        <td class="num">${clubName(item.homeId)}</td>
+    ${filterBar}
+    ${matches.length === 0 ? emptyState(emptyMessage) : panel(`${REVIEW_FILTER_LABELS[ui.reviewFilter]} <small>${matches.length}</small>`, `<div class="table-scroll"><table class="dt records"><thead><tr><th>赛事</th><th class="num">主队</th><th class="center">比分</th><th>客队</th><th>结果</th><th class="num">射门</th><th class="num">xG</th><th class="num">种子</th><th></th></tr></thead><tbody>
+      ${matches.map((item) => `<tr tabindex="0" class="clickable" data-action="open-review" data-record="${esc(item.id)}" data-key="${esc(item.id)}">
+        <td class="dim">${esc(reviewCompetitionLabel(item))}${item.bookDrops?.length ? ` <span class="tag skill-gold" title="赛后掉落技能书">书 ×${item.bookDrops.length}</span>` : ''}</td>
+        <td class="num">${clubName(item.homeId, 18, item.homeName)}</td>
         <td class="center score-cell"><b>${item.score.home} : ${item.score.away}</b>${item.shootout ? `<small>点球 ${item.shootout.home}:${item.shootout.away}</small>` : ''}</td>
-        <td>${clubName(item.awayId)}</td>
+        <td>${clubName(item.awayId, 18, item.awayName)}</td>
         <td>${resultPill(recordResult(item.result))}</td>
         <td class="num dim">${item.stats.home.shots}-${item.stats.away.shots}</td>
         <td class="num dim">${item.stats.home.xg.toFixed(1)}-${item.stats.away.xg.toFixed(1)}</td>

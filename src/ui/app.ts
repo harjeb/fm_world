@@ -307,6 +307,10 @@ function go(screen: Screen): void {
   if ((screen === 'youth' || screen === 'shop') && !isOnlineMode() && !sharedActionUnavailable()) settleYouth(game, Date.now())
   if (screen === 'home') ui.newsDivision = null
   if (screen === 'season') ui.seasonRound = null
+  if (screen === 'review') {
+    ui.reviewId = null
+    ui.reviewAutoOpen = false
+  }
   if (screen === 'world' || screen === 'cups') void refreshPublicWorld()
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents()
@@ -460,7 +464,7 @@ function render(): void {
   }
   if (ui.screen === 'review') {
     scheduleReplay()
-    // 联机联赛的战报可以 2D 重看，复盘明细（解说/关键事件/技能统计）按需拉取。
+    // 联机联赛和赛季杯赛的战报可以 2D 重看，复盘明细按需拉取。
     const reviewRecord = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === ui.reviewId)
     ensureMatchRecordDetail(reviewRecord)
     ensureReplay2D(reviewRecord)
@@ -4002,6 +4006,14 @@ document.addEventListener('click', async (event) => {
         }
       }
       render()
+      break
+    }
+    case 'review-filter': {
+      const filter = actionEl.dataset.filter
+      if (filter === 'all' || filter === 'league' || filter === 'cup' || filter === 'other') {
+        ui.reviewFilter = filter
+        render()
+      }
       break
     }
     case 'open-review':
