@@ -367,6 +367,37 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
 }
 
 const ASSISTANT_LINK = /\[\[(nav:[a-z]+|club:[A-Za-z0-9_-]+)\|([^\[\]\n]{1,24})\]\]/gu
+export const CHAT_ASSISTANT_PREVIEW_CHARS = 200
+
+/** 按显示字符而不是内部链接标记计数；被截断的链接只显示已保留的文字。 */
+function assistantPreview(text: string): { text: string; truncated: boolean } {
+  const displayText = text.replace(ASSISTANT_LINK, '$2')
+  if ([...displayText].length <= CHAT_ASSISTANT_PREVIEW_CHARS) return { text, truncated: false }
+  let out = '', start = 0, remaining = CHAT_ASSISTANT_PREVIEW_CHARS
+  const appendPlain = (value: string) => {
+    const chars = [...value]
+    out += chars.slice(0, remaining).join('')
+    remaining -= Math.min(chars.length, remaining)
+  }
+  for (const match of text.matchAll(ASSISTANT_LINK)) {
+    appendPlain(text.slice(start, match.index))
+    if (remaining <= 0) break
+    const label = [...match[2]]
+    if (label.length <= remaining) { out += match[0]; remaining -= label.length }
+    else { out += label.slice(0, remaining).join(''); remaining = 0 }
+    start = match.index + match[0].length
+    if (remaining <= 0) break
+  }
+  if (remaining > 0) appendPlain(text.slice(start))
+  return { text: out, truncated: true }
+}
+
+function assistantBody(msg: ChatMessage): { prefix: string; body: string } {
+  const label = msg.mentions?.[0]?.clubName ? `@${msg.mentions[0].clubName}` : ''
+  return label && msg.text.startsWith(`${label} `)
+    ? { prefix: `${label} `, body: msg.text.slice(label.length + 1) }
+    : { prefix: '', body: msg.text }
+}
 
 /** 小助手消息里由服务端生成的站内跳转链接；其他消息按纯文本转义。 */
 function renderAssistantLinks(text: string): string {
@@ -454,6 +485,10 @@ export function renderChatDrawer(): string {
                 : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine)}</b>`
               const embed = msg.share ? renderAttachmentEmbed(msg.id, msg.share) : ''
               const entities = assistant && msg.entityCards?.length ? `<div class="chat-entity-list">${msg.entityCards.map(renderPublicEntityCard).join('')}</div>` : ''
+              const parts = assistant ? assistantBody(msg) : undefined
+              const preview = parts ? assistantPreview(parts.body) : undefined
+              const shown = preview?.truncated ? { ...msg, text: parts!.prefix + preview.text } : msg
+              const more = preview?.truncated ? `… <button type="button" class="link chat-assistant-more" data-action="chat-assistant-detail" data-msg-id="${esc(msg.id)}">显示详情</button>` : ''
               return `<div class="chat-msg ${mine ? 'mine' : ''} ${mentioned && !mine ? 'is-mentioned' : ''}" data-key="${esc(msg.id)}">
                 ${crest({ name: msg.clubName, color }, 26)}
                 <div class="chat-msg-body">
@@ -468,7 +503,7 @@ export function renderChatDrawer(): string {
                     ${mine ? '<span class="chat-mine-tag">我</span>' : ''}
                     <time class="chat-time num-text">${esc(formatChatTime(msg.at, now))}</time>
                   </div>
-                  ${shouldShowCaption(msg) ? `<p class="chat-text">${renderChatText(msg, me)}</p>` : ''}
+                  ${shouldShowCaption(msg) ? `<p class="chat-text${assistant ? ' chat-text--assistant' : ''}">${renderChatText(shown, me)}${more}</p>` : ''}
                   ${embed}
                   ${entities}
                 </div>
@@ -514,7 +549,7 @@ export function renderChatDrawer(): string {
         </div>
         <button class="modal-close chat-close" data-action="chat-close" aria-label="关闭全服聊天">${icon('close', 16)}</button>
       </header>
-      <div class="chat-sub">全服执教教练实时频道 · ${online ? `可 @ 玩家，或 @${CHAT_ASSISTANT_NAME} 公开提问` : '登录后可发言与分享'}</div>
+      <div class="chat-sub">全服执教教练实时频道 · ${online ? `可 @ 玩家，或 @${CHAT_ASSISTANT_NAME} 公开提问；分析本人战术或最近比赛时会参考你的已结束战报，回答对全服公开` : '登录后可发言与分享'}</div>
       ${body}
     </aside>
   </div>`
@@ -887,6 +922,20 @@ function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatShare
     case 'achievement': return `${share.title} 成就详情`
     case 'youth': return `${share.playerName} 青训小妖名片`
   }
+}
+
+/** 完整回答与摘要共用服务端保存的同一条消息，不重新生成。 */
+export function renderChatAssistantModal(): string {
+  if (!ui.chatAssistantDetailMsgId) return ''
+  const msg = chatState.messages.find(item => item.id === ui.chatAssistantDetailMsgId && item.accountId === CHAT_ASSISTANT_ID)
+  if (!msg) return ''
+  return `<div class="overlay chat-share-overlay" data-action="chat-assistant-detail-close">
+    <div class="modal chat-assistant-detail" data-stop="true" role="dialog" aria-modal="true" aria-label="小助手回答详情">
+      <button class="modal-close" data-action="chat-assistant-detail-close" aria-label="关闭">${icon('close', 16)}</button>
+      <h2>小助手回答</h2>
+      <div class="chat-assistant-detail-text">${renderChatText(msg, onlineState.user?.id)}</div>
+    </div>
+  </div>`
 }
 
 /** 点击聊天室里的分享名片时弹出的详情预览层。 */

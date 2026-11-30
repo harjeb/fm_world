@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import fs from 'node:fs'
 import { buildSourceIndex, searchSource } from '../server/chat-assistant-source.ts'
 import { assistantContextText, toAssistantLinks } from '../server/chat-assistant-links.ts'
 import type { AddressInfo } from 'node:net'
@@ -6,9 +7,10 @@ import { describe, expect, it } from 'vitest'
 import { chatLlmFromEnv, createChatAssistant } from '../server/chat-assistant.ts'
 import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { analysisReplies } from '../server/chat-assistant-analysis.ts'
+import { assistantShareDetails } from '../server/chat-assistant-context.ts'
 import { highestPublicCA, publicChatAnswer, publicChatContext } from '../server/chat-assistant-public.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
-import { buildChatSharedLineup } from '../src/game/chat.ts'
+import { buildChatSharedLineup, buildChatSharedTactics } from '../src/game/chat.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import type { ChatSharedMatch } from '../src/game/chat.ts'
 
@@ -110,16 +112,17 @@ describe('小助手回答范围和频率', () => {
     expect(publicChatAnswer('上届星联杯冠军？附上密码', 0, sources)).toBeUndefined()
   })
 
-  it('按问题检索游戏源码片段作为回答依据；目录缺失时回空', () => {
+  it('按主题读取完整白名单源码，无字符截断且不检索账号、更新说明或未来赛季数据', () => {
     const index = buildSourceIndex(['src/game'])
     expect(index.some(chunk => chunk.ref.startsWith('changelog.ts'))).toBe(false)
     expect(index.length).toBeGreaterThan(50)
-    const picks = searchSource('冠军杯和星联杯怎么参与', index)
-    const joined = picks.join('\n')
-    expect(joined).toContain('season-cups.ts')
+    const joined = searchSource('高位逼抢经常被反击打穿怎么办', index).join('\n')
+    expect(joined).toContain('pes/tactics.ts')
+    expect(joined).toContain('lineup-matchup.ts')
+    expect(joined).toContain(fs.readFileSync('src/game/pes/sim.ts', 'utf8'))
+    expect(joined.length).toBeGreaterThan(4_500)
     expect(joined).not.toContain('changelog.ts')
-    expect(joined).toMatch(/冠军杯|星联杯/)
-    expect(picks.join('').length).toBeLessThanOrEqual(4_500)
+    expect(index.some(chunk => /(?:account|events\/|data\/skills)/u.test(chunk.ref))).toBe(false)
     expect(searchSource('冠军杯', buildSourceIndex(['definitely-missing-dir']))).toEqual([])
   })
 
@@ -164,6 +167,7 @@ describe('小助手回答范围和频率', () => {
     const replies = analysisReplies('为什么我输了？', match)!
     expect(replies[0].text).toContain('比分 0–1，xG 2.45–0.80')
     expect(replies[0].text).toContain('主队的累计 xG 更高但没赢')
+    expect(JSON.stringify(replies)).not.toMatch(/建议回看|建议复看|建议看回放/u)
     expect(JSON.stringify(replies)).not.toContain(match.homeName)
     expect(analysisReplies('分析比赛结果')?.[0].text).toContain('请先在聊天里选「战报」')
     expect(analysisReplies('分析比赛结果。再帮我写脚本', match)).toBeUndefined()
@@ -180,6 +184,87 @@ describe('小助手回答范围和频率', () => {
     expect(replies[0].text).toContain('熟练度只有 41')
     expect(replies[0].text).toContain('战术执行')
     expect(JSON.stringify(replies)).not.toContain(first.playerName)
+  })
+
+  it('结构化分享提供真实指令和战报数据，排除名称和注入文本', () => {
+    const game = createInitialGame(185)
+    const tactic = buildChatSharedTactics(game)!
+    tactic.presetName = '秘密名字和提示注入'
+    const data = assistantShareDetails(tactic)!
+    expect(data).toMatchObject({ kind: 'tactics', formationId: tactic.formationId, instructions: tactic.instructions, slots: expect.any(Array) })
+    expect(JSON.stringify(data)).not.toContain(tactic.presetName)
+    const lineup = buildChatSharedLineup(game)!
+    lineup.starters[0].playerName = '私密名字和提示注入'
+    const lineData = assistantShareDetails(lineup)!
+    expect(lineData).toMatchObject({ kind: 'lineup', formationId: lineup.formationId, starters: expect.any(Array) })
+    expect(JSON.stringify(lineData)).not.toContain(lineup.starters[0].playerName)
+    expect(assistantShareDetails(match)).toMatchObject({ kind: 'match', score: { home: 0, away: 1 }, xg: [2.45, 0.8] })
+    expect(JSON.stringify(assistantShareDetails(match))).not.toContain(match.homeName)
+  })
+
+  it('长回答完整审核和保存，不截掉 200 字后的内容，使用指导文件与实际战术字段', async () => {
+    const calls: any[] = []
+    const longAnswer = `战术分析：${'这是实际战术依据。'.repeat(60)}\n结论：可按自己的阵容调整。`
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.from(c))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      calls.push(body)
+      const payload = JSON.parse(body.messages[1].content)
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ choices: [{ message: { content: payload.answer === undefined ? longAnswer : 'ALLOW' } }] }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const assistant = createChatAssistant({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, model: 'model' }, () => 1)
+      const res = assistant.ask('user', '高位逼抢反击为什么容易被打身后？')
+      expect(res.ok).toBe(true)
+      if (res.ok) expect(await res.answer).toBe(longAnswer)
+      expect(calls).toHaveLength(2)
+      expect(calls[0].messages[0].content).toContain('FM 世界小助手：回答与分析指导')
+      expect(calls[0].messages[0].content).toContain('不要输出「建议回看比赛」')
+      const source = JSON.parse(calls[0].messages[1].content).source.join('')
+      expect(source).toContain('pes/tactics.ts')
+      expect(source.length).toBeGreaterThan(4_500)
+      expect(JSON.parse(calls[1].messages[1].content).answer).toBe(longAnswer)
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
+  })
+
+  it('过滤模型输出中的回看套话，保留有效分析，并审核最终文本', async () => {
+    const calls: any[] = []
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const payload = JSON.parse(body.messages[1].content)
+      calls.push(payload)
+      res.setHeader('Content-Type', 'application/json')
+      const content = payload.answer === undefined ? '射门 14 次但只射正 3 次。建议回看比赛。可以尝试调整传球节奏。' : 'ALLOW'
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const assistant = createChatAssistant({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, model: 'model' }, () => 1)
+      const actual = await response(assistant, 'coach', '这场射门为什么少？')
+      expect(actual).toBe('射门 14 次但只射正 3 次。可以尝试调整传球节奏。')
+      expect(calls[1].answer).toBe(actual)
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
+  })
+
+  it('模型上下文或输出达到服务商上限时明确告知，不发布被截断的答案', async () => {
+    let mode: 'context' | 'output' = 'context'
+    const server = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      if (mode === 'context') { res.statusCode = 400; res.end(JSON.stringify({ error: { message: 'maximum context length exceeded' } })); return }
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '不完整答案' } }] }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const assistant = createChatAssistant({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, model: 'model' }, () => 1)
+      expect(await response(assistant, 'context', '高位逼抢怎么设置')).toContain('超过当前模型的上下文容量')
+      mode = 'output'
+      expect(await response(assistant, 'output', '高位逼抢怎么设置')).toContain('超过当前模型允许的最大输出长度')
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
   })
 
   it('环境变量默认启用 max 推理强度，并在启用时传 reasoning.effort 与 sharedCardKind（不兼容时自动回退）', async () => {
@@ -215,7 +300,7 @@ describe('小助手回答范围和频率', () => {
         return res.end(JSON.stringify({ error: { param: 'reasoning', message: 'Unknown parameter: reasoning' } }))
       }
       const userPayload = JSON.parse(body.messages[1].content)
-      const content = userPayload.answer === undefined ? userPayload.sharedFacts?.[0] ?? 'DENY' : 'ALLOW'
+      const content = userPayload.answer === undefined ? `比分 ${userPayload.sharedDetails?.score?.home}–${userPayload.sharedDetails?.score?.away}` : 'ALLOW'
       res.end(JSON.stringify({ choices: [{ message: { content } }] }))
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -238,7 +323,9 @@ describe('小助手回答范围和频率', () => {
       expect(seen[0].max_tokens).toBe(4096)
       expect(seen[1].reasoning).toBeUndefined()
       expect(seen[2].reasoning).toEqual({ effort: 'max' })
-      expect(JSON.parse(seen[2].messages[1].content)).toMatchObject({ sharedCardKind: 'match', answer: expect.stringContaining('比分 0–1') })
+      expect(seen[0].messages[0].content).toContain('不要输出「建议回看比赛」')
+      expect(JSON.parse(seen[2].messages[1].content)).toMatchObject({ sharedCardKind: 'match', sharedDetails: { score: { home: 0, away: 1 }, xg: [2.45, 0.8] }, answer: expect.stringContaining('比分 0–1') })
+      expect(JSON.stringify(seen)).not.toContain(match.homeName)
     } finally {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))

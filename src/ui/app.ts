@@ -157,7 +157,7 @@ import { renderShop } from './screens/shop.ts'
 import { buyShopBook } from '../game/shop.ts'
 import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance.ts'
 import { SKILLS } from '../game/data/skills.ts'
-import { renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
+import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
 import { renderTransfer } from './screens/transfer.ts'
 import { renderHome } from './screens/home.ts'
 import { recyclableCards, renderInventory, selectedRecycleCards } from './screens/inventory.ts'
@@ -423,6 +423,7 @@ function render(): void {
     ${renderMobileNavSheet()}
     ${renderChatDrawer()}
     ${renderChatShareModal()}
+    ${renderChatAssistantModal()}
     ${renderDetailOverlay()}
     ${renderNegotiationOverlay()}
     ${renderClubOverlay()}
@@ -1815,6 +1816,7 @@ document.addEventListener('click', async (event) => {
   const insideStop = (element: Element | null) => !stopped || (element !== null && stopped.contains(element))
   const nav = target.closest<HTMLElement>('[data-nav]')
   if (nav?.dataset.nav && insideStop(nav)) {
+    if (nav.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
     go(nav.dataset.nav as Screen)
     return
   }
@@ -1911,6 +1913,7 @@ document.addEventListener('click', async (event) => {
   // 任何界面的球队名都能点开名单：世界页（非弹层/聊天抽屉内）就地展开，其它情况用弹层。
   const clubOpen = target.closest<HTMLElement>('[data-club-open]')
   if (clubOpen?.dataset.clubOpen) {
+    if (clubOpen.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
     if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer')) {
       ui.worldClubId = clubOpen.dataset.clubOpen
       ui.worldPlayerId = null
@@ -4110,6 +4113,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'chat-close':
       ui.chatOpen = false
+      ui.chatAssistantDetailMsgId = null
       ui.chatError = ''
       ui.chatNotice = ''
       setChatMentionQuery(null)
@@ -4335,6 +4339,14 @@ document.addEventListener('click', async (event) => {
       ui.chatPendingShare = null
       render()
       ;(document.getElementById('chat-input') as HTMLInputElement | null)?.focus()
+      break
+    case 'chat-assistant-detail':
+      ui.chatAssistantDetailMsgId = actionEl.dataset.msgId ?? null
+      render()
+      break
+    case 'chat-assistant-detail-close':
+      ui.chatAssistantDetailMsgId = null
+      render()
       break
     case 'chat-preview-msg':
       ui.chatPreviewMsgId = actionEl.dataset.msgId ?? null
@@ -4906,6 +4918,7 @@ document.addEventListener('keydown', (event) => {
     else if (ui.accountOpen) ui.accountOpen = false
     else if (ui.clubViewId) { ui.clubViewId = null; ui.clubViewPlayerId = null }
     else if (ui.detailPlayerId) ui.detailPlayerId = null
+    else if (ui.chatAssistantDetailMsgId) ui.chatAssistantDetailMsgId = null
     else if (ui.chatPreviewMsgId) ui.chatPreviewMsgId = null
     else if (ui.chatOpen && ui.chatMentionQuery !== null) { setChatMentionQuery(null); return }
     else if (ui.chatOpen) { ui.chatOpen = false; ui.chatError = ''; ui.chatNotice = '' }

@@ -111,6 +111,7 @@ import { SCOUT_LEVELS, startScouting, deleteScoutReport, visibleScoutReports, sc
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
+import { buildAssistantMatchEvidence } from './chat-assistant-match.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
 import { assistantEntityCards, type AssistantPublicClub } from './chat-assistant-entities.ts'
 import { clubLinkMarker } from './chat-assistant-links.ts'
@@ -1241,6 +1242,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return hydrateMatchRecord(record, accountStore.getMatchDetail(accountId, record.id))
   }
 
+  /** 有权威比赛任务时，以本人已结束且已公布的比赛结果为准，不信客户端摘要。 */
+  function publishedAccountMatchRecord(account: Account, summary: GameState['matchHistory'][number]): GameState['matchHistory'][number] | undefined {
+    const entry = matchQueue.entries.get(summary.id)
+    if (!entry) return hydrateAccountMatchRecord(account.id, summary)
+    if (entry.status !== 'published' || now() < entry.kickoffAt + LEAGUE_REALTIME_MS) return undefined
+    try {
+      const { input, result } = matchQueue.read(summary.id)
+      // 用开赛锁定时的教练账号确认归属，不能由后来接管同一俱乐部的账号冒领历史轨迹。
+      const coached = input.home.coachId === account.id ? input.home : input.away.coachId === account.id ? input.away : undefined
+      if (!coached || input.id !== summary.id || result.id !== summary.id || result.record.id !== summary.id) return undefined
+      return recordForClub(input, result, coached.team.id)
+    } catch { return undefined }
+  }
+
   function hydrateAccountGameForFullResponse(account: Account, game: GameState): void {
     const needsMatchDetails = game.matchHistory.some((r) => r.detailDeferred) || game.challengeHistory.some((r) => r.detailDeferred)
     if (needsMatchDetails) {
@@ -2362,9 +2377,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       question += text.slice(cursor, token.start)
       cursor = token.end
     }
-    const analyze = share?.kind === 'match' || share?.kind === 'lineup' || share?.kind === 'tactics'
+    const analyze = share?.kind === 'match' || share?.kind === 'goal' || share?.kind === 'lineup' || share?.kind === 'tactics'
     question = (question + text.slice(cursor)).trim() || (analyze ? '分析' : '帮助')
-    const result = chatAssistant.ask(account.id, question, share)
+    // 只能读取本账号自己的已结束战报；明确分享优先，主动询问最近比赛才自动选取。
+    const matchTopic = /比赛|战报|赛事|联赛|友谊|杯赛|进球|丢球|失球|输|赢|反击|打身后|防线|射门|射正|控球|xg|上场|这场|本场/iu.test(question)
+    const requestsRecent = matchTopic && /(?:上(?:一|个)?(?:场|轮)|最近(?:的|一|几)?(?:场|轮|比赛|战报)|刚(?:刚|才|结束)|这(?:场|轮)|本场|(?:分析|复盘|点评|看看)(?:一下|下)?(?:我的|这场|刚才的)?(?:比赛|战报)|(?:我)?(?:为什么|为啥)(?:我)?(?:会)?(?:输|丢球|失球)|(?:总是|总被|老被|经常|一直|老是).{0,12}(?:反击|打身后|失球|丢球|输))/u.test(question)
+    const records = [...(account.game?.matchHistory ?? []), ...(account.game?.challengeHistory ?? [])]
+    const requestsOwnTactics = share?.kind === 'tactics' || /(?:我(?:的)?|这套|当前).{0,10}(?:战术|阵型|防线|逼抢)/u.test(question)
+    const selected = share?.kind === 'match' || share?.kind === 'goal'
+      ? records.filter(record => record.id === share.recordId).slice(0, 1)
+      : requestsRecent || requestsOwnTactics
+        ? records.filter(record => {
+          if (record.homeId !== 'player' && record.awayId !== 'player') return false
+          const job = matchQueue.entries.get(record.id)
+          return !job || (job.status === 'published' && now() >= job.kickoffAt + LEAGUE_REALTIME_MS)
+        }).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+          .slice(0, /最近几场|最近几轮|近几场|近几轮|总是|总被|老被|经常|一直|老是/u.test(question) ? 3 : 1)
+        : []
+    const loadEvidence = selected.length ? () => selected.flatMap(summary => {
+      const record = publishedAccountMatchRecord(account, summary)
+      if (!record) return []
+      const entry = matchQueue.entries.get(record.id)
+      const trace = entry ? matchQueue.traceFile(record.id) ?? undefined : undefined
+      return [buildAssistantMatchEvidence(record, trace, share?.kind === 'goal' ? share.goalIndex : undefined, entry ? 'published_job' : 'account_archive')]
+    }) : undefined
+    const result = chatAssistant.ask(account.id, question, share, loadEvidence)
     if (!result.ok) return result.error
     void result.answer.then(answer => {
       if (closed) return
@@ -2485,7 +2522,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? [...(account.game.matchHistory ?? []), ...(account.game.challengeHistory ?? [])].find((r) => r.id === parsedShare.recordId)
         : undefined
       if (!summary) return { ok: false, error: '找不到这场战报记录，请先确认存档已同步', status: 400 }
-      const hydrated = hydrateAccountMatchRecord(account.id, summary)
+      const hydrated = publishedAccountMatchRecord(account, summary)
+      if (!hydrated) return { ok: false, error: '比赛尚未结束或战报无权访问', status: 400 }
       share = buildChatSharedMatch(hydrated, {
         homeColor: resolveMatchTeamColor(account, hydrated.homeId, clubColor),
         awayColor: resolveMatchTeamColor(account, hydrated.awayId, clubColor),
@@ -2496,7 +2534,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? [...(account.game.matchHistory ?? []), ...(account.game.challengeHistory ?? [])].find((r) => r.id === parsedShare.recordId)
         : undefined
       if (!summary) return { ok: false, error: '找不到这场战报记录，请先确认存档已同步', status: 400 }
-      const hydrated = hydrateAccountMatchRecord(account.id, summary)
+      const hydrated = publishedAccountMatchRecord(account, summary)
+      if (!hydrated) return { ok: false, error: '比赛尚未结束或战报无权访问', status: 400 }
       const built = buildChatSharedGoal(hydrated, parsedShare.goalIndex, {
         homeColor: resolveMatchTeamColor(account, hydrated.homeId, clubColor),
         awayColor: resolveMatchTeamColor(account, hydrated.awayId, clubColor),

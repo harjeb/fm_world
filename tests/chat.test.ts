@@ -24,7 +24,7 @@ import { applyTacticStructureToRoster, saveTacticPreset } from '../src/game/squa
 import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
 import { chatState, onlineState } from '../src/online.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, chatMentionDraft, chatMentionTokens, matchChatMentionNames } from '../src/game/chat-mentions.ts'
-import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
+import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
 import { game as uiGame, setGame, ui } from '../src/ui/state.ts'
 
 const servers: AppServer[] = []
@@ -316,6 +316,40 @@ describe('全服聊天（纯函数与服务端）', () => {
     }])
   })
 
+  it('小助手超过 200 字时仅预览、详情保留全文和安全链接；其他消息不折叠', () => {
+    const old = { ...ui }, oldOnline = { ...onlineState }, oldChat = { ...chatState }
+    try {
+      Object.assign(ui, { chatOpen: true, chatAssistantDetailMsgId: null })
+      Object.assign(onlineState, { status: 'online', user: { id: 'owner', username: '用户' } })
+      const msg: ChatMessage = {
+        id: 'long-answer', accountId: CHAT_ASSISTANT_ID, username: CHAT_ASSISTANT_NAME, clubId: '', clubName: CHAT_ASSISTANT_NAME, clubColor: '#123456', at: Date.now(),
+        text: `@主队 ${'球'.repeat(198)}[[nav:lineup|战术]]后面的完整内容 <script>恶意</script>`,
+        mentions: [{ accountId: 'owner', clubName: '主队' }],
+      }
+      const short: ChatMessage = { ...msg, id: 'short-answer', text: '球'.repeat(200), mentions: [] }
+      const splitLink: ChatMessage = { ...short, id: 'split-link', text: `${'⚽'.repeat(199)}[[nav:lineup|战术]]后文` }
+      const human: ChatMessage = { ...short, id: 'human', accountId: 'human', text: '球'.repeat(201) }
+      chatState.messages = [msg, short, splitLink, human]
+      const drawer = renderChatDrawer()
+      expect(drawer).toContain(`${'球'.repeat(198)}<button type="button" class="link chat-nav" data-nav="lineup">战术</button>…`)
+      expect(drawer).toContain('data-action="chat-assistant-detail" data-msg-id="long-answer"')
+      expect(drawer).not.toContain('data-action="chat-assistant-detail" data-msg-id="short-answer"')
+      expect(drawer).not.toContain('data-action="chat-assistant-detail" data-msg-id="human"')
+      expect(drawer).toContain(`${'⚽'.repeat(199)}战…`)
+      expect(drawer).toContain('data-action="chat-assistant-detail" data-msg-id="split-link"')
+      expect(drawer).not.toContain('[[nav:lineup|战')
+      expect(drawer).not.toContain('后面的完整内容')
+      expect(drawer).toContain('球'.repeat(201))
+      ui.chatAssistantDetailMsgId = msg.id
+      const modal = renderChatAssistantModal()
+      expect(modal).toContain('小助手回答详情')
+      expect(modal).toContain('后面的完整内容 &lt;script&gt;恶意&lt;/script&gt;')
+      expect(modal).toContain('data-nav="lineup">战术</button>')
+      expect(modal).not.toContain('<script>恶意</script>')
+      expect(modal).toContain('data-action="chat-assistant-detail-close"')
+    } finally { Object.assign(ui, old); Object.assign(onlineState, oldOnline); Object.assign(chatState, oldChat) }
+  })
+
   it('以 OpenAI Chat Completions 格式调用配置好的服务；不附带账号、存档和历史', async () => {
     const received: { url?: string; authorization?: string; body?: any; attempts: number; payloads: any[] } = { attempts: 0, payloads: [] }
     let reviewDecision = 'ALLOW'
@@ -357,7 +391,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect(received.attempts).toBe(4)
       expect(received.payloads.map(payload => payload.model)).toEqual(['local-test-model', 'review-model'])
       for (const payload of received.payloads) {
-        expect(payload.max_completion_tokens).toBe(400)
+        expect(payload.max_completion_tokens).toBe(4096)
         expect(payload.messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user'])
         expect(JSON.parse(payload.messages[1].content).question).toBe('在哪里查看赛程？')
         expect(JSON.stringify(payload)).not.toContain(user.id)
@@ -388,7 +422,7 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect(JSON.parse(received.payloads.at(-2).messages[1].content)).toMatchObject({
         question: transferQuestion, guide: expect.stringContaining('预算与补强'), source: expect.any(Array),
       })
-      expect(JSON.parse(received.payloads.at(-2).messages[1].content).source.join('')).toContain('transfer.ts')
+      expect(JSON.parse(received.payloads.at(-2).messages[1].content).source.join('')).toContain('market.ts')
       expect(JSON.parse(received.payloads.at(-1).messages[1].content)).toMatchObject({ question: transferQuestion, answer: draft })
 
       await ask('目前在线人数')

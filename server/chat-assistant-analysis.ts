@@ -31,16 +31,16 @@ function matchReplies(match: ChatSharedMatch): ApprovedReply[] {
   const scoreDiff = match.score.home - match.score.away
   const missedAdvantage = Math.abs(xgDiff) >= 0.35 && Math.sign(xgDiff) * scoreDiff <= 0
   const opportunities = missedAdvantage
-    ? `${xgDiff > 0 ? '主队' : '客队'}的累计 xG 更高但没赢，先复看高质量机会的终结和射正情况，别只凭比分推翻战术。`
+    ? `${xgDiff > 0 ? '主队' : '客队'}的累计 xG 更高但没赢，说明机会质量优势没有转化成胜果；仅凭汇总数据不能确定原因。`
     : Math.abs(xgDiff) < 0.35
-    ? '双方累计 xG 接近，不能仅凭比分判定哪套战术更强。建议复看进球和丢球前的关键回合。'
-    : `${xgDiff > 0 ? '主队' : '客队'}的累计 xG 更高。xG 较低的一方可先看回放，检查能否让更多进攻形成禁区内射门。`
+    ? '双方累计 xG 接近，机会质量差距不大；仅凭比分不能判断哪套战术更强。'
+    : `${xgDiff > 0 ? '主队' : '客队'}的累计 xG 更高，创造的机会总体质量更好；统计不足以确定具体原因。`
   const possessionSide = homePoss >= 56 && homeShots < awayShots ? '主队' : awayPoss >= 56 && awayShots < homeShots ? '客队' : undefined
   const lowOn = homeShots >= 5 && homeOn / homeShots < 0.35 ? '主队' : awayShots >= 5 && awayOn / awayShots < 0.35 ? '客队' : undefined
   const followUp = possessionSide
-    ? `控球 ${homePoss}%–${awayPoss}%。${possessionSide}控球占优但射门更少，建议复看控球如何转化为威胁，避免仅增加横传。`
-    : lowOn ? `${lowOn}射正率偏低。建议复看起脚距离和射门时受到的压迫，再决定是否调整推进方式。`
-      : '建议结合进球和失球回放，观察机会出现在中路、边路还是转换阶段；仅凭汇总数据不能认定具体失球原因。'
+    ? `控球 ${homePoss}%–${awayPoss}%。${possessionSide}控球占优但射门更少，控球优势没有转化为更多射门；汇总数据不足以判断具体战术原因。`
+    : lowOn ? `${lowOn}射正率偏低；已有数据能说明射正结果，但不足以判断射门位置和受压情况。`
+      : '现有比分、射门、射正和 xG 不足以认定具体失球原因。'
   return [reply('match_chance_quality', '根据比分、射门与预期进球复盘比赛', title + opportunities),
     reply('match_execution', '按控球和射正找复盘重点', title + followUp)]
 }
@@ -55,7 +55,8 @@ function lineupReplies(lineup: ChatSharedLineup): ApprovedReply[] {
   const slot = weakest && formation.slots.find(item => item.id === weakest.slotId)
   const advice = slot && weakest.proficiency! < PLAYABLE_PROFICIENCY
     ? `建议先查${slot.label}：首发熟练度只有 ${whole(weakest.proficiency!)}。到「战术」选中该位置，对比球员熟练度和有效评分，再决定换人或调位。`
-    : '建议到「战术」逐个点选首发位置，对比熟练度和有效评分；平均 CA 不能区分球员是否踢对位置。'
+    : proficiency.length ? '所分享的熟练度中没有低于可踢标准的位置；平均 CA 不能反映位置适配或比赛发挥。'
+      : '分享资料没有提供位置熟练度，无法判断位置适配；平均 CA 不能反映比赛发挥。'
   return [reply('lineup_position_fit', '检查首发熟练度，指出优先补位', title + advice),
     reply('lineup_familiarity', '查看阵容整体与战术执行', title + '调整时先看位置和职责，再看 CA；这一份是首发快照，没有替补和临场数据，不能单凭它判断输赢。')]
 }
@@ -73,7 +74,7 @@ function tacticsReplies(tactics: ChatSharedTactics): ApprovedReply[] {
   const base = `${formation.label} · 战术执行 ${Math.min(100, whole(tactics.familiarityPct))}%。`
   return [reply('tactics_matchup', '按战术快照评估可能的对位风险', base + (risk
     ? `留意 ${risk.formation} ${risk.style}。${risk.reason}${risk.advice}这是对位提示，不是胜负预测。`
-    : '可在「战术 → 教练检查」查看对位提示。没有比赛数据，不能判断实际执行效果。'))]
+    : '当前快照没有命中已定义的对位风险；没有比赛数据，不能判断实际执行效果。'))]
 }
 
 export function analysisReplies(question: string, share?: ChatAttachment): readonly ApprovedReply[] | undefined {

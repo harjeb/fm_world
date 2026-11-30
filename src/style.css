@@ -2507,6 +2507,7 @@ circle.pm-5 { fill: var(--h6); }
   color: var(--text); font-size: 13px; line-height: 1.5;
   overflow-wrap: anywhere; word-break: break-word;
 }
+.chat-text--assistant { white-space: pre-wrap; }
 
 .chat-error {
   flex: none; display: flex; align-items: center; gap: 6px;
@@ -3675,6 +3676,10 @@ circle.pm-5 { fill: var(--h6); }
 .chat-share-overlay {
   z-index: 64;
 }
+.chat-assistant-more { font-size: inherit; }
+.chat-assistant-detail { width: min(680px, 100%); }
+.chat-assistant-detail h2 { margin: 0 32px 14px 0; }
+.chat-assistant-detail-text { line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
 .share-preview-modal {
   width: min(640px, 100%);
   display: grid;
