@@ -39,7 +39,7 @@ afterEach(() => {
 })
 
 describe('复盘赛事筛选', () => {
-  it('全部比赛按时间混排，杯赛筛选包含正式杯、旧杯赛和轮抽杯，不把友谊赛算成杯赛', () => {
+  it('赛季杯赛只列正式杯，旧挑战杯、轮抽活动和友谊赛仍能在原有历史中找到', () => {
     const league = record('league', 30, { isLeague: true, round: 6 })
     const friendly = record('friendly', 50)
     const oldCup = record('legacy-cup', 20, { mode: 'cup', cupId: 'community' })
@@ -48,17 +48,16 @@ describe('复盘赛事筛选', () => {
     expect(rows(renderReview())).toEqual(['friendly', 'official-cup', 'league', 'legacy-cup', 'draft-cup'])
     ui.reviewFilter = 'cup'
     const cups = renderReview()
-    expect(rows(cups)).toEqual(['official-cup', 'legacy-cup', 'draft-cup'])
-    expect(cups).toContain('data-filter="cup" class="active" aria-pressed="true">杯赛 3')
+    expect(rows(cups)).toEqual(['official-cup'])
+    expect(cups).toContain('data-filter="cup" class="active" aria-pressed="true">赛季杯赛 1')
     expect(cups).toContain('冠军杯 · 第 1 赛季 · 第 1 轮')
-    expect(cups).toContain('社区杯')
-    expect(cups).toContain('星秀轮抽杯')
     expect(cups).toContain('杯赛对手')
     expect(cups).toContain('点球 5:4')
     ui.reviewFilter = 'league'
     expect(rows(renderReview())).toEqual(['league'])
-    ui.reviewFilter = 'other'
-    expect(rows(renderReview())).toEqual(['friendly'])
+    expect(cups).not.toContain('data-filter="other"')
+    ui.reviewId = oldCup.id // 从挑战记录打开旧杯赛战报仍正常。
+    expect(renderReview()).toContain('杯赛 · 种子')
   })
 
   it('读取已保存杯赛对应的历史轮次，可直达同一场战报和回放', () => {
@@ -87,8 +86,8 @@ describe('复盘赛事筛选', () => {
     ui.reviewFilter = 'cup'
     const html = renderReview()
     expect(rows(html)).toEqual([])
-    expect(html).toContain('data-filter="cup" class="active" aria-pressed="true">杯赛 0')
-    expect(html).toContain('暂无已保存的杯赛战报')
+    expect(html).toContain('data-filter="cup" class="active" aria-pressed="true">赛季杯赛 0')
+    expect(html).toContain('暂无已保存的赛季杯赛战报')
     expect(html).toContain('data-filter="all"')
   })
 })

@@ -1,7 +1,6 @@
 import type { AITeam, AttrKey, FormationId, MatchMentality, MatchRecord, MatchMode, Player, Position, SkillId, Tactics, TraitId, TrainingLogEntry } from '../game/types.ts'
 import { deriveAITacticalProfile } from '../game/ai-tactics.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
-import { CUP_DEFS } from '../game/data/cup-config.ts'
 import { SEASON_CUP_NAMES, type SeasonCupId } from '../game/season-cups.ts'
 import { ALL_ATTRIBUTES } from '../game/types.ts'
 import { SKILLS } from '../game/data/skills.ts'
@@ -29,23 +28,17 @@ export function pveModeLabel(mode?: MatchMode, stage?: number): string {
   return '友谊赛'
 }
 
-export function isCupMatchRecord(record: Pick<MatchRecord, 'isLeague' | 'mode' | 'cupId'>): boolean {
-  // 星秀轮抽杯沿用 friendly 模式，但战报带有杯赛 ID。
-  return !record.isLeague && (record.mode === 'cup' || Boolean(record.cupId))
+/** 只识别正式赛季杯赛，排除旧挑战杯和轮抽活动。 */
+export function matchSeasonCupId(record: Pick<MatchRecord, 'isLeague' | 'mode' | 'cupId'>): SeasonCupId | undefined {
+  if (record.isLeague || record.mode !== 'cup' || !record.cupId?.startsWith('season-')) return
+  const id = record.cupId.slice('season-'.length) as SeasonCupId
+  return Object.hasOwn(SEASON_CUP_NAMES, id) ? id : undefined
 }
 
 export function matchModeLabel(record: Pick<MatchRecord, 'isLeague' | 'round' | 'mode' | 'stage' | 'cupId'>): string {
   if (record.isLeague) return `联赛第 ${record.round} 轮`
-  if (isCupMatchRecord(record)) {
-    const id = record.cupId
-    if (id === 'season-event-draft') return '星秀轮抽杯'
-    if (id?.startsWith('season-')) {
-      const cupId = id.slice('season-'.length) as SeasonCupId
-      return Object.hasOwn(SEASON_CUP_NAMES, cupId) ? SEASON_CUP_NAMES[cupId] : '杯赛'
-    }
-    return CUP_DEFS.find(cup => cup.id === id)?.name ?? '杯赛'
-  }
-  return pveModeLabel(record.mode, record.stage)
+  const cupId = matchSeasonCupId(record)
+  return cupId ? SEASON_CUP_NAMES[cupId] : pveModeLabel(record.mode, record.stage)
 }
 
 export function formatAchievementValue(value: number, unit: string, lowerBound = false): string {

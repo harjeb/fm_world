@@ -14,17 +14,23 @@ function player(rating = 60, position: DetailedPosition = 'ST', gk = false): Sco
 }
 
 describe('position-relative scout ratings', () => {
-  it('compares the top three playable teammates, with half-star rounding and caps', () => {
-    const subject = player(60)
-    const roster = [player(100), player(80), player(60), player(1)]
-    const result = positionRelativeRating(subject, 'ST', roster)!
-    expect(result.reference).toBeCloseTo(80)
-    expect(result.score).toBeCloseTo(60)
-    expect(result.stars).toBe(2)
+  it('ranks the full pool and keeps the top few above 3 stars even when their role scores are close', () => {
+    const roster = Array.from({ length: 41 }, (_, i) => player(60 + i / 4))
+    const middle = positionRelativeRating(roster[20], 'ST', roster)!
+    expect(middle.reference).toBeCloseTo(65)
+    expect(middle.score).toBeCloseTo(65)
+    expect(middle).toMatchObject({ stars: 3, sampleSize: 41, percentile: 50 })
+    expect(positionRelativeRating(roster[40], 'ST', roster)!.stars).toBe(5)
+    expect(positionRelativeRating(roster[38], 'ST', roster)!.stars).toBe(5)
+    expect(positionRelativeRating(roster[0], 'ST', roster)!.stars).toBe(1)
     expect(positionRelativeRating(player(150), 'ST', roster)!.stars).toBe(5)
     expect(positionRelativeRating(player(0), 'ST', roster)!.stars).toBe(0)
-    expect(positionRelativeRating(player(60), 'ST', [player(60)])!.stars).toBe(3)
-    expect(positionRelativeRating(player(66), 'ST', [player(60)])!.stars).toBe(3.5)
+  })
+
+  it('treats ties symmetrically instead of relying on roster order or assigning every tied player 5 stars', () => {
+    const roster = [player(50), player(60), player(60), player(70)]
+    for (const p of roster.slice(1, 3)) expect(positionRelativeRating(p, 'ST', roster)).toMatchObject({ percentile: 50, stars: 3 })
+    expect(positionRelativeRating(player(60), 'ST', [player(60)])).toMatchObject({ percentile: 50, stars: 3, sampleSize: 1 })
   })
 
   it('does not invent a baseline, treat unplayable positions as zero stars, or count zero references', () => {
@@ -78,7 +84,7 @@ describe('position-relative scout ratings', () => {
   it('uses exactly the supplied roster for version comparisons and handles legacy coarse positions', () => {
     const old = player(60); const next = player(72)
     expect(positionRelativeRating(old, 'ST', [old])!.stars).toBe(3)
-    expect(positionRelativeRating(next, 'ST', [old])!.stars).toBe(4)
+    expect(positionRelativeRating(next, 'ST', [old])!.stars).toBe(5)
     const legacy = { ...old, detailedPositions: undefined, positions: { ...old.positions, ST: 100 } }
     expect(positionRelativeRating(legacy, 'ST', [old])!.stars).toBe(3)
   })
@@ -96,6 +102,10 @@ describe('position-relative scout ratings', () => {
     for (const subject of [game.roster[0], included.players[0]]) {
       expect(preferredRatingsWithReferences(subject, refs)).toEqual(preferredPositionRatings(subject, pool))
     }
+    const players = included.players
+    included.players = []
+    expect(leaguePositionSubjects(game)).toEqual([])
+    included.players = players
     game.season.clubIds.push('missing-team')
     expect(leaguePositionSubjects(game)).toEqual([])
     expect(preferredRatingsWithReferences(game.roster[0], positionReferences(leaguePositionSubjects(game)))).toEqual([])

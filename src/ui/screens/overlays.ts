@@ -1,5 +1,7 @@
 import type { Player } from '../../game/types.ts'
 import { youthBadge } from '../components.ts'
+import { DETAILED_POSITION_LABELS, detailedPositionValue, isDetailedPosition, mainDetailedPosition } from '../../game/detailed-positions.ts'
+import { DISPLAY_POSITION_MIN, customDisplayPosition, displayPositionOptions } from '../../game/display-positions.ts'
 import { isYouthTrainee, youthCA } from '../../game/youth.ts'
 import { youthRatingSummary } from '../stars.ts'
 import { ATTR_GROUPS } from '../../game/data/attributes.ts'
@@ -20,7 +22,7 @@ import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
 import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
-import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
+import { attrLabel, esc, playerCA, positionLabel, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
 import { aggregatePerformance } from '../../game/player-performance.ts'
@@ -98,6 +100,20 @@ function detailNavigation(owned: boolean): string {
   const tabs = ([['profile', '球员档案'], ['performance', '球员表现'], ['compare', '球员对比']] as const).filter(([view]) => owned || view !== 'compare')
   const active = !owned && ui.playerDetailView === 'compare' ? 'profile' : ui.playerDetailView
   return `<nav class="player-detail-nav" aria-label="球员详情页面">${tabs.map(([view, label]) => `<button type="button" data-player-detail-view="${view}" class="${active === view ? 'active' : ''}" aria-pressed="${active === view}">${label}</button>`).join('')}</nav>`
+}
+
+function displayPositionPicker(player: Player): string {
+  const natural = mainDetailedPosition(player)
+  const automatic = natural ? DETAILED_POSITION_LABELS[natural] : positionLabel(primaryPosition(player))
+  const selected = customDisplayPosition(game, player)
+  const saved = game.playerDisplayPositions?.[player.id]
+  const unavailable = !selected && isDetailedPosition(saved) ? saved : undefined
+  const choices = displayPositionOptions(player)
+  return `<label class="field-inline profile-display-position"><span>显示位置</span><select data-player-display-position="${esc(player.id)}" ${ui.displayPositionSaving || (!choices.length && !unavailable) ? 'disabled' : ''}>
+    <option value="" ${!selected && !unavailable ? 'selected' : ''}>自动（${automatic}）</option>
+    ${unavailable ? `<option value="${unavailable}" selected disabled>${DETAILED_POSITION_LABELS[unavailable]}（当前卡不满足，使用自动位置）</option>` : ''}
+    ${choices.map(pos => `<option value="${pos}" ${selected === pos ? 'selected' : ''}>${DETAILED_POSITION_LABELS[pos]} · 熟练 ${Math.round(detailedPositionValue(player, pos))}</option>`).join('')}
+  </select></label><p class="hint">可选当前熟练度 ${DISPLAY_POSITION_MIN} 及以上的位置；仅改变显示，不调整阵容或实际熟练度。</p>`
 }
 
 export function renderDetailOverlay(): string {
@@ -189,6 +205,7 @@ export function renderDetailOverlay(): string {
           </section>
           <section class="profile-col">
             <h3>位置熟练度</h3>
+            ${owned ? displayPositionPicker(player) : ''}
             ${positionMap(player)}
             ${owned ? `<h3>位置星级</h3>${renderRelativePositionRatings(player, leaguePositionSubjects(game))}` : ''}
             <h3>特性与技能</h3>

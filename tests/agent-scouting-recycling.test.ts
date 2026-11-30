@@ -43,6 +43,7 @@ describe('Agent API：球探、回收培养点和细分位置', () => {
     const expected = preferredRatingsWithReferences({ attrs: report.estimatedAttrs, positions: report.positions, detailedPositions: report.detailedPositions }, positionReferences(leaguePositionSubjects(game)))
     expect(report.positionRatings.map((r: any) => [r.position, r.stars])).toEqual(expected.map(r => [r.position, r.stars]))
     expect(report.positionRatings.map((r: any) => r.reference)).toEqual(expected.map(r => Math.round(r.reference * 100) / 100))
+    expect(report.positionRatings.map((r: any) => [r.sampleSize, r.percentile])).toEqual(expected.map(r => [r.sampleSize, Math.round(r.percentile * 10) / 10]))
     const deleted = applyAgentAction(game, { action: 'delete_scout_report', reportId: ready.reports[0].id }, readyAt)
     expect(deleted.ok).toBe(true)
     expect((deleted.result as any).reports).toHaveLength(0)

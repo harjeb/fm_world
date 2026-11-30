@@ -10,6 +10,7 @@ export function leaguePositionSubjects(game: Pick<GameState, 'roster' | 'aiTeams
   const teams = game.aiTeams ?? []
   if (!teams.length || (ids && !ids.length) || ids?.some(id => !teams.some(team => team.id === id))) return []
   const inLeague = ids ? teams.filter(team => ids.includes(team.id)) : teams
+  if (inLeague.some(team => !team.players?.length)) return []
   return [...game.roster, ...inLeague.flatMap(team => team.players)]
 }
 
@@ -27,8 +28,11 @@ export type PositionRelativeRating = {
   role: RoleId
   /** Role fit (rating scale) multiplied by position proficiency. */
   score: number
-  /** Mean of the strongest up to three eligible reference-pool scores at this position. */
+  /** Median score at this position in the reference pool. */
   reference: number
+  /** Tie-adjusted percentile (0–100) and size of the position's reference pool. */
+  percentile: number
+  sampleSize: number
   stars: number
 }
 
@@ -61,51 +65,60 @@ function positionScore(subject: ScoutSubject, position: DetailedPosition): { rol
   return best
 }
 
-/**
- * Compare with the mean of the top three (or all, if fewer) eligible reference players.
- * Baseline is exactly the supplied pool, including the subject if present: this makes
- * comparing alternate versions reproducible without silently replacing the current player.
- * 3 stars means equal to the baseline; each 10% difference adds/subtracts 0.5 stars,
- * rounded to the nearest half and clamped to 0–5. No positive reference => null.
- */
-export function positionRelativeRating(subject: ScoutSubject, position: DetailedPosition, roster: readonly ScoutSubject[]): PositionRelativeRating | null {
-  if (!isDetailedPosition(position)) return null
-  const result = positionScore(subject, position)
-  if (!result) return null
-  const scores = (roster ?? []).map(player => positionScore(player, position)?.score)
+type PositionReferences = Partial<Record<DetailedPosition, readonly number[]>>
+
+function referenceScores(pool: readonly ScoutSubject[], position: DetailedPosition): number[] {
+  return pool.map(player => positionScore(player, position)?.score)
     .filter((score): score is number => score !== undefined && Number.isFinite(score) && score > 0)
-    .sort((a, b) => b - a).slice(0, 3)
-  if (!scores.length) return null
-  const reference = scores.reduce((sum, score) => sum + score, 0) / scores.length
-  const stars = Math.max(0, Math.min(5, Math.round((3 + (result.score / reference - 1) * 5) * 2) / 2))
-  return { position, ...result, reference, stars }
+    .sort((a, b) => a - b)
 }
 
-/** Precompute one reference per position, so multiple scout reports share the same league snapshot. */
-export function positionReferences(pool: readonly ScoutSubject[]): Partial<Record<DetailedPosition, number>> {
-  const references: Partial<Record<DetailedPosition, number>> = {}
+function scoreBoundary(scores: readonly number[], target: number): number {
+  let low = 0, high = scores.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (scores[mid] < target) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
+function ratingWithScores(subject: ScoutSubject, position: DetailedPosition, scores?: readonly number[]): PositionRelativeRating | null {
+  if (!scores?.length) return null
+  const result = positionScore(subject, position)
+  if (!result || !Number.isFinite(result.score)) return null
+  const sampleSize = scores.length
+  const reference = (scores[Math.floor((sampleSize - 1) / 2)] + scores[Math.floor(sampleSize / 2)]) / 2
+  // Equal scores share the midpoint of their ranks, even if every player is tied.
+  const below = scoreBoundary(scores, result.score - 1e-7)
+  const belowOrEqual = scoreBoundary(scores, result.score + 1e-7)
+  const quantile = (below + belowOrEqual) / (2 * sampleSize)
+  // Positive scores range from 1 to 5 stars; a zero fit remains 0 stars.
+  const stars = result.score <= 0 ? 0 : Math.round((1 + 4 * quantile) * 2) / 2
+  return { position, ...result, reference, percentile: quantile * 100, sampleSize, stars }
+}
+
+export function positionRelativeRating(subject: ScoutSubject, position: DetailedPosition, roster: readonly ScoutSubject[]): PositionRelativeRating | null {
+  return isDetailedPosition(position) ? ratingWithScores(subject, position, referenceScores(roster, position)) : null
+}
+
+/** Reuse one sorted distribution per position across all reports. */
+export function positionReferences(pool: readonly ScoutSubject[]): PositionReferences {
+  const references: PositionReferences = {}
   for (const position of DETAILED_POSITIONS) {
-    const scores = pool.map(player => positionScore(player, position)?.score)
-      .filter((score): score is number => score !== undefined && Number.isFinite(score) && score > 0)
-      .sort((a, b) => b - a).slice(0, 3)
-    if (scores.length) references[position] = scores.reduce((sum, score) => sum + score, 0) / scores.length
+    const scores = referenceScores(pool, position)
+    if (scores.length) references[position] = scores
   }
   return references
 }
 
-export function preferredRatingsWithReferences(subject: ScoutSubject, references: Partial<Record<DetailedPosition, number>>): PositionRelativeRating[] {
-  return DETAILED_POSITIONS.flatMap(position => {
-    const result = positionScore(subject, position)
-    const reference = references[position]
-    if (!result || !reference || !Number.isFinite(reference) || reference <= 0) return []
-    const stars = Math.max(0, Math.min(5, Math.round((3 + (result.score / reference - 1) * 5) * 2) / 2))
-    return [{ position, ...result, reference, stars }]
-  }).sort((a, b) => b.score - a.score)
-}
-
-/** All playable positions with a usable baseline, strongest score first; ties follow the canonical position order. */
-export function preferredPositionRatings(subject: ScoutSubject, roster: readonly ScoutSubject[]): PositionRelativeRating[] {
-  return DETAILED_POSITIONS.map(position => positionRelativeRating(subject, position, roster))
+export function preferredRatingsWithReferences(subject: ScoutSubject, references: PositionReferences): PositionRelativeRating[] {
+  return DETAILED_POSITIONS.map(position => ratingWithScores(subject, position, references[position]))
     .filter((rating): rating is PositionRelativeRating => rating !== null)
     .sort((a, b) => b.score - a.score)
+}
+
+/** All comparable positions, strongest role-fit score first. */
+export function preferredPositionRatings(subject: ScoutSubject, roster: readonly ScoutSubject[]): PositionRelativeRating[] {
+  return preferredRatingsWithReferences(subject, positionReferences(roster))
 }

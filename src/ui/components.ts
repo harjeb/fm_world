@@ -3,6 +3,7 @@ import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
 import type { DetailedPosition } from '../game/types.ts'
+import { customDisplayPosition } from '../game/display-positions.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../game/data/events.ts'
 import { skillEffectText, skillTierNote, traitEffectText } from '../game/data/skill-effects.ts'
@@ -271,12 +272,16 @@ export function posBadge(pos: Position): string {
   return `<span class="pos ${positionClass(pos)}">${positionLabel(pos)}</span>`
 }
 
-type PositionBadgePlayer = MainDetailedPositionSource
+type PositionBadgePlayer = MainDetailedPositionSource & { id?: string }
 
 export { mainDetailedPosition }
 
+export function displayDetailedPosition(player: PositionBadgePlayer): DetailedPosition | undefined {
+  return customDisplayPosition(game, player) ?? mainDetailedPosition(player)
+}
+
 export function playerPositionLabel(player: PositionBadgePlayer): string {
-  const pos = mainDetailedPosition(player)
+  const pos = displayDetailedPosition(player)
   return pos ? DETAILED_POSITION_LABELS[pos] : positionLabel(primaryPosition(player))
 }
 
@@ -287,7 +292,7 @@ export function detailedPositionBadge(pos: DetailedPosition): string {
 }
 
 export function playerPositionBadge(player: PositionBadgePlayer): string {
-  const pos = mainDetailedPosition(player)
+  const pos = displayDetailedPosition(player)
   return pos ? detailedPositionBadge(pos) : posBadge(primaryPosition(player))
 }
 

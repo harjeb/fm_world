@@ -74,7 +74,9 @@ import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearSt
 import { CHAT_ASSISTANT_NAME, chatMentionDraft, isChatClubMentionName } from '../game/chat-mentions.ts'
 import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
-import { DETAILED_POSITION_LABELS } from '../game/detailed-positions.ts'
+import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-positions.ts'
+import { setPlayerDisplayPosition } from '../game/display-positions.ts'
+import { setPlayerDisplayPositionOnline } from '../online.ts'
 import { legendBookLabel } from '../game/legend-books.ts'
 import { PEAK_STAGE_COUNT } from '../game/peak.ts'
 import { youthCA, youthPlayer } from '../game/youth.ts'
@@ -4021,7 +4023,7 @@ document.addEventListener('click', async (event) => {
     }
     case 'review-filter': {
       const filter = actionEl.dataset.filter
-      if (filter === 'all' || filter === 'league' || filter === 'cup' || filter === 'other') {
+      if (filter === 'all' || filter === 'league' || filter === 'cup') {
         ui.reviewFilter = filter
         render()
       }
@@ -4473,9 +4475,37 @@ document.addEventListener('click', async (event) => {
   }
 })
 
-document.addEventListener('change', (event) => {
+document.addEventListener('change', async (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLSelectElement | HTMLInputElement
+  const displayPlayerId = target.dataset.playerDisplayPosition
+  if (displayPlayerId) {
+    const position = target.value || null
+    if (ui.displayPositionSaving || (position !== null && !isDetailedPosition(position))) return
+    if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); return }
+    if (isOnlineMode()) {
+      ui.displayPositionSaving = true
+      render()
+      try {
+        await setPlayerDisplayPositionOnline(displayPlayerId, position)
+        ui.notice = '显示位置已保存。'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '显示位置保存失败。'
+      } finally {
+        ui.displayPositionSaving = false
+        render()
+      }
+    } else {
+      const previous = game.playerDisplayPositions
+      const result = setPlayerDisplayPosition(game, displayPlayerId, position)
+      if (!result.ok) showNotice(result.error ?? '显示位置保存失败。')
+      else if (result.changed && !saveGame(game)) {
+        game.playerDisplayPositions = previous
+        showNotice(SAVE_FAILURE_NOTICE)
+      } else showNotice('显示位置已保存。')
+    }
+    return
+  }
   if (target.dataset.renewYears !== undefined) {
     const id = target.dataset.renewYears
     const years = Number(target.value)

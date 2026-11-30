@@ -45,7 +45,7 @@ import {
 } from '../../game/pes/tactics.ts'
 import { MATCH_PLANS, MATCH_PLAN_GROUPS, isMatchPlanId, type MatchPlanId } from '../../game/pes/match-plan.ts'
 import { worldDivisionLabel } from '../../game/world.ts'
-import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, fitHeat, formBars, heatLegend, icon, injuryLabel, inkOn, mainDetailedPosition, meter, pageHead, panel, pick, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, tag } from '../components.ts'
+import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, fitHeat, formBars, heatLegend, icon, injuryLabel, inkOn, displayDetailedPosition, meter, pageHead, panel, pick, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, playerCA, positionClass, positionLabel, shortName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
@@ -177,7 +177,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
   const id = benchSlotId(index)
   const selected = selectedId === id
   return `<div class="bench-slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'}" data-drop="${benchTarget(index)}" data-key="${id}">
-    <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}" style="background:${esc(color)};color:${inkOn(color)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? bestRoleForPlayer(player, primaryPosition(player)).fit.toFixed(0) : icon('plus', 13)}</div>
+    <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}" style="background:${esc(color)};color:${inkOn(color)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? preferredPositionFit(player).toFixed(0) : icon('plus', 13)}</div>
     ${pick(player ? esc(shortName(player.name)) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
     <small>${player ? `${playerPositionLabel(player)}${statusNote(player)}` : `替补 ${index + 1}`}</small>
   </div>`
@@ -358,12 +358,19 @@ function notesSection(draft: Lineup): string {
 type RowInfo = { label: string; fit: number; proficiency: number }
 
 function preferredPositionValue(player: Player): number {
-  const detailed = mainDetailedPosition(player)
+  const detailed = displayDetailedPosition(player)
   return detailed ? detailedPositionValue(player, detailed) : player.positions[primaryPosition(player)]
 }
 
 function preferredPositionSummary(player: Player): string {
   return `${playerPositionLabel(player)} 熟练 ${Math.round(preferredPositionValue(player))}`
+}
+
+function preferredPositionFit(player: Player): number {
+  const detailed = displayDetailedPosition(player)
+  return detailed
+    ? Math.max(...ROLES_BY_POSITION[DETAILED_TO_POSITION[detailed]].map(role => roleFit(player.attrs, role, player.positions.GK > 0))) * positionMultiplier(detailedPositionValue(player, detailed))
+    : bestRoleForPlayer(player, primaryPosition(player)).fit
 }
 
 /** 选中了首发位置时，全表按这个位置算熟练和有效，方便比较候选。 */
@@ -375,12 +382,7 @@ function rowInfo(player: Player, draft: Lineup, formation: FormationDef, selecte
   const starter = draft.starters.find((item) => item.playerId === player.id)
   const slot = starter && formation.slots.find((item) => item.id === starter.slotId)
   if (starter && slot) return { label: slot.label, fit: effectiveFit(player, starter.role, slot.position, slot), proficiency: slotPositionValue(player, slot) }
-  const position = primaryPosition(player)
-  const detailed = mainDetailedPosition(player)
-  const fit = detailed
-    ? Math.max(...ROLES_BY_POSITION[DETAILED_TO_POSITION[detailed]].map(role => roleFit(player.attrs, role, player.positions.GK > 0))) * positionMultiplier(preferredPositionValue(player))
-    : bestRoleForPlayer(player, position).fit
-  return { label: playerPositionLabel(player), fit, proficiency: preferredPositionValue(player) }
+  return { label: playerPositionLabel(player), fit: preferredPositionFit(player), proficiency: preferredPositionValue(player) }
 }
 
 function moveOptions(player: Player, draft: Lineup, formation: FormationDef): string {

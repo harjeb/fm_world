@@ -4,7 +4,9 @@ import { bestMarketValue } from '../../game/market.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { playerCards } from '../../game/cards.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
-import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, meter, pageHead, panel, posBadge, primaryPosition, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
+import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
+import { customDisplayPosition } from '../../game/display-positions.ts'
+import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, meter, pageHead, panel, detailedPositionBadge, posBadge, primaryPosition, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
 import { youthBadge } from '../components.ts'
 import { esc, playerCA, positionLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
@@ -16,7 +18,10 @@ import { serverNow } from '../../online.ts'
 
 function sortValue(player: Player, key: SquadSortKey): number | string {
   switch (key) {
-    case 'pos': return POSITIONS.indexOf(primaryPosition(player))
+    case 'pos': {
+      const position = customDisplayPosition(game, player)
+      return POSITIONS.indexOf(position ? DETAILED_TO_POSITION[position] : primaryPosition(player))
+    }
     case 'name': return player.name
     case 'age': return player.age ?? 24
     case 'ca': return playerCA(player)
@@ -33,7 +38,10 @@ function sortValue(player: Player, key: SquadSortKey): number | string {
 function filteredRoster(): Player[] {
   const query = ui.academySearch.trim().toLowerCase()
   const roster = game.roster.filter((player) => {
-    if (ui.academyPos !== 'ALL' && player.positions[ui.academyPos] < PLAYABLE_PROFICIENCY) return false
+    if (ui.academyPos !== 'ALL' && player.positions[ui.academyPos] < PLAYABLE_PROFICIENCY) {
+      const position = customDisplayPosition(game, player)
+      if (!position || DETAILED_TO_POSITION[position] !== ui.academyPos) return false
+    }
     if (ui.academyEra !== 'ALL' && player.era !== ui.academyEra) return false
     if (!query) return true
     return `${player.name} ${player.enName} ${player.country}`.toLowerCase().includes(query)
@@ -65,12 +73,12 @@ function statusTags(player: Player): string {
 }
 
 function squadRow(player: Player): string {
-  const pos = primaryPosition(player)
+  const position = customDisplayPosition(game, player)
   const skills = player.skills.slice(0, 2).map((skill) => skillTag(player, skill)).join('')
   const hiddenSkills = player.skills.slice(2)
   const more = hiddenSkills.length ? `<span class="muted small has-tip" ${tipAttrs('其余技能', hiddenSkills.map((skill) => `${skillName(skill)} · ${skillTierLabel(player, skill)}：${skillEffectText(skill, getSkillTier(player, skill))}`).join('\n'))}>+${hiddenSkills.length}</span>` : ''
   return `<tr class="clickable" data-action="detail" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
-    <td>${posBadge(pos)}</td>
+    <td>${position ? detailedPositionBadge(position) : posBadge(primaryPosition(player))}</td>
     <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>
     <td class="num">${player.age ?? 24}</td>
     <td class="dim">${esc(countryLabel(player))}</td>

@@ -3,7 +3,7 @@ import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scoutin
 import type { CupSeasonState } from './game/cup.ts'
 import { isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
-import type { AITeam, Attributes, FacilityId, GameState, MatchRecord, Player, SeasonTableRow, Fixture, TierId, ConferenceId } from './game/types.ts'
+import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, SeasonTableRow, Fixture, TierId, ConferenceId } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
 import type { ReleaseAssessment } from './game/transfer-rules.ts'
 import type { NegotiationDemands } from './game/negotiation.ts'
@@ -1229,6 +1229,10 @@ export async function respondOfferOnline(offerId: string, accept: boolean, markN
 /** 联机设置或取消阵中球员的「非卖品」标记（AI 不再对其发报价）。 */
 export async function setPlayerNotForSaleOnline(playerId: string, notForSale: boolean): Promise<GameState> {
   return onlineGameAction('/api/transfer/not-for-sale', { playerId, notForSale })
+}
+
+export async function setPlayerDisplayPositionOnline(playerId: string, position: DetailedPosition | null): Promise<GameState> {
+  return onlineGameAction('/api/player/display-position', { playerId, position })
 }
 
 function applyRecoveredSnapshot(

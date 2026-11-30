@@ -15,8 +15,8 @@ const sourceName: Record<ScoutSource, string> = { club: '球队', transfer: '转
 /** 只使用传入的属性，球探报告不能从真实球员补回隐藏值。 */
 export function renderRelativePositionRatings(subject: ScoutSubject, pool: readonly ScoutSubject[], references = positionReferences(pool)): string {
   const ratings = preferredRatingsWithReferences(subject, references)
-  const stars = ratings.length ? ratings.map((r, i) => `<div>${i === 0 ? '<strong>最佳位置（有联赛参照）：</strong>' : ''}${esc(DETAILED_POSITION_LABELS[r.position])} ${esc(r.position)} ${starRating(r.stars, `${DETAILED_POSITION_LABELS[r.position]}位置能力`, true)} <span class="muted small">${esc(ROLES[r.role].label)}</span></div>`).join('') : '—（联赛参照未就绪、该位置无人可踢或属性未知）'
-  return `<div class="scout-ratings">相对当前联赛：${stars}</div><p class="hint">以当前联赛同位置最多三名最强可踢球员为参照，3 星为该参照水平；联赛阵容或位置变化时星级会变化。未列出的位置可能因熟练度、参照缺失或属性未知而无法比较（—）。</p>`
+  const stars = ratings.length ? ratings.map((r, i) => `<div>${i === 0 ? '<strong>最佳位置（有联赛参照）：</strong>' : ''}${esc(DETAILED_POSITION_LABELS[r.position])} ${esc(r.position)} ${starRating(r.stars, `${DETAILED_POSITION_LABELS[r.position]}位置能力`, true)} <span class="muted small">${esc(ROLES[r.role].label)} · 同位置 ${r.sampleSize} 人参照 · 百分位 ${r.percentile.toFixed(1)}%</span></div>`).join('') : '—（联赛参照未就绪、该位置无人可踢或属性未知）'
+  return `<div class="scout-ratings">相对当前联赛：${stars}</div><p class="hint">按职责适配与熟练度在联赛同位置球员中的排名打星，3 星是中游水平，百分位越高越靠前。总 CA 不直接决定位置星级；没有可用参照的位置不打分。</p>`
 }
 
 /** Render only information actually delivered by the server and whose deadline has passed. */

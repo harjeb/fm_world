@@ -229,6 +229,8 @@ function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date
     roleLabel: ROLES[rating.role].label,
     score: Math.round(rating.score * 100) / 100,
     reference: Math.round(rating.reference * 100) / 100,
+    percentile: Math.round(rating.percentile * 10) / 10,
+    sampleSize: rating.sampleSize,
     stars: rating.stars,
   })) : null
   return { ...report, ready: !!full && report.readyAt <= now, ...(positionRatings ? { positionRatings } : {}) }

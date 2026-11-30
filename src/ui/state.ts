@@ -144,6 +144,7 @@ export type UIState = {
   /** 赛后每个学习选项各自选定的替换技能。 */
   trainingEventReplacements: Record<string, SkillId>
   detailPlayerId: string | null
+  displayPositionSaving: boolean
   /** 球员详情内的档案、表现和对比页面；仅是界面状态，不写入存档。 */
   playerDetailView: 'profile' | 'performance' | 'compare'
   playerCompareId: string | null
@@ -157,7 +158,7 @@ export type UIState = {
   /** 球员详情里“本赛季 / 生涯”数据选项卡。 */
   playerStatsTab: 'season' | 'career'
   reviewId: string | null
-  reviewFilter: 'all' | 'league' | 'cup' | 'other'
+  reviewFilter: 'all' | 'league' | 'cup'
   /** 刚踢完实时比赛直达复盘页时默认展开完整报告；从列表点进时默认收起防剧透。 */
   reviewAutoOpen: boolean
   /** 正在进行的球员谈判（自由球员 / AI 球队买人 / 联机竞拍）。 */
@@ -323,6 +324,7 @@ export const ui: UIState = {
   trainingCombo: 'attack',
   trainingPosition: 'CM',
   detailPlayerId: null,
+  displayPositionSaving: false,
   playerDetailView: 'profile',
   playerCompareId: null,
   playerCompareTab: 'overview',

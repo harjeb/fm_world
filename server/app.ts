@@ -72,6 +72,7 @@ import { agentView, applyAgentAction, playerView, type AgentOptions } from './ag
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
 import { aiBuysLeft, noteAIBuy } from '../src/game/transfer-rules.ts'
@@ -4495,6 +4496,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/player/display-position' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      const result = setPlayerDisplayPosition(account.game, typeof body.playerId === 'string' ? body.playerId : '', body.position)
+      if (!result.ok) return json(res, 400, { error: result.error })
+      if (result.changed) {
+        account.revision++
+        account.lastUserRevision = account.revision
+        account.updatedAt = now()
+        persistAccount(account)
+        broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      }
+      json(res, 200, { revision: account.revision, patch: { playerDisplayPositions: account.game.playerDisplayPositions ?? {} } })
+      return
+    }
+
     if (url.pathname === '/api/club/rename' && req.method === 'POST') {
       advanceAccount(account)
       const body = await readJsonBody(req)
@@ -5467,6 +5484,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       incomingGame.transferOffers = account.game.transferOffers
       incomingGame.offerCooldowns = account.game.offerCooldowns
       incomingGame.notForSalePlayerIds = account.game.notForSalePlayerIds
+      // 私有显示位置走独立校验接口；普通保存不能覆盖或伪造，并清理已离队球员的选项。
+      if (account.game.playerDisplayPositions) {
+        const ownIds = new Set(incomingGame.roster.map(player => player.id))
+        incomingGame.playerDisplayPositions = Object.fromEntries(Object.entries(account.game.playerDisplayPositions).filter(([id]) => ownIds.has(id)))
+      } else delete incomingGame.playerDisplayPositions
       incomingGame.appearances = account.game.appearances
       incomingGame.suspensions = account.game.suspensions
       incomingGame.yellowCounts = account.game.yellowCounts

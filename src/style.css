@@ -1480,6 +1480,9 @@ button.nm-recent:hover { background: var(--raised); }
 .profile-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr); }
 .profile-col, .profile-grid > div { padding: 14px 16px; border-right: 1px solid var(--line); min-width: 0; }
 .profile-col:last-child, .profile-grid > div:last-child { border-right: 0; }
+.profile-display-position { width: 100%; }
+.profile-display-position > span { white-space: nowrap; }
+.profile-display-position > select { flex: 1; min-width: 0; }
 .attr-group { margin-top: 10px; }
 .attr-group-title { color: var(--text-3); font-size: 11px; margin-bottom: 3px; }
 .attr-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 40px; gap: 8px; align-items: center; min-height: 23px; font-size: 12.5px; }

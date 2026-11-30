@@ -1645,6 +1645,8 @@ export type GameState = {
   legendBooks?: LegendBook[]
   /** 按球员保存的培养技能书配置，key 为 id:tier。 */
   trainingBooksByPlayer?: Record<string, string[]>
+  /** 本队球员的自定义显示位置，不参与阵容、培养或比赛结算。 */
+  playerDisplayPositions?: Record<string, DetailedPosition>
   /** 每支传奇队“已有彩书后再次获胜”的球迷补偿是否已发；每队只发一次。 */
   legendRepeatFans?: Record<string, true>
   injuries?: Record<string, number>

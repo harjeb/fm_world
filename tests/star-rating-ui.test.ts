@@ -44,5 +44,7 @@ describe('独立星级样式与青训星级', () => {
     expect(html).toContain('rating-star--empty')
     expect(html).not.toContain('scout-star empty')
     expect(html).toContain('rating-number')
+    expect(html).toMatch(/同位置 \d+ 人参照 · 百分位/)
+    expect(html).toContain('3 星是中游水平')
   })
 })

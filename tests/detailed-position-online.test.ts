@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
+import { displayPositionOptions } from '../src/game/display-positions.ts'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
 
@@ -55,3 +56,36 @@ it('rejects pre-migration revisions and migrates subsequent legacy PUTs after ca
   expect(restored.game.cards[0].detailedPositions).toEqual(expectedDetails)
   expect(restored.game.roster.find((player: any) => player.id === p.id).detailedPositions).toEqual(expectedDetails)
 })
+
+it('saves only a valid own-player display position and keeps it private, including after restart and legacy PUT', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-display-position-online-')); dirs.push(dir)
+  const start = async () => {
+    const app = createAppServer({ dataDir: dir, tickMs: 0 }); apps.push(app)
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+    return { app, base: `http://127.0.0.1:${(app.server.address() as AddressInfo).port}` }
+  }
+  let { app, base } = await start()
+  const registered = await (await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'display_position', password: 'secret123' }) })).json() as any
+  const headers = { Authorization: `Bearer ${registered.token}`, 'Content-Type': 'application/json', Connection: 'close' }
+  const load = async () => (await (await fetch(`${base}/api/game`, { headers })).json()) as any
+  const choose = (playerId: string, position: string | null) => fetch(`${base}/api/player/display-position`, { method: 'POST', headers, body: JSON.stringify({ playerId, position }) })
+  const before = await load()
+  const player = before.game.roster.find((item: any) => displayPositionOptions(item).length > 1)!
+  const position = displayPositionOptions(player).at(-1)!
+  const rejected = await choose(player.id, 'GK')
+  expect(rejected.status).toBe(400)
+  expect((await choose(before.game.aiTeams[0].players[0].id, position)).status).toBe(400)
+  const changed = await choose(player.id, position)
+  expect(changed.status).toBe(200)
+  expect((await changed.json()).patch).toEqual({ playerDisplayPositions: { [player.id]: position } })
+  const current = await load()
+  expect(current.game.roster.find((item: any) => item.id === player.id)).toEqual(player)
+  expect(current.game.lineup).toEqual(before.game.lineup)
+  current.game.playerDisplayPositions = { [player.id]: 'GK' }
+  expect((await fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game: current.game, baseRevision: current.revision }) })).status).toBe(200)
+  await app.flush(); await app.shutdown(); apps.pop()
+  ;({ app, base } = await start())
+  expect((await load()).game.playerDisplayPositions).toEqual({ [player.id]: position })
+  expect((await choose(player.id, null)).status).toBe(200)
+  expect((await load()).game.playerDisplayPositions).toEqual({})
+}, 90_000)

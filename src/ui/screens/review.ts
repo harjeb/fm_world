@@ -7,7 +7,7 @@ import { buildAssistantDiagnosis, buildReview, extractMatchHighlights } from '..
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, icon, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
-import { clockText, esc, isCupMatchRecord, matchModeLabel, seasonCupRoundLabel, skillName } from '../format.ts'
+import { clockText, esc, matchModeLabel, matchSeasonCupId, seasonCupRoundLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { game, replay, resetReplay, ui } from '../state.ts'
 import { hasReplay2D, renderReplay2D } from '../replay-2d.ts'
@@ -183,13 +183,14 @@ function renderBookDrops(record: MatchRecord): string {
 
 function reviewCompetitionLabel(record: MatchRecord): string {
   const name = matchModeLabel(record)
-  if (!isCupMatchRecord(record)) return name
+  const cupId = matchSeasonCupId(record)
+  if (!cupId) return name
 
   const world = game.world
   const current = world?.seasonCups
   const schedule = current?.seasonIndex === record.seasonIndex ? current
     : world?.seasonCupHistory?.find(season => season.seasonIndex === record.seasonIndex)
-  const cup = schedule?.cups.find(item => `season-${item.id}` === record.cupId)
+  const cup = schedule?.cups.find(item => item.id === cupId)
   const round = cup?.rounds.find(item => item.fixtures.some(fixture => fixture.played && (fixture.id === record.cupFixtureId || fixture.matchId === record.id)))
   const roundLabel = cup && round ? seasonCupRoundLabel(cup, round) : record.round ? `第 ${record.round} 轮` : ''
   return [name, record.seasonIndex ? `第 ${record.seasonIndex} 赛季` : '', roundLabel].filter(Boolean).join(' · ')
@@ -254,7 +255,7 @@ function renderRecord(record: MatchRecord): string {
   `
 }
 
-const REVIEW_FILTER_LABELS = { all: '全部比赛', league: '联赛', cup: '杯赛', other: '其他比赛' } as const
+const REVIEW_FILTER_LABELS = { all: '全部比赛', league: '联赛', cup: '赛季杯赛' } as const
 
 export function renderReview(): string {
   const records = [...game.matchHistory, ...game.challengeHistory]
@@ -262,20 +263,19 @@ export function renderReview(): string {
   if (record) return renderRecord(record)
 
   records.sort((a, b) => b.createdAt - a.createdAt)
-  const groups: Record<keyof typeof REVIEW_FILTER_LABELS, MatchRecord[]> = { all: records, league: [], cup: [], other: [] }
-  for (const item of records) groups[item.isLeague ? 'league' : isCupMatchRecord(item) ? 'cup' : 'other'].push(item)
+  const groups = { all: records, league: records.filter(item => item.isLeague), cup: records.filter(matchSeasonCupId) }
   const matches = groups[ui.reviewFilter]
   const filterBar = `<div class="toolbar"><div class="seg" role="group" aria-label="筛选复盘赛事">${(Object.keys(REVIEW_FILTER_LABELS) as (keyof typeof REVIEW_FILTER_LABELS)[]).map(filter => {
     const active = filter === ui.reviewFilter
     return `<button type="button" data-action="review-filter" data-filter="${filter}" class="${active ? 'active' : ''}" aria-pressed="${active}">${REVIEW_FILTER_LABELS[filter]} ${groups[filter].length}</button>`
   }).join('')}</div></div>`
-  const emptyMessage = ui.reviewFilter === 'cup' ? '暂无已保存的杯赛战报。比赛结束并公布后，可在这里查看。'
+  const emptyMessage = ui.reviewFilter === 'cup' ? '暂无已保存的赛季杯赛战报。比赛结束并公布后，可在这里查看。'
     : ui.reviewFilter === 'all' ? '还没有比赛记录。' : '暂无该类比赛的战报。'
   return `
     ${pageHead({
       kicker: '复盘',
       title: '比赛记录',
-      sub: '查看已保存的联赛、杯赛和其他比赛战报。',
+      sub: '查看已保存的联赛、赛季杯赛和其他比赛战报。',
     })}
     ${filterBar}
     ${matches.length === 0 ? emptyState(emptyMessage) : panel(`${REVIEW_FILTER_LABELS[ui.reviewFilter]} <small>${matches.length}</small>`, `<div class="table-scroll"><table class="dt records"><thead><tr><th>赛事</th><th class="num">主队</th><th class="center">比分</th><th>客队</th><th>结果</th><th class="num">射门</th><th class="num">xG</th><th class="num">种子</th><th></th></tr></thead><tbody>
