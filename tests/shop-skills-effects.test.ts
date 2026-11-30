@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { MatchRatings } from '../src/game/match/ratings.ts'
 import { SettlementKernel } from '../src/game/match/resolution.ts'
-import { SHOP_SKILL_IDS } from '../src/game/data/shop-skills.ts'
+import { SHOP_BASE_SKILL_IDS } from '../src/game/data/shop-skills.ts'
 import { inputFor, makeTeams } from './helpers.ts'
 import type { SkillId, SkillTier } from '../src/game/types.ts'
 
@@ -477,6 +477,6 @@ describe('30 个商店技能在比赛结算内核的实效与档位倍率', () =
     verified.add('sh_aux_discipline')
 
     // 全部 40 个新增商店技能无遗漏
-    expect(verified.size).toBe(SHOP_SKILL_IDS.length)
+    expect(verified).toEqual(new Set(SHOP_BASE_SKILL_IDS))
   })
 })

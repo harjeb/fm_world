@@ -93,6 +93,7 @@ import { emptyMatchBook, matchJobId, seasonCupJobId, recordForClub, type LockedT
 import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta, type StoredTraceHeader } from './match-trace-store.ts'
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook } from '../src/game/shop.ts'
+import { isShopDebuffSkill } from '../src/game/data/shop-debuff-skills.ts'
 import { claimAchievement, claimAllAchievements, ensureAchievements, syncUnlockedAchievements } from '../src/game/achievements.ts'
 import {
   grantBoardBugCompensation,
@@ -5494,8 +5495,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       incomingGame.yellowCounts = account.game.yellowCounts
       // 技能书永不消耗：服务器联赛掉落的书不能被尚未刷新的旧页面保存覆盖掉；传奇杯首冠专属彩书《传奇之星》只能由服务器权威发放，防客户端伪造。
       const hadLegendStar = (account.game.legendBooks ?? []).some((book) => book.id === LEGEND_STAR_BOOK_ID)
-      if (!hadLegendStar && incomingGame.legendBooks?.length) {
-        incomingGame.legendBooks = incomingGame.legendBooks.filter((book) => book.id !== LEGEND_STAR_BOOK_ID)
+      if (incomingGame.legendBooks?.length) {
+        // 减益书同样只接受商店兑换或联赛掉落的服务器记录，不能从普通保存领取或升档。
+        incomingGame.legendBooks = incomingGame.legendBooks.filter(book => !isShopDebuffSkill(book.id) && (hadLegendStar || book.id !== LEGEND_STAR_BOOK_ID))
       }
       // 同技能只保留最高稀有度；旧页面也不能让书降档。
       incomingGame.legendBooks = [...(incomingGame.legendBooks ?? []), ...(account.game.legendBooks ?? [])]

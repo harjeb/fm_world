@@ -51,6 +51,7 @@ function renderOfferCard(offer: ShopOffer, points: number): string {
           ${originTag}
           ${tag(SHOP_GROUP_LABELS[offer.group], badgeTone)}
           ${offer.category === 'auxiliary' ? tag('辅助槽', '') : ''}
+          ${offer.category === 'auxiliary' && offer.scope === 'field' ? tag('仅外场', '') : ''}
         </div>
       </div>
       <span class="shop-price">${owned ? tag('已入库', 'good') : `<b>${offer.price}</b> 点`}</span>

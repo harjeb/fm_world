@@ -11,6 +11,7 @@ import {
   type ShopSkillGroup,
   type ShopSkillScope,
 } from './data/shop-skills.ts'
+import { SHOP_DEBUFF_AUX_IDS, SHOP_DEBUFF_FIRST_SEASON, SHOP_DEBUFF_GK_IDS, SHOP_DEBUFF_OUTFIELD_IDS } from './data/shop-debuff-skills.ts'
 import { addLegendBook, ensureLegendBooks, hasBookAtOrAbove } from './legend-books.ts'
 import { derivedRng } from './rng.ts'
 
@@ -134,8 +135,8 @@ export function shopSeasonIndex(game: Pick<GameState, 'season' | 'world'>): numb
  * - S1–S3：沿用基础池洗牌（与历史版本完全一致，保证老服 S1–S3 货架不变），每本均为首发；
  * - S4 起：采用「一半返场 + 一半全新」——
  *   - 返场半区：从 3 个赛季前（S(n-3)）的货架中随机抽一半返场（过滤上一季已上架项，保证相邻赛季零重复）；
- *   - 全新半区：从尚未在本世界上架过的备用池（含基础池剩余项 + 60 本对策备用池）纯随机依次首发；
- *   - 备用池全部首发完毕后（外场/门将 S14+、辅助 S20+），将全池并入大轮换，优先挑选最久未上架的书，相邻赛季仍零重复。
+ *   - 全新半区：从尚未在本世界上架过的备用池依次首发；新系列在开放赛季才混入剩余首发队列；
+ *   - 备用池全部首发完毕后优先挑选最久未上架的书，相邻赛季仍零重复。
  */
 function buildCategorySeason<T extends string>(
   basePool: readonly T[],
@@ -144,6 +145,7 @@ function buildCategorySeason<T extends string>(
   worldSeed: number,
   label: string,
   targetSeason: number,
+  launch: { season: number; ids: readonly T[] },
 ): { id: T; isDebut: boolean }[] {
   const baseOrder = cycleOrder(basePool, worldSeed, label, 0, perSeason)
   const history: T[][] = []
@@ -167,11 +169,15 @@ function buildCategorySeason<T extends string>(
 
   // S4+：构建纯随机的新书首发队列（基础池在 S1–S3 未登场项 + 备用池全部项）
   const remainingBase = basePool.filter((id) => !seen.has(id))
-  const debutQueue = shuffleWith<T>([...remainingBase, ...reservePool], derivedRng(worldSeed, `${label}-reserve-debut`))
+  let debutQueue = shuffleWith<T>([...remainingBase, ...reservePool], derivedRng(worldSeed, `${label}-reserve-debut`))
   const fullPool: T[] = [...basePool, ...reservePool]
   const rerunCount = Math.floor(perSeason / 2)
 
   for (let s = 4; s <= targetSeason; s++) {
+    if (s === launch.season) {
+      fullPool.push(...launch.ids)
+      debutQueue = shuffleWith([...debutQueue, ...launch.ids], derivedRng(worldSeed, `${label}-debut-expansion`, s))
+    }
     const prev = new Set(history[s - 1] ?? [])
     const source = history[s - 3] ?? []
     const rerunRng = derivedRng(worldSeed, `${label}-rerun`, s)
@@ -242,6 +248,7 @@ export function shopCatalog(worldSeed: number, seasonIndex: number): ShopOffer[]
     worldSeed,
     'shop-outfield-cycle',
     season,
+    { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_OUTFIELD_IDS },
   )
   const gk = buildCategorySeason(
     SHOP_BASE_GK_SKILL_IDS,
@@ -250,6 +257,7 @@ export function shopCatalog(worldSeed: number, seasonIndex: number): ShopOffer[]
     worldSeed,
     'shop-gk-cycle',
     season,
+    { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_GK_IDS },
   )
   const aux = buildCategorySeason(
     SHOP_BASE_AUX_CATALOG_IDS,
@@ -258,6 +266,7 @@ export function shopCatalog(worldSeed: number, seasonIndex: number): ShopOffer[]
     worldSeed,
     'shop-aux-cycle',
     season,
+    { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_AUX_IDS },
   )
 
   const mainOffers: ShopOffer[] = [...outfield, ...gk].map(({ id, isDebut }) => ({
@@ -273,7 +282,7 @@ export function shopCatalog(worldSeed: number, seasonIndex: number): ShopOffer[]
     id,
     tier: 'gold',
     price: SHOP_BOOK_PRICE,
-    scope: 'any',
+    scope: id === 'injury_prevention' || id === 'injury_resilience' ? 'any' : SHOP_SKILLS[id].scope,
     group: 'auxiliary',
     category: 'auxiliary',
     isDebut,
@@ -393,7 +402,7 @@ export function buyShopBook(game: GameState, skillId: string): ShopBuyResult {
   if (hasBookAtOrAbove(game, offer.id, 'gold')) return { ok: false, error: '库存里已有该技能的同档或更高档位技能书' }
   const shop = game.shop!
   if (shop.points < offer.price) return { ok: false, error: `商店点数不足：需要 ${offer.price} 点，当前 ${shop.points} 点` }
+  if (!addLegendBook(game, offer.id, 'gold')) return { ok: false, error: '本期技能书无法入库' }
   shop.points -= offer.price
-  addLegendBook(game, offer.id, 'gold')
   return { ok: true, book: { id: offer.id, tier: 'gold' }, price: offer.price, points: shop.points }
 }

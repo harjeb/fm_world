@@ -203,7 +203,30 @@ export type ShopSkillId =
   | 'sh_gk_short_build'
   | 'sh_gk_loose_claim'
   | ShopReserveMainSkillId
+  | ShopDebuffMainSkillId
   | ShopAuxSkillId
+
+export type ShopDebuffMainSkillId =
+  | 'sh_d_break_through'
+  | 'sh_d_read_feint'
+  | 'sh_d_gk_read_finisher'
+  | 'sh_d_disguise_finish'
+  | 'sh_d_short_jam'
+  | 'sh_d_cross_jam'
+  | 'sh_d_long_jam'
+  | 'sh_d_keeper_press'
+  | 'sh_d_central_channel'
+  | 'sh_d_touchline_lock'
+  | 'sh_d_box_footwork'
+  | 'sh_d_close_long_shot'
+  | 'sh_d_header_contact'
+  | 'sh_d_gk_near_post_bait'
+  | 'sh_d_gk_long_shot_show'
+  | 'sh_d_gk_header_call'
+  | 'sh_d_weak_side_probe'
+
+export type ShopDebuffAuxSkillId = 'sh_aux_d_tired_tackler' | 'sh_aux_d_early_duel' | 'sh_aux_d_late_duel'
+export type ShopDebuffSkillId = ShopDebuffMainSkillId | ShopDebuffAuxSkillId
 
 export type ShopReserveMainSkillId =
   | 'sh_r_anti_wing_wall'
@@ -281,6 +304,7 @@ export type ShopAuxSkillId =
   | 'sh_aux_tired_grit'
   | 'sh_aux_discipline'
   | ShopReserveAuxSkillId
+  | ShopDebuffAuxSkillId
 
 export type PeakSkillId = 'lg_peak_striker' | 'lg_peak_engine' | 'lg_peak_wall' | 'lg_peak_wing' | 'lg_peak_keeper'
 export type SpecialBookSkillId = 'lg_legend_star'

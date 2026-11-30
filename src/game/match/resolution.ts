@@ -1,5 +1,7 @@
 import { starTraitOf, type PassScope, type ShotScope } from '../data/star-traits.ts'
 import { ROLES } from '../data/roles.ts'
+import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
+import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
 import type { GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
 import type { PCG32 } from '../rng.ts'
@@ -117,6 +119,12 @@ export class SettlementKernel {
     private readonly hooks: KernelHooks,
   ) {}
 
+  private debuffPenalty(channel: DebuffChannel, contact: DebuffContact | undefined, victim: MatchPlayerState, mark: boolean, source?: MatchPlayerState | null, alternate?: MatchPlayerState | null): number {
+    const effect = contact && strongestDebuff(channel, contact, victim, source, alternate)
+    if (effect && mark) this.hooks.markSkill(effect.player, effect.id, true, true)
+    return effect ? effect.amount : 0
+  }
+
   shotScopeMatches(scope: ShotScope, chance: ShotChanceDetail, inBoxShot: boolean, opts: { header: boolean; penalty: boolean; freeKick: boolean }): boolean {
     switch (scope) {
       case 'any': return true
@@ -162,6 +170,8 @@ export class SettlementKernel {
     const weak = weakFoot(carrier)
     const pressureDist = this.nearestOpponent(opp, carrier)
     const pressure = pressureDist ? Math.max(0, 9 - distance(pressureDist, carrier)) : 0
+    const debuffContact: DebuffContact | undefined = !this.hooks.legacyRules && (hasShopDebuff(pressureDist) || hasShopDebuff(carrier))
+      ? { kind: 'pass', type, from } : undefined
     const dist = distance(from, to)
     const interceptors = this.findLineInterceptors(opp, from, to)
     const main = interceptors[0]?.player ?? null
@@ -372,6 +382,10 @@ export class SettlementKernel {
         }
       }
     }
+    if (debuffContact) {
+      a -= this.debuffPenalty('passAttack', debuffContact, carrier, markSkills, pressureDist)
+      if (main) d -= this.debuffPenalty('passDefense', debuffContact, main, markSkills, carrier)
+    }
     let agePassDelta = 0
     if (this.hooks.simV2 && carrier.age !== undefined) {
       const isGk = carrier.position === 'GK'
@@ -400,11 +414,11 @@ export class SettlementKernel {
     return list
   }
 
-  nearestOpponent(opp: MatchTeamState, point: { x: number; y: number }): MatchPlayerState | null {
+  nearestOpponent(opp: MatchTeamState, point: { x: number; y: number }, fieldOnly = false): MatchPlayerState | null {
     let best: MatchPlayerState | null = null
     let bestDist = Infinity
     for (const player of opp.players) {
-      if (!player.onPitch) continue
+      if (!player.onPitch || (fieldOnly && player.position === 'GK')) continue
       const dist = distance(player, point)
       if (dist < bestDist) {
         bestDist = dist
@@ -418,6 +432,8 @@ export class SettlementKernel {
     const weak = weakFoot(carrier)
     const wing = wideZone(carrier)
     const pressure = distance(defender, carrier) < 5 ? 1 : 0
+    const debuffContact: DebuffContact | undefined = !this.hooks.legacyRules && (hasShopDebuff(carrier) || hasShopDebuff(defender))
+      ? { kind: 'duel', progress: this.ratings.matchProgress?.() ?? 0 } : undefined
     let a = this.hooks.simV2
       ? 0.50 * this.ratings.eff(carrier, 'dribbling') + 0.22 * this.ratings.eff(carrier, 'strength') + 0.14 * this.ratings.eff(carrier, 'agility') + 0.14 * this.ratings.eff(carrier, 'acceleration')
       : 0.4 * this.ratings.eff(carrier, 'dribbling') + 0.22 * this.ratings.eff(carrier, 'agility') + 0.18 * this.ratings.eff(carrier, 'strength') + 0.2 * this.ratings.eff(carrier, 'acceleration')
@@ -517,6 +533,10 @@ export class SettlementKernel {
       const rDrib = reserveDribbleAdjustments(carrier, defender, this.ratings.teamOf?.(carrier.side), this.ratings.teamOf?.(defender.side), pressure, markSkills ? this.hooks.markSkill : undefined)
       a += rDrib.a
       d += rDrib.d
+    }
+    if (debuffContact) {
+      a -= this.debuffPenalty('duelAttack', debuffContact, carrier, markSkills, defender)
+      d -= this.debuffPenalty('duelDefense', debuffContact, defender, markSkills, carrier)
     }
     if (defender.role === 'cb_stopper' || defender.role === 'cm_destroyer') c -= 1
     let traitDelta = 0
@@ -767,10 +787,12 @@ export class SettlementKernel {
     let goalGiven = chance.goalBase
     let gkScore = 45
     const noKeeper = !gk
-    let keeperInPosition = false
+    const gkOut = !!gk && distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y }) > 10
+    const keeperInPosition = !!gk && !gkOut
+    const debuffContact: DebuffContact | undefined = !opts.penalty && !opts.freeKick && (hasShopDebuff(shooter) || opp.players.some(hasShopDebuff))
+      ? { kind: 'shot', point: opts.point, distance: dist, angle: chance.angle, header: opts.header, keeperInPosition, inBox: inBoxShot }
+      : undefined
     if (gk) {
-      const gkOut = distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y }) > 10
-      keeperInPosition = !gkOut
       if (gkOut) {
         // 已失位的门将不能隔空用高属性扑救；只保留很小的回追影响。
         gkScore = 25
@@ -889,6 +911,10 @@ export class SettlementKernel {
       )
       : { onTarget: 0, goalGiven: 0, gkScore: 0 }
     if (gk) gkScore += rShot.gkScore
+    if (debuffContact && gk) {
+      finishScore -= this.debuffPenalty('shotFinish', debuffContact, shooter, markSkills, gk)
+      gkScore -= this.debuffPenalty('keeperSave', debuffContact, gk, markSkills, shooter)
+    }
     const finishSlope = simV2 && opts.penalty ? 0.0055 : 0.003
     goalGiven = clamp(goalGiven + (finishScore - gkScore) * finishSlope, 0.05, 0.95)
     if (noKeeper || chance.type === 'open_goal') goalGiven = 1
@@ -1100,6 +1126,10 @@ export class SettlementKernel {
           + (opts.penalty ? 0 : lowStaminaStabilityDelta(gk.age, true, gkStamRatio, false))
         goalGiven -= gkDelta
       }
+    }
+    if (debuffContact) {
+      const marker = this.nearestOpponent(opp, opts.point, true)
+      onTarget -= this.debuffPenalty('shotAim', debuffContact, shooter, markSkills, marker, gk) / 100
     }
     onTarget = clamp(onTarget, chance.floor, chance.ceiling)
     goalGiven = clamp(goalGiven, 0.05, noKeeper || chance.type === 'open_goal' ? 1 : 0.95)

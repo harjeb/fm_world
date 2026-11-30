@@ -54,7 +54,7 @@ import { loadPveContent } from '../src/game/pve-content.ts'
 import type { MatchRecord } from '../src/game/types.ts'
 
 describe('技能书商店与点数系统', () => {
-  it('100 个商店技能（40 基础 + 60 对策备用池）独立于传奇/巅峰/基础池，且全部具备合法门槛、槽位与效果说明', () => {
+  it('商店技能独立于传奇/巅峰/基础池，且全部具备合法门槛、槽位与效果说明', () => {
     expect(SHOP_BASE_OUTFIELD_SKILL_IDS).toHaveLength(24)
     expect(SHOP_BASE_GK_SKILL_IDS).toHaveLength(6)
     expect(SHOP_BASE_AUX_NEW_SKILL_IDS).toHaveLength(10)
@@ -66,11 +66,11 @@ describe('技能书商店与点数系统', () => {
     expect(SHOP_RESERVE_AUX_SKILL_IDS).toHaveLength(10)
     expect(SHOP_RESERVE_SKILL_IDS).toHaveLength(60)
 
-    expect(SHOP_OUTFIELD_SKILL_IDS).toHaveLength(64)
-    expect(SHOP_GK_SKILL_IDS).toHaveLength(16)
-    expect(SHOP_AUX_NEW_SKILL_IDS).toHaveLength(20)
-    expect(SHOP_AUX_CATALOG_IDS).toHaveLength(22)
-    expect(SHOP_SKILL_IDS).toHaveLength(100)
+    expect(SHOP_OUTFIELD_SKILL_IDS).toHaveLength(77)
+    expect(SHOP_GK_SKILL_IDS).toHaveLength(20)
+    expect(SHOP_AUX_NEW_SKILL_IDS).toHaveLength(23)
+    expect(SHOP_AUX_CATALOG_IDS).toHaveLength(25)
+    expect(SHOP_SKILL_IDS).toHaveLength(120)
 
     const legendSet = new Set<string>(LEGEND_SKILL_IDS)
     const peakSet = new Set<string>(PEAK_SKILL_IDS)
@@ -101,7 +101,7 @@ describe('技能书商店与点数系统', () => {
     const bySeason = new Map<number, ReturnType<typeof shopCatalog>>()
     let prevIds = new Set<string>()
 
-    for (let season = 1; season <= 20; season++) {
+    for (let season = 1; season <= 23; season++) {
       const offers = shopCatalog(seed, season)
       bySeason.set(season, offers)
       expect(offers).toHaveLength(SHOP_OUTFIELD_COUNT + SHOP_GK_COUNT + SHOP_AUX_COUNT)
@@ -143,18 +143,14 @@ describe('技能书商店与点数系统', () => {
         expect(seenOutfield.size).toBe(24)
         expect(seenGk.size).toBe(6)
       }
-      if (season === 13) {
-        // 到 S13 结束，全部 64 外场与 16 门将均已首发完毕
-        expect(seenOutfield.size).toBe(64)
-        expect(seenGk.size).toBe(16)
+      if (season === 17) {
+        expect(seenOutfield.size).toBe(SHOP_OUTFIELD_SKILL_IDS.length)
+        expect(seenGk.size).toBe(SHOP_GK_SKILL_IDS.length)
       }
-      if (season === 19) {
-        // 到 S19 结束，全部 22 辅助均已首发完毕
-        expect(seenAux.size).toBe(22)
-      }
+      if (season === 22) expect(seenAux.size).toBe(SHOP_AUX_CATALOG_IDS.length)
     }
-    // S20 起全池已首发完毕，全部标返场且仍正常出 12 本
-    expect(bySeason.get(20)!.every((o) => !o.isDebut)).toBe(true)
+    // 所有书首次轮完后继续正常返场。
+    expect(bySeason.get(23)!.every((o) => !o.isDebut)).toBe(true)
   })
 
   it('赛季排名点数严格按联赛级别与排名递增，满足二级上游 4 本、顶级上游全换 10 本的比例', () => {

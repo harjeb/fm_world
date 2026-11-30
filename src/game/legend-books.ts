@@ -1,6 +1,7 @@
 import type { GameState, LegendBook, LegendBookTier, SkillBookId, SkillTier } from './types.ts'
 import { LEGEND_SKILL_DROPS } from './data/legend-skills.ts'
 import { SKILLS } from './data/skills.ts'
+import { isUnreleasedShopDebuff } from './data/shop-debuff-skills.ts'
 import { isExclusiveSkill } from './data/tsubasa-specials.ts'
 import { LEGEND_TEAMS } from './data/legend-teams.ts'
 import { economyOf, MAX_FANS } from './economy.ts'
@@ -18,8 +19,8 @@ function isBookTier(tier: unknown): tier is LegendBookTier {
   return tier === 'silver' || tier === 'gold' || tier === 'rainbow'
 }
 
-function isBookId(id: unknown): id is SkillBookId {
-  return typeof id === 'string' && Object.hasOwn(SKILLS, id) && !isExclusiveSkill(id)
+function isBookId(game: GameState, id: unknown): id is SkillBookId {
+  return typeof id === 'string' && Object.hasOwn(SKILLS, id) && !isExclusiveSkill(id) && !isUnreleasedShopDebuff(game, id)
 }
 
 export function bookKey(book: LegendBook): string {
@@ -68,7 +69,7 @@ export function ensureLegendBooks(game: GameState): boolean {
   }
   const owned = new Map<string, LegendBook>()
   for (const book of game.legendBooks) {
-    if (!book || !isBookId(book.id) || !isBookTier(book.tier)) continue
+    if (!book || !isBookId(game, book.id) || !isBookTier(book.tier)) continue
     const current = owned.get(book.id)
     if (!current || BOOK_RANK[book.tier] > BOOK_RANK[current.tier]) owned.set(book.id, book)
   }
@@ -90,7 +91,7 @@ export function hasBookAtOrAbove(game: GameState, id: SkillBookId, tier: LegendB
 
 /** 新书或稀有度提升返回 true；同档、低档不入库。 */
 export function addLegendBook(game: GameState, id: SkillBookId, tier: LegendBookTier): boolean {
-  if (!isBookId(id) || !isBookTier(tier)) return false
+  if (!isBookId(game, id) || !isBookTier(tier)) return false
   ensureLegendBooks(game)
   const books = game.legendBooks!
   const index = books.findIndex((book) => book.id === id)

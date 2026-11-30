@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
 import { SHOP_BOOK_PRICE, shopCatalog, totalPeakShopPoints } from '../src/game/shop.ts'
+import { SHOP_DEBUFF_FIRST_SEASON, SHOP_DEBUFF_SKILL_IDS, isShopDebuffSkill } from '../src/game/data/shop-debuff-skills.ts'
+import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -35,6 +37,47 @@ afterEach(() => {
 })
 
 describe('联机服务器商店与巅峰点数补发', () => {
+  it('新赛季全服共享减益书货架，只能兑换已抽中的书，普通同步不能伪造或丢失已购书', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-shop-debuff-online-'))
+    const season = SHOP_DEBUFF_FIRST_SEASON
+    const seed = Array.from({ length: 50 }, (_, i) => i + 1).find(seed => shopCatalog(seed, season).some(offer => isShopDebuffSkill(offer.id)))!
+    const startedAt = Date.UTC(2026, 11, 1, 6)
+    const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, startedAt)
+    world.seasonIndex = season
+    for (const division of world.divisions) division.index = season
+    fs.writeFileSync(path.join(dir, 'world.json'), JSON.stringify({
+      seed, startedAt, owners: {}, world, freeStars, reserveStars, teams: buildOwnerlessTeams(world, seed), aiRolloverRecoveryVersion: 2,
+    }))
+    const first = await start(dir, () => startedAt)
+    const alice = await register(first.base, 'debuff_alice')
+    const bob = await register(first.base, 'debuff_bob')
+    expect(alice.game.season.index).toBe(season)
+    expect(alice.game.seed).toBe(bob.game.seed)
+    const shelf = shopCatalog(alice.game.seed, season)
+    const offer = shelf.find(item => isShopDebuffSkill(item.id))!
+    const offShelf = SHOP_DEBUFF_SKILL_IDS.find(id => !shelf.some(item => item.id === id))!
+    await first.app.flush(); await first.app.shutdown(); servers.pop()
+    const stored = readStoredAccounts(dir)
+    const owner = stored.accounts.find(acc => acc.username === 'debuff_alice')!
+    owner.game.shop = { points: SHOP_BOOK_PRICE, seasonClaims: {}, peakClaimedStages: [] }
+    writeStoredAccounts(dir, stored)
+
+    const { base } = await start(dir, () => startedAt)
+    const headers = { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json', Connection: 'close' }
+    const buy = (skillId: string) => fetch(`${base}/api/shop/buy`, { method: 'POST', headers, body: JSON.stringify({ skillId }) })
+    expect((await buy(offShelf)).status).toBe(400)
+    const purchased = await buy(offer.id)
+    expect(purchased.status).toBe(200)
+    const { game, revision, points, book } = await purchased.json() as any
+    expect(points).toBe(0)
+    expect(book).toEqual({ id: offer.id, tier: 'gold' })
+    game.legendBooks = [{ id: offer.id, tier: 'rainbow' }, { id: offShelf, tier: 'gold' }]
+    const saved = await fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game, baseRevision: revision }) })
+    expect(saved.status).toBe(200)
+    const after = await (await fetch(`${base}/api/game`, { headers })).json() as any
+    expect(after.game.legendBooks.filter((b: { id: string }) => isShopDebuffSkill(b.id))).toEqual([book])
+  }, 45_000)
+
   it('同世界所有俱乐部共享同一批 10 本上架金书，且支持老账号巅峰之路自动补发、防篡改与原子兑换', async () => {
     const first = await start()
     const alice = await register(first.base, 'shop_alice')
