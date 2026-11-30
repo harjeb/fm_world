@@ -1524,6 +1524,7 @@ circle.pm-5 { fill: var(--h6); }
 /* ---------- 提示框 ---------- */
 [data-tip] { cursor: help; }
 .tag[data-tip]:hover { border-color: currentColor; }
+.reward-book-tip { display: inline-block; border-bottom: 1px dotted var(--text-3); }
 .has-tip { border-bottom: 1px dotted var(--text-3); }
 .tooltip { position: fixed; z-index: 120; max-width: 300px; padding: 8px 10px; background: #070a0d; border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); font-size: 12px; line-height: 1.5; pointer-events: none; }
 .tooltip-details { width: max-content; max-width: min(520px, calc(100vw - 16px)); max-height: min(56dvh, 420px); overflow: auto; overscroll-behavior: contain; pointer-events: auto; }
@@ -2193,6 +2194,9 @@ circle.pm-5 { fill: var(--h6); }
 .peak-stage-ca { display: flex; flex-direction: column; align-items: flex-end; font-size: 12px; }
 .peak-stage-ca b { font-family: var(--font-num); font-size: 20px; }
 .peak-current.done { color: var(--good); }
+.peak-reward-row > span { flex: 1; }
+.peak-reward-row > .link { min-height: 28px; }
+.peak-reward-row > .link, .peak-reward-row > small { white-space: nowrap; }
 
 /* 赛季杯赛：横向可滚动淘汰树，球队队徽和执教人像复用联赛组件。 */
 .sc-tabs { flex-wrap: wrap; margin-bottom: 14px; }

@@ -54,7 +54,11 @@ describe('挑战页面', () => {
       expect(html).toContain('属性突破卡 ×1')
       expect(html).toContain('首次奖励不会重复发放')
       expect(html).toContain('从全明星名单中任选 1 人加入')
-      expect(html).toContain('技能书 <b class="book-name skill-rainbow">射手直觉</b>')
+      const strikerTip = 'data-tip-title="射手直觉 · 彩虹技能书" data-tip="学会时 射门 / 盘带 当前 +100，上限 +50（当前夹到新上限）。" tabindex="0"'
+      expect(html).toContain(`<button type="button" class="link" data-peak-preview="80" aria-label="预览第 80 关">第 80 关</button><span>`)
+      expect(html).toContain(`技能书 <span class="reward-book-tip" ${strikerTip}`)
+      ui.peakPreviewStage = 80
+      expect(renderChallenge().split(strikerTip)).toHaveLength(3) // 当前奖励卡，以及全部关卡奖励列表各有一处。
       expect(html).not.toContain('彩色技能书')
       expect(html).toContain('第 85 关')
       ui.peakPreviewStage = 1
@@ -109,9 +113,15 @@ describe('挑战页面', () => {
       ui.legendEra = 'ALL'
       const html = renderChallenge()
       expect(html).toContain('掉落技能书')
-      expect(html).toContain('<td><span class="tag skill-rainbow"><span class="skill-label">训练狂人</span></span> <span class="tag ">主技能</span></td>')
+      expect(html).toContain('<td><span class="reward-book-tip" data-tip-title="训练狂人 · 掉落技能书"')
+      expect(html).toContain('触发条件：完成一次专项训练\n平局 · 金色：专项训练成长 +12%。\n获胜 · 彩虹：专项训练成长 +17%。" tabindex="0"')
+      expect(html).toContain('<span class="skill-label">训练狂人</span></span></span> <span class="tag ">主技能</span>')
       ui.legendSearch = '凯尔特人'
-      expect(renderChallenge()).toContain('<span class="skill-label">呼吸法</span></span> <span class="tag ">辅助</span>')
+      const celtic = renderChallenge()
+      expect(celtic).toContain('data-tip-title="呼吸法 · 掉落技能书"')
+      expect(celtic).toContain('平局 · 金色：比赛体能耐力 +10%')
+      expect(celtic).toContain('获胜 · 彩虹：比赛体能耐力 +14%')
+      expect(celtic).toContain('<span class="skill-label">呼吸法</span></span></span> <span class="tag ">辅助</span>')
       expect(html).toContain('技能书库存')
       expect(html).toContain('class="book-shelf"')
       expect(html).toContain('class="book-card tier-rainbow"')
