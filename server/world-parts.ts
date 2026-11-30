@@ -18,7 +18,7 @@ export type SharedWorld = {
   auctions?: Auction[]
   auctionLog?: AuctionResult[]
   marketVersion?: number
-  positionProfilesVersion?: 1 | 2
+  positionProfilesVersion?: 1 | 2 | 3
   keeperProfilesVersion?: 1
   randomBaseCaVersion?: 1
   /** 自由市场每日随机补充球员基础 CA 升级版本（2 = 200-230 区间，小概率 230.5-240）。 */

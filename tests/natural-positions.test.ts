@@ -146,4 +146,28 @@ describe('天然位置生成与覆盖', () => {
     const game = createWorldGame(8392)
     expect(game.world?.positionGenerationVersion).toBe(1)
   })
+
+  it('保留现有主位置并按现实履历补强边锋、翼卫与边后卫熟练度', () => {
+    const cases: Array<[string, DetailedPosition, DetailedPosition[]]> = [
+      ['R. Baku', 'DR', ['WBR', 'MR', 'AMR']],
+      ['Alphonso Davies', 'DL', ['WBL', 'ML', 'AML']],
+      ['J. Cuadrado', 'MR', ['DR', 'WBR', 'AMR']],
+      ['Jeremie Frimpong', 'WBR', ['DR', 'MR', 'AMR']],
+      ['Grimaldo', 'WBL', ['DL', 'ML', 'AML', 'AMC']],
+      ['Bukayo Saka', 'AMR', ['MR', 'AML', 'ML', 'WBL', 'DL']],
+      ['Antoine Griezmann', 'ST', ['AMC', 'AML', 'AMR']],
+      ['D. Mertens', 'ST', ['AML', 'AMC', 'AMR']],
+      ['W. McKennie', 'MC', ['DM', 'MR', 'WBR', 'DR']],
+      ['Antonio Rüdiger', 'DC', ['DR']],
+    ]
+    for (const [enName, primary, boosted] of cases) {
+      const seed = PLAYER_SEEDS.find(s => s.enName === enName)
+      expect(seed, enName).toBeDefined()
+      const player = createPlayerFromSeed(seed!)
+      expect(player.positionProfile?.primary, enName).toBe(primary)
+      for (const pos of boosted) {
+        expect(player.baseDetailedPositions?.[pos], `${enName}:${pos}`).toBeGreaterThanOrEqual(80)
+      }
+    }
+  })
 })
