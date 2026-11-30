@@ -36,10 +36,10 @@ parentPort.on('message', (message) => {
       if (startupError) throw startupError
       db.exec('BEGIN IMMEDIATE')
       transaction = true
-      for (const { id, values, parts, matchDetails, seasonFixtures } of message.accounts ?? []) {
+      for (const { id, values, parts, matchDetails, seasonFixtures, prunedMatchIds } of message.accounts ?? []) {
         saveAccount.run(...values)
         saveParts(id, parts)
-        saveColdData(id, matchDetails, seasonFixtures)
+        saveColdData(id, matchDetails, seasonFixtures, prunedMatchIds)
       }
       for (const [token, accountId] of message.sessions ?? []) {
         if (accountId === null) deleteSession.run(token)

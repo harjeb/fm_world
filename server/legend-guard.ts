@@ -15,7 +15,7 @@ export function validateLegendSave(previous: GameState, incoming: GameState): st
   if (incoming.challengeHistory != null && !Array.isArray(incoming.challengeHistory)) return '无效的挑战战报'
   const oldIds = new Set((previous.challengeHistory ?? []).filter(record => record?.mode === 'legend').map(record => record.id))
   for (const record of incoming.challengeHistory ?? []) {
-    if (record?.mode !== 'legend' || oldIds.has(record.id)) continue
+    if (record?.mode !== 'legend' || record.detailDeferred || oldIds.has(record.id)) continue
     if (!before || record.id !== legendMatchId(before) || record.opponentId !== before.context.opponentId) {
       return '存档已在另一设备更新：传奇战报与服务器正在进行的比赛不一致，请刷新页面'
     }

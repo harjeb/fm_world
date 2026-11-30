@@ -268,9 +268,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   const accountStore = new AccountStore(dataDir, undefined, options.compactAccountWrites)
   const db = { accounts: accountStore.accounts }
+  /** 仅因共享世界投影或按时间确定性结算在内存中推进过 revision 且已被在线客户端观测到的账号 ID（停服时补写，防重启后版本号倒退）。 */
+  const ephemeralRevisionDirty = new Set<string>()
   const persistAccount = (account: Account) => {
+    ephemeralRevisionDirty.delete(account.id)
     syncUnlockedAchievements(account.game, now())
     accountStore.save(account)
+  }
+  const flushEphemeralRevisions = () => {
+    if (ephemeralRevisionDirty.size === 0) return
+    for (const account of db.accounts) {
+      if (!ephemeralRevisionDirty.has(account.id)) continue
+      ephemeralRevisionDirty.delete(account.id)
+      accountStore.save(account)
+    }
+    ephemeralRevisionDirty.clear()
   }
   // 关键操作未确认落盘时，不能通过 GET、SSE 或 Agent 把内存里的结果当作已提交。
   const pendingAccountCommits = new Map<string, symbol>()
@@ -2969,8 +2981,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const cacheEpoch = `${original.namesVersion ?? 0}:${original.traitsVersion ?? 0}:${original.attrsVersion ?? 0}:${sharedTeamsPublicVersion}`
     game.aiTeams = original.aiTeams.map((team) => projectAiTeamCached(team, slim, cacheEpoch))
     if (slim) {
-      game.matchHistory = original.matchHistory.map(slimMatchRecord)
-      game.challengeHistory = original.challengeHistory.map(slimMatchRecord)
+      const ownClubId = ownedClubId(account)
+      game.matchHistory = original.matchHistory.map((record) => slimMatchRecord(record, ownClubId))
+      game.challengeHistory = original.challengeHistory.map((record) => slimMatchRecord(record, ownClubId))
       if (original.world) {
         const ownDivId = original.season.divisionId ?? original.world.playerDivisionId
         game.world = {
@@ -3181,7 +3194,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return changed
   }
 
-  function advanceAccount(account: Account): boolean {
+  function advanceAccount(account: Account, background = false): boolean {
     try {
       if (!account.game) return false
       const sync = syncOf(account)
@@ -3224,6 +3237,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         sync.migratedGame = account.game
       }
+      const hadMissingEnergyAt = account.game.roster.some((player) => player.energyAt === undefined)
       const sharedTeamsChanged = pullSharedTeams(account)
       const sharedFixturesChanged = pullSharedFixtures(account)
       const sharedWorldChanged = pullSharedWorld(account)
@@ -3239,38 +3253,66 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
-      let migrated = achResult.changed || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || youthChanged || seasonShopAwarded || boardLocked || boardPreviewed || markedShared || elevenUpgraded || signaturesAdded || cardsAdded || pveAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || sharedTeamsChanged || sharedFixturesChanged || sharedWorldChanged || publishedMatches.changed || rested || energySettled || absorbInto(account)
+      let durableChanged = achResult.changed
+        || compensationMoney > 0
+        || boardMultiplierWaived
+        || boardTrustProcessed
+        || youthChanged
+        || seasonShopAwarded
+        || boardLocked
+        || boardPreviewed
+        || markedShared
+        || elevenUpgraded
+        || signaturesAdded
+        || cardsAdded
+        || pveAdded
+        || namesUpgraded
+        || traitsUpgraded
+        || attrsUpgraded
+        || publishedMatches.changed
+        || (hadMissingEnergyAt && energySettled)
+        || absorbInto(account)
+      const ephemeralChanged = sharedTeamsChanged || sharedFixturesChanged || sharedWorldChanged || rested || energySettled
       const economyAdded = account.game.economy == null || account.game.economy.fans === undefined
       economyOf(account.game)
       const progressingLeague = !!account.game.activeMatch?.context.isLeague
       // 新联赛只消费全服已经发布的结果，注册 / 登录 / 保存都不能触发本账号单独模拟。
       const changed = progressingLeague ? advanceLeagueRealtime(account.game, now()) : false
+      if (changed || economyAdded) durableChanged = true
       // 补算里卖给 NPC 或合同到期的球员，这一步进市场。
-      if (absorbInto(account)) migrated = true
+      if (absorbInto(account)) durableChanged = true
       // 报价：过期的按拒绝处理；每轮各无主 AI 球队按缺位和可用资金独立报价。
-      if (expireOffers(account.game, now())) migrated = true
+      if (expireOffers(account.game, now())) durableChanged = true
       const offerKey = `${account.game.season.index}:${account.game.season.round}`
       if (account.offerKey !== offerKey) {
         account.offerKey = offerKey
-        if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, account), season: serverSeason(), round: account.game.season.round, now: now(), seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) migrated = true
+        if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, account), season: serverSeason(), round: account.game.season.round, now: now(), seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
       }
-      if (runAITakeoverUpkeep(account)) migrated = true
-      if (!changed && !migrated && !economyAdded) return false
+      if (runAITakeoverUpkeep(account)) durableChanged = true
+      if (!durableChanged && !ephemeralChanged) return false
       publishClub(account)
       // 补算 / 自动结算会改动本地那份对手名单（体能、伤病）：同一次推进里就换回共享名册，
       // 免得下一次请求再同步一次、版本号又涨，客户端随后的保存被当成冲突。
       pullSharedTeams(account)
       pullSharedFixtures(account)
       pullSharedWorld(account)
-      account.revision++
-      if (youthChanged) markYouthChanged(account)
-      // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
-      if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed) account.lastUserRevision = account.revision
-      // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
-      // 否则这些服务端变化会把玩家的下一次保存判成冲突。
-      account.updatedAt = now()
-      persistAccount(account)
-      broadcast(account)
+      if (durableChanged) {
+        account.revision++
+        if (youthChanged) markYouthChanged(account)
+        // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
+        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed) account.lastUserRevision = account.revision
+        // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
+        // 否则这些服务端变化会把玩家的下一次保存判成冲突。
+        account.updatedAt = now()
+        persistAccount(account)
+        broadcast(account)
+      } else if (!background || clients.has(account.id)) {
+        // 仅由共享世界投影或按时间确定性结算（体能/精力）引起的变化不落盘 accounts SQLite，
+        // 避免离线账号在后台 tick 中被无谓扇出重写；若有在线连接或当前请求触发，则推进内存版本并推送。
+        account.revision++
+        ephemeralRevisionDirty.add(account.id)
+        broadcast(account)
+      }
       return true
     } catch (error) {
       console.error(`advanceAccount failed for ${account.username}`, error)
@@ -3310,7 +3352,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     withDeferredWorldPersist(() => {
       advanceSharedWorld()
       settleSharedConditions()
-      for (const account of db.accounts) advanceAccount(account)
+      for (const account of db.accounts) advanceAccount(account, true)
     })
   }
 
@@ -5244,11 +5286,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         .flatMap(item => {
           if (item.detailDeferred) {
             const existing = previousChallengesById.get(item.id)
-            if (existing) return [existing]
-            if (!item.score) return []
-            const cleaned = { ...item }
-            delete cleaned.detailDeferred
-            return [cleaned]
+            // 服务端已裁减的旧延迟摘要不再被旧标签页复活。
+            return existing ? [existing] : []
           }
           return [item]
         })
@@ -5360,6 +5399,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
+      ephemeralRevisionDirty.delete(account.id)
       accountStore.save(account)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       json(res, 200, {
@@ -5586,7 +5626,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 空闲或仅在提前计算时，不必每秒复制所有账号的整份存档。
     if (updateRoundNews() || changed || published) {
       withDeferredWorldPersist(() => {
-        for (const account of db.accounts) advanceAccount(account)
+        for (const account of db.accounts) advanceAccount(account, true)
       })
     }
     announceLiveMatches()
@@ -5682,6 +5722,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           exportWorldJsonSync()
         }
       } finally {
+        flushEphemeralRevisions()
         accountStore.close()
       }
     },
@@ -5692,6 +5733,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       try {
         flushWorldSync(true)
       } finally {
+        flushEphemeralRevisions()
         accountStore.close()
       }
     },

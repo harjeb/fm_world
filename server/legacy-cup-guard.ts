@@ -10,7 +10,7 @@ export function validateLegacyCupSave(previous: GameState, incoming: GameState):
   }
   const known = new Set((previous.challengeHistory ?? []).filter(record => record?.mode === 'cup' && !record.cupId?.startsWith('season-')).map(record => record.id))
   for (const record of incoming.challengeHistory ?? []) {
-    if (record?.mode !== 'cup' || record.cupId?.startsWith('season-') || known.has(record.id)) continue
+    if (record?.mode !== 'cup' || record.cupId?.startsWith('season-') || record.detailDeferred || known.has(record.id)) continue
     const expected = before && `m-${before.context.recordKey ?? before.context.seed}-C`
     if (!before || record.id !== expected || record.cupFixtureId !== before.context.cupFixtureId) {
       return '存档已在另一设备更新：旧版挑战杯已关闭，请刷新页面'

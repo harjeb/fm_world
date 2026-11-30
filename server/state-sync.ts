@@ -5,7 +5,8 @@ import zlib from 'node:zlib'
 import { promisify } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Writable } from 'node:stream'
-import type { AITeam, GameState, MatchRecord, Player } from '../src/game/types.ts'
+import { isOfficialPlayerStatRecord } from '../src/game/player-stats.ts'
+import type { AITeam, GameState, MatchRecord, Player, PlayerMatchStats } from '../src/game/types.ts'
 
 const gzipAsync = promisify(zlib.gzip)
 const brotliAsync = promisify(zlib.brotliCompress)
@@ -585,10 +586,31 @@ export function projectAiTeam(team: AITeam, slim: boolean): AITeam {
 
 const slimRecordCache = new WeakMap<MatchRecord, { sig: string; value: MatchRecord }>()
 
-/** 精简战报摘要：保留列表/近况/球员统计/奖杯所需的全部字段，复盘明细按需拉取。 */
-export function slimMatchRecord(record: MatchRecord): MatchRecord {
-  if (record.detailDeferred) return record
-  const sig = `${record.homeName}|${record.awayName}|${record.bookDrops?.length ?? -1}|${record.hasReplay ? 1 : 0}`
+/** 精简保留在本队内存里的 playerStats：非正式挑战全量下沉至冷表，正式赛仅保留本方球员以供赛季/生涯/青训统计。 */
+export function slimMatchPlayerStats(record: MatchRecord, ownClubId?: string): PlayerMatchStats[] {
+  if (!Array.isArray(record.playerStats) || record.playerStats.length === 0) return []
+  if (!isOfficialPlayerStatRecord(record)) return []
+  const isHome = record.homeId === 'player' || (ownClubId !== undefined && record.homeId === ownClubId)
+  const isAway = !isHome && (record.awayId === 'player' || (ownClubId !== undefined && record.awayId === ownClubId))
+  if (!isHome && !isAway) return record.playerStats
+  const oppSide = isHome ? 'away' : 'home'
+  return record.playerStats.filter((ps) => ps && ps.side !== oppSide)
+}
+
+export function hasExcessInlinePlayerStats(record: MatchRecord, ownClubId?: string): boolean {
+  if (!Array.isArray(record.playerStats) || record.playerStats.length === 0) return false
+  if (!isOfficialPlayerStatRecord(record)) return true
+  const isHome = record.homeId === 'player' || (ownClubId !== undefined && record.homeId === ownClubId)
+  const isAway = !isHome && (record.awayId === 'player' || (ownClubId !== undefined && record.awayId === ownClubId))
+  if (!isHome && !isAway) return false
+  const oppSide = isHome ? 'away' : 'home'
+  return record.playerStats.some((ps) => ps && ps.side === oppSide)
+}
+
+/** 精简战报摘要：保留列表/近况/本队球员统计/奖杯所需的全部字段，复盘明细及对手/挑战球员明细按需拉取。 */
+export function slimMatchRecord(record: MatchRecord, ownClubId?: string): MatchRecord {
+  if (record.detailDeferred && !hasExcessInlinePlayerStats(record, ownClubId)) return record
+  const sig = `${record.homeName}|${record.awayName}|${record.bookDrops?.length ?? -1}|${record.hasReplay ? 1 : 0}|${ownClubId ?? ''}|${record.playerStats?.length ?? 0}`
   const cached = slimRecordCache.get(record)
   if (cached && cached.sig === sig) return cached.value
   const {
@@ -604,6 +626,7 @@ export function slimMatchRecord(record: MatchRecord): MatchRecord {
   } = record
   const slim: MatchRecord = {
     ...rest,
+    playerStats: slimMatchPlayerStats(record, ownClubId),
     keyEvents: [],
     skillStats: [],
     failureStats: [],

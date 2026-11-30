@@ -7,6 +7,7 @@ export function prepareColdDataWriters(db: DatabaseSync): (
   id: string,
   matchDetails?: readonly MatchDetailWrite[],
   seasonFixtures?: readonly SeasonFixturesWrite[],
+  prunedMatchIds?: readonly string[],
 ) => void
 export function prepareWorldPartsWriter(db: DatabaseSync): (
   upserts?: readonly WorldPartRow[],

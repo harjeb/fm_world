@@ -1,19 +1,31 @@
 import { createHash } from 'node:crypto'
+import { syncUnlockedAchievements } from '../src/game/achievements.ts'
+import { isOfficialPlayerStatRecord } from '../src/game/player-stats.ts'
 import type { AITeam, Fixture, GameState, MatchRecord, Player, SeasonState } from '../src/game/types.ts'
 import type { SeasonCups } from '../src/game/season-cups.ts'
-import { slimMatchRecord } from './state-sync.ts'
+import { hasExcessInlinePlayerStats, slimMatchRecord } from './state-sync.ts'
 
 export type AccountPart = { slot: string; hash: string; json: string }
+
+/** 联机战报只保留本赛季与上赛季，更早赛季不再保存。 */
+export const MATCH_HISTORY_KEEP_SEASONS = 2
+/** 联赛战报上限：覆盖完整本赛季（38 场）及上赛季最近场次，不无限增长。 */
+export const MATCH_HISTORY_MAX_RECORDS = 60
+/** 挑战/杯赛战报上限：优先保留本赛季正式赛季杯赛，总计最多保留近 40 场。 */
+export const CHALLENGE_HISTORY_MAX_RECORDS = 40
 
 export type MatchRecordDetail = Pick<
   MatchRecord,
   'commentary' | 'keyEvents' | 'skillStats' | 'failureStats' | 'goalDetails' | 'instructions' | 'lineup' | 'decisionStats'
->
+> & {
+  playerStats?: MatchRecord['playerStats']
+}
 
 export type MatchDetailWrite = { matchId: string; detailJson: string }
 export type SeasonFixturesWrite = { seasonIndex: number; fixturesJson: string }
 export type AccountColdExtracts = {
   matchDetails: MatchDetailWrite[]
+  prunedMatchIds: string[]
   seasonFixtures: SeasonFixturesWrite[]
   mutated: boolean
 }
@@ -36,34 +48,131 @@ export function hasInlineMatchDetail(record: MatchRecord | undefined): boolean {
   )
 }
 
+function recordSeasonIndex(record: MatchRecord): number {
+  return Number.isInteger(record.seasonIndex) ? record.seasonIndex! : 1
+}
+
+/**
+ * 裁减超期与超量战报（仅保留本赛季与上赛季，且最多保留近几十场）：
+ * 裁减前自动同步成就最高纪录与解锁状态，防止历史成就或个人纪录回退。
+ */
+export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: string[]; mutated: boolean } {
+  const currentSeason = Number.isInteger(game.season?.index) ? game.season.index : 1
+  const minSeason = Math.max(1, currentSeason - (MATCH_HISTORY_KEEP_SEASONS - 1))
+
+  const mh = Array.isArray(game.matchHistory) ? game.matchHistory : []
+  const ch = Array.isArray(game.challengeHistory) ? game.challengeHistory : []
+
+  const needPruneMh = mh.length > MATCH_HISTORY_MAX_RECORDS || mh.some((r) => r && recordSeasonIndex(r) < minSeason)
+  const needPruneCh = ch.length > CHALLENGE_HISTORY_MAX_RECORDS || ch.some((r) => r && recordSeasonIndex(r) < minSeason)
+  if (!needPruneMh && !needPruneCh) return { prunedMatchIds: [], mutated: false }
+
+  if (game.achievements) syncUnlockedAchievements(game)
+
+  const dropped = new Set<string>()
+  const kept = new Set<string>()
+
+  if (needPruneMh) {
+    const eligible = mh.filter((r) => r && recordSeasonIndex(r) >= minSeason)
+    const nextMh = eligible.length <= MATCH_HISTORY_MAX_RECORDS
+      ? eligible
+      : [...eligible]
+          .sort((a, b) => recordSeasonIndex(b) - recordSeasonIndex(a) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
+          .slice(0, MATCH_HISTORY_MAX_RECORDS)
+    const nextSet = new Set(nextMh)
+    for (const rec of mh) if (rec?.id && !nextSet.has(rec)) dropped.add(rec.id)
+    game.matchHistory = nextMh
+  }
+  for (const rec of game.matchHistory ?? []) if (rec?.id) kept.add(rec.id)
+
+  if (needPruneCh) {
+    const eligible = ch.filter((r) => r && recordSeasonIndex(r) >= minSeason)
+    let nextCh: MatchRecord[]
+    if (eligible.length <= CHALLENGE_HISTORY_MAX_RECORDS) {
+      nextCh = eligible
+    } else {
+      const priority = eligible
+        .filter((r) => recordSeasonIndex(r) === currentSeason && isOfficialPlayerStatRecord(r))
+        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+        .slice(0, CHALLENGE_HISTORY_MAX_RECORDS)
+      const prioritySet = new Set(priority)
+      const remaining = Math.max(0, CHALLENGE_HISTORY_MAX_RECORDS - priority.length)
+      const others = remaining > 0
+        ? eligible
+            .filter((r) => !prioritySet.has(r))
+            .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+            .slice(0, remaining)
+        : []
+      nextCh = [...priority, ...others].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+    }
+    const nextSet = new Set(nextCh)
+    for (const rec of ch) if (rec?.id && !nextSet.has(rec)) dropped.add(rec.id)
+    game.challengeHistory = nextCh
+  }
+  for (const rec of game.challengeHistory ?? []) if (rec?.id) kept.add(rec.id)
+
+  const prunedMatchIds = [...dropped].filter((id) => !kept.has(id))
+  return { prunedMatchIds, mutated: true }
+}
+
 /**
  * 将账号内存里的重历史明细拆离到 SQLite 冷存储格式：
- * - matchHistory / challengeHistory 中的文字解说、关键事件、技能统计等拆成 MatchDetailWrite，内存保留精简摘要（detailDeferred: true）；
+ * - 先裁减早于上赛季及超出近几十场上限的历史战报；
+ * - matchHistory / challengeHistory 中的文字解说、关键事件、技能统计与全量 playerStats 拆成 MatchDetailWrite，
+ *   内存与 accounts.game_json 仅保留精简摘要（正式赛仅留本方球员统计，非正式挑战 playerStats 置空）；
  * - seasonHistory 中每季 380 场旧赛程拆成 SeasonFixturesWrite，内存保留积分榜/名次/冠军摘要。
  */
-export function extractAccountColdData(game: GameState): AccountColdExtracts {
+export function extractAccountColdData(
+  game: GameState,
+  getExistingDetail?: (matchId: string) => string | null,
+): AccountColdExtracts {
   const matchDetails: MatchDetailWrite[] = []
   const seasonFixtures: SeasonFixturesWrite[] = []
-  let mutated = false
+  const ownClubId = game.world?.clubs?.find((club) => club.id === 'player')?.squadKey
+
+  const pruned = pruneAccountMatchHistory(game)
+  let mutated = pruned.mutated
+  let achievementsSynced = pruned.mutated
+  const ensureAchievementsSynced = () => {
+    if (achievementsSynced || !game.achievements) return
+    syncUnlockedAchievements(game)
+    achievementsSynced = true
+  }
 
   const extractRecords = (records: MatchRecord[] | undefined) => {
     if (!Array.isArray(records)) return
     for (let i = 0; i < records.length; i++) {
       const record = records[i]
-      if (!hasInlineMatchDetail(record)) continue
-      const detail: MatchRecordDetail = {
-        ...(record.commentary !== undefined ? { commentary: record.commentary } : {}),
-        keyEvents: record.keyEvents ?? [],
-        skillStats: record.skillStats ?? [],
-        failureStats: record.failureStats ?? [],
-        goalDetails: record.goalDetails ?? [],
-        instructions: record.instructions ?? [],
-        lineup: record.lineup,
-        ...(record.decisionStats !== undefined ? { decisionStats: record.decisionStats } : {}),
+      if (!record) continue
+      const excessStats = hasExcessInlinePlayerStats(record, ownClubId)
+      if (!record.detailDeferred && (hasInlineMatchDetail(record) || excessStats)) {
+        ensureAchievementsSynced()
+        const detail: MatchRecordDetail = {
+          ...(record.commentary !== undefined ? { commentary: record.commentary } : {}),
+          keyEvents: record.keyEvents ?? [],
+          skillStats: record.skillStats ?? [],
+          failureStats: record.failureStats ?? [],
+          goalDetails: record.goalDetails ?? [],
+          instructions: record.instructions ?? [],
+          lineup: record.lineup,
+          ...(record.decisionStats !== undefined ? { decisionStats: record.decisionStats } : {}),
+          ...(Array.isArray(record.playerStats) && record.playerStats.length > 0 ? { playerStats: record.playerStats } : {}),
+        }
+        matchDetails.push({ matchId: record.id, detailJson: JSON.stringify(detail) })
+        records[i] = slimMatchRecord(record, ownClubId)
+        mutated = true
+      } else if (record.detailDeferred && excessStats) {
+        ensureAchievementsSynced()
+        const existingRaw = getExistingDetail?.(record.id)
+        let merged: Record<string, unknown> = {}
+        if (existingRaw) {
+          try { merged = JSON.parse(existingRaw) as Record<string, unknown> } catch { merged = {} }
+        }
+        merged.playerStats = record.playerStats
+        matchDetails.push({ matchId: record.id, detailJson: JSON.stringify(merged) })
+        records[i] = slimMatchRecord(record, ownClubId)
+        mutated = true
       }
-      matchDetails.push({ matchId: record.id, detailJson: JSON.stringify(detail) })
-      records[i] = slimMatchRecord(record)
-      mutated = true
     }
   }
 
@@ -80,7 +189,7 @@ export function extractAccountColdData(game: GameState): AccountColdExtracts {
     }
   }
 
-  return { matchDetails, seasonFixtures, mutated }
+  return { matchDetails, prunedMatchIds: pruned.prunedMatchIds, seasonFixtures, mutated }
 }
 
 export function hydrateMatchRecord(summary: MatchRecord, detailJson: string | null | undefined): MatchRecord {

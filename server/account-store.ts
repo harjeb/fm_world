@@ -65,6 +65,7 @@ type AccountWrite = {
   values: Values
   parts: AccountPart[]
   matchDetails: MatchDetailWrite[]
+  prunedMatchIds: string[]
   seasonFixtures: SeasonFixturesWrite[]
 }
 type Batch = {
@@ -72,6 +73,7 @@ type Batch = {
   accounts: Account[]
   sessions: Map<string, string | null>
   matchDetails: Map<string, Map<string, string>>
+  prunedMatchIds: Map<string, Set<string>>
   seasonFixtures: Map<string, Map<number, string>>
   status: Int32Array
   done: Promise<void>
@@ -114,6 +116,7 @@ export class AccountStore {
   private readonly dirty = new Map<string, Account>()
   private readonly dirtySessions = new Map<string, string | null>()
   private readonly pendingMatchDetails = new Map<string, Map<string, string>>()
+  private readonly pendingPrunedMatchIds = new Map<string, Set<string>>()
   private readonly pendingSeasonFixtures = new Map<string, Map<number, string>>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private worker: Worker | null = null
@@ -192,6 +195,8 @@ export class AccountStore {
       const loadAccount = this.db.prepare('SELECT * FROM accounts WHERE id = ?')
       const loadParts = this.db.prepare(`SELECT refs.slot, parts.hash, parts.json FROM account_game_refs refs
         JOIN account_game_parts parts ON refs.hash = parts.hash WHERE refs.account_id = ? ORDER BY refs.slot`)
+      const loadMatchDetail = this.db.prepare('SELECT detail_json FROM match_record_details WHERE account_id = ? AND match_id = ?')
+      const listMatchDetailIds = this.db.prepare('SELECT match_id FROM match_record_details WHERE account_id = ?')
       const saveAccountStmt = this.db.prepare(ACCOUNT_SQL)
       const saveParts = prepareAccountParts(this.db)
       const saveColdData = prepareColdDataWriters(this.db)
@@ -227,14 +232,27 @@ export class AccountStore {
           createdAt: row.created_at as number,
           updatedAt: row.updated_at as number,
         }
-        // 逐账号就地拆离旧存档里的战报重明细与历年赛程并落盘，避免一次性把全部旧解说读满堆内存。
+        // 逐账号就地裁减超期/超量历史战报并拆离战报重明细（含冗余 playerStats）与历年赛程，同步清理冷表孤儿行。
         if (this.compactWrites && game.shared) {
-          const extracted = extractAccountColdData(game)
-          if (extracted.mutated || meta.hasUnsplitWorldParts) {
-            const { json, parts } = packAccountGame(game, true)
+          const extracted = extractAccountColdData(game, (matchId) => {
+            const detailRow = loadMatchDetail.get(account.id, matchId) as { detail_json?: string } | undefined
+            return typeof detailRow?.detail_json === 'string' ? detailRow.detail_json : null
+          })
+          const retainedIds = new Set<string>()
+          for (const rec of game.matchHistory ?? []) if (rec?.id) retainedIds.add(rec.id)
+          for (const rec of game.challengeHistory ?? []) if (rec?.id) retainedIds.add(rec.id)
+          const prunedSet = new Set(extracted.prunedMatchIds)
+          for (const detailRow of listMatchDetailIds.iterate(account.id)) {
+            const matchId = detailRow.match_id as string
+            if (!retainedIds.has(matchId)) prunedSet.add(matchId)
+          }
+          const prunedIds = [...prunedSet]
+          if (extracted.mutated || meta.hasUnsplitWorldParts || prunedIds.length > 0) {
+            const needRewriteAccount = extracted.mutated || meta.hasUnsplitWorldParts
+            const packed = needRewriteAccount ? packAccountGame(game, true) : null
             // 顺手把刚拆出的 seasonCups / seasonCupHistory 纳入共享冻结池，确保本次启动立刻生效。
-            if (meta.hasUnsplitWorldParts && game.world) {
-              for (const part of parts) {
+            if (packed && meta.hasUnsplitWorldParts && game.world) {
+              for (const part of packed.parts) {
                 if (part.slot === 'season-cups') {
                   const key = `season-cups:${part.hash}`
                   let shared = sharedPartPool.get(key)
@@ -255,9 +273,11 @@ export class AccountStore {
               }
             }
             transaction(this.db, () => {
-              saveAccountStmt.run(...accountValues(account, json))
-              saveParts(account.id, parts)
-              saveColdData(account.id, extracted.matchDetails, extracted.seasonFixtures)
+              if (packed) {
+                saveAccountStmt.run(...accountValues(account, packed.json))
+                saveParts(account.id, packed.parts)
+              }
+              saveColdData(account.id, extracted.matchDetails, extracted.seasonFixtures, prunedIds)
             })
           }
         }
@@ -308,11 +328,26 @@ export class AccountStore {
 
   private stageColdData(account: Account): void {
     if (!this.compactWrites || !account.game?.shared) return
-    const extracted = extractAccountColdData(account.game)
+    const extracted = extractAccountColdData(account.game, (matchId) => this.getMatchDetail(account.id, matchId))
+    if (extracted.prunedMatchIds.length) {
+      let pruned = this.pendingPrunedMatchIds.get(account.id)
+      if (!pruned) { pruned = new Set(); this.pendingPrunedMatchIds.set(account.id, pruned) }
+      const pendingDetails = this.pendingMatchDetails.get(account.id)
+      for (const matchId of extracted.prunedMatchIds) {
+        pruned.add(matchId)
+        pendingDetails?.delete(matchId)
+      }
+      if (pendingDetails && pendingDetails.size === 0) this.pendingMatchDetails.delete(account.id)
+    }
     if (extracted.matchDetails.length) {
       let bucket = this.pendingMatchDetails.get(account.id)
       if (!bucket) { bucket = new Map(); this.pendingMatchDetails.set(account.id, bucket) }
-      for (const { matchId, detailJson } of extracted.matchDetails) bucket.set(matchId, detailJson)
+      const pruned = this.pendingPrunedMatchIds.get(account.id)
+      for (const { matchId, detailJson } of extracted.matchDetails) {
+        bucket.set(matchId, detailJson)
+        pruned?.delete(matchId)
+      }
+      if (pruned && pruned.size === 0) this.pendingPrunedMatchIds.delete(account.id)
     }
     if (extracted.seasonFixtures.length) {
       let bucket = this.pendingSeasonFixtures.get(account.id)
@@ -326,21 +361,25 @@ export class AccountStore {
     const { json, parts } = packAccountGame(account.game, this.compactWrites)
     const matchMap = this.pendingMatchDetails.get(account.id)
     const seasonMap = this.pendingSeasonFixtures.get(account.id)
+    const prunedSet = this.pendingPrunedMatchIds.get(account.id)
     const matchDetails: MatchDetailWrite[] = matchMap
       ? Array.from(matchMap, ([matchId, detailJson]) => ({ matchId, detailJson }))
       : []
     const seasonFixtures: SeasonFixturesWrite[] = seasonMap
       ? Array.from(seasonMap, ([seasonIndex, fixturesJson]) => ({ seasonIndex, fixturesJson }))
       : []
-    return { id: account.id, values: accountValues(account, json), parts, matchDetails, seasonFixtures }
+    const prunedMatchIds = prunedSet ? [...prunedSet] : []
+    return { id: account.id, values: accountValues(account, json), parts, matchDetails, prunedMatchIds, seasonFixtures }
   }
 
-  /** 按需读取单场战报详情 JSON（优先读未落盘缓冲，再查 SQLite，保证写后立即可读）。 */
+  /** 按需读取单场战报详情 JSON（优先读未落盘缓冲，再查 SQLite，保证写后立即可读、裁减后不可读）。 */
   getMatchDetail(accountId: string, matchId: string): string | null {
     const pending = this.pendingMatchDetails.get(accountId)?.get(matchId)
     if (pending !== undefined) return pending
+    if (this.pendingPrunedMatchIds.get(accountId)?.has(matchId)) return null
     const inFlight = this.inFlight?.matchDetails.get(accountId)?.get(matchId)
     if (inFlight !== undefined) return inFlight
+    if (this.inFlight?.prunedMatchIds.get(accountId)?.has(matchId)) return null
     if (this.closed) return null
     const row = this.db.prepare('SELECT detail_json FROM match_record_details WHERE account_id = ? AND match_id = ?').get(accountId, matchId) as { detail_json?: string } | undefined
     return typeof row?.detail_json === 'string' ? row.detail_json : null
@@ -354,8 +393,12 @@ export class AccountStore {
         out.set(row.match_id as string, row.detail_json as string)
       }
     }
+    const inFlightPruned = this.inFlight?.prunedMatchIds.get(accountId)
+    if (inFlightPruned) for (const matchId of inFlightPruned) out.delete(matchId)
     const inFlight = this.inFlight?.matchDetails.get(accountId)
     if (inFlight) for (const [matchId, detailJson] of inFlight) out.set(matchId, detailJson)
+    const pendingPruned = this.pendingPrunedMatchIds.get(accountId)
+    if (pendingPruned) for (const matchId of pendingPruned) out.delete(matchId)
     const pending = this.pendingMatchDetails.get(accountId)
     if (pending) for (const [matchId, detailJson] of pending) out.set(matchId, detailJson)
     return out
@@ -415,10 +458,10 @@ export class AccountStore {
     transaction(this.db, () => {
       this.db.prepare(ACCOUNT_SQL).run(...write.values)
       prepareAccountParts(this.db)(next.id, write.parts)
-      prepareColdDataWriters(this.db)(next.id, write.matchDetails, write.seasonFixtures)
-      // 交接席位时把原教练已落盘的战报明细和历年赛程过户给托管席，再删旧账号（避免级联删除丢失历史）。
+      // 交接席位时先把原教练已落盘的战报明细和历年赛程过户给新持有人，再写入新明细并删除裁减行，避免过户复活已删行或级联丢失历史。
       this.db.prepare('UPDATE OR IGNORE match_record_details SET account_id = ? WHERE account_id = ?').run(next.id, previous.id)
       this.db.prepare('UPDATE OR IGNORE season_history_fixtures SET account_id = ? WHERE account_id = ?').run(next.id, previous.id)
+      prepareColdDataWriters(this.db)(next.id, write.matchDetails, write.seasonFixtures, write.prunedMatchIds)
       // 先为新持有人记录部件引用，再清旧引用，仍共享的部件不能删。
       prepareAccountParts(this.db)(previous.id, [])
       this.db.prepare('DELETE FROM accounts WHERE id=?').run(previous.id)
@@ -426,8 +469,10 @@ export class AccountStore {
     })
     this.dirty.delete(previous.id)
     this.pendingMatchDetails.delete(next.id)
+    this.pendingPrunedMatchIds.delete(next.id)
     this.pendingSeasonFixtures.delete(next.id)
     this.pendingMatchDetails.delete(previous.id)
+    this.pendingPrunedMatchIds.delete(previous.id)
     this.pendingSeasonFixtures.delete(previous.id)
     this.retired.add(previous)
     this.accounts[index] = next
@@ -446,6 +491,7 @@ export class AccountStore {
     })
     this.dirty.delete(account.id)
     this.pendingMatchDetails.delete(account.id)
+    this.pendingPrunedMatchIds.delete(account.id)
     this.pendingSeasonFixtures.delete(account.id)
     this.retired.add(account)
     this.accounts.splice(index, 1)
@@ -516,8 +562,21 @@ export class AccountStore {
       for (const [token, id] of batch.sessions) if (!this.dirtySessions.has(token)) this.dirtySessions.set(token, id)
       for (const [accountId, map] of batch.matchDetails) {
         let bucket = this.pendingMatchDetails.get(accountId)
-        if (!bucket) { bucket = new Map(); this.pendingMatchDetails.set(accountId, bucket) }
-        for (const [matchId, detailJson] of map) if (!bucket.has(matchId)) bucket.set(matchId, detailJson)
+        const pendingPruned = this.pendingPrunedMatchIds.get(accountId)
+        for (const [matchId, detailJson] of map) {
+          if (pendingPruned?.has(matchId)) continue
+          if (!bucket) { bucket = new Map(); this.pendingMatchDetails.set(accountId, bucket) }
+          if (!bucket.has(matchId)) bucket.set(matchId, detailJson)
+        }
+      }
+      for (const [accountId, set] of batch.prunedMatchIds) {
+        let bucket = this.pendingPrunedMatchIds.get(accountId)
+        const pendingDetails = this.pendingMatchDetails.get(accountId)
+        for (const matchId of set) {
+          if (pendingDetails?.has(matchId)) continue
+          if (!bucket) { bucket = new Set(); this.pendingPrunedMatchIds.set(accountId, bucket) }
+          bucket.add(matchId)
+        }
       }
       for (const [accountId, map] of batch.seasonFixtures) {
         let bucket = this.pendingSeasonFixtures.get(accountId)
@@ -599,6 +658,7 @@ export class AccountStore {
         accounts: [],
         sessions: new Map(),
         matchDetails: new Map(),
+        prunedMatchIds: new Map(),
         seasonFixtures: new Map(),
         status,
         done,
@@ -639,10 +699,14 @@ export class AccountStore {
         // 先序列化成功再清脏标记，异常不会吞掉待保存数据。
         const values = accounts.map(account => this.prepareWrite(account))
         const batchMatchDetails = new Map<string, Map<string, string>>()
+        const batchPrunedMatchIds = new Map<string, Set<string>>()
         const batchSeasonFixtures = new Map<string, Map<number, string>>()
         for (const write of values) {
           if (write.matchDetails.length) {
             batchMatchDetails.set(write.id, new Map(write.matchDetails.map(d => [d.matchId, d.detailJson])))
+          }
+          if (write.prunedMatchIds.length) {
+            batchPrunedMatchIds.set(write.id, new Set(write.prunedMatchIds))
           }
           if (write.seasonFixtures.length) {
             batchSeasonFixtures.set(write.id, new Map(write.seasonFixtures.map(s => [s.seasonIndex, s.fixturesJson])))
@@ -656,11 +720,12 @@ export class AccountStore {
         for (const account of accounts) {
           this.dirty.delete(account.id)
           this.pendingMatchDetails.delete(account.id)
+          this.pendingPrunedMatchIds.delete(account.id)
           this.pendingSeasonFixtures.delete(account.id)
         }
         for (const token of sessions.keys()) this.dirtySessions.delete(token)
         const id = ++this.nextBatchId
-        this.inFlight = { id, accounts, sessions, matchDetails: batchMatchDetails, seasonFixtures: batchSeasonFixtures, status, done, complete }
+        this.inFlight = { id, accounts, sessions, matchDetails: batchMatchDetails, prunedMatchIds: batchPrunedMatchIds, seasonFixtures: batchSeasonFixtures, status, done, complete }
         try { worker.postMessage({ id, accounts: values, sessions: [...sessions], status: status.buffer }) }
         catch (error) { this.workerFailed(worker, String(error)) }
       }
@@ -685,10 +750,10 @@ export class AccountStore {
       const saveColdData = prepareColdDataWriters(this.db)
       // Serialize one save at a time, not the entire account database in memory.
       for (const account of accounts) {
-        const { id, values, parts, matchDetails, seasonFixtures } = this.prepareWrite(account)
+        const { id, values, parts, matchDetails, prunedMatchIds, seasonFixtures } = this.prepareWrite(account)
         save.run(...values)
         saveParts(id, parts)
-        saveColdData(id, matchDetails, seasonFixtures)
+        saveColdData(id, matchDetails, seasonFixtures, prunedMatchIds)
       }
       const set = this.db.prepare(SESSION_SQL)
       const remove = this.db.prepare(DELETE_SESSION_SQL)
@@ -700,6 +765,7 @@ export class AccountStore {
     this.dirty.clear()
     this.dirtySessions.clear()
     this.pendingMatchDetails.clear()
+    this.pendingPrunedMatchIds.clear()
     this.pendingSeasonFixtures.clear()
   }
 

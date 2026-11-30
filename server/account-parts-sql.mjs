@@ -28,12 +28,18 @@ export function prepareAccountParts(db) {
 export function prepareColdDataWriters(db) {
   const saveMatchDetail = db.prepare(`INSERT INTO match_record_details (account_id, match_id, detail_json) VALUES (?, ?, ?)
     ON CONFLICT(account_id, match_id) DO UPDATE SET detail_json=excluded.detail_json`)
+  const deleteMatchDetail = db.prepare('DELETE FROM match_record_details WHERE account_id = ? AND match_id = ?')
   const saveSeasonFixtures = db.prepare(`INSERT INTO season_history_fixtures (account_id, season_index, fixtures_json) VALUES (?, ?, ?)
     ON CONFLICT(account_id, season_index) DO UPDATE SET fixtures_json=excluded.fixtures_json`)
-  return (id, matchDetails, seasonFixtures) => {
+  return (id, matchDetails, seasonFixtures, prunedMatchIds) => {
     if (Array.isArray(matchDetails)) {
       for (const { matchId, detailJson } of matchDetails) {
         saveMatchDetail.run(id, matchId, detailJson)
+      }
+    }
+    if (Array.isArray(prunedMatchIds)) {
+      for (const matchId of prunedMatchIds) {
+        deleteMatchDetail.run(id, matchId)
       }
     }
     if (Array.isArray(seasonFixtures)) {

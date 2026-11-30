@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.7'
+export const APP_VERSION = 'v1.2.8'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,16 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.8',
+    date: '2026-11-30',
+    headline: '小助手回复支持附带可点击的球员与球队资料卡 & 战报存档瘦身与同步提速',
+    summary: '全服聊天「@小助手」在提及公开名单中的球员或球队时现会附带可点击的公开资料卡片，方便一键查看详情；同时优化历史战报留存与联机同步开销，仅保留近两季近期战报且不影响既有成就与最高纪录，让加载与保存更轻快稳定。',
+    items: [
+      { badge: '小助手', tone: 'gold', title: '小助手回复新增可点击的球员与球队公开资料卡片', desc: '向「@小助手」提问涉及公开名单中的球员或球队时，回复下方会自动附带对应的球员卡或球队资料卡，点击即可直接查看公开详情。' },
+      { badge: '性能与体验', tone: 'good', title: '历史战报存档瘦身与联机同步提速', desc: '历史战报现仅保留本赛季与上赛季的近期场次，既有成就解锁与个人最高纪录不受影响；同时大幅精简单账号体积与后台无谓写入，提升长期游玩时的加载与保存流畅度。' },
+    ],
+  },
   {
     version: 'v1.2.7',
     date: '2026-11-30',
