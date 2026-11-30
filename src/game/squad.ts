@@ -5,7 +5,7 @@ import { effectivePlayerFamiliarity, isHighIntensityTactics } from './age-profil
 import { FORMATIONS, type FormationSlot } from './data/formations.ts'
 import { ROLES, ROLES_BY_POSITION, roleFit, rolesForSlot } from './data/roles.ts'
 import { PLAYABLE_PROFICIENCY, caOf, positionMultiplier } from './ca.ts'
-import { attrRating } from './scale.ts'
+import { matchAttrRating } from './scale.ts'
 import {
   NEUTRAL_INSTRUCTIONS,
   cloneInstructions,
@@ -753,8 +753,8 @@ export function computeBaseLineupFamiliarity(roster: Player[], lineup: Lineup, t
     if (!player) continue
     const gk = player.positions.GK > 0
     profSum += Math.min(1, Math.max(0, slotPositionValue(player, slot) / 100))
-    const dec = attrRating('decisions', player.attrs.decisions, gk)
-    const tw = attrRating('teamwork', player.attrs.teamwork, gk)
+    const dec = matchAttrRating('decisions', player.attrs.decisions, gk)
+    const tw = matchAttrRating('teamwork', player.attrs.teamwork, gk)
     iqSum += Math.min(1, Math.max(0, (dec + tw) / 200))
   }
   const profScore = profSum / totalSlots

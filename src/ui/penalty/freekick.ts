@@ -2,7 +2,7 @@ import './training.css'
 import { createHud, renderPlayerAttrChips, shotHud } from './hud.ts'
 import { lockSetPieceFrame } from './frame-lock.ts'
 import { attachCameraControls } from './camera-controls.ts'
-import { attrRating } from '../../game/scale.ts'
+import { matchAttrRating } from '../../game/scale.ts'
 import type { Player } from '../../game/types.ts'
 import {
   AIM_HALF,
@@ -86,22 +86,22 @@ function fkAbility(striker?: Player, keeper?: Player, headerMate?: Player): Free
   const s = { ...STANDARD_FK_ABILITY }
   if (striker) {
     const gk = striker.positions.GK > 0
-    s.shooting = clamp(attrRating('shooting', striker.attrs.shooting, gk) / 100)
-    s.passing = clamp(attrRating('passing', striker.attrs.passing, gk) / 100)
-    s.strength = clamp(attrRating('strength', striker.attrs.strength, gk) / 100)
-    s.vision = clamp(attrRating('vision', striker.attrs.vision, gk) / 100)
-    s.composure = clamp(attrRating('composure', striker.attrs.composure, gk) / 100)
+    s.shooting = clamp(matchAttrRating('shooting', striker.attrs.shooting, gk) / 100)
+    s.passing = clamp(matchAttrRating('passing', striker.attrs.passing, gk) / 100)
+    s.strength = clamp(matchAttrRating('strength', striker.attrs.strength, gk) / 100)
+    s.vision = clamp(matchAttrRating('vision', striker.attrs.vision, gk) / 100)
+    s.composure = clamp(matchAttrRating('composure', striker.attrs.composure, gk) / 100)
   }
   if (keeper) {
-    s.reflexes = clamp(attrRating('reflexes', keeper.attrs.reflexes, true) / 100)
-    s.acceleration = clamp(attrRating('acceleration', keeper.attrs.acceleration, true) / 100)
-    s.handling = clamp(attrRating('handling', keeper.attrs.handling, true) / 100)
+    s.reflexes = clamp(matchAttrRating('reflexes', keeper.attrs.reflexes, true) / 100)
+    s.acceleration = clamp(matchAttrRating('acceleration', keeper.attrs.acceleration, true) / 100)
+    s.handling = clamp(matchAttrRating('handling', keeper.attrs.handling, true) / 100)
   }
   if (headerMate) {
     const gk = headerMate.positions.GK > 0
-    s.teammateOffBall = clamp(attrRating('offBall', headerMate.attrs.offBall, gk) / 100)
-    s.teammateHeading = clamp(attrRating('heading', headerMate.attrs.heading, gk) / 100)
-    s.teammateStrength = clamp(attrRating('strength', headerMate.attrs.strength, gk) / 100)
+    s.teammateOffBall = clamp(matchAttrRating('offBall', headerMate.attrs.offBall, gk) / 100)
+    s.teammateHeading = clamp(matchAttrRating('heading', headerMate.attrs.heading, gk) / 100)
+    s.teammateStrength = clamp(matchAttrRating('strength', headerMate.attrs.strength, gk) / 100)
   }
   return s
 }

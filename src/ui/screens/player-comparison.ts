@@ -187,7 +187,7 @@ function attributeTable(p: Player, other?: Player): string {
     return `<tr>${cells}</tr>`
   }).join('')
 
-  const legend = `<div class="pc-attr-bar"><p class="pc-muted">主属性（0–1500）与<span class="pc-hidden-note">淡紫色隐藏属性（0–40）</span>同表分列对比；20 以上成长减缓，比赛中部分效果会递减或封顶；20 及以下效果不变。绿上/红下箭头代表高低差异，外场球员门将属性不适用。</p><div class="pc-legend pc-attr-legend"><span><i class="pc-dot-first"></i>球员：${esc(p.name)}</span>${other ? `<span><i class="pc-dot-second"></i>对比：${esc(other.name)}</span>` : ''}</div></div>`
+  const legend = `<div class="pc-attr-bar"><p class="pc-muted">主属性（0–1500）与<span class="pc-hidden-note">淡紫色隐藏属性（0–40）</span>同表分列对比；隐藏属性的比赛收益随数值提高，20 以上成长减缓，部分效果会封顶。绿上/红下箭头代表高低差异，外场球员门将属性不适用。</p><div class="pc-legend pc-attr-legend"><span><i class="pc-dot-first"></i>球员：${esc(p.name)}</span>${other ? `<span><i class="pc-dot-second"></i>对比：${esc(other.name)}</span>` : ''}</div></div>`
   return `${legend}<div class="pc-table-wrap"><table class="pc-table pc-attr-table"><thead><tr class="pc-attr-groups">${groupHeads}</tr><tr class="pc-attr-cols">${colHeads}</tr></thead><tbody>${bodyRows}</tbody></table></div>`
 }
 function positionsTable(p: Player, other?: Player): string {

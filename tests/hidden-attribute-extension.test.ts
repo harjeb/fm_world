@@ -61,7 +61,7 @@ describe('隐藏属性 40 上限与历史兼容', () => {
     expect(hiddenOverflowGain('composure', 900, 30, true)).toBe(30)
   })
 
-  it('全部种子球员与模拟旧满值卡的属性、CA、比赛入参均与旧算法逐位相同', () => {
+  it('全部种子球员及旧满值卡属性、CA 不变；比赛中的隐藏属性统一按七折生效', () => {
     for (const seed of PLAYER_SEEDS) {
       const player = createPlayerFromSeed(seed)
       const gk = player.positions.GK > 0
@@ -73,7 +73,7 @@ describe('隐藏属性 40 上限与历史兼容', () => {
         const match = toMatchPlayer(p, 'home', gk ? 'gk_sweeper' : 'st_finisher', 'slot', gk ? 'GK' : 'ST')
         for (const key of ALL_ATTRIBUTES) {
           const oldRating = isMainAttr(key, gk) ? p.attrs[key] / 15 : p.attrs[key] * 5
-          expect(match.attrs[key], `${p.id}/${key}`).toBe(oldRating)
+          expect(match.attrs[key], `${p.id}/${key}`).toBe(isMainAttr(key, gk) ? oldRating : oldRating * 0.7)
         }
         expect(p.attrs).toEqual(before)
       }
@@ -85,10 +85,10 @@ describe('隐藏属性 40 上限与历史兼容', () => {
     const rate = () => toMatchPlayer(player, 'home', 'st_finisher', 'slot', 'ST').attrs.teamwork
     player.attrs.teamwork = 20
     const oldCa = caOf(player.attrs, false)
-    expect(rate()).toBe(100)
+    expect(rate()).toBe(70)
     player.attrs.teamwork = 30
     const newCa = caOf(player.attrs, false)
-    expect(rate()).toBe(105)
+    expect(rate()).toBe(90)
     expect(newCa).toBeGreaterThan(oldCa)
     player.attrs.teamwork = 40
     expect(rate()).toBe(110)

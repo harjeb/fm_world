@@ -2,7 +2,7 @@ import { starTraitOf } from '../data/star-traits.ts'
 import type { MatchTeamInput, MatchTeamState, MatchPlayerState, MatchSide } from './types.ts'
 import type { Attributes, Player, PlayerMatchStats } from '../types.ts'
 import { ALL_ATTRIBUTES } from '../types.ts'
-import { attrRating } from '../scale.ts'
+import { matchAttrRating } from '../scale.ts'
 import { personKey } from '../injury.ts'
 import { customSpotFor } from '../squad.ts'
 import { FORMATIONS } from '../data/formations.ts'
@@ -51,7 +51,7 @@ export function emptyPlayerStats(player: Player, side: MatchSide): PlayerMatchSt
 export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayerState['role'], slotId: string, position: MatchPlayerState['position']): MatchPlayerState {
   const gk = player.positions.GK > 0
   const attrs = {} as Attributes
-  for (const key of ALL_ATTRIBUTES) attrs[key] = attrRating(key, player.attrs[key], gk)
+  for (const key of ALL_ATTRIBUTES) attrs[key] = matchAttrRating(key, player.attrs[key], gk)
   return {
     id: `${side}:${player.id}`,
     sourceId: player.id,

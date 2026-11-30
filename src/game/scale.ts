@@ -11,10 +11,13 @@ export const MAIN_ATTR_HARD_MAX = 2000
 export const HIDDEN_ATTR_MAX = 20
 /** 保持原始/青训生成和设施加成基准 20，仅新培养允许突破至 40。 */
 export const HIDDEN_ATTR_HARD_MAX = 40
-/** 20 以上每一点只增加 0.5 评分；0–20 的评分及原有 CA 完全不变。 */
+/** CA 使用的基础评分：20 以上每点增加 0.5，0–20 的评分不变。 */
 export const HIDDEN_ATTR_OVERFLOW_SLOPE = 0.5
 /** 新培养超过旧上限后，剩余成长按半速计，避免全员快速顶到新上限。 */
 export const HIDDEN_ATTR_OVERFLOW_GROWTH = 0.5
+/** 比赛评分：20 点对应原评分的 70%；35 点回到原 20 点的水平。 */
+export const MATCH_HIDDEN_ATTR_MULTIPLIER = 0.7
+export const MATCH_HIDDEN_ATTR_RESTORE_POINT = 35
 export const CA_MAX = 2000
 export const MAX_ATTR_RATING = 100 * MAIN_ATTR_HARD_MAX / MAIN_ATTR_MAX
 
@@ -49,14 +52,24 @@ export function attrHardLimit(key: AttrKey, gk: boolean): number {
   return isMainAttr(key, gk) ? MAIN_ATTR_HARD_MAX : HIDDEN_ATTR_HARD_MAX
 }
 
-/** 把存档值换成比赛/角色评分；旧的 0–20 隐藏属性使用原公式。 */
+/** 把存档值换成基础角色评分（用于 CA 等）；比赛另用 matchAttrRating。 */
 export function attrRating(key: AttrKey, value: number, gk: boolean): number {
   if (isMainAttr(key, gk)) return value / MAIN_ATTR_SCALE
   return value <= HIDDEN_ATTR_MAX ? value * HIDDEN_ATTR_SCALE
     : HIDDEN_ATTR_MAX * HIDDEN_ATTR_SCALE + (value - HIDDEN_ATTR_MAX) * HIDDEN_ATTR_OVERFLOW_SLOPE
 }
 
-/** 比赛/角色评分到存档值的逆映射，兼容高于 100 的隐藏属性评分。 */
+/** 比赛使用独立换算：0–20 评分降低 30%，35 恢复到原 20 的评分。 */
+export function matchAttrRating(key: AttrKey, value: number, gk: boolean): number {
+  if (isMainAttr(key, gk)) return attrRating(key, value, gk)
+  const oldMaxRating = HIDDEN_ATTR_MAX * HIDDEN_ATTR_SCALE
+  const ratingAt20 = oldMaxRating * MATCH_HIDDEN_ATTR_MULTIPLIER
+  if (value <= HIDDEN_ATTR_MAX) return attrRating(key, value, gk) * MATCH_HIDDEN_ATTR_MULTIPLIER
+  const overflowSlope = (oldMaxRating - ratingAt20) / (MATCH_HIDDEN_ATTR_RESTORE_POINT - HIDDEN_ATTR_MAX)
+  return ratingAt20 + (value - HIDDEN_ATTR_MAX) * overflowSlope
+}
+
+/** 基础角色评分到存档值的逆映射，兼容高于 100 的隐藏属性评分。 */
 export function attrStorage(key: AttrKey, rating: number, gk: boolean): number {
   if (isMainAttr(key, gk)) return rating * MAIN_ATTR_SCALE
   const threshold = HIDDEN_ATTR_MAX * HIDDEN_ATTR_SCALE

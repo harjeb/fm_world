@@ -2,7 +2,7 @@ import './training.css'
 import { createHud, renderPlayerAttrChips, shotHud } from './hud.ts'
 import { lockSetPieceFrame } from './frame-lock.ts'
 import { attachCameraControls } from './camera-controls.ts'
-import { attrRating } from '../../game/scale.ts'
+import { matchAttrRating } from '../../game/scale.ts'
 import { PENALTY_EVENT_KEEPER } from '../../game/events/season-events.ts'
 import type { Player } from '../../game/types.ts'
 import {
@@ -74,7 +74,7 @@ export function playerPenaltyAbility(player?: Player): Ability {
   if (!player) return STANDARD
   const a = { ...STANDARD }
   for (const key of Object.keys(a) as (keyof Ability)[])
-    a[key] = clamp(attrRating(key, player.attrs[key], player.positions.GK > 0) / 100)
+    a[key] = clamp(matchAttrRating(key, player.attrs[key], player.positions.GK > 0) / 100)
   return a
 }
 
