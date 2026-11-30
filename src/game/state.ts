@@ -20,6 +20,7 @@ import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncUnlockedAchievements } from './achievements.ts'
 import { pruneChemistry } from './chemistry.ts'
 import { migratePositionProfiles } from './position-profile-migration.ts'
+import { repairPeakRewardBaseAttrs } from './peak-reward.ts'
 
 // 游戏改名后仍沿用旧键，改了已有存档就读不到了。
 export const SAVE_KEY = 'fm-seven-a-side-save-v3'
@@ -200,9 +201,10 @@ export function loadGame(): GameState | null {
     const pveAdded = ensurePve(parsed)
     const achievementsAdded = ensureAchievements(parsed).changed
     const wagesRepaired = repairInflatedContractWages(parsed.roster)
+    const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster)
     parsed.ui = parsed.ui ?? { screen: 'home' }
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
-    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || wagesRepaired) saveGame(parsed)
+    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || wagesRepaired || peakBaseRepaired) saveGame(parsed)
     return parsed
   } catch {
     return null

@@ -5,7 +5,7 @@ import { attrLabel } from '../../game/data/attributes.ts'
 import { LEGEND_TEAMS } from '../../game/data/legend-teams.ts'
 import { legendTeamById } from '../../game/legend.ts'
 import { PEAK_STAGE_COUNT, peakStageDef, buildPeakTeam } from '../../game/peak.ts'
-import { PEAK_REWARD_STAGE, peakRewardReady } from '../../game/peak-reward.ts'
+import { PEAK_REWARD_STAGE, peakRewardReady, scaledPeakRewardAttrs } from '../../game/peak-reward.ts'
 import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../../game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../../game/legend-attempts.ts'
 import { peakStageReward } from '../../game/data/peak-rewards.ts'
@@ -155,11 +155,12 @@ function peakRewardPanel(): string {
   const roles = new Map(team.lineup.starters.map((starter) => [starter.playerId, FORMATIONS[team.formationId].slots.find((slot) => slot.id === starter.slotId)?.label ?? '首发']))
   const full = game.roster.length >= SQUAD_LIMIT
   const rows = team.players.map((player) => {
-    const ca = caOf(player.attrs, player.positions.GK > 0)
+    const gk = player.positions.GK > 0
+    const ca = caOf(scaledPeakRewardAttrs(player), gk)
     return `<tr><td>${esc(roles.get(player.id) ?? '替补')}</td><td><b>${esc(player.name)}</b><small class="muted"> ${esc(player.enName)}</small></td><td class="num">${caHeat(ca)}</td><td><button class="btn small" data-action="claim-peak-reward" data-player="${esc(player.id)}" ${game.activeMatch || full ? 'disabled' : ''}>选择加入</button></td></tr>`
   }).join('')
   const warning = full ? `<p class="warn-text pad">阵容已满（${game.roster.length} / ${SQUAD_LIMIT}），请先裁掉一名球员再领取。</p>` : ''
-  return panel('第 50 关全明星奖励 · 选择 1 人加入', `<p class="hint pad">击败足球小将全明星后，可从下面 16 人中选 1 人加入；入队保留当前 CA。</p>${warning}<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">当前 CA</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })
+  return panel('第 50 关全明星奖励 · 选择 1 人加入', `<p class="hint pad">击败足球小将全明星后，可从下面 16 人中选 1 人加入；入队当前 CA 按球星起跑线压缩，潜力上限完整保留。</p>${warning}<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">当前 CA</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })
 }
 
 function peakBreakthroughPanel(): string {

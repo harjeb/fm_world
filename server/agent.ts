@@ -33,7 +33,7 @@ import { peakStageReward } from '../src/game/data/peak-rewards.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
 import { applyPeakBreakthrough } from '../src/game/peak-milestones.ts'
-import { PEAK_REWARD_STAGE, claimPeakReward, peakRewardReady } from '../src/game/peak-reward.ts'
+import { PEAK_REWARD_STAGE, claimPeakReward, peakRewardReady, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
 import { LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { legendSkillForTeam } from '../src/game/data/legend-skills.ts'
 import { legendTeamById } from '../src/game/legend.ts'
@@ -588,7 +588,7 @@ function pveCatalogView(game: GameState, now: number, body: Record<string, unkno
       name: p.name,
       enName: p.enName,
       primaryPosition: primaryPosition(p),
-      ca: displayCA(caOf(p.attrs, p.positions.GK > 0)),
+      ca: displayCA(caOf(scaledPeakRewardAttrs(p), p.positions.GK > 0)),
       traitName: traitNameOf(p.traitId),
       skills: p.skills,
       alreadyInSquad: rosterSeeds.has(p.id),

@@ -11,7 +11,9 @@ beforeAll(loadPveContent)
 import { caOf } from '../src/game/ca.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { buildPeakTeam } from '../src/game/peak.ts'
-import { claimPeakReward, peakRewardReady } from '../src/game/peak-reward.ts'
+import { claimPeakReward, peakRewardReady, repairPeakRewardBaseAttrs, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
+import { addTrainedCard, equipCard } from '../src/game/cards.ts'
+import { createTrainingSession } from '../src/game/training.ts'
 import { SQUAD_LIMIT } from '../src/game/market.ts'
 import { boardEffectiveWageCap, ensureBoard, evaluateAndRollBoardSeason } from '../src/game/board.ts'
 import { TSUBASA_WAGE, previewContractRenewal, repairInflatedContractWages, wageForPlayer, worldWageBill } from '../src/game/wages.ts'
@@ -61,25 +63,123 @@ function readyGame(seed = 12345) {
 }
 
 describe('第 50 关全明星奖励', () => {
-  it('通关后可选一名球员，按当前 CA 入队，并保留逐人 PA 上限', () => {
+  it('通关后可选一名球员，起始 CA 等比压缩至普通球星起跑线，并保留逐人 PA 与个人上限', () => {
+    const templateTeam = boss()
+    const rawTsubasa = tsubasa()
+    expect(caOf(rawTsubasa.attrs, false)).toBeGreaterThan(1000)
+
     const game = readyGame()
-    const template = tsubasa()
     expect(peakRewardReady(game)).toBe(true)
-    const result = claimPeakReward(game, template.id)
+    const result = claimPeakReward(game, rawTsubasa.id)
     expect(result.ok, result.ok ? '' : result.error).toBe(true)
     if (!result.ok) return
     const added = result.player
     expect(added.name).toBe('大空翼')
-    expect(added.id).not.toBe(template.id)
+    expect(added.id).not.toBe(rawTsubasa.id)
     expect(added.id.startsWith('reward-')).toBe(true)
-    expect(caOf(added.attrs, added.positions.GK > 0)).toBeCloseTo(caOf(template.attrs, template.positions.GK > 0), 5)
+    const startCa = caOf(added.attrs, false)
+    expect(startCa).toBeGreaterThanOrEqual(285)
+    expect(startCa).toBeLessThanOrEqual(295)
+    expect(caOf(added.baseAttrs, false)).toBeCloseTo(startCa, 5)
+    expect(added.attrs.passing).toBeCloseTo(added.attrs.shooting, 5)
+    expect(added.attrs.passing).toBeGreaterThan(added.attrs.speed)
+    expect(added.attrs.speed).toBeGreaterThan(added.attrs.strength)
     expect(added.pa).toBeCloseTo(1500, 5)
-    expect(added.ceilings).toEqual(template.ceilings)
+    expect(added.ceilings).toEqual(rawTsubasa.ceilings)
     expect(added.contract?.wage).toBe(TSUBASA_WAGE)
     expect(TSUBASA_WAGE).toBe(1000)
     expect(game.roster.at(-1)!.id).toBe(added.id)
     expect(game.pve!.peak.reward50?.playerId).toBe(added.id)
     expect(peakRewardReady(game)).toBe(false)
+
+    // 全部 16 名全明星入队起步 CA 均压缩在 200–295 区间且严格单调保留梯队关系
+    for (const star of templateTeam.players) {
+      const scaled = scaledPeakRewardAttrs(star)
+      const ca = caOf(scaled, star.positions.GK > 0)
+      expect(ca).toBeGreaterThanOrEqual(200)
+      expect(ca).toBeLessThanOrEqual(295)
+    }
+    const sawada = templateTeam.players.find((p) => p.enName === 'Takeshi Sawada')!
+    expect(caOf(scaledPeakRewardAttrs(sawada), false)).toBeLessThan(startCa)
+  })
+
+  it('方案 B 存量修复：保留已练成库存卡与现役属性不变，仅压缩 baseAttrs，未培养球员同步压缩并严格幂等', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-peak-repair-'))
+    dirs.push(dir)
+    const app1 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
+    await new Promise<void>((resolve) => app1.server.listen(0, '127.0.0.1', resolve))
+    const base1 = `http://127.0.0.1:${(app1.server.address() as AddressInfo).port}`
+
+    const reg = await fetch(`${base1}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'legacy_tsubasa_holder', password: 'secret123' }),
+    })
+    expect(reg.status).toBe(201)
+    const auth = await reg.json() as { token: string; user: { id: string } }
+    await app1.shutdown()
+
+    // 构造旧版直接按 1068.8 CA 入队并已练出 1600+ 成品卡的老账号
+    const rawTsubasa = tsubasa()
+    const store = new AccountStore(dir)
+    const account = store.accounts.find((a) => a.id === auth.user.id)!
+    const legacyPlayer = structuredClone(rawTsubasa)
+    legacyPlayer.id = 'reward-legacy-tsubasa'
+    legacyPlayer.seedId = rawTsubasa.id
+    account.game.pve!.peak.cleared = 50
+    account.game.roster.pop()
+    account.game.roster.push(legacyPlayer)
+    const sess = createTrainingSession(legacyPlayer, 777)
+    for (const k of ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'] as const) {
+      sess.candidate.attrs[k] = 1650
+    }
+    sess.completed = true
+    const trainedCard = addTrainedCard(account.game, sess)
+    expect(equipCard(account.game, legacyPlayer.id, trainedCard.id).ok).toBe(true)
+    const cardAttrsBefore = structuredClone(trainedCard.attrs)
+    const equippedCaBefore = caOf(legacyPlayer.attrs, false)
+    expect(equippedCaBefore).toBeGreaterThan(1300)
+    expect(caOf(legacyPlayer.baseAttrs, false)).toBeGreaterThan(1000)
+
+    // 另有未培养过的新增第 50 关全明星样本验证单机/未练状态修复
+    const untouched = { ...structuredClone(rawTsubasa), id: 'reward-untouched-hyuga', seedId: rawTsubasa.id }
+    expect(repairPeakRewardBaseAttrs([untouched])).toBe(true)
+    expect(caOf(untouched.baseAttrs, false)).toBeLessThanOrEqual(295)
+    expect(caOf(untouched.attrs, false)).toBeLessThanOrEqual(295)
+    expect(repairPeakRewardBaseAttrs([untouched])).toBe(false)
+
+    store.save(account)
+    store.flushSync()
+    store.close()
+
+    // 服务器启动后：已装备成品卡与现役 attrs 保持不动，仅 baseAttrs 压缩到 ~290 CA
+    const app2 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(app2)
+    await new Promise<void>((resolve) => app2.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(app2.server.address() as AddressInfo).port}`
+
+    const snap = await fetch(`${base2}/api/game`, { headers: { Authorization: `Bearer ${auth.token}` } })
+      .then((r) => r.json() as Promise<{ game: any; revision: number }>)
+    const livePlayer = snap.game.roster.find((p: any) => p.id === 'reward-legacy-tsubasa')
+    const liveCard = snap.game.cards.find((c: any) => c.id === trainedCard.id)
+    expect(liveCard.attrs).toEqual(cardAttrsBefore)
+    expect(caOf(livePlayer.attrs, false)).toBeCloseTo(equippedCaBefore, 5)
+    expect(caOf(livePlayer.baseAttrs, false)).toBeGreaterThanOrEqual(285)
+    expect(caOf(livePlayer.baseAttrs, false)).toBeLessThanOrEqual(295)
+
+    // 模拟旧浏览器标签页上传未修复的 baseAttrs：服务器保存时继续拦住并维持新起跑线
+    const staleGame = structuredClone(snap.game)
+    staleGame.roster.find((p: any) => p.id === 'reward-legacy-tsubasa').baseAttrs = structuredClone(rawTsubasa.attrs)
+    const putRes = await fetch(`${base2}/api/game`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game: staleGame, baseRevision: snap.revision }),
+    })
+    expect(putRes.status).toBe(200)
+    const afterPut = await fetch(`${base2}/api/game`, { headers: { Authorization: `Bearer ${auth.token}` } })
+      .then((r) => r.json() as Promise<{ game: any }>)
+    const savedBase = afterPut.game.roster.find((p: any) => p.id === 'reward-legacy-tsubasa').baseAttrs
+    expect(caOf(savedBase, false)).toBeLessThanOrEqual(295)
   })
 
   it('每个账号只能领取一次', () => {

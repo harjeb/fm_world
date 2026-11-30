@@ -24,7 +24,7 @@ import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src
 import { addTrainedCard, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve } from '../src/game/pve.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
-import { PEAK_REWARD_STAGE, claimPeakReward } from '../src/game/peak-reward.ts'
+import { PEAK_REWARD_STAGE, claimPeakReward, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { WAGE_CAP } from '../src/game/wages.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeSharedWorldNames, upgradeStarTraits } from '../src/game/names.ts'
@@ -582,7 +582,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const posChanged = account.game ? migratePositionProfiles(account.game) : false
     const keeperChanged = account.game ? upgradeStarTraits(account.game) : false
     const wageFixed = account.game ? repairInflatedContractWages(account.game.roster) : false
-    if (posChanged || keeperChanged || wageFixed) {
+    const peakBaseFixed = account.game ? repairPeakRewardBaseAttrs(account.game.roster) : false
+    if (posChanged || keeperChanged || wageFixed || peakBaseFixed) {
       account.revision++
       account.lastUserRevision = account.revision
       persistAccount(account)
@@ -3206,6 +3207,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (markedShared) account.game.shared = true
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
+      const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster) : false
       const pveAdded = ensurePve(account.game, cupOpeningTeams())
       const achResult = ensureAchievements(account.game, now())
       // 历史问题的一次性资金补偿：只发给既有活跃账号（空缺托管席没有教练），账本幂等。
@@ -3265,6 +3267,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || elevenUpgraded
         || signaturesAdded
         || cardsAdded
+        || peakBaseRepaired
         || pveAdded
         || namesUpgraded
         || traitsUpgraded
@@ -5343,6 +5346,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // Cards are authoritative for existing builds; migrate after restoring them so
       // missing equipped copies are recovered from the canonical card.
       migratePositionProfiles(body.game, false)
+      repairPeakRewardBaseAttrs(body.game.roster)
       economyOf(body.game)
       // 其他教练的球员不能从 AI 购买入口直接转走。
       const incomingGame: GameState = body.game

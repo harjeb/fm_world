@@ -4,7 +4,7 @@ import { ALL_ATTRIBUTES } from '../src/game/types.ts'
 import { UNPAID_PERFORMANCE, economyOf, matchPerformanceOf, payWageArrears, payWageBill, wageArrearsOf } from '../src/game/economy.ts'
 import { buildMatchEngineForGame } from '../src/game/match/setup.ts'
 import type { MatchEngine } from '../src/game/match/engine.ts'
-import { attrRating, attrStorage } from '../src/game/scale.ts'
+import { attrRating, attrStorage, matchAttrRating } from '../src/game/scale.ts'
 import { RENEWAL_WAGE_CAP, STAR_WAGE_FLOOR, WAGE_CAP, createWorldGame, previewContractRenewal, repairInflatedContractWages, wageForPlayer } from '../src/game/world.ts'
 import { PLAYER_SEEDS, createPlayerFromSeed } from '../src/game/data/players.ts'
 import { renewContract } from '../src/game/market.ts'
@@ -47,12 +47,12 @@ describe('欠薪', () => {
     const inMatch = (engine: MatchEngine) => engine.state.teams[0].players.find((item) => item.sourceId === starterId)!
 
     const paid = inMatch(buildMatchEngineForGame(game, context, ai, Date.now(), undefined, 2) as MatchEngine)
-    expect(paid.attrs.passing).toBeCloseTo(attrRating('passing', before.passing, gk), 6)
+    expect(paid.attrs.passing).toBeCloseTo(matchAttrRating('passing', before.passing, gk), 6)
 
     economyOf(game).wageArrears = 1
     const unpaid = inMatch(buildMatchEngineForGame(game, context, ai, Date.now(), undefined, 2) as MatchEngine)
     for (const key of ALL_ATTRIBUTES) {
-      expect(unpaid.attrs[key], key).toBeCloseTo(attrRating(key, before[key] * UNPAID_PERFORMANCE, gk), 6)
+      expect(unpaid.attrs[key], key).toBeCloseTo(matchAttrRating(key, before[key] * UNPAID_PERFORMANCE, gk), 6)
     }
     expect(player.attrs).toEqual(before)
   })
