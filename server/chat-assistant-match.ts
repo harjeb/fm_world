@@ -17,7 +17,7 @@ const round1 = (v: number): number => Math.round(v * 10) / 10
 const oneOf = <T extends string>(value: unknown, choices: readonly T[]): T | undefined =>
   typeof value === 'string' && (choices as readonly string[]).includes(value) ? value as T : undefined
 const CHANCES = ['open_goal', 'clear_chance', 'box_open', 'normal', 'difficult', 'penalty', 'free_kick', 'header'] as const
-const atMinute = (clock: number, duration: number): string => `${Math.max(1, Math.min(90, Math.floor(displayClock(Number.isFinite(clock) ? clock : 0, duration) / 60) + 1))}'`
+const atMinute = (clock: number, duration: number): string => `${Math.max(1, Math.min(clock > duration ? 120 : 90, Math.floor(displayClock(Number.isFinite(clock) ? clock : 0, duration) / 60) + 1))}'`
 
 function safeTeamStats(stats?: MatchTeamStats) {
   if (!stats) return undefined

@@ -170,6 +170,8 @@ export class PesMatch {
   rng: PesRng
   time = 0
   half: 1 | 2 = 1
+  /** 加时上下半场；未设置即旧规则与普通比赛。 */
+  extraPeriod?: 1 | 2
   phase: PesPhase = 'kickoff'
   kickoffTi: TeamIndex | -1 = -1
   ball: PesBall
@@ -208,6 +210,7 @@ export class PesMatch {
       this.rng = (options.rngFactory ?? ((state: RngState) => PCG32.fromState(state.state, state.inc)))(snap.rng)
       this.time = snap.time
       this.half = snap.half
+      this.extraPeriod = snap.extraPeriod
       this.phase = snap.phase
       this.kickoffTi = snap.kickoffTi
       this.ball = snap.ball
@@ -298,6 +301,19 @@ export class PesMatch {
     return this.phase === 'end'
   }
 
+  /** 在常规时间结束后续踢 30 分钟，保留球员、比分、体能与随机状态。 */
+  startExtraTime(): void {
+    if (this.phase !== 'end' || this.extraPeriod) throw new Error('不能开始加时')
+    this.extraPeriod = 1
+    this.half = 2
+    this.setPiece = null
+    this.setupKickoff(this.teams[1])
+  }
+
+  periodEnd(): number {
+    return this.extraPeriod ? this.spec.HALF * (2 + this.extraPeriod / 3) : this.spec.HALF * this.half
+  }
+
   /** 新指令实验状态需要额外保存；旧 v4 / 旧 P1 快照继续使用原路径。 */
   get usesTacticalMechanics(): boolean {
     return this.tacticalMechanics
@@ -309,14 +325,14 @@ export class PesMatch {
   }
 
   step(): void {
-    if (this.phase === 'end' || this.phase === 'half') return
+    if (this.phase === 'end' || this.phase === 'half' || this.phase === 'shootout') return
     const P = this.spec
     const dt = P.DT
 
     // Settled shots already emitted their verdict. At the whistle only finish
     // that flight: no decisions, tackles, claims or restarts may create play.
-    if (this.contact && this.time >= P.HALF * this.half) {
-      this.time = P.HALF * this.half
+    if (this.contact && this.time >= this.periodEnd()) {
+      this.time = this.periodEnd()
       this.finishHalfFlight()
       return
     }
@@ -324,8 +340,8 @@ export class PesMatch {
     if (this.phase === 'kickoff' || this.phase === 'restart') this.updateRestart(dt)
     else this.time += dt
 
-    if (this.contact && this.time >= P.HALF * this.half) {
-      this.time = P.HALF * this.half
+    if (this.contact && this.time >= this.periodEnd()) {
+      this.time = this.periodEnd()
       this.finishHalfFlight()
       return
     }
@@ -364,8 +380,7 @@ export class PesMatch {
       || shapeBall.possession !== this.possessionTeam())) this.clearInstructionShape()
     this.collect(dt)
 
-    if (this.half === 1 && this.time >= P.HALF) this.onHalfEnd()
-    else if (this.half === 2 && this.time >= P.HALF * 2) this.onHalfEnd()
+    if (this.time >= this.periodEnd()) this.onHalfEnd()
     if ((this.phase as PesPhase) === 'end' && this.metrics && !this.metricsClosed) {
       this.metrics.finish(this)
       this.metricsClosed = true
@@ -391,6 +406,7 @@ export class PesMatch {
       rng: this.rng.toJSON(),
       time: this.time,
       half: this.half,
+      ...(this.extraPeriod ? { extraPeriod: this.extraPeriod } : {}),
       phase: this.phase,
       kickoffTi: this.kickoffTi,
       ball: this.ball,
@@ -3282,7 +3298,15 @@ export class PesMatch {
   }
 
   private onHalfEnd(): void {
-    if (this.half === 1) {
+    if (this.extraPeriod === 1) {
+      this.extraPeriod = 2
+      this.time = this.spec.HALF * (2 + 1 / 3)
+      for (const t of this.teams) t.dir = t.dir === 1 ? -1 : 1
+      this.event('extraHalf', -1)
+      this.setupKickoff(this.teams[0])
+      return
+    }
+    if (!this.extraPeriod && this.half === 1) {
       this.half = 2
       this.time = this.spec.HALF
       for (const t of this.teams) {

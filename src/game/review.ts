@@ -49,7 +49,7 @@ function playerSideOf(record: Pick<MatchRecord, 'homeId' | 'awayId'>): 'home' | 
 
 function minuteTextOf(clock: number, durationSeconds: number): { minute: number; label: string } {
   const sec = displayClock(clock, durationSeconds)
-  const minute = Math.max(1, Math.min(90, Math.floor(sec / 60) + 1))
+  const minute = Math.max(1, Math.min(clock > durationSeconds ? 120 : 90, Math.floor(sec / 60) + 1))
   return { minute, label: `${minute}'` }
 }
 
@@ -120,7 +120,7 @@ export function extractMatchHighlights(record: MatchRecord): MatchHighlight[] {
     const isPen = entry.type === 'penalty' || entry.shotChance?.type === 'penalty'
     if (isPen) {
       // 若紧接着 2.5 逻辑秒内已记录点球破门，避免同一脚点球重复生成两个紧挨着的锚点
-      if (goalClocks.some((gc) => Math.abs(gc - entry.clock) <= 2.5)) continue
+      if (!entry.shootoutKick && goalClocks.some((gc) => Math.abs(gc - entry.clock) <= 2.5)) continue
       out.push({
         id: `hl-${entry.seq}-pen`,
         seq: entry.seq,
@@ -130,8 +130,8 @@ export function extractMatchHighlights(record: MatchRecord): MatchHighlight[] {
         minuteLabel,
         team: entry.team,
         isOwn,
-        badge: '点球',
-        shortLabel: `${minuteLabel} 点球未进`,
+        badge: entry.shootoutKick ? '点球大战' : '点球',
+        shortLabel: entry.shootoutKick ? `点球大战 · ${entry.shootoutKick.goal ? '命中' : '罚失'}` : `${minuteLabel} 点球未进`,
         detail: entry.text,
         actionClip: true,
       })
@@ -238,7 +238,7 @@ export function extractMatchHighlights(record: MatchRecord): MatchHighlight[] {
 /**
  * 将高光事件合并成不重叠的 2D 连播时间窗（前导约 8 秒现实时间看配合推进，后延约 3.5 秒看球进网/解围）。
  */
-export function buildHighlightWindows(highlights: readonly MatchHighlight[], durationSeconds = LOGIC_MATCH_SECONDS): HighlightWindow[] {
+export function buildHighlightWindows(highlights: readonly MatchHighlight[], durationSeconds = LOGIC_MATCH_SECONDS, playbackSeconds = durationSeconds): HighlightWindow[] {
   const duration = durationSeconds > 0 ? durationSeconds : LOGIC_MATCH_SECONDS
   const logicPerRealSec = duration / LEAGUE_REALTIME_SECONDS
   const preRoll = 8 * logicPerRealSec
@@ -251,7 +251,7 @@ export function buildHighlightWindows(highlights: readonly MatchHighlight[], dur
   const raw: { start: number; end: number; peakClock: number; label: string; count: number }[] = []
   for (const clip of clips) {
     const start = Math.max(0, clip.clock - preRoll)
-    const end = Math.min(duration, clip.clock + postRoll)
+    const end = Math.min(Math.max(duration, playbackSeconds), clip.clock + postRoll)
     const prev = raw.at(-1)
     if (prev && start <= prev.end + mergeGap) {
       prev.end = Math.max(prev.end, end)

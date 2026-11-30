@@ -489,7 +489,7 @@ export async function refreshAITransferMarket(): Promise<void> {
 }
 
 /** 赛后 2D 重看：开球时的引擎初始状态（只给参赛的教练，比赛公布之后才有）。 */
-export async function fetchMatchReplay(matchId: string): Promise<{ engineState: unknown; homeAway: 'home' | 'away'; durationSeconds: number; liveTraceRev?: string }> {
+export async function fetchMatchReplay(matchId: string): Promise<{ engineState: unknown; homeAway: 'home' | 'away'; durationSeconds: number; playbackSeconds?: number; liveTraceRev?: string }> {
   return requestJson(`/api/match/replay?id=${encodeURIComponent(matchId)}`)
 }
 

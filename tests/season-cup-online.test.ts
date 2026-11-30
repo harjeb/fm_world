@@ -4,12 +4,15 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
-import { computeMatchJob, type MatchJob, type MatchJobResult } from '../server/match-job.ts'
+import { computeMatchJob, computeMatchJobWithTrace, matchPublicationAt, type MatchJob, type MatchJobResult } from '../server/match-job.ts'
 import { createOwnerlessWorld, buildOwnerlessTeams, computeWorldTable } from '../src/game/world.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { applySeasonCupPlan, planSeasonCups } from '../src/game/season-cups.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
 import type { GameState } from '../src/game/types.ts'
+import type { TraceWindowMeta } from '../src/game/pes/trace.ts'
+import { matchPlaybackRealSeconds } from '../src/game/match/time.ts'
+import { leagueMatchClock } from '../src/game/realtime.ts'
 import { fastMatchResult } from './queued-server-helpers.ts'
 
 const dirs: string[] = []
@@ -135,7 +138,7 @@ describe('联机赛季杯赛', () => {
     expect((await load(home.token)).game.challengeHistory).toEqual(before)
   }, 120_000)
 
-  it('冠军和亚军各得参赛金，冠军额外金币与上限在重启后不重复发放', async () => {
+  it('决赛加时与逐球点球结束才公布，双方回放一致，奖项重启后不重复发放', async () => {
     const seed = 712, start = Date.UTC(2026, 10, 9, 10), cupAt = Date.UTC(2026, 10, 15, 12)
     const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, start)
     const [homeId, awayId] = world.divisions.find(division => division.divisionId === 'd2-north')!.clubIds!.slice(0, 2)
@@ -150,7 +153,21 @@ describe('联机赛季杯赛', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-season-cup-final-')); dirs.push(dir)
     fs.writeFileSync(path.join(dir, 'world.json'), JSON.stringify({ seed, startedAt: start, owners: {}, world, teams: buildOwnerlessTeams(world, seed), freeStars, reserveStars }))
     let clock = cupAt - 31 * 60_000
-    let app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock, seasonCups: true, matchQueue: { intervalMs: 0, compute } }); servers.push(app)
+    let selected: { job: MatchJob; result: MatchJobResult } | undefined
+    const computeFinal = async (job: MatchJob) => {
+      if (job.competition?.fixtureId !== 'final') return compute(job)
+      expect(job.competition.extraTimeVersion).toBe(1)
+      // Reproducible fixture with a shootout, without hand-writing its outcome or trace.
+      for (let seed = 1; seed <= 24; seed++) {
+        const trial = { ...job, seed }
+        if (!computeMatchJob(trial).record.shootout) continue
+        const played = computeMatchJobWithTrace(trial)
+        selected = { job: trial, result: played.result }
+        return played
+      }
+      throw new Error('test fixture did not reach a shootout')
+    }
+    let app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock, seasonCups: true, matchQueue: { intervalMs: 0, compute: computeFinal } }); servers.push(app)
     await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
     let base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     const register = async (username: string, clubId: string) => {
@@ -159,14 +176,47 @@ describe('联机赛季杯赛', () => {
       return response.json() as Promise<{ token: string }>
     }
     const home = await register('final_home', homeId), away = await register('final_away', awayId)
-    const headers = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' })
+    const headers = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Connection: 'close' })
     const load = async (token: string) => (await (await fetch(`${base}/api/game`, { headers: headers(token) })).json()) as { game: GameState; revision: number }
     const beforeHome = await load(home.token), beforeAway = await load(away.token)
     clock = cupAt - 30 * 60_000
     for (let i = 0; i < 5; i++) await app.runMatchQueue()
-    clock = cupAt + 600_000
+    expect(selected).toBeDefined()
+    const { job, result } = selected!
+    const finishAt = matchPublicationAt(job, result.record)
+    expect(finishAt).toBeGreaterThan(cupAt + 800_000)
+    const kicks = result.record.keyEvents.filter(entry => entry.shootoutKick)
+    expect(kicks.length).toBeGreaterThan(1)
+    for (const at of [cupAt + 600_000, cupAt + Math.ceil(matchPlaybackRealSeconds(kicks[0].clock) * 1000) + 120, finishAt - 1]) {
+      clock = at
+      await app.runMatchQueue()
+      const live = await load(home.token), other = await load(away.token)
+      expect(live.game.challengeHistory).toHaveLength(0)
+      expect(other.game.challengeHistory).toHaveLength(0)
+      expect(live.game.activeMatch).toMatchObject({ extendedLive: true, liveJobId: job.id })
+      expect(other.game.activeMatch?.liveJobId).toBe(job.id)
+      expect(leagueMatchClock(live.game.activeMatch!, at)).toBeGreaterThanOrEqual(900)
+      const loadTrace = async (token: string) => (await (await fetch(`${base}/api/match/live-trace?id=${job.id}&full=1`, { headers: headers(token) })).json()) as TraceWindowMeta
+      const meta = await loadTrace(home.token)
+      expect(meta.log).toEqual((await loadTrace(away.token)).log)
+      const visibleKicks = meta.log.filter(entry => entry.shootoutKick)
+      if (at === cupAt + 600_000) expect(visibleKicks).toHaveLength(0)
+      else if (at < finishAt - 1) expect(visibleKicks.map(entry => entry.shootoutKick)).toEqual([kicks[0].shootoutKick])
+      expect((await fetch(`${base}/api/match/replay?id=${job.id}`, { headers: headers(home.token) })).status).toBe(404)
+    }
+    clock = finishAt
     await app.runMatchQueue()
     const one = await load(home.token), two = await load(away.token)
+    expect(one.game.challengeHistory[0]).toMatchObject({ score: result.record.score, shootout: result.record.shootout, playbackSeconds: result.record.playbackSeconds })
+    expect(two.game.challengeHistory[0].shootout).toEqual(result.record.shootout)
+    const replayResponse = await fetch(`${base}/api/match/replay?id=${job.id}`, { headers: headers(home.token) })
+    expect(replayResponse.status).toBe(200)
+    const replayData = await replayResponse.json()
+    const replay = PesEngine.restore(replayData.engineState)
+    replay.advanceTo(replayData.playbackSeconds)
+    expect(replay.state.finished).toBe(true)
+    expect(replay.state.shootout).toMatchObject(result.record.shootout!)
+    expect(replay.state.log.filter(entry => entry.shootoutKick)).toEqual(kicks)
     const homeWon = one.game.challengeHistory[0].result === 'win'
     const winner = homeWon ? one : two, loser = homeWon ? two : one
     const winnerBefore = homeWon ? beforeHome : beforeAway, loserBefore = homeWon ? beforeAway : beforeHome

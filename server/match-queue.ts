@@ -2,12 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { fork, type ChildProcess } from 'node:child_process'
-import type { MatchJob, MatchJobResult } from './match-job.ts'
+import { matchPublicationAt, type MatchJob, type MatchJobResult } from './match-job.ts'
 import { writeMatchTraceAtomic } from './match-trace-store.ts'
 
 export type JobEntry = Pick<MatchJob, 'id' | 'season' | 'divisionId' | 'round' | 'kickoffAt' | 'lockedAt'> & {
   status: 'queued' | 'running' | 'ready' | 'published' | 'pruning'
   attempts: number
+  /** 延长场次的最早公开时刻；每次重算随赛果更新。 */
+  publishAt?: number
   retryAt?: number
   error?: string
   /** 直播中途收到新喊话后置为 true：保持直播可读的同时优先重算，重算完成前阻止发布旧结果。 */
@@ -207,6 +209,8 @@ export class MatchQueue {
         writeMatchTraceAtomic(this.file(entry.id, 'trace'), Buffer.isBuffer(trace) ? trace : Buffer.from(trace))
       }
       atomicJson(this.file(entry.id, 'result'), result)
+      if (result.record.playbackSeconds !== undefined) entry.publishAt = matchPublicationAt(input, result.record)
+      else delete entry.publishAt
       entry.status = 'ready'
       if (wasRecompute && (this.recomputeGen.get(entry.id) ?? 0) === startGen) {
         entry.pendingRecompute = false

@@ -2,7 +2,7 @@ import type { ActiveMatchSave, GameState } from './types.ts'
 import type { MatchState } from './match/types.ts'
 import { restoreEngine } from './pes/engine.ts'
 import { finishActiveMatch, LEAGUE_REALTIME_SECONDS } from './season.ts'
-import { displayClock, logicClock, MATCH_DISPLAY_SECONDS } from './match/time.ts'
+import { displayClock, logicClock, LOGIC_MATCH_SECONDS, MATCH_DISPLAY_SECONDS } from './match/time.ts'
 import { recordMatchInjuries } from './injury.ts'
 
 /** 联赛进度用的“现在”：浏览器里换成服务器时钟，本机时钟不准也不会提前或拖后回放。 */
@@ -13,7 +13,8 @@ export function setLeagueClock(clock: () => number): void {
 
 /** 现实联赛进度（0..约 600 秒），不是引擎逻辑时钟。 */
 export function leagueElapsed(active: ActiveMatchSave, now = leagueNow()): number {
-  return Math.max(active.elapsedSeconds ?? 0, Math.min(LEAGUE_REALTIME_SECONDS, Math.max(0, (now - active.startedAt) / 1000)))
+  const elapsed = Math.max(0, (now - active.startedAt) / 1000)
+  return Math.max(active.elapsedSeconds ?? 0, active.extendedLive ? elapsed : Math.min(LEAGUE_REALTIME_SECONDS, elapsed))
 }
 
 export function leagueMatchClock(active: ActiveMatchSave, now = leagueNow()): number {
@@ -21,6 +22,7 @@ export function leagueMatchClock(active: ActiveMatchSave, now = leagueNow()): nu
 }
 
 export function leagueMatchClockAt(active: ActiveMatchSave, elapsedSeconds: number): number {
+  if (active.extendedLive) return Math.max(0, elapsedSeconds) / LEAGUE_REALTIME_SECONDS * (active.context.durationSeconds ?? LOGIC_MATCH_SECONDS)
   return logicClock((elapsedSeconds / LEAGUE_REALTIME_SECONDS) * MATCH_DISPLAY_SECONDS, active.context.durationSeconds)
 }
 

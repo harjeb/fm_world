@@ -123,6 +123,8 @@ export function sliceTraceWindowMeta(
   allowedClock: number,
   full: boolean,
   recomputing: boolean,
+  /** For new knockout broadcasts, buffer video but only expose scores/events as their clock arrives. */
+  visibleClock?: number,
 ): TraceWindowMeta {
   const { chunkOffsets: _offsets, ...baseHeader } = header
   const totalChunks = header.chunks.length
@@ -130,7 +132,7 @@ export function sliceTraceWindowMeta(
     return {
       ...baseHeader,
       allowedFrame: Math.max(0, header.frameCount - 1),
-      allowedClock: header.durationSeconds,
+      allowedClock: header.chunks.at(-1)?.endTime ?? header.durationSeconds,
       totalChunks,
       complete: true,
       recomputing,
@@ -140,9 +142,8 @@ export function sliceTraceWindowMeta(
   const revealedChunks = header.chunks.filter((chunk, index) => index === 0 || chunk.startTime <= allowedClock)
   const lastChunk = revealedChunks[revealedChunks.length - 1] ?? header.chunks[0]
   const allowedFrame = lastChunk ? lastChunk.endFrame : 0
-  const complete = revealedChunks.length >= totalChunks
-
-  const checkpoints = header.checkpoints.filter((cp) => cp.frame <= allowedFrame)
+  const checkpoints = header.checkpoints.filter((cp) => cp.frame <= allowedFrame && (visibleClock === undefined || cp.clock < header.durationSeconds || cp.clock <= visibleClock))
+  const complete = revealedChunks.length >= totalChunks && (visibleClock === undefined || checkpoints.at(-1)?.finished === true)
   const lastCp = checkpoints[checkpoints.length - 1]
   const maxLogCount = lastCp?.logCount ?? 0
   const maxCommentaryCount = lastCp?.commentaryCount ?? 0
@@ -174,7 +175,8 @@ export function sliceTraceWindowMeta(
     lineupChanges: header.lineupChanges.filter((item) => item.frame <= allowedFrame),
     allowedFrame,
     allowedClock: lastChunk ? lastChunk.endTime : 0,
-    totalChunks,
+    ...(visibleClock !== undefined && !complete ? { frameCount: allowedFrame + 1 } : {}),
+    totalChunks: visibleClock === undefined || complete ? totalChunks : revealedChunks.length,
     complete,
     recomputing,
   }

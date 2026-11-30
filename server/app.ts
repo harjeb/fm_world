@@ -1282,7 +1282,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       liveTraceHeaders.delete(id)
       const entry = matchQueue.entries.get(id)
       const t = now()
-      if (entry && entry.status !== 'published' && entry.status !== 'pruning' && t >= entry.kickoffAt && t < entry.kickoffAt + LEAGUE_REALTIME_MS + LIVE_GRACE_MS) {
+      if (entry && entry.status !== 'published' && entry.status !== 'pruning' && t >= entry.kickoffAt && t < (entry.publishAt ?? entry.kickoffAt + LEAGUE_REALTIME_MS) + LIVE_GRACE_MS) {
         try {
           const { input } = matchQueue.read(id)
           const coachIds = new Set<string>()
@@ -2833,6 +2833,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   /** 直播播完后到比分公布之间最多留多久（公布本来就在播完那一刻，这只是防止出现空档）。 */
   const LIVE_GRACE_MS = 5 * 60_000
+  // Covers regulation plus 30 minutes of game time; longer shootouts are tracked by the queue deadline.
+  const CUP_LIVE_WINDOW_MS = Math.ceil(LEAGUE_REALTIME_MS * 4 / 3) + LIVE_GRACE_MS
   /** 直播窗口里反复下发同一场的初始引擎状态：读盘一次就够，只留最近几场。 */
   const liveStates = new Map<string, { input: MatchJob; state: unknown }>()
   function liveStateOf(id: string): { input: MatchJob; state: unknown } {
@@ -2869,7 +2871,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const round = Math.min(38, worldRoundsKickedOff(sharedWorld.world, t))
     const division = sharedWorld.world.divisions[0]
     const leagueLive = round >= 1 && !!division && t - seasonRoundKickoff(division, round) < LEAGUE_REALTIME_MS + LIVE_GRACE_MS
-    const cupLive = sharedWorld.world.seasonCups?.cups.some(cup => cup.rounds.some(item => t >= item.kickoffAt && t < item.kickoffAt + LEAGUE_REALTIME_MS + LIVE_GRACE_MS)) ?? false
+    const world = sharedWorld.world
+    const cupLive = world.seasonCups?.cups.some(cup => cup.rounds.some(round => t >= round.kickoffAt && (
+      t < round.kickoffAt + CUP_LIVE_WINDOW_MS || round.fixtures.some(fixture => {
+        if (fixture.played) return false
+        const entry = matchQueue.entries.get(seasonCupJobId(world.seasonIndex, cup.id, fixture.id))
+        return entry?.publishAt !== undefined && t < entry.publishAt + LIVE_GRACE_MS
+      })
+    ))) ?? false
     return leagueLive || cupLive
   }
 
@@ -2912,9 +2921,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
     }
     for (const cup of sharedWorld.world.seasonCups?.cups ?? []) for (const round of cup.rounds) for (const fixture of round.fixtures) {
-      if (fixture.played || (fixture.homeId !== clubId && fixture.awayId !== clubId) || t < fixture.kickoffAt || t >= fixture.kickoffAt + LEAGUE_REALTIME_MS + LIVE_GRACE_MS) continue
+      if (fixture.played || (fixture.homeId !== clubId && fixture.awayId !== clubId) || t < fixture.kickoffAt) continue
       const id = seasonCupJobId(game.season.index, cup.id, fixture.id)
-      if (!matchQueue.ready(id)) continue
+      if (!matchQueue.ready(id) || t >= (matchQueue.entries.get(id)?.publishAt ?? fixture.kickoffAt + LEAGUE_REALTIME_MS) + LIVE_GRACE_MS) continue
       const live = liveStateOf(id)
       const home = live.input.home.team.id === clubId
       const mine = home ? live.input.home : live.input.away
@@ -2924,6 +2933,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return {
         context: { isLeague: false, mode: 'cup', cupId: `season-${cup.id}`, cupFixtureId: fixture.id, round: fixture.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
         engineState: live.state, instructions: [], lineup: structuredClone(mine.team.lineup), startedAt: live.input.kickoffAt, coachPausesLeft: 0, preplayed: true,
+        ...(live.input.competition?.extraTimeVersion === 1 ? { extendedLive: true as const } : {}),
         liveJobId: id,
         liveShouts: [...(live.input.liveShouts ?? [])],
         ...(traceInfo ? { liveTraceRev: traceInfo.header.rev } : {}),
@@ -4692,7 +4702,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         id,
         engineState: state,
         homeAway: input.home.team.id === clubId ? 'home' : 'away',
-        durationSeconds: LOGIC_MATCH_SECONDS,
+        durationSeconds: record.durationSeconds ?? LOGIC_MATCH_SECONDS,
+        ...(record.playbackSeconds !== undefined ? { playbackSeconds: record.playbackSeconds } : {}),
         ...(traceInfo ? { liveTraceRev: traceInfo.header.rev } : {}),
       }, true)
       return
@@ -4711,10 +4722,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const traceInfo = liveTraceHeaderOf(id)
       if (!traceInfo) return json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
       const t = now()
-      const allowedClock = isLive
-        ? Math.min(traceInfo.header.durationSeconds, leagueMatchClock(live, t) + 30)
-        : traceInfo.header.durationSeconds
-      const meta = sliceTraceWindowMeta(traceInfo.header, allowedClock, !isLive, matchQueue.isRecomputing(id))
+      const clock = isLive ? leagueMatchClock(live, t) : Infinity
+      const meta = sliceTraceWindowMeta(traceInfo.header, clock + 30, !isLive, matchQueue.isRecomputing(id), isLive && live.extendedLive ? clock : undefined)
       await sendJson(200, { ...meta, serverTime: t }, true)
       return
     }
@@ -4740,7 +4749,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const chunkMeta = traceInfo.header.chunks[chunkIndex]
       if (!chunkMeta) return json(res, 404, { error: '轨迹块不存在' })
       if (isLive) {
-        const allowedClock = Math.min(traceInfo.header.durationSeconds, leagueMatchClock(live, now()) + 30)
+        const allowedClock = leagueMatchClock(live, now()) + 30
         if (chunkIndex > 0 && chunkMeta.startTime > allowedClock) {
           return json(res, 403, { error: '该直播片段尚未到播映时间' })
         }

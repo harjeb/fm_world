@@ -9,7 +9,7 @@ import type { CommentaryEntry, MatchRecord } from '../game/types.ts'
 import type { CommentaryTeamNames } from '../game/match/commentary.ts'
 import type { MatchState } from '../game/match/types.ts'
 import { isPesState, PesEngine } from '../game/pes/engine.ts'
-import { displayClock, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS, MATCH_DISPLAY_SECONDS } from '../game/match/time.ts'
+import { displayClock, EXTRA_TIME_DISPLAY_SECONDS, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS, MATCH_DISPLAY_SECONDS } from '../game/match/time.ts'
 import { buildHighlightWindows, extractMatchHighlights, type HighlightWindow, type MatchHighlight } from '../game/review.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { fetchMatchReplay } from '../online.ts'
@@ -58,7 +58,8 @@ export const replay2d = {
   error: '',
   initial: null as MatchState | null,
   sim: null as PesEngine | null,
-  duration: 900,
+  duration: LOGIC_MATCH_SECONDS,
+  end: LOGIC_MATCH_SECONDS,
   playing: false,
   speed: 1 as number,
   /** 是否开启「精彩集锦」自动跳播关键镜头。 */
@@ -98,6 +99,8 @@ export function resetReplay2D(): void {
   replay2d.error = ''
   replay2d.initial = null
   replay2d.sim = null
+  replay2d.duration = LOGIC_MATCH_SECONDS
+  replay2d.end = LOGIC_MATCH_SECONDS
   replay2d.playing = false
   replay2d.highlightsOnly = false
   replay2d.drawerOpen = false
@@ -112,7 +115,7 @@ export function resetReplay2D(): void {
 function syncHighlightsForRecord(record: MatchRecord): void {
   if (record.detailDeferred) return
   replay2d.highlights = extractMatchHighlights(record)
-  replay2d.windows = buildHighlightWindows(replay2d.highlights, replay2d.duration)
+  replay2d.windows = buildHighlightWindows(replay2d.highlights, replay2d.duration, replay2d.end)
 }
 
 /** 复盘页打开某场战报时调用：有 2D 回放就去取，没有就清掉上一场的。 */
@@ -134,6 +137,7 @@ export function ensureReplay2D(record: MatchRecord | undefined): void {
   if (cached) {
     replay2d.initial = structuredClone(cached.engineState)
     replay2d.duration = cached.durationSeconds
+    replay2d.end = Math.max(replay2d.duration, record.playbackSeconds ?? 0)
     replay2d.sim = PesEngine.restore(replay2d.initial)
     replay2d.kits = kitsOf(record)
     replay2d.status = 'ready'
@@ -148,6 +152,7 @@ export function ensureReplay2D(record: MatchRecord | undefined): void {
     if (replay2d.id !== id) return
     replay2d.initial = data.engineState as MatchState
     replay2d.duration = data.durationSeconds
+    replay2d.end = Math.max(replay2d.duration, data.playbackSeconds ?? record.playbackSeconds ?? 0)
     replay2d.sim = PesEngine.restore(replay2d.initial)
     replay2d.kits = kitsOf(record)
     replay2d.status = 'ready'
@@ -174,8 +179,10 @@ function syncDom(sim: PesEngine): void {
   if (score) score.textContent = `${sim.state.score.home} : ${sim.state.score.away}`
   const clock = document.querySelector<HTMLElement>('[data-rp-clock]')
   if (clock) clock.textContent = clockText(displayOf(sim))
+  const phase = document.querySelector<HTMLElement>('[data-rp-phase]')
+  if (phase) phase.textContent = sim.state.shootout ? `点球 ${sim.state.shootout.home} : ${sim.state.shootout.away}` : sim.state.extraTimePlayed ? '加时赛' : ''
   const seek = document.querySelector<HTMLInputElement>('[data-rp-seek]')
-  if (seek && !replay2d.scrubbing) seek.value = String(Math.round((sim.game.match.time / replay2d.duration) * 1000))
+  if (seek && !replay2d.scrubbing) seek.value = String(Math.round((sim.game.match.time / replay2d.end) * 1000))
   const hlStep = document.querySelector<HTMLElement>('[data-rp-hl-step]')
   if (hlStep && replay2d.highlightsOnly && replay2d.windows.length > 0) {
     const cur = activeWindowAt(sim.game.match.time) ?? replay2d.windows.at(-1)!
@@ -192,7 +199,7 @@ function syncDom(sim: PesEngine): void {
 function advanceSimTo(targetClock: number): PesEngine | null {
   const sim = replay2d.sim
   if (!sim || !replay2d.initial) return null
-  const clamped = Math.max(0, Math.min(replay2d.duration, targetClock))
+  const clamped = Math.max(0, Math.min(replay2d.end, targetClock))
   let next = sim
   if (clamped < sim.game.match.time - 0.5) next = PesEngine.restore(replay2d.initial)
   next.advanceTo(clamped)
@@ -242,7 +249,7 @@ function loop(now: number): void {
         }
       }
     } else {
-      replay2d.target = Math.min(replay2d.duration, replay2d.target + dt * (replay2d.duration / LEAGUE_REALTIME_SECONDS) * replay2d.speed)
+      replay2d.target = Math.min(replay2d.end, replay2d.target + dt * (replay2d.duration / LEAGUE_REALTIME_SECONDS) * replay2d.speed)
       chaseReplayClock(sim, dt, replay2d.target, replay2d.speed)
     }
   }
@@ -312,7 +319,7 @@ export function toggleReplay2DHighlights(): void {
 export function jumpReplay2DToClock(clock: number): void {
   if (replay2d.status !== 'ready' || !replay2d.sim || !Number.isFinite(clock)) return
   const preRoll = 7.5 * (replay2d.duration / LEAGUE_REALTIME_SECONDS)
-  const target = Math.max(0, Math.min(replay2d.duration, clock - preRoll))
+  const target = Math.max(0, Math.min(replay2d.end, clock - preRoll))
   // 若跳往非集锦窗事件（如变阵节点），自动切回完整播放以免瞬间被跳走
   if (replay2d.highlightsOnly && replay2d.windows.length > 0) {
     const inAnyWin = replay2d.windows.some((w) => clock >= w.start && clock <= w.end + 0.5)
@@ -365,7 +372,7 @@ export function cycleReplay2DSpeed(): void {
 export function seekReplay2D(fraction: number): void {
   const sim = replay2d.sim
   if (replay2d.status !== 'ready' || !sim || !replay2d.initial) return
-  const target = Math.max(0, Math.min(1, fraction)) * replay2d.duration
+  const target = Math.max(0, Math.min(1, fraction)) * replay2d.end
   advanceSimTo(target)
   replay2d.scrubbing = false
   replay2d.last = 0
@@ -378,7 +385,7 @@ export function seekReplay2D(fraction: number): void {
 export function previewReplay2DSeek(fraction: number): void {
   replay2d.scrubbing = true
   const clock = document.querySelector<HTMLElement>('[data-rp-clock]')
-  if (clock) clock.textContent = clockText(Math.round(Math.max(0, Math.min(1, fraction)) * MATCH_DISPLAY_SECONDS * 10) / 10)
+  if (clock) clock.textContent = clockText(displayClock(Math.max(0, Math.min(1, fraction)) * replay2d.end, replay2d.duration))
 }
 
 function replayExpired(record: MatchRecord): boolean {
@@ -401,7 +408,7 @@ export function renderReplay2D(record: MatchRecord): string {
 
   const sim = replay2d.sim
   const finished = sim.state.finished
-  const duration = replay2d.duration
+  const end = replay2d.end
   const highlights = replay2d.highlights
   const windows = replay2d.windows
   const curWin = replay2d.highlightsOnly && windows.length > 0 ? (activeWindowAt(sim.game.match.time) ?? windows.at(-1)!) : null
@@ -410,14 +417,14 @@ export function renderReplay2D(record: MatchRecord): string {
 
   const windowSpans = replay2d.highlightsOnly
     ? windows.map((w) => {
-        const left = (Math.min(duration, w.start) / duration) * 100
-        const width = Math.max(1.2, ((Math.min(duration, w.end) - Math.min(duration, w.start)) / duration) * 100)
+        const left = (Math.min(end, w.start) / end) * 100
+        const width = Math.max(1.2, ((Math.min(end, w.end) - Math.min(end, w.start)) / end) * 100)
         return `<i class="rp-window" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%" aria-hidden="true"></i>`
       }).join('')
     : ''
 
   const markers = highlights.map((h) => {
-    const left = (Math.min(duration, h.clock) / duration) * 100
+    const left = (Math.min(end, h.clock) / end) * 100
     return `<button type="button" class="rp-marker kind-${h.kind} ${h.isOwn ? 'is-own' : 'is-opp'}" style="left:${left.toFixed(2)}%" data-action="replay2d-jump" data-clock="${h.clock}" title="跳看 ${esc(h.badge)} · ${esc(h.minuteLabel)}" aria-label="跳看 ${esc(h.badge)} ${esc(h.minuteLabel)}"></button>`
   }).join('')
 
@@ -442,7 +449,7 @@ export function renderReplay2D(record: MatchRecord): string {
   return panel(title, `
     <div class="replay-score">
       <span class="replay-team">${crest(clubLook(record.homeId), 30)}<b>${ownName(record.homeName, record.homeId === PLAYER_TEAM_ID)}</b></span>
-      <span class="rp-digits"><b class="replay-digits" data-rp-score>${sim.state.score.home} : ${sim.state.score.away}</b><small><span data-rp-clock>${clockText(displayOf(sim))}</span> / ${clockText(MATCH_DISPLAY_SECONDS)}</small></span>
+      <span class="rp-digits"><b class="replay-digits" data-rp-score>${sim.state.score.home} : ${sim.state.score.away}</b><small><span data-rp-clock>${clockText(displayOf(sim))}</span> / ${clockText(end > replay2d.duration ? EXTRA_TIME_DISPLAY_SECONDS : MATCH_DISPLAY_SECONDS)}</small><small data-rp-phase></small></span>
       <span class="replay-team away"><b>${ownName(record.awayName, record.awayId === PLAYER_TEAM_ID)}</b>${crest(clubLook(record.awayId), 30)}</span>
     </div>
     <div class="pitch-wrap"><canvas id="replay-pitch" width="1200" height="768"></canvas></div>
@@ -456,11 +463,11 @@ export function renderReplay2D(record: MatchRecord): string {
       <div class="seg" role="group" aria-label="球场视图"><button class="${ui.pitchView === 'match' ? 'active' : ''}" data-pitch-view="match">比赛</button><button class="${ui.pitchView === 'tracking' ? 'active' : ''}" data-pitch-view="tracking">战术轨迹</button></div>
       <div class="rp-track">
         ${windowSpans}
-        <input type="range" min="0" max="1000" step="1" value="${Math.round((sim.game.match.time / duration) * 1000)}" data-rp-seek aria-label="比赛进度" />
+        <input type="range" min="0" max="1000" step="1" value="${Math.round((sim.game.match.time / end) * 1000)}" data-rp-seek aria-label="比赛进度" />
         ${markers}
       </div>
     </div>
     ${chipsHtml}
-    <div class="event-log commentary-log rp-feed" data-rp-feed>${hooks ? hooks.feed(feed, duration, record) : ''}</div>
+    <div class="event-log commentary-log rp-feed" data-rp-feed>${hooks ? hooks.feed(feed, replay2d.duration, record) : ''}</div>
   `, { className: 'replay2d-panel', aside: `<span class="muted small">${record.hasReplay ? '服务器保存的开球状态' : '本场开球快照'} · 与公布的比分一致</span>` })
 }

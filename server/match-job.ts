@@ -6,7 +6,7 @@ import type { MatchState } from '../src/game/match/types.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
 import { facilityLevel } from '../src/game/economy.ts'
-import { LOGIC_MATCH_SECONDS, matchRealSeconds } from '../src/game/match/time.ts'
+import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS, matchPlaybackRealSeconds } from '../src/game/match/time.ts'
 import { matchConditionLoss } from '../src/game/condition.ts'
 import { effectiveMatchConditionFactor } from '../src/game/pes/tactical-plan.ts'
 import { recordPesTrace } from '../src/game/pes/trace.ts'
@@ -55,6 +55,8 @@ export type MatchJob = {
     fixtureId: string
     stage?: SeasonCupStage
     leg?: 1 | 2
+    /** 新锁定的决胜场才启用加时；排队中的旧任务沿用原规则。 */
+    extraTimeVersion?: 1
     aggregateOffset?: { home: number; away: number }
   }
   kickoffAt: number
@@ -90,6 +92,14 @@ export function seasonCupJobId(season: number, cupId: SeasonCupId, fixtureId: st
   return `q-${crypto.createHash('sha256').update(JSON.stringify(['seasonCup', season, cupId, fixtureId])).digest('hex')}`
 }
 
+export function matchPublicationAt(job: Pick<MatchJob, 'kickoffAt'>, record: Pick<MatchRecord, 'playbackSeconds' | 'durationSeconds'>): number {
+  const playback = record.playbackSeconds
+  // A short tail gives the last animated kick/checkpoint time to reach both clients.
+  return job.kickoffAt + (playback && playback > (record.durationSeconds ?? LOGIC_MATCH_SECONDS)
+    ? Math.ceil(matchPlaybackRealSeconds(playback, record.durationSeconds) * 1000) + 2000
+    : LEAGUE_REALTIME_MS)
+}
+
 /** 纯计算（含可选服务端权威 2D 直播轨迹）：只读锁定快照，不访问账号、共享世界、网络或真实时钟。 */
 export function computeMatchJobWithTrace(
   job: MatchJob,
@@ -120,9 +130,10 @@ export function computeMatchJobWithTrace(
   const shootoutOffset = knockout ? job.competition?.aggregateOffset : undefined
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
+  const extraTimeVersion = knockout ? job.competition?.extraTimeVersion : undefined
   const engine: GameEngine = live
-    ? new PesEngine({ seed: job.seed, home, away, knockout, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
-    : new MatchEngine({ seed: job.seed, home, away, knockout, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
+    ? new PesEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
+    : new MatchEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   if (live && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
   const initialState = live ? engine.serialize() : undefined
@@ -136,7 +147,7 @@ export function computeMatchJobWithTrace(
     if (!injury?.personId || !(injury.recoveryDays > 0)) continue
     const medical = entry.team === 'home' ? job.home.medical : job.away.medical
     const days = Math.max(1, Math.ceil(injury.recoveryDays * (1 - 0.08 * (facilityLevel(medical) - 1))))
-    const until = job.kickoffAt + matchRealSeconds(entry.clock, state.durationSeconds) * 1000 + days * job.gameDayMs
+    const until = job.kickoffAt + matchPlaybackRealSeconds(entry.clock, state.durationSeconds) * 1000 + days * job.gameDayMs
     injury.recoveryDays = days
     injury.recoverAt = until
     injuries[injury.personId] = Math.max(injuries[injury.personId] ?? 0, until)

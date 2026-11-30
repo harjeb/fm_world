@@ -39,6 +39,7 @@ export class PesEngine {
         away: source.away,
         knockout: source.knockout,
         shootoutOffset: source.shootoutOffset,
+        extraTimeVersion: source.extraTimeVersion,
         durationSeconds: source.durationSeconds,
         offside: source.offside,
         noInjuries: source.noInjuries,
@@ -83,7 +84,7 @@ export class PesEngine {
     let steps = 0
     const m = this.game.match
     while (!this.game.finished && steps < 400_000 && (
-      m.time < targetClock || (targetClock >= m.time && m.time >= m.spec.HALF * m.half)
+      m.time < targetClock || (m.phase !== 'shootout' && targetClock >= m.time && m.time >= m.periodEnd())
     )) {
       this.game.step()
       steps++

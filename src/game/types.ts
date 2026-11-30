@@ -1099,6 +1099,8 @@ export type MatchLogEntry = {
   }
   /** 射门落点（球门线上的具体位置），回放据此把球踢向角落而不是球门正中。 */
   shotAim?: { x: number; y: number }
+  /** 点球大战逐球结算（区别于比赛中的点球）。 */
+  shootoutKick?: { goal: boolean }
   snapshot?: MatchSnapshot
 }
 
@@ -1128,7 +1130,10 @@ export type MatchRecord = {
   createdAt: number
   /** 这场比赛属于第几赛季；旧战报没有这一项，只用于球员数据统计。 */
   seasonIndex?: number
+  /** 常规 90 分钟对应的逻辑秒数。 */
   durationSeconds?: number
+  /** 真实加时及逐球动画的结束时钟；旧赛果缺省。 */
+  playbackSeconds?: number
   isLeague: boolean
   /** PvE 模式；联赛和旧战报没有。 */
   mode?: MatchMode
@@ -1775,6 +1780,8 @@ export type ActiveMatchSave = {
   preplayed?: boolean
   /** 联机正式赛对应的队列任务 ID，供客户端与服务端对齐直播喊话。 */
   liveJobId?: string
+  /** 直播可能续至加时及点球，不向客户端提前提供实际结束时刻。 */
+  extendedLive?: true
   /** 联机正式赛中由双方教练在直播期间下达的带时间戳喊话列表。 */
   liveShouts?: ScheduledMatchShout[]
   /** 服务器预生成直播轨迹流的版本指纹；存在时前端直接播放服务端权威帧流，不再本地重算物理。 */

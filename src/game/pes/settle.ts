@@ -766,6 +766,9 @@ export class PesSettlement implements ContactModel {
         this.extra.lastPass = null
         this.note('setpiece', sideOf(e.ti as TeamIndex), `${g.teams[e.ti as TeamIndex].name} 获得角球。`, {}, e.t)
         break
+      case 'extraHalf':
+        this.note('half', 'none', '加时上半场结束，双方交换半场。', {}, e.t)
+        break
       case 'half':
         if (this.extra.keyPass !== undefined) this.extra.keyPass = null
         for (const team of g.teams) {
@@ -799,19 +802,27 @@ export class PesSettlement implements ContactModel {
     }
   }
 
+  clearPeriodActions(m: PesMatch): void {
+    this.flushShot(m.time)
+    this.extra.lastShot = null
+    this.extra.lastPass = null
+    if (this.extra.keyPass !== undefined) this.extra.keyPass = null
+  }
+
   /* ---------- 终场 ---------- */
   /** 物理量（跑动、触球、体力、控球、出场分钟）在终场时从物理比赛里取，其余统计已经按事件累计好了。 */
   finalize(m: PesMatch): void {
     const g = this.game
     this.flushShot(m.time)
     const D = g.durationSeconds
+    const matchEnd = g.extraTimePlayed ? m.periodEnd() : D
     for (const q of m.players) {
       const player = this.mp[q.pid]
       player.stats.distance = q.distance
       player.stats.touches = q.touches
       player.stats.staminaLeft = Math.round(q.stamina * 100)
       const from = this.extra.joined[q.pid] ?? 0
-      const to = Math.min(this.extra.left[q.pid] ?? m.time, D)
+      const to = Math.min(this.extra.left[q.pid] ?? m.time, matchEnd)
       player.stats.minutes = D > 0 ? Math.max(0, ((to - from) / D) * 90) : 0
       player.stats.onMinute = D > 0 ? from / D * 90 : 0
       player.stats.offMinute = D > 0 ? to / D * 90 : 0

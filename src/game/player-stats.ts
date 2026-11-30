@@ -75,7 +75,8 @@ export function matchKeeperConceded(record: MatchRecord, stats: PlayerMatchStats
   }
   const oppSide = stats.side === 'home' ? 'away' : 'home'
   const oppScore = record.score[oppSide]
-  const subbed = isNonNegNum(stats.onMinute) && isNonNegNum(stats.offMinute) && (stats.onMinute > 0 || stats.offMinute < 90) && mins < 85
+  const fullMinutes = (record.playbackSeconds ?? 0) > (record.durationSeconds ?? 900) ? 120 : 90
+  const subbed = isNonNegNum(stats.onMinute) && isNonNegNum(stats.offMinute) && (stats.onMinute > 0 || stats.offMinute < fullMinutes) && mins < fullMinutes - 5
   if (subbed) {
     const details = record.goalDetails
     if (Array.isArray(details) && details.length >= record.score.home + record.score.away) {

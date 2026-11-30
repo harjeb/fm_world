@@ -311,6 +311,14 @@ export type MatchState = {
   /** 挑战赛：不生成新的伤病。 */
   noInjuries?: boolean
   shootout: ShootoutState | null
+  /** 显式启用的新淘汰赛规则；旧比赛缺省不变。 */
+  extraTimeVersion?: 1
+  /** 记录已进入加时，避免读档后重复开始。 */
+  extraTimePlayed?: true
+  /** 后台整步引擎的加时半场进度。 */
+  extraTimeHalf?: 1 | 2
+  /** 新版点球逐球演出存档；胜负仍由同一结算内核决定。 */
+  shootoutPlayback?: { start: number; takerId: string; keeperId?: string; goal: boolean; scored: boolean }
   /** 两回合次回合：上一回合比分，已换算成本场主客方向。 */
   shootoutOffset?: { home: number; away: number }
   log: MatchLogEntry[]
@@ -371,6 +379,8 @@ export type MatchEngineOptions = {
   away: MatchTeamInput
   knockout: boolean
   shootoutOffset?: { home: number; away: number }
+  /** 新比赛显式启用加时规则；旧快照缺省仍为直接点球。 */
+  extraTimeVersion?: 1
   durationSeconds?: number
   offside?: boolean
   /** 挑战赛：不生成新的伤病。 */

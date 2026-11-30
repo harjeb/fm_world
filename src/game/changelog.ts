@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.9'
+export const APP_VERSION = 'v1.2.10'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,16 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.10',
+    date: '2026-11-30',
+    headline: '杯赛加时与点球大战动画',
+    summary: '杯赛决胜场打平后进入加时，仍未分胜负再踢点球大战。',
+    items: [
+      { badge: '杯赛', tone: 'good', title: '决胜场新增 30 分钟加时', desc: '单场淘汰赛打平，或两回合总比分战平时，继续踢上下各 15 分钟的加时赛。' },
+      { badge: '比赛', tone: 'gold', title: '点球大战逐球播放', desc: '在比赛直播和 2D 回放中可逐脚观看点球。' },
+    ],
+  },
   {
     version: 'v1.2.9',
     date: '2026-11-30',

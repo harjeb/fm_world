@@ -1,5 +1,7 @@
 /** 比赛显示为 90 分钟；引擎内部时钟与现实联赛推进各自独立。 */
 export const MATCH_DISPLAY_SECONDS = 5400
+export const EXTRA_TIME_DISPLAY_SECONDS = 7200
+export const EXTRA_TIME_FACTOR = 4 / 3
 export const LEAGUE_REALTIME_SECONDS = 600
 /** 联赛开球后多久公布比分：比赛按现实时间直播这么久，比分、积分榜和战报到点才一起出来。 */
 export const LEAGUE_REALTIME_MS = LEAGUE_REALTIME_SECONDS * 1000
@@ -28,7 +30,8 @@ export function clampMatchClock(clock: number, durationSeconds: number): number 
 
 export function displayClock(clock: number, durationSeconds = LOGIC_MATCH_SECONDS): number {
   if (!(durationSeconds > 0)) return 0
-  return Math.round((clampMatchClock(clock, durationSeconds) / durationSeconds) * MATCH_DISPLAY_SECONDS * 10) / 10
+  // durationSeconds remains the 90-minute scale; shootout playback does not advance the match clock beyond 120'.
+  return Math.round((Math.max(0, Math.min(durationSeconds * EXTRA_TIME_FACTOR, clock)) / durationSeconds) * MATCH_DISPLAY_SECONDS * 10) / 10
 }
 
 export function logicClock(displaySeconds: number, durationSeconds = LOGIC_MATCH_SECONDS): number {
@@ -41,6 +44,10 @@ export function displayMinuteLabel(clock: number, durationSeconds = LOGIC_MATCH_
   const minute = Math.floor(seconds / 60)
   const second = Math.floor(seconds % 60)
   return `${minute}:${String(second).padStart(2, '0')}`
+}
+
+export function matchPlaybackRealSeconds(clock: number, durationSeconds = LOGIC_MATCH_SECONDS): number {
+  return durationSeconds > 0 ? Math.max(0, clock) / durationSeconds * LEAGUE_REALTIME_SECONDS : 0
 }
 
 export function matchRealSeconds(clock: number, durationSeconds = LOGIC_MATCH_SECONDS): number {

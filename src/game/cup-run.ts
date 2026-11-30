@@ -31,10 +31,10 @@ function playAI(game: GameState, run: CupRun, fixture: CupFixture, knockout = fa
   const home = cupTeam(game, run, fixture.homeId)
   const away = cupTeam(game, run, fixture.awayId)
   if (!home || !away) throw new Error('杯赛对手快照缺失，请重新报名')
-  // 后台无画面批量结算；点球仍使用与玩家相同的结算内核，不用 CA 判胜。
+  // 后台无画面批量结算；决胜场也实际续踢加时，不用 CA 判胜。
   const engine = new MatchEngine({
     seed: splitSeed(roundSeed(run), fixture.id), home: teamInputFromAI(home), away: teamInputFromAI(away),
-    knockout, shootoutOffset: offset, offside: true, rulesVersion: 2, recordPlayback: false, durationSeconds: LOGIC_MATCH_SECONDS,
+    knockout, shootoutOffset: offset, extraTimeVersion: knockout ? 1 : undefined, offside: true, rulesVersion: 2, recordPlayback: false, durationSeconds: LOGIC_MATCH_SECONDS,
   })
   const state = engine.simulate()
   fixture.score = { ...state.score }

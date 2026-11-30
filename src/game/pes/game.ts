@@ -4,7 +4,7 @@
  * 并给出和现有引擎同一种类型的结果状态（`MatchState`：比分、球员和球队统计、技能计数、伤病记录）。
  *
  * 物理比赛（pes2d）负责球员怎么跑、球怎么飞；每个接触点的成败由现有引擎的概率模型按真实属性裁决（`PesSettlement`）。
- * 点球大战不进 2D，沿用现有引擎的纯结算（`SettlementKernel.shootoutOrder / shootoutKickOdds`）。
+ * 新淘汰赛在 90 分钟战平时续踢加时；点球动画只表现结算内核决定的每脚结果。
  */
 import { ROLES } from '../data/roles.ts'
 import { effectivePlayerFamiliarity, isHighIntensityTactics } from '../age-profile.ts'
@@ -116,9 +116,11 @@ export interface PesGameOptions {
   seed: number
   home: MatchTeamInput
   away: MatchTeamInput
-  /** 淘汰赛：常规时间踢平后点球大战 */
+  /** 决胜场；新规则先加时，旧快照直接点球。 */
   knockout?: boolean
   shootoutOffset?: { home: number; away: number }
+  /** 显式启用加时；旧版快照保持直接点球。 */
+  extraTimeVersion?: 1
   /** 整场模拟时长 D（秒），默认 900（15 个足球分钟，显示为 90 分钟） */
   durationSeconds?: number
   /** 越位规则，默认不开（和现有引擎一致） */
@@ -220,6 +222,7 @@ export class PesGame {
     })
     const game = this.settlement.game
     if (source.shootoutOffset) game.shootoutOffset = { ...source.shootoutOffset }
+    if (source.knockout && source.extraTimeVersion === 1) game.extraTimeVersion = 1
     const ratings = new MotionRatings(() => game, () => game.durationSeconds)
     const rules = { ...GAME_RULES, offside: source.offside ?? false, ...source.rules }
     const simV2 = !!rules.simV2
@@ -261,6 +264,10 @@ export class PesGame {
 
   step(): void {
     const m = this.match
+    if (this.state.extraTimeVersion === 1 && this.state.phase === 'shootout' && !this.state.finished) {
+      this.stepAnimatedShootout()
+      return
+    }
     if (m.phase === 'end') return
     const second = Math.floor(m.time)
     m.step()
@@ -276,7 +283,7 @@ export class PesGame {
       this.applyShouts()
       refreshMotionAbilities(m, this.settlement)
     }
-    if (m.finished) this.afterRegulation()
+    if (m.finished) this.afterPlayingTime()
   }
 
   advance(seconds: number): void {
@@ -307,23 +314,145 @@ export class PesGame {
     }
   }
 
-  private afterRegulation(): void {
+  private afterPlayingTime(): void {
     const g = this.state
     if (g.finished) return
+    if (g.extraTimeVersion === 1 && !g.extraTimePlayed && needsShootout(this.settlement.knockout, g.score, g.shootoutOffset)) {
+      g.extraTimePlayed = true
+      this.settlement.clearPeriodActions(this.match)
+      this.settlement.note('half', 'none', g.shootoutOffset ? '两回合总比分战平，进入加时赛（不计客场进球）。' : '常规时间结束，双方战平，进入加时赛。', {}, this.match.time)
+      this.match.startExtraTime()
+      refreshMotionAbilities(this.match, this.settlement)
+      return
+    }
     this.settlement.finalize(this.match)
     if (needsShootout(this.settlement.knockout, g.score, g.shootoutOffset)) {
-      this.settlement.note('info', 'none', g.shootoutOffset ? '两回合总比分战平，进入点球大战（不计客场进球）。' : '常规时间结束，双方战平，比赛进入点球大战。', {}, g.durationSeconds)
+      this.settlement.note(g.extraTimePlayed ? 'half' : 'info', 'none', g.extraTimePlayed ? '加时赛结束，双方仍然战平，进入点球大战。' : g.shootoutOffset ? '两回合总比分战平，进入点球大战（不计客场进球）。' : '常规时间结束，双方战平，比赛进入点球大战。', {}, this.match.time)
+      if (g.extraTimeVersion === 1) {
+        this.startAnimatedShootout()
+        return
+      }
       this.shootout()
     }
+    this.finishMatch()
+  }
+
+  private finishMatch(): void {
+    const g = this.state
+    this.match.phase = 'end'
     g.finished = true
     g.phase = 'finished'
     g.half = 2
-    g.clock = g.durationSeconds
+    g.clock = g.extraTimePlayed ? this.match.time : g.durationSeconds
     const shootoutText = g.shootout ? `点球大战 ${g.shootout.home} : ${g.shootout.away}。` : ''
-    this.settlement.note('full', 'none', `全场结束。 ${shootoutText}比分 ${g.score.home} : ${g.score.away}。`, {}, g.durationSeconds)
+    this.settlement.note('full', 'none', `全场结束。 ${shootoutText}比分 ${g.score.home} : ${g.score.away}。`, {}, g.clock)
   }
 
-  /* ---------- 点球大战（不进 2D，沿用现有引擎的纯结算） ---------- */
+  /** 新规则的逐球演出。结果仍使用原结算概率与比赛 RNG，不另掷动画结果。 */
+  private startAnimatedShootout(): void {
+    const g = this.state
+    g.shootout = { home: 0, away: 0, attemptsHome: 0, attemptsAway: 0, current: 'home', suddenDeath: false, finished: false }
+    g.phase = 'shootout'
+    this.match.phase = 'shootout'
+    this.match.restart = null
+    this.startAnimatedKick()
+  }
+
+  private startAnimatedKick(): void {
+    const g = this.state
+    const s = g.shootout!
+    const team = g.teams[s.current === 'home' ? 0 : 1]
+    const opponent = g.teams[s.current === 'home' ? 1 : 0]
+    const kernel = this.settlement.settlementKernel
+    const takers = kernel.shootoutOrder(team)
+    const ownKeeper = kernel.teamGoalkeeper(team)
+    if (ownKeeper) takers.push(ownKeeper)
+    const taker = takers[(s.current === 'home' ? s.attemptsHome : s.attemptsAway) % takers.length]
+    const keeper = kernel.teamGoalkeeper(opponent)
+    if (!taker) {
+      s.finished = true
+      this.finishMatch()
+      return
+    }
+    const odds = kernel.shootoutKickOdds(taker, keeper)
+    const goal = this.match.rng.float() < odds
+    g.shootoutPlayback = { start: this.match.time, takerId: taker.id, ...(keeper ? { keeperId: keeper.id } : {}), goal, scored: false }
+    const P = this.match.spec
+    for (const t of this.match.teams) for (const p of t.players) {
+      p.pos.x = (p.ti === 0 ? -1 : 1) * 3
+      p.pos.y = (p.slot - 5) * 1.4
+      p.vel.x = p.vel.y = 0
+    }
+    const takerPid = this.settlement.pidFor(taker.id)
+    const keeperPid = keeper ? this.settlement.pidFor(keeper.id) : -1
+    const physicalTaker = this.match.players[takerPid]
+    const physicalKeeper = this.match.players[keeperPid]
+    if (physicalTaker) { physicalTaker.pos.x = P.HL - 14; physicalTaker.pos.y = 0; physicalTaker.facing = { x: 1, y: 0 } }
+    if (physicalKeeper) { physicalKeeper.pos.x = P.HL - 0.5; physicalKeeper.pos.y = 0; physicalKeeper.facing = { x: -1, y: 0 } }
+    Object.assign(this.match.ball, { x: P.HL - 11, y: 0, z: 0, vx: 0, vy: 0, vz: 0, owner: -1, frozen: true, meta: null })
+  }
+
+  private stepAnimatedShootout(): void {
+    const m = this.match
+    const g = this.state
+    const s = g.shootout!
+    const shot = g.shootoutPlayback!
+    m.time += m.spec.DT
+    g.clock = m.time
+    const t = m.time - shot.start
+    const taker = m.players[this.settlement.pidFor(shot.takerId)]
+    const keeper = shot.keeperId ? m.players[this.settlement.pidFor(shot.keeperId)] : undefined
+    // Immutable shot direction, including the hold after the score changes.
+    const index = s.attemptsHome + s.attemptsAway - Number(shot.scored)
+    const direction = (index % 3 === 1) ? -1 : 1
+    if (taker) {
+      const distance = Math.min(3.9, 3 * (t / 1.2) ** 1.45)
+      taker.pos.x = m.spec.HL - 14 + distance
+      taker.vel.x = t < 1.55 ? 3 * (t / 1.2) : 0
+    }
+    if (t >= 1.2) {
+      const flight = (t - 1.2) / 0.55
+      const p = Math.min(1, flight)
+      const endY = direction * (shot.goal ? m.spec.GOAL_HALF * (0.48 + 0.15 * (index % 3)) : m.spec.GOAL_HALF + 1.3)
+      const follow = Math.min(1, Math.max(0, flight - 1) * 1.3)
+      const x = m.spec.HL - 11 + 11 * p + follow * (shot.goal ? 1.25 : 2.65)
+      const y = endY * (p + (shot.goal ? 0 : 0.15 * follow))
+      Object.assign(m.ball, {
+        frozen: false, vx: (x - m.ball.x) / m.spec.DT, vy: (y - m.ball.y) / m.spec.DT, x, y,
+        z: Math.sin(p * Math.PI * 0.8) * (index % 3 === 0 ? 0.55 : 1.8) * (1 - follow),
+        meta: { type: 'shot', from: taker?.pid ?? -1 },
+      })
+      if (keeper) {
+        const diveY = (shot.goal || index % 2 ? -direction : direction) * 2.1 * Math.min(1, p * 1.4)
+        keeper.vel.y = (diveY - keeper.pos.y) / m.spec.DT
+        keeper.pos.y = diveY
+      }
+    }
+    if (!shot.scored && t >= 1.75) {
+      shot.scored = true
+      if (shot.goal) s[s.current]++
+      if (s.current === 'home') s.attemptsHome++
+      else s.attemptsAway++
+      const team = g.teams[s.current === 'home' ? 0 : 1]
+      const player = team.players.find(item => item.id === shot.takerId)
+      this.settlement.note('penalty', s.current, `${team.name} ${player?.name ?? '球员'} 主罚${shot.goal ? '命中' : '罚失'}（点球大战 ${s.home} : ${s.away}）。`, { playerId: shot.takerId, shootoutKick: { goal: shot.goal } }, m.time)
+      s.suddenDeath = s.attemptsHome >= 5 && s.attemptsAway >= 5
+      s.finished = s.suddenDeath
+        ? s.attemptsHome === s.attemptsAway && s.home !== s.away
+        : s.home > s.away + Math.max(0, 5 - s.attemptsAway) || s.away > s.home + Math.max(0, 5 - s.attemptsHome)
+    }
+    if (t >= 3.2) {
+      if (s.finished) {
+        delete g.shootoutPlayback
+        this.finishMatch()
+      } else {
+        s.current = opponentSide(s.current)
+        this.startAnimatedKick()
+      }
+    }
+  }
+
+  /* ---------- 旧规则点球大战（纯结算，用于旧快照兼容） ---------- */
   private shootout(): void {
     const g = this.state
     const kernel = this.settlement.settlementKernel
@@ -366,6 +495,7 @@ export class PesGame {
   substitute(outId: string, inId: string, side: MatchSide = 'home', autoReason?: 'injury' | 'timed' | 'stamina' | 'tactical', at?: number): { ok: boolean; error?: string } {
     const g = this.state
     if (g.finished) return { ok: false, error: '比赛已经结束' }
+    if (g.phase === 'shootout') return { ok: false, error: '点球大战期间不能调整' }
     const team = g.teams[side === 'home' ? 0 : 1]
     if (team.subsUsed >= MAX_SUBS) return { ok: false, error: `已经用完 ${MAX_SUBS} 次换人` }
     const outIndex = team.players.findIndex((player) => player.id === outId && player.onPitch)
@@ -420,6 +550,7 @@ export class PesGame {
   setTactics(mentality: MatchMentality, side: MatchSide = 'home', at?: number): { ok: boolean; error?: string } {
     const g = this.state
     if (g.finished) return { ok: false, error: '比赛已经结束' }
+    if (g.phase === 'shootout') return { ok: false, error: '点球大战期间不能调整' }
     if (mentality !== 'attack' && mentality !== 'balanced' && mentality !== 'defend') return { ok: false, error: '无效的比赛心态' }
     const idx = side === 'home' ? 0 : 1
     const team = g.teams[idx]
@@ -447,6 +578,7 @@ export class PesGame {
   setAutoSubs(plan: AutoSubPlan, side: MatchSide = 'home', at?: number): { ok: boolean; error?: string } {
     const g = this.state
     if (g.finished) return { ok: false, error: '比赛已经结束' }
+    if (g.phase === 'shootout') return { ok: false, error: '点球大战期间不能调整' }
     const team = g.teams[side === 'home' ? 0 : 1]
     const errors = validateLiveAutoSubPlan(team, plan)
     if (errors.length) return { ok: false, error: errors[0] }
@@ -472,6 +604,7 @@ export class PesGame {
   ): { ok: true; record: MatchShoutRecord } | { ok: false; error: string } {
     const g = this.state
     if (g.finished) return { ok: false, error: '比赛已经结束' }
+    if (g.phase === 'shootout') return { ok: false, error: '点球大战期间不能调整' }
     if (!isShoutKind(kind)) return { ok: false, error: '无效的喊话类型' }
     const team = g.teams[side === 'home' ? 0 : 1]
     const clock = at ?? this.match.time

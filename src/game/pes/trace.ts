@@ -131,6 +131,7 @@ export type TraceCheckpoint = {
   frame: number
   clock: number
   half: 1 | 2
+  extraTimePlayed?: true
   finished: boolean
   step: number
   score: { home: number; away: number }
@@ -465,6 +466,7 @@ function captureCheckpoint(
     frame,
     clock: round2(g.clock),
     half: g.half,
+    ...(g.extraTimePlayed ? { extraTimePlayed: true as const } : {}),
     finished: g.finished,
     step: g.step,
     score: { home: g.score.home, away: g.score.away },
@@ -678,7 +680,7 @@ export function recordPesTrace(
       g.teams[1].activeRuleName ?? '',
       g.teams[0].activePlanPhase ?? '',
       g.teams[1].activePlanPhase ?? '',
-      g.shootout ? `${g.shootout.home}:${g.shootout.away}` : '',
+      g.shootout ? `${g.shootout.home}:${g.shootout.away}:${g.shootout.attemptsHome}:${g.shootout.attemptsAway}` : '',
     ].join('|')
     if (forceCheckpoint || cpSig !== lastCheckpointSig || g.clock - lastCheckpointClock >= 12) {
       checkpoints.push(captureCheckpoint(engine, f, initialPlayerOrigin, internTactics))
@@ -1070,7 +1072,8 @@ export function buildTraceMatchState(
     clock: liveClock ?? cp.clock,
     durationSeconds: meta.durationSeconds,
     half: cp.half,
-    phase: cp.finished ? 'finished' : 'open',
+    phase: cp.finished ? 'finished' : cp.shootout ? 'shootout' : 'open',
+    ...(cp.extraTimePlayed ? { extraTimePlayed: true as const } : {}),
     score: cp.score,
     shootout: cp.shootout,
     finished: cp.finished,

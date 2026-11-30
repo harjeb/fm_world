@@ -86,7 +86,7 @@ function dugoutShoutPanel(engine: GameEngine): string {
   const minute = matchMinuteOf(liveClock, state.durationSeconds)
   const status = (() => {
     if (!preplayed) {
-      return shoutStatusOf(team, state.clock, state.durationSeconds, { finished: state.finished, preplayed: false })
+      return shoutStatusOf(team, state.clock, state.durationSeconds, { finished: state.finished || state.phase === 'shootout', preplayed: false })
     }
     const scheduledMine = (active.liveShouts ?? []).filter((item) => item.side === side)
     const used = Math.max(team.shoutsUsed ?? 0, scheduledMine.length)
@@ -208,7 +208,9 @@ export function renderMatch(): string {
   const awayStats = state.stats.away
   const active = game.activeMatch
   const kits = matchKits(engine)
-  const matchClock = active.context.isLeague || active.preplayed ? leagueDisplayClock(active) : displayClock(state.clock, state.durationSeconds)
+  const matchClock = (active.context.isLeague || active.preplayed) && !isPesEngine(engine) ? leagueDisplayClock(active) : displayClock(state.clock, state.durationSeconds)
+  const phaseLabel = state.finished ? '全场结束' : state.shootout ? '点球大战' : state.extraTimePlayed ? (matchClock >= 105 * 60 ? '加时下半场' : '加时上半场') : state.half === 1 ? '上半场' : '下半场'
+  const kickDots = (side: 'home' | 'away') => state.log.filter(entry => entry.team === side && entry.shootoutKick).map(entry => entry.shootoutKick!.goal ? '●' : '×').join(' ')
   const mine = active.context.homeAway === 'home' ? home : away
   const theirs = active.context.homeAway === 'home' ? away : home
   const mineKit = active.context.homeAway === 'home' ? kits.home : kits.away
@@ -221,8 +223,8 @@ export function renderMatch(): string {
         <div class="score-team home">${crest({ name: home.name, color: kits.home }, 42)}<div class="score-team-text"><b${active.context.homeAway === 'home' ? ' class="own-name"' : ''}>${esc(home.name)}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small></div></div>
         <div class="score-main">
           <b>${state.score.home} : ${state.score.away}</b>
-          ${state.shootout ? `<small>点球 ${state.shootout.home} : ${state.shootout.away}</small>` : ''}
-          <span class="score-clock">${state.half === 1 ? '上半场' : '下半场'} · <span ${active.context.isLeague || active.preplayed ? 'data-league-clock' : isPesEngine(engine) ? 'data-pes-clock' : ''}>${clockText(matchClock)}</span> / ${clockText(MATCH_DISPLAY_SECONDS)}</span>
+          ${state.shootout ? `<small aria-live="polite">点球 ${state.shootout.home} : ${state.shootout.away}${state.shootout.suddenDeath && !state.shootout.finished ? ' · 突然死亡' : ''}</small>${state.extraTimePlayed ? `<small>${kickDots('home') || '—'} ｜ ${kickDots('away') || '—'}</small>` : ''}` : ''}
+          <span class="score-clock">${phaseLabel} · <span ${isPesEngine(engine) ? 'data-pes-clock' : active.context.isLeague || active.preplayed ? 'data-league-clock' : ''}>${clockText(matchClock)}</span> / ${clockText(state.extraTimePlayed ? 120 * 60 : MATCH_DISPLAY_SECONDS)}</span>
         </div>
         <div class="score-team away"><div class="score-team-text"><b${active.context.homeAway === 'away' ? ' class="own-name"' : ''}>${esc(away.name)}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small></div>${crest({ name: away.name, color: kits.away }, 42)}</div>
       </div>
@@ -234,7 +236,7 @@ export function renderMatch(): string {
             ? `<span class="tag gold">计划：${esc(matchPlanLabel(mine.matchPlan))}${matchPlanPhaseName(mine.activePlanPhase) ? ` · ${esc(matchPlanPhaseName(mine.activePlanPhase))}` : ''}</span>`
             : ''}
         ${active.preplayed
-          ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，按现实时间直播整场（约 10 分钟）；${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，结束后统一公布比分和战报。</span>${onlineState.updateAvailable ? `<button type="button" class="btn small primary" data-action="reload-page">服务器已更新，点此刷新对齐直播</button>` : ''}`
+          ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，常规时间约 10 分钟${active.extendedLive ? '，加时及点球会延长直播' : ''}；${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，结束后统一公布比分和战报。</span>${onlineState.updateAvailable ? `<button type="button" class="btn small primary" data-action="reload-page">服务器已更新，点此刷新对齐直播</button>` : ''}`
           : active.context.isLeague
           ? `<span class="muted small">联赛按现实时间进行，不可暂停、加速或跳过。</span><button class="btn small ${ui.coachPanel ? 'active' : ''}" data-action="match-coach">${icon('coach', 13)}教练调整</button>`
           : `<span class="muted small steps">${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>

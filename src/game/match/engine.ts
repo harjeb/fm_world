@@ -115,7 +115,7 @@ export class MatchEngine {
   private playbackStepActive = false
   private playbackBeforeReset?: MatchPlaybackPose
 
-  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number }) {
+  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; extraTimeVersion?: 1 }) {
     const home = buildMatchTeam(options.home, 'home')
     const away = buildMatchTeam(options.away, 'away')
     this.decisionRng = derivedRng(options.seed, 'match-decision')
@@ -145,6 +145,7 @@ export class MatchEngine {
       offside: this.offside,
       ...(this.noInjuries ? { noInjuries: true } : {}),
       shootout: null,
+      ...(options.extraTimeVersion === 1 && options.knockout && this.rules === 'v2' ? { extraTimeVersion: 1 as const } : {}),
       ...(options.shootoutOffset ? { shootoutOffset: { ...options.shootoutOffset } } : {}),
       log: [],
       commentary: [],
@@ -270,7 +271,7 @@ export class MatchEngine {
       const from = this.state.pendingSetPiece
         ? { x: this.state.pendingSetPiece.x, y: this.state.pendingSetPiece.y }
         : oldOwner ? { x: oldOwner.x, y: oldOwner.y } : { x: oldBall.x, y: oldBall.y }
-      if (this.state.phase !== 'shootout' && this.state.clock < this.durationSeconds) {
+      if (this.state.phase !== 'shootout' && this.state.clock < this.atomicPlayEnd()) {
         this.applyAutoSubs()
         this.applyMatchPlans(false)
       }
@@ -1181,9 +1182,9 @@ export class MatchEngine {
     if (entry?.reason && decision.chosenQ < decision.bestQ - 0.05 && decision.choice.kind !== 'clear') {
       this.addFailure(carrier, 'misjudged', `${carrier.name} 在多个选择中选了一个风险收益更差的动作`)
     }
-    this.advanceClock(timing.total)
-    this.addPossessionTime(carrier.side, timing.total)
-    this.advancePlayerMinutes(timing.total)
+    const elapsed = this.advanceClock(timing.total)
+    this.addPossessionTime(carrier.side, elapsed)
+    this.advancePlayerMinutes(elapsed)
     return entry
   }
 
@@ -1423,7 +1424,7 @@ export class MatchEngine {
 
   private moveAll(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, requestedTime: number): void {
     // 终场前最后一步时钟会被截断：跑动时间跟着截断，别让人一步滑出十几米。
-    const time = Math.max(0, Math.min(requestedTime, this.durationSeconds - this.state.clock))
+    const time = Math.max(0, Math.min(requestedTime, this.atomicPlayEnd() - this.state.clock))
     const attacking = carrier.side
     const presser = this.pickPresser(opp, carrier)
     const marking = this.buildMarking(opp, team)
@@ -2244,10 +2245,9 @@ export class MatchEngine {
     chasers.sort((a, b) => a.dist - b.dist)
     const closest = chasers[0]
     const pace = Math.max(3.4, 5.4 + 3.2 * (this.eff(closest.player, 'speed') / 100) + 0.3 * (this.eff(closest.player, 'acceleration') / 100))
-    const time = Math.max(0.2, Math.min(clamp(closest.dist / pace, 1, 3.2), this.durationSeconds - this.state.clock))
+    const time = Math.max(0.2, Math.min(clamp(closest.dist / pace, 1, 3.2), this.atomicPlayEnd() - this.state.clock))
     for (const { player } of chasers) this.moveRunnerToward(player, ball.x, ball.y, time)
-    this.advanceClock(time)
-    this.advancePlayerMinutes(time)
+    this.advancePlayerMinutes(this.advanceClock(time))
     const winner = chasers
       .map(({ player }) => ({ player, dist: distance(player, ball) }))
       .filter(({ player, dist }) => dist <= this.reachOf(player))
@@ -2413,9 +2413,9 @@ export class MatchEngine {
       }
       time = this.legacyRules ? 10 : 6
     }
-    this.advanceClock(time)
-    this.addPossessionTime(sp.teamSide, time)
-    this.advancePlayerMinutes(time)
+    const elapsed = this.advanceClock(time)
+    this.addPossessionTime(sp.teamSide, elapsed)
+    this.advancePlayerMinutes(elapsed)
     if (this.state.pendingSetPiece) this.state.phase = 'setpiece'
     return entry
   }
@@ -2595,10 +2595,14 @@ export class MatchEngine {
     this.state.possession = teamSide
   }
 
+  private atomicPlayEnd(): number {
+    return this.state.extraTimeHalf ? this.durationSeconds * (1 + this.state.extraTimeHalf / 6) : this.durationSeconds
+  }
+
   private checkPeriod(): void {
     if (this.state.finished) return
     const halfLength = this.durationSeconds / 2
-    const periodEnd = this.state.half === 1 ? halfLength : this.durationSeconds
+    const periodEnd = this.state.half === 1 ? halfLength : this.atomicPlayEnd()
     if (this.state.pendingSetPiece?.type === 'penalty' && this.state.clock >= periodEnd) {
       this.state.clock = periodEnd
       return
@@ -2608,15 +2612,25 @@ export class MatchEngine {
       this.state.half = 2
       this.resetKickoffPositions('away')
       this.log('half', 'none', '上半场结束，双方交换半场。', {})
-    } else if (this.state.half === 2 && this.state.clock >= this.durationSeconds) {
-      if (needsShootout(this.knockout, this.state.score, this.state.shootoutOffset)) this.startShootout()
+    } else if (this.state.half === 2 && this.state.clock >= periodEnd) {
+      const tied = needsShootout(this.knockout, this.state.score, this.state.shootoutOffset)
+      if (this.state.extraTimeVersion === 1 && !this.state.extraTimePlayed && tied) {
+        this.state.extraTimePlayed = true
+        this.state.extraTimeHalf = 1
+        this.resetKickoffPositions('home')
+        this.log('half', 'none', '常规时间结束，进入加时赛。', {})
+      } else if (this.state.extraTimeHalf === 1) {
+        this.state.extraTimeHalf = 2
+        this.resetKickoffPositions('away')
+        this.log('half', 'none', '加时上半场结束。', {})
+      } else if (tied) this.startShootout()
       else this.finishMatch('全场结束。')
     }
   }
 
   private finishMatch(reason: string): void {
     if (this.state.finished) return
-    this.state.clock = this.durationSeconds
+    this.state.clock = this.atomicPlayEnd()
     this.state.half = 2
     this.state.finished = true
     this.state.phase = 'finished'
@@ -2629,7 +2643,7 @@ export class MatchEngine {
   private startShootout(): void {
     this.state.shootout = { home: 0, away: 0, attemptsHome: 0, attemptsAway: 0, current: 'home', suddenDeath: false, finished: false }
     this.state.phase = 'shootout'
-    this.log('info', 'none', this.state.shootoutOffset ? '两回合总比分战平，进入点球大战（不计客场进球）。' : '常规时间结束，双方战平，比赛进入点球大战。', {})
+    this.log('info', 'none', this.state.extraTimePlayed ? '加时赛结束，进入点球大战。' : this.state.shootoutOffset ? '两回合总比分战平，进入点球大战（不计客场进球）。' : '常规时间结束，双方战平，比赛进入点球大战。', {})
   }
 
   private advanceShootout(): void {
@@ -2664,8 +2678,10 @@ export class MatchEngine {
     if (state.finished) this.finishMatch('点球大战结束。')
   }
 
-  private advanceClock(seconds: number): void {
-    this.state.clock = Math.min(this.durationSeconds, this.state.clock + seconds)
+  private advanceClock(seconds: number): number {
+    const before = this.state.clock
+    this.state.clock = Math.min(this.atomicPlayEnd(), before + seconds)
+    return this.state.extraTimeHalf ? this.state.clock - before : seconds
   }
 
   private advancePlayerMinutes(seconds: number): void {
@@ -2675,7 +2691,7 @@ export class MatchEngine {
         if (player.onPitch) {
           player.stats.onMinute ??= Math.max(0, this.state.clock - seconds) / this.durationSeconds * 90
           player.stats.minutes += displayMinutes
-          player.stats.offMinute = Math.min(this.state.half === 1 ? 45 : 90, this.state.clock / this.durationSeconds * 90)
+          player.stats.offMinute = Math.min(this.state.extraTimeHalf ? 90 + this.state.extraTimeHalf * 15 : this.state.half === 1 ? 45 : 90, this.state.clock / this.durationSeconds * 90)
         }
       }
     }

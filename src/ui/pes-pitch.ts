@@ -10,7 +10,7 @@
  *
  * 这里不判定任何比赛结果；只读状态、画图、推进到“该播到的时刻”。
  */
-import { displayClock, LEAGUE_REALTIME_SECONDS } from '../game/match/time.ts'
+import { displayClock, EXTRA_TIME_FACTOR, LEAGUE_REALTIME_SECONDS } from '../game/match/time.ts'
 import { SHOUT_META, SHOUT_MOOD_META } from '../game/match/shouts.ts'
 import { convexHull } from '../game/match/visualization.ts'
 import type { MatchSide, MatchState } from '../game/match/types.ts'
@@ -464,7 +464,8 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
       || needChunk >= tr.meta.chunks.length - 1
       || tr.meta.recomputing
     )
-    if (nearEdge && now - tr.lastMetaFetchAt >= 2000) {
+    const refreshMs = active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2 ? 350 : 2000
+    if (nearEdge && now - tr.lastMetaFetchAt >= refreshMs) {
       requestTraceMeta(tr, now)
     }
   }
@@ -490,7 +491,7 @@ function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): 
     return
   }
 
-  const lag = targetClock - curTime
+  const lag = Math.min(targetClock, meta.allowedClock) - curTime
   if (lag > RESYNC_LAG) {
     const needChunk = chunkIndexForClock(meta, targetClock)
     if (tr.chunks.has(needChunk)) {
@@ -522,12 +523,11 @@ function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): 
     const t1 = traceFrameTime(tr.chunks, meta, nextF)
     if (t0 === null || t1 === null) break
 
-    const nextPhase = findRestartForFrame(meta.restarts, nextF)?.phase ?? 'play'
-    if (nextPhase === 'play' && t0 >= targetClock - 1e-4 && t1 > targetClock + 1e-4) {
+    if (t0 >= targetClock - 1e-4 && t1 > targetClock + 1e-4) {
       break
     }
     const toNext = nextF - cursor
-    if (nextPhase === 'play' && t1 > targetClock + 1e-4 && t1 > t0 + 1e-4) {
+    if (t1 > targetClock + 1e-4 && t1 > t0 + 1e-4) {
       const fracCap = Math.max(0, Math.min(1, (targetClock - t0) / (t1 - t0)))
       const maxCursor = f + fracCap
       cursor = Math.min(maxCursor, cursor + budget)
@@ -766,8 +766,8 @@ function chase(sim: PesEngine, dt: number, target: number, speed = 1): void {
   for (let index = 0; index < steps && !g.finished; index++) {
     // The clock stays capped while a pre-whistle shot finishes. Keep animating
     // that flight at the cap, but never advance into play beyond the wall clock.
-    const closingHalf = target >= m.time && m.time >= m.spec.HALF * m.half
-    if (m.phase === 'play' && m.time >= target && !closingHalf) break
+    const closingHalf = m.phase !== 'shootout' && target >= m.time && m.time >= m.periodEnd()
+    if ((m.phase === 'play' || m.phase === 'shootout') && m.time >= target && !closingHalf) break
     g.step()
   }
 }
@@ -775,6 +775,7 @@ function chase(sim: PesEngine, dt: number, target: number, speed = 1): void {
 function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
   switch (entry.type) {
     case 'goal': return { text: `⚽ ${entry.text}`, tone: 'goal' }
+    case 'penalty': return entry.shootoutKick ? { text: entry.text, tone: entry.shootoutKick.goal ? 'goal' : 'whistle' } : null
     case 'foul': return entry.card ? { text: entry.text, tone: entry.card === 'yellow' ? 'yellow' : 'red' } : null
     case 'shout': {
       const label = entry.shout ? SHOUT_META[entry.shout.kind]?.label : '喊话'
@@ -789,7 +790,7 @@ function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
 
 function applyLogEntryUi(entry: MatchLogEntry, now: number): void {
   const banner = bannerOf(entry)
-  if (banner) pv.banner = { ...banner, since: now, until: now + BANNER_MS }
+  if (banner) pv.banner = { ...banner, since: now, until: now + (entry.shootoutKick ? 850 : BANNER_MS) }
   if (entry.type === 'shout' && entry.shout?.reactions?.length) {
     for (const reaction of entry.shout.reactions) {
       const meta = SHOUT_MOOD_META[reaction.mood]
@@ -920,8 +921,8 @@ interface RenderScene {
   players: RenderPlayer[]
 }
 
-function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: TracePitchSpec | PitchSpec, s: number): void {
-  const X = (x: number) => w / 2 + x * s
+function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: TracePitchSpec | PitchSpec, s: number, centerX = 0): void {
+  const X = (x: number) => w / 2 + (x - centerX) * s
   const Y = (y: number) => h / 2 + y * s
   const grass = ctx.createLinearGradient(0, 0, 0, h)
   grass.addColorStop(0, '#15502f')
@@ -1158,22 +1159,25 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const w = canvas.width
   const h = canvas.height
   const pad = 30
-  const s = Math.min((w - pad * 2) / P.L, (h - pad * 2) / P.W)
-  // 下半场两队换边；画面里主队始终从左往右攻，和比赛里的坐标换算（settle.ts 的 toGame）一致
-  const flip = scene.flip
-  const X = (x: number) => w / 2 + (flip ? -x : x) * s
+  const shootout = scene.phase === 'shootout'
+  const s = shootout ? Math.min((w - pad * 2) / 28, (h - pad * 2) / 18) : Math.min((w - pad * 2) / P.L, (h - pad * 2) / P.W)
+  const centerX = shootout ? P.HL - 6 : 0
+  // 常规画面让主队始终从左往右；点球大战双方在同一端罚球，切到固定的近景。
+  const flip = !shootout && scene.flip
+  const X = (x: number) => w / 2 + ((flip ? -x : x) - centerX) * s
   const Y = (y: number) => h / 2 + (flip ? -y : y) * s
   const unit = canvas.clientWidth > 0 ? w / canvas.clientWidth : 1
-  const showNames = canvas.clientWidth >= 520
+  const showNames = shootout || canvas.clientWidth >= 520
 
-  const groundKey = `${w}x${h}|${P.L}x${P.W}`
+  const groundKey = `${w}x${h}|${P.L}x${P.W}|${centerX}`
   if (!pv.ground || pv.groundKey !== groundKey) {
     pv.ground = document.createElement('canvas')
     pv.ground.width = w
     pv.ground.height = h
     const layer = pv.ground.getContext('2d')
-    if (layer) drawGround(layer, w, h, P, s)
+    if (layer) drawGround(layer, w, h, P, s, centerX)
     pv.groundKey = groundKey
+    pv.trail = []
   }
   ctx.drawImage(pv.ground, 0, 0)
 
@@ -1198,7 +1202,7 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
     ctx.fillText(label, rx, ry - 20 * unit)
   }
 
-  if (ui.pitchView === 'tracking') {
+  if (!shootout && ui.pitchView === 'tracking') {
     // 战术轨迹：阵型包络 + 速度箭头，只解释已经算好的跑位
     for (const ti of [0, 1] as const) {
       const color = ti === 0 ? pv.kits.home : pv.kits.away
@@ -1390,7 +1394,7 @@ function frame(now: number): void {
       if (clock) clock.textContent = clockText(displayClock(sampled.time, trace.meta.durationSeconds))
       if (hooks) {
         const cp = findCheckpointForFrame(trace.meta.checkpoints, sampled.frame)
-        const scoreKey = cp ? `${cp.score.home}:${cp.score.away}` : pv.scoreKey
+        const scoreKey = cp ? `${cp.score.home}:${cp.score.away}:${cp.half}:${cp.extraTimePlayed ?? ''}:${cp.clock >= trace.meta.durationSeconds * 7 / 6}:${cp.shootout?.attemptsHome ?? ''}:${cp.shootout?.attemptsAway ?? ''}:${cp.finished}` : pv.scoreKey
         const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
         pv.scoreKey = scoreKey
         if (scoreChanged || (grew && now - pv.refreshAt > 600) || (now - pv.refreshAt > 2500)) {
@@ -1423,9 +1427,10 @@ function frame(now: number): void {
 
   const clock = document.querySelector<HTMLElement>('[data-pes-clock]')
   if (clock) clock.textContent = clockText(displayClock(sim.game.match.time, sim.state.durationSeconds))
+  const state = sim.state
+  const scoreKey = `${state.score.home}:${state.score.away}:${state.half}:${state.extraTimePlayed ?? ''}:${state.clock >= state.durationSeconds * 7 / 6}:${state.shootout?.attemptsHome ?? ''}:${state.shootout?.attemptsAway ?? ''}:${state.finished}`
 
   if (!isLeague && hooks) {
-    const scoreKey = `${sim.state.score.home}:${sim.state.score.away}`
     const changed = grew || scoreKey !== pv.scoreKey
     pv.scoreKey = scoreKey
     if (!pv.saveAt) pv.saveAt = now
@@ -1446,7 +1451,6 @@ function frame(now: number): void {
       hooks.refresh()
     }
   } else if (isLeague && hooks) {
-    const scoreKey = `${sim.state.score.home}:${sim.state.score.away}`
     const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
     pv.scoreKey = scoreKey
     if (scoreChanged || (grew && now - pv.refreshAt > 600)) {

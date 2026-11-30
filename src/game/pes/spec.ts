@@ -319,10 +319,10 @@ export interface PesRestart {
   y: number
 }
 
-export type PesPhase = 'kickoff' | 'restart' | 'play' | 'half' | 'end'
+export type PesPhase = 'kickoff' | 'restart' | 'play' | 'half' | 'shootout' | 'end'
 
 export type PesEventType =
-  | 'shot' | 'block' | 'goal' | 'save' | 'foul' | 'tackle' | 'offside' | RestartType | 'half' | 'end'
+  | 'shot' | 'block' | 'goal' | 'save' | 'foul' | 'tackle' | 'offside' | RestartType | 'half' | 'extraHalf' | 'end'
   /** 传球出脚（结果在 meta.result） */
   | 'pass'
   /** 近身对抗没有断球（过人成功 / 球滚向一旁） */
@@ -416,6 +416,8 @@ export interface PesMatchSnapshot {
   rng: RngState
   time: number
   half: 1 | 2
+  /** 新规则淘汰赛进入加时后的半场；旧快照不包含此字段。 */
+  extraPeriod?: 1 | 2
   phase: PesPhase
   /** 本次开球的球队，没有为 -1 */
   kickoffTi: TeamIndex | -1

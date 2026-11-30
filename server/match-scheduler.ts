@@ -16,7 +16,7 @@ import { repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rot
 import { aiMatchLineup } from '../src/game/match/setup.ts'
 import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
 import { MatchQueue } from './match-queue.ts'
-import { emptyMatchBook, matchJobId, seasonCupJobId, type LockedTeam, type MatchBook, type MatchJob, type MatchJobResult } from './match-job.ts'
+import { emptyMatchBook, matchJobId, matchPublicationAt, seasonCupJobId, type LockedTeam, type MatchBook, type MatchJob, type MatchJobResult } from './match-job.ts'
 
 export type ScheduledWorld = {
   seed: number
@@ -214,6 +214,7 @@ export class MatchScheduler {
             fixtureId: fixture.id,
             ...(fixture.stage ? { stage: fixture.stage } : {}),
             ...(fixture.leg ? { leg: fixture.leg } : {}),
+            ...(fixture.stage !== 'group' && fixture.leg !== 1 ? { extraTimeVersion: 1 as const } : {}),
             ...(fixture.aggregateOffset ? { aggregateOffset: { ...fixture.aggregateOffset } } : {}),
           },
           kickoffAt: round.kickoffAt, lockedAt: round.kickoffAt - LINEUP_LOCK_MS,
@@ -253,7 +254,11 @@ export class MatchScheduler {
         const round = cup.rounds[index]
         return round ? [{ cup, round }] : []
       })
-      if (scheduled.some(({ round }) => round.fixtures.some(fixture => !fixture.played && !this.queue.publishReady(seasonCupJobId(world.seasonIndex, fixture.cupId, fixture.id))))) break
+      if (scheduled.some(({ round }) => round.fixtures.some(fixture => {
+        if (fixture.played) return false
+        const id = seasonCupJobId(world.seasonIndex, fixture.cupId, fixture.id)
+        return !this.queue.publishReady(id) || (this.queue.entries.get(id)?.publishAt ?? 0) > now
+      }))) break
       const ready: { fixture: SeasonCupFixture; job: MatchJob; result: MatchJobResult; winner?: string }[] = []
       for (const { round } of scheduled) for (const fixture of round.fixtures) {
         if (fixture.played) continue
@@ -270,6 +275,8 @@ export class MatchScheduler {
           ready.push({ fixture, job: input, result, winner: homeWins ? fixture.homeId : fixture.awayId })
         }
       }
+      // Also check the persisted result, including after a crash between writing it and the queue index.
+      if (ready.some(({ job, result }) => matchPublicationAt(job, result.record) > now)) break
       for (const { fixture, job, result, winner } of ready) {
         this.applyEffects(job, result)
         Object.assign(fixture, { played: true, score: { ...result.record.score }, ...(result.record.shootout ? { shootout: { ...result.record.shootout } } : {}), ...(winner ? { winnerId: winner } : {}), matchId: job.id, scorers: result.fixture.scorers ?? [], assisters: result.fixture.assisters ?? [], playerStats: seasonCupPlayerStats(result.record) })
