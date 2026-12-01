@@ -1,5 +1,7 @@
 import { economyOf } from './economy.ts'
 import { ensureBoard } from './board.ts'
+import { recalibrateRenewedContractWages } from './wages.ts'
+import { YOUTH_WAGE } from './youth.ts'
 import type { GameState } from './types.ts'
 
 /** 董事会等问题的一次性资金补偿活动标识与数值配置（全体既有教练账号各发放一次）。 */
@@ -67,4 +69,22 @@ export function grantLiveMatchBugCompensation(game: GameState, accountCreatedAt:
   economy.balance += LIVE_MATCH_BUG_COMPENSATION_MONEY
   ledger[LIVE_MATCH_BUG_COMPENSATION_ID] = at
   return LIVE_MATCH_BUG_COMPENSATION_MONEY
+}
+
+/** 2026-12-01 续约工资公式校准的一次性存量回调（对已按旧版高额线性 CA 加成提前续约的合同只降不升）。 */
+export const RENEWAL_WAGE_RECALIBRATION_ID = 'renewal-wage-recalibration-20261201'
+
+export function markRenewalWageRecalibrationProcessed(game: GameState, at: number): boolean {
+  const achievements = (game.achievements ??= { version: 1, claimed: {} })
+  const ledger = (achievements.compensations ??= {})
+  if (Object.hasOwn(ledger, RENEWAL_WAGE_RECALIBRATION_ID)) return false
+  ledger[RENEWAL_WAGE_RECALIBRATION_ID] = at
+  return true
+}
+
+/** 对既有账号中曾按旧公式续约的合同做一次只降不升的工资回调，并在成就补偿账本中记账确保幂等。 */
+export function recalibrateLegacyRenewalWages(game: GameState, at: number): { processed: boolean; adjusted: number } {
+  if (!markRenewalWageRecalibrationProcessed(game, at)) return { processed: false, adjusted: 0 }
+  const adjusted = recalibrateRenewedContractWages(game, YOUTH_WAGE)
+  return { processed: true, adjusted }
 }

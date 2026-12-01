@@ -21,11 +21,21 @@ export const RENEWAL_WAGE_CAP = 45_000
 export const STAR_WAGE_MULTIPLIER = 1.8
 export const STAR_WAGE_FLOOR = 4_000
 
+/** 青训出身球员首次续约（从青训合同转首份职业长约）的母队折扣。 */
+export const YOUTH_FIRST_RENEWAL_DISCOUNT = 0.75
+
+/** 续约成长定价（按 1500 CA 尺度校准：与 fairWage 比例联动 + 封顶固定补贴，避免低薪阵容因线性 CA 加成崩盘）。 */
+const RENEWAL_GROWTH_RATE_PER_1000_CA = 0.50
+const RENEWAL_GROWTH_MAX_RATE = 0.55
+const RENEWAL_GROWTH_FLAT_PER_CA = 0.65
+const RENEWAL_GROWTH_FLAT_CAP = 700
+
 /** 球员续约可接受的新合同年限区间（从当前赛季起算）。 */
 export const CONTRACT_RENEWAL_MIN_YEARS = 3
 export const CONTRACT_RENEWAL_MAX_YEARS = 5
 
 const roundWage = (value: number): number => Math.max(500, Math.round(value / 50) * 50)
+const renewalAgeFactor = (age: number): number => (age >= 32 ? 0.5 : age >= 30 ? 0.75 : 1)
 
 export function wageForPlayer(player: Player): number {
   if (isTsubasaPlayer(player)) return TSUBASA_WAGE
@@ -56,6 +66,8 @@ export type ContractRenewalPreview = {
   validYears: boolean
   /** 是否属于提前续约（当前合同仍剩余 2 季及以上）。 */
   isEarlyRenewal: boolean
+  /** 是否享受青训球员首次续约（母队 75 折）优惠。 */
+  isYouthFirstRenewal: boolean
   currentSeason: number
   currentExpires: number
   remainingSeasons: number
@@ -82,6 +94,8 @@ export type ContractRenewalPreview = {
  * 计算球员续约 / 提前续约的条件与涨薪诉求（仿 FM）：
  * - 新合同固定为 3–5 年（从当前赛季起算），必须晚于现有到期赛季；
  * - 剩余 2 季及以上时视为「提前续约」，球员额外索要少量提前锁定溢价；
+ * - 培养成长溢价按原始身价档位（fairWage）比例叠加并设固定托底上限，避免 1500 CA 体系下低薪阵容暴涨；
+ * - 30 岁及以上逐步收窄涨薪系数；青训出身球员首次续约享母队 75 折优惠；
  * - 每次续约均在当前工资与成长后身价定位之间取高值，确保历次续约持续涨薪（封顶 RENEWAL_WAGE_CAP）。
  */
 export function previewContractRenewal(
@@ -121,18 +135,23 @@ export function previewContractRenewal(
   const baseCa = caOf(baseAttrs, basePositions.GK > 0)
   const curCa = caOf(player.attrs, isGk)
   const caGain = Math.max(0, curCa - baseCa)
-  const growthBonus = Math.round((caGain * 4.5) / 50) * 50
-  const marketFairWage = tsubasa ? TSUBASA_WAGE : Math.min(RENEWAL_WAGE_CAP, fairWage + growthBonus)
+  const ageFactor = renewalAgeFactor(player.age ?? 24)
+  const growthMul = 1 + Math.min(RENEWAL_GROWTH_MAX_RATE, (caGain / 1000) * RENEWAL_GROWTH_RATE_PER_1000_CA) * ageFactor
+  const growthFlat = Math.round((Math.min(RENEWAL_GROWTH_FLAT_CAP, caGain * RENEWAL_GROWTH_FLAT_PER_CA) * ageFactor) / 50) * 50
+  const isYouthFirstRenewal = !tsubasa && Boolean(player.youthOrigin) && (player.contract?.renewals ?? 0) === 0
+  const rawMarketFair = roundWage(fairWage * growthMul + growthFlat)
+  const discountedMarketFair = isYouthFirstRenewal ? roundWage(rawMarketFair * YOUTH_FIRST_RENEWAL_DISCOUNT) : rawMarketFair
+  const marketFairWage = tsubasa ? TSUBASA_WAGE : Math.min(RENEWAL_WAGE_CAP, discountedMarketFair)
 
   const rawCurrentWage = player.contract?.wage ?? 0
   const currentWage = rawCurrentWage <= RENEWAL_WAGE_CAP ? rawCurrentWage : fairWage
-  const yearPremium = (effectiveYears - CONTRACT_RENEWAL_MIN_YEARS) * 0.04
-  const earlyPremium = isEarlyRenewal ? 0.05 : 0
-  const growthRate = caGain >= 150 ? 0.08 : caGain >= 50 ? 0.04 : 0
-  const raiseRate = 0.20 + growthRate + yearPremium + earlyPremium
-  const minRaise = currentWage + Math.max(200, Math.round((currentWage * 0.15) / 50) * 50)
+  const yearPremium = (effectiveYears - CONTRACT_RENEWAL_MIN_YEARS) * 0.025
+  const earlyPremium = isEarlyRenewal ? 0.04 : 0
+  const growthRate = caGain >= 500 ? 0.03 : 0
+  const raiseRate = (0.15 + growthRate + yearPremium + earlyPremium) * ageFactor
+  const minRaise = currentWage + Math.max(100, Math.round((currentWage * 0.10 * ageFactor) / 50) * 50)
   const raisedFromCurrent = roundWage(currentWage * (1 + raiseRate))
-  const targetFromFair = roundWage(marketFairWage * (1.10 + yearPremium + earlyPremium))
+  const targetFromFair = roundWage(marketFairWage * (1.08 + yearPremium + earlyPremium))
   const demandedWage = tsubasa ? TSUBASA_WAGE : Math.min(RENEWAL_WAGE_CAP, Math.max(minRaise, raisedFromCurrent, targetFromFair))
   const raiseAmount = Math.max(0, demandedWage - currentWage)
   const raisePct = currentWage > 0 ? Math.round((raiseAmount / currentWage) * 100) : 0
@@ -148,6 +167,7 @@ export function previewContractRenewal(
     canRenew,
     validYears,
     isEarlyRenewal,
+    isYouthFirstRenewal,
     currentSeason,
     currentExpires,
     remainingSeasons,
@@ -165,6 +185,50 @@ export function previewContractRenewal(
     raisePct,
     reason,
   }
+}
+
+/**
+ * 一次性存量续约回调：对曾按旧版线性 CA 加成（caGain * 4.5）续约过的球员，
+ * 从其初始合理薪资按新公式重算同次数续约后的目标工资，只降不升。返回实际下调工资的球员数。
+ */
+export function recalibrateRenewedContractWages(
+  game: Pick<GameState, 'roster' | 'season' | 'world'>,
+  youthBaseWage = 100,
+): number {
+  const currentSeason = game.world?.seasonIndex ?? game.season.index
+  let adjusted = 0
+  for (const player of game.roster) {
+    const contract = player?.contract
+    if (!contract || contract.clubId !== 'player') continue
+    if (isTsubasaPlayer(player)) continue
+    const renewals = contract.renewals ?? 0
+    if (!Number.isFinite(renewals) || renewals <= 0) continue
+
+    const count = Math.min(5, Math.max(1, Math.floor(renewals)))
+    const impliedYears = Math.min(
+      CONTRACT_RENEWAL_MAX_YEARS,
+      Math.max(CONTRACT_RENEWAL_MIN_YEARS, (contract.expiresSeason ?? currentSeason + CONTRACT_RENEWAL_MAX_YEARS) - currentSeason),
+    )
+    const simRemaining = impliedYears > CONTRACT_RENEWAL_MIN_YEARS ? 2 : 0
+    let simulatedWage = player.youthOrigin ? youthBaseWage : wageForPlayer(player)
+    for (let step = 0; step < count; step++) {
+      const probe: Player = {
+        ...player,
+        contract: {
+          clubId: 'player',
+          wage: simulatedWage,
+          expiresSeason: currentSeason + simRemaining,
+          renewals: step,
+        },
+      }
+      simulatedWage = previewContractRenewal(game, probe, impliedYears).demandedWage
+    }
+    if (simulatedWage < contract.wage) {
+      contract.wage = simulatedWage
+      adjusted++
+    }
+  }
+  return adjusted
 }
 
 /**

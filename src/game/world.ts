@@ -1401,8 +1401,10 @@ export {
   STAR_WAGE_FLOOR,
   STAR_WAGE_MULTIPLIER,
   WAGE_CAP,
+  YOUTH_FIRST_RENEWAL_DISCOUNT,
   preferredRenewalYears,
   previewContractRenewal,
+  recalibrateRenewedContractWages,
   repairInflatedContractWages,
   wageForPlayer,
   worldWageBill,
@@ -2093,12 +2095,34 @@ function refillClubStars(world: WorldState, game: GameState, protectedClubs: Rea
 function expireContracts(game: GameState): void {
   if (!game.world) return
   const index = game.world.seasonIndex
+  const isExpiring = (player: Player): boolean => {
+    if (player.youthOrigin && player.youthOrigin.promotedAt === undefined) return false
+    return Boolean(player.contract && player.contract.clubId === 'player' && player.contract.expiresSeason <= index)
+  }
+  const keptNonExpiring = game.roster.filter((player) => !isExpiring(player))
+  const expiringCandidates = game.roster.filter(isExpiring)
+  const protectedIds = new Set<string>()
+  const needProtect = Math.max(0, MIN_SQUAD - keptNonExpiring.length)
+  if (needProtect > 0 && expiringCandidates.length > 0) {
+    // 集中到期触发保底 18 人时，优先保住最强主力（若未到期阵容里无门将，先保住最强门将 1 名）。
+    const byStrength = [...expiringCandidates].sort(
+      (a, b) => caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0),
+    )
+    const hasKeptGk = keptNonExpiring.some((player) => player.positions.GK > 0)
+    if (!hasKeptGk) {
+      const topGk = byStrength.find((player) => player.positions.GK > 0)
+      if (topGk) protectedIds.add(topGk.id)
+    }
+    for (const player of byStrength) {
+      if (protectedIds.size >= needProtect) break
+      protectedIds.add(player.id)
+    }
+  }
   const expired: Player[] = []
   game.roster = game.roster.filter((player) => {
-    if (player.youthOrigin && player.youthOrigin.promotedAt === undefined) return true
-    if (!player.contract || player.contract.clubId !== 'player' || player.contract.expiresSeason > index) return true
-    if (game.roster.length <= MIN_SQUAD) {
-      player.contract.expiresSeason = index + 2
+    if (!isExpiring(player)) return true
+    if (protectedIds.has(player.id)) {
+      player.contract!.expiresSeason = index + 2
       return true
     }
     player.contract = undefined

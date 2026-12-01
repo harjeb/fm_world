@@ -101,6 +101,8 @@ import {
   grantLiveMatchBugCompensation,
   markBoardTrustRecoveryProcessed,
   markLiveMatchBugCompensationProcessed,
+  markRenewalWageRecalibrationProcessed,
+  recalibrateLegacyRenewalWages,
   restoreBoardTrustAfterBug,
 } from '../src/game/compensation.ts'
 import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
@@ -589,9 +591,27 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const keeperChanged = account.game ? upgradeStarTraits(account.game) : false
     const wageFixed = account.game ? repairInflatedContractWages(account.game.roster) : false
     const peakBaseFixed = account.game ? repairPeakRewardBaseAttrs(account.game.roster) : false
-    if (posChanged || keeperChanged || wageFixed || peakBaseFixed) {
+    const hasRenewedContracts = Boolean(account.game?.roster.some((player) => (player.contract?.renewals ?? 0) > 0))
+    const renewalRecal = account.game && hasRenewedContracts
+      ? recalibrateLegacyRenewalWages(account.game, now())
+      : { processed: false, adjusted: 0 }
+    if (renewalRecal.adjusted > 0 && account.game) {
+      const clubId = ownedClubId(account)
+      const sharedTeam = clubId ? sharedWorld.teams?.[clubId] : undefined
+      if (sharedTeam) {
+        const wageById = new Map(account.game.roster.map((player) => [player.id, player.contract?.wage]))
+        for (const player of sharedTeam.players) {
+          const nextWage = wageById.get(player.id)
+          if (nextWage !== undefined && player.contract) player.contract.wage = nextWage
+        }
+      }
+    }
+    if (posChanged || keeperChanged || wageFixed || peakBaseFixed || renewalRecal.adjusted > 0) {
       account.revision++
       account.lastUserRevision = account.revision
+      persistAccount(account)
+    } else if (renewalRecal.processed) {
+      account.revision++
       persistAccount(account)
     }
   }
@@ -3295,6 +3315,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           + grantLiveMatchBugCompensation(account.game, account.createdAt, now())
       const boardMultiplierWaived = !isVacantSeat(account.id) && waiveBoardBudgetMultiplierPenalty(account.game)
       const boardTrustProcessed = !isVacantSeat(account.id) && restoreBoardTrustAfterBug(account.game, now())
+      const renewalWageRecal = isVacantSeat(account.id)
+        ? { processed: false, adjusted: 0 }
+        : recalibrateLegacyRenewalWages(account.game, now())
       const needLegacyPlayerMigration = needsMigration && (
         account.game.namesVersion !== NAMES_VERSION
         || account.game.traitsVersion !== TRAITS_VERSION
@@ -3337,6 +3360,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || compensationMoney > 0
         || boardMultiplierWaived
         || boardTrustProcessed
+        || renewalWageRecal.processed
         || youthChanged
         || seasonShopAwarded
         || boardLocked
@@ -3381,7 +3405,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         account.revision++
         if (youthChanged) markYouthChanged(account)
         // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
-        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed) account.lastUserRevision = account.revision
+        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0) account.lastUserRevision = account.revision
         // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
         // 否则这些服务端变化会把玩家的下一次保存判成冲突。
         account.updatedAt = now()
@@ -4211,6 +4235,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 新注册或接手空缺球队的教练不参与既有历史问题的一次性补偿。
       markBoardTrustRecoveryProcessed(account.game, account.createdAt)
       markLiveMatchBugCompensationProcessed(account.game, account.createdAt)
+      markRenewalWageRecalibrationProcessed(account.game, account.createdAt)
       accountYouthRevision.set(account, account.revision)
       const initialTeam = sharedWorld.teams?.[club.id]
       if (initialTeam && !previous) {

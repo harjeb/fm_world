@@ -18,6 +18,7 @@ import { ensureCards } from './cards.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeStarTraits } from './names.ts'
 import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncUnlockedAchievements } from './achievements.ts'
+import { recalibrateLegacyRenewalWages } from './compensation.ts'
 import { pruneChemistry } from './chemistry.ts'
 import { migratePositionProfiles } from './position-profile-migration.ts'
 import { repairPeakRewardBaseAttrs } from './peak-reward.ts'
@@ -201,10 +202,11 @@ export function loadGame(): GameState | null {
     const pveAdded = ensurePve(parsed)
     const achievementsAdded = ensureAchievements(parsed).changed
     const wagesRepaired = repairInflatedContractWages(parsed.roster)
+    const renewalWagesRecalibrated = recalibrateLegacyRenewalWages(parsed, Date.now()).processed
     const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster)
     parsed.ui = parsed.ui ?? { screen: 'home' }
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
-    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || wagesRepaired || peakBaseRepaired) saveGame(parsed)
+    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired) saveGame(parsed)
     return parsed
   } catch {
     return null

@@ -12,10 +12,13 @@ import {
   LIVE_MATCH_BUG_COMPENSATION_CUTOFF,
   LIVE_MATCH_BUG_COMPENSATION_ID,
   LIVE_MATCH_BUG_COMPENSATION_MONEY,
+  RENEWAL_WAGE_RECALIBRATION_ID,
   grantBoardBugCompensation,
   grantLiveMatchBugCompensation,
   restoreBoardTrustAfterBug,
 } from '../src/game/compensation.ts'
+import { ALL_ATTRIBUTES } from '../src/game/types.ts'
+import { attrStorage } from '../src/game/scale.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { ensureAchievements } from '../src/game/achievements.ts'
 import { createInitialGame } from '../src/game/state.ts'
@@ -210,6 +213,71 @@ describe('董事会等问题一次性补偿 100 万', () => {
     const relogin3 = await req(third.base, '/api/login', { body: { username: 'existing_coach', password: 'password1' } })
     const after3 = await req(third.base, '/api/game', { token: relogin3.body.token as string })
     expect(after3.body.game.economy.balance).toBe(baseBalance + LIVE_MATCH_BUG_COMPENSATION_MONEY)
+    third.app.close()
+  }, 60_000)
+
+  it('2026-12-01 旧版续约工资一次性回调：启动即下调已按旧公式提前续约的高薪并拦截旧端覆盖，新注册账号自动跳过', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-renewal-recal-test-'))
+    dirs.push(dir)
+    const clock = Date.UTC(2026, 11, 1, 12, 0, 0)
+    const open = async () => {
+      const app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock, memoryPressure: () => false })
+      servers.push(app)
+      await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+      return { app, base: `http://127.0.0.1:${(app.server.address() as AddressInfo).port}` }
+    }
+    const req = async (base: string, pathname: string, init: { body?: object; token?: string; method?: string } = {}) => {
+      const res = await fetch(base + pathname, {
+        method: init.method ?? (init.body ? 'POST' : 'GET'),
+        headers: { 'Content-Type': 'application/json', ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}) },
+        body: init.body && JSON.stringify(init.body),
+      })
+      return { status: res.status, body: (await res.json()) as Record<string, any> }
+    }
+
+    const first = await open()
+    const reg = await req(first.base, '/api/register', { body: { username: 'renewal_legacy', password: 'password1' } })
+    expect(reg.status).toBe(201)
+    const token = reg.body.token as string
+    const initial = await req(first.base, '/api/game', { token })
+    // 新注册账号默认已标记跳过旧公式回调
+    expect(initial.body.game.achievements.compensations[RENEWAL_WAGE_RECALIBRATION_ID]).toBe(clock)
+    const staleRevision = initial.body.revision as number
+    first.app.close()
+
+    // 模拟线上已按旧版线性 CA 公式提前续约高薪的老账号（未打回调标记）
+    const stored = readStoredAccounts(dir)
+    const oldGame = stored.accounts[0].game
+    delete oldGame.achievements!.compensations![RENEWAL_WAGE_RECALIBRATION_ID]
+    const target = oldGame.roster.find((p) => p.positions.GK === 0)!
+    target.baseAttrs = structuredClone(target.baseAttrs ?? target.attrs)
+    for (const key of ALL_ATTRIBUTES) target.attrs[key] = attrStorage(key, 85, false)
+    target.contract = { clubId: 'player', wage: 5_450, expiresSeason: (oldGame.season?.index ?? 1) + 5, renewals: 1 }
+    writeStoredAccounts(dir, stored)
+
+    // 重启后启动阶段即完成回调
+    const second = await open()
+    const relogin = await req(second.base, '/api/login', { body: { username: 'renewal_legacy', password: 'password1' } })
+    const after = await req(second.base, '/api/game', { token: relogin.body.token as string })
+    const updatedTarget = after.body.game.roster.find((p: any) => p.id === target.id)
+    expect(updatedTarget.contract.wage).toBeLessThan(5_450)
+    expect(updatedTarget.contract.wage).toBeGreaterThan(500)
+    expect(after.body.game.achievements.compensations[RENEWAL_WAGE_RECALIBRATION_ID]).toBe(clock)
+
+    // 旧客户端基于回调前的版本回传旧高薪必须被 409 拒绝
+    const stalePush = await req(second.base, '/api/game', {
+      method: 'PUT',
+      token: relogin.body.token as string,
+      body: { game: oldGame, baseRevision: staleRevision },
+    })
+    expect(stalePush.status).toBe(409)
+    second.app.close()
+
+    // 再次重启：幂等不再改动
+    const third = await open()
+    const relogin3 = await req(third.base, '/api/login', { body: { username: 'renewal_legacy', password: 'password1' } })
+    const after3 = await req(third.base, '/api/game', { token: relogin3.body.token as string })
+    expect(after3.body.game.roster.find((p: any) => p.id === target.id).contract.wage).toBe(updatedTarget.contract.wage)
     third.app.close()
   }, 60_000)
 })
