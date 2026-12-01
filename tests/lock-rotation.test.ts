@@ -12,7 +12,7 @@ import { personKey } from '../src/game/injury.ts'
 import { LINEUP_LOCK_MS } from '../src/game/season.ts'
 import { MatchQueue } from '../server/match-queue.ts'
 import { MatchScheduler } from '../server/match-scheduler.ts'
-import { computeMatchJob, emptyMatchBook, matchJobId, seasonCupJobId, type LockedTeam, type MatchJob } from '../server/match-job.ts'
+import { computeMatchJob, emptyMatchBook, matchJobId, seasonCupJobId, type LockedTeam } from '../server/match-job.ts'
 
 const dirs: string[] = [], queues: MatchQueue[] = []
 afterEach(() => {
@@ -39,7 +39,7 @@ function lockFirstFixture(prepare: (home: LockedTeam, away: LockedTeam) => void)
   const scheduler = new MatchScheduler(queue, { seed: 17, world, teams, matchBook: emptyMatchBook() }, teamFor, () => {})
   scheduler.refresh(kickoffAt - LINEUP_LOCK_MS)
   const id = matchJobId(world.seasonIndex, division.divisionId!, fixture)
-  const job = JSON.parse(fs.readFileSync(path.join(dir, `${id}.input.json`), 'utf8')) as MatchJob
+  const job = queue.readInput(id)
   return { job, fixture, locked }
 }
 
@@ -162,10 +162,10 @@ describe('教练球队的联机赛前轮换', () => {
     book.cupDiscipline = { community: { suspensions: { [f.bench[1].id]: { matches: 1, atRound: 1 } }, yellowCounts: {} } }
     const scheduler = new MatchScheduler(queue, { seed: 17, world, matchBook: book }, id => id === homeId ? home : away, () => {})
     scheduler.refresh(kickoffAt - LINEUP_LOCK_MS - 1)
-    const file = path.join(dir, `${seasonCupJobId(world.seasonIndex, 'community', fixture.id)}.input.json`)
-    expect(fs.existsSync(file)).toBe(false)
+    const id = seasonCupJobId(world.seasonIndex, 'community', fixture.id)
+    expect(queue.entries.has(id)).toBe(false)
     scheduler.refresh(kickoffAt - LINEUP_LOCK_MS)
-    const job = JSON.parse(fs.readFileSync(file, 'utf8')) as MatchJob
+    const job = queue.readInput(id)
     expect(startersOf(job.home.team)).toContain(f.bench[2].id)
     expect(job.home.team.lineup.bench).toContain(f.out.id)
     expect(job.home.suspended).toEqual([f.bench[1].id])
@@ -188,17 +188,16 @@ describe('教练球队的联机赛前轮换', () => {
     const teamFor = (id: string): LockedTeam => id === fixture.homeId ? home : { team: structuredClone(teams[id]), injuries: {}, suspended: [], medical: 1, ai: true }
     const scheduler = new MatchScheduler(queue, { seed: 17, world }, teamFor, () => {})
     const id = matchJobId(world.seasonIndex, world.divisions[0].divisionId!, fixture)
-    const file = path.join(dir, `${id}.input.json`)
     scheduler.refresh(kickoffAt - LINEUP_LOCK_MS - 1)
-    expect(fs.existsSync(file)).toBe(false)
+    expect(queue.entries.has(id)).toBe(false)
     scheduler.refresh(kickoffAt - LINEUP_LOCK_MS)
-    const first = fs.readFileSync(file, 'utf8')
+    const first = queue.readInput(id)
     home.team.lineup.starters.reverse()
     scheduler.refresh(kickoffAt - LINEUP_LOCK_MS + 1)
     queue.close()
     const recovered = new MatchQueue(dir, { intervalMs: 0 }); queues.push(recovered)
     new MatchScheduler(recovered, { seed: 17, world }, teamFor, () => {}).refresh(kickoffAt - LINEUP_LOCK_MS + 2)
-    expect(fs.readFileSync(file, 'utf8')).toBe(first)
+    expect(recovered.readInput(id)).toEqual(first)
   })
 })
 

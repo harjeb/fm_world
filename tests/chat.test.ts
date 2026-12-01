@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import os from 'node:os'
 import path from 'node:path'
 import { createServer } from 'node:http'
@@ -540,7 +541,7 @@ describe('全服聊天（纯函数与服务端）', () => {
     sseController.abort()
   })
 
-  it('最多保留最新 50 条消息，重启服务器后从 chat.json 恢复且支持 Agent API', async () => {
+  it('最多保留最新 50 条消息，重启服务器后从 SQLite 恢复且支持 Agent API', async () => {
     let clock = 1_700_000_000_000
     const first = await start(() => clock)
     const alice = await register(first.base, 'cap_coach')
@@ -562,10 +563,13 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(listBody.messages[0].text).toBe('消息 #6')
     expect(listBody.messages[49].text).toBe('消息 #55')
 
-    // 落盘文件也严格只有 50 条，不会无限增长
-    const stored = JSON.parse(fs.readFileSync(path.join(first.dir, 'chat.json'), 'utf8')) as ChatMessage[]
-    expect(stored).toHaveLength(CHAT_HISTORY_LIMIT)
-    expect(stored[0].text).toBe('消息 #6')
+    expect(fs.existsSync(path.join(first.dir, 'chat.json'))).toBe(false)
+    const db = new DatabaseSync(path.join(first.dir, 'accounts.sqlite'), { readOnly: true })
+    try {
+      const stored = db.prepare('SELECT message FROM chat_messages ORDER BY seq').all()
+      expect(stored).toHaveLength(CHAT_HISTORY_LIMIT)
+      expect(JSON.parse(String(stored[0].message)).text).toBe('消息 #6')
+    } finally { db.close() }
 
     // 生成 Agent 令牌，再关闭并原目录重启服务器，验证持久化与 Agent API
     const tokenRes = await fetch(`${first.base}/api/agent/token`, {

@@ -14,6 +14,8 @@ import {
 import { createAppServer } from '../server/app.ts'
 import { ensureAchievements } from '../src/game/achievements.ts'
 import { careerStats, seasonStats } from '../src/game/player-stats.ts'
+import { aggregatePerformance } from '../src/game/player-performance.ts'
+import { hasColdStats } from '../server/history-player-stats.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import type { GameState, MatchRecord, PlayerMatchStats } from '../src/game/types.ts'
 import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
@@ -263,7 +265,9 @@ describe('战报保留上限、playerStats 冷存储拆分与离线零写入', (
 
     // 6. 被裁减的 S1 战报立刻不可读，落盘后 SQLite 中也不含任何被裁减行
     expect(store.getMatchDetail(acc.id, 'm-s1-0')).toBeNull()
+    const beforePerformance = aggregatePerformance(acc.game, ownIds[0], 'career', 'all')
     await store.flush()
+    expect(hasColdStats(retainedLeague)).toBe(true)
     store.close()
 
     const db = new DatabaseSync(path.join(dir, ACCOUNT_DB_FILE))
@@ -276,6 +280,10 @@ describe('战报保留上限、playerStats 冷存储拆分与离线零写入', (
     db.prepare('INSERT INTO match_record_details (account_id, match_id, detail_json) VALUES (?, ?, ?)').run(acc.id, 'orphan-legacy-999', '{"commentary":[]}')
     const savedRow = db.prepare('SELECT game_json FROM accounts WHERE id = ?').get(acc.id) as { game_json: string }
     const savedGame = JSON.parse(savedRow.game_json) as GameState
+    expect(savedGame.matchHistory.every(r => r.playerStats.length === 0)).toBe(true)
+    const statsRef = db.prepare("SELECT hash FROM account_game_refs WHERE account_id=? AND slot='stats/matchHistory/0'").get(acc.id)!
+    const statsPart = db.prepare('SELECT json FROM account_game_parts WHERE hash=?').get(statsRef.hash)!
+    expect(JSON.parse(String(statsPart.json))).toHaveLength(ownIds.length)
     const legacyFriendly = savedGame.challengeHistory.find((r) => r.mode === 'friendly')!
     legacyFriendly.playerStats = makePlayerStats(ownIds, ['opp1', 'opp2', 'opp3'], 2, 1)
     db.prepare('UPDATE accounts SET game_json = ? WHERE id = ?').run(JSON.stringify(savedGame), acc.id)
@@ -292,6 +300,10 @@ describe('战报保留上限、playerStats 冷存储拆分与离线零写入', (
     const reloaded = new AccountStore(dir, 1000)
     stores.push(reloaded)
     const reloadedAcc = reloaded.accounts.find((item) => item.id === acc.id)!
+    expect(hasColdStats(reloadedAcc.game.matchHistory[0])).toBe(true)
+    expect(ownIds.map(id => seasonStats(reloadedAcc.game, id))).toEqual(beforeS4Stats)
+    expect(careerStats(reloadedAcc.game, ownIds[0])).toEqual(starCareer)
+    expect(aggregatePerformance(reloadedAcc.game, ownIds[0], 'career', 'all')).toEqual(beforePerformance)
     const migratedFriendly = reloadedAcc.game.challengeHistory.find((r) => r.id === legacyFriendly.id)!
     expect(migratedFriendly.playerStats).toEqual([])
     const rehydratedFriendly = hydrateMatchRecord(migratedFriendly, reloaded.getMatchDetail(acc.id, legacyFriendly.id))

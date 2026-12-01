@@ -141,7 +141,7 @@ describe('world_parts 分节编解码与哈希比较', () => {
 })
 
 describe('SQLite world_parts 集成、兼容与导出', () => {
-  it('普通玩家保存仅写本队脏分节（不写 cupOpening / 其他队 / freeStars / world.json），停服时自动导出 world.json', async () => {
+  it('普通玩家保存仅写本队脏分节（不写 cupOpening / 其他队 / freeStars / world.json），停服也不写 world.json，支持手动导出', async () => {
     const dir = makeDir()
     const { app, base } = await boot(dir)
     const regRes = await fetch(`${base}/api/register`, {
@@ -189,14 +189,9 @@ describe('SQLite world_parts 集成、兼容与导出', () => {
       db.close()
     }
 
-    // 优雅停服自动导出完整 world.json，且可由离线脚本再次只读导出并完全一致
     await app.shutdown()
     apps.pop()
-    const exportedFile = path.join(dir, 'world.json')
-    expect(fs.existsSync(exportedFile)).toBe(true)
-    const exportedJson = JSON.parse(fs.readFileSync(exportedFile, 'utf8')) as SharedWorld
-    expect(exportedJson.world.divisions.length).toBeGreaterThan(0)
-    expect(exportedJson.teams?.d2n_01?.lineup.bench[0]).toBeTruthy()
+    expect(fs.existsSync(path.join(dir, 'world.json'))).toBe(false)
 
     const cliOut = path.join(dir, 'world-cli-export.json')
     const cliStat = exportWorldJsonFromSqlite(dir, cliOut)

@@ -79,6 +79,7 @@ describe('SQLite 账号 HTTP 集成', () => {
     const first = await start()
     const alice = await register(first.base, 'legacy_coach')
     const { token: agentToken } = await (await fetch(`${first.base}/api/agent/token`, { method: 'POST', headers: auth(alice.token) })).json() as { token: string }
+    first.app.exportWorldJson() // 构造旧版 JSON 迁移输入；正常停服不再生成它
     await first.app.shutdown()
     const source = new AccountStore(first.dir)
     const accounts = JSON.stringify({ accounts: source.accounts })

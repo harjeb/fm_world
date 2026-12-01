@@ -3,6 +3,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import type { GameState } from '../src/game/types.ts'
+import { CHAT_HISTORY_LIMIT, isValidChatMessage, type ChatMessage } from '../src/game/chat.ts'
 import {
   extractAccountColdData,
   packAccountGame,
@@ -14,6 +15,9 @@ import {
 } from './account-parts.ts'
 import { prepareAccountParts, prepareColdDataWriters, prepareWorldPartsWriter } from './account-parts-sql.mjs'
 import type { WorldPartRow } from './world-parts.ts'
+import { HistoryPlayerStats, type StatsRef } from './history-player-stats.ts'
+
+function releaseCommittedStats(refs: StatsRef[]): void { for (const ref of refs) delete ref.pending }
 
 export type Account = {
   id: string
@@ -111,6 +115,7 @@ export class AccountStore {
   readonly accounts: Account[]
   readonly sessions: Record<string, string>
   private readonly db: DatabaseSync
+  private readonly historyStats: HistoryPlayerStats
   private readonly filename: string
   private readonly retired = new WeakSet<Account>()
   private readonly dirty = new Map<string, Account>()
@@ -136,6 +141,7 @@ export class AccountStore {
         PRAGMA synchronous=FULL;
         PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS chat_messages (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, message TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS accounts (
           id TEXT PRIMARY KEY,
           username TEXT NOT NULL,
@@ -194,7 +200,14 @@ export class AccountStore {
 
       const accountIds = this.db.prepare('SELECT id FROM accounts ORDER BY rowid').all().map((row) => row.id as string)
       const loadAccount = this.db.prepare('SELECT * FROM accounts WHERE id = ?')
-      const loadParts = this.db.prepare(`SELECT refs.slot, parts.hash, parts.json FROM account_game_refs refs
+      const loadStats = this.db.prepare('SELECT json FROM account_game_parts WHERE hash = ?')
+      this.historyStats = new HistoryPlayerStats(hash => {
+        const row = loadStats.get(hash)
+        if (typeof row?.json !== 'string') throw new Error('逐人统计快照缺失，请检查 SQLite 备份')
+        return row.json
+      })
+      // 冷统计只读引用；不能在 SQL 的结果集中把全部统计正文先读出来再丢弃。
+      const loadParts = this.db.prepare(`SELECT refs.slot, parts.hash, CASE WHEN ? AND refs.slot GLOB 'stats/*' THEN '' ELSE parts.json END AS json FROM account_game_refs refs
         JOIN account_game_parts parts ON refs.hash = parts.hash WHERE refs.account_id = ? ORDER BY refs.slot`)
       const loadMatchDetail = this.db.prepare('SELECT detail_json FROM match_record_details WHERE account_id = ? AND match_id = ?')
       const listMatchDetailIds = this.db.prepare('SELECT match_id FROM match_record_details WHERE account_id = ?')
@@ -211,9 +224,10 @@ export class AccountStore {
         const meta: UnpackAccountMeta = { hasUnsplitWorldParts: false }
         const game = unpackAccountGame(
           row.game_json as string,
-          loadParts.iterate(accountId) as Iterable<{ slot: string; hash: string; json: string }>,
+          loadParts.iterate(this.compactWrites ? 1 : 0, accountId) as Iterable<{ slot: string; hash: string; json: string }>,
           sharedPartPool,
           meta,
+          this.compactWrites ? this.historyStats : undefined,
         )
         const account: Account = {
           id: row.id as string,
@@ -248,9 +262,10 @@ export class AccountStore {
             if (!retainedIds.has(matchId)) prunedSet.add(matchId)
           }
           const prunedIds = [...prunedSet]
-          if (extracted.mutated || meta.hasUnsplitWorldParts || prunedIds.length > 0) {
-            const needRewriteAccount = extracted.mutated || meta.hasUnsplitWorldParts
-            const packed = needRewriteAccount ? packAccountGame(game, true) : null
+          const needRewriteAccount = extracted.mutated || meta.hasUnsplitWorldParts || meta.hasInlineHistoryStats
+          if (needRewriteAccount || prunedIds.length > 0) {
+            const committing: StatsRef[] = []
+            const packed = needRewriteAccount ? packAccountGame(game, true, this.historyStats, committing) : null
             // 顺手把刚拆出的 seasonCups / seasonCupHistory 纳入共享冻结池，确保本次启动立刻生效。
             if (packed && meta.hasUnsplitWorldParts && game.world) {
               for (const part of packed.parts) {
@@ -280,6 +295,7 @@ export class AccountStore {
               }
               saveColdData(account.id, extracted.matchDetails, extracted.seasonFixtures, prunedIds)
             })
+            releaseCommittedStats(committing)
           }
         }
         this.accounts.push(account)
@@ -290,6 +306,38 @@ export class AccountStore {
       this.db.close()
       throw error
     }
+  }
+
+  /** 旧聊天文件只导入一次；保留原件用于离线核对，后续以 SQLite 为准。 */
+  loadChat(dataDir: string): ChatMessage[] {
+    if (!this.db.prepare("SELECT 1 FROM metadata WHERE key='chat-imported'").get()) {
+      const file = path.join(dataDir, 'chat.json')
+      if (fs.existsSync(file)) {
+        const legacy: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+        if (!Array.isArray(legacy)) throw new Error('chat.json 不是聊天记录数组')
+        transaction(this.db, () => {
+          const insert = this.db.prepare('INSERT INTO chat_messages(id,message) VALUES (?,?)')
+          for (const msg of legacy.filter(isValidChatMessage).slice(-CHAT_HISTORY_LIMIT)) insert.run(msg.id, JSON.stringify(msg))
+          this.db.exec("INSERT INTO metadata VALUES ('chat-imported','1')")
+        })
+      }
+    }
+    return this.db.prepare('SELECT message FROM chat_messages ORDER BY seq').all().map(row => JSON.parse(String(row.message)) as ChatMessage)
+  }
+
+  appendChat(msg: ChatMessage): void {
+    transaction(this.db, () => {
+      this.db.prepare('INSERT INTO chat_messages(id,message) VALUES (?,?)').run(msg.id, JSON.stringify(msg))
+      this.db.prepare('DELETE FROM chat_messages WHERE seq <= (SELECT seq FROM chat_messages ORDER BY seq DESC LIMIT 1 OFFSET ?)').run(CHAT_HISTORY_LIMIT)
+      this.db.exec("INSERT OR IGNORE INTO metadata VALUES ('chat-imported','1')")
+    })
+  }
+
+  updateChat(messages: ChatMessage[]): void {
+    transaction(this.db, () => {
+      const update = this.db.prepare('UPDATE chat_messages SET message=? WHERE id=?')
+      for (const msg of messages) update.run(JSON.stringify(msg), msg.id)
+    })
   }
 
   private migrateLegacy(dataDir: string): void {
@@ -357,9 +405,9 @@ export class AccountStore {
     }
   }
 
-  private prepareWrite(account: Account): AccountWrite {
+  private prepareWrite(account: Account, committing: StatsRef[]): AccountWrite {
     this.stageColdData(account)
-    const { json, parts } = packAccountGame(account.game, this.compactWrites)
+    const { json, parts } = packAccountGame(account.game, this.compactWrites, this.historyStats, committing)
     const matchMap = this.pendingMatchDetails.get(account.id)
     const seasonMap = this.pendingSeasonFixtures.get(account.id)
     const prunedSet = this.pendingPrunedMatchIds.get(account.id)
@@ -455,7 +503,8 @@ export class AccountStore {
     this.flushSync() // 不允许在途 worker 的旧快照复活已删除的账号。
     const index = this.accounts.indexOf(previous)
     if (index < 0 || this.accounts.some(account => account.id === next.id)) throw new Error('球队归属已变化')
-    const write = this.prepareWrite(next)
+    const committing: StatsRef[] = []
+    const write = this.prepareWrite(next, committing)
     transaction(this.db, () => {
       this.db.prepare(ACCOUNT_SQL).run(...write.values)
       prepareAccountParts(this.db)(next.id, write.parts)
@@ -468,6 +517,7 @@ export class AccountStore {
       this.db.prepare('DELETE FROM accounts WHERE id=?').run(previous.id)
       this.db.prepare('INSERT INTO club_handovers (club_id, holder, initial_name) VALUES (?, ?, ?)').run(clubId, next.id, initialName)
     })
+    releaseCommittedStats(committing)
     this.dirty.delete(previous.id)
     this.pendingMatchDetails.delete(next.id)
     this.pendingPrunedMatchIds.delete(next.id)
@@ -711,7 +761,8 @@ export class AccountStore {
     // Session foreign keys may refer to accounts in a later batch: commit them last.
     const sessions = accounts.length === this.dirty.size ? new Map(this.dirtySessions) : new Map<string, string | null>()
     // 先序列化成功再清脏标记，异常不会吞掉待保存数据。
-    const values = accounts.map(account => this.prepareWrite(account))
+    const committing: StatsRef[] = []
+    const values = accounts.map(account => this.prepareWrite(account, committing))
     const batchMatchDetails = new Map<string, Map<string, string>>()
     const batchPrunedMatchIds = new Map<string, Set<string>>()
     const batchSeasonFixtures = new Map<string, Map<number, string>>()
@@ -739,7 +790,9 @@ export class AccountStore {
     }
     for (const token of sessions.keys()) this.dirtySessions.delete(token)
     const id = ++this.nextBatchId
-    const batch: Batch = { id, accounts, sessions, matchDetails: batchMatchDetails, prunedMatchIds: batchPrunedMatchIds, seasonFixtures: batchSeasonFixtures, status, done, complete }
+    const batch: Batch = { id, accounts, sessions, matchDetails: batchMatchDetails, prunedMatchIds: batchPrunedMatchIds, seasonFixtures: batchSeasonFixtures, status, done, complete,
+      onSettled: ok => { if (ok) releaseCommittedStats(committing) },
+    }
     this.inFlight = batch
     try { worker.postMessage({ id, accounts: values, sessions: [...sessions], status: status.buffer }) }
     catch (error) { this.workerFailed(worker, String(error)) }
@@ -791,13 +844,14 @@ export class AccountStore {
     const accounts = [...this.dirty.values()]
     const sessions = [...this.dirtySessions]
     if (!accounts.length && !sessions.length) return
+    const committing: StatsRef[] = []
     transaction(this.db, () => {
       const save = this.db.prepare(ACCOUNT_SQL)
       const saveParts = prepareAccountParts(this.db)
       const saveColdData = prepareColdDataWriters(this.db)
       // Serialize one save at a time, not the entire account database in memory.
       for (const account of accounts) {
-        const { id, values, parts, matchDetails, prunedMatchIds, seasonFixtures } = this.prepareWrite(account)
+        const { id, values, parts, matchDetails, prunedMatchIds, seasonFixtures } = this.prepareWrite(account, committing)
         save.run(...values)
         saveParts(id, parts)
         saveColdData(id, matchDetails, seasonFixtures, prunedMatchIds)
@@ -809,6 +863,7 @@ export class AccountStore {
         else set.run(token, id)
       }
     })
+    releaseCommittedStats(committing)
     this.dirty.clear()
     this.dirtySessions.clear()
     this.pendingMatchDetails.clear()

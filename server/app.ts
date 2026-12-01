@@ -146,7 +146,6 @@ import {
   buildChatSharedPerformance,
   buildChatSharedTactics,
   buildChatSharedYouth,
-  isValidChatMessage,
   normalizeChatText,
   parseChatShareRequest,
   sanitizeChatColor,
@@ -181,9 +180,9 @@ export type AppServerOptions = {
   compactAccountWrites?: boolean
   /** 上线初期回滚安全开关：开启后除 SQLite world_parts 外同步双写 world.json（默认关闭）。 */
   worldDualWrite?: boolean
-  /** 后台定期导出 world.json 的间隔（毫秒，默认 24 小时；0 表示仅停服导出）。 */
+  /** 后台定期导出 world.json 的间隔（毫秒，默认 0，不定时导出）。 */
   worldExportIntervalMs?: number
-  /** 优雅停服（shutdown）时是否导出 world.json（默认 true）。 */
+  /** 优雅停服（shutdown）时是否导出 world.json（默认 false）。 */
   exportWorldOnShutdown?: boolean
   now?: () => number
   /** 注册入口：open 谁都能注册；invite 需要邀请码；closed 只能登录。默认 open。 */
@@ -223,7 +222,6 @@ export type AppServer = {
 }
 
 const WORLD_FILE = 'world.json'
-const CHAT_FILE = 'chat.json'
 
 export function createAppServer(options: AppServerOptions = {}): AppServer {
   const dataDir = path.resolve(options.dataDir ?? 'data')
@@ -322,8 +320,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   const worldPath = path.join(dataDir, WORLD_FILE)
   const worldDualWrite = options.worldDualWrite === true
-  const worldExportIntervalMs = options.worldExportIntervalMs ?? 24 * 60 * 60_000
-  const exportWorldOnShutdown = options.exportWorldOnShutdown !== false
+  const worldExportIntervalMs = options.worldExportIntervalMs ?? 0
+  const exportWorldOnShutdown = options.exportWorldOnShutdown === true
   let committedWorldHashes = new Map<string, string>()
   let loadedWorld: Partial<SharedWorld> | null = null
   if (accountStore.hasWorldParts()) {
@@ -1016,11 +1014,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return state
   }
-  const chatPath = path.join(dataDir, CHAT_FILE)
-  const loadedChat = readJson<unknown>(chatPath, [])
-  const chatMessages: ChatMessage[] = Array.isArray(loadedChat)
-    ? loadedChat.filter(isValidChatMessage).slice(-CHAT_HISTORY_LIMIT)
-    : []
+  const chatMessages = accountStore.loadChat(dataDir)
   const accountClubName = (account: Account | undefined): string => normalizeChatText(account?.game?.clubName)
   // 旧记录只把已确认的 @用户名 改为队名，不把普通正文或伪造的 @ 变成提醒。
   const historicalChatClubs = new Map(chatMessages.map(message => [message.accountId, message.clubName]))
@@ -1055,7 +1049,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
   }
-  const persistChat = () => writeJson(chatPath, chatMessages)
+  const persistChat = () => accountStore.updateChat(chatMessages)
   const chatLastSentAt = new Map<string, number>()
   let chatSeq = 0
   const chatId = (at: number) => `${at.toString(36)}-${(++chatSeq).toString(36)}-${crypto.randomBytes(3).toString('hex')}`
@@ -1289,7 +1283,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const t = now()
       if (entry && entry.status !== 'published' && entry.status !== 'pruning' && t >= entry.kickoffAt && t < (entry.publishAt ?? entry.kickoffAt + LEAGUE_REALTIME_MS) + LIVE_GRACE_MS) {
         try {
-          const { input } = matchQueue.read(id)
+          const input = matchQueue.readInput(id)
           const coachIds = new Set<string>()
           if (input.home.coachId) coachIds.add(input.home.coachId)
           if (input.away.coachId) coachIds.add(input.away.coachId)
@@ -2371,11 +2365,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   function appendPublicChat(message: ChatMessage): void {
+    accountStore.appendChat(message)
     chatMessages.push(message)
     if (chatMessages.length > CHAT_HISTORY_LIMIT) {
       chatMessages.splice(0, chatMessages.length - CHAT_HISTORY_LIMIT)
     }
-    persistChat()
     broadcastChatAppend(message)
   }
 
@@ -2970,7 +2964,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const live = liveMatchFor(account)
     if (!live || !live.liveJobId) return { ok: false, error: '当前没有正在直播的正式比赛' }
     const jobId = live.liveJobId
-    const { input } = matchQueue.read(jobId)
+    const input = matchQueue.readInput(jobId)
     const t = now()
     if (t >= input.kickoffAt + LEAGUE_REALTIME_MS) return { ok: false, error: '直播已结束，正在公布赛果' }
     const currentClock = leagueMatchClock(live, t)
@@ -5899,18 +5893,6 @@ function verifyPassword(password: string, salt: string, expectedHash: string): b
   const actual = Buffer.from(hashPassword(password, salt), 'hex')
   const expected = Buffer.from(expectedHash, 'hex')
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
-}
-
-function readJson<T>(file: string, fallback: T): T {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as T
-  } catch {
-    return fallback
-  }
-}
-
-function writeJson(file: string, value: unknown): void {
-  writeJsonChunkedSync(file, value)
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void {

@@ -137,13 +137,17 @@ function renameRecord(record: MatchRecord, names: Map<string, string>, clubName:
   }
   record.homeName = clubOf(record.homeName, record.homeId)
   record.awayName = clubOf(record.awayName, record.awayId)
-  for (const stat of record.playerStats ?? []) {
+  // 历史统计可能来自共享的只读快照；仅对实际变化的行写时复制。
+  const stats = record.playerStats ?? []
+  let updated: typeof stats | undefined
+  stats.forEach((stat, index) => {
     const next = names.get(stat.sourceId ?? statPlayerId(stat.playerId))
     if (next && next !== stat.name) {
       replaced.set(stat.name, next)
-      stat.name = next
+      ;(updated ??= [...stats])[index] = { ...stat, name: next }
     }
-  }
+  })
+  if (updated) record.playerStats = updated
   for (const goal of record.goalDetails ?? []) {
     const next = names.get(statPlayerId(goal.playerId))
     if (next) goal.playerName = next
