@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.10'
+export const APP_VERSION = 'v1.2.11'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,18 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.11',
+    date: '2026-12-01',
+    headline: '小助手回复更简洁，阵容和战报查看更方便',
+    summary: '小助手按分享内容给出简短点评；阵容表支持编辑球员显示位置，回顾页可以按杯赛筛选战报。',
+    items: [
+      { badge: '小助手', tone: 'good', title: '优先给结论，用游戏界面用语', desc: '分享球员卡可直接请小助手点评，战术卡只评卡面方案。复盘时会标注你的账号和主客队，回复精简到重点。' },
+      { badge: '阵容', tone: 'good', title: '在阵容表编辑球员显示位置', desc: '可直接在阵容表调整球员的显示位置，更方便管理多位置球员。' },
+      { badge: '战报', tone: 'good', title: '回顾页支持杯赛筛选', desc: '可以按杯赛筛选历史战报，快速找到要查看的场次。' },
+      { badge: '培养', tone: 'good', title: '修复单人培养确认问题', desc: '修复确认单人培养时卡住，以及重复扣除精力的问题。' },
+    ],
+  },
   {
     version: 'v1.2.10',
     date: '2026-11-30',
