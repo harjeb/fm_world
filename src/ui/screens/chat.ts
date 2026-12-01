@@ -552,8 +552,8 @@ export function renderChatDrawer(): string {
       <div class="chat-mention-slot">${renderMentionPicker()}</div>
       <div class="chat-composer">
         <button type="button" class="btn ghost chat-at-btn" data-action="chat-mention" aria-label="提及球队" ${chatState.sending ? 'disabled' : ''}>@</button>
-        <button type="button" class="btn chat-ask-btn" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="点击插入提及；可附战报或首发请小助手分析" ${chatState.sending ? 'disabled' : ''}>@${esc(CHAT_ASSISTANT_NAME)}</button>
-        <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending ? '配一句留言（留空也可直接发送）…' : `输入消息或 @ 球队（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
+        <button type="button" class="btn chat-ask-btn" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="点击插入提及；可附球员卡、战报或首发请小助手分析" ${chatState.sending ? 'disabled' : ''}>@${esc(CHAT_ASSISTANT_NAME)}</button>
+        <input id="chat-input" type="text" maxlength="${CHAT_MAX_LENGTH}" placeholder="${pending?.kind === 'card' ? '直接发送分享，或点 @小助手 分析这张卡…' : pending ? '配一句留言（留空也可直接发送）…' : `输入消息或 @ 球队（最多 ${CHAT_MAX_LENGTH} 字）…`}" autocomplete="off" ${chatState.sending ? 'disabled' : ''}>
         <button class="btn primary chat-send-btn" data-action="chat-send" ${chatState.sending ? 'disabled' : ''}>${icon('send', 14)}<span>${chatState.sending ? '发送中' : '发送'}</span></button>
       </div>`
 
@@ -567,7 +567,7 @@ export function renderChatDrawer(): string {
         </div>
         <button class="modal-close chat-close" data-action="chat-close" aria-label="关闭全服聊天">${icon('close', 16)}</button>
       </header>
-      <div class="chat-sub">全服执教教练实时频道 · ${online ? `可 @ 玩家，或 @${CHAT_ASSISTANT_NAME} 公开提问；分析本人战术或最近比赛时会参考你的已结束战报，回答对全服公开` : '登录后可发言与分享'}</div>
+      <div class="chat-sub">全服执教教练实时频道 · ${online ? `可 @ 玩家，或 @${CHAT_ASSISTANT_NAME} 公开提问；附战术卡只评方案；复盘可附战报或直接问最近一场。回答对全服公开` : '登录后可发言与分享'}</div>
       ${body}
     </aside>
   </div>`

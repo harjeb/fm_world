@@ -1,12 +1,14 @@
 import zlib from 'node:zlib'
+import { isChatUsername } from '../src/game/chat-mentions.ts'
 import type { GoalDetail, MatchLogEntry, MatchRecord, MatchTeamStats } from '../src/game/types.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
 import { displayClock, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { decodeTraceChunk, findCheckpointForFrame, findLineupSlotsForFrame, findRestartForFrame, TRACE_MAX_SLOTS, type DecodedTraceChunk, type TraceRosterPlayer } from '../src/game/pes/trace.ts'
-import { tryValidateInstructions } from '../src/game/pes/tactics.ts'
+import { assistantInstructionLabels } from './chat-assistant-context.ts'
 import { readTraceChunkGz, readTraceHeader, type StoredTraceHeader } from './match-trace-store.ts'
 
 type Side = 'home' | 'away'
+const SIDE_LABEL = { home: '主队', away: '客队' } as const
 type PlayerRef = { label: string; side: Side; number?: number; initialPosition?: string }
 type TraceSource = { file: string; header: StoredTraceHeader; dataStart: number }
 export type AssistantMatchEvidence = ReturnType<typeof buildAssistantMatchEvidence>
@@ -64,7 +66,8 @@ function playerRefs(record: MatchRecord, roster: readonly TraceRosterPlayer[]) {
 }
 
 function ownSideOf(record: MatchRecord): Side | undefined {
-  return record.homeId === 'player' ? 'home' : record.awayId === 'player' ? 'away' : undefined
+  const home = record.homeId === 'player', away = record.awayId === 'player'
+  return home === away ? undefined : home ? 'home' : 'away'
 }
 
 function goalData(goal: GoalDetail, log: readonly MatchLogEntry[], refs: Map<string, PlayerRef>, duration: number, index: number) {
@@ -129,7 +132,7 @@ function traceFrames(trace: TraceSource, goal: GoalDetail, ownSide: Side | undef
       .sort((a, b) => a.distance - b.distance)[0] : undefined
     const ownTeam = ownSide && checkpoint ? checkpoint.teams[ownSide === 'home' ? 0 : 1] : undefined
     const preset = ownTeam?.tacticsIdx !== undefined ? trace.header.tacticsPool?.[ownTeam.tacticsIdx] : undefined
-    const checked = preset?.instructions ? tryValidateInstructions(preset.instructions) : undefined
+    const instructions = preset?.instructions ? assistantInstructionLabels(preset.instructions) : undefined
     return {
       simulationSecondsBeforeGoal: round1(goal.clock - chunk.times[i]),
       matchSecondsBeforeGoal: round1(displayClock(goal.clock, duration) - displayClock(chunk.times[i], duration)),
@@ -137,7 +140,7 @@ function traceFrames(trace: TraceSource, goal: GoalDetail, ownSide: Side | undef
       homeAttacks: (chunk.flags[i] & 4) ? 'negative_x' : 'positive_x',
       ball: { x: round1(chunk.ballX[i]), y: round1(chunk.ballY[i]), owner: owner?.label ?? null, ...(owner ? { ownerSide: owner.side } : {}) },
       ...(phase ? { phase: phase.phase, restart: phase.type } : {}),
-      ...(ownTeam ? { ownFormation: ownTeam.formationId, ...(checked?.ok ? { ownInstructions: checked.value } : {}) } : {}),
+      ...(ownTeam ? { ownFormation: ownTeam.formationId, ownInstructions: instructions } : {}),
       ...(nearest ? { nearestOpponentToScorer: { player: nearest.player, meters: round1(nearest.distance) } } : {}),
       players,
     }
@@ -159,7 +162,7 @@ function traceFrames(trace: TraceSource, goal: GoalDetail, ownSide: Side | undef
 }
 
 /** 接收调用方已核验归属且已结束的战报；只输出供公开复盘的结构化事实。 */
-export function buildAssistantMatchEvidence(record: MatchRecord, traceFile?: string, goalIndex?: number, source: 'published_job' | 'account_archive' = 'account_archive') {
+export function buildAssistantMatchEvidence(record: MatchRecord, traceFile?: string, goalIndex?: number, source: 'published_job' | 'account_archive' = 'account_archive', publicSharerUsername?: string) {
   const duration = record.durationSeconds && record.durationSeconds > 0 ? record.durationSeconds : LOGIC_MATCH_SECONDS
   const own = ownSideOf(record)
   const trace = openVerifiedTrace(traceFile, record)
@@ -182,7 +185,7 @@ export function buildAssistantMatchEvidence(record: MatchRecord, traceFile?: str
     }))
   const lineup = own ? record.lineup : undefined
   const formation = lineup && Object.hasOwn(FORMATIONS, lineup.formationId) ? lineup.formationId : undefined
-  const instruction = lineup?.tacticalInstructions ? tryValidateInstructions(lineup.tacticalInstructions) : undefined
+  const instructions = lineup?.tacticalInstructions ? assistantInstructionLabels(lineup.tacticalInstructions) : undefined
   // 只公布本人球员，以及战报分享卡前 12 粒进球的进球者和助攻者；对手其余球员继续匿名。
   const publicLabels = new Set([
     ...players.filter(player => own && player.side === own).map(player => player.label),
@@ -191,11 +194,13 @@ export function buildAssistantMatchEvidence(record: MatchRecord, traceFile?: str
   const publicPlayers = Object.fromEntries(Object.entries(names).filter(([label]) => publicLabels.has(label)))
   const goalsWithTrace = goals.filter(goal => (goal.observedSequence?.frames.length ?? 0) > 0).length
   const facts = {
-    source, ownSide: own, playedAt: finite(record.createdAt), result: oneOf(record.result, ['win', 'draw', 'loss'] as const), score: { home: finite(record.score.home), away: finite(record.score.away) },
+    source, ownSide: own, ownSideLabel: own ? SIDE_LABEL[own] : undefined,
+    ...(publicSharerUsername && isChatUsername(publicSharerUsername) ? { publicSharerUsername } : {}),
+    playedAt: finite(record.createdAt), result: own ? oneOf(record.result, ['win', 'draw', 'loss'] as const) : undefined, score: { home: finite(record.score.home), away: finite(record.score.away) },
     ...(Number.isInteger(goalIndex) && goalIndex! >= 0 && goalIndex! < goals.length ? { requestedGoalId: goals[goalIndex!].id } : {}),
     matchKind: record.isLeague ? 'league' : oneOf(record.mode, ['friendly', 'legend', 'cup', 'peak'] as const) ?? 'challenge', round: finite(record.round),
     stats: { home: safeTeamStats(record.stats?.home), away: safeTeamStats(record.stats?.away) },
-    ownLineup: { formation, ...(instruction?.ok ? { instructions: instruction.value } : {}) },
+    ownLineup: { formation, instructions },
     players, publicPlayers, goals, events,
     trace: trace && (goals.length === 0 || goalsWithTrace > 0) ? { available: true, goalsWithTrace, pitchMeters: { length: finite(trace.header.pitch.L), width: finite(trace.header.pitch.W) },
       coordinates: '轨迹坐标以中场为原点，x 为球场纵向，y 为横向；homeAttacks 表示主队进攻方向。射门 origin 采用另一套结算坐标，不可与轨迹坐标直接比较。',
@@ -206,6 +211,12 @@ export function buildAssistantMatchEvidence(record: MatchRecord, traceFile?: str
   return facts
 }
 
+/** 显式发战报时，用分享卡已经公开的账号名标出你方，不用模型猜。 */
+export function namedMatchPerspective(match?: AssistantMatchEvidence): string | undefined {
+  if (!match?.ownSideLabel || !match.publicSharerUsername) return undefined
+  return `${match.ownSideLabel}：${match.publicSharerUsername}（你方）。`
+}
+
 /** 无模型时只复述记录中可直接验证的情况，不把经验猜测包装成进球原因。 */
 export function fallbackMatchEvidence(matches: readonly AssistantMatchEvidence[]): string | undefined {
   const match = matches[0]
@@ -213,7 +224,8 @@ export function fallbackMatchEvidence(matches: readonly AssistantMatchEvidence[]
   const opponent = match.ownSide === 'home' ? 'away' : match.ownSide === 'away' ? 'home' : undefined
   const conceded = opponent ? match.goals.filter(goal => goal.side === opponent) : []
   const requested = match.requestedGoalId ? match.goals.find(goal => goal.id === match.requestedGoalId) : undefined
-  const pieces = [`本场比分 ${match.score.home ?? '未知'}–${match.score.away ?? '未知'}（主队在前）。`]
+  const perspective = namedMatchPerspective(match) ?? (match.ownSideLabel ? `你方是${match.ownSideLabel}。` : '')
+  const pieces = [`${perspective}本场比分 ${match.score.home ?? '未知'}–${match.score.away ?? '未知'}（主队在前）。`]
   const goals = requested ? [requested] : conceded
   if (goals.length) {
     for (const goal of goals) {

@@ -2386,15 +2386,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       cursor = token.end
     }
     const analyze = share?.kind === 'match' || share?.kind === 'goal' || share?.kind === 'lineup' || share?.kind === 'tactics'
-    question = (question + text.slice(cursor)).trim() || (analyze ? '分析' : '帮助')
+    question = (question + text.slice(cursor)).trim()
+    if (share?.kind === 'card' && (/^[\s，,：:。.!！?？]*$/u.test(question) || question === DEFAULT_CARD_SHARE_TEXT)) {
+      question = '分析这张球员卡'
+    }
+    question ||= analyze ? '分析' : '帮助'
     // 只能读取本账号自己的已结束战报；明确分享优先，主动询问最近比赛才自动选取。
     const matchTopic = /比赛|战报|赛事|联赛|友谊|杯赛|进球|丢球|失球|输|赢|反击|打身后|防线|射门|射正|控球|xg|上场|这场|本场/iu.test(question)
-    const requestsRecent = matchTopic && /(?:上(?:一|个)?(?:场|轮)|最近(?:的|一|几)?(?:场|轮|比赛|战报)|刚(?:刚|才|结束)|这(?:场|轮)|本场|(?:分析|复盘|点评|看看)(?:一下|下)?(?:我的|这场|刚才的)?(?:比赛|战报)|(?:我)?(?:为什么|为啥)(?:我)?(?:会)?(?:输|丢球|失球)|(?:总是|总被|老被|经常|一直|老是).{0,12}(?:反击|打身后|失球|丢球|输))/u.test(question)
-    const records = [...(account.game?.matchHistory ?? []), ...(account.game?.challengeHistory ?? [])]
-    const requestsOwnTactics = share?.kind === 'tactics' || /(?:我(?:的)?|这套|当前).{0,10}(?:战术|阵型|防线|逼抢)/u.test(question)
-    const selected = share?.kind === 'match' || share?.kind === 'goal'
-      ? records.filter(record => record.id === share.recordId).slice(0, 1)
-      : requestsRecent || requestsOwnTactics
+    // 战术/球员卡只点评分享快照。要结合真实比赛时，另发战报或直接问最近一场。
+    const requestsRecent = share?.kind !== 'tactics' && share?.kind !== 'card' && matchTopic && /(?:上(?:一|个)?(?:场|轮)|最近(?:的|一|几)?(?:场|轮|比赛|战报)|刚(?:刚|才|结束)|这(?:场|轮)|本场|(?:分析|复盘|点评|看看)(?:一下|下)?(?:我的|这场|刚才的)?(?:比赛|战报)|(?:我)?(?:为什么|为啥)(?:我)?(?:会)?(?:输|丢球|失球)|(?:总是|总被|老被|经常|一直|老是).{0,12}(?:反击|打身后|失球|丢球|输))/u.test(question)
+    const sharedMatch = share?.kind === 'match' || share?.kind === 'goal' ? share : undefined
+    const records = sharedMatch || requestsRecent ? [...(account.game?.matchHistory ?? []), ...(account.game?.challengeHistory ?? [])] : []
+    const selected = sharedMatch
+      ? records.filter(record => record.id === sharedMatch.recordId).slice(0, 1)
+      : requestsRecent
         ? records.filter(record => {
           if (record.homeId !== 'player' && record.awayId !== 'player') return false
           const job = matchQueue.entries.get(record.id)
@@ -2402,13 +2407,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
           .slice(0, /最近几场|最近几轮|近几场|近几轮|总是|总被|老被|经常|一直|老是/u.test(question) ? 3 : 1)
         : []
-    const wantsTrace = share?.kind === 'match' || share?.kind === 'goal' || matchTopic
     const loadEvidence = selected.length ? () => selected.flatMap(summary => {
       const record = publishedAccountMatchRecord(account, summary)
       if (!record) return []
       const entry = matchQueue.entries.get(record.id)
-      const trace = wantsTrace && entry ? matchQueue.traceFile(record.id) ?? undefined : undefined
-      return [buildAssistantMatchEvidence(record, trace, share?.kind === 'goal' ? share.goalIndex : undefined, entry ? 'published_job' : 'account_archive')]
+      const trace = entry ? matchQueue.traceFile(record.id) ?? undefined : undefined
+      // 该用户名已显示在这条公开战报卡上；自动复盘和其他问答不附带它。
+      const publicSharerUsername = share?.kind === 'match' ? account.username : undefined
+      return [buildAssistantMatchEvidence(record, trace, share?.kind === 'goal' ? share.goalIndex : undefined, entry ? 'published_job' : 'account_archive', publicSharerUsername)]
     }) : undefined
     const result = chatAssistant.ask(account.id, question, share, loadEvidence)
     if (!result.ok) return result.error

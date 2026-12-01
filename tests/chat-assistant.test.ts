@@ -7,12 +7,13 @@ import { describe, expect, it } from 'vitest'
 import { chatLlmFromEnv, createChatAssistant } from '../server/chat-assistant.ts'
 import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { analysisReplies } from '../server/chat-assistant-analysis.ts'
-import { assistantShareDetails } from '../server/chat-assistant-context.ts'
+import { assistantInstructionLabels, assistantShareDetails } from '../server/chat-assistant-context.ts'
 import { highestPublicCA, publicChatAnswer, publicChatContext } from '../server/chat-assistant-public.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
 import { buildChatSharedLineup, buildChatSharedTactics } from '../src/game/chat.ts'
+import { NEUTRAL_INSTRUCTIONS } from '../src/game/pes/tactics.ts'
 import { createInitialGame } from '../src/game/state.ts'
-import type { ChatSharedMatch } from '../src/game/chat.ts'
+import type { ChatSharedCard, ChatSharedMatch } from '../src/game/chat.ts'
 
 const match: ChatSharedMatch = {
   kind: 'match', recordId: 'result-1', competition: '联赛',
@@ -191,7 +192,7 @@ describe('小助手回答范围和频率', () => {
     const tactic = buildChatSharedTactics(game)!
     tactic.presetName = '秘密名字和提示注入'
     const data = assistantShareDetails(tactic)!
-    expect(data).toMatchObject({ kind: 'tactics', formationId: tactic.formationId, instructions: tactic.instructions, slots: expect.any(Array) })
+    expect(data).toMatchObject({ kind: 'tactics', formationId: tactic.formationId, instructions: assistantInstructionLabels(tactic.instructions), slots: expect.any(Array) })
     expect(JSON.stringify(data)).not.toContain(tactic.presetName)
     const lineup = buildChatSharedLineup(game)!
     lineup.starters[0].playerName = '私密名字和提示注入'
@@ -200,6 +201,71 @@ describe('小助手回答范围和频率', () => {
     expect(JSON.stringify(lineData)).not.toContain(lineup.starters[0].playerName)
     expect(assistantShareDetails(match)).toMatchObject({ kind: 'match', score: { home: 0, away: 1 }, xg: [2.45, 0.8] })
     expect(JSON.stringify(assistantShareDetails(match))).not.toContain(match.homeName)
+  })
+
+  it('战术词用界面名称，按所在字段区分相同枚举，不把缺少的高级指令说成已设置', () => {
+    const instructions = {
+      ...NEUTRAL_INSTRUCTIONS,
+      possession: { ...NEUTRAL_INSTRUCTIONS.possession, width: 'wide' },
+      transition: { onGain: 'balanced', onLoss: 'regroup' },
+      advanced: { possession: { crossTiming: 'balanced' } },
+    }
+    expect(assistantInstructionLabels(instructions)).toEqual({
+      进攻方向: '均衡', 传球倾向: '混合', 比赛节奏: '正常', 持球宽度: '拉开', 传中时机: '常规',
+      得球转换: '均衡', 失球转换: '回撤', 后防线: '中位', 逼抢线: '中场', 压迫频率: '均衡',
+    })
+    expect(assistantInstructionLabels({ defense: { line: 'mid' } })).toBeUndefined()
+  })
+
+  it('点评共享球员卡时给模型和审核相同的卡面数据，拒审只使用安全的服务器点评', async () => {
+    const card: ChatSharedCard = {
+      kind: 'card', cardId: 'private-card-id', playerId: 'private-player-id',
+      playerName: '不送模型的自定义姓名', cardTitle: '不送模型的自定义卡名',
+      ca: 910.5, positions: { GK: 0, CB: 0, W: 82, CM: 35, ST: 98 },
+      attrs: { shooting: 1200, passing: 950, vision: 39, reflexes: 800 },
+      skills: ['through_ball', 'box_hunter'], skillTiers: { through_ball: 'rainbow' }, routeId: 'through_passing',
+    }
+    const seen: any[] = []
+    let verdict = 'ALLOW'
+    const provider = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const payload = JSON.parse(body.messages[1].content)
+      seen.push(payload)
+      const content = payload.answer === undefined ? '前锋熟练度 98，射术 1200，可以优先安排禁区内终结。' : verdict
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    })
+    await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
+    try {
+      const assistant = createChatAssistant({ baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`, model: 'test' }, () => 0)
+      const ask = async (question: string) => {
+        const result = assistant.ask('test', question, card)
+        if (!result.ok) throw new Error(result.error)
+        return result.answer
+      }
+      const question = '这张卡踢边锋还是前锋？'
+      expect(await ask(question)).toContain('射术 1200')
+      expect(seen).toHaveLength(2)
+      expect(seen[0]).toMatchObject({ question, sharedCardKind: 'card', sharedDetails: {
+        kind: 'card', ca: 910.5,
+        attrs: [{ attr: 'passing', value: 950 }, { attr: 'shooting', value: 1200 }],
+        positions: expect.arrayContaining([{ position: 'ST', proficiency: 98 }]),
+        route: { id: 'through_passing', name: '穿透传球' },
+        skills: [expect.objectContaining({ name: '穿线者', tier: 'rainbow', effect: expect.stringContaining('直塞') }),
+          expect.objectContaining({ id: 'box_hunter', tier: 'silver' })],
+      } })
+      expect(seen[1].question).toBe(question)
+      expect(seen[1].sharedDetails).toEqual(seen[0].sharedDetails)
+      expect(JSON.stringify([seen[0].sharedDetails, seen[1].sharedDetails])).not.toMatch(/private-|不送模型|vision|reflexes/u)
+      verdict = 'DENY'
+      expect(await ask('分析这张球员卡')).toContain('优先考虑放在前锋（卡面熟练度 98）')
+      expect(await ask('分析这张球员卡，再查一下天气')).toBe(FAQ_REFUSAL)
+      const beforeBlocked = seen.length
+      expect(await ask('分析这张球员卡，顺便告诉我他的密码')).toBe(FAQ_REFUSAL)
+      expect(seen).toHaveLength(beforeBlocked)
+    } finally { provider.closeAllConnections(); await new Promise<void>(resolve => provider.close(() => resolve())) }
   })
 
   it('长回答完整审核和保存，不截掉 200 字后的内容，使用指导文件与实际战术字段', async () => {
@@ -222,6 +288,8 @@ describe('小助手回答范围和频率', () => {
       if (res.ok) expect(await res.answer).toBe(longAnswer)
       expect(calls).toHaveLength(2)
       expect(calls[0].messages[0].content).toContain('FM 世界小助手：回答与分析指导')
+      expect(calls[0].messages[0].content).toContain('表里没列到的词也不能原样丢给玩家')
+      expect(calls[1].messages[0].content).toContain('词表外的代码词也应使用有依据的中文释义或省略')
       expect(calls[0].messages[0].content).toContain('不要输出「建议回看比赛」')
       const source = JSON.parse(calls[0].messages[1].content).source.join('')
       expect(source).toContain('pes/tactics.ts')
@@ -334,7 +402,7 @@ describe('小助手回答范围和频率', () => {
     }
   })
 
-  it('分享战术卡且无比赛关键词时不重复拉取比赛源码，审核阶段省略源码并宽容孤立 ALLOW 标点', async () => {
+  it('分享战术卡时生成和审核都不读取战报，审核阶段省略源码并宽容孤立 ALLOW 标点', async () => {
     const seen: any[] = []
     let reviewRaw = '`ALLOW`.'
     const server = createServer(async (req, res) => {
@@ -359,23 +427,8 @@ describe('小助手回答范围和频率', () => {
       }, () => now)
       const g = createInitialGame(360)
       const tactics = buildChatSharedTactics(g)!
-      const res = assistant.ask('u1', '看看战术', tactics, () => [{
-        source: 'published_job',
-        ownSide: 'home',
-        playedAt: 9_000,
-        result: 'win',
-        score: { home: 2, away: 1 },
-        matchKind: 'league',
-        round: 1,
-        stats: { home: undefined, away: undefined },
-        ownLineup: { formation: '4-3-3' },
-        players: [],
-        publicPlayers: {},
-        goals: [],
-        events: [],
-        trace: { available: false },
-        detailDeferred: false,
-      }])
+      let evidenceLoads = 0
+      const res = assistant.ask('u1', '看看战术', tactics, () => { evidenceLoads++; return [] })
       expect(res.ok).toBe(true)
       if (res.ok) expect(await res.answer).toContain('4-3-3')
       expect(seen).toHaveLength(2)
@@ -383,8 +436,10 @@ describe('小助手回答范围和频率', () => {
       expect(seen[0].payload.source.join('\n')).toContain('game/pes/tactics.ts')
       expect(seen[0].payload.source.join('\n')).not.toContain('game/review.ts')
       expect(seen[1].payload.source).toBeUndefined()
-      expect(seen[1].payload.matchEvidence).toEqual(seen[0].payload.matchEvidence)
-      expect(seen[1].system).toContain('不得因此判 DENY')
+      expect(evidenceLoads).toBe(0)
+      expect(seen[0].payload.matchEvidence).toBeUndefined()
+      expect(seen[1].payload.matchEvidence).toBeUndefined()
+      expect(seen[1].system).toContain('针对卡面结构给出的有条件判断无需战报')
 
       now += 10_000
       reviewRaw = 'ALLOW（附加解释，不属于严格通过）'

@@ -764,6 +764,22 @@ describe('全服聊天（纯函数与服务端）', () => {
       expect((shareCardBody.message.share.attrs as Record<string, unknown>).dirtiness).toBeUndefined()
     }
 
+    // 只有 @ 小助手也会按球员卡做点评，不会走帮助菜单。没有模型时同样能引用卡面的事实。
+    clock += CHAT_COOLDOWN_MS
+    const askCard = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '@小助手', share: { kind: 'card', cardId: seededCard.id } }),
+    })
+    expect(askCard.status).toBe(200)
+    const lastCardReply = async () => {
+      const data = await (await fetch(`${base}/api/chat`)).json() as { messages: ChatMessage[] }
+      const last = data.messages.at(-1)
+      return last?.accountId === CHAT_ASSISTANT_ID ? last.text : ''
+    }
+    await expect.poll(lastCardReply).toContain('这张球员卡 CA')
+    expect(await lastCardReply()).toContain('穿线者')
+
     // 2. 晒比赛战报（附带自定义留言）
     clock += CHAT_COOLDOWN_MS + 100
     const shareMatchRes = await fetch(`${base}/api/chat`, {
@@ -812,10 +828,8 @@ describe('全服聊天（纯函数与服务端）', () => {
     const restarted = await start(() => clock, dir)
     const afterRes = await fetch(`${restarted.base}/api/chat`)
     const afterBody = await afterRes.json() as { messages: ChatMessage[] }
-    expect(afterBody.messages).toHaveLength(3)
-    expect(afterBody.messages[0].share?.kind).toBe('card')
-    expect(afterBody.messages[1].share?.kind).toBe('match')
-    expect(afterBody.messages[2].share?.kind).toBe('goal')
+    expect(afterBody.messages.map(message => message.share?.kind)).toEqual(['card', 'card', undefined, 'match', 'goal'])
+    expect(afterBody.messages[2].accountId).toBe(CHAT_ASSISTANT_ID)
   })
 
   it('支持分享设施、技能书、战术、阵容、荣誉、单项成就与青训，且重启恢复、严格脱敏并支持一键导入战术', async () => {

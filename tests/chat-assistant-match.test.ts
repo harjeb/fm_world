@@ -59,7 +59,8 @@ describe('小助手使用真实比赛证据', () => {
     expect(finish.nearestOpponentToScorer!.meters).toBeCloseTo(15.5, 1)
     expect(finish.ball.owner).toBe(conceded.scorer)
     expect(finish.ownFormation).toBeDefined()
-    expect(finish.ownInstructions?.defense).toBeDefined()
+    expect(finish.ownInstructions?.['后防线']).toMatch(/低位|中位|高位/u)
+    expect(finish.ownInstructions).not.toHaveProperty('defense')
     expect(conceded.observedSequence!.actions.some(action => action.type === 'pass' && action.ballBefore?.owner)).toBe(true)
     expect(conceded.observedSequence!.actions.some(action => action.type === 'shot')).toBe(true)
     const json = JSON.stringify(evidence)
@@ -96,7 +97,10 @@ describe('小助手使用真实比赛证据', () => {
       const payload = JSON.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')).messages[1].content)
       calls.push(payload)
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ choices: [{ message: { content: payload.answer === undefined ? '第40分钟，对方在禁区接球后完成射门。' : 'ALLOW' } }] }))
+      const draft = payload.sharedDetails?.kind === 'tactics' && !payload.matchEvidence
+        ? '这套战术前场上抢时，若两侧一起压上，会给对手直传留下空间。可以先留一侧保护身后。'
+        : '第40分钟，对方在禁区接球后完成射门。'
+      res.end(JSON.stringify({ choices: [{ message: { content: payload.answer === undefined ? draft : 'ALLOW' } }] }))
     })
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
     const llm = { baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`, model: 'test' }
@@ -126,6 +130,7 @@ describe('小助手使用真实比赛证据', () => {
       finishedJob.id = matchJobId(1, 'owned-test', { round: 1, homeId: clubId, awayId: finishedJob.away.team.id })
       const finished = computeMatchJobWithTrace(finishedJob)
       const ownRecord = recordForClub(finishedJob, finished.result, clubId)
+      const archivedAway = { ...recordForClub(finishedJob, finished.result, finishedJob.away.team.id), id: 'archived-away-match', createdAt: finishedJob.kickoffAt - 60_000 }
 
       const futureJob = structuredClone(finishedJob)
       futureJob.kickoffAt = clock - 60_000
@@ -139,7 +144,7 @@ describe('小助手使用真实比赛证据', () => {
         const tamperedOwn = structuredClone(ownRecord)
         tamperedOwn.score = { home: 99, away: 99 }
         tamperedOwn.goalDetails = []
-        aliceAccount.game.matchHistory = [tamperedOwn, futureRecord]
+        aliceAccount.game.matchHistory = [tamperedOwn, futureRecord, archivedAway]
         // 篡改他人比赛的本地摘要不能让另一个账号获取其轨迹。
         bobAccount.game.matchHistory = [structuredClone(ownRecord)]
         store.save(aliceAccount); store.save(bobAccount); store.flushSync()
@@ -160,7 +165,7 @@ describe('小助手使用真实比赛证据', () => {
         clock += 2_000
         const before = calls.length
         const res = await fetch(`${base}/api/chat`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: `@小助手 ${text}`, share: { kind: 'match', recordId } }) })
+          body: JSON.stringify({ text: `@小助手 ${text}`, share: { kind: 'match', recordId }, username: 'forged_name' }) })
         expect(res.status).toBe(200)
         await expect.poll(() => calls.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2)
         return calls[before]
@@ -169,7 +174,11 @@ describe('小助手使用真实比赛证据', () => {
       expect(own.matchEvidence).toHaveLength(1)
       expect(own.sharedDetails.score).toEqual(ownRecord.score)
       expect(own.matchEvidence[0].score).toEqual(ownRecord.score)
-      expect(own.matchEvidence[0].source).toBe('published_job')
+      expect(own.matchEvidence[0]).toMatchObject({ source: 'published_job', ownSide: 'home', ownSideLabel: '主队', publicSharerUsername: 'actual_match_a' })
+      expect(calls[1].matchEvidence).toEqual(own.matchEvidence)
+      expect(calls[1].answer).toMatch(/^主队：actual_match_a（你方）。/u)
+      expect(JSON.stringify(own)).not.toContain('forged_name')
+      expect(JSON.stringify(own)).not.toContain(alice.user.id)
       expect(own.matchEvidence[0].goals).toHaveLength(ownRecord.goalDetails!.length)
       expect(own.matchEvidence[0].trace.available).toBe(true)
       expect(own.matchEvidence[0].goals.find((goal: any) => goal.side === 'away').observedSequence.frames.length).toBeGreaterThan(0)
@@ -183,6 +192,11 @@ describe('小助手使用真实比赛证据', () => {
       }
       await blocked(bob.token, ownRecord.id)
       await blocked(alice.token, futureRecord.id)
+      const away = await ask(alice.token, '分析这场丢球', archivedAway.id)
+      expect(away.matchEvidence[0]).toMatchObject({ source: 'account_archive', ownSide: 'away', ownSideLabel: '客队', publicSharerUsername: 'actual_match_a', score: ownRecord.score })
+      expect(calls.at(-1).matchEvidence).toEqual(away.matchEvidence)
+      expect(calls.at(-1).answer).toMatch(/^客队：actual_match_a（你方）。/u)
+      expect(fallbackMatchEvidence(away.matchEvidence)).toMatch(/^客队：actual_match_a（你方）。/u)
       const beforeRecent = calls.length
       clock += 2_000
       const recent = await fetch(`${base}/api/chat`, { method: 'POST', headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '@小助手 上场比赛为什么丢球？' }) })
@@ -190,6 +204,7 @@ describe('小助手使用真实比赛证据', () => {
       await expect.poll(() => calls.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(beforeRecent + 2)
       expect(calls[beforeRecent].matchEvidence[0].score).toEqual(ownRecord.score)
       expect(calls[beforeRecent].matchEvidence[0].trace.available).toBe(true)
+      expect(calls[beforeRecent].matchEvidence[0].publicSharerUsername).toBeUndefined()
       const askWithShare = async (text: string, share?: object) => {
         clock += 2_000
         const before = calls.length
@@ -198,20 +213,24 @@ describe('小助手使用真实比赛证据', () => {
         await expect.poll(() => calls.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2)
         return calls[before]
       }
-      const tacticPayload = await askWithShare('这套战术为什么经常被打反击？', { kind: 'tactics' })
-      expect(tacticPayload.sharedDetails.kind).toBe('tactics')
-      expect(tacticPayload.matchEvidence[0].trace.available).toBe(true)
-      const plainBefore = calls.length
-      const plainTacticPayload = await askWithShare('看看战术', { kind: 'tactics' })
-      expect(plainTacticPayload.sharedDetails.kind).toBe('tactics')
-      expect(plainTacticPayload.matchEvidence[0].score).toEqual(ownRecord.score)
-      expect(plainTacticPayload.matchEvidence[0].trace.available).toBe(false)
-      expect(plainTacticPayload.source.join('\n')).toContain('game/pes/tactics.ts')
-      expect(plainTacticPayload.source.join('\n')).not.toContain('game/review.ts')
-      expect(calls[plainBefore + 1].source).toBeUndefined()
-      expect(calls[plainBefore + 1].matchEvidence).toEqual(plainTacticPayload.matchEvidence)
+      for (const text of ['', '这套战术为什么经常被打反击？']) {
+        const before = calls.length
+        const tactic = await askWithShare(text, { kind: 'tactics' })
+        expect(tactic.sharedDetails.kind).toBe('tactics')
+        expect(tactic.sharedDetails).toMatchObject({ instructions: expect.any(Object), slots: expect.any(Array) })
+        expect(tactic.matchEvidence).toBeUndefined()
+        expect(tactic.source.join('\n')).toContain('game/pes/tactics.ts')
+        expect(tactic.source.join('\n')).not.toContain('game/review.ts')
+        expect(calls[before + 1].source).toBeUndefined()
+        expect(calls[before + 1].matchEvidence).toBeUndefined()
+        expect(calls[before + 1].answer).toContain('一侧保护身后')
+        expect(calls[before + 1].answer).not.toContain('第40分钟')
+      }
+      const ownTactic = await askWithShare('我当前的战术阵型怎么样？')
+      expect(ownTactic.matchEvidence).toBeUndefined()
       const focused = await askWithShare('分析这个进球', { kind: 'goal', recordId: ownRecord.id, goalIndex: 3 })
       expect(focused.matchEvidence[0].requestedGoalId).toBe('G4')
+      expect(focused.matchEvidence[0].publicSharerUsername).toBeUndefined()
       const general = await askWithShare('高位逼抢的一般原理是什么？')
       expect(general.matchEvidence).toBeUndefined()
 

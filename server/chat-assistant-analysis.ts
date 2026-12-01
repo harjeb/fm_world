@@ -1,13 +1,16 @@
 import { PLAYABLE_PROFICIENCY } from '../src/game/ca.ts'
+import { ATTR_META, POSITION_LABELS } from '../src/game/data/attributes.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
-import type { ChatAttachment, ChatSharedLineup, ChatSharedMatch, ChatSharedTactics } from '../src/game/chat.ts'
+import type { ChatAttachment, ChatSharedCard, ChatSharedLineup, ChatSharedMatch, ChatSharedTactics } from '../src/game/chat.ts'
 import { lineupMatchup } from '../src/game/lineup-matchup.ts'
+import { assistantCardDetails } from './chat-assistant-context.ts'
 import { normalizeFaqQuestion, type ApprovedReply } from './chat-assistant-faq.ts'
 
-type AnalysisKind = 'match' | 'lineup' | 'tactics'
+type AnalysisKind = 'card' | 'match' | 'lineup' | 'tactics'
 
 function analysisKind(question: string): AnalysisKind | 'any' | undefined {
   if (/^(?:分析|点评|看看|复盘)(?:一下|下)?(?:这个|这份)?$/u.test(question)) return 'any'
+  if (/^(?:(?:分析|点评|评价|评估|看看)(?:一下|下)?(?:这张|这个|我的)?(?:球员卡|角色卡|卡片|卡)|(?:这张|这个|我的)?(?:球员卡|角色卡|卡片|卡)(?:怎么样|好不好用|怎么用|适合什么位置))$/u.test(question)) return 'card'
   if (/^(?:(?:分析|点评|复盘|看看)(?:一下|下)?(?:我的|刚才的|刚才那场|刚结束的|上一场|上场|这场|这份|这个)?(?:比赛(?:结果)?|联赛|战报|比分)|(?:我)?(?:为啥|为什么)(?:我)?(?:会)?(?:输|赢|打平)(?:了)?|(?:这场比赛|这场球|这场)(?:打得怎么样|为什么(?:会)?(?:输|赢|打平)(?:了)?|怎么输的|怎么赢的|差在哪(?:里)?))$/u.test(question)) return 'match'
   if (/^(?:(?:分析|点评|看看|优化)(?:一下|下)?(?:我的|这套|这个|这份|当前)?(?:首发(?:阵容)?|阵容|排兵布阵)|(?:我的|这个|这套|当前)?(?:首发(?:阵容)?|阵容)(?:怎么样|怎么(?:排|调|改|优化)|有什么问题|缺什么))$/u.test(question)) return 'lineup'
   if (/^(?:(?:分析|点评|看看|优化)(?:一下|下)?(?:我的|这套|这个|当前)?(?:战术|阵型)|(?:这套|这个|我的|当前)?(?:战术|阵型)(?:怎么样|怎么(?:调|改|优化)|有什么问题))$/u.test(question)) return 'tactics'
@@ -77,9 +80,33 @@ function tacticsReplies(tactics: ChatSharedTactics): ApprovedReply[] {
     : '当前快照没有命中已定义的对位风险；没有比赛数据，不能判断实际执行效果。'))]
 }
 
+function cardReply(card: ChatSharedCard): ApprovedReply {
+  const { ca, positions, attrs, skills, route } = assistantCardDetails(card)
+  const [best] = positions.sort((a, b) => b.proficiency - a.proficiency)
+  const use = best && best.proficiency >= PLAYABLE_PROFICIENCY
+    ? `优先考虑放在${POSITION_LABELS[best.position]}（卡面熟练度 ${best.proficiency}），排首发时再看具体站位的细分熟练度。`
+    : `卡面没有达到 ${PLAYABLE_PROFICIENCY} 熟练度的位置，不建议单凭 CA 换上首发。`
+  const main = attrs.sort((a, b) => b.value - a.value).slice(0, 2).map(({ attr, value }) => `${ATTR_META[attr].label} ${value}`).join('、')
+  const tiers = { silver: '银', gold: '金', rainbow: '彩' }
+  const skill = skills.find(item => item.effect)
+  return reply('card_fit', '点评球员卡的卡面和位置适配',
+    `这张球员卡${ca === null ? '的公开数据' : ` CA ${ca}`}。${use}`
+    + (main ? `卡面较高的主属性是${main}。` : '')
+    + (skill ? `「${skill.name}」（${tiers[skill.tier]}）：${skill.effect}` : '')
+    + (route ? `「${route.name}」烙印：${route.effect}。` : ''))
+}
+
+/** 模型未能回答时，只对完整匹配的常规点评问题使用服务器生成的回复。 */
+export function fallbackCardAnalysis(question: string, card: ChatSharedCard): string | undefined {
+  const kind = analysisKind(normalizeFaqQuestion(question))
+  return kind === 'any' || kind === 'card' ? cardReply(card).text : undefined
+}
+
 export function analysisReplies(question: string, share?: ChatAttachment): readonly ApprovedReply[] | undefined {
   const kind = analysisKind(normalizeFaqQuestion(question))
   if (!kind) return undefined
+  if ((kind === 'any' || kind === 'card') && share?.kind === 'card') return [cardReply(share)]
+  if (kind === 'card') return [reply('analysis_needs_card', '如何分享球员卡', '请在「库存」选中球员卡，点分享后把卡片和问题一起发给我。')]
   if ((kind === 'any' || kind === 'match') && share?.kind === 'match') return matchReplies(share)
   if ((kind === 'any' || kind === 'lineup') && share?.kind === 'lineup') return lineupReplies(share)
   if ((kind === 'any' || kind === 'tactics') && share?.kind === 'tactics') return tacticsReplies(share)
