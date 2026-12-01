@@ -175,6 +175,8 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
       .filter((player) => player.stats.minutes > 0 || player.stats.touches > 0)
       .map((player) => {
         const stats = { ...player.stats }
+        if (stats.number !== undefined && !Number.isFinite(stats.number)) stats.number = 0
+        if (!stats.position) stats.position = player.detailedPosition ?? player.position
         const rating = performanceRating(stats)
         if (rating !== undefined) stats.rating = rating
         return stats

@@ -919,6 +919,8 @@ export type PlayerMatchStats = {
   sourceId?: string
   name: string
   side: 'home' | 'away'
+  /** 本场出场位置（详细球场位置或大区位置，旧战报可缺省）。 */
+  position?: DetailedPosition | Position
   number?: number
   height?: number
   appearanceId?: string

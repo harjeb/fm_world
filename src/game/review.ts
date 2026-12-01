@@ -1,5 +1,6 @@
-import type { MatchLogEntry, MatchRecord, ReviewRecommendation } from './types.ts'
+import type { MatchLogEntry, MatchRecord, PlayerMatchStats, ReviewRecommendation } from './types.ts'
 import { SKILLS } from './data/skills.ts'
+import { formatPlayerBriefStats, isGoalkeeperMatchStats, resolvePlayerMatchRating } from './match/performance.ts'
 import { displayClock, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS } from './match/time.ts'
 import { PLAYER_TEAM_ID } from './season.ts'
 
@@ -482,4 +483,99 @@ export function buildReview(record: MatchRecord): ReviewRecommendation[] {
   }
   if (out.length === 0) out.push({ title: '比赛运行正常', detail: '没有发现明显的结构性异常。继续观察射门、传球成功率与技能触发。', tone: 'good' })
   return out
+}
+
+export type MatchPlayerSummary = {
+  playerId: string
+  sourceId?: string
+  side: 'home' | 'away'
+  name: string
+  number?: number
+  position?: PlayerMatchStats['position']
+  minutes: number
+  subbedOn: boolean
+  rating?: number
+  mvp: boolean
+  isGk: boolean
+  /** 用于 UI 行内展示的简要数据（不含红黄牌文本，红黄牌以徽章展示）。 */
+  brief: string
+  /** 包含红黄牌在内的完整纯文本简要数据（适用于聊天分享 / API）。 */
+  briefWithCards: string
+  stats: PlayerMatchStats
+}
+
+export type MatchPlayerRatingsSummary = {
+  players: MatchPlayerSummary[]
+  home: MatchPlayerSummary[]
+  away: MatchPlayerSummary[]
+  mvp: MatchPlayerSummary | null
+  homeAvgRating: number | null
+  awayAvgRating: number | null
+}
+
+function impactScore(stats: PlayerMatchStats): number {
+  return stats.goals * 3 + (stats.assists ?? 0) * 2 + (stats.saves ?? 0)
+}
+
+function compareMatchPlayerSummary(a: MatchPlayerSummary, b: MatchPlayerSummary): number {
+  const ra = a.rating ?? -1
+  const rb = b.rating ?? -1
+  if (rb !== ra) return rb - ra
+  const ia = impactScore(a.stats)
+  const ib = impactScore(b.stats)
+  if (ib !== ia) return ib - ia
+  if (b.stats.shots !== a.stats.shots) return b.stats.shots - a.stats.shots
+  if (b.minutes !== a.minutes) return b.minutes - a.minutes
+  return a.name.localeCompare(b.name, 'zh-Hans-CN')
+}
+
+function averageRating(list: readonly MatchPlayerSummary[]): number | null {
+  const rated = list.filter((item): item is MatchPlayerSummary & { rating: number } => typeof item.rating === 'number')
+  if (rated.length === 0) return null
+  const avg = rated.reduce((sum, item) => sum + item.rating, 0) / rated.length
+  return Math.round(avg * 10) / 10
+}
+
+/** 汇总本场所有出场球员的评分与简要数据，按评分排序并选出本场最佳（MVP）。 */
+export function buildMatchPlayerSummaries(record: MatchRecord): MatchPlayerRatingsSummary {
+  const raw = (record.playerStats ?? []).filter((stat) => stat.minutes > 0 || stat.touches > 0)
+  const players: MatchPlayerSummary[] = raw.map((stats) => ({
+    playerId: stats.playerId,
+    ...(stats.sourceId ? { sourceId: stats.sourceId } : {}),
+    side: stats.side,
+    name: stats.name,
+    ...(typeof stats.number === 'number' && Number.isFinite(stats.number) && stats.number > 0 ? { number: stats.number } : {}),
+    ...(stats.position ? { position: stats.position } : {}),
+    minutes: Math.round(stats.minutes),
+    subbedOn: typeof stats.onMinute === 'number' && stats.onMinute > 0,
+    rating: resolvePlayerMatchRating(stats),
+    mvp: false,
+    isGk: isGoalkeeperMatchStats(stats),
+    brief: formatPlayerBriefStats(stats, { maxItems: 5, includeCards: false }),
+    briefWithCards: formatPlayerBriefStats(stats, { maxItems: 5, includeCards: true }),
+    stats,
+  }))
+
+  players.sort(compareMatchPlayerSummary)
+  const home = players.filter((item) => item.side === 'home')
+  const away = players.filter((item) => item.side === 'away')
+
+  let mvp: MatchPlayerSummary | null = null
+  const completeEnough = !record.detailDeferred || (home.length > 0 && away.length > 0)
+  if (completeEnough && players.length > 0) {
+    const top = players[0]
+    if (top.rating !== undefined || impactScore(top.stats) > 0) {
+      top.mvp = true
+      mvp = top
+    }
+  }
+
+  return {
+    players,
+    home,
+    away,
+    mvp,
+    homeAvgRating: averageRating(home),
+    awayAvgRating: averageRating(away),
+  }
 }

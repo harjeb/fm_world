@@ -43,6 +43,8 @@ import {
   compareRow,
   crest,
   distinctKit,
+  matchPositionBadge,
+  matchRatingBadge,
   playerPortrait,
   posBadge,
   primaryPosition,
@@ -637,6 +639,33 @@ function renderSharedMatchModalBody(msg: ChatMessage, match: ChatSharedMatch): s
       <button type="button" class="btn small ghost share-goal-3d" data-action="chat-highlight-3d" data-msg-id="${esc(msg.id)}" data-goal-index="${idx}" title="3D 重演此粒进球">🎬 3D</button>
     </div>`).join('')
   const hlItems = match.highlights.map((h) => `<span class="hl-chip is-static"><span class="hl-chip-badge">${esc(h.badge)}</span><span>${esc(h.shortLabel)}</span></span>`).join('')
+  const sharedPlayers = match.players ?? []
+  const renderSharedPlayersCol = (side: 'home' | 'away', teamName: string) => {
+    const list = sharedPlayers.filter((p) => p.side === side)
+    if (list.length === 0) return ''
+    const swatch = side === 'home' ? 'cmp-swatch-home' : 'cmp-swatch-away'
+    return `<div class="share-match-players-col">
+      <div class="share-match-players-head"><i class="swatch ${swatch}"></i><span>${esc(teamName)}</span></div>
+      <div class="share-match-players-list">
+        ${list.map((p) => `<div class="share-player-row">
+          ${matchRatingBadge(p.rating, { compact: true })}
+          <div class="share-player-info">
+            <div class="share-player-top">${matchPositionBadge(p.position)}<b>${esc(p.name)}</b><span class="pr-min">${Math.round(p.minutes)}'</span></div>
+            <div class="share-player-brief">${esc(p.brief)}</div>
+          </div>
+        </div>`).join('')}
+      </div>
+    </div>`
+  }
+  const playersSec = sharedPlayers.length > 0
+    ? `<div class="share-card-sec" style="--home:${esc(homeKit)};--away:${esc(awayKit)}">
+        <h3>球员评分与简要数据</h3>
+        <div class="share-match-players">
+          ${renderSharedPlayersCol('home', match.homeName)}
+          ${renderSharedPlayersCol('away', match.awayName)}
+        </div>
+      </div>`
+    : ''
 
   return `
     <div class="share-match-top">
@@ -666,6 +695,7 @@ function renderSharedMatchModalBody(msg: ChatMessage, match: ChatSharedMatch): s
         ${goalItems ? `<div class="share-goal-list">${goalItems}</div>` : '<p class="muted small">本场常规时间互交白卷。</p>'}
       </div>
     </div>
+    ${playersSec}
     ${hlItems ? `<div class="share-card-sec"><h3>关键高光时刻</h3><div class="rp-hl-chips">${hlItems}</div></div>` : ''}
     <div class="share-modal-foot">
       <button type="button" class="btn hl3d-entry-btn" data-action="chat-highlight-3d" data-msg-id="${esc(msg.id)}" title="按战报坐标合成半场禁区 3D 进球重演">🎬 3D 进球剧场</button>

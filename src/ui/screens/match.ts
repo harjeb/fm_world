@@ -14,13 +14,14 @@ import {
   shoutStatusOf,
 } from '../../game/match/shouts.ts'
 import { displayClock, MATCH_DISPLAY_SECONDS } from '../../game/match/time.ts'
+import { formatPlayerBriefStats } from '../../game/match/performance.ts'
 import type { MatchPlayerState, MatchTeamState } from '../../game/match/types.ts'
 import { leagueDisplayClock, leagueMatchClock } from '../../game/realtime.ts'
 import { lineupLockState, PLAYER_TEAM_ID } from '../../game/season.ts'
 import { MAX_SUBS } from '../../game/squad.ts'
 import { isOnlineMode, onlineState } from '../../online.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
-import { clubLook, compareRow, crest, distinctKit, emptyState, icon, meter, ownName, panel, posBadge, primaryPosition, tag } from '../components.ts'
+import { clubLook, compareRow, crest, distinctKit, emptyState, icon, matchRatingBadge, meter, ownName, panel, posBadge, primaryPosition, tag } from '../components.ts'
 import { clockText, esc, positionLabel, teamStatusTacticBadge, teamTacticSummary } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { matchPlanLabel, matchPlanPhaseName } from '../../game/pes/match-plan.ts'
@@ -57,8 +58,16 @@ function avgStamina(team: MatchTeamState): number {
   return Math.round((players.reduce((sum, player) => sum + staminaOf(player), 0) / players.length) * 10) / 10
 }
 
-function playerStatusTable(team: MatchTeamState, title: string, color: string, own = false, clock = 0): string {
+function playerStatusTable(team: MatchTeamState, title: string, color: string, own = false, clock = 0, minute = 1): string {
   const rows = onPitch(team).map((player) => {
+    const rating = livePlayerRating(player, Math.max(1, minute))
+    const liveBrief = formatPlayerBriefStats({
+      ...player.stats,
+      position: player.detailedPosition ?? player.position,
+      minutes: Math.max(player.stats.minutes || 0, Math.max(1, minute - (player.stats.onMinute ?? 0))),
+      yellowCards: player.yellowCards,
+      redCards: player.sentOff ? 1 : 0,
+    }, { maxItems: 5, includeCards: true })
     const moodState = activeShoutStateOf(player, clock)
     const moodMeta = moodState ? SHOUT_MOOD_META[moodState.mood] : null
     const moodMark = moodMeta
@@ -66,11 +75,13 @@ function playerStatusTable(team: MatchTeamState, title: string, color: string, o
       : ''
     const marks = [
       player.stats.goals ? `<span class="mark goal">${player.stats.goals} 球</span>` : '',
+      player.stats.assists ? `<span class="mark assist">${player.stats.assists} 助</span>` : '',
+      player.position === 'GK' && player.stats.saves ? `<span class="mark save">${player.stats.saves} 扑</span>` : '',
       player.sentOff ? '<span class="mark red">红</span>' : player.yellowCards ? '<span class="mark yellow">黄</span>' : '',
       player.injured ? '<span class="mark injured">伤</span>' : '',
       moodMark,
     ].join('')
-    return `<tr data-key="${esc(player.id)}"><td>${posBadge(player.position)}</td><td class="name-cell"><span class="name-plain">${esc(player.name)}</span>${marks}</td><td class="meter-cell">${meter(staminaOf(player))}</td></tr>`
+    return `<tr data-key="${esc(player.id)}" ${tipAttrs(`${player.name} · 实时评分 ${rating.toFixed(1)}`, liveBrief)}><td>${posBadge(player.position)}</td><td class="name-cell"><span class="name-plain">${esc(player.name)}</span>${marks}</td><td class="num rating-cell">${matchRatingBadge(rating, { compact: true })}</td><td class="meter-cell">${meter(staminaOf(player))}</td></tr>`
   }).join('')
   return `<div class="status-team"><div class="status-head"><i class="swatch" style="background:${esc(color)}"></i><b${own ? ' class="own-name"' : ''}>${esc(title)}</b><span class="muted small">换人 ${team.subsUsed} / ${MAX_SUBS}</span></div><div class="status-sub">${esc(teamStatusTacticBadge(team))}</div><table class="dt plain status-table"><tbody>${rows}</tbody></table></div>`
 }
@@ -261,7 +272,7 @@ export function renderMatch(): string {
               ${compareRow('传球', homeStats.passesCompleted, awayStats.passesCompleted, `${homeStats.passesCompleted}/${homeStats.passes}`, `${awayStats.passesCompleted}/${awayStats.passes}`)}
               ${compareRow('平均体力', avgStamina(home), avgStamina(away), `${avgStamina(home)}%`, `${avgStamina(away)}%`)}
             `)}
-            ${panel('场上球员', `<div class="status-grid">${playerStatusTable(mine, mine.name, mineKit, true, state.clock)}${playerStatusTable(theirs, theirs.name, theirKit, false, state.clock)}</div>`)}
+            ${panel('场上球员', `<div class="status-grid">${playerStatusTable(mine, mine.name, mineKit, true, state.clock, matchMinuteOf(state.clock, state.durationSeconds))}${playerStatusTable(theirs, theirs.name, theirKit, false, state.clock, matchMinuteOf(state.clock, state.durationSeconds))}</div>`)}
           </div>
         </div>
         ${panel('文字直播', `<div class="event-log live commentary-log">${state.commentary ? state.commentary.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('') : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">${state.commentary ? '全部已发生事件' : '旧存档 · 仅日志'}</span>` })}

@@ -1356,9 +1356,12 @@ button.nm-recent:hover { background: var(--raised); }
 .status-table .name-plain { font-size: 12px; }
 .mark { display: inline-block; padding: 0 3px; margin-left: 2px; border-radius: 2px; font-size: 10px; line-height: 14px; font-weight: 600; }
 .mark.goal { background: var(--accent); color: var(--accent-ink); }
+.mark.assist { background: color-mix(in srgb, var(--info, #38bdf8) 22%, transparent); color: var(--info, #38bdf8); border: 1px solid color-mix(in srgb, var(--info, #38bdf8) 45%, transparent); }
+.mark.save { background: color-mix(in srgb, var(--good, #34d399) 22%, transparent); color: var(--good, #34d399); border: 1px solid color-mix(in srgb, var(--good, #34d399) 45%, transparent); }
 .mark.yellow { background: var(--warn); color: #1c1403; }
 .mark.red { background: var(--bad); color: #fff; }
 .mark.injured { border: 1px solid var(--bad); color: var(--bad); }
+.status-table .rating-cell { width: 38px; padding-right: 4px; }
 .coach-panel { border-color: rgba(242, 184, 75, 0.55); margin-bottom: 0; }
 .coach-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .coach-block .btn { margin-top: 2px; }
@@ -4977,6 +4980,283 @@ button.nm-recent:hover { background: var(--raised); }
 .pref-slider:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* ---------- 赛后球员评分与简要数据 ---------- */
+.rating-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font: 700 12.5px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.rating-pill.is-compact {
+  min-width: 32px;
+  height: 19px;
+  padding: 0 5px;
+  font-size: 11.5px;
+}
+.rating-pill.r0 { color: var(--text-3); background: var(--panel-2); border-color: var(--line); font-weight: 500; }
+.rating-pill.r1 { color: var(--h1); background: color-mix(in srgb, var(--h1) 14%, transparent); border-color: color-mix(in srgb, var(--h1) 42%, transparent); }
+.rating-pill.r2 { color: var(--h2); background: color-mix(in srgb, var(--h2) 14%, transparent); border-color: color-mix(in srgb, var(--h2) 42%, transparent); }
+.rating-pill.r3 { color: var(--h3); background: color-mix(in srgb, var(--h3) 14%, transparent); border-color: color-mix(in srgb, var(--h3) 42%, transparent); }
+.rating-pill.r4 { color: var(--h4); background: color-mix(in srgb, var(--h4) 15%, transparent); border-color: color-mix(in srgb, var(--h4) 44%, transparent); }
+.rating-pill.r5 { color: var(--h5); background: color-mix(in srgb, var(--h5) 16%, transparent); border-color: color-mix(in srgb, var(--h5) 46%, transparent); }
+.rating-pill.r6 { color: var(--h6); background: color-mix(in srgb, var(--h6) 17%, transparent); border-color: color-mix(in srgb, var(--h6) 48%, transparent); }
+.rating-pill.is-mvp {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold, #e6b856) 65%, transparent);
+}
+
+.player-ratings-panel .panel-body {
+  display: grid;
+  gap: 10px;
+}
+.pr-mvp-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--gold, #e6b856) 11%, var(--panel-2));
+  border: 1px solid color-mix(in srgb, var(--gold, #e6b856) 42%, var(--line));
+}
+.pr-mvp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--gold, #e6b856);
+  font-size: 12px;
+  font-weight: 700;
+}
+.pr-mvp-name {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.pr-mvp-brief {
+  color: var(--text-2);
+  font-size: 12px;
+  margin-left: auto;
+}
+.pr-teams {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.pr-team-col {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.pr-team-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.pr-team-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  min-width: 0;
+}
+.pr-team-avg {
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.pr-team-avg b {
+  color: var(--text);
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.pr-list {
+  display: grid;
+  gap: 4px;
+}
+.pr-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  border: 1px solid transparent;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.pr-row:hover {
+  border-color: var(--line-2);
+}
+.pr-row.is-mvp {
+  background: color-mix(in srgb, var(--gold, #e6b856) 9%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--gold, #e6b856) 38%, var(--line));
+}
+.pr-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.pr-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.pr-head .pos {
+  height: 16px;
+  line-height: 16px;
+  font-size: 10px;
+  padding: 0 4px;
+  width: auto;
+  min-width: 26px;
+}
+.pr-num {
+  color: var(--text-3);
+  font: 500 11px var(--font-num);
+}
+.pr-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pr-mvp-tag {
+  font-size: 10px;
+  padding: 0 4px;
+  line-height: 15px;
+}
+.pr-sub-tag {
+  font-size: 10px;
+  padding: 0 4px;
+  line-height: 15px;
+  border-radius: 3px;
+  color: var(--text-3);
+  border: 1px solid var(--line-2);
+}
+.pr-min {
+  margin-left: auto;
+  color: var(--text-3);
+  font: 500 11.5px var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.pr-brief {
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-col-empty {
+  padding: 10px 4px;
+}
+.pr-table-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.pr-table-name .pos {
+  height: 16px;
+  line-height: 16px;
+  font-size: 10px;
+  padding: 0 4px;
+  width: auto;
+  min-width: 26px;
+}
+
+.share-match-players {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.share-match-players-col {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+.share-match-players-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.share-match-players-list {
+  display: grid;
+  gap: 3px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.share-player-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.share-player-info {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.share-player-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.share-player-top b {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.share-player-top .pr-min {
+  font-size: 11px;
+}
+.share-player-brief {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 780px) {
+  .pr-teams,
+  .share-match-players {
+    grid-template-columns: 1fr;
+  }
+  .pr-mvp-brief {
+    margin-left: 0;
+    width: 100%;
+  }
+  .pr-brief {
+    white-space: normal;
+  }
 }
 
 

@@ -55,7 +55,7 @@ import {
   type StyleId,
   type TacticalInstructionsV2,
 } from './pes/tactics.ts'
-import { extractMatchHighlights } from './review.ts'
+import { buildMatchPlayerSummaries, extractMatchHighlights } from './review.ts'
 import { MAIN_ATTR_SCALE, mainAttrsFor } from './scale.ts'
 import { computeLineupFamiliarity, findTacticPreset, slotPosition } from './squad.ts'
 import { worldTierLabel } from './world.ts'
@@ -153,6 +153,16 @@ export type ChatSharedGoal = {
   target?: 'top_left' | 'top_center' | 'top_right' | 'bottom_left' | 'bottom_center' | 'bottom_right'
 }
 
+export type ChatSharedMatchPlayer = {
+  side: 'home' | 'away'
+  name: string
+  number?: number
+  position?: string
+  minutes: number
+  rating?: number
+  brief: string
+}
+
 export type ChatSharedMatch = {
   kind: 'match'
   recordId: string
@@ -172,6 +182,8 @@ export type ChatSharedMatch = {
   goals: ChatSharedGoal[]
   highlights: { badge: string; shortLabel: string; side: 'home' | 'away' | 'none' }[]
   mvp?: { name: string; line: string }
+  /** 本场双方出场球员评分与简要数据（旧消息可缺省）。 */
+  players?: ChatSharedMatchPlayer[]
 }
 
 export type ChatSharedGoalClip = {
@@ -631,20 +643,25 @@ export function buildChatSharedMatch(
     .slice(0, 8)
     .map((h) => ({ badge: h.badge, shortLabel: h.shortLabel, side: h.team }))
 
-  const mvpPlayer = [...(record.playerStats ?? [])]
-    .filter((p) => p.minutes > 0 || p.touches > 0)
-    .sort(
-      (a, b) =>
-        (b.rating ?? 0) - (a.rating ?? 0) ||
-        b.goals * 3 + (b.assists ?? 0) * 2 + (b.saves ?? 0) - (a.goals * 3 + (a.assists ?? 0) * 2 + (a.saves ?? 0)),
-    )[0]
-  const mvpParts: string[] = []
-  if (mvpPlayer) {
-    if (mvpPlayer.goals > 0) mvpParts.push(`${mvpPlayer.goals}球`)
-    if ((mvpPlayer.assists ?? 0) > 0) mvpParts.push(`${mvpPlayer.assists}助`)
-    if ((mvpPlayer.saves ?? 0) > 0) mvpParts.push(`${mvpPlayer.saves}扑救`)
-    if (mvpPlayer.rating) mvpParts.push(`评分 ${mvpPlayer.rating.toFixed(1)}`)
-  }
+  const playerSummary = buildMatchPlayerSummaries(record)
+  const mvpPlayer = playerSummary.mvp ?? playerSummary.players[0]
+  const mvpLine = mvpPlayer
+    ? [
+        ...(mvpPlayer.rating !== undefined ? [`评分 ${mvpPlayer.rating.toFixed(1)}`] : []),
+        mvpPlayer.briefWithCards,
+      ].filter(Boolean).join(' · ')
+    : ''
+  const players: ChatSharedMatchPlayer[] = [...playerSummary.home, ...playerSummary.away]
+    .slice(0, 36)
+    .map((p) => ({
+      side: p.side,
+      name: p.name,
+      ...(p.number ? { number: p.number } : {}),
+      ...(p.position ? { position: p.position } : {}),
+      minutes: p.minutes,
+      ...(p.rating !== undefined ? { rating: p.rating } : {}),
+      brief: p.briefWithCards,
+    }))
 
   return {
     kind: 'match',
@@ -664,7 +681,8 @@ export function buildChatSharedMatch(
     },
     goals,
     highlights,
-    ...(mvpPlayer ? { mvp: { name: mvpPlayer.name, line: mvpParts.join(' · ') || `出场 ${Math.round(mvpPlayer.minutes)}'` } } : {}),
+    ...(mvpPlayer ? { mvp: { name: mvpPlayer.name, line: mvpLine || `出场 ${mvpPlayer.minutes}'` } } : {}),
+    ...(players.length > 0 ? { players } : {}),
   }
 }
 
@@ -1113,7 +1131,25 @@ function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
       Array.isArray(stats.shotsOnTarget) &&
       Array.isArray(stats.xg) &&
       Array.isArray(obj.goals) &&
-      Array.isArray(obj.highlights)
+      Array.isArray(obj.highlights) &&
+      (obj.players === undefined || (
+        Array.isArray(obj.players) &&
+        obj.players.length <= 36 &&
+        obj.players.every((p) => {
+          if (!p || typeof p !== 'object') return false
+          const row = p as Record<string, unknown>
+          return (
+            (row.side === 'home' || row.side === 'away') &&
+            typeof row.name === 'string' &&
+            typeof row.minutes === 'number' &&
+            Number.isFinite(row.minutes) &&
+            typeof row.brief === 'string' &&
+            (row.rating === undefined || (typeof row.rating === 'number' && Number.isFinite(row.rating))) &&
+            (row.number === undefined || (typeof row.number === 'number' && Number.isFinite(row.number))) &&
+            (row.position === undefined || typeof row.position === 'string')
+          )
+        })
+      ))
     )
   }
   if (obj.kind === 'goal') {

@@ -3,9 +3,10 @@ import { SKILLS } from '../../game/data/skills.ts'
 import { displayClock } from '../../game/match/time.ts'
 import { tacticCommentaryText, type CommentaryTeamNames } from '../../game/match/commentary.ts'
 import { shotPositionText } from '../../game/match/shooting.ts'
-import { buildAssistantDiagnosis, buildReview, extractMatchHighlights } from '../../game/review.ts'
+import { formatPlayerMatchDetailLine } from '../../game/match/performance.ts'
+import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extractMatchHighlights, type MatchPlayerRatingsSummary, type MatchPlayerSummary } from '../../game/review.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
-import { bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, icon, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
+import { RATING_STOPS, bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, heatLegend, icon, matchPositionBadge, matchRatingBadge, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { clockText, esc, matchModeLabel, matchSeasonCupId, seasonCupRoundLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
@@ -196,9 +197,123 @@ function reviewCompetitionLabel(record: MatchRecord): string {
   return [name, record.seasonIndex ? `第 ${record.seasonIndex} 赛季` : '', roundLabel].filter(Boolean).join(' · ')
 }
 
+function renderPlayerRatingRow(item: MatchPlayerSummary, playerSide: 'home' | 'away'): string {
+  const detailTitle = `${item.name}${item.rating !== undefined ? ` · 评分 ${item.rating.toFixed(1)}` : ''}`
+  const cardMark = (item.stats.redCards ?? 0) > 0
+    ? '<span class="mark red">红</span>'
+    : (item.stats.yellowCards ?? 0) > 0
+      ? '<span class="mark yellow">黄</span>'
+      : ''
+  return `<div class="pr-row${item.mvp ? ' is-mvp' : ''}${item.side === playerSide ? ' is-own' : ''}" ${tipAttrs(detailTitle, formatPlayerMatchDetailLine(item.stats))}>
+    <div class="pr-rating">${matchRatingBadge(item.rating, { mvp: item.mvp })}</div>
+    <div class="pr-main">
+      <div class="pr-head">
+        ${matchPositionBadge(item.position)}
+        ${item.number ? `<span class="pr-num">#${item.number}</span>` : ''}
+        <b class="pr-name">${esc(item.name)}</b>
+        ${item.mvp ? '<span class="tag gold pr-mvp-tag">MVP</span>' : ''}
+        ${item.subbedOn ? '<span class="pr-sub-tag" title="替补登场">替补</span>' : ''}
+        ${cardMark}
+        <span class="pr-min">${item.minutes}'</span>
+      </div>
+      <div class="pr-brief">${esc(item.brief)}</div>
+    </div>
+  </div>`
+}
+
+function renderPlayerRatingsSummary(
+  record: MatchRecord,
+  summary: MatchPlayerRatingsSummary,
+  playerSide: 'home' | 'away',
+): string {
+  if (summary.players.length === 0) {
+    if (record.detailDeferred) {
+      return panel('球员评分与简要数据', '<p class="muted pad">正在按需加载本场球员评分与详细数据…</p>', { className: 'player-ratings-panel' })
+    }
+    return ''
+  }
+
+  const mvpBanner = summary.mvp
+    ? `<div class="pr-mvp-banner">
+        <span class="pr-mvp-badge">${icon('star', 14)}<span>本场最佳</span></span>
+        ${matchRatingBadge(summary.mvp.rating, { mvp: true })}
+        <b class="pr-mvp-name">${esc(summary.mvp.name)}</b>
+        <span class="tag">${esc(summary.mvp.side === 'home' ? record.homeName : record.awayName)}</span>
+        <span class="pr-mvp-brief">${esc(summary.mvp.briefWithCards)}</span>
+      </div>`
+    : ''
+
+  const renderTeamCol = (
+    side: 'home' | 'away',
+    teamId: string,
+    teamName: string,
+    list: MatchPlayerSummary[],
+    avg: number | null,
+  ) => {
+    const swatchClass = side === 'home' ? 'cmp-swatch-home' : 'cmp-swatch-away'
+    const avgHtml = avg !== null ? `<span class="pr-team-avg">均分 <b>${avg.toFixed(1)}</b></span>` : ''
+    const body = list.length > 0
+      ? `<div class="pr-list">${list.map((item) => renderPlayerRatingRow(item, playerSide)).join('')}</div>`
+      : `<p class="muted small pr-col-empty">${record.detailDeferred ? '对手球员明细加载中…' : '暂无出场记录'}</p>`
+    return `<div class="pr-team-col">
+      <div class="pr-team-head">
+        <span class="pr-team-title"><i class="swatch ${swatchClass}"></i>${styledClubName(teamId, teamName, teamId === PLAYER_TEAM_ID)}</span>
+        ${avgHtml}
+      </div>
+      ${body}
+    </div>`
+  }
+
+  return panel('球员评分与简要数据', `
+    ${mvpBanner}
+    <div class="pr-teams">
+      ${renderTeamCol('home', record.homeId, record.homeName, summary.home, summary.homeAvgRating)}
+      ${renderTeamCol('away', record.awayId, record.awayName, summary.away, summary.awayAvgRating)}
+    </div>
+  `, { className: 'player-ratings-panel', aside: heatLegend('评分', RATING_STOPS) })
+}
+
+function renderPlayerStatsTable(
+  record: MatchRecord,
+  summary: MatchPlayerRatingsSummary,
+  playerSide: 'home' | 'away',
+): string {
+  const rows = summary.players.map((item) => {
+    const player = item.stats
+    const cardMark = (player.redCards ?? 0) > 0
+      ? '<span class="mark red">红</span>'
+      : (player.yellowCards ?? 0) > 0
+        ? '<span class="mark yellow">黄</span>'
+        : ''
+    const shotsCell = typeof player.shotsOnTarget === 'number' && player.shots > 0
+      ? `${player.shots}<small class="muted">(${player.shotsOnTarget})</small>`
+      : `${player.shots}`
+    const assistsCell = typeof player.assists === 'number' ? String(player.assists) : '—'
+    return `<tr class="${player.side === playerSide ? 'me' : ''}" ${tipAttrs(`${player.name}${item.rating !== undefined ? ` · 评分 ${item.rating.toFixed(1)}` : ''}`, formatPlayerMatchDetailLine(player))}>
+      <td class="pr-table-name">${matchPositionBadge(item.position)}<span>${esc(player.name)}</span>${item.mvp ? ' <span class="tag gold pr-mvp-tag">MVP</span>' : ''}${cardMark}</td>
+      <td class="dim">${player.side === playerSide ? '你' : '对手'}</td>
+      <td class="num">${matchRatingBadge(item.rating, { mvp: item.mvp, compact: true })}</td>
+      <td class="num">${player.minutes.toFixed(0)}</td>
+      <td class="num ${player.goals ? 'strong' : ''}">${player.goals}</td>
+      <td class="num ${(player.assists ?? 0) > 0 ? 'strong' : 'dim'}">${assistsCell}</td>
+      <td class="num">${shotsCell}</td>
+      <td class="num">${player.passesCompleted}/${player.passes}</td>
+      <td class="num ${player.saves ? 'strong' : 'dim'}">${player.saves ? player.saves : '—'}</td>
+      <td class="num">${player.tackles}</td>
+      <td class="num">${player.interceptions}</td>
+      <td class="num">${player.distance.toFixed(0)}</td>
+      <td class="num">${player.staminaLeft}%</td>
+    </tr>`
+  }).join('')
+  return panel('球员详细数据', rows
+    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th>队</th><th class="num">评分</th><th class="num">分钟</th><th class="num">进球</th><th class="num">助攻</th><th class="num" title="射门次数（括号内为射正）">射门</th><th class="num">传球</th><th class="num">扑救</th><th class="num">抢断</th><th class="num">拦截</th><th class="num">跑动</th><th class="num">体力</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<p class="muted pad">${record.detailDeferred ? '正在按需加载完整球员数据…' : '暂无球员数据记录。'}</p>`, { flush: true })
+}
+
 function renderRecord(record: MatchRecord): string {
   if (replay.id !== record.id) resetReplay(record.id)
   const review = buildReview(record)
+  const playerSummary = buildMatchPlayerSummaries(record)
   const home = record.stats.home
   const away = record.stats.away
   const playerSide = record.awayId === PLAYER_TEAM_ID ? 'away' : 'home'
@@ -221,6 +336,7 @@ function renderRecord(record: MatchRecord): string {
         </section>
         ${renderAssistantDiagnosis(record)}
         ${renderBookDrops(record)}
+        ${renderPlayerRatingsSummary(record, playerSummary, playerSide)}
         ${renderGoals(record)}
         <div class="grid two">
           ${panel('比赛统计', `
@@ -247,9 +363,7 @@ function renderRecord(record: MatchRecord): string {
             ${record.failureStats.map((item) => `<div class="row-line plain"><span>${esc(failureLabel(item.reason))}</span><b>${item.count}</b></div>${item.examples.slice(0, 2).map((example) => `<p class="hint">· ${esc(example)}</p>`).join('')}`).join('')}
           `)}
         </div>
-        ${panel('球员数据', `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th>队</th><th class="num">分钟</th><th class="num">传球</th><th class="num">射门</th><th class="num">进球</th><th class="num">扑救</th><th class="num">抢断</th><th class="num">拦截</th><th class="num">跑动</th><th class="num">体力</th></tr></thead><tbody>
-          ${record.playerStats.filter((player) => player.minutes > 0 || player.touches > 0).sort((a, b) => b.goals - a.goals || (b.saves ?? 0) - (a.saves ?? 0) || b.shots - a.shots || b.minutes - a.minutes).map((player) => `<tr class="${player.side === playerSide ? 'me' : ''}"><td>${esc(player.name)}</td><td class="dim">${player.side === playerSide ? '你' : '对手'}</td><td class="num">${player.minutes.toFixed(0)}</td><td class="num">${player.passesCompleted}/${player.passes}</td><td class="num">${player.shots}</td><td class="num ${player.goals ? 'strong' : ''}">${player.goals}</td><td class="num ${player.saves ? 'strong' : 'dim'}">${player.saves ? player.saves : '—'}</td><td class="num">${player.tackles}</td><td class="num">${player.interceptions}</td><td class="num">${player.distance.toFixed(0)}</td><td class="num">${player.staminaLeft}%</td></tr>`).join('')}
-        </tbody></table></div>`, { flush: true })}
+        ${renderPlayerStatsTable(record, playerSummary, playerSide)}
       </div>
     </details>
   `

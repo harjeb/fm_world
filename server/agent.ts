@@ -102,7 +102,7 @@ import {
 } from '../src/game/match/shouts.ts'
 import { injuryUntil } from '../src/game/injury.ts'
 import { currentEnergy } from '../src/game/energy.ts'
-import { buildAssistantDiagnosis, buildReview, extractMatchHighlights } from '../src/game/review.ts'
+import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extractMatchHighlights } from '../src/game/review.ts'
 import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { skillEffectText, traitEffectText } from '../src/game/data/skill-effects.ts'
 import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
@@ -1152,6 +1152,7 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
 
 function matchResult(record: NonNullable<ReturnType<typeof finishMatch>>) {
   const duration = record.durationSeconds ?? 600
+  const playerSummary = buildMatchPlayerSummaries(record)
   return {
     ...matchSummary(record),
     goalDetails: (record.goalDetails ?? []).map((goal) => ({ ...goal, clock: displayClock(goal.clock, duration) })),
@@ -1159,6 +1160,26 @@ function matchResult(record: NonNullable<ReturnType<typeof finishMatch>>) {
     review: buildReview(record),
     assistantDiagnosis: buildAssistantDiagnosis(record),
     highlights: extractMatchHighlights(record),
+    playerRatings: playerSummary.players.map((p) => ({
+      side: p.side,
+      playerId: p.sourceId ?? p.playerId,
+      name: p.name,
+      ...(p.number ? { number: p.number } : {}),
+      ...(p.position ? { position: p.position } : {}),
+      minutes: p.minutes,
+      rating: p.rating ?? null,
+      mvp: p.mvp,
+      brief: p.briefWithCards,
+      goals: p.stats.goals,
+      assists: p.stats.assists ?? null,
+      shots: p.stats.shots,
+      shotsOnTarget: p.stats.shotsOnTarget ?? null,
+      passes: p.stats.passes,
+      passesCompleted: p.stats.passesCompleted,
+      tackles: p.stats.tackles,
+      interceptions: p.stats.interceptions,
+      saves: p.stats.saves ?? null,
+    })),
   }
 }
 

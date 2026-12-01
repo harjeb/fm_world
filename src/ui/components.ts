@@ -243,6 +243,22 @@ export function fitHeat(value: number): string {
   return `<span class="heat h${band(value, FIT_STOPS)}">${value.toFixed(1)}</span>`
 }
 
+/** 本场球员评分胶囊（1.0–10.0），沿用全站 RATING_STOPS 色阶并兼容旧战报缺省评分。 */
+export function matchRatingBadge(
+  rating: number | undefined,
+  options: { mvp?: boolean; title?: string; compact?: boolean } = {},
+): string {
+  const compact = options.compact ? ' is-compact' : ''
+  if (typeof rating !== 'number' || !Number.isFinite(rating)) {
+    const title = options.title ?? '旧战报未完整记录高级数据，暂无法计算评分'
+    return `<span class="rating-pill r0${compact}" title="${esc(title)}">—</span>`
+  }
+  const b = band(rating, RATING_STOPS)
+  const mvpClass = options.mvp ? ' is-mvp' : ''
+  const titleAttr = options.title ? ` title="${esc(options.title)}"` : ''
+  return `<span class="rating-pill r${b}${mvpClass}${compact}"${titleAttr}>${rating.toFixed(1)}</span>`
+}
+
 /** 最近几场表现分的迷你柱，旁边写平均分，颜色不单独传达信息。 */
 export function formBars(form: Pick<PlayerForm, 'ratings' | 'average'>): string {
   if (form.ratings.length === 0 || form.average === null) return '<span class="muted small">暂无</span>'
@@ -296,6 +312,13 @@ export function detailedPositionBadge(pos: DetailedPosition, compact = false): s
 
 export function pitchCodeBadge(pos: DetailedPosition): string {
   return `<span class="pos pos-code ${pitchPositionClass(pos)}" title="${DETAILED_POSITION_LABELS[pos]}（${pos}）">${pos}</span>`
+}
+
+export function matchPositionBadge(pos: string | undefined): string {
+  if (!pos) return ''
+  if (isDetailedPosition(pos)) return pitchCodeBadge(pos)
+  if (pos === 'GK' || pos === 'CB' || pos === 'W' || pos === 'CM' || pos === 'ST') return posBadge(pos)
+  return ''
 }
 
 export function playerPositionBadge(player: PositionBadgePlayer): string {
