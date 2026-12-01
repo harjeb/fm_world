@@ -567,8 +567,8 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
     pa,
     positions,
     detailedPositions: inferDetailedPositions({ positions, foot: seed.foot, style: seed.style }),
-    detailedPositionsVersion: 1,
-    baseDetailedPositionsVersion: 1,
+    detailedPositionsVersion: 2,
+    baseDetailedPositionsVersion: 2,
     baseDetailedPositions: inferDetailedPositions({ positions, foot: seed.foot, style: seed.style }),
     personality,
     // 真实球星每人一个专属特性，随机球员按打法风格用通用特性。

@@ -2077,7 +2077,7 @@ document.addEventListener('click', async (event) => {
   }
   const inventoryPos = target.closest<HTMLElement>('[data-inventory-pos]')
   if (inventoryPos?.dataset.inventoryPos) {
-    ui.inventoryPos = inventoryPos.dataset.inventoryPos as Position | 'ALL'
+    ui.inventoryPos = inventoryPos.dataset.inventoryPos as typeof ui.inventoryPos
     render()
     return
   }
@@ -2095,7 +2095,7 @@ document.addEventListener('click', async (event) => {
   }
   const posFilter = target.closest<HTMLElement>('[data-filter-pos]')
   if (posFilter?.dataset.filterPos) {
-    ui.academyPos = posFilter.dataset.filterPos as Position | 'ALL'
+    ui.academyPos = posFilter.dataset.filterPos as typeof ui.academyPos
     render()
     return
   }
@@ -3548,19 +3548,9 @@ document.addEventListener('click', async (event) => {
       }
       return
     }
-    case 'freekick-training': {
-      if (!isSeasonEventsOpen(game) || !isSeasonEventModeEnabled('freekick')) { showNotice('当前仅开放点球活动「十二码之夜」'); return }
-      try {
-        const { openFreeKickLab } = await import('./penalty/freekick.ts')
-        if (ui.screen === 'challenge' || ui.screen === 'events') await openFreeKickLab(game.roster, clubLook(PLAYER_TEAM_ID))
-      } catch {
-        showNotice('3D 任意球实验室加载失败，请稍后重试。')
-      }
-      return
-    }
     case 'switch-event-mode': {
       const m = actionEl.dataset.eventMode as SeasonEventMode | undefined
-      if (m && isSeasonEventModeEnabled(m)) {
+      if (m && isSeasonEventModeEnabled(m, game.season.index)) {
         ui.seasonEventMode = m
         ui.draftSwapPlayerId = null
         render()
@@ -3644,7 +3634,7 @@ document.addEventListener('click', async (event) => {
       return
     }
     case 'event-claim-book': {
-      const mode = actionEl.dataset.eventMode as 'penalty' | 'freekick'
+      const mode = actionEl.dataset.eventMode
       const bookId = (actionEl.dataset.book || PENALTY_REWARD_BOOKS[0]) as import('../game/types.ts').SkillBookId
       if (mode !== 'penalty') break
       const body: SeasonEventActionBody = { action: 'claim_book', mode, bookId }

@@ -1,9 +1,32 @@
-import type { FormationId, Lineup, Player, Position, RoleId, Tactics, TacticPreset, TierId } from './types.ts'
+import type { FormationId, Lineup, PitchPosition, Player, Position, PreferenceKey, PreferenceLevel, RoleId, SlotActionPreferences, Tactics, TacticPreset, TierId } from './types.ts'
+import {
+  cloneSlotPreferencesMap,
+  isPreferenceLevel,
+  normalizeSlotPreferences,
+  preferenceKeysFor,
+  validateLineupSlotPreferences,
+} from './action-preferences.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
-import { slotPositionValue } from './detailed-positions.ts'
+import {
+  DETAILED_POSITION_LABELS,
+  detailedPositionForSlot,
+  effectiveSlotPosition,
+  isPitchPosition,
+  isValidSlotPosition,
+  slotPositionValue,
+  zoneAt,
+} from './detailed-positions.ts'
 import { effectivePlayerFamiliarity, isHighIntensityTactics } from './age-profile.ts'
 import { FORMATIONS, type FormationSlot } from './data/formations.ts'
-import { ROLES, ROLES_BY_POSITION, roleFit, rolesForSlot } from './data/roles.ts'
+import {
+  ROLES,
+  ROLES_BY_PITCH_POSITION,
+  ROLES_BY_POSITION,
+  defaultRoleForPitchPosition,
+  isRoleValidForPitchPosition,
+  roleFit,
+  rolesForSlot,
+} from './data/roles.ts'
 import { PLAYABLE_PROFICIENCY, caOf, positionMultiplier } from './ca.ts'
 import { matchAttrRating } from './scale.ts'
 import {
@@ -42,12 +65,22 @@ export function playerById(roster: Player[], id: string): Player | undefined {
   return roster.find((player) => player.id === id)
 }
 
-export function bestRoleForPlayer(player: Player, position: Position, slot?: { position: Position; x: number; id?: string; label?: string }): { role: RoleId; fit: number } {
-  const roles = slot ? rolesForSlot(slot) : ROLES_BY_POSITION[position]
+export function bestRoleForPlayer(
+  player: Player,
+  position: Position,
+  slot?: { position: Position; x: number; y?: number; id?: string; label?: string },
+  lineup?: Pick<Lineup, 'customPositions' | 'slotPositions'>,
+): { role: RoleId; fit: number } {
+  const pitchPos = slot?.id
+    ? (lineup ? effectiveSlotPosition(lineup, { id: slot.id, position: slot.position, label: slot.label, x: slot.x, y: slot.y }) : detailedPositionForSlot({ id: slot.id, position: slot.position, label: slot.label, x: slot.x, y: slot.y }))
+    : undefined
+  const roles = pitchPos ? ROLES_BY_PITCH_POSITION[pitchPos] : slot ? rolesForSlot(slot) : ROLES_BY_POSITION[position]
   let best = roles[0]
   let bestFit = -1
   for (const role of roles) {
-    const proficiency = slot?.id && slot.label ? slotPositionValue(player, { id: slot.id, position: slot.position, label: slot.label }) : player.positions[position]
+    const proficiency = slot?.id
+      ? slotPositionValue(player, { id: slot.id, position: slot.position, label: slot.label, x: slot.x, y: slot.y }, lineup)
+      : player.positions[position]
     const fit = roleFit(player.attrs, role, player.positions.GK > 0) * positionMultiplier(proficiency)
     if (fit > bestFit) {
       bestFit = fit
@@ -300,12 +333,20 @@ function rotateTiredStarters(
 function preservedExtras(
   previous: LineupLike | undefined,
   formationId: FormationId,
-): Pick<Lineup, 'customPositions' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> {
+): Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> {
   if (!previous) return {}
-  const extras: Pick<Lineup, 'customPositions' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> = {}
+  const extras: Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> = {}
   if (previous.customPositions && previous.formationId === formationId) {
     const spots = Object.fromEntries(Object.entries(previous.customPositions).map(([slotId, spot]) => [slotId, { ...spot }]))
     if (Object.keys(spots).length) extras.customPositions = spots
+  }
+  if (previous.slotPositions && previous.formationId === formationId) {
+    const overrides = Object.fromEntries(Object.entries(previous.slotPositions).filter(([, pos]) => isPitchPosition(pos))) as Partial<Record<string, PitchPosition>>
+    if (Object.keys(overrides).length) extras.slotPositions = overrides
+  }
+  if (previous.slotPreferences && previous.formationId === formationId) {
+    const prefs = cloneSlotPreferencesMap(previous.slotPreferences)
+    if (prefs) extras.slotPreferences = prefs
   }
   if (previous.tacticalStyle) extras.tacticalStyle = previous.tacticalStyle
   if (previous.tacticalInstructions) extras.tacticalInstructions = cloneInstructions(previous.tacticalInstructions)
@@ -318,7 +359,7 @@ function preservedExtras(
 }
 
 /** preservedExtras 只需要这几项，所以完整阵容和“记下的快照”都能传进来。 */
-type LineupLike = Pick<Lineup, 'formationId' | 'customPositions' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'>
+type LineupLike = Pick<Lineup, 'formationId' | 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'>
 
 /**
  * 最近一次被校验过的阵容里的“额外东西”（自定义摆位、预设、战术风格与指令、比赛计划）。
@@ -343,28 +384,54 @@ function rememberedExtras(roster: Player[]): LineupLike | undefined {
  * 写入点是 validateLineup：比赛建队前 teamInputFromLineup 一定会先校验阵容。
  */
 const customSpotByPlayer = new WeakMap<Player, { x: number; y: number }>()
+const customPitchPosByPlayer = new WeakMap<Player, PitchPosition>()
+const customPreferencesByPlayer = new WeakMap<Player, SlotActionPreferences>()
 
 /** 这名球员当前是否被玩家摆到了自定义位置。 */
 export function customSpotFor(player: Player): { x: number; y: number } | undefined {
   return customSpotByPlayer.get(player)
 }
 
-/** 记下这套阵容的自定义位置；没摆过的首发球员清掉旧记录，避免换阵型后还在用旧坐标。 */
+/** 这名球员当前是否有边界手动切换指定的实况位置。 */
+export function customPitchPositionFor(player: Player): PitchPosition | undefined {
+  return customPitchPosByPlayer.get(player)
+}
+
+/** 这名球员所在首发槽位是否有自定义行动偏好。 */
+export function customPreferencesFor(player: Player): SlotActionPreferences | undefined {
+  const pref = customPreferencesByPlayer.get(player)
+  return pref ? { ...pref } : undefined
+}
+
+/** 记下这套阵容的自定义位置、边界手动切换与行动偏好；没摆过的首发球员清掉旧记录，避免换阵型后还在用旧配置。 */
 export function rememberLineupPositions(roster: Player[], lineup: Lineup): void {
   const custom = lineup.customPositions ?? {}
+  const overrides = lineup.slotPositions ?? {}
+  const prefs = lineup.slotPreferences ?? {}
+  const formation = FORMATIONS[lineup.formationId]
+  const slotMap = new Map(formation?.slots.map((slot) => [slot.id, slot]) ?? [])
   for (const starter of lineup.starters) {
     const player = playerById(roster, starter.playerId)
     if (!player) continue
     const spot = custom[starter.slotId]
     if (spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) customSpotByPlayer.set(player, { x: spot.x, y: spot.y })
     else customSpotByPlayer.delete(player)
+    const pos = overrides[starter.slotId]
+    if (pos && isPitchPosition(pos)) customPitchPosByPlayer.set(player, pos)
+    else customPitchPosByPlayer.delete(player)
+    const slot = slotMap.get(starter.slotId)
+    const normPref = normalizeSlotPreferences(prefs[starter.slotId], slot?.position === 'GK')
+    if (normPref) customPreferencesByPlayer.set(player, normPref)
+    else customPreferencesByPlayer.delete(player)
   }
-  if (lineup.customPositions || lineup.presets?.length || lineup.tacticalStyle || lineup.tacticalInstructions || lineup.matchPlan || lineup.backupTactics?.length || lineup.matchPlanRules?.length || lineup.autoShout) {
+  if (lineup.customPositions || lineup.slotPositions || lineup.slotPreferences || lineup.presets?.length || lineup.tacticalStyle || lineup.tacticalInstructions || lineup.matchPlan || lineup.backupTactics?.length || lineup.matchPlanRules?.length || lineup.autoShout) {
     const players = lineup.starters.flatMap((starter) => playerById(roster, starter.playerId) ?? [])
     const entry: LineupLike & { players: Player[] } = {
       players,
       formationId: lineup.formationId,
       customPositions: lineup.customPositions ? structuredClone(lineup.customPositions) : undefined,
+      slotPositions: lineup.slotPositions ? { ...lineup.slotPositions } : undefined,
+      slotPreferences: cloneSlotPreferencesMap(lineup.slotPreferences),
       tacticalStyle: lineup.tacticalStyle,
       tacticalInstructions: lineup.tacticalInstructions ? cloneInstructions(lineup.tacticalInstructions) : undefined,
       matchPlan: lineup.matchPlan,
@@ -383,26 +450,130 @@ export function slotPosition(lineup: Lineup, slot: { id: string; x: number; y: n
   return custom && Number.isFinite(custom.x) && Number.isFinite(custom.y) ? { x: custom.x, y: custom.y } : { x: slot.x, y: slot.y }
 }
 
-/** 把某个首发位置摆到自定义坐标（原地修改 lineup）。不在当前阵型里的槽位忽略。 */
-export function setSlotPosition(lineup: Lineup, slotId: string, spot: { x: number; y: number }): boolean {
+/** 槽位生效实况位置变化后，确保当前职责属于新位置允许池；有名单时选最适配职责，否则取该位置默认职责。 */
+function reconcileStarterRole(lineup: Lineup, slot: FormationSlot, roster?: Player[]): void {
+  const starter = lineup.starters.find((item) => item.slotId === slot.id)
+  if (!starter) return
+  const effPos = effectiveSlotPosition(lineup, slot)
+  const allowed = ROLES_BY_PITCH_POSITION[effPos]
+  if (allowed.includes(starter.role)) return
+  const player = roster ? playerById(roster, starter.playerId) : undefined
+  starter.role = player ? bestRoleForPlayer(player, slot.position, slot, lineup).role : defaultRoleForPitchPosition(effPos)
+}
+
+/** 把某个首发位置摆到自定义坐标（原地修改 lineup）。拖离原过渡带时自动清理失效的边界切换覆盖。 */
+export function setSlotPosition(lineup: Lineup, slotId: string, spot: { x: number; y: number }, roster?: Player[]): boolean {
   const slot = FORMATIONS[lineup.formationId]?.slots.find((item) => item.id === slotId)
   if (!slot || !Number.isFinite(spot.x) || !Number.isFinite(spot.y)) return false
-  // 摆回阵型默认坐标时就不再算自定义位置。
   if (Math.abs(spot.x - slot.x) < 1e-6 && Math.abs(spot.y - slot.y) < 1e-6) {
     if (lineup.customPositions) {
       delete lineup.customPositions[slotId]
       if (!Object.keys(lineup.customPositions).length) delete lineup.customPositions
     }
-    return true
+  } else {
+    lineup.customPositions = { ...(lineup.customPositions ?? {}), [slotId]: { x: spot.x, y: spot.y } }
   }
-  lineup.customPositions = { ...(lineup.customPositions ?? {}), [slotId]: { x: spot.x, y: spot.y } }
+  const currentOverride = lineup.slotPositions?.[slotId]
+  if (currentOverride) {
+    const valid = isValidSlotPosition(spot.x, spot.y, currentOverride, slot.position === 'GK')
+    const defaultPos = slot.position === 'GK' ? 'GK' : zoneAt(spot.x, spot.y)
+    if (!valid || currentOverride === defaultPos) {
+      delete lineup.slotPositions![slotId]
+      if (!Object.keys(lineup.slotPositions!).length) delete lineup.slotPositions
+    }
+  }
+  reconcileStarterRole(lineup, slot, roster)
   return true
 }
 
-/** 把所有位置恢复成阵型默认。 */
-export function clearSlotPositions(lineup: Lineup): boolean {
-  if (!lineup.customPositions) return false
+/** 在边界过渡带内手动切换某槽位的实况位置（原地修改 lineup）。 */
+export function setSlotPitchPosition(lineup: Lineup, slotId: string, position: PitchPosition, roster?: Player[]): boolean {
+  const slot = FORMATIONS[lineup.formationId]?.slots.find((item) => item.id === slotId)
+  if (!slot || !isPitchPosition(position)) return false
+  const spot = slotPosition(lineup, slot)
+  const isGk = slot.position === 'GK'
+  if (!isValidSlotPosition(spot.x, spot.y, position, isGk)) return false
+  const defaultPos = isGk ? 'GK' : zoneAt(spot.x, spot.y)
+  if (position === defaultPos) {
+    if (lineup.slotPositions) {
+      delete lineup.slotPositions[slotId]
+      if (!Object.keys(lineup.slotPositions).length) delete lineup.slotPositions
+    }
+  } else {
+    lineup.slotPositions = { ...(lineup.slotPositions ?? {}), [slotId]: position }
+  }
+  reconcileStarterRole(lineup, slot, roster)
+  return true
+}
+
+/** 设置某个首发槽位的单项 5 档行动偏好（设为 0 时自动清理冗余键）。 */
+export function setSlotPreference(
+  lineup: Lineup,
+  slotId: string,
+  key: PreferenceKey,
+  level: PreferenceLevel,
+): boolean {
+  const slot = FORMATIONS[lineup.formationId]?.slots.find((item) => item.id === slotId)
+  if (!slot || !isPreferenceLevel(level)) return false
+  const allowed = preferenceKeysFor(slot.position === 'GK')
+  if (!allowed.includes(key)) return false
+  const nextSlot: SlotActionPreferences = { ...(lineup.slotPreferences?.[slotId] ?? {}) }
+  if (level === 0) delete nextSlot[key]
+  else nextSlot[key] = level
+  const cleaned = normalizeSlotPreferences(nextSlot, slot.position === 'GK')
+  if (!cleaned) {
+    if (lineup.slotPreferences) {
+      delete lineup.slotPreferences[slotId]
+      if (!Object.keys(lineup.slotPreferences).length) delete lineup.slotPreferences
+    }
+  } else {
+    lineup.slotPreferences = { ...(lineup.slotPreferences ?? {}), [slotId]: cleaned }
+  }
+  return true
+}
+
+/** 将整套快捷偏好模板覆盖写入某首发槽位。 */
+export function applySlotPreferenceValues(
+  lineup: Lineup,
+  slotId: string,
+  values: SlotActionPreferences,
+): boolean {
+  const slot = FORMATIONS[lineup.formationId]?.slots.find((item) => item.id === slotId)
+  if (!slot) return false
+  const cleaned = normalizeSlotPreferences(values, slot.position === 'GK')
+  if (!cleaned) {
+    if (lineup.slotPreferences) {
+      delete lineup.slotPreferences[slotId]
+      if (!Object.keys(lineup.slotPreferences).length) delete lineup.slotPreferences
+    }
+  } else {
+    lineup.slotPreferences = { ...(lineup.slotPreferences ?? {}), [slotId]: cleaned }
+  }
+  return true
+}
+
+/** 清除某个槽位或全部槽位的自定义行动偏好。 */
+export function clearSlotPreferences(lineup: Lineup, slotId?: string): boolean {
+  if (!lineup.slotPreferences) return false
+  if (slotId !== undefined) {
+    if (!lineup.slotPreferences[slotId]) return false
+    delete lineup.slotPreferences[slotId]
+    if (!Object.keys(lineup.slotPreferences).length) delete lineup.slotPreferences
+    return true
+  }
+  delete lineup.slotPreferences
+  return true
+}
+
+/** 把所有位置和边界切换恢复成阵型默认。 */
+export function clearSlotPositions(lineup: Lineup, roster?: Player[]): boolean {
+  if (!lineup.customPositions && !lineup.slotPositions) return false
   delete lineup.customPositions
+  delete lineup.slotPositions
+  const formation = FORMATIONS[lineup.formationId]
+  if (formation) {
+    for (const slot of formation.slots) reconcileStarterRole(lineup, slot, roster)
+  }
   return true
 }
 
@@ -446,11 +617,28 @@ export function snapshotLineup(lineup: Lineup): Omit<Lineup, 'presets'> {
   const { presets: _presets, ...rest } = lineup
   const snapshot = structuredClone(rest)
   // 存档里可能留着换阵型前的旧槽位，存预设时只保留当前阵型还在用的。
+  const slotIds = new Set(FORMATIONS[snapshot.formationId].slots.map((slot) => slot.id))
   if (snapshot.customPositions) {
-    const slotIds = new Set(FORMATIONS[snapshot.formationId].slots.map((slot) => slot.id))
     const kept = Object.entries(snapshot.customPositions).filter(([slotId]) => slotIds.has(slotId))
     if (kept.length) snapshot.customPositions = Object.fromEntries(kept)
     else delete snapshot.customPositions
+  }
+  if (snapshot.slotPositions) {
+    const kept = Object.entries(snapshot.slotPositions).filter(([slotId, pos]) => slotIds.has(slotId) && isPitchPosition(pos))
+    if (kept.length) snapshot.slotPositions = Object.fromEntries(kept)
+    else delete snapshot.slotPositions
+  }
+  if (snapshot.slotPreferences) {
+    const slotMap = new Map(FORMATIONS[snapshot.formationId].slots.map((slot) => [slot.id, slot]))
+    const kept: [string, SlotActionPreferences][] = []
+    for (const [slotId, entry] of Object.entries(snapshot.slotPreferences)) {
+      const slot = slotMap.get(slotId)
+      if (!slot) continue
+      const clean = normalizeSlotPreferences(entry, slot.position === 'GK')
+      if (clean) kept.push([slotId, clean])
+    }
+    if (kept.length) snapshot.slotPreferences = Object.fromEntries(kept)
+    else delete snapshot.slotPreferences
   }
   return snapshot
 }
@@ -537,11 +725,14 @@ export function applyTacticStructureToRoster(
     tacticalInstructions?: Lineup['tacticalInstructions']
     tactics?: Tactics
     customPositions?: Record<string, { x: number; y: number }>
+    slotPositions?: Partial<Record<string, PitchPosition>>
+    slotPreferences?: Partial<Record<string, SlotActionPreferences>>
     slotRoles?: Record<string, RoleId>
     preferredPlayers?: Record<string, string>
   },
 ): Lineup {
   const formation = FORMATIONS[source.formationId]
+  const virtualLineup = { customPositions: source.customPositions, slotPositions: source.slotPositions }
   const currentStarterIds = new Set(currentLineup.starters.map((s) => s.playerId))
   const byId = new Map(roster.map((p) => [p.id, p]))
   const used = new Set<string>()
@@ -555,9 +746,11 @@ export function applyTacticStructureToRoster(
       if (!pid || used.has(pid)) continue
       const player = byId.get(pid)
       if (!player) continue
-      const role = source.slotRoles?.[slot.id] && ROLES[source.slotRoles[slot.id]]?.position === slot.position
-        ? source.slotRoles[slot.id]
-        : bestRoleForPlayer(player, slot.position, slot).role
+      const effPos = effectiveSlotPosition(virtualLineup, slot)
+      const reqRole = source.slotRoles?.[slot.id]
+      const role = reqRole && isRoleValidForPitchPosition(reqRole, effPos, slot.position)
+        ? reqRole
+        : bestRoleForPlayer(player, slot.position, slot, virtualLineup).role
       used.add(pid)
       starters.push({ slotId: slot.id, playerId: pid, role })
     }
@@ -567,23 +760,25 @@ export function applyTacticStructureToRoster(
   const currentStarterPlayers = roster.filter((p) => currentStarterIds.has(p.id))
   for (const slot of orderedSlots) {
     if (starters.some((s) => s.slotId === slot.id)) continue
+    const effPos = effectiveSlotPosition(virtualLineup, slot)
     const freeStarters = currentStarterPlayers.filter((p) => !used.has(p.id))
     const freeAll = roster.filter((p) => !used.has(p.id))
     const pool = freeStarters.length ? freeStarters : freeAll
-    const learned = pool.filter((p) => slotPositionValue(p, slot) >= PLAYABLE_PROFICIENCY)
-    const cands = learned.length ? learned : (pool === freeStarters && freeAll.some((p) => slotPositionValue(p, slot) >= PLAYABLE_PROFICIENCY)
-      ? freeAll.filter((p) => slotPositionValue(p, slot) >= PLAYABLE_PROFICIENCY)
+    const learned = pool.filter((p) => slotPositionValue(p, slot, virtualLineup) >= PLAYABLE_PROFICIENCY)
+    const cands = learned.length ? learned : (pool === freeStarters && freeAll.some((p) => slotPositionValue(p, slot, virtualLineup) >= PLAYABLE_PROFICIENCY)
+      ? freeAll.filter((p) => slotPositionValue(p, slot, virtualLineup) >= PLAYABLE_PROFICIENCY)
       : pool)
     let bestPlayer: Player | null = null
-    let bestRole: RoleId = source.slotRoles?.[slot.id] && ROLES[source.slotRoles[slot.id]]?.position === slot.position
-      ? source.slotRoles[slot.id]
-      : slot.defaultRole
+    const reqRole = source.slotRoles?.[slot.id]
+    let bestRole: RoleId = reqRole && isRoleValidForPitchPosition(reqRole, effPos, slot.position)
+      ? reqRole
+      : defaultRoleForPitchPosition(effPos)
     let bestScore = -Infinity
     for (const player of cands) {
-      const mult = positionMultiplier(slotPositionValue(player, slot))
-      const role = source.slotRoles?.[slot.id] && ROLES[source.slotRoles[slot.id]]?.position === slot.position
-        ? source.slotRoles[slot.id]
-        : bestRoleForPlayer(player, slot.position, slot).role
+      const mult = positionMultiplier(slotPositionValue(player, slot, virtualLineup))
+      const role = reqRole && isRoleValidForPitchPosition(reqRole, effPos, slot.position)
+        ? reqRole
+        : bestRoleForPlayer(player, slot.position, slot, virtualLineup).role
       const score = roleFit(player.attrs, role, player.positions.GK > 0) * mult
       if (score > bestScore) {
         bestScore = score
@@ -619,6 +814,8 @@ export function applyTacticStructureToRoster(
     ...(source.tacticalStyle ? { tacticalStyle: source.tacticalStyle } : {}),
     ...(instructions ? { tacticalInstructions: instructions } : {}),
     ...(source.customPositions && Object.keys(source.customPositions).length ? { customPositions: structuredClone(source.customPositions) } : {}),
+    ...(source.slotPositions && Object.keys(source.slotPositions).length ? { slotPositions: { ...source.slotPositions } } : {}),
+    ...(cloneSlotPreferencesMap(source.slotPreferences) ? { slotPreferences: cloneSlotPreferencesMap(source.slotPreferences) } : {}),
     ...(currentLineup.matchPlan ? { matchPlan: currentLineup.matchPlan } : {}),
     ...(currentLineup.backupTactics?.length ? { backupTactics: structuredClone(currentLineup.backupTactics) } : {}),
     ...(currentLineup.matchPlanRules?.length ? { matchPlanRules: structuredClone(currentLineup.matchPlanRules) } : {}),
@@ -643,6 +840,8 @@ export function applyTacticOnlyFromPreset(roster: Player[], currentLineup: Lineu
     tacticalInstructions: p.tacticalInstructions,
     tactics: p.tactics,
     customPositions: p.customPositions,
+    slotPositions: p.slotPositions,
+    slotPreferences: p.slotPreferences,
     slotRoles,
     preferredPlayers,
   })
@@ -654,6 +853,8 @@ export function applyBackupTacticToLineup(roster: Player[], currentLineup: Lineu
     tacticalStyle: backup.tacticalStyle,
     tacticalInstructions: backup.tacticalInstructions,
     customPositions: backup.customPositions,
+    slotPositions: backup.slotPositions,
+    slotPreferences: backup.slotPreferences,
     slotRoles: backup.slotRoles,
     preferredPlayers: backup.preferredPlayers,
   })
@@ -690,12 +891,38 @@ export function validateLineup(roster: Player[], lineup: Lineup): LineupValidati
     }
     if (playerIds.has(player.id)) errors.push(`${player.name} 被重复安排`)
     playerIds.add(player.id)
+    const effPos = effectiveSlotPosition(lineup, slot)
+    const effLabel = DETAILED_POSITION_LABELS[effPos]
     const role = ROLES[starter.role]
-    if (!role || role.position !== slot.position) errors.push(`${player.name} 的职责与 ${slot.label} 不匹配`)
+    if (!role || !isRoleValidForPitchPosition(starter.role, effPos, slot.position)) {
+      errors.push(`${player.name} 的职责与 ${effLabel} 不匹配`)
+    }
     if (slot.position === 'GK') gkCount++
     // 任何人都能踢任何位置，代价是按熟练度折损属性。
+    const prof = slotPositionValue(player, slot, lineup)
     if (slot.position === 'GK' && player.positions.GK <= 0) warnings.push(`${player.name} 不是门将，几乎扑不到球`)
-    else if (slotPositionValue(player, slot) < 65) warnings.push(`${player.name} 在 ${slot.label} 的熟练度仅 ${Math.round(slotPositionValue(player, slot))}，属性会明显折损`)
+    else if (prof < 65) warnings.push(`${player.name} 在 ${effLabel}（${effPos}）的熟练度仅 ${Math.round(prof)}，属性会明显折损`)
+  }
+  if (lineup.slotPositions !== undefined && formation) {
+    for (const [slotId, pos] of Object.entries(lineup.slotPositions)) {
+      const slot = slotMap.get(slotId)
+      if (!slot) {
+        errors.push(`边界位置覆盖包含未知槽位：${slotId}`)
+        continue
+      }
+      if (!isPitchPosition(pos)) {
+        errors.push(`${slot.label}：未知的实况位置 ${String(pos)}`)
+        continue
+      }
+      const spot = slotPosition(lineup, slot)
+      if (!isValidSlotPosition(spot.x, spot.y, pos, slot.position === 'GK')) {
+        errors.push(`${slot.label}：当前站位不能切换为 ${DETAILED_POSITION_LABELS[pos]}（${pos}）`)
+      }
+    }
+  }
+  if (lineup.slotPreferences !== undefined && formation) {
+    const prefCheck = validateLineupSlotPreferences(lineup.slotPreferences, lineup.formationId)
+    if (!prefCheck.ok) errors.push(...prefCheck.errors)
   }
   if (gkCount !== 1) errors.push('阵容必须且只能有 1 名合法门将')
   if (formation) {
@@ -752,7 +979,7 @@ export function computeBaseLineupFamiliarity(roster: Player[], lineup: Lineup, t
     const player = starter ? playerById(roster, starter.playerId) : undefined
     if (!player) continue
     const gk = player.positions.GK > 0
-    profSum += Math.min(1, Math.max(0, slotPositionValue(player, slot) / 100))
+    profSum += Math.min(1, Math.max(0, slotPositionValue(player, slot, lineup) / 100))
     const dec = matchAttrRating('decisions', player.attrs.decisions, gk)
     const tw = matchAttrRating('teamwork', player.attrs.teamwork, gk)
     iqSum += Math.min(1, Math.max(0, (dec + tw) / 200))

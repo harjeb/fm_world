@@ -1,4 +1,4 @@
-import type { AttrKey, Position, RoleId } from '../types.ts'
+import type { AttrKey, PitchPosition, Position, RoleId } from '../types.ts'
 import { attrRating } from '../scale.ts'
 
 export type RoleDef = {
@@ -159,6 +159,18 @@ export const ROLES: Record<RoleId, RoleDef> = {
     supportBias: 0.7,
     widthBias: 0.4,
   },
+  ss_shadow: {
+    id: 'ss_shadow',
+    position: 'ST',
+    label: '游弋影锋',
+    desc: '游弋在防线与中场之间的空当，回撤串联、二点前插并完成终结',
+    weights: { offBall: 0.22, dribbling: 0.18, passing: 0.18, shooting: 0.18, vision: 0.14, firstTouch: 0.1 },
+    holdBack: false,
+    forwardRun: 0.78,
+    pressBias: 0.55,
+    supportBias: 0.85,
+    widthBias: 0.45,
+  },
   st_finisher: {
     id: 'st_finisher',
     position: 'ST',
@@ -202,7 +214,41 @@ export const ROLES_BY_POSITION: Record<Position, RoleId[]> = {
   CB: ['cb_stopper', 'cb_cover', 'cb_ball'],
   W: ['w_winger', 'w_support', 'w_inside', 'w_back'],
   CM: ['cm_organizer', 'cm_destroyer', 'cm_box2box'],
-  ST: ['st_finisher', 'st_target', 'st_runner'],
+  ST: ['st_finisher', 'st_target', 'st_runner', 'ss_shadow'],
+}
+
+/** 实况 13 个球场位置各自对应的合法职责列表（第一项为该位置默认推荐职责）。 */
+export const ROLES_BY_PITCH_POSITION: Record<PitchPosition, RoleId[]> = {
+  GK: ['gk_line', 'gk_sweeper'],
+  CB: ['cb_stopper', 'cb_cover', 'cb_ball'],
+  LB: ['w_back', 'w_support'],
+  RB: ['w_back', 'w_support'],
+  DMF: ['cm_destroyer', 'cm_organizer', 'cm_box2box'],
+  CMF: ['cm_organizer', 'cm_box2box', 'cm_destroyer'],
+  AMF: ['cm_organizer', 'cm_box2box', 'ss_shadow'],
+  LMF: ['w_support', 'w_winger', 'w_inside', 'w_back'],
+  RMF: ['w_support', 'w_winger', 'w_inside', 'w_back'],
+  LWF: ['w_winger', 'w_inside', 'w_support'],
+  RWF: ['w_winger', 'w_inside', 'w_support'],
+  SS: ['ss_shadow', 'st_runner', 'st_finisher', 'cm_organizer'],
+  CF: ['st_finisher', 'st_target', 'st_runner', 'ss_shadow'],
+}
+
+export function rolesForPitchPosition(position: PitchPosition): RoleId[] {
+  return ROLES_BY_PITCH_POSITION[position]
+}
+
+export function defaultRoleForPitchPosition(position: PitchPosition): RoleId {
+  return ROLES_BY_PITCH_POSITION[position][0]
+}
+
+export function isRoleValidForPitchPosition(roleId: RoleId, pitchPosition: PitchPosition, slotCoarse?: Position): boolean {
+  const role = ROLES[roleId]
+  if (!role) return false
+  if (pitchPosition === 'GK' || slotCoarse === 'GK') return role.position === 'GK'
+  if (role.position === 'GK') return false
+  if (ROLES_BY_PITCH_POSITION[pitchPosition].includes(roleId)) return true
+  return slotCoarse !== undefined && role.position === slotCoarse
 }
 
 /** 边路站得比这个深度（0 = 本方球门线）还靠后，就是边后卫：引擎按后卫线位跑，自动排阵只给防守型职责。 */
@@ -211,13 +257,13 @@ export const FULL_BACK_DEPTH = 0.35
 export const WING_BACK_DEPTH = 0.45
 
 /**
- * 某个阵型槽位上自动排阵可以挑的职责。边路分前后：后卫线上的边路只在“边后卫 / 边路接应”里挑，
- * 靠前的边路不排“边后卫”，免得边后卫被排成突击边锋、一直压在前场。手动仍可以选该位置的任何职责。
+ * 某个阵型槽位上自动排阵可以挑的职责。
+ * 传入实况生效位置时直接按 `ROLES_BY_PITCH_POSITION` 返回；否则兼容按坐标深度分流。
  */
-export function rolesForSlot(slot: { position: Position; x: number }): RoleId[] {
+export function rolesForSlot(slot: { position: Position; x: number }, pitchPosition?: PitchPosition): RoleId[] {
+  if (pitchPosition) return ROLES_BY_PITCH_POSITION[pitchPosition]
   if (slot.position !== 'W') return ROLES_BY_POSITION[slot.position]
   if (slot.x < FULL_BACK_DEPTH) return ['w_back', 'w_support']
-  // 翼卫（3-5-2 的边路）要上下来回跑：接应、回防或下底，不往中路内切。
   if (slot.x < WING_BACK_DEPTH) return ['w_support', 'w_back', 'w_winger']
   return ['w_winger', 'w_support', 'w_inside']
 }

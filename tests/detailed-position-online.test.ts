@@ -38,7 +38,7 @@ it('rejects pre-migration revisions and migrates subsequent legacy PUTs after ca
   const next = await (await fetch(`${second.base}/api/game`, { headers })).json() as any
   const owner = next.game.roster.find((player: any) => player.id === p.id)
   expect(owner.detailedPositions).toBeDefined()
-  const card = { id: 'position-card', playerId: owner.id, playerName: owner.name, serial: 1, version: 1, routeId: null, createdAt: 1, attrs: owner.attrs, positions: owner.positions, personality: owner.personality, skills: owner.skills, detailedPositions: { DL: 11, DR: 77 }, detailedPositionsVersion: 1 }
+  const card = { id: 'position-card', playerId: owner.id, playerName: owner.name, serial: 1, version: 1, routeId: null, createdAt: 1, attrs: owner.attrs, positions: owner.positions, personality: owner.personality, skills: owner.skills, detailedPositions: { LB: 11, RB: 77 }, detailedPositionsVersion: 2 }
   owner.equippedCardId = card.id
   owner.detailedPositions = { ...card.detailedPositions }
   next.game.cards.push(card)

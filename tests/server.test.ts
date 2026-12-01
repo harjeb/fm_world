@@ -132,7 +132,7 @@ describe('联机服务器 / 账号 / SSE', () => {
     const saved = await (await fetch(`${base}/api/game`, { headers })).json() as { game: Record<string, any> }
     expect(saved.game.cards).toHaveLength(1)
     expect(saved.game.cards[0]).toMatchObject(card)
-    expect(saved.game.cards[0].detailedPositionsVersion).toBe(1)
+    expect(saved.game.cards[0].detailedPositionsVersion).toBe(2)
     expect(saved.game.cards[0].detailedPositions).toBeDefined()
   })
 

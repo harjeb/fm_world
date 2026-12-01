@@ -102,9 +102,9 @@ export type TrainingRequest =
   | { kind: 'protection'; focus: 'prevention' | 'resilience' }
   | { kind: 'inherit'; mentorId: string; skill: SkillId; replaceSkill?: SkillId }
 
-/** GK and ST are shared identifiers: requests keep their legacy coarse semantics. */
+/** GK and CB are shared identifiers between legacy coarse Position and PES PitchPosition. */
 function trainingPositionValue(player: Player, pos: Position | DetailedPosition, detailed = false): number {
-  if (pos === 'ST' && detailed) return detailedPositionValue(player, pos)
+  if (pos === 'CB' && detailed) return detailedPositionValue(player, pos)
   return pos === 'CB' || pos === 'W' || pos === 'CM' || pos === 'GK' || pos === 'ST'
     ? player.positions[pos] : detailedPositionValue(player, pos)
 }
@@ -113,10 +113,10 @@ function setTrainingPosition(player: Player, pos: Position | DetailedPosition, v
   // Capture legacy coarse values before training changes them and marks the table final.
   if (!player.detailedPositions) player.detailedPositions = readDetailedPositions(player)
   // Once trained, even a uniform group can represent intentional training.
-  player.detailedPositionsVersion = 1
-  if (pos === 'ST' && detailed) {
-    player.detailedPositions = { ...readDetailedPositions(player), ST: value }
-    player.positions = { ...player.positions, ST: Math.max(player.positions.ST, value) }
+  player.detailedPositionsVersion = 2
+  if (pos === 'CB' && detailed) {
+    player.detailedPositions = { ...readDetailedPositions(player), CB: value }
+    player.positions = { ...player.positions, CB: Math.max(player.positions.CB, value) }
   } else if (pos === 'CB' || pos === 'W' || pos === 'CM' || pos === 'GK' || pos === 'ST') {
     if (player.detailedPositions) {
       player.detailedPositions = readDetailedPositions(player)
@@ -638,7 +638,7 @@ function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingR
   if (request.kind === 'position') {
     const player = session.candidate
     const pos = request.position
-    if ((!isDetailedPosition(pos) && !['CB', 'W', 'CM'].includes(pos)) || (request.detailed && !isDetailedPosition(pos))) return emptyPlan('位置训练', '无效的位置。', before)
+    if ((!isDetailedPosition(pos) && !['CB', 'W', 'CM', 'ST'].includes(pos)) || (request.detailed && !isDetailedPosition(pos))) return emptyPlan('位置训练', '无效的位置。', before)
     if (!isGk && pos === 'GK') return emptyPlan('位置训练', '外场球员不能转职门将。', before)
     if (isGk && pos !== 'GK') return emptyPlan('位置训练', '首版门将不能转职外场。', before)
     if (trainingPositionValue(player, pos, request.detailed) >= 100) return emptyPlan('位置训练', `${pos} 熟练度已达 100。`, before)

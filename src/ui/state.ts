@@ -1,4 +1,4 @@
-import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId, SkillTier } from '../game/types.ts'
+import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
@@ -38,6 +38,8 @@ export type SellTransferSortKey = 'ca' | 'value' | 'suggested' | 'pos' | 'name'
 export type SquadSortKey = 'pos' | 'name' | 'age' | 'ca' | 'condition' | 'energy' | 'value' | `attr${number}`
 export type InventoryTab = 'cards' | 'books'
 export type ChallengeMode = 'friendly' | 'legend' | 'cup' | 'peak'
+export type PositionFilter = 'ALL' | PositionLine | DetailedPosition
+export type LineupHeatMode = 'auto' | 'team' | 'off'
 
 export type UIState = {
   screen: Screen
@@ -51,7 +53,7 @@ export type UIState = {
   renewYearsByPlayer: Record<string, number>
   transferTab: TransferTab
   clubSearch: string
-  clubPos: Position | 'FB' | 'WB' | 'WG' | 'ALL'
+  clubPos: PositionFilter
   clubSort: FreeTransferSortKey
   clubSortDir: 1 | -1
   clubPage: number
@@ -64,17 +66,17 @@ export type UIState = {
   aiBuyOnlyAvailable: boolean
   aiBuyPage: number
   /** 「挂牌出售」列表的筛选与排序。 */
-  sellPos: Position | 'FB' | 'WB' | 'WG' | 'ALL'
+  sellPos: PositionFilter
   sellSort: SellTransferSortKey
   sellSortDir: 1 | -1
   academySearch: string
-  academyPos: Position | 'ALL'
+  academyPos: PositionFilter
   academyEra: string
   squadSort: SquadSortKey
   squadSortDir: 1 | -1
   inventoryTab: InventoryTab
   inventorySearch: string
-  inventoryPos: Position | 'ALL'
+  inventoryPos: PositionFilter
   inventorySort: 'new' | 'ca' | 'player'
   inventoryBookSearch: string
   inventoryBookTier: 'ALL' | 'rainbow' | 'gold' | 'silver'
@@ -181,6 +183,8 @@ export type UIState = {
   lineupSlot: string | null
   /** 战术页“自动填充”用哪种方式：最强阵容 / 部分轮换 / 全部轮换。 */
   lineupAutoMode: 'best' | 'half' | 'full'
+  /** 战术板热区图层模式：auto（选中/拖拽时显示个人适配热区）| team（全队覆盖热区）| off（关闭）。 */
+  lineupHeatMode: LineupHeatMode
   autoSubsDraft: AutoSubPlan | null
   /** 比赛中教练调整面板里的自动换人草稿与“同步保存为默认”勾选状态。 */
   matchAutoSubsDraft: AutoSubPlan | null
@@ -328,7 +332,7 @@ export const ui: UIState = {
   trainingProtection: 'prevention',
   trainingEventReplacements: {},
   trainingCombo: 'attack',
-  trainingPosition: 'CM',
+  trainingPosition: 'CMF',
   detailPlayerId: null,
   displayPositionSaving: false,
   playerDetailView: 'profile',
@@ -355,6 +359,7 @@ export const ui: UIState = {
   lineupDraft: null,
   lineupSlot: null,
   lineupAutoMode: 'best',
+  lineupHeatMode: 'auto',
   autoSubsDraft: null,
   matchAutoSubsDraft: null,
   matchAutoSubsSyncDefault: false,

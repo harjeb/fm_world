@@ -69,3 +69,54 @@ it('点球通关允许后台自动推进版本，下一关只扣一次且拒绝�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('S4 联机账号默认开放 TCG 星秀轮抽杯并拒绝点球/任意球活动请求', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fm-events-s4-online-'))
+  const seed = 9125
+  const startedAt = Date.UTC(2026, 11, 1, 6)
+  const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, startedAt)
+  world.seasonIndex = 4
+  for (const division of world.divisions) division.index = 4
+  writeFileSync(join(dir, 'world.json'), JSON.stringify({
+    seed, startedAt, owners: {}, world, freeStars, reserveStars, teams: buildOwnerlessTeams(world, seed),
+    aiRolloverRecoveryVersion: 2,
+  }))
+  const app = createAppServer({ dataDir: dir, now: () => startedAt, tickMs: 0, matchQueue: { intervalMs: 0 } })
+  try {
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    const reg = await fetch(`${base}/api/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tcg_probe', password: 'secret123' }),
+    })
+    expect(reg.status).toBe(201)
+    const { token } = await reg.json() as { token: string }
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    type Snapshot = { game: GameState; revision: number }
+    const post = (path: string, body: object) => fetch(`${base}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const initial = await (await fetch(`${base}/api/game`, { headers })).json() as Snapshot
+    expect(initial.game.season.index).toBe(4)
+
+    const penaltyDenied = await post('/api/season-events/action', {
+      action: 'start_stage', mode: 'penalty', stage: 1,
+      playerId: initial.game.roster.find((p) => !p.positions.GK)!.id,
+      baseRevision: initial.revision,
+    })
+    expect(penaltyDenied.status).toBe(400)
+
+    const started = await post('/api/season-events/action', { action: 'draft_start', baseRevision: initial.revision })
+    expect(started.status).toBe(200)
+    const afterStart = await started.json() as Snapshot
+    expect(afterStart.game.seasonEvents?.draft?.phase).toBe('drafting')
+    expect(afterStart.game.seasonEvents?.draft?.themeId).toBe('all_star')
+
+    const pickId = afterStart.game.seasonEvents!.draft!.seatPacks[0][0].id
+    const picked = await post('/api/season-events/action', { action: 'draft_pick', cardId: pickId, baseRevision: afterStart.revision })
+    expect(picked.status).toBe(200)
+    const afterPick = await picked.json() as Snapshot
+    expect(afterPick.game.seasonEvents?.draft?.seats[0].players).toHaveLength(1)
+  } finally {
+    await app.shutdown()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

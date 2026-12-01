@@ -4,9 +4,9 @@ import type { Attributes, Player, PlayerMatchStats } from '../types.ts'
 import { ALL_ATTRIBUTES } from '../types.ts'
 import { matchAttrRating } from '../scale.ts'
 import { personKey } from '../injury.ts'
-import { customSpotFor } from '../squad.ts'
+import { customPitchPositionFor, customPreferencesFor, customSpotFor } from '../squad.ts'
 import { FORMATIONS } from '../data/formations.ts'
-import { detailedPositionForSlot } from '../detailed-positions.ts'
+import { detailedPositionForSlot, resolveSpotPosition } from '../detailed-positions.ts'
 import { cloneInstructions, instructionsFromLegacyTactics } from '../pes/tactics.ts'
 import { playerAppearanceId } from '../appearance.ts'
 
@@ -92,12 +92,15 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     const slot = formation.slots.find((item) => item.id === starter.slotId)
     const position = slot?.position ?? 'CM'
     const mp = toMatchPlayer(starter.player, side, starter.role, starter.slotId, position)
-    if (slot) mp.detailedPosition = detailedPositionForSlot(slot)
     mp.stats.onMinute = 0
     mp.stats.staminaLeft = Math.round((mp.stamina / Math.max(1, mp.maxStamina)) * 100)
     // 玩家自己摆的位置优先（见 squad.rememberLineupPositions）；没摆过就用阵型默认坐标。
     const spot = customSpotFor(starter.player) ?? slot
+    const pitchOverride = customPitchPositionFor(starter.player)
+    const prefs = customPreferencesFor(starter.player)
+    if (prefs) mp.actionPreferences = prefs
     if (spot) {
+      mp.detailedPosition = resolveSpotPosition(spot, pitchOverride, position === 'GK')
       const depth = Math.min(1, Math.max(0, spot.x))
       const width = Math.min(1, Math.max(0, spot.y))
       const baseX = 8 + depth * 42
@@ -105,6 +108,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
       mp.x = side === 'home' ? baseX : PITCH_LENGTH - baseX
       mp.y = side === 'home' ? baseY : PITCH_WIDTH - baseY
     } else {
+      if (slot) mp.detailedPosition = detailedPositionForSlot(slot)
       mp.x = side === 'home' ? 25 : 75
       mp.y = PITCH_WIDTH / 2
     }
@@ -119,6 +123,18 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
   const activePlan = input.matchPlan && input.matchPlan !== 'standard' ? input.matchPlan : undefined
   const hasCustomRules = !!(input.matchPlanRules?.some((r) => r.enabled))
   const effectiveInstructions = input.instructions ?? (activePlan || hasCustomRules ? instructionsFromLegacyTactics(input.tactics) : undefined)
+  const baseSlotPositions = hasCustomRules
+    ? Object.fromEntries(input.starters.flatMap((s) => {
+        const pos = customPitchPositionFor(s.player)
+        return pos ? [[s.slotId, pos]] : []
+      }))
+    : undefined
+  const baseSlotPreferences = hasCustomRules
+    ? Object.fromEntries(input.starters.flatMap((s) => {
+        const prefs = customPreferencesFor(s.player)
+        return prefs ? [[s.slotId, prefs]] : []
+      }))
+    : undefined
   const baseSlotRoles = hasCustomRules
     ? Object.fromEntries(input.starters.map((s) => [s.slotId, s.role]))
     : undefined
@@ -141,6 +157,8 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
           ...(input.baseCustomPositions && Object.keys(input.baseCustomPositions).length
             ? { baseCustomPositions: structuredClone(input.baseCustomPositions) }
             : {}),
+          ...(baseSlotPositions && Object.keys(baseSlotPositions).length ? { baseSlotPositions } : {}),
+          ...(baseSlotPreferences && Object.keys(baseSlotPreferences).length ? { baseSlotPreferences } : {}),
           ...(baseSlotRoles ? { baseSlotRoles } : {}),
           ...(basePreferredPlayers ? { basePreferredPlayers } : {}),
           baseMentality: 'balanced' as const,

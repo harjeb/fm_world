@@ -1,6 +1,9 @@
 import type { ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
+import type { LegacyDetailedPosition, PitchPosition, PositionLine } from './pitch-zones.ts'
+
+export type { LegacyDetailedPosition, PitchPosition, PositionLine }
 
 export const FIELD_ATTRIBUTES = [
   'passing',
@@ -36,9 +39,9 @@ export const POSITIONS = ['GK', 'CB', 'W', 'CM', 'ST'] as const
 export type Position = (typeof POSITIONS)[number]
 export type PositionTable = Record<Position, number>
 
-export type DetailedPosition = 'GK' | 'DL' | 'DC' | 'DR' | 'WBL' | 'WBR' | 'DM' | 'ML' | 'MC' | 'MR' | 'AML' | 'AMC' | 'AMR' | 'ST'
+export type DetailedPosition = PitchPosition
 /** Missing entries fall back to the corresponding coarse position. */
-export type DetailedPositionTable = Partial<Record<DetailedPosition, number>>
+export type DetailedPositionTable = Partial<Record<PitchPosition, number>>
 
 export type Foot = 'L' | 'R' | 'B'
 
@@ -55,12 +58,13 @@ export type RoleId =
   | 'cm_organizer'
   | 'cm_destroyer'
   | 'cm_box2box'
+  | 'ss_shadow'
   | 'st_finisher'
   | 'st_target'
   | 'st_runner'
 
 /** 11 人制阵型（不含门将的写法）。 */
-export type ElevenFormationId = '4-4-2' | '4-3-3' | '4-2-3-1' | '3-5-2' | '5-3-2' | '4-1-4-1' | '3-4-3' | '4-1-2-1-2'
+export type ElevenFormationId = '4-4-2' | '4-3-3' | '4-2-3-1' | '3-5-2' | '5-3-2' | '4-1-4-1' | '3-4-3' | '4-1-2-1-2' | '4-4-1-1' | '3-4-2-1'
 /** 旧的 7 人制阵型：只用来读取迁移前的存档和进行中的旧比赛，不能再选。 */
 export type LegacyFormationId = '1-2-3-1' | '1-3-2-1' | '1-2-2-2'
 export type FormationId = ElevenFormationId | LegacyFormationId
@@ -426,7 +430,7 @@ export type Player = {
   pa: number
   positions: PositionTable
   detailedPositions?: DetailedPositionTable
-  detailedPositionsVersion?: 1
+  detailedPositionsVersion?: 1 | 2
   personality: Personality
   traitId: TraitId
   style: StyleId
@@ -439,7 +443,7 @@ export type Player = {
   baseAttrs: Attributes
   basePositions: PositionTable
   baseDetailedPositions?: DetailedPositionTable
-  baseDetailedPositionsVersion?: 1
+  baseDetailedPositionsVersion?: 1 | 2
   basePersonality: Personality
   /** 第一次换上球员卡时记下的原始技能；此前 skills 本身就是原始技能。 */
   baseSkills?: SkillId[]
@@ -521,7 +525,7 @@ export type PlayerCard = {
   attrs: Attributes
   positions: PositionTable
   detailedPositions?: DetailedPositionTable
-  detailedPositionsVersion?: 1
+  detailedPositionsVersion?: 1 | 2
   personality: Personality
   skills: SkillId[]
   skillTiers?: Partial<Record<SkillId, SkillTier>>
@@ -677,6 +681,12 @@ export type AutoSubPlan = {
   onInjury: boolean
 }
 
+export type PreferenceLevel = -2 | -1 | 0 | 1 | 2
+export type OutfieldPreferenceKey = 'shoot' | 'dribble' | 'passRisk' | 'cross' | 'forwardRun'
+export type GkPreferenceKey = 'gkDistribution' | 'gkRush'
+export type PreferenceKey = OutfieldPreferenceKey | GkPreferenceKey
+export type SlotActionPreferences = Partial<Record<PreferenceKey, PreferenceLevel>>
+
 export type Starter = {
   slotId: string
   playerId: string
@@ -700,6 +710,10 @@ export type Lineup = {
   matchPlanRules?: import('./pes/tactical-plan.ts').MatchPlanRule[]
   /** 玩家自己摆的位置（0–1 归一化坐标），key 是 starter.slotId。没摆过的位置用阵型默认值。 */
   customPositions?: Record<string, { x: number; y: number }>
+  /** 玩家在区域边界过渡带手动指定的位置覆盖（slotId -> PitchPosition）。 */
+  slotPositions?: Partial<Record<string, PitchPosition>>
+  /** 每个首发槽位的 5 档行动偏好覆盖（slotId -> { shoot, dribble, passRisk, cross, forwardRun | gkDistribution, gkRush }）。 */
+  slotPreferences?: Partial<Record<string, SlotActionPreferences>>
   /** 赛前开关：开启后离线/未看直播的比赛会按局势自动触发合理的情绪喊话。 */
   autoShout?: boolean
   /** 玩家命名保存的战术配置。 */
@@ -1639,7 +1653,7 @@ export type AchievementState = {
 }
 
 export type GameState = {
-  /** S3 起的赛季活动状态（十二码之夜 / 任意球实验室 / 星秀轮抽杯）。 */
+  /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
   /** 独立青训营；缺省旧档首次进入时初始化一次。 */
   youth?: YouthState

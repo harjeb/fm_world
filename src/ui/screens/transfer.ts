@@ -1,6 +1,5 @@
 import type { DetailedPosition, Player, Position, TransferOffer } from '../../game/types.ts'
-import { POSITIONS } from '../../game/types.ts'
-import { DETAILED_POSITIONS } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
   AI_SEASON_BUY_LIMIT,
@@ -21,12 +20,13 @@ import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
+import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
 import { boardEffectiveWageCap, isBoardBudgetActive } from '../../game/board.ts'
 import { isLocalFreeAgentAvailable } from '../../game/free-market.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
-import { assetUrl, caHeat, clubName, countryLabel, emptyState, icon, ownName, pageHead, panel, mainDetailedPosition, playerPositionBadge, primaryPosition, tag, traitLabel } from '../components.ts'
+import { assetUrl, caHeat, clubName, countryLabel, emptyState, icon, marketValueLabel, matchesPositionFilter, ownName, pageHead, panel, mainDetailedPosition, pesPositionFilterBar, playerPositionBadge, primaryPosition, tag, traitLabel } from '../components.ts'
 import { countdownText, esc, positionLabel } from '../format.ts'
 import { aiTransferMarket, isOnlineMode, marketState, onlineState, serverNow } from '../../online.ts'
 import { game, ui, type AiTransferSortKey, type FreeTransferSortKey, type SellTransferSortKey, type TransferTab } from '../state.ts'
@@ -45,42 +45,32 @@ const TABS: { id: TransferTab; label: string }[] = [
 const STATUS_TONE: Record<SquadStatus, string> = { key: 'good', rotation: 'info', fringe: '' }
 const pctText = (share: number) => `${Math.round(share * 100)}%`
 
-const EDGE_FILTERS: Record<'FB' | 'WB' | 'WG', readonly DetailedPosition[]> = {
-  FB: ['DL', 'DR'],
-  WB: ['WBL', 'WBR'],
-  WG: ['AML', 'AMR'],
-}
-
-const TRANSFER_POSITIONS = [
-  ['GK', positionLabel('GK')], ['CB', positionLabel('CB')],
-  ['FB', '边后卫（主）'], ['WB', '翼卫（主）'],
-  ['CM', positionLabel('CM')], ['WG', '边锋（主）'], ['W', '全部边路'], ['ST', positionLabel('ST')],
-] as const
+const AI_POS_OPTIONS_HTML = [
+  '<option value="ALL">全部位置</option>',
+  ...POSITION_LINES.map((line) => {
+    const subs = POSITIONS_BY_LINE[line]
+    if (subs.length === 1) return `<option value="${line}">${POSITION_LINE_LABELS[line]}（${subs[0]}）</option>`
+    return `<optgroup label="${POSITION_LINE_LABELS[line]}">
+      <option value="${line}">全部${POSITION_LINE_LABELS[line]}</option>
+      ${subs.map((pos) => `<option value="${pos}">${pos} · ${DETAILED_POSITION_LABELS[pos]}</option>`).join('')}
+    </optgroup>`
+  }),
+]
 
 function matchesPos(player: Parameters<typeof mainDetailedPosition>[0], pos: string): boolean {
-  if (pos === 'ALL') return true
-  // 主位置筛选：老档可能保留许多可踢位置，不能让这些值把同一球员挤进多个分组。
-  if (pos === 'FB' || pos === 'WB' || pos === 'WG') {
-    const main = mainDetailedPosition(player)
-    return main !== undefined && EDGE_FILTERS[pos].includes(main)
-  }
-  const key = pos as Position
-  return primaryPosition(player) === key || (player.positions[key] ?? 0) >= PLAYABLE_PROFICIENCY
+  return matchesPositionFilter(player, pos)
 }
 
 function comparePlayerPosition(a: Parameters<typeof mainDetailedPosition>[0], b: Parameters<typeof mainDetailedPosition>[0]): number {
-  const coarseDiff = POSITIONS.indexOf(primaryPosition(a)) - POSITIONS.indexOf(primaryPosition(b))
-  if (coarseDiff !== 0) return coarseDiff
   const da = mainDetailedPosition(a)
   const db = mainDetailedPosition(b)
-  return (da ? DETAILED_POSITIONS.indexOf(da) : DETAILED_POSITIONS.length) - (db ? DETAILED_POSITIONS.indexOf(db) : DETAILED_POSITIONS.length)
+  const ia = da ? DETAILED_POSITIONS.indexOf(da) : DETAILED_POSITIONS.length
+  const ib = db ? DETAILED_POSITIONS.indexOf(db) : DETAILED_POSITIONS.length
+  return ia - ib
 }
 
 function posSeg(active: string, attr: string): string {
-  return `<div class="seg" role="group" aria-label="位置筛选">
-    <button class="${active === 'ALL' ? 'active' : ''}" ${attr}="ALL">全部</button>
-    ${TRANSFER_POSITIONS.map(([pos, label]) => `<button class="${active === pos ? 'active' : ''}" ${attr}="${pos}">${label}</button>`).join('')}
-  </div>`
+  return pesPositionFilterBar(active, attr)
 }
 
 function sortHead(attr: string, key: string, activeKey: string, dir: 1 | -1, label: string, className = ''): string {
@@ -134,8 +124,8 @@ const AI_SORT_OPTIONS: readonly [string, string][] = [
 const SELL_SORT_OPTIONS: readonly [string, string][] = [
   ['ca:desc', '原始 CA 高→低'],
   ['ca:asc', '原始 CA 低→高'],
-  ['value:desc', '估值 高→低'],
-  ['value:asc', '估值 低→高'],
+  ['value:desc', '身价 高→低'],
+  ['value:asc', '身价 低→高'],
   ['suggested:desc', '建议价 高→低'],
   ['suggested:asc', '建议价 低→高'],
   ['pos:asc', '位置'],
@@ -184,11 +174,11 @@ function marketTab(): string {
   const market = game.market
   const open = transferWindowOpen(game)
   const listings = market?.listings.length
-    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">要价</th><th class="num">估值</th><th class="num">成交概率</th><th></th></tr></thead><tbody>${market.listings.map(({ player, price }) => `<tr data-key="${esc(player.id)}">
+    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">要价</th><th class="num">挂牌上限</th><th class="num">成交概率</th><th></th></tr></thead><tbody>${market.listings.map(({ player, price }) => `<tr data-key="${esc(player.id)}">
         ${nameCell(player)}
         <td class="num">${price.toLocaleString()}</td>
-        <td class="num dim">${bestMarketValue(game, player).toLocaleString()}</td>
-        <td class="num">${Math.round(saleChance(price, bestMarketValue(game, player)) * 100)}%</td>
+        <td class="num dim">${basePlayerMarketValue(player).toLocaleString()}</td>
+        <td class="num">${Math.round(saleChance(price, basePlayerMarketValue(player)) * 100)}%</td>
         <td class="num"><button class="btn small" data-action="club-cancel" data-player="${esc(player.id)}">取消挂牌</button></td>
       </tr>`).join('')}</tbody></table></div>`
     : '<p class="muted pad">暂无挂牌。</p>'
@@ -210,7 +200,7 @@ function marketTab(): string {
       <td>${playerPositionBadge(player)}</td>
       ${nameCell(player)}
       <td class="num strong">${caHeat(initialDisplayCA(player))}</td>
-      <td class="num dim">${bestMarketValue(game, player).toLocaleString()}</td>
+      <td class="num dim">${marketValueLabel(player)}</td>
       <td class="num">${suggestedPrice(game, player).toLocaleString()}</td>
       <td>${tsubasaBlocked
         ? '<span class="muted small">联动锁定</span>'
@@ -228,13 +218,13 @@ function marketTab(): string {
       ${sortHead('data-sell-sort', 'pos', ui.sellSort, ui.sellSortDir, '位置')}
       ${sortHead('data-sell-sort', 'name', ui.sellSort, ui.sellSortDir, '球员')}
       ${sortHead('data-sell-sort', 'ca', ui.sellSort, ui.sellSortDir, '原始 CA', 'num')}
-      ${sortHead('data-sell-sort', 'value', ui.sellSort, ui.sellSortDir, '估值', 'num')}
+      ${sortHead('data-sell-sort', 'value', ui.sellSort, ui.sellSortDir, '身价', 'num')}
       ${sortHead('data-sell-sort', 'suggested', ui.sellSort, ui.sellSortDir, '建议价', 'num')}
       <th>AI 报价</th>
       <th>要价</th>
     </tr></thead><tbody>${sellRows}</tbody></table></div>` : '<p class="muted pad">该位置没有可展示的球员。</p>'}`
   return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.world ? '转会窗口常开' : '市场开放'}</b><span>仅与本地 NPC 交易，并非玩家之间的市场。</span></div>
-    <p class="hint">挂牌出售成交后，该球员的全部球员卡都会销毁，锁定的卡也不例外；挂牌前可先回收不需要的卡。</p>
+    <p class="hint">新 AI 报价参考动态身价；系统挂牌建议价和上限仍按原始 CA。挂牌成交后该球员的全部卡会销毁，锁定的卡也不例外。</p>
     <div class="grid two">
       <div class="dash-col">
         ${panel(`已挂牌 <small>${market?.listings.length ?? 0}</small>`, listings, { flush: true })}
@@ -452,7 +442,7 @@ function aiTab(): string {
       <td class="num"><button class="btn small" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${blocked ? `title="${esc(blocked)}"` : asking === null ? `title="${esc(terms.reasons[0] ?? '球队核心非卖品')}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || asking === null || blocked || game.activeMatch ? 'disabled' : ''}>谈判</button></td>
     </tr>`).join('')
   const teamOptions = ['<option value="ALL">全部球队</option>', ...teams.map(([id, name]) => `<option value="${esc(id)}" ${ui.aiBuyTeam === id ? 'selected' : ''}>${esc(name)}</option>`)].join('')
-  const posOptions = [['ALL', '全部位置'], ...TRANSFER_POSITIONS].map(([id, label]) => `<option value="${id}" ${ui.aiBuyPos === id ? 'selected' : ''}>${label}</option>`).join('')
+  const posOptions = AI_POS_OPTIONS_HTML.join('').replace(`value="${ui.aiBuyPos}"`, `value="${ui.aiBuyPos}" selected`)
   return `<div class="banner ${game.activeMatch ? 'warn' : open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.activeMatch ? '比赛进行中暂不可谈判' : '转会窗口常开'}</b><span>${game.activeMatch ? '当前有比赛正在进行，结束后即可恢复向 AI 球队发起谈判。' : '俱乐部按主力 / 年龄 / 最近 20 场出场 / 阵容替补深度决定要价与放人，球员本人还要看你的承诺。'}</span></div>
     ${panel(`全世界 AI 球队 <small>${rows.length} 人</small>`, `
       <div class="toolbar in-panel">

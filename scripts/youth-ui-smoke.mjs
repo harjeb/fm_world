@@ -73,7 +73,7 @@ try {
   const geometry = await evaluate("[...document.querySelectorAll('.youth-ratings .rating-star')].map(s => { const c=getComputedStyle(s); const r=s.getBoundingClientRect(); return {w:r.width,h:r.height,p:c.padding,m:c.margin,b:c.borderWidth} })")
   if (geometry.some(s => s.w !== geometry[0].w || s.h !== geometry[0].h || s.p !== '0px' || s.m !== '0px' || s.b !== '0px')) throw new Error('Grey/full/half star geometry mismatch')
   const memberId = await evaluate("document.querySelectorAll('[data-youth-member]')[1].dataset.youthMember")
-  await evaluate(`document.querySelector('#youth-position-${memberId}').value = 'DM'; document.querySelector('#youth-focus-${memberId}').value = 'passing'`)
+  await evaluate(`document.querySelector('#youth-position-${memberId}').value = 'DMF'; document.querySelector('#youth-focus-${memberId}').value = 'passing'`)
   const savePlan = `[data-action="youth-plan"][data-player="${memberId}"]`
   await evaluate(`
     window.originalFetch = window.fetch; window.stalledYouthRequests = [];

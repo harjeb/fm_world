@@ -1,8 +1,7 @@
 import type { AttrKey, Attributes, DetailedPosition, DetailedPositionTable, Foot, GameState, PositionTable, RoleId, StyleId } from './types.ts'
 import { PLAYABLE_PROFICIENCY, positionMultiplier } from './ca.ts'
-import { FORMATIONS } from './data/formations.ts'
-import { ROLES, roleFit, rolesForSlot } from './data/roles.ts'
-import { DETAILED_POSITIONS, detailedPositionForSlot, detailedPositionValue, isDetailedPosition } from './detailed-positions.ts'
+import { ROLES, ROLES_BY_PITCH_POSITION, roleFit } from './data/roles.ts'
+import { DETAILED_POSITIONS, detailedPositionValue, isDetailedPosition } from './detailed-positions.ts'
 
 /** 本赛区所有球队的当前阵容；不混入其他赛区或候选球员。数据未加载齐时不伪造联赛参照。 */
 export function leaguePositionSubjects(game: Pick<GameState, 'roster' | 'aiTeams' | 'season'>): ScoutSubject[] {
@@ -36,17 +35,6 @@ export type PositionRelativeRating = {
   stars: number
 }
 
-// Take the union of roles allowed by actual formation slots for each detailed position.
-const positionRoles = new Map<DetailedPosition, RoleId[]>()
-for (const formation of Object.values(FORMATIONS)) {
-  for (const slot of formation.slots) {
-    const position = detailedPositionForSlot(slot)
-    const roles = positionRoles.get(position) ?? []
-    for (const role of rolesForSlot(slot)) if (!roles.includes(role)) roles.push(role)
-    positionRoles.set(position, roles)
-  }
-}
-
 function positionScore(subject: ScoutSubject, position: DetailedPosition): { role: RoleId; score: number } | null {
   if (!subject?.positions || !subject.attrs) return null
   // Match the game's player scale convention; do not compare keepers with outfield players.
@@ -55,7 +43,7 @@ function positionScore(subject: ScoutSubject, position: DetailedPosition): { rol
   const proficiency = detailedPositionValue(subject, position)
   if (proficiency < PLAYABLE_PROFICIENCY) return null
   let best: { role: RoleId; score: number } | null = null
-  for (const role of positionRoles.get(position) ?? []) {
+  for (const role of ROLES_BY_PITCH_POSITION[position] ?? []) {
     const keys = Object.keys(ROLES[role].weights) as AttrKey[]
     // A role with unknown inputs is not an estimate of zero; only evaluate complete roles.
     if (!keys.every(key => typeof subject.attrs[key] === 'number' && Number.isFinite(subject.attrs[key]) && subject.attrs[key]! >= 0)) continue

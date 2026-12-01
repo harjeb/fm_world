@@ -1,6 +1,18 @@
 import type { GameState, Player, PlayerCard } from './types.ts'
-import { DETAILED_POSITIONS, migrateGamePositions, migratePlayerPositions, readDetailedPositions } from './detailed-positions.ts'
-import { backfillNaturalPlayer, naturalPositionProfile, withPositionFloors, type PositionProfile } from './natural-positions.ts'
+import {
+  DETAILED_POSITIONS,
+  migrateGamePositions,
+  migratePlayerPositions,
+  normalizePitchPosition,
+  readDetailedPositions,
+} from './detailed-positions.ts'
+import {
+  backfillNaturalPlayer,
+  naturalPositionProfile,
+  normalizeSavedProfile,
+  withPositionFloors,
+  type PositionProfile,
+} from './natural-positions.ts'
 
 /** Explicit live-storage allowlist; never traverse active matches, PvE/cup snapshots or historical lineups. */
 export function livePositionPlayers(game: GameState, options?: { skipFrozenShared?: boolean }): Player[] {
@@ -20,7 +32,10 @@ export function livePositionPlayers(game: GameState, options?: { skipFrozenShare
 /** Also restores server-owned profile metadata after ordinary browser saves, without erasing training gains. */
 export function preservePositionProfiles(previous: GameState, incoming: GameState): void {
   const profiles = new Map<string, PositionProfile>()
-  for (const player of livePositionPlayers(previous)) if (player.positionProfile) profiles.set(player.id, player.positionProfile)
+  for (const player of livePositionPlayers(previous)) {
+    const normalized = normalizeSavedProfile(player.positionProfile, (player.basePositions ?? player.positions).GK > 0, player)
+    if (normalized) profiles.set(player.id, normalized)
+  }
   for (const player of livePositionPlayers(incoming, { skipFrozenShared: true })) {
     const profile = profiles.get(player.id)
     if (profile) player.positionProfile = structuredClone(profile)
@@ -30,7 +45,7 @@ export function preservePositionProfiles(previous: GameState, incoming: GameStat
 
 export function migrateLivePlayerPositions(player: Player): boolean {
   const current = readDetailedPositions(player)
-  const base = readDetailedPositions({ positions: player.basePositions ?? player.positions, detailedPositions: player.baseDetailedPositions })
+  const base = readDetailedPositions({ positions: player.basePositions ?? player.positions, detailedPositions: player.baseDetailedPositions, foot: player.foot, style: player.style })
   let changed = migratePlayerPositions(player)
   const nextCurrent = withPositionFloors(player.positions, player.detailedPositions, current)
   const nextBase = withPositionFloors(player.basePositions ?? player.positions, player.baseDetailedPositions, base)
@@ -39,26 +54,68 @@ export function migrateLivePlayerPositions(player: Player): boolean {
   return backfillNaturalPlayer(player) || changed
 }
 
+/** 将旧版 FM 位置键从青训计划、显示位置偏好与阵容边界覆盖中平滑迁移到实况 13 位置。 */
+function migrateAuxiliaryPositionKeys(game: GameState): boolean {
+  let changed = false
+  if (game.playerDisplayPositions) {
+    const next: typeof game.playerDisplayPositions = {}
+    for (const [id, raw] of Object.entries(game.playerDisplayPositions)) {
+      const mapped = normalizePitchPosition(raw)
+      if (mapped) {
+        next[id] = mapped
+        if (mapped !== raw) changed = true
+      } else {
+        changed = true
+      }
+    }
+    if (changed) game.playerDisplayPositions = next
+  }
+  if (game.youth) {
+    const rec = normalizePitchPosition(game.youth.recruitPosition)
+    if (rec && rec !== game.youth.recruitPosition) {
+      game.youth.recruitPosition = rec
+      changed = true
+    }
+    for (const member of [...game.youth.members, ...game.youth.intake.candidates]) {
+      const p0 = normalizePitchPosition(member.plan?.position)
+      if (p0 && p0 !== member.plan.position) { member.plan.position = p0; changed = true }
+      for (const entry of member.plans ?? []) {
+        const mapped = normalizePitchPosition(entry.plan?.position)
+        if (mapped && mapped !== entry.plan.position) { entry.plan.position = mapped; changed = true }
+      }
+      for (const entry of member.growth ?? []) {
+        const mapped = normalizePitchPosition(entry.plan?.position)
+        if (mapped && mapped !== entry.plan.position) { entry.plan.position = mapped; changed = true }
+      }
+    }
+  }
+  return changed
+}
+
 export function migratePositionProfiles(game: GameState, trustedStored = true): boolean {
+  let changed = migrateAuxiliaryPositionKeys(game)
   const players = livePositionPlayers(game, { skipFrozenShared: true })
-  // Preserve effective legacy values even when schema-v1 inference would otherwise lower an absent entry.
+  // Preserve effective legacy values even when schema-v2 inference would otherwise lower an absent entry.
   const before = new Map(players.map(p => [p, {
     current: readDetailedPositions(p),
-    base: readDetailedPositions({ positions: p.basePositions ?? p.positions, detailedPositions: p.baseDetailedPositions }),
+    base: readDetailedPositions({ positions: p.basePositions ?? p.positions, detailedPositions: p.baseDetailedPositions, foot: p.foot, style: p.style }),
   }]))
   const oldCards = new Map((game.cards ?? []).filter(c => c.positions).map(c => [c, readDetailedPositions(c)]))
-  let changed = migrateGamePositions(game, { skipFrozenShared: true })
+  if (migrateGamePositions(game, { skipFrozenShared: true })) changed = true
   const profileById = new Map<string, PositionProfile>()
   // Prefer roster identities over auxiliary copies, and explicit academy intake roles over generic fallbacks.
   // A browser PUT already received the server's saved profiles; only trusted storage may refresh
   // curated profiles from the player's identity fields.
   for (const player of [...players].reverse()) {
-    if (player.positionProfile) profileById.set(player.id, trustedStored ? naturalPositionProfile(player) : player.positionProfile)
+    const isGk = (player.basePositions ?? player.positions).GK > 0
+    const normalized = normalizeSavedProfile(player.positionProfile, isGk, player)
+    if (normalized) profileById.set(player.id, trustedStored ? naturalPositionProfile(player) : normalized)
   }
   for (const member of [...(game.youth?.members ?? []), ...(game.youth?.intake.candidates ?? [])]) {
     if (!profileById.has(member.player.id)) {
       const intake = member.growth[0]?.plan ?? member.plans[0]?.plan ?? member.plan
-      profileById.set(member.player.id, naturalPositionProfile(member.player, intake.position))
+      const intakePos = normalizePitchPosition(intake?.position)
+      profileById.set(member.player.id, naturalPositionProfile(member.player, intakePos))
     }
   }
   for (const player of players) if (!profileById.has(player.id)) profileById.set(player.id, naturalPositionProfile(player))
@@ -75,7 +132,11 @@ export function migratePositionProfiles(game: GameState, trustedStored = true): 
     if (!profile || !card.positions) continue
     let detail = withPositionFloors(card.positions, card.detailedPositions, oldCards.get(card) ?? {})
     detail = withPositionFloors(card.positions, detail, profile.floors)
-    if (JSON.stringify(detail) !== JSON.stringify(card.detailedPositions ?? {})) { card.detailedPositions = detail; changed = true }
+    if (JSON.stringify(detail) !== JSON.stringify(card.detailedPositions ?? {}) || card.detailedPositionsVersion !== 2) {
+      card.detailedPositions = detail
+      card.detailedPositionsVersion = 2
+      changed = true
+    }
   }
   const cards = new Map((game.cards ?? []).map(c => [c.id, c]))
   for (const player of players) {
@@ -89,6 +150,7 @@ export function migratePositionProfiles(game: GameState, trustedStored = true): 
     }
     if (DETAILED_POSITIONS.some(pos => readDetailedPositions(player)[pos] !== readDetailedPositions(card)[pos])) {
       player.detailedPositions = { ...card.detailedPositions }
+      player.detailedPositionsVersion = 2
       changed = true
     }
   }

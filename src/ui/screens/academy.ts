@@ -1,17 +1,15 @@
 import type { Player } from '../../game/types.ts'
-import { POSITIONS } from '../../game/types.ts'
 import { bestMarketValue } from '../../game/market.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { playerCards } from '../../game/cards.ts'
 import { maxTrainingBooks } from '../../game/actions.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
 import { trainingBookLoadout } from '../training-books.ts'
-import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
-import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
-import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, meter, pageHead, panel, pick, playerDisplayPositionSelect, playerPositionBadge, primaryPosition, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
+import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
 import { youthBadge } from '../components.ts'
-import { esc, playerCA, positionLabel, skillName } from '../format.ts'
+import { esc, playerCA, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { getSkillTier } from '../../game/inheritance.ts'
@@ -22,8 +20,8 @@ import { serverNow } from '../../online.ts'
 function sortValue(player: Player, key: SquadSortKey): number | string {
   switch (key) {
     case 'pos': {
-      const position = customDisplayPosition(game, player)
-      return POSITIONS.indexOf(position ? DETAILED_TO_POSITION[position] : primaryPosition(player))
+      const position = customDisplayPosition(game, player) ?? mainDetailedPosition(player)
+      return position ? DETAILED_POSITIONS.indexOf(position) : DETAILED_POSITIONS.length
     }
     case 'name': return player.name
     case 'age': return player.age ?? 24
@@ -41,10 +39,7 @@ function sortValue(player: Player, key: SquadSortKey): number | string {
 function filteredRoster(): Player[] {
   const query = ui.academySearch.trim().toLowerCase()
   const roster = game.roster.filter((player) => {
-    if (ui.academyPos !== 'ALL' && player.positions[ui.academyPos] < PLAYABLE_PROFICIENCY) {
-      const position = customDisplayPosition(game, player)
-      if (!position || DETAILED_TO_POSITION[position] !== ui.academyPos) return false
-    }
+    if (!matchesPositionFilter(player, ui.academyPos, customDisplayPosition(game, player))) return false
     if (ui.academyEra !== 'ALL' && player.era !== ui.academyEra) return false
     if (!query) return true
     return `${player.name} ${player.enName} ${player.country}`.toLowerCase().includes(query)
@@ -93,7 +88,7 @@ function squadRow(player: Player): string {
     ${mainAttrs(player).map((key) => `<td class="num">${attrHeat(player.attrs[key])}</td>`).join('')}
     <td class="meter-cell">${meter(player.condition ?? 100)}</td>
     <td class="meter-cell">${meter(currentEnergy(player, serverNow()))}</td>
-    <td class="num dim">${bestMarketValue(game, player).toLocaleString()}</td>
+    <td class="num dim">${marketValueLabel(player)}</td>
     <td>${statusTags(player)}</td>
     <td><span class="tag-row">${traitLabel(player.traitId, true)}${skills}${more}</span></td>
   </tr>`
@@ -114,7 +109,7 @@ function squadTable(players: Player[], gk: boolean): string {
       ${attrs.map((key, index) => sortHead(`attr${index}`, attrHeadCell(key), 'num attr-col')).join('')}
       ${sortHead('condition', '体能', 'meter-col')}
       ${sortHead('energy', '精力', 'energy-col')}
-      ${sortHead('value', '估值', 'num value-col')}
+      ${sortHead('value', '身价', 'num value-col')}
       <th class="mark-col">标记</th>
       <th class="skill-col">特性与技能</th>
     </tr></thead>
@@ -139,10 +134,7 @@ export function renderAcademy(): string {
         <option value="ALL" ${ui.academyEra === 'ALL' ? 'selected' : ''}>全部年代</option>
         ${eras.map((era) => `<option value="${esc(era)}" ${ui.academyEra === era ? 'selected' : ''}>${esc(era === 'random' ? '青训球员' : era)}</option>`).join('')}
       </select>
-      <div class="seg" role="group" aria-label="位置">
-        <button class="${ui.academyPos === 'ALL' ? 'active' : ''}" data-filter-pos="ALL">全部</button>
-        ${POSITIONS.map((pos) => `<button class="${ui.academyPos === pos ? 'active' : ''}" data-filter-pos="${pos}">${positionLabel(pos)}</button>`).join('')}
-      </div>
+      ${pesPositionFilterBar(ui.academyPos, 'data-filter-pos')}
       <button type="button" class="btn small" data-action="book-presets-open">技能书方案</button>
       <span class="muted toolbar-count">${all.length} 人</span>
       ${heatLegend('属性', ATTR_STOPS)}

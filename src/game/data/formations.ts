@@ -163,6 +163,40 @@ const ELEVEN_FORMATIONS: Record<ElevenFormationId, FormationDef> = {
     ],
     defaultTactics: { attack: 'middle', passing: 'short', tempo: 'normal', line: 'mid', press: 'mid' },
   },
+  '4-4-1-1': {
+    id: '4-4-1-1',
+    label: '4-4-1-1',
+    desc: '四后卫 + 平行四中场 + 影锋 + 中锋：两条防线稳固，影锋游弋在中锋与中场之间串联并二点插上，兼顾防守层次与肋部渗透。',
+    slots: [
+      ...BACK_FOUR,
+      slot('lm', 'W', '左前卫', 0.47, 0.12, 'w_winger'),
+      slot('cml', 'CM', '左中场', 0.41, 0.38, 'cm_destroyer'),
+      slot('cmr', 'CM', '右中场', 0.41, 0.62, 'cm_organizer'),
+      slot('rm', 'W', '右前卫', 0.47, 0.88, 'w_support'),
+      slot('ss', 'ST', '影锋', 0.62, 0.5, 'ss_shadow'),
+      slot('st', 'ST', '中锋', 0.74, 0.5, 'st_target'),
+    ],
+    defaultTactics: { attack: 'balanced', passing: 'mixed', tempo: 'normal', line: 'mid', press: 'mid' },
+  },
+  '3-4-2-1': {
+    id: '3-4-2-1',
+    label: '3-4-2-1',
+    desc: '三中卫 + 两翼前卫双中场 + 双影锋 + 单中锋：双影锋持续攻击对手防线肋部，边路靠两翼前卫提供宽度，中路渗透极具层次感。',
+    slots: [
+      slot('gk', 'GK', '门将', 0.05, 0.5, 'gk_sweeper'),
+      slot('cbl', 'CB', '左中卫', 0.2, 0.26, 'cb_stopper'),
+      slot('cbc', 'CB', '中卫', 0.18, 0.5, 'cb_cover'),
+      slot('cbr', 'CB', '右中卫', 0.2, 0.74, 'cb_ball'),
+      slot('lwb', 'W', '左前卫', 0.42, 0.09, 'w_support'),
+      slot('cml', 'CM', '左中场', 0.4, 0.38, 'cm_destroyer'),
+      slot('cmr', 'CM', '右中场', 0.4, 0.62, 'cm_organizer'),
+      slot('rwb', 'W', '右前卫', 0.42, 0.91, 'w_support'),
+      slot('ssl', 'ST', '左影锋', 0.62, 0.31, 'ss_shadow'),
+      slot('ssr', 'ST', '右影锋', 0.62, 0.69, 'ss_shadow'),
+      slot('st', 'ST', '中锋', 0.74, 0.5, 'st_finisher'),
+    ],
+    defaultTactics: { attack: 'middle', passing: 'short', tempo: 'normal', line: 'mid', press: 'high' },
+  },
 }
 
 /**

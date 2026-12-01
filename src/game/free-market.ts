@@ -21,23 +21,23 @@ export const MARKET_RANDOM_CA_RARE_MAX = 240
 export const MARKET_RANDOM_RARE_CHANCE = 0.06
 
 /**
- * 补充球员的细分位置配比（25 人一轮）：
- * 将边后卫（DL/DR）与翼卫（WBL/WBR）分别单列并显著提高占比（各 24%，合计 48%）。
+ * 每日补充位置模板（实况 13 位置，25 人一轮）：
+ * 保证左右边后卫（LB/RB）与边前卫（LMF/RMF）供给充足，同时包含影锋（SS）。
  */
 export const FILLER_POSITIONS: readonly DetailedPosition[] = [
-  'DL', 'WBL', 'DC', 'MC', 'ST',
-  'DR', 'WBR', 'ML', 'DM', 'AML',
-  'DL', 'WBR', 'GK', 'AMC', 'MR',
-  'DR', 'WBL', 'DC', 'MC', 'ST',
-  'DL', 'WBL', 'DR', 'WBR', 'AMR',
+  'LB', 'RB', 'CB', 'CMF', 'CF',
+  'LB', 'RB', 'LMF', 'DMF', 'LWF',
+  'LB', 'RB', 'GK', 'AMF', 'RMF',
+  'LB', 'RB', 'CB', 'CMF', 'SS',
+  'LB', 'RB', 'LMF', 'RMF', 'RWF',
 ]
 
-/** 即便释放/解约球员使可见名单超过 200 人，仍保证每日自由市场有充足的边后卫与翼卫可选（各细分位置下限）。 */
+/** 即便释放/解约球员使可见名单超过 200 人，仍保证每日自由市场有充足的边后卫与边前卫可选（各实况位置下限）。 */
 export const FREE_MARKET_POSITION_FLOORS: Partial<Record<DetailedPosition, number>> = {
-  DL: 15,
-  DR: 15,
-  WBL: 15,
-  WBR: 15,
+  LB: 25,
+  RB: 25,
+  LMF: 10,
+  RMF: 10,
 }
 
 type MarketAnchor = Pick<GameState, 'world' | 'createdAt'> & Partial<Pick<GameState, 'season'>>

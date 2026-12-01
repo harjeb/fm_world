@@ -171,7 +171,7 @@ it.each(['PUT', 'POST'])('青训等待中的 %s 超时后取消请求，不自�
     saveGame(game)
     await vi.advanceTimersByTimeAsync(300) // 操作开始时，已有普通存档请求在途。
   }
-  const operation = online.youthActionOnline({ action: 'recruit_position', position: 'DM' })
+  const operation = online.youthActionOnline({ action: 'recruit_position', position: 'DMF' })
   const outcome = expect(operation).rejects.toThrow(stalledMethod === 'PUT' ? '服务器响应超时' : '操作结果尚未确认')
   await vi.advanceTimersByTimeAsync(25_000)
   await outcome
@@ -436,8 +436,8 @@ it('另一设备更新冲突拉回最新存档后清空错误、丢弃过期队�
   expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ clubName: '另一设备最新档' }))
 
   // 不刷新页面即可直接提交青训招募位置，且携带拉回后的最新版本号。
-  const saved = await online.youthActionOnline({ action: 'recruit_position', position: 'AMR' })
-  expect(youthBody).toEqual({ action: 'recruit_position', position: 'AMR', baseRevision: 5 })
+  const saved = await online.youthActionOnline({ action: 'recruit_position', position: 'RWF' })
+  expect(youthBody).toEqual({ action: 'recruit_position', position: 'RWF', baseRevision: 5 })
   expect(online.onlineState.revision).toBe(6)
   expect(online.onlineState.error).toBe('')
   expect(saved.clubName).toBe('已保存青训招募')
@@ -469,14 +469,14 @@ it('冲突即时恢复失败时保留错误提示，待后续 SSE 同步权威�
   await online.flushOnlineNow()
 
   expect(online.onlineState.error).toBe('存档已在另一设备更新')
-  await expect(online.youthActionOnline({ action: 'recruit_position', position: 'DM' })).rejects.toThrow('存档已在另一设备更新')
+  await expect(online.youthActionOnline({ action: 'recruit_position', position: 'DMF' })).rejects.toThrow('存档已在另一设备更新')
   expect(youthCalls).toBe(0)
 
   // 后续 SSE 收到权威状态后自动清除冲突错误，恢复青训操作。
   FakeEvents.current.emit({ type: 'state', revision: 4, game: serverLatest })
   expect(online.onlineState.error).toBe('')
   expect(online.onlineState.revision).toBe(4)
-  await online.youthActionOnline({ action: 'recruit_position', position: 'DM' })
+  await online.youthActionOnline({ action: 'recruit_position', position: 'DMF' })
   expect(youthCalls).toBe(1)
   expect(lastYouthBaseRevision).toBe(4)
   expect(online.onlineState.revision).toBe(5)

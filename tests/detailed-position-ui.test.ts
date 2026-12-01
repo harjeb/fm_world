@@ -69,26 +69,26 @@ describe('细分位置界面', () => {
   it('培养选择细分位置并实际只提升选中位置', () => {
     const player = game.roster.find(item => item.positions.GK === 0)!
     player.positions.W = player.basePositions.W = 0
-    player.detailedPositions = { DL: 0, DR: 0 }
-    player.baseDetailedPositions = { DL: 0, DR: 0 }
+    player.detailedPositions = { LB: 0, RB: 0 }
+    player.baseDetailedPositions = { LB: 0, RB: 0 }
     const session = createTrainingSession(player, 123)
     delete session.scheduleVersion
     game.training[player.id] = session
-    Object.assign(ui, { screen: 'training', trainingPlayerId: player.id, trainingKind: 'position', trainingPosition: 'DL' })
+    Object.assign(ui, { screen: 'training', trainingPlayerId: player.id, trainingKind: 'position', trainingPosition: 'LB' })
     const html = renderTraining()
-    for (const label of ['左后卫', '右后卫', '左翼卫', '右翼卫', '后腰', '左中场', '中前卫', '右中场', '左边锋', '前腰', '右边锋', '前锋']) expect(html).toContain(label)
-    expect(html).toMatch(/<option value="DL" selected/)
+    for (const label of ['左后卫', '中后卫', '右后卫', '后腰', '左前卫', '中前卫', '右前卫', '前腰', '左边锋', '影锋', '中锋', '右边锋']) expect(html).toContain(label)
+    expect(html).toMatch(/<option value="LB" selected/)
     const request = buildTrainingRequest()
-    expect(request).toEqual({ kind: 'position', position: 'DL', detailed: true })
+    expect(request).toEqual({ kind: 'position', position: 'LB', detailed: true })
     expect(performTrainingAction(session, request, undefined, 0, { silent: true }).ok).toBe(true)
-    expect(detailedPositionValue(session.candidate, 'DL')).toBeGreaterThan(0)
-    expect(detailedPositionValue(session.candidate, 'DR')).toBe(0)
+    expect(detailedPositionValue(session.candidate, 'LB')).toBeGreaterThan(0)
+    expect(detailedPositionValue(session.candidate, 'RB')).toBe(0)
   })
 
   it('库存卡显示各细分位置和独立熟练度', () => {
     const player = game.roster.find(item => item.positions.GK === 0)!
     const session = createTrainingSession(player, 123)
-    session.candidate.detailedPositions = { DL: 41, DR: 96 }
+    session.candidate.detailedPositions = { LB: 41, RB: 96 }
     addTrainedCard(game, session)
     Object.assign(ui, { screen: 'inventory', inventorySearch: '', inventoryPos: 'ALL', recycleSelectedIds: [], recycleConfirm: false })
     const html = renderInventory()
@@ -101,12 +101,12 @@ describe('细分位置界面', () => {
     const starter = game.lineup.starters.find(item => item.slotId === slot.id)!
     const player = game.roster.find(item => item.id === starter.playerId)!
     player.positions.W = 100
-    player.detailedPositions = { DL: 12, DR: 95 }
+    player.detailedPositions = { LB: 12, RB: 95 }
     Object.assign(ui, { screen: 'lineup', lineupDraft: structuredClone(game.lineup), autoSubsDraft: emptyAutoSubs(), lineupSlot: slot.id })
     const html = renderLineup()
     const row = html.match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
-    expect(row).toContain('左后卫熟练度 12 / 100')
+    expect(row).toContain('左后卫（LB）熟练度 12 / 100')
     expect(row).toContain('右后卫 熟练 95')
-    expect(row).not.toContain('左后卫熟练度 100 / 100')
+    expect(row).not.toContain('左后卫（LB）熟练度 100 / 100')
   })
 })

@@ -61,7 +61,7 @@ for (const p of [
   if (migrateLivePlayerPositions(p)) throw new Error(`Non-idempotent world migration: ${p.id}`)
 }
 const after = { playable: coverage(random, 80), natural: coverage(random, 90) }
-const short = teams.filter(t => ['DL', 'DR', 'WBL', 'WBR'].some(pos => !t.players.some(p => readDetailedPositions({ positions: p.basePositions, detailedPositions: p.baseDetailedPositions })[pos as 'DL'] >= 80)))
+const short = teams.filter(t => (['LB', 'RB'] as const).some(pos => !t.players.some(p => readDetailedPositions({ positions: p.basePositions, detailedPositions: p.baseDetailedPositions })[pos] >= 80)))
 console.log(JSON.stringify({ randomPlayers: random.length, before, after, worldChanged, teamsWithFullbackShortage: short.map(t => t.id) }, null, 2))
 const db = new DatabaseSync(path.join(dir, 'accounts.sqlite'), { readOnly: true })
 let accounts = 0, changed = 0, copies = 0, cards = 0

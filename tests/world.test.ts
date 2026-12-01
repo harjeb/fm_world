@@ -126,8 +126,8 @@ describe('三级共享世界', () => {
     joinRoster(game, star)
     const name = star.name
     star.age = 40
-    star.detailedPositions = { DL: 17, DR: 89 }
-    star.baseDetailedPositions = { DL: 91, DR: 22 }
+    star.detailedPositions = { LB: 17, RB: 89 }
+    star.baseDetailedPositions = { LB: 91, RB: 22 }
     finishSeason(game)
     expect(next(game).ok).toBe(true)
     expect(game.roster.some((player) => player.id === star.id)).toBe(false)

@@ -64,10 +64,10 @@ describe('effective PES motion abilities', () => {
     const init = options()
     const lb = init.home.starters.find(s => s.slotId === 'lb')!
     const rb = init.home.starters.find(s => s.slotId === 'rb')!
-    lb.player.detailedPositions = { DL: 0, DR: 100 }
-    rb.player.detailedPositions = { DL: 0, DR: 100 }
+    lb.player.detailedPositions = { LB: 0, RB: 100 }
+    rb.player.detailedPositions = { LB: 0, RB: 100 }
     const incoming = init.home.bench[0]
-    incoming.detailedPositions = { DL: 100, DR: 0 }
+    incoming.detailedPositions = { LB: 100, RB: 0 }
     const g = new PesGame(init)
     const left = g.state.teams[0].players.find(p => p.slotId === 'lb')!
     const right = g.state.teams[0].players.find(p => p.slotId === 'rb')!
@@ -76,7 +76,7 @@ describe('effective PES motion abilities', () => {
     const sub = g.availableBench('home').find(p => p.sourceId === incoming.id)!
     expect(g.substitute(left.id, sub.id).ok).toBe(true)
     const replacement = g.state.teams[0].players.find(p => p.slotId === 'lb')!
-    expect(replacement.detailedPosition).toBe('DL')
+    expect(replacement.detailedPosition).toBe('LB')
     expect(ratings.eff(replacement, 'speed')).toBeGreaterThan(ratings.eff(left, 'speed'))
   })
 

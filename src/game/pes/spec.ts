@@ -205,6 +205,8 @@ export interface PesPlayer {
   touches: number
   /** 战术熟练度 0–1（缺省 1 = 完全熟练）。只影响新指令的执行强度与失误，不改球员能力。 */
   familiarity?: number
+  /** 槽位 5 档个人行动偏好（缺省代表全默认 0；仅调整决策倾向，不改成功率）。 */
+  prefs?: import('../types.ts').SlotActionPreferences
   /** 本次决策的指令执行系数（−1…+1）：正 = 按指令执行，负 = 执行反了。每帧重算，不参与存档语义。 */
   bias?: number
   /** simV2：过人成功后的短暂加速摆脱窗口结束时刻。 */

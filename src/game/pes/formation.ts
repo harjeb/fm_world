@@ -6,12 +6,14 @@
  */
 import { FORMATIONS } from '../data/formations.ts'
 import { FULL_BACK_DEPTH } from '../data/roles.ts'
-import type { FormationId, Position } from '../types.ts'
+import { resolveSpotPosition } from '../pitch-zones.ts'
+import type { FormationId, PitchPosition, Position } from '../types.ts'
 import type { PesRole } from './spec.ts'
 
 export interface FormationRow {
   slotId: string
   position: Position
+  pitchPosition?: PitchPosition
   role: PesRole
   nx: number
   ny: number
@@ -20,6 +22,22 @@ export interface FormationRow {
 }
 
 const LINE_BY_POSITION: Record<Position, number> = { GK: 0, CB: 0.1, CM: 0.45, W: 0.8, ST: 0.9 }
+
+const LINE_BY_PITCH_POSITION: Record<PitchPosition, number> = {
+  GK: 0,
+  CB: 0.1,
+  LB: 0.2,
+  RB: 0.2,
+  DMF: 0.35,
+  CMF: 0.45,
+  LMF: 0.55,
+  RMF: 0.55,
+  AMF: 0.65,
+  SS: 0.78,
+  LWF: 0.8,
+  RWF: 0.8,
+  CF: 0.9,
+}
 
 /** 中场站得靠前就是前腰。 */
 const ATTACKING_MID_DEPTH = 0.5
@@ -44,20 +62,48 @@ function roleOf(position: Position, x: number, ny: number): PesRole {
   }
 }
 
+function roleOfPitchPosition(position: PitchPosition): PesRole {
+  switch (position) {
+    case 'GK': return 'GK'
+    case 'CB': return 'CB'
+    case 'LB': return 'LB'
+    case 'RB': return 'RB'
+    case 'DMF':
+    case 'CMF':
+    case 'AMF': return 'CM'
+    case 'LMF':
+    case 'LWF': return 'LW'
+    case 'RMF':
+    case 'RWF': return 'RW'
+    case 'SS':
+    case 'CF': return 'ST'
+  }
+}
+
 /**
  * @param custom 玩家在阵型板上自己摆的位置（`Lineup.customPositions`，key 是槽位 id）；没摆的用阵型默认值。
- *               自定义位置只改站位，不改角色和线位。
+ * @param slotPositions 玩家在区域边界手动切换的位置覆盖（`Lineup.slotPositions`）。
  */
-export function formationRows(formationId: FormationId, custom?: Record<string, { x: number; y: number }>): FormationRow[] {
-  const slots = FORMATIONS[formationId].slots
+export function formationRows(
+  formationId: FormationId,
+  custom?: Record<string, { x: number; y: number }>,
+  slotPositions?: Partial<Record<string, PitchPosition>>,
+): FormationRow[] {
+  const formation = FORMATIONS[formationId]
+  const slots = formation.slots
   const centreBacks = slots.filter((slot) => slot.position === 'CB')
   return slots.map((slot) => {
     const spot = custom?.[slot.id]
     const nx = spot?.x ?? slot.x
     const ny = spot?.y ?? slot.y
-    let line = lineOf(slot.position, slot.x)
+    const override = slotPositions?.[slot.id]
+    const pitchPosition = resolveSpotPosition({ x: nx, y: ny }, override, slot.position === 'GK')
+    // 旧 7 人制阵型保持与参考基准逐位一致；11 人制有自定义摆位/边界手动切换或影锋槽位时，按实况分区同步更新线位与角色。
+    const usePitchLine = !formation.legacy && (override !== undefined || spot !== undefined || pitchPosition === 'SS')
+    let line = usePitchLine ? LINE_BY_PITCH_POSITION[pitchPosition] : lineOf(slot.position, slot.x)
+    const role = usePitchLine ? roleOfPitchPosition(pitchPosition) : roleOf(slot.position, slot.x, slot.y)
     // 三中卫里居中的那个更靠后（拖后中卫）
-    if (slot.position === 'CB' && centreBacks.length === 3 && slot.y === 0.5) line = 0.08
-    return { slotId: slot.id, position: slot.position, role: roleOf(slot.position, slot.x, slot.y), nx, ny, line }
+    if (pitchPosition === 'CB' && slot.position === 'CB' && centreBacks.length === 3 && slot.y === 0.5) line = 0.08
+    return { slotId: slot.id, position: slot.position, pitchPosition, role, nx, ny, line }
   })
 }

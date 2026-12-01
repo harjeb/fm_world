@@ -10,19 +10,13 @@ import {
 } from '../src/game/penalty/environment.ts'
 import { ballAt, band, makeShot, resolve, STANDARD } from '../src/game/penalty/practice.ts'
 import {
-  fkBand,
-  FREEKICK_SPOTS,
-  makeFreeKickShot,
-  resolveFreeKick,
-  STANDARD_FK_ABILITY,
-} from '../src/game/penalty/freekick.ts'
-import {
   computeDraftStandings,
   createDraftCupRun,
   DRAFT_PACK_SIZE,
   DRAFT_POD_SIZE,
   DRAFT_SQUAD_TARGET,
   DRAFT_SWISS_ROUNDS,
+  draftThemeForSeason,
   pickDraftCard,
   simulateCurrentSwissRound,
 } from '../src/game/events/draft-cup.ts'
@@ -30,10 +24,13 @@ import {
   applySeasonEventAction,
   buildPenaltyStageController,
   canPlayerJoinStage,
+  DRAFT_EVENT_MIN_SEASON,
+  enabledSeasonEventModesForSeason,
   EVENT_DAILY_LIMIT,
   eventDailyQuota,
   eventStageStartIssue,
   featuredEventForSeason,
+  isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
   PENALTY_EVENT_KEEPER,
@@ -89,39 +86,14 @@ describe('3D 环境机制与无门将练习模式', () => {
   })
 })
 
-describe('3D 任意球实验室：人墙起跳/卧草、钻墙底与后点配合破门', () => {
-  it('贴地冷射可钻过起跳人墙脚下，但会被站立人墙或卧草球员拦截', () => {
-    const spot = FREEKICK_SPOTS.arc_center
-    const aim = { x: -0.9, y: 0.22 }
-    const b = fkBand('low_drive', STANDARD_FK_ABILITY)
-    const low = makeFreeKickShot(spot, 'low_drive', 'straight', aim, b.center, STANDARD_FK_ABILITY, 88)
-
-    const vsJump = resolveFreeKick(low, null, STANDARD_FK_ABILITY, { wallAction: 'jump', keeperless: true })
-    expect(vsJump.underWall).toBe(true)
-    expect(vsJump.result).toBe('进球')
-
-    const vsStand = resolveFreeKick(low, null, STANDARD_FK_ABILITY, { wallAction: 'stand', keeperless: true })
-    expect(vsStand.result).toBe('人墙挡出')
-
-    const vsLie = resolveFreeKick(low, null, STANDARD_FK_ABILITY, { wallAction: 'lie', keeperless: true })
-    expect(vsLie.result).toBe('卧草封出')
-  })
-
-  it('远端挑传后点可触发队友争顶配合破门', () => {
-    const spot = FREEKICK_SPOTS.far_flank
-    const strongTeam = { ...STANDARD_FK_ABILITY, passing: 0.85, vision: 0.85, teammateOffBall: 0.88, teammateHeading: 0.9, teammateStrength: 0.85 }
-    const b = fkBand('loft_pass', strongTeam)
-    const pass = makeFreeKickShot(spot, 'loft_pass', 'left_mid', { x: 0, y: 1.3 }, b.center, strongTeam, 55)
-    const out = resolveFreeKick(pass, null, strongTeam, { wallAction: 'jump', keeperless: true, seed: 3 })
-    expect(out.headerContact).toBeTruthy()
-    expect(out.result).toBe('配合破门')
-  })
-})
-
-describe('2D 星秀轮抽杯：八人传包选满 20 人（CA 800–1400）与 4 轮瑞士轮', () => {
+describe('2D 星秀轮抽杯（S4+ TCG 活动）：八人传包选满 20 人（CA 800–1400）与 4 轮瑞士轮', () => {
   it('1 玩家 + 7 AI 每包 12 人先选 1 人传余包，选满 20 人后全员 CA 在 800–1400 且完成瑞士轮', () => {
     const now = Date.UTC(2026, 10, 24, 4)
     const game = createWorldGame(9123, undefined, '轮抽测试队', now)
+    game.season.index = DRAFT_EVENT_MIN_SEASON
+    expect(draftThemeForSeason(4).id).toBe('all_star')
+    expect(draftThemeForSeason(5).id).toBe('u20_storm')
+
     const draft = createDraftCupRun(game)
     expect(draft.seats).toHaveLength(DRAFT_POD_SIZE)
     expect(draft.seatPacks[0]).toHaveLength(DRAFT_PACK_SIZE)
@@ -171,8 +143,8 @@ describe('2D 星秀轮抽杯：八人传包选满 20 人（CA 800–1400）与 4
   })
 })
 
-describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关、3/6 关首通奖金与第 9 关单个彩书大奖', () => {
-  it('S3 前不开放，S3 后按北京时间每日 4 次限额扣次，角色限 3 关，通关发金币并仅领 1 本彩书', () => {
+describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起切换为 TCG 星秀轮抽杯', () => {
+  it('S3 前不开放，S3 开放点球并拒绝任意球/TCG，S4 起切换为 TCG 轮抽并拒绝点球/任意球', () => {
     const now = Date.UTC(2026, 10, 24, 4)
     const game = createWorldGame(9124, undefined, '活动测试队', now)
     expect(isSeasonEventsOpen(game)).toBe(false)
@@ -181,8 +153,12 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
     expect(isSeasonEventsOpen(game)).toBe(false)
     expect(applySeasonEventAction(game, { action: 'start_stage', mode: 'penalty', stage: 1 }, now).ok).toBe(false)
 
+    // S3：仅点球活动「十二码之夜」
     game.season.index = 3
     expect(isSeasonEventsOpen(game)).toBe(true)
+    expect(enabledSeasonEventModesForSeason(3)).toEqual(['penalty'])
+    expect(isSeasonEventModeEnabled('penalty', 3)).toBe(true)
+    expect(isSeasonEventModeEnabled('draft', 3)).toBe(false)
     expect(applySeasonEventAction(game, { action: 'start_stage', mode: 'freekick', stage: 1 }, now).ok).toBe(false)
     expect(applySeasonEventAction(game, { action: 'draft_start' }, now).ok).toBe(false)
     const startBalance = game.economy!.balance
@@ -236,11 +212,25 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
     expect(applySeasonEventAction(game, { action: 'claim_book', mode: 'penalty', bookId }, day2).ok).toBe(true)
     expect(game.legendBooks?.some((b) => b.id === bookId && b.tier === 'rainbow')).toBe(true)
     expect(applySeasonEventAction(game, { action: 'claim_book', mode: 'penalty', bookId }, day2).ok).toBe(false)
+
+    // S4（下赛季）：自动切换为 TCG 星秀轮抽杯，不再允许点球/任意球活动，首轮免费开抽
+    game.season.index = 4
+    expect(featuredEventForSeason(4)).toBe('draft')
+    expect(enabledSeasonEventModesForSeason(4)).toEqual(['draft'])
+    expect(applySeasonEventAction(game, { action: 'start_stage', mode: 'penalty', stage: 1, playerId: p1.id }, day2).ok).toBe(false)
+    expect(applySeasonEventAction(game, { action: 'start_stage', mode: 'freekick', stage: 1, playerId: p1.id }, day2).ok).toBe(false)
+    expect(applySeasonEventAction(game, { action: 'draft_start' }, day2).ok).toBe(true)
+    expect(game.seasonEvents?.draft?.phase).toBe('drafting')
+    expect(game.seasonEvents?.draft?.themeId).toBe('all_star')
+    const firstCardId = game.seasonEvents!.draft!.seatPacks[0][0].id
+    expect(applySeasonEventAction(game, { action: 'draft_pick', cardId: firstCardId }, day2).ok).toBe(true)
+    expect(game.seasonEvents!.draft!.seats[0].players).toHaveLength(1)
   })
 
-  it('活动页精简少文字，不包含“仅点球”“无门将空门大目标”“三选一”等提示', () => {
-    for (const s of [3, 4, 5, 6]) {
-      expect(featuredEventForSeason(s)).toBe('penalty')
+  it('活动页 S3 渲染十二码之夜、S4 渲染 TCG 星秀轮抽杯，且不含任意球实验室', () => {
+    expect(featuredEventForSeason(3)).toBe('penalty')
+    for (const s of [4, 5, 6]) {
+      expect(featuredEventForSeason(s)).toBe('draft')
     }
     expect(PENALTY_STAGES).toHaveLength(9)
 
@@ -273,18 +263,21 @@ describe('赛季活动中心：S3 开放门禁、每日限次、角色限 3 关�
 
     startOfflineGame()
     uiGame.season.index = 3
-    const html = renderSeasonEvents()
-    expect(html).toContain('十二码之夜')
-    expect(html).toContain('彩书 ×1')
-    expect(html).toContain('每人限 3 关')
-    expect(html).toContain(PENALTY_EVENT_KEEPER.name)
-    expect(html).not.toContain('data-event-mode="freekick"')
-    expect(html).not.toContain('data-event-mode="draft"')
-    expect(html).not.toContain('仅点球')
-    expect(html).not.toContain('无门将空门大目标')
-    expect(html).not.toContain('彩书三选一')
-    expect(html).not.toContain('攻守换位')
-    expect(html).not.toContain('一射一扑')
-    expect(html).not.toContain('攻守交替')
+    const s3Html = renderSeasonEvents()
+    expect(s3Html).toContain('十二码之夜')
+    expect(s3Html).toContain('彩书 ×1')
+    expect(s3Html).toContain('每人限 3 关')
+    expect(s3Html).toContain(PENALTY_EVENT_KEEPER.name)
+    expect(s3Html).not.toContain('任意球实验室')
+    expect(s3Html).not.toContain('data-event-mode="freekick"')
+    expect(s3Html).not.toContain('data-event-mode="draft"')
+
+    uiGame.season.index = 4
+    const s4Html = renderSeasonEvents()
+    expect(s4Html).toContain('星秀轮抽杯')
+    expect(s4Html).toContain('全明星王牌池')
+    expect(s4Html).toContain('data-action="draft-start-new"')
+    expect(s4Html).not.toContain('任意球实验室')
+    expect(s4Html).not.toContain('十二码之夜')
   })
 })

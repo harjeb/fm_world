@@ -43,9 +43,9 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   const ids = state.game.youth!.members.map(m => m.player.id)
   const balance = state.game.economy!.balance
   const youth = (body: object, revision = state.revision) => post('/api/youth/action', { ...body, baseRevision: revision })
-  expect((await youth({ action: 'plan', playerId: ids[1], plan: { position: 'DM', focus: 'passing' } })).status).toBe(200)
+  expect((await youth({ action: 'plan', playerId: ids[1], plan: { position: 'DMF', focus: 'passing' } })).status).toBe(200)
   state = await get()
-  expect(state.game.youth!.members[1].plan).toEqual({ position: 'DM', focus: 'passing' })
+  expect(state.game.youth!.members[1].plan).toEqual({ position: 'DMF', focus: 'passing' })
   expect((await youth({ action: 'call_up', playerId: ids[1] })).status).toBe(200)
   state = await get()
   expect(state.game.roster.find(p => p.id === ids[1])?.youthOrigin).toBeTruthy()
@@ -172,14 +172,14 @@ it('联机账号下期青训招募按「下期重点」一次性发放宕机补�
 
   let state = await get()
   expect(state.game.shared).toBe(true)
-  expect((await post('/api/youth/action', { action: 'recruit_position', position: 'AMR', baseRevision: state.revision })).status).toBe(200)
+  expect((await post('/api/youth/action', { action: 'recruit_position', position: 'RWF', baseRevision: state.revision })).status).toBe(200)
 
-  // 一周后触发下一期招募：0 号位必出 17 岁、4★ 即战力、5★ 潜力的 AMR 补偿球员
+  // 一周后触发下一期招募：0 号位必出 17 岁、4★ 即战力、5★ 潜力的 RWF 补偿球员
   clock += YOUTH_WEEK_MS + 1000
   state = await get()
   const comp = state.game.youth!.intake.candidates[0]
   expect(comp.compensationId).toBe(YOUTH_DOWNTIME_COMPENSATION_ID)
-  expect(comp.plan.position).toBe('AMR')
+  expect(comp.plan.position).toBe('RWF')
   expect(comp.player.age).toBe(17)
   expect(youthCA(comp.player)).toBeCloseTo(230, 5)
   expect(youthStars(youthCA(comp.player))).toBe(4)
@@ -239,13 +239,13 @@ it('一线队培养或 Agent 非青训改动推进全局 revision 时不误拦�
   expect(afterNonYouth.revision).toBeGreaterThan(staleRev)
 
   // 青训本身未变化：携带旧全局 revision 仍可正常保存招募方向，不再误报 409
-  const okRes = await post('/api/youth/action', { action: 'recruit_position', position: 'ST', baseRevision: staleRev })
+  const okRes = await post('/api/youth/action', { action: 'recruit_position', position: 'CF', baseRevision: staleRev })
   expect(okRes.status).toBe(200)
   const afterYouth = await okRes.json() as { revision: number; game: GameState }
-  expect(afterYouth.game.youth!.recruitPosition).toBe('ST')
+  expect(afterYouth.game.youth!.recruitPosition).toBe('CF')
 
   // 若 Agent 直接改了青训，旧版本必须被 409 拦截
-  expect((await post('/api/agent/action', { action: 'youth_action', youth: { action: 'recruit_position', position: 'DM' } }, agentHeaders)).status).toBe(200)
+  expect((await post('/api/agent/action', { action: 'youth_action', youth: { action: 'recruit_position', position: 'DMF' } }, agentHeaders)).status).toBe(200)
   const conflictAfterAgentYouth = await post('/api/youth/action', { action: 'recruit_position', position: 'GK', baseRevision: afterYouth.revision })
   expect(conflictAfterAgentYouth.status).toBe(409)
 

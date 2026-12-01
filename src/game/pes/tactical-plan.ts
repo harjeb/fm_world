@@ -19,13 +19,21 @@ import type {
   MatchMentality,
   Position,
   RoleId,
+  SlotActionPreferences,
   Tactics,
 } from '../types.ts'
+import { cloneSlotPreferencesMap, normalizeSlotPreferences, validateLineupSlotPreferences } from '../action-preferences.ts'
 import type { MatchPlayerState, MatchTeamState } from '../match/types.ts'
 import { FORMATIONS, type FormationSlot } from '../data/formations.ts'
-import { ROLES, rolesForSlot } from '../data/roles.ts'
+import { ROLES, isRoleValidForPitchPosition, rolesForSlot } from '../data/roles.ts'
 import { PLAYABLE_PROFICIENCY, positionMultiplier } from '../ca.ts'
-import { detailedPositionForSlot, slotPositionValue } from '../detailed-positions.ts'
+import {
+  detailedPositionForSlot,
+  effectiveSlotPosition,
+  isPitchPosition,
+  isValidSlotPosition,
+  slotPositionValue,
+} from '../detailed-positions.ts'
 import { formationRows, type FormationRow } from './formation.ts'
 import type { PesRole } from './spec.ts'
 import {
@@ -64,6 +72,10 @@ export type BackupTactic = {
   slotRoles?: Record<string, RoleId>
   /** 可选：自由摆位坐标（0–1 归一化），与 Lineup.customPositions 同结构 */
   customPositions?: Record<string, { x: number; y: number }>
+  /** 可选：边界手动切换的实况位置覆盖，与 Lineup.slotPositions 同结构 */
+  slotPositions?: Partial<Record<string, DetailedPosition>>
+  /** 可选：各槽位 5 档个人行动偏好覆盖，与 Lineup.slotPreferences 同结构 */
+  slotPreferences?: Partial<Record<string, SlotActionPreferences>>
   /** 可选：软偏好（slotId -> playerId）；该球员在场上时优先安排到此位，不在场上时自动最优补位，永不报错 */
   preferredPlayers?: Record<string, string>
 }
@@ -488,8 +500,14 @@ export function validateBackupTactics(raw: unknown): string[] {
             errors.push(`${label}包含不在阵型中的槽位职责：${slotId}`)
             continue
           }
-          const role = ROLES[roleId as RoleId]
-          if (!role || role.position !== fSlot.position) {
+          const effPos = effectiveSlotPosition(
+            {
+              customPositions: slot.customPositions as Record<string, { x: number; y: number }> | undefined,
+              slotPositions: slot.slotPositions as Partial<Record<string, DetailedPosition>> | undefined,
+            },
+            fSlot,
+          )
+          if (!isRoleValidForPitchPosition(roleId as RoleId, effPos, fSlot.position)) {
             errors.push(`${label}槽位 ${fSlot.label} 职责不匹配`)
           }
         }
@@ -509,6 +527,35 @@ export function validateBackupTactics(raw: unknown): string[] {
             errors.push(`${label}槽位 ${slotId} 坐标无效`)
           }
         }
+      }
+    }
+    if (slot.slotPositions !== undefined) {
+      if (!slot.slotPositions || typeof slot.slotPositions !== 'object' || Array.isArray(slot.slotPositions)) {
+        errors.push(`${label}边界位置覆盖格式错误`)
+      } else {
+        for (const [slotId, pos] of Object.entries(slot.slotPositions as Record<string, unknown>)) {
+          const fSlot = slotMap.get(slotId)
+          if (!fSlot) {
+            errors.push(`${label}边界位置覆盖包含未知槽位：${slotId}`)
+            continue
+          }
+          if (!isPitchPosition(pos)) {
+            errors.push(`${label}槽位 ${slotId} 位置无效`)
+            continue
+          }
+          const custom = (slot.customPositions as Record<string, { x: number; y: number }> | undefined)?.[slotId]
+          const sx = custom?.x ?? fSlot.x
+          const sy = custom?.y ?? fSlot.y
+          if (!isValidSlotPosition(sx, sy, pos, fSlot.position === 'GK')) {
+            errors.push(`${label}槽位 ${slotId} 当前坐标不能切换为 ${pos}`)
+          }
+        }
+      }
+    }
+    if (slot.slotPreferences !== undefined) {
+      const prefCheck = validateLineupSlotPreferences(slot.slotPreferences, slot.formationId)
+      if (!prefCheck.ok) {
+        for (const err of prefCheck.errors) errors.push(`${label}${err}`)
       }
     }
     if (slot.preferredPlayers !== undefined) {
@@ -627,7 +674,7 @@ export function sanitizeMatchPlanRules(
 /* ---------- 构造工具：从当前战术板快照 / 从内置 14 套计划导入 / FM 经典三槽 ---------- */
 
 export function backupTacticFromLineup(
-  lineup: Pick<Lineup, 'formationId' | 'starters' | 'tactics' | 'tacticalStyle' | 'tacticalInstructions' | 'customPositions'>,
+  lineup: Pick<Lineup, 'formationId' | 'starters' | 'tactics' | 'tacticalStyle' | 'tacticalInstructions' | 'customPositions' | 'slotPositions' | 'slotPreferences'>,
   id: string,
   name: string,
   mentality: MatchMentality = 'balanced',
@@ -642,7 +689,7 @@ export function backupTacticFromLineup(
   for (const starter of lineup.starters) {
     if (!slotIds.has(starter.slotId)) continue
     const fSlot = FORMATIONS[formationId].slots.find((s) => s.id === starter.slotId)
-    if (fSlot && ROLES[starter.role]?.position === fSlot.position) {
+    if (fSlot && isRoleValidForPitchPosition(starter.role, effectiveSlotPosition(lineup, fSlot), fSlot.position)) {
       slotRoles[starter.slotId] = starter.role
     }
     if (starter.playerId) preferredPlayers[starter.slotId] = starter.playerId
@@ -651,6 +698,23 @@ export function backupTacticFromLineup(
   if (lineup.customPositions) {
     const kept = Object.entries(lineup.customPositions).filter(([slotId]) => slotIds.has(slotId))
     if (kept.length) customPositions = Object.fromEntries(kept.map(([k, v]) => [k, { x: v.x, y: v.y }]))
+  }
+  let slotPositions: Partial<Record<string, DetailedPosition>> | undefined
+  if (lineup.slotPositions) {
+    const kept = Object.entries(lineup.slotPositions).filter(([slotId, pos]) => slotIds.has(slotId) && isPitchPosition(pos))
+    if (kept.length) slotPositions = Object.fromEntries(kept)
+  }
+  let slotPreferences: Partial<Record<string, SlotActionPreferences>> | undefined
+  if (lineup.slotPreferences) {
+    const fSlotMap = new Map(FORMATIONS[formationId].slots.map((s) => [s.id, s]))
+    const kept: [string, SlotActionPreferences][] = []
+    for (const [slotId, entry] of Object.entries(lineup.slotPreferences)) {
+      const fSlot = fSlotMap.get(slotId)
+      if (!fSlot) continue
+      const clean = normalizeSlotPreferences(entry, fSlot.position === 'GK')
+      if (clean) kept.push([slotId, clean])
+    }
+    if (kept.length) slotPreferences = Object.fromEntries(kept)
   }
   const style = lineup.tacticalStyle && isStyleId(lineup.tacticalStyle)
     ? lineup.tacticalStyle
@@ -664,6 +728,8 @@ export function backupTacticFromLineup(
     tacticalInstructions: normalizeInstructions(instructions),
     ...(Object.keys(slotRoles).length ? { slotRoles } : {}),
     ...(customPositions ? { customPositions } : {}),
+    ...(slotPositions ? { slotPositions } : {}),
+    ...(slotPreferences ? { slotPreferences } : {}),
     ...(Object.keys(preferredPlayers).length ? { preferredPlayers } : {}),
   }
 }
@@ -1211,9 +1277,11 @@ export function computeFormationReassignment(
   customPositions?: Record<string, { x: number; y: number }>,
   slotRoles?: Record<string, RoleId>,
   preferredPlayers?: Record<string, string>,
+  slotPositions?: Partial<Record<string, DetailedPosition>>,
 ): { assignments: PlayerFormationAssignment[]; shapeLabel: string } {
   const formation = FORMATIONS[targetFormationId]
-  const rows = formationRows(targetFormationId, customPositions)
+  const virtualLineup = { customPositions, slotPositions }
+  const rows = formationRows(targetFormationId, customPositions, slotPositions)
   const paired = formation.slots.map((slot, idx) => ({ slot, row: rows[idx] }))
   const gkEntry = paired.find((item) => item.slot.position === 'GK')!
   const allOutfieldEntries = paired.filter((item) => item.slot.position !== 'GK')
@@ -1223,11 +1291,12 @@ export function computeFormationReassignment(
   const outfieldPlayers = onPitchPlayers.filter((p) => p !== gkPlayer)
 
   const pickRoleFor = (player: MatchPlayerState, slot: FormationSlot): RoleId => {
+    const effPos = effectiveSlotPosition(virtualLineup, slot)
     const requested = slotRoles?.[slot.id]
-    if (requested && ROLES[requested]?.position === slot.position) return requested
+    if (requested && isRoleValidForPitchPosition(requested, effPos, slot.position)) return requested
     let best = slot.defaultRole
     let bestScore = -Infinity
-    for (const role of rolesForSlot(slot)) {
+    for (const role of rolesForSlot(slot, effPos)) {
       const s = matchPlayerRoleFit(player, role)
       if (s > bestScore) {
         bestScore = s
@@ -1244,7 +1313,7 @@ export function computeFormationReassignment(
       sourceId: gkPlayer.sourceId,
       slotId: gkEntry.slot.id,
       position: gkEntry.slot.position,
-      detailedPosition: detailedPositionForSlot(gkEntry.slot),
+      detailedPosition: effectiveSlotPosition(virtualLineup, gkEntry.slot),
       role,
       pesRole: gkEntry.row.role,
       nx: gkEntry.row.nx,
@@ -1273,7 +1342,7 @@ export function computeFormationReassignment(
         sourceId: player.sourceId,
         slotId: entry.slot.id,
         position: entry.slot.position,
-        detailedPosition: detailedPositionForSlot(entry.slot),
+        detailedPosition: effectiveSlotPosition(virtualLineup, entry.slot),
         role,
         pesRole: entry.row.role,
         nx: entry.row.nx,
@@ -1288,7 +1357,7 @@ export function computeFormationReassignment(
     const weights: number[][] = remainingPlayers.map((player) =>
       remainingSlots.map(({ slot }) => {
         const role = pickRoleFor(player, slot)
-        const prof = slotPositionValue(player, slot)
+        const prof = slotPositionValue(player, slot, virtualLineup)
         const fit = matchPlayerRoleFit(player, role) * positionMultiplier(prof)
         const playablePenalty = prof < PLAYABLE_PROFICIENCY ? -15 : 0
         const continuityBonus = player.slotId === slot.id ? 0.6 : player.position === slot.position ? 0.25 : 0
@@ -1307,7 +1376,7 @@ export function computeFormationReassignment(
         sourceId: player.sourceId,
         slotId: entry.slot.id,
         position: entry.slot.position,
-        detailedPosition: detailedPositionForSlot(entry.slot),
+        detailedPosition: effectiveSlotPosition(virtualLineup, entry.slot),
         role,
         pesRole: entry.row.role,
         nx: entry.row.nx,
@@ -1381,11 +1450,9 @@ function defenderAffinity(player: MatchPlayerState): number {
   const dp = player.detailedPositions
   return Math.max(
     player.positions.CB,
-    dp?.DC ?? 0,
-    dp?.DL ?? 0,
-    dp?.DR ?? 0,
-    dp?.WBL ?? 0,
-    dp?.WBR ?? 0,
+    dp?.CB ?? 0,
+    dp?.LB ?? 0,
+    dp?.RB ?? 0,
   )
 }
 
@@ -1393,10 +1460,11 @@ function attackerAffinity(player: MatchPlayerState): number {
   const dp = player.detailedPositions
   return Math.max(
     player.positions.ST,
-    dp?.ST ?? 0,
-    dp?.AML ?? 0,
-    dp?.AMR ?? 0,
-    dp?.AMC ?? 0,
+    dp?.CF ?? 0,
+    dp?.SS ?? 0,
+    dp?.LWF ?? 0,
+    dp?.RWF ?? 0,
+    dp?.AMF ?? 0,
     player.positions.W * 0.85,
   )
 }
@@ -1405,11 +1473,11 @@ function midfielderAffinity(player: MatchPlayerState): number {
   const dp = player.detailedPositions
   return Math.max(
     player.positions.CM,
-    dp?.MC ?? 0,
-    dp?.DM ?? 0,
-    dp?.AMC ?? 0,
-    dp?.ML ?? 0,
-    dp?.MR ?? 0,
+    dp?.CMF ?? 0,
+    dp?.DMF ?? 0,
+    dp?.AMF ?? 0,
+    dp?.LMF ?? 0,
+    dp?.RMF ?? 0,
   )
 }
 
@@ -1498,6 +1566,8 @@ export interface ResolvedPlanAction {
   targetFormation: {
     formationId: FormationId
     customPositions?: Record<string, { x: number; y: number }>
+    slotPositions?: Partial<Record<string, DetailedPosition>>
+    slotPreferences?: Partial<Record<string, SlotActionPreferences>>
     slotRoles?: Record<string, RoleId>
     preferredPlayers?: Record<string, string>
     slotName: string
@@ -1526,6 +1596,8 @@ export function resolveCustomRuleAction(
       targetFormation: {
         formationId: baseFormationId,
         customPositions: team.baseCustomPositions,
+        slotPositions: team.baseSlotPositions,
+        slotPreferences: cloneSlotPreferencesMap(team.baseSlotPreferences),
         slotRoles: team.baseSlotRoles,
         preferredPlayers: team.basePreferredPlayers,
         slotName: '主战术',
@@ -1547,6 +1619,8 @@ export function resolveCustomRuleAction(
     targetFormation = {
       formationId: baseFormationId,
       customPositions: team.baseCustomPositions,
+      slotPositions: team.baseSlotPositions,
+      slotPreferences: cloneSlotPreferencesMap(team.baseSlotPreferences),
       slotRoles: team.baseSlotRoles,
       preferredPlayers: team.basePreferredPlayers,
       slotName: '主战术',
@@ -1557,6 +1631,8 @@ export function resolveCustomRuleAction(
       targetFormation = {
         formationId: backup.formationId,
         customPositions: backup.customPositions,
+        slotPositions: backup.slotPositions,
+        slotPreferences: cloneSlotPreferencesMap(backup.slotPreferences),
         slotRoles: backup.slotRoles,
         preferredPlayers: backup.preferredPlayers,
         slotName: backup.name,

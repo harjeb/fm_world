@@ -15,7 +15,7 @@ function fixture() {
   const game = createInitialGame(12)
   const player = game.roster.find(item => item.positions.GK === 0)!
   const natural = mainDetailedPosition(player)
-  const [alternative, notReady] = (['DL', 'DM', 'AMC'] as const).filter(position => position !== natural)
+  const [alternative, notReady] = (['LB', 'DMF', 'AMF'] as const).filter(position => position !== natural)
   player.detailedPositions = { ...player.detailedPositions, [alternative]: 70, [notReady]: 69 }
   return { game, player, alternative, notReady }
 }
@@ -53,14 +53,14 @@ describe('本队自定义显示位置', () => {
     const row = renderAcademy().match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
     const positionCell = row.match(/<td>([\s\S]*?)<\/td>/)![1]
     expect(positionCell).toContain('squad-position-pick')
-    expect(positionCell).toContain(`title="${alternative}"`)
+    expect(positionCell).toContain(`（${alternative}）`)
     expect(positionCell).toContain(`data-player-display-position="${player.id}"`)
     expect(positionCell).toContain(`<option value="${alternative}" selected>`)
     expect(positionCell).not.toContain(`<option value="${notReady}"`)
     expect(positionCell).toContain('<option value=""')
     player.detailedPositions![alternative] = 69
     expect(customDisplayPosition(game, player)).toBeUndefined()
-    expect(playerPositionBadge(player)).not.toContain(`title="${alternative}"`)
+    expect(playerPositionBadge(player)).not.toContain(`（${alternative}）`)
     expect(renderDetailOverlay()).toContain('当前卡不满足，使用自动位置')
     ui.detailPlayerId = game.aiTeams[0].players[0].id
     expect(renderDetailOverlay()).not.toContain('data-player-display-position')

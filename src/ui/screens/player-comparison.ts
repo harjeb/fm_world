@@ -1,10 +1,9 @@
-import { ATTR_GROUPS, ATTR_META, POSITION_LABELS } from '../../game/data/attributes.ts'
+import { ATTR_GROUPS, ATTR_META } from '../../game/data/attributes.ts'
 import { attrRating, isMainAttr } from '../../game/scale.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue } from '../../game/detailed-positions.ts'
-import type { DetailedPosition } from '../../game/types.ts'
-import { GK_ATTRIBUTES, POSITIONS, type AttrKey, type Player, type Position } from '../../game/types.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue, mainDetailedPosition } from '../../game/detailed-positions.ts'
+import { GK_ATTRIBUTES, type AttrKey, type Player } from '../../game/types.ts'
 import { bestMarketValue } from '../../game/market.ts'
-import { countryLabel } from '../components.ts'
+import { countryLabel, positionMap } from '../components.ts'
 import { esc } from '../format.ts'
 import { game } from '../state.ts'
 import { aggregatePerformance, averageRating, type AdvancedMetric, type PerformanceTotals } from './player-performance.ts'
@@ -21,8 +20,7 @@ const fieldRadar: AttrKey[] = ['shooting', 'dribbling', 'speed', 'acceleration',
 const keeperRadar: AttrKey[] = ['reflexes', 'handling', 'composure', 'passing', 'rushing', 'oneOnOne']
 const isKeeper = (p: Player) => (p.positions?.GK ?? 0) > 0
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value * 10) / 10) : '—'
-const mainPosition = (p: Player): Position | undefined => [...POSITIONS].sort((a, b) => (p.positions[b] ?? 0) - (p.positions[a] ?? 0)).find(pos => p.positions[pos] > 0)
-const positionName = (p: Player) => { const pos = mainPosition(p); return pos ? POSITION_LABELS[pos] : '位置未知' }
+const positionName = (p: Player) => { const pos = mainDetailedPosition(p); return pos ? `${DETAILED_POSITION_LABELS[pos]} (${pos})` : '位置未知' }
 const attr = (p: Player | undefined, key: AttrKey) => {
   if (!p || (!isKeeper(p) && (GK_ATTRIBUTES as readonly string[]).includes(key)) || !Number.isFinite(p.attrs[key])) return undefined
   return attrRating(key, p.attrs[key], isKeeper(p))
@@ -32,12 +30,12 @@ function identity(p: Player | undefined, side: string): string {
   if (!p) return `<article class="pc-identity pc-empty"><span>对比球员</span><strong>请选择球员</strong></article>`
   const contract = p.contract ? `工资 / 轮 ${number(p.contract.wage)} · 合同至第 ${number(p.contract.expiresSeason)} 赛季` : '合同信息不可用'
   const value = bestMarketValue(game, p)
-  return `<article class="pc-identity"><div class="pc-avatar ${side}" aria-hidden="true">${esc(positionName(p).slice(0, 1))}</div><div><span class="pc-eyebrow">${side === 'pc-first' ? '球员' : '对比球员'}</span><h2>${esc(p.name)}</h2><p>${esc(positionName(p))} · ${esc(countryLabel(p))} · ${p.age == null ? '年龄未知' : `${esc(number(p.age))}岁`}</p><small>估值 ${value ? value.toLocaleString() : '—'} · ${esc(contract)}</small></div></article>`
+  const code = mainDetailedPosition(p) ?? '—'
+  return `<article class="pc-identity"><div class="pc-avatar ${side}" aria-hidden="true">${esc(code)}</div><div><span class="pc-eyebrow">${side === 'pc-first' ? '球员' : '对比球员'}</span><h2>${esc(p.name)}</h2><p>${esc(positionName(p))} · ${esc(countryLabel(p))} · ${p.age == null ? '年龄未知' : `${esc(number(p.age))}岁`}</p><small>估值 ${value ? value.toLocaleString() : '—'} · ${esc(contract)}</small></div></article>`
 }
 
-const spots: Record<DetailedPosition, [number, number]> = { GK: [50, 96], DL: [18, 78], DC: [50, 78], DR: [82, 78], WBL: [18, 66], WBR: [82, 66], DM: [50, 66], ML: [18, 53], MC: [50, 53], MR: [82, 53], AML: [18, 37], AMC: [50, 37], AMR: [82, 37], ST: [50, 20] }
 function pitch(p?: Player): string {
-  return `<svg class="pc-pitch" viewBox="0 0 100 110" role="img" aria-label="位置分布"><rect x="2" y="2" width="96" height="106" rx="2"/><path d="M2 55H98 M35 2V16H65V2 M35 108V94H65V108"/><circle cx="50" cy="55" r="12"/>${DETAILED_POSITIONS.map(pos => { const [x, y] = spots[pos]; const value = p ? detailedPositionValue(p, pos) : 0; const tier = value >= 85 ? 5 : value >= 65 ? 4 : value >= 40 ? 3 : value > 0 ? 2 : 1; return `<g><title>${DETAILED_POSITION_LABELS[pos]}：${p ? esc(number(value)) : '—'}</title><circle class="pc-spot pc-spot-${tier}" cx="${x}" cy="${y}" r="5"/><text class="pc-spot-value" x="${x}" y="${y + 1.3}" text-anchor="middle">${p ? esc(number(value)) : '—'}</text></g>` }).join('')}</svg>`
+  return positionMap(p ?? null, { compact: true, showLegend: false })
 }
 
 function radar(p: Player, other?: Player): string {
@@ -191,7 +189,7 @@ function attributeTable(p: Player, other?: Player): string {
   return `${legend}<div class="pc-table-wrap"><table class="pc-table pc-attr-table"><thead><tr class="pc-attr-groups">${groupHeads}</tr><tr class="pc-attr-cols">${colHeads}</tr></thead><tbody>${bodyRows}</tbody></table></div>`
 }
 function positionsTable(p: Player, other?: Player): string {
-  return `<p class="pc-muted">显示球员的位置熟练度原始值；球场上由灰、红、黄、绿到青色表示熟练度由低到高。</p><div class="pc-position-pair"><div>${pitch(p)}<p>${esc(p.name)} · ${esc(positionName(p))}</p></div><div>${pitch(other)}<p>${other ? `${esc(other.name)} · ${esc(positionName(other))}` : '未选择球员'}</p></div></div><table class="pc-table"><thead><tr><th>位置</th><th>球员</th><th>对比球员</th></tr></thead><tbody>${DETAILED_POSITIONS.map(pos => `<tr><th>${DETAILED_POSITION_LABELS[pos]}</th><td>${number(detailedPositionValue(p, pos))}</td><td>${other ? number(detailedPositionValue(other, pos)) : '—'}</td></tr>`).join('')}</tbody></table>`
+  return `<p class="pc-muted">实况 13 分区位置热区图：球场色块由暗灰、淡琥珀、浅绿到亮翠绿表示熟练度由低到高（90+ 精通 / 80+ 擅长 / 60+ 客串），描边格为天然主位置。</p><div class="pc-position-pair"><div>${pitch(p)}<p>${esc(p.name)} · ${esc(positionName(p))}</p></div><div>${pitch(other)}<p>${other ? `${esc(other.name)} · ${esc(positionName(other))}` : '未选择球员'}</p></div></div><table class="pc-table"><thead><tr><th>位置</th><th>球员</th><th>对比球员</th></tr></thead><tbody>${DETAILED_POSITIONS.map(pos => `<tr><th>${DETAILED_POSITION_LABELS[pos]} <small class="muted">${pos}</small></th><td>${number(detailedPositionValue(p, pos))}</td><td>${other ? number(detailedPositionValue(other, pos)) : '—'}</td></tr>`).join('')}</tbody></table>`
 }
 function overview(p: Player, other?: Player): string {
   return `<div class="pc-overview-cards">${[p, other].map(target => {

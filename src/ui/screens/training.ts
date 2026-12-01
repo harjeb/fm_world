@@ -1,5 +1,5 @@
 import type { DetailedPosition, LegendBook, Player, Position, SkillId, SkillTier, TrainingLogEntry, TrainingSession } from '../../game/types.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue, isDetailedPosition } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE, detailedPositionValue, isDetailedPosition } from '../../game/detailed-positions.ts'
 import { eventById, ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
 import { SKILLS, basicSkillsFor, canLearnSkill, skillCategory } from '../../game/data/skills.ts'
 import { autoPresetLabel, autoTrainingConfig, autoTrainingPresetsFor, autoTrainingRunnable, maxTrainingBooks, previewTraining, resolveAutoPresetId, trainingBookLoadout, trainingSeasonIndex } from '../../game/actions.ts'
@@ -973,16 +973,24 @@ function pickTrainablePosition(session: TrainingSession, isGk: boolean, current:
   if (isGk) return 'GK'
   const choices: readonly DetailedPosition[] = DETAILED_POSITIONS.filter(pos => pos !== 'GK')
   if (isDetailedPosition(current) && choices.includes(current) && detailedPositionValue(session.candidate, current) < 100) return current
-  return choices.find(pos => detailedPositionValue(session.candidate, pos) < 100) ?? 'MC'
+  return choices.find(pos => detailedPositionValue(session.candidate, pos) < 100) ?? 'CMF'
 }
 
 function positionField(session: TrainingSession, isGk: boolean): string {
-  const choices = DETAILED_POSITIONS.filter(pos => isGk ? pos === 'GK' : pos !== 'GK')
-  return `<div class="form-row"><label for="training-position">位置</label><select id="training-position">${choices.map((pos) => {
-    const val = Math.round(detailedPositionValue(session.candidate, pos))
+  if (isGk) {
+    const val = Math.round(detailedPositionValue(session.candidate, 'GK'))
     const maxed = val >= 100
-    return `<option value="${pos}" ${ui.trainingPosition === pos ? 'selected' : ''} ${maxed ? 'disabled' : ''}>${DETAILED_POSITION_LABELS[pos]}（${pos}）· 当前 ${val}${maxed ? '（已满）' : ''}</option>`
-  }).join('')}</select></div>`
+    return `<div class="form-row"><label for="training-position">位置</label><select id="training-position"><option value="GK" ${ui.trainingPosition === 'GK' ? 'selected' : ''} ${maxed ? 'disabled' : ''}>${DETAILED_POSITION_LABELS.GK}（GK）· 当前 ${val}${maxed ? '（已满）' : ''}</option></select></div>`
+  }
+  const groups = POSITION_LINES.filter((line) => line !== 'GK').map((line) => {
+    const opts = POSITIONS_BY_LINE[line].map((pos) => {
+      const val = Math.round(detailedPositionValue(session.candidate, pos))
+      const maxed = val >= 100
+      return `<option value="${pos}" ${ui.trainingPosition === pos ? 'selected' : ''} ${maxed ? 'disabled' : ''}>${DETAILED_POSITION_LABELS[pos]}（${pos}）· 当前 ${val}${maxed ? '（已满）' : ''}</option>`
+    }).join('')
+    return `<optgroup label="${POSITION_LINE_LABELS[line]}">${opts}</optgroup>`
+  }).join('')
+  return `<div class="form-row"><label for="training-position">位置</label><select id="training-position">${groups}</select></div>`
 }
 
 /** 选项按钮上的陪练人数徽标，悬停看名字。 */

@@ -5,7 +5,7 @@ import { mainAttrsFor } from '../../game/scale.ts'
 import { attrLabel } from '../../game/data/attributes.ts'
 import { SKILLS } from '../../game/data/skills.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
-import { DETAILED_POSITION_LABELS } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITION_LABELS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import { lineupRating } from '../../game/club-rating.ts'
 import { hasLegendBook, legendBookLabel } from '../../game/legend-books.ts'
@@ -15,13 +15,11 @@ import {
   DRAFT_RANK_REWARDS,
   DRAFT_REWARD_BOOKS,
   DUPLICATE_ALL_BOOKS_SHOP_POINTS,
-  ENABLED_SEASON_EVENT_MODES,
+  enabledSeasonEventModesForSeason,
   ensureSeasonEvents,
   EVENT_STAGE_COUNT,
   eventDailyQuota,
   featuredEventForSeason,
-  FREEKICK_REWARD_BOOKS,
-  FREEKICK_STAGES,
   isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
@@ -49,7 +47,7 @@ import {
 import { environmentHudSummary, SURFACE_LABELS, WEATHER_LABELS } from '../../game/penalty/environment.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { displayAttr } from '../../game/rating.ts'
-import { bookTitle, caHeat, icon, pageHead, panel, tag } from '../components.ts'
+import { bookTitle, caHeat, icon, pageHead, panel, pitchCodeBadge, tag } from '../components.ts'
 import { countdownText, esc } from '../format.ts'
 import { game, ui } from '../state.ts'
 
@@ -59,14 +57,9 @@ const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: s
     tag: '第 1–9 关',
     desc: '',
   },
-  freekick: {
-    name: '任意球实验室',
-    tag: '3D 定位球',
-    desc: '',
-  },
   draft: {
     name: '星秀轮抽杯',
-    tag: '2D 八人轮抽瑞士轮',
+    tag: '2D TCG 八人轮抽瑞士轮',
     desc: '',
   },
 }
@@ -86,10 +79,10 @@ function renderEnvironmentCard(): string {
   </div>`
 }
 
-function renderRewardBooksPanel(mode: 'penalty' | 'freekick'): string {
+function renderRewardBooksPanel(): string {
   const ev = ensureSeasonEvents(game)
-  const track = ev[mode]
-  const books = mode === 'penalty' ? PENALTY_REWARD_BOOKS : FREEKICK_REWARD_BOOKS
+  const track = ev.penalty
+  const books = PENALTY_REWARD_BOOKS
   const cleared9 = track.cleared >= EVENT_STAGE_COUNT
   const done = Boolean(track.chosenBook || track.shopFallbackClaimed)
   const allOwned = books.every((id) => hasLegendBook(game, id, 'rainbow'))
@@ -107,7 +100,7 @@ function renderRewardBooksPanel(mode: 'penalty' | 'freekick'): string {
           ${sk?.desc ? `<small class="muted">${esc(sk.desc)}</small>` : ''}
           ${skillEffectText(bookId, 'rainbow') ? `<small class="muted">${esc(skillEffectText(bookId, 'rainbow'))}</small>` : ''}
         </div>
-        <button class="btn ${cleared9 && !done ? 'primary' : 'small'}" data-action="event-claim-book" data-event-mode="${mode}" data-book="${bookId}" ${
+        <button class="btn ${cleared9 && !done ? 'primary' : 'small'}" data-action="event-claim-book" data-event-mode="penalty" data-book="${bookId}" ${
           !cleared9 || done ? 'disabled' : ''
         }>${
           chosen
@@ -136,13 +129,13 @@ function renderRewardBooksPanel(mode: 'penalty' | 'freekick'): string {
   )
 }
 
-function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
+function render3DStageEvent(now: number): string {
   const ev = ensureSeasonEvents(game, now)
-  const track = ev[mode]
+  const track = ev.penalty
   const quota = eventDailyQuota(game, now)
-  const stages = mode === 'penalty' ? PENALTY_STAGES : FREEKICK_STAGES
+  const stages = PENALTY_STAGES
   const currentStage = Math.min(EVENT_STAGE_COUNT, track.cleared + 1)
-  const practiceAction = mode === 'penalty' ? 'penalty-training' : 'freekick-training'
+  const practiceAction = 'penalty-training'
 
   const outfielders = game.roster.filter((p) => !p.positions.GK)
   const eligible = outfielders.filter((p) => canPlayerJoinStage(track, p.id, currentStage))
@@ -177,7 +170,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
             <span class="event-stage-goal">${esc(st.goalDesc)}${st.sceneDesc ? ` · ${esc(st.sceneDesc)}` : ''}</span>
           </div>
         </div>
-        <button class="btn ${isCurrent ? 'primary' : 'small'}" data-action="event-start-stage" data-event-mode="${mode}" data-stage="${st.stage}" ${
+        <button class="btn ${isCurrent ? 'primary' : 'small'}" data-action="event-start-stage" data-event-mode="penalty" data-stage="${st.stage}" ${
           canStart ? '' : 'disabled'
         }>${isLocked ? '未解锁' : quota.remaining <= 0 ? '今日次数已完' : !hasPlayerSlot ? '需换球员' : isDone ? '重打' : '出战'}</button>
       </article>`
@@ -191,7 +184,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
         <span class="muted">主罚手</span>
         <select id="event-striker-select">${strikerOptions || '<option value="">暂无外场球员</option>'}</select>
         ${tag(`每人限 ${MAX_STAGES_PER_PLAYER} 关`, '')}
-        ${mode === 'penalty' ? tag('活动专用门将', '') : ''}
+        ${tag('活动专用门将', '')}
       </div>
       <button class="btn small" data-action="${practiceAction}">${icon('play', 14)}自由练习</button>
     </div>
@@ -200,7 +193,7 @@ function render3DStageEvent(mode: 'penalty' | 'freekick', now: number): string {
       `<div class="event-stage-grid">${stageCards}</div>`,
       { flush: true },
     )}
-    ${renderRewardBooksPanel(mode)}
+    ${renderRewardBooksPanel()}
   `
 }
 
@@ -209,11 +202,10 @@ function primaryPositionOf(positions: Record<Position, number>): Position {
   return (['CB', 'W', 'CM', 'ST'] as Position[]).sort((a, b) => positions[b] - positions[a])[0]
 }
 
-function primaryDetailedOf(p: import('../../game/types.ts').Player): string {
-  const entries = Object.entries(p.detailedPositions ?? {}) as [keyof typeof DETAILED_POSITION_LABELS, number][]
-  if (!entries.length) return primaryPositionOf(p.positions)
-  entries.sort((a, b) => b[1] - a[1])
-  return `${DETAILED_POSITION_LABELS[entries[0][0]]} (${entries[0][0]})`
+function primaryDetailedBadge(p: import('../../game/types.ts').Player): string {
+  const pos = mainDetailedPosition(p)
+  if (!pos) return esc(primaryPositionOf(p.positions))
+  return `${pitchCodeBadge(pos)} <span>${esc(DETAILED_POSITION_LABELS[pos])}</span>`
 }
 
 function renderDraftPhase(draft: DraftCupState): string {
@@ -251,7 +243,7 @@ function renderDraftPhase(draft: DraftCupState): string {
           <div class="draft-card-head">
             <div>
               <b>${esc(card.name)}</b> <small class="muted">${card.age}岁</small>
-              <div class="muted small" style="margin-top:2px">${esc(primaryDetailedOf(card))}</div>
+              <div class="muted small" style="margin-top:2px">${primaryDetailedBadge(card)}</div>
             </div>
             <div style="text-align:right">
               ${caHeat(ca)}
@@ -272,7 +264,7 @@ function renderDraftPhase(draft: DraftCupState): string {
     ? `<div class="table-scroll"><table class="dt"><thead><tr><th>#</th><th>球员</th><th>位置</th><th>年龄</th><th class="num">成品 CA</th><th>携带技能</th></tr></thead><tbody>${playerSeat.players
         .map((p, idx) => {
           const ca = caOf(p.attrs, p.positions.GK > 0)
-          return `<tr><td>${idx + 1}</td><td><b>${esc(p.name)}</b></td><td>${esc(primaryDetailedOf(p))}</td><td>${p.age}</td><td class="num">${caHeat(ca)}</td><td>${p.skills.map((s) => esc(SKILLS[s]?.name ?? s)).join('、')}</td></tr>`
+          return `<tr><td>${idx + 1}</td><td><b>${esc(p.name)}</b></td><td>${primaryDetailedBadge(p)}</td><td>${p.age}</td><td class="num">${caHeat(ca)}</td><td>${p.skills.map((s) => esc(SKILLS[s]?.name ?? s)).join('、')}</td></tr>`
         })
         .join('')}</tbody></table></div>`
     : '<p class="muted pad">请从上方首包 12 名成品球员中挑走第 1 人！</p>'
@@ -374,7 +366,7 @@ function renderSwissAndFinishedPhase(draft: DraftCupState, now: number): string 
       return `<tr class="draft-squad-row ${selected ? 'is-swap-selected' : ''}">
         <td>${statusTag}</td>
         <td><b>${esc(p.name)}</b> <small class="muted">${p.age}岁</small></td>
-        <td>${esc(primaryDetailedOf(p))}</td>
+        <td>${primaryDetailedBadge(p)}</td>
         <td class="num">${caHeat(ca)}</td>
         <td>${Math.round(p.condition ?? 100)}%</td>
         <td>${p.skills.map((s) => esc(SKILLS[s]?.name ?? s)).join('、')}</td>
@@ -389,7 +381,7 @@ function renderSwissAndFinishedPhase(draft: DraftCupState, now: number): string 
     })
     .join('')
 
-  const formations: ElevenFormationId[] = ['4-3-3', '4-4-2', '4-2-3-1', '3-5-2', '5-3-2', '4-1-4-1']
+  const formations: ElevenFormationId[] = ['4-3-3', '4-4-2', '4-4-1-1', '4-2-3-1', '3-4-2-1', '3-5-2', '5-3-2', '4-1-4-1']
 
   return `
     ${currentRoundPanel}
@@ -490,11 +482,20 @@ export function renderSeasonEvents(): string {
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ev = ensureSeasonEvents(game, now)
   const quota = eventDailyQuota(game, now)
+  const enabledModes = enabledSeasonEventModesForSeason(game.season.index)
   const featured = featuredEventForSeason(game.season.index)
   const activeMode: SeasonEventMode =
-    ui.seasonEventMode && isSeasonEventModeEnabled(ui.seasonEventMode) ? ui.seasonEventMode : featured
+    ui.seasonEventMode && isSeasonEventModeEnabled(ui.seasonEventMode, game.season.index) ? ui.seasonEventMode : featured
   const meta = EVENT_TITLES[activeMode]
-  const summaryStatus = `${ev.penalty.cleared}/${EVENT_STAGE_COUNT} 关`
+  const summaryStatus = activeMode === 'draft'
+    ? !ev.draft
+      ? `未开抽 · ${draftThemeForSeason(game.season.index).label}`
+      : ev.draft.phase === 'drafting'
+        ? `轮抽中 · ${ev.draft.seats[0].players.length}/${DRAFT_SQUAD_TARGET} 人`
+        : ev.draft.phase === 'swiss'
+          ? `瑞士轮第 ${ev.draft.swissRound}/${DRAFT_SWISS_ROUNDS} 轮`
+          : `已完赛 · 最佳第 ${ev.draft.bestRank ?? computeDraftStandings(ev.draft).find((r) => r.isPlayer)?.rank ?? 8} 名`
+    : `${ev.penalty.cleared}/${EVENT_STAGE_COUNT} 关`
 
   return `
     <div class="events-hero">
@@ -509,9 +510,9 @@ export function renderSeasonEvents(): string {
         </div>
       </div>
       ${
-        ENABLED_SEASON_EVENT_MODES.length > 1
+        enabledModes.length > 1
           ? `<div class="seg" aria-label="切换活动玩法">
-        ${ENABLED_SEASON_EVENT_MODES.map(
+        ${enabledModes.map(
           (m) =>
             `<button class="${activeMode === m ? 'active' : ''}" data-action="switch-event-mode" data-event-mode="${m}">${EVENT_TITLES[m].name}${featured === m ? ' · 本季主打' : ''}</button>`,
         ).join('')}
@@ -519,6 +520,6 @@ export function renderSeasonEvents(): string {
           : ''
       }
     </div>
-    ${activeMode === 'draft' ? renderDraftEvent(now) : render3DStageEvent(activeMode, now)}
+    ${activeMode === 'draft' ? renderDraftEvent(now) : render3DStageEvent(now)}
   `
 }

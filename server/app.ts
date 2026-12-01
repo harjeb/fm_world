@@ -610,8 +610,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     upgradeNamedKeeper(player)
   }
   // Clients cache the free-player pool by market version.
-  if (sharedWorld.positionProfilesVersion !== 3 || sharedWorld.keeperProfilesVersion !== 1) {
-    sharedWorld.positionProfilesVersion = 3
+  if (sharedWorld.positionProfilesVersion !== 4 || sharedWorld.keeperProfilesVersion !== 1) {
+    sharedWorld.positionProfilesVersion = 4
     sharedWorld.keeperProfilesVersion = 1
     sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
@@ -4950,8 +4950,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       advanceAccount(account)
       const baseRevision = typeof body.baseRevision === 'number' ? body.baseRevision : NaN
       const exact = baseRevision === account.revision
-      // 后台推进体能、赛果等也会涨 revision；活动关卡仍按最新进度和限次校验。
-      const stageAction = body.action === 'start_stage' || body.action === 'clear_stage'
+      // 后台推进体能、赛果等也会涨 revision；活动操作仍按最新进度和限次校验。
+      const stageAction = body.action === 'start_stage' || body.action === 'clear_stage' || (typeof body.action === 'string' && body.action.startsWith('draft_'))
       const onlyServerAdvanced = stageAction && baseRevision >= (account.lastUserRevision ?? account.revision) && baseRevision < account.revision
       if (!Number.isSafeInteger(body.baseRevision) || (!exact && !onlyServerAdvanced)) {
         await sendJson(409, { error: '活动状态已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)

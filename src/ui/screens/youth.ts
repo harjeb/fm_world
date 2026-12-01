@@ -1,5 +1,5 @@
 import type { DetailedPosition } from '../../game/types.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { DAY_MS } from '../../game/calendar.ts'
 import { lineupLockState } from '../../game/season.ts'
 import { YOUTH_CAPACITY, YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_FOCUSES, YOUTH_INTAKE_KEEP, YOUTH_WAGE, pendingYouthDowntimeCompensation, youthCA, youthNextIntakeAt, youthPlayer, type YouthMember } from '../../game/youth.ts'
@@ -15,7 +15,17 @@ function duration(ms: number): string {
 }
 const date = (at: number) => new Date(at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 function positionOptions(current: DetailedPosition, gk?: boolean): string {
-  return DETAILED_POSITIONS.filter(pos => gk === undefined || (pos === 'GK') === gk).map(pos => `<option value="${pos}" ${pos === current ? 'selected' : ''}>${DETAILED_POSITION_LABELS[pos]}</option>`).join('')
+  if (gk === true) {
+    return `<option value="GK" ${current === 'GK' ? 'selected' : ''}>${DETAILED_POSITION_LABELS.GK}（GK）</option>`
+  }
+  const lines = gk === false ? POSITION_LINES.filter((l) => l !== 'GK') : POSITION_LINES
+  return lines.map((line) => {
+    const opts = POSITIONS_BY_LINE[line]
+      .filter((pos) => DETAILED_POSITIONS.includes(pos))
+      .map((pos) => `<option value="${pos}" ${pos === current ? 'selected' : ''}>${DETAILED_POSITION_LABELS[pos]}（${pos}）</option>`)
+      .join('')
+    return `<optgroup label="${POSITION_LINE_LABELS[line]}">${opts}</optgroup>`
+  }).join('')
 }
 function memberCard(member: YouthMember, now: number, locked: boolean, candidate = false): string {
   const player = youthPlayer(game, member)

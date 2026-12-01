@@ -1,17 +1,16 @@
-import type { AttrKey, LegendBook, Player, PlayerCard, Position, SkillId } from '../../game/types.ts'
-import { POSITIONS } from '../../game/types.ts'
+import type { AttrKey, LegendBook, Player, PlayerCard, SkillId } from '../../game/types.ts'
 import { CARD_NAME_LIMIT, baseBuild, cardRecyclePoints, cardsOf, playerCards, renameCard } from '../../game/cards.ts'
 import { isPassiveTrainingBook } from '../../game/data/legend-cup-skill.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { SKILLS, skillCategory } from '../../game/data/skills.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue } from '../../game/detailed-positions.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { bookRequirementText } from '../../game/legend-learning.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
 import { saveGame } from '../../game/state.ts'
 import { isOnlineMode, renameCardOnline } from '../../online.ts'
-import { attrHeat, bookArt, bookTitle, caHeat, cardRoute, cardRouteEffect, emptyState, findAnyPlayer, icon, mainAttrs, pageHead, panel, playerPortrait, playerPositionBadge, primaryPosition, skillTag, tag } from '../components.ts'
-import { attrLabel, esc, playerCA, positionClass, positionLabel, skillName } from '../format.ts'
+import { attrHeat, bookArt, bookTitle, caHeat, cardRoute, cardRouteEffect, emptyState, findAnyPlayer, icon, mainAttrs, matchesPositionFilter, pageHead, panel, pesPositionFilterBar, playerPortrait, playerPositionBadge, skillTag, tag } from '../components.ts'
+import { attrLabel, esc, pitchPositionClass, playerCA, skillName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { game, ui } from '../state.ts'
 import { tipAttrs } from '../tooltip.ts'
@@ -22,7 +21,7 @@ type Group = {
   /** 还在阵容里的球员；离队后为空，卡不能装备。 */
   owner: Player | undefined
   cards: PlayerCard[]
-  position: Position
+  source: Pick<Player, 'positions' | 'detailedPositions' | 'positionProfile'>
   best: number
   newest: number
 }
@@ -49,12 +48,12 @@ function buildGroups(): Group[] {
       name: owner?.name ?? cards[0].playerName,
       owner,
       cards,
-      position: primaryPosition(known ?? cards[cards.length - 1]),
+      source: known ?? cards[cards.length - 1],
       best: Math.max(...cards.map((card) => playerCA(card))),
       newest: Math.max(...cards.map((card) => card.createdAt)),
     }
   }).filter((group) => {
-    if (ui.inventoryPos !== 'ALL' && group.position !== ui.inventoryPos) return false
+    if (!matchesPositionFilter(group.source, ui.inventoryPos)) return false
     return !query || group.name.toLowerCase().includes(query)
   })
   const order = ui.inventorySort
@@ -80,7 +79,7 @@ function attrGrid(attrs: Record<AttrKey, number>, keys: readonly AttrKey[], refe
 
 function positionRow(player: Pick<Player, 'positions' | 'detailedPositions'>): string {
   const known = DETAILED_POSITIONS.filter((pos) => detailedPositionValue(player, pos) > 0).sort((a, b) => detailedPositionValue(player, b) - detailedPositionValue(player, a))
-  return `<div class="pcard-pos">${known.map((pos) => `<span title="${DETAILED_POSITION_LABELS[pos]} 熟练 ${Math.round(detailedPositionValue(player, pos))}"><span class="pos ${positionClass(DETAILED_TO_POSITION[pos])}">${pos}</span><b class="num-text">${Math.round(detailedPositionValue(player, pos))}</b></span>`).join('')}</div>`
+  return `<div class="pcard-pos">${known.map((pos) => `<span title="${DETAILED_POSITION_LABELS[pos]} 熟练 ${Math.round(detailedPositionValue(player, pos))}"><span class="pos ${pitchPositionClass(pos)}">${pos}</span><b class="num-text">${Math.round(detailedPositionValue(player, pos))}</b></span>`).join('')}</div>`
 }
 
 function skillRow(card: Pick<PlayerCard, 'skills' | 'skillTiers'>): string {
@@ -319,10 +318,7 @@ function renderCardsTab(): string {
     ${ui.recycleConfirm ? recyclePreview() : ''}
     ${total === 0 ? '' : `<div class="toolbar">
       <div class="input-icon">${icon('search', 14)}<input id="inventory-search" placeholder="搜索球员" value="${esc(ui.inventorySearch)}" /></div>
-      <div class="seg" role="group" aria-label="位置">
-        <button class="${ui.inventoryPos === 'ALL' ? 'active' : ''}" data-inventory-pos="ALL">全部</button>
-        ${POSITIONS.map((pos) => `<button class="${ui.inventoryPos === pos ? 'active' : ''}" data-inventory-pos="${pos}">${positionLabel(pos)}</button>`).join('')}
-      </div>
+      ${pesPositionFilterBar(ui.inventoryPos, 'data-inventory-pos')}
       <label class="field-inline" for="inventory-sort"><span>排序</span><select id="inventory-sort">
         <option value="new" ${ui.inventorySort === 'new' ? 'selected' : ''}>最新获得</option>
         <option value="ca" ${ui.inventorySort === 'ca' ? 'selected' : ''}>CA 最高</option>

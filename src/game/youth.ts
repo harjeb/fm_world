@@ -88,17 +88,20 @@ export type YouthState = {
 
 const POSITION_ATTRS: Record<DetailedPosition, AttrKey[]> = {
   GK: ['reflexes', 'handling', 'oneOnOne', 'defPos'],
-  DC: ['tackling', 'heading', 'strength', 'defPos'],
-  DL: ['speed', 'endurance', 'tackling', 'passing'], DR: ['speed', 'endurance', 'tackling', 'passing'],
-  WBL: ['speed', 'endurance', 'passing', 'dribbling'], WBR: ['speed', 'endurance', 'passing', 'dribbling'],
-  DM: ['tackling', 'defPos', 'passing', 'decisions'],
-  MC: ['passing', 'vision', 'teamwork', 'endurance'],
-  AMC: ['passing', 'dribbling', 'vision', 'offBall'],
-  ML: ['passing', 'speed', 'endurance', 'dribbling'], MR: ['passing', 'speed', 'endurance', 'dribbling'],
-  AML: ['speed', 'acceleration', 'dribbling', 'passing'], AMR: ['speed', 'acceleration', 'dribbling', 'passing'],
-  ST: ['shooting', 'offBall', 'heading', 'composure'],
+  CB: ['tackling', 'heading', 'strength', 'defPos'],
+  LB: ['speed', 'endurance', 'tackling', 'passing'],
+  RB: ['speed', 'endurance', 'tackling', 'passing'],
+  DMF: ['tackling', 'defPos', 'passing', 'decisions'],
+  CMF: ['passing', 'vision', 'teamwork', 'endurance'],
+  AMF: ['passing', 'dribbling', 'vision', 'offBall'],
+  LMF: ['passing', 'speed', 'endurance', 'dribbling'],
+  RMF: ['passing', 'speed', 'endurance', 'dribbling'],
+  LWF: ['speed', 'acceleration', 'dribbling', 'passing'],
+  RWF: ['speed', 'acceleration', 'dribbling', 'passing'],
+  SS: ['shooting', 'dribbling', 'offBall', 'passing'],
+  CF: ['shooting', 'offBall', 'heading', 'composure'],
 }
-const INITIAL_POSITIONS: DetailedPosition[] = ['GK', 'DC', 'DL', 'MC', 'AMR', 'ST']
+const INITIAL_POSITIONS: DetailedPosition[] = ['GK', 'CB', 'LB', 'CMF', 'RWF', 'CF']
 const clamp = (value: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, value))
 export const youthCA = (player: Player): number => caOf(player.baseAttrs, player.basePositions.GK > 0)
 export const isYouthTrainee = (player: Player): boolean => !!player.youthOrigin && player.youthOrigin.promotedAt === undefined
@@ -304,7 +307,7 @@ function usedNames(game: GameState): Set<string> {
 export function ensureYouth(game: GameState, now = Date.now()): boolean {
   if (game.youth) return false
   const stage = clamp(game.economy?.academy ?? 1, 1, 25)
-  game.youth = { version: 1, startedAt: now, members: generateYouthBatch(game, now, 'initial', INITIAL_POSITIONS, stage, false), intake: { period: 0, candidates: [], signed: [] }, recruitPosition: 'MC', facilities: [{ at: now, stage }], matches: [] }
+  game.youth = { version: 1, startedAt: now, members: generateYouthBatch(game, now, 'initial', INITIAL_POSITIONS, stage, false), intake: { period: 0, candidates: [], signed: [] }, recruitPosition: 'CMF', facilities: [{ at: now, stage }], matches: [] }
   // First batch is immediately usable; subsequent recruitment begins one real week later.
   return true
 }

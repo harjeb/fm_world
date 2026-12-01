@@ -45,7 +45,20 @@ const tacticsSchema = z.object({
   press: z.enum(['low', 'mid', 'high']),
 })
 
-const formationIdSchema = z.enum(['4-4-2', '4-3-3', '4-2-3-1', '3-5-2', '5-3-2', '4-1-4-1', '3-4-3', '4-1-2-1-2'])
+const formationIdSchema = z.enum(['4-4-2', '4-3-3', '4-2-3-1', '3-5-2', '5-3-2', '4-1-4-1', '3-4-3', '4-1-2-1-2', '4-4-1-1', '3-4-2-1'])
+
+const pitchPositionSchema = z.enum(['GK', 'LB', 'CB', 'RB', 'DMF', 'LMF', 'CMF', 'RMF', 'AMF', 'LWF', 'SS', 'CF', 'RWF'])
+
+const preferenceLevelSchema = z.number().int().min(-2).max(2)
+const slotPreferenceSchema = z.object({
+  shoot: preferenceLevelSchema.optional().describe('射门欲望（-2 团队做球 ~ +2 见门就射，外场专用）'),
+  dribble: preferenceLevelSchema.optional().describe('盘带突破（-2 快速出球 ~ +2 爱带球突，外场专用）'),
+  passRisk: preferenceLevelSchema.optional().describe('传球冒险度（-2 稳健控球 ~ +2 向前直塞，外场专用）'),
+  cross: preferenceLevelSchema.optional().describe('传中倾向（-2 少传中 ~ +2 多起球，外场专用）'),
+  forwardRun: preferenceLevelSchema.optional().describe('前插进攻（-2 拖后保护 ~ +2 积极压上，外场专用）'),
+  gkDistribution: preferenceLevelSchema.optional().describe('门将出球倾向（-2 短传组织 ~ +2 大脚反击，门将专用）'),
+  gkRush: preferenceLevelSchema.optional().describe('门将出击积极度（-2 稳守门线 ~ +2 清道夫出击，门将专用）'),
+})
 
 const lineupInputSchema = z.object({
   formationId: formationIdSchema,
@@ -55,9 +68,11 @@ const lineupInputSchema = z.object({
   tacticalStyle: z.string().nullable().optional().describe('可选战术风格模板 ID，见 state.tacticalStyles；null 清空'),
   tacticalInstructions: z.record(z.string(), z.unknown()).nullable().optional().describe('可选十二项战术指令对象；null 清空'),
   matchPlan: z.string().nullable().optional().describe('可选下场比赛计划 ID，见 state.matchPlans；standard 或 null 恢复常规'),
-  backupTactics: z.array(z.record(z.string(), z.unknown())).max(3).nullable().optional().describe('可选 FM 备选战术槽数组（最多 3 套：{id,name,formationId,mentality,tacticalStyle?,tacticalInstructions,slotRoles?,customPositions?,preferredPlayers?}）；null 清空'),
+  backupTactics: z.array(z.record(z.string(), z.unknown())).max(3).nullable().optional().describe('可选 FM 备选战术槽数组（最多 3 套：{id,name,formationId,mentality,tacticalStyle?,tacticalInstructions,slotRoles?,customPositions?,slotPositions?,slotPreferences?,preferredPlayers?}）；null 清空'),
   matchPlanRules: z.array(z.record(z.string(), z.unknown())).max(8).nullable().optional().describe('可选 FM 自定义条件比赛计划规则数组（最多 8 条：{id,name,enabled,once?,condition:{minMinute?,maxMinute?,score?,redCard?,avgStaminaBelow?},action:{tacticSlotId?,mentality?,tacticalStyle?,instructionPatch?,linkedSub?}}）；null 清空'),
   customPositions: z.record(z.string(), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })).nullable().optional().describe('可选槽位自定义坐标映射；null 清空'),
+  slotPositions: z.record(z.string(), pitchPositionSchema).nullable().optional().describe('可选槽位边界手动切换的实况位置映射（须在对应坐标的合法过渡带内）；null 清空'),
+  slotPreferences: z.record(z.string(), slotPreferenceSchema).nullable().optional().describe('可选首发槽位 5 档行动偏好映射（-2 ~ +2，0 为默认）；null 清空'),
   autoShout: z.boolean().optional().describe('可选：是否开启赛前自动情绪喊话兜底（离线或未观赛时由助教按局势自动喊话）'),
 })
 
@@ -95,7 +110,7 @@ const shoutKindSchema = z.enum([
   'berate',
 ])
 
-const trainingPositionSchema = z.enum(['GK', 'CB', 'W', 'CM', 'ST', 'DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR'])
+const trainingPositionSchema = z.enum(['GK', 'CB', 'W', 'CM', 'ST', 'LB', 'RB', 'DMF', 'LMF', 'CMF', 'RMF', 'AMF', 'LWF', 'SS', 'CF', 'RWF'])
 const trainingRequestSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('activity'), activityId: z.string().min(1), teammateIds: z.array(z.string().min(1)).optional(), position: trainingPositionSchema.optional(), detailed: z.boolean().optional(), mentorId: z.string().min(1).optional(), skill: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal('drill'), attr: z.string().describe('主属性英文名，如 passing / shooting / tackling / speed'), teammateIds: z.array(z.string().min(1)).optional() }).strict(),
@@ -260,9 +275,9 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
       action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'buy_guidance']),
       playerId: z.string().optional(),
       guidanceId: z.enum(['advanced', 'elite']).optional().describe('buy_guidance 时必填：高级或特级指导'),
-      position: z.enum(['GK', 'DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR', 'ST']).optional(),
+      position: pitchPositionSchema.optional(),
       plan: z.object({
-        position: z.enum(['GK', 'DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR', 'ST']),
+        position: pitchPositionSchema,
         focus: z.enum(['balanced', 'pace', 'strength', 'endurance', 'dribbling', 'passing', 'finishing', 'defending', 'saves', 'handling', 'distribution']),
       }).optional(),
     }),

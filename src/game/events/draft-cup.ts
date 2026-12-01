@@ -101,7 +101,7 @@ export const DRAFT_POOL_THEMES: Record<DraftPoolThemeId, DraftPoolTheme> = {
 const THEME_ROTATION: readonly DraftPoolThemeId[] = ['all_star', 'u20_storm', 'veteran_masters', 'specialists']
 
 export function draftThemeForSeason(seasonIndex: number): DraftPoolTheme {
-  return DRAFT_POOL_THEMES[THEME_ROTATION[Math.max(0, Math.floor(seasonIndex) - 3) % THEME_ROTATION.length]]
+  return DRAFT_POOL_THEMES[THEME_ROTATION[Math.max(0, Math.floor(seasonIndex) - 4) % THEME_ROTATION.length]]
 }
 
 export interface DraftAIProfile {
@@ -188,20 +188,20 @@ export const DRAFT_AI_COACHES: readonly DraftAIProfile[] = [
   },
 ]
 
-// Balanced 12-card pack composition: 2 GK, 3 CB, 2 W, 3 CM, 2 ST => guarantees ample GKs & all lines!
+// Balanced 12-card pack composition covering GK/DF/MF/FW (PES 13 positions)
 const PACK_DETAILED_SLOTS: readonly DetailedPosition[] = [
   'GK',
   'GK',
-  'DC',
-  'DC',
-  'DR',
-  'DL',
-  'AMR',
-  'AML',
-  'DM',
-  'MC',
-  'AMC',
-  'ST',
+  'CB',
+  'CB',
+  'RB',
+  'LB',
+  'RWF',
+  'LWF',
+  'DMF',
+  'CMF',
+  'AMF',
+  'CF',
 ]
 
 const POSITION_KEY_ATTRS: Record<Position, readonly AttrKey[]> = {
@@ -360,18 +360,27 @@ export function buildMaturedDraftPlayer(options: {
     player.detailedPositions = {
       ...player.detailedPositions,
       [detailedPosition]: 100,
-      DL: Math.max(85, player.detailedPositions?.DL ?? 0),
-      DR: Math.max(85, player.detailedPositions?.DR ?? 0),
-      AML: Math.max(85, player.detailedPositions?.AML ?? 0),
-      AMR: Math.max(85, player.detailedPositions?.AMR ?? 0),
+      LB: Math.max(85, player.detailedPositions?.LB ?? 0),
+      RB: Math.max(85, player.detailedPositions?.RB ?? 0),
+      LMF: Math.max(85, player.detailedPositions?.LMF ?? 0),
+      RMF: Math.max(85, player.detailedPositions?.RMF ?? 0),
+      LWF: Math.max(85, player.detailedPositions?.LWF ?? 0),
+      RWF: Math.max(85, player.detailedPositions?.RWF ?? 0),
     }
   } else if (pos === 'CM') {
     player.detailedPositions = {
       ...player.detailedPositions,
       [detailedPosition]: 100,
-      DM: Math.max(85, player.detailedPositions?.DM ?? 0),
-      MC: Math.max(88, player.detailedPositions?.MC ?? 0),
-      AMC: Math.max(85, player.detailedPositions?.AMC ?? 0),
+      DMF: Math.max(85, player.detailedPositions?.DMF ?? 0),
+      CMF: Math.max(88, player.detailedPositions?.CMF ?? 0),
+      AMF: Math.max(85, player.detailedPositions?.AMF ?? 0),
+    }
+  } else if (pos === 'ST') {
+    player.detailedPositions = {
+      ...player.detailedPositions,
+      [detailedPosition]: 100,
+      CF: Math.max(88, player.detailedPositions?.CF ?? 0),
+      SS: Math.max(85, player.detailedPositions?.SS ?? 0),
     }
   } else {
     player.detailedPositions = { ...player.detailedPositions, [detailedPosition]: 100 }

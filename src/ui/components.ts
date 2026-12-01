@@ -1,8 +1,12 @@
 import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TraitId } from '../game/types.ts'
 import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue, isDetailedPosition, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
+import { PLAYABLE_PROFICIENCY, positionMultiplier } from '../game/ca.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, POSITION_LINES, POSITION_LINE_LABELS, POSITION_LINE_OF, POSITIONS_BY_LINE, detailedPositionValue, isDetailedPosition, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
+import { PITCH_ZONE_RECTS } from '../game/pitch-zones.ts'
 import type { DetailedPosition } from '../game/types.ts'
+import { marketValuation } from '../game/market-valuation.ts'
+import { isYouthTrainee } from '../game/youth.ts'
 import { customDisplayPosition, displayPositionOptions } from '../game/display-positions.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../game/data/events.ts'
@@ -19,7 +23,7 @@ import { clubCupHonorsFor } from '../game/season-cups.ts'
 import { worldTransferTeams } from '../game/world.ts'
 import { latestRoundRankChanges } from '../game/standings-history.ts'
 import { isOnlineMode, marketState, onlineState, publicWorld } from '../online.ts'
-import { esc, playerCA, positionClass, positionLabel, skillName, traitName } from './format.ts'
+import { esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
 import { icon } from './icons.ts'
@@ -215,7 +219,7 @@ export function clubName(id: string, size = 18, recordedName?: string): string {
 export const ATTR_STOPS = [525, 650, 800, 1000, 1250]
 /** CA 由全部属性平方均值算出：开局 210-300，满培养约 1000。 */
 export const CA_STOPS = [225, 260, 320, 450, 650]
-const PROFICIENCY_STOPS = [1, 40, 65, 85]
+const PROFICIENCY_STOPS = [30, 60, 80, 90]
 /** 有效评分（0–100 的职责适配 × 位置折损）：开局约 40–55。 */
 export const FIT_STOPS = [42, 48, 55, 65, 80]
 /** 单场表现分 3–10，无贡献的满场约 6.2。 */
@@ -285,15 +289,65 @@ export function playerPositionLabel(player: PositionBadgePlayer): string {
   return pos ? DETAILED_POSITION_LABELS[pos] : positionLabel(primaryPosition(player))
 }
 
-export function detailedPositionBadge(pos: DetailedPosition): string {
-  const color = pos === 'DL' || pos === 'DR' || pos === 'WBL' || pos === 'WBR' ? 'CB'
-    : pos === 'AML' || pos === 'AMR' ? 'ST' : DETAILED_TO_POSITION[pos]
-  return `<span class="pos pos-detailed ${positionClass(color)}" title="${pos}">${DETAILED_POSITION_LABELS[pos]}</span>`
+export function detailedPositionBadge(pos: DetailedPosition, compact = false): string {
+  const text = compact ? pos : `${DETAILED_POSITION_LABELS[pos]}`
+  return `<span class="pos pos-detailed ${pitchPositionClass(pos)}" title="${DETAILED_POSITION_LABELS[pos]}（${pos}）">${text}</span>`
+}
+
+export function pitchCodeBadge(pos: DetailedPosition): string {
+  return `<span class="pos pos-code ${pitchPositionClass(pos)}" title="${DETAILED_POSITION_LABELS[pos]}（${pos}）">${pos}</span>`
 }
 
 export function playerPositionBadge(player: PositionBadgePlayer): string {
   const pos = displayDetailedPosition(player)
   return pos ? detailedPositionBadge(pos) : posBadge(primaryPosition(player))
+}
+
+/** 实况 4 条线 + 13 位置统一筛选匹配。 */
+export function matchesPositionFilter(
+  player: MainDetailedPositionSource & { id?: string },
+  filter: string,
+  customPos?: DetailedPosition,
+): boolean {
+  if (!filter || filter === 'ALL') return true
+  const isGk = player.positions.GK > 0
+  if (filter === 'GK') return isGk
+  if (isGk) return false
+  const main = customPos ?? mainDetailedPosition(player)
+  if (filter === 'DF' || filter === 'MF' || filter === 'FW') {
+    const members = POSITIONS_BY_LINE[filter]
+    return (main !== undefined && members.includes(main))
+      || members.some((pos) => detailedPositionValue(player, pos) >= PLAYABLE_PROFICIENCY)
+  }
+  if (isDetailedPosition(filter)) {
+    return main === filter || detailedPositionValue(player, filter) >= PLAYABLE_PROFICIENCY
+  }
+  // 兼容旧粗位置筛选键（如测试或旧状态中的 CB/W/CM/ST）
+  if (filter === 'CB' || filter === 'W' || filter === 'CM' || filter === 'ST') {
+    return (main !== undefined && DETAILED_TO_POSITION[main] === filter)
+      || (player.positions[filter] ?? 0) >= PLAYABLE_PROFICIENCY
+  }
+  return true
+}
+
+/** 实况 4 线两级筛选条：第一排 全部/门将/后卫/中场/前锋，选中外场大线后展开细分实况位置。 */
+export function pesPositionFilterBar(active: string, attr: string): string {
+  const activeLine = active === 'GK' || active === 'DF' || active === 'MF' || active === 'FW'
+    ? active
+    : isDetailedPosition(active)
+      ? POSITION_LINE_OF[active]
+      : null
+  const mainRow = `<div class="seg" role="group" aria-label="球场线位筛选">
+    <button class="${active === 'ALL' ? 'active' : ''}" ${attr}="ALL">全部</button>
+    ${POSITION_LINES.map((line) => `<button class="${activeLine === line ? 'active' : ''} ${positionLineClass(line)}-btn" ${attr}="${line}">${POSITION_LINE_LABELS[line]}</button>`).join('')}
+  </div>`
+  if (!activeLine || activeLine === 'GK') return `<div class="pos-filter-stack">${mainRow}</div>`
+  const subPositions = POSITIONS_BY_LINE[activeLine]
+  const subRow = `<div class="seg seg-sub" role="group" aria-label="${POSITION_LINE_LABELS[activeLine]}细分位置">
+    <button class="${active === activeLine ? 'active' : ''}" ${attr}="${activeLine}">全部${POSITION_LINE_LABELS[activeLine]}</button>
+    ${subPositions.map((pos) => `<button class="${active === pos ? 'active' : ''}" ${attr}="${pos}" title="${DETAILED_POSITION_LABELS[pos]}">${pos} ${DETAILED_POSITION_LABELS[pos]}</button>`).join('')}
+  </div>`
+  return `<div class="pos-filter-stack">${mainRow}${subRow}</div>`
 }
 
 /** Shared between the squad's position cell and the profile. Only render for owned players. */
@@ -309,6 +363,21 @@ export function playerDisplayPositionSelect(player: Player): string {
     ${unavailable ? `<option value="${unavailable}" selected disabled>${DETAILED_POSITION_LABELS[unavailable]}（当前卡不满足，使用自动位置）</option>` : ''}
     ${choices.map(pos => `<option value="${pos}" ${selected === pos ? 'selected' : ''}>${DETAILED_POSITION_LABELS[pos]} · 熟练 ${Math.round(detailedPositionValue(player, pos))}</option>`).join('')}
   </select>`
+}
+
+export function marketValueLabel(player: Player, showBreakdown = false): string {
+  const info = marketValuation(game, player)
+  const label = info.value ? info.value.toLocaleString() : '—'
+  if (isYouthTrainee(player) || !game.roster.some(item => item.id === player.id) || !info.baseValue) return label
+  const percent = Math.abs(info.changePercent) < 0.05 ? '0%' : `${info.changePercent > 0 ? '+' : ''}${info.changePercent.toFixed(1)}%`
+  const details = [
+    `原始 CA 底价：${info.baseValue.toLocaleString()} · 表现调整 ${percent}`,
+    `近 10 场正式赛：${info.recentAverage?.toFixed(2) ?? '—'}（有评分 ${info.recentRatedMatches} 场）`,
+    `赛季表现${info.usesPreviousSeason ? '（参考上季）' : ''}：${info.seasonAverage?.toFixed(2) ?? '—'}（有评分 ${info.seasonRatedMatches} 场）`,
+    '仅计算本队已记录的正式赛出场；少量出场的波动较小。',
+  ]
+  if (showBreakdown) return `<b>${label}</b> <small class="${info.changePercent > 0 ? 'up' : info.changePercent < 0 ? 'down' : 'muted'}">${percent}</small><details><summary>估价依据</summary>${details.map(line => `<small class="muted block-sub">${esc(line)}</small>`).join('')}</details>`
+  return `<span ${tipAttrs('动态身价', details.join('\n'))}>${label}</span>`
 }
 
 export function youthBadge(player: Pick<Player, 'youthOrigin'>): string {
@@ -772,37 +841,105 @@ export function attributeRadar(player: { attrs: Partial<Attributes>; positions: 
   </svg>`
 }
 
-const POSITION_SPOTS: Record<DetailedPosition, [number, number]> = {
-  GK: [50, 92], DL: [16, 77], DC: [50, 77], DR: [84, 77],
-  WBL: [16, 64], DM: [50, 64], WBR: [84, 64],
-  ML: [16, 51], MC: [50, 51], MR: [84, 51],
-  AML: [16, 37], AMC: [50, 37], AMR: [84, 37], ST: [50, 20],
+/** 实况风 13 格球场区域热区布局（viewBox 0 0 120 156，进攻方向朝上）。 */
+const HEATMAP_ZONES: Record<DetailedPosition, { x: number; y: number; w: number; h: number }> = {
+  LWF: { x: 4,  y: 4,   w: 30, h: 46 },
+  CF:  { x: 34, y: 4,   w: 52, h: 24 },
+  SS:  { x: 34, y: 28,  w: 52, h: 22 },
+  RWF: { x: 86, y: 4,   w: 30, h: 46 },
+  LMF: { x: 4,  y: 50,  w: 30, h: 60 },
+  AMF: { x: 34, y: 50,  w: 52, h: 20 },
+  CMF: { x: 34, y: 70,  w: 52, h: 20 },
+  DMF: { x: 34, y: 90,  w: 52, h: 20 },
+  RMF: { x: 86, y: 50,  w: 30, h: 60 },
+  LB:  { x: 4,  y: 110, w: 30, h: 26 },
+  CB:  { x: 34, y: 110, w: 52, h: 26 },
+  RB:  { x: 86, y: 110, w: 30, h: 26 },
+  GK:  { x: 34, y: 136, w: 52, h: 16 },
 }
 
-function proficiencyTier(value: number): number {
+export function proficiencyHeatTier(value: number): number {
   return band(value, PROFICIENCY_STOPS)
 }
 
-/** 位置熟练度图：擅长 85+ / 熟练 65+ / 客串 40+ / 生疏 1+ / 未学会 0。 */
-export function positionMap(player: Pick<Player, 'positions' | 'detailedPositions'>): string {
-  const markers = DETAILED_POSITIONS.map((pos) => {
-    const [x, y] = POSITION_SPOTS[pos]
-    const value = Math.round(detailedPositionValue(player, pos))
-    return `<g transform="translate(${x} ${y * 1.3})"><title>${DETAILED_POSITION_LABELS[pos]} ${value}</title><circle r="6" class="pm-dot pm-${proficiencyTier(value)}"/><text y="2" text-anchor="middle" class="pm-value">${value}</text><text y="10" text-anchor="middle" class="pm-label">${pos}</text></g>`
+/** 实况 13 格球场位置热区图：精通 90+ / 擅长 80+ / 客串 60+ / 生疏 30+ / 不适应 <30。 */
+export function positionMap(
+  player: (Pick<Player, 'positions' | 'detailedPositions'> & Partial<Pick<Player, 'positionProfile'>>) | null,
+  options?: { compact?: boolean; showLegend?: boolean },
+): string {
+  const primary = player ? mainDetailedPosition(player) : undefined
+  const zones = DETAILED_POSITIONS.map((pos) => {
+    const rect = HEATMAP_ZONES[pos]
+    const value = player ? Math.round(detailedPositionValue(player, pos)) : 0
+    const tier = player ? proficiencyHeatTier(value) : 1
+    const isPrimary = primary === pos
+    const mult = positionMultiplier(value).toFixed(2)
+    const cx = rect.x + rect.w / 2
+    const cy = rect.y + rect.h / 2
+    const compact = pos === 'GK' || rect.h <= 20
+    const codeY = compact ? cy - 1.2 : cy - 2.2
+    const valY = compact ? cy + 5.8 : cy + 6.4
+    const tip = player
+      ? `${DETAILED_POSITION_LABELS[pos]}（${pos}）· 熟练度 ${value} · 属性发挥 ×${mult}${isPrimary ? ' · 天然主位置' : ''}`
+      : `${DETAILED_POSITION_LABELS[pos]}（${pos}）`
+    return `<g class="pm-cell">
+      <title>${esc(tip)}</title>
+      <rect x="${rect.x + 0.7}" y="${rect.y + 0.7}" width="${rect.w - 1.4}" height="${rect.h - 1.4}" rx="2" class="pm-zone pm-z${tier}${isPrimary ? ' is-primary' : ''}"/>
+      <text x="${cx}" y="${codeY}" text-anchor="middle" class="pm-code pm-code-z${tier}">${pos}</text>
+      <text x="${cx}" y="${valY}" text-anchor="middle" class="pm-num pm-num-z${tier}">${player ? value : '—'}</text>
+    </g>`
   }).join('')
-  const tiers: [number, string][] = [[5, '擅长'], [4, '熟练'], [3, '客串'], [2, '生疏'], [1, '未学']]
-  return `<div class="pos-map">
-    ${player.detailedPositions ? '' : '<p class="muted small">旧位置数据按原大位置继承；培养后可分别提升细分位置。</p>'}
-    <svg viewBox="0 0 100 130" role="img" aria-label="位置熟练度">
-      <rect x="1" y="1" width="98" height="128" rx="2" class="pm-pitch"/>
-      <line x1="1" y1="65" x2="99" y2="65" class="pm-line"/>
-      <circle cx="50" cy="65" r="11" class="pm-line"/>
-      <rect x="26" y="1" width="48" height="20" class="pm-line"/>
-      <rect x="26" y="109" width="48" height="20" class="pm-line"/>
-      ${markers}
+  const tiers: [number, string][] = [[5, '精通 90+'], [4, '擅长 80+'], [3, '客串 60+'], [2, '生疏 30+'], [1, '不适']]
+  const legend = options?.showLegend === false
+    ? ''
+    : `<div class="legend pm-legend">${tiers.map(([tier, label]) => `<span class="legend-item"><i class="swatch pm-z${tier}"></i>${label}</span>`).join('')}</div>`
+  return `<div class="pos-map${options?.compact ? ' is-compact' : ''}">
+    <svg viewBox="0 0 120 156" role="img" aria-label="球场 13 分区位置热区图">
+      <rect x="2" y="2" width="116" height="152" rx="3" class="pm-pitch"/>
+      <rect x="4" y="4" width="112" height="148" rx="1.5" class="pm-line"/>
+      <line x1="4" y1="78" x2="116" y2="78" class="pm-line"/>
+      <circle cx="60" cy="78" r="13" class="pm-line"/>
+      <rect x="28" y="4" width="64" height="22" class="pm-line"/>
+      <rect x="44" y="4" width="32" height="8" class="pm-line"/>
+      <rect x="28" y="130" width="64" height="22" class="pm-line"/>
+      <rect x="44" y="144" width="32" height="8" class="pm-line"/>
+      ${zones}
     </svg>
-    <div class="legend pm-legend">${tiers.map(([tier, label]) => `<span class="legend-item"><i class="swatch pm-${tier}"></i>${label}</span>`).join('')}</div>
+    ${legend}
   </div>`
+}
+
+/** 战术板（viewBox -2 -3 68 106）上的 13 分区热区叠层。 */
+export function boardZoneHeatmapSvg(
+  zones: Partial<Record<DetailedPosition, { intensity: number; tone: 'player' | 'team'; label?: string; active?: boolean; candidate?: boolean }>>,
+  options?: { showGrid?: boolean },
+): string {
+  const showGrid = options?.showGrid === true
+  const cells = DETAILED_POSITIONS.map((pos) => {
+    const rect = PITCH_ZONE_RECTS[pos]
+    const entry = zones[pos]
+    const x = rect.yMin * 64
+    const w = (rect.yMax - rect.yMin) * 64
+    const yTop = 100 - (rect.xMax / 0.8) * 92
+    const yBot = 100 - (rect.xMin / 0.8) * 92
+    const h = Math.max(2, yBot - yTop)
+    const cx = x + w / 2
+    const cy = yTop + h / 2
+    if (!entry && !showGrid) return ''
+    const tier = entry ? entry.intensity : 0
+    const cls = [
+      'bz-cell',
+      entry ? `bz-${entry.tone}-${tier}` : 'bz-grid-only',
+      entry?.active ? 'is-active' : '',
+      entry?.candidate ? 'is-candidate' : '',
+    ].filter(Boolean).join(' ')
+    const text = entry?.label ?? pos
+    return `<g class="bz-group" data-zone="${pos}">
+      <rect x="${(x + 0.35).toFixed(2)}" y="${(yTop + 0.35).toFixed(2)}" width="${Math.max(1, w - 0.7).toFixed(2)}" height="${Math.max(1, h - 0.7).toFixed(2)}" rx="1" class="${cls}"/>
+      <text x="${cx.toFixed(1)}" y="${(cy + 1.1).toFixed(1)}" text-anchor="middle" class="bz-label${entry?.active ? ' is-active' : ''}">${esc(text)}</text>
+    </g>`
+  }).join('')
+  return `<svg class="board-heat-svg" viewBox="-2 -3 68 106" aria-hidden="true" preserveAspectRatio="none">${cells}</svg>`
 }
 
 /** 竖向球场，进攻方向朝上；坐标系与阵型 slot 的 x/y 对应（见 boardSpot）。 */

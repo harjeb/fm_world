@@ -18,6 +18,7 @@ function setup() {
   const sample = club.team.players.find(p => !p.starKey && !p.positions.GK)!
   function player(id: string, roles: DetailedPosition[], attr = 35) {
     const p = structuredClone(sample)
+    delete p.positionProfile
     p.id = p.name = id; p.positions = { GK: 0, CB: 0, CM: 0, W: 0, ST: 0 }
     p.detailedPositions = Object.fromEntries(DETAILED_POSITIONS.map(pos => [pos, roles.includes(pos) ? 100 : 0]))
     for (const pos of roles) p.positions[DETAILED_TO_POSITION[pos]] = 100
@@ -50,17 +51,17 @@ describe('AI 的两套阵容与市场', () => {
   it('一个多面手只能占一个席位；购买能接替他原位置的人也可以填补缺口', () => {
     const { club, player } = setup()
     expect(analyzeAIDepth(club.team).missing).toBe(0)
-    club.team.players = club.team.players.filter(p => !p.detailedPositions?.DL)
-    club.team.players.push(player('flex', ['DL', 'DR']))
+    club.team.players = club.team.players.filter(p => !p.detailedPositions?.LB)
+    club.team.players.push(player('flex', ['LB', 'RB']))
     const depth = analyzeAIDepth(club.team)
     expect(depth.missing).toBe(1)
-    expect(depth.improves(player('left', ['DL']))).toBe(true)
+    expect(depth.improves(player('left', ['LB']))).toBe(true)
     expect(depth.improves(player('keeper', ['GK']))).toBe(false)
     expect(depth.expendable.has('flex')).toBe(false)
   })
 
   it('补完一套替补前按剩余缺口均摊预算并买最强：100万差5人买5个20万，500万差5人买5个100万', () => {
-    const gaps: DetailedPosition[] = ['GK', 'DL', 'DR', 'ML', 'MR']
+    const gaps: DetailedPosition[] = ['GK', 'LB', 'RB', 'LMF', 'RMF']
     for (const { spendable, expectedTier } of [
       { spendable: 1_000_000, expectedTier: '20万' },
       { spendable: 5_000_000, expectedTier: '100万' },
@@ -85,7 +86,7 @@ describe('AI 的两套阵容与市场', () => {
         )
       }
       // 场上不缺的前锋即使更强、且在预算内，也不能在补齐两套前优先买。
-      pool.push(playerPriced('不缺的强前锋', ['ST'], 180_000))
+      pool.push(playerPriced('不缺的强前锋', ['CF'], 180_000))
 
       const market: FreeMarket = { pool, version: 1, auctions: [], log: [] }
       expect(runAIAuctionMarket(market, [club], 1, 100, () => true).bids).toBe(5)
@@ -97,7 +98,7 @@ describe('AI 的两套阵容与市场', () => {
   })
 
   it('单机自由市场同样按剩余缺口均摊预算买最强，补齐一套完整替补后才在后续考虑补强', () => {
-    const gaps: DetailedPosition[] = ['GK', 'DL', 'DR', 'ML', 'MR']
+    const gaps: DetailedPosition[] = ['GK', 'LB', 'RB', 'LMF', 'RMF']
     const { game, club, playerPriced } = setup()
     game.aiTeams = [club.team]
     for (const pos of gaps) {
@@ -108,7 +109,7 @@ describe('AI 的两套阵容与市场', () => {
     const reserve = aiTierProfile(club.tier).reserve
     club.state.economy.balance = reserve + 1_000_000
 
-    const nonGapStar = playerPriced('不缺的超级前锋', ['ST'], 500_000)
+    const nonGapStar = playerPriced('不缺的超级前锋', ['CF'], 500_000)
     const pool: Player[] = [nonGapStar]
     for (const pos of gaps) {
       pool.push(
@@ -139,7 +140,7 @@ describe('AI 的两套阵容与市场', () => {
   it('先补缺再挑预算内最强：预算足够买强门将、预算吃紧时低 CA 门将不拦截且会跟价', () => {
     const { club, player } = setup()
     club.team.players.splice(club.team.players.findIndex(p => p.positions.GK > 0), 1)
-    const cheap = player('低价替补', ['GK'], 30), strong = player('强门将', ['GK'], 55), other = player('不缺的强前锋', ['ST'], 70)
+    const cheap = player('低价替补', ['GK'], 30), strong = player('强门将', ['GK'], 55), other = player('不缺的强前锋', ['CF'], 70)
     expect(minimumBid(cheap)).toBeLessThan(minimumBid(strong))
     const now = 100
 
@@ -167,14 +168,14 @@ describe('AI 的两套阵容与市场', () => {
     const { club, game, player, playerPriced } = setup()
     club.team.players.splice(club.team.players.findIndex(p => p.positions.GK > 0), 1)
     const cheaper = playerPriced('替补门将', ['GK'], 150_000), higher = playerPriced('明星门将', ['GK'], 800_000)
-    game.roster = [...Array.from({ length: 20 }, (_, i) => player('前锋' + i, ['ST'], 60)), higher, cheaper]
+    game.roster = [...Array.from({ length: 20 }, (_, i) => player('前锋' + i, ['CF'], 60)), higher, cheaper]
     const clubs = Array.from({ length: 4 }, (_, i) => ({ ...club, id: `b${i}` }))
     generateAIOffers({ game, clubs, season: 1, round: 1, seed: 1, now: 100 })
     expect(game.transferOffers).toHaveLength(1)
     expect(game.transferOffers![0].playerId).toBe(higher.id)
 
     // 当买家差 5 个名额且可用资金只有 100 万（单名额预算 20 万）时，转向预算内的替补门将。
-    const gaps: DetailedPosition[] = ['DL', 'DR', 'ML', 'MR']
+    const gaps: DetailedPosition[] = ['LB', 'RB', 'LMF', 'RMF']
     for (const pos of gaps) {
       const idx = club.team.players.findIndex(p => p.detailedPositions?.[pos] === 100)
       expect(idx, `missing slot ${pos}`).toBeGreaterThanOrEqual(0)
@@ -191,9 +192,11 @@ describe('AI 的两套阵容与市场', () => {
   it('释放冗员不破坏位置覆盖，解约无收入、只入池一次；超过200人不裁市场球员', () => {
     const { club, game, worldClub, player } = setup()
     club.team.players.splice(club.team.players.findIndex(p => p.positions.GK > 0), 1)
-    club.team.players.push(...Array.from({ length: 4 }, (_, i) => player('富余前锋' + i, ['ST'], 20)))
+    club.team.players.push(...Array.from({ length: 4 }, (_, i) => player('富余前锋' + i, ['CF'], 20)))
     refreshAILineup(club.team)
-    const pool = Array.from({ length: 201 }, (_, i) => player('市场' + i, ['ST']))
+    const floorPos = (i: number): DetailedPosition =>
+      i < 25 ? 'LB' : i < 50 ? 'RB' : i < 60 ? 'LMF' : i < 70 ? 'RMF' : 'CF'
+    const pool = Array.from({ length: 201 }, (_, i) => player('市场' + i, [floorPos(i)]))
     const before = club.state.economy.balance, depth = analyzeAIDepth(club.team)
     const p = releaseDepthSurplus(club.team, club.state, worldClub, pool, 1, 1)!
     expect(p.releasedToMarket).toBe(true); expect(p.marketDay).toBeUndefined()

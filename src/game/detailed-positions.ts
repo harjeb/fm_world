@@ -1,16 +1,172 @@
-import type { DetailedPosition, DetailedPositionTable, Position, PositionTable, Foot, StyleId, Player, GameState } from './types.ts'
+import type {
+  DetailedPosition,
+  DetailedPositionTable,
+  Foot,
+  GameState,
+  Lineup,
+  PitchPosition,
+  Player,
+  Position,
+  PositionTable,
+  StyleId,
+} from './types.ts'
+import {
+  COARSE_TO_PITCH,
+  LEGACY_DETAILED_POSITIONS,
+  LEGACY_TO_PITCH_POSITION,
+  PITCH_POSITION_LABELS,
+  PITCH_POSITIONS,
+  PITCH_TO_COARSE,
+  POSITION_LINE_LABELS,
+  POSITION_LINE_OF,
+  POSITION_LINES,
+  POSITIONS_BY_LINE,
+  candidatePositionsAt,
+  isLegacyDetailedPosition,
+  isPitchPosition,
+  isValidSlotPosition,
+  normalizePitchPosition,
+  resolveSpotPosition,
+  zoneAt,
+} from './pitch-zones.ts'
 
-export const DETAILED_POSITIONS: readonly DetailedPosition[] = ['GK', 'DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR', 'ST']
-export const DETAILED_TO_POSITION: Record<DetailedPosition, Position> = {
-  GK: 'GK', DL: 'W', DC: 'CB', DR: 'W', WBL: 'W', WBR: 'W', DM: 'CM', ML: 'W', MC: 'CM', MR: 'W', AML: 'W', AMC: 'CM', AMR: 'W', ST: 'ST',
+export {
+  LEGACY_DETAILED_POSITIONS,
+  LEGACY_TO_PITCH_POSITION,
+  PITCH_POSITION_LABELS,
+  PITCH_POSITIONS,
+  POSITION_LINE_LABELS,
+  POSITION_LINE_OF,
+  POSITION_LINES,
+  POSITIONS_BY_LINE,
+  candidatePositionsAt,
+  isLegacyDetailedPosition,
+  isPitchPosition,
+  isValidSlotPosition,
+  normalizePitchPosition,
+  resolveSpotPosition,
+  zoneAt,
 }
-export const POSITION_TO_DETAILED: Record<Position, readonly DetailedPosition[]> = {
-  GK: ['GK'], CB: ['DC'], W: ['DL', 'DR', 'WBL', 'WBR', 'ML', 'MR', 'AML', 'AMR'], CM: ['DM', 'MC', 'AMC'], ST: ['ST'],
+
+export const DETAILED_POSITIONS: readonly DetailedPosition[] = PITCH_POSITIONS
+export const DETAILED_TO_POSITION: Record<DetailedPosition, Position> = PITCH_TO_COARSE
+export const POSITION_TO_DETAILED: Record<Position, readonly DetailedPosition[]> = COARSE_TO_PITCH
+export const DETAILED_POSITION_LABELS: Record<DetailedPosition, string> = PITCH_POSITION_LABELS
+
+export type PositionSource = {
+  positions: PositionTable
+  detailedPositions?: DetailedPositionTable
+  foot?: Foot
+  style?: StyleId
 }
-export const DETAILED_POSITION_LABELS: Record<DetailedPosition, string> = {
-  GK: '门将', DL: '左后卫', DC: '中后卫', DR: '右后卫', WBL: '左翼卫', WBR: '右翼卫', DM: '后腰', ML: '左中场', MC: '中前卫', MR: '右中场', AML: '左边锋', AMC: '前腰', AMR: '右边锋', ST: '前锋',
+
+const clamp100 = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0)
+
+function rawNumber(table: Record<string, unknown> | undefined, key: string): number | undefined {
+  const value = table?.[key]
+  return typeof value === 'number' && Number.isFinite(value) ? clamp100(value) : undefined
 }
-export type PositionSource = { positions: PositionTable; detailedPositions?: DetailedPositionTable; foot?: Foot; style?: StyleId }
+
+function hasLegacyKeys(table: Record<string, unknown> | undefined): boolean {
+  if (!table) return false
+  return ['DL', 'DC', 'DR', 'WBL', 'WBR', 'DM', 'ML', 'MC', 'MR', 'AML', 'AMC', 'AMR', 'ST'].some(
+    (key) => typeof table[key] === 'number' && Number.isFinite(table[key]),
+  )
+}
+
+function maxDefined(...values: (number | undefined)[]): number | undefined {
+  let best: number | undefined
+  for (const v of values) {
+    if (v !== undefined && (best === undefined || v > best)) best = v
+  }
+  return best
+}
+
+/** 结合风格与周边进攻位置，为缺少 SS 键的旧表推算保守且合理的影锋熟练度。 */
+export function inferSecondStrikerValue(
+  values: Partial<Record<PitchPosition, number>>,
+  style?: StyleId,
+  coarse?: PositionTable,
+): number {
+  if (coarse && coarse.GK > 0) return 0
+  const cf = values.CF ?? coarse?.ST ?? 0
+  const amf = values.AMF ?? coarse?.CM ?? 0
+  const wing = Math.max(values.LWF ?? 0, values.RWF ?? 0)
+  if (style === 'st_false9') {
+    return clamp100(Math.round(Math.max(cf * 0.96, amf * 0.95, wing * 0.78)))
+  }
+  if (style === 'st_runner') {
+    return clamp100(Math.round(Math.max(cf * 0.88, amf * 0.85, wing * 0.75)))
+  }
+  return clamp100(Math.round(Math.min(85, Math.max(cf * 0.80, amf * 0.82, wing * 0.72))))
+}
+
+/**
+ * 将可能含旧版 FM 14 键（DL/DC/DR/WBL/WBR/DM/ML/MC/MR/AML/AMC/AMR/ST）的位置表
+ * 无损转换为实况 13 位置表；已有实况新键则保留最大值。
+ */
+export function convertLegacyDetailedTable(
+  rawTable: Record<string, unknown> | undefined,
+  options?: {
+    positions?: PositionTable
+    style?: StyleId
+    legacyPrimary?: string
+  },
+): DetailedPositionTable {
+  if (!rawTable) return {}
+  const isGk = (options?.positions?.GK ?? 0) > 0
+  const wblScale = options?.legacyPrimary === 'WBL' ? 1 : 0.92
+  const wbrScale = options?.legacyPrimary === 'WBR' ? 1 : 0.92
+
+  const dl = rawNumber(rawTable, 'DL')
+  const dr = rawNumber(rawTable, 'DR')
+  const wbl = rawNumber(rawTable, 'WBL')
+  const wbr = rawNumber(rawTable, 'WBR')
+  const ml = rawNumber(rawTable, 'ML')
+  const mr = rawNumber(rawTable, 'MR')
+
+  const next: DetailedPositionTable = {}
+  const setIf = (pos: PitchPosition, value: number | undefined) => {
+    if (value !== undefined) next[pos] = clamp100(value)
+  }
+
+  setIf('GK', isGk ? clamp100(options?.positions?.GK ?? rawNumber(rawTable, 'GK') ?? 0) : maxDefined(rawNumber(rawTable, 'GK'), 0))
+  setIf('CB', maxDefined(rawNumber(rawTable, 'CB'), rawNumber(rawTable, 'DC')))
+  setIf('LB', maxDefined(rawNumber(rawTable, 'LB'), dl, wbl))
+  setIf('RB', maxDefined(rawNumber(rawTable, 'RB'), dr, wbr))
+  setIf('DMF', maxDefined(rawNumber(rawTable, 'DMF'), rawNumber(rawTable, 'DM')))
+  setIf('CMF', maxDefined(rawNumber(rawTable, 'CMF'), rawNumber(rawTable, 'MC')))
+  setIf('AMF', maxDefined(rawNumber(rawTable, 'AMF'), rawNumber(rawTable, 'AMC')))
+  setIf('LMF', maxDefined(rawNumber(rawTable, 'LMF'), ml, wbl !== undefined ? Math.round(wbl * wblScale) : undefined))
+  setIf('RMF', maxDefined(rawNumber(rawTable, 'RMF'), mr, wbr !== undefined ? Math.round(wbr * wbrScale) : undefined))
+  setIf('LWF', maxDefined(rawNumber(rawTable, 'LWF'), rawNumber(rawTable, 'AML')))
+  setIf('RWF', maxDefined(rawNumber(rawTable, 'RWF'), rawNumber(rawTable, 'AMR')))
+  setIf('CF', maxDefined(rawNumber(rawTable, 'CF'), rawNumber(rawTable, 'ST')))
+
+  const explicitSS = rawNumber(rawTable, 'SS')
+  if (explicitSS !== undefined) {
+    next.SS = explicitSS
+  } else if (isGk) {
+    next.SS = 0
+  } else if (hasLegacyKeys(rawTable) || next.CF !== undefined || next.AMF !== undefined || next.LWF !== undefined || next.RWF !== undefined) {
+    next.SS = inferSecondStrikerValue(next, options?.style, options?.positions)
+  }
+
+  return next
+}
+
+/** 根据 13 位置表同步派生 5 粗位置镜像，保持底层引擎与兼容逻辑一致。 */
+export function syncCoarseFromDetailed(positions: PositionTable, detailed: DetailedPositionTable | undefined): PositionTable {
+  if (!detailed) return positions
+  if (positions.GK > 0) return { GK: clamp100(positions.GK), CB: 0, W: 0, CM: 0, ST: 0 }
+  return {
+    GK: 0,
+    CB: Math.max(positions.CB, detailed.CB ?? 0),
+    W: Math.max(positions.W, detailed.LB ?? 0, detailed.RB ?? 0, detailed.LMF ?? 0, detailed.RMF ?? 0, detailed.LWF ?? 0, detailed.RWF ?? 0),
+    CM: Math.max(positions.CM, detailed.DMF ?? 0, detailed.CMF ?? 0, detailed.AMF ?? 0),
+    ST: Math.max(positions.ST, detailed.CF ?? 0, detailed.SS ?? 0),
+  }
+}
 
 /** Deterministic approximation, not a claim about a historical player's actual role. */
 export function inferDetailedPositions(source: PositionSource): Record<DetailedPosition, number> {
@@ -18,29 +174,43 @@ export function inferDetailedPositions(source: PositionSource): Record<DetailedP
   const wing = style.startsWith('fb_') ? 0 : style.startsWith('w_') ? 2 : 1
   const centre = style === 'cm_destroyer' ? 0 : style === 'cm_creator' || style === 'cm_mezzala' ? 2 : 1
   const ranks: Partial<Record<DetailedPosition, number>> = {
-    DL: 0, DR: 0, WBL: 0, WBR: 0, ML: 1, MR: 1, AML: 2, AMR: 2,
-    DM: 0, MC: 1, AMC: 2,
+    LB: 0, RB: 0, LMF: 1, RMF: 1, LWF: 2, RWF: 2,
+    DMF: 0, CMF: 1, AMF: 2,
   }
   // Adjacent roles are only a conservative estimate, not evidence of training.
   // Use original coarse values only, so estimates cannot cascade into other roles.
   const adjacent: Partial<Record<DetailedPosition, Partial<Record<Position, number>>>> = {
-    DC: { CM: 0.55, W: wing === 0 ? 0.5 : 0.3 },
-    DL: { CB: 0.55, CM: 0.35 }, DR: { CB: 0.55, CM: 0.35 },
-    WBL: { CB: 0.45, CM: 0.45 }, WBR: { CB: 0.45, CM: 0.45 },
-    ML: { CM: 0.5, ST: 0.35 }, MR: { CM: 0.5, ST: 0.35 },
-    AML: { CM: 0.5, ST: 0.6 }, AMR: { CM: 0.5, ST: 0.6 },
-    DM: { CB: 0.65, W: wing === 0 ? 0.5 : 0.3 },
-    MC: { CB: 0.4, W: 0.45, ST: 0.35 },
-    AMC: { W: wing === 2 ? 0.65 : 0.45, ST: 0.6 },
-    ST: { W: wing === 2 ? 0.6 : 0.35, CM: centre === 2 ? 0.55 : 0.4 },
+    CB: { CM: 0.55, W: wing === 0 ? 0.5 : 0.3 },
+    LB: { CB: 0.55, CM: 0.35 },
+    RB: { CB: 0.55, CM: 0.35 },
+    LMF: { CM: 0.5, ST: 0.35 },
+    RMF: { CM: 0.5, ST: 0.35 },
+    LWF: { CM: 0.5, ST: 0.6 },
+    RWF: { CM: 0.5, ST: 0.6 },
+    DMF: { CB: 0.65, W: wing === 0 ? 0.5 : 0.3 },
+    CMF: { CB: 0.4, W: 0.45, ST: 0.35 },
+    AMF: { W: wing === 2 ? 0.65 : 0.45, ST: 0.6 },
+    SS: { CM: centre === 2 ? 0.72 : 0.45, W: wing === 2 ? 0.65 : 0.35 },
+    CF: { W: wing === 2 ? 0.6 : 0.35, CM: centre === 2 ? 0.55 : 0.4 },
   }
   const outfield = source.positions.GK === 0
+  const existing = source.detailedPositions
+    ? (hasLegacyKeys(source.detailedPositions as Record<string, unknown>)
+        ? convertLegacyDetailedTable(source.detailedPositions as Record<string, unknown>, { positions: source.positions, style: source.style })
+        : source.detailedPositions)
+    : undefined
+
   return Object.fromEntries(DETAILED_POSITIONS.map(pos => {
     const coarse = source.positions[DETAILED_TO_POSITION[pos]]
     const rank = ranks[pos]
     let penalty = rank === undefined ? 0 : Math.abs(rank - (DETAILED_TO_POSITION[pos] === 'W' ? wing : centre)) * 10
+    if (pos === 'SS') {
+      penalty = style === 'st_false9' ? 0 : style === 'st_runner' ? 6 : 10
+    } else if (pos === 'CF' && style === 'st_false9') {
+      penalty = 4
+    }
     if (rank !== undefined && DETAILED_TO_POSITION[pos] === 'W') {
-      if ((pos.endsWith('L') && source.foot === 'R') || (pos.endsWith('R') && source.foot === 'L')) penalty += 7
+      if ((pos.startsWith('L') && source.foot === 'R') || (pos.startsWith('R') && source.foot === 'L')) penalty += 7
     }
     let inferred = Number.isFinite(coarse) ? Math.max(0, Math.min(100, coarse - penalty)) : 0
     if (outfield && pos !== 'GK' && coarse === 0) {
@@ -49,32 +219,57 @@ export function inferDetailedPositions(source: PositionSource): Record<DetailedP
         return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) * weight : 0
       })))
     }
-    return [pos, source.detailedPositions?.[pos] ?? inferred]
+    return [pos, existing?.[pos] ?? inferred]
   })) as Record<DetailedPosition, number>
 }
 
-/** Partial or independently differing groups are never rewritten. Uniform groups are
- * can also result from training, so only untouched builds are eligible. Missing
- * tables have no explicit values to lose. */
-function migrateTable(source: PositionSource, allowUniform: boolean): DetailedPositionTable {
+const LEGACY_COARSE_GROUPS: Record<Position, readonly string[]> = {
+  GK: ['GK'],
+  CB: ['DC'],
+  W: ['DL', 'DR', 'WBL', 'WBR', 'ML', 'MR', 'AML', 'AMR'],
+  CM: ['DM', 'MC', 'AMC'],
+  ST: ['ST'],
+}
+
+/** Partial or independently differing groups are never rewritten. Uniform groups
+ * can also result from training, so only untouched builds are eligible. */
+function migrateTable(source: PositionSource, allowUniform: boolean, legacyPrimary?: string): DetailedPositionTable {
   if (!source.detailedPositions) return inferDetailedPositions(source)
-  const result = { ...source.detailedPositions }
+  const raw = source.detailedPositions as Record<string, unknown>
+  const hasLegacy = hasLegacyKeys(raw)
+  const converted = hasLegacy
+    ? convertLegacyDetailedTable(raw, { positions: source.positions, style: source.style, legacyPrimary })
+    : { ...source.detailedPositions }
+
   if (allowUniform) {
     const inferred = inferDetailedPositions({ ...source, detailedPositions: undefined })
-    // Only a complete, exact copy of the coarse table safely identifies old
-    // generated zero groups; partial or independently specified zeros are real.
-    const copied = (Object.keys(POSITION_TO_DETAILED) as Position[]).every(coarse =>
-      POSITION_TO_DETAILED[coarse].every(pos => result[pos] === source.positions[coarse]))
-    if (copied) {
+    const copiedLegacy = hasLegacy && (Object.keys(LEGACY_COARSE_GROUPS) as Position[]).every(coarse =>
+      LEGACY_COARSE_GROUPS[coarse].every(pos => raw[pos] === source.positions[coarse]))
+    const copiedCurrent = !hasLegacy && (Object.keys(POSITION_TO_DETAILED) as Position[]).every(coarse =>
+      POSITION_TO_DETAILED[coarse].every(pos => converted[pos] === source.positions[coarse]))
+    if (copiedLegacy || copiedCurrent) {
       for (const coarse of ['CB', 'W', 'CM', 'ST'] as const) {
-        if (source.positions[coarse] === 0) for (const pos of POSITION_TO_DETAILED[coarse]) result[pos] = inferred[pos]
+        if (source.positions[coarse] === 0) {
+          for (const pos of POSITION_TO_DETAILED[coarse]) converted[pos] = inferred[pos]
+        }
+      }
+      for (const coarse of ['W', 'CM', 'ST'] as const) {
+        for (const pos of POSITION_TO_DETAILED[coarse]) converted[pos] = inferred[pos]
       }
     }
-    if (copied) {
-      for (const coarse of ['W', 'CM'] as const) {
-        for (const pos of POSITION_TO_DETAILED[coarse]) result[pos] = inferred[pos]
-      }
-    }
+  }
+
+  if (!hasLegacy) return converted
+
+  // 从旧版 FM 14 键迁移到实况 13 键时，补齐可能缺失的新实况键（例如 SS）
+  const inferred = inferDetailedPositions({ ...source, detailedPositions: converted })
+  const result: DetailedPositionTable = {}
+  for (const pos of DETAILED_POSITIONS) {
+    result[pos] = pos === 'GK'
+      ? clamp100(source.positions.GK)
+      : source.positions.GK > 0
+        ? 0
+        : (converted[pos] ?? inferred[pos])
   }
   return result
 }
@@ -85,19 +280,26 @@ function hasPositionTraining(history: Player['history']): boolean {
 
 export function migratePlayerPositions(player: Player, potentiallyTrained = false): boolean {
   let changed = false
-  if (!player.detailedPositionsVersion) {
-    player.detailedPositions = migrateTable(player, !potentiallyTrained && player.version === 0 && !player.equippedCardId && !hasPositionTraining(player.history))
-    player.detailedPositionsVersion = 1
+  const legacyPrimary = (player.positionProfile as { primary?: string } | undefined)?.primary
+  if (player.detailedPositionsVersion !== 2) {
+    const untouched = !player.detailedPositionsVersion && !potentiallyTrained && player.version === 0 && !player.equippedCardId && !hasPositionTraining(player.history)
+    player.detailedPositions = migrateTable(player, untouched, legacyPrimary)
+    player.detailedPositionsVersion = 2
     changed = true
   }
-  if (!player.baseDetailedPositionsVersion && player.basePositions) {
-    if (!player.baseDetailedPositions && !potentiallyTrained && !player.equippedCardId && player.version === 0 && !hasPositionTraining(player.history) && player.detailedPositions &&
+  if (player.baseDetailedPositionsVersion !== 2 && player.basePositions) {
+    const untouched = !player.baseDetailedPositionsVersion && !potentiallyTrained && player.version === 0 && !player.equippedCardId && !hasPositionTraining(player.history)
+    if (!player.baseDetailedPositions && untouched && player.detailedPositions &&
         (Object.keys(POSITION_TO_DETAILED) as Position[]).every(pos => player.positions[pos] === player.basePositions![pos])) {
       player.baseDetailedPositions = { ...player.detailedPositions }
     } else {
-      player.baseDetailedPositions = migrateTable({ positions: player.basePositions, detailedPositions: player.baseDetailedPositions, foot: player.foot, style: player.style }, !potentiallyTrained && !player.equippedCardId && player.version === 0 && !hasPositionTraining(player.history))
+      player.baseDetailedPositions = migrateTable(
+        { positions: player.basePositions, detailedPositions: player.baseDetailedPositions, foot: player.foot, style: player.style },
+        untouched,
+        legacyPrimary,
+      )
     }
-    player.baseDetailedPositionsVersion = 1
+    player.baseDetailedPositionsVersion = 2
     changed = true
   }
   return changed
@@ -132,17 +334,21 @@ export function migrateGamePositions(game: GameState, options?: { skipFrozenShar
       card.detailedPositionsVersion = player.detailedPositionsVersion
       changed = true
     }
-    // Migrate matching equipped copies together; never overwrite conflicting data.
-    if (DETAILED_POSITIONS.every(pos => player.detailedPositions?.[pos] === card.detailedPositions?.[pos]) &&
-        (Object.keys(POSITION_TO_DETAILED) as Position[]).every(pos => player.positions[pos] === card.positions[pos])) {
-      if (!player.detailedPositionsVersion && !card.detailedPositionsVersion) {
-        const detail = migrateTable(player, false)
+    const playerRaw = player.detailedPositions as Record<string, unknown> | undefined
+    const cardRaw = card.detailedPositions as Record<string, unknown> | undefined
+    const sameRaw = playerRaw && cardRaw
+      && Object.keys(playerRaw).length === Object.keys(cardRaw).length
+      && Object.keys(playerRaw).every(k => playerRaw[k] === cardRaw[k])
+    if (sameRaw && (Object.keys(POSITION_TO_DETAILED) as Position[]).every(pos => player.positions[pos] === card.positions[pos])) {
+      if (player.detailedPositionsVersion !== 2 && card.detailedPositionsVersion !== 2) {
+        const legacyPrimary = (player.positionProfile as { primary?: string } | undefined)?.primary
+        const detail = migrateTable(player, false, legacyPrimary)
         player.detailedPositions = { ...detail }
         card.detailedPositions = { ...detail }
-        player.detailedPositionsVersion = card.detailedPositionsVersion = 1
+        player.detailedPositionsVersion = card.detailedPositionsVersion = 2
         changed = true
-      } else if (!player.detailedPositionsVersion || !card.detailedPositionsVersion) {
-        player.detailedPositionsVersion = card.detailedPositionsVersion = 1
+      } else if (player.detailedPositionsVersion !== 2 || card.detailedPositionsVersion !== 2) {
+        player.detailedPositionsVersion = card.detailedPositionsVersion = 2
         changed = true
       }
     }
@@ -150,47 +356,105 @@ export function migrateGamePositions(game: GameState, options?: { skipFrozenShar
   const candidates = new Set([...Object.values(game.training ?? {}).map(session => session?.candidate), ...Object.values(game.candidates ?? {})])
   for (const player of players) if (player?.positions && migratePlayerPositions(player, candidates.has(player))) changed = true
   for (const card of game.cards ?? []) {
-    if (card.detailedPositionsVersion || !card.positions) continue
+    if (card.detailedPositionsVersion === 2 || !card.positions) continue
     const owner = players.find(player => player?.id === card.playerId)
-    card.detailedPositions = migrateTable({ positions: card.positions, detailedPositions: card.detailedPositions, foot: owner?.foot, style: owner?.style }, false)
-    card.detailedPositionsVersion = 1
+    const legacyPrimary = (owner?.positionProfile as { primary?: string } | undefined)?.primary
+    card.detailedPositions = migrateTable(
+      { positions: card.positions, detailedPositions: card.detailedPositions, foot: owner?.foot, style: owner?.style },
+      false,
+      legacyPrimary,
+    )
+    card.detailedPositionsVersion = 2
     changed = true
   }
   return changed
 }
 
-/** Formation IDs describe the tactical slot, not the player's preferred foot. */
-export function detailedPositionForSlot(slot: { id: string; position: Position; label: string }): DetailedPosition {
-  if (slot.position === 'GK' || slot.position === 'ST') return slot.position
-  if (slot.position === 'CB') return 'DC'
-  if (slot.position === 'CM') return slot.label.includes('后腰') ? 'DM' : slot.label.includes('前腰') ? 'AMC' : 'MC'
+export type SlotPositionLike = {
+  id: string
+  position: Position
+  label?: string
+  x?: number
+  y?: number
+}
+
+/**
+ * 阵型槽位对应的默认实况位置：
+ * 优先按球场坐标 (x, y) 所在分区直接判定；缺少坐标时按槽位 id / 标签兜底。
+ */
+export function detailedPositionForSlot(slot: SlotPositionLike): DetailedPosition {
+  if (slot.position === 'GK' || slot.id === 'gk') return 'GK'
+  if (typeof slot.x === 'number' && Number.isFinite(slot.x) && typeof slot.y === 'number' && Number.isFinite(slot.y)) {
+    return zoneAt(slot.x, slot.y)
+  }
+  if (slot.position === 'CB') return 'CB'
+  if (slot.position === 'ST') return slot.id.startsWith('ss') || slot.label?.includes('影锋') ? 'SS' : 'CF'
+  if (slot.position === 'CM') {
+    if (slot.id.startsWith('dm') || slot.label?.includes('后腰')) return 'DMF'
+    if (slot.id.startsWith('am') || slot.label?.includes('前腰')) return 'AMF'
+    return 'CMF'
+  }
   switch (slot.id) {
-    case 'lb': return 'DL'
-    case 'rb': return 'DR'
-    case 'lwb': return 'WBL'
-    case 'rwb': return 'WBR'
-    case 'lm': return 'ML'
-    case 'rm': return 'MR'
-    case 'lw': case 'wl': return 'AML'
-    case 'rw': case 'wr': return 'AMR'
-    default: return slot.id.endsWith('l') ? 'ML' : 'MR'
+    case 'lb': return 'LB'
+    case 'rb': return 'RB'
+    case 'lwb': return 'LB'
+    case 'rwb': return 'RB'
+    case 'lm': return 'LMF'
+    case 'rm': return 'RMF'
+    case 'lw': case 'wl': return 'LWF'
+    case 'rw': case 'wr': return 'RWF'
+    default: return slot.id.endsWith('l') ? 'LMF' : 'RMF'
   }
 }
-export function slotPositionValue(source: PositionSource, slot: { id: string; position: Position; label: string }): number {
-  return detailedPositionValue(source, detailedPositionForSlot(slot))
+
+/**
+ * 结合阵容自由摆位坐标 (`customPositions`) 与边界手动切换 (`slotPositions`) 解析槽位当前生效的实况位置。
+ */
+export function effectiveSlotPosition(
+  lineup: Pick<Lineup, 'customPositions' | 'slotPositions'> | undefined,
+  slot: SlotPositionLike,
+): DetailedPosition {
+  const isGk = slot.position === 'GK' || slot.id === 'gk'
+  if (isGk) return 'GK'
+  const custom = lineup?.customPositions?.[slot.id]
+  const x = custom && Number.isFinite(custom.x) ? custom.x : slot.x
+  const y = custom && Number.isFinite(custom.y) ? custom.y : slot.y
+  const override = normalizePitchPosition(lineup?.slotPositions?.[slot.id])
+  if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+    return resolveSpotPosition({ x, y }, override, false)
+  }
+  return override ?? detailedPositionForSlot(slot)
 }
+
+export function slotPositionValue(
+  source: PositionSource,
+  slot: SlotPositionLike,
+  lineup?: Pick<Lineup, 'customPositions' | 'slotPositions'>,
+): number {
+  const pos = lineup ? effectiveSlotPosition(lineup, slot) : detailedPositionForSlot(slot)
+  return detailedPositionValue(source, pos)
+}
+
 export function isDetailedPosition(value: unknown): value is DetailedPosition {
-  return typeof value === 'string' && DETAILED_POSITIONS.includes(value as DetailedPosition)
+  return isPitchPosition(value)
 }
-/** Missing values, including legacy snapshots without a table, use coarse values. */
+
+/** Missing values, including legacy snapshots without a table, use legacy conversion or coarse fallback. */
 export function detailedPositionValue(source: PositionSource, position: DetailedPosition): number {
   if (position === 'GK') {
-    const value = source.positions.GK
-    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
+    return clamp100(source.positions.GK)
   }
-  const value = source.detailedPositions?.[position] ?? source.positions[DETAILED_TO_POSITION[position]]
-  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
+  const raw = source.detailedPositions as Record<string, unknown> | undefined
+  const direct = rawNumber(raw, position)
+  if (direct !== undefined) return direct
+  if (hasLegacyKeys(raw)) {
+    const converted = convertLegacyDetailedTable(raw, { positions: source.positions, style: source.style })
+    const mapped = converted[position]
+    if (mapped !== undefined) return clamp100(mapped)
+  }
+  return clamp100(source.positions[DETAILED_TO_POSITION[position]])
 }
+
 export function readDetailedPositions(source: PositionSource): Record<DetailedPosition, number> {
   return Object.fromEntries(DETAILED_POSITIONS.map(position => [position, detailedPositionValue(source, position)])) as Record<DetailedPosition, number>
 }
@@ -201,10 +465,12 @@ export type MainDetailedPositionSource = Pick<Player, 'positions' | 'detailedPos
 
 /** Natural main position (not the deployed slot or the highest rating after training). */
 export function mainDetailedPosition(player: MainDetailedPositionSource): DetailedPosition | undefined {
-  const natural = player.positionProfile?.primary ?? player.primaryDetailedPosition
+  const natural = normalizePitchPosition(player.positionProfile?.primary ?? player.primaryDetailedPosition)
   if (natural) return natural
+  const table = player.detailedPositions ? readDetailedPositions(player) : undefined
+  if (!table) return undefined
   return DETAILED_POSITIONS.reduce<DetailedPosition | undefined>((best, pos) => {
-    const value = player.detailedPositions?.[pos] ?? 0
-    return value > (best ? player.detailedPositions?.[best] ?? 0 : 0) ? pos : best
+    const value = table[pos] ?? 0
+    return value > (best ? table[best] ?? 0 : 0) ? pos : best
   }, undefined)
 }

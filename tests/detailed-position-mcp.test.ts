@@ -14,12 +14,12 @@ describe('细分位置 MCP', () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     try {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
-      const request = { kind: 'activity', activityId: 'position', position: 'DL', detailed: true }
+      const request = { kind: 'activity', activityId: 'position', position: 'LB', detailed: true }
       const result = await client.callTool({ name: 'training_action', arguments: { playerId: 'p1', request } })
       expect(result.isError).toBeFalsy()
       const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
       expect(JSON.parse(String(init.body))).toMatchObject({ action: 'training_action', playerId: 'p1', request })
-      const legacy = { kind: 'position', position: 'ST', detailed: true }
+      const legacy = { kind: 'position', position: 'CB', detailed: true }
       const result2 = await client.callTool({ name: 'training_action', arguments: { playerId: 'p1', request: legacy } })
       expect(result2.isError).toBeFalsy()
       const [, init2] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]

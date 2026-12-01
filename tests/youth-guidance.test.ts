@@ -67,7 +67,7 @@ describe('青训指导兑换与成长', () => {
     member.endsAt = NOW + DAY_MS
     // 合成上限用于覆盖正常低潜力青年很难遇到的「培养方向全满」分支。
     member.ceiling = 650
-    expect(member.plan).toMatchObject({ position: 'DC', focus: 'balanced' })
+    expect(member.plan).toMatchObject({ position: 'CB', focus: 'balanced' })
     for (const key of ['tackling', 'heading', 'strength', 'defPos'] as const) {
       member.player.attrs[key] = member.player.baseAttrs[key] = attrLimit(key, false)
     }

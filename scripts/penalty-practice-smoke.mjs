@@ -178,30 +178,6 @@ try {
   await click('.penalty-lab .leave')
   await wait('!document.querySelector(".penalty-lab")')
   assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), false)
-  // The Free Kick Lab may be closed in the current season.
-  if (await evaluate(`!!document.querySelector('[data-action="freekick-training"]')`)) {
-    // Verify Free Kick Lab mobile frame scroll-lock as well
-    await click('[data-action="freekick-training"]')
-    await wait('!!document.querySelector(".freekick-lab canvas")')
-    assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), true)
-    assert.equal(await evaluate('getComputedStyle(document.querySelector(".freekick-lab")).overflow'), 'hidden')
-    const { fkX, fkY } = await evaluate(
-      '(()=>{const r=document.querySelector(".freekick-lab .ground").getBoundingClientRect();return {fkX:r.x+r.width/2,fkY:r.y+r.height/2}})()',
-    )
-    for (const [type, points] of [
-      ['touchStart', [{ x: fkX, y: fkY }]],
-      ['touchMove', [{ x: fkX + 50, y: fkY - 60 }]],
-      ['touchEnd', []],
-    ])
-      await send('Input.dispatchTouchEvent', { type, touchPoints: points })
-    assert.deepEqual(
-      await evaluate('({ winY: window.scrollY, dlgY: document.querySelector(".freekick-lab").scrollTop })'),
-      { winY: 0, dlgY: 0 },
-    )
-    await click('.freekick-lab .leave')
-    await wait('!document.querySelector(".penalty-lab")')
-    assert.equal(await evaluate('document.documentElement.classList.contains("pk-modal-lock")'), false)
-  }
   await click('[data-action="penalty-training"]')
   await wait('!!document.querySelector(".penalty-lab canvas")')
   // Verify enlarged desktop layout dimensions (1440x900 PC viewport)

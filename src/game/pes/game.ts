@@ -6,9 +6,9 @@
  * 物理比赛（pes2d）负责球员怎么跑、球怎么飞；每个接触点的成败由现有引擎的概率模型按真实属性裁决（`PesSettlement`）。
  * 新淘汰赛在 90 分钟战平时续踢加时；点球动画只表现结算内核决定的每脚结果。
  */
-import { ROLES } from '../data/roles.ts'
+import { ROLES, isRoleValidForPitchPosition } from '../data/roles.ts'
 import { effectivePlayerFamiliarity, isHighIntensityTactics } from '../age-profile.ts'
-import { MAX_SUBS, customSpotFor } from '../squad.ts'
+import { MAX_SUBS, customPitchPositionFor, customSpotFor } from '../squad.ts'
 import { MATCH_MENTALITY_LABELS, MATCH_TACTICS, executeTeamAutoSubs, validateLiveAutoSubPlan } from '../match/management.ts'
 import { evaluateAICoachTactics, executeAICoachSubs } from '../ai-tactics.ts'
 import { inBox, progressOf, wideZone } from '../match/pitch.ts'
@@ -172,11 +172,14 @@ function refreshPlayerFamiliarities(match: PesMatch, settlement: PesSettlement):
 
 function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRatings, simV2: boolean): PesTeamInit {
   const custom: Record<string, { x: number; y: number }> = {}
+  const slotPositions: Partial<Record<string, import('../types.ts').PitchPosition>> = {}
   for (const starter of input.starters) {
     const spot = customSpotFor(starter.player)
     if (spot) custom[starter.slotId] = spot
+    const posOverride = customPitchPositionFor(starter.player)
+    if (posOverride) slotPositions[starter.slotId] = posOverride
   }
-  const rows = formationRows(input.formationId, custom)
+  const rows = formationRows(input.formationId, custom, Object.keys(slotPositions).length ? slotPositions : undefined)
   return {
     tactics: tacticsOf(team.tactics, team.instructions),
     players: rows.map((row) => {
@@ -193,6 +196,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
         stamina: player.stamina / Math.max(1, player.maxStamina),
         ref: player.id,
         familiarity: playerFamiliarityForTeam(team, input, player, simV2),
+        ...(player.actionPreferences ? { prefs: { ...player.actionPreferences } } : {}),
       }
     }),
   }
@@ -503,13 +507,17 @@ export class PesGame {
     const inPlayer = team.bench.find((player) => player.id === inId && !player.cameOff && !player.onPitch)
     if (!inPlayer) return { ok: false, error: '替补球员不可用' }
     const out = team.players[outIndex]
-    if (ROLES[out.role].position !== out.position) return { ok: false, error: '职责与位置不匹配' }
+    const outRoleValid = out.detailedPosition
+      ? isRoleValidForPitchPosition(out.role, out.detailedPosition, out.position)
+      : ROLES[out.role]?.position === out.position
+    if (!outRoleValid) return { ok: false, error: '职责与位置不匹配' }
     const incoming: MatchPlayerState = {
       ...inPlayer,
       role: out.role,
       slotId: out.slotId,
       position: out.position,
       detailedPosition: out.detailedPosition,
+      ...(out.actionPreferences ? { actionPreferences: { ...out.actionPreferences } } : {}),
       x: out.x,
       y: out.y,
       stamina: inPlayer.stamina,
@@ -761,9 +769,11 @@ export class PesGame {
               resolved.targetFormation.customPositions,
               resolved.targetFormation.slotRoles,
               resolved.targetFormation.preferredPlayers,
+              resolved.targetFormation.slotPositions,
             )
             const byId = new Map(currentOnPitch.map((p) => [p.id, p]))
-            const physUpdates: { pid: number; role: string; nx: number; ny: number; line: number }[] = []
+            const targetPrefs = resolved.targetFormation.slotPreferences
+            const physUpdates: { pid: number; role: string; nx: number; ny: number; line: number; prefs?: import('../types.ts').SlotActionPreferences | null }[] = []
             for (const a of assignments) {
               const mp = byId.get(a.playerId)
               if (!mp) continue
@@ -771,9 +781,12 @@ export class PesGame {
               mp.position = a.position
               mp.detailedPosition = a.detailedPosition
               mp.role = a.role
+              const slotPref = targetPrefs?.[a.slotId]
+              if (slotPref) mp.actionPreferences = { ...slotPref }
+              else delete mp.actionPreferences
               const pid = this.settlement.pidFor(mp.id)
               if (pid >= 0) {
-                physUpdates.push({ pid, role: a.pesRole, nx: a.nx, ny: a.ny, line: a.line })
+                physUpdates.push({ pid, role: a.pesRole, nx: a.nx, ny: a.ny, line: a.line, prefs: slotPref ? { ...slotPref } : null })
               }
             }
             team.formationId = resolved.targetFormation.formationId

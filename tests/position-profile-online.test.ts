@@ -36,8 +36,10 @@ it('migrates legacy live profiles on restart, protects authoritative roles/cards
   const attrs = structuredClone(player.attrs)
   const coarse = { ...player.positions }
   delete player.positionProfile
-  player.detailedPositions = { DL: 10, DR: 10, WBL: 10, WBR: 10, ML: 85, MR: 85, AML: 96, AMR: 97 }
+  player.detailedPositions = { DL: 10, DR: 10, WBL: 10, WBR: 10, ML: 85, MR: 85, AML: 96, AMR: 97 } as any
   player.baseDetailedPositions = { ...player.detailedPositions }
+  player.detailedPositionsVersion = 1
+  player.baseDetailedPositionsVersion = 1
   const oldRevision = account.revision
   const oldGame = structuredClone(account.game)
   delete account.game.world!.positionGenerationVersion
@@ -49,6 +51,8 @@ it('migrates legacy live profiles on restart, protects authoritative roles/cards
     delete p.positionProfile
     p.detailedPositions = { ...player.detailedPositions }
     p.baseDetailedPositions = { ...player.baseDetailedPositions }
+    p.detailedPositionsVersion = 1
+    p.baseDetailedPositionsVersion = 1
   }
   writeStoredWorld(dir, shared)
   running = await start()
@@ -60,17 +64,17 @@ it('migrates legacy live profiles on restart, protects authoritative roles/cards
   expect(fixed.positions).toEqual(coarse)
   const primary = fixed.positionProfile!.primary
   expect(readDetailedPositions(fixed)[primary]).toBeGreaterThanOrEqual(90)
-  expect(readDetailedPositions(fixed).AMR).toBeGreaterThanOrEqual(97)
+  expect(readDetailedPositions(fixed).RWF).toBeGreaterThanOrEqual(97)
   expect(state.game.world!.positionGenerationVersion).toBeUndefined()
   const profile = structuredClone(fixed.positionProfile)
-  fixed.positionProfile = { version: 1, primary: 'ST', floors: { ST: 100 } }
-  fixed.baseDetailedPositions!.AMC = 99 // legitimate position training must survive metadata restoration
+  fixed.positionProfile = { version: 2, primary: 'CF', floors: { CF: 100 } }
+  fixed.baseDetailedPositions!.AMF = 99 // legitimate position training must survive metadata restoration
   state.game.world!.positionGenerationVersion = 1
   expect((await save(state.game, state.revision)).status).toBe(200)
   state = await get()
   const canonical = state.game.roster.find(p => p.id === id)!
   expect(canonical.positionProfile).toEqual(profile)
-  expect(canonical.baseDetailedPositions!.AMC).toBe(99)
+  expect(canonical.baseDetailedPositions!.AMF).toBe(99)
   expect(state.game.world!.positionGenerationVersion).toBeUndefined()
   const stableRevision = state.revision
   await running.app.shutdown(); apps.pop()

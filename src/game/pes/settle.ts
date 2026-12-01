@@ -134,6 +134,7 @@ export function createGameState(init: PesSettlementInit): MatchState {
     for (const player of [...team.players, ...team.bench]) {
       // 存档要能 JSON 往返：世界里个别球员的号码是 NaN，换成 0（= 未知）
       if (!Number.isFinite(player.number)) player.number = 0
+      if (!Number.isFinite(player.stats.number)) player.stats.number = 0
       for (const skillId of player.skills) {
         state.skillStats.push({ skillId, playerId: player.id, side: player.side, name: player.name, conditions: 0, applied: 0 })
       }

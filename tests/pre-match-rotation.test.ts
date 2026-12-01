@@ -82,9 +82,9 @@ describe('赛前体能轮换', () => {
     const out = f.lineup.starters.find(s => s.slotId === 'lb')!
     f.byId(out.playerId).condition = 20
     const wrong = f.makeBench(0, 'W', 100, 100)
-    wrong.detailedPositions = { DL: 0, DR: 100 }
+    wrong.detailedPositions = { LB: 0, RB: 100 }
     const correct = f.makeBench(1, 'W', 80, 85)
-    correct.detailedPositions = { DL: 85, DR: 0 }
+    correct.detailedPositions = { LB: 85, RB: 0 }
     expect(rotatePreMatch(f.roster, f.lineup, f.plan).changes[0]?.inId).toBe(correct.id)
   })
 

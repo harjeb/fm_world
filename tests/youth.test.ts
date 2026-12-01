@@ -33,7 +33,7 @@ describe('青训生成与招募', () => {
     expect(ensureYouth(game, NOW + DAY_MS)).toBe(false)
     expect(game.youth).toEqual(original)
     expect(game.youth!.members).toHaveLength(6)
-    expect(game.youth!.members.map(m => m.plan.position)).toEqual(['GK', 'DC', 'DL', 'MC', 'AMR', 'ST'])
+    expect(game.youth!.members.map(m => m.plan.position)).toEqual(['GK', 'CB', 'LB', 'CMF', 'RWF', 'CF'])
     for (const member of game.youth!.members) {
       const p = member.player
       expect(p.age).toBeGreaterThanOrEqual(14)
@@ -81,11 +81,11 @@ describe('青训生成与招募', () => {
     const game = fixture(), other = fixture()
     expect(game.youth).toEqual(other.youth)
     const coins = game.economy!.balance
-    expect(applyYouthAction(game, { action: 'recruit_position', position: 'DM' }, NOW).ok).toBe(true)
+    expect(applyYouthAction(game, { action: 'recruit_position', position: 'DMF' }, NOW).ok).toBe(true)
     settleYouth(game, NOW + YOUTH_WEEK_MS)
     const batch = structuredClone(game.youth!.intake.candidates)
     expect(batch).toHaveLength(5)
-    expect(batch[0].plan.position).toBe('DM')
+    expect(batch[0].plan.position).toBe('DMF')
     settleYouth(game, NOW + YOUTH_WEEK_MS)
     expect(game.youth!.intake.candidates).toEqual(batch)
     expect(applyYouthAction(game, { action: 'sign', playerId: batch[0].player.id }, NOW + YOUTH_WEEK_MS).ok).toBe(true)
@@ -192,7 +192,7 @@ describe('青训生成与招募', () => {
   })
 
   it('联机账号下期招募一次性发放服务器宕机 5★ 补偿（17岁、初始CA 230/4★、上限CA 268/5★、按「下期重点」给位置，一周满潜且不重复）', () => {
-    for (const focusPos of ['AMC', 'GK', 'ST'] as const) {
+    for (const focusPos of ['AMF', 'GK', 'CF'] as const) {
       const game = fixture()
       game.shared = true
       game.economy!.academy = 1
@@ -273,21 +273,21 @@ describe('每日成长、设施、方案与比赛', () => {
   it('位置＋能力决定属性方向，禁止外场门将互转，不重分配已获得属性', () => {
     const game = fixture(), member = game.youth!.members[5]
     expect(validYouthPlan(member.player, { position: 'GK', focus: 'saves' })).toBe(false)
-    expect(validYouthPlan(member.player, { position: 'ST', focus: 'saves' })).toBe(false)
-    expect(validYouthPlan(member.player, { position: 'MC', focus: 'passing' })).toBe(true)
+    expect(validYouthPlan(member.player, { position: 'CF', focus: 'saves' })).toBe(false)
+    expect(validYouthPlan(member.player, { position: 'CMF', focus: 'passing' })).toBe(true)
     const before = structuredClone(member.player.baseAttrs)
-    growYouthAttributes(member.player, { position: 'ST', focus: 'passing' }, 1.5, member.ceiling)
+    growYouthAttributes(member.player, { position: 'CF', focus: 'passing' }, 1.5, member.ceiling)
     expect(member.player.baseAttrs.passing).toBeGreaterThan(before.passing)
     expect(member.player.baseAttrs.shooting).toBeGreaterThan(before.shooting)
     expect(member.player.baseAttrs.tackling).toBe(before.tackling)
     expect(youthCA(member.player)).toBeCloseTo(member.initialCa + 1.5, 7)
     const other = fixture()
-    expect(applyYouthAction(game, { action: 'plan', playerId: member.player.id, plan: { position: 'MC', focus: 'passing' } }, NOW + DAY_MS / 2).ok).toBe(true)
+    expect(applyYouthAction(game, { action: 'plan', playerId: member.player.id, plan: { position: 'CMF', focus: 'passing' } }, NOW + DAY_MS / 2).ok).toBe(true)
     settleYouth(game, NOW + DAY_MS)
-    expect(member.growth[0].plan).toEqual({ position: 'ST', focus: 'balanced' })
+    expect(member.growth[0].plan).toEqual({ position: 'CF', focus: 'balanced' })
     settleYouth(game, NOW + DAY_MS * 2)
-    expect(member.growth[1].plan).toEqual({ position: 'MC', focus: 'passing' })
-    expect(other.youth!.members[5].plan.position).toBe('ST')
+    expect(member.growth[1].plan).toEqual({ position: 'CMF', focus: 'passing' })
+    expect(other.youth!.members[5].plan.position).toBe('CF')
   })
   it('设施仅影响后续周期，不重算过去；固定随机数下概率提高不会降低成长', () => {
     const game = fixture(), other = fixture()

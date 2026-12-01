@@ -1,4 +1,5 @@
-import type { AITeam, AttrKey, FormationId, MatchMentality, MatchRecord, MatchMode, Player, Position, SkillId, Tactics, TraitId, TrainingLogEntry } from '../game/types.ts'
+import type { AITeam, AttrKey, DetailedPosition, FormationId, MatchMentality, MatchRecord, MatchMode, Player, Position, PositionLine, SkillId, Tactics, TraitId, TrainingLogEntry } from '../game/types.ts'
+import { POSITION_LINE_OF } from '../game/pitch-zones.ts'
 import { deriveAITacticalProfile } from '../game/ai-tactics.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
 import { SEASON_CUP_NAMES, type SeasonCupId } from '../game/season-cups.ts'
@@ -138,6 +139,14 @@ export function positionLabel(pos: Position): string {
 
 export function positionClass(pos: Position): string {
   return `pos-${pos.toLowerCase()}`
+}
+
+export function positionLineClass(line: PositionLine): string {
+  return `pos-line-${line.toLowerCase()}`
+}
+
+export function pitchPositionClass(pos: DetailedPosition): string {
+  return positionLineClass(POSITION_LINE_OF[pos])
 }
 
 export function playerCA(player: Pick<Player, 'attrs' | 'positions'>): number {

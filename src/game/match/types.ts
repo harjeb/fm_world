@@ -22,6 +22,7 @@ import type {
   RouteId,
   ScheduledMatchShout,
   SkillId,
+  SlotActionPreferences,
   Tactics,
   TraitId,
 } from '../types.ts'
@@ -47,6 +48,7 @@ export type MatchPlayerState = {
   positions: Record<Position, number>
   detailedPositions?: DetailedPositionTable
   detailedPosition?: DetailedPosition
+  actionPreferences?: SlotActionPreferences
   skills: SkillId[]
   skillTiers?: Partial<Record<SkillId, 'silver' | 'gold' | 'rainbow'>>
   traitId: TraitId
@@ -104,6 +106,8 @@ export type MatchTeamState = {
   /** 赛前主战术基线（供规则解除时完整恢复阵型、自由摆位、职责与偏好球员）。 */
   baseFormationId?: FormationId
   baseCustomPositions?: Record<string, { x: number; y: number }>
+  baseSlotPositions?: Partial<Record<string, DetailedPosition>>
+  baseSlotPreferences?: Partial<Record<string, SlotActionPreferences>>
   baseSlotRoles?: Record<string, RoleId>
   basePreferredPlayers?: Record<string, string>
   baseMentality?: MatchMentality

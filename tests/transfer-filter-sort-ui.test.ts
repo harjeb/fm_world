@@ -34,6 +34,11 @@ function makePlayer(template: Player, id: string, name: string, pos: Position, a
   const p = structuredClone(template)
   delete p.starKey
   delete p.equippedCardId
+  delete p.detailedPositions
+  delete p.baseDetailedPositions
+  delete p.detailedPositionsVersion
+  delete p.baseDetailedPositionsVersion
+  delete p.positionProfile
   p.id = p.seedId = id
   p.name = name
   p.enName = id
@@ -97,7 +102,7 @@ describe('转会市场位置筛选与 CA 等排序', () => {
     // 默认按原始 CA 降序，而不是固定目录顺序
     const defaultHtml = renderTransfer()
     expect(defaultHtml).toContain('id="club-sort"')
-    expect(defaultHtml).toContain('data-club-pos="ST"')
+    expect(defaultHtml).toContain('data-club-pos="FW"')
     expect(defaultHtml).toContain('data-club-sort="ca"')
     expect(rowOrder(defaultHtml)).toEqual(['p-cb-top', 'p-st-high', 'p-st-mid', 'p-gk-low'])
 
@@ -111,49 +116,54 @@ describe('转会市场位置筛选与 CA 等排序', () => {
     ui.clubSortDir = 1
     expect(rowOrder(renderTransfer())).toEqual(['p-st-mid', 'p-cb-top', 'p-st-high', 'p-gk-low'])
 
-    // 位置筛选 ST + CA 降序
-    ui.clubPos = 'ST'
+    // 位置筛选 FW + CA 降序
+    ui.clubPos = 'FW'
     ui.clubSort = 'ca'
     ui.clubSortDir = -1
     expect(rowOrder(renderTransfer())).toEqual(['p-st-high', 'p-st-mid'])
   })
 
-  it('按主位置分开筛选边后卫、翼卫和边锋，不因历史熟练度重叠', () => {
+  it('按实况 4 条线与 13 个细分位置两级筛选后卫、中场、边锋与影锋', () => {
     const template = game.roster.find(p => p.positions.GK === 0)!
     const fb = makePlayer(template, 'fb', '边后卫', 'W', 860, 23)
-    fb.positionProfile = { version: 1, primary: 'DR', floors: { DR: 92 } }
-    fb.detailedPositions = { DR: 92, WBR: 83, AMR: 97 }
-    const wb = makePlayer(template, 'wb', '翼卫', 'W', 860, 23)
-    wb.positionProfile = { version: 1, primary: 'WBL', floors: { WBL: 94 } }
-    wb.detailedPositions = { WBL: 94, DL: 85 }
-    const winger = makePlayer(template, 'wg', '边锋', 'W', 860, 23)
-    winger.positionProfile = { version: 1, primary: 'AML', floors: { AML: 95 } }
-    winger.detailedPositions = { AML: 95, DL: 92 }
-    const old = makePlayer(template, 'old', '旧边路', 'W', 860, 23)
-    delete old.positionProfile
-    delete old.detailedPositions
-    marketState.pool = [fb, wb, winger, old]
+    fb.positionProfile = { version: 2, primary: 'RB', floors: { RB: 92 } }
+    fb.detailedPositions = { RB: 92, RMF: 75, LB: 50, CB: 40, DMF: 30, CMF: 30, AMF: 20, LMF: 20, LWF: 20, RWF: 40, SS: 10, CF: 10, GK: 0 }
+    const wm = makePlayer(template, 'wm', '左前卫', 'W', 860, 23)
+    wm.positionProfile = { version: 2, primary: 'LMF', floors: { LMF: 94 } }
+    wm.detailedPositions = { LMF: 94, LB: 72, LWF: 75, RB: 20, CB: 20, DMF: 30, CMF: 40, AMF: 40, RMF: 30, RWF: 30, SS: 30, CF: 20, GK: 0 }
+    const winger = makePlayer(template, 'wg', '左边锋', 'W', 860, 23)
+    winger.positionProfile = { version: 2, primary: 'LWF', floors: { LWF: 95 } }
+    winger.detailedPositions = { LWF: 95, LMF: 70, SS: 75, LB: 40, RB: 20, CB: 10, DMF: 10, CMF: 20, AMF: 50, RMF: 20, RWF: 50, CF: 60, GK: 0 }
+    const shadow = makePlayer(template, 'ss', '影锋', 'ST', 860, 23)
+    shadow.positionProfile = { version: 2, primary: 'SS', floors: { SS: 93 } }
+    shadow.detailedPositions = { SS: 93, CF: 78, AMF: 76, LWF: 60, RWF: 60, CMF: 50, DMF: 20, LMF: 30, RMF: 30, LB: 10, CB: 10, RB: 10, GK: 0 }
+    marketState.pool = [fb, wm, winger, shadow]
     onlineState.status = 'online'
 
-    ui.clubPos = 'FB'
+    ui.clubPos = 'DF'
     const defenders = renderTransfer()
-    expect(defenders).toContain('边后卫（主）')
-    expect(defenders).toContain('翼卫（主）')
+    expect(defenders).toContain('全部后卫')
+    expect(defenders).toContain('RB 右后卫')
     expect(rowOrder(defenders)).toEqual(['fb'])
-    expect(defenders).toContain('title="DR">右后卫')
-    ui.clubPos = 'WB'
-    const wingbacks = renderTransfer()
-    expect(rowOrder(wingbacks)).toEqual(['wb'])
-    expect(wingbacks).toContain('title="WBL">左翼卫')
-    ui.clubPos = 'WG'
+    expect(defenders).toContain('右后卫（RB）')
+
+    ui.clubPos = 'LMF'
+    const wideMid = renderTransfer()
+    expect(rowOrder(wideMid)).toEqual(['wm'])
+    expect(wideMid).toContain('左前卫（LMF）')
+
+    ui.clubPos = 'FW'
     const forwards = renderTransfer()
-    expect(rowOrder(forwards)).toEqual(['wg'])
-    expect(forwards).toContain('title="AML">左边锋')
-    ui.clubPos = 'W'
-    expect(rowOrder(renderTransfer())).toHaveLength(4)
+    expect(forwards).toContain('SS 影锋')
+    expect(rowOrder(forwards)).toEqual(['ss', 'wg'])
+
+    ui.clubPos = 'SS'
+    expect(rowOrder(renderTransfer())).toEqual(['ss'])
+
+    ui.clubPos = 'ALL'
     ui.clubSort = 'pos'
     ui.clubSortDir = 1
-    expect(rowOrder(renderTransfer())).toEqual(['fb', 'wb', 'wg', 'old'])
+    expect(rowOrder(renderTransfer())).toEqual(['fb', 'wm', 'wg', 'ss'])
   })
 
   it('从 AI 球队买人支持 CA / 要价 / 年龄排序、仅看可谈筛选与位置过滤', () => {
@@ -215,8 +225,8 @@ describe('转会市场位置筛选与 CA 等排序', () => {
     ui.aiBuyOnlyAvailable = true
     expect(rowOrder(renderTransfer())).toEqual(['ai-high', 'ai-low'])
 
-    // 叠加位置过滤 ST
-    ui.aiBuyPos = 'ST'
+    // 叠加位置过滤 FW
+    ui.aiBuyPos = 'FW'
     expect(rowOrder(renderTransfer())).toEqual(['ai-low'])
   })
 
@@ -232,7 +242,7 @@ describe('转会市场位置筛选与 CA 等排序', () => {
 
     expect(rowOrder(renderTransfer())).toEqual(['sell-st-high', 'sell-gk', 'sell-st-low'])
 
-    ui.sellPos = 'ST'
+    ui.sellPos = 'FW'
     ui.sellSort = 'ca'
     ui.sellSortDir = 1
     expect(rowOrder(renderTransfer())).toEqual(['sell-st-low', 'sell-st-high'])

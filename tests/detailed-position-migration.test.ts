@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { inferDetailedPositions, migrateGamePositions, detailedPositionValue } from '../src/game/detailed-positions.ts'
+import { inferDetailedPositions, migrateGamePositions, detailedPositionValue, POSITION_TO_DETAILED, readDetailedPositions } from '../src/game/detailed-positions.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { baseBuild } from '../src/game/cards.ts'
-import { POSITION_TO_DETAILED, readDetailedPositions } from '../src/game/detailed-positions.ts'
 import { toMatchPlayer } from '../src/game/match/team.ts'
 import { MatchRatings } from '../src/game/match/ratings.ts'
 import { createTrainingSession, performTrainingAction } from '../src/game/training.ts'
@@ -38,9 +37,9 @@ describe('detailed position migration', () => {
     delete player.detailedPositionsVersion
     delete player.baseDetailedPositionsVersion
     migrateGamePositions(game)
-    expect(player.detailedPositions!.DC).toBe(95)
-    expect(player.detailedPositions!.DM).toBeGreaterThan(0)
-    expect(player.detailedPositions!.DL).toBeGreaterThan(0)
+    expect(player.detailedPositions!.CB).toBe(95)
+    expect(player.detailedPositions!.DMF).toBeGreaterThan(0)
+    expect(player.detailedPositions!.LB).toBeGreaterThan(0)
     expect(player.baseDetailedPositions).toEqual(player.detailedPositions)
     expect(migrateGamePositions(game)).toBe(false)
     player.detailedPositions = { ...copy }
@@ -78,11 +77,11 @@ describe('detailed position migration', () => {
     const source = { positions: { GK: 0, CB: 40, W: 92.5, CM: 85, ST: 30 }, foot: 'L' as const, style: 'fb_attacking' as const }
     const result = inferDetailedPositions(source)
     expect(result).toEqual(inferDetailedPositions(source))
-    expect(result.DL).toBe(92.5)
-    expect(result.DR).toBeLessThan(result.DL)
-    expect(result.AML).toBeLessThan(result.DL)
-    expect(result.MC).toBe(85)
-    expect(result.DM).toBeLessThan(result.MC)
+    expect(result.LB).toBe(92.5)
+    expect(result.RB).toBeLessThan(result.LB)
+    expect(result.LWF).toBeLessThan(result.LB)
+    expect(result.CMF).toBe(85)
+    expect(result.DMF).toBeLessThan(result.CMF)
   })
   it('restores legacy match position coefficients without inferring from style', () => {
     const player = createInitialGame(51).roster.find(p => !p.positions.GK)!
@@ -90,13 +89,13 @@ describe('detailed position migration', () => {
     player.style = 'w_dribbler'
     delete player.detailedPositions
     const matchPlayer = toMatchPlayer(player, 'home', 'w_winger', 'lb', 'W')
-    matchPlayer.detailedPosition = 'DL'
+    matchPlayer.detailedPosition = 'LB'
     const ratings = new MatchRatings(() => ({ seed: 1, step: 0, clock: 0, score: { home: 0, away: 0 }, teams: [] } as never), () => 90)
     const legacy = ratings.eff(matchPlayer, 'passing')
     matchPlayer.detailedPosition = undefined
     expect(ratings.eff(matchPlayer, 'passing')).toBe(legacy)
-    matchPlayer.detailedPosition = 'DL'
-    matchPlayer.detailedPositions = { DL: 0 }
+    matchPlayer.detailedPosition = 'LB'
+    matchPlayer.detailedPositions = { LB: 0 }
     expect(ratings.eff(matchPlayer, 'passing')).toBeLessThan(legacy)
   })
   it('materializes legacy coarse values before coarse position training', () => {
@@ -108,9 +107,9 @@ describe('detailed position migration', () => {
     delete session.candidate.detailedPositions
     session.candidate.positions.W = 10
     expect(performTrainingAction(session, { kind: 'position', position: 'W' }, undefined, 0, { silent: true }).ok).toBe(true)
-    expect(session.candidate.detailedPositionsVersion).toBe(1)
-    expect(session.candidate.detailedPositions!.DL).toBe(session.candidate.positions.W)
-    expect(session.candidate.detailedPositions!.DR).toBe(session.candidate.positions.W)
+    expect(session.candidate.detailedPositionsVersion).toBe(2)
+    expect(session.candidate.detailedPositions!.LB).toBe(session.candidate.positions.W)
+    expect(session.candidate.detailedPositions!.RB).toBe(session.candidate.positions.W)
   })
   it('infers a missing base table independently when coarse builds differ', () => {
     const game = createInitialGame(51)
@@ -143,7 +142,7 @@ describe('detailed position migration', () => {
     p.basePositions = { ...p.positions }
     p.foot = 'L'
     p.detailedPositions = Object.fromEntries(Object.entries(POSITION_TO_DETAILED).flatMap(([coarse, group]) => group.map(pos => [pos, p.positions[coarse as keyof typeof p.positions]])))
-    p.detailedPositions.DM = 0
+    p.detailedPositions.DMF = 0
     p.baseDetailedPositions = { ...p.detailedPositions }
     delete p.detailedPositionsVersion
     delete p.baseDetailedPositionsVersion
@@ -151,8 +150,8 @@ describe('detailed position migration', () => {
     expect(migrateGamePositions(game)).toBe(true)
     expect(Math.max(...POSITION_TO_DETAILED.W.map(pos => p.detailedPositions![pos]!))).toBe(90)
     expect(POSITION_TO_DETAILED.W.every(pos => p.detailedPositions![pos] === 90)).toBe(true)
-    expect(p.detailedPositions.DM).toBe(0)
-    expect(p.detailedPositions.MC).toBe(80)
+    expect(p.detailedPositions.DMF).toBe(0)
+    expect(p.detailedPositions.CMF).toBe(80)
     expect(p.positions).toEqual(before)
     expect(p.baseDetailedPositions).toEqual(p.detailedPositions)
     const saved = structuredClone(p.detailedPositions)
@@ -175,8 +174,8 @@ describe('detailed position migration', () => {
     migrateGamePositions(game)
     expect(player.detailedPositions).toEqual(table)
     expect(game.cards[0].detailedPositions).toEqual(table)
-    expect(player.detailedPositionsVersion).toBe(1)
-    expect(game.cards[0].detailedPositionsVersion).toBe(1)
+    expect(player.detailedPositionsVersion).toBe(2)
+    expect(game.cards[0].detailedPositionsVersion).toBe(2)
     expect(migrateGamePositions(game)).toBe(false)
   })
   it('migrates players, cards and candidates idempotently without touching snapshots or explicit zeros', () => {
@@ -187,17 +186,17 @@ describe('detailed position migration', () => {
     delete player.baseDetailedPositions
     delete player.baseDetailedPositionsVersion
     const candidate = structuredClone(player)
-    candidate.detailedPositions = { DL: 0 }
+    candidate.detailedPositions = { LB: 0 }
     game.candidates[player.id] = candidate
-    game.cards = [{ id: 'x', playerId: player.id, playerName: player.name, serial: 1, version: 1, routeId: null, createdAt: 0, attrs: player.attrs, positions: player.positions, personality: player.personality, skills: [], detailedPositions: { DL: 0 } }]
+    game.cards = [{ id: 'x', playerId: player.id, playerName: player.name, serial: 1, version: 1, routeId: null, createdAt: 0, attrs: player.attrs, positions: player.positions, personality: player.personality, skills: [], detailedPositions: { LB: 0 } }]
     const snapshot = { marker: { positions: { W: 99 } } }
     game.activeMatch = snapshot as never
     expect(migrateGamePositions(game)).toBe(true)
     expect(player.detailedPositions).toBeDefined()
     expect(player.baseDetailedPositions).toEqual(player.detailedPositions)
-    expect(candidate.detailedPositions).toEqual({ DL: 0 })
-    expect(game.cards[0].detailedPositions).toEqual({ DL: 0 })
-    expect(detailedPositionValue(candidate, 'DL')).toBe(0)
+    expect(candidate.detailedPositions).toEqual({ LB: 0 })
+    expect(game.cards[0].detailedPositions).toEqual({ LB: 0 })
+    expect(detailedPositionValue(candidate, 'LB')).toBe(0)
     expect(game.activeMatch).toEqual(snapshot)
     expect(migrateGamePositions(game)).toBe(false)
     expect(baseBuild(player).detailedPositions).toEqual(player.baseDetailedPositions)

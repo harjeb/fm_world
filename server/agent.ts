@@ -20,7 +20,8 @@ import {
 } from '../src/game/board.ts'
 import { worldWageBill } from '../src/game/world.ts'
 import { previewContractRenewal } from '../src/game/wages.ts'
-import { detailedPositionForSlot, isDetailedPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
+import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
+import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
 import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visibleScoutReports, type ScoutReport, type ScoutSource, type ScoutTarget, type VisibleScoutReport } from '../src/game/scouting.ts'
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
@@ -56,10 +57,10 @@ import { caOf } from '../src/game/ca.ts'
 import { displayCA, displayAttr, displayGain, initialDisplayCA } from '../src/game/rating.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
 import { FORMATIONS, FORMATION_LIST, isLegacyFormation } from '../src/game/data/formations.ts'
-import { ROLES, ROLES_BY_POSITION } from '../src/game/data/roles.ts'
+import { ROLES, ROLES_BY_POSITION, defaultRoleForPitchPosition, isRoleValidForPitchPosition } from '../src/game/data/roles.ts'
 import { bookKey, bookLearnChance, bookName, bookRequirementText, eventForSession, trainingSkillChance } from '../src/game/legend-learning.ts'
 import { branchProbability, eventChance, trainingActionsTotal, trainingMaxBooks, eventGrowthScale, trainingQualityChances, TRAINING_ACTION_INFO, TRAINING_POINT_TIERS } from '../src/game/training.ts'
-import { computeLineupFamiliarity, lineupSlots, setSlotPosition, validateLineup } from '../src/game/squad.ts'
+import { computeLineupFamiliarity, lineupSlots, setSlotPitchPosition, setSlotPosition, validateLineup } from '../src/game/squad.ts'
 import { lineupMatchup } from '../src/game/lineup-matchup.ts'
 import { ageProfileOf, lineupAgeAnalysis } from '../src/game/age-profile.ts'
 import {
@@ -790,18 +791,24 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       matchup: lineupCheck.valid ? lineupMatchup(game.lineup) : null,
       tacticalFamiliarity: computeLineupFamiliarity(game.roster, game.lineup, economyOf(game).tactics),
       ageSummary: lineupAgeAnalysis(game.roster, game.lineup),
-      starters: slots.map((slot) => ({
-        slotId: slot.slotId,
-        position: slot.position,
-        label: slot.label,
-        playerId: slot.player?.id ?? null,
-        playerName: slot.player?.name ?? null,
-        role: slot.role,
-        detailedPosition: detailedPositionForSlot({ id: slot.slotId, position: slot.position, label: slot.label }),
-        proficiency: slot.player ? Math.round(slotPositionValue(slot.player, { id: slot.slotId, position: slot.position, label: slot.label })) : 0,
-        effectiveLoss: Math.round(slot.effectiveLoss * 1000) / 1000,
-        fit: Math.round(slot.fit * 10) / 10,
-      })),
+      starters: slots.map((slot) => {
+        const formSlot = FORMATIONS[game.lineup.formationId]?.slots.find((s) => s.id === slot.slotId)
+        const slotRef = formSlot ?? { id: slot.slotId, position: slot.position, label: slot.label }
+        return {
+          slotId: slot.slotId,
+          position: slot.position,
+          label: slot.label,
+          playerId: slot.player?.id ?? null,
+          playerName: slot.player?.name ?? null,
+          role: slot.role,
+          detailedPosition: effectiveSlotPosition(game.lineup, slotRef),
+          proficiency: slot.player ? Math.round(slotPositionValue(slot.player, slotRef, game.lineup)) : 0,
+          effectiveLoss: Math.round(slot.effectiveLoss * 1000) / 1000,
+          fit: Math.round(slot.fit * 10) / 10,
+        }
+      }),
+      ...(game.lineup.slotPositions ? { slotPositions: game.lineup.slotPositions } : {}),
+      ...(game.lineup.slotPreferences ? { slotPreferences: game.lineup.slotPreferences } : {}),
       bench: game.lineup.bench.map((id) => {
         const player = game.roster.find((item) => item.id === id)
         return { playerId: id, playerName: player?.name ?? id }
@@ -959,6 +966,7 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
     return { error: '无效阵容；需要合法 formationId、starters[{slotId,playerId,role}] 与 bench[playerId]' }
   }
   const starters: Lineup['starters'] = []
+  const requestedRoles = new Map<string, RoleId>()
   for (const entry of raw.starters) {
     const starter = asRecord(entry)
     const slotId = text(starter.slotId)
@@ -968,6 +976,7 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
       return { error: '无效阵容；需要合法 formationId、starters[{slotId,playerId,role}] 与 bench[playerId]' }
     }
     const role = text(starter.role) as RoleId
+    if (Object.hasOwn(ROLES, role)) requestedRoles.set(slotId, role)
     starters.push({ slotId, playerId, role: ROLES[role]?.position === slot.position ? role : slot.defaultRole })
   }
 
@@ -1096,6 +1105,44 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
     }
   } else if (game.lineup.customPositions && game.lineup.formationId === formationId) {
     next.customPositions = structuredClone(game.lineup.customPositions)
+  }
+  if (raw.slotPositions !== undefined) {
+    if (raw.slotPositions !== null) {
+      if (typeof raw.slotPositions !== 'object' || Array.isArray(raw.slotPositions)) {
+        return { error: 'slotPositions 必须是槽位实况位置映射对象' }
+      }
+      const slotIds = new Set(formation.slots.map((slot) => slot.id))
+      for (const [slotId, posValue] of Object.entries(raw.slotPositions as Record<string, unknown>)) {
+        if (!slotIds.has(slotId)) return { error: `边界位置覆盖包含不在当前阵型中的槽位：${slotId}` }
+        const mapped = normalizePitchPosition(posValue)
+        if (!mapped || !setSlotPitchPosition(next, slotId, mapped, game.roster)) {
+          return { error: `槽位 ${slotId} 当前站位不能切换为 ${String(posValue)}` }
+        }
+      }
+    }
+  } else if (game.lineup.slotPositions && game.lineup.formationId === formationId) {
+    next.slotPositions = { ...game.lineup.slotPositions }
+  }
+  if (raw.slotPreferences !== undefined) {
+    if (raw.slotPreferences !== null) {
+      const checked = validateLineupSlotPreferences(raw.slotPreferences, formationId)
+      if (!checked.ok) return { error: checked.errors.join('；') }
+      if (checked.value) next.slotPreferences = checked.value
+    }
+  } else if (game.lineup.slotPreferences && game.lineup.formationId === formationId) {
+    const cloned = cloneSlotPreferencesMap(game.lineup.slotPreferences)
+    if (cloned) next.slotPreferences = cloned
+  }
+  for (const starter of next.starters) {
+    const slot = formation.slots.find((item) => item.id === starter.slotId)
+    if (!slot) continue
+    const effectivePos = effectiveSlotPosition(next, slot)
+    const requested = requestedRoles.get(starter.slotId)
+    if (requested && isRoleValidForPitchPosition(requested, effectivePos)) {
+      starter.role = requested
+    } else if (!isRoleValidForPitchPosition(starter.role, effectivePos)) {
+      starter.role = defaultRoleForPitchPosition(effectivePos)
+    }
   }
   if (game.lineup.presets?.length) {
     next.presets = structuredClone(game.lineup.presets)

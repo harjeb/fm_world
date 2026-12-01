@@ -146,7 +146,7 @@ describe('任何球员都能踢任何位置', () => {
 
   it('自动填充在没人学过某个位置时也能排满，不留空', () => {
     const game = createInitialGame(57)
-    for (const player of game.roster) { player.positions.ST = 0; player.detailedPositions = { ...player.detailedPositions, ST: 0 } }
+    for (const player of game.roster) { player.positions.ST = 0; player.detailedPositions = { ...player.detailedPositions, CF: 0, SS: 0 } }
     const lineup = autoFillLineup(game.roster, game.lineup.formationId, game.lineup.tactics)
     expect(lineup.starters).toHaveLength(STARTERS)
     expect(validateLineup(game.roster, lineup).valid).toBe(true)

@@ -153,7 +153,7 @@ function addCard(game: GameState, owner: Pick<Player, 'id' | 'name'>, build: Bui
     routeId,
     createdAt: Date.now(),
     ...copy,
-    detailedPositionsVersion: 1,
+    detailedPositionsVersion: 2,
     history: copy.history?.slice(-CARD_HISTORY_LIMIT),
   }
   cards.push(card)
@@ -207,7 +207,7 @@ function wear(player: Player, build: Build, cardId: string | null, routeId: Rout
   player.attrs = copy.attrs
   player.positions = copy.positions
   player.detailedPositions = copy.detailedPositions
-  player.detailedPositionsVersion = 1
+  player.detailedPositionsVersion = 2
   player.personality = copy.personality
   player.skills = copy.skills
   player.skillTiers = copy.skillTiers

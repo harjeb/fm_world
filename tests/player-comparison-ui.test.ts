@@ -32,13 +32,13 @@ describe('球员对比', () => {
   })
   it('shows independent detailed position values on profile and comparison', () => {
     const [a, b] = players()
-    a.detailedPositions = { DL: 91, DR: 13 }
+    a.detailedPositions = { LB: 91, RB: 13 }
     const profile = positionMap(a)
-    expect(profile).toContain('左后卫 91')
-    expect(profile).toContain('右后卫 13')
+    expect(profile).toContain('左后卫（LB）· 熟练度 91')
+    expect(profile).toContain('右后卫（RB）· 熟练度 13')
     const comparison = renderPlayerComparison(a, b, [b], 'positions')
-    expect(comparison).toContain('<th>左后卫</th><td>91</td>')
-    expect(comparison).toContain('<th>右后卫</th><td>13</td>')
+    expect(comparison).toContain('<th>左后卫 <small class="muted">LB</small></th><td>91</td>')
+    expect(comparison).toContain('<th>右后卫 <small class="muted">RB</small></th><td>13</td>')
   })
   it('supports no selection, self comparison, and a selected teammate absent from supplied candidates', () => {
     const [a, b] = players()
@@ -76,10 +76,10 @@ describe('球员对比', () => {
     expect(soloAttrs).not.toContain('pc-diff-up')
     expect(soloAttrs).not.toContain('pc-diff-down')
     const stats = renderPlayerComparison(a, b, [b], 'stats')
-    expect(stats).toContain('仅统计本赛季已保存的战报')
+    expect(stats).toContain('仅统计本赛季正式赛事（联赛与赛季杯赛）的已保存战报')
     expect(stats).toContain('<th>出场</th><td>—</td><td>—</td>')
     const positions = renderPlayerComparison(a, b, [b], 'positions')
-    expect(positions).toContain('<th>门将</th><td>0</td><td>1</td>')
+    expect(positions).toContain('<th>门将 <small class="muted">GK</small></th><td>0</td><td>1</td>')
     for (const tab of ['overview', 'attributes', 'stats', 'positions'] as CompareTab[]) {
       expect(renderPlayerComparison(a, b, [b], tab)).toContain(`data-player-compare-tab="${tab}" class="pc-active"`)
     }

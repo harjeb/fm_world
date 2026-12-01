@@ -100,7 +100,7 @@ describe('隐藏属性 40 上限与历史兼容', () => {
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
     const seeds = PLAYER_SEEDS.map(seed => summary(createPlayerFromSeed(seed)))
     const legends = LEGEND_CUP_TEAM_IDS.map(id => ({ id, players: legendCupTeamById(id)!.players.map(summary) }))
-    const drafts = Array.from({ length: 15 }, (_, i) => summary(buildMaturedDraftPlayer({ seed: 101 + i, detailedPosition: (['GK', 'DC', 'MC', 'ST', 'DL'] as const)[i % 5], theme: draftThemeForSeason(2), targetCa: 800 + i * 35, usedNames: new Set(), idPrefix: 'test' })))
+    const drafts = Array.from({ length: 15 }, (_, i) => summary(buildMaturedDraftPlayer({ seed: 101 + i, detailedPosition: (['GK', 'CB', 'CMF', 'CF', 'LB'] as const)[i % 5], theme: draftThemeForSeason(2), targetCa: 800 + i * 35, usedNames: new Set(), idPrefix: 'test' })))
     // 对照修改前的同一版本与种子生成的快照；确保不因为上限变化重写现有 PvE 内容。
     expect(hash(seeds)).toBe('8b29c3c56525e0d90bc25c7a61e803ec9bda5cb48a89de0944cc15d073feeb84')
     expect(hash(legends)).toBe('be05c8a688ab6683e53c0b35c4861f9324ece79d64356e61f1f30bbd32b6f175')

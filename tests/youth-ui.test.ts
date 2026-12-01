@@ -151,7 +151,7 @@ it('MCP exposes youth actions with typed position/focus and forwards them to the
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   try {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
-    const youth = { action: 'plan', playerId: 'academy-test', plan: { position: 'DM', focus: 'passing' } }
+    const youth = { action: 'plan', playerId: 'academy-test', plan: { position: 'DMF', focus: 'passing' } }
     const result = await client.callTool({ name: 'youth_action', arguments: { youth } })
     expect(result.isError).toBeFalsy()
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
