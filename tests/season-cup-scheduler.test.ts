@@ -6,7 +6,7 @@ import { createOwnerlessWorld, buildOwnerlessTeams } from '../src/game/world.ts'
 import { seedAIClubs } from '../src/game/ai-club.ts'
 import { SEASON_CUP_REWARDS } from '../src/game/data/season-cup-rewards.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
-import { seasonRoundKickoff } from '../src/game/season-cups.ts'
+import { paysSeasonCupAppearanceGold, seasonRoundKickoff } from '../src/game/season-cups.ts'
 import { MatchQueue } from '../server/match-queue.ts'
 import { MatchScheduler } from '../server/match-scheduler.ts'
 import { emptyMatchBook, seasonCupJobId, type MatchJob, type MatchJobResult } from '../server/match-job.ts'
@@ -27,12 +27,13 @@ function result(job: MatchJob): MatchJobResult {
     appearances[starter.playerId] = 90
     conditionLoss[starter.playerId] = 70
   }
-  const record = { id: job.id, score: { home: 1, away: 0 }, playerStats: [] } as unknown as MatchRecord
+  const shootout = job.competition?.leg === 2 ? { home: 5, away: 4 } : undefined
+  const record = { id: job.id, score: { home: 1, away: 0 }, ...(shootout ? { shootout } : {}), playerStats: [] } as unknown as MatchRecord
   return { id: job.id, record, fixture: { score: record.score, matchId: job.id }, injuries: {}, conditionLoss, appearances, cards: [] }
 }
 
 describe('赛季杯赛任务调度', () => {
-  it('先公布较早联赛再锁杯赛；18:10 统一公布，下一轮与体能只结算一次', async () => {
+  it('先公布较早联赛再锁杯赛；开球十分钟后统一公布，下一轮与体能只结算一次', async () => {
     const start = Date.UTC(2026, 10, 9, 12)
     const world = createOwnerlessWorld(19, start).world
     const teams = buildOwnerlessTeams(world, 19)
@@ -49,7 +50,7 @@ describe('赛季杯赛任务调度', () => {
     scheduler.refresh(kickoffAtForRound(start, 6) + 600_000)
     expect(world.seasonCups).toBeDefined()
     const cups = world.seasonCups!.cups
-    const date = cups[0].dates[0]
+    const date = Math.min(...cups.map(cup => cup.dates[0]))
     const nextLeague = world.divisions[0].fixtures.find(f => f.kickoffAt! > date)!
     expect(seasonRoundKickoff(world.divisions[0], nextLeague.round)).toBe(date + 2 * 3600_000)
     const first = cups.flatMap(cup => cup.rounds[0].kickoffAt === date ? cup.rounds[0].fixtures : [])
@@ -69,8 +70,8 @@ describe('赛季杯赛任务调度', () => {
     expect(first.every(fixture => !fixture.played && !fixture.score)).toBe(true)
     scheduler.refresh(date + 600_000 - 1)
     expect(first.every(fixture => !fixture.played && !fixture.score)).toBe(true)
-    // 杯赛公布后才能锁定同日 22:00 的联赛。
-    scheduler.refresh(date + 3.5 * 3600_000)
+    // 杯赛公布后才能锁定两小时后的联赛。
+    scheduler.refresh(date + 90 * 60_000)
     expect(first.every(fixture => fixture.played && fixture.matchId)).toBe(true)
     expect(cups.filter(cup => cup.dates[0] === date).every(cup => cup.rounds.length === 2)).toBe(true)
     expect(first.every(fixture => queue.entries.get(seasonCupJobId(world.seasonIndex, fixture.cupId, fixture.id))?.status === 'published')).toBe(true)
@@ -80,12 +81,12 @@ describe('赛季杯赛任务调度', () => {
     const player = teams[chosen].players.find(item => item.id === playerId)!
     expect(player.condition).toBeLessThan(100)
     const condition = player.condition
-    scheduler.refresh(date + 3.5 * 3600_000)
+    scheduler.refresh(date + 90 * 60_000)
     expect(player.condition).toBe(condition)
     expect(persisted).toBeGreaterThan(0)
   })
 
-  it('十个杯赛日期走完整届赛事，所有冠军、比赛数量与赛程均确定且不重复', async () => {
+  it('十五个杯赛档期走完整届赛事，所有冠军、比赛数量与赛程均确定且不重复', async () => {
     const start = Date.UTC(2026, 10, 9, 12)
     const world = createOwnerlessWorld(25, start).world
     const teams = buildOwnerlessTeams(world, 25)
@@ -98,7 +99,7 @@ describe('赛季杯赛任务调度', () => {
     scheduler.refresh(kickoffAtForRound(start, 6) + 600_000)
     const cups = world.seasonCups!.cups
     const dates = [...new Set(cups.flatMap(cup => cup.dates))].sort((a, b) => a - b)
-    expect(dates).toHaveLength(10)
+    expect(dates).toHaveLength(15)
     for (const date of dates) {
       for (const division of world.divisions) for (const fixture of division.fixtures) if (fixture.kickoffAt! < date) { fixture.played = true; fixture.score ??= { home: 1, away: 0 } }
       scheduler.refresh(date - 30 * 60_000)
@@ -115,11 +116,19 @@ describe('赛季杯赛任务调度', () => {
       expect(champion.cupCeilingClaims?.[cup.id]).toBe(true)
       expect(champion.seasonCupGoldClaims?.[`champion:1:${cup.id}`]).toBe(SEASON_CUP_REWARDS[cup.id].champion)
       for (const round of cup.rounds) for (const fixture of round.fixtures) for (const club of [fixture.homeId, fixture.awayId]) {
-        expect(aiClubs[club].seasonCupGoldClaims?.[`match:${fixture.matchId}`]).toBe(SEASON_CUP_REWARDS[cup.id].appearance)
+        const expected = paysSeasonCupAppearanceGold(fixture) ? SEASON_CUP_REWARDS[cup.id].appearance : undefined
+        expect(aiClubs[club].seasonCupGoldClaims?.[`match:${fixture.matchId}`]).toBe(expected)
       }
     }
-    expect(cups.map(cup => cup.rounds.reduce((sum, round) => sum + round.fixtures.length, 0))).toEqual([15, 19, 19, 31])
-    expect([...queue.entries.values()].filter(entry => entry.status === 'published')).toHaveLength(84)
+    expect(cups.map(cup => cup.rounds.reduce((sum, round) => sum + round.fixtures.length, 0))).toEqual([15, 19, 19, 77])
+    expect([...queue.entries.values()].filter(entry => entry.status === 'published')).toHaveLength(130)
+    const cross = cups.find(cup => cup.id === 'cross')!
+    for (const round of cross.rounds) for (const fixture of round.fixtures) {
+      const { input } = queue.read(fixture.matchId!)
+      const decisive = round.stage !== 'group' && round.leg !== 1
+      expect(input.competition?.extraTimeVersion).toBe(decisive ? 1 : undefined)
+      if (round.leg === 2) expect(fixture.shootout).toEqual({ home: 5, away: 4 })
+    }
     const before = JSON.stringify({ cups: world.seasonCups, book: shared.matchBook, aiClubs })
     scheduler.refresh(dates.at(-1)! + 600_000)
     expect(JSON.stringify({ cups: world.seasonCups, book: shared.matchBook, aiClubs })).toBe(before)

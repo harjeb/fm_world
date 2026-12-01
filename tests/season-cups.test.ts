@@ -36,14 +36,14 @@ describe('赛季杯赛资格、赛程和轮空', () => {
     expect(plan.createdAt).toBe(now)
   })
 
-  it('四项赛事从同一榜单确定，分级杯并行、跨级杯错时，插入 12:00 / 20:00 黄金档且不顺延联赛', () => {
+  it('四项赛事从同一榜单确定，分级杯并行、星联杯错时，使用联赛中点且不顺延联赛', () => {
     const world = setup()
     const original = structuredClone(world)
     const now = kickoffAtForRound(start, 6) + 600_000
     const plan = planSeasonCups(world, 77, now)!
     expect(world).toEqual(original)
     expect(plan.cups.map(cup => [cup.id, cup.entrants.length, cup.dates.length])).toEqual([
-      ['community', 16, 4], ['league', 20, 5], ['champions', 20, 5], ['cross', 32, 5],
+      ['community', 16, 4], ['league', 20, 5], ['champions', 20, 5], ['cross', 32, 10],
     ])
     expect(plan.delayedLeagueRounds).toEqual([])
     const [community, league, champions, cross] = plan.cups
@@ -53,13 +53,15 @@ describe('赛季杯赛资格、赛程和轮空', () => {
     for (const cup of plan.cups) {
       expect(new Set(cup.entrants).size).toBe(cup.entrants.length)
       expect(cup.dates[0]).toBeGreaterThanOrEqual(now + 2 * 3600_000)
-      expect(cup.dates.every(date => [12, 20].includes(new Date(date + 8 * 3600_000).getUTCHours()))).toBe(true)
+      expect(cup.dates.every(date => [0, 8, 12, 16, 20].includes(new Date(date + 8 * 3600_000).getUTCHours()))).toBe(true)
     }
     expect(community.rounds[0].fixtures).toHaveLength(8)
     expect(league.rounds[0].byes).toEqual(league.entrants.slice(0, 12))
     expect(league.rounds[0].fixtures).toHaveLength(4)
     expect(champions.rounds[0].byes).toHaveLength(12)
     expect(cross.rounds[0].fixtures).toHaveLength(16)
+    expect(cross.rounds[0].stage).toBe('group')
+    expect(cross.crossFormatVersion).toBe(1)
     applySeasonCupPlan(world, plan)
     for (const division of world.divisions) for (const fixture of division.fixtures) {
       const before = original.divisions.find(item => item.divisionId === division.divisionId)!.fixtures.find(item => item.round === fixture.round && item.homeId === fixture.homeId && item.awayId === fixture.awayId)!
@@ -112,7 +114,7 @@ describe('赛季杯赛资格、赛程和轮空', () => {
     expect(world.seasonCups.delayedLeagueRounds).toEqual([])
     for (const cup of world.seasonCups.cups) {
       const unplayed = cup.id === 'cross' ? cup.dates : cup.dates.slice(1)
-      expect(unplayed.every(d => d >= now + 2 * 3600_000 && [12, 16, 20].includes(new Date(d + 8 * 3600_000).getUTCHours()))).toBe(true)
+      expect(unplayed.every(d => d >= now + 2 * 3600_000 && [0, 8, 12, 16, 20].includes(new Date(d + 8 * 3600_000).getUTCHours()))).toBe(true)
       const activeRound = cup.rounds.at(-1)!
       expect(activeRound.kickoffAt).toBe(cup.dates[activeRound.round - 1])
       expect(activeRound.fixtures.every(f => f.kickoffAt === activeRound.kickoffAt)).toBe(true)

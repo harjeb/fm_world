@@ -13,9 +13,9 @@ export type SeasonCupFixture = {
   round: number
   /** 缺省视为淘汰赛；'group' 为小组赛（允许平局、不发放参赛金币）。 */
   stage?: SeasonCupStage
-  /** 小组赛所属组号（0=A组, 1=B组, 2=C组, 3=D组）。 */
+  /** 小组赛所属组号（0=A 组，依此类推）。 */
   groupIndex?: number
-  /** 两回合淘汰赛回合号：1=首回合（允许平局、发本轮参赛金），2=次回合（总比分决胜、总分平点球、不重复发参赛金）。单场缺省。 */
+  /** 两回合淘汰赛回合号：1=首回合（允许平局、发本轮参赛金），2=次回合（总比分决胜，总分平则加时、必要时点球，不重复发参赛金）。单场缺省。 */
   leg?: 1 | 2
   /** 次回合携带的首回合比分（已对齐本场主客方向：home 为本场主队首回合客场进球，away 为本场客队首回合主场进球）。 */
   aggregateOffset?: { home: number; away: number }
@@ -54,7 +54,9 @@ export type SeasonCup = {
   entrants: string[]
   dates: number[]
   rounds: SeasonCupRound[]
-  /** 含小组赛赛制（传奇杯 / 升级杯）的分组与积分榜；纯淘汰赛缺省。 */
+  /** 新版星联杯赛制随签表冻结；缺省兼容已生成的单败星联杯。 */
+  crossFormatVersion?: 1
+  /** 小组赛的分组与积分榜；纯淘汰赛缺省。 */
   groups?: SeasonCupGroup[]
   /** 升级杯已确定升入精英联赛的球队；按赛区规模分为 3 席和 6 席。 */
   promotedIds?: string[]
@@ -89,14 +91,24 @@ const LEGEND_CUP_END_BUFFER = 4 * HOUR
 export const SEASON_CUP_NAMES: Record<SeasonCupId, string> = { community: '社区杯', league: '联盟杯', champions: '冠军杯', cross: '星联杯', legend: '传奇杯', promotion: '升级杯' }
 const CORE_SEASON_CUP_IDS: readonly SeasonCupId[] = ['community', 'league', 'champions', 'cross']
 export const LEGEND_GROUP_ROUNDS = 3
-/** 传奇杯总轮数：3 轮小组赛 + 1/4 决赛两回合（2）+ 半决赛两回合（2）+ 单场决赛（1）= 8 轮。 */
+/** 传奇杯：3 轮小组赛 + 8 强/半决赛双回合 + 单场决赛。 */
 export const LEGEND_TOTAL_ROUNDS = 8
+export const CROSS_GROUP_COUNT = 8
+export const CROSS_GROUP_TEAMS = 4
+/** 星联杯：3 轮小组赛 + 16 强/8 强/半决赛双回合 + 单场决赛。 */
+export const CROSS_TOTAL_ROUNDS = 10
 const LEGEND_GROUP_NAMES = ['A 组', 'B 组', 'C 组', 'D 组'] as const
-/** 4 队单循环 3 轮对阵（每队至少 1 主 1 客）。 */
+/** 保留旧传奇杯已抽出的对阵方向。 */
 const GROUP_PAIRINGS: readonly (readonly [readonly [number, number], readonly [number, number]])[] = [
   [[0, 1], [2, 3]],
   [[2, 0], [1, 3]],
   [[0, 3], [2, 1]],
+]
+/** 星联杯各队三轮小组赛至少各有一场主场和客场。 */
+const CROSS_GROUP_PAIRINGS: typeof GROUP_PAIRINGS = [
+  [[0, 1], [2, 3]],
+  [[2, 0], [3, 1]],
+  [[0, 3], [1, 2]],
 ]
 /** 8 强交叉对阵（同组前二落入不同半区）：首回合小组第 2 先主场，次回合小组第 1 享主场优势。 */
 export const LEGEND_QF_SLOTS: readonly (readonly [number, number, number, number])[] = [
@@ -105,6 +117,16 @@ export const LEGEND_QF_SLOTS: readonly (readonly [number, number, number, number
   [1, 0, 0, 1], // B1 vs A2
   [3, 0, 2, 1], // D1 vs C2
 ]
+
+/** 同组前二位于不同半区，最早只能在决赛重逢。 */
+const CROSS_RO16_SLOTS: typeof LEGEND_QF_SLOTS = [
+  [0, 0, 1, 1], [2, 0, 3, 1], [4, 0, 5, 1], [6, 0, 7, 1],
+  [1, 0, 0, 1], [3, 0, 2, 1], [5, 0, 4, 1], [7, 0, 6, 1],
+]
+
+export function groupedCupKnockoutSlots(cup: Pick<SeasonCup, 'id' | 'crossFormatVersion'>): typeof LEGEND_QF_SLOTS {
+  return cup.id === 'cross' && cup.crossFormatVersion === 1 ? CROSS_RO16_SLOTS : LEGEND_QF_SLOTS
+}
 
 /** 该场赛季杯赛是否发放本轮参赛金：升级杯不发参赛金（奖励为升级资格），小组赛不发，两回合淘汰赛仅在首回合发一次，单场淘汰赛照发。 */
 export function paysSeasonCupAppearanceGold(fixture: Pick<SeasonCupFixture, 'stage' | 'leg'> & { cupId?: SeasonCupId }): boolean {
@@ -227,9 +249,20 @@ function buildLegendGroups(entrants: readonly string[], seed: number): SeasonCup
   })
 }
 
-function makeLegendGroupRound(cup: Pick<SeasonCup, 'id' | 'dates' | 'groups'>, seasonIndex: number, roundNum: number): SeasonCupRound {
+/** 32 队按联赛级别与第 6 轮排名分成四档，每组从每档各抽一队。 */
+function buildCrossGroups(entrants: readonly string[], seed: number): SeasonCupGroup[] {
+  const pots = Array.from({ length: CROSS_GROUP_TEAMS }, (_, i) => shuffleSeasonCupTeams(
+    entrants.slice(i * CROSS_GROUP_COUNT, (i + 1) * CROSS_GROUP_COUNT), seed, 'cross', 201 + i,
+  ))
+  return Array.from({ length: CROSS_GROUP_COUNT }, (_, index) => {
+    const teamIds = shuffleSeasonCupTeams(pots.map(pot => pot[index]), seed, 'cross', 210 + index)
+    return { index, name: `${String.fromCharCode(65 + index)} 组`, teamIds, table: teamIds.map(emptyCupRow) }
+  })
+}
+
+function makeFourTeamGroupRound(cup: Pick<SeasonCup, 'id' | 'dates' | 'groups'>, seasonIndex: number, roundNum: number): SeasonCupRound {
   const kickoffAt = cup.dates[roundNum - 1]
-  const pairings = GROUP_PAIRINGS[roundNum - 1]
+  const pairings = (cup.id === 'cross' ? CROSS_GROUP_PAIRINGS : GROUP_PAIRINGS)[roundNum - 1]
   const fixtures: SeasonCupFixture[] = []
   let seq = 1
   for (const group of cup.groups ?? []) {
@@ -444,6 +477,62 @@ function splitCupSlots(
   return { tierDays, crossDays }
 }
 
+function cupSlotCost(at: number): number {
+  switch (new Date(at + 8 * HOUR).getUTCHours()) {
+    case 12: case 20: return 0
+    case 16: return 1
+    case 8: return 16
+    case 0: return 256
+    default: return Infinity
+  }
+}
+
+/** 在给定间隔下，先最少用午夜档，再尽量使用黄金档。 */
+function spacedCrossDays(slots: number[], count: number, gap: number, lastCross: number): number[] | undefined {
+  const eligible = slots.filter(at => at >= lastCross + gap)
+  const next = eligible.map((at, index) => {
+    const i = eligible.findIndex((later, j) => j > index && later >= at + gap)
+    return i < 0 ? eligible.length : i
+  })
+  const cost = Array.from({ length: eligible.length + 1 }, () => [0, ...Array<number>(count).fill(Infinity)])
+  for (let i = eligible.length - 1; i >= 0; i--) {
+    for (let n = 1; n <= count; n++) {
+      cost[i][n] = Math.min(cost[i + 1][n], cupSlotCost(eligible[i]) + cost[next[i]][n - 1])
+    }
+  }
+  if (!Number.isFinite(cost[0][count])) return undefined
+  const dates: number[] = []
+  for (let i = 0, n = count; n > 0;) {
+    if (cost[i][n] === cupSlotCost(eligible[i]) + cost[next[i]][n - 1]) {
+      dates.push(eligible[i]); i = next[i]; n--
+    } else i++
+  }
+  return dates
+}
+
+function allocateCoreCupSlots(
+  world: WorldState, fromRound: number, now: number, tierRounds: number, crossRounds: number,
+  reserved: ReadonlySet<number>, groupedCross: boolean, lastCross = -Infinity,
+): { tierDays: number[]; crossDays: number[] } | undefined {
+  const needed = tierRounds + crossRounds
+  if (!groupedCross) {
+    const slots = collectCupSlots(world, fromRound, now, needed, reserved)
+    return slots.length >= needed ? splitCupSlots(slots, tierRounds, crossRounds) : undefined
+  }
+  // 扫描全部联赛中点，但新版星联杯只允许 08/12/16/20 及午夜 00:00，不使用 04:00。
+  const slots = collectCupSlots(world, fromRound, now, Infinity, reserved).filter(at => Number.isFinite(cupSlotCost(at)))
+  if (slots.length < needed) return undefined
+  for (const hours of [12, 8, 4]) {
+    const crossDays = spacedCrossDays(slots, crossRounds, hours * HOUR, lastCross)
+    if (!crossDays) continue
+    const used = new Set(crossDays)
+    const tierDays = slots.filter(at => !used.has(at)).sort((a, b) => cupSlotCost(a) - cupSlotCost(b) || a - b)
+      .slice(0, tierRounds).sort((a, b) => a - b)
+    return { tierDays, crossDays }
+  }
+  return undefined
+}
+
 /**
  * 生成完整方案但不修改世界；支持两阶段规划：
  * 1) 第 2 赛季起（存在上赛季冠联前 4）：开季即可提前规划传奇杯，从第 5 轮后开赛并延续至赛季末；
@@ -469,7 +558,7 @@ export function planSeasonCups(world: WorldState, seed: number, now: number): Se
     if (legendDates.length < LEGEND_TOTAL_ROUNDS) return undefined
     const groups = buildLegendGroups(legendEntrants, seed)
     const legendCup: SeasonCup = { id: 'legend', name: SEASON_CUP_NAMES.legend, entrants: legendEntrants, dates: legendDates, rounds: [], groups }
-    legendCup.rounds.push(makeLegendGroupRound(legendCup, world.seasonIndex, 1))
+    legendCup.rounds.push(makeFourTeamGroupRound(legendCup, world.seasonIndex, 1))
     return { version: 1, seasonIndex: world.seasonIndex, qualificationRound: 0, createdAt: now, drawSeed: seed, delayedLeagueRounds: [], cups: [legendCup] }
   }
 
@@ -484,19 +573,23 @@ export function planSeasonCups(world: WorldState, seed: number, now: number): Se
     if (legendDates.length < LEGEND_TOTAL_ROUNDS) return undefined
     const groups = buildLegendGroups(entrants.legend, existing?.drawSeed ?? seed)
     legendCup = { id: 'legend', name: SEASON_CUP_NAMES.legend, entrants: entrants.legend, dates: legendDates, rounds: [], groups }
-    legendCup.rounds.push(makeLegendGroupRound(legendCup, world.seasonIndex, 1))
+    legendCup.rounds.push(makeFourTeamGroupRound(legendCup, world.seasonIndex, 1))
   }
 
   const tierRounds = Math.max(roundCount(entrants.community.length), roundCount(entrants.league.length), roundCount(entrants.champions.length))
-  const crossRounds = roundCount(entrants.cross.length)
-  const coreSlots = tierRounds + crossRounds
+  const newCross = entrants.cross.length === CROSS_GROUP_COUNT * CROSS_GROUP_TEAMS
+  const crossRounds = newCross ? CROSS_TOTAL_ROUNDS : roundCount(entrants.cross.length)
   const reservedByLegend = new Set(legendCup?.dates ?? [])
-  const selected = collectCupSlots(world, qualificationRound + 1, now, coreSlots, reservedByLegend)
-  if (selected.length < coreSlots) return undefined
-  const { tierDays, crossDays } = splitCupSlots(selected, tierRounds, crossRounds)
+  const slots = allocateCoreCupSlots(world, qualificationRound + 1, now, tierRounds, crossRounds, reservedByLegend, newCross)
+  if (!slots) return undefined
   const drawSeed = existing?.drawSeed ?? seed
   const coreCups = CORE_SEASON_CUP_IDS.map(id => {
-    const pool = id === 'cross' ? crossDays : tierDays
+    if (id === 'cross' && newCross) {
+      const cup: SeasonCup = { id, name: SEASON_CUP_NAMES[id], entrants: entrants[id], dates: slots.crossDays, rounds: [], crossFormatVersion: 1, groups: buildCrossGroups(entrants[id], drawSeed) }
+      cup.rounds.push(makeFourTeamGroupRound(cup, world.seasonIndex, 1))
+      return cup
+    }
+    const pool = id === 'cross' ? slots.crossDays : slots.tierDays
     const dates = pool.slice(0, roundCount(entrants[id].length))
     const cup: SeasonCup = { id, name: SEASON_CUP_NAMES[id], entrants: entrants[id], dates, rounds: [] }
     cup.rounds.push(makeRound(cup, world.seasonIndex, 1, cup.entrants, drawSeed))
@@ -907,11 +1000,10 @@ export function rescheduleActiveSeasonCups(world: WorldState, now: number): bool
   let tierDays: number[] = []
   let crossDays: number[] = []
   if (coreNeed > 0) {
-    const slots = collectCupSlots(world, Math.max(SEASON_CUP_QUALIFICATION_ROUND + 1, completedWorldRound(world) + 1), now, coreNeed, reservedByLegend)
-    if (slots.length < coreNeed) return false
-    const split = splitCupSlots(slots, tierNeed, crossNeed)
-    tierDays = split.tierDays
-    crossDays = split.crossDays
+    const slots = allocateCoreCupSlots(world, Math.max(SEASON_CUP_QUALIFICATION_ROUND + 1, completedWorldRound(world) + 1), now, tierNeed, crossNeed, reservedByLegend, crossCup?.crossFormatVersion === 1, crossCup ? crossCup.dates[doneOf(crossCup) - 1] : undefined)
+    if (!slots) return false
+    tierDays = slots.tierDays
+    crossDays = slots.crossDays
   }
   for (const cup of cups.cups) {
     if (cup.id === 'promotion') continue
@@ -991,21 +1083,21 @@ export function advanceSeasonCup(cup: SeasonCup, seasonIndex: number, seed: numb
       refreshSeasonCupGroups(cup, seed)
       if (!cup.dates[current.round]) throw new Error('杯赛缺少下一轮时间')
       if (current.round < LEGEND_GROUP_ROUNDS) {
-        cup.rounds.push(makeLegendGroupRound(cup, seasonIndex, current.round + 1))
+        cup.rounds.push(makeFourTeamGroupRound(cup, seasonIndex, current.round + 1))
         return
       }
-      // 小组赛全部结束：每组前 2 晋级 8 强两回合淘汰赛；首回合小组第 2 先主场，小组第 1 享次回合主场优势
-      const qfLeg1 = LEGEND_QF_SLOTS.map(([g1, r1, g2, r2]) => ({
+      // 首轮淘汰赛：小组第 2 先主场，小组第 1 享次回合主场优势。
+      const firstLeg = groupedCupKnockoutSlots(cup).map(([g1, r1, g2, r2]) => ({
         homeId: cup.groups![g2].table[r2].teamId,
         awayId: cup.groups![g1].table[r1].teamId,
       }))
-      cup.rounds.push(makeFixedKnockoutRound(cup, seasonIndex, current.round + 1, qfLeg1, 1))
+      cup.rounds.push(makeFixedKnockoutRound(cup, seasonIndex, current.round + 1, firstLeg, 1))
       return
     }
     if (current.leg === 1) {
       if (current.fixtures.some(fixture => !fixture.played || !fixture.score)) return
       if (!cup.dates[current.round]) throw new Error('杯赛缺少下一轮时间')
-      // 两回合次回合主客对调，并按本场主客方向写入首回合进球偏移（总比分平局次回合点球，不计客场进球加权）
+      // 次回合主客对调，按本场主客方向写入首回合进球偏移；不计客场进球加权。
       const leg2 = current.fixtures.map(fixture => ({
         homeId: fixture.awayId,
         awayId: fixture.homeId,

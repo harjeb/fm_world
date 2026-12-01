@@ -7,7 +7,7 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import { computeMatchJob, computeMatchJobWithTrace, matchPublicationAt, type MatchJob, type MatchJobResult } from '../server/match-job.ts'
 import { createOwnerlessWorld, buildOwnerlessTeams, computeWorldTable } from '../src/game/world.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
-import { applySeasonCupPlan, planSeasonCups } from '../src/game/season-cups.ts'
+import { advanceSeasonCup, applySeasonCupPlan, planSeasonCups } from '../src/game/season-cups.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
 import type { GameState } from '../src/game/types.ts'
 import type { TraceWindowMeta } from '../src/game/pes/trace.ts'
@@ -31,7 +31,7 @@ async function compute(job: MatchJob): Promise<MatchJobResult> {
 }
 
 describe('联机赛季杯赛', () => {
-  it('双方共享同一场直播与赛后战报，22 点联赛顺延和重启幂等', async () => {
+  it('双方共享同一场直播与赛后战报，联赛不顺延且重启幂等', async () => {
     const seed = 319, start = Date.UTC(2026, 10, 9, 12)
     const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, start)
     for (const division of world.divisions) for (const fixture of division.fixtures) if (fixture.round <= 6) {
@@ -40,10 +40,19 @@ describe('联机赛季杯赛', () => {
     const plan = planSeasonCups(world, seed, kickoffAtForRound(start, 6) + 600_000)!
     applySeasonCupPlan(world, plan)
     world.seasonCupMode = 1
+    // 注册只能选先锋队；用社区杯测试双真人。若星联杯较早，补齐前序赛事的公布状态。
     const firstCup = world.seasonCups!.cups.find(cup => cup.id === 'community')!
     const cupFixture = firstCup.rounds[0].fixtures[0]
     const cupAt = cupFixture.kickoffAt
-    // 构造已经公布到杯赛日午间的正常世界，保留杯赛及 22 点联赛未赛。
+    const cross = world.seasonCups!.cups.find(cup => cup.id === 'cross')!
+    for (const date of cross.dates.filter(date => date < cupAt)) {
+      const round = cross.rounds.at(-1)!
+      expect(round.kickoffAt).toBe(date)
+      expect(round.stage).toBe('group')
+      for (const fixture of round.fixtures) Object.assign(fixture, { played: true, score: { home: 0, away: 0 } })
+      advanceSeasonCup(cross, world.seasonIndex, seed)
+    }
+    // 前序联赛已公布，后续联赛维持原时刻。
     const names = new Map(world.clubs.map(club => [club.id, club.name]))
     for (const division of world.divisions) {
       for (const fixture of division.fixtures) if (fixture.kickoffAt! < cupAt) { fixture.played = true; fixture.score = { home: 1, away: 0 } }
@@ -85,7 +94,7 @@ describe('联机赛季杯赛', () => {
     for (let i = 0; i < 40; i++) await app.runMatchQueue()
     let one = await load(home.token), two = await load(away.token)
     const fixtures = one.game.world!.seasonCups!.cups.flatMap(cup => cup.rounds.flatMap(round => round.fixtures))
-    expect(fixtures.every(fixture => !fixture.played && !fixture.score)).toBe(true)
+    expect(fixtures.filter(fixture => fixture.kickoffAt >= cupAt).every(fixture => !fixture.played && !fixture.score)).toBe(true)
     const nextLeague = one.game.season.fixtures.find(fixture => fixture.kickoffAt! > cupAt)!
     expect(nextLeague.kickoffAt).toBe(cupAt + 2 * 3600_000)
     expect(one.game.challengeHistory).toHaveLength(0)
@@ -111,13 +120,13 @@ describe('联机赛季杯赛', () => {
     expect(two.game.challengeHistory[0].score).toEqual(expected)
     expect(one.game.challengeHistory[0].hasReplay).toBe(true)
     expect((await fetch(`${base}/api/match/replay?id=${one.game.challengeHistory[0].id}`, { headers: headers(home.token) })).status).toBe(200)
-    expect(one.game.challengeHistory[0].result).not.toBe(two.game.challengeHistory[0].result)
+    expect([one.game.challengeHistory[0].result, two.game.challengeHistory[0].result].sort()).toEqual(expected.home === expected.away ? ['draw', 'draw'] : ['loss', 'win'])
     expect(one.game.economy!.balance).toBe(beforeHome.game.economy!.balance + 50_000)
     expect(two.game.economy!.balance).toBe(beforeAway.game.economy!.balance + 50_000)
     const oldSave = await fetch(`${base}/api/game`, { method: 'PUT', headers: headers(home.token), body: JSON.stringify({ game: beforeHome.game, baseRevision: beforeHome.revision }) })
     expect(oldSave.status).toBe(409)
     expect((await load(home.token)).game.economy!.balance).toBe(one.game.economy!.balance)
-    const publishedCup = one.game.world!.seasonCups!.cups.find(cup => cup.id === 'community')!
+    const publishedCup = one.game.world!.seasonCups!.cups.find(cup => cup.id === firstCup.id)!
     expect(publishedCup.rounds).toHaveLength(2)
     const savedFixture = publishedCup.rounds[0].fixtures.find(fixture => fixture.id === cupFixture.id)!
     expect(savedFixture.playerStats!.length).toBeGreaterThan(0)

@@ -214,7 +214,7 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
     expect(previousChampionsTop4(worldForClub(nextOwnerless, representativeId))).toEqual(expectedTop4)
   })
 
-  it('全 6 种开季时刻 5 项杯赛共 18 槽全部落在 08/12/16/20 白天档、无连续同杯赛、8 轮 37 场含两回合总比分与点球', () => {
+  it('全 6 种开季时刻 5 项杯赛 23 档零冲突；传奇杯 8 轮 37 场含两回合总比分与点球', () => {
     expect(cupRoundLabel(1, 8, false, 'group')).toBe('小组赛第 1 轮')
     expect(cupRoundLabel(4, 8, false, 'knockout', 1)).toBe('四分之一决赛 · 首回合')
     expect(cupRoundLabel(5, 8, false, 'knockout', 2)).toBe('四分之一决赛 · 次回合')
@@ -249,7 +249,7 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
         ['community', 16, 4],
         ['league', 20, 5],
         ['champions', 20, 5],
-        ['cross', 32, 5],
+        ['cross', 32, 10],
         ['legend', 16, LEGEND_TOTAL_ROUNDS],
       ])
       const champions = plan.cups.find((c) => c.id === 'champions')!
@@ -269,7 +269,7 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
       }
 
       // 传奇杯从第 5 轮之后启动，一直延伸到赛季末（seasonEndAt - 2h），全部 8 轮位于 12/16/20 黄金档，各轮间隔 >= 8h；
-      // 全部 5 项杯赛共 18 个不同槽位、零冲突，且常规 4 杯严格留在常规赛结束前（< postseasonStartAt）。
+      // 全部 5 项杯赛共 23 个不同槽位、零冲突，且常规 4 杯严格留在常规赛结束前（< postseasonStartAt）。
       const postStart = postseasonStartAt(start)
       const sEnd = seasonEndAt(start)
       const round5CupMin = kickoffAtForRound(start, 5) + 2 * 3600_000
@@ -285,10 +285,11 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
         if (i > 0) expect(legend.dates[i] - legend.dates[i - 1]).toBeGreaterThanOrEqual(8 * 3600_000)
       }
       const allDates = [...champions.dates, ...cross.dates, ...legend.dates]
-      expect(new Set(allDates).size).toBe(18)
+      expect(new Set(allDates).size).toBe(23)
+      expect(cross.dates.slice(1).every((at, i) => at - cross.dates[i] >= 8 * 3600_000)).toBe(true)
       for (const date of [...champions.dates, ...cross.dates]) {
         const hour = new Date(date + 8 * 3600_000).getUTCHours()
-        expect([8, 12, 16, 20]).toContain(hour)
+        expect([0, 8, 12, 16, 20]).toContain(hour)
         expect(date).toBeGreaterThanOrEqual(now + 2 * 3600_000)
         expect(date).toBeLessThan(postStart)
       }
@@ -381,7 +382,7 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
     const champions = world.seasonCups!.cups.find((c) => c.id === 'champions')!
     const cross = world.seasonCups!.cups.find((c) => c.id === 'cross')!
     const legend = world.seasonCups!.cups.find((c) => c.id === 'legend')!
-    expect(new Set([...champions.dates, ...cross.dates, ...legend.dates]).size).toBe(18)
+    expect(new Set([...champions.dates, ...cross.dates, ...legend.dates]).size).toBe(23)
   })
 })
 
@@ -600,7 +601,7 @@ describe('传奇杯奖金规则（小组赛 0 金币，淘汰赛每轮发一次�
     world.seasonCupMode = 1
     const teams = buildOwnerlessTeams(world, seed)
 
-    // 1. 调度器跑完 18 个杯赛日期（含传奇杯 8 轮 37 场，含两回合总比分平局点球和单场平但总比分不平）
+    // 1. 调度器跑完 23 个杯赛档期（含传奇杯 8 轮 37 场，含两回合总比分平局点球和单场平但总比分不平）
     const qDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-legend-cup-q-'))
     dirs.push(qDir)
     const aiClubs = seedAIClubs(world, seed)
@@ -610,7 +611,7 @@ describe('传奇杯奖金规则（小组赛 0 金币，淘汰赛每轮发一次�
         const comp = job.competition
         let score = { home: 2, away: 0 }
         let shootout: { home: number; away: number } | undefined
-        if (comp?.cupId === 'legend') {
+        if (comp?.cupId === 'legend' || comp?.cupId === 'cross') {
           if (comp.stage === 'group' && job.round === 1) {
             score = { home: 1, away: 1 }
           } else if (comp.stage === 'group') {
@@ -653,7 +654,7 @@ describe('传奇杯奖金规则（小组赛 0 金币，淘汰赛每轮发一次�
       true,
     )
     const allDates = [...new Set(schedulerWorld.seasonCups!.cups.flatMap((c) => c.dates))].sort((a, b) => a - b)
-    expect(allDates).toHaveLength(18)
+    expect(allDates).toHaveLength(23)
     for (const date of allDates) {
       for (const div of schedulerWorld.divisions) {
         for (const f of div.fixtures) if (f.kickoffAt! < date) { f.played = true; f.score ??= { home: 1, away: 0 } }

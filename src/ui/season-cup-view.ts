@@ -31,7 +31,7 @@ function bracketCard(game: GameState, cup: SeasonCup, node: CupBracketNode, ownI
   if (node.leg2Round) {
     const leg1 = node.leg1
     const leg2 = node.leg2
-    // 叶子节点（8 强）上方显示小组头名（首回合客、次回合主），子节点汇聚轮次（半决赛）按上下半区顺序显示
+    // 首轮淘汰赛上方显示小组头名（首回合客、次回合主）；后续按签位顺序显示。
     const top = node.children ? (leg1?.homeId ?? nodeWinner(node.children[0])) : (leg2?.homeId ?? leg1?.awayId)
     const bot = node.children ? (leg1?.awayId ?? nodeWinner(node.children[1])) : (leg2?.awayId ?? leg1?.homeId)
     const hasScore = !!(leg1?.played || leg2?.played)
@@ -102,13 +102,14 @@ function groupStagePanel(game: GameState, cup: SeasonCup, ownId: string): string
     }).join('')
     return panel(group.name, `<div class="table-scroll"><table class="dt"><thead><tr><th class="num">#</th><th>球队</th><th class="num">赛</th><th class="num">胜平负</th><th class="num">净胜</th><th class="num">分</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>${fxHtml ? `<div class="sc-group-fx-list">${fxHtml}</div>` : ''}`, { flush: true, aside: '<span class="muted small">前 2 晋级</span>' })
   }).join('')
-  return `<section class="sc-groups-section"><h2>小组赛积分榜与赛果</h2><p class="hint">4 组单循环共 3 轮，常规时间允许平局（胜 3 分 / 平 1 分 / 负 0 分），每组前 2 名晋级 8 强淘汰赛；同分依次比较净胜球、进球数与相互战绩。小组赛不发放参赛奖金。</p><div class="grid sc-groups-grid">${cards}</div></section>`
+  return `<section class="sc-groups-section"><h2>小组赛积分榜与赛果</h2><p class="hint">${groups.length} 组单循环共 ${LEGEND_GROUP_ROUNDS} 轮，常规时间允许平局（胜 3 分 / 平 1 分 / 负 0 分），每组前 2 名晋级 ${groups.length * 2} 强淘汰赛；同分依次比较净胜球、进球数与相互战绩。小组赛不发放参赛奖金。</p><div class="grid sc-groups-grid">${cards}</div></section>`
 }
 function bracketPanel(game: GameState, cup: SeasonCup, ownId: string, drawSeed: number | undefined): string {
   const root = buildSeasonCupBracket(cup, drawSeed)
-  const heading = cup.groups?.length ? '淘汰赛对阵图（8 强 → 决赛）' : '淘汰赛对阵图'
-  const hint = cup.groups?.length
-    ? '小组赛结束后每组前 2 名落位 8 强（A1vB2、C1vD2、B1vA2、D1vC2）：1/4 决赛与半决赛为主客场两回合（小组第 1 享次回合主场，两回合总比分决胜、不计客场进球加权，总比分战平于次回合点球），决赛单场决胜；淘汰赛每轮发一次参赛金。'
+  const qualified = (cup.groups?.length ?? 0) * 2
+  const heading = qualified ? `淘汰赛对阵图（${qualified} 强 → 决赛）` : '淘汰赛对阵图'
+  const hint = qualified
+    ? '每组前 2 名按签位晋级，同组球队分在不同半区。决赛前为主客场两回合，首轮淘汰赛小组第 1 享次回合主场；不计客场进球优势。次回合总比分战平，或单场决赛打平，先踢加时，仍平再踢点球。'
     : '从左至右查看晋级路径；尚未决出的球队显示“待定”，轮空球队直接晋级。'
   const body = root
     ? `<p class="hint pad">${hint}</p><div class="sc-tree-viewport" aria-label="${esc(cup.name)}淘汰赛对阵树"><div class="sc-tree">${renderBranch(game, cup, root, ownId)}</div></div>`
@@ -365,11 +366,13 @@ export function renderSeasonCups(game: GameState, selected: SeasonCupId = 'commu
   const ownId = world?.clubs.find(club => club.id === 'player')?.squadKey ?? 'player'
   const completedRound = enabled && !cup && selected !== 'legend' ? completedWorldRound(world) : 0
   const badge = enabled ? currentCupEntrantsBadge(game, selected, ownId, cup, completedRound) : ''
+  const hasNewCross = season?.cups.some(item => item.id === 'cross' && item.crossFormatVersion === 1)
+  const extraSlots = hasNewCross ? '08:00、00:00' : '08:00 等时段'
   const heading = pageHead({
     lead: trophyImage(selected, 54, SEASON_CUP_NAMES[selected]),
     kicker: `第 ${game.season.index} 赛季 · 正式赛事`,
     title: '杯赛',
-    sub: `常规杯赛优先在北京时间 12:00 / 20:00 加赛，档期不足时增开 16:00，必要时再补 08:00 等时段；升级杯在赛后休整期另行排期。联赛每天固定 6 轮，不顺延。杯赛提前 30 分钟锁阵，消耗体能并可能产生伤病。${badge ? ` ${badge}` : ''}`,
+    sub: `常规杯赛优先在北京时间 12:00 / 20:00 加赛，档期不足时增开 16:00，必要时再补 ${extraSlots}；升级杯在赛后休整期另行排期。联赛每天固定 6 轮，不顺延。杯赛提前 30 分钟锁阵，消耗体能并可能产生伤病。${badge ? ` ${badge}` : ''}`,
     banner: assetUrl('assets/banners/banner-season-cups.webp'),
     bannerPosition: '82% 38%',
     accent: '#f2b84b',
@@ -395,9 +398,11 @@ export function renderSeasonCups(game: GameState, selected: SeasonCupId = 'commu
   const communityRule = cup.id === 'community' && d2ZoneCount > 4
     ? `当前先锋联赛共有 ${d2ZoneCount} 个分区（超过 4 区），社区杯自动按全先锋总积分榜（积分→净胜球→进球）取前 32 支球队踢 5 轮单场淘汰赛。`
     : ''
+  const groupedRule = '小组赛没有参赛奖金；淘汰赛每轮发放一次参赛金，决赛单场决胜。'
+  const cupCeilingRule = '各项杯赛的俱乐部主属性上限仅取已获冠军中的最高值（不叠加），同名旧挑战杯不重复计算。'
   const noteText = hasGroups
-    ? `小组赛（${LEGEND_GROUP_ROUNDS} 轮单循环）不发参赛奖金；晋级 8 强后 1/4 决赛与半决赛踢主客场两回合、决赛单场决胜，淘汰赛每轮发放一次参赛金；冠军另获额外奖金，首次夺冠发放专属技能书 ${bookTitle('传奇之星', 'rainbow')}（带入培养书槽即生效、不占实战技能槽，每次行动 10% 触发彩色事件随机 2 项未满主属性二选一 +100，每轮最多 3 次）。`
-    : `${communityRule}每场参赛双方均获金币，轮空不发；各项杯赛的俱乐部主属性上限仅取已获冠军中的最高值（不叠加），同名旧挑战杯不重复计算。排行只统计已公布且已记录的数据。`
+    ? `${groupedRule}${reward.book ? `首次夺冠发放专属技能书 ${bookTitle('传奇之星', 'rainbow')}（带入培养书槽即生效、不占实战技能槽，每次行动 10% 触发彩色事件随机 2 项未满主属性二选一 +100，每轮最多 3 次）。` : cupCeilingRule}`
+    : `${communityRule}每场参赛双方均获金币，轮空不发；${cupCeilingRule}排行只统计已公布且已记录的数据。`
   const championSpecial = reward.book
     ? `<span>首次夺冠专属奖励：${tag('传奇之星', 'skill-rainbow')}</span>`
     : `<span>奖杯主属性上限：<b>+${reward.ceiling}（多杯取最高，不叠加）</b></span>`
