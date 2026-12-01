@@ -268,7 +268,7 @@ describe('小助手回答范围和频率', () => {
     } finally { provider.closeAllConnections(); await new Promise<void>(resolve => provider.close(() => resolve())) }
   })
 
-  it('长回答完整审核和保存，不截掉 200 字后的内容，使用指导文件与实际战术字段', async () => {
+  it('要求模型在 150 字内作答，但不擅自截断草稿，仍审核全文', async () => {
     const calls: any[] = []
     const longAnswer = `战术分析：${'这是实际战术依据。'.repeat(60)}\n结论：可按自己的阵容调整。`
     const server = createServer(async (req, res) => {
@@ -287,6 +287,7 @@ describe('小助手回答范围和频率', () => {
       expect(res.ok).toBe(true)
       if (res.ok) expect(await res.answer).toBe(longAnswer)
       expect(calls).toHaveLength(2)
+      expect(calls[0].messages[0].content).toContain('玩家可见的回复正文必须在 150 字以内')
       expect(calls[0].messages[0].content).toContain('FM 世界小助手：回答与分析指导')
       expect(calls[0].messages[0].content).toContain('表里没列到的词也不能原样丢给玩家')
       expect(calls[1].messages[0].content).toContain('词表外的代码词也应使用有依据的中文释义或省略')
