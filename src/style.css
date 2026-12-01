@@ -416,7 +416,10 @@ h3:first-child { margin-top: 0; }
 /* 两张球员表共用同一套列宽，门将表和外场表的列才对得齐。 */
 .dt.squad { table-layout: fixed; min-width: 1190px; }
 .dt.squad th, .dt.squad td { overflow: hidden; }
-.dt.squad th:nth-child(1) { width: 50px; }
+.dt.squad th:nth-child(1) { width: 86px; }
+.pick.squad-position-pick { height: 28px; }
+.squad-position-pick .pos { flex: none; }
+.squad-position-pick > .ico { flex: none; }
 .dt.squad th:nth-child(2) { width: 150px; }
 .dt.squad th:nth-child(3) { width: 38px; }
 .dt.squad th:nth-child(4) { width: 62px; }

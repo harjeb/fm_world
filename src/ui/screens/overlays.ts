@@ -1,7 +1,6 @@
 import type { Player } from '../../game/types.ts'
 import { youthBadge } from '../components.ts'
-import { DETAILED_POSITION_LABELS, detailedPositionValue, isDetailedPosition, mainDetailedPosition } from '../../game/detailed-positions.ts'
-import { DISPLAY_POSITION_MIN, customDisplayPosition, displayPositionOptions } from '../../game/display-positions.ts'
+import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
 import { isYouthTrainee, youthCA } from '../../game/youth.ts'
 import { youthRatingSummary } from '../stars.ts'
 import { ATTR_GROUPS } from '../../game/data/attributes.ts'
@@ -21,8 +20,8 @@ import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
-import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
-import { attrLabel, esc, playerCA, positionLabel, trainingLogText } from '../format.ts'
+import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, mainAttrs, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
+import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
 import { aggregatePerformance } from '../../game/player-performance.ts'
@@ -103,17 +102,7 @@ function detailNavigation(owned: boolean): string {
 }
 
 function displayPositionPicker(player: Player): string {
-  const natural = mainDetailedPosition(player)
-  const automatic = natural ? DETAILED_POSITION_LABELS[natural] : positionLabel(primaryPosition(player))
-  const selected = customDisplayPosition(game, player)
-  const saved = game.playerDisplayPositions?.[player.id]
-  const unavailable = !selected && isDetailedPosition(saved) ? saved : undefined
-  const choices = displayPositionOptions(player)
-  return `<label class="field-inline profile-display-position"><span>显示位置</span><select data-player-display-position="${esc(player.id)}" ${ui.displayPositionSaving || (!choices.length && !unavailable) ? 'disabled' : ''}>
-    <option value="" ${!selected && !unavailable ? 'selected' : ''}>自动（${automatic}）</option>
-    ${unavailable ? `<option value="${unavailable}" selected disabled>${DETAILED_POSITION_LABELS[unavailable]}（当前卡不满足，使用自动位置）</option>` : ''}
-    ${choices.map(pos => `<option value="${pos}" ${selected === pos ? 'selected' : ''}>${DETAILED_POSITION_LABELS[pos]} · 熟练 ${Math.round(detailedPositionValue(player, pos))}</option>`).join('')}
-  </select></label><p class="hint">可选当前熟练度 ${DISPLAY_POSITION_MIN} 及以上的位置；仅改变显示，不调整阵容或实际熟练度。</p>`
+  return `<label class="field-inline profile-display-position"><span>显示位置</span>${playerDisplayPositionSelect(player)}</label><p class="hint">可选当前熟练度 ${DISPLAY_POSITION_MIN} 及以上的位置；仅改变显示，不调整阵容或实际熟练度。</p>`
 }
 
 export function renderDetailOverlay(): string {

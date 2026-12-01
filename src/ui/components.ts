@@ -1,9 +1,9 @@
 import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TraitId } from '../game/types.ts'
 import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
-import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
+import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, detailedPositionValue, isDetailedPosition, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
 import type { DetailedPosition } from '../game/types.ts'
-import { customDisplayPosition } from '../game/display-positions.ts'
+import { customDisplayPosition, displayPositionOptions } from '../game/display-positions.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../game/data/events.ts'
 import { skillEffectText, skillTierNote, traitEffectText } from '../game/data/skill-effects.ts'
@@ -294,6 +294,21 @@ export function detailedPositionBadge(pos: DetailedPosition): string {
 export function playerPositionBadge(player: PositionBadgePlayer): string {
   const pos = displayDetailedPosition(player)
   return pos ? detailedPositionBadge(pos) : posBadge(primaryPosition(player))
+}
+
+/** Shared between the squad's position cell and the profile. Only render for owned players. */
+export function playerDisplayPositionSelect(player: Player): string {
+  const natural = mainDetailedPosition(player)
+  const automatic = natural ? DETAILED_POSITION_LABELS[natural] : positionLabel(primaryPosition(player))
+  const selected = customDisplayPosition(game, player)
+  const saved = game.playerDisplayPositions?.[player.id]
+  const unavailable = !selected && isDetailedPosition(saved) ? saved : undefined
+  const choices = displayPositionOptions(player)
+  return `<select data-player-display-position="${esc(player.id)}" aria-label="${esc(player.name)}的显示位置" ${ui.displayPositionSaving || (!choices.length && !unavailable) ? 'disabled' : ''}>
+    <option value="" ${!selected && !unavailable ? 'selected' : ''}>自动（${automatic}）</option>
+    ${unavailable ? `<option value="${unavailable}" selected disabled>${DETAILED_POSITION_LABELS[unavailable]}（当前卡不满足，使用自动位置）</option>` : ''}
+    ${choices.map(pos => `<option value="${pos}" ${selected === pos ? 'selected' : ''}>${DETAILED_POSITION_LABELS[pos]} · 熟练 ${Math.round(detailedPositionValue(player, pos))}</option>`).join('')}
+  </select>`
 }
 
 export function youthBadge(player: Pick<Player, 'youthOrigin'>): string {

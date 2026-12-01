@@ -6,7 +6,7 @@ import { playerCards } from '../../game/cards.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
-import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, meter, pageHead, panel, detailedPositionBadge, posBadge, primaryPosition, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
+import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, meter, pageHead, panel, pick, playerDisplayPositionSelect, playerPositionBadge, primaryPosition, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
 import { youthBadge } from '../components.ts'
 import { esc, playerCA, positionLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
@@ -73,12 +73,11 @@ function statusTags(player: Player): string {
 }
 
 function squadRow(player: Player): string {
-  const position = customDisplayPosition(game, player)
   const skills = player.skills.slice(0, 2).map((skill) => skillTag(player, skill)).join('')
   const hiddenSkills = player.skills.slice(2)
   const more = hiddenSkills.length ? `<span class="muted small has-tip" ${tipAttrs('其余技能', hiddenSkills.map((skill) => `${skillName(skill)} · ${skillTierLabel(player, skill)}：${skillEffectText(skill, getSkillTier(player, skill))}`).join('\n'))}>+${hiddenSkills.length}</span>` : ''
   return `<tr class="clickable" data-action="detail" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
-    <td>${position ? detailedPositionBadge(position) : posBadge(primaryPosition(player))}</td>
+    <td>${pick(playerPositionBadge(player), playerDisplayPositionSelect(player), 'squad-position-pick')}</td>
     <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>
     <td class="num">${player.age ?? 24}</td>
     <td class="dim">${esc(countryLabel(player))}</td>
@@ -125,7 +124,7 @@ export function renderAcademy(): string {
     ${pageHead({
       kicker: '球员',
       title: `${game.roster.length} 名球员`,
-      sub: '表里的属性来自每人当前装备的球员卡；可以直接在“球员卡”列换卡。点击球员查看详情，点击表头排序。',
+      sub: '点击最左侧「位置」可更改显示位置；「球员卡」列可直接换卡。点击球员名字查看详情，点击表头排序。',
     })}
     <div class="toolbar">
       <div class="input-icon">${icon('search', 14)}<input id="academy-search" placeholder="搜索球员 / 国家 / 英文名" value="${esc(ui.academySearch)}" /></div>

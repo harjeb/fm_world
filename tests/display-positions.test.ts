@@ -51,7 +51,13 @@ describe('本队自定义显示位置', () => {
     expect(overlay).toContain(`<option value="${alternative}" selected>`)
     expect(overlay).not.toContain(`<option value="${notReady}"`)
     const row = renderAcademy().match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
-    expect(row).toContain(`title="${alternative}"`)
+    const positionCell = row.match(/<td>([\s\S]*?)<\/td>/)![1]
+    expect(positionCell).toContain('squad-position-pick')
+    expect(positionCell).toContain(`title="${alternative}"`)
+    expect(positionCell).toContain(`data-player-display-position="${player.id}"`)
+    expect(positionCell).toContain(`<option value="${alternative}" selected>`)
+    expect(positionCell).not.toContain(`<option value="${notReady}"`)
+    expect(positionCell).toContain('<option value=""')
     player.detailedPositions![alternative] = 69
     expect(customDisplayPosition(game, player)).toBeUndefined()
     expect(playerPositionBadge(player)).not.toContain(`title="${alternative}"`)
