@@ -25,6 +25,7 @@ import {
   restoreActiveEngine,
   setAutoTrainingConfig,
   setTrainingBookLoadout,
+  applyTrainingBookPreset,
   setLineup,
   simulateSeasonRound,
   startLeague,
@@ -79,7 +80,7 @@ import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
 import { legendBookLabel } from '../game/legend-books.ts'
 import { PEAK_STAGE_COUNT } from '../game/peak.ts'
-import { youthCA, youthPlayer } from '../game/youth.ts'
+import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
 import {
   cloneInstructions,
@@ -173,7 +174,8 @@ import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
 import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner } from './screens/shell.ts'
-import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining } from './screens/training.ts'
+import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining, renderTrainingBookPresetEditor } from './screens/training.ts'
+import { removeTrainingBookPreset, storeTrainingBookPreset, trainingBookPresets } from '../game/training-book-presets.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
 import { returnToChallengeAfterWin } from './match-completion.ts'
@@ -279,6 +281,17 @@ function openFriendly(result: { ok: boolean; error?: string }): void {
 function showNotice(text: string): void {
   ui.notice = text
   render()
+}
+
+function editBookPreset(id: number | null, keys: string[] = []): void {
+  const preset = trainingBookPresets(game).find(item => item.id === id)
+  const inventory = new Map((game.legendBooks ?? []).map(book => [`${book.id}:${book.tier}`, book.id]))
+  ui.trainingBookPresetEditor = {
+    id: preset?.id ?? null,
+    name: preset?.name ?? '',
+    bookIds: preset ? [...preset.bookIds] : keys.flatMap(key => { const id = inventory.get(key); return id ? [id] : [] }),
+    tier: 'ALL',
+  }
 }
 
 /** 每次打开新球员先回到档案，避免上一个人的筛选泄漏到新详情。 */
@@ -436,6 +449,7 @@ function render(): void {
     ${renderAccountOverlay()}
     ${renderAutoStrategyOverlay()}
     ${renderBatchBookOverlay()}
+    ${renderTrainingBookPresetEditor()}
     ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
@@ -1303,6 +1317,8 @@ function clearBatchState(resetConfigs = false): void {
   ui.batchRun = null
   ui.batchStartConfirm = null
   ui.batchBookPlayerId = null
+  ui.trainingBookPresetEditor = null
+  if (resetConfigs) ui.trainingBookPresetId = null
   if (resetConfigs) ui.batchPlayerConfigs = {}
 }
 
@@ -2083,9 +2099,13 @@ document.addEventListener('click', async (event) => {
     render()
     return
   }
-  const trainingBookTier = target.closest<HTMLElement>('[data-training-book-tier]')?.dataset.trainingBookTier
+  const bookTierControl = target.closest<HTMLElement>('[data-training-book-tier], [data-batch-book-tier], [data-preset-book-tier]')
+  const trainingBookTier = bookTierControl?.dataset.presetBookTier ?? bookTierControl?.dataset.batchBookTier ?? bookTierControl?.dataset.trainingBookTier
   if (trainingBookTier === 'ALL' || trainingBookTier === 'rainbow' || trainingBookTier === 'gold' || trainingBookTier === 'silver') {
-    ui.trainingBookTier = trainingBookTier
+    if (bookTierControl?.dataset.presetBookTier) {
+      if (ui.trainingBookPresetEditor) ui.trainingBookPresetEditor.tier = trainingBookTier
+    } else if (bookTierControl?.dataset.batchBookTier) ui.batchBookTier = trainingBookTier
+    else ui.trainingBookTier = trainingBookTier
     render()
     return
   }
@@ -2883,12 +2903,15 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
-    case 'batch-books-open':
-      if (playerId) {
-        ui.batchBookPlayerId = playerId
+    case 'batch-books-open': {
+      const player = game.roster.find(item => item.id === playerId)
+      if (player && !isYouthTrainee(player)) {
+        ui.batchBookPlayerId = player.id
+        ui.batchBookTier = 'ALL'
         render()
       }
       break
+    }
     case 'batch-books-close':
       ui.batchBookPlayerId = null
       render()
@@ -2902,6 +2925,59 @@ document.addEventListener('click', async (event) => {
         render()
       }
       break
+    case 'book-presets-open':
+      editBookPreset(ui.trainingBookPresetId)
+      render()
+      break
+    case 'book-preset-copy': {
+      const player = game.roster.find(item => item.id === playerId)
+      if (!player) break
+      const keys = actionEl.closest('.batch-book-modal') ? trainingBookLoadout(game, player.id) : ui.trainingBookIds
+      editBookPreset(null, filterTrainingBookIds(player, keys))
+      render()
+      break
+    }
+    case 'book-presets-close':
+      ui.trainingBookPresetEditor = null
+      render()
+      break
+    case 'book-preset-save': {
+      const draft = ui.trainingBookPresetEditor
+      if (!draft) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
+      const { preset, error } = storeTrainingBookPreset(game, draft.id, draft.name, draft.bookIds)
+      if (!preset) { showNotice(error ?? '无法保存技能书方案'); break }
+      ui.trainingBookPresetId = preset.id
+      editBookPreset(preset.id)
+      ui.notice = `已保存技能书方案「${preset.name}」。`
+      persist()
+      render()
+      break
+    }
+    case 'book-preset-delete': {
+      const preset = trainingBookPresets(game).find(item => item.id === ui.trainingBookPresetEditor?.id)
+      if (!preset) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
+      if (!window.confirm(`删除方案「${preset.name}」？已套用给球员的技能书不会改变。`)) break
+      removeTrainingBookPreset(game, preset.id)
+      if (ui.trainingBookPresetId === preset.id) ui.trainingBookPresetId = null
+      editBookPreset(null)
+      ui.notice = `已删除技能书方案「${preset.name}」。`
+      persist()
+      render()
+      break
+    }
+    case 'book-preset-apply': {
+      if (!playerId || ui.trainingBookPresetId === null) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
+      const res = applyTrainingBookPreset(game, playerId, ui.trainingBookPresetId)
+      if (!res.ok) { showNotice(res.error ?? '无法套用技能书方案'); break }
+      if (ui.trainingPlayerId === playerId) ui.trainingBookIds = trainingBookLoadout(game, playerId)
+      ui.notice = '已套用技能书方案，下次培养会使用。'
+      persist()
+      render()
+      break
+    }
     case 'training-books-save': {
       const id = playerId ?? ui.trainingPlayerId
       if (!id) break
@@ -4575,6 +4651,27 @@ document.addEventListener('change', async (event) => {
     ui.trainingEventReplacements[target.dataset.eventReplace] = target.value as SkillId
     return
   }
+  if (target.dataset.bookPresetSelect !== undefined) {
+    ui.trainingBookPresetId = Number(target.value) || null
+    render()
+    return
+  }
+  if (target.dataset.bookPresetEdit !== undefined) {
+    editBookPreset(Number(target.value) || null)
+    render()
+    return
+  }
+  if (target.dataset.presetBookToggle && ui.trainingBookPresetEditor) {
+    const draft = ui.trainingBookPresetEditor
+    const key = target.dataset.presetBookToggle as SkillId
+    const existing = trainingBookPresets(game).find(item => item.id === draft.id)
+    const max = Math.max(maxTrainingBooks(game), existing?.bookIds.length ?? 0)
+    draft.bookIds = (target as HTMLInputElement).checked
+      ? [...new Set([...draft.bookIds, key])].slice(0, max)
+      : draft.bookIds.filter(id => id !== key)
+    render()
+    return
+  }
   if (target.dataset.trainingBook) {
     const key = target.dataset.trainingBook
     const checked = (target as HTMLInputElement).checked
@@ -4850,6 +4947,10 @@ document.addEventListener('change', async (event) => {
 document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
+  if (target.dataset.bookPresetName !== undefined && ui.trainingBookPresetEditor) {
+    ui.trainingBookPresetEditor.name = target.value
+    return
+  }
   if (target.id === 'chat-input') {
     if (!(event as InputEvent).isComposing) setChatMentionQuery(activeChatMentionDraft(target)?.query ?? null)
     return
@@ -4973,6 +5074,8 @@ document.addEventListener('keydown', (event) => {
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()
+    } else if (ui.trainingBookPresetEditor) {
+      ui.trainingBookPresetEditor = null
     } else if (ui.batchBookPlayerId) {
       ui.batchBookPlayerId = null
     } else if (ui.autoStrategyOpen) {

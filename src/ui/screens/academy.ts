@@ -3,6 +3,9 @@ import { POSITIONS } from '../../game/types.ts'
 import { bestMarketValue } from '../../game/market.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { playerCards } from '../../game/cards.ts'
+import { maxTrainingBooks } from '../../game/actions.ts'
+import { isYouthTrainee } from '../../game/youth.ts'
+import { trainingBookLoadout } from '../training-books.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
@@ -73,12 +76,15 @@ function statusTags(player: Player): string {
 }
 
 function squadRow(player: Player): string {
+  const bookControl = isYouthTrainee(player) ? '<span class="muted small" title="正式提拔后可配置">未提拔</span>'
+    : `<button type="button" class="btn small ghost" data-action="batch-books-open" data-player="${esc(player.id)}" aria-label="为${esc(player.name)}配置技能书">配置 ${trainingBookLoadout(game, player.id).length}/${maxTrainingBooks(game)}</button>`
   const skills = player.skills.slice(0, 2).map((skill) => skillTag(player, skill)).join('')
   const hiddenSkills = player.skills.slice(2)
   const more = hiddenSkills.length ? `<span class="muted small has-tip" ${tipAttrs('其余技能', hiddenSkills.map((skill) => `${skillName(skill)} · ${skillTierLabel(player, skill)}：${skillEffectText(skill, getSkillTier(player, skill))}`).join('\n'))}>+${hiddenSkills.length}</span>` : ''
   return `<tr class="clickable" data-action="detail" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
     <td>${pick(playerPositionBadge(player), playerDisplayPositionSelect(player), 'squad-position-pick')}</td>
     <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>
+    <td>${bookControl}</td>
     <td class="num">${player.age ?? 24}</td>
     <td class="dim">${esc(countryLabel(player))}</td>
     <td class="dim">${esc(eraLabel(player.era))}</td>
@@ -99,6 +105,7 @@ function squadTable(players: Player[], gk: boolean): string {
     <thead><tr>
       ${sortHead('pos', '位置')}
       ${sortHead('name', '球员')}
+      <th>技能书</th>
       ${sortHead('age', '龄', 'num')}
       <th>国籍</th>
       <th>年代</th>
@@ -124,7 +131,7 @@ export function renderAcademy(): string {
     ${pageHead({
       kicker: '球员',
       title: `${game.roster.length} 名球员`,
-      sub: '点击最左侧「位置」可更改显示位置；「球员卡」列可直接换卡。点击球员名字查看详情，点击表头排序。',
+      sub: '可直接在名单里改显示位置、配置培养技能书或更换球员卡。点击球员名字查看详情，点击表头排序。',
     })}
     <div class="toolbar">
       <div class="input-icon">${icon('search', 14)}<input id="academy-search" placeholder="搜索球员 / 国家 / 英文名" value="${esc(ui.academySearch)}" /></div>
@@ -136,6 +143,7 @@ export function renderAcademy(): string {
         <button class="${ui.academyPos === 'ALL' ? 'active' : ''}" data-filter-pos="ALL">全部</button>
         ${POSITIONS.map((pos) => `<button class="${ui.academyPos === pos ? 'active' : ''}" data-filter-pos="${pos}">${positionLabel(pos)}</button>`).join('')}
       </div>
+      <button type="button" class="btn small" data-action="book-presets-open">技能书方案</button>
       <span class="muted toolbar-count">${all.length} 人</span>
       ${heatLegend('属性', ATTR_STOPS)}
     </div>

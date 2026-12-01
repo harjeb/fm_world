@@ -24,6 +24,7 @@ import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src
 import { addTrainedCard, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve } from '../src/game/pve.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
+import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { WAGE_CAP } from '../src/game/wages.ts'
@@ -5508,6 +5509,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 同技能只保留最高稀有度；旧页面也不能让书降档。
       incomingGame.legendBooks = [...(incomingGame.legendBooks ?? []), ...(account.game.legendBooks ?? [])]
       ensureLegendBooks(incomingGame)
+      // 旧版客户端未提交该字段时，保留账户已有的方案；显式空数组表示清空。
+      if (Array.isArray(incomingGame.trainingBookPresets)) {
+        incomingGame.trainingBookPresets = normalizeTrainingBookPresets(incomingGame.trainingBookPresets)
+      } else {
+        incomingGame.trainingBookPresets = account.game.trainingBookPresets
+      }
       for (const player of incomingGame.roster) {
         const known = account.game.roster.find((item) => item.id === player.id)
         // 联机比赛体能由已发布的服务器结果决定；旧页面不能把赛后体能恢复成赛前值。

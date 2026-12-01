@@ -35,6 +35,7 @@ import { keyAttrsOf } from './data/key-attrs.ts'
 import { isGoalkeeper } from './ca.ts'
 import { bookLearnChance, canChooseTrainingBook, eventForSession, trainingSkillChance } from './legend-learning.ts'
 import { bookKey, upgradeTrainingBookKeys } from './legend-books.ts'
+import { resolveTrainingBookPreset, trainingBookPresets } from './training-book-presets.ts'
 import { canLearnSkill, skillCategory } from './data/skills.ts'
 import { getSkillTier } from './inheritance.ts'
 import { maxBooksForSeason } from './data/legend-skills.ts'
@@ -81,6 +82,15 @@ export function setTrainingBookLoadout(game: GameState, playerId: string, keys: 
   game.trainingBooksByPlayer = { ...game.trainingBooksByPlayer, [playerId]: check.books!.map(bookKey) }
   saveGame(game)
   return { ok: true }
+}
+
+export function applyTrainingBookPreset(game: GameState, playerId: string, presetId: number): { ok: boolean; error?: string } {
+  const player = game.roster.find(item => item.id === playerId)
+  const preset = trainingBookPresets(game).find(item => item.id === presetId)
+  if (!player || !preset) return { ok: false, error: '球员或技能书方案已不存在' }
+  const { keys, errors } = resolveTrainingBookPreset(game, player, preset)
+  if (errors.length) return { ok: false, error: `不能套用：${errors.join('；')}` }
+  return setTrainingBookLoadout(game, playerId, keys)
 }
 
 export function startTraining(game: GameState, playerId: string, seed?: number, bookKeys?: string[], points: number = 0, persist = true, now = Date.now()): { ok: boolean; error?: string } {

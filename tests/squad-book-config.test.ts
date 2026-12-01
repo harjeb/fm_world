@@ -1,0 +1,52 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { createInitialGame } from '../src/game/state.ts'
+import { maxTrainingBooks, setTrainingBookLoadout } from '../src/game/actions.ts'
+import { createTrainingSession } from '../src/game/training.ts'
+import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
+import { renderAcademy } from '../src/ui/screens/academy.ts'
+import { renderBatchBookOverlay } from '../src/ui/screens/training.ts'
+
+const originalUi = { ...ui }
+afterEach(() => { setGame(originalGame); Object.assign(ui, originalUi) })
+
+function setup() {
+  const game = createInitialGame(12)
+  const player = game.roster.find(item => item.positions.GK === 0)!
+  game.legendBooks = [{ id: 'lg_drill_master', tier: 'rainbow' }, { id: 'lg_vision_master', tier: 'gold' }]
+  setGame(game)
+  Object.assign(ui, { screen: 'academy', academyPos: 'ALL', academySearch: '', academyEra: 'ALL', batchBookPlayerId: player.id, batchBookTier: 'ALL' })
+  const row = () => renderAcademy().match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
+  return { game, player, row }
+}
+
+describe('球员页配置技能书', () => {
+  it('球员名单直接打开同一份配置，筛选不清空已选书，修改不改正在培养的书槽', () => {
+    const { game, player, row } = setup()
+    const rainbow = game.legendBooks![0]
+    const max = maxTrainingBooks(game)
+    expect(row()).toContain(`data-action="batch-books-open" data-player="${player.id}"`)
+    expect(row()).toContain(`配置 0/${max}`)
+    expect(setTrainingBookLoadout(game, player.id, ['lg_drill_master:rainbow']).ok).toBe(true)
+    game.training[player.id] = createTrainingSession(player, 133, undefined, 1, [rainbow])
+    expect(row()).toContain(`配置 1/${max}`)
+    ui.batchBookTier = 'gold'
+    const modal = renderBatchBookOverlay()
+    expect(modal).toContain('data-batch-book-tier="gold" class="active" aria-pressed="true"')
+    expect(modal).toContain('data-batch-book-toggle="lg_vision_master:gold"')
+    expect(modal).not.toContain('data-batch-book-toggle="lg_drill_master:rainbow"')
+    expect(modal).toContain('另有 1 张已选技能卡未显示')
+    expect(modal).toContain('不改变已开始的本轮培养')
+    expect(setTrainingBookLoadout(game, player.id, ['lg_vision_master:gold']).ok).toBe(true)
+    expect(renderBatchBookOverlay()).toMatch(/data-batch-book-toggle="lg_vision_master:gold"[^>]*checked/)
+    expect(game.training[player.id].books).toEqual([rainbow])
+    expect(ui.trainingBookTier).toBe('ALL')
+  })
+
+  it('未提拔青训球员不显示配置入口', () => {
+    const { player, row } = setup()
+    player.youthOrigin = { club: '青训', enrolledAt: 0, transferAfter: 0 }
+    expect(row()).not.toContain('data-action="batch-books-open"')
+    expect(row()).toContain('正式提拔后可配置')
+    expect(renderBatchBookOverlay()).toBe('')
+  })
+})

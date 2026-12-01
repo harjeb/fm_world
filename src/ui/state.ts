@@ -128,8 +128,11 @@ export type UIState = {
   batchPlayerConfigs: Record<string, BatchPlayerConfig>
   /** 批量培养快捷自动分解规则（例如 CA < 500 自动分解）。 */
   batchRecycleRule: BatchRecycleRule
-  /** 批量培养：单独为某名球员配置技能书的弹窗对象 ID。 */
+  /** 球员名单与批量培养共用的技能书配置弹窗。 */
   batchBookPlayerId: string | null
+  batchBookTier: SkillTier | 'ALL'
+  trainingBookPresetId: number | null
+  trainingBookPresetEditor: { id: number | null; name: string; bookIds: SkillId[]; tier: SkillTier | 'ALL' } | null
   /** 开始前确认终止的全队未完成培养；联机时记录预览版本。 */
   batchStartConfirm: { sessions: BatchUnfinishedTraining[]; labels: { name: string; total: number }[]; revision: number | null; selectedCount: number; rounds: number } | null
   /** 当前运行/暂停/刚完成的串行批量培养任务状态。 */
@@ -313,6 +316,9 @@ export const ui: UIState = {
   batchPlayerConfigs: {},
   batchRecycleRule: { enabled: false, maxCa: 500 },
   batchBookPlayerId: null,
+  batchBookTier: 'ALL',
+  trainingBookPresetId: null,
+  trainingBookPresetEditor: null,
   batchStartConfirm: null,
   batchRun: null,
   trainingKind: 'drill',

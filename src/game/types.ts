@@ -315,6 +315,8 @@ export type LegendBookTier = SkillTier
 /** 任何技能都可以成为技能书：传奇 / 巅峰书来自挑战，基础技能书主要来自联赛掉落。 */
 export type SkillBookId = SkillId
 export type LegendBook = { id: SkillBookId; tier: LegendBookTier }
+/** 方案按技能 ID 保存，套用时使用库存里当前最高档的同名技能书。 */
+export type TrainingBookPreset = { id: number; name: string; bookIds: SkillBookId[] }
 /** 联机联赛赛后掉落：场上球员的某项技能按其档位变成技能书。 */
 export type LeagueBookDrop = { playerId: string; playerName: string; side: 'home' | 'away'; id: SkillBookId; tier: LegendBookTier; minutes: number }
 
@@ -1669,6 +1671,8 @@ export type GameState = {
   legendBooks?: LegendBook[]
   /** 按球员保存的培养技能书配置，key 为 id:tier。 */
   trainingBooksByPlayer?: Record<string, string[]>
+  /** 可跨球员套用的命名技能书方案，不参与进行中的培养。 */
+  trainingBookPresets?: TrainingBookPreset[]
   /** 本队球员的自定义显示位置，不参与阵容、培养或比赛结算。 */
   playerDisplayPositions?: Record<string, DetailedPosition>
   /** 每支传奇队“已有彩书后再次获胜”的球迷补偿是否已发；每队只发一次。 */

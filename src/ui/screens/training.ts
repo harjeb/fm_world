@@ -1,4 +1,4 @@
-import type { DetailedPosition, Player, Position, SkillId, TrainingLogEntry, TrainingSession } from '../../game/types.ts'
+import type { DetailedPosition, LegendBook, Player, Position, SkillId, SkillTier, TrainingLogEntry, TrainingSession } from '../../game/types.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue, isDetailedPosition } from '../../game/detailed-positions.ts'
 import { eventById, ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
 import { SKILLS, basicSkillsFor, canLearnSkill, skillCategory } from '../../game/data/skills.ts'
@@ -21,6 +21,7 @@ import { currentEnergy } from '../../game/energy.ts'
 import { serverNow } from '../../online.ts'
 import { filterTrainingBookIds } from '../training-books.ts'
 import { upgradeTrainingBookKeys } from '../../game/legend-books.ts'
+import { MAX_TRAINING_BOOK_PRESETS, resolveTrainingBookPreset, TRAINING_BOOK_PRESET_NAME_LIMIT, trainingBookPresets } from '../../game/training-book-presets.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
 import { youthBadge } from '../components.ts'
 import {
@@ -347,19 +348,96 @@ function batchSetupPanel(): string {
   )
 }
 
-/** 批量培养：为单个球员独立配置技能书的弹窗（与单人培养共用持久化书槽）。 */
+const TRAINING_BOOK_TIER_LABELS = { ALL: '全部', rainbow: '彩虹', gold: '金色', silver: '银色' } as const
+
+function bookTierFilter(books: LegendBook[], selected: ReadonlySet<string>, tier: SkillTier | 'ALL', control: 'data-training-book-tier' | 'data-batch-book-tier' | 'data-preset-book-tier') {
+  const visible = tier === 'ALL' ? books : books.filter(book => book.tier === tier)
+  const counts = { ALL: books.length, rainbow: 0, gold: 0, silver: 0 }
+  let hiddenSelected = 0
+  for (const book of books) {
+    counts[book.tier]++
+    if (tier !== 'ALL' && book.tier !== tier && selected.has(bookKey(book))) hiddenSelected++
+  }
+  const filters = books.length ? `<div class="toolbar${control === 'data-training-book-tier' ? ' in-panel' : ''}">
+    <div class="seg" role="group" aria-label="技能卡稀有度">${(Object.keys(TRAINING_BOOK_TIER_LABELS) as (keyof typeof TRAINING_BOOK_TIER_LABELS)[]).map(value => `<button type="button" ${control}="${value}" class="${value === tier ? 'active' : ''}" aria-pressed="${value === tier}">${TRAINING_BOOK_TIER_LABELS[value]} ${counts[value]}</button>`).join('')}</div>
+    ${hiddenSelected ? `<span class="muted small">另有 ${hiddenSelected} 张已选技能卡未显示，仍占用书槽。</span>` : ''}
+  </div>` : ''
+  return { visible, filters }
+}
+
+function bookPresetPicker(player: Player, keys: string[]): string {
+  const presets = trainingBookPresets(game)
+  const preset = presets.find(item => item.id === ui.trainingBookPresetId)
+  const preview = preset ? resolveTrainingBookPreset(game, player, preset) : null
+  return `<section class="book-presets" aria-label="技能书方案">
+    <div class="book-preset-controls">
+      ${presets.length ? `<label class="field-inline"><span>技能书方案</span><select data-book-preset-select>
+        <option value="">选择方案</option>${presets.map(item => `<option value="${item.id}" ${item === preset ? 'selected' : ''}>${esc(item.name)}（${item.bookIds.length} 本）</option>`).join('')}
+      </select></label>
+      <button type="button" class="btn primary small" data-action="book-preset-apply" data-player="${esc(player.id)}" ${preview && !preview.errors.length ? '' : 'disabled'}>套用方案</button>` : ''}
+      <button type="button" class="btn small" data-action="book-presets-open">${presets.length ? '管理方案' : '新建技能书方案'}</button>
+      ${keys.length ? `<button type="button" class="btn ghost small" data-action="book-preset-copy" data-player="${esc(player.id)}">存为新方案</button>` : ''}
+    </div>
+    ${preset ? `<p class="muted small">${preset.bookIds.map(id => esc(bookName(id))).join('、')}</p>` : ''}
+    ${preview?.errors.length ? `<p class="hint" role="status">不能套用：${preview.errors.map(esc).join('；')}。当前配置不变。</p>` : `<p class="hint">${presets.length ? '套用后会替换该球员下次培养的书槽，不改变已开始的培养。' : '可将常用搭配保存成有名字的方案，再给不同球员套用。'}</p>`}
+  </section>`
+}
+
+export function renderTrainingBookPresetEditor(): string {
+  const draft = ui.trainingBookPresetEditor
+  if (!draft) return ''
+  const presets = trainingBookPresets(game)
+  const existing = presets.find(item => item.id === draft.id)
+  const max = Math.max(maxTrainingBooks(game), existing?.bookIds.length ?? 0)
+  const books = game.legendBooks ?? []
+  const owned = new Set(books.map(book => book.id))
+  const selected = new Set(draft.bookIds)
+  const { visible, filters } = bookTierFilter(books, new Set(books.filter(book => selected.has(book.id)).map(bookKey)), draft.tier, 'data-preset-book-tier')
+  const rows = visible.map(book => `<label class="check-field training-book-option tier-${book.tier}">
+    <input type="checkbox" data-preset-book-toggle="${esc(book.id)}" ${selected.has(book.id) ? 'checked' : selected.size >= max ? 'disabled' : ''}>
+    ${bookArt(book.tier, 32)}
+    <span><span class="book-option-head">${bookTitle(bookName(book.id), book.tier)}</span><small>${esc(skillEffectText(book.id, book.tier))}</small></span>
+  </label>`).join('')
+  const missing = draft.bookIds.filter(id => !owned.has(id)).map(id => `<label class="check-field muted"><input type="checkbox" data-preset-book-toggle="${esc(id)}" checked><span>${esc(bookName(id))}（暂缺库存，可取消选择）</span></label>`).join('')
+  return `<div class="overlay" data-action="book-presets-close" data-key="book-preset-overlay">
+    <div class="modal batch-book-modal book-preset-editor" data-stop="true" role="dialog" aria-modal="true" aria-label="管理技能书方案">
+      <button type="button" class="modal-close" data-action="book-presets-close" aria-label="关闭">${icon('close', 16)}</button>
+      <div class="kicker">已保存 ${presets.length} / ${MAX_TRAINING_BOOK_PRESETS} 套</div>
+      <h1>技能书方案</h1>
+      <div class="book-preset-controls">
+        <label class="field-inline"><span>编辑方案</span><select data-book-preset-edit>
+          <option value="">新建方案</option>${presets.map(item => `<option value="${item.id}" ${item === existing ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}
+        </select></label>
+        <label class="field-inline"><span>方案名称</span><input data-book-preset-name maxlength="${TRAINING_BOOK_PRESET_NAME_LIMIT}" placeholder="例如：边路进攻" value="${esc(draft.name)}"></label>
+      </div>
+      <p class="hint">已选 ${selected.size} / ${max} 本。保存方案不占用库存，也不会改变已套用给球员的配置。</p>
+      ${filters}
+      <div class="batch-book-list">${rows || missing ? `<div class="check-grid">${rows}${missing}</div>` : `<p class="muted pad">${books.length ? `没有${TRAINING_BOOK_TIER_LABELS[draft.tier]}技能卡。` : '库存还没有技能书。'}</p>`}</div>
+      <div class="auto-modal-foot">
+        ${existing ? '<button type="button" class="btn ghost small" data-action="book-preset-delete">删除方案</button>' : '<span></span>'}
+        <div class="auto-modal-actions">
+          <button type="button" class="btn ghost" data-action="book-presets-close">关闭</button>
+          <button type="button" class="btn primary" data-action="book-preset-save">${existing ? '保存修改' : '保存新方案'}</button>
+        </div>
+      </div>
+    </div>
+  </div>`
+}
+
+/** 球员名单与批量培养共用弹窗；修改下一轮的书槽，不动当前培养快照。 */
 export function renderBatchBookOverlay(): string {
   if (!ui.batchBookPlayerId) return ''
   const player = game.roster.find((item) => item.id === ui.batchBookPlayerId)
-  if (!player) return ''
+  if (!player || isYouthTrainee(player)) return ''
   const base = { ...player, ...baseBuild(player) }
   const basicIds = new Set<string>(basicSkillsFor(base))
   const books = (game.legendBooks ?? []).filter((book) => !basicIds.has(book.id))
   const maxBooks = maxTrainingBooks(game)
   const currentKeys = filterTrainingBookIds(player, trainingBookLoadout(game, player.id))
   const selected = new Set(currentKeys)
+  const { visible, filters } = bookTierFilter(books, selected, ui.batchBookTier, 'data-batch-book-tier')
 
-  const rows = books.map((book) => {
+  const rows = visible.map((book) => {
     const key = bookKey(book)
     const check = canChooseTrainingBook(base, book)
     const checked = selected.has(key)
@@ -375,8 +453,8 @@ export function renderBatchBookOverlay(): string {
     </label>`
   }).join('')
 
-  const empty = (game.legendBooks ?? []).length
-    ? '没有适合该球员装备的技能书。'
+  const empty = books.length ? `没有${TRAINING_BOOK_TIER_LABELS[ui.batchBookTier]}技能卡。`
+    : (game.legendBooks ?? []).length ? '没有适合该球员装备的技能书。'
     : '还没有技能书（联赛掉落、传奇挑战和巅峰之路均可获得）。'
 
   return `<div class="overlay" data-action="batch-books-close">
@@ -384,9 +462,11 @@ export function renderBatchBookOverlay(): string {
       <button type="button" class="modal-close" data-action="batch-books-close" aria-label="关闭">${icon('close', 16)}</button>
       <div class="kicker">单独装备技能书 · ${selected.size} / ${maxBooks}</div>
       <h1>${playerPositionBadge(player)} ${esc(player.name)} <small class="muted">仅对这名球员生效，修改即自动保存</small></h1>
-      <p class="hint">批量培养时，交流赛后若抽到已装备的技能书，会优先尝试学习。</p>
+      <p class="hint">配置用于之后的单人和批量培养，不改变已开始的本轮培养。批量培养时，交流赛后若抽到已装备的技能书，会优先尝试学习。</p>
+      ${bookPresetPicker(player, currentKeys)}
+      ${filters}
       <div class="batch-book-list">
-        ${books.length ? `<div class="check-grid">${rows}</div>` : `<p class="muted pad">${empty}</p>`}
+        ${visible.length ? `<div class="check-grid">${rows}</div>` : `<p class="muted pad">${empty}</p>`}
       </div>
       <div class="auto-modal-foot">
         <button type="button" class="btn ghost small" data-action="batch-books-clear" data-player="${esc(player.id)}" ${selected.size === 0 ? 'disabled' : ''}>清空该球员技能书</button>
@@ -620,8 +700,6 @@ function attrCompareTable(current: Player, candidate: Player): string {
   return `<table class="dt"><thead><tr><th>属性</th><th class="num">当前</th><th class="num">新卡</th><th class="num">变化</th></tr></thead><tbody>${rows}</tbody></table>`
 }
 
-const TRAINING_BOOK_TIER_LABELS = { ALL: '全部', rainbow: '彩虹', gold: '金色', silver: '银色' } as const
-
 function bookPicker(player: Player): string {
   const base = { ...player, ...baseBuild(player) }
   const basic = basicSkillsFor(base)
@@ -634,17 +712,7 @@ function bookPicker(player: Player): string {
   const hiddenSaved = filterTrainingBookIds(player, saved).length !== saved.length
   const dirty = saved.length !== selected.size || saved.some((key) => !selected.has(key))
   const tier = ui.trainingBookTier
-  const visible = tier === 'ALL' ? books : books.filter((book) => book.tier === tier)
-  const tierCounts = { ALL: books.length, rainbow: 0, gold: 0, silver: 0 }
-  let hiddenSelected = 0
-  for (const book of books) {
-    tierCounts[book.tier]++
-    if (tier !== 'ALL' && book.tier !== tier && selected.has(bookKey(book))) hiddenSelected++
-  }
-  const filters = books.length ? `<div class="toolbar in-panel">
-    <div class="seg" role="group" aria-label="技能卡稀有度">${(Object.keys(TRAINING_BOOK_TIER_LABELS) as (keyof typeof TRAINING_BOOK_TIER_LABELS)[]).map((value) => `<button type="button" data-training-book-tier="${value}" class="${value === tier ? 'active' : ''}" aria-pressed="${value === tier}">${TRAINING_BOOK_TIER_LABELS[value]} ${tierCounts[value]}</button>`).join('')}</div>
-    ${hiddenSelected ? `<span class="muted small">另有 ${hiddenSelected} 张已选技能卡未显示，仍占用书槽。</span>` : ''}
-  </div>` : ''
+  const { visible, filters } = bookTierFilter(books, selected, tier, 'data-training-book-tier')
   const rows = visible.map((book) => {
     const key = bookKey(book)
     const check = canChooseTrainingBook(base, book)
@@ -666,6 +734,7 @@ function bookPicker(player: Player): string {
     : (game.legendBooks ?? []).length ? '没有可显示的技能卡。'
     : `还没有技能书（支持银、金、彩多种稀有度）。联赛比赛场上球员会随机掉落技能书，传奇挑战与巅峰之路也能获得。 <button class="link" data-nav="challenge">前往挑战 ${icon('right', 12)}</button>`
   const body = `${hiddenSaved ? '<p class="hint pad" role="status">旧配置中的本位置基础技能卡已从选择中移除，库存不受影响；请保存配置，或开始培养时保存。</p>' : ''}
+    ${bookPresetPicker(player, [...selected])}
     ${filters}${!visible.length && (books.length || !missing) ? `<p class="muted pad">${empty}</p>` : ''}
     ${rows || missing ? `<div class="check-grid">${rows}${missing}</div>` : ''}
     ${books.length || missing || dirty ? `<div class="btn-row pad"><button class="btn small" data-action="training-books-save" data-player="${esc(player.id)}">保存当前配置</button><span class="muted small">${dirty ? '有未保存的修改；开始培养时也会保存' : '已保存，按球员分别记住'}</span></div>` : ''}`
