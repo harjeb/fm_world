@@ -17,6 +17,7 @@ export const CUP_CEILING_BONUS: Record<SeasonCupId, number> = {
   cross: SEASON_CUP_REWARDS.cross.ceiling,
   legend: SEASON_CUP_REWARDS.legend.ceiling,
   promotion: SEASON_CUP_REWARDS.promotion.ceiling,
+  'd1-promotion': SEASON_CUP_REWARDS['d1-promotion'].ceiling,
 }
 
 const LEGACY_CUP_IDS: CupId[] = ['community', 'league', 'champions']

@@ -119,7 +119,7 @@ describe('方案 A：随机球员基础 CA 与转会市场身价分层', () => {
     expect(dualD1Html.match(/class="num rank zone-playoff"/g)).toHaveLength(1)
     expect(dualD1Html.match(/class="num rank zone-cup"/g)).toHaveLength(2)
     expect(dualD1Html).toContain('直升冠军联赛（第 1）')
-    expect(dualD1Html).toContain('两区第 2 名比较成绩')
+    expect(dualD1Html).toContain('两区第 2 名主客场附加赛（胜者升级）')
     expect(dualD1Html).toContain('第 6 轮各区前 4')
     const fourZones = leagueTable(rows, { tier: 'division2', division2Zones: 4 })
     expect(fourZones.match(/class="num rank zone-playoff"/g)).toHaveLength(4)

@@ -64,12 +64,12 @@ describe('联赛排名变化轨迹与世界页历史比赛记录', () => {
     expect(latestPlayedRound(fixtures)).toBe(4)
   })
 
-  it('双区精英排名图只把第 1 名标为直升，第 2 名单独标为跨区比较', () => {
+  it('双区精英排名图只把第 1 名标为直升，第 2 名单独标为主客场附加赛', () => {
     const teamIds = Array.from({ length: 20 }, (_, i) => `t${i + 1}`)
     const trend = computeTeamRankTrend({ teamId: teamIds[0], teamIds, fixtures: [] })
     const html = renderRankTrendChart(trend, { tier: 'division1', dualD1: true })
     expect(html).toContain('第 1 名直升')
-    expect(html).toContain('第 2 名跨区比较')
+    expect(html).toContain('第 2 名主客场附加赛')
     expect(html).toContain('class="rank-zone promote"')
     expect(html).toContain('class="rank-zone playoff"')
     expect(html).not.toContain('前 3 名直升')

@@ -34,7 +34,7 @@ import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickEx
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
+import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, PairChemistry, Player, ScheduledMatchShout, WorldClub, WorldState } from '../src/game/types.ts'
@@ -1342,7 +1342,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (rewardBackfill && paysSeasonCupAppearanceGold(fixture)) for (const locked of [input.home, input.away]) {
         const ai = !locked.coachId ? sharedWorld.aiClubs?.[locked.team.id] : undefined
         if (!ai) continue
-        const champion = cup.id !== 'promotion' && cup.championId === locked.team.id && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === locked.team.id
+        const champion = !isPromotionCupId(cup.id) && cup.championId === locked.team.id && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === locked.team.id
         awardAISeasonCup(ai, cup.id, fixture.matchId, input.season, champion)
         changed = true
       }
@@ -1646,7 +1646,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         recordYouthMatch(game, record)
         if (!game.challengeHistory.some(item => item.id === fixture.matchId)) { game.challengeHistory.unshift(record); changed = true }
         if (paysSeasonCupAppearanceGold(fixture) && awardSeasonCupMatch(game, cup.id, fixture.matchId)) { changed = true; rewardChanged = true }
-        if (cup.id !== 'promotion' && cup.championId === clubId && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === clubId) {
+        if (!isPromotionCupId(cup.id) && cup.championId === clubId && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === clubId) {
           ensurePve(game)
           let trophy = game.pve!.trophies.find(item => item.cupId === `season-${cup.id}` && item.seasonIndex === input.season)
           if (!trophy) {

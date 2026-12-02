@@ -21,7 +21,7 @@ function tierNote(): string {
   }
   if (game.season.tier === 'division1') {
     return dualD1
-      ? '精英联赛各区第 1 名直升冠军联赛；两区第 2 名比成绩，择优取 1 队。两区各自后 3 名降入先锋联赛。'
+      ? '精英联赛各区第 1 名直升冠军联赛；两区第 2 名进行主客场两回合附加赛（常规赛成绩较优者次回合主场），总比分胜者升入冠军联赛。两区各自后 3 名降入先锋联赛。'
       : '精英联赛为单区时，前 3 名直升冠军联赛，后 3 名降入先锋联赛。'
   }
   if (game.season.tier === 'champions') return '冠军联赛前四获得下赛季传奇杯资格，后三降入精英联赛。'
@@ -165,6 +165,7 @@ export function renderSeason(): string {
       : '',
     !fixture && !season.finished && !game.activeMatch ? '<button class="btn" data-action="sim-round">模拟本轮</button>' : '',
   ].join('')
+  const dualD1 = game.world ? hasDualD1(game.world) : false
   return `
     ${pageHead({
       kicker: `第 ${season.index} 赛季 · ${esc(division)}`,
@@ -172,7 +173,7 @@ export function renderSeason(): string {
       sub: `20 队双循环：每天北京时间 02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 固定 6 轮（每 4 小时一轮，一周一赛季）；杯赛另行排期，联赛不顺延。联赛允许平局，比赛显示 90 分钟（现实约 10 分钟）。${season.finished ? '' : `距下一轮自动结算：${esc(matchdayCountdown(game))}。`}${tierNote()}`,
       actions,
     })}
-    ${season.finished ? `<div class="banner ${inPostseason(game) ? 'info' : 'good'}">${icon(inPostseason(game) ? 'clock' : 'star', 18)}<b>${inPostseason(game) ? `赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}` : '赛季结束'}</b><span>冠军：${ownName(teamName(game, season.champion ?? ''), season.champion === PLAYER_TEAM_ID)} · 你的最终排名：第 ${season.playerFinish ?? '—'} 名${inPostseason(game) ? ' · 休整期间可以约友谊赛，升级杯正在进行' : ''}</span></div>` : ''}
+    ${season.finished ? `<div class="banner ${inPostseason(game) ? 'info' : 'good'}">${icon(inPostseason(game) ? 'clock' : 'star', 18)}<b>${inPostseason(game) ? `赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}` : '赛季结束'}</b><span>冠军：${ownName(teamName(game, season.champion ?? ''), season.champion === PLAYER_TEAM_ID)} · 你的最终排名：第 ${season.playerFinish ?? '—'} 名${inPostseason(game) ? ` · 休整期间可以约友谊赛，${dualD1 ? '升级杯与精英升级附加赛' : '升级杯'}正在进行` : ''}</span></div>` : ''}
     <div class="grid season-grid">
       ${panel('积分榜', leagueTable(season.table, { tier: season.tier, ...worldLeagueZones(game.world), fixtures: season.fixtures, ratings: clubRatings(game) }), { flush: true })}
       <div class="dash-col">
@@ -189,7 +190,7 @@ export function renderSeason(): string {
       </div>
     </div>
     ${myRankTrendPanel(division)}
-    ${game.world?.seasonCupMode === 1 ? `<div class="btn-row pad"><button class="btn" data-nav="cups">${icon('badge', 14)} 查看赛季杯赛对阵与排行</button>${season.finished ? `<button class="btn primary" data-action="go-cup" data-cup="promotion">${icon('flag', 14)} 查看升级杯赛程与战报</button>` : ''}</div>` : ''}
+    ${game.world?.seasonCupMode === 1 ? `<div class="btn-row pad"><button class="btn" data-nav="cups">${icon('badge', 14)} 查看赛季杯赛对阵与排行</button>${season.finished && dualD1 ? `<button class="btn${season.tier === 'division1' ? ' primary' : ''}" data-action="go-cup" data-cup="d1-promotion">${icon('flag', 14)} 查看精英升级附加赛</button>` : ''}${season.finished ? `<button class="btn${season.tier === 'division1' && dualD1 ? '' : ' primary'}" data-action="go-cup" data-cup="promotion">${icon('flag', 14)} 查看升级杯赛程与战报</button>` : ''}</div>` : ''}
     ${game.world && season.tier ? dailyBestXIPanel({ world: game.world, tier: season.tier }) : ''}
     <div class="grid season-bottom">
       ${leaderPanels(season, { limit: 8 })}

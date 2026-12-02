@@ -562,12 +562,20 @@ export type WorldClub = AITeamDef & {
 
 export type PromotionMatch = {
   id: string
-  /** qualifier=各区 2/3 名加赛，group=小组循环（瑞士轮），runnerup=小组第二再战，legacy 旧赛制用 quarter/semi/third/final。 */
-  stage: 'qualifier' | 'group' | 'runnerup' | 'quarter' | 'semi' | 'third' | 'final'
+  /** qualifier=各区 2/3 名加赛，group=小组循环（瑞士轮），runnerup=小组第二再战，d1-leg1/d1-leg2=精英双区第 2 名主客场附加赛，legacy 旧赛制用 quarter/semi/third/final。 */
+  stage: 'qualifier' | 'group' | 'runnerup' | 'quarter' | 'semi' | 'third' | 'final' | 'd1-leg1' | 'd1-leg2'
   homeId: string
   awayId: string
   score?: { home: number; away: number }
   shootout?: { home: number; away: number }
+}
+
+export type D1PromotionPlayoff = {
+  /** [首回合主队（常规赛成绩次优）, 次回合主队（常规赛成绩较优）] */
+  teams: [string, string]
+  matches: PromotionMatch[]
+  winnerId?: string
+  finished: boolean
 }
 
 export type PromotionPlayoff = {
@@ -580,6 +588,8 @@ export type PromotionPlayoff = {
   groups?: string[][]
   /** 小组第二再战那一组的球队。 */
   runnerUps?: string[]
+  /** 精英联赛双区第 2 名主客场两回合附加赛（仅双区精英联赛有）。 */
+  d1Playoff?: D1PromotionPlayoff
 }
 
 export type DivisionSeasonHonor = {

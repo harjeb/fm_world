@@ -5,7 +5,7 @@ import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
 import { assistantContextText, clubLinkMarker } from './chat-assistant-links.ts'
 
 type PublicPlayerCA = { name: string; clubName: string; clubId?: string; ca: number }
-type ChampionCupId = Exclude<SeasonCupId, 'promotion'>
+type ChampionCupId = Exclude<SeasonCupId, 'promotion' | 'd1-promotion'>
 type PublicCupChampion = { seasonIndex: number; clubName?: string; clubId?: string }
 const DISPLAY_LEADERS = 3
 

@@ -563,6 +563,7 @@ function competitionLabelOf(record: MatchRecord): string {
       'season-champions': '星联杯',
       'season-legend': '传奇杯',
       'season-promotion': '升级杯',
+      'season-d1-promotion': '精英升级附加赛',
       'season-event-draft': '星秀轮抽杯',
     }
     return (record.cupId && cupNames[record.cupId]) || '杯赛'

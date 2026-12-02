@@ -631,6 +631,10 @@ export function estimateDivisionPowerRank(
   return { powerRank: 10, totalClubs: 20, teamRating }
 }
 
+function promotionTargetTierOf(stayTier: TierId): TierId | undefined {
+  return stayTier === 'division2' ? 'division1' : stayTier === 'division1' ? 'champions' : undefined
+}
+
 /** 推算俱乐部在常规赛结束后下赛季将身处的联赛级别及是否已最终锁定。 */
 export function projectNextSeasonTier(
   game: Pick<GameState, 'season' | 'world'>,
@@ -659,13 +663,29 @@ export function projectNextSeasonTier(
     }
     if (finish === 1) return { tier: 'champions', confirmed: true }
     if (finish === 2) {
-      const d1Divs = game.world?.divisions.filter((d) => d.tier === 'division1') ?? []
-      if (d1Divs.length >= 2 && d1Divs.every((d) => d.finished && d.table.length >= 2)) {
-        const seconds = d1Divs.map((d) => d.table[1]).sort((a, b) => b.points - a.points || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf || a.teamId.localeCompare(b.teamId))
-        const ownSet = new Set<string>(['player', ...(clubId ? [clubId] : [])])
-        const sk = game.world?.clubs.find((c) => c.id === 'player')?.squadKey
-        if (sk) ownSet.add(sk)
-        return { tier: ownSet.has(seconds[0].teamId) ? 'champions' : 'division1', confirmed: true }
+      const ownSet = new Set<string>(['player', ...(clubId ? [clubId] : [])])
+      const sk = game.world?.clubs.find((c) => c.id === 'player')?.squadKey
+      if (sk) ownSet.add(sk)
+      const d1PromoCup = game.world?.seasonCups?.seasonIndex === game.season.index
+        ? game.world.seasonCups.cups.find((cup) => cup.id === 'd1-promotion')
+        : undefined
+      if (d1PromoCup) {
+        if (d1PromoCup.promotedIds?.some((id) => ownSet.has(id)) || (d1PromoCup.championId && ownSet.has(d1PromoCup.championId))) {
+          return { tier: 'champions', confirmed: true }
+        }
+        if (d1PromoCup.championId) {
+          return { tier: 'division1', confirmed: true }
+        }
+        return { tier: 'division1', confirmed: false }
+      }
+      const d1Playoff = game.world?.promotionPlayoff?.seasonIndex === game.season.index
+        ? game.world.promotionPlayoff.d1Playoff
+        : undefined
+      if (d1Playoff?.finished) {
+        return {
+          tier: d1Playoff.winnerId && ownSet.has(d1Playoff.winnerId) ? 'champions' : 'division1',
+          confirmed: true,
+        }
       }
       return { tier: 'division1', confirmed: false }
     }
@@ -792,11 +812,12 @@ export function refreshOffseasonBoardPreview(
   let promotionOptions: BoardGoalOption[] | undefined
   let promotionPowerRank: number | undefined
   let promotionTotalClubs: number | undefined
-  if (!projection.confirmed && projection.tier === 'division2') {
-    const d1Rank = estimateDivisionPowerRank(game, 'division1', teamsById, ratingsById)
-    promotionPowerRank = d1Rank.powerRank
-    promotionTotalClubs = d1Rank.totalClubs
-    promotionOptions = buildBoardGoalOptions('division1', d1Rank.powerRank, d1Rank.totalClubs, previewConfidence, previewGrade)
+  const promoTargetTier = !projection.confirmed ? promotionTargetTierOf(projection.tier) : undefined
+  if (promoTargetTier) {
+    const promotedRank = estimateDivisionPowerRank(game, promoTargetTier, teamsById, ratingsById)
+    promotionPowerRank = promotedRank.powerRank
+    promotionTotalClubs = promotedRank.totalClubs
+    promotionOptions = buildBoardGoalOptions(promoTargetTier, promotedRank.powerRank, promotedRank.totalClubs, previewConfidence, previewGrade)
   }
 
   let syncedChoice = false
@@ -903,10 +924,16 @@ export function chooseBoardAmbition(
       if (lockError) return { ok: false, error: lockError }
     }
     if (!preview.confirmed) {
+      const promoTargetTier = promotionTargetTierOf(preview.projectedTier)
       const targetTier: TierId = options.tier ?? preview.projectedTier
-      const allowed = new Set<TierId>([preview.projectedTier, ...(preview.promotionOptions?.length ? ['division1' as TierId] : [])])
+      const allowed = new Set<TierId>([preview.projectedTier, ...(preview.promotionOptions?.length && promoTargetTier ? [promoTargetTier] : [])])
       if (!allowed.has(targetTier)) {
-        return { ok: false, error: '无效的休赛期预选级别，请分别为精英联赛或先锋联赛方案选择' }
+        return {
+          ok: false,
+          error: promoTargetTier === 'champions'
+            ? '无效的休赛期预选级别，请分别为冠军联赛或精英联赛方案选择'
+            : '无效的休赛期预选级别，请分别为精英联赛或先锋联赛方案选择',
+        }
       }
       ;(board.pendingChoicesByTier ??= {})[targetTier] = ambition
       return { ok: true }
@@ -1292,12 +1319,13 @@ export function evaluateAndRollBoardSeason(
 
   let previewTargetBeforeRoll: BoardSeasonMandate['previewTargetBeforeRoll']
   if (prevPreview && prevPreview.nextSeasonIndex === nextSeasonIndex) {
+    const promoTargetTier = promotionTargetTierOf(prevPreview.projectedTier)
     const matchedList = prevPreview.projectedTier === nextTier
       ? prevPreview.options
-      : (nextTier === 'division1' ? prevPreview.promotionOptions : undefined)
+      : (promoTargetTier && nextTier === promoTargetTier ? prevPreview.promotionOptions : undefined)
     const matchedRank = prevPreview.projectedTier === nextTier
       ? prevPreview.powerRank
-      : (nextTier === 'division1' ? prevPreview.promotionPowerRank : undefined)
+      : (promoTargetTier && nextTier === promoTargetTier ? prevPreview.promotionPowerRank : undefined)
     const prevOpt = matchedList?.find((opt) => opt.ambition === picked.ambition)
     if (prevOpt && (prevOpt.leagueTarget !== picked.leagueTarget || prevOpt.cupTarget !== picked.cupTarget)) {
       previewTargetBeforeRoll = {

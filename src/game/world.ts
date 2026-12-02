@@ -2,6 +2,7 @@ import type {
   AIClubState,
   AITeam,
   ConferenceId,
+  D1PromotionPlayoff,
   DivisionSeasonHonor,
   Fixture,
   GameState,
@@ -1047,6 +1048,17 @@ export function worldForClub(base: WorldState, clubId: string, readOnly?: WorldF
         if (match.homeId === clubId) match.homeId = 'player'
         if (match.awayId === clubId) match.awayId = 'player'
       }
+      if (playoff.d1Playoff) {
+        playoff.d1Playoff.teams = [
+          playoff.d1Playoff.teams[0] === clubId ? 'player' : playoff.d1Playoff.teams[0],
+          playoff.d1Playoff.teams[1] === clubId ? 'player' : playoff.d1Playoff.teams[1],
+        ]
+        if (playoff.d1Playoff.winnerId === clubId) playoff.d1Playoff.winnerId = 'player'
+        for (const match of playoff.d1Playoff.matches) {
+          if (match.homeId === clubId) match.homeId = 'player'
+          if (match.awayId === clubId) match.awayId = 'player'
+        }
+      }
       return playoff
     }
     return {
@@ -1087,6 +1099,17 @@ export function worldForClub(base: WorldState, clubId: string, readOnly?: WorldF
       if (match.homeId === clubId) match.homeId = 'player'
       if (match.awayId === clubId) match.awayId = 'player'
     }
+    if (playoff.d1Playoff) {
+      playoff.d1Playoff.teams = [
+        playoff.d1Playoff.teams[0] === clubId ? 'player' : playoff.d1Playoff.teams[0],
+        playoff.d1Playoff.teams[1] === clubId ? 'player' : playoff.d1Playoff.teams[1],
+      ]
+      if (playoff.d1Playoff.winnerId === clubId) playoff.d1Playoff.winnerId = 'player'
+      for (const match of playoff.d1Playoff.matches) {
+        if (match.homeId === clubId) match.homeId = 'player'
+        if (match.awayId === clubId) match.awayId = 'player'
+      }
+    }
   }
   club.squadKey = club.id
   club.id = 'player'
@@ -1120,6 +1143,17 @@ export function ownerlessWorldFromClub(base: WorldState, clubId: string): WorldS
     for (const match of playoff.matches) {
       if (match.homeId === 'player') match.homeId = clubId
       if (match.awayId === 'player') match.awayId = clubId
+    }
+    if (playoff.d1Playoff) {
+      playoff.d1Playoff.teams = [
+        playoff.d1Playoff.teams[0] === 'player' ? clubId : playoff.d1Playoff.teams[0],
+        playoff.d1Playoff.teams[1] === 'player' ? clubId : playoff.d1Playoff.teams[1],
+      ]
+      if (playoff.d1Playoff.winnerId === 'player') playoff.d1Playoff.winnerId = clubId
+      for (const match of playoff.d1Playoff.matches) {
+        if (match.homeId === 'player') match.homeId = clubId
+        if (match.awayId === 'player') match.awayId = clubId
+      }
     }
   }
   for (const entry of world.history) {
@@ -1535,6 +1569,7 @@ function simulatePlayoffMatch(
   awayId: string,
   stage: PromotionMatch['stage'],
   index: number,
+  options?: { allowDraw?: boolean; aggregateOffset?: { home: number; away: number } },
 ): PromotionMatch {
   const world = game.world!
   const home = clubById(world, homeId)
@@ -1545,8 +1580,40 @@ function simulatePlayoffMatch(
   const state = simulateAIvsAIState(h, a, splitSeed(game.seed, `playoff-${world.seasonIndex}-${stage}-${homeId}-${awayId}`))
   const score = { home: state.score.home, away: state.score.away }
   let shootout: { home: number; away: number } | undefined
-  if (score.home === score.away) shootout = penaltyWinner(homeId, awayId, splitSeed(game.seed, `playoff-pens-${index}`))
-  return { id: `po-${stage}-${index}`, stage, homeId, awayId, score, shootout }
+  if (!options?.allowDraw) {
+    const totalHome = score.home + (options?.aggregateOffset?.home ?? 0)
+    const totalAway = score.away + (options?.aggregateOffset?.away ?? 0)
+    if (totalHome === totalAway) shootout = penaltyWinner(homeId, awayId, splitSeed(game.seed, `playoff-pens-${index}`))
+  }
+  return { id: `po-${stage}-${index}`, stage, homeId, awayId, score, ...(shootout ? { shootout } : {}) }
+}
+
+/** 精英联赛双区第 2 名主客场两回合附加赛（单机/兜底结算）：常规赛成绩较优者先客后主，两回合总比分战平则点球决胜。 */
+function runD1PromotionPlayoff(game: GameState): D1PromotionPlayoff | undefined {
+  const world = game.world!
+  const d1Divisions = world.divisions
+    .filter((division) => division.tier === 'division1')
+    .sort((a, b) => (a.divisionId ?? '').localeCompare(b.divisionId ?? ''))
+  if (d1Divisions.length < 2) return undefined
+  const seconds = d1Divisions
+    .map((div) => div.table[1])
+    .filter((row): row is SeasonTableRow => !!row)
+    .sort((a, b) => b.points - a.points || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf || a.teamId.localeCompare(b.teamId, 'en'))
+  if (seconds.length < 2) return undefined
+  const leg1HomeId = seconds[1].teamId
+  const leg1AwayId = seconds[0].teamId
+  const leg1 = simulatePlayoffMatch(game, leg1HomeId, leg1AwayId, 'd1-leg1', 1, { allowDraw: true })
+  const offset = { home: leg1.score!.away, away: leg1.score!.home }
+  const leg2 = simulatePlayoffMatch(game, leg1AwayId, leg1HomeId, 'd1-leg2', 2, { aggregateOffset: offset })
+  const leg2HomeAgg = leg2.score!.home + offset.home
+  const leg2AwayAgg = leg2.score!.away + offset.away
+  const leg2HomeWins = leg2HomeAgg > leg2AwayAgg || (leg2HomeAgg === leg2AwayAgg && (leg2.shootout?.home ?? 0) > (leg2.shootout?.away ?? 0))
+  return {
+    teams: [leg1HomeId, leg1AwayId],
+    matches: [leg1, leg2],
+    winnerId: leg2HomeWins ? leg1AwayId : leg1HomeId,
+    finished: true,
+  }
 }
 
 function winnerOf(match: PromotionMatch): string {
@@ -1681,6 +1748,7 @@ function runPromotionPlayoff(game: GameState): PromotionPlayoff {
       playoffWinners.push(winnerOf(match))
     })
     const promoted = [...new Set([...winners, ...playoffWinners])].slice(0, 6)
+    const d1Playoff = hasDualD1(world) ? runD1PromotionPlayoff(game) : undefined
     return {
       seasonIndex: world.seasonIndex,
       teams,
@@ -1689,6 +1757,7 @@ function runPromotionPlayoff(game: GameState): PromotionPlayoff {
       finished: true,
       groups,
       runnerUps,
+      ...(d1Playoff ? { d1Playoff } : {}),
     }
   }
 
@@ -1719,6 +1788,7 @@ function runPromotionPlayoff(game: GameState): PromotionPlayoff {
     runnerUpWinner = groupRanking(game, runnerUps, runnerGroups, 0, matches)[0]
   }
   const promoted = [...winners, ...(runnerUpWinner ? [runnerUpWinner] : [])].filter((id): id is string => !!id)
+  const d1Playoff = hasDualD1(world) ? runD1PromotionPlayoff(game) : undefined
   return {
     seasonIndex: world.seasonIndex,
     teams: seed.teams,
@@ -1727,6 +1797,7 @@ function runPromotionPlayoff(game: GameState): PromotionPlayoff {
     finished: true,
     groups,
     runnerUps,
+    ...(d1Playoff ? { d1Playoff } : {}),
   }
 }
 
@@ -1850,13 +1921,35 @@ function promoteAndRelegate(game: GameState, protectedClubs: ReadonlySet<string>
   let d1Top: string[]
   let d1Bottom: string[]
   if (dualNow) {
-    // 一级南北双区：两区冠军直接升冠联；两区亚军按联赛积分/净胜球/进球比较，胜者拿第 3 席
+    // 一级群英/豪强双区：两区冠军直接升冠联；两区第 2 名通过主客场两回合附加赛决出第 3 席
     const firsts = d1Divisions.map((div) => div.table[0]?.teamId).filter((id): id is string => !!id)
-    const seconds = d1Divisions
-      .map((div) => div.table[1])
-      .filter((row): row is SeasonTableRow => !!row)
-      .sort((a, b) => b.points - a.points || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf || a.teamId.localeCompare(b.teamId))
-    d1Top = [...firsts, ...(seconds[0] ? [seconds[0].teamId] : [])].slice(0, 3)
+    const resolveId = (id: string) => resolveClub(id)?.id ?? id
+    const d1Cup = world.seasonCups?.seasonIndex === world.seasonIndex
+      ? world.seasonCups.cups.find((cup) => cup.id === 'd1-promotion')
+      : undefined
+    let d1Playoff = playoff.d1Playoff
+    if (!d1Playoff?.finished || !d1Playoff.winnerId) {
+      if (d1Cup?.championId && d1Cup.entrants.length >= 2) {
+        d1Playoff = {
+          teams: [resolveId(d1Cup.entrants[0]), resolveId(d1Cup.entrants[1])],
+          matches: d1Cup.rounds.flatMap((round) => round.fixtures.map((fixture) => ({
+            id: fixture.id,
+            stage: (round.leg === 1 ? 'd1-leg1' : 'd1-leg2') as 'd1-leg1' | 'd1-leg2',
+            homeId: resolveId(fixture.homeId),
+            awayId: resolveId(fixture.awayId),
+            ...(fixture.played && fixture.score ? { score: { ...fixture.score } } : {}),
+            ...(fixture.played && fixture.shootout ? { shootout: { ...fixture.shootout } } : {}),
+          }))),
+          winnerId: resolveId(d1Cup.championId),
+          finished: true,
+        }
+      } else {
+        d1Playoff = runD1PromotionPlayoff(game)
+      }
+      if (d1Playoff) playoff.d1Playoff = d1Playoff
+    }
+    const d1Winner = d1Playoff?.winnerId ? resolveId(d1Playoff.winnerId) : undefined
+    d1Top = [...firsts, ...(d1Winner ? [d1Winner] : [])].slice(0, 3)
     d1Bottom = d1Divisions.flatMap((div) => div.table.slice(-3).map((row) => row.teamId))
   } else {
     const d1 = d1Divisions[0] ?? world.divisions.find((division) => division.divisionId === 'division1')!

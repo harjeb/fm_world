@@ -89,8 +89,11 @@ export function kickoffTimeLabel(at: number): string {
   return new Date(at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-/** 杯赛轮次名称：升级杯资格赛/小组赛/附加赛，及常规杯赛小组赛/两回合/预选赛/淘汰赛。 */
+/** 杯赛轮次名称：升级杯资格赛/小组赛/附加赛、精英升级附加赛双回合，及常规杯赛小组赛/两回合/预选赛/淘汰赛。 */
 export function cupRoundLabel(round: number, total: number, prelim: boolean, stage?: 'group' | 'knockout', leg?: 1 | 2, cupId?: string): string {
+  if (cupId === 'd1-promotion') {
+    return leg === 2 || round >= 2 ? '次回合' : '首回合'
+  }
   if (cupId === 'promotion') {
     if (round === 1) return '资格赛'
     if (stage === 'group') return `小组赛第 ${Math.max(1, round - 1)} 轮`
@@ -112,6 +115,9 @@ export function cupRoundLabel(round: number, total: number, prelim: boolean, sta
 
 /** 已公布赛季杯轮次，升级杯可能直接从小组赛开打。 */
 export function seasonCupRoundLabel(cup: import('../game/season-cups.ts').SeasonCup, round: Pick<import('../game/season-cups.ts').SeasonCupRound, 'round' | 'stage' | 'leg'>): string {
+  if (cup.id === 'd1-promotion') {
+    return round.leg === 2 || round.round >= 2 ? '次回合' : '首回合'
+  }
   if (cup.id === 'promotion') {
     const hasQualifier = cup.rounds[0]?.stage !== 'group'
     if (round.stage === 'group') return `小组赛第 ${round.round - (hasQualifier ? 1 : 0)} 轮`

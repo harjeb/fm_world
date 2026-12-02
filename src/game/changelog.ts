@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.12'
+export const APP_VERSION = 'v1.2.13'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.13',
+    date: '2026-12-02',
+    headline: '精英联赛第 2 名改为主客场两回合附加赛决出升级，赛后评分更贴合各位置表现',
+    summary: '本赛季起，精英联赛群英区与豪强区第 2 名将在赛后通过主客场两回合「精英升级附加赛」争夺冠军联赛席位；同时优化全游戏单场评分与每日最佳阵容评选体验。',
+    items: [
+      {
+        badge: '赛制',
+        tone: 'gold',
+        title: '精英升级附加赛（主客场两回合）',
+        desc: '双区精英联赛两区第 2 名不再直接比较积分，改为在常规赛结束后进行主客场两回合正式赛决胜（常规赛成绩较优者享次回合主场优势，总比分战平进入加时与点球大战），胜者升入冠军联赛。可在「杯赛 → 精英升级附加赛」查看暂定对阵与赛程。',
+      },
+      {
+        badge: '评分',
+        tone: 'good',
+        title: '单场评分与每日最佳阵容优化',
+        desc: '门将、后卫、中场与前锋改按各自位置职责综合评定单场评分（纳入零封、失球、扑救、抢断拦截与创造机会等表现），单场 MVP 仅归属一名球员，并修正每日最佳阵容的站位归属。',
+      },
+    ],
+  },
   {
     version: 'v1.2.12',
     date: '2026-12-02',

@@ -1872,7 +1872,7 @@ document.addEventListener('click', async (event) => {
   const seasonCupTab = target.closest<HTMLElement>('[data-season-cup-tab]')
   if (seasonCupTab?.dataset.seasonCupTab) {
     const id = seasonCupTab.dataset.seasonCupTab
-    if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion') ui.seasonCupTab = id
+    if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion' || id === 'd1-promotion') ui.seasonCupTab = id
     render()
     return
   }
@@ -2626,7 +2626,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'go-cup': {
       const id = actionEl.dataset.cup
-      if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion') ui.seasonCupTab = id
+      if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion' || id === 'd1-promotion') ui.seasonCupTab = id
       go('cups')
       break
     }

@@ -146,7 +146,7 @@ export function renderRankTrendChart(
   const zoneLegend = options.tier === 'champions'
     ? '<span class="legend-item"><i class="swatch zone-champion"></i>榜首争冠</span><span class="legend-item"><i class="swatch zone-legend"></i>前四传奇杯</span><span class="legend-item"><i class="swatch zone-relegate"></i>降级区</span>'
     : options.tier === 'division1'
-      ? `<span class="legend-item"><i class="swatch zone-promote"></i>${options.dualD1 ? '第 1 名直升' : '单区前 3 名直升'}</span>${options.dualD1 ? '<span class="legend-item"><i class="swatch zone-playoff"></i>第 2 名跨区比较</span>' : ''}<span class="legend-item"><i class="swatch zone-relegate"></i>后三降级区</span>`
+      ? `<span class="legend-item"><i class="swatch zone-promote"></i>${options.dualD1 ? '第 1 名直升' : '单区前 3 名直升'}</span>${options.dualD1 ? '<span class="legend-item"><i class="swatch zone-playoff"></i>第 2 名主客场附加赛</span>' : ''}<span class="legend-item"><i class="swatch zone-relegate"></i>后三降级区</span>`
       : options.tier === 'division2'
         ? `<span class="legend-item"><i class="swatch zone-playoff"></i>${promotionCupZoneLabel(options.division2Zones)}</span>`
         : ''
