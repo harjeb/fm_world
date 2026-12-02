@@ -2,9 +2,11 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { loadPveContent } from '../src/game/pve-content.ts'
 beforeAll(loadPveContent)
 import { renderChallenge } from '../src/ui/screens/challenge.ts'
-import { game, ui } from '../src/ui/state.ts'
+import { game, setGame, ui } from '../src/ui/state.ts'
 import { peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
+import { enterCup } from '../src/game/cup-run.ts'
+import { createInitialGame } from '../src/game/state.ts'
 
 describe('挑战页面', () => {
   it('传奇挑战默认筛选 B 档，所有档位都可以直接开战', () => {
@@ -33,6 +35,59 @@ describe('挑战页面', () => {
       expect(html.length).toBeGreaterThan(100)
       expect(html).toContain('挑战')
       expect(html).toContain('data-challenge-mode="cup"')
+    }
+  })
+
+  it('旧挑战杯赛程使用独立的主队、比分和客队列，点球放在比分列', () => {
+    const previousGame = game
+    const previous = { mode: ui.challengeMode, cup: ui.cupPreviewId, season: ui.cupHistorySeason }
+    try {
+      const cupGame = createInitialGame(412)
+      const run = enterCup(cupGame, 'community').run!
+      const fixture = run.groups[run.playerGroupIndex].fixtures.find((item) => item.homeId === 'player' || item.awayId === 'player')!
+      fixture.played = true
+      fixture.score = { home: 10, away: 10 }
+      fixture.shootout = { home: 12, away: 11 }
+      setGame(cupGame)
+      ui.challengeMode = 'cup'
+      ui.cupPreviewId = 'community'
+      ui.cupHistorySeason = null
+      const html = renderChallenge()
+      expect(html).toMatch(/class="cup-fixture mine"><div class="cup-fixture-pair">\s*<span class="cup-fixture-team">.*<\/span>\s*<div class="cup-fixture-score num-text"><b>10:10<\/b><small>点球 12:11<\/small><\/div>\s*<span class="cup-fixture-team">.*<\/span>/)
+    } finally {
+      setGame(previousGame)
+      ui.challengeMode = previous.mode
+      ui.cupPreviewId = previous.cup
+      ui.cupHistorySeason = previous.season
+    }
+  })
+
+  it('巅峰进度区分已通关、当前关、国家队与选中预览，并显示对应图例', () => {
+    const previous = { cleared: game.pve!.peak.cleared, mode: ui.challengeMode, stage: ui.peakPreviewStage }
+    try {
+      game.pve!.peak.cleared = 81
+      ui.challengeMode = 'peak'
+      ui.peakPreviewStage = 81
+      const html = renderChallenge()
+      expect(html.match(/class="peak-cell\b/g)).toHaveLength(100)
+      expect(html).toContain('class="peak-cell done" data-peak-preview="80" aria-label="第 80 关，已通关" aria-pressed="false"')
+      expect(html).toContain('class="peak-cell done national" data-peak-preview="81" aria-label="第 81 关，已通关，世界杯国家队" aria-pressed="true"')
+      expect(html).toContain('class="peak-cell current national" data-peak-preview="82" aria-label="第 82 关，当前关，世界杯国家队" aria-pressed="false" aria-current="step"')
+      expect(html).toContain('class="peak-cell national" data-peak-preview="83" aria-label="第 83 关，未解锁，世界杯国家队" aria-pressed="false"')
+      for (const [state, label] of [['done', '已通关'], ['current', '当前关'], ['national', '81–100 关 · 世界杯国家队'], ['selected', '正在预览']]) {
+        expect(html).toContain(`<i class="${state}" aria-hidden="true"></i>${label}`)
+      }
+      expect(html).toContain('可重打已通关关卡或挑战当前关，其余关卡只能预览。')
+
+      game.pve!.peak.cleared = 100
+      ui.peakPreviewStage = null
+      const complete = renderChallenge()
+      expect(complete).not.toContain('aria-current="step"')
+      expect(complete).toContain('class="peak-cell done national" data-peak-preview="100" aria-label="第 100 关，已通关，世界杯国家队" aria-pressed="true"')
+    } finally {
+      game.pve!.peak.cleared = previous.cleared
+      ui.challengeMode = previous.mode
+      ui.peakPreviewStage = previous.stage
     }
   })
 

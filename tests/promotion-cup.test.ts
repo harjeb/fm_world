@@ -166,6 +166,19 @@ describe('实时排期升级杯（方案 1）', () => {
     expect(html).toContain('第 1 阶段 · 资格赛')
     expect(html).toContain('第 2 阶段 · 小组循环赛')
     expect(html).toContain('第 3 阶段 · 小组第二附加赛')
+    const fixtureRows = [...html.matchAll(/<span class="sc-group-fx-label muted small">([^<]+)<\/span>\s*<div class="cup-fixture-pair">([\s\S]*?)<span class="sc-group-fx-meta">/g)]
+    const rendered = fixtureRows.map(([, label, pair]) => {
+      const [home, away] = [...pair.matchAll(/class="cup-fixture-team"><button[^>]*data-club-open="([^"]+)"/g)].map(([, id]) => id)
+      const score = pair.match(/class="cup-fixture-score num-text"><b>(\d+:\d+)<\/b>/)?.[1]
+      return [label, home, score, away]
+    })
+    const displayId = (id: string) => id === sampleClub ? 'player' : id
+    const scheduled = promo.rounds.flatMap((round) => round.fixtures.map((fixture) => [
+      round.round === 1 ? '资格赛' : round === finalRound ? '附加赛' : `小组赛第 ${round.round - 1} 轮`,
+      displayId(fixture.homeId), `${fixture.score!.home}:${fixture.score!.away}`, displayId(fixture.awayId),
+    ]))
+    expect(rendered).toHaveLength(scheduled.length)
+    expect(rendered).toEqual(expect.arrayContaining(scheduled))
 
     // 校验换季时（即便代表队正好是升级队之一）3 支升级队全部正确升入一级联赛，且一级保持 20 队、无 'player' 泄露
     const promotedRep = promo.promotedIds![0]

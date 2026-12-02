@@ -6,13 +6,33 @@ import { SEASON_CUP_REWARDS } from '../game/data/season-cup-rewards.ts'
 import { seasonCupLeaders, type CupLeaderKind } from '../game/season-cup-stats.ts'
 import { CUP_DEFS } from '../game/data/cup-config.ts'
 import { buildSeasonCupBracket, type CupBracketNode } from './season-cup-bracket.ts'
-import { assetUrl, bookTitle, clubName, emptyState, pageHead, panel, tag, trophyImage } from './components.ts'
+import { assetUrl, bookTitle, clubName, cupFixturePair, emptyState, ownName, pageHead, panel, tag, trophyImage } from './components.ts'
 import { cupRoundLabel, esc, kickoffTimeLabel, seasonCupRoundLabel } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 
 const CUP_ORDER: SeasonCupId[] = ['community', 'league', 'champions', 'cross', 'legend', 'promotion']
+type SeasonCupFixture = SeasonCup['rounds'][number]['fixtures'][number]
 
 function displayId(id: string, ownId: string): string { return id === ownId ? 'player' : id }
+function fixtureRow(game: GameState, fixture: SeasonCupFixture, ownId: string, label: string): string {
+  const score = fixture.played ? fixture.score : undefined
+  const shootout = score && fixture.shootout
+  const replay = fixture.matchId && game.challengeHistory.some(record => record.id === fixture.matchId)
+  const meta = replay
+    ? `<button class="link small" data-action="open-review" data-record="${esc(fixture.matchId)}">${fixture.cupId === 'promotion' ? '查看战报' : '战报'}</button>`
+    : `<time class="muted small">${esc(kickoffTimeLabel(fixture.kickoffAt))}</time>`
+  return `<div class="sc-group-fx">
+    <span class="sc-group-fx-label muted small">${esc(label)}</span>
+    ${cupFixturePair(
+      clubName(displayId(fixture.homeId, ownId), 14),
+      score ? `${score.home}:${score.away}` : 'VS',
+      clubName(displayId(fixture.awayId, ownId), 14),
+      shootout ? `${shootout.home}:${shootout.away}` : undefined,
+    )}
+    <span class="sc-group-fx-meta">${meta}</span>
+  </div>`
+}
+
 function nodeWinner(node: CupBracketNode): string | undefined {
   if (node.byeTeam) return node.byeTeam
   if (node.leg2Round) return node.leg2?.played ? node.leg2.winnerId : undefined
@@ -72,7 +92,11 @@ function renderBranch(game: GameState, cup: SeasonCup, node: CupBracketNode, own
   return `<div class="sc-branch"><div class="sc-children"><div class="sc-child">${renderBranch(game, cup, node.children[0], ownId)}</div><div class="sc-child">${renderBranch(game, cup, node.children[1], ownId)}</div></div><div class="sc-parent">${card}</div></div>`
 }
 function fixtureList(cup: SeasonCup, ownId: string): string {
-  return cup.rounds.map(round => `<section class="sc-fallback-round"><h3>${esc(seasonCupRoundLabel(cup, round))} · ${esc(kickoffTimeLabel(round.kickoffAt))}</h3><div class="rows">${round.byes.map(id => `<div class="row-line">${clubName(displayId(id, ownId), 17)}<span class="muted">轮空</span></div>`).join('')}${round.fixtures.map(fixture => `<div class="row-line">${clubName(displayId(fixture.homeId, ownId), 17)}<b>${fixture.score ? `${fixture.score.home} : ${fixture.score.away}` : 'VS'}</b>${clubName(displayId(fixture.awayId, ownId), 17)}</div>`).join('')}</div></section>`).join('')
+  return cup.rounds.map(round => `<section class="sc-fallback-round"><h3>${esc(seasonCupRoundLabel(cup, round))} · ${esc(kickoffTimeLabel(round.kickoffAt))}</h3><div class="rows">${round.byes.map(id => `<div class="row-line">${clubName(displayId(id, ownId), 17)}<span class="muted">轮空</span></div>`).join('')}${round.fixtures.map(fixture => `<div class="row-line">${cupFixturePair(
+    clubName(displayId(fixture.homeId, ownId), 17),
+    fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'VS',
+    clubName(displayId(fixture.awayId, ownId), 17),
+  )}</div>`).join('')}</div></section>`).join('')
 }
 function groupStagePanel(game: GameState, cup: SeasonCup, ownId: string): string {
   const groups = cup.groups
@@ -92,14 +116,7 @@ function groupStagePanel(game: GameState, cup: SeasonCup, ownId: string): string
       </tr>`
     }).join('')
     const matches = groupFixtures.filter(fixture => fixture.groupIndex === group.index)
-    const fxHtml = matches.map(fixture => {
-      const replay = fixture.matchId && game.challengeHistory.some(record => record.id === fixture.matchId)
-      return `<div class="sc-group-fx">
-        <span class="muted small">第 ${fixture.round} 轮</span>
-        <span class="sc-group-fx-pair">${clubName(displayId(fixture.homeId, ownId), 14)} <b class="num-text">${fixture.played && fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'VS'}</b> ${clubName(displayId(fixture.awayId, ownId), 14)}</span>
-        ${replay ? `<button class="link small" data-action="open-review" data-record="${esc(fixture.matchId!)}">战报</button>` : `<time class="muted small">${esc(kickoffTimeLabel(fixture.kickoffAt))}</time>`}
-      </div>`
-    }).join('')
+    const fxHtml = matches.map(fixture => fixtureRow(game, fixture, ownId, `第 ${fixture.round} 轮`)).join('')
     return panel(group.name, `<div class="table-scroll"><table class="dt"><thead><tr><th class="num">#</th><th>球队</th><th class="num">赛</th><th class="num">胜平负</th><th class="num">净胜</th><th class="num">分</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>${fxHtml ? `<div class="sc-group-fx-list">${fxHtml}</div>` : ''}`, { flush: true, aside: '<span class="muted small">前 2 晋级</span>' })
   }).join('')
   return `<section class="sc-groups-section"><h2>小组赛积分榜与赛果</h2><p class="hint">${groups.length} 组单循环共 ${LEGEND_GROUP_ROUNDS} 轮，常规时间允许平局（胜 3 分 / 平 1 分 / 负 0 分），每组前 2 名晋级 ${groups.length * 2} 强淘汰赛；同分依次比较净胜球、进球数与相互战绩。小组赛不发放参赛奖金。</p><div class="grid sc-groups-grid">${cards}</div></section>`
@@ -129,7 +146,8 @@ function legacyHistory(game: GameState): string {
   const rows = [...unique.values()].sort((a, b) => b.seasonIndex - a.seasonIndex).map(run => {
     const name = CUP_DEFS.find(def => def.id === run.cupId)?.name ?? run.cupId
     const fixtures = [...(run.groups ?? []).flatMap(group => group.fixtures ?? []), ...(run.rounds ?? []).flatMap(round => round.ties.flatMap(tie => tie.legs))].filter(fixture => fixture.played && fixture.score)
-    return `<details><summary>第 ${run.seasonIndex} 赛季 · ${esc(name)} · ${esc(labels[run.status] ?? run.status)}</summary><div class="rows">${fixtures.map(fixture => `<div class="row-line"><span>${fixture.homeId === 'player' ? `<span class="own-name">${esc(game.clubName)}</span>` : esc(run.participants[fixture.homeId]?.name ?? fixture.homeId)} ${fixture.score!.home} : ${fixture.score!.away} ${fixture.awayId === 'player' ? `<span class="own-name">${esc(game.clubName)}</span>` : esc(run.participants[fixture.awayId]?.name ?? fixture.awayId)}</span></div>`).join('') || '<p class="hint pad">没有已保存的比赛。</p>'}</div></details>`
+    const teamName = (id: string) => ownName(id === 'player' ? game.clubName : run.participants[id]?.name ?? id, id === 'player')
+    return `<details><summary>第 ${run.seasonIndex} 赛季 · ${esc(name)} · ${esc(labels[run.status] ?? run.status)}</summary><div class="rows">${fixtures.map(fixture => `<div class="row-line">${cupFixturePair(teamName(fixture.homeId), `${fixture.score!.home}:${fixture.score!.away}`, teamName(fixture.awayId))}</div>`).join('') || '<p class="hint pad">没有已保存的比赛。</p>'}</div></details>`
   }).join('')
   return panel('旧版挑战杯历史', `<p class="hint pad">旧赛程已关闭，已获得的奖杯和奖励保留。</p>${rows}`, { flush: true })
 }
@@ -142,7 +160,7 @@ function legendPreview(game: GameState, ownId: string): string {
   const qualifierTitle = prevTop4.length === 4 ? '本赛季已获资格（上赛季冠军联赛前 4）' : '下赛季暂定晋级席位（当前冠军联赛前 4）'
   const qualifierIds = prevTop4.length === 4 ? prevTop4 : currentTop4
   const qualifierHtml = qualifierIds.length
-    ? `<div class="rows">${qualifierIds.map((id, index) => `<div class="row-line"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}</div>`).join('')}</div>`
+    ? `<div class="rows">${qualifierIds.map((id, index) => `<div class="row-line sc-ranked-team"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}</div>`).join('')}</div>`
     : '<p class="hint pad">待冠军联赛积分榜产生前 4 名。</p>'
   const legendRows = LEGEND_CUP_META.map((meta, index) => `<tr>
     <td class="num">${index + 1}</td>
@@ -162,7 +180,7 @@ function promotionPreview(game: GameState, ownId: string, completedRound: number
   const spots = world ? promotionSpotCount(world) : 3
   const qualified = world && completedRound > 0 ? promotionCupQualifiers(world, completedRound) : undefined
   const entrants = qualified?.entrants ?? []
-  const rows = entrants.map((id, index) => `<div class="row-line"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}<span class="muted small">${qualified?.champions.includes(id) ? '直通小组赛（首轮轮空）' : '首轮资格赛'}</span></div>`).join('')
+  const rows = entrants.map((id, index) => `<div class="row-line sc-ranked-team"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}<span class="muted small">${qualified?.champions.includes(id) ? '直通小组赛（首轮轮空）' : '首轮资格赛'}</span></div>`).join('')
   const formatText = spots === 6
     ? '按资格入围小组赛（必要时踢资格赛）→ 小组循环赛 → 跨组附加赛'
     : '各区第 2/3 资格赛 → 2 组循环赛 → 小组第 2 附加赛'
@@ -213,20 +231,8 @@ function renderPromotionCup(game: GameState, cup: SeasonCup, ownId: string): str
     <div class="sc-summary">${scheduleChips}</div>
     <p class="hint pad">${summaryNote}</p>`
 
-  const fxRow = (fixture: SeasonCup['rounds'][number]['fixtures'][number], prefix = '') => {
-    const replay = fixture.matchId && game.challengeHistory.some(record => record.id === fixture.matchId)
-    const scoreText = fixture.played && fixture.score
-      ? `${fixture.score.home} : ${fixture.score.away}${fixture.shootout ? ` (点 ${fixture.shootout.home}:${fixture.shootout.away})` : ''}`
-      : 'VS'
-    return `<div class="sc-group-fx">
-      ${prefix ? `<span class="muted small">${esc(prefix)}</span>` : ''}
-      <span class="sc-group-fx-pair">${clubName(displayId(fixture.homeId, ownId), 15)} <b class="num-text">${esc(scoreText)}</b> ${clubName(displayId(fixture.awayId, ownId), 15)}</span>
-      ${replay ? `<button class="link small" data-action="open-review" data-record="${esc(fixture.matchId!)}">查看战报</button>` : `<time class="muted small">${esc(kickoffTimeLabel(fixture.kickoffAt))}</time>`}
-    </div>`
-  }
-
   // 1. 首轮资格赛
-  const qualifierPanel = r1 ? panel(`第 1 阶段 · 资格赛（${kickoffTimeLabel(r1.kickoffAt)}）`, `${r1.fixtures.length ? `<div class="sc-group-fx-list">${r1.fixtures.map(f => fxRow(f, '资格赛')).join('')}</div>` : '<p class="hint pad">本轮无对阵。</p>'}${r1.byes.length ? `<p class="hint pad">首轮轮空（直通小组赛）：${r1.byes.map(id => clubName(displayId(id, ownId), 14)).join('、')}</p>` : ''}`, { flush: true }) : ''
+  const qualifierPanel = r1 ? panel(`第 1 阶段 · 资格赛（${kickoffTimeLabel(r1.kickoffAt)}）`, `${r1.fixtures.length ? `<div class="sc-group-fx-list">${r1.fixtures.map(f => fixtureRow(game, f, ownId, '资格赛')).join('')}</div>` : '<p class="hint pad">本轮无对阵。</p>'}${r1.byes.length ? `<p class="hint pad">首轮轮空（直通小组赛）：${r1.byes.map(id => clubName(displayId(id, ownId), 14)).join('、')}</p>` : ''}`, { flush: true }) : ''
 
   // 2. 小组赛（2 组或 A/B/C 3 组）
   let groupSection = ''
@@ -247,7 +253,7 @@ function renderPromotionCup(game: GameState, cup: SeasonCup, ownId: string): str
         </tr>`
       }).join('')
       const matches = groupFixtures.filter(f => f.groupIndex === group.index)
-      const fxHtml = matches.map(f => fxRow(f, seasonCupRoundLabel(cup, f))).join('')
+      const fxHtml = matches.map(f => fixtureRow(game, f, ownId, seasonCupRoundLabel(cup, f))).join('')
       return panel(group.name, `<div class="table-scroll"><table class="dt"><thead><tr><th class="num">#</th><th>球队</th><th class="num">赛</th><th class="num">胜平负</th><th class="num">净胜</th><th class="num">分</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>${fxHtml ? `<div class="sc-group-fx-list">${fxHtml}</div>` : ''}`, { flush: true, aside: `<span class="muted small">${isSixSpot ? '第 1 升级 · 第 2/3 进附加赛' : '第 1 升级 · 第 2 进附加赛'}</span>` })
     }).join('')
     groupSection = `<section class="sc-groups-section"><h2>${hasQualifier ? '第 2 阶段 · ' : ''}小组循环赛</h2><p class="hint">常规时间允许平局（胜 3 分 / 平 1 分 / 负 0 分），同分依次比较净胜球、进球数与相互战绩。每组第 1 直接升入精英联赛，${isSixSpot ? '各组第 2 与第 3 进入最终跨组附加赛。' : '第 2 进入最终附加赛。'}</p><div class="grid sc-groups-grid">${groupCards}</div></section>`
@@ -260,7 +266,7 @@ function renderPromotionCup(game: GameState, cup: SeasonCup, ownId: string): str
   const finalDate = cup.dates[cup.dates.length - 1]
   const finalLabels = isSixSpot ? ['A2 vs B3', 'B2 vs C3', 'C2 vs A3'] : ['附加赛']
   const finalBody = finalRound?.fixtures.length
-    ? `<div class="sc-group-fx-list">${finalRound.fixtures.map((f, idx) => fxRow(f, finalLabels[idx] ?? '附加赛')).join('')}</div>`
+    ? `<div class="sc-group-fx-list">${finalRound.fixtures.map((f, idx) => fixtureRow(game, f, ownId, finalLabels[idx] ?? '附加赛')).join('')}</div>`
     : `<p class="hint pad">${isSixSpot ? '3 场跨组单场决胜（A 组第 2 vs B 组第 3、B 组第 2 vs C 组第 3、C 组第 2 vs A 组第 3，平局点球），3 支胜者拿下其余 3 个升级名额' : 'A 组第 2 vs B 组第 2，单场决胜（平局点球），胜者拿下第 3 个升级名额'} · 开球时间 ${esc(kickoffTimeLabel(finalDate))}。</p>`
   const finalPanel = panel(`${hasQualifier ? '第 3 阶段 · ' : ''}${isSixSpot ? '跨组升级附加赛' : '小组第二附加赛'}（${kickoffTimeLabel(finalDate)}）`, finalBody, { flush: true })
 
@@ -291,7 +297,7 @@ function cupChampionsHistoryPanel(game: GameState, cupId: SeasonCupId, ownId: st
   if (cupId === 'promotion') return ''
   const champions = seasonCupChampions(game, cupId, ownId)
   const body = champions.length
-    ? `<div class="rows">${champions.map((entry) => `<div class="row-line"><span class="dim">第 ${entry.seasonIndex} 赛季</span><span>${clubName(displayId(entry.championId, ownId), 17)}</span></div>`).join('')}</div>`
+    ? `<div class="rows">${champions.map((entry) => `<div class="row-line sc-champion-row"><span class="dim">第 ${entry.seasonIndex} 赛季</span>${clubName(displayId(entry.championId, ownId), 17)}</div>`).join('')}</div>`
     : '<p class="muted pad">暂无历届冠军记录。</p>'
   return panel(`历届冠军 · ${SEASON_CUP_NAMES[cupId]}${champions.length ? ` <small>${champions.length}</small>` : ''}`, body, { flush: true })
 }

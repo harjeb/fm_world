@@ -111,10 +111,17 @@ describe('独立杯赛页', () => {
 
   it('缺少抽签种子时退回真实对阵而不伪造晋级树', () => {
     const { game } = setup()
-    delete game.world!.seasonCups!.drawSeed
+    const season = game.world!.seasonCups!
+    delete season.drawSeed
+    const cup = season.cups.find(item => item.id === 'community')!
+    const fixture = cup.rounds[0].fixtures[0]
+    fixture.played = true
+    fixture.score = { home: 12, away: 3 }
     const html = renderSeasonCups(game, 'community')
     expect(html).toContain('签表来源未完整记录')
     expect(html).not.toContain('data-cup-node=')
-    expect(html).toContain('data-club-open=')
+    expect(html.match(/class="cup-fixture-pair"/g)).toHaveLength(cup.rounds[0].fixtures.length)
+    expect(html).toMatch(/class="cup-fixture-pair">\s*<span class="cup-fixture-team"><button[^>]*data-club-open="player"[^>]*>[^\n]+<\/span>\s*<div class="cup-fixture-score num-text"><b>12:3<\/b><\/div>\s*<span class="cup-fixture-team"><button[^>]*data-club-open=/)
+    expect(html).toContain('<div class="cup-fixture-score num-text"><b>VS</b></div>')
   })
 })

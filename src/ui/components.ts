@@ -213,6 +213,14 @@ export function clubName(id: string, size = 18, recordedName?: string): string {
   return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}" ${look.enName ? `title="${esc(look.enName)}"` : ''}>${crest(look, size)}<span class="${nameCls}"${legendAttrs}>${esc(recordedName || look.name)}</span>${clubCrossTrophy(id)}${humanMark(id)}</button>`
 }
 
+export function cupFixturePair(homeHtml: string, score: string, awayHtml: string, shootout?: string): string {
+  return `<div class="cup-fixture-pair">
+    <span class="cup-fixture-team">${homeHtml}</span>
+    <div class="cup-fixture-score num-text"><b>${esc(score)}</b>${shootout ? `<small>点球 ${esc(shootout)}</small>` : ''}</div>
+    <span class="cup-fixture-team">${awayHtml}</span>
+  </div>`
+}
+
 /* ---------- 数值着色 ---------- */
 
 /** 主属性 0-1500：开局 500-800，培养上限约 950-1480，色阶要能区分开局差异。 */
@@ -941,6 +949,7 @@ export function boardZoneHeatmapSvg(
   options?: { showGrid?: boolean },
 ): string {
   const showGrid = options?.showGrid === true
+  const hasColor = Object.values(zones).some((entry) => entry !== undefined)
   const cells = DETAILED_POSITIONS.map((pos) => {
     const rect = PITCH_ZONE_RECTS[pos]
     const entry = zones[pos]
@@ -965,7 +974,7 @@ export function boardZoneHeatmapSvg(
       <text x="${cx.toFixed(1)}" y="${(cy + 1.1).toFixed(1)}" text-anchor="middle" class="bz-label${entry?.active ? ' is-active' : ''}">${esc(text)}</text>
     </g>`
   }).join('')
-  return `<svg class="board-heat-svg" viewBox="-2 -3 68 106" aria-hidden="true" preserveAspectRatio="none">${cells}</svg>`
+  return `<svg class="board-heat-svg${hasColor ? ' has-color' : ''}" viewBox="-2 -3 68 106" aria-hidden="true" preserveAspectRatio="none">${cells}</svg>`
 }
 
 /** 竖向球场，进攻方向朝上；坐标系与阵型 slot 的 x/y 对应（见 boardSpot）。 */

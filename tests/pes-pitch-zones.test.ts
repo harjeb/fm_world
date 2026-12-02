@@ -31,6 +31,14 @@ import { positionMap } from '../src/ui/components.ts'
 let renderLineup: typeof import('../src/ui/screens/lineup.ts').renderLineup
 let originalGame: typeof game
 let originalUi: typeof ui
+const documentEvents = new EventTarget()
+const querySelector = vi.fn(() => null)
+
+function dispatchDocumentEvent(type: string, target: object, details = {}) {
+  const event = Object.assign(new Event(type, { cancelable: true }), details)
+  Object.defineProperty(event, 'target', { value: target })
+  documentEvents.dispatchEvent(event)
+}
 
 beforeAll(async () => {
   originalGame = game
@@ -38,7 +46,7 @@ beforeAll(async () => {
   const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
   vi.stubGlobal('localStorage', storage)
   vi.stubGlobal('window', { localStorage: storage, location: { search: '', hash: '', origin: 'http://localhost' }, addEventListener() {}, matchMedia: () => ({ matches: false }) })
-  vi.stubGlobal('document', { documentElement: { dataset: {} }, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} })
+  vi.stubGlobal('document', { documentElement: { dataset: {} }, querySelector, querySelectorAll: () => [], addEventListener: documentEvents.addEventListener.bind(documentEvents) })
   ;({ renderLineup } = await import('../src/ui/screens/lineup.ts'))
 })
 
@@ -220,17 +228,93 @@ describe('旧 FM 14 位存档无损迁移与热区 UI', () => {
     ui.lineupSlot = 'stl'
     ui.lineupHeatMode = 'auto'
     const personalHtml = renderLineup()
-    expect(personalHtml).toContain('board-heat-svg')
+    expect(personalHtml).toContain('class="board-heat-svg has-color"')
+    expect(personalHtml.match(/class="bz-cell bz-player-\d/g)).toHaveLength(13)
+    expect(personalHtml).toMatch(/<div class="slot selected[^>]*data-key="stl"/)
     expect(personalHtml).toContain('边界切换')
     expect(personalHtml).toContain('data-slot-pitch-pos="stl" data-pitch-pos="SS"')
     expect(personalHtml).toContain('data-slot-pitch-pos="stl" data-pitch-pos="CF"')
-    expect(personalHtml).toContain('data-heat-mode="team"')
 
     // 切换全队覆盖热区模式
     ui.lineupHeatMode = 'team'
     const teamHtml = renderLineup()
     expect(teamHtml).toContain('board heat-team')
-    expect(teamHtml).toContain('bz-team-')
+    expect(teamHtml).toContain('class="board-heat-svg has-color"')
+    expect(teamHtml.match(/class="bz-cell bz-team-\d/g)).toHaveLength(13)
     expect(detailedPositionValue(player, 'SS')).toBe(94)
+  })
+
+  it('个人热区未选首发与关闭热区时保留 11 个球员节点和透明网格', () => {
+    for (const [mode, selection] of [['auto', null], ['auto', 'bench-0'], ['off', 'gk']] as const) {
+      ui.lineupHeatMode = mode
+      ui.lineupSlot = selection
+      const html = renderLineup()
+      expect(html).toContain(`class="board heat-${mode}"`)
+      expect(html).toContain('class="board-heat-svg"')
+      expect(html).not.toContain('board-heat-svg has-color')
+      expect(html.match(/class="bz-cell bz-grid-only"/g)).toHaveLength(13)
+      expect(html.match(/data-pos-slot="[^"]+"/g)).toHaveLength(11)
+    }
+  })
+
+  it('球场顶部单选框与标签关联，每次 change 只刷新一次', () => {
+    const html = renderLineup()
+    const topControls = html.match(/<div class="tac-board">\s*<div class="board-heat-modes"[^>]*>([\s\S]*?)<\/div>\s*<div class="board heat-auto">/)?.[1] ?? ''
+    for (const [mode, label] of [['auto', '个人热区'], ['team', '全队覆盖'], ['off', '关闭热区']]) {
+      expect(topControls).toContain(`<input type="radio" name="lineup-heat-mode" id="lineup-heat-${mode}" value="${mode}" data-heat-mode="${mode}"${mode === 'auto' ? ' checked' : ''}>`)
+      expect(topControls).toMatch(new RegExp(`<label for="lineup-heat-${mode}"[^>]*>${label}</label>`))
+    }
+    expect(topControls.match(/\bchecked\b/g)).toHaveLength(1)
+    expect(html).not.toContain('class="pos-bar"')
+
+    const teamRadio = {
+      name: 'lineup-heat-mode', checked: true, dataset: { heatMode: 'team' },
+      closest: (selector: string) => selector === '[data-heat-mode]' ? teamRadio : null,
+    }
+    querySelector.mockClear()
+    dispatchDocumentEvent('pointerdown', teamRadio, { button: 0, pointerId: 1 })
+    dispatchDocumentEvent('click', teamRadio)
+    expect(ui.lineupHeatMode).toBe('auto')
+    dispatchDocumentEvent('change', teamRadio)
+    dispatchDocumentEvent('change', teamRadio)
+    dispatchDocumentEvent('change', { ...teamRadio, checked: false, dataset: { heatMode: 'off' } })
+    expect(ui.lineupHeatMode).toBe('team')
+    expect(querySelector).toHaveBeenCalledExactlyOnceWith('main.content')
+
+    expect(setSlotPosition(ui.lineupDraft!, 'gk', { x: 0.06, y: 0.55 }, game.roster)).toBe(true)
+    const withCustomSpot = renderLineup()
+    expect(withCustomSpot).toContain('data-heat-mode="team" checked')
+    expect(withCustomSpot).toMatch(/<div class="pos-bar"><button[^>]*data-pos-reset>还原默认位置（1）<\/button><\/div>/)
+  })
+
+  it.each([null, 'gk'])('拖动个人热区时替换为实色热区，取消后恢复原图（选中 %s）', (selection) => {
+    ui.lineupDraft = autoFillLineup(game.roster, '4-4-2')
+    ui.lineupSlot = selection
+    const initialHeat = renderLineup().match(/<svg class="board-heat-svg[^>]*>[\s\S]*?<\/svg>/)![0]
+    const heatSvg = { outerHTML: initialHeat, querySelectorAll: () => [] }
+    const board = {
+      classList: { add: vi.fn(), remove: vi.fn() },
+      querySelector: () => heatSvg,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 500 }),
+    }
+    const slot = {
+      classList: { add: vi.fn(), remove: vi.fn() },
+      closest: () => board, querySelector: () => null, style: { left: '', top: '' },
+    }
+    const dot = { dataset: { posSlot: 'stl' }, closest: () => slot, setPointerCapture: vi.fn() }
+    const dotTarget = { closest: () => dot }
+    dispatchDocumentEvent('pointerdown', dotTarget, { button: 0, pointerId: 1, clientX: 100, clientY: 80 })
+    dispatchDocumentEvent('pointermove', dotTarget, { pointerId: 1, clientX: 100, clientY: 82 })
+    expect(heatSvg.outerHTML).toBe(initialHeat)
+    dispatchDocumentEvent('pointermove', dotTarget, { pointerId: 1, clientX: 110, clientY: 90 })
+    expect(board.classList.add).toHaveBeenCalledWith('pos-dragging')
+    expect(slot.classList.add).toHaveBeenCalledWith('is-position-dragging')
+    expect(heatSvg.outerHTML).toContain('class="board-heat-svg has-color"')
+    expect(heatSvg.outerHTML).not.toBe(initialHeat)
+    expect(slot.style.left).toBe('34.4%')
+    dispatchDocumentEvent('pointercancel', dotTarget, { pointerId: 1 })
+    expect(slot.classList.remove).toHaveBeenCalledWith('is-position-dragging')
+    expect(board.classList.remove).toHaveBeenCalledWith('pos-dragging')
+    expect(renderLineup()).toContain(initialHeat)
   })
 })

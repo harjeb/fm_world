@@ -13,7 +13,7 @@ export function legendCoachPanel(clubId: string | undefined, trainingOnly = fals
   const coach = legendCoachForClub(clubId)
   if (!coach) return ''
   const { training, command } = coach
-  const skillTag = (name: string, tier: 'gold' | 'rainbow') => tag(`${tier === 'rainbow' ? '彩色' : '金色'} · ${esc(name)}`, tier === 'rainbow' ? 'skill-rainbow' : 'gold')
+  const skillTag = (name: string, tier: 'gold' | 'rainbow') => tag(esc(name), tier === 'rainbow' ? 'skill-rainbow' : 'gold')
   const activities = training.activities.map((id) => ACTIVITIES_BY_ID.get(id) ?? id).join('、')
   const growthAttrs = training.attrs.map(attrLabel).join('、')
   const matchAttrs = command.attrs.map(attrLabel).join('、')

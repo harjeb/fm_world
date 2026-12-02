@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { renderTraining } from '../src/ui/screens/training.ts'
 import { createTrainingSession, trainingActionsForSeason } from '../src/game/training.ts'
@@ -41,6 +42,21 @@ describe('培养技能书槽 UI', () => {
     expect(bookPanelStart).toBeGreaterThan(html.indexOf('培养起点：原始属性'))
     const between = html.slice(gridTwoStart, bookPanelStart)
     expect(between).toContain('</div>')
+  })
+
+  it('培养起点的首列属性保留色条和内边距', () => {
+    const previousPlayer = ui.trainingPlayerId
+    try {
+      ui.trainingPlayerId = game.roster.find((item) => item.positions.GK === 0)!.id
+      const startPanel = renderTraining().match(/培养起点：原始属性[\s\S]*?<\/section>/)?.[0]
+      expect(startPanel).toContain('<table class="dt plain"><tbody>')
+      expect(startPanel).toContain('<tr><td class="attr-name" style="--attr-color:var(--attr-passing)">传球</td><td class="num">')
+      const css = readFileSync('src/style.css', 'utf8')
+      expect(css).toMatch(/\.dt\.plain td:first-child\s*\{\s*padding-left: 0;/)
+      expect(css).toMatch(/\.dt\.plain td\.attr-name:first-child\s*\{[^}]*inset 3px[^}]*padding-left: 10px;/)
+    } finally {
+      ui.trainingPlayerId = previousPlayer
+    }
   })
 
   it('单人装备按稀有度筛选，切换不会取消其他稀有度的选择', () => {

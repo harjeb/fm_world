@@ -703,8 +703,9 @@ function endPositionDrag(event: PointerEvent, commit: boolean): void {
   const state = positionDrag
   if (!state || event.pointerId !== state.pointerId) return
   positionDrag = null
-  document.querySelector('.board')?.classList.remove('pos-dragging')
   if (!state.moved) return
+  state.element.closest('.board')?.classList.remove('pos-dragging')
+  state.element.classList.remove('is-position-dragging')
   dragEndedAt = Date.now()
   clearPreview(state.element)
   if (!commit) {
@@ -877,22 +878,19 @@ document.addEventListener('pointerdown', (event) => {
 document.addEventListener('pointermove', (event) => {
   const state = positionDrag
   if (!state || event.pointerId !== state.pointerId) return
-  const board = document.querySelector<HTMLElement>('.board')
+  const board = state.element.closest<HTMLElement>('.board')
   if (!board) return
   if (!state.moved) {
     if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 5) return
     state.moved = true
     board.classList.add('pos-dragging')
+    state.element.classList.add('is-position-dragging')
     // 拖动启动瞬间，若当前处于个人热区模式，立刻将球场热区切为被拖动球员的 13 分区适配热区
     if (ui.lineupHeatMode === 'auto') {
       const draft = ui.lineupDraft ?? game.lineup
       const formation = FORMATIONS[draft.formationId]
       const oldSvg = board.querySelector('.board-heat-svg')
-      if (formation && oldSvg) {
-        const temp = document.createElement('div')
-        temp.innerHTML = boardHeatLayer(draft, formation, state.slotId)
-        if (temp.firstElementChild) oldSvg.replaceWith(temp.firstElementChild)
-      }
+      if (formation && oldSvg) oldSvg.outerHTML = boardHeatLayer(draft, formation, state.slotId)
     }
   }
   const rect = board.getBoundingClientRect()
@@ -935,7 +933,7 @@ document.addEventListener('click', (event) => {
   if (!dragEndedAt) return
   const recent = Date.now() - dragEndedAt <= CLICK_SUPPRESS_MS
   dragEndedAt = 0
-  if (!recent) return
+  if (!recent || !(event.target as HTMLElement).closest?.('[data-pos-slot]')) return
   event.preventDefault()
   event.stopPropagation()
   event.stopImmediatePropagation()
@@ -960,6 +958,18 @@ document.addEventListener('input', (event) => {
   const draft = ui.lineupDraft ?? structuredClone(game.lineup)
   if (setSlotPreference(draft, slotId, key, level)) {
     ui.lineupDraft = draft
+    refreshLineup()
+  }
+})
+
+// 单选框的 change 同时覆盖鼠标和键盘，点击标签时也只刷新一次。
+document.addEventListener('change', (event) => {
+  if (ui.screen !== 'lineup') return
+  const target = event.target as HTMLInputElement
+  const mode = target.dataset.heatMode
+  if (target.name !== 'lineup-heat-mode' || !target.checked || mode === ui.lineupHeatMode) return
+  if (mode === 'auto' || mode === 'team' || mode === 'off') {
+    ui.lineupHeatMode = mode
     refreshLineup()
   }
 })
@@ -994,15 +1004,6 @@ document.addEventListener('click', (event) => {
   const remove = target.closest<HTMLElement>('[data-preset-delete]')
   if (remove?.dataset.presetDelete) {
     deletePresetById(remove.dataset.presetDelete)
-    return
-  }
-  const heatBtn = target.closest<HTMLElement>('[data-heat-mode]')
-  if (heatBtn?.dataset.heatMode) {
-    const mode = heatBtn.dataset.heatMode
-    if (mode === 'auto' || mode === 'team' || mode === 'off') {
-      ui.lineupHeatMode = mode
-      refreshLineup()
-    }
     return
   }
   const pitchPosBtn = target.closest<HTMLElement>('[data-slot-pitch-pos]')
@@ -1146,6 +1147,18 @@ function customSpotCount(lineup: Lineup): number {
     ...Object.keys(lineup.customPositions ?? {}),
     ...Object.keys(lineup.slotPositions ?? {}),
   ]).size
+}
+
+function boardHeatControls(): string {
+  const modes = [
+    { value: 'auto', label: '个人热区', title: '选中或拖动球员时显示该球员的 13 分区位置热区' },
+    { value: 'team', label: '全队覆盖', title: '显示当前 11 人对 13 个球场分区的覆盖密度与空当' },
+    { value: 'off', label: '关闭热区', title: '显示球员和默契连线' },
+  ]
+  return `<div class="board-heat-modes" role="radiogroup" aria-label="球场热区视图">${modes.map(({ value, label, title }) => `
+    <input type="radio" name="lineup-heat-mode" id="lineup-heat-${value}" value="${value}" data-heat-mode="${value}"${ui.lineupHeatMode === value ? ' checked' : ''}>
+    <label for="lineup-heat-${value}" title="${title}">${label}</label>`).join('')}
+  </div>`
 }
 
 /** 战术板热区图层：个人适配热区（选中/拖拽球员时）或全队 13 分区兵力覆盖热区。 */
@@ -1325,6 +1338,7 @@ export function renderLineup(): string {
   ui.lineupDraft = draft
   const formation = FORMATIONS[draft.formationId]
   const selectedId = validSelection(formation)
+  const customSpots = customSpotCount(draft)
   const look = clubLook(PLAYER_TEAM_ID)
   const dirty = lineupFingerprint(draft) !== lineupFingerprint(game.lineup) || JSON.stringify(ui.autoSubsDraft ?? emptyAutoSubs()) !== JSON.stringify(game.autoSubs ?? emptyAutoSubs())
   const lock = lineupLockState(game)
@@ -1351,17 +1365,13 @@ export function renderLineup(): string {
           <div class="tac-body">
             <aside class="tac-plan">${planColumn(draft, formation, onlineLock)}</aside>
             <div class="tac-pitch">
-              <div class="board heat-${ui.lineupHeatMode}">${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
+              <div class="tac-board">
+                ${boardHeatControls()}
+                <div class="board heat-${ui.lineupHeatMode}">${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
+              </div>
               ${boundarySwitchBar(draft, formation, selectedId, onlineLock)}
               ${slotPreferencePanel(draft, formation, selectedId, onlineLock)}
-              <div class="pos-bar">
-                <div class="seg seg-compact" role="group" aria-label="球场热区视图">
-                  <button type="button" class="${ui.lineupHeatMode === 'auto' ? 'active' : ''}" data-heat-mode="auto" title="选中或拖动球员时显示该球员的 13 分区位置热区">个人热区</button>
-                  <button type="button" class="${ui.lineupHeatMode === 'team' ? 'active' : ''}" data-heat-mode="team" title="显示当前 11 人对 13 个球场分区的覆盖密度与空当">全队覆盖</button>
-                  <button type="button" class="${ui.lineupHeatMode === 'off' ? 'active' : ''}" data-heat-mode="off">关闭热区</button>
-                </div>
-                ${customSpotCount(draft) ? `<button class="btn small ghost" data-pos-reset>还原默认位置（${customSpotCount(draft)}）</button>` : ''}
-              </div>
+              ${customSpots ? `<div class="pos-bar"><button class="btn small ghost" data-pos-reset>还原默认位置（${customSpots}）</button></div>` : ''}
               <p class="hint flat">拖动圆点可按实况 13 个球场分区自由调位（松手保存）；处于区域边界过渡带时，选中圆点即可在上方一键手动切换相邻位置。</p>
               <p class="hint flat">圆内是有效评分；橙圈表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
             </div>
