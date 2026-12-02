@@ -9,6 +9,7 @@ import type {
   DailyBestXIEntry,
   DailyBestXISet,
   DailyMatchPlayerPerf,
+  DailySlotRole,
   DetailedPosition,
   DetailedPositionTable,
   ElevenFormationId,
@@ -26,15 +27,21 @@ import type {
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const SETTLE_HOUR_BJT = 22
-const MAX_CANDIDATE_POOL = 42
+const MAX_CANDIDATE_POOL = 54
+export const DAILY_BEST_XI_VERSION = 2
 
 export const WORLD_TIERS: readonly TierId[] = ['champions', 'division1', 'division2']
+
+const ALL_SLOT_ROLES: readonly DailySlotRole[] = ['GK', 'CB', 'FB', 'CM', 'WING', 'ST']
 
 /** 阵型偏好顺序：总评相同时优先展示现代均衡阵型。 */
 const PREFERRED_FORMATIONS: readonly ElevenFormationId[] = FORMATION_LIST.map((f) => f.id as ElevenFormationId)
 
 const LEFT_DETAILED = new Set<DetailedPosition>(['DL', 'WBL', 'ML', 'AML'])
 const RIGHT_DETAILED = new Set<DetailedPosition>(['DR', 'WBR', 'MR', 'AMR'])
+const FB_DETAILED = new Set<DetailedPosition>(['DL', 'DR', 'WBL', 'WBR'])
+const WING_DETAILED = new Set<DetailedPosition>(['ML', 'MR', 'AML', 'AMR'])
+const CM_DETAILED = new Set<DetailedPosition>(['DM', 'MC', 'AMC'])
 
 export function beijingDayStartMs(dayIndex: number): number {
   return dayIndex * DAY_MS - BEIJING_OFFSET_MS
@@ -158,6 +165,14 @@ function slotSideFromId(slotId: string): 'left' | 'center' | 'right' {
   return 'center'
 }
 
+export function slotRoleOfSlot(slot: Pick<FormationSlot, 'position' | 'x'>): DailySlotRole {
+  if (slot.position === 'GK') return 'GK'
+  if (slot.position === 'CB') return 'CB'
+  if (slot.position === 'CM') return 'CM'
+  if (slot.position === 'ST') return 'ST'
+  return slot.x < 0.45 ? 'FB' : 'WING'
+}
+
 function primaryPositionOfTable(positions: PositionTable): Position {
   let best: Position = 'CM'
   let bestScore = -1
@@ -171,26 +186,34 @@ function primaryPositionOfTable(positions: PositionTable): Position {
   return best
 }
 
+function primaryDetailedOfPlayer(
+  detailed: DetailedPositionTable | undefined,
+  explicit?: DetailedPosition,
+): DetailedPosition | undefined {
+  if (explicit) return explicit
+  if (!detailed) return undefined
+  let bestKey: DetailedPosition | undefined
+  let bestVal = -1
+  for (const [key, val] of Object.entries(detailed) as [DetailedPosition, number | undefined][]) {
+    if (typeof val === 'number' && val > bestVal) {
+      bestVal = val
+      bestKey = key
+    }
+  }
+  return bestVal > 0 ? bestKey : undefined
+}
+
 function preferredSideFromProfile(
   detailed: DetailedPositionTable | undefined,
   foot: 'L' | 'R' | 'B' | undefined,
   playedSide?: 'left' | 'center' | 'right',
 ): 'left' | 'center' | 'right' {
   if (playedSide === 'left' || playedSide === 'right') return playedSide
-  if (detailed) {
-    let bestKey: DetailedPosition | null = null
-    let bestVal = -1
-    for (const [key, val] of Object.entries(detailed) as [DetailedPosition, number | undefined][]) {
-      if (typeof val === 'number' && val > bestVal) {
-        bestVal = val
-        bestKey = key
-      }
-    }
-    if (bestKey && bestVal >= 50) {
-      if (LEFT_DETAILED.has(bestKey)) return 'left'
-      if (RIGHT_DETAILED.has(bestKey)) return 'right'
-      return 'center'
-    }
+  const bestKey = primaryDetailedOfPlayer(detailed)
+  if (bestKey && (detailed?.[bestKey] ?? 0) >= 50) {
+    if (LEFT_DETAILED.has(bestKey)) return 'left'
+    if (RIGHT_DETAILED.has(bestKey)) return 'right'
+    return 'center'
   }
   if (foot === 'L') return 'left'
   if (foot === 'R') return 'right'
@@ -204,7 +227,7 @@ function sourcePlayerIdOf(stat: Pick<PlayerMatchStats, 'playerId' | 'sourceId' |
 }
 
 export type DailyBestXITeamSnapshot = Pick<AITeam, 'id' | 'name' | 'color' | 'formationId' | 'lineup'> & {
-  players: readonly Pick<Player, 'id' | 'name' | 'positions' | 'detailedPositions' | 'foot'>[]
+  players: readonly Pick<Player, 'id' | 'name' | 'positions' | 'detailedPositions' | 'positionProfile' | 'foot'>[]
 }
 
 export function extractMatchPerfs(params: {
@@ -216,7 +239,7 @@ export function extractMatchPerfs(params: {
   awayTeam: DailyBestXITeamSnapshot
   playerStats: readonly PlayerMatchStats[]
 }): DailyMatchPlayerPerf[] {
-  const buildLookup = (team: typeof params.homeTeam) => {
+  const buildLookup = (team: DailyBestXITeamSnapshot) => {
     const formation = FORMATIONS[team.lineup?.formationId ?? team.formationId]
     const starterSlotByPlayer = new Map<string, FormationSlot>()
     for (const starter of team.lineup?.starters ?? []) {
@@ -250,7 +273,16 @@ export function extractMatchPerfs(params: {
             ST: slot.position === 'ST' ? 100 : 20,
           }
         : { GK: 0, CB: 40, W: 40, CM: 60, ST: 40 }
+    const primaryDetailed = primaryDetailedOfPlayer(
+      rosterPlayer?.detailedPositions,
+      rosterPlayer?.positionProfile?.primary,
+    )
     const playedPosition = slot?.position ?? primaryPositionOfTable(naturalPositions)
+    const playedRole: DailySlotRole = slot
+      ? slotRoleOfSlot(slot)
+      : playedPosition === 'W'
+        ? (primaryDetailed && FB_DETAILED.has(primaryDetailed) ? 'FB' : 'WING')
+        : playedPosition
     const preferredSide = preferredSideFromProfile(
       rosterPlayer?.detailedPositions,
       rosterPlayer?.foot,
@@ -267,6 +299,8 @@ export function extractMatchPerfs(params: {
       clubName: info.team.name,
       clubColor: info.team.color,
       playedPosition,
+      playedRole,
+      ...(primaryDetailed ? { primaryDetailed } : {}),
       preferredSide,
       naturalPositions,
       ...(rosterPlayer?.detailedPositions ? { detailedPositions: { ...rosterPlayer.detailedPositions } } : {}),
@@ -287,7 +321,10 @@ type AggregatedCandidate = {
   clubId: string
   clubName: string
   clubColor: string
-  playedPosition: Position
+  playedRole: DailySlotRole
+  primaryDetailed?: DetailedPosition
+  naturalRoles: Set<DailySlotRole>
+  playedMatchingNatural: Set<DailySlotRole>
   preferredSide: 'left' | 'center' | 'right'
   naturalPositions: PositionTable
   detailedPositions?: DetailedPositionTable
@@ -303,6 +340,61 @@ type AggregatedCandidate = {
   meetsMinMinutes: boolean
 }
 
+function roleFromPerf(perf: DailyMatchPlayerPerf): DailySlotRole {
+  if (perf.playedRole) return perf.playedRole
+  if (perf.playedPosition === 'W') {
+    const det = perf.primaryDetailed ?? primaryDetailedOfPlayer(perf.detailedPositions)
+    if (det && FB_DETAILED.has(det)) return 'FB'
+    return perf.preferredSide === 'center' ? 'WING' : 'WING'
+  }
+  return perf.playedPosition
+}
+
+/**
+ * 计算球员自然擅长的位置角色（仅把真实主位置与同等主修位置纳入），
+ * 防止 96 分前锋凭 `W: 69` / `CB: 49` 之类副熟练度挤占边后卫或中卫名额。
+ */
+function inferNaturalRoles(
+  nat: PositionTable,
+  detailed: DetailedPositionTable | undefined,
+  primaryDetailed: DetailedPosition | undefined,
+  playedRole: DailySlotRole,
+): Set<DailySlotRole> {
+  const roles = new Set<DailySlotRole>()
+  const maxOutfield = Math.max(nat.CB, nat.W, nat.CM, nat.ST)
+  if (nat.GK >= 70 && nat.GK >= maxOutfield) {
+    roles.add('GK')
+    return roles
+  }
+  if (maxOutfield <= 0) return roles
+
+  const effPrimary = primaryDetailed ?? primaryDetailedOfPlayer(detailed)
+  const fbMax = detailed ? Math.max(detailed.DL ?? 0, detailed.DR ?? 0, detailed.WBL ?? 0, detailed.WBR ?? 0) : 0
+  const wingMax = detailed ? Math.max(detailed.ML ?? 0, detailed.MR ?? 0, detailed.AML ?? 0, detailed.AMR ?? 0) : 0
+  const threshold = Math.max(75, maxOutfield - 8)
+
+  if (effPrimary === 'DC' && nat.CB >= threshold) roles.add('CB')
+  else if (effPrimary && FB_DETAILED.has(effPrimary) && nat.W >= threshold) roles.add('FB')
+  else if (effPrimary && CM_DETAILED.has(effPrimary) && nat.CM >= threshold) roles.add('CM')
+  else if (effPrimary && WING_DETAILED.has(effPrimary) && nat.W >= threshold) roles.add('WING')
+  else if (effPrimary === 'ST' && nat.ST >= threshold) roles.add('ST')
+
+  // 若球员在多位置都有 75+ 且接近最高位置熟练度（如天然双能卫/边前卫或影锋），允许兼容多个本职角色
+  if (nat.CB >= threshold) roles.add('CB')
+  if (nat.CM >= threshold) roles.add('CM')
+  if (nat.ST >= threshold) roles.add('ST')
+  if (nat.W >= threshold) {
+    if (detailed) {
+      if (fbMax >= 75 && fbMax >= wingMax - 5) roles.add('FB')
+      if (wingMax >= 75 && wingMax >= fbMax - 5) roles.add('WING')
+      if (fbMax < 75 && wingMax < 75) roles.add(playedRole === 'FB' ? 'FB' : 'WING')
+    } else {
+      roles.add(playedRole === 'FB' ? 'FB' : 'WING')
+    }
+  }
+  return roles
+}
+
 function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCount: number): {
   primary: AggregatedCandidate[]
   all: AggregatedCandidate[]
@@ -314,7 +406,8 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
     clubName: string
     clubColor: string
     latestRound: number
-    posMinutes: Record<Position, number>
+    roleMinutes: Record<DailySlotRole, number>
+    primaryDetailed?: DetailedPosition
     preferredSide: 'left' | 'center' | 'right'
     naturalPositions: PositionTable
     detailedPositions?: DetailedPositionTable
@@ -339,7 +432,8 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
         clubName: perf.clubName,
         clubColor: perf.clubColor,
         latestRound: perf.round,
-        posMinutes: { GK: 0, CB: 0, W: 0, CM: 0, ST: 0 },
+        roleMinutes: { GK: 0, CB: 0, FB: 0, CM: 0, WING: 0, ST: 0 },
+        primaryDetailed: perf.primaryDetailed,
         preferredSide: perf.preferredSide,
         naturalPositions: { ...perf.naturalPositions },
         detailedPositions: perf.detailedPositions ? { ...perf.detailedPositions } : undefined,
@@ -358,8 +452,9 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
       acc.clubName = perf.clubName
       acc.clubColor = perf.clubColor
       acc.playerName = perf.playerName
+      if (perf.primaryDetailed) acc.primaryDetailed = perf.primaryDetailed
     }
-    acc.posMinutes[perf.playedPosition] += perf.minutes
+    acc.roleMinutes[roleFromPerf(perf)] += perf.minutes
     acc.ratingWeightedSum += perf.rating * perf.minutes
     acc.minutes += perf.minutes
     acc.appearances += 1
@@ -374,12 +469,12 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
   for (const acc of byPlayer.values()) {
     const exactRating = acc.ratingWeightedSum / Math.max(1, acc.minutes)
     const roundedRating = Math.round(Math.max(1, Math.min(10, exactRating)) * 10) / 10
-    let playedPosition: Position = 'CM'
-    let topPosMin = -1
-    for (const pos of ['GK', 'CB', 'W', 'CM', 'ST'] as const) {
-      if (acc.posMinutes[pos] > topPosMin) {
-        topPosMin = acc.posMinutes[pos]
-        playedPosition = pos
+    let playedRole: DailySlotRole = 'CM'
+    let topRoleMin = -1
+    for (const role of ALL_SLOT_ROLES) {
+      if (acc.roleMinutes[role] > topRoleMin) {
+        topRoleMin = acc.roleMinutes[role]
+        playedRole = role
       }
     }
     const maxOutfieldNat = Math.max(
@@ -388,15 +483,37 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
       acc.naturalPositions.CM,
       acc.naturalPositions.ST,
     )
-    const isPrimaryGk = acc.naturalPositions.GK >= 50 || (playedPosition === 'GK' && maxOutfieldNat < 45)
+    const isPrimaryGk = acc.naturalPositions.GK >= 70 && acc.naturalPositions.GK >= maxOutfieldNat
+    const naturalRoles = inferNaturalRoles(acc.naturalPositions, acc.detailedPositions, acc.primaryDetailed, playedRole)
+
+    // 当天确实打过某个位置且该位置本身较熟练（例如边锋客串或内切边锋），作为二档补充资格
+    const playedMatchingNatural = new Set<DailySlotRole>()
+    if (!isPrimaryGk) {
+      const total = Math.max(1, acc.minutes)
+      if (acc.roleMinutes.CB / total >= 0.4 && acc.naturalPositions.CB >= 70) playedMatchingNatural.add('CB')
+      if (acc.roleMinutes.CM / total >= 0.4 && acc.naturalPositions.CM >= 70) playedMatchingNatural.add('CM')
+      if (acc.roleMinutes.ST / total >= 0.4 && acc.naturalPositions.ST >= 70) playedMatchingNatural.add('ST')
+      if (acc.roleMinutes.FB / total >= 0.4 && acc.naturalPositions.W >= 70) {
+        const fbDet = acc.detailedPositions ? Math.max(acc.detailedPositions.DL ?? 0, acc.detailedPositions.DR ?? 0, acc.detailedPositions.WBL ?? 0, acc.detailedPositions.WBR ?? 0) : 75
+        if (fbDet >= 70) playedMatchingNatural.add('FB')
+      }
+      if (acc.roleMinutes.WING / total >= 0.4 && acc.naturalPositions.W >= 70) {
+        const wDet = acc.detailedPositions ? Math.max(acc.detailedPositions.ML ?? 0, acc.detailedPositions.MR ?? 0, acc.detailedPositions.AML ?? 0, acc.detailedPositions.AMR ?? 0) : 75
+        if (wDet >= 70) playedMatchingNatural.add('WING')
+      }
+    }
+
     all.push({
       playerId: acc.playerId,
       playerName: acc.playerName,
       clubId: acc.clubId,
       clubName: acc.clubName,
       clubColor: acc.clubColor,
-      playedPosition,
-      preferredSide: acc.preferredSide,
+      playedRole,
+      primaryDetailed: acc.primaryDetailed,
+      naturalRoles,
+      playedMatchingNatural,
+      preferredSide: preferredSideFromProfile(acc.detailedPositions, undefined, acc.preferredSide),
       naturalPositions: acc.naturalPositions,
       detailedPositions: acc.detailedPositions,
       exactRating,
@@ -430,61 +547,88 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
 function buildCandidatePool(primary: readonly AggregatedCandidate[], all: readonly AggregatedCandidate[]): AggregatedCandidate[] {
   const pickedIds = new Set<string>()
   const pool: AggregatedCandidate[] = []
-  const addFrom = (source: readonly AggregatedCandidate[]) => {
-    for (const pos of ['GK', 'CB', 'W', 'CM', 'ST'] as const) {
-      let count = 0
-      for (const cand of source) {
-        const fitsPos = pos === 'GK'
-          ? cand.isPrimaryGk
-          : !cand.isPrimaryGk && (cand.playedPosition === pos || cand.naturalPositions[pos] >= 65)
-        if (!fitsPos) continue
+  const roleLimit = (role: DailySlotRole) => (role === 'GK' ? 4 : 8)
+
+  for (const role of ALL_SLOT_ROLES) {
+    let count = 0
+    for (const cand of primary) {
+      if (!cand.naturalRoles.has(role) && !cand.playedMatchingNatural.has(role)) continue
+      if (!pickedIds.has(cand.playerId)) {
+        pickedIds.add(cand.playerId)
+        pool.push(cand)
+      }
+      if (++count >= roleLimit(role)) break
+    }
+    const minNeeded = role === 'GK' ? 1 : 3
+    if (count < minNeeded) {
+      for (const cand of all) {
+        if (count >= minNeeded) break
+        if (!cand.naturalRoles.has(role) && !cand.playedMatchingNatural.has(role)) continue
         if (!pickedIds.has(cand.playerId)) {
           pickedIds.add(cand.playerId)
           pool.push(cand)
         }
-        if (++count >= 8) break
+        count++
       }
     }
-    for (const cand of source) {
-      if (pool.length >= MAX_CANDIDATE_POOL) break
+  }
+
+  for (const cand of primary) {
+    if (pool.length >= MAX_CANDIDATE_POOL) break
+    if (!pickedIds.has(cand.playerId)) {
+      pickedIds.add(cand.playerId)
+      pool.push(cand)
+    }
+  }
+
+  if (pool.length < 11) {
+    for (const cand of all) {
+      if (pool.length >= 11) break
       if (!pickedIds.has(cand.playerId)) {
         pickedIds.add(cand.playerId)
         pool.push(cand)
       }
     }
   }
-  addFrom(primary)
-  if (pool.length < 11 || !pool.some((c) => c.isPrimaryGk)) {
-    addFrom(all)
-  }
   return pool.slice(0, MAX_CANDIDATE_POOL)
 }
 
 function slotWeight(slot: FormationSlot, cand: AggregatedCandidate): number {
+  const role = slotRoleOfSlot(slot)
   const contributionTieBreak = (cand.goals * 0.004) + (cand.assists * 0.0025) + (cand.saves * 0.001)
   const minutesPenalty = cand.meetsMinMinutes ? 0 : -4.0
-  if (slot.position === 'GK') {
-    if (!cand.isPrimaryGk && (cand.naturalPositions.GK ?? 0) < 40) return cand.exactRating - 100 + minutesPenalty
+
+  if (role === 'GK') {
+    if (!cand.isPrimaryGk) return cand.exactRating - 100 + minutesPenalty
     return cand.exactRating + minutesPenalty + contributionTieBreak
   }
   if (cand.isPrimaryGk) return cand.exactRating - 100 + minutesPenalty
 
-  const nat = cand.naturalPositions[slot.position] ?? 0
-  const naturalMatch = cand.playedPosition === slot.position || nat >= 65
-  const penalty = (naturalMatch ? 0 : nat >= 35 ? -0.8 : -2.5) + minutesPenalty
+  let penalty = -50
+  if (cand.naturalRoles.has(role)) {
+    penalty = 0
+  } else if (cand.playedMatchingNatural.has(role)) {
+    // 确有 70+ 熟练度且当日打过该位置：允许兜底但不抢纯对位高分主力（-0.8 权重仅限选人匹配，不改变展示评分）
+    penalty = -0.8
+  }
 
   let sideBonus = 0
   if (slot.y < 0.42 && cand.preferredSide === 'left') sideBonus += 0.03
   else if (slot.y > 0.58 && cand.preferredSide === 'right') sideBonus += 0.03
   else if (slot.y >= 0.42 && slot.y <= 0.58 && cand.preferredSide === 'center') sideBonus += 0.01
+  if (cand.detailedPositions) {
+    if (role === 'FB' && slot.y < 0.42) sideBonus += ((cand.detailedPositions.DL ?? 0) + (cand.detailedPositions.WBL ?? 0)) / 4000
+    else if (role === 'FB' && slot.y > 0.58) sideBonus += ((cand.detailedPositions.DR ?? 0) + (cand.detailedPositions.WBR ?? 0)) / 4000
+    else if (role === 'WING' && slot.y < 0.42) sideBonus += ((cand.detailedPositions.AML ?? 0) + (cand.detailedPositions.ML ?? 0)) / 4000
+    else if (role === 'WING' && slot.y > 0.58) sideBonus += ((cand.detailedPositions.AMR ?? 0) + (cand.detailedPositions.MR ?? 0)) / 4000
+  }
 
   let roleNuance = 0
-  if (slot.position === 'W') {
-    const d = cand.detailedPositions
-    const backPref = Math.max(d?.DL ?? 0, d?.DR ?? 0, d?.WBL ?? 0, d?.WBR ?? 0)
-    const wingPref = Math.max(d?.AML ?? 0, d?.AMR ?? 0, d?.ML ?? 0, d?.MR ?? 0)
-    if (slot.x < 0.35 && backPref > wingPref) roleNuance += 0.015
-    else if (slot.x >= 0.50 && wingPref >= backPref) roleNuance += 0.015
+  if (role === 'CM') {
+    const det = cand.primaryDetailed
+    if (slot.x < 0.38 && det === 'DM') roleNuance += 0.04
+    else if (slot.x > 0.50 && det === 'AMC') roleNuance += 0.04
+    else if (slot.x >= 0.38 && slot.x <= 0.50 && det === 'MC') roleNuance += 0.02
   }
 
   return cand.exactRating + penalty + sideBonus + roleNuance + contributionTieBreak
@@ -614,6 +758,7 @@ export function selectTierDailyBestXI(params: {
 
   const avgRating = Math.round((players.reduce((sum, entry) => sum + entry.rating, 0) / players.length) * 10) / 10
   return {
+    version: DAILY_BEST_XI_VERSION,
     tier: params.tier,
     seasonIndex: params.seasonIndex,
     dayIndex: params.dayIndex,
@@ -636,6 +781,12 @@ export function recordOfflineMatchPerfs(world: WorldState, perfs: readonly Daily
 
 const SLOT_POSITIONS: readonly Position[] = [
   'GK', 'CB', 'CB', 'W', 'W', 'W', 'W', 'CM', 'CM', 'ST', 'ST',
+]
+const SLOT_ROLES: readonly DailySlotRole[] = [
+  'GK', 'CB', 'CB', 'FB', 'FB', 'WING', 'WING', 'CM', 'CM', 'ST', 'ST',
+]
+const SLOT_DETAILED: readonly DetailedPosition[] = [
+  'GK', 'DC', 'DC', 'DL', 'DR', 'ML', 'MR', 'MC', 'MC', 'ST', 'ST',
 ]
 const SLOT_SIDES: readonly ('left' | 'center' | 'right')[] = [
   'center', 'left', 'right', 'left', 'right', 'left', 'right', 'center', 'center', 'center', 'center',
@@ -690,6 +841,7 @@ export function synthesizeOfflineAbstractMatchPerfs(
         (rng.float() - 0.5) * 0.9 -
         (pos === 'GK' || pos === 'CB' ? ga * 0.14 : 0)
       const rating = Math.round(Math.max(4.5, Math.min(9.9, raw)) * 10) / 10
+      const det = SLOT_DETAILED[slot]
       out.push({
         tier: division.tier!,
         divisionId: division.divisionId ?? division.tier!,
@@ -701,14 +853,17 @@ export function synthesizeOfflineAbstractMatchPerfs(
         clubName: club.name,
         clubColor: club.color,
         playedPosition: pos,
+        playedRole: SLOT_ROLES[slot],
+        primaryDetailed: det,
         preferredSide: SLOT_SIDES[slot],
         naturalPositions: {
           GK: pos === 'GK' ? 100 : 0,
-          CB: pos === 'CB' ? 100 : pos === 'W' ? 45 : 20,
+          CB: pos === 'CB' ? 100 : SLOT_ROLES[slot] === 'FB' ? 45 : 20,
           W: pos === 'W' ? 100 : pos === 'CM' ? 50 : 25,
           CM: pos === 'CM' ? 100 : pos === 'W' ? 50 : 25,
           ST: pos === 'ST' ? 100 : pos === 'W' ? 50 : 20,
         },
+        detailedPositions: { [det]: 100 },
         rating,
         minutes: 90,
         goals,
@@ -742,7 +897,13 @@ export function refreshOfflineDailyBestXI(world: WorldState, now: number): boole
     if (!settled) continue
     minPendingDay = Math.min(minPendingDay, settled.dayIndex)
     const current = world.dailyBestXI?.[tier]
-    if (current && current.seasonIndex === world.seasonIndex && current.dayIndex === settled.dayIndex && sameRounds(current.rounds, settled.rounds)) {
+    if (
+      current &&
+      current.version === DAILY_BEST_XI_VERSION &&
+      current.seasonIndex === world.seasonIndex &&
+      current.dayIndex === settled.dayIndex &&
+      sameRounds(current.rounds, settled.rounds)
+    ) {
       continue
     }
     const perfs = (perfByDay[settled.dayIndex] ?? []).filter((item) => item.tier === tier)

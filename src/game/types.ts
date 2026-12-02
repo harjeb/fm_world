@@ -624,6 +624,7 @@ export type DailyBestXIEntry = {
 }
 
 export type TierDailyBestXI = {
+  version?: number
   tier: TierId
   seasonIndex: number
   dayIndex: number
@@ -639,6 +640,8 @@ export type TierDailyBestXI = {
 
 export type DailyBestXISet = Partial<Record<TierId, TierDailyBestXI>>
 
+export type DailySlotRole = 'GK' | 'CB' | 'FB' | 'CM' | 'WING' | 'ST'
+
 /** 当日未结算轮次的轻量个人表现缓存（仅单机使用；每日 22:00 定稿后即清理）。 */
 export type DailyMatchPlayerPerf = {
   tier: TierId
@@ -651,6 +654,8 @@ export type DailyMatchPlayerPerf = {
   clubName: string
   clubColor: string
   playedPosition: Position
+  playedRole?: DailySlotRole
+  primaryDetailed?: DetailedPosition
   preferredSide: 'left' | 'center' | 'right'
   naturalPositions: PositionTable
   detailedPositions?: DetailedPositionTable

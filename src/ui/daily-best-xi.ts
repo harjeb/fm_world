@@ -95,7 +95,7 @@ function renderBestXIList(
       const isMvp = entry.rating >= topRating && topRating > 0
       const statsText = statSummary(entry)
       return `<div class="bxi-row${isOwn ? ' me' : ''}${isMvp ? ' mvp' : ''}">
-        <span class="bxi-row-pos">${posBadge(entry.position)}</span>
+        <span class="bxi-row-pos">${posBadge(entry.position)}<small class="muted">${esc(entry.slotLabel)}</small></span>
         <div class="bxi-row-main">
           <div class="bxi-row-top">
             <button type="button" class="name-btn bxi-row-player" data-club-open="${esc(displayClubId)}" data-focus-player="${esc(entry.playerId)}">${esc(entry.playerName)}</button>

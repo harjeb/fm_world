@@ -1,5 +1,6 @@
 import { beijingDayIndex } from '../src/game/calendar.ts'
 import {
+  DAILY_BEST_XI_VERSION,
   extractMatchPerfs,
   findLatestSettledBeijingDay,
   fixtureKickoffMs,
@@ -30,6 +31,7 @@ export function publishDailyBestXI(world: WorldState, matchQueue: MatchQueue, no
     const current = world.dailyBestXI?.[tier]
     if (
       current &&
+      current.version === DAILY_BEST_XI_VERSION &&
       current.seasonIndex === world.seasonIndex &&
       current.dayIndex === settled.dayIndex &&
       sameRounds(current.rounds, settled.rounds)

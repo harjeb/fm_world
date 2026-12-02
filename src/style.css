@@ -4934,6 +4934,16 @@ circle.pm-5 { fill: var(--h6); }
   gap: 2px;
   min-width: 0;
 }
+.bxi-row-pos {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 72px;
+}
+.bxi-row-pos small {
+  font-size: 11px;
+  white-space: nowrap;
+}
 .bxi-row-top {
   display: flex;
   align-items: center;
