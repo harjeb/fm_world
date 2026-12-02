@@ -28,7 +28,8 @@ import {
 import { bookLearnChance, canChooseTrainingBook, eventForSession, trainingSkillChance } from './legend-learning.ts'
 import { getSkillTier } from './inheritance.ts'
 import { canLearnSkill, skillCategory } from './data/skills.ts'
-import { maxBooksForSeason } from './data/legend-skills.ts'
+import { LEGEND_SKILLS, maxBooksForSeason } from './data/legend-skills.ts'
+import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { SHOP_SKILLS, type ShopSkillGroup } from './data/shop-skills.ts'
 import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
@@ -105,7 +106,7 @@ export function pickAIPartners(base: Player, teammates: readonly Player[] | unde
 
 const SKILL_TIER_ORDER: Record<SkillTier, number> = { silver: 0, gold: 1, rainbow: 2 }
 
-/** 从俱乐部技能书库存中为本轮培养挑出最多 maxBooksForSeason(seasonIndex) 本匹配位置的书。 */
+/** 从俱乐部技能书库存中为本轮培养挑出最多 maxBooksForSeason(seasonIndex) 本匹配位置的书（优先被动彩书、成长/突破与高阶传奇书，兼顾主/辅槽配比）。 */
 export function pickAITrainingBooks(
   base: Player,
   clubBooks: readonly LegendBook[] | undefined,
@@ -122,10 +123,22 @@ export function pickAITrainingBooks(
   const rng = derivedRng(seed, 'ai-training-books', base.id, seasonIndex)
   const auxFull = !canLearnSkill(base.skills, 'injury_prevention') && !canLearnSkill(base.skills, 'injury_resilience')
   const scored = eligible.map((book) => {
-    let score = SKILL_TIER_ORDER[book.tier] * 12 + bookLearnChance(base, book) * 10 + rng.float() * 4
+    let score = SKILL_TIER_ORDER[book.tier] * 18 + bookLearnChance(base, book) * 8 + rng.float() * 4
     const isAux = !isPassiveTrainingBook(book.id) && skillCategory(book.id) === 'auxiliary'
+    const legendDef = (LEGEND_SKILLS as Record<string, (typeof LEGEND_SKILLS)[keyof typeof LEGEND_SKILLS] | undefined>)[book.id]
+    const peakDef = (PEAK_SKILLS as Record<string, (typeof PEAK_SKILLS)[keyof typeof PEAK_SKILLS] | undefined>)[book.id]
     if (isPassiveTrainingBook(book.id)) {
-      score += 40
+      score += 55
+    } else if (peakDef) {
+      score += 38
+    } else if (legendDef) {
+      if (legendDef.id === 'lg_ceiling_break') {
+        score += 42
+      } else if (legendDef.family === 'growth') {
+        score += isAux ? (auxFull ? 4 : 34) : 36
+      } else {
+        score += isAux ? (auxFull ? 4 : 24) : 32
+      }
     } else if (isAux) {
       score += auxFull ? 2 : 18
     } else {
@@ -142,6 +155,7 @@ export function pickAITrainingBooks(
   const maxAux = auxFull ? 0 : Math.min(2, Math.max(1, limit - 2))
   for (const item of scored) {
     if (picked.length >= limit) break
+    if (picked.some((b) => b.id === item.book.id)) continue
     if (item.isAux && auxCount >= maxAux) continue
     picked.push({ ...item.book })
     if (item.isAux) auxCount++
@@ -149,7 +163,7 @@ export function pickAITrainingBooks(
   if (picked.length < limit) {
     for (const item of scored) {
       if (picked.length >= limit) break
-      if (picked.some((b) => b.id === item.book.id && b.tier === item.book.tier)) continue
+      if (picked.some((b) => b.id === item.book.id)) continue
       picked.push({ ...item.book })
     }
   }

@@ -68,6 +68,7 @@ import { absorbFreeAgents, aiClubIdOf, committedFunds, leadingBid, minimumBid, p
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
+import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
 import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
@@ -384,7 +385,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       for (const cup of sharedWorld.world.seasonCups.cups) if (cup.id === 'cross' && cup.name === '跨级杯') cup.name = '星联杯'
     }
   }
-  if (!sharedWorld.world) {
+  const newSharedWorld = !sharedWorld.world
+  if (newSharedWorld) {
     const ownerless = createOwnerlessWorld(sharedWorld.seed, sharedWorld.startedAt)
     sharedWorld.world = ownerless.world
     sharedWorld.freeStars = ownerless.freeStars
@@ -724,6 +726,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     sharedWorld.aiRolloverRecoveryVersion = 2
     recoveredAITeams = true
+  }
+  if (newSharedWorld) {
+    const academySales = grantAllAISeasonYouth(sharedWorld.world, sharedWorld.teams ?? {}, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.freeStars, {
+      owners: sharedWorld.owners,
+      reservedNames: (sharedWorld.reserveStars ?? []).flatMap((player) => [player.name, player.enName]),
+    })
+    if (academySales.length) {
+      sharedWorld.auctionLog = [...academySales.map(({ report }) => report).reverse(), ...(sharedWorld.auctionLog ?? [])].slice(0, 30)
+      sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
+    }
   }
   // 启动时核对全服 500 名真实球星归属与守恒：同步 AI 购入但未登记的球星，并找回因旧版换季漏记失踪的球星。
   sharedWorld.reserveStars ??= []
@@ -3763,6 +3775,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       for (const { clubId, game } of drafts) {
         teams[clubId] = { ...teams[clubId], players: structuredClone(game.roster), lineup: structuredClone(game.lineup) }
       }
+      const academyPool = [...market.pool]
+      const academySales = grantAllAISeasonYouth(next, teams, sharedWorld.aiClubs, sharedWorld.seed, academyPool, {
+        owners: sharedWorld.owners,
+        reservedNames: [...nextReserveStars, ...nextFreeStars].flatMap((player) => [player.name, player.enName]),
+      })
+      const academyListed = academyPool.slice(market.pool.length)
       const nextRatingsById = boardRatingsByClubId(teams, drafts)
       for (const { clubId, game, rolledBoard } of drafts) {
         if (rolledBoard) {
@@ -3797,11 +3815,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         account.updatedAt = now()
         absorbInto(account)
       }
-      const occupied = new Set([...Object.values(teams).flatMap((team) => team.players.map((player) => player.id)), ...market.pool.map((player) => player.id)])
+      const occupied = new Set([...Object.values(teams).flatMap((team) => team.players.map((player) => player.id)), ...market.pool.map((player) => player.id), ...academyListed.map((player) => player.id)])
       const ownedStarKeys = new Set(drafts.flatMap(({ game }) => game.roster.filter((player) => player.starKey).map((player) => player.starKey!)))
       const released = nextFreeStars.filter((player) => !occupied.has(player.id) && !(player.id.startsWith('regen-') && player.starKey && ownedStarKeys.has(player.starKey)))
-      if (released.length) {
-        market.pool.push(...released)
+      if (academySales.length) market.log = [...academySales.map(({ report }) => report).reverse(), ...market.log].slice(0, 30)
+      if (released.length || academyListed.length) {
+        market.pool.push(...academyListed, ...released)
         market.version++
         persistMarket()
         broadcastMarket()

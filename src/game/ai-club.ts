@@ -19,7 +19,9 @@ import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { LEGEND_SKILL_IDS } from './data/legend-skills.ts'
-import { legendCoachForClub } from './legend-coaches.ts'
+import { PEAK_SKILLS } from './data/peak-skills.ts'
+import { legendValue } from './legend-bonus.ts'
+import { legendCoachCeilingBonus, legendCoachForClub } from './legend-coaches.ts'
 
 /**
  * 电脑球队的经营。
@@ -396,12 +398,24 @@ function clampAttrs(attrs: Attributes, gk: boolean, clubBonus = 0): void {
   }
 }
 
+function aiCardCeilingBonus(
+  state: AIClubState,
+  clubId?: string,
+  skills?: readonly SkillId[],
+  skillTiers?: Partial<Record<SkillId, SkillTier>>,
+): number {
+  const list: SkillId[] = skills ? [...skills] : []
+  const skillBreak = legendValue({ skills: list, skillTiers }, 'lg_ceiling_break', 200)
+  const peakBreak = list.some((id) => Object.hasOwn(PEAK_SKILLS, id)) ? 50 : 0
+  return aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(clubId) + skillBreak + peakBreak
+}
+
 /**
  * 自动装备评分更高的卡：优先按球员身份（owner）跨槽位找回他自己练出的最强卡，
  * 避免换季或买卖球员导致槽位顺移时把球星/主力的培养卡清零；
  * 评分不高于现在的不装，球员比卡强时反过来更新卡；别人的卡一律不套给新人。
  */
-export function equipAICards(state: AIClubState, players: Player[]): boolean {
+export function equipAICards(state: AIClubState, players: Player[], clubId?: string): boolean {
   const byOwner = new Map<string, AICard>()
   const legacyBySlot = new Map<string, AICard>()
   for (const [key, card] of Object.entries(state.cards)) {
@@ -419,7 +433,6 @@ export function equipAICards(state: AIClubState, players: Player[]): boolean {
       byOwner.set(card.owner, card)
     }
   }
-  const clubBonus = cupCeilingBonusFromClaims(state.cupCeilingClaims)
   const nextCards: Record<string, AICard> = {}
   let changed = false
   for (let slot = 0; slot < players.length; slot++) {
@@ -445,6 +458,7 @@ export function equipAICards(state: AIClubState, players: Player[]): boolean {
       continue
     }
     if (card.rating > current + 0.5) {
+      const clubBonus = aiCardCeilingBonus(state, clubId, card.skills ?? player.skills, card.skills ? card.skillTiers : player.skillTiers)
       for (const attr of ALL_ATTRIBUTES) player.attrs[attr] = card.attrs[attr] ?? player.attrs[attr]
       clampAttrs(player.attrs, player.positions.GK > 0, clubBonus)
       applyCardSkills(player, card)
@@ -470,14 +484,15 @@ export function equipAICards(state: AIClubState, players: Player[]): boolean {
 }
 
 /** 只处理一个槽位（练完一张卡后用，不必把整个名单再过一遍）。 */
-function equipSlot(state: AIClubState, players: Player[], slot: number): boolean {
+function equipSlot(state: AIClubState, players: Player[], slot: number, clubId?: string): boolean {
   const player = players[slot]
   if (!player) return false
   const card = cardOf(state, slot, player)
   const current = playerCa(player)
+  const clubBonus = aiCardCeilingBonus(state, clubId, card.skills ?? player.skills, card.skills ? card.skillTiers : player.skillTiers)
   if (card.rating > current + 0.4) {
     for (const key of ALL_ATTRIBUTES) player.attrs[key] = card.attrs[key] ?? player.attrs[key]
-    clampAttrs(player.attrs, player.positions.GK > 0, cupCeilingBonusFromClaims(state.cupCeilingClaims))
+    clampAttrs(player.attrs, player.positions.GK > 0, clubBonus)
     applyCardSkills(player, card)
     return true
   }
@@ -493,7 +508,7 @@ function equipSlot(state: AIClubState, players: Player[], slot: number): boolean
   }
   if (card.skills && aiSkillScore(card.skills, card.skillTiers) > aiSkillScore(player.skills, player.skillTiers)) {
     for (const key of ALL_ATTRIBUTES) player.attrs[key] = card.attrs[key] ?? player.attrs[key]
-    clampAttrs(player.attrs, player.positions.GK > 0, cupCeilingBonusFromClaims(state.cupCeilingClaims))
+    clampAttrs(player.attrs, player.positions.GK > 0, clubBonus)
     return applyCardSkills(player, card)
   }
   return false
@@ -610,7 +625,7 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
   state.economy.fans = Math.min(MAX_FANS, Math.round(state.economy.fans * (1 + 0.006 * rounds)))
   const players = team?.players
   // 练出来的卡装到球员身上后，首发要跟着重排：评分更高的人才会把原来的主力换下来。
-  let equipped = !!players?.length && applyToTeam && equipAICards(state, players)
+  let equipped = !!players?.length && applyToTeam && equipAICards(state, players, club.id)
 
   const days = rounds * AVERAGE_ROUND_GAME_DAYS
   const rng = derivedRng(seed, 'ai-train', state.trained, rounds)
@@ -657,7 +672,7 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
         owner: card.owner,
       }
       // 按名单下标装这个槽位自己的卡（不能拿一个人当 0 号槽位去套）。
-      if (applyToTeam && players && equipSlot(state, players, slot)) equipped = true
+      if (applyToTeam && players && equipSlot(state, players, slot, club.id)) equipped = true
     } else if (backfillLegacySkills) {
       // 老账本无技能字段的旧卡：保留高 CA 属性，补上本轮真实培养学到的技能。
       state.cards[String(slot)] = {
@@ -666,7 +681,7 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
         skillTiers: trainedSkillTiers,
         ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
       }
-      if (applyToTeam && players && equipSlot(state, players, slot)) equipped = true
+      if (applyToTeam && players && equipSlot(state, players, slot, club.id)) equipped = true
     }
   }
   if (equipped && team) refreshAILineup(team)
@@ -737,7 +752,7 @@ export function recoverWipedAITeamCards(
 ): boolean {
   if (!team?.players?.length || seasonIndex <= 1 || state.trained < 40) return false
   const players = team.players
-  equipAICards(state, players)
+  equipAICards(state, players, club.id)
   const targetSlots: number[] = []
   for (let slot = 0; slot < players.length; slot++) {
     const p = players[slot]
@@ -781,7 +796,7 @@ export function recoverWipedAITeamCards(
           ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
           owner: card.owner,
         }
-        if (equipSlot(state, players, slot)) equipped = true
+        if (equipSlot(state, players, slot, club.id)) equipped = true
       }
     }
   }
@@ -801,7 +816,7 @@ export function backfillAICardSkills(
 ): boolean {
   if (!team?.players?.length) return false
   const players = team.players
-  let changed = equipAICards(state, players)
+  let changed = equipAICards(state, players, team.id)
   // 先处理原本就带技能或 CA 更高的核心球员，便于后续队友传承。
   const slots = players
     .map((player, slot) => ({ slot, priority: (player.skills.length > 0 ? 10_000 : 0) + playerCa(player) }))
@@ -832,7 +847,7 @@ export function backfillAICardSkills(
       skillTiers: trainedSkillTiers,
       ...(trained.routeId ? { routeId: trained.routeId } : {}),
     }
-    if (equipSlot(state, players, slot)) changed = true
+    if (equipSlot(state, players, slot, team.id)) changed = true
   }
   if (changed && team) refreshAILineup(team)
   return changed
@@ -1056,6 +1071,7 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
   const starters = new Set(team.lineup.starters.map(s => s.playerId))
   const p = team.players.filter(p =>
     depth.expendable.has(p.id)
+    && !(p.youthOrigin?.aiIntake?.clubId === club.id && p.youthOrigin.aiIntake.seasonIndex === season)
     && !starters.has(p.id)
     && !pool.some(f => f.id === p.id)
     && (!trimForUpgrade || !isRealStar(p)),

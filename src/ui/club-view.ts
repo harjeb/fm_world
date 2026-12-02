@@ -94,7 +94,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
   const deferred = onlineState.status === 'online' && id !== PLAYER_TEAM_ID
   const roster = id === PLAYER_TEAM_ID
     ? game.roster
-    : deferred ? [] : localTeam?.players ?? (world ? ownerlessTeamsNow(world)[id]?.players : undefined) ?? []
+    : deferred ? [] : localTeam?.players ?? world?.transferTeams?.[id]?.players ?? (world ? ownerlessTeamsNow(world)[id]?.players : undefined) ?? []
   return {
     id,
     name: id === PLAYER_TEAM_ID ? game.clubName : club.name,

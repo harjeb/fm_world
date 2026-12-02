@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { recordAIMatchAchievements, syncWorldAIAchievements, unlockedAIAchievementTitles } from '../src/game/achievements.ts'
-import { createAIClub, grantAISeasonShopBooks, grantAllAISeasonShopBooks } from '../src/game/ai-club.ts'
+import { advanceAIClub, createAIClub, equipAICards, grantAISeasonShopBooks, grantAllAISeasonShopBooks, playerCa, seedAIClubs } from '../src/game/ai-club.ts'
+import { pickAITrainingBooks } from '../src/game/ai-training.ts'
+import { untrainedPlayer } from '../src/game/cards.ts'
 import { LEGEND_SKILL_IDS } from '../src/game/data/legend-skills.ts'
 import { achievementCeilingBonusFromClaims } from '../src/game/data/achievement-rewards.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { createMatchRecord, teamInputFromAI } from '../src/game/match/setup.ts'
 import { awardAISeasonCup, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
+import { shopCatalog } from '../src/game/shop.ts'
 import { refreshAILineup } from '../src/game/squad.ts'
 import { createInitialGame } from '../src/game/state.ts'
-import { computeWorldTable, createOwnerlessWorld } from '../src/game/world.ts'
+import { buildOwnerlessTeams, computeWorldTable, createOwnerlessWorld, rolloverOwnerlessTeams } from '../src/game/world.ts'
 
 const elite = { id: 'ai_01', tier: 'champions' } as const
 const legends = new Set<string>(LEGEND_SKILL_IDS)
@@ -141,5 +144,77 @@ describe('豪门 AI 战术与成就', () => {
     const ai = createAIClub(elite, 42)
     recordAIMatchAchievements(ai, away.id, record, 1000)
     expect(ai.achievements?.unlocked?.feat_red_card_win).toBe(1000)
+  })
+
+  it('无杯赛上限时仍保留传奇教练/成就/突破书带来的 1500+ 属性，换季与重装不回砍 CA', () => {
+    const { world } = createOwnerlessWorld(7, 0)
+    const aiClubs = seedAIClubs(world, 7)
+    const teams = buildOwnerlessTeams(world, 7, aiClubs)
+    const club = world.clubs.find((c) => c.id === 'ai_01')!
+    const team = teams[club.id]
+    const st = aiClubs[club.id]
+    st.economy = { ...st.economy, stadium: 25, academy: 25, medical: 25, psychology: 25, tactics: 25, shop: 25, sponsor: 25, balance: 20_000_000 }
+    st.achievements = {
+      version: 1,
+      claimed: { feat_league_streak_5: { claimedAt: 1 }, feat_league_streak_10: { claimedAt: 1 } },
+      unlocked: {},
+    }
+    expect(st.cupCeilingClaims).toBeUndefined()
+    grantAISeasonShopBooks(st, club, 7, 1)
+    grantAISeasonShopBooks(st, club, 7, 2)
+    advanceAIClub(st, club, team, 38, 700, true, 3, 7)
+
+    const over1500 = team.players.filter((p) => Object.values(p.attrs).some((v) => v > 1500.5))
+    expect(over1500.length).toBeGreaterThan(0)
+    team.players.forEach((p, slot) => {
+      const card = st.cards[String(slot)]
+      expect(playerCa(p)).toBeCloseTo(card.rating, 2)
+    })
+
+    // 带 lg_ceiling_break 的卡在无杯赛、无传奇教练俱乐部中也不被砍回 1500
+    const noCoachPlayer = structuredClone(team.players.find((p) => p.positions.GK === 0)!)
+    const noCoachState = createAIClub({ id: 'd1_01', tier: 'division1' }, 9)
+    const highAttrs = { ...noCoachPlayer.attrs, shooting: 1740, passing: 1680 }
+    const highCa = playerCa({ ...noCoachPlayer, attrs: highAttrs })
+    noCoachState.cards['0'] = {
+      rating: highCa,
+      attrs: highAttrs,
+      skills: ['lg_ceiling_break'],
+      skillTiers: { lg_ceiling_break: 'rainbow' },
+      owner: `${noCoachPlayer.id}|${noCoachPlayer.enName}`,
+    }
+    expect(equipAICards(noCoachState, [noCoachPlayer], 'd1_01')).toBe(true)
+    expect(noCoachPlayer.attrs.shooting).toBe(1740)
+    expect(playerCa(noCoachPlayer)).toBeCloseTo(highCa, 2)
+
+    // 换季重建后依然保留 1500+ 属性
+    world.seasonIndex = 2
+    const nextTeams = rolloverOwnerlessTeams(world, 7, teams, aiClubs)
+    expect(nextTeams[club.id].players.some((p) => Object.values(p.attrs).some((v) => v > 1500.5))).toBe(true)
+  })
+
+  it('AI 选书优先带入《上限突破》与成长型传奇彩书，同时遵守辅助槽上限与位置匹配', () => {
+    const team = createInitialGame(12).aiTeams[0]
+    const striker = untrainedPlayer(team.players.find((p) => p.positions.ST >= 80 || p.positions.W >= 80)!)
+    const shopGold = shopCatalog(1, 3)
+      .filter((b) => b.category === 'main' && b.scope === 'field')
+      .map((b) => ({ id: b.id, tier: 'gold' as const }))
+    const clubBooks = [
+      ...shopGold,
+      { id: 'lg_ceiling_break' as const, tier: 'rainbow' as const },
+      { id: 'lg_technical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_physical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_drill_master' as const, tier: 'rainbow' as const },
+      { id: 'lg_fast_learner' as const, tier: 'rainbow' as const },
+      { id: 'lg_recovery_pro' as const, tier: 'rainbow' as const },
+    ]
+    const picked = pickAITrainingBooks(striker, clubBooks, 4, 123)
+    const ids = picked.map((b) => b.id)
+    expect(picked).toHaveLength(5)
+    expect(ids).toContain('lg_ceiling_break')
+    expect(ids).toContain('lg_technical_gift')
+    expect(ids).toContain('lg_physical_gift')
+    const auxCount = picked.filter((b) => ['lg_drill_master', 'lg_fast_learner', 'lg_recovery_pro'].includes(b.id)).length
+    expect(auxCount).toBe(2)
   })
 })

@@ -1793,6 +1793,10 @@ export type AIClubState = {
   legendBooksSeason?: number
   achievements?: AchievementState
   achievementShopPoints?: number
+  /** 防止同赛季重读、重建阵容时再次提拔。 */
+  academyIntakeSeason?: number
+  /** 单机跨赛区只存青训球员的原始快照，不为全世界保存整支阵容。 */
+  academyGraduates?: Player[]
   /** 联赛积分表轮换后仍需保留生涯胜场。 */
   achievementLeagueWins?: { throughSeason: number; wins: number }
 }

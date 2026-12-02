@@ -26,7 +26,8 @@ import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION } from './names.ts'
 import { FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
 import { inferStyleForInstructions } from './pes/tactics.ts'
-import { equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
+import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
+import { grantAllAISeasonYouth, mergeAIAcademyGraduates } from './ai-academy.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caOf } from './ca.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
@@ -378,8 +379,8 @@ function teamFromClub(world: WorldState, club: WorldClub, seed: number, playerTe
   }
   // 电脑球队练出来的卡和签下的人在这里并进名单：评分更高的卡才会被换上。
   const ai = aiClubs?.[squadKey]
-  const squad = ai ? mergeSignings(ai, players) : players
-  if (ai) equipAICards(ai, squad)
+  const squad = ai && !club.isPlayer ? mergeSignings(ai, mergeAIAcademyGraduates(ai, players)) : players
+  if (ai) equipAICards(ai, squad, club.isPlayer ? squadKey : club.id)
   const lineup = autoFillLineup(squad, club.formationId, club.tactics)
   if (!club.isPlayer) {
     applyAITacticsToLineup(lineup, {
@@ -460,10 +461,19 @@ function createWorldGameFromSetup(setup: WorldSetup, seed: number, startedAt: nu
 
 export function createWorldGame(seed = Math.floor(Math.random() * 0x7fffffff), requestedClubId?: string, clubName?: string, startedAt = latestKickoffAt(Date.now())): GameState {
   const setup = createWorld(seed, requestedClubId, startedAt)
-  const game = createWorldGameFromSetup(setup, seed, startedAt, clubName, seedAIClubs(setup.world, seed))
+  const aiClubs = seedAIClubs(setup.world, seed)
+  const game = createWorldGameFromSetup(setup, seed, startedAt, clubName, aiClubs)
+  const teams = Object.fromEntries(game.aiTeams.map((team) => [team.id, team]))
+  grantAllAISeasonYouth(setup.world, teams, aiClubs, seed, game.freeStars, {
+    rememberGraduates: true,
+    reservedNames: [
+      ...nameBook(seed, setup.world.seasonIndex).flatMap((names) => names.flatMap(({ name, enName }) => [name, enName])),
+      ...[...game.roster, ...(game.reserveStars ?? [])].flatMap((player) => [player.name, player.enName]),
+    ],
+  })
   ensurePve(game)
   ensureAchievements(game)
-  syncWorldAIAchievements(setup.world, game.aiClubs, Object.fromEntries(game.aiTeams.map((team) => [team.id, team])), startedAt)
+  syncWorldAIAchievements(setup.world, aiClubs, teams, startedAt)
   return game
 }
 
@@ -525,8 +535,9 @@ export function worldTransferTeams(game: GameState): AITeam[] {
     if (!localTeam && game.aiClubs?.[club.id]) {
       // 电脑球队按轮签人/培养；名单快照仍需合并实时账本，但不能在渲染时修改存档。
       team = structuredClone(team)
-      team.players = mergeSignings(game.aiClubs[club.id], team.players)
-      equipAICards(structuredClone(game.aiClubs[club.id]), team.players)
+      const state = game.aiClubs[club.id]
+      team.players = mergeSignings(state, saved ? team.players : mergeAIAcademyGraduates(state, team.players))
+      equipAICards(structuredClone(game.aiClubs[club.id]), team.players, club.squadKey ?? club.id)
       team.lineup = repairLineup(team.players, team.lineup).lineup
     }
     const authoritative = !!localTeam || !!saved
@@ -581,13 +592,14 @@ export function rolloverOwnerlessTeams(
   const freshTeams = buildOwnerlessTeams(nextWorld, seed)
   const out: Record<string, AITeam> = {}
   const claimedIds = new Set<string>(excludedPlayerIds)
-  const buildAITeam = (club: WorldClub, players: Player[], signingFilter?: (player: Player) => boolean): AITeam => {
+  const buildAITeam = (club: WorldClub, players: Player[], signingFilter?: (player: Player) => boolean, rebuildAcademy = false): AITeam => {
     const ai = aiClubs?.[club.squadKey ?? club.id]
     const mergeSource = ai && signingFilter && ai.signings.length
       ? { ...ai, signings: ai.signings.filter(signingFilter) }
       : ai
-    const squad = mergeSource ? mergeSignings(mergeSource, players) : players
-    if (ai) equipAICards(ai, squad)
+    const base = ai && rebuildAcademy ? mergeAIAcademyGraduates(ai, players, signingFilter) : players
+    const squad = mergeSource ? mergeSignings(mergeSource, base) : base
+    if (ai) equipAICards(ai, squad, club.squadKey ?? club.id)
     const lineup = autoFillLineup(squad, club.formationId, club.tactics)
     applyAITacticsToLineup(lineup, {
       players: squad,
@@ -615,7 +627,7 @@ export function rolloverOwnerlessTeams(
     const prev = previousTeams[club.id]
     if (!prev?.players?.length) {
       const available = fresh.players.filter((p) => !claimedIds.has(p.id))
-      out[club.id] = buildAITeam(club, available.length >= MIN_SQUAD ? available : fresh.players, allowSigning)
+      out[club.id] = buildAITeam(club, available.length >= MIN_SQUAD ? available : fresh.players, allowSigning, true)
       for (const p of out[club.id].players) claimedIds.add(p.id)
       continue
     }
@@ -2171,6 +2183,19 @@ export function advanceWorldSeason(
   const oldBoardContext = oldBoardContextFromSeason(game.season, game.world)
   ;(game.seasonHistory ??= []).push(game.season)
   promoteAndRelegate(game, protectedClubs)
+  if (fillMarket && !game.shared) {
+    // 跨区转会过的名单是权威的；未加载球队仅让精简的青训名册过一岁。
+    const local = new Set(game.aiTeams.map((team) => team.id))
+    const remote = Object.values(game.world.transferTeams ?? {}).filter((team) => !local.has(team.id))
+    if (remote.length) game.aiTeams = [...game.aiTeams, ...remote]
+    const loaded = new Set(game.aiTeams.map((team) => team.id))
+    for (const [clubId, ai] of Object.entries(game.aiClubs ?? {})) {
+      if (loaded.has(clubId) || !ai.academyGraduates?.length) continue
+      ai.academyGraduates = ai.academyGraduates
+        .map((player) => ({ ...player, age: (player.age ?? 16) + 1 }))
+        .filter((player) => player.age < 40)
+    }
+  }
   retireAndRegen(game)
   expireContracts(game)
   refillClubStars(game.world, game, protectedClubs)
@@ -2215,8 +2240,23 @@ export function advanceWorldSeason(
       ...game.freeStars.map((p) => p.id),
       ...(game.market?.listings.map((listing) => listing.player.id) ?? []),
     ])
-    const skipIds = new Set<string>(world.clubs.filter((club) => !nextAiIds.has(club.id)).map((club) => club.id))
-    const rolledTeams = rolloverOwnerlessTeams(world, teamSeed, survivedAITeams, game.aiClubs, excluded, skipIds)
+    const aiClubs = (game.aiClubs ??= seedAIClubs(world, game.seed))
+    for (const club of world.clubs) {
+      if (!club.isPlayer) aiClubs[club.id] ??= createAIClub(club, splitSeed(game.seed, `ai-club-${club.id}`))
+    }
+    const skipIds = new Set(world.clubs.filter((club) => club.isPlayer || protectedClubs.has(club.id)).map((club) => club.id))
+    const rolledTeams = rolloverOwnerlessTeams(world, teamSeed, survivedAITeams, aiClubs, excluded, skipIds)
+    if (!game.shared) {
+      const owners = Object.fromEntries([...protectedClubs].map((id) => [id, id]))
+      const sales = grantAllAISeasonYouth(world, rolledTeams, aiClubs, game.seed, game.freeStars, {
+        owners, rememberGraduates: true,
+        reservedNames: [...game.roster, ...(game.reserveStars ?? [])].flatMap((player) => [player.name, player.enName]),
+      })
+      for (const { clubId } of sales) {
+        if (!nextAiIds.has(clubId)) (world.transferTeams ??= {})[clubId] = rolledTeams[clubId]
+      }
+      if (sales.length) game.transferNews = [...sales.map(({ report }) => report).reverse(), ...(game.transferNews ?? [])].slice(0, 30)
+    }
     game.aiTeams = (next.clubIds ?? [])
       .filter((id) => id !== 'player')
       .map((id) => rolledTeams[id])

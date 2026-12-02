@@ -404,7 +404,10 @@ export function marketValueLabel(player: Player, showBreakdown = false): string 
 }
 
 export function youthBadge(player: Pick<Player, 'youthOrigin'>): string {
-  return player.youthOrigin ? `<span class="youth-badge" title="${esc(player.youthOrigin.club)}青训出身">青训</span>` : ''
+  const origin = player.youthOrigin
+  if (!origin) return ''
+  const stars = origin.aiIntake?.stars
+  return `<span class="youth-badge" title="${esc(origin.club)}青训出身${stars ? ` · 入队时 ${stars} 星` : ''}">青训${stars ? ` ${stars}★` : ''}</span>`
 }
 
 export function countryLabel(player: Pick<Player, 'country'>): string {

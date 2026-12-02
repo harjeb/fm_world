@@ -1,0 +1,136 @@
+import { AI_BALANCE_CAP, AI_SQUAD_LIMIT, isRealStar } from './ai-club.ts'
+import { untrainedPlayer } from './cards.ts'
+import { createRandomPlayer } from './data/random-players.ts'
+import { MAX_FACILITY_STAGE } from './economy.ts'
+import { neededNaturalPosition } from './natural-positions.ts'
+import { basePlayerMarketValue } from './pricing.ts'
+import { initialDisplayCA } from './rating.ts'
+import { derivedRng, splitSeed } from './rng.ts'
+import { refreshAILineup } from './squad.ts'
+import { POSITIONS, type AIClubState, type AITeam, type MarketReport, type Player, type WorldClub, type WorldState } from './types.ts'
+import { youthStars } from './youth-rating.ts'
+
+/** 换位用系统回购价（原始身价的九成），成交后球员继续在自由市场上流通。 */
+const ACADEMY_SALE_RATIO = 0.9
+
+export function aiAcademyBaseCa(academyStage: number, roll: number): number {
+  const stage = Number.isFinite(academyStage) ? Math.min(MAX_FACILITY_STAGE, Math.max(1, Math.round(academyStage))) : 1
+  const center = stage === MAX_FACILITY_STAGE ? 270 : 174 + (stage - 1) * 3.85
+  return center + (roll - 0.5) * 6
+}
+
+/** 从单机精简账本补回异区青训球员。只恢复仍属于这支队的快照，不对名单重复发人。 */
+export function mergeAIAcademyGraduates(state: AIClubState, players: Player[], allowed: (player: Player) => boolean = () => true): Player[] {
+  if (!state.academyGraduates?.length) return players
+  const squad = [...players]
+  const ids = new Set(players.map((player) => player.id))
+  for (const player of state.academyGraduates) {
+    if (ids.has(player.id) || !allowed(player)) continue
+    if (squad.length >= AI_SQUAD_LIMIT) {
+      // 生成名单里的普通填充球员不是新签约，可以少生成几名给真实存档球员留位。
+      const keepers = squad.filter((p) => p.positions.GK > 0).length
+      const filler = squad.filter((p) => !isRealStar(p) && !p.youthOrigin?.aiIntake
+        && (p.positions.GK <= 0 || player.positions.GK > 0 || keepers > 2))
+        .sort((a, b) => initialDisplayCA(a) - initialDisplayCA(b) || a.id.localeCompare(b.id))[0]
+      if (!filler) continue
+      const slot = squad.indexOf(filler)
+      squad[slot] = structuredClone(player)
+    } else squad.push(structuredClone(player))
+    ids.add(player.id)
+  }
+  return squad
+}
+
+export function grantAISeasonYouth(
+  club: Pick<WorldClub, 'id' | 'name' | 'starPlayerIds'>,
+  team: AITeam | undefined,
+  state: AIClubState,
+  world: Pick<WorldState, 'seasonIndex' | 'seasonStartedAt'>,
+  seed: number,
+  pool: Player[],
+  names: Set<string>,
+  rememberGraduates = false,
+): { graduate: Player; sale?: MarketReport } | undefined {
+  const { seasonIndex, seasonStartedAt: at } = world
+  if ((state.academyIntakeSeason ?? 0) >= seasonIndex || (!team && !rememberGraduates)) return undefined
+  const roster = team?.players ?? []
+  const starters = new Set(team?.lineup.starters.map(({ playerId }) => playerId))
+  const outgoing = roster.length >= AI_SQUAD_LIMIT
+    ? roster.filter((player) => !starters.has(player.id))
+      .sort((a, b) => initialDisplayCA(a) - initialDisplayCA(b) || a.id.localeCompare(b.id))[0]
+    : undefined
+  if (roster.length >= AI_SQUAD_LIMIT && (!outgoing || pool.some((player) => player.id === outgoing.id))) return undefined
+
+  const key = `ai-academy-${club.id}-s${seasonIndex}`
+  const rng = derivedRng(seed, key)
+  // 满编时补同一大位置，特别是不能卖掉替补门将却只添一名前锋。
+  const basePositions = outgoing && (outgoing.basePositions ?? outgoing.positions)
+  const position = basePositions
+    ? basePositions.GK > 0 ? 'GK' : [...POSITIONS].sort((a, b) => basePositions[b] - basePositions[a])[0]
+    : rng.pick(POSITIONS)
+  const targetBaseCa = aiAcademyBaseCa(state.economy.academy, rng.float())
+  const graduate = createRandomPlayer({
+    seed: splitSeed(seed, key), position, detailedPosition: neededNaturalPosition(roster, position, splitSeed(seed, `${key}-position`)),
+    tier: targetBaseCa >= 245 ? 4 : targetBaseCa >= 215 ? 3 : 2, targetBaseCa, usedNames: names, idPrefix: key,
+  })
+  graduate.age = 16
+  graduate.youthOrigin = { club: club.name, enrolledAt: at, promotedAt: at, transferAfter: at, aiIntake: { clubId: club.id, seasonIndex, stars: youthStars(initialDisplayCA(graduate)) } }
+
+  let sale: MarketReport | undefined
+  if (team) {
+    if (outgoing) {
+      const slot = roster.indexOf(outgoing)
+      // 无 owner 的旧卡按槽位匹配，先清掉这格，不能被新苗子继承。
+      delete state.cards[String(slot)]
+      state.signings = state.signings.filter((player) => player.id !== outgoing.id)
+      team.starPlayerIds = team.starPlayerIds.filter((id) => id !== outgoing.id)
+      club.starPlayerIds = club.starPlayerIds.filter((id) => id !== outgoing.id)
+      team.playerNames = team.playerNames.filter((name) => name !== outgoing.name)
+      const listed = untrainedPlayer(outgoing)
+      delete listed.contract
+      delete listed.marketDay
+      delete listed.unhappy
+      listed.releasedToMarket = true
+      const value = basePlayerMarketValue(listed)
+      const amount = Math.round(value * ACADEMY_SALE_RATIO)
+      state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + amount)
+      pool.push(listed)
+      sale = { playerId: outgoing.id, playerName: outgoing.name, age: outgoing.age, club: '自由市场', seller: club.name, kind: 'listing', value, amount, at }
+      team.players = roster.map((player, index) => index === slot ? graduate : player)
+    } else team.players = [...roster, graduate]
+    refreshAILineup(team)
+  }
+  if (rememberGraduates) {
+    state.academyGraduates = (team?.players ?? [graduate]).filter((p) => p.youthOrigin?.aiIntake).map((p) => structuredClone(untrainedPlayer(p)))
+  }
+  state.academyIntakeSeason = seasonIndex
+  return { graduate, sale }
+}
+
+/** 只在新世界建立与新赛季开幕调用；重启、刷新和轮次推进都不造新球员。 */
+export function grantAllAISeasonYouth(
+  world: WorldState,
+  teams: Readonly<Record<string, AITeam>>,
+  aiClubs: Readonly<Record<string, AIClubState>>,
+  seed: number,
+  pool: Player[],
+  options: { owners?: Readonly<Record<string, string>>; rememberGraduates?: boolean; reservedNames?: Iterable<string> } = {},
+): { clubId: string; report: MarketReport }[] {
+  const names = new Set(options.reservedNames)
+  for (const roster of [pool, ...Object.values(teams).map((team) => team.players)]) {
+    for (const player of roster) {
+      names.add(player.name)
+      names.add(player.enName)
+      names.add(`姓:${player.enName.split(' ').at(-1) ?? player.enName}`)
+    }
+  }
+  const sales: { clubId: string; report: MarketReport }[] = []
+  for (const club of world.clubs) {
+    if (club.isPlayer || options.owners?.[club.id]) continue
+    const state = aiClubs[club.id]
+    if (!state) continue
+    const result = grantAISeasonYouth(club, teams[club.id], state, world, seed, pool, names, options.rememberGraduates)
+    if (result?.sale) sales.push({ clubId: club.id, report: result.sale })
+  }
+  return sales
+}

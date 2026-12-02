@@ -49,7 +49,14 @@ export const YOUTH_FOCUSES = {
 } satisfies Record<string, { label: string; attrs: AttrKey[] }>
 export type YouthFocus = keyof typeof YOUTH_FOCUSES
 export type YouthPlan = { position: DetailedPosition; focus: YouthFocus }
-export type YouthOrigin = { club: string; enrolledAt: number; transferAfter: number; promotedAt?: number }
+export type YouthOrigin = {
+  club: string
+  enrolledAt: number
+  transferAfter: number
+  promotedAt?: number
+  /** 无主 AI 赛季初直接提拔的青训球员。 */
+  aiIntake?: { clubId: string; seasonIndex: number; stars: number }
+}
 export type YouthGrowth = { at: number; caBefore: number; caAfter: number; minutes: number; matchFactor: number; plan: YouthPlan }
 export type YouthMember = {
   /** 2: ordinary potential raised to 190–210; legacy cohorts migrate only once. */
