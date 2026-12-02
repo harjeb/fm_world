@@ -35,7 +35,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     member.enrolledAt = member.settledAt = now
     member.plans = [{ at: now, plan: { ...member.plan } }]
     member.player.recoveryAt = now
-    member.player.youthOrigin = { club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS }
+    member.player.youthOrigin = { ...member.player.youthOrigin, club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS, attrBalanceVersion: 1 }
     youth.members.push(member)
     youth.intake.signed.push(body.playerId)
     return { ok: true }

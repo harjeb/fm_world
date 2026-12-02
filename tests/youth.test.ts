@@ -2,9 +2,9 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
 import { ALL_ATTRIBUTES, type GameState, type MatchRecord, type PlayerMatchStats } from '../src/game/types.ts'
 import { DAY_MS } from '../src/game/calendar.ts'
-import { attrLimit } from '../src/game/scale.ts'
+import { attrLimit, MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../src/game/scale.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
-import { ensureYouth, growYouthAttributes, pendingYouthDowntimeCompensation, recordYouthMatch, settleYouth, shiftYouthClock, validYouthPlan, YOUTH_DOWNTIME_COMPENSATION, YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_TIERS, YOUTH_WEEK_MS, youthCA, youthDailyRoll, youthMatchFactor, youthPerformanceBonus, youthPlayer, youthView } from '../src/game/youth.ts'
+import { ensureYouth, growYouthAttributes, pendingYouthDowntimeCompensation, recordYouthMatch, repairLegacyYouthAttributes, scaleYouthAttributes, settleYouth, shiftYouthClock, validYouthPlan, YOUTH_DOWNTIME_COMPENSATION, YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_TIERS, YOUTH_WEEK_MS, youthCA, youthDailyRoll, youthMatchFactor, youthPerformanceBonus, youthPlayer, youthView } from '../src/game/youth.ts'
 import { youthStars } from '../src/game/youth-rating.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { startTraining } from '../src/game/actions.ts'
@@ -47,7 +47,10 @@ describe('青训生成与招募', () => {
       expect(p.youthOrigin?.club).toBe('青训测试')
       expect(game.roster.some(p => p.id === member.player.id)).toBe(false)
     }
-    expect(YOUTH_TIERS.genius).toMatchObject({ min: 250, max: 280 })
+    expect(YOUTH_TIERS.genius).toMatchObject({ min: 230, max: 240 })
+    expect(YOUTH_TIERS.excellent).toMatchObject({ min: 210, max: 230 })
+    expect(YOUTH_TIERS.promising).toMatchObject({ min: 200, max: 220 })
+    expect(YOUTH_TIERS.ordinary).toMatchObject({ min: 190, max: 210 })
   })
   it('普通苗子新上限约200；旧队员与候选人一次性上调，不重抽、不改当前属性', () => {
     const game = fixture()
@@ -100,11 +103,12 @@ describe('青训生成与招募', () => {
     expect(game.youth!.members).toHaveLength(7)
   })
 
-  it('青训设施 LV1–LV5 按阶梯提升每期 4.5★+、第 2 名 4.5★+、5.0★ 与 14–15 岁黄金苗子概率', () => {
-    const N = 400
+  it('青训设施 LV1–LV5 按阶梯提升每期 4.5★+、第 2 名 4.5★+、5.0★ 与 14–15 岁黄金苗子概率（顶级设施 5★ 约 5%、4.5★+ 约 80%）', () => {
+    const N = 800
     const stats = (stage: number) => {
       let has40 = 0, has45 = 0, two45 = 0, has50 = 0, max45Count = 0
       let goldenCount = 0, goldenYoung = 0, goldenCeilingSum = 0, goldenMin = Infinity, goldenMax = -Infinity
+      let star45Min = Infinity, star45Max = -Infinity
       const game: GameState = {
         ...base,
         seed: 10000 + stage * 97,
@@ -133,12 +137,16 @@ describe('青训生成与招募', () => {
         if (count50 >= 1) has50++
         if (count45 > max45Count) max45Count = count45
         for (const c of cands) {
-          if (youthStars(c.ceiling) >= 5) {
+          const s = youthStars(c.ceiling)
+          if (s >= 5) {
             goldenCount++
             if (c.initialAge <= 15) goldenYoung++
             goldenCeilingSum += c.ceiling
             goldenMin = Math.min(goldenMin, c.ceiling)
             goldenMax = Math.max(goldenMax, c.ceiling)
+          } else if (s === 4.5) {
+            star45Min = Math.min(star45Min, c.ceiling)
+            star45Max = Math.max(star45Max, c.ceiling)
           }
         }
       }
@@ -146,7 +154,7 @@ describe('青训生成与招募', () => {
         has40: has40 / N, has45: has45 / N, two45: two45 / N, has50: has50 / N, max45Count,
         goldenCount, goldenYoungRate: goldenCount ? goldenYoung / goldenCount : 0,
         goldenAvgCeiling: goldenCount ? goldenCeilingSum / goldenCount : 0,
-        goldenMin, goldenMax,
+        goldenMin, goldenMax, star45Min, star45Max,
       }
     }
 
@@ -156,39 +164,44 @@ describe('青训生成与招募', () => {
     const lv4 = stats(16)
     const lv5 = stats(25)
 
-    // LV1–LV2：100% 保底 4.0★+，4.5★+ 约 25%–40%，5.0★ 约 4%–6%
-    expect(lv1.has40).toBe(1)
-    expect(lv2.has40).toBe(1)
-    expect(lv1.has45).toBeGreaterThan(0.18)
-    expect(lv1.has45).toBeLessThan(0.33)
-    expect(lv2.has45).toBeGreaterThan(0.32)
-    expect(lv2.has45).toBeLessThan(0.48)
-    expect(lv1.has50).toBeGreaterThan(0.01)
-    expect(lv1.has50).toBeLessThan(0.09)
-
-    // LV3–LV5：100% 保底 1 名 4.5★+，每期最多 2 名防通胀
-    for (const lv of [lv3, lv4, lv5]) {
-      expect(lv.has45).toBe(1)
-      expect(lv.max45Count).toBe(2)
+    // LV1–LV5：100% 保底 4.0★+，每期 4.5★+ 最多 2 名防通胀
+    for (const lv of [lv1, lv2, lv3, lv4, lv5]) {
+      expect(lv.has40).toBe(1)
+      expect(lv.max45Count).toBeLessThanOrEqual(2)
+      expect(lv.star45Min).toBeGreaterThanOrEqual(220)
+      expect(lv.star45Max).toBeLessThan(230)
     }
-    // 阶梯严格递增：第 2 名 4.5★+ (~25% → ~55% → ~80%) 与 5.0★ (~10% → ~20% → ~35%)
-    expect(lv3.two45).toBeGreaterThan(0.18)
-    expect(lv3.two45).toBeLessThan(0.33)
-    expect(lv4.two45).toBeGreaterThan(0.46)
-    expect(lv4.two45).toBeLessThan(0.64)
-    expect(lv5.two45).toBeGreaterThan(0.72)
-    expect(lv5.two45).toBeLessThan(0.88)
-    expect(lv3.has50).toBeLessThan(lv4.has50)
-    expect(lv4.has50).toBeLessThan(lv5.has50)
-    expect(lv5.has50).toBeGreaterThan(0.27)
-    expect(lv5.has50).toBeLessThan(0.43)
+    // 4.5★+ 概率按设施阶梯递增：20% → 35% → 50% → 65% → 80%
+    expect(lv1.has45).toBeGreaterThan(0.14)
+    expect(lv1.has45).toBeLessThan(0.26)
+    expect(lv2.has45).toBeGreaterThan(0.29)
+    expect(lv2.has45).toBeLessThan(0.41)
+    expect(lv3.has45).toBeGreaterThan(0.43)
+    expect(lv3.has45).toBeLessThan(0.57)
+    expect(lv4.has45).toBeGreaterThan(0.58)
+    expect(lv4.has45).toBeLessThan(0.72)
+    expect(lv5.has45).toBeGreaterThan(0.74)
+    expect(lv5.has45).toBeLessThan(0.86)
+    expect(lv1.has45).toBeLessThan(lv2.has45)
+    expect(lv2.has45).toBeLessThan(lv3.has45)
+    expect(lv3.has45).toBeLessThan(lv4.has45)
+    expect(lv4.has45).toBeLessThan(lv5.has45)
 
-    // LV5 满级黄金苗子：CA 上限集中在 270 左右（266–274）且更易刷出 14–15 岁
-    expect(lv5.goldenMin).toBeGreaterThanOrEqual(266)
-    expect(lv5.goldenMax).toBeLessThanOrEqual(274)
-    expect(lv5.goldenAvgCeiling).toBeGreaterThan(268)
-    expect(lv5.goldenAvgCeiling).toBeLessThan(272)
-    expect(lv5.goldenYoungRate).toBeGreaterThan(0.70)
+    // LV5 顶级设施：5.0★ 约 5%，第 2 名 4.5★+ 约 16%
+    expect(lv1.has50).toBeLessThan(0.03)
+    expect(lv5.has50).toBeGreaterThan(0.025)
+    expect(lv5.has50).toBeLessThan(0.085)
+    expect(lv3.two45).toBeLessThan(lv4.two45)
+    expect(lv4.two45).toBeLessThan(lv5.two45)
+    expect(lv5.two45).toBeGreaterThan(0.11)
+    expect(lv5.two45).toBeLessThan(0.22)
+
+    // LV5 满级黄金苗子：CA 上限 230–240（最高 240）且更易刷出 14–15 岁
+    expect(lv5.goldenMin).toBeGreaterThanOrEqual(230)
+    expect(lv5.goldenMax).toBeLessThanOrEqual(240)
+    expect(lv5.goldenAvgCeiling).toBeGreaterThan(232)
+    expect(lv5.goldenAvgCeiling).toBeLessThan(238)
+    expect(lv5.goldenYoungRate).toBeGreaterThan(0.65)
   })
 
   it('联机账号下期招募一次性发放服务器宕机 5★ 补偿（17岁、初始CA 230/4★、上限CA 268/5★、按「下期重点」给位置，一周满潜且不重复）', () => {
@@ -212,7 +225,7 @@ describe('青训生成与招募', () => {
       expect(comp.tier).toBe('genius')
       expect(comp.initialCa).toBeCloseTo(230, 5)
       expect(youthCA(comp.player)).toBeCloseTo(230, 5)
-      expect(youthStars(youthCA(comp.player))).toBe(4)
+      expect(youthStars(youthCA(comp.player))).toBe(5)
       expect(comp.ceiling).toBe(268)
       expect(youthStars(comp.ceiling)).toBe(5)
       expect(comp.player.pa).toBeGreaterThanOrEqual(268)
@@ -279,7 +292,8 @@ describe('每日成长、设施、方案与比赛', () => {
     growYouthAttributes(member.player, { position: 'ST', focus: 'passing' }, 1.5, member.ceiling)
     expect(member.player.baseAttrs.passing).toBeGreaterThan(before.passing)
     expect(member.player.baseAttrs.shooting).toBeGreaterThan(before.shooting)
-    expect(member.player.baseAttrs.tackling).toBe(before.tackling)
+    expect(member.player.baseAttrs.tackling).toBeGreaterThan(before.tackling)
+    expect(member.player.baseAttrs.passing - before.passing).toBeGreaterThan(member.player.baseAttrs.tackling - before.tackling)
     expect(youthCA(member.player)).toBeCloseTo(member.initialCa + 1.5, 7)
     const other = fixture()
     expect(applyYouthAction(game, { action: 'plan', playerId: member.player.id, plan: { position: 'MC', focus: 'passing' } }, NOW + DAY_MS / 2).ok).toBe(true)
@@ -289,6 +303,116 @@ describe('每日成长、设施、方案与比赛', () => {
     expect(member.growth[1].plan).toEqual({ position: 'MC', focus: 'passing' })
     expect(other.youth!.members[5].plan.position).toBe('ST')
   })
+  it('均衡与专项均包含全属性底盘：5★ 满潜均衡峰值落在 550–650，专项峰值约 700 且显著突出专项', () => {
+    const cases = [
+      { idx: 5, pos: 'ST' as const, spec: 'finishing' as const, targetAttr: 'shooting' as const, gk: false },
+      { idx: 4, pos: 'AMR' as const, spec: 'pace' as const, targetAttr: 'speed' as const, gk: false },
+      { idx: 1, pos: 'DC' as const, spec: 'defending' as const, targetAttr: 'tackling' as const, gk: false },
+      { idx: 3, pos: 'MC' as const, spec: 'passing' as const, targetAttr: 'passing' as const, gk: false },
+      { idx: 0, pos: 'GK' as const, spec: 'saves' as const, targetAttr: 'reflexes' as const, gk: true },
+    ]
+    for (const c of cases) {
+      const game = fixture()
+      const balPlayer = structuredClone(game.youth!.members[c.idx].player)
+      scaleYouthAttributes(balPlayer, 75)
+      const specPlayer = structuredClone(balPlayer)
+      for (let d = 0; d < 20; d++) {
+        growYouthAttributes(balPlayer, { position: c.pos, focus: 'balanced' }, 10, 240)
+        growYouthAttributes(specPlayer, { position: c.pos, focus: c.spec }, 10, 240)
+      }
+      const mains = c.gk ? MAIN_GK_ATTRS : MAIN_FIELD_ATTRS
+      const balMax = Math.max(...mains.map(k => balPlayer.baseAttrs[k]))
+      const specMax = Math.max(...mains.map(k => specPlayer.baseAttrs[k]))
+      expect(youthCA(balPlayer)).toBeCloseTo(240, 4)
+      expect(youthCA(specPlayer)).toBeCloseTo(240, 4)
+      expect(balMax).toBeGreaterThanOrEqual(550)
+      expect(balMax).toBeLessThanOrEqual(650)
+      expect(specMax).toBeGreaterThanOrEqual(660)
+      expect(specMax).toBeLessThanOrEqual(750)
+      expect(specPlayer.baseAttrs[c.targetAttr]).toBeGreaterThan(balPlayer.baseAttrs[c.targetAttr] + 50)
+    }
+  })
+
+  it('旧版偏科青训（在营/征召/已提拔含球员卡与在训/自由市场）一次性重平衡，保留原基础 CA、潜力上限与培养卡增益', () => {
+    const game = fixture()
+    // 1. 构造在营偏科均衡前锋（模拟旧版 4 项集中成长导致射门飙破 1050、3 项主隐藏拉到 15–16）
+    const campSt = game.youth!.members[5]
+    delete campSt.player.youthOrigin!.attrBalanceVersion
+    campSt.ceiling = 268
+    campSt.growth.push({ at: NOW, caBefore: 100, caAfter: 240, minutes: 0, matchFactor: 1, plan: { position: 'ST', focus: 'balanced' } })
+    campSt.player.baseAttrs = {
+      ...campSt.player.baseAttrs,
+      passing: 380, shooting: 1080, dribbling: 360, tackling: 350, strength: 410, speed: 370, acceleration: 365,
+      offBall: 13.5, heading: 13, composure: 13.5,
+    }
+    campSt.player.attrs = { ...campSt.player.baseAttrs }
+    const campStOldCa = youthCA(campSt.player)
+
+    // 2. 构造已提拔偏科前锋 + 已装备培养卡 + 在训候选
+    const promoted = structuredClone(campSt.player)
+    promoted.id = 'academy-legacy-promoted'
+    promoted.youthOrigin = { club: '青训测试', enrolledAt: NOW - YOUTH_WEEK_MS, transferAfter: NOW, promotedAt: NOW - DAY_MS }
+    promoted.baseAttrs = { ...promoted.baseAttrs, shooting: 960, passing: 360, speed: 370 }
+    const promotedOldBase = { ...promoted.baseAttrs }
+    const promotedOldCa = youthCA(promoted)
+    const cardAttrs = { ...promotedOldBase, shooting: promotedOldBase.shooting + 500, passing: promotedOldBase.passing + 600 }
+    promoted.equippedCardId = 'card-legacy-youth'
+    promoted.version = 1
+    promoted.attrs = { ...cardAttrs }
+    game.roster.push(promoted)
+    game.cards = [...(game.cards ?? []), {
+      id: 'card-legacy-youth',
+      playerId: promoted.id,
+      playerName: promoted.name,
+      serial: 1,
+      routeId: null,
+      createdAt: NOW,
+      attrs: { ...cardAttrs },
+      positions: { ...promoted.positions },
+      personality: { ...promoted.personality },
+      skills: [],
+      version: 1,
+    }]
+    const trainingCand = structuredClone(promoted)
+    trainingCand.attrs = { ...promotedOldBase, shooting: promotedOldBase.shooting + 120, passing: promotedOldBase.passing + 90 }
+    game.training[promoted.id] = { playerId: promoted.id, candidate: trainingCand } as any
+
+    // 3. 自由市场里的旧版偏科青训
+    const freeYouth = structuredClone(promoted)
+    freeYouth.id = 'academy-legacy-free'
+    delete freeYouth.equippedCardId
+    freeYouth.version = 0
+    freeYouth.attrs = { ...freeYouth.baseAttrs }
+    game.freeStars.push(freeYouth)
+
+    expect(repairLegacyYouthAttributes(game)).toBe(true)
+
+    // 在营球员：基础 CA 不变、潜力上限不变、射门从 1080 回落到正常区间
+    expect(youthCA(campSt.player)).toBeCloseTo(campStOldCa, 5)
+    expect(campSt.ceiling).toBe(268)
+    expect(campSt.player.baseAttrs.shooting).toBeLessThan(680)
+    expect(campSt.player.baseAttrs.passing).toBeGreaterThan(500)
+    expect(campSt.player.youthOrigin?.attrBalanceVersion).toBe(1)
+
+    // 已提拔球员：基础 CA 不变、射门回落、球员卡精准保留 +500 / +600 的一线队培养增量
+    expect(youthCA(promoted)).toBeCloseTo(promotedOldCa, 5)
+    expect(promoted.baseAttrs.shooting).toBeLessThan(660)
+    const repairedCard = game.cards!.find(c => c.id === 'card-legacy-youth')!
+    expect(repairedCard.attrs.shooting - promoted.baseAttrs.shooting).toBeCloseTo(500, 5)
+    expect(repairedCard.attrs.passing - promoted.baseAttrs.passing).toBeCloseTo(600, 5)
+    expect(promoted.attrs).toEqual(repairedCard.attrs)
+    expect(game.training[promoted.id].candidate.attrs.shooting - promoted.baseAttrs.shooting).toBeCloseTo(120, 5)
+
+    // 自由市场同步修复
+    expect(youthCA(freeYouth)).toBeCloseTo(promotedOldCa, 5)
+    expect(freeYouth.baseAttrs.shooting).toBeLessThan(660)
+
+    // 幂等：再次调用不再重复修改
+    const snapshot = structuredClone(game)
+    expect(repairLegacyYouthAttributes(game)).toBe(false)
+    expect(game).toEqual(snapshot)
+  })
+
   it('设施仅影响后续周期，不重算过去；固定随机数下概率提高不会降低成长', () => {
     const game = fixture(), other = fixture()
     game.economy!.academy = 25

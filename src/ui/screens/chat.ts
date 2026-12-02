@@ -8,6 +8,7 @@ import {
   type ChatPublicEntityCard,
   type ChatShareRequest,
   type ChatSharedAchievement,
+  type ChatSharedBestXI,
   type ChatSharedBook,
   type ChatSharedBooks,
   type ChatSharedCard,
@@ -22,6 +23,12 @@ import {
 } from '../../game/chat.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, isChatClubMentionName, matchChatMentionNames } from '../../game/chat-mentions.ts'
 import { cardsOf } from '../../game/cards.ts'
+import {
+  formatBestXIEntryStats,
+  formatDailyBestXIRounds,
+  resolveDailyBestXIMvpId,
+} from '../../game/daily-best-xi.ts'
+import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { worldTierLabel } from '../../game/world.ts'
 import { clubNameKey } from '../../game/club-name.ts'
 import { ATTR_META } from '../../game/data/attributes.ts'
@@ -29,8 +36,8 @@ import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
 import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
 import { INSTRUCTION_GROUPS, getInstructionField, triOf } from '../../game/pes/tactics.ts'
 import { mainAttrsFor } from '../../game/scale.ts'
-import { POSITIONS, type FacilityId } from '../../game/types.ts'
-import { chatState, isOnlineMode, onlineState, serverNow } from '../../online.ts'
+import { POSITIONS, type DailyBestXIEntry, type FacilityId } from '../../game/types.ts'
+import { chatState, isOnlineMode, onlineState, publicWorld, serverNow } from '../../online.ts'
 import {
   achievementBadgeArt,
   attrHeat,
@@ -52,6 +59,7 @@ import {
   tag,
   trophyImage,
 } from '../components.ts'
+import { renderBestXIListView, renderBestXIPitchView, resolveBestXIEntryClub } from '../daily-best-xi.ts'
 import { esc, formatAchievementValue, positionLabel, shortName } from '../format.ts'
 import { icon, type IconName } from '../icons.ts'
 import { starRating } from '../stars.ts'
@@ -95,6 +103,7 @@ function pendingKindLabel(kind: ChatShareRequest['kind']): string {
     case 'achievement': return '成就'
     case 'youth': return '青训小妖'
     case 'performance': return '球员数据'
+    case 'best-xi': return '每日最佳阵容'
   }
 }
 
@@ -367,6 +376,31 @@ function renderPerformanceEmbed(msgId: string, shared: ChatSharedPerformance): s
   </button>`
 }
 
+function renderBestXIEmbed(msgId: string, shared: ChatSharedBestXI): string {
+  const mvpId = resolveDailyBestXIMvpId(shared)
+  const mvp = (mvpId ? shared.players.find((p) => p.playerId === mvpId) : undefined) ?? shared.players[0]
+  const topOthers = [...shared.players]
+    .filter((p) => p.playerId !== mvp?.playerId)
+    .sort((a, b) => b.rating - a.rating || (b.goals + b.assists) - (a.goals + a.assists))
+    .slice(0, 2)
+  const highlightList = [mvp, ...topOthers].filter((item): item is NonNullable<typeof item> => !!item)
+  const chips = highlightList
+    .map((p) => `<span class="chat-lineup-star${p.playerId === mvp?.playerId ? ' is-mvp' : ''}">${posBadge(p.position)}<span>${esc(shortName(p.playerName))}</span><small class="muted">${esc(p.clubName)}</small><b class="num-text">${p.rating.toFixed(1)}</b></span>`)
+    .join('')
+  const rounds = formatDailyBestXIRounds(shared.rounds)
+  return `<button type="button" class="chat-embed chat-embed-best-xi" data-action="chat-preview-msg" data-msg-id="${esc(msgId)}" aria-label="查看${esc(shared.tierLabel)}每日最佳阵容">
+    <div class="chat-embed-match-meta">
+      <span class="tag gold">${icon('star', 11)} ${esc(shared.tierLabel)}每日最佳 · ${esc(shared.formationId)}</span>
+      <span class="chat-embed-rank num-text">均分 <b>${shared.avgRating.toFixed(1)}</b></span>
+    </div>
+    <div class="chat-lineup-stars">${chips}</div>
+    <div class="chat-embed-foot">
+      <span class="muted small">${esc(shared.dateLabel)} · S${shared.seasonIndex}${rounds ? ` ${esc(rounds)}` : ''}${shared.ownCount > 0 ? ` · 分享队 ${shared.ownCount} 人入选` : ''}</span>
+      <span class="chat-embed-cta">查看阵容图 ${icon('right', 11)}</span>
+    </div>
+  </button>`
+}
+
 function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
   switch (share.kind) {
     case 'card': return renderCardEmbed(msgId, share)
@@ -381,6 +415,7 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
     case 'achievement': return renderAchievementEmbed(msgId, share)
     case 'youth': return renderYouthEmbed(msgId, share)
     case 'performance': return renderPerformanceEmbed(msgId, share)
+    case 'best-xi': return renderBestXIEmbed(msgId, share)
   }
 }
 
@@ -483,6 +518,8 @@ export function renderChatDrawer(): string {
   const hasMatches = ((game?.matchHistory?.length ?? 0) + (game?.challengeHistory?.length ?? 0)) > 0
   const hasBooks = (game?.legendBooks?.length ?? 0) > 0
   const hasLineup = (game?.lineup?.starters?.length ?? 0) > 0
+  const bestXISource = (online ? publicWorld?.dailyBestXI : undefined) ?? game?.world?.dailyBestXI
+  const hasBestXI = !!bestXISource && (['champions', 'division1', 'division2'] as const).some((t) => (bestXISource[t]?.players?.length ?? 0) > 0)
   const pending = ui.chatPendingShare
 
   const body = !online
@@ -547,6 +584,7 @@ export function renderChatDrawer(): string {
               <button type="button" class="btn small ghost" data-action="chat-share-facilities">${icon('stadium', 12)}设施</button>
               <button type="button" class="btn small ghost" data-action="chat-share-books" ${hasBooks ? '' : 'disabled title="书库里还没有技能书"'}>${icon('badge', 12)}书库</button>
               <button type="button" class="btn small ghost" data-action="chat-share-honors">${icon('star', 12)}荣誉</button>
+              <button type="button" class="btn small ghost" data-action="chat-pick-best-xi" ${hasBestXI ? '' : 'disabled title="每日 22:00 赛后公布最佳阵容"'}>${icon('star', 12)}最佳阵</button>
             </div>`}
       </div>
       <div class="chat-mention-slot">${renderMentionPicker()}</div>
@@ -956,6 +994,43 @@ function renderSharedPerformanceModalBody(msg: ChatMessage, shared: ChatSharedPe
     <p class="hint">仅统计分享时已保存的联赛与赛季杯赛战报；未收录的场次不计入。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次；— 表示无法计算。该卡片为分享时快照，不会自动更新。</p>`
 }
 
+function resolveSharedBestXIClub(entry: DailyBestXIEntry): ReturnType<typeof resolveBestXIEntryClub> {
+  if (game?.world) return resolveBestXIEntryClub(entry, game.world, isOnlineMode() ? publicWorld : null)
+  const ownClubId = isOnlineMode() ? publicWorld?.ownClubId : null
+  const isOwn = entry.clubId === PLAYER_TEAM_ID || (!!ownClubId && entry.clubId === ownClubId)
+  return {
+    displayClubId: isOwn ? PLAYER_TEAM_ID : entry.clubId,
+    clubName: isOwn && game?.clubName ? game.clubName : entry.clubName,
+    clubColor: sanitizeChatColor(entry.clubColor),
+    isOwn,
+  }
+}
+
+function renderSharedBestXIModalBody(msg: ChatMessage, shared: ChatSharedBestXI): string {
+  const mvpId = resolveDailyBestXIMvpId(shared)
+  const mvp = (mvpId ? shared.players.find((p) => p.playerId === mvpId) : undefined) ?? shared.players[0]
+  const mvpClub = mvp ? resolveSharedBestXIClub(mvp) : undefined
+  const rounds = formatDailyBestXIRounds(shared.rounds)
+  return `
+    <div class="share-modal-head">
+      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 46)}
+      <div class="share-modal-title">
+        <h1>${esc(shared.tierLabel)} · 每日最佳阵容 <small>${esc(shared.formationId)}</small></h1>
+        <p class="hint">由 @${esc(msg.username)}（${esc(msg.clubName)}）分享 · ${esc(shared.dateLabel)} · 第 ${shared.seasonIndex} 赛季${rounds ? ` ${esc(rounds)}` : ''}${shared.ownCount > 0 ? ` · 本队 ${shared.ownCount} 人入选` : ''}</p>
+      </div>
+      <div class="share-modal-ca"><small>阵容均分</small><b class="num-text share-big-num">${shared.avgRating.toFixed(1)}</b></div>
+    </div>
+    ${mvp && mvpClub ? `<div class="banner gold share-mvp-bar">${icon('star', 15)}<b>今日 MVP：${esc(mvp.playerName)}（${esc(mvpClub.clubName)}）· ${mvp.rating.toFixed(1)} 分</b><span>${esc(formatBestXIEntryStats(mvp))}</span></div>` : ''}
+    <div class="bxi-grid">
+      ${renderBestXIPitchView(shared, resolveSharedBestXIClub, { compact: true })}
+      ${renderBestXIListView(shared, resolveSharedBestXIClub)}
+    </div>
+    <div class="share-modal-foot">
+      <button type="button" class="btn" data-action="best-xi-copy-text" data-msg-id="${esc(msg.id)}">${icon('copy', 14)}复制文字榜单</button>
+      <button type="button" class="btn primary" data-action="best-xi-poster" data-msg-id="${esc(msg.id)}">${icon('image', 14)}生成分享图</button>
+    </div>`
+}
+
 function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatSharedGoalClip>): string {
   switch (share.kind) {
     case 'card': return `${share.playerName} 角色卡名片`
@@ -969,6 +1044,7 @@ function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatShare
     case 'achievement': return `${share.title} 成就详情`
     case 'youth': return `${share.playerName} 青训小妖名片`
     case 'performance': return `${share.playerName} 球员数据`
+    case 'best-xi': return `${share.tierLabel} 每日最佳阵容 (${share.dateLabel})`
   }
 }
 
@@ -1005,9 +1081,11 @@ export function renderChatShareModal(): string {
     case 'achievement': content = renderSharedAchievementModalBody(msg, share); break
     case 'youth': content = renderSharedYouthModalBody(msg, share); break
     case 'performance': content = renderSharedPerformanceModalBody(msg, share); break
+    case 'best-xi': content = renderSharedBestXIModalBody(msg, share); break
   }
+  const wideCls = share.kind === 'best-xi' ? ' is-wide' : ''
   return `<div class="overlay chat-share-overlay" data-action="chat-preview-close">
-    <div class="modal share-preview-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(modalLabelOf(msg, share))}">
+    <div class="modal share-preview-modal${wideCls}" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(modalLabelOf(msg, share))}">
       <button class="modal-close" data-action="chat-preview-close" aria-label="关闭">${icon('close', 16)}</button>
       ${content}
     </div>

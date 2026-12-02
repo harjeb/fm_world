@@ -203,6 +203,8 @@ export type UIState = {
   chatPendingShare: (ChatShareRequest & { label: string }) | null
   /** 正在弹窗预览的全服聊天分享消息 ID。 */
   chatPreviewMsgId: string | null
+  /** 每日最佳阵容海报图片生成与分享弹窗。 */
+  bestXiPoster: { tier: TierId; title: string; dateLabel: string; seasonIndex: number; fileName: string; dataUrl: string; copyText: string } | null
   /** 正在查看完整回答的小助手消息 ID。 */
   chatAssistantDetailMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */
@@ -372,6 +374,7 @@ export const ui: UIState = {
   chatMentionQuery: null,
   chatPendingShare: null,
   chatPreviewMsgId: null,
+  bestXiPoster: null,
   chatAssistantDetailMsgId: null,
   mobileNavOpen: false,
   completing: false,

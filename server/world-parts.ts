@@ -35,6 +35,8 @@ export type SharedWorld = {
   boardRankCalibrationVersion?: 1 | 2
   /** 一次性清理历史堆积的重复/过量 AI 报价与旧规则遗留的长期不满状态（1 = 已清理）。 */
   offerFloodCleanupVersion?: 1
+  /** 一次性修复旧版偏科青训球员（自由池/球队名册/签约缓存）的属性分布版本（1 = 已修复）。 */
+  youthAttrBalanceVersion?: 1
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */

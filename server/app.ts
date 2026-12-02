@@ -42,7 +42,7 @@ import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
-import { isYouthTrainee, recordYouthMatch, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
+import { isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
@@ -128,6 +128,7 @@ import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
   DEFAULT_ACHIEVEMENT_SHARE_TEXT,
+  DEFAULT_BEST_XI_SHARE_TEXT,
   DEFAULT_BOOK_SHARE_TEXT,
   DEFAULT_BOOKS_SHARE_TEXT,
   DEFAULT_CARD_SHARE_TEXT,
@@ -140,6 +141,7 @@ import {
   DEFAULT_TACTICS_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
   buildChatSharedAchievement,
+  buildChatSharedBestXI,
   buildChatSharedBook,
   buildChatSharedBooks,
   buildChatSharedCard,
@@ -374,6 +376,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
     boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 2,
     offerFloodCleanupVersion: loadedWorld ? loadedWorld.offerFloodCleanupVersion : 1,
+    youthAttrBalanceVersion: loadedWorld ? loadedWorld.youthAttrBalanceVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -659,6 +662,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sharedWorld.randomBaseCaVersion = 1
     if (rescaledLegacyRandoms) sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
+  // 一次性修复存量旧版偏科青训球员的属性分布（保留原基础 CA 与已获得的一线队培养差额）。
+  let repairedLegacyYouthWorld = false
+  if (sharedWorld.youthAttrBalanceVersion !== 1) {
+    let marketYouthRepaired = false
+    for (const player of sharedWorld.freeStars) {
+      if (repairLegacyYouthPlayer(player)) {
+        repairedLegacyYouthWorld = true
+        marketYouthRepaired = true
+      }
+    }
+    for (const player of sharedWorld.reserveStars ?? []) {
+      if (repairLegacyYouthPlayer(player)) repairedLegacyYouthWorld = true
+    }
+    for (const team of Object.values(sharedWorld.teams ?? {})) {
+      for (const player of team.players) {
+        if (repairLegacyYouthPlayer(player)) repairedLegacyYouthWorld = true
+      }
+    }
+    for (const clubState of Object.values(sharedWorld.aiClubs ?? {})) {
+      for (const player of clubState.signings ?? []) {
+        if (repairLegacyYouthPlayer(player)) repairedLegacyYouthWorld = true
+      }
+    }
+    sharedWorld.youthAttrBalanceVersion = 1
+    if (marketYouthRepaired) sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
+  }
   // 早期扩区（v0.4.18 前）的 d2z* 球队战术统一写死为默认均衡：按确定性洗牌补齐多样化基底战术，
   // 同步更新无主 AI 球队的基底战术（真人执教球队阵容不动）。
   migrateLegacyExpandedTactics(sharedWorld.world, sharedWorld.seed, {
@@ -777,7 +806,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return chemistryForPlayersFromIndex(chemistryIndex, ids, at, gameDayMs)
   }
-  let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars
+  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -2657,6 +2686,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!built) return { ok: false, error: '青训营里找不到这位小妖，可能已正式提拔或解约', status: 400 }
       share = built
       fallbackText = DEFAULT_YOUTH_SHARE_TEXT
+    } else if (parsedShare?.kind === 'best-xi') {
+      const built = buildChatSharedBestXI(sharedWorld.world, parsedShare.tier, { ownClubId: clubId, ownClubName: clubName })
+      if (!built) return { ok: false, error: '该级别暂未公布每日最佳阵容，每天 22:00 赛后公布', status: 400 }
+      share = built
+      fallbackText = DEFAULT_BEST_XI_SHARE_TEXT
     }
 
     const valid = validateChatText(rawText, fallbackText)
@@ -3373,7 +3407,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const boardPreviewed = account.game.season.finished
         ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, boardRatingsByClubId())
         : false
-      const youthChanged = settleYouth(account.game, now())
+      const youthAttrsRepaired = repairLegacyYouthAttributes(account.game)
+      const youthChanged = settleYouth(account.game, now()) || youthAttrsRepaired
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
@@ -3426,7 +3461,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         account.revision++
         if (youthChanged) markYouthChanged(account)
         // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
-        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0) account.lastUserRevision = account.revision
+        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
         // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
         // 否则这些服务端变化会把玩家的下一次保存判成冲突。
         account.updatedAt = now()

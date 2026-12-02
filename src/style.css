@@ -3696,6 +3696,9 @@ circle.pm-5 { fill: var(--h6); }
   display: grid;
   gap: 14px;
 }
+.share-preview-modal.is-wide {
+  width: min(860px, 100%);
+}
 .share-modal-head {
   display: flex;
   align-items: center;
@@ -3924,6 +3927,12 @@ circle.pm-5 { fill: var(--h6); }
 .chat-embed-youth.is-genius {
   border-left: 3px solid var(--gold);
 }
+.chat-embed-best-xi {
+  border-left: 3px solid var(--gold);
+}
+.chat-embed-best-xi:hover {
+  border-color: var(--gold);
+}
 .chat-fac-chips {
   display: flex;
   flex-wrap: wrap;
@@ -4023,6 +4032,16 @@ circle.pm-5 { fill: var(--h6); }
 .chat-lineup-star b {
   color: var(--accent);
   font-size: 11.5px;
+}
+.chat-lineup-star.is-mvp {
+  border-color: rgba(246, 201, 87, 0.55);
+  background: rgba(246, 201, 87, 0.12);
+}
+.chat-lineup-star.is-mvp b {
+  color: #f6c957;
+}
+:root[data-theme="light"] .chat-lineup-star.is-mvp b {
+  color: #b45309;
 }
 .chat-honors-strip {
   display: grid;
@@ -4779,6 +4798,56 @@ circle.pm-5 { fill: var(--h6); }
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 12px;
+}
+.bxi-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bxi-pitch-wrap.is-compact {
+  max-width: 380px;
+}
+.bxi-pitch.is-compact {
+  min-height: 360px;
+}
+.bxi-poster-modal {
+  width: min(620px, 100%);
+  display: grid;
+  gap: 12px;
+}
+.bxi-poster-head {
+  padding-right: 28px;
+  display: grid;
+  gap: 4px;
+}
+.bxi-poster-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.bxi-poster-stage {
+  max-height: min(68vh, 660px);
+  overflow-y: auto;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: #08100d;
+  padding: 8px;
+  display: flex;
+  justify-content: center;
+}
+.bxi-poster-img {
+  width: 100%;
+  max-width: 460px;
+  height: auto;
+  border-radius: 8px;
+  display: block;
+}
+.bxi-poster-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .bxi-grid {
   display: grid;

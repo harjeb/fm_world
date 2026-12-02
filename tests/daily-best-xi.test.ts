@@ -24,7 +24,17 @@ import type {
   Position,
 } from '../src/game/types.ts'
 import { createWorldGame } from '../src/game/world.ts'
-import { onlineState, refreshPublicWorld } from '../src/online.ts'
+import { assistantShareDetails } from '../server/chat-assistant-context.ts'
+import {
+  DEFAULT_BEST_XI_SHARE_TEXT,
+  buildChatSharedBestXI,
+  parseChatShareRequest,
+  type ChatMessage,
+} from '../src/game/chat.ts'
+import { onlineState, chatState, refreshPublicWorld } from '../src/online.ts'
+import { buildDailyBestXIShareText, renderBestXIPosterOverlay } from '../src/ui/best-xi-share.ts'
+import { resolveBestXIEntryClub } from '../src/ui/daily-best-xi.ts'
+import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
 import { renderSeason } from '../src/ui/screens/season.ts'
 import { renderWorld } from '../src/ui/screens/world.ts'
 import { setGame, ui } from '../src/ui/state.ts'
@@ -32,10 +42,14 @@ import { drainServerQueue } from './queued-server-helpers.ts'
 
 afterEach(() => {
   onlineState.status = 'offline'
+  chatState.messages = []
   ui.worldDivision = null
   ui.worldBestXITier = null
   ui.worldClubId = null
   ui.worldFixtureClubId = 'ALL'
+  ui.chatOpen = false
+  ui.chatPreviewMsgId = null
+  ui.bestXiPoster = null
   vi.unstubAllGlobals()
 })
 
@@ -432,8 +446,105 @@ describe('每日最佳阵容评选与展示', () => {
       expect(worldHtml).toContain('data-best-xi-tier="division1"')
       expect(worldHtml).toContain('data-best-xi-tier="division2"')
       expect(worldHtml.match(/class="bxi-node/g)).toHaveLength(11)
+      expect(seasonHtml).toContain('data-action="chat-share-best-xi"')
+      expect(seasonHtml).toContain('data-action="best-xi-poster"')
+      expect(seasonHtml).toContain('data-action="best-xi-copy-text"')
+      expect(worldHtml).toContain('data-action="chat-share-best-xi"')
+
+      vi.unstubAllGlobals()
+
+      // 每日最佳阵容分享：文字榜单构建 + 服务端权威聊天卡片 + 重启持久化 + 弹窗渲染
+      expect(parseChatShareRequest({ kind: 'best-xi', tier: 'champions' })).toEqual({ kind: 'best-xi', tier: 'champions' })
+      expect(parseChatShareRequest({ kind: 'best-xi', tier: 'invalid' })).toBe('invalid')
+
+      const d2Best = worldRes.dailyBestXI!.division2!
+      const shareText = buildDailyBestXIShareText(d2Best, (entry) => resolveBestXIEntryClub(entry, gameRes.game.world, afterRestart))
+      expect(shareText).toContain('【FM 世界 · 先锋联赛 每日最佳阵容】')
+      expect(shareText).toContain('今日 MVP：')
+      expect(shareText).toContain(d2Best.dateLabel)
+
+      const shareRes = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${a.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: '', share: { kind: 'best-xi', tier: 'division2', avgRating: 99.9 } }),
+      })
+      expect(shareRes.status).toBe(200)
+      const shareBody = await shareRes.json() as { ok: boolean; message: ChatMessage }
+      expect(shareBody.message.text).toBe(DEFAULT_BEST_XI_SHARE_TEXT)
+      expect(shareBody.message.share?.kind).toBe('best-xi')
+      if (shareBody.message.share?.kind === 'best-xi') {
+        expect(shareBody.message.share.tier).toBe('division2')
+        expect(shareBody.message.share.avgRating).toBe(d2Best.avgRating)
+        expect(shareBody.message.share.players).toHaveLength(11)
+        const details = assistantShareDetails(shareBody.message.share)
+        expect(details).toMatchObject({ kind: 'best-xi', tier: 'division2', avgRating: d2Best.avgRating })
+      }
+
+      // 在聊天抽屉与详情弹窗中正确渲染最佳阵容卡片与 11 人球场图
+      chatState.messages = [shareBody.message]
+      ui.chatOpen = true
+      const drawerHtml = renderChatDrawer()
+      expect(drawerHtml).toContain('data-action="chat-pick-best-xi"')
+      expect(drawerHtml).toContain('chat-embed-best-xi')
+      expect(drawerHtml).toContain('查看阵容图')
+      ui.chatPreviewMsgId = shareBody.message.id
+      const modalHtml = renderChatShareModal()
+      expect(modalHtml).toContain('share-preview-modal is-wide')
+      expect(modalHtml).toContain('今日 MVP：')
+      expect(modalHtml.match(/class="bxi-node/g)).toHaveLength(11)
+      expect(modalHtml).toContain('data-action="best-xi-poster"')
+      expect(modalHtml).toContain('data-action="best-xi-copy-text"')
+      ui.bestXiPoster = {
+        tier: 'division2',
+        title: '先锋联赛 · 每日最佳阵容',
+        dateLabel: d2Best.dateLabel,
+        seasonIndex: d2Best.seasonIndex,
+        fileName: 'best-xi.png',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk',
+        copyText: shareText,
+      }
+      const posterHtml = renderBestXIPosterOverlay()
+      expect(posterHtml).toContain('bxi-poster-img')
+      expect(posterHtml).toContain('download="best-xi.png"')
+      expect(posterHtml).toContain('data-action="best-xi-poster-copy"')
+      expect(posterHtml).toContain('data-action="chat-share-best-xi"')
+      ui.bestXiPoster = null
+      ui.chatPreviewMsgId = null
+      ui.chatOpen = false
+
+      // 重启服务器后最佳阵容聊天卡片完整保留
+      await app!.shutdown()
+      base = await start()
+      const chatAfterRestart = await (await fetch(`${base}/api/chat`, { headers: { Authorization: `Bearer ${a.token}` } })).json() as { messages: ChatMessage[] }
+      expect(chatAfterRestart.messages.some((m) => m.id === shareBody.message.id && m.share?.kind === 'best-xi')).toBe(true)
     } finally {
       await app?.shutdown()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('未到 22:00 公布每日最佳阵容前，分享请求返回 400 且 buildChatSharedBestXI 返回 null', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-bxi-share-empty-'))
+    const clock = bjt(2026, 12, 2, 14, 0)
+    const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    try {
+      const reg = await fetch(`${base}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'bxi_empty_coach', clubId: 'd2n_01', password: 'secret123' }),
+      })
+      const { token, game } = await reg.json() as { token: string; game: GameState }
+      expect(buildChatSharedBestXI(game.world, 'champions')).toBeNull()
+      const res = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: '', share: { kind: 'best-xi', tier: 'champions' } }),
+      })
+      expect(res.status).toBe(400)
+    } finally {
+      await app.shutdown()
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

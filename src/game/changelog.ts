@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.13'
+export const APP_VERSION = 'v1.2.14'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.14',
+    date: '2026-12-02',
+    headline: '每日最佳阵容支持一键分享与生成海报，青训系统完成平衡性调整',
+    summary: '新增每日最佳阵容一键分享至全服聊天、生成海报与复制榜单功能；同步对青训系统进行了平衡性调整。',
+    items: [
+      {
+        badge: '分享',
+        tone: 'gold',
+        title: '每日最佳阵容一键分享与海报导出',
+        desc: '可在每日最佳阵容面板将冠军联赛、精英联赛或先锋联赛的当日 11 人最佳阵容直接晒到全服聊天（点击卡片即可查看完整阵容与数据），也可一键生成高清阵容海报保存或复制榜单文案分享。',
+      },
+      {
+        badge: '青训',
+        tone: 'good',
+        title: '青训系统平衡性调整',
+        desc: '对青训球员的培养成长与招募体系进行了平衡性调整，使球员成长分布更加均衡合理。',
+      },
+    ],
+  },
   {
     version: 'v1.2.13',
     date: '2026-12-02',

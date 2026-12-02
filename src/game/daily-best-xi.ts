@@ -1015,3 +1015,54 @@ export function dailyBestXIForTier(
 ): TierDailyBestXI | undefined {
   return set?.[tier]
 }
+
+export function formatDailyBestXIRounds(rounds: readonly number[]): string {
+  if (!rounds.length) return ''
+  const min = rounds[0]
+  const max = rounds[rounds.length - 1]
+  return min === max ? `第 ${min} 轮` : `第 ${min}–${max} 轮`
+}
+
+export function formatBestXIEntryStats(entry: DailyBestXIEntry): string {
+  const parts: string[] = []
+  const isBackline = entry.position === 'CB' || entry.slotId === 'lb' || entry.slotId === 'rb' || entry.slotId === 'lwb' || entry.slotId === 'rwb'
+  if (entry.position === 'GK') {
+    if ((entry.cleanSheets ?? 0) > 0) parts.push(`${entry.cleanSheets}零封`)
+    if ((entry.saves ?? 0) > 0) parts.push(`${entry.saves}扑`)
+    if (entry.goalsConceded !== undefined) parts.push(`失${entry.goalsConceded}`)
+  } else if (isBackline) {
+    if ((entry.cleanSheets ?? 0) > 0) parts.push(`${entry.cleanSheets}零封`)
+    const defActs = (entry.tackles ?? 0) + (entry.interceptions ?? 0)
+    if (defActs > 0) parts.push(`${defActs}断拦`)
+    if (entry.goals > 0) parts.push(`${entry.goals}球`)
+    if (entry.assists > 0) parts.push(`${entry.assists}助`)
+  } else {
+    if (entry.goals > 0) parts.push(`${entry.goals}球`)
+    if (entry.assists > 0) parts.push(`${entry.assists}助`)
+    const defActs = (entry.tackles ?? 0) + (entry.interceptions ?? 0)
+    if (entry.position === 'CM' && defActs > 0 && parts.length < 2) parts.push(`${defActs}断拦`)
+  }
+  if (!parts.length) parts.push(`${entry.appearances}场 ${entry.minutes}'`)
+  else parts.push(`${entry.appearances}场`)
+  return parts.join(' · ')
+}
+
+/** 每套最佳阵容严格只给唯一一名 MVP；兼容旧缓存无 mvpPlayerId 时的确定性决胜。 */
+export function resolveDailyBestXIMvpId(best: Pick<TierDailyBestXI, 'players' | 'mvpPlayerId'>): string | null {
+  if (!best.players.length) return null
+  if (best.mvpPlayerId && best.players.some((item) => item.playerId === best.mvpPlayerId)) {
+    return best.mvpPlayerId
+  }
+  const winner = [...best.players].sort((a, b) =>
+    b.rating - a.rating ||
+    (b.goals + b.assists + (b.cleanSheets ?? 0)) - (a.goals + a.assists + (a.cleanSheets ?? 0)) ||
+    b.goals - a.goals ||
+    (b.saves ?? 0) - (a.saves ?? 0) ||
+    ((b.tackles ?? 0) + (b.interceptions ?? 0)) - ((a.tackles ?? 0) + (a.interceptions ?? 0)) ||
+    b.minutes - a.minutes ||
+    b.appearances - a.appearances ||
+    a.playerName.localeCompare(b.playerName, 'zh-CN') ||
+    a.playerId.localeCompare(b.playerId, 'en'),
+  )[0]
+  return winner?.playerId ?? null
+}
