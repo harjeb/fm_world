@@ -40,7 +40,7 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
     <header class="youth-card-head">
       <div class="youth-card-id">
         ${playerPortrait(player, 44, { youth: true })}
-        <div><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${player.age} 岁 · ${esc(DETAILED_POSITION_LABELS[member.plan.position])} · ${esc(player.country)}</small></div>
+        <div class="youth-card-title"><div class="youth-name-row"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${!candidate ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}</div><small>${player.age} 岁 · ${esc(DETAILED_POSITION_LABELS[member.plan.position])} · ${esc(player.country)}</small></div>
       </div>
       <div class="youth-card-head-right">
         ${member.compensationId ? tag(s4Compensation ? 'S4 宕机补偿' : '宕机补偿', 'gold') : ''}
@@ -60,7 +60,6 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
       <div class="youth-growth"><span>最近一次 <b>${last ? last.caAfter > last.caBefore + 1e-8 ? '有所进步' : '暂无变化' : '等待训练'}</b></span><span>近 7 天 <b>${weekSessions} 次成长</b></span></div>
       <p class="hint">${completed ? '青训成长已结束，可正式提拔。' : `下次结算：${esc(date(Math.min(member.settledAt + DAY_MS, member.endsAt)))}${member.settledAt + DAY_MS <= now ? '（等待正式比赛公布）' : ''}`}</p>
       <div class="youth-actions">
-        <button class="btn ghost" data-action="youth-rename" data-player="${esc(player.id)}">改名</button>
         <button class="btn" data-action="youth-${member.calledUp ? 'return' : 'call_up'}" data-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>${member.calledUp ? '返回青训营' : '临时征召'}</button>
         <button class="btn primary" data-action="youth-promote" data-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>正式提拔</button>
         <button class="btn ghost" data-action="youth-release" data-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>解约</button>

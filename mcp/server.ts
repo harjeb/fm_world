@@ -270,10 +270,11 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     all: z.boolean().optional().describe('传 true 一键领取当前所有已达成且有奖励的未领成就'),
   }, (args) => action('claim_achievement', args))
 
-  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。buy_guidance 消耗商店碎片，为指定在营球员兑换并立即使用指导；商品见 get_state.shop.youthGuidance。正式提拔永久停止基础成长；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
+  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。rename 可在营（含临时征召）修改球员显示名（最多 8 字）；buy_guidance 消耗商店碎片，为指定在营球员兑换并立即使用指导；商品见 get_state.shop.youthGuidance。正式提拔永久停止基础成长；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
     youth: z.object({
-      action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'buy_guidance']),
+      action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance']),
       playerId: z.string().optional(),
+      name: z.string().optional().describe('rename 时必填、promote 时可选：自定义青训球员显示名（最多 8 字）'),
       guidanceId: z.enum(['advanced', 'elite']).optional().describe('buy_guidance 时必填：高级或特级指导'),
       position: pitchPositionSchema.optional(),
       plan: z.object({
