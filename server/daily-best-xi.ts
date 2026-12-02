@@ -75,6 +75,7 @@ export function publishDailyBestXI(world: WorldState, matchQueue: MatchQueue, no
                 name: awayClub?.name ?? input.away.team.name,
                 color: awayClub?.color ?? input.away.team.color,
               },
+              score: result.record.score,
               playerStats: result.record.playerStats ?? [],
             }),
           )

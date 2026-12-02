@@ -8,10 +8,12 @@ import type { MatchJob, MatchJobResult } from '../server/match-job.ts'
 import { BEIJING_OFFSET_MS, beijingDayIndex } from '../src/game/calendar.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
 import {
+  dailyMinimumThresholds,
   extractMatchPerfs,
   findLatestSettledBeijingDay,
   selectTierDailyBestXI,
 } from '../src/game/daily-best-xi.ts'
+import { performanceRating } from '../src/game/match/performance.ts'
 import { LEAGUE_REALTIME_MS } from '../src/game/match/time.ts'
 import { advanceSeasonRound, catchUpSeason, playerFixture, simulateFixture } from '../src/game/season.ts'
 import type {
@@ -146,28 +148,35 @@ async function ratedMatchResult(job: MatchJob): Promise<MatchJobResult> {
 
 describe('每日最佳阵容评选与展示', () => {
   it('按位置与出场时长择优选出 11 人最佳阵型，屏蔽短时间替补刷分并准确聚合多场均分', () => {
+    const doubleRound = (items: DailyMatchPlayerPerf[]) => [
+      ...items,
+      ...items.map((item) => ({ ...item, round: item.round + 1 })),
+    ]
     const perfs: DailyMatchPlayerPerf[] = [
-      // GK
-      makePerf({ playerId: 'gk-1', playerName: '雷神门将', playedPosition: 'GK', rating: 8.4, clubId: 'c1', clubName: '皇家银河', saves: 9 }),
-      makePerf({ playerId: 'gk-2', playerName: '替补门将', playedPosition: 'GK', rating: 7.2, clubId: 'c2', clubName: '蓝月竞技' }),
-      // 3 CBs -> can enable 3-4-3 / 3-5-2 if forwards/mids fit, here we test 4-4-2 / 4-3-3 candidates
-      makePerf({ playerId: 'cb-1', playerName: '铁卫甲', playedPosition: 'CB', rating: 8.1, clubId: 'c1', clubName: '皇家银河' }),
-      makePerf({ playerId: 'cb-2', playerName: '铁卫乙', playedPosition: 'CB', rating: 7.9, clubId: 'c3', clubName: '红魔联' }),
-      // 2 Fullbacks + 2 Wingers (left & right)
-      makePerf({ playerId: 'w-l1', playerName: '左闸飞翼', playedPosition: 'W', playedRole: 'FB', preferredSide: 'left', rating: 8.2, clubId: 'c2', clubName: '蓝月竞技' }),
-      makePerf({ playerId: 'w-r1', playerName: '右闸铁骑', playedPosition: 'W', playedRole: 'FB', preferredSide: 'right', rating: 8.0, clubId: 'c4', clubName: '北境城' }),
-      makePerf({ playerId: 'w-l2', playerName: '左路快马', playedPosition: 'W', playedRole: 'WING', preferredSide: 'left', rating: 8.5, clubId: 'c1', clubName: '皇家银河', goals: 1, assists: 2 }),
-      makePerf({ playerId: 'w-r2', playerName: '右翼魔王', playedPosition: 'W', playedRole: 'WING', preferredSide: 'right', rating: 8.7, clubId: 'c3', clubName: '红魔联', goals: 2, assists: 1 }),
-      // 3 CMs
-      makePerf({ playerId: 'cm-1', playerName: '节拍器', playedPosition: 'CM', rating: 8.6, clubId: 'c2', clubName: '蓝月竞技', assists: 3 }),
-      makePerf({ playerId: 'cm-2', playerName: '全能中场', playedPosition: 'CM', rating: 8.0, clubId: 'c4', clubName: '北境城', goals: 1 }),
-      makePerf({ playerId: 'cm-3', playerName: '扫荡腰', playedPosition: 'CM', rating: 7.8, clubId: 'c5', clubName: '绿茵港' }),
-      // 1 Top ST + 1 5-minute supersub ST who shouldn't beat starter
-      makePerf({ playerId: 'st-1', playerName: '九号神锋', playedPosition: 'ST', round: 1, rating: 9.0, minutes: 90, clubId: 'c1', clubName: '皇家银河', goals: 2 }),
-      makePerf({ playerId: 'st-1', playerName: '九号神锋', playedPosition: 'ST', round: 2, rating: 8.6, minutes: 90, clubId: 'c1', clubName: '皇家银河', goals: 1 }),
-      makePerf({ playerId: 'st-cameo', playerName: '五分钟奇兵', playedPosition: 'ST', round: 1, rating: 9.6, minutes: 5, clubId: 'c6', clubName: '黑马队', goals: 1 }),
-      // Additional low-rated ST for comparison
-      makePerf({ playerId: 'st-low', playerName: '普通前锋', playedPosition: 'ST', rating: 6.5, minutes: 90, clubId: 'c6', clubName: '黑马队' }),
+      ...doubleRound([
+        // GK
+        makePerf({ playerId: 'gk-1', playerName: '雷神门将', playedPosition: 'GK', playedRole: 'GK', rating: 8.4, clubId: 'c1', clubName: '皇家银河', saves: 9 }),
+        makePerf({ playerId: 'gk-2', playerName: '替补门将', playedPosition: 'GK', playedRole: 'GK', rating: 7.2, clubId: 'c2', clubName: '蓝月竞技' }),
+        // 2 CBs
+        makePerf({ playerId: 'cb-1', playerName: '铁卫甲', playedPosition: 'CB', playedRole: 'CB', rating: 8.1, clubId: 'c1', clubName: '皇家银河' }),
+        makePerf({ playerId: 'cb-2', playerName: '铁卫乙', playedPosition: 'CB', playedRole: 'CB', rating: 7.9, clubId: 'c3', clubName: '红魔联' }),
+        // 2 Fullbacks + 2 Wingers (left & right)
+        makePerf({ playerId: 'w-l1', playerName: '左闸飞翼', playedPosition: 'W', playedRole: 'FB', preferredSide: 'left', rating: 8.2, clubId: 'c2', clubName: '蓝月竞技' }),
+        makePerf({ playerId: 'w-r1', playerName: '右闸铁骑', playedPosition: 'W', playedRole: 'FB', preferredSide: 'right', rating: 8.0, clubId: 'c4', clubName: '北境城' }),
+        makePerf({ playerId: 'w-l2', playerName: '左路快马', playedPosition: 'W', playedRole: 'WING', preferredSide: 'left', rating: 8.5, clubId: 'c1', clubName: '皇家银河', goals: 1, assists: 2 }),
+        makePerf({ playerId: 'w-r2', playerName: '右翼魔王', playedPosition: 'W', playedRole: 'WING', preferredSide: 'right', rating: 8.7, clubId: 'c3', clubName: '红魔联', goals: 2, assists: 1 }),
+        // 3 CMs
+        makePerf({ playerId: 'cm-1', playerName: '节拍器', playedPosition: 'CM', playedRole: 'CM', rating: 8.6, clubId: 'c2', clubName: '蓝月竞技', assists: 3 }),
+        makePerf({ playerId: 'cm-2', playerName: '全能中场', playedPosition: 'CM', playedRole: 'CM', rating: 8.0, clubId: 'c4', clubName: '北境城', goals: 1 }),
+        makePerf({ playerId: 'cm-3', playerName: '扫荡腰', playedPosition: 'CM', playedRole: 'CM', rating: 7.8, clubId: 'c5', clubName: '绿茵港' }),
+        // Additional low-rated regular ST for comparison
+        makePerf({ playerId: 'st-low', playerName: '普通前锋', playedPosition: 'ST', playedRole: 'ST', rating: 6.5, minutes: 90, clubId: 'c6', clubName: '黑马队' }),
+      ]),
+      // 1 Top ST playing 2 rounds (avg 8.8) + 1 single-match 10.0 outlier + 1 5-minute cameo ST
+      makePerf({ playerId: 'st-1', playerName: '九号神锋', playedPosition: 'ST', playedRole: 'ST', round: 1, rating: 9.0, minutes: 90, clubId: 'c1', clubName: '皇家银河', goals: 2 }),
+      makePerf({ playerId: 'st-1', playerName: '九号神锋', playedPosition: 'ST', playedRole: 'ST', round: 2, rating: 8.6, minutes: 90, clubId: 'c1', clubName: '皇家银河', goals: 1 }),
+      makePerf({ playerId: 'st-onegame', playerName: '单场奇兵', playedPosition: 'ST', playedRole: 'ST', round: 1, rating: 9.9, minutes: 90, clubId: 'c5', clubName: '绿茵港', goals: 3 }),
+      makePerf({ playerId: 'st-cameo', playerName: '五分钟奇兵', playedPosition: 'ST', playedRole: 'ST', round: 1, rating: 9.6, minutes: 5, clubId: 'c6', clubName: '黑马队', goals: 1 }),
     ]
 
     // 也覆盖 extractMatchPerfs 与边路首选（left vs right）的抽取
@@ -238,7 +247,11 @@ describe('每日最佳阵容评选与展示', () => {
     expect(new Set(best!.players.map((p) => p.playerId)).size).toBe(11)
     expect(best!.players[0].position).toBe('GK')
     expect(best!.players[0].playerId).toBe('gk-1')
+    // 6 轮日最低门槛为 ≥2 场且 ≥150 分钟：单场 9.9 与 5 分钟 9.6 均被屏蔽
+    expect(dailyMinimumThresholds(6)).toEqual({ minAppearances: 2, minMinutes: 150 })
     expect(best!.players.some((p) => p.playerId === 'st-cameo')).toBe(false)
+    expect(best!.players.some((p) => p.playerId === 'st-onegame')).toBe(false)
+    expect(best!.mvpPlayerId).toBe('st-1')
 
     const striker = best!.players.find((p) => p.playerId === 'st-1')!
     expect(striker.rating).toBe(8.8)
@@ -247,23 +260,24 @@ describe('每日最佳阵容评选与展示', () => {
     expect(striker.clubName).toBe('皇家银河')
   })
 
-  it('高分前锋绝不会凭副位置熟练度挤占后卫、翼卫或中场槽位', () => {
-    const perfs: DailyMatchPlayerPerf[] = [
-      makePerf({ playerId: 'gk-real', playerName: '门神', playedPosition: 'GK', playedRole: 'GK', rating: 7.0, naturalPositions: { GK: 96, CB: 0, W: 0, CM: 0, ST: 0 }, detailedPositions: { GK: 96 }, primaryDetailed: 'GK' }),
-      makePerf({ playerId: 'cb-real-1', playerName: '正牌中卫一', playedPosition: 'CB', playedRole: 'CB', rating: 7.1, naturalPositions: { GK: 0, CB: 95, W: 60, CM: 65, ST: 45 }, detailedPositions: { DC: 95, DL: 55, DR: 55 }, primaryDetailed: 'DC' }),
-      makePerf({ playerId: 'cb-real-2', playerName: '正牌中卫二', playedPosition: 'CB', playedRole: 'CB', rating: 6.9, naturalPositions: { GK: 0, CB: 94, W: 58, CM: 62, ST: 40 }, detailedPositions: { DC: 94, DL: 50, DR: 52 }, primaryDetailed: 'DC' }),
-      makePerf({ playerId: 'fb-real-l', playerName: '正牌左后卫', playedPosition: 'W', playedRole: 'FB', preferredSide: 'left', rating: 6.5, naturalPositions: { GK: 0, CB: 55, W: 93, CM: 50, ST: 55 }, detailedPositions: { DL: 95, WBL: 90, ML: 62, MR: 55, AML: 52, AMR: 50 }, primaryDetailed: 'DL' }),
-      makePerf({ playerId: 'fb-real-r', playerName: '正牌右后卫', playedPosition: 'W', playedRole: 'FB', preferredSide: 'right', rating: 6.6, naturalPositions: { GK: 0, CB: 58, W: 94, CM: 52, ST: 60 }, detailedPositions: { DR: 96, WBR: 92, MR: 64, ML: 55, AMR: 54, AML: 50 }, primaryDetailed: 'DR' }),
-      makePerf({ playerId: 'wing-real-l', playerName: '正牌左边锋', playedPosition: 'W', playedRole: 'WING', preferredSide: 'left', rating: 7.2, naturalPositions: { GK: 0, CB: 40, W: 92, CM: 60, ST: 70 }, detailedPositions: { AML: 94, ML: 88, DL: 50, DR: 48, WBL: 52, WBR: 48 }, primaryDetailed: 'AML' }),
-      makePerf({ playerId: 'wing-real-r', playerName: '正牌右边锋', playedPosition: 'W', playedRole: 'WING', preferredSide: 'right', rating: 7.3, naturalPositions: { GK: 0, CB: 42, W: 93, CM: 62, ST: 71 }, detailedPositions: { AMR: 95, MR: 90, DR: 52, DL: 48, WBR: 54, WBL: 48 }, primaryDetailed: 'AMR' }),
-      makePerf({ playerId: 'cm-real-1', playerName: '正牌中场一', playedPosition: 'CM', playedRole: 'CM', rating: 7.0, naturalPositions: { GK: 0, CB: 60, W: 58, CM: 95, ST: 65 }, detailedPositions: { MC: 95, DM: 88, AMC: 82 }, primaryDetailed: 'MC' }),
-      makePerf({ playerId: 'cm-real-2', playerName: '正牌中场二', playedPosition: 'CM', playedRole: 'CM', rating: 7.1, naturalPositions: { GK: 0, CB: 58, W: 55, CM: 92, ST: 68 }, detailedPositions: { AMC: 94, MC: 88 }, primaryDetailed: 'AMC' }),
-      // 4 名高分纯前锋，均带 49 CB / 69 W / 65 CM 的副位置熟练度
-      makePerf({ playerId: 'st-top-1', playerName: '超级前锋一', playedPosition: 'ST', playedRole: 'ST', rating: 10.0, goals: 4, naturalPositions: { GK: 0, CB: 49, W: 70, CM: 65, ST: 97 }, detailedPositions: { ST: 98, DL: 58, DR: 59, WBL: 58, WBR: 59, ML: 68, MR: 70, AML: 65, AMR: 67 }, primaryDetailed: 'ST' }),
-      makePerf({ playerId: 'st-top-2', playerName: '超级前锋二', playedPosition: 'ST', playedRole: 'ST', rating: 9.5, goals: 3, naturalPositions: { GK: 0, CB: 48, W: 69, CM: 64, ST: 96 }, detailedPositions: { ST: 97, DL: 56, DR: 57, ML: 69, MR: 66 }, primaryDetailed: 'ST' }),
+  it('高分前锋绝不会凭副位置熟练度挤占后卫、翼卫或中场槽位；同分 MVP 严格只给一人', () => {
+    const basePerfs: DailyMatchPlayerPerf[] = [
+      makePerf({ playerId: 'gk-real', playerName: '门神', playedPosition: 'GK', playedRole: 'GK', rating: 8.5, cleanSheet: true, saves: 6, naturalPositions: { GK: 96, CB: 0, W: 0, CM: 0, ST: 0 }, detailedPositions: { GK: 96 }, primaryDetailed: 'GK' }),
+      makePerf({ playerId: 'cb-real-1', playerName: '正牌中卫一', playedPosition: 'CB', playedRole: 'CB', rating: 7.5, cleanSheet: true, tackles: 3, interceptions: 6, naturalPositions: { GK: 0, CB: 95, W: 60, CM: 65, ST: 45 }, detailedPositions: { DC: 95, DL: 55, DR: 55 }, primaryDetailed: 'DC' }),
+      makePerf({ playerId: 'cb-real-2', playerName: '正牌中卫二', playedPosition: 'CB', playedRole: 'CB', rating: 7.3, cleanSheet: true, tackles: 2, interceptions: 5, naturalPositions: { GK: 0, CB: 94, W: 58, CM: 62, ST: 40 }, detailedPositions: { DC: 94, DL: 50, DR: 52 }, primaryDetailed: 'DC' }),
+      makePerf({ playerId: 'fb-real-l', playerName: '正牌左后卫', playedPosition: 'W', playedRole: 'FB', preferredSide: 'left', rating: 7.1, cleanSheet: true, tackles: 2, interceptions: 4, naturalPositions: { GK: 0, CB: 55, W: 93, CM: 50, ST: 55 }, detailedPositions: { DL: 95, WBL: 90, ML: 62, MR: 55, AML: 52, AMR: 50 }, primaryDetailed: 'DL' }),
+      makePerf({ playerId: 'fb-real-r', playerName: '正牌右后卫', playedPosition: 'W', playedRole: 'FB', preferredSide: 'right', rating: 7.2, cleanSheet: true, tackles: 2, interceptions: 4, naturalPositions: { GK: 0, CB: 58, W: 94, CM: 52, ST: 60 }, detailedPositions: { DR: 96, WBR: 92, MR: 64, ML: 55, AMR: 54, AML: 50 }, primaryDetailed: 'DR' }),
+      makePerf({ playerId: 'wing-real-l', playerName: '正牌左边锋', playedPosition: 'W', playedRole: 'WING', preferredSide: 'left', rating: 7.4, naturalPositions: { GK: 0, CB: 40, W: 92, CM: 60, ST: 70 }, detailedPositions: { AML: 94, ML: 88, DL: 50, DR: 48, WBL: 52, WBR: 48 }, primaryDetailed: 'AML' }),
+      makePerf({ playerId: 'wing-real-r', playerName: '正牌右边锋', playedPosition: 'W', playedRole: 'WING', preferredSide: 'right', rating: 7.5, naturalPositions: { GK: 0, CB: 42, W: 93, CM: 62, ST: 71 }, detailedPositions: { AMR: 95, MR: 90, DR: 52, DL: 48, WBR: 54, WBL: 48 }, primaryDetailed: 'AMR' }),
+      makePerf({ playerId: 'cm-real-1', playerName: '正牌中场一', playedPosition: 'CM', playedRole: 'CM', rating: 7.6, naturalPositions: { GK: 0, CB: 60, W: 58, CM: 95, ST: 65 }, detailedPositions: { MC: 95, DM: 88, AMC: 82 }, primaryDetailed: 'MC' }),
+      makePerf({ playerId: 'cm-real-2', playerName: '正牌中场二', playedPosition: 'CM', playedRole: 'CM', rating: 7.7, naturalPositions: { GK: 0, CB: 58, W: 55, CM: 92, ST: 68 }, detailedPositions: { AMC: 94, MC: 88 }, primaryDetailed: 'AMC' }),
+      // 两名展示评分完全同为 9.5 的高分前锋，验证同分只给 1 个 MVP，且其余高分前锋不挤占后卫/中场
+      makePerf({ playerId: 'st-top-1', playerName: '超级前锋一', playedPosition: 'ST', playedRole: 'ST', rating: 9.5, goals: 4, assists: 1, naturalPositions: { GK: 0, CB: 49, W: 70, CM: 65, ST: 97 }, detailedPositions: { ST: 98, DL: 58, DR: 59, WBL: 58, WBR: 59, ML: 68, MR: 70, AML: 65, AMR: 67 }, primaryDetailed: 'ST' }),
+      makePerf({ playerId: 'st-top-2', playerName: '超级前锋二', playedPosition: 'ST', playedRole: 'ST', rating: 9.5, goals: 2, assists: 0, naturalPositions: { GK: 0, CB: 48, W: 69, CM: 64, ST: 96 }, detailedPositions: { ST: 97, DL: 56, DR: 57, ML: 69, MR: 66 }, primaryDetailed: 'ST' }),
       makePerf({ playerId: 'st-top-3', playerName: '高分前锋三', playedPosition: 'ST', playedRole: 'ST', rating: 9.2, goals: 2, naturalPositions: { GK: 0, CB: 47, W: 68, CM: 66, ST: 95 }, detailedPositions: { ST: 95, DL: 54, DR: 54, ML: 65, MR: 68 }, primaryDetailed: 'ST' }),
       makePerf({ playerId: 'st-top-4', playerName: '高分前锋四', playedPosition: 'ST', playedRole: 'ST', rating: 8.9, goals: 2, naturalPositions: { GK: 0, CB: 46, W: 67, CM: 68, ST: 94 }, detailedPositions: { ST: 94, DL: 52, DR: 52, ML: 64, MR: 67 }, primaryDetailed: 'ST' }),
     ]
+    const perfs = [...basePerfs, ...basePerfs.map((p) => ({ ...p, round: 2 }))]
 
     const best = selectTierDailyBestXI({
       tier: 'champions',
@@ -280,6 +294,50 @@ describe('每日最佳阵容评选与展示', () => {
     expect(best.players.find((p) => p.slotId === 'lb')?.playerId).toBe('fb-real-l')
     expect(best.players.find((p) => p.slotId === 'rb')?.playerId).toBe('fb-real-r')
     expect(best.players.filter((p) => p.position === 'CB').map((p) => p.playerId).sort()).toEqual(['cb-real-1', 'cb-real-2'])
+    // 同分 9.5 严格只选出 1 名 MVP，且渲染只出现 1 枚 MVP 徽标与 1 颗星
+    expect(best.mvpPlayerId).toBe('st-top-1')
+    const game = createWorldGame(9055, 'north', '测试队', bjt(2026, 12, 2, 10, 0))
+    game.world!.dailyBestXI = { champions: best }
+    setGame(game)
+    ui.worldDivision = 'champions'
+    const html = renderWorld()
+    expect(html.match(/bxi-mvp-tag/g)).toHaveLength(1)
+    expect(html.match(/bxi-mvp-star/g)).toHaveLength(1)
+  })
+
+  it('分位置 performanceRating：门将大比分丢球扣分、零封高扑救率加分；中卫看重零封与断拦而非单靠进球', () => {
+    const baseStat: PlayerMatchStats = {
+      playerId: 'home:p1',
+      sourceId: 'p1',
+      name: '测试球员',
+      side: 'home',
+      minutes: 90,
+      passes: 12,
+      passesCompleted: 10,
+      shots: 0,
+      shotsOnTarget: 0,
+      tackles: 0,
+      tackleAttempts: 0,
+      interceptions: 0,
+      saves: 0,
+      goalsConceded: 0,
+      goals: 0,
+      assists: 0,
+      distance: 9500,
+      staminaLeft: 70,
+      touches: 25,
+    }
+    const cleanGk = performanceRating({ ...baseStat, saves: 6, goalsConceded: 0, xgConceded: 1.5 }, { role: 'GK', teamGoalsConceded: 0 })!
+    const hammeredGk = performanceRating({ ...baseStat, saves: 15, goalsConceded: 15, xgConceded: 8.0 }, { role: 'GK', teamGoalsConceded: 15 })!
+    expect(cleanGk).toBeGreaterThanOrEqual(8.0)
+    expect(hammeredGk).toBeLessThan(5.0)
+    expect(cleanGk).toBeGreaterThan(hammeredGk + 3.0)
+
+    const ironCb = performanceRating({ ...baseStat, tackles: 3, tackleAttempts: 4, interceptions: 6, goals: 0 }, { role: 'CB', teamGoalsConceded: 0 })!
+    const leakyScoringCb = performanceRating({ ...baseStat, tackles: 0, tackleAttempts: 1, interceptions: 2, shots: 2, shotsOnTarget: 1, goals: 1 }, { role: 'CB', teamGoalsConceded: 6 })!
+    expect(ironCb).toBeGreaterThanOrEqual(7.8)
+    expect(leakyScoringCb).toBeLessThan(6.5)
+    expect(ironCb).toBeGreaterThan(leakyScoringCb + 1.5)
   })
 
   it('北京时间 22:00 轮次公布后更新三级全服每日最佳阵容，22:00 前不提前泄露并跨重启持久化', async () => {

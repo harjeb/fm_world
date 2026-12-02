@@ -28,7 +28,15 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const SETTLE_HOUR_BJT = 22
 const MAX_CANDIDATE_POOL = 54
-export const DAILY_BEST_XI_VERSION = 2
+export const DAILY_BEST_XI_VERSION = 3
+
+/** 当日评选最低出场门槛：全天多轮时要求至少 2 场且满 150 分钟，防止单场偶发高分刷榜。 */
+export function dailyMinimumThresholds(roundCount: number): { minAppearances: number; minMinutes: number } {
+  if (roundCount >= 4) return { minAppearances: 2, minMinutes: 150 }
+  if (roundCount === 3) return { minAppearances: 2, minMinutes: 120 }
+  if (roundCount === 2) return { minAppearances: 1, minMinutes: 75 }
+  return { minAppearances: 1, minMinutes: 45 }
+}
 
 export const WORLD_TIERS: readonly TierId[] = ['champions', 'division1', 'division2']
 
@@ -237,6 +245,7 @@ export function extractMatchPerfs(params: {
   dayIndex: number
   homeTeam: DailyBestXITeamSnapshot
   awayTeam: DailyBestXITeamSnapshot
+  score?: { home: number; away: number }
   playerStats: readonly PlayerMatchStats[]
 }): DailyMatchPlayerPerf[] {
   const buildLookup = (team: DailyBestXITeamSnapshot) => {
@@ -256,8 +265,6 @@ export function extractMatchPerfs(params: {
 
   for (const stat of params.playerStats) {
     if (!Number.isFinite(stat.minutes) || stat.minutes <= 0) continue
-    const rating = stat.rating ?? performanceRating(stat)
-    if (rating === undefined || !Number.isFinite(rating)) continue
     const playerId = sourcePlayerIdOf(stat)
     const info = stat.side === 'home' ? homeInfo : awayInfo
     const rosterPlayer = info.playerById.get(playerId)
@@ -283,11 +290,27 @@ export function extractMatchPerfs(params: {
       : playedPosition === 'W'
         ? (primaryDetailed && FB_DETAILED.has(primaryDetailed) ? 'FB' : 'WING')
         : playedPosition
+    const teamGoalsConceded = params.score ? (stat.side === 'home' ? params.score.away : params.score.home) : undefined
+    const teamGoalsScored = params.score ? (stat.side === 'home' ? params.score.home : params.score.away) : undefined
+    // 统一按最新分位置公式即时计算（兼容重算旧版已落盘战报），旧不完整战报才回退 stat.rating。
+    const computedRating = performanceRating(stat, {
+      role: playedRole,
+      ...(teamGoalsConceded !== undefined ? { teamGoalsConceded } : {}),
+      ...(teamGoalsScored !== undefined ? { teamGoalsScored } : {}),
+    })
+    const rating = computedRating ?? stat.rating
+    if (rating === undefined || !Number.isFinite(rating)) continue
     const preferredSide = preferredSideFromProfile(
       rosterPlayer?.detailedPositions,
       rosterPlayer?.foot,
       slot ? slotSideFromId(slot.id) : undefined,
     )
+    const conceded = playedRole === 'GK'
+      ? (typeof stat.goalsConceded === 'number' && Number.isFinite(stat.goalsConceded) ? stat.goalsConceded : (teamGoalsConceded ?? 0))
+      : (teamGoalsConceded ?? stat.goalsConceded ?? 0)
+    const cleanSheet = stat.minutes >= 60 && teamGoalsConceded !== undefined
+      ? (playedRole === 'GK' ? conceded === 0 : teamGoalsConceded === 0)
+      : false
     out.push({
       tier: params.tier,
       divisionId: params.divisionId,
@@ -309,7 +332,10 @@ export function extractMatchPerfs(params: {
       goals: stat.goals ?? 0,
       assists: stat.assists ?? 0,
       saves: stat.saves ?? 0,
-      goalsConceded: stat.goalsConceded ?? 0,
+      goalsConceded: conceded,
+      cleanSheet,
+      tackles: stat.tackles ?? 0,
+      interceptions: stat.interceptions ?? 0,
     })
   }
   return out
@@ -336,6 +362,9 @@ type AggregatedCandidate = {
   assists: number
   saves: number
   goalsConceded: number
+  cleanSheets: number
+  tackles: number
+  interceptions: number
   isPrimaryGk: boolean
   meetsMinMinutes: boolean
 }
@@ -398,6 +427,8 @@ function inferNaturalRoles(
 function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCount: number): {
   primary: AggregatedCandidate[]
   all: AggregatedCandidate[]
+  minAppearances: number
+  minMinutes: number
 } {
   type Acc = {
     playerId: string
@@ -418,6 +449,9 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
     assists: number
     saves: number
     goalsConceded: number
+    cleanSheets: number
+    tackles: number
+    interceptions: number
   }
 
   const byPlayer = new Map<string, Acc>()
@@ -444,6 +478,9 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
         assists: 0,
         saves: 0,
         goalsConceded: 0,
+        cleanSheets: 0,
+        tackles: 0,
+        interceptions: 0,
       }
       byPlayer.set(perf.playerId, acc)
     } else if (perf.round >= acc.latestRound) {
@@ -462,9 +499,12 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
     acc.assists += perf.assists
     acc.saves += perf.saves
     acc.goalsConceded += perf.goalsConceded
+    if (perf.cleanSheet) acc.cleanSheets += 1
+    acc.tackles += perf.tackles ?? 0
+    acc.interceptions += perf.interceptions ?? 0
   }
 
-  const minMinutes = Math.min(90, Math.max(1, roundCount * 30))
+  const { minAppearances, minMinutes } = dailyMinimumThresholds(roundCount)
   const all: AggregatedCandidate[] = []
   for (const acc of byPlayer.values()) {
     const exactRating = acc.ratingWeightedSum / Math.max(1, acc.minutes)
@@ -503,6 +543,7 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
       }
     }
 
+    const totalMinutes = Math.round(acc.minutes)
     all.push({
       playerId: acc.playerId,
       playerName: acc.playerName,
@@ -519,29 +560,32 @@ function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCo
       exactRating,
       rating: roundedRating,
       appearances: acc.appearances,
-      minutes: Math.round(acc.minutes),
+      minutes: totalMinutes,
       goals: acc.goals,
       assists: acc.assists,
       saves: acc.saves,
       goalsConceded: acc.goalsConceded,
+      cleanSheets: acc.cleanSheets,
+      tackles: acc.tackles,
+      interceptions: acc.interceptions,
       isPrimaryGk,
-      meetsMinMinutes: Math.round(acc.minutes) >= minMinutes,
+      meetsMinMinutes: acc.appearances >= minAppearances && totalMinutes >= minMinutes,
     })
   }
 
   const compare = (a: AggregatedCandidate, b: AggregatedCandidate) =>
     Number(b.meetsMinMinutes) - Number(a.meetsMinMinutes) ||
     b.exactRating - a.exactRating ||
-    (b.goals + b.assists) - (a.goals + a.assists) ||
+    (b.goals + b.assists + b.cleanSheets) - (a.goals + a.assists + a.cleanSheets) ||
     b.goals - a.goals ||
     b.minutes - a.minutes ||
     a.playerName.localeCompare(b.playerName, 'zh-CN') ||
     a.playerId.localeCompare(b.playerId, 'en')
 
   all.sort(compare)
-  // 防止只替补踢 5 分钟刷出一次 7.0 评分盖过全天主力：至少累计相当于 1 场球（多轮日 90 分钟）进入主选池。
+  // 达到最低出场场次与时长门槛的球员优先进入主选池，屏蔽单场/短时替补刷分。
   const primary = all.filter((cand) => cand.meetsMinMinutes)
-  return { primary, all }
+  return { primary, all, minAppearances, minMinutes }
 }
 
 function buildCandidatePool(primary: readonly AggregatedCandidate[], all: readonly AggregatedCandidate[]): AggregatedCandidate[] {
@@ -703,7 +747,7 @@ export function selectTierDailyBestXI(params: {
   perfs: readonly DailyMatchPlayerPerf[]
 }): TierDailyBestXI | null {
   if (!params.perfs.length) return null
-  const { primary, all } = aggregateTierCandidates(params.perfs, params.rounds.length)
+  const { primary, all, minAppearances, minMinutes } = aggregateTierCandidates(params.perfs, params.rounds.length)
   if (all.length < 11) return null
   const pool = buildCandidatePool(primary, all)
   if (pool.length < 11) return null
@@ -734,27 +778,42 @@ export function selectTierDailyBestXI(params: {
 
   if (!bestFormationId || !bestSlots || !bestAssigned) return null
 
-  const players: DailyBestXIEntry[] = bestSlots.map((slot, idx) => {
-    const cand = pool[bestAssigned![idx]]
-    return {
-      slotId: slot.id,
-      position: slot.position,
-      slotLabel: slot.label,
-      x: slot.x,
-      y: slot.y,
-      playerId: cand.playerId,
-      playerName: cand.playerName,
-      clubId: cand.clubId,
-      clubName: cand.clubName,
-      clubColor: cand.clubColor,
-      rating: cand.rating,
-      appearances: cand.appearances,
-      minutes: cand.minutes,
-      goals: cand.goals,
-      assists: cand.assists,
-      ...(cand.isPrimaryGk || cand.saves > 0 ? { saves: cand.saves, goalsConceded: cand.goalsConceded } : {}),
-    }
-  })
+  const pickedCands = bestSlots.map((slot, idx) => ({ slot, cand: pool[bestAssigned![idx]] }))
+  const players: DailyBestXIEntry[] = pickedCands.map(({ slot, cand }) => ({
+    slotId: slot.id,
+    position: slot.position,
+    slotLabel: slot.label,
+    x: slot.x,
+    y: slot.y,
+    playerId: cand.playerId,
+    playerName: cand.playerName,
+    clubId: cand.clubId,
+    clubName: cand.clubName,
+    clubColor: cand.clubColor,
+    rating: cand.rating,
+    appearances: cand.appearances,
+    minutes: cand.minutes,
+    goals: cand.goals,
+    assists: cand.assists,
+    ...(cand.isPrimaryGk || cand.saves > 0 ? { saves: cand.saves, goalsConceded: cand.goalsConceded } : {}),
+    ...(cand.cleanSheets > 0 ? { cleanSheets: cand.cleanSheets } : {}),
+    ...(cand.tackles > 0 ? { tackles: cand.tackles } : {}),
+    ...(cand.interceptions > 0 ? { interceptions: cand.interceptions } : {}),
+  }))
+
+  // 严格只评选唯一一名 MVP：同展示评分时依次按精确均分、关键贡献（进球+助攻+零封）、进球、扑救、断拦与出场时长决出唯一人选。
+  const mvpCand = [...pickedCands].sort((a, b) =>
+    b.cand.rating - a.cand.rating ||
+    b.cand.exactRating - a.cand.exactRating ||
+    (b.cand.goals + b.cand.assists + b.cand.cleanSheets) - (a.cand.goals + a.cand.assists + a.cand.cleanSheets) ||
+    b.cand.goals - a.cand.goals ||
+    b.cand.saves - a.cand.saves ||
+    (b.cand.tackles + b.cand.interceptions) - (a.cand.tackles + a.cand.interceptions) ||
+    b.cand.minutes - a.cand.minutes ||
+    b.cand.appearances - a.cand.appearances ||
+    a.cand.playerName.localeCompare(b.cand.playerName, 'zh-CN') ||
+    a.cand.playerId.localeCompare(b.cand.playerId, 'en'),
+  )[0]?.cand
 
   const avgRating = Math.round((players.reduce((sum, entry) => sum + entry.rating, 0) / players.length) * 10) / 10
   return {
@@ -766,6 +825,9 @@ export function selectTierDailyBestXI(params: {
     rounds: [...params.rounds].sort((a, b) => a - b),
     formationId: bestFormationId,
     avgRating,
+    ...(mvpCand ? { mvpPlayerId: mvpCand.playerId } : {}),
+    minAppearances,
+    minMinutes,
     updatedAt: params.updatedAt,
     players,
   }
@@ -869,7 +931,10 @@ export function synthesizeOfflineAbstractMatchPerfs(
         goals,
         assists,
         saves,
-        goalsConceded: pos === 'GK' ? ga : 0,
+        goalsConceded: pos === 'GK' ? ga : ga,
+        cleanSheet: ga === 0,
+        tackles: pos === 'CB' ? Math.round(1 + rng.float() * 3) : pos === 'CM' || SLOT_ROLES[slot] === 'FB' ? Math.round(rng.float() * 2) : 0,
+        interceptions: pos === 'CB' ? Math.round(2 + rng.float() * 4) : pos === 'CM' ? Math.round(1 + rng.float() * 3) : Math.round(rng.float() * 2),
       })
     }
   }

@@ -15,7 +15,7 @@ import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { matchPerformanceOf } from '../economy.ts'
-import { performanceRating } from './performance.ts'
+import { performanceRating, performanceRoleFor } from './performance.ts'
 
 export type TeamIdentity = { id: string; name: string; color: string; accent: string }
 
@@ -170,16 +170,24 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
   } else {
     result = state.score[playerSide] > state.score[opponentSide] ? 'win' : state.score[playerSide] < state.score[opponentSide] ? 'loss' : 'draw'
   }
-  const playerStats = state.teams.flatMap((team) =>
-    [...team.players, ...team.bench]
+  const playerStats = state.teams.flatMap((team) => {
+    const oppSide = team.side === 'home' ? 'away' : 'home'
+    const teamGoalsConceded = state.score[oppSide]
+    const teamGoalsScored = state.score[team.side]
+    return [...team.players, ...team.bench]
       .filter((player) => player.stats.minutes > 0 || player.stats.touches > 0)
       .map((player) => {
         const stats = { ...player.stats }
-        const rating = performanceRating(stats)
+        const role = performanceRoleFor({
+          slotId: player.slotId !== 'bench' ? player.slotId : undefined,
+          position: player.position,
+          detailedPosition: player.detailedPosition,
+        })
+        const rating = performanceRating(stats, { role, teamGoalsConceded, teamGoalsScored })
         if (rating !== undefined) stats.rating = rating
         return stats
-      }),
-  )
+      })
+  })
   const failureStats = (Object.entries(state.failures) as [keyof typeof state.failures, { count: number; examples: string[] }][]).map(
     ([reason, aggregate]) => ({ reason, count: aggregate.count, examples: [...aggregate.examples] }),
   )

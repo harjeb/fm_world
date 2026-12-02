@@ -16,15 +16,46 @@ function roundsLabel(rounds: readonly number[]): string {
 
 function statSummary(entry: DailyBestXIEntry): string {
   const parts: string[] = []
-  if (entry.goals > 0) parts.push(`${entry.goals}球`)
-  if (entry.assists > 0) parts.push(`${entry.assists}助`)
+  const isBackline = entry.position === 'CB' || entry.slotId === 'lb' || entry.slotId === 'rb' || entry.slotId === 'lwb' || entry.slotId === 'rwb'
   if (entry.position === 'GK') {
+    if ((entry.cleanSheets ?? 0) > 0) parts.push(`${entry.cleanSheets}零封`)
     if ((entry.saves ?? 0) > 0) parts.push(`${entry.saves}扑`)
-    if ((entry.goalsConceded ?? 0) === 0 && entry.minutes >= 60) parts.push('零封')
+    if (entry.goalsConceded !== undefined) parts.push(`失${entry.goalsConceded}`)
+  } else if (isBackline) {
+    if ((entry.cleanSheets ?? 0) > 0) parts.push(`${entry.cleanSheets}零封`)
+    const defActs = (entry.tackles ?? 0) + (entry.interceptions ?? 0)
+    if (defActs > 0) parts.push(`${defActs}断拦`)
+    if (entry.goals > 0) parts.push(`${entry.goals}球`)
+    if (entry.assists > 0) parts.push(`${entry.assists}助`)
+  } else {
+    if (entry.goals > 0) parts.push(`${entry.goals}球`)
+    if (entry.assists > 0) parts.push(`${entry.assists}助`)
+    const defActs = (entry.tackles ?? 0) + (entry.interceptions ?? 0)
+    if (entry.position === 'CM' && defActs > 0 && parts.length < 2) parts.push(`${defActs}断拦`)
   }
   if (!parts.length) parts.push(`${entry.appearances}场 ${entry.minutes}'`)
   else parts.push(`${entry.appearances}场`)
   return parts.join(' · ')
+}
+
+/** 每套最佳阵容严格只给唯一一名 MVP；兼容旧缓存无 mvpPlayerId 时的确定性决胜。 */
+function resolveMvpPlayerId(best: TierDailyBestXI): string | null {
+  if (!best.players.length) return null
+  if (best.mvpPlayerId && best.players.some((item) => item.playerId === best.mvpPlayerId)) {
+    return best.mvpPlayerId
+  }
+  const winner = [...best.players].sort((a, b) =>
+    b.rating - a.rating ||
+    (b.goals + b.assists + (b.cleanSheets ?? 0)) - (a.goals + a.assists + (a.cleanSheets ?? 0)) ||
+    b.goals - a.goals ||
+    (b.saves ?? 0) - (a.saves ?? 0) ||
+    ((b.tackles ?? 0) + (b.interceptions ?? 0)) - ((a.tackles ?? 0) + (a.interceptions ?? 0)) ||
+    b.minutes - a.minutes ||
+    b.appearances - a.appearances ||
+    a.playerName.localeCompare(b.playerName, 'zh-CN') ||
+    a.playerId.localeCompare(b.playerId, 'en'),
+  )[0]
+  return winner?.playerId ?? null
 }
 
 function resolveEntryClub(
@@ -57,12 +88,12 @@ function renderBestXIPitch(
   world: WorldState,
   snapshot: WorldPublicSnapshot | null,
 ): string {
-  const topRating = best.players.reduce((max, item) => Math.max(max, item.rating), 0)
+  const mvpId = resolveMvpPlayerId(best)
   const nodes = best.players
     .map((entry) => {
       const spot = boardSpot(entry.x, entry.y)
       const { displayClubId, clubName, clubColor, isOwn } = resolveEntryClub(entry, world, snapshot)
-      const isMvp = entry.rating >= topRating && topRating > 0
+      const isMvp = entry.playerId === mvpId
       const statTip = `${entry.playerName}（${clubName}）· ${entry.slotLabel} · 评分 ${entry.rating.toFixed(1)} · ${statSummary(entry)}`
       const badgeInk = inkOn(clubColor)
       return `<button type="button" class="bxi-node${isOwn ? ' me' : ''}${isMvp ? ' mvp' : ''}" style="left:${spot.left.toFixed(2)}%;top:${spot.top.toFixed(2)}%;--bxi-club:${esc(clubColor)};--bxi-ink:${esc(badgeInk)}" data-club-open="${esc(displayClubId)}" data-focus-player="${esc(entry.playerId)}" title="${esc(statTip)}" aria-label="${esc(statTip)}">
@@ -88,11 +119,11 @@ function renderBestXIList(
   world: WorldState,
   snapshot: WorldPublicSnapshot | null,
 ): string {
-  const topRating = best.players.reduce((max, item) => Math.max(max, item.rating), 0)
+  const mvpId = resolveMvpPlayerId(best)
   const rows = best.players
     .map((entry) => {
       const { displayClubId, clubName, clubColor, isOwn } = resolveEntryClub(entry, world, snapshot)
-      const isMvp = entry.rating >= topRating && topRating > 0
+      const isMvp = entry.playerId === mvpId
       const statsText = statSummary(entry)
       return `<div class="bxi-row${isOwn ? ' me' : ''}${isMvp ? ' mvp' : ''}">
         <span class="bxi-row-pos">${posBadge(entry.position)}<small class="muted">${esc(entry.slotLabel)}</small></span>
@@ -157,6 +188,7 @@ export function dailyBestXIPanel(options: {
       ${tag(`均分 ${best.avgRating.toFixed(1)}`, 'gold')}
       ${tag(`${best.dateLabel} · 22:00 赛后更新`)}
       ${rLabel ? tag(`第 ${best.seasonIndex} 赛季 · ${rLabel}`) : ''}
+      ${best.minAppearances && best.minMinutes ? tag(`门槛 ≥${best.minAppearances}场 / ${best.minMinutes}'`) : ''}
     </div>
   </div>`
 

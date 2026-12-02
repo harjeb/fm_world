@@ -621,6 +621,9 @@ export type DailyBestXIEntry = {
   assists: number
   saves?: number
   goalsConceded?: number
+  cleanSheets?: number
+  tackles?: number
+  interceptions?: number
 }
 
 export type TierDailyBestXI = {
@@ -633,6 +636,11 @@ export type TierDailyBestXI = {
   rounds: number[]
   formationId: ElevenFormationId
   avgRating: number
+  /** 当日唯一 MVP 球员 ID（同分按未四舍五入均分、决定性贡献与出场时长唯一决出）。 */
+  mvpPlayerId?: string
+  /** 本期评选主选池最低出场场次与分钟数门槛。 */
+  minAppearances?: number
+  minMinutes?: number
   updatedAt: number
   /** 严格按阵型 11 个位置顺序排列的入选球员。 */
   players: DailyBestXIEntry[]
@@ -665,6 +673,9 @@ export type DailyMatchPlayerPerf = {
   assists: number
   saves: number
   goalsConceded: number
+  cleanSheet?: boolean
+  tackles?: number
+  interceptions?: number
 }
 
 export type WorldState = {

@@ -483,6 +483,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
       dayIndex,
       homeTeam: fixture.homeId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
       awayTeam: fixture.awayId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
+      score: record.score,
       playerStats: record.playerStats,
     }))
   }
@@ -527,6 +528,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
         dayIndex,
         homeTeam: home,
         awayTeam: away,
+        score: record.score,
         playerStats: record.playerStats,
       }))
     }
@@ -863,6 +865,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
             dayIndex,
             homeTeam: fixture.homeId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
             awayTeam: fixture.awayId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
+            score: record.score,
             playerStats: record.playerStats,
           }))
         }

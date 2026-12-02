@@ -8,7 +8,7 @@ import type {
   ShoutMood,
 } from '../types.ts'
 import { derivedRng } from '../rng.ts'
-import { performanceRating } from './performance.ts'
+import { performanceRating, performanceRoleFor } from './performance.ts'
 import { opponentSide } from './team.ts'
 import type { MatchPlayerState, MatchSide, MatchState, MatchTeamState } from './types.ts'
 
@@ -195,13 +195,26 @@ export function shoutStatusOf(
 }
 
 /** 仅依据实时统计给出粗略个人评分（兼容比赛进行中 minutes 尚未最终结算的情况）。 */
-export function livePlayerRating(player: MatchPlayerState, minute: number): number {
+export function livePlayerRating(
+  player: MatchPlayerState,
+  minute: number,
+  score?: { home: number; away: number },
+): number {
   const played = Math.max(1, minute - (player.stats.onMinute ?? 0))
+  const oppSide = opponentSide(player.side)
+  const role = performanceRoleFor({
+    slotId: player.slotId !== 'bench' ? player.slotId : undefined,
+    position: player.position,
+    detailedPosition: player.detailedPosition,
+  })
   const direct = performanceRating({
     ...player.stats,
     minutes: Math.max(player.stats.minutes || 0, played),
     yellowCards: player.yellowCards,
     redCards: player.sentOff ? 1 : 0,
+  }, {
+    role,
+    ...(score ? { teamGoalsConceded: score[oppSide], teamGoalsScored: score[player.side] } : {}),
   })
   if (direct !== undefined) return direct
   const base = 6.3 + player.stats.goals * 0.8 + (player.stats.assists ?? 0) * 0.5 + (player.stats.saves ?? 0) * 0.1 - player.yellowCards * 0.2
@@ -269,7 +282,7 @@ export function evaluateShoutReactions(params: {
     const prof = (player.personality?.professionalism ?? 70) / 100
     const amb = (player.personality?.ambition ?? 70) / 100
     const adap = (player.personality?.adaptability ?? 70) / 100
-    const rating = livePlayerRating(player, Math.max(1, minute))
+    const rating = livePlayerRating(player, Math.max(1, minute), score)
     const staminaRatio = player.maxStamina > 0 ? player.stamina / player.maxStamina : 1
     const prevMood = player.shoutState && clock < player.shoutState.expiresAt ? player.shoutState.mood : undefined
     const prevNegative = prevMood === 'pressured' || prevMood === 'frustrated' || prevMood === 'confused'
