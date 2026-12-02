@@ -532,7 +532,7 @@ export function isDomainNoticeVisible(restoring = false): boolean {
     publicSeasonIndex: publicConfig.seasonIndex,
     bootGate: ui.bootGate,
     onlineMode: isOnlineMode(),
-    gameSeasonIndex: game.world?.seasonIndex ?? game.season?.index ?? null,
+    gameSeasonIndex: game?.world?.seasonIndex ?? game?.season?.index ?? null,
   })
 }
 
