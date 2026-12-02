@@ -1,6 +1,7 @@
 import type { ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
+import type { StyleImprint, StyleImprintGain, StyleImprintId } from './style-imprint.ts'
 import type { LegacyDetailedPosition, PitchPosition, PositionLine } from './pitch-zones.ts'
 
 export type { LegacyDetailedPosition, PitchPosition, PositionLine }
@@ -452,6 +453,8 @@ export type Player = {
   equippedCardId?: string
   /** 当前生效的培养路线球风烙印（随换卡同步，不占 4+2 技能槽）。 */
   routeId?: RouteId | null
+  /** 跟随球员本人，不属于任何一张培养卡。 */
+  styleImprint?: StyleImprint
   /** 赛季体能/状态，1-100；比赛开始时映射为初始体力。 */
   condition: number
   /** 训练精力，1-100；每次训练消耗，休息恢复。与比赛体力分离。 */
@@ -621,6 +624,8 @@ export type WorldState = {
   starAges: Record<string, number>
   /** 单机跨赛区转会后卖方的持久化快照。 */
   transferTeams?: Record<string, AITeam>
+  /** 跨赛区没有完整持久化名册，只存抽象联赛中球员的烙印履历。 */
+  abstractStyleImprints?: Record<string, StyleImprint>
   promotionPlayoff?: PromotionPlayoff
   lastPromotionPlayoff?: PromotionPlayoff
   /** 正式杯赛系统已启用；第 6 轮以前赛程可能尚未生成。 */
@@ -927,6 +932,10 @@ export type PlayerMatchStats = {
   height?: number
   appearanceId?: string
   minutes: number
+  /** 开球或替补入场所用的风格路线；旧战报缺省。 */
+  styleImprintId?: StyleImprintId
+  /** 确认符合所选路线且动作成功的次数；未完成的射门或传球不计。 */
+  styleImprintActions?: number
   /** Display minutes (0-90), used to measure actual overlap between teammates. */
   onMinute?: number
   offMinute?: number
@@ -1190,6 +1199,8 @@ export type MatchRecord = {
   /** 杯赛 id / 场次 id；仅 mode = cup。 */
   cupId?: string
   cupFixtureId?: string
+  /** 国家队活动保留原球队 ID；单独标明当前教练的主客方向。 */
+  classicCupSide?: 'home' | 'away'
   /** 次回合总比分，按本场主客方向。 */
   aggregateScore?: { home: number; away: number }
   round?: number
@@ -1216,6 +1227,7 @@ export type MatchRecord = {
   hasReplay?: boolean
   /** 联机联赛赛后技能书掉落（只给真人执教的球队，服务器判定）。 */
   bookDrops?: LeagueBookDrop[]
+  styleImprintGains?: StyleImprintGain[]
   /** 联机精简模式：文字解说、关键事件、技能统计等复盘明细按需从 /api/match/record 拉取。 */
   detailDeferred?: true
 }
@@ -1661,8 +1673,14 @@ export type AchievementState = {
 }
 
 export type GameState = {
-  /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
+  /** S3 十二码之夜与 S4 星秀轮抽杯的账号活动状态。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
+  /** 单机活动赛区；联机版本保存在共享世界，不接受客户端上传。 */
+  classicCup?: import('./events/classic-cup.ts').ClassicCup
+  /** 单机国家队杯的开球快照用于跨会话回放。 */
+  classicCupReplays?: Record<string, import('./match/types.ts').MatchState>
+  /** 各季唯一完赛档位；奖励内容配置后可按领取标记幂等发放。 */
+  classicCupFinishes?: Record<number, { finish: import('./events/classic-cup.ts').ClassicFinish; recordedAt: number; rewardClaimedAt?: number }>
   /** 独立青训营；缺省旧档首次进入时初始化一次。 */
   youth?: YouthState
   /** 技能书商店点数与领取账本；旧档首次进入时初始化并补发已通关巅峰关卡点数。 */

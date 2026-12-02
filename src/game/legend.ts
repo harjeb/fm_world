@@ -277,9 +277,9 @@ function buildPlayer(def: LegendTeamDef, tuple: LegendPlayerTuple, index: number
   }
 }
 
-export function buildHistoricTeam(def: LegendTeamDef): AITeam {
+export function buildHistoricTeam(def: LegendTeamDef, squadSize = 16): AITeam {
   const players = def.players.map((tuple, index) => buildPlayer(def, tuple, index))
-  if (players.length !== 16) throw new Error(`${def.id}: 需要 16 名球员，实际 ${players.length}`)
+  if (players.length !== squadSize) throw new Error(`${def.id}: 需要 ${squadSize} 名球员，实际 ${players.length}`)
   const formation = FORMATIONS[def.formationId]
   const used = new Set<string>()
   const starters: { slotId: string; playerId: string; role: ReturnType<typeof bestRoleForPlayer>['role'] }[] = []

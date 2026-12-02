@@ -90,6 +90,7 @@ function playerStatusTable(team: MatchTeamState, title: string, color: string, o
 /** FM27 风格场边情绪喊话栏：全模式可用（含联机 10 分钟直播 85 分钟前实时重算），不消耗教练暂停。 */
 function dugoutShoutPanel(engine: GameEngine): string {
   const active = game.activeMatch!
+  if (active.context.cupId === 'season-event-classic-national') return ''
   const state = engine.state
   const side = active.context.homeAway
   const team = engine.getTeam(side)
@@ -250,7 +251,7 @@ export function renderMatch(): string {
             ? `<span class="tag gold">计划：${esc(matchPlanLabel(mine.matchPlan))}${matchPlanPhaseName(mine.activePlanPhase) ? ` · ${esc(matchPlanPhaseName(mine.activePlanPhase))}` : ''}</span>`
             : ''}
         ${active.preplayed
-          ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，常规时间约 10 分钟${active.extendedLive ? '，加时及点球会延长直播' : ''}；${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，结束后统一公布比分和战报。</span>${onlineState.updateAvailable ? `<button type="button" class="btn small primary" data-action="reload-page">服务器已更新，点此刷新对齐直播</button>` : ''}`
+          ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，常规时间约 10 分钟${active.extendedLive ? '，加时及点球会延长直播' : ''}；${active.context.cupId === 'season-event-classic-national' ? '' : `${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，`}结束后统一公布比分和战报。</span>${onlineState.updateAvailable ? `<button type="button" class="btn small primary" data-action="reload-page">服务器已更新，点此刷新对齐直播</button>` : ''}`
           : active.context.isLeague
           ? `<span class="muted small">联赛按现实时间进行，不可暂停、加速或跳过。</span><button class="btn small ${ui.coachPanel ? 'active' : ''}" data-action="match-coach">${icon('coach', 13)}教练调整</button>`
           : `<span class="muted small steps">${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>

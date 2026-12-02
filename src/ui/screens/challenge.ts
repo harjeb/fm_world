@@ -264,7 +264,9 @@ export function renderChallenge(): string {
     bannerPosition: banner.position,
     accent: banner.accent,
   })}
-    ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'draft'
+    ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'classic'
+      ? '<div class="toolbar"><strong>02 经典国家队杯</strong><button class="btn primary" data-nav="events">打开活动赛程</button><small>固定国家队 · 小组赛与淘汰赛</small></div>'
+      : featuredEventForSeason(game.season.index) === 'draft'
       ? `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（2D TCG 八人轮抽瑞士轮）</strong><button class="btn primary" data-nav="events">打开星秀轮抽杯</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>8 人传包轮抽 · 4 轮瑞士轮 · 满练成品卡公平竞技</small></div>`
       : '<div class="toolbar"><strong>S3 · 十二码之夜（3D 点球活动）</strong><button class="btn" data-action="penalty-training">进入 3D 点球训练场</button><button class="btn primary" data-nav="events">打开点球活动</button><small>支持无门将空门与本季环境自由练习</small></div>') : ''}
     <div class="seg challenge-mode-tabs" aria-label="挑战模式">${(Object.keys(MODE_LABEL) as (keyof typeof MODE_LABEL)[]).filter(key => !seasonCupsEnabled || key !== 'cup').map((key) => `<button data-challenge-mode="${key}" class="${key === mode ? 'active' : ''}">${MODE_LABEL[key]}</button>`).join('')}</div>

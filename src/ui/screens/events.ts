@@ -1,4 +1,5 @@
 import '../events.css'
+import { renderClassicCup } from './classic-cup.ts'
 import type { ElevenFormationId, Position, SkillBookId } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
 import { mainAttrsFor } from '../../game/scale.ts'
@@ -57,6 +58,7 @@ const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: s
     tag: '第 1–9 关',
     desc: '',
   },
+  classic: { name: '经典国家队杯', tag: '小组赛与淘汰赛', desc: '' },
   draft: {
     name: '星秀轮抽杯',
     tag: '2D TCG 八人轮抽瑞士轮',
@@ -479,6 +481,7 @@ export function renderSeasonEvents(): string {
       { flush: true },
     )}`
   }
+  if (featuredEventForSeason(game.season.index) === 'classic') return renderClassicCup()
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ev = ensureSeasonEvents(game, now)
   const quota = eventDailyQuota(game, now)

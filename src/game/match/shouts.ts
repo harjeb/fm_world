@@ -1,11 +1,12 @@
-import type {
-  AttrKey,
-  MatchLogEntry,
-  MatchShoutRecord,
-  PlayerShoutState,
-  ScheduledMatchShout,
-  ShoutKind,
-  ShoutMood,
+import {
+  GK_ATTRIBUTES,
+  type AttrKey,
+  type MatchLogEntry,
+  type MatchShoutRecord,
+  type PlayerShoutState,
+  type ScheduledMatchShout,
+  type ShoutKind,
+  type ShoutMood,
 } from '../types.ts'
 import { derivedRng } from '../rng.ts'
 import { legendCoachForClub, legendCoachShoutMultiplier, type LegendCoach } from '../legend-coaches.ts'
@@ -247,6 +248,20 @@ function coachCommandApplies(
   }
 }
 
+const GK_SHOUT_EXTRA_ATTRS: ReadonlySet<AttrKey> = new Set([
+  'decisions',
+  'anticipation',
+  'defPos',
+  'teamwork',
+  'vision',
+  'firstTouch',
+])
+
+function isShoutCoachAttr(attr: AttrKey, gk: boolean): boolean {
+  if (!gk) return !(GK_ATTRIBUTES as readonly string[]).includes(attr)
+  return isMainAttr(attr, true) || GK_SHOUT_EXTRA_ATTRS.has(attr)
+}
+
 function coachShoutDeltas(
   skill: LegendCoach['command'],
   player: MatchPlayerState,
@@ -262,16 +277,20 @@ function coachShoutDeltas(
   const round = (d: number) => Math.round(d * 10) / 10
   const multiplier = legendCoachShoutMultiplier(skill.tier)
   for (const attr of baseAttrs) {
-    if (isMainAttr(attr, gk)) deltas[attr] = { value: round(delta * multiplier), expiresAt }
+    if (isShoutCoachAttr(attr, gk)) deltas[attr] = { value: round(delta * multiplier), expiresAt }
   }
-  // 例如门将收到反扑喊话时，原话可能没有其适用的主属性；补一点反应而不是增益落空。
+  // MatchRatings.eff() 对未写入 baseAttrs 的核心心智属性有 0.55 倍联动；一并按教练倍率放大。
+  for (const mental of ['composure', 'decisions', 'teamwork'] as const) {
+    if (!deltas[mental]) deltas[mental] = { value: round(delta * 0.55 * multiplier), expiresAt }
+  }
+  // 例如门将收到纯进攻喊话时，若仍缺少门线主属性，补一点反应。
   if (!Object.keys(deltas).length) {
     deltas[gk ? 'reflexes' : 'passing'] = { value: round(delta * (multiplier - 1)), expiresAt }
   }
   let special = false
   if (allowSpecial) for (const attr of (gk ? skill.keeperAttrs ?? skill.attrs : skill.attrs)) {
-    if (!isMainAttr(attr, gk)) continue
-    const value = round(Math.min(skill.cap ?? (skill.tier === 'rainbow' ? 13 : 12), delta * skill.multiplier))
+    if (!isShoutCoachAttr(attr, gk)) continue
+    const value = round(Math.min(skill.cap ?? (skill.tier === 'rainbow' ? 22 : 18), delta * skill.multiplier))
     const base = deltas[attr]?.value
     if (base !== undefined && base >= value) continue
     const until = skill.minutes ? Math.min(expiresAt, clock + durationSeconds * skill.minutes / 90) : expiresAt
@@ -582,39 +601,36 @@ export function pickAutoShout(params: {
   const scoreDiff = myScore - oppScore
   const { recentScored, recentConceded } = recentGoalContext(log, clock, durationSeconds, team.side)
 
-  // 1. 有人刚吃黄牌且不在冷静状态 → 点名让其冷静下来
-  const booked = team.players.find((p) => p.onPitch && !p.sentOff && p.yellowCards > 0 && p.shoutState?.mood !== 'composed')
-  if (booked && minute >= 25 && scoreDiff >= -1) {
-    return { kind: 'calm_down', targetPlayerId: booked.sourceId }
+  // 1. 下半场领先或至少 2 人吃牌时才处理黄牌冷静，避免平局/落后时为 1 名球员浪费全队 12 分钟 CD
+  const booked = team.players.filter((p) => p.onPitch && !p.sentOff && p.yellowCards > 0 && p.shoutState?.mood !== 'composed')
+  if (booked.length >= 2 && scoreDiff >= 0 && minute >= 30) {
+    return { kind: 'calm_down' }
   }
-  // 2. 落后 2 球以上 → 35 分钟后先斥责/鼓励唤醒
-  if (scoreDiff <= -2 && minute >= 35) {
+  if (booked.length === 1 && scoreDiff >= 1 && minute >= 62 && !recentConceded) {
+    return { kind: 'calm_down', targetPlayerId: booked[0].sourceId }
+  }
+  // 2. 落后 2 球以上 → 22 分钟后斥责或点火唤醒
+  if (scoreDiff <= -2 && minute >= 22) {
     const avgProf = team.players.filter((p) => p.onPitch).reduce((sum, p) => sum + (p.personality?.professionalism ?? 70), 0) / Math.max(1, team.players.filter((p) => p.onPitch).length)
     return { kind: avgProf >= 74 ? 'berate' : 'encourage' }
   }
-  // 3. 刚丢球导致平局或落后 1 球 → 鼓励稳住军心
-  if (recentConceded && scoreDiff <= 0 && scoreDiff >= -1) {
-    return { kind: 'encourage' }
+  // 3. 落后 1 球 → 18 分钟起持续全队鼓励，68 分钟后急攻点火
+  if (scoreDiff === -1) {
+    if (recentConceded || minute < 68) return { kind: 'encourage' }
+    return { kind: booked.length > 0 ? 'demand_more' : 'fire_up' }
   }
-  // 4. 70 分钟后领先 1 球 → 保持专注守胜果
-  if (scoreDiff === 1 && minute >= 70) {
-    return { kind: 'focus' }
+  // 4. 僵局（平局）→ 上半场鼓励稳阵脚，52 分钟后要求更多破冰
+  if (scoreDiff === 0) {
+    return { kind: minute >= 52 ? 'demand_more' : 'encourage' }
   }
-  // 5. 刚进球取得 1 球领先 → 冷静下来防马上回礼
-  if (recentScored && scoreDiff === 1 && minute >= 30) {
-    return { kind: 'calm_down' }
+  // 5. 领先 1 球 → 交替保持专注与表扬/冷静防松懈
+  if (scoreDiff === 1) {
+    if (recentScored || recentConceded) return { kind: 'calm_down' }
+    return { kind: minute >= 55 ? 'focus' : 'praise' }
   }
-  // 6. 落后 1 球且下半场 52 分钟后 → 鼓励/要求更多追分
-  if (scoreDiff === -1 && minute >= 52) {
-    return { kind: minute >= 72 ? 'fire_up' : 'encourage' }
-  }
-  // 7. 僵局超过 58 分钟 → 要求更多打破僵局
-  if (scoreDiff === 0 && minute >= 58) {
-    return { kind: 'demand_more' }
-  }
-  // 8. 65 分钟后领先 2 球以上 → 表扬保持好手感
-  if (scoreDiff >= 2 && minute >= 65) {
-    return { kind: 'praise' }
+  // 6. 领先 2 球及以上 → 表扬保持好手感，75 分钟后专注收官
+  if (scoreDiff >= 2) {
+    return { kind: minute >= 75 ? 'focus' : 'praise' }
   }
   return null
 }

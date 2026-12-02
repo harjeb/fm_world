@@ -2,11 +2,14 @@ import { starTraitOf } from '../data/star-traits.ts'
 import type { ShotScope, TraitCondition } from '../data/star-traits.ts'
 import type { BaseTraitId } from '../types.ts'
 import { skillTierMultiplier } from './team.ts'
+import { recordStyleImprintAction } from '../style-imprint.ts'
 import { recordChance, recordChanceGoal, recordConceded, recordSave, recordShot, recordTackleAttempt } from './performance.ts'
 import { MatchRatings } from './ratings.ts'
 import { reserveStaminaDrainScale } from './tactical-counters.ts'
 import { FREE_KICK_DELIVERY_RANGE, FREE_KICK_SHOT_RANGE, PRESS_LEVEL, SettlementKernel, pickByWeight, totalWeight } from './resolution.ts'
-import type { PassModel, PassType, ShotModel } from './resolution.ts'
+import type { DribbleModel, ImprintPassContext, PassModel, PassType, ShotModel } from './resolution.ts'
+import * as play from './imprint-play.ts'
+import { shortPassAfterReception } from './style-imprint-actions.ts'
 import type {
   GoalDetail,
   FailureReason,
@@ -73,6 +76,10 @@ type ActionChoice = {
   type?: PassType
   targetId?: string
   start?: { x: number; y: number }
+  imprintLocked?: boolean
+  imprintDelivery?: play.Delivery
+  imprintTrace?: play.RunTrace
+  imprintChaser?: string
   point: { x: number; y: number }
   label: string
   estimatedP: number
@@ -778,7 +785,27 @@ export class MatchEngine {
         const target = action.targets?.[player.id]
         if (!target) continue
         const ratio = player.stamina / Math.max(1, player.maxStamina)
-        const profile = this.motionProfileFor(player)
+        let profile = this.motionProfileFor(player)
+        if (player.styleImprint && play.tracksMovement(player.styleImprint.id) && action.kind !== 'setpiece' && action.kind !== 'foul') {
+          const owner = this.carrier() ?? undefined,
+            id = player.styleImprint.id
+          const line = id === 'drop-and-release' ? this.imprintLine(team, opp) : 0
+          const bonus = play.movement(
+            player,
+            player,
+            target,
+            owner,
+            this.imprintTime(),
+            action.kind === 'open' && action.choice?.kind === 'dribble',
+            action.kind === 'open',
+            line,
+            action.chaseId === player.id ? String(action.id) : undefined,
+            id==='blindside-arrival' ? team.players.some(q=>q.onPitch && (q.x-player.x)*dirOf(team.side)>0) : undefined,
+          )
+          if (bonus && (id === 'overlap-outside' || id === 'chase-behind'))
+            profile = { ...profile, acceleration: profile.acceleration + 0.0869 * bonus }
+          // 本连续运动模型带球使用无球速度上限，没有带球损失时不额外提速。
+        }
         const stored = player.motion
         const motion: MotionState = {
           x: player.x,
@@ -837,6 +864,9 @@ export class MatchEngine {
     const launch = sp ? { x: sp.x, y: sp.y } : { x: carrier.x, y: carrier.y }
     let flight: MatchBallFlight | null = null
     if (choice.kind === 'pass') {
+      const outlet = sp ? undefined : this.imprintShortPass(carrier, choice, this.state.clock)
+      if (outlet?.passingBonus) action.halfTurnPassBonus = outlet.passingBonus
+      if (outlet?.oneTouchLink) action.oneTouchLink = true
       let to = { ...choice.point }
       if (choice.type !== 'through' && choice.type !== 'cross') {
         const receiver = this.playerById(choice.targetId ?? null)
@@ -846,6 +876,30 @@ export class MatchEngine {
             x: clamp(receiver.x + (receiver.motion?.vx ?? 0) * rough * 0.6, 2, PITCH_LENGTH - 2),
             y: clamp(receiver.y + (receiver.motion?.vy ?? 0) * rough * 0.6, 2, PITCH_WIDTH - 2),
           }
+        }
+      }
+      const q = this.playerById(choice.targetId)
+      if (!sp && q) {
+        action.delivery = play.delivery(
+          carrier,
+          q,
+          launch,
+          to,
+          choice.type,
+          choice.type !== 'cross' && distance(launch, to) <= 22,
+          (q.motion?.vx ?? 0) * dirOf(q.side) > 0,
+          this.imprintTime(),
+          this.state.ball.imprintWindow,
+        )
+        if (choice.type === 'cross') action.delivery = play.crossRunners(team.players, carrier, launch, action.delivery)
+        if (action.delivery?.runner && q.imprintRun) action.runTrace = { ...q.imprintRun }
+        if (
+          choice.type === 'through' &&
+          opp.players.some((p) => play.active(p, 'chase-behind')) &&
+          (to.x - this.imprintLine(team, opp)) * dirOf(team.side) > 0
+        ) {
+          const chaser = this.kernel.findLineInterceptors(opp, launch, to)[0]?.player
+          if (chaser && play.active(chaser, 'chase-behind')) action.chaseId = chaser.id
         }
       }
       const speed = choice.type === 'cross' ? 19 : distance(launch, to) > 25 ? 19 : 22
@@ -858,6 +912,8 @@ export class MatchEngine {
         penalty: sp?.type === 'penalty',
         freeKick: sp?.type === 'free_kick',
       }
+      action.insideShot = play.insideShot(carrier, launch, this.imprintTime())
+      action.shotWindow = this.state.ball.imprintWindow
       const aim = this.shotAimFor(carrier, opp, opts)
       action.shotTarget = aim.target
       const span = clamp(distance(launch, aim.point) / 30, 0.25, Math.max(0.25, action.resolveAt - this.state.clock))
@@ -918,12 +974,18 @@ export class MatchEngine {
         const opp = this.getOpponent(carrier.side)
         if (choice.kind === 'pass') {
           choice.start = action.flight?.from
-          entry = this.resolvePass(team, opp, carrier, choice, action.resolveAt - action.startedAt)
+          entry = this.resolvePass(team, opp, carrier, choice, {
+            receiveAt: action.resolveAt,
+            passingBonus: action.halfTurnPassBonus,
+            oneTouchLink: action.oneTouchLink,
+            delivery: action.delivery,
+            trace: action.runTrace,
+          })
         } else if (choice.kind === 'dribble') {
           entry = this.resolveDribble(team, opp, carrier, choice, action.resolveAt - action.startedAt)
         } else if (choice.kind === 'shoot') {
           entry = this.resolveShot(carrier, team, opp, {
-            point: { x: carrier.x, y: carrier.y }, header: false, penalty: false, freeKick: false, target: action.shotTarget,
+            point: action.flight?.from ?? { x: carrier.x, y: carrier.y }, header: false, penalty: false, freeKick: false, target: action.shotTarget,
           })
         } else {
           entry = this.resolveClear(team, carrier, choice)
@@ -962,7 +1024,7 @@ export class MatchEngine {
     if (sp.type === 'penalty') {
       return this.resolveShot(taker, team, opp, { point: { x: taker.x, y: taker.y }, header: false, penalty: true, freeKick: false, target: action.shotTarget })
     }
-    return this.resolvePass(team, opp, taker, choice, 0)
+    return this.resolvePass(team, opp, taker, choice)
   }
 
   private recordContinuousFrame(from: MatchPlaybackPose | undefined, action: MatchActionState, goal: boolean): void {
@@ -1165,20 +1227,46 @@ export class MatchEngine {
     this.state.possession = carrier.side
     const decision = this.chooseAction(team, opp, carrier)
     const timing = this.computeTiming(team, opp, carrier, decision.choice)
+    const choice = decision.choice,
+      receiver = this.playerById(choice.targetId)
+    if (choice.kind === 'pass' && receiver) {
+      choice.imprintLocked = true
+      choice.imprintDelivery = play.delivery(
+        carrier,
+        receiver,
+        carrier,
+        choice.point,
+        choice.type,
+        choice.type !== 'cross' && distance(carrier, choice.point) <= 22,
+        (receiver.motion?.vx ?? 0) * dirOf(receiver.side) > 0,
+        this.imprintTime(this.state.clock + timing.prep),
+        this.state.ball.imprintWindow,
+      )
+      if (choice.type === 'cross') choice.imprintDelivery = play.crossRunners(team.players, carrier, carrier, choice.imprintDelivery)
+      if (choice.imprintDelivery?.runner && receiver.imprintRun) choice.imprintTrace = { ...receiver.imprintRun }
+      if (
+        choice.type === 'through' &&
+        opp.players.some((q) => play.active(q, 'chase-behind')) &&
+        (choice.point.x - this.imprintLine(team, opp)) * dirOf(team.side) > 0
+      ) {
+        const q = this.kernel.findLineInterceptors(opp, carrier, choice.point)[0]?.player
+        if (q && play.active(q, 'chase-behind')) choice.imprintChaser = q.id
+      }
+    }
     if (this.legacyRules) {
-      this.moveAll(team, opp, carrier, decision.choice, timing.total)
+      this.moveAll(team, opp, carrier, decision.choice, timing.total,true)
     } else if (decision.choice.kind === 'shoot') {
       // 射门只给防守方准备时间；球飞行时间不能用来先贴住射手。
-      this.moveAll(team, opp, carrier, decision.choice, timing.prep)
+      this.moveAll(team, opp, carrier, decision.choice, timing.prep,true)
     } else if (decision.choice.kind === 'dribble') {
       // 持球者和防守者同时移动，解决“防守者先追静止持球者”的时序优势。
-      this.moveAll(team, opp, carrier, decision.choice, timing.total)
+      this.moveAll(team, opp, carrier, decision.choice, timing.total,true)
     } else {
-      this.moveAll(team, opp, carrier, decision.choice, timing.total)
+      this.moveAll(team, opp, carrier, decision.choice, timing.total,true)
     }
     this.state.ball.justReceived = false
     const foul = this.legacyRules ? null : this.maybeTacticalFoul(opp, carrier)
-    const entry = foul ?? this.resolveChoice(team, opp, carrier, decision.choice, timing.total)
+    const entry = foul ?? this.resolveChoice(team, opp, carrier, decision.choice, timing)
     if (entry?.reason && decision.missed > 0 && (decision.choice.kind === 'pass' || decision.choice.kind === 'dribble')) {
       this.addFailure(carrier, 'unrecognized', `${carrier.name} 没有识别到更向前的线路`)
     }
@@ -1431,7 +1519,7 @@ export class MatchEngine {
     return { prep, execution: execution * pace, total: prep + execution * pace }
   }
 
-  private moveAll(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, requestedTime: number): void {
+  private moveAll(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, requestedTime: number, live=false): void {
     // 终场前最后一步时钟会被截断：跑动时间跟着截断，别让人一步滑出十几米。
     const time = Math.max(0, Math.min(requestedTime, this.atomicPlayEnd() - this.state.clock))
     const attacking = carrier.side
@@ -1450,7 +1538,23 @@ export class MatchEngine {
       if (!target) continue
       const ratio = player.stamina / Math.max(1, player.maxStamina)
       const speed = this.eff(player, 'speed')
-      const accel = this.eff(player, 'acceleration', { wide: wideZone(player) })
+      const id = player.styleImprint?.id
+      const bonus =
+        id && live
+          ? play.movement(
+              player,
+              player,
+              target,
+              carrier,
+              this.imprintTime(),
+              choice.kind === 'dribble',
+              true,
+              id === 'drop-and-release' ? this.imprintLine(team, opp) : 0,
+              choice.imprintChaser === player.id ? String(this.state.step) : undefined,
+              id==='blindside-arrival' ? team.players.some(q=>q.onPitch && (q.x-player.x)*dirOf(team.side)>0):undefined,
+            )
+          : 0
+      const accel = this.eff(player, 'acceleration', { wide: wideZone(player) })+((id==='overlap-outside' || id==='chase-behind')?bonus:0)
       // 和展示层的物理上限对齐（5.4–8.6 m/s）：引擎里一脚长传不该让球员
       // 以 12 m/s 滑过去，否则动画层只能靠瞬移追。速度决定续航，爆发补一点启动。
       let maxSpeed = 5.4 + 3.2 * (speed / 100) + 0.3 * (accel / 100)
@@ -1461,6 +1565,11 @@ export class MatchEngine {
       const dist = Math.hypot(dx, dy)
       const move = Math.min(dist, Math.max(0, moveCap))
       if (move > 0.05) {
+        if (
+          player.styleImprint ||
+          team.players.some((q) => q.styleImprint?.id === 'final-through' || q.styleImprint?.id === 'drop-and-release')
+        )
+          player.motion = { vx: ((dx / dist) * move) / time, vy: ((dy / dist) * move) / time, heading: Math.atan2(dy, dx) }
         player.x = clamp(player.x + (dx / dist) * move, 2, PITCH_LENGTH - 2)
         player.y = clamp(player.y + (dy / dist) * move, 2, PITCH_WIDTH - 2)
         player.stats.distance += move
@@ -1580,7 +1689,13 @@ export class MatchEngine {
         const run = clamp(role.forwardRun + 0.14 * runPreference, 0, 1.3)
         // 前锋更早开始跑：球一过中线就压向对方防线身后，而不是等球到 60% 才动。
         if (run > 0.45 && progress > 0.35) {
-          x = ball.x + dir * (7 + run * 14 + this.eff(player, 'offBall') / 20)
+          const trace = player.imprintRun
+          const offBall =
+            this.eff(player, 'offBall') +
+            (play.active(player, 'blindside-arrival') && trace?.owner === carrier.id && this.imprintTime() - trace.at <= 3
+              ? play.rating(player)
+              : 0)
+          x = ball.x + dir * (7 + run * 14 + offBall / 20)
           if (player.position === 'W') y = anchorY * 0.5 + ball.y * 0.5 + (anchorY - GOAL_Y) * 0.3
           else y = GOAL_Y + (anchorY - GOAL_Y) * 0.35
         }
@@ -1677,9 +1792,13 @@ export class MatchEngine {
     return map
   }
 
-  private resolveChoice(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, time: number): MatchLogEntry | null {
-    if (choice.kind === 'pass') return this.resolvePass(team, opp, carrier, choice, time)
-    if (choice.kind === 'dribble') return this.resolveDribble(team, opp, carrier, choice, time)
+  private resolveChoice(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, timing: { prep: number; total: number }): MatchLogEntry | null {
+    const clock = this.state.clock
+    if (choice.kind === 'pass') return this.resolvePass(team, opp, carrier, choice, {
+      receiveAt: Math.min(clock + timing.total, this.atomicPlayEnd()), delivery:choice.imprintDelivery,trace:choice.imprintTrace,
+      ...this.imprintShortPass(carrier, choice, Math.min(clock + timing.prep, this.atomicPlayEnd())),
+    })
+    if (choice.kind === 'dribble') return this.resolveDribble(team, opp, carrier, choice, timing.total)
     if (choice.kind === 'shoot') return this.resolveShot(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
     return this.resolveClear(team, carrier, choice)
   }
@@ -1692,8 +1811,9 @@ export class MatchEngine {
     from: { x: number; y: number },
     to: { x: number; y: number },
     markSkills: boolean,
+    imprint?: ImprintPassContext,
   ): PassModel {
-    return this.kernel.passModel(carrier, receiver, type, opp, from, to, markSkills)
+    return this.kernel.passModel(carrier, receiver, type, opp, from, to, markSkills, imprint)
   }
 
   private nearestOpponent(opp: MatchTeamState, point: { x: number; y: number }): MatchPlayerState | null {
@@ -1728,14 +1848,49 @@ export class MatchEngine {
     return beyond && (receiver.x - this.state.ball.x) * dir > -0.2
   }
 
-  private resolvePass(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, time: number): MatchLogEntry | null {
+  private imprintTime(clock=this.state.clock){return clock*LOGIC_MATCH_SECONDS/this.durationSeconds}
+  private imprintLine(team:MatchTeamState,opp:MatchTeamState){return opp.players.filter(p=>p.onPitch).map(p=>p.x).sort((a,b)=>(b-a)*dirOf(team.side))[1] ?? goalXOf(team.side)}
+  private imprintShortPass(carrier: MatchPlayerState, choice: ActionChoice, releaseAt: number) {
+    const ball = this.state.ball, reception = ball.halfTurnReception
+    if (choice.type === 'short' && ball.ownerId === carrier.id && reception?.playerId === carrier.id) {
+      return shortPassAfterReception(carrier, reception.receivedAt, releaseAt, this.durationSeconds)
+    }
+    return undefined
+  }
+
+  private resolvePass(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, live?: { receiveAt: number; passingBonus?: number; oneTouchLink?: true; delivery?:play.Delivery; trace?:play.RunTrace }): MatchLogEntry | null {
     delete this.state.recordKeyPass
     const receiver = this.playerById(choice.targetId ?? null)
     if (!receiver || !receiver.onPitch) return this.resolveLooseBall()
-    const from = this.continuous ? (choice.start ?? { x: carrier.x, y: carrier.y }) : { x: carrier.x, y: carrier.y }
+    const from = this.continuous && choice.start ? choice.start : { x: carrier.x, y: carrier.y }
     // v3：球已经按权威轨迹飞到落点；模型必须用真实落点，而不是把球瞬移回接球人脚下。
     const to = this.continuous ? { x: this.state.ball.x, y: this.state.ball.y } : { x: receiver.x, y: receiver.y }
-    const model = this.passModel(carrier, receiver, choice.type, opp, from, to, true)
+    const groundReception = !!live && receiver.side === carrier.side && choice.type !== 'cross' && distance(from,to)<=22
+    const d =
+      live?.delivery ??
+      (!this.continuous && live && !choice.imprintLocked
+        ? play.delivery(
+            carrier,
+            receiver,
+            from,
+            to,
+            choice.type,
+            choice.type !== 'cross',
+            (receiver.motion?.vx ?? 0) * dirOf(receiver.side) > 0,
+            this.imprintTime(),
+            this.state.ball.imprintWindow,
+          )
+        : undefined)
+    const trace = live?.trace ?? receiver.imprintRun
+    const drop = d?.runner === 'drop-and-release' && trace && (trace.x - receiver.x) * dirOf(receiver.side) >= 4
+    const wall =
+      !!live &&
+      play.active(receiver, 'layoff-wall') &&
+      progressOf(receiver.side, receiver.x) >= 2 / 3 &&
+      receiver.motion &&
+      Math.cos(receiver.motion.heading) * dirOf(receiver.side) < 0
+    const bonus = d?.passer ? play.rating(carrier) : 0
+    const model = this.passModel(carrier, receiver, choice.type, opp, from, to, true, { groundReception, passingBonus: bonus || live?.passingBonus, visionBonus:d?.passer==='final-through' && bonus?2:0,touchBonus:(drop||wall) && play.rating(receiver)?2:0 })
     const { p, deviation, intercepted: pIntercept, out: pOut, loose: pLoose } = this.kernel.passOdds(model, choice.type, receiver, to)
     carrier.stats.passes++
     carrier.stats.touches++
@@ -1785,6 +1940,20 @@ export class MatchEngine {
         this.setPendingSetPiece('free_kick', opp.side, receiver.x, receiver.y, '越位')
         return entry
       }
+      // 只有彩色《高球裁决》门将把边路斜吊升格为禁区争顶；其余高球照旧按散球落地处理。
+      const keeper = this.teamGoalkeeper(opp)
+      const diagonal =
+        !!live &&
+        choice.type !== 'cross' &&
+        distance(from, to) > 22 &&
+        play.corridor(from.y) &&
+        Math.abs(to.y - GOAL_Y) < Math.abs(from.y - GOAL_Y) &&
+        inBox(team.side, to) &&
+        keeper &&
+        play.active(keeper, 'claim-cross') &&
+        play.rating(keeper) === 5.5 &&
+        distance(keeper, to) <= 11
+      if (diagonal) return this.resolveAerial(team, opp, to, team.side, false, carrier, { d, receiver, diagonal: true, otherHigh: true })
       if (choice.type === 'cross') {
         const entry = this.log('pass', carrier.side, `${carrier.name} 传中送向禁区，${receiver.name} 争顶。`, {
           playerId: carrier.id,
@@ -1792,7 +1961,7 @@ export class MatchEngine {
           ratings,
           roll,
         })
-        this.resolveAerial(team, opp, { x: goalXOf(carrier.side) - dirOf(carrier.side) * 8, y: GOAL_Y }, carrier.side, true, carrier)
+        this.resolveAerial(team, opp, to, carrier.side, true, carrier, live ? { d, receiver } : undefined)
         return entry
       }
       if (choice.type === 'through') {
@@ -1800,6 +1969,18 @@ export class MatchEngine {
         if (gk && gk.skills.includes('gk_sweeper') && inBox(opp.side, receiver)) {
           this.markSkill(gk, 'gk_sweeper', true, this.eff(gk, 'rushing') > 55)
         }
+      }
+      play.completeDelivery(carrier,receiver,d,receiver)
+      if (play.receiveRun(receiver, carrier, d, receiver, trace) || wall)
+        this.state.ball.imprintWindow = play.windowFor(
+          receiver,
+          wall ? 'layoff-wall' : 'drop-and-release',
+          this.imprintTime(live?.receiveAt),
+        )
+      if (live?.oneTouchLink) recordStyleImprintAction(carrier.stats, 'one-touch-link')
+      if (model.halfTurnReception) recordStyleImprintAction(receiver.stats, 'half-turn')
+      if (live && groundReception && (model.halfTurnReception || (receiver.position !== 'GK' && receiver.styleImprint?.id === 'one-touch-link'))) {
+        this.state.ball.halfTurnReception = { playerId: receiver.id, receivedAt: live.receiveAt }
       }
       return this.log('pass', carrier.side, `${carrier.name} ${choice.type === 'through' ? '直塞' : choice.type === 'long' ? '长传' : '传球'}找到 ${receiver.name}。`, {
         playerId: carrier.id,
@@ -1809,6 +1990,11 @@ export class MatchEngine {
       })
     }
     if (interceptor) {
+      if (
+        (this.state.action?.chaseId ?? choice.imprintChaser) === interceptor.id &&
+        interceptor.imprintRun?.owner === String(this.state.action?.id ?? this.state.step)
+      )
+        play.count(interceptor, 'chase-behind')
       interceptor.stats.interceptions++
       this.statsOf(opp).interceptions++
       this.state.ball = { x: interceptor.x, y: interceptor.y, ownerId: interceptor.id, justReceived: true }
@@ -1848,33 +2034,51 @@ export class MatchEngine {
     })
   }
 
-  private dribbleModel(carrier: MatchPlayerState, defender: MatchPlayerState, markSkills: boolean): { p: number; a: number; d: number } {
+  private dribbleModel(carrier: MatchPlayerState, defender: MatchPlayerState, markSkills: boolean): DribbleModel {
     return this.kernel.dribbleModel(carrier, defender, markSkills)
   }
 
   private resolveDribble(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, time: number): MatchLogEntry | null {
     const defender = this.nearestOpponent(opp, carrier)
+    const preserved = this.state.ball.imprintWindow
+    const outlet =
+      preserved?.owner === carrier.id &&
+      (preserved.id === 'quick-release' || preserved.id === 'drop-and-release' || preserved.id === 'layoff-wall')
+        ? preserved
+        : undefined
     const inTackleRange = defender ? distance(defender, carrier) < 4.2 : false
     if (!defender || !inTackleRange) {
       carrier.stats.touches++
       const moved = this.legacyRules ? this.moveCarrier(carrier, choice.point, time) : choice.start ? distance(choice.start, carrier) : 0
-      this.state.ball = { x: carrier.x, y: carrier.y, ownerId: carrier.id, justReceived: false }
+      this.state.ball = {
+        x: carrier.x,
+        y: carrier.y,
+        ownerId: carrier.id,
+        justReceived: false,
+        ...(outlet ? { imprintWindow: outlet } : {}),
+      }
       return this.log('dribble', carrier.side, `${carrier.name} 带球推进 ${moved.toFixed(1)} 米。`, { playerId: carrier.id, probabilities: { success: 1 } })
     }
     recordTackleAttempt(defender.stats)
     const model = this.dribbleModel(carrier, defender, true)
-    const { tackle: tackleShare, foul: foulP, loose: looseShare } = this.kernel.dribbleOdds(model, defender, opp)
+    const { success, tackle: tackleShare, foul: foulP, loose: looseShare } = this.kernel.dribbleOdds(model, defender, opp)
     const probabilities = {
-      success: round(model.p),
+      success: round(success),
       tackle: round(tackleShare),
       foul: round(foulP),
       loose: round(looseShare),
     }
     const roll = this.resultRng.float()
-    if (roll < model.p) {
+    if (roll < success) {
       carrier.stats.touches++
       const moved = this.legacyRules ? this.moveCarrier(carrier, choice.point, time) : choice.start ? distance(choice.start, carrier) : 0
-      this.state.ball = { x: carrier.x, y: carrier.y, ownerId: carrier.id, justReceived: false }
+      this.state.ball = {
+        x: carrier.x,
+        y: carrier.y,
+        ownerId: carrier.id,
+        justReceived: false,
+        ...(outlet ? { imprintWindow: outlet } : {}),
+      }
       return this.log('dribble', carrier.side, `${carrier.name} 摆脱 ${defender.name}，推进 ${moved.toFixed(1)} 米。`, {
         playerId: carrier.id,
         probabilities,
@@ -1882,7 +2086,8 @@ export class MatchEngine {
         roll,
       })
     }
-    if (roll < model.p + tackleShare) {
+    if (roll < success + tackleShare) {
+      if (model.touchlineLock) recordStyleImprintAction(defender.stats, 'touchline-lock')
       delete this.state.recordKeyPass
       defender.stats.tackles++
       this.statsOf(opp).tackles++
@@ -1899,7 +2104,7 @@ export class MatchEngine {
       this.maybeInjure(carrier)
       return entry
     }
-    if (roll < model.p + tackleShare + foulP) {
+    if (roll < success + tackleShare + foulP) {
       this.statsOf(opp).fouls++
       const penalty = inBox(carrier.side, carrier)
       this.addFailure(carrier, 'position_timing', `${carrier.name} 被 ${defender.name} 犯规`)
@@ -1933,7 +2138,16 @@ export class MatchEngine {
     const ratio = carrier.stamina / Math.max(1, carrier.maxStamina)
     const speed = this.eff(carrier, 'speed')
     const accel = this.eff(carrier, 'acceleration', { wide: wideZone(carrier) })
-    const maxMove = (0.06 * speed + 0.05 * accel + 1.2) * time * (0.75 + 0.25 * ratio)
+    let maxMove = (0.06 * speed + 0.05 * accel + 1.2) * time * (0.75 + 0.25 * ratio)
+    if (
+      play.active(carrier, 'touchline-carry') &&
+      play.corridor(carrier.y) &&
+      play.corridor(point.y) &&
+      (point.x - carrier.x) * dirOf(carrier.side) > 0
+    ) {
+      const unladen = (5.4 + (3.2 * speed) / 100 + (0.3 * accel) / 100) * time * (0.75 + 0.25 * ratio)
+      if (unladen > maxMove) maxMove += unladen * play.carryRecovery(1 - maxMove / unladen, play.rating(carrier))
+    }
     const dx = point.x - carrier.x
     const dy = point.y - carrier.y
     const dist = Math.hypot(dx, dy)
@@ -1951,7 +2165,7 @@ export class MatchEngine {
   private resolveClear(team: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice): MatchLogEntry | null {
     delete this.state.recordKeyPass
     const point = choice.point
-    this.state.ball = { x: point.x, y: point.y, ownerId: null, justReceived: false }
+    this.state.ball = { x: point.x, y: point.y, ownerId: null, justReceived: false, secondContact: true }
     this.state.possession = null
     carrier.stats.touches++
     return this.log('pass', carrier.side, `${carrier.name} 大脚解围，球飞向中场。`, { playerId: carrier.id, probabilities: { success: 0.9, loose: 0.1 } })
@@ -1988,11 +2202,35 @@ export class MatchEngine {
     shooter: MatchPlayerState,
     team: MatchTeamState,
     opp: MatchTeamState,
-    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target'] },
+    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target']; near?:boolean },
   ): MatchLogEntry {
     const origin = { x: opts.point.x, y: opts.point.y }
     const detailRng = derivedRng(this.state.seed, 'shot-detail', this.state.step, this.state.log.length)
-    const { foot, target, technique, model, onTarget, goalGiven, raw } = this.kernel.shotSettlement(shooter, team, opp, { ...opts, point: origin }, detailRng)
+    const {
+      foot,
+      target,
+      technique,
+      model,
+      onTarget,
+      goalGiven,
+      raw,
+      action: shotAction,
+    } = this.kernel.shotSettlement(
+      shooter,
+      team,
+      opp,
+      {
+        ...opts,
+        point: origin,
+        imprint: {
+          now: this.imprintTime(this.state.action?.releaseAt),
+          near: opts.near,
+          inside: this.state.action?.insideShot ?? play.insideShot(shooter, origin, this.imprintTime()),
+          window: this.state.action?.shotWindow ?? this.state.ball.imprintWindow,
+        },
+      },
+      detailRng,
+    )
     const probs = {
       block: round(raw.block),
       off: round(raw.off),
@@ -2007,6 +2245,7 @@ export class MatchEngine {
     shooter.stats.touches++
     this.statsOf(team).shots++
     this.statsOf(team).xg += raw.goal
+    if (roll < raw.goal + raw.save) play.count(shooter, shotAction)
     recordShot(shooter.stats, raw.goal, roll < raw.goal + raw.save)
     const pass = this.state.recordKeyPass
     const creator = pass && !opts.penalty && !opts.freeKick && pass.side === shooter.side && pass.id !== shooter.id
@@ -2051,7 +2290,10 @@ export class MatchEngine {
     if (roll < raw.goal + raw.save) {
       this.statsOf(team).shotsOnTarget++
       const gk = this.teamGoalkeeper(opp)
-      if (gk) recordSave(gk.stats, raw.goal)
+      if (gk) {
+        recordSave(gk.stats, raw.goal)
+        if (model.sealAngleKeeperId === gk.id) recordStyleImprintAction(gk.stats, 'seal-angle')
+      }
       if (gk && opts.penalty) {
         this.state.ball = { x: gk.x, y: gk.y, ownerId: gk.id, justReceived: true }
         this.state.possession = gk.side
@@ -2070,7 +2312,13 @@ export class MatchEngine {
         const catchP = this.kernel.keeperCatchChance(gk, shooter)
         const catchRoll = this.resultRng.float()
         if (catchRoll < catchP) {
-          this.state.ball = { x: gk.x, y: gk.y, ownerId: gk.id, justReceived: true }
+          this.state.ball = {
+            x: gk.x,
+            y: gk.y,
+            ownerId: gk.id,
+            justReceived: true,
+            imprintWindow: !opts.freeKick ? play.windowFor(gk, 'quick-release', this.imprintTime()) : undefined,
+          }
           this.state.possession = gk.side
           this.addFailure(shooter, 'execution', `${shooter.name} 的射门被 ${gk.name} 扑住`)
           return this.log('save', gk.side, `${gk.name} 把 ${shooter.name} 的射门稳稳抱住。`, {
@@ -2098,6 +2346,7 @@ export class MatchEngine {
           })
         }
         this.state.ball = { x: clamp(gk.x + dirOf(gk.side) * 2, 1, PITCH_LENGTH - 1), y: gk.y, ownerId: null, justReceived: false }
+        this.state.ball.rebound = { shooter: shooter.id, side: shooter.side, at: this.imprintTime() }
         this.state.possession = null
         this.addFailure(shooter, 'execution', `${shooter.name} 的射门被 ${gk.name} 扑出`)
         return this.log('save', gk.side, `${gk.name} 扑出 ${shooter.name} 的射门，但没有抱稳，禁区内争抢。`, {
@@ -2112,6 +2361,8 @@ export class MatchEngine {
       }
     }
     if (roll < raw.goal + raw.save + raw.block) {
+      const wall = this.playerById(model.wallId)
+      if (wall) play.count(wall, 'box-wall')
       const nearGoal = distance(shooter, { x: goalXOf(shooter.side), y: GOAL_Y }) < 18
       if (nearGoal) {
         this.awardCorner(shooter.side, shooter.x, shooter.y)
@@ -2131,6 +2382,8 @@ export class MatchEngine {
         ownerId: null,
         justReceived: false,
       }
+      this.state.ball.secondContact = true
+      this.state.ball.rebound = { shooter: shooter.id, side: shooter.side, at: this.imprintTime() }
       this.state.possession = null
       this.addFailure(shooter, 'position_timing', `${shooter.name} 的射门被防守者封堵`)
       return this.log('block', opp.side, `${shooter.name} 的射门被封堵，球落在禁区外。`, {
@@ -2162,10 +2415,11 @@ export class MatchEngine {
     return this.kernel.teamGoalkeeper(team)
   }
 
-  private resolveAerial(team: MatchTeamState, opp: MatchTeamState, point: { x: number; y: number }, attackingSide: MatchSide, headerShot: boolean, creator?: MatchPlayerState): MatchLogEntry | null {
+  private resolveAerial(team: MatchTeamState, opp: MatchTeamState, point: { x: number; y: number }, attackingSide: MatchSide, headerShot: boolean, creator?: MatchPlayerState, live?: { d?: play.Delivery; receiver: MatchPlayerState; diagonal?: boolean; otherHigh?: boolean }): MatchLogEntry | null {
     const attacking = this.getTeam(attackingSide)
     const defending = this.getOpponent(attackingSide)
-    const contestants = this.kernel.aerialContestants(attacking, defending, point, attackingSide, () => this.resultRng.float())
+    const contestants = this.kernel.aerialContestants(attacking, defending, point, attackingSide, () => this.resultRng.float(), null,
+      live ? { cross: !live.otherHigh, diagonal: !!live.diagonal, otherHigh: !!live.otherHigh } : undefined)
     if (contestants.length === 0) {
       delete this.state.recordKeyPass
       this.state.ball = { x: point.x, y: point.y, ownerId: null, justReceived: false }
@@ -2176,6 +2430,19 @@ export class MatchEngine {
     const winner = pickByWeight(contestants, roll)
     const probabilities: Record<string, number> = {}
     for (const item of contestants.slice(0, 4)) probabilities[item.player.name] = round(item.weight / total)
+    if (live && winner.side !== attackingSide) {
+      const id = play.aerialRoute(winner.player, point, !live.otherHigh, !!live.diagonal, !!live.otherHigh)
+      // 《高球清场》本人赢下禁区第一点才改为头球解围；无烙印的防守者照旧把球顶出危险区或控下。
+      if (id === 'clear-the-air' && winner.player.position !== 'GK' && play.ownBox(winner.player, point)) {
+        this.state.ball = { x: ownGoalXOf(winner.side) + dirOf(winner.side) * 23, y: point.y, ownerId: null, justReceived: false, secondContact: true }
+        this.state.possession = null
+        delete this.state.recordKeyPass
+        play.count(winner.player, id)
+        return this.log('contest', winner.side, `${winner.player.name} 把高球顶出禁区。`, { playerId: winner.player.id })
+      }
+      if (id === 'claim-cross') play.count(winner.player, id)
+    }
+    if(live && creator && winner.player===live.receiver) play.completeDelivery(creator,winner.player,live.d,winner.player)
     if (winner.player.position === 'GK' || winner.side !== attackingSide) {
       delete this.state.recordKeyPass
       this.state.ball = { x: winner.player.x, y: winner.player.y, ownerId: winner.player.id, justReceived: true }
@@ -2195,7 +2462,13 @@ export class MatchEngine {
         probabilities,
         roll: round(roll / total),
       })
-      return this.resolveShot(winner.player, attacking, defending, { point: winner.player, header: true, penalty: false, freeKick: false })
+      return this.resolveShot(winner.player, attacking, defending, {
+        point: winner.player,
+        header: true,
+        penalty: false,
+        freeKick: false,
+        near: play.nearPost(winner.player, live?.d, winner.player),
+      })
     }
     this.state.ball = { x: winner.player.x, y: winner.player.y, ownerId: winner.player.id, justReceived: true }
     this.state.possession = attackingSide
@@ -2259,22 +2532,40 @@ export class MatchEngine {
     const time = Math.max(0.2, Math.min(clamp(closest.dist / pace, 1, 3.2), this.atomicPlayEnd() - this.state.clock))
     for (const { player } of chasers) this.moveRunnerToward(player, ball.x, ball.y, time)
     this.advancePlayerMinutes(this.advanceClock(time))
-    const winner = chasers
-      .map(({ player }) => ({ player, dist: distance(player, ball) }))
-      .filter(({ player, dist }) => dist <= this.reachOf(player))
-      .sort((a, b) => a.dist - b.dist)[0]
+    const reached=chasers.map(({player})=>({player,dist:distance(player,ball)})).filter(({player,dist})=>dist<=this.reachOf(player))
+    const contested=ball.secondContact && reached.some(c=>c.player.side==='home') && reached.some(c=>c.player.side==='away')
+    // Atomic saves arbitrate by arrival distance. Apply only the anticipation component of reach.
+    const arrival=(c:typeof reached[number])=>c.dist-(contested && play.active(c.player,'second-contact')?play.rating(c.player)*0.035:0)
+    const winner=reached.sort((a,b)=>arrival(a)-arrival(b))[0]
     if (!winner) {
       const names = chasers.slice(0, 2).map(({ player }) => player.name).join('、')
       return this.log('contest', 'none', `球落在无人区，${names} 正在追。`, {})
     }
-    this.state.ball = { x: winner.player.x, y: winner.player.y, ownerId: winner.player.id, justReceived: true }
+    if (
+      ball.secondContact &&
+      chasers.some((c) => c.player.side !== winner.player.side && distance(c.player, ball) <= this.reachOf(c.player))
+    )
+      play.count(winner.player, 'second-contact')
+    this.state.ball = {
+      x: winner.player.x,
+      y: winner.player.y,
+      ownerId: winner.player.id,
+      justReceived: true,
+      imprintWindow:
+        ball.rebound && ball.rebound.side === winner.player.side && ball.rebound.shooter !== winner.player.id
+          ? play.windowFor(winner.player, 'box-rebound', ball.rebound.at)
+          : undefined,
+    }
     this.state.possession = winner.player.side
     return this.log('contest', winner.player.side, `${winner.player.name} 抢在对手之前拿到落点。`, { playerId: winner.player.id })
   }
 
   private resolveLooseBall(): MatchLogEntry {
     const ball = this.state.ball
-    const candidates = this.kernel.looseBallContestants(this.state.teams, ball, () => this.resultRng.float())
+    const contested =
+      ball.secondContact &&
+      this.state.teams.every((t) => t.players.some((p) => p.onPitch && distance(p, ball) <= this.kernel.reachOf(p)))
+    const candidates = this.kernel.looseBallContestants(this.state.teams, ball, () => this.resultRng.float(),contested)
     if (candidates.length === 0) {
       let nearest: MatchPlayerState | null = null
       let best = Infinity
@@ -2300,6 +2591,9 @@ export class MatchEngine {
     for (const item of candidates.slice(0, 4)) probabilities[item.player.name] = round(item.weight / total)
     this.state.ball = { x: winner.player.x, y: winner.player.y, ownerId: winner.player.id, justReceived: true }
     this.state.possession = winner.player.side
+    if (ball.secondContact && candidates.some((c) => c.player.side !== winner.player.side)) play.count(winner.player, 'second-contact')
+    if (ball.rebound?.side === winner.player.side && ball.rebound.shooter !== winner.player.id)
+      this.state.ball.imprintWindow = play.windowFor(winner.player, 'box-rebound', ball.rebound.at)
     const entry = this.log('contest', winner.player.side, `${winner.player.name} 在二点球争夺中把球控制下来。`, {
       playerId: winner.player.id,
       probabilities,
@@ -2339,7 +2633,7 @@ export class MatchEngine {
         estimatedTime: 4,
       }
       this.moveAll(team, opp, taker, choice, time)
-      entry = this.resolvePass(team, opp, taker, choice, time)
+      entry = this.resolvePass(team, opp, taker, choice)
     } else if (sp.type === 'throw_in') {
       const taker = this.pickTaker(team, 'pass', sp.x, sp.y)
       if (taker) {
@@ -2350,7 +2644,7 @@ export class MatchEngine {
         if (target) {
           const choice: ActionChoice = { kind: 'pass', type: 'short', targetId: target.id, point: target, label: '界外球', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: 2 }
           this.moveAll(team, opp, taker, choice, time)
-          entry = this.resolvePass(team, opp, taker, choice, 2)
+          entry = this.resolvePass(team, opp, taker, choice)
         }
       }
       time = this.legacyRules ? 8 : 5
@@ -2365,7 +2659,7 @@ export class MatchEngine {
           const type = opp.tactics.press === 'high' ? 'long' : 'short'
           const choice: ActionChoice = { kind: 'pass', type, targetId: target.id, point: target, label: '球门球', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: type === 'short' ? 4 : 6 }
           this.moveAll(team, opp, gk, choice, time)
-          entry = this.resolvePass(team, opp, gk, choice, 2)
+          entry = this.resolvePass(team, opp, gk, choice)
         }
       }
       time = this.legacyRules ? 10 : 6
@@ -2405,7 +2699,7 @@ export class MatchEngine {
           if (target) {
             const choice: ActionChoice = { kind: 'pass', type: 'short', targetId: target.id, point: target, label: '任意球', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: 2 }
             this.moveAll(team, opp, taker, choice, time)
-            entry = this.resolvePass(team, opp, taker, choice, 2)
+            entry = this.resolvePass(team, opp, taker, choice)
           }
         }
       }
@@ -3016,7 +3310,10 @@ export class MatchEngine {
     }
     const outgoing: MatchPlayerState = { ...out, onPitch: false, cameOff: true, stats: { ...out.stats, staminaLeft: Math.round((out.stamina / out.maxStamina) * 100) } }
     team.players[outIndex] = incoming
-    if (this.state.ball.ownerId === out.id) this.state.ball.ownerId = incoming.id
+    if (this.state.ball.ownerId === out.id) {
+      this.state.ball.ownerId = incoming.id
+      delete this.state.ball.halfTurnReception
+    }
     team.bench = team.bench.filter((player) => player.id !== inId)
     team.bench.push(outgoing)
     team.subsUsed++

@@ -46,6 +46,10 @@ import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee,
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
+import { awardStyleImprintXp, selectStyleImprint } from '../src/game/style-imprint.ts'
+import { activeClassicFixtures, applyClassicCupAction, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, classicEntryOf, classicTableOf, createClassicCup, projectClassicCup } from '../src/game/events/classic-cup.ts'
+import { classicJobId, refreshClassicCup } from './classic-cup-scheduler.ts'
+import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, awardRoundIncome, awardSeasonPrize, economyOf, matchPerformanceOf, payWageBill, upgradeFacility, type FacilityId } from '../src/game/economy.ts'
@@ -359,6 +363,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     world: loadedWorld?.world as WorldState,
     teams: loadedWorld?.teams,
     cupOpening: loadedWorld?.cupOpening,
+    classicCup: loadedWorld?.classicCup,
     freeStars: loadedWorld?.freeStars ?? [],
     reserveStars: loadedWorld?.reserveStars ?? [],
     auctions: loadedWorld?.auctions ?? [],
@@ -1296,7 +1301,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 用开赛锁定时的教练账号确认归属，不能由后来接管同一俱乐部的账号冒领历史轨迹。
       const coached = input.home.coachId === account.id ? input.home : input.away.coachId === account.id ? input.away : undefined
       if (!coached || input.id !== summary.id || result.id !== summary.id || result.record.id !== summary.id) return undefined
-      return recordForClub(input, result, coached.team.id)
+      const record = recordForClub(input, result, coached.team.id)
+      if (summary.styleImprintGains) record.styleImprintGains = summary.styleImprintGains
+      return record
     } catch { return undefined }
   }
 
@@ -1415,10 +1422,29 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     newsCheckedVersion = sharedWorldVersion
     return published
   }
+  function classicCupForSeason() {
+    const world = sharedWorld.world
+    if (world.seasonIndex < CLASSIC_CUP_MIN_SEASON) return undefined
+    if (sharedWorld.classicCup?.seasonIndex !== world.seasonIndex) {
+      sharedWorld.classicCup = createClassicCup({ index: world.seasonIndex, startedAt: world.seasonStartedAt }, sharedWorld.seed)
+    }
+    return sharedWorld.classicCup
+  }
+
+  function persistClassicCup(): void {
+    persistWorld({ world: false, teams: false, matchBook: false, incremental: true, parts: ['meta'], immediate: true })
+  }
+
+  function refreshClassicActivity(): boolean {
+    const cup = classicCupForSeason()
+    return !!cup && refreshClassicCup(cup, matchQueue, now(), persistClassicCup)
+  }
+
   function advanceSharedWorld(): boolean {
     const changed = matchScheduler.refresh(now())
+    const activityChanged = refreshClassicActivity()
     advanceSharedAIClubs()
-    return updateRoundNews() || changed
+    return updateRoundNews() || changed || activityChanged
   }
 
   /**
@@ -1585,6 +1611,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return fixtures.some(fixture => !fixture.played && fixture.kickoffAt > at && fixture.kickoffAt - at <= 30 * 60_000 && (fixture.homeId === clubId || fixture.awayId === clubId))
   }
 
+  /** A route used by a locked, not-yet-published match cannot be reset before XP settles. */
+  function styleImprintLocked(account: Account, at: number): boolean {
+    if (officialLineupLocked(account, at)) return true
+    const clubId = ownedClubId(account)
+    if (!clubId) return false
+    const division = sharedWorld.world.divisions.find(item => item.divisionId === account.game.season.divisionId)
+    const pending = (fixture: { played: boolean; homeId: string; awayId: string }, kickoffAt: number) =>
+      !fixture.played && kickoffAt <= at && (fixture.homeId === clubId || fixture.awayId === clubId)
+    return !!division?.fixtures.some(fixture => pending(fixture, fixture.kickoffAt ?? seasonRoundKickoff(division, fixture.round)))
+      || (sharedWorld.world.seasonCups?.cups ?? []).some(cup => cup.rounds.some(round => round.fixtures.some(fixture => pending(fixture, fixture.kickoffAt))))
+  }
+
   function inheritedMatchIds(game: GameState, clubId: string): string[] {
     return game.season.fixtures.filter((fixture) => fixture.isPlayer && fixture.played).map((fixture) => fixture.matchId ?? matchJobId(game.season.index, game.season.divisionId!, {
       round: fixture.round, homeId: fixture.homeId === 'player' ? clubId : fixture.homeId, awayId: fixture.awayId === 'player' ? clubId : fixture.awayId,
@@ -1619,9 +1657,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (input.kickoffAt + LEAGUE_REALTIME_MS > t) continue
         const coached = input.kickoffAt > account.createdAt
         coachedMatch ||= coached
-        if (coached && !game.matchHistory.some((record) => record.id === matchId)) game.matchHistory.unshift(recordForClub(input, result, clubId))
         if (coached) {
-          recordYouthMatch(game, recordForClub(input, result, clubId))
+          const ownHome = input.home.team.id === clubId
+          const record = recordForClub(input, result, clubId)
+          if ((ownHome ? input.home : input.away).coachId === account.id) {
+            const gains = awardStyleImprintXp(game.roster, record, ownHome ? 'home' : 'away')
+            if (gains.length) record.styleImprintGains = gains
+          }
+          recordYouthMatch(game, record)
           // 真人执教球队独立判定：双方场上球员都可能掉书，已收集（同档或更高档）的不再掉。
           const drops = awardLeagueBookDrops(game, {
             players: [...input.home.team.players, ...input.away.team.players],
@@ -1629,8 +1672,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             seed: input.seed,
             label: `${matchId}|${clubId}`,
           })
-          const record = game.matchHistory.find((item) => item.id === matchId)
-          if (record) record.bookDrops = drops
+          const existing = game.matchHistory.find(item => item.id === matchId)
+          if (existing) {
+            existing.bookDrops = drops
+            if (record.styleImprintGains) existing.styleImprintGains = record.styleImprintGains
+          } else {
+            record.bookDrops = drops
+            game.matchHistory.unshift(record)
+          }
         }
         const economy = economyOf(game)
         if (coached && due.round > economy.lastIncomeRound) {
@@ -1653,8 +1702,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const locked = input.home.team.id === clubId ? input.home : input.away
       if (locked.coachId === account.id) {
         const record = recordForClub(input, result, clubId)
+        if (!applied.has(fixture.matchId)) {
+          const gains = awardStyleImprintXp(game.roster, record, locked === input.home ? 'home' : 'away')
+          if (gains.length) record.styleImprintGains = gains
+        }
         recordYouthMatch(game, record)
-        if (!game.challengeHistory.some(item => item.id === fixture.matchId)) { game.challengeHistory.unshift(record); changed = true }
+        const existing = game.challengeHistory.find(item => item.id === fixture.matchId)
+        if (!existing) { game.challengeHistory.unshift(record); changed = true }
+        else if (record.styleImprintGains) existing.styleImprintGains = record.styleImprintGains
         if (paysSeasonCupAppearanceGold(fixture) && awardSeasonCupMatch(game, cup.id, fixture.matchId)) { changed = true; rewardChanged = true }
         if (cup.id !== 'promotion' && cup.championId === clubId && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === clubId) {
           ensurePve(game)
@@ -1975,7 +2030,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const visible = Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]]))
     // ca 是现在装备的那张卡；baseCa 是没练过的原始属性，两者之差就是卡带来的提升。
     const baseCa = baseAttrs ? displayCA(caOf(baseAttrs, positions.GK > 0)) : undefined
-    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: player.positionProfile?.primary, attrs: visible, traitId, skills, skillTiers, ca: publicPlayerCA(player), baseCa, youthOrigin: player.youthOrigin }
+    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: player.positionProfile?.primary, attrs: visible, traitId, skills, skillTiers, ca: publicPlayerCA(player), baseCa, youthOrigin: player.youthOrigin, styleImprint: player.styleImprint }
   }
   // 清理旧版新账号准备期并补齐真实在线时间戳。
   for (const account of db.accounts) {
@@ -2942,6 +2997,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   function liveMatchFor(account: Account): ActiveMatchSave | undefined {
+    const activity = classicLiveMatchFor(account, now())
+    if (activity) return activity
     if (!inLiveWindow(now())) return undefined
     const clubId = ownedClubId(account)
     const game = account.game
@@ -3001,6 +3058,53 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return undefined
   }
 
+  function classicLiveMatchFor(account: Account, at: number): ActiveMatchSave | undefined {
+    const cup = sharedWorld.classicCup
+    if (!cup || cup.seasonIndex !== account.game.season.index || !cup.kickoffs.some(t => at >= t && at < t + CUP_LIVE_WINDOW_MS)) return
+    const entry = classicEntryOf(cup, account.id)
+    const table = entry && classicTableOf(cup, entry.id)
+    if (!entry || !table) return
+    const fixture = activeClassicFixtures(table).find(f => !f.score && (f.homeId === entry.id || f.awayId === entry.id))
+    if (!fixture) return
+    const id = classicJobId(cup, fixture), startedAt = cup.kickoffs[fixture.round - 1]
+    if (at < startedAt || !matchQueue.ready(id) || at >= (matchQueue.entries.get(id)?.publishAt ?? startedAt + LEAGUE_REALTIME_MS) + LIVE_GRACE_MS) return
+    const { input, state } = liveStateOf(id)
+    const home = input.home.coachId === account.id
+    const mine = home ? input.home : input.away, opp = home ? input.away : input.home
+    if (!state || mine.coachId !== account.id) return
+    const trace = liveTraceHeaderOf(id)
+    return {
+      context: { isLeague: false, mode: 'cup', cupId: CLASSIC_CUP_ID, cupFixtureId: fixture.id, round: fixture.round, opponentId: opp.team.id, opponentName: opp.team.name, seed: input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
+      engineState: state, lineup: structuredClone(mine.team.lineup), instructions: [], startedAt, coachPausesLeft: 0,
+      preplayed: true, liveJobId: id,
+      ...(fixture.round >= 4 ? { extendedLive: true as const } : {}),
+      ...(trace ? { liveTraceRev: trace.header.rev } : {}),
+    }
+  }
+
+  function syncClassicCupRecords(account: Account): boolean {
+    const cup = sharedWorld.classicCup
+    if (!cup || cup.seasonIndex !== account.game.season.index) return false
+    const entry = classicEntryOf(cup, account.id)
+    const table = entry && classicTableOf(cup, entry.id)
+    if (!entry || !table) return false
+    const existing = new Set(account.game.challengeHistory.map(r => r.id))
+    let changed = false
+    if (entry.finish && !account.game.classicCupFinishes?.[cup.seasonIndex]) {
+      (account.game.classicCupFinishes ??= {})[cup.seasonIndex] = { finish: entry.finish, recordedAt: now() }
+      changed = true
+    }
+    for (const fixture of table.fixtures) {
+      const id = fixture.matchId
+      if (!id || (fixture.homeId !== entry.id && fixture.awayId !== entry.id) || existing.has(id) || matchQueue.entries.get(id)?.status !== 'published') continue
+      const { input, result } = matchQueue.read(id)
+      if (input.home.coachId !== account.id && input.away.coachId !== account.id) continue
+      account.game.challengeHistory.unshift(recordForClub(input, result, entry.id))
+      changed = true
+    }
+    return changed
+  }
+
   /**
    * 联机 10 分钟正式赛（联赛/赛季杯）直播临场喊话（方向 2）：
    * 校验时间窗、85 分钟截止、冷却与目标球员后，把带逻辑时钟戳的喊话写入 MatchJob 并触发后台 worker
@@ -3014,7 +3118,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   ): { ok: true; scheduled: true; shout: ScheduledMatchShout; liveShouts: ScheduledMatchShout[] } | { ok: false; error: string } {
     if (!isShoutKind(kind)) return { ok: false, error: '无效的喊话类型' }
     const live = liveMatchFor(account)
-    if (!live || !live.liveJobId) return { ok: false, error: '当前没有正在直播的正式比赛' }
+    if (!live || !live.liveJobId || live.context.cupId === CLASSIC_CUP_ID) return { ok: false, error: '当前没有支持喊话的正式比赛' }
     const jobId = live.liveJobId
     const input = matchQueue.readInput(jobId)
     const t = now()
@@ -3152,7 +3256,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const liveAnnounced = new Set<string>()
   function announceLiveMatches(): void {
     const t = now()
-    if (!inLiveWindow(t)) {
+    if (!inLiveWindow(t) && !sharedWorld.classicCup?.kickoffs.some(at => t >= at && t < at + CUP_LIVE_WINDOW_MS)) {
       if (memoryMonitor.isUnderPressure()) {
         if (liveStates.size > 0) liveStates.clear()
         if (liveTraceHeaders.size > 0) liveTraceHeaders.clear()
@@ -3378,6 +3482,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const sharedFixturesChanged = pullSharedFixtures(account)
       const sharedWorldChanged = pullSharedWorld(account)
       const publishedMatches = syncPublishedMatches(account)
+      const classicChanged = syncClassicCupRecords(account)
       const seasonShopAwarded = account.game.season.finished && account.game.economy?.prizeSeason === account.game.season.index
         ? awardSeasonShopPoints(account.game) > 0
         : false
@@ -3409,6 +3514,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || traitsUpgraded
         || attrsUpgraded
         || publishedMatches.changed
+        || classicChanged
         || (hadMissingEnergyAt && energySettled)
         || absorbInto(account)
       const ephemeralChanged = sharedTeamsChanged || sharedFixturesChanged || sharedWorldChanged || rested || energySettled
@@ -3649,6 +3755,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 即使强制请求换季，也不能绕过任务队列临时生成未结算的比分。
     if (!old.divisions.every((division) => division.fixtures.every((fixture) => fixture.played))) return { ok: false, error: '全服本赛季仍有比赛未完成' }
     if (old.seasonCups?.cups.some(cup => !cup.championId)) return { ok: false, error: '全服赛季杯赛仍有比赛未完成' }
+    const classic = sharedWorld.classicCup
+    if (classic?.seasonIndex === old.seasonIndex && classic.tables?.some(table => !table.championId)) return { ok: false, error: '经典国家队杯仍有比赛未完成' }
     const managed = db.accounts.flatMap((account) => {
       const clubId = ownedClubId(account)
       return clubId && account.game.world?.clubs.some((club) => club.id === 'player' && club.squadKey === clubId) ? [{ account, clubId }] : []
@@ -3660,7 +3768,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (account.game.season.index !== old.seasonIndex) continue
         pullSharedFixtures(account)
         const settled = syncPublishedMatches(account)
-        if (settled.changed) persistAccount(account)
+        const classicSettled = syncClassicCupRecords(account)
+        if (settled.changed || classicSettled) persistAccount(account)
       }
       // 换季前先同步全部无主 AI 现役真实球星到 old.clubs[].starPlayerIds，确保当季购入的球星在换季滚动中完整留存。
       reconcileWorldStars({
@@ -4786,14 +4895,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const id = url.searchParams.get('id') ?? ''
       const clubId = ownedClubId(account)
       const record = /^q-[a-f0-9]{64}$/.test(id) ? [...account.game.matchHistory, ...account.game.challengeHistory].find((item) => item.id === id) : undefined
-      if (!clubId || !record?.hasReplay || !matchQueue.ready(id)) return json(res, 404, { error: '没有这场比赛的 2D 回放' })
+      if (!record?.hasReplay || !matchQueue.ready(id)) return json(res, 404, { error: '没有这场比赛的 2D 回放' })
       const { input, state } = liveStateOf(id)
-      if (!state) return json(res, 404, { error: '没有这场比赛的 2D 回放' })
+      if (!state || (input.classicFixtureId ? (input.home.coachId !== account.id && input.away.coachId !== account.id) : !clubId)) return json(res, 404, { error: '没有这场比赛的 2D 回放' })
       const traceInfo = liveTraceHeaderOf(id)
       await sendJson(200, {
         id,
         engineState: state,
-        homeAway: input.home.team.id === clubId ? 'home' : 'away',
+        homeAway: (input.classicFixtureId ? input.home.coachId === account.id : input.home.team.id === clubId) ? 'home' : 'away',
         durationSeconds: record.durationSeconds ?? LOGIC_MATCH_SECONDS,
         ...(record.playbackSeconds !== undefined ? { playbackSeconds: record.playbackSeconds } : {}),
         ...(traceInfo ? { liveTraceRev: traceInfo.header.rev } : {}),
@@ -4980,6 +5089,34 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/club/style-imprint' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      const baseRevision = body.baseRevision
+      if (typeof baseRevision !== 'number' || !Number.isSafeInteger(baseRevision) || baseRevision > account.revision || baseRevision < (account.lastUserRevision ?? account.revision)) {
+        await sendJson(409, { error: '阵容或风格烙印已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const game = { ...account.game, roster: account.game.roster.map(player => ({ ...player })) }
+      const outcome = selectStyleImprint(game, body.playerId, body.id, styleImprintLocked(account, now()))
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      if (outcome.changed) {
+        account.game = game
+        accountSync.delete(account)
+        account.revision++
+        account.lastUserRevision = account.revision
+        account.updatedAt = now()
+        pendingAccountCommits.set(account.id, Symbol('style-imprint-commit'))
+        persistAccount(account)
+        if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存尚未确认，请刷新检查，勿重复操作' })
+        publishClub(account)
+        broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      }
+      await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
     if (url.pathname === '/api/club/shirt-numbers' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
@@ -5030,6 +5167,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       publishClub(account)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
+    if (url.pathname === '/api/season-events/classic') {
+      const cup = classicCupForSeason()
+      if (!cup || account.game.season.index !== cup.seasonIndex) return json(res, 409, { error: '本赛季未开放经典国家队杯' })
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req)
+        if (cup.seasonIndex !== sharedWorld.world.seasonIndex) return json(res, 409, { error: '活动赛季已变更，请刷新' })
+        const outcome = applyClassicCupAction(cup, account.id, body, now())
+        if (!outcome.ok) return json(res, 400, { error: outcome.error })
+        persistClassicCup()
+      } else if (req.method !== 'GET') return json(res, 405, { error: '不支持此操作' })
+      advanceAccount(account)
+      await sendJson(200, { cup: projectClassicCup(cup, account.id, now()), serverTime: now() }, true)
       return
     }
 
@@ -5352,10 +5504,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       preservePositionProfiles(account.game, body.game)
       const youthError = preserveYouthState(account.game, body.game, now())
       if (youthError) { await sendJson(400, { error: youthError, revision: account.revision, game: publicGame(account) }, true); return }
+      const imprintsRestored = preserveStyleImprints(account.game, body.game, market.pool)
       const shirtNumbersRestored = preserveShirtNumbers(account.game.roster, body.game.roster)
       if (account.game.shared) {
         body.game.reserveStars = account.game.reserveStars
-        if (body.game.aiTeams.length === 0) body.game.aiTeams = account.game.aiTeams
+        body.game.aiTeams = account.game.aiTeams
       }
       // The private ledger lives in game_json so it is committed atomically with the
       // balance. Never trust a ledger supplied by the client.
@@ -5371,6 +5524,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.shop = structuredClone(account.game.shop)
       body.game.achievements = structuredClone(account.game.achievements)
       body.game.board = structuredClone(account.game.board)
+      delete body.game.classicCup
+      delete body.game.classicCupReplays
+      body.game.classicCupFinishes = account.game.classicCupFinishes
       // Preserve authoritative seasonEvents, while allowing a server-started live 2D draft match to settle its fixture score
       if (
         account.game.activeMatch?.context.cupId === 'season-event-draft' &&
@@ -5429,7 +5585,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (same && previous.legendCoachClubId) session.legendCoachClubId = previous.legendCoachClubId
         else delete session.legendCoachClubId
       }
-      if (body.game.activeMatch?.preplayed && !account.game.activeMatch) delete body.game.activeMatch
+      if (body.game.activeMatch?.context.cupId === CLASSIC_CUP_ID || (body.game.activeMatch?.preplayed && !account.game.activeMatch)) delete body.game.activeMatch
       const peakError = validatePeakSave(account.game, body.game)
       if (peakError) { await sendJson(409, { error: peakError, revision: account.revision, game: publicGame(account) }, true); return }
       const legendError = validateLegendSave(account.game, body.game)
@@ -5643,7 +5799,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ok: true,
         revision: account.revision,
         updatedAt: account.updatedAt,
-        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ? { resync: true } : {}),
+        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored || imprintsRestored ? { resync: true } : {}),
       })
       return
     }
@@ -5860,8 +6016,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     await matchQueue.pump(now())
     if (closed) return
     const published = matchScheduler.refresh(now())
+    const classicPublished = refreshClassicActivity()
     // 空闲或仅在提前计算时，不必每秒复制所有账号的整份存档。
-    if (updateRoundNews() || changed || published) {
+    if (updateRoundNews() || changed || published || classicPublished) {
       withDeferredWorldPersist(() => {
         for (const account of db.accounts) advanceAccount(account, true)
       })

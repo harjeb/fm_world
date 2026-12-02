@@ -27,6 +27,8 @@ import type {
   TraitId,
 } from '../types.ts'
 
+import type { StyleImprint } from '../style-imprint.ts'
+
 export type MatchSide = 'home' | 'away'
 
 export type PlayerMotionState = {
@@ -35,7 +37,9 @@ export type PlayerMotionState = {
   heading: number
 }
 
+import type { PlayWindow, RunTrace, Delivery } from './imprint-play.ts'
 export type MatchPlayerState = {
+  imprintRun?: RunTrace
   id: string
   sourceId: string
   personId?: string
@@ -54,6 +58,7 @@ export type MatchPlayerState = {
   traitId: TraitId
   /** 已装备角色卡携带的培养路线球风烙印（不占技能槽）。 */
   routeId?: RouteId
+  styleImprint?: StyleImprint
   foot: 'L' | 'R' | 'B'
   height: number
   role: RoleId
@@ -153,10 +158,15 @@ export type MatchTeamState = {
 export type PitchPoint = { x: number; y: number }
 
 export type BallState = {
+  imprintWindow?: PlayWindow
+  secondContact?: true
+  rebound?: { shooter: string; side: MatchSide; at: number }
   x: number
   y: number
   ownerId: string | null
   justReceived: boolean
+  /** 该次活球地滚球接球窗口，绑定此球权序列与接应者本人。 */
+  halfTurnReception?: { playerId: string; receivedAt: number }
 }
 
 /** 单步结束后的视觉轨迹；不影响球权/结算，旧存档可缺省。 */
@@ -241,6 +251,14 @@ export type MatchActionState = {
   receiverId?: string
   /** 出脚时已算好的射门目标（与 resolveShot 的 detailRng 对齐）。 */
   shotTarget?: GoalDetail['target']
+  /** 接球者首脚出球时锁定的烙印词条，不用到球时刻回推。 */
+  delivery?: Delivery
+  runTrace?: RunTrace
+  chaseId?: string
+  insideShot?: boolean
+  shotWindow?: PlayWindow
+  halfTurnPassBonus?: number
+  oneTouchLink?: true
   /** 选择时的评估摘要，用于赛后失败归因；不影响判定。 */
   decision?: { recognized: number; missed: number; chosenQ: number; bestQ: number }
   /** 出脚前已经知道的结果（点球大战等）；普通动作在 resolveAt 才 roll。 */

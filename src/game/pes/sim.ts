@@ -18,6 +18,7 @@
  *
  * 本阶段**不接结算内核**：传球、射门、抢断的成败仍由 pes2d 自己的几何与概率决定（自由运行）。阶段 3 才把接触点交给 resolution.ts。
  */
+import * as imprint from '../match/imprint-play.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
 import { MatchMetrics } from './metrics.ts'
@@ -375,6 +376,9 @@ export class PesMatch {
       || shapeBall.possession !== this.possessionTeam())) this.clearInstructionShape()
     for (const t of this.teams) for (const p of t.players) this.move(p, dt)
     this.tryTackles()
+    if (this.ball.imprintWindow && this.contact?.gamePlayer?.(this.ball.owner)?.id !== this.ball.imprintWindow.owner)
+      delete this.ball.imprintWindow
+    if (this.ball.halfTurnReception && this.ball.owner !== this.ball.halfTurnReception.pid) delete this.ball.halfTurnReception
     this.resolvePossession()
     this.updateOpenPlay(dt)
     this.updateTransitions()
@@ -587,9 +591,18 @@ export class PesMatch {
     t.offPlayers.push(out)
     this.players.push(inc)
     const b = this.ball
-    if (b.owner === out.pid) b.owner = inc.pid
+    if (b.owner === out.pid) {
+      b.owner = inc.pid
+      delete b.halfTurnReception
+    }
+    if (b.meta?.from === out.pid && b.meta.touchlineLock) delete b.meta.touchlineLock
     // Live responsibilities follow the replacement; historical touches and event actors do not.
-    if (b.meta?.intended === out.pid) b.meta.intended = inc.pid
+    if (b.meta?.intended === out.pid) {
+      b.meta.intended = inc.pid
+      delete b.meta.oneTouchLink
+      delete b.meta.delivery
+      delete b.meta.runTrace
+    }
     if (b.meta?.icpt === out.pid) b.meta.icpt = inc.pid
     if (b.meta?.blocker === out.pid) b.meta.blocker = inc.pid
     if (this.restart && this.restart.taker === out.pid) this.restart.taker = inc.pid
@@ -672,6 +685,7 @@ export class PesMatch {
     this.setPiece = null
     const b = this.ball
     b.owner = -1
+    delete b.imprintWindow
     b.frozen = true
     b.x = 0
     b.y = 0
@@ -679,6 +693,8 @@ export class PesMatch {
     b.vx = b.vy = b.vz = 0
     b.meta = null
     b.looseT = 0
+    delete b.halfTurnReception
+    delete b.restartStart
 
     for (const t of this.teams) {
       for (const p of t.players) {
@@ -776,6 +792,7 @@ export class PesMatch {
           return
         }
         b.owner = taker.pid
+        if (this.contact?.tracksStyleImprintReceptions) b.restartStart = true
         b.frozen = false
         b.lastTouch = taker.pid
         taker.noClaim = 0
@@ -925,6 +942,7 @@ export class PesMatch {
     this.phase = 'restart'
     const b = this.ball
     b.frozen = true
+    delete b.imprintWindow
     b.owner = -1
     b.x = pos.x
     b.y = pos.y
@@ -932,6 +950,8 @@ export class PesMatch {
     b.vx = b.vy = b.vz = 0
     b.meta = null
     b.looseT = 0
+    delete b.halfTurnReception
+    delete b.restartStart
 
     const cands = team.players.filter((p) => p.role !== 'GK')
     let taker: PesPlayer | undefined
@@ -1406,10 +1426,15 @@ export class PesMatch {
 
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
-    const verdict = this.contact!.pass(this, p, mate, spot, 'cross', setPiece)
+    const verdict = this.contact!.pass(this, p, mate, spot, 'cross', setPiece,false)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
-    this.launchCross(p, aim, mate.pid, verdict.result, true, verdict.interceptor, setPiece)
+    this.launchCross(p, aim, mate.pid, verdict.result, true, verdict.interceptor, setPiece || !!this.ball.restartStart)
+    delete this.ball.restartStart
+    if (this.ball.meta && verdict.delivery) {
+      this.ball.meta.delivery = verdict.delivery
+      this.ball.meta.runTrace = verdict.runTrace
+    }
     if (verdict.result === 'ok') this.sendRunners(p, spot, 3)
     this.event('pass', p.ti, [p.pid, mate.pid], undefined, {
       kind: 'cross', result: verdict.result, p: Math.round(verdict.p * 1000) / 1000, ...(verdict.interceptor >= 0 ? { icpt: verdict.interceptor } : {}), ...(setPiece ? { setPiece: true } : {}),
@@ -1456,6 +1481,18 @@ export class PesMatch {
   }
 
   /* ---- 高球落点争顶 ---- */
+  private inImprintBox(p: PesPlayer, at: Vec2): boolean {
+    const depth = (this.spec.HL + at.x * this.teams[p.ti].dir) * 100 / this.spec.L
+    return depth >= 0 && depth <= 16 && Math.abs(at.y) * 64 / this.spec.W <= 14
+  }
+  private diagonalKeeper(p: PesPlayer | undefined, at: Vec2): boolean {
+    const player = p && this.contact?.gamePlayer?.(p.pid)
+    return !!p && !!player && imprint.active(player, 'claim-cross') && imprint.rating(player) === 5.5 && this.inImprintBox(p, at)
+  }
+  private headerClearer(p: PesPlayer, at: Vec2): boolean {
+    const player = this.contact?.gamePlayer?.(p.pid)
+    return !!player && imprint.active(player, 'clear-the-air') && this.inImprintBox(p, at)
+  }
   private aerialDuel(): boolean {
     const b = this.ball
     const mt = b.meta!
@@ -1475,12 +1512,36 @@ export class PesMatch {
       }
     }
     if (!att.length && !def.length) return false
+    // 非传中的高球只有在「高球清场」/彩色「高球裁决」的球员够得着落点时才升格为争顶；
+    // 无烙印比赛保持原样：长传落地按散球处理。
+    if (!mt.cross && !def.some((p) => (mt.diagonal && this.diagonalKeeper(p, land)) || this.headerClearer(p, land))) return false
     const winner = this.contact!.aerial(this, att, def, land, attTi)
     if (winner < 0) return false
     const q = this.players[winner]
+    if (mt.type === 'pass' && mt.intended === q.pid && mt.offside) {
+      this.teams[q.ti].stats.offsides++
+      this.event('offside', q.ti, [q.pid])
+      this.setRestart('fk', { ...q.pos }, this.teams[1 - q.ti])
+      return true
+    }
     this.event('aerial', q.ti, [q.pid], undefined, { attacking: q.ti === attTi })
     const t = this.teams[q.ti]
     // 攻方在禁区附近赢得高球：直接头球攻门
+    if (!mt.setPiece && q.ti === attTi && mt.intended === q.pid) this.contact?.imprintClaim?.(this, q, mt, false)
+    if (!mt.setPiece && q.ti !== attTi) {
+      const mp = this.contact?.gamePlayer?.(q.pid)
+      const inBox = this.inImprintBox(q, land)
+      if (mp && inBox && (mt.cross || mt.diagonal || mt.defensiveHigh || this.headerClearer(q, land))) {
+        if (q.slot === 0 && (mt.cross || (mt.diagonal && this.diagonalKeeper(q, land)))) imprint.count(mp, 'claim-cross')
+        // 《高球清场》本人赢下禁区第一点时头球解围；其他防守者照旧控球或直接顶出危险区。
+        if (q.slot !== 0 && imprint.active(mp, 'clear-the-air')) {
+          this.execClear(q)
+          b.z = 1.6
+          if (b.meta) b.meta.clearHeader = q.pid
+          return true
+        }
+      }
+    }
     if (q.ti === attTi && q.slot !== 0 && dist(q.pos, this.oppGoalOf(t)) * (100 / this.spec.L) <= 24) {
       q.noClaim = 0
       b.owner = -1
@@ -2336,7 +2397,19 @@ export class PesMatch {
     let kind: PassKind = 'short'
     if (this.contact) {
       kind = target ? 'through' : this.passKind(p, mate)
-      verdict = this.contact.pass(this, p, mate, { x: tx, y: ty }, kind, false)
+      // Determine the height of the successful trajectory before rating a ground pass.
+      // stagePassAim leaves successful kicks alone; the later rotation preserves distance.
+      const dx = tx - p.pos.x,
+        dy = ty - p.pos.y,
+        span = Math.hypot(dx, dy),
+        a = ang * 0.25
+      const intended = { x: p.pos.x + dx * Math.cos(a) - dy * Math.sin(a), y: p.pos.y + dx * Math.sin(a) + dy * Math.cos(a) }
+      const ground =
+        !!target ||
+        (span <= 32 * K &&
+          (span <= 17 * K || this.laneClearance(p.pos, mate.pos, this.other(t).players) >= 1.6) &&
+          (!this.v2 || span <= 5.5 || this.laneClearance(p.pos, intended, this.other(t).players) >= 1.85))
+      verdict = this.contact.pass(this, p, mate, { x: tx, y: ty }, kind, false,ground)
       ang *= 0.25
       const aim = this.stagePassAim(p, tx, ty, verdict)
       tx = aim.x
@@ -2367,6 +2440,9 @@ export class PesMatch {
     }
 
     const b = this.ball
+    const restartPass = b.restartStart || isThrowIn
+    delete b.restartStart
+    delete b.halfTurnReception
     b.owner = -1
     b.x = p.pos.x + u.x * 0.55
     b.y = p.pos.y + u.y * 0.55
@@ -2381,6 +2457,12 @@ export class PesMatch {
       let offside = this.v2 && isThrowIn ? false : (target ? spaceOffside : this.rules.offside && this.isOffside(t, mate))
       if (offside && this.contact!.beatsOffside(this, mate)) offside = false
       b.meta = { type: 'pass', from: p.pid, intended: mate.pid, offside, result: verdict.result, loft,
+        ...(restartPass && this.contact?.tracksStyleImprintReceptions ? { setPiece: true } : {}),
+        ...(!restartPass && verdict.delivery ? {delivery:verdict.delivery,runTrace:verdict.runTrace}:{}),
+        ...(!restartPass && verdict.chaseKey ? {chaseKey:verdict.chaseKey}:{}),
+        ...(!restartPass && loft && this.teams[1-p.ti].players.some(q => this.headerClearer(q, {x:tx,y:ty}))?{defensiveHigh:true}:{}),
+        ...(!restartPass && loft && Math.abs(p.pos.y)>=this.spec.W/4 && Math.abs(ty)<Math.abs(p.pos.y) && this.diagonalKeeper(this.keeperOf(this.teams[1-p.ti])??undefined,{x:tx,y:ty})?{diagonal:true}:{}),
+        ...(!restartPass && verdict.oneTouchLink ? { oneTouchLink: true } : {}),
         ...(target ? { plannedTarget: { ...target }, flightKind: 'space' as const } : {}) }
       if (verdict.interceptor >= 0) b.meta.icpt = verdict.interceptor
       this.event('pass', p.ti, [p.pid, mate.pid], undefined, {
@@ -2432,7 +2514,8 @@ export class PesMatch {
         b.vx = toBlk.x * 22
         b.vy = toBlk.y * 22
         b.vz = 0.6
-        b.meta = { type: 'blocked', from: p.pid, result: 'block', blocker: v.blocker, deflected: false }
+        b.meta = { type: 'blocked', from: p.pid, rebound: { shooter: p.pid, at: this.time * 900 / (2 * P.HALF) }, result: 'block', blocker: v.blocker, deflected: false,
+          ...(typeof v.meta.wallPid === 'number' ? { wallPid: v.meta.wallPid } : {}) }
         b.lastTouch = v.blocker
         b.looseT = 0
         p.noClaim = 0.5
@@ -2449,7 +2532,11 @@ export class PesMatch {
       b.vx = uu.x * 14
       b.vy = uu.y * 14
       b.vz = 2.5
-      b.meta = { type: 'blocked', from: p.pid, result: 'block' }
+      b.meta = { type: 'blocked', from: p.pid, rebound: { shooter: p.pid, at: this.time * 900 / (2 * P.HALF) }, result: 'block' }
+      if (typeof v.meta.wallPid === 'number') {
+        const wall = this.contact?.gamePlayer?.(v.meta.wallPid)
+        if (wall) imprint.count(wall, 'box-wall')
+      }
       b.lastTouch = v.blocker >= 0 ? v.blocker : p.pid
       b.looseT = 0
       p.noClaim = 0.5
@@ -2509,7 +2596,16 @@ export class PesMatch {
     b.vx = flight.vx
     b.vy = flight.vy
     b.vz = clamp(flight.vz, req.header ? -9 : 0, 12)
-    b.meta = { type: 'shot', from: p.pid, xg: v.xg, result: v.result, hold: v.hold, header: req.header }
+    b.meta = {
+      type: 'shot',
+      from: p.pid,
+      xg: v.xg,
+      result: v.result,
+      hold: v.hold,
+      header: req.header,
+      ...(req.freeKick || req.penalty ? { setPiece: true } : {}),
+      ...(typeof v.meta.sealAnglePid === 'number' ? { sealAnglePid: v.meta.sealAnglePid } : {}),
+    }
     b.lastTouch = p.pid
     b.looseT = 0
   }
@@ -2596,7 +2692,9 @@ export class PesMatch {
     b.vy = u.y * 21
     b.vz = 9.0
     b.spin = 0
-    b.meta = { type: 'clear', from: p.pid }
+    const high = !b.restartStart && this.teams[1 - p.ti].players.some((q) => this.headerClearer(q, { x: tx, y: ty }))
+    b.meta = { type: 'clear', from: p.pid, ...(high ? { defensiveHigh: true } : {}), ...(b.restartStart ? { setPiece: true } : {}) }
+    delete b.restartStart
     b.lastTouch = p.pid
     b.looseT = 0
     p.noClaim = 0.45
@@ -2604,6 +2702,10 @@ export class PesMatch {
   }
 
   private execCarry(p: PesPlayer): void {
+    if (this.ball.imprintWindow?.id === 'box-rebound' || this.ball.imprintWindow?.id === 'near-post-run')
+      delete this.ball.imprintWindow
+    delete this.ball.halfTurnReception
+    delete this.ball.restartStart
     const P = this.spec
     const t = this.teams[p.ti]
     const g = this.oppGoalOf(t)
@@ -2766,11 +2868,24 @@ export class PesMatch {
     b.x += b.vx * dt
     b.y += b.vy * dt
 
+    if (b.meta?.clearHeader !== undefined) {
+      const q = this.players[b.meta.clearHeader],
+        mp = this.contact?.gamePlayer?.(q.pid)
+      if (!this.inImprintBox(q, b)) {
+        if (mp && Math.abs(b.x) <= this.spec.HL && Math.abs(b.y) <= this.spec.HW) imprint.count(mp, 'clear-the-air')
+        delete b.meta.clearHeader
+      }
+    }
     // simV2：射门封堵飞到后卫身体附近再反弹，形成真实撞身折射
     if (this.v2 && b.meta?.type === 'blocked' && !b.meta.deflected && b.meta.blocker !== undefined && b.meta.blocker >= 0) {
       const blocker = this.players[b.meta.blocker]
       if (!blocker || dist(b, blocker.pos) <= 1.05 || b.looseT >= 0.35) {
         b.meta.deflected = true
+        if (b.meta.wallPid !== undefined) {
+          const wall = this.contact?.gamePlayer?.(b.meta.wallPid)
+          if (wall) imprint.count(wall, 'box-wall')
+          delete b.meta.wallPid
+        }
         const defDir = blocker ? this.teams[blocker.ti].dir : -Math.sign(b.vx || 1)
         const side = this.rng.float() < 0.5 ? -1 : 1
         const reb = norm(defDir * (0.45 + 0.55 * this.rng.float()), side * (0.55 + 0.65 * this.rng.float()))
@@ -2785,7 +2900,18 @@ export class PesMatch {
   private resolvePossession(): void {
     const b = this.ball
     // 传中 / 角球 / 任意球传中的高球落下来：先争顶
-    if (this.contact && b.owner < 0 && !b.frozen && b.meta && b.meta.cross && !b.meta.aerialDone && b.vz < 0 && b.z < 2.3 && this.aerialDuel()) return
+    if (
+      this.contact &&
+      b.owner < 0 &&
+      !b.frozen &&
+      b.meta &&
+      (b.meta.cross || b.meta.diagonal || b.meta.defensiveHigh) &&
+      !b.meta.aerialDone &&
+      b.vz < 0 &&
+      b.z < 2.3 &&
+      this.aerialDuel()
+    )
+      return
     if (b.owner >= 0 || b.frozen || b.z > 1.9) return
 
     const sp = len(b.vx, b.vy)
@@ -2816,6 +2942,10 @@ export class PesMatch {
         let reach = 0.78 + p.ab.control * 0.45 + (sp < 6 ? 0.35 : 0)
         if (b.meta && b.meta.intended === p.pid) reach += 0.35 // 接球人更容易拿到
         if (forced(p)) reach += 0.5
+        // 单次接球加成最多只增加几厘米；离落点较远时不计算压力。
+        if (mt?.type === 'pass' && this.contact?.tracksStyleImprintReceptions && d > reach && d <= reach + 0.03) {
+          reach += this.contact.styleImprintReceiveReach?.(this, p, mt) ?? 0
+        }
         if (d > reach) continue
         if (sp > 6 && !forced(p)) {
           let ok = p.ab.control * 0.55 + 0.45 - sp / 55
@@ -2861,6 +2991,18 @@ export class PesMatch {
       return
     }
 
+    if (mt && Math.abs(b.x) < this.spec.HL && Math.abs(b.y) < this.spec.HW) {
+      if (mt.clearHeader !== undefined && best.pid !== mt.clearHeader && best.ti === this.players[mt.clearHeader].ti) {
+        const q = this.contact?.gamePlayer?.(mt.clearHeader)
+        if (q) imprint.count(q, 'clear-the-air')
+      }
+      this.contact?.imprintClaim?.(
+        this,
+        best,
+        mt,
+        claimants.some((q) => q.ti !== best!.ti),
+      )
+    }
     let receivedTeammatePassFrom = -1
     if (b.meta && b.meta.type === 'pass' && b.meta.from >= 0 && this.players[b.meta.from].ti === best.ti && b.meta.from !== best.pid) {
       this.teams[best.ti].stats.passesOk++
@@ -2878,6 +3020,12 @@ export class PesMatch {
       }
       // 球权落到新球员时，防守方立即重新评估盯人配对
       delete this.other(this.teams[best.ti]).markEvalAt
+    }
+    delete b.halfTurnReception
+    delete b.restartStart
+    if (mt && Math.abs(b.x) <= this.spec.HL - 0.05 && Math.abs(b.y) <= this.spec.HW - 0.05
+      && this.contact?.onStyleImprintBallClaim?.(this, best, mt)) {
+      b.halfTurnReception = { pid: best.pid, receivedAt: this.time }
     }
     b.owner = best.pid
     const bestTeam = this.teams[best.ti]
@@ -2913,6 +3061,9 @@ export class PesMatch {
     const slowActive = this.v2 && p.slowUntil !== undefined && this.time < p.slowUntil
     const pDrib = p.ab.dribbling ?? p.ab.control
     const pStr = p.ab.strength ?? 0.65
+    const bonus = this.contact?.tracksStyleImprintReceptions ? (this.contact.imprintMove?.(this, p) ?? 0) : 0,
+      id = bonus ? this.contact?.gamePlayer?.(p.pid)?.styleImprint?.id : undefined
+    const unladen = want
     if (this.ball.owner === p.pid) {
       if (this.v2) {
         // simV2：盘带直接提升带球速度与灵活度，力量决定贴身对抗下的抗减速护球能力；
@@ -2920,6 +3071,7 @@ export class PesMatch {
         want *= isBreakaway
           ? (0.78 + 0.04 * p.ab.control + 0.04 * pDrib + 0.07 * p.ab.pace + 0.05 * p.ab.accel)
           : (0.72 + 0.06 * p.ab.control + 0.14 * pDrib)
+        if (id === 'touchline-carry' && unladen > 0) want += unladen * imprint.carryRecovery(1 - want / unladen, bonus)
         let close = 0
         for (const o of this.other(t).players) {
           const rx = o.pos.x - p.pos.x
@@ -2936,7 +3088,8 @@ export class PesMatch {
         want *= clamp(1 - 0.20 * close, 0.5, 1)
       } else {
         // 带球本身就慢，且被贴身时更慢
-        want *= 0.78 + 0.14 * p.ab.control
+        const factor = 0.78 + 0.14 * p.ab.control
+        want *= factor + (id==='touchline-carry'?imprint.carryRecovery(1-factor,bonus):0)
         let close = 0
         for (const o of this.other(t).players) {
           const dd = dist(o.pos, p.pos)
@@ -2977,7 +3130,18 @@ export class PesMatch {
     const accMul = gkDiving
       ? 2.2
       : (this.v2 && (isBreakaway || burstActive) ? (1 + 0.35 * p.ab.accel) * carryTurnMul : carryTurnMul)
-    const acc = this.maxAccel(p) * accMul * dt
+    const acc = (this.maxAccel(p) + ((id==='overlap-outside' || id==='chase-behind')?bonus*(this.v2?0.056:0.045):0)) * accMul * dt
+    if (id === 'blindside-arrival') {
+      // Read the run bonus as more precise steering toward the chosen lane, not extra speed.
+      const damping = Math.min(1, dt * (p.ab.positioning + bonus / 100))
+      dvx += (dvx - p.vel.x) * damping
+      dvy += (dvy - p.vel.y) * damping
+      const desired = Math.hypot(dvx, dvy)
+      if (desired > want && desired > 0) {
+        dvx *= want / desired
+        dvy *= want / desired
+      }
+    }
     p.vel.x += clamp(dvx - p.vel.x, -acc, acc)
     p.vel.y += clamp(dvy - p.vel.y, -acc, acc)
 
@@ -3105,7 +3269,7 @@ export class PesMatch {
       b.vx = u.x * (3.5 + this.rng.float() * 4.5)
       b.vy = u.y * (3.5 + this.rng.float() * 4.5)
       b.vz = 0
-      b.meta = { type: 'loose', from: def.pid }
+      b.meta = { type: 'loose', from: def.pid, ...(v.touchlineLock ? { touchlineLock: true } : {}) }
       b.lastTouch = def.pid
       b.looseT = 0
       att.stun = 0.30
@@ -3306,7 +3470,7 @@ export class PesMatch {
         b.vx = away.x * 9
         b.vy = away.y * 9
         b.vz = 3
-        b.meta = { type: 'save', from: gk.pid }
+        b.meta = { type: 'save', from: gk.pid, rebound:{shooter:shooter.pid,at:this.time*900/(2*P.HALF)} }
       }
       return
     }

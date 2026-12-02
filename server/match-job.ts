@@ -4,6 +4,7 @@ import { MatchEngine } from '../src/game/match/engine.ts'
 import { PesEngine, type GameEngine } from '../src/game/pes/engine.ts'
 import type { MatchState } from '../src/game/match/types.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
+import { sanitizeAutoSubPlan } from '../src/game/match/management.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
 import { facilityLevel } from '../src/game/economy.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS, matchPlaybackRealSeconds } from '../src/game/match/time.ts'
@@ -11,6 +12,7 @@ import { matchConditionLoss } from '../src/game/condition.ts'
 import { effectiveMatchConditionFactor } from '../src/game/pes/tactical-plan.ts'
 import { recordPesTrace } from '../src/game/pes/trace.ts'
 import type { SeasonCupId, SeasonCupStage } from '../src/game/season-cups.ts'
+import { CLASSIC_CUP_ID } from '../src/game/events/classic-cup.ts'
 import { packMatchTrace, traceRevOf } from './match-trace-store.ts'
 
 export type MatchBook = {
@@ -59,6 +61,7 @@ export type MatchJob = {
     extraTimeVersion?: 1
     aggregateOffset?: { home: number; away: number }
   }
+  classicFixtureId?: string
   kickoffAt: number
   lockedAt: number
   seed: number
@@ -117,11 +120,14 @@ export function computeMatchJobWithTrace(
       tacticsStage: locked.tacticsStage,
       injured,
       aiCoach: !!(locked.ai || locked.aiTakeover),
-      preserveLineupTactics: !!locked.aiTakeover,
+      preserveLineupTactics: !!locked.aiTakeover || !!job.classicFixtureId,
       legendCoaches: job.legendCoachVersion === 1,
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
-    if (locked.autoSubs) team.autoSubs = structuredClone(locked.autoSubs)
+    if (locked.autoSubs) team.autoSubs = job.classicFixtureId
+      ? sanitizeAutoSubPlan(squad.players, { ...squad.lineup,
+          starters: team.starters.map(({ player, role, slotId }) => ({ playerId: player.id, role, slotId })), bench: team.bench.map(p => p.id) }, locked.autoSubs)
+      : structuredClone(locked.autoSubs)
     return team
   }
   // 至少一方有教练：开球后要把整场当直播放给教练看，必须用和画面同一个的 PES 引擎。
@@ -129,12 +135,12 @@ export function computeMatchJobWithTrace(
   const live = !job.home.ai || !job.away.ai
   const isSeasonCup = job.competition?.kind === 'seasonCup'
   // 小组赛和两回合首回合允许平局（无点球）；单场淘汰赛和两回合次回合按总比分决胜（总分平点球）。
-  const knockout = isSeasonCup && job.competition?.stage !== 'group' && job.competition?.leg !== 1
+  const knockout = job.classicFixtureId ? job.round >= 4 : isSeasonCup && job.competition?.stage !== 'group' && job.competition?.leg !== 1
   const shootoutOffset = knockout ? job.competition?.aggregateOffset : undefined
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
-  const extraTimeVersion = knockout ? job.competition?.extraTimeVersion : undefined
-  const engine: GameEngine = live
+  const extraTimeVersion = knockout ? (job.classicFixtureId ? 1 : job.competition?.extraTimeVersion) : undefined
+  const engine: GameEngine = (live || job.classicFixtureId)
     ? new PesEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
     : new MatchEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
@@ -159,7 +165,9 @@ export function computeMatchJobWithTrace(
     ? packMatchTrace({ ...recorded.header, log: structuredClone(state.log) }, recorded.rawChunks)
     : undefined
   const record = createMatchRecord({ season: { index: job.season }, lineup: job.home.team.lineup }, state, {
-    isLeague: !isSeasonCup, ...(job.competition ? { mode: 'cup' as const, cupId: `season-${job.competition.cupId}`, cupFixtureId: job.competition.fixtureId } : {}),
+    isLeague: !isSeasonCup && !job.classicFixtureId,
+    ...(job.classicFixtureId ? { mode: 'cup' as const, cupId: CLASSIC_CUP_ID, cupFixtureId: job.classicFixtureId }
+      : job.competition ? { mode: 'cup' as const, cupId: `season-${job.competition.cupId}`, cupFixtureId: job.competition.fixtureId } : {}),
     ...(shootoutOffset ? { shootoutOffset } : {}),
     round: job.round, opponentId: job.away.team.id, opponentName: job.away.team.name,
     seed: job.seed, homeAway: 'home', durationSeconds: LOGIC_MATCH_SECONDS,
@@ -191,8 +199,11 @@ export function computeMatchJob(job: MatchJob): MatchJobResult {
 export function recordForClub(job: MatchJob, result: MatchJobResult, clubId: string): MatchRecord {
   const record = structuredClone(result.record)
   const home = clubId === job.home.team.id
-  record.homeId = home ? 'player' : job.home.team.id
-  record.awayId = home ? job.away.team.id : 'player'
+  if (job.classicFixtureId) record.classicCupSide = home ? 'home' : 'away'
+  else {
+    record.homeId = home ? 'player' : job.home.team.id
+    record.awayId = home ? job.away.team.id : 'player'
+  }
   record.opponentId = home ? job.away.team.id : job.home.team.id
   record.lineup = structuredClone(home ? job.home.team.lineup : job.away.team.lineup)
   if (result.initialState) record.hasReplay = true

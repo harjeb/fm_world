@@ -38,6 +38,7 @@ export function matchSeasonCupId(record: Pick<MatchRecord, 'isLeague' | 'mode' |
 
 export function matchModeLabel(record: Pick<MatchRecord, 'isLeague' | 'round' | 'mode' | 'stage' | 'cupId'>): string {
   if (record.isLeague) return `联赛第 ${record.round} 轮`
+  if (record.cupId === 'season-event-classic-national') return '经典国家队杯'
   const cupId = matchSeasonCupId(record)
   return cupId ? SEASON_CUP_NAMES[cupId] : pveModeLabel(record.mode, record.stage)
 }

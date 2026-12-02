@@ -44,8 +44,8 @@ export type AssistantDiagnosis = {
   cta?: AssistantDiagnosisCta
 }
 
-function playerSideOf(record: Pick<MatchRecord, 'homeId' | 'awayId'>): 'home' | 'away' {
-  return record.awayId === PLAYER_TEAM_ID ? 'away' : 'home'
+function playerSideOf(record: Pick<MatchRecord, 'homeId' | 'awayId' | 'classicCupSide'>): 'home' | 'away' {
+  return record.classicCupSide ?? (record.awayId === PLAYER_TEAM_ID ? 'away' : 'home')
 }
 
 function minuteTextOf(clock: number, durationSeconds: number): { minute: number; label: string } {

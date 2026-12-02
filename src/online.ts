@@ -47,7 +47,7 @@ export const onlineState: {
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
-export type WorldPublicPlayer = Pick<Player, 'youthOrigin' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number }
+export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number }
 export type AITransferOffer = {
   teamId: string
   teamName: string
@@ -1412,12 +1412,29 @@ export function loadCupSeasonOnline(season: number): Promise<void> {
   return pending
 }
 
+export async function selectStyleImprintOnline(playerId: string, id: import('./game/style-imprint.ts').StyleImprintId): Promise<GameState> {
+  return protectedGameAction('/api/club/style-imprint', () => ({ playerId, id, baseRevision: onlineState.revision }))
+}
+
 export async function setShirtNumbersOnline(numbers: import('./game/shirt-numbers.ts').ShirtNumberChange[]): Promise<GameState> {
   return protectedGameAction('/api/club/shirt-numbers', () => ({ numbers, baseRevision: onlineState.revision }))
 }
 
 export async function youthActionOnline(body: import('./game/youth-actions.ts').YouthAction): Promise<GameState> {
   return protectedGameAction('/api/youth/action', () => ({ ...body, baseRevision: onlineState.revision }))
+}
+
+export async function refreshMatchSnapshotOnline(): Promise<void> {
+  await flushOnlineNow()
+  triggerResyncFromServer()
+  await resyncPending
+}
+
+export async function classicCupOnline(action?: import('./game/events/classic-cup.ts').ClassicCupAction): Promise<import('./game/events/classic-cup.ts').ClassicCupView> {
+  const data = await requestJson<{ cup: import('./game/events/classic-cup.ts').ClassicCupView; serverTime: number }>('/api/season-events/classic',
+    action ? { method: 'POST', body: JSON.stringify(action) } : { cache: 'no-store' })
+  syncServerClock(data.serverTime)
+  return data.cup
 }
 
 export async function seasonEventActionOnline(

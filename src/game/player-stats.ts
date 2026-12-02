@@ -145,7 +145,7 @@ function finish(totals: StatTotals, rate: RateAcc): StatTotals {
 
 /** 是否为正式赛事（联赛或正式赛季杯赛），排除挑战页里的友谊赛、传奇挑战、巅峰之路与 PvE 杯赛挑战。 */
 export function isOfficialPlayerStatRecord(record: Pick<MatchRecord, 'isLeague' | 'mode' | 'cupId'>): boolean {
-  return record.isLeague || (record.mode === 'cup' && Boolean(record.cupId?.startsWith('season-')))
+  return record.isLeague || (record.mode === 'cup' && Boolean(record.cupId?.startsWith('season-') && record.cupId !== 'season-event-classic-national'))
 }
 
 /** 这条战报里这名球员的数据。playerId 用存档里的球员 ID。 */

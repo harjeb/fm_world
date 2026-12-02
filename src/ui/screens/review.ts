@@ -8,6 +8,7 @@ import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extrac
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { RATING_STOPS, bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, heatLegend, icon, matchPositionBadge, matchRatingBadge, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
+import { isStyleImprintMatch, STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP, styleImprintRoute, styleImprintTier } from '../../game/style-imprint.ts'
 import { clockText, esc, matchModeLabel, matchSeasonCupId, seasonCupRoundLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { game, replay, resetReplay, ui } from '../state.ts'
@@ -173,6 +174,19 @@ function renderGoals(record: MatchRecord): string {
     : '<p class="muted pad">暂无记录。</p>', { flush: true, aside: '<span class="muted small">落点为进攻视角 · 可逐球 3D 重演</span>' })
 }
 
+function renderStyleImprintGains(record: MatchRecord): string {
+  const gains = record.styleImprintGains
+  if (!gains?.length || !isStyleImprintMatch(record)) return ''
+  const rows = gains.map(gain => {
+    const tier = styleImprintTier(gain.after)
+    const promoted = tier !== styleImprintTier(gain.before)
+    const target = tier === 'learning' ? STYLE_IMPRINT_GOLD_XP : STYLE_IMPRINT_MAX_XP
+    const action = gain.actions ? `，动作 ×${gain.actions} +${gain.actionXp}` : ''
+    return `<div class="row-line"><span><b>${esc(gain.name)}</b> · 《${styleImprintRoute(gain.id).name}》 ${promoted ? tag(tier === 'rainbow' ? '晋升彩色' : '晋升金色', 'gold') : ''}<small class="muted"> +${gain.after - gain.before} XP：出场保底 +${gain.base}${action} · ${gain.after}/${target} XP</small></span></div>`
+  }).join('')
+  return panel('风格烙印进度', `<div class="rows">${rows}</div>`, { flush: true })
+}
+
 function renderBookDrops(record: MatchRecord): string {
   if (!record.isLeague || !record.bookDrops) return ''
   const playerSide = record.awayId === PLAYER_TEAM_ID ? 'away' : 'home'
@@ -316,7 +330,7 @@ function renderRecord(record: MatchRecord): string {
   const playerSummary = buildMatchPlayerSummaries(record)
   const home = record.stats.home
   const away = record.stats.away
-  const playerSide = record.awayId === PLAYER_TEAM_ID ? 'away' : 'home'
+  const playerSide = record.classicCupSide ?? (record.awayId === PLAYER_TEAM_ID ? 'away' : 'home')
   const passRate = (stats: typeof home) => (stats.passes > 0 ? Math.round((stats.passesCompleted / stats.passes) * 100) : 0)
   return `
     ${pageHead({
@@ -336,6 +350,7 @@ function renderRecord(record: MatchRecord): string {
         </section>
         ${renderAssistantDiagnosis(record)}
         ${renderBookDrops(record)}
+        ${renderStyleImprintGains(record)}
         ${renderPlayerRatingsSummary(record, playerSummary, playerSide)}
         ${renderGoals(record)}
         <div class="grid two">

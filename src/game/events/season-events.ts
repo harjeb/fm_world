@@ -1,7 +1,8 @@
 // Unified Season Events Hub (S3+):
 // - S3: 3D Penalty Shootout ("十二码之夜" · 9 stages + unified season environment)
-// - S4+: 2D TCG Draft Swiss Cup ("星秀轮抽杯" · 8-player pod draft + 4-round Swiss)
+// - S4: 2D TCG Draft Swiss Cup ("星秀轮抽杯" · 8-player pod draft + 4-round Swiss)
 
+import { CLASSIC_CUP_MIN_SEASON } from './classic-cup.ts'
 import type { GameState, SkillBookId } from '../types.ts'
 import { beijingDayIndex, nextBeijingMidnight } from '../calendar.ts'
 import { economyOf } from '../economy.ts'
@@ -29,7 +30,7 @@ export const STAGE_3_REWARD_COINS = 350_000
 export const STAGE_6_REWARD_COINS = 650_000
 export const DUPLICATE_ALL_BOOKS_SHOP_POINTS = 300
 
-export type SeasonEventMode = 'penalty' | 'draft'
+export type SeasonEventMode = 'penalty' | 'draft' | 'classic'
 
 /** 正式挑战使用同一名对手；不读取俱乐部阵容或门将属性。 */
 export const PENALTY_EVENT_KEEPER = {
@@ -66,13 +67,14 @@ export interface SeasonEventsState {
 
 export const SEASON_EVENTS_MIN_SEASON = 3
 export const DRAFT_EVENT_MIN_SEASON = 4
-export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft']
+export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic']
 
 export function isSeasonEventsOpen(game: GameState): boolean {
   return (game.season?.index ?? 1) >= SEASON_EVENTS_MIN_SEASON
 }
 
 export function featuredEventForSeason(seasonIndex: number): SeasonEventMode {
+  if (Math.floor(seasonIndex) >= CLASSIC_CUP_MIN_SEASON) return 'classic'
   return Math.floor(seasonIndex) >= DRAFT_EVENT_MIN_SEASON ? 'draft' : 'penalty'
 }
 
@@ -444,6 +446,7 @@ export type SeasonEventActionBody =
   | { action: 'draft_claim_reward'; bookId?: SkillBookId }
 
 function seasonModeClosedError(seasonIndex: number): string {
+  if (featuredEventForSeason(seasonIndex) === 'classic') return '本季活动为经典国家队杯'
   return featuredEventForSeason(seasonIndex) === 'draft'
     ? '本赛季活动为 TCG 轮抽「星秀轮抽杯」'
     : '当前仅开放点球活动「十二码之夜」'

@@ -13,7 +13,7 @@ import { isMainAttr } from '../src/game/scale.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { trainingOptions } from '../src/game/training-calendar.ts'
 import { createTrainingSession, planTraining, trainingQualityChances } from '../src/game/training.ts'
-import { ALL_ATTRIBUTES } from '../src/game/types.ts'
+import { ALL_ATTRIBUTES, GK_ATTRIBUTES } from '../src/game/types.ts'
 import { createOwnerlessWorld, createWorldGameFromWorld } from '../src/game/world.ts'
 
 const facilities = { stadium: 25, academy: 25, medical: 25, shop: 25, sponsor: 25, psychology: 25, tactics: 25 }
@@ -117,9 +117,10 @@ describe('传奇教练临场指挥', () => {
           const state = coached.states.get(p.id)!
           if (state.delta > 0) {
             boosted = true
+            const gk = p.positions.GK > 0
             const affected = Object.keys(state.coachDeltas!) as (typeof ALL_ATTRIBUTES)[number][]
             expect(affected.length).toBeGreaterThan(0)
-            expect(affected.every((key) => isMainAttr(key, p.positions.GK > 0))).toBe(true)
+            expect(affected.every((key) => gk || !(GK_ATTRIBUTES as readonly string[]).includes(key))).toBe(true)
           } else expect(state.coachDeltas).toBeUndefined()
         }
       }

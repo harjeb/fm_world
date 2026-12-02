@@ -18,6 +18,8 @@ import { ageProfileOf } from '../game/age-profile.ts'
 import { unlockedAIAchievementTitles } from '../game/achievements.ts'
 import { legendCoachClubId } from '../game/legend-coaches.ts'
 import { legendCoachPanel } from './legend-coach.ts'
+import { applyAbstractStyleImprint } from '../game/style-imprint-abstract.ts'
+import { styleImprintSummary } from './style-imprint-view.ts'
 
 let ownerlessMemo: { key: string; teams: Record<string, AITeam> } | null = null
 
@@ -105,8 +107,8 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     ...(deferred ? { rosterDeferred: true as const } : {}),
     facilities: id === PLAYER_TEAM_ID ? undefined : publicFacilityStages(game.aiClubs?.[id]?.economy),
     aiAchievements: id === PLAYER_TEAM_ID ? undefined : unlockedAIAchievementTitles(game.aiClubs?.[id]),
-    players: roster.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
-      id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin,
+    players: (world && id !== PLAYER_TEAM_ID && !localTeam ? roster.map(p => applyAbstractStyleImprint(world, p)) : roster).map(({ styleImprint, youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
+      id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin, styleImprint,
       attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
       traitId, skills, skillTiers, ca: playerCA({ attrs, positions }),
       baseCa: baseAttrs ? playerCA({ attrs: baseAttrs, positions }) : undefined,
@@ -124,7 +126,7 @@ export function publicPlayerPanel(player: WorldPublicPlayer): string {
       : ''
   }).join('')
   const ageInfo = ageProfileOf(player.age ?? 24, gk)
-  return `<div class="profile-grid"><div>${attributeRadar(player)}${attrs}</div><div><h3>位置熟练度</h3>${positionMap(player)}<h3>技能与特性</h3>${traitLabel(player.traitId, true)}${skillGroups(player)}</div><div><h3>档案</h3><dl class="facts"><div><dt>年龄</dt><dd>${player.age ?? 24} 岁 · ${esc(ageInfo.stageLabel)}</dd></div><div><dt>年龄影响</dt><dd>${esc(ageInfo.summary)}</dd></div><div><dt>国籍</dt><dd>${esc(player.country)}</dd></div><div><dt>身高</dt><dd>${player.height} cm</dd></div><div><dt>惯用脚</dt><dd>${esc(player.foot)}</dd></div><div><dt>装备球员卡</dt><dd>${equippedCardCell(player)}</dd></div></dl><p class="hint">实时体能、训练精力与伤病状态不公开。</p></div></div>`
+  return `<div class="profile-grid"><div>${attributeRadar(player)}${attrs}</div><div><h3>位置熟练度</h3>${positionMap(player)}<h3>技能与特性</h3>${traitLabel(player.traitId, true)}${skillGroups(player)}${styleImprintSummary(player)}</div><div><h3>档案</h3><dl class="facts"><div><dt>年龄</dt><dd>${player.age ?? 24} 岁 · ${esc(ageInfo.stageLabel)}</dd></div><div><dt>年龄影响</dt><dd>${esc(ageInfo.summary)}</dd></div><div><dt>国籍</dt><dd>${esc(player.country)}</dd></div><div><dt>身高</dt><dd>${player.height} cm</dd></div><div><dt>惯用脚</dt><dd>${esc(player.foot)}</dd></div><div><dt>装备球员卡</dt><dd>${equippedCardCell(player)}</dd></div></dl><p class="hint">实时体能、训练精力与伤病状态不公开。</p></div></div>`
 }
 
 const FACILITY_IDS = Object.keys(FACILITIES) as FacilityId[]

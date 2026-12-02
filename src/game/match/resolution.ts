@@ -22,6 +22,10 @@ import {
   reserveShotAdjustments,
 } from './tactical-counters.ts'
 import type { MatchRatings } from './ratings.ts'
+import * as imprintPlay from './imprint-play.ts'
+import type { PlayWindow } from './imprint-play.ts'
+import { styleImprintTier } from '../style-imprint.ts'
+import { halfTurnAt, halfTurnReceiveBonus, touchlineLockAt } from './style-imprint-actions.ts'
 import type { MatchPlayerState, MatchSide, MatchTeamState } from './types.ts'
 
 /**
@@ -88,7 +92,11 @@ export type PassModel = {
   interceptor: MatchPlayerState | null
   support: number
   weakFoot: boolean
+  halfTurnReception?: true
 }
+
+export type ImprintPassContext = { groundReception?: boolean; passingBonus?: number; visionBonus?: number; touchBonus?: number }
+export type DribbleModel = { p: number; a: number; d: number; touchlineLock?: true; cleanTackleBoost?: number }
 
 export type ShotModel = {
   block: number
@@ -99,6 +107,13 @@ export type ShotModel = {
   gkScore: number
   distance: number
   chance: ShotChanceDetail
+  wallId?: string
+  sealAngleKeeperId?: string
+}
+
+function sealAngleBonus(xp: number, oneOnOneWeight: number, reflexWeight: number): number {
+  const tier = styleImprintTier(xp)
+  return tier === 'learning' ? 0 : oneOnOneWeight * (tier === 'gold' ? 4.5 : 5.5) + reflexWeight * 2
 }
 
 /** 内核对评分的依赖：有效属性和特性触发条件。MatchRatings 满足它。 */
@@ -166,6 +181,7 @@ export class SettlementKernel {
     from: { x: number; y: number },
     to: { x: number; y: number },
     markSkills: boolean,
+    imprint?: ImprintPassContext,
   ): PassModel {
     const weak = weakFoot(carrier)
     const pressureDist = this.nearestOpponent(opp, carrier)
@@ -178,6 +194,8 @@ export class SettlementKernel {
     let a = this.hooks.simV2
       ? 0.65 * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' }) + 0.25 * this.ratings.eff(carrier, 'composure') + 0.1 * this.ratings.eff(receiver, 'firstTouch', { finalThird: progressOf(carrier.side, receiver.x) > 0.65 })
       : 0.7 * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' }) + 0.2 * this.ratings.eff(carrier, 'composure') + 0.1 * this.ratings.eff(receiver, 'firstTouch', { finalThird: progressOf(carrier.side, receiver.x) > 0.65 })
+    if (imprint?.passingBonus) a += (this.hooks.simV2 ? 0.65 : 0.7) * imprint.passingBonus
+    a += 0.1 * ((imprint?.visionBonus ?? 0) + (imprint?.touchBonus ?? 0))
     const support = interceptors.slice(1, 2).reduce((sum, item) => sum + Math.min(6, Math.max(0, item.score) * 0.1), 0)
     let d = main ? 0.75 * this.ratings.eff(main, 'tackling') + 0.25 * this.ratings.eff(main, 'agility') + Math.min(12, support) : 0
     if (main?.skills.includes('cb_intercept') && !this.hooks.legacyRules) {
@@ -208,7 +226,13 @@ export class SettlementKernel {
     const cooperation = this.ratings.pairChemistry?.(carrier, receiver) ?? 0
     c += 4 * clamp(cooperation, 0, 100) / 100 * (type === 'long' ? 0.5 : type === 'cross' ? 0.8 : 1)
     const nearestToReceiver = this.nearestOpponent(opp, receiver)
-    c += nearestToReceiver ? Math.min(5, distance(nearestToReceiver, receiver) * 0.25) : 3
+    const receiverPressure = nearestToReceiver ? distance(nearestToReceiver, receiver) : Infinity
+    const halfTurnReception = imprint?.groundReception && halfTurnAt(receiver, receiverPressure)
+    if (halfTurnReception) {
+      const bonus = halfTurnReceiveBonus(receiver.styleImprint!.xp)
+      a += 0.1 * bonus.firstTouch + 0.05 * bonus.composure
+    }
+    c += nearestToReceiver ? Math.min(5, receiverPressure * 0.25) : 3
     c -= pressure * 0.8
     if (this.hooks.simV2 && pressure > 2 && pressureDist) {
       // 高压逼抢下，持球人镇定 vs 逼抢者抢断/敏捷的相对优势（零和，避免全员高评分整体膨胀）
@@ -396,7 +420,7 @@ export class SettlementKernel {
         + lowStaminaStabilityDelta(carrier.age, isGk, stamRatio, highInt)
     }
     const p = clamp(sigmoid(logit(p0) + (a - d + c) / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97)
-    return { p, a, d, c, p0, interceptor: main, support, weakFoot: weak }
+    return { p, a, d, c, p0, interceptor: main, support, weakFoot: weak, ...(halfTurnReception ? { halfTurnReception: true } : {}) }
   }
 
   findLineInterceptors(opp: MatchTeamState, from: { x: number; y: number }, to: { x: number; y: number }): { player: MatchPlayerState; score: number; dist: number }[] {
@@ -428,7 +452,7 @@ export class SettlementKernel {
     return best
   }
 
-  dribbleModel(carrier: MatchPlayerState, defender: MatchPlayerState, markSkills: boolean): { p: number; a: number; d: number } {
+  dribbleModel(carrier: MatchPlayerState, defender: MatchPlayerState, markSkills: boolean): DribbleModel {
     const weak = weakFoot(carrier)
     const wing = wideZone(carrier)
     const pressure = distance(defender, carrier) < 5 ? 1 : 0
@@ -566,7 +590,14 @@ export class SettlementKernel {
       }
     }
     const divisor = this.hooks.simV2 ? 22 : 30
-    return { p: clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95), a, d }
+    const p = clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95)
+    if (!markSkills || !touchlineLockAt(defender, carrier)) return { p, a, d }
+    const tier = styleImprintTier(defender.styleImprint!.xp)
+    if (tier === 'learning') return { p, a, d, touchlineLock: true }
+    // 防守站位按拦截模型的站位权重折入这一次对抗，不改变选人或接触距离。
+    d += (this.hooks.simV2 ? 0.5 : 0.6) * (tier === 'gold' ? 4.5 : 5.5) + 0.3 * 2
+    const boostedP = clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95)
+    return { p, a, d, touchlineLock: true, cleanTackleBoost: Math.max(0, p - boostedP) }
   }
 
   /** 旧活动比赛恢复路径：只用于没有 rulesVersion 的存档。 */
@@ -616,6 +647,9 @@ export class SettlementKernel {
     }
     t -= pressurePenalty / 100
     t = clamp(t, 0.12, 0.93)
+    const sealAngle = gk?.styleImprint?.id === 'seal-angle' && dist <= 15 && !opts.penalty && !opts.freeKick && !opts.header
+      && distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y }) <= 10
+      && this.classifyShotChance(shooter, opp, opts.point, opts).type === 'clear_chance' ? gk.styleImprint : undefined
     let gkScore = gk
       ? 0.6 * this.ratings.eff(gk, 'reflexes', { oneOnOne: !!pressure && distance(pressure, gk) < 10 }) + 0.25 * this.ratings.eff(gk, 'defPos') + 0.15 * this.ratings.eff(gk, 'oneOnOne', { oneOnOne: true })
       : 45
@@ -628,18 +662,21 @@ export class SettlementKernel {
         if (markSkills) this.hooks.markSkill(gk, 'gk_reflexes', true, true)
       }
     }
+    let wallId: string | undefined
+    if (sealAngle) gkScore += sealAngleBonus(sealAngle.xp, 0.15, 0.6)
     g = clamp(g - (gkScore - 55) / 200, 0.07, 0.82)
     let block = 0
     if (!opts.penalty) {
-      const blockers = this.findBlockers(opp, opts.point, target, true)
-      if (blockers.length > 0) block = clamp(0.015 + Math.max(0, blockers[0] - 30) * 0.008, 0.01, 0.42)
+      const top = this.blockContact(opp,opts.point,target,true,false,!opts.freeKick)
+      wallId=top?.wallId
+      if (top) block = clamp(0.015 + Math.max(0, top.score - 30) * 0.008, 0.01, 0.42)
       if (opts.freeKick) block += 0.05
     }
     block = clamp(block, 0, 0.45)
     const onTarget = clamp(t, 0.05, 0.95)
     const goalGiven = clamp(g, 0.05, 0.95)
     const chance: ShotChanceDetail = { type: 'normal', label: '旧版规则', base: onTarget, floor: 0.05, ceiling: 0.95, goalBase: goalGiven, distance: dist, angle: this.goalAngle(opts.point, shooter.side), pressure: 0, blockers: 0, reason: 'legacy' }
-    return { block, onTarget, goalGivenOnTarget: goalGiven, pGoal: (1 - block) * onTarget * goalGiven, finishScore, gkScore, distance: dist, chance }
+    return { block, onTarget, goalGivenOnTarget: goalGiven, ...(wallId ? {wallId}:{}), pGoal: (1 - block) * onTarget * goalGiven, finishScore, gkScore, distance: dist, chance, ...(sealAngle && gk ? { sealAngleKeeperId: gk.id } : {}) }
   }
 
   shotChanceValue(type: ShotChanceDetail['type']): number {
@@ -789,6 +826,7 @@ export class SettlementKernel {
     const noKeeper = !gk
     const gkOut = !!gk && distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y }) > 10
     const keeperInPosition = !!gk && !gkOut
+    const sealAngle = keeperInPosition && gk.styleImprint?.id === 'seal-angle' && chance.type === 'clear_chance' && dist <= 15 ? gk.styleImprint : undefined
     const debuffContact: DebuffContact | undefined = !opts.penalty && !opts.freeKick && (hasShopDebuff(shooter) || opp.players.some(hasShopDebuff))
       ? { kind: 'shot', point: opts.point, distance: dist, angle: chance.angle, header: opts.header, keeperInPosition, inBox: inBoxShot }
       : undefined
@@ -821,6 +859,7 @@ export class SettlementKernel {
             : 0.65 * this.ratings.eff(gk, 'reflexes', { oneOnOne: false }) + 0.35 * this.ratings.eff(gk, 'defPos')
         }
       }
+      if (sealAngle) gkScore += sealAngleBonus(sealAngle.xp, simV2 ? 0.40 : 0.55, simV2 ? 0.35 : 0.30)
       if (!this.hooks.legacyRules && !gkOut && chance.type === 'clear_chance' && gk.skills.includes('gk_close_down')) {
         gkScore += 5 * skillTierMultiplier(gk, 'gk_close_down')
         if (markSkills) this.hooks.markSkill(gk, 'gk_close_down', true, true)
@@ -1132,12 +1171,14 @@ export class SettlementKernel {
       onTarget -= this.debuffPenalty('shotAim', debuffContact, shooter, markSkills, marker, gk) / 100
     }
     onTarget = clamp(onTarget, chance.floor, chance.ceiling)
+    let wallId: string | undefined
     goalGiven = clamp(goalGiven, 0.05, noKeeper || chance.type === 'open_goal' ? 1 : 0.95)
     let block = 0
     if (!opts.penalty) {
-      const blockers = this.findBlockers(opp, opts.point, target, false, markSkills)
-      if (blockers.length > 0) {
-        const score = blockers[0]
+      const top = this.blockContact(opp,opts.point,target,false,markSkills,!opts.freeKick)
+      wallId=top?.wallId
+      if (top) {
+        const score = top.score
         block = clamp(0.015 + Math.max(0, score - 30) * 0.008, 0.01, 0.42)
         if (simV2 && !opts.header && !opts.freeKick) {
           // 高盘带相对封堵者的抢断/敏捷占优时，更容易扣开半步角度、降低被封堵概率（零和，不随高评分单边减封堵）
@@ -1160,11 +1201,21 @@ export class SettlementKernel {
     }
     block = clamp(block, 0, 0.45)
     const pGoal = (1 - block) * onTarget * goalGiven
-    return { block, onTarget, goalGivenOnTarget: goalGiven, pGoal, finishScore, gkScore, distance: dist, chance }
+    return { block, ...(wallId ? {wallId}:{}), onTarget, goalGivenOnTarget: goalGiven, pGoal, finishScore, gkScore, distance: dist, chance, ...(sealAngle && gk ? { sealAngleKeeperId: gk.id } : {}) }
   }
 
-  findBlockers(opp: MatchTeamState, shooter: { x: number; y: number }, target: { x: number; y: number }, includeGk = false, markSkills = false): number[] {
-    const scores: number[] = []
+  findBlockers(...args: Parameters<SettlementKernel['rankBlockers']>):number[] {return this.rankBlockers(...args).map(b=>b.score)}
+
+  private blockContact(opp:MatchTeamState,from:{x:number;y:number},to:{x:number;y:number},includeKeeper:boolean,mark:boolean,live:boolean){
+    const top=this.rankBlockers(opp,from,to,includeKeeper,mark)[0]
+    if (!top) return
+    const wall=live && imprintPlay.active(top.player,'box-wall') && imprintPlay.ownBox(top.player,top.player)
+    const bonus=wall ? imprintPlay.rating(top.player):0
+    return {score:top.score+(bonus>0? 0.45*bonus+0.35*2:0),wallId:wall?top.player.id:undefined}
+  }
+
+  private rankBlockers(opp: MatchTeamState, shooter: { x: number; y: number }, target: { x: number; y: number }, includeGk = false, markSkills = false) {
+    const scores: { player: MatchPlayerState; score: number }[] = []
     const shooterSide: MatchSide = opp.side === 'home' ? 'away' : 'home'
     const longShot = !inBox(shooterSide, shooter)
     for (const player of opp.players) {
@@ -1186,13 +1237,13 @@ export class SettlementKernel {
           markSkills ? this.hooks.markSkill : undefined,
         )
         : 0
-      scores.push(this.ratings.eff(player, 'defPos') * 0.45 + this.ratings.eff(player, 'anticipation') * 0.35 + (5.2 - dist) * 4 + (player.skills.includes('lg_goal_line_clearance') && !this.hooks.legacyRules ? 8 * legendMultiplier(player, 'lg_goal_line_clearance') : 0) + (blockSkill ? 5 * skillTierMultiplier(player, 'cb_block') : 0) + (longBlockSkill ? 6 * skillTierMultiplier(player, 'sh_long_block') : 0) + (ctFaceBlock ? 8.5 * skillTierMultiplier(player, 'ct_face_block') : 0) + (ctPowerBlock ? 6 * skillTierMultiplier(player, 'ct_power_tackle') : 0) + rBlock)
+      scores.push({ player, score:this.ratings.eff(player, 'defPos') * 0.45 + this.ratings.eff(player, 'anticipation') * 0.35 + (5.2 - dist) * 4 + (player.skills.includes('lg_goal_line_clearance') && !this.hooks.legacyRules ? 8 * legendMultiplier(player, 'lg_goal_line_clearance') : 0) + (blockSkill ? 5 * skillTierMultiplier(player, 'cb_block') : 0) + (longBlockSkill ? 6 * skillTierMultiplier(player, 'sh_long_block') : 0) + (ctFaceBlock ? 8.5 * skillTierMultiplier(player, 'ct_face_block') : 0) + (ctPowerBlock ? 6 * skillTierMultiplier(player, 'ct_power_tackle') : 0) + rBlock })
       if (blockSkill && markSkills) this.hooks.markSkill(player, 'cb_block', true, true)
       if (!this.hooks.legacyRules && player.skills.includes('sh_long_block') && markSkills) this.hooks.markSkill(player, 'sh_long_block', longShot, longShot)
       if (ctFaceBlock && markSkills) this.hooks.markSkill(player, 'ct_face_block', true, true)
       if (ctPowerBlock && markSkills) this.hooks.markSkill(player, 'ct_power_tackle', true, true)
     }
-    scores.sort((a, b) => b - a)
+    scores.sort((a, b) => b.score - a.score)
     return scores
   }
 
@@ -1295,12 +1346,25 @@ export class SettlementKernel {
     shooter: MatchPlayerState,
     team: MatchTeamState,
     opp: MatchTeamState,
-    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target'] },
+    opts: { point: { x: number; y: number }; header: boolean; penalty: boolean; freeKick: boolean; target?: GoalDetail['target']; imprint?: {inside?:boolean;near?:boolean;window?:PlayWindow;now:number} },
     rng: PCG32,
-  ): { foot: 'left' | 'right' | undefined; target: GoalDetail['target']; technique: GoalDetail['technique']; model: ShotModel; onTarget: number; goalGiven: number; raw: { block: number; off: number; save: number; goal: number } } {
+  ): { action?: ReturnType<typeof imprintPlay.shotRoute>; foot: 'left' | 'right' | undefined; target: GoalDetail['target']; technique: GoalDetail['technique']; model: ShotModel; onTarget: number; goalGiven: number; raw: { block: number; off: number; save: number; goal: number } } {
     const plan = this.planShot(shooter, opp, opts, rng)
-    const model = this.shotModel(shooter, team, opp, { ...opts, foot: plan.foot }, true)
-    return { ...plan, model, ...this.shotOdds(model, plan.target, plan.technique) }
+    const i = opts.imprint
+    const action =
+      i && !opts.freeKick && !opts.penalty
+        ? imprintPlay.shotRoute(shooter, i.window, i.now, !!i.inside, !!i.near, plan.foot)
+        : undefined
+    const bonus = action ? imprintPlay.rating(shooter) : 0
+    let kernel: SettlementKernel = this
+    if (bonus) {
+      const ratings: KernelRatings = Object.create(this.ratings)
+      ratings.eff = (p, key, ctx) =>
+        this.ratings.eff(p, key, ctx) + (p === shooter && key === (opts.header ? 'heading' : 'shooting') ? bonus : 0)
+      kernel = new SettlementKernel(ratings, this.hooks)
+    }
+    const model = kernel.shotModel(shooter, team, opp, { ...opts, foot: plan.foot }, true)
+    return { ...plan, action, model, ...this.shotOdds(model, plan.target, plan.technique) }
   }
 
   /** 门将把射门抱住（而不是扑出）的概率。 */
@@ -1337,7 +1401,7 @@ export class SettlementKernel {
    * 过人对抗的四种结局：成功 / 被干净断下 / 被犯规 / 球滚向一旁。success 就是 dribbleModel 给的 p；
    * 其余按“失败里有多少是犯规”分配。概率不取整。
    */
-  dribbleOdds(model: { p: number }, defender: MatchPlayerState, opp: MatchTeamState): { success: number; tackle: number; foul: number; loose: number } {
+  dribbleOdds(model: Pick<DribbleModel, 'p' | 'cleanTackleBoost'>, defender: MatchPlayerState, opp: MatchTeamState): { success: number; tackle: number; foul: number; loose: number } {
     if (!this.hooks.legacyRules && defender.skills.includes('sh_clean_tackle')) {
       this.hooks.markSkill(defender, 'sh_clean_tackle', true, true)
     }
@@ -1346,7 +1410,9 @@ export class SettlementKernel {
     const tackleShare = (1 - model.p) * (1 - foulShare) * 0.72
     const looseShare = Math.max(0, 1 - model.p - tackleShare - (1 - model.p) * foulShare)
     const foulP = (1 - model.p) * foulShare
-    return { success: model.p, tackle: tackleShare, foul: foulP, loose: looseShare }
+    // 额外的防守优势只转为干净抢断，不让烙印抬高犯规或无主球概率。
+    const boost = model.cleanTackleBoost ?? 0
+    return { success: model.p - boost, tackle: tackleShare + boost, foul: foulP, loose: looseShare }
   }
 
   /**
@@ -1470,6 +1536,7 @@ export class SettlementKernel {
     attackingSide: MatchSide,
     jitter: () => number,
     setPieceTaker?: MatchPlayerState | null,
+    liveHigh?: {cross:boolean;diagonal:boolean;otherHigh?:boolean},
   ): AerialContestant[] {
     const contestants: AerialContestant[] = []
     const simV2 = !!this.hooks.simV2
@@ -1514,7 +1581,9 @@ export class SettlementKernel {
       const dist = distance(player, point)
       const isGk = player.position === 'GK'
       if (dist <= (isGk ? 11 : 13)) {
-        const rawWeight = (isGk
+        const route = liveHigh && imprintPlay.aerialRoute(player, point, liveHigh.cross, liveHigh.diagonal, liveHigh.otherHigh)
+        const bonus = route ? imprintPlay.rating(player) : 0
+        const rawWeight = (bonus ? (isGk ? 0.4*2 + 0.3*4.5 : (simV2?0.38:0.4)*bonus + (simV2?0.37:0.3)*2):0) + (isGk
           ? 0.4 * this.ratings.eff(player, 'rushing', { aerial: true }) + 0.3 * this.ratings.eff(player, 'handling') + 0.2 * this.ratings.eff(player, 'anticipation') + 10
           : (simV2 ? 0.38 : 0.4) * this.ratings.eff(player, 'heading', { aerial: true }) + (simV2 ? 0.37 : 0.3) * this.ratings.eff(player, 'strength', { aerial: true }) + (simV2 ? 0.15 : 0.2) * this.ratings.eff(player, 'defPos') + 0.1 * this.ratings.eff(player, 'anticipation')) + Math.max(0, player.height - 175) * 0.2 + (isGk && !this.hooks.legacyRules && player.skills.includes('gk_high_ball') ? 5 * skillTierMultiplier(player, 'gk_high_ball') : 0) + (simV2 && isGk && !this.hooks.legacyRules && player.skills.includes('gk_sweeper') ? 5 * skillTierMultiplier(player, 'gk_sweeper') : 0) + (isGk && !this.hooks.legacyRules && player.skills.includes('ct_triangle_jump') ? 6.5 * skillTierMultiplier(player, 'ct_triangle_jump') : 0) + (!isGk && !this.hooks.legacyRules && player.skills.includes('sh_clear_header') ? 6 * skillTierMultiplier(player, 'sh_clear_header') : 0) + (!isGk && !this.hooks.legacyRules && player.skills.includes('ct_aerial_command') ? 6 * skillTierMultiplier(player, 'ct_aerial_command') : 0) + (!isGk && !this.hooks.legacyRules && player.skills.includes('ct_power_tackle') ? 4.5 * skillTierMultiplier(player, 'ct_power_tackle') : 0) + (!this.hooks.legacyRules ? reserveAerialBonus(player, false, attacking, point, this.hooks.markSkill) : 0)
         if (isGk && !this.hooks.legacyRules && player.skills.includes('gk_high_ball')) this.hooks.markSkill(player, 'gk_high_ball', true, true)
@@ -1535,7 +1604,7 @@ export class SettlementKernel {
    * 球落在地上没人控制时，够得着球的人（两队全部场上球员）各自的抢球得分（再乘 0.75–1.25 的随机扰动，由调用方提供）。
    * 够得着：离球不超过 reachOf。
    */
-  looseBallContestants(teams: MatchTeamState[], ball: { x: number; y: number }, jitter: () => number): Contestant[] {
+  looseBallContestants(teams: MatchTeamState[], ball: { x: number; y: number }, jitter: () => number, second=false): Contestant[] {
     const candidates: Contestant[] = []
     const simV2 = !!this.hooks.simV2
     for (const team of teams) {
@@ -1552,7 +1621,7 @@ export class SettlementKernel {
             ? 0.5 * this.ratings.eff(player, 'rushing') + 0.3 * this.ratings.eff(player, 'handling') + 1
               + (!this.hooks.legacyRules && player.skills.includes('sh_gk_loose_claim') ? 6 * skillTierMultiplier(player, 'sh_gk_loose_claim') : 0)
               + (simV2 && !this.hooks.legacyRules && player.skills.includes('gk_sweeper') ? 8 * skillTierMultiplier(player, 'gk_sweeper') : 0)
-            : (simV2 ? 0.28 : 0.35) * this.ratings.eff(player, 'anticipation') +
+            : (simV2 ? 0.28 : 0.35) * (this.ratings.eff(player, 'anticipation') + (second && imprintPlay.active(player,'second-contact') ? imprintPlay.rating(player):0)) +
               (simV2 ? 0.18 : 0.2) * (player.position === 'CB' ? this.ratings.eff(player, 'defPos') : this.ratings.eff(player, 'offBall')) +
               (simV2 ? 0.30 : 0.2) * this.ratings.eff(player, 'strength') +
               (simV2 ? 0.12 : 0.07) * this.ratings.eff(player, 'speed') +

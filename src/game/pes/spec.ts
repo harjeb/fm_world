@@ -281,6 +281,21 @@ export interface BallMeta {
   flightKind?: 'space'
   /** 门将扑救后抱住（true）还是脱手（false），出脚时已定 */
   hold?: boolean
+  /** 射门起脚时符合《封角者》的门将；只在这记射门真正被扑救时使用。 */
+  sealAnglePid?: number
+  /** 干净抢断踢出的散球，首次由抢断者一方控制才确认动作。 */
+  touchlineLock?: true
+  /** 《一脚串联》的首脚短传；预判成功还须实际找到目标。 */
+  delivery?: import('../match/imprint-play.ts').Delivery
+  runTrace?: import('../match/imprint-play.ts').RunTrace
+  clearHeader?: number
+  /** 只有球真正击中封堵者才记这次动作。 */
+  wallPid?: number
+  defensiveHigh?: true
+  diagonal?: true
+  chaseKey?: string
+  rebound?: { shooter: number; at: number }
+  oneTouchLink?: true
   /** 射门是头球 */
   header?: boolean
   /** simV2：射门封堵演出——先飞向封堵者再在其身前弹开。 */
@@ -289,6 +304,7 @@ export interface BallMeta {
 }
 
 export interface PesBall {
+  imprintWindow?: import('../match/imprint-play.ts').PlayWindow
   x: number
   y: number
   z: number
@@ -306,6 +322,10 @@ export interface PesBall {
   /** 球离开持球人后无人控制的秒数 */
   looseT: number
   saveCd: number
+  /** 活球接应者控球后，直到第一次出球或带球为止。 */
+  halfTurnReception?: { pid: number; receivedAt: number }
+  /** 定位球重开的第一脚未出，不能作为受压接球来源。 */
+  restartStart?: true
 }
 
 export type RestartType = 'kickoff' | 'throwin' | 'corner' | 'goalkick' | 'fk' | 'penalty'

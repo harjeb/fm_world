@@ -16,6 +16,7 @@ import { injuryUntil } from '../src/game/injury.ts'
 import { repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
 import { aiMatchLineup } from '../src/game/match/setup.ts'
 import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
+import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
 import { MatchQueue } from './match-queue.ts'
 import { emptyMatchBook, matchJobId, matchPublicationAt, seasonCupJobId, type LockedTeam, type MatchBook, type MatchJob, type MatchJobResult } from './match-job.ts'
 
@@ -76,6 +77,13 @@ export class MatchScheduler {
     if (changed) this.persist()
     const published = this.publishDue(now)
     const cupsPublished = this.publishCupDue(now)
+    if (world.seasonIndex >= STYLE_IMPRINT_SEASON) {
+      let assigned = false
+      for (const [id, team] of Object.entries(this.shared.teams ?? {})) {
+        if (!this.shared.owners?.[id] && ensureAIStyleImprints(team.players, world.seasonIndex)) assigned = true
+      }
+      if (assigned) { this.persist(); changed = true }
+    }
     this.prepare(now)
     this.prepareCups(now)
     const caughtUp = world.divisions.every(d => d.fixtures.every(f => f.played || this.fixtureKickoff(d, f) + LEAGUE_REALTIME_MS > now))
@@ -329,7 +337,9 @@ export class MatchScheduler {
       player.condition = Math.max(1, Math.min(100, (player.condition ?? 100) - (result.conditionLoss[player.id] ?? 0)))
     }
     for (const id of ids) book.conditionAt[id] = job.kickoffAt
-    for (const locked of [job.home, job.away]) {
+    for (const [side, locked] of [['home', job.home], ['away', job.away]] as const) {
+      const team = this.shared.teams?.[locked.team.id]
+      if (team && !locked.coachId) awardStyleImprintXp(team.players, result.record, side)
       const ai = !locked.coachId ? this.shared.aiClubs?.[locked.team.id] : undefined
       if (!ai) continue
       recordAIMatchAchievements(ai, locked.team.id, result.record, job.kickoffAt)

@@ -15,18 +15,22 @@ import { derivedRng } from '../rng.ts'
 import { prepareMatchInjuries } from '../injury.ts'
 import { commentLog } from '../match/commentary.ts'
 import { shotPositionText, shotTargetText } from '../match/shooting.ts'
+import { recordStyleImprintAction } from '../style-imprint.ts'
+import * as play from '../match/imprint-play.ts'
+import { dirOf, inBox, progressOf } from '../match/pitch.ts'
+import { halfTurnAt, halfTurnReceiveBonus, shortPassAfterReception } from '../match/style-imprint-actions.ts'
 import { recordChance, recordChanceGoal, recordClaim, recordConceded, recordSave, recordShot, recordTackleAttempt } from '../match/performance.ts'
 import { MatchRatings } from '../match/ratings.ts'
 import { reserveStaminaDrainScale } from '../match/tactical-counters.ts'
 import { SettlementKernel, pickByWeight, totalWeight } from '../match/resolution.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, skillTierMultiplier } from '../match/team.ts'
-import { distanceToSegment, goalXOf } from '../match/pitch.ts'
+import { clamp, distanceToSegment, goalXOf } from '../match/pitch.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import type { GameState, GoalDetail, MatchLogEntry, MatchTeamStats, SkillId } from '../types.ts'
 import type { MatchPlayerState, MatchSide, MatchState, MatchTeamInput, MatchTeamState } from '../match/types.ts'
 import type { ContactModel, DuelVerdict, FoulVerdict, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
 import type { PesMatch } from './sim.ts'
-import type { PesEvent, PesPlayer, TeamIndex, Vec2 } from './spec.ts'
+import type { BallMeta, PesEvent, PesPlayer, TeamIndex, Vec2 } from './spec.ts'
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000
 
@@ -156,6 +160,7 @@ export class PesSettlement implements ContactModel {
   private secondWindUsed = new Set<number>()
   private saveTacticalState = false
   private simV2 = false
+  readonly tracksStyleImprintReceptions: boolean
 
   constructor(source: PesSettlementInit | PesSettlementJSON) {
     if ('game' in source) {
@@ -169,6 +174,7 @@ export class PesSettlement implements ContactModel {
       this.game = createGameState(source)
       this.extra = { knockout: source.knockout, offside: source.offside, tuning: { ...DEFAULT_TUNING, ...source.tuning }, lastPass: null, keyPass: null, lastShot: null, joined: {}, left: {} }
     }
+    this.tracksStyleImprintReceptions = this.game.teams.some(team => [...team.players, ...team.bench].some(player => !!player.styleImprint))
     this.ratings = new MatchRatings(() => this.game, () => this.game.durationSeconds)
     const self = this
     this.kernel = new SettlementKernel(this.ratings, {
@@ -301,8 +307,33 @@ export class PesSettlement implements ContactModel {
     return { ...team, players: pids.map((pid) => this.mp[pid]) }
   }
 
+  private now(m: PesMatch){return m.time*900/this.game.durationSeconds}
+  imprintMove(m:PesMatch,p:PesPlayer){
+    const q=this.mp[p.pid],id=q?.styleImprint?.id
+    if(m.ball.restartStart || m.ball.frozen){if(q?.imprintRun)delete q.imprintRun; return 0}
+    if(!play.tracksMovement(id)) return 0
+    const pos=this.toGame(m,p.pos),target=this.toGame(m,p.target),o=m.players[m.ball.owner],f=m.ball.meta
+    const owner=o && !m.ball.frozen?{...this.toGame(m,o.pos),id:this.mp[o.pid].id,side:this.mp[o.pid].side}:undefined
+    const line=id==='drop-and-release'?m.teams[1-p.ti].players.map(v=>this.toGame(m,v.pos).x).sort((a,b)=>(b-a)*dirOf(q.side))[1]:0
+    return play.movement(q,pos,target,owner,this.now(m),p.mode==='carry' && p.urgency>=0.8 && (p.vel.x*m.teams[p.ti].dir)>Math.abs(p.vel.y),p.mode==='run' || (id==='overlap-outside' && p.mode==='support'),line,f?.icpt===p.pid && p.mode==='press'?f.chaseKey:undefined,id==='blindside-arrival'?m.teams[p.ti].players.some(other=>(other.pos.x-p.pos.x)*m.teams[p.ti].dir>0):undefined)
+  }
+  private backToGoal(m:PesMatch,p:PesPlayer,f:BallMeta){return !f.setPiece && f.type==='pass' && m.players[f.from]?.ti===p.ti && f.intended===p.pid && play.active(this.mp[p.pid],'layoff-wall') && progressOf(this.mp[p.pid].side,this.toGame(m,p.pos).x)>=2/3 && p.facing.x*m.teams[p.ti].dir<0}
+  imprintClaim(m:PesMatch,p:PesPlayer,f:BallMeta,contested:boolean){
+    const q=this.mp[p.pid], from=this.mp[f.from], at=this.toGame(m,p.pos)
+    delete m.ball.imprintWindow
+    if(f.setPiece || !from || f.offside && f.intended===p.pid)return
+    if(f.rebound && p.pid!==f.rebound.shooter && m.players[f.rebound.shooter]?.ti===p.ti) m.ball.imprintWindow=play.windowFor(q,'box-rebound',f.rebound.at)
+    if (contested && (f.type === 'blocked' && f.deflected !== false || f.type === 'clear')) play.count(q, 'second-contact')
+    if(f.chaseKey && f.icpt===p.pid && q.imprintRun?.owner===f.chaseKey) play.count(q,'chase-behind')
+    if(f.type==='pass' && from.side===q.side && f.intended===p.pid && f.result==='ok'){
+      play.completeDelivery(from,q,f.delivery,at)
+      if (play.receiveRun(q, from, f.delivery, at, f.runTrace))
+        m.ball.imprintWindow = play.windowFor(q, 'drop-and-release', this.now(m))
+      if (this.backToGoal(m, p, f)) m.ball.imprintWindow = play.windowFor(q, 'layoff-wall', this.now(m))
+    }
+  }
   /* ---------- 传球 ---------- */
-  pass(m: PesMatch, passer: PesPlayer, receiver: PesPlayer, aim: Vec2, kind: PassKind, setPiece = false): PassVerdict {
+  pass(m: PesMatch, passer: PesPlayer, receiver: PesPlayer, aim: Vec2, kind: PassKind, setPiece = false, ground=true): PassVerdict {
     this.begin(m)
     const carrier = this.mp[passer.pid]
     const target = this.mp[receiver.pid]
@@ -315,18 +346,95 @@ export class PesSettlement implements ContactModel {
       const clearer = this.nearestOpponent(m, passer.ti, aim)
       return clearer ? { result: 'icpt', interceptor: clearer.pid, p } : { result: 'miss', interceptor: -1, p }
     }
-    const model = this.kernel.passModel(carrier, target, kind, opp, { x: carrier.x, y: carrier.y }, to, true)
+    const reception = m.ball.halfTurnReception
+    const outlet = kind === 'short' && reception?.pid === passer.pid && m.ball.owner === passer.pid
+      ? shortPassAfterReception(carrier, reception.receivedAt, m.time, this.game.durationSeconds) : undefined
+    let d =
+      !m.ball.restartStart && (!!carrier.styleImprint || !!target.styleImprint)
+        ? play.delivery(
+            carrier,
+            target,
+            carrier,
+            to,
+            kind,
+            ground && kind !== 'cross',
+            receiver.vel.x * m.teams[receiver.ti].dir > 0,
+            this.now(m),
+            m.ball.owner === passer.pid ? m.ball.imprintWindow : undefined,
+          )
+        : undefined
+    if (kind === 'cross' && !m.ball.restartStart) d = play.crossRunners(this.teamOf(passer.ti).players, carrier, carrier, d)
+    const bonus = d?.passer ? play.rating(carrier) : 0
+    const model = this.kernel.passModel(carrier, target, kind, opp, carrier, to, true, { passingBonus: bonus || outlet?.passingBonus, visionBonus:d?.passer==='final-through' && bonus?2:0 })
     // 物理比赛里接球人是跑向落点的：用落点当他的位置算偏离，不扣“落点离接球人太远”的惩罚
     const odds = this.kernel.passOdds(model, kind, to, to)
     const roll = m.rng.float()
-    if (roll < odds.p) return { result: 'ok', interceptor: -1, p: odds.p }
+    if (roll < odds.p)
+      return {
+        result: 'ok',
+        interceptor: -1,
+        p: odds.p,
+        ...(d ? { delivery: d, ...(d.runner && target.imprintRun ? { runTrace: { ...target.imprintRun } } : {}) } : {}),
+        ...(outlet?.oneTouchLink ? { oneTouchLink: true } : {}),
+      }
     if (roll < odds.p + odds.intercepted) {
       return model.interceptor
-        ? { result: 'icpt', interceptor: this.pidOf(model.interceptor), p: odds.p }
+        ? { result:'icpt', interceptor:this.pidOf(model.interceptor), p:odds.p,...(kind==='through' && play.active(model.interceptor,'chase-behind') && (to.x-carrier.x)*dirOf(carrier.side)>0 && opp.players.filter(q=>q.onPitch && (q.x-to.x)*dirOf(carrier.side)>0).length<2 ? {chaseKey:String(m.time)}:{}) }
         : { result: 'miss', interceptor: -1, p: odds.p }
     }
     if (roll < odds.p + odds.intercepted + odds.out) return { result: 'out', interceptor: -1, p: odds.p }
     return { result: 'miss', interceptor: -1, p: odds.p }
+  }
+
+  private isLiveGroundReception(m: PesMatch, player: PesPlayer, flight: BallMeta): boolean {
+    return flight.type === 'pass' && !flight.loft && !flight.cross && !flight.setPiece && flight.result !== 'icpt'
+      && flight.from !== player.pid && m.players[flight.from]?.ti === player.ti
+  }
+
+  private halfTurnReceiver(m: PesMatch, player: PesPlayer, flight: BallMeta): MatchPlayerState | undefined {
+    const receiver = this.mp[player.pid]
+    if (receiver?.styleImprint?.id !== 'half-turn' || !this.isLiveGroundReception(m, player, flight)) return
+    // 用结算层的统一 100×64 坐标，在真正到球时判断，而不是用出脚时的站位。
+    const sx = PITCH_LENGTH / m.spec.L, sy = PITCH_WIDTH / m.spec.W
+    return m.teams[1 - player.ti].players.some(q => halfTurnAt(receiver, Math.hypot((player.pos.x - q.pos.x) * sx, (player.pos.y - q.pos.y) * sy)))
+      ? receiver : undefined
+  }
+
+  styleImprintReceiveReach(m: PesMatch, player: PesPlayer, flight: BallMeta): number {
+    const receiver = this.halfTurnReceiver(m, player, flight)
+    if (!receiver){
+      const q = this.mp[player.pid],
+        at = this.toGame(m, player.pos)
+      const drop =
+        flight.delivery?.runner === 'drop-and-release' &&
+        flight.intended === player.pid &&
+        flight.runTrace &&
+        (flight.runTrace.x - at.x) * dirOf(q.side) >= 4
+      return (drop || this.backToGoal(m,player,flight)) && play.rating(q) ? Math.min(0.008,1-player.ab.control)*0.45:0
+    }
+    const { firstTouch, composure } = halfTurnReceiveBonus(receiver.styleImprint!.xp)
+    // 只改这次触球的控球范围；不再回头提高传出时的成功率。
+    const control = clamp(player.ab.control + (0.4 * firstTouch + 0.1 * composure) / 100, 0, 1)
+    return (control - player.ab.control) * 0.45
+  }
+
+  onStyleImprintBallClaim(m: PesMatch, player: PesPlayer, flight: BallMeta): boolean {
+    if (flight.type === 'loose' && flight.touchlineLock) {
+      const tackler = m.players[flight.from]
+      if (tackler?.ti === player.ti && m.teams[player.ti].players.includes(tackler)) {
+        recordStyleImprintAction(this.mp[tackler.pid].stats, 'touchline-lock')
+      }
+    }
+    if (flight.type === 'pass' && flight.oneTouchLink && flight.result === 'ok' && flight.intended === player.pid) {
+      const passer = m.players[flight.from]
+      if (passer?.ti === player.ti && m.teams[player.ti].players.includes(passer)) recordStyleImprintAction(this.mp[passer.pid].stats, 'one-touch-link')
+    }
+    const receiver = this.mp[player.pid]
+    if (receiver?.styleImprint?.id === 'one-touch-link') return receiver.position !== 'GK' && this.isLiveGroundReception(m, player, flight)
+    const halfTurn = this.halfTurnReceiver(m, player, flight)
+    if (!halfTurn) return false
+    recordStyleImprintAction(halfTurn.stats, 'half-turn')
+    return true
   }
 
   private nearestOpponent(m: PesMatch, ti: TeamIndex, point: Vec2): PesPlayer | null {
@@ -397,6 +505,13 @@ export class PesSettlement implements ContactModel {
   }
 
   /** simV2：一脚出球允许低压接球后跳过停顿立即出球。 */
+  private confirmShotImprint(pid: number) {
+    const shot=this.extra.lastShot, player=this.mp[pid]
+    if(!shot || shot.pid!==pid || !shot.meta.shotImprint || player?.styleImprint?.id!==shot.meta.shotImprint) return
+    play.count(player,player.styleImprint.id)
+    delete shot.meta.shotImprint
+  }
+
   quickRelease(_m: PesMatch, player: PesPlayer): boolean {
     const mp = this.mp[player.pid]
     return !!mp?.skills.includes('one_touch')
@@ -410,7 +525,24 @@ export class PesSettlement implements ContactModel {
     const opp = this.teamOf(1 - shooter.ti)
     const point = { x: player.x, y: player.y }
     const detailRng = derivedRng(this.game.seed, 'shot-detail', this.game.step)
-    const s = this.kernel.shotSettlement(player, team, opp, { point, header: req.header, penalty: req.penalty, freeKick: req.freeKick }, detailRng)
+    const s = this.kernel.shotSettlement(
+      player,
+      team,
+      opp,
+      {
+        point,
+        header: req.header,
+        penalty: req.penalty,
+        freeKick: req.freeKick,
+        imprint: {
+          now: this.now(m),
+          inside: play.insideShot(player, point, this.now(m)),
+          window: m.ball.imprintWindow,
+          near: !!m.ball.meta?.cross && !m.ball.meta.setPiece && play.nearPost(player, m.ball.meta.delivery, point),
+        },
+      },
+      detailRng,
+    )
     const roll = m.rng.float()
     const { raw } = s
     const result: ShotVerdict['result'] = roll < raw.goal ? 'goal' : roll < raw.goal + raw.save ? 'save' : roll < raw.goal + raw.save + raw.block ? 'block' : 'miss'
@@ -420,9 +552,14 @@ export class PesSettlement implements ContactModel {
       // 点球被扑出后球在门将手里；其余按抱球概率
       hold = req.penalty || !gk || m.rng.float() < this.kernel.keeperCatchChance(gk, player)
     }
+    const sealAnglePid = s.model.sealAngleKeeperId ? this.pidById.get(s.model.sealAngleKeeperId) : undefined
+    const wallPid = result === 'block' && s.model.wallId ? this.pidById.get(s.model.wallId) : undefined
     const chance = s.model.chance
     const meta: Record<string, number | string | boolean> = {
       chance: chance.type,
+      ...(s.action ? { shotImprint: s.action } : {}),
+      ...(wallPid === undefined ? {} : { wallPid }),
+      ...(sealAnglePid === undefined ? {} : { sealAnglePid }),
       distance: round3(s.model.distance),
       angle: round3(chance.angle),
       pressure: round3(chance.pressure),
@@ -438,7 +575,7 @@ export class PesSettlement implements ContactModel {
       ox: Math.round(point.x * 10) / 10,
       oy: Math.round(point.y * 10) / 10,
     }
-    return { result, blocker: result === 'block' ? this.blockerOf(m, shooter, point) : -1, xg: raw.goal, hold, meta }
+    return { result, blocker: result === 'block' ? (s.model.wallId ? this.pidById.get(s.model.wallId)! : this.blockerOf(m, shooter, point)) : -1, xg: raw.goal, hold, meta }
   }
 
   /** 封堵者：射门线路上离线段最近的防守者（内核只给封堵分数，不给人）。 */
@@ -476,7 +613,8 @@ export class PesSettlement implements ContactModel {
     if (roll < keep) return { outcome: 'keep', card: null, second: false, injured: -1, recoveryDays: 0, ...base }
     if (roll < keep + tackle) {
       const hurt = this.injury(att, carrier.pid)
-      return { outcome: 'tackle', card: null, second: false, injured: hurt.pid, recoveryDays: hurt.days, ...base }
+      return { outcome: 'tackle', card: null, second: false, injured: hurt.pid, recoveryDays: hurt.days, ...base,
+        ...(model.touchlineLock ? { touchlineLock: true } : {}) }
     }
     if (roll < keep + tackle + foul) {
       const booking = this.book(def)
@@ -524,7 +662,7 @@ export class PesSettlement implements ContactModel {
     const attacking = this.view(this.teamOf(attackingTi), attackers.map((q) => q.pid))
     const defending = this.view(this.teamOf(1 - attackingTi), defenders.map((q) => q.pid))
     const setPieceTaker = m.ball.meta?.setPiece && m.ball.meta.from >= 0 ? this.mp[m.ball.meta.from] : null
-    const contestants = this.kernel.aerialContestants(attacking, defending, this.toGame(m, point), sideOf(attackingTi), () => m.rng.float(), setPieceTaker)
+    const contestants = this.kernel.aerialContestants(attacking, defending, this.toGame(m, point), sideOf(attackingTi), () => m.rng.float(), setPieceTaker,m.ball.meta?.setPiece?undefined:{cross:!!m.ball.meta?.cross,diagonal:!!m.ball.meta?.diagonal,otherHigh:!!m.ball.meta?.loft || m.ball.meta?.type==='clear'})
     if (!contestants.length) return -1
     const roll = m.rng.float() * totalWeight(contestants)
     return this.pidOf(pickByWeight(contestants, roll).player)
@@ -534,7 +672,9 @@ export class PesSettlement implements ContactModel {
     this.begin(m)
     const home = this.view(this.teamOf(0), claimants.filter((q) => q.ti === 0).map((q) => q.pid))
     const away = this.view(this.teamOf(1), claimants.filter((q) => q.ti === 1).map((q) => q.pid))
-    const candidates = this.kernel.looseBallContestants([home, away], this.toGame(m, m.ball), () => m.rng.float())
+    const flight = m.ball.meta
+    const second = !!flight && (flight.type === 'clear' || flight.type === 'blocked' && flight.deflected !== false)
+    const candidates = this.kernel.looseBallContestants([home, away], this.toGame(m, m.ball), () => m.rng.float(), second && home.players.length > 0 && away.players.length > 0)
     if (!candidates.length) return claimants[0].pid
     const roll = m.rng.float() * totalWeight(candidates)
     return this.pidOf(pickByWeight(candidates, roll).player)
@@ -641,6 +781,7 @@ export class PesSettlement implements ContactModel {
           if (concedingGk) recordConceded(concedingGk.stats, shotXg)
         }
         if (!own && scorer) {
+          this.confirmShotImprint(e.actors[0])
           scorer.stats.goals++
           const shot = this.extra.lastShot
           if (shot?.pid === e.actors[0] && shot.keyPasser !== undefined) recordChanceGoal(this.mp[shot.keyPasser].stats)
@@ -717,6 +858,14 @@ export class PesSettlement implements ContactModel {
         }
         const shotXg = this.extra.lastShot && e.t - this.extra.lastShot.t <= 8 ? this.extra.lastShot.xg : 0
         recordSave(keeper.stats, shotXg)
+        if (m.ball.meta?.type === 'shot') {
+          if (e.meta?.hold && !m.ball.meta.setPiece) m.ball.imprintWindow = play.windowFor(keeper, 'quick-release', this.now(m))
+          this.confirmShotImprint(m.ball.meta.from)
+        }
+        if (m.ball.meta?.type === 'shot' && m.ball.meta.sealAnglePid === e.actors[0]) {
+          recordStyleImprintAction(keeper.stats, 'seal-angle')
+          delete m.ball.meta.sealAnglePid
+        }
         this.recover(keeper, m, 'lg_save_second_wind', 3)
         const shooter = e.actors[1] !== undefined ? this.mp[e.actors[1]] : null
         const detail = e.meta?.hold === true ? '，稳稳抱住' : e.meta?.corner === true ? '，托出底线形成角球' : '，但没有抱稳'

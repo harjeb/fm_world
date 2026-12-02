@@ -34,6 +34,9 @@ import { renderRelativePositionRatings, renderScoutControls } from './scouting.t
 import { leaguePositionSubjects } from '../../game/scout-rating.ts'
 import { ageProfileOf } from '../../game/age-profile.ts'
 import { appearanceSummaryText } from '../../game/appearance.ts'
+import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
+import { lineupLockState } from '../../game/season.ts'
+import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-view.ts'
 
 function cardRows(player: Player): string {
   const cards = playerCards(game, player.id)
@@ -198,8 +201,10 @@ export function renderDetailOverlay(): string {
             ${positionMap(player)}
             ${owned ? `<h3>位置星级</h3>${renderRelativePositionRatings(player, leaguePositionSubjects(game))}` : ''}
             <h3>特性与技能</h3>
-            <div class="tag-row">${traitLabel(player.traitId, true)}${routeLabel(player.routeId ?? worn?.routeId)}</div>
+            <div class="tag-row">${traitLabel(player.traitId, true)}${!player.styleImprint && (!detailOwned || game.season.index < STYLE_IMPRINT_SEASON) ? routeLabel(player.routeId ?? worn?.routeId) : ''}</div>
             ${skillGroups(player)}
+            ${detailOwned && !isYouthTrainee(player) && game.season.index >= STYLE_IMPRINT_SEASON
+              ? renderStyleImprintPicker(player, !!game.activeMatch || (isOnlineMode() && lineupLockState(game, serverNow()).locked)) : styleImprintSummary(player)}
             ${owned ? `<h3>队友默契</h3>${chemistryPartners(player)}<p class="hint">配合越多，默契越高；换卡保留。超过 21 天未合作会移除。</p>` : ''}
           </section>
           <section class="profile-col">

@@ -612,7 +612,7 @@ export function hasExcessInlinePlayerStats(record: MatchRecord, ownClubId?: stri
 /** 精简战报摘要：保留列表/近况/本队球员统计/奖杯所需的全部字段，复盘明细及对手/挑战球员明细按需拉取。 */
 export function slimMatchRecord(record: MatchRecord, ownClubId?: string): MatchRecord {
   if (record.detailDeferred && !hasExcessInlinePlayerStats(record, ownClubId)) return record
-  const sig = `${record.homeName}|${record.awayName}|${record.bookDrops?.length ?? -1}|${record.hasReplay ? 1 : 0}|${ownClubId ?? ''}|${record.playerStats?.length ?? 0}`
+  const sig = `${record.homeName}|${record.awayName}|${record.bookDrops?.length ?? -1}|${record.styleImprintGains?.length ?? -1}|${record.hasReplay ? 1 : 0}|${ownClubId ?? ''}|${record.playerStats?.length ?? 0}`
   const cached = slimRecordCache.get(record)
   if (cached && cached.sig === sig) return cached.value
   const {
@@ -712,7 +712,7 @@ export type HistoryMeta = {
 const recordSigCache = new WeakMap<MatchRecord, { key: string; hash: string }>()
 
 function matchRecordSignature(record: MatchRecord): string {
-  const key = `${record.id}|${record.score.home}:${record.score.away}|${record.homeName}|${record.awayName}|${record.bookDrops?.length ?? -1}|${record.detailDeferred ? 1 : 0}|${record.hasReplay ? 1 : 0}`
+  const key = `${record.id}|${record.score.home}:${record.score.away}|${record.homeName}|${record.awayName}|${record.bookDrops?.length ?? -1}|${record.styleImprintGains?.length ?? -1}|${record.detailDeferred ? 1 : 0}|${record.hasReplay ? 1 : 0}`
   const cached = recordSigCache.get(record)
   if (cached && cached.key === key) return cached.hash
   const hash = fingerprintValue(key)

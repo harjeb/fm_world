@@ -10,6 +10,7 @@ import { detailedPositionForSlot, resolveSpotPosition } from '../detailed-positi
 import { cloneInstructions, instructionsFromLegacyTactics } from '../pes/tactics.ts'
 import { playerAppearanceId } from '../appearance.ts'
 import { normalizeSlotPreferences } from '../action-preferences.ts'
+import { readStyleImprint } from '../style-imprint.ts'
 
 export const PITCH_LENGTH = 100
 export const PITCH_WIDTH = 64
@@ -51,6 +52,7 @@ export function emptyPlayerStats(player: Player, side: MatchSide): PlayerMatchSt
 
 export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayerState['role'], slotId: string, position: MatchPlayerState['position']): MatchPlayerState {
   const gk = player.positions.GK > 0
+  const imprint = readStyleImprint(player.styleImprint)
   const attrs = {} as Attributes
   for (const key of ALL_ATTRIBUTES) attrs[key] = matchAttrRating(key, player.attrs[key], gk)
   return {
@@ -67,7 +69,7 @@ export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayer
     skills: [...player.skills],
     skillTiers: { ...player.skillTiers },
     traitId: player.traitId,
-    ...(player.routeId ? { routeId: player.routeId } : {}),
+    ...(imprint ? { styleImprint: imprint } : player.routeId ? { routeId: player.routeId } : {}),
     ...(player.personality ? { personality: { ...player.personality } } : {}),
     foot: player.foot,
     height: player.height,
@@ -82,7 +84,7 @@ export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayer
     cameOff: false,
     yellowCards: 0,
     sentOff: false,
-    stats: emptyPlayerStats(player, side),
+    stats: { ...emptyPlayerStats(player, side), ...(imprint ? { styleImprintId: imprint.id } : {}) },
   }
 }
 

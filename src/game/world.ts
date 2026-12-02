@@ -29,6 +29,8 @@ import { inferStyleForInstructions } from './pes/tactics.ts'
 import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
 import { grantAllAISeasonYouth, mergeAIAcademyGraduates } from './ai-academy.ts'
 import { untrainedPlayer } from './cards.ts'
+import { ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from './style-imprint.ts'
+import { applyAbstractStyleImprint, progressAbstractStyleImprints } from './style-imprint-abstract.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { caOf } from './ca.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
@@ -381,6 +383,10 @@ function teamFromClub(world: WorldState, club: WorldClub, seed: number, playerTe
   // 电脑球队练出来的卡和签下的人在这里并进名单：评分更高的卡才会被换上。
   const ai = aiClubs?.[squadKey]
   const squad = ai && !club.isPlayer ? mergeSignings(ai, mergeAIAcademyGraduates(ai, players)) : players
+  if (!club.isPlayer && world.seasonIndex >= STYLE_IMPRINT_SEASON) {
+    for (let i = 0; i < squad.length; i++) squad[i] = applyAbstractStyleImprint(world, { ...squad[i] })
+    ensureAIStyleImprints(squad, world.seasonIndex)
+  }
   if (ai) equipAICards(ai, squad, club.isPlayer ? squadKey : club.id)
   const lineup = autoFillLineup(squad, club.formationId, club.tactics)
   if (!club.isPlayer) {
@@ -544,8 +550,15 @@ export function worldTransferTeams(game: GameState): AITeam[] {
     }
     const authoritative = !!localTeam || !!saved
     const players = team.players.filter((p) => !seen.has(p.id) && (authoritative || !team.starPlayerIds.includes(p.id) || club.starPlayerIds.includes(p.id)))
+    if (!localTeam && world.seasonIndex >= STYLE_IMPRINT_SEASON) {
+      for (let i = 0; i < players.length; i++) {
+        const player = applyAbstractStyleImprint(world, players[i])
+        players[i] = player.styleImprint ? player : { ...player }
+      }
+      ensureAIStyleImprints(players, world.seasonIndex)
+    }
     for (const p of players) seen.add(p.id)
-    if (players.length === team.players.length) result.push(team)
+    if (players.length === team.players.length) result.push(players.some((p, i) => p !== team!.players[i]) ? { ...team, players } : team)
     else {
       const ids = new Set(players.map((p) => p.id))
       const lineup = repairLineup(players, team.lineup).lineup
@@ -1451,6 +1464,8 @@ export function syncPlayerDivision(game: GameState): void {
 export function simulateOtherDivisions(game: GameState, throughRound: number, seed = game.seed, now = Date.now()): void {
   if (!game.world) return
   const clubs = new Map(game.world.clubs.map((club) => [club.id, club]))
+  let abstractSquads: Map<string, AITeam> | undefined
+  const withImprints = !game.shared && game.world.seasonIndex >= STYLE_IMPRINT_SEASON
   for (const division of game.world.divisions) {
     if (division.divisionId === game.world.playerDivisionId) continue
     for (const fixture of division.fixtures) {
@@ -1460,6 +1475,13 @@ export function simulateOtherDivisions(game: GameState, throughRound: number, se
       if (!home || !away) continue
       const matchSeed = splitSeed(division.seed, `abstract-${fixture.round}-${fixture.homeId}-${fixture.awayId}`)
       const score = abstractScore(home, away, matchSeed)
+      if (withImprints) {
+        abstractSquads ??= new Map(worldTransferTeams(game).map(team => [team.id, team]))
+        for (const club of [home, away]) {
+          const team = abstractSquads.get(club.id)
+          if (team) progressAbstractStyleImprints(game.world, team, fixture.round)
+        }
+      }
       fixture.score = score
       fixture.played = true
       const tally = abstractTally(seed, game.world.seasonIndex, fixture.homeId, fixture.awayId, score, matchSeed)
@@ -2060,6 +2082,8 @@ function makeRegen(player: Player): Player {
   // 新一代是另一个人：不继承上一代的卡和培养记录，当前状态就是他的原始属性。
   regen.version = 0
   delete regen.equippedCardId
+  delete regen.routeId
+  delete regen.styleImprint
   delete regen.history
   delete regen.baseSkills
   delete regen.baseSkillTiers
@@ -2189,7 +2213,8 @@ export function advanceWorldSeason(
   if (fillMarket && !game.shared) {
     // 跨区转会过的名单是权威的；未加载球队仅让精简的青训名册过一岁。
     const local = new Set(game.aiTeams.map((team) => team.id))
-    const remote = Object.values(game.world.transferTeams ?? {}).filter((team) => !local.has(team.id))
+    const remote = Object.values(game.world.transferTeams ?? {}).filter((team) => !local.has(team.id)).map(team =>
+      game.world!.abstractStyleImprints ? { ...team, players: team.players.map(p => applyAbstractStyleImprint(game.world!, p)) } : team)
     if (remote.length) game.aiTeams = [...game.aiTeams, ...remote]
     const loaded = new Set(game.aiTeams.map((team) => team.id))
     for (const [clubId, ai] of Object.entries(game.aiClubs ?? {})) {
@@ -2259,6 +2284,16 @@ export function advanceWorldSeason(
         if (!nextAiIds.has(clubId)) (world.transferTeams ??= {})[clubId] = rolledTeams[clubId]
       }
       if (sales.length) game.transferNews = [...sales.map(({ report }) => report).reverse(), ...(game.transferNews ?? [])].slice(0, 30)
+    }
+    if (!game.shared && world.seasonIndex >= STYLE_IMPRINT_SEASON) {
+      // Re-materialized stars/signings retain the ledger; generated players no longer in the world do not bloat saves.
+      const ledger: NonNullable<WorldState['abstractStyleImprints']> = {}
+      for (const team of Object.values(rolledTeams)) {
+        if (nextAiIds.has(team.id)) continue
+        ensureAIStyleImprints(team.players, world.seasonIndex)
+        for (const player of team.players) if (player.styleImprint) ledger[player.id] = { ...player.styleImprint }
+      }
+      world.abstractStyleImprints = ledger
     }
     game.aiTeams = (next.clubIds ?? [])
       .filter((id) => id !== 'player')

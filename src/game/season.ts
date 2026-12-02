@@ -30,6 +30,7 @@ import { advanceWorldSeason, ensurePromotionPlayoff, simulateOtherDivisions, syn
 import { runAIClubs } from './ai-club.ts'
 import { recordMatchDiscipline, serveSuspensions, suspendedPlayerIds } from './discipline.ts'
 import { pruneChemistry, recordMatchChemistry } from './chemistry.ts'
+import { awardStyleImprintXp, ensureAIStyleImprints } from './style-imprint.ts'
 
 export const PLAYER_TEAM_ID = 'player'
 export const ROUNDS = 38
@@ -350,6 +351,11 @@ function skipCalendar(game: GameState, delta: number, now: number): { ok: boolea
   // 体能同理：先结算到现在，再把结算时间往回拨，跳过的这段按休息恢复。
   settleGameConditions(game, now)
   shiftCalendar(game, delta)
+  if (game.classicCup?.seasonIndex === game.season.index) {
+    game.classicCup.startsAt -= delta
+    game.classicCup.enrollmentCloses -= delta
+    game.classicCup.kickoffs = game.classicCup.kickoffs.map(at => at - delta)
+  }
   shiftYouthClock(game, delta)
   for (const pair of Object.values(game.chemistry ?? {})) {
     pair.lastAt -= delta
@@ -434,12 +440,25 @@ function applyMatchConditions(
   }
 }
 
+function settleLocalStyleImprints(game: GameState, record: MatchRecord): void {
+  if (game.shared) return
+  for (const side of ['home', 'away'] as const) {
+    const teamId = side === 'home' ? record.homeId : record.awayId
+    const own = teamId === PLAYER_TEAM_ID
+    const players = own ? game.roster : game.aiTeams.find(team => team.id === teamId)?.players
+    if (!players) continue
+    const gains = awardStyleImprintXp(players, record, side)
+    if (own && gains.length) record.styleImprintGains = gains
+  }
+}
+
 export function simulateFixture(game: GameState, fixture: Fixture, auto = false, now = auto ? fixture.kickoffAt ?? Date.now() : Date.now()): MatchRecord | null {
   if (fixture.played) return null
   const homeAI = fixture.homeId === PLAYER_TEAM_ID ? null : game.aiTeams.find((team) => team.id === fixture.homeId)
   const awayAI = fixture.awayId === PLAYER_TEAM_ID ? null : game.aiTeams.find((team) => team.id === fixture.awayId)
   if (!homeAI && fixture.homeId !== PLAYER_TEAM_ID) return null
   if (!awayAI && fixture.awayId !== PLAYER_TEAM_ID) return null
+  if (!game.shared) for (const ai of [homeAI, awayAI]) if (ai) ensureAIStyleImprints(ai.players, game.season.index)
   const context: MatchContext = {
     isLeague: true,
     round: fixture.round,
@@ -458,6 +477,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   if (game.world) recordMatchDiscipline(game, state)
   const record = createMatchRecord({ season: game.season, lineup: prepared.lineup }, state, context)
   record.createdAt = now
+  settleLocalStyleImprints(game, record)
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   if (auto) record.autoSimulated = true
@@ -489,6 +509,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     const home = game.aiTeams.find((team) => team.id === fixture.homeId)
     const away = game.aiTeams.find((team) => team.id === fixture.awayId)
     if (!home || !away) continue
+    if (!game.shared) for (const ai of [home, away]) ensureAIStyleImprints(ai.players, game.season.index)
     const seed = splitSeed(game.season.seed, `ai-${round}-${fixture.homeId}-${fixture.awayId}`)
     const homeStadiumStage = game.aiClubs?.[home.id]?.economy.stadium ?? 1
     const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage)
@@ -509,6 +530,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       durationSeconds: LEAGUE_MATCH_SECONDS,
     })
     record.autoSimulated = true
+    settleLocalStyleImprints(game, record)
     recordLocalAIAchievements(game, record, now)
     recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
     applyMatchConditions(game, record.playerStats, state.teams)
@@ -715,6 +737,7 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
     durationSeconds: LEAGUE_MATCH_SECONDS,
     offside: true,
   }
+  if (!game.shared) ensureAIStyleImprints(ai.players, game.season.index)
   // 开球前把休息恢复的体能结算到现在，再生成本场阵容，不改变保存的默认阵容。
   settleGameConditions(game, now)
   const prepared = preparePlayerMatch(game, context, now)
@@ -810,6 +833,9 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   if (active.context.isLeague) recordMatchInjuries(game, state, active.startedAt, true)
   const record = createMatchRecord({ season: game.season, lineup: active.lineup ?? game.lineup }, state, active.context)
   record.createdAt = active.startedAt
+  if (record.isLeague && game.season.fixtures.some(fixture => fixture.isPlayer && fixture.round === (record.round ?? game.season.round) && !fixture.played)) {
+    settleLocalStyleImprints(game, record)
+  }
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   // 只有联赛扣体能：挑战里的比赛（友谊赛、单场挑战、世界挑战）都不扣。

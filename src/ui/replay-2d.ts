@@ -11,6 +11,7 @@ import type { MatchState } from '../game/match/types.ts'
 import { isPesState, PesEngine } from '../game/pes/engine.ts'
 import { displayClock, EXTRA_TIME_DISPLAY_SECONDS, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS, MATCH_DISPLAY_SECONDS } from '../game/match/time.ts'
 import { buildHighlightWindows, extractMatchHighlights, type HighlightWindow, type MatchHighlight } from '../game/review.ts'
+import { NATIONAL_TEMPLATES } from '../game/events/national-templates.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { fetchMatchReplay } from '../online.ts'
 import { chaseReplayClock, paintReplay, replayBannerActive, resetReplayPaint } from './pes-pitch.ts'
@@ -37,7 +38,8 @@ export function cacheLocalReplay2D(id: string, engineState: unknown, durationSec
 }
 
 export function hasReplay2D(record: MatchRecord | undefined | null): boolean {
-  return !!record && (!!record.hasReplay || localReplays.has(record.id))
+  return !!record && (game?.shared ? !!record.hasReplay || localReplays.has(record.id)
+    : !!game?.classicCupReplays?.[record.id] || localReplays.has(record.id) || (!!record.hasReplay && !record.classicCupSide))
 }
 
 type ReplayHooks = {
@@ -79,10 +81,11 @@ export const replay2d = {
 }
 
 function kitsOf(record: MatchRecord): { home: string; away: string } {
-  const home = clubLook(record.homeId).color
-  const away = clubLook(record.awayId).color
+  const color = (id: string, name: string) => (record.classicCupSide ? Object.values(NATIONAL_TEMPLATES).find(t => t.name === name)?.color : undefined) ?? clubLook(id).color
+  const home = color(record.homeId, record.homeName)
+  const away = color(record.awayId, record.awayName)
   // 自己的球队用俱乐部主色，对手撞色时换备用色（和比赛页一致）。
-  return record.homeId === PLAYER_TEAM_ID ? { home, away: distinctKit(away, home) } : { home: distinctKit(home, away), away }
+  return (record.classicCupSide === 'home' || record.homeId === PLAYER_TEAM_ID) ? { home, away: distinctKit(away, home) } : { home: distinctKit(home, away), away }
 }
 
 function stopLoop(): void {
@@ -133,7 +136,8 @@ export function ensureReplay2D(record: MatchRecord | undefined): void {
   }
   resetReplay2D()
   replay2d.id = record.id
-  const cached = localReplays.get(record.id)
+  const kickoff = game.classicCupReplays?.[record.id]
+  const cached = kickoff ? { engineState: kickoff, durationSeconds: record.durationSeconds ?? LOGIC_MATCH_SECONDS } : localReplays.get(record.id)
   if (cached) {
     replay2d.initial = structuredClone(cached.engineState)
     replay2d.duration = cached.durationSeconds

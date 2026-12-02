@@ -133,10 +133,15 @@ import { renderAcademy } from './screens/academy.ts'
 import { renderYouth } from './screens/youth.ts'
 import { ensureYouth, settleYouth, type YouthPlan } from '../game/youth.ts'
 import { setShirtNumbers } from '../game/shirt-numbers.ts'
+import { isStyleImprintId, selectStyleImprint, styleImprintRoute } from '../game/style-imprint.ts'
 import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/youth-actions.ts'
-import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshPublicClub, seasonEventActionOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
+import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
+import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, shouldPollClassicView } from './screens/classic-cup.ts'
+import { CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON } from '../game/events/classic-cup.ts'
+import { isNationalTemplateId } from '../game/events/national-templates.ts'
+import type { ClassicRoundReply, ClassicRoundRequest } from '../game/events/classic-cup.worker.ts'
 import {
   applySeasonEventAction,
   buildPenaltyStageController,
@@ -330,6 +335,9 @@ function go(screen: Screen): void {
   if (screen === 'world' || screen === 'cups') void refreshPublicWorld()
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents()
+  if (screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && isOnlineMode()) {
+    void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  }
   if (screen === 'transfer' && ui.transferTab === 'ai' && isOnlineMode()) void refreshAITransferMarket()
   if (screen === 'lineup') {
     ui.lineupDraft = structuredClone(game.lineup)
@@ -3741,6 +3749,64 @@ document.addEventListener('click', async (event) => {
       render()
       return
     }
+    case 'classic-cup-refresh':
+    case 'classic-cup-live':
+    case 'classic-cup-enroll':
+    case 'classic-cup-save':
+    case 'classic-cup-settle': {
+      if (ui.completing) return
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请重新连接服务器。'); return }
+      const action = actionEl.dataset.action
+      const template = actionEl.dataset.template
+      rememberClassicEditorSections()
+      const body = action === 'classic-cup-enroll' && isNationalTemplateId(template) ? classicEnrollAction(template) : action === 'classic-cup-save' ? classicSaveAction() : undefined
+      ui.completing = true
+      render()
+      try {
+        if (action === 'classic-cup-settle' && !isOnlineMode()) {
+          const source = game, season = game.season.index, startedAt = game.season.startedAt, cup = game.classicCup
+          const request: ClassicRoundRequest = { now: Date.now(), state: {
+            seed: game.seed, season: game.season, classicCup: cup, challengeHistory: [], classicCupReplays: game.classicCupReplays, classicCupFinishes: game.classicCupFinishes,
+          } }
+          const worker = new Worker(new URL('../game/events/classic-cup.worker.ts', import.meta.url), { type: 'module' })
+          let reply: ClassicRoundReply
+          try {
+            reply = await new Promise<ClassicRoundReply>((resolve, reject) => {
+              worker.onmessage = (event: MessageEvent<ClassicRoundReply>) => resolve(event.data)
+              worker.onerror = () => reject(new Error('活动模拟线程加载失败，请重试'))
+              worker.postMessage(request)
+            })
+          } finally { worker.terminate() }
+          if (!reply.ok) throw new Error(reply.error)
+          if (source !== game || game.shared || game.season.index !== season || game.season.startedAt !== startedAt || cup !== game.classicCup) throw new Error('活动赛季已变更，本次模拟未保存')
+          const result = commitOfflineTransaction(() => {
+            game.classicCup = reply.state.classicCup
+            game.classicCupReplays = reply.state.classicCupReplays
+            game.classicCupFinishes = reply.state.classicCupFinishes
+            game.challengeHistory = [...reply.state.challengeHistory, ...game.challengeHistory]
+            return { ok: true }
+          })
+          if (!result.ok) throw new Error(result.error)
+          ui.notice = '活动本轮已结算。'
+        } else if (isOnlineMode()) {
+          await fetchClassicView(body)
+          if (!body) await refreshMatchSnapshotOnline()
+          if (action === 'classic-cup-live') {
+            if (game.activeMatch?.context.cupId !== CLASSIC_CUP_ID) throw new Error('该场直播尚未就绪或已经结束，请查看赛程。')
+            go('match')
+          }
+        } else if (body) {
+          const result = commitOfflineTransaction(() => applyOfflineClassicAction(body))
+          if (!result.ok) throw new Error(result.error)
+        }
+      } catch (err) {
+        ui.notice = err instanceof Error ? err.message : '活动操作失败'
+      } finally {
+        ui.completing = false
+        render()
+      }
+      return
+    }
     case 'draft-set-formation': {
       const formationId = actionEl.dataset.formation as import('../game/types.ts').ElevenFormationId | undefined
       if (!formationId) break
@@ -4597,6 +4663,32 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('change', async (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLSelectElement | HTMLInputElement
+  const imprintPlayerId = target.dataset.styleImprintPlayer
+  if (imprintPlayerId) {
+    const id = target.value
+    const player = game.roster.find(p => p.id === imprintPlayerId)
+    if (!player || !isStyleImprintId(id) || player.styleImprint?.id === id) return
+    if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); render(); return }
+    const name = styleImprintRoute(id).name
+    const warning = player.styleImprint ? '更换后当前烙印经验与金/彩进度将全部清零。' : player.routeId ? '选定后，旧卡的银色烙印不再生效。' : ''
+    if (!window.confirm(`${warning}确定为「${player.name}」选择《${name}》？`)) { target.value = player.styleImprint?.id ?? ''; return }
+    cardActionPending = true
+    try {
+      if (isOnlineMode()) await selectStyleImprintOnline(imprintPlayerId, id)
+      else {
+        const result = commitOfflineTransaction(() => selectStyleImprint(game, imprintPlayerId, id))
+        if (!result.ok) throw new Error(result.error)
+      }
+      ui.notice = `已选择《${name}》。`
+    } catch (error) {
+      ui.notice = error instanceof Error ? error.message : '风格烙印保存失败。'
+    } finally {
+      cardActionPending = false
+      render()
+    }
+    return
+  }
+  if (changeClassicCupDraft(target)) { render(); return }
   const displayPlayerId = target.dataset.playerDisplayPosition
   if (displayPlayerId) {
     const position = target.value || null
@@ -5241,6 +5333,9 @@ window.setInterval(() => {
   if (ui.bootGate) return
   // 联机待办只在服务器持有估计值，到期后自动拉取一次；失败后限频，仍可手动刷新。
   const at = serverNow()
+  if (ui.screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && !ui.completing && shouldPollClassicView()) {
+    void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
+  }
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
       (game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs)) {
     lastScoutRefreshAttempt = at

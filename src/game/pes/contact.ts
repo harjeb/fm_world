@@ -13,7 +13,7 @@
  *   - 随机数用比赛的 `m.rng`（同一个发生器，状态在存档里），抽取顺序固定，所以同种子可复现。
  */
 import type { PesMatch } from './sim.ts'
-import type { PesEvent, PesPlayer, TeamIndex, Vec2 } from './spec.ts'
+import type { BallMeta, PesEvent, PesPlayer, TeamIndex, Vec2 } from './spec.ts'
 
 export type PassKind = 'short' | 'long' | 'through' | 'cross'
 
@@ -24,6 +24,10 @@ export interface PassVerdict {
   interceptor: number
   /** 内核给出的成功率（写进事件，供统计和解说） */
   p: number
+  delivery?: import('../match/imprint-play.ts').Delivery
+  runTrace?: import('../match/imprint-play.ts').RunTrace
+  chaseKey?: string
+  oneTouchLink?: true
 }
 
 export interface ShotRequest {
@@ -56,6 +60,8 @@ export interface DuelVerdict {
   recoveryDays: number
   /** 持球人摆脱的概率（写进事件） */
   p: number
+  /** 本次干净抢断符合《边线锁门》，仍须获得球权才计入经验。 */
+  touchlineLock?: true
 }
 
 export interface FoulVerdict {
@@ -79,7 +85,7 @@ export interface ContactModel {
    * 传球出脚：`aim` 是内核算好的传球落点（物理米）。
    * `setPiece` 为真表示任意球传中：成功率走 freeKickDeliveryChance，没传好时由离落点最近的防守者解围（算被拦截）。
    */
-  pass(m: PesMatch, passer: PesPlayer, receiver: PesPlayer, aim: Vec2, kind: PassKind, setPiece?: boolean): PassVerdict
+  pass(m: PesMatch, passer: PesPlayer, receiver: PesPlayer, aim: Vec2, kind: PassKind, setPiece?: boolean, ground?:boolean): PassVerdict
   /** 射门出脚（含头球、点球、任意球） */
   shot(m: PesMatch, shooter: PesPlayer, request: ShotRequest): ShotVerdict
   /** 近身对抗：防守者上抢持球人 */
@@ -100,6 +106,15 @@ export interface ContactModel {
   staminaDrainScale?(m: PesMatch, player: PesPlayer): number
   /** simV2：低压接球后免去停顿直接一脚出球（one_touch）。 */
   quickRelease?(m: PesMatch, player: PesPlayer): boolean
+  /** 有接球烙印的比赛才标记定位球重开后的第一脚。 */
+  readonly tracksStyleImprintReceptions?: boolean
+  gamePlayer?(pid:number): import('../match/types.ts').MatchPlayerState
+  imprintMove?(m:PesMatch,p:PesPlayer):number
+  imprintClaim?(m:PesMatch,p:PesPlayer,flight:BallMeta,contested:boolean):void
+  /** 地滚球落点真正发生接触时，一次性调整接球范围。 */
+  styleImprintReceiveReach?(m: PesMatch, player: PesPlayer, flight: BallMeta): number
+  /** 真正控球前回调；返回 true 表示为接应者开启《半转身》窗口。 */
+  onStyleImprintBallClaim?(m: PesMatch, player: PesPlayer, flight: BallMeta): boolean
   /** 存档（纯数据） */
   toJSON(): unknown
 }
