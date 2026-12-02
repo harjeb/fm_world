@@ -167,7 +167,8 @@ import { recyclableCards, renderInventory, selectedRecycleCards } from './screen
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
 import { renderMatch } from './screens/match.ts'
-import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
+import { isDomainNoticeVisible, renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderDomainNoticeOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
+import { DOMAIN_NOTICE_URL } from './domain-notice.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
@@ -406,7 +407,7 @@ function renderNotice(): string {
 let restoringGame = false
 function render(): void {
   if (ui.bootGate) {
-    morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderNotice()}`)
+    morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderDomainNoticeOverlay(restoringGame)}${renderNotice()}`)
     syncNoticeTimer()
     mountTurnstile()
     return
@@ -453,6 +454,7 @@ function render(): void {
     ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
+    ${renderDomainNoticeOverlay(restoringGame)}
     ${renderNotice()}
   `)
   for (const select of document.querySelectorAll<HTMLSelectElement>(`${matchSelects}, ${youthSelects}`)) {
@@ -2626,6 +2628,15 @@ document.addEventListener('click', async (event) => {
       ui.changelogOpen = false
       markChangelogSeen()
       render()
+      break
+    case 'domain-notice-close':
+      ui.domainNoticeDismissed = true
+      render()
+      break
+    case 'domain-notice-copy':
+      void navigator.clipboard?.writeText(DOMAIN_NOTICE_URL)
+        .then(() => showNotice(`已复制新主站网址：${DOMAIN_NOTICE_URL}`))
+        .catch(() => showNotice(`请手动复制新主站网址：${DOMAIN_NOTICE_URL}`))
       break
     case 'account-open':
       ui.accountOpen = true
@@ -5068,7 +5079,9 @@ document.addEventListener('dragend', () => {
 document.addEventListener('keydown', (event) => {
   const target = event.target as HTMLElement
   if (event.key === 'Escape') {
-    if (ui.newGameOpen) {
+    if (isDomainNoticeVisible(restoringGame)) {
+      ui.domainNoticeDismissed = true
+    } else if (ui.newGameOpen) {
       if (ui.newGameRequired) return
       ui.newGameOpen = false
     } else if (ui.changelogOpen) {

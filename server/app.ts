@@ -4157,8 +4157,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (url.pathname === '/api/public-config' && req.method === 'GET') {
-      /* 只暴露注册模式与 sitekey，邀请码与 secret 永不下发。 */
-      json(res, 200, { registration: registrationMode, turnstileSiteKey, accounts: aliveAccountIds().length, slots: slotInfo(), ...buildTokenField() })
+      /* 只暴露注册模式、sitekey 与公开当前赛季号，邀请码与 secret 永不下发。 */
+      json(res, 200, {
+        registration: registrationMode,
+        turnstileSiteKey,
+        accounts: aliveAccountIds().length,
+        slots: slotInfo(),
+        seasonIndex: sharedWorld.world.seasonIndex,
+        ...buildTokenField(),
+      })
       return
     }
 

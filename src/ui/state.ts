@@ -191,6 +191,8 @@ export type UIState = {
   matchShoutPending: boolean
   /** 版本更新说明弹窗是否打开。 */
   changelogOpen: boolean
+  /** 本次页面加载内是否已关闭「主页域名变更」提示框（不持久化，每次刷新重置）。 */
+  domainNoticeDismissed: boolean
   /** 全服聊天侧边抽屉是否打开。 */
   chatOpen: boolean
   chatError: string
@@ -361,6 +363,7 @@ export const ui: UIState = {
   matchShoutTarget: '',
   matchShoutPending: false,
   changelogOpen: false,
+  domainNoticeDismissed: false,
   chatOpen: false,
   chatError: '',
   chatNotice: '',
