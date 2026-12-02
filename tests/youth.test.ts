@@ -34,7 +34,8 @@ it('在营与临时征召可改名，正式提拔时最后一次改名，提拔�
   const playerId = member.player.id
   const apply = (action: string, name?: unknown) => applyYouthAction(game, { action, playerId, name }, NOW)
   const originalEnName = member.player.enName
-  for (const bad of ['', '  ', '汉'.repeat(17), '<script>', '无\n效', 123, null]) expect(apply('rename', bad).ok).toBe(false)
+  for (const bad of ['', '  ', '汉'.repeat(9), '<script>', '无\n效', 123, null]) expect(apply('rename', bad).ok).toBe(false)
+  expect(apply('rename', '汉'.repeat(8)).ok).toBe(true)
   expect(apply('rename', '  林  小风  ').ok).toBe(true)
   expect(member.player.name).toBe('林 小风')
   const occupied = game.roster[0].number

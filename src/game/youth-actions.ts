@@ -13,7 +13,7 @@ export type YouthAction = { action: 'plan' | 'recruit_position' | 'sign' | 'call
 export type YouthOutcome = { ok: boolean; error?: string }
 const fail = (error: string): YouthOutcome => ({ ok: false, error })
 
-export const YOUTH_NAME_MAX = 16
+export const YOUTH_NAME_MAX = 8
 
 function youthCustomName(raw: unknown): string | null {
   if (typeof raw !== 'string' || /[\p{Cc}\p{Cf}]/u.test(raw)) return null
