@@ -1,10 +1,11 @@
-import type { AITeam, AttrKey, Attributes, Foot, Player, Position, PositionTable, StyleId } from './types.ts'
+import type { AITeam, AttrKey, Attributes, Foot, Player, Position, PositionTable, SkillId, StyleId } from './types.ts'
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS } from './types.ts'
 import { caOf } from './ca.ts'
 import { inferDetailedPositions } from './detailed-positions.ts'
 import { attrRating, attrStorage } from './scale.ts'
 import { FORMATIONS } from './data/formations.ts'
-import { LEGEND_TEAMS, type LegendPlayerTuple, type LegendTeamDef } from './data/legend-teams.ts'
+import { LEGEND_TEAMS, isHighLegendTier, type LegendPlayerTuple, type LegendTeamDef } from './data/legend-teams.ts'
+import { POSITION_BASIC_SKILLS, canLearnSkill } from './data/skills.ts'
 import { bestRoleForPlayer, validateLineup } from './squad.ts'
 import { curatedProfileFor } from './data/profiles-curated.ts'
 import { fmProfileFor } from './data/fm-profiles.generated.ts'
@@ -23,6 +24,8 @@ import { startingCa } from './pve-strength.ts'
 
 /** 冻结传奇队时使用的首发 CA 档位；区间不重叠，确保档位与实战难度一致。 */
 export const LEGEND_TIER_CA: Record<LegendTeamDef['tier'], readonly [number, number]> = {
+  SSS: [1785, 1815],
+  SS: [1485, 1515],
   'S+': [1150, 1180],
   S: [1100, 1149],
   A: [1040, 1099],
@@ -31,11 +34,11 @@ export const LEGEND_TIER_CA: Record<LegendTeamDef['tier'], readonly [number, num
 
 /**
  * 按当前构建强度在档位内排序并均匀分配目标 CA。
- * 最高档上限 1180、最低档下限 960；同档内强队仍然更强。
+ * 同档内强队仍然更强。
  */
 export function legendTierTargets(): Map<string, number> {
   const targets = new Map<string, number>()
-  for (const tier of ['S+', 'S', 'A', 'B'] as const) {
+  for (const tier of ['SSS', 'SS', 'S+', 'S', 'A', 'B'] as const) {
     const defs = LEGEND_TEAMS.filter((def) => def.tier === tier)
     const [min, max] = LEGEND_TIER_CA[tier]
     const ranked = defs
@@ -228,6 +231,14 @@ function heightFor(pos: Position, random: () => number): number {
   return base + Math.round((random() * 2 - 1) * 5)
 }
 
+const HIGH_LEGEND_SKILLS: Record<Position, readonly SkillId[]> = {
+  GK: ['gk_reflexes', 'gk_safe_hands', 'gk_close_down', 'lg_save_second_wind', 'lg_gk_economy'],
+  CB: ['cb_intercept', 'cb_block', 'aerial', 'lg_tackle_second_wind', 'lg_defensive_economy'],
+  W: ['wing_cross', 'wing_support', 'wing_runner', 'lg_wing_engine', 'lg_off_ball_economy'],
+  CM: ['cm_long_pass', 'safe_pass', 'one_touch', 'lg_assist_second_wind', 'lg_marathon'],
+  ST: ['lg_low_drive', 'st_breakaway', 'box_hunter', 'lg_goal_second_wind', 'lg_off_ball_economy'],
+}
+
 function buildPlayer(def: LegendTeamDef, tuple: LegendPlayerTuple, index: number): Player {
   const [name, enName, country, pos, style, targetAvg, foot] = tuple
   const isGk = pos === 'GK'
@@ -241,6 +252,12 @@ function buildPlayer(def: LegendTeamDef, tuple: LegendPlayerTuple, index: number
   }
   const tsubasa = def.id === 'captain-tsubasa-all-stars' ? tsubasaLoadoutFor(enName) : undefined
   const signatureSkill = tsubasa?.skillId ?? styleSkillFor(style)
+  const skills = [signatureSkill]
+  if (isHighLegendTier(def.tier)) {
+    for (const id of [...HIGH_LEGEND_SKILLS[pos], ...POSITION_BASIC_SKILLS[pos]]) {
+      if (canLearnSkill(skills, id)) skills.push(id)
+    }
+  }
   const actualCa = Math.round(caOf(attrs, isGk) * 10) / 10
   return {
     id: `legend-${def.id}-${String(index + 1).padStart(2, '0')}`,
@@ -263,8 +280,8 @@ function buildPlayer(def: LegendTeamDef, tuple: LegendPlayerTuple, index: number
     personality,
     traitId: tsubasa?.traitId ?? styleTraitFor(style),
     style,
-    skills: [signatureSkill],
-    skillTiers: { [signatureSkill]: 'rainbow' },
+    skills,
+    skillTiers: Object.fromEntries(skills.map((id) => [id, 'rainbow'])),
     signatureSkill,
     ...(tsubasa ? { baseSkills: [signatureSkill] } : {}),
     version: 0,
@@ -292,7 +309,10 @@ export function buildHistoricTeam(def: LegendTeamDef): AITeam {
     starters.push({ slotId: slot.id, playerId: pick.id, role: bestRoleForPlayer(pick, slot.position, slot).role })
   }
   const bench = players.filter((player) => !used.has(player.id)).slice(0, 5).map((player) => player.id)
-  const lineup = { formationId: def.formationId, starters, bench, tactics: { ...def.tactics } }
+  const lineup = {
+    formationId: def.formationId, starters, bench, tactics: { ...def.tactics },
+    ...(isHighLegendTier(def.tier) ? { autoShout: true } : {}),
+  }
   const check = validateLineup(players, lineup)
   if (!check.valid) throw new Error(`${def.id}: 阵容不合法：${check.errors.join('；')}`)
   const ranked = [...players].sort((a, b) => caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0))
@@ -306,6 +326,7 @@ export function buildHistoricTeam(def: LegendTeamDef): AITeam {
     formationId: def.formationId,
     tactics: { ...def.tactics },
     strength: 5,
+    ...(def.legendCoachClubId ? { legendCoachClubId: def.legendCoachClubId } : {}),
     playerNames: players.map((player) => player.name),
     lineup,
     players,

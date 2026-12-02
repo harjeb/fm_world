@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
+import { CLASSIC_LEGEND_TEAMS, SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { LEGEND_SKILLS, LEGEND_SKILL_DROPS, LEGEND_SKILL_IDS } from '../src/game/data/legend-skills.ts'
 import { SKILLS } from '../src/game/data/skills.ts'
 import { isMainAttr } from '../src/game/rating.ts'
@@ -22,7 +22,8 @@ describe('50 个传奇技能与掉落', () => {
   it('50 支传奇队每队只挂一本，且不重复', () => {
     expect(Object.keys(LEGEND_SKILL_DROPS)).toHaveLength(50)
     expect(Object.values(LEGEND_SKILL_DROPS)).toHaveLength(50)
-    for (const team of LEGEND_TEAMS) expect(LEGEND_SKILL_DROPS[team.id]).toBeTruthy()
+    for (const team of CLASSIC_LEGEND_TEAMS) expect(LEGEND_SKILL_DROPS[team.id]).toBeTruthy()
+    for (const team of [...SS_LEGEND_TEAMS, ...SSS_LEGEND_TEAMS]) expect(LEGEND_SKILL_DROPS[team.id]).toBeUndefined()
     expect(new Set(Object.values(LEGEND_SKILL_DROPS)).size).toBe(50)
   })
 

@@ -1,3 +1,4 @@
+import type { ClubCosmeticsState, PublicClubCosmetics } from './club-cosmetics.ts'
 import type { ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
@@ -1295,7 +1296,7 @@ export type SeasonState = {
   fixturesFromSeason?: true
 }
 
-export type AITeamDef = {
+export type AITeamDef = PublicClubCosmetics & {
   id: string
   name: string
   /** 真实球队的英文名；冠军联赛的球队和自定义队名没有这一项。 */
@@ -1313,6 +1314,7 @@ export type AITeamDef = {
 export type AITeam = AITeamDef & {
   lineup: Lineup
   players: Player[]
+  legendCoachClubId?: string
   starPlayerIds: string[]
   isPlayer?: boolean
   tier?: TierId
@@ -1510,6 +1512,7 @@ export type PairChemistry = {
 export type Chemistry = Record<string, PairChemistry>
 
 export type ShopState = {
+  seasonItemPurchases?: Record<number, Partial<Record<string, number>>>
   /** 当前可用商店点数（跨赛季累计不清零）。 */
   points: number
   /** 已发放过赛季排名点数的赛季编号 → 获得点数（按赛季去重）。 */
@@ -1647,6 +1650,7 @@ export type BoardState = {
 
 export type AchievementClaim = {
   claimedAt: number
+  shopPoints?: number
   /** 由 1.0 上线自动补发给已通关老玩家时为 true。 */
   backfilled?: true
 }
@@ -1668,6 +1672,10 @@ export type AchievementState = {
 }
 
 export type GameState = {
+  youthEliteGuidanceTickets?: number
+  youthRefreshTickets?: number
+  minorInjuryHealTickets?: number
+  cosmetics?: ClubCosmeticsState
   /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
   /** 独立青训营；缺省旧档首次进入时初始化一次。 */
@@ -1802,6 +1810,9 @@ export type AIClubState = {
   legendBooksSeason?: number
   achievements?: AchievementState
   achievementShopPoints?: number
+  youthEliteGuidanceTickets?: number
+  youthRefreshTickets?: number
+  cosmetics?: ClubCosmeticsState
   /** 防止同赛季重读、重建阵容时再次提拔。 */
   academyIntakeSeason?: number
   /** 单机跨赛区只存青训球员的原始快照，不为全世界保存整支阵容。 */

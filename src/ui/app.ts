@@ -1,3 +1,5 @@
+import { achievementClaimNotice } from './achievement-rewards.ts'
+import { equipClubCosmetics, kitTemplate, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
 import type { AttrKey, AutoTrainingPresetId, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics } from '../game/types.ts'
 import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPending, teamPickPending, upgradeLegacySignatures } from '../game/state.ts'
 import { createWorldGame, previewD2Clubs, worldTransferTeams } from '../game/world.ts'
@@ -93,7 +95,7 @@ import {
 } from '../game/pes/tactics.ts'
 import { isMatchPlanId } from '../game/pes/match-plan.ts'
 import { seasonStats } from '../game/player-stats.ts'
-import { injuryUntil } from '../game/injury.ts'
+import { healMinorInjury, injuryUntil } from '../game/injury.ts'
 import { mainAttrsFor } from '../game/rating.ts'
 import { attrLabel } from '../game/data/attributes.ts'
 import { claimPeakReward } from '../game/peak-reward.ts'
@@ -117,7 +119,7 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -154,11 +156,12 @@ import {
 } from '../game/events/season-events.ts'
 import type { CupId } from '../game/data/cup-config.ts'
 import { loadPveContent } from '../game/pve-content.ts'
+import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { renderClub } from './screens/club.ts'
 import { renderAchievements } from './screens/achievements.ts'
-import { achievementCeilingBonus, claimAchievement, claimAllAchievements } from '../game/achievements.ts'
+import { claimAchievement, claimAllAchievements } from '../game/achievements.ts'
 import { renderShop } from './screens/shop.ts'
-import { buyShopBook } from '../game/shop.ts'
+import { SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, type ShopTicketId } from '../game/shop.ts'
 import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance.ts'
 import { SKILLS } from '../game/data/skills.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
@@ -1141,7 +1144,7 @@ function sharedActionUnavailable(): boolean {
 }
 
 /** 离线事务只写一次存档；无法落盘时撤销内存改动，不能显示成功。 */
-function commitOfflineTransaction(action: () => { ok: boolean; error?: string }): { ok: boolean; error?: string } {
+function commitOfflineTransaction<T extends { ok: boolean; error?: string }>(action: () => T): T | { ok: false; error: string } {
   const before = structuredClone(game)
   try {
     const result = action()
@@ -1813,6 +1816,17 @@ function autoFillLineupDraft(): Lineup {
 }
 
 function loadClubRoster(id: string, focusPlayerId?: string): void {
+  if (isHighLegendTier(legendTierOf(id))) {
+    void loadPveContent().then(() => {
+      if (ui.clubViewId === id) render()
+    }).catch(error => {
+      if (ui.clubViewId === id) {
+        ui.clubViewId = null
+        showNotice(error instanceof Error ? error.message : '球队名单加载失败，可重新点击球队重试。')
+      }
+    })
+    return
+  }
   if (!isOnlineMode()) return
   void refreshPublicClub(id).then(() => {
     if (focusPlayerId && ui.clubViewId === id && ui.clubViewPlayerId === focusPlayerId) {
@@ -1947,7 +1961,7 @@ document.addEventListener('click', async (event) => {
   const clubOpen = target.closest<HTMLElement>('[data-club-open]')
   if (clubOpen?.dataset.clubOpen) {
     if (clubOpen.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
-    if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer')) {
+    if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer') && !isHighLegendTier(legendTierOf(clubOpen.dataset.clubOpen))) {
       ui.worldClubId = clubOpen.dataset.clubOpen
       ui.worldPlayerId = null
       ui.clubViewId = null
@@ -2182,6 +2196,7 @@ document.addEventListener('click', async (event) => {
   switch (action) {
     case 'youth-plan':
     case 'youth-recruit_position':
+    case 'youth-refresh_intake':
     case 'youth-sign':
     case 'youth-call_up':
     case 'youth-return':
@@ -2210,7 +2225,8 @@ document.addEventListener('click', async (event) => {
         if (kind === 'promote' && !window.confirm(`确定以「${body.name?.trim() || currentName}」的名字正式提拔？入队后不可改名，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning}`)) break
       }
       if (kind === 'release' && !window.confirm(`解约不返金币、材料或球员卡，也不会补发新人。${guidanceWarning} 确定放弃这名青年？`)) break
-      const messages: Record<YouthAction['action'], string> = { plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
+      if (kind === 'refresh_intake' && !window.confirm('使用 1 张青训招募刷新券更换本期候选人？未签约的补偿候选和已使用的名额会保留。')) break
+      const messages: Record<YouthAction['action'], string> = { refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2238,12 +2254,14 @@ document.addEventListener('click', async (event) => {
       const guidanceId = actionEl.dataset.guidance
       if (!isYouthGuidanceId(guidanceId)) break
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
-      const playerId = document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)?.value
+      const playerId = actionEl.dataset.player ?? document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)?.value
       const member = game.youth?.members.find(m => m.player.id === playerId)
       if (!member || !playerId) break
       const { name, price } = YOUTH_GUIDANCE_OFFERS[guidanceId]
-      if (!window.confirm(`确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
-      const body: YouthAction = { action: 'buy_guidance', playerId, guidanceId }
+      const useTicket = guidanceId === 'elite' && (game.youthEliteGuidanceTickets ?? 0) > 0
+      if (!window.confirm(useTicket ? `使用 1 张免费特级指导券为「${member.player.name}」提供特级指导？`
+        : `确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
+      const body: YouthAction = { action: 'buy_guidance', playerId, guidanceId, ticketOnly: useTicket }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2287,6 +2305,40 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'buy-shop-item':
+    case 'heal-minor-injury':
+    case 'equip-club-cosmetics': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const itemId = actionEl.dataset.item ?? ''
+      const player = game.roster.find(item => item.id === playerId)
+      const slot = actionEl.dataset.cosmeticSlot as keyof PublicClubCosmetics
+      const changes = { [slot]: actionEl.dataset.cosmeticId || null }
+      const itemName = kitTemplate(itemId)?.name ?? (Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId].name : undefined)
+      if (action === 'buy-shop-item' && !itemName) break
+      if (action === 'heal-minor-injury' && (!player || !window.confirm(`使用 1 张轻伤快速理疗券让「${player.name}」复出？`))) break
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          ui.notice = '正在提交，请稍候…'
+          render()
+          if (action === 'buy-shop-item') await buyShopItemOnline(itemId)
+          else if (action === 'heal-minor-injury') await healMinorInjuryOnline(player!.id)
+          else await equipClubCosmeticsOnline(changes)
+        } else {
+          const result = commitOfflineTransaction(() => action === 'buy-shop-item' ? buyShopItem(game, itemId)
+            : action === 'heal-minor-injury' ? healMinorInjury(game, player!.id) : equipClubCosmetics(game, changes))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = action === 'buy-shop-item' ? `已兑换「${itemName}」。`
+          : action === 'heal-minor-injury' ? `「${player!.name}」已恢复出战资格。` : '俱乐部外观已更新。'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '操作失败，请刷新检查'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
     case 'claim-achievement':
     case 'claim-achievement-all': {
       const achievementId = action === 'claim-achievement' ? (actionEl.dataset.achievement ?? '') : ''
@@ -2294,27 +2346,14 @@ document.addEventListener('click', async (event) => {
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       cardActionPending = true
       try {
-        const beforeBalance = economyOf(game).balance
-        const beforeFans = economyOf(game).fans
-        const beforePoints = game.shop?.points ?? 0
-        const beforeCeiling = achievementCeilingBonus(game)
         if (isOnlineMode()) {
           ui.notice = '正在领取成就奖励，请稍候…'
           render()
-          await claimAchievementOnline(achievementId || undefined)
-        } else {
-          const result = commitOfflineTransaction(() => achievementId ? claimAchievement(game, achievementId) : claimAllAchievements(game))
-          if (!result.ok) throw new Error(result.error)
         }
-        const gotMoney = Math.max(0, economyOf(game).balance - beforeBalance)
-        const gotPoints = Math.max(0, (game.shop?.points ?? 0) - beforePoints)
-        const gotFans = Math.max(0, economyOf(game).fans - beforeFans)
-        const gotCeiling = Math.max(0, achievementCeilingBonus(game) - beforeCeiling)
-        const parts: string[] = []
-        if (gotMoney > 0) parts.push(`金币 +${gotMoney.toLocaleString()}`)
-        if (gotPoints > 0) parts.push(`商店点券 +${gotPoints}`)
-        if (gotFans > 0) parts.push(`球迷 +${gotFans.toLocaleString()}`)
-        if (gotCeiling > 0) parts.push(`主属性上限 +${gotCeiling}`)
+        const result = isOnlineMode() ? await claimAchievementOnline(achievementId || undefined)
+          : commitOfflineTransaction(() => achievementId ? claimAchievement(game, achievementId) : claimAllAchievements(game))
+        if (!result.ok) throw new Error(result.error)
+        const parts = achievementClaimNotice(result)
         ui.notice = parts.length ? `成就奖励已领取：${parts.join('，')}。` : '成就奖励已领取。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '领取成就奖励失败'

@@ -1,3 +1,4 @@
+import { paintKitMarker, type MatchKits } from './club-kit.ts'
 /**
  * 新引擎的球场（docs/pes2d-migration-plan.md，路线 C）：直接画 pes2d 的物理比赛。
  *
@@ -171,7 +172,7 @@ const pv = {
   trail: [] as { x: number; y: number; at: number }[],
   ground: null as HTMLCanvasElement | null,
   groundKey: '',
-  kits: { home: '#4f9dff', away: '#ff5a5f' },
+  kits: { home: '#4f9dff', away: '#ff5a5f' } as MatchKits,
   frames: 0,
 }
 
@@ -1074,6 +1075,8 @@ function paintPlayer(
   }
   ctx.fillStyle = fill
   ctx.fill()
+  const appearance = p.ti === 0 ? pv.kits.homeCosmetics : pv.kits.awayCosmetics
+  if (!isGk) paintKitMarker(ctx, appearance, px, py, radius)
   ctx.lineWidth = (isGk ? 2 : 1.2) * unit
   ctx.strokeStyle = isGk ? kit : 'rgba(10,14,18,.75)'
   ctx.stroke()
@@ -1102,6 +1105,11 @@ function paintPlayer(
   ctx.font = `700 ${12 * unit}px ${fonts}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
+  if (!isGk && (appearance?.equippedKitPattern || appearance?.equippedKitTemplate)) {
+    ctx.strokeStyle = fill
+    ctx.lineWidth = 2.2 * unit
+    ctx.strokeText(String(number), px, py + 1)
+  }
   ctx.fillText(String(number), px, py + 1)
   if (showNames) {
     const labelY = py + radius + 11 * unit
@@ -1514,7 +1522,7 @@ function frame(now: number): void {
 }
 
 /** 画一帧；比赛在走的话顺带保证循环在跑。 */
-export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits: { home: string; away: string }): void {
+export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits: MatchKits): void {
   pv.kits = kits
   const now = performance.now()
   const trace = ensureTracePlayback(engine, now)
@@ -1566,7 +1574,7 @@ export function chaseReplayClock(sim: PesEngine, dt: number, target: number, spe
   chase(sim, dt, target, speed)
 }
 
-export function paintReplay(canvas: HTMLCanvasElement, sim: PesEngine, kits: { home: string; away: string }, now: number): void {
+export function paintReplay(canvas: HTMLCanvasElement, sim: PesEngine, kits: MatchKits, now: number): void {
   pv.kits = kits
   noteEvents(sim, now)
   paint(canvas, sim, now)

@@ -90,7 +90,7 @@ export type YouthState = {
   version: 1
   startedAt: number
   members: YouthMember[]
-  intake: { period: number; candidates: YouthMember[]; signed: string[] }
+  intake: { period: number; candidates: YouthMember[]; signed: string[]; refreshCount?: number }
   recruitPosition: DetailedPosition
   facilities: { at: number; stage: number }[]
   matches: YouthMatch[]
@@ -304,8 +304,13 @@ function generateYouthBatch(
   academyStage: number,
   preferSlotZero: boolean,
   compensationSlot0?: YouthCompensationId,
+  retained: readonly YouthMember[] = [],
 ): YouthMember[] {
   const used = usedNames(game)
+  for (const { player } of retained) {
+    used.add(player.name)
+    used.add(player.enName)
+  }
   const identity = `${game.createdAt}:${game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? game.clubName}`
   const profile = ACADEMY_INTAKE_PROFILES[academyLevelForStage(academyStage)]
   const planRng = derivedRng(game.seed, 'youth-intake-plan-v2', identity, batchKey)
@@ -340,6 +345,23 @@ export function grantS4YouthCompensation(game: GameState, now: number): boolean 
   youth.compensations = { ...youth.compensations, [S4_YOUTH_COMPENSATION_ID]: true }
   return true
 }
+function intakePositions(youth: YouthState, period: number): DetailedPosition[] {
+  return Array.from({ length: YOUTH_INTAKE_SIZE }, (_, i) =>
+    i === 0 ? youth.recruitPosition : INITIAL_POSITIONS[(period + i) % INITIAL_POSITIONS.length])
+}
+
+export function refreshYouthIntake(game: GameState): void {
+  const youth = game.youth!
+  const intake = youth.intake
+  const count = (intake.refreshCount ?? 0) + 1
+  const at = youth.startedAt + intake.period * YOUTH_WEEK_MS
+  const compensation = intake.candidates.filter(candidate => candidate.compensationId && !intake.signed.includes(candidate.player.id))
+  const candidates = generateYouthBatch(game, at, `intake-${intake.period}-refresh-${count}`,
+    intakePositions(youth, intake.period), game.economy?.academy ?? 1, true, undefined, compensation)
+  intake.candidates = [...compensation, ...candidates]
+  intake.refreshCount = count
+}
+
 export function youthNextIntakeAt(game: GameState): number {
   const youth = game.youth!
   return youth.startedAt + (youth.intake.period + 1) * YOUTH_WEEK_MS
@@ -511,7 +533,7 @@ export function settleYouth(game: GameState, now = Date.now()): boolean {
   if (period > youth.intake.period) {
     const at = youth.startedAt + period * YOUTH_WEEK_MS
     const stageAtIntake = [...youth.facilities].reverse().find(f => f.at <= at)?.stage ?? game.economy?.academy ?? 1
-    const positions = Array.from({ length: YOUTH_INTAKE_SIZE }, (_, i) => i === 0 ? youth.recruitPosition : INITIAL_POSITIONS[(period + i) % INITIAL_POSITIONS.length])
+    const positions = intakePositions(youth, period)
     const grantDowntimeComp = Boolean(game.shared && !youth.compensations?.[YOUTH_DOWNTIME_COMPENSATION_ID])
     const s4Compensation = youth.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
     const candidates = generateYouthBatch(game, now, `intake-${period}`, positions, stageAtIntake, true, grantDowntimeComp ? YOUTH_DOWNTIME_COMPENSATION_ID : undefined)

@@ -1,3 +1,5 @@
+import { clubNameStyle, clubTitle, publicClubCosmetics, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
+import { kitSvgLayers } from './club-kit.ts'
 import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TraitId } from '../game/types.ts'
 import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
@@ -14,15 +16,16 @@ import { skillEffectText, skillTierNote, traitEffectText } from '../game/data/sk
 import type { PlayerForm } from '../game/form.ts'
 import { skillCapacity, skillCategory } from '../game/data/skills.ts'
 import { getSkillTier } from '../game/inheritance.ts'
-import { injuryUntil } from '../game/injury.ts'
+import { injuryUntil, minorInjuryHealIssue } from '../game/injury.ts'
 import { attrRating, initialDisplayCA, mainAttrsFor } from '../game/rating.ts'
 import { isMainAttr } from '../game/scale.ts'
 import { PLAYER_TEAM_ID, teamName } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById } from '../game/data/legend-cup-teams.ts'
+import { LEGEND_TEAMS, isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { clubCupHonorsFor } from '../game/season-cups.ts'
 import { worldTransferTeams } from '../game/world.ts'
 import { latestRoundRankChanges } from '../game/standings-history.ts'
-import { isOnlineMode, marketState, onlineState, publicWorld } from '../online.ts'
+import { isOnlineMode, marketState, onlineState, publicWorld, publicCosmeticsFor, serverNow } from '../online.ts'
 import { esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
@@ -33,11 +36,16 @@ import { game, ui } from './state.ts'
 
 const FALLBACK_COLOR = '#34d399'
 
-export type ClubLook = { id: string; name: string; enName?: string; color: string }
+export type ClubLook = PublicClubCosmetics & { id: string; name: string; enName?: string; color: string }
 
 export function clubLook(id: string): ClubLook {
   const legend = legendCupMetaById(id)
   if (legend) return { id, name: legend.name, enName: `${legend.clubEn} (${legend.season})`, color: legend.color }
+  if (id.startsWith('legend-')) {
+    const challenge = LEGEND_TEAMS.find((def) => def.id === id.slice('legend-'.length))
+    if (challenge) return { id, name: `${challenge.club} ${challenge.season}`, enName: challenge.clubEn, color: challenge.color }
+  }
+  const own = id === PLAYER_TEAM_ID || (isOnlineMode() && id === publicWorld?.ownClubId)
   const onlineClub = id !== PLAYER_TEAM_ID && isOnlineMode() ? publicWorld?.clubs.find((item) => item.id === id) : undefined
   const club = game.world?.clubs.find((item) => item.id === id) ?? game.aiTeams.find((item) => item.id === id)
   return {
@@ -45,6 +53,7 @@ export function clubLook(id: string): ClubLook {
     name: id === PLAYER_TEAM_ID ? game.clubName : onlineClub?.name ?? club?.name ?? teamName(game, id),
     enName: club?.enName,
     color: onlineClub?.color ?? club?.color ?? FALLBACK_COLOR,
+    ...(own ? publicClubCosmetics(game.cosmetics) : publicCosmeticsFor(id) ?? publicClubCosmetics(onlineClub ?? club)),
   }
 }
 
@@ -123,7 +132,7 @@ function hashOf(text: string): number {
 }
 
 /** 由俱乐部名和主色生成的立体金属盾牌队徽（4 套盾形 × 4 种纹样 + 动态主色珐琅层）。 */
-export function crest(look: Pick<ClubLook, 'name' | 'color'>, size = 18): string {
+export function crest(look: Pick<ClubLook, 'name' | 'color'> & PublicClubCosmetics, size = 18): string {
   const color = parseHex(look.color) ? look.color : FALLBACK_COLOR
   const dark = darken(color, 0.22)
   const hash = hashOf(look.name)
@@ -135,8 +144,11 @@ export function crest(look: Pick<ClubLook, 'name' | 'color'>, size = 18): string
   const metalUrl = assetUrl(`assets/crests/crest-${variant.id}.webp`)
   const maskUrl = assetUrl(`assets/crests/crest-${variant.id}-mask.webp`)
   const fillBg = crestPatternBg(color, dark, pattern)
+  const kit = look.equippedKitPattern || look.equippedKitTemplate
+    ? `<svg class="crest-kit" viewBox="0 0 100 100" preserveAspectRatio="none">${kitSvgLayers(look)}</svg>`
+    : ''
   const inkTone = ink === '#10141a' ? 'dark' : 'light'
-  return `<span class="crest" data-crest-variant="${variant.id}" data-crest-ink="${inkTone}" style="--crest-size:${renderSize}px;--crest-cy:${variant.cy}%;--crest-fs:${variant.letterScale};--crest-ink:${ink}" aria-hidden="true"><img class="crest-metal" src="${esc(metalUrl)}" alt="" decoding="async"><span class="crest-fill" style="background:${fillBg};-webkit-mask-image:url('${esc(maskUrl)}');mask-image:url('${esc(maskUrl)}')"></span><span class="crest-letter">${letter}</span></span>`
+  return `<span class="crest" data-crest-variant="${variant.id}" data-crest-ink="${inkTone}" style="--crest-size:${renderSize}px;--crest-cy:${variant.cy}%;--crest-fs:${variant.letterScale};--crest-ink:${ink}" aria-hidden="true"><img class="crest-metal" src="${esc(metalUrl)}" alt="" decoding="async"><span class="crest-fill" style="background:${fillBg};-webkit-mask-image:url('${esc(maskUrl)}');mask-image:url('${esc(maskUrl)}')">${kit}</span><span class="crest-letter">${letter}</span></span>`
 }
 
 /** 这支球队由真实玩家执教：自己的球队，或联机时有教练接管的球队。 */
@@ -191,26 +203,53 @@ export function clubCrossTrophy(id: string | undefined): string {
 
 /** 自己的球队名：所有界面统一用总览「下一轮预告」里主队名的强调色。 */
 export function ownName(name: string, own = true): string {
-  return own ? `<span class="own-name">${esc(name)}</span>` : esc(name)
+  if (!own) return esc(name)
+  const style = clubNameStyle(game.cosmetics?.equippedNameStyle)
+  return `<span class="${style?.className ?? 'own-name'}"${clubTitleTip(game.cosmetics, undefined, false)}>${esc(name)}</span>`
 }
 
-/** 带传奇杯彩虹字体与星联杯小奖杯的俱乐部名展示（纯文本场合替代 ownName）。 */
-export function styledClubName(id: string | undefined, name: string, own = false): string {
-  if (!id || isLegendCupTeamId(id)) return ownName(name, own)
+export function clubTitleBadge(cosmetics: PublicClubCosmetics): string {
+  const title = clubTitle(cosmetics.equippedTitle)
+  return title ? `<span class="club-title-badge">${esc(title.name)}</span>` : ''
+}
+
+function clubTitleTip(cosmetics?: PublicClubCosmetics, enName?: string, focusable = true): string {
+  const title = clubTitle(cosmetics?.equippedTitle)
+  if (!title) return ''
+  return ` ${tipAttrs('俱乐部头衔', title.name + (enName ? ` · ${enName}` : ''), { focusable })} title="${esc(title.name)}"`
+}
+
+/** 带俱乐部队名流光、传奇杯信息和星联杯小奖杯的队名。 */
+export function styledClubName(id: string | undefined, name: string, own = false, appearance?: PublicClubCosmetics): string {
+  if (id && isLegendCupTeamId(id)) return ownName(name, own)
+  const tier = id ? legendTierOf(id) : undefined
+  if (isHighLegendTier(tier)) {
+    return `<span class="${legendNameStyle(tier)}">${esc(name)} ${tier}</span>`
+  }
+  const look = appearance ?? (id ? clubLook(id) : undefined)
   const legendAttrs = clubLegendTipAttrs(id)
-  const nameHtml = legendAttrs
-    ? `<span class="club-name-rainbow"${legendAttrs}>${esc(name)}</span>`
-    : ownName(name, own)
+  const style = clubNameStyle(look?.equippedNameStyle)
+  const attrs = clubTitleTip(look) || legendAttrs
+  const className = style?.className ?? (legendAttrs ? 'club-name-rainbow' : own ? 'own-name' : '')
+  const nameHtml = className || attrs ? `<span class="${className}"${attrs}>${esc(name)}</span>` : esc(name)
   return `${nameHtml}${clubCrossTrophy(id)}`
 }
 
+function legendNameStyle(tier: 'SS' | 'SSS'): string {
+  return tier === 'SSS' ? 'club-name-rainbow' : 'club-name-gold'
+}
+
 /** 球队名：任何界面都能点开这支球队的球员名单。 */
-export function clubName(id: string, size = 18, recordedName?: string): string {
+export function clubName(id: string, size = 18, recordedName?: string, recordedColor?: string): string {
   const look = clubLook(id)
   const own = id === PLAYER_TEAM_ID ? ' own' : ''
+  const name = recordedName || look.name
+  const tier = legendTierOf(id)
   const legendAttrs = clubLegendTipAttrs(id)
-  const nameCls = legendAttrs ? 'club-name club-name-rainbow' : 'club-name'
-  return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}" ${look.enName ? `title="${esc(look.enName)}"` : ''}>${crest(look, size)}<span class="${nameCls}"${legendAttrs}>${esc(recordedName || look.name)}</span>${clubCrossTrophy(id)}${humanMark(id)}</button>`
+  const style = isHighLegendTier(tier) ? legendNameStyle(tier) : clubNameStyle(look.equippedNameStyle)?.className ?? (legendAttrs ? 'club-name-rainbow' : '')
+  const titleTip = clubTitleTip(look, look.enName, false)
+  const tooltip = titleTip || (look.enName ? ` title="${esc(look.enName)}"` : '')
+  return `<button type="button" class="club club-btn${own}" data-club-open="${esc(id)}"${tooltip}>${crest(recordedColor ? { ...look, name, color: recordedColor } : look, size)}<span class="club-name${style ? ` ${style}` : ''}"${titleTip ? '' : legendAttrs}>${esc(name)}${isHighLegendTier(tier) ? ` ${tier}` : ''}</span>${clubCrossTrophy(id)}${humanMark(id)}</button>`
 }
 
 export function cupFixturePair(homeHtml: string, score: string, awayHtml: string, shootout?: string): string {
@@ -432,6 +471,11 @@ export function injuryLabel(player: Player): string {
   if (until === null) return ''
   const minutes = Math.max(1, Math.ceil((until - Date.now()) / 60_000))
   return `受伤 · 约 ${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分后恢复`
+}
+
+export function minorInjuryHealButton(player: Player, now = isOnlineMode() ? serverNow() : Date.now()): string {
+  if (minorInjuryHealIssue(game, player, now)) return ''
+  return `<button type="button" class="btn small" data-action="heal-minor-injury" data-player="${esc(player.id)}">使用理疗券</button>`
 }
 
 export function skillTierLabel(player: Pick<Player, 'skillTiers'>, skill: SkillId): string {
@@ -798,9 +842,7 @@ export function leagueTable(rows: SeasonTableRow[], options: LeagueZoneOptions &
     const changeText = change === undefined ? '暂无上一轮排名' : change === 0 ? '较上一轮排名不变' : `较上一轮${change > 0 ? '上升' : '下降'} ${Math.abs(change)} 名`
     const rankChange = `<span class="table-rank-change ${direction}" role="img" aria-label="${changeText}" title="${changeText}">${direction === 'up' ? '↑' : direction === 'down' ? '↓' : '—'}</span>`
     // 积分榜里的球队名一律可点开名单（赛季页、世界页都一样）。
-    const legendAttrs = clubLegendTipAttrs(row.teamId)
-    const nameCls = legendAttrs ? 'club-name club-name-rainbow' : 'club-name'
-    const browse = `<button type="button" class="club club-btn${row.teamId === PLAYER_TEAM_ID ? ' own' : ''}" data-club-open="${esc(row.teamId)}" aria-label="查看${esc(look?.name ?? row.teamId)}球员">${crest(look ?? clubLook(row.teamId))}<span class="${nameCls}"${legendAttrs}>${esc(look?.name ?? clubLook(row.teamId).name)}</span>${clubCrossTrophy(row.teamId)}${humanMark(row.teamId)}</button>`
+    const browse = clubName(row.teamId, 18, look?.name, look?.color)
     return `<tr class="${row.teamId === PLAYER_TEAM_ID ? 'me' : ''}"><td class="num rank ${zone ? `zone-${zone}` : ''}">${index + 1}</td><td>${rankChange}${browse}</td>${cells}${options.ratings ? `<td class="num dim">${Math.round(options.ratings.get(row.teamId) ?? 0) || ''}</td>` : ''}<td class="num strong">${row.points}</td>${form}</tr>`
   }).join('')
   return `<div class="table-scroll"><table class="dt league"><thead><tr>${head.replace('<th class="num">分</th>', `${ratingHead}<th class="num">分</th>`)}</tr></thead><tbody>${body}</tbody></table></div>${options.compact ? '' : zoneLegend(options)}`

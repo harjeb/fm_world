@@ -671,14 +671,28 @@ export class AccountStore {
     this.finishBatch(batch)
   }
 
-  /** 在单个 SQLite 事务内同步写入脏世界分节（WAL + synchronous=FULL）。 */
-  writeWorldPartsSync(upserts: readonly WorldPartRow[], deletes: readonly string[]): void {
+  /** 同步提交关联的世界和账号改动，避免伤停清除与扣券在重启后分离。 */
+  writeWorldPartsSync(upserts: readonly WorldPartRow[], deletes: readonly string[], account?: Account): void {
     this.assertOpen()
-    if (!upserts.length && !deletes.length) return
+    if (!upserts.length && !deletes.length && !account) return
     this.waitForInFlightSync()
+    const committing: StatsRef[] = []
     transaction(this.db, () => {
       prepareWorldPartsWriter(this.db)(upserts, deletes)
+      if (account) {
+        const { id, values, parts, matchDetails, seasonFixtures, prunedMatchIds } = this.prepareWrite(account, committing)
+        this.db.prepare(ACCOUNT_SQL).run(...values)
+        prepareAccountParts(this.db)(id, parts)
+        prepareColdDataWriters(this.db)(id, matchDetails, seasonFixtures, prunedMatchIds)
+      }
     })
+    releaseCommittedStats(committing)
+    if (account) {
+      this.dirty.delete(account.id)
+      this.pendingMatchDetails.delete(account.id)
+      this.pendingPrunedMatchIds.delete(account.id)
+      this.pendingSeasonFixtures.delete(account.id)
+    }
   }
 
   /**

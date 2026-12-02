@@ -1,3 +1,5 @@
+import { CLUB_NAME_STYLES, CLUB_TITLES, KIT_PATTERNS, KIT_TEMPLATES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
+import { jerseyPreview } from '../club-kit.ts'
 import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { lineupRating } from '../../game/club-rating.ts'
@@ -34,10 +36,11 @@ import {
 } from '../../game/board.ts'
 import { MAIN_ATTR_SCALE } from '../../game/scale.ts'
 import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/training.ts'
+import { ACHIEVEMENTS } from '../../game/achievements.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
-import { assetUrl, caHeat, icon, meter, ownName, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
+import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
@@ -61,6 +64,7 @@ const TABS: { id: ClubTab; label: string }[] = [
   { id: 'facilities', label: '设施' },
   { id: 'contracts', label: '合同与工资' },
   { id: 'shirt-numbers', label: '球衣号码' },
+  { id: 'appearance', label: '外观与头衔' },
   { id: 'history', label: '历史成绩' },
 ]
 
@@ -143,7 +147,7 @@ function historyTab(): string {
       <td class="num">${row ? `${row.won} / ${row.drawn} / ${row.lost}` : '—'}</td>
       <td class="num">${row ? `${row.gf} : ${row.ga}` : '—'}</td>
       <td class="num strong">${row?.points ?? '—'}</td>
-      <td>${season.finished ? ownName(clubNameOf(season.champion), season.champion === PLAYER_TEAM_ID) : '<span class="muted">—</span>'}</td>
+      <td>${season.finished ? styledClubName(season.champion ?? undefined, clubNameOf(season.champion), season.champion === PLAYER_TEAM_ID) : '<span class="muted">—</span>'}</td>
       <td>${badges}</td>
     </tr>`
   }).reverse().join('')
@@ -625,6 +629,40 @@ function shirtNumbersTab(): string {
     <div class="pad"><button class="btn primary" data-action="save-shirt-numbers">保存球衣号码</button> <button class="btn ghost" data-action="reset-shirt-numbers">撤销未保存修改</button></div>`, { flush: true })
 }
 
+function appearanceOptions(
+  title: string, slot: keyof PublicClubCosmetics, owned: readonly string[] | undefined,
+  options: [string, { name: string; source?: string; price?: number }][],
+): string {
+  const equipped = game.cosmetics?.[slot]
+  const button = (id: string, name: string, source?: string) => {
+    const selected = (equipped ?? '') === id
+    const locked = id !== '' && !owned?.includes(id)
+    return `<button type="button" class="appearance-choice${selected ? ' selected' : ''}" data-action="equip-club-cosmetics" data-cosmetic-slot="${slot}" data-cosmetic-id="${esc(id)}" aria-pressed="${selected}" ${selected || locked ? 'disabled' : ''}><b>${esc(name)}</b>${locked && source ? `<small>${esc(source)}</small>` : ''}</button>`
+  }
+  return `<section class="appearance-options"><h3>${title}</h3><div class="appearance-choices">
+    ${button('', '默认')}
+    ${options.map(([id, item]) => button(id, item.name,
+      item.source ?? (item.price ? `商店兑换 · ${item.price.toLocaleString()} 点` : `成就 · ${ACHIEVEMENTS.find(def => def.id === id)?.title ?? ''}`))).join('')}
+  </div></section>`
+}
+
+function appearanceTab(): string {
+  const look = clubLook(PLAYER_TEAM_ID)
+  const cosmetics = game.cosmetics
+  return panel('外观与头衔', `<div class="club-appearance">
+    <div class="club-appearance-preview">
+      ${jerseyPreview(look.color, look, 'club-appearance', '当前俱乐部球衣')}
+      <div class="club-appearance-identity">${crest(look, 40)}<h3>${styledClubName(PLAYER_TEAM_ID, look.name, true, look)}</h3>${clubTitleBadge(look)}</div>
+    </div>
+    <div class="club-appearance-controls">
+      ${appearanceOptions('俱乐部头衔', 'equippedTitle', cosmetics?.unlockedTitles, Object.entries(CLUB_TITLES))}
+      ${appearanceOptions('球衣花纹', 'equippedKitPattern', cosmetics?.unlockedKitPatterns, Object.entries(KIT_PATTERNS))}
+      ${appearanceOptions('球衣模板', 'equippedKitTemplate', cosmetics?.unlockedKitTemplates, Object.entries(KIT_TEMPLATES))}
+      ${appearanceOptions('队名样式', 'equippedNameStyle', cosmetics?.unlockedNameStyles, Object.entries(CLUB_NAME_STYLES))}
+    </div>
+  </div>`)
+}
+
 export function renderClub(): string {
   const economy = economyOf(game)
   const wages = worldWageBill(game)
@@ -634,11 +672,11 @@ export function renderClub(): string {
   const net = homeIncome - wagesDue
   const boardActive = isBoardBudgetActive(game)
   const cap = boardEffectiveWageCap(game)
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',
-      title: ownName(game.clubName),
+      title: styledClubName(PLAYER_TEAM_ID, game.clubName, true),
       actions: isOnlineMode() ? `<button class="btn small ghost" data-action="account-open-credentials">${icon('user', 13)}修改账号 / 密码</button>` : '',
     })}
     ${renameRow()}

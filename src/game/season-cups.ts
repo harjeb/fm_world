@@ -2,8 +2,10 @@ import type { CupTableRow, GameState, SeasonState, SeasonTableRow, TierId, Troph
 import { computeWorldTable, promotionSpotCount } from './world.ts'
 import { emptyCupRow, sortCupTable, updateCupTable } from './cup-table.ts'
 import { derivedRng, splitSeed } from './rng.ts'
-import { GAME_DAY_MS, HOUR_MS, ROUND_INTERVAL_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
+import { GAME_DAY_MS, HOUR_MS, ROUND_INTERVAL_MS, kickoffAtForRound, seasonRoundKickoff, postseasonStartAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
 import { LEGEND_CUP_TEAM_IDS, isLegendCupTeamId } from './data/legend-cup-teams.ts'
+
+export { seasonRoundKickoff } from './calendar.ts'
 
 export type SeasonCupId = 'community' | 'league' | 'champions' | 'cross' | 'legend' | 'promotion'
 export type SeasonCupStage = 'group' | 'knockout'
@@ -337,12 +339,6 @@ function makeRound(cup: Pick<SeasonCup, 'id' | 'dates'>, seasonIndex: number, nu
     fixtures.push({ id: `sc-${seasonIndex}-${cup.id}-${number}-${i / 2 + 1}`, cupId: cup.id, round: number, homeId: playing[i], awayId: playing[i + 1], kickoffAt, played: false })
   }
   return { round: number, kickoffAt, byes, fixtures }
-}
-
-/** 已经排定的联赛时间优先，旧存档无字段才回退原始日历。 */
-export function seasonRoundKickoff(season: SeasonState, round: number): number {
-  const fixture = season.fixtures.find(item => item.round === round && Number.isFinite(item.kickoffAt))
-  return fixture?.kickoffAt ?? kickoffAtForRound(season.startedAt, round, season.clockShift)
 }
 
 /** 按持久化的有效开球时间计算轮次；旧赛季仍走原有日历。 */

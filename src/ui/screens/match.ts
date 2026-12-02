@@ -1,3 +1,4 @@
+import type { MatchKits } from '../club-kit.ts'
 import type { Player } from '../../game/types.ts'
 import { restoreActiveEngine } from '../../game/actions.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
@@ -22,9 +23,10 @@ import { lineupLockState, PLAYER_TEAM_ID } from '../../game/season.ts'
 import { MAX_SUBS } from '../../game/squad.ts'
 import { isOnlineMode, onlineState } from '../../online.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
-import { clubLook, compareRow, crest, distinctKit, emptyState, icon, matchRatingBadge, meter, ownName, panel, posBadge, primaryPosition, tag } from '../components.ts'
+import { clubLook, compareRow, crest, distinctKit, emptyState, icon, matchRatingBadge, meter, styledClubName, panel, posBadge, primaryPosition, tag } from '../components.ts'
 import { clockText, esc, positionLabel, teamStatusTacticBadge, teamTacticSummary } from '../format.ts'
 import { legendCoachForClub } from '../../game/legend-coaches.ts'
+import { legendCoachCommandBadge } from '../legend-coach.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { matchPlanLabel, matchPlanPhaseName } from '../../game/pes/match-plan.ts'
 import { game, ui } from '../state.ts'
@@ -32,13 +34,16 @@ import { renderCommentary, renderEvent } from './review.ts'
 import { isPesEngine, pesViewEngine } from '../pes-pitch.ts'
 
 /** 比赛双方的队服色：自己用俱乐部主色，对手撞色时换备用色。 */
-export function matchKits(engine: GameEngine): { home: string; away: string } {
+export function matchKits(engine: GameEngine): MatchKits {
   const side = game.activeMatch?.context.homeAway ?? 'home'
   const [home, away] = engine.state.teams
-  const mine = clubLook(PLAYER_TEAM_ID).color
+  const mine = clubLook(PLAYER_TEAM_ID)
+  const opponent = side === 'home' ? away : home
+  const theirLook = clubLook(game.activeMatch?.context.opponentId ?? opponent.id)
+  const theirColor = distinctKit(opponent.color, mine.color)
   return side === 'home'
-    ? { home: mine, away: distinctKit(away.color, mine) }
-    : { home: distinctKit(home.color, mine), away: mine }
+    ? { home: mine.color, away: theirColor, homeCosmetics: mine, awayCosmetics: theirLook }
+    : { home: theirColor, away: mine.color, homeCosmetics: theirLook, awayCosmetics: mine }
 }
 
 function onPitch(team: MatchTeamState): MatchPlayerState[] {
@@ -60,7 +65,7 @@ function avgStamina(team: MatchTeamState): number {
   return Math.round((players.reduce((sum, player) => sum + staminaOf(player), 0) / players.length) * 10) / 10
 }
 
-function playerStatusTable(team: MatchTeamState, title: string, color: string, own = false, clock = 0, minute = 1): string {
+function playerStatusTable(team: MatchTeamState, nameHtml: string, color: string, clock: number, minute: number): string {
   const rows = onPitch(team).map((player) => {
     const rating = livePlayerRating(player, Math.max(1, minute))
     const liveBrief = formatPlayerBriefStats({
@@ -85,7 +90,7 @@ function playerStatusTable(team: MatchTeamState, title: string, color: string, o
     ].join('')
     return `<tr data-key="${esc(player.id)}" ${tipAttrs(`${player.name} · 实时评分 ${rating.toFixed(1)}`, liveBrief)}><td>${posBadge(player.position)}</td><td class="name-cell"><span class="name-plain">${esc(player.name)}</span>${marks}</td><td class="num rating-cell">${matchRatingBadge(rating, { compact: true })}</td><td class="meter-cell">${meter(staminaOf(player))}</td></tr>`
   }).join('')
-  return `<div class="status-team"><div class="status-head"><i class="swatch" style="background:${esc(color)}"></i><b${own ? ' class="own-name"' : ''}>${esc(title)}</b><span class="muted small">换人 ${team.subsUsed} / ${MAX_SUBS}</span></div><div class="status-sub">${esc(teamStatusTacticBadge(team))}</div><table class="dt plain status-table"><tbody>${rows}</tbody></table></div>`
+  return `<div class="status-team"><div class="status-head"><i class="swatch" style="background:${esc(color)}"></i><b>${nameHtml}</b><span class="muted small">换人 ${team.subsUsed} / ${MAX_SUBS}</span></div><div class="status-sub">${esc(teamStatusTacticBadge(team))}</div><table class="dt plain status-table"><tbody>${rows}</tbody></table></div>`
 }
 
 /** FM27 风格场边情绪喊话栏：全模式可用（含联机 10 分钟直播 85 分钟前实时重算），不消耗教练暂停。 */
@@ -216,6 +221,10 @@ export function renderMatch(): string {
   const kickDots = (side: 'home' | 'away') => state.log.filter(entry => entry.team === side && entry.shootoutKick).map(entry => entry.shootoutKick!.goal ? '●' : '×').join(' ')
   const mine = active.context.homeAway === 'home' ? home : away
   const theirs = active.context.homeAway === 'home' ? away : home
+  const homeName = styledClubName(active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId, home.name, active.context.homeAway === 'home')
+  const awayName = styledClubName(active.context.homeAway === 'away' ? PLAYER_TEAM_ID : active.context.opponentId, away.name, active.context.homeAway === 'away')
+  const matchMinute = matchMinuteOf(state.clock, state.durationSeconds)
+  const opponentCoach = active.context.mode === 'legend' ? legendCoachCommandBadge(theirs.legendCoachClubId) : ''
   const mineKit = active.context.homeAway === 'home' ? kits.home : kits.away
   const theirKit = active.context.homeAway === 'home' ? kits.away : kits.home
   const totalPoss = homeStats.possession + awayStats.possession
@@ -223,13 +232,13 @@ export function renderMatch(): string {
   return `
     <div class="match-shell" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
       <div class="scoreboard">
-        <div class="score-team home">${crest({ name: home.name, color: kits.home }, 42)}<div class="score-team-text"><b${active.context.homeAway === 'home' ? ' class="own-name"' : ''}>${esc(home.name)}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small></div></div>
+        <div class="score-team home">${crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42)}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
         <div class="score-main">
           <b>${state.score.home} : ${state.score.away}</b>
           ${state.shootout ? `<small aria-live="polite">点球 ${state.shootout.home} : ${state.shootout.away}${state.shootout.suddenDeath && !state.shootout.finished ? ' · 突然死亡' : ''}</small>${state.extraTimePlayed ? `<small>${kickDots('home') || '—'} ｜ ${kickDots('away') || '—'}</small>` : ''}` : ''}
           <span class="score-clock">${phaseLabel} · <span ${isPesEngine(engine) ? 'data-pes-clock' : active.context.isLeague || active.preplayed ? 'data-league-clock' : ''}>${clockText(matchClock)}</span> / ${clockText(state.extraTimePlayed ? 120 * 60 : MATCH_DISPLAY_SECONDS)}</span>
         </div>
-        <div class="score-team away"><div class="score-team-text"><b${active.context.homeAway === 'away' ? ' class="own-name"' : ''}>${esc(away.name)}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small></div>${crest({ name: away.name, color: kits.away }, 42)}</div>
+        <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42)}</div>
       </div>
       <div class="match-controls">
         <div class="seg" role="group" aria-label="球场视图"><button class="${ui.pitchView === 'match' ? 'active' : ''}" data-pitch-view="match">比赛</button><button class="${ui.pitchView === 'tracking' ? 'active' : ''}" data-pitch-view="tracking">战术轨迹</button></div>
@@ -256,7 +265,7 @@ export function renderMatch(): string {
           <div class="pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas></div>
           <div class="match-sub-grid">
             ${panel('比赛态势', `
-              <div class="cmp-head"><span><i class="swatch cmp-swatch-home"></i>${ownName(home.name, active.context.homeAway === 'home')}</span><span>${ownName(away.name, active.context.homeAway === 'away')}<i class="swatch cmp-swatch-away"></i></span></div>
+              <div class="cmp-head"><span><i class="swatch cmp-swatch-home"></i>${homeName}</span><span>${awayName}<i class="swatch cmp-swatch-away"></i></span></div>
               ${compareRow('控球', homePoss, 100 - homePoss, `${homePoss.toFixed(0)}%`, `${(100 - homePoss).toFixed(0)}%`)}
               ${compareRow('射门', homeStats.shots, awayStats.shots)}
               ${compareRow('射正', homeStats.shotsOnTarget, awayStats.shotsOnTarget)}
@@ -264,7 +273,7 @@ export function renderMatch(): string {
               ${compareRow('传球', homeStats.passesCompleted, awayStats.passesCompleted, `${homeStats.passesCompleted}/${homeStats.passes}`, `${awayStats.passesCompleted}/${awayStats.passes}`)}
               ${compareRow('平均体力', avgStamina(home), avgStamina(away), `${avgStamina(home)}%`, `${avgStamina(away)}%`)}
             `)}
-            ${panel('场上球员', `<div class="status-grid">${playerStatusTable(mine, mine.name, mineKit, true, state.clock, matchMinuteOf(state.clock, state.durationSeconds))}${playerStatusTable(theirs, theirs.name, theirKit, false, state.clock, matchMinuteOf(state.clock, state.durationSeconds))}</div>`)}
+            ${panel('场上球员', `<div class="status-grid">${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}</div>`)}
           </div>
         </div>
         ${panel('文字直播', `<div class="event-log live commentary-log">${state.commentary ? state.commentary.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('') : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">${state.commentary ? '全部已发生事件' : '旧存档 · 仅日志'}</span>` })}

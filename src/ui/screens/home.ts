@@ -1,3 +1,4 @@
+import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
 import { matchEdition, transferEdition, type Story } from '../../game/football-news.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
@@ -381,10 +382,7 @@ function boardAlert(): string {
 function achievementAlert(): string {
   const summary = achievementSummary(game)
   if (summary.claimable <= 0) return ''
-  const rewards: string[] = []
-  if (summary.pendingMoney > 0) rewards.push(`金币 +${summary.pendingMoney.toLocaleString()}`)
-  if (summary.pendingShopPoints > 0) rewards.push(`商店点券 +${summary.pendingShopPoints}`)
-  if (summary.pendingCeilingBonus > 0) rewards.push(`主属性上限 +${summary.pendingCeilingBonus}`)
+  const rewards = pendingAchievementRewards(summary)
   return `<section class="offer-alert ach-alert" role="status">
     <div class="offer-alert-head">${icon('star', 18)}<b>有 ${summary.claimable} 项俱乐部成就已完成待领取</b>
       <span class="muted">可领取：${esc(rewards.join(' · '))}</span>

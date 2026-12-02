@@ -1,3 +1,5 @@
+import { kitTemplate } from '../../game/club-cosmetics.ts'
+import { kitBaseOverlay, paintKitLayers, type ClubKit } from '../club-kit.ts'
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
@@ -7,7 +9,7 @@ import { assetUrl, distinctKit, inkOn, type ClubLook } from '../components.ts'
 import { clamp, GLOVE_Z, SPOT, type keeperAt } from '../../game/penalty/practice.ts'
 import { resolve3DAppearance } from '../../game/appearance.ts'
 
-export type Team = Pick<ClubLook, 'name' | 'color'>
+export type Team = Pick<ClubLook, 'name' | 'color'> & ClubKit
 export type Wearer = Pick<Player, 'id' | 'name' | 'number' | 'height'> & {
   seedId?: string
   enName?: string
@@ -227,10 +229,14 @@ function tailor(
   const w = ctx.canvas.width,
     h = ctx.canvas.height,
     base = keeper ? keeperColor(club.color) : club.color,
-    ink = inkOn(base)
+    ink = !keeper && (kitBaseOverlay(club)?.opacity ?? 0) > 0.5 ? '#ffffff' : inkOn(base)
   ctx.clearRect(0, 0, w, h)
   ctx.fillStyle = base
   ctx.fillRect(0, 0, w, h)
+  if (!keeper) {
+    paintKitLayers(ctx, club, 0, 0, w / 2, h)
+    paintKitLayers(ctx, club, w / 2, 0, w / 2, h)
+  }
 
   const shade = ctx.createLinearGradient(0, 0, 0, h)
   shade.addColorStop(0, 'rgba(255,255,255,0.09)')
@@ -278,8 +284,8 @@ function tailor(
   const nameStr = p?.name ?? (keeper ? '门将' : '前锋')
   const outline =
     ink === '#ffffff' || ink === '#fff' || ink.toLowerCase().startsWith('#f')
-      ? 'rgba(8,14,22,0.52)'
-      : 'rgba(255,255,255,0.42)'
+      ? 'rgba(8,14,22,0.72)'
+      : 'rgba(255,255,255,0.64)'
 
   ctx.save()
   ctx.font = '800 46px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
@@ -676,10 +682,11 @@ export async function loadMatchday(club: Team) {
     function applyColorsAndAppearance(targetClub: Team, targetBadge: CanvasImageSource, p?: Wearer) {
       const tone = isKeeper ? keeperColor(targetClub.color) : targetClub.color
       palette.get('sleeve')!.set(tone)
-      palette.get('trim')!.set(isKeeper ? targetClub.color : inkOn(tone))
+      const trim = isKeeper ? targetClub.color : kitTemplate(targetClub.equippedKitTemplate)?.trim ?? inkOn(tone)
+      palette.get('trim')!.set(trim)
       palette.get('sock')!.set(tone)
       palette.get('shorts')!.set(isKeeper ? '#182430' : targetClub.color).multiplyScalar(isKeeper ? 1 : 0.34)
-      mats.get('trim')?.color.set(isKeeper ? targetClub.color : inkOn(tone))
+      mats.get('trim')?.color.set(trim)
       if (gloveBindings.length) {
         gloveTrimCol.set(targetClub.color)
         paintMergedColors(gloveBindings, glovePalette)
@@ -717,7 +724,7 @@ export async function loadMatchday(club: Team) {
     }
 
     const wearerKey = (c: Team, p?: Wearer) =>
-      `${c.name}|${c.color}|${p?.id ?? ''}|${p?.name ?? ''}|${p?.number ?? ''}|${p?.height ?? ''}|${p?.appearanceId ?? ''}|${p?.country ?? ''}`
+      `${c.name}|${c.color}|${c.equippedKitTemplate ?? ''}|${c.equippedKitPattern ?? ''}|${p?.id ?? ''}|${p?.name ?? ''}|${p?.number ?? ''}|${p?.height ?? ''}|${p?.appearanceId ?? ''}|${p?.country ?? ''}`
 
     // Initialize default kit colors right away
     paintMergedColors(mergedBindings, palette)

@@ -119,7 +119,9 @@ export function teamInputFromAI(
     coachBondIds?: readonly string[]
   } = {},
 ): MatchTeamInput {
-  const aiCoach = options.aiCoach ?? true
+  const boundCoachId = options.legendCoaches !== false && legendCoachForClub(ai.legendCoachClubId)
+    ? ai.legendCoachClubId : undefined
+  const aiCoach = boundCoachId !== undefined || (options.aiCoach ?? true)
   const players = suspended?.size ? ai.players.filter((player) => !suspended.has(player.id)) : ai.players
   const baseLineup = aiMatchLineup(ai, suspended, options.rotate, options.injured)
   let effectiveLineup = baseLineup
@@ -139,13 +141,13 @@ export function teamInputFromAI(
     applyEliteAICoaching(effectiveLineup, { ...ai, clubStyle: ai.style, seedTactics: ai.tactics })
   }
   const tacticsStage = options.tacticsStage ?? (aiCoach ? defaultAITacticsStage({ ...ai, players, lineup: effectiveLineup }) : 1)
-  const coachClubId = options.legendCoaches !== false && legendCoachForClub(ai.id) ? ai.id : undefined
+  const coachClubId = boundCoachId ?? (options.legendCoaches !== false && legendCoachForClub(ai.id) ? ai.id : undefined)
   // 旧队列兼容开关（legendCoaches: false）同时关闭磨合：没有教练就没有名单。
   const coachBondIds = coachClubId && options.coachBondIds?.length ? options.coachBondIds : undefined
   return {
     ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage, legendCoachClubId: coachClubId, ...(coachBondIds ? { coachBondIds } : {}) }),
     ...(aiCoach
-      ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(coachClubId && !options.preserveLineupTactics ? { autoShout: true } : {}) }
+      ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(boundCoachId || (coachClubId && !options.preserveLineupTactics) ? { autoShout: true } : {}) }
       : { autoSubs: { timed: [], staminaBelow: null, onInjury: true } }),
   }
 }

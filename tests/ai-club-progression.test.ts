@@ -122,6 +122,8 @@ describe('豪门 AI 战术与成就', () => {
     expect(owned.achievements).toBeUndefined()
     expect(ai.achievements?.claimed).toMatchObject({ cards_30: { claimedAt: 1000 }, trophy_1: { claimedAt: 1000 } })
     expect(ai.achievementShopPoints).toBeGreaterThan(0)
+    expect(ai.youthEliteGuidanceTickets).toBe(1)
+    expect(ai.cosmetics?.unlockedTitles).toContain('feat_champions_title')
     expect(unlockedAIAchievementTitles(ai)).toContain('欧陆之巅')
     expect(unlockedAIAchievementTitles(ai)).not.toContain('挑战传奇')
     expect(achievementCeilingBonusFromClaims(ai.achievements?.claimed)).toBe(250)
@@ -147,6 +149,11 @@ describe('豪门 AI 战术与成就', () => {
     const ai = createAIClub(elite, 42)
     recordAIMatchAchievements(ai, away.id, record, 1000)
     expect(ai.achievements?.unlocked?.feat_red_card_win).toBe(1000)
+    expect(ai.books).toContainEqual({ id: 'sh_counter_press', tier: 'rainbow' })
+    const duplicate = createAIClub(elite, 42)
+    duplicate.books = [{ id: 'sh_counter_press', tier: 'rainbow' }]
+    recordAIMatchAchievements(duplicate, away.id, record, 1000)
+    expect(duplicate.youthRefreshTickets).toBe(1)
   })
 
   it('无杯赛上限时仍保留传奇教练/成就/突破书带来的 1500+ 属性，换季与重装不回砍 CA', () => {

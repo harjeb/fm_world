@@ -83,7 +83,7 @@ function tierButton(world: WorldState, item: DivisionTierMeta, activeId: string)
   const cls = ['tier', activeId === item.id ? 'active' : '', mine ? 'mine' : ''].filter(Boolean).join(' ')
   return `<button type="button" class="${cls}" data-world-div="${esc(item.id)}" title="${esc(item.label)}">
     <span class="tier-title"><b>${esc(item.shortLabel)}</b>${mine ? tag('你在这里', 'solid') : ''}<span class="tier-progress num-text">${playedRounds}/${totalRounds} 轮</span></span>
-    <span class="tier-meta">${leader ? `<span class="club tier-leader-club">${crest({ name: leaderName, color: leader.color }, 14)}<span class="tier-leader-name">${styledClubName(leaderDisplayId, leaderName, leaderIsOwn)}${humanMark(leaderDisplayId ?? leader.id)}</span></span><span class="tier-lead-badge">领跑</span>` : '<span class="muted">暂无领跑球队</span>'}</span>
+    <span class="tier-meta">${leader ? `<span class="club tier-leader-club">${crest({ ...leader, name: leaderName }, 14)}<span class="tier-leader-name">${styledClubName(leaderDisplayId, leaderName, leaderIsOwn)}${humanMark(leaderDisplayId ?? leader.id)}</span></span><span class="tier-lead-badge">领跑</span>` : '<span class="muted">暂无领跑球队</span>'}</span>
     ${topScorer || topAssist ? `<span class="tier-leaders">
       ${topScorer ? `<span class="tier-leader" title="射手榜首：${esc(topScorer.name)} ${topScorer.goals} 球"><small>射手</small><span class="tier-leader-player">${esc(topScorer.name)}</span><b class="num-text">${topScorer.goals}</b></span>` : ''}
       ${topAssist ? `<span class="tier-leader" title="助攻榜首：${esc(topAssist.name)} ${topAssist.assists} 次"><small>助攻</small><span class="tier-leader-player">${esc(topAssist.name)}</span><b class="num-text">${topAssist.assists}</b></span>` : ''}

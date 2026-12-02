@@ -8,6 +8,7 @@ import { ensureAchievements } from '../game/achievements.ts'
 import { restoreActiveEngine } from '../game/actions.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
+import type { LegendTeamDef } from '../game/data/legend-teams.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，成功率每次重绘时重算。 */
 export type NegotiationDraft = {
@@ -29,7 +30,7 @@ import type { TrainingActivityId } from '../game/training-calendar.ts'
 import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
-export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'history'
+export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'market' | 'free' | 'ai' | 'offers'
 export type FreeTransferSortKey = 'ca' | 'age' | 'price' | 'pos' | 'name'
@@ -99,7 +100,7 @@ export type UIState = {
   /** 挑战页当前模式。 */
   challengeMode: ChallengeMode
   /** 传奇挑战档位筛选；默认先看 B 档，所有档位均可自由切换。 */
-  legendTier: 'ALL' | 'S+' | 'S' | 'A' | 'B'
+  legendTier: 'ALL' | LegendTeamDef['tier']
   legendSearch: string
   legendEra: string
   legendCountry: string

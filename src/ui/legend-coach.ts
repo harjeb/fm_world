@@ -2,12 +2,20 @@ import { legendCoachCeilingBonus, legendCoachForClub, legendCoachShoutMultiplier
 import { ACTIVITIES, GK_ONLY_ACTIVITIES } from '../game/training-calendar.ts'
 import { panel, tag } from './components.ts'
 import { attrLabel, esc } from './format.ts'
+import { tipAttrs } from './tooltip.ts'
 
 const CONDITION: Record<CoachShoutCondition, string> = {
   always: '不限比分', behind: '落后时', notLeading: '未领先时', leading: '领先时',
   behindOrConceded: '落后或刚失球时', conceded: '刚失球时', young: '对 23 岁及以下球员', booked: '对身背黄牌球员',
 }
 const ACTIVITIES_BY_ID = new Map([...ACTIVITIES, ...GK_ONLY_ACTIVITIES].map((item) => [item.id, item.label]))
+
+export function legendCoachCommandBadge(clubId: string | undefined): string {
+  const coach = legendCoachForClub(clubId)
+  if (!coach) return ''
+  const { command } = coach
+  return `<span ${tipAttrs(`传奇教练 · ${coach.name}`, `临场指挥：${command.name}（${CONDITION[command.condition]}）`)}>${tag(esc(`${coach.name} · ${command.name}`), command.tier === 'rainbow' ? 'skill-rainbow' : 'gold')}</span>`
+}
 
 export function legendCoachPanel(clubId: string | undefined, trainingOnly = false): string {
   const coach = legendCoachForClub(clubId)

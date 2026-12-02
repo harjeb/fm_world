@@ -1,3 +1,4 @@
+import { paintKitMarker } from './club-kit.ts'
 import { shortName } from './format.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import { drawPesPitch, isPesEngine, pesFrameCount, pesMotionSnapshot, pesViewEngine, resetPesView } from './pes-pitch.ts'
@@ -177,6 +178,8 @@ function drawFrame(canvas: HTMLCanvasElement, engine: GameEngine, sample: Playba
     ctx.arc(px, py, radius, 0, Math.PI * 2)
     ctx.fillStyle = fill
     ctx.fill()
+    const appearance = player.side === 'home' ? kits.homeCosmetics : kits.awayCosmetics
+    if (!isGk) paintKitMarker(ctx, appearance, px, py, radius)
     ctx.lineWidth = (isGk ? 2 : 1.2) * unit
     ctx.strokeStyle = isGk ? kit : 'rgba(10,14,18,.75)'
     ctx.stroke()
@@ -193,6 +196,11 @@ function drawFrame(canvas: HTMLCanvasElement, engine: GameEngine, sample: Playba
     ctx.font = `700 ${12 * unit}px ${fonts}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
+    if (!isGk && (appearance?.equippedKitPattern || appearance?.equippedKitTemplate)) {
+      ctx.strokeStyle = fill
+      ctx.lineWidth = 2.2 * unit
+      ctx.strokeText(String(number), px, py + 1)
+    }
     ctx.fillText(String(number), px, py + 1)
 
     if (showNames) {

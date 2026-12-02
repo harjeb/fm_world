@@ -1,3 +1,5 @@
+import type { SeasonState } from './types.ts'
+
 /**
  * 赛季赛程与时间基准（单机、联机共用）：
  *
@@ -74,6 +76,12 @@ function slotAtOrBefore(at: number): number {
 export function kickoffAtForRound(startedAt: number, round: number, shift = 0): number {
   const index = Math.max(0, Math.round(round) - 1)
   return slotTime(slotAtOrAfter(startedAt + shift) + index) - shift
+}
+
+/** 已经排定的联赛时间优先，旧存档无字段才回退原始日历。 */
+export function seasonRoundKickoff(season: SeasonState, round: number): number {
+  const fixture = season.fixtures.find(item => item.round === round && Number.isFinite(item.kickoffAt))
+  return fixture?.kickoffAt ?? kickoffAtForRound(season.startedAt, round, season.clockShift)
 }
 
 /** 到 now 为止已经开过球的轮数（0 到 cap）。 */

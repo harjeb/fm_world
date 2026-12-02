@@ -1,9 +1,10 @@
+import { unlockClubTitle, unlockKitPattern, type KitPatternId } from './club-cosmetics.ts'
 import { caOf } from './ca.ts'
 import { achievementCeilingBonus, syncCupCeilingSessions } from './cup-rewards.ts'
 import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims, MAX_ACHIEVEMENT_CEILING_BONUS } from './data/achievement-rewards.ts'
-import { LEGEND_TEAMS } from './data/legend-teams.ts'
+import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, isHighLegendTier } from './data/legend-teams.ts'
 import { economyOf, FACILITIES, facilityLevel, MAX_FANS } from './economy.ts'
-import { addLegendBook, ensureLegendBooks, storeInventoryBook } from './legend-books.ts'
+import { addLegendBook, hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { ensureShop } from './shop.ts'
 import type {
   AchievementState,
@@ -12,6 +13,7 @@ import type {
   FacilityId,
   GameState,
   MatchRecord,
+  LegendBook,
   Player,
   SeasonState,
   SkillId,
@@ -66,6 +68,10 @@ export type AchievementReward = {
   fans?: number
   ceilingBonus?: number
   skillBook?: { id: SkillId; tier: SkillTier }
+  youthEliteGuidanceTickets?: number
+  youthRefreshTickets?: number
+  clubTitle?: string
+  kitPattern?: KitPatternId
 }
 
 export function hasAchievementReward(reward: AchievementReward): boolean {
@@ -74,11 +80,16 @@ export function hasAchievementReward(reward: AchievementReward): boolean {
     || (reward.fans ?? 0) > 0
     || (reward.ceilingBonus ?? 0) > 0
     || !!reward.skillBook
+    || (reward.youthEliteGuidanceTickets ?? 0) > 0
+    || (reward.youthRefreshTickets ?? 0) > 0
+    || !!reward.clubTitle
+    || !!reward.kitPattern
 }
 
 export type AchievementContext = {
   peakCleared: number
   legendWins: number
+  classicLegendWins: number
   legendSPlusWins: number
   trainedCards: number
   maxCa: number
@@ -145,8 +156,6 @@ type MatchAchievementMetrics = {
 
 const TIER_LEVEL: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
 const PLAYER_TEAM_ID = 'player'
-const S_PLUS_LEGEND_IDS = new Set(LEGEND_TEAMS.filter((t) => t.tier === 'S+').map((t) => t.id))
-const TOTAL_LEGEND_TEAMS = LEGEND_TEAMS.length
 const TOTAL_FACILITIES = Object.keys(FACILITIES).length
 
 function allSeasons(game: GameState): SeasonState[] {
@@ -481,11 +490,13 @@ export function buildAchievementContext(game: GameState): AchievementContext {
   const ownIds = ownClubIds(game)
   const legends = game.pve?.legends ?? {}
   let legendWins = 0
+  let classicLegendWins = 0
   let legendSPlusWins = 0
-  for (const [id, row] of Object.entries(legends)) {
-    if ((row?.won ?? 0) > 0) {
+  for (const { id, tier } of LEGEND_TEAMS) {
+    if ((legends[id]?.won ?? 0) > 0) {
       legendWins++
-      if (S_PLUS_LEGEND_IDS.has(id)) legendSPlusWins++
+      if (!isHighLegendTier(tier)) classicLegendWins++
+      if (tier === 'S+') legendSPlusWins++
     }
   }
 
@@ -524,6 +535,7 @@ export function buildAchievementContext(game: GameState): AchievementContext {
   return {
     peakCleared: Math.max(0, Math.floor(game.pve?.peak?.cleared ?? 0)),
     legendWins,
+    classicLegendWins,
     legendSPlusWins,
     trainedCards: Math.max(storedCards, seq),
     maxCa: Math.floor(maxCa),
@@ -562,7 +574,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「巅峰之路」累计通关第 5 关',
     target: 5,
     unit: '关',
-    reward: { shopPoints: 30 },
+    reward: { shopPoints: 20 },
     progressOf: (ctx) => ctx.peakCleared,
   },
   {
@@ -572,7 +584,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「巅峰之路」累计通关第 10 关',
     target: 10,
     unit: '关',
-    reward: { shopPoints: 50 },
+    reward: { shopPoints: 30 },
     progressOf: (ctx) => ctx.peakCleared,
   },
   {
@@ -582,7 +594,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「巅峰之路」累计通关第 25 关',
     target: 25,
     unit: '关',
-    reward: { shopPoints: 100 },
+    reward: { youthRefreshTickets: 1 },
     progressOf: (ctx) => ctx.peakCleared,
   },
   {
@@ -592,7 +604,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「巅峰之路」累计通关第 50 关',
     target: 50,
     unit: '关',
-    reward: { shopPoints: 200 },
+    reward: { youthEliteGuidanceTickets: 1 },
     progressOf: (ctx) => ctx.peakCleared,
   },
   {
@@ -602,7 +614,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '征服「巅峰之路」全部 100 关',
     target: 100,
     unit: '关',
-    reward: { shopPoints: 500 },
+    reward: { clubTitle: 'peak_clear_100' },
     progressOf: (ctx) => ctx.peakCleared,
   },
   {
@@ -612,7 +624,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「传奇挑战」中击败任意 1 支历史传奇球队',
     target: 1,
     unit: '队',
-    reward: { shopPoints: 40 },
+    reward: { shopPoints: 30 },
     progressOf: (ctx) => ctx.legendWins,
   },
   {
@@ -622,7 +634,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「传奇挑战」中累计击败 5 支不同传奇球队',
     target: 5,
     unit: '队',
-    reward: { shopPoints: 100 },
+    reward: { youthRefreshTickets: 1 },
     progressOf: (ctx) => ctx.legendWins,
   },
   {
@@ -632,7 +644,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「传奇挑战」中累计击败 15 支不同传奇球队',
     target: 15,
     unit: '队',
-    reward: { shopPoints: 200 },
+    reward: {},
     progressOf: (ctx) => ctx.legendWins,
   },
 
@@ -654,7 +666,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '累计培养产出 10 张球员卡',
     target: 10,
     unit: '张',
-    reward: { shopPoints: 50 },
+    reward: { youthRefreshTickets: 1 },
     progressOf: (ctx) => ctx.trainedCards,
   },
   {
@@ -664,7 +676,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '累计培养产出 30 张球员卡',
     target: 30,
     unit: '张',
-    reward: { shopPoints: 100 },
+    reward: { youthEliteGuidanceTickets: 1 },
     progressOf: (ctx) => ctx.trainedCards,
   },
   {
@@ -674,7 +686,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '拥有任意 1 名当前 CA 达到 300 的球员或球员卡',
     target: 300,
     unit: 'CA',
-    reward: { shopPoints: 60 },
+    reward: { youthRefreshTickets: 1 },
     progressOf: (ctx) => ctx.maxCa,
   },
   {
@@ -684,7 +696,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '拥有任意 1 名当前 CA 达到 450 的球员或球员卡',
     target: 450,
     unit: 'CA',
-    reward: { shopPoints: 120 },
+    reward: { youthRefreshTickets: 1 },
     progressOf: (ctx) => ctx.maxCa,
   },
   {
@@ -694,7 +706,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '将 1 名青训营新星征召或提拔进入一线队',
     target: 1,
     unit: '人',
-    reward: { shopPoints: 40 },
+    reward: { youthEliteGuidanceTickets: 1 },
     progressOf: (ctx) => ctx.promotedYouth,
   },
 
@@ -706,7 +718,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '将任意一座俱乐部设施升级至 2 级',
     target: 2,
     unit: '级',
-    reward: { shopPoints: 30 },
+    reward: { shopPoints: 20 },
     progressOf: (ctx) => ctx.maxFacilityLv,
   },
   {
@@ -716,7 +728,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '将任意一座俱乐部设施升级至 3 级',
     target: 3,
     unit: '级',
-    reward: { shopPoints: 60 },
+    reward: { shopPoints: 40 },
     progressOf: (ctx) => ctx.maxFacilityLv,
   },
   {
@@ -726,7 +738,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '将任意一座俱乐部设施升级至满级 5 级',
     target: 5,
     unit: '级',
-    reward: { shopPoints: 150 },
+    reward: { youthEliteGuidanceTickets: 1 },
     progressOf: (ctx) => ctx.maxFacilityLv,
   },
   {
@@ -736,7 +748,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '俱乐部球迷规模达到 10,000 人',
     target: 10_000,
     unit: '人',
-    reward: { shopPoints: 50 },
+    reward: { shopPoints: 40 },
     progressOf: (ctx) => ctx.fans,
   },
 
@@ -748,7 +760,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在联赛中累计取得 10 场胜利',
     target: 10,
     unit: '胜',
-    reward: { shopPoints: 30 },
+    reward: { fans: 500 },
     progressOf: (ctx) => ctx.season.leagueWins,
   },
   {
@@ -758,7 +770,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在联赛中累计取得 30 场胜利',
     target: 30,
     unit: '胜',
-    reward: { shopPoints: 80 },
+    reward: { fans: 1000 },
     progressOf: (ctx) => ctx.season.leagueWins,
   },
   {
@@ -768,7 +780,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '带领俱乐部跻身精英联赛（或更高）',
     target: 2,
     unit: '级联赛',
-    reward: { shopPoints: 100 },
+    reward: { fans: 1500 },
     progressOf: (ctx) => ctx.season.highestTier,
   },
   {
@@ -778,7 +790,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '带领俱乐部踏入冠军联赛舞台',
     target: 3,
     unit: '级联赛',
-    reward: { shopPoints: 200 },
+    reward: { fans: 2500 },
     progressOf: (ctx) => ctx.season.highestTier,
   },
   {
@@ -788,7 +800,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '赢得任意 1 座杯赛冠军奖杯',
     target: 1,
     unit: '座',
-    reward: { shopPoints: 80 },
+    reward: { fans: 1200 },
     progressOf: (ctx) => ctx.trophies,
   },
   {
@@ -842,7 +854,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方单名球员打进 3 球及以上',
     target: 3,
     unit: '球',
-    reward: {},
+    reward: { fans: 400 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxPlayerGoals,
   },
@@ -875,7 +887,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛全队打进 5 球及以上',
     target: 5,
     unit: '球',
-    reward: {},
+    reward: { fans: 500 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxTeamGoals,
   },
@@ -908,7 +920,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛净胜对手 5 球及以上',
     target: 5,
     unit: '球',
-    reward: {},
+    reward: { fans: 500 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxWinMargin,
   },
@@ -930,7 +942,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方单名球员送出 3 次及以上助攻',
     target: 3,
     unit: '助',
-    reward: {},
+    reward: { fans: 400 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxPlayerAssists,
   },
@@ -965,7 +977,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在点球大战中击败对手赢得胜利',
     target: 1,
     unit: '次',
-    reward: {},
+    reward: { fans: 500 },
     hidden: true,
     progressOf: (ctx) => ctx.match.shootoutWins,
   },
@@ -976,7 +988,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '执教生涯累计赢得 5 场点球大战胜利',
     target: 5,
     unit: '次',
-    reward: {},
+    reward: { youthRefreshTickets: 1 },
     hidden: true,
     progressOf: (ctx) => ctx.match.shootoutWins,
   },
@@ -987,7 +999,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方单名球员赛后评分达到 9.5 分及以上',
     target: 95,
     unit: '分×10',
-    reward: {},
+    reward: { fans: 800 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxPlayerRatingX10,
   },
@@ -998,7 +1010,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方单名球员赛后评分拿到 10.0 满分',
     target: 100,
     unit: '分×10',
-    reward: {},
+    reward: { clubTitle: 'feat_rating_10' },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxPlayerRatingX10,
   },
@@ -1009,7 +1021,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛我方门将完成 8 次及以上扑救',
     target: 8,
     unit: '扑',
-    reward: {},
+    reward: { fans: 500 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxGkSaves,
   },
@@ -1020,7 +1032,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛我方门将完成 12 次及以上扑救',
     target: 12,
     unit: '扑',
-    reward: {},
+    reward: { clubTitle: 'feat_gk_saves_12' },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxGkSaves,
   },
@@ -1031,7 +1043,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场零封对手且我方门将完成 6 次及以上扑救',
     target: 6,
     unit: '扑',
-    reward: {},
+    reward: { fans: 800 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxCleanGkSaves,
   },
@@ -1042,7 +1054,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '替补登场的球员在单场比赛中打进 2 球及以上',
     target: 2,
     unit: '球',
-    reward: {},
+    reward: { youthRefreshTickets: 1 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxSubGoals,
   },
@@ -1053,7 +1065,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方单名球员完成 8 次及以上抢断',
     target: 8,
     unit: '断',
-    reward: {},
+    reward: { skillBook: { id: 'sh_mid_destroyer', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxPlayerTackles,
   },
@@ -1064,7 +1076,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方单名球员完成 8 次及以上拦截',
     target: 8,
     unit: '拦',
-    reward: {},
+    reward: { skillBook: { id: 'sh_lane_cut', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxPlayerInterceptions,
   },
@@ -1075,7 +1087,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场获胜且控球率达到 70% 及以上',
     target: 70,
     unit: '%',
-    reward: {},
+    reward: { skillBook: { id: 'sh_ball_magnet', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxWinPossession,
   },
@@ -1097,7 +1109,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场射门数比对手少至少 10 次但依然赢得比赛',
     target: 10,
     unit: '次',
-    reward: {},
+    reward: { skillBook: { id: 'sh_clean_tackle', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxUnderdogShotDeficitWin,
   },
@@ -1108,7 +1120,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛我方吃到红牌后仍坚持赢得胜利',
     target: 1,
     unit: '场',
-    reward: {},
+    reward: { skillBook: { id: 'sh_counter_press', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.redCardWins,
   },
@@ -1119,7 +1131,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场获胜且让对手全场射正次数为 0',
     target: 1,
     unit: '场',
-    reward: {},
+    reward: { skillBook: { id: 'sh_box_defense', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.cleanSheetZeroOppShotsOnTargetWins,
   },
@@ -1141,7 +1153,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场比赛中我方有 5 名及以上不同球员破门得分',
     target: 5,
     unit: '人',
-    reward: {},
+    reward: { youthRefreshTickets: 1 },
     hidden: true,
     progressOf: (ctx) => ctx.match.maxDistinctScorers,
   },
@@ -1152,7 +1164,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单场传球不少于 200 次、传球成功率达到 90% 及以上并获胜',
     target: 1,
     unit: '场',
-    reward: {},
+    reward: { skillBook: { id: 'sh_halfspace_pass', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.match.highPassAccuracyWins,
   },
@@ -1165,7 +1177,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在联赛中豪取 15 连胜',
     target: 15,
     unit: '连胜',
-    reward: {},
+    reward: { clubTitle: 'feat_league_streak_15' },
     hidden: true,
     progressOf: (ctx) => ctx.season.maxWinStreak,
   },
@@ -1176,7 +1188,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在联赛中连续 15 轮保持不败',
     target: 15,
     unit: '轮',
-    reward: {},
+    reward: { kitPattern: 'feat_league_unbeaten_15' },
     hidden: true,
     progressOf: (ctx) => ctx.season.maxUnbeatenStreak,
   },
@@ -1187,7 +1199,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在联赛中连续 5 场零封对手',
     target: 5,
     unit: '场',
-    reward: {},
+    reward: { skillBook: { id: 'sh_long_block', tier: 'rainbow' } },
     hidden: true,
     progressOf: (ctx) => ctx.season.maxCleanSheetStreak,
   },
@@ -1198,7 +1210,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '赢得任意级别联赛的赛季总冠军',
     target: 1,
     unit: '冠',
-    reward: {},
+    reward: { kitPattern: 'feat_season_champion' },
     hidden: true,
     progressOf: (ctx) => ctx.season.leagueTitles,
   },
@@ -1209,7 +1221,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '夺得最高级别「冠军联赛」赛季总冠军',
     target: 1,
     unit: '冠',
-    reward: {},
+    reward: { clubTitle: 'feat_champions_title' },
     hidden: true,
     progressOf: (ctx) => ctx.season.championsTitles,
   },
@@ -1220,7 +1232,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单赛季联赛积分达到 90 分及以上',
     target: 90,
     unit: '分',
-    reward: {},
+    reward: { fans: 1500 },
     hidden: true,
     progressOf: (ctx) => ctx.season.maxSeasonPoints,
   },
@@ -1231,7 +1243,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单赛季联赛积分达到 100 分及以上',
     target: 100,
     unit: '分',
-    reward: {},
+    reward: { clubTitle: 'feat_season_100_pts' },
     hidden: true,
     progressOf: (ctx) => ctx.season.maxSeasonPoints,
   },
@@ -1242,7 +1254,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单赛季 38 轮完赛保持联赛 0 负的不败神话',
     target: 1,
     unit: '季',
-    reward: {},
+    reward: { clubTitle: 'feat_season_invincible' },
     hidden: true,
     progressOf: (ctx) => ctx.season.invincibleSeasons,
   },
@@ -1253,7 +1265,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '单赛季联赛全队总进球数达到 100 球及以上',
     target: 100,
     unit: '球',
-    reward: {},
+    reward: { kitPattern: 'feat_season_100_goals' },
     hidden: true,
     progressOf: (ctx) => ctx.season.maxSeasonGoals,
   },
@@ -1264,7 +1276,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '执教生涯联赛累计胜场达到 100 场',
     target: 100,
     unit: '胜',
-    reward: {},
+    reward: { fans: 2000 },
     hidden: true,
     progressOf: (ctx) => ctx.season.leagueWins,
   },
@@ -1277,7 +1289,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「传奇挑战」中击败任意 1 支 S+ 档历史传奇豪门',
     target: 1,
     unit: '队',
-    reward: {},
+    reward: { kitPattern: 'feat_legend_splus_win' },
     hidden: true,
     progressOf: (ctx) => ctx.legendSPlusWins,
   },
@@ -1285,12 +1297,12 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     id: 'feat_legend_all_50',
     category: 'dynasty_extreme',
     title: '历史征服者',
-    desc: '在「传奇挑战」中击败全部 50 支历史传奇球队',
-    target: TOTAL_LEGEND_TEAMS,
+    desc: '在「传奇挑战」中击败全部 50 支经典传奇球队（B / A / S / S+）',
+    target: CLASSIC_LEGEND_TEAMS.length,
     unit: '队',
-    reward: {},
+    reward: { clubTitle: 'feat_legend_all_50' },
     hidden: true,
-    progressOf: (ctx) => ctx.legendWins,
+    progressOf: (ctx) => ctx.classicLegendWins,
   },
   {
     id: 'feat_peak_80',
@@ -1299,7 +1311,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在「巅峰之路」闯过第 80 关，正式踏入世界杯国家队终极篇章',
     target: 80,
     unit: '关',
-    reward: {},
+    reward: { kitPattern: 'feat_peak_80' },
     hidden: true,
     progressOf: (ctx) => ctx.peakCleared,
   },
@@ -1310,7 +1322,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '俱乐部荣誉橱窗累计收藏 5 座杯赛冠军奖杯',
     target: 5,
     unit: '座',
-    reward: {},
+    reward: { clubTitle: 'feat_trophies_5' },
     hidden: true,
     progressOf: (ctx) => ctx.trophies,
   },
@@ -1321,7 +1333,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '阵中拥有任意 1 名当前 CA 达到 600 的超级巨星或球员卡',
     target: 600,
     unit: 'CA',
-    reward: {},
+    reward: { youthEliteGuidanceTickets: 1 },
     hidden: true,
     progressOf: (ctx) => ctx.maxCa,
   },
@@ -1332,7 +1344,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '俱乐部全部 7 座设施悉数升至满级 5 级',
     target: TOTAL_FACILITIES,
     unit: '座',
-    reward: {},
+    reward: { clubTitle: 'feat_all_facilities_max' },
     hidden: true,
     progressOf: (ctx) => ctx.maxedFacilities,
   },
@@ -1343,7 +1355,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '技能书库存累计收集 5 本及以上彩虹技能书',
     target: 5,
     unit: '本',
-    reward: {},
+    reward: { kitPattern: 'feat_rainbow_books_5' },
     hidden: true,
     progressOf: (ctx) => ctx.rainbowBooks,
   },
@@ -1354,11 +1366,42 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     desc: '在赛季末董事会考核中荣获最高 S 级评价',
     target: 1,
     unit: '次',
-    reward: {},
+    reward: { youthEliteGuidanceTickets: 1 },
     hidden: true,
     progressOf: (ctx) => ctx.boardGradeS,
   },
 ]
+
+// Claims recorded before the reward refactor did not store the amount paid.
+const LEGACY_ACHIEVEMENT_SHOP_POINTS: Readonly<Record<string, number>> = {
+  peak_clear_5: 30,
+  peak_clear_10: 50,
+  peak_clear_25: 100,
+  peak_clear_50: 200,
+  peak_clear_100: 500,
+  legend_win_1: 40,
+  legend_win_5: 100,
+  legend_win_15: 200,
+  cards_1: 20,
+  cards_10: 50,
+  cards_30: 100,
+  squad_ca_300: 60,
+  squad_ca_450: 120,
+  youth_promote_1: 40,
+  facility_lv2: 30,
+  facility_lv3: 60,
+  facility_lv5: 150,
+  fans_10k: 50,
+  league_wins_10: 30,
+  league_wins_30: 80,
+  tier_division1: 100,
+  tier_champions: 200,
+  trophy_1: 80,
+}
+
+export const ACHIEVEMENT_RAINBOW_BOOK_IDS: ReadonlySet<SkillId> = new Set(
+  ACHIEVEMENTS.flatMap(({ reward }) => reward.skillBook?.tier === 'rainbow' ? [reward.skillBook.id] : []),
+)
 
 const ACHIEVEMENT_BY_ID = new Map(ACHIEVEMENTS.map((def) => [def.id, def]))
 
@@ -1387,6 +1430,8 @@ export type AchievementItemView = {
   backfilled: boolean
   unlockedAt?: number
   claimedAt?: number
+  /** Amount already paid by the previous reward configuration. */
+  historicalShopPoints?: number
 }
 
 export type AchievementSummary = {
@@ -1400,6 +1445,12 @@ export type AchievementSummary = {
   pendingMoney: number
   pendingShopPoints: number
   pendingCeilingBonus: number
+  pendingFans: number
+  pendingEliteGuidanceTickets: number
+  pendingRefreshTickets: number
+  pendingSkillBooks: number
+  pendingClubTitles: number
+  pendingKitPatterns: number
   earnedShopPoints: number
   maxShopPoints: number
   earnedCeilingBonus: number
@@ -1408,18 +1459,27 @@ export type AchievementSummary = {
   items: AchievementItemView[]
 }
 
+type GrantedAchievementRewards = {
+  money: number
+  shopPoints: number
+  fans: number
+  ceilingBonus: number
+  youthEliteGuidanceTickets: number
+  youthRefreshTickets: number
+  skillBooks: LegendBook[]
+  duplicateSkillBooks: LegendBook[]
+  clubTitles: string[]
+  kitPatterns: KitPatternId[]
+}
+
 export type AchievementClaimResult =
-  | {
+  | (GrantedAchievementRewards & {
       ok: true
       claimedIds: string[]
-      money: number
-      shopPoints: number
-      fans: number
-      ceilingBonus: number
       totalCeilingBonus: number
       points: number
       balance: number
-    }
+    })
   | { ok: false; error: string }
 
 function progressValue(value: number | undefined): number {
@@ -1459,6 +1519,7 @@ function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>): A
   return {
     peakCleared: 0,
     legendWins: 0,
+    classicLegendWins: 0,
     legendSPlusWins: 0,
     promotedYouth: 0,
     boardGradeS: 0,
@@ -1483,18 +1544,31 @@ function updateAIAchievements(
 ): boolean {
   let changed = !state.achievements
   const ledger = (state.achievements ??= { version: 1, claimed: {} })
-  for (const def of defs) {
+  const settle = (def: AchievementDef) => {
     const value = def.progressOf(ctx)
     const next = cumulative && AI_MATCH_COUNTERS.has(def.id)
       ? progressValue(ledger.bestProgress?.[def.id]) + value : value
     changed = syncAchievementProgress(ledger, def, next, now) || changed
-    if (ledger.unlocked?.[def.id] === undefined || ledger.claimed[def.id] || !hasAchievementReward(def.reward)) continue
+    if (ledger.unlocked?.[def.id] === undefined || ledger.claimed[def.id] || !hasAchievementReward(def.reward)) return
     if (def.reward.money) state.economy.balance += def.reward.money
     if (def.reward.fans) state.economy.fans = Math.min(MAX_FANS, state.economy.fans + def.reward.fans)
     if (def.reward.shopPoints) state.achievementShopPoints = (state.achievementShopPoints ?? 0) + def.reward.shopPoints
-    if (def.reward.skillBook) storeInventoryBook(state.books ??= [], def.reward.skillBook)
-    ledger.claimed[def.id] = { claimedAt: now }
+    const book = def.reward.skillBook
+    const duplicate = book?.tier === 'rainbow' && hasInventoryBookAtOrAbove(state.books, book)
+    const addedBook = book && !duplicate && storeInventoryBook(state.books ??= [], book) ? book : undefined
+    grantAchievementInventory(state, def.reward, addedBook, duplicate ? book : undefined)
+    ledger.claimed[def.id] = { claimedAt: now, shopPoints: def.reward.shopPoints ?? 0 }
     changed = true
+  }
+  for (const def of defs) settle(def)
+  if (state.economy.fans > ctx.fans) {
+    ctx.fans = state.economy.fans
+    settle(ACHIEVEMENT_BY_ID.get('fans_10k')!)
+  }
+  const rainbowBooks = state.books?.filter(book => book.tier === 'rainbow').length ?? 0
+  if (rainbowBooks > ctx.rainbowBooks) {
+    ctx.rainbowBooks = rainbowBooks
+    settle(ACHIEVEMENT_BY_ID.get('feat_rainbow_books_5')!)
   }
   return changed
 }
@@ -1642,6 +1716,7 @@ export function evaluateAchievements(game: GameState): AchievementItemView[] {
     const best = bestAchievementProgress(ctx, def, game.achievements)
     const claim = claimedMap[def.id]
     const claimed = !!claim
+    const historicalShopPoints = claim && claim.shopPoints === undefined ? LEGACY_ACHIEVEMENT_SHOP_POINTS[def.id] : undefined
     const unlockedAt = unlockedMap[def.id] ?? claim?.claimedAt
     const unlocked = claimed || unlockedAt !== undefined || best >= def.target
     const rewardExists = hasAchievementReward(def.reward)
@@ -1664,6 +1739,7 @@ export function evaluateAchievements(game: GameState): AchievementItemView[] {
       backfilled: !!claim?.backfilled,
       unlockedAt,
       claimedAt: claim?.claimedAt,
+      ...(historicalShopPoints ? { historicalShopPoints } : {}),
     }
   })
 }
@@ -1679,6 +1755,12 @@ export function achievementSummary(game: GameState): AchievementSummary {
   let pendingMoney = 0
   let pendingShopPoints = 0
   let pendingCeilingBonus = 0
+  let pendingFans = 0
+  let pendingEliteGuidanceTickets = 0
+  let pendingRefreshTickets = 0
+  let pendingSkillBooks = 0
+  let pendingClubTitles = 0
+  let pendingKitPatterns = 0
   let earnedShopPoints = 0
   let earnedCeilingBonus = 0
   for (const item of items) {
@@ -1691,13 +1773,19 @@ export function achievementSummary(game: GameState): AchievementSummary {
     if (item.unlocked) unlocked++
     if (item.claimed) {
       claimed++
-      earnedShopPoints += item.reward.shopPoints ?? 0
+      earnedShopPoints += item.historicalShopPoints ?? item.reward.shopPoints ?? 0
       earnedCeilingBonus += item.reward.ceilingBonus ?? 0
     } else if (item.claimable) {
       claimable++
       pendingMoney += item.reward.money ?? 0
       pendingShopPoints += item.reward.shopPoints ?? 0
       pendingCeilingBonus += item.reward.ceilingBonus ?? 0
+      pendingFans += item.reward.fans ?? 0
+      pendingEliteGuidanceTickets += item.reward.youthEliteGuidanceTickets ?? 0
+      pendingRefreshTickets += item.reward.youthRefreshTickets ?? 0
+      if (item.reward.skillBook) pendingSkillBooks++
+      if (item.reward.clubTitle) pendingClubTitles++
+      if (item.reward.kitPattern) pendingKitPatterns++
     }
   }
   return {
@@ -1710,7 +1798,7 @@ export function achievementSummary(game: GameState): AchievementSummary {
     claimable,
     pendingMoney,
     pendingShopPoints,
-    pendingCeilingBonus,
+    pendingCeilingBonus, pendingFans, pendingEliteGuidanceTickets, pendingRefreshTickets, pendingSkillBooks, pendingClubTitles, pendingKitPatterns,
     earnedShopPoints,
     maxShopPoints: MAX_ACHIEVEMENT_SHOP_POINTS,
     earnedCeilingBonus,
@@ -1746,86 +1834,87 @@ export function claimableAchievementCount(game: GameState): number {
   return count
 }
 
-function grantAchievement(game: GameState, def: AchievementDef, now: number): { money: number; shopPoints: number; fans: number; ceilingBonus: number } {
-  const money = def.reward.money ?? 0
-  const shopPoints = def.reward.shopPoints ?? 0
-  const fans = def.reward.fans ?? 0
-  const ceilingBonus = def.reward.ceilingBonus ?? 0
-  if (money > 0) economyOf(game).balance += money
-  if (fans > 0) {
-    const eco = economyOf(game)
-    eco.fans = Math.min(MAX_FANS, eco.fans + fans)
+function grantAchievementInventory(owner: GameState | AIClubState, reward: AchievementReward, addedBook?: LegendBook, duplicateBook?: LegendBook) {
+  const youthEliteGuidanceTickets = reward.youthEliteGuidanceTickets ?? 0
+  const youthRefreshTickets = (reward.youthRefreshTickets ?? 0) + (duplicateBook ? 1 : 0)
+  if (youthEliteGuidanceTickets) owner.youthEliteGuidanceTickets = (owner.youthEliteGuidanceTickets ?? 0) + youthEliteGuidanceTickets
+  if (youthRefreshTickets) owner.youthRefreshTickets = (owner.youthRefreshTickets ?? 0) + youthRefreshTickets
+  return {
+    youthEliteGuidanceTickets,
+    youthRefreshTickets,
+    skillBooks: addedBook ? [addedBook] : [],
+    duplicateSkillBooks: duplicateBook ? [duplicateBook] : [],
+    clubTitles: reward.clubTitle && unlockClubTitle(owner, reward.clubTitle) ? [reward.clubTitle] : [],
+    kitPatterns: reward.kitPattern && unlockKitPattern(owner, reward.kitPattern) ? [reward.kitPattern] : [],
   }
-  if (shopPoints > 0) {
+}
+
+function grantAchievement(game: GameState, def: AchievementDef, now: number): GrantedAchievementRewards {
+  const { money = 0, shopPoints = 0, fans = 0, ceilingBonus = 0, skillBook } = def.reward
+  const eco = economyOf(game)
+  eco.balance += money
+  const awardedFans = Math.min(fans, Math.max(0, MAX_FANS - eco.fans))
+  eco.fans += awardedFans
+  if (shopPoints) {
     ensureShop(game)
     game.shop!.points += shopPoints
   }
-  if (def.reward.skillBook) {
-    ensureLegendBooks(game)
-    addLegendBook(game, def.reward.skillBook.id, def.reward.skillBook.tier)
+  const duplicate = skillBook?.tier === 'rainbow' && hasInventoryBookAtOrAbove(game.legendBooks, skillBook)
+  const addedBook = skillBook && !duplicate && addLegendBook(game, skillBook.id, skillBook.tier) ? skillBook : undefined
+  const inventory = grantAchievementInventory(game, def.reward, addedBook, duplicate ? skillBook : undefined)
+  const state = game.achievements!
+  const unlocked = state.unlocked ??= {}
+  unlocked[def.id] ??= now
+  state.claimed[def.id] = { claimedAt: now, shopPoints }
+  return { money, shopPoints, fans: awardedFans, ceilingBonus, ...inventory }
+}
+
+function claimAchievements(game: GameState, defs: readonly AchievementDef[], now: number): AchievementClaimResult {
+  const claimedIds: string[] = []
+  const rewards: GrantedAchievementRewards = {
+    money: 0, shopPoints: 0, fans: 0, ceilingBonus: 0, youthEliteGuidanceTickets: 0, youthRefreshTickets: 0,
+    skillBooks: [], duplicateSkillBooks: [], clubTitles: [], kitPatterns: [],
   }
-  game.achievements!.unlocked = { ...(game.achievements!.unlocked ?? {}), [def.id]: game.achievements!.unlocked?.[def.id] ?? now }
-  game.achievements!.claimed[def.id] = { claimedAt: now }
-  return { money, shopPoints, fans, ceilingBonus }
+  for (const def of defs) {
+    const got = grantAchievement(game, def, now)
+    claimedIds.push(def.id)
+    rewards.money += got.money
+    rewards.shopPoints += got.shopPoints
+    rewards.fans += got.fans
+    rewards.ceilingBonus += got.ceilingBonus
+    rewards.youthEliteGuidanceTickets += got.youthEliteGuidanceTickets
+    rewards.youthRefreshTickets += got.youthRefreshTickets
+    rewards.skillBooks.push(...got.skillBooks)
+    rewards.duplicateSkillBooks.push(...got.duplicateSkillBooks)
+    rewards.clubTitles.push(...got.clubTitles)
+    rewards.kitPatterns.push(...got.kitPatterns)
+  }
+  if (!claimedIds.length) return { ok: false, error: '目前没有可领取的成就奖励' }
+  if (rewards.ceilingBonus) syncCupCeilingSessions(game)
+  return {
+    ok: true, claimedIds, ...rewards,
+    totalCeilingBonus: achievementCeilingBonusFromClaims(game.achievements?.claimed),
+    points: game.shop?.points ?? 0,
+    balance: economyOf(game).balance,
+  }
 }
 
 /** 领取单个已解锁但尚未领取的成就奖励。 */
 export function claimAchievement(game: GameState, id: string, now = Date.now()): AchievementClaimResult {
   const def = ACHIEVEMENT_BY_ID.get(id)
   if (!def) return { ok: false, error: '找不到该成就' }
-  if (!hasAchievementReward(def.reward)) return { ok: false, error: '该成就奖励待后续更新配置，暂无需领取' }
+  if (game.achievements?.claimed?.[id]) return { ok: false, error: '该成就奖励已经领取过了' }
+  if (!hasAchievementReward(def.reward)) return { ok: false, error: '纯荣誉纪录，无需领取' }
   ensureAchievements(game, now)
   if (game.achievements!.claimed[id]) return { ok: false, error: '该成就奖励已经领取过了' }
-  const isUnlocked = game.achievements!.unlocked?.[id] !== undefined
-    || def.progressOf(buildAchievementContext(game)) >= def.target
-  if (!isUnlocked) return { ok: false, error: '该成就尚未达成，暂无法领取' }
-  const { money, shopPoints, fans, ceilingBonus } = grantAchievement(game, def, now)
-  if (ceilingBonus > 0) syncCupCeilingSessions(game)
-  return {
-    ok: true,
-    claimedIds: [id],
-    money,
-    shopPoints,
-    fans,
-    ceilingBonus,
-    totalCeilingBonus: achievementCeilingBonusFromClaims(game.achievements?.claimed),
-    points: game.shop?.points ?? 0,
-    balance: economyOf(game).balance,
-  }
+  if (game.achievements!.unlocked?.[id] === undefined) return { ok: false, error: '该成就尚未达成，暂无法领取' }
+  return claimAchievements(game, [def], now)
 }
 
 /** 一键领取当前所有已达成且已配置奖励、尚未领取的成就。 */
 export function claimAllAchievements(game: GameState, now = Date.now()): AchievementClaimResult {
   ensureAchievements(game, now)
-  const ctx = buildAchievementContext(game)
-  const claimedIds: string[] = []
-  let money = 0
-  let shopPoints = 0
-  let fans = 0
-  let ceilingBonus = 0
-  for (const def of ACHIEVEMENTS) {
-    if (!hasAchievementReward(def.reward)) continue
-    if (game.achievements!.claimed[def.id]) continue
-    const isUnlocked = game.achievements!.unlocked?.[def.id] !== undefined || def.progressOf(ctx) >= def.target
-    if (!isUnlocked) continue
-    const got = grantAchievement(game, def, now)
-    claimedIds.push(def.id)
-    money += got.money
-    shopPoints += got.shopPoints
-    fans += got.fans
-    ceilingBonus += got.ceilingBonus
-  }
-  if (claimedIds.length === 0) return { ok: false, error: '目前没有可领取的成就奖励' }
-  if (ceilingBonus > 0) syncCupCeilingSessions(game)
-  return {
-    ok: true,
-    claimedIds,
-    money,
-    shopPoints,
-    fans,
-    ceilingBonus,
-    totalCeilingBonus: achievementCeilingBonusFromClaims(game.achievements?.claimed),
-    points: game.shop?.points ?? 0,
-    balance: economyOf(game).balance,
-  }
+  const state = game.achievements!
+  return claimAchievements(game, ACHIEVEMENTS.filter(def =>
+    state.unlocked?.[def.id] !== undefined && !state.claimed[def.id] && hasAchievementReward(def.reward)), now)
 }

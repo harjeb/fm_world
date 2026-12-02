@@ -1,3 +1,4 @@
+import { publicClubCosmetics, type PublicClubCosmetics } from './club-cosmetics.ts'
 import type {
   AttrKey,
   DetailedPosition,
@@ -24,7 +25,7 @@ import { lineupRating } from './club-rating.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from './cup-rewards.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
-import { LEGEND_TEAMS } from './data/legend-teams.ts'
+import { LEGEND_TEAMS, isHighLegendTier, legendTierOf } from './data/legend-teams.ts'
 import { ROLES } from './data/roles.ts'
 import { skillEffectText } from './data/skill-effects.ts'
 import { SKILLS, skillCategory } from './data/skills.ts'
@@ -171,6 +172,10 @@ export type ChatSharedMatch = {
   awayName: string
   homeColor: string
   awayColor: string
+  homeCosmetics?: PublicClubCosmetics
+  awayCosmetics?: PublicClubCosmetics
+  homeLegendId?: string
+  awayLegendId?: string
   score: { home: number; away: number }
   shootout?: { home: number; away: number }
   stats: {
@@ -195,6 +200,10 @@ export type ChatSharedGoalClip = {
   awayName: string
   homeColor: string
   awayColor: string
+  homeCosmetics?: PublicClubCosmetics
+  awayCosmetics?: PublicClubCosmetics
+  homeLegendId?: string
+  awayLegendId?: string
   scoreBefore: { home: number; away: number }
   scoreAfter: { home: number; away: number }
   goal: ChatSharedGoal
@@ -402,11 +411,11 @@ export type ChatAttachment =
 /** 小助手从联赛公开名单生成的实体快照，不包含体能、精力、潜力或其他私有属性。 */
 export type ChatPublicEntityCard =
   | { kind: 'player'; playerId: string; name: string; clubId: string; clubName: string; position: Position; ca: number; country?: string; age?: number }
-  | { kind: 'club'; clubId: string; name: string; color: string; tier: TierId | 'legend' }
+  | ({ kind: 'club'; clubId: string; name: string; color: string; tier: TierId | 'legend' } & PublicClubCosmetics)
 
 export const CHAT_PUBLIC_ENTITY_LIMIT = 6
 
-export type ChatMessage = {
+export type ChatMessage = PublicClubCosmetics & {
   id: string
   accountId: string
   username: string
@@ -633,7 +642,7 @@ function toChatSharedGoal(
 /** 从权威战报生成紧凑可预览的战报卡片快照（不含双方战术板/隐藏属性等敏感信息）。 */
 export function buildChatSharedMatch(
   record: MatchRecord,
-  colors: { homeColor: string; awayColor: string },
+  colors: Pick<ChatSharedMatch, 'homeColor' | 'awayColor' | 'homeCosmetics' | 'awayCosmetics'>,
 ): ChatSharedMatch {
   const duration = record.durationSeconds ?? LOGIC_MATCH_SECONDS
   const statByPlayer = buildStatByPlayer(record)
@@ -669,8 +678,12 @@ export function buildChatSharedMatch(
     competition: competitionLabelOf(record),
     homeName: record.homeName,
     awayName: record.awayName,
+    ...(isHighLegendTier(legendTierOf(record.homeId)) ? { homeLegendId: record.homeId } : {}),
+    ...(isHighLegendTier(legendTierOf(record.awayId)) ? { awayLegendId: record.awayId } : {}),
     homeColor: sanitizeChatColor(colors.homeColor),
     awayColor: sanitizeChatColor(colors.awayColor),
+    ...(colors.homeCosmetics && Object.keys(colors.homeCosmetics).length ? { homeCosmetics: publicClubCosmetics(colors.homeCosmetics) } : {}),
+    ...(colors.awayCosmetics && Object.keys(colors.awayCosmetics).length ? { awayCosmetics: publicClubCosmetics(colors.awayCosmetics) } : {}),
     score: { home: record.score.home, away: record.score.away },
     ...(record.shootout ? { shootout: { home: record.shootout.home, away: record.shootout.away } } : {}),
     stats: {
@@ -690,7 +703,7 @@ export function buildChatSharedMatch(
 export function buildChatSharedGoal(
   record: MatchRecord,
   goalIndex: number,
-  colors: { homeColor: string; awayColor: string },
+  colors: Pick<ChatSharedMatch, 'homeColor' | 'awayColor' | 'homeCosmetics' | 'awayCosmetics'>,
 ): ChatSharedGoalClip | null {
   const details = record.goalDetails ?? []
   if (!Number.isInteger(goalIndex) || goalIndex < 0 || goalIndex >= details.length) return null
@@ -724,8 +737,12 @@ export function buildChatSharedGoal(
     competition: competitionLabelOf(record),
     homeName: record.homeName,
     awayName: record.awayName,
+    ...(isHighLegendTier(legendTierOf(record.homeId)) ? { homeLegendId: record.homeId } : {}),
+    ...(isHighLegendTier(legendTierOf(record.awayId)) ? { awayLegendId: record.awayId } : {}),
     homeColor: sanitizeChatColor(colors.homeColor),
     awayColor: sanitizeChatColor(colors.awayColor),
+    ...(colors.homeCosmetics && Object.keys(colors.homeCosmetics).length ? { homeCosmetics: publicClubCosmetics(colors.homeCosmetics) } : {}),
+    ...(colors.awayCosmetics && Object.keys(colors.awayCosmetics).length ? { awayCosmetics: publicClubCosmetics(colors.awayCosmetics) } : {}),
     scoreBefore,
     scoreAfter,
     goal,

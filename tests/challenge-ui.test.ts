@@ -7,6 +7,19 @@ import { peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { enterCup } from '../src/game/cup-run.ts'
 import { createInitialGame } from '../src/game/state.ts'
+import { finishMatch, restoreActiveEngine, startLegendChallenge } from '../src/game/actions.ts'
+import { renderMatch } from '../src/ui/screens/match.ts'
+import { renderClub } from '../src/ui/screens/club.ts'
+import { renderReview } from '../src/ui/screens/review.ts'
+import { renderHome } from '../src/ui/screens/home.ts'
+import { renderClubOverlay } from '../src/ui/club-view.ts'
+import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
+import { clubName, leagueTable } from '../src/ui/components.ts'
+import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
+import { equipClubCosmetics } from '../src/game/club-cosmetics.ts'
+import { ensurePve } from '../src/game/pve.ts'
+import { buildChatSharedMatch } from '../src/game/chat.ts'
+import { chatState, onlineState } from '../src/online.ts'
 
 describe('挑战页面', () => {
   it('传奇挑战默认筛选 B 档，所有档位都可以直接开战', () => {
@@ -26,6 +39,106 @@ describe('挑战页面', () => {
     expect(sPlus).toContain('data-legend-tier="S+" class="active"')
     expect(sPlus).toContain('data-team="barcelona-2010-11"')
     expect(sPlus).not.toContain('data-team="aston-villa-1981-82"')
+  })
+
+  it('荣誉档在列表、阵容、比分和战报使用同样的渐变队名，显示教练与全通奖励', () => {
+    const previousGame = game
+    const previous = { ...ui }
+    const previousOnline = onlineState.status
+    const previousMessages = chatState.messages
+    try {
+      const next = createInitialGame(431)
+      setGame(next)
+      Object.assign(ui, { challengeMode: 'legend', legendCountry: 'ALL', legendEra: 'ALL', legendSearch: '' })
+      for (const [tier, id, teamName, css, coach] of [
+        ['SS', 'chelsea-2004-05-ss', '切尔西', 'gold', '穆里尼奥 · 逆境动员'],
+        ['SSS', 'barcelona-2010-11-sss', '巴塞罗那', 'rainbow', '瓜迪奥拉 · 传控指挥'],
+      ] as const) {
+        ui.legendTier = tier
+        ui.pveTeamId = `legend:${id}`
+        const legend = renderChallenge()
+        expect(legend).toContain(`data-legend-tier="${tier}" class="active"`)
+        expect(legend.match(/data-action="start-legend-challenge"/g)).toHaveLength(10)
+        expect(legend).toContain(`class="club-name-${css}">${teamName} ${tier}</span>`)
+        expect(legend).toMatch(new RegExp(`class="club-name-${css}">${teamName} \\d{4}-\\d{2} ${tier}</span> · 完整阵容`))
+        expect(legend).toContain(coach)
+        expect(legend).toContain(`纯荣誉 · ${tier} 全通奖励`)
+        expect(legend).toContain('SS / SSS 不掉落技能书')
+        expect(legend).toContain('经典档通关</span><b class="tile-value">0 / 50')
+        expect(legend).toContain('金色流光队名')
+        expect(legend).toContain('彩色流光队名')
+        expect(startLegendChallenge(next, id).ok).toBe(true)
+        const engine = restoreActiveEngine(next)!
+        ui.matchEngine = engine
+        const live = renderMatch()
+        const opponent = engine.state.teams[1].name
+        const visual = `class="club-name-${css}">${opponent} ${tier}</span>`
+        expect(live).toContain(visual)
+        expect(live).toContain(coach)
+        engine.simulate()
+        const record = finishMatch(next, engine)!
+        ui.reviewId = record.id
+        expect(renderReview()).toContain(visual)
+        expect(renderChallenge()).toContain(visual)
+        ui.clubViewId = record.awayId
+        expect(renderClubOverlay()).toContain(visual)
+
+        const share = buildChatSharedMatch(record, {
+          homeColor: '#204064', awayColor: '#a80245',
+          homeCosmetics: { equippedNameStyle: 'gold', equippedTitle: 'legend_ss_clear' },
+        })
+        onlineState.status = 'online'
+        chatState.messages = [{
+          id: 'legend-share', accountId: 'player-account', username: 'coach', clubId: 'test-club',
+          clubName: next.clubName, clubColor: '#204064', at: 1, text: '', share,
+          equippedNameStyle: 'gold', equippedTitle: 'legend_ss_clear',
+        }]
+        ui.chatOpen = true
+        ui.chatPreviewMsgId = 'legend-share'
+        expect(renderChatDrawer()).toContain(visual)
+        expect(renderChatShareModal()).toContain(visual)
+        expect(renderChatShareModal()).toContain(`class="club-name-gold"`)
+        onlineState.status = previousOnline
+      }
+    } finally {
+      setGame(previousGame)
+      Object.assign(ui, previous)
+      onlineState.status = previousOnline
+      chatState.messages = previousMessages
+    }
+  })
+
+  it('外观页可佩戴或恢复默认，已佩戴流光在俱乐部、首页及积分榜可见', () => {
+    const previousGame = game
+    const previousTab = ui.clubTab
+    try {
+      const next = createInitialGame(432)
+      setGame(next)
+      ui.clubTab = 'appearance'
+      expect(renderClub()).toMatch(/data-cosmetic-id="gold" aria-pressed="false" disabled/)
+      for (const { id } of [...SS_LEGEND_TEAMS, ...SSS_LEGEND_TEAMS]) {
+        next.pve!.legends[id] = { played: 1, won: 1, drawn: 0, lost: 0, goals: 1, conceded: 0 }
+      }
+      ensurePve(next)
+      const available = renderClub()
+      expect(available).not.toMatch(/data-cosmetic-id="(gold|rainbow|legend_ss_clear|legend_sss_clear)" aria-pressed="false" disabled/)
+      for (const [style, title] of [['gold', 'legend_ss_clear'], ['rainbow', 'legend_sss_clear']] as const) {
+        expect(equipClubCosmetics(next, { equippedTitle: title, equippedNameStyle: style }).ok).toBe(true)
+        const html = renderClub()
+        expect(html).toContain(`data-cosmetic-id="${style}" aria-pressed="true"`)
+        expect(html).toContain(`data-cosmetic-id="${title}" aria-pressed="true"`)
+        expect(html).toContain(`<h1><span class="club-name-${style}"`)
+        expect(renderHome()).toContain(`class="club-name-${style}"`)
+        expect(clubName('player')).toContain(`class="club-name club-name-${style}"`)
+        expect(leagueTable(next.season.table)).toContain(`class="club-name club-name-${style}"`)
+      }
+      expect(equipClubCosmetics(next, { equippedTitle: null, equippedNameStyle: null }).ok).toBe(true)
+      expect(renderClub()).toContain('data-cosmetic-slot="equippedNameStyle" data-cosmetic-id="" aria-pressed="true"')
+      expect(clubName('player')).not.toContain('club-name-rainbow')
+    } finally {
+      setGame(previousGame)
+      ui.clubTab = previousTab
+    }
   })
   it('杯赛未启用时保留旧挑战入口，启用后移到赛季页', () => {
     for (const mode of ['friendly', 'legend', 'cup', 'peak'] as const) {

@@ -1332,6 +1332,7 @@ button.nm-recent:hover { background: var(--raised); }
 .score-team-text { display: grid; min-width: 0; }
 .score-team-text b { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .score-team-text small { color: var(--text-3); font-size: 11.5px; }
+.score-team-text .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .score-main { display: grid; justify-items: center; }
 .score-main > b { font: 600 34px/1.05 var(--font-num); letter-spacing: 0.02em; }
 .score-main > small { color: var(--warn); font-size: 11.5px; }
@@ -4475,33 +4476,6 @@ button.nm-recent:hover { background: var(--raised); }
   background: rgba(217, 119, 6, 0.15);
 }
 
-/* 传奇杯冠军俱乐部彩虹字体（仅正式联赛球队） + 星联杯小奖杯图标 */
-.club-name-rainbow {
-  display: inline-block;
-  font-weight: 700;
-  background: linear-gradient(90deg, #ff7eb3 0%, #ffd166 26%, #7cf5a4 52%, #67d4ff 76%, #d094ff 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-}
-.club-btn.own .club-name.club-name-rainbow,
-.club-btn:hover .club-name.club-name-rainbow {
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-}
-.club-btn:hover .club-name.club-name-rainbow {
-  text-decoration: underline;
-  text-decoration-color: var(--accent);
-  text-underline-offset: 2px;
-}
-:root[data-theme="light"] .club-name-rainbow {
-  background: linear-gradient(90deg, #d92672 0%, #c97a00 28%, #0f8a4c 54%, #0b74c4 78%, #7c3aed 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-}
 .club-cross-trophy {
   flex: none;
   display: inline-flex;
@@ -5316,3 +5290,116 @@ button.nm-recent:hover { background: var(--raised); }
 
 
 
+
+/* Club cosmetics */
+.crest-kit { display: block; width: 100%; height: 100%; opacity: .76; }
+.club-title-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border: 1px solid color-mix(in srgb, #c48b35 60%, transparent);
+  border-radius: 5px;
+  padding: 2px 7px;
+  background: color-mix(in srgb, #ba852f 13%, var(--panel));
+  color: light-dark(#80500c, #ffdb92);
+  font-size: .75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+/* 俱乐部外观与传奇对手的队名流光 */
+.club-name-gold,
+.club-name-rainbow {
+  display: inline-block;
+  font-weight: 700;
+  background-image: linear-gradient(100deg, transparent 40%, var(--club-name-glint) 50%, transparent 60%), var(--club-name-gradient);
+  background-size: 280% 100%, 100% 100%;
+  background-position: 100% 50%, center;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  animation: club-name-shimmer 10s ease-in-out infinite;
+}
+.club-btn.own .club-name.club-name-gold,
+.club-btn:hover .club-name.club-name-gold,
+.club-btn.own .club-name.club-name-rainbow,
+.club-btn:hover .club-name.club-name-rainbow {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+.club-btn:hover .club-name:is(.club-name-gold, .club-name-rainbow) {
+  text-decoration-color: var(--accent);
+}
+.club-name-gold {
+  --club-name-gradient: linear-gradient(100deg, #dba754, #ffe7a4 42%, #d79b43 74%, #ffe7a4);
+  --club-name-glint: #fff8da;
+}
+.club-name-rainbow {
+  --club-name-gradient: linear-gradient(100deg, #ff7eb3, #ffd166 25%, #7cf5a4 50%, #67d4ff 75%, #d094ff);
+  --club-name-glint: #fff6ff;
+}
+:root[data-theme="light"] .club-name-gold:not(.page-head.has-banner *) {
+  --club-name-gradient: linear-gradient(100deg, #754709, #87500c 42%, #754709 74%, #87500c);
+  --club-name-glint: #91560a;
+}
+:root[data-theme="light"] .club-name-rainbow:not(.page-head.has-banner *) {
+  --club-name-gradient: linear-gradient(100deg, #b81f66, #885402 25%, #11724a 50%, #1066a0 75%, #7933c9);
+  --club-name-glint: #983b81;
+}
+@keyframes club-name-shimmer {
+  0%, 90% { background-position: 100% 50%, center; }
+  100% { background-position: 0 50%, center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .club-name-gold, .club-name-rainbow { animation: none; }
+}
+.legend-honor { flex-wrap: wrap; }
+.legend-honor > span { flex: 1 1 30ch; }
+.legend-coach-command { margin-top: 4px; }
+.club-jersey { display: block; width: 100%; max-width: 240px; }
+.club-appearance { display: grid; grid-template-columns: minmax(145px, 1fr) minmax(0, 3fr); gap: 24px; }
+.club-appearance-preview {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  min-height: 215px;
+  align-self: start;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 40%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 80%);
+}
+.club-appearance-identity, .club-public-appearance { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.club-appearance-identity { justify-content: center; }
+.club-appearance-identity h3, .appearance-options h3 { margin: 0; }
+.club-public-appearance { padding: 12px 16px 0; }
+.club-public-appearance .club-jersey { width: 52px; margin-left: auto; }
+.club-appearance-controls { display: grid; gap: 16px; min-width: 0; }
+.appearance-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.appearance-choice {
+  display: grid;
+  gap: 2px;
+  padding: 6px 9px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.appearance-choice small { color: var(--muted); }
+.appearance-choice:enabled { cursor: pointer; }
+.appearance-choice:enabled:hover, .appearance-choice.selected { border-color: var(--accent); }
+.appearance-choice.selected { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.appearance-choice:disabled:not(.selected) { opacity: .62; }
+.shop-kit { display: grid; grid-template-columns: minmax(66px, 28%) minmax(0, 1fr); align-items: center; column-gap: 12px; }
+.shop-kit-copy { display: grid; align-content: center; gap: 8px; }
+.shop-heal-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
+.shop-heal-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+@media (max-width: 720px) {
+  .club-appearance { grid-template-columns: 1fr; gap: 14px; }
+  .club-appearance-preview .club-jersey { max-width: 145px; }
+}

@@ -1,3 +1,5 @@
+import { publicClubCosmetics, type ClubCosmeticsChange, type PublicClubCosmetics } from './game/club-cosmetics.ts'
+import type { AchievementClaimResult } from './game/achievements.ts'
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
@@ -61,7 +63,7 @@ export type AITransferOffer = {
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
 export const aiTransferMarket: { offers: AITransferOffer[]; loading: boolean; loaded: boolean; error: string } = { offers: [], loading: false, loaded: false, error: '' }
 let aiTransferRequest = 0
-export type WorldPublicClub = Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[] }
+export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[] }
 export type WorldPublicSnapshot = {
   seasonIndex: number
   ownClubId: string | null
@@ -74,6 +76,22 @@ export let publicWorld: WorldPublicSnapshot | null = null
 let publicWorldRequest = 0
 let pendingWorld: { epoch: number; promise: Promise<void> } | undefined
 let publicClubRequest = 0
+const pushedClubCosmetics = new Map<string, PublicClubCosmetics>()
+
+export function publicCosmeticsFor(id: string): PublicClubCosmetics | undefined {
+  return pushedClubCosmetics.get(id)
+}
+
+function applyPublicCosmetics(club: WorldPublicClub, cosmetics: PublicClubCosmetics): WorldPublicClub {
+  const { equippedTitle, equippedKitPattern, equippedKitTemplate, equippedNameStyle } = cosmetics
+  return { ...club, equippedTitle, equippedKitPattern, equippedKitTemplate, equippedNameStyle }
+}
+
+function withPushedCosmetics(club: WorldPublicClub): WorldPublicClub {
+  const cosmetics = publicCosmeticsFor(club.id)
+  return cosmetics ? applyPublicCosmetics(club, cosmetics) : club
+}
+
 let viewedClub: { epoch: number; seasonIndex: number; requested: string; club: WorldPublicClub } | undefined
 
 export function loadedPublicClub(id: string, season: number): WorldPublicClub | undefined {
@@ -87,7 +105,7 @@ export async function refreshPublicClub(id: string): Promise<void> {
   const data = await requestJson<{ club: WorldPublicClub; seasonIndex: number }>(`/api/world/club?id=${encodeURIComponent(id)}`, undefined, ACTION_TIMEOUT_MS)
   if (epoch !== sessionEpoch || request !== publicClubRequest || !isOnlineMode()) return
   if (!Number.isSafeInteger(data.seasonIndex) || !data.club || !Array.isArray(data.club.players) || (id !== 'player' && id !== data.club.id)) throw new Error('球队名单响应无效')
-  viewedClub = { epoch, requested: id, ...data }
+  viewedClub = { epoch, requested: id, ...data, club: withPushedCosmetics(data.club) }
   notify()
 }
 
@@ -107,7 +125,7 @@ export function refreshPublicWorld(): Promise<void> {
   const request = ++publicWorldRequest
   const promise = requestJson<WorldPublicSnapshot>('/api/world/teams', { headers: { 'X-FM-World-Summary': '1' } }, ACTION_TIMEOUT_MS).then(data => {
     if (request === publicWorldRequest && sessionEpoch === epoch && isOnlineMode() && Array.isArray(data.clubs) && Array.isArray(data.divisions)) {
-      publicWorld = data
+      publicWorld = { ...data, clubs: data.clubs.map(withPushedCosmetics) }
       onlineState.clubCoaches = Object.fromEntries(data.clubs.filter(club => club.managed).map(club => [club.id, club.aiTakeover ? 'takeover' : 'human']))
       notify()
     }
@@ -224,7 +242,8 @@ type StateStaleResponse = CoachSnapshot & BuildTagged & { type: 'state-stale'; r
 type AccountSseMessage = { type: 'account'; user: OnlineUser }
 type AuthRevokedSseMessage = { type: 'auth-revoked'; reason?: string }
 type RestartNoticeSseMessage = BuildTagged & { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
-type SsePayload = StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage
+type ClubCosmeticsSseMessage = PublicClubCosmetics & { type: 'club-cosmetics'; clubId: string }
+type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage
 
 const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
@@ -616,6 +635,7 @@ export async function logoutOnline(): Promise<void> {
   Object.assign(chatState, { messages: [], unread: 0, mentionUnread: 0, mentionClubs: [], sending: false })
   ++publicWorldRequest
   publicWorld = null
+  pushedClubCosmetics.clear()
   notify()
 }
 
@@ -624,6 +644,7 @@ async function restoreSession(): Promise<GameState | null> {
   ++sessionEpoch
   ++publicWorldRequest
   publicWorld = null
+  pushedClubCosmetics.clear()
   resetOnlineSessionBuffers(false)
   onlineState.clubCoaches = null
   onlineState.status = 'connecting'
@@ -660,6 +681,7 @@ function acceptSession(data: AuthResponse): void {
   ++sessionEpoch
   ++publicWorldRequest
   publicWorld = null
+  pushedClubCosmetics.clear()
   resetOnlineSessionBuffers(false)
   clearAITransferMarket()
   hydrateOnlineGame(data.game)
@@ -697,6 +719,9 @@ function connectEvents(): void {
   }
   eventSource = new EventSource(`/api/events?${params.toString()}`)
   eventSource.onopen = () => {
+    if (pushedClubCosmetics.size) pushedClubCosmetics.clear()
+    if (publicWorld) void refreshPublicWorld()
+    if (viewedClub) void refreshPublicClub(viewedClub.requested).catch(() => {})
     onlineState.connected = true
     notify()
   }
@@ -709,6 +734,16 @@ function connectEvents(): void {
       const parsed = JSON.parse(event.data) as SsePayload
       if (parsed.type === 'market') {
         applyMarket(parsed as MarketMessage)
+        return
+      }
+      if (parsed.type === 'club-cosmetics') {
+        if (typeof parsed.clubId !== 'string') return
+        const cosmetics = publicClubCosmetics(parsed)
+        pushedClubCosmetics.set(parsed.clubId, cosmetics)
+        if (publicWorld) publicWorld = { ...publicWorld, clubs: publicWorld.clubs.map(club =>
+          club.id === parsed.clubId ? applyPublicCosmetics(club, cosmetics) : club) }
+        if (viewedClub?.club.id === parsed.clubId) viewedClub.club = applyPublicCosmetics(viewedClub.club, cosmetics)
+        notify()
         return
       }
       if (parsed.type === 'chat') {
@@ -1267,11 +1302,11 @@ function applyRecoveredSnapshot(
 }
 
 /** 响应丢失或并发失败时先取回权威状态：请求可能已提交，不能盲目在本地重做。 */
-async function protectedGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>)): Promise<GameState> {
+async function protectedGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), receive?: (result: unknown) => void): Promise<GameState> {
   const epoch = sessionEpoch
   await requireSyncedOnline()
   try {
-    return await submitGameAction(endpoint, body, ACTION_TIMEOUT_MS)
+    return await submitGameAction(endpoint, body, ACTION_TIMEOUT_MS, receive)
   } catch (error) {
     try {
       const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
@@ -1549,8 +1584,25 @@ export async function buyShopBookOnline(skillId: string): Promise<GameState> {
   return protectedGameAction('/api/shop/buy', { skillId })
 }
 
-export async function claimAchievementOnline(id?: string): Promise<GameState> {
-  return protectedGameAction('/api/achievements/claim', id ? { id } : { all: true })
+export function buyShopItemOnline(itemId: string): Promise<GameState> {
+  return protectedGameAction('/api/shop/buy', { itemId })
+}
+
+export function healMinorInjuryOnline(playerId: string): Promise<GameState> {
+  return protectedGameAction('/api/injury/heal', { playerId })
+}
+
+export function equipClubCosmeticsOnline(changes: ClubCosmeticsChange): Promise<GameState> {
+  return protectedGameAction('/api/club/cosmetics', changes)
+}
+
+export async function claimAchievementOnline(id?: string): Promise<Extract<AchievementClaimResult, { ok: true }>> {
+  let outcome: AchievementClaimResult | undefined
+  await protectedGameAction('/api/achievements/claim', id ? { id } : { all: true }, result => {
+    outcome = result as AchievementClaimResult
+  })
+  if (!outcome?.ok) throw new Error('服务器未返回成就领取结果')
+  return outcome
 }
 
 export async function chooseBoardAmbitionOnline(
@@ -1589,7 +1641,7 @@ async function onlineGameAction(endpoint: string, body: Record<string, unknown>)
   return submitGameAction(endpoint, body)
 }
 
-async function submitGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), timeoutMs?: number): Promise<GameState> {
+async function submitGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), timeoutMs?: number, receive?: (result: unknown) => void): Promise<GameState> {
   const epoch = sessionEpoch
   const result = await requestJson<{ revision: number; game?: GameState; patch?: Partial<GameState> }>(endpoint, {
     method: 'POST',
@@ -1618,6 +1670,7 @@ async function submitGameAction(endpoint: string, body: Record<string, unknown> 
     remoteGameHandler?.(nextGame)
     notify()
   }
+  receive?.(result)
   return nextGame
 }
 

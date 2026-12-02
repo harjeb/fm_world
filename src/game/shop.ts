@@ -1,3 +1,4 @@
+import { KIT_TEMPLATES, unlockKitTemplate } from './club-cosmetics.ts'
 import type { GameState, LegendBook, ShopState, TierId } from './types.ts'
 import {
   SHOP_BASE_AUX_CATALOG_IDS,
@@ -405,4 +406,42 @@ export function buyShopBook(game: GameState, skillId: string): ShopBuyResult {
   if (!addLegendBook(game, offer.id, 'gold')) return { ok: false, error: '本期技能书无法入库' }
   shop.points -= offer.price
   return { ok: true, book: { id: offer.id, tier: 'gold' }, price: offer.price, points: shop.points }
+}
+
+export const SHOP_TICKET_OFFERS = {
+  youth_refresh_ticket: { name: '青训招募刷新券', price: 150, cap: 4, field: 'youthRefreshTickets', description: '剩余签约名额时，刷新本期招募候选人，保留未签约的补偿候选。' },
+  minor_injury_heal_ticket: { name: '轻伤快速理疗券', price: 120, cap: 3, field: 'minorInjuryHealTickets', description: '赛前锁阵窗口外，可让一线队剩余伤停不超过 6 游戏日（通常为 12 小时）的球员立即复出。' },
+} as const
+
+export type ShopTicketId = keyof typeof SHOP_TICKET_OFFERS
+
+export function seasonItemPurchaseCount(game: Pick<GameState, 'season' | 'world' | 'shop'>, id: ShopTicketId): number {
+  return game.shop?.seasonItemPurchases?.[shopSeasonIndex(game)]?.[id] ?? 0
+}
+
+export type ShopItemPurchase =
+  | { ok: true; itemId: string; name: string; price: number; points: number }
+  | { ok: false; error: string }
+
+export function buyShopItem(game: GameState, itemId: string): ShopItemPurchase {
+  const ticket = Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId] : undefined
+  const template = Object.hasOwn(KIT_TEMPLATES, itemId) ? KIT_TEMPLATES[itemId as keyof typeof KIT_TEMPLATES] : undefined
+  const offer = ticket ?? template
+  if (!offer) return { ok: false, error: '商店没有这一兑换项' }
+  const purchased = ticket ? seasonItemPurchaseCount(game, itemId as ShopTicketId) : 0
+  if (ticket && purchased >= ticket.cap) return { ok: false, error: '本赛季兑换次数已用完' }
+  if (template && game.cosmetics?.unlockedKitTemplates?.includes(itemId)) return { ok: false, error: '已拥有该球衣模板' }
+  ensureShop(game)
+  const shop = game.shop!
+  if (shop.points < offer.price) return { ok: false, error: `商店点数不足：需要 ${offer.price} 点，当前 ${shop.points} 点` }
+  if (ticket) {
+    const ledger = shop.seasonItemPurchases ??= {}
+    const seasonPurchases = ledger[shopSeasonIndex(game)] ??= {}
+    seasonPurchases[itemId] = purchased + 1
+    game[ticket.field] = (game[ticket.field] ?? 0) + 1
+  } else {
+    unlockKitTemplate(game, itemId)
+  }
+  shop.points -= offer.price
+  return { ok: true, itemId, name: offer.name, price: offer.price, points: shop.points }
 }

@@ -15,6 +15,8 @@ import { packMatchTrace, traceRevOf } from './match-trace-store.ts'
 
 export type MatchBook = {
   injuries: Record<string, number>
+  /** Original injury expirations, used to discard stale copies after treatment. */
+  healedInjuries?: Record<string, number>
   suspensions: Record<string, Suspension>
   yellowCounts: Record<string, number>
   appearances: Record<string, number[]>

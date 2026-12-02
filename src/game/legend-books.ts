@@ -3,7 +3,7 @@ import { LEGEND_SKILL_DROPS } from './data/legend-skills.ts'
 import { SKILLS } from './data/skills.ts'
 import { isUnreleasedShopDebuff } from './data/shop-debuff-skills.ts'
 import { isExclusiveSkill } from './data/tsubasa-specials.ts'
-import { LEGEND_TEAMS } from './data/legend-teams.ts'
+import { isHighLegendTier, legendTierOf } from './data/legend-teams.ts'
 import { economyOf, MAX_FANS } from './economy.ts'
 
 const TIER_REWARD: Record<string, { fans: number; money: number }> = {
@@ -133,6 +133,8 @@ export type LegendReward = {
  * `firstWin` 必须在更新 PveLegendRecord.won 之前取。
  */
 export function awardLegendReward(game: GameState, legendId: string, result: 'win' | 'draw' | 'loss', firstWin: boolean): LegendReward {
+  const tier = legendTierOf(legendId)
+  if (isHighLegendTier(tier)) return {}
   ensureLegendBooks(game)
   const skillId = LEGEND_SKILL_DROPS[legendId]
   if (!skillId) return {}
@@ -155,8 +157,7 @@ export function awardLegendReward(game: GameState, legendId: string, result: 'wi
     reward.book = { id: skillId, tier: 'gold' }
   }
   if (firstWin && result === 'win') {
-    const def = LEGEND_TEAMS.find((team) => team.id === legendId)
-    const rewardDef = TIER_REWARD[def?.tier ?? 'B'] ?? TIER_REWARD.B
+    const rewardDef = TIER_REWARD[tier ?? 'B']
     const economy = economyOf(game)
     const beforeFans = economy.fans
     economy.fans = Math.min(MAX_FANS, beforeFans + rewardDef.fans)

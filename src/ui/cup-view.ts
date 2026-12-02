@@ -20,7 +20,7 @@ function review(fixture: CupFixture): string {
 }
 
 function teamLink(run: CupRun, id: string): string {
-  return id === 'player' ? `<b class="own-name">${esc(game.clubName)} ${tag('你', 'good')}</b>`
+  return id === 'player' ? `<b>${ownName(game.clubName)} ${tag('你', 'good')}</b>`
     : pveTeamButton(`cup:${run.cupId}:${id}`, nameOf(run, id))
 }
 

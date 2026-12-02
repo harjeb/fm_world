@@ -1,7 +1,7 @@
 import type { GameState } from './types.ts'
 import { DETAILED_POSITIONS, type DETAILED_POSITION_LABELS } from './detailed-positions.ts'
 import { seasonEndAt } from './calendar.ts'
-import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
+import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, refreshYouthIntake, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
 import { SQUAD_LIMIT } from './market.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
@@ -9,7 +9,7 @@ import { lineupLockState } from './season.ts'
 import { buyYouthGuidance, type YouthGuidanceId } from './youth-guidance.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 
-export type YouthAction = { action: 'plan' | 'recruit_position' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'rename' | 'buy_guidance'; playerId?: string; name?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId }
+export type YouthAction = { action: 'plan' | 'recruit_position' | 'refresh_intake' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'rename' | 'buy_guidance'; playerId?: string; name?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId; ticketOnly?: boolean }
 export type YouthOutcome = { ok: boolean; error?: string }
 const fail = (error: string): YouthOutcome => ({ ok: false, error })
 
@@ -25,10 +25,20 @@ function youthCustomName(raw: unknown): string | null {
 export function applyYouthAction(game: GameState, raw: unknown, now = Date.now(), locked = false): YouthOutcome {
   if (!raw || typeof raw !== 'object') return fail('青训操作无效')
   const body = raw as YouthAction
-  if (body.action === 'buy_guidance') return buyYouthGuidance(game, body.guidanceId, body.playerId, now)
-  if (!['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'rename'].includes(body.action)) return fail('不支持的青训操作')
+  if (body.action === 'buy_guidance') {
+    if (body.ticketOnly === true && (body.guidanceId !== 'elite' || (game.youthEliteGuidanceTickets ?? 0) <= 0)) return fail('没有免费青训特级指导券')
+    return buyYouthGuidance(game, body.guidanceId, body.playerId, now)
+  }
+  if (!['plan', 'recruit_position', 'refresh_intake', 'sign', 'call_up', 'return', 'promote', 'release', 'rename'].includes(body.action)) return fail('不支持的青训操作')
   settleYouth(game, now)
   const youth = game.youth!
+  if (body.action === 'refresh_intake') {
+    if ((game.youthRefreshTickets ?? 0) <= 0) return fail('没有青训招募刷新券')
+    if (youth.intake.signed.length >= YOUTH_INTAKE_KEEP) return fail('本期签约名额已用完')
+    refreshYouthIntake(game)
+    game.youthRefreshTickets!--
+    return { ok: true }
+  }
   if (body.action === 'recruit_position') {
     if (!body.position || !DETAILED_POSITIONS.includes(body.position)) return fail('目标位置无效')
     youth.recruitPosition = body.position

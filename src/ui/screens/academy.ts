@@ -7,7 +7,7 @@ import { isYouthTrainee } from '../../game/youth.ts'
 import { trainingBookLoadout } from '../training-books.ts'
 import { DETAILED_POSITIONS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
-import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
+import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
 import { youthBadge } from '../components.ts'
 import { esc, playerCA, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
@@ -90,7 +90,7 @@ function squadRow(player: Player): string {
     <td class="meter-cell">${meter(player.condition ?? 100)}</td>
     <td class="meter-cell">${meter(currentEnergy(player, serverNow()))}</td>
     <td class="num dim">${marketValueLabel(player)}</td>
-    <td>${statusTags(player)}</td>
+    <td>${statusTags(player)}${minorInjuryHealButton(player)}</td>
     <td><span class="tag-row">${traitLabel(player.traitId, true)}${skills}${more}</span></td>
   </tr>`
 }

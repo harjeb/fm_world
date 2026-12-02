@@ -238,7 +238,9 @@ function renderPlayerRatingsSummary(
         <span class="pr-mvp-badge">${icon('star', 14)}<span>本场最佳</span></span>
         ${matchRatingBadge(summary.mvp.rating, { mvp: true })}
         <b class="pr-mvp-name">${esc(summary.mvp.name)}</b>
-        <span class="tag">${esc(summary.mvp.side === 'home' ? record.homeName : record.awayName)}</span>
+        <span class="tag">${summary.mvp.side === 'home'
+          ? styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)
+          : styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}</span>
         <span class="pr-mvp-brief">${esc(summary.mvp.briefWithCards)}</span>
       </div>`
     : ''

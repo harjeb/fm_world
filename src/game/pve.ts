@@ -7,8 +7,26 @@ import { PEAK_SKILL_STAGES, peakSkillForStage } from './data/peak-skills.ts'
 import { ensureCupCeilingClaims } from './cup-rewards.ts'
 import { awardPeakMilestone, ensurePeakMilestones } from './peak-milestones.ts'
 import { awardPeakShopPoints, ensureShop } from './shop.ts'
+import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from './data/legend-teams.ts'
+import { unlockClubTitle, unlockNameStyle, type ClubNameStyleId } from './club-cosmetics.ts'
 
 const EMPTY_LEGEND: PveLegendRecord = { played: 0, won: 0, drawn: 0, lost: 0, goals: 0, conceded: 0 }
+
+const LEGEND_MASTERY_REWARDS = [
+  { teams: SS_LEGEND_TEAMS, title: 'legend_ss_clear', style: 'gold' },
+  { teams: SSS_LEGEND_TEAMS, title: 'legend_sss_clear', style: 'rainbow' },
+] satisfies { teams: readonly { id: string }[]; title: string; style: ClubNameStyleId }[]
+
+export function syncLegendMasteryRewards(game: GameState): boolean {
+  let changed = false
+  for (const { teams, title, style } of LEGEND_MASTERY_REWARDS) {
+    if (!teams.every(({ id }) => (game.pve?.legends?.[id]?.won ?? 0) > 0)) continue
+    const titleAdded = unlockClubTitle(game, title)
+    const styleAdded = unlockNameStyle(game, style)
+    changed = titleAdded || styleAdded || changed
+  }
+  return changed
+}
 
 /** 旧存档补 PvE 字段；返回是否有改动。 */
 export function ensurePve(game: GameState, worldTeams?: readonly AITeam[]): boolean {
@@ -72,12 +90,29 @@ export function ensurePve(game: GameState, worldTeams?: readonly AITeam[]): bool
   const shopChanged = ensureShop(game)
   const archiveChanged = archivePastCups(game)
   const fieldChanged = ensureCupSeason(game, worldTeams)
-  return booksChanged || cupsChanged || peakChanged || shopChanged || archiveChanged || fieldChanged || changed
+  const masteryChanged = syncLegendMasteryRewards(game)
+  return booksChanged || cupsChanged || peakChanged || shopChanged || archiveChanged || fieldChanged || masteryChanged || changed
 }
 
 export function legendRecordOf(game: GameState, legendId: string): PveLegendRecord {
   const row = game.pve?.legends?.[legendId]
   return row ? { ...row } : { ...EMPTY_LEGEND }
+}
+
+export function recordLegendResult(
+  previous: PveLegendRecord | undefined,
+  result: MatchRecord['result'],
+  goals: number,
+  conceded: number,
+): PveLegendRecord {
+  return {
+    played: (previous?.played ?? 0) + 1,
+    won: (previous?.won ?? 0) + Number(result === 'win'),
+    drawn: (previous?.drawn ?? 0) + Number(result === 'draw'),
+    lost: (previous?.lost ?? 0) + Number(result === 'loss'),
+    goals: (previous?.goals ?? 0) + goals,
+    conceded: (previous?.conceded ?? 0) + conceded,
+  }
 }
 
 /** 一场 PvE 比赛结束后更新模式进度。联赛不调用。 */
@@ -92,16 +127,11 @@ export function applyPveResult(game: GameState, record: MatchRecord, context: Ma
   if (context.mode === 'legend') {
     // 引擎里的球队 id 是 legend-<defId>；存档按数据文件的 defId 记战绩。
     const key = context.opponentId.startsWith('legend-') ? context.opponentId.slice('legend-'.length) : context.opponentId
-    const row = pve.legends[key] ?? { ...EMPTY_LEGEND }
-    const firstWin = row.won === 0
-    row.played += 1
-    if (record.result === 'win') row.won += 1
-    else if (record.result === 'draw') row.drawn += 1
-    else row.lost += 1
-    row.goals += goals
-    row.conceded += conceded
-    pve.legends[key] = row
+    const previous = pve.legends[key]
+    const firstWin = (previous?.won ?? 0) === 0
+    pve.legends[key] = recordLegendResult(previous, record.result, goals, conceded)
     awardLegendReward(game, key, record.result, firstWin)
+    if (firstWin && record.result === 'win') syncLegendMasteryRewards(game)
     return
   }
 

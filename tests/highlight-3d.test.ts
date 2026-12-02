@@ -273,6 +273,21 @@ describe('3D Highlight Theater Synthesizer & Frame Sampler', () => {
     expect(buildHighlight3DClipsFromSharedMatch(match, colors)[0].striker.number).toBe(0)
   })
 
+  it('preserves the appearance of both clubs in record and chat highlights', () => {
+    const record = makeMockRecord()
+    const homeCosmetics = { equippedKitTemplate: 'kit_night_aurora', equippedKitPattern: 'feat_peak_80' }
+    const awayCosmetics = { equippedKitTemplate: 'kit_retro_collar', equippedKitPattern: 'feat_season_champion' }
+    const kits = { home: '#358aad', away: '#b33d60', homeCosmetics, awayCosmetics }
+    const [replay] = buildHighlight3DClipsFromRecord(record, kits)
+    expect(replay.attackTeam).toMatchObject(replay.side === 'home' ? homeCosmetics : awayCosmetics)
+    expect(replay.defendTeam).toMatchObject(replay.side === 'home' ? awayCosmetics : homeCosmetics)
+
+    const match = buildChatSharedMatch(record, { homeColor: kits.home, awayColor: kits.away, homeCosmetics, awayCosmetics })
+    const [shared] = buildHighlight3DClipsFromSharedMatch(match, kits)
+    expect(shared.attackTeam).toMatchObject(shared.side === 'home' ? homeCosmetics : awayCosmetics)
+    expect(shared.defendTeam).toMatchObject(shared.side === 'home' ? awayCosmetics : homeCosmetics)
+  })
+
   it('synthesizes 3D clips from both geometry-rich and legacy ChatSharedMatch payloads', () => {
     const rec = makeMockRecord()
     const shared = buildChatSharedMatch(rec, { homeColor: '#2474ff', awayColor: '#e63946' })

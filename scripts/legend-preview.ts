@@ -80,7 +80,7 @@ if (errors.length) {
   console.log('校验通过：每队 16 人、首发位置匹配、原始名单主属性目标 80–100、首发 CA 落在档位区间。')
 }
 
-for (const tier of ['S+', 'S', 'A', 'B'] as const) {
+for (const tier of ['SSS', 'SS', 'S+', 'S', 'A', 'B'] as const) {
   const defs = LEGEND_TEAMS.filter((team) => team.tier === tier)
   const rows = defs.map((def) => startingCa(legendTeamById(def.id)!))
   const [minCa, maxCa] = LEGEND_TIER_CA[tier]

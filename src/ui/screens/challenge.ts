@@ -2,7 +2,7 @@ import type { AITeam, MatchRecord } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
 import { mainAttrsFor } from '../../game/rating.ts'
 import { attrLabel } from '../../game/data/attributes.ts'
-import { LEGEND_TEAMS } from '../../game/data/legend-teams.ts'
+import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS, isHighLegendTier } from '../../game/data/legend-teams.ts'
 import { legendTeamById } from '../../game/legend.ts'
 import { PEAK_STAGE_COUNT, peakStageDef, buildPeakTeam } from '../../game/peak.ts'
 import { nationalTeamIndexForStage } from '../../game/data/peak-config.ts'
@@ -21,7 +21,7 @@ import { legendBookLabel } from '../../game/legend-books.ts'
 import { cupTeam } from '../../game/cup-run.ts'
 import { clubRatings, lineupRating } from '../../game/club-rating.ts'
 import { pveContentReady } from '../../game/pve-content.ts'
-import { assetUrl, bookArt, bookTitle, breakthroughCardArt, caHeat, clubName, icon, ownName, pageHead, panel, recordResult, resultPill, tag, tile } from '../components.ts'
+import { assetUrl, bookArt, bookTitle, breakthroughCardArt, caHeat, clubName, icon, styledClubName, pageHead, panel, recordResult, resultPill, tag, tile } from '../components.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { aiTeamTacticLabel, countdownText, esc, playerCA } from '../format.ts'
 import { divisionRatings } from '../club-view.ts'
@@ -34,11 +34,12 @@ import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { DEFAULT_FORMATION, FORMATIONS } from '../../game/data/formations.ts'
 import { coreNames, pveRoster, pveTeamButton } from '../pve-details.ts'
 import { renderCup } from '../cup-view.ts'
+import { legendCoachCommandBadge } from '../legend-coach.ts'
 
 const MODE_LABEL = { friendly: '友谊赛', legend: '传奇挑战', cup: '杯赛挑战', peak: '巅峰之路' }
 const MODE_SUB = {
   friendly: '不计联赛积分，平局直接进入点球大战。',
-  legend: '50 支历史俱乐部队；胜/平掉技能书，首胜发球迷/资金。悬停书名（触屏点击）查看效果。每日限挑战 20 次（北京时间 00:00 重置）。',
+  legend: '经典档位胜平可得技能书，首胜发球迷和资金。SS / SSS 全通解锁荣誉外观。',
   cup: '两个 16 队杯和一个 32 队杯。世界球队 + 随机队，小组循环后淘汰赛；决赛单场。',
   peak: '100 关，对手 RANK 3850→14300。前 80 关生成/特别，最后 20 关世界杯国家队，所有玩家对手相同。',
 }
@@ -50,7 +51,7 @@ const MODE_BANNER = {
 } as const
 
 function recordsPanel(records: MatchRecord[], title = '挑战记录'): string {
-  return panel(`${title} <small>${records.length}</small>`, records.length ? `<div class="rows">${records.slice(0, 30).map((record) => `<button class="row-btn result-row" data-action="open-review" data-record="${esc(record.id)}">${resultPill(recordResult(record.result))}<span class="result-teams">${ownName(record.homeName, record.homeId === PLAYER_TEAM_ID)} <b>${record.score.home}:${record.score.away}</b> ${ownName(record.awayName, record.awayId === PLAYER_TEAM_ID)}${record.shootout ? ` <small>点球 ${record.shootout.home}:${record.shootout.away}</small>` : ''}</span>${icon('right', 12)}</button>`).join('')}</div>` : '<p class="muted pad">还没有挑战记录。</p>', { flush: true })
+  return panel(`${title} <small>${records.length}</small>`, records.length ? `<div class="rows">${records.slice(0, 30).map((record) => `<button class="row-btn result-row" data-action="open-review" data-record="${esc(record.id)}">${resultPill(recordResult(record.result))}<span class="result-teams">${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)} <b>${record.score.home}:${record.score.away}</b> ${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}${record.shootout ? ` <small>点球 ${record.shootout.home}:${record.shootout.away}</small>` : ''}</span>${icon('right', 12)}</button>`).join('')}</div>` : '<p class="muted pad">还没有挑战记录。</p>', { flush: true })
 }
 
 function renderFriendly(): string {
@@ -121,7 +122,7 @@ function legendBooksPanel(): string {
 function renderLegend(): string {
   const now = isOnlineMode() ? serverNow() : Date.now()
   const quota = legendDailyStatus(game, now)
-  const beaten = Object.values(game.pve?.legends ?? {}).filter((row) => row.won > 0).length
+  const progress = (defs: typeof LEGEND_TEAMS) => `${defs.filter(({ id }) => (game.pve?.legends?.[id]?.won ?? 0) > 0).length} / ${defs.length}`
   const eras = [...new Set(LEGEND_TEAMS.map((def) => `${Math.floor(Number(def.season.slice(0, 4)) / 10) * 10}`))].sort()
   const countries = [...new Set(LEGEND_TEAMS.map((def) => def.country).filter((country): country is string => !!country))].sort()
   const search = ui.legendSearch.trim().toLocaleLowerCase()
@@ -130,13 +131,20 @@ function renderLegend(): string {
     (ui.legendEra === 'ALL' || def.season.startsWith(ui.legendEra.slice(0, 3))) &&
     (!search || [def.club, def.clubEn, def.season, def.coach, ...def.players.flatMap((p) => [p[0], p[1], p[2]])].join(' ').toLocaleLowerCase().includes(search)))
   const startDisabled = !!game.activeMatch || !!ui.completing || quota.remaining <= 0
-  return `<div class="kpi-row">${tile('已击败', `${beaten} / ${LEGEND_TEAMS.length}`)}${tile('今日剩余', `${quota.remaining} / ${LEGEND_DAILY_LIMIT}`)}${tile('技能书库存', `${game.legendBooks?.length ?? 0} 本`)}</div>
+  return `<div class="kpi-row">${tile('经典档通关', progress(CLASSIC_LEGEND_TEAMS))}${tile('SS 通关', progress(SS_LEGEND_TEAMS))}${tile('SSS 通关', progress(SSS_LEGEND_TEAMS))}${tile('今日剩余', `${quota.remaining} / ${LEGEND_DAILY_LIMIT}`)}</div>
+    <div class="banner info legend-honor">
+      <b>SS / SSS 荣誉外观</b>
+      <span>SS / SSS 不掉落技能书。SS 全通解锁专属头衔和 <strong class="club-name-gold">金色流光队名</strong>。SSS 全通解锁专属头衔和 <strong class="club-name-rainbow">彩色流光队名</strong>。</span>
+      <button class="btn small" data-action="go-club" data-tab="appearance">俱乐部外观 ${icon('right', 12)}</button>
+    </div>
     <p class="hint pad" data-legend-reset-at="${quota.resetAt}">每个现实日（北京时间 00:00 重置）最多挑战 ${LEGEND_DAILY_LIMIT} 次；开赛即消耗，胜负平及重打均计入。下次重置：<span class="countdown" data-countdown-end="${quota.resetAt}">${esc(countdownText(quota.resetAt - now))}</span>。</p>
-    <div class="toolbar"><select id="legend-country" aria-label="俱乐部国家"><option value="ALL">全部国家</option>${countries.map((country) => `<option ${country === ui.legendCountry ? 'selected' : ''} value="${country}">${country}</option>`).join('')}</select><input id="legend-search" type="search" aria-label="搜索传奇队" placeholder="球队、球员、国家或年份" value="${esc(ui.legendSearch)}"><select id="legend-era" aria-label="传奇队年代"><option value="ALL">全部年代</option>${eras.map((era) => `<option value="${era}" ${ui.legendEra === era ? 'selected' : ''}>${era} 年代</option>`).join('')}</select><div class="seg">${(['ALL', 'S+', 'S', 'A', 'B'] as const).map((tier) => `<button data-legend-tier="${tier}" class="${ui.legendTier === tier ? 'active' : ''}">${tier === 'ALL' ? '全部' : tier}</button>`).join('')}</div></div>
+    <div class="toolbar"><select id="legend-country" aria-label="俱乐部国家"><option value="ALL">全部国家</option>${countries.map((country) => `<option ${country === ui.legendCountry ? 'selected' : ''} value="${country}">${country}</option>`).join('')}</select><input id="legend-search" type="search" aria-label="搜索传奇队" placeholder="球队、球员、国家或年份" value="${esc(ui.legendSearch)}"><select id="legend-era" aria-label="传奇队年代"><option value="ALL">全部年代</option>${eras.map((era) => `<option value="${era}" ${ui.legendEra === era ? 'selected' : ''}>${era} 年代</option>`).join('')}</select><div class="seg">${(['ALL', 'SSS', 'SS', 'S+', 'S', 'A', 'B'] as const).map((tier) => `<button data-legend-tier="${tier}" class="${ui.legendTier === tier ? 'active' : ''}" aria-pressed="${ui.legendTier === tier}">${tier === 'ALL' ? '全部' : tier}</button>`).join('')}</div></div>
     ${panel(`传奇球队 <small>${teams.length}</small>`, teams.length ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球队</th><th>赛季</th><th>教练</th><th class="num" title="首发 CA 之和">RANK</th><th>核心球员</th><th>掉落技能书</th><th>战绩</th><th></th></tr></thead><tbody>${teams.map((def) => {
       const team = legendTeamById(def.id)!, record = legendRecordOf(game, def.id)
       const drop = legendSkillForTeam(def.id)
-      const rewardBook = drop ? `<span class="reward-book-tip" ${tipAttrs(`${drop.name} · 掉落技能书`, [
+      const highTier = isHighLegendTier(def.tier)
+      const coach = legendCoachCommandBadge(def.legendCoachClubId)
+      const rewardBook = highTier ? tag(`纯荣誉 · ${def.tier} 全通奖励`, def.tier === 'SSS' ? 'skill-rainbow' : 'gold') : drop ? `<span class="reward-book-tip" ${tipAttrs(`${drop.name} · 掉落技能书`, [
         drop.desc,
         `触发条件：${drop.condition}`,
         `平局 · 金色：${skillEffectText(drop.id, 'gold')}`,
@@ -144,7 +152,7 @@ function renderLegend(): string {
       ].join('\n'))}>${tag(esc(drop.name), 'skill-rainbow')}</span> ${tag(skillCategory(drop.id) === 'auxiliary' ? '辅助' : '主技能')}` : '—'
       const statusClass = record.won > 0 ? 'legend-row-won' : record.drawn > 0 ? 'legend-row-drawn' : ''
       const statusTag = record.won > 0 ? tag('已击败', 'good') : record.drawn > 0 ? tag('已打平', 'gold') : ''
-      return `<tr${statusClass ? ` class="${statusClass}"` : ''}><td>${tag(def.tier, def.tier === 'S+' ? 'gold' : '')} ${pveTeamButton(`legend:${def.id}`, def.club)}<details><summary>历史注解</summary>${esc(def.note)}</details></td><td>${def.season}</td><td>${esc(def.coach)}</td><td class="num strong">${Math.round(lineupRating(team.players, team.lineup))}</td><td>${esc(coreNames(team))}</td><td>${rewardBook}</td><td>${statusTag ? `${statusTag} ` : ''}${record.played ? `${record.won}胜 ${record.drawn}平 ${record.lost}负 · ${record.goals}:${record.conceded}` : '尚未挑战'}</td><td><button class="btn small" data-action="start-legend-challenge" data-team="${def.id}" ${startDisabled ? 'disabled' : ''}>${quota.remaining <= 0 ? '次数已用完' : '开战'}</button></td></tr>`
+      return `<tr${statusClass ? ` class="${statusClass}"` : ''}><td>${highTier ? '' : `${tag(def.tier, def.tier === 'S+' ? 'gold' : '')} `}${pveTeamButton(`legend:${def.id}`, def.club)}<details><summary>历史注解</summary>${esc(def.note)}</details></td><td>${def.season}</td><td>${esc(def.coach)}${coach ? `<div class="legend-coach-command">${coach}</div>` : ''}</td><td class="num strong">${Math.round(lineupRating(team.players, team.lineup))}</td><td>${esc(coreNames(team))}</td><td>${rewardBook}</td><td>${statusTag ? `${statusTag} ` : ''}${record.played ? `${record.won}胜 ${record.drawn}平 ${record.lost}负 · ${record.goals}:${record.conceded}` : '尚未挑战'}</td><td><button class="btn small" data-action="start-legend-challenge" data-team="${def.id}" ${startDisabled ? 'disabled' : ''}>${quota.remaining <= 0 ? '次数已用完' : '开战'}</button></td></tr>`
     }).join('')}</tbody></table></div>` : '<p class="muted pad">没有符合条件的球队，请修改筛选。</p>', { flush: true })}
     ${legendBooksPanel()}
     ${recordsPanel(game.challengeHistory.filter((record) => record.mode === 'legend'), '传奇战报')}`
