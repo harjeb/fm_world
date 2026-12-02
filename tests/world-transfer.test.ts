@@ -3,7 +3,6 @@ import { createWorldGame, worldTransferTeams, cachedOwnerlessTeams } from '../sr
 import { signWorldClubPlayer } from '../src/game/market.ts'
 import { negotiationDemands } from '../src/game/negotiation.ts'
 import { economyOf } from '../src/game/economy.ts'
-import { createAIClub } from '../src/game/ai-club.ts'
 import type { GameState } from '../src/game/types.ts'
 
 describe('单机世界转会', () => {
@@ -43,9 +42,8 @@ describe('单机世界转会', () => {
     const player = remote.players.find(p => !p.starKey)!
     const demands = negotiationDemands(game, player)
     const answers = { goal: demands.goal, role: demands.role }
-    const sellerState = createAIClub(game.world!.clubs.find(club => club.id === remote.id)!, 4)
+    const sellerState = game.aiClubs![remote.id]
     sellerState.signings = [structuredClone(player)]
-    game.aiClubs = { ...game.aiClubs, [remote.id]: sellerState }
     const sellerBalance = sellerState.economy.balance
     expect(signWorldClubPlayer(game, remote.id, player.id, 1, answers).ok).toBe(false)
     expect(game.world!.transferTeams).toBeUndefined()

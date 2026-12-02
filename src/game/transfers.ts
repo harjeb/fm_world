@@ -17,7 +17,7 @@ import { AI_SQUAD_LIMIT, aiBidFor, aiTransferCashBudget, recordAISigning, regist
 import { untrainedPlayer } from './cards.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
-import { sellerSquadError, transferWindowOpen } from './market.ts'
+import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
@@ -295,7 +295,8 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       && !notForSale.has(player.id)
       && !isPlayerInOfferCooldown(game, player.id, now)
       && !(player.unhappy && player.unhappy.until > now))
-    .map(player => ({ player, terms: humanSaleTerms(game, player), value: basePlayerMarketValue(player), ca: caOfPlayer(player) }))
+    .map(player => ({ player, terms: humanSaleTerms(game, player), value: bestMarketValue(game, player), ca: caOfPlayer(player) }))
+    .filter(target => target.value > 0)
   if (targets.length === 0) return null
 
   // 按固定种子打乱买家顺序，防止每次都被排名最前的同一批 AI 占满本轮名额。

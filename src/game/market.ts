@@ -2,6 +2,7 @@ import { type AITeam, type GameState, type Player } from './types.ts'
 import { economyOf } from './economy.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
+import { marketValuation, type MarketValueGame } from './market-valuation.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
 import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { aiUntouchableIds, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
@@ -25,14 +26,9 @@ export type MarketOutcome = { ok: boolean; error?: string }
 /** 从 AI 球队买人的默认溢价倍数（谈判的底价就是它）。 */
 export const CLUB_BUYOUT_RATIO = 1.5
 
-/**
- * 这名球员的市场估值：只看他的**原始属性**，培养出来的球员卡不影响身价。
- * 身价曲线是按原始球员（CA 约 205–300）定的，而练一轮的卡能到 CA 300–460，会直接顶满封顶价；
- * 更要命的是卖人时卡会全部销毁、人回到原始属性，如果按卡定价，就能“练一轮 → 按卡高价卖 → 按原始属性低价买回”无限印钞。
- * 挂牌、买回、竞拍底价都用这一个数。
- */
-export function bestMarketValue(_game: Pick<GameState, 'cards'>, player: Player): number {
-  return basePlayerMarketValue(player)
+/** 本队球员的身价含正式赛表现；外队球员和系统交易仍以原始属性为底价。 */
+export function bestMarketValue(game: MarketValueGame, player: Player): number {
+  return marketValuation(game, player).value
 }
 
 /** 买进来的球员以原始属性、不带卡入队：AI 球队装备的卡、别人留下的成品都不跟着人走。 */
@@ -54,8 +50,8 @@ export const NPC_BID_RATIO = 0.9
 export const MAX_LISTING_RATIO = 1
 
 /** 建议挂牌价：按这个价挂等于买家一口价，必定成交。 */
-export function suggestedPrice(game: Pick<GameState, 'cards'>, player: Player): number {
-  return Math.max(1, Math.round(bestMarketValue(game, player) * NPC_BID_RATIO))
+export function suggestedPrice(_game: Pick<GameState, 'cards'>, player: Player): number {
+  return Math.max(1, Math.round(basePlayerMarketValue(player) * NPC_BID_RATIO))
 }
 
 /**
@@ -121,8 +117,8 @@ function uniquePlayers(game: GameState, market: Market | undefined): boolean {
 }
 
 /** 自由球员的底价就是估值。 */
-export function freeAgentAsking(game: Pick<GameState, 'cards'>, player: Player): number {
-  return bestMarketValue(game, player)
+export function freeAgentAsking(_game: Pick<GameState, 'cards'>, player: Player): number {
+  return basePlayerMarketValue(player)
 }
 
 function isDepthShortage(
@@ -152,7 +148,7 @@ export function clubSaleTerms(
     player,
     lineup: team.lineup,
     minutes: game.appearances?.[player.id],
-    value: bestMarketValue(game, player),
+    value: basePlayerMarketValue(player),
     depthShortage: untouchable ? false : isDepthShortage(team, player, depth),
     untouchable,
   })
@@ -163,7 +159,7 @@ export function clubSaleTerms(
  * 只给内部的直接买断 buyFromClub 用。
  */
 export function clubAsking(game: Pick<GameState, 'appearances' | 'cards'>, player: Player, team?: Pick<AITeam, 'lineup'> & { players?: Player[] }): number {
-  if (!team) return Math.round(bestMarketValue(game, player) * CLUB_BUYOUT_RATIO)
+  if (!team) return Math.round(basePlayerMarketValue(player) * CLUB_BUYOUT_RATIO)
   return clubSaleTerms(game, team, player).asking ?? 0
 }
 
@@ -208,7 +204,7 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
   const terms = clubSaleTerms(game, team, player, depth)
   const blocked = sellerSquadError(team, player, depth)
   const clubChance = blocked ? 0 : releaseChance(terms, offer)
-  const value = bestMarketValue(game, player)
+  const value = basePlayerMarketValue(player)
   const demands = negotiationDemands({ seed: game.seed, world: game.world, season: game.season }, player)
   const playerTerms = negotiationTerms({ demands, value, asking: terms.asking ?? Math.max(1, value), offer, answers, clubTier: game.season?.tier ?? 'division2', clubId: 'player' })
   const playerChance = terms.asking === null ? 0 : playerTerms.chance
@@ -269,7 +265,7 @@ function negotiate(
   asking: number,
   demandSeed: number,
 ): NegotiationOutcome {
-  const value = bestMarketValue(game, player)
+  const value = basePlayerMarketValue(player)
   if (!positive(asking) || !positive(value)) return fail('球员数据无效')
   if (!Number.isSafeInteger(offer) || offer <= 0) return fail('报价必须是正整数')
   const economy = economyOf(game)
@@ -398,7 +394,7 @@ export function buyFreeAgent(game: GameState, playerId: string): MarketOutcome {
   if (!validMarket(market) || !uniquePlayers(game, market)) return fail('市场数据无效或球员重复')
   const player = game.freeStars.find(p => p.id === playerId)
   if (!player) return fail('球员不存在')
-  const price = bestMarketValue(game, player)
+  const price = basePlayerMarketValue(player)
   if (!positive(price)) return fail('无效的价格')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   if (!isLocalFreeAgentAvailable(game, player, Date.now())) return fail(`${player.name} 现在不在市场，过些天再来看看`)
@@ -427,10 +423,11 @@ export function listPlayer(game: GameState, playerId: string, price: number): Ma
   if (!player) return fail('球员不存在')
   if (youthTransferBlocked(player)) return fail('在营青年或提拔未满一周的青训球员不能挂牌')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
-  const value = bestMarketValue(game, player)
+  // 系统挂牌价不拿表现溢价换现金，避免买回同一球员后重复兑现同一段战绩。
+  const value = basePlayerMarketValue(player)
   if (!positive(value)) return fail('球员数据无效')
   if (price > value * MAX_LISTING_RATIO) {
-    return fail(`要价不能高于估值 ${value.toLocaleString()}：买家只按估值折价收购，倒卖不会赚钱`)
+    return fail(`要价不能高于估值底价 ${value.toLocaleString()}：系统按原始 CA 折价收购`)
   }
   const round = game.season?.round ?? 1
   if (!positive(round)) return fail('赛季轮次无效')
@@ -475,7 +472,7 @@ export function settleMarket(game: GameState, round: number): number {
     if ((listing.listedRound ?? 1) > round) continue
     if (isTsubasaPlayer(listing.player)) continue
     if (deals >= NPC_MAX_DEALS) break
-    const value = bestMarketValue(game, listing.player)
+    const value = basePlayerMarketValue(listing.player)
     const chance = saleChance(listing.price, value)
     if (chance <= 0) continue
     // 预算按轮共享；第一笔不受预算限制，免得贵球员永远卖不掉。
