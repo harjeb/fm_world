@@ -6,6 +6,8 @@ import { autoPresetLabel, autoTrainingConfig, autoTrainingPresetsFor, autoTraini
 import { displayCA, initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { caCeilingOf } from '../../game/ca.ts'
 import { clubCeilingBonus, effectiveClubCeilings, effectiveTrainingCeilings } from '../../game/cup-rewards.ts'
+import { legendCoachCeilingBonus, legendCoachClubId } from '../../game/legend-coaches.ts'
+import { legendCoachPanel } from '../legend-coach.ts'
 import { branchProbability, eventChance, eventGrowthScale, failureChance, planTraining, REST_PARTNER_RECOVERY, trainingActionsForSeason, trainingActionsTotal, trainingDaysForSeason, trainingMaxBooks, trainingQualityChances, TRAINING_ACTION_INFO, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, weekOfAction, type TrainingRequest } from '../../game/training.ts'
 import { isOverseasCampAction, OVERSEAS_CAMP_MIN_ACTIONS, OVERSEAS_CAMP_MULTIPLIER, partnerAssignment, trainingDate, trainingOptions, type TrainingActivityId } from '../../game/training-calendar.ts'
 import { baseBuild, playerCards, untrainedPlayer } from '../../game/cards.ts'
@@ -506,6 +508,7 @@ export function renderBatchStartConfirm(): string {
 
 export function renderTraining(): string {
   const selected = ui.trainingPlayerId ? game.roster.find((player) => player.id === ui.trainingPlayerId) : null
+  const session = selected ? game.training[selected.id] : undefined
   return `
     ${pageHead({
       kicker: '培养',
@@ -517,6 +520,7 @@ export function renderTraining(): string {
     })}
     ${renderBatchProgressBar()}
     ${sessionStrip()}
+    ${legendCoachPanel(session ? session.legendCoachClubId : legendCoachClubId(game), true)}
     ${selected ? renderTrainingPlayer(selected) : batchSetupPanel()}
   `
 }
@@ -763,7 +767,7 @@ function renderTrainingStart(player: Player): string {
   const pendingConfirm = ui.trainingStartPendingPlayerId === player.id
   const base = { ...baseBuild(player) }
   const gk = player.positions.GK > 0
-  const ceilingCa = caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game)), gk)
+  const ceilingCa = caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))), gk)
   const seasonIndex = trainingSeasonIndex(game)
   const days = trainingDaysForSeason(seasonIndex)
   const slots = trainingActionsForSeason(seasonIndex)
@@ -848,7 +852,7 @@ function trainingHeader(current: Player, session: TrainingSession, cand: Player)
       </div>
       ${autoControls(current)}
     </div>
-    <p class="hint">本轮培养点投入 ${esc(String(session.qualityBonusPoints ?? 0))} · 当前品质概率：失败 ${pct(quality.failure, 2)} / 一般 ${pct(quality.plain, 2)} / 成功 ${pct(quality.success, 2)} / 大成功 ${pct(quality.great, 2)} / 完美 ${pct(quality.perfect, 2)}</p>
+    <p class="hint">本轮培养点投入 ${esc(String(session.qualityBonusPoints ?? 0))} · ${session.legendCoachClubId ? '通用' : '当前'}品质概率：失败 ${pct(quality.failure, 2)} / 一般 ${pct(quality.plain, 2)} / 成功 ${pct(quality.success, 2)} / 大成功 ${pct(quality.great, 2)} / 完美 ${pct(quality.perfect, 2)}</p>
     <div class="train-stats">
       <div class="stat-box"><span>当前 CA</span><b>${playerCA(current).toFixed(1)}</b></div>
       <div class="stat-box"><span>培养中 CA</span><b>${playerCA(cand).toFixed(1)}</b><small class="${playerCA(cand) >= playerCA(current) ? 'up' : 'down'}">${caDelta(current, cand)} · 上限 ${Math.round(caCeilingOf(effectiveTrainingCeilings(session), current.positions.GK > 0))}</small></div>

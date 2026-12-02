@@ -114,6 +114,7 @@ describe('赛季杯赛任务调度', () => {
     for (const cup of cups) {
       const champion = aiClubs[cup.championId!]
       expect(champion.cupCeilingClaims?.[cup.id]).toBe(true)
+      expect(champion.achievements?.claimed.trophy_1).toBeDefined()
       expect(champion.seasonCupGoldClaims?.[`champion:1:${cup.id}`]).toBe(SEASON_CUP_REWARDS[cup.id].champion)
       for (const round of cup.rounds) for (const fixture of round.fixtures) for (const club of [fixture.homeId, fixture.awayId]) {
         const expected = paysSeasonCupAppearanceGold(fixture) ? SEASON_CUP_REWARDS[cup.id].appearance : undefined

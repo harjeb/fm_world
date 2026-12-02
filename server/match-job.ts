@@ -63,6 +63,8 @@ export type MatchJob = {
   lockedAt: number
   seed: number
   gameDayMs: number
+  /** 没标记的旧任务重算时不引入新教练加成。 */
+  legendCoachVersion?: 1
   home: LockedTeam
   away: LockedTeam
   /** 10 分钟联机直播期间由双方教练发起的带时间戳喊话列表，重算后同步回赛果与赛后 2D 回放。 */
@@ -116,6 +118,7 @@ export function computeMatchJobWithTrace(
       injured,
       aiCoach: !!(locked.ai || locked.aiTakeover),
       preserveLineupTactics: !!locked.aiTakeover,
+      legendCoaches: job.legendCoachVersion === 1,
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
     if (locked.autoSubs) team.autoSubs = structuredClone(locked.autoSubs)

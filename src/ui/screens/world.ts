@@ -320,6 +320,6 @@ export function renderWorld(): string {
           : '',
       })}
       ${clubRosterPanel(selectedClub, ui.worldPlayerId)}
-    </div>` : '<p class="hint">点击积分榜或比赛记录中的任意球队，即可查看该队本赛季排名变化折线图、球员名单与属性。</p>'}
+    </div>` : '<p class="hint">点击积分榜或比赛记录中的任意球队，即可查看该队的排名走势、球员名单与传奇教练（如有）。</p>'}
   `
 }

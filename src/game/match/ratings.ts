@@ -146,11 +146,13 @@ export class MatchRatings {
       }
     }
     const shout = player.shoutState
-    if (shout && shout.delta !== 0 && this.stateOf().clock >= shout.appliedAt && this.stateOf().clock < shout.expiresAt) {
-      if (shout.attrs.includes(key)) {
-        value += shout.delta
-      } else if (key === 'composure' || key === 'decisions' || key === 'teamwork') {
-        value += shout.delta * 0.55
+    if (shout && shout.delta !== 0) {
+      const clock = this.stateOf().clock
+      if (clock >= shout.appliedAt && clock < shout.expiresAt) {
+        const original = shout.attrs.includes(key) ? shout.delta
+          : key === 'composure' || key === 'decisions' || key === 'teamwork' ? shout.delta * 0.55 : 0
+        const boost = shout.coachDeltas?.[key]
+        value += boost && clock < boost.expiresAt ? boost.value : boost?.fallback ?? original
       }
     }
     if (player.routeId) {

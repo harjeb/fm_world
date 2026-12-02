@@ -379,9 +379,8 @@ function rememberedExtras(roster: Player[]): LineupLike | undefined {
 /* ---------- 自由摆位 ---------- */
 
 /**
- * 建队时要用的自定义位置。按球员对象记（WeakMap），所以电脑球队永远拿不到玩家的摆位，
- * 也不需要给 MatchTeamInput 加字段（那会动到别人正在改的 match/types.ts 和 setup.ts）。
- * 写入点是 validateLineup：比赛建队前 teamInputFromLineup 一定会先校验阵容。
+ * 建队时要用的自定义位置按球员对象记；行动偏好优先走 MatchTeamInput，
+ * 这里保留给只传球员对象的旧调用。写入点是 validateLineup。
  */
 const customSpotByPlayer = new WeakMap<Player, { x: number; y: number }>()
 const customPitchPosByPlayer = new WeakMap<Player, PitchPosition>()
@@ -1137,7 +1136,13 @@ export type RefreshableAITeam = {
 }
 
 export function refreshAILineup(team: RefreshableAITeam): boolean {
-  const next = autoFillLineup(team.players, team.lineup?.formationId ?? team.formationId, team.tactics, team.lineup)
+  // AI 偏好随阵容和联赛级别重新生成，不沿用上次生成的配置。
+  const previous = team.lineup ? { ...team.lineup } : undefined
+  if (previous) {
+    delete previous.slotPreferences
+    delete previous.autoShout
+  }
+  const next = autoFillLineup(team.players, team.lineup?.formationId ?? team.formationId, team.tactics, previous)
   applyAITacticsToLineup(next, {
     players: team.players,
     clubStyle: team.style,

@@ -810,15 +810,16 @@ describe('AI 培养卡技能保存、装备与队友传承', () => {
       expect(grantAISeasonShopBooks(item.state, item.club, seed, 1)).toBe(0)
     }
 
-    // 第 2、3 赛季滚动后继续从对应赛季商店货架累进发放，不重复
+    // 换季继续从当季货架发金书；冠联另有少量高阶书，不重复
     world.seasonIndex = 2
     expect(grantAllAISeasonShopBooks(world, book, seed)).toBeGreaterThan(0)
     expect(d2.state.books).toHaveLength(AI_SEASON_SHOP_BOOKS.division2 * 2)
     expect(d1.state.books).toHaveLength(AI_SEASON_SHOP_BOOKS.division1 * 2)
-    expect(ch.state.books).toHaveLength(AI_SEASON_SHOP_BOOKS.champions * 2)
+    expect(ch.state.books).toHaveLength(AI_SEASON_SHOP_BOOKS.champions * 2 + 1)
     world.seasonIndex = 3
     grantAllAISeasonShopBooks(world, book, seed)
-    expect(ch.state.books).toHaveLength(AI_SEASON_SHOP_BOOKS.champions * 3)
+    expect(ch.state.books?.filter((book) => !book.id.startsWith('lg_'))).toHaveLength(AI_SEASON_SHOP_BOOKS.champions * 3)
+    expect(ch.state.books?.filter((book) => book.tier === 'rainbow')).toHaveLength(1)
     const uniqueChKeys = new Set((ch.state.books ?? []).map((b) => `${b.id}:${b.tier}`))
     expect(uniqueChKeys.size).toBe(ch.state.books!.length)
 

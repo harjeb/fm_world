@@ -15,6 +15,9 @@ import { game, ui } from './state.ts'
 import { renderScoutControls } from './screens/scouting.ts'
 import { youthBadge } from './components.ts'
 import { ageProfileOf } from '../game/age-profile.ts'
+import { unlockedAIAchievementTitles } from '../game/achievements.ts'
+import { legendCoachClubId } from '../game/legend-coaches.ts'
+import { legendCoachPanel } from './legend-coach.ts'
 
 let ownerlessMemo: { key: string; teams: Record<string, AITeam> } | null = null
 
@@ -85,22 +88,23 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
   const found = snapshot?.clubs.find((club) => club.id === id || (id === 'player' && club.id === snapshot.ownClubId))
   if (found) return found
   if (snapshot) return null
-  if (!world) return null
-  const club = world.clubs.find((item) => item.id === id)
+  const localTeam = game.aiTeams.find((item) => item.id === id)
+  const club = world ? world.clubs.find((item) => item.id === id) : onlineState.status === 'offline' ? localTeam : undefined
   if (!club) return null
   const deferred = onlineState.status === 'online' && id !== PLAYER_TEAM_ID
   const roster = id === PLAYER_TEAM_ID
     ? game.roster
-    : deferred ? [] : game.aiTeams.find((item) => item.id === id)?.players ?? ownerlessTeamsNow(world)[id]?.players ?? []
+    : deferred ? [] : localTeam?.players ?? (world ? ownerlessTeamsNow(world)[id]?.players : undefined) ?? []
   return {
     id,
     name: id === PLAYER_TEAM_ID ? game.clubName : club.name,
     color: club.color,
-    tier: club.tier,
+    tier: club.tier ?? game.season.tier ?? 'champions',
     conference: club.conference,
     formationId: club.formationId,
     ...(deferred ? { rosterDeferred: true as const } : {}),
     facilities: id === PLAYER_TEAM_ID ? undefined : publicFacilityStages(game.aiClubs?.[id]?.economy),
+    aiAchievements: id === PLAYER_TEAM_ID ? undefined : unlockedAIAchievementTitles(game.aiClubs?.[id]),
     players: roster.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
       id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin,
       attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
@@ -155,7 +159,8 @@ function equippedCardCell(player: WorldPublicPlayer): string {
 
 /** 任意界面点击球队后弹出的名单（世界页也复用同一份）。 */
 export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | null): string {
-  if (club.rosterDeferred) return '<p class="hint pad" role="status">正在加载球队名单；如未加载成功，可重新打开该球队。</p>'
+  const coach = legendCoachPanel(club.id === PLAYER_TEAM_ID ? legendCoachClubId(game) : club.id)
+  if (club.rosterDeferred) return `${coach}<p class="hint pad" role="status">正在加载球队名单；如未加载成功，可重新打开该球队。</p>`
   const selected = selectedId ? club.players.find((player) => player.id === selectedId) : undefined
   const rows = [...club.players].sort((a, b) => b.ca - a.ca).map((player) => `<tr class="${player.id === selectedId ? 'me' : ''}">
     <td>${playerPositionBadge(player)}</td>
@@ -168,8 +173,9 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   const subtitle = legendMeta
     ? `传奇杯历史特邀豪门 · 首发平均 CA ${legendMeta.targetCa} · 主教练：${esc(legendMeta.coach)} · ${esc(legendMeta.note)}`
     : `公开 CA、属性、位置、技能和他们现在装备的球员卡；实时体能、训练精力与伤病状态不公开。CA 是装备卡的评分，“原始”是没练过的属性。${club.aiTakeover ? ' 该球队教练已超过 3 天未上线，当前由 AI 临时接管阵容轮换与日常培养；若连续 7 天未上线将自动清理账号并释放球队席位。' : ''}`
-  return `${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `<p class="hint">${subtitle}</p>
+  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `<p class="hint">${subtitle}</p>
     ${club.facilities ? `<p class="hint">设施：${facilityTags(club.facilities)}</p>` : ''}
+    ${club.aiAchievements?.length ? `<details class="hint"><summary>已解锁 ${club.aiAchievements.length} 项成就</summary><p>${club.aiAchievements.map((title) => tag(esc(title), 'gold')).join(' ')}</p></details>` : ''}
     <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">年龄</th><th class="num">CA</th><th>装备卡</th><th>特性</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
     ${selected ? `<div id="club-player-detail">${publicPlayerPanel(selected)}${!own && !isLegendCupTeamId(club.id) && !game.roster.some(p => p.id === selected.id) ? renderScoutControls(selected.id, 'club', club.id) : ''}</div>` : selectedId ? '<p class="hint pad">该球员已不在当前球队名单中，可能已转会或离队。</p>' : ''}`
 }

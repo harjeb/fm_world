@@ -3,10 +3,12 @@ import { achievementCeilingBonus, syncCupCeilingSessions } from './cup-rewards.t
 import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims, MAX_ACHIEVEMENT_CEILING_BONUS } from './data/achievement-rewards.ts'
 import { LEGEND_TEAMS } from './data/legend-teams.ts'
 import { economyOf, FACILITIES, facilityLevel, MAX_FANS } from './economy.ts'
-import { addLegendBook, ensureLegendBooks } from './legend-books.ts'
+import { addLegendBook, ensureLegendBooks, storeInventoryBook } from './legend-books.ts'
 import { ensureShop } from './shop.ts'
 import type {
   AchievementState,
+  AIClubState,
+  AITeam,
   FacilityId,
   GameState,
   MatchRecord,
@@ -15,6 +17,7 @@ import type {
   SkillId,
   SkillTier,
   TierId,
+  WorldState,
 } from './types.ts'
 
 export { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonus, MAX_ACHIEVEMENT_CEILING_BONUS }
@@ -74,7 +77,6 @@ export function hasAchievementReward(reward: AchievementReward): boolean {
 }
 
 export type AchievementContext = {
-  game: GameState
   peakCleared: number
   legendWins: number
   legendSPlusWins: number
@@ -172,7 +174,13 @@ function statCanonicalPlayerId(ps: { sourceId?: string; playerId: string; side: 
 }
 
 /** 统计单赛季内（联赛 + 杯赛合计，不含友谊赛/传奇/巅峰）我方单名球员最高总进球数。 */
-function computeMaxSeasonPlayerGoals(game: GameState, ownIds: Set<string>, matches: MatchRecord[]): number {
+function computeMaxSeasonPlayerGoals(
+  seasons: readonly SeasonState[],
+  world: Pick<WorldState, 'seasonCups' | 'seasonCupHistory'> | undefined,
+  ownIds: Set<string>,
+  matches: readonly MatchRecord[],
+  requireScorerTeam = false,
+): number {
   const bySeason = new Map<number, Map<string, number>>()
   const addGoal = (seasonIdx: number, playerId: string, goals: number) => {
     const g = Math.max(0, Math.floor(goals))
@@ -213,14 +221,14 @@ function computeMaxSeasonPlayerGoals(game: GameState, ownIds: Set<string>, match
   }
 
   // 2. 补充战报已裁减或联机结算的联赛赛程 scorers（不与已统计轮次重复）
-  for (const season of allSeasons(game)) {
+  for (const season of seasons) {
     const seasonIdx = season.index
     for (const f of season.fixtures ?? []) {
       if (!f.played || !f.scorers?.length) continue
       if (!(f.isPlayer || ownIds.has(f.homeId) || ownIds.has(f.awayId))) continue
       if (coveredLeagueRounds.has(`${seasonIdx}:${f.round}`)) continue
       for (const s of f.scorers) {
-        if (s.teamId && !ownIds.has(s.teamId)) continue
+        if (s.teamId ? !ownIds.has(s.teamId) : requireScorerTeam) continue
         addGoal(seasonIdx, s.playerId, s.goals)
       }
     }
@@ -228,11 +236,11 @@ function computeMaxSeasonPlayerGoals(game: GameState, ownIds: Set<string>, match
 
   // 3. 补充正式赛季杯赛历史与当季赛程 scorers（不与已统计杯赛战报重复）
   const cupBySeason = new Map<number, NonNullable<NonNullable<GameState['world']>['seasonCups']>>()
-  for (const sc of game.world?.seasonCupHistory ?? []) {
+  for (const sc of world?.seasonCupHistory ?? []) {
     if (sc && Number.isInteger(sc.seasonIndex)) cupBySeason.set(sc.seasonIndex, sc)
   }
-  if (game.world?.seasonCups && Number.isInteger(game.world.seasonCups.seasonIndex)) {
-    cupBySeason.set(game.world.seasonCups.seasonIndex, game.world.seasonCups)
+  if (world?.seasonCups && Number.isInteger(world.seasonCups.seasonIndex)) {
+    cupBySeason.set(world.seasonCups.seasonIndex, world.seasonCups)
   }
   for (const sc of cupBySeason.values()) {
     const seasonIdx = sc.seasonIndex
@@ -243,7 +251,7 @@ function computeMaxSeasonPlayerGoals(game: GameState, ownIds: Set<string>, match
           if (!ownIds.has(fix.homeId) && !ownIds.has(fix.awayId)) continue
           if ((fix.matchId && coveredCupMatchIds.has(fix.matchId)) || coveredCupFixtureIds.has(`${seasonIdx}:${fix.id}`)) continue
           for (const s of fix.scorers) {
-            if (s.teamId && !ownIds.has(s.teamId)) continue
+            if (s.teamId ? !ownIds.has(s.teamId) : requireScorerTeam) continue
             addGoal(seasonIdx, s.playerId, s.goals)
           }
         }
@@ -260,7 +268,12 @@ function computeMaxSeasonPlayerGoals(game: GameState, ownIds: Set<string>, match
   return best
 }
 
-function computeSeasonMetrics(game: GameState, ownIds: Set<string>, matches: MatchRecord[]): SeasonAchievementMetrics {
+function computeSeasonMetrics(
+  seasons: readonly SeasonState[],
+  ownIds: Set<string>,
+  maxSeasonPlayerGoals: number,
+  usePlayerFinish = true,
+): SeasonAchievementMetrics {
   let leagueWins = 0
   let highestTier = 1
   let leagueTitles = 0
@@ -275,7 +288,7 @@ function computeSeasonMetrics(game: GameState, ownIds: Set<string>, matches: Mat
   let curClean = 0
   let maxCleanSheetStreak = 0
 
-  for (const season of allSeasons(game)) {
+  for (const season of seasons) {
     const tierLv = season.tier ? (TIER_LEVEL[season.tier] ?? 1) : 1
     if (tierLv > highestTier) highestTier = tierLv
     const row = season.table?.find((entry) => ownIds.has(entry.teamId))
@@ -285,7 +298,7 @@ function computeSeasonMetrics(game: GameState, ownIds: Set<string>, matches: Mat
       if (Number.isFinite(row.gf)) maxSeasonGoals = Math.max(maxSeasonGoals, Math.floor(row.gf))
       if (season.finished && row.played >= 38 && row.lost === 0) invincibleSeasons++
     }
-    if (season.finished && (season.playerFinish === 1 || (season.champion != null && ownIds.has(season.champion)))) {
+    if (season.finished && ((usePlayerFinish && season.playerFinish === 1) || (season.champion != null && ownIds.has(season.champion)))) {
       leagueTitles++
       if (season.tier === 'champions') championsTitles++
     }
@@ -327,7 +340,7 @@ function computeSeasonMetrics(game: GameState, ownIds: Set<string>, matches: Mat
     championsTitles,
     maxSeasonPoints,
     maxSeasonGoals,
-    maxSeasonPlayerGoals: computeMaxSeasonPlayerGoals(game, ownIds, matches),
+    maxSeasonPlayerGoals,
     invincibleSeasons,
     maxWinStreak,
     maxUnbeatenStreak,
@@ -349,7 +362,7 @@ function deduplicatedMatches(game: GameState): MatchRecord[] {
   return out
 }
 
-function computeMatchMetrics(matches: MatchRecord[], ownIds: Set<string>): MatchAchievementMetrics {
+function computeMatchMetrics(matches: readonly MatchRecord[], ownIds: Set<string>, inferResult = false): MatchAchievementMetrics {
   const m: MatchAchievementMetrics = {
     maxPlayerGoals: 0,
     maxTeamGoals: 0,
@@ -382,7 +395,9 @@ function computeMatchMetrics(matches: MatchRecord[], ownIds: Set<string>): Match
 
     const myGoals = Math.max(0, Math.floor(rec.score?.[mySide] ?? 0))
     const oppGoals = Math.max(0, Math.floor(rec.score?.[oppSide] ?? 0))
-    const won = rec.result === 'win'
+    const won = inferResult
+      ? (rec.shootout ? rec.shootout[mySide] > rec.shootout[oppSide] : myGoals > oppGoals)
+      : rec.result === 'win'
 
     if (myGoals > m.maxTeamGoals) m.maxTeamGoals = myGoals
     if (myGoals - oppGoals > m.maxWinMargin) m.maxWinMargin = myGoals - oppGoals
@@ -494,8 +509,8 @@ export function buildAchievementContext(game: GameState): AchievementContext {
     + (game.board?.lastGrade === 'S' && !(game.board?.history ?? []).some((h) => h.grade === 'S') ? 1 : 0)
 
   const matches = deduplicatedMatches(game)
+  const seasons = allSeasons(game)
   return {
-    game,
     peakCleared: Math.max(0, Math.floor(game.pve?.peak?.cleared ?? 0)),
     legendWins,
     legendSPlusWins,
@@ -508,7 +523,7 @@ export function buildAchievementContext(game: GameState): AchievementContext {
     trophies: Array.isArray(game.pve?.trophies) ? game.pve!.trophies.length : 0,
     rainbowBooks,
     boardGradeS,
-    season: computeSeasonMetrics(game, ownIds, matches),
+    season: computeSeasonMetrics(seasons, ownIds, computeMaxSeasonPlayerGoals(seasons, game.world, ownIds, matches)),
     match: computeMatchMetrics(matches, ownIds),
   }
 }
@@ -1400,30 +1415,164 @@ function progressValue(value: number | undefined): number {
   return typeof value === 'number' && value > 0 && value <= Number.MAX_SAFE_INTEGER ? Math.floor(value) : 0
 }
 
-function bestAchievementProgress(ctx: AchievementContext, def: AchievementDef): number {
-  return Math.max(progressValue(def.progressOf(ctx)), progressValue(ctx.game.achievements?.bestProgress?.[def.id]))
+function syncAchievementProgress(state: AchievementState, def: AchievementDef, value: number, now: number): boolean {
+  const previous = progressValue(state.bestProgress?.[def.id])
+  const best = Math.max(previous, progressValue(value))
+  if (best > previous) (state.bestProgress ??= {})[def.id] = best
+  const claim = state.claimed?.[def.id]
+  if (state.unlocked?.[def.id] === undefined && (claim || best >= def.target)) {
+    (state.unlocked ??= {})[def.id] = claim?.claimedAt ?? now
+    return true
+  }
+  return best > previous
+}
+
+function bestAchievementProgress(ctx: AchievementContext, def: AchievementDef, state: AchievementState | undefined): number {
+  return Math.max(progressValue(def.progressOf(ctx)), progressValue(state?.bestProgress?.[def.id]))
 }
 
 /** 持久化最高进度与解锁时间，防止战报裁剪、换季或球员离队后纪录下降。不改领取状态。 */
 export function syncUnlockedAchievements(game: GameState, now = Date.now()): boolean {
   const state = game.achievements
   if (!state) return false
-  const unlockedMap = (state.unlocked ??= {})
-  const claimedMap = state.claimed ?? {}
   const ctx = buildAchievementContext(game)
   let changed = false
   for (const def of ACHIEVEMENTS) {
-    const best = bestAchievementProgress(ctx, def)
-    if (best > progressValue(state.bestProgress?.[def.id])) {
-      (state.bestProgress ??= {})[def.id] = best
-      changed = true
+    changed = syncAchievementProgress(state, def, def.progressOf(ctx), now) || changed
+  }
+  return changed
+}
+
+function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>): AchievementContext {
+  const levels = (Object.keys(FACILITIES) as FacilityId[]).map((id) => facilityLevel(state.economy[id]))
+  return {
+    peakCleared: 0,
+    legendWins: 0,
+    legendSPlusWins: 0,
+    promotedYouth: 0,
+    boardGradeS: 0,
+    trainedCards: state.trained,
+    maxCa: Math.floor(Math.max(0, ...Object.values(state.cards).map((card) => card.rating), ...(team?.players ?? []).map(playerCurrentCa))),
+    maxFacilityLv: Math.max(...levels),
+    maxedFacilities: levels.filter((lv) => lv >= 5).length,
+    fans: state.economy.fans,
+    trophies: Object.keys(state.seasonCupGoldClaims ?? {}).filter((key) => /^champion:\d+:(community|league|champions|cross|legend)$/.test(key)).length,
+    rainbowBooks: (state.books ?? []).filter((book) => book.tier === 'rainbow').length,
+    season: computeSeasonMetrics([], new Set(), 0),
+    match: computeMatchMetrics([], new Set()),
+  }
+}
+
+function updateAIAchievements(
+  state: AIClubState,
+  ctx: AchievementContext,
+  now: number,
+  defs: readonly AchievementDef[] = ACHIEVEMENTS,
+  cumulative = false,
+): boolean {
+  let changed = !state.achievements
+  const ledger = (state.achievements ??= { version: 1, claimed: {} })
+  for (const def of defs) {
+    const value = def.progressOf(ctx)
+    const next = cumulative && AI_MATCH_COUNTERS.has(def.id)
+      ? progressValue(ledger.bestProgress?.[def.id]) + value : value
+    changed = syncAchievementProgress(ledger, def, next, now) || changed
+    if (ledger.unlocked?.[def.id] === undefined || ledger.claimed[def.id] || !hasAchievementReward(def.reward)) continue
+    if (def.reward.money) state.economy.balance += def.reward.money
+    if (def.reward.fans) state.economy.fans = Math.min(MAX_FANS, state.economy.fans + def.reward.fans)
+    if (def.reward.shopPoints) state.achievementShopPoints = (state.achievementShopPoints ?? 0) + def.reward.shopPoints
+    if (def.reward.skillBook) storeInventoryBook(state.books ??= [], def.reward.skillBook)
+    ledger.claimed[def.id] = { claimedAt: now }
+    changed = true
+  }
+  return changed
+}
+
+const AI_MATCH_DEFS = ACHIEVEMENTS.filter((def) =>
+  def.category === 'match_attack' || def.category === 'match_craft' || def.id === 'feat_five_goals_player')
+const AI_MATCH_COUNTERS = new Set([
+  'feat_shootout_win', 'feat_shootout_win_5', 'feat_goal_assist_double', 'feat_red_card_win',
+  'feat_clean_sheet_zero_shots', 'feat_pass_accuracy_90',
+])
+const AI_DEVELOPMENT_DEFS = ACHIEVEMENTS.filter((def) =>
+  def.category === 'training' || def.category === 'club' || def.category === 'dynasty_extreme')
+
+/** 对外只展示已解锁名称，不公开进度账本或未揭晓条件。 */
+export function unlockedAIAchievementTitles(state: AIClubState | undefined): string[] | undefined {
+  const unlocked = state?.achievements?.unlocked
+  return state?.achievements ? ACHIEVEMENTS.filter((def) => unlocked?.[def.id] !== undefined).map((def) => def.title) : undefined
+}
+
+export function syncAIClubDevelopmentAchievements(state: AIClubState, team: AITeam | undefined, now: number): boolean {
+  return updateAIAchievements(state, defaultAIContext(state, team), now, AI_DEVELOPMENT_DEFS)
+}
+
+/** 只在正式比赛首次结算时调用；双方分别按自身视角判定胜负。 */
+export function recordAIMatchAchievements(state: AIClubState, clubId: string, record: MatchRecord, now: number): boolean {
+  if (record.homeId !== clubId && record.awayId !== clubId) return false
+  const ctx = defaultAIContext(state)
+  ctx.match = computeMatchMetrics([record], new Set([clubId]), true)
+  return updateAIAchievements(state, ctx, now, AI_MATCH_DEFS, true)
+}
+
+/** 只从已公布比分、真实经营与奖杯账本恢复成就，不替 AI 补做玩家专属玩法。 */
+export function syncWorldAIAchievements(
+  world: WorldState,
+  aiClubs: Record<string, AIClubState> | undefined,
+  teams: Readonly<Record<string, AITeam>> | undefined,
+  now: number,
+  owners: Readonly<Record<string, string>> = {},
+): boolean {
+  if (!aiClubs) return false
+  const divisions = new Map(world.divisions.flatMap((div) => div.table.map(({ teamId }) => [teamId, div] as const)))
+  let changed = false
+  for (const club of world.clubs) {
+    if (club.isPlayer || owners[club.id]) continue
+    const state = aiClubs[club.id]
+    if (!state) continue
+    const ctx = defaultAIContext(state, teams?.[club.id])
+    const division = divisions.get(club.id)
+    const ids = new Set([club.id])
+    if (division) {
+      const season = { ...division, fixtures: division.fixtures.filter((f) => f.played && (f.homeId === club.id || f.awayId === club.id)) }
+      ctx.season = computeSeasonMetrics(
+        [season], ids, computeMaxSeasonPlayerGoals([season], { seasonCups: world.seasonCups }, ids, [], true), false,
+      )
+      // 老存档没留完整战报；只恢复比分与射手榜能证实的单场纪录。
+      for (const f of season.fixtures) {
+        if (!f.score) continue
+        const home = f.homeId === club.id
+        const scored = home ? f.score.home : f.score.away
+        const conceded = home ? f.score.away : f.score.home
+        ctx.match.maxTeamGoals = Math.max(ctx.match.maxTeamGoals, scored)
+        ctx.match.maxWinMargin = Math.max(ctx.match.maxWinMargin, scored - conceded)
+        ctx.match.maxCombinedGoals = Math.max(ctx.match.maxCombinedGoals, scored + conceded)
+        const scorers = (f.scorers ?? []).filter((s) => s.teamId === club.id)
+        ctx.match.maxDistinctScorers = Math.max(ctx.match.maxDistinctScorers, scorers.length)
+        ctx.match.maxPlayerGoals = Math.max(ctx.match.maxPlayerGoals, ...scorers.map((s) => s.goals))
+        ctx.match.maxPlayerAssists = Math.max(ctx.match.maxPlayerAssists, ...(f.assisters ?? []).filter((a) => a.teamId === club.id).map((a) => a.assists))
+      }
+      const past = state.achievementLeagueWins
+      const currentWins = ctx.season.leagueWins
+      ctx.season.leagueWins = (past?.wins ?? 0) + (division.index > (past?.throughSeason ?? 0) ? currentWins : 0)
+      if (division.finished && division.index > (past?.throughSeason ?? 0)) {
+        state.achievementLeagueWins = { throughSeason: division.index, wins: ctx.season.leagueWins }
+        changed = true
+      }
     }
-    if (unlockedMap[def.id] !== undefined) continue
-    const claim = claimedMap[def.id]
-    if (claim || best >= def.target) {
-      unlockedMap[def.id] = claim?.claimedAt ?? now
-      changed = true
+    ctx.season.highestTier = Math.max(ctx.season.highestTier, TIER_LEVEL[club.tier])
+    for (const entry of world.history ?? []) {
+      if (entry.seasonIndex >= world.seasonIndex) continue
+      const champions = entry.divisions?.champions?.championId ?? entry.championsTop4?.[0]
+      if (champions === club.id) {
+        ctx.season.championsTitles++
+        ctx.season.leagueTitles++
+        ctx.season.highestTier = TIER_LEVEL.champions
+      } else if (Object.values(entry.divisions ?? {}).some((honor) => honor.championId === club.id)) {
+        ctx.season.leagueTitles++
+      }
     }
+    changed = updateAIAchievements(state, ctx, now) || changed
   }
   return changed
 }
@@ -1479,7 +1628,7 @@ export function evaluateAchievements(game: GameState): AchievementItemView[] {
   const unlockedMap = game.achievements?.unlocked ?? {}
   const ctx = buildAchievementContext(game)
   return ACHIEVEMENTS.map((def) => {
-    const best = bestAchievementProgress(ctx, def)
+    const best = bestAchievementProgress(ctx, def, game.achievements)
     const claim = claimedMap[def.id]
     const claimed = !!claim
     const unlockedAt = unlockedMap[def.id] ?? claim?.claimedAt
@@ -1581,7 +1730,7 @@ export function claimableAchievementCount(game: GameState): number {
   const ctx = buildAchievementContext(game)
   let count = 0
   for (const def of rewardDefs) {
-    if (unlockedMap[def.id] !== undefined || bestAchievementProgress(ctx, def) >= def.target) count++
+    if (unlockedMap[def.id] !== undefined || bestAchievementProgress(ctx, def, game.achievements) >= def.target) count++
   }
   return count
 }

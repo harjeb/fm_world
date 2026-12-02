@@ -149,7 +149,6 @@ export function buildLeague(seed: number, clubName = '青训联队'): LeagueSetu
         clubStyle: def.style,
         seedTactics,
         strength: def.strength,
-        tier: 'champions',
       })
       const check = validateLineup(players, lineup)
       if (!check.valid) throw new Error(`AI 队伍 ${def.name} 阵容不合法：${check.errors.join('；')}`)

@@ -18,6 +18,7 @@ import {
 import { basicBookDef } from './data/basic-skill-books.ts'
 import { isExclusiveSkill } from './data/tsubasa-specials.ts'
 import { effectiveClubCeilings, effectiveTrainingCeilings } from './cup-rewards.ts'
+import { legendCoachCeilingBonus } from './legend-coaches.ts'
 import { attrHardLimit, mainAttrsFor } from './scale.ts'
 import { attrLabel } from './data/attributes.ts'
 import { eventById } from './data/events.ts'
@@ -123,7 +124,7 @@ export function grantBookSkill(session: TrainingSession, book: LegendBook, repla
       // 奖杯本身不写进个人 ceilings，换队/入队后仍由俱乐部实时加成。
       const personal = Math.min(hard, (session.candidate.ceilings[attr] ?? hard) + peak.ceiling)
       session.candidate.ceilings = { ...session.candidate.ceilings, [attr]: personal }
-      const effective = effectiveClubCeilings(session.candidate, session.cupCeilingBonus ?? 0, 0, session.hiddenCeilingVersion !== 1)
+      const effective = effectiveClubCeilings(session.candidate, (session.cupCeilingBonus ?? 0) + legendCoachCeilingBonus(session.legendCoachClubId), 0, session.hiddenCeilingVersion !== 1)
       const current = Math.min(effective[attr] ?? personal, (session.candidate.attrs[attr] ?? 0) + peak.current)
       session.candidate.attrs = { ...session.candidate.attrs, [attr]: current }
     }

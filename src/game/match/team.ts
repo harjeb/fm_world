@@ -9,6 +9,7 @@ import { FORMATIONS } from '../data/formations.ts'
 import { detailedPositionForSlot, resolveSpotPosition } from '../detailed-positions.ts'
 import { cloneInstructions, instructionsFromLegacyTactics } from '../pes/tactics.ts'
 import { playerAppearanceId } from '../appearance.ts'
+import { normalizeSlotPreferences } from '../action-preferences.ts'
 
 export const PITCH_LENGTH = 100
 export const PITCH_WIDTH = 64
@@ -97,7 +98,9 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     // 玩家自己摆的位置优先（见 squad.rememberLineupPositions）；没摆过就用阵型默认坐标。
     const spot = customSpotFor(starter.player) ?? slot
     const pitchOverride = customPitchPositionFor(starter.player)
-    const prefs = customPreferencesFor(starter.player)
+    const prefs = input.slotPreferences
+      ? normalizeSlotPreferences(input.slotPreferences[starter.slotId], position === 'GK')
+      : customPreferencesFor(starter.player)
     if (prefs) mp.actionPreferences = prefs
     if (spot) {
       mp.detailedPosition = resolveSpotPosition(spot, pitchOverride, position === 'GK')
@@ -130,10 +133,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
       }))
     : undefined
   const baseSlotPreferences = hasCustomRules
-    ? Object.fromEntries(input.starters.flatMap((s) => {
-        const prefs = customPreferencesFor(s.player)
-        return prefs ? [[s.slotId, prefs]] : []
-      }))
+    ? Object.fromEntries(players.flatMap((p) => p.actionPreferences ? [[p.slotId, { ...p.actionPreferences }]] : []))
     : undefined
   const baseSlotRoles = hasCustomRules
     ? Object.fromEntries(input.starters.map((s) => [s.slotId, s.role]))
@@ -169,6 +169,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
       : {}),
     ...(input.aiCoach ? { aiCoach: true } : {}),
     ...(input.autoShout ? { autoShout: true } : {}),
+    ...(input.legendCoachClubId ? { legendCoachClubId: input.legendCoachClubId } : {}),
     players,
     bench,
     autoSubs: input.autoSubs ? structuredClone(input.autoSubs) : undefined,

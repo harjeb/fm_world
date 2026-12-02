@@ -86,22 +86,33 @@ export function hasLegendBook(game: GameState, id: SkillBookId, tier?: LegendBoo
 
 /** 库存里已有同档或更高档的同技能书。 */
 export function hasBookAtOrAbove(game: GameState, id: SkillBookId, tier: LegendBookTier): boolean {
-  return !!game.legendBooks?.some((book) => book.id === id && BOOK_RANK[book.tier] >= BOOK_RANK[tier])
+  return hasInventoryBookAtOrAbove(game.legendBooks, { id, tier })
+}
+
+export function hasInventoryBookAtOrAbove(books: readonly LegendBook[] | undefined, book: LegendBook): boolean {
+  return !!books?.some((owned) => owned.id === book.id && BOOK_RANK[owned.tier] >= BOOK_RANK[book.tier])
+}
+
+/** 把已验证来源的书放进库存；同技能只保留最高档。 */
+export function storeInventoryBook(books: LegendBook[], book: LegendBook): boolean {
+  if (hasInventoryBookAtOrAbove(books, book)) return false
+  const index = books.findIndex((owned) => owned.id === book.id)
+  if (index < 0) books.push({ ...book })
+  else {
+    books[index] = { ...book }
+    for (let i = books.length - 1; i > index; i--) {
+      if (books[i].id === book.id) books.splice(i, 1)
+    }
+  }
+  return true
 }
 
 /** 新书或稀有度提升返回 true；同档、低档不入库。 */
 export function addLegendBook(game: GameState, id: SkillBookId, tier: LegendBookTier): boolean {
   if (!isBookId(game, id) || !isBookTier(tier)) return false
   ensureLegendBooks(game)
-  const books = game.legendBooks!
-  const index = books.findIndex((book) => book.id === id)
   const book = { id, tier }
-  if (index < 0) {
-    books.push(book)
-  } else {
-    if (BOOK_RANK[tier] <= BOOK_RANK[books[index].tier]) return false
-    books[index] = book
-  }
+  if (!storeInventoryBook(game.legendBooks!, book)) return false
   upgradeSavedBookLoadouts(game, new Map([[id, book]]))
   return true
 }

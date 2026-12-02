@@ -22,7 +22,7 @@ import { recordMatchInjuries } from './injury.ts'
 import { scoutMarketGraceMs } from './scouting.ts'
 import { emptyAutoSubs } from './match/management.ts'
 import { applyPveResult, ensurePve } from './pve.ts'
-import { syncUnlockedAchievements } from './achievements.ts'
+import { recordAIMatchAchievements, syncUnlockedAchievements } from './achievements.ts'
 import { awardRoundIncome, economyOf } from './economy.ts'
 import { playerMarketValue, settleMarket } from './market.ts'
 import { LOGIC_MATCH_SECONDS } from './match/time.ts'
@@ -461,6 +461,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   if (auto) record.autoSimulated = true
+  recordLocalAIAchievements(game, record, now)
   fixture.played = true
   fixture.score = { ...record.score }
   fixture.matchId = record.id
@@ -471,6 +472,15 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   applyMatchConditions(game, record.playerStats, state.teams)
   recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
   return record
+}
+
+function recordLocalAIAchievements(game: GameState, record: MatchRecord, now: number): void {
+  if (game.shared) return
+  for (const id of [record.homeId, record.awayId]) {
+    if (id === PLAYER_TEAM_ID) continue
+    const ai = game.aiClubs?.[id]
+    if (ai) recordAIMatchAchievements(ai, id, record, now)
+  }
 }
 
 export function simulateAIFixturesInRound(game: GameState, round = game.season.round, now = Date.now(), historical = false): void {
@@ -499,6 +509,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       durationSeconds: LEAGUE_MATCH_SECONDS,
     })
     record.autoSimulated = true
+    recordLocalAIAchievements(game, record, now)
     recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
     applyMatchConditions(game, record.playerStats, state.teams)
     recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
@@ -540,7 +551,7 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
     // AI 互相挖人、给玩家报价（单机；联机由服务器在共享名册上做）。
     runLocalTransfers(game, round, now)
     if (game.world) {
-      simulateOtherDivisions(game, round)
+      simulateOtherDivisions(game, round, game.seed, roundKickoffAt(game, round))
       payWorldWages(game, round)
       serveSuspensions(game, round)
     }
@@ -575,7 +586,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
   runAIClubs(game, round)
   runLocalTransfers(game, round, now)
   if (game.world) {
-    simulateOtherDivisions(game, round)
+    simulateOtherDivisions(game, round, game.seed, now)
     payWorldWages(game, round)
     serveSuspensions(game, round)
   }
@@ -809,6 +820,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     const round = active.context.round ?? game.season.round
     const fixture = game.season.fixtures.find((item) => item.round === round && item.isPlayer)
     if (fixture) {
+      if (!fixture.played) recordLocalAIAchievements(game, record, now)
       fixture.played = true
       fixture.score = { ...record.score }
       fixture.matchId = record.id
@@ -820,7 +832,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     simulateAIFixturesInRound(game, round, active.startedAt, true)
     updateSeasonTable(game)
     if (game.world) {
-      simulateOtherDivisions(game, round)
+      simulateOtherDivisions(game, round, game.seed, now)
       recordMatchDiscipline(game, state)
     }
     if (isRoundComplete(game, round)) {

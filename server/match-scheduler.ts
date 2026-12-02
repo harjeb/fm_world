@@ -1,5 +1,6 @@
 import type { AIClubState, AITeam, Fixture, WorldState } from '../src/game/types.ts'
 import { awardAISeasonCup } from '../src/game/season-cup-rewards.ts'
+import { recordAIMatchAchievements, syncWorldAIAchievements } from '../src/game/achievements.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { computeWorldTable } from '../src/game/world.ts'
 import { SEASON_CUP_QUALIFICATION_ROUND, advanceSeasonCup, applySeasonCupPlan, completedWorldRound, paysSeasonCupAppearanceGold, planPromotionCup, planSeasonCups, seasonRoundKickoff, syncPromotionPlayoffFromCup, worldRoundsKickedOff, type SeasonCupFixture } from '../src/game/season-cups.ts'
@@ -23,6 +24,7 @@ export type ScheduledWorld = {
   world: WorldState
   teams?: Record<string, AITeam>
   aiClubs?: Record<string, AIClubState>
+  owners?: Readonly<Record<string, string>>
   matchBook?: MatchBook
 }
 
@@ -117,7 +119,7 @@ export class MatchScheduler {
       const home = this.teamFor(fixture.homeId), away = this.teamFor(fixture.awayId)
       if (!home || !away) continue
       const job: MatchJob = {
-        id, season: world.seasonIndex, divisionId: division.divisionId!, round: fixture.round,
+        id, season: world.seasonIndex, divisionId: division.divisionId!, round: fixture.round, legendCoachVersion: 1,
         kickoffAt, lockedAt: kickoffAt - LINEUP_LOCK_MS, seed: splitSeed(division.seed, `queued-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
         gameDayMs: division.gameDayMs, home: structuredClone(home), away: structuredClone(away),
       }
@@ -165,7 +167,8 @@ export class MatchScheduler {
         division.finished = division.fixtures.every((fixture) => fixture.played)
         division.champion = division.finished ? division.table[0]?.teamId ?? null : null
       }
-      // 这是发布事务的提交点：比分与球员状态在同一份原子 world.json 中落盘。
+      syncWorldAIAchievements(world, this.shared.aiClubs, this.shared.teams, now, this.shared.owners)
+      // 这是发布事务的提交点：比分、成就与球员状态在同一份原子存档中落盘。
       this.persist()
       this.queue.published(pending.map((item) => item.id))
       published = true
@@ -207,7 +210,7 @@ export class MatchScheduler {
           locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(player => player.playerId), ...locked.team.lineup.bench], round.kickoffAt, world.divisions[0].gameDayMs)
         }
         const job: MatchJob = {
-          id, season: world.seasonIndex, divisionId: `season-cup-${cup.id}`, round: round.round,
+          id, season: world.seasonIndex, divisionId: `season-cup-${cup.id}`, round: round.round, legendCoachVersion: 1,
           competition: {
             kind: 'seasonCup',
             cupId: cup.id,
@@ -292,6 +295,7 @@ export class MatchScheduler {
         }
       }
       if (ready.length) {
+        syncWorldAIAchievements(world, this.shared.aiClubs, this.shared.teams, now, this.shared.owners)
         this.persist()
         this.queue.published(ready.map(item => item.job.id))
         published = true
@@ -325,10 +329,12 @@ export class MatchScheduler {
       player.condition = Math.max(1, Math.min(100, (player.condition ?? 100) - (result.conditionLoss[player.id] ?? 0)))
     }
     for (const id of ids) book.conditionAt[id] = job.kickoffAt
-    if (job.competition && paysSeasonCupAppearanceGold(job.competition)) {
-      for (const locked of [job.home, job.away]) {
-        const ai = !locked.coachId ? this.shared.aiClubs?.[locked.team.id] : undefined
-        if (ai) awardAISeasonCup(ai, job.competition.cupId, job.id, job.season, false)
+    for (const locked of [job.home, job.away]) {
+      const ai = !locked.coachId ? this.shared.aiClubs?.[locked.team.id] : undefined
+      if (!ai) continue
+      recordAIMatchAchievements(ai, locked.team.id, result.record, job.kickoffAt)
+      if (job.competition && paysSeasonCupAppearanceGold(job.competition)) {
+        awardAISeasonCup(ai, job.competition.cupId, job.id, job.season, false)
       }
     }
   }

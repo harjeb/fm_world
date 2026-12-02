@@ -463,6 +463,7 @@ export function createWorldGame(seed = Math.floor(Math.random() * 0x7fffffff), r
   const game = createWorldGameFromSetup(setup, seed, startedAt, clubName, seedAIClubs(setup.world, seed))
   ensurePve(game)
   ensureAchievements(game)
+  syncWorldAIAchievements(setup.world, game.aiClubs, Object.fromEntries(game.aiTeams.map((team) => [team.id, team])), startedAt)
   return game
 }
 
@@ -1431,7 +1432,7 @@ export function syncPlayerDivision(game: GameState): void {
   if (game.season.finished) refreshOffseasonBoardPreview(game)
 }
 
-export function simulateOtherDivisions(game: GameState, throughRound: number, seed = game.seed): void {
+export function simulateOtherDivisions(game: GameState, throughRound: number, seed = game.seed, now = Date.now()): void {
   if (!game.world) return
   const clubs = new Map(game.world.clubs.map((club) => [club.id, club]))
   for (const division of game.world.divisions) {
@@ -1456,6 +1457,7 @@ export function simulateOtherDivisions(game: GameState, throughRound: number, se
     division.finished = division.fixtures.every((fixture) => fixture.played)
     if (division.finished) division.champion = division.table[0]?.teamId ?? null
   }
+  if (!game.shared) syncWorldAIAchievements(game.world, game.aiClubs, Object.fromEntries(game.aiTeams.map((team) => [team.id, team])), now)
 }
 
 function poisson(rng: ReturnType<typeof derivedRng>, lambda: number): number {
@@ -2117,7 +2119,7 @@ function payWorldWages(game: GameState, round: number): number {
 
 import { archivePastCups } from './pve-season.ts'
 import { ensurePve } from './pve.ts'
-import { ensureAchievements } from './achievements.ts'
+import { ensureAchievements, syncWorldAIAchievements } from './achievements.ts'
 import { evaluateAndRollBoardSeason, oldBoardContextFromSeason, oldBoardContextFromWorld, refreshOffseasonBoardPreview, syncBoardLockState } from './board.ts'
 
 /** 换季跳过休赛期游戏日时，按跳过的毫秒数推进伤病恢复（不改动默契时钟，避免跨赛季清零）。 */
@@ -2139,7 +2141,7 @@ export function advanceWorldSeason(
   if (!game.world) return { ok: false, error: '世界数据不存在' }
   if (game.activeMatch || !game.season.finished) return { ok: false, error: '赛季尚未结束或比赛进行中' }
   syncPlayerDivision(game)
-  simulateOtherDivisions(game, 38)
+  simulateOtherDivisions(game, 38, game.seed, now)
   const allFinished = game.world.divisions.every((division) => division.fixtures.every((fixture) => fixture.played))
   if (!allFinished) return { ok: false, error: '其他联赛尚未结束' }
   const oldBoardContext = oldBoardContextFromSeason(game.season, game.world)
@@ -2199,6 +2201,7 @@ export function advanceWorldSeason(
   // 签入的人已经并进新赛季名单，账本不再重复合并；同时按新赛季级别发放商店技能书并核对球星守恒。
   for (const state of Object.values(game.aiClubs ?? {})) state.signings = []
   grantAllAISeasonShopBooks(world, game.aiClubs, game.seed)
+  if (!game.shared) syncWorldAIAchievements(world, game.aiClubs, Object.fromEntries(game.aiTeams.map((team) => [team.id, team])), now)
   game.reserveStars ??= []
   if (fillMarket) {
     reconcileWorldStars({

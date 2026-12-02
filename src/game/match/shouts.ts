@@ -8,6 +8,8 @@ import type {
   ShoutMood,
 } from '../types.ts'
 import { derivedRng } from '../rng.ts'
+import { legendCoachForClub, legendCoachShoutMultiplier, type LegendCoach } from '../legend-coaches.ts'
+import { isMainAttr } from '../scale.ts'
 import { performanceRating } from './performance.ts'
 import { opponentSide } from './team.ts'
 import type { MatchPlayerState, MatchSide, MatchState, MatchTeamState } from './types.ts'
@@ -227,6 +229,58 @@ export function resolveShoutTarget(team: MatchTeamState, targetPlayerId?: string
   return team.players.find((p) => p.onPitch && !p.sentOff && (p.id === targetPlayerId || p.sourceId === targetPlayerId))
 }
 
+function coachCommandApplies(
+  condition: LegendCoach['command']['condition'],
+  player: MatchPlayerState,
+  scoreDiff: number,
+  recentConceded: boolean,
+): boolean {
+  switch (condition) {
+    case 'always': return true
+    case 'behind': return scoreDiff < 0
+    case 'notLeading': return scoreDiff <= 0
+    case 'leading': return scoreDiff > 0
+    case 'behindOrConceded': return scoreDiff < 0 || recentConceded
+    case 'conceded': return recentConceded
+    case 'young': return player.age !== undefined && player.age <= 23
+    case 'booked': return player.yellowCards > 0
+  }
+}
+
+function coachShoutDeltas(
+  skill: LegendCoach['command'],
+  player: MatchPlayerState,
+  baseAttrs: readonly AttrKey[],
+  delta: number,
+  clock: number,
+  expiresAt: number,
+  durationSeconds: number,
+  allowSpecial: boolean,
+): { deltas: NonNullable<PlayerShoutState['coachDeltas']>; special: boolean } {
+  const gk = player.position === 'GK'
+  const deltas: NonNullable<PlayerShoutState['coachDeltas']> = {}
+  const round = (d: number) => Math.round(d * 10) / 10
+  const multiplier = legendCoachShoutMultiplier(skill.tier)
+  for (const attr of baseAttrs) {
+    if (isMainAttr(attr, gk)) deltas[attr] = { value: round(delta * multiplier), expiresAt }
+  }
+  // 例如门将收到反扑喊话时，原话可能没有其适用的主属性；补一点反应而不是增益落空。
+  if (!Object.keys(deltas).length) {
+    deltas[gk ? 'reflexes' : 'passing'] = { value: round(delta * (multiplier - 1)), expiresAt }
+  }
+  let special = false
+  if (allowSpecial) for (const attr of (gk ? skill.keeperAttrs ?? skill.attrs : skill.attrs)) {
+    if (!isMainAttr(attr, gk)) continue
+    const value = round(Math.min(skill.cap ?? (skill.tier === 'rainbow' ? 13 : 12), delta * skill.multiplier))
+    const base = deltas[attr]?.value
+    if (base !== undefined && base >= value) continue
+    const until = skill.minutes ? Math.min(expiresAt, clock + durationSeconds * skill.minutes / 90) : expiresAt
+    deltas[attr] = { value, expiresAt: until, ...(base !== undefined && until < expiresAt ? { fallback: base } : {}) }
+    special = true
+  }
+  return { deltas, special }
+}
+
 export function evaluateShoutReactions(params: {
   seed: number
   clock: number
@@ -264,6 +318,8 @@ export function evaluateShoutReactions(params: {
   let neutralCount = 0
   let negativeCount = 0
   const clockBucket = Math.floor(clock)
+  const coach = legendCoachForClub(team.legendCoachClubId)
+  let specialTriggered = false
 
   for (const player of targets) {
     const prof = (player.personality?.professionalism ?? 70) / 100
@@ -426,11 +482,17 @@ export function evaluateShoutReactions(params: {
 
     delta = Math.round(delta * 10) / 10
     const staminaDrainMul = kind === 'fire_up' && delta > 0 ? 1.08 : 1
+    const boost = coach && delta > 0 ? coachShoutDeltas(
+      coach.command, player, def.targetAttrs, delta, clock, expiresAt, durationSeconds,
+      coachCommandApplies(coach.command.condition, player, scoreDiff, recentConceded),
+    ) : undefined
+    if (boost?.special) specialTriggered = true
     states.set(player.id, {
       kind,
       mood,
       delta,
       attrs: [...def.targetAttrs],
+      ...(boost ? { coachDeltas: boost.deltas } : {}),
       appliedAt: clock,
       expiresAt,
       ...(targeted ? { targeted: true } : {}),
@@ -446,7 +508,13 @@ export function evaluateShoutReactions(params: {
   }
 
   const targetPlayer = targeted ? targets[0] : undefined
-  const dugoutFeedback = buildDugoutFeedback(kind, targetPlayer?.name, reactions, positiveCount, neutralCount, negativeCount)
+  const legendCoach = coach && positiveCount > 0
+    ? { name: coach.name, ...(specialTriggered ? { skill: coach.command.name } : {}) }
+    : undefined
+  const feedback = buildDugoutFeedback(kind, targetPlayer?.name, reactions, positiveCount, neutralCount, negativeCount)
+  const dugoutFeedback = legendCoach
+    ? `${feedback} 传奇教练·${legendCoach.name}：${legendCoach.skill ? `触发「${legendCoach.skill}」` : '主属性加成生效'}。`
+    : feedback
   const record: MatchShoutRecord = {
     clock: Math.floor(clock * 10) / 10,
     minute,
@@ -458,6 +526,7 @@ export function evaluateShoutReactions(params: {
     neutralCount,
     negativeCount,
     dugoutFeedback,
+    ...(legendCoach ? { legendCoach } : {}),
     reactions,
   }
   return { record, states }

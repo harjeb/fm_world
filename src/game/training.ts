@@ -27,6 +27,7 @@ import { bookLearnChance, canTriggerLegendStarEvent, canTriggerLegendStarInherit
 import { LEGEND_STAR_EVENT_CHANCE, LEGEND_STAR_EVENT_ID, LEGEND_STAR_INHERIT_CHANCE, LEGEND_STAR_INHERIT_EVENT_ID } from './data/legend-cup-skill.ts'
 import { MAX_BOOKS, SEASON3_MAX_BOOKS } from './data/legend-skills.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
+import { legendCoachTrainingSkill } from './legend-coaches.ts'
 import { legendMultiplier, legendValue } from './legend-bonus.ts'
 import { isOverseasCampAction, OVERSEAS_CAMP_MIN_ACTIONS, OVERSEAS_CAMP_MULTIPLIER, partnerAssignment, trainingDate, trainingLowMood, trainingOptions, type TrainingActivityId } from './training-calendar.ts'
 import { ROLES } from './data/roles.ts'
@@ -403,20 +404,22 @@ export function failureChance(stamina: number): number {
 }
 
 /** 品质概率：点数与悟性只挤占普通成功，体力 30 及以下不触发大成功/完美。 */
-export function trainingQualityChances(session: Pick<TrainingSession, 'candidate' | 'fatigue' | 'qualityBonusPoints'>, stamina = 100 - session.fatigue): { failure: number; plain: number; success: number; great: number; perfect: number } {
+export function trainingQualityChances(session: Pick<TrainingSession, 'candidate' | 'fatigue' | 'qualityBonusPoints' | 'legendCoachClubId'>, stamina = 100 - session.fatigue, activityId?: TrainingActivityId): { failure: number; plain: number; success: number; great: number; perfect: number } {
   const failure = failureChance(stamina)
   const plain = plainChance(stamina)
   const tier = TRAINING_POINT_TIERS.find((item) => item.points === (session.qualityBonusPoints ?? 0)) ?? TRAINING_POINT_TIERS[0]
   const fastLearner = legendValue(session.candidate, 'lg_fast_learner', 0.05)
   const great = stamina > FAILURE_STAMINA ? tier.great + fastLearner : 0
-  const perfect = stamina > FAILURE_STAMINA ? tier.perfect + fastLearner : 0
+  const basePerfect = stamina > FAILURE_STAMINA ? tier.perfect + fastLearner : 0
+  const coachBonus = stamina >= PLAIN_FREE_STAMINA ? legendCoachTrainingSkill(session, activityId)?.perfectBonus ?? 0 : 0
+  const perfect = basePerfect + Math.min(coachBonus, Math.max(0, 0.15 - basePerfect))
   return { failure, plain, success: 1 - failure - plain - great - perfect, great, perfect }
 }
 
 /** 同一球员的同一行动只掷一个确定性骰子，换课程不能重抽。 */
-export function trainingQuality(session: TrainingSession): { label: string; multiplier: number } {
+export function trainingQuality(session: TrainingSession, activityId?: TrainingActivityId): { label: string; multiplier: number } {
   const roll = derivedRng(session.seed, 'training-quality', session.playerId, session.action + 1).float()
-  const { failure, plain, great, perfect } = trainingQualityChances(session)
+  const { failure, plain, great, perfect } = trainingQualityChances(session, undefined, activityId)
   if (roll < failure) return { label: '失败', multiplier: QUALITY_MULTIPLIER.failure }
   if (roll >= 1 - perfect) return { label: '完美成功', multiplier: QUALITY_MULTIPLIER.perfect }
   if (roll >= 1 - perfect - great) return { label: '大成功', multiplier: QUALITY_MULTIPLIER.great }
@@ -458,14 +461,15 @@ function legendGrowthMultiplier(session: TrainingSession, key: AttrKey, kind: st
   return multiplier
 }
 
-function actionGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>, multiplier: number, teammates: number, kind = 'other') {
+function actionGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>, multiplier: number, teammates: number, kind = 'other', activityId?: TrainingActivityId) {
   // 失败：这次行动没有任何属性成长（队友、设施、心情加成也一并免谈）。
   if (!(multiplier > 0)) return applyTrainingGains(session, {})
   const gk = candidateIsGk(session)
   const scaled = scaleAuthoredGains(gains, gk)
-  // 主属性的基础值先浮动 ±10%，再乘品质，最后加队友；隐藏属性不浮动。
+  const coach = legendCoachTrainingSkill(session, activityId)
+  // 教练与原有成长倍率加算；不乘设施、陪练或事件收益。
   const withTeam = Object.fromEntries((Object.entries(scaled) as [AttrKey, number][]).map(([key, value]) =>
-    [key, value > 0 ? value * (isMainAttr(key, gk) ? gainSpread(session, key) : 1) * multiplier * legendGrowthMultiplier(session, key, kind) + partnerBonusPerMate(session) * teammates * attrMax(key, gk) / MAIN_ATTR_MAX : value]))
+    [key, value > 0 ? value * (isMainAttr(key, gk) ? gainSpread(session, key) : 1) * multiplier * (legendGrowthMultiplier(session, key, kind) + (coach?.attrs.includes(key) ? coach.growth : 0)) + partnerBonusPerMate(session) * teammates * attrMax(key, gk) / MAIN_ATTR_MAX : value]))
   return applyTrainingGains(session, campGains(session, moodGains(session, facilityGains(session, withTeam), session.action + 1), session.action + 1, kind))
 }
 
@@ -507,9 +511,9 @@ export function planTraining(session: TrainingSession, request: TrainingRequest,
     }
     const cost = trainingFatigueCost(session, activity.cost!)
     if (session.fatigue + cost > 100) return emptyPlan(activity.label, `训练体力不足，需要 ${cost} 点，请先休息。`, before)
-    const quality = hideQuality ? { label: '成功', multiplier: QUALITY_MULTIPLIER.success } : trainingQuality(session)
+    const quality = hideQuality ? { label: '成功', multiplier: QUALITY_MULTIPLIER.success } : trainingQuality(session, activity.id)
     const gains = candidateIsGk(session) ? activity.goalkeeperGains ?? activity.gains! : activity.gains!
-    const result = actionGains(session, gains, quality.multiplier, teammateCount, activity.id === 'match' || activity.id === 'exchange' ? 'match' : 'other')
+    const result = actionGains(session, gains, quality.multiplier, teammateCount, 'other', activity.id)
     return { kind: 'activity', label: activity.label, text: activity.desc, gains: result.actual, fatigue: cost, energyCost: 0, error: false, quality, caBefore: result.caBefore, caAfter: result.caAfter, scale: result.scale, cappedByCeiling: result.cappedByCeiling, cappedByPa: result.cappedByPa, note: result.cappedByCeiling ? '部分属性已达各自上限' : undefined }
   }
   if (request.kind === 'activity') return emptyPlan('培养', '旧课程不支持日历项目。', before)

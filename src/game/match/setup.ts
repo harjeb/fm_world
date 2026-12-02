@@ -8,7 +8,8 @@ import { MatchEngine, normalizePossession } from './engine.ts'
 import { PesEngine, type GameEngine } from '../pes/engine.ts'
 import { cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { aiNeedsRotation, aiRotatedLineup, autoFillLineup, computeBaseLineupFamiliarity, computeLineupFamiliarity, validateLineup } from '../squad.ts'
-import { applyAITacticsToLineup, defaultAIAutoSubs, defaultAITacticsStage } from '../ai-tactics.ts'
+import { applyAITacticsToLineup, applyEliteAICoaching, defaultAIAutoSubs, defaultAITacticsStage, hasEliteAICoaching } from '../ai-tactics.ts'
+import { cloneSlotPreferencesMap } from '../action-preferences.ts'
 import { injuryUntil, prepareMatchInjuries } from '../injury.ts'
 import { suspendedPlayerIds } from '../discipline.ts'
 import { rotatePreMatch } from '../pre-match-rotation.ts'
@@ -16,6 +17,7 @@ import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { matchPerformanceOf } from '../economy.ts'
 import { performanceRating } from './performance.ts'
+import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
 
 export type TeamIdentity = { id: string; name: string; color: string; accent: string }
 
@@ -29,7 +31,7 @@ export function teamInputFromLineup(
   roster: Player[],
   lineup: Lineup,
   identity: TeamIdentity,
-  options?: { tacticsStage?: number },
+  options?: { tacticsStage?: number; legendCoachClubId?: string },
 ): MatchTeamInput {
   const check = validateLineup(roster, lineup)
   if (!check.valid) throw new Error(`阵容不合法：${check.errors.join('；')}`)
@@ -55,10 +57,12 @@ export function teamInputFromLineup(
   const tactics = instructions ? legacyTacticsFromInstructions(instructions) : { ...lineup.tactics }
   return {
     ...identity,
+    ...(options?.legendCoachClubId ? { legendCoachClubId: options.legendCoachClubId } : {}),
     formationId: lineup.formationId,
     tactics,
     ...(activePlan ? { matchPlan: activePlan } : {}),
     ...(lineup.autoShout ? { autoShout: true } : {}),
+    ...(lineup.slotPreferences ? { slotPreferences: cloneSlotPreferencesMap(lineup.slotPreferences) } : {}),
     ...(hasCustomRules
       ? {
           ...(lineup.backupTactics?.length ? { backupTactics: structuredClone(lineup.backupTactics) } : {}),
@@ -107,6 +111,8 @@ export function teamInputFromAI(
     injured?: ReadonlySet<string>
     aiCoach?: boolean
     preserveLineupTactics?: boolean
+    /** 旧队列任务显式传 false，直播重算沿用锁定时的规则。 */
+    legendCoaches?: boolean
   } = {},
 ): MatchTeamInput {
   const aiCoach = options.aiCoach ?? true
@@ -122,12 +128,18 @@ export function teamInputFromAI(
       strength: ai.strength,
       tier: ai.tier,
     })
+  } else if (aiCoach && !options.preserveLineupTactics && hasEliteAICoaching(ai)
+    && (!baseLineup.autoShout || !baseLineup.slotPreferences)) {
+    // 旧阵容已有战术指令但还没保存 AI 行动偏好；只补新字段，不动锁定的战术。
+    effectiveLineup = { ...baseLineup }
+    applyEliteAICoaching(effectiveLineup, { ...ai, clubStyle: ai.style, seedTactics: ai.tactics })
   }
   const tacticsStage = options.tacticsStage ?? (aiCoach ? defaultAITacticsStage({ ...ai, players, lineup: effectiveLineup }) : 1)
+  const coachClubId = options.legendCoaches !== false && legendCoachForClub(ai.id) ? ai.id : undefined
   return {
-    ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage }),
+    ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage, legendCoachClubId: coachClubId }),
     ...(aiCoach
-      ? { aiCoach: true, autoSubs: defaultAIAutoSubs() }
+      ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(coachClubId && !options.preserveLineupTactics ? { autoShout: true } : {}) }
       : { autoSubs: { timed: [], staminaBelow: null, onInjury: true } }),
   }
 }
@@ -186,7 +198,7 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
     ([reason, aggregate]) => ({ reason, count: aggregate.count, examples: [...aggregate.examples] }),
   )
   const keyTypes = new Set(['goal', 'penalty', 'save', 'block', 'foul', 'injury', 'sub', 'tactic', 'half', 'full', 'kickoff', 'setpiece'])
-  const keyEvents = state.log.filter((entry) => keyTypes.has(entry.type))
+  const keyEvents = state.log.filter((entry) => keyTypes.has(entry.type) || (entry.type === 'shout' && entry.shout?.legendCoach))
   return {
     id: `m-${context.recordKey ?? context.seed}-${context.isLeague ? `L${context.round ?? 0}` : 'C'}`,
     seed: context.seed,
@@ -331,7 +343,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       color: '#34d399',
       accent: '#052e1b',
     },
-    { tacticsStage: game.economy?.tactics ?? 1 },
+    { tacticsStage: game.economy?.tactics ?? 1, legendCoachClubId: legendCoachClubId(game) },
   )
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())
   // 对手是电脑球队：体能低于 80 的先休息，并按俱乐部战术室阶段（或阵容强度估算）计算战术熟练度。

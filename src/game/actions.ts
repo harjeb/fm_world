@@ -40,6 +40,7 @@ import { canLearnSkill, skillCategory } from './data/skills.ts'
 import { getSkillTier } from './inheritance.ts'
 import { maxBooksForSeason } from './data/legend-skills.ts'
 import { clubCeilingBonus, effectiveTrainingCeilings } from './cup-rewards.ts'
+import { legendCoachClubId } from './legend-coaches.ts'
 import { MAIN_ATTR_HARD_MAX, mainAttrsFor } from './rating.ts'
 import { settleEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
@@ -124,6 +125,8 @@ export function startTraining(game: GameState, playerId: string, seed?: number, 
   game.trainingPoints = balance - points
   session.scheduleSeed = splitSeed(game.seed, 'training-calendar')
   session.cupCeilingBonus = clubCeilingBonus(game)
+  const coachClubId = legendCoachClubId(game)
+  if (coachClubId) session.legendCoachClubId = coachClubId
   session.matchRole = game.lineup.starters.find(starter => starter.playerId === playerId)?.role
   // 候选卡只是一份属性快照：精力时钟和不满属于球员本人，不跟着进卡。
   delete session.candidate.energyAt

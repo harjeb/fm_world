@@ -32,6 +32,7 @@ import { maxBooksForSeason } from './data/legend-skills.ts'
 import { SHOP_SKILLS, type ShopSkillGroup } from './data/shop-skills.ts'
 import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
+import { legendCoachTrainingSkill } from './legend-coaches.ts'
 import { facilityLevel, facilityStageChance } from './economy.ts'
 import { attrMax, attrRating, authoredGain, hiddenOverflowGain, MAIN_ATTR_MAX } from './scale.ts'
 import { keyAttrsOf } from './data/key-attrs.ts'
@@ -198,6 +199,7 @@ function scoreActivity(
 ): number {
   const gk = session.candidate.positions.GK > 0
   const gains = activityGains(activity, gk)
+  const coach = legendCoachTrainingSkill(session, activity.id)
   const attrs = session.candidate.attrs
   let total = 0
   for (const [attr, points] of Object.entries(gains) as [AttrKey, number][]) {
@@ -206,7 +208,8 @@ function scoreActivity(
     const ceiling = ceilings[attr]
     if (before + 0.5 >= ceiling) continue
     const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
-    const raw = (authoredGain(attr, points, gk) + (partnerPerMate * teammates + expectedFacilityBonus(session, attr)) * scaleRatio) * moodScale * campScale
+    const base = authoredGain(attr, points, gk) * (1 + (coach?.attrs.includes(attr) ? coach.growth : 0))
+    const raw = (base + (partnerPerMate * teammates + expectedFacilityBonus(session, attr)) * scaleRatio) * moodScale * campScale
     const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, before, raw, gk) : raw
     const delta = caDeltaForAttr(attr, before, ceiling, gain, gk)
     if (delta > 0) total += keyAttrs.has(attr) ? delta * 1.08 : delta
@@ -378,6 +381,7 @@ export function simulateAITrainingSession(
   cupCeilingBonus = 0,
   teammates?: readonly Player[],
   clubBooks?: readonly LegendBook[],
+  legendCoachClubId?: string,
 ): TrainingSession {
   const cleanBase = untrainedPlayer(base)
   const books = pickAITrainingBooks(cleanBase, clubBooks, seasonIndex, seed)
@@ -391,6 +395,7 @@ export function simulateAITrainingSession(
     tactics: economy.tactics,
   }, 1, books.length ? books : undefined, trainingActionsForSeason(seasonIndex))
   session.cupCeilingBonus = Math.max(0, cupCeilingBonus)
+  if (legendCoachClubId) session.legendCoachClubId = legendCoachClubId
   const partnerIds = pickAIPartners(cleanBase, teammates, seed)
   if (partnerIds.length) session.partnerIds = partnerIds
   const keyAttrs = new Set<AttrKey>(keyAttrsOf(cleanBase))
@@ -426,8 +431,9 @@ export function simulateAITrainingRound(
   cupCeilingBonus = 0,
   teammates?: readonly Player[],
   clubBooks?: readonly LegendBook[],
+  legendCoachClubId?: string,
 ): Player {
-  return simulateAITrainingSession(base, seed, economy, seasonIndex, cupCeilingBonus, teammates, clubBooks).candidate
+  return simulateAITrainingSession(base, seed, economy, seasonIndex, cupCeilingBonus, teammates, clubBooks, legendCoachClubId).candidate
 }
 
 export function aiTrainingGain(base: Player, trained: Player): number {

@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest'
+import { recordAIMatchAchievements, syncWorldAIAchievements, unlockedAIAchievementTitles } from '../src/game/achievements.ts'
+import { createAIClub, grantAISeasonShopBooks, grantAllAISeasonShopBooks } from '../src/game/ai-club.ts'
+import { LEGEND_SKILL_IDS } from '../src/game/data/legend-skills.ts'
+import { achievementCeilingBonusFromClaims } from '../src/game/data/achievement-rewards.ts'
+import { MatchEngine } from '../src/game/match/engine.ts'
+import { createMatchRecord, teamInputFromAI } from '../src/game/match/setup.ts'
+import { awardAISeasonCup, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
+import { refreshAILineup } from '../src/game/squad.ts'
+import { createInitialGame } from '../src/game/state.ts'
+import { computeWorldTable, createOwnerlessWorld } from '../src/game/world.ts'
+
+const elite = { id: 'ai_01', tier: 'champions' } as const
+const legends = new Set<string>(LEGEND_SKILL_IDS)
+
+describe('AI 赛季技能书', () => {
+  it('旧档补齐当季传奇书，按球队和赛季确定性发放，跳过真人和低级联赛', () => {
+    const club = createAIClub(elite, 16)
+    grantAISeasonShopBooks(club, elite, 16, 1)
+    expect(club.books?.some((b) => legends.has(b.id))).toBe(false)
+    // 旧版已经领过商店金书，不影响独立补发。
+    club.booksSeason = 2
+    const restored = structuredClone(club)
+    expect(grantAISeasonShopBooks(club, elite, 16, 2)).toBe(1)
+    expect(grantAISeasonShopBooks(restored, elite, 16, 2)).toBe(1)
+    expect(club.books).toEqual(restored.books)
+    expect(club.books?.filter((b) => legends.has(b.id))).toEqual([expect.objectContaining({ tier: 'gold' })])
+    expect(grantAISeasonShopBooks(club, elite, 16, 2)).toBe(0)
+    grantAISeasonShopBooks(club, elite, 16, 3)
+    expect(club.books?.filter((b) => b.tier === 'rainbow')).toEqual([expect.objectContaining({ id: expect.stringMatching(/^lg_/) })])
+    expect(new Set(club.books?.map((b) => b.id)).size).toBe(club.books!.length)
+
+    const { world } = createOwnerlessWorld(16, 0)
+    world.seasonIndex = 3
+    const lower = world.clubs.find((c) => c.tier === 'division1')!
+    const states = { [elite.id]: createAIClub(elite, 16), [lower.id]: createAIClub(lower, 16) }
+    grantAllAISeasonShopBooks(world, states, 16, { [elite.id]: 'coach' })
+    expect(states[elite.id].books).toBeUndefined()
+    expect(states[lower.id].books?.every((book) => !legends.has(book.id) && book.tier === 'gold')).toBe(true)
+  })
+
+  it('传奇杯冠军彩书升级同名旧书，重复结算或历史补发不重复入库、补发不重发金币', () => {
+    const ai = createAIClub(elite, 16)
+    const book = { id: 'lg_legend_star', tier: 'rainbow' } as const
+    ai.books = [{ ...book, tier: 'gold' }]
+    awardAISeasonCup(ai, 'legend', 'final', 2, true)
+    const balance = ai.economy.balance
+    awardAISeasonCup(ai, 'legend', 'final', 2, true)
+    expect(ai.economy.balance).toBe(balance)
+    expect(ai.books).toEqual([book])
+    awardAISeasonCup(ai, 'legend', 'next-final', 3, true)
+    expect(ai.books).toEqual([book])
+
+    const legacy = { ...ai, books: [] }
+    const oldBalance = legacy.economy.balance
+    expect(backfillAISeasonCupBooks(legacy)).toBe(true)
+    expect(backfillAISeasonCupBooks(legacy)).toBe(false)
+    expect(legacy.economy.balance).toBe(oldBalance)
+    expect(legacy.books).toEqual([book])
+  })
+})
+
+describe('豪门 AI 战术与成就', () => {
+  it('按队风和槽位分工，并让整步比赛也执行喊话和继承替补偏好', () => {
+    const game = createInitialGame(42)
+    const counter = game.aiTeams.find((t) => t.id === 'ai_02')!
+    const possession = game.aiTeams.find((t) => t.id === 'ai_03')!
+    const ordinary = { ...game.aiTeams.find((t) => t.id === 'ai_20')!, id: 'd1_20' }
+    expect(possession.lineup.slotPreferences?.gk).toEqual({ gkDistribution: -1 })
+    expect(Object.values(possession.lineup.slotPreferences ?? {}).some((pref) => pref?.shoot === -1)).toBe(true)
+    expect(Object.values(counter.lineup.slotPreferences ?? {}).some((pref) => pref?.passRisk === 2)).toBe(true)
+    expect(Object.values(counter.lineup.slotPreferences ?? {}).some((pref) => pref?.forwardRun === 2)).toBe(true)
+    expect(ordinary.lineup.autoShout).toBeUndefined()
+    const managed = structuredClone(counter)
+    delete managed.lineup.autoShout
+    delete managed.lineup.slotPreferences
+    const managedInput = teamInputFromAI(managed, undefined, { aiCoach: true, preserveLineupTactics: true })
+    expect(managedInput.autoShout).toBeUndefined()
+    expect(managedInput.slotPreferences).toBeUndefined()
+    refreshAILineup(counter)
+    expect(refreshAILineup(counter)).toBe(false)
+
+    const input = structuredClone(teamInputFromAI(counter))
+    const engine = new MatchEngine({ seed: 42, home: input, away: teamInputFromAI(ordinary), knockout: false, durationSeconds: 90, rulesVersion: 2 })
+    const home = engine.state.teams[0]
+    expect(home.autoShout).toBe(true)
+    const starter = home.players.find((p) => p.actionPreferences?.forwardRun === 2)!
+    expect(engine.substitute(starter.id, home.bench.find((p) => p.position !== 'GK')!.id).ok).toBe(true)
+    expect(home.players.find((p) => p.slotId === starter.slotId)?.actionPreferences).toEqual(starter.actionPreferences)
+    engine.state.half = 2
+    engine.state.clock = 70
+    engine.step()
+    expect(home.shoutHistory?.[0]?.auto).toBe(true)
+    expect(engine.state.teams[1].shoutHistory).toBeUndefined()
+  })
+
+  it('从公开战绩与真实经营补齐成就，自动领奖且跨赛季不重复累计', () => {
+    const { world } = createOwnerlessWorld(18, 0)
+    const division = world.divisions.find((d) => d.tier === 'champions')!
+    const ai = createAIClub(elite, 18)
+    const other = division.clubIds!.find((id) => id !== elite.id)!
+    const owned = createAIClub({ ...elite, id: other }, 18)
+    const states = { [elite.id]: ai, [other]: owned }
+    const owners = { [other]: 'coach' }
+    ai.trained = 30
+    for (const f of division.fixtures) {
+      f.played = true
+      f.score = f.homeId === elite.id ? { home: 5, away: 0 } : f.awayId === elite.id ? { home: 0, away: 5 } : { home: 0, away: 0 }
+      if (f.homeId === elite.id || f.awayId === elite.id) f.scorers = [{ playerId: 'finisher', name: '前锋', teamId: elite.id, goals: 5 }]
+    }
+    division.table = computeWorldTable(division.clubIds!, division.fixtures, new Map())
+    division.finished = true
+    division.champion = elite.id
+    awardAISeasonCup(ai, 'legend', 'final', 1, true)
+    expect(syncWorldAIAchievements(world, states, undefined, 1000, owners)).toBe(true)
+    expect(owned.achievements).toBeUndefined()
+    expect(ai.achievements?.claimed).toMatchObject({ cards_30: { claimedAt: 1000 }, trophy_1: { claimedAt: 1000 } })
+    expect(ai.achievementShopPoints).toBeGreaterThan(0)
+    expect(unlockedAIAchievementTitles(ai)).toContain('欧陆之巅')
+    expect(unlockedAIAchievementTitles(ai)).not.toContain('挑战传奇')
+    expect(achievementCeilingBonusFromClaims(ai.achievements?.claimed)).toBe(250)
+    const restored = structuredClone(states)
+    expect(syncWorldAIAchievements(world, restored, undefined, 2000, owners)).toBe(false)
+    expect(restored).toEqual(states)
+
+    world.seasonIndex = division.index = 2
+    division.finished = false
+    division.table.find((row) => row.teamId === elite.id)!.won = 2
+    syncWorldAIAchievements(world, restored, undefined, 2000, owners)
+    expect(restored[elite.id].achievements?.bestProgress?.league_wins_30).toBe(40)
+  })
+
+  it('正式比赛按 AI 自己的主客视角记录单场成就', () => {
+    const game = createInitialGame(42)
+    const [home, away] = game.aiTeams
+    const engine = new MatchEngine({ seed: 42, home: teamInputFromAI(home), away: teamInputFromAI(away), knockout: false })
+    engine.state.score = { home: 0, away: 1 }
+    engine.state.stats.away.redCards = 1
+    const record = createMatchRecord(game, engine.state, { isLeague: true, homeAway: 'home', opponentId: away.id, opponentName: away.name, seed: 42 })
+    expect(record.result).toBe('loss')
+    const ai = createAIClub(elite, 42)
+    recordAIMatchAchievements(ai, away.id, record, 1000)
+    expect(ai.achievements?.unlocked?.feat_red_card_win).toBe(1000)
+  })
+})

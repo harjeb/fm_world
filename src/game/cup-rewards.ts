@@ -1,6 +1,7 @@
 import type { CupId } from './data/cup-config.ts'
 import type { SeasonCupId } from './season-cups.ts'
 import { SEASON_CUP_REWARDS } from './data/season-cup-rewards.ts'
+import { legendCoachCeilingBonus } from './legend-coaches.ts'
 import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
 import type { AttrKey, Attributes, GameState, Player, TrainingSession } from './types.ts'
 import { createPlayerFromSeed, seedById } from './data/players.ts'
@@ -211,5 +212,5 @@ export function ensureCupCeilingClaims(game: GameState): boolean {
 export function effectiveTrainingCeilings(session: TrainingSession): Attributes {
   const bonus = session.cupCeilingBonus
   const clubBonus = typeof bonus === 'number' && Number.isFinite(bonus) ? Math.max(0, bonus) : 0
-  return effectiveClubCeilings(session.candidate, clubBonus, legendValue(session.candidate, 'lg_ceiling_break', 200), session.hiddenCeilingVersion !== 1)
+  return effectiveClubCeilings(session.candidate, clubBonus + legendCoachCeilingBonus(session.legendCoachClubId), legendValue(session.candidate, 'lg_ceiling_break', 200), session.hiddenCeilingVersion !== 1)
 }

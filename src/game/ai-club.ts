@@ -10,13 +10,16 @@ import { keeperLoadoutFor, upgradeKeeperSignature } from './keeper-profiles.ts'
 import { isOnMarketToday } from './market-window.ts'
 import { attrHardLimit, attrMax, isMainAttr } from './scale.ts'
 import { cupCeilingBonusFromClaims } from './cup-rewards.ts'
+import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
 import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type GameState, type LegendBook, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
 import { FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { aiBuysLeft, noteAIBuy } from './transfer-rules.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
-import { bookKey } from './legend-learning.ts'
+import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
+import { LEGEND_SKILL_IDS } from './data/legend-skills.ts'
+import { legendCoachForClub } from './legend-coaches.ts'
 
 /**
  * 电脑球队的经营。
@@ -78,7 +81,8 @@ function shuffleWith<T>(items: readonly T[], rng: ReturnType<typeof derivedRng>)
 /**
  * 赛季初按联赛级别从当季商店货架（shopCatalog）为 AI 发放金色技能书（永久入库、幂等不重发）：
  * - 先锋联赛 2 本 / 季，精英联赛 4 本 / 季，冠军联赛 6 本 / 季；
- * - 自动跳过库存里已有的书；4 本及以上时保证外场、门将、辅助均衡覆盖。
+ * - 自动跳过库存里已有的书；4 本及以上时保证外场、门将、辅助均衡覆盖；
+ * - 冠军联赛另外按赛季解锁少量传奇挑战书，独立记账。
  */
 export function grantAISeasonShopBooks(
   state: AIClubState,
@@ -87,12 +91,12 @@ export function grantAISeasonShopBooks(
   seasonIndex: number,
 ): number {
   const season = Math.max(1, Math.floor(Number.isFinite(seasonIndex) ? seasonIndex : 1))
-  if ((state.booksSeason ?? 0) >= season) return 0
+  const advanced = grantAISeasonLegendBook(state, club, worldSeed, season)
+  if ((state.booksSeason ?? 0) >= season) return advanced
   const count = AI_SEASON_SHOP_BOOKS[club.tier] ?? AI_SEASON_SHOP_BOOKS.division2
   const catalog = shopCatalog(worldSeed, season)
   const existing = state.books ?? []
-  const owned = new Set(existing.map((book) => bookKey(book)))
-  const available = catalog.filter((offer) => !owned.has(bookKey(offer)))
+  const available = catalog.filter((offer) => !hasInventoryBookAtOrAbove(existing, offer))
   const rng = derivedRng(worldSeed, 'ai-shop-books', club.id, season)
   const outfield = shuffleWith(available.filter((offer) => offer.category === 'main' && offer.scope === 'field'), rng)
   const gk = shuffleWith(available.filter((offer) => offer.category === 'main' && offer.scope === 'gk'), rng)
@@ -117,9 +121,28 @@ export function grantAISeasonShopBooks(
     const rest = shuffleWith([...outfield, ...gk, ...aux], rng)
     take(rest, count - picked.length)
   }
-  if (picked.length) state.books = [...existing, ...picked]
+  for (const book of picked) storeInventoryBook(existing, book)
+  if (picked.length) state.books = existing
   state.booksSeason = season
-  return picked.length
+  return picked.length + advanced
+}
+
+/** 只取已开放的传奇挑战书，不把杯赛专属奖品或未开放商店商品放进池子。 */
+function grantAISeasonLegendBook(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  worldSeed: number,
+  season: number,
+): number {
+  if (club.tier !== 'champions' || season < 2 || (state.legendBooksSeason ?? 0) >= season) return 0
+  const tier = season === 2 ? 'gold' : 'rainbow'
+  const available = LEGEND_SKILL_IDS.map((id): LegendBook => ({ id, tier }))
+    .filter((book) => !hasInventoryBookAtOrAbove(state.books, book))
+  state.legendBooksSeason = season
+  if (!available.length) return 0
+  const rng = derivedRng(worldSeed, 'ai-legend-books', club.id, season)
+  storeInventoryBook(state.books ??= [], available[rng.int(available.length)])
+  return 1
 }
 
 /** 给世界里全部非玩家（且联机无主）的 AI 俱乐部幂等发放当季商店技能书。 */
@@ -568,6 +591,10 @@ export function aiTrainingPerDay(tier: TierId, rng: ReturnType<typeof derivedRng
 
 export type AIAdvanceResult = { trained: number; upgrades: number }
 
+function aiTrainingCeilingBonus(state: AIClubState): number {
+  return cupCeilingBonusFromClaims(state.cupCeilingClaims) + achievementCeilingBonusFromClaims(state.achievements?.claimed)
+}
+
 /**
  * 推进一支电脑球队：收钱、涨球迷、按频率培养、偶尔升设施。
  * `rounds` 是这次补算了多少轮，每天的训练次数按 AVERAGE_ROUND_GAME_DAYS（一天两轮，平均一轮 2 个游戏日）折算。
@@ -605,9 +632,10 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
       splitSeed(seed, `program-${state.trained}-${slot}`),
       state.economy,
       seasonIndex,
-      cupCeilingBonusFromClaims(state.cupCeilingClaims),
+      aiTrainingCeilingBonus(state),
       players,
       state.books,
+      legendCoachForClub(club.id) ? club.id : undefined,
     )
     state.trained += 1
     trained += 1
@@ -719,7 +747,7 @@ export function recoverWipedAITeamCards(
   if (!targetSlots.length) return false
 
   const perPlayerSessions = Math.min(10, Math.max(4, Math.floor(state.trained / Math.max(1, players.length))))
-  const cupBonus = cupCeilingBonusFromClaims(state.cupCeilingClaims)
+  const cupBonus = aiTrainingCeilingBonus(state)
   const seed = splitSeed(worldSeed, `ai-recover-wiped-${club.id}-s${seasonIndex}`)
   let equipped = false
   for (const slot of targetSlots) {
@@ -735,6 +763,7 @@ export function recoverWipedAITeamCards(
         cupBonus,
         players,
         state.books,
+        legendCoachForClub(club.id) ? club.id : undefined,
       )
       const rating = playerCa(trainedPlayer)
       const trainedSkills = [...trainedPlayer.skills]
@@ -778,7 +807,7 @@ export function backfillAICardSkills(
     .map((player, slot) => ({ slot, priority: (player.skills.length > 0 ? 10_000 : 0) + playerCa(player) }))
     .sort((a, b) => b.priority - a.priority)
     .map((item) => item.slot)
-  const cupBonus = cupCeilingBonusFromClaims(state.cupCeilingClaims)
+  const cupBonus = aiTrainingCeilingBonus(state)
   for (const slot of slots) {
     const player = players[slot]
     const card = state.cards[String(slot)]
@@ -792,6 +821,7 @@ export function backfillAICardSkills(
       cupBonus,
       players,
       state.books,
+      legendCoachForClub(team.id) ? team.id : undefined,
     )
     const trainedSkills = [...trained.skills]
     const trainedSkillTiers = trained.skillTiers ? { ...trained.skillTiers } : {}

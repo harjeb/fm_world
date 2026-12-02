@@ -23,6 +23,7 @@ import { isOnlineMode, onlineState } from '../../online.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
 import { clubLook, compareRow, crest, distinctKit, emptyState, icon, matchRatingBadge, meter, ownName, panel, posBadge, primaryPosition, tag } from '../components.ts'
 import { clockText, esc, positionLabel, teamStatusTacticBadge, teamTacticSummary } from '../format.ts'
+import { legendCoachForClub } from '../../game/legend-coaches.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { matchPlanLabel, matchPlanPhaseName } from '../../game/pes/match-plan.ts'
 import { game, ui } from '../state.ts'
@@ -114,6 +115,7 @@ function dugoutShoutPanel(engine: GameEngine): string {
   const players = onPitch(team)
   const selectedTarget = players.some((p) => p.sourceId === ui.matchShoutTarget) ? ui.matchShoutTarget : ''
   const lastFeedback = team.shoutHistory?.at(-1)?.dugoutFeedback
+  const coach = legendCoachForClub(team.legendCoachClubId)
   const pendingNote = preplayed && (active.liveShouts ?? []).some((item) => item.side === side && item.atClock > Math.floor(state.clock))
     ? '（最新喊话已同步至服务器重算，画面即将生效）'
     : ''
@@ -130,6 +132,7 @@ function dugoutShoutPanel(engine: GameEngine): string {
     <div class="shout-head">
       <div class="shout-title">
         <b>📢 场边喊话</b>
+        ${coach ? tag(`传奇教练 · ${esc(coach.name)}`, coach.command.tier === 'rainbow' ? 'skill-rainbow' : 'gold') : ''}
         ${statusBadge}
         ${preplayed ? `<span class="muted small">联机直播 ${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前实时生效并重算后半场</span>` : '<span class="muted small">不消耗暂停 · 全队或单人点名 · 按局势/性格有正负反馈</span>'}
       </div>

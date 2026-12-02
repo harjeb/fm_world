@@ -3,7 +3,7 @@ import type { SeasonCupId } from './season-cups.ts'
 import { SEASON_CUP_REWARDS } from './data/season-cup-rewards.ts'
 import { economyOf } from './economy.ts'
 import { applyCupCeilingReward } from './cup-rewards.ts'
-import { addLegendBook } from './legend-books.ts'
+import { addLegendBook, storeInventoryBook } from './legend-books.ts'
 
 /** 实际上场比赛的双方各得一次；轮空不发，下一场出赛时照常发。 */
 export function seasonCupMatchRewardKey(matchId: string): string { return `match:${matchId}` }
@@ -71,4 +71,17 @@ export function awardAISeasonCup(state: AIClubState, cupId: SeasonCupId, matchId
     claims[titleKey] = amount
     if (SEASON_CUP_REWARDS[cupId].ceiling > 0) (state.cupCeilingClaims ??= {})[cupId] = true
   }
+  const book = SEASON_CUP_REWARDS[cupId].book
+  if (champion && book) storeInventoryBook(state.books ??= [], book)
+}
+
+/** 旧世界冠军金币已经发过：仅按原 AI 冠军账本补书，不再发金币。 */
+export function backfillAISeasonCupBooks(state: AIClubState): boolean {
+  let changed = false
+  for (const [cupId, reward] of Object.entries(SEASON_CUP_REWARDS)) {
+    if (!reward.book) continue
+    if (!Object.keys(state.seasonCupGoldClaims ?? {}).some((key) => key.startsWith('champion:') && key.endsWith(`:${cupId}`))) continue
+    changed = storeInventoryBook(state.books ??= [], reward.book) || changed
+  }
+  return changed
 }

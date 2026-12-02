@@ -17,7 +17,9 @@ import { addLegacySignature } from './data/players.ts'
 import { ensureCards } from './cards.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeStarTraits } from './names.ts'
 import { ensurePve } from './pve.ts'
-import { ensureAchievements, syncUnlockedAchievements } from './achievements.ts'
+import { ensureAchievements, syncUnlockedAchievements, syncWorldAIAchievements } from './achievements.ts'
+import { grantAllAISeasonShopBooks } from './ai-club.ts'
+import { backfillAISeasonCupBooks } from './season-cup-rewards.ts'
 import { pruneChemistry } from './chemistry.ts'
 import { migratePositionProfiles } from './position-profile-migration.ts'
 import { repairPeakRewardBaseAttrs } from './peak-reward.ts'
@@ -200,11 +202,20 @@ export function loadGame(): GameState | null {
     const attrsUpgraded = upgradeBurstAttr(parsed)
     const pveAdded = ensurePve(parsed)
     const achievementsAdded = ensureAchievements(parsed).changed
+    let aiProgressUpdated = false
+    if (!parsed.shared && parsed.world && parsed.aiClubs) {
+      aiProgressUpdated = grantAllAISeasonShopBooks(parsed.world, parsed.aiClubs, parsed.seed) > 0
+      for (const club of parsed.world.clubs) {
+        const ai = !club.isPlayer ? parsed.aiClubs[club.id] : undefined
+        if (ai) aiProgressUpdated = backfillAISeasonCupBooks(ai) || aiProgressUpdated
+      }
+      aiProgressUpdated = syncWorldAIAchievements(parsed.world, parsed.aiClubs, Object.fromEntries(parsed.aiTeams.map((team) => [team.id, team])), Date.now()) || aiProgressUpdated
+    }
     const wagesRepaired = repairInflatedContractWages(parsed.roster)
     const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster)
     parsed.ui = parsed.ui ?? { screen: 'home' }
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
-    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || wagesRepaired || peakBaseRepaired) saveGame(parsed)
+    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || peakBaseRepaired) saveGame(parsed)
     return parsed
   } catch {
     return null

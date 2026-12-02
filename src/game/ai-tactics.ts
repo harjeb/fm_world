@@ -12,7 +12,7 @@
  *
  * 全模块纯确定性（不消耗任何世界或比赛 RNG），确保联机 `MatchJob` 预计算与客户端 2D 回放 100% 逐帧一致。
  */
-import type { AutoSubPlan, FormationId, Lineup, MatchMentality, Player, Position, RoleId, Tactics, TierId } from './types.ts'
+import type { AutoSubPlan, FormationId, Lineup, MatchMentality, Player, Position, RoleId, SlotActionPreferences, Tactics, TierId } from './types.ts'
 import type { MatchPlayerState, MatchTeamState } from './match/types.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { FULL_BACK_DEPTH, ROLES } from './data/roles.ts'
@@ -462,6 +462,52 @@ export function deriveAITacticalProfile(input: AITacticalProfileInput): AITactic
   }
 }
 
+type AICoachingClub = Pick<AITacticalProfileInput, 'clubStyle' | 'seedTactics' | 'tier' | 'strength'>
+
+export function hasEliteAICoaching(club: AICoachingClub): boolean {
+  return club.tier === 'champions' || (club.strength ?? 0) >= 5
+}
+
+/** 按球队打法和槽位分工写入偏好；轮换与换人沿用槽位，不绑定球员。 */
+export function applyEliteAICoaching(lineup: Lineup, club: AICoachingClub): void {
+  if (!hasEliteAICoaching(club)) return
+  const seed = club.seedTactics ?? lineup.tactics
+  const style = lineup.tacticalStyle
+  const hint = club.clubStyle ?? ''
+  const counterIdentity = /反击|快速转换|纵向直传/.test(hint) || (seed.passing === 'direct' && seed.line === 'low')
+  const possessionIdentity = /传控|控球|短传/.test(hint) || seed.passing === 'short'
+  const counter = counterIdentity || (!possessionIdentity && (style === 'directCounter' || style === 'fluidCounter'))
+  const possession = !counter && (possessionIdentity || style === 'tikiTaka' || style === 'verticalTiki' || style === 'control')
+  const wide = !counter && !possession && (seed.attack === 'wing' || style === 'wingPlay')
+  const prefs: NonNullable<Lineup['slotPreferences']> = {}
+  for (const slot of FORMATIONS[lineup.formationId].slots) {
+    const role = lineup.starters.find((s) => s.slotId === slot.id)?.role ?? slot.defaultRole
+    const wing = slot.position === 'W' && slot.x >= FULL_BACK_DEPTH
+    const forward = slot.position === 'ST' || wing
+    const midfield = slot.position === 'CM' && role !== 'cm_destroyer' && slot.x >= FULL_BACK_DEPTH
+    let pref: SlotActionPreferences
+    if (slot.position === 'GK') {
+      pref = possession ? { gkDistribution: -1 } : counter ? { gkDistribution: 1 } : {}
+    } else if (counter) {
+      pref = forward ? { forwardRun: 2, ...(wing ? { passRisk: 1 } : {}) }
+        : midfield ? { passRisk: 2, ...(role === 'cm_box2box' ? { forwardRun: 1 } : {}) }
+        : { forwardRun: -1 }
+    } else if (possession) {
+      pref = slot.position === 'ST' ? { passRisk: -1 }
+        : { shoot: -1, passRisk: -1, ...(wing ? { cross: -1 } : {}) }
+    } else if (wide && wing) {
+      pref = { cross: 2, dribble: 1 }
+    } else if (style === 'highPress' && (forward || midfield)) {
+      pref = { forwardRun: 1 }
+    } else {
+      pref = forward ? { forwardRun: 1 } : { shoot: -1 }
+    }
+    if (Object.keys(pref).length) prefs[slot.id] = pref
+  }
+  lineup.autoShout = true
+  lineup.slotPreferences = prefs
+}
+
 /** 将 AI 战术画像写入阵容（原地更新并返回同一份 `Lineup`）。 */
 export function applyAITacticsToLineup(
   lineup: Lineup,
@@ -471,6 +517,7 @@ export function applyAITacticsToLineup(
   lineup.tacticalStyle = profile.tacticalStyle
   lineup.tacticalInstructions = profile.tacticalInstructions
   lineup.tactics = profile.tactics
+  applyEliteAICoaching(lineup, options)
   return lineup
 }
 

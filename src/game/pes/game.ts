@@ -663,6 +663,7 @@ export class PesGame {
           positiveCount: record.positiveCount,
           neutralCount: record.neutralCount,
           negativeCount: record.negativeCount,
+          ...(record.legendCoach ? { legendCoach: record.legendCoach } : {}),
           reactions: record.reactions,
         },
       },

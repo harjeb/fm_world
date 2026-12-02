@@ -775,6 +775,8 @@ export type TrainingSession = {
   candidate: Player
   /** 当前所属俱乐部的奖杯上限加成；夺冠后会同步到进行中的培养。 */
   cupCeilingBonus?: number
+  /** 本轮开训时绑定的传奇教练俱乐部；旧课程不补写。 */
+  legendCoachClubId?: string
   /** 本轮携带的技能书快照；书不消耗。 */
   books?: LegendBook[]
   /** 已抽出的交流赛后选项及同一行动等待处理的普通事件，均随存档保存。 */
@@ -1052,6 +1054,8 @@ export type PlayerShoutState = {
   mood: ShoutMood
   delta: number
   attrs: AttrKey[]
+  /** 传奇教练对主属性的临时评分覆盖；不写入球员属性。 */
+  coachDeltas?: Partial<Record<AttrKey, { value: number; expiresAt: number; fallback?: number }>>
   appliedAt: number
   expiresAt: number
   targeted?: boolean
@@ -1087,6 +1091,7 @@ export type MatchShoutRecord = {
   neutralCount: number
   negativeCount: number
   dugoutFeedback: string
+  legendCoach?: { name: string; skill?: string }
   reactions: MatchShoutReaction[]
 }
 
@@ -1137,6 +1142,7 @@ export type MatchLogEntry = {
     positiveCount: number
     neutralCount: number
     negativeCount: number
+    legendCoach?: MatchShoutRecord['legendCoach']
     reactions: MatchShoutReaction[]
   }
   /** 射门落点（球门线上的具体位置），回放据此把球踢向角落而不是球门正中。 */
@@ -1779,10 +1785,16 @@ export type AIClubState = {
    * 全队都练过一遍后清空重新开一圈；球员离队后自然从名单里剔除。
    */
   trainedOwners?: string[]
-  /** 电脑球队的技能书库存：每个赛季初按级别从当季商店货架领取若干本金书，永久保留。 */
+  /** 电脑球队的永久技能书库存：商店、赛季解锁和夺冠奖励共用。 */
   books?: LegendBook[]
   /** 最近一次按赛季发放商店技能书的赛季号，用于幂等防重复发放。 */
   booksSeason?: number
+  /** 高阶书独立记账，旧存档已领当季金书也可以补齐。 */
+  legendBooksSeason?: number
+  achievements?: AchievementState
+  achievementShopPoints?: number
+  /** 联赛积分表轮换后仍需保留生涯胜场。 */
+  achievementLeagueWins?: { throughSeason: number; wins: number }
 }
 
 export type MatchContext = {

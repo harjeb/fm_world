@@ -136,6 +136,8 @@ export type MatchTeamState = {
   players: MatchPlayerState[]
   bench: MatchPlayerState[]
   autoSubs?: AutoSubPlan
+  /** 开球时冻结的传奇教练俱乐部，旧回放没有此字段。 */
+  legendCoachClubId?: string
   /** 是否开启离线/未观赛自动喊话兜底。 */
   autoShout?: boolean
   /** 本场已使用的喊话次数。 */
@@ -371,8 +373,10 @@ export type MatchTeamInput = {
   /** 是否启用 AI 主教练临场战术调度与智能换人。 */
   aiCoach?: boolean
   autoShout?: boolean
+  legendCoachClubId?: string
   autoSubs?: AutoSubPlan
   chemistry?: Record<string, number>
+  slotPreferences?: Partial<Record<string, SlotActionPreferences>>
   starters: { player: Player; role: RoleId; slotId: string }[]
   bench: Player[]
 }

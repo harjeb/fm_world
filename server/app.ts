@@ -82,9 +82,10 @@ import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
 import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
 import { cancelUnfinishedTraining } from '../src/game/batch-training.ts'
-import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch } from '../src/game/season-cup-rewards.ts'
+import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { clubCeilingBonus, ensureCupCeilingClaims } from '../src/game/cup-rewards.ts'
+import { legendCoachClubId } from '../src/game/legend-coaches.ts'
 import { preservePeakAttempts, validatePeakSave } from './peak-guard.ts'
 import { preserveLegendAttempts, validateLegendSave } from './legend-guard.ts'
 import { validateLegacyCupSave } from './legacy-cup-guard.ts'
@@ -95,7 +96,7 @@ import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta, type StoredTra
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook } from '../src/game/shop.ts'
 import { isShopDebuffSkill } from '../src/game/data/shop-debuff-skills.ts'
-import { claimAchievement, claimAllAchievements, ensureAchievements, syncUnlockedAchievements } from '../src/game/achievements.ts'
+import { claimAchievement, claimAllAchievements, ensureAchievements, syncAIClubDevelopmentAchievements, syncUnlockedAchievements, syncWorldAIAchievements, unlockedAIAchievementTitles } from '../src/game/achievements.ts'
 import {
   grantBoardBugCompensation,
   grantLiveMatchBugCompensation,
@@ -1332,7 +1333,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (season && rewardBackfill && complete) { season.aiRewardVersion = 1; changed = true }
     if (changed) persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
   }
-  if (ensureWorldHistoryDivisions(sharedWorld.world)) {
+  const historyRepaired = ensureWorldHistoryDivisions(sharedWorld.world)
+  let aiBooksBackfilled = false
+  for (const [id, ai] of Object.entries(sharedWorld.aiClubs ?? {})) {
+    if (!sharedWorld.owners[id]) aiBooksBackfilled = backfillAISeasonCupBooks(ai) || aiBooksBackfilled
+  }
+  const aiAchievementsSynced = syncWorldAIAchievements(sharedWorld.world, sharedWorld.aiClubs, sharedWorld.teams, now(), sharedWorld.owners)
+  if (historyRepaired || aiBooksBackfilled || aiAchievementsSynced) {
     persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
   }
   const matchScheduler = new MatchScheduler(
@@ -1428,6 +1435,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
       advanceAIClub(state, club, team, rounds, splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed)
+      syncAIClubDevelopmentAchievements(state, team, now())
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
       if (`${state.economy.balance}|${state.trained}|${state.upgrades}` !== before) changed = true
@@ -1898,6 +1906,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
         division.finished = division.fixtures.every((fixture) => fixture.played)
         division.champion = division.finished ? division.table[0]?.teamId ?? null : null
+        syncWorldAIAchievements(sharedWorld.world, sharedWorld.aiClubs, sharedWorld.teams, now(), sharedWorld.owners)
         anyChanged = true
         worldChanged = true
       }
@@ -2320,6 +2329,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // RANK and public facilities do not reveal cards or finances of managed clubs.
       rating: controller ? Math.round(lineupRating(controller.game.roster, controller.game.lineup)) : team ? Math.round(lineupRating(team.players, team.lineup)) : undefined,
       facilities: owner ? undefined : publicFacilities(sharedWorld.aiClubs?.[club.id]?.economy),
+      aiAchievements: !owner && includeRoster ? unlockedAIAchievementTitles(sharedWorld.aiClubs?.[club.id]) : undefined,
     }
   }
 
@@ -3268,7 +3278,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       target.energy = Math.max(0, (target.energy ?? 100) - TRAINING_ENERGY_COST)
       const economy = economyOf(game)
       const seed = splitSeed(sharedWorld.seed, `ai-takeover-train-${account.id}-${game.season.index}-${game.season.round}-${target.id}`)
-      const session = simulateAITrainingSession(target, seed, economy, game.season.index, clubCeilingBonus(game), game.roster)
+      const session = simulateAITrainingSession(target, seed, economy, game.season.index, clubCeilingBonus(game), game.roster, undefined, legendCoachClubId(game))
       const gk = target.positions.GK > 0
       if (caOf(session.candidate.attrs, gk) > caOf(target.attrs, gk) + 0.5) {
         const card = addTrainedCard(game, session)
@@ -3788,6 +3798,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 电脑球队也过了一个赛季：清掉已经并进名单的签入，账本和设施继续滚，并按新赛季级别发放商店技能书、核对球星守恒。
       for (const state of Object.values(sharedWorld.aiClubs ?? {})) state.signings = []
       grantAllAISeasonShopBooks(next, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.owners)
+      syncWorldAIAchievements(next, sharedWorld.aiClubs, teams, now(), sharedWorld.owners)
       sharedWorld.reserveStars ??= []
       const rolledAudit = reconcileWorldStars({
         world: next,
@@ -5336,6 +5347,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         // 开训时的隐藏属性规则由服务器固定；普通存档不能擅自更改旧课程的上限。
         if (same && previous.hiddenCeilingVersion === 1) session.hiddenCeilingVersion = 1
         else delete session.hiddenCeilingVersion
+        if (same && previous.legendCoachClubId) session.legendCoachClubId = previous.legendCoachClubId
+        else delete session.legendCoachClubId
       }
       if (body.game.activeMatch?.preplayed && !account.game.activeMatch) delete body.game.activeMatch
       const peakError = validatePeakSave(account.game, body.game)

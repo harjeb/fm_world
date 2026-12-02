@@ -21,10 +21,11 @@ import type {
   MatchMentality,
   AutoSubPlan,
 } from '../types.ts'
-import { evaluateShoutReactions, isShoutKind, normalizeScheduledShouts, resolveShoutTarget, shoutCooldownSeconds, shoutStatusOf } from './shouts.ts'
+import { evaluateShoutReactions, isShoutKind, normalizeScheduledShouts, pickAutoShout, resolveShoutTarget, shoutCooldownSeconds, shoutStatusOf } from './shouts.ts'
 import { MATCH_TACTICS, MATCH_MENTALITY_LABELS, executeTeamAutoSubs, validateLiveAutoSubPlan } from './management.ts'
 import { evaluateAICoachTactics, executeAICoachSubs } from '../ai-tactics.ts'
 import { FORMATIONS } from '../data/formations.ts'
+import { preferenceValue } from '../action-preferences.ts'
 import { MAX_SUBS } from '../squad.ts'
 import { ROLES, ROLES_BY_POSITION } from '../data/roles.ts'
 import { SKILLS, TRAITS } from '../data/skills.ts'
@@ -273,6 +274,7 @@ export class MatchEngine {
         : oldOwner ? { x: oldOwner.x, y: oldOwner.y } : { x: oldBall.x, y: oldBall.y }
       if (this.state.phase !== 'shootout' && this.state.clock < this.atomicPlayEnd()) {
         this.applyAutoSubs()
+        this.applyAutoAIShouts()
         this.applyMatchPlans(false)
       }
       if (this.state.phase === 'shootout') {
@@ -440,6 +442,7 @@ export class MatchEngine {
     if (this.state.phase === 'shootout' || this.state.finished) return
     if (this.state.clock < this.durationSeconds) {
       this.applyAutoSubs()
+      this.applyAutoAIShouts()
       this.applyMatchPlans(false)
     }
     const pending = this.state.pendingSetPiece
@@ -1193,6 +1196,7 @@ export class MatchEngine {
     let missed = 0
     let recognized = 0
     const dir = dirOf(carrier.side)
+    const prefs = team.aiCoach ? carrier.actionPreferences : undefined
     const carrierGoalDistance = distance(carrier, { x: goalXOf(carrier.side), y: GOAL_Y })
     const nearestOpp = this.nearestOpponent(opp, carrier)
     const pressure = nearestOpp ? Math.max(0, 9 - distance(nearestOpp, carrier)) / 9 : 0
@@ -1232,6 +1236,9 @@ export class MatchEngine {
       if (carrier.role === 'cm_organizer' && type !== 'cross') tactical += 0.008
       if (carrier.role === 'st_target' && receiverInBox) tactical += 0.012
       if (receiver.role === 'st_runner' && type === 'through') tactical += 0.018
+      if (type === 'through' || forward > 8) tactical += preferenceValue(prefs, 'passRisk') * 0.014
+      if (type === 'cross') tactical += preferenceValue(prefs, 'cross') * 0.016
+      if (carrier.position === 'GK') tactical += preferenceValue(prefs, 'gkDistribution') * (type === 'short' ? -0.012 : 0.012)
       const time = type === 'short' ? 4 : 6
       passChoices.push({
         kind: 'pass',
@@ -1276,6 +1283,7 @@ export class MatchEngine {
       let tactical = 0
       if (team.tactics.tempo === 'fast' && dx > 0.5) tactical += 0.01
       if (team.tactics.attack === 'wing' && wideZone(carrier)) tactical += 0.012
+      tactical += preferenceValue(prefs, 'dribble') * 0.012
       const choice: ActionChoice = {
         kind: 'dribble',
         start: { x: carrier.x, y: carrier.y },
@@ -1295,7 +1303,8 @@ export class MatchEngine {
       const goal = { x: goalXOf(carrier.side), y: GOAL_Y }
       const model = this.shotModel(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
       const p = model.pGoal
-      const tactical = carrier.role === 'st_finisher' ? 0.02 : 0
+      const tactical = (carrier.role === 'st_finisher' ? 0.02 : 0)
+        + preferenceValue(prefs, 'shoot') * (carrierGoalDistance > 20 ? 0.025 : 0.010)
       const opportunist = carrier.skills.includes('lg_opportunist') ? (carrier.skillTiers?.lg_opportunist === 'rainbow' ? 1.5 : 1.35) : 1
       const chanceValue = this.shotChanceValue(model.chance.type) * opportunist
       const choice: ActionChoice = {
@@ -1566,8 +1575,9 @@ export class MatchEngine {
         x = anchorX + dir * push
         y = anchorY + (ball.y - anchorY) * (0.16 + role.widthBias * 0.12)
       }
+      const runPreference = team.aiCoach ? preferenceValue(player.actionPreferences, 'forwardRun') : 0
       if (player.position === 'ST' || player.position === 'W') {
-        const run = role.forwardRun
+        const run = clamp(role.forwardRun + 0.14 * runPreference, 0, 1.3)
         // 前锋更早开始跑：球一过中线就压向对方防线身后，而不是等球到 60% 才动。
         if (run > 0.45 && progress > 0.35) {
           x = ball.x + dir * (7 + run * 14 + this.eff(player, 'offBall') / 20)
@@ -1581,6 +1591,7 @@ export class MatchEngine {
         x = advanced && progress > 0.45
           ? ball.x + dir * (4 + support * 3)
           : ball.x - dir * (3 + support * 6)
+        x += dir * runPreference * 2
         y = ball.y * 0.45 + anchorY * 0.55 + (player.role === 'cm_destroyer' ? (GOAL_Y - ball.y) * 0.15 : 0)
       } else if (player.position === 'CB') {
         if (role.holdBack) x = player.side === 'home' ? Math.min(x, 53) : Math.max(x, 47)
@@ -2918,7 +2929,19 @@ export class MatchEngine {
     this.state.scheduledShouts = normalizeScheduledShouts([...(this.state.scheduledShouts ?? []), ...shouts])
   }
 
-  shout(kind: ShoutKind, side: MatchSide = 'home', targetPlayerId?: string, eventClock = this.state.clock): { ok: true; record: MatchShoutRecord } | { ok: false; error: string } {
+  private applyAutoAIShouts(): void {
+    const { teams, clock, score, log } = this.state
+    for (const team of teams) {
+      if (!team.aiCoach || !team.autoShout) continue
+      for (const player of team.players) {
+        if (player.shoutState && clock >= player.shoutState.expiresAt) delete player.shoutState
+      }
+      const pick = pickAutoShout({ team, clock, durationSeconds: this.durationSeconds, score, log })
+      if (pick) this.shout(pick.kind, team.side, pick.targetPlayerId, clock, true)
+    }
+  }
+
+  shout(kind: ShoutKind, side: MatchSide = 'home', targetPlayerId?: string, eventClock = this.state.clock, auto = false): { ok: true; record: MatchShoutRecord } | { ok: false; error: string } {
     if (this.state.finished) return { ok: false, error: '比赛已经结束' }
     if (!isShoutKind(kind)) return { ok: false, error: '无效的喊话类型' }
     const team = this.getTeam(side)
@@ -2937,6 +2960,7 @@ export class MatchEngine {
       team,
       targetPlayerId: target?.id,
       knockout: this.knockout,
+      auto,
     })
     for (const player of team.players) {
       const next = states.get(player.id)
@@ -2945,7 +2969,7 @@ export class MatchEngine {
     team.shoutsUsed = (team.shoutsUsed ?? 0) + 1
     team.shoutCooldownUntil = eventClock + shoutCooldownSeconds(this.durationSeconds)
     ;(team.shoutHistory ??= []).push(record)
-    this.state.instructions.push({ step: this.state.step, kind: 'shout', side, shoutKind: kind, ...(target ? { targetPlayerId: target.sourceId } : {}) })
+    this.state.instructions.push({ step: this.state.step, kind: 'shout', side, shoutKind: kind, ...(target ? { targetPlayerId: target.sourceId } : {}), ...(auto ? { autoReason: 'auto_shout' } : {}) })
     this.log('shout', side, record.dugoutFeedback, {
       clock: Math.floor(eventClock * 10) / 10,
       ...(target ? { playerId: target.id } : {}),
@@ -2956,6 +2980,7 @@ export class MatchEngine {
         positiveCount: record.positiveCount,
         neutralCount: record.neutralCount,
         negativeCount: record.negativeCount,
+        ...(record.legendCoach ? { legendCoach: record.legendCoach } : {}),
         reactions: record.reactions,
       },
     })
@@ -2980,6 +3005,7 @@ export class MatchEngine {
       slotId: out.slotId,
       position: out.position,
       detailedPosition: out.detailedPosition,
+      ...(out.actionPreferences ? { actionPreferences: { ...out.actionPreferences } } : {}),
       x: out.x,
       y: out.y,
       stamina: inPlayer.stamina,
