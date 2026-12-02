@@ -3,6 +3,7 @@ import { computeTeamRankTrend } from '../../game/standings-history.ts'
 import { hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/world.ts'
 import { clubRatings } from '../../game/club-rating.ts'
 import { leaderPanels } from '../leaderboard.ts'
+import { dailyBestXIPanel } from '../daily-best-xi.ts'
 import { renderRankTrendChart } from '../rank-chart.ts'
 import { worldLeagueZones } from '../league-zones.ts'
 import { isOnlineMode, onlineKickoffPending, serverNow } from '../../online.ts'
@@ -189,6 +190,7 @@ export function renderSeason(): string {
     </div>
     ${myRankTrendPanel(division)}
     ${game.world?.seasonCupMode === 1 ? `<div class="btn-row pad"><button class="btn" data-nav="cups">${icon('badge', 14)} 查看赛季杯赛对阵与排行</button>${season.finished ? `<button class="btn primary" data-action="go-cup" data-cup="promotion">${icon('flag', 14)} 查看升级杯赛程与战报</button>` : ''}</div>` : ''}
+    ${game.world && season.tier ? dailyBestXIPanel({ world: game.world, tier: season.tier }) : ''}
     <div class="grid season-bottom">
       ${leaderPanels(season, { limit: 8 })}
     </div>

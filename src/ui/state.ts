@@ -1,4 +1,4 @@
-import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId, SkillTier } from '../game/types.ts'
+import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, SkillId, SkillTier, TierId } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
@@ -111,6 +111,7 @@ export type UIState = {
   challengeDivision: string | null
   newsDivision: string | null
   worldDivision: string | null
+  worldBestXITier: TierId | null
   worldRound: number | null
   worldFixtureClubId: string
   worldClubId: string | null
@@ -306,6 +307,7 @@ export const ui: UIState = {
   draftChosenBookId: null,
   newsDivision: null,
   worldDivision: null,
+  worldBestXITier: null,
   worldRound: null,
   worldFixtureClubId: 'ALL',
   worldClubId: null,

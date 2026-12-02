@@ -34,6 +34,7 @@ import { simulateAIvsAIState } from './match/setup.ts'
 import { emptyAutoSubs } from './match/management.ts'
 import { economyOf, payWageBill } from './economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, gameDayOfRound, kickoffAtForRound, latestKickoffAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
+import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -1019,6 +1020,7 @@ export function worldSlots(
 
 export type WorldForClubReadOnlyCache = {
   divisions: ReadonlyArray<SeasonState>
+  dailyBestXI?: WorldState['dailyBestXI']
   seasonCups?: WorldState['seasonCups']
   seasonCupHistory?: WorldState['seasonCupHistory']
 }
@@ -1053,6 +1055,7 @@ export function worldForClub(base: WorldState, clubId: string, readOnly?: WorldF
       starAges: { ...base.starAges },
       history: structuredClone(base.history),
       divisions: base.divisions.map((_, index) => (index === ownIndex ? ownDivision : readOnly.divisions[index])),
+      ...(readOnly.dailyBestXI !== undefined ? { dailyBestXI: readOnly.dailyBestXI } : {}),
       ...(readOnly.seasonCups !== undefined ? { seasonCups: readOnly.seasonCups } : {}),
       ...(readOnly.seasonCupHistory !== undefined ? { seasonCupHistory: readOnly.seasonCupHistory } : {}),
       ...(base.promotionPlayoff ? { promotionPlayoff: mapPlayoff(base.promotionPlayoff) } : {}),
@@ -1450,6 +1453,16 @@ export function simulateOtherDivisions(game: GameState, throughRound: number, se
       const tally = abstractTally(seed, game.world.seasonIndex, fixture.homeId, fixture.awayId, score, matchSeed)
       fixture.scorers = tally.scorers
       fixture.assisters = tally.assisters
+      if (!game.shared) {
+        const book = nameBook(seed, game.world.seasonIndex)
+        recordOfflineMatchPerfs(
+          game.world,
+          synthesizeOfflineAbstractMatchPerfs(game.world, division, fixture, matchSeed, (clubId) => {
+            const entries = book[CLUB_INDEX.get(clubId) ?? hashString(clubId) % book.length] ?? []
+            return entries.map((entry) => entry.name)
+          }),
+        )
+      }
     }
     const names = new Map(division.clubIds?.map((id) => [id, clubs.get(id)?.name ?? id]) ?? [])
     division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
@@ -2190,6 +2203,7 @@ export function advanceWorldSeason(
   // 跨赛区卖方快照只代表上一赛季；新赛季按现有世界数据重新生成，已签走的球星不会留在原队。
   delete world.transferTeams
   delete world.newsEditions
+  delete world.dailyBestXIPerf
   world.seasonIndex++
   world.positionGenerationVersion = 1
   world.seasonStartedAt = Math.min(now, scheduledStart) > 0 ? scheduledStart : now

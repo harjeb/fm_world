@@ -1811,7 +1811,7 @@ function autoFillLineupDraft(): Lineup {
 function loadClubRoster(id: string, focusPlayerId?: string): void {
   if (!isOnlineMode()) return
   void refreshPublicClub(id).then(() => {
-    if (focusPlayerId && ui.clubViewId === id && ui.clubViewPlayerId === focusPlayerId) {
+    if (focusPlayerId && ((ui.clubViewId === id && ui.clubViewPlayerId === focusPlayerId) || (ui.screen === 'world' && ui.worldClubId === id && ui.worldPlayerId === focusPlayerId))) {
       document.getElementById('club-player-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
   }).catch(error => {
@@ -1923,11 +1923,21 @@ document.addEventListener('click', async (event) => {
   const worldDivision = target.closest<HTMLElement>('[data-world-div]')
   if (worldDivision?.dataset.worldDiv) {
     ui.worldDivision = worldDivision.dataset.worldDiv
+    ui.worldBestXITier = null
     ui.worldRound = null
     ui.worldFixtureClubId = 'ALL'
     ui.worldClubId = null
     ui.worldPlayerId = null
     render()
+    return
+  }
+  const bestXITier = target.closest<HTMLElement>('[data-best-xi-tier]')
+  if (bestXITier?.dataset.bestXiTier) {
+    const tier = bestXITier.dataset.bestXiTier
+    if (tier === 'champions' || tier === 'division1' || tier === 'division2') {
+      ui.worldBestXITier = tier
+      render()
+    }
     return
   }
   // 小助手的公开球员名片直接打开所属球队并选中该球员，名单按需从服务器加载。
@@ -1942,19 +1952,20 @@ document.addEventListener('click', async (event) => {
   // 任何界面的球队名都能点开名单：世界页（非弹层/聊天抽屉内）就地展开，其它情况用弹层。
   const clubOpen = target.closest<HTMLElement>('[data-club-open]')
   if (clubOpen?.dataset.clubOpen) {
+    const focusPlayer = clubOpen.dataset.focusPlayer || null
     if (clubOpen.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
     if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer')) {
       ui.worldClubId = clubOpen.dataset.clubOpen
-      ui.worldPlayerId = null
+      ui.worldPlayerId = focusPlayer
       ui.clubViewId = null
       render()
-      document.getElementById('world-roster')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      document.getElementById(focusPlayer ? 'club-player-detail' : 'world-roster')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     } else {
       ui.clubViewId = clubOpen.dataset.clubOpen
-      ui.clubViewPlayerId = null
+      ui.clubViewPlayerId = focusPlayer
       render()
     }
-    loadClubRoster(clubOpen.dataset.clubOpen)
+    loadClubRoster(clubOpen.dataset.clubOpen, focusPlayer ?? undefined)
     return
   }
   const clubPlayer = target.closest<HTMLElement>('[data-club-player]')
@@ -2746,7 +2757,7 @@ document.addEventListener('click', async (event) => {
       ui.newGamePreview = null
       setTeamPickPending(false)
       ui.newGameRequired = false
-      Object.assign(ui, { screen: 'home', trainingPlayerId: null, trainingPointSpend: 0, recycleSelectedIds: [], recycleConfirm: false, trainingBookIds: [], trainingTeammateIds: [], peakCardPlayerId: null, peakCardAttr: null, detailPlayerId: null, reviewId: null, lineupDraft: null, lineupSlot: null, autoSubsDraft: null, matchAutoSubsDraft: null, notice: '新游戏已创建。', matchEngine: null, matchPlaying: false, completing: false, coachPanel: false, seasonRound: null, newsDivision: null, worldDivision: null, worldRound: null, worldFixtureClubId: 'ALL', worldClubId: null, worldPlayerId: null, newGameOpen: false, newGameClubId: null })
+      Object.assign(ui, { screen: 'home', trainingPlayerId: null, trainingPointSpend: 0, recycleSelectedIds: [], recycleConfirm: false, trainingBookIds: [], trainingTeammateIds: [], peakCardPlayerId: null, peakCardAttr: null, detailPlayerId: null, reviewId: null, lineupDraft: null, lineupSlot: null, autoSubsDraft: null, matchAutoSubsDraft: null, notice: '新游戏已创建。', matchEngine: null, matchPlaying: false, completing: false, coachPanel: false, seasonRound: null, newsDivision: null, worldDivision: null, worldBestXITier: null, worldRound: null, worldFixtureClubId: 'ALL', worldClubId: null, worldPlayerId: null, newGameOpen: false, newGameClubId: null })
       maybeOpenChangelog()
       render()
       break

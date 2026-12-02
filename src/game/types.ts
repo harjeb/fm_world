@@ -601,8 +601,73 @@ export type WorldSeasonSummary = {
 }
 
 export type RoundNewsEdition = { season: number; round: number; matches: import('./football-news.ts').Story[]; transfers: (import('./football-news.ts').Story & { at: number })[] }
+
+export type DailyBestXIEntry = {
+  slotId: string
+  position: Position
+  slotLabel: string
+  x: number
+  y: number
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  /** 当日有效比赛评分（1.0–10.0，保留 1 位小数）。 */
+  rating: number
+  appearances: number
+  minutes: number
+  goals: number
+  assists: number
+  saves?: number
+  goalsConceded?: number
+}
+
+export type TierDailyBestXI = {
+  tier: TierId
+  seasonIndex: number
+  dayIndex: number
+  /** 北京时间日期 YYYY-MM-DD。 */
+  dateLabel: string
+  rounds: number[]
+  formationId: ElevenFormationId
+  avgRating: number
+  updatedAt: number
+  /** 严格按阵型 11 个位置顺序排列的入选球员。 */
+  players: DailyBestXIEntry[]
+}
+
+export type DailyBestXISet = Partial<Record<TierId, TierDailyBestXI>>
+
+/** 当日未结算轮次的轻量个人表现缓存（仅单机使用；每日 22:00 定稿后即清理）。 */
+export type DailyMatchPlayerPerf = {
+  tier: TierId
+  divisionId: string
+  round: number
+  dayIndex: number
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  playedPosition: Position
+  preferredSide: 'left' | 'center' | 'right'
+  naturalPositions: PositionTable
+  detailedPositions?: DetailedPositionTable
+  rating: number
+  minutes: number
+  goals: number
+  assists: number
+  saves: number
+  goalsConceded: number
+}
+
 export type WorldState = {
   newsEditions?: Record<string, RoundNewsEdition>
+  /** 每个联赛级别最新一次（每日 22:00 赛后）更新的每日最佳阵容。 */
+  dailyBestXI?: DailyBestXISet
+  /** 单机尚未抵达 22:00 结算节点的当日比赛表现缓存，定稿后自动清理。 */
+  dailyBestXIPerf?: Record<number, DailyMatchPlayerPerf[]>
   /** Missing means legacy deterministic generation; only new worlds/seasons enable the new generator. */
   positionGenerationVersion?: 1
   version: 1

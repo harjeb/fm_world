@@ -54,6 +54,9 @@ import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
+import { publishDailyBestXI } from './daily-best-xi.ts'
+import { beijingDayIndex } from '../src/game/calendar.ts'
+import { beijingDaySettleAtMs } from '../src/game/daily-best-xi.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { leagueMatchClock } from '../src/game/realtime.ts'
 import {
@@ -1236,6 +1239,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!cachedWorldReadOnly || cachedWorldReadOnly.version !== sharedWorldVersion) {
       const cache: WorldForClubReadOnlyCache = {
         divisions: sharedWorld.world.divisions.map((division) => Object.freeze(structuredClone(division))),
+        ...(sharedWorld.world.dailyBestXI ? { dailyBestXI: Object.freeze(structuredClone(sharedWorld.world.dailyBestXI)) } : {}),
         ...(sharedWorld.world.seasonCups ? { seasonCups: Object.freeze(structuredClone(sharedWorld.world.seasonCups)) } : {}),
         ...(sharedWorld.world.seasonCupHistory?.length
           ? { seasonCupHistory: Object.freeze(structuredClone(sharedWorld.world.seasonCupHistory)) as WorldState['seasonCupHistory'] }
@@ -1386,10 +1390,26 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     newsCheckedVersion = sharedWorldVersion
     return published
   }
+  let bestXICheckedVersion = -1
+  let bestXICheckedAfter22Day = -1
+  function updateDailyBestXI(): boolean {
+    const t = now()
+    const day = beijingDayIndex(t)
+    const past22Settle = t >= beijingDaySettleAtMs(day)
+    if (bestXICheckedVersion === sharedWorldVersion && (!past22Settle || bestXICheckedAfter22Day >= day)) return false
+    const published = publishDailyBestXI(sharedWorld.world, matchQueue, t)
+    if (published) persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
+    bestXICheckedVersion = sharedWorldVersion
+    if (past22Settle) bestXICheckedAfter22Day = day
+    return published
+  }
+  updateDailyBestXI()
   function advanceSharedWorld(): boolean {
     const changed = matchScheduler.refresh(now())
     advanceSharedAIClubs()
-    return updateRoundNews() || changed
+    const newsPublished = updateRoundNews()
+    const bestXIPublished = updateDailyBestXI()
+    return changed || newsPublished || bestXIPublished
   }
 
   /**
@@ -2345,6 +2365,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ownClubId: account ? ownedClubId(account) ?? null : null,
       clubs: sharedWorld.world.clubs.map(club => publicWorldClub(club, includeRosters)),
       divisions: sharedWorld.world.divisions.map((division) => ({ id: division.divisionId, tier: division.tier, conference: division.conference, round: division.round, table: division.table, fixtures: division.fixtures.map(({ reportedBy: _reporter, ...fixture }) => fixture) })),
+      ...(sharedWorld.world.dailyBestXI ? { dailyBestXI: structuredClone(sharedWorld.world.dailyBestXI) } : {}),
       ...(sharedWorld.world.seasonCups ? { seasonCups: structuredClone(sharedWorld.world.seasonCups) } : {}),
     }
   }
@@ -5795,7 +5816,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (closed) return
     const published = matchScheduler.refresh(now())
     // 空闲或仅在提前计算时，不必每秒复制所有账号的整份存档。
-    if (updateRoundNews() || changed || published) {
+    const newsPublished = updateRoundNews()
+    const bestXIPublished = updateDailyBestXI()
+    if (newsPublished || bestXIPublished || changed || published) {
       withDeferredWorldPersist(() => {
         for (const account of db.accounts) advanceAccount(account, true)
       })

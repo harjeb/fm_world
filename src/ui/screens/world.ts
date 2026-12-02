@@ -1,6 +1,7 @@
 import { divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
 import { latestPlayedRound } from '../../game/standings-history.ts'
 import { leaderPanels } from '../leaderboard.ts'
+import { dailyBestXIPanel } from '../daily-best-xi.ts'
 import { renderClubRankTrendPanel } from '../rank-chart.ts'
 import { inPostseason, nextSeasonCountdown, PLAYER_TEAM_ID } from '../../game/season.ts'
 import { publicWorld, onlineState } from '../../online.ts'
@@ -313,6 +314,7 @@ export function renderWorld(): string {
         })()}
       </div>
     </div>
+    ${dailyBestXIPanel({ world, snapshot, tier: active.tier, allowTierSwitch: true })}
     ${selectedClub ? `<div id="world-roster" class="world-club-detail">
       ${renderClubRankTrendPanel(selectedClub.id, {
         extraAside: selectedInActiveDiv && normalizedSelectedId

@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.11'
+export const APP_VERSION = 'v1.2.12'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.12',
+    date: '2026-12-02',
+    headline: '每日最佳阵容上线，展示各级联赛 11 人最佳表现',
+    summary: '每天北京时间 22:00 赛果公布后，按冠军联赛、精英联赛和先锋联赛分别评出当日 11 人最佳阵容，并在赛季与世界页面以球场阵容图形式呈现。',
+    items: [
+      {
+        badge: '榜单',
+        tone: 'gold',
+        title: '各联赛级别每日最佳阵容',
+        desc: '每天北京时间 22:00 比赛结束后，根据当日球员比赛表现更新冠军联赛、精英联赛和先锋联赛的每日最佳阵容；可在赛季页查看本级阵容，也可在世界页切换查看各级最佳阵容。',
+      },
+      {
+        badge: '阵容图',
+        tone: 'good',
+        title: '11 人球场阵容图与详情直达',
+        desc: '以 11 人球场阵型图展示每位入选球员的所属队名与当日评分，右侧同步列出当日比赛数据，点击球员或队名即可查看公开资料与球队名单。',
+      },
+    ],
+  },
   {
     version: 'v1.2.11',
     date: '2026-12-01',

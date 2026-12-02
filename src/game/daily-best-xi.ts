@@ -1,0 +1,791 @@
+import { BEIJING_OFFSET_MS, beijingDayIndex } from './calendar.ts'
+import { FORMATION_LIST, FORMATIONS, type FormationSlot } from './data/formations.ts'
+import { performanceRating } from './match/performance.ts'
+import { LEAGUE_REALTIME_MS } from './match/time.ts'
+import { derivedRng } from './rng.ts'
+import { seasonRoundKickoff } from './season-cups.ts'
+import type {
+  AITeam,
+  DailyBestXIEntry,
+  DailyBestXISet,
+  DailyMatchPlayerPerf,
+  DetailedPosition,
+  DetailedPositionTable,
+  ElevenFormationId,
+  Fixture,
+  Player,
+  PlayerMatchStats,
+  Position,
+  PositionTable,
+  SeasonState,
+  TierDailyBestXI,
+  TierId,
+  WorldState,
+} from './types.ts'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const SETTLE_HOUR_BJT = 22
+const MAX_CANDIDATE_POOL = 42
+
+export const WORLD_TIERS: readonly TierId[] = ['champions', 'division1', 'division2']
+
+/** 阵型偏好顺序：总评相同时优先展示现代均衡阵型。 */
+const PREFERRED_FORMATIONS: readonly ElevenFormationId[] = FORMATION_LIST.map((f) => f.id as ElevenFormationId)
+
+const LEFT_DETAILED = new Set<DetailedPosition>(['DL', 'WBL', 'ML', 'AML'])
+const RIGHT_DETAILED = new Set<DetailedPosition>(['DR', 'WBR', 'MR', 'AMR'])
+
+export function beijingDayStartMs(dayIndex: number): number {
+  return dayIndex * DAY_MS - BEIJING_OFFSET_MS
+}
+
+export function beijingDay22KickoffMs(dayIndex: number): number {
+  return beijingDayStartMs(dayIndex) + SETTLE_HOUR_BJT * HOUR_MS
+}
+
+export function beijingDaySettleAtMs(dayIndex: number): number {
+  return beijingDay22KickoffMs(dayIndex) + LEAGUE_REALTIME_MS
+}
+
+export function beijingDateLabel(dayIndex: number): string {
+  const shiftedMs = beijingDayStartMs(dayIndex) + BEIJING_OFFSET_MS
+  return new Date(shiftedMs).toISOString().slice(0, 10)
+}
+
+export function fixtureKickoffMs(
+  division: SeasonState,
+  fixture: Pick<Fixture, 'round' | 'kickoffAt'>,
+): number {
+  return Number.isFinite(fixture.kickoffAt) ? fixture.kickoffAt! : seasonRoundKickoff(division, fixture.round)
+}
+
+function effectiveGameTime(at: number, shift?: number): number {
+  return at + (shift ?? 0)
+}
+
+function fixtureGameKickoff(
+  division: SeasonState,
+  fixture: Pick<Fixture, 'round' | 'kickoffAt'>,
+  worldShift?: number,
+): number {
+  const shift = division.clockShift ?? worldShift ?? 0
+  return effectiveGameTime(fixtureKickoffMs(division, fixture), shift)
+}
+
+/**
+ * 找到某个联赛级别最新一个「已过当日 22:00 轮次并结算完毕」的北京自然日。
+ * - 当天 22:00 之前（或 22:00 比赛尚在直播窗口内未公布）绝不提前切到当天，继续展示上一已结算日；
+ * - 若该级别在某一天已经打完整个赛季（即使末轮早于 22:00），也会结算该日最终名单。
+ */
+export function findLatestSettledBeijingDay(
+  world: WorldState,
+  tier: TierId,
+  now: number,
+  options: { checkRealtime?: boolean } = {},
+): { dayIndex: number; rounds: number[]; settledAt: number } | null {
+  const tierDivisions = world.divisions.filter(
+    (division) => division.tier === tier && division.index === world.seasonIndex,
+  )
+  if (!tierDivisions.length) return null
+
+  const worldShift = world.clockShift ?? 0
+  const effectiveNow = effectiveGameTime(now, worldShift)
+  const currentDay = beijingDayIndex(effectiveNow)
+  const tierFinished = tierDivisions.every(
+    (division) => division.fixtures.length > 0 && division.fixtures.every((fixture) => fixture.played && !!fixture.score),
+  )
+
+  type DayBucket = {
+    dayIndex: number
+    allPlayed: boolean
+    anyPlayed: boolean
+    has22Round: boolean
+    maxKickoff: number
+    rounds: Set<number>
+  }
+
+  const byDay = new Map<number, DayBucket>()
+  for (const division of tierDivisions) {
+    for (const fixture of division.fixtures) {
+      const kickoffGame = fixtureGameKickoff(division, fixture, worldShift)
+      const dayIndex = beijingDayIndex(kickoffGame)
+      if (dayIndex > currentDay) continue
+      let bucket = byDay.get(dayIndex)
+      if (!bucket) {
+        bucket = {
+          dayIndex,
+          allPlayed: true,
+          anyPlayed: false,
+          has22Round: false,
+          maxKickoff: -Infinity,
+          rounds: new Set<number>(),
+        }
+        byDay.set(dayIndex, bucket)
+      }
+      if (fixture.played && fixture.score) {
+        bucket.anyPlayed = true
+      } else {
+        bucket.allPlayed = false
+      }
+      if (kickoffGame >= beijingDay22KickoffMs(dayIndex)) bucket.has22Round = true
+      if (kickoffGame > bucket.maxKickoff) bucket.maxKickoff = kickoffGame
+      bucket.rounds.add(fixture.round)
+    }
+  }
+
+  const sortedDays = [...byDay.values()].sort((a, b) => b.dayIndex - a.dayIndex)
+  for (const bucket of sortedDays) {
+    if (!bucket.anyPlayed || !bucket.allPlayed) continue
+    if (options.checkRealtime && bucket.maxKickoff + LEAGUE_REALTIME_MS > effectiveNow) continue
+    const pastDay22Window = effectiveNow >= beijingDaySettleAtMs(bucket.dayIndex)
+    const isFinalSeasonDay = tierFinished && bucket.dayIndex === sortedDays[0]?.dayIndex
+    if (!bucket.has22Round && !pastDay22Window && !isFinalSeasonDay) continue
+
+    const rounds = [...bucket.rounds].sort((a, b) => a - b)
+    const settledAt = bucket.has22Round
+      ? Math.max(bucket.maxKickoff + (options.checkRealtime ? LEAGUE_REALTIME_MS : 0), beijingDay22KickoffMs(bucket.dayIndex))
+      : Math.max(bucket.maxKickoff, beijingDaySettleAtMs(bucket.dayIndex))
+    return { dayIndex: bucket.dayIndex, rounds, settledAt }
+  }
+
+  return null
+}
+
+function slotSideFromId(slotId: string): 'left' | 'center' | 'right' {
+  if (slotId === 'lb' || slotId === 'lwb' || slotId === 'lm' || slotId === 'lw') return 'left'
+  if (slotId === 'rb' || slotId === 'rwb' || slotId === 'rm' || slotId === 'rw') return 'right'
+  return 'center'
+}
+
+function primaryPositionOfTable(positions: PositionTable): Position {
+  let best: Position = 'CM'
+  let bestScore = -1
+  for (const pos of ['GK', 'CB', 'W', 'CM', 'ST'] as const) {
+    const score = positions[pos] ?? 0
+    if (score > bestScore) {
+      bestScore = score
+      best = pos
+    }
+  }
+  return best
+}
+
+function preferredSideFromProfile(
+  detailed: DetailedPositionTable | undefined,
+  foot: 'L' | 'R' | 'B' | undefined,
+  playedSide?: 'left' | 'center' | 'right',
+): 'left' | 'center' | 'right' {
+  if (playedSide === 'left' || playedSide === 'right') return playedSide
+  if (detailed) {
+    let bestKey: DetailedPosition | null = null
+    let bestVal = -1
+    for (const [key, val] of Object.entries(detailed) as [DetailedPosition, number | undefined][]) {
+      if (typeof val === 'number' && val > bestVal) {
+        bestVal = val
+        bestKey = key
+      }
+    }
+    if (bestKey && bestVal >= 50) {
+      if (LEFT_DETAILED.has(bestKey)) return 'left'
+      if (RIGHT_DETAILED.has(bestKey)) return 'right'
+      return 'center'
+    }
+  }
+  if (foot === 'L') return 'left'
+  if (foot === 'R') return 'right'
+  return 'center'
+}
+
+function sourcePlayerIdOf(stat: Pick<PlayerMatchStats, 'playerId' | 'sourceId' | 'side'>): string {
+  if (stat.sourceId) return stat.sourceId
+  const prefix = `${stat.side}:`
+  return stat.playerId.startsWith(prefix) ? stat.playerId.slice(prefix.length) : stat.playerId
+}
+
+export type DailyBestXITeamSnapshot = Pick<AITeam, 'id' | 'name' | 'color' | 'formationId' | 'lineup'> & {
+  players: readonly Pick<Player, 'id' | 'name' | 'positions' | 'detailedPositions' | 'foot'>[]
+}
+
+export function extractMatchPerfs(params: {
+  tier: TierId
+  divisionId: string
+  round: number
+  dayIndex: number
+  homeTeam: DailyBestXITeamSnapshot
+  awayTeam: DailyBestXITeamSnapshot
+  playerStats: readonly PlayerMatchStats[]
+}): DailyMatchPlayerPerf[] {
+  const buildLookup = (team: typeof params.homeTeam) => {
+    const formation = FORMATIONS[team.lineup?.formationId ?? team.formationId]
+    const starterSlotByPlayer = new Map<string, FormationSlot>()
+    for (const starter of team.lineup?.starters ?? []) {
+      const slot = formation?.slots.find((item) => item.id === starter.slotId)
+      if (slot) starterSlotByPlayer.set(starter.playerId, slot)
+    }
+    const playerById = new Map(team.players.map((player) => [player.id, player]))
+    return { team, starterSlotByPlayer, playerById }
+  }
+
+  const homeInfo = buildLookup(params.homeTeam)
+  const awayInfo = buildLookup(params.awayTeam)
+  const out: DailyMatchPlayerPerf[] = []
+
+  for (const stat of params.playerStats) {
+    if (!Number.isFinite(stat.minutes) || stat.minutes <= 0) continue
+    const rating = stat.rating ?? performanceRating(stat)
+    if (rating === undefined || !Number.isFinite(rating)) continue
+    const playerId = sourcePlayerIdOf(stat)
+    const info = stat.side === 'home' ? homeInfo : awayInfo
+    const rosterPlayer = info.playerById.get(playerId)
+    const slot = info.starterSlotByPlayer.get(playerId)
+    const naturalPositions: PositionTable = rosterPlayer?.positions
+      ? { ...rosterPlayer.positions }
+      : slot
+        ? {
+            GK: slot.position === 'GK' ? 100 : 0,
+            CB: slot.position === 'CB' ? 100 : 20,
+            W: slot.position === 'W' ? 100 : 20,
+            CM: slot.position === 'CM' ? 100 : 20,
+            ST: slot.position === 'ST' ? 100 : 20,
+          }
+        : { GK: 0, CB: 40, W: 40, CM: 60, ST: 40 }
+    const playedPosition = slot?.position ?? primaryPositionOfTable(naturalPositions)
+    const preferredSide = preferredSideFromProfile(
+      rosterPlayer?.detailedPositions,
+      rosterPlayer?.foot,
+      slot ? slotSideFromId(slot.id) : undefined,
+    )
+    out.push({
+      tier: params.tier,
+      divisionId: params.divisionId,
+      round: params.round,
+      dayIndex: params.dayIndex,
+      playerId,
+      playerName: rosterPlayer?.name ?? stat.name,
+      clubId: info.team.id,
+      clubName: info.team.name,
+      clubColor: info.team.color,
+      playedPosition,
+      preferredSide,
+      naturalPositions,
+      ...(rosterPlayer?.detailedPositions ? { detailedPositions: { ...rosterPlayer.detailedPositions } } : {}),
+      rating,
+      minutes: stat.minutes,
+      goals: stat.goals ?? 0,
+      assists: stat.assists ?? 0,
+      saves: stat.saves ?? 0,
+      goalsConceded: stat.goalsConceded ?? 0,
+    })
+  }
+  return out
+}
+
+type AggregatedCandidate = {
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  playedPosition: Position
+  preferredSide: 'left' | 'center' | 'right'
+  naturalPositions: PositionTable
+  detailedPositions?: DetailedPositionTable
+  exactRating: number
+  rating: number
+  appearances: number
+  minutes: number
+  goals: number
+  assists: number
+  saves: number
+  goalsConceded: number
+  isPrimaryGk: boolean
+  meetsMinMinutes: boolean
+}
+
+function aggregateTierCandidates(perfs: readonly DailyMatchPlayerPerf[], roundCount: number): {
+  primary: AggregatedCandidate[]
+  all: AggregatedCandidate[]
+} {
+  type Acc = {
+    playerId: string
+    playerName: string
+    clubId: string
+    clubName: string
+    clubColor: string
+    latestRound: number
+    posMinutes: Record<Position, number>
+    preferredSide: 'left' | 'center' | 'right'
+    naturalPositions: PositionTable
+    detailedPositions?: DetailedPositionTable
+    ratingWeightedSum: number
+    minutes: number
+    appearances: number
+    goals: number
+    assists: number
+    saves: number
+    goalsConceded: number
+  }
+
+  const byPlayer = new Map<string, Acc>()
+  for (const perf of perfs) {
+    if (!(perf.minutes > 0) || !Number.isFinite(perf.rating)) continue
+    let acc = byPlayer.get(perf.playerId)
+    if (!acc) {
+      acc = {
+        playerId: perf.playerId,
+        playerName: perf.playerName,
+        clubId: perf.clubId,
+        clubName: perf.clubName,
+        clubColor: perf.clubColor,
+        latestRound: perf.round,
+        posMinutes: { GK: 0, CB: 0, W: 0, CM: 0, ST: 0 },
+        preferredSide: perf.preferredSide,
+        naturalPositions: { ...perf.naturalPositions },
+        detailedPositions: perf.detailedPositions ? { ...perf.detailedPositions } : undefined,
+        ratingWeightedSum: 0,
+        minutes: 0,
+        appearances: 0,
+        goals: 0,
+        assists: 0,
+        saves: 0,
+        goalsConceded: 0,
+      }
+      byPlayer.set(perf.playerId, acc)
+    } else if (perf.round >= acc.latestRound) {
+      acc.latestRound = perf.round
+      acc.clubId = perf.clubId
+      acc.clubName = perf.clubName
+      acc.clubColor = perf.clubColor
+      acc.playerName = perf.playerName
+    }
+    acc.posMinutes[perf.playedPosition] += perf.minutes
+    acc.ratingWeightedSum += perf.rating * perf.minutes
+    acc.minutes += perf.minutes
+    acc.appearances += 1
+    acc.goals += perf.goals
+    acc.assists += perf.assists
+    acc.saves += perf.saves
+    acc.goalsConceded += perf.goalsConceded
+  }
+
+  const minMinutes = Math.min(90, Math.max(1, roundCount * 30))
+  const all: AggregatedCandidate[] = []
+  for (const acc of byPlayer.values()) {
+    const exactRating = acc.ratingWeightedSum / Math.max(1, acc.minutes)
+    const roundedRating = Math.round(Math.max(1, Math.min(10, exactRating)) * 10) / 10
+    let playedPosition: Position = 'CM'
+    let topPosMin = -1
+    for (const pos of ['GK', 'CB', 'W', 'CM', 'ST'] as const) {
+      if (acc.posMinutes[pos] > topPosMin) {
+        topPosMin = acc.posMinutes[pos]
+        playedPosition = pos
+      }
+    }
+    const maxOutfieldNat = Math.max(
+      acc.naturalPositions.CB,
+      acc.naturalPositions.W,
+      acc.naturalPositions.CM,
+      acc.naturalPositions.ST,
+    )
+    const isPrimaryGk = acc.naturalPositions.GK >= 50 || (playedPosition === 'GK' && maxOutfieldNat < 45)
+    all.push({
+      playerId: acc.playerId,
+      playerName: acc.playerName,
+      clubId: acc.clubId,
+      clubName: acc.clubName,
+      clubColor: acc.clubColor,
+      playedPosition,
+      preferredSide: acc.preferredSide,
+      naturalPositions: acc.naturalPositions,
+      detailedPositions: acc.detailedPositions,
+      exactRating,
+      rating: roundedRating,
+      appearances: acc.appearances,
+      minutes: Math.round(acc.minutes),
+      goals: acc.goals,
+      assists: acc.assists,
+      saves: acc.saves,
+      goalsConceded: acc.goalsConceded,
+      isPrimaryGk,
+      meetsMinMinutes: Math.round(acc.minutes) >= minMinutes,
+    })
+  }
+
+  const compare = (a: AggregatedCandidate, b: AggregatedCandidate) =>
+    Number(b.meetsMinMinutes) - Number(a.meetsMinMinutes) ||
+    b.exactRating - a.exactRating ||
+    (b.goals + b.assists) - (a.goals + a.assists) ||
+    b.goals - a.goals ||
+    b.minutes - a.minutes ||
+    a.playerName.localeCompare(b.playerName, 'zh-CN') ||
+    a.playerId.localeCompare(b.playerId, 'en')
+
+  all.sort(compare)
+  // 防止只替补踢 5 分钟刷出一次 7.0 评分盖过全天主力：至少累计相当于 1 场球（多轮日 90 分钟）进入主选池。
+  const primary = all.filter((cand) => cand.meetsMinMinutes)
+  return { primary, all }
+}
+
+function buildCandidatePool(primary: readonly AggregatedCandidate[], all: readonly AggregatedCandidate[]): AggregatedCandidate[] {
+  const pickedIds = new Set<string>()
+  const pool: AggregatedCandidate[] = []
+  const addFrom = (source: readonly AggregatedCandidate[]) => {
+    for (const pos of ['GK', 'CB', 'W', 'CM', 'ST'] as const) {
+      let count = 0
+      for (const cand of source) {
+        const fitsPos = pos === 'GK'
+          ? cand.isPrimaryGk
+          : !cand.isPrimaryGk && (cand.playedPosition === pos || cand.naturalPositions[pos] >= 65)
+        if (!fitsPos) continue
+        if (!pickedIds.has(cand.playerId)) {
+          pickedIds.add(cand.playerId)
+          pool.push(cand)
+        }
+        if (++count >= 8) break
+      }
+    }
+    for (const cand of source) {
+      if (pool.length >= MAX_CANDIDATE_POOL) break
+      if (!pickedIds.has(cand.playerId)) {
+        pickedIds.add(cand.playerId)
+        pool.push(cand)
+      }
+    }
+  }
+  addFrom(primary)
+  if (pool.length < 11 || !pool.some((c) => c.isPrimaryGk)) {
+    addFrom(all)
+  }
+  return pool.slice(0, MAX_CANDIDATE_POOL)
+}
+
+function slotWeight(slot: FormationSlot, cand: AggregatedCandidate): number {
+  const contributionTieBreak = (cand.goals * 0.004) + (cand.assists * 0.0025) + (cand.saves * 0.001)
+  const minutesPenalty = cand.meetsMinMinutes ? 0 : -4.0
+  if (slot.position === 'GK') {
+    if (!cand.isPrimaryGk && (cand.naturalPositions.GK ?? 0) < 40) return cand.exactRating - 100 + minutesPenalty
+    return cand.exactRating + minutesPenalty + contributionTieBreak
+  }
+  if (cand.isPrimaryGk) return cand.exactRating - 100 + minutesPenalty
+
+  const nat = cand.naturalPositions[slot.position] ?? 0
+  const naturalMatch = cand.playedPosition === slot.position || nat >= 65
+  const penalty = (naturalMatch ? 0 : nat >= 35 ? -0.8 : -2.5) + minutesPenalty
+
+  let sideBonus = 0
+  if (slot.y < 0.42 && cand.preferredSide === 'left') sideBonus += 0.03
+  else if (slot.y > 0.58 && cand.preferredSide === 'right') sideBonus += 0.03
+  else if (slot.y >= 0.42 && slot.y <= 0.58 && cand.preferredSide === 'center') sideBonus += 0.01
+
+  let roleNuance = 0
+  if (slot.position === 'W') {
+    const d = cand.detailedPositions
+    const backPref = Math.max(d?.DL ?? 0, d?.DR ?? 0, d?.WBL ?? 0, d?.WBR ?? 0)
+    const wingPref = Math.max(d?.AML ?? 0, d?.AMR ?? 0, d?.ML ?? 0, d?.MR ?? 0)
+    if (slot.x < 0.35 && backPref > wingPref) roleNuance += 0.015
+    else if (slot.x >= 0.50 && wingPref >= backPref) roleNuance += 0.015
+  }
+
+  return cand.exactRating + penalty + sideBonus + roleNuance + contributionTieBreak
+}
+
+/**
+ * 11 个位置槽位 x N 名候选人的全局最优指派（Hungarian / 最短增广路，O(N_slots * M^2) < 0.1ms）。
+ */
+function solveMaxWeightAssignment(weights: number[][]): number[] {
+  const n = weights.length
+  const m = weights[0]?.length ?? 0
+  if (n === 0 || m < n) return []
+
+  const u = new Array<number>(n + 1).fill(0)
+  const v = new Array<number>(m + 1).fill(0)
+  const p = new Array<number>(m + 1).fill(0)
+  const way = new Array<number>(m + 1).fill(0)
+
+  for (let i = 1; i <= n; i++) {
+    p[0] = i
+    let j0 = 0
+    const minv = new Array<number>(m + 1).fill(Infinity)
+    const used = new Array<boolean>(m + 1).fill(false)
+    do {
+      used[j0] = true
+      const i0 = p[j0]
+      let delta = Infinity
+      let j1 = 0
+      for (let j = 1; j <= m; j++) {
+        if (used[j]) continue
+        const cur = -weights[i0 - 1][j - 1] - u[i0] - v[j]
+        if (cur < minv[j]) {
+          minv[j] = cur
+          way[j] = j0
+        }
+        if (minv[j] < delta) {
+          delta = minv[j]
+          j1 = j
+        }
+      }
+      for (let j = 0; j <= m; j++) {
+        if (used[j]) {
+          u[p[j]] += delta
+          v[j] -= delta
+        } else {
+          minv[j] -= delta
+        }
+      }
+      j0 = j1
+    } while (p[j0] !== 0)
+
+    do {
+      const j1 = way[j0]
+      p[j0] = p[j1]
+      j0 = j1
+    } while (j0 !== 0)
+  }
+
+  const assignment = new Array<number>(n).fill(-1)
+  for (let j = 1; j <= m; j++) {
+    if (p[j] > 0) assignment[p[j] - 1] = j - 1
+  }
+  return assignment
+}
+
+export function selectTierDailyBestXI(params: {
+  tier: TierId
+  seasonIndex: number
+  dayIndex: number
+  rounds: number[]
+  updatedAt: number
+  perfs: readonly DailyMatchPlayerPerf[]
+}): TierDailyBestXI | null {
+  if (!params.perfs.length) return null
+  const { primary, all } = aggregateTierCandidates(params.perfs, params.rounds.length)
+  if (all.length < 11) return null
+  const pool = buildCandidatePool(primary, all)
+  if (pool.length < 11) return null
+
+  let bestScore = -Infinity
+  let bestFormationId: ElevenFormationId | null = null
+  let bestSlots: FormationSlot[] | null = null
+  let bestAssigned: number[] | null = null
+
+  for (let idx = 0; idx < PREFERRED_FORMATIONS.length; idx++) {
+    const formationId = PREFERRED_FORMATIONS[idx]
+    const formation = FORMATIONS[formationId]
+    const weights = formation.slots.map((slot) => pool.map((cand) => slotWeight(slot, cand)))
+    const assigned = solveMaxWeightAssignment(weights)
+    if (assigned.length !== 11 || assigned.some((c) => c < 0)) continue
+
+    let total = 0
+    for (let s = 0; s < 11; s++) total += weights[s][assigned[s]]
+    // 总适配分几乎一致时，稍微优先更前面列出的经典平衡阵型（4-4-2 / 4-3-3 / 4-2-3-1）
+    const score = total - idx * 1e-4
+    if (score > bestScore) {
+      bestScore = score
+      bestFormationId = formationId
+      bestSlots = formation.slots
+      bestAssigned = assigned
+    }
+  }
+
+  if (!bestFormationId || !bestSlots || !bestAssigned) return null
+
+  const players: DailyBestXIEntry[] = bestSlots.map((slot, idx) => {
+    const cand = pool[bestAssigned![idx]]
+    return {
+      slotId: slot.id,
+      position: slot.position,
+      slotLabel: slot.label,
+      x: slot.x,
+      y: slot.y,
+      playerId: cand.playerId,
+      playerName: cand.playerName,
+      clubId: cand.clubId,
+      clubName: cand.clubName,
+      clubColor: cand.clubColor,
+      rating: cand.rating,
+      appearances: cand.appearances,
+      minutes: cand.minutes,
+      goals: cand.goals,
+      assists: cand.assists,
+      ...(cand.isPrimaryGk || cand.saves > 0 ? { saves: cand.saves, goalsConceded: cand.goalsConceded } : {}),
+    }
+  })
+
+  const avgRating = Math.round((players.reduce((sum, entry) => sum + entry.rating, 0) / players.length) * 10) / 10
+  return {
+    tier: params.tier,
+    seasonIndex: params.seasonIndex,
+    dayIndex: params.dayIndex,
+    dateLabel: beijingDateLabel(params.dayIndex),
+    rounds: [...params.rounds].sort((a, b) => a - b),
+    formationId: bestFormationId,
+    avgRating,
+    updatedAt: params.updatedAt,
+    players,
+  }
+}
+
+export function recordOfflineMatchPerfs(world: WorldState, perfs: readonly DailyMatchPlayerPerf[]): void {
+  if (!perfs.length) return
+  const store = (world.dailyBestXIPerf ??= {})
+  for (const perf of perfs) {
+    ;(store[perf.dayIndex] ??= []).push(perf)
+  }
+}
+
+const SLOT_POSITIONS: readonly Position[] = [
+  'GK', 'CB', 'CB', 'W', 'W', 'W', 'W', 'CM', 'CM', 'ST', 'ST',
+]
+const SLOT_SIDES: readonly ('left' | 'center' | 'right')[] = [
+  'center', 'left', 'right', 'left', 'right', 'left', 'right', 'center', 'center', 'center', 'center',
+]
+
+/** 单机模式下其他赛区走抽象赛果模拟，确定性生成与名单簿一致的场上 11 人当日评分。 */
+export function synthesizeOfflineAbstractMatchPerfs(
+  world: WorldState,
+  division: SeasonState,
+  fixture: Fixture,
+  matchSeed: number,
+  namesForClub: (clubId: string) => readonly string[],
+): DailyMatchPlayerPerf[] {
+  if (!fixture.played || !fixture.score || !division.tier) return []
+  const dayIndex = beijingDayIndex(fixtureGameKickoff(division, fixture, world.clockShift))
+  const clubs = new Map(world.clubs.map((club) => [club.id, club]))
+  const out: DailyMatchPlayerPerf[] = []
+
+  const collectTeam = (clubId: string, gf: number, ga: number) => {
+    const club = clubs.get(clubId)
+    if (!club) return
+    const names = namesForClub(clubId)
+    const rng = derivedRng(matchSeed, `best-xi-${clubId}`)
+    const scorerGoals = new Map<string, number>()
+    const assisterAssists = new Map<string, number>()
+    for (const row of fixture.scorers ?? []) {
+      if (row.teamId === clubId) scorerGoals.set(row.playerId, row.goals)
+    }
+    for (const row of fixture.assisters ?? []) {
+      if (row.teamId === clubId) assisterAssists.set(row.playerId, row.assists)
+    }
+
+    const resultBoost = gf > ga ? 0.35 : gf === ga ? 0.05 : -0.25
+    const strengthBoost = (club.strength - 75) * 0.012
+    const cleanSheet = ga === 0 ? 0.45 : 0
+    for (let slot = 0; slot < 11; slot++) {
+      const playerId = `${clubId}-${slot + 1}`
+      const playerName = names[slot] ?? playerId
+      const pos = SLOT_POSITIONS[slot]
+      const goals = scorerGoals.get(playerId) ?? 0
+      const assists = assisterAssists.get(playerId) ?? 0
+      const saves = pos === 'GK' ? Math.max(0, Math.round(2 + rng.float() * 4 - ga * 0.25)) : 0
+      const defClean = pos === 'GK' || pos === 'CB' ? cleanSheet : pos === 'W' ? cleanSheet * 0.4 : 0
+      const raw =
+        6.1 +
+        resultBoost +
+        strengthBoost +
+        defClean +
+        goals * 0.85 +
+        assists * 0.55 +
+        saves * 0.06 +
+        (rng.float() - 0.5) * 0.9 -
+        (pos === 'GK' || pos === 'CB' ? ga * 0.14 : 0)
+      const rating = Math.round(Math.max(4.5, Math.min(9.9, raw)) * 10) / 10
+      out.push({
+        tier: division.tier!,
+        divisionId: division.divisionId ?? division.tier!,
+        round: fixture.round,
+        dayIndex,
+        playerId,
+        playerName,
+        clubId,
+        clubName: club.name,
+        clubColor: club.color,
+        playedPosition: pos,
+        preferredSide: SLOT_SIDES[slot],
+        naturalPositions: {
+          GK: pos === 'GK' ? 100 : 0,
+          CB: pos === 'CB' ? 100 : pos === 'W' ? 45 : 20,
+          W: pos === 'W' ? 100 : pos === 'CM' ? 50 : 25,
+          CM: pos === 'CM' ? 100 : pos === 'W' ? 50 : 25,
+          ST: pos === 'ST' ? 100 : pos === 'W' ? 50 : 20,
+        },
+        rating,
+        minutes: 90,
+        goals,
+        assists,
+        saves,
+        goalsConceded: pos === 'GK' ? ga : 0,
+      })
+    }
+  }
+
+  collectTeam(fixture.homeId, fixture.score.home, fixture.score.away)
+  collectTeam(fixture.awayId, fixture.score.away, fixture.score.home)
+  return out
+}
+
+function sameRounds(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+/**
+ * 单机模式下根据已完成轮次与 22:00 节点刷新各联赛级别的每日最佳阵容，并清理已结算日缓存。
+ */
+export function refreshOfflineDailyBestXI(world: WorldState, now: number): boolean {
+  const perfByDay = world.dailyBestXIPerf
+  if (!perfByDay) return false
+
+  let changed = false
+  let minPendingDay = Infinity
+  for (const tier of WORLD_TIERS) {
+    const settled = findLatestSettledBeijingDay(world, tier, now, { checkRealtime: false })
+    if (!settled) continue
+    minPendingDay = Math.min(minPendingDay, settled.dayIndex)
+    const current = world.dailyBestXI?.[tier]
+    if (current && current.seasonIndex === world.seasonIndex && current.dayIndex === settled.dayIndex && sameRounds(current.rounds, settled.rounds)) {
+      continue
+    }
+    const perfs = (perfByDay[settled.dayIndex] ?? []).filter((item) => item.tier === tier)
+    const best = selectTierDailyBestXI({
+      tier,
+      seasonIndex: world.seasonIndex,
+      dayIndex: settled.dayIndex,
+      rounds: settled.rounds,
+      updatedAt: settled.settledAt,
+      perfs,
+    })
+    if (best) {
+      world.dailyBestXI = { ...world.dailyBestXI, [tier]: best }
+      changed = true
+    }
+  }
+
+  // 一旦所有已产生过数据的级别都已越过某天并定稿，删除旧日的逐场评分明细避免存档膨胀。
+  const settledAllTiers = WORLD_TIERS.every((tier) => {
+    const hasDiv = world.divisions.some((d) => d.tier === tier && d.index === world.seasonIndex)
+    if (!hasDiv) return true
+    const current = world.dailyBestXI?.[tier]
+    return !current || current.dayIndex >= minPendingDay
+  })
+  if (settledAllTiers && Number.isFinite(minPendingDay)) {
+    for (const dayKey of Object.keys(perfByDay)) {
+      const day = Number(dayKey)
+      const stillNeededByAnyTier = WORLD_TIERS.some((tier) => {
+        if (!world.divisions.some((d) => d.tier === tier && d.index === world.seasonIndex)) return false
+        const current = world.dailyBestXI?.[tier]
+        return current ? day > current.dayIndex : true
+      })
+      if (!stillNeededByAnyTier) delete perfByDay[day]
+    }
+    if (Object.keys(perfByDay).length === 0) delete world.dailyBestXIPerf
+  }
+
+  return changed
+}
+
+export function dailyBestXIForTier(
+  set: DailyBestXISet | undefined,
+  tier: TierId,
+): TierDailyBestXI | undefined {
+  return set?.[tier]
+}

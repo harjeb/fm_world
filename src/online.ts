@@ -1,4 +1,5 @@
 import type { Auction, AuctionResult } from './game/auction.ts'
+import type { DailyBestXISet } from './game/types.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
 import { isChatClubMentionName } from './game/chat-mentions.ts'
@@ -67,6 +68,7 @@ export type WorldPublicSnapshot = {
   ownClubId: string | null
   clubs: WorldPublicClub[]
   divisions: { id: string; tier?: TierId; conference?: ConferenceId; round: number; table: SeasonTableRow[]; fixtures: Fixture[] }[]
+  dailyBestXI?: DailyBestXISet
 }
 
 /** 只包含公开球员资料，不接收体能、精力或教练存档。 */
