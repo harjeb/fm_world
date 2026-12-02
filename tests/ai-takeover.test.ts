@@ -167,7 +167,7 @@ describe('超过 3 天未上线玩家球队自动 AI 接管与恢复', () => {
       )
       scheduler.refresh(kickoffAt - LINEUP_LOCK_MS)
       const jobId = matchJobId(world.seasonIndex, division.divisionId!, fixture)
-      const lockedJob = JSON.parse(fs.readFileSync(path.join(dir, `${jobId}.input.json`), 'utf8')) as MatchJob
+      const lockedJob = queue.readInput(jobId)
       const lockedStarters = lockedJob.home.team.lineup.starters.map((s) => s.playerId)
       expect(lockedStarters).toHaveLength(11)
       expect(lockedStarters).not.toContain(tiredPlayer.id)

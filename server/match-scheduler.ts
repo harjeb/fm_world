@@ -96,6 +96,7 @@ export class MatchScheduler {
   }
 
   private prepare(now: number): void {
+    let enqueued = 0
     const { world } = this.shared
     // 停服恢复时先完成每支队更早未赛轮次，再锁下一场，避免同一个球员漏记体能、伤病和停赛；O(N) 预计算各队最早未赛轮次。
     const earliestPendingRound = new Map<string, number>()
@@ -108,7 +109,6 @@ export class MatchScheduler {
         if (prevAway === undefined || fixture.round < prevAway) earliestPendingRound.set(fixture.awayId, fixture.round)
       }
     }
-    let enqueued = 0
     for (const division of world.divisions) for (const fixture of division.fixtures) {
       if (fixture.played) continue
       if (earliestPendingRound.get(fixture.homeId)! < fixture.round || earliestPendingRound.get(fixture.awayId)! < fixture.round) continue

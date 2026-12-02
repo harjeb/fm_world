@@ -1,12 +1,16 @@
-import fs from 'node:fs'
+import { MatchJobStore } from '../server/match-job-store.ts'
 import path from 'node:path'
 import type { AppServer } from '../server/app.ts'
 import type { MatchJob, MatchJobResult } from '../server/match-job.ts'
 import type { MatchTeamStats, WorldState } from '../src/game/types.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { LEAGUE_REALTIME_MS } from '../src/game/match/time.ts'
-import type { JobEntry } from '../server/match-queue.ts'
 import { readStoredWorldState } from './account-storage-helpers.ts'
+
+export function withJobStore<T>(dir: string, read: (store: MatchJobStore) => T): T {
+  const store = new MatchJobStore(path.join(dir, 'match-jobs'))
+  try { return read(store) } finally { store.close() }
+}
 
 /** 赛季/账号集成测试使用廉价的确定性执行器；真实引擎和子进程由 shared-kickoff.test 覆盖。 */
 export async function fastMatchResult(job: MatchJob): Promise<MatchJobResult> {
@@ -29,8 +33,7 @@ export async function drainServerQueue(app: AppServer, dir: string, now: number)
     // 测试执行器是立即返回的 Promise，也要像真实子进程一样让 HTTP/keep-alive 事件循环运行。
     await new Promise<void>((resolve) => setImmediate(resolve))
     if (i % 40 !== 39) continue
-    const index = path.join(dir, 'match-jobs/index.json')
-    const entries = fs.existsSync(index) ? JSON.parse(fs.readFileSync(index, 'utf8')) as JobEntry[] : []
+    const entries = withJobStore(dir, store => store.entries())
     const world = readStoredWorldState(dir)
     const due = world.divisions.some((division) => division.fixtures.some((fixture) => !fixture.played && kickoffAtForRound(world.seasonStartedAt, fixture.round) + LEAGUE_REALTIME_MS <= now))
     if (!due && !entries.some((entry) => entry.status === 'queued' || entry.status === 'running')) return

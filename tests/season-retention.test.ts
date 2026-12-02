@@ -4,6 +4,8 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { AccountStore } from '../server/account-store.ts'
+import { MatchJobStore } from '../server/match-job-store.ts'
+import type { MatchJob, MatchJobResult } from '../server/match-job.ts'
 import { createAppServer, IDLE_COACH_RELEASE_MS, PROTECTED_USERNAMES, type AppServer } from '../server/app.ts'
 import { seasonEndAt } from '../src/game/calendar.ts'
 import { computeWorldTable } from '../src/game/world.ts'
@@ -14,7 +16,7 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-retention-'))
   const queueDir = path.join(dir, 'match-jobs')
   const jobId = `q-${'b'.repeat(64)}`
-  const resultFile = path.join(queueDir, `${jobId}.result.json`)
+  const hasResult = () => { const store = new MatchJobStore(queueDir); try { return store.has(jobId, 'result') } finally { store.close() } }
   let clock = Date.UTC(2026, 10, 9, 8, 15), app: AppServer | undefined, base = ''
   const open = async () => {
     app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
@@ -71,15 +73,17 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
 
     // 同时验证换季失败回滚与清理逻辑（seasonEndAt 距开季 ~7.5 天，idle 超过 7 天，active 仅离线 ~1.5 天）。
     await stop()
-    fs.writeFileSync(path.join(queueDir, 'index.json'), JSON.stringify([{ id: jobId, season: 1, status: 'published' }]))
-    fs.writeFileSync(path.join(queueDir, `${jobId}.input.json`), '{}')
-    fs.writeFileSync(resultFile, '{}')
-    await open(); expect(fs.existsSync(resultFile)).toBe(true)
-    await roll(true); expect(fs.existsSync(resultFile)).toBe(true) // 世界虽已换季，账号提交失败，不能清成果。
+    const jobs = new MatchJobStore(queueDir)
+    try { jobs.transaction(() => {
+      jobs.save({ id: jobId, season: 1, divisionId: '', round: 1, lockedAt: clock, kickoffAt: clock, status: 'published', attempts: 1 })
+      jobs.put(jobId, 'input', {} as MatchJob); jobs.put(jobId, 'result', {} as MatchJobResult)
+    }) } finally { jobs.close() }
+    await open(); expect(hasResult()).toBe(true)
+    await roll(true); expect(hasResult()).toBe(true) // 世界虽已换季，账号提交失败，不能清成果。
     // 活跃教练在赛季中上线打卡（一整个完整赛季为 7.0 天，不上线会被正常清理）
     clock += 3 * 24 * 60 * 60_000
     expect((await request('/api/game', undefined, active.token)).status).toBe(200)
-    await roll(); expect(fs.existsSync(resultFile)).toBe(false)
+    await roll(); expect(hasResult()).toBe(false)
     expect(app!.accountCount()).toBe(1)
     expect((await request('/api/game', undefined, first.token)).status).toBe(401)
     expect((await request('/api/agent/state', undefined, agent.token)).status).toBe(401)

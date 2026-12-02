@@ -7,8 +7,7 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import { startTraining } from '../src/game/actions.ts'
 import { nextMatchCountdown, playerFixture } from '../src/game/season.ts'
 import type { GameState, WorldState } from '../src/game/types.ts'
-import type { JobEntry } from '../server/match-queue.ts'
-import type { MatchJob, MatchJobResult } from '../server/match-job.ts'
+import { withJobStore } from './queued-server-helpers.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
 import { LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { readStoredWorldState } from './account-storage-helpers.ts'
@@ -21,9 +20,9 @@ afterEach(() => {
 const at = (hour: number, minute = 0) => Date.UTC(2026, 10, 9, hour - 8, minute)
 const auth = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' })
 const worldAt = (dir: string) => readStoredWorldState(dir)
-const entries = (dir: string) => fs.existsSync(path.join(dir, 'match-jobs/index.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'match-jobs/index.json'), 'utf8')) as JobEntry[] : []
-const jobAt = (dir: string, id: string) => JSON.parse(fs.readFileSync(path.join(dir, 'match-jobs', `${id}.input.json`), 'utf8')) as MatchJob
-const resultAt = (dir: string, id: string) => JSON.parse(fs.readFileSync(path.join(dir, 'match-jobs', `${id}.result.json`), 'utf8')) as MatchJobResult
+const entries = (dir: string) => withJobStore(dir, store => store.entries())
+const jobAt = (dir: string, id: string) => withJobStore(dir, store => store.load(id, 'input'))
+const resultAt = (dir: string, id: string) => withJobStore(dir, store => store.load(id, 'result'))
 
 async function start(now: () => number, dir?: string, tickMs = 0) {
   if (!dir) { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-shared-kickoff-')); dirs.push(dir) }

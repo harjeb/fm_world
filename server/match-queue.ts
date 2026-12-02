@@ -4,6 +4,7 @@ import os from 'node:os'
 import { fork, type ChildProcess } from 'node:child_process'
 import { matchPublicationAt, type MatchJob, type MatchJobResult } from './match-job.ts'
 import { writeMatchTraceAtomic } from './match-trace-store.ts'
+import { checkJobId, MatchJobStore } from './match-job-store.ts'
 
 export type JobEntry = Pick<MatchJob, 'id' | 'season' | 'divisionId' | 'round' | 'kickoffAt' | 'lockedAt'> & {
   status: 'queued' | 'running' | 'ready' | 'published' | 'pruning'
@@ -27,38 +28,34 @@ export type MatchQueueOptions = {
   onResultUpdated?: (id: string) => void
 }
 
-const atomicJson = (file: string, value: unknown) => {
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value))
-  fs.renameSync(`${file}.tmp`, file)
-}
-
-/** 私有队列。快照先落盘；计算结果先落盘再标 ready，发布是否成功另由 world.json 的赛果判断。 */
+/** SQLite 存放任务状态与输入/赛果，已发布比分以持久化的共享世界为准。 */
 export class MatchQueue {
   readonly entries = new Map<string, JobEntry>()
-  private readonly indexPath: string
+  private readonly store: MatchJobStore
   private busy = false
   private recomputingId: string | null = null
   private readonly recomputeGen = new Map<string, number>()
   private closed = false
+  /** 已入队但尚未与输入快照一起提交的任务；一个轮次只开一个写事务。 */
+  private readonly pendingWrites: { input: MatchJob; entry: JobEntry; existing: boolean }[] = []
   private nextRunAt = 0
   private child: ChildProcess | null = null
   private cancelCompute: ((error: Error) => void) | null = null
   private readonly intervalMs: number
 
   constructor(private readonly dir: string, private readonly options: MatchQueueOptions = {}) {
-    fs.mkdirSync(dir, { recursive: true })
-    this.indexPath = path.join(dir, 'index.json')
+    this.store = new MatchJobStore(dir)
     this.intervalMs = options.intervalMs ?? 1000
-    if (fs.existsSync(this.indexPath)) {
-      // 损坏的队列不能静默丢弃，否则会用新阵容重算已经锁定的比赛。
-      const entries = JSON.parse(fs.readFileSync(this.indexPath, 'utf8')) as JobEntry[]
-      for (const entry of entries) {
-        if (entry.status !== 'published' && entry.status !== 'pruning') entry.status = fs.existsSync(this.file(entry.id, 'result')) ? 'ready' : 'queued'
+    try {
+      for (const entry of this.store.entries()) {
+        if (entry.status !== 'published' && entry.status !== 'pruning') {
+          const recovered = this.store.has(entry.id, 'result') ? 'ready' : 'queued'
+          if (recovered !== entry.status) { entry.status = recovered; this.store.save(entry) }
+        }
         this.entries.set(entry.id, entry)
       }
-      // 仅续做已经在换季提交后获准的删除，不从文件时间猜赛季。
       this.finishPruning()
-    }
+    } catch (error) { this.store.close(); throw error }
   }
 
   prunePublishedBefore(season: number): void {
@@ -66,7 +63,7 @@ export class MatchQueue {
     if (expired.length) {
       for (const entry of expired) entry.status = 'pruning'
       // 删除授权先原子写入索引；中途退出不会把半删的任务重新排队。
-      try { this.persist() } catch (error) {
+      try { this.store.transaction(() => expired.forEach(entry => this.store.save(entry))) } catch (error) {
         for (const entry of expired) entry.status = 'published'
         throw error
       }
@@ -75,28 +72,23 @@ export class MatchQueue {
   }
 
   private finishPruning(): void {
-    let changed = false
     for (const entry of this.entries.values()) {
       if (entry.status !== 'pruning') continue
       try {
-        for (const kind of ['input', 'result', 'trace'] as const) fs.rmSync(this.file(entry.id, kind), { force: true })
+        fs.rmSync(this.tracePath(entry.id), { force: true })
+        this.store.remove(entry.id)
         this.entries.delete(entry.id)
-        changed = true
+        this.recomputeGen.delete(entry.id)
       } catch (error) { console.error(`旧比赛任务 ${entry.id} 清理失败，下次重试`, error) }
     }
-    if (changed) this.persist()
   }
 
-  private file(id: string, kind: 'input' | 'result' | 'trace'): string {
-    if (!/^q-[a-f0-9]{64}$/.test(id)) throw new Error('无效比赛任务 ID')
-    return kind === 'trace' ? path.join(this.dir, `${id}.trace`) : path.join(this.dir, `${id}.${kind}.json`)
-  }
-  private persist(): void { atomicJson(this.indexPath, [...this.entries.values()]) }
+  private tracePath(id: string): string { return path.join(this.dir, `${checkJobId(id)}.trace`) }
 
   /** 返回该任务已落盘的权威轨迹文件路径（纯 AI 赛或旧版任务不存在，返回 null）。 */
   traceFile(id: string): string | null {
     try {
-      const target = this.file(id, 'trace')
+      const target = this.tracePath(id)
       return fs.existsSync(target) ? target : null
     } catch {
       return null
@@ -110,26 +102,41 @@ export class MatchQueue {
   }
 
   enqueue(input: MatchJob, deferPersist = false): boolean {
-    if (this.entries.has(input.id)) return false
-    const file = this.file(input.id, 'input')
-    // 崩溃可能发生在写快照和写索引之间；第一次锁定的快照永远优先。
-    if (fs.existsSync(file)) input = JSON.parse(fs.readFileSync(file, 'utf8')) as MatchJob
-    else atomicJson(file, input)
-    const { id, season, divisionId, round, kickoffAt, lockedAt } = input
-    this.entries.set(id, { id, season, divisionId, round, kickoffAt, lockedAt, status: fs.existsSync(this.file(id, 'result')) ? 'ready' : 'queued', attempts: 0 })
-    if (!deferPersist) this.persist()
+    const id = checkJobId(input.id)
+    if (this.entries.has(id)) return false
+    const existing = this.store.has(id, 'input')
+    if (existing) input = this.store.load(id, 'input') // 旧版中断的首次锁阵快照
+    const { season, divisionId, round, kickoffAt, lockedAt } = input
+    const entry: JobEntry = { id, season, divisionId, round, kickoffAt, lockedAt, status: this.store.has(id, 'result') ? 'ready' : 'queued', attempts: 0 }
+    this.entries.set(id, entry)
+    this.pendingWrites.push({ input, entry, existing })
+    if (!deferPersist) this.flushPendingWrites()
     return true
   }
 
+  /** 把本轮全部锁阵输入与任务状态在同一个事务内提交。 */
   flushIndex(): void {
-    this.persist()
+    this.flushPendingWrites()
   }
+
+  private flushPendingWrites(): void {
+    if (!this.pendingWrites.length) return
+    const writes = this.pendingWrites.splice(0)
+    this.store.transaction(() => {
+      for (const { input, entry, existing } of writes) {
+        if (!existing) this.store.put(entry.id, 'input', input)
+        this.store.save(entry)
+      }
+    })
+  }
+
+  readInput(id: string): MatchJob { return this.store.load(id, 'input') }
 
   ready(id: string): boolean {
     const entry = this.entries.get(id)
     if (!entry) return false
     if (entry.status === 'ready' || entry.status === 'published') return true
-    return !!entry.pendingRecompute && fs.existsSync(this.file(id, 'result'))
+    return !!entry.pendingRecompute && this.store.has(id, 'result')
   }
   /** 可正式发布到积分榜/战报的判定：必须已完成全部直播重算，绝不发布过期赛果。 */
   publishReady(id: string): boolean {
@@ -142,29 +149,28 @@ export class MatchQueue {
     const entry = this.entries.get(id)
     if (!entry) throw new Error('比赛任务不存在')
     if (entry.status === 'published' || entry.status === 'pruning') throw new Error('比赛已公布赛果，无法再调整')
-    const input = JSON.parse(fs.readFileSync(this.file(id, 'input'), 'utf8')) as MatchJob
+    const input = this.readInput(id)
     mutate(input)
-    atomicJson(this.file(id, 'input'), input)
-    this.recomputeGen.set(id, (this.recomputeGen.get(id) ?? 0) + 1)
+    const next = { ...entry, pendingRecompute: true }
+    delete next.retryAt
+    this.store.transaction(() => { this.store.put(id, 'input', input); this.store.save(next) })
     entry.pendingRecompute = true
     delete entry.retryAt
-    this.persist()
+    this.recomputeGen.set(id, (this.recomputeGen.get(id) ?? 0) + 1)
     void this.pump(Date.now())
     return input
   }
   read(id: string): { input: MatchJob; result: MatchJobResult } {
     return {
-      input: JSON.parse(fs.readFileSync(this.file(id, 'input'), 'utf8')) as MatchJob,
-      result: JSON.parse(fs.readFileSync(this.file(id, 'result'), 'utf8')) as MatchJobResult,
+      input: this.readInput(id),
+      result: this.store.load(id, 'result'),
     }
   }
   published(ids: string[]): void {
-    let changed = false
-    for (const id of ids) {
-      const entry = this.entries.get(id)
-      if (entry && entry.status !== 'published') { entry.status = 'published'; changed = true }
-    }
-    if (changed) this.persist()
+    const changed = ids.flatMap(id => { const entry = this.entries.get(id); return entry && entry.status !== 'published' ? [entry] : [] })
+    if (!changed.length) return
+    this.store.transaction(() => changed.forEach(entry => this.store.save({ ...entry, status: 'published' })))
+    for (const entry of changed) entry.status = 'published'
   }
 
   /** 每次最多启动一场，任务之间留出空隙；直播重算任务（pendingRecompute）最高优先且不等空隙。 */
@@ -195,9 +201,9 @@ export class MatchQueue {
       entry.status = 'running'
     }
     entry.attempts++
-    if (!this.options.compute) this.persist()
     try {
-      const input = JSON.parse(fs.readFileSync(this.file(entry.id, 'input'), 'utf8')) as MatchJob
+      if (!this.options.compute) this.store.save(entry)
+      const input = this.readInput(entry.id)
       const raw = await (this.options.compute ? this.options.compute(input) : this.computeInWorker(input))
       if (this.closed) return
       const unpacked = raw && typeof raw === 'object' && 'result' in raw
@@ -206,9 +212,8 @@ export class MatchQueue {
       const { result, trace } = unpacked
       if (result.id !== entry.id || result.record.id !== entry.id || !Number.isFinite(result.record.score.home) || !Number.isFinite(result.record.score.away)) throw new Error('比赛计算结果与任务不一致')
       if (trace && trace.byteLength > 0) {
-        writeMatchTraceAtomic(this.file(entry.id, 'trace'), Buffer.isBuffer(trace) ? trace : Buffer.from(trace))
+        writeMatchTraceAtomic(this.tracePath(entry.id), Buffer.isBuffer(trace) ? trace : Buffer.from(trace))
       }
-      atomicJson(this.file(entry.id, 'result'), result)
       if (result.record.playbackSeconds !== undefined) entry.publishAt = matchPublicationAt(input, result.record)
       else delete entry.publishAt
       entry.status = 'ready'
@@ -217,6 +222,8 @@ export class MatchQueue {
       }
       delete entry.error
       delete entry.retryAt
+      const finished = entry
+      this.store.transaction(() => { this.store.put(finished.id, 'result', result); this.store.save(finished) })
       this.options.onResultUpdated?.(entry.id)
     } catch (error) {
       if (this.closed) return
@@ -224,13 +231,13 @@ export class MatchQueue {
       else entry.status = 'queued'
       entry.error = error instanceof Error ? error.message : String(error)
       entry.retryAt = now + 10_000
+      this.store.save(entry)
       console.error(`比赛任务 ${entry.id} 计算失败，将使用原快照重试：${entry.error}`)
       this.stopWorker()
     } finally {
       this.recomputingId = null
       this.busy = false
       this.nextRunAt = performance.now() + this.intervalMs
-      if (!this.closed) this.persist()
       if (!this.closed && [...this.entries.values()].some((item) => item.pendingRecompute)) {
         void this.pump(Date.now())
       }
@@ -284,7 +291,10 @@ export class MatchQueue {
     if (child) { child.removeAllListeners('exit'); child.kill() }
   }
   close(): void {
+    if (this.closed) return
     this.closed = true
+    this.flushPendingWrites()
+    this.store.close()
     this.cancelCompute?.(new Error('比赛队列关闭'))
     this.stopWorker()
   }

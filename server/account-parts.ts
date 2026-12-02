@@ -5,7 +5,10 @@ import type { AITeam, Fixture, GameState, MatchRecord, Player, SeasonState } fro
 import type { SeasonCups } from '../src/game/season-cups.ts'
 import { hasExcessInlinePlayerStats, slimMatchRecord } from './state-sync.ts'
 
-export type AccountPart = { slot: string; hash: string; json: string }
+import { hasColdStats, HistoryPlayerStats, summaryWithoutStats, type StatsRef } from './history-player-stats.ts'
+
+// null 表示仅引用已经提交的不可变部件，不重读或发送正文给写库 worker。
+export type AccountPart = { slot: string; hash: string; json: string | null }
 
 /** 联机战报只保留本赛季与上赛季，更早赛季不再保存。 */
 export const MATCH_HISTORY_KEEP_SEASONS = 2
@@ -119,7 +122,7 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
  * 将账号内存里的重历史明细拆离到 SQLite 冷存储格式：
  * - 先裁减早于上赛季及超出近几十场上限的历史战报；
  * - matchHistory / challengeHistory 中的文字解说、关键事件、技能统计与全量 playerStats 拆成 MatchDetailWrite，
- *   内存与 accounts.game_json 仅保留精简摘要（正式赛仅留本方球员统计，非正式挑战 playerStats 置空）；
+ *   正式赛的本方统计随后由 packAccountGame 拆为按需读取的快照；非正式挑战仅在复盘明细中保留统计；
  * - seasonHistory 中每季 380 场旧赛程拆成 SeasonFixturesWrite，内存保留积分榜/名次/冠军摘要。
  */
 export function extractAccountColdData(
@@ -196,7 +199,9 @@ export function hydrateMatchRecord(summary: MatchRecord, detailJson: string | nu
   if (!detailJson) return summary
   try {
     const detail = JSON.parse(detailJson) as MatchRecordDetail
-    const full: MatchRecord = { ...summary, ...detail }
+    // 完整战报自带双方统计时，不用为随后会被覆盖的摘要再查一次库。
+    const base = detail.playerStats && hasColdStats(summary) ? summaryWithoutStats(summary) : summary
+    const full: MatchRecord = { ...base, ...detail }
     delete full.detailDeferred
     return full
   } catch {
@@ -214,7 +219,7 @@ export function hydrateSeasonHistoryEntry(entry: SeasonState, fixturesJson: stri
 }
 
 /** Exact, immutable snapshots. Never rebuild a saved fixture or opponent from today's live world. */
-export function packAccountGame(game: GameState, compact: boolean): { json: string; parts: AccountPart[] } {
+export function packAccountGame(game: GameState, compact: boolean, stats?: HistoryPlayerStats, committing: StatsRef[] = []): { json: string; parts: AccountPart[] } {
   const reference: GameState & { __accountPartsV1?: number } = { ...game }
   delete reference.__accountPartsV1
   if (!compact || !game.shared || !Array.isArray(game.world?.divisions) || !Array.isArray(game.aiTeams)) return { json: JSON.stringify(reference), parts: [] }
@@ -231,6 +236,17 @@ export function packAccountGame(game: GameState, compact: boolean): { json: stri
       frozenPartCache.set(value, { hash, json })
     }
     parts.push({ slot, hash, json })
+  }
+  if (stats) {
+    for (const key of ['matchHistory', 'challengeHistory'] as const) {
+      reference[key] = (game[key] ?? []).map((record, index) => {
+        const ref = stats.ref(record)
+        if (!ref) return record
+        parts.push({ slot: `stats/${key}/${index}`, hash: ref.hash, json: ref.pending ?? null })
+        if (ref.pending !== undefined) committing.push(ref)
+        return summaryWithoutStats(record)
+      })
+    }
   }
   reference.aiTeams = []
   const worldCopy = { ...game.world, divisions: [] as SeasonState[] }
@@ -264,19 +280,24 @@ export function packAccountGame(game: GameState, compact: boolean): { json: stri
 export type UnpackAccountMeta = {
   /** 旧格式未把 world.seasonCups / seasonCupHistory 拆入 account_game_parts，可顺手迁移去重。 */
   hasUnsplitWorldParts: boolean
+  hasInlineHistoryStats?: boolean
 }
 
 export function unpackAccountGame(
   json: string,
-  parts: Iterable<Pick<AccountPart, 'slot' | 'json'> & { hash?: string }>,
+  parts: Iterable<{ slot: string; json: string; hash?: string }>,
   sharedPartPool?: Map<string, unknown>,
   meta?: UnpackAccountMeta,
+  stats?: HistoryPlayerStats,
 ): GameState {
   const game = JSON.parse(json) as GameState & { __accountPartsV1?: number }
   const expected = game.__accountPartsV1
   delete game.__accountPartsV1
   const hadInlineWorldCups = Boolean(game.shared && (game.world?.seasonCups || game.world?.seasonCupHistory?.length))
-  if (meta) meta.hasUnsplitWorldParts = hadInlineWorldCups
+  if (meta) {
+    meta.hasUnsplitWorldParts = hadInlineWorldCups
+    meta.hasInlineHistoryStats = [game.matchHistory, game.challengeHistory].some(list => list?.some(record => record.playerStats?.length))
+  }
 
   const loadFrozenShared = <T extends object>(poolKey: string, part: string, hash?: string): T => {
     if (!sharedPartPool) return JSON.parse(part) as T
@@ -296,6 +317,14 @@ export function unpackAccountGame(
   let ownSeasonJson: string | null = null
   for (const { slot, json: part, hash } of parts) {
     count++
+    if (slot.startsWith('stats/')) {
+      const match = /^stats\/(matchHistory|challengeHistory)\/(0|[1-9]\d*)$/u.exec(slot)
+      const record = match && game[match[1] as 'matchHistory' | 'challengeHistory']?.[Number(match[2])]
+      if (!record || !hash) throw new Error('逐人统计引用与战报不匹配')
+      if (stats) stats.bind(record, { hash })
+      else record.playerStats = JSON.parse(part) // 非 compact / 离线展开工具
+      continue
+    }
     if (slot.startsWith('cup/') && game.pve?.cupSeason) {
       const team = loadFrozenShared<AITeam>('cup', part, hash)
       // Use an own property even if an old stored team id happens to match a prototype property.

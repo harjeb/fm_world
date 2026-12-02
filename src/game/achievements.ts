@@ -173,6 +173,35 @@ function statCanonicalPlayerId(ps: { sourceId?: string; playerId: string; side: 
   return ps.playerId.startsWith(prefix) ? ps.playerId.slice(prefix.length) : ps.playerId
 }
 
+function summarizePlayerRows(record: MatchRecord, side: 'home' | 'away') {
+  const scorers: [string, number][] = []
+  let goals = 0, assists = 0, doubles = 0, saves = 0, subGoals = 0, tackles = 0, interceptions = 0, ratingX10 = 0
+  for (const ps of record.playerStats ?? []) {
+    if (!ps || ps.side !== side) continue
+    const g = Math.max(0, Math.floor(ps.goals ?? 0)) || 0, a = Math.max(0, Math.floor(ps.assists ?? 0)) || 0
+    if (g > 0) scorers.push([statCanonicalPlayerId(ps), g])
+    goals = Math.max(goals, g); assists = Math.max(assists, a)
+    if (g >= 2 && a >= 2) doubles++
+    if (ps.rating !== undefined && Number.isFinite(ps.rating)) ratingX10 = Math.max(ratingX10, Math.round(ps.rating * 10))
+    if (ps.onMinute !== undefined && Number.isFinite(ps.onMinute) && ps.onMinute >= 1) subGoals = Math.max(subGoals, g)
+    saves = Math.max(saves, Math.floor(ps.saves ?? 0) || 0); tackles = Math.max(tackles, Math.floor(ps.tackles ?? 0) || 0)
+    interceptions = Math.max(interceptions, Math.floor(ps.interceptions ?? 0) || 0)
+  }
+  return { scorers, goals, assists, doubles, saves, subGoals, tackles, interceptions, ratingX10 }
+}
+
+// 存档存储层的 getter 代表一份不可变的逐人统计快照。缓存小计，不缓存球员行；
+// 后续保存评估成就不重读每场明细。离线/未落盘的可变数组不使用此缓存。
+const coldPlayerTotals = new WeakMap<() => unknown, { side: string; totals: ReturnType<typeof summarizePlayerRows> }>()
+function matchPlayerTotals(record: MatchRecord, side: 'home' | 'away') {
+  const getter = Object.getOwnPropertyDescriptor(record, 'playerStats')?.get
+  const cached = getter && coldPlayerTotals.get(getter)
+  if (cached?.side === side) return cached.totals
+  const totals = summarizePlayerRows(record, side)
+  if (getter) coldPlayerTotals.set(getter, { side, totals })
+  return totals
+}
+
 /** 统计单赛季内（联赛 + 杯赛合计，不含友谊赛/传奇/巅峰）我方单名球员最高总进球数。 */
 function computeMaxSeasonPlayerGoals(
   seasons: readonly SeasonState[],
@@ -214,10 +243,7 @@ function computeMaxSeasonPlayerGoals(
       coveredCupMatchIds.add(rec.id)
       if (rec.cupFixtureId) coveredCupFixtureIds.add(`${seasonIdx}:${rec.cupFixtureId}`)
     }
-    for (const ps of rec.playerStats ?? []) {
-      if (!ps || ps.side !== mySide) continue
-      addGoal(seasonIdx, statCanonicalPlayerId(ps), ps.goals ?? 0)
-    }
+    for (const [playerId, goals] of matchPlayerTotals(rec, mySide).scorers) addGoal(seasonIdx, playerId, goals)
   }
 
   // 2. 补充战报已裁减或联机结算的联赛赛程 scorers（不与已统计轮次重复）
@@ -431,32 +457,17 @@ function computeMatchMetrics(matches: readonly MatchRecord[], ownIds: Set<string
       }
     }
 
-    let distinctScorers = 0
-    for (const ps of rec.playerStats ?? []) {
-      if (!ps || ps.side !== mySide) continue
-      const goals = Math.max(0, Math.floor(ps.goals ?? 0))
-      const assists = Math.max(0, Math.floor(ps.assists ?? 0))
-      const saves = Math.max(0, Math.floor(ps.saves ?? 0))
-      const tackles = Math.max(0, Math.floor(ps.tackles ?? 0))
-      const interceptions = Math.max(0, Math.floor(ps.interceptions ?? 0))
-
-      if (goals > 0) distinctScorers++
-      if (goals > m.maxPlayerGoals) m.maxPlayerGoals = goals
-      if (assists > m.maxPlayerAssists) m.maxPlayerAssists = assists
-      if (goals >= 2 && assists >= 2) m.goalAssistDouble++
-      if (ps.rating !== undefined && Number.isFinite(ps.rating)) {
-        const r10 = Math.round(ps.rating * 10)
-        if (r10 > m.maxPlayerRatingX10) m.maxPlayerRatingX10 = r10
-      }
-      if (saves > m.maxGkSaves) m.maxGkSaves = saves
-      if (oppGoals === 0 && saves > m.maxCleanGkSaves) m.maxCleanGkSaves = saves
-      if (ps.onMinute !== undefined && Number.isFinite(ps.onMinute) && ps.onMinute >= 1 && goals > m.maxSubGoals) {
-        m.maxSubGoals = goals
-      }
-      if (tackles > m.maxPlayerTackles) m.maxPlayerTackles = tackles
-      if (interceptions > m.maxPlayerInterceptions) m.maxPlayerInterceptions = interceptions
-    }
-    if (distinctScorers > m.maxDistinctScorers) m.maxDistinctScorers = distinctScorers
+    const p = matchPlayerTotals(rec, mySide)
+    m.maxDistinctScorers = Math.max(m.maxDistinctScorers, p.scorers.length)
+    m.maxPlayerGoals = Math.max(m.maxPlayerGoals, p.goals)
+    m.maxPlayerAssists = Math.max(m.maxPlayerAssists, p.assists)
+    m.goalAssistDouble += p.doubles
+    m.maxPlayerRatingX10 = Math.max(m.maxPlayerRatingX10, p.ratingX10)
+    m.maxGkSaves = Math.max(m.maxGkSaves, p.saves)
+    if (oppGoals === 0) m.maxCleanGkSaves = Math.max(m.maxCleanGkSaves, p.saves)
+    m.maxSubGoals = Math.max(m.maxSubGoals, p.subGoals)
+    m.maxPlayerTackles = Math.max(m.maxPlayerTackles, p.tackles)
+    m.maxPlayerInterceptions = Math.max(m.maxPlayerInterceptions, p.interceptions)
   }
 
   return m

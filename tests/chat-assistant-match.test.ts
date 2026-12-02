@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { AccountStore } from '../server/account-store.ts'
+import { MatchJobStore } from '../server/match-job-store.ts'
 import { buildAssistantMatchEvidence, fallbackMatchEvidence } from '../server/chat-assistant-match.ts'
 import { computeMatchJobWithTrace, matchJobId, recordForClub, type MatchJob } from '../server/match-job.ts'
 import { createInitialGame } from '../src/game/state.ts'
@@ -151,15 +152,14 @@ describe('小助手使用真实比赛证据', () => {
       } finally { store.close() }
       const queueDir = path.join(dir, 'match-jobs')
       fs.mkdirSync(queueDir, { recursive: true })
-      const indexFile = path.join(queueDir, 'index.json')
-      const queue: any[] = fs.existsSync(indexFile) ? JSON.parse(fs.readFileSync(indexFile, 'utf8')) : []
+      const jobs = new MatchJobStore(queueDir)
       for (const [item, result, status] of [[finishedJob, finished, 'published'], [futureJob, future, 'ready']] as const) {
-        fs.writeFileSync(path.join(queueDir, `${item.id}.input.json`), JSON.stringify(item))
-        fs.writeFileSync(path.join(queueDir, `${item.id}.result.json`), JSON.stringify(result.result))
+        jobs.put(item.id, 'input', item)
+        jobs.put(item.id, 'result', result.result)
         fs.writeFileSync(path.join(queueDir, `${item.id}.trace`), result.trace!)
-        queue.push({ id: item.id, season: item.season, divisionId: item.divisionId, round: item.round, kickoffAt: item.kickoffAt, lockedAt: item.lockedAt, status, attempts: 1 })
+        jobs.save({ id: item.id, season: item.season, divisionId: item.divisionId, round: item.round, kickoffAt: item.kickoffAt, lockedAt: item.lockedAt, status, attempts: 1 })
       }
-      fs.writeFileSync(indexFile, JSON.stringify(queue))
+      jobs.close()
       base = await listen()
       const ask = async (token: string, text: string, recordId: string) => {
         clock += 2_000

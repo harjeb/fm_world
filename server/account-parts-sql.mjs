@@ -13,7 +13,7 @@ export function prepareAccountParts(db) {
       const before = previous.get(slot)
       previous.delete(slot)
       if (before === hash) continue
-      insert.run(hash, json)
+      if (json !== null) insert.run(hash, json) // 已落盘的冷统计只迁移引用；外键确保部件存在。
       set.run(id, slot, hash)
       if (before !== undefined) stale.add(before)
     }

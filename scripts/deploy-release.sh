@@ -93,15 +93,23 @@ PY
 }
 
 safe_window() {
-  python3 - "$repo/data/match-jobs/index.json" <<'PY'
-import json, sys, time
-with open(sys.argv[1]) as file:
-    jobs = json.load(file)
+  python3 - "$repo/data/match-jobs" <<'PY'
+import json, pathlib, sqlite3, sys, time
+root = pathlib.Path(sys.argv[1])
+file = root / 'jobs.sqlite'
+if file.exists():
+    db = sqlite3.connect(file.as_uri() + '?mode=ro', uri=True, timeout=2)
+    if db.execute('pragma user_version').fetchone()[0] != 1:
+        sys.exit('比赛队列数据库迁移未完成，拒绝重启')
+    jobs = (json.loads(row[0]) for row in db.execute('SELECT entry FROM queue_entries'))
+else:  # 首次从旧版本发布，检查旧队列；损坏或不可读必须中止。
+    with (root / 'index.json').open() as stream:
+        jobs = json.load(stream)
 now = time.time() * 1000
 for job in jobs:
     status = job["status"]
     kickoff = job["kickoffAt"]
-    if status in ("running", "queued") or kickoff - 120000 <= now <= kickoff + 600000 or (status == "ready" and kickoff <= now):
+    if job.get('pendingRecompute') or status in ("running", "queued") or kickoff - 120000 <= now <= kickoff + 600000 or (status == "ready" and kickoff <= now):
         sys.exit(1)
 PY
 }
@@ -254,7 +262,12 @@ with sqlite3.connect((path / "accounts.sqlite").as_uri() + "?mode=ro", uri=True)
         assert db.execute("SELECT 1 FROM world_parts WHERE name = 'meta'").fetchone() is not None, "SQLite world_parts missing meta row"
         assert db.execute("SELECT count(*) FROM world_parts WHERE name LIKE 'team:%'").fetchone()[0] > 0, "SQLite world_parts missing team rows"
 world_json = path / "world.json"
-if world_json.exists() or world_parts_count == 0:
+queue_db = path / 'match-jobs' / 'jobs.sqlite'
+if queue_db.exists():
+    with sqlite3.connect(queue_db.as_uri() + '?mode=ro', uri=True) as jobs:
+        assert jobs.execute('pragma quick_check').fetchall() == [('ok',)], '比赛队列 SQLite quick_check failed'
+        assert jobs.execute('pragma user_version').fetchone() == (1,), '比赛队列未完成迁移'
+if world_parts_count == 0:
     with world_json.open() as file:
         assert json.load(file)["world"]["divisions"], "missing world.json divisions"
 print(f"存档备份校验通过（world_parts={world_parts_count}，world.json={'ok' if world_json.exists() else 'absent'}）")

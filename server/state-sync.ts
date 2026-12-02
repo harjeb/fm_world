@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import v8 from 'node:v8'
 import zlib from 'node:zlib'
+import { hasColdStats } from './history-player-stats.ts'
 import { promisify } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Writable } from 'node:stream'
@@ -598,6 +599,7 @@ export function slimMatchPlayerStats(record: MatchRecord, ownClubId?: string): P
 }
 
 export function hasExcessInlinePlayerStats(record: MatchRecord, ownClubId?: string): boolean {
+  if (hasColdStats(record)) return false // 拆离前已经筛过；普通保存/摘要指纹不唤醒历史数组。
   if (!Array.isArray(record.playerStats) || record.playerStats.length === 0) return false
   if (!isOfficialPlayerStatRecord(record)) return true
   const isHome = record.homeId === 'player' || (ownClubId !== undefined && record.homeId === ownClubId)

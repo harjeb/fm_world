@@ -5,6 +5,7 @@ import path from 'node:path'
 import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
 import { computeMatchJob, matchJobId, recordForClub, type MatchJob, type MatchJobResult } from '../server/match-job.ts'
 import { MatchQueue } from '../server/match-queue.ts'
+import { MatchJobStore } from '../server/match-job-store.ts'
 
 const dirs: string[] = [], queues: MatchQueue[] = []
 afterEach(() => {
@@ -76,9 +77,9 @@ describe('持久化比赛任务队列', () => {
     const dir = makeDir(), job = makeJob()
     const queue = makeQueue(dir, async (input) => computeMatchJob(input))
     queue.enqueue(job); await queue.pump(job.lockedAt); queue.close()
-    const index = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8'))
-    index[0].status = 'running'
-    fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(index))
+    expect(fs.readdirSync(dir).filter(name => name.endsWith('.json'))).toEqual([])
+    const store = new MatchJobStore(dir)
+    try { store.save({ ...store.entries()[0], status: 'running' }) } finally { store.close() }
     const restored = makeQueue(dir)
     expect(restored.ready(job.id)).toBe(true)
     expect(restored.entries.get(job.id)!.attempts).toBe(1)
@@ -113,8 +114,12 @@ describe('持久化比赛任务队列', () => {
     queue.prunePublishedBefore(2); queue.prunePublishedBefore(2)
     const restored = makeQueue(dir)
     expect([...restored.entries.keys()]).toEqual(rows.slice(1, 5).map(item => item.id))
-    for (const row of [rows[0], rows[5]]) for (const kind of ['input', 'result']) expect(fs.existsSync(path.join(dir, row.id + '.' + kind + '.json'))).toBe(false)
-    for (const row of rows.slice(1, 5)) expect(fs.existsSync(path.join(dir, row.id + '.input.json'))).toBe(true)
+    const store = new MatchJobStore(dir)
+    try {
+      for (const row of [rows[0], rows[5]]) for (const kind of ['input','result'] as const) expect(store.has(row.id, kind)).toBe(false)
+      for (const row of rows.slice(1, 5)) expect(store.has(row.id, 'input')).toBe(true)
+    } finally { store.close() }
+    expect(fs.existsSync(path.join(dir, 'index.json'))).toBe(true) // 保留迁移原件，但重启不二次导入。
   })
 
   it('索引损坏时明确报错，不静默丢弃锁定快照', () => {
