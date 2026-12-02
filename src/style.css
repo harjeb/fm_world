@@ -291,6 +291,7 @@ optgroup { background: var(--panel-2); color: var(--text-3); font-weight: 700; }
 input[type="checkbox"] { width: 15px; height: 15px; padding: 0; accent-color: var(--accent); }
 select.compact, input.compact { height: 24px; font-size: 12px; }
 .dt select.compact { width: 100%; min-width: 92px; }
+.dt .shirt-number-input { width: 4.5em; text-align: right; font-family: var(--font-num); }
 .input-icon { position: relative; display: inline-flex; align-items: center; }
 .input-icon .ico { position: absolute; left: 8px; color: var(--text-3); pointer-events: none; }
 .input-icon input { padding-left: 28px; width: 220px; }

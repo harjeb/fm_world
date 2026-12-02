@@ -209,7 +209,7 @@ function renderPlayerRatingRow(item: MatchPlayerSummary, playerSide: 'home' | 'a
     <div class="pr-main">
       <div class="pr-head">
         ${matchPositionBadge(item.position)}
-        ${item.number ? `<span class="pr-num">#${item.number}</span>` : ''}
+        ${item.number !== undefined ? `<span class="pr-num">#${item.number}</span>` : ''}
         <b class="pr-name">${esc(item.name)}</b>
         ${item.mvp ? '<span class="tag gold pr-mvp-tag">MVP</span>' : ''}
         ${item.subbedOn ? '<span class="pr-sub-tag" title="替补登场">替补</span>' : ''}

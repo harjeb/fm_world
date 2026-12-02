@@ -617,10 +617,10 @@ function toChatSharedGoal(
     ...(g.assistName ? { assistName: g.assistName } : {}),
     ...(appId ? { appearanceId: appId } : {}),
     ...(hCm ? { height: hCm } : {}),
-    ...(num ? { number: num } : {}),
+    ...(num !== undefined ? { number: num } : {}),
     ...(astAppId ? { assistAppearanceId: astAppId } : {}),
     ...(astHCm ? { assistHeight: astHCm } : {}),
-    ...(astNum ? { assistNumber: astNum } : {}),
+    ...(astNum !== undefined ? { assistNumber: astNum } : {}),
     origin: { x: Math.round(g.origin.x * 10) / 10, y: Math.round(g.origin.y * 10) / 10 },
     distance: Math.round(g.distance * 10) / 10,
     bodyPart: g.bodyPart,
@@ -656,7 +656,7 @@ export function buildChatSharedMatch(
     .map((p) => ({
       side: p.side,
       name: p.name,
-      ...(p.number ? { number: p.number } : {}),
+      ...(p.number !== undefined ? { number: p.number } : {}),
       ...(p.position ? { position: p.position } : {}),
       minutes: p.minutes,
       ...(p.rating !== undefined ? { rating: p.rating } : {}),
@@ -734,7 +734,7 @@ export function buildChatSharedGoal(
           keeperName: keeper.name,
           ...(keeper.appearanceId ? { keeperAppearanceId: keeper.appearanceId } : {}),
           ...(keeper.height ? { keeperHeight: keeper.height } : {}),
-          ...(keeper.number ? { keeperNumber: keeper.number } : {}),
+          ...(keeper.number !== undefined ? { keeperNumber: keeper.number } : {}),
         }
       : {}),
   }

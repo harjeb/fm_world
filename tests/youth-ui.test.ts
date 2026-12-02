@@ -38,6 +38,9 @@ it('独立页面、位置能力选择、成长记录和永久标记，不向玩�
   expect(html).toContain('data-youth-focus')
   expect(html).toContain('临时征召')
   expect(html).toContain('正式提拔')
+  expect(html).toContain(`data-action="youth-rename" data-player="${member.player.id}"`)
+  expect(html).toContain('入队后姓名固定')
+  expect(renderAcademy()).toContain('data-tab="shirt-numbers"')
   expect(html).toContain('当前能力')
   expect(html).toContain('潜力')
   expect(html).toContain('rating-stars')
@@ -67,8 +70,30 @@ it('独立页面、位置能力选择、成长记录和永久标记，不向玩�
   expect(html).not.toContain('基础 CA')
   expect(html).not.toContain('青训上限')
   expect(applyYouthAction(game, { action: 'promote', playerId: id }, now + YOUTH_WEEK_MS).ok).toBe(true)
+  expect(renderYouth()).not.toContain(`data-action="youth-rename" data-player="${id}"`)
   expect(renderDetailOverlay()).toContain('youth-badge')
   expect(renderDetailOverlay()).toContain('培养角色卡')
+})
+
+it('球衣号码管理展示 0 号和完整一线队名单，可从球员页面进入', async () => {
+  const { setGame, ui } = await import('../src/ui/state.ts')
+  const { renderClub } = await import('../src/ui/screens/club.ts')
+  const { renderAcademy } = await import('../src/ui/screens/academy.ts')
+  const game = createWorldGame(8098)
+  game.roster[0].number = 0
+  setGame(game)
+  const oldTab = ui.clubTab
+  ui.clubTab = 'shirt-numbers'
+  try {
+    const html = renderClub()
+    expect(html).toContain('0–99')
+    expect(html).toContain('value="0"')
+    expect(html.match(/data-shirt-number=/g)).toHaveLength(game.roster.length)
+    expect(html).toContain('data-action="save-shirt-numbers"')
+    expect(renderAcademy()).toContain('<td class="num">0</td>')
+  } finally {
+    ui.clubTab = oldTab
+  }
 })
 
 it('联机青训页面在待发补偿时展示提示，刷新后为补偿球员显示标签且不暴露精确 CA 数值', async () => {

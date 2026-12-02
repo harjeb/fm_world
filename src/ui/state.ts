@@ -29,7 +29,7 @@ import type { TrainingActivityId } from '../game/training-calendar.ts'
 import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
-export type ClubTab = 'board' | 'facilities' | 'contracts' | 'history'
+export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'market' | 'free' | 'ai' | 'offers'
 export type FreeTransferSortKey = 'ca' | 'age' | 'price' | 'pos' | 'name'
@@ -51,6 +51,7 @@ export type UIState = {
   boardSliderDraft: number
   /** 合同页每位球员当前选择的续约年限（3–5 年，仅界面草稿）。 */
   renewYearsByPlayer: Record<string, number>
+  shirtNumberDraft: Record<string, string>
   transferTab: TransferTab
   clubSearch: string
   clubPos: PositionFilter
@@ -256,6 +257,7 @@ export const ui: UIState = {
   achievementFilter: 'all',
   boardSliderDraft: 0,
   renewYearsByPlayer: {},
+  shirtNumberDraft: {},
   transferTab: 'market',
   clubSearch: '',
   clubPos: 'ALL',

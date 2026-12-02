@@ -274,7 +274,7 @@ function tailor(
 
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  const numStr = String(p && Number.isInteger(p.number) && p.number > 0 ? p.number : keeper ? 1 : 9)
+  const numStr = String(p && Number.isInteger(p.number) && p.number >= 0 ? p.number : keeper ? 1 : 9)
   const nameStr = p?.name ?? (keeper ? '门将' : '前锋')
   const outline =
     ink === '#ffffff' || ink === '#fff' || ink.toLowerCase().startsWith('#f')

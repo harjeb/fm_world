@@ -15,6 +15,7 @@ import { splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
 import { addLegacySignature } from './data/players.ts'
 import { ensureCards } from './cards.ts'
+import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeStarTraits } from './names.ts'
 import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncUnlockedAchievements, syncWorldAIAchievements } from './achievements.ts'
@@ -65,6 +66,7 @@ export function createInitialGame(seed?: number, clubName = '青石'): GameState
   const startedAt = latestKickoffAt(Date.now())
   const { playerTeam, aiTeams, freeStars } = buildLeague(gameSeed, clubName)
   const roster = playerTeam.players
+  ensureUniqueShirtNumbers(roster)
   const lineup = playerTeam.lineup
   const check = validateLineup(roster, lineup)
   if (!check.valid) throw new Error(`初始阵容不合法：${check.errors.join('；')}`)
@@ -191,6 +193,7 @@ export function loadGame(): GameState | null {
     const rescheduled = migrateGameSchedule(parsed, Date.now())
     // 7 人制存档迁移到 11 人制：补随机球员、换阵型（只在还有旧阵型时动手）。
     const elevenUpgraded = upgradeElevenASide(parsed)
+    const numbersRepaired = ensureUniqueShirtNumbers(parsed.roster)
     const repaired = repairLoadedLineup(parsed)
     // 以前 AI 买进来的球员没排进首发，一直坐在名单外：读档时按名单重排一次（单机的 AI 球队都没有教练）。
     const aiLineupsRefreshed = refreshAILineups(parsed.aiTeams.filter((team) => team && !team.isPlayer))
@@ -217,7 +220,7 @@ export function loadGame(): GameState | null {
     const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster)
     parsed.ui = parsed.ui ?? { screen: 'home' }
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
-    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired) saveGame(parsed)
+    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || numbersRepaired || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired) saveGame(parsed)
     return parsed
   } catch {
     return null

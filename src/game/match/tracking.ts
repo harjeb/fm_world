@@ -22,7 +22,7 @@ export function* matchTrackingRows(frames: MatchPlaybackFrame[], roster: Pick<Ma
   const sideNumbers = { home: 0, away: 0 }
   const players = new Map(roster.map((player) => {
     const fallback = ++sideNumbers[player.side]
-    return [player.id, { ...player, number: player.number > 0 ? player.number : fallback }]
+    return [player.id, { ...player, number: player.number >= 0 ? player.number : fallback }]
   }))
   const scale = durationSeconds / LEAGUE_REALTIME_SECONDS
   const start = Math.max(0, options.fromSeconds ?? frames[0].from.clock / scale)

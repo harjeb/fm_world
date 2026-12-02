@@ -1,5 +1,6 @@
 import { type AITeam, type GameState, type Player } from './types.ts'
 import { economyOf } from './economy.ts'
+import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { marketValuation, type MarketValueGame } from './market-valuation.ts'
@@ -89,6 +90,7 @@ function assignContract(game: GameState, player: Player): void {
 export function joinRoster(game: GameState, player: Player): void {
   arriveWithoutCards(player)
   game.roster.push(player)
+  ensureUniqueShirtNumbers(game.roster)
   assignContract(game, player)
 }
 
@@ -251,9 +253,7 @@ export type { NegotiationAnswers, NegotiationDemands } from './negotiation.ts'
 
 function completeSigning(game: GameState, player: Player, fee: number, seller?: string): void {
   spendTransferFunds(game, fee)
-  arriveWithoutCards(player)
-  game.roster.push(player)
-  assignContract(game, player)
+  joinRoster(game, player)
   recordTransfer(game, player, game.clubName, fee, seller ? 'club' : 'free', seller)
 }
 
@@ -454,6 +454,7 @@ export function cancelListing(game: GameState, playerId: string): MarketOutcome 
   const [listing] = market.listings.splice(index, 1)
   assignContract(game, listing.player)
   game.roster.push(listing.player)
+  ensureUniqueShirtNumbers(game.roster)
   return { ok: true }
 }
 

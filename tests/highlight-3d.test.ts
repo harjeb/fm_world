@@ -263,6 +263,16 @@ describe('3D Highlight Theater Synthesizer & Frame Sampler', () => {
     expect(clips[0].scoreAfter).toEqual({ home: 0, away: 0 })
   })
 
+  it('preserves shirt number 0 in match and shared goal highlights', () => {
+    const record = makeMockRecord()
+    record.goalDetails![0].number = 0
+    const colors = { home: '#2474ff', away: '#e63946' }
+    expect(buildHighlight3DClipsFromRecord(record, colors).find(clip => clip.goalIndex === 0)?.striker.number).toBe(0)
+    const match = buildChatSharedMatch(record, { homeColor: colors.home, awayColor: colors.away })
+    expect(match.goals[0].number).toBe(0)
+    expect(buildHighlight3DClipsFromSharedMatch(match, colors)[0].striker.number).toBe(0)
+  })
+
   it('synthesizes 3D clips from both geometry-rich and legacy ChatSharedMatch payloads', () => {
     const rec = makeMockRecord()
     const shared = buildChatSharedMatch(rec, { homeColor: '#2474ff', awayColor: '#e63946' })

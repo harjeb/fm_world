@@ -132,8 +132,9 @@ import { game, replay, resetReplay, restoreSavedScreen, setGame, startOfflineGam
 import { renderAcademy } from './screens/academy.ts'
 import { renderYouth } from './screens/youth.ts'
 import { ensureYouth, settleYouth, type YouthPlan } from '../game/youth.ts'
-import { applyYouthAction, type YouthAction } from '../game/youth-actions.ts'
-import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshPublicClub, seasonEventActionOnline, youthActionOnline } from '../online.ts'
+import { setShirtNumbers } from '../game/shirt-numbers.ts'
+import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/youth-actions.ts'
+import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshPublicClub, seasonEventActionOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
 import {
@@ -632,6 +633,11 @@ function applyOnlineGame(next: GameState, notice?: string): void {
     ui.recycleSelectedIds = []
     ui.recycleConfirm = false
     ui.trainingPointSpend = 0
+    ui.shirtNumberDraft = {}
+  } else if (Object.keys(ui.shirtNumberDraft).length) {
+    const previousNumbers = new Map(game.roster.map(player => [player.id, player.number]))
+    const unchanged = new Set(next.roster.filter(player => previousNumbers.get(player.id) === player.number).map(player => player.id))
+    for (const id of Object.keys(ui.shirtNumberDraft)) if (!unchanged.has(id)) delete ui.shirtNumberDraft[id]
   }
   if (ui.trainingPointSpend > (next.trainingPoints ?? 0)) ui.trainingPointSpend = 0
   setGame(next)
@@ -2180,6 +2186,7 @@ document.addEventListener('click', async (event) => {
     case 'youth-call_up':
     case 'youth-return':
     case 'youth-promote':
+    case 'youth-rename':
     case 'youth-release': {
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       const kind = action.slice('youth-'.length) as YouthAction['action']
@@ -2192,9 +2199,18 @@ document.addEventListener('click', async (event) => {
       if (kind === 'recruit_position') body.position = (document.querySelector<HTMLSelectElement>('#youth-recruit-position')?.value ?? '') as YouthAction['position']
       const member = game.youth?.members.find(m => m.player.id === playerId)
       const guidanceWarning = member?.guidance && (isOnlineMode() ? serverNow() : Date.now()) < member.endsAt ? ' 当前青训指导将终止，不退碎片。' : ''
-      if (kind === 'promote' && !window.confirm(`正式提拔后，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning} 确定提拔？`)) break
+      if (kind === 'rename' || kind === 'promote') {
+        if (!member) { showNotice('球员已不在青训营，请刷新页面'); break }
+        const currentName = youthPlayer(game, member).name
+        const newName = kind === 'rename'
+          ? window.prompt(`为这名青训球员改名（最多 ${YOUTH_NAME_MAX} 个字）：`, currentName)
+          : window.prompt(`正式提拔后姓名将固定。是否改名？输入新名字（最多 ${YOUTH_NAME_MAX} 个字），留空则保留「${currentName}」。`, '')
+        if (newName === null) break
+        if (kind === 'rename' || newName.trim()) body.name = newName
+        if (kind === 'promote' && !window.confirm(`确定以「${body.name?.trim() || currentName}」的名字正式提拔？入队后不可改名，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning}`)) break
+      }
       if (kind === 'release' && !window.confirm(`解约不返金币、材料或球员卡，也不会补发新人。${guidanceWarning} 确定放弃这名青年？`)) break
-      const messages: Record<YouthAction['action'], string> = { plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
+      const messages: Record<YouthAction['action'], string> = { plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2577,6 +2593,41 @@ document.addEventListener('click', async (event) => {
     case 'club-buy-ai':
       if (playerId) openNegotiation('club', playerId, actionEl.dataset.team ?? '')
       break
+    case 'reset-shirt-numbers':
+      ui.shirtNumberDraft = {}
+      render()
+      break
+    case 'save-shirt-numbers': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const numbers = game.roster.flatMap((player) => {
+        if (!Object.hasOwn(ui.shirtNumberDraft, player.id)) return []
+        const raw = ui.shirtNumberDraft[player.id].trim()
+        const number = /^\d{1,2}$/.test(raw) ? Number(raw) : NaN
+        return number === player.number ? [] : [{ playerId: player.id, number }]
+      })
+      if (!numbers.length) { ui.shirtNumberDraft = {}; showNotice('球衣号码没有变化。'); break }
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          const preview = setShirtNumbers({ roster: game.roster.map(player => ({ ...player })) }, numbers)
+          if (!preview.ok) throw new Error(preview.error)
+          ui.notice = '正在保存球衣号码，请稍候…'
+          render()
+          await setShirtNumbersOnline(numbers)
+        } else {
+          const result = commitOfflineTransaction(() => setShirtNumbers(game, numbers))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.shirtNumberDraft = {}
+        ui.notice = '球衣号码已保存。'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '球衣号码保存失败，请刷新检查'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
     case 'contract-renew': {
       if (!playerId) break
       const rawYears = Number(actionEl.dataset.years ?? ui.renewYearsByPlayer[playerId])
@@ -2699,6 +2750,7 @@ document.addEventListener('click', async (event) => {
         ui.recycleSelectedIds = []
         ui.recycleConfirm = false
         ui.trainingPointSpend = 0
+        ui.shirtNumberDraft = {}
         ui.notice = '已退出联机账号，继续使用本地存档。'
         render()
       })
@@ -2731,6 +2783,7 @@ document.addEventListener('click', async (event) => {
       stopTimer()
       clearBatchState(true)
       setGame(next)
+      ui.shirtNumberDraft = {}
       ui.newGameOpen = false
       ui.newGamePreview = null
       setTeamPickPending(false)
@@ -4937,6 +4990,10 @@ document.addEventListener('change', async (event) => {
 document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
+  if (target.dataset.shirtNumber !== undefined) {
+    ui.shirtNumberDraft[target.dataset.shirtNumber] = target.value
+    return
+  }
   if (target.dataset.bookPresetName !== undefined && ui.trainingBookPresetEditor) {
     ui.trainingBookPresetEditor.name = target.value
     return

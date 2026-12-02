@@ -54,6 +54,7 @@ function renameClub(club: ClubLike): boolean {
 }
 
 function renamePlayer(player: Player): boolean {
+  if (player.youthOrigin?.customName) return false
   const seed = seedById(player.seedId)
   if (seed && seed.enName === player.enName) {
     if (seed.name === player.name) return false
@@ -238,7 +239,7 @@ function removeDuplicatePeople(game: GameState): void {
         remember(replacement)
         return replacement
       }
-      if (!names.has(player.enName) && !names.has(player.name)) {
+      if (player.youthOrigin?.customName || (!names.has(player.enName) && !names.has(player.name))) {
         remember(player)
         return player
       }

@@ -54,6 +54,8 @@ export type YouthOrigin = {
   enrolledAt: number
   transferAfter: number
   promotedAt?: number
+  /** 在营时设定的显示名，在转会和存档迁移后保留。 */
+  customName?: true
   /** 无主 AI 赛季初直接提拔的青训球员。 */
   aiIntake?: { clubId: string; seasonIndex: number; stars: number }
 }

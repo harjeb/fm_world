@@ -49,6 +49,10 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   expect((await youth({ action: 'call_up', playerId: ids[1] })).status).toBe(200)
   state = await get()
   expect(state.game.roster.find(p => p.id === ids[1])?.youthOrigin).toBeTruthy()
+  expect((await youth({ action: 'rename', playerId: ids[1], name: '陆小川' })).status).toBe(200)
+  state = await get()
+  expect(state.game.roster.find(p => p.id === ids[1])?.name).toBe('陆小川')
+  expect(state.game.youth!.members[1].player.name).toBe('陆小川')
   expect((await post('/api/training/start', { playerId: ids[1], bookKeys: [], points: 0 })).status).toBe(400)
   state = await get()
   const original = structuredClone(state.game.roster.find(p => p.id === ids[1])!)
@@ -66,8 +70,8 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   expect((await save(forged, state.revision)).status).toBe(400)
   const stale = structuredClone(state)
   const concurrent = await Promise.all([
-    youth({ action: 'promote', playerId: ids[1] }),
-    youth({ action: 'promote', playerId: ids[1] }),
+    youth({ action: 'promote', playerId: ids[1], name: '陆川' }),
+    youth({ action: 'promote', playerId: ids[1], name: '陆川' }),
   ])
   expect(concurrent.map(r => r.status).sort()).toEqual([200, 409])
   state = await get()
@@ -76,11 +80,25 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   expect(state.game.roster.find(p => p.id === ids[1])!.youthOrigin?.promotedAt).toBe(now)
   expect(state.game.economy!.balance).toBe(balance)
   expect((await save(stale.game, stale.revision)).status).toBe(409)
+  expect((await youth({ action: 'rename', playerId: ids[1], name: '改不了了' })).status).toBe(400)
+  const shirtPlayerId = state.game.roster.find(p => p.number === 0)?.id ?? ids[1]
+  const otherPlayer = state.game.roster.find(p => p.id !== shirtPlayerId)!
+  const setNumbers = (numbers: object[], baseRevision = state.revision) => post('/api/club/shirt-numbers', { numbers, baseRevision })
+  expect((await setNumbers([{ playerId: shirtPlayerId, number: otherPlayer.number }])).status).toBe(400)
+  expect((await setNumbers([{ playerId: shirtPlayerId, number: 0 }])).status).toBe(200)
+  expect((await setNumbers([{ playerId: shirtPlayerId, number: 99 }])).status).toBe(409)
+  state = await get()
+  state.game.roster.find(p => p.id === ids[1])!.name = '改不了了'
+  state.game.roster.find(p => p.id === shirtPlayerId)!.number = otherPlayer.number
+  const staleFields = await save(state.game, state.revision)
+  expect(staleFields.status).toBe(200)
+  expect(await staleFields.json()).toMatchObject({ resync: true })
   const db = new DatabaseSync(path.join(dir, 'accounts.sqlite'), { readOnly: true })
   const row = db.prepare('SELECT game_json FROM accounts WHERE username = ?').get('youth-coach') as { game_json: string }
   const stored = JSON.parse(row.game_json) as GameState
   expect(stored.youth?.members).toHaveLength(5)
-  expect(stored.roster.find(p => p.id === ids[1])!.youthOrigin?.promotedAt).toBe(now)
+  expect(stored.roster.find(p => p.id === ids[1])).toMatchObject({ name: '陆川', youthOrigin: { promotedAt: now } })
+  expect(stored.roster.find(p => p.id === shirtPlayerId)?.number).toBe(0)
   db.close()
   await app.shutdown()
   apps.pop()
@@ -90,6 +108,8 @@ it('authoritative academy actions, concurrent promotion, stale browser saves and
   state = await get()
   expect(state.game.youth?.members).toHaveLength(5)
   expect(state.game.youth!.members.map(m => m.player.id)).toEqual(ids.filter(id => id !== ids[1]))
+  expect(state.game.roster.find(p => p.id === ids[1])?.name).toBe('陆川')
+  expect(state.game.roster.find(p => p.id === shirtPlayerId)?.number).toBe(0)
   expect((await youth({ action: 'promote', playerId: ids[1] })).status).toBe(400)
   expect((await post('/api/training/start', { playerId: ids[1], bookKeys: [], points: 0 })).status).toBe(200)
   state = await get()

@@ -603,7 +603,7 @@ export function recordPesTrace(
             ti: ti as 0 | 1,
             slot: p.slot,
             role: p.role,
-            num: Number.isFinite(p.num) && p.num > 0 ? p.num : p.slot + 1,
+            num: Number.isFinite(p.num) && p.num >= 0 ? p.num : p.slot + 1,
             name: p.name,
             ref: p.ref,
           })

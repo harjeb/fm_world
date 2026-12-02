@@ -544,7 +544,7 @@ export function buildMatchPlayerSummaries(record: MatchRecord): MatchPlayerRatin
     ...(stats.sourceId ? { sourceId: stats.sourceId } : {}),
     side: stats.side,
     name: stats.name,
-    ...(typeof stats.number === 'number' && Number.isFinite(stats.number) && stats.number > 0 ? { number: stats.number } : {}),
+    ...(typeof stats.number === 'number' && Number.isFinite(stats.number) && stats.number >= 0 ? { number: stats.number } : {}),
     ...(stats.position ? { position: stats.position } : {}),
     minutes: Math.round(stats.minutes),
     subbedOn: typeof stats.onMinute === 'number' && stats.onMinute > 0,

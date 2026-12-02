@@ -26,7 +26,8 @@ export type Highlight3DKind =
   | 'save'
   | 'woodwork'
 
-export type RosterActorHint = Pick<Player, 'id' | 'name' | 'number' | 'height'> & {
+export type RosterActorHint = Pick<Player, 'id' | 'name' | 'height'> & {
+  number?: number
   seedId?: string
   enName?: string
   country?: string
@@ -211,8 +212,8 @@ function makeActor(
     Boolean(hints?.isKeeper),
   )
   const h = hash32(`${stableId}|${displayName}`)
-  const explicitNum = hints?.number || found?.number || 0
-  const number = explicitNum > 0 ? explicitNum : fallbackNum > 0 ? fallbackNum : 2 + (h % 29)
+  const explicitNum = hints?.number ?? found?.number
+  const number = explicitNum !== undefined && explicitNum >= 0 ? explicitNum : fallbackNum > 0 ? fallbackNum : 2 + (h % 29)
 
   return {
     id: stableId,
@@ -445,7 +446,7 @@ export function buildHighlight3DClipsFromRecord(
     const merged: RosterActorHint = {
       id: existing?.id || clean,
       name: ps.name || existing?.name || '球员',
-      number: ps.number || existing?.number || 0,
+      number: ps.number ?? existing?.number,
       height: ps.height || existing?.height || 0,
       seedId: existing?.seedId,
       enName: existing?.enName,
@@ -475,7 +476,7 @@ export function buildHighlight3DClipsFromRecord(
     record.homeName,
     1,
     mergedLookup,
-    { appearanceId: hGkStat?.appearanceId, height: hGkStat?.height, number: hGkStat?.number || 1, isKeeper: true },
+    { appearanceId: hGkStat?.appearanceId, height: hGkStat?.height, number: hGkStat?.number, isKeeper: true },
   )
   const awayGk = makeActor(
     aGkStat?.sourceId || aGkStat?.playerId || `${record.awayId}-gk`,
@@ -483,7 +484,7 @@ export function buildHighlight3DClipsFromRecord(
     record.awayName,
     1,
     mergedLookup,
-    { appearanceId: aGkStat?.appearanceId, height: aGkStat?.height, number: aGkStat?.number || 1, isKeeper: true },
+    { appearanceId: aGkStat?.appearanceId, height: aGkStat?.height, number: aGkStat?.number, isKeeper: true },
   )
 
   // 双方后卫阵容（整场固定，绝不随镜头序号变化外貌！）
@@ -498,7 +499,7 @@ export function buildHighlight3DClipsFromRecord(
           picked.sourceId || picked.playerId,
           picked.name,
           teamLabel,
-          picked.number || 2 + i,
+          picked.number ?? 2 + i,
           mergedLookup,
           { appearanceId: picked.appearanceId, height: picked.height, number: picked.number },
         )
@@ -860,13 +861,13 @@ export function buildHighlight3DClipFromSharedGoal(
       `${teamName}:${name}`,
       name,
       teamName,
-      (isActiveKeeper && shared.keeperNumber) || 1,
+      isActiveKeeper ? shared.keeperNumber ?? 1 : 1,
       rosterLookup,
       isActiveKeeper
         ? {
             appearanceId: shared.keeperAppearanceId,
             height: shared.keeperHeight,
-            number: shared.keeperNumber || 1,
+            number: shared.keeperNumber,
             isKeeper: true,
           }
         : { isKeeper: true },

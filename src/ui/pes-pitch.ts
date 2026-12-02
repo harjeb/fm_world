@@ -1042,7 +1042,7 @@ function paintPlayer(
   ctx.strokeStyle = stamina > 55 ? 'rgba(160,240,190,.9)' : stamina > 30 ? 'rgba(242,184,75,.95)' : 'rgba(242,112,106,.95)'
   ctx.lineWidth = 1.8 * unit
   ctx.stroke()
-  const number = Number.isFinite(p.num) && p.num > 0 ? p.num : p.slot + 1
+  const number = Number.isFinite(p.num) && p.num >= 0 ? p.num : p.slot + 1
   ctx.fillStyle = inkOn(fill)
   ctx.font = `700 ${12 * unit}px ${fonts}`
   ctx.textAlign = 'center'

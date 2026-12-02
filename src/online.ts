@@ -1412,6 +1412,10 @@ export function loadCupSeasonOnline(season: number): Promise<void> {
   return pending
 }
 
+export async function setShirtNumbersOnline(numbers: import('./game/shirt-numbers.ts').ShirtNumberChange[]): Promise<GameState> {
+  return protectedGameAction('/api/club/shirt-numbers', () => ({ numbers, baseRevision: onlineState.revision }))
+}
+
 export async function youthActionOnline(body: import('./game/youth-actions.ts').YouthAction): Promise<GameState> {
   return protectedGameAction('/api/youth/action', () => ({ ...body, baseRevision: onlineState.revision }))
 }

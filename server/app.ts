@@ -72,6 +72,7 @@ import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
 import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
+import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
@@ -3322,6 +3323,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const needsMigration = sync.migratedGame !== account.game
       // 7 人制存档迁移到 11 人制（只在还有旧阵型时动手）。
       const elevenUpgraded = needsMigration ? upgradeElevenASide(account.game) : false
+      const numbersRepaired = needsMigration && ensureUniqueShirtNumbers(account.game.roster)
       // 联机账号的世界、电脑球队和自由市场由服务器维护：打上标记，本地的单机逻辑就不会另算一份。
       const markedShared = !account.game.shared
       if (markedShared) account.game.shared = true
@@ -3389,6 +3391,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || boardPreviewed
         || markedShared
         || elevenUpgraded
+        || numbersRepaired
         || signaturesAdded
         || cardsAdded
         || peakBaseRepaired
@@ -4275,6 +4278,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }))
         account.game.lineup = structuredClone(initialTeam.lineup)
       }
+      ensureUniqueShirtNumbers(account.game.roster)
       const inheritedCupBonuses = sharedWorld.aiClubs?.[club.id]?.cupCeilingClaims
       if (inheritedCupBonuses && !previous) {
         ensurePve(account.game)
@@ -4966,6 +4970,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/club/shirt-numbers' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      const baseRevision = body.baseRevision
+      if (typeof baseRevision !== 'number' || !Number.isSafeInteger(baseRevision) || baseRevision > account.revision || baseRevision < (account.lastUserRevision ?? account.revision)) {
+        await sendJson(409, { error: '阵容或球衣号码已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const game = { ...account.game, roster: account.game.roster.map((player) => ({ ...player })) }
+      const outcome = setShirtNumbers(game, body.numbers)
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      account.game = game
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      pendingAccountCommits.set(account.id, Symbol('shirt-number-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存尚未确认，请刷新检查，勿重复操作' })
+      publishClub(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
     if (url.pathname === '/api/youth/action' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
@@ -5312,6 +5342,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       preservePositionProfiles(account.game, body.game)
       const youthError = preserveYouthState(account.game, body.game, now())
       if (youthError) { await sendJson(400, { error: youthError, revision: account.revision, game: publicGame(account) }, true); return }
+      const shirtNumbersRestored = preserveShirtNumbers(account.game.roster, body.game.roster)
       if (account.game.shared) {
         body.game.reserveStars = account.game.reserveStars
         if (body.game.aiTeams.length === 0) body.game.aiTeams = account.game.aiTeams
@@ -5602,7 +5633,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ok: true,
         revision: account.revision,
         updatedAt: account.updatedAt,
-        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases ? { resync: true } : {}),
+        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ? { resync: true } : {}),
       })
       return
     }

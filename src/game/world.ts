@@ -29,6 +29,7 @@ import { inferStyleForInstructions } from './pes/tactics.ts'
 import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
 import { grantAllAISeasonYouth, mergeAIAcademyGraduates } from './ai-academy.ts'
 import { untrainedPlayer } from './cards.ts'
+import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { caOf } from './ca.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
 import { simulateAIvsAIState } from './match/setup.ts'
@@ -419,6 +420,7 @@ function createWorldGameFromSetup(setup: WorldSetup, seed: number, startedAt: nu
   const division = setup.world.divisions.find((item) => item.divisionId === setup.world.playerDivisionId)!
   const playerTeam = teamFromClub(setup.world, playerClub, seed)
   const playerRoster = playerTeam.players
+  ensureUniqueShirtNumbers(playerRoster)
   const playerLineup = playerTeam.lineup
   const check = validateLineup(playerRoster, playerLineup)
   if (!check.valid) throw new Error(`初始阵容不合法：${check.errors.join('；')}`)
@@ -2084,6 +2086,7 @@ function ensurePlayerSquad(game: GameState, rng: ReturnType<typeof derivedRng>):
     game.roster.push(player)
     slot++
   }
+  ensureUniqueShirtNumbers(game.roster)
   const repaired = repairLineup(game.roster, game.lineup)
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
 }

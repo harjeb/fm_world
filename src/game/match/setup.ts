@@ -248,10 +248,10 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
           origin: { ...g.origin },
           ...(sc?.appearanceId ? { appearanceId: sc.appearanceId } : {}),
           ...(sc?.height ? { height: sc.height } : {}),
-          ...(sc?.number ? { number: sc.number } : {}),
+          ...(sc?.number !== undefined ? { number: sc.number } : {}),
           ...(ast?.appearanceId ? { assistAppearanceId: ast.appearanceId } : {}),
           ...(ast?.height ? { assistHeight: ast.height } : {}),
-          ...(ast?.number ? { assistNumber: ast.number } : {}),
+          ...(ast?.number !== undefined ? { assistNumber: ast.number } : {}),
         }]
       })
     })(),

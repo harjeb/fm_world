@@ -1164,7 +1164,7 @@ function matchResult(record: NonNullable<ReturnType<typeof finishMatch>>) {
       side: p.side,
       playerId: p.sourceId ?? p.playerId,
       name: p.name,
-      ...(p.number ? { number: p.number } : {}),
+      ...(p.number !== undefined ? { number: p.number } : {}),
       ...(p.position ? { position: p.position } : {}),
       minutes: p.minutes,
       rating: p.rating ?? null,

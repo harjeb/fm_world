@@ -79,6 +79,7 @@ function squadRow(player: Player): string {
   return `<tr class="clickable" data-action="detail" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
     <td>${pick(playerPositionBadge(player), playerDisplayPositionSelect(player), 'squad-position-pick')}</td>
     <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>
+    <td class="num">${esc(player.number)}</td>
     <td>${bookControl}</td>
     <td class="num">${player.age ?? 24}</td>
     <td class="dim">${esc(countryLabel(player))}</td>
@@ -100,6 +101,7 @@ function squadTable(players: Player[], gk: boolean): string {
     <thead><tr>
       ${sortHead('pos', '位置')}
       ${sortHead('name', '球员')}
+      <th class="num">号码</th>
       <th>技能书</th>
       ${sortHead('age', '龄', 'num')}
       <th>国籍</th>
@@ -127,6 +129,7 @@ export function renderAcademy(): string {
       kicker: '球员',
       title: `${game.roster.length} 名球员`,
       sub: '可直接在名单里改显示位置、配置培养技能书或更换球员卡。点击球员名字查看详情，点击表头排序。',
+      actions: '<button class="btn small ghost" data-action="go-club" data-tab="shirt-numbers">分配球衣号码</button>',
     })}
     <div class="toolbar">
       <div class="input-icon">${icon('search', 14)}<input id="academy-search" placeholder="搜索球员 / 国家 / 英文名" value="${esc(ui.academySearch)}" /></div>

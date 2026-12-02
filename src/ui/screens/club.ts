@@ -60,6 +60,7 @@ const TABS: { id: ClubTab; label: string }[] = [
   { id: 'board', label: '董事会' },
   { id: 'facilities', label: '设施' },
   { id: 'contracts', label: '合同与工资' },
+  { id: 'shirt-numbers', label: '球衣号码' },
   { id: 'history', label: '历史成绩' },
 ]
 
@@ -614,6 +615,16 @@ function contractsTab(): string {
     <p class="hint pad">球员续约要求签订 3–5 年新合同（从当前赛季起算），每次续约均会根据现工资、培养成长、年龄与年限要求加薪（30 岁及以上涨幅放缓，青训出身球员首次续约享母队 75 折优惠）；合同余 2–4 季时可随时「提前续约」（需延长到期赛季，并含少量提前锁定溢价），签满 5 年后暂无需再续。合同到期赛季结束后球员进入自由市场，阵容不足 18 人时自动保底续约；第 2 赛季起加薪续约与签约新援受董事会每轮有效工资帽限制。</p>`, { flush: true, aside: `<span class="muted small">每轮工资 ${wages.toLocaleString()}${cap !== null ? ` / 帽 ${cap.toLocaleString()}` : ''}</span>` })}`
 }
 
+function shirtNumbersTab(): string {
+  const rows = game.roster.map((player) => `<tr>
+    <td>${playerPositionBadge(player)}</td><td class="strong">${esc(player.name)}</td>
+    <td class="num"><input class="compact shirt-number-input" type="text" inputmode="numeric" size="3" data-shirt-number="${esc(player.id)}" aria-label="${esc(player.name)}的球衣号码" value="${esc(ui.shirtNumberDraft[player.id] ?? String(player.number))}"></td>
+  </tr>`).join('')
+  return panel('球衣号码', `<p class="hint pad">一线队球衣号码为 0–99，同队不能重复。交换号码时，可以改好两人的号码再一起保存。</p>
+    <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">号码</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="pad"><button class="btn primary" data-action="save-shirt-numbers">保存球衣号码</button> <button class="btn ghost" data-action="reset-shirt-numbers">撤销未保存修改</button></div>`, { flush: true })
+}
+
 export function renderClub(): string {
   const economy = economyOf(game)
   const wages = worldWageBill(game)
@@ -623,7 +634,7 @@ export function renderClub(): string {
   const net = homeIncome - wagesDue
   const boardActive = isBoardBudgetActive(game)
   const cap = boardEffectiveWageCap(game)
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',

@@ -11,6 +11,7 @@ import { startTraining } from '../src/game/actions.ts'
 import { equipCard } from '../src/game/cards.ts'
 import { listPlayer, releasePlayer, SQUAD_LIMIT } from '../src/game/market.ts'
 import { caOf } from '../src/game/ca.ts'
+import { upgradeNames } from '../src/game/names.ts'
 
 const NOW = Date.UTC(2026, 10, 18, 1)
 let base: GameState
@@ -25,6 +26,41 @@ function fixture(): GameState {
 function record(game: GameState, at: number, minutes = 90, rating = 7, id = 'youth-match'): MatchRecord {
   return { id, createdAt: at, isLeague: true, playerStats: [{ sourceId: game.youth!.members[0].player.id, minutes, rating, goals: 0, assists: 0, tackles: 0, interceptions: 0, saves: 0 }] } as MatchRecord
 }
+
+it('在营与临时征召可改名，正式提拔时最后一次改名，提拔后固定', () => {
+  let game = fixture()
+  const member = game.youth!.members[0]
+  const playerId = member.player.id
+  const apply = (action: string, name?: unknown) => applyYouthAction(game, { action, playerId, name }, NOW)
+  const originalEnName = member.player.enName
+  for (const bad of ['', '  ', '汉'.repeat(17), '<script>', '无\n效', 123, null]) expect(apply('rename', bad).ok).toBe(false)
+  expect(apply('rename', '  林  小风  ').ok).toBe(true)
+  expect(member.player.name).toBe('林 小风')
+  const occupied = game.roster[0].number
+  member.player.number = occupied
+  expect(apply('call_up').ok).toBe(true)
+  expect(game.roster.at(-1)?.number).not.toBe(occupied)
+  expect(game.roster[0].number).toBe(occupied)
+  game = JSON.parse(JSON.stringify(game)) as GameState
+  expect(apply('rename', '林风').ok).toBe(true)
+  expect(game.youth!.members[0].player.name).toBe('林风')
+  expect(game.roster.at(-1)?.name).toBe('林风')
+  expect(apply('return').ok).toBe(true)
+  expect(game.youth!.members[0].player.name).toBe('林风')
+  expect(apply('promote', '<invalid>').ok).toBe(false)
+  expect(game.roster.some(p => p.id === playerId)).toBe(false)
+  expect(apply('promote', '林晓风').ok).toBe(true)
+  expect(apply('rename', '不能改').ok).toBe(false)
+  expect(game.roster.at(-1)).toMatchObject({ id: playerId, name: '林晓风', enName: originalEnName, youthOrigin: { customName: true, promotedAt: NOW } })
+
+  game.namesVersion = 0
+  expect(upgradeNames(game)).toBe(true)
+  expect(game.roster.at(-1)?.name).toBe('林晓风')
+  const save = structuredClone(game)
+  save.roster.at(-1)!.name = '绕过改名'
+  expect(preserveYouthState(game, save, NOW)).toBeNull()
+  expect(save.roster.at(-1)?.name).toBe('林晓风')
+})
 
 describe('青训生成与招募', () => {
   it('旧档初始化一次，免费六人、位置覆盖、年龄与真实 CA 范围正确', () => {

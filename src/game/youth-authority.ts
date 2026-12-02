@@ -37,6 +37,8 @@ export function preserveYouthState(previous: GameState, incoming: GameState, now
     if (original && isYouthTrainee(original) && (!rosterIds.has(player.id) || players !== incoming.roster)) return '在营青年只能通过青训页面征召或提拔'
     if (!original?.youthOrigin) { delete player.youthOrigin; continue }
     player.youthOrigin = structuredClone(original.youthOrigin)
+    player.name = original.name
+    player.enName = original.enName
     if (original.positionProfile) player.positionProfile = structuredClone(original.positionProfile)
     player.baseAttrs = { ...original.baseAttrs }
     player.basePositions = { ...original.basePositions }

@@ -349,7 +349,7 @@ export function drawPitch(): void {
     view.seq = state.playbackFrames?.at(-1)?.seq ?? state.step
   }
   view.roster = new Map(state.teams.flatMap((team) => [...team.players, ...team.bench].map((player, index) => [player.id, {
-    ...player, number: Number.isFinite(player.number) && player.number > 0 ? player.number : index + 1,
+    ...player, number: Number.isFinite(player.number) && player.number >= 0 ? player.number : index + 1,
   }] as const)))
   if (!isLeague && !reducedMotion() && (first || view.planKey !== planKey)) {
     // 仅预计算位置脚本；原引擎的随机数、事件、体能和统计均不改变。

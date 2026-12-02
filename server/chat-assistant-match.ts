@@ -43,7 +43,7 @@ function playerRefs(record: MatchRecord, roster: readonly TraceRosterPlayer[]) {
     const team = side(stat.side)
     if (!team) continue
     const jersey = finite(stat.number)
-    const ref: PlayerRef = { label: `P${next++}`, side: team, ...(jersey && jersey > 0 ? { number: jersey } : {}) }
+    const ref: PlayerRef = { label: `P${next++}`, side: team, ...(jersey !== undefined && jersey >= 0 ? { number: jersey } : {}) }
     const name = safeName(stat.name)
     if (name) names[ref.label] = name
     for (const id of [stat.playerId, stat.sourceId, stat.sourceId && `${team}:${stat.sourceId}`]) if (id) refs.set(id, ref)
