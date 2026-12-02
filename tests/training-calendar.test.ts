@@ -7,6 +7,7 @@ import { EVENTS, eventById } from '../src/game/data/events.ts'
 import { derivedRng, splitSeed } from '../src/game/rng.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { teamInputFromAI, teamInputFromLineup } from '../src/game/match/setup.ts'
+import { coachBondIdsFor } from '../src/game/legend-coach-bond.ts'
 import { isMainAttr } from '../src/game/scale.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { chemistryKey } from '../src/game/chemistry.ts'
@@ -147,7 +148,9 @@ describe('calendar training', () => {
     const opponent = picked.team
     const home = teamInputFromLineup(game.roster, game.lineup, { id: 'player', name: game.clubName, color: '#34d399', accent: '#052e1b' })
     if (game.autoSubs) home.autoSubs = structuredClone(game.autoSubs)
-    const engine = new MatchEngine({ seed: splitSeed(seed, 'training-exchange-1'), home, away: teamInputFromAI(opponent), knockout: false })
+    // 与 simulateTrainingExchange 同一条路径：对手按当前赛季解析教练磨合名单后再建引擎。
+    const opponentBondIds = coachBondIdsFor(opponent.id, opponent, opponent.players, game.season.index)
+    const engine = new MatchEngine({ seed: splitSeed(seed, 'training-exchange-1'), home, away: teamInputFromAI(opponent, undefined, opponentBondIds.length ? { coachBondIds: opponentBondIds } : {}), knockout: false })
     const score = engine.simulate().score
     const before = structuredClone(game)
     const result = trainingAction(game, ids[0], { ...activity('exchange'), teammateIds: [ids[1]] })

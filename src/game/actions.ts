@@ -41,6 +41,7 @@ import { getSkillTier } from './inheritance.ts'
 import { maxBooksForSeason } from './data/legend-skills.ts'
 import { clubCeilingBonus, effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachClubId } from './legend-coaches.ts'
+import { coachBondIdsFor } from './legend-coach-bond.ts'
 import { MAIN_ATTR_HARD_MAX, mainAttrsFor } from './rating.ts'
 import { settleEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
@@ -332,15 +333,20 @@ function simulateTrainingExchange(game: GameState, session: TrainingSession, now
   const ownRating = lineupRating(roster, lineup)
   const picked = pickExchangeOpponent(game.aiTeams, ownRating, week, (session.exchangeMatches ?? []).map((match) => match.opponentId))
   const opponent = picked.team
+  // 内部机制（见 legend-coach-bond.ts）：交流赛同样按当前赛季解析双方的教练磨合名单。
+  const seasonIndex = game.season?.index ?? 1
+  const playerCoachClubId = legendCoachClubId(game)
+  const playerBondIds = playerCoachClubId ? coachBondIdsFor(playerCoachClubId, game, game.roster, seasonIndex) : []
+  const opponentBondIds = coachBondIdsFor(opponent.id, opponent, opponent.players, seasonIndex)
   const home = teamInputFromLineup(
     roster,
     lineup,
     { id: 'player', name: game.clubName, color: '#34d399', accent: '#052e1b' },
-    { tacticsStage: game.economy?.tactics ?? 1 },
+    { tacticsStage: game.economy?.tactics ?? 1, ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}) },
   )
   if (game.autoSubs) home.autoSubs = structuredClone(game.autoSubs)
   withChemistry(home, game.chemistry, now, game.season.gameDayMs)
-  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent), knockout: false })
+  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent, undefined, opponentBondIds.length ? { coachBondIds: opponentBondIds } : {}), knockout: false })
   const score = engine.simulate().score
   return { week, opponentId: opponent.id, opponentName: opponent.name, ownRating: Math.round(ownRating), opponentRating: Math.round(picked.rating), homeScore: score.home, awayScore: score.away, result: score.home > score.away ? 'win' : score.home < score.away ? 'loss' : 'draw' }
 }

@@ -4,6 +4,9 @@ import { advanceAIClub, createAIClub, equipAICards, grantAISeasonShopBooks, gran
 import { pickAITrainingBooks } from '../src/game/ai-training.ts'
 import { untrainedPlayer } from '../src/game/cards.ts'
 import { LEGEND_SKILL_IDS } from '../src/game/data/legend-skills.ts'
+import { isMainAttr } from '../src/game/scale.ts'
+import { skillCategory } from '../src/game/skill-categories.ts'
+import { ALL_ATTRIBUTES } from '../src/game/types.ts'
 import { achievementCeilingBonusFromClaims } from '../src/game/data/achievement-rewards.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { createMatchRecord, teamInputFromAI } from '../src/game/match/setup.ts'
@@ -193,7 +196,7 @@ describe('豪门 AI 战术与成就', () => {
     expect(nextTeams[club.id].players.some((p) => Object.values(p.attrs).some((v) => v > 1500.5))).toBe(true)
   })
 
-  it('AI 选书优先带入《上限突破》与成长型传奇彩书，同时遵守辅助槽上限与位置匹配', () => {
+  it('AI 选书在 S1–S2 仍优先《上限突破》与成长型传奇彩书，遵守辅助槽上限与位置匹配', () => {
     const team = createInitialGame(12).aiTeams[0]
     const striker = untrainedPlayer(team.players.find((p) => p.positions.ST >= 80 || p.positions.W >= 80)!)
     const shopGold = shopCatalog(1, 3)
@@ -208,13 +211,124 @@ describe('豪门 AI 战术与成就', () => {
       { id: 'lg_fast_learner' as const, tier: 'rainbow' as const },
       { id: 'lg_recovery_pro' as const, tier: 'rainbow' as const },
     ]
-    const picked = pickAITrainingBooks(striker, clubBooks, 4, 123)
+    // 第 1–2 赛季只有 4 个书槽，且还未向实战书倾斜：成长/突破书优先占槽。
+    const picked = pickAITrainingBooks(striker, clubBooks, 2, 123)
     const ids = picked.map((b) => b.id)
-    expect(picked).toHaveLength(5)
+    expect(picked).toHaveLength(4)
     expect(ids).toContain('lg_ceiling_break')
-    expect(ids).toContain('lg_technical_gift')
-    expect(ids).toContain('lg_physical_gift')
+    const growth = ['lg_technical_gift', 'lg_physical_gift', 'lg_drill_master', 'lg_fast_learner', 'lg_recovery_pro']
+    expect(ids.filter((id) => growth.includes(id)).length).toBeGreaterThanOrEqual(3)
     const auxCount = picked.filter((b) => ['lg_drill_master', 'lg_fast_learner', 'lg_recovery_pro'].includes(b.id)).length
-    expect(auxCount).toBe(2)
+    expect(auxCount).toBeLessThanOrEqual(2)
+  })
+
+  it('S3 起高阶配书限纯成长书占比：保留《上限突破》并把书槽让给位置匹配实战书', () => {
+    const team = createInitialGame(12).aiTeams[0]
+    const striker = untrainedPlayer(team.players.find((p) => p.positions.ST >= 80 || p.positions.W >= 80)!)
+    const shopGold = shopCatalog(1, 3)
+      .filter((b) => b.category === 'main' && b.scope === 'field')
+      .map((b) => ({ id: b.id, tier: 'gold' as const }))
+    const clubBooks = [
+      ...shopGold,
+      { id: 'lg_ceiling_break' as const, tier: 'rainbow' as const },
+      { id: 'lg_technical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_physical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_drill_master' as const, tier: 'rainbow' as const },
+      { id: 'lg_fast_learner' as const, tier: 'rainbow' as const },
+      { id: 'lg_recovery_pro' as const, tier: 'rainbow' as const },
+    ]
+    const growth = ['lg_technical_gift', 'lg_physical_gift', 'lg_drill_master', 'lg_fast_learner', 'lg_recovery_pro']
+    for (const seasonIndex of [3, 4]) {
+      const picked = pickAITrainingBooks(striker, clubBooks, seasonIndex, 123)
+      const ids = picked.map((b) => b.id)
+      expect(picked, `season ${seasonIndex}`).toHaveLength(5)
+      // 仍有突破价值的《上限突破》保留；纯成长书（不含突破）最多占 2 槽。
+      expect(ids, `season ${seasonIndex}`).toContain('lg_ceiling_break')
+      expect(ids.filter((id) => growth.includes(id)).length, `season ${seasonIndex}`).toBeLessThanOrEqual(2)
+      // 剩余书槽让给位置匹配的实战书（商店主技能书），不再被纯成长书挤满。
+      expect(picked.filter((b) => !b.id.startsWith('lg_')).length, `season ${seasonIndex}`).toBeGreaterThanOrEqual(2)
+      // 辅助槽上限保持不变。
+      expect(picked.filter((b) => ['lg_drill_master', 'lg_fast_learner', 'lg_recovery_pro'].includes(b.id)).length, `season ${seasonIndex}`).toBeLessThanOrEqual(2)
+    }
+  })
+
+  it('S3/S4 优先实战型传奇彩书：保留被动彩书与《上限突破》，纯成长书不再挤满书槽', () => {
+    const team = createInitialGame(12).aiTeams[0]
+    const striker = untrainedPlayer(team.players.find((p) => p.positions.ST >= 80 || p.positions.W >= 80)!)
+    const shopGold = shopCatalog(1, 3)
+      .filter((b) => b.category === 'main' && b.scope === 'field')
+      .map((b) => ({ id: b.id, tier: 'gold' as const }))
+    const clubBooks = [
+      ...shopGold,
+      { id: 'lg_legend_star' as const, tier: 'rainbow' as const },
+      { id: 'lg_ceiling_break' as const, tier: 'rainbow' as const },
+      { id: 'lg_technical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_drill_master' as const, tier: 'rainbow' as const },
+      { id: 'lg_fast_learner' as const, tier: 'rainbow' as const },
+      { id: 'lg_clutch' as const, tier: 'rainbow' as const },
+      { id: 'lg_super_long_shot' as const, tier: 'rainbow' as const },
+    ]
+    const growth = ['lg_technical_gift', 'lg_drill_master', 'lg_fast_learner']
+    for (const seasonIndex of [3, 4]) {
+      const picked = pickAITrainingBooks(striker, clubBooks, seasonIndex, 123)
+      const ids = picked.map((b) => b.id)
+      expect(picked, `season ${seasonIndex}`).toHaveLength(5)
+      // 被动彩书与《上限突破》仍保留。
+      expect(ids, `season ${seasonIndex}`).toContain('lg_legend_star')
+      expect(ids, `season ${seasonIndex}`).toContain('lg_ceiling_break')
+      // 实战型传奇彩书优先占槽。
+      expect(ids, `season ${seasonIndex}`).toContain('lg_clutch')
+      expect(ids, `season ${seasonIndex}`).toContain('lg_super_long_shot')
+      // 纯成长书最多 1 本补位（被动/突破/实战各一之后剩下的槽）。
+      expect(ids.filter((id) => growth.includes(id)).length, `season ${seasonIndex}`).toBeLessThanOrEqual(1)
+    }
+    // 第 1–2 赛季不倾斜：成长书仍按旧优先级占槽。
+    const earlyIds = pickAITrainingBooks(striker, clubBooks, 2, 123).map((b) => b.id)
+    expect(earlyIds).toContain('lg_ceiling_break')
+    expect(earlyIds.filter((id) => growth.includes(id)).length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('主属性接近可用上限时即使早期赛季也优先实战书；辅助槽上限保持不变', () => {
+    const team = createInitialGame(12).aiTeams[0]
+    const striker = untrainedPlayer(team.players.find((p) => p.positions.ST >= 80 || p.positions.W >= 80)!)
+    const gk = striker.positions.GK > 0
+    for (const key of ALL_ATTRIBUTES) {
+      if (isMainAttr(key, gk)) striker.attrs[key] = Math.round(striker.ceilings[key] * 0.92)
+    }
+    const shopGold = shopCatalog(1, 3)
+      .filter((b) => b.category === 'main' && b.scope === 'field')
+      .map((b) => ({ id: b.id, tier: 'gold' as const }))
+    const clubBooks = [
+      ...shopGold,
+      { id: 'lg_legend_star' as const, tier: 'rainbow' as const },
+      { id: 'lg_technical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_physical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_clutch' as const, tier: 'rainbow' as const },
+      { id: 'lg_super_long_shot' as const, tier: 'rainbow' as const },
+    ]
+    // S2 但主属性已接近上限：实战型传奇书优先于纯成长书。
+    const picked = pickAITrainingBooks(striker, clubBooks, 2, 123)
+    const ids = picked.map((b) => b.id)
+    expect(ids).toContain('lg_clutch')
+    expect(ids).toContain('lg_super_long_shot')
+    expect(ids.filter((id) => ['lg_technical_gift', 'lg_physical_gift'].includes(id)).length).toBeLessThanOrEqual(1)
+
+    // S4 下辅助类实战书仍受 maxAux 约束。
+    const auxBooks = [
+      ...shopGold,
+      { id: 'lg_legend_star' as const, tier: 'rainbow' as const },
+      { id: 'lg_ceiling_break' as const, tier: 'rainbow' as const },
+      { id: 'lg_halftime_recovery' as const, tier: 'rainbow' as const },
+      { id: 'lg_marathon' as const, tier: 'rainbow' as const },
+      { id: 'lg_stamina_regen' as const, tier: 'rainbow' as const },
+      { id: 'lg_technical_gift' as const, tier: 'rainbow' as const },
+      { id: 'lg_physical_gift' as const, tier: 'rainbow' as const },
+    ]
+    const lateAux = pickAITrainingBooks(striker, auxBooks, 4, 123)
+    const auxPicked = lateAux.filter((b) => skillCategory(b.id) === 'auxiliary')
+    expect(lateAux).toHaveLength(5)
+    expect(auxPicked.length).toBeLessThanOrEqual(2)
+    expect(auxPicked.map((b) => b.id)).toContain('lg_halftime_recovery')
+    expect(lateAux.map((b) => b.id)).toContain('lg_ceiling_break')
   })
 })

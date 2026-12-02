@@ -3,6 +3,7 @@ import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
   AI_SEASON_BUY_LIMIT,
+  AI_SEASON_BUY_LIMIT_EXPANDED,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -235,7 +236,7 @@ function marketTab(): string {
           <li>${icon('swap', 13)}到「从 AI 球队买人」里找人谈判：先过俱乐部这关，再过球员本人这关。</li>
           <li>${icon('star', 13)}每支 AI 球队最多将队内最重要的 ${AI_UNTOUCHABLE_LIMIT} 名核心球员列为非卖品，其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力至少多给 50%，29 岁以上主力至少多给 30%。</li>
           <li>${icon('clock', 13)}轮换球员按最近 20 场的出场时间要价（多给 10%–40%），冷板凳多给 5% 就能谈；若对方两套阵容缺少该位置替代者但仍保有一套合法首发，仍可谈判，但需额外支付 80% 高溢价。达到要价后溢价越多越容易成交。</li>
-          <li>${icon('info', 13)}所有 AI 可同时参与：未补齐两套阵容前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
+          <li>${icon('info', 13)}所有 AI 可同时参与：未补齐两套阵容前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人，第 4 个赛季起放宽到 ${AI_SEASON_BUY_LIMIT_EXPANDED} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
         </ul>`)}
       </div>
     </div>`

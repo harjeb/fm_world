@@ -88,6 +88,7 @@ import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfill
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { clubCeilingBonus, ensureCupCeilingClaims } from '../src/game/cup-rewards.ts'
 import { legendCoachClubId } from '../src/game/legend-coaches.ts'
+import { coachBondIdsFor } from '../src/game/legend-coach-bond.ts'
 import { preservePeakAttempts, validatePeakSave } from './peak-guard.ts'
 import { preserveLegendAttempts, validateLegendSave } from './legend-guard.ts'
 import { validateLegacyCupSave } from './legacy-cup-guard.ts'
@@ -1551,6 +1552,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           }
         : game.lineup
       : team.lineup
+    // 内部机制（见 legend-coach-bond.ts）：锁定时按当前赛季解析教练磨合名单并随任务冻结，
+    // 之后的名册变动不影响已锁定的比赛；旧任务没有这一项，重算时不生效。
+    // 玩家俱乐部的名单缓存写进账号存档（与客户端本地计算共用同一份）；AI 俱乐部写进共享世界球队。
+    const coachBond = game
+      ? coachBondIdsFor(clubId, game, game.roster, sharedWorld.world?.seasonIndex ?? 1)
+      : coachBondIdsFor(clubId, team, team.players, sharedWorld.world?.seasonIndex ?? 1)
     return {
       team: game ? { ...team, name: game.clubName, players: game.roster.map(withCondition), lineup: lockedLineup, formationId: lockedLineup.formationId, tactics: lockedLineup.tactics } : team,
       autoSubs: game
@@ -1568,6 +1575,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       medical: game ? economyOf(game).medical : sharedWorld.aiClubs?.[clubId]?.economy.medical ?? 1,
       tacticsStage: game ? economyOf(game).tactics : sharedWorld.aiClubs?.[clubId]?.economy.tactics,
       stadiumStage: game ? economyOf(game).stadium : sharedWorld.aiClubs?.[clubId]?.economy.stadium ?? 1,
+      // 内部机制：锁定时冻结的本赛季教练磨合名单（见 legend-coach-bond.ts）。
+      ...(coachBond.length ? { coachBond } : {}),
       // 锁定时还欠薪：这场只发挥一半。
       ...(game && matchPerformanceOf(game) < 1 ? { performance: matchPerformanceOf(game) } : {}),
       // 没有教练的电脑球队：开球时体能低于 80 的先休息；超过 3 天未上线的玩家球队则进入 aiTakeover 自动轮换。
@@ -3106,6 +3115,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const game: GameState = { ...original, ...(pve !== original.pve ? { pve } : {}) }
     if (lazyCup) delete game.reserveStars
     delete (game as GameState & { recycledCardIds?: string[] }).recycledCardIds
+    delete game.coachBond
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
     game.scoutReports = visibleScoutReports(original, now()) as GameState['scoutReports']
@@ -5371,6 +5381,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.shop = structuredClone(account.game.shop)
       body.game.achievements = structuredClone(account.game.achievements)
       body.game.board = structuredClone(account.game.board)
+      body.game.coachBond = structuredClone(account.game.coachBond)
       // Preserve authoritative seasonEvents, while allowing a server-started live 2D draft match to settle its fixture score
       if (
         account.game.activeMatch?.context.cupId === 'season-event-draft' &&

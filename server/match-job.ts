@@ -42,6 +42,8 @@ export type LockedTeam = {
   ai?: boolean
   /** 超过 3 天未上线的玩家球队：由 AI 自动轮换体能低/伤停球员并接管赛中换人，仍走 PES 引擎保留战术与回放。 */
   aiTakeover?: boolean
+  /** 内部机制（见 legend-coach-bond.ts）：锁定时已解析的本赛季教练磨合名单；旧任务没有这一项则不生效。 */
+  coachBond?: readonly string[]
 }
 export type MatchJob = {
   id: string
@@ -119,6 +121,7 @@ export function computeMatchJobWithTrace(
       aiCoach: !!(locked.ai || locked.aiTakeover),
       preserveLineupTactics: !!locked.aiTakeover,
       legendCoaches: job.legendCoachVersion === 1,
+      ...(locked.coachBond?.length ? { coachBondIds: [...locked.coachBond] } : {}),
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
     if (locked.autoSubs) team.autoSubs = structuredClone(locked.autoSubs)

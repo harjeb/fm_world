@@ -77,6 +77,8 @@ export type MatchPlayerState = {
   personality?: Personality
   /** 当前生效的场边喊话情绪状态（到 expiresAt 自动失效）。 */
   shoutState?: PlayerShoutState
+  /** 内部标记：这名球员处于本赛季的教练磨合名单中（见 legend-coach-bond.ts）；随比赛存档序列化。 */
+  coachBond?: true
   /** v3 连续仿真的速度/朝向；v2 存档没有这一项。 */
   motion?: PlayerMotionState
 }
@@ -374,6 +376,8 @@ export type MatchTeamInput = {
   aiCoach?: boolean
   autoShout?: boolean
   legendCoachClubId?: string
+  /** 内部机制：本赛季教练磨合名单里的球员 id（见 legend-coach-bond.ts）；不给则不生效。 */
+  coachBondIds?: readonly string[]
   autoSubs?: AutoSubPlan
   chemistry?: Record<string, number>
   slotPreferences?: Partial<Record<string, SlotActionPreferences>>

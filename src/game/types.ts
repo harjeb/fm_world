@@ -2,6 +2,7 @@ import type { ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
 import type { LegacyDetailedPosition, PitchPosition, PositionLine } from './pitch-zones.ts'
+import type { CoachBondDesignation } from './legend-coach-bond.ts'
 
 export type { LegacyDetailedPosition, PitchPosition, PositionLine }
 
@@ -1313,6 +1314,8 @@ export type AITeam = AITeamDef & {
   tier?: TierId
   conference?: ConferenceId
   starCount?: number
+  /** 内部机制：传奇教练本赛季的磨合名单缓存（见 legend-coach-bond.ts），按赛季号失效重算。 */
+  coachBond?: CoachBondDesignation
 }
 
 export type FacilityId = 'stadium' | 'academy' | 'medical' | 'shop' | 'sponsor' | 'psychology' | 'tactics'
@@ -1702,6 +1705,8 @@ export type GameState = {
   injuries?: Record<string, number>
   /** Sparse relationships between player instances, independent of equipped cards. */
   chemistry?: Chemistry
+  /** 内部机制：玩家俱乐部本赛季的教练磨合名单缓存（见 legend-coach-bond.ts），按赛季号失效重算。 */
+  coachBond?: CoachBondDesignation
   /** 最近 20 场的出场分钟（按球员 id，玩家和本联赛 AI 球队的都记），俱乐部判断放不放人用。 */
   appearances?: Record<string, number[]>
   /** AI 俱乐部发来的报价（收件箱）。 */
@@ -1778,7 +1783,7 @@ export type AIClubState = {
   cupCeilingClaims?: Partial<Record<string, true>>
   /** 还没兑现的设施升级名额（按轮累计的小数）；二级慢、顶级快。 */
   upgradeProgress?: number
-  /** 这个赛季已经买进几个人（竞拍、签自由球员、挖人），每赛季最多 5 人。 */
+  /** 这个赛季已经买进几个人（竞拍、签自由球员、挖人），按赛季限额：S1–S3 每队 5 人，S4 起 10 人。 */
   transfers?: { season: number; bought: number }
   /**
    * 这一圈培养里已经练过的球员（`id|英文名`）。电脑球队按“原始 CA 从高到低、还没练过的”挑人，

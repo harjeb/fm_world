@@ -1545,7 +1545,7 @@ function simulatePlayoffMatch(
   const playerTeam = homeId === 'player' ? { roster: game.roster, lineup: game.lineup } : awayId === 'player' ? { roster: game.roster, lineup: game.lineup } : undefined
   const h = homeId === 'player' ? teamFromClub(world, home, splitSeed(world.seasonStartedAt, `playoff-${homeId}`), playerTeam) : game.aiTeams.find((team) => team.id === homeId) ?? world.transferTeams?.[homeId] ?? teamFromClub(world, home, splitSeed(world.seasonStartedAt, `playoff-${homeId}`))
   const a = awayId === 'player' ? teamFromClub(world, away, splitSeed(world.seasonStartedAt, `playoff-${awayId}`), playerTeam) : game.aiTeams.find((team) => team.id === awayId) ?? world.transferTeams?.[awayId] ?? teamFromClub(world, away, splitSeed(world.seasonStartedAt, `playoff-${awayId}`))
-  const state = simulateAIvsAIState(h, a, splitSeed(game.seed, `playoff-${world.seasonIndex}-${stage}-${homeId}-${awayId}`))
+  const state = simulateAIvsAIState(h, a, splitSeed(game.seed, `playoff-${world.seasonIndex}-${stage}-${homeId}-${awayId}`), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, world.seasonIndex)
   const score = { home: state.score.home, away: state.score.away }
   let shootout: { home: number; away: number } | undefined
   if (score.home === score.away) shootout = penaltyWinner(homeId, awayId, splitSeed(game.seed, `playoff-pens-${index}`))

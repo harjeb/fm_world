@@ -1,13 +1,14 @@
 import { starTraitOf } from '../data/star-traits.ts'
 import type { TraitCondition } from '../data/star-traits.ts'
 import type { AttrKey, BaseTraitId } from '../types.ts'
-import { MAIN_ATTR_SCALE, MAX_ATTR_RATING } from '../scale.ts'
+import { MAIN_ATTR_SCALE, isMainAttr, MAX_ATTR_RATING } from '../scale.ts'
 import { TRAITS } from '../data/skills.ts'
 import { effectiveAttr } from '../ca.ts'
 import { detailedPositionValue } from '../detailed-positions.ts'
 import { chemistryKey } from '../chemistry.ts'
 import { derivedRng } from '../rng.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
+import { COACH_BOND_ATTR_MULTIPLIER } from '../legend-coach-bond.ts'
 import { homeAtmosphereBonus } from '../economy.ts'
 import { isHighIntensityTactics } from '../age-profile.ts'
 import { opponentSide, skillTierMultiplier } from './team.ts'
@@ -58,7 +59,11 @@ export class MatchRatings {
   eff(player: MatchPlayerState, key: Parameters<typeof effectiveAttr>[3], ctx: MatchEventContext = {}): number {
     const ratio = player.stamina / Math.max(1, player.maxStamina)
     const gk = player.position === 'GK'
+    // 内部机制（见 legend-coach-bond.ts）：教练磨合名单里的球员在比赛中放大全部主属性，
+    // 并允许突破常规上限（MAX_ATTR_RATING 同倍率抬高）；隐藏属性不受影响。不上任何界面。
+    const bondedMain = player.coachBond === true && isMainAttr(key, gk)
     let value = effectiveAttr(player.attrs, ratio, player.detailedPosition ? detailedPositionValue(player, player.detailedPosition) : player.positions[player.position], key, gk)
+    if (bondedMain) value *= COACH_BOND_ATTR_MULTIPLIER
     if (player.side === 'home') {
       const homeTeam = this.stateOf().teams[0]
       if (homeTeam?.stadiumStage && homeTeam.stadiumStage > 0) {
@@ -158,7 +163,7 @@ export class MatchRatings {
     if (player.routeId) {
       value += routeAttrDelta(player, key, ctx)
     }
-    return clamp(value * (player.injured ? 0.7 : 1), 1, MAX_ATTR_RATING)
+    return clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
   }
 
   traitConditionMet(player: MatchPlayerState, when: TraitCondition, ctx: MatchEventContext = {}): boolean {

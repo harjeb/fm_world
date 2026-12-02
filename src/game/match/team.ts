@@ -86,13 +86,19 @@ export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayer
   }
 }
 
+/**
+ * 组装一支比赛队伍。coachBondIds（内部机制，见 legend-coach-bond.ts）里的球员在比赛状态上
+ * 打上隐藏标记，供 MatchRatings.eff 在赛内放大主属性；不进任何界面展示。
+ */
 export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTeamState {
   const formation = FORMATIONS[input.formationId]
+  const bondedIds = input.coachBondIds?.length ? new Set(input.coachBondIds) : undefined
   const players: MatchPlayerState[] = []
   for (const starter of input.starters) {
     const slot = formation.slots.find((item) => item.id === starter.slotId)
     const position = slot?.position ?? 'CM'
     const mp = toMatchPlayer(starter.player, side, starter.role, starter.slotId, position)
+    if (bondedIds?.has(starter.player.id)) mp.coachBond = true
     mp.stats.onMinute = 0
     mp.stats.staminaLeft = Math.round((mp.stamina / Math.max(1, mp.maxStamina)) * 100)
     // 玩家自己摆的位置优先（见 squad.rememberLineupPositions）；没摆过就用阵型默认坐标。
@@ -120,6 +126,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
   const bench = input.bench.map((player) => {
     const mp = toMatchPlayer(player, side, input.starters[0]?.role ?? 'cm_organizer', 'bench', player.positions.GK > 0 ? 'GK' : 'CM')
     mp.onPitch = false
+    if (bondedIds?.has(player.id)) mp.coachBond = true
     mp.stats.staminaLeft = Math.round((mp.stamina / Math.max(1, mp.maxStamina)) * 100)
     return mp
   })
