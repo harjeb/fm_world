@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
 import { ALL_ATTRIBUTES, type GameState, type MatchRecord, type PlayerMatchStats } from '../src/game/types.ts'
-import { DAY_MS } from '../src/game/calendar.ts'
+import { DAY_MS, seasonEndAt } from '../src/game/calendar.ts'
 import { attrLimit } from '../src/game/scale.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
-import { ensureYouth, growYouthAttributes, pendingYouthDowntimeCompensation, recordYouthMatch, settleYouth, shiftYouthClock, validYouthPlan, YOUTH_DOWNTIME_COMPENSATION, YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_TIERS, YOUTH_WEEK_MS, youthCA, youthDailyRoll, youthMatchFactor, youthPerformanceBonus, youthPlayer, youthView } from '../src/game/youth.ts'
+import { ensureYouth, growYouthAttributes, pendingYouthDowntimeCompensation, recordYouthMatch, settleYouth, shiftYouthClock, validYouthPlan, YOUTH_DOWNTIME_COMPENSATION, YOUTH_DOWNTIME_COMPENSATION_ID, S4_YOUTH_COMPENSATION_ID, YOUTH_INTAKE_SIZE, YOUTH_TIERS, YOUTH_WEEK_MS, youthCA, youthDailyRoll, youthMatchFactor, youthPerformanceBonus, youthPlayer, youthView } from '../src/game/youth.ts'
 import { youthStars } from '../src/game/youth-rating.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { startTraining } from '../src/game/actions.ts'
@@ -12,6 +12,7 @@ import { equipCard } from '../src/game/cards.ts'
 import { listPlayer, releasePlayer, SQUAD_LIMIT } from '../src/game/market.ts'
 import { caOf } from '../src/game/ca.ts'
 import { upgradeNames } from '../src/game/names.ts'
+import { youthGuidanceIssue } from '../src/game/youth-guidance.ts'
 
 const NOW = Date.UTC(2026, 10, 18, 1)
 let base: GameState
@@ -280,6 +281,85 @@ describe('青训生成与招募', () => {
     expect(offline.youth!.compensations?.[YOUTH_DOWNTIME_COMPENSATION_ID]).toBeUndefined()
     expect(offline.youth!.intake.candidates.some(c => c.compensationId === YOUTH_DOWNTIME_COMPENSATION_ID)).toBe(false)
   })
+})
+
+it('S4 联机五星补偿不覆盖上一批、不占招募名额，刷新与重载不重发', () => {
+  let game = fixture()
+  game.shared = true
+  game.season.index = 3
+  game.economy!.academy = 1
+  game.youth!.recruitPosition = 'GK'
+  const pendingS4 = () => game.youth!.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)
+  const rollover = NOW + YOUTH_WEEK_MS
+  settleYouth(game, rollover)
+  expect(pendingS4()).toBeUndefined()
+  expect(game.youth!.intake.candidates[0].compensationId).toBe(YOUTH_DOWNTIME_COMPENSATION_ID)
+  const original = structuredClone(game.youth!.intake)
+  game.season.index = 4
+  settleYouth(game, rollover)
+  const s4 = pendingS4()!
+  expect(s4.plan.position).toBe('GK')
+  expect(s4.initialAge).toBe(18)
+  expect(youthStars(youthCA(s4.player))).toBe(4)
+  expect(youthStars(s4.ceiling)).toBe(5)
+  expect(game.youth!.intake.candidates.slice(1)).toEqual(original.candidates)
+  expect(game.youth!.compensations).toMatchObject({ [S4_YOUTH_COMPENSATION_ID]: true, [YOUTH_DOWNTIME_COMPENSATION_ID]: true })
+
+  game = JSON.parse(JSON.stringify(game)) as GameState
+  game.season.index = 5
+  const nextIntake = rollover + YOUTH_WEEK_MS
+  settleYouth(game, nextIntake)
+  expect(game.youth!.intake.candidates).toHaveLength(YOUTH_INTAKE_SIZE + 1)
+  expect(pendingS4()).toEqual(s4)
+  for (const candidate of game.youth!.intake.candidates.slice(1, 3)) {
+    expect(applyYouthAction(game, { action: 'sign', playerId: candidate.player.id }, nextIntake).ok).toBe(true)
+  }
+  expect(applyYouthAction(game, { action: 'sign', playerId: s4.player.id }, nextIntake).ok).toBe(false)
+  expect(applyYouthAction(game, { action: 'release', playerId: game.youth!.members[0].player.id }, nextIntake).ok).toBe(true)
+  expect(applyYouthAction(game, { action: 'sign', playerId: s4.player.id }, nextIntake).ok).toBe(true)
+  expect(game.youth!.intake.signed).toHaveLength(2)
+  expect(game.youth!.members.find(member => member.player.id === s4.player.id)?.joinedSeason).toBe(5)
+  expect(pendingS4()).toBeUndefined()
+  expect(applyYouthAction(game, { action: 'sign', playerId: s4.player.id }, nextIntake).ok).toBe(false)
+  expect(pendingS4()).toBeUndefined()
+
+  for (const [shared, index] of [[false, 4], [true, 5]] as const) {
+    const notEligible = fixture()
+    notEligible.shared = shared ? true : undefined
+    notEligible.season.index = index
+    settleYouth(notEligible, NOW)
+    expect(notEligible.youth!.compensations?.[S4_YOUTH_COMPENSATION_ID]).toBeUndefined()
+  }
+})
+
+it.each([['GK', 0], ['CF', 6]] as const)('18 岁 S4 补偿 %s 在低级设施与无出场下，季末升满 5 星（入营日 %s）', (position, day) => {
+  const game = fixture()
+  game.shared = true
+  game.season.index = 4
+  game.season.startedAt = Date.UTC(2026, 10, 18, 2)
+  game.economy!.academy = 1
+  game.youth!.recruitPosition = position
+  const signedAt = game.season.startedAt + day * DAY_MS
+  const endsAt = seasonEndAt(game.season.startedAt)
+  settleYouth(game, signedAt)
+  const candidate = game.youth!.intake.candidates.find(c => c.compensationId === S4_YOUTH_COMPENSATION_ID)!
+  expect(youthStars(youthCA(candidate.player))).toBe(4)
+  expect(applyYouthAction(game, { action: 'sign', playerId: candidate.player.id }, signedAt).ok).toBe(true)
+  const member = game.youth!.members.find(m => m.player.id === candidate.player.id)!
+  expect(member.endsAt).toBe(endsAt)
+  expect(member.player.age).toBe(18)
+  expect(member.guidance).toBeUndefined()
+  expect(youthGuidanceIssue(game, member, 'elite', signedAt)).toContain('无需特级指导')
+  settleYouth(game, endsAt - 1)
+  expect(member.settledAt).toBeLessThan(endsAt)
+  if (day > 0) expect(youthStars(youthCA(member.player))).toBe(4)
+  settleYouth(game, endsAt)
+  expect(member.settledAt).toBe(endsAt)
+  expect(youthCA(member.player)).toBeCloseTo(member.ceiling, 5)
+  expect(youthStars(youthCA(member.player))).toBe(5)
+  const growthCount = member.growth.length
+  settleYouth(game, endsAt + DAY_MS)
+  expect(member.growth).toHaveLength(growthCount)
 })
 
 describe('每日成长、设施、方案与比赛', () => {

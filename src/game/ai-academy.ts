@@ -9,6 +9,7 @@ import { derivedRng, splitSeed } from './rng.ts'
 import { refreshAILineup } from './squad.ts'
 import { POSITIONS, type AIClubState, type AITeam, type MarketReport, type Player, type WorldClub, type WorldState } from './types.ts'
 import { youthStars } from './youth-rating.ts'
+import { S4_YOUTH_COMPENSATION_SEASON } from './youth.ts'
 
 /** 换位用系统回购价（原始身价的九成），成交后球员继续在自由市场上流通。 */
 const ACADEMY_SALE_RATIO = 0.9
@@ -68,7 +69,9 @@ export function grantAISeasonYouth(
   const position = basePositions
     ? basePositions.GK > 0 ? 'GK' : [...POSITIONS].sort((a, b) => basePositions[b] - basePositions[a])[0]
     : rng.pick(POSITIONS)
-  const targetBaseCa = aiAcademyBaseCa(state.economy.academy, rng.float())
+  // S4 的新秀保底为 5 星，直接替代这一季的常规提拔，不多占一份名单名额。
+  const stage = seasonIndex === S4_YOUTH_COMPENSATION_SEASON ? MAX_FACILITY_STAGE : state.economy.academy
+  const targetBaseCa = aiAcademyBaseCa(stage, rng.float())
   const graduate = createRandomPlayer({
     seed: splitSeed(seed, key), position, detailedPosition: neededNaturalPosition(roster, position, splitSeed(seed, `${key}-position`)),
     tier: targetBaseCa >= 245 ? 4 : targetBaseCa >= 215 ? 3 : 2, targetBaseCa, usedNames: names, idPrefix: key,
@@ -107,14 +110,14 @@ export function grantAISeasonYouth(
   return { graduate, sale }
 }
 
-/** 只在新世界建立与新赛季开幕调用；重启、刷新和轮次推进都不造新球员。 */
+/** 新世界、赛季开幕以及 S4 补发用；每队每季只提拔一次。 */
 export function grantAllAISeasonYouth(
   world: WorldState,
   teams: Readonly<Record<string, AITeam>>,
   aiClubs: Readonly<Record<string, AIClubState>>,
   seed: number,
   pool: Player[],
-  options: { owners?: Readonly<Record<string, string>>; rememberGraduates?: boolean; reservedNames?: Iterable<string> } = {},
+  options: { owners?: Readonly<Record<string, string>>; rememberGraduates?: boolean; reservedNames?: Iterable<string>; onIntake?: (clubId: string) => void } = {},
 ): { clubId: string; report: MarketReport }[] {
   const names = new Set(options.reservedNames)
   for (const roster of [pool, ...Object.values(teams).map((team) => team.players)]) {
@@ -130,6 +133,7 @@ export function grantAllAISeasonYouth(
     const state = aiClubs[club.id]
     if (!state) continue
     const result = grantAISeasonYouth(club, teams[club.id], state, world, seed, pool, names, options.rememberGraduates)
+    if (result) options.onIntake?.(club.id)
     if (result?.sale) sales.push({ clubId: club.id, report: result.sale })
   }
   return sales

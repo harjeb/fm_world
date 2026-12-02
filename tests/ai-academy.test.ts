@@ -36,6 +36,19 @@ describe('AI 季初青训', () => {
     expect(grantAISeasonYouth(club, team, structuredClone(state), world, 192, free, new Set())).toBeUndefined()
   })
 
+  it('S4 忽略设施给每队一名当前能力 5 星青年，S5 恢复按设施，账本防重复', () => {
+    const { world, club, team, state } = setup()
+    state.economy.academy = 1
+    const first = grantAISeasonYouth(club, team, state, { ...world, seasonIndex: 4 }, 192, [], new Set())!.graduate
+    expect(first.youthOrigin?.aiIntake).toEqual({ clubId: club.id, seasonIndex: 4, stars: 5 })
+    expect(youthStars(initialDisplayCA(first))).toBe(5)
+    expect(state.economy.academy).toBe(1)
+    expect(grantAISeasonYouth(club, team, structuredClone(state), { ...world, seasonIndex: 4 }, 192, [], new Set())).toBeUndefined()
+    const second = grantAISeasonYouth(club, team, state, { ...world, seasonIndex: 5 }, 192, [], new Set())!.graduate
+    expect(initialDisplayCA(second)).toBeCloseTo(aiAcademyBaseCa(1, 0.5), -1)
+    expect(youthStars(initialDisplayCA(second))).toBeLessThan(5)
+  })
+
   it('满员卖原始 CA 最低的非首发，不卖低基础 CA 的首发，成交价入账', () => {
     const { world, club, team, state } = setup()
     while (team.players.length < AI_SQUAD_LIMIT) team.players.push(createRandomPlayer({ seed: team.players.length, position: 'W', tier: 2 }))

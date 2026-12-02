@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
-import { ensureYouth, settleYouth, YOUTH_WEEK_MS } from '../src/game/youth.ts'
+import { ensureYouth, settleYouth, S4_YOUTH_COMPENSATION_ID, YOUTH_WEEK_MS } from '../src/game/youth.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { roundKickoffAt } from '../src/game/season.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -119,6 +119,23 @@ it('联机青训页面在待发补偿时展示提示，刷新后为补偿球员�
   expect(afterHtml).not.toContain('服务器宕机补偿 · 下期青训保底')
   expect(afterHtml).toContain('宕机补偿')
   expect(afterHtml).not.toContain('268')
+})
+
+it('S4 五星补偿显示单独的领取按钮，普通签约用完仍可领取', async () => {
+  const { setGame } = await import('../src/ui/state.ts')
+  const { renderYouth } = await import('../src/ui/screens/youth.ts')
+  const now = Date.UTC(2026, 10, 18, 1)
+  const game = createWorldGame(8100, undefined, '联机测试', now)
+  game.shared = true
+  game.season.index = 4
+  settleYouth(game, now)
+  game.youth!.intake.signed = ['signed-1', 'signed-2']
+  setGame(game)
+  const id = game.youth!.intake.candidates.find(candidate => candidate.compensationId === S4_YOUTH_COMPENSATION_ID)!.player.id
+  const html = renderYouth()
+  expect(html).toContain('S4 宕机补偿')
+  expect(html).toContain('不占本期招募名额')
+  expect(html).toContain(`data-player="${id}" >领取补偿球员</button>`)
 })
 
 it('阵容锁定时说明名单按钮不可用的原因，培养方向仍可保存', async () => {

@@ -1,6 +1,7 @@
 import type { GameState } from './types.ts'
 import { DETAILED_POSITIONS, type DETAILED_POSITION_LABELS } from './detailed-positions.ts'
-import { isYouthTrainee, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
+import { seasonEndAt } from './calendar.ts'
+import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
 import { SQUAD_LIMIT } from './market.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
@@ -36,17 +37,23 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
   if (typeof body.playerId !== 'string' || !body.playerId) return fail('请选择青训球员')
   if (body.action === 'sign') {
     if (youth.intake.signed.includes(body.playerId)) return fail('已经签下这名青年')
-    if (youth.intake.signed.length >= YOUTH_INTAKE_KEEP) return fail('本期签约名额已用完')
-    if (youth.members.length >= YOUTH_CAPACITY) return fail('青训营已满，请先提拔或解约')
     const candidate = youth.intake.candidates.find(c => c.player.id === body.playerId)
     if (!candidate) return fail('候选人不存在或本期招募已结束')
+    const isS4Compensation = candidate.compensationId === S4_YOUTH_COMPENSATION_ID
+    if (!isS4Compensation && youth.intake.signed.length >= YOUTH_INTAKE_KEEP) return fail('本期签约名额已用完')
+    if (youth.members.length >= YOUTH_CAPACITY) return fail('青训营已满，请先提拔或解约')
     const member = structuredClone(candidate)
     member.enrolledAt = member.settledAt = now
     member.plans = [{ at: now, plan: { ...member.plan } }]
     member.player.recoveryAt = now
     member.player.youthOrigin = { club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS }
+    if (isS4Compensation) {
+      member.joinedSeason = game.season.index
+      // 18 岁只培养至签入当季结束。若赛季延迟切换，仍留一个非零周期完成结业。
+      member.endsAt = Math.max(now + 1, seasonEndAt(game.season.startedAt, game.season.clockShift ?? 0))
+      youth.intake.candidates = youth.intake.candidates.filter(c => c !== candidate)
+    } else youth.intake.signed.push(body.playerId)
     youth.members.push(member)
-    youth.intake.signed.push(body.playerId)
     return { ok: true }
   }
   const member = youth.members.find(m => m.player.id === body.playerId)

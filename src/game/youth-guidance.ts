@@ -1,6 +1,6 @@
 import { ensureShop } from './shop.ts'
 import type { GameState } from './types.ts'
-import { settleYouth, youthCA, youthPlayer, YOUTH_ADVANCED_GUIDANCE_MULTIPLIER, type YouthMember } from './youth.ts'
+import { S4_YOUTH_COMPENSATION_ID, settleYouth, youthCA, youthPlayer, YOUTH_ADVANCED_GUIDANCE_MULTIPLIER, type YouthMember } from './youth.ts'
 
 export const YOUTH_GUIDANCE_OFFERS = {
   advanced: { name: '青训高级指导', price: 100, description: `使球员之后的青训成长速度 ×${YOUTH_ADVANCED_GUIDANCE_MULTIPLIER}，不提高潜力上限。` },
@@ -14,6 +14,7 @@ export function isYouthGuidanceId(value: unknown): value is YouthGuidanceId {
 
 export function youthGuidanceIssue(game: GameState, member: YouthMember, id: YouthGuidanceId, now: number): string | undefined {
   if (now >= member.endsAt) return '该球员的青训已结束'
+  if (id === 'elite' && member.compensationId === S4_YOUTH_COMPENSATION_ID) return '该球员留营到期必达潜力上限，无需特级指导'
   if (id === 'advanced' ? member.guidance?.advancedAt !== undefined : member.guidance?.elite) return '该球员已获得此指导'
   if (youthCA(youthPlayer(game, member)) >= member.ceiling - 1e-8) return '该球员已达到潜力上限'
 }

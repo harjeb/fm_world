@@ -42,7 +42,7 @@ import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
-import { isYouthTrainee, recordYouthMatch, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
+import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
@@ -728,10 +728,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sharedWorld.aiRolloverRecoveryVersion = 2
     recoveredAITeams = true
   }
-  if (newSharedWorld) {
+  let grantedStartupAcademyYouth = false
+  // S4 上线时若共享世界已经进入该季，只给尚未提拔的无主球队补发。
+  if (newSharedWorld || sharedWorld.world.seasonIndex === S4_YOUTH_COMPENSATION_SEASON) {
     const academySales = grantAllAISeasonYouth(sharedWorld.world, sharedWorld.teams ?? {}, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.freeStars, {
       owners: sharedWorld.owners,
       reservedNames: (sharedWorld.reserveStars ?? []).flatMap((player) => [player.name, player.enName]),
+      onIntake: (clubId) => {
+        grantedStartupAcademyYouth = true
+        const opening = sharedWorld.cupOpening
+        if (opening?.seasonIndex === sharedWorld.world.seasonIndex && (sharedWorld.aiRound ?? 0) === 0) {
+          opening.teams[clubId] = structuredClone(sharedWorld.teams![clubId])
+        }
+      },
     })
     if (academySales.length) {
       sharedWorld.auctionLog = [...academySales.map(({ report }) => report).reverse(), ...(sharedWorld.auctionLog ?? [])].slice(0, 30)
@@ -788,7 +797,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return chemistryForPlayersFromIndex(chemistryIndex, ids, at, gameDayMs)
   }
-  let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars
+  let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -3808,6 +3817,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         game.season = game.world.divisions.find((division) => division.clubIds?.includes('player'))!
         game.aiTeams = (game.season.clubIds ?? []).filter((id) => id !== 'player').map((id) => frozenSharedTeam(id, teams[id]))
         game.reserveStars = sharedReserve
+        grantS4YouthCompensation(game, now())
         ensurePve(game, openingTeams)
         account.game = game
         accountSync.delete(account)

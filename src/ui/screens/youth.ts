@@ -2,7 +2,7 @@ import type { DetailedPosition } from '../../game/types.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { DAY_MS } from '../../game/calendar.ts'
 import { lineupLockState } from '../../game/season.ts'
-import { YOUTH_CAPACITY, YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_FOCUSES, YOUTH_INTAKE_KEEP, YOUTH_WAGE, pendingYouthDowntimeCompensation, youthCA, youthNextIntakeAt, youthPlayer, type YouthMember } from '../../game/youth.ts'
+import { S4_YOUTH_COMPENSATION_ID, YOUTH_CAPACITY, YOUTH_FOCUSES, YOUTH_INTAKE_KEEP, YOUTH_WAGE, pendingYouthDowntimeCompensation, youthCA, youthNextIntakeAt, youthPlayer, type YouthMember } from '../../game/youth.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { assetUrl, icon, pageHead, panel, playerPortrait, staffAvatar, tag, youthBadge } from '../components.ts'
 import { esc } from '../format.ts'
@@ -31,6 +31,7 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
   const player = youthPlayer(game, member)
   const current = youthCA(player)
   const gk = player.basePositions.GK > 0
+  const s4Compensation = member.compensationId === S4_YOUTH_COMPENSATION_ID
   const completed = now >= member.endsAt
   const last = member.growth.at(-1)
   const weekSessions = member.growth.filter(g => g.at > now - 7 * DAY_MS && g.caAfter > g.caBefore + 1e-8).length
@@ -42,15 +43,15 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
         <div><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${player.age} 岁 · ${esc(DETAILED_POSITION_LABELS[member.plan.position])} · ${esc(player.country)}</small></div>
       </div>
       <div class="youth-card-head-right">
-        ${member.compensationId === YOUTH_DOWNTIME_COMPENSATION_ID ? tag('宕机补偿', 'gold') : ''}
+        ${member.compensationId ? tag(s4Compensation ? 'S4 宕机补偿' : '宕机补偿', 'gold') : ''}
         ${member.guidance?.advancedAt !== undefined ? tag('高级指导 · ×3', 'info') : ''}
         ${member.guidance?.elite ? tag('特级指导 · 到期满成长', 'gold') : ''}
         ${!candidate ? `<button type="button" class="btn small ghost" data-action="chat-share-youth" data-player="${esc(player.id)}" title="把这位青训小妖晒到全服聊天">${icon('chat', 12)}晒小妖</button>` : ''}
       </div>
     </header>
     ${youthRatingSummary(current, member.ceiling)}
-    ${candidate ? `<p class="hint">可免费签入青训营</p><button class="btn primary" data-action="youth-sign" data-player="${esc(player.id)}" ${game.youth!.members.length >= YOUTH_CAPACITY || game.youth!.intake.signed.length >= YOUTH_INTAKE_KEEP ? 'disabled' : ''}>免费签入</button>` : `
-      <div class="youth-status">${tag(member.calledUp ? '临时征召' : '在营', member.calledUp ? 'solid' : '')}${completed ? tag('成长结束', 'warn') : `<span>剩余 ${duration(member.endsAt - now)}</span>`}</div>
+    ${candidate ? `<p class="hint">${s4Compensation ? '免费签入，不占本期招募名额。留营至签入赛季结束，必达 5★；提前正式提拔不会补足。' : '可免费签入青训营'}</p><button class="btn primary" data-action="youth-sign" data-player="${esc(player.id)}" ${game.youth!.members.length >= YOUTH_CAPACITY || (!s4Compensation && game.youth!.intake.signed.length >= YOUTH_INTAKE_KEEP) ? 'disabled' : ''}>${s4Compensation ? '领取补偿球员' : '免费签入'}</button>` : `
+      <div class="youth-status">${tag(member.calledUp ? '临时征召' : '在营', member.calledUp ? 'solid' : '')}${completed ? tag('成长结束', 'warn') : `<span>剩余 ${duration(member.endsAt - now)}</span>`}${s4Compensation && !completed ? tag('留营到季末必达 5★', 'gold') : ''}</div>
       <div class="youth-plan">
         <label>目标位置<select id="youth-position-${esc(player.id)}" data-youth-position aria-label="${esc(player.name)}的目标位置" ${completed ? 'disabled' : ''}>${positionOptions(member.plan.position, gk)}</select></label>
         <label>重点能力<select id="youth-focus-${esc(player.id)}" data-youth-focus aria-label="${esc(player.name)}的重点能力" ${completed ? 'disabled' : ''}>${focuses.map(([key, value]) => `<option value="${key}" ${key === member.plan.focus ? 'selected' : ''}>${value.label}</option>`).join('')}</select></label>
