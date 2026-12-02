@@ -109,7 +109,7 @@ import { advanceLeagueRealtime, leagueDisplayClock, setLeagueClock } from '../ga
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { emptyAutoSubs } from '../game/match/management.ts'
-import { SHOUT_META, isShoutKind } from '../game/match/shouts.ts'
+import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier } from '../game/board.ts'
 import { leadingBid, type Auction, type AuctionResult } from '../game/auction.ts'
@@ -127,7 +127,7 @@ import { icon } from './icons.ts'
 import { morph } from './morph.ts'
 import { installTooltips, syncTooltip } from './tooltip.ts'
 import { drawPitch, pitchPlaybackPending, resetPitchView } from './pitch-canvas.ts'
-import { isPesEngine, setPesViewHooks } from './pes-pitch.ts'
+import { isPesEngine, pesViewEngine, setPesViewHooks } from './pes-pitch.ts'
 import { game, replay, resetReplay, restoreSavedScreen, setGame, startOfflineGame, stopReplay, ui, type AchievementFilter, type AiTransferSortKey, type ClubTab, type FreeTransferSortKey, type InventoryTab, type Screen, type SellTransferSortKey, type SquadSortKey, type TransferTab } from './state.ts'
 import { renderAcademy } from './screens/academy.ts'
 import { renderYouth } from './screens/youth.ts'
@@ -4028,7 +4028,12 @@ document.addEventListener('click', async (event) => {
     case 'match-shout': {
       const kind = actionEl.dataset.shout
       if (!isShoutKind(kind) || !game.activeMatch || ui.matchShoutPending) break
-      const targetPlayerId = ui.matchShoutTarget ? ui.matchShoutTarget : undefined
+      if (!game.activeMatch.preplayed && game.activeMatch.context.isLeague && !isOnlineMode()) tickRealtimeLeague()
+      if (!ui.matchEngine || !game.activeMatch) break
+      const active = game.activeMatch
+      const engine = active.preplayed ? pesViewEngine(ui.matchEngine) : ui.matchEngine
+      const targetPlayerId = resolveShoutTarget(engine.getTeam(active.context.homeAway), ui.matchShoutTarget)?.sourceId
+      ui.matchShoutTarget = targetPlayerId ?? ''
       if (game.activeMatch.preplayed || (game.activeMatch.context.isLeague && isOnlineMode())) {
         if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
         ui.matchShoutPending = true
@@ -4037,6 +4042,7 @@ document.addEventListener('click', async (event) => {
           await leagueActionOnline({
             action: 'match_shout',
             kind,
+            ...(active.preplayed ? { clientRequestId: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-') } : {}),
             ...(targetPlayerId ? { targetPlayerId } : {}),
           })
           ui.notice = `已发出场边喊话「${SHOUT_META[kind].label}」，直播时间线已同步并重算后半场。`
@@ -4048,10 +4054,7 @@ document.addEventListener('click', async (event) => {
         }
         break
       }
-      if (!ui.matchEngine) break
-      if (game.activeMatch.context.isLeague) tickRealtimeLeague()
-      if (!ui.matchEngine || !game.activeMatch) break
-      const result = issueMatchShout(game, ui.matchEngine, kind, targetPlayerId)
+      const result = issueMatchShout(game, engine, kind, targetPlayerId)
       ui.notice = result.ok ? result.record.dugoutFeedback : result.error
       render()
       break

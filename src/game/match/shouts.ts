@@ -155,6 +155,11 @@ export function shoutLiveCutoffSeconds(durationSeconds: number): number {
   return Math.round((durationSeconds * SHOUT_LIVE_CUTOFF_MINUTE) / 90)
 }
 
+/** 留出重算和广播时间，保证排期仍在直播喊话截止前。 */
+export function nextLiveShoutClock(clock: number, durationSeconds: number): number {
+  return Math.min(Math.max(1, shoutLiveCutoffSeconds(durationSeconds) - 1), Math.max(1, Math.ceil(clock) + 5))
+}
+
 export function matchMinuteOf(clock: number, durationSeconds: number): number {
   if (!(durationSeconds > 0)) return 0
   return Math.max(0, Math.min(90, Math.floor((clock / durationSeconds) * 90)))
@@ -188,12 +193,56 @@ export function shoutStatusOf(
     return { used, max, cooldownRemainingMinutes: 0, canShout: false, reason: `本场 ${max} 次喊话已用完` }
   }
   const cooldownUntil = team.shoutCooldownUntil ?? 0
-  if (clock < cooldownUntil) {
+  if (cooldownUntil - clock > 1e-9) {
     const remainingSec = cooldownUntil - clock
     const remainingMin = Math.max(1, Math.ceil((remainingSec / Math.max(1, durationSeconds)) * 90))
     return { used, max, cooldownRemainingMinutes: remainingMin, canShout: false, reason: `冷却中（约 ${remainingMin} 分钟后可用）` }
   }
   return { used, max, cooldownRemainingMinutes: 0, canShout: true }
+}
+
+/** 已执行的喊话与待执行的排期共同占用次数和冷却。 */
+export function liveShoutStatusOf(
+  team: Pick<MatchTeamState, 'side' | 'shoutHistory'>,
+  schedule: readonly ScheduledMatchShout[],
+  clock: number,
+  durationSeconds: number,
+  finished = false,
+): ShoutStatus {
+  const history = (team.shoutHistory ?? []).filter((item) => item.clock <= clock)
+  const cooldown = shoutCooldownSeconds(durationSeconds)
+  let used = history.length
+  let latest = Math.max(-cooldown, ...history.map((record) => record.clock))
+  for (const item of schedule) {
+    if (item.side !== team.side || item.auto) continue
+    const executed = history.some((record) => record.scheduledId === item.id || (
+      !record.scheduledId && Math.floor(record.clock) === item.atClock &&
+      record.kind === item.kind && !record.auto && record.targetPlayerId === item.targetPlayerId
+    ))
+    if (executed) continue
+    used++
+    latest = Math.max(latest, item.atClock)
+  }
+  const atClock = matchMinuteOf(clock, durationSeconds) >= SHOUT_LIVE_CUTOFF_MINUTE
+    ? clock
+    : nextLiveShoutClock(clock, durationSeconds)
+  return shoutStatusOf({ shoutsUsed: used, shoutCooldownUntil: latest + cooldown }, atClock, durationSeconds, { finished, preplayed: true })
+}
+
+/** 只为当时已提交的排期预留资源，重算时保留直播里已经发生的自动喊话。 */
+export function reservesManualShout(
+  schedule: readonly ScheduledMatchShout[],
+  applied: ReadonlySet<string>,
+  team: Pick<MatchTeamState, 'side' | 'shoutsUsed'>,
+  clock: number,
+  durationSeconds: number,
+): boolean {
+  const pending = schedule.filter((item) => item.side === team.side && !item.auto && !applied.has(item.id) &&
+    (item.requestedAtClock === undefined || item.requestedAtClock < clock))
+  return pending.length > 0 && (
+    (team.shoutsUsed ?? 0) + pending.length >= SHOUT_MAX_PER_MATCH ||
+    pending.some((item) => item.atClock < clock + shoutCooldownSeconds(durationSeconds))
+  )
 }
 
 /** 仅依据实时统计给出粗略个人评分（兼容比赛进行中 minutes 尚未最终结算的情况）。 */
@@ -634,11 +683,13 @@ export function normalizeScheduledShouts(shouts?: ScheduledMatchShout[]): Schedu
       side: s.side,
       kind: s.kind,
       atClock: Math.floor(s.atClock),
+      ...(s.requestedAtClock !== undefined && Number.isFinite(s.requestedAtClock) ? { requestedAtClock: s.requestedAtClock } : {}),
+      ...(s.clientRequestId ? { clientRequestId: s.clientRequestId } : {}),
       ...(s.targetPlayerId ? { targetPlayerId: s.targetPlayerId } : {}),
       ...(s.auto ? { auto: true } : {}),
     })
   }
-  return out.sort((a, b) => a.atClock - b.atClock || a.id.localeCompare(b.id))
+  return out.sort((a, b) => a.atClock - b.atClock || Number(!!a.auto) - Number(!!b.auto) || a.id.localeCompare(b.id))
 }
 
 /** 从 MatchState 计算双方活跃情绪的简化映射（供 2D 画面与 UI 使用）。 */

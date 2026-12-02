@@ -22,6 +22,7 @@ import {
   isShoutKind,
   normalizeScheduledShouts,
   pickAutoShout,
+  reservesManualShout,
   resolveShoutTarget,
   shoutCooldownSeconds,
   shoutStatusOf,
@@ -609,6 +610,7 @@ export class PesGame {
     targetPlayerId?: string,
     at?: number,
     auto = false,
+    scheduledId?: string,
   ): { ok: true; record: MatchShoutRecord } | { ok: false; error: string } {
     const g = this.state
     if (g.finished) return { ok: false, error: '比赛已经结束' }
@@ -634,6 +636,8 @@ export class PesGame {
       knockout: this.settlement.knockout,
       auto,
     })
+    if (auto) record.clock = clock
+    if (scheduledId) record.scheduledId = scheduledId
     for (const player of team.players) {
       const next = states.get(player.id)
       if (next) player.shoutState = next
@@ -683,19 +687,20 @@ export class PesGame {
         }
       }
     }
-    if (g.scheduledShouts?.length) {
-      const applied = (g.appliedShoutIds ??= [])
-      const appliedSet = new Set(applied)
-      for (const item of g.scheduledShouts) {
-        if (appliedSet.has(item.id)) continue
-        if (item.atClock > Math.floor(clock)) continue
-        applied.push(item.id)
-        appliedSet.add(item.id)
-        this.shout(item.kind, item.side, item.targetPlayerId, clock, !!item.auto)
+    const schedule = g.scheduledShouts ?? []
+    const applied = new Set(g.appliedShoutIds)
+    for (const item of schedule) {
+      if (item.atClock > Math.floor(clock)) break
+      if (applied.has(item.id)) continue
+      const team = g.teams[item.side === 'home' ? 0 : 1]
+      if (!item.auto || !reservesManualShout(schedule, applied, team, item.atClock, g.durationSeconds)) {
+        this.shout(item.kind, item.side, item.targetPlayerId, item.atClock, !!item.auto, item.id)
       }
+      applied.add(item.id)
+      ;(g.appliedShoutIds ??= []).push(item.id)
     }
     for (const team of g.teams) {
-      if (!team.autoShout) continue
+      if (!team.autoShout || reservesManualShout(schedule, applied, team, clock, g.durationSeconds)) continue
       const pick = pickAutoShout({
         team,
         clock,

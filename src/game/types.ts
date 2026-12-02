@@ -1068,6 +1068,9 @@ export type ScheduledMatchShout = {
   side: 'home' | 'away'
   kind: ShoutKind
   atClock: number
+  /** 直播提交时钟，用于重算时保留提交前已经执行的自动喊话。 */
+  requestedAtClock?: number
+  clientRequestId?: string
   targetPlayerId?: string
   auto?: boolean
 }
@@ -1082,6 +1085,7 @@ export type MatchShoutReaction = {
 
 export type MatchShoutRecord = {
   clock: number
+  scheduledId?: string
   minute: number
   side: 'home' | 'away'
   kind: ShoutKind

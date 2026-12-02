@@ -66,6 +66,26 @@ describe('联机保存与 SSE', () => {
   })
 })
 
+it('直播喊话请求中断后使用原 clientRequestId 重试', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  const { createInitialGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(7)
+  const bodies: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'session', user: { id: '1', username: 'coach' }, revision: 1, game })
+    expect(url).toBe('/api/match/action')
+    bodies.push(JSON.parse(String(init?.body)))
+    if (bodies.length === 1) throw new TypeError('connection lost after submission')
+    return Response.json({ revision: 2, game })
+  }))
+  const online = await import('../src/online.ts')
+  await online.loginOnline('coach', 'password')
+  const request = { action: 'match_shout', kind: 'focus', clientRequestId: 'same-send' }
+  await online.leagueActionOnline(request)
+  expect(bodies).toEqual([request, request])
+  expect(online.onlineState.revision).toBe(2)
+})
+
 it('联机登录不预取世界或杯赛，按需请求合并并隔离换账号时返回的快照', async () => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
   const { createInitialGame } = await import('../src/game/state.ts')

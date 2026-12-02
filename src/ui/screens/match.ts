@@ -9,8 +9,9 @@ import {
   SHOUT_MOOD_META,
   activeShoutStateOf,
   livePlayerRating,
+  liveShoutStatusOf,
   matchMinuteOf,
-  shoutCooldownSeconds,
+  resolveShoutTarget,
   shoutStatusOf,
 } from '../../game/match/shouts.ts'
 import { displayClock, MATCH_DISPLAY_SECONDS } from '../../game/match/time.ts'
@@ -96,24 +97,12 @@ function dugoutShoutPanel(engine: GameEngine): string {
   const preplayed = !!active.preplayed
   const liveClock = preplayed ? leagueMatchClock(active) : state.clock
   const minute = matchMinuteOf(liveClock, state.durationSeconds)
-  const status = (() => {
-    if (!preplayed) {
-      return shoutStatusOf(team, state.clock, state.durationSeconds, { finished: state.finished || state.phase === 'shootout', preplayed: false })
-    }
-    const scheduledMine = (active.liveShouts ?? []).filter((item) => item.side === side)
-    const used = Math.max(team.shoutsUsed ?? 0, scheduledMine.length)
-    const lastScheduled = scheduledMine.at(-1)
-    const cooldownUntil = Math.max(
-      team.shoutCooldownUntil ?? 0,
-      lastScheduled ? lastScheduled.atClock + shoutCooldownSeconds(state.durationSeconds) : 0,
-    )
-    return shoutStatusOf({ shoutsUsed: used, shoutCooldownUntil: cooldownUntil }, liveClock, state.durationSeconds, {
-      finished: state.finished,
-      preplayed: true,
-    })
-  })()
-  const players = onPitch(team)
-  const selectedTarget = players.some((p) => p.sourceId === ui.matchShoutTarget) ? ui.matchShoutTarget : ''
+  const status = preplayed
+    ? liveShoutStatusOf(team, active.liveShouts ?? [], liveClock, state.durationSeconds, state.finished)
+    : shoutStatusOf(team, state.clock, state.durationSeconds, { finished: state.finished || state.phase === 'shootout' })
+  const players = onPitch(team).filter((p) => !p.sentOff)
+  const selectedTarget = resolveShoutTarget(team, ui.matchShoutTarget)?.sourceId ?? ''
+  ui.matchShoutTarget = selectedTarget
   const lastFeedback = team.shoutHistory?.at(-1)?.dugoutFeedback
   const coach = legendCoachForClub(team.legendCoachClubId)
   const pendingNote = preplayed && (active.liveShouts ?? []).some((item) => item.side === side && item.atClock > Math.floor(state.clock))

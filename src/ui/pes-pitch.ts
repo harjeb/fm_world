@@ -81,6 +81,8 @@ interface Banner {
   until: number
 }
 
+type BannerNotice = Pick<Banner, 'text' | 'tone'> & { duration: number }
+
 interface ShoutBubble {
   playerId: string
   icon: string
@@ -115,7 +117,9 @@ export function setPesTraceLoaderForTest(loader: PesTraceLoader | null): void {
 
 interface TracePlaybackState {
   jobId: string
+  advertisedRev: string
   targetRev: string
+  requestGeneration: number
   meta: TraceWindowMeta | null
   rosterByPid: Map<number, TraceRosterPlayer>
   chunks: Map<number, DecodedTraceChunk>
@@ -135,6 +139,7 @@ interface TracePlaybackState {
   retryAfter: number
   consecutiveErrors: number
   fallbackToLocal: boolean
+  missing: boolean
 }
 
 const pv = {
@@ -160,6 +165,7 @@ const pv = {
   paintAt: 0,
   endAt: 0,
   banner: null as Banner | null,
+  bannerQueue: [] as BannerNotice[],
   bubbles: [] as ShoutBubble[],
   fx: [] as PitchFx[],
   trail: [] as { x: number; y: number; at: number }[],
@@ -204,6 +210,7 @@ function clearView(): void {
   pv.saveAt = 0
   pv.endAt = 0
   pv.banner = null
+  pv.bannerQueue = []
   pv.bubbles = []
   pv.fx = []
   pv.trail = []
@@ -249,7 +256,9 @@ function countFxAtOrBefore(meta: TraceWindowMeta, frame: number): number {
 function makeTraceState(jobId: string, rev: string): TracePlaybackState {
   return {
     jobId,
+    advertisedRev: rev,
     targetRev: rev,
+    requestGeneration: 0,
     meta: null,
     rosterByPid: new Map(),
     chunks: new Map(),
@@ -269,6 +278,7 @@ function makeTraceState(jobId: string, rev: string): TracePlaybackState {
     retryAfter: 0,
     consecutiveErrors: 0,
     fallbackToLocal: false,
+    missing: false,
   }
 }
 
@@ -282,47 +292,63 @@ function scheduleNextFrameIfNeeded(): void {
   }
 }
 
-function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkIndex: number, isPending: boolean): void {
-  if (!meta.chunks.some((item) => item.index === chunkIndex)) return
+function resetTraceRequests(tr: TracePlaybackState): void {
+  tr.requestGeneration++
+  tr.loadingMeta = false
+  tr.loadingChunks.clear()
+  tr.pendingMeta = null
+  tr.pendingChunks = new Map()
+  tr.pendingLoadingChunks = new Set()
+  tr.lastMetaFetchAt = 0
+}
+
+function traceRequestFailed(tr: TracePlaybackState, error: unknown): void {
+  tr.missing = (error as { status?: number } | null)?.status === 404
+  tr.consecutiveErrors++
+  tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
+  if (!tr.missing && tr.consecutiveErrors < 3 && !tr.fallbackToLocal) return
+  resetTraceRequests(tr)
+  if (!tr.fallbackToLocal) {
+    tr.fallbackToLocal = true
+    hooks?.refresh()
+  }
+}
+
+function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkIndex: number, isPending: boolean, now: number): void {
+  if (now < tr.retryAfter || !meta.chunks.some((item) => item.index === chunkIndex)) return
   const targetMap = isPending ? tr.pendingChunks : tr.chunks
   const loadingSet = isPending ? tr.pendingLoadingChunks : tr.loadingChunks
   if (targetMap.has(chunkIndex) || loadingSet.has(chunkIndex)) return
   loadingSet.add(chunkIndex)
   const expectedRev = meta.rev
+  const generation = tr.requestGeneration
+  const isCurrent = () => pv.trace === tr && tr.requestGeneration === generation &&
+    (isPending ? tr.pendingChunks === targetMap : tr.chunks === targetMap)
   void activeTraceLoader().fetchChunk(tr.jobId, chunkIndex, expectedRev).then((res) => {
+    if (!isCurrent()) return
     loadingSet.delete(chunkIndex)
-    if (pv.trace !== tr || tr.fallbackToLocal) return
     if (res.status === 'stale') {
-      if (res.rev) tr.targetRev = res.rev
-      tr.pendingMeta = null
-      tr.pendingChunks.clear()
-      tr.pendingLoadingChunks.clear()
-      tr.lastMetaFetchAt = 0
+      if (!isPending && res.rev && tr.pendingMeta?.rev === res.rev) return
+      resetTraceRequests(tr)
+      tr.targetRev = res.rev ?? ''
       tr.retryAfter = 0
       scheduleNextFrameIfNeeded()
       return
     }
     const decoded = decodeTraceChunk(res.bytes, meta.posScale)
     if (isPending) {
-      if (tr.pendingMeta?.rev === expectedRev) {
-        tr.pendingChunks.set(chunkIndex, decoded)
-        tr.consecutiveErrors = 0
-        tryCommitPendingTrace(tr)
-      }
+      targetMap.set(chunkIndex, decoded)
+      tryCommitPendingTrace(tr)
     } else if (tr.meta?.rev === expectedRev) {
-      tr.chunks.set(chunkIndex, decoded)
+      targetMap.set(chunkIndex, decoded)
       tr.consecutiveErrors = 0
+      tr.retryAfter = 0
     }
     scheduleNextFrameIfNeeded()
-  }).catch(() => {
+  }).catch((error) => {
+    if (!isCurrent()) return
     loadingSet.delete(chunkIndex)
-    if (pv.trace !== tr) return
-    tr.consecutiveErrors++
-    tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
-    if (!tr.initialized && tr.consecutiveErrors >= 3) {
-      tr.fallbackToLocal = true
-      hooks?.refresh()
-    }
+    traceRequestFailed(tr, error)
   })
 }
 
@@ -331,10 +357,15 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   const active = game.activeMatch
   if (!pending || !active) return false
   const targetClock = leagueMatchClock(active)
+  if (!pending.complete && targetClock > pending.allowedClock) return false
   const needChunk = chunkIndexForClock(pending, targetClock)
   if (!tr.pendingChunks.has(needChunk)) return false
 
   const prevRev = tr.meta?.rev ?? ''
+  const wasLocal = tr.fallbackToLocal
+  tr.fallbackToLocal = false
+  tr.consecutiveErrors = 0
+  tr.retryAfter = 0
   tr.meta = pending
   tr.chunks = tr.pendingChunks
   tr.loadingChunks = tr.pendingLoadingChunks
@@ -346,15 +377,23 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   const nextFrame = findFrameForClock(tr.chunks, tr.meta, targetClock)
   tr.cursorFrame = nextFrame
   const cp = findCheckpointForFrame(tr.meta.checkpoints, nextFrame)
-  if (!tr.initialized) {
+  const checkpointLogs = cp?.logCount ?? 0
+  if (wasLocal && pv.sim) {
     tr.initialized = true
-    tr.logSeen = cp?.logCount ?? 0
+    tr.logSeen = targetClock - pv.sim.state.clock > RESYNC_LAG ? checkpointLogs : Math.min(pv.logSeen, checkpointLogs)
+    tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
+    pv.sim = null
+    pv.owned = false
+  } else if (!tr.initialized) {
+    tr.initialized = true
+    tr.logSeen = checkpointLogs
     tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
   } else if (prevRev !== tr.meta.rev) {
     // 喊话重算切换到新轨迹：保留较小的 logSeen 让新触发的喊话/进球正常弹横幅，不重播更早的旧横幅
-    tr.logSeen = Math.min(tr.logSeen, cp?.logCount ?? 0)
+    tr.logSeen = Math.min(tr.logSeen, checkpointLogs)
     tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
   }
+  tr.lastSample = null
   tr.viewKey = ''
   tr.viewEngine = null
   pv.fx = []
@@ -367,44 +406,36 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
   if (tr.loadingMeta || now < tr.retryAfter) return
   tr.loadingMeta = true
   tr.lastMetaFetchAt = now
+  const generation = tr.requestGeneration
   void activeTraceLoader().fetchMeta(tr.jobId, false).then((nextMeta) => {
+    if (pv.trace !== tr || tr.requestGeneration !== generation) return
     tr.loadingMeta = false
-    if (pv.trace !== tr || tr.fallbackToLocal) return
-    tr.consecutiveErrors = 0
     const active = game.activeMatch
     const targetClock = active ? leagueMatchClock(active) : 0
-    if (tr.meta && tr.meta.rev === nextMeta.rev) {
+    tr.targetRev = nextMeta.rev
+    if (!tr.fallbackToLocal && tr.meta && tr.meta.rev === nextMeta.rev) {
       // 同版本窗口向后推进：无缝保留已缓存帧块，只追加新解锁的窗口与下一块
       tr.meta = nextMeta
       if (tr.rosterByPid.size !== nextMeta.roster.length) {
         tr.rosterByPid = new Map(nextMeta.roster.map((item) => [item.pid, item]))
       }
       const needChunk = chunkIndexForClock(nextMeta, targetClock)
-      requestTraceChunk(tr, nextMeta, needChunk, false)
-      requestTraceChunk(tr, nextMeta, needChunk + 1, false)
+      if (tr.chunks.has(needChunk)) tr.consecutiveErrors = 0
+      requestTraceChunk(tr, nextMeta, needChunk, false, performance.now())
+      requestTraceChunk(tr, nextMeta, needChunk + 1, false, performance.now())
     } else {
       // 首次载入或喊话重算产出新版本：先在后台拉取新版本当前块，就绪后原子切换
       tr.pendingMeta = nextMeta
       tr.pendingChunks = new Map()
       tr.pendingLoadingChunks = new Set()
-      if (nextMeta.rev !== tr.targetRev) tr.targetRev = nextMeta.rev
       const needChunk = chunkIndexForClock(nextMeta, targetClock)
-      requestTraceChunk(tr, nextMeta, needChunk, true)
-      requestTraceChunk(tr, nextMeta, needChunk + 1, true)
-      tryCommitPendingTrace(tr)
+      requestTraceChunk(tr, nextMeta, needChunk, true, performance.now())
     }
     scheduleNextFrameIfNeeded()
   }).catch((error) => {
+    if (pv.trace !== tr || tr.requestGeneration !== generation) return
     tr.loadingMeta = false
-    if (pv.trace !== tr) return
-    const status = (error as { status?: number } | null)?.status
-    tr.consecutiveErrors++
-    tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
-    // 404（旧任务无轨迹文件）或首次加载连续失败：平滑降级到本地引擎，保证直播不黑屏
-    if (status === 404 || (!tr.initialized && tr.consecutiveErrors >= 3)) {
-      tr.fallbackToLocal = true
-      hooks?.refresh()
-    }
+    traceRequestFailed(tr, error)
   })
 }
 
@@ -423,38 +454,38 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
     pv.trace = makeTraceState(want.jobId, want.rev)
   }
   const tr = pv.trace
-  if (tr.fallbackToLocal) return null
-  if (tr.targetRev !== want.rev) {
+  if (tr.advertisedRev !== want.rev) {
+    tr.advertisedRev = want.rev
     tr.targetRev = want.rev
-    tr.pendingMeta = null
-    tr.pendingChunks.clear()
-    tr.pendingLoadingChunks.clear()
-    tr.lastMetaFetchAt = 0
+    resetTraceRequests(tr)
+    tr.missing = false
+    tr.consecutiveErrors = 0
     tr.retryAfter = 0
   }
+  if (tr.missing) return null
   const active = game.activeMatch
   const targetClock = active ? leagueMatchClock(active) : 0
 
   // 需要首次加载或切换到新版本
-  if (!tr.meta || tr.meta.rev !== tr.targetRev) {
-    if (tr.pendingMeta && tr.pendingMeta.rev === tr.targetRev) {
+  if (tr.fallbackToLocal || !tr.meta || tr.meta.rev !== tr.targetRev) {
+    if (tr.pendingMeta && (tr.pendingMeta.complete || targetClock <= tr.pendingMeta.allowedClock)) {
       if (!tryCommitPendingTrace(tr)) {
         const need = chunkIndexForClock(tr.pendingMeta, targetClock)
-        requestTraceChunk(tr, tr.pendingMeta, need, true)
-        requestTraceChunk(tr, tr.pendingMeta, need + 1, true)
+        requestTraceChunk(tr, tr.pendingMeta, need, true, now)
       }
     } else if (now - tr.lastMetaFetchAt >= 1200 || tr.lastMetaFetchAt === 0) {
       requestTraceMeta(tr, now)
     }
   }
+  if (tr.fallbackToLocal) return null
 
   // 稳态播映：预取当前块与下一块，接近防剧透窗口边缘时提前拉新窗口，释放更早的旧块
-  if (tr.meta) {
+  if (tr.meta?.rev === tr.targetRev) {
     const curChunk = Math.floor(tr.cursorFrame / tr.meta.chunkFrames)
     const needChunk = chunkIndexForClock(tr.meta, targetClock)
-    requestTraceChunk(tr, tr.meta, curChunk, false)
-    requestTraceChunk(tr, tr.meta, needChunk, false)
-    requestTraceChunk(tr, tr.meta, needChunk + 1, false)
+    requestTraceChunk(tr, tr.meta, curChunk, false, now)
+    requestTraceChunk(tr, tr.meta, needChunk, false, now)
+    requestTraceChunk(tr, tr.meta, needChunk + 1, false, now)
     const keepFrom = Math.max(0, Math.min(curChunk, needChunk) - 2)
     for (const cachedIdx of tr.chunks.keys()) {
       if (cachedIdx < keepFrom) tr.chunks.delete(cachedIdx)
@@ -675,17 +706,23 @@ function prepare(engine: PesEngine): PesEngine {
       const liveShouts = game.activeMatch.liveShouts ?? []
       const nextSig = liveShouts.map((item) => item.id).join(',')
       if (nextSig !== pv.liveShoutsSig) {
-        const currentScheduled = pv.sim.state.scheduledShouts ?? []
+        const sim = pv.sim
+        const currentScheduled = sim.state.scheduledShouts ?? []
         const known = new Set(currentScheduled.map((item) => item.id))
         const liveIds = new Set(liveShouts.map((item) => item.id))
         const removed = currentScheduled.some((item) => !liveIds.has(item.id))
         const added = liveShouts.filter((item) => !known.has(item.id))
-        const nowClock = Math.floor(pv.sim.game.match.time)
-        if (!removed && added.every((item) => item.atClock > nowClock)) {
-          pv.sim.scheduleShouts(liveShouts)
+        const nowClock = Math.floor(sim.game.match.time)
+        const canInject = added.every((item) => {
+          if (item.atClock <= nowClock) return false
+          const requested = item.requestedAtClock
+          return requested === undefined || !sim.getTeam(item.side).shoutHistory?.some((record) => record.auto && record.clock > requested)
+        })
+        if (!removed && canInject) {
+          sim.scheduleShouts(liveShouts)
           pv.liveShoutsSig = nextSig
         } else {
-          const resumeTo = pv.sim.game.match.time
+          const resumeTo = sim.game.match.time
           pv.sim = copyOf(engine)
           pv.sim.advanceTo(resumeTo)
           pv.logSeen = pv.sim.state.log.length
@@ -772,7 +809,7 @@ function chase(sim: PesEngine, dt: number, target: number, speed = 1): void {
   }
 }
 
-function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
+function bannerOf(entry: MatchLogEntry, teams: GameEngine['state']['teams']): Pick<Banner, 'text' | 'tone'> | null {
   switch (entry.type) {
     case 'goal': return { text: `⚽ ${entry.text}`, tone: 'goal' }
     case 'penalty': return entry.shootoutKick ? { text: entry.text, tone: entry.shootoutKick.goal ? 'goal' : 'whistle' } : null
@@ -780,7 +817,9 @@ function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
     case 'shout': {
       const label = entry.shout ? SHOUT_META[entry.shout.kind]?.label : '喊话'
       const who = entry.shout?.targetName ? `→ ${entry.shout.targetName}` : '全队'
-      return { text: `📢 场边喊话「${label}」（${who}）`, tone: 'shout' }
+      const team = entry.team === 'home' ? teams[0].name : entry.team === 'away' ? teams[1].name : ''
+      const side = entry.team === 'home' ? '主队' : entry.team === 'away' ? '客队' : ''
+      return { text: `📢 ${side} ${team} · 喊话「${label}」（${who}）`, tone: 'shout' }
     }
     case 'half':
     case 'full': return { text: entry.text, tone: 'whistle' }
@@ -788,9 +827,25 @@ function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
   }
 }
 
-function applyLogEntryUi(entry: MatchLogEntry, now: number): void {
-  const banner = bannerOf(entry)
-  if (banner) pv.banner = { ...banner, since: now, until: now + (entry.shootoutKick ? 850 : BANNER_MS) }
+function advanceBanner(now: number): void {
+  if (pv.banner && now < pv.banner.until) return
+  const next = pv.bannerQueue.shift()
+  pv.banner = next ? { ...next, since: now, until: now + next.duration } : null
+}
+
+function applyLogEntryUi(entry: MatchLogEntry, teams: GameEngine['state']['teams'], now: number): void {
+  const banner = bannerOf(entry, teams)
+  if (banner) {
+    advanceBanner(now)
+    const notice = { ...banner, duration: entry.shootoutKick ? 850 : BANNER_MS }
+    if (pv.banner?.tone === 'shout' || pv.bannerQueue.length) {
+      const last = pv.bannerQueue.at(-1)
+      if (last && last.tone !== 'shout' && notice.tone !== 'shout') pv.bannerQueue.pop()
+      pv.bannerQueue.push(notice)
+    } else {
+      pv.banner = { ...notice, since: now, until: now + notice.duration }
+    }
+  }
   if (entry.type === 'shout' && entry.shout?.reactions?.length) {
     for (const reaction of entry.shout.reactions) {
       const meta = SHOUT_MOOD_META[reaction.mood]
@@ -817,7 +872,7 @@ function pushFxRipple(kind: TraceFxKind, x: number, y: number, now: number): voi
 }
 
 /** 服务端轨迹流：同步当前帧对应的文字直播横幅、喊话气泡与球场涟漪；返回文字直播是否增长。 */
-function noteTraceEvents(tr: TracePlaybackState, now: number): boolean {
+function noteTraceEvents(tr: TracePlaybackState, teams: GameEngine['state']['teams'], now: number): boolean {
   const meta = tr.meta
   if (!meta || !tr.initialized) return false
   const frameIdx = Math.floor(tr.cursorFrame)
@@ -829,7 +884,7 @@ function noteTraceEvents(tr: TracePlaybackState, now: number): boolean {
   } else if (logLen > tr.logSeen) {
     grew = true
     for (; tr.logSeen < logLen; tr.logSeen++) {
-      applyLogEntryUi(meta.log[tr.logSeen], now)
+      applyLogEntryUi(meta.log[tr.logSeen], teams, now)
     }
   }
   const fxLimit = countFxAtOrBefore(meta, frameIdx)
@@ -853,7 +908,7 @@ function noteEvents(sim: PesEngine, now: number): boolean {
   const log = sim.state.log
   const grew = log.length > pv.logSeen
   for (; pv.logSeen < log.length; pv.logSeen++) {
-    applyLogEntryUi(log[pv.logSeen], now)
+    applyLogEntryUi(log[pv.logSeen], sim.state.teams, now)
   }
   const m = sim.game.match
   const evs = m.events
@@ -1062,12 +1117,9 @@ function paintPlayer(
 }
 
 function drawBanner(ctx: CanvasRenderingContext2D, w: number, unit: number, now: number): void {
+  advanceBanner(now)
   const banner = pv.banner
   if (!banner) return
-  if (now >= banner.until) {
-    pv.banner = null
-    return
-  }
   const alpha = Math.min(1, (now - banner.since) / 140, (banner.until - now) / 420)
   const tone = { goal: '#f2b84b', yellow: '#e8c53a', red: '#e5534b', whistle: '#9fb4c7', shout: '#36c97f' }[banner.tone]
   ctx.save()
@@ -1385,7 +1437,7 @@ function frame(now: number): void {
       : null
     if (sampled && trace.meta) {
       trace.lastSample = sampled
-      const grew = noteTraceEvents(trace, now)
+      const grew = noteTraceEvents(trace, engine.state.teams, now)
       if (!reducedMotion() || now - pv.paintAt > 250) {
         pv.paintAt = now
         paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
@@ -1530,5 +1582,6 @@ export function resetReplayPaint(sim: PesEngine | null): void {
 
 /** 当前横幅还在显示吗（循环要等它消失才停）。 */
 export function replayBannerActive(now: number): boolean {
-  return !!pv.banner && now < pv.banner.until
+  advanceBanner(now)
+  return !!pv.banner
 }

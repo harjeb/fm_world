@@ -1158,7 +1158,17 @@ export function onlineKickoffPending(game: GameState): boolean {
 }
 
 export async function leagueActionOnline(body: Record<string, unknown>): Promise<GameState> {
-  return onlineGameAction('/api/match/action', body)
+  const endpoint = '/api/match/action'
+  if (body.action !== 'match_shout' || !body.clientRequestId) return onlineGameAction(endpoint, body)
+  const epoch = sessionEpoch
+  await requireSyncedOnline()
+  try {
+    return await submitGameAction(endpoint, body, RECOVERY_TIMEOUT_MS)
+  } catch (error) {
+    const retryable = interruptedRequest(error) || (error instanceof HttpError && error.status >= 500)
+    if (!retryable || epoch !== sessionEpoch || !isOnlineMode()) throw error
+    return submitGameAction(endpoint, body, RECOVERY_TIMEOUT_MS)
+  }
 }
 
 /** 巅峰次数由服务器原子扣除，避免多设备重复使用。 */

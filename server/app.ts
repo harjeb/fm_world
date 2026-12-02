@@ -57,13 +57,13 @@ import { publishRoundNews } from './round-news.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { leagueMatchClock } from '../src/game/realtime.ts'
 import {
-  SHOUT_LIVE_CUTOFF_MINUTE,
-  SHOUT_MAX_PER_MATCH,
   isShoutKind,
-  matchMinuteOf,
-  shoutCooldownSeconds,
-  shoutLiveCutoffSeconds,
+  liveShoutStatusOf,
+  nextLiveShoutClock,
+  resolveShoutTarget,
 } from '../src/game/match/shouts.ts'
+import type { MatchState } from '../src/game/match/types.ts'
+import { buildTraceMatchState, findCheckpointForClock } from '../src/game/pes/trace.ts'
 import { absorbFreeAgents, aiClubIdOf, committedFunds, leadingBid, minimumBid, placeBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
@@ -2922,11 +2922,27 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (liveTraceHeaders.has(id)) return liveTraceHeaders.get(id) ?? null
     const filePath = matchQueue.traceFile(id)
     const parsed = filePath ? readTraceHeader(filePath) : null
+    if (filePath && !parsed) return null
     const entry = filePath && parsed ? { filePath, ...parsed } : null
     liveTraceHeaders.set(id, entry)
     const maxTraceHeaders = memoryMonitor.isUnderPressure() ? 4 : 6
     while (liveTraceHeaders.size > maxTraceHeaders) liveTraceHeaders.delete(liveTraceHeaders.keys().next().value!)
     return entry
+  }
+
+  function liveTraceMatchState(live: ActiveMatchSave, base: MatchState, clock: number): MatchState | undefined {
+    if (!live.preplayed || !live.liveJobId) return undefined
+    const trace = liveTraceHeaderOf(live.liveJobId)
+    if (!trace) return undefined
+    const meta = sliceTraceWindowMeta(trace.header, clock, false, matchQueue.isRecomputing(live.liveJobId), clock)
+    const checkpoint = findCheckpointForClock(meta.checkpoints, clock)
+    if (!checkpoint) return base
+    const state = buildTraceMatchState(base, meta, checkpoint.frame, clock)
+    // 喊话有自己的执行时钟，可能早于下一帧检查点。Agent 与提交校验读取同一段已执行历史。
+    for (const index of [0, 1] as const) {
+      state.teams[index].shoutHistory = trace.header.shoutHistory[index].filter((item) => item.clock <= clock)
+    }
+    return state
   }
 
   /**
@@ -3019,51 +3035,56 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     account: Account,
     kind: unknown,
     rawTargetPlayerId?: unknown,
+    rawClientRequestId?: unknown,
     excludeClient?: string,
   ): { ok: true; scheduled: true; shout: ScheduledMatchShout; liveShouts: ScheduledMatchShout[] } | { ok: false; error: string } {
-    if (!isShoutKind(kind)) return { ok: false, error: '无效的喊话类型' }
     const live = liveMatchFor(account)
     if (!live || !live.liveJobId) return { ok: false, error: '当前没有正在直播的正式比赛' }
     const jobId = live.liveJobId
     const input = matchQueue.readInput(jobId)
+    const side = live.context.homeAway
+    const liveShouts = input.liveShouts ?? []
+    const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim() : ''
+    const previous = clientRequestId && liveShouts.find((item) => item.side === side && item.clientRequestId === clientRequestId)
+    if (previous) return { ok: true, scheduled: true, shout: previous, liveShouts: [...liveShouts] }
+    if (!isShoutKind(kind)) return { ok: false, error: '无效的喊话类型' }
     const t = now()
     if (t >= input.kickoffAt + LEAGUE_REALTIME_MS) return { ok: false, error: '直播已结束，正在公布赛果' }
     const currentClock = leagueMatchClock(live, t)
-    const minute = matchMinuteOf(currentClock, LOGIC_MATCH_SECONDS)
-    if (minute >= SHOUT_LIVE_CUTOFF_MINUTE) {
-      return { ok: false, error: `${SHOUT_LIVE_CUTOFF_MINUTE} 分钟后已锁止喊话（等待终场结算）` }
-    }
-    const side = live.context.homeAway
-    const existing = (input.liveShouts ?? []).filter((item) => item.side === side)
-    if (existing.length >= SHOUT_MAX_PER_MATCH) {
-      return { ok: false, error: `本场 ${SHOUT_MAX_PER_MATCH} 次喊话已用完` }
-    }
-    const cutoffClock = Math.max(1, shoutLiveCutoffSeconds(LOGIC_MATCH_SECONDS) - 1)
-    // 预留 5 逻辑秒（约 3.3 现实秒）的重算与广播余量，正常负载下后台子进程在画面抵达 atClock 前即可产出新轨迹，无缝切换。
-    const atClock = Math.min(cutoffClock, Math.max(1, Math.ceil(currentClock) + 5))
-    const cooldownSec = shoutCooldownSeconds(LOGIC_MATCH_SECONDS)
-    const last = existing.at(-1)
-    if (last && atClock < last.atClock + cooldownSec) {
-      const remainMin = Math.max(1, Math.ceil(((last.atClock + cooldownSec - atClock) / LOGIC_MATCH_SECONDS) * 90))
-      return { ok: false, error: `冷却中（约 ${remainMin} 分钟后可用）` }
-    }
+    const teamIndex = side === 'home' ? 0 : 1
+    const trace = liveTraceHeaderOf(jobId)
+    const status = liveShoutStatusOf({ side, shoutHistory: trace?.header.shoutHistory[teamIndex] }, liveShouts, currentClock, LOGIC_MATCH_SECONDS)
+    if (!status.canShout) return { ok: false, error: status.reason ?? '当前无法喊话' }
     let targetPlayerId: string | undefined
     if (rawTargetPlayerId !== undefined && rawTargetPlayerId !== null && String(rawTargetPlayerId).trim() !== '') {
       const raw = String(rawTargetPlayerId).trim()
       const normalized = raw.startsWith(`${side}:`) ? raw.slice(side.length + 1) : raw
-      const locked = side === 'home' ? input.home : input.away
-      const squadIds = new Set([
-        ...locked.team.lineup.starters.map((s) => s.playerId),
-        ...locked.team.lineup.bench,
-      ])
-      if (!squadIds.has(normalized)) return { ok: false, error: '指定喊话的球员不在本场大名单中' }
+      const state = trace && liveTraceMatchState(live, live.engineState as MatchState, currentClock)
+      const team = state ? state.teams[teamIndex] : undefined
+      if (team) {
+        if (!resolveShoutTarget(team, normalized)) {
+          const player = [...team.players, ...team.bench].find((item) => item.sourceId === normalized)
+          if (!player) return { ok: false, error: '指定喊话的球员不在本场大名单中' }
+          if (player.sentOff) return { ok: false, error: '指定喊话的球员已被红牌罚下' }
+          if (player.cameOff) return { ok: false, error: '指定喊话的球员已被换下' }
+          return { ok: false, error: '指定喊话的球员当前不在场上（仍在替补席）' }
+        }
+      } else {
+        const { starters, bench } = (side === 'home' ? input.home : input.away).team.lineup
+        if (!starters.some((slot) => slot.playerId === normalized) && !bench.includes(normalized)) {
+          return { ok: false, error: '指定喊话的球员不在本场大名单中' }
+        }
+      }
       targetPlayerId = normalized
     }
+    const atClock = nextLiveShoutClock(currentClock, LOGIC_MATCH_SECONDS)
     const shout: ScheduledMatchShout = {
-      id: `sh-${side}-${atClock}-${existing.length + 1}-${crypto.randomBytes(3).toString('hex')}`,
+      id: `sh-${side}-${atClock}-${liveShouts.filter((item) => item.side === side).length + 1}-${crypto.randomBytes(3).toString('hex')}`,
       side,
       kind,
       atClock,
+      requestedAtClock: currentClock,
+      ...(clientRequestId ? { clientRequestId } : {}),
       ...(targetPlayerId ? { targetPlayerId } : {}),
     }
     let updated: MatchJob
@@ -4386,6 +4407,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         teamsById: () => sharedWorld.teams,
         ratingsById: () => boardRatingsByClubId(),
         resolveMatchRecord: (record) => hydrateAccountMatchRecord(agentAccount.id, record),
+        resolveLiveMatchState: (live, base, t) => liveTraceMatchState(live, base, leagueMatchClock(live, t)),
       }
       const agentState = () => {
         const live = !agentAccount.game.activeMatch ? liveMatchFor(agentAccount) : undefined
@@ -4484,12 +4506,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const found = friendlyTeamFor(agentAccount, String(body.clubId ?? ''))
           outcome = 'error' in found ? { ok: false, error: found.error } : startChallengeWithOpponent(agentAccount.game, found.team, now())
         } else if (body.action === 'match_shout' && !agentAccount.game.activeMatch && liveMatchFor(agentAccount)) {
-          const liveRes = applyLivePreplayedShout(agentAccount, body.kind, body.targetPlayerId)
+          const liveRes = applyLivePreplayedShout(agentAccount, body.kind, body.targetPlayerId, body.clientRequestId)
           await sendJson(liveRes.ok ? 200 : 400, { ...liveRes, ...(liveRes.ok ? { result: liveRes } : {}), revision: agentAccount.revision, game: agentState() }, true)
           return
-        } else if (body.action === 'get_match' && !body.matchId && !agentAccount.game.activeMatch && liveMatchFor(agentAccount)) {
-          const liveGame = { ...agentAccount.game, activeMatch: liveMatchFor(agentAccount) }
-          outcome = applyAgentAction(liveGame, body, now(), agentOptions)
+        } else if (body.action === 'get_match' && !body.matchId && !agentAccount.game.activeMatch) {
+          const live = liveMatchFor(agentAccount)
+          const source = live ? { ...agentAccount.game, activeMatch: live } : agentAccount.game
+          outcome = applyAgentAction(source, body, now(), agentOptions)
         } else {
           outcome = applyAgentAction(body.action === 'preview_signing' ? transferSnapshot(agentAccount) : agentAccount.game, body, now(), agentOptions)
         }
@@ -4822,7 +4845,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         : undefined
       if (!isLive && !finishedRecord) return json(res, 404, { error: '没有权限查看该场直播轨迹' })
       const traceInfo = liveTraceHeaderOf(id)
-      if (!traceInfo) return json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
+      if (!traceInfo) return matchQueue.traceFile(id)
+        ? json(res, 503, { error: '轨迹文件暂时无法读取' })
+        : json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
       const t = now()
       const clock = isLive ? leagueMatchClock(live, t) : Infinity
       const meta = sliceTraceWindowMeta(traceInfo.header, clock + 30, !isLive, matchQueue.isRecomputing(id), isLive && live.extendedLive ? clock : undefined)
@@ -4844,7 +4869,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         : undefined
       if (!isLive && !finishedRecord) return json(res, 404, { error: '没有权限查看该场直播轨迹' })
       const traceInfo = liveTraceHeaderOf(id)
-      if (!traceInfo) return json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
+      if (!traceInfo) return matchQueue.traceFile(id)
+        ? json(res, 503, { error: '轨迹文件暂时无法读取' })
+        : json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
       if (expectedRev && traceInfo.header.rev !== expectedRev) {
         return json(res, 409, { error: '轨迹版本已更新', rev: traceInfo.header.rev })
       }
@@ -4857,7 +4884,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
       const gz = readTraceChunkGz(traceInfo.filePath, traceInfo.header, traceInfo.dataStart, chunkIndex)
-      if (!gz) return json(res, 404, { error: '轨迹块读取失败' })
+      if (!gz) return json(res, 503, { error: '轨迹块暂时无法读取' })
       const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase()
       const cacheControl = expectedRev ? 'private, max-age=300' : 'no-store'
       if (acceptEncoding.includes('gzip')) {
@@ -5313,7 +5340,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       advanceAccount(account)
       if (body.action === 'match_shout' && !account.game.activeMatch && liveMatchFor(account)) {
         const clientId = String(req.headers['x-fm-client'] ?? '').slice(0, 128)
-        const outcome = applyLivePreplayedShout(account, body.kind, body.targetPlayerId, clientId)
+        const outcome = applyLivePreplayedShout(account, body.kind, body.targetPlayerId, body.clientRequestId, clientId)
         await sendJson(outcome.ok ? 200 : 400, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
         return
       }
