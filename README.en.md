@@ -59,6 +59,12 @@ The game's interface is in Chinese.
 - The shared world is stored in the `world_parts` table inside `data/accounts.sqlite`, persisting only dirty parts in a single transaction. If `world_parts` is empty on first startup, legacy `data/world.json` is imported once and retained unchanged; a full `data/world.json` snapshot is exported on graceful shutdown and daily (or dual-written when `FM_WORLD_DUAL_WRITE=1`). Match jobs remain in `data/match-jobs/`.
 - Stop the server normally before backing up the whole `data/` directory. Do not copy only the `.sqlite` file while running: WAL mode may also use `accounts.sqlite-wal` / `accounts.sqlite-shm`.
 
+## Support & Feature Suggestions
+
+- This project is free and open source. **All gameplay features and updates are available equally to every player**, with no paid advantages or private in-game perks.
+- Have a non-balance idea, quality-of-life tweak, or feature suggestion? Please share it on [GitHub Issues](https://github.com/harjeb/fm_world/issues). Suitable ideas will be rolled out **free for all players**.
+- If you would like to buy the author a coffee or help cover demo server hosting costs, voluntary tips via [Afdian](https://afdian.com/a/yyapq) are appreciated. **All donations are strictly voluntary gifts toward server and maintenance expenses and do not grant in-game perks or custom development obligations.**
+
 ## Disclaimer
 
 - This is a non-commercial prototype developed by an individual. It is not affiliated with, authorized or endorsed by any football league, club, player or player representative, or by game publishers such as Football Manager / Sports Interactive / SEGA.
