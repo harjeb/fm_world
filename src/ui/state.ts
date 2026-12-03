@@ -8,6 +8,7 @@ import { ensureAchievements } from '../game/achievements.ts'
 import { restoreActiveEngine } from '../game/actions.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
+import type { YouthGuidanceId } from '../game/youth-guidance.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，成功率每次重绘时重算。 */
 export type NegotiationDraft = {
@@ -49,6 +50,8 @@ export type UIState = {
   boardSliderDraft: number
   /** 合同页每位球员当前选择的续约年限（3–5 年，仅界面草稿）。 */
   renewYearsByPlayer: Record<string, number>
+  /** 商店「青训指导」每项当前选中的在营球员 ID（仅界面状态）。 */
+  shopYouthPlayerIds: Partial<Record<YouthGuidanceId, string>>
   transferTab: TransferTab
   clubSearch: string
   clubPos: Position | 'FB' | 'WB' | 'WG' | 'ALL'
@@ -257,6 +260,7 @@ export const ui: UIState = {
   achievementFilter: 'all',
   boardSliderDraft: 0,
   renewYearsByPlayer: {},
+  shopYouthPlayerIds: {},
   transferTab: 'market',
   clubSearch: '',
   clubPos: 'ALL',

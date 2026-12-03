@@ -421,7 +421,7 @@ function render(): void {
   if (ui.screen === 'lineup' && !ui.lineupDraft) ui.lineupDraft = structuredClone(game.lineup)
   if (ui.screen === 'lineup' && !ui.autoSubsDraft) ui.autoSubsDraft = structuredClone(game.autoSubs ?? emptyAutoSubs())
   const matchSelects = '#match-mentality, #match-out, #match-in'
-  const youthSelects = '[data-youth-position], [data-youth-focus], #youth-recruit-position'
+  const youthSelects = '[data-youth-position], [data-youth-focus], #youth-recruit-position, [data-shop-youth-player]'
   const selections = new Map([...document.querySelectorAll<HTMLSelectElement>(matchSelects)].map(select => [select.id, select.value]))
   // 只保留尚未提交的选择；不要用上一次渲染的已保存值覆盖服务器更新。
   for (const select of document.querySelectorAll<HTMLSelectElement>(youthSelects)) {
@@ -638,6 +638,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
     ui.recycleSelectedIds = []
     ui.recycleConfirm = false
     ui.trainingPointSpend = 0
+    ui.shopYouthPlayerIds = {}
   }
   if (ui.trainingPointSpend > (next.trainingPoints ?? 0)) ui.trainingPointSpend = 0
   setGame(next)
@@ -2311,9 +2312,12 @@ document.addEventListener('click', async (event) => {
       const guidanceId = actionEl.dataset.guidance
       if (!isYouthGuidanceId(guidanceId)) break
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
-      const playerId = document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)?.value
+      const select = actionEl.closest('[data-shop-guidance]')?.querySelector<HTMLSelectElement>('select[data-shop-youth-player]')
+        ?? document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)
+      const playerId = select?.value || ui.shopYouthPlayerIds[guidanceId]
       const member = game.youth?.members.find(m => m.player.id === playerId)
       if (!member || !playerId) break
+      ui.shopYouthPlayerIds[guidanceId] = playerId
       const { name, price } = YOUTH_GUIDANCE_OFFERS[guidanceId]
       if (!window.confirm(`确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
       const body: YouthAction = { action: 'buy_guidance', playerId, guidanceId }
@@ -2327,6 +2331,7 @@ document.addEventListener('click', async (event) => {
           const result = commitOfflineTransaction(() => applyYouthAction(game, body))
           if (!result.ok) throw new Error(result.error)
         }
+        delete ui.shopYouthPlayerIds[guidanceId]
         ui.notice = `「${member.player.name}」已获得${name}。`
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '青训指导兑换失败'
@@ -2797,6 +2802,7 @@ document.addEventListener('click', async (event) => {
         ui.recycleSelectedIds = []
         ui.recycleConfirm = false
         ui.trainingPointSpend = 0
+        ui.shopYouthPlayerIds = {}
         ui.notice = '已退出联机账号，继续使用本地存档。'
         render()
       })
@@ -4773,6 +4779,14 @@ document.addEventListener('change', async (event) => {
     }
     return
   }
+  if (target.dataset.shopYouthPlayer) {
+    const guidanceId = target.dataset.shopYouthPlayer
+    if (isYouthGuidanceId(guidanceId)) {
+      ui.shopYouthPlayerIds[guidanceId] = target.value || undefined
+      render()
+    }
+    return
+  }
   if (target.dataset.renewYears !== undefined) {
     const id = target.dataset.renewYears
     const years = Number(target.value)
@@ -5138,6 +5152,11 @@ document.addEventListener('change', async (event) => {
 document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
+  if (target.dataset?.shopYouthPlayer) {
+    const guidanceId = target.dataset.shopYouthPlayer
+    if (isYouthGuidanceId(guidanceId)) ui.shopYouthPlayerIds[guidanceId] = target.value || undefined
+    return
+  }
   if (target.dataset.bookPresetName !== undefined && ui.trainingBookPresetEditor) {
     ui.trainingBookPresetEditor.name = target.value
     return
