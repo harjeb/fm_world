@@ -1,15 +1,21 @@
-import { caOf } from './ca.ts'
+import { caCeilingOf, caOf } from './ca.ts'
+import { clubCeilingBonus } from './cup-rewards.ts'
+import { buildTsubasaCeilings, buildTsubasaStartingAttrs, tsubasaProfileFor } from './data/peak-boss-teams.ts'
+import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { legendValue } from './legend-bonus.ts'
+import { legendCoachCeilingBonus, legendCoachClubId } from './legend-coaches.ts'
 import { buildPeakTeam } from './peak.ts'
 import { ensurePve } from './pve.ts'
 import { SQUAD_LIMIT, joinRoster } from './market.ts'
-import { attrLimit, attrRating, attrStorage } from './scale.ts'
-import { ALL_ATTRIBUTES, type Attributes, type GameState, type Player } from './types.ts'
+import { attrHardLimit, attrLimit, attrRating, attrStorage, mainAttrsFor } from './scale.ts'
+import { ALL_ATTRIBUTES, type AttrKey, type Attributes, type GameState, type PeakSkillId, type Player, type SkillId, type SkillTier } from './types.ts'
 
 /** 第 50 关全明星 Boss 的奖励关。 */
 export const PEAK_REWARD_STAGE = 50
-/** 第 50 关全明星入队时的起始 CA 上界（高于压缩后最大值 295、低于任意模板原值 486，用于幂等判定）。 */
-export const PEAK_REWARD_MAX_START_CA = 297
+/** 第 50 关全明星入队时的起始 CA 上下界（大空翼 270，门将 236–246，其余角色 220–268）。 */
+export const PEAK_REWARD_MIN_START_CA = 220
+export const PEAK_REWARD_MAX_START_CA = 270.5
 const PEAK_REWARD_SEED_PREFIX = 'legend-captain-tsubasa-all-stars-'
 
 export type PeakRewardResult = { ok: true; player: Player } | { ok: false; error: string }
@@ -19,18 +25,22 @@ export function peakRewardReady(game: GameState): boolean {
 }
 
 /**
- * 计算第 50 关全明星入队时的目标起始 CA（保持关卡 Boss 780 CA 不变，仅压缩入队起跑线）：
- * 大空翼从 1068.8 压至 ~290（看齐普通顶级球星），其余 15 名角色按原有 CA 等比压缩至 203–284 区间。
+ * 计算第 50 关全明星入队时的目标起始 CA（保持关卡 Boss 780 CA 不变，仅平衡入队起跑线）：
+ * 大空翼降至 270，核心外场王牌紧贴大空翼（265–268），门将压至 236–246，其余角色统一平衡在 220–258 区间。
  */
-export function peakRewardStartingCa(template: Pick<Player, 'attrs' | 'positions'>): number {
+export function peakRewardStartingCa(template: Pick<Player, 'attrs' | 'positions'> & { enName?: string }): number {
+  const profile = tsubasaProfileFor(template.enName)
+  if (profile) return profile.startCa
   const rawCa = caOf(template.attrs, template.positions.GK > 0)
   if (!(rawCa > 0)) return 0
-  return Math.min(rawCa, Math.max(203, Math.min(295, 130 + rawCa * 0.15)))
+  return Math.min(rawCa, Math.max(PEAK_REWARD_MIN_START_CA, Math.min(270, 145 + rawCa * 0.14)))
 }
 
-/** 按目标起始 CA 与原有属性曲线，计算入队时的起始属性（不改动个人 ceilings 与 1300–1500 PA）。 */
-export function scaledPeakRewardAttrs(template: Pick<Player, 'attrs' | 'positions'>): Attributes {
+/** 按重设后的角色画像与目标起始 CA，计算入队时的起始属性（保留 5 星级有形上限，不改 Boss 780 CA）。 */
+export function scaledPeakRewardAttrs(template: Pick<Player, 'attrs' | 'positions'> & { enName?: string }): Attributes {
   const gk = template.positions.GK > 0
+  const curated = buildTsubasaStartingAttrs(template.enName, gk)
+  if (curated) return curated
   const rawCa = caOf(template.attrs, gk)
   const targetCa = peakRewardStartingCa(template)
   const scale = rawCa > 0 && targetCa < rawCa ? Math.sqrt(targetCa / rawCa) : 1
@@ -47,12 +57,66 @@ export function scaledPeakRewardAttrs(template: Pick<Player, 'attrs' | 'position
   return attrs
 }
 
-/**
- * 方案 B 存量温和修复：对已领取的第 50 关全明星奖励球员，仅将虚高的 baseAttrs 压缩至新起始 CA 曲线；
- * 已练成的库存卡与当前已装备属性完全保留不动（仅未培养/未装卡的球员同步更新当前 attrs）。
- */
-export function repairPeakRewardBaseAttrs(roster: Player[]): boolean {
+function attrsDiffer(a: Attributes, b: Attributes): boolean {
+  return ALL_ATTRIBUTES.some((key) => Math.abs((a[key] ?? 0) - (b[key] ?? 0)) > 0.2)
+}
+
+function peakSkillPairBonuses(skills: readonly SkillId[] | undefined): Partial<Record<AttrKey, number>> {
+  const bonuses: Partial<Record<AttrKey, number>> = {}
+  for (const skill of skills ?? []) {
+    const def = PEAK_SKILLS[skill as PeakSkillId]
+    if (!def) continue
+    for (const attr of def.pair) bonuses[attr] = (bonuses[attr] ?? 0) + def.ceiling
+  }
+  return bonuses
+}
+
+function effectiveMainCaps(
+  personalCeilings: Attributes,
+  gk: boolean,
+  clubAndCoachBonus: number,
+  holder: { skills?: readonly SkillId[]; skillTiers?: Partial<Record<SkillId, SkillTier>> },
+): Partial<Record<AttrKey, number>> {
+  const peakBonuses = peakSkillPairBonuses(holder.skills)
+  const ceilingBreakBonus = legendValue(
+    { skills: [...(holder.skills ?? [])], skillTiers: holder.skillTiers },
+    'lg_ceiling_break',
+    200,
+  )
+  const caps: Partial<Record<AttrKey, number>> = {}
+  for (const key of mainAttrsFor(gk)) {
+    const hard = attrHardLimit(key, gk)
+    const personal = Math.min(hard, (personalCeilings[key] ?? hard) + (peakBonuses[key] ?? 0))
+    caps[key] = Math.min(hard, personal + Math.max(0, clubAndCoachBonus) + ceilingBreakBonus)
+  }
+  return caps
+}
+
+function clampMainAttrsToCaps(attrs: Attributes, gk: boolean, caps: Partial<Record<AttrKey, number>>): boolean {
   let changed = false
+  for (const key of mainAttrsFor(gk)) {
+    const cap = caps[key]
+    if (cap === undefined) continue
+    const next = Math.round(cap * 10) / 10
+    if ((attrs[key] ?? 0) > next + 1e-6) {
+      attrs[key] = next
+      changed = true
+    }
+  }
+  return changed
+}
+
+/**
+ * 存量全明星平衡修复：
+ * - 将第 50 关全明星的 baseAttrs 同步至新 220–270 平衡画像；
+ * - 将旧版全满/虚高个人上限（如大空翼 7×1500 / PA 1500）同步至新 5 星有形上限（保留单属性突破卡超出 1500 的加成）；
+ * - 传入 `game` 时，同步把该球员所有已培养库存卡、进行中培养候选与现役装备属性按新有效上限（含奖杯、成就、传奇教练及技能上限加成）夹回合法上限。
+ * 严格幂等：重复调用不会产生额外改动。
+ */
+export function repairPeakRewardBaseAttrs(roster: Player[], game?: GameState): boolean {
+  let changed = false
+  const clubBonus = game ? clubCeilingBonus(game) : 0
+  const coachBonus = game ? legendCoachCeilingBonus(legendCoachClubId(game)) : 0
   for (const player of roster) {
     if (!player) continue
     const isPeakReward = player.seedId?.startsWith(PEAK_REWARD_SEED_PREFIX)
@@ -62,9 +126,102 @@ export function repairPeakRewardBaseAttrs(roster: Player[]): boolean {
     const gk = positions.GK > 0
     const base = player.baseAttrs ?? player.attrs
     if (!base) continue
+    const curatedBase = buildTsubasaStartingAttrs(player.enName, gk)
+    const curatedCeilings = buildTsubasaCeilings(player.enName, gk)
+    if (curatedBase && curatedCeilings) {
+      if (attrsDiffer(base, curatedBase)) {
+        player.baseAttrs = { ...curatedBase }
+        if (!player.equippedCardId && (player.version ?? 0) === 0) {
+          player.attrs = { ...curatedBase }
+        }
+        changed = true
+      }
+      const targetPa = Math.round(caCeilingOf(curatedCeilings, gk) * 10) / 10
+      const mainKeys = mainAttrsFor(gk)
+      const isLegacyAllMax = mainKeys.every((key) => (player.ceilings?.[key] ?? 0) >= 1499)
+      const isLegacyPa = Number.isFinite(player.pa) && Math.abs(player.pa - targetPa) > 1
+      if (isLegacyAllMax || isLegacyPa) {
+        const nextCeilings = { ...curatedCeilings }
+        for (const key of mainKeys) {
+          // 保留玩家已投入的单属性突破卡（超出 1500 基础顶格的部分）
+          const breakthroughExtra = Math.max(0, (player.ceilings?.[key] ?? 0) - 1500)
+          if (breakthroughExtra > 0) {
+            nextCeilings[key] = Math.min(attrHardLimit(key, gk), Math.round((nextCeilings[key] + breakthroughExtra) * 10) / 10)
+          }
+        }
+        player.ceilings = nextCeilings
+        player.pa = targetPa
+        changed = true
+      }
+
+      if (game) {
+        const totalClubBonus = clubBonus + coachBonus
+        // 1. 同步该球员所有已培养库存卡的主属性到新有效上限
+        for (const card of game.cards ?? []) {
+          if (card.playerId !== player.id) continue
+          const cardCaps = effectiveMainCaps(player.ceilings, gk, totalClubBonus, card)
+          if (clampMainAttrsToCaps(card.attrs, gk, cardCaps)) changed = true
+        }
+        // 2. 同步进行中培养会话的候选上限与属性
+        const session = game.training?.[player.id]
+        if (session?.candidate) {
+          const cand = session.candidate
+          const sessionBonus = (typeof session.cupCeilingBonus === 'number' && Number.isFinite(session.cupCeilingBonus) ? Math.max(0, session.cupCeilingBonus) : clubBonus)
+            + legendCoachCeilingBonus(session.legendCoachClubId)
+          const candPeak = peakSkillPairBonuses(cand.skills)
+          const candCeil = { ...player.ceilings }
+          for (const key of mainKeys) {
+            if (candPeak[key]) candCeil[key] = Math.min(attrHardLimit(key, gk), candCeil[key] + candPeak[key]!)
+          }
+          if (attrsDiffer(cand.ceilings, candCeil)) {
+            cand.ceilings = candCeil
+            changed = true
+          }
+          if (Math.abs((cand.pa ?? 0) - player.pa) > 0.2) {
+            cand.pa = player.pa
+            changed = true
+          }
+          const candCaps = effectiveMainCaps(player.ceilings, gk, sessionBonus, cand)
+          if (clampMainAttrsToCaps(cand.attrs, gk, candCaps)) changed = true
+        }
+        // 3. 同步待确认的培养成果候选
+        const pending = game.candidates?.[player.id]
+        if (pending) {
+          const pendPeak = peakSkillPairBonuses(pending.skills)
+          const pendCeil = { ...player.ceilings }
+          for (const key of mainKeys) {
+            if (pendPeak[key]) pendCeil[key] = Math.min(attrHardLimit(key, gk), pendCeil[key] + pendPeak[key]!)
+          }
+          if (attrsDiffer(pending.ceilings, pendCeil)) {
+            pending.ceilings = pendCeil
+            changed = true
+          }
+          if (Math.abs((pending.pa ?? 0) - player.pa) > 0.2) {
+            pending.pa = player.pa
+            changed = true
+          }
+          const pendCaps = effectiveMainCaps(player.ceilings, gk, totalClubBonus, pending)
+          if (clampMainAttrsToCaps(pending.attrs, gk, pendCaps)) changed = true
+        }
+        // 4. 同步球员当前生效的现役属性
+        const equipped = player.equippedCardId
+          ? (game.cards ?? []).find((card) => card.id === player.equippedCardId && card.playerId === player.id)
+          : undefined
+        if (equipped) {
+          if (attrsDiffer(player.attrs, equipped.attrs)) {
+            player.attrs = { ...equipped.attrs }
+            changed = true
+          }
+        } else if ((player.version ?? 0) > 0) {
+          const liveCaps = effectiveMainCaps(player.ceilings, gk, totalClubBonus, player)
+          if (clampMainAttrsToCaps(player.attrs, gk, liveCaps)) changed = true
+        }
+      }
+      continue
+    }
     const baseCa = caOf(base, gk)
     if (!(baseCa > PEAK_REWARD_MAX_START_CA)) continue
-    const nextBase = scaledPeakRewardAttrs({ attrs: base, positions })
+    const nextBase = scaledPeakRewardAttrs({ attrs: base, positions, enName: player.enName })
     player.baseAttrs = nextBase
     if (!player.equippedCardId && (player.version ?? 0) === 0) {
       player.attrs = { ...nextBase }
@@ -82,7 +239,7 @@ function rewardId(): string {
 
 /**
  * 第 50 关胜利后从全明星名单选 1 人入队。
- * 入队时保留该角色原有属性分布比例与逐人 PA 上限（1300–1500），起始 CA 压缩至与普通球星同档（约 203–290）。
+ * 入队时使用重设后的角色画像与 5 星级有形上限（无全满 1500），起始 CA 统一平衡在 220–270（大空翼 270，门将 236–246）。
  */
 export function claimPeakReward(game: GameState, templateId: string): PeakRewardResult {
   ensurePve(game)

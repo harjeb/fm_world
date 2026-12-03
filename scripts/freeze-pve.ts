@@ -32,7 +32,11 @@ for (const stage of PEAK_STAGES.filter((item) => item.kind === 'special')) {
   const team = peak[String(stage.stage)]
   const minPa = Math.min(...team.players.map((player) => player.pa))
   const maxPa = Math.max(...team.players.map((player) => player.pa))
-  if (minPa < 1299.5 || maxPa > 1500.5) throw new Error(`特别关 ${stage.stage}: 球星上限越界 ${minPa.toFixed(0)}–${maxPa.toFixed(0)}`)
+  if (minPa < 1330 || maxPa > 1470) throw new Error(`特别关 ${stage.stage}: 球星上限越界 ${minPa.toFixed(0)}–${maxPa.toFixed(0)}`)
+  const tsubasa = team.players.find((player) => player.enName === 'Tsubasa Ozora')
+  if (tsubasa && ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'].every((k) => tsubasa.ceilings[k as keyof typeof tsubasa.ceilings] >= 1499)) {
+    throw new Error('特别关 50: 大空翼不能设计为全满 1500')
+  }
 }
 for (const def of LEGEND_TEAMS) {
   const team = legends[def.id]

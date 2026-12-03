@@ -11,6 +11,7 @@ import { curatedProfileFor } from './data/profiles-curated.ts'
 import { fmProfileFor } from './data/fm-profiles.generated.ts'
 import { styleSkillFor, styleTraitFor, styleWeightsFor } from './data/players.ts'
 import { tsubasaLoadoutFor } from './data/tsubasa-specials.ts'
+import { buildTsubasaAttrsAtCa, tsubasaProfileFor } from './data/peak-boss-teams.ts'
 import { frozenPveTeam } from './pve-content.ts'
 import { startingCa } from './pve-strength.ts'
 
@@ -243,7 +244,10 @@ function buildPlayer(def: LegendTeamDef, tuple: LegendPlayerTuple, index: number
   const [name, enName, country, pos, style, targetAvg, foot] = tuple
   const isGk = pos === 'GK'
   const random = rngFrom(`${def.id}|${enName}|${index}`)
-  const attrs = attributesFor(targetAvg, weightsFor(tuple), weightsFor(tuple, true), isGk)
+  const tsubasaProfile = def.id === 'captain-tsubasa-all-stars' ? tsubasaProfileFor(enName) : undefined
+  const attrs = tsubasaProfile
+    ? buildTsubasaAttrsAtCa(enName, isGk, tsubasaProfile.startCa * 3)!
+    : attributesFor(targetAvg, weightsFor(tuple), weightsFor(tuple, true), isGk)
   const positions = positionsFor(pos, random)
   const personality = {
     professionalism: 78 + Math.round(random() * 15),

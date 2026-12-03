@@ -598,7 +598,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const posChanged = account.game ? migratePositionProfiles(account.game) : false
     const keeperChanged = account.game ? upgradeStarTraits(account.game) : false
     const wageFixed = account.game ? repairInflatedContractWages(account.game.roster) : false
-    const peakBaseFixed = account.game ? repairPeakRewardBaseAttrs(account.game.roster) : false
+    const peakBaseFixed = account.game ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
+    if (peakBaseFixed && account.game) {
+      const clubId = ownedClubId(account)
+      const sharedTeam = clubId ? sharedWorld.teams?.[clubId] : undefined
+      if (sharedTeam) {
+        const byId = new Map(account.game.roster.map((player) => [player.id, player]))
+        for (let i = 0; i < sharedTeam.players.length; i++) {
+          const updated = byId.get(sharedTeam.players[i].id)
+          if (updated) sharedTeam.players[i] = structuredClone(updated)
+        }
+      }
+    }
     const hasRenewedContracts = Boolean(account.game?.roster.some((player) => (player.contract?.renewals ?? 0) > 0))
     const renewalRecal = account.game && hasRenewedContracts
       ? recalibrateLegacyRenewalWages(account.game, now())
@@ -3404,7 +3415,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (markedShared) account.game.shared = true
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
-      const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster) : false
+      const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
       const pveAdded = ensurePve(account.game, cupOpeningTeams())
       const achResult = ensureAchievements(account.game, now())
       // 历史问题的一次性资金补偿：只发给既有活跃账号（空缺托管席没有教练），账本幂等。
@@ -5723,7 +5734,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // Cards are authoritative for existing builds; migrate after restoring them so
       // missing equipped copies are recovered from the canonical card.
       migratePositionProfiles(body.game, false)
-      repairPeakRewardBaseAttrs(body.game.roster)
+      const peakRewardClamped = repairPeakRewardBaseAttrs(body.game.roster, body.game)
       economyOf(body.game)
       // 其他教练的球员不能从 AI 购买入口直接转走。
       const incomingGame: GameState = body.game
@@ -5805,7 +5816,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         revision: account.revision,
         updatedAt: account.updatedAt,
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ||
-          legendProgressCorrected || legendMasteryUnlocked ? { resync: true } : {}),
+          legendProgressCorrected || legendMasteryUnlocked || peakRewardClamped ? { resync: true } : {}),
       })
       return
     }

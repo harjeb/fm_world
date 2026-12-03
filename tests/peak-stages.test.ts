@@ -25,17 +25,23 @@ describe('巅峰之路 100 关', () => {
     expect(PEAK_STAGES.slice(80).every((stage) => stage.kind === 'national')).toBe(true)
   })
 
-  it('第 50 关是足球小将全明星：CA 保持 780，球星上限 1500', () => {
+  it('第 50 关是足球小将全明星：Boss 首发 CA 保持 780，大空翼取消全满并对齐 5 星有形上限', () => {
     const team = buildPeakTeam(50)
     expect(team.name).toBe('足球小将 全明星')
     expect(startingCa(team)).toBeCloseTo(780, 5)
     expect(team.players).toHaveLength(16)
-    expect(team.players.find((player) => player.name === '大空翼')).toBeTruthy()
     const tsubasa = team.players.find((player) => player.name === '大空翼')!
-    expect(tsubasa.pa).toBeCloseTo(1500, 5)
-    expect(team.players.every((player) => player.pa >= 1299.9)).toBe(true)
-    expect(team.players.every((player) => caOf(player.ceilings, player.positions.GK > 0) >= 1299.9)).toBe(true)
-    expect(new Set(team.players.map((player) => player.pa)).size).toBeGreaterThan(4)
+    expect(tsubasa).toBeTruthy()
+    expect(tsubasa.pa).toBeGreaterThanOrEqual(1380)
+    expect(tsubasa.pa).toBeLessThan(1410)
+    expect(tsubasa.ceilings.passing).toBeGreaterThan(tsubasa.ceilings.shooting)
+    expect(tsubasa.ceilings.shooting).toBeGreaterThan(tsubasa.ceilings.speed)
+    expect(tsubasa.ceilings.speed).toBeGreaterThan(tsubasa.ceilings.tackling)
+    expect(tsubasa.ceilings.tackling).toBeLessThan(1250)
+    expect(tsubasa.ceilings.strength).toBeLessThan(1250)
+    expect(team.players.every((player) => player.pa >= 1330 && player.pa <= 1470)).toBe(true)
+    expect(team.players.every((player) => caOf(player.ceilings, player.positions.GK > 0) >= 1330)).toBe(true)
+    expect(new Set(team.players.map((player) => player.pa)).size).toBeGreaterThan(6)
   })
 
   it('每关可构建 16 人合法阵容，实际 CA 接近目标', () => {

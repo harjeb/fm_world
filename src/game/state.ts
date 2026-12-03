@@ -217,7 +217,7 @@ export function loadGame(): GameState | null {
     }
     const wagesRepaired = repairInflatedContractWages(parsed.roster)
     const renewalWagesRecalibrated = recalibrateLegacyRenewalWages(parsed, Date.now()).processed
-    const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster)
+    const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster, parsed)
     parsed.ui = parsed.ui ?? { screen: 'home' }
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
     if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || numbersRepaired || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired) saveGame(parsed)
