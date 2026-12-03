@@ -76,6 +76,67 @@ class MotionSettlement extends PesSettlement {
   }
 }
 
+type ShootoutOutcome = 'goal' | 'save' | 'post' | 'wide'
+
+interface ShootoutShotSpec {
+  outcome: ShootoutOutcome
+  direction: 1 | -1
+  targetY: number
+  loft: number
+  keeperDiveY: number
+  keeperDiveDir: 1 | -1
+}
+
+/**
+ * 纯确定性地把结算内核决定的 goal/miss 映射为真实 2D 点球演出参数
+ * （角落、高度、门将扑救方向与扑出/中柱/偏出分类），不额外消费比赛 RNG。
+ */
+function shootoutShotSpec(
+  goal: boolean,
+  index: number,
+  takerId: string,
+  hasKeeper: boolean,
+  goalHalf: number,
+): ShootoutShotSpec {
+  let idHash = 0
+  for (let i = 0; i < takerId.length; i++) idHash = (idHash * 31 + takerId.charCodeAt(i)) & 0x7fff
+  const mix = (index * 7 + idHash) & 0x7fff
+  const direction: 1 | -1 = (mix & 1) === 0 ? 1 : -1
+  const variant = (mix >> 1) % 3
+  if (goal) {
+    const cornerRatio = variant === 0 ? 0.56 : variant === 1 ? 0.72 : 0.84
+    const targetY = direction * goalHalf * cornerRatio
+    const loft = variant === 0 ? 0.48 : variant === 1 ? 1.25 : 2.05
+    const wrongWay = (mix % 3) !== 0
+    const keeperDiveDir: 1 | -1 = wrongWay ? (-direction as 1 | -1) : direction
+    const keeperDiveY = wrongWay
+      ? keeperDiveDir * goalHalf * 0.64
+      : keeperDiveDir * Math.max(1.05, Math.abs(targetY) - 1.25)
+    return { outcome: 'goal', direction, targetY, loft, keeperDiveY, keeperDiveDir }
+  }
+  const missSlot = (index + (idHash % 3)) % 5
+  const outcome: ShootoutOutcome = !hasKeeper
+    ? (missSlot % 2 === 0 ? 'post' : 'wide')
+    : missSlot < 3 ? 'save' : missSlot === 3 ? 'post' : 'wide'
+  if (outcome === 'save') {
+    const targetY = direction * goalHalf * (variant === 0 ? 0.42 : variant === 1 ? 0.58 : 0.72)
+    const loft = variant === 0 ? 0.45 : variant === 1 ? 1.05 : 1.55
+    return { outcome, direction, targetY, loft, keeperDiveY: targetY, keeperDiveDir: direction }
+  }
+  if (outcome === 'post') {
+    const targetY = direction * goalHalf
+    const loft = variant === 0 ? 0.65 : variant === 1 ? 1.35 : 1.95
+    const keeperDiveDir: 1 | -1 = (mix % 2 === 0 ? -direction : direction) as 1 | -1
+    const keeperDiveY = keeperDiveDir * goalHalf * 0.62
+    return { outcome, direction, targetY, loft, keeperDiveY, keeperDiveDir }
+  }
+  const targetY = direction * (goalHalf + 1.35 + variant * 0.22)
+  const loft = variant === 0 ? 0.9 : variant === 1 ? 1.65 : 2.3
+  const keeperDiveDir: 1 | -1 = (mix % 2 === 0 ? direction : -direction) as 1 | -1
+  const keeperDiveY = keeperDiveDir * goalHalf * 0.6
+  return { outcome, direction, targetY, loft, keeperDiveY, keeperDiveDir }
+}
+
 /**
  * 我们的 5 个战术枚举 → pes2d 滑杆（计划 5.1）。
  *
@@ -378,6 +439,8 @@ export class PesGame {
     const goal = this.match.rng.float() < odds
     g.shootoutPlayback = { start: this.match.time, takerId: taker.id, ...(keeper ? { keeperId: keeper.id } : {}), goal, scored: false }
     const P = this.match.spec
+    const startIndex = s.attemptsHome + s.attemptsAway
+    const spec = shootoutShotSpec(goal, startIndex, taker.id, !!keeper, P.GOAL_HALF)
     for (const t of this.match.teams) for (const p of t.players) {
       p.pos.x = (p.ti === 0 ? -1 : 1) * 3
       p.pos.y = (p.slot - 5) * 1.4
@@ -387,8 +450,15 @@ export class PesGame {
     const keeperPid = keeper ? this.settlement.pidFor(keeper.id) : -1
     const physicalTaker = this.match.players[takerPid]
     const physicalKeeper = this.match.players[keeperPid]
-    if (physicalTaker) { physicalTaker.pos.x = P.HL - 14; physicalTaker.pos.y = 0; physicalTaker.facing = { x: 1, y: 0 } }
-    if (physicalKeeper) { physicalKeeper.pos.x = P.HL - 0.5; physicalKeeper.pos.y = 0; physicalKeeper.facing = { x: -1, y: 0 } }
+    if (physicalTaker) {
+      physicalTaker.pos.x = P.HL - 14.4
+      physicalTaker.pos.y = -spec.direction * 1.15
+      const fdx = (P.HL - 11) - physicalTaker.pos.x
+      const fdy = -physicalTaker.pos.y
+      const fl = Math.hypot(fdx, fdy) || 1
+      physicalTaker.facing = { x: fdx / fl, y: fdy / fl }
+    }
+    if (physicalKeeper) { physicalKeeper.pos.x = P.HL - 0.55; physicalKeeper.pos.y = 0; physicalKeeper.facing = { x: -1, y: 0 } }
     Object.assign(this.match.ball, { x: P.HL - 11, y: 0, z: 0, vx: 0, vy: 0, vz: 0, owner: -1, frozen: true, meta: null })
   }
 
@@ -402,30 +472,111 @@ export class PesGame {
     const t = m.time - shot.start
     const taker = m.players[this.settlement.pidFor(shot.takerId)]
     const keeper = shot.keeperId ? m.players[this.settlement.pidFor(shot.keeperId)] : undefined
-    // Immutable shot direction, including the hold after the score changes.
+    // Immutable shot trajectory parameters, including the hold after the score changes.
     const index = s.attemptsHome + s.attemptsAway - Number(shot.scored)
-    const direction = (index % 3 === 1) ? -1 : 1
+    const spec = shootoutShotSpec(shot.goal, index, shot.takerId, !!keeper, m.spec.GOAL_HALF)
     if (taker) {
-      const distance = Math.min(3.9, 3 * (t / 1.2) ** 1.45)
-      taker.pos.x = m.spec.HL - 14 + distance
-      taker.vel.x = t < 1.55 ? 3 * (t / 1.2) : 0
+      const startX = m.spec.HL - 14.4
+      const startY = -spec.direction * 1.15
+      const strikeX = m.spec.HL - 11.15
+      const strikeY = -spec.direction * 0.1
+      const followX = m.spec.HL - 9.95
+      const followY = spec.direction * 0.22
+      let tx: number
+      let ty: number
+      if (t < 1.2) {
+        const u = Math.max(0, (t - 0.12) / 1.08)
+        const ease = u * u * (0.45 + 0.55 * Math.sqrt(u))
+        tx = startX + (strikeX - startX) * ease
+        ty = startY + (strikeY - startY) * ease
+        const fdx = (m.spec.HL - 11) - tx
+        const fdy = -ty
+        const fl = Math.hypot(fdx, fdy) || 1
+        taker.facing = { x: fdx / fl, y: fdy / fl }
+      } else {
+        const fu = Math.min(1, (t - 1.2) / 0.45)
+        const fe = 1 - (1 - fu) * (1 - fu)
+        tx = strikeX + (followX - strikeX) * fe
+        ty = strikeY + (followY - strikeY) * fe
+        const fdx = m.spec.HL - tx
+        const fdy = spec.targetY - ty
+        const fl = Math.hypot(fdx, fdy) || 1
+        taker.facing = { x: fdx / fl, y: fdy / fl }
+      }
+      taker.vel.x = (tx - taker.pos.x) / m.spec.DT
+      taker.vel.y = (ty - taker.pos.y) / m.spec.DT
+      taker.pos.x = tx
+      taker.pos.y = ty
+    }
+    if (keeper && t < 1.2) {
+      const rampIn = Math.min(1, t / 0.3)
+      const settleOut = t > 1.02 ? Math.max(0, (1.2 - t) / 0.18) : 1
+      const kx = m.spec.HL - 0.55
+      const ky = Math.sin(t * 5.4) * 0.34 * rampIn * settleOut
+      keeper.vel.x = (kx - keeper.pos.x) / m.spec.DT
+      keeper.vel.y = (ky - keeper.pos.y) / m.spec.DT
+      keeper.pos.x = kx
+      keeper.pos.y = ky
+      keeper.facing = { x: -1, y: 0 }
     }
     if (t >= 1.2) {
       const flight = (t - 1.2) / 0.55
-      const p = Math.min(1, flight)
-      const endY = direction * (shot.goal ? m.spec.GOAL_HALF * (0.48 + 0.15 * (index % 3)) : m.spec.GOAL_HALF + 1.3)
-      const follow = Math.min(1, Math.max(0, flight - 1) * 1.3)
-      const x = m.spec.HL - 11 + 11 * p + follow * (shot.goal ? 1.25 : 2.65)
-      const y = endY * (p + (shot.goal ? 0 : 0.15 * follow))
+      const impactX = spec.outcome === 'save' ? m.spec.HL - 0.95 : spec.outcome === 'post' ? m.spec.HL - 0.12 : m.spec.HL
+      const zImpact = Math.sin(0.78 * Math.PI) * spec.loft
+      let x: number
+      let y: number
+      let z: number
+      if (flight <= 1) {
+        const p = Math.min(1, flight)
+        x = (m.spec.HL - 11) + (impactX - (m.spec.HL - 11)) * p
+        y = spec.targetY * p + spec.direction * 0.26 * Math.sin(p * Math.PI)
+        z = Math.sin(p * Math.PI * 0.78) * spec.loft
+      } else {
+        const after = t - 1.75
+        const f = Math.min(1, after / 0.9)
+        const e = 1 - (1 - f) ** 2.3
+        if (spec.outcome === 'goal') {
+          const netIn = Math.min(1, after / 0.16)
+          const netRebound = Math.max(0, Math.min(1, (after - 0.16) / 0.55))
+          x = m.spec.HL + 1.52 * (1 - (1 - netIn) ** 2) - 0.36 * (1 - (1 - netRebound) ** 2)
+          y = spec.targetY * (1 - 0.06 * netRebound)
+          z = Math.max(0, zImpact * (1 - netIn) + Math.abs(Math.sin(netRebound * Math.PI * 1.5)) * 0.32 * (1 - netRebound))
+        } else if (spec.outcome === 'save') {
+          x = impactX - 4.35 * e
+          y = spec.targetY + spec.direction * 3.15 * e
+          z = Math.max(0, zImpact * Math.max(0, 1 - after / 0.22) + Math.abs(Math.sin(f * Math.PI * 1.6)) * 0.78 * (1 - f))
+        } else if (spec.outcome === 'post') {
+          x = impactX - 3.95 * e
+          y = spec.targetY + spec.direction * 3.25 * e
+          z = Math.max(0, zImpact * Math.max(0, 1 - after / 0.24) + Math.abs(Math.sin(f * Math.PI * 1.75)) * 1.05 * (1 - f))
+        } else {
+          x = impactX + 3.05 * e
+          y = spec.targetY + spec.direction * 0.85 * e
+          z = Math.max(0, zImpact * Math.max(0, 1 - after / 0.32) + Math.abs(Math.sin(f * Math.PI * 1.4)) * 0.45 * (1 - f))
+        }
+      }
       Object.assign(m.ball, {
-        frozen: false, vx: (x - m.ball.x) / m.spec.DT, vy: (y - m.ball.y) / m.spec.DT, x, y,
-        z: Math.sin(p * Math.PI * 0.8) * (index % 3 === 0 ? 0.55 : 1.8) * (1 - follow),
+        frozen: false,
+        vx: (x - m.ball.x) / m.spec.DT,
+        vy: (y - m.ball.y) / m.spec.DT,
+        x,
+        y,
+        z,
         meta: { type: 'shot', from: taker?.pid ?? -1 },
       })
       if (keeper) {
-        const diveY = (shot.goal || index % 2 ? -direction : direction) * 2.1 * Math.min(1, p * 1.4)
-        keeper.vel.y = (diveY - keeper.pos.y) / m.spec.DT
-        keeper.pos.y = diveY
+        const dp = Math.min(1, Math.max(0, (t - 1.26) / 0.46))
+        const de = 1 - (1 - dp) ** 2.35
+        const kx = m.spec.HL - 0.55 - 0.52 * Math.sin(dp * Math.PI * 0.72)
+        const ky = spec.keeperDiveY * de
+        keeper.vel.x = (kx - keeper.pos.x) / m.spec.DT
+        keeper.vel.y = (ky - keeper.pos.y) / m.spec.DT
+        keeper.pos.x = kx
+        keeper.pos.y = ky
+        if (dp > 0.05) {
+          const dl = Math.hypot(-0.35, spec.keeperDiveDir) || 1
+          keeper.facing = { x: -0.35 / dl, y: spec.keeperDiveDir / dl }
+        }
       }
     }
     if (!shot.scored && t >= 1.75) {
@@ -435,7 +586,27 @@ export class PesGame {
       else s.attemptsAway++
       const team = g.teams[s.current === 'home' ? 0 : 1]
       const player = team.players.find(item => item.id === shot.takerId)
-      this.settlement.note('penalty', s.current, `${team.name} ${player?.name ?? '球员'} 主罚${shot.goal ? '命中' : '罚失'}（点球大战 ${s.home} : ${s.away}）。`, { playerId: shot.takerId, shootoutKick: { goal: shot.goal } }, m.time)
+      const outcomePhrase = spec.outcome === 'goal'
+        ? '命中！'
+        : spec.outcome === 'save'
+          ? '被门将扑出！'
+          : spec.outcome === 'post'
+            ? '击中门柱弹出！'
+            : '偏出球门！'
+      this.settlement.note(
+        'penalty',
+        s.current,
+        `${team.name} ${player?.name ?? '球员'} 主罚${outcomePhrase}（点球大战 ${s.home} : ${s.away}）`,
+        {
+          playerId: shot.takerId,
+          shootoutKick: {
+            goal: shot.goal,
+            outcome: spec.outcome,
+            targetY: Math.round(spec.targetY * 100) / 100,
+          },
+        },
+        m.time,
+      )
       s.suddenDeath = s.attemptsHome >= 5 && s.attemptsAway >= 5
       s.finished = s.suddenDeath
         ? s.attemptsHome === s.attemptsAway && s.home !== s.away

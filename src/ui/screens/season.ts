@@ -1,11 +1,11 @@
 import { PLAYER_TEAM_ID, currentRoundFixtures, inPostseason, matchdayCountdown, nextMatchCountdown, nextSeasonCountdown, playerFixture, roundKickoffAt, teamName } from '../../game/season.ts'
 import { computeTeamRankTrend } from '../../game/standings-history.ts'
-import { hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/world.ts'
+import { division2ZoneCount, hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/world.ts'
 import { clubRatings } from '../../game/club-rating.ts'
 import { leaderPanels } from '../leaderboard.ts'
 import { dailyBestXIPanel } from '../daily-best-xi.ts'
 import { renderRankTrendChart } from '../rank-chart.ts'
-import { worldLeagueZones } from '../league-zones.ts'
+import { promotionCupRuleDescription, worldLeagueZones } from '../league-zones.ts'
 import { isOnlineMode, onlineKickoffPending, serverNow } from '../../online.ts'
 import { clubLook, clubName, crest, emptyState, fixtureRow, icon, leagueTable, ownName, pageHead, panel, teamForm, resultPill, tag, type FormResult } from '../components.ts'
 import { esc, kickoffTimeLabel, seasonCupRoundLabel } from '../format.ts'
@@ -15,9 +15,8 @@ function tierNote(): string {
   const dualD1 = game.world ? hasDualD1(game.world) : false
   const promoSpots = game.world ? promotionSpotCount(game.world) : 3
   if (game.season.tier === 'division2') {
-    return promoSpots === 6
-      ? '先锋升级杯（6 席）：按各区最终成绩入围，必要时先踢资格赛。小组头名和跨组附加赛胜者升入精英联赛。'
-      : '先锋每个赛区前 3 名进升级杯：各区第 1 轮空，2/3 名先加赛，然后随机分两组打循环，小组第一直接升级，两个小组第二再战决出第 3 个名额。'
+    const d2Zones = game.world ? division2ZoneCount(game.world) : 2
+    return promotionCupRuleDescription(d2Zones, promoSpots, 'short')
   }
   if (game.season.tier === 'division1') {
     return dualD1

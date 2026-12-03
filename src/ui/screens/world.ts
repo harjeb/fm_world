@@ -1,4 +1,5 @@
-import { divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
+import { division2ZoneCount, divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
+import { promotionCupRuleDescription } from '../league-zones.ts'
 import { latestPlayedRound } from '../../game/standings-history.ts'
 import { leaderPanels } from '../leaderboard.ts'
 import { dailyBestXIPanel } from '../daily-best-xi.ts'
@@ -281,9 +282,7 @@ export function renderWorld(): string {
                  <li>${icon('flag', 13)}精英联赛双区各自后三名（共 6 队）降入先锋联赛。</li>`
               : `<li>${icon('flag', 13)}精英联赛为单区时，前 3 名直升冠军联赛；冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛后三降入先锋联赛。${promoSpots === 6 ? '（下赛季起精英联赛扩编为群英 / 豪强双区，本季先锋升 6 队）' : ''}</li>`}
-            ${promoSpots === 6
-              ? `<li>${icon('flag', 13)}先锋升级杯（6 席）：按各区最终成绩入围，必要时先踢资格赛。小组头名和跨组附加赛胜者升入精英联赛，具体分组与对阵见杯赛页。</li>`
-              : `<li>${icon('flag', 13)}先锋每个赛区的前 3 名进入升级杯：各区第 1 轮空，2/3 名先加赛一轮；出线球队与轮空球队随机分成两组踢单循环，小组第一直接升级，两个小组第二附加赛决出第 3 个升级名额。</li>`}
+            <li>${icon('flag', 13)}${esc(promotionCupRuleDescription(d2Tiers.length || division2ZoneCount(world), promoSpots, 'short'))}</li>
           </ul>
           ${playoff?.d1Playoff
             ? (() => {

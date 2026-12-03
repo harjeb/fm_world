@@ -131,7 +131,9 @@ export function extractMatchHighlights(record: MatchRecord): MatchHighlight[] {
         team: entry.team,
         isOwn,
         badge: entry.shootoutKick ? '点球大战' : '点球',
-        shortLabel: entry.shootoutKick ? `点球大战 · ${entry.shootoutKick.goal ? '命中' : '罚失'}` : `${minuteLabel} 点球未进`,
+        shortLabel: entry.shootoutKick
+          ? `点球大战 · ${entry.shootoutKick.goal ? '命中' : entry.shootoutKick.outcome === 'save' ? '被扑' : entry.shootoutKick.outcome === 'post' ? '中柱' : '罚失'}`
+          : `${minuteLabel} 点球未进`,
         detail: entry.text,
         actionClip: true,
       })

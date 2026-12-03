@@ -1217,7 +1217,11 @@ export type MatchLogEntry = {
   /** 射门落点（球门线上的具体位置），回放据此把球踢向角落而不是球门正中。 */
   shotAim?: { x: number; y: number }
   /** 点球大战逐球结算（区别于比赛中的点球）。 */
-  shootoutKick?: { goal: boolean }
+  shootoutKick?: {
+    goal: boolean
+    outcome?: 'goal' | 'save' | 'post' | 'wide'
+    targetY?: number
+  }
   snapshot?: MatchSnapshot
 }
 

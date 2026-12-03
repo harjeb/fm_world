@@ -1,6 +1,7 @@
 import type { GameState } from '../game/types.ts'
 import { LEGEND_GROUP_ROUNDS, SEASON_CUP_NAMES, SEASON_CUP_QUALIFICATION_ROUND, completedWorldRound, d1PromotionQualifiers, isPromotionCupId, previousChampionsTop4, promotionCupQualifiers, seasonCupChampions, seasonCupEntrants, type SeasonCup, type SeasonCupId } from '../game/season-cups.ts'
-import { hasDualD1, promotionSpotCount, worldDivisionLabel } from '../game/world.ts'
+import { computeWorldTable, division2ZoneCount, hasDualD1, promotionSpotCount, worldDivisionLabel } from '../game/world.ts'
+import { promotionCupFormatSummary, promotionCupRuleDescription } from './league-zones.ts'
 import { LEGEND_CUP_META, legendCupMetaById } from '../game/data/legend-cup-teams.ts'
 import { SEASON_CUP_REWARDS } from '../game/data/season-cup-rewards.ts'
 import { seasonCupLeaders, type CupLeaderKind } from '../game/season-cup-stats.ts'
@@ -248,18 +249,31 @@ function renderD1PromotionCup(game: GameState, cup: SeasonCup, ownId: string): s
 
 function promotionPreview(game: GameState, ownId: string, completedRound: number): string {
   const world = game.world
+  const d2Zones = world ? division2ZoneCount(world) : 2
   const spots = world ? promotionSpotCount(world) : 3
   const qualified = world && completedRound > 0 ? promotionCupQualifiers(world, completedRound) : undefined
   const entrants = qualified?.entrants ?? []
-  const rows = entrants.map((id, index) => `<div class="row-line"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}<span class="muted small">${qualified?.champions.includes(id) ? '直通小组赛（首轮轮空）' : '首轮资格赛'}</span></div>`).join('')
-  const formatText = spots === 6
-    ? '按资格入围小组赛（必要时踢资格赛）→ 小组循环赛 → 跨组附加赛'
-    : '各区第 2/3 资格赛 → 2 组循环赛 → 小组第 2 附加赛'
-  const detailText = spots === 6
-    ? '常规赛 38 轮全部结束后进入 16 小时赛后休整期，升级杯自动排期并采用 2D 正式赛直播与战报（赛前 30 分钟锁阵）：按各赛区最终排名确定入围队伍，必要时先踢资格赛；12 队赛制中，入围队分入 A / B / C 三个 4 队小组进行循环赛；每组第 1 直接升入精英联赛（3 队），末轮由 3 场跨组附加赛（A2 vs B3、B2 vs C3、C2 vs A3，单场平局点球）再决出 3 队，共 6 队升入精英联赛。'
-    : '常规赛 38 轮全部结束后进入 16 小时赛后休整期，升级杯自动分轮排期并采用 2D 正式赛直播与战报（赛前 30 分钟锁阵）：各先锋赛区第 1 名首轮轮空，第 2/3 名踢单场资格赛；晋级队与各区第 1 随机分入 A/B 两组踢单循环，小组第 1 直接升级，两个小组第 2 再战单场附加赛决出第 3 个升级名额。'
-  const summary = `<div class="sc-summary"><span>状态：<b>第 38 轮常规赛结束后开赛</b></span><span>赛制：<b>${formatText}</b></span><span>升级名额：<b>共 ${spots} 支球队升入精英联赛</b></span></div>
-    <p class="hint pad">${detailText}</p>`
+  const seedMeta = new Map<string, { divLabel: string; rank: number }>()
+  if (world && completedRound > 0) {
+    const names = new Map(world.clubs.map(club => [club.id, club.name]))
+    for (const div of world.divisions.filter(d => d.tier === 'division2')) {
+      const table = div.clubIds?.length
+        ? computeWorldTable(div.clubIds, div.fixtures.filter(f => f.round <= completedRound), names)
+        : div.table
+      const divLabel = worldDivisionLabel(world, div.divisionId ?? 'd2-north')
+      table.forEach((row, idx) => seedMeta.set(row.teamId, { divLabel, rank: idx + 1 }))
+    }
+  }
+  const rows = entrants.map((id, index) => {
+    const meta = seedMeta.get(id)
+    const origin = meta ? `${esc(meta.divLabel)} 第 ${meta.rank} · ` : ''
+    const stageText = qualified?.champions.includes(id) ? '直通小组赛（首轮轮空）' : '首轮资格赛'
+    return `<div class="row-line"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}<span class="muted small">${origin}${stageText}</span></div>`
+  }).join('')
+  const formatText = promotionCupFormatSummary(d2Zones, spots)
+  const detailText = promotionCupRuleDescription(d2Zones, spots, 'preview')
+  const summary = `<div class="sc-summary"><span>状态：<b>第 38 轮常规赛结束后开赛</b></span><span>赛制：<b>${esc(formatText)}</b></span><span>升级名额：<b>共 ${spots} 支球队升入精英联赛</b></span></div>
+    <p class="hint pad">${esc(detailText)}</p>`
   const dualD1Hint = world && hasDualD1(world)
     ? `<p class="hint pad">另注：精英联赛群英区与豪强区第 2 名将在赛后进行主客场两回合「精英升级附加赛」，争夺最后一个冠军联赛席位。<button class="link" data-action="go-cup" data-cup="d1-promotion">查看精英升级附加赛</button></p>`
     : ''
@@ -298,9 +312,8 @@ function renderPromotionCup(game: GameState, cup: SeasonCup, ownId: string): str
     const label = seasonCupRoundLabel(cup, { round: idx + 1, stage })
     return `<span>${esc(label)}：<b>${esc(kickoffTimeLabel(date))}</b></span>`
   }).join('')
-  const summaryNote = isSixSpot
-    ? '升级杯在赛后 16 小时休整期内自动开赛（赛前 30 分钟锁阵、2D 直播、完整战报进复盘）：入围队伍按签表进行资格赛（若有）和小组循环赛，各组第 1 直接升入精英联赛（3 队），末轮由 3 场跨组附加赛（A2vB3、B2vC3、C2vA3，平局点球）再决出 3 个升级名额，共 6 队升级。'
-    : '升级杯在赛后 16 小时休整期内按档期自动开赛（赛前 30 分钟锁阵、2D 直播、完整战报进复盘）：首轮各先锋赛区第 1 名轮空、第 2/3 名踢资格赛（平局点球）；出线队与轮空队分 A/B 两组踢单循环，各组第 1 直接升入精英联赛，两个小组第 2 踢单场附加赛争夺第 3 个升级名额。'
+  const d2Zones = game.world ? division2ZoneCount(game.world) : (isSixSpot ? 4 : 2)
+  const summaryNote = promotionCupRuleDescription(d2Zones, spots, 'live')
   const dualD1Hint = game.world && hasDualD1(game.world)
     ? `<p class="hint pad">另注：精英联赛两区第 2 名同期进行主客场两回合「精英升级附加赛」决定升入冠军联赛名额。<button class="link" data-action="go-cup" data-cup="d1-promotion">查看精英升级附加赛</button></p>`
     : ''
@@ -356,7 +369,7 @@ function renderPromotionCup(game: GameState, cup: SeasonCup, ownId: string): str
   const finalLabels = isSixSpot ? ['A2 vs B3', 'B2 vs C3', 'C2 vs A3'] : ['附加赛']
   const finalBody = finalRound?.fixtures.length
     ? `<div class="sc-group-fx-list">${finalRound.fixtures.map((f, idx) => fxRow(f, finalLabels[idx] ?? '附加赛')).join('')}</div>`
-    : `<p class="hint pad">${isSixSpot ? '3 场跨组单场决胜（A 组第 2 vs B 组第 3、B 组第 2 vs C 组第 3、C 组第 2 vs A 组第 3，平局点球），3 支胜者拿下其余 3 个升级名额' : 'A 组第 2 vs B 组第 2，单场决胜（平局点球），胜者拿下第 3 个升级名额'} · 开球时间 ${esc(kickoffTimeLabel(finalDate))}。</p>`
+    : `<p class="hint pad">${isSixSpot ? '3 场跨组单场决胜（A 组第 2 vs B 组第 3、B 组第 2 vs C 组第 3、C 组第 2 vs A 组第 3，平局先踢加时、仍平点球），3 支胜者拿下其余 3 个升级名额' : 'A 组第 2 vs B 组第 2，单场决胜（平局先踢加时、仍平点球），胜者拿下第 3 个升级名额'} · 开球时间 ${esc(kickoffTimeLabel(finalDate))}。</p>`
   const finalPanel = panel(`${hasQualifier ? '第 3 阶段 · ' : ''}${isSixSpot ? '跨组升级附加赛' : '小组第二附加赛'}（${kickoffTimeLabel(finalDate)}）`, finalBody, { flush: true })
 
   const leaders = `<div class="grid sc-leader-grid">${leaderPanel(cup, ownId, 'goals', '射手榜', '进球')}${leaderPanel(cup, ownId, 'assists', '助攻榜', '助攻')}${leaderPanel(cup, ownId, 'shots', '射门榜', '射门')}${leaderPanel(cup, ownId, 'tackles', '抢断榜', '抢断')}${leaderPanel(cup, ownId, 'saves', '扑救榜', '扑救')}</div>`

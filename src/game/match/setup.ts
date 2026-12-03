@@ -133,14 +133,30 @@ export function teamInputFromAI(
 }
 
 /** 两支电脑球队的比赛（联赛、升级附加赛）：体能低于 80 的先休息（rotate 默认开）。 */
-export function simulateAIvsAIState(home: AITeam, away: AITeam, seed: number, durationSeconds = LOGIC_MATCH_SECONDS, injuries?: GameState['injuries'], now = Date.now(), suspended?: Set<string>, rotate = true, chemistry?: Chemistry, gameDayMs = GAME_DAY_MS, homeStadiumStage?: number) {
+export function simulateAIvsAIState(
+  home: AITeam,
+  away: AITeam,
+  seed: number,
+  durationSeconds = LOGIC_MATCH_SECONDS,
+  injuries?: GameState['injuries'],
+  now = Date.now(),
+  suspended?: Set<string>,
+  rotate = true,
+  chemistry?: Chemistry,
+  gameDayMs = GAME_DAY_MS,
+  homeStadiumStage?: number,
+  knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
+) {
   const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
+  const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     home: homeInput,
     away: withChemistry(teamInputFromAI(away, suspended, { rotate }), chemistry, now, gameDayMs),
-    knockout: false,
+    knockout,
+    ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
+    ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
     durationSeconds,
     offside: false,
     // 世界后台的批量比赛不需要球场回放，避免给每支 AI 队逐帧复制坐标。

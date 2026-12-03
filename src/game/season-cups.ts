@@ -1167,7 +1167,8 @@ export function advanceSeasonCup(cup: SeasonCup, seasonIndex: number, seed: numb
       if (current.fixtures.some(fixture => !fixture.played || !fixture.score)) return
       refreshSeasonCupGroups(cup, seed)
       const groupRoundsDone = cup.rounds.filter(round => round.stage === 'group').length
-      const totalGroupRounds = Math.max(1, cup.dates.length - 2)
+      const hasQualifier = cup.rounds[0]?.stage !== 'group'
+      const totalGroupRounds = Math.max(1, cup.dates.length - (hasQualifier ? 2 : 1))
       if (!cup.dates[current.round]) throw new Error('升级杯缺少下一轮时间')
       if (groupRoundsDone < totalGroupRounds) {
         cup.rounds.push(makePromotionGroupRound(cup, seasonIndex, current.round + 1, groupRoundsDone))

@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.14'
+export const APP_VERSION = 'v1.2.15'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.15',
+    date: '2026-12-03',
+    headline: '2D 点球大战演出全面升级，升级杯赛制说明与加时规则同步完善',
+    summary: '为 2D 直播与 2D 赛后复盘带来更具临场感的点球大战动画与广播记分条，同时按当前多分区结构动态完善升级杯赛制展示与淘汰赛加时赛说明。',
+    items: [
+      {
+        badge: '演出',
+        tone: 'gold',
+        title: '2D 点球大战动画与广播界面升级',
+        desc: '点球大战新增斜向助跑、门将门线蓄势与侧扑姿态，真实区分命中入网（球网动态波纹）、门将神扑反弹、击中门柱弹飞与偏出球门等球路效果，并新增顶部「主罚 vs 守门」对决卡与底部广播点球记分条，2D 直播与赛后 2D 复盘同步生效。',
+      },
+      {
+        badge: '赛制',
+        tone: 'good',
+        title: '升级杯多分区赛制展示与加时说明完善',
+        desc: '升级杯规则介绍与入围预览改为按当前先锋联赛实际分区数动态展示（含各队所属先锋分区与当前排名），并修正多分区赛程细节；同步统一杯赛淘汰赛战平先踢 30 分钟加时、仍平再进点球大战的规则提示。',
+      },
+    ],
+  },
   {
     version: 'v1.2.14',
     date: '2026-12-02',

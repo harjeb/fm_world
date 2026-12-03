@@ -225,13 +225,18 @@ export function hasDualD1(world: Pick<WorldState, 'divisions' | 'clubs'>): boole
   return (world.clubs ?? []).some((club) => club.tier === 'division1' && (club.conference === 'north' || club.conference === 'south'))
 }
 
+/** 当前世界先锋联赛（二级）的赛区数量；divisions 尚未挂载时按球队所属赛区兜底。 */
+export function division2ZoneCount(world: Pick<WorldState, 'divisions' | 'clubs'>): number {
+  const d2Divs = world.divisions?.filter((division) => division.tier === 'division2') ?? []
+  if (d2Divs.length > 0) return d2Divs.length
+  const d2Confs = new Set((world.clubs ?? []).filter((club) => club.tier === 'division2').map((club) => club.conference ?? 'north'))
+  return d2Confs.size
+}
+
 /** 二级达到 4 个及以上赛区（或一级已为双区）时启用一级南北双区制（1 冠联 → 2 一级 → N 二级，升级杯升 6 队）。 */
 export function shouldUseDualD1(world: Pick<WorldState, 'divisions' | 'clubs'>): boolean {
   if (hasDualD1(world)) return true
-  const d2Divs = world.divisions?.filter((division) => division.tier === 'division2') ?? []
-  if (d2Divs.length >= 4) return true
-  const d2Confs = new Set((world.clubs ?? []).filter((club) => club.tier === 'division2').map((club) => club.conference ?? 'north'))
-  return d2Confs.size >= 4
+  return division2ZoneCount(world) >= 4
 }
 
 export function promotionSpotCount(world: Pick<WorldState, 'divisions' | 'clubs'>): number {
@@ -1577,10 +1582,26 @@ function simulatePlayoffMatch(
   const playerTeam = homeId === 'player' ? { roster: game.roster, lineup: game.lineup } : awayId === 'player' ? { roster: game.roster, lineup: game.lineup } : undefined
   const h = homeId === 'player' ? teamFromClub(world, home, splitSeed(world.seasonStartedAt, `playoff-${homeId}`), playerTeam) : game.aiTeams.find((team) => team.id === homeId) ?? world.transferTeams?.[homeId] ?? teamFromClub(world, home, splitSeed(world.seasonStartedAt, `playoff-${homeId}`))
   const a = awayId === 'player' ? teamFromClub(world, away, splitSeed(world.seasonStartedAt, `playoff-${awayId}`), playerTeam) : game.aiTeams.find((team) => team.id === awayId) ?? world.transferTeams?.[awayId] ?? teamFromClub(world, away, splitSeed(world.seasonStartedAt, `playoff-${awayId}`))
-  const state = simulateAIvsAIState(h, a, splitSeed(game.seed, `playoff-${world.seasonIndex}-${stage}-${homeId}-${awayId}`))
+  const knockout = !options?.allowDraw
+  const state = simulateAIvsAIState(
+    h,
+    a,
+    splitSeed(game.seed, `playoff-${world.seasonIndex}-${stage}-${homeId}-${awayId}`),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    knockout ? { knockout: true, shootoutOffset: options?.aggregateOffset, extraTimeVersion: 1 } : undefined,
+  )
   const score = { home: state.score.home, away: state.score.away }
-  let shootout: { home: number; away: number } | undefined
-  if (!options?.allowDraw) {
+  let shootout: { home: number; away: number } | undefined = state.shootout
+    ? { home: state.shootout.home, away: state.shootout.away }
+    : undefined
+  if (knockout && !shootout) {
     const totalHome = score.home + (options?.aggregateOffset?.home ?? 0)
     const totalAway = score.away + (options?.aggregateOffset?.away ?? 0)
     if (totalHome === totalAway) shootout = penaltyWinner(homeId, awayId, splitSeed(game.seed, `playoff-pens-${index}`))
@@ -1588,7 +1609,7 @@ function simulatePlayoffMatch(
   return { id: `po-${stage}-${index}`, stage, homeId, awayId, score, ...(shootout ? { shootout } : {}) }
 }
 
-/** 精英联赛双区第 2 名主客场两回合附加赛（单机/兜底结算）：常规赛成绩较优者先客后主，两回合总比分战平则点球决胜。 */
+/** 精英联赛双区第 2 名主客场两回合附加赛（单机/兜底结算）：常规赛成绩较优者先客后主，两回合总比分战平先踢加时、仍平点球决胜。 */
 function runD1PromotionPlayoff(game: GameState): D1PromotionPlayoff | undefined {
   const world = game.world!
   const d1Divisions = world.divisions
@@ -1706,15 +1727,18 @@ function runPromotionPlayoff(game: GameState): PromotionPlayoff {
       seconds.sort(compareRow)
       const needPairs = Math.max(0, 12 - byes.length)
       const picked = seconds.slice(0, needPairs * 2)
-      for (let i = 0; i + 1 < picked.length; i += 2) {
+      for (let i = 0; i < needPairs && i * 2 + 1 < picked.length; i++) {
         pairs.push([picked[i].id, picked[picked.length - 1 - i].id])
       }
     } else {
       const firsts = rankedByZone.map((list) => list[0]).filter((item): item is { id: string; row: SeasonTableRow } => !!item).sort(compareRow)
       const byeCount = Math.max(0, 24 - firsts.length)
       byes.push(...firsts.slice(0, byeCount).map((item) => item.id))
-      const rest = firsts.slice(byeCount, byeCount + (12 - byeCount) * 2)
-      for (let i = 0; i + 1 < rest.length; i += 2) pairs.push([rest[i].id, rest[rest.length - 1 - i].id])
+      const needPairs = Math.max(0, 12 - byeCount)
+      const rest = firsts.slice(byeCount, byeCount + needPairs * 2)
+      for (let i = 0; i < needPairs && i * 2 + 1 < rest.length; i++) {
+        pairs.push([rest[i].id, rest[rest.length - 1 - i].id])
+      }
     }
     const teams = [...byes, ...pairs.flat()]
     const qualified = [...byes]

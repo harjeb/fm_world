@@ -100,10 +100,15 @@ function nextMatchPanel(): string {
             : inPromo
               ? '升级杯赛程进行中'
               : `赛后休整 · ${d1Promo && !d1Promo.championId ? '升级杯与精英升级附加赛' : '升级杯'}进行中（距下赛季 ${nextSeasonCountdown(game, now)}）`
+      const isSixSpotPromo = (promo?.groups?.length ?? 0) >= 3 || ((promo?.rounds[0]?.byes.length ?? 0) + (promo?.rounds[0]?.fixtures.length ?? 0) >= 12)
       const desc = promoted
         ? '恭喜你已拿到下赛季精英联赛入场券！等待升级杯剩余场次结束后于新赛季正式升级。'
         : hasBye
-          ? (currentRound?.round === 1 ? '作为赛区第 1 名首轮轮空，资格赛结束后将自动抽签分入 A/B 组踢小组赛。' : '本轮小组赛轮空休整，可在升级杯页面查看同组实时比分与积分。')
+          ? (currentRound?.round === 1
+              ? (isSixSpotPromo
+                  ? '首轮轮空直通小组赛，资格赛结束后将自动抽签分入 A / B / C 三组（每组 4 队）踢小组赛。'
+                  : '作为赛区第 1 名首轮轮空，资格赛结束后将自动抽签分入 A / B 两组踢小组赛。')
+              : '本轮小组赛轮空休整，可在升级杯页面查看同组实时比分与积分。')
           : preferD1
             ? '精英联赛两区第 2 名主客场两回合附加赛按赛程自动开赛并直播，可在杯赛页查看比分与战报。'
             : `${d1Promo && !d1Promo.championId ? '升级杯与精英升级附加赛' : '升级杯'}按赛程自动开赛并直播，可在杯赛页查看完整对阵与实时战报。`

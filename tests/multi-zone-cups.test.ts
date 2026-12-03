@@ -22,6 +22,7 @@ import {
   syncPromotionPlayoffFromCup,
 } from '../src/game/season-cups.ts'
 import { postseasonStartAt, seasonEndAt } from '../src/game/calendar.ts'
+import { renderSeasonCups } from '../src/ui/season-cup-view.ts'
 import type { WorldState } from '../src/game/types.ts'
 
 function finishLeagueSeason(world: WorldState, zonePointsBias?: Record<string, number>): void {
@@ -267,5 +268,77 @@ describe('多分区杯赛与双区一级升级体系', () => {
     for (const id of champRelegated) expect(d1IdsS3.has(id)).toBe(true)
     for (const id of d1Relegated) expect(d2IdsS3.has(id)).toBe(true)
     for (const id of promotedS2) expect(d1IdsS3.has(id)).toBe(true)
+  })
+
+  it('4 个先锋赛区升级杯预览文案准确说明 4 区前 4（16 队）入围及各队所属赛区名次，12 区无资格赛时小组赛打满 3 轮', () => {
+    const start = Date.UTC(2026, 10, 14, 14)
+    const { world: world4 } = createOwnerlessWorld(404, start)
+    expandWorldConference(world4, 404)
+    expandWorldConference(world4, 404)
+    expect(world4.divisions.filter((d) => d.tier === 'division2')).toHaveLength(4)
+    for (const div of world4.divisions) {
+      for (const fx of div.fixtures) if (fx.round <= 10) { fx.played = true; fx.score = { home: 2, away: 1 } }
+    }
+    const repId = 'd2n_01'
+    const game = createWorldGameFromWorld(world4, repId, 404, start, [], [])
+    game.world = worldForClub(world4, repId)
+    game.world.seasonCupMode = 1
+    const html = renderSeasonCups(game, 'promotion')
+    expect(html).toContain('当前 4 个先锋赛区，每区前 4 名（共 16 队）入围')
+    expect(html).toContain('各区第 1、2 名首轮轮空直通小组赛（8 队）')
+    expect(html).toContain('当前暂定升级杯资格（16 队）')
+    expect(html).toContain('先锋联赛 · 东区 第 1')
+    expect(html).toContain('先锋联赛 · 西区 第 4')
+
+    // 12 个二级赛区无资格赛（直接 12 强进 3 组）：验证小组赛严格打满 3 轮后再进跨组附加赛，精准升 6 队
+    const { world: world12 } = createOwnerlessWorld(412, start)
+    while (world12.divisions.filter((d) => d.tier === 'division2').length < 6) {
+      expandWorldConference(world12, 412)
+    }
+    finishLeagueSeason(world12)
+    const templateDiv = world12.divisions.find((d) => d.tier === 'division2')!
+    for (let z = 7; z <= 12; z++) {
+      const ids = Array.from({ length: 4 }, (_, i) => `d2z${z}_0${i + 1}`)
+      for (const id of ids) {
+        world12.clubs.push({ ...world12.clubs[0], id, name: `先锋${z}-${id}`, enName: id, tier: 'division2', conference: `zone${z}` })
+      }
+      const fixtures = Array.from({ length: 38 }, (_, idx) => ({
+        ...templateDiv.fixtures[0],
+        id: `z${z}-r${idx + 1}`,
+        round: idx + 1,
+        homeId: ids[0],
+        awayId: ids[1],
+        played: true,
+        score: { home: 1, away: 0 },
+      }))
+      world12.divisions.push({
+        ...templateDiv,
+        divisionId: `d2-zone${z}`,
+        conference: `zone${z}`,
+        clubIds: ids,
+        fixtures,
+        table: ids.map((teamId, idx) => ({ teamId, played: 38, won: 20 - idx, drawn: 8, lost: 10 + idx, gf: 50 - idx, ga: 30, points: 68 - idx * 3 })),
+        finished: true,
+        round: 38,
+      })
+    }
+    const postStart = postseasonStartAt(world12.seasonStartedAt)
+    const cup12 = planPromotionCup(world12, 412, postStart + 60_000)!
+    expect(cup12).toBeDefined()
+    expect(cup12.dates).toHaveLength(4)
+    expect(cup12.rounds[0].stage).toBe('group')
+    for (let r = 0; r < 4; r++) {
+      const round = cup12.rounds[r]
+      expect(round).toBeDefined()
+      for (const fx of round.fixtures) {
+        fx.played = true
+        fx.score = { home: 1, away: 0 }
+        if (round.stage !== 'group') fx.winnerId = fx.homeId
+      }
+      advanceSeasonCup(cup12, world12.seasonIndex, 412)
+    }
+    expect(cup12.rounds.filter((r) => r.stage === 'group')).toHaveLength(3)
+    for (const g of cup12.groups!) expect(g.table.every((row) => row.played === 3)).toBe(true)
+    expect(cup12.promotedIds).toHaveLength(6)
   })
 })
