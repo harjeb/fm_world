@@ -175,28 +175,46 @@ describe('挑战页面', () => {
     }
   })
 
-  it('巅峰进度区分已通关、当前关、国家队与选中预览，并显示对应图例', () => {
+  it('巅峰进度按章节分页，区分已通关、当前关、国家队与选中预览', () => {
     const previous = { cleared: game.pve!.peak.cleared, mode: ui.challengeMode, stage: ui.peakPreviewStage }
     try {
       game.pve!.peak.cleared = 81
       ui.challengeMode = 'peak'
       ui.peakPreviewStage = 81
       const html = renderChallenge()
-      expect(html.match(/class="peak-cell\b/g)).toHaveLength(100)
-      expect(html).toContain('class="peak-cell done" data-peak-preview="80" aria-label="第 80 关，已通关" aria-pressed="false"')
+      // 列表按章节分页：第 81 关所在的第九章是 81–90 关。
+      expect(html.match(/class="peak-cell\b/g)).toHaveLength(10)
       expect(html).toContain('class="peak-cell done national" data-peak-preview="81" aria-label="第 81 关，已通关，世界杯国家队" aria-pressed="true"')
       expect(html).toContain('class="peak-cell current national" data-peak-preview="82" aria-label="第 82 关，当前关，世界杯国家队" aria-pressed="false" aria-current="step"')
-      expect(html).toContain('class="peak-cell national" data-peak-preview="83" aria-label="第 83 关，未解锁，世界杯国家队" aria-pressed="false"')
+      expect(html).toContain('class="peak-cell national locked" data-peak-preview="83" aria-label="第 83 关，未解锁，世界杯国家队" aria-pressed="false"')
+      // 第八章（71–80 关）通过「上一章」可达。
+      expect(html).toContain('data-peak-preview="71" aria-label="上一章"')
       for (const [state, label] of [['done', '已通关'], ['current', '当前关'], ['national', '81–100 关 · 世界杯国家队'], ['selected', '正在预览']]) {
         expect(html).toContain(`<i class="${state}" aria-hidden="true"></i>${label}`)
       }
       expect(html).toContain('可重打已通关关卡或挑战当前关，其余关卡只能预览。')
 
+      // 第 100 关首通后当前关是 101：自动翻到无尽之路第一章。
       game.pve!.peak.cleared = 100
       ui.peakPreviewStage = null
       const complete = renderChallenge()
-      expect(complete).not.toContain('aria-current="step"')
-      expect(complete).toContain('class="peak-cell done national" data-peak-preview="100" aria-label="第 100 关，已通关，世界杯国家队" aria-pressed="true"')
+      expect(complete).toContain('data-peak-preview="101"')
+      expect(complete).toContain('class="peak-cell current" data-peak-preview="101" aria-label="第 101 关，当前关" aria-pressed="true" aria-current="step"')
+      expect(complete).toContain('无尽最高通关')
+      expect(complete).toContain('最高挑战')
+      expect(complete).toContain('章末挑战')
+
+      // 深层关卡：翻到第 21 章（201–210），章末 210 标成章末挑战。
+      game.pve!.peak.cleared = 204
+      game.pve!.peak.challenged = 205
+      ui.peakPreviewStage = 205
+      const deep = renderChallenge()
+      expect(deep).toContain('data-peak-preview="201"')
+      expect(deep).toContain('class="peak-cell current" data-peak-preview="205" aria-label="第 205 关，当前关" aria-pressed="true" aria-current="step"')
+      expect(deep).toContain('class="peak-cell boss locked" data-peak-preview="210" aria-label="第 210 关，未解锁，章末挑战" aria-pressed="false"')
+      expect(deep).toContain('无尽之路')
+      // 201 关起每关首通 20 球迷。
+      expect(deep).toContain('球迷 +20')
     } finally {
       game.pve!.peak.cleared = previous.cleared
       ui.challengeMode = previous.mode
@@ -221,14 +239,18 @@ describe('挑战页面', () => {
       expect(html).toContain('金币 50,000')
       expect(html).toContain('属性突破卡 ×1')
       expect(html).toContain('首次奖励不会重复发放')
-      expect(html).toContain('从全明星名单中任选 1 人加入')
+      // 奖励列表按章节展开：预览第 30 关时列出 21–30 关。
+      expect(html).toContain(`<button type="button" class="link" data-peak-preview="21" aria-label="预览第 21 关">第 21 关</button><span>`)
       const strikerTip = 'data-tip-title="射手直觉 · 彩虹技能书" data-tip="学会时 射门 / 盘带 当前 +100，上限 +50（当前夹到新上限）。" tabindex="0"'
-      expect(html).toContain(`<button type="button" class="link" data-peak-preview="80" aria-label="预览第 80 关">第 80 关</button><span>`)
-      expect(html).toContain(`技能书 <span class="reward-book-tip" ${strikerTip}`)
       ui.peakPreviewStage = 80
-      expect(renderChallenge().split(strikerTip)).toHaveLength(3) // 当前奖励卡，以及全部关卡奖励列表各有一处。
+      const at80 = renderChallenge()
+      // 当前奖励卡 + 本章奖励列表各有一处。
+      expect(at80.split(strikerTip)).toHaveLength(3)
+      expect(at80).toContain('第 75 关')
       expect(html).not.toContain('彩色技能书')
-      expect(html).toContain('第 85 关')
+      // 第 50 关的全明星奖励只在这一关展示。
+      ui.peakPreviewStage = 50
+      expect(renderChallenge()).toContain('从全明星名单中任选 1 人加入')
       ui.peakPreviewStage = 1
       expect(renderChallenge()).toContain('金币 30,000')
       ui.peakPreviewStage = 32

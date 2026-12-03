@@ -232,7 +232,7 @@ function heightFor(pos: Position, random: () => number): number {
   return base + Math.round((random() * 2 - 1) * 5)
 }
 
-const HIGH_LEGEND_SKILLS: Record<Position, readonly SkillId[]> = {
+export const HIGH_LEGEND_SKILLS: Record<Position, readonly SkillId[]> = {
   GK: ['gk_reflexes', 'gk_safe_hands', 'gk_close_down', 'lg_save_second_wind', 'lg_gk_economy'],
   CB: ['cb_intercept', 'cb_block', 'aerial', 'lg_tackle_second_wind', 'lg_defensive_economy'],
   W: ['wing_cross', 'wing_support', 'wing_runner', 'lg_wing_engine', 'lg_off_ball_economy'],

@@ -72,7 +72,12 @@ export function ensurePeakMilestones(game: GameState): boolean {
     peak.stageRewardVersion = 2
     changed = true
   }
-  for (let stage = 1; stage <= peak.cleared; stage++) if (grantStage(game, stage)) changed = true
+  // 进度是连续推进的：从最小的未领取关卡开始补，正常存档每次只扫到 0 个新关。
+  // 旧账本出现空洞时也能补齐（例如 [1,2,5] 会补 3、4）。
+  const claimed = new Set(peak.claimedStageRewards!)
+  let start = 1
+  while (start <= peak.cleared && claimed.has(start)) start++
+  for (let stage = start; stage <= peak.cleared; stage++) if (grantStage(game, stage)) changed = true
   return changed
 }
 

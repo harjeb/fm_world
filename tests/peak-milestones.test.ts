@@ -68,7 +68,8 @@ describe('巅峰里程碑奖励', () => {
     expect(game.pve!.peak.claimedStageRewards).toHaveLength(100)
     expect(awardPeakMilestone(game, 30)).toBe(false)
     expect(peakStageReward(0)).toBeUndefined()
-    expect(peakStageReward(101)).toBeUndefined()
+    // 101 关起进入无尽之路：每关仍有首通奖励（见 tests/peak-endless.test.ts）。
+    expect(peakStageReward(101)).toMatchObject({ kind: 'fans', amount: 200 })
   })
 
   it('实际胜利逐关发奖，重打已通关不再发；第十关不重复领取整段', () => {

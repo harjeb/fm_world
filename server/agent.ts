@@ -28,7 +28,20 @@ import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferen
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
 import { PEAK_STAGES } from '../src/game/data/peak-stages.generated.ts'
-import { PEAK_STAGE_COUNT, buildPeakTeam } from '../src/game/peak.ts'
+import {
+  PEAK_ENDLESS_CA_CAP,
+  PEAK_ENDLESS_CHAPTER_SIZE,
+  PEAK_FIXED_STAGE_COUNT,
+  PEAK_STAGE_COUNT,
+  buildPeakTeam,
+  isEndlessPeakStage,
+  isPeakStageNumber,
+  peakEndlessChapter,
+  peakStageDef,
+} from '../src/game/peak.ts'
+
+/** get_pve 目录里附加的无尽关卡窗口大小（当前关往后）；更深的关卡用 stage 参数单独查。 */
+const PEAK_ENDLESS_CATALOG_WINDOW = 10
 import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { peakStageReward } from '../src/game/data/peak-rewards.ts'
@@ -506,8 +519,8 @@ function matchSummary(record: GameState['matchHistory'][number]) {
 }
 
 function peakStageSummary(stage: number) {
-  const def = PEAK_STAGES[stage - 1]
-  if (!def) return null
+  if (!isPeakStageNumber(stage)) return null
+  const def = peakStageDef(stage)
   const reward = peakStageReward(stage)
   const book = peakSkillForStage(stage)
   return {
@@ -526,13 +539,25 @@ function peakStageSummary(stage: number) {
 
 function pveSummaryView(game: GameState, now: number) {
   const cleared = game.pve?.peak.cleared ?? 0
-  const nextStage = cleared < PEAK_STAGE_COUNT ? cleared + 1 : null
+  const challenged = Math.max(game.pve?.peak.challenged ?? 0, cleared)
+  // 1 关起无限延伸：第 100 关之后当前关继续加一，不再是 null。
+  const nextStage = cleared + 1
   const legends = game.pve?.legends ?? {}
   return {
     peak: {
       cleared,
       nextStage,
       totalStages: PEAK_STAGE_COUNT,
+      /** 101 关起是无尽之路；fixedStages 之后不再有固定目录。 */
+      endless: {
+        unlocked: cleared >= PEAK_FIXED_STAGE_COUNT,
+        fixedStages: PEAK_FIXED_STAGE_COUNT,
+        highestCleared: cleared,
+        highestChallenged: challenged,
+        currentChapter: cleared >= PEAK_FIXED_STAGE_COUNT ? peakEndlessChapter(cleared + 1) : null,
+        chapterSize: PEAK_ENDLESS_CHAPTER_SIZE,
+        caCap: PEAK_ENDLESS_CA_CAP,
+      },
       dailyLimit: PEAK_DAILY_LIMIT,
       dailyAttempts: peakDailyStatus(game, now),
       breakthroughCards: game.pve?.peak.breakthroughCards ?? 0,
@@ -552,7 +577,11 @@ function pveSummaryView(game: GameState, now: number) {
 
 function pveCatalogView(game: GameState, now: number, body: Record<string, unknown>) {
   const summary = pveSummaryView(game, now)
-  const stages = PEAK_STAGES.map((def) => peakStageSummary(def.stage)!)
+  const cleared = game.pve?.peak.cleared ?? 0
+  const endlessStages = cleared >= PEAK_FIXED_STAGE_COUNT
+    ? Array.from({ length: PEAK_ENDLESS_CATALOG_WINDOW }, (_, index) => peakStageSummary(PEAK_FIXED_STAGE_COUNT + 1 + index)).filter(Boolean)
+    : []
+  const stages = [...PEAK_STAGES.map((def) => peakStageSummary(def.stage)!), ...endlessStages]
   const legends = LEGEND_TEAMS.map((def) => {
     const drop = legendSkillForTeam(def.id)
     const record = legendRecordOf(game, def.id)
@@ -585,7 +614,8 @@ function pveCatalogView(game: GameState, now: number, body: Record<string, unkno
   const requestedStage = body.stage !== undefined ? Number(body.stage) : undefined
   const requestedLegendId = text(body.legendId)
   let preview: unknown = null
-  if (pveContentReady() && requestedStage !== undefined && Number.isInteger(requestedStage) && requestedStage >= 1 && requestedStage <= PEAK_STAGE_COUNT) {
+  // 无尽关卡按需生成，不依赖 pve-snapshots；固定关卡仍要求内容已加载。
+  if (requestedStage !== undefined && isPeakStageNumber(requestedStage) && (isEndlessPeakStage(requestedStage) || pveContentReady())) {
     const team = buildPeakTeam(requestedStage)
     preview = {
       kind: 'peak',
@@ -1543,7 +1573,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'start_peak_challenge': {
       ensurePve(game)
       const cleared = game.pve?.peak.cleared ?? 0
-      const stage = body.stage === undefined ? Math.min(PEAK_STAGE_COUNT, cleared + 1) : Number(body.stage)
+      const stage = body.stage === undefined ? cleared + 1 : Number(body.stage)
       const result = startPeakChallenge(game, stage, now)
       return { ...result, result: result.ok ? matchView(game, now) : undefined }
     }

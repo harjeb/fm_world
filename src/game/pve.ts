@@ -12,6 +12,12 @@ import { unlockClubTitle, unlockNameStyle, type ClubNameStyleId } from './club-c
 
 const EMPTY_LEGEND: PveLegendRecord = { played: 0, won: 0, drawn: 0, lost: 0, goals: 0, conceded: 0 }
 
+/**
+ * 已通关关卡的上限：只用于拦住手改存档的荒谬值。
+ * 无尽之路本身不封顶，但这个量级已经远超任何实际进度，且能让奖励账本扫描保持常数级。
+ */
+export const PEAK_CLEARED_MAX = 5_000
+
 const LEGEND_MASTERY_REWARDS = [
   { teams: SS_LEGEND_TEAMS, title: 'legend_ss_clear', style: 'gold' },
   { teams: SSS_LEGEND_TEAMS, title: 'legend_sss_clear', style: 'rainbow' },
@@ -77,8 +83,25 @@ export function ensurePve(game: GameState, worldTeams?: readonly AITeam[]): bool
       changed = true
     }
   }
-  if (!Number.isInteger(pve.peak.cleared) || pve.peak.cleared < 0 || pve.peak.cleared > 100) {
+  // 通关进度：1 关起连续推进，100 关后进入无尽之路（不再封顶）。只排非法值与异常大的值。
+  if (!Number.isSafeInteger(pve.peak.cleared) || pve.peak.cleared < 0) {
     pve.peak.cleared = 0
+    changed = true
+  } else if (pve.peak.cleared > PEAK_CLEARED_MAX) {
+    pve.peak.cleared = PEAK_CLEARED_MAX
+    changed = true
+  }
+  // 最高挑战：开赛即写入，必须是不小于已通关进度的安全整数。
+  const challenged = pve.peak.challenged
+  if (challenged !== undefined && (!Number.isSafeInteger(challenged) || challenged < 0)) {
+    delete pve.peak.challenged
+    changed = true
+  } else if (typeof challenged === 'number' && challenged < pve.peak.cleared) {
+    // 通关后最高挑战至少等于已通关（旧存档没有这个字段时按已通关补齐）。
+    pve.peak.challenged = pve.peak.cleared
+    changed = true
+  } else if (challenged === undefined && pve.peak.cleared > 0) {
+    pve.peak.challenged = pve.peak.cleared
     changed = true
   }
   const booksChanged = ensureLegendBooks(game)

@@ -15,7 +15,7 @@ import { lineupRating } from './club-rating.ts'
 import { advanceSeasonRound, finishActiveMatch, skipToMatchday, startChallenge, startChallengeAgainstTeam, startLeagueMatch, startNextSeason } from './season.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { legendTeamById } from './legend.ts'
-import { PEAK_STAGE_COUNT, buildPeakTeam } from './peak.ts'
+import { buildPeakTeam, isPeakStageNumber } from './peak.ts'
 import { PEAK_DAILY_LIMIT, nextPeakAttempt, peakDailyStatus, recordPeakAttempt } from './peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus, nextLegendAttempt, recordLegendAttempt } from './legend-attempts.ts'
 import { ensurePve } from './pve.ts'
@@ -1047,7 +1047,8 @@ export function startPeakChallenge(game: GameState, stage: number, now = Date.no
   const target = stage
   ensurePve(game)
   const cleared = game.pve?.peak.cleared ?? 0
-  if (target < 1 || target > PEAK_STAGE_COUNT) return { ok: false, error: '关卡不存在' }
+  // 1 关起无限延伸：固定关卡与无尽关卡共用同一套开赛、次数与结算规则。
+  if (!isPeakStageNumber(target)) return { ok: false, error: '关卡不存在' }
   if (target > cleared + 1) return { ok: false, error: `只能挑战已通关或当前第 ${cleared + 1} 关` }
   const quota = peakDailyStatus(game, now)
   if (quota.remaining <= 0) return { ok: false, error: `今日巅峰挑战次数已用完（每天 ${PEAK_DAILY_LIMIT} 次），请在北京时间 00:00 重置后再来` }
@@ -1056,6 +1057,8 @@ export function startPeakChallenge(game: GameState, stage: number, now = Date.no
   const result = startChallengeAgainstTeam(game, ai, attempt.seed, now, 'peak', target, attempt.recordKey)
   if (result.ok) {
     recordPeakAttempt(game, now, attempt.number)
+    // 开赛即记录「最高挑战」，即使中途退出也保留已经挑战过这一关的事实。
+    if (target > (game.pve?.peak.challenged ?? 0)) game.pve!.peak.challenged = target
     saveGame(game)
   }
   return { ok: result.ok, error: result.error }

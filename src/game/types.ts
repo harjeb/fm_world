@@ -1467,6 +1467,8 @@ export type PveState = {
   legendAttemptCounter?: number
   peak: {
     cleared: number
+    /** 最高挑战过的关卡（开赛即记录，未通关也保留）。 */
+    challenged?: number
     history: PvePeakHistoryEntry[]
     /** 开赛时消耗的游戏日次数；旧存档缺省表示尚未记录。 */
     dailyAttempts?: { day: number; count: number }
