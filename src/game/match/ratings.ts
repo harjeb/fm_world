@@ -13,7 +13,38 @@ import { isHighIntensityTactics } from '../age-profile.ts'
 import { opponentSide, skillTierMultiplier } from './team.ts'
 import { clamp, progressOf, wideZone } from './pitch.ts'
 import { reserveAuxAttrBonus } from './tactical-counters.ts'
+import { CLASSIC_CUP_REWARD_BOOK_ID, NATIONAL_BOND_ATTRS, NATIONAL_BOND_BASE_BONUS, NATIONAL_BOND_MAX_COMPATRIOTS } from '../data/legend-cup-skill.ts'
 import type { MatchEventContext, MatchPlayerState, MatchSide, MatchState, MatchTeamState } from './types.ts'
+
+const NATIONAL_BOND_ATTR_SET: ReadonlySet<AttrKey> = new Set(NATIONAL_BOND_ATTRS)
+
+/**
+ * 02 经典国家队杯冠军唯一彩书《同袍之志》：
+ * 场上每多 1 名同国籍队友（最多计 5 名，6 名同国籍同场满层），为场上所有同国籍球员提供有效属性加成；
+ * 同队同国籍多名球员携带不叠加，仅取场上最高档位携带者倍率。
+ */
+export function nationalBondAttrBonus(
+  player: MatchPlayerState,
+  key: AttrKey,
+  team: MatchTeamState | undefined,
+): number {
+  if (!team || !player.onPitch || !NATIONAL_BOND_ATTR_SET.has(key)) return 0
+  const country = player.country?.trim()
+  if (!country) return 0
+  let sameCountryOnPitch = 0
+  let bestMultiplier = 0
+  for (const mate of team.players) {
+    if (!mate.onPitch || mate.country?.trim() !== country) continue
+    sameCountryOnPitch++
+    if (mate.skills.includes(CLASSIC_CUP_REWARD_BOOK_ID)) {
+      const m = skillTierMultiplier(mate, CLASSIC_CUP_REWARD_BOOK_ID)
+      if (m > bestMultiplier) bestMultiplier = m
+    }
+  }
+  if (bestMultiplier <= 0 || sameCountryOnPitch <= 1) return 0
+  const stacks = Math.min(NATIONAL_BOND_MAX_COMPATRIOTS, sameCountryOnPitch - 1)
+  return stacks * NATIONAL_BOND_BASE_BONUS * bestMultiplier
+}
 
 /**
  * 评分所需的比赛状态。MatchState 满足它；别的引擎（比如新的 2D 物理引擎）只要提供这几个字段就能复用同一套评分。
@@ -105,6 +136,7 @@ export class MatchRatings {
       value += 5 * skillTierMultiplier(player, 'sh_aux_tired_grit')
     }
     value += reserveAuxAttrBonus(player, key, this.teamOf(player.side), this.opponentTeamOf(player.side))
+    value += nationalBondAttrBonus(player, key, this.teamOf(player.side))
     const trait = TRAITS[player.traitId as BaseTraitId]
     if (trait) {
       switch (trait.effect) {

@@ -1,5 +1,6 @@
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS, type Attributes, type DetailedPositionTable, type GameState, type Player, type PositionTable } from './types.ts'
 import { GAME_DAY_MS } from './calendar.ts'
+import type { StyleImprint } from './style-imprint.ts'
 import { economyOf } from './economy.ts'
 import { derivedRng } from './rng.ts'
 import { HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from './scale.ts'
@@ -12,6 +13,8 @@ export type ScoutReport = {
   level: ScoutLevel; fee: number; startedAt: number; readyAt: number
   positions: PositionTable; detailedPositions?: DetailedPositionTable; isGk: boolean
   estimatedAttrs: Attributes; snapshotLabel: string
+  /** 考察开始时的风格烙印公开进度；旧报告没有该字段。 */
+  styleImprint?: StyleImprint
 }
 
 /** 球探耗时：days 为内部 2h 基准倍率，hours 为展示用现实小时数（8h / 6h / 4h / 2h / 1h）。 */
@@ -85,6 +88,7 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
     startedAt: now, readyAt: now + durationMs,
     positions: { ...player.positions }, ...(player.detailedPositions ? { detailedPositions: { ...player.detailedPositions } } : {}),
     isGk, estimatedAttrs, snapshotLabel: player.version > 0 ? `装备版本 v${player.version}` : '原始版本',
+    ...(player.styleImprint ? { styleImprint: { ...player.styleImprint } } : {}),
   }
   economy.balance -= config.fee
   game.economy = economy

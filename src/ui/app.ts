@@ -78,7 +78,7 @@ import { lineupRating } from '../game/club-rating.ts'
 import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-positions.ts'
 import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
-import { legendBookLabel } from '../game/legend-books.ts'
+import { hasLegendBook, legendBookLabel } from '../game/legend-books.ts'
 import { PEAK_STAGE_COUNT } from '../game/peak.ts'
 import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
@@ -134,12 +134,14 @@ import { renderYouth } from './screens/youth.ts'
 import { ensureYouth, settleYouth, type YouthPlan } from '../game/youth.ts'
 import { setShirtNumbers } from '../game/shirt-numbers.ts'
 import { isStyleImprintId, selectStyleImprint, styleImprintRoute } from '../game/style-imprint.ts'
+import { styleImprintNotice } from './style-imprint-view.ts'
 import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/youth-actions.ts'
 import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
-import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, shouldPollClassicView } from './screens/classic-cup.ts'
-import { CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON } from '../game/events/classic-cup.ts'
+import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
+import { CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH, CLASSIC_FINISH_REWARDS } from '../game/events/classic-cup.ts'
+import { DUPLICATE_ALL_BOOKS_SHOP_POINTS } from '../game/events/season-events.ts'
 import { isNationalTemplateId } from '../game/events/national-templates.ts'
 import type { ClassicRoundReply, ClassicRoundRequest } from '../game/events/classic-cup.worker.ts'
 import {
@@ -219,7 +221,11 @@ function announceMarket(previous: Auction[], previousLog: AuctionResult[]): void
     if (known.has(`${item.playerId}|${item.at}`) || !before.has(item.playerId)) continue
     const old = before.get(item.playerId)!
     if (old.bids.some((bid) => bid.accountId === me)) {
-      ui.notice = item.club === game.clubName ? `你以 ${item.amount.toLocaleString()} 签下了 ${item.playerName}。` : item.club ? `${item.playerName} 被 ${item.club} 以 ${item.amount.toLocaleString()} 签下。` : `${item.playerName} 的竞拍流拍了。`
+      const won = item.club === game.clubName
+        ? (game.roster.find((player) => player.id === item.playerId) ?? marketState.pool.find((player) => player.id === item.playerId))
+        : undefined
+      const imprint = won ? styleImprintNotice(won) : ''
+      ui.notice = item.club === game.clubName ? `你以 ${item.amount.toLocaleString()} 签下了 ${item.playerName}${imprint ? `；${imprint}` : ''}。` : item.club ? `${item.playerName} 被 ${item.club} 以 ${item.amount.toLocaleString()} 签下。` : `${item.playerName} 的竞拍流拍了。`
     } else if (item.club && ui.screen !== 'match') {
       // 竞拍落槌全服通告：没参与的人也能看到谁签下了谁。
       ui.notice = `全服通告：${item.club} 以 ${item.amount.toLocaleString()} 签下了 ${item.playerName}。`
@@ -2552,7 +2558,7 @@ document.addEventListener('click', async (event) => {
           ui.negotiation = null
           ui.lineupDraft = null
           ui.autoSubsDraft = null
-          applyOnlineGame(next, `谈成了：${player.name} 加盟，花费 ${draft.offer.toLocaleString()}。`)
+          applyOnlineGame(next, `谈成了：${player.name} 加盟，花费 ${draft.offer.toLocaleString()}${styleImprintNotice(player) ? `；${styleImprintNotice(player)}` : ''}。`)
           void refreshAITransferMarket()
         } catch (error) {
           draft.message = error instanceof Error ? error.message : '谈判失败'
@@ -2568,7 +2574,7 @@ document.addEventListener('click', async (event) => {
         ui.lineupDraft = null
         ui.autoSubsDraft = null
         persist()
-        showNotice(`谈成了：${player.name} 加盟，花费 ${draft.offer.toLocaleString()}。`)
+        showNotice(`谈成了：${player.name} 加盟，花费 ${draft.offer.toLocaleString()}${styleImprintNotice(player) ? `；${styleImprintNotice(player)}` : ''}。`)
       } else {
         draft.message = result.error ?? '谈判失败'
         draft.lastChance = result.chance
@@ -3749,6 +3755,45 @@ document.addEventListener('click', async (event) => {
       render()
       return
     }
+    case 'classic-preview': {
+      const template = actionEl.dataset.template
+      if (isNationalTemplateId(template)) {
+        setClassicPreview(template)
+        render()
+      }
+      return
+    }
+    case 'classic-cup-claim': {
+      if (ui.completing) return
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请重新连接服务器。'); return }
+      const seasonIndex = Number(actionEl.dataset.season)
+      const record = game.classicCupFinishes?.[seasonIndex]
+      if (!record) { showNotice('没有找到该赛季的经典国家队杯战绩，请刷新后重试。'); return }
+      if (record.rewardClaimedAt !== undefined) { showNotice('该赛季奖励已经领取。'); return }
+      const reward = CLASSIC_FINISH_REWARDS[record.finish]
+      const hadBook = reward.book ? hasLegendBook(game, reward.book.id, reward.book.tier) : false
+      ui.completing = true
+      render()
+      try {
+        if (isOnlineMode()) await seasonEventActionOnline({ action: 'classic_claim_reward', seasonIndex })
+        else {
+          const result = commitOfflineTransaction(() => applySeasonEventAction(game, { action: 'classic_claim_reward', seasonIndex }, Date.now()))
+          if (!result.ok) throw new Error(result.error)
+        }
+        const extra = reward.book
+          ? (hadBook
+              ? `商店积分 ${DUPLICATE_ALL_BOOKS_SHOP_POINTS}（已拥有《${legendBookLabel(reward.book)}》彩书，自动折算积分）`
+              : `唯一彩色技能书《${legendBookLabel(reward.book)}》`)
+          : `商店积分 ${reward.shopPoints}`
+        ui.notice = `已领取第 ${seasonIndex} 赛季经典国家队杯「${CLASSIC_FINISH[record.finish]}」奖励：金币 ${reward.money.toLocaleString()} + ${extra}。`
+      } catch (err) {
+        ui.notice = err instanceof Error ? err.message : '奖励领取失败'
+      } finally {
+        ui.completing = false
+        render()
+      }
+      return
+    }
     case 'classic-cup-refresh':
     case 'classic-cup-live':
     case 'classic-cup-enroll':
@@ -3760,6 +3805,7 @@ document.addEventListener('click', async (event) => {
       const template = actionEl.dataset.template
       rememberClassicEditorSections()
       const body = action === 'classic-cup-enroll' && isNationalTemplateId(template) ? classicEnrollAction(template) : action === 'classic-cup-save' ? classicSaveAction() : undefined
+      if (action === 'classic-cup-enroll' && isNationalTemplateId(template)) setClassicPreview(template)
       ui.completing = true
       render()
       try {
@@ -4670,7 +4716,7 @@ document.addEventListener('change', async (event) => {
     if (!player || !isStyleImprintId(id) || player.styleImprint?.id === id) return
     if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); render(); return }
     const name = styleImprintRoute(id).name
-    const warning = player.styleImprint ? '更换后当前烙印经验与金/彩进度将全部清零。' : player.routeId ? '选定后，旧卡的银色烙印不再生效。' : ''
+    const warning = player.styleImprint ? '更换后当前烙印经验与金/彩进度将全部清 0。' : player.routeId ? '选定后，旧卡的银色烙印不再生效。' : ''
     if (!window.confirm(`${warning}确定为「${player.name}」选择《${name}》？`)) { target.value = player.styleImprint?.id ?? ''; return }
     cardActionPending = true
     try {

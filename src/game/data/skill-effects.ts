@@ -6,6 +6,7 @@ import { LEGEND_SKILLS } from './legend-skills.ts'
 import { PEAK_SKILLS } from './peak-skills.ts'
 import { starTraitOf, starTraitText } from './star-traits.ts'
 import { isExclusiveSkill } from './tsubasa-specials.ts'
+import { CLASSIC_CUP_REWARD_BOOK_ID, NATIONAL_BOND_BASE_BONUS, NATIONAL_BOND_MAX_COMPATRIOTS } from './legend-cup-skill.ts'
 import { SHOP_RESERVE_SKILL_EFFECTS } from './shop-reserve-skills.ts'
 
 /**
@@ -90,6 +91,7 @@ const SKILL_EFFECTS: Partial<Record<SkillId, (m: number) => string>> = {
   sh_aux_discipline: (m) => `犯规后吃牌判定：黄牌与直红风险 -${num(25 * m)}%。`,
   ...SHOP_RESERVE_SKILL_EFFECTS,
   lg_legend_star: () => '培养前带入书槽即全程生效（不占技能槽）：每次常规行动 10% 触发彩色事件，从 2 项随机未满主属性中二选一 +100（每轮最多 3 次）。',
+  lg_national_bond: (m) => `同国籍光环（最多 ${NATIONAL_BOND_MAX_COMPATRIOTS} 层，同国籍不叠加）：场上每多 1 名同国籍队友，场上所有同国籍球员的传球、第一脚触球、镇定、决断与团队合作有效评分各 +${num(NATIONAL_BOND_BASE_BONUS * m)}（满层 +${num(NATIONAL_BOND_BASE_BONUS * NATIONAL_BOND_MAX_COMPATRIOTS * m)}）。`,
   ct_sggk: (m) => `门将在位面对射门：扑救评分 +${num(6.5 * m)}；扑救后抱住球的概率 +${num(10 * m)}%。`,
   ct_razor_shot: (m) => `边路传中：传球评分 +${num(5.5 * m)}；偏侧或小角度起脚：射正率 +${num(4.5 * m)}%，进球率 +${num(3 * m)}%。`,
   ct_power_tackle: (m) => `防守对抗：抢断评分 +${num(5.5 * m)}；本方半场封堵射门 +${num(6 * m)}；高空争顶评分 +${num(4.5 * m)}。`,
@@ -175,6 +177,7 @@ export function skillEffectText(id: SkillId, tier: SkillTier = 'silver'): string
 export function skillTierNote(id: SkillId): string {
   if (id === 'iron_lung') return '等级效果：银 5% / 金 10% / 彩虹 15%'
   if (isExclusiveSkill(id)) return '角色唯一专属绝技（默认彩虹档；倍率参考：银 ×1 / 金 ×1.2 / 彩虹 ×1.4）'
+  if (id === CLASSIC_CUP_REWARD_BOOK_ID) return '02 经典国家队杯冠军唯一彩书（仅彩虹档发放；倍率参考：银 ×1 / 金 ×1.2 / 彩虹 ×1.4）'
   if (Object.hasOwn(LEGEND_SKILLS, id)) return '等级效果：银/金 ×1 / 彩虹 ×1.4'
   return '等级效果：银 ×1 / 金 ×1.2 / 彩虹 ×1.4'
 }

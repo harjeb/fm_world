@@ -9,6 +9,7 @@ import { game } from '../state.ts'
 import { staffAvatar } from '../components.ts'
 import { attrLabel, countdownText, esc } from '../format.ts'
 import { starRating } from '../stars.ts'
+import { styleImprintTableTag } from '../style-imprint-view.ts'
 
 const sourceName: Record<ScoutSource, string> = { club: '球队', transfer: '转会', market: '自由市场' }
 
@@ -22,7 +23,8 @@ export function renderRelativePositionRatings(subject: ScoutSubject, pool: reado
 /** Render only information actually delivered by the server and whose deadline has passed. */
 export function renderScoutReport(report: VisibleScoutReport, roster: readonly ScoutSubject[], now: number, references?: ReturnType<typeof positionReferences>): string {
   const ready = Number.isFinite(now) && report.readyAt <= now && 'estimatedAttrs' in report && !!report.estimatedAttrs
-  const heading = `<b>${esc(report.playerName)}</b> · ${sourceName[report.source]}${report.clubId ? ` (${esc(report.clubId)})` : ''} · ${report.level}级 · ${esc(report.snapshotLabel)} · 发起于 ${esc(new Date(report.startedAt).toLocaleString())}`
+  const imprint = report.styleImprint ? `<div class="imprint-line">${styleImprintTableTag({ styleImprint: report.styleImprint })}</div>` : ''
+  const heading = `<b>${esc(report.playerName)}</b> · ${sourceName[report.source]}${report.clubId ? ` (${esc(report.clubId)})` : ''} · ${report.level}级 · ${esc(report.snapshotLabel)} · 发起于 ${esc(new Date(report.startedAt).toLocaleString())}${imprint}`
   const deleteButton = Number.isFinite(now) && report.readyAt <= now ? `<button class="btn small scout-delete" data-action="scout-delete" data-report="${esc(report.id)}">删除报告</button>` : ''
   if (!ready) return `<article class="scout-report">${heading}${deleteButton}<p>考察中 / 等待报告刷新 · <span data-countdown-end="${report.readyAt}">${countdownText(Math.max(0, report.readyAt - now))}</span></p></article>`
   const attrs = report.estimatedAttrs

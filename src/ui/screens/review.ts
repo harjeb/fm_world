@@ -8,7 +8,8 @@ import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extrac
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { RATING_STOPS, bookTitle, clubLook, clubName, compareRow, crest, distinctKit, emptyState, heatLegend, icon, matchPositionBadge, matchRatingBadge, pageHead, panel, recordResult, resultPill, staffAvatar, styledClubName, tag } from '../components.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
-import { isStyleImprintMatch, STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP, styleImprintRoute, styleImprintTier } from '../../game/style-imprint.ts'
+import { isStyleImprintMatch, styleImprintRoute } from '../../game/style-imprint.ts'
+import { styleImprintGainText } from '../style-imprint-view.ts'
 import { clockText, esc, matchModeLabel, matchSeasonCupId, seasonCupRoundLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { game, replay, resetReplay, ui } from '../state.ts'
@@ -174,15 +175,12 @@ function renderGoals(record: MatchRecord): string {
     : '<p class="muted pad">暂无记录。</p>', { flush: true, aside: '<span class="muted small">落点为进攻视角 · 可逐球 3D 重演</span>' })
 }
 
-function renderStyleImprintGains(record: MatchRecord): string {
+export function renderStyleImprintGains(record: MatchRecord): string {
   const gains = record.styleImprintGains
   if (!gains?.length || !isStyleImprintMatch(record)) return ''
   const rows = gains.map(gain => {
-    const tier = styleImprintTier(gain.after)
-    const promoted = tier !== styleImprintTier(gain.before)
-    const target = tier === 'learning' ? STYLE_IMPRINT_GOLD_XP : STYLE_IMPRINT_MAX_XP
-    const action = gain.actions ? `，动作 ×${gain.actions} +${gain.actionXp}` : ''
-    return `<div class="row-line"><span><b>${esc(gain.name)}</b> · 《${styleImprintRoute(gain.id).name}》 ${promoted ? tag(tier === 'rainbow' ? '晋升彩色' : '晋升金色', 'gold') : ''}<small class="muted"> +${gain.after - gain.before} XP：出场保底 +${gain.base}${action} · ${gain.after}/${target} XP</small></span></div>`
+    const { gained, detail, progress, promoted } = styleImprintGainText(gain)
+    return `<div class="row-line"><span><b>${esc(gain.name)}</b> · 《${styleImprintRoute(gain.id).name}》 ${promoted ? tag(promoted === 'rainbow' ? '晋升彩色' : '晋升金色', 'gold') : ''}<small class="muted"> +${gained} XP：${detail}｜进度 ${progress}</small></span></div>`
   }).join('')
   return panel('风格烙印进度', `<div class="rows">${rows}</div>`, { flush: true })
 }

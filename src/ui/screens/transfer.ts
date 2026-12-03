@@ -32,6 +32,7 @@ import { aiTransferMarket, isOnlineMode, marketState, onlineState, serverNow } f
 import { game, ui, type AiTransferSortKey, type FreeTransferSortKey, type SellTransferSortKey, type TransferTab } from '../state.ts'
 import { renderScoutPanel } from './scouting.ts'
 import { youthBadge } from '../components.ts'
+import { styleImprintTableTag } from '../style-imprint-view.ts'
 import { youthTransferBlocked } from '../../game/youth.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 
@@ -165,8 +166,8 @@ function sortSellRoster(roster: readonly Player[], key: SellTransferSortKey, dir
   })
 }
 
-function nameCell(player: Pick<Player, 'id' | 'name' | 'enName' | 'youthOrigin'>): string {
-  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>`
+function nameCell(player: Pick<Player, 'id' | 'name' | 'enName' | 'youthOrigin'> & Partial<Pick<Player, 'styleImprint' | 'routeId'>>): string {
+  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
 }
 
 function marketTab(): string {
@@ -260,7 +261,7 @@ function auctionTab(): string {
     const left = auction.endsAt - serverNow()
     return `<tr data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
-      <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>
+      ${nameCell(player)}
       <td class="num">${player.age ?? 24}</td>
       <td class="num strong">${caHeat(initialDisplayCA(player))}</td>
       <td>${traitLabel(player.traitId, true)}</td>

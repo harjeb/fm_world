@@ -9,7 +9,8 @@ import { autoFillLineup, validateLineup } from '../squad.ts'
 import { isMatchPlanId } from '../pes/match-plan.ts'
 import { isStyleId, legacyTacticsFromInstructions, tryValidateInstructions } from '../pes/tactics.ts'
 import { validateBackupTactics, validateMatchPlanRules } from '../pes/tactical-plan.ts'
-import type { AITeam, AutoSubPlan, CupGroupState, Lineup, MatchRecord, SeasonState, Suspension } from '../types.ts'
+import type { AITeam, AutoSubPlan, CupGroupState, LegendBook, Lineup, MatchRecord, SeasonState, Suspension } from '../types.ts'
+import { CLASSIC_CUP_REWARD_BOOK } from '../data/legend-cup-skill.ts'
 import { isNationalTemplateId, NATIONAL_TEMPLATE_IDS, nationalTeam, type NationalTemplateId } from './national-templates.ts'
 
 export const CLASSIC_CUP_MIN_SEASON = 5
@@ -20,6 +21,17 @@ const RECOVERY = [0, 60, 60, 70, 65, 65, 70]
 const REST_DAYS = [0, 4, 4, 4, 3, 4, 5]
 export type ClassicFinish = 'champion' | 'runner-up' | 'semi-final' | 'quarter-final' | 'round-of-16' | 'group'
 export const CLASSIC_FINISH: Record<ClassicFinish, string> = { champion: '冠军', 'runner-up': '亚军', 'semi-final': '四强', 'quarter-final': '八强', 'round-of-16': '十六强', group: '小组赛完赛' }
+export type ClassicReward = { money: number; shopPoints: number; book?: LegendBook }
+/** 六档名次奖励：冠军发 1,200,000 金币 + 唯一彩色技能书《同袍之志》（重复夺冠折算商店积分），其余档位按名次平滑递减。 */
+export const CLASSIC_FINISH_REWARDS: Record<ClassicFinish, ClassicReward> = {
+  champion: { money: 1_200_000, shopPoints: 0, book: CLASSIC_CUP_REWARD_BOOK },
+  'runner-up': { money: 900_000, shopPoints: 240 },
+  'semi-final': { money: 650_000, shopPoints: 180 },
+  'quarter-final': { money: 500_000, shopPoints: 140 },
+  'round-of-16': { money: 380_000, shopPoints: 100 },
+  group: { money: 280_000, shopPoints: 80 },
+}
+export const CLASSIC_REWARD_TIERS: readonly ClassicFinish[] = ['champion', 'runner-up', 'semi-final', 'quarter-final', 'round-of-16', 'group']
 const ELIMINATED: Record<number, ClassicFinish> = { 4: 'round-of-16', 5: 'quarter-final', 6: 'semi-final', 7: 'runner-up' }
 
 export type ClassicEntry = {

@@ -2,8 +2,8 @@
 // - S3: 3D Penalty Shootout ("十二码之夜" · 9 stages + unified season environment)
 // - S4: 2D TCG Draft Swiss Cup ("星秀轮抽杯" · 8-player pod draft + 4-round Swiss)
 
-import { CLASSIC_CUP_MIN_SEASON } from './classic-cup.ts'
-import type { GameState, SkillBookId } from '../types.ts'
+import { CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH_REWARDS, CLASSIC_REWARD_TIERS, type ClassicFinish } from './classic-cup.ts'
+import type { GameState, LegendBook, SkillBookId } from '../types.ts'
 import { beijingDayIndex, nextBeijingMidnight } from '../calendar.ts'
 import { economyOf } from '../economy.ts'
 import { addLegendBook, ensureLegendBooks, hasLegendBook } from '../legend-books.ts'
@@ -307,6 +307,67 @@ export function startOrResetDraftEvent(
   return { ok: true }
 }
 
+/**
+ * 单账号每赛季只能领取一档最高名次奖励。比赛结算写下的 classicCupFinishes 是唯一凭据，
+ * 因此重复请求、跨设备重放和客户端伪造战绩都无法重复发放。
+ */
+export function claimClassicCupReward(
+  game: GameState,
+  seasonIndex: number | undefined = game.season?.index,
+  now = Date.now(),
+): {
+  ok: boolean
+  error?: string
+  seasonIndex?: number
+  finish?: ClassicFinish
+  moneyDelta?: number
+  pointsDelta?: number
+  bookGranted?: LegendBook
+  duplicateFallbackPoints?: number
+} {
+  if (!Number.isSafeInteger(seasonIndex) || seasonIndex! < CLASSIC_CUP_MIN_SEASON) return { ok: false, error: '经典国家队杯奖励赛季无效' }
+  if (!Number.isFinite(now) || now < 0) return { ok: false, error: '领奖时间无效' }
+  const record = game.classicCupFinishes?.[seasonIndex!]
+  if (!record) return { ok: false, error: '该赛季还没有已完赛的经典国家队杯战绩' }
+  if (record.rewardClaimedAt !== undefined) return { ok: false, error: '该赛季的经典国家队杯奖励已领取，不能重复领取' }
+  if (!CLASSIC_REWARD_TIERS.includes(record.finish)) return { ok: false, error: '经典国家队杯战绩无效' }
+  const reward = CLASSIC_FINISH_REWARDS[record.finish]
+  if (
+    !Number.isSafeInteger(reward.money) || reward.money <= 0
+    || !Number.isSafeInteger(reward.shopPoints) || reward.shopPoints < 0
+    || (reward.shopPoints === 0 && !reward.book)
+  ) {
+    return { ok: false, error: '经典国家队杯奖励配置无效' }
+  }
+  economyOf(game).balance += reward.money
+  let pointsDelta = reward.shopPoints
+  let bookGranted: LegendBook | undefined
+  let duplicateFallbackPoints: number | undefined
+  if (reward.book) {
+    ensureLegendBooks(game)
+    if (hasLegendBook(game, reward.book.id, reward.book.tier)) {
+      duplicateFallbackPoints = DUPLICATE_ALL_BOOKS_SHOP_POINTS
+      pointsDelta += duplicateFallbackPoints
+    } else if (addLegendBook(game, reward.book.id, reward.book.tier)) {
+      bookGranted = { ...reward.book }
+    }
+  }
+  if (pointsDelta > 0) {
+    ensureShop(game)
+    game.shop!.points += pointsDelta
+  }
+  record.rewardClaimedAt = now
+  return {
+    ok: true,
+    seasonIndex: seasonIndex!,
+    finish: record.finish,
+    moneyDelta: reward.money,
+    pointsDelta,
+    ...(bookGranted ? { bookGranted } : {}),
+    ...(duplicateFallbackPoints ? { duplicateFallbackPoints } : {}),
+  }
+}
+
 export function claimDraftRankReward(
   game: GameState,
   chosenBook?: SkillBookId,
@@ -444,6 +505,7 @@ export type SeasonEventActionBody =
   | { action: 'draft_sim_round' }
   | { action: 'draft_live_start' }
   | { action: 'draft_claim_reward'; bookId?: SkillBookId }
+  | { action: 'classic_claim_reward'; seasonIndex?: number }
 
 function seasonModeClosedError(seasonIndex: number): string {
   if (featuredEventForSeason(seasonIndex) === 'classic') return '本季活动为经典国家队杯'
@@ -456,7 +518,17 @@ export function applySeasonEventAction(
   game: GameState,
   raw: unknown,
   now = Date.now(),
-): { ok: boolean; error?: string; autoCoins?: number; moneyDelta?: number; pointsDelta?: number } {
+): {
+  ok: boolean
+  error?: string
+  autoCoins?: number
+  moneyDelta?: number
+  pointsDelta?: number
+  seasonIndex?: number
+  finish?: ClassicFinish
+  bookGranted?: LegendBook
+  duplicateFallbackPoints?: number
+} {
   if (!raw || typeof raw !== 'object') return { ok: false, error: '无效的活动请求' }
   if (!isSeasonEventsOpen(game)) return { ok: false, error: `赛季活动将于第 ${SEASON_EVENTS_MIN_SEASON} 赛季（S3）开放` }
   const body = raw as SeasonEventActionBody
@@ -524,6 +596,10 @@ export function applySeasonEventAction(
     case 'draft_claim_reward': {
       if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
       return claimDraftRankReward(game, body.bookId)
+    }
+    case 'classic_claim_reward': {
+      // 补领历史赛季奖励时不受“当前赛季活动模式”影响：S6+ 仍可领取 S5 的未领奖励。
+      return claimClassicCupReward(game, body.seasonIndex, now)
     }
     default:
       return { ok: false, error: '不支持的活动操作' }

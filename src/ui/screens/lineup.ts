@@ -82,6 +82,9 @@ import { chemistryKey } from '../../game/chemistry.ts'
 import { selectChemistryLinks } from '../chemistry-links.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { serverNow } from '../../online.ts'
+import { renderStyleImprintPicker, styleImprintTableTag } from '../style-imprint-view.ts'
+import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
+import { isYouthTrainee } from '../../game/youth.ts'
 
 const BENCH_SLOTS = BENCH_SIZE
 const benchSlotId = (index: number) => `bench-${index}`
@@ -467,7 +470,7 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
   const gk = player.positions.GK > 0
   return `<tr class="${isPicked ? 'me' : ''} ${assignable ? 'clickable' : ''}" data-key="${esc(player.id)}" data-drop="${dropTarget}" ${assignable ? `tabindex="0" data-action="lineup-assign" data-player="${esc(player.id)}"` : ''}>
     <td class="t-place ${placement.slot || placement.benchIndex !== undefined ? '' : 'reserve'}">${pick(place, `<select data-move-player="${esc(player.id)}" aria-label="${esc(player.name)}的位置">${moveOptions(player, draft, formation)}</select>`)}</td>
-    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}${playerFlags(player)}</td>
+    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}${playerFlags(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
     <td class="num t-prof" title="${esc(info.label)}熟练度 ${Math.round(info.proficiency)} / 100，属性折损 ${pct(1 - positionMultiplier(info.proficiency))}">${proficiencyBar(info.proficiency)}</td>
     <td class="num t-cond" title="体能 ${Math.round(player.condition ?? 100)} / 100，比赛开始时映射为初始体力">${fitnessHeart(player.condition ?? 100)}</td>
     <td class="num strong">${fitHeat(info.fit)}</td>
@@ -1292,6 +1295,15 @@ function slotPreferencePanel(draft: Lineup, formation: FormationDef, selectedId:
   </section>`
 }
 
+function styleImprintQuickPanel(draft: Lineup, formation: FormationDef, selectedId: string | null, locked: boolean): string {
+  if (!selectedId || game.season.index < STYLE_IMPRINT_SEASON) return ''
+  const bench = benchIndexOf(selectedId)
+  const starter = draft.starters.find((item) => item.slotId === selectedId)
+  const player = bench >= 0 ? playerOf(draft.bench[bench]) : playerOf(starter?.playerId)
+  if (!player || isYouthTrainee(player)) return ''
+  return `<section class="pref-panel style-imprint-quick">${renderStyleImprintPicker(player, locked)}</section>`
+}
+
 function chemistryLines(draft: Lineup, formation: FormationDef): string {
   const players = draft.starters.flatMap(starter => {
     const slot = formation.slots.find(s => s.id === starter.slotId)
@@ -1354,6 +1366,7 @@ export function renderLineup(): string {
               <div class="board heat-${ui.lineupHeatMode}">${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
               ${boundarySwitchBar(draft, formation, selectedId, onlineLock)}
               ${slotPreferencePanel(draft, formation, selectedId, onlineLock)}
+              ${styleImprintQuickPanel(draft, formation, selectedId, onlineLock || !!game.activeMatch)}
               <div class="pos-bar">
                 <div class="seg seg-compact" role="group" aria-label="球场热区视图">
                   <button type="button" class="${ui.lineupHeatMode === 'auto' ? 'active' : ''}" data-heat-mode="auto" title="选中或拖动球员时显示该球员的 13 分区位置热区">个人热区</button>

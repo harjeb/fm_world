@@ -45,6 +45,7 @@ export type MatchPlayerState = {
   personId?: string
   injuryProneness?: number
   name: string
+  country?: string
   age?: number
   number: number
   side: MatchSide

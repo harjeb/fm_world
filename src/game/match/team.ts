@@ -60,6 +60,7 @@ export function toMatchPlayer(player: Player, side: MatchSide, role: MatchPlayer
     sourceId: player.id,
     personId: personKey(player),
     name: player.name,
+    ...(player.country ? { country: player.country } : {}),
     ...(typeof player.age === 'number' && Number.isFinite(player.age) ? { age: player.age } : {}),
     number: player.number,
     side,

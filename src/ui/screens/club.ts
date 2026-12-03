@@ -42,6 +42,7 @@ import { esc, playerCA } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
 import { game, ui, type ClubTab } from '../state.ts'
+import { styleImprintTableTag } from '../style-imprint-view.ts'
 
 const FACILITY_INFO: Record<FacilityId, { label: string; icon: IconName; badge: string; image: string; effect: string }> = {
   stadium: { label: '球场', icon: 'stadium', badge: '核心主场 · 全属性', image: 'assets/facilities/facility-stadium.webp', effect: `所有属性成长 +${STADIUM_BONUS_PER_LEVEL} / 等级` },
@@ -194,7 +195,7 @@ function stagePips(stage: number): string {
 }
 
 function nameCell(player: Player): string {
-  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${player.youthOrigin ? '<span class="youth-badge">青训</span>' : ''}<small>${esc(player.enName)}</small></td>`
+  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${player.youthOrigin ? '<span class="youth-badge">青训</span>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
 }
 
 function boardConfidenceLabel(confidence: number): { text: string; tone: string } {
@@ -617,11 +618,11 @@ function contractsTab(): string {
 
 function shirtNumbersTab(): string {
   const rows = game.roster.map((player) => `<tr>
-    <td>${playerPositionBadge(player)}</td><td class="strong">${esc(player.name)}</td>
+    <td>${playerPositionBadge(player)}</td><td class="strong">${esc(player.name)}</td><td>${styleImprintTableTag(player)}</td>
     <td class="num"><input class="compact shirt-number-input" type="text" inputmode="numeric" size="3" data-shirt-number="${esc(player.id)}" aria-label="${esc(player.name)}的球衣号码" value="${esc(ui.shirtNumberDraft[player.id] ?? String(player.number))}"></td>
   </tr>`).join('')
   return panel('球衣号码', `<p class="hint pad">一线队球衣号码为 0–99，同队不能重复。交换号码时，可以改好两人的号码再一起保存。</p>
-    <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">号码</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th>风格烙印</th><th class="num">号码</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="pad"><button class="btn primary" data-action="save-shirt-numbers">保存球衣号码</button> <button class="btn ghost" data-action="reset-shirt-numbers">撤销未保存修改</button></div>`, { flush: true })
 }
 

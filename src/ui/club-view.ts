@@ -19,7 +19,7 @@ import { unlockedAIAchievementTitles } from '../game/achievements.ts'
 import { legendCoachClubId } from '../game/legend-coaches.ts'
 import { legendCoachPanel } from './legend-coach.ts'
 import { applyAbstractStyleImprint } from '../game/style-imprint-abstract.ts'
-import { styleImprintSummary } from './style-imprint-view.ts'
+import { styleImprintSummary, styleImprintTableTag } from './style-imprint-view.ts'
 
 let ownerlessMemo: { key: string; teams: Record<string, AITeam> } | null = null
 
@@ -168,6 +168,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
     <td>${playerPositionBadge(player)}</td>
     <td><button class="name-btn" data-club-player="${esc(player.id)}" data-club="${esc(club.id)}">${esc(player.name)}</button>${youthBadge(player)}</td>
     <td class="num">${player.age ?? 24}</td><td class="num strong">${caHeat(player.ca)}</td>
+    <td>${styleImprintTableTag(player)}</td>
     <td>${equippedCardCell(player)}</td>
     <td>${traitLabel(player.traitId)}</td></tr>`).join('')
   const own = club.id === PLAYER_TEAM_ID || (onlineState.status === 'online' && publicWorld?.ownClubId === club.id)
@@ -178,7 +179,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `<p class="hint">${subtitle}</p>
     ${club.facilities ? `<p class="hint">设施：${facilityTags(club.facilities)}</p>` : ''}
     ${club.aiAchievements?.length ? `<details class="hint"><summary>已解锁 ${club.aiAchievements.length} 项成就</summary><p>${club.aiAchievements.map((title) => tag(esc(title), 'gold')).join(' ')}</p></details>` : ''}
-    <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">年龄</th><th class="num">CA</th><th>装备卡</th><th>特性</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
+    <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">年龄</th><th class="num">CA</th><th>风格烙印</th><th>装备卡</th><th>特性</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
     ${selected ? `<div id="club-player-detail">${publicPlayerPanel(selected)}${!own && !isLegendCupTeamId(club.id) && !game.roster.some(p => p.id === selected.id) ? renderScoutControls(selected.id, 'club', club.id) : ''}</div>` : selectedId ? '<p class="hint pad">该球员已不在当前球队名单中，可能已转会或离队。</p>' : ''}`
 }
 

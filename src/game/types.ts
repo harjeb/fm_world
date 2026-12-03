@@ -155,6 +155,7 @@ export type SkillId =
   | 'lg_peak_wing'
   | 'lg_peak_keeper'
   | 'lg_legend_star'
+  | 'lg_national_bond'
   | ShopSkillId
   | TsubasaSkillId
 
@@ -312,7 +313,7 @@ export type ShopAuxSkillId =
   | ShopDebuffAuxSkillId
 
 export type PeakSkillId = 'lg_peak_striker' | 'lg_peak_engine' | 'lg_peak_wall' | 'lg_peak_wing' | 'lg_peak_keeper'
-export type SpecialBookSkillId = 'lg_legend_star'
+export type SpecialBookSkillId = 'lg_legend_star' | 'lg_national_bond'
 export type LegendSkillId = Exclude<Extract<SkillId, `lg_${string}`>, PeakSkillId | SpecialBookSkillId>
 
 export type SkillTier = 'silver' | 'gold' | 'rainbow'

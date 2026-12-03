@@ -36,7 +36,7 @@ import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
 import { completedWorldRound, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
-import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
+import { isUniqueCupBook } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, PairChemistry, Player, ScheduledMatchShout, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
@@ -47,7 +47,7 @@ import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { awardStyleImprintXp, selectStyleImprint } from '../src/game/style-imprint.ts'
-import { activeClassicFixtures, applyClassicCupAction, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, classicEntryOf, classicTableOf, createClassicCup, projectClassicCup } from '../src/game/events/classic-cup.ts'
+import { activeClassicFixtures, applyClassicCupAction, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH_REWARDS, classicEntryOf, classicTableOf, createClassicCup, projectClassicCup, type ClassicFinish } from '../src/game/events/classic-cup.ts'
 import { classicJobId, refreshClassicCup } from './classic-cup-scheduler.ts'
 import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
@@ -3105,6 +3105,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return changed
   }
 
+  const CLASSIC_FINISH_RANK: Record<ClassicFinish, number> = {
+    group: 1, 'round-of-16': 2, 'quarter-final': 3, 'semi-final': 4, 'runner-up': 5, champion: 6,
+  }
+  /**
+   * 经典国家队杯战绩、奖励领取时间与商店积分都是服务器权威字段。
+   * 普通存档只能带来旧版本（更差名次或缺少记录），不能新增赛季、拔高名次或自行标记已领取。
+   */
+  function classicFinishesSaveError(
+    server: GameState['classicCupFinishes'],
+    incoming: GameState['classicCupFinishes'],
+  ): string | undefined {
+    if (incoming === undefined) return undefined
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return '经典国家队杯战绩无效'
+    for (const [key, record] of Object.entries(incoming)) {
+      const seasonIndex = Number(key)
+      if (!Number.isSafeInteger(seasonIndex) || seasonIndex < CLASSIC_CUP_MIN_SEASON) return '经典国家队杯战绩赛季无效'
+      const known = server?.[seasonIndex]
+      if (!known) return '经典国家队杯战绩由服务器结算，不能自行写入'
+      if (!record || !Object.hasOwn(CLASSIC_FINISH_REWARDS, record.finish)) return '经典国家队杯战绩无效'
+      if (CLASSIC_FINISH_RANK[record.finish] > CLASSIC_FINISH_RANK[known.finish]) return '经典国家队杯名次由服务器结算，不能自行提升'
+      if (known.rewardClaimedAt === undefined && record.rewardClaimedAt !== undefined) return '经典国家队杯领奖状态由服务器结算，不能自行标记'
+    }
+    return undefined
+  }
+
   /**
    * 联机 10 分钟正式赛（联赛/赛季杯）直播临场喊话（方向 2）：
    * 校验时间窗、85 分钟截止、冷却与目标球员后，把带逻辑时钟戳的喊话写入 MatchJob 并触发后台 worker
@@ -5192,7 +5217,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const baseRevision = typeof body.baseRevision === 'number' ? body.baseRevision : NaN
       const exact = baseRevision === account.revision
       // 后台推进体能、赛果等也会涨 revision；活动操作仍按最新进度和限次校验。
-      const stageAction = body.action === 'start_stage' || body.action === 'clear_stage' || (typeof body.action === 'string' && body.action.startsWith('draft_'))
+      const stageAction = body.action === 'start_stage' || body.action === 'clear_stage' || body.action === 'classic_claim_reward' || (typeof body.action === 'string' && body.action.startsWith('draft_'))
       const onlyServerAdvanced = stageAction && baseRevision >= (account.lastUserRevision ?? account.revision) && baseRevision < account.revision
       if (!Number.isSafeInteger(body.baseRevision) || (!exact && !onlyServerAdvanced)) {
         await sendJson(409, { error: '活动状态已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
@@ -5526,7 +5551,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.board = structuredClone(account.game.board)
       delete body.game.classicCup
       delete body.game.classicCupReplays
-      body.game.classicCupFinishes = account.game.classicCupFinishes
+      const classicFinishesError = classicFinishesSaveError(account.game.classicCupFinishes, body.game.classicCupFinishes)
+      if (classicFinishesError) { await sendJson(400, { error: classicFinishesError, revision: account.revision, game: publicGame(account) }, true); return }
+      body.game.classicCupFinishes = structuredClone(account.game.classicCupFinishes)
       // Preserve authoritative seasonEvents, while allowing a server-started live 2D draft match to settle its fixture score
       if (
         account.game.activeMatch?.context.cupId === 'season-event-draft' &&
@@ -5748,11 +5775,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       incomingGame.appearances = account.game.appearances
       incomingGame.suspensions = account.game.suspensions
       incomingGame.yellowCounts = account.game.yellowCounts
-      // 技能书永不消耗：服务器联赛掉落的书不能被尚未刷新的旧页面保存覆盖掉；传奇杯首冠专属彩书《传奇之星》只能由服务器权威发放，防客户端伪造。
-      const hadLegendStar = (account.game.legendBooks ?? []).some((book) => book.id === LEGEND_STAR_BOOK_ID)
+      // 技能书永不消耗：服务器联赛掉落的书不能被尚未刷新的旧页面保存覆盖掉；赛事冠军唯一彩书（如《传奇之星》《同袍之志》）只能由服务器权威发放，防客户端伪造。
+      const ownedUniqueBooks = new Set((account.game.legendBooks ?? []).filter((book) => isUniqueCupBook(book.id)).map((book) => book.id))
       if (incomingGame.legendBooks?.length) {
-        // 减益书同样只接受商店兑换或联赛掉落的服务器记录，不能从普通保存领取或升档。
-        incomingGame.legendBooks = incomingGame.legendBooks.filter(book => !isShopDebuffSkill(book.id) && (hadLegendStar || book.id !== LEGEND_STAR_BOOK_ID))
+        // 减益书与赛事唯一彩书只接受服务器记录，不能从普通保存领取或升档。
+        incomingGame.legendBooks = incomingGame.legendBooks.filter(book => !isShopDebuffSkill(book.id) && (!isUniqueCupBook(book.id) || ownedUniqueBooks.has(book.id)))
       }
       // 同技能只保留最高稀有度；旧页面也不能让书降档。
       incomingGame.legendBooks = [...(incomingGame.legendBooks ?? []), ...(account.game.legendBooks ?? [])]
