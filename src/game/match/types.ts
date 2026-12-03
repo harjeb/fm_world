@@ -109,6 +109,8 @@ export type MatchTeamState = {
   backupTactics?: import('../pes/tactical-plan.ts').BackupTactic[]
   /** FM 式自定义条件比赛计划规则（仅在启用时写入，随回放 initialState 完整序列化）。 */
   matchPlanRules?: import('../pes/tactical-plan.ts').MatchPlanRule[]
+  /** 定位球战术（角球/任意球/点球）：只改主罚人与球路选择，不加成成功率。 */
+  setPiecePlan?: import('../pes/set-piece-plan.ts').SetPiecePlan
   /** 赛前主战术基线（供规则解除时完整恢复阵型、自由摆位、职责与偏好球员）。 */
   baseFormationId?: FormationId
   baseCustomPositions?: Record<string, { x: number; y: number }>
@@ -378,6 +380,8 @@ export type MatchTeamInput = {
   /** FM 式备选战术槽与自定义条件比赛计划规则（仅启用时传入）。 */
   backupTactics?: import('../pes/tactical-plan.ts').BackupTactic[]
   matchPlanRules?: import('../pes/tactical-plan.ts').MatchPlanRule[]
+  /** 定位球战术（角球/任意球/点球）：只改主罚人与球路选择，不加成成功率。 */
+  setPiecePlan?: import('../pes/set-piece-plan.ts').SetPiecePlan
   /** 赛前主战术自定义摆位与战术室阶段（供赛中变阵回切与熟练度实时重算）。 */
   baseCustomPositions?: Record<string, { x: number; y: number }>
   tacticsStage?: number

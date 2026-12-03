@@ -115,6 +115,7 @@ import {
 import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
+import { sanitizeSetPiecePlan } from '../src/game/pes/set-piece-plan.ts'
 import { validateBackupTactics, validateMatchPlanRules } from '../src/game/pes/tactical-plan.ts'
 import { simulateAITrainingSession } from '../src/game/ai-training.ts'
 import { settleSquadEnergy } from '../src/game/energy.ts'
@@ -5654,6 +5655,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const errors = validateMatchPlanRules(body.game.lineup.matchPlanRules, body.game.lineup.backupTactics)
         if (errors.length) return json(res, 400, { error: `自定义比赛计划无效：${errors.join('；')}` })
       }
+      if (body.game.lineup.setPiecePlan !== undefined) {
+        const plan = sanitizeSetPiecePlan(body.game.lineup.setPiecePlan, new Set(body.game.roster.map((player) => player.id)))
+        if (plan) body.game.lineup.setPiecePlan = plan
+        else delete body.game.lineup.setPiecePlan
+      }
       for (const preset of body.game.lineup.presets ?? []) {
         if (preset?.lineup?.tacticalStyle !== undefined && !isStyleId(preset.lineup.tacticalStyle)) {
           return json(res, 400, { error: `预设“${preset.name}”战术风格无效` })
@@ -5672,6 +5678,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (preset?.lineup?.matchPlanRules !== undefined) {
           const errors = validateMatchPlanRules(preset.lineup.matchPlanRules, preset.lineup.backupTactics)
           if (errors.length) return json(res, 400, { error: `预设“${preset.name}”自定义比赛计划无效：${errors.join('；')}` })
+        }
+        if (preset?.lineup?.setPiecePlan !== undefined) {
+          const plan = sanitizeSetPiecePlan(preset.lineup.setPiecePlan, new Set(body.game.roster.map((player) => player.id)))
+          if (plan) preset.lineup.setPiecePlan = plan
+          else delete preset.lineup.setPiecePlan
         }
       }
       if (account.game.activeMatch?.context.isLeague) {

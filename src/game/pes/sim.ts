@@ -21,6 +21,7 @@
 import * as imprint from '../match/imprint-play.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
+import { deliverySpotByTarget, type DeliveryTarget } from './set-piece-plan.ts'
 import { MatchMetrics } from './metrics.ts'
 import {
   DEFAULT_PARAMS,
@@ -118,6 +119,8 @@ export interface PesTeamInit {
   /** 第 0 个必须是门将 */
   players: PesPlayerInit[]
   tactics?: Partial<PesTactics>
+  /** 定位球战术；缺省 = 旧自动逻辑（旧快照/旧调用方不需要改）。 */
+  setPiecePlan?: import('./set-piece-plan.ts').SetPiecePlan
 }
 
 /** 随机数发生器：状态要能取出来写进存档。PCG32 满足它。 */
@@ -261,6 +264,7 @@ export class PesMatch {
       presser: -1,
       cover: -1,
       marks: init.players.map(() => -1),
+      ...(init.setPiecePlan ? { setPiecePlan: structuredClone(init.setPiecePlan) } : {}),
     }
     init.players.forEach((row, slot) => {
       const hx = (row.nx - 0.5) * P.L * dir
@@ -892,7 +896,43 @@ export class PesMatch {
     const t = this.teams[taker.ti]
     const b = this.ball
     const g = this.oppGoalOf(t)
-    const spot = { x: g.x - t.dir * this.penaltySpotDepth(), y: (this.rng.float() < 0.5 ? -1 : 1) * (0.8 + this.rng.float() * 2.2) }
+    const delivery = t.setPiecePlan?.corners?.delivery ?? 'auto'
+    // 短角配合：不传入禁区，一脚短交给最近的接应队友重新组织（放弃一次传中机会）。
+    if (delivery === 'short') {
+      const mates = t.players.filter((q) => q !== taker && q.slot !== 0 && q.stun <= 0)
+      const mate = mates.sort((a, c) => dist(a.pos, b) - dist(c.pos, b))[0]
+      if (mate) {
+        b.frozen = false
+        b.lastTouch = taker.pid
+        this.execPass(taker, mate, 0.05)
+        this.phase = 'play'
+        this.restart = null
+        return
+      }
+    }
+    // 'auto' / 'penalty_spot' 保持原来的随机小幅偏移（与改动前逐位一致）。
+    // 旧代码只在首个随机数 >= 0.5 时抽第二个；部署分支保持同样的抽取时机与次数，
+    // 让「换套路」不打乱随机数节奏，A/B 对照只差战术本身。
+    const P = this.spec
+    const target2: DeliveryTarget | 'auto' = delivery === 'short' ? 'auto' : delivery
+    const roll = this.rng.float()
+    const roll2 = roll < 0.5 ? null : this.rng.float()
+    const autoSpot = target2 === 'auto' || target2 === 'penalty_spot'
+    const spot = autoSpot
+      ? { x: g.x - t.dir * this.penaltySpotDepth(), y: (roll < 0.5 ? -1 : 1) * (0.8 + (roll2 ?? 0) * 2.2) }
+      : (() => {
+          const base = deliverySpotByTarget(target2, {
+            goalX: g.x,
+            dir: t.dir,
+            goalY: g.y,
+            ballY: b.y,
+            defaultDepth: this.penaltySpotDepth(),
+            unitY: P.W / 64,
+            width: P.W,
+            margin: 1.5,
+          })
+          return { x: base.x + (roll - 0.5) * 0.8, y: base.y + ((roll2 ?? 0.5) - 0.5) * 1.6 }
+        })()
     const heads = t.players.filter((q) => q !== taker && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
     const runners = heads.filter((q) => dist(q.pos, spot) < 26).slice(0, 3)
     const target = runners[0] ?? heads[0]
@@ -938,6 +978,41 @@ export class PesMatch {
     t.stats.passes++
   }
 
+  /**
+   * 教练部署的定位球主罚人。指定人不在场上（卖人/受伤/罚下/被换下）一律返回 undefined，
+   * 由调用方回退到原有的自动排序逻辑；人阵解耦，永不报错。
+   */
+  private plannedSetPieceTaker(
+    type: 'corner' | 'fk',
+    pos: Vec2,
+    team: PesTeam,
+    cands: readonly PesPlayer[],
+  ): PesPlayer | undefined {
+    const plan = team.setPiecePlan
+    if (!plan) return undefined
+    if (type === 'corner') {
+      const id = plan.corners?.takerId
+      return id ? cands.find((q) => q.ref === id) : undefined
+    }
+    const fk = plan.freeKicks
+    if (!fk) return undefined
+    const toGoalUnits = dist(pos, this.oppGoalOf(team)) * (100 / this.spec.L)
+    // 超出传中射程的远任意球不参与部署（与自动逻辑一致：一脚出球）。
+    if (toGoalUnits >= FREE_KICK_DELIVERY_RANGE) return undefined
+    const lateralUnits = Math.abs(pos.y) * (64 / this.spec.W)
+    const canShoot = (q: PesPlayer) => {
+      const extra = this.contact?.freeKickExtraRange?.(this, q) ?? 0
+      return toGoalUnits < FREE_KICK_SHOT_RANGE_V2 + extra && lateralUnits < FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5
+    }
+    const direct = fk.directTakerId ? cands.find((q) => q.ref === fk.directTakerId) : undefined
+    const delivery = fk.deliveryTakerId ? cands.find((q) => q.ref === fk.deliveryTakerId) : undefined
+    if (fk.preference === 'cross' || fk.preference === 'pass') return delivery ?? direct
+    // 偏打门 / 自动：只有指定人真的在射程内才交给他，否则回退自动或改用传中主罚人（不扩射程）。
+    if (direct && canShoot(direct)) return direct
+    if (fk.preference === 'shoot') return delivery ?? direct
+    return delivery
+  }
+
   private setRestart(type: RestartType, pos: Vec2, team: PesTeam): void {
     this.phase = 'restart'
     const b = this.ball
@@ -955,18 +1030,23 @@ export class PesMatch {
 
     const cands = team.players.filter((p) => p.role !== 'GK')
     let taker: PesPlayer | undefined
+    const plan = team.setPiecePlan
     if (type === 'corner' || type === 'fk') {
-      if (this.v2 && this.contact?.setPiecePreference) {
-        const g = this.oppGoalOf(team)
-        const toGoalUnits = dist(pos, g) * (100 / this.spec.L)
-        const lateralUnits = Math.abs(pos.y) * (64 / this.spec.W)
+      const g = this.oppGoalOf(team)
+      const toGoalUnits = dist(pos, g) * (100 / this.spec.L)
+      const lateralUnits = Math.abs(pos.y) * (64 / this.spec.W)
+      const canShootDirectly = (q: PesPlayer) => {
+        const extra = this.contact?.freeKickExtraRange?.(this, q) ?? 0
+        return toGoalUnits < FREE_KICK_SHOT_RANGE_V2 + extra && lateralUnits < FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5
+      }
+      // 教练部署的主罚人优先；不在场上 / 已换下 / 是门将时自动回退（人阵解耦，永不报错）。
+      const planned = this.plannedSetPieceTaker(type, pos, team, cands)
+      if (planned) {
+        taker = planned
+      } else if (this.v2 && this.contact?.setPiecePreference) {
         if (type === 'corner') {
           cands.sort((a, c) => (this.contact!.setPiecePreference!(this, c, 'corner') - this.contact!.setPiecePreference!(this, a, 'corner')) || (dist(a.pos, pos) - dist(c.pos, pos)))
         } else if (toGoalUnits < FREE_KICK_DELIVERY_RANGE) {
-          const canShootDirectly = (q: PesPlayer) => {
-            const extra = this.contact?.freeKickExtraRange?.(this, q) ?? 0
-            return toGoalUnits < FREE_KICK_SHOT_RANGE_V2 + extra && lateralUnits < FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5
-          }
           const mode: 'fk_shot' | 'fk_cross' = cands.some(canShootDirectly) ? 'fk_shot' : 'fk_cross'
           cands.sort((a, c) => (this.contact!.setPiecePreference!(this, c, mode) - this.contact!.setPiecePreference!(this, a, mode)) || (dist(a.pos, pos) - dist(c.pos, pos)))
         } else {
@@ -976,14 +1056,18 @@ export class PesMatch {
         const passW = this.v2 ? 4 : 8
         cands.sort((a, c) => (dist(a.pos, pos) - a.ab.passing * passW) - (dist(c.pos, pos) - c.ab.passing * passW))
       }
-      taker = cands[0]
+      taker = taker ?? cands[0]
     } else if (type === 'penalty') {
-      if (this.v2) {
+      const planned = plan?.penalties?.takerId ? cands.find((q) => q.ref === plan.penalties!.takerId) : undefined
+      if (planned) {
+        taker = planned
+      } else if (this.v2) {
         cands.sort((a, c) => (0.55 * c.ab.shooting + 0.45 * (c.ab.composure ?? 0.65)) - (0.55 * a.ab.shooting + 0.45 * (a.ab.composure ?? 0.65)))
+        taker = cands[0]
       } else {
         cands.sort((a, c) => c.ab.shooting - a.ab.shooting)
+        taker = cands[0]
       }
-      taker = cands[0]
     } else if (type === 'goalkick') {
       taker = this.keeperOf(team) ?? undefined
       if (!taker) {
@@ -1458,18 +1542,34 @@ export class PesMatch {
   private freeKickPlay(p: PesPlayer): boolean {
     const P = this.spec
     const t = this.teams[p.ti]
+    const fk = t.setPiecePlan?.freeKicks
     const toGoalUnits = dist(p.pos, this.oppGoalOf(t)) * (100 / P.L)
     const lateralUnits = Math.abs(p.pos.y) * (64 / P.W)
     const extra = this.v2 ? (this.contact?.freeKickExtraRange?.(this, p) ?? 0) : 0
     const shotRange = this.v2 ? FREE_KICK_SHOT_RANGE_V2 + extra : FREE_KICK_SHOT_RANGE
     const lateralLimit = this.v2 ? FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5 : 22
-    if (toGoalUnits < shotRange && lateralUnits < lateralLimit) {
+    // 教练部署只改“打门/传中/快发”的优先级，不扩射程、不改结算概率。
+    const preference = fk?.preference ?? 'auto'
+    if (preference !== 'cross' && preference !== 'pass' && toGoalUnits < shotRange && lateralUnits < lateralLimit) {
       this.execShot(p, 0, { header: false, penalty: false, freeKick: true })
       return true
     }
-    if (toGoalUnits < FREE_KICK_DELIVERY_RANGE) {
+    if (preference !== 'pass' && toGoalUnits < FREE_KICK_DELIVERY_RANGE) {
       const g = this.oppGoalOf(t)
-      const spot = { x: g.x - t.dir * this.penaltySpotDepth(), y: -Math.sign(p.pos.y || 1) * 1.8 }
+      const target = fk?.crossTarget && fk.crossTarget !== 'auto' ? fk.crossTarget : 'auto'
+      // 'auto' 保留原来略带一侧的落点（逐位兼容旧行为）；显式落点是教练的选择。
+      const spot = target === 'auto'
+        ? { x: g.x - t.dir * this.penaltySpotDepth(), y: -Math.sign(p.pos.y || 1) * 1.8 }
+        : deliverySpotByTarget(target === 'penalty_spot' ? 'penalty_spot' : target, {
+            goalX: g.x,
+            dir: t.dir,
+            goalY: g.y,
+            ballY: p.pos.y,
+            defaultDepth: this.penaltySpotDepth(),
+            unitY: P.W / 64,
+            width: P.W,
+            margin: 1.5,
+          })
       const mates = t.players.filter((q) => q !== p && q.slot !== 0)
       if (!mates.length) return false
       let mate = mates[0]

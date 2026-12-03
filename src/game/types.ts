@@ -714,6 +714,8 @@ export type Lineup = {
   backupTactics?: import('./pes/tactical-plan.ts').BackupTactic[]
   /** FM 式自定义条件比赛计划规则（最多 8 条，按优先级从上到下触发；启用时优先于 matchPlan）。 */
   matchPlanRules?: import('./pes/tactical-plan.ts').MatchPlanRule[]
+  /** 定位球战术（角球/任意球/点球主罚人与套路；人阵解耦，卖人/停赛自动回退自动选择）。 */
+  setPiecePlan?: import('./pes/set-piece-plan.ts').SetPiecePlan
   /** 玩家自己摆的位置（0–1 归一化坐标），key 是 starter.slotId。没摆过的位置用阵型默认值。 */
   customPositions?: Record<string, { x: number; y: number }>
   /** 玩家在区域边界过渡带手动指定的位置覆盖（slotId -> PitchPosition）。 */

@@ -222,6 +222,8 @@ export interface PesTeam {
   side: Side
   dir: 1 | -1
   tactics: PesTactics
+  /** 定位球战术（角球/任意球/点球）：只改主罚人与球路选择，缺省 = 旧自动逻辑。 */
+  setPiecePlan?: import('./set-piece-plan.ts').SetPiecePlan
   score: number
   stats: PesTeamStats
   /** 场上的球员（红牌罚下、被换下的会移到 offPlayers） */

@@ -40,6 +40,7 @@ import {
 } from './tactical-plan.ts'
 import { DEFAULT_PARAMS, applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from './tactics.ts'
 import type { TacticalInstructionsV2, TacticsParams } from './tactics.ts'
+import { orderShootoutWithPlan } from './set-piece-plan.ts'
 import { PesMatch, type PesTeamInit } from './sim.ts'
 import { GAME_RULES, makeGamePitch, type PesEvent, type PesMatchSnapshot, type PesRules, type PesTactics, type PitchSpec } from './spec.ts'
 
@@ -182,6 +183,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
   const rows = formationRows(input.formationId, custom, Object.keys(slotPositions).length ? slotPositions : undefined)
   return {
     tactics: tacticsOf(team.tactics, team.instructions),
+    ...(team.setPiecePlan ? { setPiecePlan: structuredClone(team.setPiecePlan) } : {}),
     players: rows.map((row) => {
       const player = team.players.find((item) => item.slotId === row.slotId)
       if (!player) throw new Error(`阵容缺少位置 ${row.slotId}`)
@@ -368,7 +370,8 @@ export class PesGame {
     const team = g.teams[s.current === 'home' ? 0 : 1]
     const opponent = g.teams[s.current === 'home' ? 1 : 0]
     const kernel = this.settlement.settlementKernel
-    const takers = kernel.shootoutOrder(team)
+    // 点球大战顺位：教练手工指定的顺序优先，其余按自动顺序补全（不在场的球员自动跳过）。
+    const takers = orderShootoutWithPlan(kernel.shootoutOrder(team), team.setPiecePlan?.penalties?.shootoutOrder)
     const ownKeeper = kernel.teamGoalkeeper(team)
     if (ownKeeper) takers.push(ownKeeper)
     const taker = takers[(s.current === 'home' ? s.attemptsHome : s.attemptsAway) % takers.length]
@@ -468,7 +471,7 @@ export class PesGame {
       const team = g.teams[side === 'home' ? 0 : 1]
       const opp = g.teams[side === 'home' ? 1 : 0]
       const gk = kernel.teamGoalkeeper(opp)
-      const takers = kernel.shootoutOrder(team)
+      const takers = orderShootoutWithPlan(kernel.shootoutOrder(team), team.setPiecePlan?.penalties?.shootoutOrder)
       const index = side === 'home' ? state.attemptsHome : state.attemptsAway
       const taker = takers[index % takers.length]
       if (!taker) {

@@ -333,9 +333,9 @@ function rotateTiredStarters(
 function preservedExtras(
   previous: LineupLike | undefined,
   formationId: FormationId,
-): Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> {
+): Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout' | 'setPiecePlan'> {
   if (!previous) return {}
-  const extras: Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> = {}
+  const extras: Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout' | 'setPiecePlan'> = {}
   if (previous.customPositions && previous.formationId === formationId) {
     const spots = Object.fromEntries(Object.entries(previous.customPositions).map(([slotId, spot]) => [slotId, { ...spot }]))
     if (Object.keys(spots).length) extras.customPositions = spots
@@ -353,13 +353,14 @@ function preservedExtras(
   if (previous.matchPlan) extras.matchPlan = previous.matchPlan
   if (previous.backupTactics?.length) extras.backupTactics = structuredClone(previous.backupTactics)
   if (previous.matchPlanRules?.length) extras.matchPlanRules = structuredClone(previous.matchPlanRules)
+  if (previous.setPiecePlan) extras.setPiecePlan = structuredClone(previous.setPiecePlan)
   if (previous.autoShout) extras.autoShout = true
   if (previous.presets?.length) extras.presets = structuredClone(previous.presets)
   return extras
 }
 
 /** preservedExtras 只需要这几项，所以完整阵容和“记下的快照”都能传进来。 */
-type LineupLike = Pick<Lineup, 'formationId' | 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'>
+type LineupLike = Pick<Lineup, 'formationId' | 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> & { setPiecePlan?: Lineup['setPiecePlan'] }
 
 /**
  * 最近一次被校验过的阵容里的“额外东西”（自定义摆位、预设、战术风格与指令、比赛计划）。
@@ -728,6 +729,8 @@ export function applyTacticStructureToRoster(
     slotPreferences?: Partial<Record<string, SlotActionPreferences>>
     slotRoles?: Record<string, RoleId>
     preferredPlayers?: Record<string, string>
+    /** 可选：连同定位球战术一起套用（预设里有就带过来，没给就保留当前设置）。 */
+    setPiecePlan?: Lineup['setPiecePlan']
   },
 ): Lineup {
   const formation = FORMATIONS[source.formationId]
@@ -818,6 +821,7 @@ export function applyTacticStructureToRoster(
     ...(currentLineup.matchPlan ? { matchPlan: currentLineup.matchPlan } : {}),
     ...(currentLineup.backupTactics?.length ? { backupTactics: structuredClone(currentLineup.backupTactics) } : {}),
     ...(currentLineup.matchPlanRules?.length ? { matchPlanRules: structuredClone(currentLineup.matchPlanRules) } : {}),
+    ...(source.setPiecePlan ? { setPiecePlan: structuredClone(source.setPiecePlan) } : currentLineup.setPiecePlan ? { setPiecePlan: structuredClone(currentLineup.setPiecePlan) } : {}),
     ...(currentLineup.presets?.length ? { presets: structuredClone(currentLineup.presets) } : {}),
   }
   return next
@@ -843,6 +847,7 @@ export function applyTacticOnlyFromPreset(roster: Player[], currentLineup: Lineu
     slotPreferences: p.slotPreferences,
     slotRoles,
     preferredPlayers,
+    ...(p.setPiecePlan ? { setPiecePlan: p.setPiecePlan } : {}),
   })
 }
 

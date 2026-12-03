@@ -10,6 +10,7 @@ import { cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInst
 import { aiNeedsRotation, aiRotatedLineup, autoFillLineup, computeBaseLineupFamiliarity, computeLineupFamiliarity, validateLineup } from '../squad.ts'
 import { applyAITacticsToLineup, applyEliteAICoaching, defaultAIAutoSubs, defaultAITacticsStage, hasEliteAICoaching } from '../ai-tactics.ts'
 import { cloneSlotPreferencesMap } from '../action-preferences.ts'
+import { sanitizeSetPiecePlan } from '../pes/set-piece-plan.ts'
 import { injuryUntil, prepareMatchInjuries } from '../injury.ts'
 import { suspendedPlayerIds } from '../discipline.ts'
 import { rotatePreMatch } from '../pre-match-rotation.ts'
@@ -49,6 +50,7 @@ export function teamInputFromLineup(
   })
   const activePlan = lineup.matchPlan && lineup.matchPlan !== 'standard' ? lineup.matchPlan : undefined
   const hasCustomRules = !!(lineup.matchPlanRules?.some((r) => r.enabled))
+  const setPiecePlan = sanitizeSetPiecePlan(lineup.setPiecePlan, new Set(roster.map((player) => player.id)))
   const instructions = lineup.tacticalInstructions
     ? cloneInstructions(lineup.tacticalInstructions)
     : activePlan || hasCustomRules
@@ -63,6 +65,7 @@ export function teamInputFromLineup(
     ...(activePlan ? { matchPlan: activePlan } : {}),
     ...(lineup.autoShout ? { autoShout: true } : {}),
     ...(lineup.slotPreferences ? { slotPreferences: cloneSlotPreferencesMap(lineup.slotPreferences) } : {}),
+    ...(setPiecePlan ? { setPiecePlan: structuredClone(setPiecePlan) } : {}),
     ...(hasCustomRules
       ? {
           ...(lineup.backupTactics?.length ? { backupTactics: structuredClone(lineup.backupTactics) } : {}),

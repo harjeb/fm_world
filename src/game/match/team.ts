@@ -172,6 +172,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
       : {}),
     ...(input.aiCoach ? { aiCoach: true } : {}),
     ...(input.autoShout ? { autoShout: true } : {}),
+    ...(input.setPiecePlan ? { setPiecePlan: structuredClone(input.setPiecePlan) } : {}),
     ...(input.legendCoachClubId ? { legendCoachClubId: input.legendCoachClubId } : {}),
     players,
     bench,

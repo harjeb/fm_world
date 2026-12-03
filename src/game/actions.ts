@@ -1,6 +1,7 @@
 import { ALL_ATTRIBUTES, type AITeam, type AttrKey, type Attributes, type AutoSubPlan, type AutoTrainingPresetId, type EventDef, type EventEffect, type EventOption, type GameState, type Lineup, type MatchMentality, type MatchRecord, type MatchShoutRecord, type Player, type Position, type ShoutKind, type TacticPreset, type TrainingAutoConfig, type TrainingExchange, type TrainingSession } from './types.ts'
 import type { GameEngine } from './pes/engine.ts'
 import { restoreEngine } from './pes/engine.ts'
+import { sanitizeSetPiecePlan } from './pes/set-piece-plan.ts'
 import { MatchEngine as Engine } from './match/engine.ts'
 import type { MatchState } from './match/types.ts'
 import { branchProbability, createTrainingSession, FAILURE_STAMINA, failureChance, partnersAt, plainChance, planTraining, performTrainingAction, trainingActionsForSeason, trainingActionsTotal, trainingFatigueCost, resolveTrainingEvent, confirmCandidate, discardCandidate, keepCandidate, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, type PerformResult, type ResolveResult, type TrainingRequest, type TrainingPlan } from './training.ts'
@@ -822,7 +823,12 @@ export function setLineup(game: GameState, lineup: Lineup, autoSubs: unknown = g
   const check = validateLineup(game.roster, lineup)
   const errors = [...check.errors, ...validateAutoSubPlan(game.roster, lineup, autoSubs)]
   if (errors.length) return { ok: false, errors }
-  game.lineup = structuredClone(lineup)
+  const next = structuredClone(lineup)
+  // 定位球配置人阵解耦：只保留当前名单里的球员，空配置直接不落库。
+  const plan = sanitizeSetPiecePlan(next.setPiecePlan, new Set(game.roster.map((player) => player.id)))
+  if (plan) next.setPiecePlan = plan
+  else delete next.setPiecePlan
+  game.lineup = next
   game.autoSubs = structuredClone(autoSubs as AutoSubPlan)
   saveGame(game)
   return { ok: true, errors: [] }

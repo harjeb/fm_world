@@ -39,6 +39,7 @@ import { commentLog, commentPossession, restoreCommentary } from './commentary.t
 import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotTargetText } from './shooting.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
+import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
 import { applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { LOGIC_MATCH_SECONDS, MATCH_BASE_TICK_SECONDS, MATCH_RULES_VERSION, displayClock, matchRuleSet } from './time.ts'
 import type { MatchRuleSet } from './time.ts'
@@ -567,20 +568,43 @@ export class MatchEngine {
       taker = this.teamGoalkeeper(team)
       target = taker ? this.pickSafeOutlet(team, taker) : null
     } else if (type === 'corner') {
-      taker = this.pickTaker(team, 'cross', sp.x, sp.y)
-      delivery = { x: gx - dir * 8, y: GOAL_Y }
-      mode = 'cross'
+      const plan = team.setPiecePlan?.corners
+      const planned = resolvePlannedTaker(team.players.filter((player) => player.onPitch), plan?.takerId, (player) => player.position === 'GK')
+      const short = plan?.delivery === 'short'
+      taker = planned ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
+      if (short) {
+        // 短角配合：不往禁区传中，改成一脚短交重新组织（放弃一次传中机会）。
+        mode = 'pass'
+        target = taker ? this.nearestTeammate(team, taker) : null
+      } else {
+        const rawTarget = plan?.delivery ?? 'auto'
+        const targetCorner: DeliveryTarget = rawTarget === 'auto' || rawTarget === 'short' ? 'penalty_spot' : rawTarget
+        delivery = deliverySpotByTarget(targetCorner, abstractDeliveryGeometry(gx, dir as 1 | -1, GOAL_Y, sp.y, 8, PITCH_WIDTH))
+        mode = 'cross'
+      }
     } else if (type === 'free_kick') {
+      const fk = team.setPiecePlan?.freeKicks
       const dist = distance(sp, { x: gx, y: GOAL_Y })
-      if (dist < FREE_KICK_SHOT_RANGE && Math.abs(sp.y - GOAL_Y) < 22) mode = 'shot'
-      else if (dist < FREE_KICK_DELIVERY_RANGE) mode = 'cross'
-      taker = this.pickTaker(team, mode === 'shot' ? 'shoot' : mode === 'cross' ? 'cross' : 'pass', sp.x, sp.y, true)
+      const inShotRange = dist < FREE_KICK_SHOT_RANGE && Math.abs(sp.y - GOAL_Y) < 22
+      const inCrossRange = dist < FREE_KICK_DELIVERY_RANGE
+      // 教练部署只改优先级：偏快发/偏传中直接跳过打门；偏打门不扩射程，不在射程内就按原逻辑走传中。
+      if (fk?.preference === 'pass') mode = 'pass'
+      else if (fk?.preference === 'cross') mode = inCrossRange ? 'cross' : 'pass'
+      else mode = inShotRange ? 'shot' : inCrossRange ? 'cross' : 'pass'
+      const onPitch = team.players.filter((player) => player.onPitch)
+      const isGk = (player: MatchPlayerState) => player.position === 'GK'
+      const preferredId = mode === 'shot'
+        ? fk?.directTakerId ?? fk?.deliveryTakerId
+        : fk?.deliveryTakerId ?? fk?.directTakerId
+      const planned = resolvePlannedTaker(onPitch, preferredId, isGk)
+      taker = planned ?? this.pickTaker(team, mode === 'shot' ? 'shoot' : mode === 'cross' ? 'cross' : 'pass', sp.x, sp.y, true)
       if (mode === 'shot') delivery = { x: gx, y: GOAL_Y }
-      else if (mode === 'cross') delivery = { x: gx - dir * 8, y: GOAL_Y }
+      else if (mode === 'cross') delivery = this.setPieceDeliveryPoint(team, sp, fk?.crossTarget)
       else target = taker ? this.pickSafeOutlet(team, taker) : null
     } else {
       mode = 'shot'
-      taker = this.pickTaker(team, 'shoot', gx - dir * 12, GOAL_Y)
+      const planned = resolvePlannedTaker(team.players.filter((player) => player.onPitch), team.setPiecePlan?.penalties?.takerId, (player) => player.position === 'GK')
+      taker = planned ?? this.pickTaker(team, 'shoot', gx - dir * 12, GOAL_Y)
       delivery = { x: gx, y: GOAL_Y }
     }
     if (!taker) {
@@ -632,10 +656,11 @@ export class MatchEngine {
     this.state.ball = { x: sp.x, y: sp.y, ownerId: null, justReceived: false }
     action.targets = this.buildSetPieceTargets(action, team, opp)
     action.targetsAt = start
+    const cornerNote = type === 'corner' ? cornerDeliveryNote(team.setPiecePlan?.corners?.delivery) : ''
     const note = type === 'kickoff' ? `${team.name} 在中圈开球。`
       : type === 'throw_in' ? `${team.name} 获得界外球。`
         : type === 'goal_kick' ? `${team.name} 门将开球门球。`
-          : type === 'corner' ? `${team.name} 获得角球。`
+          : type === 'corner' ? (cornerNote ? `${team.name} 获得角球，按部署发向${cornerNote}。` : `${team.name} 获得角球。`)
             : type === 'penalty' ? `${taker.name} 站上点球点。`
               : `${team.name} 获得任意球。`
     this.log('setpiece', teamSide, note, { playerId: taker.id })
@@ -1014,12 +1039,16 @@ export class MatchEngine {
     const opp = this.getOpponent(sp.teamSide)
     const taker = this.playerById(sp.takerId ?? null)
     if (!taker) return null
-    if (sp.type === 'corner') return this.resolveAerial(team, opp, choice.point, sp.teamSide, true, taker)
+    if (sp.type === 'corner') {
+      // 短角配合走普通传球，不进入禁区争顶流程。
+      if (sp.mode === 'pass') return this.resolvePass(team, opp, taker, choice)
+      return this.resolveAerial(team, opp, choice.point, sp.teamSide, true, taker)
+    }
     if (sp.type === 'free_kick') {
       if (sp.mode === 'shot') {
         return this.resolveShot(taker, team, opp, { point: { x: sp.x, y: sp.y }, header: false, penalty: false, freeKick: true, target: action.shotTarget })
       }
-      if (sp.mode === 'cross') return this.deliverFreeKick(team, opp, taker)
+      if (sp.mode === 'cross') return this.deliverFreeKick(team, opp, taker, (action.choice as ActionChoice | undefined)?.point)
     }
     if (sp.type === 'penalty') {
       return this.resolveShot(taker, team, opp, { point: { x: taker.x, y: taker.y }, header: false, penalty: true, freeKick: false, target: action.shotTarget })
@@ -2664,36 +2693,66 @@ export class MatchEngine {
       }
       time = this.legacyRules ? 10 : 6
     } else if (sp.type === 'corner') {
-      const taker = this.pickTaker(team, 'cross', sp.x, sp.y)
+      const plan = team.setPiecePlan?.corners
+      const short = plan?.delivery === 'short'
+      const taker = this.plannedTaker(team, plan?.takerId) ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
       if (taker) {
         this.moveRunnerToward(taker, sp.x, sp.y, time)
-        this.prepareCorner(team, opp, sp, time)
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
-        this.log('setpiece', sp.teamSide, `${taker.name} 主罚角球。`, { playerId: taker.id })
-        this.state.ball = { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y, ownerId: null, justReceived: false }
-        entry = this.resolveAerial(team, opp, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }, team.side, true, taker)
+        if (short) {
+          // 短角配合：放弃一次传中，一脚短交重新组织。
+          const target = this.nearestTeammate(team, taker)
+          this.log('setpiece', sp.teamSide, `${taker.name} 按部署短传开出角球。`, { playerId: taker.id })
+          if (target) {
+            const choice: ActionChoice = { kind: 'pass', type: 'short', targetId: target.id, point: target, label: '短角配合', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: 2 }
+            this.moveAll(team, opp, taker, choice, time)
+            entry = this.resolvePass(team, opp, taker, choice)
+          }
+        } else {
+          this.prepareCorner(team, opp, sp, time)
+          const note = cornerDeliveryNote(plan?.delivery)
+          this.log('setpiece', sp.teamSide, note ? `${taker.name} 按部署把角球发向${note}。` : `${taker.name} 主罚角球。`, { playerId: taker.id })
+          const point = this.setPieceDeliveryPoint(team, sp, plan?.delivery)
+          this.state.ball = { x: point.x, y: point.y, ownerId: null, justReceived: false }
+          entry = this.resolveAerial(team, opp, point, team.side, true, taker)
+        }
       }
       time = this.legacyRules ? 12 : 7
     } else if (sp.type === 'free_kick') {
+      const fk = team.setPiecePlan?.freeKicks
       const distToGoal = distance(sp, { x: goalXOf(team.side), y: GOAL_Y })
-      const direct = distToGoal < (this.legacyRules ? 30 : FREE_KICK_SHOT_RANGE) && Math.abs(sp.y - GOAL_Y) < 22
-      const delivery = !this.legacyRules && !direct && distToGoal < FREE_KICK_DELIVERY_RANGE
+      const autoDirect = distToGoal < (this.legacyRules ? 30 : FREE_KICK_SHOT_RANGE) && Math.abs(sp.y - GOAL_Y) < 22
+      const inCrossRange = !this.legacyRules && distToGoal < FREE_KICK_DELIVERY_RANGE
+      // 部署只改优先级：偏快发/偏传中跳过打门，偏打门不扩射程，超出射程仍走传中或短传。
+      const mode: 'shot' | 'cross' | 'pass' = fk?.preference === 'pass'
+        ? 'pass'
+        : fk?.preference === 'cross'
+          ? (inCrossRange ? 'cross' : 'pass')
+          : autoDirect
+            ? 'shot'
+            : inCrossRange
+              ? 'cross'
+              : 'pass'
       // 后场的任意球就近开出，不用把别的位置的人叫过来。
-      const taker = this.legacyRules || direct || delivery
-        ? this.pickTaker(team, direct || this.legacyRules ? 'shoot' : 'cross', sp.x, sp.y, true)
-        : this.nearestOutfielder(team, sp)
+      const preferredId = mode === 'shot'
+        ? fk?.directTakerId ?? fk?.deliveryTakerId
+        : fk?.deliveryTakerId ?? fk?.directTakerId
+      const taker = this.plannedTaker(team, preferredId)
+        ?? (this.legacyRules || mode !== 'pass'
+          ? this.pickTaker(team, mode === 'shot' ? 'shoot' : mode === 'cross' ? 'cross' : 'pass', sp.x, sp.y, true)
+          : this.nearestOutfielder(team, sp))
       if (taker) {
         this.moveRunnerToward(taker, sp.x, sp.y, time)
-        if (delivery) this.prepareCorner(team, opp, { ...sp }, time)
+        if (mode === 'cross') this.prepareCorner(team, opp, { ...sp }, time)
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
         this.log('setpiece', sp.teamSide, `${team.name} 获得任意球，${taker.name} 站在球前。`, { playerId: taker.id })
         const directChoice: ActionChoice = { kind: 'shoot', point: { x: goalXOf(team.side), y: GOAL_Y }, label: '任意球直接射门', estimatedP: 0.3, successValue: 1, failureValue: 0, estimatedTime: time }
-        if (direct) {
+        if (mode === 'shot') {
           this.moveAll(team, opp, taker, directChoice, time)
           entry = this.resolveShot(taker, team, opp, { point: sp, header: false, penalty: false, freeKick: true })
-        } else if (delivery) {
+        } else if (mode === 'cross') {
           this.moveAll(team, opp, taker, { ...directChoice, label: '任意球传中' }, time)
-          entry = this.deliverFreeKick(team, opp, taker)
+          entry = this.deliverFreeKick(team, opp, taker, this.setPieceDeliveryPoint(team, sp, fk?.crossTarget))
         } else {
           const target = this.pickSafeOutlet(team, taker)
           if (target) {
@@ -2705,7 +2764,7 @@ export class MatchEngine {
       }
       time = this.legacyRules ? 12 : 7
     } else if (sp.type === 'penalty') {
-      const taker = this.pickTaker(team, 'shoot', sp.x, sp.y)
+      const taker = this.plannedTaker(team, team.setPiecePlan?.penalties?.takerId) ?? this.pickTaker(team, 'shoot', sp.x, sp.y)
       if (taker) {
         this.moveRunnerToward(taker, goalXOf(team.side) - dirOf(team.side) * 12, GOAL_Y, time)
         const gk = this.teamGoalkeeper(opp)
@@ -2726,8 +2785,8 @@ export class MatchEngine {
   }
 
   /** 前场任意球传中到禁区：先看球能不能传到位，到位了就和角球一样争顶。 */
-  private deliverFreeKick(team: MatchTeamState, opp: MatchTeamState, taker: MatchPlayerState): MatchLogEntry | null {
-    const point = { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }
+  private deliverFreeKick(team: MatchTeamState, opp: MatchTeamState, taker: MatchPlayerState, spot?: { x: number; y: number }): MatchLogEntry | null {
+    const point = spot ?? { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }
     const p = this.kernel.freeKickDeliveryChance(taker, point)
     const roll = this.resultRng.float()
     taker.stats.passes++
@@ -2816,6 +2875,45 @@ export class MatchEngine {
     for (const player of team.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, point)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = player
+      }
+    }
+    return best
+  }
+
+  /** 教练部署的定位球主罚人；不在场上 / 已换下 / 是门将时返回 null（调用方回退自动逻辑）。 */
+  private plannedTaker(team: MatchTeamState, takerId: string | undefined): MatchPlayerState | null {
+    return resolvePlannedTaker(
+      team.players.filter((player) => player.onPitch),
+      takerId,
+      (player) => player.position === 'GK',
+    ) ?? null
+  }
+
+  /**
+   * 角球 / 任意球传中的落点。'auto' / 'short' / 缺省一律返回改动前的固定罚点区域，
+   * 保证没有部署时逐位不变；其余按部署偏移。
+   */
+  private setPieceDeliveryPoint(
+    team: MatchTeamState,
+    sp: { x: number; y: number },
+    target: CornerDelivery | FreeKickTarget | undefined,
+  ): { x: number; y: number } {
+    const gx = goalXOf(team.side)
+    const dir = dirOf(team.side)
+    const raw = target ?? 'auto'
+    if (raw === 'auto' || raw === 'short') return { x: gx - dir * 8, y: GOAL_Y }
+    return deliverySpotByTarget(raw, abstractDeliveryGeometry(gx, dir as 1 | -1, GOAL_Y, sp.y, 8, PITCH_WIDTH))
+  }
+
+  private nearestTeammate(team: MatchTeamState, taker: MatchPlayerState): MatchPlayerState | null {
+    let best: MatchPlayerState | null = null
+    let bestDist = Infinity
+    for (const player of team.players) {
+      if (!player.onPitch || player.id === taker.id || player.position === 'GK') continue
+      const dist = distance(player, taker)
       if (dist < bestDist) {
         bestDist = dist
         best = player
@@ -2956,7 +3054,7 @@ export class MatchEngine {
     const side = state.current
     const team = this.getTeam(side)
     const gk = this.teamGoalkeeper(this.getOpponent(side))
-    const takers = this.kernel.shootoutOrder(team)
+    const takers = orderShootoutWithPlan(this.kernel.shootoutOrder(team), team.setPiecePlan?.penalties?.shootoutOrder)
     const index = side === 'home' ? state.attemptsHome : state.attemptsAway
     const taker = takers[index % takers.length]
     if (!taker) {

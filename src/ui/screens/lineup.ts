@@ -77,6 +77,7 @@ import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
 import { bindFmTacticalPlanHandlers, renderFmTacticalPlanPanel } from '../tactical-plan-editor.ts'
+import { bindSetPieceHandlers, renderSetPiecePanel } from '../set-piece-editor.ts'
 import { game, ui } from '../state.ts'
 import { chemistryKey } from '../../game/chemistry.ts'
 import { selectChemistryLinks } from '../chemistry-links.ts'
@@ -1114,6 +1115,7 @@ function lineupFingerprint(lineup: Lineup): string {
     lineup.matchPlan && lineup.matchPlan !== 'standard' ? lineup.matchPlan : null,
     lineup.backupTactics ?? null,
     lineup.matchPlanRules ?? null,
+    lineup.setPiecePlan ?? null,
     lineup.autoShout ? 1 : 0,
     Object.entries(lineup.customPositions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     Object.entries(lineup.slotPositions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
@@ -1140,6 +1142,20 @@ bindFmTacticalPlanHandlers({
     ui.lineupDraft = next
     ui.lineupSlot = null
     announceLineup(`已将备选槽「${backup.name}（${backup.formationId}）」载入上方战术板，调整完可点该槽「从战术板覆写」存回，或直接保存为主战术。`)
+  },
+  announce: announceLineup,
+})
+
+bindSetPieceHandlers({
+  isActiveScreen: () => ui.screen === 'lineup',
+  isLocked: () => isOnlineMode() && lineupLockState(game).locked,
+  getDraft: () => ui.lineupDraft ?? structuredClone(game.lineup),
+  getRoster: () => game.roster,
+  updateDraft: (mutator) => {
+    const draft = ui.lineupDraft ?? structuredClone(game.lineup)
+    mutator(draft)
+    ui.lineupDraft = draft
+    refreshLineup()
   },
   announce: announceLineup,
 })
@@ -1387,6 +1403,7 @@ export function renderLineup(): string {
           ${notesSection(draft)}
         </section>
         ${renderFmTacticalPlanPanel({ draft, roster: game.roster, disabled: onlineLock })}
+        ${renderSetPiecePanel({ draft, roster: game.roster, disabled: onlineLock })}
       </div>
       <div class="tac-side">
         ${presetsPanel(draft)}
