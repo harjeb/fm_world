@@ -2,13 +2,20 @@ import type { DetailedPosition, Lineup, Player, Position, PreferenceKey, Prefere
 import {
   PREFERENCE_META,
   PREFERENCE_PRESETS,
+  ROLE_LIMIT_REASONS,
   countCustomPreferences,
+  effectivePreferenceValue,
   isPreferenceLevel,
   matchingPreferencePresetId,
   preferenceKeysFor,
+  preferenceLabel,
   preferenceLevelLabel,
+  preferenceLimits,
   preferencePresetsFor,
   preferenceValue,
+  roleCommonPreferenceKeys,
+  roleDefaultPreference,
+  roleSignaturePreferenceKeys,
   summarizeSlotPreferences,
 } from '../../game/action-preferences.ts'
 import { playerCards } from '../../game/cards.ts'
@@ -192,8 +199,9 @@ function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, s
   const selected = selectedId === slot.id
   const canSwitch = candidates.length > 1
   const slotPref = draft.slotPreferences?.[slot.id]
-  const prefCount = countCustomPreferences(slotPref, slot.position === 'GK')
-  const prefSummary = prefCount > 0 ? summarizeSlotPreferences(slotPref, slot.position === 'GK') : ''
+  const prefRole = draft.starters.find((item) => item.slotId === slot.id)?.role
+  const prefCount = countCustomPreferences(slotPref, slot.position === 'GK', prefRole)
+  const prefSummary = prefCount > 0 ? summarizeSlotPreferences(slotPref, slot.position === 'GK', prefRole) : ''
   const hint = `${effLabel}（${effPos}）：拖动圆点可按球场区域切换位置（松手保存）${canSwitch ? `；当前在边界过渡带，可手动切换 ${candidates.join(' / ')}` : ''}${prefSummary ? `；行动偏好：${prefSummary}` : ''}；点击圆点选人、查看热区或微调行动偏好`
   return `<div class="slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'} ${warn ? 'warn' : ''} ${custom ? 'custom-pos' : ''}${canSwitch ? ' has-boundary' : ''}${prefCount > 0 ? ' has-prefs' : ''}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%" data-drop="${slotTarget(slot.id)}" data-key="${slot.id}">
     <span class="slot-pos-tag ${pitchPositionClass(effPos)}" data-slot-pos-tag="${slot.id}" title="${esc(effLabel)}（${effPos}）${prefSummary ? ` · ${prefSummary}` : ''}">${effPos}${draft.slotPositions?.[slot.id] ? '⇄' : ''}${prefCount > 0 ? '<i class="slot-pref-pip" aria-hidden="true"></i>' : ''}</span>
@@ -1117,7 +1125,7 @@ function lineupFingerprint(lineup: Lineup): string {
     Object.entries(lineup.slotPositions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     Object.entries(lineup.slotPreferences ?? {})
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([slotId, pref]) => [slotId, Object.entries(pref ?? {}).filter(([, v]) => v !== 0).sort(([a], [b]) => a.localeCompare(b))]),
+      .map(([slotId, pref]) => [slotId, Object.entries(pref ?? {}).filter(([, v]) => isPreferenceLevel(v)).sort(([a], [b]) => a.localeCompare(b))]),
     (lineup.presets ?? []).map((preset) => [preset.id, preset.name, preset.createdAt, lineupFingerprint({ ...preset.lineup })]),
   ])
 }
@@ -1244,18 +1252,21 @@ function boundarySwitchBar(draft: Lineup, formation: FormationDef, selectedId: s
   </div>`
 }
 
-/** 首发槽位个人行动偏好 5 档滑块面板（选中任意首发圆点展开；未选中时汇总已自定义槽位）。 */
+/**
+ * 首发槽位个人行动偏好 5 档滑块面板（选中任意首发圆点展开；未选中时汇总已自定义槽位）。
+ * 职责决定默认档位与可调项（同位置组 5 项通用 + 1–2 项职责专属），滑块从职责默认档位起调。
+ */
 function slotPreferencePanel(draft: Lineup, formation: FormationDef, selectedId: string | null, locked: boolean): string {
   const slot = selectedId ? formation.slots.find((s) => s.id === selectedId) : undefined
   if (!slot) {
     const customized = formation.slots.flatMap((s) => {
       const pref = draft.slotPreferences?.[s.id]
-      const count = countCustomPreferences(pref, s.position === 'GK')
+      const starter = draft.starters.find((item) => item.slotId === s.id)
+      const count = countCustomPreferences(pref, s.position === 'GK', starter?.role)
       if (!count) return []
       const effPos = effectiveSlotPosition(draft, s)
-      const starter = draft.starters.find((item) => item.slotId === s.id)
       const player = playerOf(starter?.playerId)
-      const summary = summarizeSlotPreferences(pref, s.position === 'GK')
+      const summary = summarizeSlotPreferences(pref, s.position === 'GK', starter?.role)
       return [{ slot: s, effPos, player, summary }]
     })
     if (!customized.length) return ''
@@ -1267,41 +1278,55 @@ function slotPreferencePanel(draft: Lineup, formation: FormationDef, selectedId:
   const isGk = slot.position === 'GK'
   const effPos = effectiveSlotPosition(draft, slot)
   const starter = draft.starters.find((item) => item.slotId === slot.id)
+  const role = starter?.role
+  const roleLabel = role ? ROLES[role]?.label ?? '' : ''
   const player = playerOf(starter?.playerId)
   const slotPref = draft.slotPreferences?.[slot.id]
-  const count = countCustomPreferences(slotPref, isGk)
-  const activePreset = matchingPreferencePresetId(slotPref, isGk)
-  const presets = preferencePresetsFor(isGk)
-  const keys = preferenceKeysFor(isGk)
+  const count = countCustomPreferences(slotPref, isGk, role)
+  const activePreset = matchingPreferencePresetId(slotPref, isGk, role)
+  const presets = preferencePresetsFor(isGk, role)
+  const commonKeys = role ? roleCommonPreferenceKeys(role, isGk) : preferenceKeysFor(isGk)
+  const signatureKeys = role ? roleSignaturePreferenceKeys(role) : []
+  const limitReason = role ? ROLE_LIMIT_REASONS[role] : undefined
   const levelTone = (level: PreferenceLevel) => (level > 0 ? 'pos' : level < 0 ? 'neg' : 'mid')
-  const rows = keys.map((key) => {
+  const row = (key: PreferenceKey, signature: boolean) => {
     const meta = PREFERENCE_META[key]
-    const val = preferenceValue(slotPref, key)
+    const label = preferenceLabel(key, role)
+    const val = role ? effectivePreferenceValue(role, slotPref, key) : preferenceValue(slotPref, key)
+    const def = role ? roleDefaultPreference(role, key) : 0
+    const { min, max } = preferenceLimits(role, key)
+    const limited = min > -2 || max < 2
+    const changed = val !== def
     const valText = preferenceLevelLabel(key, val)
-    return `<div class="pref-row">
+    return `<div class="pref-row${signature ? ' pref-row-signature' : ''}${changed ? ' pref-row-changed' : ''}">
       <div class="pref-row-head">
-        <span class="pref-name has-tip" ${tipAttrs(meta.label, meta.desc)}>${esc(meta.label)}</span>
-        <span class="pref-val pref-val-${levelTone(val)}">${esc(valText)}${val !== 0 ? ` (${val > 0 ? `+${val}` : val})` : ''}</span>
+        <span class="pref-name has-tip" ${tipAttrs(label, meta.desc)}>${esc(label)}</span>
+        <span class="pref-val pref-val-${levelTone(val)}">${esc(valText)}${val !== 0 ? ` (${val > 0 ? `+${val}` : val})` : ''}${changed ? '' : '<i class="pref-default-mark">职责默认</i>'}${limited ? '<i class="pref-limit-mark" title="受职责限制">🔒</i>' : ''}</span>
       </div>
       <div class="pref-slider-wrap">
         <span class="pref-end">${esc(meta.lowLabel)}</span>
-        <input type="range" class="pref-slider" min="-2" max="2" step="1" value="${val}" data-slot-pref-slot="${esc(slot.id)}" data-slot-pref-key="${key}" aria-label="${esc(meta.label)}" ${locked ? 'disabled' : ''}>
+        <input type="range" class="pref-slider" min="${min}" max="${max}" step="1" value="${val}" data-slot-pref-slot="${esc(slot.id)}" data-slot-pref-key="${key}" aria-label="${esc(label)}" ${locked ? 'disabled' : ''}>
         <span class="pref-end right">${esc(meta.highLabel)}</span>
       </div>
     </div>`
-  }).join('')
+  }
+  const rows = commonKeys.map((key) => row(key, false)).join('')
+  const signatureRows = signatureKeys.map((key) => row(key, true)).join('')
   return `<section class="pref-panel" aria-label="槽位行动偏好设置">
     <div class="pref-head">
       <div class="pref-title">
         ${pitchCodeBadge(effPos)}
         <b>${esc(DETAILED_POSITION_LABELS[effPos])}${player ? ` · ${esc(shortName(player.name))}` : ''}</b>
-        <span class="tag ${count > 0 ? 'gold' : ''}">${count > 0 ? `已调 ${count} 项` : '引擎默认'}</span>
+        ${roleLabel ? `<span class="tag">${esc(roleLabel)}</span>` : ''}
+        <span class="tag ${count > 0 ? 'gold' : ''}">${count > 0 ? `已调 ${count} 项` : '职责默认'}</span>
       </div>
-      ${count > 0 ? `<button type="button" class="btn small ghost" data-slot-pref-reset="${esc(slot.id)}" ${locked ? 'disabled' : ''}>重置默认</button>` : ''}
+      ${count > 0 ? `<button type="button" class="btn small ghost" data-slot-pref-reset="${esc(slot.id)}" ${locked ? 'disabled' : ''}>恢复职责默认</button>` : ''}
     </div>
     <div class="pref-presets" role="group" aria-label="快捷行动偏好模板">${presets.map((preset) => `<button type="button" class="pref-preset-btn${activePreset === preset.id ? ' active' : ''}" data-slot-pref-slot="${esc(slot.id)}" data-slot-pref-preset="${preset.id}" title="${esc(preset.desc)}" ${locked ? 'disabled' : ''}>${esc(preset.label)}</button>`).join('')}</div>
     <div class="pref-rows">${rows}</div>
-    <p class="hint flat">绑定在此阵型槽位（换人时替补自动继承，随战术预设保存）；仅调整场上决策优先级，不改动基础成功率。</p>
+    ${signatureRows ? `<div class="pref-signature-head"><span class="tag gold">职责专属</span><span class="muted">只有「${esc(roleLabel)}」才有的行动</span></div><div class="pref-rows pref-rows-signature">${signatureRows}</div>` : ''}
+    ${limitReason ? `<p class="hint flat pref-limit-hint">🔒 ${esc(limitReason)}</p>` : ''}
+    <p class="hint flat">不动滑块就按职责默认习惯踢；滑块从职责默认档位起调。绑定在此阵型槽位（换人时替补自动继承，随战术预设保存）；仅调整场上决策优先级，不改动基础成功率。</p>
   </section>`
 }
 

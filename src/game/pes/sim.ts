@@ -1156,7 +1156,8 @@ export class PesMatch {
       return
     }
     const rushPref = this.pref(p, 'gkRush')
-    const rushRadius = (14 + rushPref * 5) * K
+    const sweepHigh = this.pref(p, 'gkSweepHigh')
+    const rushRadius = (14 + rushPref * 5 + Math.max(0, sweepHigh) * 3) * K
     let rush = this.possessionTeam() !== t && dBall < rushRadius && b.z < 1.8 && !b.frozen
     if (rushPref <= -0.99 && dBall > 6.5 * K && b.owner >= 0) rush = false
     if (this.v2 && rush && b.owner >= 0) {
@@ -1170,6 +1171,11 @@ export class PesMatch {
     }
     const to = norm(b.x - g.x, b.y - g.y)
     let r = Math.max(0.5, 1.0 + clamp(dBall / (24 * K), 0, 2.4) + rushPref * 0.9)
+    if (!rush && sweepHigh !== 0) {
+      // 清道夫门将：本方控球或球在远处时站到禁区前沿，随时清理身后直塞（不超出禁区）。
+      const far = this.possessionTeam() === t ? 1 : dBall > 32 * K ? 0.5 : 0
+      if (far > 0) r = clamp(r + sweepHigh * far * 6 * K, 0.5, this.spec.PEN_D - 1.5)
+    }
     if (rush) r = clamp(dBall - 0.9, 0.6, ((this.v2 ? 8.5 : 11) + rushPref * 3.0) * K)
     let tx = g.x + to.x * r
     let ty = g.y + to.y * r
@@ -1186,7 +1192,7 @@ export class PesMatch {
     if (!p.holdUntil) {
       p.holdUntil = isGoalkick
         ? this.time + 0.35 + this.rng.float() * 0.35
-        : this.time + 0.9 + this.rng.float() * 0.9
+        : this.time + (0.9 + this.rng.float() * 0.9) * (1 - 0.4 * this.pref(p, 'gkQuickRelease'))
     }
     if (this.time < p.holdUntil) {
       p.target = { x: p.pos.x, y: clamp(p.pos.y, -3, 3) }
@@ -1198,6 +1204,7 @@ export class PesMatch {
     const opps = this.other(t).players
     const K = this.spec.K
     const distPref = this.pref(p, 'gkDistribution')
+    const quick = this.pref(p, 'gkQuickRelease')
     let best: PesPlayer | null = null
     let bs = 0.28
     if (t.tactics.instructions) p.bias = this.tacticBias(p, 'passing')
@@ -1214,6 +1221,8 @@ export class PesMatch {
           if (md < 22 * K) s -= distPref * 0.14
         }
       }
+      // 快速发动：优先找已经启动或站在前方的队友打反击。
+      if (quick !== 0 && s > -0.5 && (mate.mode === 'run' || (mate.pos.x - p.pos.x) * t.dir > 30 * K)) s += quick * 0.14
       if (s > bs) {
         bs = s
         best = mate
@@ -1253,6 +1262,7 @@ export class PesMatch {
 
     const shootPref = this.pref(p, 'shoot')
     const dribblePref = this.pref(p, 'dribble')
+    const firstTime = this.pref(p, 'firstTime')
 
     // 刚接到球：先带一下（除非被逼得很紧、已近射程、simV2 具备一脚出球，或明确设为少盘带快速出球）
     if (this.time < p.holdUntil && press < 0.5 && dGoal > 26 * K && dribblePref > -0.5 && !(this.v2 && this.contact?.quickRelease?.(this, p))) {
@@ -1262,10 +1272,10 @@ export class PesMatch {
 
     let best: Choice = { type: 'carry', score: 0.1 }
     const finish = this.finishingContext(p, opps)
-    const maxShootDist = (32 + shootPref * 6) * K
+    const maxShootDist = (32 + shootPref * 6 + Math.max(0, this.pref(p, 'longShot')) * 5) * K
     const shotScore = dGoal < maxShootDist ? this.shootValue(p, press, opps, finish) : 0
-    const closeFinishDist = (20 + shootPref * 4) * K
-    const closeFinishMinAngle = Math.max(0.16, 0.26 - Math.max(0, shootPref) * 0.06)
+    const closeFinishDist = (20 + shootPref * 4 + firstTime * 2) * K
+    const closeFinishMinAngle = Math.max(0.13, 0.26 - Math.max(0, shootPref) * 0.06 - Math.max(0, firstTime) * 0.05)
     const closeFinish = this.v2 && this.rules.directFinishing === true && p.shotCd <= 0 && dGoal <= closeFinishDist && finish.angle >= closeFinishMinAngle
     const directFinish = closeFinish && this.hasCloseFinishLane(p, finish)
     // 门前有线路就敢射；还有调整空间就少做保险传球；被贴住时减弱偏好、保留出球选择。
@@ -1402,16 +1412,21 @@ export class PesMatch {
     const openTactical = this.tacticalMechanics && this.openPlay.phase === 'open' && !!v2
     const early = openTactical && v2?.advanced?.possession?.crossTiming === 'early'
     const crossPref = this.pref(p, 'cross')
+    // 下底传中：要带到更靠近底线才起球；提前传中：45° 区域就起球。
+    const byline = this.pref(p, 'byline')
+    const earlyCross = this.pref(p, 'earlyCross')
     const exec = execution(p.familiarity ?? 1, this.tacticsParams)
-    const limit = clamp((early ? lerp(0.27, 0.35, exec) : 0.27) + crossPref * 0.06, 0.20, 0.39)
+    const limit = clamp((early ? lerp(0.27, 0.35, exec) : 0.27) + crossPref * 0.06 - byline * 0.08 + earlyCross * 0.08, 0.12, 0.45)
     if (toLine > limit * P.L || Math.abs(p.pos.y) < P.PEN_W / 2 - 1) return null
     const inBox = (q: PesPlayer): boolean => P.HL - q.pos.x * dir < P.PEN_D + 2 && Math.abs(q.pos.y) < P.PEN_W / 2 + 1
     const mates = t.players.filter((q) => q !== p && q.slot !== 0 && q.stun <= 0 && inBox(q) && !this.isOffside(t, q))
     if (!mates.length) return null
     const g = this.oppGoalOf(t)
     const spot = { x: g.x - dir * this.penaltySpotDepth(), y: -Math.sign(p.pos.y || 1) * 1.8 }
+    // 抢点包抄 / 争顶支点的队友优先被选为传中目标。
+    const cue = (q: PesPlayer): number => dist(q.pos, spot) - 3 * (this.pref(q, 'poach') + this.pref(q, 'aerialTarget'))
     let mate = mates[0]
-    for (const q of mates) if (dist(q.pos, spot) < dist(mate.pos, spot)) mate = q
+    for (const q of mates) if (cue(q) < cue(mate)) mate = q
     const defenders = this.other(t).players.filter((o) => o.slot !== 0 && P.HL - o.pos.x * dir < P.PEN_D + 2 && Math.abs(o.pos.y) < P.PEN_W / 2 + 1).length
     const baseConst = openTactical ? 0.42 : 0.34
     const wingBonus = openTactical && v2?.possession.focus === 'wing'
@@ -1420,7 +1435,10 @@ export class PesMatch {
     const base = baseConst + 0.07 * Math.min(3, mates.length) + 0.12 * press - 0.05 * defenders + wingBonus
     const bias = early ? 0.12 * exec : 0
     const prefBonus = crossPref <= -0.99 ? -0.32 : crossPref * 0.24
-    return { score: base + bias + prefBonus, mate, spot }
+    // 下底后起球更坚决（倒三角）；提前传中在离底线较远时加分。
+    const styleBonus = (byline > 0 ? byline * 0.10 * clamp01(1 - toLine / (0.16 * P.L)) : 0)
+      + (earlyCross > 0 ? earlyCross * 0.08 * clamp01((toLine - 0.18 * P.L) / (0.12 * P.L)) : 0)
+    return { score: base + bias + prefBonus + styleBonus, mate, spot }
   }
 
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
@@ -1694,7 +1712,10 @@ export class PesMatch {
     const view = finish || this.finishingContext(p, opps)
     const { distance: d, depth, angle: ang } = view
     const shootPref = this.pref(p, 'shoot')
-    const maxShootDist = (32 + shootPref * 6) * K
+    const longShot = this.pref(p, 'longShot')
+    const curlShot = this.pref(p, 'curlShot')
+    const firstTime = this.pref(p, 'firstTime')
+    const maxShootDist = (32 + shootPref * 6 + Math.max(0, longShot) * 5) * K
     if (depth <= 0 || d > maxShootDist) return 0
     // 门将单独评估；身后追兵不能通过线段端点距离把前方射门线路“封死”。
     const lane = this.laneClearance(p.pos, g, view.defenders)
@@ -1709,7 +1730,7 @@ export class PesMatch {
     let s = 0.90 * Math.exp(-d / (16 * K))
       * clamp01(0.30 + ang / 1.5)
       * (0.55 + 0.50 * p.ab.shooting)
-      * (1 - 0.40 * press)
+      * (1 - 0.40 * press * (1 - 0.35 * Math.max(0, firstTime)))
       * clamp01(0.30 + lane / 4.0)
     if (d < 16 * K) s *= 1.45
     if (d < 11 * K) s *= 1.15
@@ -1722,6 +1743,12 @@ export class PesMatch {
       score = score * (1 + 0.34 * shootPref) + shootPref * 0.16 * clamp01((maxShootDist - d) / (16 * K))
     } else if (shootPref < 0) {
       score *= (1 + 0.32 * shootPref)
+    }
+    // 远射：禁区外更愿意起脚；肋部兜射：禁区前沿肋部找远角。
+    if (longShot !== 0 && d > 20 * K) score *= 1 + 0.35 * longShot
+    if (curlShot !== 0 && d > 14 * K && d < 27 * K) {
+      const ay = Math.abs(p.pos.y)
+      if (ay > 3 && ay < this.spec.PEN_W / 2 + 4) score *= 1 + 0.30 * curlShot
     }
     return score
   }
@@ -1789,6 +1816,7 @@ export class PesMatch {
       if (passRisk > 0 && fwd < -2 * K && press < 0.65) s -= 0.16 * passRisk
       if (passRisk < 0) s += (-passRisk) * 0.10 * clamp01(1 - d / (24 * K)) * clamp01(lane / 3)
     }
+    s += this.signaturePassBonus(p, mate, aim, d, fwd, lane)
     const noise = sharedNoise?.value ?? (this.rng.float() - 0.5) * 0.09
     if (sharedNoise) sharedNoise.value = noise
     s += noise
@@ -1817,6 +1845,31 @@ export class PesMatch {
       s += clamp(preference, -params.clipPreference, params.clipPreference) * (p.bias ?? 1)
       if (target) s += Math.min(0.06, 0.04 * execution(mate.familiarity ?? 1, params))
     }
+    return s
+  }
+
+  /** 职责专属行动对传球候选的偏好（只改选择倾向，不改成功率；不抽随机数）。 */
+  private signaturePassBonus(p: PesPlayer, mate: PesPlayer, aim: Vec2, d: number, fwd: number, lane: number): number {
+    const K = this.spec.K
+    const t = this.teams[p.ti]
+    let s = 0
+    // 出球中卫：对角长传转移到弱侧。
+    const longSwitch = this.pref(p, 'longSwitch')
+    if (longSwitch !== 0 && d > 24 * K && Math.abs(aim.y - p.pos.y) > 16 * K) s += 0.16 * longSwitch * clamp01(lane / 2.5)
+    // 组织中场：致命直塞，找防线身后或正在前插的队友。
+    const killer = this.pref(p, 'killerPass')
+    if (killer !== 0 && fwd > 4 * K) {
+      const behind = aim.x * t.dir > this.secondLastLx(t, this.other(t)) - 1
+      if (behind || mate.mode === 'run') s += 0.16 * killer
+    }
+    // 支点前锋：背身护球后回做给插上的队友。
+    const holdUp = this.pref(p, 'holdUp')
+    if (holdUp > 0 && fwd < 0 && d < 16 * K && lane > 1.2) s += 0.10 * holdUp
+    // 接球人侧：争顶支点吃长传、冲击身后的前锋吃直塞。
+    const aerial = this.pref(mate, 'aerialTarget')
+    if (aerial !== 0 && d > 26 * K && fwd > 0) s += 0.12 * aerial
+    const runBehind = this.pref(mate, 'runBehind')
+    if (runBehind !== 0 && mate.mode === 'run' && fwd > 0) s += 0.08 * runBehind
     return s
   }
 
@@ -1907,6 +1960,12 @@ export class PesMatch {
     if (dribblePref !== 0) {
       base += 0.24 * dribblePref * (dribblePref > 0 ? clamp01(1 - press * 0.75) : 1)
     }
+    // 支点前锋被贴身时更愿意护球回做，而不是硬转身带球。
+    const holdUp = this.pref(p, 'holdUp')
+    if (holdUp > 0) base -= 0.10 * holdUp * clamp01(press * 1.5)
+    // 边路持球：内切 / 下底的球员更愿意继续带。
+    const wide = Math.abs(p.pos.y) > this.spec.PEN_W / 2 - 3
+    if (wide) base += 0.06 * Math.max(0, this.pref(p, 'cutInside')) + 0.05 * Math.max(0, this.pref(p, 'byline'))
     return base
   }
 
@@ -1997,13 +2056,17 @@ export class PesMatch {
       if (runPref !== 0) {
         runProb = clamp(runProb * (1 + 0.85 * runPref), 0.02, 0.65)
       }
+      // 跑位前锋：反复冲击身后，身后空间要求更低。
+      const runBehind = this.pref(p, 'runBehind')
+      if (runBehind !== 0) runProb = clamp(runProb * (1 + 0.9 * runBehind), 0.02, 0.7)
+      const sblNeed = runBehind > 0 ? 4 - 2 * runBehind : 4
       const minRunnerLine = runPref > 0 ? Math.max(0.30, 0.6 - runPref * 0.25) : 0.6
       const observeRunner = this.tacticalMechanics && receiving === 'space'
         && this.openPlay.phase === 'open' && p.line >= minRunnerLine
       const minRunBallLx = this.tacticalMechanics && (receiving === 'space' || inCounter) ? -26 * K : -12 * K
       if (p.line >= minRunnerLine && this.time > p.runUntil && runners < 2 && b.x * t.dir > minRunBallLx) {
         const sbl = this.spaceBehindLine(p, oppTeam)
-        if (sbl > 4) {
+        if (sbl > sblNeed) {
           const started = this.rng.float() < runProb
           if (observeRunner) this.metrics?.runner(p.ti, started ? 'started' : 'rollMiss')
           if (started) {
@@ -2031,6 +2094,10 @@ export class PesMatch {
             } else {
               chanY = clamp(this.homeWorld(p).y + (this.rng.float() - 0.5) * 6, -P.HW + 4, P.HW - 4)
             }
+            // 斜插肋部：冲刺路线拉向中卫与边后卫之间；负值收向中路。
+            const channel = this.pref(p, 'channelRun')
+            if (channel > 0) chanY = lerp(chanY, (Math.sign(this.homeWorld(p).y || chanY) || 1) * 0.22 * P.W, 0.6 * channel)
+            else if (channel < 0) chanY = lerp(chanY, 0, 0.5 * -channel)
             p.runTarget = { x: runLx * t.dir, y: chanY }
             p.runUntil = this.time + 1.4 + this.rng.float() * 1.2
           }
@@ -2039,6 +2106,8 @@ export class PesMatch {
         const reason = this.time <= p.runUntil ? 'activeRun' : runners >= 2 ? 'runnerLimit' : 'ballTooDeep'
         this.metrics?.runner(p.ti, reason)
       }
+
+      this.signatureRun(p, runners)
 
       if (p.runTarget && this.time < p.runUntil) {
         tgt = p.runTarget
@@ -2064,6 +2133,7 @@ export class PesMatch {
           }
           tgt = { x: lerp(tgt.x, sup.x, 0.42), y: lerp(tgt.y, sup.y, 0.42) }
         }
+        tgt = this.signatureSupportSpot(p, tgt, owner)
         if (p.line >= 0.6) {
           const onsideLx = Math.max(0, b.x * t.dir, this.secondLastLx(t, oppTeam)) - 1.2
           tgt.x = Math.min(tgt.x * t.dir, onsideLx) * t.dir
@@ -2116,7 +2186,12 @@ export class PesMatch {
       const toBall = norm(b.x - o.pos.x, b.y - o.pos.y)
       const deepThird = Math.abs(o.pos.x) > P.HL - 35 * K
       const ownThird = o.pos.x * t.dir < -(P.HL - 35 * K)
-      const r = deepThird ? 1.35 : 1.8
+      // 盯人贴身 / 上抢截击贴得更近、站在接球线路上；拖后补位留在对手身后一个身位。
+      const stepUp = this.pref(p, 'stepUp')
+      const sweep = this.pref(p, 'sweepCover')
+      const tight = clamp(this.pref(p, 'markTight') + 0.5 * stepUp - 0.5 * Math.max(0, sweep), -1, 1)
+      const r = (deepThird ? 1.35 : 1.8) * (1 - 0.30 * tight)
+      const goalW = clamp(0.55 + 0.15 * Math.max(0, sweep) - 0.08 * stepUp, 0.3, 0.8)
       const v2 = t.tactics.instructions
       const lowBlockMark = this.tacticalMechanics && !!v2
         && (v2.defense.line === 'low' || v2.defense.intensity === 'low')
@@ -2138,12 +2213,13 @@ export class PesMatch {
           : deepThird ? (this.v2 ? 0.68 : 0.55) : (this.v2 ? 0.50 : 0.36)
       } else {
         p.target = {
-          x: o.pos.x + (dirv.x * 0.55 + toBall.x * 0.45) * r + o.vel.x * 0.10,
-          y: o.pos.y + (dirv.y * 0.55 + toBall.y * 0.45) * r + o.vel.y * 0.10,
+          x: o.pos.x + (dirv.x * goalW + toBall.x * (1 - goalW)) * r + o.vel.x * 0.10,
+          y: o.pos.y + (dirv.y * goalW + toBall.y * (1 - goalW)) * r + o.vel.y * 0.10,
         }
         p.target = this.defensiveWidthTarget(p, p.target)
         p.urgency = deepThird ? (this.v2 ? 0.68 : 0.55) : (this.v2 ? 0.50 : 0.36)
       }
+      if (tight !== 0) p.urgency = clamp(p.urgency + 0.06 * tight, 0.2, 0.95)
       p.mode = 'mark'
       return
     }
@@ -2157,6 +2233,11 @@ export class PesMatch {
       p.urgency = 0.58
     } else {
       p.urgency = this.v2 ? 0.33 : 0.24
+    }
+    // 回防意愿：在球前方失位时全力回追；拉低则留在前场慢回。
+    const trackBack = this.pref(p, 'trackBack')
+    if (trackBack !== 0 && (p.pos.x - b.x) * t.dir > 0) {
+      p.urgency = trackBack > 0 ? Math.max(p.urgency, 0.58 + 0.12 * trackBack) : p.urgency * (1 + 0.3 * trackBack)
     }
     p.mode = 'idle'
   }
@@ -2217,6 +2298,75 @@ export class PesMatch {
       high = Math.min(high, o.pos.y + maxGap)
     }
     return Number.isFinite(proposed) && low <= high ? { x: raw.x, y: clamp(proposed, low, high) } : raw
+  }
+
+  /** 职责专属的无球插上：边后卫套边、前插中场后插禁区（与普通前插共用最多 2 人同时冲刺的上限）。 */
+  private signatureRun(p: PesPlayer, runners: number): void {
+    if (runners >= 2 || this.time <= p.runUntil || p.slot === 0) return
+    const P = this.spec
+    const K = P.K
+    const t = this.teams[p.ti]
+    const b = this.ball
+    const bxt = b.x * t.dir
+    const overlap = this.pref(p, 'overlap')
+    if (overlap > 0 && p.line < 0.45) {
+      const homeY = this.homeWorld(p).y
+      const sameFlank = Math.sign(b.y) === Math.sign(homeY) && Math.abs(b.y) > 6 * K
+      const ahead = bxt - p.pos.x * t.dir
+      if (sameFlank && ahead > 4 * K && bxt > -12 * K && bxt < P.HL - 14 * K && this.rng.float() < 0.03 + 0.06 * overlap) {
+        p.runTarget = { x: clamp(bxt + 9 * K, -P.HL + 6, P.HL - 8 * K) * t.dir, y: (Math.sign(homeY) || 1) * (P.HW - 3.5) }
+        p.runUntil = this.time + 1.8 + 0.6 * overlap
+      }
+      return
+    }
+    const lateRun = this.pref(p, 'lateRun')
+    if (lateRun > 0 && p.line > 0.3 && p.line < 0.75 && bxt > P.HL - 34 * K) {
+      const owner = b.owner >= 0 ? this.players[b.owner] : null
+      if (owner && owner.ti === p.ti && owner !== p && this.rng.float() < 0.03 + 0.05 * lateRun) {
+        const spotLx = P.HL - this.penaltySpotDepth() - 1.5 * K
+        p.runTarget = { x: spotLx * t.dir, y: clamp(-b.y * 0.25, -P.PEN_W / 3, P.PEN_W / 3) }
+        p.runUntil = this.time + 1.6 + 0.5 * lateRun
+      }
+    }
+  }
+
+  /** 职责专属的无球接应站位：抢点包抄、二点前插。 */
+  private signatureSupportSpot(p: PesPlayer, tgt: Vec2, owner: PesPlayer | null): Vec2 {
+    const P = this.spec
+    const K = P.K
+    const t = this.teams[p.ti]
+    const b = this.ball
+    const bxt = b.x * t.dir
+    const poach = this.pref(p, 'poach')
+    if (poach !== 0 && bxt > P.HL - 30 * K && Math.abs(b.y) > P.PEN_W / 2 - 2) {
+      if (poach > 0) {
+        const spot = { x: (P.HL - 5.5 * K) * t.dir, y: (Math.sign(b.y) || 1) * 2.2 }
+        return { x: lerp(tgt.x, spot.x, 0.55 * poach), y: lerp(tgt.y, spot.y, 0.55 * poach) }
+      }
+      return { x: lerp(tgt.x, (P.HL - P.PEN_D - 2 * K) * t.dir, 0.4 * -poach), y: tgt.y }
+    }
+    const second = this.pref(p, 'secondBall')
+    if (second > 0 && owner && owner.ti === p.ti && owner !== p && bxt > P.HL - 28 * K) {
+      const spot = { x: (P.HL - P.PEN_D - 2.5 * K) * t.dir, y: b.y * 0.25 }
+      return { x: lerp(tgt.x, spot.x, 0.5 * second), y: lerp(tgt.y, spot.y, 0.5 * second) }
+    }
+    return tgt
+  }
+
+  /** 上抢人选的距离权重：逼抢积极、上抢截击的球员更容易被派去上抢；屏障/拖后补位的球员守住位置。 */
+  private pressWeight(t: PesTeam, p: PesPlayer, ip: Vec2): number {
+    const K = this.spec.K
+    let f = 1 - 0.18 * this.pref(p, 'press')
+    const stepUp = this.pref(p, 'stepUp')
+    if (stepUp !== 0) {
+      const ahead = (ip.x - p.pos.x) * t.dir
+      if (ahead > 0 && ahead < 14 * K) f -= 0.14 * stepUp
+    }
+    const screen = this.pref(p, 'screen')
+    if (screen > 0 && Math.abs(ip.y - p.pos.y) > 10 * K) f += 0.2 * screen
+    const sweep = this.pref(p, 'sweepCover')
+    if (sweep > 0) f += 0.2 * sweep
+    return clamp(f, 0.55, 1.5)
   }
 
   private decideLoose(p: PesPlayer): void {
@@ -2289,8 +2439,20 @@ export class PesMatch {
     if (!inPoss) {
       // 防线：最高不能超过这条线；同时不能站在球的前面（球门一侧才是防守位置）
       const lineX = clamp(K * (-30 + effLine * 26) + (bxt + P.HL) * 0.16, -40 * K, -5 * K)
+      // 回防意愿：中前场球员防守站位更深 / 更靠前留反击点。
+      const trackBack = this.pref(p, 'trackBack')
+      if (trackBack !== 0 && p.line >= 0.4) lx -= K * trackBack * 5
+      // 屏障防线：钉在后卫线正前方、守住中路。
+      const screen = this.pref(p, 'screen')
+      if (screen > 0) {
+        lx = Math.min(lx, lineX + (10 - 3 * screen) * K)
+        ly *= 1 - 0.35 * screen
+      }
       if (p.line <= 0.35) lx = Math.min(lx, lineX)
       if (p.line <= 0.55) lx = Math.min(lx, bxt - 2.0)
+      // 拖后补位：对手在其半场组织时比防线深一个身位，清理过顶长传；球进入本方半场后回到防线，不破坏越位线。
+      const sweep = this.pref(p, 'sweepCover')
+      if (sweep !== 0 && p.line <= 0.35 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
       lx = Math.max(lx, -P.HL + 6 * K)
     } else {
       const runPref = this.pref(p, 'forwardRun')
@@ -2303,11 +2465,47 @@ export class PesMatch {
       else if (p.line > 0.35) lx = Math.max(lx, Math.min(bxt - 9 * K - holdPull, P.HL - 22 * K - holdPull))
       else if (p.line > 0.22) lx = Math.max(lx, Math.min(bxt - 19 * K - holdPull, P.HL - 30 * K - holdPull))
       else lx = Math.max(lx, Math.min(bxt - 32 * K - holdPull, P.HL - 40 * K - holdPull))
+      const shifted = this.signatureShape(p, lx, ly, lx0, ly0, bxt, byt)
+      lx = shifted.lx
+      ly = shifted.ly
     }
 
     lx = clamp(lx, -P.HL + 3, P.HL - 3)
     ly = clamp(ly, -P.HW + 2.5, P.HW - 2.5)
     return { x: lx * dir, y: ly * dir }
+  }
+
+  /** 职责专属的控球站位：贴边拉开、收中接应、内收组织、回撤要球、游弋线间、拖后补位。 */
+  private signatureShape(p: PesPlayer, lx: number, ly: number, lx0: number, ly0: number, bxt: number, byt: number): { lx: number; ly: number } {
+    const P = this.spec
+    const K = P.K
+    const side = Math.sign(ly0 || ly) || 1
+    const sweep = this.pref(p, 'sweepCover')
+    if (sweep > 0) lx -= K * 4 * sweep
+    const hug = this.pref(p, 'hugLine')
+    if (hug !== 0) ly += side * K * 5 * hug
+    const tuck = this.pref(p, 'tuckIn')
+    if (tuck !== 0) ly *= 1 - 0.35 * tuck
+    const invert = this.pref(p, 'invert')
+    if (invert > 0) {
+      ly *= 1 - 0.5 * invert
+      lx += K * 4 * invert
+    }
+    const drop = this.pref(p, 'dropDeep')
+    if (drop > 0 && bxt < 4 * K) {
+      lx = lerp(lx, bxt - 6 * K, 0.5 * drop)
+      ly = lerp(ly, byt * 0.6, 0.3 * drop)
+    } else if (drop < 0) {
+      lx += K * 3 * -drop
+    }
+    const pocket = this.pref(p, 'pocket')
+    if (pocket > 0) {
+      const t = this.teams[p.ti]
+      const lineLx = this.secondLastLx(t, this.other(t))
+      lx = lerp(lx, Math.min(lx, lineLx - 7 * K), 0.6 * pocket)
+      ly = lerp(ly, side * 0.18 * P.W, 0.4 * pocket)
+    }
+    return { lx, ly }
   }
 
   /**
@@ -2720,6 +2918,15 @@ export class PesMatch {
         }
       } else {
         dirVec = norm(toGoal.x + side.x * wig * 0.5, toGoal.y + side.y * wig * 0.5)
+      }
+      // 内切：边路持球向禁区肋部切；下底：沿边线直插底线。
+      if (Math.abs(p.pos.y) > P.PEN_W / 2 - 3) {
+        const cutIn = this.pref(p, 'cutInside')
+        if (cutIn !== 0) dirVec = norm(dirVec.x, dirVec.y - Math.sign(p.pos.y) * 0.45 * cutIn)
+        const byline = this.pref(p, 'byline')
+        if (byline > 0 && P.HL - p.pos.x * t.dir > 0.08 * P.L) {
+          dirVec = norm(lerp(dirVec.x, t.dir, 0.6 * byline), lerp(dirVec.y, 0, 0.6 * byline))
+        }
       }
       // 真正单刀/反击甩开防线：身前与齐平位均无外场后卫、已面向球门方向、前方 5m 空旷、且与最近后卫已有 >1.5m 身位优势
       const defenderAheadOrLevel = opps.some((o) => o.role !== 'GK'
@@ -3165,8 +3372,9 @@ export class PesMatch {
           const behind = toDef.x * att.facing.x + toDef.y * att.facing.y < -0.70
           // 力量对抗身位：更强壮的防守人更容易挤入对抗圈，更强壮的持球人则能多顶开一步护球空间
           const strShift = clamp(((d.ab.strength ?? 0.65) - (att.ab.strength ?? 0.65)) * 0.22, -0.18, 0.18)
+            + 0.14 * this.pref(d, 'tackleHard') - 0.08 * Math.max(0, this.pref(att, 'holdUp'))
           if (td < (behind ? 1.56 : 1.70) + strShift) this.tryTackle(d, att)
-        } else if (td < 1.7) {
+        } else if (td < 1.7 + 0.14 * this.pref(d, 'tackleHard')) {
           this.tryTackle(d, att)
         }
       }
@@ -3234,9 +3442,10 @@ export class PesMatch {
   private tryTackle(def: PesPlayer, att: PesPlayer): void {
     if (def.tackleCd > 0 || att.role === 'GK' || att.noClaim > 0.05) return
     const d = dist(def.pos, att.pos)
-    if (d > (this.v2 ? 1.90 : 1.6)) return
+    const tackleHard = this.pref(def, 'tackleHard')
+    if (d > (this.v2 ? 1.90 : 1.6) + 0.14 * tackleHard) return
 
-    def.tackleCd = 0.75 + this.rng.float() * 0.35
+    def.tackleCd = (0.75 + this.rng.float() * 0.35) * (1 - 0.2 * tackleHard)
 
     const defTeam = this.teams[def.ti]
     if (this.contact) {
@@ -3667,7 +3876,7 @@ export class PesMatch {
         continue
       }
       const ip = b.owner >= 0 ? { x: b.x + b.vx * 0.2, y: b.y + b.vy * 0.2 } : this.predictBall(0.4)
-      const eta = (p: PesPlayer): number => dist(p.pos, ip) / Math.max(2.5, this.maxSpeed(p) * 0.6)
+      const eta = (p: PesPlayer): number => dist(p.pos, ip) / Math.max(2.5, this.maxSpeed(p) * 0.6) * this.pressWeight(t, p, ip)
       const sorted = outfield.slice().sort((a, c) => eta(a) - eta(c))
       if (v2) {
         this.assignPressers(t, v2, outfield, ip, prevPresser, prevPresser2)
@@ -3823,9 +4032,10 @@ export class PesMatch {
     const allowed = !regroup && (counterpress || u <= engagement)
     const emergencyLimit = params.emergencyRadius * K
 
+    const pressDist = (p: PesPlayer): number => dist(p.pos, ip) * this.pressWeight(t, p, ip)
     const near = outfield
-      .filter((p) => dist(p.pos, ip) <= search)
-      .sort((a, c) => dist(a.pos, ip) - dist(c.pos, ip) || a.pid - c.pid)
+      .filter((p) => pressDist(p) <= search)
+      .sort((a, c) => pressDist(a) - pressDist(c) || a.pid - c.pid)
 
     let picked: PesPlayer[] = []
     const canKeepSchedule = this.tacticalMechanics

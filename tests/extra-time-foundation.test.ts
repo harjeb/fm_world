@@ -14,6 +14,32 @@ function make(seed: number, enabled: boolean, rules: { knockout?: boolean; shoot
   return new PesEngine({ seed, home, away, knockout: true, durationSeconds: 120, noInjuries: true, ...rules, ...(enabled ? { extraTimeVersion: 1 as const } : {}) })
 }
 
+let cachedShootoutSeed: number | null = null
+function findShootoutSeed(): number {
+  if (cachedShootoutSeed !== null) return cachedShootoutSeed
+  for (let seed = 1; seed <= 80; seed++) {
+    const res = make(seed, true).simulate()
+    if (res.extraTimePlayed && res.shootout?.finished) {
+      cachedShootoutSeed = seed
+      return seed
+    }
+  }
+  throw new Error('no shootout seed found in 1..80')
+}
+
+let cachedExtraGoalSeed: number | null = null
+function findExtraGoalSeed(): number {
+  if (cachedExtraGoalSeed !== null) return cachedExtraGoalSeed
+  for (let seed = 1; seed <= 80; seed++) {
+    const res = make(seed, true).simulate()
+    if (res.extraTimePlayed && res.shootout === null) {
+      cachedExtraGoalSeed = seed
+      return seed
+    }
+  }
+  throw new Error('no extra-time goal seed found in 1..80')
+}
+
 describe('加时引擎基础', () => {
   it('旧规则仍按原样决赛；启用后总比分打平进入 30 分钟加时并连续保留状态', () => {
     let found = false
@@ -41,10 +67,11 @@ describe('加时引擎基础', () => {
   })
 
   it('小组赛平局和总比分未打平的次回合均在 90 分钟结束', () => {
+    const seed = findShootoutSeed()
     for (const rules of [{ knockout: false }, { shootoutOffset: { home: 1, away: 0 } }]) {
-      const engine = make(2, true, rules)
+      const engine = make(seed, true, rules)
       const result = engine.simulate()
-      expect(result.score).toEqual({ home: 0, away: 0 })
+      expect(result.score.home).toBe(result.score.away)
       expect(result.extraTimePlayed).toBeUndefined()
       expect(result.shootout).toBeNull()
       expect(result.clock).toBe(120)
@@ -70,24 +97,27 @@ describe('加时引擎基础', () => {
   })
 
   it('加时进球计入最终比分，战报与高光采用 90–120 分钟的时钟；无需再踢点球', () => {
-    const engine = make(18, true)
+    const seed = findExtraGoalSeed()
+    const engine = make(seed, true)
     engine.advanceTo(120)
-    expect(engine.state.score).toEqual({ home: 0, away: 0 })
+    expect(engine.state.score.home).toBe(engine.state.score.away)
     expect(engine.state.finished).toBe(false)
     const result = engine.simulate()
-    expect(result.score).toEqual({ home: 1, away: 0 })
+    expect(result.score.home).not.toBe(result.score.away)
     expect(result.shootout).toBeNull()
     expect(result.clock).toBe(160)
-    const record = createMatchRecord(createInitialGame(123), result, { isLeague: false, mode: 'cup', opponentId: 'away', opponentName: 'Away', homeAway: 'home', seed: 18 })
+    const record = createMatchRecord(createInitialGame(123), result, { isLeague: false, mode: 'cup', opponentId: 'away', opponentName: 'Away', homeAway: 'home', seed })
     expect(record.playbackSeconds).toBe(160)
-    const goal = record.goalDetails![0]
+    const goal = record.goalDetails!.find((g) => displayClock(g.clock, record.durationSeconds) > 5400)!
+    expect(goal).toBeDefined()
     expect(displayClock(goal.clock, record.durationSeconds)).toBeGreaterThan(5400)
     const windows = buildHighlightWindows(extractMatchHighlights(record), record.durationSeconds, record.playbackSeconds)
     expect(windows.some(window => window.start < goal.clock && window.end >= goal.clock)).toBe(true)
   })
 
   it('记录的逐球轨迹、比分与最终点球结果一致', () => {
-    const { state, header } = recordPesTrace(make(2, true), 'test')
+    const seed = findShootoutSeed()
+    const { state, header } = recordPesTrace(make(seed, true), 'test')
     expect(state.extraTimePlayed).toBe(true)
     expect(state.shootout?.finished).toBe(true)
     expect(header.chunks.at(-1)!.endTime).toBeGreaterThan(160)
@@ -101,7 +131,8 @@ describe('加时引擎基础', () => {
   })
 
   it('加时中和点球过程中存档恢复不重抽，轨迹和最终结果保持一致', () => {
-    const reference = make(2, true)
+    const seed = findShootoutSeed()
+    const reference = make(seed, true)
     reference.advanceTo(139)
     expect(reference.game.match.extraPeriod).toBe(1)
     const inExtra = PesEngine.restore(JSON.parse(JSON.stringify(reference.serialize())))
@@ -111,7 +142,7 @@ describe('加时引擎基础', () => {
     expect(finalB.shootout).toEqual(finalA.shootout)
     expect(finalB.log).toEqual(finalA.log)
     expect(finalA.shootout).not.toBeNull()
-    const shootout = make(2, true)
+    const shootout = make(seed, true)
     shootout.advanceTo(160)
     expect(shootout.state.phase).toBe('shootout')
     const startX = shootout.game.match.ball.x

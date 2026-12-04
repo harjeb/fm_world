@@ -687,8 +687,18 @@ export type AutoSubPlan = {
 }
 
 export type PreferenceLevel = -2 | -1 | 0 | 1 | 2
-export type OutfieldPreferenceKey = 'shoot' | 'dribble' | 'passRisk' | 'cross' | 'forwardRun'
-export type GkPreferenceKey = 'gkDistribution' | 'gkRush'
+/** 外场通用行动偏好（按职责分组展示，每组 5 项）。 */
+export type OutfieldCommonPreferenceKey =
+  | 'shoot' | 'dribble' | 'passRisk' | 'cross' | 'forwardRun'
+  | 'press' | 'trackBack' | 'markTight'
+/** 外场职责专属行动偏好（每个职责 1–2 项，其他职责没有）。 */
+export type OutfieldSignaturePreferenceKey =
+  | 'stepUp' | 'sweepCover' | 'longSwitch'
+  | 'overlap' | 'invert' | 'tuckIn' | 'earlyCross' | 'byline' | 'hugLine' | 'cutInside' | 'curlShot'
+  | 'dropDeep' | 'killerPass' | 'screen' | 'tackleHard' | 'lateRun' | 'longShot'
+  | 'poach' | 'firstTime' | 'holdUp' | 'aerialTarget' | 'runBehind' | 'channelRun' | 'pocket' | 'secondBall'
+export type OutfieldPreferenceKey = OutfieldCommonPreferenceKey | OutfieldSignaturePreferenceKey
+export type GkPreferenceKey = 'gkDistribution' | 'gkRush' | 'gkQuickRelease' | 'gkSweepHigh'
 export type PreferenceKey = OutfieldPreferenceKey | GkPreferenceKey
 export type SlotActionPreferences = Partial<Record<PreferenceKey, PreferenceLevel>>
 

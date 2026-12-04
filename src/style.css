@@ -4990,6 +4990,44 @@ button.nm-recent:hover { background: var(--raised); }
   color: #38bdf8;
   background: rgba(56, 189, 248, 0.14);
 }
+.pref-default-mark {
+  font-style: normal;
+  font-weight: 500;
+  font-size: 10.5px;
+  color: var(--text-3);
+  margin-left: 6px;
+}
+.pref-limit-mark {
+  font-style: normal;
+  font-size: 10px;
+  margin-left: 4px;
+  opacity: 0.8;
+}
+.pref-row-changed .pref-name::after {
+  content: '•';
+  color: var(--gold, #f5b301);
+  margin-left: 4px;
+}
+.pref-signature-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 11.5px;
+}
+.pref-rows-signature {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--gold, #f5b301) 45%, transparent);
+  background: color-mix(in srgb, var(--gold, #f5b301) 7%, transparent);
+}
+.pref-row-signature .pref-name {
+  color: var(--gold, #f5b301);
+}
+.pref-limit-hint {
+  color: var(--text-3);
+}
 .pref-slider-wrap {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr) 52px;

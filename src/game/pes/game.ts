@@ -7,6 +7,7 @@
  * 新淘汰赛在 90 分钟战平时续踢加时；点球动画只表现结算内核决定的每脚结果。
  */
 import { ROLES, isRoleValidForPitchPosition } from '../data/roles.ts'
+import { effectiveSlotPreferences } from '../action-preferences.ts'
 import { effectivePlayerFamiliarity, isHighIntensityTactics } from '../age-profile.ts'
 import { MAX_SUBS, customPitchPositionFor, customSpotFor } from '../squad.ts'
 import { MATCH_MENTALITY_LABELS, MATCH_TACTICS, executeTeamAutoSubs, validateLiveAutoSubPlan } from '../match/management.ts'
@@ -173,6 +174,12 @@ function refreshPlayerFamiliarities(match: PesMatch, settlement: PesSettlement):
   }
 }
 
+/** 交给物理比赛的最终行动偏好：职责默认档位 + 玩家槽位覆盖，按职责硬约束裁剪。 */
+function enginePrefs(player: MatchPlayerState): { prefs?: import('../types.ts').SlotActionPreferences } {
+  const prefs = effectiveSlotPreferences(player.role, player.actionPreferences, player.position === 'GK')
+  return prefs ? { prefs } : {}
+}
+
 function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRatings, simV2: boolean): PesTeamInit {
   const custom: Record<string, { x: number; y: number }> = {}
   const slotPositions: Partial<Record<string, import('../types.ts').PitchPosition>> = {}
@@ -199,7 +206,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
         stamina: player.stamina / Math.max(1, player.maxStamina),
         ref: player.id,
         familiarity: playerFamiliarityForTeam(team, input, player, simV2),
-        ...(player.actionPreferences ? { prefs: { ...player.actionPreferences } } : {}),
+        ...enginePrefs(player),
       }
     }),
   }
@@ -799,7 +806,7 @@ export class PesGame {
               else delete mp.actionPreferences
               const pid = this.settlement.pidFor(mp.id)
               if (pid >= 0) {
-                physUpdates.push({ pid, role: a.pesRole, nx: a.nx, ny: a.ny, line: a.line, prefs: slotPref ? { ...slotPref } : null })
+                physUpdates.push({ pid, role: a.pesRole, nx: a.nx, ny: a.ny, line: a.line, prefs: effectiveSlotPreferences(mp.role, mp.actionPreferences, mp.position === 'GK') ?? null })
               }
             }
             team.formationId = resolved.targetFormation.formationId

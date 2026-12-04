@@ -275,7 +275,7 @@ describe('FM Tactical Slots & Custom Match Plan Rules', () => {
     expect(physRoles.filter((r) => r === 'ST').length).toBe(2)
 
     // Advance past minute 50 (500s) → rule-phase-1 window ended, should revert cleanly back to 4-3-3!
-    pes.advance(260)
+    while (pes.match.time < 500 && !pes.state.finished) pes.advance(10)
     expect(homeTeam.formationId).toBe('4-3-3')
     expect(homeTeam.activeRuleName).toBeUndefined()
     expect(homeTeam.players.filter((p) => p.onPitch && p.position === 'CB').length).toBe(2)
