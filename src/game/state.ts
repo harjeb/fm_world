@@ -60,10 +60,19 @@ export function setRemoteSaver(saver: RemoteSaver | null): void {
   remoteSaver = saver
 }
 
+const TEST_INIT_CACHE_MAX = 4
+const testInitGameCache = new Map<string, GameState>()
+const isVitestEnv = (): boolean => Boolean((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITEST)
+
 export function createInitialGame(seed?: number, clubName = '青石'): GameState {
   const gameSeed = seed ?? Math.floor(Math.random() * 0x7fffffff)
   // 从最近一个开赛时间点（北京时间 12:00 / 20:00）开始：第 1 轮马上就能踢。
   const startedAt = latestKickoffAt(Date.now())
+  const cacheKey = seed !== undefined && isVitestEnv() ? `${gameSeed}|${clubName}|${startedAt}` : null
+  if (cacheKey) {
+    const cached = testInitGameCache.get(cacheKey)
+    if (cached) return structuredClone(cached)
+  }
   const { playerTeam, aiTeams, freeStars } = buildLeague(gameSeed, clubName)
   const roster = playerTeam.players
   ensureUniqueShirtNumbers(roster)
@@ -94,6 +103,13 @@ export function createInitialGame(seed?: number, clubName = '青石'): GameState
   economyOf(game)
   ensurePve(game)
   ensureAchievements(game)
+  if (cacheKey) {
+    if (testInitGameCache.size >= TEST_INIT_CACHE_MAX) {
+      const oldest = testInitGameCache.keys().next().value
+      if (oldest !== undefined) testInitGameCache.delete(oldest)
+    }
+    testInitGameCache.set(cacheKey, structuredClone(game))
+  }
   return game
 }
 

@@ -7,10 +7,20 @@ import { recordPesTrace } from '../src/game/pes/trace.ts'
 import { displayClock } from '../src/game/match/time.ts'
 import { buildHighlightWindows, extractMatchHighlights } from '../src/game/review.ts'
 
+let cachedInputs: { home: ReturnType<typeof teamInputFromLineup>; away: ReturnType<typeof teamInputFromAI> } | null = null
+function baseInputs() {
+  if (!cachedInputs) {
+    const game = createInitialGame(123)
+    cachedInputs = {
+      home: teamInputFromLineup(game.roster, game.lineup, { id: 'player', name: game.clubName, color: '#123456', accent: '#ffffff' }),
+      away: teamInputFromAI(game.aiTeams[0]),
+    }
+  }
+  return cachedInputs
+}
+
 function make(seed: number, enabled: boolean, rules: { knockout?: boolean; shootoutOffset?: { home: number; away: number } } = {}) {
-  const game = createInitialGame(123)
-  const home = teamInputFromLineup(game.roster, game.lineup, { id: 'player', name: game.clubName, color: '#123456', accent: '#ffffff' })
-  const away = teamInputFromAI(game.aiTeams[0])
+  const { home, away } = baseInputs()
   return new PesEngine({ seed, home, away, knockout: true, durationSeconds: 120, noInjuries: true, ...rules, ...(enabled ? { extraTimeVersion: 1 as const } : {}) })
 }
 

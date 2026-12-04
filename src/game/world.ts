@@ -461,21 +461,40 @@ function createWorldGameFromSetup(setup: WorldSetup, seed: number, startedAt: nu
   return game
 }
 
-export function createWorldGame(seed = Math.floor(Math.random() * 0x7fffffff), requestedClubId?: string, clubName?: string, startedAt = latestKickoffAt(Date.now())): GameState {
-  const setup = createWorld(seed, requestedClubId, startedAt)
-  const aiClubs = seedAIClubs(setup.world, seed)
-  const game = createWorldGameFromSetup(setup, seed, startedAt, clubName, aiClubs)
+const TEST_WORLD_CACHE_MAX = 4
+const testWorldGameCache = new Map<string, GameState>()
+const isVitestWorldEnv = (): boolean => Boolean((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITEST)
+
+export function createWorldGame(seed?: number, requestedClubId?: string, clubName?: string, startedAt = latestKickoffAt(Date.now())): GameState {
+  const worldSeed = seed ?? Math.floor(Math.random() * 0x7fffffff)
+  const cacheKey = seed !== undefined && isVitestWorldEnv()
+    ? `${worldSeed}|${requestedClubId ?? ''}|${clubName ?? ''}|${startedAt}`
+    : null
+  if (cacheKey) {
+    const cached = testWorldGameCache.get(cacheKey)
+    if (cached) return structuredClone(cached)
+  }
+  const setup = createWorld(worldSeed, requestedClubId, startedAt)
+  const aiClubs = seedAIClubs(setup.world, worldSeed)
+  const game = createWorldGameFromSetup(setup, worldSeed, startedAt, clubName, aiClubs)
   const teams = Object.fromEntries(game.aiTeams.map((team) => [team.id, team]))
-  grantAllAISeasonYouth(setup.world, teams, aiClubs, seed, game.freeStars, {
+  grantAllAISeasonYouth(setup.world, teams, aiClubs, worldSeed, game.freeStars, {
     rememberGraduates: true,
     reservedNames: [
-      ...nameBook(seed, setup.world.seasonIndex).flatMap((names) => names.flatMap(({ name, enName }) => [name, enName])),
+      ...nameBook(worldSeed, setup.world.seasonIndex).flatMap((names) => names.flatMap(({ name, enName }) => [name, enName])),
       ...[...game.roster, ...(game.reserveStars ?? [])].flatMap((player) => [player.name, player.enName]),
     ],
   })
   ensurePve(game)
   ensureAchievements(game)
   syncWorldAIAchievements(setup.world, aiClubs, teams, startedAt)
+  if (cacheKey) {
+    if (testWorldGameCache.size >= TEST_WORLD_CACHE_MAX) {
+      const oldest = testWorldGameCache.keys().next().value
+      if (oldest !== undefined) testWorldGameCache.delete(oldest)
+    }
+    testWorldGameCache.set(cacheKey, structuredClone(game))
+  }
   return game
 }
 
