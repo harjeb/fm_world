@@ -145,6 +145,29 @@ describe('教练场上加成：结算评分', () => {
     expect(withBonus.pace - without.pace).toBeCloseTo((0.85 * 100 + 0.15 * 150) * perPoint, 6)
     expect(withBonus.accel - without.accel).toBeCloseTo(0.7 * 150 * perPoint, 6)
   })
+
+  it('PES 运动层：未饱和区间速度/爆发加成只叠加一次，不会重复加成', () => {
+    const game = createInitialGame(313)
+    const home = teamInputFromLineup(game.roster, game.lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+    const away = teamInputFromLineup(game.roster, game.lineup, { id: 'a', name: 'A', color: '#000', accent: '#fff' })
+    home.coachBonus = { main: 'speed', mainPoints: 100, sub: 'acceleration', subPoints: 150 }
+    const engine = new MatchEngine({ seed: 3, home, away, knockout: false })
+    const ratings = new MotionRatings(() => engine.state, () => engine.state.durationSeconds)
+    const team = engine.getTeam('home')
+    const player = team.players.find((entry) => entry.position !== 'GK' && entry.onPitch)!
+    for (const key of ['speed', 'acceleration', 'agility'] as const) player.attrs[key] = 37.6
+    const without = ratings.abilities({ ...player, coachBonus: undefined })
+    const withBonus = ratings.abilities(player)
+    expect(without.pace).toBeLessThan(0.8)
+    expect(without.accel).toBeLessThan(0.8)
+    const perPoint = 0.009 / MAIN_ATTR_SCALE
+    expect(withBonus.pace - without.pace).toBeCloseTo((0.85 * 100 + 0.15 * 150) * perPoint, 6)
+    expect(withBonus.accel - without.accel).toBeCloseTo(0.7 * 150 * perPoint, 6)
+    // 换下场后不再享受教练速度/爆发加成
+    const offPitch = ratings.abilities({ ...player, onPitch: false })
+    expect(offPitch.pace).toBeCloseTo(without.pace, 6)
+    expect(offPitch.accel).toBeCloseTo(without.accel, 6)
+  })
 })
 
 describe('教练场上加成：关卡接入', () => {

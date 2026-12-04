@@ -8,7 +8,6 @@ import { buildPeakTeam } from '../src/game/peak.ts'
 import { ensurePve } from '../src/game/pve.ts'
 import { STANDARD_MATCH_ENVIRONMENT, type MatchEnvironment } from '../src/game/match/environment.ts'
 import { validatePeakSave, preservePeakAttempts } from '../server/peak-guard.ts'
-import { PEAK_DAILY_LIMIT } from '../src/game/peak-attempts.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
 import { GOAL_Y, PITCH_LENGTH } from '../src/game/match/team.ts'
 import type { GameState, MatchRecord } from '../src/game/types.ts'
@@ -34,6 +33,7 @@ type SetPieceInternals = {
   resolveAerial(...args: unknown[]): unknown
   deliverFreeKick(...args: unknown[]): unknown
   crossLanding(from: { x: number; y: number }, intended: { x: number; y: number }): { to: { x: number; y: number }; span: number }
+  driftFlightTarget(from: { x: number; y: number }, to: { x: number; y: number }, span: number, airborne: boolean): { x: number; y: number }
 }
 
 function cornerEngine(environment: MatchEnvironment | undefined, rulesVersion?: number): SetPieceInternals {
@@ -55,10 +55,12 @@ function spy(engine: SetPieceInternals, name: 'resolveAerial' | 'deliverFreeKick
   return captured
 }
 
-function runContinuousSetPiece(engine: SetPieceInternals, pending: unknown): { flight: { to: { x: number; y: number }; endsAt: number } | undefined; action: { resolveAt: number; choice: { point: { x: number; y: number } } } } {
+type RecordedFlight = { to: { x: number; y: number }; endsAt: number; startedAt: number; truncated?: true }
+
+function runContinuousSetPiece(engine: SetPieceInternals, pending: unknown): { flight: RecordedFlight | undefined; action: { resolveAt: number; startedAt: number; flight?: RecordedFlight; choice: { point: { x: number; y: number } } } } {
   engine.state.pendingSetPiece = pending as never
   engine.beginSetPieceAction(pending)
-  const action = engine.state.action as never as { releaseAt: number; resolveAt: number; flight?: { to: { x: number; y: number }; endsAt: number }; choice: { point: { x: number; y: number } } }
+  const action = engine.state.action as never as { releaseAt: number; resolveAt: number; startedAt: number; flight?: RecordedFlight; choice: { point: { x: number; y: number } } }
   engine.state.clock = action.releaseAt
   engine.releaseContinuousAction(action)
   engine.state.clock = action.resolveAt
@@ -98,15 +100,36 @@ describe('分步定位球：受风落点只算一次，球路与结算共用', (
     expect(captured.point).not.toEqual({ x: PITCH_LENGTH - 8, y: GOAL_Y })
   })
 
-  it('半场结束：球路和结算都被本节终点截断，落点仍等于 flight.to', () => {
+  it('半场结束：按剩余时间重算风偏并截断球路，落点仍等于 flight.to', () => {
     const engine = cornerEngine(E8)
     const periodEnd = engine.state.durationSeconds / 2
     engine.state.clock = periodEnd - 0.05
     const captured = spy(engine, 'resolveAerial')
     const { flight, action } = runContinuousSetPiece(engine, { type: 'corner', teamSide: 'home', x: 104, y: 1 })
-    expect(flight!.endsAt).toBeLessThanOrEqual(periodEnd + 1e-6)
-    expect(action.resolveAt).toBeLessThanOrEqual(periodEnd + 1e-6)
-    expect(captured.point).toEqual(flight!.to)
+    expect(flight!.endsAt).toBeCloseTo(periodEnd, 6)
+    expect(action.resolveAt).toBeCloseTo(periodEnd, 6)
+    // 被截断的传中不再争顶：哨声吹停，球权留在下一节开球。
+    expect(action.flight?.truncated).toBe(true)
+    expect(captured.point).toBeUndefined()
+    // 落点按剩余时间线性推进后再叠加风偏，而不是按完整飞行时间算风。
+    const launch = { x: 104, y: 1 }
+    const intended = { x: PITCH_LENGTH - 8, y: GOAL_Y }
+    const landing = engine.crossLanding(launch, intended)
+    const startedAt = flight!.startedAt
+    const toTick = (value: number) => Math.round(value * 10) / 10
+    const arrival = toTick(startedAt + landing.span)
+    expect(arrival).toBeGreaterThan(periodEnd)
+    const elapsed = Math.max(0, toTick(periodEnd) - startedAt)
+    const fraction = elapsed / landing.span
+    const partial = {
+      x: launch.x + (intended.x - launch.x) * fraction,
+      y: launch.y + (intended.y - launch.y) * fraction,
+    }
+    const drifted = engine.driftFlightTarget(launch, partial, elapsed, true)
+    expect(flight!.to).toEqual(drifted)
+    // 截断后球远未到禁区（风只作用于剩余 0.1 秒的飞行），证明不是按完整飞行时间算的风
+    expect(Math.abs(flight!.to.x - PITCH_LENGTH + 8) + Math.abs(flight!.to.y - GOAL_Y))
+      .toBeGreaterThan(Math.abs(landing.to.x - PITCH_LENGTH + 8) + Math.abs(landing.to.y - GOAL_Y))
   })
 
   it('批量（v2）路径：争顶同样用受风落点', () => {
@@ -132,41 +155,56 @@ type PesInternals = {
   updateBall(dt: number): void
 }
 
-function predictAndFly(environment: MatchEnvironment | undefined) {
+function predictAndFly(environment: MatchEnvironment | undefined, dx = 22, dy = 6) {
   const { home, away } = inputs()
   const engine = new PesEngine({ seed: 11, home, away, knockout: false, durationSeconds: 900, ...(environment ? { environment } : {}) })
   const match = engine.game.match
   const internals = match as unknown as PesInternals
   const taker = match.teams[0].players.find((entry) => entry.slot > 0)!
   const dir = match.teams[0].dir
-  const nominal = { x: taker.pos.x + 22 * dir, y: taker.pos.y + 6 }
+  const nominal = { x: taker.pos.x + dx * dir, y: taker.pos.y + dy }
   const predicted = internals.predictCrossLanding(taker.pos, nominal)
   internals.launchCross(taker, nominal, -1, 'ok', false, -1, true)
   let elapsed = 0
+  let firstContact: { x: number; y: number; seconds: number; bounced: boolean } | null = null
   const dt = match.spec.DT
-  // 与 updateBall 的空中分支判据一致：不满足 z > 0.01 或 vz > 0.01 就转入地面滚动。
   while (match.ball.z > 0.01 || match.ball.vz > 0.01) {
     internals.updateBall(dt)
     elapsed += dt
+    if (!firstContact && match.ball.z === 0) {
+      firstContact = { x: match.ball.x, y: match.ball.y, seconds: elapsed, bounced: match.ball.vz > 0.01 }
+    }
   }
-  return { predicted, actual: { x: match.ball.x, y: match.ball.y }, seconds: elapsed }
+  const actual = firstContact ?? { x: match.ball.x, y: match.ball.y, seconds: elapsed, bounced: false }
+  return { predicted, actual, seconds: actual.seconds, finalSeconds: elapsed, bounced: actual.bounced }
 }
 
 describe('PES：预测点与实际首次触地一致', () => {
-  it('无风：预测与实际落点一致（阻力也算进去）', () => {
+  it('无风：中距离传中预测与实际首次触地一致（阻力也算进去）', () => {
     const { predicted, actual, seconds } = predictAndFly(undefined)
-    expect(actual.x).toBeCloseTo(predicted.to.x, 2)
-    expect(actual.y).toBeCloseTo(predicted.to.y, 2)
-    expect(seconds).toBeCloseTo(predicted.seconds, 2)
+    expect(actual.x).toBeCloseTo(predicted.to.x, 4)
+    expect(actual.y).toBeCloseTo(predicted.to.y, 4)
+    expect(seconds).toBeCloseTo(predicted.seconds, 4)
+  })
+
+  it('长传中（触地反弹）：预测停在首次触地，不越过弹跳且计入触地减速', () => {
+    for (const env of [undefined, E8, W8]) {
+      const { predicted, actual, seconds, finalSeconds, bounced } = predictAndFly(env, 40, 10)
+      expect(bounced).toBe(true)
+      expect(finalSeconds).toBeGreaterThan(seconds + 0.3)
+      expect(actual.x).toBeCloseTo(predicted.to.x, 4)
+      expect(actual.y).toBeCloseTo(predicted.to.y, 4)
+      expect(seconds).toBeCloseTo(predicted.seconds, 4)
+    }
   })
 
   it('东风与西风：预测把风算进去，且两个风向的横向落点相反', () => {
-    const east = predictAndFly(E8)
-    const west = predictAndFly(W8)
-    expect(east.actual.x).toBeCloseTo(east.predicted.to.x, 2)
-    expect(east.actual.y).toBeCloseTo(east.predicted.to.y, 2)
-    expect(west.actual.x).toBeCloseTo(west.predicted.to.x, 2)
-    expect(west.actual.y).toBeCloseTo(west.predicted.to.y, 2)
+    const east = predictAndFly(E8, 40, 10)
+    const west = predictAndFly(W8, 40, 10)
+    expect(east.actual.x).toBeCloseTo(east.predicted.to.x, 4)
+    expect(east.actual.y).toBeCloseTo(east.predicted.to.y, 4)
+    expect(west.actual.x).toBeCloseTo(west.predicted.to.x, 4)
+    expect(west.actual.y).toBeCloseTo(west.predicted.to.y, 4)
     expect(east.actual.y).toBeLessThan(west.actual.y)
   })
 })
@@ -268,6 +306,21 @@ describe('最高挑战以服务器为准', () => {
     delete (incoming.pve!.peak as { challenged?: number }).challenged
     preservePeakAttempts(before, incoming)
     expect(incoming.pve!.peak.challenged).toBe(201)
+  })
+
+  it('服务器最高挑战 201，旧客户端显式传回较低值 200 时保持 201 不回退', () => {
+    const before = peakGame(200, 201)
+    ensurePve(before)
+    before.pve!.peak.cleared = 200
+    before.pve!.peak.challenged = 201
+    const incoming = structuredClone(before)
+    incoming.pve!.peak.challenged = 200
+    expect(validatePeakSave(before, incoming)).toBeUndefined()
+    expect(incoming.pve!.peak.challenged).toBe(201)
+
+    const incoming2 = peakGame(200, 200)
+    preservePeakAttempts(before, incoming2)
+    expect(incoming2.pve!.peak.challenged).toBe(201)
   })
 
   it('客户端上报过高值时按服务器已知的最高值夹回', () => {

@@ -5669,8 +5669,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         else delete session.legendCoachClubId
       }
       if (body.game.activeMatch?.preplayed && !account.game.activeMatch) delete body.game.activeMatch
+      const submittedPeakStage = body.game.pve?.peak?.challenged
       const peakError = validatePeakSave(account.game, body.game)
       if (peakError) { await sendJson(409, { error: peakError, revision: account.revision, game: publicGame(account) }, true); return }
+      const peakProgressCorrected = submittedPeakStage !== body.game.pve?.peak?.challenged
       const legendError = validateLegendSave(account.game, body.game)
       if (legendError) { await sendJson(409, { error: legendError, revision: account.revision, game: publicGame(account) }, true); return }
       const legacyCupError = sharedWorld.world.seasonCupMode ? validateLegacyCupSave(account.game, body.game) : undefined
@@ -5887,7 +5889,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         revision: account.revision,
         updatedAt: account.updatedAt,
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ||
-          legendProgressCorrected || legendMasteryUnlocked || peakRewardClamped ? { resync: true } : {}),
+          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped ? { resync: true } : {}),
       })
       return
     }

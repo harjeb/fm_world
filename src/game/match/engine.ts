@@ -917,24 +917,38 @@ export class MatchEngine {
       // 传中一定是高球；18 米以上的长传按高球算。
       const airborne = choice.type === 'cross' || distance(launch, to) > 18
       if (!airborne) speed /= matchEnvironmentPhysics(this.state.environment).groundDecelScale
-      let span = clamp(distance(launch, to) / speed, 0.18, Math.max(0.2, action.resolveAt - this.state.clock))
+      const span = clamp(distance(launch, to) / speed, 0.18, Math.max(0.2, action.resolveAt - this.state.clock))
       let endsAt = toTick(this.state.clock + span)
+      let truncated = false
       if (choice.type === 'cross') {
-        // 传中：受风落点与到达时间在这里算一次，球路、回放、结算和争顶共用。
         const landing = this.crossLanding(launch, to)
-        to = landing.to
-        choice.point = { x: to.x, y: to.y }
-        // 半场结束会截断动作：到达时刻不能越过本节终点，结算也顺延到球落地那一刻。
         const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
-        endsAt = Math.min(periodEnd, Math.max(toTick(this.state.clock + landing.span), toTick(this.state.clock + MATCH_BASE_TICK_SECONDS)))
-        action.resolveAt = Math.max(action.resolveAt, endsAt)
-        span = Math.max(MATCH_BASE_TICK_SECONDS, endsAt - this.state.clock)
+        const arrival = toTick(this.state.clock + landing.span)
+        endsAt = Math.min(periodEnd, arrival)
+        truncated = arrival > periodEnd + 1e-6
+        if (truncated) {
+          const nominal = {
+            x: clamp(to.x, 1, PITCH_LENGTH - 1),
+            y: clamp(to.y, 1, PITCH_WIDTH - 1),
+          }
+          const elapsed = Math.max(0, endsAt - this.state.clock)
+          const fraction = elapsed / landing.span
+          const partial = {
+            x: launch.x + (nominal.x - launch.x) * fraction,
+            y: launch.y + (nominal.y - launch.y) * fraction,
+          }
+          to = this.driftFlightTarget(launch, partial, elapsed, true)
+        } else {
+          to = landing.to
+        }
+        choice.point = { ...to }
+        action.resolveAt = endsAt
       } else if (airborne) {
         to = this.driftFlightTarget(launch, to, span, true)
         // 结算和画面用同一个落点：环境修正只应用一次。
         choice.point = { x: to.x, y: to.y }
       }
-      flight = { kind: 'pass', from: launch, to, startedAt: this.state.clock, endsAt }
+      flight = { kind: 'pass', from: launch, to, startedAt: this.state.clock, endsAt, ...(truncated ? { truncated: true } : {}) }
     } else if (choice.kind === 'shoot') {
       const opts = {
         point: { x: carrier.x, y: carrier.y },
@@ -988,7 +1002,7 @@ export class MatchEngine {
   private resolveContinuousAction(action: MatchActionState): void {
     const logStart = this.state.log.length
     let entry: MatchLogEntry | null = null
-    if (action.kind === 'foul') {
+    if (action.kind === 'foul' || action.flight?.truncated) {
       this.state.action = null
       return
     }
@@ -1039,7 +1053,7 @@ export class MatchEngine {
     const taker = this.playerById(sp.takerId ?? null)
     if (!taker) return null
     if (sp.type === 'corner') {
-      // choice.point 在 beginSetPieceAction 里已经按风修正过，这里直接用，避免重复偏移。
+      // choice.point 已在出球时修正过，和回放采用同一落点。
       return this.resolveAerial(team, opp, choice.point, sp.teamSide, true, taker)
     }
     if (sp.type === 'free_kick') {

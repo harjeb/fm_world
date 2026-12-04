@@ -209,6 +209,8 @@ export type MatchActionChoice = {
 }
 
 export type MatchBallFlight = {
+  /** 半场结束时球仍在途中。 */
+  truncated?: true
   kind: 'pass' | 'shot' | 'loose'
   from: PitchPoint
   via?: PitchPoint

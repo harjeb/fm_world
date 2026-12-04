@@ -56,6 +56,7 @@ export function validatePeakSave(previous: GameState, incoming: GameState): stri
     return '存档已在另一设备更新：巅峰进度必须由服务器结算的比赛推进，请刷新页面后重试'
   }
   if (nextPeak) nextPeak.cleared = confirmedCleared
+  preservePeakAttempts(previous, incoming)
   return undefined
 }
 
@@ -74,19 +75,17 @@ export function preservePeakAttempts(previous: GameState, incoming: GameState): 
 
   const activeStage = previous.activeMatch?.context?.mode === 'peak' ? previous.activeMatch.context.stage : undefined
   const clearedNow = Math.max(
-    Number.isSafeInteger(target.cleared) ? target.cleared : 0,
-    source?.cleared ?? 0,
+    Number.isSafeInteger(target.cleared) && target.cleared > 0 ? target.cleared : 0,
+    Number.isSafeInteger(source?.cleared) && source!.cleared! > 0 ? source!.cleared! : 0,
   )
-  // 最高挑战的合法区间：[已通关, 服务器已知的最高值]。
+  const savedChallenged = Number.isSafeInteger(source?.challenged) && source!.challenged! > 0 ? source!.challenged! : 0
+  const activeStageNum = Number.isSafeInteger(activeStage) && activeStage! > 0 ? activeStage! : 0
   const trusted = Math.max(
     0,
     clearedNow,
-    source?.challenged ?? 0,
-    typeof activeStage === 'number' ? activeStage : 0,
+    savedChallenged,
+    activeStageNum,
   )
-  // 旧客户端可能根本不带这个字段：缺省时沿用服务器已知的最高挑战，而不是当成 0 降级。
-  const claimed = Number.isSafeInteger(target.challenged) ? target.challenged! : (source?.challenged ?? 0)
-  const value = Math.min(Math.max(claimed, clearedNow), trusted)
-  if (value > 0) target.challenged = value
+  if (trusted > 0) target.challenged = trusted
   else delete target.challenged
 }

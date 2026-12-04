@@ -54,10 +54,14 @@ describe('联机巅峰次数与存档保护', () => {
     const oldClient = structuredClone(state.game)
     delete oldClient.pve!.peak.dailyAttempts
     delete oldClient.pve!.peak.attemptCounter
-    expect((await save(oldClient, state.revision)).status).toBe(200)
+    oldClient.pve!.peak.challenged = 0
+    const oldSaveRes = await save(oldClient, state.revision)
+    expect(oldSaveRes.status).toBe(200)
+    expect((await oldSaveRes.json() as { resync?: boolean }).resync).toBe(true)
     state = await get()
     expect(state.game.pve!.peak.dailyAttempts?.count).toBe(1)
     expect(state.game.pve!.peak.attemptCounter).toBe(1)
+    expect(state.game.pve!.peak.challenged).toBe(1)
 
     const engine = restoreActiveEngine(state.game)!
     engine.simulate()

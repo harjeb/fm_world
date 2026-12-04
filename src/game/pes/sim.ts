@@ -29,7 +29,7 @@ import {
   type TacticalInstructionsV2,
   type TacticsParams,
 } from './tactics.ts'
-import { matchEnvironmentPhysics, playerEnvironmentStartScale, type MatchEnvironmentPhysics } from '../match/environment.ts'
+import { isStandardMatchEnvironment, matchEnvironmentPhysics, playerEnvironmentStartScale, type MatchEnvironmentPhysics } from '../match/environment.ts'
 import {
   DEFAULT_TACTICS,
   emptyStats,
@@ -83,6 +83,43 @@ const lerp = (a: number, b: number, t: number): number => a + (b - a) * t
 const norm = (x: number, y: number): Vec2 => {
   const l = Math.sqrt(x * x + y * y) || 1
   return { x: x / l, y: y / l }
+}
+
+type AirborneBall = Pick<PesBall, 'x' | 'y' | 'z' | 'vx' | 'vy' | 'vz' | 'spin'>
+
+function crossLaunch(from: Vec2, target: Vec2): AirborneBall {
+  const span = clamp(dist(from, target) / 15, 0.9, 1.9)
+  return {
+    x: from.x, y: from.y, z: 0.1,
+    vx: (target.x - from.x) / span, vy: (target.y - from.y) / span, vz: 4.905 * span,
+    spin: 0,
+  }
+}
+
+function advanceAirVelocity(ball: AirborneBall, dt: number, windX: number, windY: number): void {
+  ball.vz -= 9.81 * dt
+  ball.z += ball.vz * dt
+  if (ball.z <= 0) {
+    ball.z = 0
+    if (ball.vz < -1.6) {
+      ball.vz = -ball.vz * 0.5
+      ball.vx *= 0.85
+      ball.vy *= 0.85
+    } else ball.vz = 0
+  }
+  const drag = Math.exp(-0.05 * dt)
+  ball.vx *= drag
+  ball.vy *= drag
+  if (windX !== 0) ball.vx += windX * dt
+  if (windY !== 0) ball.vy += windY * dt
+  if (Math.abs(ball.spin) > 0.05) {
+    const speed = len(ball.vx, ball.vy) || 1
+    const ax = -ball.vy / speed * ball.spin * 0.9
+    const ay = ball.vx / speed * ball.spin * 0.9
+    ball.vx += ax * dt
+    ball.vy += ay * dt
+    ball.spin *= Math.exp(-0.5 * dt)
+  }
 }
 
 function segDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -936,11 +973,12 @@ export class PesMatch {
     const b = this.ball
     const g = this.oppGoalOf(t)
     const spot = { x: g.x - t.dir * this.penaltySpotDepth(), y: (this.rng.float() < 0.5 ? -1 : 1) * (0.8 + this.rng.float() * 2.2) }
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot).to
     const heads = t.players.filter((q) => q !== taker && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
-    const runners = heads.filter((q) => dist(q.pos, spot) < 26).slice(0, 3)
+    const runners = heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
     const target = runners[0] ?? heads[0]
     for (const q of runners) {
-      q.runTarget = { x: spot.x + (this.rng.float() - 0.5) * 3, y: spot.y + (this.rng.float() - 0.5) * 4 }
+      q.runTarget = { x: landing.x + (this.rng.float() - 0.5) * 3, y: landing.y + (this.rng.float() - 0.5) * 4 }
       q.runUntil = this.time + 3.2
       q.mode = 'run'
     }
@@ -958,17 +996,10 @@ export class PesMatch {
     const t = this.teams[taker.ti]
     const b = this.ball
     const d = len(spot.x - taker.pos.x, spot.y - taker.pos.y)
-    const tf = clamp(d / 15, 0.9, 1.9)
     if (this.v2 && d > 0.1) taker.facing = norm(spot.x - taker.pos.x, spot.y - taker.pos.y)
     b.owner = -1
     b.frozen = false
-    b.x = taker.pos.x
-    b.y = taker.pos.y
-    b.z = 0.1
-    b.vx = (spot.x - taker.pos.x) / tf
-    b.vy = (spot.y - taker.pos.y) / tf
-    b.vz = 4.905 * tf
-    b.spin = 0
+    Object.assign(b, crossLaunch(taker.pos, spot))
     b.lastTouch = taker.pid
     b.looseT = 0
     const meta: BallMeta = { type: 'pass', from: taker.pid, intended, offside: false, loft: true, cross: result === 'ok' || result === null, ...(setPiece ? { setPiece: true } : {}) }
@@ -1485,7 +1516,7 @@ export class PesMatch {
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
     // 结算、跑位和争顶都用「按实际飞行推演出的首次触地点」；出脚仍瞄标称点。
-    const landing = this.predictCrossLanding(p.pos, spot).to
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(p.pos, spot).to
     const verdict = this.contact!.pass(this, p, mate, landing, 'cross', setPiece)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
@@ -1497,51 +1528,26 @@ export class PesMatch {
     p.mode = 'idle'
   }
 
-  /** 传中时禁区里空中能力好的队员冲点。 */
-  /**
-   * 按 launchCross 的初始状态、updateBall 的推进规则（重力/阻力/风）推演这一脚传中的
-   * **真实首次触地点与到达时间**。结算、跑位和争顶都用这份数据，出脚仍瞄标称点。
-   */
   private predictCrossLanding(from: Vec2, nominal: Vec2): { to: Vec2; seconds: number } {
-    const dt = this.spec.DT
-    const span = clamp(dist(from, nominal) / 15, 0.9, 1.9)
-    const vx0 = (nominal.x - from.x) / span
-    const vy0 = (nominal.y - from.y) / span
-    const physics = this.envPhysics
-    const windX = physics.windAccel > 0 ? physics.windX * physics.windAccel : 0
-    const windY = physics.windAccel > 0 ? physics.windY * physics.windAccel : 0
-    let x = from.x
-    let y = from.y
-    let z = 0.1
-    let vz = 4.905 * span
-    let vx = vx0
-    let vy = vy0
-    let seconds = 0
-    const maxSteps = Math.ceil(6 / dt)
-    for (let step = 0; step < maxSteps; step++) {
-      // updateBall 只要不满足「z > 0.01 或 vz > 0.01」就转入地面滚动，
-      // 所以首次触地就是空中分支的最后一步；这里用同一个判据。
-      if (!(z > 0.01 || vz > 0.01)) return { to: { x, y }, seconds }
-      // 与 updateBall 的空中分支完全相同的顺序：重力 → 阻力 → 风 → 位移。
-      vz -= 9.81 * dt
-      z += vz * dt
-      if (z <= 0) {
-        z = 0
-        if (vz < -1.6) vz = -vz * 0.5
-        else vz = 0
-      }
-      const drag = Math.exp(-0.05 * dt)
-      vx *= drag
-      vy *= drag
-      if (windX !== 0) vx += windX * dt
-      if (windY !== 0) vy += windY * dt
-      x += vx * dt
-      y += vy * dt
-      seconds += dt
-    }
-    return { to: { x, y }, seconds }
+    return this.predictFirstGroundContact(crossLaunch(from, nominal))
   }
 
+  private predictFirstGroundContact(flight: AirborneBall): { to: Vec2; seconds: number } {
+    const ball = { ...flight }
+    const dt = this.spec.DT
+    const physics = this.envPhysics
+    let seconds = 0
+    while (seconds < 6 && (ball.z > 0.01 || ball.vz > 0.01)) {
+      advanceAirVelocity(ball, dt, physics.windX * physics.windAccel, physics.windY * physics.windAccel)
+      ball.x += ball.vx * dt
+      ball.y += ball.vy * dt
+      seconds += dt
+      if (ball.z === 0) break
+    }
+    return { to: { x: ball.x, y: ball.y }, seconds }
+  }
+
+  /** 传中时禁区里空中能力好的队员冲点。 */
   private sendRunners(from: PesPlayer, spot: Vec2, count: number): void {
     const t = this.teams[from.ti]
     const heads = t.players.filter((q) => q !== from && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
@@ -1587,12 +1593,9 @@ export class PesMatch {
     const attTi = this.players[mt.from].ti
     // 球还有 0.2–0.3 秒落地：按预计落点算谁够得着（跳起争顶的是落点附近的人）
     const fall = (b.vz + Math.sqrt(b.vz * b.vz + 19.62 * Math.max(0, b.z))) / 9.81
-    const wind = b.meta?.type === 'shot' ? null : this.envPhysics
-    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * fall * fall : 0
-    const land = {
-      x: b.x + b.vx * fall + (wind ? wind.windX * drift : 0),
-      y: b.y + b.vy * fall + (wind ? wind.windY * drift : 0),
-    }
+    const land = b.meta?.type === 'shot' || isStandardMatchEnvironment(this.environment)
+      ? { x: b.x + b.vx * fall, y: b.y + b.vy * fall }
+      : this.predictFirstGroundContact(b).to
     const att: PesPlayer[] = []
     const def: PesPlayer[] = []
     for (const t of this.teams) {
@@ -3054,35 +3057,9 @@ export class PesMatch {
     b.looseT += dt
 
     if (b.z > 0.01 || b.vz > 0.01) {
-      b.vz -= 9.81 * dt
-      b.z += b.vz * dt
-      if (b.z <= 0) {
-        b.z = 0
-        if (b.vz < -1.6) {
-          b.vz = -b.vz * 0.5
-          b.vx *= 0.85
-          b.vy *= 0.85
-        } else b.vz = 0
-      }
-      const drag = Math.exp(-0.05 * dt)
-      b.vx *= drag
-      b.vy *= drag
-      // 风只作用于空中球，且首轮不作用于射门：进球判定只看是否越过门线平面与预定结果，
-      // 让射门受风会出现「画面偏出门框仍算进球」。
-      const physics = this.envPhysics
-      const windAllowed = b.meta?.type !== 'shot'
-      if (windAllowed && physics.windAccel > 0 && (physics.windX !== 0 || physics.windY !== 0)) {
-        b.vx += physics.windX * physics.windAccel * dt
-        b.vy += physics.windY * physics.windAccel * dt
-      }
-      if (Math.abs(b.spin) > 0.05) {
-        const sp = len(b.vx, b.vy) || 1
-        const ax = -b.vy / sp * b.spin * 0.9
-        const ay = b.vx / sp * b.spin * 0.9
-        b.vx += ax * dt
-        b.vy += ay * dt
-        b.spin *= Math.exp(-0.5 * dt)
-      }
+      // 判定结果已确定的射门沿用原轨迹。
+      const wind = b.meta?.type === 'shot' ? null : this.envPhysics
+      advanceAirVelocity(b, dt, wind ? wind.windX * wind.windAccel : 0, wind ? wind.windY * wind.windAccel : 0)
     } else {
       const sp = len(b.vx, b.vy)
       if (sp > 0.02) {

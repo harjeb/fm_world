@@ -43,7 +43,11 @@ export class MotionRatings extends MatchRatings {
   private readonly livePlayers = new WeakMap<MatchPlayerState, MatchPlayerState>()
 
   abilities(player: MatchPlayerState, ctx: MatchEventContext = {}): Abilities {
-    const rested = { ...player, stamina: player.maxStamina }
+    const coach = player.onPitch && !player.sentOff ? player.coachBonus : undefined
+    const baseCoach = coach && (coach.speed || coach.acceleration)
+      ? { ...coach, speed: undefined, acceleration: undefined }
+      : coach
+    const rested = { ...player, stamina: player.maxStamina, ...(baseCoach !== coach ? { coachBonus: baseCoach } : {}) }
     this.livePlayers.set(rested, player)
     const attrs: AttrRecord = {}
     for (let i = 0; i < ABILITY_ATTR_KEYS.length; i++) {
@@ -51,17 +55,12 @@ export class MotionRatings extends MatchRatings {
       attrs[key] = this.eff(rested, key, ctx)
     }
     const abilities = abilityOf(attrs)
-    // 巅峰之旅的教练场上加成：速度/爆发在常规换算里会封顶 1，这里在封顶之后继续加，
-    // 让深层关卡的「速度 +100」仍能提高速度上限与起步加速度（场地惩罚照常叠加）。
-    const coach = player.coachBonus
-    if (coach && player.onPitch && !player.sentOff) {
+    if (coach?.speed || coach?.acceleration) {
       const perPoint = DEFAULT_ABILITY_CALIBRATION.motionSlope / MAIN_ATTR_SCALE
       const speedExtra = (coach.speed ?? 0) * perPoint
       const accelExtra = (coach.acceleration ?? 0) * perPoint
-      if (speedExtra || accelExtra) {
-        abilities.pace = Math.min(1.5, abilities.pace + 0.85 * speedExtra + 0.15 * accelExtra)
-        abilities.accel = Math.min(1.5, abilities.accel + 0.7 * accelExtra)
-      }
+      abilities.pace = addCoachMotion(abilities.pace, 0.85 * speedExtra + 0.15 * accelExtra)
+      abilities.accel = addCoachMotion(abilities.accel, 0.7 * accelExtra)
     }
     let stamina = abilities.stamina
     if (player.skills.length > 0) {
@@ -115,6 +114,13 @@ export const DEFAULT_ABILITY_CALIBRATION: AbilityCalibration = {
 const MOTION_KEYS: ReadonlySet<string> = new Set(['speed', 'acceleration', 'agility'])
 
 const clamp01 = (value: number): number => (value < 0 ? 0 : value > 1 ? 1 : value)
+
+/** 常用加成线性增长，极深关卡渐近物理上限。 */
+function addCoachMotion(base: number, extra: number): number {
+  const linear = Math.min(extra, 1.25 - base)
+  const overflow = extra - linear
+  return base + linear + 0.25 * overflow / (0.25 + overflow)
+}
 
 /** 单个属性 → 0–1 能力。 */
 export function skillOf(key: AttrKey, rating: number, calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION): number {
