@@ -163,7 +163,12 @@ export class MatchRatings {
     if (player.routeId) {
       value += routeAttrDelta(player, key, ctx)
     }
-    return clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
+    const rating = clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
+    // 巅峰之旅的教练场上加成：在常规上限**之后**叠加，满属性球员也不会把加点吃掉。
+    // 首发开球即获得、替补上场即获得；换下或被罚下后不再进入结算。
+    const coachPoints = player.coachBonus?.[key]
+    if (!coachPoints || !player.onPitch || player.sentOff) return rating
+    return rating + coachPoints / MAIN_ATTR_SCALE
   }
 
   traitConditionMet(player: MatchPlayerState, when: TraitCondition, ctx: MatchEventContext = {}): boolean {

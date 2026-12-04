@@ -215,6 +215,13 @@ describe('挑战页面', () => {
       expect(deep).toContain('无尽之路')
       // 201 关起每关首通 20 球迷。
       expect(deep).toContain('球迷 +20')
+      // 221 关起：赛前卡同时列出基础首发 CA 与教练场上加成。
+      ui.peakPreviewStage = 300
+      const coached = renderChallenge()
+      expect(coached).toContain('基础首发 CA 1940')
+      expect(coached).toContain('教练加成')
+      expect(coached).toContain('速度 +100')
+      expect(coached).toContain('爆发 +150')
     } finally {
       game.pve!.peak.cleared = previous.cleared
       ui.challengeMode = previous.mode

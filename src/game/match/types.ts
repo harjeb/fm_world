@@ -49,6 +49,8 @@ export type MatchPlayerState = {
   detailedPositions?: DetailedPositionTable
   detailedPosition?: DetailedPosition
   actionPreferences?: SlotActionPreferences
+  /** 对手教练的场上加成（属性点，只影响本场比赛的评分；按球员位置解析成实际属性）。 */
+  coachBonus?: Partial<Record<AttrKey, number>>
   skills: SkillId[]
   skillTiers?: Partial<Record<SkillId, 'silver' | 'gold' | 'rainbow'>>
   traitId: TraitId
@@ -368,6 +370,8 @@ export type MatchTeamInput = {
   tacticsStage?: number
   /** 十二项战术指令（docs/fm-tactical-styles-and-instructions.md）：给了才走新战术引擎分支。 */
   instructions?: import('../pes/tactics.ts').TacticalInstructionsV2
+  /** 巅峰之旅 221 关起的对手教练场上加成（属性点，只影响本场比赛）。 */
+  coachBonus?: import('../data/peak-coach.ts').PeakCoachBonus
   /** 全队战术熟练度 0–1（缺省 1）。只在新指令下生效。 */
   familiarity?: number
   /** 不含年龄修正的球队基础战术熟练度 0–1（可选）。 */

@@ -1425,8 +1425,8 @@ export class PesMatch {
 
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
-    // 结算用受风后的落点；出脚仍瞄标称点，物理会把球吹到同一个落点。
-    const landing = this.windLanding(p.pos, spot)
+    // 结算、跑位和争顶都用「按实际飞行推演出的首次触地点」；出脚仍瞄标称点。
+    const landing = this.predictCrossLanding(p.pos, spot).to
     const verdict = this.contact!.pass(this, p, mate, landing, 'cross', setPiece)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
@@ -1440,15 +1440,47 @@ export class PesMatch {
 
   /** 传中时禁区里空中能力好的队员冲点。 */
   /**
-   * 受风后的落点。结算、跑位和球路都用它：
-   * 出脚仍瞄标称点（物理会把球吹到这里），但争顶和跑位按受风落点算，避免「画面被吹偏、判罚还在原地」。
+   * 按 launchCross 的初始状态、updateBall 的推进规则（重力/阻力/风）推演这一脚传中的
+   * **真实首次触地点与到达时间**。结算、跑位和争顶都用这份数据，出脚仍瞄标称点。
    */
-  private windLanding(from: Vec2, to: Vec2, speed = 19): Vec2 {
+  private predictCrossLanding(from: Vec2, nominal: Vec2): { to: Vec2; seconds: number } {
+    const dt = this.spec.DT
+    const span = clamp(dist(from, nominal) / 15, 0.9, 1.9)
+    const vx0 = (nominal.x - from.x) / span
+    const vy0 = (nominal.y - from.y) / span
     const physics = matchEnvironmentPhysics(this.environment)
-    if (physics.windAccel <= 0 || (physics.windX === 0 && physics.windY === 0)) return to
-    const span = clamp(dist(from, to) / Math.max(1, speed), 0.3, 2.6)
-    const half = 0.5 * physics.windAccel * span * span
-    return { x: to.x + physics.windX * half, y: to.y + physics.windY * half }
+    const windX = physics.windAccel > 0 ? physics.windX * physics.windAccel : 0
+    const windY = physics.windAccel > 0 ? physics.windY * physics.windAccel : 0
+    let x = from.x
+    let y = from.y
+    let z = 0.1
+    let vz = 4.905 * span
+    let vx = vx0
+    let vy = vy0
+    let seconds = 0
+    const maxSteps = Math.ceil(6 / dt)
+    for (let step = 0; step < maxSteps; step++) {
+      // updateBall 只要不满足「z > 0.01 或 vz > 0.01」就转入地面滚动，
+      // 所以首次触地就是空中分支的最后一步；这里用同一个判据。
+      if (!(z > 0.01 || vz > 0.01)) return { to: { x, y }, seconds }
+      // 与 updateBall 的空中分支完全相同的顺序：重力 → 阻力 → 风 → 位移。
+      vz -= 9.81 * dt
+      z += vz * dt
+      if (z <= 0) {
+        z = 0
+        if (vz < -1.6) vz = -vz * 0.5
+        else vz = 0
+      }
+      const drag = Math.exp(-0.05 * dt)
+      vx *= drag
+      vy *= drag
+      if (windX !== 0) vx += windX * dt
+      if (windY !== 0) vy += windY * dt
+      x += vx * dt
+      y += vy * dt
+      seconds += dt
+    }
+    return { to: { x, y }, seconds }
   }
 
   private sendRunners(from: PesPlayer, spot: Vec2, count: number): void {

@@ -584,8 +584,9 @@ export class MatchEngine {
       this.state.phase = 'open'
       return
     }
-    // 定位球传中：在创建动作时就按风修正落点，争顶和回放都用同一个点。
-    if (mode === 'cross') delivery = this.crossLanding({ x: sp.x, y: sp.y }, delivery).to
+    // 定位球传中的受风落点在「出球」时统一算一次：
+    // 连续路径在 releaseContinuousAction 里算出球路+落点，批量路径在 executeSetPiece 里算，
+    // 这里保持标称落点，避免创建和出球各算一次。
     const point = mode === 'shot' ? { x: gx, y: GOAL_Y } : mode === 'cross' ? delivery : target ? { x: target.x, y: target.y } : { x: sp.x + dir * 14, y: sp.y }
     const choice: MatchActionChoice = {
       kind: mode === 'shot' ? 'shoot' : 'pass',
@@ -917,17 +918,23 @@ export class MatchEngine {
       const airborne = choice.type === 'cross' || distance(launch, to) > 18
       if (!airborne) speed /= matchEnvironmentPhysics(this.state.environment).groundDecelScale
       let span = clamp(distance(launch, to) / speed, 0.18, Math.max(0.2, action.resolveAt - this.state.clock))
+      let endsAt = toTick(this.state.clock + span)
       if (choice.type === 'cross') {
-        // 传中走共用的受风落点：resolvePass 的争顶会用同一个点。
+        // 传中：受风落点与到达时间在这里算一次，球路、回放、结算和争顶共用。
         const landing = this.crossLanding(launch, to)
         to = landing.to
-        span = landing.span
+        choice.point = { x: to.x, y: to.y }
+        // 半场结束会截断动作：到达时刻不能越过本节终点，结算也顺延到球落地那一刻。
+        const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
+        endsAt = Math.min(periodEnd, Math.max(toTick(this.state.clock + landing.span), toTick(this.state.clock + MATCH_BASE_TICK_SECONDS)))
+        action.resolveAt = Math.max(action.resolveAt, endsAt)
+        span = Math.max(MATCH_BASE_TICK_SECONDS, endsAt - this.state.clock)
       } else if (airborne) {
         to = this.driftFlightTarget(launch, to, span, true)
-        // 结算和画面用同一个落点：环境修正只应用一次（传中在 resolvePass 里统一重算）。
+        // 结算和画面用同一个落点：环境修正只应用一次。
         choice.point = { x: to.x, y: to.y }
       }
-      flight = { kind: 'pass', from: launch, to, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
+      flight = { kind: 'pass', from: launch, to, startedAt: this.state.clock, endsAt }
     } else if (choice.kind === 'shoot') {
       const opts = {
         point: { x: carrier.x, y: carrier.y },
@@ -1039,7 +1046,7 @@ export class MatchEngine {
       if (sp.mode === 'shot') {
         return this.resolveShot(taker, team, opp, { point: { x: sp.x, y: sp.y }, header: false, penalty: false, freeKick: true, target: action.shotTarget })
       }
-      if (sp.mode === 'cross') return this.deliverFreeKick(team, opp, taker)
+      if (sp.mode === 'cross') return this.deliverFreeKick(team, opp, taker, choice.point)
     }
     if (sp.type === 'penalty') {
       return this.resolveShot(taker, team, opp, { point: { x: taker.x, y: taker.y }, header: false, penalty: true, freeKick: false, target: action.shotTarget })
@@ -3014,6 +3021,7 @@ export class MatchEngine {
     const errors = validateLiveAutoSubPlan(team, plan)
     if (errors.length) return { ok: false, error: errors[0] }
     team.autoSubs = structuredClone(plan)
+    this.state.instructions.push({ step: this.state.step, kind: 'auto_subs', side, plan: structuredClone(plan) })
     this.log('tactic', side, '教练更新了比赛自动换人设置。', { clock: Math.floor(eventClock * 10) / 10 })
     this.syncRng()
     return { ok: true }

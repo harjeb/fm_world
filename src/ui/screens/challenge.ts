@@ -37,6 +37,8 @@ import { coreNames, pveRoster, pveTeamButton } from '../pve-details.ts'
 import { renderCup } from '../cup-view.ts'
 import { legendCoachCommandBadge } from '../legend-coach.ts'
 import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment } from '../../game/match/environment.ts'
+import { startingCa } from '../../game/pve-strength.ts'
+import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusText } from '../../game/data/peak-coach.ts'
 import type { SkillId } from '../../game/types.ts'
 
 const MODE_LABEL = { friendly: '友谊赛', legend: '传奇挑战', cup: '杯赛挑战', peak: '巅峰之路' }
@@ -247,6 +249,10 @@ function renderPeak(): string {
   const def = peakStageDef(stage), team = buildPeakTeam(stage)
   const environment = peakStageEnvironment(stage)
   const adaptation = adaptationSkillForSurface(environment.surface)
+  const coachBonus = peakCoachBonus(stage)
+  const coachLabel = coachBonus ? peakCoachBonusText(stage, attrLabel) : ''
+  // 221 关起同时给出「基础首发 CA」与「教练加成」，让玩家分清难度来自哪一层。
+  const baseCa = coachBonus ? Math.round(startingCa(team)) : 0
   const adaptationCarriers = adaptation ? team.players.filter((player) => player.skills.includes(adaptation)).length : 0
   const canPlay = stage <= cleared + 1
   const replay = stage <= cleared
@@ -290,7 +296,7 @@ function renderPeak(): string {
     ${peakRewardsPanel(stage, cleared)}
     ${peakRewardPanel()}
     ${peakBreakthroughPanel()}
-    ${panel(replay ? '已通关对手' : canPlay ? '当前对手' : '关卡预览', `<div class="peak-current"><div class="peak-stage-no">第 ${stage} 关</div><div class="peak-stage-main"><b>${esc(team.name)}</b><span>${kindLabel} · ${team.formationId} · ${esc(aiTeamTacticLabel(team))}</span><span>核心：${esc(coreNames(team))}</span><span class="muted">环境：${esc(matchEnvironmentSummary(environment))}${adaptation && adaptationCarriers ? ` · 对手 ${adaptationCarriers} 人携带${esc(skillName(adaptation as SkillId))}` : ''}</span>${def.kind === 'endless' ? `<span class="muted">${esc(def.team.note)}</span>` : ''}</div><div class="peak-stage-ca"><span>对手 RANK</span><b>${teamRank}</b></div>${pveTeamButton(`peak:${stage}`)}<button class="btn" data-action="start-peak-stage" data-stage="${stage}" ${disabled ? 'disabled' : ''}>${!canPlay ? '仅预览' : quota.remaining <= 0 ? '次数已用完' : replay ? '重打' : '挑战'}</button></div>`, { flush: true })}
+    ${panel(replay ? '已通关对手' : canPlay ? '当前对手' : '关卡预览', `<div class="peak-current"><div class="peak-stage-no">第 ${stage} 关</div><div class="peak-stage-main"><b>${esc(team.name)}</b><span>${kindLabel} · ${team.formationId} · ${esc(aiTeamTacticLabel(team))}</span><span>核心：${esc(coreNames(team))}</span><span class="muted">环境：${esc(matchEnvironmentSummary(environment))}${adaptation && adaptationCarriers ? ` · 对手 ${adaptationCarriers} 人携带${esc(skillName(adaptation as SkillId))}` : ''}</span>${coachBonus ? `<span class="muted">基础首发 CA ${baseCa}</span><span class="tag gold" title="对手教练给每名在场球员额外加属性点；独立于球员培养上限，只影响本场比赛">教练加成 · ${esc(coachLabel)}（每人 ${peakCoachBonusPoints(stage)} 点）</span>` : ''}${def.kind === 'endless' ? `<span class="muted">${esc(def.team.note)}</span>` : ''}</div><div class="peak-stage-ca"><span>对手 RANK</span><b>${teamRank}</b></div>${pveTeamButton(`peak:${stage}`)}<button class="btn" data-action="start-peak-stage" data-stage="${stage}" ${disabled ? 'disabled' : ''}>${!canPlay ? '仅预览' : quota.remaining <= 0 ? '次数已用完' : replay ? '重打' : '挑战'}</button></div>`, { flush: true })}
     ${recordsPanel(game.challengeHistory.filter((record) => record.mode === 'peak'), '最近闯关')}
     <p class="hint pad">每关对手固定，每次开赛重新模拟；获胜推进当前关，重打不重复发首次通关奖励。调整阵容、战术不会受关卡预览影响。</p>`
 }

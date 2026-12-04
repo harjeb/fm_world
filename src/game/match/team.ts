@@ -10,6 +10,7 @@ import { detailedPositionForSlot, resolveSpotPosition } from '../detailed-positi
 import { cloneInstructions, instructionsFromLegacyTactics } from '../pes/tactics.ts'
 import { playerAppearanceId } from '../appearance.ts'
 import { normalizeSlotPreferences } from '../action-preferences.ts'
+import { peakCoachBonusForPlayer } from '../data/peak-coach.ts'
 
 export const PITCH_LENGTH = 100
 export const PITCH_WIDTH = 64
@@ -108,6 +109,10 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
       ? normalizeSlotPreferences(input.slotPreferences[starter.slotId], position === 'GK')
       : customPreferencesFor(starter.player)
     if (prefs) mp.actionPreferences = prefs
+    if (input.coachBonus) {
+      const coachBonus = peakCoachBonusForPlayer(input.coachBonus, (starter.player.positions.GK ?? 0) > 0)
+      if (coachBonus) mp.coachBonus = coachBonus
+    }
     if (spot) {
       mp.detailedPosition = resolveSpotPosition(spot, pitchOverride, position === 'GK')
       const depth = Math.min(1, Math.max(0, spot.x))
@@ -126,6 +131,10 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
   const bench = input.bench.map((player) => {
     const mp = toMatchPlayer(player, side, input.starters[0]?.role ?? 'cm_organizer', 'bench', player.positions.GK > 0 ? 'GK' : 'CM')
     mp.onPitch = false
+    if (input.coachBonus) {
+      const coachBonus = peakCoachBonusForPlayer(input.coachBonus, (player.positions.GK ?? 0) > 0)
+      if (coachBonus) mp.coachBonus = coachBonus
+    }
     if (bondedIds?.has(player.id)) mp.coachBond = true
     mp.stats.staminaLeft = Math.round((mp.stamina / Math.max(1, mp.maxStamina)) * 100)
     return mp

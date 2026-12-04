@@ -1231,7 +1231,7 @@ export type MatchRecord = {
 
 export type MatchInstruction = {
   step: number
-  kind: 'sub' | 'tactic' | 'shout'
+  kind: 'sub' | 'tactic' | 'shout' | 'auto_subs'
   autoReason?: 'injury' | 'timed' | 'stamina' | 'tactical' | 'plan' | 'ai' | 'auto_shout'
   side?: 'home' | 'away'
   outId?: string
@@ -1243,6 +1243,8 @@ export type MatchInstruction = {
   planRuleName?: string
   shoutKind?: ShoutKind
   targetPlayerId?: string
+  /** kind = auto_subs：教练赛中修改的自动换人计划（供服务器重算核验）。 */
+  plan?: AutoSubPlan
 }
 
 export type Fixture = {
@@ -1317,6 +1319,8 @@ export type AITeamDef = PublicClubCosmetics & {
 export type AITeam = AITeamDef & {
   lineup: Lineup
   players: Player[]
+  /** 巅峰之旅 221 关起的对手教练场上加成（属性点，只影响本场比赛）。 */
+  coachBonus?: import('./data/peak-coach.ts').PeakCoachBonus
   legendCoachClubId?: string
   starPlayerIds: string[]
   isPlayer?: boolean
@@ -1855,6 +1859,8 @@ export type MatchContext = {
 export type ActiveMatchSave = {
   context: MatchContext
   engineState: unknown
+  /** 开球那一刻的引擎状态（只在巅峰对局里保存）：服务器用它重算核验赛果。 */
+  kickoffState?: unknown
   instructions: MatchInstruction[]
   lineup: Lineup
   startedAt: number

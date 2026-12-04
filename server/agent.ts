@@ -122,6 +122,7 @@ import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
 import { SHOP_BOOK_PRICE, buyShopBook, peakStageShopPoints, shopCatalog, shopPointsOf, shopSeasonIndex } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, publicAchievementSummary } from '../src/game/achievements.ts'
 import { traitNameOf } from '../src/game/data/star-traits.ts'
+import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusTheme } from '../src/game/data/peak-coach.ts'
 import {
   applyLineupPreset,
   autoLineup,
@@ -518,6 +519,20 @@ function matchSummary(record: GameState['matchHistory'][number]) {
   }
 }
 
+/** 巅峰 221 关起的教练场上加成摘要（属性点）。 */
+function coachBonusSummary(stage: number) {
+  const bonus = peakCoachBonus(stage)
+  if (!bonus) return null
+  return {
+    label: peakCoachBonusTheme(stage).label,
+    totalPoints: peakCoachBonusPoints(stage),
+    attrs: [
+      { attr: bonus.main, points: bonus.mainPoints },
+      ...(bonus.subPoints > 0 ? [{ attr: bonus.sub, points: bonus.subPoints }] : []),
+    ],
+  }
+}
+
 function peakStageSummary(stage: number) {
   if (!isPeakStageNumber(stage)) return null
   const def = peakStageDef(stage)
@@ -532,6 +547,7 @@ function peakStageSummary(stage: number) {
     season: def.team.season,
     tier: def.team.tier,
     formationId: def.team.formationId,
+    coachBonus: coachBonusSummary(stage),
     reward: reward ? { kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage), ...(reward.breakthroughCards ? { breakthroughCards: reward.breakthroughCards } : {}) } : null,
     peakSkillDrop: book ? { id: book.id, name: book.name, effect: skillEffectText(book.id, 'rainbow') } : null,
   }

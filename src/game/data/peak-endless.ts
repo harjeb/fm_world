@@ -19,6 +19,7 @@ import { derivedRng, splitSeed } from '../rng.ts'
 import type { LegendTeamDef } from './legend-teams.ts'
 import { PEAK_ENDLESS_CHAPTER_SIZE, PEAK_ENDLESS_FIRST_STAGE, peakEndlessChapter, peakStageTargetCa } from './peak-config.ts'
 import { adaptationSkillForSurface, peakStageEnvironment } from '../match/environment.ts'
+import { peakCoachBonus } from './peak-coach.ts'
 import type { ElevenFormationId, Tactics } from '../types.ts'
 
 export type EndlessPeakStageDef = {
@@ -270,6 +271,9 @@ function buildEndlessStage(stage: number): EndlessStage {
   // 1500 以内沿用普通 PvE 校准；更高沿用传奇杯的高强度校准（上限 1940）。
   const team = targetCa > 1500 ? alignHighCaTeam(raw, targetCa) : alignPveStrength(raw, targetCa)
   applyEndlessSkills(team, value)
+  // 221 关起：对手教练给每名在场球员加属性点（不影响存档属性与 CA）。
+  const coachBonus = peakCoachBonus(value)
+  if (coachBonus) team.coachBonus = coachBonus
   return { def, team, actualCa: startingCa(team) }
 }
 

@@ -676,9 +676,12 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   settleGameConditions(game, now)
   const prepared = preparePlayerMatch(game, context, now)
   const engine = buildMatchEngineForGame(game, context, ai, now, undefined, undefined, prepared)
+  const kickoff = engine.serialize()
   game.activeMatch = {
     context,
-    engineState: engine.serialize(),
+    engineState: kickoff,
+    // 巅峰对局：服务器保留开球快照，用来按赛中指令重算核验赛果。
+    ...(context.mode === 'peak' ? { kickoffState: structuredClone(kickoff) } : {}),
     instructions: [],
     lineup: structuredClone(prepared.lineup),
     startedAt: now,
@@ -717,9 +720,11 @@ export function startChallengeAgainstTeam(
   // 开球前把休息恢复的体能结算到现在。
   settleGameConditions(game, now)
   const engine = buildMatchEngineForGame(game, context, ai, now)
+  const kickoff = engine.serialize()
   game.activeMatch = {
     context,
-    engineState: engine.serialize(),
+    engineState: kickoff,
+    ...(context.mode === 'peak' ? { kickoffState: structuredClone(kickoff) } : {}),
     instructions: [],
     lineup: structuredClone(game.lineup),
     startedAt: now,
@@ -747,9 +752,11 @@ export function startChallenge(game: GameState, aiId: string, now = Date.now()):
   // 开球前把休息恢复的体能结算到现在。
   settleGameConditions(game, now)
   const engine = buildMatchEngineForGame(game, context, ai, now)
+  const kickoff = engine.serialize()
   game.activeMatch = {
     context,
-    engineState: engine.serialize(),
+    engineState: kickoff,
+    ...(context.mode === 'peak' ? { kickoffState: structuredClone(kickoff) } : {}),
     instructions: [],
     lineup: structuredClone(game.lineup),
     startedAt: now,

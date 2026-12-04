@@ -598,6 +598,7 @@ export class PesGame {
     const errors = validateLiveAutoSubPlan(team, plan)
     if (errors.length) return { ok: false, error: errors[0] }
     team.autoSubs = structuredClone(plan)
+    g.instructions.push({ step: g.step, kind: 'auto_subs', side, plan: structuredClone(plan) })
     this.settlement.note('tactic', side, '教练更新了比赛自动换人设置。', {}, at ?? this.match.time)
     return { ok: true }
   }

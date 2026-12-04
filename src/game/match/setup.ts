@@ -146,6 +146,8 @@ export function teamInputFromAI(
   const coachBondIds = coachClubId && options.coachBondIds?.length ? options.coachBondIds : undefined
   return {
     ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage, legendCoachClubId: coachClubId, ...(coachBondIds ? { coachBondIds } : {}) }),
+    // 巅峰之旅 221 关起：对手教练给在场球员加属性点（只影响本场比赛）。
+    ...(ai.coachBonus ? { coachBonus: structuredClone(ai.coachBonus) } : {}),
     ...(aiCoach
       ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(boundCoachId || (coachClubId && !options.preserveLineupTactics) ? { autoShout: true } : {}) }
       : { autoSubs: { timed: [], staminaBelow: null, onInjury: true } }),

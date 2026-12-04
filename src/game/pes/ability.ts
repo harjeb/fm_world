@@ -9,6 +9,7 @@
  */
 import type { TraitCondition } from '../data/star-traits.ts'
 import { MatchRatings } from '../match/ratings.ts'
+import { MAIN_ATTR_SCALE } from '../scale.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import { progressOf, wideZone } from '../match/pitch.ts'
 import type { MatchEventContext, MatchPlayerState } from '../match/types.ts'
@@ -25,6 +26,18 @@ export class MotionRatings extends MatchRatings {
     const attrs: AttrRecord = {}
     for (const key of ALL_ATTRIBUTES) attrs[key] = this.eff(rested, key, ctx)
     const abilities = abilityOf(attrs)
+    // 巅峰之旅的教练场上加成：速度/爆发在常规换算里会封顶 1，这里在封顶之后继续加，
+    // 让深层关卡的「速度 +100」仍能提高速度上限与起步加速度（场地惩罚照常叠加）。
+    const coach = player.coachBonus
+    if (coach && player.onPitch && !player.sentOff) {
+      const perPoint = DEFAULT_ABILITY_CALIBRATION.motionSlope / MAIN_ATTR_SCALE
+      const speedExtra = (coach.speed ?? 0) * perPoint
+      const accelExtra = (coach.acceleration ?? 0) * perPoint
+      if (speedExtra || accelExtra) {
+        abilities.pace = Math.min(1.5, abilities.pace + 0.85 * speedExtra + 0.15 * accelExtra)
+        abilities.accel = Math.min(1.5, abilities.accel + 0.7 * accelExtra)
+      }
+    }
     let stamina = abilities.stamina
     if (player.skills.includes('lg_marathon')) stamina += 0.08 * legendMultiplier(player, 'lg_marathon')
     if (player.skills.includes('lg_second_half_legs') && this.matchProgress() >= 0.5) stamina += 0.15 * legendMultiplier(player, 'lg_second_half_legs')
