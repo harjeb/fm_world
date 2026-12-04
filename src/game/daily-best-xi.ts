@@ -26,7 +26,12 @@ import type {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
+const MINUTE_MS = 60 * 1000
 const SETTLE_HOUR_BJT = 22
+/** 每日最佳阵容公布时间（北京时间）：每天 22:30 统一公布。 */
+export const DAILY_BEST_XI_PUBLISH_HOUR_BJ = 22
+export const DAILY_BEST_XI_PUBLISH_MINUTE_BJ = 30
+export const DAILY_BEST_XI_PUBLISH_LABEL = `${String(DAILY_BEST_XI_PUBLISH_HOUR_BJ).padStart(2, '0')}:${String(DAILY_BEST_XI_PUBLISH_MINUTE_BJ).padStart(2, '0')}`
 const MAX_CANDIDATE_POOL = 54
 export const DAILY_BEST_XI_VERSION = 3
 
@@ -59,8 +64,9 @@ export function beijingDay22KickoffMs(dayIndex: number): number {
   return beijingDayStartMs(dayIndex) + SETTLE_HOUR_BJT * HOUR_MS
 }
 
+/** 北京时间当日每日最佳阵容公布时刻：22:30。 */
 export function beijingDaySettleAtMs(dayIndex: number): number {
-  return beijingDay22KickoffMs(dayIndex) + LEAGUE_REALTIME_MS
+  return beijingDayStartMs(dayIndex) + DAILY_BEST_XI_PUBLISH_HOUR_BJ * HOUR_MS + DAILY_BEST_XI_PUBLISH_MINUTE_BJ * MINUTE_MS
 }
 
 export function beijingDateLabel(dayIndex: number): string {
@@ -89,9 +95,9 @@ function fixtureGameKickoff(
 }
 
 /**
- * 找到某个联赛级别最新一个「已过当日 22:00 轮次并结算完毕」的北京自然日。
- * - 当天 22:00 之前（或 22:00 比赛尚在直播窗口内未公布）绝不提前切到当天，继续展示上一已结算日；
- * - 若该级别在某一天已经打完整个赛季（即使末轮早于 22:00），也会结算该日最终名单。
+ * 找到某个联赛级别最新一个「已过当日 22:30 公布节点并结算完毕」的北京自然日。
+ * - 联机模式在当天 22:30 之前（或末轮比赛尚在直播窗口内未公布）绝不提前切到当天，继续展示上一已结算日；
+ * - 若该级别在某一天已经打完整个赛季且末轮早于 22:00，则在末轮赛果公布后直接结算该日最终名单。
  */
 export function findLatestSettledBeijingDay(
   world: WorldState,
@@ -153,14 +159,25 @@ export function findLatestSettledBeijingDay(
   for (const bucket of sortedDays) {
     if (!bucket.anyPlayed || !bucket.allPlayed) continue
     if (options.checkRealtime && bucket.maxKickoff + LEAGUE_REALTIME_MS > effectiveNow) continue
-    const pastDay22Window = effectiveNow >= beijingDaySettleAtMs(bucket.dayIndex)
+    const settleAt = beijingDaySettleAtMs(bucket.dayIndex)
+    const pastSettleWindow = effectiveNow >= settleAt
     const isFinalSeasonDay = tierFinished && bucket.dayIndex === sortedDays[0]?.dayIndex
-    if (!bucket.has22Round && !pastDay22Window && !isFinalSeasonDay) continue
+    if (options.checkRealtime) {
+      // 联机模式严格等到当日 22:30 公布；仅当赛季末轮早于 22:00 已提前完赛时，允许该日末轮赛果公布后直接定稿。
+      const earlyFinalSeasonDay = isFinalSeasonDay && !bucket.has22Round
+      if (!pastSettleWindow && !earlyFinalSeasonDay) continue
+    } else {
+      if (!bucket.has22Round && !pastSettleWindow && !isFinalSeasonDay) continue
+    }
 
     const rounds = [...bucket.rounds].sort((a, b) => a - b)
-    const settledAt = bucket.has22Round
-      ? Math.max(bucket.maxKickoff + (options.checkRealtime ? LEAGUE_REALTIME_MS : 0), beijingDay22KickoffMs(bucket.dayIndex))
-      : Math.max(bucket.maxKickoff, beijingDaySettleAtMs(bucket.dayIndex))
+    const settledAt = options.checkRealtime
+      ? (isFinalSeasonDay && !bucket.has22Round && !pastSettleWindow
+        ? bucket.maxKickoff + LEAGUE_REALTIME_MS
+        : Math.max(bucket.maxKickoff + LEAGUE_REALTIME_MS, settleAt))
+      : (bucket.has22Round
+        ? Math.max(bucket.maxKickoff, beijingDay22KickoffMs(bucket.dayIndex))
+        : Math.max(bucket.maxKickoff, settleAt))
     return { dayIndex: bucket.dayIndex, rounds, settledAt }
   }
 

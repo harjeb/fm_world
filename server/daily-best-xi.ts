@@ -16,8 +16,8 @@ function sameRounds(a: readonly number[], b: readonly number[]): boolean {
 
 /**
  * 全服共享世界的「每日最佳阵容」定稿（按冠军/精英/先锋三个级别分别评选）：
- * - 每天 22:00 轮次赛果公开后，汇总当日（北京时间 02:00–22:00）该级别全部已赛场次评分并更新 11 人最佳阵容；
- * - 22:00 之前或比赛尚在直播窗口时绝不提前剧透，继续展示上一已结算日；
+ * - 每天北京时间 22:30 统一公布，汇总当日（北京时间 02:00–22:00）该级别全部已赛场次评分并更新 11 人最佳阵容；
+ * - 22:30 之前或比赛尚在直播窗口时绝不提前剧透，继续展示上一已结算日；
  * - 写时复制更新 `world.dailyBestXI`，不修改已分发给在线账号的只读快照引用。
  */
 export function publishDailyBestXI(world: WorldState, matchQueue: MatchQueue, now: number): boolean {

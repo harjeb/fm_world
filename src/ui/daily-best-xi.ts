@@ -1,5 +1,6 @@
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import {
+  DAILY_BEST_XI_PUBLISH_LABEL,
   WORLD_TIERS,
   dailyBestXIForTier,
   formatBestXIEntryStats,
@@ -132,12 +133,12 @@ export function dailyBestXIPanel(options: {
 
   const tierTabs = options.allowTierSwitch
     ? `<div class="seg bxi-tier-tabs" aria-label="切换联赛级别最佳阵容">${WORLD_TIERS.map((tier) => `<button type="button" class="${tier === activeTier ? 'active' : ''}" data-best-xi-tier="${esc(tier)}">${esc(worldTierLabel(tier))}</button>`).join('')}</div>`
-    : `<span class="muted small">每日 22:00 赛后更新</span>`
+    : `<span class="muted small">每日 ${DAILY_BEST_XI_PUBLISH_LABEL} 更新</span>`
 
   if (!best || best.players.length === 0) {
     return panel(
       `${esc(tierName)} · 每日最佳阵容`,
-      emptyState('暂未生成每日最佳阵容，每日北京时间 22:00 比赛结束后自动评选 11 人最佳阵容。'),
+      emptyState(`暂未生成每日最佳阵容，每日北京时间 ${DAILY_BEST_XI_PUBLISH_LABEL} 自动评选并公布 11 人最佳阵容。`),
       { aside: tierTabs },
     )
   }
@@ -148,7 +149,7 @@ export function dailyBestXIPanel(options: {
     <div class="tag-row">
       ${tag(`阵型 ${best.formationId}`, 'info')}
       ${tag(`均分 ${best.avgRating.toFixed(1)}`, 'gold')}
-      ${tag(`${best.dateLabel} · 22:00 赛后更新`)}
+      ${tag(`${best.dateLabel} · ${DAILY_BEST_XI_PUBLISH_LABEL} 更新`)}
       ${rLabel ? tag(`第 ${best.seasonIndex} 赛季 · ${rLabel}`) : ''}
       ${best.minAppearances && best.minMinutes ? tag(`门槛 ≥${best.minAppearances}场 / ${best.minMinutes}'`) : ''}
     </div>

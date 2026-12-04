@@ -8,6 +8,7 @@ import type { MatchJob, MatchJobResult } from '../server/match-job.ts'
 import { BEIJING_OFFSET_MS, beijingDayIndex } from '../src/game/calendar.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
 import {
+  beijingDaySettleAtMs,
   dailyMinimumThresholds,
   extractMatchPerfs,
   findLatestSettledBeijingDay,
@@ -354,7 +355,7 @@ describe('每日最佳阵容评选与展示', () => {
     expect(ironCb).toBeGreaterThan(leakyScoringCb + 1.5)
   })
 
-  it('北京时间 22:00 轮次公布后更新三级全服每日最佳阵容，22:00 前不提前泄露并跨重启持久化', async () => {
+  it('北京时间 22:30 统一公布三级全服每日最佳阵容，22:30 前（含 22:10 赛果公布后）不提前泄露并跨重启持久化', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-bestxi-'))
     let clock = bjt(2026, 12, 2, 9, 50)
     let app: AppServer | undefined
@@ -385,6 +386,7 @@ describe('每日最佳阵容评选与展示', () => {
       const a = await register('coach_xi_1', 'd2n_01')
       const b = await register('coach_xi_2', 'd2s_01')
       const day0Index = beijingDayIndex(a.game.season.startedAt)
+      expect(beijingDaySettleAtMs(day0Index)).toBe(bjt(2026, 12, 2, 22, 30))
 
       // 推进到当天 18:15（尚未踢到 22:00）：不应产生当天 Best XI
       clock = bjt(2026, 12, 2, 18, 15)
@@ -400,8 +402,22 @@ describe('每日最佳阵容评选与展示', () => {
       worldRes = await (await fetch(`${base}/api/world/teams`, { headers: { Authorization: `Bearer ${b.token}`, 'X-FM-World-Summary': '1' } })).json()
       expect(worldRes.dailyBestXI?.champions?.dayIndex).not.toBe(day0Index)
 
-      // 22:00 + LEAGUE_REALTIME_MS 赛果正式公布：三个级别全部更新当日 11 人最佳阵容
+      // 22:10:01（22:00 赛果已公布但尚未到 22:30）：仍不提前公布当天 Best XI
       clock = bjt(2026, 12, 2, 22, 0) + LEAGUE_REALTIME_MS + 1000
+      await drainServerQueue(app!, dir, clock)
+      worldRes = await (await fetch(`${base}/api/world/teams`, { headers: { Authorization: `Bearer ${b.token}`, 'X-FM-World-Summary': '1' } })).json()
+      expect(worldRes.dailyBestXI?.champions?.dayIndex).not.toBe(day0Index)
+      expect(worldRes.dailyBestXI?.division1?.dayIndex).not.toBe(day0Index)
+      expect(worldRes.dailyBestXI?.division2?.dayIndex).not.toBe(day0Index)
+
+      // 22:29:59：距离 22:30 公布节点差 1 秒，仍不公布
+      clock = bjt(2026, 12, 2, 22, 30) - 1000
+      await drainServerQueue(app!, dir, clock)
+      worldRes = await (await fetch(`${base}/api/world/teams`, { headers: { Authorization: `Bearer ${b.token}`, 'X-FM-World-Summary': '1' } })).json()
+      expect(worldRes.dailyBestXI?.champions?.dayIndex).not.toBe(day0Index)
+
+      // 22:30:00 到达每日最佳阵容公布节点：三个级别全部更新当日 11 人最佳阵容
+      clock = bjt(2026, 12, 2, 22, 30)
       await drainServerQueue(app!, dir, clock)
 
       gameRes = await (await fetch(`${base}/api/game`, { headers: { Authorization: `Bearer ${a.token}` } })).json() as { game: GameState }
@@ -413,6 +429,7 @@ describe('每日最佳阵容评选与展示', () => {
         expect(tierXI!.tier).toBe(tier)
         expect(tierXI!.players).toHaveLength(11)
         expect(tierXI!.dateLabel).toBe('2026-12-02')
+        expect(tierXI!.updatedAt).toBe(bjt(2026, 12, 2, 22, 30))
         expect(tierXI!.avgRating).toBeGreaterThanOrEqual(6)
         for (const player of tierXI!.players) {
           expect(player.clubName.length).toBeGreaterThan(0)
@@ -435,6 +452,7 @@ describe('每日最佳阵容评选与展示', () => {
 
       const seasonHtml = renderSeason()
       expect(seasonHtml).toContain('先锋联赛 · 每日最佳阵容')
+      expect(seasonHtml).toContain('22:30 更新')
       expect(seasonHtml.match(/class="bxi-node/g)).toHaveLength(11)
       expect(seasonHtml).toContain('class="bxi-badge num-text"')
       expect(seasonHtml).toContain('class="bxi-cname"')
@@ -462,6 +480,7 @@ describe('每日最佳阵容评选与展示', () => {
       expect(shareText).toContain('【FM 世界 · 先锋联赛 每日最佳阵容】')
       expect(shareText).toContain('今日 MVP：')
       expect(shareText).toContain(d2Best.dateLabel)
+      expect(shareText).toContain('22:30')
 
       const shareRes = await fetch(`${base}/api/chat`, {
         method: 'POST',
@@ -523,7 +542,7 @@ describe('每日最佳阵容评选与展示', () => {
     }
   })
 
-  it('未到 22:00 公布每日最佳阵容前，分享请求返回 400 且 buildChatSharedBestXI 返回 null', async () => {
+  it('未到 22:30 公布每日最佳阵容前，分享请求返回 400 且 buildChatSharedBestXI 返回 null', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-bxi-share-empty-'))
     const clock = bjt(2026, 12, 2, 14, 0)
     const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
@@ -552,10 +571,10 @@ describe('每日最佳阵容评选与展示', () => {
   it('单机存档推进经过 22:00 轮次后生成三级最佳阵容并清理旧日明细缓存，赛季/世界页面无数据时展示引导提示', () => {
     const startClock = bjt(2026, 12, 2, 10, 0)
     const game = createWorldGame(9012, 'north', '单机雄狮', startClock)
-    // 刚开季未过 22:00 前展示优雅空态
+    // 刚开季未公布前展示优雅空态
     setGame(game)
-    expect(renderSeason()).toContain('每日北京时间 22:00 比赛结束后自动评选 11 人最佳阵容')
-    expect(renderWorld()).toContain('每日北京时间 22:00 比赛结束后自动评选 11 人最佳阵容')
+    expect(renderSeason()).toContain('每日北京时间 22:30 自动评选并公布 11 人最佳阵容')
+    expect(renderWorld()).toContain('每日北京时间 22:30 自动评选并公布 11 人最佳阵容')
 
     // 推进到当天 22:15 以后（覆盖 10:00, 14:00, 18:00, 22:00 共 4 轮）
     const day0 = beijingDayIndex(game.season.startedAt)

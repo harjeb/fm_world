@@ -584,7 +584,7 @@ export function renderChatDrawer(): string {
               <button type="button" class="btn small ghost" data-action="chat-share-facilities">${icon('stadium', 12)}设施</button>
               <button type="button" class="btn small ghost" data-action="chat-share-books" ${hasBooks ? '' : 'disabled title="书库里还没有技能书"'}>${icon('badge', 12)}书库</button>
               <button type="button" class="btn small ghost" data-action="chat-share-honors">${icon('star', 12)}荣誉</button>
-              <button type="button" class="btn small ghost" data-action="chat-pick-best-xi" ${hasBestXI ? '' : 'disabled title="每日 22:00 赛后公布最佳阵容"'}>${icon('star', 12)}最佳阵</button>
+              <button type="button" class="btn small ghost" data-action="chat-pick-best-xi" ${hasBestXI ? '' : 'disabled title="每日 22:30 公布最佳阵容"'}>${icon('star', 12)}最佳阵</button>
             </div>`}
       </div>
       <div class="chat-mention-slot">${renderMentionPicker()}</div>

@@ -4512,7 +4512,7 @@ document.addEventListener('click', async (event) => {
         : defaultDailyBestXITier()
       const found = tier ? dailyBestXISourceByTier(tier) : null
       if (!tier || !found) {
-        showNotice('每日 22:00 赛后公布每日最佳阵容后即可分享。')
+        showNotice('每日 22:30 公布每日最佳阵容后即可分享。')
         break
       }
       ui.bestXiPoster = null
@@ -4527,7 +4527,7 @@ document.addEventListener('click', async (event) => {
       const tier = defaultDailyBestXITier()
       const found = tier ? dailyBestXISourceByTier(tier) : null
       if (!tier || !found) {
-        showNotice('每日 22:00 赛后公布每日最佳阵容后即可分享。')
+        showNotice('每日 22:30 公布每日最佳阵容后即可分享。')
         break
       }
       openChatWithShare({

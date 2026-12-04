@@ -1,5 +1,6 @@
 import { FREE_MARKET_REFRESH_LABEL, KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
+import { DAILY_BEST_XI_PUBLISH_LABEL } from '../src/game/daily-best-xi.ts'
 import { SEASON_CUP_NAMES, type SeasonCupId } from '../src/game/season-cups.ts'
 import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
 import { publicGameplayKnowledge } from './chat-assistant-knowledge.ts'
@@ -125,6 +126,9 @@ export function publicChatAnswer(question: string, now: number, sources?: Public
   }
   if (/^(?:(?:每天|每日)?自由(?:市场|球员)(?:每天|每日)?(?:几点|什么时候|何时)(?:刷新|更新|换新)|自由(?:市场|球员)(?:的)?刷新时间(?:是(?:几点|多少|什么时候))?)$/u.test(q)) {
     return `自由市场每天北京时间 ${FREE_MARKET_REFRESH_LABEL} 刷新名单（正在竞拍或球探保护期内的球员会暂留）。`
+  }
+  if (/^(?:(?:每天|每日)?(?:每日)?最佳阵容(?:每天|每日)?(?:是)?(?:几点|什么时候|何时|22[.点:]30吗?)(?:公布|更新|刷新|出炉|结算)?|(?:每日)?最佳阵容(?:的)?(?:公布|更新|刷新|结算)时间(?:是(?:几点|多少|什么时候))?)$/u.test(q)) {
+    return `每日最佳阵容每天北京时间 ${DAILY_BEST_XI_PUBLISH_LABEL} 统一公布，按冠军联赛、精英联赛和先锋联赛分别评选当日 11 人最佳阵容。`
   }
   if (!sources) return undefined
   const cupChampion = cupChampionAnswer(q, sources)

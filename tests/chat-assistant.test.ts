@@ -50,6 +50,8 @@ describe('小助手回答范围和频率', () => {
     expect(publicChatAnswer('服务器时间', time, publicInfo)).toContain('10:12')
     expect(publicChatAnswer('联赛几点踢', time, publicInfo)).toContain('02:00、06:00、10:00、14:00、18:00、22:00')
     expect(publicChatAnswer('自由市场几点刷新', time, publicInfo)).toContain('22:30')
+    expect(publicChatAnswer('每日最佳阵容几点公布', time, publicInfo)).toContain('22:30')
+    expect(publicChatAnswer('每日最佳阵容是22.30吗', time, publicInfo)).toContain('22:30')
     expect(publicChatAnswer('下一轮联赛几点开球', time, publicInfo)).toContain('14:00')
     expect(publicChatAnswer('下一轮联赛几点开球', kickoff, publicInfo)).toContain('没有已公布')
     expect(publicChatAnswer('什么时候重启', time, publicInfo)).toContain('没有已公布')

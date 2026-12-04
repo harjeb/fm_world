@@ -1423,8 +1423,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   let bestXICheckedAfter22Day = -1
   function updateDailyBestXI(): boolean {
     const t = now()
-    const day = beijingDayIndex(t)
-    const past22Settle = t >= beijingDaySettleAtMs(day)
+    const effective = t + (sharedWorld.world.clockShift ?? 0)
+    const day = beijingDayIndex(effective)
+    const past22Settle = effective >= beijingDaySettleAtMs(day)
     if (bestXICheckedVersion === sharedWorldVersion && (!past22Settle || bestXICheckedAfter22Day >= day)) return false
     const published = publishDailyBestXI(sharedWorld.world, matchQueue, t)
     if (published) persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
@@ -2688,7 +2689,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       fallbackText = DEFAULT_YOUTH_SHARE_TEXT
     } else if (parsedShare?.kind === 'best-xi') {
       const built = buildChatSharedBestXI(sharedWorld.world, parsedShare.tier, { ownClubId: clubId, ownClubName: clubName })
-      if (!built) return { ok: false, error: '该级别暂未公布每日最佳阵容，每天 22:00 赛后公布', status: 400 }
+      if (!built) return { ok: false, error: '该级别暂未公布每日最佳阵容，每天北京时间 22:30 公布', status: 400 }
       share = built
       fallbackText = DEFAULT_BEST_XI_SHARE_TEXT
     }

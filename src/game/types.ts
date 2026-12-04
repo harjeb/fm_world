@@ -690,7 +690,7 @@ export type DailyMatchPlayerPerf = {
 
 export type WorldState = {
   newsEditions?: Record<string, RoundNewsEdition>
-  /** 每个联赛级别最新一次（每日 22:00 赛后）更新的每日最佳阵容。 */
+  /** 每个联赛级别最新一次（每日 22:30）更新的每日最佳阵容。 */
   dailyBestXI?: DailyBestXISet
   /** 单机尚未抵达 22:00 结算节点的当日比赛表现缓存，定稿后自动清理。 */
   dailyBestXIPerf?: Record<number, DailyMatchPlayerPerf[]>

@@ -1,4 +1,5 @@
 import {
+  DAILY_BEST_XI_PUBLISH_LABEL,
   formatBestXIEntryStats,
   formatDailyBestXIRounds,
   resolveDailyBestXIMvpId,
@@ -45,7 +46,7 @@ export function buildDailyBestXIShareText(
     lines.push(`[${entry.slotLabel}] ${star}${entry.playerName}（${club.clubName}）${entry.rating.toFixed(1)}分｜${formatBestXIEntryStats(entry)}`)
   }
   lines.push('')
-  lines.push('每日北京时间 22:00 赛后评选 · fm.gworld.work')
+  lines.push(`每日北京时间 ${DAILY_BEST_XI_PUBLISH_LABEL} 评选公布 · fm.gworld.work`)
   return lines.join('\n')
 }
 
@@ -121,7 +122,7 @@ export function renderDailyBestXIPosterDataUrl(
   ctx.font = `700 14px ${FONT}`
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
-  ctx.fillText('FM 世界 · 每日 22:00 最佳阵容', padX + 116, 47)
+  ctx.fillText(`FM 世界 · 每日 ${DAILY_BEST_XI_PUBLISH_LABEL} 最佳阵容`, padX + 116, 47)
 
   ctx.textAlign = 'left'
   ctx.fillStyle = '#f8fafc'
@@ -336,7 +337,7 @@ export function renderDailyBestXIPosterDataUrl(
     ctx.fillText(sharerNote ? fitCanvasText(ctx, sharerNote, colW - 24) : 'FM 世界 · 共享联赛每日最佳评选', rx + 14, ry + 23)
     ctx.fillStyle = '#94a3b8'
     ctx.font = `500 12px ${FONT}`
-    ctx.fillText('每日 22:00 赛后结算更新 · fm.gworld.work', rx + 14, ry + 45)
+    ctx.fillText(`每日 ${DAILY_BEST_XI_PUBLISH_LABEL} 结算更新 · fm.gworld.work`, rx + 14, ry + 45)
   }
 
   return canvas.toDataURL('image/png')
