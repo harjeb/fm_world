@@ -5,7 +5,7 @@ import { clubRatings } from '../../game/club-rating.ts'
 import { leaderPanels } from '../leaderboard.ts'
 import { dailyBestXIPanel } from '../daily-best-xi.ts'
 import { renderRankTrendChart } from '../rank-chart.ts'
-import { promotionCupRuleDescription, worldLeagueZones } from '../league-zones.ts'
+import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupRuleDescription, worldLeagueZones } from '../league-zones.ts'
 import { isOnlineMode, onlineKickoffPending, serverNow } from '../../online.ts'
 import { clubLook, clubName, crest, emptyState, fixtureRow, icon, leagueTable, ownName, pageHead, panel, teamForm, resultPill, tag, type FormResult } from '../components.ts'
 import { esc, kickoffTimeLabel, seasonCupRoundLabel } from '../format.ts'
@@ -16,11 +16,12 @@ function tierNote(): string {
   const promoSpots = game.world ? promotionSpotCount(game.world) : 3
   if (game.season.tier === 'division2') {
     const d2Zones = game.world ? division2ZoneCount(game.world) : 2
-    return promotionCupRuleDescription(d2Zones, promoSpots, 'short')
+    const promoSchedule = game.world ? postseasonScheduleInfo(game.world, 'promotion').text : ''
+    return promotionCupRuleDescription(d2Zones, promoSpots, 'short', promoSchedule)
   }
   if (game.season.tier === 'division1') {
     return dualD1
-      ? '精英联赛各区第 1 名直升冠军联赛；两区第 2 名进行主客场两回合附加赛（常规赛成绩较优者次回合主场），总比分胜者升入冠军联赛。两区各自后 3 名降入先锋联赛。'
+      ? `${d1PromotionRuleDescription(game.world, 'short')}两区各自后 3 名降入先锋联赛。`
       : '精英联赛为单区时，前 3 名直升冠军联赛，后 3 名降入先锋联赛。'
   }
   if (game.season.tier === 'champions') return '冠军联赛前四获得下赛季传奇杯资格，后三降入精英联赛。'

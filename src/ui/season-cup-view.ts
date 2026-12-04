@@ -1,7 +1,7 @@
 import type { GameState } from '../game/types.ts'
 import { LEGEND_GROUP_ROUNDS, SEASON_CUP_NAMES, SEASON_CUP_QUALIFICATION_ROUND, completedWorldRound, d1PromotionQualifiers, isPromotionCupId, previousChampionsTop4, promotionCupQualifiers, seasonCupChampions, seasonCupEntrants, type SeasonCup, type SeasonCupId } from '../game/season-cups.ts'
 import { computeWorldTable, division2ZoneCount, hasDualD1, promotionSpotCount, worldDivisionLabel } from '../game/world.ts'
-import { promotionCupFormatSummary, promotionCupRuleDescription } from './league-zones.ts'
+import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupFormatSummary, promotionCupRuleDescription, type PostseasonScheduleSlot } from './league-zones.ts'
 import { LEGEND_CUP_META, legendCupMetaById } from '../game/data/legend-cup-teams.ts'
 import { SEASON_CUP_REWARDS } from '../game/data/season-cup-rewards.ts'
 import { seasonCupLeaders, type CupLeaderKind } from '../game/season-cup-stats.ts'
@@ -184,14 +184,23 @@ function legendPreview(game: GameState, ownId: string): string {
   return `${summary}${panel(qualifierTitle, qualifierHtml, { flush: true })}${rosterTable}`
 }
 
+function postseasonScheduleChips(slots: readonly PostseasonScheduleSlot[]): string {
+  if (!slots.length) return ''
+  const chips = slots.map(slot => `<span>${esc(slot.label)}：<b>${esc(kickoffTimeLabel(slot.at))}</b></span>`).join('')
+  return `<div class="sc-summary">${chips}<span>锁阵规则：<b>每场赛前 30 分钟</b></span></div>`
+}
+
 function d1PromotionPreview(game: GameState, ownId: string, completedRound: number): string {
   const world = game.world
   if (!world || !hasDualD1(world)) {
-    return panel('精英升级附加赛', '<p class="hint pad">精英联赛处于双区制（群英区 / 豪强区）时，两区第 2 名将在常规赛结束后通过主客场两回合附加赛争夺冠军联赛升级名额。</p>', { flush: true })
+    return panel('精英升级附加赛', '<p class="hint pad">精英联赛处于双区制（群英区 / 豪强区）时，两区第 2 名将在常规赛第 38 轮开球后第 8 小时（首回合）与第 16 小时（次回合，换季前 4 小时）通过主客场两回合附加赛争夺冠军联赛升级名额（每场赛前 30 分钟锁阵）。</p>', { flush: true })
   }
   const qual = completedRound > 0 ? d1PromotionQualifiers(world, completedRound) : undefined
-  const summary = `<div class="sc-summary"><span>状态：<b>第 38 轮常规赛结束后开赛</b></span><span>赛制：<b>主客场两回合（总比分决胜，不计客场进球）</b></span><span>升级名额：<b>胜者升入冠军联赛（1 席）</b></span></div>
-    <p class="hint pad">常规赛 38 轮全部结束后进入 16 小时赛后休整期，精英联赛群英区第 2 名与豪强区第 2 名进行主客场两回合 2D 正式赛直播（赛前 30 分钟锁阵，消耗体能并独立计算本项赛事红黄牌停赛；不发放金币与奖杯属性上限）：按两队常规赛积分、净胜球、进球确定主客场顺序，成绩较优者先客后主（享有次回合主场优势）。首回合允许平局；次回合按两回合总比分决胜，总比分战平则踢 30 分钟加时赛，仍平踢点球大战，最终胜者升入冠军联赛。</p>`
+  const schedule = postseasonScheduleInfo(world, 'd1-promotion')
+  const detailText = d1PromotionRuleDescription(world, 'preview')
+  const summary = `<div class="sc-summary"><span>状态：<b>第 38 轮常规赛结束后开赛${schedule.slots[0] ? `（${esc(kickoffTimeLabel(schedule.slots[0].at))} 起）` : ''}</b></span><span>赛制：<b>主客场两回合（总比分决胜，不计客场进球）</b></span><span>升级名额：<b>胜者升入冠军联赛（1 席）</b></span></div>
+    ${postseasonScheduleChips(schedule.slots)}
+    <p class="hint pad">${esc(detailText)}</p>`
   const matchupBody = qual
     ? `<div class="rows">
         <div class="row-line">
@@ -226,10 +235,15 @@ function renderD1PromotionCup(game: GameState, cup: SeasonCup, ownId: string): s
   const leg2Home = leg1?.awayId ?? cup.entrants[1]
   const winnerId = cup.championId ?? cup.promotedIds?.[0]
   const promotedHtml = winnerId ? clubName(displayId(winnerId, ownId), 15) : '<span class="muted">待决出</span>'
-  const scheduleChips = cup.dates.map((date, idx) => `<span>${idx === 0 ? '首回合' : '次回合'}：<b>${esc(kickoffTimeLabel(date))}</b></span>`).join('')
+  const schedule = game.world
+    ? postseasonScheduleInfo(game.world, 'd1-promotion')
+    : { slots: cup.dates.map((at, idx) => ({ label: idx === 0 ? '首回合' : '次回合', at })), text: '' }
+  const detailText = game.world
+    ? d1PromotionRuleDescription(game.world, 'live')
+    : '精英联赛群英区第 2 名与豪强区第 2 名进行主客场两回合决战（第 38 轮开球后第 8 小时首回合、第 16 小时次回合，每场赛前 30 分钟锁阵、2D 正式赛直播、完整战报进复盘）：常规赛成绩较优者先客后主，享有次回合主场优势。首回合允许平局；次回合按两回合总比分决胜（不计客场进球优势），总比分战平则踢 30 分钟加时赛，仍平踢点球大战，胜者升入冠军联赛。'
   const summary = `<div class="sc-summary"><span>状态：<b>${esc(status)}</b></span><span>参赛球队：<b>${cup.entrants.length}</b></span><span>升入冠军联赛（${winnerId ? 1 : 0}/1）：<b>${promotedHtml}</b></span></div>
-    <div class="sc-summary">${scheduleChips}</div>
-    <p class="hint pad">精英联赛群英区第 2 名与豪强区第 2 名进行主客场两回合决战（赛前 30 分钟锁阵、2D 正式赛直播、完整战报进复盘）：常规赛成绩较优者先客后主，享有次回合主场优势。首回合允许平局；次回合按两回合总比分决胜（不计客场进球优势），总比分战平则踢 30 分钟加时赛，仍平踢点球大战，胜者升入冠军联赛。</p>`
+    ${postseasonScheduleChips(schedule.slots)}
+    <p class="hint pad">${esc(detailText)}</p>`
 
   const hasScore = !!(leg1?.played || leg2?.played)
   const seededAgg = hasScore ? goalsForTeam(leg2Home, leg1) + goalsForTeam(leg2Home, leg2) : undefined
@@ -303,12 +317,15 @@ function promotionPreview(game: GameState, ownId: string, completedRound: number
     const stageText = qualified?.champions.includes(id) ? '直通小组赛（首轮轮空）' : '首轮资格赛'
     return `<div class="row-line sc-ranked-team"><span class="rank-no">${index + 1}</span>${clubName(displayId(id, ownId), 17)}<span class="muted small">${origin}${stageText}</span></div>`
   }).join('')
+  const schedule = world ? postseasonScheduleInfo(world, 'promotion') : { slots: [], text: '' }
+  const d1Schedule = world && hasDualD1(world) ? postseasonScheduleInfo(world, 'd1-promotion') : undefined
   const formatText = promotionCupFormatSummary(d2Zones, spots)
-  const detailText = promotionCupRuleDescription(d2Zones, spots, 'preview')
-  const summary = `<div class="sc-summary"><span>状态：<b>第 38 轮常规赛结束后开赛</b></span><span>赛制：<b>${esc(formatText)}</b></span><span>升级名额：<b>共 ${spots} 支球队升入精英联赛</b></span></div>
+  const detailText = promotionCupRuleDescription(d2Zones, spots, 'preview', schedule.text)
+  const summary = `<div class="sc-summary"><span>状态：<b>第 38 轮常规赛结束后开赛${schedule.slots[0] ? `（${esc(kickoffTimeLabel(schedule.slots[0].at))} 起）` : ''}</b></span><span>赛制：<b>${esc(formatText)}</b></span><span>升级名额：<b>共 ${spots} 支球队升入精英联赛</b></span></div>
+    ${postseasonScheduleChips(schedule.slots)}
     <p class="hint pad">${esc(detailText)}</p>`
   const dualD1Hint = world && hasDualD1(world)
-    ? `<p class="hint pad">另注：精英联赛群英区与豪强区第 2 名将在赛后进行主客场两回合「精英升级附加赛」，争夺最后一个冠军联赛席位。<button class="link" data-action="go-cup" data-cup="d1-promotion">查看精英升级附加赛</button></p>`
+    ? `<p class="hint pad">另注：精英联赛群英区与豪强区第 2 名将在赛后（${d1Schedule?.text ? `预计 ${esc(d1Schedule.text)}` : '第 38 轮开球后第 8、16 小时'}）进行主客场两回合「精英升级附加赛」，争夺最后一个冠军联赛席位。<button class="link" data-action="go-cup" data-cup="d1-promotion">查看精英升级附加赛</button></p>`
     : ''
   return `${summary}${dualD1Hint}${panel(`当前暂定升级杯资格（${entrants.length} 队）`, rows ? `<div class="rows">${rows}</div>` : '<p class="hint pad">等待先锋联赛积分榜更新。</p>', { flush: true })}`
 }
@@ -340,18 +357,23 @@ function renderPromotionCup(game: GameState, cup: SeasonCup, ownId: string): str
   const promotedHtml = promoted.length
     ? promoted.map(id => clubName(displayId(id, ownId), 15)).join(' · ')
     : '<span class="muted">待决出</span>'
-  const scheduleChips = cup.dates.map((date, idx) => {
-    const stage = (hasQualifier && idx === 0) || idx === cup.dates.length - 1 ? 'knockout' : 'group'
-    const label = seasonCupRoundLabel(cup, { round: idx + 1, stage })
-    return `<span>${esc(label)}：<b>${esc(kickoffTimeLabel(date))}</b></span>`
-  }).join('')
+  const schedule = game.world
+    ? postseasonScheduleInfo(game.world, 'promotion')
+    : {
+        slots: cup.dates.map((date, idx) => {
+          const stage = (hasQualifier && idx === 0) || idx === cup.dates.length - 1 ? 'knockout' : 'group'
+          return { label: seasonCupRoundLabel(cup, { round: idx + 1, stage }), at: date }
+        }),
+        text: '',
+      }
   const d2Zones = game.world ? division2ZoneCount(game.world) : (isSixSpot ? 4 : 2)
-  const summaryNote = promotionCupRuleDescription(d2Zones, spots, 'live')
+  const summaryNote = promotionCupRuleDescription(d2Zones, spots, 'live', schedule.text)
+  const d1Schedule = game.world && hasDualD1(game.world) ? postseasonScheduleInfo(game.world, 'd1-promotion') : undefined
   const dualD1Hint = game.world && hasDualD1(game.world)
-    ? `<p class="hint pad">另注：精英联赛两区第 2 名同期进行主客场两回合「精英升级附加赛」决定升入冠军联赛名额。<button class="link" data-action="go-cup" data-cup="d1-promotion">查看精英升级附加赛</button></p>`
+    ? `<p class="hint pad">另注：精英联赛两区第 2 名同期${d1Schedule?.text ? `（${esc(d1Schedule.text)}）` : ''}进行主客场两回合「精英升级附加赛」决定升入冠军联赛名额。<button class="link" data-action="go-cup" data-cup="d1-promotion">查看精英升级附加赛</button></p>`
     : ''
   const summary = `<div class="sc-summary"><span>状态：<b>${esc(status)}</b></span><span>参赛球队：<b>${cup.entrants.length}</b></span><span>已锁定升级（${promoted.length}/${spots}）：<b>${promotedHtml}</b></span></div>
-    <div class="sc-summary">${scheduleChips}</div>
+    ${postseasonScheduleChips(schedule.slots)}
     <p class="hint pad">${summaryNote}</p>${dualD1Hint}`
 
   // 1. 首轮资格赛
@@ -503,12 +525,21 @@ export function renderSeasonCups(game: GameState, selected: SeasonCupId = 'commu
   const hasNewCross = season?.cups.some(item => item.id === 'cross' && item.crossFormatVersion === 1)
   const extraSlots = hasNewCross ? '08:00、00:00' : '08:00 等时段'
   const hasD1Promo = !!(world && (hasDualD1(world) || season?.cups.some(item => item.id === 'd1-promotion')))
+  const promoSchedule = world ? postseasonScheduleInfo(world, 'promotion').text : ''
+  const d1Schedule = hasD1Promo && world ? postseasonScheduleInfo(world, 'd1-promotion').text : ''
+  const postseasonSub = hasD1Promo
+    ? d1Schedule || promoSchedule
+      ? `升级杯（${promoSchedule || '第 38 轮后第 8 小时起'}）与精英升级附加赛（${d1Schedule || '第 38 轮后第 8、16 小时'}）在赛后 16 小时休整期开赛，换季前 4 小时收官`
+      : '升级杯与精英升级附加赛于第 38 轮开球后第 8 小时起在赛后 16 小时休整期开赛，换季前 4 小时收官'
+    : promoSchedule
+      ? `升级杯（${promoSchedule}）在赛后 16 小时休整期开赛，换季前 4 小时收官`
+      : '升级杯于第 38 轮开球后第 8 小时起在赛后 16 小时休整期开赛，换季前 4 小时收官'
   const cupOrder = hasD1Promo ? DUAL_D1_CUP_ORDER : BASE_CUP_ORDER
   const heading = pageHead({
     lead: trophyImage(selected, 54, SEASON_CUP_NAMES[selected]),
     kicker: `第 ${game.season.index} 赛季 · 正式赛事`,
     title: '杯赛',
-    sub: `常规杯赛优先在北京时间 12:00 / 20:00 加赛，档期不足时增开 16:00，必要时再补 ${extraSlots}；${hasD1Promo ? '升级杯与精英升级附加赛' : '升级杯'}在赛后休整期另行排期。联赛每天固定 6 轮，不顺延。杯赛提前 30 分钟锁阵，消耗体能并可能产生伤病。${badge ? ` ${badge}` : ''}`,
+    sub: `常规杯赛优先在北京时间 12:00 / 20:00 加赛，档期不足时增开 16:00，必要时再补 ${extraSlots}；${postseasonSub}。联赛每天固定 6 轮，不顺延。杯赛提前 30 分钟锁阵，消耗体能并可能产生伤病。${badge ? ` ${badge}` : ''}`,
     banner: assetUrl('assets/banners/banner-season-cups.webp'),
     bannerPosition: '82% 38%',
     accent: '#f2b84b',

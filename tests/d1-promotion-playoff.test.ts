@@ -30,7 +30,7 @@ import {
 import { MatchQueue } from '../server/match-queue.ts'
 import { MatchScheduler } from '../server/match-scheduler.ts'
 import { emptyMatchBook, seasonCupJobId, type MatchJob, type MatchJobResult } from '../server/match-job.ts'
-import { cupRoundLabel, seasonCupRoundLabel } from '../src/ui/format.ts'
+import { cupRoundLabel, kickoffTimeLabel, seasonCupRoundLabel } from '../src/ui/format.ts'
 import { renderSeasonCups } from '../src/ui/season-cup-view.ts'
 import { renderSeason } from '../src/ui/screens/season.ts'
 import { renderWorld } from '../src/ui/screens/world.ts'
@@ -332,19 +332,31 @@ describe('双区精英联赛第 2 名主客场两回合升级附加赛', () => {
       g.season = g.world.divisions.find((d) => d.clubIds?.includes('player'))!
       setGame(g)
 
+      const postStart = postseasonStartAt(world.seasonStartedAt, world.clockShift)
+      const leg1Time = kickoffTimeLabel(postStart + 4 * 3600_000)
+      const leg2Time = kickoffTimeLabel(postStart + 12 * 3600_000)
+
       const seasonHtml = renderSeason()
       expect(seasonHtml).toContain('主客场两回合附加赛')
+      expect(seasonHtml).toContain('第 38 轮开球后第 8 小时踢首回合、第 16 小时（换季前 4 小时）踢次回合')
+      expect(seasonHtml).toContain(leg1Time)
+      expect(seasonHtml).toContain(leg2Time)
       expect(seasonHtml).not.toContain('择优取 1 队')
       expect(seasonHtml).not.toContain('两区第 2 名比较成绩')
 
       const worldHtml = renderWorld()
       expect(worldHtml).toContain('主客场两回合附加赛')
-      expect(worldHtml).not.toContain('择优取 1 队')
+      expect(worldHtml).toContain(leg1Time)
+      expect(worldHtml).toContain(leg2Time)
       expect(worldHtml).toContain('data-cup="d1-promotion"')
+      expect(worldHtml).not.toContain('择优取 1 队')
 
       const previewHtml = renderSeasonCups(g, 'd1-promotion')
       expect(previewHtml).toContain('精英升级附加赛')
       expect(previewHtml).toContain('主客场两回合')
+      expect(previewHtml).toContain(`首回合：<b>${leg1Time}</b>`)
+      expect(previewHtml).toContain(`次回合：<b>${leg2Time}</b>`)
+      expect(previewHtml).toContain('每场赛前 30 分钟锁阵')
       expect(previewHtml).not.toContain('历届冠军')
     } finally {
       setGame(prev)

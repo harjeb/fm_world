@@ -22,6 +22,7 @@ import {
   syncPromotionPlayoffFromCup,
 } from '../src/game/season-cups.ts'
 import { postseasonStartAt, seasonEndAt } from '../src/game/calendar.ts'
+import { kickoffTimeLabel } from '../src/ui/format.ts'
 import { renderSeasonCups } from '../src/ui/season-cup-view.ts'
 import type { WorldState } from '../src/game/types.ts'
 
@@ -284,11 +285,19 @@ describe('多分区杯赛与双区一级升级体系', () => {
     game.world = worldForClub(world4, repId)
     game.world.seasonCupMode = 1
     const html = renderSeasonCups(game, 'promotion')
+    const postStart4 = postseasonStartAt(world4.seasonStartedAt, world4.clockShift)
     expect(html).toContain('当前 4 个先锋赛区，每区前 4 名（共 16 队）入围')
     expect(html).toContain('各区第 1、2 名首轮轮空直通小组赛（8 队）')
     expect(html).toContain('当前暂定升级杯资格（16 队）')
     expect(html).toContain('先锋联赛 · 东区 第 1')
     expect(html).toContain('先锋联赛 · 西区 第 4')
+    expect(html).toContain(`资格赛：<b>${kickoffTimeLabel(postStart4 + 4 * 3600_000)}</b>`)
+    expect(html).toContain(`小组赛第 1 轮：<b>${kickoffTimeLabel(postStart4 + 6 * 3600_000)}</b>`)
+    expect(html).toContain(`小组赛第 2 轮：<b>${kickoffTimeLabel(postStart4 + 8 * 3600_000)}</b>`)
+    expect(html).toContain(`小组赛第 3 轮：<b>${kickoffTimeLabel(postStart4 + 10 * 3600_000)}</b>`)
+    expect(html).toContain(`升级附加赛：<b>${kickoffTimeLabel(postStart4 + 12 * 3600_000)}</b>`)
+    expect(html).toContain('第 38 轮开球后第 8 小时起在赛后 16 小时休整期内每 2 小时一轮')
+    expect(html).toContain('每场赛前 30 分钟')
 
     // 12 个二级赛区无资格赛（直接 12 强进 3 组）：验证小组赛严格打满 3 轮后再进跨组附加赛，精准升 6 队
     const { world: world12 } = createOwnerlessWorld(412, start)

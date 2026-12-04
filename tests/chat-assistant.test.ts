@@ -150,6 +150,14 @@ describe('小助手回答范围和频率', () => {
     expect(cups).toContain('不用报名')
     expect(cups).toContain('冠军联赛全部 20 队')
     expect(cups).toContain('共 32 队')
+    expect(cups).toContain('第 38 轮开球后第 8 小时')
+    const promoSchedule = await response(assistant, 'b', '升级杯几点开赛？')
+    expect(promoSchedule).toContain('第 38 轮开球后第 8 小时')
+    expect(promoSchedule).toContain('每 2 小时一轮')
+    expect(promoSchedule).toContain('第 16 小时踢次回合')
+    const d1PromoSchedule = await response(assistant, 'b', '精英附加赛什么时候踢？')
+    expect(d1PromoSchedule).toContain('首回合')
+    expect(d1PromoSchedule).toContain('每场赛前 30 分钟锁阵')
   })
 
   it('每个账号的第 11 次独立受限，滚动窗口仅释放已过期的次数', async () => {
