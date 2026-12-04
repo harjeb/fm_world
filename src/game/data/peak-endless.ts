@@ -177,13 +177,19 @@ const GENERIC_AUXILIARY_SKILLS: readonly SkillId[] = [
  */
 function applyEndlessSkills(team: AITeam, stage: number): void {
   const slots = peakEndlessSkillSlots(stage)
-  // 场地适应（§4.3）：泥地关 8 首发 + 4 替补携带泥泞适应，沙地/积雪关先安排一部分人。
+  // 场地适应（§4.3）：泥地关 **8 首发 + 4 替补** 携带泥泞适应；沙地/积雪关先安排 4 首发 + 2 替补。
+  // 首发和替补分开抽，避免出现「11 首发 1 替补」这种偏离配比的分布。
   const surface = peakStageEnvironment(stage).surface
   const adaptSkill = adaptationSkillForSurface(surface)
-  const adaptCount = surface === 'mud' ? 12 : adaptSkill ? 6 : 0
-  const adaptOrder = [...team.players.keys()].sort((a, b) =>
-    splitSeed(PEAK_ENDLESS_SEED, `peak-endless-adapt-v${PEAK_ENDLESS_VERSION}-${stage}-${a}`)
-    - splitSeed(PEAK_ENDLESS_SEED, `peak-endless-adapt-v${PEAK_ENDLESS_VERSION}-${stage}-${b}`))
+  const adaptQuota = surface === 'mud' ? { starters: 8, bench: 4 } : adaptSkill ? { starters: 4, bench: 2 } : { starters: 0, bench: 0 }
+  const hashOf = (player: AITeam['players'][number], salt: string) =>
+    splitSeed(PEAK_ENDLESS_SEED, `peak-endless-adapt-${salt}-v${PEAK_ENDLESS_VERSION}-${stage}-${player.id}`)
+  const starters = team.players.slice(0, 11)
+  const bench = team.players.slice(11)
+  const adaptTargets = new Set<string>([
+    ...[...starters].sort((a, b) => hashOf(a, 'starter') - hashOf(b, 'starter')).slice(0, adaptQuota.starters),
+    ...[...bench].sort((a, b) => hashOf(a, 'bench') - hashOf(b, 'bench')).slice(0, adaptQuota.bench),
+  ].map((player) => player.id))
   for (const player of team.players) {
     const gk = player.positions.GK > 0
     const pos = positionOf(player)
@@ -198,8 +204,9 @@ function applyEndlessSkills(team: AITeam, stage: number): void {
     for (const id of pickSkills(roll, mainPool, slots.main, skills, 'main')) skills.push(id)
     for (const id of pickSkills(roll, auxPool, slots.auxiliary, skills, 'auxiliary')) skills.push(id)
     // 场地适应占一个辅助技能位；辅助位已满时不再硬塞。
-    if (adaptSkill && adaptCount > 0 && adaptOrder.indexOf(team.players.indexOf(player)) < adaptCount
-      && !skills.includes(adaptSkill) && canLearnSkill(skills, adaptSkill)) skills.push(adaptSkill)
+    if (adaptSkill && adaptTargets.has(player.id) && !skills.includes(adaptSkill) && canLearnSkill(skills, adaptSkill)) {
+      skills.push(adaptSkill)
+    }
     player.skills = skills
     player.signatureSkill = skills[0]
     player.baseSkills = [...skills]

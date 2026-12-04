@@ -1425,11 +1425,13 @@ export class PesMatch {
 
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
-    const verdict = this.contact!.pass(this, p, mate, spot, 'cross', setPiece)
+    // 结算用受风后的落点；出脚仍瞄标称点，物理会把球吹到同一个落点。
+    const landing = this.windLanding(p.pos, spot)
+    const verdict = this.contact!.pass(this, p, mate, landing, 'cross', setPiece)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
     this.launchCross(p, aim, mate.pid, verdict.result, true, verdict.interceptor, setPiece)
-    if (verdict.result === 'ok') this.sendRunners(p, spot, 3)
+    if (verdict.result === 'ok') this.sendRunners(p, landing, 3)
     this.event('pass', p.ti, [p.pid, mate.pid], undefined, {
       kind: 'cross', result: verdict.result, p: Math.round(verdict.p * 1000) / 1000, ...(verdict.interceptor >= 0 ? { icpt: verdict.interceptor } : {}), ...(setPiece ? { setPiece: true } : {}),
     })
@@ -1437,6 +1439,18 @@ export class PesMatch {
   }
 
   /** 传中时禁区里空中能力好的队员冲点。 */
+  /**
+   * 受风后的落点。结算、跑位和球路都用它：
+   * 出脚仍瞄标称点（物理会把球吹到这里），但争顶和跑位按受风落点算，避免「画面被吹偏、判罚还在原地」。
+   */
+  private windLanding(from: Vec2, to: Vec2, speed = 19): Vec2 {
+    const physics = matchEnvironmentPhysics(this.environment)
+    if (physics.windAccel <= 0 || (physics.windX === 0 && physics.windY === 0)) return to
+    const span = clamp(dist(from, to) / Math.max(1, speed), 0.3, 2.6)
+    const half = 0.5 * physics.windAccel * span * span
+    return { x: to.x + physics.windX * half, y: to.y + physics.windY * half }
+  }
+
   private sendRunners(from: PesPlayer, spot: Vec2, count: number): void {
     const t = this.teams[from.ti]
     const heads = t.players.filter((q) => q !== from && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
@@ -1482,7 +1496,12 @@ export class PesMatch {
     const attTi = this.players[mt.from].ti
     // 球还有 0.2–0.3 秒落地：按预计落点算谁够得着（跳起争顶的是落点附近的人）
     const fall = (b.vz + Math.sqrt(b.vz * b.vz + 19.62 * Math.max(0, b.z))) / 9.81
-    const land = { x: b.x + b.vx * fall, y: b.y + b.vy * fall }
+    const wind = b.meta?.type === 'shot' ? null : matchEnvironmentPhysics(this.environment)
+    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * fall * fall : 0
+    const land = {
+      x: b.x + b.vx * fall + (wind ? wind.windX * drift : 0),
+      y: b.y + b.vy * fall + (wind ? wind.windY * drift : 0),
+    }
     const att: PesPlayer[] = []
     const def: PesPlayer[] = []
     for (const t of this.teams) {
@@ -2726,8 +2745,8 @@ export class PesMatch {
     const b = this.ball
     const k = b.z > 0.05 ? 0.05 : 0.42
     const f = (1 - Math.exp(-k * t)) / k
-    // 空中球要算上风的位移，和 updateBall 用同一套推进规则。
-    const wind = b.z > 0.05 ? matchEnvironmentPhysics(this.environment) : null
+    // 空中球要算上风的位移，和 updateBall 用同一套推进规则（射门同样排除在外）。
+    const wind = b.z > 0.05 && b.meta?.type !== 'shot' ? matchEnvironmentPhysics(this.environment) : null
     const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * t * t : 0
     return {
       x: b.x + b.vx * f + (wind ? wind.windX * drift : 0),
@@ -2768,9 +2787,11 @@ export class PesMatch {
       const drag = Math.exp(-0.05 * dt)
       b.vx *= drag
       b.vy *= drag
-      // 风只作用于空中球：加速度 = 风速 × 0.06 /s（标准无风环境为 0）。
+      // 风只作用于空中球，且首轮不作用于射门：进球判定只看是否越过门线平面与预定结果，
+      // 让射门受风会出现「画面偏出门框仍算进球」。
       const physics = matchEnvironmentPhysics(this.environment)
-      if (physics.windAccel > 0 && (physics.windX !== 0 || physics.windY !== 0)) {
+      const windAllowed = b.meta?.type !== 'shot'
+      if (windAllowed && physics.windAccel > 0 && (physics.windX !== 0 || physics.windY !== 0)) {
         b.vx += physics.windX * physics.windAccel * dt
         b.vy += physics.windY * physics.windAccel * dt
       }
@@ -2841,16 +2862,18 @@ export class PesMatch {
     const claimants: PesPlayer[] = []
     let best: PesPlayer | null = null
     let bd = 1e9
+    // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1）。
+    const receptionScale = matchEnvironmentPhysics(this.environment).receptionScale
     for (const t of this.teams) {
       for (const p of t.players) {
         if (!eligible(p)) continue
         const d = dist(p.pos, b)
-        let reach = 0.78 + p.ab.control * 0.45 + (sp < 6 ? 0.35 : 0)
+        let reach = (0.78 + p.ab.control * 0.45 + (sp < 6 ? 0.35 : 0)) * receptionScale
         if (b.meta && b.meta.intended === p.pid) reach += 0.35 // 接球人更容易拿到
         if (forced(p)) reach += 0.5
         if (d > reach) continue
         if (sp > 6 && !forced(p)) {
-          let ok = p.ab.control * 0.55 + 0.45 - sp / 55
+          let ok = (p.ab.control * 0.55 + 0.45 - sp / 55) * receptionScale
           if (b.meta && b.meta.intended === p.pid) ok += 0.25
           if (this.rng.float() > ok) continue
         }

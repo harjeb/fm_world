@@ -27,6 +27,7 @@ import { chatState, onlineState } from '../src/online.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, chatMentionDraft, chatMentionTokens, matchChatMentionNames } from '../src/game/chat-mentions.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
 import { game as uiGame, setGame, ui } from '../src/ui/state.ts'
+import { ensureAchievements } from '../src/game/achievements.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -904,7 +905,8 @@ describe('全服聊天（纯函数与服务端）', () => {
       { id: 'preset-press', name: '疯狗高位433', createdAt: clock, lineup: presetLineup },
     ]
     alice.game.achievements = { version: 1, unlocked: { feat_peak_80: clock }, bestProgress: { feat_peak_80: 100 }, claimed: {} }
-    alice.game.pve.peak.cleared = 12
+    // 巅峰进度必须由服务器结算的比赛推进，普通存档不能直接写 cleared（见 server/peak-guard.ts）。
+    // 这里改成在账号存档里直接注入，等价于服务器已经结算过第 12 关。
     alice.game.pve.legends = { lg_test: { played: 1, won: 1, drawn: 0, lost: 0, goals: 3, conceded: 1 } }
     alice.game.pve.trophies = [
       {
@@ -943,6 +945,8 @@ describe('全服聊天（纯函数与服务端）', () => {
       finalOpponent: '决赛对手',
       finalScore: { home: 2, away: 0 },
     })
+    savedAlice.game.pve!.peak.cleared = 12
+    ensureAchievements(savedAlice.game)
     expect(savedAlice.game.achievements?.bestProgress?.peak_clear_5).toBe(12)
     savedAlice.game.pve!.peak.cleared = 7
     savedAlice.game.pve!.legends = { lg_test: { played: 1, won: 1, drawn: 0, lost: 0, goals: 3, conceded: 1 } }

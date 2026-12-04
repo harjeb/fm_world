@@ -584,6 +584,8 @@ export class MatchEngine {
       this.state.phase = 'open'
       return
     }
+    // 定位球传中：在创建动作时就按风修正落点，争顶和回放都用同一个点。
+    if (mode === 'cross') delivery = this.crossLanding({ x: sp.x, y: sp.y }, delivery).to
     const point = mode === 'shot' ? { x: gx, y: GOAL_Y } : mode === 'cross' ? delivery : target ? { x: target.x, y: target.y } : { x: sp.x + dir * 14, y: sp.y }
     const choice: MatchActionChoice = {
       kind: mode === 'shot' ? 'shoot' : 'pass',
@@ -838,6 +840,19 @@ export class MatchEngine {
   }
 
   /**
+   * 当前时段的风向量。本引擎的坐标始终让主队攻向 +x，所以真正换边的是**风**：
+   * 下半场与加时上半场把风向量反向两轴，加时下半场再翻回。同一时段两队共用一个向量。
+   */
+  private windVector(): { x: number; y: number } {
+    const physics = matchEnvironmentPhysics(this.state.environment)
+    if (physics.windAccel <= 0) return { x: 0, y: 0 }
+    const swapped = this.state.half === 2 && this.state.extraTimeHalf !== 2
+    const sign = swapped ? -1 : 1
+    // `|| 0` 避免出现 -0：存档与断言里 0 和 -0 不相等。
+    return { x: physics.windX * sign || 0, y: physics.windY * sign || 0 }
+  }
+
+  /**
    * 风对球路的位移：空中球按「风加速度 × 飞行时长² / 2」偏移落点。
    * 标准无风环境返回原点，旧比赛逐位不变。
    */
@@ -847,14 +862,32 @@ export class MatchEngine {
     span: number,
     airborne: boolean,
   ): { x: number; y: number } {
+    void from
     if (!airborne) return to
+    const wind = this.windVector()
     const physics = matchEnvironmentPhysics(this.state.environment)
-    if (physics.windAccel <= 0 || (physics.windX === 0 && physics.windY === 0)) return to
+    if (physics.windAccel <= 0 || (wind.x === 0 && wind.y === 0)) return to
     const half = 0.5 * physics.windAccel * span * span
     return {
-      x: clamp(to.x + physics.windX * half, 1, PITCH_LENGTH - 1),
-      y: clamp(to.y + physics.windY * half, 1, PITCH_WIDTH - 1),
+      x: clamp(to.x + wind.x * half, 1, PITCH_LENGTH - 1),
+      y: clamp(to.y + wind.y * half, 1, PITCH_WIDTH - 1),
     }
+  }
+
+  /**
+   * 传中/高球的受风落点与飞行时长。视觉球路、落点争顶和批量结算共用这一个函数，
+   * 保证「结算在哪、画面就落在哪」，且环境修正只应用一次。
+   */
+  private crossLanding(
+    from: { x: number; y: number },
+    intended: { x: number; y: number },
+  ): { to: { x: number; y: number }; span: number } {
+    const nominal = {
+      x: clamp(intended.x, 1, PITCH_LENGTH - 1),
+      y: clamp(intended.y, 1, PITCH_WIDTH - 1),
+    }
+    const span = clamp(distance(from, nominal) / 19, 0.18, 2.4)
+    return { to: this.driftFlightTarget(from, nominal, span, true), span }
   }
 
   private releaseContinuousAction(action: MatchActionState): void {
@@ -883,10 +916,17 @@ export class MatchEngine {
       // 传中一定是高球；18 米以上的长传按高球算。
       const airborne = choice.type === 'cross' || distance(launch, to) > 18
       if (!airborne) speed /= matchEnvironmentPhysics(this.state.environment).groundDecelScale
-      const span = clamp(distance(launch, to) / speed, 0.18, Math.max(0.2, action.resolveAt - this.state.clock))
-      to = this.driftFlightTarget(launch, to, span, airborne)
-      // 结算和画面用同一个落点：环境修正只应用一次。
-      if (airborne) choice.point = { x: to.x, y: to.y }
+      let span = clamp(distance(launch, to) / speed, 0.18, Math.max(0.2, action.resolveAt - this.state.clock))
+      if (choice.type === 'cross') {
+        // 传中走共用的受风落点：resolvePass 的争顶会用同一个点。
+        const landing = this.crossLanding(launch, to)
+        to = landing.to
+        span = landing.span
+      } else if (airborne) {
+        to = this.driftFlightTarget(launch, to, span, true)
+        // 结算和画面用同一个落点：环境修正只应用一次（传中在 resolvePass 里统一重算）。
+        choice.point = { x: to.x, y: to.y }
+      }
       flight = { kind: 'pass', from: launch, to, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     } else if (choice.kind === 'shoot') {
       const opts = {
@@ -897,8 +937,10 @@ export class MatchEngine {
       }
       const aim = this.shotAimFor(carrier, opp, opts)
       action.shotTarget = aim.target
+      // 首轮风不作用于射门：进球判定只看是否越过门线平面与预定结果，
+      // 让射门受风会出现「画面偏出门框仍算进球」。
       const span = clamp(distance(launch, aim.point) / 30, 0.25, Math.max(0.25, action.resolveAt - this.state.clock))
-      flight = { kind: 'shot', from: launch, to: this.driftFlightTarget(launch, aim.point, span, true), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
+      flight = { kind: 'shot', from: launch, to: aim.point, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     } else if (choice.kind === 'clear') {
       const span = clamp(distance(launch, choice.point) / 24, 0.2, Math.max(0.2, action.resolveAt - this.state.clock))
       flight = { kind: 'loose', from: launch, to: this.driftFlightTarget(launch, choice.point, span, true), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
@@ -989,7 +1031,10 @@ export class MatchEngine {
     const opp = this.getOpponent(sp.teamSide)
     const taker = this.playerById(sp.takerId ?? null)
     if (!taker) return null
-    if (sp.type === 'corner') return this.resolveAerial(team, opp, choice.point, sp.teamSide, true, taker)
+    if (sp.type === 'corner') {
+      // choice.point 在 beginSetPieceAction 里已经按风修正过，这里直接用，避免重复偏移。
+      return this.resolveAerial(team, opp, choice.point, sp.teamSide, true, taker)
+    }
     if (sp.type === 'free_kick') {
       if (sp.mode === 'shot') {
         return this.resolveShot(taker, team, opp, { point: { x: sp.x, y: sp.y }, header: false, penalty: false, freeKick: true, target: action.shotTarget })
@@ -1835,7 +1880,10 @@ export class MatchEngine {
           ratings,
           roll,
         })
-        this.resolveAerial(team, opp, { x: goalXOf(carrier.side) - dirOf(carrier.side) * 8, y: GOAL_Y }, carrier.side, true, carrier)
+        // 连续路径的球已经飞到受风后的落点（to 就是球的真实位置）；
+        // 批量路径直接在这一步算出受风落点，避免「画面被吹偏、争顶还在原地」。
+        const landing = this.continuous ? to : this.crossLanding(from, to).to
+        this.resolveAerial(team, opp, landing, carrier.side, true, carrier)
         return entry
       }
       if (choice.type === 'through') {
@@ -2420,8 +2468,10 @@ export class MatchEngine {
         this.prepareCorner(team, opp, sp, time)
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
         this.log('setpiece', sp.teamSide, `${taker.name} 主罚角球。`, { playerId: taker.id })
-        this.state.ball = { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y, ownerId: null, justReceived: false }
-        entry = this.resolveAerial(team, opp, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }, team.side, true, taker)
+        // 批量路径没有球路帧，这里用同一个受风落点函数，保证和直播/回放一致。
+        const landing = this.crossLanding({ x: sp.x, y: sp.y }, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }).to
+        this.state.ball = { x: landing.x, y: landing.y, ownerId: null, justReceived: false }
+        entry = this.resolveAerial(team, opp, landing, team.side, true, taker)
       }
       time = this.legacyRules ? 12 : 7
     } else if (sp.type === 'free_kick') {
@@ -2443,7 +2493,7 @@ export class MatchEngine {
           entry = this.resolveShot(taker, team, opp, { point: sp, header: false, penalty: false, freeKick: true })
         } else if (delivery) {
           this.moveAll(team, opp, taker, { ...directChoice, label: '任意球传中' }, time)
-          entry = this.deliverFreeKick(team, opp, taker)
+          entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }).to)
         } else {
           const target = this.pickSafeOutlet(team, taker)
           if (target) {
@@ -2476,8 +2526,8 @@ export class MatchEngine {
   }
 
   /** 前场任意球传中到禁区：先看球能不能传到位，到位了就和角球一样争顶。 */
-  private deliverFreeKick(team: MatchTeamState, opp: MatchTeamState, taker: MatchPlayerState): MatchLogEntry | null {
-    const point = { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }
+  private deliverFreeKick(team: MatchTeamState, opp: MatchTeamState, taker: MatchPlayerState, spot?: { x: number; y: number }): MatchLogEntry | null {
+    const point = spot ?? { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }
     const p = this.kernel.freeKickDeliveryChance(taker, point)
     const roll = this.resultRng.float()
     taker.stats.passes++

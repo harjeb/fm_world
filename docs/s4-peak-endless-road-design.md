@@ -180,7 +180,7 @@ PES 把环境保存到可恢复的比赛快照，MatchEngine 保存到 `MatchSta
 | 难度曲线（101–220，221 起封顶 1940） | `peakStageTargetCa` 锚点表；≤1500 走 `alignPveStrength`，>1500 走 `alignHighCaTeam` |
 | 技能从全金到全彩 | `peakEndlessSkillSlots` / `peakEndlessRainbowShare` / `applyEndlessSkills`（保留招牌技能，按章节补 1–2 主技能与 1 辅助技能，再按占比升彩） |
 | 五章战术主题与章末挑战 | `CHAPTER_THEMES`：每章第 10 关替换阵型与战术画像，主题循环时加罗马数字后缀 |
-| 首通奖励（101–200 每关 200 粉丝，201 起 20） | `src/game/data/peak-rewards.ts` `peakStageReward`；`peak-milestones.ts` 账本改为从最小未领取关卡补齐 |
+| 首通奖励（100–200 每关 200 粉丝，201 起 20） | `src/game/data/peak-rewards.ts` `peakStageReward`（第 100 关并入无尽路段，旧账本保留原 300）；`peak-milestones.ts` 账本改为从最小未领取关卡补齐 |
 | 战术页之外的入口展示 | `src/ui/screens/challenge.ts`：章节分页、当前关/最高挑战/今日剩余、章末标记、对手卡与奖励卡 |
 | Agent / 联机 | `server/agent.ts`：`peak.endless` 摘要、无尽关卡预览、默认 `stage = cleared + 1`；`docs/agent-api.md` 同步 |
 | 球场环境（§4） | `src/game/match/environment.ts`：关卡 → 环境映射、球场坐标风向、风/场地/天气参数、场地适应减免；接入两套引擎 |
@@ -195,6 +195,7 @@ PES 把环境保存到可恢复的比赛快照，MatchEngine 保存到 `MatchSta
 - §7 的正式平衡验收：需要真实玩家阵容跑 30–40 对主客互换种子，并按「仅有风 / 仅换场地 / 仅换天气 / 叠加 / 再叠加适应技能」分项隔离；
   首轮只跑了镜像对照与风向方向一致性，见 [验收报告](./peak-endless-acceptance.md) §3–§4。
 - §7 发现的高关镜像异常（第 150 关 3-5-2 镜像场均 11 球）需要真实阵容复核后再决定调整方向。
+- 联机对局结果本身仍由客户端结算：只校验战报来自服务器授权的这一关开赛，不重算比分（教练暂停与换人会改变结果，重算不能作为判据）。
 
 ### 实现中的取舍
 

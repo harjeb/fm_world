@@ -5,9 +5,23 @@ function peakMatchId(active: ActiveMatchSave): string {
   return `m-${active.context.recordKey ?? active.context.seed}-C`
 }
 
+/**
+ * 巅峰/无尽进度的服务端校验：
+ * - `cleared` 不能回退，也不能一次跳多关；
+ * - 每次 +1 必须有「服务器授权的这一关开赛」产生的、id 对得上的新胜利战报；
+ * - 奖励账本必须包含这条战报的关卡（避免只改进度不领奖或反过来）。
+ */
 export function validatePeakSave(previous: GameState, incoming: GameState): string | undefined {
   const savedPeak = previous.pve?.peak
   const nextPeak = incoming.pve?.peak
+  const previousCleared = Number.isSafeInteger(savedPeak?.cleared) && savedPeak!.cleared! >= 0 ? savedPeak!.cleared! : 0
+  const nextCleared = Number.isSafeInteger(nextPeak?.cleared) && nextPeak!.cleared! >= 0 ? nextPeak!.cleared! : previousCleared
+  if (nextCleared < previousCleared) {
+    return '存档已在另一设备更新：巅峰之路进度不能回退，请刷新页面后重试'
+  }
+  if (nextCleared > previousCleared + 1) {
+    return '存档已在另一设备更新：巅峰之路进度异常，请刷新页面后重试'
+  }
   if (savedPeak?.stageRewardVersion === 2 && (nextPeak?.stageRewardVersion !== 2 || !Array.isArray(nextPeak.claimedStageRewards) ||
       (savedPeak.claimedStageRewards ?? []).some(stage => !nextPeak.claimedStageRewards!.includes(stage)))) {
     return '存档已在另一设备更新：巅峰奖励规则已升级，请刷新页面后重试'
@@ -20,19 +34,30 @@ export function validatePeakSave(previous: GameState, incoming: GameState): stri
   }
   if (incoming.challengeHistory != null && !Array.isArray(incoming.challengeHistory)) return '无效的挑战战报'
   const oldIds = new Set((previous.challengeHistory ?? []).filter(record => record?.mode === 'peak').map(record => record.id))
+  const newWins = new Set<number>()
   for (const record of incoming.challengeHistory ?? []) {
     if (record?.mode !== 'peak' || oldIds.has(record.id)) continue
     if (!before || record.id !== peakMatchId(before) || record.stage !== before.context.stage) {
       return '存档已在另一设备更新：巅峰战报与服务器正在进行的比赛不一致，请刷新页面'
     }
-    if (savedPeak?.stageRewardVersion === 2 && record.result === 'win' && (!record.stage || !nextPeak?.claimedStageRewards?.includes(record.stage))) {
-      return '存档已在另一设备更新：巅峰奖励规则已升级，请刷新页面后重试'
+    if (record.result === 'win' && typeof record.stage === 'number') {
+      newWins.add(record.stage)
+      if (savedPeak?.stageRewardVersion === 2 && (!record.stage || !nextPeak?.claimedStageRewards?.includes(record.stage))) {
+        return '存档已在另一设备更新：巅峰奖励规则已升级，请刷新页面后重试'
+      }
     }
+  }
+  // 进度只能由「本关的新胜利战报」推进；没有对应战报就说明是伪造的进度。
+  if (nextCleared > previousCleared && !newWins.has(nextCleared)) {
+    return '存档已在另一设备更新：巅峰进度必须由服务器结算的比赛推进，请刷新页面后重试'
   }
   return undefined
 }
 
-/** 旧页面和客户端存档不能清空或改写服务器的游戏日次数、比赛序号。 */
+/**
+ * 旧页面和客户端存档不能清空或改写服务器的游戏日次数、比赛序号与最高挑战。
+ * 最高挑战只取「服务器已知的上限」：已通关进度、上一版存档里的值、以及服务器正在进行的这一关。
+ */
 export function preservePeakAttempts(previous: GameState, incoming: GameState): void {
   const source = previous.pve?.peak
   const target = incoming.pve?.peak
@@ -41,4 +66,21 @@ export function preservePeakAttempts(previous: GameState, incoming: GameState): 
   else delete target.dailyAttempts
   if (source?.attemptCounter !== undefined) target.attemptCounter = source.attemptCounter
   else delete target.attemptCounter
+
+  const activeStage = previous.activeMatch?.context?.mode === 'peak' ? previous.activeMatch.context.stage : undefined
+  const clearedNow = Math.max(
+    Number.isSafeInteger(target.cleared) ? target.cleared : 0,
+    source?.cleared ?? 0,
+  )
+  // 最高挑战的合法区间：[已通关, 服务器已知的最高值]。
+  const trusted = Math.max(
+    0,
+    clearedNow,
+    source?.challenged ?? 0,
+    typeof activeStage === 'number' ? activeStage : 0,
+  )
+  const claimed = Number.isSafeInteger(target.challenged) ? target.challenged! : 0
+  const value = Math.min(Math.max(claimed, clearedNow), trusted)
+  if (value > 0) target.challenged = value
+  else delete target.challenged
 }

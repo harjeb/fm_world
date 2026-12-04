@@ -143,7 +143,9 @@ describe('无尽之路：对手生成', () => {
 describe('无尽之路：首通奖励', () => {
   it('101–200 每关 200 球迷，201 起每关 20 球迷，固定关卡不变', () => {
     expect(peakStageReward(10)).toMatchObject({ kind: 'money', amount: 30_000 })
-    expect(peakStageReward(100)).toMatchObject({ kind: 'fans', amount: 300 })
+    // 新版首通把第 100 关并入无尽路段：新玩家拿 200（旧账本里已结算过第 100 关的保留 300）。
+    expect(peakStageReward(100)).toEqual({ stage: 100, kind: 'fans', amount: 200 })
+    expect(peakStageReward(99)).toMatchObject({ kind: 'fans', amount: 300 })
     expect(peakStageReward(101)).toEqual({ stage: 101, kind: 'fans', amount: 200 })
     expect(peakStageReward(200)).toEqual({ stage: 200, kind: 'fans', amount: 200 })
     expect(peakStageReward(201)).toEqual({ stage: 201, kind: 'fans', amount: 20 })
