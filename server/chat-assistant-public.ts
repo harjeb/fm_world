@@ -2,6 +2,7 @@ import { KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
 import { SEASON_CUP_NAMES, type SeasonCupId } from '../src/game/season-cups.ts'
 import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
+import { publicGameplayKnowledge } from './chat-assistant-knowledge.ts'
 import { assistantContextText, clubLinkMarker } from './chat-assistant-links.ts'
 
 type PublicPlayerCA = { name: string; clubName: string; clubId?: string; ca: number }
@@ -97,7 +98,9 @@ export function publicChatContext(question: string, now: number, sources?: Publi
       lookups.push(`${edition ?? '最近一届'}${name}冠军`)
     }
   }
-  return [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))].map(assistantContextText)
+  const liveFacts = [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))].map(assistantContextText)
+  const knowledgeFacts = publicGameplayKnowledge(question, sources?.seasonIndex() ?? 1)
+  return [...new Set([...liveFacts, ...knowledgeFacts])]
 }
 
 const KICKOFF_SCHEDULE = KICKOFF_UTC_HOURS.map(hour => (hour + 8) % 24).sort((a, b) => a - b)

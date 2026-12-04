@@ -9,6 +9,9 @@ import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { analysisReplies } from '../server/chat-assistant-analysis.ts'
 import { assistantInstructionLabels, assistantShareDetails } from '../server/chat-assistant-context.ts'
 import { highestPublicCA, publicChatAnswer, publicChatContext } from '../server/chat-assistant-public.ts'
+import { publicGameplayKnowledge } from '../server/chat-assistant-knowledge.ts'
+import { SKILLS } from '../src/game/data/skills.ts'
+import { SHOP_DEBUFF_OUTFIELD_IDS } from '../src/game/data/shop-debuff-skills.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
 import { buildChatSharedLineup, buildChatSharedTactics } from '../src/game/chat.ts'
 import { NEUTRAL_INSTRUCTIONS } from '../src/game/pes/tactics.ts'
@@ -447,6 +450,74 @@ describe('小助手回答范围和频率', () => {
       const strictRes = assistant.ask('u2', '看看战术', tactics)
       expect(strictRes.ok).toBe(true)
       if (strictRes.ok) expect(await strictRes.answer).toBe(FAQ_REFUSAL)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('特性、技能、球风、职责、课程与位置培养提问同时为生成和审核提供核验中文事实，且屏蔽未开放赛季技能', async () => {
+    const engineFacts = publicGameplayKnowledge('永动机特性球员应该重点培养哪种能力', 3)
+    const engineJoined = engineFacts.join('\n')
+    expect(engineJoined).toContain('通用特性「永动机」')
+    expect(engineJoined).toContain('体力消耗 -8%')
+    expect(engineJoined).toContain('速度、抢断')
+    expect(engineJoined).toContain('青训可选重点培养方向')
+    expect(engineJoined).not.toMatch(/\b(?:engine|stamina|cm_box2box|w_engine|passing|tackling)\b/u)
+
+    expect(publicGameplayKnowledge('无双永动机有什么用', 3).join('\n')).toContain('体力消耗 -30%')
+    expect(publicGameplayKnowledge('无双永动机有什么用', 3).join('\n')).not.toContain('通用特性「永动机」')
+    expect(publicGameplayKnowledge('诺伊尔特性是什么', 3).join('\n')).toContain('诺伊尔·禁区外哨兵')
+    expect(publicGameplayKnowledge('铁肺和永动机能叠加吗', 3).join('\n')).toContain('技能「铁肺」')
+    expect(publicGameplayKnowledge('穿透传球球风烙印适合什么球员', 3).join('\n')).toContain('培养路线球风烙印「穿透传球」')
+    expect(publicGameplayKnowledge('拖后中卫重点练什么属性', 3).join('\n')).toContain('职责「拖后中卫」')
+    expect(publicGameplayKnowledge('耐力拉练加什么属性', 3).join('\n')).toContain('训练课程「耐力拉练」')
+    expect(publicGameplayKnowledge('前锋应该重点培养什么属性', 3).join('\n')).toContain('前锋常见风格与推荐重点主属性')
+    expect(publicGameplayKnowledge('今天上海天气怎么样', 3)).toEqual([])
+
+    // S4+ 商店技能在 S3 严格不透出，进入 S4 后才返回说明
+    const s4SkillName = SKILLS[SHOP_DEBUFF_OUTFIELD_IDS[0]].name
+    expect(publicGameplayKnowledge(`${s4SkillName}技能有什么用`, 3).join('\n')).not.toContain(`技能「${s4SkillName}」`)
+    expect(publicGameplayKnowledge(`${s4SkillName}技能有什么用`, 4).join('\n')).toContain(`技能「${s4SkillName}」`)
+
+    // 完整生成 + 审核链路：双方都拿到 publicFacts，且审核不重复带源码
+    const seen: Array<{ system: string; payload: any }> = []
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const payload = JSON.parse(body.messages[1].content)
+      seen.push({ system: body.messages[0].content, payload })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      const content = payload.answer === undefined
+        ? '永动机特性降低跑动体力消耗（-8%），更适合覆盖面大的中场或边路。建议按位置优先补强速度、抢断（中场）或速度、爆发（边路），青训对应可选速度爆发或防守拦截。'
+        : 'ALLOW'
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const sources = {
+        onlinePlayers: () => 5,
+        seasonIndex: () => 3,
+        strongestPlayers: () => highestPublicCA([]),
+        cupChampions: () => [],
+        nextLeagueAt: () => undefined,
+        announcedRestartAt: () => undefined,
+        registrationMode: 'invite' as const,
+      }
+      const assistant = createChatAssistant({
+        baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+        model: 'test-model',
+      }, () => 1_000, sources)
+      const reply = await response(assistant, 'coach-1', '永动机特性球员应该重点培养哪种能力')
+      expect(reply).toContain('永动机')
+      expect(seen).toHaveLength(2)
+      expect(seen[0].payload.publicFacts.join('\n')).toContain('通用特性「永动机」')
+      expect(seen[0].payload.source.join('\n')).toContain('data/attributes.ts')
+      expect(seen[0].payload.source.join('\n')).toContain('data/key-attrs.ts')
+      expect(seen[1].payload.publicFacts.join('\n')).toContain('通用特性「永动机」')
+      expect(seen[1].payload.source).toBeUndefined()
+      expect(seen[1].system).toContain('即使未附具体球员卡也应输出 ALLOW')
     } finally {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))

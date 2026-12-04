@@ -286,7 +286,7 @@ const STYLE_KEYS: Record<StyleId, Partial<Record<AttrKey, number>>> = {
   st_false9: { firstTouch: 1, passing: 0.9, vision: 0.85, decisions: 0.85, shooting: 0.8, offBall: 0.75, dribbling: 0.75 },
 }
 
-const STYLE_TRAIT: Record<StyleId, BaseTraitId> = {
+export const STYLE_TRAIT: Record<StyleId, BaseTraitId> = {
   gk_wall: 'wall',
   gk_shotstopper: 'shotstopper',
   gk_sweeper: 'sweeper',
