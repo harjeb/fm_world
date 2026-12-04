@@ -8,9 +8,9 @@ import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { FILLER_POSITIONS, FREE_MARKET_POSITION_FLOORS, FREE_MARKET_TARGET, MARKET_RANDOM_CA_MAX, MARKET_RANDOM_CA_MIN, MARKET_RANDOM_CA_RARE_MAX, marketDayOf, refreshFreeMarket, refreshLocalFreeMarket } from '../src/game/free-market.ts'
 import { mainDetailedPosition } from '../src/game/detailed-positions.ts'
 import { caOf } from '../src/game/ca.ts'
-import { isOnMarketToday } from '../src/game/market-window.ts'
+import { isOnMarketToday, marketDayOfMonth } from '../src/game/market-window.ts'
 import { buyFreeAgent } from '../src/game/market.ts'
-import { DAY_MS } from '../src/game/calendar.ts'
+import { DAY_MS, freeMarketDayIndex, nextFreeMarketRefreshAt } from '../src/game/calendar.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import type { Player } from '../src/game/types.ts'
@@ -214,5 +214,53 @@ describe('联机：全服自由市场每天补到 200 人', () => {
       expect(market.pool.filter((p) => mainDetailedPosition(p) === pos).length).toBeGreaterThanOrEqual(FREE_MARKET_POSITION_FLOORS[pos]!)
     }
     expect(readStoredWorld<any>(dataDir).marketPositionBalanceVersion).toBe(1)
+  })
+
+  it('自由市场每天北京时间 22:30 刷新，22:29 不刷新，00:00 不重复刷新（含球星轮换与联机池）', async () => {
+    // 2026-12-04 北京时间 22:29:59.999 = UTC 14:29:59.999
+    const before2230 = Date.UTC(2026, 11, 4, 14, 29, 59, 999)
+    const at2230 = Date.UTC(2026, 11, 4, 14, 30, 0, 0)
+    const afterMidnight = Date.UTC(2026, 11, 4, 16, 0, 1, 0) // 北京时间 12-05 00:00:01
+    const nextBefore2230 = Date.UTC(2026, 11, 5, 14, 29, 59, 0)
+    const nextAt2230 = Date.UTC(2026, 11, 5, 14, 30, 0, 0)
+
+    expect(freeMarketDayIndex(at2230)).toBe(freeMarketDayIndex(before2230) + 1)
+    expect(freeMarketDayIndex(afterMidnight)).toBe(freeMarketDayIndex(at2230))
+    expect(freeMarketDayIndex(nextBefore2230)).toBe(freeMarketDayIndex(at2230))
+    expect(freeMarketDayIndex(nextAt2230)).toBe(freeMarketDayIndex(at2230) + 1)
+    expect(nextFreeMarketRefreshAt(before2230)).toBe(at2230)
+    expect(nextFreeMarketRefreshAt(at2230)).toBe(nextAt2230)
+    expect(nextFreeMarketRefreshAt(afterMidnight)).toBe(nextAt2230)
+
+    const game = createWorldGame(3199)
+    expect(marketDayOfMonth(game, at2230)).toBe((marketDayOfMonth(game, before2230) % 28) + 1)
+    expect(marketDayOfMonth(game, afterMidnight)).toBe(marketDayOfMonth(game, at2230))
+
+    // 联机服务：22:29 不换批，22:30 刷新出新一批随机球员，00:00 保持 22:30 批次不变
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-market-2230-'))
+    dirs.push(dataDir)
+    let clock = Date.UTC(2026, 11, 4, 14, 0, 0, 0) // 北京时间 22:00
+    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    const fetchFillerIds = async () => {
+      const m = await (await fetch(`${base}/api/market`)).json() as { pool: Player[] }
+      return m.pool.filter((p) => p.marketDay !== undefined).map((p) => p.id).sort()
+    }
+
+    const at2200 = await fetchFillerIds()
+    clock = before2230
+    expect(await fetchFillerIds()).toEqual(at2200)
+
+    clock = at2230
+    const refreshed2230 = await fetchFillerIds()
+    expect(refreshed2230).not.toEqual(at2200)
+
+    clock = afterMidnight
+    expect(await fetchFillerIds()).toEqual(refreshed2230)
+
+    clock = nextAt2230
+    expect(await fetchFillerIds()).not.toEqual(refreshed2230)
   })
 })

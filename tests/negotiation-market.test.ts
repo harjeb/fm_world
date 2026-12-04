@@ -1,13 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { createWorldGame } from '../src/game/world.ts'
-import { GAME_DAY_MS } from '../src/game/calendar.ts'
 import { SQUAD_LIMIT, clubAsking, freeAgentAsking, playerMarketValue, signClubPlayer, signFreeAgent, squadLimitError } from '../src/game/market.ts'
-import { starMarketDays } from '../src/game/market-window.ts'
+import { marketDayOfMonth, starMarketDays } from '../src/game/market-window.ts'
 import { negotiationDemands, negotiationRoll, negotiationTerms, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS } from '../src/game/negotiation.ts'
 import { awardSeasonPrize, economyOf, seasonPrize } from '../src/game/economy.ts'
 import { startLeagueMatch } from '../src/game/season.ts'
-import type { GameState } from '../src/game/types.ts'
 
 function stubLocalStorage(): void {
   const store = new Map<string, string>()
@@ -15,14 +13,6 @@ function stubLocalStorage(): void {
     configurable: true,
     value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k), clear: () => store.clear() },
   })
-}
-
-/** 把存档的日历挪到某个“今天”（游戏第一天 2026/11/01 + index 天）。 */
-function setToday(game: GameState, dayOfMonth: number): void {
-  const now = Date.now()
-  const daysSinceCalendarStart = Math.max(0, dayOfMonth - 1)
-  game.world!.calendarStartAt = now - daysSinceCalendarStart * GAME_DAY_MS
-  game.createdAt = game.world!.calendarStartAt
 }
 
 describe('身价曲线', () => {
@@ -120,8 +110,8 @@ describe('谈判', () => {
 
   it('钱给够就能签下自由球员，余额按报价扣', () => {
     const game = createWorldGame(20241107)
-    setToday(game, 5)
-    const player = game.freeStars.find((item) => item.starKey && starMarketDays(item)!.includes(5))!
+    const today = marketDayOfMonth(game)
+    const player = game.freeStars.find((item) => item.starKey && starMarketDays(item)!.includes(today))!
     const demands = negotiationDemands(game, player)
     const value = freeAgentAsking(game, player)
     economyOf(game).balance = value * 10
@@ -140,8 +130,8 @@ describe('谈判', () => {
 
   it('不在挂牌日的球星签不了，也买不了', () => {
     const game = createWorldGame(20241107)
-    const star = game.freeStars.find((item) => item.starKey && !starMarketDays(item)!.includes(5))!
-    setToday(game, 5)
+    const today = marketDayOfMonth(game)
+    const star = game.freeStars.find((item) => item.starKey && !starMarketDays(item)!.includes(today))!
     const demands = negotiationDemands(game, star)
     economyOf(game).balance = 99_000_000
     const result = signFreeAgent(game, star.id, freeAgentAsking(game, star) * 3, { goal: demands.goal, role: demands.role })

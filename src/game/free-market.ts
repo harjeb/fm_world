@@ -1,12 +1,12 @@
 /**
- * 自由市场的每日补充：每个自然日（北京时间 00:00）开始时，先算当天挂牌的球星 + 被解约 / 合同到期留在市场的球员，
- * 不足 200 人就用当天生成的随机球员补满。随机补充的人带着 marketDay 标记，第二天还没人买就销毁
+ * 自由市场的每日补充：每天北京时间 22:30 刷新，先算当日挂牌的球星 + 被解约 / 合同到期留在市场的球员，
+ * 不足 200 人就用当天生成的随机球员补满。随机补充的人带着 marketDay 标记，下一刷新日还没人买就销毁
  * （正在竞拍或球探保护期内的先留着），所以名单不会越滚越大。
  */
 import type { DetailedPosition, GameState, Player } from './types.ts'
 import { DETAILED_TO_POSITION, mainDetailedPosition } from './detailed-positions.ts'
 import { createRandomPlayer } from './data/random-players.ts'
-import { beijingDayIndex } from './calendar.ts'
+import { freeMarketDayIndex } from './calendar.ts'
 import { isOnMarketToday } from './market-window.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { scoutKeepsOnMarket } from './scouting.ts'
@@ -42,10 +42,10 @@ export const FREE_MARKET_POSITION_FLOORS: Partial<Record<DetailedPosition, numbe
 
 type MarketAnchor = Pick<GameState, 'world' | 'createdAt'> & Partial<Pick<GameState, 'season'>>
 
-/** 今天是第几个北京时间自然日。 */
+/** 当前所处的自由市场刷新日编号（每天北京时间 22:30 切换）。 */
 export function marketDayOf(game: MarketAnchor, now: number): number {
   const shift = game.season?.clockShift ?? game.world?.clockShift ?? 0
-  return beijingDayIndex(now + shift)
+  return freeMarketDayIndex(now + shift)
 }
 
 export const isDailyFiller = (player: Pick<Player, 'marketDay'>): boolean => player.marketDay !== undefined
