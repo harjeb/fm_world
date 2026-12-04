@@ -74,36 +74,59 @@ function nextMatchPanel(): string {
     .sort((a, b) => a.fixture.kickoffAt - b.fixture.kickoffAt)[0] : undefined
   if (season.finished && !cup) {
     const promo = seasonCups?.cups.find(item => item.id === 'promotion')
+    const d1Promo = seasonCups?.cups.find(item => item.id === 'd1-promotion')
     const now = isOnlineMode() ? serverNow() : Date.now()
-    if (promo && !promo.championId) {
-      const inPromo = !!clubId && promo.entrants.includes(clubId)
-      const promoted = !!clubId && !!promo.promotedIds?.includes(clubId)
-      const currentRound = promo.rounds.at(-1)
+    const wonD1Promo = !!clubId && !!(d1Promo?.promotedIds?.includes(clubId) || d1Promo?.championId === clubId)
+    if (wonD1Promo && inPostseason(game, now)) {
+      return panel('精英升级附加赛', `<div class="nm-stack"><div class="nm-live">
+        <div>${icon('star', 22)}</div>
+        <div><b>精英升级附加赛 · 已锁定升入冠军联赛！</b><p class="muted">恭喜你在主客场两回合附加赛中胜出，成功拿到下赛季冠军联赛入场券！等待赛后剩余赛事结束后于新赛季正式升级。</p></div>
+        <button class="btn primary" data-action="go-cup" data-cup="d1-promotion">${icon('badge', 14)}查看精英升级附加赛</button>
+      </div>${recentLeagueResult()}</div>`, { className: 'next-match span-8' })
+    }
+    if ((promo && !promo.championId) || (d1Promo && !d1Promo.championId)) {
+      const inPromo = !!clubId && !!promo?.entrants.includes(clubId)
+      const inD1Promo = !!clubId && !!d1Promo?.entrants.includes(clubId)
+      const promoted = !!clubId && !!promo?.promotedIds?.includes(clubId)
+      const currentRound = promo?.rounds.at(-1)
       const hasBye = !!clubId && !!currentRound?.byes.includes(clubId)
-      const nextDate = promo.dates[promo.rounds.length] ?? currentRound?.kickoffAt
+      const nextDate = promo ? (promo.dates[promo.rounds.length] ?? currentRound?.kickoffAt) : undefined
+      const preferD1 = (inD1Promo || (season.tier === 'division1' && !!d1Promo && !d1Promo.championId)) && !inPromo
       const title = promoted
         ? '升级杯 · 已锁定升入精英联赛！'
         : hasBye
           ? `升级杯 · 本轮轮空（下一阶段 ${nextDate ? kickoffTimeLabel(nextDate) : '待定'}）`
-          : inPromo
-            ? '升级杯赛程进行中'
-            : `赛后休整 · 升级杯进行中（距下赛季 ${nextSeasonCountdown(game, now)}）`
+          : preferD1
+            ? '精英升级附加赛进行中'
+            : inPromo
+              ? '升级杯赛程进行中'
+              : `赛后休整 · ${d1Promo && !d1Promo.championId ? '升级杯与精英升级附加赛' : '升级杯'}进行中（距下赛季 ${nextSeasonCountdown(game, now)}）`
+      const isSixSpotPromo = (promo?.groups?.length ?? 0) >= 3 || ((promo?.rounds[0]?.byes.length ?? 0) + (promo?.rounds[0]?.fixtures.length ?? 0) >= 12)
       const desc = promoted
         ? '恭喜你已拿到下赛季精英联赛入场券！等待升级杯剩余场次结束后于新赛季正式升级。'
         : hasBye
-          ? (currentRound?.round === 1 ? '作为赛区第 1 名首轮轮空，资格赛结束后将自动抽签分入 A/B 组踢小组赛。' : '本轮小组赛轮空休整，可在升级杯页面查看同组实时比分与积分。')
-          : '升级杯按赛程自动开赛并直播，可在杯赛页查看完整对阵与实时战报。'
-      return panel('升级杯赛程', `<div class="nm-stack"><div class="nm-live">
+          ? (currentRound?.round === 1
+              ? (isSixSpotPromo
+                  ? '首轮轮空直通小组赛，资格赛结束后将自动抽签分入 A / B / C 三组（每组 4 队）踢小组赛。'
+                  : '作为赛区第 1 名首轮轮空，资格赛结束后将自动抽签分入 A / B 两组踢小组赛。')
+              : '本轮小组赛轮空休整，可在升级杯页面查看同组实时比分与积分。')
+          : preferD1
+            ? '精英联赛两区第 2 名主客场两回合附加赛按赛程自动开赛并直播，可在杯赛页查看比分与战报。'
+            : `${d1Promo && !d1Promo.championId ? '升级杯与精英升级附加赛' : '升级杯'}按赛程自动开赛并直播，可在杯赛页查看完整对阵与实时战报。`
+      const targetCup = preferD1 ? 'd1-promotion' : 'promotion'
+      const btnLabel = preferD1 ? '查看精英升级附加赛' : '查看升级杯'
+      return panel(preferD1 ? '精英升级附加赛' : '升级杯赛程', `<div class="nm-stack"><div class="nm-live">
         <div>${icon(promoted ? 'star' : 'clock', 22)}</div>
         <div><b>${esc(title)}</b><p class="muted">${esc(desc)}</p></div>
-        <button class="btn primary" data-action="go-cup" data-cup="promotion">${icon('badge', 14)}查看升级杯</button>
+        <button class="btn primary" data-action="go-cup" data-cup="${targetCup}">${icon('badge', 14)}${btnLabel}</button>
       </div>${recentLeagueResult()}</div>`, { className: 'next-match span-8' })
     }
     if (isOnlineMode() && inPostseason(game, now)) {
+      const bothDone = !!promo?.championId && (!d1Promo || !!d1Promo.championId)
       return panel('赛后休整', `<div class="nm-stack"><div class="nm-live">
         <div>${icon('clock', 22)}</div>
-        <div><b>冠军：${styledClubName(season.champion ?? undefined, teamName(game, season.champion ?? ''), season.champion === PLAYER_TEAM_ID)} · 距下赛季 ${esc(nextSeasonCountdown(game, now))}</b><p class="muted">你的最终排名：第 ${season.playerFinish ?? '—'} 名。${promo?.championId ? '升级杯已完赛，升降级与下赛季联赛球队即将完成切换（第 1 轮按原定时间开球）。' : '休整期间可调整阵容与约友谊赛，升级杯全部结束后将自动更新下赛季联赛球队。'}</p></div>
-        ${promo ? '<button class="btn primary" data-action="go-cup" data-cup="promotion">查看升级杯结果</button>' : ''}
+        <div><b>冠军：${styledClubName(season.champion ?? undefined, teamName(game, season.champion ?? ''), season.champion === PLAYER_TEAM_ID)} · 距下赛季 ${esc(nextSeasonCountdown(game, now))}</b><p class="muted">你的最终排名：第 ${season.playerFinish ?? '—'} 名。${bothDone ? '赛后升级赛事已完赛，升降级与下赛季联赛球队即将完成切换（第 1 轮按原定时间开球）。' : `休整期间可调整阵容与约友谊赛，${d1Promo ? '升级杯与精英升级附加赛' : '升级杯'}全部结束后将自动更新下赛季联赛球队。`}</p></div>
+        ${season.tier === 'division1' && d1Promo ? '<button class="btn primary" data-action="go-cup" data-cup="d1-promotion">查看附加赛结果</button>' : promo ? '<button class="btn primary" data-action="go-cup" data-cup="promotion">查看升级杯结果</button>' : ''}
       </div>${recentLeagueResult()}</div>`, { className: 'next-match span-8' })
     }
     return panel('赛季结束', `<div class="nm-stack"><div class="nm-live">
@@ -350,11 +373,17 @@ function boardAlert(): string {
     const prev = board.offseasonPreview
     if (!prev) return ''
     if (!prev.confirmed) {
-      const d1Text = board.pendingChoicesByTier?.division1 ? BOARD_AMBITION_META[board.pendingChoicesByTier.division1].label : '默认基准档'
-      const d2Text = board.pendingChoicesByTier?.division2 ? BOARD_AMBITION_META[board.pendingChoicesByTier.division2].label : '默认基准档'
+      const isD1Playoff = prev.projectedTier === 'division1'
+      const promoTier = isD1Playoff ? 'champions' : 'division1'
+      const stayTier = prev.projectedTier
+      const promoShort = isD1Playoff ? '升冠联' : '升精英'
+      const stayShort = isD1Playoff ? '留精英' : '留先锋'
+      const eventName = isD1Playoff ? '精英升级附加赛' : '升级杯'
+      const promoText = board.pendingChoicesByTier?.[promoTier] ? BOARD_AMBITION_META[board.pendingChoicesByTier[promoTier]!].label : '默认基准档'
+      const stayText = board.pendingChoicesByTier?.[stayTier] ? BOARD_AMBITION_META[board.pendingChoicesByTier[stayTier]!].label : '默认基准档'
       return `<section class="offer-alert board-alert" role="status">
-        <div class="offer-alert-head">${icon('flag', 18)}<b>升级杯激战中 · 可提前为「升精英 / 留先锋」分别预选第 ${prev.nextSeasonIndex} 赛季目标</b>
-          <span class="muted">若升精英：${esc(d1Text)} · 若留先锋：${esc(d2Text)}（换季按最终结果自动生效）</span>
+        <div class="offer-alert-head">${icon('flag', 18)}<b>${eventName}激战中 · 可提前为「${promoShort} / ${stayShort}」分别预选第 ${prev.nextSeasonIndex} 赛季目标</b>
+          <span class="muted">若${promoShort}：${esc(promoText)} · 若${stayShort}：${esc(stayText)}（换季按最终结果自动生效）</span>
           <button class="btn small primary" data-action="go-club" data-tab="board">预选两套方案 ${icon('right', 12)}</button></div>
       </section>`
     }

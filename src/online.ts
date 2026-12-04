@@ -1,6 +1,7 @@
 import { publicClubCosmetics, type ClubCosmeticsChange, type PublicClubCosmetics } from './game/club-cosmetics.ts'
 import type { AchievementClaimResult } from './game/achievements.ts'
 import type { Auction, AuctionResult } from './game/auction.ts'
+import type { DailyBestXISet } from './game/types.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
 import { isChatClubMentionName } from './game/chat-mentions.ts'
@@ -69,6 +70,7 @@ export type WorldPublicSnapshot = {
   ownClubId: string | null
   clubs: WorldPublicClub[]
   divisions: { id: string; tier?: TierId; conference?: ConferenceId; round: number; table: SeasonTableRow[]; fixtures: Fixture[] }[]
+  dailyBestXI?: DailyBestXISet
 }
 
 /** 只包含公开球员资料，不接收体能、精力或教练存档。 */
@@ -204,22 +206,26 @@ export type PublicConfig = {
   /** unknown 表示拿不到服务器配置（纯静态部署 / 离线）。 */
   registration: RegistrationMode | 'unknown'
   turnstileSiteKey: string
+  /** 全服当前赛季号（用于登录前后判断是否展示临时公告）。 */
+  seasonIndex: number | null
 }
 
-export const publicConfig: PublicConfig = { registration: 'unknown', turnstileSiteKey: '' }
+export const publicConfig: PublicConfig = { registration: 'unknown', turnstileSiteKey: '', seasonIndex: null }
 
 /** 拉取注册入口配置。静态部署或服务器不可达时返回 unknown。 */
 export async function loadPublicConfig(): Promise<PublicConfig> {
   try {
     const response = await fetch('/api/public-config', { headers: { Accept: 'application/json' } })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = (await response.json()) as { registration?: string; turnstileSiteKey?: string; buildToken?: string }
+    const data = (await response.json()) as { registration?: string; turnstileSiteKey?: string; seasonIndex?: unknown; buildToken?: string }
     publicConfig.registration = data.registration === 'invite' || data.registration === 'closed' ? data.registration : 'open'
     publicConfig.turnstileSiteKey = typeof data.turnstileSiteKey === 'string' ? data.turnstileSiteKey : ''
+    publicConfig.seasonIndex = typeof data.seasonIndex === 'number' && Number.isSafeInteger(data.seasonIndex) ? data.seasonIndex : null
     syncServerBuild(data.buildToken)
   } catch {
     publicConfig.registration = 'unknown'
     publicConfig.turnstileSiteKey = ''
+    publicConfig.seasonIndex = null
   }
   return publicConfig
 }

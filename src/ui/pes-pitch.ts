@@ -14,7 +14,7 @@ import { paintKitMarker, type MatchKits } from './club-kit.ts'
 import { displayClock, EXTRA_TIME_FACTOR, LEAGUE_REALTIME_SECONDS } from '../game/match/time.ts'
 import { SHOUT_META, SHOUT_MOOD_META } from '../game/match/shouts.ts'
 import { convexHull } from '../game/match/visualization.ts'
-import type { MatchSide, MatchState } from '../game/match/types.ts'
+import type { MatchSide, MatchState, ShootoutState } from '../game/match/types.ts'
 import { PesEngine, type GameEngine } from '../game/pes/engine.ts'
 import type { PesMatch } from '../game/pes/sim.ts'
 import type { PesPhase, PitchSpec, RestartType } from '../game/pes/spec.ts'
@@ -77,12 +77,19 @@ const RESTART_LABEL: Record<RestartType, string> = {
 
 interface Banner {
   text: string
-  tone: 'goal' | 'yellow' | 'red' | 'whistle' | 'shout'
+  tone: 'goal' | 'save' | 'yellow' | 'red' | 'whistle' | 'shout'
   since: number
   until: number
 }
 
 type BannerNotice = Pick<Banner, 'text' | 'tone'> & { duration: number }
+
+interface ShootoutImpact {
+  kind: 'goal' | 'save' | 'post' | 'wide'
+  y: number
+  since: number
+  dur: number
+}
 
 interface ShoutBubble {
   playerId: string
@@ -170,6 +177,9 @@ const pv = {
   bubbles: [] as ShoutBubble[],
   fx: [] as PitchFx[],
   trail: [] as { x: number; y: number; at: number }[],
+  shootoutImpact: null as ShootoutImpact | null,
+  shootoutWasFrozen: false,
+  shootoutLastBallY: 0,
   ground: null as HTMLCanvasElement | null,
   groundKey: '',
   kits: { home: '#4f9dff', away: '#ff5a5f' } as MatchKits,
@@ -215,6 +225,9 @@ function clearView(): void {
   pv.bubbles = []
   pv.fx = []
   pv.trail = []
+  pv.shootoutImpact = null
+  pv.shootoutWasFrozen = false
+  pv.shootoutLastBallY = 0
 }
 
 /** 离开比赛或换一场时清空。 */
@@ -810,10 +823,25 @@ function chase(sim: PesEngine, dt: number, target: number, speed = 1): void {
   }
 }
 
+function shootoutOutcomeOf(entry: MatchLogEntry): 'goal' | 'save' | 'post' | 'wide' {
+  if (entry.shootoutKick?.outcome) return entry.shootoutKick.outcome
+  if (entry.shootoutKick?.goal) return 'goal'
+  if (entry.text.includes('扑出')) return 'save'
+  if (entry.text.includes('门柱')) return 'post'
+  return 'wide'
+}
+
 function bannerOf(entry: MatchLogEntry, teams: GameEngine['state']['teams']): Pick<Banner, 'text' | 'tone'> | null {
   switch (entry.type) {
     case 'goal': return { text: `⚽ ${entry.text}`, tone: 'goal' }
-    case 'penalty': return entry.shootoutKick ? { text: entry.text, tone: entry.shootoutKick.goal ? 'goal' : 'whistle' } : null
+    case 'penalty': {
+      if (!entry.shootoutKick) return null
+      const outcome = shootoutOutcomeOf(entry)
+      if (outcome === 'goal') return { text: `⚽ ${entry.text}`, tone: 'goal' }
+      if (outcome === 'save') return { text: `🧤 神扑！${entry.text}`, tone: 'save' }
+      if (outcome === 'post') return { text: `💥 中柱！${entry.text}`, tone: 'red' }
+      return { text: `✖ ${entry.text}`, tone: 'red' }
+    }
     case 'foul': return entry.card ? { text: entry.text, tone: entry.card === 'yellow' ? 'yellow' : 'red' } : null
     case 'shout': {
       const label = entry.shout ? SHOUT_META[entry.shout.kind]?.label : '喊话'
@@ -834,11 +862,11 @@ function advanceBanner(now: number): void {
   pv.banner = next ? { ...next, since: now, until: now + next.duration } : null
 }
 
-function applyLogEntryUi(entry: MatchLogEntry, teams: GameEngine['state']['teams'], now: number): void {
+function applyLogEntryUi(entry: MatchLogEntry, teams: GameEngine['state']['teams'], now: number, pitchHl = 52.5): void {
   const banner = bannerOf(entry, teams)
   if (banner) {
     advanceBanner(now)
-    const notice = { ...banner, duration: entry.shootoutKick ? 850 : BANNER_MS }
+    const notice = { ...banner, duration: entry.shootoutKick ? 1350 : BANNER_MS }
     if (pv.banner?.tone === 'shout' || pv.bannerQueue.length) {
       const last = pv.bannerQueue.at(-1)
       if (last && last.tone !== 'shout' && notice.tone !== 'shout') pv.bannerQueue.pop()
@@ -846,6 +874,24 @@ function applyLogEntryUi(entry: MatchLogEntry, teams: GameEngine['state']['teams
     } else {
       pv.banner = { ...notice, since: now, until: now + notice.duration }
     }
+  }
+  if (entry.shootoutKick) {
+    const kind = shootoutOutcomeOf(entry)
+    const impactY = typeof entry.shootoutKick.targetY === 'number' ? entry.shootoutKick.targetY : pv.shootoutLastBallY
+    pv.shootoutImpact = { kind, y: impactY, since: now, dur: kind === 'goal' ? 1280 : 980 }
+    if (kind === 'goal') {
+      pv.fx.push({ x: pitchHl + 0.55, y: impactY, color: '#ffe066', r0: 0.4, r1: 3.8, alpha: 0.9, width: 2.6, since: now, dur: 620 })
+      pv.fx.push({ x: pitchHl + 0.55, y: impactY, color: '#ffffff', r0: 0.25, r1: 2.1, alpha: 0.85, width: 1.8, since: now, dur: 380 })
+    } else if (kind === 'save') {
+      pv.fx.push({ x: pitchHl - 0.9, y: impactY, color: '#66e3ff', r0: 0.5, r1: 3.9, alpha: 0.92, width: 2.6, since: now, dur: 540 })
+      pv.fx.push({ x: pitchHl - 0.9, y: impactY, color: '#ffffff', r0: 0.2, r1: 1.9, alpha: 0.85, width: 1.8, since: now, dur: 320 })
+    } else if (kind === 'post') {
+      pv.fx.push({ x: pitchHl - 0.1, y: impactY, color: '#ff9f43', r0: 0.35, r1: 3.4, alpha: 0.92, width: 2.6, since: now, dur: 500 })
+      pv.fx.push({ x: pitchHl - 0.1, y: impactY, color: '#fff3b0', r0: 0.15, r1: 1.7, alpha: 0.9, width: 2.0, since: now, dur: 280 })
+    } else {
+      pv.fx.push({ x: pitchHl, y: impactY, color: '#f2706a', r0: 0.4, r1: 2.2, alpha: 0.72, width: 2.0, since: now, dur: 420 })
+    }
+    if (pv.fx.length > 24) pv.fx.splice(0, pv.fx.length - 24)
   }
   if (entry.type === 'shout' && entry.shout?.reactions?.length) {
     for (const reaction of entry.shout.reactions) {
@@ -885,7 +931,7 @@ function noteTraceEvents(tr: TracePlaybackState, teams: GameEngine['state']['tea
   } else if (logLen > tr.logSeen) {
     grew = true
     for (; tr.logSeen < logLen; tr.logSeen++) {
-      applyLogEntryUi(meta.log[tr.logSeen], teams, now)
+      applyLogEntryUi(meta.log[tr.logSeen], teams, now, meta.pitch.HL)
     }
   }
   const fxLimit = countFxAtOrBefore(meta, frameIdx)
@@ -909,7 +955,7 @@ function noteEvents(sim: PesEngine, now: number): boolean {
   const log = sim.state.log
   const grew = log.length > pv.logSeen
   for (; pv.logSeen < log.length; pv.logSeen++) {
-    applyLogEntryUi(log[pv.logSeen], sim.state.teams, now)
+    applyLogEntryUi(log[pv.logSeen], sim.state.teams, now, sim.game.match.spec.HL)
   }
   const m = sim.game.match
   const evs = m.events
@@ -968,6 +1014,20 @@ interface RenderPlayer {
   bobPhase: number
 }
 
+interface ShootoutHud {
+  homeName: string
+  awayName: string
+  homeScore: number
+  awayScore: number
+  attemptsHome: number
+  attemptsAway: number
+  current: MatchSide
+  suddenDeath: boolean
+  finished: boolean
+  homeKicks: ('goal' | 'miss')[]
+  awayKicks: ('goal' | 'miss')[]
+}
+
 interface RenderScene {
   pitch: TracePitchSpec
   flip: boolean
@@ -975,6 +1035,7 @@ interface RenderScene {
   restart: { type: RestartType; x: number; y: number } | null
   ball: { x: number; y: number; z: number; vx: number; vy: number; owner: number; frozen: boolean; shotFlying: boolean }
   players: RenderPlayer[]
+  shootoutHud?: ShootoutHud | null
 }
 
 function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: TracePitchSpec | PitchSpec, s: number, centerX = 0): void {
@@ -1124,32 +1185,486 @@ function paintPlayer(
   }
 }
 
-function drawBanner(ctx: CanvasRenderingContext2D, w: number, unit: number, now: number): void {
+function drawBanner(ctx: CanvasRenderingContext2D, w: number, unit: number, now: number, topOffset = 22 * unit): void {
   advanceBanner(now)
   const banner = pv.banner
   if (!banner) return
-  const alpha = Math.min(1, (now - banner.since) / 140, (banner.until - now) / 420)
-  const tone = { goal: '#f2b84b', yellow: '#e8c53a', red: '#e5534b', whistle: '#9fb4c7', shout: '#36c97f' }[banner.tone]
+  const age = now - banner.since
+  const alpha = Math.min(1, age / 140, (banner.until - now) / 420)
+  const tone = {
+    goal: '#f2b84b',
+    save: '#4cd7f6',
+    yellow: '#e8c53a',
+    red: '#e5534b',
+    whistle: '#9fb4c7',
+    shout: '#36c97f',
+  }[banner.tone]
+  const pop = age < 180 ? 0.94 + 0.06 * Math.sin((age / 180) * Math.PI * 0.5) : 1
   ctx.save()
   ctx.globalAlpha = Math.max(0, alpha)
-  ctx.font = `700 ${19 * unit}px ${fonts}`
+  ctx.font = `700 ${18 * unit}px ${fonts}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const text = banner.text.length > 44 ? `${banner.text.slice(0, 43)}…` : banner.text
-  const width = Math.min(w - 40 * unit, ctx.measureText(text).width + 40 * unit)
-  const height = 38 * unit
-  const x = w / 2 - width / 2
-  const y = 22 * unit
+  const width = Math.min(w - 36 * unit, ctx.measureText(text).width + 38 * unit)
+  const height = 36 * unit
+  const cy = topOffset + height / 2
+  ctx.translate(w / 2, cy)
+  ctx.scale(pop, pop)
   ctx.beginPath()
-  ctx.roundRect(x, y, width, height, 10 * unit)
-  ctx.fillStyle = 'rgba(8,14,10,.82)'
+  ctx.roundRect(-width / 2, -height / 2, width, height, 10 * unit)
+  ctx.fillStyle = 'rgba(8,14,10,.86)'
   ctx.fill()
   ctx.lineWidth = 2 * unit
   ctx.strokeStyle = tone
   ctx.stroke()
   ctx.fillStyle = '#f6f8fa'
-  ctx.fillText(text, w / 2, y + height / 2 + 1)
+  ctx.fillText(text, 0, 1)
   ctx.restore()
+}
+
+function buildShootoutHud(
+  teams: readonly [{ name: string }, { name: string }],
+  shootout: ShootoutState | null | undefined,
+  log: readonly MatchLogEntry[],
+): ShootoutHud | null {
+  if (!shootout) return null
+  const homeKicks: ('goal' | 'miss')[] = []
+  const awayKicks: ('goal' | 'miss')[] = []
+  for (const entry of log) {
+    if (!entry.shootoutKick) continue
+    if (entry.team === 'home') homeKicks.push(entry.shootoutKick.goal ? 'goal' : 'miss')
+    else if (entry.team === 'away') awayKicks.push(entry.shootoutKick.goal ? 'goal' : 'miss')
+  }
+  return {
+    homeName: teams[0].name,
+    awayName: teams[1].name,
+    homeScore: shootout.home,
+    awayScore: shootout.away,
+    attemptsHome: shootout.attemptsHome,
+    attemptsAway: shootout.attemptsAway,
+    current: shootout.current,
+    suddenDeath: shootout.suddenDeath,
+    finished: shootout.finished,
+    homeKicks,
+    awayKicks,
+  }
+}
+
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return ''
+  if (ctx.measureText(text).width <= maxWidth) return text
+  let end = text.length
+  while (end > 1 && ctx.measureText(`${text.slice(0, end)}…`).width > maxWidth) end--
+  return `${text.slice(0, Math.max(1, end))}…`
+}
+
+function drawShootoutPreKickCue(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  P: TracePitchSpec,
+  X: (x: number) => number,
+  Y: (y: number) => number,
+  s: number,
+  unit: number,
+  kicker: RenderPlayer | null,
+  keeper: RenderPlayer | null,
+  ballFrozen: boolean,
+  now: number,
+): void {
+  // 轻微四周暗角，突出点球决胜舞台
+  const vig = ctx.createRadialGradient(w * 0.54, h * 0.5, Math.min(w, h) * 0.25, w * 0.5, h * 0.5, Math.max(w, h) * 0.72)
+  vig.addColorStop(0, 'rgba(0,0,0,0)')
+  vig.addColorStop(1, 'rgba(4,10,8,0.34)')
+  ctx.fillStyle = vig
+  ctx.fillRect(0, 0, w, h)
+
+  const spotX = X(P.HL - 11)
+  const spotY = Y(0)
+  const pulse = 0.5 + 0.5 * Math.sin(now / 190)
+
+  if (ballFrozen) {
+    ctx.save()
+    // 助跑张力虚线（指向球门中路，不剧透实际射角）
+    ctx.setLineDash([5 * unit, 6 * unit])
+    ctx.strokeStyle = 'rgba(255, 240, 170, 0.16)'
+    ctx.lineWidth = 1.6 * unit
+    ctx.beginPath()
+    ctx.moveTo(spotX + 12 * unit, spotY)
+    ctx.lineTo(X(P.HL - 1.2), spotY)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // 点球点脉动金环
+    ctx.beginPath()
+    ctx.arc(spotX, spotY, (10 + 3.2 * pulse) * unit, 0, Math.PI * 2)
+    ctx.strokeStyle = `rgba(255, 224, 118, ${0.42 + 0.36 * pulse})`
+    ctx.lineWidth = 1.9 * unit
+    ctx.stroke()
+
+    if (kicker) {
+      const kit = kicker.ti === 0 ? pv.kits.home : pv.kits.away
+      ctx.beginPath()
+      ctx.arc(X(kicker.x), Y(kicker.y), (18 + 2.5 * pulse) * unit, 0, Math.PI * 2)
+      ctx.strokeStyle = kit
+      ctx.globalAlpha = 0.5 + 0.28 * pulse
+      ctx.lineWidth = 2.2 * unit
+      ctx.stroke()
+      ctx.globalAlpha = 1
+    }
+
+    if (keeper) {
+      // 门将门线警戒弧
+      ctx.beginPath()
+      ctx.arc(X(keeper.x), Y(keeper.y), (18 + 2 * (1 - pulse)) * unit, Math.PI * 0.65, Math.PI * 1.35)
+      ctx.strokeStyle = `rgba(102, 227, 255, ${0.42 + 0.3 * (1 - pulse)})`
+      ctx.lineWidth = 2.2 * unit
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  // 球门柱金属高光小点，让击中门柱的落点一眼可辨
+  ctx.save()
+  for (const postSign of [-1, 1]) {
+    ctx.beginPath()
+    ctx.arc(X(P.HL), Y(postSign * P.GOAL_HALF), Math.max(2.6 * unit, s * 0.16), 0, Math.PI * 2)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill()
+    ctx.lineWidth = 1.2 * unit
+    ctx.strokeStyle = 'rgba(10,16,20,0.65)'
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+function drawShootoutNetAndImpact(
+  ctx: CanvasRenderingContext2D,
+  P: TracePitchSpec,
+  X: (x: number) => number,
+  Y: (y: number) => number,
+  s: number,
+  unit: number,
+  now: number,
+): void {
+  const impact = pv.shootoutImpact
+  if (!impact) return
+  if (now - impact.since >= impact.dur) {
+    pv.shootoutImpact = null
+    return
+  }
+  const p = Math.max(0, Math.min(1, (now - impact.since) / impact.dur))
+  const gx = X(P.HL)
+  const depth = 1.7 * s
+  const topY = Y(-P.GOAL_HALF)
+  const botY = Y(P.GOAL_HALF)
+  const impY = Y(impact.y)
+
+  ctx.save()
+  if (impact.kind === 'goal') {
+    const env = Math.exp(-p * 2.3)
+    const swell = Math.sin(Math.min(1, p * 4.5) * Math.PI * 0.5) * env
+    const ripple = Math.sin(p * Math.PI * 6.5) * Math.exp(-p * 3.0)
+    const maxBulge = (0.95 * swell + 0.32 * ripple) * 1.35 * s
+    const bulgeAt = (yy: number) => {
+      const dist = (yy - impY) / (2.5 * s)
+      const gauss = Math.exp(-(dist * dist))
+      const wave = 0.14 * ripple * s * Math.sin(((yy - topY) / Math.max(1, botY - topY)) * Math.PI * 3)
+      return Math.max(0, maxBulge * gauss + wave)
+    }
+
+    // 球网膨胀区域金色微光
+    const steps = 16
+    ctx.beginPath()
+    ctx.moveTo(gx, topY)
+    for (let i = 0; i <= steps; i++) {
+      const yy = topY + ((botY - topY) * i) / steps
+      ctx.lineTo(gx + depth + bulgeAt(yy), yy)
+    }
+    ctx.lineTo(gx, botY)
+    ctx.closePath()
+    ctx.fillStyle = `rgba(242, 184, 75, ${(0.34 * (1 - p)).toFixed(3)})`
+    ctx.fill()
+
+    // 动态波动球网网格（横线 + 纵波线）
+    ctx.strokeStyle = `rgba(255, 248, 212, ${(0.32 + 0.52 * (1 - p)).toFixed(3)})`
+    ctx.lineWidth = Math.max(1.1, 1.35 * unit)
+    for (let i = 0; i <= 6; i++) {
+      const yy = topY + ((botY - topY) * i) / 6
+      const b = bulgeAt(yy)
+      ctx.beginPath()
+      ctx.moveTo(gx, yy)
+      ctx.quadraticCurveTo(gx + depth * 0.55 + b * 0.45, yy + (yy - impY) * 0.04 * swell, gx + depth + b, yy)
+      ctx.stroke()
+    }
+    for (const frac of [0.45, 0.74, 1]) {
+      ctx.beginPath()
+      for (let i = 0; i <= steps; i++) {
+        const yy = topY + ((botY - topY) * i) / steps
+        const xx = gx + depth * frac + bulgeAt(yy) * frac
+        if (i === 0) ctx.moveTo(xx, yy)
+        else ctx.lineTo(xx, yy)
+      }
+      ctx.stroke()
+    }
+
+    // 重描球门线保持清晰层次
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+    ctx.lineWidth = Math.max(3, s * 0.24)
+    ctx.beginPath()
+    ctx.moveTo(gx, topY)
+    ctx.lineTo(gx, botY)
+    ctx.stroke()
+  } else if (impact.kind === 'save' && p < 0.48) {
+    const sp = p / 0.48
+    const ox = X(P.HL - 0.9)
+    const oy = impY
+    ctx.globalAlpha = (1 - sp) * 0.92
+    ctx.strokeStyle = '#78e8ff'
+    ctx.lineCap = 'round'
+    ctx.lineWidth = 2.4 * unit
+    for (let i = 0; i < 6; i++) {
+      const ang = Math.PI * (0.58 + (i / 5) * 0.84)
+      const r0 = (0.35 + sp * 1.15) * s
+      const r1 = (1.1 + sp * 2.15) * s
+      ctx.beginPath()
+      ctx.moveTo(ox + Math.cos(ang) * r0, oy + Math.sin(ang) * r0)
+      ctx.lineTo(ox + Math.cos(ang) * r1, oy + Math.sin(ang) * r1)
+      ctx.stroke()
+    }
+  } else if (impact.kind === 'post' && p < 0.52) {
+    const sp = p / 0.52
+    const ox = gx
+    const oy = impY
+    ctx.globalAlpha = (1 - sp) * 0.96
+    // 门柱撞击火花放射线
+    ctx.strokeStyle = '#ffe27a'
+    ctx.lineCap = 'round'
+    ctx.lineWidth = 2.3 * unit
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI * 2) / 8 + 0.22
+      const r0 = (0.25 + sp * 0.9) * s
+      const r1 = (0.85 + sp * 1.95) * s
+      ctx.beginPath()
+      ctx.moveTo(ox + Math.cos(ang) * r0, oy + Math.sin(ang) * r0)
+      ctx.lineTo(ox + Math.cos(ang) * r1, oy + Math.sin(ang) * r1)
+      ctx.stroke()
+    }
+    ctx.beginPath()
+    ctx.arc(ox, oy, (0.55 + sp * 0.65) * s, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(255, 240, 175, ${(0.55 * (1 - sp)).toFixed(3)})`
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+function drawShootoutOverlays(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  hud: ShootoutHud | null | undefined,
+  kicker: RenderPlayer | null,
+  keeper: RenderPlayer | null,
+  unit: number,
+  now: number,
+): number {
+  const sc = unit * Math.max(0.74, Math.min(1, (h / Math.max(1, unit)) / 380))
+
+  // 1. 顶部左右对决卡：主罚 vs 守门
+  const drawDuelPill = (side: 'left' | 'right', tag: string, player: RenderPlayer, accent: string) => {
+    const padX = 12 * sc
+    const pillH = 28 * sc
+    const maxW = Math.min(230 * sc, (w - 32 * sc) * 0.48)
+    const num = Number.isFinite(player.num) && player.num > 0 ? player.num : player.slot + 1
+    ctx.save()
+    ctx.font = `700 ${11 * sc}px ${fonts}`
+    const tagW = ctx.measureText(tag).width + 10 * sc
+    ctx.font = `600 ${12 * sc}px ${fonts}`
+    const nameMaxW = Math.max(36 * sc, maxW - tagW - 26 * sc)
+    const nameText = fitText(ctx, `#${num} ${shortName(player.name)}`, nameMaxW)
+    const nameW = ctx.measureText(nameText).width
+    const pillW = Math.min(maxW, tagW + nameW + 24 * sc)
+    const px = side === 'left' ? padX : w - padX - pillW
+    const py = 12 * sc
+
+    ctx.beginPath()
+    ctx.roundRect(px, py, pillW, pillH, 8 * sc)
+    ctx.fillStyle = 'rgba(8, 14, 18, 0.84)'
+    ctx.fill()
+    ctx.lineWidth = 1.4 * sc
+    ctx.strokeStyle = accent
+    ctx.stroke()
+
+    // 左侧球衣色条
+    ctx.beginPath()
+    ctx.roundRect(px + 4 * sc, py + 5 * sc, 3.5 * sc, pillH - 10 * sc, 2 * sc)
+    ctx.fillStyle = accent
+    ctx.fill()
+
+    // 角色标签
+    ctx.font = `700 ${10.5 * sc}px ${fonts}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = accent
+    ctx.fillText(tag, px + 11 * sc, py + pillH / 2 + 0.5)
+
+    // 号码 + 姓名
+    ctx.font = `600 ${12 * sc}px ${fonts}`
+    ctx.fillStyle = '#f3f6f8'
+    ctx.fillText(nameText, px + 11 * sc + tagW - 4 * sc, py + pillH / 2 + 0.5)
+    ctx.restore()
+  }
+
+  if (kicker) drawDuelPill('left', '主罚', kicker, kicker.ti === 0 ? pv.kits.home : pv.kits.away)
+  if (keeper) drawDuelPill('right', '守门', keeper, '#66e3ff')
+
+  // 2. 底部广播式点球记分条
+  if (hud) {
+    const activeSide: MatchSide = kicker ? (kicker.ti === 0 ? 'home' : 'away') : hud.current
+    const round = hud.finished
+      ? Math.max(1, hud.attemptsHome, hud.attemptsAway)
+      : activeSide === 'home'
+        ? hud.attemptsHome + (hud.attemptsHome <= hud.attemptsAway ? 1 : 0)
+        : hud.attemptsAway + (hud.attemptsAway < hud.attemptsHome ? 1 : 0)
+    const homePending = !hud.finished && activeSide === 'home' && hud.attemptsHome <= hud.attemptsAway
+    const awayPending = !hud.finished && activeSide === 'away' && hud.attemptsAway < hud.attemptsHome
+    const isSudden = hud.suddenDeath || round > 5
+
+    const barW = Math.min(w - 22 * sc, 530 * sc)
+    const barH = 54 * sc
+    const bx = (w - barW) / 2
+    const by = h - barH - 10 * sc
+    const cx = w / 2
+    const pulse = 0.5 + 0.5 * Math.sin(now / 170)
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.roundRect(bx, by, barW, barH, 11 * sc)
+    ctx.fillStyle = 'rgba(8, 14, 18, 0.88)'
+    ctx.fill()
+    ctx.lineWidth = 1.4 * sc
+    ctx.strokeStyle = isSudden && !hud.finished ? 'rgba(255, 209, 102, 0.7)' : 'rgba(255, 255, 255, 0.18)'
+    ctx.stroke()
+
+    // 顶行轮次标识
+    const headerText = hud.finished
+      ? '点球大战结束'
+      : isSudden
+        ? `⚡ 突然死亡 · 第 ${round} 轮`
+        : `点球大战 · 第 ${round} 轮`
+    ctx.font = `700 ${10.5 * sc}px ${fonts}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = hud.finished ? '#d7e2ec' : isSudden ? '#ffd166' : '#9fb4c7'
+    ctx.fillText(headerText, cx, by + 11.5 * sc)
+
+    // 轻微分隔线
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(bx + 12 * sc, by + 20.5 * sc)
+    ctx.lineTo(bx + barW - 12 * sc, by + 20.5 * sc)
+    ctx.stroke()
+
+    const rowY = by + 37.5 * sc
+
+    // 中央点球比分
+    ctx.font = `800 ${18 * sc}px ${fonts}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(`${hud.homeScore} : ${hud.awayScore}`, cx, rowY + 0.5)
+
+    // 绘制一侧 5 颗（突然死亡滑窗展示最新 5 颗）点球点位
+    const dotR = 4.2 * sc
+    const dotGap = 12 * sc
+    const drawDots = (kicks: ('goal' | 'miss')[], pending: boolean, startX: number) => {
+      const totalShown = 5
+      const activeTotal = kicks.length + (pending ? 1 : 0)
+      const offset = Math.max(0, activeTotal - totalShown)
+      for (let i = 0; i < totalShown; i++) {
+        const idx = offset + i
+        const dx = startX + i * dotGap
+        if (idx < kicks.length) {
+          const hit = kicks[idx] === 'goal'
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR, 0, Math.PI * 2)
+          ctx.fillStyle = hit ? '#38d97c' : '#e85858'
+          ctx.fill()
+          if (!hit) {
+            ctx.strokeStyle = '#ffffff'
+            ctx.lineWidth = 1.4 * sc
+            const cr = dotR * 0.48
+            ctx.beginPath()
+            ctx.moveTo(dx - cr, rowY - cr); ctx.lineTo(dx + cr, rowY + cr)
+            ctx.moveTo(dx + cr, rowY - cr); ctx.lineTo(dx - cr, rowY + cr)
+            ctx.stroke()
+          }
+        } else if (pending && idx === kicks.length) {
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR + (1.2 + 1.1 * pulse) * sc, 0, Math.PI * 2)
+          ctx.strokeStyle = `rgba(255, 209, 102, ${0.45 + 0.5 * pulse})`
+          ctx.lineWidth = 1.6 * sc
+          ctx.stroke()
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR * 0.72, 0, Math.PI * 2)
+          ctx.fillStyle = '#ffd166'
+          ctx.fill()
+        } else {
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR - 0.5 * sc, 0, Math.PI * 2)
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
+          ctx.lineWidth = 1.3 * sc
+          ctx.stroke()
+        }
+      }
+    }
+
+    const scoreHalf = 30 * sc
+    const dotsSpan = 4 * dotGap + dotR * 2
+    const homeDotsStart = cx - scoreHalf - dotsSpan + dotR
+    const awayDotsStart = cx + scoreHalf + dotR
+
+    // 主队色条 + 队名 + 点球点
+    ctx.beginPath()
+    ctx.roundRect(bx + 8 * sc, rowY - 9 * sc, 4 * sc, 18 * sc, 2 * sc)
+    ctx.fillStyle = pv.kits.home
+    ctx.fill()
+    if (activeSide === 'home' && !hud.finished) {
+      ctx.strokeStyle = 'rgba(255, 232, 130, 0.9)'
+      ctx.lineWidth = 1.2 * sc
+      ctx.stroke()
+    }
+    const homeNameMaxW = Math.max(24 * sc, homeDotsStart - dotR - (bx + 20 * sc))
+    ctx.font = `700 ${12 * sc}px ${fonts}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = activeSide === 'home' && !hud.finished ? '#fff5cc' : '#e5edf3'
+    ctx.fillText(fitText(ctx, hud.homeName, homeNameMaxW), bx + 16 * sc, rowY + 0.5)
+    drawDots(hud.homeKicks, homePending, homeDotsStart)
+
+    // 客队点球点 + 队名 + 色条
+    drawDots(hud.awayKicks, awayPending, awayDotsStart)
+    const awayNameMaxW = Math.max(24 * sc, (bx + barW - 20 * sc) - (awayDotsStart + 4 * dotGap + dotR))
+    ctx.font = `700 ${12 * sc}px ${fonts}`
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = activeSide === 'away' && !hud.finished ? '#fff5cc' : '#e5edf3'
+    ctx.fillText(fitText(ctx, hud.awayName, awayNameMaxW), bx + barW - 16 * sc, rowY + 0.5)
+    ctx.beginPath()
+    ctx.roundRect(bx + barW - 12 * sc, rowY - 9 * sc, 4 * sc, 18 * sc, 2 * sc)
+    ctx.fillStyle = pv.kits.away
+    ctx.fill()
+    if (activeSide === 'away' && !hud.finished) {
+      ctx.strokeStyle = 'rgba(255, 232, 130, 0.9)'
+      ctx.lineWidth = 1.2 * sc
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  return 46 * sc
 }
 
 function sceneFromSim(sim: PesEngine): RenderScene {
@@ -1195,12 +1710,20 @@ function sceneFromSim(sim: PesEngine): RenderScene {
       shotFlying: b.meta?.type === 'shot' && !b.frozen && b.owner < 0,
     },
     players,
+    shootoutHud: m.phase === 'shootout' ? buildShootoutHud(sim.state.teams, sim.state.shootout, sim.state.log) : null,
   }
 }
 
-function sceneFromTrace(sampled: InterpolatedTraceFrame, pitch: TracePitchSpec): RenderScene {
+function sceneFromTrace(sampled: InterpolatedTraceFrame, meta: TraceWindowMeta, baseEngine: PesEngine): RenderScene {
+  let shootoutHud: ShootoutHud | null = null
+  if (sampled.phase === 'shootout') {
+    const cp = findCheckpointForFrame(meta.checkpoints, sampled.frame)
+    if (cp?.shootout) {
+      shootoutHud = buildShootoutHud(baseEngine.state.teams, cp.shootout, meta.log.slice(0, cp.logCount))
+    }
+  }
   return {
-    pitch,
+    pitch: meta.pitch,
     flip: sampled.flip,
     phase: sampled.phase,
     restart: sampled.restart,
@@ -1209,6 +1732,7 @@ function sceneFromTrace(sampled: InterpolatedTraceFrame, pitch: TracePitchSpec):
       ...p,
       bobPhase: sampled.frame * 0.45 + p.pid * 0.7,
     })),
+    shootoutHud,
   }
 }
 
@@ -1240,6 +1764,28 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
     pv.trail = []
   }
   ctx.drawImage(pv.ground, 0, 0)
+
+  let activeKicker: RenderPlayer | null = null
+  let activeKeeper: RenderPlayer | null = null
+  if (shootout) {
+    for (const p of scene.players) {
+      if (p.role === 'GK' && p.x > P.HL - 4) activeKeeper = p
+      else if (p.x > P.HL - 18 && p.x < P.HL - 6) activeKicker = p
+    }
+    if (pv.shootoutWasFrozen && !scene.ball.frozen) {
+      pv.fx.push({ x: P.HL - 11, y: 0, color: '#ffe894', r0: 0.25, r1: 2.4, alpha: 0.85, width: 2.2, since: now, dur: 320 })
+      if (pv.fx.length > 24) pv.fx.splice(0, pv.fx.length - 24)
+    } else if (!pv.shootoutWasFrozen && scene.ball.frozen) {
+      pv.trail = []
+      pv.shootoutImpact = null
+    }
+    pv.shootoutWasFrozen = scene.ball.frozen
+    if (!scene.ball.frozen) pv.shootoutLastBallY = scene.ball.y
+    drawShootoutPreKickCue(ctx, w, h, P, X, Y, s, unit, activeKicker, activeKeeper, scene.ball.frozen, now)
+    drawShootoutNetAndImpact(ctx, P, X, Y, s, unit, now)
+  } else {
+    pv.shootoutWasFrozen = false
+  }
 
   // 死球：标出球会在哪里重新开出
   if ((scene.phase === 'restart' || scene.phase === 'kickoff') && scene.restart) {
@@ -1323,9 +1869,15 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const shotFlying = scene.ball.shotFlying
   const everyone = [...scene.players].sort((a, b) => (flip ? -a.y : a.y) - (flip ? -b.y : b.y))
   for (const p of everyone) {
-    const gkDive = shotFlying && p.role === 'GK' && Math.hypot(p.vx, p.vy) > 2.2
-      ? Math.atan2(sign * p.vy, sign * p.vx)
-      : null
+    let gkDive: number | null = null
+    if (p.role === 'GK' && (!shootout || p.x > P.HL - 4)) {
+      if (shotFlying && Math.hypot(p.vx, p.vy) > (shootout ? 1.8 : 2.2)) {
+        gkDive = Math.atan2(sign * p.vy, sign * p.vx)
+      } else if (shootout && !scene.ball.frozen && p.x > P.HL - 4 && Math.abs(p.y) > 0.9) {
+        // 点球扑救落地后保持侧扑伸展姿态直到下一球就位
+        gkDive = Math.atan2(p.y >= 0 ? 1 : -1, -0.3)
+      }
+    }
     paintPlayer(ctx, p, scene.ball.owner, X(p.x), Y(p.y), { x: sign * p.fx, y: sign * p.fy }, unit, showNames, gkDive)
   }
 
@@ -1346,18 +1898,22 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const bx = X(bwx)
   const lift = Math.min(18 * unit, b.z * s * 0.55)
   const by = Y(bwy)
-  const radius = 4.6 * unit * (1 + Math.min(0.5, b.z * 0.08))
+  const radius = (shootout ? 5.2 : 4.6) * unit * (1 + Math.min(0.5, b.z * 0.08))
   const speed = Math.hypot(b.vx, b.vy)
-  if (speed > 5 && !b.frozen) pv.trail.push({ x: bx, y: by - lift, at: now })
-  while (pv.trail.length && (now - pv.trail[0].at > 260 || pv.trail.length > 18)) pv.trail.shift()
+  if (speed > (shootout ? 3.5 : 5) && !b.frozen) pv.trail.push({ x: bx, y: by - lift, at: now })
+  const trailMs = shootout ? 340 : 260
+  while (pv.trail.length && (now - pv.trail[0].at > trailMs || pv.trail.length > (shootout ? 24 : 18))) pv.trail.shift()
   if (pv.trail.length > 1) {
     for (let index = 1; index < pv.trail.length; index++) {
-      const age = 1 - (now - pv.trail[index].at) / 260
+      const age = Math.max(0, 1 - (now - pv.trail[index].at) / trailMs)
+      const frac = index / (pv.trail.length - 1)
       ctx.beginPath()
       ctx.moveTo(pv.trail[index - 1].x, pv.trail[index - 1].y)
       ctx.lineTo(pv.trail[index].x, pv.trail[index].y)
-      ctx.strokeStyle = `rgba(255,255,255,${Math.max(0, age * 0.5)})`
-      ctx.lineWidth = radius * 0.9
+      ctx.strokeStyle = shootout
+        ? `rgba(255, 240, 178, ${(age * 0.72).toFixed(3)})`
+        : `rgba(255,255,255,${Math.max(0, age * 0.5)})`
+      ctx.lineWidth = shootout ? radius * (0.3 + 0.85 * frac) : radius * 0.9
       ctx.lineCap = 'round'
       ctx.stroke()
     }
@@ -1411,7 +1967,10 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
     }
   }
 
-  drawBanner(ctx, w, unit, now)
+  const bannerTop = shootout
+    ? drawShootoutOverlays(ctx, w, h, scene.shootoutHud, activeKicker, activeKeeper, unit, now)
+    : 22 * unit
+  drawBanner(ctx, w, unit, now, bannerTop)
   pv.frames++
 }
 
@@ -1448,7 +2007,7 @@ function frame(now: number): void {
       const grew = noteTraceEvents(trace, engine.state.teams, now)
       if (!reducedMotion() || now - pv.paintAt > 250) {
         pv.paintAt = now
-        paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
+        paintScene(canvas, sceneFromTrace(sampled, trace.meta, engine), now)
       }
       const clock = document.querySelector<HTMLElement>('[data-pes-clock]')
       if (clock) clock.textContent = clockText(displayClock(sampled.time, trace.meta.durationSeconds))
@@ -1532,7 +2091,7 @@ export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits:
       : null
     if (sampled && trace.meta) {
       trace.lastSample = sampled
-      paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
+      paintScene(canvas, sceneFromTrace(sampled, trace.meta, engine), now)
     } else {
       paint(canvas, engine, now)
     }

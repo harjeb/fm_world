@@ -56,7 +56,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     member.enrolledAt = member.settledAt = now
     member.plans = [{ at: now, plan: { ...member.plan } }]
     member.player.recoveryAt = now
-    member.player.youthOrigin = { club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS }
+    member.player.youthOrigin = { ...member.player.youthOrigin, club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS, attrBalanceVersion: 1 }
     if (isS4Compensation) {
       member.joinedSeason = game.season.index
       // 18 岁只培养至签入当季结束。若赛季延迟切换，仍留一个非零周期完成结业。

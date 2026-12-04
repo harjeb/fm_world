@@ -1,4 +1,4 @@
-import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier } from '../game/types.ts'
+import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier, TierId } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
@@ -9,6 +9,7 @@ import { restoreActiveEngine } from '../game/actions.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
 import type { LegendTeamDef } from '../game/data/legend-teams.ts'
+import type { YouthGuidanceId } from '../game/youth-guidance.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，成功率每次重绘时重算。 */
 export type NegotiationDraft = {
@@ -53,6 +54,8 @@ export type UIState = {
   /** 合同页每位球员当前选择的续约年限（3–5 年，仅界面草稿）。 */
   renewYearsByPlayer: Record<string, number>
   shirtNumberDraft: Record<string, string>
+  /** 商店「青训指导」每项当前选中的在营球员 ID（仅界面状态）。 */
+  shopYouthPlayerIds: Partial<Record<YouthGuidanceId, string>>
   transferTab: TransferTab
   clubSearch: string
   clubPos: PositionFilter
@@ -115,6 +118,7 @@ export type UIState = {
   challengeDivision: string | null
   newsDivision: string | null
   worldDivision: string | null
+  worldBestXITier: TierId | null
   worldRound: number | null
   worldFixtureClubId: string
   worldClubId: string | null
@@ -197,6 +201,8 @@ export type UIState = {
   matchShoutPending: boolean
   /** 版本更新说明弹窗是否打开。 */
   changelogOpen: boolean
+  /** 本次页面加载内是否已关闭「主页域名变更」提示框（不持久化，每次刷新重置）。 */
+  domainNoticeDismissed: boolean
   /** 全服聊天侧边抽屉是否打开。 */
   chatOpen: boolean
   chatError: string
@@ -206,6 +212,8 @@ export type UIState = {
   chatPendingShare: (ChatShareRequest & { label: string }) | null
   /** 正在弹窗预览的全服聊天分享消息 ID。 */
   chatPreviewMsgId: string | null
+  /** 每日最佳阵容海报图片生成与分享弹窗。 */
+  bestXiPoster: { tier: TierId; title: string; dateLabel: string; seasonIndex: number; fileName: string; dataUrl: string; copyText: string } | null
   /** 正在查看完整回答的小助手消息 ID。 */
   chatAssistantDetailMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */
@@ -259,6 +267,7 @@ export const ui: UIState = {
   boardSliderDraft: 0,
   renewYearsByPlayer: {},
   shirtNumberDraft: {},
+  shopYouthPlayerIds: {},
   transferTab: 'market',
   clubSearch: '',
   clubPos: 'ALL',
@@ -311,6 +320,7 @@ export const ui: UIState = {
   draftChosenBookId: null,
   newsDivision: null,
   worldDivision: null,
+  worldBestXITier: null,
   worldRound: null,
   worldFixtureClubId: 'ALL',
   worldClubId: null,
@@ -369,12 +379,14 @@ export const ui: UIState = {
   matchShoutTarget: '',
   matchShoutPending: false,
   changelogOpen: false,
+  domainNoticeDismissed: false,
   chatOpen: false,
   chatError: '',
   chatNotice: '',
   chatMentionQuery: null,
   chatPendingShare: null,
   chatPreviewMsgId: null,
+  bestXiPoster: null,
   chatAssistantDetailMsgId: null,
   mobileNavOpen: false,
   completing: false,

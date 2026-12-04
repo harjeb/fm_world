@@ -433,21 +433,29 @@ function boardTab(): string {
     const budgetText = prev.inTrustCrisis ? '0%（信任危机停发）' : `${Math.round(prev.budgetMultiplier * 100)}%`
     const prevRankScore = Math.round(prev.teamRating ?? lineupRating(game.roster, game.lineup, game.cards))
     if (!prev.confirmed) {
-      const pickedD1: BoardAmbition = board.pendingChoicesByTier?.division1 ?? 'expected'
-      const pickedD2: BoardAmbition = board.pendingChoicesByTier?.division2 ?? 'expected'
-      const hasD1Picked = !!board.pendingChoicesByTier?.division1
-      const hasD2Picked = !!board.pendingChoicesByTier?.division2
-      offseasonSection = panel(`休赛期通知 · 升级杯激战中，请分别为「升级 / 留级」各预选一套第 ${prev.nextSeasonIndex} 赛季方案`, `
+      const isD1Playoff = prev.projectedTier === 'division1'
+      const promoTier = isD1Playoff ? 'champions' : 'division1'
+      const stayTier = prev.projectedTier
+      const eventName = isD1Playoff ? '精英升级附加赛' : '升级杯'
+      const promoLabel = isD1Playoff ? '冠军联赛' : '精英联赛'
+      const stayLabel = isD1Playoff ? '精英联赛' : '先锋联赛'
+      const promoShort = isD1Playoff ? '升冠联' : '升精英'
+      const stayShort = isD1Playoff ? '留精英' : '留先锋'
+      const pickedPromo: BoardAmbition = board.pendingChoicesByTier?.[promoTier] ?? 'expected'
+      const pickedStay: BoardAmbition = board.pendingChoicesByTier?.[stayTier] ?? 'expected'
+      const hasPromoPicked = !!board.pendingChoicesByTier?.[promoTier]
+      const hasStayPicked = !!board.pendingChoicesByTier?.[stayTier]
+      offseasonSection = panel(`休赛期通知 · ${eventName}激战中，请分别为「升级 / 留级」各预选一套第 ${prev.nextSeasonIndex} 赛季方案`, `
         <div class="banner gold">
           ${icon('clock', 16)}
           <b>正在争夺升级席位 · 支持双情景提前预选（换季自动匹配真实级别）</b>
-          <span>当前 RANK ${prevRankScore.toLocaleString()} · 升精英预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '（默认）'} · 留先锋预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '（默认）'}</span>
+          <span>当前 RANK ${prevRankScore.toLocaleString()} · ${promoShort}预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '（默认）'} · ${stayShort}预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '（默认）'}</span>
         </div>
-        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入精英」和「留在先锋」两套意向都选好，换季时系统自动按升级杯最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
-        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若升级杯成功升入「精英联赛」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedD1, 'offseason', false, 'division1', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
-        <h4 class="board-scenario-title">${tag('情景二', 'info')} 若升级杯未出线留在「先锋联赛」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedD2, 'offseason', false, 'division2', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
+        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入${promoLabel.slice(0, 2)}」和「留在${stayLabel.slice(0, 2)}」两套意向都选好，换季时系统自动按${eventName}最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
+        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若${eventName}成功升入「${promoLabel}」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
+        <h4 class="board-scenario-title">${tag('情景二', 'info')} 若${eventName}未出线留在「${stayLabel}」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
       `)
     } else {
       const picked: BoardAmbition = board.pendingChoicesByTier?.[prev.projectedTier] ?? board.pendingChoice ?? 'expected'

@@ -31,6 +31,8 @@ import { runAIClubs } from './ai-club.ts'
 import { recordMatchDiscipline, serveSuspensions, suspendedPlayerIds } from './discipline.ts'
 import { pruneChemistry, recordMatchChemistry } from './chemistry.ts'
 import { playerFixture, roundKickoffAt } from './lineup-lock.ts'
+import { beijingDayIndex } from './calendar.ts'
+import { extractMatchPerfs, fixtureKickoffMs, recordOfflineMatchPerfs, refreshOfflineDailyBestXI } from './daily-best-xi.ts'
 
 export { LINEUP_LOCK_MS, lineupLockState, playerFixture, roundKickoffAt } from './lineup-lock.ts'
 
@@ -464,6 +466,23 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   fixture.scorers = tally.scorers
   fixture.assisters = tally.assisters
   if (auto) fixture.autoSimulated = true
+  if (game.world && !game.shared && game.season.tier) {
+    const kickoff = fixtureKickoffMs(game.season, fixture)
+    const dayIndex = beijingDayIndex(kickoff + (game.season.clockShift ?? game.world.clockShift ?? 0))
+    const ownColor = game.world.clubs.find((club) => club.id === PLAYER_TEAM_ID)?.color ?? '#34d399'
+    const ownTeam = { id: PLAYER_TEAM_ID, name: game.clubName, color: ownColor, formationId: prepared.lineup.formationId, lineup: prepared.lineup, players: game.roster }
+    const oppTeam = (homeAI ?? awayAI)!
+    recordOfflineMatchPerfs(game.world, extractMatchPerfs({
+      tier: game.season.tier,
+      divisionId: game.season.divisionId ?? game.season.tier,
+      round: fixture.round,
+      dayIndex,
+      homeTeam: fixture.homeId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
+      awayTeam: fixture.awayId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
+      score: record.score,
+      playerStats: record.playerStats,
+    }))
+  }
   applyMatchConditions(game, record.playerStats, state.teams)
   recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
   return record
@@ -505,6 +524,20 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     })
     record.autoSimulated = true
     recordLocalAIAchievements(game, record, now)
+    if (game.world && !game.shared && game.season.tier) {
+      const kickoff = fixtureKickoffMs(game.season, fixture)
+      const dayIndex = beijingDayIndex(kickoff + (game.season.clockShift ?? game.world.clockShift ?? 0))
+      recordOfflineMatchPerfs(game.world, extractMatchPerfs({
+        tier: game.season.tier,
+        divisionId: game.season.divisionId ?? game.season.tier,
+        round,
+        dayIndex,
+        homeTeam: home,
+        awayTeam: away,
+        score: record.score,
+        playerStats: record.playerStats,
+      }))
+    }
     recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
     applyMatchConditions(game, record.playerStats, state.teams)
     recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
@@ -547,6 +580,7 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
     runLocalTransfers(game, round, now)
     if (game.world) {
       simulateOtherDivisions(game, round, game.seed, roundKickoffAt(game, round))
+      refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
       payWorldWages(game, round)
       serveSuspensions(game, round)
     }
@@ -582,6 +616,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
   runLocalTransfers(game, round, now)
   if (game.world) {
     simulateOtherDivisions(game, round, game.seed, now)
+    refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
     payWorldWages(game, round)
     serveSuspensions(game, round)
   }
@@ -791,12 +826,33 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       const tally = fixtureScorers(state)
       fixture.scorers = tally.scorers
       fixture.assisters = tally.assisters
+      if (game.world && !game.shared && game.season.tier) {
+        const kickoff = fixtureKickoffMs(game.season, fixture)
+        const dayIndex = beijingDayIndex(kickoff + (game.season.clockShift ?? game.world.clockShift ?? 0))
+        const lineup = active.lineup ?? game.lineup
+        const ownColor = game.world.clubs.find((club) => club.id === PLAYER_TEAM_ID)?.color ?? '#34d399'
+        const ownTeam = { id: PLAYER_TEAM_ID, name: game.clubName, color: ownColor, formationId: lineup.formationId, lineup, players: game.roster }
+        const oppTeam = game.aiTeams.find((team) => team.id === active.context.opponentId)
+        if (oppTeam) {
+          recordOfflineMatchPerfs(game.world, extractMatchPerfs({
+            tier: game.season.tier,
+            divisionId: game.season.divisionId ?? game.season.tier,
+            round,
+            dayIndex,
+            homeTeam: fixture.homeId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
+            awayTeam: fixture.awayId === PLAYER_TEAM_ID ? ownTeam : oppTeam,
+            score: record.score,
+            playerStats: record.playerStats,
+          }))
+        }
+      }
     }
     game.matchHistory.unshift(record)
     simulateAIFixturesInRound(game, round, active.startedAt, true)
     updateSeasonTable(game)
     if (game.world) {
       simulateOtherDivisions(game, round, game.seed, now)
+      refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
       recordMatchDiscipline(game, state)
     }
     if (isRoundComplete(game, round)) {

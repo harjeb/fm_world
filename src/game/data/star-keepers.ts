@@ -64,3 +64,7 @@ export function starKeeperProfile(seedId: string): (KeeperProfile & { traitId: T
 }
 
 export const starKeeperTrait = (id: TraitId): StarTrait | undefined => keeperTraits.get(id)
+
+export function allStarKeeperTraits(): readonly [TraitId, StarTrait][] {
+  return [...keeperTraits.entries()]
+}

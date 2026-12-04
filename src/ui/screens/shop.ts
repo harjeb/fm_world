@@ -24,7 +24,7 @@ import { isOnlineMode, serverNow } from '../../online.ts'
 import { assetUrl, bookArt, bookTitle, clubLook, minorInjuryHealButton, pageHead, panel, tag, tile } from '../components.ts'
 import { esc } from '../format.ts'
 import { icon } from '../icons.ts'
-import { game } from '../state.ts'
+import { game, ui } from '../state.ts'
 
 function currentRank(): number | null {
   const finish = game.season.playerFinish
@@ -72,15 +72,21 @@ function renderYouthGuidance(points: number): string {
   const cards = (Object.keys(YOUTH_GUIDANCE_OFFERS) as YouthGuidanceId[]).map(id => {
     const offer = YOUTH_GUIDANCE_OFFERS[id]
     const eligible = (game.youth?.members ?? []).filter(member => !youthGuidanceIssue(game, member, id, now))
+    const savedId = ui.shopYouthPlayerIds[id]
+    const selectedId = eligible.some(member => member.player.id === savedId)
+      ? savedId!
+      : (eligible[0]?.player.id ?? '')
     const selectId = `shop-youth-${id}`
-    const options = eligible.map(member => `<option value="${esc(member.player.id)}">${esc(member.player.name)} · ${member.player.age} 岁</option>`).join('')
+    const options = eligible
+      .map(member => `<option value="${esc(member.player.id)}" data-key="${esc(member.player.id)}"${member.player.id === selectedId ? ' selected' : ''}>${esc(member.player.name)} · ${member.player.age} 岁</option>`)
+      .join('')
     const tickets = id === 'elite' ? game.youthEliteGuidanceTickets ?? 0 : 0
     const canBuy = eligible.length > 0 && (tickets > 0 || points >= offer.price)
-    return `<article class="shop-card" data-shop-guidance="${id}">
+    return `<article class="shop-card" data-shop-guidance="${id}" data-key="shop-guidance-${id}">
       <div class="shop-card-head"><b>${offer.name}</b><span class="shop-price">${tickets ? tag(`持有 ${tickets} 张券`, 'gold') : `<b>${offer.price}</b> 碎片`}</span></div>
       <p class="shop-effect">${offer.description}</p>
       <div class="shop-card-foot">
-        <label class="shop-guidance-target">指导球员 <select id="${selectId}" aria-label="${offer.name}的指导球员" ${eligible.length ? '' : 'disabled'}>${options || '<option value="">暂无符合条件的在营球员</option>'}</select></label>
+        <label class="shop-guidance-target">指导球员 <select id="${selectId}" data-shop-youth-player="${id}" data-keep-value aria-label="${offer.name}的指导球员" ${eligible.length ? '' : 'disabled'}>${options || '<option value="">暂无符合条件的在营球员</option>'}</select></label>
         <button type="button" class="btn small ${canBuy ? 'primary' : ''}" data-action="buy-youth-guidance" data-guidance="${id}" ${canBuy ? '' : 'disabled'}>${tickets ? `免费使用特级指导券（余 ${tickets} 张）` : !eligible.length ? '不可兑换' : canBuy ? '兑换并使用' : '碎片不足'}</button>
       </div>
     </article>`

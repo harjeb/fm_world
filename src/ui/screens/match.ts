@@ -136,7 +136,7 @@ function dugoutShoutPanel(engine: GameEngine): string {
         <select id="match-shout-target" class="compact shout-target-select" aria-label="喊话对象">
           <option value="" ${selectedTarget === '' ? 'selected' : ''}>全队（${players.length} 人）</option>
           ${players.map((p) => {
-            const rating = livePlayerRating(p, Math.max(1, minute))
+            const rating = livePlayerRating(p, Math.max(1, minute), state.score)
             const mood = activeShoutStateOf(p, state.clock)
             const moodText = mood ? ` · ${SHOUT_MOOD_META[mood.mood].icon}${SHOUT_MOOD_META[mood.mood].shortLabel}` : ''
             const cardText = p.yellowCards ? ' · 黄牌' : ''

@@ -1,6 +1,8 @@
-import { divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
+import { division2ZoneCount, divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
+import { promotionCupRuleDescription } from '../league-zones.ts'
 import { latestPlayedRound } from '../../game/standings-history.ts'
 import { leaderPanels } from '../leaderboard.ts'
+import { dailyBestXIPanel } from '../daily-best-xi.ts'
 import { renderClubRankTrendPanel } from '../rank-chart.ts'
 import { inPostseason, nextSeasonCountdown, PLAYER_TEAM_ID } from '../../game/season.ts'
 import { publicWorld, onlineState } from '../../online.ts'
@@ -262,7 +264,7 @@ export function renderWorld(): string {
       sub: `冠军联赛 / 精英联赛${dualD1 ? '（群英 / 豪强双区）' : ''} / 先锋联赛（${d2Summary}）。当前执教：<b>${styledClubName(PLAYER_TEAM_ID, game.clubName, true)}</b> · ${worldTierLabel(playerClub?.tier ?? 'division2')}${playerClub?.conference ? ` · ${conferenceLabel(playerClub.conference, playerClub.tier)}` : ''}。`,
       actions: `${onlineState.status === 'online' ? '' : '<button class="btn" data-action="new-game">开始本地新游戏</button>'}`,
     })}
-    ${inPostseason(game) ? `<div class="banner info">${icon('clock', 18)}<b>赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}</b><span>升级杯正在进行；所有球队都可以约友谊赛，升级杯全部结束后将自动更新下赛季联赛球队。</span></div>` : ''}
+    ${inPostseason(game) ? `<div class="banner info">${icon('clock', 18)}<b>赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}</b><span>${dualD1 ? '升级杯与精英升级附加赛正在进行；所有球队都可以约友谊赛，赛后升级赛事全部结束后将自动更新下赛季联赛球队。' : '升级杯正在进行；所有球队都可以约友谊赛，升级杯全部结束后将自动更新下赛季联赛球队。'}</span></div>` : ''}
     <div class="pyramid">
       ${pyramidLevelBox('l1', 'L1', '冠军联赛', '20 队', l1Tiers, world, activeId)}
       ${pyramidLevelBox('l2', 'L2', '精英联赛', dualD1 ? '每区 20 队' : '20 队', d1Tiers, world, activeId)}
@@ -276,18 +278,26 @@ export function renderWorld(): string {
         ${panel('升降级', `
           <ul class="rule-list">
             ${dualD1
-              ? `<li>${icon('flag', 13)}精英联赛群英区、豪强区各自第 1 名直升冠军联赛；两区第 2 名按积分、净胜球、进球比较，择优取 1 队。冠军联赛后 3 名降入精英联赛。</li>
+              ? `<li>${icon('flag', 13)}精英联赛群英区、豪强区各自第 1 名直升冠军联赛；两区第 2 名进行主客场两回合附加赛（常规赛成绩较优者次回合主场），总比分胜者升入冠军联赛。冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛双区各自后三名（共 6 队）降入先锋联赛。</li>`
               : `<li>${icon('flag', 13)}精英联赛为单区时，前 3 名直升冠军联赛；冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛后三降入先锋联赛。${promoSpots === 6 ? '（下赛季起精英联赛扩编为群英 / 豪强双区，本季先锋升 6 队）' : ''}</li>`}
-            ${promoSpots === 6
-              ? `<li>${icon('flag', 13)}先锋升级杯（6 席）：按各区最终成绩入围，必要时先踢资格赛。小组头名和跨组附加赛胜者升入精英联赛，具体分组与对阵见杯赛页。</li>`
-              : `<li>${icon('flag', 13)}先锋每个赛区的前 3 名进入升级杯：各区第 1 轮空，2/3 名先加赛一轮；出线球队与轮空球队随机分成两组踢单循环，小组第一直接升级，两个小组第二附加赛决出第 3 个升级名额。</li>`}
+            <li>${icon('flag', 13)}${esc(promotionCupRuleDescription(d2Tiers.length || division2ZoneCount(world), promoSpots, 'short'))}</li>
           </ul>
+          ${playoff?.d1Playoff
+            ? (() => {
+                const d1 = playoff.d1Playoff
+                const teamTag = (id: string) => styledClubName(id === ownId || id === playerClub?.squadKey ? PLAYER_TEAM_ID : id, clubLabel(id), clubLabel(id) === game.clubName)
+                const legText = d1.matches.filter((m) => m.score).map((m, idx) => `${idx === 0 ? '首回合' : '次回合'} ${m.score!.home}:${m.score!.away}${m.shootout ? ` (点 ${m.shootout.home}:${m.shootout.away})` : ''}`).join('，')
+                return d1.finished && d1.winnerId
+                  ? `<p class="small">精英升级附加赛已完赛，升入冠军联赛：${teamTag(d1.winnerId)}${legText ? ` <span class="muted">（${esc(legText)}）</span>` : ''}</p>`
+                  : `<p class="small">精英升级附加赛进行中：${teamTag(d1.teams[0])} vs ${teamTag(d1.teams[1])}${legText ? ` <span class="muted">（${esc(legText)}）</span>` : ''}</p>`
+              })()
+            : ''}
           ${playoff
             ? `<p class="small">升级杯${playoff.finished ? '已完赛，升级球队' : '进行中，已锁定升级'}：${playoff.promoted.map((id) => styledClubName(id === ownId || id === playerClub?.squadKey ? PLAYER_TEAM_ID : id, clubLabel(id), clubLabel(id) === game.clubName)).join('、') || '待决出'}</p>`
-            : '<p class="hint">常规赛结束后留 16 小时休整踢升级杯，期间可以安排友谊赛。</p>'}
-          ${world.seasonCupMode === 1 ? `<div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="go-cup" data-cup="promotion">${icon('flag', 13)} 查看升级杯赛程与分组</button></div>` : ''}
+            : `<p class="hint">常规赛结束后留 16 小时休整踢${dualD1 ? '升级杯与精英升级附加赛' : '升级杯'}，期间可以安排友谊赛。</p>`}
+          ${world.seasonCupMode === 1 ? `<div class="btn-row" style="margin-top:8px">${dualD1 ? `<button class="btn small" data-action="go-cup" data-cup="d1-promotion">${icon('flag', 13)} 查看精英升级附加赛</button>` : ''}<button class="btn small" data-action="go-cup" data-cup="promotion">${icon('flag', 13)} 查看升级杯赛程与分组</button></div>` : ''}
         `)}
         ${(() => {
           if (!world.history.length) return ''
@@ -313,6 +323,7 @@ export function renderWorld(): string {
         })()}
       </div>
     </div>
+    ${dailyBestXIPanel({ world, snapshot, tier: active.tier, allowTierSwitch: true })}
     ${selectedClub ? `<div id="world-roster" class="world-club-detail">
       ${renderClubRankTrendPanel(selectedClub.id, {
         extraAside: selectedInActiveDiv && normalizedSelectedId

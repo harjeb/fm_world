@@ -679,6 +679,7 @@ const TROPHY_FILES: Record<string, string> = {
   cross: 'assets/trophies/trophy-cross.webp',
   legend: 'assets/trophies/trophy-legend.webp',
   promotion: 'assets/trophies/trophy-promotion.webp',
+  'd1-promotion': 'assets/trophies/trophy-promotion.webp',
 }
 
 export function trophyImage(cupId: string, size = 44, alt = ''): string {
@@ -809,7 +810,7 @@ function zoneLegend({ tier, dualD1, division2Zones = 2 }: LeagueZoneOptions): st
     ? [['champion', '冠军 · 传奇杯'], ['legend', '传奇杯资格（前 4）'], ['relegate', '降入精英联赛']]
     : tier === 'division1'
       ? dualD1
-        ? [['promote', '直升冠军联赛（第 1）'], ['playoff', '两区第 2 名比较成绩（取 1 队）'], ['cup', '星联杯区（第 6 轮各区前 4）'], ['relegate', '降入先锋联赛']]
+        ? [['promote', '直升冠军联赛（第 1）'], ['playoff', '两区第 2 名主客场附加赛（胜者升级）'], ['cup', '星联杯区（第 6 轮各区前 4）'], ['relegate', '降入先锋联赛']]
         : [['promote', '直升冠军联赛（单区前 3）'], ['cup', '星联杯区（第 6 轮前 8）'], ['relegate', '降入先锋联赛']]
       : tier === 'division2'
         ? [['playoff', promotionCupZoneLabel(division2Zones)], ['cup', division2Zones > 4 ? '社区杯资格按第 6 轮全先锋总榜取前 32' : '社区杯区（第 6 轮前 8）']]

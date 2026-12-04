@@ -571,12 +571,20 @@ export type WorldClub = AITeamDef & {
 
 export type PromotionMatch = {
   id: string
-  /** qualifier=各区 2/3 名加赛，group=小组循环（瑞士轮），runnerup=小组第二再战，legacy 旧赛制用 quarter/semi/third/final。 */
-  stage: 'qualifier' | 'group' | 'runnerup' | 'quarter' | 'semi' | 'third' | 'final'
+  /** qualifier=各区 2/3 名加赛，group=小组循环（瑞士轮），runnerup=小组第二再战，d1-leg1/d1-leg2=精英双区第 2 名主客场附加赛，legacy 旧赛制用 quarter/semi/third/final。 */
+  stage: 'qualifier' | 'group' | 'runnerup' | 'quarter' | 'semi' | 'third' | 'final' | 'd1-leg1' | 'd1-leg2'
   homeId: string
   awayId: string
   score?: { home: number; away: number }
   shootout?: { home: number; away: number }
+}
+
+export type D1PromotionPlayoff = {
+  /** [首回合主队（常规赛成绩次优）, 次回合主队（常规赛成绩较优）] */
+  teams: [string, string]
+  matches: PromotionMatch[]
+  winnerId?: string
+  finished: boolean
 }
 
 export type PromotionPlayoff = {
@@ -589,6 +597,8 @@ export type PromotionPlayoff = {
   groups?: string[][]
   /** 小组第二再战那一组的球队。 */
   runnerUps?: string[]
+  /** 精英联赛双区第 2 名主客场两回合附加赛（仅双区精英联赛有）。 */
+  d1Playoff?: D1PromotionPlayoff
 }
 
 export type DivisionSeasonHonor = {
@@ -610,8 +620,89 @@ export type WorldSeasonSummary = {
 }
 
 export type RoundNewsEdition = { season: number; round: number; matches: import('./football-news.ts').Story[]; transfers: (import('./football-news.ts').Story & { at: number })[] }
+
+export type DailyBestXIEntry = {
+  slotId: string
+  position: Position
+  slotLabel: string
+  x: number
+  y: number
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  /** 当日有效比赛评分（1.0–10.0，保留 1 位小数）。 */
+  rating: number
+  appearances: number
+  minutes: number
+  goals: number
+  assists: number
+  saves?: number
+  goalsConceded?: number
+  cleanSheets?: number
+  tackles?: number
+  interceptions?: number
+}
+
+export type TierDailyBestXI = {
+  version?: number
+  tier: TierId
+  seasonIndex: number
+  dayIndex: number
+  /** 北京时间日期 YYYY-MM-DD。 */
+  dateLabel: string
+  rounds: number[]
+  formationId: ElevenFormationId
+  avgRating: number
+  /** 当日唯一 MVP 球员 ID（同分按未四舍五入均分、决定性贡献与出场时长唯一决出）。 */
+  mvpPlayerId?: string
+  /** 本期评选主选池最低出场场次与分钟数门槛。 */
+  minAppearances?: number
+  minMinutes?: number
+  updatedAt: number
+  /** 严格按阵型 11 个位置顺序排列的入选球员。 */
+  players: DailyBestXIEntry[]
+}
+
+export type DailyBestXISet = Partial<Record<TierId, TierDailyBestXI>>
+
+export type DailySlotRole = 'GK' | 'CB' | 'FB' | 'CM' | 'WING' | 'ST'
+
+/** 当日未结算轮次的轻量个人表现缓存（仅单机使用；每日 22:00 定稿后即清理）。 */
+export type DailyMatchPlayerPerf = {
+  tier: TierId
+  divisionId: string
+  round: number
+  dayIndex: number
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  playedPosition: Position
+  playedRole?: DailySlotRole
+  primaryDetailed?: DetailedPosition
+  preferredSide: 'left' | 'center' | 'right'
+  naturalPositions: PositionTable
+  detailedPositions?: DetailedPositionTable
+  rating: number
+  minutes: number
+  goals: number
+  assists: number
+  saves: number
+  goalsConceded: number
+  cleanSheet?: boolean
+  tackles?: number
+  interceptions?: number
+}
+
 export type WorldState = {
   newsEditions?: Record<string, RoundNewsEdition>
+  /** 每个联赛级别最新一次（每日 22:30）更新的每日最佳阵容。 */
+  dailyBestXI?: DailyBestXISet
+  /** 单机尚未抵达 22:00 结算节点的当日比赛表现缓存，定稿后自动清理。 */
+  dailyBestXIPerf?: Record<number, DailyMatchPlayerPerf[]>
   /** Missing means legacy deterministic generation; only new worlds/seasons enable the new generator. */
   positionGenerationVersion?: 1
   version: 1
@@ -1167,7 +1258,11 @@ export type MatchLogEntry = {
   /** 射门落点（球门线上的具体位置），回放据此把球踢向角落而不是球门正中。 */
   shotAim?: { x: number; y: number }
   /** 点球大战逐球结算（区别于比赛中的点球）。 */
-  shootoutKick?: { goal: boolean }
+  shootoutKick?: {
+    goal: boolean
+    outcome?: 'goal' | 'save' | 'post' | 'wide'
+    targetY?: number
+  }
   snapshot?: MatchSnapshot
 }
 

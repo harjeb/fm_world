@@ -694,7 +694,7 @@ export function recordPesTrace(
       g.teams[1].activeRuleName ?? '',
       g.teams[0].activePlanPhase ?? '',
       g.teams[1].activePlanPhase ?? '',
-      g.shootout ? `${g.shootout.home}:${g.shootout.away}:${g.shootout.attemptsHome}:${g.shootout.attemptsAway}` : '',
+      g.shootout ? `${g.shootout.home}:${g.shootout.away}:${g.shootout.attemptsHome}:${g.shootout.attemptsAway}:${g.shootout.current}` : '',
     ].join('|')
     if (forceCheckpoint || cpSig !== lastCheckpointSig || g.clock - lastCheckpointClock >= 12) {
       checkpoints.push(captureCheckpoint(engine, f, initialPlayerOrigin, internTactics))

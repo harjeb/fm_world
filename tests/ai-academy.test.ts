@@ -21,7 +21,8 @@ describe('AI 季初青训', () => {
   it('设施沿阶段提高基础 CA，满设施稳定为 5 星约 270 的 16 岁球员', () => {
     const { world, club, team, state } = setup()
     for (let stage = 2; stage <= 25; stage++) expect(aiAcademyBaseCa(stage, 0.5)).toBeGreaterThan(aiAcademyBaseCa(stage - 1, 0.5))
-    expect(youthStars(aiAcademyBaseCa(24, 0.999))).toBe(4.5)
+    expect(aiAcademyBaseCa(24, 0.999)).toBeLessThan(aiAcademyBaseCa(25, 0))
+    expect(youthStars(aiAcademyBaseCa(14, 0.5))).toBe(4.5)
     state.economy.academy = 25
     const rosterSize = team.players.length
     const free: Player[] = []

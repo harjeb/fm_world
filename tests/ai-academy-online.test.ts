@@ -65,7 +65,7 @@ it('S4 已开季的旧共享世界给尚未提拔的 AI 补发五星，真人领
     expect(grants).toHaveLength(1)
     const [candidate] = grants
     expect(candidate.player.age).toBe(18)
-    expect(youthStars(youthCA(candidate.player))).toBe(4)
+    expect(youthStars(youthCA(candidate.player))).toBe(5)
     expect(youthStars(candidate.ceiling)).toBe(5)
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
     const claim = (baseRevision: number) => fetch(`${base}/api/youth/action`, { method: 'POST', headers, body: JSON.stringify({ action: 'sign', playerId: candidate.player.id, baseRevision }) })

@@ -1,5 +1,5 @@
-import type { CupTableRow, GameState, SeasonState, SeasonTableRow, TierId, TrophyRecord, WorldState } from './types.ts'
-import { computeWorldTable, promotionSpotCount } from './world.ts'
+import type { CupTableRow, D1PromotionPlayoff, GameState, SeasonState, SeasonTableRow, TierId, TrophyRecord, WorldState } from './types.ts'
+import { computeWorldTable, hasDualD1, promotionSpotCount } from './world.ts'
 import { emptyCupRow, sortCupTable, updateCupTable } from './cup-table.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { GAME_DAY_MS, HOUR_MS, ROUND_INTERVAL_MS, kickoffAtForRound, seasonRoundKickoff, postseasonStartAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
@@ -7,7 +7,7 @@ import { LEGEND_CUP_TEAM_IDS, isLegendCupTeamId } from './data/legend-cup-teams.
 
 export { seasonRoundKickoff } from './calendar.ts'
 
-export type SeasonCupId = 'community' | 'league' | 'champions' | 'cross' | 'legend' | 'promotion'
+export type SeasonCupId = 'community' | 'league' | 'champions' | 'cross' | 'legend' | 'promotion' | 'd1-promotion'
 export type SeasonCupStage = 'group' | 'knockout'
 export type SeasonCupFixture = {
   id: string
@@ -90,7 +90,10 @@ export const SEASON_CUP_QUALIFICATION_ROUND = 6
 /** 传奇杯资格来自上赛季冠联前 4，赛程从第 5 轮之后启动并一直延续至赛季结束前（含赛后休整期）。 */
 export const LEGEND_CUP_START_ROUND = 5
 const LEGEND_CUP_END_BUFFER = 4 * HOUR
-export const SEASON_CUP_NAMES: Record<SeasonCupId, string> = { community: '社区杯', league: '联盟杯', champions: '冠军杯', cross: '星联杯', legend: '传奇杯', promotion: '升级杯' }
+export const SEASON_CUP_NAMES: Record<SeasonCupId, string> = { community: '社区杯', league: '联盟杯', champions: '冠军杯', cross: '星联杯', legend: '传奇杯', promotion: '升级杯', 'd1-promotion': '精英升级附加赛' }
+export function isPromotionCupId(id?: SeasonCupId): boolean {
+  return id === 'promotion' || id === 'd1-promotion'
+}
 const CORE_SEASON_CUP_IDS: readonly SeasonCupId[] = ['community', 'league', 'champions', 'cross']
 export const LEGEND_GROUP_ROUNDS = 3
 /** 传奇杯：3 轮小组赛 + 8 强/半决赛双回合 + 单场决赛。 */
@@ -130,9 +133,9 @@ export function groupedCupKnockoutSlots(cup: Pick<SeasonCup, 'id' | 'crossFormat
   return cup.id === 'cross' && cup.crossFormatVersion === 1 ? CROSS_RO16_SLOTS : LEGEND_QF_SLOTS
 }
 
-/** 该场赛季杯赛是否发放本轮参赛金：升级杯不发参赛金（奖励为升级资格），小组赛不发，两回合淘汰赛仅在首回合发一次，单场淘汰赛照发。 */
+/** 该场赛季杯赛是否发放本轮参赛金：升级杯/升级附加赛不发参赛金（奖励为升级资格），小组赛不发，两回合淘汰赛仅在首回合发一次，单场淘汰赛照发。 */
 export function paysSeasonCupAppearanceGold(fixture: Pick<SeasonCupFixture, 'stage' | 'leg'> & { cupId?: SeasonCupId }): boolean {
-  return fixture.cupId !== 'promotion' && fixture.stage !== 'group' && fixture.leg !== 2
+  return !isPromotionCupId(fixture.cupId) && fixture.stage !== 'group' && fixture.leg !== 2
 }
 
 /** 按已公布的完整轮次重新计算，不能用某个分区尚未公布的临时榜。 */
@@ -222,7 +225,7 @@ export function seasonCupEntrants(world: WorldState, round: number): Record<Seas
   const ids = (list: Standing[]) => list.map(row => row.id)
   const prevTop4 = previousChampionsTop4(world)
   const legend = prevTop4.length === 4 ? [...prevTop4, ...LEGEND_CUP_TEAM_IDS] : []
-  return { community: ids(community), league: ids(league), champions: ids(champions), cross: ids(cross), legend, promotion: [] }
+  return { community: ids(community), league: ids(league), champions: ids(champions), cross: ids(cross), legend, promotion: [], 'd1-promotion': [] }
 }
 
 const roundCount = (teams: number): number => teams >= 2 ? Math.ceil(Math.log2(teams)) : 0
@@ -896,12 +899,110 @@ export function planPromotionCup(world: WorldState, _seed: number, now: number):
   }
 }
 
-/** 把实时升级杯状态同步回 world.promotionPlayoff，供换季升降级与世界页读取。 */
+/** 双区精英联赛两区第 2 名主客场两回合附加赛资格：常规赛成绩较优者享次回合主场优势（先客后主）。 */
+export type D1PromotionQualifiers = {
+  /** 首回合主队（常规赛成绩次优） */
+  leg1HomeId: string
+  /** 首回合客队 / 次回合主队（常规赛成绩较优） */
+  leg1AwayId: string
+  /** 参赛两队：[首回合主队, 次回合主队] */
+  entrants: [string, string]
+  seeded: { divisionId: string; row: SeasonTableRow }
+  unseeded: { divisionId: string; row: SeasonTableRow }
+}
+
+export function d1PromotionQualifiers(world: WorldState, throughRound?: number): D1PromotionQualifiers | undefined {
+  const d1Divs = world.divisions
+    .filter((division) => division.tier === 'division1')
+    .sort((a, b) => (a.divisionId ?? '').localeCompare(b.divisionId ?? ''))
+  if (d1Divs.length < 2) return undefined
+  const names = new Map(world.clubs.map(club => [club.id, club.name]))
+  const seconds: { divisionId: string; row: SeasonTableRow }[] = []
+  for (const division of d1Divs) {
+    const table = throughRound === undefined && division.finished && division.table.length >= 2
+      ? division.table
+      : division.clubIds?.length
+        ? computeWorldTable(division.clubIds, throughRound === undefined ? division.fixtures : division.fixtures.filter(fixture => fixture.round <= throughRound), names)
+        : division.table
+    if (table[1]) seconds.push({ divisionId: division.divisionId ?? 'division1', row: table[1] })
+  }
+  if (seconds.length < 2) return undefined
+  seconds.sort((a, b) =>
+    b.row.points - a.row.points
+    || (b.row.gf - b.row.ga) - (a.row.gf - a.row.ga)
+    || b.row.gf - a.row.gf
+    || a.row.teamId.localeCompare(b.row.teamId, 'en'),
+  )
+  const seeded = seconds[0]
+  const unseeded = seconds[1]
+  return {
+    leg1HomeId: unseeded.row.teamId,
+    leg1AwayId: seeded.row.teamId,
+    entrants: [unseeded.row.teamId, seeded.row.teamId],
+    seeded,
+    unseeded,
+  }
+}
+
+/** 常规赛 38 轮全部公布后，为双区精英联赛两区第 2 名排期赛后主客场两回合升级附加赛。 */
+export function planD1PromotionCup(world: WorldState, _seed: number, now: number): SeasonCup | undefined {
+  if (!Number.isFinite(now)) return undefined
+  if (!hasDualD1(world)) return undefined
+  if (completedWorldRound(world) < 38) return undefined
+  if (world.seasonCups?.seasonIndex === world.seasonIndex && world.seasonCups.cups.some(cup => cup.id === 'd1-promotion')) {
+    return undefined
+  }
+  const qual = d1PromotionQualifiers(world)
+  if (!qual) return undefined
+  const dates = collectPromotionCupSlots(world, now, 2)
+  if (dates.length < 2) return undefined
+  const cup: SeasonCup = {
+    id: 'd1-promotion',
+    name: SEASON_CUP_NAMES['d1-promotion'],
+    entrants: [...qual.entrants],
+    dates,
+    rounds: [],
+    promotedIds: [],
+  }
+  cup.rounds.push(makeFixedKnockoutRound(cup, world.seasonIndex, 1, [{ homeId: qual.leg1HomeId, awayId: qual.leg1AwayId }], 1))
+  return cup
+}
+
+/** 把实时升级杯与精英升级附加赛状态同步回 world.promotionPlayoff，供换季升降级与世界页读取。 */
 export function syncPromotionPlayoffFromCup(world: WorldState): boolean {
-  const cup = world.seasonCups?.seasonIndex === world.seasonIndex
-    ? world.seasonCups.cups.find(item => item.id === 'promotion')
+  const cups = world.seasonCups?.seasonIndex === world.seasonIndex ? world.seasonCups.cups : undefined
+  const cup = cups?.find(item => item.id === 'promotion')
+  const d1Cup = cups?.find(item => item.id === 'd1-promotion')
+  if (!cup && !d1Cup) return false
+  const d1Playoff: D1PromotionPlayoff | undefined = d1Cup && d1Cup.entrants.length >= 2
+    ? {
+        teams: [d1Cup.entrants[0], d1Cup.entrants[1]],
+        matches: d1Cup.rounds.flatMap(round => round.fixtures.map(fixture => ({
+          id: fixture.id,
+          stage: (round.leg === 1 ? 'd1-leg1' : 'd1-leg2') as 'd1-leg1' | 'd1-leg2',
+          homeId: fixture.homeId,
+          awayId: fixture.awayId,
+          ...(fixture.played && fixture.score ? { score: { ...fixture.score } } : {}),
+          ...(fixture.played && fixture.shootout ? { shootout: { ...fixture.shootout } } : {}),
+        }))),
+        ...(d1Cup.championId ? { winnerId: d1Cup.championId } : {}),
+        finished: !!d1Cup.championId,
+      }
     : undefined
-  if (!cup) return false
+  if (!cup) {
+    const existing = world.promotionPlayoff?.seasonIndex === world.seasonIndex ? world.promotionPlayoff : undefined
+    world.promotionPlayoff = {
+      seasonIndex: world.seasonIndex,
+      teams: existing?.teams ?? [],
+      matches: existing?.matches ?? [],
+      promoted: existing?.promoted ?? [],
+      finished: existing?.finished ?? false,
+      ...(existing?.groups?.length ? { groups: existing.groups } : {}),
+      ...(existing?.runnerUps?.length ? { runnerUps: existing.runnerUps } : {}),
+      ...(d1Playoff ? { d1Playoff } : {}),
+    }
+    return true
+  }
   const matches = cup.rounds.flatMap(round => round.fixtures.map(fixture => ({
     id: fixture.id,
     stage: (round.round === 1 ? 'qualifier' : round.stage === 'group' ? 'group' : 'final') as 'qualifier' | 'group' | 'final',
@@ -927,11 +1028,12 @@ export function syncPromotionPlayoffFromCup(world: WorldState): boolean {
     finished: !!cup.championId,
     ...(groups?.length ? { groups } : {}),
     ...(runnerUps?.length ? { runnerUps } : {}),
+    ...(d1Playoff ? { d1Playoff } : {}),
   }
   return true
 }
 
-/** 判断当前赛季是否可以滚入下赛季：常规赛全部完赛，且已到休整结束时刻，或实时升级杯（及本季其余杯赛）已全部完赛公布。 */
+/** 判断当前赛季是否可以滚入下赛季：常规赛全部完赛，且已到休整结束时刻，或实时升级杯（含双区精英升级附加赛及本季其余杯赛）已全部完赛公布。 */
 export function isSeasonRolloverReady(world: WorldState, now: number): boolean {
   if (!world.divisions.length) return false
   if (world.divisions.some((division) => division.fixtures.some((fixture) => !fixture.played))) return false
@@ -940,6 +1042,10 @@ export function isSeasonRolloverReady(world: WorldState, now: number): boolean {
   if (!cups) return false
   const promotion = cups.find((cup) => cup.id === 'promotion')
   if (!promotion || !promotion.championId) return false
+  if (hasDualD1(world)) {
+    const d1Promotion = cups.find((cup) => cup.id === 'd1-promotion')
+    if (!d1Promotion || !d1Promotion.championId) return false
+  }
   return cups.every((cup) => !!cup.championId && cup.rounds.every((round) => round.fixtures.every((fixture) => fixture.played)))
 }
 
@@ -974,7 +1080,7 @@ export function rescheduleActiveSeasonCups(world: WorldState, now: number): bool
     }
     return done
   }
-  const tierCups = cups.cups.filter(cup => cup.id !== 'cross' && cup.id !== 'legend' && cup.id !== 'promotion')
+  const tierCups = cups.cups.filter(cup => cup.id !== 'cross' && cup.id !== 'legend' && !isPromotionCupId(cup.id))
   const crossCup = cups.cups.find(cup => cup.id === 'cross')
   const legendCup = cups.cups.find(cup => cup.id === 'legend')
   const tierNeed = Math.max(0, ...tierCups.map(cup => cup.dates.length - doneOf(cup)))
@@ -1002,7 +1108,7 @@ export function rescheduleActiveSeasonCups(world: WorldState, now: number): bool
     crossDays = slots.crossDays
   }
   for (const cup of cups.cups) {
-    if (cup.id === 'promotion') continue
+    if (isPromotionCupId(cup.id)) continue
     const done = doneOf(cup)
     const pool = cup.id === 'cross' ? crossDays : cup.id === 'legend' ? legendDays : tierDays
     for (let index = done; index < cup.dates.length; index++) {
@@ -1024,6 +1130,26 @@ export function advanceSeasonCup(cup: SeasonCup, seasonIndex: number, seed: numb
   if (cup.championId) return
   const current = cup.rounds.at(-1)
   if (!current) return
+  if (cup.id === 'd1-promotion') {
+    if (current.leg === 1) {
+      if (current.fixtures.some(fixture => !fixture.played || !fixture.score)) return
+      if (!cup.dates[current.round]) throw new Error('精英升级附加赛缺少次回合时间')
+      const leg2 = current.fixtures.map(fixture => ({
+        homeId: fixture.awayId,
+        awayId: fixture.homeId,
+        aggregateOffset: { home: fixture.score!.away, away: fixture.score!.home },
+      }))
+      cup.rounds.push(makeFixedKnockoutRound(cup, seasonIndex, current.round + 1, leg2, 2))
+      return
+    }
+    if (current.fixtures.some(fixture => !fixture.played || !fixture.winnerId)) return
+    const winnerId = current.fixtures[0]?.winnerId
+    if (winnerId) {
+      cup.promotedIds = [winnerId]
+      cup.championId = winnerId
+    }
+    return
+  }
   if (cup.id === 'promotion') {
     if (!cup.groups?.length) {
       if (current.fixtures.some(fixture => !fixture.played || !fixture.winnerId)) return
@@ -1037,7 +1163,8 @@ export function advanceSeasonCup(cup: SeasonCup, seasonIndex: number, seed: numb
       if (current.fixtures.some(fixture => !fixture.played || !fixture.score)) return
       refreshSeasonCupGroups(cup, seed)
       const groupRoundsDone = cup.rounds.filter(round => round.stage === 'group').length
-      const totalGroupRounds = Math.max(1, cup.dates.length - 2)
+      const hasQualifier = cup.rounds[0]?.stage !== 'group'
+      const totalGroupRounds = Math.max(1, cup.dates.length - (hasQualifier ? 2 : 1))
       if (!cup.dates[current.round]) throw new Error('升级杯缺少下一轮时间')
       if (groupRoundsDone < totalGroupRounds) {
         cup.rounds.push(makePromotionGroupRound(cup, seasonIndex, current.round + 1, groupRoundsDone))
@@ -1266,7 +1393,7 @@ export function seasonCupChampions(
   cupId: SeasonCupId,
   ownId?: string,
 ): SeasonCupChampionEntry[] {
-  if (cupId === 'promotion') return []
+  if (isPromotionCupId(cupId)) return []
   const world = game?.world
   const bySeason = new Map<number, string>()
   const cupSeasons: SeasonCups[] = [

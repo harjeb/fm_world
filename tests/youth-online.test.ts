@@ -202,7 +202,7 @@ it('联机账号下期青训招募按「下期重点」一次性发放宕机补�
   expect(comp.plan.position).toBe('RWF')
   expect(comp.player.age).toBe(17)
   expect(youthCA(comp.player)).toBeCloseTo(230, 5)
-  expect(youthStars(youthCA(comp.player))).toBe(4)
+  expect(youthStars(youthCA(comp.player))).toBe(5)
   expect(comp.ceiling).toBe(268)
   expect(youthStars(comp.ceiling)).toBe(5)
   expect(state.game.youth!.compensations?.[YOUTH_DOWNTIME_COMPENSATION_ID]).toBe(true)

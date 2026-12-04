@@ -110,8 +110,8 @@ export class MatchRatings {
       if ((key === 'agility' || key === 'defPos') && player.skills.includes('sh_aux_tired_grit') && this.traitConditionMet(player, 'tired', ctx)) {
         value += 5 * skillTierMultiplier(player, 'sh_aux_tired_grit')
       }
-      value += reserveAuxAttrBonus(player, key, this.teamOf(player.side), this.opponentTeamOf(player.side))
     }
+    value += reserveAuxAttrBonus(player, key, this.teamOf(player.side), this.opponentTeamOf(player.side))
     const trait = player.traitId ? TRAITS[player.traitId as BaseTraitId] : undefined
     if (trait) {
       switch (trait.effect) {

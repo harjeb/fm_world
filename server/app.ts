@@ -37,7 +37,7 @@ import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickEx
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
+import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, PairChemistry, Player, ScheduledMatchShout, WorldClub, WorldState } from '../src/game/types.ts'
@@ -45,7 +45,7 @@ import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
-import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
+import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
@@ -57,6 +57,9 @@ import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
+import { publishDailyBestXI } from './daily-best-xi.ts'
+import { beijingDayIndex } from '../src/game/calendar.ts'
+import { beijingDaySettleAtMs } from '../src/game/daily-best-xi.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { leagueMatchClock } from '../src/game/realtime.ts'
 import {
@@ -132,6 +135,7 @@ import {
   CHAT_COOLDOWN_MS,
   CHAT_HISTORY_LIMIT,
   DEFAULT_ACHIEVEMENT_SHARE_TEXT,
+  DEFAULT_BEST_XI_SHARE_TEXT,
   DEFAULT_BOOK_SHARE_TEXT,
   DEFAULT_BOOKS_SHARE_TEXT,
   DEFAULT_CARD_SHARE_TEXT,
@@ -146,6 +150,7 @@ import {
   DEFAULT_TACTICS_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
   buildChatSharedAchievement,
+  buildChatSharedBestXI,
   buildChatSharedBook,
   buildChatSharedBooks,
   buildChatSharedCard,
@@ -380,6 +385,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
     boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 2,
     offerFloodCleanupVersion: loadedWorld ? loadedWorld.offerFloodCleanupVersion : 1,
+    youthAttrBalanceVersion: loadedWorld ? loadedWorld.youthAttrBalanceVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
     aiClubs: loadedWorld?.aiClubs,
     aiRound: loadedWorld?.aiRound,
@@ -677,6 +683,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sharedWorld.randomBaseCaVersion = 1
     if (rescaledLegacyRandoms) sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
+  // 一次性修复存量旧版偏科青训球员的属性分布（保留原基础 CA 与已获得的一线队培养差额）。
+  let repairedLegacyYouthWorld = false
+  if (sharedWorld.youthAttrBalanceVersion !== 1) {
+    let marketYouthRepaired = false
+    for (const player of sharedWorld.freeStars) {
+      if (repairLegacyYouthPlayer(player)) {
+        repairedLegacyYouthWorld = true
+        marketYouthRepaired = true
+      }
+    }
+    for (const player of sharedWorld.reserveStars ?? []) {
+      if (repairLegacyYouthPlayer(player)) repairedLegacyYouthWorld = true
+    }
+    for (const team of Object.values(sharedWorld.teams ?? {})) {
+      for (const player of team.players) {
+        if (repairLegacyYouthPlayer(player)) repairedLegacyYouthWorld = true
+      }
+    }
+    for (const clubState of Object.values(sharedWorld.aiClubs ?? {})) {
+      for (const player of clubState.signings ?? []) {
+        if (repairLegacyYouthPlayer(player)) repairedLegacyYouthWorld = true
+      }
+    }
+    sharedWorld.youthAttrBalanceVersion = 1
+    if (marketYouthRepaired) sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
+  }
   // 早期扩区（v0.4.18 前）的 d2z* 球队战术统一写死为默认均衡：按确定性洗牌补齐多样化基底战术，
   // 同步更新无主 AI 球队的基底战术（真人执教球队阵容不动）。
   migrateLegacyExpandedTactics(sharedWorld.world, sharedWorld.seed, {
@@ -814,7 +846,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return chemistryForPlayersFromIndex(chemistryIndex, ids, at, gameDayMs)
   }
-  let worldDirty = rescaledLegacyRandoms || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth
+  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -1280,6 +1312,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!cachedWorldReadOnly || cachedWorldReadOnly.version !== sharedWorldVersion) {
       const cache: WorldForClubReadOnlyCache = {
         divisions: sharedWorld.world.divisions.map((division) => Object.freeze(structuredClone(division))),
+        ...(sharedWorld.world.dailyBestXI ? { dailyBestXI: Object.freeze(structuredClone(sharedWorld.world.dailyBestXI)) } : {}),
         ...(sharedWorld.world.seasonCups ? { seasonCups: Object.freeze(structuredClone(sharedWorld.world.seasonCups)) } : {}),
         ...(sharedWorld.world.seasonCupHistory?.length
           ? { seasonCupHistory: Object.freeze(structuredClone(sharedWorld.world.seasonCupHistory)) as WorldState['seasonCupHistory'] }
@@ -1382,7 +1415,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (rewardBackfill && paysSeasonCupAppearanceGold(fixture)) for (const locked of [input.home, input.away]) {
         const ai = !locked.coachId ? sharedWorld.aiClubs?.[locked.team.id] : undefined
         if (!ai) continue
-        const champion = cup.id !== 'promotion' && cup.championId === locked.team.id && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === locked.team.id
+        const champion = !isPromotionCupId(cup.id) && cup.championId === locked.team.id && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === locked.team.id
         awardAISeasonCup(ai, cup.id, fixture.matchId, input.season, champion)
         changed = true
       }
@@ -1436,10 +1469,27 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     newsCheckedVersion = sharedWorldVersion
     return published
   }
+  let bestXICheckedVersion = -1
+  let bestXICheckedAfter22Day = -1
+  function updateDailyBestXI(): boolean {
+    const t = now()
+    const effective = t + (sharedWorld.world.clockShift ?? 0)
+    const day = beijingDayIndex(effective)
+    const past22Settle = effective >= beijingDaySettleAtMs(day)
+    if (bestXICheckedVersion === sharedWorldVersion && (!past22Settle || bestXICheckedAfter22Day >= day)) return false
+    const published = publishDailyBestXI(sharedWorld.world, matchQueue, t)
+    if (published) persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
+    bestXICheckedVersion = sharedWorldVersion
+    if (past22Settle) bestXICheckedAfter22Day = day
+    return published
+  }
+  updateDailyBestXI()
   function advanceSharedWorld(): boolean {
     const changed = matchScheduler.refresh(now())
     advanceSharedAIClubs()
-    return updateRoundNews() || changed
+    const newsPublished = updateRoundNews()
+    const bestXIPublished = updateDailyBestXI()
+    return changed || newsPublished || bestXIPublished
   }
 
   /**
@@ -1687,7 +1737,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         recordYouthMatch(game, record)
         if (!game.challengeHistory.some(item => item.id === fixture.matchId)) { game.challengeHistory.unshift(record); changed = true }
         if (paysSeasonCupAppearanceGold(fixture) && awardSeasonCupMatch(game, cup.id, fixture.matchId)) { changed = true; rewardChanged = true }
-        if (cup.id !== 'promotion' && cup.championId === clubId && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === clubId) {
+        if (!isPromotionCupId(cup.id) && cup.championId === clubId && round.round === cup.rounds.at(-1)?.round && round.fixtures.length === 1 && fixture.winnerId === clubId) {
           ensurePve(game)
           let trophy = game.pve!.trophies.find(item => item.cupId === `season-${cup.id}` && item.seasonIndex === input.season)
           if (!trophy) {
@@ -2424,6 +2474,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ownClubId: account ? ownedClubId(account) ?? null : null,
       clubs: sharedWorld.world.clubs.map(club => publicWorldClub(club, includeRosters)),
       divisions: sharedWorld.world.divisions.map((division) => ({ id: division.divisionId, tier: division.tier, conference: division.conference, round: division.round, table: division.table, fixtures: division.fixtures.map(({ reportedBy: _reporter, ...fixture }) => fixture) })),
+      ...(sharedWorld.world.dailyBestXI ? { dailyBestXI: structuredClone(sharedWorld.world.dailyBestXI) } : {}),
       ...(sharedWorld.world.seasonCups ? { seasonCups: structuredClone(sharedWorld.world.seasonCups) } : {}),
     }
   }
@@ -2729,6 +2780,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!built) return { ok: false, error: '青训营里找不到这位小妖，可能已正式提拔或解约', status: 400 }
       share = built
       fallbackText = DEFAULT_YOUTH_SHARE_TEXT
+    } else if (parsedShare?.kind === 'best-xi') {
+      const built = buildChatSharedBestXI(sharedWorld.world, parsedShare.tier, { ownClubId: clubId, ownClubName: clubName })
+      if (!built) return { ok: false, error: '该级别暂未公布每日最佳阵容，每天北京时间 22:30 公布', status: 400 }
+      share = built
+      fallbackText = DEFAULT_BEST_XI_SHARE_TEXT
     }
 
     const valid = validateChatText(rawText, fallbackText)
@@ -3469,7 +3525,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const boardPreviewed = account.game.season.finished
         ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, boardRatingsByClubId())
         : false
-      const youthChanged = settleYouth(account.game, now())
+      const youthAttrsRepaired = repairLegacyYouthAttributes(account.game)
+      const youthChanged = settleYouth(account.game, now()) || youthAttrsRepaired
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
@@ -3523,7 +3580,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         account.revision++
         if (youthChanged) markYouthChanged(account)
         // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
-        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0) account.lastUserRevision = account.revision
+        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
         // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
         // 否则这些服务端变化会把玩家的下一次保存判成冲突。
         account.updatedAt = now()
@@ -4284,8 +4341,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (url.pathname === '/api/public-config' && req.method === 'GET') {
-      /* 只暴露注册模式与 sitekey，邀请码与 secret 永不下发。 */
-      json(res, 200, { registration: registrationMode, turnstileSiteKey, accounts: aliveAccountIds().length, slots: slotInfo(), ...buildTokenField() })
+      /* 只暴露注册模式、sitekey 与公开当前赛季号，邀请码与 secret 永不下发。 */
+      json(res, 200, {
+        registration: registrationMode,
+        turnstileSiteKey,
+        accounts: aliveAccountIds().length,
+        slots: slotInfo(),
+        seasonIndex: sharedWorld.world.seasonIndex,
+        ...buildTokenField(),
+      })
       return
     }
 
@@ -6041,7 +6105,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (closed) return
     const published = matchScheduler.refresh(now())
     // 空闲或仅在提前计算时，不必每秒复制所有账号的整份存档。
-    if (updateRoundNews() || changed || published) {
+    const newsPublished = updateRoundNews()
+    const bestXIPublished = updateDailyBestXI()
+    if (newsPublished || bestXIPublished || changed || published) {
       withDeferredWorldPersist(() => {
         for (const account of db.accounts) advanceAccount(account, true)
       })

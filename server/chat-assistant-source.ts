@@ -19,8 +19,8 @@ const TOPICS: readonly SourceTopic[] = [
   { match: /阵容|阵型|首发|球员|位置|熟练度|门将|前锋|后卫|角色|职责|ca|战力|[345]-?[2345]-?[1234]/iu, files: [
     'src/game/squad.ts', 'src/game/detailed-positions.ts', 'src/game/scout-rating.ts', 'src/game/data/formations.ts', 'src/game/data/roles.ts', 'src/game/ca.ts', 'src/game/club-rating.ts', 'src/game/cards.ts',
   ] },
-  { match: /培养|训练|球员卡|角色卡|分解|精力|技能书|技能槽|继承|技能学习/iu, files: [
-    'src/game/batch-training.ts', 'src/game/cards.ts', 'src/game/energy.ts', 'src/game/skill-categories.ts',
+  { match: /培养|训练|球员卡|角色卡|分解|精力|技能书|技能槽|继承|技能学习|特性|属性|能力|加点|重点|球风|烙印|路线/iu, files: [
+    'src/game/batch-training.ts', 'src/game/cards.ts', 'src/game/energy.ts', 'src/game/skill-categories.ts', 'src/game/data/attributes.ts', 'src/game/data/key-attrs.ts',
   ] },
   { match: /体能|体力|疲劳|恢复|精力|伤病|轮换|赛程/iu, files: [
     'src/game/condition.ts', 'src/game/energy.ts', 'src/game/match/setup.ts', 'src/game/match/time.ts',

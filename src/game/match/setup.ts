@@ -16,7 +16,7 @@ import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { matchPerformanceOf } from '../economy.ts'
-import { performanceRating } from './performance.ts'
+import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
 import { coachBondIdsFor } from '../legend-coach-bond.ts'
 
@@ -158,18 +158,35 @@ export function teamInputFromAI(
  * 两支电脑球队的比赛（联赛、升级附加赛）：体能低于 80 的先休息（rotate 默认开）。
  * seasonIndex（可选）是当前赛季号：给了才解析并应用教练磨合名单，不给则不生效。
  */
-export function simulateAIvsAIState(home: AITeam, away: AITeam, seed: number, durationSeconds = LOGIC_MATCH_SECONDS, injuries?: GameState['injuries'], now = Date.now(), suspended?: Set<string>, rotate = true, chemistry?: Chemistry, gameDayMs = GAME_DAY_MS, homeStadiumStage?: number, seasonIndex?: number) {
+export function simulateAIvsAIState(
+  home: AITeam,
+  away: AITeam,
+  seed: number,
+  durationSeconds = LOGIC_MATCH_SECONDS,
+  injuries?: GameState['injuries'],
+  now = Date.now(),
+  suspended?: Set<string>,
+  rotate = true,
+  chemistry?: Chemistry,
+  gameDayMs = GAME_DAY_MS,
+  homeStadiumStage?: number,
+  seasonIndex?: number,
+  knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
+) {
   const bondOptions = (team: AITeam) => {
     const ids = coachBondIdsFor(team.id, team, team.players, seasonIndex ?? 0)
     return ids.length ? { coachBondIds: ids } : {}
   }
   const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, ...bondOptions(home) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
+  const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     home: homeInput,
     away: withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs),
-    knockout: false,
+    knockout,
+    ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
+    ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
     durationSeconds,
     offside: false,
     // 世界后台的批量比赛不需要球场回放，避免给每支 AI 队逐帧复制坐标。
@@ -199,18 +216,26 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
   } else {
     result = state.score[playerSide] > state.score[opponentSide] ? 'win' : state.score[playerSide] < state.score[opponentSide] ? 'loss' : 'draw'
   }
-  const playerStats = state.teams.flatMap((team) =>
-    [...team.players, ...team.bench]
+  const playerStats = state.teams.flatMap((team) => {
+    const oppSide = team.side === 'home' ? 'away' : 'home'
+    const teamGoalsConceded = state.score[oppSide]
+    const teamGoalsScored = state.score[team.side]
+    return [...team.players, ...team.bench]
       .filter((player) => player.stats.minutes > 0 || player.stats.touches > 0)
       .map((player) => {
         const stats = { ...player.stats }
         if (stats.number !== undefined && !Number.isFinite(stats.number)) stats.number = 0
         if (!stats.position) stats.position = player.detailedPosition ?? player.position
-        const rating = performanceRating(stats)
+        const role = performanceRoleFor({
+          slotId: player.slotId !== 'bench' ? player.slotId : undefined,
+          position: player.position,
+          detailedPosition: player.detailedPosition,
+        })
+        const rating = performanceRating(stats, { role, teamGoalsConceded, teamGoalsScored })
         if (rating !== undefined) stats.rating = rating
         return stats
-      }),
-  )
+      })
+  })
   const failureStats = (Object.entries(state.failures) as [keyof typeof state.failures, { count: number; examples: string[] }][]).map(
     ([reason, aggregate]) => ({ reason, count: aggregate.count, examples: [...aggregate.examples] }),
   )

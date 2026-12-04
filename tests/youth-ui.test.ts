@@ -162,14 +162,15 @@ it('阵容锁定时说明名单按钮不可用的原因，培养方向仍可保�
 })
 
 it('商店显示 100 / 200 碎片指导，且过滤已兑换该指导或到期的球员', async () => {
-  const { setGame } = await import('../src/ui/state.ts')
+  const { setGame, ui } = await import('../src/ui/state.ts')
   const { renderShop } = await import('../src/ui/screens/shop.ts')
   const { renderYouth } = await import('../src/ui/screens/youth.ts')
   const now = Date.now()
   const game = createWorldGame(8091)
   ensureYouth(game, now)
   game.shop!.points = 300
-  const [guided, expired, available] = game.youth!.members
+  ui.shopYouthPlayerIds = {}
+  const [guided, expired, available, another] = game.youth!.members
   guided.guidance = { advancedAt: now }
   expired.endsAt = now
   setGame(game)
@@ -180,12 +181,24 @@ it('商店显示 100 / 200 碎片指导，且过滤已兑换该指导或到期�
   expect(advanced).toContain('<b>100</b> 碎片')
   expect(advanced).toContain('成长速度 ×3')
   expect(advanced).not.toContain(guided.player.id)
+  expect(advanced).toContain('data-keep-value')
   expect(elite).toContain('青训特级指导')
   expect(elite).toContain('<b>200</b> 碎片')
   expect(elite).toContain(guided.player.id)
   expect(advanced).toContain(available.player.id)
   expect(elite).not.toContain(expired.player.id)
   expect(renderYouth()).toContain('高级指导 · ×3')
+
+  // 切换选中的青训球员后，重复渲染仍保留当前选择；若球员不再符合条件则自动回退到首位可用球员
+  ui.shopYouthPlayerIds.advanced = another.player.id
+  const switchedAdv = renderShop().split('data-shop-guidance="advanced"')[1].split('</article>')[0]
+  expect(switchedAdv).toContain(`value="${another.player.id}" data-key="${another.player.id}" selected`)
+  expect(switchedAdv).not.toContain(`value="${available.player.id}" data-key="${available.player.id}" selected`)
+
+  ui.shopYouthPlayerIds.advanced = guided.player.id
+  const fallbackAdv = renderShop().split('data-shop-guidance="advanced"')[1].split('</article>')[0]
+  expect(fallbackAdv).toContain(`value="${available.player.id}" data-key="${available.player.id}" selected`)
+  ui.shopYouthPlayerIds = {}
 })
 
 it('MCP exposes youth actions with typed position/focus and forwards them to the authoritative endpoint', async () => {
