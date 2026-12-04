@@ -81,7 +81,7 @@ import {
 } from '../../game/pes/tactics.ts'
 import { MATCH_PLANS, MATCH_PLAN_GROUPS, isMatchPlanId, type MatchPlanId } from '../../game/pes/match-plan.ts'
 import { worldDivisionLabel } from '../../game/world.ts'
-import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, distinctKit, fitHeat, formBars, heatLegend, icon, injuryLabel, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
+import { FIT_STOPS, RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, distinctKit, fitHeat, formBars, heatLegend, icon, injuryLabel, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel, shortName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
@@ -195,10 +195,18 @@ function boardKitSymbols(color: string): string {
   return `${jerseySymbol(BOARD_KIT_ID, color, kit)}${jerseySymbol(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {})}`
 }
 
-function boardJersey(keeper: boolean, color: string, label: string): string {
+function fitTier(value: number): number {
+  let tier = 1
+  for (const stop of FIT_STOPS) if (value >= stop) tier++
+  return tier
+}
+
+/** 战术板球衣：胸前是球衣号码，底部胶囊是有效评分（按熟练度色阶着色）。 */
+function boardJersey(keeper: boolean, color: string, player: Player, fit: number): string {
+  const badge = { text: fit.toFixed(0), tier: fitTier(fit) }
   return keeper
-    ? jerseyToken(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {}, label)
-    : jerseyToken(BOARD_KIT_ID, color, publicClubCosmetics(game.cosmetics), label)
+    ? jerseyToken(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {}, player.number, badge)
+    : jerseyToken(BOARD_KIT_ID, color, publicClubCosmetics(game.cosmetics), player.number, badge)
 }
 
 function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, selectedId: string | null, color: string): string {
@@ -222,7 +230,7 @@ function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, s
   const hint = `${effLabel}（${effPos}）：拖动球衣可按球场区域切换位置（松手保存）${canSwitch ? `；当前在边界过渡带，可手动切换 ${candidates.join(' / ')}` : ''}${prefSummary ? `；行动偏好：${prefSummary}` : ''}；点击球衣选人、查看热区或微调行动偏好`
   return `<div class="slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'} ${warn ? 'warn' : ''} ${custom ? 'custom-pos' : ''}${canSwitch ? ' has-boundary' : ''}${prefCount > 0 ? ' has-prefs' : ''}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%" data-drop="${slotTarget(slot.id)}" data-key="${slot.id}">
     <span class="slot-pos-tag ${pitchPositionClass(effPos)}" data-slot-pos-tag="${slot.id}" title="${esc(effLabel)}（${effPos}）${prefSummary ? ` · ${prefSummary}` : ''}">${effPos}${draft.slotPositions?.[slot.id] ? '⇄' : ''}${prefCount > 0 ? '<i class="slot-pref-pip" aria-hidden="true"></i>' : ''}</span>
-    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" aria-label="${esc(hint)}" title="${esc(hint)}">${player ? boardJersey(slot.position === 'GK', color, effectiveFit(player, role, slot.position, slot, draft).toFixed(0)) : icon('plus', 13)}</div>
+    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" aria-label="${esc(hint)}" title="${esc(hint)}">${player ? boardJersey(slot.position === 'GK', color, player, effectiveFit(player, role, slot.position, slot, draft)) : icon('plus', 13)}</div>
     ${player ? pick(esc(ROLES[role]?.label ?? ''), `<select data-lineup-role="${slot.id}" aria-label="${esc(effLabel)}职责">${roleOptions(effPos, role)}</select>`, 'slot-role') : ''}
     ${pick(esc(player ? shortName(player.name) : effLabel), `<select data-slot-player="${slot.id}" aria-label="${esc(effLabel)}球员">${slotPlayerOptions(slot, role, draft, formation, player?.id)}</select>`, 'slot-player')}
   </div>`
@@ -242,7 +250,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
   const id = benchSlotId(index)
   const selected = selectedId === id
   return `<div class="bench-slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'}" data-drop="${benchTarget(index)}" data-key="${id}">
-    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? boardJersey(primaryPosition(player) === 'GK', color, preferredPositionFit(player).toFixed(0)) : icon('plus', 13)}</div>
+    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? boardJersey(primaryPosition(player) === 'GK', color, player, preferredPositionFit(player)) : icon('plus', 13)}</div>
     ${pick(player ? esc(shortName(player.name)) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
     <small>${player ? `${playerPositionLabel(player)}${statusNote(player)}` : `替补 ${index + 1}`}</small>
   </div>`
@@ -1415,7 +1423,7 @@ export function renderLineup(): string {
               ${slotPreferencePanel(draft, formation, selectedId, onlineLock)}
               ${customSpots ? `<div class="pos-bar"><button class="btn small ghost" data-pos-reset>还原默认位置（${customSpots}）</button></div>` : ''}
               <p class="hint flat">拖动球衣可按实况 13 个球场分区自由调位（松手保存）；处于区域边界过渡带时，选中球员即可在上方一键手动切换相邻位置。</p>
-              <p class="hint flat">球衣上的数字是有效评分；橙色描边表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
+              <p class="hint flat">球衣胸前是球衣号码，下方胶囊是有效评分；橙色描边表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
             </div>
             <aside class="tac-bench">
               <h3>替补 <small>${draft.bench.length} / ${BENCH_SLOTS}</small></h3>

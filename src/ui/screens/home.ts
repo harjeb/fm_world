@@ -11,11 +11,12 @@ import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, canSwitchCurrentBoardAmbit
 import { achievementSummary } from '../../game/achievements.ts'
 import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
-import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, emptyState, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
+import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, distinctKit, emptyState, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
 import { isHighOffer } from '../../game/transfers.ts'
 import { countdownText, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { worldLeagueZones } from '../league-zones.ts'
+import { kitDuel, miniJersey } from '../kit-showcase.ts'
 import type { IconName } from '../icons.ts'
 import type { MatchRecord } from '../../game/types.ts'
 
@@ -42,6 +43,16 @@ function nextMatchSide(teamId: string, align: 'left' | 'right', isMe: boolean): 
       ${formPills(teamForm(teamId, game.season.fixtures))}
     </div>
   </div>`
+}
+
+/** 下一轮预告的双方球衣：与比赛日 2D 球场一致——自己保留主色，对手撞色时换备用色。 */
+function nextMatchKits(homeId: string, awayId: string, center: string): string {
+  const home = clubLook(homeId)
+  const away = clubLook(awayId)
+  const homeIsMe = homeId === PLAYER_TEAM_ID
+  const homeColor = homeIsMe ? home.color : distinctKit(home.color, away.color)
+  const awayColor = homeIsMe ? distinctKit(away.color, home.color) : away.color
+  return kitDuel({ color: homeColor, kit: home, name: home.name }, { color: awayColor, kit: away, name: away.name }, `nm-${homeId}-${awayId}`, center)
 }
 
 function recentLeagueResult(): string {
@@ -153,7 +164,7 @@ function nextMatchPanel(): string {
   return panel('下一轮预告', `<div class="nm-stack" data-next-round="${fixture.round}"><div class="nm-body">
       ${nextMatchSide(fixture.homeId, 'left', homeIsMe)}
       <div class="nm-center">
-        <div class="nm-vs">VS</div>
+        ${nextMatchKits(fixture.homeId, fixture.awayId, '<div class="nm-vs">VS</div>')}
         <div class="nm-meta">${homeIsMe ? '主场' : '客场'} · ${cupFirst ? tag(esc(cup!.cup.name), 'gold') : tag('联赛', 'info')} ${esc(cupRoundText)}</div>
         <div class="nm-meta">${icon('clock', 13)} ${esc(kickoffTimeLabel(kickoffAt))} · ${kickoffAt > now ? `距开赛 ${esc(countdown)}` : esc(countdown)}</div>
         ${startButton}
@@ -424,7 +435,7 @@ export function renderHome(): string {
   const look = clubLook(PLAYER_TEAM_ID)
   return `
     ${pageHead({
-      lead: crest(look, 52),
+      lead: `<span class="kit-show-lead">${crest(look, 52)}${miniJersey({ color: look.color, kit: look, name: look.name }, 'home-lead')}</span>`,
       kicker: `第 ${game.season.index} 赛季 · ${esc(divisionText())}`,
       title: styledClubName(PLAYER_TEAM_ID, game.clubName, true),
       banner: assetUrl('assets/banners/banner-home-matchday.webp'),

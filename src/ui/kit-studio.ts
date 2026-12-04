@@ -1,5 +1,5 @@
 import { KIT_DECALS, KIT_DECAL_PLACEMENTS, KIT_PATTERNS, KIT_TEMPLATES, publicClubCosmetics, type KitDecalPlacement, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
-import { autoKitAccent, KIT_COLOR_SWATCHES, type KitDecalDef, type KitPatternDef } from '../game/kit-catalog.ts'
+import { autoKitAccent, KIT_COLOR_SWATCHES, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS, type KitDecalDef, type KitPatternDef } from '../game/kit-catalog.ts'
 import { ACHIEVEMENTS } from '../game/achievements.ts'
 import { decalSvg, jerseyPreview, jerseySymbol, jerseyToken, resolveKit, type ClubKit } from './club-kit.ts'
 import { distinctKit, icon } from './components.ts'
@@ -53,9 +53,9 @@ export function kitStage(color: string): string {
     </div>
     <div class="kit-stage-board" aria-label="战术板效果">
       ${jerseySymbol('kit-studio-token', color, kit)}${jerseySymbol('kit-studio-gk', keeper, {})}
-      <span>${jerseyToken('kit-studio-token', color, kit, 86)}<small>战术板</small></span>
-      <span>${jerseyToken('kit-studio-token', color, kit, 79)}<small>球员</small></span>
-      <span>${jerseyToken('kit-studio-gk', keeper, {}, 81)}<small>门将</small></span>
+      <span>${jerseyToken('kit-studio-token', color, kit, back.number, { text: '86', tier: 6 })}<small>战术板</small></span>
+      <span>${jerseyToken('kit-studio-token', color, kit, 7, { text: '62', tier: 4 })}<small>球员</small></span>
+      <span>${jerseyToken('kit-studio-gk', keeper, {}, 1, { text: '81', tier: 6 })}<small>门将</small></span>
     </div>`
 }
 
@@ -94,14 +94,14 @@ function choiceGrid(slot: keyof KitPreview, choices: Choice[], cls: string): str
 }
 
 function patternTab(color: string): string {
-  const owned = new Set(game.cosmetics?.unlockedKitPatterns ?? [])
+  const owned = new Set<string>([...STARTER_KIT_PATTERNS, ...(game.cosmetics?.unlockedKitPatterns ?? [])])
   const kit = studioKit()
   const patternColor = kit.kitPatternColor
   const choices: Choice[] = [
     { id: '', name: '无花纹', owned: true, source: '', thumb: cached(`p||${color}`, () => jerseyPreview(color, {}, 'kp-none', '无花纹', { compact: true })) },
     ...(Object.entries(KIT_PATTERNS) as [string, KitPatternDef][]).map(([id, def]) => ({
       id, name: def.name, owned: owned.has(id),
-      source: def.reserved ? '后续开放' : achievementSource(id) ?? '成就奖励',
+      source: def.starter ? '新手赠送' : def.reserved ? '后续开放' : achievementSource(id) ?? '成就奖励',
       thumb: cached(`p|${id}|${color}|${patternColor ?? ''}`, () => jerseyPreview(color, { equippedKitPattern: id, kitPatternColor: patternColor }, `kp-${id}`, def.name, { compact: true })),
     })),
   ]
@@ -111,7 +111,7 @@ function patternTab(color: string): string {
 }
 
 function decalTab(color: string): string {
-  const owned = new Set(game.cosmetics?.unlockedKitDecals ?? [])
+  const owned = new Set<string>([...STARTER_KIT_DECALS, ...(game.cosmetics?.unlockedKitDecals ?? [])])
   const kit = studioKit()
   const tone = resolveKit(color, kit).tone
   const ink = kit.kitDecalColor ?? autoKitAccent(tone)
@@ -119,7 +119,7 @@ function decalTab(color: string): string {
   const choices: Choice[] = [
     { id: '', name: '无贴花', owned: true, source: '', thumb: tile('') },
     ...(Object.entries(KIT_DECALS) as [string, KitDecalDef][]).map(([id, def]) => ({
-      id, name: def.name, owned: owned.has(id), source: def.reserved ? '后续开放' : '活动奖励',
+      id, name: def.name, owned: owned.has(id), source: def.starter ? '新手赠送' : def.reserved ? '后续开放' : '活动奖励',
       thumb: cached(`d|${id}|${tone}|${ink}`, () => tile(decalSvg(def, ink, 50, 50, 78))),
     })),
   ]

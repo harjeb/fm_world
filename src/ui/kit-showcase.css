@@ -1,0 +1,71 @@
+/* 球衣展示位（球员详情、首页抬头、赛前对阵、记分牌、聊天名片、最佳阵容） */
+
+.kit-show { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.kit-show .club-jersey { display: block; width: 100%; height: 100%; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, .38)); }
+
+/* 首页俱乐部抬头：队徽 + 主场球衣并排 */
+.kit-show-lead { display: inline-flex; align-items: center; gap: 6px; }
+.kit-show-mini { width: 44px; height: 44px; }
+.kit-show-lead .kit-show-mini { width: 48px; height: 48px; }
+
+/* 下一轮预告（赛前 VS 对阵卡）双方正面球衣 */
+.kit-show-duel { display: inline-flex; align-items: center; gap: 10px; }
+.kit-show-side { display: inline-flex; width: 44px; height: 44px; flex-shrink: 0; }
+.kit-show-side .club-jersey { filter: drop-shadow(0 3px 6px rgba(0, 0, 0, .4)); }
+
+/* 比赛日记分牌：队徽右下角贴迷你球衣 */
+.kit-show-crest { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+.kit-show-badge {
+  position: absolute; right: -7px; bottom: -5px; width: 24px; height: 24px;
+  pointer-events: none;
+}
+.kit-show-badge .club-jersey { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .65)); }
+.score-team.away .kit-show-badge { right: auto; left: -7px; }
+
+/* 球员详情弹窗：背面球衣（姓名 + 号码）与 CA 并列 */
+.kit-show-profile-side { display: inline-flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.kit-show-profile {
+  margin: 0; display: grid; justify-items: center; gap: 2px;
+  width: 68px; flex-shrink: 0;
+}
+.kit-show-profile .club-jersey { width: 64px; height: 64px; filter: drop-shadow(0 4px 8px rgba(0, 0, 0, .38)); }
+.kit-show-profile figcaption {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; line-height: 1.2; color: var(--text-3);
+}
+.kit-show-offer-id { align-items: center; justify-content: space-between; width: 100%; padding-right: 28px; }
+.kit-show-offer-id > div { flex: 1; min-width: 0; }
+
+/* 聊天公开球队名片 */
+.kit-show-chat { width: 32px; height: 32px; margin-left: auto; }
+.chat-embed-card-top .kit-show-chat + .chat-embed-cta { margin-left: 4px; }
+
+/* 每日最佳阵容站位图：迷你球衣 + 下沿评分胶囊 */
+.bxi-kit-head { position: relative; display: grid; justify-items: center; }
+.bxi-kit-head .club-jersey {
+  width: 34px; height: 34px; margin-bottom: -8px;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .55));
+}
+.bxi-pitch.is-compact .bxi-kit-head .club-jersey { width: 26px; height: 26px; margin-bottom: -7px; }
+.bxi-kit-head .bxi-badge { height: 20px; min-width: 32px; font-size: 10.5px; border-width: 1.5px; }
+
+[data-theme="light"] .kit-show .club-jersey { filter: drop-shadow(0 2px 4px rgba(15, 23, 42, .24)); }
+[data-theme="light"] .bxi-kit-head .club-jersey { filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .5)); }
+
+@media (max-width: 720px) {
+  .kit-show-lead .kit-show-mini { width: 40px; height: 40px; }
+  .kit-show-duel { gap: 8px; }
+  .kit-show-side { width: 36px; height: 36px; }
+  .kit-show-profile-side { gap: 10px; }
+  .kit-show-profile { width: 58px; }
+  .kit-show-profile .club-jersey { width: 54px; height: 54px; }
+  .kit-show-chat { width: 28px; height: 28px; }
+  .bxi-kit-head .club-jersey { width: 28px; height: 28px; margin-bottom: -7px; }
+}
+
+@media (max-width: 480px) {
+  .kit-show-profile { width: 52px; }
+  .kit-show-profile .club-jersey { width: 48px; height: 48px; }
+  .kit-show-badge { width: 20px; height: 20px; right: -5px; bottom: -4px; }
+  .score-team.away .kit-show-badge { right: auto; left: -5px; }
+}

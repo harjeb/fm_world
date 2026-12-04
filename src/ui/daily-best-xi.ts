@@ -12,6 +12,8 @@ import { worldTierLabel } from '../game/world.ts'
 import { onlineState, publicWorld, type WorldPublicSnapshot } from '../online.ts'
 import { boardMarkings, boardSpot, clubLook, crest, emptyState, humanMark, icon, inkOn, panel, posBadge, styledClubName, tag } from './components.ts'
 import { esc, shortName } from './format.ts'
+import type { ClubKit } from './club-kit.ts'
+import { kitOf, showcaseJersey } from './kit-showcase.ts'
 import { game, ui } from './state.ts'
 
 export type ResolvedBestXIClub = {
@@ -19,6 +21,8 @@ export type ResolvedBestXIClub = {
   clubName: string
   clubColor: string
   isOwn: boolean
+  /** 俱乐部当前球衣外观（本地或公开快照里有才带上；没有时只用俱乐部主色）。 */
+  kit?: ClubKit
 }
 
 export function resolveBestXIEntryClub(
@@ -43,6 +47,7 @@ export function resolveBestXIEntryClub(
     clubName: isOwn ? game.clubName : snapshotClub?.name ?? worldClub?.name ?? (look.name !== displayClubId ? look.name : entry.clubName),
     clubColor: isOwn ? look.color : snapshotClub?.color ?? worldClub?.color ?? entry.clubColor ?? look.color,
     isOwn,
+    kit: kitOf(look),
   }
 }
 
@@ -55,12 +60,13 @@ export function renderBestXIPitchView(
   const nodes = best.players
     .map((entry) => {
       const spot = boardSpot(entry.x, entry.y)
-      const { displayClubId, clubName, clubColor, isOwn } = resolveClub(entry)
+      const { displayClubId, clubName, clubColor, isOwn, kit } = resolveClub(entry)
       const isMvp = entry.playerId === mvpId
       const statTip = `${entry.playerName}（${clubName}）· ${entry.slotLabel} · 评分 ${entry.rating.toFixed(1)} · ${formatBestXIEntryStats(entry)}`
       const badgeInk = inkOn(clubColor)
+      const jersey = showcaseJersey(clubColor, kit, `bxi-${options.compact ? 'c-' : ''}${entry.playerId}`, `${clubName} 球衣`, { compact: true })
       return `<button type="button" class="bxi-node${isOwn ? ' me' : ''}${isMvp ? ' mvp' : ''}" style="left:${spot.left.toFixed(2)}%;top:${spot.top.toFixed(2)}%;--bxi-club:${esc(clubColor)};--bxi-ink:${esc(badgeInk)}" data-club-open="${esc(displayClubId)}" data-focus-player="${esc(entry.playerId)}" title="${esc(statTip)}" aria-label="${esc(statTip)}">
-        <span class="bxi-badge num-text">${isMvp ? `<i class="bxi-mvp-star" aria-hidden="true">${icon('star', 9)}</i>` : ''}${entry.rating.toFixed(1)}</span>
+        <span class="bxi-kit-head">${jersey}<span class="bxi-badge num-text">${isMvp ? `<i class="bxi-mvp-star" aria-hidden="true">${icon('star', 9)}</i>` : ''}${entry.rating.toFixed(1)}</span></span>
         <span class="bxi-label">
           <b class="bxi-pname">${esc(shortName(entry.playerName))}</b>
           <small class="bxi-cname"><i class="bxi-cdot" style="background:${esc(clubColor)}"></i><span>${esc(clubName)}</span></small>
@@ -84,7 +90,7 @@ export function renderBestXIListView(
   const mvpId = resolveDailyBestXIMvpId(best)
   const rows = best.players
     .map((entry) => {
-      const { displayClubId, clubName, clubColor, isOwn } = resolveClub(entry)
+      const { displayClubId, clubName, clubColor, isOwn, kit } = resolveClub(entry)
       const isMvp = entry.playerId === mvpId
       const statsText = formatBestXIEntryStats(entry)
       return `<div class="bxi-row${isOwn ? ' me' : ''}${isMvp ? ' mvp' : ''}">
@@ -96,7 +102,7 @@ export function renderBestXIListView(
             <span class="muted small bxi-row-stats num-text">${esc(statsText)}</span>
           </div>
           <div class="bxi-row-club">
-            ${crest({ name: clubName, color: clubColor }, 14)}
+            ${crest({ name: clubName, color: clubColor, ...kit }, 14)}
             <span>${styledClubName(displayClubId, clubName, isOwn)}${humanMark(displayClubId)}</span>
           </div>
         </div>

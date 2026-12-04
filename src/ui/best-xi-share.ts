@@ -11,7 +11,8 @@ import { boardSpot, inkOn } from './components.ts'
 import type { ResolvedBestXIClub } from './daily-best-xi.ts'
 import { esc, shortName } from './format.ts'
 import { icon } from './icons.ts'
-import { ui } from './state.ts'
+import { game, ui } from './state.ts'
+import { paintJersey } from './club-kit.ts'
 
 export type BestXIShareSource = Pick<
   TierDailyBestXI,
@@ -72,6 +73,32 @@ function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
     chars.pop()
   }
   return chars.length > 0 ? `${chars.join('')}…` : ''
+}
+
+const POSTER_JERSEY_SIZE = 50
+
+/** 数据里没有球衣号码，尽量从本地已知名单（自己 / AI 球队）里找；找不到就不画号码。 */
+function shirtNumberOf(entry: DailyBestXIEntry): number | undefined {
+  const teams = game?.aiTeams ?? []
+  const local = game?.roster?.find((player) => player.id === entry.playerId)
+    ?? teams.find((team) => team.id === entry.clubId)?.players.find((player) => player.id === entry.playerId)
+    ?? teams.flatMap((team) => team.players).find((player) => player.id === entry.playerId)
+  const number = local?.number
+  return typeof number === 'number' && Number.isFinite(number) && number > 0 ? number : undefined
+}
+
+/** 海报上的小球衣；旧浏览器缺少 Path2D 等能力时返回 false，由调用方退回原来的色块。 */
+function tryPaintJersey(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, club: ResolvedBestXIClub, number?: number): boolean {
+  if (typeof Path2D === 'undefined') return false
+  ctx.save()
+  try {
+    paintJersey(ctx, x, y, size, club.clubColor, club.kit ?? {}, number ? { number } : {})
+    return true
+  } catch {
+    return false
+  } finally {
+    ctx.restore()
+  }
 }
 
 /** 使用 2D Canvas 绘制清晰的每日最佳阵容海报图片（PNG DataURL）。 */
@@ -215,13 +242,17 @@ export function renderDailyBestXIPosterDataUrl(
     const cx = pitchX + (spot.left / 100) * pitchW
     const cy = pitchY + (spot.top / 100) * pitchH
 
-    // 评分胶囊
+    // 俱乐部球衣（正面 + 球衣号码）；绘制失败时退回原来的俱乐部色评分胶囊
+    const jerseySize = POSTER_JERSEY_SIZE
+    const drewJersey = tryPaintJersey(ctx, cx - jerseySize / 2, cy - jerseySize - 2, jerseySize, club, shirtNumberOf(entry))
+
+    // 评分胶囊：有球衣时贴在球衣右下侧，否则居中压在站位点上方
     const pillW = isMvp ? 62 : 52
-    const pillH = 28
-    const px = cx - pillW / 2
-    const py = cy - pillH - 2
-    roundRectPath(ctx, px, py, pillW, pillH, 14)
-    ctx.fillStyle = club.clubColor
+    const pillH = drewJersey ? 24 : 28
+    const px = drewJersey ? cx + jerseySize * 0.2 : cx - pillW / 2
+    const py = drewJersey ? cy - pillH - 3 : cy - pillH - 2
+    roundRectPath(ctx, px, py, pillW, pillH, pillH / 2)
+    ctx.fillStyle = drewJersey ? 'rgba(8, 14, 11, 0.92)' : club.clubColor
     ctx.fill()
     ctx.lineWidth = isMvp ? 2.5 : 2
     ctx.strokeStyle = isMvp ? '#f6c957' : club.isOwn ? '#a3e635' : 'rgba(255,255,255,0.9)'
@@ -229,9 +260,9 @@ export function renderDailyBestXIPosterDataUrl(
 
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillStyle = inkOn(club.clubColor)
-    ctx.font = `800 14px ${FONT}`
-    ctx.fillText(isMvp ? `★ ${entry.rating.toFixed(1)}` : entry.rating.toFixed(1), cx, py + pillH / 2)
+    ctx.fillStyle = drewJersey ? (isMvp ? '#f6c957' : '#f8fafc') : inkOn(club.clubColor)
+    ctx.font = `800 ${drewJersey ? 13 : 14}px ${FONT}`
+    ctx.fillText(isMvp ? `★ ${entry.rating.toFixed(1)}` : entry.rating.toFixed(1), px + pillW / 2, py + pillH / 2)
 
     // 姓名 + 队名底牌
     const labelW = 122
@@ -301,10 +332,12 @@ export function renderDailyBestXIPosterDataUrl(
     const titleStr = `${entry.playerName}${isMvp ? ' [MVP]' : ''}`
     ctx.fillText(fitCanvasText(ctx, titleStr, colW - 146), rx + 76, ry + 21)
 
-    ctx.fillStyle = club.clubColor
-    ctx.beginPath()
-    ctx.arc(rx + 81, ry + 45, 5, 0, Math.PI * 2)
-    ctx.fill()
+    if (!tryPaintJersey(ctx, rx + 72, ry + 36, 18, club)) {
+      ctx.fillStyle = club.clubColor
+      ctx.beginPath()
+      ctx.arc(rx + 81, ry + 45, 5, 0, Math.PI * 2)
+      ctx.fill()
+    }
 
     ctx.fillStyle = '#94a3b8'
     ctx.font = `500 12.5px ${FONT}`

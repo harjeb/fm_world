@@ -84,7 +84,7 @@ describe('成就兑换配置', () => {
     expect(Object.fromEntries(Object.entries(CLUB_TITLES).map(([id, title]) => [id, title.name]))).toEqual({
       ...titleRewards, legend_ss_clear: '鎏金征服者', legend_sss_clear: '霓虹神话',
     })
-    expect(Object.fromEntries(Object.entries(KIT_PATTERNS).filter(([, pattern]) => !pattern.reserved).map(([id, pattern]) => [id, pattern.name]))).toEqual(patternRewards)
+    expect(Object.fromEntries(Object.entries(KIT_PATTERNS).filter(([, pattern]) => !pattern.reserved && !pattern.starter).map(([id, pattern]) => [id, pattern.name]))).toEqual(patternRewards)
   })
 
   it('grants new inventory and totals via claim-all and keeps all payouts idempotent', () => {

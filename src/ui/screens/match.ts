@@ -28,6 +28,7 @@ import { clockText, esc, positionLabel, teamStatusTacticBadge, teamTacticSummary
 import { legendCoachForClub } from '../../game/legend-coaches.ts'
 import { legendCoachCommandBadge } from '../legend-coach.ts'
 import { tipAttrs } from '../tooltip.ts'
+import { crestWithKit } from '../kit-showcase.ts'
 import { matchPlanLabel, matchPlanPhaseName } from '../../game/pes/match-plan.ts'
 import { game, ui } from '../state.ts'
 import { renderCommentary, renderEvent } from './review.ts'
@@ -233,13 +234,13 @@ export function renderMatch(): string {
   return `
     <div class="match-shell" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
       <div class="scoreboard">
-        <div class="score-team home">${crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42)}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
+        <div class="score-team home">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
         <div class="score-main">
           <b>${state.score.home} : ${state.score.away}</b>
           ${state.shootout ? `<small aria-live="polite">点球 ${state.shootout.home} : ${state.shootout.away}${state.shootout.suddenDeath && !state.shootout.finished ? ' · 突然死亡' : ''}</small>${state.extraTimePlayed ? `<small>${kickDots('home') || '—'} ｜ ${kickDots('away') || '—'}</small>` : ''}` : ''}
           <span class="score-clock">${phaseLabel} · <span ${isPesEngine(engine) ? 'data-pes-clock' : active.context.isLeague || active.preplayed ? 'data-league-clock' : ''}>${clockText(matchClock)}</span> / ${clockText(state.extraTimePlayed ? 120 * 60 : MATCH_DISPLAY_SECONDS)}</span>
         </div>
-        <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42)}</div>
+        <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
       </div>
       <div class="match-controls">
         ${active.context.environment ? `<span class="tag" title="球场环境：风只影响高球与传中，场地改变地滚球与起步，天气改变接球与门将抱球">${esc(matchEnvironmentSummary(active.context.environment))}</span>` : ''}

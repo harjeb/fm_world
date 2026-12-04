@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  KIT_DECALS, KIT_PATTERNS, PUBLIC_CLUB_COSMETIC_FIELDS, ensureClubCosmetics, equipClubCosmetics, publicClubCosmetics, unlockKitDecal, unlockKitPattern,
+  KIT_DECALS, KIT_PATTERNS, KIT_TEMPLATES, PUBLIC_CLUB_COSMETIC_FIELDS, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS,
+  ensureClubCosmetics, equipClubCosmetics, publicClubCosmetics, unlockKitDecal, unlockKitPattern,
   type ClubCosmeticsState,
 } from '../src/game/club-cosmetics.ts'
 import { KIT_DECAL_PLACEMENTS, autoKitAccent, autoKitTrim } from '../src/game/kit-catalog.ts'
 import { jerseyPreview, jerseySymbol, jerseyToken, kitSvgLayers, resolveKit } from '../src/ui/club-kit.ts'
+import { KIT_TEMPLATE_ART } from '../src/ui/kit-templates.ts'
 
 const owner = (cosmetics?: Partial<ClubCosmeticsState>) => ({ cosmetics: cosmetics as ClubCosmeticsState | undefined })
 
@@ -12,12 +14,16 @@ describe('kit catalog', () => {
   it('keeps the six released achievement patterns byte-identical', () => {
     expect(KIT_PATTERNS.feat_season_champion).toMatchObject({ name: '金星竖条纹', color: '#fbd469', path: 'M21 0h6v100h-6z M47 0h6v100h-6z M73 0h6v100h-6z' })
     expect(KIT_PATTERNS.feat_peak_80.path).toBe('M0 22l50 30 50-30v12L50 64 0 34z M0 40l50 30 50-30v4L50 74 0 44z')
-    const released = Object.entries(KIT_PATTERNS).filter(([, def]) => !def.reserved).map(([id]) => id)
-    expect(released.sort()).toEqual(['feat_league_unbeaten_15', 'feat_legend_splus_win', 'feat_peak_80', 'feat_rainbow_books_5', 'feat_season_100_goals', 'feat_season_champion'])
+    const achievement = Object.entries(KIT_PATTERNS).filter(([, def]) => !def.reserved && !def.starter).map(([id]) => id)
+    expect(achievement.sort()).toEqual(['feat_league_unbeaten_15', 'feat_legend_splus_win', 'feat_peak_80', 'feat_rainbow_books_5', 'feat_season_100_goals', 'feat_season_champion'])
   })
 
-  it('ships a large reserved library of patterns and decals with valid geometry', () => {
+  it('ships starter patterns/decals plus a large reserved library with valid geometry', () => {
     const reservedPatterns = Object.values(KIT_PATTERNS).filter((def) => def.reserved)
+    const starterPatterns = Object.entries(KIT_PATTERNS).filter(([, def]) => def.starter).map(([id]) => id)
+    const starterDecals = Object.entries(KIT_DECALS).filter(([, def]) => def.starter).map(([id]) => id)
+    expect(starterPatterns.sort()).toEqual([...STARTER_KIT_PATTERNS].sort())
+    expect(starterDecals.sort()).toEqual([...STARTER_KIT_DECALS].sort())
     expect(reservedPatterns.length).toBeGreaterThanOrEqual(30)
     expect(Object.keys(KIT_DECALS).length).toBeGreaterThanOrEqual(30)
     for (const def of Object.values(KIT_PATTERNS)) {
@@ -25,7 +31,7 @@ describe('kit catalog', () => {
       expect(def.path).not.toMatch(/NaN|undefined|Infinity/)
     }
     for (const def of Object.values(KIT_DECALS)) {
-      expect(def.reserved).toBe(true)
+      expect(Boolean(def.reserved) !== Boolean(def.starter)).toBe(true)
       expect(def.parts.length).toBeGreaterThan(0)
       for (const part of def.parts) {
         expect(part).toMatch(/^M/)
@@ -34,6 +40,23 @@ describe('kit catalog', () => {
     }
     expect(new Set(Object.values(KIT_PATTERNS).map((def) => def.name)).size).toBe(Object.keys(KIT_PATTERNS).length)
     expect(new Set(Object.values(KIT_DECALS).map((def) => def.name)).size).toBe(Object.keys(KIT_DECALS).length)
+  })
+
+  it('provides tailored template art for every shop kit template', () => {
+    for (const id of Object.keys(KIT_TEMPLATES)) {
+      expect(KIT_TEMPLATE_ART[id as keyof typeof KIT_TEMPLATES]).toBeDefined()
+      const front = jerseyPreview('#c81e2b', { equippedKitTemplate: id }, `f-${id}`, id)
+      const back = jerseyPreview('#c81e2b', { equippedKitTemplate: id }, `b-${id}`, id, { view: 'back', number: 10, name: 'Test' })
+      expect(front).toContain('club-jersey')
+      expect(back).toContain('>10<')
+      expect(front).not.toMatch(/NaN|undefined|Infinity/)
+      expect(back).not.toMatch(/NaN|undefined|Infinity/)
+    }
+    // 复古翻领门襟纽扣只画在正面，不出现在背面。
+    const retroFront = jerseyPreview('#c81e2b', { equippedKitTemplate: 'kit_retro_collar' }, 'rf', 'front')
+    const retroBack = jerseyPreview('#c81e2b', { equippedKitTemplate: 'kit_retro_collar' }, 'rb', 'back', { view: 'back', number: 7 })
+    expect(retroFront).toContain('<circle cx="50" cy="18"')
+    expect(retroBack).not.toContain('<circle cx="50" cy="18"')
   })
 
   it('picks readable automatic accent and trim colours', () => {
@@ -45,20 +68,24 @@ describe('kit catalog', () => {
 })
 
 describe('kit cosmetics equip & public projection', () => {
-  it('migrates old cosmetics without a decal inventory', () => {
+  it('migrates old cosmetics and grants starter patterns and decals automatically', () => {
     const legacy = owner({ unlockedTitles: [], unlockedKitPatterns: ['feat_peak_80'], unlockedKitTemplates: [], unlockedNameStyles: [] })
-    expect(ensureClubCosmetics(legacy).unlockedKitDecals).toEqual([])
+    const migrated = ensureClubCosmetics(legacy)
+    expect(migrated.unlockedKitDecals).toEqual([...STARTER_KIT_DECALS])
+    expect(migrated.unlockedKitPatterns).toEqual(['feat_peak_80', ...STARTER_KIT_PATTERNS])
     expect(publicClubCosmetics(legacy.cosmetics)).toEqual({})
   })
 
-  it('requires decals to be unlocked before equipping them', () => {
-    const game = owner()
-    expect(equipClubCosmetics(game, { equippedKitDecal: 'kd_dragon' })).toEqual({ ok: false, error: '该俱乐部外观尚未解锁' })
-    expect(unlockKitDecal(game, 'kd_dragon')).toBe(true)
-    expect(unlockKitDecal(game, 'kd_dragon')).toBe(false)
-    expect(unlockKitDecal(game, 'kd_unknown')).toBe(false)
-    expect(equipClubCosmetics(game, { equippedKitDecal: 'kd_dragon' }).ok).toBe(true)
-    expect(publicClubCosmetics(game.cosmetics).equippedKitDecal).toBe('kd_dragon')
+  it('allows equipping starter patterns/decals without prior ensure, while gating locked ones', () => {
+    const fresh = owner()
+    expect(equipClubCosmetics(fresh, { equippedKitPattern: STARTER_KIT_PATTERNS[0], equippedKitDecal: STARTER_KIT_DECALS[0] })).toEqual({ ok: true })
+    expect(publicClubCosmetics(fresh.cosmetics)).toMatchObject({ equippedKitPattern: STARTER_KIT_PATTERNS[0], equippedKitDecal: STARTER_KIT_DECALS[0] })
+    expect(equipClubCosmetics(fresh, { equippedKitDecal: 'kd_dragon' })).toEqual({ ok: false, error: '该俱乐部外观尚未解锁' })
+    expect(unlockKitDecal(fresh, 'kd_dragon')).toBe(true)
+    expect(unlockKitDecal(fresh, 'kd_dragon')).toBe(false)
+    expect(unlockKitDecal(fresh, 'kd_unknown')).toBe(false)
+    expect(equipClubCosmetics(fresh, { equippedKitDecal: 'kd_dragon' }).ok).toBe(true)
+    expect(publicClubCosmetics(fresh.cosmetics).equippedKitDecal).toBe('kd_dragon')
   })
 
   it('reserved patterns become equippable once a future reward unlocks them', () => {
@@ -116,12 +143,14 @@ describe('kit rendering', () => {
     expect(svg).not.toContain('fill-rule="evenodd"')
   })
 
-  it('escapes ids/labels and reuses one symbol for board tokens', () => {
+  it('escapes ids/labels, reuses one symbol, and shows shirt number + score chip on board tokens', () => {
     const symbol = jerseySymbol('kit-a', '#c8102e', { equippedKitPattern: 'kp_checker' })
     expect(symbol.match(/<symbol /g)).toHaveLength(1)
-    const token = jerseyToken('kit-a', '#c8102e', {}, '<9>')
+    const token = jerseyToken('kit-a', '#c8102e', {}, '<9>', { text: '84', tier: 6 })
     expect(token).toContain('href="#kit-a"')
     expect(token).toContain('&lt;9&gt;')
+    expect(token).toContain('kit-badge h6')
+    expect(token).toContain('>84<')
     expect(token).not.toContain('kp_checker')
   })
 

@@ -3,6 +3,7 @@
  *
  * - 所有图形都画在 100×100 的球衣坐标系里（花纹会被球衣轮廓裁切，贴花在自己的 100×100 盒子里居中绘制，
  *   再按贴花位置缩放平移到球衣上），SVG 与 Canvas 共用同一份路径数据。
+ * - `starter: true` 表示新手赠送，所有俱乐部默认拥有（STARTER_KIT_PATTERNS / STARTER_KIT_DECALS）。
  * - `reserved: true` 表示已设计完成、但当前版本还没有投放获取途径的外观：可以预览，不能装备。
  *   以后接入成就 / 商店 / 活动时，只需在对应奖励里调用 unlockKitPattern / unlockKitDecal 并去掉 reserved 标记。
  */
@@ -105,6 +106,8 @@ export type KitPatternDef = {
   opacity?: number
   /** 已设计但尚未投放获取途径。 */
   reserved?: true
+  /** 新手赠送：所有俱乐部默认拥有。 */
+  starter?: true
 }
 
 const repeat = (count: number, fn: (i: number) => string): string => Array.from({ length: count }, (_, i) => fn(i)).join('')
@@ -303,7 +306,13 @@ const RESERVED_PATTERNS = {
   kp_shards: { name: '几何碎片', path: shards(77), opacity: 0.5 },
 } satisfies Record<string, KitPatternDef>
 
-for (const def of Object.values(RESERVED_PATTERNS) as KitPatternDef[]) def.reserved = true
+/** 新手赠送的花纹：所有俱乐部默认拥有。 */
+export const STARTER_KIT_PATTERNS = ['kp_classic_stripes', 'kp_hoops', 'kp_sash'] as const satisfies readonly (keyof typeof RESERVED_PATTERNS)[]
+
+for (const [id, def] of Object.entries(RESERVED_PATTERNS) as [string, KitPatternDef][]) {
+  if ((STARTER_KIT_PATTERNS as readonly string[]).includes(id)) def.starter = true
+  else def.reserved = true
+}
 
 export type KitPatternId = keyof typeof ACHIEVEMENT_PATTERNS | keyof typeof RESERVED_PATTERNS
 export const KIT_PATTERN_CATALOG: Readonly<Record<KitPatternId, KitPatternDef>> = { ...ACHIEVEMENT_PATTERNS, ...RESERVED_PATTERNS }
@@ -317,6 +326,7 @@ export type KitDecalDef = {
   /** 每段单独以 evenodd 填充：段内的内轮廓形成镂空，段与段之间叠加。 */
   parts: readonly string[]
   reserved?: true
+  starter?: true
 }
 
 const fan = (n: number, fn: (deg: number, i: number) => string, step = 360 / n, start = 0): string[] =>
@@ -468,7 +478,13 @@ const RESERVED_DECALS = {
   ] },
 } satisfies Record<string, KitDecalDef>
 
-for (const def of Object.values(RESERVED_DECALS) as KitDecalDef[]) def.reserved = true
+/** 新手赠送的贴花：所有俱乐部默认拥有。 */
+export const STARTER_KIT_DECALS = ['kd_star', 'kd_shield', 'kd_lightning'] as const satisfies readonly (keyof typeof RESERVED_DECALS)[]
+
+for (const [id, def] of Object.entries(RESERVED_DECALS) as [string, KitDecalDef][]) {
+  if ((STARTER_KIT_DECALS as readonly string[]).includes(id)) def.starter = true
+  else def.reserved = true
+}
 
 export const KIT_DECALS: Readonly<Record<keyof typeof RESERVED_DECALS, KitDecalDef>> = RESERVED_DECALS
 export type KitDecalId = keyof typeof KIT_DECALS

@@ -65,6 +65,7 @@ import {
   trophyImage,
 } from '../components.ts'
 import { renderBestXIListView, renderBestXIPitchView, resolveBestXIEntryClub } from '../daily-best-xi.ts'
+import { miniJersey } from '../kit-showcase.ts'
 import { esc, formatAchievementValue, positionLabel, shortName } from '../format.ts'
 import { icon, type IconName } from '../icons.ts'
 import { starRating } from '../stars.ts'
@@ -150,14 +151,16 @@ function currentChatCosmetics(id: string, snapshot: Parameters<typeof publicClub
   return publicCosmeticsFor(id) ?? publicClubCosmetics(publicClub ?? snapshot)
 }
 
-function renderPublicEntityCard(card: ChatPublicEntityCard): string {
+export function renderPublicEntityCard(card: ChatPublicEntityCard): string {
   if (card.kind === 'club') {
     const cosmetics = currentChatCosmetics(card.clubId, card)
+    const jersey = miniJersey({ color: sanitizeChatColor(card.color), kit: cosmetics, name: card.name }, `chat-club-${card.clubId}`, 'kit-show-chat')
     return `<button type="button" class="chat-embed chat-embed-card chat-entity-club" data-club-open="${esc(card.clubId)}" aria-label="查看球队 ${esc(card.name)} 名单">
       <div class="chat-embed-card-top">
         ${crest({ name: card.name, color: sanitizeChatColor(card.color), ...cosmetics }, 38)}
         <div class="chat-embed-card-main"><div class="chat-embed-card-name"><b>${styledClubName(card.clubId, card.name, false, cosmetics)}</b>${clubTitleBadge(cosmetics)}</div>
           <div class="chat-embed-card-sub"><span>${esc(card.tier === 'legend' ? '传奇杯特邀' : worldTierLabel(card.tier))}</span><span>· 公开球队</span></div></div>
+        ${jersey}
         <span class="chat-embed-cta">查看球队 ${icon('right', 11)}</span>
       </div>
     </button>`

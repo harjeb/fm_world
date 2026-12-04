@@ -1,6 +1,6 @@
-import { KIT_DECALS, KIT_DECAL_PLACEMENTS, KIT_PATTERN_CATALOG, isKitColor, type KitDecalId, type KitDecalPlacement, type KitPatternId } from './kit-catalog.ts'
+import { KIT_DECALS, KIT_DECAL_PLACEMENTS, KIT_PATTERN_CATALOG, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS, isKitColor, type KitDecalId, type KitDecalPlacement, type KitPatternId } from './kit-catalog.ts'
 
-export { KIT_DECALS, KIT_DECAL_PLACEMENTS }
+export { KIT_DECALS, KIT_DECAL_PLACEMENTS, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS }
 export type ClubTitleDef = { name: string; source: string; grade?: 'SS' | 'SSS' }
 
 export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
@@ -22,12 +22,12 @@ export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
 export const KIT_PATTERNS = KIT_PATTERN_CATALOG
 
 export const KIT_TEMPLATES = {
-  kit_retro_collar: { name: '复古翻领经典款', price: 400, description: '撞色翻领与袖口双细环', trim: '#f9e9cd', cut: 'M0 27l13 21 4-3L4 25z M0 34l10 17 2-2L2 32z M100 27L87 48l-4-3 13-20z M100 34L90 51l-2-2 10-17z M33 0l17 15-10 6L28 7z M67 0L50 15l10 6L72 7z' },
-  kit_split_home: { name: '剑条双拼主场款', price: 500, description: '左右半拼高对比剪裁', trim: '#f4f7fc', cut: 'M50 0h50v100H50z' },
-  kit_royal_gold: { name: '皇家金边礼服款', price: 700, description: '深底金线滚边与金框背号', trim: '#edc468', cut: 'M18 15h3v85h-3z M79 15h3v85h-3z M32 26h36v2H32z M32 26h2v54h-2z M66 26h2v54h-2z M32 78h36v2H32z' },
-  kit_night_aurora: { name: '暗夜极光战袍款', price: 900, description: '暗黑底、冷光肩线与侧翼渐变', trim: '#72ffdc', cut: 'M0 12L36 0l-7 9L0 20z M100 12L64 0l7 9 29 11z M13 46l15 54H14z M87 46l-15 54h14z' },
-  kit_centennial: { name: '百年庆典纪念款', price: 1200, description: '复古暗纹底版与暗金领口饰条', trim: '#cdab66', cut: 'M29 0h5l16 14L66 0h5L50 19z M19 37l62 44v4L19 41z M19 50l62 44v4L19 54z M19 63l51 37h-6L19 67z' },
-  kit_master: { name: '殿堂大师典藏款', price: 1500, description: '多段拼接与金属质感滚边', trim: '#dbe6f8', cut: 'M0 15L31 0l-5 14L9 31z M100 15L69 0l5 14 17 17z M22 38l3 2v60h-3z M78 38l-3 2v60h3z M28 89h44v3H28z M28 95h44v2H28z' },
+  kit_retro_collar: { name: '复古翻领经典款', price: 400, description: '撞色翻领、双扣门襟与袖口下摆双细环', trim: '#f7e6c4', cut: 'M34 0l16 14-8 6L28 6z M66 0L50 14l8 6L72 6z M0 88h100v2.4H0z M0 93h100v3H0z' },
+  kit_split_home: { name: '剑条双拼主场款', price: 500, description: '左右半拼撞色衣身与交叉配色双袖', trim: '#f4f7fc', cut: 'M50 0h50v100H50z' },
+  kit_royal_gold: { name: '皇家金边礼服款', price: 700, description: '深邃菱格提花底、烫金双 V 领与侧翼金线', trim: '#edc468', cut: 'M24 18h3v82h-3z M73 18h3v82h-3z M34 0l16 18L66 0h4L50 23 30 0z M0 92h100v4H0z' },
+  kit_night_aurora: { name: '暗夜极光战袍款', price: 900, description: '暗夜底色、流动极光彩带与霓虹肩线', trim: '#72ffdc', cut: 'M0 78C26 66 56 44 100 22v12C62 56 32 78 0 92z M0 12L36 0l-5 6L0 18z M100 12L64 0l5 6 31 12z' },
+  kit_centennial: { name: '百年庆典纪念款', price: 1200, description: '复古系带领、肩部育克拼接与古金双环', trim: '#d6b66f', cut: 'M0 16Q50 24 100 16v3Q50 27 0 19z M38 0l12 16L62 0h4L50 21 34 0z M0 90h100v2.5H0z M0 94.5h100v2.5H0z' },
+  kit_master: { name: '殿堂大师典藏款', price: 1500, description: '深色插肩袖拼接、几何切面暗纹与铂金立领', trim: '#dbe6f8', cut: 'M0 12L38 0l-12 34H0z M100 12L62 0l12 34h26z M22 40h3v60h-3z M75 40h3v60h-3z M0 91h100v4H0z' },
 } as const
 
 export const CLUB_NAME_STYLES = {
@@ -75,7 +75,15 @@ export function ensureClubCosmetics(owner: CosmeticsOwner): ClubCosmeticsState {
   state.unlockedKitTemplates ??= []
   state.unlockedNameStyles ??= []
   state.unlockedKitDecals ??= []
+  // 新手赠送的花纹 / 贴花：老存档首次读取时自动补发。
+  for (const id of STARTER_KIT_PATTERNS) if (!state.unlockedKitPatterns.includes(id)) state.unlockedKitPatterns.push(id)
+  for (const id of STARTER_KIT_DECALS) if (!state.unlockedKitDecals.includes(id)) state.unlockedKitDecals.push(id)
   return state
+}
+
+const STARTER_ITEMS: Partial<Record<string, readonly string[]>> = {
+  unlockedKitPatterns: STARTER_KIT_PATTERNS,
+  unlockedKitDecals: STARTER_KIT_DECALS,
 }
 
 function unlock<T extends string>(list: T[], id: T): boolean {
@@ -117,7 +125,8 @@ export function equipClubCosmetics(owner: CosmeticsOwner, raw: unknown): { ok: t
     if (!Object.hasOwn(input, equipped)) continue
     const value = input[equipped]
     const inventory: readonly string[] | undefined = owner.cosmetics?.[unlocked]
-    if (value != null && (typeof value !== 'string' || !Object.hasOwn(catalog, value) || !inventory?.includes(value))) {
+    const owned = (id: string): boolean => !!inventory?.includes(id) || !!STARTER_ITEMS[unlocked]?.includes(id)
+    if (value != null && (typeof value !== 'string' || !Object.hasOwn(catalog, value) || !owned(value))) {
       return { ok: false, error: '该俱乐部外观尚未解锁' }
     }
     Object.assign(changes, { [equipped]: value })

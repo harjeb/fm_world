@@ -1,5 +1,5 @@
 import type { Player } from '../../game/types.ts'
-import { youthBadge } from '../components.ts'
+import { clubLook, youthBadge } from '../components.ts'
 import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
 import { isYouthTrainee, youthCA } from '../../game/youth.ts'
 import { youthRatingSummary } from '../stars.ts'
@@ -35,6 +35,8 @@ import { renderRelativePositionRatings, renderScoutControls } from './scouting.t
 import { leaguePositionSubjects } from '../../game/scout-rating.ts'
 import { ageProfileOf } from '../../game/age-profile.ts'
 import { appearanceSummaryText } from '../../game/appearance.ts'
+import { PLAYER_TEAM_ID } from '../../game/season.ts'
+import { playerBackJersey } from '../kit-showcase.ts'
 
 function cardRows(player: Player): string {
   const cards = playerCards(game, player.id)
@@ -106,13 +108,20 @@ function displayPositionPicker(player: Player): string {
   return `<label class="field-inline profile-display-position"><span>显示位置</span>${playerDisplayPositionSelect(player)}</label><p class="hint">可选当前熟练度 ${DISPLAY_POSITION_MIN} 及以上的位置；仅改变显示，不调整阵容或实际熟练度。</p>`
 }
 
+/** 球员当前效力的俱乐部（用于详情页背面球衣）；自由球员、选秀包等找不到俱乐部时返回 undefined，不显示球衣。 */
+function detailClubId(playerId: string, ownClub: boolean, transferClub?: string): string | undefined {
+  if (ownClub) return PLAYER_TEAM_ID
+  if (transferClub) return transferClub
+  return game.aiTeams.find((team) => team.players.some((item) => item.id === playerId))?.id
+}
+
 export function renderDetailOverlay(): string {
   if (!ui.detailPlayerId) return ''
   // 联机转会名单以服务器报价为准；即使本赛区缓存里也有同一名球员，也不能显示过期的装备卡属性。
   const offer = isOnlineMode() && ui.screen === 'transfer' && ui.transferTab === 'ai' && !game.roster.some((item) => item.id === ui.detailPlayerId)
     ? aiTransferMarket.offers.find((item) => item.player.id === ui.detailPlayerId) : undefined
   const offered = offer?.player
-  if (offered) return `<div class="overlay" data-action="close-detail"><div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(offered.name)} 球员详情"><button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button><div class="profile-id">${playerPortrait(offered, 52)}<div><h1>${esc(offered.name)} <small>${esc(offered.enName)}</small></h1><p class="hint">转会预览：展示球员的原始属性，不含球员卡。</p></div></div>${publicPlayerPanel(offered)}${renderScoutControls(offered.id, 'transfer', offer!.teamId)}</div></div>`
+  if (offered) return `<div class="overlay" data-action="close-detail"><div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(offered.name)} 球员详情"><button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button><div class="profile-id kit-show-offer-id">${playerPortrait(offered, 52)}<div><h1>${esc(offered.name)} <small>${esc(offered.enName)}</small></h1><p class="hint">转会预览：展示球员的原始属性，不含球员卡。</p></div>${offer?.teamId ? playerBackJersey(offered, clubLook(offer.teamId)) : ''}</div>${publicPlayerPanel(offered)}${renderScoutControls(offered.id, 'transfer', offer!.teamId)}</div></div>`
   const source = findAnyPlayer(ui.detailPlayerId)
   if (!source) return ''
   const owned = game.roster.some((item) => item.id === source.id)
@@ -125,12 +134,13 @@ export function renderDetailOverlay(): string {
   const detailOwned = owned && !youthMember
   const playerNotForSale = detailOwned && isPlayerNotForSale(game, player.id)
   const inCampYouth = game.youth?.members.some((m) => m.player.id === player.id) && isYouthTrainee(player)
-  const head = `<header class="profile-head">
+  const caBlock = youthMember ? youthRatingSummary(youthCA(player), youthMember.ceiling) : `<div class="big-ca"><span>${transferPreview ? '原始 CA' : 'CA'}</span><b>${caHeat(playerCA(player), 1)}</b><small>${transferPreview ? '转会不包含球员卡' : `原始 CA ${initialDisplayCA(player).toFixed(1)}`}</small></div>`
+  const headHtml = (jersey = '') => `<header class="profile-head">
     <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${playerPositionBadge(player)}<div>
       <h1 class="profile-name-row">${esc(player.name)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
     </div></div>
-    ${youthMember ? youthRatingSummary(youthCA(player), youthMember.ceiling) : `<div class="big-ca"><span>${transferPreview ? '原始 CA' : 'CA'}</span><b>${caHeat(playerCA(player), 1)}</b><small>${transferPreview ? '转会不包含球员卡' : `原始 CA ${initialDisplayCA(player).toFixed(1)}`}</small></div>`}
+    ${jersey ? `<div class="kit-show-profile-side">${jersey}${caBlock}</div>` : caBlock}
   </header>`
   if (ui.playerDetailView !== 'profile' && (detailOwned || ui.playerDetailView !== 'compare')) {
     const candidates = comparisonCandidates()
@@ -141,10 +151,12 @@ export function renderDetailOverlay(): string {
     return `<div class="overlay" data-action="close-detail">
       <div class="modal profile player-analysis-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(player.name)} 球员详情">
         <button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button>
-        ${head}${detailNavigation(detailOwned)}${content}
+        ${headHtml()}${detailNavigation(detailOwned)}${content}
       </div>
     </div>`
   }
+  const clubId = detailClubId(player.id, owned || !!game.youth?.members.some((m) => m.player.id === player.id), transferClub)
+  const head = headHtml(clubId ? playerBackJersey(player, clubLook(clubId)) : '')
   const session = owned ? game.training[player.id] : undefined
   const candidate = owned ? game.candidates[player.id] : undefined
   const injury = owned ? injuryLabel(player) : ''
