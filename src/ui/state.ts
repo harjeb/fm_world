@@ -30,7 +30,7 @@ import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
-export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
+export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
 export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
 export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
 export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'

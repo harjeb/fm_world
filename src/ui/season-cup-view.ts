@@ -10,10 +10,15 @@ import { buildSeasonCupBracket, type CupBracketNode } from './season-cup-bracket
 import { assetUrl, bookTitle, clubName, cupFixturePair, emptyState, ownName, pageHead, panel, tag, trophyImage } from './components.ts'
 import { cupRoundLabel, esc, kickoffTimeLabel, seasonCupRoundLabel } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
+import { ensureSpectateList, spectateBroadcastFor, spectateEntryHtml } from './spectate.ts'
 
 const BASE_CUP_ORDER: SeasonCupId[] = ['community', 'league', 'champions', 'cross', 'legend', 'promotion']
 const DUAL_D1_CUP_ORDER: SeasonCupId[] = ['community', 'league', 'champions', 'cross', 'legend', 'd1-promotion', 'promotion']
 type SeasonCupFixture = SeasonCup['rounds'][number]['fixtures'][number]
+
+function liveEntry(cupId: string, fixtureId: string): string {
+  return spectateEntryHtml(spectateBroadcastFor(cupId, fixtureId))
+}
 
 function displayId(id: string, ownId: string): string { return id === ownId ? 'player' : id }
 function fixtureRow(game: GameState, fixture: SeasonCupFixture, ownId: string, label: string): string {
@@ -31,7 +36,7 @@ function fixtureRow(game: GameState, fixture: SeasonCupFixture, ownId: string, l
       clubName(displayId(fixture.awayId, ownId), 14),
       shootout ? `${shootout.home}:${shootout.away}` : undefined,
     )}
-    <span class="sc-group-fx-meta">${meta}</span>
+    <span class="sc-group-fx-meta">${meta} ${liveEntry(fixture.cupId, fixture.id)}</span>
   </div>`
 }
 
@@ -66,7 +71,8 @@ function bracketCard(game: GameState, cup: SeasonCup, node: CupBracketNode, ownI
     const legLine = (label: string, date: number | undefined, fx: SeasonCup['rounds'][number]['fixtures'][number] | undefined) => {
       const replay = fx?.matchId && game.challengeHistory.some(record => record.id === fx.matchId)
       const scoreText = fx?.played && fx.score && top && bot ? `${goalsForTeam(top, fx)}:${goalsForTeam(bot, fx)}` : date ? kickoffTimeLabel(date) : '待定'
-      return `<div class="sc-card-extra sc-leg-line"><span>${esc(label)}</span><span class="num-text">${esc(scoreText)}</span>${replay ? `<button class="link" data-action="open-review" data-record="${esc(fx!.matchId!)}">战报</button>` : ''}</div>`
+      const watch = fx ? liveEntry(fx.cupId, fx.id) : ''
+      return `<div class="sc-card-extra sc-leg-line"><span>${esc(label)}</span><span class="num-text">${esc(scoreText)}</span>${replay ? `<button class="link" data-action="open-review" data-record="${esc(fx!.matchId!)}">战报</button>` : ''}${watch}</div>`
     }
     return `<article class="sc-card sc-two-leg" data-cup-node="${esc(node.id)}"><header><span>${esc(node.tieTitle ?? '两回合淘汰赛')}</span><time>${hasScore ? '总比分' : esc(kickoffTimeLabel(cup.dates[node.round - 1]))}</time></header>
       ${teamCell(top, ownId, node.homePlaceholder ?? '前轮胜者待定', topAgg, !!winnerId && winnerId === top)}
@@ -86,7 +92,8 @@ function bracketCard(game: GameState, cup: SeasonCup, node: CupBracketNode, ownI
     ${teamCell(home, ownId, node.homePlaceholder ?? '前轮胜者待定', score?.home, !!fixture?.winnerId && fixture.winnerId === home)}
     ${bye ? '<div class="sc-bye-label">轮空 · 直接晋级</div>' : teamCell(away, ownId, node.awayPlaceholder ?? '前轮胜者待定', score?.away, !!fixture?.winnerId && fixture.winnerId === away)}
     ${fixture?.shootout ? `<div class="sc-card-extra">点球 ${fixture.shootout.home} : ${fixture.shootout.away}</div>` : ''}
-    ${replay ? `<button class="link sc-card-extra" data-action="open-review" data-record="${esc(fixture!.matchId)}">查看战报</button>` : ''}</article>`
+    ${replay ? `<button class="link sc-card-extra" data-action="open-review" data-record="${esc(fixture!.matchId)}">查看战报</button>` : ''}
+    ${fixture ? `<div class="sc-card-extra">${liveEntry(fixture.cupId, fixture.id)}</div>` : ''}</article>`
 }
 function renderBranch(game: GameState, cup: SeasonCup, node: CupBracketNode, ownId: string): string {
   const card = bracketCard(game, cup, node, ownId)
@@ -98,7 +105,7 @@ function fixtureList(cup: SeasonCup, ownId: string): string {
     clubName(displayId(fixture.homeId, ownId), 17),
     fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'VS',
     clubName(displayId(fixture.awayId, ownId), 17),
-  )}</div>`).join('')}</div></section>`).join('')
+  )}${liveEntry(fixture.cupId, fixture.id)}</div>`).join('')}</div></section>`).join('')
 }
 function groupStagePanel(game: GameState, cup: SeasonCup, ownId: string): string {
   const groups = cup.groups
@@ -240,6 +247,7 @@ function renderD1PromotionCup(game: GameState, cup: SeasonCup, ownId: string): s
     const meta = matchId && game.challengeHistory.some(record => record.id === matchId)
       ? `<button class="link small" data-action="open-review" data-record="${esc(matchId)}">查看战报</button>`
       : `<time class="muted small">${date ? esc(kickoffTimeLabel(date)) : '待定'}</time>`
+    const watch = fixture ? liveEntry(fixture.cupId, fixture.id) : ''
     return `<div class="sc-group-fx">
       <span class="sc-group-fx-label muted small">${esc(label)}</span>
       ${cupFixturePair(
@@ -248,7 +256,7 @@ function renderD1PromotionCup(game: GameState, cup: SeasonCup, ownId: string): s
         awayId ? clubName(displayId(awayId, ownId), 15) : '<span class="muted">待定</span>',
         penalties ? `${penalties.home}:${penalties.away}` : undefined,
       )}
-      <span class="sc-group-fx-meta">${meta}</span>
+      <span class="sc-group-fx-meta">${meta} ${watch}</span>
     </div>`
   }
 
@@ -484,6 +492,7 @@ function currentCupEntrantsBadge(game: GameState, selected: SeasonCupId, ownId: 
 
 /** 独立杯赛页只读取服务器已公布的签表和统计，不模拟或报名。 */
 export function renderSeasonCups(game: GameState, selected: SeasonCupId = 'community'): string {
+  ensureSpectateList()
   const world = game.world
   const enabled = world?.seasonCupMode === 1
   const season = enabled && world.seasonCups?.seasonIndex === game.season.index ? world.seasonCups : undefined

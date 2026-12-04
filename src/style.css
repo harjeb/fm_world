@@ -5880,3 +5880,40 @@ button.nm-recent:hover { background: var(--raised); }
   .kit-color-row { grid-template-columns: 1fr; }
   .kit-choice-grid.shirts { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
 }
+
+/* ── 杯赛直播观战 ───────────────────────────────────────────── */
+.spectate-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 2px 2px 0; }
+.spectate-head h2 { margin: 2px 0 0; font-size: 20px; }
+.spectate-head .sc-kicker { color: var(--text-3); font-size: 12px; font-weight: 600; }
+.spectate-head-actions { display: flex; align-items: center; gap: 8px; }
+.spectate-scoreboard { border-top-color: var(--accent); }
+.spectate-crest { display: inline-block; width: 30px; height: 30px; border-radius: 9px; box-shadow: inset 0 0 0 2px rgba(255,255,255,.28), 0 2px 8px rgba(0,0,0,.24); flex: 0 0 auto; }
+.spectate-live-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 2px; }
+.spectate-grid { margin-top: 2px; }
+.spectate-pitch-wrap { position: relative; }
+.spectate-pitch-wrap canvas { display: block; width: 100%; height: auto; }
+.spectate-danmaku-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; }
+.spectate-danmaku-item {
+  position: absolute; left: 100%; white-space: nowrap;
+  font-weight: 700; font-size: 15px; line-height: 1.2;
+  color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.92), 0 0 10px rgba(0,0,0,.55);
+  padding: 3px 10px; border-radius: 999px;
+  background: rgba(8, 14, 18, .38);
+  animation: spectate-danmaku-roll 9s linear forwards;
+  will-change: transform;
+}
+@keyframes spectate-danmaku-roll {
+  from { transform: translateX(0); }
+  to { transform: translateX(calc(-100vw - 100%)); }
+}
+.spectate-composer { display: flex; gap: 8px; align-items: center; margin-top: 8px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.spectate-composer input { flex: 1; min-width: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .spectate-danmaku-item { animation-duration: 12s; }
+}
+@media (max-width: 720px) {
+  .spectate-head { align-items: flex-start; flex-direction: column; }
+  .spectate-composer { flex-wrap: wrap; }
+  .spectate-composer input { flex-basis: 100%; }
+  .spectate-danmaku-item { font-size: 13px; }
+}

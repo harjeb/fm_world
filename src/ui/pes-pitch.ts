@@ -11,7 +11,7 @@ import { paintKitMarker, type MatchKits } from './club-kit.ts'
  *
  * 这里不判定任何比赛结果；只读状态、画图、推进到“该播到的时刻”。
  */
-import { displayClock, EXTRA_TIME_FACTOR, LEAGUE_REALTIME_SECONDS } from '../game/match/time.ts'
+import { displayClock, EXTRA_TIME_FACTOR, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS } from '../game/match/time.ts'
 import { SHOUT_META, SHOUT_MOOD_META } from '../game/match/shouts.ts'
 import { convexHull } from '../game/match/visualization.ts'
 import type { MatchSide, MatchState, ShootoutState } from '../game/match/types.ts'
@@ -34,11 +34,13 @@ import {
   type TraceWindowMeta,
 } from '../game/pes/trace.ts'
 import { leagueMatchClock } from '../game/realtime.ts'
-import type { MatchLogEntry } from '../game/types.ts'
+import type { ActiveMatchSave, CommentaryEntry, MatchLogEntry } from '../game/types.ts'
 import { fetchLiveTraceChunk, fetchLiveTraceMeta, isOnlineMode } from '../online.ts'
 import { inkOn } from './components.ts'
 import { clockText, shortName } from './format.ts'
 import { game, ui } from './state.ts'
+import { spectateActiveMatch, spectateKits, spectateStore } from './spectate-store.ts'
+import { spectateSeedOf } from '../game/spectate.ts'
 
 const fonts = 'Bahnschrift, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
 const GOALKEEPER_FILL = '#f4f6f8'
@@ -54,7 +56,7 @@ export interface PesViewHooks {
 
 let hooks: PesViewHooks | null = null
 
-export function setPesViewHooks(next: PesViewHooks): void {
+export function setPesViewHooks(next: PesViewHooks | null): void {
   hooks = next
 }
 
@@ -196,11 +198,17 @@ function reducedMotion(): boolean {
 
 /** 比赛正在走：联赛一直走，友谊赛没暂停就走。 */
 function isLive(): boolean {
+  if (ui.screen === 'spectate') return spectateStore.broadcast?.status === 'live' || spectateStore.broadcast?.status === 'finished'
   return ui.screen === 'match' && (!!game.activeMatch?.context.isLeague || !!game.activeMatch?.preplayed || ui.matchPlaying)
 }
 
+/** 当前画面所属的比赛：观战页用独立只读视图，绝不借用玩家自己的 game.activeMatch。 */
+function viewMatch(): ActiveMatchSave | undefined {
+  return ui.screen === 'spectate' ? spectateActiveMatch() : game.activeMatch
+}
+
 function keyOf(engine: PesEngine): string {
-  return `${game.activeMatch?.startedAt}|${engine.state.seed}|${engine.state.teams.map((team) => team.id).join('|')}`
+  return `${viewMatch()?.startedAt}|${engine.state.seed}|${engine.state.teams.map((team) => team.id).join('|')}`
 }
 
 function clearView(): void {
@@ -237,14 +245,21 @@ export function resetPesView(): void {
 }
 
 function wantsServerTrace(): { jobId: string; rev: string } | null {
-  const active = game.activeMatch
+  const active = viewMatch()
   if (!active?.preplayed || !active.liveJobId || !active.liveTraceRev) return null
   if (!isOnlineMode() && !traceLoaderOverride) return null
   return { jobId: active.liveJobId, rev: active.liveTraceRev }
 }
 
 function activeTraceLoader(): PesTraceLoader {
-  return traceLoaderOverride ?? { fetchMeta: fetchLiveTraceMeta, fetchChunk: fetchLiveTraceChunk }
+  if (traceLoaderOverride) return traceLoaderOverride
+  if (ui.screen === 'spectate') {
+    return {
+      fetchMeta: (matchId, full) => fetchLiveTraceMeta(matchId, full, true),
+      fetchChunk: (matchId, chunkIndex, rev) => fetchLiveTraceChunk(matchId, chunkIndex, rev, true),
+    }
+  }
+  return { fetchMeta: fetchLiveTraceMeta, fetchChunk: fetchLiveTraceChunk }
 }
 
 function chunkIndexForClock(meta: TraceWindowMeta, clock: number): number {
@@ -329,10 +344,14 @@ function traceRequestFailed(tr: TracePlaybackState, error: unknown): void {
 }
 
 function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkIndex: number, isPending: boolean, now: number): void {
-  if (now < tr.retryAfter || !meta.chunks.some((item) => item.index === chunkIndex)) return
+  const chunkMeta = meta.chunks.find((item) => item.index === chunkIndex)
+  if (now < tr.retryAfter || !chunkMeta) return
   const targetMap = isPending ? tr.pendingChunks : tr.chunks
   const loadingSet = isPending ? tr.pendingLoadingChunks : tr.loadingChunks
-  if (targetMap.has(chunkIndex) || loadingSet.has(chunkIndex)) return
+  // 跨越播出边界的当前分片会随服务器时钟增长：已缓存前缀不够长时允许重新拉取并覆盖。
+  const availableFrames = Math.min(meta.chunkFrames, chunkMeta.endFrame - chunkMeta.startFrame + 1)
+  const cached = targetMap.get(chunkIndex)
+  if (loadingSet.has(chunkIndex) || (cached && cached.count >= availableFrames)) return
   loadingSet.add(chunkIndex)
   const expectedRev = meta.rev
   const generation = tr.requestGeneration
@@ -368,12 +387,12 @@ function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkI
 
 function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   const pending = tr.pendingMeta
-  const active = game.activeMatch
+  const active = viewMatch()
   if (!pending || !active) return false
-  const targetClock = leagueMatchClock(active)
-  if (!pending.complete && targetClock > pending.allowedClock) return false
+  // 直播分片的公开时钟停在请求时刻，浏览器时钟在等待响应时仍会前进。
+  const targetClock = Math.min(leagueMatchClock(active), pending.allowedClock)
   const needChunk = chunkIndexForClock(pending, targetClock)
-  if (!tr.pendingChunks.has(needChunk)) return false
+  if (!tr.pendingChunks.get(needChunk)?.count) return false
 
   const prevRev = tr.meta?.rev ?? ''
   const wasLocal = tr.fallbackToLocal
@@ -390,7 +409,7 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
 
   const nextFrame = findFrameForClock(tr.chunks, tr.meta, targetClock)
   tr.cursorFrame = nextFrame
-  const cp = findCheckpointForFrame(tr.meta.checkpoints, nextFrame)
+  const cp = playbackCheckpointForFrame(tr.meta, nextFrame)
   const checkpointLogs = cp?.logCount ?? 0
   if (wasLocal && pv.sim) {
     tr.initialized = true
@@ -424,7 +443,7 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
   void activeTraceLoader().fetchMeta(tr.jobId, false).then((nextMeta) => {
     if (pv.trace !== tr || tr.requestGeneration !== generation) return
     tr.loadingMeta = false
-    const active = game.activeMatch
+    const active = viewMatch()
     const targetClock = active ? leagueMatchClock(active) : 0
     tr.targetRev = nextMeta.rev
     if (!tr.fallbackToLocal && tr.meta && tr.meta.rev === nextMeta.rev) {
@@ -442,7 +461,7 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
       tr.pendingMeta = nextMeta
       tr.pendingChunks = new Map()
       tr.pendingLoadingChunks = new Set()
-      const needChunk = chunkIndexForClock(nextMeta, targetClock)
+      const needChunk = chunkIndexForClock(nextMeta, Math.min(targetClock, nextMeta.allowedClock))
       requestTraceChunk(tr, nextMeta, needChunk, true, performance.now())
     }
     scheduleNextFrameIfNeeded()
@@ -477,14 +496,14 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
     tr.retryAfter = 0
   }
   if (tr.missing) return null
-  const active = game.activeMatch
+  const active = viewMatch()
   const targetClock = active ? leagueMatchClock(active) : 0
 
   // 需要首次加载或切换到新版本
   if (tr.fallbackToLocal || !tr.meta || tr.meta.rev !== tr.targetRev) {
-    if (tr.pendingMeta && (tr.pendingMeta.complete || targetClock <= tr.pendingMeta.allowedClock)) {
+    if (tr.pendingMeta) {
       if (!tryCommitPendingTrace(tr)) {
-        const need = chunkIndexForClock(tr.pendingMeta, targetClock)
+        const need = chunkIndexForClock(tr.pendingMeta, Math.min(targetClock, tr.pendingMeta.allowedClock))
         requestTraceChunk(tr, tr.pendingMeta, need, true, now)
       }
     } else if (now - tr.lastMetaFetchAt >= 1200 || tr.lastMetaFetchAt === 0) {
@@ -509,7 +528,9 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
       || needChunk >= tr.meta.chunks.length - 1
       || tr.meta.recomputing
     )
-    const refreshMs = active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2 ? 350 : 2000
+    const refreshMs = ui.screen === 'spectate'
+      ? 300
+      : active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2 ? 350 : 2000
     if (nearEdge && now - tr.lastMetaFetchAt >= refreshMs) {
       requestTraceMeta(tr, now)
     }
@@ -528,7 +549,7 @@ function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): 
     if (tr.chunks.has(needChunk)) {
       const jumped = findFrameForClock(tr.chunks, meta, targetClock)
       tr.cursorFrame = jumped
-      const cp = findCheckpointForFrame(meta.checkpoints, jumped)
+      const cp = playbackCheckpointForFrame(meta, jumped)
       if (cp) tr.logSeen = cp.logCount
       tr.fxSeen = countFxAtOrBefore(meta, jumped)
       pv.fx = []
@@ -542,7 +563,7 @@ function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): 
     if (tr.chunks.has(needChunk)) {
       const jumped = findFrameForClock(tr.chunks, meta, targetClock)
       tr.cursorFrame = jumped
-      const cp = findCheckpointForFrame(meta.checkpoints, jumped)
+      const cp = playbackCheckpointForFrame(meta, jumped)
       if (cp) tr.logSeen = cp.logCount
       tr.fxSeen = countFxAtOrBefore(meta, jumped)
       pv.fx = []
@@ -630,6 +651,61 @@ export function pesViewEngine(engine: GameEngine): GameEngine {
 /** 球场正在推进 / 绘制的那份引擎（排查和测试用）。 */
 export function pesDisplayEngine(): PesEngine | null {
   return pv.sim
+}
+
+export type SpectatePlaybackSnapshot = {
+  rev: string
+  frame: number
+  clock: number
+  half: 1 | 2
+  score: { home: number; away: number }
+  shootout?: ShootoutState
+  extraTimePlayed: boolean
+  finished: boolean
+  phase: 'play' | 'extra' | 'shootout' | 'finished'
+  log: MatchLogEntry[]
+  commentary: CommentaryEntry[]
+}
+
+function playbackCheckpointForFrame(meta: TraceWindowMeta, frame: number) {
+  const traceCheckpoint = findCheckpointForFrame(meta.checkpoints, frame)
+  const timeline = spectateStore.timeline
+  if (ui.screen !== 'spectate' || spectateStore.lastStateRev !== meta.rev || !timeline.length || timeline[0].frame > frame) {
+    return traceCheckpoint
+  }
+  const checkpoint = findCheckpointForFrame(timeline, frame)
+  return checkpoint && (!traceCheckpoint || checkpoint.frame >= traceCheckpoint.frame) ? checkpoint : traceCheckpoint
+}
+
+function playbackLog(meta: TraceWindowMeta, logCount: number): MatchLogEntry[] {
+  return ui.screen === 'spectate' && spectateStore.lastStateRev === meta.rev && spectateStore.log.length >= logCount
+    ? spectateStore.log
+    : meta.log
+}
+
+/** 观战页比分/文字直播必须读取当前播放帧对应的权威检查点，而不是独立轮询的服务器未来状态。 */
+export function spectatePlaybackSnapshot(): SpectatePlaybackSnapshot | null {
+  const tr = pv.trace
+  if (!isUsingServerTrace(tr) || !tr?.meta || !tr.initialized) return null
+  const frame = Math.min(tr.meta.allowedFrame, Math.max(0, Math.floor(tr.cursorFrame)))
+  const cp = playbackCheckpointForFrame(tr.meta, frame)
+  if (!cp) return null
+  const commentarySource = spectateStore.lastStateRev === tr.meta.rev && spectateStore.commentary.length >= cp.commentaryCount
+    ? spectateStore.commentary
+    : tr.meta.commentary
+  return {
+    rev: tr.meta.rev,
+    frame,
+    clock: cp.clock,
+    half: cp.half,
+    score: { ...cp.score },
+    ...(cp.shootout ? { shootout: { ...cp.shootout } } : {}),
+    extraTimePlayed: !!cp.extraTimePlayed,
+    finished: cp.finished,
+    phase: cp.finished ? 'finished' : cp.shootout ? 'shootout' : cp.extraTimePlayed ? 'extra' : 'play',
+    log: playbackLog(tr.meta, cp.logCount).slice(0, cp.logCount),
+    commentary: commentarySource.slice(0, cp.commentaryCount),
+  }
 }
 
 /** 服务端轨迹流当前播放状态（排查和测试用）。 */
@@ -923,15 +999,17 @@ function noteTraceEvents(tr: TracePlaybackState, teams: GameEngine['state']['tea
   const meta = tr.meta
   if (!meta || !tr.initialized) return false
   const frameIdx = Math.floor(tr.cursorFrame)
-  const cp = findCheckpointForFrame(meta.checkpoints, frameIdx)
-  const logLen = cp ? Math.min(meta.log.length, cp.logCount) : 0
+  const cp = playbackCheckpointForFrame(meta, frameIdx)
+  const logCount = cp?.logCount ?? 0
+  const log = playbackLog(meta, logCount)
+  const logLen = Math.min(log.length, logCount)
   let grew = false
   if (logLen < tr.logSeen) {
     tr.logSeen = logLen
   } else if (logLen > tr.logSeen) {
     grew = true
     for (; tr.logSeen < logLen; tr.logSeen++) {
-      applyLogEntryUi(meta.log[tr.logSeen], teams, now, meta.pitch.HL)
+      applyLogEntryUi(log[tr.logSeen], teams, now, meta.pitch.HL)
     }
   }
   const fxLimit = countFxAtOrBefore(meta, frameIdx)
@@ -1717,9 +1795,9 @@ function sceneFromSim(sim: PesEngine): RenderScene {
 function sceneFromTrace(sampled: InterpolatedTraceFrame, meta: TraceWindowMeta, baseEngine: PesEngine): RenderScene {
   let shootoutHud: ShootoutHud | null = null
   if (sampled.phase === 'shootout') {
-    const cp = findCheckpointForFrame(meta.checkpoints, sampled.frame)
+    const cp = playbackCheckpointForFrame(meta, sampled.frame)
     if (cp?.shootout) {
-      shootoutHud = buildShootoutHud(baseEngine.state.teams, cp.shootout, meta.log.slice(0, cp.logCount))
+      shootoutHud = buildShootoutHud(baseEngine.state.teams, cp.shootout, playbackLog(meta, cp.logCount).slice(0, cp.logCount))
     }
   }
   return {
@@ -1980,11 +2058,65 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
 
 /* ------------------------------ 循环 ------------------------------ */
 
+let spectateEngineCache: { key: string; engine: GameEngine } | null = null
+
+/**
+ * 观战页只读轨迹的极小基础状态：真正的比分、阵型和事件全部来自服务端检查点，
+ * 这里只提供队名/队色和 buildTraceMatchState 需要的空壳，不加载玩家自己的比赛引擎。
+ */
+export function spectateBaseEngine(): GameEngine | null {
+  const broadcast = spectateStore.broadcast
+  if (!broadcast || (broadcast.status !== 'live' && broadcast.status !== 'finished')) return null
+  const key = `${broadcast.matchId}|${broadcast.home.name}|${broadcast.away.name}`
+  if (spectateEngineCache?.key === key) return spectateEngineCache.engine
+  const stats = () => ({ possession: 50, passes: 0, passesCompleted: 0, shots: 0, shotsOnTarget: 0, goals: 0, interceptions: 0, tackles: 0, fouls: 0, corners: 0, xg: 0, distance: 0, yellowCards: 0, redCards: 0 })
+  const team = (side: 'home' | 'away', info: typeof broadcast.home) => ({
+    id: info.id,
+    name: info.name,
+    short: info.name.slice(0, 4),
+    color: info.color,
+    accent: info.color,
+    side,
+    players: [],
+    bench: [],
+    subsUsed: 0,
+    formationId: '4-4-2' as const,
+    tactics: {} as never,
+    stats: stats(),
+  })
+  const state = {
+    seed: spectateSeedOf(broadcast.matchId),
+    durationSeconds: broadcast.durationSeconds || LOGIC_MATCH_SECONDS,
+    clock: 0,
+    half: 1,
+    phase: 'open',
+    score: { home: 0, away: 0 },
+    shootout: null,
+    extraTimePlayed: undefined,
+    finished: false,
+    step: 0,
+    stats: { home: stats(), away: stats() },
+    teams: [team('home', broadcast.home), team('away', broadcast.away)],
+    log: [],
+    commentary: [],
+    instructions: [],
+  } as unknown as MatchState
+  const engine = {
+    kind: 'pes' as const,
+    ruleSet: 'pes' as const,
+    state,
+    getTeam: (side: MatchSide) => state.teams[side === 'home' ? 0 : 1],
+    availableBench: () => [],
+  } as unknown as GameEngine
+  spectateEngineCache = { key, engine }
+  return engine
+}
+
 function frame(now: number): void {
   pv.frame = null
   const canvas = document.getElementById('pitch') as HTMLCanvasElement | null
-  const engine = ui.matchEngine
-  if (!canvas || !isPesEngine(engine) || ui.screen !== 'match') {
+  const engine = ui.screen === 'spectate' ? spectateBaseEngine() : ui.matchEngine
+  if (!canvas || !isPesEngine(engine) || (ui.screen !== 'match' && ui.screen !== 'spectate')) {
     pv.last = 0
     return
   }
@@ -1994,7 +2126,11 @@ function frame(now: number): void {
 
   const trace = ensureTracePlayback(engine, now)
   if (trace) {
-    const active = game.activeMatch!
+    const active = viewMatch()
+    if (!active) {
+      pv.last = 0
+      return
+    }
     const target = leagueMatchClock(active)
     if (live && trace.initialized && trace.meta) {
       advanceTrace(trace, dt, target)
@@ -2012,8 +2148,9 @@ function frame(now: number): void {
       const clock = document.querySelector<HTMLElement>('[data-pes-clock]')
       if (clock) clock.textContent = clockText(displayClock(sampled.time, trace.meta.durationSeconds))
       if (hooks) {
-        const cp = findCheckpointForFrame(trace.meta.checkpoints, sampled.frame)
-        const scoreKey = cp ? `${cp.score.home}:${cp.score.away}:${cp.half}:${cp.extraTimePlayed ?? ''}:${cp.clock >= trace.meta.durationSeconds * 7 / 6}:${cp.shootout?.attemptsHome ?? ''}:${cp.shootout?.attemptsAway ?? ''}:${cp.finished}` : pv.scoreKey
+        const cp = playbackCheckpointForFrame(trace.meta, sampled.frame)
+        let scoreKey = cp ? `${cp.score.home}:${cp.score.away}:${cp.half}:${cp.extraTimePlayed ?? ''}:${cp.clock >= trace.meta.durationSeconds * 7 / 6}:${cp.shootout?.attemptsHome ?? ''}:${cp.shootout?.attemptsAway ?? ''}:${cp.finished}` : pv.scoreKey
+        if (cp && ui.screen === 'spectate') scoreKey += `:${cp.logCount}:${cp.commentaryCount}`
         const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
         pv.scoreKey = scoreKey
         if (scoreChanged || (grew && now - pv.refreshAt > 600) || (now - pv.refreshAt > 2500)) {
@@ -2021,7 +2158,7 @@ function frame(now: number): void {
           hooks.refresh()
         }
       }
-    } else if (!reducedMotion() || now - pv.paintAt > 250) {
+    } else if (ui.screen !== 'spectate' && (!reducedMotion() || now - pv.paintAt > 250)) {
       // 首块轨迹加载中的极短窗口（通常 < 100ms）：先画出开球阵型，不启动本地重算
       pv.paintAt = now
       paint(canvas, engine, now)
@@ -2029,8 +2166,12 @@ function frame(now: number): void {
     scheduleNextFrameIfNeeded()
     return
   }
+  if (ui.screen === 'spectate') {
+    scheduleNextFrameIfNeeded()
+    return
+  }
 
-  const isLeague = !!game.activeMatch?.context.isLeague || !!game.activeMatch?.preplayed
+  const isLeague = !!viewMatch()?.context.isLeague || !!viewMatch()?.preplayed
   let sim = prepare(engine)
   if (live && !sim.state.finished) {
     if (isLeague) advanceLeague(sim, dt)
@@ -2092,12 +2233,13 @@ export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits:
     if (sampled && trace.meta) {
       trace.lastSample = sampled
       paintScene(canvas, sceneFromTrace(sampled, trace.meta, engine), now)
-    } else {
+    } else if (ui.screen !== 'spectate') {
       paint(canvas, engine, now)
     }
     if (pv.frame === null && (isLive() || pv.banner)) pv.frame = window.requestAnimationFrame(frame)
     return
   }
+  if (ui.screen === 'spectate') return
   const sim = prepare(engine)
   paint(canvas, sim, now)
   if (pv.frame === null && (isLive() || pv.banner)) pv.frame = window.requestAnimationFrame(frame)

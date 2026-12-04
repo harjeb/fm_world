@@ -17,7 +17,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
 import type { ScheduledMatchShout } from '../src/game/types.ts'
-import type { TraceHeader, TraceWindowMeta } from '../src/game/pes/trace.ts'
+import { TRACE_MAX_SLOTS, decodeTraceChunk, encodeTraceChunk, type RawTraceFrame, type TraceChunkMeta, type TraceHeader, type TraceWindowMeta } from '../src/game/pes/trace.ts'
 
 const TRACE_MAGIC = Buffer.from('FMT1', 'ascii')
 
@@ -115,16 +115,79 @@ export function readTraceChunkGz(
   }
 }
 
+/** 分片内逻辑时钟对应的最后一帧（闭区间）；用于把跨截止点的分片截成已播出前缀。 */
+export function traceFrameAtClock(chunk: TraceChunkMeta, clock: number): number {
+  if (clock <= chunk.startTime) return chunk.startFrame
+  if (clock >= chunk.endTime) return chunk.endFrame
+  const span = chunk.endTime - chunk.startTime
+  if (!(span > 0)) return chunk.startFrame
+  const frames = chunk.endFrame - chunk.startFrame + 1
+  // 截断分片时保守地少给一帧：编码分片的采样时间并非严格线性，宁可慢 0.1 秒也不越过播出时刻。
+  const frame = chunk.startFrame + Math.floor(((clock - chunk.startTime) / span) * frames) - 1
+  return Math.max(chunk.startFrame, Math.min(chunk.endFrame, frame))
+}
+
+/** 把已压缩分片按帧号截断为前缀；解码后再编码，保留原文件格式，供越过播出边界的当前分片使用。 */
+export function truncateTraceChunkGz(
+  gz: Buffer,
+  header: StoredTraceHeader,
+  chunk: TraceChunkMeta,
+  cutFrame: number,
+): Buffer {
+  if (cutFrame >= chunk.endFrame) return gz
+  const decoded = decodeTraceChunk(zlib.gunzipSync(gz), header.posScale)
+  const keep = Math.max(1, Math.min(decoded.count, cutFrame - chunk.startFrame + 1))
+  if (keep >= decoded.count) return gz
+  const scale = header.posScale
+  const angScale = (Math.PI * 2) / 64
+  const frames: RawTraceFrame[] = []
+  for (let i = 0; i < keep; i++) {
+    const px = new Int16Array(TRACE_MAX_SLOTS)
+    const py = new Int16Array(TRACE_MAX_SLOTS)
+    const ang = new Uint8Array(TRACE_MAX_SLOTS)
+    const stam = new Uint8Array(TRACE_MAX_SLOTS)
+    for (let slot = 0; slot < TRACE_MAX_SLOTS; slot++) {
+      const offset = i * TRACE_MAX_SLOTS + slot
+      px[slot] = Math.round(decoded.px[offset] * scale)
+      py[slot] = Math.round(decoded.py[offset] * scale)
+      const quantized = Math.round((decoded.ang[offset] + Math.PI) / angScale)
+      ang[slot] = ((quantized % 64) + 64) % 64
+      stam[slot] = Math.max(0, Math.min(255, Math.round(decoded.stam[offset] * 100)))
+    }
+    frames.push({
+      time100: Math.round(decoded.times[i] * 100),
+      flags: decoded.flags[i],
+      owner: decoded.owner[i] + 1,
+      bx: Math.round(decoded.ballX[i] * scale),
+      by: Math.round(decoded.ballY[i] * scale),
+      bz: Math.round(decoded.ballZ[i] * scale),
+      px,
+      py,
+      ang,
+      stam,
+    })
+  }
+  return zlib.gzipSync(encodeTraceChunk(frames), { level: 6 })
+}
+
 /**
  * 按当前允许观看的逻辑时钟裁剪轨迹窗口元数据（直播防剧透；赛后 full=true 返回全量）。
+ *
+ * `allowedClock` 是旧调用的分片窗口上限；观战路径会同时传 `visibleClock` 和实际解码出的
+ * `visibleFrame`，不再向观众预缓冲未来帧。比分检查点、进球、解说、换人和点球结果都只到
+ * 服务端当前播出时刻。
  */
 export function sliceTraceWindowMeta(
   header: StoredTraceHeader,
   allowedClock: number,
   full: boolean,
   recomputing: boolean,
-  /** For new knockout broadcasts, buffer video but only expose scores/events as their clock arrives. */
+  /** 事件公开时钟；缺省等于 allowedClock 对应的窗口（兼容旧调用）。 */
   visibleClock?: number,
+  /** 服务端从实际分片解码出的最后可公开帧；提供时与二进制帧严格对齐。 */
+  visibleFrame?: number,
+  /** 该帧的真实采样时间。 */
+  visibleFrameTime?: number,
 ): TraceWindowMeta {
   const { chunkOffsets: _offsets, ...baseHeader } = header
   const totalChunks = header.chunks.length
@@ -139,11 +202,44 @@ export function sliceTraceWindowMeta(
     }
   }
 
-  const revealedChunks = header.chunks.filter((chunk, index) => index === 0 || chunk.startTime <= allowedClock)
+  // 观战路径以 visibleClock 同时封住事件和二进制帧；旧调用方不传时保留原窗口语义。
+  const chunkCeiling = visibleClock ?? allowedClock
+  const revealedChunks = header.chunks.filter((chunk, index) => index === 0 || chunk.startTime <= chunkCeiling)
   const lastChunk = revealedChunks[revealedChunks.length - 1] ?? header.chunks[0]
-  const allowedFrame = lastChunk ? lastChunk.endFrame : 0
-  const checkpoints = header.checkpoints.filter((cp) => cp.frame <= allowedFrame && (visibleClock === undefined || cp.clock < header.durationSeconds || cp.clock <= visibleClock))
-  const complete = revealedChunks.length >= totalChunks && (visibleClock === undefined || checkpoints.at(-1)?.finished === true)
+  let chunks = revealedChunks
+  let allowedFrame = lastChunk ? lastChunk.endFrame : 0
+  let allowedClockOut = lastChunk ? lastChunk.endTime : 0
+  if (visibleClock !== undefined && lastChunk && lastChunk.endFrame > 0) {
+    const exactCut = visibleFrame !== undefined
+    const cutFrame = exactCut
+      ? Math.max(lastChunk.startFrame, Math.min(lastChunk.endFrame, visibleFrame!))
+      : traceFrameAtClock(lastChunk, visibleClock)
+    if (cutFrame < lastChunk.endFrame || exactCut) {
+      allowedFrame = cutFrame
+      allowedClockOut = Math.min(visibleClock, visibleFrameTime ?? lastChunk.endTime)
+      chunks = [...revealedChunks.slice(0, -1), { ...lastChunk, endFrame: cutFrame, endTime: allowedClockOut }]
+    }
+  }
+  // 检查点按自己的 clock 裁剪，避免跨截止分片的未来比分层被客户端看到。
+  const checkpoints = header.checkpoints.filter((cp) =>
+    cp.frame <= allowedFrame && (visibleClock === undefined || cp.clock <= visibleClock),
+  )
+  const eventFrame = visibleClock === undefined
+    ? allowedFrame
+    : Math.min(allowedFrame, checkpoints.at(-1)?.frame ?? 0)
+  // 名单只包含已公开首发和已发生的换人；未上场的替补名字不随轨迹头部下发。
+  const roster = visibleClock === undefined
+    ? header.roster
+    : (() => {
+        const appeared = new Set<number>()
+        for (const change of header.lineupChanges) {
+          if (change.frame > eventFrame) break
+          for (const pid of change.slots) if (pid >= 0) appeared.add(pid)
+        }
+        return header.roster.filter((player) => appeared.has(player.pid))
+      })()
+  const reachedEnd = visibleClock === undefined || visibleClock >= (lastChunk?.endTime ?? 0) - 1e-6
+  const complete = revealedChunks.length >= totalChunks && reachedEnd && (visibleClock === undefined || checkpoints.at(-1)?.finished === true)
   const lastCp = checkpoints[checkpoints.length - 1]
   const maxLogCount = lastCp?.logCount ?? 0
   const maxCommentaryCount = lastCp?.commentaryCount ?? 0
@@ -161,8 +257,9 @@ export function sliceTraceWindowMeta(
 
   return {
     ...baseHeader,
+    roster,
     ...(tacticsPool ? { tacticsPool } : {}),
-    chunks: revealedChunks,
+    chunks,
     checkpoints,
     log: header.log.slice(0, maxLogCount),
     commentary: header.commentary.slice(0, maxCommentaryCount),
@@ -170,11 +267,11 @@ export function sliceTraceWindowMeta(
       header.shoutHistory[0].slice(0, maxHomeShouts),
       header.shoutHistory[1].slice(0, maxAwayShouts),
     ],
-    fx: header.fx.filter((item) => item.frame <= allowedFrame),
-    restarts: header.restarts.filter((item) => item.frame <= allowedFrame),
-    lineupChanges: header.lineupChanges.filter((item) => item.frame <= allowedFrame),
+    fx: header.fx.filter((item) => item.frame <= eventFrame),
+    restarts: header.restarts.filter((item) => item.frame <= eventFrame),
+    lineupChanges: header.lineupChanges.filter((item) => item.frame <= eventFrame),
     allowedFrame,
-    allowedClock: lastChunk ? lastChunk.endTime : 0,
+    allowedClock: allowedClockOut,
     ...(visibleClock !== undefined && !complete ? { frameCount: allowedFrame + 1 } : {}),
     totalChunks: visibleClock === undefined || complete ? totalChunks : revealedChunks.length,
     complete,

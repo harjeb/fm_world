@@ -173,6 +173,7 @@ import { recyclableCards, renderInventory, selectedRecycleCards } from './screen
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
 import { renderMatch } from './screens/match.ts'
+import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, toggleSpectateDanmaku } from './spectate.ts'
 import { isDomainNoticeVisible, renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderDomainNoticeOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
 import { DOMAIN_NOTICE_URL } from './domain-notice.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
@@ -319,6 +320,7 @@ function go(screen: Screen): void {
     showNotice('当前没有进行中的比赛。')
     return
   }
+  if (ui.screen === 'spectate' && screen !== 'spectate') leaveSpectate({ refresh: false })
   stopTimer()
   ui.matchPlaying = false
   ui.coachPanel = false
@@ -336,6 +338,7 @@ function go(screen: Screen): void {
     ui.reviewAutoOpen = false
   }
   if (screen === 'world' || screen === 'cups') void refreshPublicWorld()
+  if (screen === 'cups') ensureSpectateList(true)
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents()
   if (screen === 'transfer' && ui.transferTab === 'ai' && isOnlineMode()) void refreshAITransferMarket()
@@ -388,6 +391,8 @@ function renderScreen(): string {
       return renderReview()
     case 'match':
       return renderMatch()
+    case 'spectate':
+      return renderSpectate()
   }
 }
 
@@ -434,7 +439,7 @@ function render(): void {
   }
   const pageKey = `${ui.screen}|${ui.clubTab}|${ui.transferTab}|${ui.reviewId ?? ''}|${ui.trainingPlayerId ?? ''}`
   const pageChanged = pageKey !== lastPageKey
-  if (pageChanged && ui.screen === 'match') resetPitchView()
+  if (pageChanged && (ui.screen === 'match' || ui.screen === 'spectate')) resetPitchView()
   morph(app, `
     <div class="app-shell">
       ${renderSidebar()}
@@ -480,10 +485,10 @@ function render(): void {
   syncAutoTraining()
   syncBatchTraining()
   syncKickoffSnapshot()
-  if (ui.screen === 'match') {
+  if (ui.screen === 'match' || ui.screen === 'spectate') {
     drawPitch()
     ensureTimer()
-    if (!game.activeMatch?.context.isLeague && !game.activeMatch?.preplayed && ui.matchEngine?.state.finished && !ui.matchPlaying && !pitchPlaybackPending() && !ui.completing) {
+    if (ui.screen === 'match' && !game.activeMatch?.context.isLeague && !game.activeMatch?.preplayed && ui.matchEngine?.state.finished && !ui.matchPlaying && !pitchPlaybackPending() && !ui.completing) {
       window.setTimeout(() => completeMatch(), 0)
     }
   } else {
@@ -672,6 +677,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   if (notice) ui.notice = notice
   maybeOpenChangelog()
   render()
+  if (firstLoad) window.setTimeout(() => resumeSpectate(), 0)
   if (ui.screen === 'challenge' && ui.challengeMode === 'cup' && clubChanged) void loadChallengeOpponents()
   if (clubChanged) {
     const viewed = ui.clubViewId ?? (ui.screen === 'world' ? ui.worldClubId : null)
@@ -2927,6 +2933,7 @@ document.addEventListener('click', async (event) => {
       void revokeAgentTokenOnline().then(() => { ui.notice = 'Agent 令牌已重置，请重新复制给 AI。'; render() }).catch((error) => { ui.notice = error instanceof Error ? error.message : '重置失败'; render() })
       break
     case 'account-logout':
+      leaveSpectate({ refresh: false })
       void logoutOnline().then(() => {
         onlineSessionRequested = false
         // 联机缓存只用于联机会话，不替换独立的离线档。
@@ -4343,6 +4350,18 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'watch-live': {
+      const matchId = actionEl.dataset.match
+      if (!matchId) break
+      openSpectate(matchId)
+      break
+    }
+    case 'spectate-exit':
+      spectateBackToCups()
+      break
+    case 'spectate-danmaku-toggle':
+      toggleSpectateDanmaku()
+      break
     case 'open-review':
       if (recordId) {
         failedMatchRecords.delete(recordId)
@@ -4896,6 +4915,13 @@ document.addEventListener('click', async (event) => {
       render()
       break
   }
+})
+
+document.addEventListener('submit', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !target.closest('[data-spectate-form]')) return
+  event.preventDefault()
+  void submitSpectateDanmaku()
 })
 
 document.addEventListener('change', async (event) => {
@@ -5562,12 +5588,39 @@ setReplay2DHooks({
   refresh: () => render(),
   feed: (entries, durationSeconds, names) => entries.map((entry) => renderCommentary(entry, durationSeconds, names)).join(''),
 })
+setSpectateHooks({
+  refresh: () => render(),
+  notice: (text) => showNotice(text),
+  enter: () => {
+    stopTimer()
+    stopReplay()
+    resetPitchView()
+    ui.screen = 'spectate'
+    ui.matchPlaying = false
+    ui.coachPanel = false
+    ui.matchAutoSubsDraft = null
+    ui.changelogOpen = false
+    ui.mobileNavOpen = false
+    ui.detailPlayerId = null
+    ui.lineupSlot = null
+  },
+  exit: () => {
+    ui.screen = 'cups'
+    resetPitchView()
+    render()
+  },
+})
 setPesViewHooks({
   refresh: () => render(),
   finished: () => completeMatch(),
   save: (engine) => syncActiveEngine(game, engine),
 })
 window.setInterval(tickRealtimeLeague, 1000)
+// 杯赛签表的直播状态（开球/准备中/可观看）会随服务器时间变化，保持轻量轮询。
+window.setInterval(() => {
+  if (ui.bootGate || ui.screen !== 'cups') return
+  ensureSpectateList()
+}, 4000)
 // 竞拍倒计时每秒走，不用整页重绘。
 window.setInterval(() => {
   if (ui.bootGate) return

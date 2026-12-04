@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.15'
+export const APP_VERSION = 'v1.2.16'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.2.16',
+    date: '2026-12-04',
+    headline: '杯赛直播观战与画面弹幕上线',
+    summary: '有真人参赛的杯赛开放直播观战和弹幕，任何登录玩家都能从签表进入 2D 直播。',
+    items: [
+      {
+        badge: '直播',
+        tone: 'gold',
+        title: '杯赛直播观战',
+        desc: '有真人参赛的杯赛开放直播观战和弹幕。开球前显示开球时间，开球后从签表或赛程点击「观看直播」即可进入 2D 直播，查看双方比分、比赛时间与文字解说；支持加时和点球，中途进入、刷新或断线重连会自动接上当前进度。纯 AI 对阵不开放观战入口。',
+      },
+      {
+        badge: '弹幕',
+        tone: 'good',
+        title: '画面滚动弹幕',
+        desc: '观战页可在画面上发送滚动弹幕，与同场观众实时交流；可随时隐藏弹幕，观战过程不会影响玩家自己的比赛和场边喊话。',
+      },
+    ],
+  },
   {
     version: 'v1.2.15',
     date: '2026-12-03',

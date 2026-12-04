@@ -772,7 +772,7 @@ function findLastAtOrBefore<T extends { frame: number }>(items: T[], frame: numb
   return ans >= 0 ? items[ans] : items[0]
 }
 
-export function findCheckpointForFrame(checkpoints: TraceCheckpoint[], frame: number): TraceCheckpoint | null {
+export function findCheckpointForFrame<T extends { frame: number }>(checkpoints: T[], frame: number): T | null {
   return findLastAtOrBefore(checkpoints, frame)
 }
 

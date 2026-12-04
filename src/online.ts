@@ -8,6 +8,8 @@ import { isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, SeasonTableRow, Fixture, TierId, ConferenceId } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
+import type { SpectateDanmaku, SpectateInfoResponse, SpectateListResponse, SpectateStateResponse } from './game/spectate.ts'
+import { mergeSpectateDanmaku, resetSpectateStore, spectateStore } from './ui/spectate-store.ts'
 import type { ReleaseAssessment } from './game/transfer-rules.ts'
 import type { NegotiationDemands } from './game/negotiation.ts'
 import { setRemoteSaver, saveGame, withoutDeferredCupPool } from './game/state.ts'
@@ -249,7 +251,9 @@ type AccountSseMessage = { type: 'account'; user: OnlineUser }
 type AuthRevokedSseMessage = { type: 'auth-revoked'; reason?: string }
 type RestartNoticeSseMessage = BuildTagged & { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
 type ClubCosmeticsSseMessage = PublicClubCosmetics & { type: 'club-cosmetics'; clubId: string }
-type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage
+type SpectateDanmuSseMessage = { type: 'spectate-danmaku'; matchId: string; message: SpectateDanmaku; serverTime?: number }
+type SpectateEndSseMessage = { type: 'spectate-end'; matchId: string; status: 'finished'; serverTime?: number }
+type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage | SpectateDanmuSseMessage | SpectateEndSseMessage
 
 const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
@@ -521,8 +525,8 @@ export async function fetchMatchReplay(matchId: string): Promise<{ engineState: 
 }
 
 /** 联机直播/赛后回放：拉取服务端权威 2D 轨迹窗口元数据（直播期间防剧透裁剪）。 */
-export async function fetchLiveTraceMeta(matchId: string, full = false): Promise<TraceWindowMeta> {
-  return requestJson<TraceWindowMeta>(`/api/match/live-trace?id=${encodeURIComponent(matchId)}${full ? '&full=1' : ''}`)
+export async function fetchLiveTraceMeta(matchId: string, full = false, spectate = false): Promise<TraceWindowMeta> {
+  return requestJson<TraceWindowMeta>(`/api/match/live-trace?id=${encodeURIComponent(matchId)}${full ? '&full=1' : ''}${spectate ? '&spectate=1' : ''}`)
 }
 
 /** 联机直播/赛后回放：拉取单个预压缩二进制轨迹块（浏览器自动解压 gzip；若服务端已重算新版本返回 stale）。 */
@@ -530,9 +534,11 @@ export async function fetchLiveTraceChunk(
   matchId: string,
   chunkIndex: number,
   rev?: string,
+  spectate = false,
 ): Promise<{ status: 'ok'; bytes: Uint8Array; rev?: string } | { status: 'stale'; rev?: string }> {
   const qs = new URLSearchParams({ id: matchId, chunk: String(chunkIndex) })
   if (rev) qs.set('rev', rev)
+  if (spectate) qs.set('spectate', '1')
   const response = await fetch(`/api/match/live-trace-chunk?${qs.toString()}`, { headers: authHeaders() })
   if (response.status === 409) {
     const payload = await response.json().catch(() => ({})) as { rev?: string }
@@ -545,6 +551,56 @@ export async function fetchLiveTraceChunk(
   const bytes = new Uint8Array(await response.arrayBuffer())
   const headerRev = response.headers.get('x-fm-trace-rev') ?? undefined
   return { status: 'ok', bytes, rev: headerRev }
+}
+
+/** 杯赛签表里的观战入口：只返回至少一方由真人执教的场次。 */
+export async function fetchSpectateList(): Promise<SpectateListResponse> {
+  return requestJson<SpectateListResponse>('/api/spectate/list')
+}
+
+export async function fetchSpectateInfo(matchId: string): Promise<SpectateInfoResponse> {
+  return requestJson<SpectateInfoResponse>(`/api/spectate/info?id=${encodeURIComponent(matchId)}`)
+}
+
+/** 轻量状态接口：带版本和游标时只取新增比分/解说，进场时取当前窗口和下一片段所需元数据。 */
+export async function fetchSpectateState(
+  matchId: string,
+  options: { sinceRev?: string; sinceLog?: number; sinceCommentary?: number; sinceFrame?: number } = {},
+): Promise<SpectateStateResponse> {
+  const qs = new URLSearchParams({ id: matchId })
+  if (options.sinceRev) qs.set('sinceRev', options.sinceRev)
+  if (options.sinceLog !== undefined) qs.set('sinceLog', String(options.sinceLog))
+  if (options.sinceCommentary !== undefined) qs.set('sinceCommentary', String(options.sinceCommentary))
+  if (options.sinceFrame !== undefined) qs.set('sinceFrame', String(options.sinceFrame))
+  return requestJson<SpectateStateResponse>(`/api/spectate/state?${qs.toString()}`)
+}
+
+export async function subscribeSpectate(matchId: string): Promise<{ ok: true; status: string; messages: SpectateDanmaku[]; serverTime: number }> {
+  return requestJson('/api/spectate/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matchId, client: clientId }),
+  })
+}
+
+export async function unsubscribeSpectate(matchId: string): Promise<void> {
+  try {
+    await requestJson('/api/spectate/unsubscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId, client: clientId }),
+    })
+  } catch {
+    // 断线/离场时服务端会在 SSE 清理里取消订阅，这里不阻塞页面切换。
+  }
+}
+
+export async function sendSpectateDanmaku(matchId: string, text: string): Promise<{ ok: true; message: SpectateDanmaku; messages: SpectateDanmaku[]; serverTime: number }> {
+  return requestJson('/api/spectate/danmaku', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matchId, text }),
+  }, ACTION_TIMEOUT_MS)
 }
 
 export async function registerOnline(
@@ -626,6 +682,7 @@ export async function logoutOnline(): Promise<void> {
   }
   eventSource?.close()
   eventSource = null
+  resetSpectateStore()
   resetOnlineSessionBuffers(true)
   setRemoteSaver(null)
   setToken(null)
@@ -715,6 +772,7 @@ function connectEvents(): void {
     slim: '1',
     delta: '1',
   })
+  if (spectateStore.active && spectateStore.matchId) params.set('spectate', spectateStore.matchId)
   if (syncedGame && Number.isSafeInteger(onlineState.revision) && onlineState.revision > 0) {
     params.set('sinceRevision', String(onlineState.revision))
     params.set('hasLive', syncedGame.activeMatch?.preplayed ? '1' : '0')
@@ -729,6 +787,13 @@ function connectEvents(): void {
     if (publicWorld) void refreshPublicWorld()
     if (viewedClub) void refreshPublicClub(viewedClub.requested).catch(() => {})
     onlineState.connected = true
+    // 自动重连后重新登记当前观战房间（查询参数覆盖首次连接，这里保证运行中换场）。
+    if (spectateStore.active && spectateStore.matchId) {
+      void subscribeSpectate(spectateStore.matchId).then((res) => {
+        mergeSpectateDanmaku(res.messages)
+        notify()
+      }).catch(() => {})
+    }
     notify()
   }
   eventSource.onerror = () => {
@@ -754,6 +819,21 @@ function connectEvents(): void {
       }
       if (parsed.type === 'chat') {
         applyChat(parsed as ChatSseMessage)
+        return
+      }
+      if (parsed.type === 'spectate-danmaku') {
+        if (parsed.matchId === spectateStore.matchId) {
+          mergeSpectateDanmaku([parsed.message])
+          notify()
+        }
+        return
+      }
+      if (parsed.type === 'spectate-end') {
+        if (parsed.matchId === spectateStore.matchId && spectateStore.broadcast) {
+          spectateStore.broadcast = { ...spectateStore.broadcast, status: 'finished', finished: true }
+          spectateStore.status = 'finished'
+          notify()
+        }
         return
       }
       if (parsed.type === 'account' && parsed.user) {

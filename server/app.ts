@@ -38,7 +38,7 @@ import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickEx
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
+import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, WorldClub, WorldState } from '../src/game/types.ts'
@@ -70,7 +70,7 @@ import {
   resolveShoutTarget,
 } from '../src/game/match/shouts.ts'
 import type { MatchState } from '../src/game/match/types.ts'
-import { buildTraceMatchState, findCheckpointForClock } from '../src/game/pes/trace.ts'
+import { buildTraceMatchState, decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame } from '../src/game/pes/trace.ts'
 import { absorbFreeAgents, aiClubIdOf, committedFunds, leadingBid, minimumBid, placeBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
@@ -101,8 +101,10 @@ import { preserveLegendAttempts, preserveLegendProgress, validateLegendSave } fr
 import { validateLegacyCupSave } from './legacy-cup-guard.ts'
 import { MatchQueue, type MatchQueueOptions } from './match-queue.ts'
 import { MatchScheduler } from './match-scheduler.ts'
-import { emptyMatchBook, matchJobId, seasonCupJobId, recordForClub, type LockedTeam, type MatchBook, type MatchJob } from './match-job.ts'
-import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta, type StoredTraceHeader } from './match-trace-store.ts'
+import { emptyMatchBook, hasHumanParticipant, matchJobId, seasonCupJobId, recordForClub, type LockedTeam, type MatchBook, type MatchJob } from './match-job.ts'
+import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta, truncateTraceChunkGz, type StoredTraceHeader } from './match-trace-store.ts'
+import { SpectateRooms } from './spectate-room.ts'
+import { SPECTATE_DANMAKU_MAX, SPECTATE_STATE_DANMAKU_LIMIT, normalizeSpectateDanmaku, type SpectateBroadcast, type SpectateDanmaku, type SpectateInfoResponse, type SpectateListResponse, type SpectateStateResponse, type SpectateStatus } from '../src/game/spectate.ts'
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook, buyShopItem } from '../src/game/shop.ts'
 import { isShopDebuffSkill } from '../src/game/data/shop-debuff-skills.ts'
@@ -1188,6 +1190,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     lastDigest: GameSectionDigest | null
     queue: Promise<void>
     pendingBroadcast: { source?: string } | null
+    /** 本连接正在观战的杯赛（复用同一条 SSE，离场/断线即取消）。 */
+    spectate: Set<string>
     closed: boolean
     cleanup?: () => void
   }
@@ -1453,6 +1457,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     onResultUpdated: (id) => {
       liveStates.delete(id)
       liveTraceHeaders.delete(id)
+      invalidateSpectateCaches(id)
       const entry = matchQueue.entries.get(id)
       const t = now()
       if (entry && entry.status !== 'published' && entry.status !== 'pruning' && t >= entry.kickoffAt && t < (entry.publishAt ?? entry.kickoffAt + LEAGUE_REALTIME_MS) + LIVE_GRACE_MS) {
@@ -3178,6 +3183,344 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return state
   }
 
+  // ── 杯赛直播观战（公开只读） ───────────────────────────────────────────────
+  const spectateRooms = new SpectateRooms<EventClient>()
+
+  type CupFixtureRef = { cup: SeasonCup; round: SeasonCupRound; fixture: SeasonCupFixture }
+  type IndexedCupFixture = CupFixtureRef & { matchId: string }
+
+  // 比赛 ID -> 签表节点。共享世界版本变化时才重建，观战读请求不再扫描全部杯赛。
+  let cupFixtureIndex: { version: number; cups: readonly SeasonCup[] | undefined; list: IndexedCupFixture[]; byId: Map<string, CupFixtureRef> } | null = null
+  function indexedCupFixtures(): IndexedCupFixture[] {
+    const season = sharedWorld.world.seasonCups
+    if (!season || season.seasonIndex !== sharedWorld.world.seasonIndex) {
+      if (cupFixtureIndex) cupFixtureIndex = null
+      return []
+    }
+    if (cupFixtureIndex && cupFixtureIndex.version === sharedWorldVersion && cupFixtureIndex.cups === season.cups) return cupFixtureIndex.list
+    const list: IndexedCupFixture[] = []
+    const byId = new Map<string, CupFixtureRef>()
+    for (const cup of season.cups) for (const round of cup.rounds) for (const fixture of round.fixtures) {
+      const matchId = seasonCupJobId(sharedWorld.world.seasonIndex, cup.id, fixture.id)
+      const ref = { cup, round, fixture }
+      list.push({ ...ref, matchId })
+      byId.set(matchId, ref)
+    }
+    cupFixtureIndex = { version: sharedWorldVersion, cups: season.cups, list, byId }
+    return list
+  }
+
+  function findCupFixtureRef(matchId: string): CupFixtureRef | undefined {
+    indexedCupFixtures()
+    return cupFixtureIndex?.byId.get(matchId)
+  }
+
+  function spectateHumanClub(clubId: string): boolean {
+    const owner = sharedWorld.owners[clubId]
+    return !!owner && !isVacantSeat(owner) && db.accounts.some((item) => item.id === owner)
+  }
+
+  function spectateTeamInfo(clubId: string, locked?: LockedTeam): SpectateBroadcast['home'] {
+    const legend = legendCupTeamById(clubId)
+    const club = sharedWorld.world.clubs.find((item) => item.id === clubId || item.squadKey === clubId)
+    const team = locked?.team
+    return {
+      id: clubId,
+      name: team?.name ?? club?.name ?? legend?.name ?? legendCupMetaById(clubId)?.name ?? clubId,
+      color: team?.color ?? club?.color ?? legend?.color ?? '#5b8cff',
+      human: locked ? !locked.ai : spectateHumanClub(clubId),
+    }
+  }
+
+  type SpectateJobMeta = {
+    home: SpectateBroadcast['home']
+    away: SpectateBroadcast['away']
+    kickoffAt: number
+    extendedLive: boolean
+    hasHuman: boolean
+  }
+  // 同一场比赛的锁阵快照只解码一次；观众请求只取队伍/规则元数据，不重复解析整份阵容。
+  const spectateJobMeta = new Map<string, SpectateJobMeta>()
+  function spectateJobMetaOf(matchId: string, ref: CupFixtureRef): SpectateJobMeta | undefined {
+    const cached = spectateJobMeta.get(matchId)
+    if (cached) return cached
+    if (!matchQueue.entries.has(matchId)) return undefined
+    let input: MatchJob
+    try { input = matchQueue.readInput(matchId) } catch { return undefined }
+    if (input.competition?.kind !== 'seasonCup') return undefined
+    const meta: SpectateJobMeta = {
+      home: spectateTeamInfo(ref.fixture.homeId, input.home),
+      away: spectateTeamInfo(ref.fixture.awayId, input.away),
+      kickoffAt: input.kickoffAt,
+      extendedLive: input.competition.extraTimeVersion === 1,
+      hasHuman: hasHumanParticipant(input),
+    }
+    spectateJobMeta.set(matchId, meta)
+    const limit = memoryMonitor.isUnderPressure() ? 24 : 64
+    while (spectateJobMeta.size > limit) spectateJobMeta.delete(spectateJobMeta.keys().next().value!)
+    return meta
+  }
+
+  const spectateMetaCache = new Map<string, { meta: ReturnType<typeof sliceTraceWindowMeta>; checkpoint: ReturnType<typeof findCheckpointForClock> }>()
+  const traceChunkCache = new Map<string, Buffer>()
+  type TraceCut = { index: number; frame: number; time: number }
+  const traceCutCache = new Map<string, TraceCut>()
+
+  function invalidateSpectateCaches(matchId?: string): void {
+    if (!matchId) {
+      spectateJobMeta.clear()
+      spectateMetaCache.clear()
+      traceChunkCache.clear()
+      return
+    }
+    spectateJobMeta.delete(matchId)
+    for (const key of spectateMetaCache.keys()) if (key.startsWith(`${matchId}|`)) spectateMetaCache.delete(key)
+    for (const key of traceChunkCache.keys()) if (key.startsWith(`${matchId}|`)) traceChunkCache.delete(key)
+    for (const key of traceCutCache.keys()) if (key.startsWith(`${matchId}|`)) traceCutCache.delete(key)
+  }
+
+  function traceChunkOf(id: string, traceInfo: NonNullable<ReturnType<typeof liveTraceHeaderOf>>, chunkIndex: number, cutFrame?: number): Buffer | null {
+    const chunk = traceInfo.header.chunks[chunkIndex]
+    const partial = !!chunk && cutFrame !== undefined && cutFrame < chunk.endFrame
+    const key = `${id}|${traceInfo.header.rev}|${chunkIndex}${partial ? `|c${cutFrame}` : ''}`
+    const cached = traceChunkCache.get(key)
+    if (cached) return cached
+    let gz = readTraceChunkGz(traceInfo.filePath, traceInfo.header, traceInfo.dataStart, chunkIndex)
+    if (!gz) return null
+    if (partial) gz = truncateTraceChunkGz(gz, traceInfo.header, chunk!, cutFrame!)
+    traceChunkCache.set(key, gz)
+    const limit = memoryMonitor.isUnderPressure() ? 32 : 192
+    while (traceChunkCache.size > limit) traceChunkCache.delete(traceChunkCache.keys().next().value!)
+    return gz
+  }
+
+  /** 从实际压缩分片解码出最后一帧，保证 meta 的 allowedFrame/allowedClock 与二进制帧完全一致。 */
+  function traceCutOf(id: string, traceInfo: NonNullable<ReturnType<typeof liveTraceHeaderOf>>, clock: number): TraceCut | null {
+    const header = traceInfo.header
+    let chunk = header.chunks[0]
+    for (const item of header.chunks) {
+      if (item.startTime > clock) break
+      chunk = item
+    }
+    if (!chunk) return null
+    const key = `${id}|${header.rev}|${chunk.index}|${Math.floor(clock * 10)}`
+    const cached = traceCutCache.get(key)
+    if (cached) return cached
+    const fullGz = traceChunkOf(id, traceInfo, chunk.index)
+    if (!fullGz) return null
+    const decoded = decodeTraceChunk(zlib.gunzipSync(fullGz), header.posScale)
+    let lo = 0, hi = decoded.count - 1, ans = 0
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (decoded.times[mid] <= clock + 1e-6) { ans = mid; lo = mid + 1 }
+      else hi = mid - 1
+    }
+    const cut: TraceCut = { index: chunk.index, frame: chunk.startFrame + ans, time: decoded.times[ans] }
+    traceCutCache.set(key, cut)
+    const limit = memoryMonitor.isUnderPressure() ? 16 : 64
+    while (traceCutCache.size > limit) traceCutCache.delete(traceCutCache.keys().next().value!)
+    return cut
+  }
+
+  function spectateClockOf(fallbackKickoffAt: number, extendedLive: boolean, t: number): number {
+    const active = {
+      context: { isLeague: false, durationSeconds: LOGIC_MATCH_SECONDS },
+      startedAt: fallbackKickoffAt,
+      ...(extendedLive ? { extendedLive: true as const } : {}),
+    } as ActiveMatchSave
+    return leagueMatchClock(active, t)
+  }
+
+  type SpectateMatch = {
+    ref: CupFixtureRef
+    entry: ReturnType<MatchQueue['entries']['get']>
+    broadcast: SpectateBroadcast
+    trace: ReturnType<typeof liveTraceHeaderOf>
+    meta?: ReturnType<typeof sliceTraceWindowMeta>
+    checkpoint?: ReturnType<typeof findCheckpointForClock>
+    officialFinished: boolean
+    clock: number
+    recomputing: boolean
+    full: boolean
+  }
+
+  /** 终场主动清房：先通知同一条 SSE 上的观众，再移除订阅、近期消息与限频记录。 */
+  function finishSpectateRoom(matchId: string, serverTime: number): void {
+    const payload = `data: ${JSON.stringify({ type: 'spectate-end', matchId, status: 'finished', serverTime })}\n\n`
+    for (const client of [...spectateRooms.subscribers(matchId)]) {
+      if (client.spectate.delete(matchId)) sendClientRaw(client, payload)
+    }
+    spectateRooms.clear(matchId)
+  }
+
+  /**
+   * 杯赛观战资格与实时窗口。资格完全以锁阵快照为准：只有至少一方不是纯 AI 才开放；
+   * 纯 AI 对阵即便直接猜中任务 ID 也返回 403。
+   */
+  function spectateMatchOf(
+    matchId: string,
+    options: { withState?: boolean; t?: number; ref?: CupFixtureRef } = {},
+  ): { ok: true; value: SpectateMatch } | { ok: false; status: number; error: string } {
+    if (!/^q-[a-f0-9]{64}$/.test(matchId)) return { ok: false, status: 404, error: '没有这场比赛的直播' }
+    const ref = options.ref ?? findCupFixtureRef(matchId)
+    if (!ref) return { ok: false, status: 404, error: '没有这场比赛的直播' }
+    const entry = matchQueue.entries.get(matchId)
+    const jobMeta = entry ? spectateJobMetaOf(matchId, ref) : undefined
+    // 有任务却读不出锁阵元数据时不回退到所有权猜测，避免把纯 AI 场次误开放。
+    if (entry && !jobMeta) return { ok: false, status: 503, error: '直播数据暂时无法读取' }
+    const home = jobMeta?.home ?? spectateTeamInfo(ref.fixture.homeId)
+    const away = jobMeta?.away ?? spectateTeamInfo(ref.fixture.awayId)
+    const hasHuman = jobMeta?.hasHuman ?? (home.human || away.human)
+    if (!hasHuman) return { ok: false, status: 403, error: '纯 AI 对阵不开放直播观战' }
+    const t = options.t ?? now()
+    const kickoffAt = jobMeta?.kickoffAt ?? ref.fixture.kickoffAt
+    const extendedLive = jobMeta?.extendedLive ?? false
+    const trace = entry ? liveTraceHeaderOf(matchId) : null
+    const recomputing = matchQueue.isRecomputing(matchId)
+    const officialFinished = !!ref.fixture.played || entry?.status === 'published'
+    const clock = spectateClockOf(kickoffAt, extendedLive, t)
+    const lastCp = trace?.header.checkpoints.at(-1)
+    const traceFinished = !!lastCp?.finished && !recomputing && clock >= lastCp.clock - 0.5
+    let status: SpectateStatus
+    if (t < kickoffAt) status = 'scheduled'
+    else if (!trace) status = officialFinished ? 'finished' : 'preparing'
+    else status = officialFinished || traceFinished ? 'finished' : 'live'
+    const full = officialFinished
+    const withState = options.withState !== false && status !== 'scheduled' && status !== 'preparing' && !!trace
+    let meta: ReturnType<typeof sliceTraceWindowMeta> | undefined
+    let checkpoint: ReturnType<typeof findCheckpointForClock>
+    if (withState) {
+      // 与轨迹 10 Hz 采样对齐，同一小窗的多个观众复用切片，又不会把 100ms 内的新事件长期压住。
+      const bucket = Math.floor(clock * 10)
+      const key = `${matchId}|${trace!.header.rev}|${full ? 'full' : bucket}`
+      const cached = spectateMetaCache.get(key)
+      if (cached) {
+        meta = cached.meta
+        checkpoint = cached.checkpoint
+      } else {
+        const cut = full ? null : traceCutOf(matchId, trace!, clock)
+        meta = sliceTraceWindowMeta(trace!.header, full ? Number.POSITIVE_INFINITY : clock, full, recomputing, full ? undefined : clock, cut?.frame, cut?.time)
+        checkpoint = findCheckpointForFrame(meta.checkpoints, full ? Number.POSITIVE_INFINITY : meta.allowedFrame) ?? undefined
+        spectateMetaCache.set(key, { meta, checkpoint })
+        const limit = memoryMonitor.isUnderPressure() ? 4 : 24
+        while (spectateMetaCache.size > limit) spectateMetaCache.delete(spectateMetaCache.keys().next().value!)
+      }
+    }
+    const broadcast: SpectateBroadcast = {
+      matchId,
+      cupId: ref.cup.id,
+      cupName: ref.cup.name,
+      fixtureId: ref.fixture.id,
+      round: ref.round.round,
+      ...(ref.round.stage ? { stage: ref.round.stage } : {}),
+      ...(ref.fixture.leg ? { leg: ref.fixture.leg } : {}),
+      kickoffAt,
+      home,
+      away,
+      hasHuman,
+      status,
+      durationSeconds: LOGIC_MATCH_SECONDS,
+      ...(extendedLive ? { extendedLive: true as const } : {}),
+      startedAt: kickoffAt,
+      ...(status === 'live' || status === 'finished' ? { traceRev: trace?.header.rev } : {}),
+      ...(checkpoint ? { score: { ...checkpoint.score }, clock: checkpoint.clock, finished: checkpoint.finished } : {}),
+      ...(checkpoint?.shootout ? { shootout: { ...checkpoint.shootout } } : {}),
+    }
+    if (status === 'finished') finishSpectateRoom(matchId, t)
+    return { ok: true, value: { ref, entry, broadcast, trace, meta, checkpoint, officialFinished, clock, recomputing, full } }
+  }
+
+  function spectateList(t: number): SpectateListResponse {
+    const broadcasts: SpectateBroadcast[] = []
+    for (const ref of indexedCupFixtures()) {
+      // 已公布且超过两小时的比赛不再占签表入口；正在播或刚终场的保留给仍在页面里的观众。
+      if (ref.fixture.played && t > ref.fixture.kickoffAt + 2 * 3600_000) continue
+      const found = spectateMatchOf(ref.matchId, { withState: false, t, ref })
+      if (found.ok) broadcasts.push(found.value.broadcast)
+    }
+    broadcasts.sort((a, b) => a.kickoffAt - b.kickoffAt || a.cupId.localeCompare(b.cupId))
+    return { broadcasts, serverTime: t }
+  }
+
+  function spectateStateOf(match: SpectateMatch, params: { sinceRev?: string; sinceLog?: number; sinceCommentary?: number; sinceFrame?: number }): SpectateStateResponse {
+    const meta = match.meta
+    const cp = match.checkpoint
+    const resetByRev = !!params.sinceRev && params.sinceRev !== meta?.rev
+    const sinceLogRaw = Number.isFinite(params.sinceLog) ? Math.max(0, Math.trunc(params.sinceLog!)) : 0
+    const sinceCommentaryRaw = Number.isFinite(params.sinceCommentary) ? Math.max(0, Math.trunc(params.sinceCommentary!)) : 0
+    const logLength = meta?.log.length ?? 0
+    const commentaryLength = meta?.commentary.length ?? 0
+    const sinceFrameRaw = Number.isFinite(params.sinceFrame) ? Math.max(0, Math.trunc(params.sinceFrame!)) : undefined
+    const resetByCursor = sinceLogRaw > logLength || sinceCommentaryRaw > commentaryLength
+    const resetByFrame = sinceFrameRaw !== undefined && sinceFrameRaw > (meta?.checkpoints.at(-1)?.frame ?? -1)
+    const reset = resetByRev || resetByCursor || resetByFrame
+    const sinceLog = reset ? 0 : sinceLogRaw
+    const sinceCommentary = reset ? 0 : sinceCommentaryRaw
+    const timeline = (meta?.checkpoints ?? []).map((checkpoint) => ({
+      frame: checkpoint.frame,
+      clock: checkpoint.clock,
+      half: checkpoint.half,
+      ...(checkpoint.extraTimePlayed ? { extraTimePlayed: true as const } : {}),
+      finished: checkpoint.finished,
+      score: { ...checkpoint.score },
+      ...(checkpoint.shootout ? { shootout: { ...checkpoint.shootout } } : {}),
+      logCount: checkpoint.logCount,
+      commentaryCount: checkpoint.commentaryCount,
+    }))
+    return {
+      broadcast: match.broadcast,
+      serverTime: now(),
+      ...(meta ? { traceRev: meta.rev } : {}),
+      allowedClock: meta?.allowedClock ?? 0,
+      allowedFrame: meta?.allowedFrame ?? 0,
+      totalChunks: meta?.totalChunks ?? 0,
+      complete: meta?.complete ?? false,
+      recomputing: match.recomputing,
+      score: cp?.score ?? { home: 0, away: 0 },
+      ...(cp?.shootout ? { shootout: { ...cp.shootout } } : {}),
+      clock: cp?.clock ?? 0,
+      half: cp?.half ?? 1,
+      phase: cp?.finished ? 'finished' : cp?.shootout ? 'shootout' : (cp?.extraTimePlayed ? 'extra' : 'play'),
+      finished: cp?.finished ?? false,
+      reset,
+      logIndex: logLength,
+      commentaryIndex: commentaryLength,
+      timeline: reset || sinceFrameRaw === undefined ? timeline : timeline.filter((checkpoint) => checkpoint.frame > sinceFrameRaw),
+      log: reset ? (meta?.log ?? []) : (meta?.log.slice(sinceLog) ?? []),
+      commentary: reset ? (meta?.commentary ?? []) : (meta?.commentary.slice(sinceCommentary) ?? []),
+      danmaku: spectateRooms.recent(match.broadcast.matchId).slice(-SPECTATE_STATE_DANMAKU_LIMIT),
+    }
+  }
+
+  function spectateSubscribe(account: Account, matchId: string, clientId?: string): { ok: true; messages: SpectateDanmaku[]; status: SpectateStatus } | { ok: false; status: number; error: string } {
+    const found = spectateMatchOf(matchId, { withState: false })
+    if (!found.ok) return { ok: false, status: found.status, error: found.error }
+    if (found.value.broadcast.status === 'finished') return { ok: false, status: 409, error: '直播已结束' }
+    const group = clients.get(account.id)
+    let messages: SpectateDanmaku[] = []
+    if (group) for (const client of group) {
+      if (clientId && client.id !== clientId) continue
+      // 每条连接只保留当前观看房间；手动换场/重连时立即退订旧场。
+      for (const old of [...client.spectate]) {
+        if (old === matchId) continue
+        client.spectate.delete(old)
+        spectateRooms.leave(old, client)
+      }
+      client.spectate.add(matchId)
+      messages = spectateRooms.join(matchId, client, now())
+    }
+    if (!group || messages.length === 0) messages = spectateRooms.recent(matchId)
+    return { ok: true, messages, status: found.value.broadcast.status }
+  }
+
+  /** 没有读请求时也由后台主动结束房间，确保终场订阅/限频记录及时释放。 */
+  function cleanupSpectateRooms(t: number): void {
+    for (const matchId of spectateRooms.matchIds()) {
+      const found = spectateMatchOf(matchId, { withState: false, t })
+      if (!found.ok || found.value.broadcast.status === 'finished') finishSpectateRoom(matchId, t)
+    }
+  }
+
   /**
    * 开球后到公布前（10 分钟，LEAGUE_REALTIME_MS），这位教练能“看直播”的那场比赛。
    * 比赛早在开球前 30 分钟锁定阵容、由后台子进程算好，这里只下发开球那一刻的初始引擎状态：
@@ -4398,9 +4741,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     })
     const sendJson = (status: number, value: unknown, stream = false) =>
       sendCompressedJson(req, res, status, value, { stream, isUnderPressure: memoryMonitor.isUnderPressure })
-    advanceSharedWorld()
-    autoRollSharedSeason()
-    autoPlayoff()
+    // 观战读请求只读已缓存/已落盘的轨迹与赛程，不推进共享世界、不重新规划赛季。
+    const spectateRead = req.method === 'GET' && (
+      url.pathname === '/api/spectate/list'
+      || url.pathname === '/api/spectate/info'
+      || url.pathname === '/api/spectate/state'
+      // 轨迹读取只消费已由后台队列落盘的数据；参赛教练和观众走同一条轻量路径。
+      || url.pathname === '/api/match/live-trace'
+      || url.pathname === '/api/match/live-trace-chunk'
+    )
+    if (!spectateRead) {
+      advanceSharedWorld()
+      autoRollSharedSeason()
+      autoPlayoff()
+    }
     if (url.pathname === '/api/health') {
       json(res, 200, {
         ok: true,
@@ -5093,13 +5447,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const finishedRecord = !isLive
         ? [...account.game.matchHistory, ...account.game.challengeHistory].find((item) => item.id === id)
         : undefined
-      if (!isLive && !finishedRecord) return json(res, 404, { error: '没有权限查看该场直播轨迹' })
+      const t = now()
+      if (!isLive && !finishedRecord) {
+        // 公开杯赛直播：任何登录玩家都可看，但赛前、准备中与纯 AI 场次不释放轨迹。
+        const found = spectateMatchOf(id, { t })
+        if (!found.ok) return json(res, found.status, { error: found.error })
+        if (found.value.broadcast.status === 'scheduled') return json(res, 425, { error: '比赛尚未开球' })
+        if (found.value.broadcast.status === 'preparing') return json(res, 425, { error: '直播准备中' })
+        if (!found.value.meta) return json(res, 503, { error: '直播轨迹暂时无法读取' })
+        await sendJson(200, { ...found.value.meta, serverTime: t }, true)
+        return
+      }
       const traceInfo = liveTraceHeaderOf(id)
       if (!traceInfo) return matchQueue.traceFile(id)
         ? json(res, 503, { error: '轨迹文件暂时无法读取' })
         : json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
-      const t = now()
-      const clock = isLive ? leagueMatchClock(live, t) : Infinity
+      const clock = isLive ? leagueMatchClock(live, t) : Number.POSITIVE_INFINITY
       const meta = sliceTraceWindowMeta(traceInfo.header, clock + 30, !isLive, matchQueue.isRecomputing(id), isLive && live.extendedLive ? clock : undefined)
       await sendJson(200, { ...meta, serverTime: t }, true)
       return
@@ -5117,8 +5480,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const finishedRecord = !isLive
         ? [...account.game.matchHistory, ...account.game.challengeHistory].find((item) => item.id === id)
         : undefined
-      if (!isLive && !finishedRecord) return json(res, 404, { error: '没有权限查看该场直播轨迹' })
-      const traceInfo = liveTraceHeaderOf(id)
+      const t = now()
+      let traceInfo = liveTraceHeaderOf(id)
+      let allowedClock: number | undefined
+      if (!isLive && !finishedRecord) {
+        const found = spectateMatchOf(id, { t })
+        if (!found.ok) return json(res, found.status, { error: found.error })
+        if (found.value.broadcast.status === 'scheduled') return json(res, 425, { error: '比赛尚未开球' })
+        if (found.value.broadcast.status === 'preparing') return json(res, 425, { error: '直播准备中' })
+        traceInfo = found.value.trace
+        // 与 meta 使用同一个缓存窗口边界，避免元数据与二进制帧相差一个采样帧。
+        allowedClock = found.value.full ? Number.POSITIVE_INFINITY : (found.value.meta?.allowedClock ?? found.value.clock)
+      }
       if (!traceInfo) return matchQueue.traceFile(id)
         ? json(res, 503, { error: '轨迹文件暂时无法读取' })
         : json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
@@ -5127,16 +5500,23 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const chunkMeta = traceInfo.header.chunks[chunkIndex]
       if (!chunkMeta) return json(res, 404, { error: '轨迹块不存在' })
-      if (isLive) {
-        const allowedClock = leagueMatchClock(live, now()) + 30
-        if (chunkIndex > 0 && chunkMeta.startTime > allowedClock) {
-          return json(res, 403, { error: '该直播片段尚未到播映时间' })
-        }
+      if (isLive) allowedClock = leagueMatchClock(live, t) + 30
+      if (allowedClock !== undefined && allowedClock !== Number.POSITIVE_INFINITY && chunkIndex > 0 && chunkMeta.startTime > allowedClock) {
+        return json(res, 403, { error: '该直播片段尚未到播映时间' })
       }
-      const gz = readTraceChunkGz(traceInfo.filePath, traceInfo.header, traceInfo.dataStart, chunkIndex)
+      let cutFrame: number | undefined
+      if (allowedClock !== undefined && allowedClock !== Number.POSITIVE_INFINITY && chunkMeta.startTime <= allowedClock && chunkMeta.endTime > allowedClock) {
+        const cut = traceCutOf(id, traceInfo, allowedClock)
+        if (!cut || cut.index !== chunkIndex) return json(res, 503, { error: '轨迹块截断信息暂时无法读取' })
+        cutFrame = cut.frame
+      }
+      const partial = cutFrame !== undefined && cutFrame < chunkMeta.endFrame
+      if (partial && cutFrame! < chunkMeta.startFrame) return json(res, 403, { error: '该直播片段尚未到播映时间' })
+      const gz = traceChunkOf(id, traceInfo, chunkIndex, cutFrame)
       if (!gz) return json(res, 503, { error: '轨迹块暂时无法读取' })
       const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase()
-      const cacheControl = expectedRev ? 'private, max-age=300' : 'no-store'
+      // 跨截止时刻的分片会随服务器时钟继续增长，不能复用旧 HTTP 缓存。
+      const cacheControl = partial ? 'no-store' : expectedRev ? 'private, max-age=300' : 'no-store'
       if (acceptEncoding.includes('gzip')) {
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
@@ -5144,6 +5524,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           'Content-Length': String(gz.byteLength),
           'Cache-Control': cacheControl,
           'X-FM-Trace-Rev': traceInfo.header.rev,
+          ...(partial ? { 'X-FM-Trace-Cut': String(cutFrame) } : {}),
         })
         res.end(gz)
       } else {
@@ -5153,6 +5534,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           'Content-Length': String(raw.byteLength),
           'Cache-Control': cacheControl,
           'X-FM-Trace-Rev': traceInfo.header.rev,
+          ...(partial ? { 'X-FM-Trace-Cut': String(cutFrame) } : {}),
         })
         res.end(raw)
       }
@@ -6051,6 +6433,98 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/spectate/list' && req.method === 'GET') {
+      json(res, 200, spectateList(now()))
+      return
+    }
+
+    if (url.pathname === '/api/spectate/info' && req.method === 'GET') {
+      const id = url.searchParams.get('id') ?? ''
+      const found = spectateMatchOf(id)
+      if (!found.ok) return json(res, found.status, { error: found.error })
+      const payload: SpectateInfoResponse = { broadcast: found.value.broadcast, serverTime: now() }
+      json(res, 200, payload)
+      return
+    }
+
+    // 轻量观战状态：按服务端时钟释放比分与解说，客户端带版本/游标时只返回新增部分。
+    if (url.pathname === '/api/spectate/state' && req.method === 'GET') {
+      const id = url.searchParams.get('id') ?? ''
+      const found = spectateMatchOf(id)
+      if (!found.ok) return json(res, found.status, { error: found.error })
+      const readInt = (name: string) => {
+        const raw = url.searchParams.get(name)
+        return raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : undefined
+      }
+      const state = spectateStateOf(found.value, {
+        sinceRev: url.searchParams.get('sinceRev') ?? undefined,
+        sinceLog: readInt('sinceLog'),
+        sinceCommentary: readInt('sinceCommentary'),
+        sinceFrame: readInt('sinceFrame'),
+      })
+      json(res, 200, state)
+      return
+    }
+
+    if (url.pathname === '/api/spectate/subscribe' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+      const clientId = typeof body.client === 'string' ? body.client : undefined
+      const subscribed = spectateSubscribe(account, matchId, clientId)
+      json(res, subscribed.ok ? 200 : subscribed.status, subscribed.ok
+        ? { ok: true, status: subscribed.status, messages: subscribed.messages, serverTime: now() }
+        : { error: subscribed.error })
+      return
+    }
+
+    if (url.pathname === '/api/spectate/unsubscribe' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+      const clientId = typeof body.client === 'string' ? body.client : undefined
+      if (!/^q-[a-f0-9]{64}$/.test(matchId)) return json(res, 400, { error: '无效的比赛 ID' })
+      const group = clients.get(account.id)
+      if (group) for (const client of group) {
+        if (clientId && client.id !== clientId) continue
+        client.spectate.delete(matchId)
+        spectateRooms.leave(matchId, client)
+      }
+      json(res, 200, { ok: true })
+      return
+    }
+
+    // 弹幕：登录、直播状态、文本长度与发送频率都在服务端校验；客户端只按纯文本渲染。
+    if (url.pathname === '/api/spectate/danmaku' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+      const found = spectateMatchOf(matchId)
+      if (!found.ok) return json(res, found.status, { error: found.error })
+      if (found.value.broadcast.status !== 'live') {
+        return json(res, found.value.broadcast.status === 'finished' ? 409 : 425, { error: found.value.broadcast.status === 'finished' ? '直播已结束' : '直播尚未开始' })
+      }
+      const text = normalizeSpectateDanmaku(body.text)
+      if (!text) return json(res, 400, { error: `弹幕需为 1–${SPECTATE_DANMAKU_MAX} 个字` })
+      const t = now()
+      const rate = spectateRooms.checkRate(matchId, account.id, t)
+      if (!rate.ok) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(rate.retryAfterMs / 1000))))
+        return json(res, 429, { error: rate.error })
+      }
+      const message: SpectateDanmaku = {
+        id: `d-${crypto.randomBytes(8).toString('hex')}`,
+        matchId,
+        userId: account.id,
+        userName: account.username,
+        clubName: account.game.clubName,
+        text,
+        at: t,
+      }
+      spectateRooms.append(matchId, message)
+      const payload = `data: ${JSON.stringify({ type: 'spectate-danmaku', matchId, message, serverTime: t })}\n\n`
+      for (const client of spectateRooms.subscribers(matchId)) sendClientRaw(client, payload)
+      json(res, 200, { ok: true, message, messages: spectateRooms.recent(matchId).slice(-SPECTATE_STATE_DANMAKU_LIMIT), serverTime: t })
+      return
+    }
+
     if (url.pathname === '/api/events' && req.method === 'GET') {
       openEvents(req, res, account, url)
       return
@@ -6085,9 +6559,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       lastDigest: null,
       queue: Promise.resolve(),
       pendingBroadcast: null,
+      spectate: new Set(),
       closed: false,
     }
     group.add(client)
+    // 刷新/断线重连和手动订阅共用同一套资格、纯 AI 与直播状态校验；
+    // 每条连接只保留当前观看的比赛，重连时自动退订旧场。
+    for (const matchId of String(url.searchParams.get('spectate') ?? '').split(',')) {
+      if (!/^q-[a-f0-9]{64}$/.test(matchId)) continue
+      spectateSubscribe(account, matchId, client.id)
+    }
     const clientRev = parseEventRevision(req.headers['last-event-id']) ?? parseEventRevision(url.searchParams.get('sinceRevision'))
     const hasLiveParam = url.searchParams.get('hasLive')
     const liveShoutsParam = url.searchParams.get('liveShouts')
@@ -6160,6 +6641,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       clearInterval(heartbeat)
       if (client.closed) return
       client.closed = true
+      for (const matchId of client.spectate) spectateRooms.leave(matchId, client)
+      client.spectate.clear()
       group!.delete(client)
       if (group!.size === 0) {
         clients.delete(account.id)
@@ -6236,12 +6719,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
 
+  let lastSpectatePruneAt = -Infinity
   async function runMatchQueue(): Promise<void> {
     if (closed) return
+    const tickNow = now()
+    if (tickNow - lastSpectatePruneAt > 60_000 || tickNow < lastSpectatePruneAt) {
+      lastSpectatePruneAt = tickNow
+      spectateRooms.pruneStale(tickNow)
+    }
     const changed = advanceSharedWorld()
     await matchQueue.pump(now())
     if (closed) return
     const published = matchScheduler.refresh(now())
+    cleanupSpectateRooms(tickNow)
     // 空闲或仅在提前计算时，不必每秒复制所有账号的整份存档。
     const newsPublished = updateRoundNews()
     const bestXIPublished = updateDailyBestXI()
