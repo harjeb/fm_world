@@ -1,4 +1,4 @@
-import { publicClubCosmetics, type ClubCosmeticsChange, type PublicClubCosmetics } from './game/club-cosmetics.ts'
+import { PUBLIC_CLUB_COSMETIC_FIELDS, publicClubCosmetics, type ClubCosmeticsChange, type PublicClubCosmetics } from './game/club-cosmetics.ts'
 import type { AchievementClaimResult } from './game/achievements.ts'
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { DailyBestXISet } from './game/types.ts'
@@ -85,8 +85,8 @@ export function publicCosmeticsFor(id: string): PublicClubCosmetics | undefined 
 }
 
 function applyPublicCosmetics(club: WorldPublicClub, cosmetics: PublicClubCosmetics): WorldPublicClub {
-  const { equippedTitle, equippedKitPattern, equippedKitTemplate, equippedNameStyle } = cosmetics
-  return { ...club, equippedTitle, equippedKitPattern, equippedKitTemplate, equippedNameStyle }
+  const fields = Object.fromEntries(PUBLIC_CLUB_COSMETIC_FIELDS.map((field) => [field, cosmetics[field]]))
+  return { ...club, ...fields }
 }
 
 function withPushedCosmetics(club: WorldPublicClub): WorldPublicClub {

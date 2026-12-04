@@ -1,3 +1,6 @@
+import { KIT_DECALS, KIT_DECAL_PLACEMENTS, KIT_PATTERN_CATALOG, isKitColor, type KitDecalId, type KitDecalPlacement, type KitPatternId } from './kit-catalog.ts'
+
+export { KIT_DECALS, KIT_DECAL_PLACEMENTS }
 export type ClubTitleDef = { name: string; source: string; grade?: 'SS' | 'SSS' }
 
 export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
@@ -15,14 +18,8 @@ export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
   feat_gk_saves_12: { name: '叹息之墙', source: '单场门将 12 次扑救' },
 }
 
-export const KIT_PATTERNS = {
-  feat_season_champion: { name: '金星竖条纹', color: '#fbd469', path: 'M21 0h6v100h-6z M47 0h6v100h-6z M73 0h6v100h-6z' },
-  feat_season_100_goals: { name: '烈焰斜绶带', color: '#ff865f', path: 'M0 9L100 71v20L0 29z M0 36L100 98v-3L0 33z' },
-  feat_league_unbeaten_15: { name: '凯旋菱格纹', color: '#dcf6ff', path: 'M25 0l17 25-17 25L8 25z M75 0l17 25-17 25-17-25z M50 28l15 22-15 22-15-22z M25 50l17 25-17 25L8 75z M75 50l17 25-17 25-17-25z' },
-  feat_legend_splus_win: { name: '传奇双环纹', color: '#eddaff', path: 'M0 37h100v8H0z M0 54h100v8H0z' },
-  feat_rainbow_books_5: { name: '星辰细条纹', color: '#a9ebff', path: 'M20 0h2v100h-2z M34 0h2v100h-2z M49 0h2v100h-2z M64 0h2v100h-2z M78 0h2v100h-2z M50 27l2 5 5 2-5 2-2 5-2-5-5-2 5-2z' },
-  feat_peak_80: { name: '荣耀 V 字翼', color: '#ffedaa', path: 'M0 22l50 30 50-30v12L50 64 0 34z M0 40l50 30 50-30v4L50 74 0 44z' },
-} as const
+/** 球衣花纹：6 款已投放的成就花纹 + 已设计待投放的花纹库（见 kit-catalog.ts，reserved 标记）。 */
+export const KIT_PATTERNS = KIT_PATTERN_CATALOG
 
 export const KIT_TEMPLATES = {
   kit_retro_collar: { name: '复古翻领经典款', price: 400, description: '撞色翻领与袖口双细环', trim: '#f9e9cd', cut: 'M0 27l13 21 4-3L4 25z M0 34l10 17 2-2L2 32z M100 27L87 48l-4-3 13-20z M100 34L90 51l-2-2 10-17z M33 0l17 15-10 6L28 7z M67 0L50 15l10 6L72 7z' },
@@ -39,7 +36,7 @@ export const CLUB_NAME_STYLES = {
 } as const
 
 export type ClubNameStyleId = keyof typeof CLUB_NAME_STYLES
-export type KitPatternId = keyof typeof KIT_PATTERNS
+export type { KitPatternId, KitDecalId, KitDecalPlacement }
 export type KitTemplateId = keyof typeof KIT_TEMPLATES
 
 export type ClubCosmeticsState = {
@@ -51,9 +48,23 @@ export type ClubCosmeticsState = {
   equippedKitTemplate?: string
   unlockedNameStyles: ClubNameStyleId[]
   equippedNameStyle?: ClubNameStyleId
+  /** 贴花（图案）收藏；老存档没有这个字段。 */
+  unlockedKitDecals?: string[]
+  equippedKitDecal?: string
+  kitDecalPlacement?: KitDecalPlacement
+  /** 自由改色：花纹 / 贴花 / 领口袖口滚边，#rrggbb；省略时用默认配色。 */
+  kitPatternColor?: string
+  kitDecalColor?: string
+  kitTrimColor?: string
 }
 
-export type PublicClubCosmetics = Pick<ClubCosmeticsState, 'equippedTitle' | 'equippedKitPattern' | 'equippedKitTemplate' | 'equippedNameStyle'>
+/** 无需解锁、可自由调整的球衣样式字段。 */
+const KIT_STYLE_FIELDS = ['kitDecalPlacement', 'kitPatternColor', 'kitDecalColor', 'kitTrimColor'] as const
+type KitStyleField = typeof KIT_STYLE_FIELDS[number]
+
+export type PublicClubCosmetics = Pick<ClubCosmeticsState, 'equippedTitle' | 'equippedKitPattern' | 'equippedKitTemplate' | 'equippedNameStyle' | 'equippedKitDecal' | KitStyleField>
+/** 公开外观的全部字段名（服务端同步共享世界时用它覆盖 / 清除旧值）。 */
+export const PUBLIC_CLUB_COSMETIC_FIELDS = ['equippedTitle', 'equippedKitPattern', 'equippedKitTemplate', 'equippedNameStyle', 'equippedKitDecal', ...KIT_STYLE_FIELDS] as const satisfies readonly (keyof PublicClubCosmetics)[]
 export type ClubCosmeticsChange = { [K in keyof PublicClubCosmetics]?: PublicClubCosmetics[K] | null }
 type CosmeticsOwner = { cosmetics?: ClubCosmeticsState }
 
@@ -63,6 +74,7 @@ export function ensureClubCosmetics(owner: CosmeticsOwner): ClubCosmeticsState {
   state.unlockedKitPatterns ??= []
   state.unlockedKitTemplates ??= []
   state.unlockedNameStyles ??= []
+  state.unlockedKitDecals ??= []
   return state
 }
 
@@ -78,6 +90,8 @@ export const unlockKitPattern = (owner: CosmeticsOwner, id: string): boolean =>
   Object.hasOwn(KIT_PATTERNS, id) && unlock(ensureClubCosmetics(owner).unlockedKitPatterns, id)
 export const unlockKitTemplate = (owner: CosmeticsOwner, id: string): boolean =>
   Object.hasOwn(KIT_TEMPLATES, id) && unlock(ensureClubCosmetics(owner).unlockedKitTemplates, id)
+export const unlockKitDecal = (owner: CosmeticsOwner, id: string): boolean =>
+  Object.hasOwn(KIT_DECALS, id) && unlock(ensureClubCosmetics(owner).unlockedKitDecals!, id)
 export const unlockNameStyle = (owner: CosmeticsOwner, id: ClubNameStyleId): boolean =>
   Object.hasOwn(CLUB_NAME_STYLES, id) && unlock(ensureClubCosmetics(owner).unlockedNameStyles, id)
 
@@ -86,7 +100,14 @@ const slots = [
   ['equippedKitPattern', 'unlockedKitPatterns', KIT_PATTERNS],
   ['equippedKitTemplate', 'unlockedKitTemplates', KIT_TEMPLATES],
   ['equippedNameStyle', 'unlockedNameStyles', CLUB_NAME_STYLES],
+  ['equippedKitDecal', 'unlockedKitDecals', KIT_DECALS],
 ] as const
+
+function validStyle(field: KitStyleField, value: unknown): boolean {
+  return field === 'kitDecalPlacement'
+    ? typeof value === 'string' && Object.hasOwn(KIT_DECAL_PLACEMENTS, value)
+    : isKitColor(value)
+}
 
 export function equipClubCosmetics(owner: CosmeticsOwner, raw: unknown): { ok: true } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: '外观配置无效' }
@@ -101,13 +122,19 @@ export function equipClubCosmetics(owner: CosmeticsOwner, raw: unknown): { ok: t
     }
     Object.assign(changes, { [equipped]: value })
   }
+  for (const field of KIT_STYLE_FIELDS) {
+    if (!Object.hasOwn(input, field)) continue
+    const value = input[field]
+    if (value != null && !validStyle(field, value)) return { ok: false, error: '球衣配色无效' }
+    Object.assign(changes, { [field]: typeof value === 'string' ? value.toLowerCase() : value })
+  }
   if (!Object.keys(changes).length) return { ok: false, error: '请选择要更换的俱乐部外观' }
   const state = ensureClubCosmetics(owner)
-  for (const [equipped] of slots) {
-    if (!Object.hasOwn(changes, equipped)) continue
-    const value = changes[equipped]
-    if (value == null) delete state[equipped]
-    else Object.assign(state, { [equipped]: value })
+  for (const field of [...slots.map(([equipped]) => equipped), ...KIT_STYLE_FIELDS]) {
+    if (!Object.hasOwn(changes, field)) continue
+    const value = changes[field]
+    if (value == null) delete state[field]
+    else Object.assign(state, { [field]: value })
   }
   return { ok: true }
 }
@@ -118,6 +145,10 @@ export function publicClubCosmetics(cosmetics?: PublicClubCosmetics): PublicClub
     const value = cosmetics?.[slot]
     if (typeof value === 'string' && Object.hasOwn(catalog, value)) Object.assign(equipped, { [slot]: value })
   }
+  for (const field of KIT_STYLE_FIELDS) {
+    const value = cosmetics?.[field]
+    if (validStyle(field, value)) Object.assign(equipped, { [field]: (value as string).toLowerCase() })
+  }
   return equipped
 }
 
@@ -127,6 +158,10 @@ export function clubTitle(id?: string): ClubTitleDef | undefined {
 
 export function kitPattern(id?: string) {
   return id && Object.hasOwn(KIT_PATTERNS, id) ? KIT_PATTERNS[id as KitPatternId] : undefined
+}
+
+export function kitDecal(id?: string) {
+  return id && Object.hasOwn(KIT_DECALS, id) ? KIT_DECALS[id as KitDecalId] : undefined
 }
 
 export function kitTemplate(id?: string) {

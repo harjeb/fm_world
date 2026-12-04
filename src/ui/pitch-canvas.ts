@@ -179,7 +179,7 @@ function drawFrame(canvas: HTMLCanvasElement, engine: GameEngine, sample: Playba
     ctx.fillStyle = fill
     ctx.fill()
     const appearance = player.side === 'home' ? kits.homeCosmetics : kits.awayCosmetics
-    if (!isGk) paintKitMarker(ctx, appearance, px, py, radius)
+    if (!isGk) paintKitMarker(ctx, appearance, px, py, radius, fill)
     ctx.lineWidth = (isGk ? 2 : 1.2) * unit
     ctx.strokeStyle = isGk ? kit : 'rgba(10,14,18,.75)'
     ctx.stroke()

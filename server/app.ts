@@ -5,7 +5,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { discardHealedInjuries, preserveRewardAuthority } from './reward-authority.ts'
-import { equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
+import { PUBLIC_CLUB_COSMETIC_FIELDS, equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
 import { healMinorInjury, personKey } from '../src/game/injury.ts'
 import {
   buildGameDelta,
@@ -2077,9 +2077,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return changed
   }
 
+  /** 公开外观的全部字段（未装备的字段显式为 undefined，用于清除共享世界里的旧值）。 */
   function equippedFields(cosmetics: ReturnType<typeof publicClubCosmetics>) {
-    const { equippedTitle, equippedKitPattern, equippedKitTemplate, equippedNameStyle } = cosmetics
-    return { equippedTitle, equippedKitPattern, equippedKitTemplate, equippedNameStyle }
+    return Object.fromEntries(PUBLIC_CLUB_COSMETIC_FIELDS.map((field) => [field, cosmetics[field]])) as ReturnType<typeof publicClubCosmetics>
   }
 
   /** 已接管球队的变动写回唯一名册；同一场比赛的结果只由第一个完成的教练写入。 */

@@ -125,6 +125,7 @@ import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
 import { assetUrl, cardName, clubLook, findAnyPlayer } from './components.ts'
+import { clearKitColorDraft, kitStage, setKitColorDraft } from './kit-studio.ts'
 import { clockText, countdownText, esc, formatAchievementValue, lineupStyleLabel, pct, playerCA } from './format.ts'
 import { icon } from './icons.ts'
 import { morph } from './morph.ts'
@@ -1223,6 +1224,28 @@ function sharedActionUnavailable(): boolean {
 }
 
 /** 离线事务只写一次存档；无法落盘时撤销内存改动，不能显示成功。 */
+/** 球衣工坊取色器松手后提交颜色（拖动过程中只做本地预览）。 */
+async function commitKitColor(field: 'kitPatternColor' | 'kitDecalColor' | 'kitTrimColor', value: string): Promise<void> {
+  if (cardActionPending) return
+  if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); return }
+  const changes = { [field]: value }
+  cardActionPending = true
+  try {
+    if (isOnlineMode()) await equipClubCosmeticsOnline(changes)
+    else {
+      const result = commitOfflineTransaction(() => equipClubCosmetics(game, changes))
+      if (!result.ok) throw new Error(result.error)
+    }
+    ui.notice = '球衣配色已更新。'
+  } catch (error) {
+    ui.notice = error instanceof Error ? error.message : '配色保存失败，请刷新检查'
+  } finally {
+    clearKitColorDraft()
+    cardActionPending = false
+    render()
+  }
+}
+
 function commitOfflineTransaction<T extends { ok: boolean; error?: string }>(action: () => T): T | { ok: false; error: string } {
   const before = structuredClone(game)
   try {
@@ -2401,6 +2424,26 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'kit-studio-tab': {
+      const tab = actionEl.dataset.kitTab
+      if (tab === 'template' || tab === 'pattern' || tab === 'decal' || tab === 'color') ui.kitStudioTab = tab
+      render()
+      break
+    }
+    case 'kit-preview': {
+      const slot = actionEl.dataset.cosmeticSlot
+      const id = actionEl.dataset.cosmeticId ?? ''
+      if (slot !== 'equippedKitPattern' && slot !== 'equippedKitTemplate' && slot !== 'equippedKitDecal') break
+      if (ui.kitPreview[slot] === id) delete ui.kitPreview[slot]
+      else ui.kitPreview[slot] = id
+      render()
+      break
+    }
+    case 'kit-preview-clear': {
+      ui.kitPreview = {}
+      render()
+      break
+    }
     case 'buy-shop-item':
     case 'heal-minor-injury':
     case 'equip-club-cosmetics': {
@@ -2409,6 +2452,10 @@ document.addEventListener('click', async (event) => {
       const player = game.roster.find(item => item.id === playerId)
       const slot = actionEl.dataset.cosmeticSlot as keyof PublicClubCosmetics
       const changes = { [slot]: actionEl.dataset.cosmeticId || null }
+      if (action === 'equip-club-cosmetics') {
+        delete ui.kitPreview[slot as keyof typeof ui.kitPreview]
+        clearKitColorDraft()
+      }
       const itemName = kitTemplate(itemId)?.name ?? (Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId].name : undefined)
       if (action === 'buy-shop-item' && !itemName) break
       if (action === 'heal-minor-injury' && (!player || !window.confirm(`使用 1 张轻伤快速理疗券让「${player.name}」复出？`))) break
@@ -4854,6 +4901,11 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('change', async (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLSelectElement | HTMLInputElement
+  const kitColorField = target.dataset.kitColor
+  if (kitColorField === 'kitPatternColor' || kitColorField === 'kitDecalColor' || kitColorField === 'kitTrimColor') {
+    await commitKitColor(kitColorField, target.value)
+    return
+  }
   const displayPlayerId = target.dataset.playerDisplayPosition
   if (displayPlayerId) {
     const position = target.value || null
@@ -5257,6 +5309,13 @@ document.addEventListener('input', (event) => {
   const target = event.target as HTMLInputElement
   if (target.dataset?.shirtNumber !== undefined) {
     ui.shirtNumberDraft[target.dataset.shirtNumber] = target.value
+    return
+  }
+  const kitColorField = target.dataset?.kitColor
+  if (kitColorField === 'kitPatternColor' || kitColorField === 'kitDecalColor' || kitColorField === 'kitTrimColor') {
+    setKitColorDraft(kitColorField, target.value)
+    const stage = document.querySelector('[data-kit-stage]')
+    if (stage) stage.innerHTML = kitStage(clubLook(PLAYER_TEAM_ID).color)
     return
   }
   if (target.dataset?.shopYouthPlayer) {

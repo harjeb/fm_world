@@ -1,5 +1,5 @@
-import { CLUB_NAME_STYLES, CLUB_TITLES, KIT_PATTERNS, KIT_TEMPLATES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
-import { jerseyPreview } from '../club-kit.ts'
+import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
+import { renderKitStudio } from '../kit-studio.ts'
 import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { lineupRating } from '../../game/club-rating.ts'
@@ -657,18 +657,14 @@ function appearanceOptions(
 function appearanceTab(): string {
   const look = clubLook(PLAYER_TEAM_ID)
   const cosmetics = game.cosmetics
-  return panel('外观与头衔', `<div class="club-appearance">
-    <div class="club-appearance-preview">
-      ${jerseyPreview(look.color, look, 'club-appearance', '当前俱乐部球衣')}
-      <div class="club-appearance-identity">${crest(look, 40)}<h3>${styledClubName(PLAYER_TEAM_ID, look.name, true, look)}</h3>${clubTitleBadge(look)}</div>
-    </div>
+  return `${panel('球衣工坊', renderKitStudio(look.color))}
+  ${panel('头衔与队名', `<div class="club-appearance">
+    <div class="club-appearance-identity">${crest(look, 40)}<h3>${styledClubName(PLAYER_TEAM_ID, look.name, true, look)}</h3>${clubTitleBadge(look)}</div>
     <div class="club-appearance-controls">
       ${appearanceOptions('俱乐部头衔', 'equippedTitle', cosmetics?.unlockedTitles, Object.entries(CLUB_TITLES))}
-      ${appearanceOptions('球衣花纹', 'equippedKitPattern', cosmetics?.unlockedKitPatterns, Object.entries(KIT_PATTERNS))}
-      ${appearanceOptions('球衣模板', 'equippedKitTemplate', cosmetics?.unlockedKitTemplates, Object.entries(KIT_TEMPLATES))}
       ${appearanceOptions('队名样式', 'equippedNameStyle', cosmetics?.unlockedNameStyles, Object.entries(CLUB_NAME_STYLES))}
     </div>
-  </div>`)
+  </div>`)}`
 }
 
 export function renderClub(): string {

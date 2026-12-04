@@ -31,6 +31,8 @@ import type { TrainingActivityId } from '../game/training-calendar.ts'
 import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
+export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
+export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
 export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'market' | 'free' | 'ai' | 'offers'
@@ -54,6 +56,10 @@ export type UIState = {
   /** 合同页每位球员当前选择的续约年限（3–5 年，仅界面草稿）。 */
   renewYearsByPlayer: Record<string, number>
   shirtNumberDraft: Record<string, string>
+  /** 球衣工坊当前分页。 */
+  kitStudioTab: KitStudioTab
+  /** 球衣工坊里预览（未装备 / 未解锁）的外观，仅界面状态。 */
+  kitPreview: KitPreview
   /** 商店「青训指导」每项当前选中的在营球员 ID（仅界面状态）。 */
   shopYouthPlayerIds: Partial<Record<YouthGuidanceId, string>>
   transferTab: TransferTab
@@ -267,6 +273,8 @@ export const ui: UIState = {
   boardSliderDraft: 0,
   renewYearsByPlayer: {},
   shirtNumberDraft: {},
+  kitStudioTab: 'pattern',
+  kitPreview: {},
   shopYouthPlayerIds: {},
   transferTab: 'market',
   clubSearch: '',

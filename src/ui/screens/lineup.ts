@@ -1,3 +1,5 @@
+import { publicClubCosmetics } from '../../game/club-cosmetics.ts'
+import { jerseySymbol, jerseyToken } from '../club-kit.ts'
 import type { DetailedPosition, Lineup, Player, Position, PreferenceKey, PreferenceLevel, RoleId } from '../../game/types.ts'
 import {
   PREFERENCE_META,
@@ -79,7 +81,7 @@ import {
 } from '../../game/pes/tactics.ts'
 import { MATCH_PLANS, MATCH_PLAN_GROUPS, isMatchPlanId, type MatchPlanId } from '../../game/pes/match-plan.ts'
 import { worldDivisionLabel } from '../../game/world.ts'
-import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, fitHeat, formBars, heatLegend, icon, injuryLabel, inkOn, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
+import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, distinctKit, fitHeat, formBars, heatLegend, icon, injuryLabel, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel, shortName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
@@ -184,6 +186,21 @@ function slotPlayerOptions(slot: FormationSlot, role: RoleId, draft: Lineup, for
   }).join('')}`
 }
 
+const BOARD_KIT_ID = 'kit-board-outfield'
+const BOARD_GK_KIT_ID = 'kit-board-keeper'
+
+/** 战术板的球衣 <symbol>：外场球员穿俱乐部当前球衣，门将穿与主色区分的纯色门将服。 */
+function boardKitSymbols(color: string): string {
+  const kit = publicClubCosmetics(game.cosmetics)
+  return `${jerseySymbol(BOARD_KIT_ID, color, kit)}${jerseySymbol(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {})}`
+}
+
+function boardJersey(keeper: boolean, color: string, label: string): string {
+  return keeper
+    ? jerseyToken(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {}, label)
+    : jerseyToken(BOARD_KIT_ID, color, publicClubCosmetics(game.cosmetics), label)
+}
+
 function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, selectedId: string | null, color: string): string {
   const starter = draft.starters.find((item) => item.slotId === slot.id)
   const player = playerOf(starter?.playerId)
@@ -202,10 +219,10 @@ function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, s
   const prefRole = draft.starters.find((item) => item.slotId === slot.id)?.role
   const prefCount = countCustomPreferences(slotPref, slot.position === 'GK', prefRole)
   const prefSummary = prefCount > 0 ? summarizeSlotPreferences(slotPref, slot.position === 'GK', prefRole) : ''
-  const hint = `${effLabel}（${effPos}）：拖动圆点可按球场区域切换位置（松手保存）${canSwitch ? `；当前在边界过渡带，可手动切换 ${candidates.join(' / ')}` : ''}${prefSummary ? `；行动偏好：${prefSummary}` : ''}；点击圆点选人、查看热区或微调行动偏好`
+  const hint = `${effLabel}（${effPos}）：拖动球衣可按球场区域切换位置（松手保存）${canSwitch ? `；当前在边界过渡带，可手动切换 ${candidates.join(' / ')}` : ''}${prefSummary ? `；行动偏好：${prefSummary}` : ''}；点击球衣选人、查看热区或微调行动偏好`
   return `<div class="slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'} ${warn ? 'warn' : ''} ${custom ? 'custom-pos' : ''}${canSwitch ? ' has-boundary' : ''}${prefCount > 0 ? ' has-prefs' : ''}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%" data-drop="${slotTarget(slot.id)}" data-key="${slot.id}">
     <span class="slot-pos-tag ${pitchPositionClass(effPos)}" data-slot-pos-tag="${slot.id}" title="${esc(effLabel)}（${effPos}）${prefSummary ? ` · ${prefSummary}` : ''}">${effPos}${draft.slotPositions?.[slot.id] ? '⇄' : ''}${prefCount > 0 ? '<i class="slot-pref-pip" aria-hidden="true"></i>' : ''}</span>
-    <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" ${player ? `style="background:${esc(color)};color:${inkOn(color)}"` : ''} aria-label="${esc(hint)}" title="${esc(hint)}">${player ? effectiveFit(player, role, slot.position, slot, draft).toFixed(0) : icon('plus', 13)}</div>
+    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" aria-label="${esc(hint)}" title="${esc(hint)}">${player ? boardJersey(slot.position === 'GK', color, effectiveFit(player, role, slot.position, slot, draft).toFixed(0)) : icon('plus', 13)}</div>
     ${player ? pick(esc(ROLES[role]?.label ?? ''), `<select data-lineup-role="${slot.id}" aria-label="${esc(effLabel)}职责">${roleOptions(effPos, role)}</select>`, 'slot-role') : ''}
     ${pick(esc(player ? shortName(player.name) : effLabel), `<select data-slot-player="${slot.id}" aria-label="${esc(effLabel)}球员">${slotPlayerOptions(slot, role, draft, formation, player?.id)}</select>`, 'slot-player')}
   </div>`
@@ -225,7 +242,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
   const id = benchSlotId(index)
   const selected = selectedId === id
   return `<div class="bench-slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'}" data-drop="${benchTarget(index)}" data-key="${id}">
-    <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}" style="background:${esc(color)};color:${inkOn(color)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? preferredPositionFit(player).toFixed(0) : icon('plus', 13)}</div>
+    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? boardJersey(primaryPosition(player) === 'GK', color, preferredPositionFit(player).toFixed(0)) : icon('plus', 13)}</div>
     ${pick(player ? esc(shortName(player.name)) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
     <small>${player ? `${playerPositionLabel(player)}${statusNote(player)}` : `替补 ${index + 1}`}</small>
   </div>`
@@ -1392,13 +1409,13 @@ export function renderLineup(): string {
             <div class="tac-pitch">
               <div class="tac-board">
                 ${boardHeatControls()}
-                <div class="board heat-${ui.lineupHeatMode}">${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
+                <div class="board heat-${ui.lineupHeatMode}">${boardKitSymbols(look.color)}${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
               </div>
               ${boundarySwitchBar(draft, formation, selectedId, onlineLock)}
               ${slotPreferencePanel(draft, formation, selectedId, onlineLock)}
               ${customSpots ? `<div class="pos-bar"><button class="btn small ghost" data-pos-reset>还原默认位置（${customSpots}）</button></div>` : ''}
-              <p class="hint flat">拖动圆点可按实况 13 个球场分区自由调位（松手保存）；处于区域边界过渡带时，选中圆点即可在上方一键手动切换相邻位置。</p>
-              <p class="hint flat">圆内是有效评分；橙圈表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
+              <p class="hint flat">拖动球衣可按实况 13 个球场分区自由调位（松手保存）；处于区域边界过渡带时，选中球员即可在上方一键手动切换相邻位置。</p>
+              <p class="hint flat">球衣上的数字是有效评分；橙色描边表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
             </div>
             <aside class="tac-bench">
               <h3>替补 <small>${draft.bench.length} / ${BENCH_SLOTS}</small></h3>

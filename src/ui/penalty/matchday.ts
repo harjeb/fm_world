@@ -234,8 +234,9 @@ function tailor(
   ctx.fillStyle = base
   ctx.fillRect(0, 0, w, h)
   if (!keeper) {
-    paintKitLayers(ctx, club, 0, 0, w / 2, h)
-    paintKitLayers(ctx, club, w / 2, 0, w / 2, h)
+    // 左半是背面（名字 + 号码），右半是正面：贴花只印在正面。
+    paintKitLayers(ctx, club, 0, 0, w / 2, h, 1, { base })
+    paintKitLayers(ctx, club, w / 2, 0, w / 2, h, 1, { base, decal: true })
   }
 
   const shade = ctx.createLinearGradient(0, 0, 0, h)
@@ -682,7 +683,7 @@ export async function loadMatchday(club: Team) {
     function applyColorsAndAppearance(targetClub: Team, targetBadge: CanvasImageSource, p?: Wearer) {
       const tone = isKeeper ? keeperColor(targetClub.color) : targetClub.color
       palette.get('sleeve')!.set(tone)
-      const trim = isKeeper ? targetClub.color : kitTemplate(targetClub.equippedKitTemplate)?.trim ?? inkOn(tone)
+      const trim = isKeeper ? targetClub.color : targetClub.kitTrimColor ?? kitTemplate(targetClub.equippedKitTemplate)?.trim ?? inkOn(tone)
       palette.get('trim')!.set(trim)
       palette.get('sock')!.set(tone)
       palette.get('shorts')!.set(isKeeper ? '#182430' : targetClub.color).multiplyScalar(isKeeper ? 1 : 0.34)
@@ -724,7 +725,7 @@ export async function loadMatchday(club: Team) {
     }
 
     const wearerKey = (c: Team, p?: Wearer) =>
-      `${c.name}|${c.color}|${c.equippedKitTemplate ?? ''}|${c.equippedKitPattern ?? ''}|${p?.id ?? ''}|${p?.name ?? ''}|${p?.number ?? ''}|${p?.height ?? ''}|${p?.appearanceId ?? ''}|${p?.country ?? ''}`
+      `${c.name}|${c.color}|${c.equippedKitTemplate ?? ''}|${c.equippedKitPattern ?? ''}|${c.equippedKitDecal ?? ''}|${c.kitDecalPlacement ?? ''}|${c.kitPatternColor ?? ''}|${c.kitDecalColor ?? ''}|${c.kitTrimColor ?? ''}|${p?.id ?? ''}|${p?.name ?? ''}|${p?.number ?? ''}|${p?.height ?? ''}|${p?.appearanceId ?? ''}|${p?.country ?? ''}`
 
     // Initialize default kit colors right away
     paintMergedColors(mergedBindings, palette)

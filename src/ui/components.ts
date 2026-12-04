@@ -145,7 +145,7 @@ export function crest(look: Pick<ClubLook, 'name' | 'color'> & PublicClubCosmeti
   const maskUrl = assetUrl(`assets/crests/crest-${variant.id}-mask.webp`)
   const fillBg = crestPatternBg(color, dark, pattern)
   const kit = look.equippedKitPattern || look.equippedKitTemplate
-    ? `<svg class="crest-kit" viewBox="0 0 100 100" preserveAspectRatio="none">${kitSvgLayers(look)}</svg>`
+    ? `<svg class="crest-kit" viewBox="0 0 100 100" preserveAspectRatio="none">${kitSvgLayers(look, color)}</svg>`
     : ''
   const inkTone = ink === '#10141a' ? 'dark' : 'light'
   return `<span class="crest" data-crest-variant="${variant.id}" data-crest-ink="${inkTone}" style="--crest-size:${renderSize}px;--crest-cy:${variant.cy}%;--crest-fs:${variant.letterScale};--crest-ink:${ink}" aria-hidden="true"><img class="crest-metal" src="${esc(metalUrl)}" alt="" decoding="async"><span class="crest-fill" style="background:${fillBg};-webkit-mask-image:url('${esc(maskUrl)}');mask-image:url('${esc(maskUrl)}')">${kit}</span><span class="crest-letter">${letter}</span></span>`

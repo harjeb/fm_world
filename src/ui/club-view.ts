@@ -170,8 +170,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   const own = club.id === PLAYER_TEAM_ID || (onlineState.status === 'online' && publicWorld?.ownClubId === club.id)
   const look = { name: club.name, color: club.color, ...publicClubCosmetics(own ? game.cosmetics : club) }
   const badge = clubTitleBadge(look)
-  const appearance = look.equippedKitTemplate || look.equippedKitPattern
-    ? jerseyPreview(look.color, look, previewId, '俱乐部球衣') : ''
+  const appearance = jerseyPreview(look.color, look, previewId, '俱乐部球衣')
   const identity = `<div class="club-public-appearance">${crest(look, 38)}${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${badge}${appearance}</div>`
   if (club.rosterDeferred) return `${coach}${identity}<p class="hint pad" role="status">正在加载球队名单；如未加载成功，可重新打开该球队。</p>`
   const selected = selectedId ? club.players.find((player) => player.id === selectedId) : undefined
