@@ -1060,6 +1060,14 @@ export function worldSlots(
 
 export type WorldForClubReadOnlyCache = {
   divisions: ReadonlyArray<SeasonState>
+  /** 每个赛区已冻结的规范赛程数组（用于按索引共享非本队 90% 赛程对象）。 */
+  divisionFixtures?: ReadonlyArray<ReadonlyArray<Fixture>>
+  /** 冻结的规范俱乐部列表（每账号仅克隆自己的 1 支俱乐部为 player，其余 99% 共享引用）。 */
+  clubs?: ReadonlyArray<WorldClub>
+  /** 冻结的历季世界摘要（readOnly 模式下各账号共享同一只读数组）。 */
+  history?: WorldState['history']
+  /** 冻结的已剔除自由市场球员的 starAges 映射。 */
+  starAges?: Record<string, number>
   dailyBestXI?: WorldState['dailyBestXI']
   seasonCups?: WorldState['seasonCups']
   seasonCupHistory?: WorldState['seasonCupHistory']
@@ -1070,13 +1078,28 @@ export function worldForClub(base: WorldState, clubId: string, readOnly?: WorldF
   if (readOnly) {
     const ownIndex = base.divisions.findIndex((item) => item.clubIds?.includes(clubId))
     if (ownIndex < 0) throw new Error('找不到球队所在赛区')
-    const ownDivision = divisionForClub(base, clubId)
-    const clubs = structuredClone(base.clubs)
-    const club = clubs.find((item) => item.id === clubId)
-    if (!club) throw new Error('找不到球队')
-    club.squadKey = club.id
-    club.id = 'player'
-    club.isPlayer = true
+    const ownDivision = divisionForClub(base, clubId, readOnly.divisionFixtures?.[ownIndex])
+    let clubs: WorldClub[]
+    if (readOnly.clubs && readOnly.clubs.length === base.clubs.length) {
+      let foundOwn = false
+      clubs = readOnly.clubs.map((item) => {
+        if (item.id !== clubId) return item
+        foundOwn = true
+        const own = structuredClone(item)
+        own.squadKey = own.id
+        own.id = 'player'
+        own.isPlayer = true
+        return own
+      })
+      if (!foundOwn) throw new Error('找不到球队')
+    } else {
+      clubs = structuredClone(base.clubs)
+      const club = clubs.find((item) => item.id === clubId)
+      if (!club) throw new Error('找不到球队')
+      club.squadKey = club.id
+      club.id = 'player'
+      club.isPlayer = true
+    }
     const mapPlayoff = (source: WorldState['promotionPlayoff']) => {
       if (!source) return undefined
       const playoff = structuredClone(source)
@@ -1103,8 +1126,8 @@ export function worldForClub(base: WorldState, clubId: string, readOnly?: WorldF
     return {
       ...base,
       clubs,
-      starAges: { ...base.starAges },
-      history: structuredClone(base.history),
+      starAges: readOnly.starAges ?? { ...base.starAges },
+      history: readOnly.history ?? structuredClone(base.history),
       divisions: base.divisions.map((_, index) => (index === ownIndex ? ownDivision : readOnly.divisions[index])),
       ...(readOnly.dailyBestXI !== undefined ? { dailyBestXI: readOnly.dailyBestXI } : {}),
       ...(readOnly.seasonCups !== undefined ? { seasonCups: readOnly.seasonCups } : {}),
@@ -1388,8 +1411,9 @@ export function createWorldGameFromWorld(
   freeStars: Player[],
   reserveStars: Player[],
   clubName?: string,
+  readOnly?: WorldForClubReadOnlyCache,
 ): GameState {
-  const world = worldForClub(base, clubId)
+  const world = worldForClub(base, clubId, readOnly)
   const club = clubById(world, 'player')
   const game = createWorldGameFromSetup({
     world,
@@ -2442,9 +2466,31 @@ export function advanceWorldSeason(
   return { ok: true, survivedAITeams }
 }
 
-function divisionForClub(base: WorldState, clubId: string): SeasonState {
+function divisionForClub(base: WorldState, clubId: string, frozenFixtures?: ReadonlyArray<Fixture>): SeasonState {
   const source = base.divisions.find((item) => item.clubIds?.includes(clubId))
   if (!source) throw new Error('找不到球队所在赛区')
+  if (frozenFixtures && frozenFixtures.length === source.fixtures.length) {
+    const { fixtures: _omit, clubIds, table, champion, ...rest } = source
+    const fixtures: Fixture[] = frozenFixtures.map((fixture) => {
+      if (fixture.homeId !== clubId && fixture.awayId !== clubId) {
+        return !fixture.isPlayer ? fixture : { ...fixture, isPlayer: false }
+      }
+      const own = structuredClone(fixture)
+      if (own.homeId === clubId) own.homeId = 'player'
+      if (own.awayId === clubId) own.awayId = 'player'
+      own.isPlayer = true
+      if (own.scorers) own.scorers = own.scorers.map((item) => ({ ...item, teamId: item.teamId === clubId ? 'player' : item.teamId }))
+      if (own.assisters) own.assisters = own.assisters.map((item) => ({ ...item, teamId: item.teamId === clubId ? 'player' : item.teamId }))
+      return own
+    })
+    return {
+      ...structuredClone(rest),
+      clubIds: (clubIds ?? []).map((id) => id === clubId ? 'player' : id),
+      table: table.map((row) => row.teamId === clubId ? { ...row, teamId: 'player' } : { ...row }),
+      champion: champion === clubId ? 'player' : champion,
+      fixtures,
+    }
+  }
   const division = structuredClone(source)
   division.clubIds = (division.clubIds ?? []).map((id) => id === clubId ? 'player' : id)
   division.table = division.table.map((row) => row.teamId === clubId ? { ...row, teamId: 'player' } : row)

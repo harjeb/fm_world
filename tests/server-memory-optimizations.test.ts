@@ -14,11 +14,12 @@ import { buildSourceIndex, searchSource, searchTopicFiles } from '../server/chat
 import { diffWorldParts, unpackWorldParts, type SharedWorld } from '../server/world-parts.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { ensureCupSeason } from '../src/game/cup.ts'
-import { buildOwnerlessTeams, createOwnerlessWorld, worldForClub } from '../src/game/world.ts'
+import { buildOwnerlessTeams, createOwnerlessWorld, worldForClub, type WorldForClubReadOnlyCache } from '../src/game/world.ts'
+import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, chemistryKey, mergeChemistryTraining, recordMatchChemistry, recordTrainingChemistry } from '../src/game/chemistry.ts'
 import { startCupMatch } from '../src/game/actions.ts'
 import { enterCup } from '../src/game/cup-run.ts'
-import { loadPveContent } from '../src/game/pve-content.ts'
-import type { AITeam, GameState } from '../src/game/types.ts'
+import { loadPveContent, pveContentReady, releasePveContent, setPveContentIdleMs } from '../src/game/pve-content.ts'
+import type { AITeam, Chemistry, Fixture, GameState } from '../src/game/types.ts'
 import type { MatchJob } from '../server/match-job.ts'
 import { fastMatchResult } from './queued-server-helpers.ts'
 
@@ -339,9 +340,20 @@ describe('服务端常驻内存优化套件', () => {
         body: JSON.stringify({ username: 'compiled_coach', password: 'local-test-123' }),
       })
       expect(regRes.status).toBe(201)
-      const reg = await regRes.json() as { game: GameState }
+      const reg = await regRes.json() as { token: string; game: GameState }
       expect(reg.game.world?.seasonCupMode).toBe(1)
       expect(reg.game.pve?.cupSeason).toBeUndefined()
+
+      // 编译产物启动不预加载 pve-snapshots，但首次调用 /api/peak/start 仍可按需加载成功。
+      const peakRes = await fetch(`${base}/api/peak/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${reg.token}` },
+        body: JSON.stringify({ stage: 1 }),
+      })
+      expect(peakRes.status).toBe(200)
+      const peakBody = await peakRes.json() as { ok: boolean; game: GameState }
+      expect(peakBody.ok).toBe(true)
+      expect(peakBody.game.activeMatch?.context.mode).toBe('peak')
 
       // 直接用纯 Node（execArgv: []，无 tsx）fork dist-server/match-worker.mjs 跑一场真实比赛计算。
       await loadPveContent()
@@ -387,5 +399,200 @@ describe('服务端常驻内存优化套件', () => {
         expect(code).toBe(0)
       }
     }
+  }, 60_000)
+
+  it('worldForClub 共享冻结非本队 fixtures（90%）、clubs（99%）、history 与 starAges，且服务端保存/改名不触发冻结对象写入报错', async () => {
+    const start = Date.UTC(2026, 10, 18, 2, 0)
+    const { world } = createOwnerlessWorld(701, start)
+    const d2 = world.divisions.find(d => d.divisionId === 'd2-north')!
+    const [clubA, clubB] = d2.clubIds!.slice(0, 2)
+    const divisionFixtures = world.divisions.map(div => Object.freeze(div.fixtures.map(f => Object.freeze(structuredClone(f)))))
+    const readOnly: WorldForClubReadOnlyCache = {
+      divisions: world.divisions.map((div, idx) => {
+        const { fixtures: _omit, ...rest } = div
+        return Object.freeze({ ...structuredClone(rest), fixtures: divisionFixtures[idx] as Fixture[] })
+      }),
+      divisionFixtures,
+      clubs: Object.freeze(world.clubs.map(c => Object.freeze(structuredClone(c)))),
+      history: Object.freeze(structuredClone(world.history)) as typeof world.history,
+      starAges: Object.freeze({ ...world.starAges }),
+    }
+    const worldA = worldForClub(world, clubA, readOnly)
+    const worldB = worldForClub(world, clubB, readOnly)
+
+    // 1) history 和 starAges 跨账号直接共享同一冻结对象引用。
+    expect(worldA.history).toBe(worldB.history)
+    expect(worldA.starAges).toBe(worldB.starAges)
+    expect(Object.isFrozen(worldA.history)).toBe(true)
+    expect(Object.isFrozen(worldA.starAges)).toBe(true)
+
+    // 2) 非本队 clubs 元素（排除各自扮演 player 的 2 支队）共享同一冻结引用。
+    let sharedClubs = 0
+    for (let i = 0; i < worldA.clubs.length; i++) {
+      if (worldA.clubs[i].id === 'player' || worldB.clubs[i].id === 'player') continue
+      expect(worldA.clubs[i]).toBe(worldB.clubs[i])
+      expect(Object.isFrozen(worldA.clubs[i])).toBe(true)
+      sharedClubs++
+    }
+    expect(sharedClubs).toBe(world.clubs.length - 2)
+
+    // 3) 本赛区 380 场中不涉及两队中任一方的赛程共享同一冻结 Fixture 引用。
+    const ownDivA = worldA.divisions.find(d => d.divisionId === 'd2-north')!
+    const ownDivB = worldB.divisions.find(d => d.divisionId === 'd2-north')!
+    let sharedFixtures = 0
+    let playerFixturesA = 0
+    for (let i = 0; i < ownDivA.fixtures.length; i++) {
+      const fA = ownDivA.fixtures[i]
+      const fB = ownDivB.fixtures[i]
+      if (fA.isPlayer) playerFixturesA++
+      if (!fA.isPlayer && !fB.isPlayer) {
+        expect(fA).toBe(fB)
+        expect(Object.isFrozen(fA)).toBe(true)
+        sharedFixtures++
+      }
+    }
+    expect(playerFixturesA).toBe(38)
+    expect(sharedFixtures).toBeGreaterThanOrEqual(300)
+
+    // 4) 端到端验证双账号注册、改名、普通保存与压力态 slim/full 投影不触发冻结对象写入错误。
+    const dir = makeDir('fm-shared-world-ref-')
+    let pressure = false
+    const app = createAppServer({
+      dataDir: dir,
+      tickMs: 0,
+      now: () => start,
+      seasonCups: true,
+      compactAccountWrites: true,
+      memoryPressure: () => pressure,
+      matchQueue: { intervalMs: 0, compute: fastMatchResult },
+    })
+    apps.push(app)
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const regA = await (await fetch(`${base}/api/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Connection: 'close' },
+      body: JSON.stringify({ username: 'ref_coach_a', password: 'local-test-123', clubId: clubA }),
+    })).json() as { token: string; game: GameState; revision: number }
+    const regB = await (await fetch(`${base}/api/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Connection: 'close' },
+      body: JSON.stringify({ username: 'ref_coach_b', password: 'local-test-123', clubId: clubB }),
+    })).json() as { token: string; game: GameState; revision: number }
+
+    // 改名触发 pullSharedTeams 更新对方本地 clubs；随后双方正常保存与拉取 slim / full 快照。
+    const renameRes = await fetch(`${base}/api/club/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${regA.token}`, Connection: 'close' },
+      body: JSON.stringify({ name: '冻结共享测试队' }),
+    })
+    expect(renameRes.status).toBe(200)
+
+    const fetchedB = await (await fetch(`${base}/api/game`, {
+      headers: { Authorization: `Bearer ${regB.token}`, 'X-FM-Slim': '1', Connection: 'close' },
+    })).json() as { game: GameState; revision: number }
+    expect(fetchedB.game.world!.clubs.some(c => c.name === '冻结共享测试队')).toBe(true)
+
+    pressure = true
+    const fullB = await (await fetch(`${base}/api/game`, {
+      headers: { Authorization: `Bearer ${regB.token}`, Connection: 'close' },
+    })).json() as { game: GameState; revision: number }
+    expect(fullB.game.aiTeams.length).toBeGreaterThan(0)
+    fullB.game.lineup.tactics.tempo = fullB.game.lineup.tactics.tempo === 'fast' ? 'slow' : 'fast'
+    const saveB = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${regB.token}`, Connection: 'close' },
+      body: JSON.stringify({ game: fullB.game, baseRevision: fullB.revision }),
+    })
+    expect(saveB.status).toBe(200)
+  }, 60_000)
+
+  it('pve-snapshots 在 Node 端按需加载且闲置后自动释放；/api/peak/start 自动按需加载', async () => {
+    const start = Date.UTC(2026, 10, 18, 2, 0)
+    setPveContentIdleMs(300)
+    releasePveContent()
+    try {
+      expect(pveContentReady()).toBe(false)
+      const dir = makeDir('fm-pve-lazy-')
+      const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => start, seasonCups: true, matchQueue: { intervalMs: 0, compute: fastMatchResult } })
+      apps.push(app)
+      await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+      const reg = await (await fetch(`${base}/api/register`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Connection: 'close' },
+        body: JSON.stringify({ username: 'pve_lazy_coach', password: 'local-test-123' }),
+      })).json() as { token: string }
+      // 仅注册不应加载 9.7MB PvE 快照。
+      expect(pveContentReady()).toBe(false)
+
+      const startPeak = await fetch(`${base}/api/peak/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${reg.token}`, Connection: 'close' },
+        body: JSON.stringify({ stage: 1 }),
+      })
+      expect(startPeak.status).toBe(200)
+      expect(pveContentReady()).toBe(true)
+
+      await new Promise(resolve => setTimeout(resolve, 450))
+      expect(pveContentReady()).toBe(false)
+    } finally {
+      setPveContentIdleMs(5 * 60_000)
+    }
+  }, 30_000)
+
+  it('chemistry 共享冻结 PairChemistry 引用并支持写时拷贝；appearances 自动清理离队旧球员键', async () => {
+    const now = Date.UTC(2026, 10, 18, 2, 0)
+    const store: { chemistry?: Chemistry } = {}
+    recordMatchChemistry(store, [
+      { sourceId: 'p1', side: 'home', onMinute: 0, offMinute: 90 } as never,
+      { sourceId: 'p2', side: 'home', onMinute: 0, offMinute: 90 } as never,
+    ], now)
+    const key = chemistryKey('p1', 'p2')
+    const index = buildChemistryPlayerIndex(store.chemistry)
+    const slice1 = chemistryForPlayersFromIndex(index, new Set(['p1']), now, undefined, { shareValues: true })
+    const slice2 = chemistryForPlayersFromIndex(index, new Set(['p2']), now, undefined, { shareValues: true })
+    expect(slice1[key]).toBe(slice2[key])
+    expect(slice1[key]).toBe(store.chemistry![key])
+    expect(Object.isFrozen(slice1[key])).toBe(true)
+
+    // 后续写入（比赛/训练/合并）通过 pairFor 写时拷贝，不抛出冻结对象写入错误且不污染旧冻结切片。
+    const oldFrozen = slice1[key]
+    recordTrainingChemistry(store, [['p1', 'p2']], now + 1000)
+    expect(store.chemistry![key]).not.toBe(oldFrozen)
+    expect(store.chemistry![key].training).toBeGreaterThan(0)
+    expect(oldFrozen.training).toBe(0)
+    expect(mergeChemistryTraining(store, {
+      [key]: { players: ['p1', 'p2'], minutes: 0, training: 1.5, trainingToday: 1.5, trainingAt: now + 2000, lastAt: now + 2000 },
+    }, new Set(['p1', 'p2']), now + 2000)).toBe(true)
+
+    // 验证账号 appearances 清理不在当前本队/同赛区 AI 名单里的离队旧球员键。
+    const dir = makeDir('fm-app-prune-')
+    const first = createAppServer({ dataDir: dir, tickMs: 0, now: () => now, seasonCups: true, compactAccountWrites: true, matchQueue: { intervalMs: 0, compute: fastMatchResult } })
+    apps.push(first)
+    await new Promise<void>(resolve => first.server.listen(0, '127.0.0.1', resolve))
+    const base1 = `http://127.0.0.1:${(first.server.address() as AddressInfo).port}`
+    const reg = await (await fetch(`${base1}/api/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Connection: 'close' },
+      body: JSON.stringify({ username: 'app_prune_coach', password: 'local-test-123' }),
+    })).json() as { token: string }
+    await first.shutdown()
+    apps.pop()
+
+    // 往账号 SQLite 注入一条过期离队球员的 appearances 键，重启后应被自动清理。
+    const storeEdit = new AccountStore(dir, 1000, true)
+    stores.push(storeEdit)
+    storeEdit.accounts[0].game.appearances = { ...(storeEdit.accounts[0].game.appearances ?? {}), 'stale-departed-player-999': [90, 90, 90] }
+    storeEdit.save(storeEdit.accounts[0])
+    storeEdit.close()
+    stores.pop()
+
+    const restarted = createAppServer({ dataDir: dir, tickMs: 0, now: () => now, seasonCups: true, compactAccountWrites: true, matchQueue: { intervalMs: 0, compute: fastMatchResult } })
+    apps.push(restarted)
+    await new Promise<void>(resolve => restarted.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(restarted.server.address() as AddressInfo).port}`
+    const after = await (await fetch(`${base2}/api/game`, {
+      headers: { Authorization: `Bearer ${reg.token}`, Connection: 'close' },
+    })).json() as { game: GameState }
+    expect(after.game.appearances?.['stale-departed-player-999']).toBeUndefined()
   }, 60_000)
 })

@@ -41,7 +41,7 @@ import { lineupLockState } from '../src/game/season.ts'
 import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
-import type { AIClubState, AITeam, Chemistry, PairChemistry, Player, ScheduledMatchShout, WorldClub, WorldState } from '../src/game/types.ts'
+import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
@@ -834,9 +834,23 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   let chemistryIndexVer = -1
   let chemistryIndexStore: Chemistry | undefined
   let chemistryIndex: Map<string, [string, PairChemistry][]> | null = null
+  let chemistryIndexTimer: ReturnType<typeof setTimeout> | null = null
+  const CHEMISTRY_INDEX_IDLE_MS = 2 * 60_000
   function invalidateChemistryIndex(): void {
     chemistryIndexVer = -1
     chemistryIndex = null
+    if (chemistryIndexTimer) {
+      clearTimeout(chemistryIndexTimer)
+      chemistryIndexTimer = null
+    }
+  }
+  function touchChemistryIndex(): void {
+    if (chemistryIndexTimer) clearTimeout(chemistryIndexTimer)
+    chemistryIndexTimer = setTimeout(() => {
+      chemistryIndexTimer = null
+      chemistryIndex = null
+    }, CHEMISTRY_INDEX_IDLE_MS)
+    chemistryIndexTimer.unref?.()
   }
   function chemistryForOwnPlayers(ids: Set<string>, at: number, gameDayMs?: number): Chemistry {
     const store = sharedWorld.matchBook?.chemistry
@@ -845,7 +859,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       chemistryIndexVer = sharedMatchBookVersion
       chemistryIndexStore = store
     }
-    return chemistryForPlayersFromIndex(chemistryIndex, ids, at, gameDayMs)
+    touchChemistryIndex()
+    return chemistryForPlayersFromIndex(chemistryIndex, ids, at, gameDayMs, { shareValues: true })
+  }
+  const frozenAppearanceCache = new Map<string, { source: number[]; frozen: number[] }>()
+  function frozenAppearanceOf(playerId: string): number[] | undefined {
+    const raw = sharedWorld.matchBook?.appearances[playerId]
+    if (!raw) return undefined
+    const cached = frozenAppearanceCache.get(playerId)
+    if (cached && cached.source === raw) return cached.frozen
+    const frozen = Object.freeze([...raw]) as number[]
+    frozenAppearanceCache.set(playerId, { source: raw, frozen })
+    return frozen
   }
   let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth
   let worldWriteUrgent = false
@@ -1319,21 +1344,61 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return frozen
   }
 
-  let cachedWorldReadOnly: { version: number; cache: WorldForClubReadOnlyCache } | null = null
+  let cachedWorldBase: {
+    version: number
+    divisions: ReadonlyArray<SeasonState>
+    divisionFixtures: ReadonlyArray<ReadonlyArray<Fixture>>
+    clubs: ReadonlyArray<WorldClub>
+    history: WorldState['history']
+    dailyBestXI?: WorldState['dailyBestXI']
+    seasonCups?: WorldState['seasonCups']
+    seasonCupHistory?: WorldState['seasonCupHistory']
+  } | null = null
+  let cachedWorldStarAges: { worldVersion: number; marketVersion: number; starAges: Record<string, number> } | null = null
   function sharedWorldReadOnlyCache(): WorldForClubReadOnlyCache {
-    if (!cachedWorldReadOnly || cachedWorldReadOnly.version !== sharedWorldVersion) {
-      const cache: WorldForClubReadOnlyCache = {
-        divisions: sharedWorld.world.divisions.map((division) => Object.freeze(structuredClone(division))),
+    if (!cachedWorldBase || cachedWorldBase.version !== sharedWorldVersion) {
+      // 各赛区只克隆冻结一份规范 Fixture，既用于其他赛区只读视图，也用于本赛区非本队 90% 赛程的跨账号引用共享。
+      const divisionFixtures = sharedWorld.world.divisions.map((division) =>
+        Object.freeze(division.fixtures.map((fixture) => Object.freeze(structuredClone(fixture)))),
+      )
+      const divisions = sharedWorld.world.divisions.map((division, idx) => {
+        const { fixtures: _omit, ...rest } = division
+        return Object.freeze({ ...structuredClone(rest), fixtures: divisionFixtures[idx] as Fixture[] })
+      })
+      const clubs = Object.freeze(sharedWorld.world.clubs.map((club) => Object.freeze(structuredClone(club))))
+      const history = Object.freeze(structuredClone(sharedWorld.world.history)) as WorldState['history']
+      cachedWorldBase = {
+        version: sharedWorldVersion,
+        divisions,
+        divisionFixtures,
+        clubs,
+        history,
         ...(sharedWorld.world.dailyBestXI ? { dailyBestXI: Object.freeze(structuredClone(sharedWorld.world.dailyBestXI)) } : {}),
         ...(sharedWorld.world.seasonCups ? { seasonCups: Object.freeze(structuredClone(sharedWorld.world.seasonCups)) } : {}),
         ...(sharedWorld.world.seasonCupHistory?.length
           ? { seasonCupHistory: Object.freeze(structuredClone(sharedWorld.world.seasonCupHistory)) as WorldState['seasonCupHistory'] }
           : {}),
       }
-      cachedWorldReadOnly = { version: sharedWorldVersion, cache }
-      return cache
     }
-    return cachedWorldReadOnly.cache
+    if (!cachedWorldStarAges || cachedWorldStarAges.worldVersion !== sharedWorldVersion || cachedWorldStarAges.marketVersion !== market.version) {
+      const starAges: Record<string, number> = { ...sharedWorld.world.starAges }
+      for (const player of market.pool) delete starAges[player.id]
+      cachedWorldStarAges = {
+        worldVersion: sharedWorldVersion,
+        marketVersion: market.version,
+        starAges: Object.freeze(starAges),
+      }
+    }
+    return {
+      divisions: cachedWorldBase.divisions,
+      divisionFixtures: cachedWorldBase.divisionFixtures,
+      clubs: cachedWorldBase.clubs,
+      history: cachedWorldBase.history,
+      starAges: cachedWorldStarAges.starAges,
+      ...(cachedWorldBase.dailyBestXI !== undefined ? { dailyBestXI: cachedWorldBase.dailyBestXI } : {}),
+      ...(cachedWorldBase.seasonCups !== undefined ? { seasonCups: cachedWorldBase.seasonCups } : {}),
+      ...(cachedWorldBase.seasonCupHistory !== undefined ? { seasonCupHistory: cachedWorldBase.seasonCupHistory } : {}),
+    }
   }
 
   let cachedFrozenReserveStars: { source: Player[]; frozen: Player[] } | null = null
@@ -1793,6 +1858,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!deepEqual(game.chemistry, nextChemistry)) {
         game.chemistry = nextChemistry
         bookChanged = true
+      } else {
+        // 内容一致时仍切到共享冻结 PairChemistry 引用，释放重启反序列化产生的重复对象。
+        game.chemistry = nextChemistry
       }
       sync.chemistryRosterKey = rosterKey
     }
@@ -1823,9 +1891,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           (game.yellowCounts ??= {})[id] = book.yellowCounts[id]
           bookChanged = true
         }
-        if (book.appearances[id] && !deepEqual(game.appearances?.[id], book.appearances[id])) {
-          (game.appearances ??= {})[id] = [...book.appearances[id]]
-          bookChanged = true
+        const sharedApp = frozenAppearanceOf(id)
+        if (sharedApp) {
+          const current = game.appearances?.[id]
+          if (current !== sharedApp) {
+            if (!deepEqual(current, sharedApp)) bookChanged = true
+            ;(game.appearances ??= {})[id] = sharedApp
+          }
+        }
+      }
+      if (game.appearances) {
+        for (const id of Object.keys(game.appearances)) {
+          if (!ids.has(id)) {
+            delete game.appearances[id]
+            bookChanged = true
+          }
         }
       }
       sync.matchBookVer = sharedMatchBookVersion
@@ -1843,7 +1923,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return false
     }
     const canonical = worldForClub(sharedWorld.world, clubId, sharedWorldReadOnlyCache())
-    for (const player of market.pool) delete canonical.starAges[player.id]
     sync.worldVer = sharedWorldVersion
     sync.marketVer = market.version
     sync.worldSeason = sharedWorld.world.seasonIndex
@@ -1868,17 +1947,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function pullSharedFixtures(account: Account): boolean {
     const season = account.game.season
     const clubId = ownedClubId(account)
-    const division = sharedWorld.world.divisions.find((item) => item.divisionId === season.divisionId && item.index === season.index)
+    const divIdx = sharedWorld.world.divisions.findIndex((item) => item.divisionId === season.divisionId && item.index === season.index)
+    const division = divIdx >= 0 ? sharedWorld.world.divisions[divIdx] : undefined
     if (!clubId || !division) return false
     const sync = syncOf(account)
     const hasLegacyLeague = !!account.game.activeMatch?.context.isLeague
     if (!hasLegacyLeague && sync.fixturesVer === sharedWorldVersion && sync.worldSeason === sharedWorld.world.seasonIndex) {
       return false
     }
+    const frozenDivFixtures = sharedWorldReadOnlyCache().divisionFixtures?.[divIdx]
+    const sourceFixtures = frozenDivFixtures ?? division.fixtures
     const canonicalMap = new Map<string, (typeof division.fixtures)[number]>()
-    for (const item of division.fixtures) canonicalMap.set(`${item.round}|${item.homeId}|${item.awayId}`, item)
+    for (const item of sourceFixtures) canonicalMap.set(`${item.round}|${item.homeId}|${item.awayId}`, item)
     let changed = false
-    for (const fixture of season.fixtures) {
+    for (let i = 0; i < season.fixtures.length; i++) {
+      const fixture = season.fixtures[i]
       const mine = fixture.homeId === 'player' || fixture.awayId === 'player'
       const homeId = fixture.homeId === 'player' ? clubId : fixture.homeId
       const awayId = fixture.awayId === 'player' ? clubId : fixture.awayId
@@ -1889,18 +1972,28 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!canonical) continue
       if (!canonical.played || !canonical.score) {
         if (fixture.kickoffAt !== canonical.kickoffAt || fixture.gameDay !== canonical.gameDay) {
-          fixture.kickoffAt = canonical.kickoffAt
-          fixture.gameDay = canonical.gameDay
+          season.fixtures[i] = !mine && !fixture.played
+            ? canonical
+            : { ...fixture, kickoffAt: canonical.kickoffAt, gameDay: canonical.gameDay }
           changed = true
+        } else if (!mine && !fixture.played && fixture !== canonical && deepEqual(fixture, canonical)) {
+          // 非本队未赛赛程直接共享冻结对象，不改动 revision。
+          season.fixtures[i] = canonical
         }
         continue
       }
-      const next = { ...fixture, ...canonical, homeId: fixture.homeId, awayId: fixture.awayId, isPlayer: mine,
+      if (!mine) {
+        if (fixture === canonical) continue
+        if (!deepEqual(fixture, canonical)) changed = true
+        season.fixtures[i] = canonical
+        continue
+      }
+      const next = { ...fixture, ...canonical, homeId: fixture.homeId, awayId: fixture.awayId, isPlayer: true,
         scorers: canonical.scorers?.map((item) => ({ ...item, teamId: item.teamId === clubId ? 'player' : item.teamId })),
         assisters: canonical.assisters?.map((item) => ({ ...item, teamId: item.teamId === clubId ? 'player' : item.teamId })),
       }
       if (deepEqual(next, fixture)) continue
-      Object.assign(fixture, next)
+      season.fixtures[i] = next
       changed = true
     }
     if (!hasLegacyLeague && season.round !== division.round) { season.round = division.round; changed = true }
@@ -1914,6 +2007,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       season.playerFinish = season.finished ? season.table.findIndex((row) => row.teamId === 'player') + 1 : null
       const local = account.game.world?.divisions.find((item) => item.divisionId === season.divisionId)
       if (local) { local.fixtures = season.fixtures; local.table = season.table }
+    } else {
+      const local = account.game.world?.divisions.find((item) => item.divisionId === season.divisionId)
+      if (local && local.fixtures !== season.fixtures) local.fixtures = season.fixtures
     }
     if (!hasLegacyLeague) {
       sync.fixturesVer = sharedWorldVersion
@@ -1931,16 +2027,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const teams = ids.filter((id) => id !== 'player').map((id) => sharedWorld.teams?.[id]).filter((team): team is AITeam => !!team)
     if (teams.length !== ids.length - 1) return false
     let changed = false
-    const localClubs = new Map(account.game.world?.clubs.map((club) => [club.id, club]) ?? [])
-    const sharedClubs = new Map(sharedWorld.world.clubs.map((club) => [club.id, club]))
-    for (const team of teams) {
-      const local = localClubs.get(team.id)
-      const shared = sharedClubs.get(team.id)
-      if (local && shared && !deepEqual(local.starPlayerIds, shared.starPlayerIds)) {
-        local.starPlayerIds = [...shared.starPlayerIds]
-        changed = true
+    if (account.game.world?.clubs) {
+      let clubs = account.game.world.clubs
+      let clubsCloned = false
+      const teamIds = new Set(teams.map((team) => team.id))
+      const sharedClubs = new Map(sharedWorld.world.clubs.map((club) => [club.id, club]))
+      const readOnlyClubs = new Map(sharedWorldReadOnlyCache().clubs?.map((club) => [club.id, club]) ?? [])
+      for (let i = 0; i < clubs.length; i++) {
+        const local = clubs[i]
+        if (!teamIds.has(local.id)) continue
+        const shared = sharedClubs.get(local.id)
+        if (!shared) continue
+        const starsDiff = !deepEqual(local.starPlayerIds, shared.starPlayerIds)
+        const nameDiff = local.name !== shared.name
+        if (starsDiff || nameDiff) {
+          if (!clubsCloned) {
+            clubs = [...clubs]
+            account.game.world.clubs = clubs
+            clubsCloned = true
+          }
+          const ro = readOnlyClubs.get(local.id)
+          clubs[i] = ro && ro.name === shared.name && deepEqual(ro.starPlayerIds, shared.starPlayerIds)
+            ? ro
+            : Object.freeze({ ...local, starPlayerIds: [...shared.starPlayerIds], name: shared.name })
+          changed = true
+        }
       }
-      if (local && shared && local.name !== shared.name) { local.name = shared.name; changed = true }
     }
     const current = account.game.aiTeams
     const frozenTeams = teams.map((team) => frozenSharedTeam(team.id, team))
@@ -2374,12 +2486,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   /** 老化由各账号自己算，市场里的球员不归任何账号的世界管，否则会被算退役、生出下一代。 */
   function forgetMarketAges(account: Account): boolean {
     const ages = account.game?.world?.starAges
-    let changed = false
-    if (ages) for (const player of market.pool) if (player.id in ages) {
-      delete ages[player.id]
-      changed = true
-    }
-    return changed
+    if (!ages) return false
+    if (!market.pool.some((player) => player.id in ages)) return false
+    const next = Object.isFrozen(ages) ? { ...ages } : ages
+    for (const player of market.pool) delete next[player.id]
+    if (next !== ages) account.game.world!.starAges = next
+    return true
   }
 
   /* 老账号各有一份自由球员：并进全服市场；已经被人签走的从池子里拿掉。 */
@@ -3233,15 +3345,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   /** 对手的实时体能只存在服务器；账号存档的公开副本不能带回这些字段。零全量克隆投影，slim 模式进一步瘦身。 */
   type ProjectOptions = { lazyCup?: boolean; slim?: boolean }
-  const projectedAiTeamCache = new WeakMap<AITeam, { epoch: string; full?: AITeam; slim?: AITeam }>()
+  const projectedAiTeamCache = new WeakMap<AITeam, { epoch: string; slim: AITeam }>()
   function projectAiTeamCached(team: AITeam, slim: boolean, epoch: string): AITeam {
-    let entry = projectedAiTeamCache.get(team)
-    if (!entry || entry.epoch !== epoch) {
-      entry = { epoch }
-      projectedAiTeamCache.set(team, entry)
-    }
-    if (slim) return (entry.slim ??= projectAiTeam(team, true))
-    return (entry.full ??= projectAiTeam(team, false))
+    if (!slim || memoryMonitor.isUnderPressure()) return projectAiTeam(team, slim)
+    const entry = projectedAiTeamCache.get(team)
+    if (entry && entry.epoch === epoch) return entry.slim
+    const projected = projectAiTeam(team, true)
+    projectedAiTeamCache.set(team, { epoch, slim: projected })
+    return projected
   }
 
   function projectGame(account: Account, options: boolean | ProjectOptions = false): GameState {
@@ -3966,7 +4077,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         delete sharedWorld.cupOpening
       }
       frozenTeamCache.clear()
-      cachedWorldReadOnly = null
+      cachedWorldBase = null
+      cachedWorldStarAges = null
+      frozenAppearanceCache.clear()
       sharedWorld.reserveStars = nextReserveStars
       cachedFrozenReserveStars = null
       const openingTeams = cupOpeningTeams()
@@ -4432,7 +4545,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         passwordHash: hashPassword(password, salt),
         // 自由球员全服共用，账号里不再有自己的一份；储备球星直接复用共享冻结引用。
         game: previous?.game ?? (() => {
-          const created = createWorldGameFromWorld(sharedWorld.world, club.id, sharedWorld.seed, sharedWorld.startedAt, [], [])
+          const created = createWorldGameFromWorld(sharedWorld.world, club.id, sharedWorld.seed, sharedWorld.startedAt, [], [], undefined, sharedWorldReadOnlyCache())
           created.reserveStars = frozenSharedReserveStars()
           return created
         })(),
@@ -5500,6 +5613,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/peak/start' && req.method === 'POST') {
       const body = await readJsonBody(req)
+      await loadPveContent()
       advanceAccount(account)
       if (!account.game.activeMatch && liveMatchFor(account)) { await sendJson(400, { error: '联赛直播期间不能开始巅峰挑战', revision: account.revision, game: publicGame(account), serverTime: now() }, true); return }
       const outcome = startPeakChallenge(account.game, Number(body.stage), now())
@@ -6201,6 +6315,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (stopped) return stopped
     closed = true
     chatAssistant.close()
+    invalidateChemistryIndex()
     if (timer) clearInterval(timer)
     if (matchTimer) clearInterval(matchTimer)
     if (jobTimer) clearInterval(jobTimer)

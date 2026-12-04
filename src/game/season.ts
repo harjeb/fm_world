@@ -348,10 +348,14 @@ function skipCalendar(game: GameState, delta: number, now: number): { ok: boolea
   settleGameConditions(game, now)
   shiftCalendar(game, delta)
   shiftYouthClock(game, delta)
-  for (const pair of Object.values(game.chemistry ?? {})) {
-    pair.lastAt -= delta
-    if (pair.trainingAt !== undefined) pair.trainingAt -= delta
-    pair.trainingToday = 0
+  if (game.chemistry) {
+    for (const [key, raw] of Object.entries(game.chemistry)) {
+      const pair = Object.isFrozen(raw) ? { ...raw, players: [...raw.players] as [string, string] } : raw
+      pair.lastAt -= delta
+      if (pair.trainingAt !== undefined) pair.trainingAt -= delta
+      pair.trainingToday = 0
+      if (pair !== raw) game.chemistry[key] = pair
+    }
   }
   pruneChemistry(game.chemistry, now, game.season.gameDayMs)
   shiftEnergyClock(game, delta)
@@ -498,7 +502,8 @@ function recordLocalAIAchievements(game: GameState, record: MatchRecord, now: nu
 }
 
 export function simulateAIFixturesInRound(game: GameState, round = game.season.round, now = Date.now(), historical = false): void {
-  for (const fixture of game.season.fixtures) {
+  for (let i = 0; i < game.season.fixtures.length; i++) {
+    let fixture = game.season.fixtures[i]
     if (fixture.round !== round || fixture.played || fixture.isPlayer) continue
     const home = game.aiTeams.find((team) => team.id === fixture.homeId)
     const away = game.aiTeams.find((team) => team.id === fixture.awayId)
@@ -508,6 +513,10 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1)
     recordMatchInjuries(game, state, now, historical)
     recordMatchDiscipline(game, state)
+    if (Object.isFrozen(fixture)) {
+      fixture = { ...fixture }
+      game.season.fixtures[i] = fixture
+    }
     fixture.score = { home: state.score.home, away: state.score.away }
     fixture.played = true
     const tally = fixtureScorers(state)
