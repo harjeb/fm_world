@@ -231,17 +231,24 @@ function renderD1PromotionCup(game: GameState, cup: SeasonCup, ownId: string): s
     ? (leg2.homeId === leg2Home ? leg2.shootout : { home: leg2.shootout.away, away: leg2.shootout.home })
     : undefined
 
-  const legRow = (label: string, date: number | undefined, fx: SeasonCup['rounds'][number]['fixtures'][number] | undefined, fallbackHome: string | undefined, fallbackAway: string | undefined) => {
-    const h = fx?.homeId ?? fallbackHome
-    const a = fx?.awayId ?? fallbackAway
-    const replay = fx?.matchId && game.challengeHistory.some(record => record.id === fx.matchId)
-    const scoreText = fx?.played && fx.score
-      ? `${fx.score.home} : ${fx.score.away}${fx.shootout ? ` (点 ${fx.shootout.home}:${fx.shootout.away})` : ''}`
-      : 'VS'
+  const legRow = (label: string, date: number | undefined, fixture: SeasonCupFixture | undefined, fallbackHome: string | undefined, fallbackAway: string | undefined) => {
+    const homeId = fixture?.homeId ?? fallbackHome
+    const awayId = fixture?.awayId ?? fallbackAway
+    const score = fixture?.played ? fixture.score : undefined
+    const penalties = score && fixture?.shootout
+    const matchId = fixture?.matchId
+    const meta = matchId && game.challengeHistory.some(record => record.id === matchId)
+      ? `<button class="link small" data-action="open-review" data-record="${esc(matchId)}">查看战报</button>`
+      : `<time class="muted small">${date ? esc(kickoffTimeLabel(date)) : '待定'}</time>`
     return `<div class="sc-group-fx">
-      <span class="muted small">${esc(label)}</span>
-      <span class="sc-group-fx-pair">${h ? clubName(displayId(h, ownId), 15) : '<span class="muted">待定</span>'} <b class="num-text">${esc(scoreText)}</b> ${a ? clubName(displayId(a, ownId), 15) : '<span class="muted">待定</span>'}</span>
-      ${replay ? `<button class="link small" data-action="open-review" data-record="${esc(fx!.matchId!)}">查看战报</button>` : `<time class="muted small">${date ? esc(kickoffTimeLabel(date)) : '待定'}</time>`}
+      <span class="sc-group-fx-label muted small">${esc(label)}</span>
+      ${cupFixturePair(
+        homeId ? clubName(displayId(homeId, ownId), 15) : '<span class="muted">待定</span>',
+        score ? `${score.home}:${score.away}` : 'VS',
+        awayId ? clubName(displayId(awayId, ownId), 15) : '<span class="muted">待定</span>',
+        penalties ? `${penalties.home}:${penalties.away}` : undefined,
+      )}
+      <span class="sc-group-fx-meta">${meta}</span>
     </div>`
   }
 
