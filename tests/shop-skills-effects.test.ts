@@ -476,7 +476,9 @@ describe('30 个商店技能在比赛结算内核的实效与档位倍率', () =
     equip(player)
     verified.add('sh_aux_discipline')
 
-    // 全部 40 个新增商店技能无遗漏
-    expect(verified).toEqual(new Set(SHOP_BASE_SKILL_IDS))
+    // 结算内核覆盖的全部商店技能无遗漏。
+    // 场地适应（泥泞/沙地/雪地）作用在移动层而不是结算内核，由 tests/peak-environment.test.ts 覆盖。
+    const movementOnly = new Set(['sh_aux_mud_adapt', 'sh_aux_sand_adapt', 'sh_aux_snow_adapt'])
+    expect(verified).toEqual(new Set(SHOP_BASE_SKILL_IDS.filter((id) => !movementOnly.has(id))))
   })
 })

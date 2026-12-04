@@ -24,7 +24,7 @@ import { clubRatings, lineupRating } from '../../game/club-rating.ts'
 import { pveContentReady } from '../../game/pve-content.ts'
 import { assetUrl, bookArt, bookTitle, breakthroughCardArt, caHeat, clubName, icon, styledClubName, pageHead, panel, recordResult, resultPill, tag, tile } from '../components.ts'
 import { tipAttrs } from '../tooltip.ts'
-import { aiTeamTacticLabel, countdownText, esc, playerCA } from '../format.ts'
+import { aiTeamTacticLabel, countdownText, esc, playerCA, skillName } from '../format.ts'
 import { divisionRatings } from '../club-view.ts'
 import { starRating } from '../stars.ts'
 import { game, ui } from '../state.ts'
@@ -36,6 +36,8 @@ import { DEFAULT_FORMATION, FORMATIONS } from '../../game/data/formations.ts'
 import { coreNames, pveRoster, pveTeamButton } from '../pve-details.ts'
 import { renderCup } from '../cup-view.ts'
 import { legendCoachCommandBadge } from '../legend-coach.ts'
+import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment } from '../../game/match/environment.ts'
+import type { SkillId } from '../../game/types.ts'
 
 const MODE_LABEL = { friendly: '友谊赛', legend: '传奇挑战', cup: '杯赛挑战', peak: '巅峰之路' }
 const MODE_SUB = {
@@ -243,6 +245,9 @@ function renderPeak(): string {
   const chapter = peakChapterOf(stage)
   const chapterFirst = peakChapterFirstStage(chapter)
   const def = peakStageDef(stage), team = buildPeakTeam(stage)
+  const environment = peakStageEnvironment(stage)
+  const adaptation = adaptationSkillForSurface(environment.surface)
+  const adaptationCarriers = adaptation ? team.players.filter((player) => player.skills.includes(adaptation)).length : 0
   const canPlay = stage <= cleared + 1
   const replay = stage <= cleared
   const now = isOnlineMode() ? serverNow() : Date.now()
@@ -272,7 +277,7 @@ function renderPeak(): string {
   const chapterName = endless && chapter > 10 ? `无尽之路 · 第 ${peakEndlessChapter(chapterFirst)} 章` : `第 ${chapter} 章`
   return `<div class="kpi-row">${tile(endless ? '无尽最高通关' : '已通关', endless ? String(cleared) : `${cleared} / ${PEAK_STAGE_COUNT}`)}${tile('当前关', String(current))}${tile('最高挑战', String(challenged))}${tile('今日剩余', `${quota.remaining} / ${PEAK_DAILY_LIMIT}`)}</div>
     <p class="hint pad" data-peak-reset-at="${quota.resetAt}">每天（北京时间 00:00 重置）最多挑战 ${PEAK_DAILY_LIMIT} 次；开赛即消耗，胜负及重打均计入。${endless ? '无尽之路不设上限，难度在第 220 关后封顶，之后靠技能与战术主题推进。' : ''}下次重置：<span class="countdown" data-countdown-end="${quota.resetAt}">${esc(countdownText(quota.resetAt - now))}</span>。</p>
-    ${panel(`进度 · ${esc(chapterName)}`, `<div class="peak-chapter-bar">${prev}<span class="peak-chapter-title">第 ${chapterFirst}–${chapterLast} 关</span>${next}${jump}</div>
+    ${panel(`进度 · ${esc(chapterName)}`, `<div class="peak-chapter-bar"><button type="button" class="btn small ghost" data-action="chat-share-peak" title="把最高通关与最高挑战分享到全服聊天">${icon('chat', 12)}分享最高挑战</button>${prev}<span class="peak-chapter-title">第 ${chapterFirst}–${chapterLast} 关</span>${next}${jump}</div>
       <div class="peak-track" role="group" aria-label="巅峰之路关卡">${cells}</div>
       <div class="peak-legend">
         <span><i class="done" aria-hidden="true"></i>已通关</span>
@@ -285,7 +290,7 @@ function renderPeak(): string {
     ${peakRewardsPanel(stage, cleared)}
     ${peakRewardPanel()}
     ${peakBreakthroughPanel()}
-    ${panel(replay ? '已通关对手' : canPlay ? '当前对手' : '关卡预览', `<div class="peak-current"><div class="peak-stage-no">第 ${stage} 关</div><div class="peak-stage-main"><b>${esc(team.name)}</b><span>${kindLabel} · ${team.formationId} · ${esc(aiTeamTacticLabel(team))}</span><span>核心：${esc(coreNames(team))}</span>${def.kind === 'endless' ? `<span class="muted">${esc(def.team.note)}</span>` : ''}</div><div class="peak-stage-ca"><span>对手 RANK</span><b>${teamRank}</b></div>${pveTeamButton(`peak:${stage}`)}<button class="btn" data-action="start-peak-stage" data-stage="${stage}" ${disabled ? 'disabled' : ''}>${!canPlay ? '仅预览' : quota.remaining <= 0 ? '次数已用完' : replay ? '重打' : '挑战'}</button></div>`, { flush: true })}
+    ${panel(replay ? '已通关对手' : canPlay ? '当前对手' : '关卡预览', `<div class="peak-current"><div class="peak-stage-no">第 ${stage} 关</div><div class="peak-stage-main"><b>${esc(team.name)}</b><span>${kindLabel} · ${team.formationId} · ${esc(aiTeamTacticLabel(team))}</span><span>核心：${esc(coreNames(team))}</span><span class="muted">环境：${esc(matchEnvironmentSummary(environment))}${adaptation && adaptationCarriers ? ` · 对手 ${adaptationCarriers} 人携带${esc(skillName(adaptation as SkillId))}` : ''}</span>${def.kind === 'endless' ? `<span class="muted">${esc(def.team.note)}</span>` : ''}</div><div class="peak-stage-ca"><span>对手 RANK</span><b>${teamRank}</b></div>${pveTeamButton(`peak:${stage}`)}<button class="btn" data-action="start-peak-stage" data-stage="${stage}" ${disabled ? 'disabled' : ''}>${!canPlay ? '仅预览' : quota.remaining <= 0 ? '次数已用完' : replay ? '重打' : '挑战'}</button></div>`, { flush: true })}
     ${recordsPanel(game.challengeHistory.filter((record) => record.mode === 'peak'), '最近闯关')}
     <p class="hint pad">每关对手固定，每次开赛重新模拟；获胜推进当前关，重打不重复发首次通关奖励。调整阵容、战术不会受关卡预览影响。</p>`
 }

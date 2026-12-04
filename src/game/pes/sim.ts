@@ -29,6 +29,7 @@ import {
   type TacticalInstructionsV2,
   type TacticsParams,
 } from './tactics.ts'
+import { matchEnvironmentPhysics, playerEnvironmentStartScale } from '../match/environment.ts'
 import {
   DEFAULT_TACTICS,
   emptyStats,
@@ -127,6 +128,8 @@ export interface PesRng {
 
 export interface PesMatchInit {
   spec?: PitchSpec
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮。 */
+  environment?: import('../match/environment.ts').MatchEnvironment
   /** 默认 PCG32 的种子；也可以直接给 `rng`（差分测试用） */
   seed?: number
   rng?: PesRng
@@ -168,6 +171,8 @@ type Choice =
 export class PesMatch {
   readonly spec: PitchSpec
   rules: PesRules
+  /** 比赛环境（风/场地/天气）；undefined = 标准晴夜草皮，物理与旧版逐位一致。 */
+  environment?: import('../match/environment.ts').MatchEnvironment
   contact: ContactModel | null = null
   rng: PesRng
   time = 0
@@ -204,6 +209,7 @@ export class PesMatch {
       const snap = structuredClone(source)
       this.spec = snap.spec
       this.rules = snap.rules
+      this.environment = snap.environment
       this.tacticalMechanics = !!snap.tacticsState
       this.tacticsParams = snap.tacticsState?.params ?? DEFAULT_PARAMS
       this.lastPoss = snap.tacticsState?.lastPoss ?? null
@@ -227,6 +233,7 @@ export class PesMatch {
       return
     }
     this.spec = source.spec ?? makePitch7()
+    this.environment = source.environment
     this.tacticalMechanics = !!source.home.tactics?.instructions || !!source.away.tactics?.instructions
     this.rules = { ...NATIVE_RULES, ...source.rules }
     this.tacticsParams = { ...DEFAULT_PARAMS, ...source.tacticsParams }
@@ -406,6 +413,7 @@ export class PesMatch {
       version: 1 as const,
       spec: this.spec,
       rules: this.rules,
+      ...(this.environment ? { environment: this.environment } : {}),
       rng: this.rng.toJSON(),
       time: this.time,
       half: this.half,
@@ -455,7 +463,18 @@ export class PesMatch {
 
   private maxSpeed(p: PesPlayer): number {
     const base = 5.0 + p.ab.pace * 3.6 // 5.0 ~ 8.6 m/s
-    return base * (0.78 + 0.22 * p.stamina) // 体能折损
+    // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免；草皮为 1。
+    return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p)
+  }
+
+  /** 场地适应：环境起步惩罚 × 球员适应技能减免；标准草皮返回 1。 */
+  private environmentScale(p: PesPlayer): number {
+    const physics = matchEnvironmentPhysics(this.environment)
+    if (physics.playerStartScale >= 1 || !this.environment) return 1
+    // 结算模型（PesSettlement）比 ContactModel 多出 gamePlayer；纯 pes2d 对照时没有它。
+    const holder = (this.contact as { gamePlayer?: (pid: number) => import('../match/types.ts').MatchPlayerState } | null)
+      ?.gamePlayer?.(p.pid) ?? null
+    return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder)
   }
 
   private maxAccel(p: PesPlayer): number {
@@ -2707,7 +2726,13 @@ export class PesMatch {
     const b = this.ball
     const k = b.z > 0.05 ? 0.05 : 0.42
     const f = (1 - Math.exp(-k * t)) / k
-    return { x: b.x + b.vx * f, y: b.y + b.vy * f }
+    // 空中球要算上风的位移，和 updateBall 用同一套推进规则。
+    const wind = b.z > 0.05 ? matchEnvironmentPhysics(this.environment) : null
+    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * t * t : 0
+    return {
+      x: b.x + b.vx * f + (wind ? wind.windX * drift : 0),
+      y: b.y + b.vy * f + (wind ? wind.windY * drift : 0),
+    }
   }
 
   private updateBall(dt: number): void {
@@ -2743,6 +2768,12 @@ export class PesMatch {
       const drag = Math.exp(-0.05 * dt)
       b.vx *= drag
       b.vy *= drag
+      // 风只作用于空中球：加速度 = 风速 × 0.06 /s（标准无风环境为 0）。
+      const physics = matchEnvironmentPhysics(this.environment)
+      if (physics.windAccel > 0 && (physics.windX !== 0 || physics.windY !== 0)) {
+        b.vx += physics.windX * physics.windAccel * dt
+        b.vy += physics.windY * physics.windAccel * dt
+      }
       if (Math.abs(b.spin) > 0.05) {
         const sp = len(b.vx, b.vy) || 1
         const ax = -b.vy / sp * b.spin * 0.9
@@ -2754,7 +2785,8 @@ export class PesMatch {
     } else {
       const sp = len(b.vx, b.vy)
       if (sp > 0.02) {
-        const dec = (0.55 + 0.012 * sp * sp) * dt
+        // 场地（泥/沙/雪）改变地滚球减速：泥沙更快停下，雪地更滑。
+        const dec = (0.55 + 0.012 * sp * sp) * matchEnvironmentPhysics(this.environment).groundDecelScale * dt
         const ns = Math.max(0, sp - dec)
         b.vx *= ns / sp
         b.vy *= ns / sp

@@ -15,6 +15,7 @@ import {
   type ChatSharedFacilities,
   type ChatSharedGoalClip,
   type ChatSharedHonors,
+  type ChatSharedPeak,
   type ChatSharedLineup,
   type ChatSharedMatch,
   type ChatSharedPerformance,
@@ -32,6 +33,7 @@ import { INSTRUCTION_GROUPS, getInstructionField, triOf } from '../../game/pes/t
 import { mainAttrsFor } from '../../game/scale.ts'
 import { POSITIONS, type FacilityId } from '../../game/types.ts'
 import { chatState, isOnlineMode, onlineState, publicCosmeticsFor, publicWorld, serverNow } from '../../online.ts'
+import { PEAK_STAGE_COUNT } from '../../game/peak.ts'
 import {
   achievementBadgeArt,
   attrHeat,
@@ -98,6 +100,7 @@ function pendingKindLabel(kind: ChatShareRequest['kind']): string {
     case 'achievement': return '成就'
     case 'youth': return '青训小妖'
     case 'performance': return '球员数据'
+    case 'peak': return '巅峰进度'
   }
 }
 
@@ -318,7 +321,7 @@ function renderHonorsEmbed(msgId: string, shared: ChatSharedHonors): string {
     </div>
     <div class="chat-honors-strip num-text">
       <span><small>奖杯</small><b>${shared.trophyTotal}</b></span>
-      <span><small>巅峰</small><b>${shared.peakCleared}/${shared.peakTotal}</b></span>
+      <span><small>巅峰</small><b>${shared.peakCleared > shared.peakTotal ? `无尽 ${shared.peakCleared}` : `${shared.peakCleared}/${shared.peakTotal}`}</b></span>
       <span><small>传奇</small><b>${shared.legendWins}/${shared.legendTotal}</b></span>
       <span><small>成就</small><b>${shared.achUnlocked}/${shared.achTotal}</b></span>
     </div>
@@ -380,6 +383,22 @@ function renderPerformanceEmbed(msgId: string, shared: ChatSharedPerformance): s
   </button>`
 }
 
+function renderPeakEmbed(msgId: string, share: ChatSharedPeak): string {
+  const statusLabel = share.status === 'cleared' ? '已通关'
+    : share.status === 'failed' ? '本关未通关'
+      : share.status === 'playing' ? '挑战中'
+        : '尚未挑战'
+  const progress = share.highestCleared > PEAK_STAGE_COUNT
+    ? `最高通关 ${share.highestCleared} 关（无尽之路）`
+    : `最高通关 ${share.highestCleared} / ${PEAK_STAGE_COUNT}`
+  return `<button type="button" class="chat-embed chat-embed-peak" data-chat-msg="${esc(msgId)}">
+    <span class="chat-embed-head"><b>${share.endless ? '无尽之路' : '巅峰之路'} · 第 ${share.stage} 关</b><span class="chat-embed-tag">${esc(statusLabel)}</span></span>
+    <span class="chat-embed-body">${progress} · 最高挑战 ${share.highestChallenged} 关</span>
+    <span class="chat-embed-body">对手 ${esc(share.opponentName)} · ${esc(share.opponentFormation)}${share.environment ? ` · ${esc(share.environment)}` : ''}</span>
+    <div class="chat-embed-foot"><span>${share.lastScore ? `最近比分 ${share.lastScore.home}:${share.lastScore.away}` : '暂无本关战报'}</span><span class="chat-embed-cta">查看挑战页 ${icon('right', 11)}</span></div>
+  </button>`
+}
+
 function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
   switch (share.kind) {
     case 'card': return renderCardEmbed(msgId, share)
@@ -394,6 +413,7 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
     case 'achievement': return renderAchievementEmbed(msgId, share)
     case 'youth': return renderYouthEmbed(msgId, share)
     case 'performance': return renderPerformanceEmbed(msgId, share)
+    case 'peak': return renderPeakEmbed(msgId, share)
   }
 }
 
@@ -912,7 +932,7 @@ function renderSharedHonorsModalBody(msg: ChatMessage, shared: ChatSharedHonors)
     <div class="share-kpi-strip">
       <div class="share-kpi"><span>杯赛奖杯</span><b class="num-text">${shared.trophyTotal} 座</b></div>
       <div class="share-kpi"><span>联赛冠军</span><b class="num-text">${shared.leagueTitles} 冠</b></div>
-      <div class="share-kpi"><span>巅峰之路</span><b class="num-text">${shared.peakCleared} / ${shared.peakTotal}</b></div>
+      <div class="share-kpi"><span>巅峰之路</span><b class="num-text">${shared.peakCleared > shared.peakTotal ? `无尽 ${shared.peakCleared} 关` : `${shared.peakCleared} / ${shared.peakTotal}`}</b></div>${shared.peakCleared > shared.peakTotal && shared.peakChallenged ? `<div class="share-kpi"><span>最高挑战</span><b class="num-text">第 ${shared.peakChallenged} 关</b></div>` : ''}
       <div class="share-kpi"><span>传奇挑战</span><b class="num-text">${shared.legendWins} / ${shared.legendTotal}</b></div>
       <div class="share-kpi"><span>俱乐部成就</span><b class="num-text">${shared.achUnlocked} / ${shared.achTotal}</b></div>
       <div class="share-kpi"><span>球迷规模</span><b class="num-text">${shared.fans.toLocaleString()}</b></div>
@@ -1011,6 +1031,7 @@ function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatShare
     case 'achievement': return `${share.title} 成就详情`
     case 'youth': return `${share.playerName} 青训小妖名片`
     case 'performance': return `${share.playerName} 球员数据`
+    case 'peak': return `巅峰之路 · 第 ${share.stage} 关`
   }
 }
 

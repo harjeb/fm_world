@@ -16,6 +16,7 @@ import { advanceSeasonRound, finishActiveMatch, skipToMatchday, startChallenge, 
 import { cachedOwnerlessTeams } from './world.ts'
 import { legendTeamById } from './legend.ts'
 import { buildPeakTeam, isPeakStageNumber } from './peak.ts'
+import { isStandardMatchEnvironment, peakStageEnvironment } from './match/environment.ts'
 import { PEAK_DAILY_LIMIT, nextPeakAttempt, peakDailyStatus, recordPeakAttempt } from './peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus, nextLegendAttempt, recordLegendAttempt } from './legend-attempts.ts'
 import { ensurePve } from './pve.ts'
@@ -1054,7 +1055,11 @@ export function startPeakChallenge(game: GameState, stage: number, now = Date.no
   if (quota.remaining <= 0) return { ok: false, error: `今日巅峰挑战次数已用完（每天 ${PEAK_DAILY_LIMIT} 次），请在北京时间 00:00 重置后再来` }
   const ai = buildPeakTeam(target)
   const attempt = nextPeakAttempt(game)
-  const result = startChallengeAgainstTeam(game, ai, attempt.seed, now, 'peak', target, attempt.recordKey)
+  // 无尽之路的球场环境（风/场地/天气）：前 100 关是标准草皮无风，因此只在有环境时才写入上下文。
+  const environment = peakStageEnvironment(target)
+  const result = startChallengeAgainstTeam(game, ai, attempt.seed, now, 'peak', target, attempt.recordKey, {
+    ...(isStandardMatchEnvironment(environment) ? {} : { environment }),
+  })
   if (result.ok) {
     recordPeakAttempt(game, now, attempt.number)
     // 开赛即记录「最高挑战」，即使中途退出也保留已经挑战过这一关的事实。

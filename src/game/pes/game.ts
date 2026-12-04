@@ -130,6 +130,8 @@ export interface PesGameOptions {
   injuries?: Parameters<typeof import('../injury.ts').prepareMatchInjuries>[1]
   /** 挑战赛：不生成新的伤病。 */
   noInjuries?: boolean
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮。 */
+  environment?: import('../match/environment.ts').MatchEnvironment
   now?: number
   recordHz?: number
   /** 覆盖默认的 GAME_RULES */
@@ -226,6 +228,9 @@ export class PesGame {
       now: source.now,
     })
     const game = this.settlement.game
+    if (source.environment) {
+      game.environment = structuredClone(source.environment)
+    }
     if (source.shootoutOffset) game.shootoutOffset = { ...source.shootoutOffset }
     if (source.knockout && source.extraTimeVersion === 1) game.extraTimeVersion = 1
     const ratings = new MotionRatings(() => game, () => game.durationSeconds)
@@ -233,6 +238,7 @@ export class PesGame {
     const simV2 = !!rules.simV2
     this.match = new PesMatch({
       spec: source.spec ?? makeGamePitch(duration),
+      ...(source.environment ? { environment: source.environment } : {}),
       seed: source.seed,
       home: pesTeam(source.home, game.teams[0], ratings, simV2),
       away: pesTeam(source.away, game.teams[1], ratings, simV2),

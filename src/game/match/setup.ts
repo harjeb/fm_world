@@ -380,6 +380,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   if (rulesVersion === undefined) {
     const pes = new PesEngine({
       seed: context.seed,
+      ...(context.environment ? { environment: context.environment } : {}),
       home: context.homeAway === 'home' ? playerInput : aiInput,
       away: context.homeAway === 'home' ? aiInput : playerInput,
       knockout: context.knockout ?? (!context.isLeague && !context.allowDraw),
@@ -394,6 +395,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   }
   const engine = new MatchEngine({
     seed: context.seed,
+    ...(context.environment ? { environment: context.environment } : {}),
     home: context.homeAway === 'home' ? playerInput : aiInput,
     away: context.homeAway === 'home' ? aiInput : playerInput,
     knockout: context.knockout ?? (!context.isLeague && !context.allowDraw),

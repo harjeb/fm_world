@@ -32,6 +32,7 @@ import { matchPlanLabel, matchPlanPhaseName } from '../../game/pes/match-plan.ts
 import { game, ui } from '../state.ts'
 import { renderCommentary, renderEvent } from './review.ts'
 import { isPesEngine, pesViewEngine } from '../pes-pitch.ts'
+import { matchEnvironmentSummary } from '../../game/match/environment.ts'
 
 /** 比赛双方的队服色：自己用俱乐部主色，对手撞色时换备用色。 */
 export function matchKits(engine: GameEngine): MatchKits {
@@ -241,6 +242,7 @@ export function renderMatch(): string {
         <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42)}</div>
       </div>
       <div class="match-controls">
+        ${active.context.environment ? `<span class="tag" title="球场环境：风只影响高球与传中，场地改变地滚球与起步，天气改变接球与门将抱球">${esc(matchEnvironmentSummary(active.context.environment))}</span>` : ''}
         <div class="seg" role="group" aria-label="球场视图"><button class="${ui.pitchView === 'match' ? 'active' : ''}" data-pitch-view="match">比赛</button><button class="${ui.pitchView === 'tracking' ? 'active' : ''}" data-pitch-view="tracking">战术轨迹</button></div>
         ${mine.matchPlanRules?.some((r) => r.enabled)
           ? `<span class="tag gold">FM预案：${esc(mine.activeRuleName ? `${mine.activeRuleName} · ${mine.formationId}` : `主战术 · ${mine.formationId}`)}</span>`

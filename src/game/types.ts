@@ -309,6 +309,9 @@ export type ShopAuxSkillId =
   | 'sh_aux_away_steel'
   | 'sh_aux_tired_grit'
   | 'sh_aux_discipline'
+  | 'sh_aux_mud_adapt'
+  | 'sh_aux_sand_adapt'
+  | 'sh_aux_snow_adapt'
   | ShopReserveAuxSkillId
   | ShopDebuffAuxSkillId
 
@@ -1845,6 +1848,8 @@ export type MatchContext = {
   homeAway: 'home' | 'away'
   durationSeconds?: number
   offside?: boolean
+  /** 比赛环境（风/场地/天气）：目前只有巅峰无尽关卡会带；缺省 = 标准晴夜草皮。 */
+  environment?: import('./match/environment.ts').MatchEnvironment
 }
 
 export type ActiveMatchSave = {

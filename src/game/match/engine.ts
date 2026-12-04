@@ -36,6 +36,7 @@ import { commentLog, commentPossession, restoreCommentary } from './commentary.t
 import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotTargetText } from './shooting.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
+import { matchEnvironmentPhysics, playerEnvironmentStartScale } from './environment.ts'
 import { applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { LOGIC_MATCH_SECONDS, MATCH_BASE_TICK_SECONDS, MATCH_RULES_VERSION, displayClock, matchRuleSet } from './time.ts'
 import type { MatchRuleSet } from './time.ts'
@@ -116,7 +117,7 @@ export class MatchEngine {
   private playbackStepActive = false
   private playbackBeforeReset?: MatchPlaybackPose
 
-  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; extraTimeVersion?: 1 }) {
+  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
     const home = buildMatchTeam(options.home, 'home')
     const away = buildMatchTeam(options.away, 'away')
     this.decisionRng = derivedRng(options.seed, 'match-decision')
@@ -144,6 +145,7 @@ export class MatchEngine {
       pendingSetPiece: { type: 'kickoff', teamSide: 'home', x: PITCH_LENGTH / 2, y: GOAL_Y },
       finished: false,
       offside: this.offside,
+      ...(options.environment ? { environment: structuredClone(options.environment) } : {}),
       ...(this.noInjuries ? { noInjuries: true } : {}),
       shootout: null,
       ...(options.extraTimeVersion === 1 && options.knockout && this.rules === 'v2' ? { extraTimeVersion: 1 as const } : {}),
@@ -751,15 +753,23 @@ export class MatchEngine {
     return picked
   }
 
+  /** 场地适应：把环境的起步惩罚和球员的适应技能合并成实际倍率。 */
+  private environmentStartScale(player: MatchPlayerState): number {
+    const physics = matchEnvironmentPhysics(this.state.environment)
+    if (physics.playerStartScale >= 1) return 1
+    return playerEnvironmentStartScale(physics.playerStartScale, this.state.environment!.surface, player)
+  }
+
   private motionProfileFor(player: MatchPlayerState): MotionProfile {
     // 用整数百分位做键：缓存连同 profile 一起存档，读档后不会在动作中途重算。
     const staminaKey = Math.round((player.stamina / Math.max(1, player.maxStamina)) * 100)
     this.state.motionProfiles ??= {}
     const cached = this.state.motionProfiles[player.id]
     if (cached && cached.stamina === staminaKey) return cached.profile
+    const scale = this.environmentStartScale(player)
     const profile = motionProfileOf({
       speed: this.eff(player, 'speed'),
-      acceleration: this.eff(player, 'acceleration', { wide: wideZone(player) }),
+      acceleration: this.eff(player, 'acceleration', { wide: wideZone(player) }) * scale,
       agility: this.eff(player, 'agility'),
       stamina: staminaKey / 100,
     })
@@ -827,6 +837,26 @@ export class MatchEngine {
     this.state.ball.y = owner.y
   }
 
+  /**
+   * 风对球路的位移：空中球按「风加速度 × 飞行时长² / 2」偏移落点。
+   * 标准无风环境返回原点，旧比赛逐位不变。
+   */
+  private driftFlightTarget(
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    span: number,
+    airborne: boolean,
+  ): { x: number; y: number } {
+    if (!airborne) return to
+    const physics = matchEnvironmentPhysics(this.state.environment)
+    if (physics.windAccel <= 0 || (physics.windX === 0 && physics.windY === 0)) return to
+    const half = 0.5 * physics.windAccel * span * span
+    return {
+      x: clamp(to.x + physics.windX * half, 1, PITCH_LENGTH - 1),
+      y: clamp(to.y + physics.windY * half, 1, PITCH_WIDTH - 1),
+    }
+  }
+
   private releaseContinuousAction(action: MatchActionState): void {
     const carrier = this.playerById(action.actorId) ?? this.carrier()
     const choice = action.choice as unknown as ActionChoice | undefined
@@ -848,8 +878,15 @@ export class MatchEngine {
           }
         }
       }
-      const speed = choice.type === 'cross' ? 19 : distance(launch, to) > 25 ? 19 : 22
+      let speed = choice.type === 'cross' ? 19 : distance(launch, to) > 25 ? 19 : 22
+      // 场地只改变地滚球的减速：泥/沙更早停下，雪地更滑。
+      // 传中一定是高球；18 米以上的长传按高球算。
+      const airborne = choice.type === 'cross' || distance(launch, to) > 18
+      if (!airborne) speed /= matchEnvironmentPhysics(this.state.environment).groundDecelScale
       const span = clamp(distance(launch, to) / speed, 0.18, Math.max(0.2, action.resolveAt - this.state.clock))
+      to = this.driftFlightTarget(launch, to, span, airborne)
+      // 结算和画面用同一个落点：环境修正只应用一次。
+      if (airborne) choice.point = { x: to.x, y: to.y }
       flight = { kind: 'pass', from: launch, to, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     } else if (choice.kind === 'shoot') {
       const opts = {
@@ -861,10 +898,10 @@ export class MatchEngine {
       const aim = this.shotAimFor(carrier, opp, opts)
       action.shotTarget = aim.target
       const span = clamp(distance(launch, aim.point) / 30, 0.25, Math.max(0.25, action.resolveAt - this.state.clock))
-      flight = { kind: 'shot', from: launch, to: aim.point, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
+      flight = { kind: 'shot', from: launch, to: this.driftFlightTarget(launch, aim.point, span, true), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     } else if (choice.kind === 'clear') {
       const span = clamp(distance(launch, choice.point) / 24, 0.2, Math.max(0.2, action.resolveAt - this.state.clock))
-      flight = { kind: 'loose', from: launch, to: { ...choice.point }, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
+      flight = { kind: 'loose', from: launch, to: this.driftFlightTarget(launch, choice.point, span, true), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     }
     if (!flight) return
     action.flight = flight
@@ -1115,10 +1152,14 @@ export class MatchEngine {
   private get kernel(): SettlementKernel {
     if (!this.kernelCache) {
       const legacy = () => this.legacyRules
+      const self = this
       this.kernelCache = new SettlementKernel(this.ratings, {
         markSkill: (player, skillId, condition, applied) => this.markSkill(player, skillId, condition, applied),
         get legacyRules() {
           return legacy()
+        },
+        get environment() {
+          return self.state.environment
         },
       })
     }
@@ -1455,6 +1496,8 @@ export class MatchEngine {
       // 以 12 m/s 滑过去，否则动画层只能靠瞬移追。速度决定续航，爆发补一点启动。
       let maxSpeed = 5.4 + 3.2 * (speed / 100) + 0.3 * (accel / 100)
       if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.3
+      // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免。
+      maxSpeed *= this.environmentStartScale(player)
       const moveCap = maxSpeed * time * (0.75 + 0.25 * ratio)
       const dx = target.x - player.x
       const dy = target.y - player.y
@@ -2217,6 +2260,7 @@ export class MatchEngine {
     const accel = this.eff(player, 'acceleration')
     let maxSpeed = 5.4 + 3.2 * (speed / 100) + 0.3 * (accel / 100)
     if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.3
+    maxSpeed *= this.environmentStartScale(player)
     const cap = maxSpeed * time * (0.75 + 0.25 * ratio)
     const dx = x - player.x
     const dy = y - player.y

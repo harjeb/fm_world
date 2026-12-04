@@ -175,6 +175,7 @@ export class PesSettlement implements ContactModel {
       markSkill: (player, skillId, condition, applied) => this.markSkill(player, skillId, condition, applied),
       legacyRules: false,
       get simV2() { return self.simV2 },
+      get environment() { return self.game.environment },
     })
   }
 

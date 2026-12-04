@@ -18,6 +18,7 @@ import { alignHighCaTeam, alignPveStrength, startingCa } from '../pve-strength.t
 import { derivedRng, splitSeed } from '../rng.ts'
 import type { LegendTeamDef } from './legend-teams.ts'
 import { PEAK_ENDLESS_CHAPTER_SIZE, PEAK_ENDLESS_FIRST_STAGE, peakEndlessChapter, peakStageTargetCa } from './peak-config.ts'
+import { adaptationSkillForSurface, peakStageEnvironment } from '../match/environment.ts'
 import type { ElevenFormationId, Tactics } from '../types.ts'
 
 export type EndlessPeakStageDef = {
@@ -176,6 +177,13 @@ const GENERIC_AUXILIARY_SKILLS: readonly SkillId[] = [
  */
 function applyEndlessSkills(team: AITeam, stage: number): void {
   const slots = peakEndlessSkillSlots(stage)
+  // 场地适应（§4.3）：泥地关 8 首发 + 4 替补携带泥泞适应，沙地/积雪关先安排一部分人。
+  const surface = peakStageEnvironment(stage).surface
+  const adaptSkill = adaptationSkillForSurface(surface)
+  const adaptCount = surface === 'mud' ? 12 : adaptSkill ? 6 : 0
+  const adaptOrder = [...team.players.keys()].sort((a, b) =>
+    splitSeed(PEAK_ENDLESS_SEED, `peak-endless-adapt-v${PEAK_ENDLESS_VERSION}-${stage}-${a}`)
+    - splitSeed(PEAK_ENDLESS_SEED, `peak-endless-adapt-v${PEAK_ENDLESS_VERSION}-${stage}-${b}`))
   for (const player of team.players) {
     const gk = player.positions.GK > 0
     const pos = positionOf(player)
@@ -189,6 +197,9 @@ function applyEndlessSkills(team: AITeam, stage: number): void {
     // 招牌技能可能本身是辅助技能（例如恢复类），主技能名额按实际类别补足。
     for (const id of pickSkills(roll, mainPool, slots.main, skills, 'main')) skills.push(id)
     for (const id of pickSkills(roll, auxPool, slots.auxiliary, skills, 'auxiliary')) skills.push(id)
+    // 场地适应占一个辅助技能位；辅助位已满时不再硬塞。
+    if (adaptSkill && adaptCount > 0 && adaptOrder.indexOf(team.players.indexOf(player)) < adaptCount
+      && !skills.includes(adaptSkill) && canLearnSkill(skills, adaptSkill)) skills.push(adaptSkill)
     player.skills = skills
     player.signatureSkill = skills[0]
     player.baseSkills = [...skills]

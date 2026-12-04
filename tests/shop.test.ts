@@ -57,9 +57,9 @@ describe('技能书商店与点数系统', () => {
   it('商店技能独立于传奇/巅峰/基础池，且全部具备合法门槛、槽位与效果说明', () => {
     expect(SHOP_BASE_OUTFIELD_SKILL_IDS).toHaveLength(24)
     expect(SHOP_BASE_GK_SKILL_IDS).toHaveLength(6)
-    expect(SHOP_BASE_AUX_NEW_SKILL_IDS).toHaveLength(10)
-    expect(SHOP_BASE_AUX_CATALOG_IDS).toHaveLength(12)
-    expect(SHOP_BASE_SKILL_IDS).toHaveLength(40)
+    expect(SHOP_BASE_AUX_NEW_SKILL_IDS).toHaveLength(13)
+    expect(SHOP_BASE_AUX_CATALOG_IDS).toHaveLength(15)
+    expect(SHOP_BASE_SKILL_IDS).toHaveLength(43)
 
     expect(SHOP_RESERVE_OUTFIELD_SKILL_IDS).toHaveLength(40)
     expect(SHOP_RESERVE_GK_SKILL_IDS).toHaveLength(10)
@@ -68,9 +68,9 @@ describe('技能书商店与点数系统', () => {
 
     expect(SHOP_OUTFIELD_SKILL_IDS).toHaveLength(77)
     expect(SHOP_GK_SKILL_IDS).toHaveLength(20)
-    expect(SHOP_AUX_NEW_SKILL_IDS).toHaveLength(23)
-    expect(SHOP_AUX_CATALOG_IDS).toHaveLength(25)
-    expect(SHOP_SKILL_IDS).toHaveLength(120)
+    expect(SHOP_AUX_NEW_SKILL_IDS).toHaveLength(26)
+    expect(SHOP_AUX_CATALOG_IDS).toHaveLength(28)
+    expect(SHOP_SKILL_IDS).toHaveLength(123)
 
     const legendSet = new Set<string>(LEGEND_SKILL_IDS)
     const peakSet = new Set<string>(PEAK_SKILL_IDS)
@@ -101,7 +101,7 @@ describe('技能书商店与点数系统', () => {
     const bySeason = new Map<number, ReturnType<typeof shopCatalog>>()
     let prevIds = new Set<string>()
 
-    for (let season = 1; season <= 23; season++) {
+    for (let season = 1; season <= 30; season++) {
       const offers = shopCatalog(seed, season)
       bySeason.set(season, offers)
       expect(offers).toHaveLength(SHOP_OUTFIELD_COUNT + SHOP_GK_COUNT + SHOP_AUX_COUNT)
@@ -147,10 +147,10 @@ describe('技能书商店与点数系统', () => {
         expect(seenOutfield.size).toBe(SHOP_OUTFIELD_SKILL_IDS.length)
         expect(seenGk.size).toBe(SHOP_GK_SKILL_IDS.length)
       }
-      if (season === 22) expect(seenAux.size).toBe(SHOP_AUX_CATALOG_IDS.length)
     }
-    // 所有书首次轮完后继续正常返场。
-    expect(bySeason.get(23)!.every((o) => !o.isDebut)).toBe(true)
+    // 所有书首次轮完后继续正常返场（辅助池扩容后需要更多赛季，所以放到最后统一确认）。
+    expect(seenAux.size).toBe(SHOP_AUX_CATALOG_IDS.length)
+    expect(bySeason.get(30)!.every((o) => !o.isDebut)).toBe(true)
   })
 
   it('赛季排名点数严格按联赛级别与排名递增，满足二级上游 4 本、顶级上游全换 10 本的比例', () => {

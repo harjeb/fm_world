@@ -138,6 +138,8 @@ import {
   DEFAULT_FACILITIES_SHARE_TEXT,
   DEFAULT_GOAL_SHARE_TEXT,
   DEFAULT_HONORS_SHARE_TEXT,
+  DEFAULT_PEAK_SHARE_TEXT,
+  buildChatSharedPeak,
   DEFAULT_LINEUP_SHARE_TEXT,
   DEFAULT_MATCH_SHARE_TEXT,
   DEFAULT_PERFORMANCE_SHARE_TEXT,
@@ -2708,6 +2710,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!built) return { ok: false, error: '当前首发阵容未排满，请先排好首发再分享', status: 400 }
       share = built
       fallbackText = DEFAULT_LINEUP_SHARE_TEXT
+    } else if (parsedShare?.kind === 'peak') {
+      const built = account.game ? buildChatSharedPeak(account.game) : null
+      if (!built) return { ok: false, error: '存档尚未同步，无法分享巅峰进度', status: 400 }
+      share = built
+      fallbackText = DEFAULT_PEAK_SHARE_TEXT
     } else if (parsedShare?.kind === 'honors') {
       if (!account.game) return { ok: false, error: '存档尚未同步，无法分享俱乐部荣誉', status: 400 }
       share = buildChatSharedHonors(account.game)

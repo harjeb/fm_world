@@ -287,6 +287,8 @@ export type ShootoutState = {
 export type MatchState = {
   seed: number
   rulesVersion?: number
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
+  environment?: import('./environment.ts').MatchEnvironment
   step: number
   clock: number
   durationSeconds: number
@@ -399,6 +401,8 @@ export type MatchEngineOptions = {
   noInjuries?: boolean
   /** 2 只用于回归对照；默认使用当前规则版本。 */
   rulesVersion?: number
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，行为与旧比赛一致。 */
+  environment?: import('./environment.ts').MatchEnvironment
 }
 
 export type StepResult = {

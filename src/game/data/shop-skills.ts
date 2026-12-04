@@ -124,6 +124,9 @@ export const SHOP_BASE_SKILLS: Record<Exclude<ShopSkillId, keyof typeof SHOP_RES
   sh_aux_away_steel: shopSkill('sh_aux_away_steel', '客场冷血', 'any', 'auxiliary', 'firstTouch', '低', '客场面对嘘声依然冷静，第一脚触球与抗压更稳。', '客场比赛时', 'auxiliary'),
   sh_aux_tired_grit: shopSkill('sh_aux_tired_grit', '越战越勇', 'any', 'auxiliary', 'endurance', '中', '体能跌破七成后凭借意志稳住步法与防守站位。', '体力低于 70% 时', 'auxiliary'),
   sh_aux_discipline: shopSkill('sh_aux_discipline', '纪律严明', 'any', 'auxiliary', 'decisions', '低', '动作尺度拿捏老道，犯规后领黄牌与直红风险明显降低。', '犯规后吃牌判定', 'auxiliary'),
+  sh_aux_mud_adapt: shopSkill('sh_aux_mud_adapt', '泥泞适应', 'any', 'auxiliary', 'strength', '低', '泥泞场地上起步、急转与第一脚触球更稳。', '泥泞场地', 'auxiliary'),
+  sh_aux_sand_adapt: shopSkill('sh_aux_sand_adapt', '沙地适应', 'any', 'auxiliary', 'agility', '低', '松软沙地上起步、短距离变向与脚下处理更稳。', '松软沙地', 'auxiliary'),
+  sh_aux_snow_adapt: shopSkill('sh_aux_snow_adapt', '雪地适应', 'any', 'auxiliary', 'acceleration', '低', '积雪球场上转向不打滑，接应地滚球更从容。', '积雪球场', 'auxiliary'),
 }
 
 /** 技能定义注册表；不是当季商店货架。 */

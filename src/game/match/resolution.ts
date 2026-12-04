@@ -23,6 +23,7 @@ import {
 } from './tactical-counters.ts'
 import type { MatchRatings } from './ratings.ts'
 import type { MatchPlayerState, MatchSide, MatchTeamState } from './types.ts'
+import { matchEnvironmentPhysics } from './environment.ts'
 
 /**
  * 结算内核：球场上每个“接触点”的成败概率与解释（传球、过人、射门、争顶、犯规、牌、伤病）。
@@ -111,6 +112,8 @@ export interface KernelHooks {
   readonly legacyRules: boolean
   /** 2D simV2 增强属性平衡（仅新 PES 比赛启用，不影响旧引擎 pes-equiv 与历史回放）。 */
   readonly simV2?: boolean
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
+  readonly environment?: import('./environment.ts').MatchEnvironment | null
 }
 
 export class SettlementKernel {
@@ -1222,11 +1225,14 @@ export class SettlementKernel {
   /** 传成功之后，接球人离落点多远以内还接得住（超过就变成落点争抢）。传中落点本来就在人群里，放宽。 */
   receptionReach(receiver: MatchPlayerState, type: PassType | undefined): number {
     const base = type === 'cross' ? 8 : 3.4 + this.ratings.eff(receiver, 'anticipation') * 0.02
+    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1）。
+    const weatherScale = matchEnvironmentPhysics(this.hooks.environment).receptionScale
     const magnet = !this.hooks.legacyRules && receiver.skills.includes('sh_ball_magnet')
     if (magnet) this.hooks.markSkill(receiver, 'sh_ball_magnet', true, true)
-    return base
+    const reach = base
       + (receiver.skills.includes('lg_anticipate') && !this.hooks.legacyRules ? 1.2 * legendMultiplier(receiver, 'lg_anticipate') : 0)
       + (magnet ? 0.9 * skillTierMultiplier(receiver, 'sh_ball_magnet') : 0)
+    return weatherScale === 1 ? reach : reach * weatherScale
   }
 
   /** 前场任意球传中到禁区，球能不能传到位。 */
@@ -1316,7 +1322,9 @@ export class SettlementKernel {
     const rCatch = !this.hooks.legacyRules
       ? reserveKeeperCatchBonus(gk, shooter, this.ratings.teamOf?.(shooter.side), (this.ratings.matchProgress?.() ?? 0) >= 75 / 90, this.hooks.markSkill)
       : 0
-    return clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch, 0.12, 0.92)
+    // 雨天湿球：门将抱稳概率下降（标准晴天为 0）。
+    const wet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
+    return clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch + wet, 0.12, 0.92)
   }
 
   /** 防守者动手的倾向（盘带犯规和战术犯规共用）：逼抢越凶、角色越爱逼抢越高。新战术指令下保持基准中性，不借上抢频率隐性抬高犯规率。 */
@@ -1487,7 +1495,8 @@ export class SettlementKernel {
     for (const player of attacking.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, point)
-      if (dist <= 13) {
+      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1）。
+      if (dist <= 13 * matchEnvironmentPhysics(this.hooks.environment).longBallReceptionScale) {
         const rawWeight =
           (simV2 ? 0.40 : 0.45) * this.ratings.eff(player, 'heading', { aerial: true }) +
           (simV2 ? 0.35 : 0.25) * this.ratings.eff(player, 'strength', { aerial: true }) +

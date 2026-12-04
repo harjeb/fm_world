@@ -4453,6 +4453,22 @@ document.addEventListener('click', async (event) => {
       })
       break
     }
+    case 'chat-share-peak': {
+      const peak = game.pve?.peak
+      if (!peak || (!peak.cleared && !peak.challenged)) {
+        showNotice('先挑战一场巅峰之路再分享进度。')
+        break
+      }
+      const cleared = peak.cleared ?? 0
+      const challenged = Math.max(peak.challenged ?? 0, cleared)
+      openChatWithShare({
+        kind: 'peak',
+        label: cleared > 100
+          ? `巅峰之路 · 无尽之路最高通关 ${cleared} 关（最高挑战 ${challenged} 关）`
+          : `巅峰之路 · 最高通关 ${cleared} 关（最高挑战 ${challenged} 关）`,
+      })
+      break
+    }
     case 'chat-share-honors': {
       const trophyCount = game.pve?.trophies?.length ?? 0
       const peakCleared = game.pve?.peak?.cleared ?? 0
