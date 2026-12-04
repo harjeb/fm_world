@@ -4,6 +4,8 @@
 
 An 11-a-side football management game you play in the browser: take over a club, develop players, pick your tactics, handle transfers and finances, and play out a season in real time.
 
+Support the author: [Afdian profile](https://afdian.com/a/yyapq) (voluntary donations).
+
 ## Features
 
 - **Real-time 2D matches**: a physics engine simulates the movement of all 22 players and the ball in real time, and every touch (pass, shot, tackle and so on) is resolved from the players' attributes. You can pause, change the speed and use coach timeouts to adjust tactics, with live text commentary and a post-match review.
