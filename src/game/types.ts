@@ -1964,8 +1964,6 @@ export type MatchContext = {
 export type ActiveMatchSave = {
   context: MatchContext
   engineState: unknown
-  /** 开球那一刻的引擎状态（只在巅峰对局里保存）：服务器用它重算核验赛果。 */
-  kickoffState?: unknown
   instructions: MatchInstruction[]
   lineup: Lineup
   startedAt: number

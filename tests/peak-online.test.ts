@@ -30,7 +30,7 @@ describe('联机巅峰次数与存档保护', () => {
     const register = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'peak-user', password: 'secret123' }) })
     expect(register.status).toBe(201)
     const account = await register.json() as { token: string }
-    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${account.token}` }
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${account.token}`, Connection: 'close' }
     const get = async () => (await fetch(`${base}/api/game`, { headers })).json() as Promise<{ game: GameState; revision: number }>
     const start = async () => fetch(`${base}/api/peak/start`, { method: 'POST', headers, body: JSON.stringify({ stage: 1 }) })
     const save = async (game: GameState, revision: number) => fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game, baseRevision: revision }) })

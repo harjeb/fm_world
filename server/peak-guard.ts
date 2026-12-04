@@ -1,6 +1,5 @@
 import type { ActiveMatchSave, GameState } from '../src/game/types.ts'
 import { awardPeakMilestone } from '../src/game/peak-milestones.ts'
-import { verifyPeakRecord } from './peak-replay.ts'
 
 /** 客户端可保存比赛过程，但不能通过普通存档创建巅峰比赛或覆盖服务器次数。 */
 function peakMatchId(active: ActiveMatchSave): string {
@@ -8,10 +7,10 @@ function peakMatchId(active: ActiveMatchSave): string {
 }
 
 /**
- * 巅峰/无尽进度的服务端校验：
+ * 巅峰/无尽进度的服务端轻量校验（不做服务端 2D 引擎复算，避免阻塞主线程）：
  * - `cleared` 不能回退，也不能一次跳多关；
  * - 每次 +1 必须有「服务器授权的这一关开赛」产生的、id 对得上的新胜利战报；
- * - 奖励账本必须包含这条战报的关卡（避免只改进度不领奖或反过来）。
+ * - 由服务器按战报一次性写入最高挑战、最高通关与首通奖励（账本幂等）。
  */
 export function validatePeakSave(previous: GameState, incoming: GameState): string | undefined {
   const savedPeak = previous.pve?.peak
@@ -42,9 +41,6 @@ export function validatePeakSave(previous: GameState, incoming: GameState): stri
     if (!before || record.id !== peakMatchId(before) || record.stage !== before.context.stage) {
       return '存档已在另一设备更新：巅峰战报与服务器正在进行的比赛不一致，请刷新页面'
     }
-    // 从服务器开球快照复算：只有比分与胜负都对得上才承认这次战报。
-    const check = verifyPeakRecord(before, record)
-    if (!check.ok) return check.error
     if (!nextPeak) continue
     const stage = typeof record.stage === 'number' ? record.stage : undefined
     if (!stage) continue
@@ -56,11 +52,9 @@ export function validatePeakSave(previous: GameState, incoming: GameState): stri
       awardPeakMilestone(incoming, stage)
     }
   }
-  // 客户端声称通关、服务器却没有复算确认过：拒绝，让它拉回权威存档。
   if (confirmedCleared < claimedCleared) {
     return '存档已在另一设备更新：巅峰进度必须由服务器结算的比赛推进，请刷新页面后重试'
   }
-  // 进度只能由「服务器复算确认的胜利」推进。
   if (nextPeak) nextPeak.cleared = confirmedCleared
   return undefined
 }

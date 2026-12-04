@@ -171,7 +171,7 @@ describe('PES：预测点与实际首次触地一致', () => {
   })
 })
 
-/* ---------- 3. 联机：通关由服务器复算确认 ---------- */
+/* ---------- 3. 联机：巅峰结算与首通奖励校验（不做服务端 2D 复算） ---------- */
 
 function peakGame(cleared: number, challenged: number, records: MatchRecord[] = []): GameState {
   const game = createInitialGame(77)
@@ -181,7 +181,7 @@ function peakGame(cleared: number, challenged: number, records: MatchRecord[] = 
   return game
 }
 
-/** 开一场会被服务器保存开球快照的巅峰对局，并让玩家必胜。 */
+/** 开一场巅峰对局并让玩家必胜，不再附带重型 kickoffState 快照。 */
 function startWinnablePeak(seed = 5): { before: GameState; after: GameState; record: MatchRecord } {
   const game = createInitialGame(seed)
   ensurePve(game)
@@ -195,6 +195,7 @@ function startWinnablePeak(seed = 5): { before: GameState; after: GameState; rec
   }
   const started = startChallengeAgainstTeam(game, ai, 4242, NOW, 'peak', 101, 'peak-v2-9')
   expect(started.ok).toBe(true)
+  expect('kickoffState' in game.activeMatch!).toBe(false)
   const before = structuredClone(game)
   const engine = restoreActiveEngine(game)!
   engine.simulate()
@@ -203,7 +204,7 @@ function startWinnablePeak(seed = 5): { before: GameState; after: GameState; rec
   return { before, after: game, record }
 }
 
-describe('联机：服务器复算确认通关', () => {
+describe('联机：巅峰结算与首通奖励轻量校验', () => {
   it('真实胜利可推进，并由服务器写最高通关与首通奖励', () => {
     const { before, after, record } = startWinnablePeak()
     const fans = before.economy!.fans
@@ -215,12 +216,11 @@ describe('联机：服务器复算确认通关', () => {
     expect(after.challengeHistory.find((item) => item.id === record.id)).toBeDefined()
   })
 
-  it('客户端伪造比分的胜利声明被拒', () => {
-    const { before, after, record } = startWinnablePeak()
-    const forged = structuredClone(after)
-    const target = forged.challengeHistory.find((item) => item.id === record.id)!
-    target.score = { home: target.score.home + 2, away: target.score.away }
-    expect(validatePeakSave(before, forged)).toContain('服务器复算')
+  it('不执行服务端 2D 复算，但仍拒绝跳关或无对局推进进度', () => {
+    const { before, after } = startWinnablePeak()
+    const skipped = structuredClone(after)
+    skipped.pve!.peak.cleared = 102
+    expect(validatePeakSave(before, skipped)).toContain('进度异常')
   })
 
   it('缺少服务器开赛记录（未经过授权对局）的胜利声明被拒', () => {
@@ -234,7 +234,7 @@ describe('联机：服务器复算确认通关', () => {
     expect(validatePeakSave(before, after)).toBeUndefined()
     const fans = after.economy!.fans
     const claimed = [...after.pve!.peak.claimedStageRewards!]
-    // 同一份存档再保存一次：已经结算过，不再复算、不再发奖
+    // 同一份存档再保存一次：已经结算过，不再重复发奖
     expect(validatePeakSave(after, structuredClone(after))).toBeUndefined()
     expect(after.pve!.peak.cleared).toBe(101)
     expect(after.economy!.fans).toBe(fans)
