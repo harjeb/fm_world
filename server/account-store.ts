@@ -124,6 +124,7 @@ export class AccountStore {
   private readonly pendingPrunedMatchIds = new Map<string, Set<string>>()
   private readonly pendingSeasonFixtures = new Map<string, Map<number, string>>()
   private readonly priorityFlushCounts = new Map<string, number>()
+  private readonly committedPartHashes = new Map<string, Map<string, string>>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private worker: Worker | null = null
   private inFlight: Batch | null = null
@@ -221,14 +222,22 @@ export class AccountStore {
       for (const accountId of accountIds) {
         const row = loadAccount.get(accountId) as Record<string, unknown> | undefined
         if (!row) continue
+        const loadedSlots = new Map<string, string>()
+        const partRows = (function* (rows: Iterable<{ slot: string; hash: string; json: string }>) {
+          for (const part of rows) {
+            loadedSlots.set(part.slot, part.hash)
+            yield part
+          }
+        })(loadParts.iterate(this.compactWrites ? 1 : 0, accountId) as Iterable<{ slot: string; hash: string; json: string }>)
         const meta: UnpackAccountMeta = { hasUnsplitWorldParts: false }
         const game = unpackAccountGame(
           row.game_json as string,
-          loadParts.iterate(this.compactWrites ? 1 : 0, accountId) as Iterable<{ slot: string; hash: string; json: string }>,
+          partRows,
           sharedPartPool,
           meta,
           this.compactWrites ? this.historyStats : undefined,
         )
+        if (loadedSlots.size > 0) this.committedPartHashes.set(accountId, loadedSlots)
         const account: Account = {
           id: row.id as string,
           username: row.username as string,
@@ -265,7 +274,9 @@ export class AccountStore {
           const needRewriteAccount = extracted.mutated || meta.hasUnsplitWorldParts || meta.hasInlineHistoryStats
           if (needRewriteAccount || prunedIds.length > 0) {
             const committing: StatsRef[] = []
-            const packed = needRewriteAccount ? packAccountGame(game, true, this.historyStats, committing) : null
+            const packed = needRewriteAccount
+              ? packAccountGame(game, true, this.historyStats, committing, this.committedPartHashes.get(account.id))
+              : null
             // 顺手把刚拆出的 seasonCups / seasonCupHistory 纳入共享冻结池，确保本次启动立刻生效。
             if (packed && meta.hasUnsplitWorldParts && game.world) {
               for (const part of packed.parts) {
@@ -295,6 +306,7 @@ export class AccountStore {
               }
               saveColdData(account.id, extracted.matchDetails, extracted.seasonFixtures, prunedIds)
             })
+            if (packed) this.setCommittedPartHashes(account.id, packed.parts.map(p => [p.slot, p.hash] as const))
             releaseCommittedStats(committing)
           }
         }
@@ -405,9 +417,22 @@ export class AccountStore {
     }
   }
 
+  private setCommittedPartHashes(accountId: string, entries: Iterable<readonly [string, string]>): void {
+    const map = new Map<string, string>()
+    for (const [slot, hash] of entries) map.set(slot, hash)
+    if (map.size > 0) this.committedPartHashes.set(accountId, map)
+    else this.committedPartHashes.delete(accountId)
+  }
+
   private prepareWrite(account: Account, committing: StatsRef[]): AccountWrite {
     this.stageColdData(account)
-    const { json, parts } = packAccountGame(account.game, this.compactWrites, this.historyStats, committing)
+    const { json, parts } = packAccountGame(
+      account.game,
+      this.compactWrites,
+      this.historyStats,
+      committing,
+      this.committedPartHashes.get(account.id),
+    )
     const matchMap = this.pendingMatchDetails.get(account.id)
     const seasonMap = this.pendingSeasonFixtures.get(account.id)
     const prunedSet = this.pendingPrunedMatchIds.get(account.id)
@@ -518,6 +543,8 @@ export class AccountStore {
       this.db.prepare('INSERT INTO club_handovers (club_id, holder, initial_name) VALUES (?, ?, ?)').run(clubId, next.id, initialName)
     })
     releaseCommittedStats(committing)
+    this.committedPartHashes.delete(previous.id)
+    this.setCommittedPartHashes(next.id, write.parts.map(p => [p.slot, p.hash] as const))
     this.dirty.delete(previous.id)
     this.pendingMatchDetails.delete(next.id)
     this.pendingPrunedMatchIds.delete(next.id)
@@ -540,6 +567,7 @@ export class AccountStore {
       prepareAccountParts(this.db)(account.id, [])
       this.db.prepare('DELETE FROM accounts WHERE id=?').run(account.id)
     })
+    this.committedPartHashes.delete(account.id)
     this.dirty.delete(account.id)
     this.pendingMatchDetails.delete(account.id)
     this.pendingPrunedMatchIds.delete(account.id)
@@ -677,6 +705,7 @@ export class AccountStore {
     if (!upserts.length && !deletes.length && !account) return
     this.waitForInFlightSync()
     const committing: StatsRef[] = []
+    let committedParts: Array<readonly [string, string]> | null = null
     transaction(this.db, () => {
       prepareWorldPartsWriter(this.db)(upserts, deletes)
       if (account) {
@@ -684,10 +713,12 @@ export class AccountStore {
         this.db.prepare(ACCOUNT_SQL).run(...values)
         prepareAccountParts(this.db)(id, parts)
         prepareColdDataWriters(this.db)(id, matchDetails, seasonFixtures, prunedMatchIds)
+        committedParts = parts.map(p => [p.slot, p.hash] as const)
       }
     })
     releaseCommittedStats(committing)
     if (account) {
+      if (committedParts) this.setCommittedPartHashes(account.id, committedParts)
       this.dirty.delete(account.id)
       this.pendingMatchDetails.delete(account.id)
       this.pendingPrunedMatchIds.delete(account.id)
@@ -777,6 +808,7 @@ export class AccountStore {
     // 先序列化成功再清脏标记，异常不会吞掉待保存数据。
     const committing: StatsRef[] = []
     const values = accounts.map(account => this.prepareWrite(account, committing))
+    const committedPartEntries = values.map(write => [write.id, write.parts.map(p => [p.slot, p.hash] as const)] as const)
     const batchMatchDetails = new Map<string, Map<string, string>>()
     const batchPrunedMatchIds = new Map<string, Set<string>>()
     const batchSeasonFixtures = new Map<string, Map<number, string>>()
@@ -805,7 +837,12 @@ export class AccountStore {
     for (const token of sessions.keys()) this.dirtySessions.delete(token)
     const id = ++this.nextBatchId
     const batch: Batch = { id, accounts, sessions, matchDetails: batchMatchDetails, prunedMatchIds: batchPrunedMatchIds, seasonFixtures: batchSeasonFixtures, status, done, complete,
-      onSettled: ok => { if (ok) releaseCommittedStats(committing) },
+      onSettled: ok => {
+        if (ok) {
+          releaseCommittedStats(committing)
+          for (const [accountId, entries] of committedPartEntries) this.setCommittedPartHashes(accountId, entries)
+        }
+      },
     }
     this.inFlight = batch
     try { worker.postMessage({ id, accounts: values, sessions: [...sessions], status: status.buffer }) }
@@ -859,6 +896,7 @@ export class AccountStore {
     const sessions = [...this.dirtySessions]
     if (!accounts.length && !sessions.length) return
     const committing: StatsRef[] = []
+    const committedPartEntries: Array<readonly [string, Array<readonly [string, string]>]> = []
     transaction(this.db, () => {
       const save = this.db.prepare(ACCOUNT_SQL)
       const saveParts = prepareAccountParts(this.db)
@@ -869,6 +907,7 @@ export class AccountStore {
         save.run(...values)
         saveParts(id, parts)
         saveColdData(id, matchDetails, seasonFixtures, prunedMatchIds)
+        committedPartEntries.push([id, parts.map(p => [p.slot, p.hash] as const)])
       }
       const set = this.db.prepare(SESSION_SQL)
       const remove = this.db.prepare(DELETE_SESSION_SQL)
@@ -877,6 +916,7 @@ export class AccountStore {
         else set.run(token, id)
       }
     })
+    for (const [accountId, entries] of committedPartEntries) this.setCommittedPartHashes(accountId, entries)
     releaseCommittedStats(committing)
     this.dirty.clear()
     this.dirtySessions.clear()

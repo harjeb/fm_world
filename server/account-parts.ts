@@ -33,8 +33,8 @@ export type AccountColdExtracts = {
   mutated: boolean
 }
 
-/** 不可变冻结部件的序列化缓存：避免每次保存账号都重复 JSON.stringify + SHA-256 相同的共享对象。 */
-const frozenPartCache = new WeakMap<object, { hash: string; json: string }>()
+/** 不可变冻结部件的哈希缓存：只保留 64 字节 SHA-256 哈希，不常驻 JSON 字符串。 */
+const frozenPartCache = new WeakMap<object, string>()
 
 export function hasInlineMatchDetail(record: MatchRecord | undefined): boolean {
   if (!record || record.detailDeferred) return false
@@ -219,21 +219,29 @@ export function hydrateSeasonHistoryEntry(entry: SeasonState, fixturesJson: stri
 }
 
 /** Exact, immutable snapshots. Never rebuild a saved fixture or opponent from today's live world. */
-export function packAccountGame(game: GameState, compact: boolean, stats?: HistoryPlayerStats, committing: StatsRef[] = []): { json: string; parts: AccountPart[] } {
+export function packAccountGame(
+  game: GameState,
+  compact: boolean,
+  stats?: HistoryPlayerStats,
+  committing: StatsRef[] = [],
+  committedSlots?: ReadonlyMap<string, string>,
+): { json: string; parts: AccountPart[] } {
   const reference: GameState & { __accountPartsV1?: number } = { ...game }
   delete reference.__accountPartsV1
   if (!compact || !game.shared || !Array.isArray(game.world?.divisions) || !Array.isArray(game.aiTeams)) return { json: JSON.stringify(reference), parts: [] }
   const parts: AccountPart[] = []
   const put = (slot: string, value: unknown) => {
-    const cached = value && typeof value === 'object' ? frozenPartCache.get(value) : undefined
-    if (cached) {
-      parts.push({ slot, hash: cached.hash, json: cached.json })
+    const isFrozen = Boolean(value && typeof value === 'object' && Object.isFrozen(value))
+    const cachedHash = isFrozen ? frozenPartCache.get(value as object) : undefined
+    if (cachedHash !== undefined && committedSlots?.get(slot) === cachedHash) {
+      // 该账号当前槽位已在 SQLite 指向相同哈希，避免重复序列化和跨线程拷贝大 JSON。
+      parts.push({ slot, hash: cachedHash, json: null })
       return
     }
     const json = JSON.stringify(value)
-    const hash = createHash('sha256').update(json).digest('hex')
-    if (value && typeof value === 'object' && Object.isFrozen(value)) {
-      frozenPartCache.set(value, { hash, json })
+    const hash = cachedHash ?? createHash('sha256').update(json).digest('hex')
+    if (isFrozen && cachedHash === undefined) {
+      frozenPartCache.set(value as object, hash)
     }
     parts.push({ slot, hash, json })
   }
@@ -306,7 +314,7 @@ export function unpackAccountGame(
     if (!value) {
       value = Object.freeze(JSON.parse(part) as T)
       if (hash) {
-        frozenPartCache.set(value, { hash, json: part })
+        frozenPartCache.set(value, hash)
         if (key) sharedPartPool.set(key, value)
       }
     }
@@ -360,7 +368,7 @@ export function unpackAccountGame(
       if (!isPlayerDiv) {
         const frozen = Object.freeze(parsed)
         if (hash) {
-          frozenPartCache.set(frozen, { hash, json: part })
+          frozenPartCache.set(frozen, hash)
           if (divKey) sharedPartPool?.set(divKey, frozen)
         }
         game.world.divisions[idx] = frozen

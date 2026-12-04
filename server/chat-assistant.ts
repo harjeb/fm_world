@@ -7,7 +7,7 @@ import { fallbackMatchEvidence, namedMatchPerspective, type AssistantMatchEviden
 import { assistantContextText, toAssistantLinks } from './chat-assistant-links.ts'
 import { approvedReplies, FAQ_REFUSAL, PUBLIC_GAME_GUIDE } from './chat-assistant-faq.ts'
 import { publicChatAnswer, publicChatContext, type PublicChatSources } from './chat-assistant-public.ts'
-import { buildSourceIndex, searchSource } from './chat-assistant-source.ts'
+import { buildSourceIndex, searchSource, searchTopicFiles } from './chat-assistant-source.ts'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'max'
@@ -23,6 +23,7 @@ export type ChatLlmConfig = {
 const PLAYER_WINDOW_MS = 10 * 60_000
 const PLAYER_QUESTION_LIMIT = 10
 const MODEL_CONCURRENCY = 2
+const SOURCE_INDEX_IDLE_MS = 5 * 60_000
 export const DEFAULT_MAX_OUTPUT_TOKENS = 100_000
 const MODEL_TIMEOUT_MS = 90_000
 const REASONING_TIMEOUT_MS = 120_000
@@ -109,7 +110,12 @@ function normalizeReviewDecision(raw: string): 'ALLOW' | 'DENY' | 'OTHER' {
   return 'OTHER'
 }
 
-export function createChatAssistant(config: ChatLlmConfig | undefined, now: () => number, publicSources?: PublicChatSources) {
+export function createChatAssistant(
+  config: ChatLlmConfig | undefined,
+  now: () => number,
+  publicSources?: PublicChatSources,
+  options?: { sourceIndexIdleMs?: number },
+) {
   let url: URL | undefined
   if (config) {
     try { url = completionUrl(config) }
@@ -117,6 +123,30 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
   }
   let inFlight = 0
   let sourceIndex: ReturnType<typeof buildSourceIndex> | undefined
+  let sourceIndexTimer: ReturnType<typeof setTimeout> | null = null
+  const sourceIndexIdleMs = options?.sourceIndexIdleMs ?? SOURCE_INDEX_IDLE_MS
+  const clearSourceIndex = (): void => {
+    if (sourceIndexTimer) {
+      clearTimeout(sourceIndexTimer)
+      sourceIndexTimer = null
+    }
+    sourceIndex = undefined
+  }
+  const touchSourceIndex = (): void => {
+    if (sourceIndexTimer) {
+      clearTimeout(sourceIndexTimer)
+      sourceIndexTimer = null
+    }
+    if (sourceIndexIdleMs <= 0) {
+      sourceIndex = undefined
+      return
+    }
+    sourceIndexTimer = setTimeout(() => {
+      sourceIndexTimer = null
+      sourceIndex = undefined
+    }, sourceIndexIdleMs)
+    sourceIndexTimer.unref?.()
+  }
   let agentGuide: string | undefined
   const readAgentGuide = (): string => {
     if (agentGuide !== undefined) return agentGuide
@@ -125,8 +155,12 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
     return agentGuide
   }
   const sourceContext = (question: string): string[] => {
+    const topicHits = searchTopicFiles(question)
+    if (topicHits !== null) return topicHits
     sourceIndex ??= buildSourceIndex()
-    return searchSource(question, sourceIndex)
+    const hits = searchSource(question, sourceIndex)
+    touchSourceIndex()
+    return hits
   }
   const questionsByAccount = new Map<string, number[]>()
   const abort = new AbortController()
@@ -265,7 +299,11 @@ export function createChatAssistant(config: ChatLlmConfig | undefined, now: () =
   }
 
   return {
-    close: () => abort.abort(),
+    close: () => {
+      clearSourceIndex()
+      abort.abort()
+    },
+    hasSourceIndex: () => sourceIndex !== undefined,
     ask(accountId: string, question: string, share?: ChatAttachment, loadMatchEvidence?: () => AssistantMatchEvidence[]): { ok: true; answer: Promise<string> } | { ok: false; error: string } {
       const t = now()
       for (const [id, timestamps] of questionsByAccount) {

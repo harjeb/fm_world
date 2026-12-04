@@ -246,8 +246,10 @@ export class MatchQueue {
 
   private computeInWorker(input: MatchJob): Promise<{ result: MatchJobResult; trace?: Buffer }> {
     if (!this.child) {
-      this.child = fork(new URL('./match-worker.ts', import.meta.url), [], {
-        execArgv: ['--import', 'tsx', '--max-old-space-size=256'],
+      const compiled = import.meta.url.endsWith('.mjs') || import.meta.url.endsWith('.js')
+      const workerUrl = new URL(compiled ? './match-worker.mjs' : './match-worker.ts', import.meta.url)
+      this.child = fork(workerUrl, [], {
+        execArgv: compiled ? ['--max-old-space-size=256'] : ['--import', 'tsx', '--max-old-space-size=256'],
         stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
         env: { PATH: process.env.PATH, LANG: process.env.LANG, TZ: process.env.TZ, NODE_ENV: 'production', UV_THREADPOOL_SIZE: '1', GOMAXPROCS: '1', RAYON_NUM_THREADS: '1' },
       })

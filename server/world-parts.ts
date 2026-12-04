@@ -108,8 +108,8 @@ const DEDICATED_TOP_KEYS = new Set([
   'auctionLog',
 ])
 
-/** 冻结部件（如 cupOpening.teams[id]）的序列化+哈希缓存，避免每次全量兜底扫描重复序列化 10MB 静态快照。 */
-const frozenWorldPartCache = new WeakMap<object, { json: string; hash: string }>()
+/** 冻结部件（如 cupOpening.teams[id]）的哈希缓存：只存 64 字节 SHA-256 哈希，不常驻 JSON 原文。 */
+const frozenWorldPartCache = new WeakMap<object, string>()
 
 export function hashWorldPart(json: string): string {
   return createHash('sha256').update(json).digest('hex')
@@ -125,19 +125,6 @@ export function chemistryBucket(key: string): number {
 
 function chemBucketName(index: number): string {
   return `${CHEM_PREFIX}${String(index).padStart(2, '0')}`
-}
-
-function serializeAndHash(value: unknown): { json: string; hash: string } {
-  if (value && typeof value === 'object' && Object.isFrozen(value)) {
-    const cached = frozenWorldPartCache.get(value)
-    if (cached) return cached
-    const json = JSON.stringify(value)
-    const entry = { json, hash: hashWorldPart(json) }
-    frozenWorldPartCache.set(value, entry)
-    return entry
-  }
-  const json = JSON.stringify(value)
-  return { json, hash: hashWorldPart(json) }
 }
 
 function buildMetaPayload(shared: Partial<SharedWorld> & Record<string, unknown>): Record<string, unknown> {
@@ -192,7 +179,14 @@ export function diffWorldParts(
       removePart(name)
       return
     }
-    const { json, hash } = serializeAndHash(value)
+    const isFrozen = Boolean(value && typeof value === 'object' && Object.isFrozen(value))
+    if (isFrozen) {
+      const cachedHash = frozenWorldPartCache.get(value as object)
+      if (cachedHash !== undefined && nextHashes.get(name) === cachedHash) return
+    }
+    const json = JSON.stringify(value)
+    const hash = hashWorldPart(json)
+    if (isFrozen) frozenWorldPartCache.set(value as object, hash)
     if (nextHashes.get(name) === hash) return
     nextHashes.set(name, hash)
     upserts.push({ name, data: json, updatedAt })
@@ -431,7 +425,7 @@ export function unpackWorldParts(
     if (name.startsWith(CUP_OPENING_TEAM_PREFIX)) {
       cupOpeningTeams ??= {}
       const team = Object.freeze(JSON.parse(data) as AITeam)
-      frozenWorldPartCache.set(team, { json: data, hash })
+      frozenWorldPartCache.set(team, hash)
       defineOwn(cupOpeningTeams as Record<string, unknown>, name.slice(CUP_OPENING_TEAM_PREFIX.length), team)
       continue
     }

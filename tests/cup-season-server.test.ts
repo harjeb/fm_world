@@ -26,7 +26,7 @@ describe('shared seasonal cup opening rosters', () => {
     directories.push(directory)
     let clock = Date.UTC(2026, 10, 9, 8, 15)
     const open = async () => {
-      const app = createAppServer({ dataDir: directory, tickMs: 0, now: () => clock, matchQueue: { intervalMs: 0, compute: fastMatchResult } })
+      const app = createAppServer({ dataDir: directory, tickMs: 0, now: () => clock, protectedUsernames: ['rollover_coach'], matchQueue: { intervalMs: 0, compute: fastMatchResult } })
       servers.push(app)
       await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
       return { app, base: `http://127.0.0.1:${(app.server.address() as AddressInfo).port}` }

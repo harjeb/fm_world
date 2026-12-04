@@ -26,6 +26,7 @@ import {
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
 import { addTrainedCard, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
+import { hasActiveLegacyCup } from '../src/game/cup.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
@@ -1266,6 +1267,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
   }
+  function usesLegacyCupPool(): boolean {
+    return sharedWorld.world.seasonCupMode !== 1 || db.accounts.some(account => hasActiveLegacyCup(account.game))
+  }
   let cachedCupOpening: { seasonIndex: number; teams: Record<string, AITeam>; list: AITeam[] } | null = null
   function freezeCupOpeningTeams(teams: Record<string, AITeam>): AITeam[] {
     const list = Object.values(teams)
@@ -1274,7 +1278,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return list
   }
-  function cupOpeningTeams(): AITeam[] {
+  function cupOpeningTeams(): AITeam[] | undefined {
+    if (!usesLegacyCupPool()) {
+      cachedCupOpening = null
+      if (sharedWorld.cupOpening !== undefined) {
+        delete sharedWorld.cupOpening
+        persistWorld({ world: false, teams: false, matchBook: false, incremental: true, parts: ['cupOpening'] })
+      }
+      return undefined
+    }
     if (sharedWorld.cupOpening?.seasonIndex !== sharedWorld.world.seasonIndex) {
       sharedWorld.cupOpening = { seasonIndex: sharedWorld.world.seasonIndex, teams: structuredClone(sharedWorld.teams ?? {}) }
       freezeCupOpeningTeams(sharedWorld.cupOpening.teams)
@@ -3479,6 +3491,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
       const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
+      if (sharedWorld.world.seasonCupMode === 1 && account.game.world && !Object.isFrozen(account.game.world) && account.game.world.seasonCupMode !== 1) {
+        account.game.world.seasonCupMode = 1
+      }
       const pveAdded = ensurePve(account.game, cupOpeningTeams())
       const achResult = ensureAchievements(account.game, now())
       // 历史问题的一次性资金补偿：只发给既有活跃账号（空缺托管席没有教练），账本幂等。
@@ -3941,10 +3956,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
       syncAllClubLiveTactics(next, teams)
+      if (options.seasonCups === true) next.seasonCupMode = 1
       sharedWorld.world = next
       sharedWorld.teams = teams
-      sharedWorld.cupOpening = { seasonIndex: next.seasonIndex, teams: structuredClone(teams) }
       cachedCupOpening = null
+      if (usesLegacyCupPool()) {
+        sharedWorld.cupOpening = { seasonIndex: next.seasonIndex, teams: structuredClone(teams) }
+      } else {
+        delete sharedWorld.cupOpening
+      }
       frozenTeamCache.clear()
       cachedWorldReadOnly = null
       sharedWorld.reserveStars = nextReserveStars
@@ -5767,8 +5787,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       upgradeLegacySignatures(body.game)
       ensureCards(body.game)
       // The frozen pool belongs to this account/season, not to a client upload or the live world.
-      if (account.game.pve?.cupSeason) {
+      if (account.game.pve?.cupSeason && (sharedWorld.world.seasonCupMode !== 1 || hasActiveLegacyCup(body.game))) {
         body.game.pve = { ...(body.game.pve ?? account.game.pve), cupSeason: account.game.pve.cupSeason }
+      } else if (body.game.pve && sharedWorld.world.seasonCupMode === 1 && !hasActiveLegacyCup(body.game)) {
+        delete body.game.pve.cupSeason
       }
       if (body.game.pve) delete body.game.pve.cupSeasonDeferred
       ensurePve(body.game, cupOpeningTeams())
@@ -6153,7 +6175,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   worldExportTimer?.unref?.()
 
   // 启动时恢复的是整个共享世界，而不是等账号注册 / 登录时再为它单独生成比分。
-  cupOpeningTeams()
   withDeferredWorldPersist(() => {
     for (const account of db.accounts) {
       if (syncLegendMasteryRewards(account.game)) {
@@ -6169,6 +6190,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   advanceAllMatches()
   autoRollSharedSeason()
   autoPlayoff()
+  cupOpeningTeams()
   sweepIdleCoaches(now())
   lastIdleSweepAt = now()
   flushWorldSync()

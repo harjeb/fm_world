@@ -82,6 +82,35 @@ export function buildSourceIndex(roots: readonly string[] = SOURCE_ROOTS): Sourc
 }
 
 /**
+ * 命中主题关键词时直接按需读取对应白名单源码文件，避免为常规提问常驻构建全量 bigram 索引。
+ * 未命中任何主题时返回 null，交由调用方按需回退到全文索引检索。
+ */
+export function searchTopicFiles(question: string, roots: readonly string[] = SOURCE_ROOTS): string[] | null {
+  if (!sourceTerms(question).length) return []
+  const matched = TOPICS.filter(topic => topic.match.test(question)).flatMap(topic => topic.files)
+  if (!matched.length) return null
+  const resolvedRoots = roots
+    .map(root => ({ root, abs: path.resolve(root) }))
+    .filter(({ abs }) => fs.existsSync(abs))
+  if (!resolvedRoots.length) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const file of matched) {
+    const abs = path.resolve(file)
+    if (seen.has(abs) || !ALLOWED_FILES.has(abs)) continue
+    seen.add(abs)
+    const owner = resolvedRoots.find(({ abs: rootAbs }) => {
+      const rel = path.relative(rootAbs, abs)
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+    })
+    if (!owner || !fs.existsSync(abs)) continue
+    const relative = path.relative(owner.root, abs).replace(/\\/g, '/')
+    out.push(`【${relative}】\n${fs.readFileSync(abs, 'utf8')}`)
+  }
+  return out
+}
+
+/**
  * 优先按主题提供所选安全文件的完整源码；其余问题返回所有相关片段。
  * 不设置代码字符数或片段数上限；实际上下文窗口由外部模型决定。
  */
