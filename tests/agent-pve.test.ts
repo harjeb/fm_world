@@ -58,11 +58,17 @@ describe('Agent API 巅峰之路与传奇挑战', () => {
     const pve = await agentCall({ action: 'get_pve', stage: 1 })
     expect(pve.status).toBe(200)
     expect(pve.data.revision).toBe(stateRes.revision)
-    expect(pve.data.result.peak.stages).toHaveLength(100)
+    expect(pve.data.result.peak.stages).toHaveLength(20)
     expect(pve.data.result.legends.teams).toHaveLength(70)
     expect(pve.data.result.legends.teams.filter((team: { tier: string }) => team.tier === 'SS')).toHaveLength(10)
     expect(pve.data.result.legends.teams.filter((team: { tier: string }) => team.tier === 'SSS')).toHaveLength(10)
+    expect(pve.data.result.legends.teams.find((team: { id: string }) => team.id === 'chelsea-2004-05-ss')).toMatchObject({ dropSkill: null, firstWinKit: { kind: 'pattern', id: 'kp_center_band' } })
     expect(pve.data.result.preview.stage).toBe(1)
+
+    const tooFar = await agentCall({ action: 'get_pve', stage: 21 })
+    expect(tooFar.status).toBe(400)
+    expect(tooFar.data.error).toContain('下一章')
+    expect(tooFar.data.result).toBeUndefined()
 
     // 跳关被拒绝
     const skip = await agentCall({ action: 'start_peak_challenge', stage: 2 })
@@ -93,6 +99,31 @@ describe('Agent API 巅峰之路与传奇挑战', () => {
     expect(finishLegend.status).toBe(200)
     expect(finishLegend.data.result.mode).toBe('legend')
     expect(finishLegend.data.game.pve.legends.records['barcelona-2010-11'].played).toBe(1)
+  })
+
+  it('Agent 目录与单关预览只开放到进度的下一章', async () => {
+    await loadPveContent()
+    const game = createInitialGame(9831)
+    ensurePve(game)
+    const response = (stage?: number) => applyAgentAction(game, { action: 'get_pve', stage })
+    const initial = response(20)
+    expect(initial.ok).toBe(true)
+    expect(initial.result).toMatchObject({ peak: { previewThroughStage: 20 }, preview: { stage: 20 } })
+    expect(response(21)).toEqual({ ok: false, error: '巅峰之路最多只能预览到下一章' })
+
+    game.pve!.peak.cleared = 204
+    const catalog = response(80)
+    expect(catalog.ok).toBe(true)
+    expect(catalog.result).toMatchObject({ peak: { previewThroughStage: 220 }, preview: { stage: 80 } })
+    const { peak } = catalog.result as { peak: { stages: { stage: number; reward: unknown }[] } }
+    expect(peak.stages.slice(-20).map(entry => entry.stage)).toEqual(Array.from({ length: 20 }, (_, index) => 201 + index))
+    game.pve!.peak.cleared = 189
+    const earlier = response(200)
+    expect(earlier.result).toMatchObject({ peak: { stages: expect.arrayContaining([
+      expect.objectContaining({ stage: 200, reward: expect.objectContaining({ kit: { kind: 'decal', id: 'kd_trophy', name: '冠军奖杯' } }) }),
+    ]) } })
+    game.pve!.peak.cleared = 204
+    expect(response(221)).toEqual({ ok: false, error: '巅峰之路最多只能预览到下一章' })
   })
 
   it('use_peak_breakthrough 与 claim_peak_reward 正常生效', async () => {

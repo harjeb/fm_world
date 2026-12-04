@@ -8,7 +8,8 @@ import { ensureCupCeilingClaims } from './cup-rewards.ts'
 import { awardPeakMilestone, ensurePeakMilestones } from './peak-milestones.ts'
 import { awardPeakShopPoints, ensureShop } from './shop.ts'
 import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from './data/legend-teams.ts'
-import { unlockClubTitle, unlockNameStyle, type ClubNameStyleId } from './club-cosmetics.ts'
+import { LEGEND_KIT_REWARDS } from './data/kit-rewards.ts'
+import { unlockClubTitle, unlockKitReward, unlockNameStyle, type ClubNameStyleId } from './club-cosmetics.ts'
 
 const EMPTY_LEGEND: PveLegendRecord = { played: 0, won: 0, drawn: 0, lost: 0, goals: 0, conceded: 0 }
 
@@ -25,6 +26,9 @@ const LEGEND_MASTERY_REWARDS = [
 
 export function syncLegendMasteryRewards(game: GameState): boolean {
   let changed = false
+  for (const [id, kit] of LEGEND_KIT_REWARDS) {
+    if ((game.pve?.legends?.[id]?.won ?? 0) > 0 && unlockKitReward(game, kit)) changed = true
+  }
   for (const { teams, title, style } of LEGEND_MASTERY_REWARDS) {
     if (!teams.every(({ id }) => (game.pve?.legends?.[id]?.won ?? 0) > 0)) continue
     const titleAdded = unlockClubTitle(game, title)

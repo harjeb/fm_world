@@ -304,22 +304,23 @@ describe('v1.0 UI：成就页、总览联赛/杯赛分色、友谊赛五星实�
   })
 })
 
-describe('47 项高难隐藏成就（未解锁显示 ？？？，含纯荣誉纪录）', () => {
-  it('共包含 28 项常规成就与 47 项隐藏挑战，未解锁时 UI 与对外视图均以 ？？？ 脱敏展示', () => {
+describe('高难隐藏成就', () => {
+  it('包含原有和新增常规成就、隐藏挑战，未解锁时 UI 与对外视图均以 ？？？ 脱敏展示', () => {
     const standard = ACHIEVEMENTS.filter((a) => !a.hidden)
     const hidden = ACHIEVEMENTS.filter((a) => a.hidden)
-    expect(standard).toHaveLength(28)
-    expect(hidden).toHaveLength(47)
-    expect(ACHIEVEMENTS).toHaveLength(75)
+    expect(standard).toHaveLength(48)
+    expect(hidden).toHaveLength(53)
+    expect(ACHIEVEMENTS).toHaveLength(101)
 
     const game = createWorldGame(1007)
     const pub = publicAchievementSummary(game)
-    expect(pub.hiddenTotal).toBe(47)
+    expect(pub.hiddenTotal).toBe(53)
     expect(pub.hiddenUnlocked).toBe(0)
     const tenGoalPub = pub.items.find((i) => i.id === 'feat_team_10_goals')!
     expect(tenGoalPub.title).toBe('？？？')
     expect(tenGoalPub.unlocked).toBe(false)
     expect(tenGoalPub.claimable).toBe(false)
+    expect(tenGoalPub.hasReward).toBe(true)
     // 不败赛季不会在开季 0 场时误判解锁
     expect(pub.items.find((i) => i.id === 'feat_season_invincible')!.unlocked).toBe(false)
 
@@ -327,7 +328,7 @@ describe('47 项高难隐藏成就（未解锁显示 ？？？，含纯荣誉纪
     ui.achievementFilter = 'hidden'
     const html = renderAchievements()
     expect(html).toContain('？？？')
-    expect(html).toContain('纯荣誉纪录')
+    expect(html).toContain('球衣花纹')
     expect(html).not.toContain('十全十美')
     expect(html).not.toContain('十二码心脏')
     ui.achievementFilter = 'all'
@@ -425,11 +426,9 @@ describe('47 项高难隐藏成就（未解锁显示 ？？？，含纯荣誉纪
     for (const id of mustBeUnlocked) {
       expect(byId.get(id)?.unlocked, id).toBe(true)
       expect(byId.get(id)?.claimed, id).toBe(false)
-      const honorOnly = ['feat_poker', 'feat_six_goals_player', 'feat_team_8_goals', 'feat_team_10_goals',
-        'feat_margin_8', 'feat_assist_4', 'feat_goal_assist_double', 'feat_shots_25_win', 'feat_goal_fest_draw']
-      expect(byId.get(id)?.claimable, id).toBe(!honorOnly.includes(id))
-      if (honorOnly.includes(id)) expect(claimAchievement(game, id).ok, id).toBe(false)
+      expect(byId.get(id)?.claimable, id).toBe(true)
     }
+    expect(claimAchievement(game, 'feat_poker', 99_000)).toMatchObject({ ok: true, kitPatterns: ['kp_quarters'] })
     // 联赛 5 连胜与单场五子登科已配置主属性上限 +50 奖励，达成后可直接领取
     expect(byId.get('feat_league_streak_5')?.unlocked).toBe(true)
     expect(byId.get('feat_league_streak_5')?.claimable).toBe(true)

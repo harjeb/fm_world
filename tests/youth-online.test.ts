@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import { createAppServer, type AppServer } from '../server/app.ts'
@@ -18,6 +19,52 @@ const dirs: string[] = []
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.shutdown()
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+})
+
+it('联机网页和助手共用全服青训姓名校验', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-youth-name-'))
+  dirs.push(dir)
+  const now = Date.UTC(2026, 10, 18, 1)
+  const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => now })
+  apps.push(app)
+  await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  const post = (endpoint: string, body: unknown, token?: string) => fetch(`${base}${endpoint}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body),
+  })
+  const get = async (token: string) => (await fetch(`${base}/api/game`, { headers: { Authorization: `Bearer ${token}` } })).json() as Promise<{ game: GameState; revision: number }>
+  const register = async (username: string) => {
+    const response = await post('/api/register', { username, password: randomUUID() })
+    expect(response.status).toBe(201)
+    return ((await response.json()) as { token: string }).token
+  }
+  const browser = await register('name-browser')
+  const assistant = await register('name-assistant')
+  const { token: agentToken } = await (await post('/api/agent/token', {}, assistant)).json() as { token: string }
+  const first = await get(browser)
+  const second = await get(assistant)
+  const firstId = first.game.youth!.members[0].player.id
+  const secondPlayer = second.game.youth!.members[0].player
+  const customName = '云岚小将'
+
+  // Only one of the concurrent requests may claim this name.
+  const results = await Promise.all([
+    post('/api/youth/action', { action: 'rename', playerId: firstId, name: customName, baseRevision: first.revision }, browser),
+    post('/api/agent/action', { action: 'youth_action', youth: { action: 'promote', playerId: secondPlayer.id, name: '云岚·小将' } }, agentToken),
+  ])
+  expect(results.map(result => result.status).sort()).toEqual([200, 400])
+  expect(await results.find(result => result.status === 400)!.json()).toMatchObject({ error: expect.stringContaining('已存在') })
+
+  const browserState = await get(browser)
+  const assistantState = await get(assistant)
+  if (results[0].status === 200) {
+    expect(browserState.game.youth!.members[0].player.name).toBe(customName)
+    expect(assistantState.game.youth!.members[0].player.name).toBe(secondPlayer.name)
+    expect(assistantState.game.roster.some(player => player.id === secondPlayer.id)).toBe(false)
+  } else {
+    expect(browserState.game.youth!.members[0].player.name).toBe(first.game.youth!.members[0].player.name)
+    expect(assistantState.game.roster.find(player => player.id === secondPlayer.id)?.name).toBe('云岚·小将')
+  }
 })
 
 it('authoritative academy actions, concurrent promotion, stale browser saves and durable restart', async () => {

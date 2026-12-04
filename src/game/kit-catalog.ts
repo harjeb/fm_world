@@ -5,8 +5,9 @@
  *   再按贴花位置缩放平移到球衣上），SVG 与 Canvas 共用同一份路径数据。
  * - `starter: true` 表示新手赠送，所有俱乐部默认拥有（STARTER_KIT_PATTERNS / STARTER_KIT_DECALS）。
  * - `reserved: true` 表示已设计完成、但当前版本还没有投放获取途径的外观：可以预览，不能装备。
- *   以后接入成就 / 商店 / 活动时，只需在对应奖励里调用 unlockKitPattern / unlockKitDecal 并去掉 reserved 标记。
+ *   The reward assignments determine which items are released.
  */
+import { REWARDED_KIT_IDS } from './data/kit-rewards.ts'
 
 type Pt = readonly [number, number]
 
@@ -266,8 +267,7 @@ const ACHIEVEMENT_PATTERNS = {
   feat_peak_80: { name: '荣耀 V 字翼', color: '#ffedaa', path: 'M0 22l50 30 50-30v12L50 64 0 34z M0 40l50 30 50-30v4L50 74 0 44z' },
 } as const satisfies Record<string, KitPatternDef>
 
-/** 已设计、待以后版本投放的花纹库。 */
-const RESERVED_PATTERNS = {
+const EXTRA_PATTERNS = {
   kp_classic_stripes: { name: '经典宽竖条', path: repeat(7, (i) => rect(i * 18 - 8.5, 0, 9, 100)) },
   kp_pinstripe: { name: '绅士细条纹', path: repeat(21, (i) => rect(i * 5 - 0.4, 0, 0.8, 100)), opacity: 0.55 },
   kp_center_band: { name: '中轴宽带', path: rect(37, 0, 26, 100) },
@@ -307,15 +307,15 @@ const RESERVED_PATTERNS = {
 } satisfies Record<string, KitPatternDef>
 
 /** 新手赠送的花纹：所有俱乐部默认拥有。 */
-export const STARTER_KIT_PATTERNS = ['kp_classic_stripes', 'kp_hoops', 'kp_sash'] as const satisfies readonly (keyof typeof RESERVED_PATTERNS)[]
+export const STARTER_KIT_PATTERNS = ['kp_classic_stripes', 'kp_hoops', 'kp_sash'] as const satisfies readonly (keyof typeof EXTRA_PATTERNS)[]
 
-for (const [id, def] of Object.entries(RESERVED_PATTERNS) as [string, KitPatternDef][]) {
+for (const [id, def] of Object.entries(EXTRA_PATTERNS) as [string, KitPatternDef][]) {
   if ((STARTER_KIT_PATTERNS as readonly string[]).includes(id)) def.starter = true
-  else def.reserved = true
+  else if (!REWARDED_KIT_IDS.has(id)) def.reserved = true
 }
 
-export type KitPatternId = keyof typeof ACHIEVEMENT_PATTERNS | keyof typeof RESERVED_PATTERNS
-export const KIT_PATTERN_CATALOG: Readonly<Record<KitPatternId, KitPatternDef>> = { ...ACHIEVEMENT_PATTERNS, ...RESERVED_PATTERNS }
+export type KitPatternId = keyof typeof ACHIEVEMENT_PATTERNS | keyof typeof EXTRA_PATTERNS
+export const KIT_PATTERN_CATALOG: Readonly<Record<KitPatternId, KitPatternDef>> = { ...ACHIEVEMENT_PATTERNS, ...EXTRA_PATTERNS }
 
 /* ---------------- 贴花 ---------------- */
 
@@ -483,7 +483,7 @@ export const STARTER_KIT_DECALS = ['kd_star', 'kd_shield', 'kd_lightning'] as co
 
 for (const [id, def] of Object.entries(RESERVED_DECALS) as [string, KitDecalDef][]) {
   if ((STARTER_KIT_DECALS as readonly string[]).includes(id)) def.starter = true
-  else def.reserved = true
+  else if (!REWARDED_KIT_IDS.has(id)) def.reserved = true
 }
 
 export const KIT_DECALS: Readonly<Record<keyof typeof RESERVED_DECALS, KitDecalDef>> = RESERVED_DECALS

@@ -10,6 +10,7 @@ type Room<TClient> = {
   clients: Set<TClient>
   messages: SpectateDanmaku[]
   lastAt: number
+  finished?: true
 }
 
 /** 杯赛直播弹幕房间：每场只在内存保留有上限的近期消息，客户端离场即取消订阅。 */
@@ -65,22 +66,37 @@ export class SpectateRooms<TClient> {
     }
   }
 
-  /** 终场清理：消息、订阅和限频记录一起释放。 */
-  clear(matchId: string): void {
-    this.rooms.delete(matchId)
+  private clearRateHistory(matchId: string): void {
     const prefix = `${matchId}:`
     for (const key of this.sentAt.keys()) if (key.startsWith(prefix)) this.sentAt.delete(key)
   }
 
-  /** 兜底清理：即使没人再轮询状态，长时间无活动的房间也不会永久占内存。 */
+  /** Close subscriptions at full time, but retain bounded history for refreshed viewers. */
+  finish(matchId: string, at: number): void {
+    const room = this.rooms.get(matchId)
+    if (!room || room.finished) return
+    this.clearRateHistory(matchId)
+    if (room.messages.length === 0) {
+      this.rooms.delete(matchId)
+      return
+    }
+    room.clients.clear()
+    room.finished = true
+    room.lastAt = at
+  }
+
+  /** Expire inactive rooms, including completed rooms with retained messages. */
   pruneStale(now: number, maxAgeMs = 2 * 3600_000): void {
     for (const [matchId, room] of this.rooms) {
-      // 有观众的直播房间不按时间清理；终场由 spectateMatchOf 立即清空。
-      if (room.clients.size === 0 && now - room.lastAt > maxAgeMs) this.clear(matchId)
+      if (room.clients.size || now - room.lastAt <= maxAgeMs) continue
+      this.rooms.delete(matchId)
+      this.clearRateHistory(matchId)
     }
   }
 
-  matchIds(): string[] { return [...this.rooms.keys()] }
+  *activeMatchIds(): IterableIterator<string> {
+    for (const [matchId, room] of this.rooms) if (!room.finished) yield matchId
+  }
 
   get size(): number { return this.rooms.size }
 

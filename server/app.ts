@@ -26,6 +26,7 @@ import {
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
 import { addTrainedCard, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
+import { syncPeakKitRewards } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
@@ -47,7 +48,7 @@ import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../s
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
 import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
-import { applyYouthAction } from '../src/game/youth-actions.ts'
+import { applyYouthAction, clubPlayersForYouthNaming } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { settleCondition } from '../src/game/condition.ts'
@@ -1659,6 +1660,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function ownedClubId(account: Account): string | undefined {
     return Object.keys(sharedWorld.owners).find((id) => sharedWorld.owners[id] === account.id)
+  }
+
+  function* otherPlayersForYouthNaming(account: Account): IterableIterator<Player> {
+    for (const other of db.accounts) {
+      if (other !== account && other.game) yield* clubPlayersForYouthNaming(other.game)
+    }
+    yield* sharedWorld.freeStars
+    yield* sharedWorld.reserveStars
+    for (const [clubId, team] of Object.entries(sharedWorld.teams ?? {})) {
+      if (sharedWorld.owners[clubId] !== account.id) yield* team.players
+    }
+    for (const club of Object.values(sharedWorld.aiClubs ?? {})) yield* club.signings
   }
 
   /** 锁定的是整份比赛输入，不只首发 ID；之后训练、换卡或转会也不能改变已入队的本场。 */
@@ -3344,13 +3357,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     full: boolean
   }
 
-  /** 终场主动清房：先通知同一条 SSE 上的观众，再移除订阅、近期消息与限频记录。 */
+  /** Notify the room and close live subscriptions while keeping recent messages readable. */
   function finishSpectateRoom(matchId: string, serverTime: number): void {
     const payload = `data: ${JSON.stringify({ type: 'spectate-end', matchId, status: 'finished', serverTime })}\n\n`
     for (const client of [...spectateRooms.subscribers(matchId)]) {
       if (client.spectate.delete(matchId)) sendClientRaw(client, payload)
     }
-    spectateRooms.clear(matchId)
+    spectateRooms.finish(matchId, serverTime)
   }
 
   /**
@@ -3515,7 +3528,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   /** 没有读请求时也由后台主动结束房间，确保终场订阅/限频记录及时释放。 */
   function cleanupSpectateRooms(t: number): void {
-    for (const matchId of spectateRooms.matchIds()) {
+    for (const matchId of spectateRooms.activeMatchIds()) {
       const found = spectateMatchOf(matchId, { withState: false, t })
       if (!found.ok || found.value.broadcast.status === 'finished') finishSpectateRoom(matchId, t)
     }
@@ -5049,7 +5062,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         if (body.action === 'youth_action') {
           const game = structuredClone(agentAccount.game)
-          const outcome = applyYouthAction(game, body.youth, now(), officialLineupLocked(agentAccount, now()) || !!liveMatchFor(agentAccount))
+          const outcome = applyYouthAction(game, body.youth, now(), officialLineupLocked(agentAccount, now()) || !!liveMatchFor(agentAccount), otherPlayersForYouthNaming(agentAccount))
           if (outcome.ok) {
             agentAccount.game = game
             accountSync.delete(agentAccount)
@@ -5769,7 +5782,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return
       }
       const game = structuredClone(account.game)
-      const outcome = applyYouthAction(game, body, now(), officialLineupLocked(account, now()) || !!liveMatchFor(account))
+      const outcome = applyYouthAction(game, body, now(), officialLineupLocked(account, now()) || !!liveMatchFor(account), otherPlayersForYouthNaming(account))
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
       account.game = game
       accountSync.delete(account)
@@ -6278,6 +6291,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (body.game.world) body.game.clubName = account.game.clubName
       // 伤病是服务器记录的：旧客户端根本不知道这个字段，保存时清空也不能把已知伤病抹掉。
       preserveRewardAuthority(account.game, body.game, now(), sharedWorld.matchBook!.healedInjuries)
+      const peakKitUnlocked = syncPeakKitRewards(body.game)
       const legendProgressCorrected = preserveLegendProgress(account.game, body.game)
       const legendMasteryUnlocked = syncLegendMasteryRewards(body.game)
       upgradeLegacySignatures(body.game)
@@ -6407,7 +6421,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         revision: account.revision,
         updatedAt: account.updatedAt,
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ||
-          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped ? { resync: true } : {}),
+          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || peakKitUnlocked ? { resync: true } : {}),
       })
       return
     }

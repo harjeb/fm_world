@@ -1,3 +1,4 @@
+import type { KitReward } from './data/kit-rewards.ts'
 import { KIT_DECALS, KIT_DECAL_PLACEMENTS, KIT_PATTERN_CATALOG, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS, isKitColor, type KitDecalId, type KitDecalPlacement, type KitPatternId } from './kit-catalog.ts'
 
 export { KIT_DECALS, KIT_DECAL_PLACEMENTS, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS }
@@ -18,7 +19,6 @@ export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
   feat_gk_saves_12: { name: '叹息之墙', source: '单场门将 12 次扑救' },
 }
 
-/** 球衣花纹：6 款已投放的成就花纹 + 已设计待投放的花纹库（见 kit-catalog.ts，reserved 标记）。 */
 export const KIT_PATTERNS = KIT_PATTERN_CATALOG
 
 export const KIT_TEMPLATES = {
@@ -100,6 +100,8 @@ export const unlockKitTemplate = (owner: CosmeticsOwner, id: string): boolean =>
   Object.hasOwn(KIT_TEMPLATES, id) && unlock(ensureClubCosmetics(owner).unlockedKitTemplates, id)
 export const unlockKitDecal = (owner: CosmeticsOwner, id: string): boolean =>
   Object.hasOwn(KIT_DECALS, id) && unlock(ensureClubCosmetics(owner).unlockedKitDecals!, id)
+export const unlockKitReward = (owner: CosmeticsOwner, reward: KitReward): boolean =>
+  reward.kind === 'pattern' ? unlockKitPattern(owner, reward.id) : unlockKitDecal(owner, reward.id)
 export const unlockNameStyle = (owner: CosmeticsOwner, id: ClubNameStyleId): boolean =>
   Object.hasOwn(CLUB_NAME_STYLES, id) && unlock(ensureClubCosmetics(owner).unlockedNameStyles, id)
 
@@ -171,6 +173,10 @@ export function kitPattern(id?: string) {
 
 export function kitDecal(id?: string) {
   return id && Object.hasOwn(KIT_DECALS, id) ? KIT_DECALS[id as KitDecalId] : undefined
+}
+
+export function kitRewardDetails(reward: KitReward) {
+  return { ...reward, name: reward.kind === 'pattern' ? KIT_PATTERNS[reward.id].name : KIT_DECALS[reward.id].name }
 }
 
 export function kitTemplate(id?: string) {

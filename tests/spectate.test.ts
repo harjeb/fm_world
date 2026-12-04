@@ -423,7 +423,7 @@ describe('杯赛直播观战与弹幕', () => {
     await sleep(250)
     expect(switcher.reader.events.some((event) => event.type === 'spectate-danmaku' && (event.message as { id?: string })?.id === afterSwitchA.data.message.id)).toBe(false)
 
-    // 终场主动清房：服务端发送 spectate-end，移除订阅和限频；之后发送/新订阅都被拒绝。
+    // 终场关闭实时订阅和发送权限，但重新请求状态仍可读本场历史。
     now = cupAt + 600_000 + 5_000
     for (let i = 0; i < 5; i++) await srv.runMatchQueue()
     await a1.reader.waitFor((event) => event.type === 'spectate-end' && event.matchId === matchA, 10_000)
@@ -433,7 +433,8 @@ describe('杯赛直播观战与弹幕', () => {
     expect((await api(base, '/api/spectate/subscribe', { method: 'POST', token: h3, body: { matchId: matchA, client: 'late' } })).status).toBe(409)
     const endedA = await api<SpectateStateResponse>(base, `/api/spectate/state?id=${matchA}`, { token: h3 })
     expect(endedA.data.broadcast.status).toBe('finished')
-    expect(endedA.data.danmaku).toHaveLength(0)
+    expect(endedA.data.danmaku.map(message => message.id)).toEqual(expect.arrayContaining([first.data.message.id, afterSwitchA.data.message.id]))
+    expect(endedA.data.danmaku.some(message => message.id === afterSwitchB.data.message.id)).toBe(false)
     for (const item of [a1, a2, b1, reconnect, switcher]) { item.controller.abort(); item.reader.cancel() }
   }, 120_000)
 })

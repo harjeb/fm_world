@@ -4,13 +4,15 @@ import { mainAttrsFor } from '../../game/rating.ts'
 import { attrLabel } from '../../game/data/attributes.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS, isHighLegendTier } from '../../game/data/legend-teams.ts'
 import { legendTeamById } from '../../game/legend.ts'
-import { PEAK_FIXED_STAGE_COUNT, PEAK_STAGE_COUNT, isPeakStageNumber, peakEndlessChapter, peakStageDef, buildPeakTeam } from '../../game/peak.ts'
+import { PEAK_CHAPTER_SIZE, PEAK_FIXED_STAGE_COUNT, PEAK_STAGE_COUNT, canPreviewPeakStage, peakChapterFirstStage, peakChapterOf, peakEndlessChapter, peakStageDef, buildPeakTeam } from '../../game/peak.ts'
 import { isEndlessChapterFinal } from '../../game/data/peak-endless.ts'
 import { nationalTeamIndexForStage } from '../../game/data/peak-config.ts'
 import { PEAK_REWARD_STAGE, peakRewardReady, scaledPeakRewardAttrs } from '../../game/peak-reward.ts'
 import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../../game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../../game/legend-attempts.ts'
 import { peakStageReward } from '../../game/data/peak-rewards.ts'
+import { LEGEND_KIT_REWARDS, type KitReward } from '../../game/data/kit-rewards.ts'
+import { kitRewardDetails } from '../../game/club-cosmetics.ts'
 import { peakStageShopPoints } from '../../game/shop.ts'
 import { peakSkillForStage } from '../../game/data/peak-skills.ts'
 import { SQUAD_LIMIT } from '../../game/market.ts'
@@ -46,7 +48,7 @@ const MODE_SUB = {
   friendly: '不计联赛积分，平局直接进入点球大战。',
   legend: '经典档位胜平可得技能书，首胜发球迷和资金。SS / SSS 全通解锁荣誉外观。',
   cup: '两个 16 队杯和一个 32 队杯。世界球队 + 随机队，小组循环后淘汰赛；决赛单场。',
-  peak: '前 100 关固定路线（81–100 关是世界杯国家队），首通第 100 关后进入不设上限的无尽之路；所有玩家对手相同。',
+  peak: '逐章挑战，最多预览下一章。首通固定路线后进入无尽之路；所有玩家对手相同。',
 }
 const MODE_BANNER = {
   friendly: { path: 'assets/banners/banner-challenge-friendly.webp', position: '84% 56%', accent: '#4fd08a' },
@@ -139,17 +141,18 @@ function renderLegend(): string {
   return `<div class="kpi-row">${tile('经典档通关', progress(CLASSIC_LEGEND_TEAMS))}${tile('SS 通关', progress(SS_LEGEND_TEAMS))}${tile('SSS 通关', progress(SSS_LEGEND_TEAMS))}${tile('今日剩余', `${quota.remaining} / ${LEGEND_DAILY_LIMIT}`)}</div>
     <div class="banner info legend-honor">
       <b>SS / SSS 荣誉外观</b>
-      <span>SS / SSS 不掉落技能书。SS 全通解锁专属头衔和 <strong class="club-name-gold">金色流光队名</strong>。SSS 全通解锁专属头衔和 <strong class="club-name-rainbow">彩色流光队名</strong>。</span>
+      <span>SS / SSS 不掉落技能书，每支球队首胜解锁一款球衣花纹或贴花。SS 全通解锁专属头衔和 <strong class="club-name-gold">金色流光队名</strong>，SSS 全通解锁专属头衔和 <strong class="club-name-rainbow">彩色流光队名</strong>。</span>
       <button class="btn small" data-action="go-club" data-tab="appearance">俱乐部外观 ${icon('right', 12)}</button>
     </div>
     <p class="hint pad" data-legend-reset-at="${quota.resetAt}">每个现实日（北京时间 00:00 重置）最多挑战 ${LEGEND_DAILY_LIMIT} 次；开赛即消耗，胜负平及重打均计入。下次重置：<span class="countdown" data-countdown-end="${quota.resetAt}">${esc(countdownText(quota.resetAt - now))}</span>。</p>
     <div class="toolbar"><select id="legend-country" aria-label="俱乐部国家"><option value="ALL">全部国家</option>${countries.map((country) => `<option ${country === ui.legendCountry ? 'selected' : ''} value="${country}">${country}</option>`).join('')}</select><input id="legend-search" type="search" aria-label="搜索传奇队" placeholder="球队、球员、国家或年份" value="${esc(ui.legendSearch)}"><select id="legend-era" aria-label="传奇队年代"><option value="ALL">全部年代</option>${eras.map((era) => `<option value="${era}" ${ui.legendEra === era ? 'selected' : ''}>${era} 年代</option>`).join('')}</select><div class="seg">${(['ALL', 'SSS', 'SS', 'S+', 'S', 'A', 'B'] as const).map((tier) => `<button data-legend-tier="${tier}" class="${ui.legendTier === tier ? 'active' : ''}" aria-pressed="${ui.legendTier === tier}">${tier === 'ALL' ? '全部' : tier}</button>`).join('')}</div></div>
-    ${panel(`传奇球队 <small>${teams.length}</small>`, teams.length ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球队</th><th>赛季</th><th>教练</th><th class="num" title="首发 CA 之和">RANK</th><th>核心球员</th><th>掉落技能书</th><th>战绩</th><th></th></tr></thead><tbody>${teams.map((def) => {
+    ${panel(`传奇球队 <small>${teams.length}</small>`, teams.length ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球队</th><th>赛季</th><th>教练</th><th class="num" title="首发 CA 之和">RANK</th><th>核心球员</th><th>挑战奖励</th><th>战绩</th><th></th></tr></thead><tbody>${teams.map((def) => {
       const team = legendTeamById(def.id)!, record = legendRecordOf(game, def.id)
       const drop = legendSkillForTeam(def.id)
       const highTier = isHighLegendTier(def.tier)
       const coach = legendCoachCommandBadge(def.legendCoachClubId)
-      const rewardBook = highTier ? tag(`纯荣誉 · ${def.tier} 全通奖励`, def.tier === 'SSS' ? 'skill-rainbow' : 'gold') : drop ? `<span class="reward-book-tip" ${tipAttrs(`${drop.name} · 掉落技能书`, [
+      const kit = LEGEND_KIT_REWARDS.get(def.id)
+      const reward = kit ? tag(`${record.won > 0 ? '已解锁' : '首胜'} · ${esc(kitRewardLabel(kit))}`, def.tier === 'SSS' ? 'skill-rainbow' : 'gold') : drop ? `<span class="reward-book-tip" ${tipAttrs(`${drop.name} · 掉落技能书`, [
         drop.desc,
         `触发条件：${drop.condition}`,
         `平局 · 金色：${skillEffectText(drop.id, 'gold')}`,
@@ -157,7 +160,7 @@ function renderLegend(): string {
       ].join('\n'))}>${tag(esc(drop.name), 'skill-rainbow')}</span> ${tag(skillCategory(drop.id) === 'auxiliary' ? '辅助' : '主技能')}` : '—'
       const statusClass = record.won > 0 ? 'legend-row-won' : record.drawn > 0 ? 'legend-row-drawn' : ''
       const statusTag = record.won > 0 ? tag('已击败', 'good') : record.drawn > 0 ? tag('已打平', 'gold') : ''
-      return `<tr${statusClass ? ` class="${statusClass}"` : ''}><td>${highTier ? '' : `${tag(def.tier, def.tier === 'S+' ? 'gold' : '')} `}${pveTeamButton(`legend:${def.id}`, def.club)}<details><summary>历史注解</summary>${esc(def.note)}</details></td><td>${def.season}</td><td>${esc(def.coach)}${coach ? `<div class="legend-coach-command">${coach}</div>` : ''}</td><td class="num strong">${Math.round(lineupRating(team.players, team.lineup))}</td><td>${esc(coreNames(team))}</td><td>${rewardBook}</td><td>${statusTag ? `${statusTag} ` : ''}${record.played ? `${record.won}胜 ${record.drawn}平 ${record.lost}负 · ${record.goals}:${record.conceded}` : '尚未挑战'}</td><td><button class="btn small" data-action="start-legend-challenge" data-team="${def.id}" ${startDisabled ? 'disabled' : ''}>${quota.remaining <= 0 ? '次数已用完' : '开战'}</button></td></tr>`
+      return `<tr${statusClass ? ` class="${statusClass}"` : ''}><td>${highTier ? '' : `${tag(def.tier, def.tier === 'S+' ? 'gold' : '')} `}${pveTeamButton(`legend:${def.id}`, def.club)}<details><summary>历史注解</summary>${esc(def.note)}</details></td><td>${def.season}</td><td>${esc(def.coach)}${coach ? `<div class="legend-coach-command">${coach}</div>` : ''}</td><td class="num strong">${Math.round(lineupRating(team.players, team.lineup))}</td><td>${esc(coreNames(team))}</td><td>${reward}</td><td>${statusTag ? `${statusTag} ` : ''}${record.played ? `${record.won}胜 ${record.drawn}平 ${record.lost}负 · ${record.goals}:${record.conceded}` : '尚未挑战'}</td><td><button class="btn small" data-action="start-legend-challenge" data-team="${def.id}" ${startDisabled ? 'disabled' : ''}>${quota.remaining <= 0 ? '次数已用完' : '开战'}</button></td></tr>`
     }).join('')}</tbody></table></div>` : '<p class="muted pad">没有符合条件的球队，请修改筛选。</p>', { flush: true })}
     ${legendBooksPanel()}
     ${recordsPanel(game.challengeHistory.filter((record) => record.mode === 'legend'), '传奇战报')}`
@@ -198,12 +201,17 @@ function peakBreakthroughPanel(): string {
     <button class="btn primary" data-action="use-peak-card" ${game.activeMatch ? 'disabled' : ''}>使用 1 张</button></div></div>`, { flush: true })
 }
 
+function kitRewardLabel(reward: KitReward): string {
+  return `球衣${reward.kind === 'pattern' ? '花纹' : '贴花'}「${kitRewardDetails(reward).name}」`
+}
+
 function peakRewardHtml(stage: number): string {
   const parts: string[] = []
   const reward = peakStageReward(stage)
   if (reward) {
     parts.push(esc(reward.kind === 'money' ? `金币 ${reward.amount.toLocaleString()}` : `球迷 +${reward.amount.toLocaleString()}`))
     if (reward.breakthroughCards) parts.push(esc(`属性突破卡 ×${reward.breakthroughCards}`))
+    if (reward.kit) parts.push(esc(kitRewardLabel(reward.kit)))
   }
   const shopPts = peakStageShopPoints(stage)
   if (shopPts > 0) parts.push(esc(`商店点数 +${shopPts}`))
@@ -216,24 +224,16 @@ function peakRewardHtml(stage: number): string {
   return parts.join(' · ')
 }
 
-/** 章节：每 10 关一章，第 1 章是 1–10、第 11 章是 101–110，固定关卡与无尽关卡使用同一套分章。 */
-function peakChapterOf(stage: number): number {
-  return Math.max(1, Math.floor((Math.round(stage) - 1) / 10) + 1)
-}
-
-function peakChapterFirstStage(chapter: number): number {
-  return (Math.max(1, Math.round(chapter)) - 1) * 10 + 1
-}
-
 function peakRewardsPanel(stage: number, cleared: number): string {
   const chapter = peakChapterOf(stage)
-  const stages = Array.from({ length: 10 }, (_, index) => peakChapterFirstStage(chapter) + index)
+  const first = peakChapterFirstStage(chapter)
+  const stages = Array.from({ length: PEAK_CHAPTER_SIZE }, (_, index) => first + index)
   const status = stage === PEAK_REWARD_STAGE && stage <= cleared && !game.pve?.peak.reward50
     ? '已通关，金币已发放；请在下方选择全明星球员。首次奖励不会重复发放。'
     : stage <= cleared ? '已通关，首次奖励不会重复发放' : '首次通关时自动发放（第 50 关球员需手动选择）'
   // 关卡预览按钮与技能书并列，让触屏点击书名只打开提示，不切换关卡。
   const choices = stages.map(n => `<div class="row-line peak-reward-row"><button type="button" class="link" data-peak-preview="${n}" aria-label="预览第 ${n} 关">第 ${n} 关</button><span>${peakRewardHtml(n)}</span><small>${n <= cleared ? '已通关' : '未通关'}</small></div>`).join('')
-  return panel(`第 ${stage} 关奖励 <small>第 ${chapter} 章</small>`, `<div class="pad"><b>${peakRewardHtml(stage)}</b><p class="hint">${esc(status)}。悬停书名（触屏点击）查看效果。</p></div><details class="pad"><summary>查看本章（第 ${peakChapterFirstStage(chapter)}–${peakChapterFirstStage(chapter) + 9} 关）奖励</summary><div class="rows">${choices}</div></details>`, { flush: true })
+  return panel(`第 ${stage} 关奖励 <small>第 ${chapter} 章</small>`, `<div class="pad"><b>${peakRewardHtml(stage)}</b><p class="hint">${esc(status)}。悬停书名（触屏点击）查看效果。</p></div><details class="pad"><summary>查看本章（第 ${first}–${first + PEAK_CHAPTER_SIZE - 1} 关）奖励</summary><div class="rows">${choices}</div></details>`, { flush: true })
 }
 
 function renderPeak(): string {
@@ -242,8 +242,8 @@ function renderPeak(): string {
   const endless = cleared >= PEAK_FIXED_STAGE_COUNT
   // 1 关起无限延伸：第 100 关之后当前关继续加一。
   const current = cleared + 1
-  const selected = ui.peakPreviewStage ?? current
-  const stage = Math.max(1, Math.round(selected))
+  const selected = ui.peakPreviewStage
+  const stage = canPreviewPeakStage(selected, cleared) ? selected : current
   const chapter = peakChapterOf(stage)
   const chapterFirst = peakChapterFirstStage(chapter)
   const def = peakStageDef(stage), team = buildPeakTeam(stage)
@@ -264,8 +264,8 @@ function renderPeak(): string {
       : def.kind === 'endless' ? (isEndlessChapterFinal(stage) ? '无尽之路 · 章末挑战' : '无尽之路')
         : '生成队'
   const teamRank = Math.round(lineupRating(team.players, team.lineup))
-  const chapterLast = chapterFirst + 9
-  const cells = Array.from({ length: 10 }, (_, index) => {
+  const chapterLast = chapterFirst + PEAK_CHAPTER_SIZE - 1
+  const cells = Array.from({ length: PEAK_CHAPTER_SIZE }, (_, index) => {
     const n = chapterFirst + index
     const passed = n <= cleared
     const isCurrent = n === current
@@ -276,23 +276,24 @@ function renderPeak(): string {
     return `<button type="button" class="peak-cell${passed ? ' done' : ''}${isCurrent ? ' current' : ''}${national ? ' national' : ''}${boss ? ' boss' : ''}${locked ? ' locked' : ''}" data-peak-preview="${n}" aria-label="第 ${n} 关，${status}${national ? '，世界杯国家队' : ''}${boss ? '，章末挑战' : ''}" aria-pressed="${n === stage}"${isCurrent ? ' aria-current="step"' : ''}>${n}</button>`
   }).join('')
   const prev = chapter > 1 ? `<button type="button" class="btn small ghost" data-peak-preview="${peakChapterFirstStage(chapter - 1)}" aria-label="上一章">‹ 上一章</button>` : ''
-  const next = `<button type="button" class="btn small ghost" data-peak-preview="${peakChapterFirstStage(chapter + 1)}" aria-label="下一章">下一章 ›</button>`
+  const nextChapter = peakChapterFirstStage(chapter + 1)
+  const next = canPreviewPeakStage(nextChapter, cleared) ? `<button type="button" class="btn small ghost" data-peak-preview="${nextChapter}" aria-label="下一章">下一章 ›</button>` : ''
   const jump = chapter !== peakChapterOf(current)
     ? `<button type="button" class="btn small" data-peak-preview="${current}" aria-label="回到当前关">回到第 ${current} 关</button>`
     : ''
-  const chapterName = endless && chapter > 10 ? `无尽之路 · 第 ${peakEndlessChapter(chapterFirst)} 章` : `第 ${chapter} 章`
+  const chapterName = chapterFirst > PEAK_FIXED_STAGE_COUNT ? `无尽之路 · 第 ${peakEndlessChapter(chapterFirst)} 章` : `第 ${chapter} 章`
   return `<div class="kpi-row">${tile(endless ? '无尽最高通关' : '已通关', endless ? String(cleared) : `${cleared} / ${PEAK_STAGE_COUNT}`)}${tile('当前关', String(current))}${tile('最高挑战', String(challenged))}${tile('今日剩余', `${quota.remaining} / ${PEAK_DAILY_LIMIT}`)}</div>
-    <p class="hint pad" data-peak-reset-at="${quota.resetAt}">每天（北京时间 00:00 重置）最多挑战 ${PEAK_DAILY_LIMIT} 次；开赛即消耗，胜负及重打均计入。${endless ? '无尽之路不设上限，难度在第 220 关后封顶，之后靠技能与战术主题推进。' : ''}下次重置：<span class="countdown" data-countdown-end="${quota.resetAt}">${esc(countdownText(quota.resetAt - now))}</span>。</p>
+    <p class="hint pad" data-peak-reset-at="${quota.resetAt}">每天（北京时间 00:00 重置）最多挑战 ${PEAK_DAILY_LIMIT} 次；开赛即消耗，胜负及重打均计入。下次重置：<span class="countdown" data-countdown-end="${quota.resetAt}">${esc(countdownText(quota.resetAt - now))}</span>。</p>
     ${panel(`进度 · ${esc(chapterName)}`, `<div class="peak-chapter-bar"><button type="button" class="btn small ghost" data-action="chat-share-peak" title="把最高通关与最高挑战分享到全服聊天">${icon('chat', 12)}分享最高挑战</button>${prev}<span class="peak-chapter-title">第 ${chapterFirst}–${chapterLast} 关</span>${next}${jump}</div>
       <div class="peak-track" role="group" aria-label="巅峰之路关卡">${cells}</div>
       <div class="peak-legend">
         <span><i class="done" aria-hidden="true"></i>已通关</span>
         <span><i class="current" aria-hidden="true"></i>当前关</span>
         <span><i class="selected" aria-hidden="true"></i>正在预览</span>
-        ${chapterFirst <= 100 && chapterLast >= 81 ? '<span><i class="national" aria-hidden="true"></i>81–100 关 · 世界杯国家队</span>' : ''}
+        ${nationalTeamIndexForStage(chapterFirst) >= 0 ? '<span><i class="national" aria-hidden="true"></i>世界杯国家队</span>' : ''}
         ${chapterLast >= 101 ? '<span><i class="boss" aria-hidden="true"></i>章末挑战</span>' : ''}
       </div>
-      <p class="hint pad">可重打已通关关卡或挑战当前关，其余关卡只能预览。${endless ? '每章第 10 关是章末挑战，有固定战术主题。' : '第 100 关首通后解锁无尽之路。'}</p>`, { flush: true })}
+      <p class="hint pad">可重打已通关关卡或挑战当前关；最多预览到下一章。${endless ? '每章最后一关是章末挑战。' : ''}</p>`, { flush: true })}
     ${peakRewardsPanel(stage, cleared)}
     ${peakRewardPanel()}
     ${peakBreakthroughPanel()}
@@ -306,7 +307,11 @@ function selectedRoster(): string {
   const [kind, key, ...rest] = ui.pveTeamId.split(':')
   let team: AITeam | undefined
   if (kind === 'legend') team = legendTeamById(key)
-  if (kind === 'peak' && isPeakStageNumber(Number(key))) team = buildPeakTeam(Number(key))
+  if (kind === 'peak') {
+    const stage = Number(key)
+    if (!canPreviewPeakStage(stage, game.pve?.peak.cleared ?? 0)) return ''
+    team = buildPeakTeam(stage)
+  }
   if (kind === 'cup') {
     const run = game.pve?.cups[key]
     if (run) team = cupTeam(game, run, rest.join(':'))

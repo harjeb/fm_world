@@ -1,5 +1,5 @@
 import { displayClock, LOGIC_MATCH_SECONDS } from '../game/match/time.ts'
-import { SPECTATE_DANMAKU_MAX, type SpectateBroadcast, type SpectateStatus } from '../game/spectate.ts'
+import { SPECTATE_DANMAKU_MAX, SPECTATE_STATE_DANMAKU_LIMIT, type SpectateBroadcast, type SpectateStatus } from '../game/spectate.ts'
 import {
   fetchSpectateList,
   fetchSpectateState,
@@ -85,6 +85,7 @@ export async function pollSpectate(force = false): Promise<void> {
       shootout: spectateStore.state?.shootout,
       commentary: spectateStore.commentary.length,
       log: spectateStore.log.length,
+      messages: spectateStore.messages,
       timelineFrame: spectateStore.timelineFrame,
       error: spectateStore.error,
     }
@@ -94,7 +95,7 @@ export async function pollSpectate(force = false): Promise<void> {
       before.rev !== state.traceRev ||
       before.score?.home !== state.score.home || before.score?.away !== state.score.away ||
       before.shootout?.home !== state.shootout?.home || before.shootout?.away !== state.shootout?.away ||
-      before.commentary !== spectateStore.commentary.length || before.log !== spectateStore.log.length ||
+      before.commentary !== spectateStore.commentary.length || before.log !== spectateStore.log.length || before.messages !== spectateStore.messages ||
       before.timelineFrame !== spectateStore.timelineFrame || before.error !== ''
     if (changed) refresh()
     if (state.broadcast.status === 'scheduled') schedulePoll(8_000)
@@ -248,14 +249,50 @@ function phaseLabel(broadcast: SpectateBroadcast, state: typeof spectateStore.st
   return '上半场'
 }
 
-function danmakuHtml(now: number): string {
-  if (spectateStore.danmakuHidden) return ''
-  const visible = spectateStore.messages.filter((message) => now - message.at < 9_500 && now - message.at > -2_000).slice(-36)
-  return `<div class="spectate-danmaku-layer" aria-hidden="true">${visible.map((message, index) => {
-    const elapsed = Math.max(0, now - message.at)
-    const lane = (index * 7 + message.text.length) % 8
-    return `<span class="spectate-danmaku-item" style="top:${8 + lane * 9}%;animation-delay:-${elapsed}ms">${esc(message.clubName)}：${esc(message.text)}</span>`
-  }).join('')}</div>`
+const DANMAKU_ROLL_MS = 9_000
+const DANMAKU_FRESH_MS = 2_500
+const DANMAKU_TRACK_LIMIT = 36
+const historyTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
+/** Keep existing nodes and their animations intact when score/clock renders run. */
+export function syncSpectateDanmaku(root: ParentNode): void {
+  const layer = root.querySelector<HTMLElement>('[data-spectate-danmaku-layer]')
+  if (!layer) return
+  if (spectateStore.danmakuHidden || spectateStore.broadcast?.status !== 'live') {
+    if (layer.childElementCount) layer.replaceChildren()
+    return
+  }
+  const now = serverNow()
+  const activeMessages = spectateStore.messages.filter(message => now - message.at < DANMAKU_ROLL_MS + DANMAKU_FRESH_MS)
+  const activeIds = new Set(activeMessages.map(message => message.id))
+  const shown = new Set<string>()
+  for (const child of layer.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    const id = child.dataset.messageId!
+    if (activeIds.has(id)) shown.add(id)
+    else child.remove()
+  }
+  for (const message of activeMessages.slice(-DANMAKU_TRACK_LIMIT)) {
+    const age = now - message.at
+    if (shown.has(message.id) || age >= DANMAKU_FRESH_MS || age < -2_000 || shown.size >= DANMAKU_TRACK_LIMIT) continue
+    const item = layer.ownerDocument.createElement('span')
+    item.className = 'spectate-danmaku-item'
+    item.dataset.messageId = message.id
+    const lane = [...message.id].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) % 8, 0)
+    item.style.top = `${8 + lane * 9}%`
+    item.style.animationDuration = `${DANMAKU_ROLL_MS}ms`
+    item.textContent = `${message.clubName}：${message.text}`
+    item.addEventListener('animationend', () => item.remove(), { once: true })
+    layer.append(item)
+    shown.add(message.id)
+  }
+}
+
+function danmakuHistory(): string {
+  const messages = spectateStore.messages.slice(-SPECTATE_STATE_DANMAKU_LIMIT).reverse()
+  const list = messages.length ? `<ol class="spectate-history-list" aria-label="历史弹幕列表" tabindex="0">${messages.map(message => `<li>
+    <time datetime="${new Date(message.at).toISOString()}">${historyTime.format(message.at)}</time><span class="spectate-history-club">${esc(message.clubName)}</span><span class="spectate-history-text">${esc(message.text)}</span>
+  </li>`).join('')}</ol>` : '<p class="muted pad">本场还没有弹幕。</p>'
+  return panel('历史弹幕', list, { flush: true, className: 'spectate-history', aside: messages.length ? `<span class="muted small">最近 ${messages.length} 条</span>` : undefined })
 }
 
 function scoreboard(broadcast: SpectateBroadcast, state: typeof spectateStore.state, playback: SpectatePlaybackSnapshot | null): string {
@@ -301,7 +338,6 @@ export function renderSpectate(): string {
   if (broadcast.status === 'preparing') {
     return panel('杯赛直播', `${head}<div class="sc-summary"><span>状态：<b>直播准备中</b></span><span>开球时间：<b>${esc(kickoffTimeLabel(broadcast.kickoffAt))}</b></span></div><p class="hint pad">服务端正在生成权威 2D 轨迹，就绪后自动开始播放。${spectateStore.error ? ` ${esc(spectateStore.error)}` : ''}</p>`, { flush: true })
   }
-  const now = serverNow()
   const names = { homeName: broadcast.home.name, awayName: broadcast.away.name }
   const duration = broadcast.durationSeconds || LOGIC_MATCH_SECONDS
   const commentEntries = playback?.commentary.length ? playback.commentary : playback ? playback.log : spectateStore.commentary.length ? spectateStore.commentary : spectateStore.log
@@ -330,8 +366,9 @@ export function renderSpectate(): string {
     </div>
     <div class="match-grid spectate-grid">
       <div class="match-main">
-        <div class="pitch-wrap spectate-pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas>${danmakuHtml(now)}</div>
+        <div class="pitch-wrap spectate-pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas><div class="spectate-danmaku-layer" data-spectate-danmaku-layer data-morph-skip aria-hidden="true"></div></div>
         ${composer}
+        ${danmakuHistory()}
       </div>
       ${panel('文字直播', `<div class="event-log live commentary-log">${renderedCommentary || '<p class="muted pad">等待服务端释放第一条解说…</p>'}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">已释放 ${commentEntries.length} 条</span>` })}
     </div>

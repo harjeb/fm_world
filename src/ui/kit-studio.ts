@@ -1,6 +1,7 @@
 import { KIT_DECALS, KIT_DECAL_PLACEMENTS, KIT_PATTERNS, KIT_TEMPLATES, publicClubCosmetics, type KitDecalPlacement, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
 import { autoKitAccent, KIT_COLOR_SWATCHES, STARTER_KIT_DECALS, STARTER_KIT_PATTERNS, type KitDecalDef, type KitPatternDef } from '../game/kit-catalog.ts'
 import { ACHIEVEMENTS } from '../game/achievements.ts'
+import { PVE_KIT_SOURCES } from '../game/data/kit-rewards.ts'
 import { decalSvg, jerseyPreview, jerseySymbol, jerseyToken, resolveKit, type ClubKit } from './club-kit.ts'
 import { distinctKit, icon } from './components.ts'
 import { esc, shortName } from './format.ts'
@@ -70,9 +71,14 @@ function cached(key: string, build: () => string): string {
   return html
 }
 
-function achievementSource(id: string): string | undefined {
-  const def = ACHIEVEMENTS.find((item) => item.reward?.kitPattern === id)
-  return def ? `成就 · ${def.title}` : undefined
+function kitRewardSource(id: string): string | undefined {
+  const pve = PVE_KIT_SOURCES.get(id)
+  if (pve === 'peak') return '巅峰之路首通'
+  if (pve === 'legend') return '传奇挑战首胜'
+  const def = ACHIEVEMENTS.find(item => item.reward.kitPattern === id || item.reward.kitDecal === id)
+  if (!def) return undefined
+  if (def.hidden && game.achievements?.unlocked?.[def.id] === undefined && !game.achievements?.claimed?.[def.id]) return '隐藏成就奖励'
+  return `成就 · ${def.title}`
 }
 
 type Choice = { id: string; name: string; thumb: string; owned: boolean; source: string }
@@ -101,7 +107,7 @@ function patternTab(color: string): string {
     { id: '', name: '无花纹', owned: true, source: '', thumb: cached(`p||${color}`, () => jerseyPreview(color, {}, 'kp-none', '无花纹', { compact: true })) },
     ...(Object.entries(KIT_PATTERNS) as [string, KitPatternDef][]).map(([id, def]) => ({
       id, name: def.name, owned: owned.has(id),
-      source: def.starter ? '新手赠送' : def.reserved ? '后续开放' : achievementSource(id) ?? '成就奖励',
+      source: def.starter ? '新手赠送' : def.reserved ? '后续开放' : kitRewardSource(id) ?? '成就奖励',
       thumb: cached(`p|${id}|${color}|${patternColor ?? ''}`, () => jerseyPreview(color, { equippedKitPattern: id, kitPatternColor: patternColor }, `kp-${id}`, def.name, { compact: true })),
     })),
   ]
@@ -119,7 +125,7 @@ function decalTab(color: string): string {
   const choices: Choice[] = [
     { id: '', name: '无贴花', owned: true, source: '', thumb: tile('') },
     ...(Object.entries(KIT_DECALS) as [string, KitDecalDef][]).map(([id, def]) => ({
-      id, name: def.name, owned: owned.has(id), source: def.starter ? '新手赠送' : def.reserved ? '后续开放' : '活动奖励',
+      id, name: def.name, owned: owned.has(id), source: def.starter ? '新手赠送' : def.reserved ? '后续开放' : kitRewardSource(id) ?? '活动奖励',
       thumb: cached(`d|${id}|${tone}|${ink}`, () => tile(decalSvg(def, ink, 50, 50, 78))),
     })),
   ]
@@ -130,7 +136,7 @@ function decalTab(color: string): string {
       <div class="seg" role="group" aria-label="贴花位置">${(Object.entries(KIT_DECAL_PLACEMENTS) as [KitDecalPlacement, { name: string }][]).map(([id, item]) =>
         `<button type="button" class="${placement === id ? 'active' : ''}" data-action="equip-club-cosmetics" data-cosmetic-slot="kitDecalPlacement" data-cosmetic-id="${id === 'chest' ? '' : id}" ${placement === id ? 'disabled' : ''}>${esc(item.name)}</button>`).join('')}</div>
     </div>
-    <p class="hint flat">已拥有 ${ownedCount} / ${choices.length - 1} 款。贴花图案会陆续通过活动与赛事奖励开放，现在可以点击预览。</p>
+    <p class="hint flat">已拥有 ${ownedCount} / ${choices.length - 1} 款。可通过挑战和成就解锁；点击未拥有的贴花可预览上身效果。</p>
     ${choiceGrid('equippedKitDecal', choices, 'decals')}`
 }
 

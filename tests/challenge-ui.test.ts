@@ -62,7 +62,7 @@ describe('挑战页面', () => {
         expect(legend).toContain(`class="club-name-${css}">${teamName} ${tier}</span>`)
         expect(legend).toMatch(new RegExp(`class="club-name-${css}">${teamName} \\d{4}-\\d{2} ${tier}</span> · 完整阵容`))
         expect(legend).toContain(coach)
-        expect(legend).toContain(`纯荣誉 · ${tier} 全通奖励`)
+        expect(legend).toContain(tier === 'SS' ? '首胜 · 球衣花纹「中轴宽带」' : '首胜 · 球衣花纹「蜂巢网格」')
         expect(legend).toContain('SS / SSS 不掉落技能书')
         expect(legend).toContain('经典档通关</span><b class="tile-value">0 / 50')
         expect(legend).toContain('金色流光队名')
@@ -176,7 +176,7 @@ describe('挑战页面', () => {
   })
 
   it('巅峰进度按章节分页，区分已通关、当前关、国家队与选中预览', () => {
-    const previous = { cleared: game.pve!.peak.cleared, mode: ui.challengeMode, stage: ui.peakPreviewStage }
+    const previous = { cleared: game.pve!.peak.cleared, challenged: game.pve!.peak.challenged, mode: ui.challengeMode, stage: ui.peakPreviewStage }
     try {
       game.pve!.peak.cleared = 81
       ui.challengeMode = 'peak'
@@ -189,10 +189,10 @@ describe('挑战页面', () => {
       expect(html).toContain('class="peak-cell national locked" data-peak-preview="83" aria-label="第 83 关，未解锁，世界杯国家队" aria-pressed="false"')
       // 第八章（71–80 关）通过「上一章」可达。
       expect(html).toContain('data-peak-preview="71" aria-label="上一章"')
-      for (const [state, label] of [['done', '已通关'], ['current', '当前关'], ['national', '81–100 关 · 世界杯国家队'], ['selected', '正在预览']]) {
+      for (const [state, label] of [['done', '已通关'], ['current', '当前关'], ['national', '世界杯国家队'], ['selected', '正在预览']]) {
         expect(html).toContain(`<i class="${state}" aria-hidden="true"></i>${label}`)
       }
-      expect(html).toContain('可重打已通关关卡或挑战当前关，其余关卡只能预览。')
+      expect(html).toContain('可重打已通关关卡或挑战当前关；最多预览到下一章。')
 
       // 第 100 关首通后当前关是 101：自动翻到无尽之路第一章。
       game.pve!.peak.cleared = 100
@@ -216,6 +216,7 @@ describe('挑战页面', () => {
       // 201 关起每关首通 20 球迷。
       expect(deep).toContain('球迷 +20')
       // 221 关起：赛前卡同时列出基础首发 CA 与教练场上加成。
+      game.pve!.peak.cleared = 280
       ui.peakPreviewStage = 300
       const coached = renderChallenge()
       expect(coached).toContain('基础首发 CA 1940')
@@ -224,8 +225,40 @@ describe('挑战页面', () => {
       expect(coached).toContain('爆发 +150')
     } finally {
       game.pve!.peak.cleared = previous.cleared
+      game.pve!.peak.challenged = previous.challenged
       ui.challengeMode = previous.mode
       ui.peakPreviewStage = previous.stage
+    }
+  })
+
+  it('巅峰只能翻到通关进度的下一章，旧预览和阵容不会显示超范围关卡', () => {
+    const previous = { cleared: game.pve!.peak.cleared, mode: ui.challengeMode, stage: ui.peakPreviewStage, team: ui.pveTeamId }
+    try {
+      ui.challengeMode = 'peak'
+      for (const [cleared, lastStage] of [[0, 20], [10, 30], [99, 110], [110, 130]]) {
+        game.pve!.peak.cleared = cleared
+        ui.peakPreviewStage = lastStage
+        ui.pveTeamId = `peak:${lastStage + 1}`
+        const next = renderChallenge()
+        expect(next).toContain(`data-stage="${lastStage}" disabled>仅预览`)
+        expect(next).toContain(`data-peak-preview="${lastStage - 19}" aria-label="上一章"`)
+        expect(next).not.toContain('aria-label="下一章"')
+        expect(next).not.toContain(`data-peak-preview="${lastStage + 1}"`)
+        expect(next).not.toContain('id="pve-team-detail"')
+        if (lastStage === 110) expect(next).toContain('球衣花纹「山脉等高线」')
+        if (lastStage === 20) expect(next).not.toContain('山脉等高线')
+
+        ui.peakPreviewStage = lastStage + 1
+        const recovered = renderChallenge()
+        expect(recovered).toContain(`data-stage="${cleared + 1}"`)
+        expect(recovered).toContain(`data-peak-preview="${lastStage - 9}" aria-label="下一章"`)
+        expect(recovered).not.toContain(`data-pve-team="peak:${lastStage + 1}"`)
+      }
+    } finally {
+      game.pve!.peak.cleared = previous.cleared
+      ui.challengeMode = previous.mode
+      ui.peakPreviewStage = previous.stage
+      ui.pveTeamId = previous.team
     }
   })
 
@@ -249,6 +282,7 @@ describe('挑战页面', () => {
       // 奖励列表按章节展开：预览第 30 关时列出 21–30 关。
       expect(html).toContain(`<button type="button" class="link" data-peak-preview="21" aria-label="预览第 21 关">第 21 关</button><span>`)
       const strikerTip = 'data-tip-title="射手直觉 · 彩虹技能书" data-tip="学会时 射门 / 盘带 当前 +100，上限 +50（当前夹到新上限）。" tabindex="0"'
+      game.pve!.peak.cleared = 60
       ui.peakPreviewStage = 80
       const at80 = renderChallenge()
       // 当前奖励卡 + 本章奖励列表各有一处。
@@ -260,6 +294,7 @@ describe('挑战页面', () => {
       expect(renderChallenge()).toContain('从全明星名单中任选 1 人加入')
       ui.peakPreviewStage = 1
       expect(renderChallenge()).toContain('金币 30,000')
+      game.pve!.peak.cleared = 30
       ui.peakPreviewStage = 32
       expect(renderChallenge()).toContain('仅预览')
     } finally {

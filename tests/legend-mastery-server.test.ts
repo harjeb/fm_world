@@ -6,6 +6,7 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import { finishMatch, restoreActiveEngine } from '../src/game/actions.ts'
 import { ensureClubCosmetics } from '../src/game/club-cosmetics.ts'
 import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
+import { LEGEND_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { attrHardLimit } from '../src/game/scale.ts'
 import { ALL_ATTRIBUTES, type GameState } from '../src/game/types.ts'
@@ -78,11 +79,14 @@ it('服务端保留权威传奇战绩，正常完赛才解锁荣誉并允许公�
   for (const { teams, equippedTitle, equippedNameStyle } of groups) {
     expect(untouched.game.pve!.legends[teams.at(-1)!.id]).toBeUndefined()
     expect((await post('/api/club/cosmetics', { equippedTitle, equippedNameStyle })).status).toBe(400)
+    const kit = LEGEND_KIT_REWARDS.get(teams.at(-1)!.id)!
+    expect((await post('/api/club/cosmetics', kit.kind === 'pattern' ? { equippedKitPattern: kit.id } : { equippedKitDecal: kit.id })).status).toBe(400)
   }
 
   for (const { teams, equippedTitle, equippedNameStyle } of groups) {
     const legendId = teams.at(-1)!.id
-    const appearance = { equippedTitle, equippedNameStyle }
+    const kit = LEGEND_KIT_REWARDS.get(legendId)!
+    const appearance = { equippedTitle, equippedNameStyle, ...(kit.kind === 'pattern' ? { equippedKitPattern: kit.id } : { equippedKitDecal: kit.id }) }
     let won = false
     for (let attempt = 0; attempt < 6 && !won; attempt++) {
       const start = await post('/api/legend/start', { legendId })
@@ -117,6 +121,7 @@ it('服务端保留权威传奇战绩，正常完赛才解锁荣誉并允许公�
     expect(settled.game.pve!.legends[legendId].won).toBe(1)
     expect(settled.game.cosmetics?.unlockedTitles).toContain(equippedTitle)
     expect(settled.game.cosmetics?.unlockedNameStyles).toContain(equippedNameStyle)
+    expect(kit.kind === 'pattern' ? settled.game.cosmetics?.unlockedKitPatterns : settled.game.cosmetics?.unlockedKitDecals).toContain(kit.id)
     const replay = structuredClone(settled)
     replay.game.pve!.legends[legendId].won++
     expect(await put(replay)).toMatchObject({ status: 200, body: { resync: true } })

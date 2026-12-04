@@ -5,15 +5,20 @@ import { PEAK_ENDLESS_FIRST_STAGE, isEndlessPeakStage, isPeakStageNumber, peakSt
 import { buildEndlessPeakTeam, endlessPeakStageDef } from './data/peak-endless.ts'
 
 export {
+  PEAK_CHAPTER_SIZE,
   PEAK_ENDLESS_CA_CAP,
   PEAK_ENDLESS_CHAPTER_SIZE,
   PEAK_ENDLESS_FIRST_STAGE,
   PEAK_FIXED_STAGE_COUNT,
   PEAK_ROAD_SEED,
   PEAK_ROAD_VERSION,
+  canPreviewPeakStage,
   isEndlessPeakStage,
   isPeakStageNumber,
+  peakChapterFirstStage,
+  peakChapterOf,
   peakEndlessChapter,
+  peakPreviewThroughStage,
   peakStageTargetCa,
 } from './data/peak-config.ts'
 

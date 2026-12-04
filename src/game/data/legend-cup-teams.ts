@@ -82,6 +82,12 @@ function defFor(defId: string): LegendTeamDef {
   return def
 }
 
+export function* legendCupRosterNames(): IterableIterator<readonly [string, string]> {
+  for (const spec of LEGEND_CUP_SPECS) {
+    for (const [name, enName] of defFor(spec.defId).players) yield [name, enName]
+  }
+}
+
 export type LegendCupClubMeta = {
   id: string
   defId: string

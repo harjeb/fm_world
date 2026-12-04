@@ -82,7 +82,7 @@ import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-p
 import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
 import { legendBookLabel } from '../game/legend-books.ts'
-import { PEAK_STAGE_COUNT } from '../game/peak.ts'
+import { PEAK_STAGE_COUNT, canPreviewPeakStage } from '../game/peak.ts'
 import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
 import {
@@ -173,7 +173,7 @@ import { recyclableCards, renderInventory, selectedRecycleCards } from './screen
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
 import { renderMatch } from './screens/match.ts'
-import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, toggleSpectateDanmaku } from './spectate.ts'
+import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, toggleSpectateDanmaku } from './spectate.ts'
 import { isDomainNoticeVisible, renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderDomainNoticeOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
 import { DOMAIN_NOTICE_URL } from './domain-notice.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
@@ -486,6 +486,7 @@ function render(): void {
   syncBatchTraining()
   syncKickoffSnapshot()
   if (ui.screen === 'match' || ui.screen === 'spectate') {
+    if (ui.screen === 'spectate') syncSpectateDanmaku(app)
     drawPitch()
     ensureTimer()
     if (ui.screen === 'match' && !game.activeMatch?.context.isLeague && !game.activeMatch?.preplayed && ui.matchEngine?.state.finished && !ui.matchPlaying && !pitchPlaybackPending() && !ui.completing) {
@@ -2015,14 +2016,24 @@ document.addEventListener('click', async (event) => {
   }
   const pveTeam = target.closest<HTMLElement>('[data-pve-team]')
   if (pveTeam) {
-    ui.pveTeamId = ui.pveTeamId === pveTeam.dataset.pveTeam ? null : pveTeam.dataset.pveTeam || null
+    const team = pveTeam.dataset.pveTeam
+    if (team?.startsWith('peak:') && !canPreviewPeakStage(Number(team.slice(5)), game.pve?.peak.cleared ?? 0)) {
+      showNotice('巅峰之路最多只能预览到下一章')
+      return
+    }
+    ui.pveTeamId = ui.pveTeamId === team ? null : team || null
     render()
     if (ui.pveTeamId) document.getElementById('pve-team-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     return
   }
   const peakStage = target.closest<HTMLElement>('[data-peak-preview]')
   if (peakStage) {
-    ui.peakPreviewStage = Number(peakStage.dataset.peakPreview)
+    const stage = Number(peakStage.dataset.peakPreview)
+    if (!canPreviewPeakStage(stage, game.pve?.peak.cleared ?? 0)) {
+      showNotice('巅峰之路最多只能预览到下一章')
+      return
+    }
+    ui.peakPreviewStage = stage
     ui.pveTeamId = null
     render()
     return
@@ -2337,8 +2348,8 @@ document.addEventListener('click', async (event) => {
         if (!member) { showNotice('球员已不在青训营，请刷新页面'); break }
         const currentName = youthPlayer(game, member).name
         const newName = kind === 'rename'
-          ? window.prompt(`为这名青训球员改名（最多 ${YOUTH_NAME_MAX} 个字）：`, currentName)
-          : window.prompt(`正式提拔后姓名将固定。是否改名？输入新名字（最多 ${YOUTH_NAME_MAX} 个字），留空则保留「${currentName}」。`, '')
+          ? window.prompt(`为这名青训球员改名（最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名）：`, currentName)
+          : window.prompt(`正式提拔后姓名将固定。输入新名字（最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名），或留空保留「${currentName}」。`, '')
         if (newName === null) break
         if (kind === 'rename' || newName.trim()) body.name = newName
         if (kind === 'promote' && !window.confirm(`确定以「${body.name?.trim() || currentName}」的名字正式提拔？入队后不可改名，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning}`)) break

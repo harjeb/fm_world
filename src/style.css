@@ -5892,24 +5892,31 @@ button.nm-recent:hover { background: var(--raised); }
 .spectate-grid { margin-top: 2px; }
 .spectate-pitch-wrap { position: relative; }
 .spectate-pitch-wrap canvas { display: block; width: 100%; height: auto; }
-.spectate-danmaku-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; }
+.spectate-danmaku-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; container-type: inline-size; }
 .spectate-danmaku-item {
   position: absolute; left: 100%; white-space: nowrap;
   font-weight: 700; font-size: 15px; line-height: 1.2;
   color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.92), 0 0 10px rgba(0,0,0,.55);
   padding: 3px 10px; border-radius: 999px;
   background: rgba(8, 14, 18, .38);
-  animation: spectate-danmaku-roll 9s linear forwards;
+  animation: spectate-danmaku-roll linear forwards;
   will-change: transform;
 }
 @keyframes spectate-danmaku-roll {
   from { transform: translateX(0); }
-  to { transform: translateX(calc(-100vw - 100%)); }
+  to { transform: translateX(calc(-100cqw - 100%)); }
 }
 .spectate-composer { display: flex; gap: 8px; align-items: center; margin-top: 8px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .spectate-composer input { flex: 1; min-width: 0; }
+.spectate-history { margin-top: 8px; }
+.spectate-history-list { list-style: none; padding: 0; margin: 0; max-height: 13rem; overflow-y: auto; scrollbar-gutter: stable; }
+.spectate-history-list li { display: grid; grid-template-columns: max-content minmax(4em, 8em) minmax(0, 1fr); align-items: baseline; gap: 8px; padding: 8px 12px; }
+.spectate-history-list li + li { border-top: 1px solid var(--line); }
+.spectate-history-list time { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.spectate-history-club { color: var(--accent); font-weight: 650; overflow-wrap: anywhere; }
+.spectate-history-text { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
-  .spectate-danmaku-item { animation-duration: 12s; }
+  .spectate-danmaku-layer { display: none; }
 }
 @media (max-width: 720px) {
   .spectate-head { align-items: flex-start; flex-direction: column; }

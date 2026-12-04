@@ -27,24 +27,26 @@ import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visi
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
-import { PEAK_STAGES } from '../src/game/data/peak-stages.generated.ts'
 import {
   PEAK_ENDLESS_CA_CAP,
   PEAK_ENDLESS_CHAPTER_SIZE,
   PEAK_FIXED_STAGE_COUNT,
   PEAK_STAGE_COUNT,
   buildPeakTeam,
+  canPreviewPeakStage,
   isEndlessPeakStage,
   isPeakStageNumber,
+  peakChapterFirstStage,
+  peakChapterOf,
   peakEndlessChapter,
+  peakPreviewThroughStage,
   peakStageDef,
 } from '../src/game/peak.ts'
-
-/** get_pve 目录里附加的无尽关卡窗口大小（当前关往后）；更深的关卡用 stage 参数单独查。 */
-const PEAK_ENDLESS_CATALOG_WINDOW = 10
 import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { peakStageReward } from '../src/game/data/peak-rewards.ts'
+import { LEGEND_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
+import { kitRewardDetails } from '../src/game/club-cosmetics.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
 import { applyPeakBreakthrough } from '../src/game/peak-milestones.ts'
@@ -548,7 +550,11 @@ function peakStageSummary(stage: number) {
     tier: def.team.tier,
     formationId: def.team.formationId,
     coachBonus: coachBonusSummary(stage),
-    reward: reward ? { kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage), ...(reward.breakthroughCards ? { breakthroughCards: reward.breakthroughCards } : {}) } : null,
+    reward: reward ? {
+      kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage),
+      ...(reward.breakthroughCards ? { breakthroughCards: reward.breakthroughCards } : {}),
+      ...(reward.kit ? { kit: kitRewardDetails(reward.kit) } : {}),
+    } : null,
     peakSkillDrop: book ? { id: book.id, name: book.name, effect: skillEffectText(book.id, 'rainbow') } : null,
   }
 }
@@ -564,6 +570,7 @@ function pveSummaryView(game: GameState, now: number) {
       cleared,
       nextStage,
       totalStages: PEAK_STAGE_COUNT,
+      previewThroughStage: peakPreviewThroughStage(cleared),
       /** 101 关起是无尽之路；fixedStages 之后不再有固定目录。 */
       endless: {
         unlocked: cleared >= PEAK_FIXED_STAGE_COUNT,
@@ -591,15 +598,15 @@ function pveSummaryView(game: GameState, now: number) {
   }
 }
 
-function pveCatalogView(game: GameState, now: number, body: Record<string, unknown>) {
+function pveCatalogView(game: GameState, now: number, requestedStage: number | undefined, requestedLegendId: string) {
   const summary = pveSummaryView(game, now)
-  const cleared = game.pve?.peak.cleared ?? 0
-  const endlessStages = cleared >= PEAK_FIXED_STAGE_COUNT
-    ? Array.from({ length: PEAK_ENDLESS_CATALOG_WINDOW }, (_, index) => peakStageSummary(PEAK_FIXED_STAGE_COUNT + 1 + index)).filter(Boolean)
-    : []
-  const stages = [...PEAK_STAGES.map((def) => peakStageSummary(def.stage)!), ...endlessStages]
+  const previewLimit = summary.peak.previewThroughStage
+  const stages = Array.from({ length: Math.min(PEAK_STAGE_COUNT, previewLimit) }, (_, index) => peakStageSummary(index + 1)!)
+  const firstEndlessStage = Math.max(PEAK_FIXED_STAGE_COUNT + 1, peakChapterFirstStage(peakChapterOf(summary.peak.nextStage)))
+  for (let stage = firstEndlessStage; stage <= previewLimit; stage++) stages.push(peakStageSummary(stage)!)
   const legends = LEGEND_TEAMS.map((def) => {
     const drop = legendSkillForTeam(def.id)
+    const kit = LEGEND_KIT_REWARDS.get(def.id)
     const record = legendRecordOf(game, def.id)
     return {
       id: def.id,
@@ -611,6 +618,7 @@ function pveCatalogView(game: GameState, now: number, body: Record<string, unkno
       formationId: def.formationId,
       note: def.note,
       dropSkill: drop ? { id: drop.id, name: drop.name, effect: drop.effect, goldEffect: skillEffectText(drop.id, 'gold'), rainbowEffect: skillEffectText(drop.id, 'rainbow') } : null,
+      ...(kit ? { firstWinKit: kitRewardDetails(kit) } : {}),
       record,
     }
   })
@@ -627,11 +635,9 @@ function pveCatalogView(game: GameState, now: number, body: Record<string, unkno
       alreadyInSquad: rosterSeeds.has(p.id),
     }))
     : null
-  const requestedStage = body.stage !== undefined ? Number(body.stage) : undefined
-  const requestedLegendId = text(body.legendId)
   let preview: unknown = null
   // 无尽关卡按需生成，不依赖 pve-snapshots；固定关卡仍要求内容已加载。
-  if (requestedStage !== undefined && isPeakStageNumber(requestedStage) && (isEndlessPeakStage(requestedStage) || pveContentReady())) {
+  if (requestedStage !== undefined && (isEndlessPeakStage(requestedStage) || pveContentReady())) {
     const team = buildPeakTeam(requestedStage)
     preview = {
       kind: 'peak',
@@ -1584,7 +1590,12 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       return { ...result, result: result.ok ? matchView(game, now) : undefined }
     }
     case 'get_pve': {
-      return { ok: true, result: pveCatalogView(game, now, body) }
+      const stage = body.stage === undefined ? undefined : Number(body.stage)
+      if (stage !== undefined) {
+        if (!isPeakStageNumber(stage)) return { ok: false, error: '无效关卡' }
+        if (!canPreviewPeakStage(stage, game.pve?.peak.cleared ?? 0)) return { ok: false, error: '巅峰之路最多只能预览到下一章' }
+      }
+      return { ok: true, result: pveCatalogView(game, now, stage, text(body.legendId)) }
     }
     case 'start_peak_challenge': {
       ensurePve(game)

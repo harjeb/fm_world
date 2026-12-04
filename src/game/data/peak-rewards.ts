@@ -1,9 +1,12 @@
+import { PEAK_KIT_REWARDS, type KitReward } from './kit-rewards.ts'
+
 /** 巅峰之路里程碑：金币和球迷交替，不同时发；属性突破卡共 5 张。 */
 export type PeakMilestone = {
   stage: number
   kind: 'money' | 'fans'
   amount: number
   breakthroughCards?: number
+  kit?: KitReward
 }
 
 export const PEAK_MILESTONES: PeakMilestone[] = [
@@ -42,7 +45,8 @@ export const PEAK_NEW_RULE_STAGE = 100
 export function peakStageReward(stage: number): PeakMilestone | undefined {
   if (!Number.isInteger(stage) || stage < 1) return undefined
   if (stage >= PEAK_NEW_RULE_STAGE) {
-    return { stage, kind: 'fans', amount: stage <= PEAK_ENDLESS_FULL_FAN_LAST_STAGE ? PEAK_ENDLESS_FULL_FANS : PEAK_ENDLESS_TAIL_FANS }
+    const kit = PEAK_KIT_REWARDS.get(stage)
+    return { stage, kind: 'fans', amount: stage <= PEAK_ENDLESS_FULL_FAN_LAST_STAGE ? PEAK_ENDLESS_FULL_FANS : PEAK_ENDLESS_TAIL_FANS, ...(kit && { kit }) }
   }
   const end = Math.ceil(stage / 10) * 10
   const milestone = PEAK_MILESTONE_BY_STAGE.get(end)

@@ -147,7 +147,7 @@ describe('无尽之路：首通奖励', () => {
     expect(peakStageReward(100)).toEqual({ stage: 100, kind: 'fans', amount: 200 })
     expect(peakStageReward(99)).toMatchObject({ kind: 'fans', amount: 300 })
     expect(peakStageReward(101)).toEqual({ stage: 101, kind: 'fans', amount: 200 })
-    expect(peakStageReward(200)).toEqual({ stage: 200, kind: 'fans', amount: 200 })
+    expect(peakStageReward(200)).toEqual({ stage: 200, kind: 'fans', amount: 200, kit: { kind: 'decal', id: 'kd_trophy' } })
     expect(peakStageReward(201)).toEqual({ stage: 201, kind: 'fans', amount: 20 })
     expect(peakStageReward(999)).toEqual({ stage: 999, kind: 'fans', amount: 20 })
     expect(peakStageReward(0)).toBeUndefined()
@@ -165,6 +165,27 @@ describe('无尽之路：首通奖励', () => {
     expect(applyPeakWin(game, 101)).toBe(true) // 重打：进度不变，奖励也不再发
     expect(game.economy!.fans).toBe(fans + 200)
     expect(game.pve!.peak.claimedStageRewards).toContain(101)
+  })
+
+  it('章末首通和旧进度发放外观，重复结算不会补发球迷', () => {
+    const game = createInitialGame(4105)
+    game.pve!.peak.cleared = 109
+    ensurePeakMilestones(game)
+    expect(game.cosmetics?.unlockedKitPatterns ?? []).not.toContain('kp_topo')
+    const fans = game.economy!.fans
+    applyPeakWin(game, 110)
+    applyPeakWin(game, 110)
+    expect(game.economy!.fans).toBe(fans + 200)
+    expect(game.cosmetics?.unlockedKitPatterns.filter(id => id === 'kp_topo')).toEqual(['kp_topo'])
+    expect(game.cosmetics?.unlockedKitDecals ?? []).not.toContain('kd_compass')
+
+    game.pve!.peak.cleared = 200
+    game.pve!.peak.claimedStageRewards = Array.from({ length: 200 }, (_, i) => i + 1)
+    expect(ensurePeakMilestones(game)).toBe(true)
+    expect(ensurePeakMilestones(game)).toBe(false)
+    expect(game.economy!.fans).toBe(fans + 200)
+    expect(game.cosmetics?.unlockedKitPatterns).toHaveLength(8)
+    expect(game.cosmetics?.unlockedKitDecals).toHaveLength(8)
   })
 })
 

@@ -5,6 +5,9 @@ import {
   type ClubCosmeticsState,
 } from '../src/game/club-cosmetics.ts'
 import { KIT_DECAL_PLACEMENTS, autoKitAccent, autoKitTrim } from '../src/game/kit-catalog.ts'
+import { ACHIEVEMENTS } from '../src/game/achievements.ts'
+import { ACHIEVEMENT_KIT_REWARDS, LEGEND_KIT_REWARDS, PEAK_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
+import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { jerseyPreview, jerseySymbol, jerseyToken, kitSvgLayers, resolveKit } from '../src/ui/club-kit.ts'
 import { KIT_TEMPLATE_ART } from '../src/ui/kit-templates.ts'
 
@@ -14,24 +17,23 @@ describe('kit catalog', () => {
   it('keeps the six released achievement patterns byte-identical', () => {
     expect(KIT_PATTERNS.feat_season_champion).toMatchObject({ name: '金星竖条纹', color: '#fbd469', path: 'M21 0h6v100h-6z M47 0h6v100h-6z M73 0h6v100h-6z' })
     expect(KIT_PATTERNS.feat_peak_80.path).toBe('M0 22l50 30 50-30v12L50 64 0 34z M0 40l50 30 50-30v4L50 74 0 44z')
-    const achievement = Object.entries(KIT_PATTERNS).filter(([, def]) => !def.reserved && !def.starter).map(([id]) => id)
+    const achievement = Object.keys(KIT_PATTERNS).filter(id => id.startsWith('feat_'))
     expect(achievement.sort()).toEqual(['feat_league_unbeaten_15', 'feat_legend_splus_win', 'feat_peak_80', 'feat_rainbow_books_5', 'feat_season_100_goals', 'feat_season_champion'])
   })
 
-  it('ships starter patterns/decals plus a large reserved library with valid geometry', () => {
-    const reservedPatterns = Object.values(KIT_PATTERNS).filter((def) => def.reserved)
+  it('ships starter and earnable kit art with valid geometry', () => {
     const starterPatterns = Object.entries(KIT_PATTERNS).filter(([, def]) => def.starter).map(([id]) => id)
     const starterDecals = Object.entries(KIT_DECALS).filter(([, def]) => def.starter).map(([id]) => id)
     expect(starterPatterns.sort()).toEqual([...STARTER_KIT_PATTERNS].sort())
     expect(starterDecals.sort()).toEqual([...STARTER_KIT_DECALS].sort())
-    expect(reservedPatterns.length).toBeGreaterThanOrEqual(30)
+    expect(Object.values(KIT_PATTERNS).some(def => def.reserved)).toBe(false)
     expect(Object.keys(KIT_DECALS).length).toBeGreaterThanOrEqual(30)
     for (const def of Object.values(KIT_PATTERNS)) {
       expect(def.path).toMatch(/^M/)
       expect(def.path).not.toMatch(/NaN|undefined|Infinity/)
     }
     for (const def of Object.values(KIT_DECALS)) {
-      expect(Boolean(def.reserved) !== Boolean(def.starter)).toBe(true)
+      expect(def.reserved).not.toBe(true)
       expect(def.parts.length).toBeGreaterThan(0)
       for (const part of def.parts) {
         expect(part).toMatch(/^M/)
@@ -40,6 +42,26 @@ describe('kit catalog', () => {
     }
     expect(new Set(Object.values(KIT_PATTERNS).map((def) => def.name)).size).toBe(Object.keys(KIT_PATTERNS).length)
     expect(new Set(Object.values(KIT_DECALS).map((def) => def.name)).size).toBe(Object.keys(KIT_DECALS).length)
+  })
+
+  it('assigns every pattern and decal exactly once across starters and rewards', () => {
+    expect([...PEAK_KIT_REWARDS.keys()]).toEqual(Array.from({ length: 10 }, (_, i) => 110 + i * 10))
+    for (const rewards of [
+      [...PEAK_KIT_REWARDS.values()],
+      SS_LEGEND_TEAMS.map(team => LEGEND_KIT_REWARDS.get(team.id)),
+      SSS_LEGEND_TEAMS.map(team => LEGEND_KIT_REWARDS.get(team.id)),
+    ]) {
+      expect(rewards).toHaveLength(10)
+      expect(rewards.filter(kit => kit?.kind === 'pattern')).toHaveLength(5)
+      expect(rewards.filter(kit => kit?.kind === 'decal')).toHaveLength(5)
+    }
+    expect([...ACHIEVEMENT_KIT_REWARDS.values()].filter(kit => kit.kind === 'pattern')).toHaveLength(18)
+    expect([...ACHIEVEMENT_KIT_REWARDS.values()].filter(kit => kit.kind === 'decal')).toHaveLength(18)
+    const challengeRewards = [...PEAK_KIT_REWARDS.values(), ...LEGEND_KIT_REWARDS.values()]
+    const patterns = [...STARTER_KIT_PATTERNS, ...ACHIEVEMENTS.flatMap(def => def.reward.kitPattern ?? []), ...challengeRewards.flatMap(kit => kit.kind === 'pattern' ? [kit.id] : [])]
+    const decals = [...STARTER_KIT_DECALS, ...ACHIEVEMENTS.flatMap(def => def.reward.kitDecal ?? []), ...challengeRewards.flatMap(kit => kit.kind === 'decal' ? [kit.id] : [])]
+    expect(patterns.sort()).toEqual(Object.keys(KIT_PATTERNS).sort())
+    expect(decals.sort()).toEqual(Object.keys(KIT_DECALS).sort())
   })
 
   it('provides tailored template art for every shop kit template', () => {
@@ -88,7 +110,7 @@ describe('kit cosmetics equip & public projection', () => {
     expect(publicClubCosmetics(fresh.cosmetics).equippedKitDecal).toBe('kd_dragon')
   })
 
-  it('reserved patterns become equippable once a future reward unlocks them', () => {
+  it('unearned challenge patterns become equippable only after unlock', () => {
     const game = owner()
     expect(equipClubCosmetics(game, { equippedKitPattern: 'kp_waves' }).ok).toBe(false)
     expect(unlockKitPattern(game, 'kp_waves')).toBe(true)

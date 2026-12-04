@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ACHIEVEMENTS, achievementSummary, claimAchievement, claimAllAchievements } from '../src/game/achievements.ts'
+import { ACHIEVEMENTS, achievementSummary, claimAchievement, claimAllAchievements, ensureAchievements } from '../src/game/achievements.ts'
+import { ACHIEVEMENT_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
 import {
   CLUB_TITLES, KIT_PATTERNS, KIT_TEMPLATES, equipClubCosmetics, publicClubCosmetics,
   unlockClubTitle, unlockKitPattern, unlockNameStyle,
@@ -67,7 +68,7 @@ function unlockAchievements(game: ReturnType<typeof fixture>, ids: readonly stri
 }
 
 describe('成就兑换配置', () => {
-  it('matches every listed reward and leaves all other achievements as honors', () => {
+  it('keeps all existing rewards unchanged and adds cosmetics only to empty or new achievements', () => {
     const expected = {
       peak_stage_1_welfare: { money: 1_000_000 },
       feat_league_streak_5: { ceilingBonus: 50 }, feat_league_streak_10: { ceilingBonus: 100 },
@@ -80,11 +81,15 @@ describe('成就兑换配置', () => {
       ...Object.fromEntries(eliteRewards.map(id => [id, { youthEliteGuidanceTickets: 1 }])),
       ...Object.fromEntries(refreshRewards.map(id => [id, { youthRefreshTickets: 1 }])),
     }
-    expect(Object.fromEntries(ACHIEVEMENTS.filter(def => Object.keys(def.reward).length).map(def => [def.id, def.reward]))).toEqual(expected)
+    expect(Object.fromEntries(ACHIEVEMENTS.filter(def => !ACHIEVEMENT_KIT_REWARDS.has(def.id) && Object.keys(def.reward).length).map(def => [def.id, def.reward]))).toEqual(expected)
+    for (const [id, kit] of ACHIEVEMENT_KIT_REWARDS) {
+      expect(Object.hasOwn(expected, id)).toBe(false)
+      expect(ACHIEVEMENTS.find(def => def.id === id)?.reward).toEqual(kit.kind === 'pattern' ? { kitPattern: kit.id } : { kitDecal: kit.id })
+    }
     expect(Object.fromEntries(Object.entries(CLUB_TITLES).map(([id, title]) => [id, title.name]))).toEqual({
       ...titleRewards, legend_ss_clear: '鎏金征服者', legend_sss_clear: '霓虹神话',
     })
-    expect(Object.fromEntries(Object.entries(KIT_PATTERNS).filter(([, pattern]) => !pattern.reserved && !pattern.starter).map(([id, pattern]) => [id, pattern.name]))).toEqual(patternRewards)
+    expect(Object.fromEntries(Object.entries(KIT_PATTERNS).filter(([id]) => id.startsWith('feat_')).map(([id, pattern]) => [id, pattern.name]))).toEqual(patternRewards)
   })
 
   it('grants new inventory and totals via claim-all and keeps all payouts idempotent', () => {
@@ -93,7 +98,7 @@ describe('成就兑换配置', () => {
     const summary = achievementSummary(game)
     expect(summary).toMatchObject({
       pendingMoney: 1_000_000, pendingShopPoints: 200, pendingCeilingBonus: 250, pendingFans: 14600,
-      pendingEliteGuidanceTickets: 6, pendingRefreshTickets: 8, pendingSkillBooks: 8, pendingClubTitles: 10, pendingKitPatterns: 6,
+      pendingEliteGuidanceTickets: 6, pendingRefreshTickets: 8, pendingSkillBooks: 8, pendingClubTitles: 10, pendingKitPatterns: 24, pendingKitDecals: 18,
     })
     expect(claimAllAchievements(game, now)).toMatchObject({
       ok: true, money: 1_000_000, shopPoints: 200, fans: 14600, totalCeilingBonus: 250,
@@ -104,7 +109,22 @@ describe('成就兑换配置', () => {
     expect(game.cosmetics?.unlockedTitles).toEqual(expect.arrayContaining(Object.keys(titleRewards)))
     expect(game.cosmetics?.unlockedKitPatterns).toEqual(expect.arrayContaining(Object.keys(patternRewards)))
     expect(claimAllAchievements(game, now).ok).toBe(false)
-    expect(claimAchievement(game, 'legend_win_15', now)).toMatchObject({ ok: false, error: '纯荣誉纪录，无需领取' })
+    expect(claimAchievement(game, 'legend_win_15', now)).toMatchObject({ ok: false, error: '该成就奖励已经领取过了' })
+  })
+
+  it('原无奖励的成就可以领取贴花，已领取的档案只修复缺失外观', () => {
+    const game = fixture()
+    unlockAchievements(game, ['legend_win_15', 'youth_promote_1'])
+    expect(achievementSummary(game).pendingKitDecals).toBe(1)
+    expect(claimAchievement(game, 'legend_win_15', now)).toMatchObject({ ok: true, kitDecals: ['kd_globe'] })
+    expect(game.cosmetics?.unlockedKitDecals).toContain('kd_globe')
+    expect(claimAchievement(game, 'youth_promote_1', now)).toMatchObject({ ok: true, kitDecals: [] })
+    expect(game.youthEliteGuidanceTickets).toBe(1)
+    game.cosmetics!.unlockedKitDecals = []
+    ensureAchievements(game, now)
+    ensureAchievements(game, now)
+    expect(game.cosmetics?.unlockedKitDecals?.filter(id => id === 'kd_globe')).toEqual(['kd_globe'])
+    expect(game.youthEliteGuidanceTickets).toBe(1)
   })
 
   it('keeps legacy claims, grants unclaimed rewards, upgrades gold books and substitutes only duplicate rainbow books', () => {

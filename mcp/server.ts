@@ -305,7 +305,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     youth: z.object({
       action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance']),
       playerId: z.string().optional(),
-      name: z.string().optional().describe('rename 时必填、promote 时可选：自定义青训球员显示名（最多 8 字）'),
+      name: z.string().optional().describe('rename 时必填、promote 时可选：自定义青训球员显示名（最多 8 字，不可使用已有球员姓名）'),
       guidanceId: z.enum(['advanced', 'elite']).optional().describe('buy_guidance 时必填：高级或特级指导'),
       position: pitchPositionSchema.optional(),
       plan: z.object({
@@ -420,8 +420,8 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     clubId: z.string().describe('来自 get_world 的 clubs[].id'),
   }, (args) => action('start_world_friendly', args))
 
-  register('get_pve', '查看巅峰之路与传奇挑战', '读取巅峰之路 100 关目录、今日剩余次数、50 关全明星候选名单及 50 支传奇强队与掉落技能书；可选传 stage 或 legendId 预览对手名单。', {
-    stage: z.number().int().min(1).max(100).optional(),
+  register('get_pve', '查看巅峰之路与传奇挑战', '读取巅峰之路可预览目录、今日剩余次数、已解锁的全明星奖励候选及传奇强队。可选传 stage 或 legendId 预览对手名单；巅峰关卡最多预览到下一章。', {
+    stage: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     legendId: z.string().min(1).optional(),
   }, (args) => action('get_pve', args))
 

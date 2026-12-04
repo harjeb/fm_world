@@ -1,5 +1,5 @@
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
-import { clubTitle, kitPattern } from '../../game/club-cosmetics.ts'
+import { clubTitle, kitDecal, kitPattern } from '../../game/club-cosmetics.ts'
 import {
   ACHIEVEMENT_CATEGORY_LABELS,
   ACHIEVEMENT_CATEGORY_ORDER,
@@ -13,12 +13,12 @@ import { esc, formatAchievementValue } from '../format.ts'
 import { game, ui, type AchievementFilter } from '../state.ts'
 
 function rewardPills(item: AchievementItemView): string {
-  if (item.historicalShopPoints) return tag(`已获商店点券 +${item.historicalShopPoints}`, 'info')
   const parts: string[] = []
+  if (item.historicalShopPoints) parts.push(tag(`已获商店点券 +${item.historicalShopPoints}`, 'info'))
   if (item.reward.money) {
     parts.push(tag(`金币 +${item.reward.money.toLocaleString()}`, 'gold'))
   }
-  if (item.reward.shopPoints) {
+  if (item.reward.shopPoints && !item.historicalShopPoints) {
     parts.push(tag(`商店点券 +${item.reward.shopPoints}`, 'info'))
   }
   if (item.reward.fans) {
@@ -36,6 +36,8 @@ function rewardPills(item: AchievementItemView): string {
   if (title) parts.push(tag(`俱乐部头衔 · ${title.name}`, 'gold'))
   const pattern = kitPattern(item.reward.kitPattern)
   if (pattern) parts.push(tag(`球衣花纹 · ${pattern.name}`, 'info'))
+  const decal = kitDecal(item.reward.kitDecal)
+  if (decal) parts.push(tag(`球衣贴花 · ${decal.name}`, 'info'))
   if (item.reward.skillBook?.tier === 'rainbow') parts.push('<small class="muted">已拥有时兑换为 1 张青训招募刷新券</small>')
   if (parts.length === 0) {
     return '<span class="muted small">纯荣誉纪录</span>'

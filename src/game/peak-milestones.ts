@@ -1,6 +1,8 @@
 import type { GameState } from './types.ts'
 import { economyOf, MAX_FANS } from './economy.ts'
 import { PEAK_MILESTONE_BY_STAGE, PEAK_MILESTONES, peakStageReward } from './data/peak-rewards.ts'
+import { PEAK_KIT_REWARDS } from './data/kit-rewards.ts'
+import { unlockKitReward } from './club-cosmetics.ts'
 import { attrHardLimit, mainAttrsFor } from './rating.ts'
 
 function ensurePeakRewardState(game: GameState): boolean {
@@ -40,7 +42,19 @@ export function awardPeakMilestone(game: GameState, stage: number): boolean {
   const peak = game.pve?.peak
   if (!peak) return false
   if (peak.stageRewardVersion !== 2 || !Array.isArray(peak.claimedStageRewards)) ensurePeakMilestones(game)
-  return grantStage(game, stage)
+  const granted = grantStage(game, stage)
+  const kit = PEAK_KIT_REWARDS.get(stage)
+  return (kit !== undefined && stage <= peak.cleared && unlockKitReward(game, kit)) || granted
+}
+
+/** Reconstruct earned appearance rewards without reissuing stage currency. */
+export function syncPeakKitRewards(game: GameState): boolean {
+  const cleared = game.pve?.peak.cleared ?? 0
+  let changed = false
+  for (const [stage, kit] of PEAK_KIT_REWARDS) {
+    if (stage <= cleared && unlockKitReward(game, kit)) changed = true
+  }
+  return changed
 }
 
 /**
@@ -78,7 +92,7 @@ export function ensurePeakMilestones(game: GameState): boolean {
   let start = 1
   while (start <= peak.cleared && claimed.has(start)) start++
   for (let stage = start; stage <= peak.cleared; stage++) if (grantStage(game, stage)) changed = true
-  return changed
+  return syncPeakKitRewards(game) || changed
 }
 
 export type PeakBreakthroughResult = { ok: true; playerName: string; attr: import('./types.ts').AttrKey; amount: number } | { ok: false; error: string }

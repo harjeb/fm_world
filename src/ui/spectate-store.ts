@@ -155,10 +155,11 @@ export function applySpectateState(state: SpectateStateResponse): void {
 export function mergeSpectateDanmaku(messages: readonly SpectateDanmaku[]): void {
   if (!spectateStore.active || !spectateStore.matchId) return
   const seen = new Set(spectateStore.messages.map((item) => item.id))
+  const additions: SpectateDanmaku[] = []
   for (const message of messages) {
     if (message.matchId !== spectateStore.matchId || seen.has(message.id)) continue
     seen.add(message.id)
-    spectateStore.messages.push(message)
+    additions.push(message)
   }
-  if (spectateStore.messages.length > 200) spectateStore.messages.splice(0, spectateStore.messages.length - 200)
+  if (additions.length) spectateStore.messages = [...spectateStore.messages, ...additions].sort((a, b) => a.at - b.at).slice(-200)
 }

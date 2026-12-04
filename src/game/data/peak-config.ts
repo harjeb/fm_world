@@ -6,8 +6,8 @@ export const PEAK_ROAD_VERSION = 1
 export const PEAK_FIXED_STAGE_COUNT = 100
 /** 无尽之路从第几关开始。 */
 export const PEAK_ENDLESS_FIRST_STAGE = PEAK_FIXED_STAGE_COUNT + 1
-/** 无尽之路每章关数。 */
-export const PEAK_ENDLESS_CHAPTER_SIZE = 10
+export const PEAK_CHAPTER_SIZE = 10
+export const PEAK_ENDLESS_CHAPTER_SIZE = PEAK_CHAPTER_SIZE
 
 const BANDS: [from: number, to: number, startCa: number, endCa: number][] = [
   [1, 10, 350, 450],
@@ -65,6 +65,23 @@ export function peakStageTargetCa(stage: number): number {
 /** 关卡是否存在：1 关起无限延伸。 */
 export function isPeakStageNumber(stage: unknown): stage is number {
   return typeof stage === 'number' && Number.isSafeInteger(stage) && stage >= 1
+}
+
+/** One continuous chapter index covers both fixed and endless stages. */
+export function peakChapterOf(stage: number): number {
+  return Math.floor((stage - 1) / PEAK_CHAPTER_SIZE) + 1
+}
+
+export function peakChapterFirstStage(chapter: number): number {
+  return (chapter - 1) * PEAK_CHAPTER_SIZE + 1
+}
+
+export function peakPreviewThroughStage(cleared: number): number {
+  return (peakChapterOf(cleared + 1) + 1) * PEAK_CHAPTER_SIZE
+}
+
+export function canPreviewPeakStage(stage: unknown, cleared: number): stage is number {
+  return isPeakStageNumber(stage) && stage <= peakPreviewThroughStage(cleared)
 }
 
 /** 是否无尽关卡（101 关起）。 */

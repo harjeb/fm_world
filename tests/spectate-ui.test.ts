@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { game, game as originalGame, setGame, ui } from '../src/ui/state.ts'
 import { renderSpectate, spectateEntryHtml } from '../src/ui/spectate.ts'
-import { resetSpectateStore, spectateStore } from '../src/ui/spectate-store.ts'
-import type { SpectateBroadcast, SpectateStateResponse } from '../src/game/spectate.ts'
+import { mergeSpectateDanmaku, resetSpectateStore, spectateStore } from '../src/ui/spectate-store.ts'
+import type { SpectateBroadcast, SpectateDanmaku, SpectateStateResponse } from '../src/game/spectate.ts'
 import { createOwnerlessWorld, createWorldGameFromWorld } from '../src/game/world.ts'
 
 const originalScreen = ui.screen
@@ -55,5 +55,34 @@ describe('杯赛观战界面', () => {
     expect(html).toContain('id="spectate-danmaku-input"')
     expect(html).toContain('隐藏弹幕')
     expect(game.activeMatch).toBeUndefined()
+  })
+
+  it('历史弹幕位于输入框下方，滚过、隐藏和终场后仍可按时间查看', () => {
+    const b = broadcast()
+    spectateStore.active = true
+    spectateStore.matchId = b.matchId
+    spectateStore.broadcast = b
+    const msg = (id: string, text: string, at: number, matchId = b.matchId): SpectateDanmaku => ({
+      id, matchId, userId: 'u', userName: '观众', clubName: '测试队', text, at,
+    })
+    const now = Date.now()
+    const recent = msg('newer', '新弹幕', now)
+    mergeSpectateDanmaku([recent])
+    mergeSpectateDanmaku([msg('older', '已滚完的弹幕', now - 90_000), recent, msg('other', '另一场的弹幕', now, 'other-match')])
+
+    let html = renderSpectate()
+    expect(html).toContain('data-spectate-danmaku-layer data-morph-skip')
+    expect(html).not.toContain('animation-delay')
+    expect(html.indexOf('历史弹幕')).toBeGreaterThan(html.indexOf('data-spectate-form'))
+    expect(html.indexOf('新弹幕')).toBeLessThan(html.indexOf('已滚完的弹幕'))
+    expect(html.match(/新弹幕/g)).toHaveLength(1)
+    expect(html).not.toContain('另一场的弹幕')
+
+    spectateStore.danmakuHidden = true
+    spectateStore.broadcast = broadcast({ status: 'finished' })
+    html = renderSpectate()
+    expect(html).toContain('已滚完的弹幕')
+    expect(html).toContain('新弹幕')
+    expect(html).toContain('显示弹幕')
   })
 })

@@ -82,6 +82,8 @@ describe('传奇挑战技能书奖励', () => {
     applyPveResult(game, win, legendContext(last.id))
     expect(game.cosmetics?.unlockedTitles).toEqual([title])
     expect(game.cosmetics?.unlockedNameStyles).toEqual([style])
+    expect(game.cosmetics?.unlockedKitPatterns).toHaveLength(8)
+    expect(game.cosmetics?.unlockedKitDecals).toHaveLength(8)
     expect(game.economy).toEqual(originalEconomy)
     expect(game.legendBooks).toEqual(originalBooks)
     expect(game.legendRepeatFans).toEqual({})
@@ -92,6 +94,8 @@ describe('传奇挑战技能书奖励', () => {
     ensurePve(migrated)
     expect(migrated.cosmetics?.unlockedNameStyles).toEqual([style])
     expect(migrated.cosmetics?.unlockedTitles).toEqual([title])
+    expect(migrated.cosmetics?.unlockedKitPatterns).toHaveLength(8)
+    expect(migrated.cosmetics?.unlockedKitDecals).toHaveLength(8)
   })
 
   it('经典全通仍计算 50 支经典队，通用挑战里程碑可计入荣誉档', () => {
@@ -111,6 +115,20 @@ describe('传奇挑战技能书奖励', () => {
     expect(achievement('legend_win_1').progressOf(ctx)).toBe(10)
     expect(achievement('legend_win_5').progressOf(ctx)).toBe(10)
     expect(achievement('feat_legend_splus_win').progressOf(ctx)).toBe(0)
+  })
+
+  it('每个 SS 和 SSS 对手只在首胜时解锁自己的一件球衣外观', () => {
+    const game = createInitialGame(34)
+    const context = legendContext('chelsea-2004-05-ss')
+    applyPveResult(game, { ...win, result: 'draw', score: { home: 1, away: 1 } }, context)
+    expect(game.cosmetics?.unlockedKitPatterns ?? []).not.toContain('kp_center_band')
+    applyPveResult(game, win, context)
+    applyPveResult(game, win, context)
+    expect(game.cosmetics?.unlockedKitPatterns.filter(id => id === 'kp_center_band')).toEqual(['kp_center_band'])
+    expect(game.cosmetics?.unlockedTitles).toEqual([])
+    const oldSave: GameState = { ...game, cosmetics: undefined }
+    ensurePve(oldSave)
+    expect(oldSave.cosmetics?.unlockedKitPatterns).toContain('kp_center_band')
   })
 
   it('旧档只保留最高稀有度，并合并同一技能的书槽键', () => {

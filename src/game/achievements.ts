@@ -1,7 +1,9 @@
-import { unlockClubTitle, unlockKitPattern, type KitPatternId } from './club-cosmetics.ts'
+import { unlockClubTitle, unlockKitDecal, unlockKitPattern, type KitDecalId, type KitPatternId } from './club-cosmetics.ts'
 import { caOf } from './ca.ts'
 import { achievementCeilingBonus, syncCupCeilingSessions } from './cup-rewards.ts'
 import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims, MAX_ACHIEVEMENT_CEILING_BONUS } from './data/achievement-rewards.ts'
+import { KIT_ACHIEVEMENTS } from './data/kit-achievements.ts'
+import { ACHIEVEMENT_KIT_REWARDS } from './data/kit-rewards.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, isHighLegendTier } from './data/legend-teams.ts'
 import { economyOf, FACILITIES, facilityLevel, MAX_FANS } from './economy.ts'
 import { addLegendBook, hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
@@ -72,6 +74,7 @@ export type AchievementReward = {
   youthRefreshTickets?: number
   clubTitle?: string
   kitPattern?: KitPatternId
+  kitDecal?: KitDecalId
 }
 
 export function hasAchievementReward(reward: AchievementReward): boolean {
@@ -84,6 +87,7 @@ export function hasAchievementReward(reward: AchievementReward): boolean {
     || (reward.youthRefreshTickets ?? 0) > 0
     || !!reward.clubTitle
     || !!reward.kitPattern
+    || !!reward.kitDecal
 }
 
 export type AchievementContext = {
@@ -551,7 +555,7 @@ export function buildAchievementContext(game: GameState): AchievementContext {
   }
 }
 
-export const ACHIEVEMENTS: readonly AchievementDef[] = [
+const BASE_ACHIEVEMENTS: readonly AchievementDef[] = [
   /* ===================== 常规成就（28 项） ===================== */
 
   // 1.0 特别福利成就
@@ -1372,6 +1376,12 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
   },
 ]
 
+export const ACHIEVEMENTS: readonly AchievementDef[] = [...BASE_ACHIEVEMENTS, ...KIT_ACHIEVEMENTS].map(def => {
+  const kit = ACHIEVEMENT_KIT_REWARDS.get(def.id)
+  if (!kit || hasAchievementReward(def.reward)) return def
+  return { ...def, reward: kit.kind === 'pattern' ? { kitPattern: kit.id } : { kitDecal: kit.id } }
+})
+
 // Claims recorded before the reward refactor did not store the amount paid.
 const LEGACY_ACHIEVEMENT_SHOP_POINTS: Readonly<Record<string, number>> = {
   peak_clear_5: 30,
@@ -1451,6 +1461,7 @@ export type AchievementSummary = {
   pendingSkillBooks: number
   pendingClubTitles: number
   pendingKitPatterns: number
+  pendingKitDecals: number
   earnedShopPoints: number
   maxShopPoints: number
   earnedCeilingBonus: number
@@ -1470,6 +1481,7 @@ type GrantedAchievementRewards = {
   duplicateSkillBooks: LegendBook[]
   clubTitles: string[]
   kitPatterns: KitPatternId[]
+  kitDecals: KitDecalId[]
 }
 
 export type AchievementClaimResult =
@@ -1704,6 +1716,11 @@ export function ensureAchievements(game: GameState, now = Date.now()): { changed
     changed = true
   }
   if (syncUnlockedAchievements(game, now)) changed = true
+  for (const id of Object.keys(state.claimed)) {
+    const reward = ACHIEVEMENT_BY_ID.get(id)?.reward
+    if (reward?.kitPattern && unlockKitPattern(game, reward.kitPattern)) changed = true
+    if (reward?.kitDecal && unlockKitDecal(game, reward.kitDecal)) changed = true
+  }
   return { changed, backfilledMoney }
 }
 
@@ -1761,6 +1778,7 @@ export function achievementSummary(game: GameState): AchievementSummary {
   let pendingSkillBooks = 0
   let pendingClubTitles = 0
   let pendingKitPatterns = 0
+  let pendingKitDecals = 0
   let earnedShopPoints = 0
   let earnedCeilingBonus = 0
   for (const item of items) {
@@ -1786,6 +1804,7 @@ export function achievementSummary(game: GameState): AchievementSummary {
       if (item.reward.skillBook) pendingSkillBooks++
       if (item.reward.clubTitle) pendingClubTitles++
       if (item.reward.kitPattern) pendingKitPatterns++
+      if (item.reward.kitDecal) pendingKitDecals++
     }
   }
   return {
@@ -1798,7 +1817,7 @@ export function achievementSummary(game: GameState): AchievementSummary {
     claimable,
     pendingMoney,
     pendingShopPoints,
-    pendingCeilingBonus, pendingFans, pendingEliteGuidanceTickets, pendingRefreshTickets, pendingSkillBooks, pendingClubTitles, pendingKitPatterns,
+    pendingCeilingBonus, pendingFans, pendingEliteGuidanceTickets, pendingRefreshTickets, pendingSkillBooks, pendingClubTitles, pendingKitPatterns, pendingKitDecals,
     earnedShopPoints,
     maxShopPoints: MAX_ACHIEVEMENT_SHOP_POINTS,
     earnedCeilingBonus,
@@ -1846,6 +1865,7 @@ function grantAchievementInventory(owner: GameState | AIClubState, reward: Achie
     duplicateSkillBooks: duplicateBook ? [duplicateBook] : [],
     clubTitles: reward.clubTitle && unlockClubTitle(owner, reward.clubTitle) ? [reward.clubTitle] : [],
     kitPatterns: reward.kitPattern && unlockKitPattern(owner, reward.kitPattern) ? [reward.kitPattern] : [],
+    kitDecals: reward.kitDecal && unlockKitDecal(owner, reward.kitDecal) ? [reward.kitDecal] : [],
   }
 }
 
@@ -1873,7 +1893,7 @@ function claimAchievements(game: GameState, defs: readonly AchievementDef[], now
   const claimedIds: string[] = []
   const rewards: GrantedAchievementRewards = {
     money: 0, shopPoints: 0, fans: 0, ceilingBonus: 0, youthEliteGuidanceTickets: 0, youthRefreshTickets: 0,
-    skillBooks: [], duplicateSkillBooks: [], clubTitles: [], kitPatterns: [],
+    skillBooks: [], duplicateSkillBooks: [], clubTitles: [], kitPatterns: [], kitDecals: [],
   }
   for (const def of defs) {
     const got = grantAchievement(game, def, now)
@@ -1888,6 +1908,7 @@ function claimAchievements(game: GameState, defs: readonly AchievementDef[], now
     rewards.duplicateSkillBooks.push(...got.duplicateSkillBooks)
     rewards.clubTitles.push(...got.clubTitles)
     rewards.kitPatterns.push(...got.kitPatterns)
+    rewards.kitDecals.push(...got.kitDecals)
   }
   if (!claimedIds.length) return { ok: false, error: '目前没有可领取的成就奖励' }
   if (rewards.ceilingBonus) syncCupCeilingSessions(game)

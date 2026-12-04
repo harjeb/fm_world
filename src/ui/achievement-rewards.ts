@@ -1,5 +1,5 @@
 import type { AchievementClaimResult, AchievementSummary } from '../game/achievements.ts'
-import { clubTitle, kitPattern } from '../game/club-cosmetics.ts'
+import { clubTitle, kitDecal, kitPattern } from '../game/club-cosmetics.ts'
 
 export function achievementClaimNotice(result: Extract<AchievementClaimResult, { ok: true }>): string[] {
   const parts: string[] = []
@@ -12,7 +12,11 @@ export function achievementClaimNotice(result: Extract<AchievementClaimResult, {
   if (result.skillBooks.length) parts.push(`彩虹技能书 ×${result.skillBooks.length}`)
   if (result.duplicateSkillBooks.length) parts.push(`已拥有的 ${result.duplicateSkillBooks.length} 本彩书已折为刷新券`)
   parts.push(...result.clubTitles.map(id => `头衔「${clubTitle(id)?.name ?? id}」`))
-  parts.push(...result.kitPatterns.map(id => `球衣花纹「${kitPattern(id)?.name ?? id}」`))
+  const decals = result.kitDecals ?? []
+  if (result.kitPatterns.length > 3) parts.push(`球衣花纹 ×${result.kitPatterns.length}`)
+  else parts.push(...result.kitPatterns.map(id => `球衣花纹「${kitPattern(id)?.name ?? id}」`))
+  if (decals.length > 3) parts.push(`球衣贴花 ×${decals.length}`)
+  else parts.push(...decals.map(id => `球衣贴花「${kitDecal(id)?.name ?? id}」`))
   return parts
 }
 
@@ -27,5 +31,6 @@ export function pendingAchievementRewards(summary: AchievementSummary): string[]
   if (summary.pendingSkillBooks) parts.push(`彩虹技能书 ×${summary.pendingSkillBooks}`)
   if (summary.pendingClubTitles) parts.push(`俱乐部头衔 ×${summary.pendingClubTitles}`)
   if (summary.pendingKitPatterns) parts.push(`球衣花纹 ×${summary.pendingKitPatterns}`)
+  if (summary.pendingKitDecals) parts.push(`球衣贴花 ×${summary.pendingKitDecals}`)
   return parts
 }

@@ -64,6 +64,33 @@ it('在营与临时征召可改名，正式提拔时最后一次改名，提拔�
   expect(save.roster.at(-1)?.name).toBe('林晓风')
 })
 
+it('青训改名与提拔改名均拒绝已有球员姓名，但允许保留自己的名字', () => {
+  const game = fixture()
+  const youth = game.youth!
+  const member = youth.members[0]
+  const playerId = member.player.id
+  const original = member.player.name
+  game.roster[0].name = '一队旧名'
+  youth.members[1].player.name = '在营旧名'
+  youth.intake.candidates.push({ ...member, player: { ...member.player, id: 'name-test-candidate', name: '候选旧名' } })
+  game.freeStars.push({ ...member.player, id: 'name-test-market', name: '市场旧名' })
+  ;(game.reserveStars ??= []).push({ ...member.player, id: 'name-test-reserve', name: '后备旧名' })
+  game.aiTeams.find(team => !team.isPlayer && team.players.length)!.players[0].name = '电脑旧名'
+  const apply = (action: string, name?: string) => applyYouthAction(game, { action, playerId, name }, NOW)
+
+  for (const name of ['一队旧名', '在营旧名', '候选旧名', '市场旧名', '后备旧名', '电脑旧名', '梅·西', 'ＰｅＬｅ', '大空翼']) {
+    expect(apply('rename', name), name).toMatchObject({ ok: false, error: expect.stringContaining('已存在') })
+  }
+  expect(apply('promote', '在营旧名')).toMatchObject({ ok: false, error: expect.stringContaining('已存在') })
+  expect(member.player.name).toBe(original)
+  expect(game.roster.some(player => player.id === playerId)).toBe(false)
+  expect(apply('rename', '陆家小乔')).toEqual({ ok: true })
+  expect(apply('call_up')).toEqual({ ok: true })
+  expect(apply('rename', '陆家小乔')).toEqual({ ok: true })
+  expect(apply('promote')).toEqual({ ok: true })
+  expect(game.roster.find(player => player.id === playerId)?.name).toBe('陆家小乔')
+})
+
 describe('青训生成与招募', () => {
   it('旧档初始化一次，免费六人、位置覆盖、年龄与真实 CA 范围正确', () => {
     const game = fixture()
