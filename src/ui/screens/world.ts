@@ -1,5 +1,5 @@
 import { division2ZoneCount, divisionHonorFor, divisionLeaders, hasDualD1, promotionSpotCount, worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
-import { promotionCupRuleDescription } from '../league-zones.ts'
+import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupRuleDescription } from '../league-zones.ts'
 import { latestPlayedRound } from '../../game/standings-history.ts'
 import { leaderPanels } from '../leaderboard.ts'
 import { dailyBestXIPanel } from '../daily-best-xi.ts'
@@ -275,14 +275,23 @@ export function renderWorld(): string {
       <div class="dash-col">
         ${divisionMatchHistoryPanel(activeDivLabel, visibleTable, visibleFixtures, clubLabels, normalizedSelectedId)}
         ${leaderPanels(division, { limit: 5 })}
-        ${panel('升降级', `
+        ${(() => {
+          const d2Count = d2Tiers.length || division2ZoneCount(world)
+          const promoSchedule = postseasonScheduleInfo(world, 'promotion').text
+          const d1Schedule = dualD1 ? postseasonScheduleInfo(world, 'd1-promotion').text : ''
+          const postseasonNote = dualD1 && d1Schedule && promoSchedule
+            ? `第 38 轮开球后第 8 小时起进入赛后 16 小时休整期：升级杯（${promoSchedule}）与精英升级附加赛（${d1Schedule}）同期开赛（每场赛前 30 分钟锁阵，换季前 4 小时收官），期间可以安排友谊赛。`
+            : promoSchedule
+              ? `第 38 轮开球后第 8 小时起进入赛后 16 小时休整期：升级杯（${promoSchedule}）在休整期内开赛（每场赛前 30 分钟锁阵，换季前 4 小时收官），期间可以安排友谊赛。`
+              : `常规赛第 38 轮开球后第 8 小时起在赛后 16 小时休整期内踢${dualD1 ? '升级杯与精英升级附加赛' : '升级杯'}（赛前 30 分钟锁阵，换季前 4 小时收官），期间可以安排友谊赛。`
+          return panel('升降级', `
           <ul class="rule-list">
             ${dualD1
-              ? `<li>${icon('flag', 13)}精英联赛群英区、豪强区各自第 1 名直升冠军联赛；两区第 2 名进行主客场两回合附加赛（常规赛成绩较优者次回合主场），总比分胜者升入冠军联赛。冠军联赛后 3 名降入精英联赛。</li>
+              ? `<li>${icon('flag', 13)}${esc(d1PromotionRuleDescription(world, 'short'))}冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛双区各自后三名（共 6 队）降入先锋联赛。</li>`
               : `<li>${icon('flag', 13)}精英联赛为单区时，前 3 名直升冠军联赛；冠军联赛后 3 名降入精英联赛。</li>
                  <li>${icon('flag', 13)}精英联赛后三降入先锋联赛。${promoSpots === 6 ? '（下赛季起精英联赛扩编为群英 / 豪强双区，本季先锋升 6 队）' : ''}</li>`}
-            <li>${icon('flag', 13)}${esc(promotionCupRuleDescription(d2Tiers.length || division2ZoneCount(world), promoSpots, 'short'))}</li>
+            <li>${icon('flag', 13)}${esc(promotionCupRuleDescription(d2Count, promoSpots, 'short', promoSchedule))}</li>
           </ul>
           ${playoff?.d1Playoff
             ? (() => {
@@ -296,9 +305,10 @@ export function renderWorld(): string {
             : ''}
           ${playoff
             ? `<p class="small">升级杯${playoff.finished ? '已完赛，升级球队' : '进行中，已锁定升级'}：${playoff.promoted.map((id) => styledClubName(id === ownId || id === playerClub?.squadKey ? PLAYER_TEAM_ID : id, clubLabel(id), clubLabel(id) === game.clubName)).join('、') || '待决出'}</p>`
-            : `<p class="hint">常规赛结束后留 16 小时休整踢${dualD1 ? '升级杯与精英升级附加赛' : '升级杯'}，期间可以安排友谊赛。</p>`}
+            : `<p class="hint">${esc(postseasonNote)}</p>`}
           ${world.seasonCupMode === 1 ? `<div class="btn-row" style="margin-top:8px">${dualD1 ? `<button class="btn small" data-action="go-cup" data-cup="d1-promotion">${icon('flag', 13)} 查看精英升级附加赛</button>` : ''}<button class="btn small" data-action="go-cup" data-cup="promotion">${icon('flag', 13)} 查看升级杯赛程与分组</button></div>` : ''}
-        `)}
+        `)
+        })()}
         ${(() => {
           if (!world.history.length) return ''
           const divHonors = world.history

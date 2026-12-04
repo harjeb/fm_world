@@ -632,6 +632,28 @@ export function collectPromotionCupSlots(world: WorldState, now: number, totalRo
   return slots
 }
 
+function promotionCupRoundCount(championCount: number, qualifierCount: number): number {
+  const qualifiedCount = championCount + qualifierCount
+  const groupSize = qualifiedCount === 12 ? 4 : Math.ceil(qualifiedCount / 2)
+  const groupRounds = groupSize <= 2 ? 1 : 3
+  return (qualifierCount > 0 ? 1 : 0) + groupRounds + 1
+}
+
+/** 预览或读取升级杯 / 精英升级附加赛在赛后 16 小时休整期内的计划开球时间戳（未排期前按标准档期推算）。 */
+export function scheduledPostseasonCupDates(world: WorldState, cupId: 'promotion' | 'd1-promotion'): number[] {
+  const existing = world.seasonCups?.seasonIndex === world.seasonIndex
+    ? world.seasonCups.cups.find(cup => cup.id === cupId)
+    : undefined
+  if (existing?.dates.length) return existing.dates
+  if (!Number.isFinite(world.seasonStartedAt)) return []
+  if (cupId === 'd1-promotion') {
+    return hasDualD1(world) ? collectPromotionCupSlots(world, world.seasonStartedAt, 2) : []
+  }
+  const { champions, qualifierPairs, entrants } = promotionCupQualifiers(world)
+  if (entrants.length < 4) return []
+  return collectPromotionCupSlots(world, world.seasonStartedAt, promotionCupRoundCount(champions.length, qualifierPairs.length))
+}
+
 /**
  * 根据二级各赛区最终积分榜提取升级杯参赛队伍：
  * - 3 席模式（≤3 个二级区且一级单区）：每区第 1 轮空，第 2/3 名踢资格赛 → 2 组循环 + 亚军附加赛决出 3 席；
@@ -862,11 +884,8 @@ export function planPromotionCup(world: WorldState, _seed: number, now: number):
   }
   const { champions, qualifierPairs, entrants, spots } = promotionCupQualifiers(world)
   if (entrants.length < 4) return undefined
-  const qualifiedCount = champions.length + qualifierPairs.length
-  const groupSize = qualifiedCount === 12 ? 4 : Math.ceil(qualifiedCount / 2)
-  const groupRounds = groupSize <= 2 ? 1 : 3
   const hasQualifierRound = qualifierPairs.length > 0
-  const totalRounds = (hasQualifierRound ? 1 : 0) + groupRounds + 1
+  const totalRounds = promotionCupRoundCount(champions.length, qualifierPairs.length)
   const dates = collectPromotionCupSlots(world, now, totalRounds)
   if (dates.length < totalRounds) return undefined
   const kickoffAt = dates[0]
