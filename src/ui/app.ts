@@ -158,7 +158,7 @@ import {
   type SeasonEventMode,
 } from '../game/events/season-events.ts'
 import type { CupId } from '../game/data/cup-config.ts'
-import { loadPveContent } from '../game/pve-content.ts'
+import { loadPveContent, pveContentReady } from '../game/pve-content.ts'
 import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { renderClub } from './screens/club.ts'
 import { renderAchievements } from './screens/achievements.ts'
@@ -340,7 +340,7 @@ function go(screen: Screen): void {
   if (screen === 'world' || screen === 'cups') void refreshPublicWorld()
   if (screen === 'cups') ensureSpectateList(true)
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
-  if (screen === 'challenge') void loadChallengeOpponents()
+  if (screen === 'challenge') void loadChallengeOpponents(true)
   if (screen === 'transfer' && ui.transferTab === 'ai' && isOnlineMode()) void refreshAITransferMarket()
   if (screen === 'lineup') {
     ui.lineupDraft = structuredClone(game.lineup)
@@ -494,6 +494,7 @@ function render(): void {
   } else {
     stopTimer()
   }
+  if (ui.screen === 'challenge') void loadChallengeOpponents()
   if (ui.screen === 'review') {
     scheduleReplay()
     // 联机联赛和赛季杯赛的战报可以 2D 重看，复盘明细按需拉取。
@@ -702,7 +703,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   }
   if (firstLoad) window.setTimeout(() => resumeSpectate(), 0)
   if (clubChanged && isOnlineMode()) void recoverStoredBatchSettlement()
-  if (ui.screen === 'challenge' && ui.challengeMode === 'cup' && clubChanged) void loadChallengeOpponents()
+  if (ui.screen === 'challenge' && clubChanged) void loadChallengeOpponents(true)
   if (clubChanged) {
     const viewed = ui.clubViewId ?? (ui.screen === 'world' ? ui.worldClubId : null)
     if (viewed) loadClubRoster(viewed)
@@ -2059,19 +2060,36 @@ function loadClubRoster(id: string, focusPlayerId?: string): void {
   })
 }
 
-async function loadChallengeOpponents(): Promise<void> {
-  const mode = ui.challengeMode
+let challengeLoadingKey = ''
+let challengeLoadFailedKey = ''
+
+async function loadChallengeOpponents(force = false): Promise<void> {
+  const seasonCupsEnabled = game.world?.seasonCupMode === 1
+  const mode = seasonCupsEnabled && ui.challengeMode === 'cup' ? 'friendly' : ui.challengeMode
   const season = game.season.index
+  if (mode === 'friendly') return
+  if (mode === 'cup') {
+    if (!game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === season) return
+  } else if (mode === 'legend' || mode === 'peak') {
+    if (pveContentReady()) return
+  } else return
+  const key = `${mode}|${season}`
+  if (!force && (challengeLoadingKey === key || challengeLoadFailedKey === key)) return
+  challengeLoadingKey = key
+  challengeLoadFailedKey = ''
   try {
     if (mode === 'cup') {
-      if (game.world?.seasonCupMode === 1 || !game.pve?.cupSeasonDeferred || game.pve.cupSeason) return
       await loadCupSeasonOnline(season)
       if (game.season.index === season) applyLoadedCupSeason(game)
-    } else if (mode === 'legend' || mode === 'peak') await loadPveContent()
-    else return
-    if (ui.screen === 'challenge' && ui.challengeMode === mode) render()
+    } else {
+      await loadPveContent()
+    }
+    if (ui.screen === 'challenge') render()
   } catch (error) {
-    if (ui.screen === 'challenge' && ui.challengeMode === mode) showNotice(`对手加载失败，请重新点击挑战模式重试：${error instanceof Error ? error.message : String(error)}`)
+    challengeLoadFailedKey = key
+    if (ui.screen === 'challenge') showNotice(`对手加载失败，请重新点击挑战模式重试：${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    if (challengeLoadingKey === key) challengeLoadingKey = ''
   }
 }
 
@@ -2122,7 +2140,7 @@ document.addEventListener('click', async (event) => {
     ui.pveTeamId = null
     ui.peakPreviewStage = null
     render()
-    void loadChallengeOpponents()
+    void loadChallengeOpponents(true)
     return
   }
   const pveTeam = target.closest<HTMLElement>('[data-pve-team]')
