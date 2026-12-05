@@ -1658,7 +1658,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
       advanceAIClub(state, club, team, rounds, splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed)
-      syncAIClubDevelopmentAchievements(state, team, now())
+      syncAIClubDevelopmentAchievements(state, team, now(), sharedWorld.world.seasonIndex)
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
       if (`${state.economy.balance}|${state.trained}|${state.upgrades}` !== before) changed = true

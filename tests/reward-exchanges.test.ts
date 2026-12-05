@@ -5,7 +5,7 @@ import {
   CLUB_TITLES, KIT_PATTERNS, KIT_TEMPLATES, equipClubCosmetics, publicClubCosmetics,
   unlockClubTitle, unlockKitPattern, unlockNameStyle,
 } from '../src/game/club-cosmetics.ts'
-import { MAX_FANS, economyOf } from '../src/game/economy.ts'
+import { economyOf } from '../src/game/economy.ts'
 import { healMinorInjury, personKey } from '../src/game/injury.ts'
 import { buildChatSharedHonors } from '../src/game/chat.ts'
 import { chatState, onlineState } from '../src/online.ts'
@@ -127,13 +127,17 @@ describe('成就兑换配置', () => {
     expect(game.youthEliteGuidanceTickets).toBe(1)
   })
 
-  it('keeps legacy claims, grants unclaimed rewards, upgrades gold books and substitutes only duplicate rainbow books', () => {
+  it.each([
+    { seasonIndex: 4, cap: 150_000 },
+    { seasonIndex: 5, cap: 500_000 },
+  ])('S$seasonIndex preserves legacy claims and caps fan rewards while granting other unclaimed rewards', ({ seasonIndex, cap }) => {
     const game = fixture()
+    game.season.index = seasonIndex
     game.shop!.points = 700
     unlockAchievements(game, ['feat_tackle_8', 'feat_intercept_8', 'cards_30', 'peak_clear_5', 'feat_hat_trick'])
     const legacy = { claimedAt: now - 2000 }
     game.achievements!.claimed = { cards_30: legacy, peak_clear_5: legacy }
-    economyOf(game).fans = MAX_FANS - 100
+    economyOf(game).fans = cap - 100
     expect(addLegendBook(game, 'sh_mid_destroyer', 'rainbow')).toBe(true)
     expect(addLegendBook(game, 'sh_lane_cut', 'gold')).toBe(true)
     const result = claimAllAchievements(game, now)
@@ -142,7 +146,7 @@ describe('成就兑换配置', () => {
       skillBooks: [{ id: 'sh_lane_cut', tier: 'rainbow' }], duplicateSkillBooks: [{ id: 'sh_mid_destroyer', tier: 'rainbow' }],
     })
     if (result.ok) expect(achievementClaimNotice(result).join(' ')).toContain('已折为刷新券')
-    expect(economyOf(game).fans).toBe(MAX_FANS)
+    expect(economyOf(game).fans).toBe(cap)
     expect(game.shop!.points).toBe(740)
     expect(game.achievements!.claimed.cards_30).toEqual(legacy)
     expect(game.achievements!.claimed.peak_clear_5).toEqual(legacy)

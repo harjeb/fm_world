@@ -1,7 +1,7 @@
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { caOf } from './ca.ts'
-import { MAX_FANS, STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, projectedRoundIncome } from './economy.ts'
+import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, projectedRoundIncome } from './economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS } from './calendar.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
@@ -622,7 +622,7 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
   const profile = TIER_PROFILE[club.tier] ?? TIER_PROFILE.division2
   // 收入：和玩家同一套公式（基本收入 + 球迷 + 设施 + 级别转播分成），按轮结算。
   state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + projectedRoundIncome(state.economy, club.tier) * rounds)
-  state.economy.fans = Math.min(MAX_FANS, Math.round(state.economy.fans * (1 + 0.006 * rounds)))
+  state.economy.fans = Math.min(fanCapForSeason(seasonIndex), Math.round(state.economy.fans * (1 + 0.006 * rounds)))
   const players = team?.players
   // 练出来的卡装到球员身上后，首发要跟着重排：评分更高的人才会把原来的主力换下来。
   let equipped = !!players?.length && applyToTeam && equipAICards(state, players, club.id)

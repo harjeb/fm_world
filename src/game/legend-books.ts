@@ -4,7 +4,7 @@ import { SKILLS } from './data/skills.ts'
 import { isUnreleasedShopDebuff } from './data/shop-debuff-skills.ts'
 import { isExclusiveSkill } from './data/tsubasa-specials.ts'
 import { isHighLegendTier, legendTierOf } from './data/legend-teams.ts'
-import { economyOf, MAX_FANS } from './economy.ts'
+import { awardFans, economyOf } from './economy.ts'
 
 const TIER_REWARD: Record<string, { fans: number; money: number }> = {
   'S+': { fans: 2000, money: 2_200_000 },
@@ -143,10 +143,7 @@ export function awardLegendReward(game: GameState, legendId: string, result: 'wi
     if (hasLegendBook(game, skillId, 'rainbow')) {
       // 彩书后的球迷补偿每个传奇队只发一次，避免反复刷同一队。
       if (!game.legendRepeatFans?.[legendId]) {
-        const economy = economyOf(game)
-        const before = economy.fans
-        economy.fans = Math.min(MAX_FANS, before + 800)
-        reward.duplicateFans = economy.fans - before
+        reward.duplicateFans = awardFans(economyOf(game), 800, game.season.index)
         game.legendRepeatFans ??= {}
         game.legendRepeatFans[legendId] = true
       }
@@ -159,10 +156,9 @@ export function awardLegendReward(game: GameState, legendId: string, result: 'wi
   if (firstWin && result === 'win') {
     const rewardDef = TIER_REWARD[tier ?? 'B']
     const economy = economyOf(game)
-    const beforeFans = economy.fans
-    economy.fans = Math.min(MAX_FANS, beforeFans + rewardDef.fans)
+    const fans = awardFans(economy, rewardDef.fans, game.season.index)
     economy.balance += rewardDef.money
-    reward.firstWin = { fans: economy.fans - beforeFans, money: rewardDef.money }
+    reward.firstWin = { fans, money: rewardDef.money }
   }
   return reward
 }

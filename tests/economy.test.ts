@@ -140,6 +140,26 @@ describe('economy', () => {
     expect(economyOf(game).balance).toBe(500_000 + expected)
   })
 
+  it.each([
+    { seasonIndex: 4, cap: 150_000, fansAfterWin: 150_000 },
+    { seasonIndex: 5, cap: 500_000, fansAfterWin: 154_517 },
+    { seasonIndex: 6, cap: 500_000, fansAfterWin: 154_517 },
+  ])('S$seasonIndex applies its fan cap in league settlement and facility upgrades', ({ seasonIndex, cap, fansAfterWin }) => {
+    const game = oldSave()
+    game.season.index = seasonIndex
+    const economy = economyOf(game)
+    game.season.fixtures = [1, 2].map(round => ({ round, homeId: 'player', awayId: 'ai',
+      isPlayer: true, played: true, score: { home: 1, away: 0 } }))
+    economy.fans = 149_900
+    expect(awardRoundIncome(game, 1)).toBeGreaterThan(0)
+    expect(economy.fans).toBe(fansAfterWin)
+
+    economy.fans = cap - 10
+    expect(awardRoundIncome(game, 2)).toBeGreaterThan(0)
+    expect(economy.fans).toBe(cap)
+    expect(upgradeFacility(game, 'stadium').ok).toBe(true)
+  })
+
   it('does not pay skipped wins retroactively and rejects overflow atomically', () => {
     const game = oldSave()
     const e = economyOf(game)

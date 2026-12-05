@@ -1,5 +1,5 @@
 import type { GameState } from './types.ts'
-import { economyOf, MAX_FANS } from './economy.ts'
+import { awardFans, economyOf } from './economy.ts'
 import { PEAK_MILESTONE_BY_STAGE, PEAK_MILESTONES, peakStageReward } from './data/peak-rewards.ts'
 import { PEAK_KIT_REWARDS } from './data/kit-rewards.ts'
 import { unlockKitReward } from './club-cosmetics.ts'
@@ -22,7 +22,7 @@ function ensurePeakRewardState(game: GameState): boolean {
 function applyReward(game: GameState, reward: { kind: 'money' | 'fans'; amount: number; breakthroughCards?: number }): void {
   const economy = economyOf(game)
   if (reward.kind === 'money') economy.balance += reward.amount
-  else economy.fans = Math.min(MAX_FANS, economy.fans + reward.amount)
+  else awardFans(economy, reward.amount, game.season.index)
   if (reward.breakthroughCards) game.pve!.peak.breakthroughCards = (game.pve!.peak.breakthroughCards ?? 0) + reward.breakthroughCards
 }
 

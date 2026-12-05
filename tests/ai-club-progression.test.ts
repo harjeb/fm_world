@@ -19,6 +19,21 @@ import { buildOwnerlessTeams, computeWorldTable, createOwnerlessWorld, rolloverO
 const elite = { id: 'ai_01', tier: 'champions' } as const
 const legends = new Set<string>(LEGEND_SKILL_IDS)
 
+it.each([
+  { seasonIndex: 4, cap: 150_000, fansAfterRound: 150_000 },
+  { seasonIndex: 5, cap: 500_000, fansAfterRound: 150_890 },
+])('S$seasonIndex AI 经营结算使用当季球迷上限', ({ seasonIndex, cap, fansAfterRound }) => {
+  const club = { id: 'd2_20', tier: 'division2' } as const
+  const state = createAIClub(club, 16)
+  state.economy.fans = 149_990
+  advanceAIClub(state, club, undefined, 1, 16, false, seasonIndex)
+  expect(state.economy.fans).toBe(fansAfterRound)
+
+  state.economy.fans = cap - 10
+  advanceAIClub(state, club, undefined, 1, 16, false, seasonIndex)
+  expect(state.economy.fans).toBe(cap)
+})
+
 describe('AI 赛季技能书', () => {
   it('旧档补齐当季传奇书，按球队和赛季确定性发放，跳过真人和低级联赛', () => {
     const club = createAIClub(elite, 16)

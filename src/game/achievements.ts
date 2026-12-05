@@ -5,7 +5,7 @@ import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims, MAX_ACH
 import { KIT_ACHIEVEMENTS } from './data/kit-achievements.ts'
 import { ACHIEVEMENT_KIT_REWARDS } from './data/kit-rewards.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, isHighLegendTier } from './data/legend-teams.ts'
-import { economyOf, FACILITIES, facilityLevel, MAX_FANS } from './economy.ts'
+import { awardFans, economyOf, FACILITIES, facilityLevel } from './economy.ts'
 import { addLegendBook, hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { ensureShop } from './shop.ts'
 import type {
@@ -1551,6 +1551,7 @@ function updateAIAchievements(
   state: AIClubState,
   ctx: AchievementContext,
   now: number,
+  seasonIndex: number | undefined,
   defs: readonly AchievementDef[] = ACHIEVEMENTS,
   cumulative = false,
 ): boolean {
@@ -1563,7 +1564,7 @@ function updateAIAchievements(
     changed = syncAchievementProgress(ledger, def, next, now) || changed
     if (ledger.unlocked?.[def.id] === undefined || ledger.claimed[def.id] || !hasAchievementReward(def.reward)) return
     if (def.reward.money) state.economy.balance += def.reward.money
-    if (def.reward.fans) state.economy.fans = Math.min(MAX_FANS, state.economy.fans + def.reward.fans)
+    if (def.reward.fans) awardFans(state.economy, def.reward.fans, seasonIndex)
     if (def.reward.shopPoints) state.achievementShopPoints = (state.achievementShopPoints ?? 0) + def.reward.shopPoints
     const book = def.reward.skillBook
     const duplicate = book?.tier === 'rainbow' && hasInventoryBookAtOrAbove(state.books, book)
@@ -1600,8 +1601,8 @@ export function unlockedAIAchievementTitles(state: AIClubState | undefined): str
   return state?.achievements ? ACHIEVEMENTS.filter((def) => unlocked?.[def.id] !== undefined).map((def) => def.title) : undefined
 }
 
-export function syncAIClubDevelopmentAchievements(state: AIClubState, team: AITeam | undefined, now: number): boolean {
-  return updateAIAchievements(state, defaultAIContext(state, team), now, AI_DEVELOPMENT_DEFS)
+export function syncAIClubDevelopmentAchievements(state: AIClubState, team: AITeam | undefined, now: number, seasonIndex?: number): boolean {
+  return updateAIAchievements(state, defaultAIContext(state, team), now, seasonIndex, AI_DEVELOPMENT_DEFS)
 }
 
 /** 只在正式比赛首次结算时调用；双方分别按自身视角判定胜负。 */
@@ -1609,7 +1610,7 @@ export function recordAIMatchAchievements(state: AIClubState, clubId: string, re
   if (record.homeId !== clubId && record.awayId !== clubId) return false
   const ctx = defaultAIContext(state)
   ctx.match = computeMatchMetrics([record], new Set([clubId]), true)
-  return updateAIAchievements(state, ctx, now, AI_MATCH_DEFS, true)
+  return updateAIAchievements(state, ctx, now, record.seasonIndex, AI_MATCH_DEFS, true)
 }
 
 /** 只从已公布比分、真实经营与奖杯账本恢复成就，不替 AI 补做玩家专属玩法。 */
@@ -1669,7 +1670,7 @@ export function syncWorldAIAchievements(
         ctx.season.leagueTitles++
       }
     }
-    changed = updateAIAchievements(state, ctx, now) || changed
+    changed = updateAIAchievements(state, ctx, now, world.seasonIndex) || changed
   }
   return changed
 }
@@ -1873,8 +1874,7 @@ function grantAchievement(game: GameState, def: AchievementDef, now: number): Gr
   const { money = 0, shopPoints = 0, fans = 0, ceilingBonus = 0, skillBook } = def.reward
   const eco = economyOf(game)
   eco.balance += money
-  const awardedFans = Math.min(fans, Math.max(0, MAX_FANS - eco.fans))
-  eco.fans += awardedFans
+  const awardedFans = awardFans(eco, fans, game.season.index)
   if (shopPoints) {
     ensureShop(game)
     game.shop!.points += shopPoints
