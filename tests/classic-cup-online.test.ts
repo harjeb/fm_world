@@ -58,11 +58,17 @@ it('联机活动走独立报名和锁阵队列，赛后只写参赛者战报，�
     await event(bob, { action: 'enroll', templateId: 'bra' })
     const before = await event(alice)
     expect(before.registered).toBe(2)
+    expect(before).toMatchObject({ canEnroll: true, canEdit: true })
+    expect(before.opponent).toBeUndefined()
     expect(before.own!.team.players.every(p => p.condition === 100 && p.id !== 'tampered')).toBe(true)
     expect(before.own!.entry).not.toHaveProperty('coachId')
     const main = await load(alice)
     expect(main.roster.every(p => !p.id.startsWith('nc5'))).toBe(true)
-    clock = eventAt - CLASSIC_CUP_LOCK_MS
+    clock = schedule.enrollmentCloses
+    expect(eventAt - CLASSIC_CUP_LOCK_MS).toBe(clock)
+    const draw = await event(alice)
+    expect(draw).toMatchObject({ canEnroll: false, canEdit: false })
+    expect(draw.opponent).toBeDefined()
     const wrong = await request(alice, '/api/season-events/classic', { action: 'lineup', lineup: before.own!.team.lineup, expected: before.own!.entry.lineage })
     expect(wrong.status).toBe(400)
     for (let i = 0; i < 22; i++) await app.runMatchQueue()

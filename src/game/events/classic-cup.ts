@@ -59,16 +59,16 @@ export type ClassicCupAction =
 
 const HALF_HOUR = HOUR_MS / 2
 const floorSlot = (time: number): number => Math.floor((time - HALF_HOUR) / HOUR_MS) * HOUR_MS + HALF_HOUR
-const ceilSlot = (time: number): number => Math.ceil((time - HALF_HOUR) / HOUR_MS) * HOUR_MS + HALF_HOUR
 
-/** 京时自然日半点档。报名完整保留 48h；晚间开季时把第 2 轮移至第 4 日中午。 */
+/** Beijing calendar slots. Enrollment closes and lineups lock together before round one. */
 export function classicCupSchedule(start: number, seasonEnd: number, shift = 0): { enrollmentCloses: number; kickoffs: number[] } {
   const startDay = beijingDayIndex(start + shift) * DAY_MS - BEIJING_OFFSET_MS
   const at = (day: number, hour: number) => startDay + (day - 1) * DAY_MS + hour * HOUR_MS + HALF_HOUR
-  const close = start + 2 * DAY_MS
-  const first = Math.max(at(3, 12), ceilSlot(close + shift + CLASSIC_CUP_LOCK_MS))
-  const second = Math.max(at(3, 20), first + 2 * HOUR_MS) > at(3, 23) ? at(4, 12) : Math.max(at(3, 20), first + 2 * HOUR_MS)
-  return { enrollmentCloses: close, kickoffs: [first, second, at(4, 20), at(5, 20), at(6, 20), at(7, 12), Math.min(at(7, 18), floorSlot(seasonEnd + shift - 4 * HOUR_MS))].map(t => t - shift) }
+  const first = at(3, 12)
+  return {
+    enrollmentCloses: first - CLASSIC_CUP_LOCK_MS - shift,
+    kickoffs: [first, at(3, 20), at(4, 20), at(5, 20), at(6, 20), at(7, 12), Math.min(at(7, 18), floorSlot(seasonEnd + shift - 4 * HOUR_MS))].map(t => t - shift),
+  }
 }
 
 export function createClassicCup(season: Pick<SeasonState, 'index' | 'startedAt' | 'clockShift'>, seed: number): ClassicCup {

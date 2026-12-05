@@ -43,15 +43,34 @@ describe('02 经典国家队杯', () => {
     expect(Math.max(...avgs) - Math.min(...avgs)).toBeLessThan(20)
   })
 
-  it.each([2, 6, 10, 14, 18, 22])('开季=%i 点仍保留 48 小时报名，正赛全为半点且决赛留足缓冲', hour => {
+  it.each([2, 6, 10, 14, 18, 22])('开季=%i 点时仍在第 3 天 12:00 截止报名、公布对阵并锁阵', hour => {
     const startedAt = Date.UTC(2026, 10, 1, hour - 8)
     const cup = createClassicCup({ index: 5, startedAt }, 2002)
-    expect(cup.enrollmentCloses - startedAt).toBe(48 * HOUR_MS)
+    expect(cup.enrollmentCloses).toBe(Date.UTC(2026, 10, 3, 4))
     expect(cup.kickoffs).toHaveLength(7)
-    expect(cup.kickoffs[0] - CLASSIC_CUP_LOCK_MS).toBeGreaterThanOrEqual(cup.enrollmentCloses)
+    expect(cup.kickoffs.slice(0, 2)).toEqual([Date.UTC(2026, 10, 3, 4, 30), Date.UTC(2026, 10, 3, 12, 30)])
+    expect(cup.kickoffs[0] - CLASSIC_CUP_LOCK_MS).toBe(cup.enrollmentCloses)
     expect(cup.kickoffs.every((at, i, all) => new Date(at).getUTCMinutes() === 30 && (!i || at - all[i - 1] >= 2 * HOUR_MS))).toBe(true)
-    expect(cup.kickoffs.map(at => beijingDayIndex(at) - beijingDayIndex(startedAt))).toEqual([2, hour === 22 ? 3 : 2, 3, 4, 5, 6, 6])
+    expect(cup.kickoffs.map(at => beijingDayIndex(at) - beijingDayIndex(startedAt))).toEqual([2, 2, 3, 4, 5, 6, 6])
     expect(startedAt + 7 * DAY_MS - cup.kickoffs[6]).toBeGreaterThanOrEqual(4 * HOUR_MS)
+
+    const before = cup.enrollmentCloses - 1
+    expect(applyClassicCupAction(cup, 'alice', { action: 'enroll', templateId: 'bra' }, before).ok).toBe(true)
+    expect(closeClassicCupEnrollment(cup, before)).toBe(false)
+    const preview = projectClassicCup(cup, 'alice', before)
+    expect(preview).toMatchObject({ canEnroll: true, canEdit: true })
+    expect(preview.opponent).toBeUndefined()
+    expect(closeClassicCupEnrollment(cup, cup.enrollmentCloses)).toBe(true)
+    const locked = projectClassicCup(cup, 'alice', cup.enrollmentCloses)
+    expect(locked).toMatchObject({ canEnroll: false, canEdit: false })
+    expect(locked.opponent).toBeDefined()
+  })
+
+  it('单机时钟偏移不会改变赛历显示的报名截止与开球时间', () => {
+    const clockShift = 105 * 60_000
+    const cup = createClassicCup({ ...season, startedAt: start - clockShift, clockShift }, 2002)
+    expect(cup.enrollmentCloses + clockShift).toBe(Date.UTC(2026, 10, 3, 4))
+    expect(cup.kickoffs.map(at => at + clockShift)).toEqual(freshCup().kickoffs)
   })
 
   it('报名可重复选同队但不串号，换队重置阵容、失效版本和锁阵后的修改会被拒绝', () => {
