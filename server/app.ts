@@ -24,7 +24,7 @@ import {
   type SseSink,
 } from './state-sync.ts'
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
-import { addTrainedCard, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
+import { addTrainedCard, cardRecyclePoints, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, repairCardSeq, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
 import { syncPeakKitRewards } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
@@ -42,7 +42,7 @@ import { lineupLockState } from '../src/game/season.ts'
 import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID } from '../src/game/data/legend-cup-skill.ts'
-import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, WorldClub, WorldState } from '../src/game/types.ts'
+import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
@@ -90,8 +90,9 @@ import { aiBuysLeft, noteAIBuy } from '../src/game/transfer-rules.ts'
 import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
-import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
-import { cancelUnfinishedTraining } from '../src/game/batch-training.ts'
+import { runAutoTraining, startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
+import { trainingActionsTotal } from '../src/game/training.ts'
+import { cancelUnfinishedTraining, cardDisplayCA, normalizeRecycleRule, unfinishedTrainingSnapshot } from '../src/game/batch-training.ts'
 import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { clubCeilingBonus, ensureCupCeilingClaims } from '../src/game/cup-rewards.ts'
@@ -225,6 +226,26 @@ export type AppServerOptions = {
   buildToken?: string
 }
 
+type TrainingSettlement = {
+  revision: number
+  baseRevision: number
+  playerId: string
+  seed?: number
+  startedAt?: number
+  clientCardId: string
+  cardId: string
+  recycled: boolean
+  points: number
+  ca?: number
+  patchComplete?: boolean
+}
+
+type AccountTrainingGame = GameState & {
+  recycledCardIds?: string[]
+  trainingStarts?: Record<string, TrainingSession>
+  completedTrainingRounds?: Record<string, TrainingSettlement>
+}
+
 export type AppServer = {
   server: http.Server
   close: () => void
@@ -294,11 +315,23 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const db = { accounts: accountStore.accounts }
   /** 仅因共享世界投影或按时间确定性结算在内存中推进过 revision 且已被在线客户端观测到的账号 ID（停服时补写，防重启后版本号倒退）。 */
   const ephemeralRevisionDirty = new Set<string>()
+  const durableRevision = new WeakMap<Account, number>()
+  const projectionRevision = new WeakMap<Account, number>()
+  const durableRevisionOf = (account: Account): number => {
+    const known = durableRevision.get(account)
+    if (known !== undefined) return known
+    durableRevision.set(account, account.revision)
+    return account.revision
+  }
   const persistAccount = (account: Account) => {
     ephemeralRevisionDirty.delete(account.id)
     syncUnlockedAchievements(account.game, now())
     accountStore.save(account)
+    durableRevision.set(account, account.revision)
   }
+  const resourcePatchCovers = (account: Account, baseRevision: number): boolean =>
+    Number.isSafeInteger(baseRevision) && baseRevision <= account.revision &&
+    baseRevision >= Math.max(durableRevisionOf(account), projectionRevision.get(account) ?? 0)
   const flushEphemeralRevisions = () => {
     if (ephemeralRevisionDirty.size === 0) return
     for (const account of db.accounts) {
@@ -310,7 +343,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   // 关键操作未确认落盘时，不能通过 GET、SSE 或 Agent 把内存里的结果当作已提交。
   const pendingAccountCommits = new Map<string, symbol>()
-  const completedTrainingStarts = new WeakMap<Account, Map<string, { revision: number; playerId: string; startedAt: number }>>()
+  const completedTrainingStarts = new WeakMap<Account, Map<string, { revision: number; playerId: string; startedAt: number; baseRevision: number; patchComplete: boolean }>>()
   async function confirmAccountCommit(account: Account): Promise<boolean> {
     try {
       let commit: symbol | undefined
@@ -3723,7 +3756,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       : original.pve
     const game: GameState = { ...original, ...(pve !== original.pve ? { pve } : {}) }
     if (lazyCup) delete game.reserveStars
-    delete (game as GameState & { recycledCardIds?: string[] }).recycledCardIds
+    const publicTrainingGame = game as AccountTrainingGame
+    delete publicTrainingGame.recycledCardIds
+    delete publicTrainingGame.trainingStarts
+    delete publicTrainingGame.completedTrainingRounds
     delete game.coachBond
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
@@ -3947,6 +3983,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function advanceAccount(account: Account, background = false): boolean {
     try {
       if (!account.game) return false
+      durableRevisionOf(account)
       const sync = syncOf(account)
       const needsMigration = sync.migratedGame !== account.game
       // 7 人制存档迁移到 11 人制（只在还有旧阵型时动手）。
@@ -4055,11 +4092,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       publishClub(account)
       // 补算 / 自动结算会改动本地那份对手名单（体能、伤病）：同一次推进里就换回共享名册，
       // 免得下一次请求再同步一次、版本号又涨，客户端随后的保存被当成冲突。
-      pullSharedTeams(account)
-      pullSharedFixtures(account)
-      pullSharedWorld(account)
+      const teamsRefreshed = pullSharedTeams(account)
+      const fixturesRefreshed = pullSharedFixtures(account)
+      const worldRefreshed = pullSharedWorld(account)
       if (durableChanged) {
         account.revision++
+        durableRevision.set(account, account.revision)
         if (youthChanged) markYouthChanged(account)
         // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
         if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
@@ -4073,6 +4111,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         // 避免离线账号在后台 tick 中被无谓扇出重写；若有在线连接或当前请求触发，则推进内存版本并推送。
         account.revision++
         ephemeralRevisionDirty.add(account.id)
+        if (sharedTeamsChanged || sharedFixturesChanged || sharedWorldChanged || teamsRefreshed || fixturesRefreshed || worldRefreshed) {
+          projectionRevision.set(account, account.revision)
+        }
         broadcast(account)
       }
       return true
@@ -5834,8 +5875,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (['/api/board/choose', '/api/board/slider', '/api/club/upgrade'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
-      advanceAccount(account)
       const slimReply = req.headers['x-fm-slim'] === '1'
+      const beforeAdvance = account.revision
+      const baseRevision = body.baseRevision === undefined ? beforeAdvance : Number(body.baseRevision)
+      const resourceBaseline = slimReply ? { roster: snapshotPlayerResources(account, baseRevision) } : undefined
+      advanceAccount(account)
+      const patchComplete = resourcePatchCovers(account, baseRevision)
       // 董事会与设施升级只修改 board / economy（升级青训学院时附带 youth）：
       // 1) 浅拷主体避免深拷 5MB+ 存档；2) 走异步 persistAccount，不阻塞等待全服 55 账号的批量 flush 队列；
       // 3) 精简模式仅回传 ~600B 的 patch，彻底消除手机端 574KB 回包与超时。
@@ -5889,9 +5934,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         json(res, 200, {
           ...outcome,
           revision: account.revision,
+          baseRevision,
+          patchComplete,
           patch: {
             board: account.game.board,
             economy: account.game.economy,
+            ...(resourceBaseline && body.baseRevision !== undefined ? { players: playerResourcePatch(resourceBaseline, account.game) } : {}),
             ...(url.pathname === '/api/club/upgrade' && account.game.youth ? { youth: account.game.youth } : {}),
           },
           serverTime: now(),
@@ -5902,85 +5950,221 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    /** 仅发送实际变化的球员资源字段，避免把整份 roster 塞进轻量回包。 */
+    function snapshotPlayerResources(current: Account, baseRevision: number): Player[] {
+      // 更早的版本可能还没收到上次精力推送。此时用全部资源字段覆盖基线。
+      return baseRevision === current.revision ? current.game.roster.map(player => ({ ...player })) : []
+    }
+
+    function playerResourcePatch(before: Pick<GameState, 'roster'>, after: Pick<GameState, 'roster'>): Record<string, unknown>[] | undefined {
+      const previous = new Map(before.roster.map((player) => [player.id, player]))
+      const changed: Record<string, unknown>[] = []
+      for (const player of after.roster) {
+        const old = previous.get(player.id)
+        if (old && old.energy === player.energy && old.energyAt === player.energyAt && old.condition === player.condition &&
+            old.recoveryAt === player.recoveryAt && deepEqual(old.unhappy, player.unhappy)) continue
+        changed.push({
+          id: player.id,
+          energy: player.energy,
+          energyAt: player.energyAt,
+          condition: player.condition,
+          recoveryAt: player.recoveryAt ?? null,
+          unhappy: player.unhappy ?? null,
+        })
+      }
+      return changed.length ? changed : undefined
+    }
+
+    function trainingStartPatch(before: GameState, after: GameState, playerId: string): Record<string, unknown> {
+      const patch: Record<string, unknown> = {}
+      if (before.training[playerId] !== after.training[playerId]) patch.training = { [playerId]: after.training[playerId] ?? null }
+      if (before.trainingPoints !== after.trainingPoints) patch.trainingPoints = after.trainingPoints ?? 0
+      if (before.candidates[playerId] !== after.candidates[playerId]) patch.candidates = { [playerId]: after.candidates[playerId] ?? null }
+      if (!deepEqual(before.trainingBooksByPlayer?.[playerId] ?? null, after.trainingBooksByPlayer?.[playerId] ?? null)) {
+        patch.trainingBooksByPlayer = { [playerId]: after.trainingBooksByPlayer?.[playerId] ?? null }
+      }
+      const players = playerResourcePatch(before, after)
+      if (players) patch.players = players
+      return patch
+    }
+
+    /** 幂等重放/冲突恢复只带这名球员当前权威训练状态。 */
+    function currentTrainingPatch(gameState: GameState, playerId: string): Record<string, unknown> {
+      const player = gameState.roster.find((item) => item.id === playerId)
+      return {
+        training: { [playerId]: gameState.training[playerId] ?? null },
+        trainingPoints: gameState.trainingPoints ?? 0,
+        candidates: { [playerId]: gameState.candidates[playerId] ?? null },
+        trainingBooksByPlayer: { [playerId]: gameState.trainingBooksByPlayer?.[playerId] ?? null },
+        ...(player ? { players: [{ id: player.id, energy: player.energy, energyAt: player.energyAt, condition: player.condition, recoveryAt: player.recoveryAt ?? null, unhappy: player.unhappy ?? null }] } : {}),
+      }
+    }
+
     if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      const slimReply = req.headers['x-fm-slim'] === '1'
+      const targeted = ['/api/cards/recycle', '/api/training/start', '/api/training/cancel-unfinished'].includes(url.pathname)
+      const actionBaseRevision = typeof body.baseRevision === 'number' && Number.isSafeInteger(body.baseRevision) ? body.baseRevision : undefined
+      const baseRevision = actionBaseRevision ?? account.revision
+      const resourceBaseline = slimReply && targeted ? { roster: snapshotPlayerResources(account, baseRevision) } : null
       advanceAccount(account)
-      // No await between reading the current account and committing: concurrent requests
-      // are serialized by the event loop. Work on a clone because domain actions may mutate
-      // (and call saveGame) even before returning an error.
-      const game = structuredClone(account.game)
-      let outcome: { ok: boolean; error?: string }
-      let recordedTrainingRequest: { playerId: string; requestId: string; startedAt: number } | undefined
-      if (url.pathname === '/api/cards/recycle') {
-        if (!Array.isArray(body.cardIds) || !body.cardIds.every(id => typeof id === 'string') || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '球员卡列表或预览版本无效' })
-        if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请重新预览球员卡', revision: account.revision, game: publicGame(account) }, true); return }
-        outcome = recyclePlayerCards(game, body.cardIds as string[])
-        if (outcome.ok) {
-          const privateGame = game as GameState & { recycledCardIds?: string[] }
-          privateGame.recycledCardIds = [...new Set([...(privateGame.recycledCardIds ?? []), ...body.cardIds as string[]])]
+      const actionPatchComplete = resourcePatchCovers(account, baseRevision)
+      const revisionBeforeAction = account.revision
+      // 三个培养热路径直接按操作隔离写入；其他接口继续使用完整克隆以兼容旧行为。
+      let game: GameState = targeted ? account.game : structuredClone(account.game)
+      let outcome: { ok: boolean; error?: string; points?: number; count?: number } = { ok: false }
+      let recordedTrainingRequest: { playerId: string; requestId: string; startedAt: number; baseRevision: number } | undefined
+      let slimPatch: Record<string, unknown> | undefined
+      let slimRecovery: Record<string, unknown> | undefined
+      const replyError = (status: number, error: string, patch?: Record<string, unknown>, recovery?: Record<string, unknown>) => {
+        if (slimReply && targeted) {
+          json(res, status, { error, revision: account.revision, patchComplete: false, ...(actionBaseRevision !== undefined ? { baseRevision: actionBaseRevision } : {}), ...(patch ? { patch } : {}), ...(recovery ? { recovery } : {}), serverTime: now() })
+          return
         }
+        return sendJson(status, { error, revision: account.revision, game: publicGame(account), ...(recovery ? { recovery } : {}), serverTime: now() }, true)
+      }
+      const currentCardsPatch = (ids: string[]): Record<string, unknown> => {
+        const map = new Map((account.game.cards ?? []).map((card) => [card.id, card]))
+        return { cards: Object.fromEntries(ids.map((id) => [id, map.get(id) ?? null])), trainingPoints: account.game.trainingPoints ?? 0 }
+      }
+      if (url.pathname === '/api/cards/recycle') {
+        if (!Array.isArray(body.cardIds) || !body.cardIds.every(id => typeof id === 'string') || !Number.isSafeInteger(body.baseRevision)) {
+          return replyError(400, '球员卡列表或预览版本无效')
+        }
+        const ids = body.cardIds as string[]
+        const requestedRevision = Number(body.baseRevision)
+        if (requestedRevision > account.revision || requestedRevision < (account.lastUserRevision ?? account.revision)) {
+          return replyError(409, '存档已变化，请重新预览球员卡', currentCardsPatch(ids))
+        }
+        outcome = recyclePlayerCards(account.game, ids)
+        if (!outcome.ok) {
+          return replyError(400, outcome.error ?? '回收失败', currentCardsPatch(ids))
+        }
+        const privateGame = account.game as GameState & { recycledCardIds?: string[] }
+        privateGame.recycledCardIds = [...new Set([...(privateGame.recycledCardIds ?? []), ...ids])]
+        slimPatch = {
+          trainingPoints: account.game.trainingPoints ?? 0,
+          cardDelete: ids,
+        }
+        slimRecovery = { points: outcome.points ?? 0, count: outcome.count ?? ids.length, cardIds: ids }
       } else if (url.pathname === '/api/cards/lock') {
-        if (typeof body.cardId !== 'string' || !body.cardId || typeof body.locked !== 'boolean') return json(res, 400, { error: '球员卡或锁定状态无效' })
+        if (typeof body.cardId !== 'string' || !body.cardId || typeof body.locked !== 'boolean') return replyError(400, '球员卡或锁定状态无效')
         outcome = setCardRecycleLock(game, body.cardId, body.locked)
       } else if (url.pathname === '/api/cards/rename') {
-        if (typeof body.cardId !== 'string' || !body.cardId || typeof body.name !== 'string') return json(res, 400, { error: '球员卡或名称无效' })
+        if (typeof body.cardId !== 'string' || !body.cardId || typeof body.name !== 'string') return replyError(400, '球员卡或名称无效')
         outcome = renameCard(game, body.cardId, body.name)
       } else if (url.pathname === '/api/training/cancel-unfinished') {
-        if (!Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '培养确认版本无效，请重新确认。' })
+        if (!Number.isSafeInteger(body.baseRevision)) return replyError(400, '培养确认版本无效，请重新确认。')
         if (Number(body.baseRevision) > account.revision || Number(body.baseRevision) < (account.lastUserRevision ?? account.revision)) {
-          await sendJson(409, { error: '培养状态已变化，请重新确认。', revision: account.revision, game: publicGame(account) }, true)
-          return
-        }
-        outcome = cancelUnfinishedTraining(game, body.sessions)
-        if (!outcome.ok) {
-          await sendJson(outcome.error?.includes('已变化') ? 409 : 400, { ...outcome, revision: account.revision, game: publicGame(account) }, true)
-          return
+          return replyError(409, '培养状态已变化，请重新确认。', {
+            training: account.game.training,
+            trainingReset: true,
+            trainingAutoByPlayer: account.game.trainingAutoByPlayer ?? null,
+            trainingAutoReset: true,
+          }, { sessions: unfinishedTrainingSnapshot(account.game) })
         }
         if (Array.isArray(body.sessions) && body.sessions.length === 0) {
+          if (slimReply) {
+            json(res, 200, { ok: true, revision: account.revision, patchComplete: actionPatchComplete, baseRevision, patch: { players: resourceBaseline ? playerResourcePatch(resourceBaseline, account.game) : undefined }, recovery: { sessions: unfinishedTrainingSnapshot(account.game) }, serverTime: now() })
+            return
+          }
           await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
           return
         }
+        const beforeSessions = new Set(Object.keys(account.game.training))
+        const beforeAuto = account.game.trainingAutoByPlayer ?? {}
+        outcome = cancelUnfinishedTraining(account.game, body.sessions)
+        if (!outcome.ok) {
+          return replyError(outcome.error?.includes('已变化') ? 409 : 400, outcome.error ?? '终止培养失败', {
+            training: account.game.training,
+            trainingReset: true,
+            trainingAutoByPlayer: account.game.trainingAutoByPlayer ?? null,
+            trainingAutoReset: true,
+          }, { sessions: unfinishedTrainingSnapshot(account.game) })
+        }
+        const removed = [...beforeSessions].filter((id) => !account.game.training[id])
+        const trainingStarts = (account.game as AccountTrainingGame).trainingStarts
+        if (trainingStarts) for (const id of removed) delete trainingStarts[id]
+        const autoPatch: Record<string, unknown> = {}
+        for (const id of removed) {
+          const after = account.game.trainingAutoByPlayer?.[id]
+          if (after !== beforeAuto[id]) autoPatch[id] = after ?? null
+        }
+        slimPatch = {
+          ...(removed.length ? { trainingDelete: removed } : {}),
+          ...(Object.keys(autoPatch).length ? { trainingAutoByPlayer: autoPatch } : {}),
+        }
+        slimRecovery = { sessions: unfinishedTrainingSnapshot(account.game), deletedTrainingSessions: removed }
       } else if (url.pathname === '/api/shop/buy') {
         if (typeof body.itemId === 'string' && body.skillId === undefined) outcome = buyShopItem(game, body.itemId)
         else if (typeof body.skillId === 'string' && body.itemId === undefined) outcome = buyShopBook(game, body.skillId)
-        else return json(res, 400, { error: '请指定一种兑换项' })
+        else return replyError(400, '请指定一种兑换项')
       } else if (url.pathname === '/api/achievements/claim') {
-        if (body.all === true || body.id === undefined || body.id === '') {
-          outcome = claimAllAchievements(game, now())
-        } else if (typeof body.id === 'string') {
-          outcome = claimAchievement(game, body.id, now())
-        } else {
-          return json(res, 400, { error: '成就 ID 无效' })
-        }
+        if (body.all === true || body.id === undefined || body.id === '') outcome = claimAllAchievements(game, now())
+        else if (typeof body.id === 'string') outcome = claimAchievement(game, body.id, now())
+        else return replyError(400, '成就 ID 无效')
       } else {
         const requestId = typeof body.requestId === 'string' && body.requestId.trim() && body.requestId.length <= 80 ? body.requestId.trim() : null
-        if (typeof body.playerId !== 'string' || !body.playerId || !Array.isArray(body.bookKeys) || !body.bookKeys.every(key => typeof key === 'string') || typeof body.points !== 'number') return json(res, 400, { error: '培养参数无效' })
+        const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+        if (!playerId || !Array.isArray(body.bookKeys) || !body.bookKeys.every(key => typeof key === 'string') || typeof body.points !== 'number') {
+          return replyError(400, '培养参数无效', playerId ? currentTrainingPatch(account.game, playerId) : undefined)
+        }
         const recorded = requestId ? completedTrainingStarts.get(account)?.get(requestId) : undefined
         if (recorded && recorded.playerId === body.playerId) {
           const active = account.game.training?.[recorded.playerId]
           if (active && !active.completed && active.startedAt === recorded.startedAt) {
-            broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
-            await sendJson(200, { ok: true, idempotent: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+            let patch = currentTrainingPatch(account.game, recorded.playerId)
+            if (resourceBaseline) {
+              const energyChanges = playerResourcePatch(resourceBaseline, account.game)
+              if (energyChanges) {
+                const basePlayers = Array.isArray(patch.players) ? patch.players as Record<string, unknown>[] : []
+                const byId = new Map(basePlayers.map((item) => [String(item.id), item]))
+                for (const item of energyChanges) byId.set(String(item.id), item)
+                patch = { ...patch, players: [...byId.values()] }
+              }
+            }
+            if (slimReply) {
+              json(res, 200, { ok: true, idempotent: true, revision: account.revision, patchComplete: recorded.patchComplete && account.revision === recorded.revision, baseRevision: recorded.baseRevision, patch, serverTime: now() })
+            } else {
+              broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+              await sendJson(200, { ok: true, idempotent: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+            }
             return
           }
-          await sendJson(409, { error: '培养存档已变化，请同步后再继续。', revision: account.revision, game: publicGame(account) }, true)
-          return
+          return replyError(409, '培养存档已变化，请同步后再继续。', currentTrainingPatch(account.game, recorded.playerId))
         }
         // 批量客户端带上原始版本：超时后的迟到请求不能在另一轮完成后再次扣点。旧客户端可不传。
-        if (body.baseRevision !== undefined && (!Number.isSafeInteger(body.baseRevision) ||
-            Number(body.baseRevision) > account.revision || Number(body.baseRevision) < (account.lastUserRevision ?? account.revision))) {
-          await sendJson(409, { error: '培养存档已变化，请同步后再继续。', revision: account.revision, game: publicGame(account) }, true)
-          return
+        const requestedRevision = body.baseRevision === undefined ? undefined : Number(body.baseRevision)
+        if (requestedRevision !== undefined && (!Number.isSafeInteger(requestedRevision) ||
+            requestedRevision > account.revision || requestedRevision < (account.lastUserRevision ?? account.revision))) {
+          return replyError(409, '培养存档已变化，请同步后再继续。', currentTrainingPatch(account.game, playerId))
         }
-        settleSquadEnergy(game, now())
-        outcome = startTrainingWithSupport(game, body.playerId, undefined, body.bookKeys as string[], body.points as number, false, now())
-        if (outcome.ok && requestId) {
-          const startedAt = game.training[body.playerId]?.startedAt
-          if (typeof startedAt === 'number') recordedTrainingRequest = { playerId: body.playerId, requestId, startedAt }
+        const before = account.game
+        const working: GameState = {
+          ...account.game,
+          roster: account.game.roster.map((player) => player.id === playerId ? { ...player } : player),
+          training: { ...account.game.training },
+          candidates: { ...account.game.candidates },
+          trainingBooksByPlayer: { ...account.game.trainingBooksByPlayer },
         }
+        // advanceAccount 已把全队精力/体能结算到 now；这里只推进这一名球员，避免热路径复制整档。
+        outcome = startTrainingWithSupport(working, playerId, undefined, body.bookKeys as string[], body.points as number, false, now())
+        if (!outcome.ok) {
+          return replyError(400, outcome.error ?? '无法开始培养', currentTrainingPatch(account.game, playerId))
+        }
+        game = working
+        const trainingGame = working as AccountTrainingGame
+        trainingGame.trainingStarts = { ...trainingGame.trainingStarts, [playerId]: structuredClone(working.training[playerId]) }
+        if (requestId) {
+          const startedAt = working.training[playerId]?.startedAt
+          if (typeof startedAt === 'number') recordedTrainingRequest = { playerId, requestId, startedAt, baseRevision: actionBaseRevision ?? revisionBeforeAction }
+        }
+        slimPatch = trainingStartPatch(before, working, playerId)
       }
-      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      if (!outcome.ok) {
+        return replyError(400, outcome.error ?? '操作失败', slimPatch)
+      }
       account.game = game
       accountSync.delete(account)
       account.revision++
@@ -5989,7 +6173,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (recordedTrainingRequest) {
         let map = completedTrainingStarts.get(account)
         if (!map) { map = new Map(); completedTrainingStarts.set(account, map) }
-        map.set(recordedTrainingRequest.requestId, { revision: account.revision, playerId: recordedTrainingRequest.playerId, startedAt: recordedTrainingRequest.startedAt })
+        map.set(recordedTrainingRequest.requestId, { revision: account.revision, patchComplete: actionPatchComplete, ...recordedTrainingRequest })
         if (map.size > 32) {
           const oldest = map.keys().next().value
           if (oldest !== undefined) map.delete(oldest)
@@ -6002,7 +6186,169 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
       }
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      if (slimReply && targeted) {
+        // advanceAccount 可能补算了全队精力；把这段服务器权威增量一起合并，客户端无需整档 GET。
+        const energyChanges = resourceBaseline ? playerResourcePatch(resourceBaseline, account.game) : undefined
+        const basePlayers = Array.isArray(slimPatch?.players) ? slimPatch.players as Record<string, unknown>[] : []
+        if (energyChanges) {
+          const byId = new Map(basePlayers.map((item) => [String(item.id), item]))
+          for (const item of energyChanges) byId.set(String(item.id), item)
+          slimPatch = { ...(slimPatch ?? {}), players: [...byId.values()] }
+        }
+        json(res, 200, {
+          ...outcome,
+          revision: account.revision,
+          patchComplete: actionPatchComplete,
+          baseRevision,
+          patch: slimPatch ?? {},
+          ...(slimRecovery ? { recovery: slimRecovery } : {}),
+          serverTime: now(),
+        })
+        return
+      }
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
+    if (url.pathname === '/api/training/settle-round' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      const baseRevision = Number(body.baseRevision)
+      const resourceBaseline = { roster: snapshotPlayerResources(account, baseRevision) }
+      advanceAccount(account)
+      const patchComplete = resourcePatchCovers(account, baseRevision)
+      const slimReply = req.headers['x-fm-slim'] === '1'
+      const playerId = typeof body.playerId === 'string' ? body.playerId : ''
+      const requestId = typeof body.requestId === 'string' && body.requestId.length <= 120 ? body.requestId.trim() : ''
+      const submitted = body.session && typeof body.session === 'object' ? body.session as TrainingSession : undefined
+      const submittedCard = body.card as { id?: unknown } | undefined
+      const clientCardId = typeof submittedCard?.id === 'string' ? submittedCard.id : ''
+      const submittedRule = body.recycleRule as { enabled?: unknown; maxCa?: unknown } | undefined
+      if (body.recycleRule !== undefined && (typeof submittedRule?.enabled !== 'boolean' ||
+          typeof submittedRule.maxCa !== 'number' || !Number.isFinite(submittedRule.maxCa))) {
+        return json(res, 400, { error: '自动分解条件无效' })
+      }
+      const recycleRule = submittedRule ? normalizeRecycleRule({ enabled: submittedRule.enabled === true, maxCa: Number(submittedRule.maxCa) }) : undefined
+      const game = account.game as AccountTrainingGame
+      const currentCard = game.cards?.find(item => item.id === clientCardId)
+      const fail = (status: number, error: string, settlementClosed = false) => {
+        if (slimReply) {
+          json(res, status, {
+            error, revision: account.revision, patchComplete: false, serverTime: now(),
+            ...(settlementClosed ? {
+              settlementClosed: true,
+              patch: { training: { [playerId]: game.training[playerId] ?? null }, candidates: { [playerId]: game.candidates[playerId] ?? null } },
+            } : status === 409 && baseRevision !== account.revision ? { resync: true } : {}),
+          })
+          return
+        }
+        return sendJson(status, { error, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      }
+      const ledger = game.completedTrainingRounds
+      const recorded = requestId && ledger && Object.hasOwn(ledger, requestId) ? ledger[requestId] : undefined
+      if (recorded && submitted && recorded.playerId === playerId &&
+          (recorded.seed === undefined ? recorded.clientCardId === clientCardId : recorded.seed === submitted.seed && recorded.startedAt === submitted.startedAt)) {
+        if (slimReply) {
+          const canApply = recorded.patchComplete === true && account.revision === recorded.revision
+          const cardDelete = clientCardId && clientCardId !== recorded.cardId && !currentCard ? [clientCardId] : []
+          if (recorded.recycled) cardDelete.push(recorded.cardId)
+          json(res, 200, {
+            ok: true, idempotent: true, revision: account.revision, patchComplete: canApply, baseRevision: recorded.baseRevision,
+            patch: canApply ? {
+              trainingDelete: [playerId], candidateDelete: [playerId], cardSeq: game.cardSeq ?? 0,
+              players: playerResourcePatch({ roster: [] }, game), chemistry: game.chemistry ?? {},
+              trainingAutoByPlayer: { [playerId]: game.trainingAutoByPlayer?.[playerId] ?? null },
+              trainingPoints: game.trainingPoints ?? 0, cardDelete,
+              ...(!recorded.recycled ? { cards: { [recorded.cardId]: game.cards?.find(item => item.id === recorded.cardId) ?? null } } : {}),
+            } : undefined,
+            recovery: { cardId: recorded.cardId, recycled: recorded.recycled, points: recorded.points, ca: recorded.ca },
+            serverTime: now(),
+          })
+        } else await sendJson(200, { ok: true, idempotent: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+        return
+      }
+      if (recorded) return fail(409, '该结算请求 ID 已用于其他培养，请重新结算。', true)
+      if (!playerId || !requestId || !submitted || !clientCardId || !Number.isSafeInteger(baseRevision)) return fail(400, '培养结算参数无效')
+      if (baseRevision > account.revision || baseRevision < (account.lastUserRevision ?? account.revision)) return fail(409, '培养存档已变化，请同步后重试。')
+      const live = game.training[playerId]
+      if (!live) return fail(409, '服务器已没有这轮培养，请查看库存和培养点数。', true)
+      if (live.completed || submitted.playerId !== playerId || live.seed !== submitted.seed || live.startedAt !== submitted.startedAt) {
+        return fail(409, '培养会话已变化，请同步后重试。', true)
+      }
+      const start = game.trainingStarts?.[playerId]
+      if (!start || start.seed !== live.seed || start.startedAt !== live.startedAt) {
+        return fail(409, '这轮培养缺少服务器开训记录，请在单人培养页处理后再开始批量培养。', true)
+      }
+      if (submitted.completed !== true || !Number.isSafeInteger(submitted.action) || submitted.action !== trainingActionsTotal(start)) {
+        return fail(400, '培养尚未完成，不能结算。')
+      }
+
+      // 从服务器开训快照重跑批量培养。客户端快照只用于核对会话和完成请求。
+      const working: AccountTrainingGame = {
+        ...game,
+        training: { [playerId]: structuredClone(start) },
+        candidates: {},
+        cards: [...(game.cards ?? [])],
+        chemistry: structuredClone(game.chemistry),
+      }
+      const at = now()
+      repairCardSeq(working)
+      if (!Number.isSafeInteger((working.cardSeq ?? 0) + 1)) return fail(409, '球员卡编号超出范围，请同步后重试。')
+      const result = runAutoTraining(working, playerId, 160, { preferEquippedBooks: true, now: at, persist: false })
+      const finished = working.training[playerId]
+      if (!result.ok || !result.completed || !finished?.completed) return fail(409, result.error ?? '服务器无法确认培养结果，请同步后重试。')
+      const serverCard = addTrainedCard(working, finished)
+      serverCard.createdAt = at
+      const ca = cardDisplayCA(serverCard)
+      const recycled = recycleRule ? recycleRule.enabled && ca < recycleRule.maxCa : body.recycle === true
+      const points = recycled ? cardRecyclePoints(serverCard) : 0
+      if (points === null) return fail(400, '球员卡能力无效，不能自动分解')
+      const nextPoints = (game.trainingPoints ?? 0) + points
+      if (!Number.isSafeInteger(nextPoints)) return fail(400, '培养点数溢出')
+
+      game.cardSeq = working.cardSeq
+      const chemistryIds = new Set(game.roster.map(item => item.id))
+      const chemistryChanged = mergeChemistryTraining(game, working.chemistry, chemistryIds, at, game.season.gameDayMs, { prune: false })
+      if (game.trainingStarts) delete game.trainingStarts[playerId]
+      delete game.training[playerId]
+      delete game.candidates[playerId]
+      const patch: Record<string, unknown> = {
+        trainingDelete: [playerId], candidateDelete: [playerId], cardSeq: game.cardSeq,
+        players: playerResourcePatch(resourceBaseline, game),
+      }
+      if (chemistryChanged) patch.chemistry = game.chemistry
+      if (working.trainingAutoByPlayer !== game.trainingAutoByPlayer) {
+        game.trainingAutoByPlayer = working.trainingAutoByPlayer
+        patch.trainingAutoByPlayer = { [playerId]: working.trainingAutoByPlayer?.[playerId] ?? null }
+      }
+      const cardDelete = clientCardId !== serverCard.id && !currentCard ? [clientCardId] : []
+      if (recycled) {
+        game.trainingPoints = nextPoints
+        game.recycledCardIds = [...new Set([...(game.recycledCardIds ?? []), serverCard.id])]
+        patch.trainingPoints = nextPoints
+        cardDelete.push(serverCard.id)
+      } else {
+        (game.cards ??= []).push(serverCard)
+        patch.cards = { [serverCard.id]: serverCard }
+      }
+      if (cardDelete.length) patch.cardDelete = cardDelete
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = at
+      const record: TrainingSettlement = {
+        revision: account.revision, baseRevision, playerId, seed: start.seed, startedAt: start.startedAt,
+        clientCardId, cardId: serverCard.id, recycled, points, ca, patchComplete,
+      }
+      game.completedTrainingRounds = { ...ledger, [requestId]: record }
+      const ledgerKeys = Object.keys(game.completedTrainingRounds)
+      for (const key of ledgerKeys.slice(0, Math.max(0, ledgerKeys.length - 64))) delete game.completedTrainingRounds[key]
+      pendingAccountCommits.set(account.id, Symbol('training-settle-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      const recovery = { cardId: serverCard.id, recycled, points, ca, cardSeq: game.cardSeq }
+      if (slimReply) json(res, 200, { ok: true, revision: account.revision, baseRevision, patchComplete, patch, recovery, serverTime: now() })
+      else await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
     }
 
@@ -6092,6 +6438,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/game' && req.method === 'PUT') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      const slimPut = req.headers['x-fm-slim'] === '1'
       advanceAccount(account)
       // 还没刷新的旧页面可能交上来 7 人制的存档：按同样的规则迁移（补出来的人和服务器上的一模一样）。
       if (body.game && typeof body.game === 'object') upgradeElevenASide(body.game as GameState)
@@ -6105,7 +6452,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
       const baseRevision = Number(body.baseRevision)
-      const revisionBeforeSave = account.revision
+      const patchComplete = resourcePatchCovers(account, baseRevision)
       // 客户端基于“最后一次玩家保存”之后的版本都算安全：中间的 revision 增长来自服务器
       // （AI 训练、共享赛程、自动结算、直播喊话），保存后服务端会通知客户端补拉最新权威状态。
       const serverAdvanced = baseRevision >= (account.lastUserRevision ?? account.revision)
@@ -6115,6 +6462,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return
       }
       if (!isGameState(body.game)) return json(res, 400, { error: '无效的游戏存档' })
+      const resourceSnapshot = slimPut ? { roster: body.game.roster.map(player => ({ ...player })) } : null
       if (!body.game.training || typeof body.game.training !== 'object' || Array.isArray(body.game.training) || Object.values(body.game.training).some(session => session != null && (typeof session !== 'object' || Array.isArray(session)))) return json(res, 400, { error: '无效的培养状态' })
       const discardedSettledReleases = discardSettledYouthReleases(account, body.game)
       preservePositionProfiles(account.game, body.game)
@@ -6127,12 +6475,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       // The private ledger lives in game_json so it is committed atomically with the
       // balance. Never trust a ledger supplied by the client.
-      const previousPrivate = account.game as GameState & { recycledCardIds?: string[] }
-      const incomingPrivate = body.game as GameState & { recycledCardIds?: string[] }
+      const previousPrivate = account.game as AccountTrainingGame
+      const incomingPrivate = body.game as AccountTrainingGame
       const recycled = previousPrivate.recycledCardIds ?? []
       const recycledIds = new Set(recycled)
       if ((body.game.cards ?? []).some(card => recycledIds.has(card.id))) { await sendJson(409, { error: '存档包含已回收的球员卡，请重新加载', revision: account.revision, game: publicGame(account) }, true); return }
       incomingPrivate.recycledCardIds = [...recycled]
+      incomingPrivate.completedTrainingRounds = previousPrivate.completedTrainingRounds
+      incomingPrivate.trainingStarts = Object.fromEntries(Object.entries(previousPrivate.trainingStarts ?? {}).filter(([id, initial]) => {
+        const saved = incomingPrivate.training[id]
+        return saved && saved.seed === initial.seed && saved.startedAt === initial.startedAt
+      }))
       body.game.scoutReports = structuredClone(account.game.scoutReports)
       ;(body.game as GameState & { scoutReportSeq?: number }).scoutReportSeq = (account.game as GameState & { scoutReportSeq?: number }).scoutReportSeq
       body.game.trainingPoints = account.game.trainingPoints
@@ -6409,17 +6762,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       pullSharedFixtures(account)
       pullSharedWorld(account)
       ensureAchievements(account.game, now())
-      const missedServerRevision = baseRevision < revisionBeforeSave
+      const missedServerRevision = slimPut ? !patchComplete : baseRevision < account.revision
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
       ephemeralRevisionDirty.delete(account.id)
       accountStore.save(account)
+      durableRevision.set(account, account.revision)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      const playerPatch = resourceSnapshot ? playerResourcePatch(resourceSnapshot, account.game) : undefined
       json(res, 200, {
         ok: true,
         revision: account.revision,
         updatedAt: account.updatedAt,
+        ...(slimPut ? { baseRevision, patchComplete: !missedServerRevision, patch: { ...(playerPatch ? { players: playerPatch } : {}), trainingPoints: account.game.trainingPoints ?? 0 } } : {}),
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ||
           legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || peakKitUnlocked ? { resync: true } : {}),
       })

@@ -806,9 +806,9 @@ export function discardTraining(game: GameState, playerId: string): { ok: boolea
   return result
 }
 
-export function keepTraining(game: GameState, playerId: string): { ok: boolean; error?: string } {
+export function keepTraining(game: GameState, playerId: string, persist = true): { ok: boolean; error?: string } {
   const result = keepCandidate(game, playerId)
-  if (result.ok) saveGame(game)
+  if (result.ok && persist) saveGame(game)
   return result
 }
 

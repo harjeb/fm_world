@@ -268,13 +268,28 @@ export function destroyPlayerCards(game: GameState, player: Player): number {
   return cards.length - kept.length
 }
 
+/** 旧档可能只有卡片 id 没有正确的全局 cardSeq；按库存和已回收 id 中的最大编号恢复，避免新卡撞号。 */
+export function repairCardSeq(game: Pick<GameState, 'cards' | 'cardSeq'> & { recycledCardIds?: string[] }): boolean {
+  let max = Number.isSafeInteger(game.cardSeq) && (game.cardSeq ?? 0) > 0 ? game.cardSeq! : 0
+  const scan = (id: string | undefined) => {
+    const match = id ? /^card-(\d+)$/.exec(id) : null
+    const sequence = match ? Number(match[1]) : 0
+    if (Number.isSafeInteger(sequence)) max = Math.max(max, sequence)
+  }
+  for (const card of game.cards ?? []) scan(card.id)
+  for (const id of game.recycledCardIds ?? []) scan(id)
+  if (max === (game.cardSeq ?? 0)) return false
+  game.cardSeq = max
+  return true
+}
+
 /**
  * 补齐旧存档，并处理卡被删后球员才回队的情况：
  * 球员身上已确认的培养成果收进库存并视为已装备，等待确认的候选也收进库存；
  * 同时把已装备卡片上的 routeId 球风烙印回填到球员身上。
  */
 export function ensureCards(game: GameState): boolean {
-  let changed = game.cards === undefined
+  let changed = repairCardSeq(game)
   const cards = (game.cards ??= [])
   for (const player of game.roster) {
     if (player.equippedCardId) {

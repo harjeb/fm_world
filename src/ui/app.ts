@@ -78,6 +78,7 @@ import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearSt
 import { CHAT_ASSISTANT_NAME, chatMentionDraft, isChatClubMentionName } from '../game/chat-mentions.ts'
 import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
+import { clearTrainingCheckpoint, readPendingTrainingSettlement, writeTrainingCheckpoint, type PendingTrainingSettlement } from '../game/training-checkpoint.ts'
 import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-positions.ts'
 import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
@@ -107,7 +108,7 @@ import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
 import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
-import { cancelBatchUnfinishedOnline, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline } from '../online.ts'
+import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
@@ -636,6 +637,19 @@ function announceNewOffers(before: ReadonlySet<string>): void {
 
 const pendingOfferIds = (): Set<string> => new Set((game.transferOffers ?? []).filter((offer) => offer.status === 'pending').map((offer) => offer.id))
 
+function preserveBatchProgress(next: GameState): void {
+  const run = ui.batchRun
+  if (!run || run.status === 'done') return
+  for (const entry of run.entries) {
+    const local = game.training?.[entry.playerId]
+    const remote = next.training?.[entry.playerId]
+    if (local && remote && remote.seed === local.seed && remote.startedAt === local.startedAt &&
+        !remote.completed && (remote.action < local.action || (local.completed && remote.action === local.action))) {
+      next.training = { ...next.training, [entry.playerId]: local }
+    }
+  }
+}
+
 function applyOnlineGame(next: GameState, notice?: string): void {
   applyLoadedCupSeason(next)
   applyLoadedMatchRecords(next)
@@ -644,6 +658,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   const previous = game?.activeMatch
   const wasMatch = ui.screen === 'match'
   const clubChanged = firstLoad || next.clubName !== game.clubName || next.season.index !== game.season.index
+  if (!clubChanged) preserveBatchProgress(next)
   if (clubChanged) {
     clearBatchState(true)
     ui.recycleSelectedIds = []
@@ -679,6 +694,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   maybeOpenChangelog()
   render()
   if (firstLoad) window.setTimeout(() => resumeSpectate(), 0)
+  if (clubChanged && isOnlineMode()) void recoverStoredBatchSettlement()
   if (ui.screen === 'challenge' && ui.challengeMode === 'cup' && clubChanged) void loadChallengeOpponents()
   if (clubChanged) {
     const viewed = ui.clubViewId ?? (ui.screen === 'world' ? ui.worldClubId : null)
@@ -1422,6 +1438,7 @@ let batchTimer: number | null = null
 let batchAsyncBusy = false
 let batchRunSeq = 0
 let batchActiveRoundPoints = 0
+let batchLocalCacheAt = 0
 
 function clearBatchTimer(): void {
   if (batchTimer !== null) window.clearTimeout(batchTimer)
@@ -1432,6 +1449,8 @@ function clearBatchState(resetConfigs = false): void {
   clearBatchTimer()
   batchAsyncBusy = false
   batchActiveRoundPoints = 0
+  batchLocalCacheAt = 0
+  pendingBatchSettle = null
   ui.batchRun = null
   ui.batchStartConfirm = null
   ui.batchBookPlayerId = null
@@ -1447,7 +1466,7 @@ function pauseBatchRun(reason: string, saveProgress = true): void {
   run.status = 'paused'
   run.pauseReason = reason
   ui.notice = `批量培养已暂停：${reason}`
-  if (saveProgress && !batchAsyncBusy && run.entries[run.activeIndex]?.currentActionTotal > 0) persist()
+  if (saveProgress && !batchAsyncBusy && !pendingBatchSettle && run.entries[run.activeIndex]?.currentActionTotal > 0) persist()
   render()
 }
 
@@ -1457,7 +1476,8 @@ function finishBatchRun(run: BatchRunState): void {
   run.finishedAt = serverNow()
   run.pauseReason = undefined
   ui.notice = `批量培养已完成：共培养 ${run.completedRounds} 次，保留 ${run.keptCount} 张，自动分解 ${run.recycledCount} 张${run.recyclePointsGained > 0 ? `（+${run.recyclePointsGained} 培养点）` : ''}。`
-  persist()
+  if (isOnlineMode()) cacheOnlineGame(game)
+  else persist()
   render()
 }
 
@@ -1479,57 +1499,42 @@ async function startBatchRoundForPlayer(playerId: string, books: string[], point
   return commitOfflineTransaction(() => startTrainingWithSupport(game, playerId, undefined, books, points, false))
 }
 
-async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
-  const session = game.training[entry.playerId]
-  const cardId = session?.cardId
-  const card = cardId ? cardsOf(game).find((item) => item.id === cardId) : undefined
-  const ca = card ? cardDisplayCA(card) : 0
-  const label = card ? cardName(card) : `${entry.playerName} 新卡`
+let pendingBatchSettle: { runId: number; intent: PendingTrainingSettlement; cardName: string; ca: number } | null = null
+let pendingSettlementRecovery: Promise<boolean> | null = null
 
-  const kept = keepTraining(game, entry.playerId)
-  if (!kept.ok) {
-    delete game.training[entry.playerId]
-    delete game.candidates[entry.playerId]
-  }
-  persist()
-
-  let recycled = false
-  let recyclePoints = 0
-  let roundNote: string | undefined
-
-  if (shouldAutoRecycleCard(game, card, run.recycleRule) && card) {
-    const beforePoints = game.trainingPoints ?? 0
-    if (isOnlineMode()) {
-      batchAsyncBusy = true
-      clearBatchTimer()
-      try {
-        await flushOnlineNow()
-        if (ui.batchRun?.id !== runId) return
-        if (!isOnlineMode() || onlineState.error) {
-          throw new Error(onlineState.error || '联机同步中断，自动分解已跳过')
-        }
-        await autoRecycleCardsOnline([card.id])
-        if (ui.batchRun?.id !== runId) return
-        recycled = true
-        recyclePoints = Math.max(1, (game.trainingPoints ?? 0) - beforePoints)
-      } catch (error) {
-        roundNote = `自动分解失败（新卡已保留）：${error instanceof Error ? error.message : '未知错误'}`
-      } finally {
-        batchAsyncBusy = false
-      }
-    } else {
-      const res = commitOfflineTransaction(() => recyclePlayerCards(game, [card.id]))
-      if (res.ok) {
-        recycled = true
-        recyclePoints = Math.max(1, (game.trainingPoints ?? 0) - beforePoints)
-      } else {
-        roundNote = `自动分解失败（新卡已保留）：${res.error ?? '未知错误'}`
-      }
+function recoverStoredBatchSettlement(): Promise<boolean> {
+  if (pendingSettlementRecovery) return pendingSettlementRecovery
+  const userId = onlineState.user?.id
+  if (!userId || !isOnlineMode()) return Promise.resolve(true)
+  const pending = readPendingTrainingSettlement(game, userId)
+  if (!pending) return Promise.resolve(true)
+  const recovery = settleBatchTrainingRoundOnline(pending).then(receipt => {
+    if (onlineState.user?.id === userId && isOnlineMode()) {
+      showNotice(receipt.recycled ? `已恢复上一轮结算，分解获得 ${receipt.points} 培养点。` : '已恢复上一轮结算，新卡已保留。')
     }
-  }
+    return true
+  }).catch(error => {
+    if (onlineState.user?.id === userId && isOnlineMode()) {
+      showNotice(error instanceof TrainingSettlementClosedError ? error.message : `上一轮结算仍未确认：${error instanceof Error ? error.message : '未知错误'}`)
+    }
+    return false
+  }).finally(() => {
+    if (pendingSettlementRecovery === recovery) pendingSettlementRecovery = null
+  })
+  pendingSettlementRecovery = recovery
+  return recovery
+}
 
-  if (ui.batchRun?.id !== runId) return
-
+function recordBatchRoundResult(
+  run: BatchRunState,
+  entry: BatchQueueEntry,
+  runId: number,
+  card: { id: string; name: string; ca: number } | undefined,
+  recycled: boolean,
+  recyclePoints: number,
+  roundNote?: string,
+): void {
+  if (ui.batchRun?.id !== runId || run.status === 'done') return
   entry.completedRounds += 1
   entry.roundElapsedMs = 0
   entry.currentAction = 0
@@ -1537,8 +1542,8 @@ async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEn
   entry.results.push({
     round: entry.completedRounds,
     cardId: card?.id ?? '',
-    cardName: label,
-    ca,
+    cardName: card?.name ?? `${entry.playerName} 新卡`,
+    ca: card?.ca ?? 0,
     pointsSpent: batchActiveRoundPoints,
     recycled,
     recyclePoints,
@@ -1574,6 +1579,81 @@ async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEn
   render()
 }
 
+async function retryPendingBatchSettle(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
+  const pending = pendingBatchSettle
+  if (!pending || pending.runId !== runId || pending.intent.playerId !== entry.playerId) return
+  batchAsyncBusy = true
+  clearBatchTimer()
+  render()
+  try {
+    const receipt = await settleBatchTrainingRoundOnline(pending.intent)
+    if (ui.batchRun?.id !== runId || run.status === 'done') return
+    pendingBatchSettle = null
+    clearTrainingCheckpoint(entry.playerId)
+    const card = cardsOf(game).find(item => item.id === receipt.cardId)
+    cacheOnlineGame(game)
+    batchAsyncBusy = false
+    recordBatchRoundResult(run, entry, runId, {
+      id: receipt.cardId, name: card ? cardName(card) : pending.cardName, ca: receipt.ca ?? pending.ca,
+    }, receipt.recycled, receipt.points)
+  } catch (error) {
+    if (ui.batchRun?.id !== runId) return
+    if (error instanceof TrainingSettlementClosedError) {
+      pendingBatchSettle = null
+      pauseBatchRun(error.message, false)
+    } else {
+      pauseBatchRun(`本轮结算未确认：${error instanceof Error ? error.message : '未知错误'}`, false)
+    }
+  } finally {
+    if (ui.batchRun?.id === runId) batchAsyncBusy = false
+  }
+}
+
+async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
+  const session = game.training[entry.playerId]
+  const card = session?.cardId ? cardsOf(game).find(item => item.id === session.cardId) : undefined
+  if (isOnlineMode()) {
+    if (!session?.completed || !card) {
+      pauseBatchRun('培养结果无法确认，已暂停等待刷新检查', false)
+      return
+    }
+    const { playerId, seed, startedAt, action, completed } = session
+    pendingBatchSettle = {
+      runId,
+      intent: {
+        playerId, session: { playerId, seed, startedAt, action, completed }, cardId: card.id,
+        requestId: `settle-${playerId}-${seed}-${startedAt}`, recycleRule: { ...run.recycleRule },
+      },
+      cardName: cardName(card),
+      ca: cardDisplayCA(card),
+    }
+    // 等待权威结算时，普通保存不能把预览卡当作已入库的结果。
+    game.cards = cardsOf(game).filter(item => item.id !== card.id)
+    delete game.training[playerId]
+    delete game.candidates[playerId]
+    await retryPendingBatchSettle(run, entry, runId)
+    return
+  }
+
+  const kept = keepTraining(game, entry.playerId)
+  if (!kept.ok) {
+    delete game.training[entry.playerId]
+    delete game.candidates[entry.playerId]
+  }
+  persist()
+  const summary = card ? { id: card.id, name: cardName(card), ca: cardDisplayCA(card) } : undefined
+  if (card && shouldAutoRecycleCard(game, card, run.recycleRule)) {
+    const beforePoints = game.trainingPoints ?? 0
+    const res = commitOfflineTransaction(() => recyclePlayerCards(game, [card.id]))
+    if (res.ok) {
+      recordBatchRoundResult(run, entry, runId, summary, true, Math.max(1, (game.trainingPoints ?? 0) - beforePoints))
+      return
+    }
+    recordBatchRoundResult(run, entry, runId, summary, false, 0, `自动分解失败（新卡已保留）：${res.error ?? '未知错误'}`)
+    return
+  }
+  recordBatchRoundResult(run, entry, runId, summary, false, 0)
+}
 async function stepBatchRun(): Promise<void> {
   const run = ui.batchRun
   if (!run || run.status !== 'running' || batchAsyncBusy || trainingStartPending || cardActionPending) {
@@ -1594,6 +1674,11 @@ async function stepBatchRun(): Promise<void> {
     }
     run.activeIndex = nextIdx
     entry = run.entries[nextIdx]
+  }
+
+  if (pendingBatchSettle && pendingBatchSettle.runId === runId && pendingBatchSettle.intent.playerId === entry.playerId) {
+    await retryPendingBatchSettle(run, entry, runId)
+    return
   }
 
   const now = serverNow()
@@ -1689,8 +1774,14 @@ async function stepBatchRun(): Promise<void> {
     return
   }
   if (!tick.completedRound) {
-    // 缓存进度并让 SSE 等待存档，正常情况下只在本轮结算时上传一次整份存档。
-    if (online && tick.stepped) persist(run.roundDurationMs)
+    // 轮中进度只写浏览器缓存，避免每个 tick 克隆整档排队上传；轮末再用轻量结算接口提交。
+    const nowMs = Date.now()
+    if (online && tick.stepped && nowMs - batchLocalCacheAt >= 1_000) {
+      batchLocalCacheAt = nowMs
+      if (ui.screen) game.ui = { screen: ui.screen }
+      writeTrainingCheckpoint(game, onlineState.user?.id, game.training[entry.playerId])
+      cacheOnlineGame(game)
+    }
     render()
     return
   }
@@ -1737,8 +1828,10 @@ async function startBatchTraining(): Promise<void> {
   syncAutoTraining()
   render()
   try {
-    if (isOnlineMode()) await prepareBatchTrainingOnline()
-    else if (sharedActionUnavailable()) throw new Error('联机连接已断开，请先重新连接服务器')
+    if (isOnlineMode()) {
+      if (!await recoverStoredBatchSettlement()) return
+      await prepareBatchTrainingOnline()
+    } else if (sharedActionUnavailable()) throw new Error('联机连接已断开，请先重新连接服务器')
     const created = makeBatchRun(batchRunSeq + 1)
     if (!created.ok) throw new Error(created.error)
     const sessions = unfinishedTrainingSnapshot(game)
@@ -3131,6 +3224,10 @@ document.addEventListener('click', async (event) => {
     case 'batch-stop':
       if (ui.batchRun && ui.batchRun.status !== 'done') {
         const hasProgress = ui.batchRun.entries[ui.batchRun.activeIndex]?.currentActionTotal > 0
+        clearPendingBatchTraining()
+        const waitingForSettlement = !!pendingBatchSettle
+        pendingBatchSettle = null
+        clearTrainingCheckpoint()
         clearBatchTimer()
         for (const entry of ui.batchRun.entries) {
           if (entry.status === 'running' || entry.status === 'pending') {
@@ -3142,7 +3239,7 @@ document.addEventListener('click', async (event) => {
         ui.batchRun.finishedAt = serverNow()
         ui.batchRun.pauseReason = undefined
         ui.notice = '已停止批量培养；进行中的单人培养仍保留在培养页，可随时继续或放弃。'
-        if (!batchAsyncBusy && hasProgress) persist()
+        if (!batchAsyncBusy && !waitingForSettlement && hasProgress) persist()
         render()
       }
       break
@@ -3568,7 +3665,7 @@ document.addEventListener('click', async (event) => {
       if (!ui.recycleConfirm) break
       const cards = selectedRecycleCards()
       const ids = cards.map((card) => card.id)
-      if (!ids.length || JSON.stringify(cards) !== recyclePreviewSnapshot || (isOnlineMode() && recyclePreviewRevision !== onlineState.revision)) {
+      if (!ids.length || JSON.stringify(cards) !== recyclePreviewSnapshot) {
         ui.recycleConfirm = false
         showNotice('球员卡或存档状态已变化，请重新预览后确认。')
         break
