@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { restoreActiveEngine, startSingleChallenge } from '../src/game/actions.ts'
-import { renderMatch, syncMatchLiveDom } from '../src/ui/screens/match.ts'
+import { preserveLocalActiveMatch, renderMatch, syncMatchLiveDom } from '../src/ui/screens/match.ts'
 import { renderSpectate, syncSpectateLiveDom } from '../src/ui/spectate.ts'
 import { resetSpectateStore, spectateStore } from '../src/ui/spectate-store.ts'
 import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
@@ -251,5 +251,45 @@ describe('比赛页与观战页局部增量 DOM 刷新', () => {
       await new Promise((r) => setTimeout(r, 10))
     }
     expect(metaCalls).toBe(1)
+  })
+
+  it('preserveLocalActiveMatch 防止后台 SSE 旧快照把播放中的挑战赛倒回 0:00，同时允许另一设备推进或终场覆盖', () => {
+    const g = createInitialGame(123, '不倒带队')
+    expect(startSingleChallenge(g, g.aiTeams[0].id).ok).toBe(true)
+    const staleRemote = structuredClone(g)
+    const localEngine = restoreActiveEngine(g)!
+    localEngine.advanceTo(34) // 约 5:06 显示时钟
+    expect(localEngine.state.clock).toBeGreaterThan(30)
+
+    // 1. 服务端推送 clock=0 的旧快照：必须保留本地进度与运行中的引擎
+    const r1 = preserveLocalActiveMatch(g.activeMatch, staleRemote, localEngine)
+    expect(r1.keepEngine).toBe(true)
+    expect((staleRemote.activeMatch!.engineState as { clock: number }).clock).toBeGreaterThan(30)
+
+    // 2. 若另一设备已经踢得更靠后（clock=120）：允许采用远端更靠后的进度
+    const furtherRemote = structuredClone(g)
+    const furtherEngine = restoreActiveEngine(furtherRemote)!
+    furtherEngine.advanceTo(120)
+    furtherRemote.activeMatch!.engineState = furtherEngine.serialize()
+    const r2 = preserveLocalActiveMatch(g.activeMatch, furtherRemote, localEngine)
+    expect(r2.keepEngine).toBe(false)
+    expect((furtherRemote.activeMatch!.engineState as { clock: number }).clock).toBeGreaterThan(100)
+
+    // 3. 若另一设备已结束比赛（activeMatch=undefined）：不得强行保留旧比赛
+    const finishedRemote = structuredClone(g)
+    finishedRemote.activeMatch = undefined
+    const r3 = preserveLocalActiveMatch(g.activeMatch, finishedRemote, localEngine)
+    expect(r3.keepEngine).toBe(false)
+    expect(finishedRemote.activeMatch).toBeUndefined()
+
+    // 4. 联机预模拟直播（preplayed）：保留引擎实例且保留远端最新 liveTraceRev
+    const liveLocal = structuredClone(g)
+    liveLocal.activeMatch!.preplayed = true
+    liveLocal.activeMatch!.liveTraceRev = 'base'
+    const liveRemote = structuredClone(liveLocal)
+    liveRemote.activeMatch!.liveTraceRev = 's1-newrev'
+    const r4 = preserveLocalActiveMatch(liveLocal.activeMatch, liveRemote, localEngine)
+    expect(r4.keepEngine).toBe(true)
+    expect(liveRemote.activeMatch!.liveTraceRev).toBe('s1-newrev')
   })
 })

@@ -1,5 +1,5 @@
 import type { MatchKits } from '../club-kit.ts'
-import type { Player } from '../../game/types.ts'
+import type { ActiveMatchSave, GameState, Player } from '../../game/types.ts'
 import { restoreActiveEngine } from '../../game/actions.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import type { GameEngine } from '../../game/pes/engine.ts'
@@ -249,6 +249,42 @@ function matchShellKey(engine: GameEngine): string {
   const active = game.activeMatch!
   const state = engine.state
   return `${active.startedAt}|${active.context.seed}|${active.preplayed ? 1 : 0}|${state.finished ? 1 : 0}`
+}
+
+/**
+ * 联机 SSE 推送新存档时，保护正在客户端实时推进的本地比赛（挑战 / 巅峰 / 传奇 / 友谊 / 本地杯赛）与进行中的预模拟直播：
+ * - 服务器不会推进客户端驱动的挑战赛时钟，若远端快照落后或持平于本地引擎，必须保留本地进度与运行中的引擎，
+ *   防止后台 SSE / 节拍同步把播放中的动画倒回 0:00；
+ * - 同一场联机预模拟直播（preplayed）保留现有开球引擎实例，由 pes-pitch.ts 直接读取新的 liveTraceRev / liveShouts。
+ */
+export function preserveLocalActiveMatch(
+  previous: ActiveMatchSave | undefined,
+  next: GameState,
+  localEngine: GameEngine | null | undefined,
+): { keepEngine: boolean } {
+  const remote = next.activeMatch
+  if (!previous || !remote) return { keepEngine: false }
+  if (previous.startedAt !== remote.startedAt || previous.context.seed !== remote.context.seed) {
+    return { keepEngine: false }
+  }
+  if (previous.preplayed && remote.preplayed) {
+    return { keepEngine: !!localEngine }
+  }
+  if (!previous.context.isLeague && !previous.preplayed && !remote.context.isLeague && !remote.preplayed) {
+    const localClock = localEngine?.state.clock ?? (previous.engineState as { clock?: number } | undefined)?.clock ?? 0
+    const localStep = localEngine?.state.step ?? (previous.engineState as { step?: number } | undefined)?.step ?? 0
+    const remoteClock = (remote.engineState as { clock?: number } | undefined)?.clock ?? 0
+    const remoteStep = (remote.engineState as { step?: number } | undefined)?.step ?? 0
+    if (localClock > remoteClock + 1e-4 || (Math.abs(localClock - remoteClock) <= 1e-4 && localStep >= remoteStep)) {
+      if (localEngine) {
+        previous.engineState = localEngine.serialize()
+        previous.instructions = [...localEngine.state.instructions]
+      }
+      next.activeMatch = previous
+      return { keepEngine: !!localEngine }
+    }
+  }
+  return { keepEngine: false }
 }
 
 const matchLiveNodeCache = new WeakMap<HTMLElement, string>()

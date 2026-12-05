@@ -173,7 +173,7 @@ import { renderHome } from './screens/home.ts'
 import { recyclableCards, renderInventory, selectedRecycleCards } from './screens/inventory.ts'
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
-import { renderMatch, syncMatchLiveDom } from './screens/match.ts'
+import { preserveLocalActiveMatch, renderMatch, syncMatchLiveDom } from './screens/match.ts'
 import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, syncSpectateLiveDom, toggleSpectateDanmaku } from './spectate.ts'
 import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
@@ -655,8 +655,12 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   const offersBefore = firstLoad ? new Set<string>() : pendingOfferIds()
   const previous = game?.activeMatch
   const wasMatch = ui.screen === 'match'
+  const noticeBefore = ui.notice
   const clubChanged = firstLoad || next.clubName !== game.clubName || next.season.index !== game.season.index
   if (!clubChanged) preserveBatchProgress(next)
+  const preservedMatch = (!firstLoad && !clubChanged)
+    ? preserveLocalActiveMatch(previous, next, wasMatch ? ui.matchEngine : null)
+    : { keepEngine: false }
   if (clubChanged) {
     clearBatchState(true)
     ui.recycleSelectedIds = []
@@ -686,11 +690,16 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   upgradeNames(game)
   upgradeStarTraits(game)
   upgradeBurstAttr(game)
-  if (wasMatch && game.activeMatch) ui.matchEngine = restoreActiveEngine(game)
-  else if ((previous?.context.isLeague || previous?.preplayed) && !game.activeMatch) openFinishedLeague(previous!)
+  if (wasMatch && game.activeMatch) {
+    if (!preservedMatch.keepEngine) ui.matchEngine = restoreActiveEngine(game)
+  } else if ((previous?.context.isLeague || previous?.preplayed) && !game.activeMatch) openFinishedLeague(previous!)
   if (notice) ui.notice = notice
   maybeOpenChangelog()
-  render()
+  if (wasMatch && preservedMatch.keepEngine && !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore && !onlineState.restartNotice && !onlineState.updateAvailable) {
+    refreshLiveMatchView()
+  } else {
+    render()
+  }
   if (firstLoad) window.setTimeout(() => resumeSpectate(), 0)
   if (clubChanged && isOnlineMode()) void recoverStoredBatchSettlement()
   if (ui.screen === 'challenge' && ui.challengeMode === 'cup' && clubChanged) void loadChallengeOpponents()
@@ -1093,9 +1102,17 @@ async function submitChat(): Promise<void> {
   }
 }
 
+let lastOnlineBannerSig = ''
+
 function bootOnline(): void {
   setRemoteGameHandler((next) => applyOnlineGame(next))
-  subscribeOnline(() => render())
+  subscribeOnline(() => {
+    const sig = `${onlineState.status}|${onlineState.connected ? 1 : 0}|${onlineState.error}|${onlineState.updateAvailable ? 1 : 0}|${onlineState.restartNotice?.restartAt ?? ''}|${onlineState.restartNotice?.reason ?? ''}|${onlineState.user?.username ?? ''}`
+    const statusChanged = sig !== lastOnlineBannerSig
+    lastOnlineBannerSig = sig
+    if (!statusChanged && !ui.bootGate && !ui.accountOpen && (ui.screen === 'match' || ui.screen === 'spectate')) return
+    render()
+  })
   subscribeMarket((previous, previousLog) => announceMarket(previous, previousLog))
   subscribeChat((event) => {
     if (ui.chatOpen) {
@@ -5654,7 +5671,7 @@ function autoAdvanceSeason(): void {
   render()
 }
 
-let lastMatchBackgroundSaveAt = 0
+let lastMatchBackgroundSaveAt = Date.now()
 let deferredMatchSaveHandle: number | null = null
 let lastOfflineLeagueSyncAt = 0
 
@@ -5664,8 +5681,13 @@ function scheduleDeferredMatchSave(): void {
     deferredMatchSaveHandle = null
     if (ui.bootGate || !game.activeMatch) return
     lastMatchBackgroundSaveAt = Date.now()
-    // 比赛进行中的后台落盘：联机延迟推送服务器，避免每 4 秒高频上传与阻塞动画帧。
-    persist(isOnlineMode() ? 15_000 : undefined)
+    // 比赛播放期间只写本地缓存，不构造长延迟的远程 PUT 快照（避免 15 秒后上传旧时钟快照或阻塞 SSE 引发回退）；
+    // 真实远程同步仍由开赛、暂停、换人、战术、喊话、终场与切后台/关页立即触发。
+    if (isOnlineMode()) {
+      cacheOnlineGame(game)
+    } else {
+      persist()
+    }
   }
   const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
   if (typeof ric === 'function') {
