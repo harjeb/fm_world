@@ -26,7 +26,6 @@ import { game, ui } from '../state.ts'
 import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
 import { aggregatePerformance } from '../../game/player-performance.ts'
 import { APP_VERSION, CHANGELOG_RELEASES } from '../../game/changelog.ts'
-import { DOMAIN_NOTICE_OLD_HOST, DOMAIN_NOTICE_SEASON, DOMAIN_NOTICE_URL, shouldShowDomainNotice } from '../domain-notice.ts'
 import { chemistryPartners } from '../chemistry.ts'
 import { comparisonCandidates, renderPlayerComparison } from './player-comparison.ts'
 import { publicPlayerPanel } from '../club-view.ts'
@@ -528,55 +527,6 @@ export function renderChangelogOverlay(): string {
         <div class="btn-row modal-actions">
           <span class="muted small">随时可点击右上角「${esc(APP_VERSION)} 更新说明」再次查看</span>
           <button class="btn primary" data-action="changelog-close">${icon('check', 14)}我知道了</button>
-        </div>
-      </div>
-    </div>`
-}
-
-export function isDomainNoticeVisible(restoring = false): boolean {
-  const blocked =
-    restoring
-    || ui.accountOpen
-    || ui.newGameOpen
-    || (!ui.bootGate && ui.changelogOpen)
-  return shouldShowDomainNotice({
-    dismissed: ui.domainNoticeDismissed,
-    blocked,
-    publicSeasonIndex: publicConfig.seasonIndex,
-    bootGate: ui.bootGate,
-    onlineMode: isOnlineMode(),
-    gameSeasonIndex: game?.world?.seasonIndex ?? game?.season?.index ?? null,
-  })
-}
-
-export function renderDomainNoticeOverlay(restoring = false): string {
-  if (!isDomainNoticeVisible(restoring)) return ''
-  return `
-    <div class="overlay" data-action="domain-notice-close">
-      <div class="modal changelog-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="主页域名变更通知">
-        <button class="modal-close" data-action="domain-notice-close" aria-label="关闭">${icon('close', 16)}</button>
-        <div class="changelog-head">
-          <div class="kicker">重要通知 · 主页变更</div>
-          <span class="tag gold">第 ${DOMAIN_NOTICE_SEASON} 赛季过渡提醒</span>
-        </div>
-        <h1>游戏主页已更换为 ${esc(DOMAIN_NOTICE_URL)}</h1>
-        <p class="hint changelog-summary">原域名 ${esc(DOMAIN_NOTICE_OLD_HOST)} 现已跳转至新主站，所有球队、球员与进度数据完整保留。</p>
-        <div class="changelog-list">
-          <div class="changelog-card">
-            <div class="changelog-card-head">${tag('新网址', 'good')}<b>请更新书签并访问新主页</b></div>
-            <p>新主站地址：<b>${esc(DOMAIN_NOTICE_URL)}</b>（请收藏新地址，避免后续老域名停用后无法访问）。</p>
-          </div>
-          <div class="changelog-card">
-            <div class="changelog-card-head">${tag('登录提醒', 'gold')}<b>首次打开需重新输入一次账号密码</b></div>
-            <p>浏览器登录状态按域名隔离，切换到新域名后需重新登录一次，登录后所有存档自动同步。</p>
-          </div>
-        </div>
-        <div class="btn-row modal-actions">
-          <span class="muted small">本提示将在第 ${DOMAIN_NOTICE_SEASON + 1} 赛季开启后自动停止弹出</span>
-          <div class="btn-row">
-            <button type="button" class="btn ghost" data-action="domain-notice-copy">复制新网址</button>
-            <button type="button" class="btn primary" data-action="domain-notice-close">${icon('check', 14)}我知道了</button>
-          </div>
         </div>
       </div>
     </div>`
