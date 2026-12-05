@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { gunzipSync } from 'node:zlib'
 
 class FakeEvents {
   static current: FakeEvents
@@ -64,6 +65,39 @@ describe('联机保存与 SSE', () => {
     expect(online.onlineState.revision).toBe(7)
     expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ clubName: '最新跨设备进度' }))
   })
+})
+
+it('共享存档上传使用 gzip 压缩请求体', async () => {
+  vi.resetModules()
+  const store = new Map<string, string>([['fm-online-token', 'session']])
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  })
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('EventSource', FakeEvents)
+  const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(7)
+  game.shared = true
+  let uploaded: Record<string, unknown> | null = null
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/game' && init?.method !== 'PUT') return Response.json({ user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/game' && init?.method === 'PUT') {
+      const headers = init.headers as Record<string, string>
+      expect(headers['Content-Encoding']).toBe('gzip')
+      const raw = Buffer.from(await new Response(init.body).arrayBuffer())
+      uploaded = JSON.parse(gunzipSync(raw).toString('utf8')) as Record<string, unknown>
+      return Response.json({ ok: true, revision: 2, updatedAt: Date.now() })
+    }
+    throw new Error(`unexpected request: ${url}`)
+  }))
+  const online = await import('../src/online.ts')
+  await online.initOnline()
+  saveGame(game)
+  await online.flushOnlineNow()
+  expect(uploaded).not.toBeNull()
+  expect((uploaded as unknown as { baseRevision: number }).baseRevision).toBe(1)
 })
 
 it('直播喊话请求中断后使用原 clientRequestId 重试', async () => {
@@ -792,9 +826,26 @@ it('联机共享存档 PUT /api/game 上传前剥离服务端权威大字段并�
     vi.stubGlobal('window', { setTimeout, clearTimeout })
     vi.stubGlobal('EventSource', FakeEvents)
 
-    let lastPutBody = ''
+    let lastPutJson = ''
+    let lastPutBytes = 0
+    let lastPutEncoding = ''
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-      if (url === '/api/game' && init?.method === 'PUT') lastPutBody = String(init.body ?? '')
+      if (url === '/api/game' && init?.method === 'PUT') {
+        const headers = init.headers as Record<string, string> | undefined
+        lastPutEncoding = headers?.['Content-Encoding'] ?? ''
+        if (init.body instanceof ArrayBuffer || ArrayBuffer.isView(init.body)) {
+          const view = init.body instanceof ArrayBuffer
+            ? new Uint8Array(init.body)
+            : new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength)
+          lastPutBytes = view.byteLength
+          lastPutJson = lastPutEncoding === 'gzip'
+            ? gunzipSync(view).toString('utf8')
+            : Buffer.from(view).toString('utf8')
+        } else {
+          lastPutJson = String(init.body ?? '')
+          lastPutBytes = Buffer.byteLength(lastPutJson, 'utf8')
+        }
+      }
       return realFetch(`${baseUrl}${url}`, init)
     }))
 
@@ -810,8 +861,10 @@ it('联机共享存档 PUT /api/game 上传前剥离服务端权威大字段并�
     await online.flushOnlineNow()
 
     expect(online.onlineState.error).toBe('')
-    expect(lastPutBody.length).toBeLessThan(fullSize * 0.5)
-    const sent = JSON.parse(lastPutBody) as { game: import('../src/game/types.ts').GameState }
+    expect(lastPutEncoding).toBe('gzip')
+    expect(lastPutBytes).toBeLessThan(lastPutJson.length)
+    expect(lastPutJson.length).toBeLessThan(fullSize * 0.5)
+    const sent = JSON.parse(lastPutJson) as { game: import('../src/game/types.ts').GameState }
     expect(sent.game.aiTeams).toEqual([])
     expect(sent.game.matchHistory).toEqual([])
     expect(sent.game.season.fixtures).toEqual([])
@@ -943,4 +996,83 @@ it('收到 revision 超前的 state-sync 时主动拉取权威存档，避免旧
   FakeEvents.current.emit({ type: 'state-sync', revision: 5, serverTime: Date.now() })
   await vi.waitFor(() => expect(online.onlineState.revision).toBe(5))
   expect(handler).toHaveBeenCalledWith(expect.objectContaining({ clubName: '已更新最新队名' }))
+})
+
+it.each([200, 409])('后台 PUT 超时中断后，后续买人会原版本重送一次（重送结果 %i）并自动解锁', async (retryStatus) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  vi.stubGlobal('EventSource', FakeEvents)
+  const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(88)
+  const afterBuy = { ...structuredClone(game), clubName: '买人成功后的权威档' }
+  let putCount = 0
+  let buyCount = 0
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'tok', user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/game' && init?.method === 'PUT') {
+      putCount++
+      if (putCount === 1) return stallRequest(init!)
+      if (retryStatus === 409) return Response.json({ error: '存档已在另一设备更新', revision: 2, game }, { status: 409 })
+      return Response.json({ ok: true, revision: 2, updatedAt: Date.now() })
+    }
+    if (url === '/api/transfer/ai-buy') {
+      buyCount++
+      return Response.json({ ok: true, revision: 3, game: afterBuy })
+    }
+    throw new Error('unexpected request: ' + url)
+  }))
+  const online = await import('../src/online.ts')
+  await online.loginOnline('u', 'password')
+
+  // 1. 后台 PUT 超时：记录 interruptedSave 和超时错误
+  saveGame(game)
+  await vi.advanceTimersByTimeAsync(25_000)
+  expect(putCount).toBe(1)
+  expect(online.onlineState.error).toContain('超时')
+
+  // 2. 稍后玩家发起向 AI 买人：自动用原版本重送一次中断存档并恢复，不再永久锁死
+  const bought = await online.buyFromAIClubOnline({ teamId: 'ai_01', playerId: 'p1', offer: 100000, goal: 'promotion', role: 'first-team' })
+  expect(putCount).toBe(2)
+  expect(buyCount).toBe(1)
+  expect(online.onlineState.error).toBe('')
+  expect(online.onlineState.revision).toBe(3)
+  expect(bought.clubName).toBe('买人成功后的权威档')
+})
+
+it('PUT 返回非另一设备类 409（如锁阵）并拉回权威存档后清空错误，不再阻塞后续买人', async () => {
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
+  vi.stubGlobal('EventSource', FakeEvents)
+  const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+  const game = createInitialGame(91)
+  const serverLatest = { ...structuredClone(game), clubName: '锁阵回滚后的权威档' }
+  const afterBuy = { ...structuredClone(serverLatest), clubName: '买人成功' }
+  let buyCount = 0
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/login') return Response.json({ token: 'tok', user: { id: '1', username: 'u' }, game, revision: 1 })
+    if (url === '/api/game' && init?.method === 'PUT') {
+      return Response.json({ error: '阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算' }, { status: 409 })
+    }
+    if (url === '/api/game') return Response.json({ game: serverLatest, revision: 2 })
+    if (url === '/api/transfer/ai-buy') {
+      buyCount++
+      return Response.json({ ok: true, revision: 3, game: afterBuy })
+    }
+    throw new Error('unexpected request: ' + url)
+  }))
+  const online = await import('../src/online.ts')
+  const handler = vi.fn()
+  online.setRemoteGameHandler(handler)
+  await online.loginOnline('u', 'password')
+
+  saveGame(game)
+  await online.flushOnlineNow()
+  expect(online.onlineState.error).toBe('')
+  expect(online.onlineState.revision).toBe(2)
+  expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ clubName: '锁阵回滚后的权威档' }))
+
+  const bought = await online.buyFromAIClubOnline({ teamId: 'ai_01', playerId: 'p1', offer: 100000, goal: 'promotion', role: 'first-team' })
+  expect(buyCount).toBe(1)
+  expect(bought.clubName).toBe('买人成功')
 })

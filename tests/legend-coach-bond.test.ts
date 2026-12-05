@@ -158,6 +158,16 @@ describe('教练磨合名单评选', () => {
     const restored: BondHolder = { id: 'ai_07', players: structuredClone(team.players) }
     expect(coachBondIdsFor('ai_07', restored, restored.players, 2)).toEqual(['b', 'c'])
   })
+
+  it('冻结的共享 AI 球队对象在读取磨合名单时不抛 TypeError', () => {
+    const frozenTeam = Object.freeze({
+      id: 'ai_07',
+      players: [craftedPlayer('a', { age: 19, rating: 90 }), craftedPlayer('b', { age: 20, rating: 80 }), craftedPlayer('c', { age: 30 })],
+    }) as BondHolder
+    expect(() => coachBondIdsFor('ai_07', frozenTeam, frozenTeam.players, 1)).not.toThrow()
+    expect(coachBondIdsFor('ai_07', frozenTeam, frozenTeam.players, 1)).toEqual(['a', 'b'])
+    expect(frozenTeam.coachBond).toBeUndefined()
+  })
 })
 
 /** 把首发前几名设成全队仅有的年轻球员：名单评选结果 = 这几名首发，必然在本场名单里。 */

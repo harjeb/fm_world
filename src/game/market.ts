@@ -318,6 +318,23 @@ export function signFreeAgent(
   return result
 }
 
+/** 移除世界俱乐部名下的球星登记，兼容服务端共享只读冻结快照（写时复制，不原地改冻结对象）。 */
+function removeWorldClubStar(world: GameState['world'], clubId: string, playerId: string): void {
+  if (!world || Object.isFrozen(world)) return
+  const idx = world.clubs.findIndex((club) => club.id === clubId)
+  if (idx < 0) return
+  const worldClub = world.clubs[idx]
+  if (!worldClub.starPlayerIds.includes(playerId)) return
+  const nextIds = worldClub.starPlayerIds.filter((id) => id !== playerId)
+  if (Object.isFrozen(worldClub)) {
+    const clubs = Object.isFrozen(world.clubs) ? [...world.clubs] : world.clubs
+    clubs[idx] = { ...worldClub, starPlayerIds: nextIds }
+    if (clubs !== world.clubs) world.clubs = clubs
+  } else {
+    worldClub.starPlayerIds = nextIds
+  }
+}
+
 /** 单机/联机通用：向 AI 球队谈判买人。 */
 export function signClubPlayer(
   game: GameState,
@@ -359,8 +376,7 @@ export function signClubPlayer(
   team.players = team.players.filter((item) => item.id !== playerId)
   team.starPlayerIds = team.starPlayerIds.filter((id) => id !== playerId)
   team.playerNames = team.playerNames.filter((name) => name !== player.name)
-  const worldClub = game.world?.clubs.find((club) => club.id === clubId)
-  if (worldClub) worldClub.starPlayerIds = worldClub.starPlayerIds.filter((id) => id !== playerId)
+  removeWorldClubStar(game.world, clubId, playerId)
   const repaired = repairLineup(team.players, team.lineup)
   if (validateLineup(team.players, repaired.lineup).valid) team.lineup = repaired.lineup
   if (game.world?.transferTeams?.[clubId]) game.world.transferTeams[clubId] = team
@@ -521,8 +537,7 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   team.starPlayerIds = team.starPlayerIds.filter((id) => id !== playerId)
   team.playerNames = team.playerNames.filter((name) => name !== player.name)
   // 下赛季 AI 球队按世界名单重建，这里不清掉他就会再出现一个。
-  const worldClub = game.world?.clubs.find((club) => club.id === clubId)
-  if (worldClub) worldClub.starPlayerIds = worldClub.starPlayerIds.filter((id) => id !== playerId)
+  removeWorldClubStar(game.world, clubId, playerId)
   const repaired = repairLineup(team.players, team.lineup)
   if (validateLineup(team.players, repaired.lineup).valid) team.lineup = repaired.lineup
   return { ok: true }

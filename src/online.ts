@@ -288,6 +288,7 @@ let pendingRevision = 0
 let pendingSaveDelayMs = 250
 let pendingBatchTraining: { epoch: number; key: string; playerId: string; baseRevision: number; requestId: string; books: string[]; points: number } | null = null
 let interruptedSave: { game: GameState; baseRevision: number; epoch: number } | null = null
+let saveConflictError = false
 let trainingRequestSeq = 0
 let pendingSingleTraining: { key: string; baseRevision: number; requestId: string; epoch: number; books: string[]; points: number } | null = null
 let saveTimer: number | null = null
@@ -322,6 +323,22 @@ function authHeaders(): Record<string, string> {
     'X-FM-Lazy-Cup': '1',
     'X-FM-Slim': '1',
     ...(token ? { Authorization: `Bearer ${token}`, 'X-FM-Client': clientId } : {}),
+  }
+}
+
+/**
+ * 联机存档上传可达数百 KB，手机上行常在 20 秒边缘。共享存档改用 gzip 请求体，
+ * 体积通常降到十分之一；浏览器不支持或压缩失败时静默回退明文，服务端两种都接受。
+ */
+async function encodeSaveUpload(json: string): Promise<{ body: BodyInit; headers: Record<string, string> }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-FM-Slim': '1' }
+  if (typeof CompressionStream === 'undefined') return { body: json, headers }
+  try {
+    const compressed = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))
+    const body = await new Response(compressed).arrayBuffer()
+    return { body, headers: { ...headers, 'Content-Encoding': 'gzip' } }
+  } catch {
+    return { body: json, headers }
   }
 }
 
@@ -469,6 +486,13 @@ function applyStatePatch(base: GameState, data: StatePatchResponse, options: { i
   }
   return hydrateOnlineGame(next as GameState)
 }
+function clearSaveConflictError(): void {
+  if (saveConflictError || onlineState.error.includes('另一设备')) {
+    onlineState.error = ''
+    saveConflictError = false
+  }
+}
+
 function triggerResyncFromServer(): void {
   if (!token || !isOnlineMode() || resyncPending) return
   const epoch = sessionEpoch
@@ -487,7 +511,7 @@ function triggerResyncFromServer(): void {
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)
-        if (onlineState.error.includes('另一设备')) onlineState.error = ''
+        clearSaveConflictError()
         remoteGameHandler?.(current.game)
         if (publicWorld && current.game.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
@@ -754,6 +778,7 @@ export async function updateAccountCredentialsOnline(payload: {
 
 function resetOnlineSessionBuffers(clearSynced = false): void {
   interruptedSave = null
+  saveConflictError = false
   pendingSingleTraining = null
   deferredState = null
   deferredPatches = []
@@ -1032,7 +1057,7 @@ function connectEvents(): void {
               const next = applyStatePatch(syncedGame, parsed)
               noteSyncedGame(next)
               onlineState.revision = parsed.revision
-              if (onlineState.error.includes('另一设备')) onlineState.error = ''
+              clearSaveConflictError()
               remoteGameHandler?.(next)
             } else {
               triggerResyncFromServer()
@@ -1054,7 +1079,7 @@ function connectEvents(): void {
         const next = applyStatePatch(syncedGame, parsed)
         noteSyncedGame(next)
         onlineState.revision = parsed.revision
-        if (onlineState.error.includes('另一设备')) onlineState.error = ''
+        clearSaveConflictError()
         remoteGameHandler?.(next)
         if (publicWorld && next.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
@@ -1077,7 +1102,7 @@ function connectEvents(): void {
         onlineState.revision = data.revision
         noteSyncedGame(data.game)
         if (data.source !== clientId) {
-          if (onlineState.error.includes('另一设备')) onlineState.error = ''
+          clearSaveConflictError()
           remoteGameHandler?.(data.game)
         }
       }
@@ -1251,11 +1276,16 @@ async function flushSave(): Promise<'conflict' | void> {
   const baseRevision = pendingRevision
   pendingGame = null
   try {
+    // 联赛直播回放、服务端权威共享字段与已入库挑战战报不重复上传，避免大存档触发 413。
+    const json = JSON.stringify({ game: prepareUploadGame(game), baseRevision })
+    const upload = game.shared
+      ? await encodeSaveUpload(json)
+      : { body: json, headers: { 'Content-Type': 'application/json', 'X-FM-Slim': '1' } }
+    if (epoch !== sessionEpoch || !isOnlineMode()) return
     const result = await requestJson<{ ok: boolean; revision: number; updatedAt: number; resync?: boolean; patchComplete?: boolean; baseRevision?: number; patch?: Record<string, unknown> }>('/api/game', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'X-FM-Slim': '1' },
-      // 联赛直播回放、服务端权威共享字段与已入库挑战战报不重复上传，避免大存档触发 413。
-      body: JSON.stringify({ game: prepareUploadGame(game), baseRevision }),
+      headers: upload.headers,
+      body: upload.body,
     }, SAVE_TIMEOUT_MS)
     if (epoch !== sessionEpoch || !isOnlineMode()) return
     interruptedSave = null
@@ -1283,6 +1313,7 @@ async function flushSave(): Promise<'conflict' | void> {
     noteSyncedGame(savedGame)
     onlineState.lastSync = result.updatedAt
     onlineState.error = ''
+    saveConflictError = false
     if (result.patch) remoteGameHandler?.(pendingGame ?? savedGame)
   } catch (error) {
     if (epoch !== sessionEpoch || !isOnlineMode()) return
@@ -1291,9 +1322,11 @@ async function flushSave(): Promise<'conflict' | void> {
     const status = error instanceof HttpError ? error.status : undefined
     const payload = error instanceof HttpError ? error.payload : undefined
     const isOtherDevice = message.includes('另一设备')
+    const isConflict = status === 409 || isOtherDevice
     interruptedSave = interruptedRequest(error) ? { game, baseRevision, epoch } : null
+    saveConflictError = isConflict
     onlineState.error = message
-    if (status === 409 || isOtherDevice) {
+    if (isConflict) {
       try {
         const inline = payload?.game && typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)
           ? { game: payload.game as GameState, revision: payload.revision }
@@ -1311,7 +1344,8 @@ async function flushSave(): Promise<'conflict' | void> {
             saveTimer = null
           }
         }
-        if (isOtherDevice) onlineState.error = ''
+        onlineState.error = ''
+        saveConflictError = false
         remoteGameHandler?.(current.game)
       } catch {
         // 留到下一次 SSE/手动刷新。
@@ -1330,7 +1364,7 @@ async function flushSave(): Promise<'conflict' | void> {
           onlineState.revision = deferredState.revision
           onlineState.lastSync = Date.now()
           noteSyncedGame(deferredState.game)
-          if (onlineState.error.includes('另一设备')) onlineState.error = ''
+          clearSaveConflictError()
           remoteGameHandler?.(deferredState.game)
         }
         deferredState = null
@@ -1357,7 +1391,7 @@ async function flushSave(): Promise<'conflict' | void> {
           }
         }
         if (applied && !deferredResync && syncedGame) {
-          if (onlineState.error.includes('另一设备')) onlineState.error = ''
+          clearSaveConflictError()
           remoteGameHandler?.(syncedGame)
         }
       }
@@ -1540,7 +1574,7 @@ function applyRecoveredSnapshot(
   onlineState.revision = current.revision
   onlineState.lastSync = Date.now()
   noteSyncedGame(current.game)
-  if (onlineState.error.includes('另一设备')) onlineState.error = ''
+  clearSaveConflictError()
   remoteGameHandler?.(current.game)
   notify()
   return current.game
@@ -1972,8 +2006,20 @@ export async function nextWorldSeasonOnline(): Promise<GameState> {
 }
 
 async function requireSyncedOnline(): Promise<void> {
+  const epoch = sessionEpoch
+  const hadActiveSave = !!(pendingGame || saving)
   await flushOnlineNow()
   if (resyncPending) await resyncPending
+  // 早前后台 PUT 超时中断后，用户再次发起买人/转会等联机动作时用原版本重试一次，避免页面被旧超时错误永久锁死。
+  if (!hadActiveSave && epoch === sessionEpoch && isOnlineMode() && interruptedSave?.epoch === epoch) {
+    const retry = interruptedSave
+    interruptedSave = null
+    pendingGame = retry.game
+    pendingRevision = retry.baseRevision
+    await flushSave()
+    await flushOnlineNow()
+    if (resyncPending) await resyncPending
+  }
   if (onlineState.status !== 'online' || onlineState.error) throw new Error(onlineState.error || '请先连接服务器')
 }
 
@@ -2003,7 +2049,7 @@ function applyActionResultPatch(epoch: number, result: ActionPatchResult, option
   if (advance) {
     onlineState.revision = Math.max(onlineState.revision, result.revision)
     onlineState.lastSync = Date.now()
-    if (onlineState.error.includes('另一设备')) onlineState.error = ''
+    clearSaveConflictError()
   }
   remoteGameHandler?.(next)
   notify()

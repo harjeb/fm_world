@@ -211,7 +211,7 @@ export function registerAIStar(
 ): boolean {
   if (!isRealStar(player)) return false
   let changed = false
-  if (team) {
+  if (team && !Object.isFrozen(team)) {
     if (!team.starPlayerIds.includes(player.id)) {
       team.starPlayerIds = [...team.starPlayerIds, player.id]
       changed = true
@@ -221,21 +221,41 @@ export function registerAIStar(
       changed = true
     }
   }
-  if (world) {
-    for (const other of world.clubs) {
+  if (world && !Object.isFrozen(world)) {
+    let clubs = world.clubs
+    const replaceClub = (index: number, nextClub: WorldClub) => {
+      if (Object.isFrozen(clubs)) {
+        clubs = [...clubs]
+        world.clubs = clubs
+      }
+      clubs[index] = nextClub
+    }
+    for (let i = 0; i < clubs.length; i++) {
+      const other = clubs[i]
       if (other.id === clubId) continue
       if (other.starPlayerIds.includes(player.id)) {
-        other.starPlayerIds = other.starPlayerIds.filter((id) => id !== player.id)
+        const nextIds = other.starPlayerIds.filter((id) => id !== player.id)
+        if (Object.isFrozen(other)) replaceClub(i, { ...other, starPlayerIds: nextIds })
+        else other.starPlayerIds = nextIds
         changed = true
       }
     }
-    const club = world.clubs.find((item) => item.id === clubId)
-    if (club && !club.starPlayerIds.includes(player.id)) {
-      club.starPlayerIds = [...club.starPlayerIds, player.id]
-      changed = true
+    const clubIdx = clubs.findIndex((item) => item.id === clubId)
+    if (clubIdx >= 0) {
+      const club = clubs[clubIdx]
+      if (!club.starPlayerIds.includes(player.id)) {
+        const nextIds = [...club.starPlayerIds, player.id]
+        if (Object.isFrozen(club)) replaceClub(clubIdx, { ...club, starPlayerIds: nextIds })
+        else club.starPlayerIds = nextIds
+        changed = true
+      }
     }
     if (world.starAges[player.id] === undefined) {
-      world.starAges[player.id] = player.age ?? 24
+      if (Object.isFrozen(world.starAges)) {
+        world.starAges = { ...world.starAges, [player.id]: player.age ?? 24 }
+      } else {
+        world.starAges[player.id] = player.age ?? 24
+      }
       changed = true
     }
   }

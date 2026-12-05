@@ -3186,17 +3186,35 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const markNotForSale = body.markNotForSale === true
     const offer = account.game.transferOffers?.find((item) => item.id === offerId)
     const buyer = offer ? sharedMarketClubs([offer.clubId], account)[0] : undefined
-    const result = respondToOffer(account.game, offerId, accept, now(), buyer, serverSeason(), markNotForSale)
+    const staged = structuredClone(account.game)
+    const stagedBuyer = buyer
+      ? { ...buyer, team: structuredClone(buyer.team), state: structuredClone(buyer.state) }
+      : undefined
+    const result = respondToOffer(staged, offerId, accept, now(), stagedBuyer, serverSeason(), markNotForSale)
     if (result.ok) {
       if (accept) {
-        if (offer && buyer) {
-          const moved = buyer.team.players.find((p) => p.id === offer.playerId)
-          if (moved) registerAIStar(sharedWorld.world, buyer.id, buyer.team, moved)
+        if (offer && stagedBuyer) {
+          sharedWorld.teams![stagedBuyer.id] = stagedBuyer.team
+          sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
+          const moved = stagedBuyer.team.players.find((p) => p.id === offer.playerId)
+          if (moved) registerAIStar(sharedWorld.world, stagedBuyer.id, stagedBuyer.team, moved)
         }
+        account.game = staged
+        accountSync.delete(account)
         publishAccountDeal(account)
+        publishClub(account)
         persistWorld()
+        pullSharedTeams(account)
+        pullSharedWorld(account)
+        if (account.game.shared) account.game.reserveStars = frozenSharedReserveStars()
+      } else {
+        staged.world = account.game.world
+        staged.aiTeams = account.game.aiTeams
+        staged.reserveStars = account.game.reserveStars
+        account.game = staged
+        accountSync.delete(account)
+        publishClub(account)
       }
-      publishClub(account)
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -4793,8 +4811,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       serveStatic(req, res, url)
     } catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        if (!res.headersSent) json(res, 413, { error: error.message })
+      if (error instanceof PayloadTooLargeError || error instanceof InvalidRequestBodyError) {
+        if (!res.headersSent) json(res, error.status, { error: error.message })
         else res.end()
         return
       }
@@ -7534,6 +7552,22 @@ class PayloadTooLargeError extends Error {
   constructor() { super('请求体过大') }
 }
 
+class InvalidRequestBodyError extends Error {
+  readonly status = 400
+  constructor(message: string) { super(message) }
+}
+
+/** 解压请求体时同样限制展开后大小，避免压缩炸弹把主线程内存打满。 */
+function gunzipBody(buffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    zlib.gunzip(buffer, { maxOutputLength: MAX_JSON_BODY_BYTES }, (error, result) => {
+      if (!error) return resolve(result)
+      if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') return reject(new PayloadTooLargeError())
+      reject(new InvalidRequestBodyError('请求体解压失败'))
+    })
+  })
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
   let size = 0
@@ -7544,7 +7578,13 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     chunks.push(buf)
   }
   if (chunks.length === 0) return {}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+  const raw = Buffer.concat(chunks)
+  const rawEncoding = req.headers['content-encoding']
+  const encoding = (Array.isArray(rawEncoding) ? rawEncoding[0] : rawEncoding)?.trim().toLowerCase()
+  let body: Buffer = raw
+  if (encoding === 'gzip' || encoding === 'x-gzip') body = await gunzipBody(raw)
+  else if (encoding && encoding !== 'identity') throw new InvalidRequestBodyError(`不支持的请求体编码：${encoding}`)
+  return JSON.parse(body.toString('utf8')) as Record<string, unknown>
 }
 
 function isPlayerCard(value: unknown): boolean {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
@@ -95,6 +96,29 @@ describe('联机服务器 / 账号 / SSE', () => {
     expect(next.revision).toBe(saved.revision)
     expect(next.game.lineup.tactics.tempo).toBe('slow')
     expect(next.game.clubName).toBe(originalName)
+  })
+
+  it('接受 gzip 压缩的存档请求体，并拒绝损坏的压缩体', async () => {
+    const { base } = await start()
+    const account = await register(base, 'gzip_save')
+    const headers = { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }
+    const current = await (await fetch(`${base}/api/game`, { headers: { Authorization: `Bearer ${account.token}` } })).json() as { revision: number; game: Record<string, any> }
+    current.game.lineup.tactics.tempo = 'slow'
+    const put = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: gzipSync(Buffer.from(JSON.stringify({ game: current.game, baseRevision: current.revision }))),
+    })
+    expect(put.status).toBe(200)
+    const saved = await (await fetch(`${base}/api/game`, { headers: { Authorization: `Bearer ${account.token}` } })).json() as { game: Record<string, any> }
+    expect(saved.game.lineup.tactics.tempo).toBe('slow')
+
+    const broken = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: Buffer.from('not gzip'),
+    })
+    expect(broken.status).toBe(400)
   })
 
   it('拒绝缺失或损坏赛程的存档，不污染已保存的数据', async () => {

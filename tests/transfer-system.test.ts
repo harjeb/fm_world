@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
-import { readStoredWorld } from './account-storage-helpers.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts } from './account-storage-helpers.ts'
 import {
   AI_SEASON_BUY_LIMIT,
   AI_SEASON_BUY_LIMIT_EXPANDED,
@@ -27,7 +27,7 @@ import {
   releaseChance,
 } from '../src/game/transfer-rules.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
-import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue } from '../src/game/ai-club.ts'
+import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, registerAIStar } from '../src/game/ai-club.ts'
 import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
 import { refreshAILineups, validateLineup } from '../src/game/squad.ts'
 import { currentEnergy, settleEnergy } from '../src/game/energy.ts'
@@ -660,5 +660,80 @@ describe('联机：向 AI 球队买人走服务器', () => {
     const unsetBody = await unsetRes.json() as { ok: boolean; game: { roster: { id: string; notForSale: boolean }[] } }
     expect(unsetBody.ok).toBe(true)
     expect(unsetBody.game.roster.find((p) => p.id === target.id)?.notForSale).toBe(false)
+  })
+
+  it('联机接受 AI 对真实球星的报价不会因冻结共享世界报 500，且球星正确转入对方俱乐部', async () => {
+    // 1. 直接验证 registerAIStar 对冻结 world.clubs / club / starAges 走写时复制不抛 TypeError
+    const frozenClub = Object.freeze({ id: 'ai_buyer', starPlayerIds: Object.freeze([]) as unknown as string[] })
+    const frozenWorld = {
+      clubs: Object.freeze([frozenClub]) as unknown as GameState['world'] extends infer W ? W extends { clubs: infer C } ? C : never : never,
+      starAges: Object.freeze({}) as Record<string, number>,
+    }
+    expect(() => registerAIStar(frozenWorld, 'ai_buyer', undefined, {
+      id: 'star_frozen_1', name: '测试球星', age: 23, starKey: 'test_star_frozen_1', era: 'classic',
+    })).not.toThrow()
+    expect(frozenWorld.clubs[0].starPlayerIds).toContain('star_frozen_1')
+    expect(frozenWorld.starAges['star_frozen_1']).toBe(23)
+
+    // 2. 真实联机服务端：经过重启与拉取后 account.game.world 持有冻结的共享 clubs / starAges，接受报价应返回 200
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-offer-star-'))
+    dirs.push(dataDir)
+    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    const reg = await (await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'offer_star_seller', password: 'secret123' }),
+    })).json() as { token: string; game: GameState; revision: number }
+    const headers = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+    await app.shutdown()
+    servers.pop()
+
+    const stored = readStoredAccounts(dataDir)
+    const acc = stored.accounts[0]!
+    const starterIds = new Set(acc.game.lineup.starters.map((s) => s.playerId))
+    const soldStar = acc.game.roster.find((p) => !starterIds.has(p.id)) ?? acc.game.roster.at(-1)!
+    soldStar.starKey = 'test_real_star_offer'
+    soldStar.era = 'classic'
+    const buyerTeam = acc.game.aiTeams[0]!
+    const offerAmount = 100_000
+    acc.game.transferOffers = [{
+      id: 'offer-real-star-1',
+      clubId: buyerTeam.id,
+      clubName: buyerTeam.name,
+      playerId: soldStar.id,
+      playerName: soldStar.name,
+      amount: offerAmount,
+      value: offerAmount,
+      status: 'pending',
+      createdAt: Date.now() - 1000,
+      expiresAt: Date.now() + 24 * 3600_000,
+    }]
+    writeStoredAccounts(dataDir, stored)
+
+    const restarted = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(restarted)
+    await new Promise<void>((resolve) => restarted.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(restarted.server.address() as AddressInfo).port}`
+
+    // 先 GET /api/game 确保 pullSharedWorld 将冻结共享 world 挂到 account.game.world
+    const before = await (await fetch(`${base2}/api/game`, { headers })).json() as { game: GameState }
+    const balanceBefore = economyOf(before.game).balance
+
+    const res = await fetch(`${base2}/api/transfer/offer`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ offerId: 'offer-real-star-1', accept: true }),
+    })
+    const body = await res.json() as { ok: boolean; error?: string; game: GameState }
+    expect(res.status, body.error).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.game.roster.some((p) => p.id === soldStar.id)).toBe(false)
+    expect(economyOf(body.game).balance).toBe(balanceBefore + offerAmount)
+
+    const world = await (await fetch(`${base2}/api/world/teams`, { headers })).json() as { clubs: { id: string; players: { id: string }[] }[] }
+    expect(world.clubs.find((c) => c.id === buyerTeam.id)!.players.some((p) => p.id === soldStar.id)).toBe(true)
   })
 })
