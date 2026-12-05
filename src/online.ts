@@ -4,7 +4,7 @@ import type { Auction, AuctionResult } from './game/auction.ts'
 import type { DailyBestXISet } from './game/types.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
-import { isChatClubMentionName } from './game/chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
@@ -269,6 +269,14 @@ const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
 let sessionEpoch = 0
 let eventSource: EventSource | null = null
+let eventReconnectTimer: ReturnType<typeof setTimeout> | null = null
+let eventReconnectDelayMs = 3_000
+const clearEventReconnect = (): void => {
+  if (eventReconnectTimer !== null) {
+    clearTimeout(eventReconnectTimer)
+    eventReconnectTimer = null
+  }
+}
 let deferredState: StateResponse | null = null
 let deferredPatches: StatePatchResponse[] = []
 let deferredResync = false
@@ -765,6 +773,7 @@ export async function logoutOnline(): Promise<void> {
   } catch {
     // 离线退出也要清掉本地令牌。
   }
+  clearEventReconnect()
   eventSource?.close()
   eventSource = null
   resetSpectateStore()
@@ -851,7 +860,10 @@ function acceptSession(data: AuthResponse): void {
 
 function connectEvents(): void {
   if (!token || typeof EventSource === 'undefined') return
+  clearEventReconnect()
   eventSource?.close()
+  const epoch = sessionEpoch
+  const closedState = typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2
   const params = new URLSearchParams({
     token,
     client: clientId,
@@ -868,8 +880,11 @@ function connectEvents(): void {
       params.set('liveTraceRev', syncedGame.activeMatch.liveTraceRev ?? '')
     }
   }
-  eventSource = new EventSource(`/api/events?${params.toString()}`)
-  eventSource.onopen = () => {
+  const source = new EventSource(`/api/events?${params.toString()}`)
+  eventSource = source
+  source.onopen = () => {
+    if (epoch !== sessionEpoch || source !== eventSource) return
+    eventReconnectDelayMs = 3_000
     if (pushedClubCosmetics.size) pushedClubCosmetics.clear()
     if (publicWorld) void refreshPublicWorld()
     if (viewedClub) void refreshPublicClub(viewedClub.requested).catch(() => {})
@@ -883,11 +898,24 @@ function connectEvents(): void {
     }
     notify()
   }
-  eventSource.onerror = () => {
+  source.onerror = () => {
+    if (epoch !== sessionEpoch || source !== eventSource) return
     onlineState.connected = false
     notify()
+    // Nginx/Cloudflare 返回 400/502/503 会将原生 EventSource 置为 CLOSED 并停止自动重连，需手动退避拉起。
+    if (source.readyState === closedState && onlineState.status === 'online' && token) {
+      source.close()
+      eventSource = null
+      clearEventReconnect()
+      const delay = eventReconnectDelayMs
+      eventReconnectDelayMs = Math.min(30_000, eventReconnectDelayMs * 2)
+      eventReconnectTimer = setTimeout(() => {
+        eventReconnectTimer = null
+        if (epoch === sessionEpoch && token && onlineState.status === 'online' && !eventSource) connectEvents()
+      }, delay)
+    }
   }
-  eventSource.onmessage = (event) => {
+  source.onmessage = (event) => {
     try {
       const parsed = JSON.parse(event.data) as SsePayload
       if (parsed.type === 'market') {
@@ -943,6 +971,7 @@ function connectEvents(): void {
         }
         pendingGame = null
         resetOnlineSessionBuffers(false)
+        clearEventReconnect()
         eventSource?.close()
         eventSource = null
         setRemoteSaver(null)
@@ -1146,17 +1175,32 @@ export async function sendChatOnline(text: string, share?: ChatShareRequest): Pr
   try {
     if (share) await flushOnlineNow()
     if (epoch !== sessionEpoch) throw new Error('联机会话已变化')
-    const data = await requestJson<{ message: ChatMessage; assistantNotice?: string }>('/api/chat', {
+    const data = await requestJson<{ message: ChatMessage; assistantNotice?: string; messages?: ChatMessage[] }>('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(share ? { text, share } : { text }),
     })
     if (epoch !== sessionEpoch) throw new Error('联机会话已变化')
-    const alreadyHad = chatState.messages.some((item) => item.id === data.message.id)
-    chatState.messages = appendChatMessage(chatState.messages, data.message, CHAT_HISTORY_LIMIT)
+    const incoming = Array.isArray(data.messages) && data.messages.some(item => item.id === data.message.id)
+      ? data.messages.filter(isValidChatMessage)
+      : [data.message]
+    const seenIds = new Set(chatState.messages.map((item) => item.id))
+    const appended: ChatMessage[] = []
+    for (const msg of incoming) {
+      chatState.messages = appendChatMessage(chatState.messages, msg, CHAT_HISTORY_LIMIT)
+      if (!seenIds.has(msg.id)) {
+        seenIds.add(msg.id)
+        appended.push(msg)
+      }
+    }
     markChatSeen()
-    if (!alreadyHad) {
-      for (const listener of chatListeners) listener({ kind: 'append', added: data.message })
+    for (const msg of appended) {
+      for (const listener of chatListeners) listener({ kind: 'append', added: msg })
+    }
+    if (!onlineState.connected && text.includes(CHAT_ASSISTANT_NAME) && /[@＠]/.test(text) && !incoming.some(msg => msg.accountId === CHAT_ASSISTANT_ID && msg.at >= data.message.at)) {
+      if (!eventSource && token) connectEvents()
+      setTimeout(() => { if (epoch === sessionEpoch && !onlineState.connected) void refreshChatOnline() }, 2_000)
+      setTimeout(() => { if (epoch === sessionEpoch && !onlineState.connected) void refreshChatOnline() }, 8_000)
     }
     return data
   } finally {

@@ -113,12 +113,12 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(chatMentionDraft('hi @', 4)?.query).toBe('')
   })
 
-  it('按完整球队名匹配 @，支持空格、标点和单字队名', () => {
-    const names = ['蓝月', '蓝月 联队', '星·海FC', '光', '小助手']
-    const text = '看下 @蓝月 联队，＠星·海fc！@光 @蓝月联队 @蓝月-其他 @光华 alice@光'
+  it('按完整球队名匹配 @，支持空格、标点和单字队名，并允许 @小助手 后紧跟问题正文', () => {
+    const names = ['蓝月', '蓝月 联队', '星·海FC', '光', '小助手', '小助手Pro']
+    const text = '看下 @蓝月 联队，＠星·海fc！@光 @蓝月联队 @蓝月-其他 @光华 alice@光 @小助手在线人数 @小助手Pro 在线'
     const mentions = matchChatMentionNames(text, names)
-    expect(mentions.map(mention => mention.name)).toEqual(['蓝月 联队', '星·海FC', '光'])
-    expect(mentions.map(mention => text.slice(mention.start, mention.end))).toEqual(['@蓝月 联队', '＠星·海fc', '@光'])
+    expect(mentions.map(mention => mention.name)).toEqual(['蓝月 联队', '星·海FC', '光', '小助手', '小助手Pro'])
+    expect(mentions.map(mention => text.slice(mention.start, mention.end))).toEqual(['@蓝月 联队', '＠星·海fc', '@光', '@小助手', '@小助手Pro'])
     expect(chatMentionDraft('问 @蓝月 联', 7, names)?.query).toBe('蓝月 联')
     expect(chatMentionDraft('@蓝月 联队 你好', 9, names)).toBeNull()
   })
@@ -535,9 +535,21 @@ describe('全服聊天（纯函数与服务端）', () => {
       body: JSON.stringify({ text: '@小助手 现在有多少人在线？' }),
     })
     expect(askOnline.status).toBe(200)
+    const askOnlineBody = await askOnline.json() as { messages: Array<{ accountId: string; text: string }> }
+    expect(askOnlineBody.messages.some(m => m.accountId === CHAT_ASSISTANT_ID && m.text.includes('目前有 1 名玩家在线'))).toBe(true)
     const onlineReply = await readSseUntil(reader, data => data.type === 'chat' && data.message?.accountId === CHAT_ASSISTANT_ID, renamedSnap.rest)
     expect(onlineReply.data.message.text).toBe('@皇家北极星 目前有 1 名玩家在线（按保持游戏连接的账号去重）。')
     expect(onlineReply.data.message.mentions[0].accountId).toBe(alice.user.id)
+
+    // 即使不加空格（@小助手在线人数），也能正常识别并立即在响应中返回小助手回复
+    clock += CHAT_COOLDOWN_MS + 100
+    const noSpaceAsk = await fetch(`${base}/api/chat`, {
+      method: 'POST', headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '@小助手在线人数' }),
+    })
+    expect(noSpaceAsk.status).toBe(200)
+    const noSpaceBody = await noSpaceAsk.json() as { messages: Array<{ accountId: string; text: string }> }
+    expect(noSpaceBody.messages.filter(m => m.accountId === CHAT_ASSISTANT_ID).length).toBeGreaterThanOrEqual(2)
 
     sseController.abort()
   })

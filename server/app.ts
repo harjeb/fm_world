@@ -2733,7 +2733,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     broadcastChatAppend(message)
   }
 
-  function answerChatQuestion(account: Account, text: string, assistantTokens: readonly ChatMentionMatch[], share?: ChatAttachment): string | undefined {
+  function answerChatQuestion(account: Account, text: string, assistantTokens: readonly ChatMentionMatch[], share?: ChatAttachment): { error?: string; done?: Promise<void> } {
     let question = ''
     let cursor = 0
     for (const token of assistantTokens) {
@@ -2772,8 +2772,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return [buildAssistantMatchEvidence(record, trace, share?.kind === 'goal' ? share.goalIndex : undefined, entry ? 'published_job' : 'account_archive', publicSharerUsername)]
     }) : undefined
     const result = chatAssistant.ask(account.id, question, share, loadEvidence)
-    if (!result.ok) return result.error
-    void result.answer.then(answer => {
+    if (!result.ok) return { error: result.error }
+    const done = result.answer.then(answer => {
       if (closed) return
       const t = now()
       const clubName = accountClubName(account) || '教练'
@@ -2789,6 +2789,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         mentions: [{ accountId: account.id, clubName }],
       })
     }).catch(() => { console.warn('无法发布小助手回复。') })
+    return { done }
   }
 
   function chatMentionClubs(): { accountId: string; clubName: string }[] {
@@ -2874,7 +2875,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     account: Account,
     rawText: unknown,
     rawShare?: unknown,
-  ): { ok: true; message: ChatMessage; assistantNotice?: string } | { ok: false; error: string; status: number } {
+  ): { ok: true; message: ChatMessage; assistantNotice?: string; assistantDone?: Promise<void> } | { ok: false; error: string; status: number } {
     const parsedShare = parseChatShareRequest(rawShare)
     if (parsedShare === 'invalid') {
       return { ok: false, error: '分享附件格式无效', status: 400 }
@@ -3024,10 +3025,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
     appendPublicChat(message)
-    const assistantNotice = assistantTokens.length
+    const assistant = assistantTokens.length
       ? answerChatQuestion(account, message.text, assistantTokens, share)
       : undefined
-    return { ok: true, message, assistantNotice }
+    return { ok: true, message, assistantNotice: assistant?.error, assistantDone: assistant?.done }
   }
 
   /** 联机改俱乐部名字：最多 8 个字，不能和全服任何其他球队（AI 球队或别的教练的球队）重名。 */
@@ -6911,7 +6912,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (body.share !== undefined) advanceAccount(account)
       const sent = postChat(account, body.text, body.share)
       if (!sent.ok) return json(res, sent.status, { error: sent.error })
-      json(res, 200, { ...sent, messages: chatMessages, serverTime: now() })
+      const { assistantDone, ...reply } = sent
+      if (assistantDone) await Promise.race([assistantDone, new Promise<void>(resolve => setTimeout(resolve, 150))])
+      json(res, 200, { ...reply, messages: chatMessages, serverTime: now() })
       return
     }
 

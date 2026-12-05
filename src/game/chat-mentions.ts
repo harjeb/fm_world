@@ -26,7 +26,7 @@ export function matchChatMentionNames(text: string, names: readonly string[]): C
     if (start < (matches.at(-1)?.end ?? 0)) continue
     const from = start + 1
     const candidate = candidates.find(({ name, key }) => text.slice(from, from + name.length).toLowerCase() === key
-      && !/^[\p{L}\p{N}\p{M}_@＠-]/u.test(text.slice(from + name.length)))
+      && (isChatAssistantName(name) || !/^[\p{L}\p{N}\p{M}_@＠-]/u.test(text.slice(from + name.length))))
     if (candidate) matches.push({ name: candidate.name, start, end: from + candidate.name.length })
   }
   return matches
