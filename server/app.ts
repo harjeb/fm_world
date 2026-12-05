@@ -441,7 +441,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
-    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 2,
+    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 3,
     offerFloodCleanupVersion: loadedWorld ? loadedWorld.offerFloodCleanupVersion : 1,
     youthAttrBalanceVersion: loadedWorld ? loadedWorld.youthAttrBalanceVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
@@ -2343,7 +2343,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   // 一次性历史校准：按真实球队 RANK 重新校准本季进行中的董事会目标（已锁定档位只放宽不收紧，不动预算）。
-  if (sharedWorld.boardRankCalibrationVersion !== 2) {
+  if (sharedWorld.boardRankCalibrationVersion !== 3) {
     const startupRatings = boardRatingsByClubId()
     let recalibrated = 0
     for (const account of db.accounts) {
@@ -2361,7 +2361,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         recalibrated++
       }
     }
-    sharedWorld.boardRankCalibrationVersion = 2
+    sharedWorld.boardRankCalibrationVersion = 3
     persistWorld({ world: true })
     if (recalibrated > 0) {
       console.info(`已按球队真实 RANK 重校准 ${recalibrated} 支俱乐部的董事会目标档位`)
