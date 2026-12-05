@@ -95,6 +95,7 @@ describe('同一个人只出现一次', () => {
     const team = { ...game.aiTeams[0], id: donor.id, starPlayerIds: [...donor.starPlayerIds], players: [...game.aiTeams[0].players] }
     const star = game.freeStars[0]
     star.id = donor.starPlayerIds[0]
+    star.age = 24
     team.players[2] = star
     game.aiTeams[0] = team
     game.freeStars = game.freeStars.slice(1)

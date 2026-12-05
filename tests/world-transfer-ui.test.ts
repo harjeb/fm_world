@@ -100,7 +100,8 @@ describe('世界 AI 转会界面', () => {
     quote.blocked = '卖方人数不足'
     const blockedHtml = renderTransfer()
     const blockedRow = blockedHtml.match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
-    expect(blockedRow).toContain('非卖品')
+    expect(blockedRow).toContain('暂不可谈')
+    expect(blockedRow).not.toContain('非卖品')
     expect(blockedRow).not.toContain(`>${asking!.toLocaleString()}<`)
     const blocked = blockedRow.match(new RegExp(`<button[^>]*data-team="${team.id}"[^>]*>`))![0]
     expect(blocked).toContain('disabled')

@@ -28,7 +28,7 @@ import {
 } from '../src/game/transfer-rules.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue } from '../src/game/ai-club.ts'
-import { aiTransferOffers, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
+import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
 import { refreshAILineups, validateLineup } from '../src/game/squad.ts'
 import { currentEnergy, settleEnergy } from '../src/game/energy.ts'
 import { startTraining } from '../src/game/actions.ts'
@@ -46,12 +46,15 @@ const lineupWith = (starters: string[], bench: string[] = []): Pick<Lineup, 'sta
 
 describe('俱乐部放人规则', () => {
   const value = 1_000_000
-  it('年轻主力是非卖品；29 岁以上的主力至少多给 30%，当打之年的主力至少多给 50%', () => {
+  it('玩家年轻主力的估价规则不变；非受保护的 AI 年轻主力可按原溢价谈判', () => {
     const young = assessRelease({ player: { id: 'a', age: 22 }, lineup: lineupWith(['a']), value })
     expect(young.status).toBe('key')
     expect(young.requiredPremium).toBeNull()
     expect(young.asking).toBeNull()
     expect(releaseChance(young, value * 3)).toBe(0)
+    const aiYoung = assessRelease({ player: { id: 'a', age: 22 }, lineup: lineupWith(['a']), value, untouchable: false })
+    expect(aiYoung.requiredPremium).toBe(YOUNG_STARTER_PREMIUM)
+    expect(aiYoung.asking).toBe(1_650_000)
     const veteran = assessRelease({ player: { id: 'a', age: 31 }, lineup: lineupWith(['a']), value })
     expect(veteran.requiredPremium).toBe(0.3)
     expect(veteran.asking).toBe(1_300_000)
@@ -105,45 +108,48 @@ function easyTarget(game: GameState, budget = Infinity): { teamId: string; playe
 }
 
 describe('玩家向 AI 球队买人', () => {
-  it('AI 球队最多只有 3 名最重要的核心非卖品；非核心年轻主力也可按高溢价谈判', () => {
+  it('AI 只保护一名未满 24 岁的真实球星，五星青训也不占名额', () => {
     const game = createWorldGame(2103)
     const team = game.aiTeams[0]
-    // 即使首发里有多名 ≤24 岁的年轻球员，每支 AI 球队的非卖品名额也严格限制为 3 名
-    for (const starter of team.lineup.starters) {
-      const p = team.players.find((item) => item.id === starter.playerId)!
-      p.age = 21
-    }
-    const untouchables = aiUntouchableIds(team)
-    expect(untouchables.size).toBe(AI_UNTOUCHABLE_LIMIT)
-    expect(AI_UNTOUCHABLE_LIMIT).toBe(3)
-    // 3 个名额必须全部来自首发阵容
-    const starterSet = new Set(team.lineup.starters.map((s) => s.playerId))
-    for (const id of untouchables) expect(starterSet.has(id)).toBe(true)
-
+    for (const player of team.players) player.age = 26
+    const starters = new Set(team.lineup.starters.map((s) => s.playerId))
+    const [core, older, unknownAge, graduate] = team.players.filter((p) => !starters.has(p.id) && p.positions.GK === 0)
+    const [otherStar, ordinary] = team.players.filter((p) => starters.has(p.id) && p.positions.GK === 0)
+    Object.assign(core, { age: 23, pa: 910, starKey: core.id })
+    Object.assign(older, { age: 24, pa: 1200, starKey: older.id })
+    Object.assign(unknownAge, { age: undefined, pa: 1200, starKey: unknownAge.id })
+    Object.assign(otherStar, { age: 20, pa: 890, starKey: otherStar.id })
+    Object.assign(ordinary, { age: 19, pa: 1100 })
+    graduate.age = 16
+    graduate.pa = 1600
+    graduate.youthOrigin = { club: team.name, enrolledAt: 0, promotedAt: 0, transferAfter: 0, aiIntake: { clubId: team.id, seasonIndex: 1, stars: 5 } }
+    expect(AI_UNTOUCHABLE_LIMIT).toBe(1)
+    expect(aiUntouchableIds(team)).toEqual(new Set([core.id]))
     const offers = aiTransferOffers(game).filter((o) => o.team.id === team.id)
-    const untouchableOffers = offers.filter((o) => o.asking === null || o.blocked !== null)
-    expect(untouchableOffers).toHaveLength(AI_UNTOUCHABLE_LIMIT)
-
-    // 其余非核心年轻主力不再是非卖品，可正常给出报价并谈判
-    const otherYoungStarter = offers.find((o) => starterSet.has(o.player.id) && !untouchables.has(o.player.id))!
-    expect(otherYoungStarter).toBeDefined()
-    expect(otherYoungStarter.asking).not.toBeNull()
-    expect(otherYoungStarter.blocked).toBeNull()
-    expect(otherYoungStarter.terms.requiredPremium!).toBeGreaterThanOrEqual(YOUNG_STARTER_PREMIUM)
-
-    // 3 名核心非卖品依旧直接拒绝
-    const coreId = [...untouchables][0]
-    expect(signClubPlayer(game, team.id, coreId, 99_000_000, { goal: 'title', role: 'star' })).toMatchObject({
+    expect(offers.filter((o) => o.asking === null).map((o) => o.player.id)).toEqual([core.id])
+    const answers = { goal: 'title', role: 'star' } as const
+    expect(previewClubSigning(game, team, core, 99_000_000, answers)).toMatchObject({ forSale: false, asking: null })
+    expect(previewClubSigning(game, team, otherStar, 99_000_000, answers)).toMatchObject({ forSale: true, asking: expect.any(Number) })
+    expect(previewClubSigning(game, team, graduate, 99_000_000, answers)).toMatchObject({ forSale: true, asking: expect.any(Number) })
+    expect(signClubPlayer(game, team.id, core.id, 99_000_000, answers)).toMatchObject({
       ok: false,
       error: expect.stringContaining('非卖品'),
     })
+    expect(buyFromClub(game, team.id, core.id)).toMatchObject({ ok: false, error: expect.stringContaining('非卖品') })
+    core.age = 24
+    expect(aiUntouchableIds(team)).toEqual(new Set([otherStar.id]))
+    otherStar.age = 24
+    expect(aiUntouchableIds(team).size).toBe(0)
+    expect(aiTransferOffers(game).filter(o => o.team.id === team.id && o.asking === null)).toHaveLength(0)
+    expect(clubSaleTerms(game, { lineup: team.lineup }, ordinary).asking).not.toBeNull()
   })
 
   it('非卖品和低于要价的报价直接拒绝；成交后人离开对方、钱进对方账本、不占对方买人名额', () => {
     const game = createWorldGame(2101)
     const team = game.aiTeams[0]
-    const coreId = [...aiUntouchableIds(team)][0]
-    expect(signClubPlayer(game, team.id, coreId, 99_000_000, { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('非卖品') })
+    const core = team.players.find(player => player.positions.GK === 0)!
+    Object.assign(core, { age: 23, pa: 1500, starKey: core.id })
+    expect(signClubPlayer(game, team.id, core.id, 99_000_000, { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('非卖品') })
     economyOf(game).balance = 100_000_000
     const { teamId, player, offer } = easyTarget(game)
     expect(signClubPlayer(game, teamId, player.id, Math.floor(playerMarketValue(player) * 0.9), { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('要价') })

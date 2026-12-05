@@ -143,9 +143,7 @@ export function clubSaleTerms(
   depth?: AIDepth,
   untouchables?: ReadonlySet<string>,
 ): ReleaseAssessment {
-  const untouchable = team.players?.length
-    ? (untouchables ?? aiUntouchableIds(team as Pick<AITeam, 'players' | 'lineup'>)).has(player.id)
-    : undefined
+  const untouchable = (untouchables ?? (team.players ? aiUntouchableIds({ players: team.players }) : undefined))?.has(player.id) ?? false
   return assessRelease({
     player,
     lineup: team.lineup,
@@ -230,7 +228,7 @@ export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, playe
   const d = depth ?? analyzeAIDepth(team)
   if (!d.expendable.has(player.id)) {
     const repaired = repairLineup(rest, team.lineup)
-    if (!validateLineup(rest, repaired.lineup).valid) return '卖掉后对方无法组成合法首发，属于非卖品'
+    if (!validateLineup(rest, repaired.lineup).valid) return '卖掉后对方无法组成合法首发，暂不可谈'
   }
   return null
 }
@@ -334,11 +332,12 @@ export function signClubPlayer(
   const player = team?.players.find((item) => item.id === playerId)
   if (!team || !player) return fail('球员不在该球队')
   const depth = analyzeAIDepth(team)
-  const squad = sellerSquadError(team, player, depth)
-  if (squad) return fail(squad)
   // 先过俱乐部这关：主力 / 年龄 / 最近出场 / 溢价决定肯不肯放人，同一份报价结果固定。
   const terms = clubSaleTerms(game, team, player, depth)
-  if (terms.asking === null) return { ok: false, error: `${player.name} 是${team.name}的非卖品：${terms.reasons[0]}`, club: { chance: 0, reasons: terms.reasons, terms } }
+  if (terms.requiredPremium === null) return { ok: false, error: `${player.name} 是${team.name}的非卖品：${terms.reasons[0]}`, club: { chance: 0, reasons: terms.reasons, terms } }
+  const squad = sellerSquadError(team, player, depth)
+  if (squad) return fail(squad)
+  if (terms.asking === null) return fail('球员数据无效')
   if (!Number.isSafeInteger(offer) || offer < terms.asking) {
     return { ok: false, error: `${team.name}要价 ${terms.asking.toLocaleString()}，这个报价不谈`, club: { chance: 0, reasons: terms.reasons, terms } }
   }
@@ -509,6 +508,7 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   const player = team?.players.find((item) => item.id === playerId)
   if (!team || !player) return fail('球员不在该球队')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  if (aiUntouchableIds(team).has(player.id)) return fail(`${player.name} 是${team.name}的非卖品`)
   const price = clubAsking(game, player)
   const economy = economyOf(game)
   if (!validBalance(economy.balance)) return fail('余额数据无效')

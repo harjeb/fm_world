@@ -14,7 +14,7 @@ import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts
 import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type GameState, type LegendBook, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
 import { FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
-import { aiBuysLeft, noteAIBuy } from './transfer-rules.ts'
+import { aiBuysLeft, aiUntouchableIds, noteAIBuy } from './transfer-rules.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
@@ -1069,8 +1069,10 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
   )
   if (!depth.missing && !trimForUpgrade) return
   const starters = new Set(team.lineup.starters.map(s => s.playerId))
+  const untouchables = aiUntouchableIds(team)
   const p = team.players.filter(p =>
     depth.expendable.has(p.id)
+    && !untouchables.has(p.id)
     && !(p.youthOrigin?.aiIntake?.clubId === club.id && p.youthOrigin.aiIntake.seasonIndex === season)
     && !starters.has(p.id)
     && !pool.some(f => f.id === p.id)

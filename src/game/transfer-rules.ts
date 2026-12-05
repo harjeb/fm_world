@@ -2,7 +2,7 @@
  * 转会规则：俱乐部肯不肯放人、AI 一赛季最多买几个人、拒绝高价报价后球员的不满。
  *
  * 放人看核心名额、角色、年龄、最近 20 场出场时间与对方给的溢价（报价 / 身价 − 1）：
- * - AI 球队最多只保留 3 名最重要的核心球员作为非卖品（AI_UNTOUCHABLE_LIMIT = 3）；
+ * - AI 球队最多保护一名未满 24 岁的真实球星；青训球员不占保护名额；
  * - 其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力（25–28 岁）至少多给 50%，老将主力（29 岁及以上）至少多给 30%；
  * - 轮换球员：要的溢价随出场时间涨（10%–40%），年轻的再多 10%；
  * - 冷板凳（最近几乎不上场）：身价多给 5% 就能谈；
@@ -25,9 +25,10 @@ export const AI_SEASON_BUY_LIMIT = 5
 export const AI_BUY_LIMIT_EXPAND_SEASON = 4
 /** S4 起每个赛季 AI 俱乐部最多买进的人数。 */
 export const AI_SEASON_BUY_LIMIT_EXPANDED = 10
-/** 每支 AI 俱乐部最多保留几名最重要的核心球员作为非卖品。 */
-export const AI_UNTOUCHABLE_LIMIT = 3
-/** 非核心年轻主力（不在队内 3 个非卖品名额中）的起步溢价要求。 */
+/** Maximum number of protected prospects per AI club. */
+export const AI_UNTOUCHABLE_LIMIT = 1
+export const AI_PROSPECT_MAX_AGE_EXCLUSIVE = 24
+/** 非保护年轻主力的起步溢价要求。 */
 export const YOUNG_STARTER_PREMIUM = 0.65
 /** 看最近多少场的出场时间。 */
 export const RECENT_MATCHES = 20
@@ -115,39 +116,19 @@ export function minutesShareOf(minutes: readonly number[] | undefined, lineup: P
 
 const roundPrice = (value: number): number => Math.ceil(value / 1000) * 1000
 
-/**
- * 选出 AI 球队最重要的若干名非卖品（默认最多 3 名）：
- * - 优先从首发阵容中挑选；
- * - 综合基础实力（原始 CA）、当前实力（装备卡 CA）、潜力（PA）、真实球星身份与年龄核心权重确定性排序；
- * - 列表展示、谈判预览、成交校验与 AI 互挖共用此名单。
- */
-export function aiUntouchableIds(
-  team: Pick<AITeam, 'players' | 'lineup'>,
-  limit = AI_UNTOUCHABLE_LIMIT,
-): Set<string> {
-  if (limit <= 0 || !team.players?.length) return new Set()
-  const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
-  const importance = (player: Player): number => {
-    const gk = player.positions.GK > 0
-    const currentCa = caOf(player.attrs, gk)
-    const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
-    const pa = player.pa ?? baseCa
-    const age = player.age ?? 24
-    const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
-    const ageBonus = age <= YOUNG_MAX_AGE ? 18 : age < VETERAN_MIN_AGE ? 10 : age <= 32 ? 0 : -15
-    return (
-      (starterIds.has(player.id) ? 10_000 : 0)
-      + baseCa * 1.4
-      + currentCa * 0.4
-      + pa * 0.25
-      + (isStar ? 45 : 0)
-      + ageBonus
-    )
-  }
-  const ranked = [...team.players]
-    .filter((player) => !isTsubasaPlayer(player))
-    .sort((a, b) => importance(b) - importance(a) || a.id.localeCompare(b.id))
-  return new Set(ranked.slice(0, limit).map((player) => player.id))
+/** Only real stars under the age limit qualify. Academy graduates are never protected. */
+export function aiUntouchableIds(team: Pick<AITeam, 'players'>): Set<string> {
+  const ranked = team.players
+    .filter(player => (player.age ?? AI_PROSPECT_MAX_AGE_EXCLUSIVE) < AI_PROSPECT_MAX_AGE_EXCLUSIVE
+      && (player.starKey || (player.era && player.era !== 'random'))
+      && !player.youthOrigin
+      && !isTsubasaPlayer(player))
+    .map(player => {
+      const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
+      return { id: player.id, baseCa, potential: Number.isFinite(player.pa) ? player.pa : baseCa }
+    })
+    .sort((a, b) => b.potential - a.potential || b.baseCa - a.baseCa || a.id.localeCompare(b.id))
+  return new Set(ranked.slice(0, AI_UNTOUCHABLE_LIMIT).map(player => player.id))
 }
 
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、要价、非卖品。 */
@@ -158,7 +139,7 @@ export function assessRelease(input: {
   value: number
   /** 对方两套阵容缺少该位置替代者：可卖，但需要额外高额溢价。 */
   depthShortage?: boolean
-  /** 是否属于该 AI 球队的 3 名核心非卖品之一；传 false 时非核心年轻主力也可溢价谈判。 */
+  /** AI selling protection; omit only for the legacy human-club valuation path. */
   untouchable?: boolean
 }): ReleaseAssessment {
   const age = input.player.age ?? 24
@@ -172,7 +153,7 @@ export function assessRelease(input: {
   let required: number | null
   if (input.untouchable === true) {
     required = null
-    reasons.push(`球队核心非卖品（队内最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
+    reasons.push(`未满 ${AI_PROSPECT_MAX_AGE_EXCLUSIVE} 岁的真实球星，俱乐部不出售`)
   } else if (status === 'key') {
     if (ageBand === 'young') {
       if (input.untouchable === false) {

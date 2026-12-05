@@ -54,16 +54,19 @@ describe('AI 季初青训', () => {
     expect(youthStars(initialDisplayCA(second))).toBeLessThan(5)
   })
 
-  it('满员卖原始 CA 最低的非首发，不卖低基础 CA 的首发，成交价入账', () => {
+  it('满员卖原始 CA 最低的可售替补，不卖首发和受保护的新星，成交价入账', () => {
     const { world, club, team, state } = setup()
     while (team.players.length < AI_SQUAD_LIMIT) team.players.push(createRandomPlayer({ seed: team.players.length, position: 'W', tier: 2 }))
     refreshAILineup(team)
     const starters = new Set(team.lineup.starters.map(({ playerId }) => playerId))
     const starter = team.players.find((p) => starters.has(p.id))!
-    const weakestBench = team.players.find((p) => !starters.has(p.id))!
+    const [protectedBench, weakestBench] = team.players.filter((p) => !starters.has(p.id))
+    for (const player of team.players) player.age = 24
+    Object.assign(protectedBench, { age: 23, pa: 900, starKey: protectedBench.id })
     // 只降低原始属性：证明卖人不按当前装备卡 CA，也不会拿首发腾位置。
     for (const key of Object.keys(starter.baseAttrs) as (keyof Player['baseAttrs'])[]) {
       starter.baseAttrs[key] *= .1
+      protectedBench.baseAttrs[key] *= .2
       weakestBench.baseAttrs[key] *= .45
     }
     const outIndex = team.players.indexOf(weakestBench)
@@ -76,6 +79,7 @@ describe('AI 季初青训', () => {
     expect(state.economy.balance).toBe(before + sale!.amount)
     expect(team.players).toHaveLength(AI_SQUAD_LIMIT)
     expect(team.players.some((p) => p.id === starter.id)).toBe(true)
+    expect(team.players.some((p) => p.id === protectedBench.id)).toBe(true)
     expect(team.players.some((p) => p.id === weakestBench.id)).toBe(false)
     expect(team.players[outIndex].id).toBe(graduate.id)
     expect(state.cards[String(outIndex)]).toBeUndefined()
