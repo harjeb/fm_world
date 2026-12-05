@@ -175,11 +175,14 @@ export function baseBuild(player: Player): Build {
   const untouched = !player.equippedCardId && player.version === 0 && player.baseSkills === undefined
   const skills = untouched ? player.skills : player.baseSkills ?? (player.signatureSkill ? [player.signatureSkill] : [])
   const tiers = untouched ? player.skillTiers : player.baseSkillTiers ?? player.skillTiers
+  const attrs = player.baseAttrs ?? player.attrs
+  const positions = player.basePositions ?? player.positions
+  const personality = player.basePersonality ?? player.personality
   return {
-    attrs: { ...player.baseAttrs },
-    positions: { ...player.basePositions },
-    detailedPositions: { ...(player.baseDetailedPositions ?? (untouched ? player.detailedPositions : undefined) ?? inferDetailedPositions({ positions: player.basePositions, style: player.style, foot: player.foot })) },
-    personality: { ...player.basePersonality },
+    attrs: { ...attrs },
+    positions: { ...positions },
+    detailedPositions: { ...(player.baseDetailedPositions ?? (untouched ? player.detailedPositions : undefined) ?? inferDetailedPositions({ positions, style: player.style, foot: player.foot })) },
+    personality: { ...personality },
     skills: [...skills],
     skillTiers: Object.fromEntries(skills.flatMap((skill) => (tiers?.[skill] ? [[skill, tiers[skill]]] : []))),
     history: undefined,

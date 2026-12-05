@@ -2850,13 +2850,13 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'nego-goal':
-      if (!ui.negotiation) break
+      if (!ui.negotiation || ui.negotiation.pending) break
       ui.negotiation.goal = (actionEl.dataset.goal as SeasonGoal) ?? ui.negotiation.goal
       ui.negotiation.message = undefined
       render()
       break
     case 'nego-role':
-      if (!ui.negotiation) break
+      if (!ui.negotiation || ui.negotiation.pending) break
       ui.negotiation.role = (actionEl.dataset.role as SquadRole) ?? ui.negotiation.role
       ui.negotiation.message = undefined
       render()
@@ -2867,33 +2867,44 @@ document.addEventListener('click', async (event) => {
       break
     case 'nego-confirm': {
       const draft = ui.negotiation
-      if (!draft) break
-      const player = findAnyPlayer(draft.playerId) ?? aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId)?.player
+      if (!draft || draft.pending) break
+      const player = aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId)?.player ?? findAnyPlayer(draft.playerId)
       if (!player) { ui.negotiation = null; showNotice('球员已不在转会名单，请刷新。'); break }
       if (draft.kind === 'club' && sharedActionUnavailable()) { draft.message = '联机连接已断开，请先重新连接服务器。'; render(); break }
+      const submittedOffer = draft.offer
       if (draft.kind === 'bid') {
+        draft.pending = true
+        draft.message = undefined
+        render()
         try {
-          await bidOnline(draft.playerId, draft.offer)
-          ui.negotiation = null
-          showNotice(`出价 ${draft.offer.toLocaleString()} 成功。`)
+          await bidOnline(draft.playerId, submittedOffer)
+          if (ui.negotiation === draft) ui.negotiation = null
+          showNotice(`出价 ${submittedOffer.toLocaleString()} 成功。`)
         } catch (error) {
+          draft.pending = false
           draft.message = error instanceof Error ? error.message : '出价失败'
-          render()
+          if (ui.negotiation === draft) render()
         }
         break
       }
       if (draft.kind === 'club' && isOnlineMode()) {
         // 联机向 AI 球队买人由服务器判定（俱乐部放人规则 + 球员诉求），成交后共享名册同步。
+        draft.pending = true
+        draft.message = undefined
+        render()
         try {
-          const next = await buyFromAIClubOnline({ teamId: draft.clubId ?? '', playerId: draft.playerId, offer: draft.offer, goal: draft.goal, role: draft.role })
-          ui.negotiation = null
+          const next = await buyFromAIClubOnline({ teamId: draft.clubId ?? '', playerId: draft.playerId, offer: submittedOffer, goal: draft.goal, role: draft.role })
+          if (ui.negotiation === draft) ui.negotiation = null
           ui.lineupDraft = null
           ui.autoSubsDraft = null
-          applyOnlineGame(next, `谈成了：${player.name} 加盟，花费 ${draft.offer.toLocaleString()}。`)
+          applyOnlineGame(next, `谈成了：${player.name} 加盟，花费 ${submittedOffer.toLocaleString()}。`)
           void refreshAITransferMarket()
         } catch (error) {
-          draft.message = error instanceof Error ? error.message : '谈判失败'
-          render()
+          draft.pending = false
+          const message = error instanceof Error ? error.message : '谈判失败'
+          draft.message = message
+          if (message.includes('不在该球队') || message.includes('其他玩家执教')) void refreshAITransferMarket()
+          if (ui.negotiation === draft) render()
         }
         break
       }
@@ -5427,7 +5438,7 @@ document.addEventListener('change', async (event) => {
     equipFromUI(target.dataset.cardPlayer, target.value || null)
     return
   }
-  if (target.dataset.negoOffer !== undefined && ui.negotiation) {
+  if (target.dataset.negoOffer !== undefined && ui.negotiation && !ui.negotiation.pending) {
     const raw = (target as HTMLInputElement).valueAsNumber
     const offer = Math.max(ui.negotiation.asking, Number.isFinite(raw) ? Math.round(raw) : ui.negotiation.asking)
     ui.negotiation.offer = offer

@@ -353,15 +353,15 @@ export function creditTransferSale(_game: GameState, _proceeds: number): number 
   return 0
 }
 
-/** 签约新援前的每轮工资帽校验；青训球员或阵容不足最低人数时豁免。 */
-export function checkWageCapForSigning(
+/** 按已知每轮薪资校验签约后的工资帽；青训球员或阵容不足最低人数时豁免。 */
+export function checkWageCapForAmount(
   game: GameState,
-  player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'youthOrigin' | 'starKey'>,
+  incomingWage: number,
+  exempt = false,
 ): { ok: true } | { ok: false; error: string } {
   const cap = boardEffectiveWageCap(game)
   if (cap === null) return { ok: true }
-  if (player.youthOrigin || game.roster.length < MIN_SQUAD) return { ok: true }
-  const incomingWage = wageForPlayer(player as Player)
+  if (exempt || game.roster.length < MIN_SQUAD) return { ok: true }
   const currentBill = worldWageBill(game)
   const projected = currentBill + incomingWage
   if (projected > cap) {
@@ -371,6 +371,14 @@ export function checkWageCapForSigning(
     }
   }
   return { ok: true }
+}
+
+/** 签约新援前的每轮工资帽校验；青训球员或阵容不足最低人数时豁免。 */
+export function checkWageCapForSigning(
+  game: GameState,
+  player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'youthOrigin' | 'starKey'>,
+): { ok: true } | { ok: false; error: string } {
+  return checkWageCapForAmount(game, wageForPlayer(player as Player), !!player.youthOrigin)
 }
 
 /** 续约涨薪前的工资帽校验；未涨薪时放行。 */

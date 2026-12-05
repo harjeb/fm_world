@@ -63,6 +63,8 @@ export type AITransferOffer = {
   terms: ReleaseAssessment
   blocked: string | null
   demands: NegotiationDemands
+  /** 签约该球员后的每轮原始合同薪资（用于跨赛区谈判弹窗的工资帽校验）。 */
+  wage?: number
 }
 
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
@@ -391,7 +393,7 @@ function prepareUploadGame(game: GameState): GameState {
   }
 }
 
-/** 还原联机精简模式省略的本赛区重复赛程，并合并已按需加载的杯赛名单和战报明细。 */
+/** 还原联机精简模式省略的本赛区重复赛程与对手底表字段，并合并已按需加载的杯赛名单和战报明细。 */
 export function hydrateOnlineGame<T extends GameState | null | undefined>(game: T): T {
   if (!game) return game
   if (game.world?.divisions && game.season?.fixtures) {
@@ -399,6 +401,18 @@ export function hydrateOnlineGame<T extends GameState | null | undefined>(game: 
       if (division.fixturesFromSeason) {
         division.fixtures = game.season.fixtures
         delete division.fixturesFromSeason
+      }
+    }
+  }
+  if (Array.isArray(game.aiTeams)) {
+    for (const team of game.aiTeams) {
+      if (!Array.isArray(team?.players)) continue
+      for (const player of team.players) {
+        if (!player || Object.isFrozen(player)) continue
+        if (!player.baseAttrs && player.attrs) player.baseAttrs = { ...player.attrs }
+        if (!player.basePositions && player.positions) player.basePositions = { ...player.positions }
+        if (!player.basePersonality && player.personality) player.basePersonality = { ...player.personality }
+        if (!player.baseDetailedPositions && player.detailedPositions) player.baseDetailedPositions = { ...player.detailedPositions }
       }
     }
   }
@@ -1542,7 +1556,7 @@ export async function renameClubOnline(name: string): Promise<GameState> {
 
 /** 联机向 AI 球队买人：服务器按放人规则和球员诉求判定，成交后共享名册同步。失败时抛出原因。 */
 export async function buyFromAIClubOnline(body: { teamId: string; playerId: string; offer: number; goal: string; role: string }): Promise<GameState> {
-  return onlineGameAction('/api/transfer/ai-buy', body)
+  return onlineGameAction('/api/transfer/ai-buy', body, ACTION_TIMEOUT_MS)
 }
 
 /** 联机回复 AI 俱乐部的报价；拒绝时可顺手设为非卖品。 */
@@ -2023,9 +2037,9 @@ async function requireSyncedOnline(): Promise<void> {
   if (onlineState.status !== 'online' || onlineState.error) throw new Error(onlineState.error || '请先连接服务器')
 }
 
-async function onlineGameAction(endpoint: string, body: Record<string, unknown>): Promise<GameState> {
+async function onlineGameAction(endpoint: string, body: Record<string, unknown>, timeoutMs?: number): Promise<GameState> {
   await requireSyncedOnline()
-  return submitGameAction(endpoint, body)
+  return submitGameAction(endpoint, body, timeoutMs)
 }
 
 /** 把轻量操作回包按基线版本合并进当前权威快照；迟到/跳号响应不覆盖已推进的状态。 */

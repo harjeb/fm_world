@@ -3109,10 +3109,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function transferOffers(account: Account) {
     const game = transferSnapshot(account)
-    return aiTransferOffers(game).map(({ team, player, asking, terms, blocked }) => ({
-      teamId: team.id, teamName: team.name, player: publicPlayer(untrainedPlayer(player)), asking, terms,
-      blocked, demands: negotiationDemands(game, player),
-    }))
+    return aiTransferOffers(game).map(({ team, player, asking, terms, blocked }) => {
+      const base = untrainedPlayer(player)
+      return {
+        teamId: team.id, teamName: team.name, player: publicPlayer(base), asking, terms,
+        blocked, demands: negotiationDemands(game, player), wage: wageForPlayer(base),
+      }
+    })
   }
 
   /** Agent 球探只读取共享名册/自由市场解析目标；费用和报告仍写入账号自己的存档。 */
@@ -3170,6 +3173,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       publishAccountDeal(account)
       persistWorld()
       publishClub(account)
+      pullSharedTeams(account)
+      pullSharedWorld(account)
+      if (account.game.shared) account.game.reserveStars = frozenSharedReserveStars()
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -5528,21 +5534,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/transfer/ai-buy' && req.method === 'POST') {
       advanceAccount(account)
       const reply = buyFromAIClub(account, await readJsonBody(req))
-      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 
     if (url.pathname === '/api/transfer/offer' && req.method === 'POST') {
       advanceAccount(account)
       const reply = answerOffer(account, await readJsonBody(req))
-      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 
     if (url.pathname === '/api/transfer/not-for-sale' && req.method === 'POST') {
       advanceAccount(account)
       const reply = toggleNotForSale(account, await readJsonBody(req))
-      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 

@@ -13,7 +13,7 @@ import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { aiTransferMarket, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
-import { checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
+import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
 import { releaseChance, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
 import { isPlayerNotForSale } from '../../game/transfers.ts'
@@ -402,7 +402,7 @@ export function renderNegotiationOverlay(): string {
   if (!draft) return ''
   const quote = draft.kind === 'club' && isOnlineMode() ? aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId) : undefined
   if (draft.kind === 'club' && isOnlineMode() && !quote) return `<div class="overlay" data-action="nego-cancel"><div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判"><p>球员已不在转会名单，请刷新后重试。</p><button class="btn" data-action="nego-cancel">关闭</button></div></div>`
-  const sourcePlayer = findAnyPlayer(draft.playerId)
+  const sourcePlayer = !quote || quote.wage === undefined ? findAnyPlayer(draft.playerId) : undefined
   const fullPlayer = sourcePlayer ? untrainedPlayer(sourcePlayer) : undefined
   const player = quote?.player ?? fullPlayer
   if (!player) return ''
@@ -450,7 +450,11 @@ export function renderNegotiationOverlay(): string {
   const boardTransfer = transferBudgetAvailable(game)
   const committed = draft.kind === 'bid' && isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', draft.playerId) : 0
   const canPay = boardTransfer + balance - committed >= draft.offer + fee
-  const wageCheck = fullPlayer ? checkWageCapForSigning(game, fullPlayer) : { ok: true as const }
+  const wageCheck = quote?.wage !== undefined
+    ? checkWageCapForAmount(game, quote.wage, !!quote.player.youthOrigin)
+    : fullPlayer
+      ? checkWageCapForSigning(game, fullPlayer)
+      : { ok: true as const }
   const fundingLabel = boardTransfer > 0
     ? `转会预算 ${boardTransfer.toLocaleString()} + 余额 ${balance.toLocaleString()}`
     : `余额 ${balance.toLocaleString()}`
@@ -479,7 +483,7 @@ export function renderNegotiationOverlay(): string {
         ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够这个报价${fee ? '（含手续费）' : ''}。</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
-          <button class="btn primary" data-action="nego-confirm" ${canPay && wageCheck.ok ? '' : 'disabled'}>${draft.kind === 'bid' ? '确认出价' : '确认谈判'}</button>
+          <button class="btn primary" data-action="nego-confirm" ${canPay && wageCheck.ok && !draft.pending ? '' : 'disabled'}>${draft.pending ? '提交中…' : draft.kind === 'bid' ? '确认出价' : '确认谈判'}</button>
           <button class="btn ghost" data-action="nego-cancel">再想想</button>
         </div>
         <p class="hint">同一份报价 + 同一组回答，结果固定；换报价或换个承诺才会重新掷骰。</p>

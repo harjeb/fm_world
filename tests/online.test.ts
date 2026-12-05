@@ -1076,3 +1076,38 @@ it('PUT 返回非另一设备类 409（如锁阵）并拉回权威存档后清�
   expect(buyCount).toBe(1)
   expect(bought.clubName).toBe('买人成功')
 })
+
+it('精简模式还原同赛区 AI 球员底表字段，且未还原的精简球员调用 untrainedPlayer 也不再因缺少 basePositions 崩溃', async () => {
+  const { createInitialGame } = await import('../src/game/state.ts')
+  const { projectAiTeam } = await import('../server/state-sync.ts')
+  const { untrainedPlayer } = await import('../src/game/cards.ts')
+  const { wageForPlayer } = await import('../src/game/wages.ts')
+  const online = await import('../src/online.ts')
+
+  const game = createInitialGame(97)
+  const rawTeam = structuredClone(game.aiTeams[0])
+  const trained = rawTeam.players[0]
+  trained.version = 1
+  trained.attrs = { ...trained.attrs, passing: trained.attrs.passing + 50 }
+  trained.baseSkills = [...trained.skills]
+  const slimTeam = projectAiTeam(rawTeam, true)
+  const slimTrained = slimTeam.players[0]
+  expect(slimTrained.basePositions).toBeUndefined()
+  expect(slimTrained.baseDetailedPositions).toBeUndefined()
+
+  // 未经过 hydrateOnlineGame 直接调用 untrainedPlayer 也不崩溃，并保留正确位置和薪资
+  const directBase = untrainedPlayer(slimTrained)
+  expect(directBase.positions).toEqual(rawTeam.players[0].basePositions)
+  expect(wageForPlayer(directBase)).toBe(wageForPlayer(untrainedPlayer(rawTeam.players[0])))
+
+  // 经过 hydrateOnlineGame 后所有被精简省略的 base* 字段都会还原
+  const hydrated = online.hydrateOnlineGame({ ...structuredClone(game), aiTeams: [structuredClone(slimTeam)] })
+  for (let i = 0; i < rawTeam.players.length; i++) {
+    const p = hydrated.aiTeams[0].players[i]
+    expect(p.baseAttrs).toEqual(rawTeam.players[i].baseAttrs)
+    expect(p.basePositions).toEqual(rawTeam.players[i].basePositions)
+    expect(p.basePersonality).toEqual(rawTeam.players[i].basePersonality)
+    expect(p.baseDetailedPositions).toEqual(rawTeam.players[i].baseDetailedPositions)
+    expect(() => untrainedPlayer(p)).not.toThrow()
+  }
+})

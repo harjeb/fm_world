@@ -25,6 +25,8 @@ export type NegotiationDraft = {
   message?: string
   /** 上一次掷骰的成功率，失败后用来说明“当时是 62%”。 */
   lastChance?: number
+  /** 正在向服务器提交谈判/出价，防止重复点击。 */
+  pending?: boolean
 }
 import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
