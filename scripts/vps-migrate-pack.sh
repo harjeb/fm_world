@@ -68,7 +68,7 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-for cmd in tar gzip sha256sum sqlite3 python3 git; do
+for cmd in tar gzip sha256sum python3 git; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "缺少必要命令: $cmd"; exit 1; }
 done
 
