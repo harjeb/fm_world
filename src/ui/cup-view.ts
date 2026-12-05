@@ -5,7 +5,7 @@ import { buildCupField, buildCupGroups } from '../game/cup.ts'
 import { cupPlayerFixture } from '../game/cup-run.ts'
 import { sortCupTable } from '../game/cup-table.ts'
 import { splitSeed } from '../game/rng.ts'
-import { ownName, panel, tag } from './components.ts'
+import { cupFixturePair, ownName, panel, tag } from './components.ts'
 import { esc } from './format.ts'
 import { pveTeamButton } from './pve-details.ts'
 import { game, ui } from './state.ts'
@@ -20,12 +20,18 @@ function review(fixture: CupFixture): string {
 }
 
 function teamLink(run: CupRun, id: string): string {
-  return id === 'player' ? `<b class="own-name">${esc(game.clubName)} ${tag('你', 'good')}</b>`
+  return id === 'player' ? `<b>${ownName(game.clubName)} ${tag('你', 'good')}</b>`
     : pveTeamButton(`cup:${run.cupId}:${id}`, nameOf(run, id))
 }
 
 function fixtureRow(run: CupRun, fixture: CupFixture): string {
-  return `<div class="cup-fixture ${[fixture.homeId, fixture.awayId].includes('player') ? 'mine' : ''}"><span>${teamLink(run, fixture.homeId)}</span><b>${fixture.score ? `${fixture.score.home}:${fixture.score.away}` : '未赛'}</b><span>${teamLink(run, fixture.awayId)}</span>${fixture.shootout ? `<small>点球 ${fixture.shootout.home}:${fixture.shootout.away}</small>` : ''}${review(fixture)}</div>`
+  const mine = fixture.homeId === 'player' || fixture.awayId === 'player'
+  return `<div class="cup-fixture${mine ? ' mine' : ''}">${cupFixturePair(
+    teamLink(run, fixture.homeId),
+    fixture.score ? `${fixture.score.home}:${fixture.score.away}` : '未赛',
+    teamLink(run, fixture.awayId),
+    fixture.shootout ? `${fixture.shootout.home}:${fixture.shootout.away}` : undefined,
+  )}${review(fixture)}</div>`
 }
 
 function runView(run: CupRun): string {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createOwnerlessWorld, createWorldGameFromWorld } from '../src/game/world.ts'
-import { advanceSeasonCup, applySeasonCupPlan, planSeasonCups, seasonCupEntrants } from '../src/game/season-cups.ts'
+import { advanceSeasonCup, applySeasonCupPlan, planSeasonCups, seasonCupEntrants, type SeasonCup } from '../src/game/season-cups.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { game as originalGame, setGame } from '../src/ui/state.ts'
 import { onlineState } from '../src/online.ts'
@@ -111,10 +111,50 @@ describe('独立杯赛页', () => {
 
   it('缺少抽签种子时退回真实对阵而不伪造晋级树', () => {
     const { game } = setup()
-    delete game.world!.seasonCups!.drawSeed
+    const season = game.world!.seasonCups!
+    delete season.drawSeed
+    const cup = season.cups.find(item => item.id === 'community')!
+    const fixture = cup.rounds[0].fixtures[0]
+    fixture.played = true
+    fixture.score = { home: 12, away: 3 }
     const html = renderSeasonCups(game, 'community')
     expect(html).toContain('签表来源未完整记录')
     expect(html).not.toContain('data-cup-node=')
-    expect(html).toContain('data-club-open=')
+    expect(html.match(/class="cup-fixture-pair"/g)).toHaveLength(cup.rounds[0].fixtures.length)
+    expect(html).toMatch(/class="cup-fixture-pair">\s*<span class="cup-fixture-team"><button[^>]*data-club-open="player"[^>]*>[^\n]+<\/span>\s*<div class="cup-fixture-score num-text"><b>12:3<\/b><\/div>\s*<span class="cup-fixture-team"><button[^>]*data-club-open=/)
+    expect(html).toContain('<div class="cup-fixture-score num-text"><b>VS</b></div>')
+  })
+
+  it('精英升级附加赛两回合共用对阵网格，未公布次回合也按主客对调显示', () => {
+    const { game, own } = setup()
+    const season = game.world!.seasonCups!
+    const community = season.cups.find(cup => cup.id === 'community')!
+    const opponent = community.rounds[0].fixtures[0].awayId
+    const [firstDate, secondDate] = community.dates
+    const cup: SeasonCup = {
+      id: 'd1-promotion', name: '精英升级附加赛', entrants: [own, opponent], dates: [firstDate, secondDate],
+      rounds: [{
+        round: 1, kickoffAt: firstDate, stage: 'knockout', leg: 1, byes: [],
+        fixtures: [{
+          id: 'd1-leg1', cupId: 'd1-promotion', round: 1, kickoffAt: firstDate, stage: 'knockout', leg: 1,
+          homeId: own, awayId: opponent, played: false,
+        }],
+      }],
+    }
+    season.cups.push(cup)
+
+    const scheduled = renderSeasonCups(game, 'd1-promotion')
+    const rows = [...scheduled.matchAll(/<span class="sc-group-fx-label muted small">(首回合|次回合)<\/span>\s*<div class="cup-fixture-pair">([\s\S]*?)<span class="sc-group-fx-meta">\s*<time/g)]
+    expect(rows.map(row => row[1])).toEqual(['首回合', '次回合'])
+    expect(rows.map(row => [...row[2].matchAll(/<span class="cup-fixture-team"><button[^>]*data-club-open="([^"]+)"/g)].map(team => team[1]))).toEqual([
+      ['player', opponent],
+      [opponent, 'player'],
+    ])
+    expect(rows[1][2]).toContain('<div class="cup-fixture-score num-text"><b>VS</b></div>')
+
+    Object.assign(cup.rounds[0].fixtures[0], { played: true, score: { home: 1, away: 1 } })
+    advanceSeasonCup(cup, season.seasonIndex, season.drawSeed!)
+    Object.assign(cup.rounds[1].fixtures[0], { played: true, score: { home: 1, away: 1 }, shootout: { home: 4, away: 5 } })
+    expect(renderSeasonCups(game, 'd1-promotion')).toContain('<div class="cup-fixture-score num-text"><b>1:1</b><small>点球 4:5</small></div>')
   })
 })

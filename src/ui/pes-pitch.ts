@@ -1,3 +1,4 @@
+import { paintKitMarker, type MatchKits } from './club-kit.ts'
 /**
  * 新引擎的球场（docs/pes2d-migration-plan.md，路线 C）：直接画 pes2d 的物理比赛。
  *
@@ -10,10 +11,10 @@
  *
  * 这里不判定任何比赛结果；只读状态、画图、推进到“该播到的时刻”。
  */
-import { displayClock, EXTRA_TIME_FACTOR, LEAGUE_REALTIME_SECONDS } from '../game/match/time.ts'
+import { displayClock, EXTRA_TIME_FACTOR, LEAGUE_REALTIME_SECONDS, LOGIC_MATCH_SECONDS } from '../game/match/time.ts'
 import { SHOUT_META, SHOUT_MOOD_META } from '../game/match/shouts.ts'
 import { convexHull } from '../game/match/visualization.ts'
-import type { MatchSide, MatchState } from '../game/match/types.ts'
+import type { MatchSide, MatchState, ShootoutState } from '../game/match/types.ts'
 import { PesEngine, type GameEngine } from '../game/pes/engine.ts'
 import type { PesMatch } from '../game/pes/sim.ts'
 import type { PesPhase, PitchSpec, RestartType } from '../game/pes/spec.ts'
@@ -33,11 +34,13 @@ import {
   type TraceWindowMeta,
 } from '../game/pes/trace.ts'
 import { leagueMatchClock } from '../game/realtime.ts'
-import type { MatchLogEntry } from '../game/types.ts'
+import type { ActiveMatchSave, CommentaryEntry, MatchLogEntry } from '../game/types.ts'
 import { fetchLiveTraceChunk, fetchLiveTraceMeta, isOnlineMode } from '../online.ts'
 import { inkOn } from './components.ts'
 import { clockText, shortName } from './format.ts'
 import { game, ui } from './state.ts'
+import { spectateActiveMatch, spectateKits, spectateStore } from './spectate-store.ts'
+import { spectateSeedOf } from '../game/spectate.ts'
 
 const fonts = 'Bahnschrift, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
 const GOALKEEPER_FILL = '#f4f6f8'
@@ -53,7 +56,7 @@ export interface PesViewHooks {
 
 let hooks: PesViewHooks | null = null
 
-export function setPesViewHooks(next: PesViewHooks): void {
+export function setPesViewHooks(next: PesViewHooks | null): void {
   hooks = next
 }
 
@@ -76,9 +79,18 @@ const RESTART_LABEL: Record<RestartType, string> = {
 
 interface Banner {
   text: string
-  tone: 'goal' | 'yellow' | 'red' | 'whistle' | 'shout'
+  tone: 'goal' | 'save' | 'yellow' | 'red' | 'whistle' | 'shout'
   since: number
   until: number
+}
+
+type BannerNotice = Pick<Banner, 'text' | 'tone'> & { duration: number }
+
+interface ShootoutImpact {
+  kind: 'goal' | 'save' | 'post' | 'wide'
+  y: number
+  since: number
+  dur: number
 }
 
 interface ShoutBubble {
@@ -115,7 +127,9 @@ export function setPesTraceLoaderForTest(loader: PesTraceLoader | null): void {
 
 interface TracePlaybackState {
   jobId: string
+  advertisedRev: string
   targetRev: string
+  requestGeneration: number
   meta: TraceWindowMeta | null
   rosterByPid: Map<number, TraceRosterPlayer>
   chunks: Map<number, DecodedTraceChunk>
@@ -135,6 +149,7 @@ interface TracePlaybackState {
   retryAfter: number
   consecutiveErrors: number
   fallbackToLocal: boolean
+  missing: boolean
 }
 
 const pv = {
@@ -160,12 +175,16 @@ const pv = {
   paintAt: 0,
   endAt: 0,
   banner: null as Banner | null,
+  bannerQueue: [] as BannerNotice[],
   bubbles: [] as ShoutBubble[],
   fx: [] as PitchFx[],
   trail: [] as { x: number; y: number; at: number }[],
+  shootoutImpact: null as ShootoutImpact | null,
+  shootoutWasFrozen: false,
+  shootoutLastBallY: 0,
   ground: null as HTMLCanvasElement | null,
   groundKey: '',
-  kits: { home: '#4f9dff', away: '#ff5a5f' },
+  kits: { home: '#4f9dff', away: '#ff5a5f' } as MatchKits,
   frames: 0,
 }
 
@@ -179,11 +198,17 @@ function reducedMotion(): boolean {
 
 /** 比赛正在走：联赛一直走，友谊赛没暂停就走。 */
 function isLive(): boolean {
+  if (ui.screen === 'spectate') return spectateStore.broadcast?.status === 'live' || spectateStore.broadcast?.status === 'finished'
   return ui.screen === 'match' && (!!game.activeMatch?.context.isLeague || !!game.activeMatch?.preplayed || ui.matchPlaying)
 }
 
+/** 当前画面所属的比赛：观战页用独立只读视图，绝不借用玩家自己的 game.activeMatch。 */
+function viewMatch(): ActiveMatchSave | undefined {
+  return ui.screen === 'spectate' ? spectateActiveMatch() : game.activeMatch
+}
+
 function keyOf(engine: PesEngine): string {
-  return `${game.activeMatch?.startedAt}|${engine.state.seed}|${engine.state.teams.map((team) => team.id).join('|')}`
+  return `${viewMatch()?.startedAt}|${engine.state.seed}|${engine.state.teams.map((team) => team.id).join('|')}`
 }
 
 function clearView(): void {
@@ -204,9 +229,13 @@ function clearView(): void {
   pv.saveAt = 0
   pv.endAt = 0
   pv.banner = null
+  pv.bannerQueue = []
   pv.bubbles = []
   pv.fx = []
   pv.trail = []
+  pv.shootoutImpact = null
+  pv.shootoutWasFrozen = false
+  pv.shootoutLastBallY = 0
 }
 
 /** 离开比赛或换一场时清空。 */
@@ -216,14 +245,21 @@ export function resetPesView(): void {
 }
 
 function wantsServerTrace(): { jobId: string; rev: string } | null {
-  const active = game.activeMatch
+  const active = viewMatch()
   if (!active?.preplayed || !active.liveJobId || !active.liveTraceRev) return null
   if (!isOnlineMode() && !traceLoaderOverride) return null
   return { jobId: active.liveJobId, rev: active.liveTraceRev }
 }
 
 function activeTraceLoader(): PesTraceLoader {
-  return traceLoaderOverride ?? { fetchMeta: fetchLiveTraceMeta, fetchChunk: fetchLiveTraceChunk }
+  if (traceLoaderOverride) return traceLoaderOverride
+  if (ui.screen === 'spectate') {
+    return {
+      fetchMeta: (matchId, full) => fetchLiveTraceMeta(matchId, full, true),
+      fetchChunk: (matchId, chunkIndex, rev) => fetchLiveTraceChunk(matchId, chunkIndex, rev, true),
+    }
+  }
+  return { fetchMeta: fetchLiveTraceMeta, fetchChunk: fetchLiveTraceChunk }
 }
 
 function chunkIndexForClock(meta: TraceWindowMeta, clock: number): number {
@@ -249,7 +285,9 @@ function countFxAtOrBefore(meta: TraceWindowMeta, frame: number): number {
 function makeTraceState(jobId: string, rev: string): TracePlaybackState {
   return {
     jobId,
+    advertisedRev: rev,
     targetRev: rev,
+    requestGeneration: 0,
     meta: null,
     rosterByPid: new Map(),
     chunks: new Map(),
@@ -269,6 +307,7 @@ function makeTraceState(jobId: string, rev: string): TracePlaybackState {
     retryAfter: 0,
     consecutiveErrors: 0,
     fallbackToLocal: false,
+    missing: false,
   }
 }
 
@@ -282,59 +321,84 @@ function scheduleNextFrameIfNeeded(): void {
   }
 }
 
-function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkIndex: number, isPending: boolean): void {
-  if (!meta.chunks.some((item) => item.index === chunkIndex)) return
+function resetTraceRequests(tr: TracePlaybackState): void {
+  tr.requestGeneration++
+  tr.loadingMeta = false
+  tr.loadingChunks.clear()
+  tr.pendingMeta = null
+  tr.pendingChunks = new Map()
+  tr.pendingLoadingChunks = new Set()
+  tr.lastMetaFetchAt = 0
+}
+
+function traceRequestFailed(tr: TracePlaybackState, error: unknown): void {
+  tr.missing = (error as { status?: number } | null)?.status === 404
+  tr.consecutiveErrors++
+  tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
+  if (!tr.missing && tr.consecutiveErrors < 3 && !tr.fallbackToLocal) return
+  resetTraceRequests(tr)
+  if (!tr.fallbackToLocal) {
+    tr.fallbackToLocal = true
+    hooks?.refresh()
+  }
+}
+
+function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkIndex: number, isPending: boolean, now: number): void {
+  const chunkMeta = meta.chunks.find((item) => item.index === chunkIndex)
+  if (now < tr.retryAfter || !chunkMeta) return
   const targetMap = isPending ? tr.pendingChunks : tr.chunks
   const loadingSet = isPending ? tr.pendingLoadingChunks : tr.loadingChunks
-  if (targetMap.has(chunkIndex) || loadingSet.has(chunkIndex)) return
+  // 跨越播出边界的当前分片会随服务器时钟增长：已缓存前缀不够长时允许重新拉取并覆盖。
+  const availableFrames = Math.min(meta.chunkFrames, chunkMeta.endFrame - chunkMeta.startFrame + 1)
+  const cached = targetMap.get(chunkIndex)
+  if (loadingSet.has(chunkIndex) || (cached && cached.count >= availableFrames)) return
   loadingSet.add(chunkIndex)
   const expectedRev = meta.rev
+  const generation = tr.requestGeneration
+  const isCurrent = () => pv.trace === tr && tr.requestGeneration === generation &&
+    (isPending ? tr.pendingChunks === targetMap : tr.chunks === targetMap)
   void activeTraceLoader().fetchChunk(tr.jobId, chunkIndex, expectedRev).then((res) => {
+    if (!isCurrent()) return
     loadingSet.delete(chunkIndex)
-    if (pv.trace !== tr || tr.fallbackToLocal) return
     if (res.status === 'stale') {
-      if (res.rev) tr.targetRev = res.rev
-      tr.pendingMeta = null
-      tr.pendingChunks.clear()
-      tr.pendingLoadingChunks.clear()
-      tr.lastMetaFetchAt = 0
+      if (!isPending && res.rev && tr.pendingMeta?.rev === res.rev) return
+      resetTraceRequests(tr)
+      tr.targetRev = res.rev ?? ''
       tr.retryAfter = 0
       scheduleNextFrameIfNeeded()
       return
     }
     const decoded = decodeTraceChunk(res.bytes, meta.posScale)
     if (isPending) {
-      if (tr.pendingMeta?.rev === expectedRev) {
-        tr.pendingChunks.set(chunkIndex, decoded)
-        tr.consecutiveErrors = 0
-        tryCommitPendingTrace(tr)
-      }
+      targetMap.set(chunkIndex, decoded)
+      tryCommitPendingTrace(tr)
     } else if (tr.meta?.rev === expectedRev) {
-      tr.chunks.set(chunkIndex, decoded)
+      targetMap.set(chunkIndex, decoded)
       tr.consecutiveErrors = 0
+      tr.retryAfter = 0
     }
     scheduleNextFrameIfNeeded()
-  }).catch(() => {
+  }).catch((error) => {
+    if (!isCurrent()) return
     loadingSet.delete(chunkIndex)
-    if (pv.trace !== tr) return
-    tr.consecutiveErrors++
-    tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
-    if (!tr.initialized && tr.consecutiveErrors >= 3) {
-      tr.fallbackToLocal = true
-      hooks?.refresh()
-    }
+    traceRequestFailed(tr, error)
   })
 }
 
 function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   const pending = tr.pendingMeta
-  const active = game.activeMatch
+  const active = viewMatch()
   if (!pending || !active) return false
-  const targetClock = leagueMatchClock(active)
+  // 直播分片的公开时钟停在请求时刻，浏览器时钟在等待响应时仍会前进。
+  const targetClock = Math.min(leagueMatchClock(active), pending.allowedClock)
   const needChunk = chunkIndexForClock(pending, targetClock)
-  if (!tr.pendingChunks.has(needChunk)) return false
+  if (!tr.pendingChunks.get(needChunk)?.count) return false
 
   const prevRev = tr.meta?.rev ?? ''
+  const wasLocal = tr.fallbackToLocal
+  tr.fallbackToLocal = false
+  tr.consecutiveErrors = 0
+  tr.retryAfter = 0
   tr.meta = pending
   tr.chunks = tr.pendingChunks
   tr.loadingChunks = tr.pendingLoadingChunks
@@ -345,16 +409,24 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
 
   const nextFrame = findFrameForClock(tr.chunks, tr.meta, targetClock)
   tr.cursorFrame = nextFrame
-  const cp = findCheckpointForFrame(tr.meta.checkpoints, nextFrame)
-  if (!tr.initialized) {
+  const cp = playbackCheckpointForFrame(tr.meta, nextFrame)
+  const checkpointLogs = cp?.logCount ?? 0
+  if (wasLocal && pv.sim) {
     tr.initialized = true
-    tr.logSeen = cp?.logCount ?? 0
+    tr.logSeen = targetClock - pv.sim.state.clock > RESYNC_LAG ? checkpointLogs : Math.min(pv.logSeen, checkpointLogs)
+    tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
+    pv.sim = null
+    pv.owned = false
+  } else if (!tr.initialized) {
+    tr.initialized = true
+    tr.logSeen = checkpointLogs
     tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
   } else if (prevRev !== tr.meta.rev) {
     // 喊话重算切换到新轨迹：保留较小的 logSeen 让新触发的喊话/进球正常弹横幅，不重播更早的旧横幅
-    tr.logSeen = Math.min(tr.logSeen, cp?.logCount ?? 0)
+    tr.logSeen = Math.min(tr.logSeen, checkpointLogs)
     tr.fxSeen = countFxAtOrBefore(tr.meta, nextFrame)
   }
+  tr.lastSample = null
   tr.viewKey = ''
   tr.viewEngine = null
   pv.fx = []
@@ -367,44 +439,36 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
   if (tr.loadingMeta || now < tr.retryAfter) return
   tr.loadingMeta = true
   tr.lastMetaFetchAt = now
+  const generation = tr.requestGeneration
   void activeTraceLoader().fetchMeta(tr.jobId, false).then((nextMeta) => {
+    if (pv.trace !== tr || tr.requestGeneration !== generation) return
     tr.loadingMeta = false
-    if (pv.trace !== tr || tr.fallbackToLocal) return
-    tr.consecutiveErrors = 0
-    const active = game.activeMatch
+    const active = viewMatch()
     const targetClock = active ? leagueMatchClock(active) : 0
-    if (tr.meta && tr.meta.rev === nextMeta.rev) {
+    tr.targetRev = nextMeta.rev
+    if (!tr.fallbackToLocal && tr.meta && tr.meta.rev === nextMeta.rev) {
       // 同版本窗口向后推进：无缝保留已缓存帧块，只追加新解锁的窗口与下一块
       tr.meta = nextMeta
       if (tr.rosterByPid.size !== nextMeta.roster.length) {
         tr.rosterByPid = new Map(nextMeta.roster.map((item) => [item.pid, item]))
       }
       const needChunk = chunkIndexForClock(nextMeta, targetClock)
-      requestTraceChunk(tr, nextMeta, needChunk, false)
-      requestTraceChunk(tr, nextMeta, needChunk + 1, false)
+      if (tr.chunks.has(needChunk)) tr.consecutiveErrors = 0
+      requestTraceChunk(tr, nextMeta, needChunk, false, performance.now())
+      requestTraceChunk(tr, nextMeta, needChunk + 1, false, performance.now())
     } else {
       // 首次载入或喊话重算产出新版本：先在后台拉取新版本当前块，就绪后原子切换
       tr.pendingMeta = nextMeta
       tr.pendingChunks = new Map()
       tr.pendingLoadingChunks = new Set()
-      if (nextMeta.rev !== tr.targetRev) tr.targetRev = nextMeta.rev
-      const needChunk = chunkIndexForClock(nextMeta, targetClock)
-      requestTraceChunk(tr, nextMeta, needChunk, true)
-      requestTraceChunk(tr, nextMeta, needChunk + 1, true)
-      tryCommitPendingTrace(tr)
+      const needChunk = chunkIndexForClock(nextMeta, Math.min(targetClock, nextMeta.allowedClock))
+      requestTraceChunk(tr, nextMeta, needChunk, true, performance.now())
     }
     scheduleNextFrameIfNeeded()
   }).catch((error) => {
+    if (pv.trace !== tr || tr.requestGeneration !== generation) return
     tr.loadingMeta = false
-    if (pv.trace !== tr) return
-    const status = (error as { status?: number } | null)?.status
-    tr.consecutiveErrors++
-    tr.retryAfter = performance.now() + Math.min(8000, 1200 * tr.consecutiveErrors)
-    // 404（旧任务无轨迹文件）或首次加载连续失败：平滑降级到本地引擎，保证直播不黑屏
-    if (status === 404 || (!tr.initialized && tr.consecutiveErrors >= 3)) {
-      tr.fallbackToLocal = true
-      hooks?.refresh()
-    }
+    traceRequestFailed(tr, error)
   })
 }
 
@@ -423,38 +487,38 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
     pv.trace = makeTraceState(want.jobId, want.rev)
   }
   const tr = pv.trace
-  if (tr.fallbackToLocal) return null
-  if (tr.targetRev !== want.rev) {
+  if (tr.advertisedRev !== want.rev) {
+    tr.advertisedRev = want.rev
     tr.targetRev = want.rev
-    tr.pendingMeta = null
-    tr.pendingChunks.clear()
-    tr.pendingLoadingChunks.clear()
-    tr.lastMetaFetchAt = 0
+    resetTraceRequests(tr)
+    tr.missing = false
+    tr.consecutiveErrors = 0
     tr.retryAfter = 0
   }
-  const active = game.activeMatch
+  if (tr.missing) return null
+  const active = viewMatch()
   const targetClock = active ? leagueMatchClock(active) : 0
 
   // 需要首次加载或切换到新版本
-  if (!tr.meta || tr.meta.rev !== tr.targetRev) {
-    if (tr.pendingMeta && tr.pendingMeta.rev === tr.targetRev) {
+  if (tr.fallbackToLocal || !tr.meta || tr.meta.rev !== tr.targetRev) {
+    if (tr.pendingMeta) {
       if (!tryCommitPendingTrace(tr)) {
-        const need = chunkIndexForClock(tr.pendingMeta, targetClock)
-        requestTraceChunk(tr, tr.pendingMeta, need, true)
-        requestTraceChunk(tr, tr.pendingMeta, need + 1, true)
+        const need = chunkIndexForClock(tr.pendingMeta, Math.min(targetClock, tr.pendingMeta.allowedClock))
+        requestTraceChunk(tr, tr.pendingMeta, need, true, now)
       }
     } else if (now - tr.lastMetaFetchAt >= 1200 || tr.lastMetaFetchAt === 0) {
       requestTraceMeta(tr, now)
     }
   }
+  if (tr.fallbackToLocal) return null
 
   // 稳态播映：预取当前块与下一块，接近防剧透窗口边缘时提前拉新窗口，释放更早的旧块
-  if (tr.meta) {
+  if (tr.meta?.rev === tr.targetRev) {
     const curChunk = Math.floor(tr.cursorFrame / tr.meta.chunkFrames)
     const needChunk = chunkIndexForClock(tr.meta, targetClock)
-    requestTraceChunk(tr, tr.meta, curChunk, false)
-    requestTraceChunk(tr, tr.meta, needChunk, false)
-    requestTraceChunk(tr, tr.meta, needChunk + 1, false)
+    requestTraceChunk(tr, tr.meta, curChunk, false, now)
+    requestTraceChunk(tr, tr.meta, needChunk, false, now)
+    requestTraceChunk(tr, tr.meta, needChunk + 1, false, now)
     const keepFrom = Math.max(0, Math.min(curChunk, needChunk) - 2)
     for (const cachedIdx of tr.chunks.keys()) {
       if (cachedIdx < keepFrom) tr.chunks.delete(cachedIdx)
@@ -464,7 +528,9 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
       || needChunk >= tr.meta.chunks.length - 1
       || tr.meta.recomputing
     )
-    const refreshMs = active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2 ? 350 : 2000
+    const refreshMs = ui.screen === 'spectate'
+      ? 300
+      : active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2 ? 350 : 2000
     if (nearEdge && now - tr.lastMetaFetchAt >= refreshMs) {
       requestTraceMeta(tr, now)
     }
@@ -483,7 +549,7 @@ function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): 
     if (tr.chunks.has(needChunk)) {
       const jumped = findFrameForClock(tr.chunks, meta, targetClock)
       tr.cursorFrame = jumped
-      const cp = findCheckpointForFrame(meta.checkpoints, jumped)
+      const cp = playbackCheckpointForFrame(meta, jumped)
       if (cp) tr.logSeen = cp.logCount
       tr.fxSeen = countFxAtOrBefore(meta, jumped)
       pv.fx = []
@@ -497,7 +563,7 @@ function advanceTrace(tr: TracePlaybackState, dt: number, targetClock: number): 
     if (tr.chunks.has(needChunk)) {
       const jumped = findFrameForClock(tr.chunks, meta, targetClock)
       tr.cursorFrame = jumped
-      const cp = findCheckpointForFrame(meta.checkpoints, jumped)
+      const cp = playbackCheckpointForFrame(meta, jumped)
       if (cp) tr.logSeen = cp.logCount
       tr.fxSeen = countFxAtOrBefore(meta, jumped)
       pv.fx = []
@@ -585,6 +651,61 @@ export function pesViewEngine(engine: GameEngine): GameEngine {
 /** 球场正在推进 / 绘制的那份引擎（排查和测试用）。 */
 export function pesDisplayEngine(): PesEngine | null {
   return pv.sim
+}
+
+export type SpectatePlaybackSnapshot = {
+  rev: string
+  frame: number
+  clock: number
+  half: 1 | 2
+  score: { home: number; away: number }
+  shootout?: ShootoutState
+  extraTimePlayed: boolean
+  finished: boolean
+  phase: 'play' | 'extra' | 'shootout' | 'finished'
+  log: MatchLogEntry[]
+  commentary: CommentaryEntry[]
+}
+
+function playbackCheckpointForFrame(meta: TraceWindowMeta, frame: number) {
+  const traceCheckpoint = findCheckpointForFrame(meta.checkpoints, frame)
+  const timeline = spectateStore.timeline
+  if (ui.screen !== 'spectate' || spectateStore.lastStateRev !== meta.rev || !timeline.length || timeline[0].frame > frame) {
+    return traceCheckpoint
+  }
+  const checkpoint = findCheckpointForFrame(timeline, frame)
+  return checkpoint && (!traceCheckpoint || checkpoint.frame >= traceCheckpoint.frame) ? checkpoint : traceCheckpoint
+}
+
+function playbackLog(meta: TraceWindowMeta, logCount: number): MatchLogEntry[] {
+  return ui.screen === 'spectate' && spectateStore.lastStateRev === meta.rev && spectateStore.log.length >= logCount
+    ? spectateStore.log
+    : meta.log
+}
+
+/** 观战页比分/文字直播必须读取当前播放帧对应的权威检查点，而不是独立轮询的服务器未来状态。 */
+export function spectatePlaybackSnapshot(): SpectatePlaybackSnapshot | null {
+  const tr = pv.trace
+  if (!isUsingServerTrace(tr) || !tr?.meta || !tr.initialized) return null
+  const frame = Math.min(tr.meta.allowedFrame, Math.max(0, Math.floor(tr.cursorFrame)))
+  const cp = playbackCheckpointForFrame(tr.meta, frame)
+  if (!cp) return null
+  const commentarySource = spectateStore.lastStateRev === tr.meta.rev && spectateStore.commentary.length >= cp.commentaryCount
+    ? spectateStore.commentary
+    : tr.meta.commentary
+  return {
+    rev: tr.meta.rev,
+    frame,
+    clock: cp.clock,
+    half: cp.half,
+    score: { ...cp.score },
+    ...(cp.shootout ? { shootout: { ...cp.shootout } } : {}),
+    extraTimePlayed: !!cp.extraTimePlayed,
+    finished: cp.finished,
+    phase: cp.finished ? 'finished' : cp.shootout ? 'shootout' : cp.extraTimePlayed ? 'extra' : 'play',
+    log: playbackLog(tr.meta, cp.logCount).slice(0, cp.logCount),
+    commentary: commentarySource.slice(0, cp.commentaryCount),
+  }
 }
 
 /** 服务端轨迹流当前播放状态（排查和测试用）。 */
@@ -675,17 +796,23 @@ function prepare(engine: PesEngine): PesEngine {
       const liveShouts = game.activeMatch.liveShouts ?? []
       const nextSig = liveShouts.map((item) => item.id).join(',')
       if (nextSig !== pv.liveShoutsSig) {
-        const currentScheduled = pv.sim.state.scheduledShouts ?? []
+        const sim = pv.sim
+        const currentScheduled = sim.state.scheduledShouts ?? []
         const known = new Set(currentScheduled.map((item) => item.id))
         const liveIds = new Set(liveShouts.map((item) => item.id))
         const removed = currentScheduled.some((item) => !liveIds.has(item.id))
         const added = liveShouts.filter((item) => !known.has(item.id))
-        const nowClock = Math.floor(pv.sim.game.match.time)
-        if (!removed && added.every((item) => item.atClock > nowClock)) {
-          pv.sim.scheduleShouts(liveShouts)
+        const nowClock = Math.floor(sim.game.match.time)
+        const canInject = added.every((item) => {
+          if (item.atClock <= nowClock) return false
+          const requested = item.requestedAtClock
+          return requested === undefined || !sim.getTeam(item.side).shoutHistory?.some((record) => record.auto && record.clock > requested)
+        })
+        if (!removed && canInject) {
+          sim.scheduleShouts(liveShouts)
           pv.liveShoutsSig = nextSig
         } else {
-          const resumeTo = pv.sim.game.match.time
+          const resumeTo = sim.game.match.time
           pv.sim = copyOf(engine)
           pv.sim.advanceTo(resumeTo)
           pv.logSeen = pv.sim.state.log.length
@@ -772,15 +899,32 @@ function chase(sim: PesEngine, dt: number, target: number, speed = 1): void {
   }
 }
 
-function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
+function shootoutOutcomeOf(entry: MatchLogEntry): 'goal' | 'save' | 'post' | 'wide' {
+  if (entry.shootoutKick?.outcome) return entry.shootoutKick.outcome
+  if (entry.shootoutKick?.goal) return 'goal'
+  if (entry.text.includes('扑出')) return 'save'
+  if (entry.text.includes('门柱')) return 'post'
+  return 'wide'
+}
+
+function bannerOf(entry: MatchLogEntry, teams: GameEngine['state']['teams']): Pick<Banner, 'text' | 'tone'> | null {
   switch (entry.type) {
     case 'goal': return { text: `⚽ ${entry.text}`, tone: 'goal' }
-    case 'penalty': return entry.shootoutKick ? { text: entry.text, tone: entry.shootoutKick.goal ? 'goal' : 'whistle' } : null
+    case 'penalty': {
+      if (!entry.shootoutKick) return null
+      const outcome = shootoutOutcomeOf(entry)
+      if (outcome === 'goal') return { text: `⚽ ${entry.text}`, tone: 'goal' }
+      if (outcome === 'save') return { text: `🧤 神扑！${entry.text}`, tone: 'save' }
+      if (outcome === 'post') return { text: `💥 中柱！${entry.text}`, tone: 'red' }
+      return { text: `✖ ${entry.text}`, tone: 'red' }
+    }
     case 'foul': return entry.card ? { text: entry.text, tone: entry.card === 'yellow' ? 'yellow' : 'red' } : null
     case 'shout': {
       const label = entry.shout ? SHOUT_META[entry.shout.kind]?.label : '喊话'
       const who = entry.shout?.targetName ? `→ ${entry.shout.targetName}` : '全队'
-      return { text: `📢 场边喊话「${label}」（${who}）`, tone: 'shout' }
+      const team = entry.team === 'home' ? teams[0].name : entry.team === 'away' ? teams[1].name : ''
+      const side = entry.team === 'home' ? '主队' : entry.team === 'away' ? '客队' : ''
+      return { text: `📢 ${side} ${team} · 喊话「${label}」（${who}）`, tone: 'shout' }
     }
     case 'half':
     case 'full': return { text: entry.text, tone: 'whistle' }
@@ -788,9 +932,43 @@ function bannerOf(entry: MatchLogEntry): Pick<Banner, 'text' | 'tone'> | null {
   }
 }
 
-function applyLogEntryUi(entry: MatchLogEntry, now: number): void {
-  const banner = bannerOf(entry)
-  if (banner) pv.banner = { ...banner, since: now, until: now + (entry.shootoutKick ? 850 : BANNER_MS) }
+function advanceBanner(now: number): void {
+  if (pv.banner && now < pv.banner.until) return
+  const next = pv.bannerQueue.shift()
+  pv.banner = next ? { ...next, since: now, until: now + next.duration } : null
+}
+
+function applyLogEntryUi(entry: MatchLogEntry, teams: GameEngine['state']['teams'], now: number, pitchHl = 52.5): void {
+  const banner = bannerOf(entry, teams)
+  if (banner) {
+    advanceBanner(now)
+    const notice = { ...banner, duration: entry.shootoutKick ? 1350 : BANNER_MS }
+    if (pv.banner?.tone === 'shout' || pv.bannerQueue.length) {
+      const last = pv.bannerQueue.at(-1)
+      if (last && last.tone !== 'shout' && notice.tone !== 'shout') pv.bannerQueue.pop()
+      pv.bannerQueue.push(notice)
+    } else {
+      pv.banner = { ...notice, since: now, until: now + notice.duration }
+    }
+  }
+  if (entry.shootoutKick) {
+    const kind = shootoutOutcomeOf(entry)
+    const impactY = typeof entry.shootoutKick.targetY === 'number' ? entry.shootoutKick.targetY : pv.shootoutLastBallY
+    pv.shootoutImpact = { kind, y: impactY, since: now, dur: kind === 'goal' ? 1280 : 980 }
+    if (kind === 'goal') {
+      pv.fx.push({ x: pitchHl + 0.55, y: impactY, color: '#ffe066', r0: 0.4, r1: 3.8, alpha: 0.9, width: 2.6, since: now, dur: 620 })
+      pv.fx.push({ x: pitchHl + 0.55, y: impactY, color: '#ffffff', r0: 0.25, r1: 2.1, alpha: 0.85, width: 1.8, since: now, dur: 380 })
+    } else if (kind === 'save') {
+      pv.fx.push({ x: pitchHl - 0.9, y: impactY, color: '#66e3ff', r0: 0.5, r1: 3.9, alpha: 0.92, width: 2.6, since: now, dur: 540 })
+      pv.fx.push({ x: pitchHl - 0.9, y: impactY, color: '#ffffff', r0: 0.2, r1: 1.9, alpha: 0.85, width: 1.8, since: now, dur: 320 })
+    } else if (kind === 'post') {
+      pv.fx.push({ x: pitchHl - 0.1, y: impactY, color: '#ff9f43', r0: 0.35, r1: 3.4, alpha: 0.92, width: 2.6, since: now, dur: 500 })
+      pv.fx.push({ x: pitchHl - 0.1, y: impactY, color: '#fff3b0', r0: 0.15, r1: 1.7, alpha: 0.9, width: 2.0, since: now, dur: 280 })
+    } else {
+      pv.fx.push({ x: pitchHl, y: impactY, color: '#f2706a', r0: 0.4, r1: 2.2, alpha: 0.72, width: 2.0, since: now, dur: 420 })
+    }
+    if (pv.fx.length > 24) pv.fx.splice(0, pv.fx.length - 24)
+  }
   if (entry.type === 'shout' && entry.shout?.reactions?.length) {
     for (const reaction of entry.shout.reactions) {
       const meta = SHOUT_MOOD_META[reaction.mood]
@@ -817,19 +995,21 @@ function pushFxRipple(kind: TraceFxKind, x: number, y: number, now: number): voi
 }
 
 /** 服务端轨迹流：同步当前帧对应的文字直播横幅、喊话气泡与球场涟漪；返回文字直播是否增长。 */
-function noteTraceEvents(tr: TracePlaybackState, now: number): boolean {
+function noteTraceEvents(tr: TracePlaybackState, teams: GameEngine['state']['teams'], now: number): boolean {
   const meta = tr.meta
   if (!meta || !tr.initialized) return false
   const frameIdx = Math.floor(tr.cursorFrame)
-  const cp = findCheckpointForFrame(meta.checkpoints, frameIdx)
-  const logLen = cp ? Math.min(meta.log.length, cp.logCount) : 0
+  const cp = playbackCheckpointForFrame(meta, frameIdx)
+  const logCount = cp?.logCount ?? 0
+  const log = playbackLog(meta, logCount)
+  const logLen = Math.min(log.length, logCount)
   let grew = false
   if (logLen < tr.logSeen) {
     tr.logSeen = logLen
   } else if (logLen > tr.logSeen) {
     grew = true
     for (; tr.logSeen < logLen; tr.logSeen++) {
-      applyLogEntryUi(meta.log[tr.logSeen], now)
+      applyLogEntryUi(log[tr.logSeen], teams, now, meta.pitch.HL)
     }
   }
   const fxLimit = countFxAtOrBefore(meta, frameIdx)
@@ -853,7 +1033,7 @@ function noteEvents(sim: PesEngine, now: number): boolean {
   const log = sim.state.log
   const grew = log.length > pv.logSeen
   for (; pv.logSeen < log.length; pv.logSeen++) {
-    applyLogEntryUi(log[pv.logSeen], now)
+    applyLogEntryUi(log[pv.logSeen], sim.state.teams, now, sim.game.match.spec.HL)
   }
   const m = sim.game.match
   const evs = m.events
@@ -912,6 +1092,20 @@ interface RenderPlayer {
   bobPhase: number
 }
 
+interface ShootoutHud {
+  homeName: string
+  awayName: string
+  homeScore: number
+  awayScore: number
+  attemptsHome: number
+  attemptsAway: number
+  current: MatchSide
+  suddenDeath: boolean
+  finished: boolean
+  homeKicks: ('goal' | 'miss')[]
+  awayKicks: ('goal' | 'miss')[]
+}
+
 interface RenderScene {
   pitch: TracePitchSpec
   flip: boolean
@@ -919,6 +1113,7 @@ interface RenderScene {
   restart: { type: RestartType; x: number; y: number } | null
   ball: { x: number; y: number; z: number; vx: number; vy: number; owner: number; frozen: boolean; shotFlying: boolean }
   players: RenderPlayer[]
+  shootoutHud?: ShootoutHud | null
 }
 
 function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: TracePitchSpec | PitchSpec, s: number, centerX = 0): void {
@@ -1019,6 +1214,8 @@ function paintPlayer(
   }
   ctx.fillStyle = fill
   ctx.fill()
+  const appearance = p.ti === 0 ? pv.kits.homeCosmetics : pv.kits.awayCosmetics
+  if (!isGk) paintKitMarker(ctx, appearance, px, py, radius, fill)
   ctx.lineWidth = (isGk ? 2 : 1.2) * unit
   ctx.strokeStyle = isGk ? kit : 'rgba(10,14,18,.75)'
   ctx.stroke()
@@ -1047,6 +1244,11 @@ function paintPlayer(
   ctx.font = `700 ${12 * unit}px ${fonts}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
+  if (!isGk && (appearance?.equippedKitPattern || appearance?.equippedKitTemplate)) {
+    ctx.strokeStyle = fill
+    ctx.lineWidth = 2.2 * unit
+    ctx.strokeText(String(number), px, py + 1)
+  }
   ctx.fillText(String(number), px, py + 1)
   if (showNames) {
     const labelY = py + radius + 11 * unit
@@ -1061,35 +1263,486 @@ function paintPlayer(
   }
 }
 
-function drawBanner(ctx: CanvasRenderingContext2D, w: number, unit: number, now: number): void {
+function drawBanner(ctx: CanvasRenderingContext2D, w: number, unit: number, now: number, topOffset = 22 * unit): void {
+  advanceBanner(now)
   const banner = pv.banner
   if (!banner) return
-  if (now >= banner.until) {
-    pv.banner = null
-    return
-  }
-  const alpha = Math.min(1, (now - banner.since) / 140, (banner.until - now) / 420)
-  const tone = { goal: '#f2b84b', yellow: '#e8c53a', red: '#e5534b', whistle: '#9fb4c7', shout: '#36c97f' }[banner.tone]
+  const age = now - banner.since
+  const alpha = Math.min(1, age / 140, (banner.until - now) / 420)
+  const tone = {
+    goal: '#f2b84b',
+    save: '#4cd7f6',
+    yellow: '#e8c53a',
+    red: '#e5534b',
+    whistle: '#9fb4c7',
+    shout: '#36c97f',
+  }[banner.tone]
+  const pop = age < 180 ? 0.94 + 0.06 * Math.sin((age / 180) * Math.PI * 0.5) : 1
   ctx.save()
   ctx.globalAlpha = Math.max(0, alpha)
-  ctx.font = `700 ${19 * unit}px ${fonts}`
+  ctx.font = `700 ${18 * unit}px ${fonts}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const text = banner.text.length > 44 ? `${banner.text.slice(0, 43)}…` : banner.text
-  const width = Math.min(w - 40 * unit, ctx.measureText(text).width + 40 * unit)
-  const height = 38 * unit
-  const x = w / 2 - width / 2
-  const y = 22 * unit
+  const width = Math.min(w - 36 * unit, ctx.measureText(text).width + 38 * unit)
+  const height = 36 * unit
+  const cy = topOffset + height / 2
+  ctx.translate(w / 2, cy)
+  ctx.scale(pop, pop)
   ctx.beginPath()
-  ctx.roundRect(x, y, width, height, 10 * unit)
-  ctx.fillStyle = 'rgba(8,14,10,.82)'
+  ctx.roundRect(-width / 2, -height / 2, width, height, 10 * unit)
+  ctx.fillStyle = 'rgba(8,14,10,.86)'
   ctx.fill()
   ctx.lineWidth = 2 * unit
   ctx.strokeStyle = tone
   ctx.stroke()
   ctx.fillStyle = '#f6f8fa'
-  ctx.fillText(text, w / 2, y + height / 2 + 1)
+  ctx.fillText(text, 0, 1)
   ctx.restore()
+}
+
+function buildShootoutHud(
+  teams: readonly [{ name: string }, { name: string }],
+  shootout: ShootoutState | null | undefined,
+  log: readonly MatchLogEntry[],
+): ShootoutHud | null {
+  if (!shootout) return null
+  const homeKicks: ('goal' | 'miss')[] = []
+  const awayKicks: ('goal' | 'miss')[] = []
+  for (const entry of log) {
+    if (!entry.shootoutKick) continue
+    if (entry.team === 'home') homeKicks.push(entry.shootoutKick.goal ? 'goal' : 'miss')
+    else if (entry.team === 'away') awayKicks.push(entry.shootoutKick.goal ? 'goal' : 'miss')
+  }
+  return {
+    homeName: teams[0].name,
+    awayName: teams[1].name,
+    homeScore: shootout.home,
+    awayScore: shootout.away,
+    attemptsHome: shootout.attemptsHome,
+    attemptsAway: shootout.attemptsAway,
+    current: shootout.current,
+    suddenDeath: shootout.suddenDeath,
+    finished: shootout.finished,
+    homeKicks,
+    awayKicks,
+  }
+}
+
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return ''
+  if (ctx.measureText(text).width <= maxWidth) return text
+  let end = text.length
+  while (end > 1 && ctx.measureText(`${text.slice(0, end)}…`).width > maxWidth) end--
+  return `${text.slice(0, Math.max(1, end))}…`
+}
+
+function drawShootoutPreKickCue(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  P: TracePitchSpec,
+  X: (x: number) => number,
+  Y: (y: number) => number,
+  s: number,
+  unit: number,
+  kicker: RenderPlayer | null,
+  keeper: RenderPlayer | null,
+  ballFrozen: boolean,
+  now: number,
+): void {
+  // 轻微四周暗角，突出点球决胜舞台
+  const vig = ctx.createRadialGradient(w * 0.54, h * 0.5, Math.min(w, h) * 0.25, w * 0.5, h * 0.5, Math.max(w, h) * 0.72)
+  vig.addColorStop(0, 'rgba(0,0,0,0)')
+  vig.addColorStop(1, 'rgba(4,10,8,0.34)')
+  ctx.fillStyle = vig
+  ctx.fillRect(0, 0, w, h)
+
+  const spotX = X(P.HL - 11)
+  const spotY = Y(0)
+  const pulse = 0.5 + 0.5 * Math.sin(now / 190)
+
+  if (ballFrozen) {
+    ctx.save()
+    // 助跑张力虚线（指向球门中路，不剧透实际射角）
+    ctx.setLineDash([5 * unit, 6 * unit])
+    ctx.strokeStyle = 'rgba(255, 240, 170, 0.16)'
+    ctx.lineWidth = 1.6 * unit
+    ctx.beginPath()
+    ctx.moveTo(spotX + 12 * unit, spotY)
+    ctx.lineTo(X(P.HL - 1.2), spotY)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // 点球点脉动金环
+    ctx.beginPath()
+    ctx.arc(spotX, spotY, (10 + 3.2 * pulse) * unit, 0, Math.PI * 2)
+    ctx.strokeStyle = `rgba(255, 224, 118, ${0.42 + 0.36 * pulse})`
+    ctx.lineWidth = 1.9 * unit
+    ctx.stroke()
+
+    if (kicker) {
+      const kit = kicker.ti === 0 ? pv.kits.home : pv.kits.away
+      ctx.beginPath()
+      ctx.arc(X(kicker.x), Y(kicker.y), (18 + 2.5 * pulse) * unit, 0, Math.PI * 2)
+      ctx.strokeStyle = kit
+      ctx.globalAlpha = 0.5 + 0.28 * pulse
+      ctx.lineWidth = 2.2 * unit
+      ctx.stroke()
+      ctx.globalAlpha = 1
+    }
+
+    if (keeper) {
+      // 门将门线警戒弧
+      ctx.beginPath()
+      ctx.arc(X(keeper.x), Y(keeper.y), (18 + 2 * (1 - pulse)) * unit, Math.PI * 0.65, Math.PI * 1.35)
+      ctx.strokeStyle = `rgba(102, 227, 255, ${0.42 + 0.3 * (1 - pulse)})`
+      ctx.lineWidth = 2.2 * unit
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  // 球门柱金属高光小点，让击中门柱的落点一眼可辨
+  ctx.save()
+  for (const postSign of [-1, 1]) {
+    ctx.beginPath()
+    ctx.arc(X(P.HL), Y(postSign * P.GOAL_HALF), Math.max(2.6 * unit, s * 0.16), 0, Math.PI * 2)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill()
+    ctx.lineWidth = 1.2 * unit
+    ctx.strokeStyle = 'rgba(10,16,20,0.65)'
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+function drawShootoutNetAndImpact(
+  ctx: CanvasRenderingContext2D,
+  P: TracePitchSpec,
+  X: (x: number) => number,
+  Y: (y: number) => number,
+  s: number,
+  unit: number,
+  now: number,
+): void {
+  const impact = pv.shootoutImpact
+  if (!impact) return
+  if (now - impact.since >= impact.dur) {
+    pv.shootoutImpact = null
+    return
+  }
+  const p = Math.max(0, Math.min(1, (now - impact.since) / impact.dur))
+  const gx = X(P.HL)
+  const depth = 1.7 * s
+  const topY = Y(-P.GOAL_HALF)
+  const botY = Y(P.GOAL_HALF)
+  const impY = Y(impact.y)
+
+  ctx.save()
+  if (impact.kind === 'goal') {
+    const env = Math.exp(-p * 2.3)
+    const swell = Math.sin(Math.min(1, p * 4.5) * Math.PI * 0.5) * env
+    const ripple = Math.sin(p * Math.PI * 6.5) * Math.exp(-p * 3.0)
+    const maxBulge = (0.95 * swell + 0.32 * ripple) * 1.35 * s
+    const bulgeAt = (yy: number) => {
+      const dist = (yy - impY) / (2.5 * s)
+      const gauss = Math.exp(-(dist * dist))
+      const wave = 0.14 * ripple * s * Math.sin(((yy - topY) / Math.max(1, botY - topY)) * Math.PI * 3)
+      return Math.max(0, maxBulge * gauss + wave)
+    }
+
+    // 球网膨胀区域金色微光
+    const steps = 16
+    ctx.beginPath()
+    ctx.moveTo(gx, topY)
+    for (let i = 0; i <= steps; i++) {
+      const yy = topY + ((botY - topY) * i) / steps
+      ctx.lineTo(gx + depth + bulgeAt(yy), yy)
+    }
+    ctx.lineTo(gx, botY)
+    ctx.closePath()
+    ctx.fillStyle = `rgba(242, 184, 75, ${(0.34 * (1 - p)).toFixed(3)})`
+    ctx.fill()
+
+    // 动态波动球网网格（横线 + 纵波线）
+    ctx.strokeStyle = `rgba(255, 248, 212, ${(0.32 + 0.52 * (1 - p)).toFixed(3)})`
+    ctx.lineWidth = Math.max(1.1, 1.35 * unit)
+    for (let i = 0; i <= 6; i++) {
+      const yy = topY + ((botY - topY) * i) / 6
+      const b = bulgeAt(yy)
+      ctx.beginPath()
+      ctx.moveTo(gx, yy)
+      ctx.quadraticCurveTo(gx + depth * 0.55 + b * 0.45, yy + (yy - impY) * 0.04 * swell, gx + depth + b, yy)
+      ctx.stroke()
+    }
+    for (const frac of [0.45, 0.74, 1]) {
+      ctx.beginPath()
+      for (let i = 0; i <= steps; i++) {
+        const yy = topY + ((botY - topY) * i) / steps
+        const xx = gx + depth * frac + bulgeAt(yy) * frac
+        if (i === 0) ctx.moveTo(xx, yy)
+        else ctx.lineTo(xx, yy)
+      }
+      ctx.stroke()
+    }
+
+    // 重描球门线保持清晰层次
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+    ctx.lineWidth = Math.max(3, s * 0.24)
+    ctx.beginPath()
+    ctx.moveTo(gx, topY)
+    ctx.lineTo(gx, botY)
+    ctx.stroke()
+  } else if (impact.kind === 'save' && p < 0.48) {
+    const sp = p / 0.48
+    const ox = X(P.HL - 0.9)
+    const oy = impY
+    ctx.globalAlpha = (1 - sp) * 0.92
+    ctx.strokeStyle = '#78e8ff'
+    ctx.lineCap = 'round'
+    ctx.lineWidth = 2.4 * unit
+    for (let i = 0; i < 6; i++) {
+      const ang = Math.PI * (0.58 + (i / 5) * 0.84)
+      const r0 = (0.35 + sp * 1.15) * s
+      const r1 = (1.1 + sp * 2.15) * s
+      ctx.beginPath()
+      ctx.moveTo(ox + Math.cos(ang) * r0, oy + Math.sin(ang) * r0)
+      ctx.lineTo(ox + Math.cos(ang) * r1, oy + Math.sin(ang) * r1)
+      ctx.stroke()
+    }
+  } else if (impact.kind === 'post' && p < 0.52) {
+    const sp = p / 0.52
+    const ox = gx
+    const oy = impY
+    ctx.globalAlpha = (1 - sp) * 0.96
+    // 门柱撞击火花放射线
+    ctx.strokeStyle = '#ffe27a'
+    ctx.lineCap = 'round'
+    ctx.lineWidth = 2.3 * unit
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI * 2) / 8 + 0.22
+      const r0 = (0.25 + sp * 0.9) * s
+      const r1 = (0.85 + sp * 1.95) * s
+      ctx.beginPath()
+      ctx.moveTo(ox + Math.cos(ang) * r0, oy + Math.sin(ang) * r0)
+      ctx.lineTo(ox + Math.cos(ang) * r1, oy + Math.sin(ang) * r1)
+      ctx.stroke()
+    }
+    ctx.beginPath()
+    ctx.arc(ox, oy, (0.55 + sp * 0.65) * s, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(255, 240, 175, ${(0.55 * (1 - sp)).toFixed(3)})`
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+function drawShootoutOverlays(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  hud: ShootoutHud | null | undefined,
+  kicker: RenderPlayer | null,
+  keeper: RenderPlayer | null,
+  unit: number,
+  now: number,
+): number {
+  const sc = unit * Math.max(0.74, Math.min(1, (h / Math.max(1, unit)) / 380))
+
+  // 1. 顶部左右对决卡：主罚 vs 守门
+  const drawDuelPill = (side: 'left' | 'right', tag: string, player: RenderPlayer, accent: string) => {
+    const padX = 12 * sc
+    const pillH = 28 * sc
+    const maxW = Math.min(230 * sc, (w - 32 * sc) * 0.48)
+    const num = Number.isFinite(player.num) && player.num > 0 ? player.num : player.slot + 1
+    ctx.save()
+    ctx.font = `700 ${11 * sc}px ${fonts}`
+    const tagW = ctx.measureText(tag).width + 10 * sc
+    ctx.font = `600 ${12 * sc}px ${fonts}`
+    const nameMaxW = Math.max(36 * sc, maxW - tagW - 26 * sc)
+    const nameText = fitText(ctx, `#${num} ${shortName(player.name)}`, nameMaxW)
+    const nameW = ctx.measureText(nameText).width
+    const pillW = Math.min(maxW, tagW + nameW + 24 * sc)
+    const px = side === 'left' ? padX : w - padX - pillW
+    const py = 12 * sc
+
+    ctx.beginPath()
+    ctx.roundRect(px, py, pillW, pillH, 8 * sc)
+    ctx.fillStyle = 'rgba(8, 14, 18, 0.84)'
+    ctx.fill()
+    ctx.lineWidth = 1.4 * sc
+    ctx.strokeStyle = accent
+    ctx.stroke()
+
+    // 左侧球衣色条
+    ctx.beginPath()
+    ctx.roundRect(px + 4 * sc, py + 5 * sc, 3.5 * sc, pillH - 10 * sc, 2 * sc)
+    ctx.fillStyle = accent
+    ctx.fill()
+
+    // 角色标签
+    ctx.font = `700 ${10.5 * sc}px ${fonts}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = accent
+    ctx.fillText(tag, px + 11 * sc, py + pillH / 2 + 0.5)
+
+    // 号码 + 姓名
+    ctx.font = `600 ${12 * sc}px ${fonts}`
+    ctx.fillStyle = '#f3f6f8'
+    ctx.fillText(nameText, px + 11 * sc + tagW - 4 * sc, py + pillH / 2 + 0.5)
+    ctx.restore()
+  }
+
+  if (kicker) drawDuelPill('left', '主罚', kicker, kicker.ti === 0 ? pv.kits.home : pv.kits.away)
+  if (keeper) drawDuelPill('right', '守门', keeper, '#66e3ff')
+
+  // 2. 底部广播式点球记分条
+  if (hud) {
+    const activeSide: MatchSide = kicker ? (kicker.ti === 0 ? 'home' : 'away') : hud.current
+    const round = hud.finished
+      ? Math.max(1, hud.attemptsHome, hud.attemptsAway)
+      : activeSide === 'home'
+        ? hud.attemptsHome + (hud.attemptsHome <= hud.attemptsAway ? 1 : 0)
+        : hud.attemptsAway + (hud.attemptsAway < hud.attemptsHome ? 1 : 0)
+    const homePending = !hud.finished && activeSide === 'home' && hud.attemptsHome <= hud.attemptsAway
+    const awayPending = !hud.finished && activeSide === 'away' && hud.attemptsAway < hud.attemptsHome
+    const isSudden = hud.suddenDeath || round > 5
+
+    const barW = Math.min(w - 22 * sc, 530 * sc)
+    const barH = 54 * sc
+    const bx = (w - barW) / 2
+    const by = h - barH - 10 * sc
+    const cx = w / 2
+    const pulse = 0.5 + 0.5 * Math.sin(now / 170)
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.roundRect(bx, by, barW, barH, 11 * sc)
+    ctx.fillStyle = 'rgba(8, 14, 18, 0.88)'
+    ctx.fill()
+    ctx.lineWidth = 1.4 * sc
+    ctx.strokeStyle = isSudden && !hud.finished ? 'rgba(255, 209, 102, 0.7)' : 'rgba(255, 255, 255, 0.18)'
+    ctx.stroke()
+
+    // 顶行轮次标识
+    const headerText = hud.finished
+      ? '点球大战结束'
+      : isSudden
+        ? `⚡ 突然死亡 · 第 ${round} 轮`
+        : `点球大战 · 第 ${round} 轮`
+    ctx.font = `700 ${10.5 * sc}px ${fonts}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = hud.finished ? '#d7e2ec' : isSudden ? '#ffd166' : '#9fb4c7'
+    ctx.fillText(headerText, cx, by + 11.5 * sc)
+
+    // 轻微分隔线
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(bx + 12 * sc, by + 20.5 * sc)
+    ctx.lineTo(bx + barW - 12 * sc, by + 20.5 * sc)
+    ctx.stroke()
+
+    const rowY = by + 37.5 * sc
+
+    // 中央点球比分
+    ctx.font = `800 ${18 * sc}px ${fonts}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(`${hud.homeScore} : ${hud.awayScore}`, cx, rowY + 0.5)
+
+    // 绘制一侧 5 颗（突然死亡滑窗展示最新 5 颗）点球点位
+    const dotR = 4.2 * sc
+    const dotGap = 12 * sc
+    const drawDots = (kicks: ('goal' | 'miss')[], pending: boolean, startX: number) => {
+      const totalShown = 5
+      const activeTotal = kicks.length + (pending ? 1 : 0)
+      const offset = Math.max(0, activeTotal - totalShown)
+      for (let i = 0; i < totalShown; i++) {
+        const idx = offset + i
+        const dx = startX + i * dotGap
+        if (idx < kicks.length) {
+          const hit = kicks[idx] === 'goal'
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR, 0, Math.PI * 2)
+          ctx.fillStyle = hit ? '#38d97c' : '#e85858'
+          ctx.fill()
+          if (!hit) {
+            ctx.strokeStyle = '#ffffff'
+            ctx.lineWidth = 1.4 * sc
+            const cr = dotR * 0.48
+            ctx.beginPath()
+            ctx.moveTo(dx - cr, rowY - cr); ctx.lineTo(dx + cr, rowY + cr)
+            ctx.moveTo(dx + cr, rowY - cr); ctx.lineTo(dx - cr, rowY + cr)
+            ctx.stroke()
+          }
+        } else if (pending && idx === kicks.length) {
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR + (1.2 + 1.1 * pulse) * sc, 0, Math.PI * 2)
+          ctx.strokeStyle = `rgba(255, 209, 102, ${0.45 + 0.5 * pulse})`
+          ctx.lineWidth = 1.6 * sc
+          ctx.stroke()
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR * 0.72, 0, Math.PI * 2)
+          ctx.fillStyle = '#ffd166'
+          ctx.fill()
+        } else {
+          ctx.beginPath()
+          ctx.arc(dx, rowY, dotR - 0.5 * sc, 0, Math.PI * 2)
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
+          ctx.lineWidth = 1.3 * sc
+          ctx.stroke()
+        }
+      }
+    }
+
+    const scoreHalf = 30 * sc
+    const dotsSpan = 4 * dotGap + dotR * 2
+    const homeDotsStart = cx - scoreHalf - dotsSpan + dotR
+    const awayDotsStart = cx + scoreHalf + dotR
+
+    // 主队色条 + 队名 + 点球点
+    ctx.beginPath()
+    ctx.roundRect(bx + 8 * sc, rowY - 9 * sc, 4 * sc, 18 * sc, 2 * sc)
+    ctx.fillStyle = pv.kits.home
+    ctx.fill()
+    if (activeSide === 'home' && !hud.finished) {
+      ctx.strokeStyle = 'rgba(255, 232, 130, 0.9)'
+      ctx.lineWidth = 1.2 * sc
+      ctx.stroke()
+    }
+    const homeNameMaxW = Math.max(24 * sc, homeDotsStart - dotR - (bx + 20 * sc))
+    ctx.font = `700 ${12 * sc}px ${fonts}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = activeSide === 'home' && !hud.finished ? '#fff5cc' : '#e5edf3'
+    ctx.fillText(fitText(ctx, hud.homeName, homeNameMaxW), bx + 16 * sc, rowY + 0.5)
+    drawDots(hud.homeKicks, homePending, homeDotsStart)
+
+    // 客队点球点 + 队名 + 色条
+    drawDots(hud.awayKicks, awayPending, awayDotsStart)
+    const awayNameMaxW = Math.max(24 * sc, (bx + barW - 20 * sc) - (awayDotsStart + 4 * dotGap + dotR))
+    ctx.font = `700 ${12 * sc}px ${fonts}`
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = activeSide === 'away' && !hud.finished ? '#fff5cc' : '#e5edf3'
+    ctx.fillText(fitText(ctx, hud.awayName, awayNameMaxW), bx + barW - 16 * sc, rowY + 0.5)
+    ctx.beginPath()
+    ctx.roundRect(bx + barW - 12 * sc, rowY - 9 * sc, 4 * sc, 18 * sc, 2 * sc)
+    ctx.fillStyle = pv.kits.away
+    ctx.fill()
+    if (activeSide === 'away' && !hud.finished) {
+      ctx.strokeStyle = 'rgba(255, 232, 130, 0.9)'
+      ctx.lineWidth = 1.2 * sc
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  return 46 * sc
 }
 
 function sceneFromSim(sim: PesEngine): RenderScene {
@@ -1135,12 +1788,20 @@ function sceneFromSim(sim: PesEngine): RenderScene {
       shotFlying: b.meta?.type === 'shot' && !b.frozen && b.owner < 0,
     },
     players,
+    shootoutHud: m.phase === 'shootout' ? buildShootoutHud(sim.state.teams, sim.state.shootout, sim.state.log) : null,
   }
 }
 
-function sceneFromTrace(sampled: InterpolatedTraceFrame, pitch: TracePitchSpec): RenderScene {
+function sceneFromTrace(sampled: InterpolatedTraceFrame, meta: TraceWindowMeta, baseEngine: PesEngine): RenderScene {
+  let shootoutHud: ShootoutHud | null = null
+  if (sampled.phase === 'shootout') {
+    const cp = playbackCheckpointForFrame(meta, sampled.frame)
+    if (cp?.shootout) {
+      shootoutHud = buildShootoutHud(baseEngine.state.teams, cp.shootout, playbackLog(meta, cp.logCount).slice(0, cp.logCount))
+    }
+  }
   return {
-    pitch,
+    pitch: meta.pitch,
     flip: sampled.flip,
     phase: sampled.phase,
     restart: sampled.restart,
@@ -1149,6 +1810,7 @@ function sceneFromTrace(sampled: InterpolatedTraceFrame, pitch: TracePitchSpec):
       ...p,
       bobPhase: sampled.frame * 0.45 + p.pid * 0.7,
     })),
+    shootoutHud,
   }
 }
 
@@ -1180,6 +1842,28 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
     pv.trail = []
   }
   ctx.drawImage(pv.ground, 0, 0)
+
+  let activeKicker: RenderPlayer | null = null
+  let activeKeeper: RenderPlayer | null = null
+  if (shootout) {
+    for (const p of scene.players) {
+      if (p.role === 'GK' && p.x > P.HL - 4) activeKeeper = p
+      else if (p.x > P.HL - 18 && p.x < P.HL - 6) activeKicker = p
+    }
+    if (pv.shootoutWasFrozen && !scene.ball.frozen) {
+      pv.fx.push({ x: P.HL - 11, y: 0, color: '#ffe894', r0: 0.25, r1: 2.4, alpha: 0.85, width: 2.2, since: now, dur: 320 })
+      if (pv.fx.length > 24) pv.fx.splice(0, pv.fx.length - 24)
+    } else if (!pv.shootoutWasFrozen && scene.ball.frozen) {
+      pv.trail = []
+      pv.shootoutImpact = null
+    }
+    pv.shootoutWasFrozen = scene.ball.frozen
+    if (!scene.ball.frozen) pv.shootoutLastBallY = scene.ball.y
+    drawShootoutPreKickCue(ctx, w, h, P, X, Y, s, unit, activeKicker, activeKeeper, scene.ball.frozen, now)
+    drawShootoutNetAndImpact(ctx, P, X, Y, s, unit, now)
+  } else {
+    pv.shootoutWasFrozen = false
+  }
 
   // 死球：标出球会在哪里重新开出
   if ((scene.phase === 'restart' || scene.phase === 'kickoff') && scene.restart) {
@@ -1263,9 +1947,15 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const shotFlying = scene.ball.shotFlying
   const everyone = [...scene.players].sort((a, b) => (flip ? -a.y : a.y) - (flip ? -b.y : b.y))
   for (const p of everyone) {
-    const gkDive = shotFlying && p.role === 'GK' && Math.hypot(p.vx, p.vy) > 2.2
-      ? Math.atan2(sign * p.vy, sign * p.vx)
-      : null
+    let gkDive: number | null = null
+    if (p.role === 'GK' && (!shootout || p.x > P.HL - 4)) {
+      if (shotFlying && Math.hypot(p.vx, p.vy) > (shootout ? 1.8 : 2.2)) {
+        gkDive = Math.atan2(sign * p.vy, sign * p.vx)
+      } else if (shootout && !scene.ball.frozen && p.x > P.HL - 4 && Math.abs(p.y) > 0.9) {
+        // 点球扑救落地后保持侧扑伸展姿态直到下一球就位
+        gkDive = Math.atan2(p.y >= 0 ? 1 : -1, -0.3)
+      }
+    }
     paintPlayer(ctx, p, scene.ball.owner, X(p.x), Y(p.y), { x: sign * p.fx, y: sign * p.fy }, unit, showNames, gkDive)
   }
 
@@ -1286,18 +1976,22 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const bx = X(bwx)
   const lift = Math.min(18 * unit, b.z * s * 0.55)
   const by = Y(bwy)
-  const radius = 4.6 * unit * (1 + Math.min(0.5, b.z * 0.08))
+  const radius = (shootout ? 5.2 : 4.6) * unit * (1 + Math.min(0.5, b.z * 0.08))
   const speed = Math.hypot(b.vx, b.vy)
-  if (speed > 5 && !b.frozen) pv.trail.push({ x: bx, y: by - lift, at: now })
-  while (pv.trail.length && (now - pv.trail[0].at > 260 || pv.trail.length > 18)) pv.trail.shift()
+  if (speed > (shootout ? 3.5 : 5) && !b.frozen) pv.trail.push({ x: bx, y: by - lift, at: now })
+  const trailMs = shootout ? 340 : 260
+  while (pv.trail.length && (now - pv.trail[0].at > trailMs || pv.trail.length > (shootout ? 24 : 18))) pv.trail.shift()
   if (pv.trail.length > 1) {
     for (let index = 1; index < pv.trail.length; index++) {
-      const age = 1 - (now - pv.trail[index].at) / 260
+      const age = Math.max(0, 1 - (now - pv.trail[index].at) / trailMs)
+      const frac = index / (pv.trail.length - 1)
       ctx.beginPath()
       ctx.moveTo(pv.trail[index - 1].x, pv.trail[index - 1].y)
       ctx.lineTo(pv.trail[index].x, pv.trail[index].y)
-      ctx.strokeStyle = `rgba(255,255,255,${Math.max(0, age * 0.5)})`
-      ctx.lineWidth = radius * 0.9
+      ctx.strokeStyle = shootout
+        ? `rgba(255, 240, 178, ${(age * 0.72).toFixed(3)})`
+        : `rgba(255,255,255,${Math.max(0, age * 0.5)})`
+      ctx.lineWidth = shootout ? radius * (0.3 + 0.85 * frac) : radius * 0.9
       ctx.lineCap = 'round'
       ctx.stroke()
     }
@@ -1351,7 +2045,10 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
     }
   }
 
-  drawBanner(ctx, w, unit, now)
+  const bannerTop = shootout
+    ? drawShootoutOverlays(ctx, w, h, scene.shootoutHud, activeKicker, activeKeeper, unit, now)
+    : 22 * unit
+  drawBanner(ctx, w, unit, now, bannerTop)
   pv.frames++
 }
 
@@ -1361,11 +2058,65 @@ function paint(canvas: HTMLCanvasElement, sim: PesEngine, now: number): void {
 
 /* ------------------------------ 循环 ------------------------------ */
 
+let spectateEngineCache: { key: string; engine: GameEngine } | null = null
+
+/**
+ * 观战页只读轨迹的极小基础状态：真正的比分、阵型和事件全部来自服务端检查点，
+ * 这里只提供队名/队色和 buildTraceMatchState 需要的空壳，不加载玩家自己的比赛引擎。
+ */
+export function spectateBaseEngine(): GameEngine | null {
+  const broadcast = spectateStore.broadcast
+  if (!broadcast || (broadcast.status !== 'live' && broadcast.status !== 'finished')) return null
+  const key = `${broadcast.matchId}|${broadcast.home.name}|${broadcast.away.name}`
+  if (spectateEngineCache?.key === key) return spectateEngineCache.engine
+  const stats = () => ({ possession: 50, passes: 0, passesCompleted: 0, shots: 0, shotsOnTarget: 0, goals: 0, interceptions: 0, tackles: 0, fouls: 0, corners: 0, xg: 0, distance: 0, yellowCards: 0, redCards: 0 })
+  const team = (side: 'home' | 'away', info: typeof broadcast.home) => ({
+    id: info.id,
+    name: info.name,
+    short: info.name.slice(0, 4),
+    color: info.color,
+    accent: info.color,
+    side,
+    players: [],
+    bench: [],
+    subsUsed: 0,
+    formationId: '4-4-2' as const,
+    tactics: {} as never,
+    stats: stats(),
+  })
+  const state = {
+    seed: spectateSeedOf(broadcast.matchId),
+    durationSeconds: broadcast.durationSeconds || LOGIC_MATCH_SECONDS,
+    clock: 0,
+    half: 1,
+    phase: 'open',
+    score: { home: 0, away: 0 },
+    shootout: null,
+    extraTimePlayed: undefined,
+    finished: false,
+    step: 0,
+    stats: { home: stats(), away: stats() },
+    teams: [team('home', broadcast.home), team('away', broadcast.away)],
+    log: [],
+    commentary: [],
+    instructions: [],
+  } as unknown as MatchState
+  const engine = {
+    kind: 'pes' as const,
+    ruleSet: 'pes' as const,
+    state,
+    getTeam: (side: MatchSide) => state.teams[side === 'home' ? 0 : 1],
+    availableBench: () => [],
+  } as unknown as GameEngine
+  spectateEngineCache = { key, engine }
+  return engine
+}
+
 function frame(now: number): void {
   pv.frame = null
   const canvas = document.getElementById('pitch') as HTMLCanvasElement | null
-  const engine = ui.matchEngine
-  if (!canvas || !isPesEngine(engine) || ui.screen !== 'match') {
+  const engine = ui.screen === 'spectate' ? spectateBaseEngine() : ui.matchEngine
+  if (!canvas || !isPesEngine(engine) || (ui.screen !== 'match' && ui.screen !== 'spectate')) {
     pv.last = 0
     return
   }
@@ -1375,7 +2126,11 @@ function frame(now: number): void {
 
   const trace = ensureTracePlayback(engine, now)
   if (trace) {
-    const active = game.activeMatch!
+    const active = viewMatch()
+    if (!active) {
+      pv.last = 0
+      return
+    }
     const target = leagueMatchClock(active)
     if (live && trace.initialized && trace.meta) {
       advanceTrace(trace, dt, target)
@@ -1385,16 +2140,17 @@ function frame(now: number): void {
       : null
     if (sampled && trace.meta) {
       trace.lastSample = sampled
-      const grew = noteTraceEvents(trace, now)
+      const grew = noteTraceEvents(trace, engine.state.teams, now)
       if (!reducedMotion() || now - pv.paintAt > 250) {
         pv.paintAt = now
-        paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
+        paintScene(canvas, sceneFromTrace(sampled, trace.meta, engine), now)
       }
       const clock = document.querySelector<HTMLElement>('[data-pes-clock]')
       if (clock) clock.textContent = clockText(displayClock(sampled.time, trace.meta.durationSeconds))
       if (hooks) {
-        const cp = findCheckpointForFrame(trace.meta.checkpoints, sampled.frame)
-        const scoreKey = cp ? `${cp.score.home}:${cp.score.away}:${cp.half}:${cp.extraTimePlayed ?? ''}:${cp.clock >= trace.meta.durationSeconds * 7 / 6}:${cp.shootout?.attemptsHome ?? ''}:${cp.shootout?.attemptsAway ?? ''}:${cp.finished}` : pv.scoreKey
+        const cp = playbackCheckpointForFrame(trace.meta, sampled.frame)
+        let scoreKey = cp ? `${cp.score.home}:${cp.score.away}:${cp.half}:${cp.extraTimePlayed ?? ''}:${cp.clock >= trace.meta.durationSeconds * 7 / 6}:${cp.shootout?.attemptsHome ?? ''}:${cp.shootout?.attemptsAway ?? ''}:${cp.finished}` : pv.scoreKey
+        if (cp && ui.screen === 'spectate') scoreKey += `:${cp.logCount}:${cp.commentaryCount}`
         const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
         pv.scoreKey = scoreKey
         if (scoreChanged || (grew && now - pv.refreshAt > 600) || (now - pv.refreshAt > 2500)) {
@@ -1402,7 +2158,7 @@ function frame(now: number): void {
           hooks.refresh()
         }
       }
-    } else if (!reducedMotion() || now - pv.paintAt > 250) {
+    } else if (ui.screen !== 'spectate' && (!reducedMotion() || now - pv.paintAt > 250)) {
       // 首块轨迹加载中的极短窗口（通常 < 100ms）：先画出开球阵型，不启动本地重算
       pv.paintAt = now
       paint(canvas, engine, now)
@@ -1410,8 +2166,12 @@ function frame(now: number): void {
     scheduleNextFrameIfNeeded()
     return
   }
+  if (ui.screen === 'spectate') {
+    scheduleNextFrameIfNeeded()
+    return
+  }
 
-  const isLeague = !!game.activeMatch?.context.isLeague || !!game.activeMatch?.preplayed
+  const isLeague = !!viewMatch()?.context.isLeague || !!viewMatch()?.preplayed
   let sim = prepare(engine)
   if (live && !sim.state.finished) {
     if (isLeague) advanceLeague(sim, dt)
@@ -1462,7 +2222,7 @@ function frame(now: number): void {
 }
 
 /** 画一帧；比赛在走的话顺带保证循环在跑。 */
-export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits: { home: string; away: string }): void {
+export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits: MatchKits): void {
   pv.kits = kits
   const now = performance.now()
   const trace = ensureTracePlayback(engine, now)
@@ -1472,13 +2232,14 @@ export function drawPesPitch(canvas: HTMLCanvasElement, engine: PesEngine, kits:
       : null
     if (sampled && trace.meta) {
       trace.lastSample = sampled
-      paintScene(canvas, sceneFromTrace(sampled, trace.meta.pitch), now)
-    } else {
+      paintScene(canvas, sceneFromTrace(sampled, trace.meta, engine), now)
+    } else if (ui.screen !== 'spectate') {
       paint(canvas, engine, now)
     }
     if (pv.frame === null && (isLive() || pv.banner)) pv.frame = window.requestAnimationFrame(frame)
     return
   }
+  if (ui.screen === 'spectate') return
   const sim = prepare(engine)
   paint(canvas, sim, now)
   if (pv.frame === null && (isLive() || pv.banner)) pv.frame = window.requestAnimationFrame(frame)
@@ -1514,7 +2275,7 @@ export function chaseReplayClock(sim: PesEngine, dt: number, target: number, spe
   chase(sim, dt, target, speed)
 }
 
-export function paintReplay(canvas: HTMLCanvasElement, sim: PesEngine, kits: { home: string; away: string }, now: number): void {
+export function paintReplay(canvas: HTMLCanvasElement, sim: PesEngine, kits: MatchKits, now: number): void {
   pv.kits = kits
   noteEvents(sim, now)
   paint(canvas, sim, now)
@@ -1530,5 +2291,6 @@ export function resetReplayPaint(sim: PesEngine | null): void {
 
 /** 当前横幅还在显示吗（循环要等它消失才停）。 */
 export function replayBannerActive(now: number): boolean {
-  return !!pv.banner && now < pv.banner.until
+  advanceBanner(now)
+  return !!pv.banner
 }

@@ -286,7 +286,7 @@ const STYLE_KEYS: Record<StyleId, Partial<Record<AttrKey, number>>> = {
   st_false9: { firstTouch: 1, passing: 0.9, vision: 0.85, decisions: 0.85, shooting: 0.8, offBall: 0.75, dribbling: 0.75 },
 }
 
-const STYLE_TRAIT: Record<StyleId, BaseTraitId> = {
+export const STYLE_TRAIT: Record<StyleId, BaseTraitId> = {
   gk_wall: 'wall',
   gk_shotstopper: 'shotstopper',
   gk_sweeper: 'sweeper',
@@ -519,7 +519,35 @@ export function rescaleLegacyRandomPlayer(player: Player): boolean {
   return true
 }
 
+function cloneSeedPlayer(template: Player): Player {
+  return {
+    ...template,
+    attrs: { ...template.attrs },
+    ceilings: { ...template.ceilings },
+    positions: { ...template.positions },
+    detailedPositions: template.detailedPositions ? { ...template.detailedPositions } : undefined,
+    baseDetailedPositions: template.baseDetailedPositions ? { ...template.baseDetailedPositions } : undefined,
+    personality: { ...template.personality },
+    skills: [...template.skills],
+    skillTiers: template.skillTiers ? { ...template.skillTiers } : {},
+    baseAttrs: { ...template.baseAttrs },
+    basePositions: { ...template.basePositions },
+    basePersonality: { ...template.basePersonality },
+    ...(template.positionProfile
+      ? { positionProfile: { version: template.positionProfile.version, primary: template.positionProfile.primary, floors: { ...template.positionProfile.floors } } }
+      : {}),
+  }
+}
+
+const seedPlayerCache = new WeakMap<PlayerSeed, Player>()
+let officialSeedSet: WeakSet<PlayerSeed> | null = null
+
 export function createPlayerFromSeed(seed: PlayerSeed): Player {
+  const isOfficial = officialSeedSet?.has(seed) ?? false
+  if (isOfficial) {
+    const cached = seedPlayerCache.get(seed)
+    if (cached) return cloneSeedPlayer(cached)
+  }
   const rng = mulberry32(hashString(`${seed.enName}|${seed.era}|${seed.pos}`))
   const { attrs, ceilings } = makeAttributes(seed, rng)
   const positions = makePositions(seed, rng)
@@ -543,6 +571,7 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
   const rolledSkill = rng() < skillChance
   const signatureSkill = seed.era === 'random' ? undefined : starKeeperProfile(seed.id)?.skill ?? STYLE_SKILL[seed.style]
   const skills: SkillId[] = signatureSkill ? [signatureSkill] : rolledSkill ? [STYLE_SKILL[seed.style]] : []
+  const detailed = inferDetailedPositions({ positions, foot: seed.foot, style: seed.style })
   const player = {
     id: seed.id,
     seedId: seed.id,
@@ -566,10 +595,10 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
     ceilings: finalCeilings,
     pa,
     positions,
-    detailedPositions: inferDetailedPositions({ positions, foot: seed.foot, style: seed.style }),
+    detailedPositions: detailed,
     detailedPositionsVersion: 2,
     baseDetailedPositionsVersion: 2,
-    baseDetailedPositions: inferDetailedPositions({ positions, foot: seed.foot, style: seed.style }),
+    baseDetailedPositions: { ...detailed },
     personality,
     // 真实球星每人一个专属特性，随机球员按打法风格用通用特性。
     traitId: seed.era === 'random' ? STYLE_TRAIT[seed.style] : starTraitId(seed.id),
@@ -587,6 +616,10 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
     style: seed.style,
   } as Player
   if (seed.era !== 'random') backfillNaturalPlayer(player)
+  if (isOfficial) {
+    seedPlayerCache.set(seed, player)
+    return cloneSeedPlayer(player)
+  }
   return player
 }
 
@@ -606,8 +639,11 @@ export const PLAYER_SEEDS: PlayerSeed[] = SEEDS.map((tuple, index) => {
   }
 })
 
+officialSeedSet = new WeakSet(PLAYER_SEEDS)
+const PLAYER_SEED_BY_ID = new Map<string, PlayerSeed>(PLAYER_SEEDS.map((seed) => [seed.id, seed]))
+
 export function seedById(id: string): PlayerSeed | undefined {
-  return PLAYER_SEEDS.find((seed) => seed.id === id)
+  return PLAYER_SEED_BY_ID.get(id)
 }
 
 // shortcut: full legacy main slots keep their skills without a signature; add slot management to let players replace one.

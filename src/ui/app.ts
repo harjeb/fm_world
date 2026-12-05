@@ -1,6 +1,9 @@
-import type { AttrKey, AutoTrainingPresetId, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics } from '../game/types.ts'
+import { achievementClaimNotice } from './achievement-rewards.ts'
+import { equipClubCosmetics, kitTemplate, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
+import type { AttrKey, AutoTrainingPresetId, DailyBestXIEntry, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics, TierDailyBestXI, TierId } from '../game/types.ts'
 import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPending, teamPickPending, upgradeLegacySignatures } from '../game/state.ts'
-import { createWorldGame, previewD2Clubs, worldTransferTeams } from '../game/world.ts'
+import { createWorldGame, previewD2Clubs, worldTierLabel, worldTransferTeams } from '../game/world.ts'
+import { WORLD_TIERS } from '../game/daily-best-xi.ts'
 import { previewContractRenewal } from '../game/wages.ts'
 import { friendlyStepMs } from './match-timing.ts'
 import { filterTrainingBookIds, trainingBookLoadout } from './training-books.ts'
@@ -75,11 +78,12 @@ import { applyTacticStructureToRoster, autoAssignLineup, autoFillLineup, clearSt
 import { CHAT_ASSISTANT_NAME, chatMentionDraft, isChatClubMentionName } from '../game/chat-mentions.ts'
 import { buildChatSharedAchievement, type ChatShareRequest, type ChatSharedTactics } from '../game/chat.ts'
 import { lineupRating } from '../game/club-rating.ts'
+import { clearTrainingCheckpoint, readPendingTrainingSettlement, writeTrainingCheckpoint, type PendingTrainingSettlement } from '../game/training-checkpoint.ts'
 import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-positions.ts'
 import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
 import { hasLegendBook, legendBookLabel } from '../game/legend-books.ts'
-import { PEAK_STAGE_COUNT } from '../game/peak.ts'
+import { PEAK_STAGE_COUNT, canPreviewPeakStage } from '../game/peak.ts'
 import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
 import {
@@ -93,7 +97,7 @@ import {
 } from '../game/pes/tactics.ts'
 import { isMatchPlanId } from '../game/pes/match-plan.ts'
 import { seasonStats } from '../game/player-stats.ts'
-import { injuryUntil } from '../game/injury.ts'
+import { healMinorInjury, injuryUntil } from '../game/injury.ts'
 import { mainAttrsFor } from '../game/rating.ts'
 import { attrLabel } from '../game/data/attributes.ts'
 import { claimPeakReward } from '../game/peak-reward.ts'
@@ -104,12 +108,12 @@ import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
 import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
-import { cancelBatchUnfinishedOnline, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline } from '../online.ts'
+import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { emptyAutoSubs } from '../game/match/management.ts'
-import { SHOUT_META, isShoutKind } from '../game/match/shouts.ts'
+import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier } from '../game/board.ts'
 import { leadingBid, type Auction, type AuctionResult } from '../game/auction.ts'
@@ -117,21 +121,22 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
 import { assetUrl, cardName, clubLook, findAnyPlayer } from './components.ts'
+import { clearKitColorDraft, kitStage, setKitColorDraft } from './kit-studio.ts'
 import { clockText, countdownText, esc, formatAchievementValue, lineupStyleLabel, pct, playerCA } from './format.ts'
 import { icon } from './icons.ts'
 import { morph } from './morph.ts'
 import { installTooltips, syncTooltip } from './tooltip.ts'
 import { drawPitch, pitchPlaybackPending, resetPitchView } from './pitch-canvas.ts'
-import { isPesEngine, setPesViewHooks } from './pes-pitch.ts'
+import { isPesEngine, pesViewEngine, setPesViewHooks } from './pes-pitch.ts'
 import { game, replay, resetReplay, restoreSavedScreen, setGame, startOfflineGame, stopReplay, ui, type AchievementFilter, type AiTransferSortKey, type ClubTab, type FreeTransferSortKey, type InventoryTab, type Screen, type SellTransferSortKey, type SquadSortKey, type TransferTab } from './state.ts'
 import { renderAcademy } from './screens/academy.ts'
 import { renderYouth } from './screens/youth.ts'
-import { ensureYouth, settleYouth, type YouthPlan } from '../game/youth.ts'
+import { ensureYouth, repairLegacyYouthAttributes, settleYouth, type YouthPlan } from '../game/youth.ts'
 import { setShirtNumbers } from '../game/shirt-numbers.ts'
 import { isStyleImprintId, selectStyleImprint, styleImprintRoute } from '../game/style-imprint.ts'
 import { styleImprintNotice } from './style-imprint-view.ts'
@@ -161,11 +166,12 @@ import {
 } from '../game/events/season-events.ts'
 import type { CupId } from '../game/data/cup-config.ts'
 import { loadPveContent } from '../game/pve-content.ts'
+import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { renderClub } from './screens/club.ts'
 import { renderAchievements } from './screens/achievements.ts'
-import { achievementCeilingBonus, claimAchievement, claimAllAchievements } from '../game/achievements.ts'
+import { claimAchievement, claimAllAchievements } from '../game/achievements.ts'
 import { renderShop } from './screens/shop.ts'
-import { buyShopBook } from '../game/shop.ts'
+import { SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, type ShopTicketId } from '../game/shop.ts'
 import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance.ts'
 import { SKILLS } from '../game/data/skills.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
@@ -175,7 +181,9 @@ import { recyclableCards, renderInventory, selectedRecycleCards } from './screen
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
 import { renderMatch } from './screens/match.ts'
-import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
+import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, toggleSpectateDanmaku } from './spectate.ts'
+import { isDomainNoticeVisible, renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderDomainNoticeOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
+import { DOMAIN_NOTICE_URL } from './domain-notice.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
@@ -186,6 +194,8 @@ import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay
 import { removeTrainingBookPreset, storeTrainingBookPreset, trainingBookPresets } from '../game/training-book-presets.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
+import { resolveBestXIEntryClub } from './daily-best-xi.ts'
+import { buildDailyBestXIShareText, renderBestXIPosterOverlay, renderDailyBestXIPosterDataUrl, type BestXIShareSource } from './best-xi-share.ts'
 import { returnToChallengeAfterWin } from './match-completion.ts'
 import { latestPlayedRound } from '../game/standings-history.ts'
 import { currentTheme, initTheme, isLightTheme, toggleTheme } from './theme.ts'
@@ -322,6 +332,7 @@ function go(screen: Screen): void {
     showNotice('当前没有进行中的比赛。')
     return
   }
+  if (ui.screen === 'spectate' && screen !== 'spectate') leaveSpectate({ refresh: false })
   stopTimer()
   ui.matchPlaying = false
   ui.coachPanel = false
@@ -339,6 +350,7 @@ function go(screen: Screen): void {
     ui.reviewAutoOpen = false
   }
   if (screen === 'world' || screen === 'cups') void refreshPublicWorld()
+  if (screen === 'cups') ensureSpectateList(true)
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents()
   if (screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && isOnlineMode()) {
@@ -394,6 +406,8 @@ function renderScreen(): string {
       return renderReview()
     case 'match':
       return renderMatch()
+    case 'spectate':
+      return renderSpectate()
   }
 }
 
@@ -421,7 +435,7 @@ function renderNotice(): string {
 let restoringGame = false
 function render(): void {
   if (ui.bootGate) {
-    morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderNotice()}`)
+    morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderDomainNoticeOverlay(restoringGame)}${renderNotice()}`)
     syncNoticeTimer()
     mountTurnstile()
     return
@@ -432,7 +446,7 @@ function render(): void {
   if (ui.screen === 'lineup' && !ui.lineupDraft) ui.lineupDraft = structuredClone(game.lineup)
   if (ui.screen === 'lineup' && !ui.autoSubsDraft) ui.autoSubsDraft = structuredClone(game.autoSubs ?? emptyAutoSubs())
   const matchSelects = '#match-mentality, #match-out, #match-in'
-  const youthSelects = '[data-youth-position], [data-youth-focus], #youth-recruit-position'
+  const youthSelects = '[data-youth-position], [data-youth-focus], #youth-recruit-position, [data-shop-youth-player]'
   const selections = new Map([...document.querySelectorAll<HTMLSelectElement>(matchSelects)].map(select => [select.id, select.value]))
   // 只保留尚未提交的选择；不要用上一次渲染的已保存值覆盖服务器更新。
   for (const select of document.querySelectorAll<HTMLSelectElement>(youthSelects)) {
@@ -440,7 +454,7 @@ function render(): void {
   }
   const pageKey = `${ui.screen}|${ui.clubTab}|${ui.transferTab}|${ui.reviewId ?? ''}|${ui.trainingPlayerId ?? ''}`
   const pageChanged = pageKey !== lastPageKey
-  if (pageChanged && ui.screen === 'match') resetPitchView()
+  if (pageChanged && (ui.screen === 'match' || ui.screen === 'spectate')) resetPitchView()
   morph(app, `
     <div class="app-shell">
       ${renderSidebar()}
@@ -457,6 +471,7 @@ function render(): void {
     ${renderMobileNavSheet()}
     ${renderChatDrawer()}
     ${renderChatShareModal()}
+    ${renderBestXIPosterOverlay()}
     ${renderChatAssistantModal()}
     ${renderDetailOverlay()}
     ${renderNegotiationOverlay()}
@@ -468,6 +483,7 @@ function render(): void {
     ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
+    ${renderDomainNoticeOverlay(restoringGame)}
     ${renderNotice()}
   `)
   for (const select of document.querySelectorAll<HTMLSelectElement>(`${matchSelects}, ${youthSelects}`)) {
@@ -484,10 +500,11 @@ function render(): void {
   syncAutoTraining()
   syncBatchTraining()
   syncKickoffSnapshot()
-  if (ui.screen === 'match') {
+  if (ui.screen === 'match' || ui.screen === 'spectate') {
+    if (ui.screen === 'spectate') syncSpectateDanmaku(app)
     drawPitch()
     ensureTimer()
-    if (!game.activeMatch?.context.isLeague && !game.activeMatch?.preplayed && ui.matchEngine?.state.finished && !ui.matchPlaying && !pitchPlaybackPending() && !ui.completing) {
+    if (ui.screen === 'match' && !game.activeMatch?.context.isLeague && !game.activeMatch?.preplayed && ui.matchEngine?.state.finished && !ui.matchPlaying && !pitchPlaybackPending() && !ui.completing) {
       window.setTimeout(() => completeMatch(), 0)
     }
   } else {
@@ -634,6 +651,19 @@ function announceNewOffers(before: ReadonlySet<string>): void {
 
 const pendingOfferIds = (): Set<string> => new Set((game.transferOffers ?? []).filter((offer) => offer.status === 'pending').map((offer) => offer.id))
 
+function preserveBatchProgress(next: GameState): void {
+  const run = ui.batchRun
+  if (!run || run.status === 'done') return
+  for (const entry of run.entries) {
+    const local = game.training?.[entry.playerId]
+    const remote = next.training?.[entry.playerId]
+    if (local && remote && remote.seed === local.seed && remote.startedAt === local.startedAt &&
+        !remote.completed && (remote.action < local.action || (local.completed && remote.action === local.action))) {
+      next.training = { ...next.training, [entry.playerId]: local }
+    }
+  }
+}
+
 function applyOnlineGame(next: GameState, notice?: string): void {
   applyLoadedCupSeason(next)
   applyLoadedMatchRecords(next)
@@ -642,12 +672,14 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   const previous = game?.activeMatch
   const wasMatch = ui.screen === 'match'
   const clubChanged = firstLoad || next.clubName !== game.clubName || next.season.index !== game.season.index
+  if (!clubChanged) preserveBatchProgress(next)
   if (clubChanged) {
     clearBatchState(true)
     ui.recycleSelectedIds = []
     ui.recycleConfirm = false
     ui.trainingPointSpend = 0
     ui.shirtNumberDraft = {}
+    ui.shopYouthPlayerIds = {}
   } else if (Object.keys(ui.shirtNumberDraft).length) {
     const previousNumbers = new Map(game.roster.map(player => [player.id, player.number]))
     const unchanged = new Set(next.roster.filter(player => previousNumbers.get(player.id) === player.number).map(player => player.id))
@@ -675,6 +707,8 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   if (notice) ui.notice = notice
   maybeOpenChangelog()
   render()
+  if (firstLoad) window.setTimeout(() => resumeSpectate(), 0)
+  if (clubChanged && isOnlineMode()) void recoverStoredBatchSettlement()
   if (ui.screen === 'challenge' && ui.challengeMode === 'cup' && clubChanged) void loadChallengeOpponents()
   if (clubChanged) {
     const viewed = ui.clubViewId ?? (ui.screen === 'world' ? ui.worldClubId : null)
@@ -880,6 +914,78 @@ function shareGoalFromRecord(rec: MatchRecord, goalIndex: number): void {
     goalIndex,
     label: `${minute} ${goal.playerName} · ${rec.homeName} ${rec.score.home}:${rec.score.away} ${rec.awayName}`,
   })
+}
+
+function dailyBestXISourceByTier(tier: TierId): { best: TierDailyBestXI; resolveClub: (entry: DailyBestXIEntry) => ReturnType<typeof resolveBestXIEntryClub> } | null {
+  const snapshot = isOnlineMode() ? publicWorld : null
+  const best = snapshot?.dailyBestXI?.[tier] ?? game.world?.dailyBestXI?.[tier]
+  if (!best || best.players.length === 0) return null
+  return {
+    best,
+    resolveClub: (entry) => resolveBestXIEntryClub(entry, game.world, snapshot),
+  }
+}
+
+function defaultDailyBestXITier(): TierId | null {
+  const snapshot = isOnlineMode() ? publicWorld : null
+  const set = snapshot?.dailyBestXI ?? game.world?.dailyBestXI
+  if (!set) return null
+  const ownTier = game.season.tier
+  if (ownTier && set[ownTier]?.players?.length) return ownTier
+  return WORLD_TIERS.find((tier) => (set[tier]?.players?.length ?? 0) > 0) ?? null
+}
+
+function dailyBestXISourceFromAction(el: HTMLElement): { source: BestXIShareSource; resolveClub: (entry: DailyBestXIEntry) => ReturnType<typeof resolveBestXIEntryClub>; sharerNote?: string } | null {
+  const msgId = el.dataset.msgId
+  if (msgId) {
+    const msg = chatState.messages.find((m) => m.id === msgId)
+    if (msg?.share?.kind !== 'best-xi') return null
+    const shared = msg.share
+    const ownClubId = isOnlineMode() ? publicWorld?.ownClubId : null
+    const ownSquadKey = game.world?.clubs.find((c) => c.id === PLAYER_TEAM_ID)?.squadKey
+    return {
+      source: shared,
+      resolveClub: (entry) => {
+        if (game.world) return resolveBestXIEntryClub(entry, game.world, isOnlineMode() ? publicWorld : null)
+        const isOwn = entry.clubId === PLAYER_TEAM_ID || (!!ownClubId && entry.clubId === ownClubId) || (!!ownSquadKey && entry.clubId === ownSquadKey)
+        return {
+          displayClubId: isOwn ? PLAYER_TEAM_ID : entry.clubId,
+          clubName: isOwn ? game.clubName : entry.clubName,
+          clubColor: entry.clubColor,
+          isOwn,
+        }
+      },
+      sharerNote: `由 @${msg.username}（${msg.clubName}）分享`,
+    }
+  }
+  const rawTier = el.dataset.tier
+  const tier: TierId | null = (rawTier === 'champions' || rawTier === 'division1' || rawTier === 'division2')
+    ? rawTier
+    : defaultDailyBestXITier()
+  if (!tier) return null
+  const found = dailyBestXISourceByTier(tier)
+  if (!found) return null
+  return { source: found.best, resolveClub: found.resolveClub }
+}
+
+async function copyTextWithFeedback(text: string, okMsg: string, failMsg = '当前浏览器不支持剪贴板写入，可点击「生成分享图」保存。'): Promise<void> {
+  let copied = false
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); copied = true } catch { /* ignore */ }
+  }
+  if (!copied && typeof document !== 'undefined') {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      copied = document.execCommand('copy')
+      ta.remove()
+    } catch { /* ignore */ }
+  }
+  showNotice(copied ? okMsg : failMsg)
 }
 
 function buildLineupFromSharedTactics(shared: ChatSharedTactics): Lineup {
@@ -1155,7 +1261,29 @@ function sharedActionUnavailable(): boolean {
 }
 
 /** 离线事务只写一次存档；无法落盘时撤销内存改动，不能显示成功。 */
-function commitOfflineTransaction(action: () => { ok: boolean; error?: string }): { ok: boolean; error?: string } {
+/** 球衣工坊取色器松手后提交颜色（拖动过程中只做本地预览）。 */
+async function commitKitColor(field: 'kitPatternColor' | 'kitDecalColor' | 'kitTrimColor', value: string): Promise<void> {
+  if (cardActionPending) return
+  if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); return }
+  const changes = { [field]: value }
+  cardActionPending = true
+  try {
+    if (isOnlineMode()) await equipClubCosmeticsOnline(changes)
+    else {
+      const result = commitOfflineTransaction(() => equipClubCosmetics(game, changes))
+      if (!result.ok) throw new Error(result.error)
+    }
+    ui.notice = '球衣配色已更新。'
+  } catch (error) {
+    ui.notice = error instanceof Error ? error.message : '配色保存失败，请刷新检查'
+  } finally {
+    clearKitColorDraft()
+    cardActionPending = false
+    render()
+  }
+}
+
+function commitOfflineTransaction<T extends { ok: boolean; error?: string }>(action: () => T): T | { ok: false; error: string } {
   const before = structuredClone(game)
   try {
     const result = action()
@@ -1324,6 +1452,7 @@ let batchTimer: number | null = null
 let batchAsyncBusy = false
 let batchRunSeq = 0
 let batchActiveRoundPoints = 0
+let batchLocalCacheAt = 0
 
 function clearBatchTimer(): void {
   if (batchTimer !== null) window.clearTimeout(batchTimer)
@@ -1334,6 +1463,8 @@ function clearBatchState(resetConfigs = false): void {
   clearBatchTimer()
   batchAsyncBusy = false
   batchActiveRoundPoints = 0
+  batchLocalCacheAt = 0
+  pendingBatchSettle = null
   ui.batchRun = null
   ui.batchStartConfirm = null
   ui.batchBookPlayerId = null
@@ -1349,7 +1480,7 @@ function pauseBatchRun(reason: string, saveProgress = true): void {
   run.status = 'paused'
   run.pauseReason = reason
   ui.notice = `批量培养已暂停：${reason}`
-  if (saveProgress && !batchAsyncBusy && run.entries[run.activeIndex]?.currentActionTotal > 0) persist()
+  if (saveProgress && !batchAsyncBusy && !pendingBatchSettle && run.entries[run.activeIndex]?.currentActionTotal > 0) persist()
   render()
 }
 
@@ -1359,7 +1490,8 @@ function finishBatchRun(run: BatchRunState): void {
   run.finishedAt = serverNow()
   run.pauseReason = undefined
   ui.notice = `批量培养已完成：共培养 ${run.completedRounds} 次，保留 ${run.keptCount} 张，自动分解 ${run.recycledCount} 张${run.recyclePointsGained > 0 ? `（+${run.recyclePointsGained} 培养点）` : ''}。`
-  persist()
+  if (isOnlineMode()) cacheOnlineGame(game)
+  else persist()
   render()
 }
 
@@ -1381,57 +1513,42 @@ async function startBatchRoundForPlayer(playerId: string, books: string[], point
   return commitOfflineTransaction(() => startTrainingWithSupport(game, playerId, undefined, books, points, false))
 }
 
-async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
-  const session = game.training[entry.playerId]
-  const cardId = session?.cardId
-  const card = cardId ? cardsOf(game).find((item) => item.id === cardId) : undefined
-  const ca = card ? cardDisplayCA(card) : 0
-  const label = card ? cardName(card) : `${entry.playerName} 新卡`
+let pendingBatchSettle: { runId: number; intent: PendingTrainingSettlement; cardName: string; ca: number } | null = null
+let pendingSettlementRecovery: Promise<boolean> | null = null
 
-  const kept = keepTraining(game, entry.playerId)
-  if (!kept.ok) {
-    delete game.training[entry.playerId]
-    delete game.candidates[entry.playerId]
-  }
-  persist()
-
-  let recycled = false
-  let recyclePoints = 0
-  let roundNote: string | undefined
-
-  if (shouldAutoRecycleCard(game, card, run.recycleRule) && card) {
-    const beforePoints = game.trainingPoints ?? 0
-    if (isOnlineMode()) {
-      batchAsyncBusy = true
-      clearBatchTimer()
-      try {
-        await flushOnlineNow()
-        if (ui.batchRun?.id !== runId) return
-        if (!isOnlineMode() || onlineState.error) {
-          throw new Error(onlineState.error || '联机同步中断，自动分解已跳过')
-        }
-        await autoRecycleCardsOnline([card.id])
-        if (ui.batchRun?.id !== runId) return
-        recycled = true
-        recyclePoints = Math.max(1, (game.trainingPoints ?? 0) - beforePoints)
-      } catch (error) {
-        roundNote = `自动分解失败（新卡已保留）：${error instanceof Error ? error.message : '未知错误'}`
-      } finally {
-        batchAsyncBusy = false
-      }
-    } else {
-      const res = commitOfflineTransaction(() => recyclePlayerCards(game, [card.id]))
-      if (res.ok) {
-        recycled = true
-        recyclePoints = Math.max(1, (game.trainingPoints ?? 0) - beforePoints)
-      } else {
-        roundNote = `自动分解失败（新卡已保留）：${res.error ?? '未知错误'}`
-      }
+function recoverStoredBatchSettlement(): Promise<boolean> {
+  if (pendingSettlementRecovery) return pendingSettlementRecovery
+  const userId = onlineState.user?.id
+  if (!userId || !isOnlineMode()) return Promise.resolve(true)
+  const pending = readPendingTrainingSettlement(game, userId)
+  if (!pending) return Promise.resolve(true)
+  const recovery = settleBatchTrainingRoundOnline(pending).then(receipt => {
+    if (onlineState.user?.id === userId && isOnlineMode()) {
+      showNotice(receipt.recycled ? `已恢复上一轮结算，分解获得 ${receipt.points} 培养点。` : '已恢复上一轮结算，新卡已保留。')
     }
-  }
+    return true
+  }).catch(error => {
+    if (onlineState.user?.id === userId && isOnlineMode()) {
+      showNotice(error instanceof TrainingSettlementClosedError ? error.message : `上一轮结算仍未确认：${error instanceof Error ? error.message : '未知错误'}`)
+    }
+    return false
+  }).finally(() => {
+    if (pendingSettlementRecovery === recovery) pendingSettlementRecovery = null
+  })
+  pendingSettlementRecovery = recovery
+  return recovery
+}
 
-  if (ui.batchRun?.id !== runId) return
-
+function recordBatchRoundResult(
+  run: BatchRunState,
+  entry: BatchQueueEntry,
+  runId: number,
+  card: { id: string; name: string; ca: number } | undefined,
+  recycled: boolean,
+  recyclePoints: number,
+  roundNote?: string,
+): void {
+  if (ui.batchRun?.id !== runId || run.status === 'done') return
   entry.completedRounds += 1
   entry.roundElapsedMs = 0
   entry.currentAction = 0
@@ -1439,8 +1556,8 @@ async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEn
   entry.results.push({
     round: entry.completedRounds,
     cardId: card?.id ?? '',
-    cardName: label,
-    ca,
+    cardName: card?.name ?? `${entry.playerName} 新卡`,
+    ca: card?.ca ?? 0,
     pointsSpent: batchActiveRoundPoints,
     recycled,
     recyclePoints,
@@ -1476,6 +1593,81 @@ async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEn
   render()
 }
 
+async function retryPendingBatchSettle(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
+  const pending = pendingBatchSettle
+  if (!pending || pending.runId !== runId || pending.intent.playerId !== entry.playerId) return
+  batchAsyncBusy = true
+  clearBatchTimer()
+  render()
+  try {
+    const receipt = await settleBatchTrainingRoundOnline(pending.intent)
+    if (ui.batchRun?.id !== runId || run.status === 'done') return
+    pendingBatchSettle = null
+    clearTrainingCheckpoint(entry.playerId)
+    const card = cardsOf(game).find(item => item.id === receipt.cardId)
+    cacheOnlineGame(game)
+    batchAsyncBusy = false
+    recordBatchRoundResult(run, entry, runId, {
+      id: receipt.cardId, name: card ? cardName(card) : pending.cardName, ca: receipt.ca ?? pending.ca,
+    }, receipt.recycled, receipt.points)
+  } catch (error) {
+    if (ui.batchRun?.id !== runId) return
+    if (error instanceof TrainingSettlementClosedError) {
+      pendingBatchSettle = null
+      pauseBatchRun(error.message, false)
+    } else {
+      pauseBatchRun(`本轮结算未确认：${error instanceof Error ? error.message : '未知错误'}`, false)
+    }
+  } finally {
+    if (ui.batchRun?.id === runId) batchAsyncBusy = false
+  }
+}
+
+async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEntry, runId: number): Promise<void> {
+  const session = game.training[entry.playerId]
+  const card = session?.cardId ? cardsOf(game).find(item => item.id === session.cardId) : undefined
+  if (isOnlineMode()) {
+    if (!session?.completed || !card) {
+      pauseBatchRun('培养结果无法确认，已暂停等待刷新检查', false)
+      return
+    }
+    const { playerId, seed, startedAt, action, completed } = session
+    pendingBatchSettle = {
+      runId,
+      intent: {
+        playerId, session: { playerId, seed, startedAt, action, completed }, cardId: card.id,
+        requestId: `settle-${playerId}-${seed}-${startedAt}`, recycleRule: { ...run.recycleRule },
+      },
+      cardName: cardName(card),
+      ca: cardDisplayCA(card),
+    }
+    // 等待权威结算时，普通保存不能把预览卡当作已入库的结果。
+    game.cards = cardsOf(game).filter(item => item.id !== card.id)
+    delete game.training[playerId]
+    delete game.candidates[playerId]
+    await retryPendingBatchSettle(run, entry, runId)
+    return
+  }
+
+  const kept = keepTraining(game, entry.playerId)
+  if (!kept.ok) {
+    delete game.training[entry.playerId]
+    delete game.candidates[entry.playerId]
+  }
+  persist()
+  const summary = card ? { id: card.id, name: cardName(card), ca: cardDisplayCA(card) } : undefined
+  if (card && shouldAutoRecycleCard(game, card, run.recycleRule)) {
+    const beforePoints = game.trainingPoints ?? 0
+    const res = commitOfflineTransaction(() => recyclePlayerCards(game, [card.id]))
+    if (res.ok) {
+      recordBatchRoundResult(run, entry, runId, summary, true, Math.max(1, (game.trainingPoints ?? 0) - beforePoints))
+      return
+    }
+    recordBatchRoundResult(run, entry, runId, summary, false, 0, `自动分解失败（新卡已保留）：${res.error ?? '未知错误'}`)
+    return
+  }
+  recordBatchRoundResult(run, entry, runId, summary, false, 0)
+}
 async function stepBatchRun(): Promise<void> {
   const run = ui.batchRun
   if (!run || run.status !== 'running' || batchAsyncBusy || trainingStartPending || cardActionPending) {
@@ -1496,6 +1688,11 @@ async function stepBatchRun(): Promise<void> {
     }
     run.activeIndex = nextIdx
     entry = run.entries[nextIdx]
+  }
+
+  if (pendingBatchSettle && pendingBatchSettle.runId === runId && pendingBatchSettle.intent.playerId === entry.playerId) {
+    await retryPendingBatchSettle(run, entry, runId)
+    return
   }
 
   const now = serverNow()
@@ -1591,8 +1788,14 @@ async function stepBatchRun(): Promise<void> {
     return
   }
   if (!tick.completedRound) {
-    // 缓存进度并让 SSE 等待存档，正常情况下只在本轮结算时上传一次整份存档。
-    if (online && tick.stepped) persist(run.roundDurationMs)
+    // 轮中进度只写浏览器缓存，避免每个 tick 克隆整档排队上传；轮末再用轻量结算接口提交。
+    const nowMs = Date.now()
+    if (online && tick.stepped && nowMs - batchLocalCacheAt >= 1_000) {
+      batchLocalCacheAt = nowMs
+      if (ui.screen) game.ui = { screen: ui.screen }
+      writeTrainingCheckpoint(game, onlineState.user?.id, game.training[entry.playerId])
+      cacheOnlineGame(game)
+    }
     render()
     return
   }
@@ -1639,8 +1842,10 @@ async function startBatchTraining(): Promise<void> {
   syncAutoTraining()
   render()
   try {
-    if (isOnlineMode()) await prepareBatchTrainingOnline()
-    else if (sharedActionUnavailable()) throw new Error('联机连接已断开，请先重新连接服务器')
+    if (isOnlineMode()) {
+      if (!await recoverStoredBatchSettlement()) return
+      await prepareBatchTrainingOnline()
+    } else if (sharedActionUnavailable()) throw new Error('联机连接已断开，请先重新连接服务器')
     const created = makeBatchRun(batchRunSeq + 1)
     if (!created.ok) throw new Error(created.error)
     const sessions = unfinishedTrainingSnapshot(game)
@@ -1827,9 +2032,20 @@ function autoFillLineupDraft(): Lineup {
 }
 
 function loadClubRoster(id: string, focusPlayerId?: string): void {
+  if (isHighLegendTier(legendTierOf(id))) {
+    void loadPveContent().then(() => {
+      if (ui.clubViewId === id) render()
+    }).catch(error => {
+      if (ui.clubViewId === id) {
+        ui.clubViewId = null
+        showNotice(error instanceof Error ? error.message : '球队名单加载失败，可重新点击球队重试。')
+      }
+    })
+    return
+  }
   if (!isOnlineMode()) return
   void refreshPublicClub(id).then(() => {
-    if (focusPlayerId && ui.clubViewId === id && ui.clubViewPlayerId === focusPlayerId) {
+    if (focusPlayerId && ((ui.clubViewId === id && ui.clubViewPlayerId === focusPlayerId) || (ui.screen === 'world' && ui.worldClubId === id && ui.worldPlayerId === focusPlayerId))) {
       document.getElementById('club-player-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
   }).catch(error => {
@@ -1890,7 +2106,7 @@ document.addEventListener('click', async (event) => {
   const seasonCupTab = target.closest<HTMLElement>('[data-season-cup-tab]')
   if (seasonCupTab?.dataset.seasonCupTab) {
     const id = seasonCupTab.dataset.seasonCupTab
-    if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion') ui.seasonCupTab = id
+    if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion' || id === 'd1-promotion') ui.seasonCupTab = id
     render()
     return
   }
@@ -1907,14 +2123,24 @@ document.addEventListener('click', async (event) => {
   }
   const pveTeam = target.closest<HTMLElement>('[data-pve-team]')
   if (pveTeam) {
-    ui.pveTeamId = ui.pveTeamId === pveTeam.dataset.pveTeam ? null : pveTeam.dataset.pveTeam || null
+    const team = pveTeam.dataset.pveTeam
+    if (team?.startsWith('peak:') && !canPreviewPeakStage(Number(team.slice(5)), game.pve?.peak.cleared ?? 0)) {
+      showNotice('巅峰之路最多只能预览到下一章')
+      return
+    }
+    ui.pveTeamId = ui.pveTeamId === team ? null : team || null
     render()
     if (ui.pveTeamId) document.getElementById('pve-team-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     return
   }
   const peakStage = target.closest<HTMLElement>('[data-peak-preview]')
   if (peakStage) {
-    ui.peakPreviewStage = Number(peakStage.dataset.peakPreview)
+    const stage = Number(peakStage.dataset.peakPreview)
+    if (!canPreviewPeakStage(stage, game.pve?.peak.cleared ?? 0)) {
+      showNotice('巅峰之路最多只能预览到下一章')
+      return
+    }
+    ui.peakPreviewStage = stage
     ui.pveTeamId = null
     render()
     return
@@ -1941,11 +2167,21 @@ document.addEventListener('click', async (event) => {
   const worldDivision = target.closest<HTMLElement>('[data-world-div]')
   if (worldDivision?.dataset.worldDiv) {
     ui.worldDivision = worldDivision.dataset.worldDiv
+    ui.worldBestXITier = null
     ui.worldRound = null
     ui.worldFixtureClubId = 'ALL'
     ui.worldClubId = null
     ui.worldPlayerId = null
     render()
+    return
+  }
+  const bestXITier = target.closest<HTMLElement>('[data-best-xi-tier]')
+  if (bestXITier?.dataset.bestXiTier) {
+    const tier = bestXITier.dataset.bestXiTier
+    if (tier === 'champions' || tier === 'division1' || tier === 'division2') {
+      ui.worldBestXITier = tier
+      render()
+    }
     return
   }
   // 小助手的公开球员名片直接打开所属球队并选中该球员，名单按需从服务器加载。
@@ -1960,19 +2196,20 @@ document.addEventListener('click', async (event) => {
   // 任何界面的球队名都能点开名单：世界页（非弹层/聊天抽屉内）就地展开，其它情况用弹层。
   const clubOpen = target.closest<HTMLElement>('[data-club-open]')
   if (clubOpen?.dataset.clubOpen) {
+    const focusPlayer = clubOpen.dataset.focusPlayer || null
     if (clubOpen.closest('.chat-assistant-detail')) { ui.chatAssistantDetailMsgId = null; ui.chatOpen = false }
-    if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer')) {
+    if (ui.screen === 'world' && !clubOpen.closest('.chat-drawer, .chat-share-overlay') && !isHighLegendTier(legendTierOf(clubOpen.dataset.clubOpen))) {
       ui.worldClubId = clubOpen.dataset.clubOpen
-      ui.worldPlayerId = null
+      ui.worldPlayerId = focusPlayer
       ui.clubViewId = null
       render()
-      document.getElementById('world-roster')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      document.getElementById(focusPlayer ? 'club-player-detail' : 'world-roster')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     } else {
       ui.clubViewId = clubOpen.dataset.clubOpen
-      ui.clubViewPlayerId = null
+      ui.clubViewPlayerId = focusPlayer
       render()
     }
-    loadClubRoster(clubOpen.dataset.clubOpen)
+    loadClubRoster(clubOpen.dataset.clubOpen, focusPlayer ?? undefined)
     return
   }
   const clubPlayer = target.closest<HTMLElement>('[data-club-player]')
@@ -2196,6 +2433,7 @@ document.addEventListener('click', async (event) => {
   switch (action) {
     case 'youth-plan':
     case 'youth-recruit_position':
+    case 'youth-refresh_intake':
     case 'youth-sign':
     case 'youth-call_up':
     case 'youth-return':
@@ -2217,14 +2455,15 @@ document.addEventListener('click', async (event) => {
         if (!member) { showNotice('球员已不在青训营，请刷新页面'); break }
         const currentName = youthPlayer(game, member).name
         const newName = kind === 'rename'
-          ? window.prompt(`为这名青训球员改名（最多 ${YOUTH_NAME_MAX} 个字）：`, currentName)
-          : window.prompt(`正式提拔后姓名将固定。是否改名？输入新名字（最多 ${YOUTH_NAME_MAX} 个字），留空则保留「${currentName}」。`, '')
+          ? window.prompt(`为这名青训球员改名（最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名）：`, currentName)
+          : window.prompt(`正式提拔后姓名将固定。输入新名字（最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名），或留空保留「${currentName}」。`, '')
         if (newName === null) break
         if (kind === 'rename' || newName.trim()) body.name = newName
         if (kind === 'promote' && !window.confirm(`确定以「${body.name?.trim() || currentName}」的名字正式提拔？入队后不可改名，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning}`)) break
       }
       if (kind === 'release' && !window.confirm(`解约不返金币、材料或球员卡，也不会补发新人。${guidanceWarning} 确定放弃这名青年？`)) break
-      const messages: Record<YouthAction['action'], string> = { plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
+      if (kind === 'refresh_intake' && !window.confirm('使用 1 张青训招募刷新券更换本期候选人？未签约的补偿候选和已使用的名额会保留。')) break
+      const messages: Record<YouthAction['action'], string> = { refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2252,12 +2491,19 @@ document.addEventListener('click', async (event) => {
       const guidanceId = actionEl.dataset.guidance
       if (!isYouthGuidanceId(guidanceId)) break
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
-      const playerId = document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)?.value
+      const select = actionEl.closest('[data-shop-guidance]')?.querySelector<HTMLSelectElement>('select[data-shop-youth-player]')
+        ?? document.querySelector<HTMLSelectElement>(`#shop-youth-${guidanceId}`)
+      const playerId = actionEl.dataset.player ?? (select?.value || ui.shopYouthPlayerIds[guidanceId])
       const member = game.youth?.members.find(m => m.player.id === playerId)
       if (!member || !playerId) break
+      ui.shopYouthPlayerIds[guidanceId] = playerId
       const { name, price } = YOUTH_GUIDANCE_OFFERS[guidanceId]
-      if (!window.confirm(`确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
-      const body: YouthAction = { action: 'buy_guidance', playerId, guidanceId }
+      const useTicket = guidanceId === 'elite' && (game.youthEliteGuidanceTickets ?? 0) > 0
+      if (!window.confirm(useTicket ? `使用 1 张免费特级指导券为「${member.player.name}」提供特级指导？`
+        : `确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
+      const body: YouthAction = useTicket
+        ? { action: 'buy_guidance', playerId, guidanceId, ticketOnly: true }
+        : { action: 'buy_guidance', playerId, guidanceId }
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2268,6 +2514,7 @@ document.addEventListener('click', async (event) => {
           const result = commitOfflineTransaction(() => applyYouthAction(game, body))
           if (!result.ok) throw new Error(result.error)
         }
+        delete ui.shopYouthPlayerIds[guidanceId]
         ui.notice = `「${member.player.name}」已获得${name}。`
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '青训指导兑换失败'
@@ -2301,6 +2548,64 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'kit-studio-tab': {
+      const tab = actionEl.dataset.kitTab
+      if (tab === 'template' || tab === 'pattern' || tab === 'decal' || tab === 'color') ui.kitStudioTab = tab
+      render()
+      break
+    }
+    case 'kit-preview': {
+      const slot = actionEl.dataset.cosmeticSlot
+      const id = actionEl.dataset.cosmeticId ?? ''
+      if (slot !== 'equippedKitPattern' && slot !== 'equippedKitTemplate' && slot !== 'equippedKitDecal') break
+      if (ui.kitPreview[slot] === id) delete ui.kitPreview[slot]
+      else ui.kitPreview[slot] = id
+      render()
+      break
+    }
+    case 'kit-preview-clear': {
+      ui.kitPreview = {}
+      render()
+      break
+    }
+    case 'buy-shop-item':
+    case 'heal-minor-injury':
+    case 'equip-club-cosmetics': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const itemId = actionEl.dataset.item ?? ''
+      const player = game.roster.find(item => item.id === playerId)
+      const slot = actionEl.dataset.cosmeticSlot as keyof PublicClubCosmetics
+      const changes = { [slot]: actionEl.dataset.cosmeticId || null }
+      if (action === 'equip-club-cosmetics') {
+        delete ui.kitPreview[slot as keyof typeof ui.kitPreview]
+        clearKitColorDraft()
+      }
+      const itemName = kitTemplate(itemId)?.name ?? (Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId].name : undefined)
+      if (action === 'buy-shop-item' && !itemName) break
+      if (action === 'heal-minor-injury' && (!player || !window.confirm(`使用 1 张轻伤快速理疗券让「${player.name}」复出？`))) break
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          ui.notice = '正在提交，请稍候…'
+          render()
+          if (action === 'buy-shop-item') await buyShopItemOnline(itemId)
+          else if (action === 'heal-minor-injury') await healMinorInjuryOnline(player!.id)
+          else await equipClubCosmeticsOnline(changes)
+        } else {
+          const result = commitOfflineTransaction(() => action === 'buy-shop-item' ? buyShopItem(game, itemId)
+            : action === 'heal-minor-injury' ? healMinorInjury(game, player!.id) : equipClubCosmetics(game, changes))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = action === 'buy-shop-item' ? `已兑换「${itemName}」。`
+          : action === 'heal-minor-injury' ? `「${player!.name}」已恢复出战资格。` : '俱乐部外观已更新。'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '操作失败，请刷新检查'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
     case 'claim-achievement':
     case 'claim-achievement-all': {
       const achievementId = action === 'claim-achievement' ? (actionEl.dataset.achievement ?? '') : ''
@@ -2308,27 +2613,14 @@ document.addEventListener('click', async (event) => {
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       cardActionPending = true
       try {
-        const beforeBalance = economyOf(game).balance
-        const beforeFans = economyOf(game).fans
-        const beforePoints = game.shop?.points ?? 0
-        const beforeCeiling = achievementCeilingBonus(game)
         if (isOnlineMode()) {
           ui.notice = '正在领取成就奖励，请稍候…'
           render()
-          await claimAchievementOnline(achievementId || undefined)
-        } else {
-          const result = commitOfflineTransaction(() => achievementId ? claimAchievement(game, achievementId) : claimAllAchievements(game))
-          if (!result.ok) throw new Error(result.error)
         }
-        const gotMoney = Math.max(0, economyOf(game).balance - beforeBalance)
-        const gotPoints = Math.max(0, (game.shop?.points ?? 0) - beforePoints)
-        const gotFans = Math.max(0, economyOf(game).fans - beforeFans)
-        const gotCeiling = Math.max(0, achievementCeilingBonus(game) - beforeCeiling)
-        const parts: string[] = []
-        if (gotMoney > 0) parts.push(`金币 +${gotMoney.toLocaleString()}`)
-        if (gotPoints > 0) parts.push(`商店点券 +${gotPoints}`)
-        if (gotFans > 0) parts.push(`球迷 +${gotFans.toLocaleString()}`)
-        if (gotCeiling > 0) parts.push(`主属性上限 +${gotCeiling}`)
+        const result = isOnlineMode() ? await claimAchievementOnline(achievementId || undefined)
+          : commitOfflineTransaction(() => achievementId ? claimAchievement(game, achievementId) : claimAllAchievements(game))
+        if (!result.ok) throw new Error(result.error)
+        const parts = achievementClaimNotice(result)
         ui.notice = parts.length ? `成就奖励已领取：${parts.join('，')}。` : '成就奖励已领取。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '领取成就奖励失败'
@@ -2678,7 +2970,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'go-cup': {
       const id = actionEl.dataset.cup
-      if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion') ui.seasonCupTab = id
+      if (id === 'community' || id === 'league' || id === 'champions' || id === 'cross' || id === 'legend' || id === 'promotion' || id === 'd1-promotion') ui.seasonCupTab = id
       go('cups')
       break
     }
@@ -2691,6 +2983,15 @@ document.addEventListener('click', async (event) => {
       ui.changelogOpen = false
       markChangelogSeen()
       render()
+      break
+    case 'domain-notice-close':
+      ui.domainNoticeDismissed = true
+      render()
+      break
+    case 'domain-notice-copy':
+      void navigator.clipboard?.writeText(DOMAIN_NOTICE_URL)
+        .then(() => showNotice(`已复制新主站网址：${DOMAIN_NOTICE_URL}`))
+        .catch(() => showNotice(`请手动复制新主站网址：${DOMAIN_NOTICE_URL}`))
       break
     case 'account-open':
       ui.accountOpen = true
@@ -2750,6 +3051,7 @@ document.addEventListener('click', async (event) => {
       void revokeAgentTokenOnline().then(() => { ui.notice = 'Agent 令牌已重置，请重新复制给 AI。'; render() }).catch((error) => { ui.notice = error instanceof Error ? error.message : '重置失败'; render() })
       break
     case 'account-logout':
+      leaveSpectate({ refresh: false })
       void logoutOnline().then(() => {
         onlineSessionRequested = false
         // 联机缓存只用于联机会话，不替换独立的离线档。
@@ -2765,6 +3067,7 @@ document.addEventListener('click', async (event) => {
         ui.recycleConfirm = false
         ui.trainingPointSpend = 0
         ui.shirtNumberDraft = {}
+        ui.shopYouthPlayerIds = {}
         ui.notice = '已退出联机账号，继续使用本地存档。'
         render()
       })
@@ -2802,7 +3105,7 @@ document.addEventListener('click', async (event) => {
       ui.newGamePreview = null
       setTeamPickPending(false)
       ui.newGameRequired = false
-      Object.assign(ui, { screen: 'home', trainingPlayerId: null, trainingPointSpend: 0, recycleSelectedIds: [], recycleConfirm: false, trainingBookIds: [], trainingTeammateIds: [], peakCardPlayerId: null, peakCardAttr: null, detailPlayerId: null, reviewId: null, lineupDraft: null, lineupSlot: null, autoSubsDraft: null, matchAutoSubsDraft: null, notice: '新游戏已创建。', matchEngine: null, matchPlaying: false, completing: false, coachPanel: false, seasonRound: null, newsDivision: null, worldDivision: null, worldRound: null, worldFixtureClubId: 'ALL', worldClubId: null, worldPlayerId: null, newGameOpen: false, newGameClubId: null })
+      Object.assign(ui, { screen: 'home', trainingPlayerId: null, trainingPointSpend: 0, recycleSelectedIds: [], recycleConfirm: false, trainingBookIds: [], trainingTeammateIds: [], peakCardPlayerId: null, peakCardAttr: null, detailPlayerId: null, reviewId: null, lineupDraft: null, lineupSlot: null, autoSubsDraft: null, matchAutoSubsDraft: null, notice: '新游戏已创建。', matchEngine: null, matchPlaying: false, completing: false, coachPanel: false, seasonRound: null, newsDivision: null, worldDivision: null, worldBestXITier: null, bestXiPoster: null, worldRound: null, worldFixtureClubId: 'ALL', worldClubId: null, worldPlayerId: null, newGameOpen: false, newGameClubId: null })
       maybeOpenChangelog()
       render()
       break
@@ -2935,6 +3238,10 @@ document.addEventListener('click', async (event) => {
     case 'batch-stop':
       if (ui.batchRun && ui.batchRun.status !== 'done') {
         const hasProgress = ui.batchRun.entries[ui.batchRun.activeIndex]?.currentActionTotal > 0
+        clearPendingBatchTraining()
+        const waitingForSettlement = !!pendingBatchSettle
+        pendingBatchSettle = null
+        clearTrainingCheckpoint()
         clearBatchTimer()
         for (const entry of ui.batchRun.entries) {
           if (entry.status === 'running' || entry.status === 'pending') {
@@ -2946,7 +3253,7 @@ document.addEventListener('click', async (event) => {
         ui.batchRun.finishedAt = serverNow()
         ui.batchRun.pauseReason = undefined
         ui.notice = '已停止批量培养；进行中的单人培养仍保留在培养页，可随时继续或放弃。'
-        if (!batchAsyncBusy && hasProgress) persist()
+        if (!batchAsyncBusy && !waitingForSettlement && hasProgress) persist()
         render()
       }
       break
@@ -3372,7 +3679,7 @@ document.addEventListener('click', async (event) => {
       if (!ui.recycleConfirm) break
       const cards = selectedRecycleCards()
       const ids = cards.map((card) => card.id)
-      if (!ids.length || JSON.stringify(cards) !== recyclePreviewSnapshot || (isOnlineMode() && recyclePreviewRevision !== onlineState.revision)) {
+      if (!ids.length || JSON.stringify(cards) !== recyclePreviewSnapshot) {
         ui.recycleConfirm = false
         showNotice('球员卡或存档状态已变化，请重新预览后确认。')
         break
@@ -4100,7 +4407,7 @@ document.addEventListener('click', async (event) => {
       if (teamPickPending()) openNewGamePicker(true)
       else {
         autoAdvanceSeason()
-        if (ensureYouth(game)) persist()
+        if (ensureYouth(game) || repairLegacyYouthAttributes(game)) persist()
         maybeOpenChangelog()
       }
       render()
@@ -4140,7 +4447,12 @@ document.addEventListener('click', async (event) => {
     case 'match-shout': {
       const kind = actionEl.dataset.shout
       if (!isShoutKind(kind) || !game.activeMatch || ui.matchShoutPending) break
-      const targetPlayerId = ui.matchShoutTarget ? ui.matchShoutTarget : undefined
+      if (!game.activeMatch.preplayed && game.activeMatch.context.isLeague && !isOnlineMode()) tickRealtimeLeague()
+      if (!ui.matchEngine || !game.activeMatch) break
+      const active = game.activeMatch
+      const engine = active.preplayed ? pesViewEngine(ui.matchEngine) : ui.matchEngine
+      const targetPlayerId = resolveShoutTarget(engine.getTeam(active.context.homeAway), ui.matchShoutTarget)?.sourceId
+      ui.matchShoutTarget = targetPlayerId ?? ''
       if (game.activeMatch.preplayed || (game.activeMatch.context.isLeague && isOnlineMode())) {
         if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
         ui.matchShoutPending = true
@@ -4149,6 +4461,7 @@ document.addEventListener('click', async (event) => {
           await leagueActionOnline({
             action: 'match_shout',
             kind,
+            ...(active.preplayed ? { clientRequestId: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-') } : {}),
             ...(targetPlayerId ? { targetPlayerId } : {}),
           })
           ui.notice = `已发出场边喊话「${SHOUT_META[kind].label}」，直播时间线已同步并重算后半场。`
@@ -4160,10 +4473,7 @@ document.addEventListener('click', async (event) => {
         }
         break
       }
-      if (!ui.matchEngine) break
-      if (game.activeMatch.context.isLeague) tickRealtimeLeague()
-      if (!ui.matchEngine || !game.activeMatch) break
-      const result = issueMatchShout(game, ui.matchEngine, kind, targetPlayerId)
+      const result = issueMatchShout(game, engine, kind, targetPlayerId)
       ui.notice = result.ok ? result.record.dugoutFeedback : result.error
       render()
       break
@@ -4260,6 +4570,18 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'watch-live': {
+      const matchId = actionEl.dataset.match
+      if (!matchId) break
+      openSpectate(matchId)
+      break
+    }
+    case 'spectate-exit':
+      spectateBackToCups()
+      break
+    case 'spectate-danmaku-toggle':
+      toggleSpectateDanmaku()
+      break
     case 'open-review':
       if (recordId) {
         failedMatchRecords.delete(recordId)
@@ -4523,6 +4845,22 @@ document.addEventListener('click', async (event) => {
       })
       break
     }
+    case 'chat-share-peak': {
+      const peak = game.pve?.peak
+      if (!peak || (!peak.cleared && !peak.challenged)) {
+        showNotice('先挑战一场巅峰之路再分享进度。')
+        break
+      }
+      const cleared = peak.cleared ?? 0
+      const challenged = Math.max(peak.challenged ?? 0, cleared)
+      openChatWithShare({
+        kind: 'peak',
+        label: cleared > 100
+          ? `巅峰之路 · 无尽之路最高通关 ${cleared} 关（最高挑战 ${challenged} 关）`
+          : `巅峰之路 · 最高通关 ${cleared} 关（最高挑战 ${challenged} 关）`,
+      })
+      break
+    }
     case 'chat-share-honors': {
       const trophyCount = game.pve?.trophies?.length ?? 0
       const peakCleared = game.pve?.peak?.cleared ?? 0
@@ -4554,6 +4892,99 @@ document.addEventListener('click', async (event) => {
         playerId: player.id,
         label: `${player.name}（${player.age}岁 · ${DETAILED_POSITION_LABELS[member.plan.position]} · 潜力 ${potStars.toFixed(1)}★）`,
       })
+      break
+    }
+    case 'chat-share-best-xi': {
+      const rawTier = actionEl.dataset.tier
+      const tier: TierId | null = (rawTier === 'champions' || rawTier === 'division1' || rawTier === 'division2')
+        ? rawTier
+        : defaultDailyBestXITier()
+      const found = tier ? dailyBestXISourceByTier(tier) : null
+      if (!tier || !found) {
+        showNotice('每日 22:30 公布每日最佳阵容后即可分享。')
+        break
+      }
+      ui.bestXiPoster = null
+      openChatWithShare({
+        kind: 'best-xi',
+        tier,
+        label: `${worldTierLabel(tier)} · ${found.best.dateLabel} 每日最佳阵容（均分 ${found.best.avgRating.toFixed(1)}）`,
+      })
+      break
+    }
+    case 'chat-pick-best-xi': {
+      const tier = defaultDailyBestXITier()
+      const found = tier ? dailyBestXISourceByTier(tier) : null
+      if (!tier || !found) {
+        showNotice('每日 22:30 公布每日最佳阵容后即可分享。')
+        break
+      }
+      openChatWithShare({
+        kind: 'best-xi',
+        tier,
+        label: `${worldTierLabel(tier)} · ${found.best.dateLabel} 每日最佳阵容（均分 ${found.best.avgRating.toFixed(1)}）`,
+      })
+      break
+    }
+    case 'best-xi-copy-text': {
+      const resolved = dailyBestXISourceFromAction(actionEl)
+      if (!resolved) {
+        showNotice('暂未找到可复制的每日最佳阵容。')
+        break
+      }
+      const text = buildDailyBestXIShareText(resolved.source, resolved.resolveClub)
+      await copyTextWithFeedback(text, '已复制每日最佳阵容文字榜单，可直接粘贴转发。')
+      break
+    }
+    case 'best-xi-poster': {
+      const resolved = dailyBestXISourceFromAction(actionEl)
+      if (!resolved) {
+        showNotice('暂未找到可生成分享图的每日最佳阵容。')
+        break
+      }
+      const dataUrl = renderDailyBestXIPosterDataUrl(resolved.source, resolved.resolveClub, resolved.sharerNote)
+      if (!dataUrl) {
+        showNotice('当前环境不支持生成分享图片，可使用「复制榜单」转发文字内容。')
+        break
+      }
+      const tierName = resolved.source.tierLabel ?? worldTierLabel(resolved.source.tier)
+      ui.bestXiPoster = {
+        tier: resolved.source.tier,
+        title: `${tierName} · ${resolved.source.dateLabel} 每日最佳阵容`,
+        dateLabel: resolved.source.dateLabel,
+        seasonIndex: resolved.source.seasonIndex,
+        fileName: `fm-world-best-xi-${resolved.source.tier}-${resolved.source.dateLabel}.png`,
+        dataUrl,
+        copyText: buildDailyBestXIShareText(resolved.source, resolved.resolveClub),
+      }
+      render()
+      break
+    }
+    case 'best-xi-poster-close':
+      ui.bestXiPoster = null
+      render()
+      break
+    case 'best-xi-poster-copy':
+      if (ui.bestXiPoster) {
+        await copyTextWithFeedback(ui.bestXiPoster.copyText, '已复制每日最佳阵容文字榜单，可直接粘贴转发。')
+      }
+      break
+    case 'best-xi-poster-share': {
+      const poster = ui.bestXiPoster
+      if (!poster || typeof navigator === 'undefined' || typeof navigator.share !== 'function') break
+      try {
+        const blob = await (await fetch(poster.dataUrl)).blob()
+        const file = new File([blob], poster.fileName, { type: 'image/png' })
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: poster.title, text: `${poster.title}（均分评选）`, files: [file] })
+        } else {
+          await navigator.share({ title: poster.title, text: poster.copyText })
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          showNotice('系统分享未完成，可直接点击「下载分享图」或长按图片保存。')
+        }
+      }
       break
     }
     case 'chat-import-tactics': {
@@ -4706,9 +5137,21 @@ document.addEventListener('click', async (event) => {
   }
 })
 
+document.addEventListener('submit', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !target.closest('[data-spectate-form]')) return
+  event.preventDefault()
+  void submitSpectateDanmaku()
+})
+
 document.addEventListener('change', async (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLSelectElement | HTMLInputElement
+  const kitColorField = target.dataset.kitColor
+  if (kitColorField === 'kitPatternColor' || kitColorField === 'kitDecalColor' || kitColorField === 'kitTrimColor') {
+    await commitKitColor(kitColorField, target.value)
+    return
+  }
   const imprintPlayerId = target.dataset.styleImprintPlayer
   if (imprintPlayerId) {
     const id = target.value
@@ -4760,6 +5203,14 @@ document.addEventListener('change', async (event) => {
         game.playerDisplayPositions = previous
         showNotice(SAVE_FAILURE_NOTICE)
       } else showNotice('显示位置已保存。')
+    }
+    return
+  }
+  if (target.dataset.shopYouthPlayer) {
+    const guidanceId = target.dataset.shopYouthPlayer
+    if (isYouthGuidanceId(guidanceId)) {
+      ui.shopYouthPlayerIds[guidanceId] = target.value || undefined
+      render()
     }
     return
   }
@@ -5128,8 +5579,20 @@ document.addEventListener('change', async (event) => {
 document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
-  if (target.dataset.shirtNumber !== undefined) {
+  if (target.dataset?.shirtNumber !== undefined) {
     ui.shirtNumberDraft[target.dataset.shirtNumber] = target.value
+    return
+  }
+  const kitColorField = target.dataset?.kitColor
+  if (kitColorField === 'kitPatternColor' || kitColorField === 'kitDecalColor' || kitColorField === 'kitTrimColor') {
+    setKitColorDraft(kitColorField, target.value)
+    const stage = document.querySelector('[data-kit-stage]')
+    if (stage) stage.innerHTML = kitStage(clubLook(PLAYER_TEAM_ID).color)
+    return
+  }
+  if (target.dataset?.shopYouthPlayer) {
+    const guidanceId = target.dataset.shopYouthPlayer
+    if (isYouthGuidanceId(guidanceId)) ui.shopYouthPlayerIds[guidanceId] = target.value || undefined
     return
   }
   if (target.dataset.bookPresetName !== undefined && ui.trainingBookPresetEditor) {
@@ -5253,7 +5716,9 @@ document.addEventListener('dragend', () => {
 document.addEventListener('keydown', (event) => {
   const target = event.target as HTMLElement
   if (event.key === 'Escape') {
-    if (ui.newGameOpen) {
+    if (isDomainNoticeVisible(restoringGame)) {
+      ui.domainNoticeDismissed = true
+    } else if (ui.newGameOpen) {
       if (ui.newGameRequired) return
       ui.newGameOpen = false
     } else if (ui.changelogOpen) {
@@ -5270,6 +5735,7 @@ document.addEventListener('keydown', (event) => {
     else if (ui.accountOpen) ui.accountOpen = false
     else if (ui.clubViewId) { ui.clubViewId = null; ui.clubViewPlayerId = null }
     else if (ui.detailPlayerId) ui.detailPlayerId = null
+    else if (ui.bestXiPoster) ui.bestXiPoster = null
     else if (ui.chatAssistantDetailMsgId) ui.chatAssistantDetailMsgId = null
     else if (ui.chatPreviewMsgId) ui.chatPreviewMsgId = null
     else if (ui.chatOpen && ui.chatMentionQuery !== null) { setChatMentionQuery(null); return }
@@ -5368,12 +5834,39 @@ setReplay2DHooks({
   refresh: () => render(),
   feed: (entries, durationSeconds, names) => entries.map((entry) => renderCommentary(entry, durationSeconds, names)).join(''),
 })
+setSpectateHooks({
+  refresh: () => render(),
+  notice: (text) => showNotice(text),
+  enter: () => {
+    stopTimer()
+    stopReplay()
+    resetPitchView()
+    ui.screen = 'spectate'
+    ui.matchPlaying = false
+    ui.coachPanel = false
+    ui.matchAutoSubsDraft = null
+    ui.changelogOpen = false
+    ui.mobileNavOpen = false
+    ui.detailPlayerId = null
+    ui.lineupSlot = null
+  },
+  exit: () => {
+    ui.screen = 'cups'
+    resetPitchView()
+    render()
+  },
+})
 setPesViewHooks({
   refresh: () => render(),
   finished: () => completeMatch(),
   save: (engine) => syncActiveEngine(game, engine),
 })
 window.setInterval(tickRealtimeLeague, 1000)
+// 杯赛签表的直播状态（开球/准备中/可观看）会随服务器时间变化，保持轻量轮询。
+window.setInterval(() => {
+  if (ui.bootGate || ui.screen !== 'cups') return
+  ensureSpectateList()
+}, 4000)
 // 竞拍倒计时每秒走，不用整页重绘。
 window.setInterval(() => {
   if (ui.bootGate) return

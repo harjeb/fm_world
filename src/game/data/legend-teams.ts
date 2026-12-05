@@ -25,7 +25,8 @@ export type LegendTeamDef = {
   country?: string
   season: string
   coach: string
-  tier: 'S+' | 'S' | 'A' | 'B'
+  tier: 'SSS' | 'SS' | 'S+' | 'S' | 'A' | 'B'
+  legendCoachClubId?: string
   formationId: ElevenFormationId
   tactics: Tactics
   color: string
@@ -1592,4 +1593,53 @@ const RAW_LEGEND_TEAMS: LegendTeamDef[] = [
   },
 ]
 
-export const LEGEND_TEAMS: LegendTeamDef[] = RAW_LEGEND_TEAMS.map(correctLegendTeam)
+export const CLASSIC_LEGEND_TEAMS: LegendTeamDef[] = RAW_LEGEND_TEAMS.map(correctLegendTeam)
+
+function highLegendTeams(
+  tier: 'SS' | 'SSS',
+  coaches: Record<string, string>,
+): LegendTeamDef[] {
+  return Object.entries(coaches).map(([id, legendCoachClubId]) => {
+    const classic = CLASSIC_LEGEND_TEAMS.find((team) => team.id === id)
+    if (!classic) throw new Error(`传奇挑战缺少经典阵容：${id}`)
+    return { ...classic, id: `${id}-${tier.toLowerCase()}`, tier, legendCoachClubId }
+  })
+}
+
+// 名帅库未收录的历史教练，使用与原阵容战术相近的临场指挥。
+export const SS_LEGEND_TEAMS = highLegendTeams('SS', {
+  'chelsea-2004-05': 'ai_07',
+  'dortmund-2011-12': 'ai_04',
+  'psg-2019-20': 'ai_11',
+  'atletico-2013-14': 'ai_07',
+  'liverpool-2004-05': 'ai_13',
+  'porto-2003-04': 'ai_07',
+  'roma-2000-01': 'ai_12',
+  'boca-2000-01': 'ai_15',
+  'leverkusen-2001-02': 'ai_20',
+  'monaco-2003-04': 'ai_20',
+})
+
+export const SSS_LEGEND_TEAMS = highLegendTeams('SSS', {
+  'barcelona-2010-11': 'ai_02',
+  'barcelona-2008-09': 'ai_02',
+  'barcelona-2014-15': 'ai_05',
+  'bayern-2012-13': 'ai_03',
+  'real-madrid-2016-17': 'ai_01',
+  'real-madrid-2001-02': 'ai_01',
+  'inter-2009-10': 'ai_07',
+  'man-utd-2007-08': 'ai_20',
+  'milan-2006-07': 'ai_12',
+  'arsenal-2003-04': 'ai_08',
+})
+
+export const LEGEND_TEAMS = [...CLASSIC_LEGEND_TEAMS, ...SS_LEGEND_TEAMS, ...SSS_LEGEND_TEAMS]
+const legendTiersById = new Map(LEGEND_TEAMS.map(({ id, tier }) => [id, tier]))
+
+export function isHighLegendTier(tier: LegendTeamDef['tier'] | undefined): tier is 'SS' | 'SSS' {
+  return tier === 'SS' || tier === 'SSS'
+}
+
+export function legendTierOf(id: string): LegendTeamDef['tier'] | undefined {
+  return legendTiersById.get(id.replace(/^legend-/, ''))
+}

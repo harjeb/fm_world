@@ -2,6 +2,7 @@ import { legendCoachCeilingBonus, legendCoachForClub, legendCoachShoutMultiplier
 import { ACTIVITIES, GK_ONLY_ACTIVITIES } from '../game/training-calendar.ts'
 import { panel, tag } from './components.ts'
 import { attrLabel, esc } from './format.ts'
+import { tipAttrs } from './tooltip.ts'
 
 const CONDITION: Record<CoachShoutCondition, string> = {
   always: '不限比分', behind: '落后时', notLeading: '未领先时', leading: '领先时',
@@ -9,11 +10,18 @@ const CONDITION: Record<CoachShoutCondition, string> = {
 }
 const ACTIVITIES_BY_ID = new Map([...ACTIVITIES, ...GK_ONLY_ACTIVITIES].map((item) => [item.id, item.label]))
 
+export function legendCoachCommandBadge(clubId: string | undefined): string {
+  const coach = legendCoachForClub(clubId)
+  if (!coach) return ''
+  const { command } = coach
+  return `<span ${tipAttrs(`传奇教练 · ${coach.name}`, `临场指挥：${command.name}（${CONDITION[command.condition]}）`)}>${tag(esc(`${coach.name} · ${command.name}`), command.tier === 'rainbow' ? 'skill-rainbow' : 'gold')}</span>`
+}
+
 export function legendCoachPanel(clubId: string | undefined, trainingOnly = false): string {
   const coach = legendCoachForClub(clubId)
   if (!coach) return ''
   const { training, command } = coach
-  const skillTag = (name: string, tier: 'gold' | 'rainbow') => tag(`${tier === 'rainbow' ? '彩色' : '金色'} · ${esc(name)}`, tier === 'rainbow' ? 'skill-rainbow' : 'gold')
+  const skillTag = (name: string, tier: 'gold' | 'rainbow') => tag(esc(name), tier === 'rainbow' ? 'skill-rainbow' : 'gold')
   const activities = training.activities.map((id) => ACTIVITIES_BY_ID.get(id) ?? id).join('、')
   const growthAttrs = training.attrs.map(attrLabel).join('、')
   const matchAttrs = command.attrs.map(attrLabel).join('、')

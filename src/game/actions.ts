@@ -16,7 +16,8 @@ import { lineupRating } from './club-rating.ts'
 import { advanceSeasonRound, finishActiveMatch, skipToMatchday, startChallenge, startChallengeAgainstTeam, startLeagueMatch, startNextSeason } from './season.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { legendTeamById } from './legend.ts'
-import { PEAK_STAGE_COUNT, buildPeakTeam } from './peak.ts'
+import { buildPeakTeam, isPeakStageNumber } from './peak.ts'
+import { isStandardMatchEnvironment, peakStageEnvironment } from './match/environment.ts'
 import { PEAK_DAILY_LIMIT, nextPeakAttempt, peakDailyStatus, recordPeakAttempt } from './peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus, nextLegendAttempt, recordLegendAttempt } from './legend-attempts.ts'
 import { ensurePve } from './pve.ts'
@@ -42,6 +43,7 @@ import { getSkillTier } from './inheritance.ts'
 import { maxBooksForSeason } from './data/legend-skills.ts'
 import { clubCeilingBonus, effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachClubId } from './legend-coaches.ts'
+import { coachBondIdsFor } from './legend-coach-bond.ts'
 import { MAIN_ATTR_HARD_MAX, mainAttrsFor } from './rating.ts'
 import { settleEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
@@ -333,15 +335,20 @@ function simulateTrainingExchange(game: GameState, session: TrainingSession, now
   const ownRating = lineupRating(roster, lineup)
   const picked = pickExchangeOpponent(game.aiTeams, ownRating, week, (session.exchangeMatches ?? []).map((match) => match.opponentId))
   const opponent = picked.team
+  // 内部机制（见 legend-coach-bond.ts）：交流赛同样按当前赛季解析双方的教练磨合名单。
+  const seasonIndex = game.season?.index ?? 1
+  const playerCoachClubId = legendCoachClubId(game)
+  const playerBondIds = playerCoachClubId ? coachBondIdsFor(playerCoachClubId, game, game.roster, seasonIndex) : []
+  const opponentBondIds = coachBondIdsFor(opponent.id, opponent, opponent.players, seasonIndex)
   const home = teamInputFromLineup(
     roster,
     lineup,
     { id: 'player', name: game.clubName, color: '#34d399', accent: '#052e1b' },
-    { tacticsStage: game.economy?.tactics ?? 1 },
+    { tacticsStage: game.economy?.tactics ?? 1, ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}) },
   )
   if (game.autoSubs) home.autoSubs = structuredClone(game.autoSubs)
   withChemistry(home, game.chemistry, now, game.season.gameDayMs)
-  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent), knockout: false })
+  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent, undefined, opponentBondIds.length ? { coachBondIds: opponentBondIds } : {}), knockout: false })
   const score = engine.simulate().score
   return { week, opponentId: opponent.id, opponentName: opponent.name, ownRating: Math.round(ownRating), opponentRating: Math.round(picked.rating), homeScore: score.home, awayScore: score.away, result: score.home > score.away ? 'win' : score.home < score.away ? 'loss' : 'draw' }
 }
@@ -800,9 +807,9 @@ export function discardTraining(game: GameState, playerId: string): { ok: boolea
   return result
 }
 
-export function keepTraining(game: GameState, playerId: string): { ok: boolean; error?: string } {
+export function keepTraining(game: GameState, playerId: string, persist = true): { ok: boolean; error?: string } {
   const result = keepCandidate(game, playerId)
-  if (result.ok) saveGame(game)
+  if (result.ok && persist) saveGame(game)
   return result
 }
 
@@ -1047,15 +1054,22 @@ export function startPeakChallenge(game: GameState, stage: number, now = Date.no
   const target = stage
   ensurePve(game)
   const cleared = game.pve?.peak.cleared ?? 0
-  if (target < 1 || target > PEAK_STAGE_COUNT) return { ok: false, error: '关卡不存在' }
+  // 1 关起无限延伸：固定关卡与无尽关卡共用同一套开赛、次数与结算规则。
+  if (!isPeakStageNumber(target)) return { ok: false, error: '关卡不存在' }
   if (target > cleared + 1) return { ok: false, error: `只能挑战已通关或当前第 ${cleared + 1} 关` }
   const quota = peakDailyStatus(game, now)
   if (quota.remaining <= 0) return { ok: false, error: `今日巅峰挑战次数已用完（每天 ${PEAK_DAILY_LIMIT} 次），请在北京时间 00:00 重置后再来` }
   const ai = buildPeakTeam(target)
   const attempt = nextPeakAttempt(game)
-  const result = startChallengeAgainstTeam(game, ai, attempt.seed, now, 'peak', target, attempt.recordKey)
+  // 无尽之路的球场环境（风/场地/天气）：前 100 关是标准草皮无风，因此只在有环境时才写入上下文。
+  const environment = peakStageEnvironment(target)
+  const result = startChallengeAgainstTeam(game, ai, attempt.seed, now, 'peak', target, attempt.recordKey, {
+    ...(isStandardMatchEnvironment(environment) ? {} : { environment }),
+  })
   if (result.ok) {
     recordPeakAttempt(game, now, attempt.number)
+    // 开赛即记录「最高挑战」，即使中途退出也保留已经挑战过这一关的事实。
+    if (target > (game.pve?.peak.challenged ?? 0)) game.pve!.peak.challenged = target
     saveGame(game)
   }
   return { ok: result.ok, error: result.error }

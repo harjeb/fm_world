@@ -1,10 +1,11 @@
+import { publicClubCosmetics, type PublicClubCosmetics } from '../src/game/club-cosmetics.ts'
 import { CHAT_PUBLIC_ENTITY_LIMIT, normalizeChatText, sanitizeChatColor, type ChatPublicEntityCard } from '../src/game/chat.ts'
 import { POSITIONS, type Player, type TierId } from '../src/game/types.ts'
 import { assistantContextText } from './chat-assistant-links.ts'
 import { FAQ_REFUSAL } from './chat-assistant-faq.ts'
 
 /** 仅供服务器使用；实体卡本身只包含世界页已经公开的少量字段。 */
-export type AssistantPublicClub = {
+export type AssistantPublicClub = PublicClubCosmetics & {
   id: string
   name: string
   color: string
@@ -109,7 +110,7 @@ export function assistantEntityCards(
     if (index < 0) continue
     const identified = group.length === 1 && !playerGroups.has(name) ? group : group.filter(club => answer.includes(`[[club:${club.id}|`))
     for (const club of identified) {
-      candidates.push({ index, card: { kind: 'club', clubId: club.id, name: club.name, color: sanitizeChatColor(club.color), tier: club.tier } })
+      candidates.push({ index, card: { kind: 'club', clubId: club.id, name: club.name, color: sanitizeChatColor(club.color), tier: club.tier, ...publicClubCosmetics(club) } })
     }
   }
   candidates.sort((a, b) => a.index - b.index)

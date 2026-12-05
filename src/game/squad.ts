@@ -1,9 +1,13 @@
 import type { FormationId, Lineup, PitchPosition, Player, Position, PreferenceKey, PreferenceLevel, RoleId, SlotActionPreferences, Tactics, TacticPreset, TierId } from './types.ts'
 import {
   cloneSlotPreferencesMap,
+  compactOverridesForRole,
   isPreferenceLevel,
+  isRoleId,
   normalizeSlotPreferences,
   preferenceKeysFor,
+  preferenceLimits,
+  roleDefaultPreference,
   validateLineupSlotPreferences,
 } from './action-preferences.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
@@ -506,7 +510,10 @@ export function setSlotPitchPosition(lineup: Lineup, slotId: string, position: P
   return true
 }
 
-/** 设置某个首发槽位的单项 5 档行动偏好（设为 0 时自动清理冗余键）。 */
+/**
+ * 设置某个首发槽位的单项 5 档行动偏好。
+ * 档位以「职责默认」为起点：设回职责默认档位时自动清理该键；超出职责硬约束的档位会被裁剪。
+ */
 export function setSlotPreference(
   lineup: Lineup,
   slotId: string,
@@ -517,8 +524,14 @@ export function setSlotPreference(
   if (!slot || !isPreferenceLevel(level)) return false
   const allowed = preferenceKeysFor(slot.position === 'GK')
   if (!allowed.includes(key)) return false
+  const role = lineup.starters.find((item) => item.slotId === slotId)?.role
   const nextSlot: SlotActionPreferences = { ...(lineup.slotPreferences?.[slotId] ?? {}) }
-  if (level === 0) delete nextSlot[key]
+  if (isRoleId(role)) {
+    const { min, max } = preferenceLimits(role, key)
+    const clamped = Math.max(min, Math.min(max, level)) as PreferenceLevel
+    if (clamped === roleDefaultPreference(role, key)) delete nextSlot[key]
+    else nextSlot[key] = clamped
+  } else if (level === 0) delete nextSlot[key]
   else nextSlot[key] = level
   const cleaned = normalizeSlotPreferences(nextSlot, slot.position === 'GK')
   if (!cleaned) {
@@ -532,7 +545,7 @@ export function setSlotPreference(
   return true
 }
 
-/** 将整套快捷偏好模板覆盖写入某首发槽位。 */
+/** 将整套快捷偏好模板覆盖写入某首发槽位（模板未提到的项跟随职责默认）。 */
 export function applySlotPreferenceValues(
   lineup: Lineup,
   slotId: string,
@@ -540,7 +553,10 @@ export function applySlotPreferenceValues(
 ): boolean {
   const slot = FORMATIONS[lineup.formationId]?.slots.find((item) => item.id === slotId)
   if (!slot) return false
-  const cleaned = normalizeSlotPreferences(values, slot.position === 'GK')
+  const role = lineup.starters.find((item) => item.slotId === slotId)?.role
+  const cleaned = isRoleId(role)
+    ? compactOverridesForRole(role, values, slot.position === 'GK')
+    : normalizeSlotPreferences(values, slot.position === 'GK')
   if (!cleaned) {
     if (lineup.slotPreferences) {
       delete lineup.slotPreferences[slotId]

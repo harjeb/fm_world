@@ -226,13 +226,14 @@ export function withPositionFloors(positions: PositionTable, table: DetailedPosi
 export function backfillNaturalPlayer(player: Player, profile = naturalPositionProfile(player)): boolean {
   const current = withPositionFloors(player.positions, player.detailedPositions, profile.floors)
   const base = withPositionFloors(player.basePositions ?? player.positions, player.baseDetailedPositions, profile.floors)
-  const changed = JSON.stringify(player.positionProfile) !== JSON.stringify(profile)
-    || JSON.stringify(player.detailedPositions ?? {}) !== JSON.stringify(current)
-    || JSON.stringify(player.baseDetailedPositions ?? {}) !== JSON.stringify(base)
+  const changed = !player.positionProfile
     || player.detailedPositionsVersion !== 2
     || player.baseDetailedPositionsVersion !== 2
+    || JSON.stringify(player.positionProfile) !== JSON.stringify(profile)
+    || JSON.stringify(player.detailedPositions ?? {}) !== JSON.stringify(current)
+    || JSON.stringify(player.baseDetailedPositions ?? {}) !== JSON.stringify(base)
   if (changed) {
-    player.positionProfile = structuredClone(profile)
+    player.positionProfile = { version: profile.version, primary: profile.primary, floors: { ...profile.floors } }
     player.detailedPositions = current
     player.baseDetailedPositions = base
     player.detailedPositionsVersion = 2

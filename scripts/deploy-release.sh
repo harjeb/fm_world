@@ -16,7 +16,7 @@ repo=/root/workspace/fm_world
 service=fm-world.service
 drop=/etc/systemd/system/fm-world.service.d/90-production-release.conf
 local_url=http://127.0.0.1:8787
-public_url=https://fm.fzhj.pro
+public_url=https://fm.gworld.work
 check_only=0
 allow_online=0
 countdown=0
@@ -130,6 +130,8 @@ short=${rev:0:7}
 [[ $(git -C "$repo" rev-parse origin/main) == "$rev" ]] || { echo "请先将 HEAD 推送至 origin/main"; exit 1; }
 [[ -z $(git -C "$repo" status --porcelain) ]] || { echo "工作区有未提交改动，终止发布"; exit 1; }
 test -s "$repo/dist/index.html" || { echo "缺少构建产物 dist/index.html，请先运行 npm run build:safe"; exit 1; }
+test -s "$repo/dist-server/index.mjs" || { echo "缺少服务端构建产物 dist-server/index.mjs，请先运行 npm run build:safe"; exit 1; }
+test -s "$repo/dist-server/match-worker.mjs" || { echo "缺少服务端构建产物 dist-server/match-worker.mjs，请先运行 npm run build:safe"; exit 1; }
 
 ts=$(date -u +%Y%m%d-%H%M%S)
 release="/opt/fm-world/releases/${ts}-${short}"
@@ -142,7 +144,7 @@ echo "== 准备发布目录 $release"
 mkdir -p "$release"
 git -C "$repo" archive "$rev" | tar -x -C "$release"
 # node_modules 不再每次发布整份复制：按 package-lock.json 哈希在 /opt/fm-world/deps/<hash>/node_modules 下只保留一份共享副本，
-# 目录末尾保持为 "node_modules"，确保 Node ESM 解析 tsx -> esbuild 等同级依赖时向上查找到正确目录；dist 仍随发布目录单独保留。
+# 目录末尾保持为 "node_modules"，确保 Node ESM 解析外置运行依赖（如 fflate）时向上查找到正确目录；dist / dist-server 仍随发布目录单独保留。
 lock_hash=$(sha256sum "$repo/package-lock.json" | cut -c1-16)
 shared_deps_dir="/opt/fm-world/deps/$lock_hash"
 shared_modules="$shared_deps_dir/node_modules"
@@ -155,16 +157,29 @@ if [[ ! -d $shared_modules ]]; then
 fi
 ln -s "$shared_modules" "$release/node_modules"
 cp -a --reflink=auto "$repo/dist" "$release/dist"
+cp -a --reflink=auto "$repo/dist-server" "$release/dist-server"
 printf "FM_STATIC_DIR=%s/dist\n" "$release" > "$release/service.env"
 chmod 600 "$release/service.env"
 printf "%s\n" "$rev" > "$release/.verified-commit"
 chmod 600 "$release/.verified-commit"
 
-# 停服前用与 systemd 一致的 node --import tsx 预检新目录的依赖解析，失败则中止且不触碰线上服务
-node_bin=$(command -v node || true)
+# 停服前用纯 node（不加载 tsx）预检预编译服务端与外置资产，失败则中止且不触碰线上服务
+service_pid=$(systemctl show -p MainPID --value "$service" 2>/dev/null || true)
+node_bin=""
+if [[ -n ${service_pid:-} && $service_pid != 0 && -x "/proc/$service_pid/exe" ]]; then
+  node_bin=$(readlink -f "/proc/$service_pid/exe" || true)
+fi
+[[ -x $node_bin ]] || node_bin=$(command -v node || true)
 [[ -x $node_bin ]] || node_bin=/root/.local/share/fnm/node-versions/v26.13.0/installation/bin/node
-(cd "$release" && "$node_bin" --import tsx -e "await import('./server/app.ts'); await import('./src/game/pve-content.ts')") || {
-  echo "发布预检失败：依赖解析异常，取消停服"
+(
+  cd "$release"
+  test -s src/game/data/pve-snapshots.generated.json
+  for f in dist-server/index.mjs dist-server/app.mjs dist-server/match-worker.mjs dist-server/account-writer.mjs; do
+    "$node_bin" --check "$f"
+  done
+  "$node_bin" -e "const m = await import('./dist-server/app.mjs'); if (typeof m.createAppServer !== 'function') throw new Error('missing createAppServer')"
+) || {
+  echo "发布预检失败：预编译服务端校验异常，取消停服"
   rm -rf -- "$release"
   exit 1
 }
@@ -214,9 +229,18 @@ fi
 systemctl is-active --quiet "$service"
 pid=$(systemctl show -p MainPID --value "$service")
 tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx "FM_DATA_DIR=$repo/data" > /dev/null
+exec_start="$node_bin"
+if [[ -r "/proc/$pid/cmdline" ]]; then
+  while IFS= read -r -d '' arg; do
+    case "$arg" in
+      --max-old-space-size=*) exec_start+=" $arg" ;;
+    esac
+  done < "/proc/$pid/cmdline"
+fi
+exec_start+=" $release/dist-server/index.mjs"
 mkdir -m 700 -p "$backup"
 cp -p "$drop" "$backup/previous-release.conf"
-printf "[Service]\nWorkingDirectory=%s\nEnvironmentFile=%s/service.env\n" "$release" "$release" > "$backup/new-release.conf"
+printf "[Service]\nWorkingDirectory=%s\nEnvironmentFile=%s/service.env\nExecStart=\nExecStart=%s\n" "$release" "$release" "$exec_start" > "$backup/new-release.conf"
 curl -fsS --retry 2 --max-time 12 "$local_url/api/health" -o "$backup/health-before.json"
 
 rollback() {

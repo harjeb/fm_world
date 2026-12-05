@@ -56,19 +56,26 @@ describe('巅峰里程碑奖励', () => {
     const game = createInitialGame(91)
     const money = game.economy!.balance
     const fans = game.economy!.fans
+    // 最后一段（91–100）里的第 100 关在新版并入无尽路段，按 200 球迷发；
+    // 其余段落仍然严格等于旧里程碑，旧账本迁移走的是 PEAK_MILESTONES 原值。
+    let expectedFans = 0
     for (const milestone of PEAK_MILESTONES) {
       const rewards = Array.from({ length: 10 }, (_, i) => peakStageReward(milestone.stage - 9 + i)!)
       expect(rewards.every(item => item.amount > 0 && item.kind === milestone.kind)).toBe(true)
-      expect(rewards.reduce((total, item) => total + item.amount, 0)).toBe(milestone.amount)
+      const total = rewards.reduce((sum, item) => sum + item.amount, 0)
+      if (milestone.stage === 100) expect(total).toBe(milestone.amount - 100)
+      else expect(total).toBe(milestone.amount)
+      if (milestone.kind === 'fans') expectedFans += total
       for (const reward of rewards) expect(awardPeakMilestone(game, reward.stage)).toBe(true)
     }
     expect(game.economy!.balance - money).toBe(PEAK_MILESTONES.filter(item => item.kind === 'money').reduce((sum, item) => sum + item.amount, 0))
-    expect(game.economy!.fans - fans).toBe(PEAK_MILESTONES.filter(item => item.kind === 'fans').reduce((sum, item) => sum + item.amount, 0))
+    expect(game.economy!.fans - fans).toBe(expectedFans)
     expect(game.pve!.peak.breakthroughCards).toBe(5)
     expect(game.pve!.peak.claimedStageRewards).toHaveLength(100)
     expect(awardPeakMilestone(game, 30)).toBe(false)
     expect(peakStageReward(0)).toBeUndefined()
-    expect(peakStageReward(101)).toBeUndefined()
+    // 101 关起进入无尽之路：每关仍有首通奖励（见 tests/peak-endless.test.ts）。
+    expect(peakStageReward(101)).toMatchObject({ kind: 'fans', amount: 200 })
   })
 
   it('实际胜利逐关发奖，重打已通关不再发；第十关不重复领取整段', () => {

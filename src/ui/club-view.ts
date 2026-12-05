@@ -1,3 +1,5 @@
+import { publicClubCosmetics } from '../game/club-cosmetics.ts'
+import { jerseyPreview } from './club-kit.ts'
 import type { AITeam, EconomyState, FacilityId, WorldState } from '../game/types.ts'
 import { clubRatings, lineupRating } from '../game/club-rating.ts'
 import { FACILITIES, facilityLevel, facilityStageInLevel } from '../game/economy.ts'
@@ -7,7 +9,11 @@ import { attrRating, mainAttrsFor } from '../game/rating.ts'
 import { loadedPublicClub, publicWorld, onlineState, type WorldPublicClub, type WorldPublicPlayer } from '../online.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById, legendCupTeamById } from '../game/data/legend-cup-teams.ts'
-import { attrHeat, attributeRadar, caHeat, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
+import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
+import { legendTeamById } from '../game/legend.ts'
+import { pveContentReady } from '../game/pve-content.ts'
+import { pveRoster } from './pve-details.ts'
+import { attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
 import { attrLabel, esc, playerCA } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
@@ -101,6 +107,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     id,
     name: id === PLAYER_TEAM_ID ? game.clubName : club.name,
     color: club.color,
+    ...publicClubCosmetics(id === PLAYER_TEAM_ID ? game.cosmetics : club),
     tier: club.tier ?? game.season.tier ?? 'champions',
     conference: club.conference,
     formationId: club.formationId,
@@ -160,9 +167,14 @@ function equippedCardCell(player: WorldPublicPlayer): string {
 }
 
 /** 任意界面点击球队后弹出的名单（世界页也复用同一份）。 */
-export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | null): string {
+export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | null, previewId = `public-kit-${club.id}`): string {
   const coach = legendCoachPanel(club.id === PLAYER_TEAM_ID ? legendCoachClubId(game) : club.id)
-  if (club.rosterDeferred) return `${coach}<p class="hint pad" role="status">正在加载球队名单；如未加载成功，可重新打开该球队。</p>`
+  const own = club.id === PLAYER_TEAM_ID || (onlineState.status === 'online' && publicWorld?.ownClubId === club.id)
+  const look = { name: club.name, color: club.color, ...publicClubCosmetics(own ? game.cosmetics : club) }
+  const badge = clubTitleBadge(look)
+  const appearance = jerseyPreview(look.color, look, previewId, '俱乐部球衣')
+  const identity = `<div class="club-public-appearance">${crest(look, 38)}${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${badge}${appearance}</div>`
+  if (club.rosterDeferred) return `${coach}${identity}<p class="hint pad" role="status">正在加载球队名单；如未加载成功，可重新打开该球队。</p>`
   const selected = selectedId ? club.players.find((player) => player.id === selectedId) : undefined
   const rows = [...club.players].sort((a, b) => b.ca - a.ca).map((player) => `<tr class="${player.id === selectedId ? 'me' : ''}">
     <td>${playerPositionBadge(player)}</td>
@@ -171,12 +183,11 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
     <td>${styleImprintTableTag(player)}</td>
     <td>${equippedCardCell(player)}</td>
     <td>${traitLabel(player.traitId)}</td></tr>`).join('')
-  const own = club.id === PLAYER_TEAM_ID || (onlineState.status === 'online' && publicWorld?.ownClubId === club.id)
   const legendMeta = legendCupMetaById(club.id)
   const subtitle = legendMeta
     ? `传奇杯历史特邀豪门 · 首发平均 CA ${legendMeta.targetCa} · 主教练：${esc(legendMeta.coach)} · ${esc(legendMeta.note)}`
     : `公开 CA、属性、位置、技能和他们现在装备的球员卡；实时体能、训练精力与伤病状态不公开。CA 是装备卡的评分，“原始”是没练过的属性。${club.aiTakeover ? ' 该球队教练已超过 3 天未上线，当前由 AI 临时接管阵容轮换与日常培养；若连续 7 天未上线将自动清理账号并释放球队席位。' : ''}`
-  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `<p class="hint">${subtitle}</p>
+  return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
     ${club.facilities ? `<p class="hint">设施：${facilityTags(club.facilities)}</p>` : ''}
     ${club.aiAchievements?.length ? `<details class="hint"><summary>已解锁 ${club.aiAchievements.length} 项成就</summary><p>${club.aiAchievements.map((title) => tag(esc(title), 'gold')).join(' ')}</p></details>` : ''}
     <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">年龄</th><th class="num">CA</th><th>风格烙印</th><th>装备卡</th><th>特性</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
@@ -184,14 +195,19 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
 }
 
 export function renderClubOverlay(): string {
-  if (!ui.clubViewId) return ''
-  const club = publicClubFor(game.world, ui.clubViewId)
-  if (!club) return ''
+  const id = ui.clubViewId
+  if (!id) return ''
+  const isHonorOpponent = isHighLegendTier(legendTierOf(id))
+  const team = isHonorOpponent && pveContentReady() ? legendTeamById(id.replace(/^legend-/, '')) : undefined
+  const club = isHonorOpponent ? null : publicClubFor(game.world, id)
+  if (!club && !isHonorOpponent) return ''
+  const name = team?.name ?? club?.name ?? '传奇球队'
+  const roster = club ? renderClubRankTrendPanel(club.id) + clubRosterPanel(club, ui.clubViewPlayerId, 'club-overlay-kit')
+    : team ? pveRoster(team) : '<p class="hint" role="status">正在加载球队名单。</p>'
   return `<div class="overlay" data-action="close-club-view">
-    <div class="modal club-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(club.name)} 球员名单">
+    <div class="modal club-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(name)} 球员名单">
       <button class="modal-close" data-action="close-club-view" aria-label="关闭">${icon('close', 16)}</button>
-      ${renderClubRankTrendPanel(club.id)}
-      ${clubRosterPanel(club, ui.clubViewPlayerId)}
+      ${roster}
     </div>
   </div>`
 }

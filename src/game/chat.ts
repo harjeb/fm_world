@@ -1,6 +1,9 @@
+import { publicClubCosmetics, type PublicClubCosmetics } from './club-cosmetics.ts'
 import type {
   AttrKey,
+  DailyBestXIEntry,
   DetailedPosition,
+  ElevenFormationId,
   FacilityId,
   FormationId,
   GameState,
@@ -13,6 +16,7 @@ import type {
   SkillTier,
   Tactics,
   TierId,
+  WorldState,
 } from './types.ts'
 import { POSITIONS } from './types.ts'
 import { achievementSummary, evaluateAchievements } from './achievements.ts'
@@ -22,9 +26,10 @@ import { caOf } from './ca.ts'
 import { cardDisplayName, cardsOf } from './cards.ts'
 import { lineupRating } from './club-rating.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from './cup-rewards.ts'
-import { FORMATIONS } from './data/formations.ts'
+import { resolveDailyBestXIMvpId } from './daily-best-xi.ts'
+import { FORMATIONS, isLegacyFormation } from './data/formations.ts'
 import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
-import { LEGEND_TEAMS } from './data/legend-teams.ts'
+import { LEGEND_TEAMS, isHighLegendTier, legendTierOf } from './data/legend-teams.ts'
 import { ROLES } from './data/roles.ts'
 import { skillEffectText } from './data/skill-effects.ts'
 import { SKILLS, skillCategory } from './data/skills.ts'
@@ -63,6 +68,8 @@ import { YOUTH_FOCUSES, YOUTH_TIERS, youthCA, youthPlayer, type YouthTier } from
 import { youthStars } from './youth-rating.ts'
 
 import { CHAT_ASSISTANT_ID, CHAT_MENTION_LIMIT, isChatClubMentionName, isChatUsername, type ChatMention } from './chat-mentions.ts'
+import { peakStageDef } from './peak.ts'
+import { matchEnvironmentSummary, peakStageEnvironment } from './match/environment.ts'
 
 /** 全服聊天：内存中与落盘均只保留最新的 50 条消息。 */
 export const CHAT_HISTORY_LIMIT = 50
@@ -78,9 +85,11 @@ export const DEFAULT_BOOKS_SHARE_TEXT = '[晒出技能书库]'
 export const DEFAULT_TACTICS_SHARE_TEXT = '[分享战术方案]'
 export const DEFAULT_LINEUP_SHARE_TEXT = '[晒出首发阵容]'
 export const DEFAULT_HONORS_SHARE_TEXT = '[晒出俱乐部荣誉]'
+export const DEFAULT_PEAK_SHARE_TEXT = '[晒出巅峰挑战进度]'
 export const DEFAULT_ACHIEVEMENT_SHARE_TEXT = '[晒出成就]'
 export const DEFAULT_YOUTH_SHARE_TEXT = '[晒出青训小妖]'
 export const DEFAULT_PERFORMANCE_SHARE_TEXT = '[分享球员数据]'
+export const DEFAULT_BEST_XI_SHARE_TEXT = '[晒出每日最佳阵容]'
 
 const DEFAULT_SHARE_TEXT_SET = new Set<string>([
   DEFAULT_CARD_SHARE_TEXT,
@@ -92,9 +101,11 @@ const DEFAULT_SHARE_TEXT_SET = new Set<string>([
   DEFAULT_TACTICS_SHARE_TEXT,
   DEFAULT_LINEUP_SHARE_TEXT,
   DEFAULT_HONORS_SHARE_TEXT,
+  DEFAULT_PEAK_SHARE_TEXT,
   DEFAULT_ACHIEVEMENT_SHARE_TEXT,
   DEFAULT_YOUTH_SHARE_TEXT,
   DEFAULT_PERFORMANCE_SHARE_TEXT,
+  DEFAULT_BEST_XI_SHARE_TEXT,
 ])
 
 export function isDefaultShareText(text: string): boolean {
@@ -111,9 +122,11 @@ export type ChatShareRequest =
   | { kind: 'tactics'; presetId?: string }
   | { kind: 'lineup' }
   | { kind: 'honors' }
+  | { kind: 'peak' }
   | { kind: 'achievement'; achievementId: string }
   | { kind: 'youth'; playerId: string }
   | { kind: 'performance'; playerId: string; period: PerformancePeriod; competition: PerformanceCompetition }
+  | { kind: 'best-xi'; tier: TierId }
 
 export type ChatSharedCard = {
   kind: 'card'
@@ -171,6 +184,10 @@ export type ChatSharedMatch = {
   awayName: string
   homeColor: string
   awayColor: string
+  homeCosmetics?: PublicClubCosmetics
+  awayCosmetics?: PublicClubCosmetics
+  homeLegendId?: string
+  awayLegendId?: string
   score: { home: number; away: number }
   shootout?: { home: number; away: number }
   stats: {
@@ -195,6 +212,10 @@ export type ChatSharedGoalClip = {
   awayName: string
   homeColor: string
   awayColor: string
+  homeCosmetics?: PublicClubCosmetics
+  awayCosmetics?: PublicClubCosmetics
+  homeLegendId?: string
+  awayLegendId?: string
   scoreBefore: { home: number; away: number }
   scoreAfter: { home: number; away: number }
   goal: ChatSharedGoal
@@ -335,12 +356,34 @@ export type ChatSharedHonors = {
   leagueTitles: number
   peakCleared: number
   peakTotal: number
+  /** 最高挑战过的关卡（无尽之路）；旧卡没有这一项。 */
+  peakChallenged?: number
   legendWins: number
   legendTotal: number
   achUnlocked: number
   achTotal: number
   cupCeilingBonus: number
   achCeilingBonus: number
+}
+
+/** 巅峰之路 / 无尽之路的最高挑战卡。 */
+export type ChatSharedPeak = {
+  kind: 'peak'
+  seasonIndex: number
+  /** 最高通关关卡（100 关后即无尽进度）。 */
+  highestCleared: number
+  /** 最高挑战关卡（开赛即记录，可能未通关）。 */
+  highestChallenged: number
+  /** 卡片主角：挑战过的最高关；从未开赛时为当前关。 */
+  stage: number
+  /** 该关是无尽关卡还是固定关卡。 */
+  endless: boolean
+  opponentName: string
+  opponentFormation: string
+  /** 环境摘要（晴/雨、场地、风向风速）；旧消息可能没有。 */
+  environment?: string
+  status: 'cleared' | 'failed' | 'playing' | 'not_played'
+  lastScore?: { home: number; away: number }
 }
 
 export type ChatSharedAchievement = {
@@ -385,6 +428,25 @@ export type ChatSharedPerformance = {
   totals: PerformanceTotals
 }
 
+export type ChatSharedBestXIPlayer = DailyBestXIEntry
+
+export type ChatSharedBestXI = {
+  kind: 'best-xi'
+  tier: TierId
+  tierLabel: string
+  seasonIndex: number
+  dayIndex: number
+  dateLabel: string
+  rounds: number[]
+  formationId: ElevenFormationId
+  avgRating: number
+  mvpPlayerId?: string
+  minAppearances?: number
+  minMinutes?: number
+  ownCount: number
+  players: ChatSharedBestXIPlayer[]
+}
+
 export type ChatAttachment =
   | ChatSharedCard
   | ChatSharedMatch
@@ -395,18 +457,20 @@ export type ChatAttachment =
   | ChatSharedTactics
   | ChatSharedLineup
   | ChatSharedHonors
+  | ChatSharedPeak
   | ChatSharedAchievement
   | ChatSharedYouth
   | ChatSharedPerformance
+  | ChatSharedBestXI
 
 /** 小助手从联赛公开名单生成的实体快照，不包含体能、精力、潜力或其他私有属性。 */
 export type ChatPublicEntityCard =
   | { kind: 'player'; playerId: string; name: string; clubId: string; clubName: string; position: Position; ca: number; country?: string; age?: number }
-  | { kind: 'club'; clubId: string; name: string; color: string; tier: TierId | 'legend' }
+  | ({ kind: 'club'; clubId: string; name: string; color: string; tier: TierId | 'legend' } & PublicClubCosmetics)
 
 export const CHAT_PUBLIC_ENTITY_LIMIT = 6
 
-export type ChatMessage = {
+export type ChatMessage = PublicClubCosmetics & {
   id: string
   accountId: string
   username: string
@@ -504,13 +568,57 @@ export function parseChatShareRequest(raw: unknown): ChatShareRequest | null | '
   }
   if (obj.kind === 'lineup') return { kind: 'lineup' }
   if (obj.kind === 'honors') return { kind: 'honors' }
+  if (obj.kind === 'peak') return { kind: 'peak' }
   if (obj.kind === 'achievement' && typeof obj.achievementId === 'string' && obj.achievementId.trim() && obj.achievementId.length <= 80) {
     return { kind: 'achievement', achievementId: obj.achievementId.trim() }
   }
   if (obj.kind === 'youth' && typeof obj.playerId === 'string' && obj.playerId.trim().length > 0 && obj.playerId.length <= 80) {
     return { kind: 'youth', playerId: obj.playerId.trim() }
   }
+  if (obj.kind === 'best-xi' && (obj.tier === 'champions' || obj.tier === 'division1' || obj.tier === 'division2')) {
+    return { kind: 'best-xi', tier: obj.tier }
+  }
   return 'invalid'
+}
+
+/** 从服务端全服世界权威 dailyBestXI 生成每日最佳阵容公开快照卡片。 */
+export function buildChatSharedBestXI(
+  world: WorldState | undefined,
+  tier: TierId,
+  options: { ownClubId?: string; ownClubName?: string } = {},
+): ChatSharedBestXI | null {
+  const best = world?.dailyBestXI?.[tier]
+  if (!world || !best || best.players.length === 0) return null
+  const clubsById = new Map(world.clubs.map((club) => [club.id, club]))
+  const ownId = options.ownClubId?.trim() || ''
+  let ownCount = 0
+  const players: ChatSharedBestXIPlayer[] = best.players.map((entry) => {
+    const isOwn = !!ownId && entry.clubId === ownId
+    if (isOwn) ownCount++
+    const club = clubsById.get(entry.clubId)
+    return {
+      ...entry,
+      clubName: isOwn && options.ownClubName ? options.ownClubName : (club?.name ?? entry.clubName),
+      clubColor: sanitizeChatColor(club?.color ?? entry.clubColor),
+    }
+  })
+  const mvpPlayerId = resolveDailyBestXIMvpId({ players, mvpPlayerId: best.mvpPlayerId }) ?? undefined
+  return {
+    kind: 'best-xi',
+    tier,
+    tierLabel: worldTierLabel(tier),
+    seasonIndex: Math.max(1, best.seasonIndex ?? world.seasonIndex ?? 1),
+    dayIndex: best.dayIndex,
+    dateLabel: best.dateLabel,
+    rounds: [...(best.rounds ?? [])],
+    formationId: best.formationId,
+    avgRating: Math.round(best.avgRating * 10) / 10,
+    ...(mvpPlayerId ? { mvpPlayerId } : {}),
+    ...(best.minAppearances !== undefined ? { minAppearances: best.minAppearances } : {}),
+    ...(best.minMinutes !== undefined ? { minMinutes: best.minMinutes } : {}),
+    ownCount,
+    players,
+  }
 }
 
 /** 只允许分享本队球员；客户端提交筛选条件，不能提交统计数值。 */
@@ -575,6 +683,7 @@ function competitionLabelOf(record: MatchRecord): string {
       'season-champions': '星联杯',
       'season-legend': '传奇杯',
       'season-promotion': '升级杯',
+      'season-d1-promotion': '精英升级附加赛',
       'season-event-draft': '星秀轮抽杯',
     }
     return (record.cupId && cupNames[record.cupId]) || '杯赛'
@@ -633,7 +742,7 @@ function toChatSharedGoal(
 /** 从权威战报生成紧凑可预览的战报卡片快照（不含双方战术板/隐藏属性等敏感信息）。 */
 export function buildChatSharedMatch(
   record: MatchRecord,
-  colors: { homeColor: string; awayColor: string },
+  colors: Pick<ChatSharedMatch, 'homeColor' | 'awayColor' | 'homeCosmetics' | 'awayCosmetics'>,
 ): ChatSharedMatch {
   const duration = record.durationSeconds ?? LOGIC_MATCH_SECONDS
   const statByPlayer = buildStatByPlayer(record)
@@ -669,8 +778,12 @@ export function buildChatSharedMatch(
     competition: competitionLabelOf(record),
     homeName: record.homeName,
     awayName: record.awayName,
+    ...(isHighLegendTier(legendTierOf(record.homeId)) ? { homeLegendId: record.homeId } : {}),
+    ...(isHighLegendTier(legendTierOf(record.awayId)) ? { awayLegendId: record.awayId } : {}),
     homeColor: sanitizeChatColor(colors.homeColor),
     awayColor: sanitizeChatColor(colors.awayColor),
+    ...(colors.homeCosmetics && Object.keys(colors.homeCosmetics).length ? { homeCosmetics: publicClubCosmetics(colors.homeCosmetics) } : {}),
+    ...(colors.awayCosmetics && Object.keys(colors.awayCosmetics).length ? { awayCosmetics: publicClubCosmetics(colors.awayCosmetics) } : {}),
     score: { home: record.score.home, away: record.score.away },
     ...(record.shootout ? { shootout: { home: record.shootout.home, away: record.shootout.away } } : {}),
     stats: {
@@ -690,7 +803,7 @@ export function buildChatSharedMatch(
 export function buildChatSharedGoal(
   record: MatchRecord,
   goalIndex: number,
-  colors: { homeColor: string; awayColor: string },
+  colors: Pick<ChatSharedMatch, 'homeColor' | 'awayColor' | 'homeCosmetics' | 'awayCosmetics'>,
 ): ChatSharedGoalClip | null {
   const details = record.goalDetails ?? []
   if (!Number.isInteger(goalIndex) || goalIndex < 0 || goalIndex >= details.length) return null
@@ -724,8 +837,12 @@ export function buildChatSharedGoal(
     competition: competitionLabelOf(record),
     homeName: record.homeName,
     awayName: record.awayName,
+    ...(isHighLegendTier(legendTierOf(record.homeId)) ? { homeLegendId: record.homeId } : {}),
+    ...(isHighLegendTier(legendTierOf(record.awayId)) ? { awayLegendId: record.awayId } : {}),
     homeColor: sanitizeChatColor(colors.homeColor),
     awayColor: sanitizeChatColor(colors.awayColor),
+    ...(colors.homeCosmetics && Object.keys(colors.homeCosmetics).length ? { homeCosmetics: publicClubCosmetics(colors.homeCosmetics) } : {}),
+    ...(colors.awayCosmetics && Object.keys(colors.awayCosmetics).length ? { awayCosmetics: publicClubCosmetics(colors.awayCosmetics) } : {}),
     scoreBefore,
     scoreAfter,
     goal,
@@ -980,6 +1097,40 @@ export function buildChatSharedLineup(game: GameState): ChatSharedLineup | null 
   }
 }
 
+/**
+ * 巅峰之路 / 无尽之路的最高挑战卡：关卡、状态和比分都来自存档里已结算的记录，
+ * 客户端只提交分享请求，不能伪造进度。
+ */
+export function buildChatSharedPeak(game: GameState): ChatSharedPeak | null {
+  const peak = game.pve?.peak
+  if (!peak) return null
+  const cleared = Math.max(0, Math.floor(peak.cleared ?? 0))
+  const challenged = Math.max(cleared, Math.floor(peak.challenged ?? 0))
+  const stage = Math.max(1, challenged > 0 ? challenged : cleared + 1)
+  const def = peakStageDef(stage)
+  const history = (peak.history ?? []).filter((entry) => entry.stage === stage)
+  const last = history[0]
+  const playing = game.activeMatch?.context?.mode === 'peak' && game.activeMatch.context.stage === stage
+  const status: ChatSharedPeak['status'] = playing
+    ? 'playing'
+    : last
+      ? last.won ? 'cleared' : 'failed'
+      : stage <= cleared ? 'cleared' : 'not_played'
+  return {
+    kind: 'peak',
+    seasonIndex: Math.max(1, game.season?.index ?? 1),
+    highestCleared: cleared,
+    highestChallenged: challenged,
+    stage,
+    endless: stage > PEAK_STAGE_COUNT,
+    opponentName: def.team.club,
+    opponentFormation: def.team.formationId,
+    environment: matchEnvironmentSummary(peakStageEnvironment(stage)),
+    status,
+    ...(last?.score ? { lastScore: { home: last.score.home, away: last.score.away } } : {}),
+  }
+}
+
 /** 从玩家权威存档生成俱乐部荣誉与全模式进度名片。 */
 export function buildChatSharedHonors(game: GameState): ChatSharedHonors {
   const eco = economyOf(game)
@@ -1005,7 +1156,9 @@ export function buildChatSharedHonors(game: GameState): ChatSharedHonors {
     if (s.finished && s.champion === 'player') leagueTitles++
   }
 
-  const peakCleared = Math.max(0, Math.min(PEAK_STAGE_COUNT, game.pve?.peak?.cleared ?? 0))
+  // 100 关之后进入无尽之路，这里保留真实进度；peakTotal 仍表示固定关卡数。
+  const peakCleared = Math.max(0, Math.floor(game.pve?.peak?.cleared ?? 0))
+  const peakChallenged = Math.max(peakCleared, Math.floor(game.pve?.peak?.challenged ?? 0))
   const legendWins = Object.values(game.pve?.legends ?? {}).filter((row) => (row?.won ?? 0) > 0).length
   const ach = achievementSummary(game)
 
@@ -1022,6 +1175,7 @@ export function buildChatSharedHonors(game: GameState): ChatSharedHonors {
     leagueTitles,
     peakCleared,
     peakTotal: PEAK_STAGE_COUNT,
+    ...(peakChallenged > 0 ? { peakChallenged } : {}),
     legendWins,
     legendTotal: LEGEND_TEAMS.length,
     achUnlocked: ach.unlocked,
@@ -1271,12 +1425,27 @@ function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
       typeof obj.leagueTitles === 'number' &&
       typeof obj.peakCleared === 'number' &&
       typeof obj.peakTotal === 'number' &&
+      (obj.peakChallenged === undefined || typeof obj.peakChallenged === 'number') &&
       typeof obj.legendWins === 'number' &&
       typeof obj.legendTotal === 'number' &&
       typeof obj.achUnlocked === 'number' &&
       typeof obj.achTotal === 'number' &&
       typeof obj.cupCeilingBonus === 'number' &&
       typeof obj.achCeilingBonus === 'number'
+    )
+  }
+  if (obj.kind === 'peak') {
+    return (
+      typeof obj.seasonIndex === 'number' &&
+      typeof obj.highestCleared === 'number' &&
+      typeof obj.highestChallenged === 'number' &&
+      typeof obj.stage === 'number' &&
+      typeof obj.endless === 'boolean' &&
+      typeof obj.opponentName === 'string' &&
+      typeof obj.opponentFormation === 'string' &&
+      (obj.environment === undefined || typeof obj.environment === 'string') &&
+      (obj.status === 'cleared' || obj.status === 'failed' || obj.status === 'playing' || obj.status === 'not_played') &&
+      (obj.lastScore === undefined || (typeof obj.lastScore === 'object' && obj.lastScore !== null && typeof (obj.lastScore as { home?: unknown }).home === 'number' && typeof (obj.lastScore as { away?: unknown }).away === 'number'))
     )
   }
   if (obj.kind === 'achievement') {
@@ -1306,6 +1475,44 @@ function isValidChatAttachment(raw: unknown): raw is ChatAttachment {
       typeof obj.calledUp === 'boolean' &&
       typeof obj.completed === 'boolean' &&
       typeof obj.growthCount === 'number'
+    )
+  }
+  if (obj.kind === 'best-xi') {
+    const validTier = obj.tier === 'champions' || obj.tier === 'division1' || obj.tier === 'division2'
+    return (
+      validTier &&
+      typeof obj.tierLabel === 'string' &&
+      typeof obj.seasonIndex === 'number' && Number.isFinite(obj.seasonIndex) &&
+      typeof obj.dayIndex === 'number' && Number.isFinite(obj.dayIndex) &&
+      typeof obj.dateLabel === 'string' && obj.dateLabel.length > 0 &&
+      Array.isArray(obj.rounds) &&
+      typeof obj.formationId === 'string' && Object.hasOwn(FORMATIONS, obj.formationId) && !isLegacyFormation(obj.formationId) &&
+      typeof obj.avgRating === 'number' && Number.isFinite(obj.avgRating) &&
+      typeof obj.ownCount === 'number' && Number.isFinite(obj.ownCount) && obj.ownCount >= 0 &&
+      Array.isArray(obj.players) &&
+      obj.players.length > 0 &&
+      obj.players.length <= 11 &&
+      obj.players.every((p) => {
+        if (!p || typeof p !== 'object') return false
+        const row = p as Record<string, unknown>
+        return (
+          typeof row.slotId === 'string' &&
+          typeof row.position === 'string' &&
+          typeof row.slotLabel === 'string' &&
+          typeof row.x === 'number' && Number.isFinite(row.x) &&
+          typeof row.y === 'number' && Number.isFinite(row.y) &&
+          typeof row.playerId === 'string' &&
+          typeof row.playerName === 'string' &&
+          typeof row.clubId === 'string' &&
+          typeof row.clubName === 'string' &&
+          typeof row.clubColor === 'string' &&
+          typeof row.rating === 'number' && Number.isFinite(row.rating) &&
+          typeof row.appearances === 'number' && Number.isFinite(row.appearances) &&
+          typeof row.minutes === 'number' && Number.isFinite(row.minutes) &&
+          typeof row.goals === 'number' && Number.isFinite(row.goals) &&
+          typeof row.assists === 'number' && Number.isFinite(row.assists)
+        )
+      })
     )
   }
   return false

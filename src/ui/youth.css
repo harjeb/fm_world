@@ -10,6 +10,9 @@
 .youth-card-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .youth-card-head-right { display: flex; align-items: center; gap: 6px; flex: none; }
 .youth-card-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.youth-card-title { min-width: 0; }
+.youth-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.youth-name-row .youth-badge { margin-left: 0; }
 .youth-card-head small { display: block; margin-top: 4px; color: var(--muted); }
 .youth-badge { display: inline-block; font-size: 10px; line-height: 16px; padding: 0 4px; margin-left: 5px; border: 1px solid currentColor; border-radius: 3px; color: var(--good, #8ac7a0); font-weight: 500; white-space: nowrap; vertical-align: middle; }
 .youth-status { display: flex; align-items: center; gap: 10px; margin: 14px 0; font-size: 12px; color: var(--muted); }

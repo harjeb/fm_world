@@ -19,8 +19,8 @@ const TOPICS: readonly SourceTopic[] = [
   { match: /阵容|阵型|首发|球员|位置|熟练度|门将|前锋|后卫|角色|职责|ca|战力|[345]-?[2345]-?[1234]/iu, files: [
     'src/game/squad.ts', 'src/game/detailed-positions.ts', 'src/game/scout-rating.ts', 'src/game/data/formations.ts', 'src/game/data/roles.ts', 'src/game/ca.ts', 'src/game/club-rating.ts', 'src/game/cards.ts',
   ] },
-  { match: /培养|训练|球员卡|角色卡|分解|精力|技能书|技能槽|继承|技能学习/iu, files: [
-    'src/game/batch-training.ts', 'src/game/cards.ts', 'src/game/energy.ts', 'src/game/skill-categories.ts',
+  { match: /培养|训练|球员卡|角色卡|分解|精力|技能书|技能槽|继承|技能学习|特性|属性|能力|加点|重点|球风|烙印|路线/iu, files: [
+    'src/game/batch-training.ts', 'src/game/cards.ts', 'src/game/energy.ts', 'src/game/skill-categories.ts', 'src/game/data/attributes.ts', 'src/game/data/key-attrs.ts',
   ] },
   { match: /体能|体力|疲劳|恢复|精力|伤病|轮换|赛程/iu, files: [
     'src/game/condition.ts', 'src/game/energy.ts', 'src/game/match/setup.ts', 'src/game/match/time.ts',
@@ -79,6 +79,35 @@ export function buildSourceIndex(roots: readonly string[] = SOURCE_ROOTS): Sourc
     walk(root)
   }
   return chunks
+}
+
+/**
+ * 命中主题关键词时直接按需读取对应白名单源码文件，避免为常规提问常驻构建全量 bigram 索引。
+ * 未命中任何主题时返回 null，交由调用方按需回退到全文索引检索。
+ */
+export function searchTopicFiles(question: string, roots: readonly string[] = SOURCE_ROOTS): string[] | null {
+  if (!sourceTerms(question).length) return []
+  const matched = TOPICS.filter(topic => topic.match.test(question)).flatMap(topic => topic.files)
+  if (!matched.length) return null
+  const resolvedRoots = roots
+    .map(root => ({ root, abs: path.resolve(root) }))
+    .filter(({ abs }) => fs.existsSync(abs))
+  if (!resolvedRoots.length) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const file of matched) {
+    const abs = path.resolve(file)
+    if (seen.has(abs) || !ALLOWED_FILES.has(abs)) continue
+    seen.add(abs)
+    const owner = resolvedRoots.find(({ abs: rootAbs }) => {
+      const rel = path.relative(rootAbs, abs)
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+    })
+    if (!owner || !fs.existsSync(abs)) continue
+    const relative = path.relative(owner.root, abs).replace(/\\/g, '/')
+    out.push(`【${relative}】\n${fs.readFileSync(abs, 'utf8')}`)
+  }
+  return out
 }
 
 /**

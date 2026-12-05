@@ -93,5 +93,33 @@ export function assistantShareDetails(share?: ChatAttachment) {
       }),
     }
   }
+  if (share.kind === 'best-xi') {
+    const formation = Object.hasOwn(FORMATIONS, share.formationId) ? FORMATIONS[share.formationId] : undefined
+    if (!formation) return undefined
+    return {
+      kind: 'best-xi' as const,
+      tier: share.tier,
+      tierLabel: share.tierLabel,
+      seasonIndex: finite(share.seasonIndex),
+      dateLabel: share.dateLabel,
+      rounds: share.rounds.map(finite),
+      formationId: formation.id,
+      avgRating: finite(share.avgRating),
+      ownCount: finite(share.ownCount),
+      players: share.players.map((p) => ({
+        slotLabel: p.slotLabel,
+        position: p.position,
+        isMvp: p.playerId === share.mvpPlayerId,
+        rating: finite(p.rating),
+        appearances: finite(p.appearances),
+        minutes: finite(p.minutes),
+        goals: finite(p.goals),
+        assists: finite(p.assists),
+        ...(p.saves !== undefined ? { saves: finite(p.saves) } : {}),
+        ...(p.goalsConceded !== undefined ? { goalsConceded: finite(p.goalsConceded) } : {}),
+        ...(p.cleanSheets !== undefined ? { cleanSheets: finite(p.cleanSheets) } : {}),
+      })),
+    }
+  }
   return undefined
 }

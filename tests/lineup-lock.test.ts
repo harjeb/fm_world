@@ -25,8 +25,8 @@ function worldGame(startedAt: number): GameState {
 
 describe('开赛前 30 分钟锁阵容', () => {
   it('本轮已结算时锁的是下一轮：开赛前 30 分钟内锁定，之前和结算后都解锁', () => {
-    // 北京时间 12:00：第 2 轮正好在这一刻开球
-    const now = Date.UTC(2026, 10, 9, 4)
+    // 北京时间 14:00：第 2 轮正好在这一刻开球
+    const now = Date.UTC(2026, 10, 9, 6)
     const game = worldGame(seasonStartForRound(now, 2))
     playerFixture(game, 1)!.played = true
     expect(lineupLockState(game, now - LINEUP_LOCK_MS - 1000).locked).toBe(false)
@@ -37,7 +37,7 @@ describe('开赛前 30 分钟锁阵容', () => {
   })
 
   it('未开赛的首轮倒计时和锁阵时间始终遵循固定开球点，没有新账号例外', () => {
-    const kickoff = Date.UTC(2026, 10, 9, 12)
+    const kickoff = Date.UTC(2026, 10, 9, 14)
     const game = worldGame(kickoff)
     game.season.startedAt = kickoff
     expect(nextMatchCountdown(game, kickoff - 45 * minute)).toBe('45 分')

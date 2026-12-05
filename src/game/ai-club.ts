@@ -961,7 +961,7 @@ export type AIBidInput = {
   rival?: number | null
   /** 这支球队在别的竞拍里已经压着的钱。 */
   committed?: number
-  /** 本赛季还能买几个人（每赛季最多 5 人）；不传按不限。 */
+  /** 本赛季还能买几个人（S1–S3 每队最多 5 人，S4 起最多 10 人）；不传按不限。 */
   buysLeft?: number
   depth?: AIDepth
 }

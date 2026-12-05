@@ -1,11 +1,13 @@
-import { KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
+import { FREE_MARKET_REFRESH_LABEL, KICKOFF_UTC_HOURS } from '../src/game/calendar.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
+import { DAILY_BEST_XI_PUBLISH_LABEL } from '../src/game/daily-best-xi.ts'
 import { SEASON_CUP_NAMES, type SeasonCupId } from '../src/game/season-cups.ts'
 import { normalizeFaqQuestion } from './chat-assistant-faq.ts'
+import { publicGameplayKnowledge } from './chat-assistant-knowledge.ts'
 import { assistantContextText, clubLinkMarker } from './chat-assistant-links.ts'
 
 type PublicPlayerCA = { name: string; clubName: string; clubId?: string; ca: number }
-type ChampionCupId = Exclude<SeasonCupId, 'promotion'>
+type ChampionCupId = Exclude<SeasonCupId, 'promotion' | 'd1-promotion'>
 type PublicCupChampion = { seasonIndex: number; clubName?: string; clubId?: string }
 const DISPLAY_LEADERS = 3
 
@@ -87,6 +89,7 @@ export function publicChatContext(question: string, now: number, sources?: Publi
   if (/在线(?:人数|几人|玩家)|多少人在线|多少玩家在线/u.test(q)) lookups.push('当前在线人数')
   if (/版本|更新公告/u.test(q)) lookups.push('当前版本')
   if (/赛程|开球|开赛|赛季/u.test(q)) lookups.push('现在第几赛季', '联赛开赛时间', '下一轮联赛几点开球')
+  if (/自由(?:市场|球员).{0,6}刷新|刷新.{0,6}自由(?:市场|球员)/u.test(q)) lookups.push('自由市场几点刷新')
   if (/维护|重启/u.test(q)) lookups.push('什么时候重启')
   if (/注册/u.test(q)) lookups.push('注册状态')
   if (/最强(?:的)?球员|球员.{0,6}CA.{0,4}(?:最高|第一)|CA.{0,4}(?:最高|第一)/iu.test(q)) lookups.push('当前最强球员')
@@ -97,7 +100,9 @@ export function publicChatContext(question: string, now: number, sources?: Publi
       lookups.push(`${edition ?? '最近一届'}${name}冠军`)
     }
   }
-  return [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))].map(assistantContextText)
+  const liveFacts = [...new Set(lookups.flatMap(lookup => publicChatAnswer(lookup, now, sources) ?? []))].map(assistantContextText)
+  const knowledgeFacts = publicGameplayKnowledge(question, sources?.seasonIndex() ?? 1)
+  return [...new Set([...liveFacts, ...knowledgeFacts])]
 }
 
 const KICKOFF_SCHEDULE = KICKOFF_UTC_HOURS.map(hour => (hour + 8) % 24).sort((a, b) => a - b)
@@ -117,7 +122,13 @@ export function publicChatAnswer(question: string, now: number, sources?: Public
     return `当前服务器时间：${beijing.format(now)}（北京时间）。`
   }
   if (/^(?:联赛(?:每天)?(?:几点(?:踢|开赛|开球)?|开赛时间|几点一轮|什么时候开赛)|每天(?:几点|什么时候)(?:开赛|踢联赛))$/u.test(q)) {
-    return `常规联赛的固定开球时段是北京时间 ${KICKOFF_SCHEDULE}。休整期和杯赛请以赛季页的实际赛程为准。`
+    return `常规联赛的固定开球时段是北京时间 ${KICKOFF_SCHEDULE}。常规杯赛优先在 12:00 / 20:00 加赛；升级杯与双区精英升级附加赛在第 38 轮开球后第 8 小时起于赛后 16 小时休整期内开赛，具体时刻请以「杯赛」或「赛季」页的实际赛程为准。`
+  }
+  if (/^(?:(?:每天|每日)?自由(?:市场|球员)(?:每天|每日)?(?:几点|什么时候|何时)(?:刷新|更新|换新)|自由(?:市场|球员)(?:的)?刷新时间(?:是(?:几点|多少|什么时候))?)$/u.test(q)) {
+    return `自由市场每天北京时间 ${FREE_MARKET_REFRESH_LABEL} 刷新名单（正在竞拍或球探保护期内的球员会暂留）。`
+  }
+  if (/^(?:(?:每天|每日)?(?:每日)?最佳阵容(?:每天|每日)?(?:是)?(?:几点|什么时候|何时|22[.点:]30吗?)(?:公布|更新|刷新|出炉|结算)?|(?:每日)?最佳阵容(?:的)?(?:公布|更新|刷新|结算)时间(?:是(?:几点|多少|什么时候))?)$/u.test(q)) {
+    return `每日最佳阵容每天北京时间 ${DAILY_BEST_XI_PUBLISH_LABEL} 统一公布，按冠军联赛、精英联赛和先锋联赛分别评选当日 11 人最佳阵容。`
   }
   if (!sources) return undefined
   const cupChampion = cupChampionAnswer(q, sources)

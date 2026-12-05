@@ -437,6 +437,8 @@ export interface PesMatchSnapshot {
   version: 1
   spec: PitchSpec
   rules: PesRules
+  /** 比赛环境（风/场地/天气）；旧快照没有这一项，按标准晴夜草皮处理。 */
+  environment?: import('../match/environment.ts').MatchEnvironment
   rng: RngState
   time: number
   half: 1 | 2

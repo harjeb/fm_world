@@ -14,9 +14,14 @@ import { S4_YOUTH_COMPENSATION_SEASON } from './youth.ts'
 /** 换位用系统回购价（原始身价的九成），成交后球员继续在自由市场上流通。 */
 const ACADEMY_SALE_RATIO = 0.9
 
+/**
+ * 与玩家青训同一套星级/CA 标尺：
+ * - 1 级起步 190–196（3.0★），随设施平滑爬升至 24 级最高 229.35（严格 4.5★，不超过 230）；
+ * - 25 级满设施落在 232–238（严格位于玩家 5.0★ 黄金苗子 230–240 区间内）。
+ */
 export function aiAcademyBaseCa(academyStage: number, roll: number): number {
   const stage = Number.isFinite(academyStage) ? Math.min(MAX_FACILITY_STAGE, Math.max(1, Math.round(academyStage))) : 1
-  const center = stage === MAX_FACILITY_STAGE ? 270 : 174 + (stage - 1) * 3.85
+  const center = stage === MAX_FACILITY_STAGE ? 235 : 193 + (stage - 1) * 1.45
   return center + (roll - 0.5) * 6
 }
 
@@ -74,10 +79,10 @@ export function grantAISeasonYouth(
   const targetBaseCa = aiAcademyBaseCa(stage, rng.float())
   const graduate = createRandomPlayer({
     seed: splitSeed(seed, key), position, detailedPosition: neededNaturalPosition(roster, position, splitSeed(seed, `${key}-position`)),
-    tier: targetBaseCa >= 245 ? 4 : targetBaseCa >= 215 ? 3 : 2, targetBaseCa, usedNames: names, idPrefix: key,
+    tier: targetBaseCa >= 230 ? 4 : targetBaseCa >= 210 ? 3 : 2, targetBaseCa, usedNames: names, idPrefix: key,
   })
   graduate.age = 16
-  graduate.youthOrigin = { club: club.name, enrolledAt: at, promotedAt: at, transferAfter: at, aiIntake: { clubId: club.id, seasonIndex, stars: youthStars(initialDisplayCA(graduate)) } }
+  graduate.youthOrigin = { club: club.name, enrolledAt: at, promotedAt: at, transferAfter: at, attrBalanceVersion: 1, aiIntake: { clubId: club.id, seasonIndex, stars: youthStars(initialDisplayCA(graduate)) } }
 
   let sale: MarketReport | undefined
   if (team) {

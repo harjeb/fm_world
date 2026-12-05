@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AddressInfo } from 'node:net'
+import { requestApp } from './in-memory-app.ts'
 import {
   ACHIEVEMENTS,
   PEAK_WELFARE_ACHIEVEMENT_ID,
@@ -45,23 +45,11 @@ const servers: AppServer[] = []
 const dirs: string[] = []
 const originalStatus = onlineState.status
 
-async function startServer(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-ach-test-'))) {
+function startServer(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-ach-test-'))) {
   if (!dirs.includes(dir)) dirs.push(dir)
   const app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
   servers.push(app)
-  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
-  const port = (app.server.address() as AddressInfo).port
-  return { app, base: `http://127.0.0.1:${port}`, dir }
-}
-
-async function register(base: string, username: string) {
-  const res = await fetch(`${base}/api/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password: 'secret123' }),
-  })
-  expect(res.status).toBe(201)
-  return res.json() as Promise<{ token: string; revision: number; game: Record<string, any> }>
+  return { app, dir }
 }
 
 afterEach(() => {
@@ -143,7 +131,9 @@ describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
     expect(summary.total).toBe(ACHIEVEMENTS.length)
     expect(summary.claimable).toBeGreaterThanOrEqual(7)
     expect(summary.pendingMoney).toBe(PEAK_WELFARE_MONEY)
-    expect(summary.pendingShopPoints).toBeGreaterThanOrEqual(30 + 40 + 20 + 50 + 30 + 80)
+    expect(summary.pendingShopPoints).toBe(20 + 30 + 20 + 20)
+    expect(summary.pendingFans).toBe(1200)
+    expect(summary.pendingRefreshTickets).toBe(1)
 
     const res = claimAllAchievements(game, 50_000)
     expect(res.ok).toBe(true)
@@ -164,12 +154,13 @@ describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
     expect(view.achievements.claimable).toBeGreaterThanOrEqual(1)
     const agentClaim = applyAgentAction(game, { action: 'claim_achievement', id: 'peak_clear_10' })
     expect(agentClaim.ok).toBe(true)
-    expect(shopPointsOf(game)).toBe(ptsBeforeAgent + 50)
+    expect(shopPointsOf(game)).toBe(ptsBeforeAgent + 30)
   })
 
   it('联机服务器自动为已过巅峰 1 关老账号补发 100 万，并权威校验 /api/achievements/claim 防篡改', async () => {
     const first = await startServer()
-    await register(first.base, 'ach_alice')
+    const registered = await requestApp(first.app, '/api/register', { method: 'POST', body: { username: 'ach_alice', password: 'secret123' } })
+    expect(registered.status).toBe(201)
 
     // 模拟重启前的老存档：无 achievements，但已通关巅峰第 5 关且有 1 张培养卡
     first.app.close()
@@ -185,17 +176,9 @@ describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
     writeStoredAccounts(first.dir, stored)
 
     const restarted = await startServer(first.dir)
-    const loginRes = await fetch(`${restarted.base}/api/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'ach_alice', password: 'secret123' }),
-    })
-    expect(loginRes.status).toBe(200)
-    const { token } = await loginRes.json() as { token: string }
-
-    const loaded = await (await fetch(`${restarted.base}/api/game`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })).json() as { revision: number; game: Record<string, any> }
+    const token = registered.body.token
+    const { status, body: loaded } = await requestApp(restarted.app, '/api/game', { token })
+    expect(status).toBe(200)
 
     // 已自动补发 100 万金币（且未动巅峰商店点数之外的成就点券）
     expect(loaded.game.economy.balance).toBe(beforeBal + PEAK_WELFARE_MONEY)
@@ -205,24 +188,18 @@ describe('v1.0 成就系统与巅峰首胜 100 万福利', () => {
     // 伪造清空 achievements.claimed 试图重领 → 服务器 PUT /api/game 忽略客户端 achievements
     const forged = structuredClone(loaded.game)
     forged.achievements = { version: 1, claimed: {}, welfareBackfillChecked: true }
-    const putRes = await fetch(`${restarted.base}/api/game`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ game: forged, baseRevision: loaded.revision }),
+    const putRes = await requestApp(restarted.app, '/api/game', {
+      method: 'PUT', token, body: { game: forged, baseRevision: loaded.revision },
     })
     expect(putRes.status).toBe(200)
 
-    // 通过权威接口一键领取剩余可领成就（peak_clear_5 +30, cards_1 +20，不含已补发的 100 万）
-    const claimRes = await fetch(`${restarted.base}/api/achievements/claim`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ all: true }),
+    const { status: claimStatus, body: claimed } = await requestApp(restarted.app, '/api/achievements/claim', {
+      method: 'POST', token, body: { all: true },
     })
-    expect(claimRes.status).toBe(200)
-    const claimed = await claimRes.json() as { ok: boolean; money: number; shopPoints: number; game: Record<string, any> }
+    expect(claimStatus).toBe(200)
     expect(claimed.ok).toBe(true)
     expect(claimed.money).toBe(0)
-    expect(claimed.shopPoints).toBeGreaterThanOrEqual(50)
+    expect(claimed.shopPoints).toBe(40)
     expect(claimed.game.shop.points).toBe(pointsBefore + claimed.shopPoints)
     expect(claimed.game.economy.balance).toBe(beforeBal + PEAK_WELFARE_MONEY)
   })
@@ -242,7 +219,7 @@ describe('v1.0 UI：成就页、总览联赛/杯赛分色、友谊赛五星实�
     expect(html).toContain('1.0 正式版巅峰首胜福利已自动补发')
     expect(html).toContain('已自动补发')
     expect(html).toContain('一键领取全部')
-    expect(html).toContain('商店点券 +30')
+    expect(html).toContain('商店点券 +20')
   })
 
   it('总览页对「联赛」与「杯赛」采用不同颜色标签区分，且展示待领成就提示条', () => {
@@ -260,7 +237,7 @@ describe('v1.0 UI：成就页、总览联赛/杯赛分色、友谊赛五星实�
     expect(leagueHome).toContain('<span class="tag info">联赛</span>')
     expect(leagueHome).toContain('<span class="tag info">联赛 · 第 1 轮</span>')
     expect(leagueHome).toContain('<span class="tag info">联赛第 1 轮</span>')
-    expect(leagueHome).toContain('<span class="tag gold">杯赛</span>')
+    expect(leagueHome).toContain('<span class="tag gold">社区杯</span>')
     expect(leagueHome).toContain('有 1 项俱乐部成就已完成待领取')
 
     // 下一场是正式杯赛：金色 gold 标签
@@ -327,22 +304,23 @@ describe('v1.0 UI：成就页、总览联赛/杯赛分色、友谊赛五星实�
   })
 })
 
-describe('47 项高难隐藏成就（未解锁显示 ？？？，奖励待配置）', () => {
-  it('共包含 28 项常规成就与 47 项隐藏挑战，未解锁时 UI 与对外视图均以 ？？？ 脱敏展示', () => {
+describe('高难隐藏成就', () => {
+  it('包含原有和新增常规成就、隐藏挑战，未解锁时 UI 与对外视图均以 ？？？ 脱敏展示', () => {
     const standard = ACHIEVEMENTS.filter((a) => !a.hidden)
     const hidden = ACHIEVEMENTS.filter((a) => a.hidden)
-    expect(standard).toHaveLength(28)
-    expect(hidden).toHaveLength(47)
-    expect(ACHIEVEMENTS).toHaveLength(75)
+    expect(standard).toHaveLength(48)
+    expect(hidden).toHaveLength(53)
+    expect(ACHIEVEMENTS).toHaveLength(101)
 
     const game = createWorldGame(1007)
     const pub = publicAchievementSummary(game)
-    expect(pub.hiddenTotal).toBe(47)
+    expect(pub.hiddenTotal).toBe(53)
     expect(pub.hiddenUnlocked).toBe(0)
     const tenGoalPub = pub.items.find((i) => i.id === 'feat_team_10_goals')!
     expect(tenGoalPub.title).toBe('？？？')
     expect(tenGoalPub.unlocked).toBe(false)
     expect(tenGoalPub.claimable).toBe(false)
+    expect(tenGoalPub.hasReward).toBe(true)
     // 不败赛季不会在开季 0 场时误判解锁
     expect(pub.items.find((i) => i.id === 'feat_season_invincible')!.unlocked).toBe(false)
 
@@ -350,7 +328,7 @@ describe('47 项高难隐藏成就（未解锁显示 ？？？，奖励待配置
     ui.achievementFilter = 'hidden'
     const html = renderAchievements()
     expect(html).toContain('？？？')
-    expect(html).toContain('奖励待定（后续更新）')
+    expect(html).toContain('球衣花纹')
     expect(html).not.toContain('十全十美')
     expect(html).not.toContain('十二码心脏')
     ui.achievementFilter = 'all'
@@ -447,11 +425,10 @@ describe('47 项高难隐藏成就（未解锁显示 ？？？，奖励待配置
     ]
     for (const id of mustBeUnlocked) {
       expect(byId.get(id)?.unlocked, id).toBe(true)
-      // 尚未配置奖励的隐藏成就不进入 claimed，方便后续加奖励后直接可领
       expect(byId.get(id)?.claimed, id).toBe(false)
-      expect(byId.get(id)?.claimable, id).toBe(false)
-      expect(claimAchievement(game, id).ok, id).toBe(false)
+      expect(byId.get(id)?.claimable, id).toBe(true)
     }
+    expect(claimAchievement(game, 'feat_poker', 99_000)).toMatchObject({ ok: true, kitPatterns: ['kp_quarters'] })
     // 联赛 5 连胜与单场五子登科已配置主属性上限 +50 奖励，达成后可直接领取
     expect(byId.get('feat_league_streak_5')?.unlocked).toBe(true)
     expect(byId.get('feat_league_streak_5')?.claimable).toBe(true)

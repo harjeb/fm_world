@@ -43,6 +43,7 @@ export class PesEngine {
         durationSeconds: source.durationSeconds,
         offside: source.offside,
         noInjuries: source.noInjuries,
+        environment: source.environment,
       })
   }
 

@@ -176,10 +176,25 @@ function createCupSeason(game: GameState, seasonIndex: number, canonical?: reado
   return state
 }
 
+/** 是否存在尚未结束的旧版单人挑战杯（用于 seasonCups 切换过渡期保护）。 */
+export function hasActiveLegacyCup(game: GameState): boolean {
+  const match = game.activeMatch
+  if (match?.context.mode === 'cup' && !match.context.cupId?.startsWith('season-')) return true
+  return Object.values(game.pve?.cups ?? {}).some(run => run?.status === 'active')
+}
+
 /** Capture once at season opening (or once when migrating an older save). */
 export function ensureCupSeason(game: GameState, canonical?: readonly AITeam[]): boolean {
+  if (!game.pve) return false
+  // 正式赛季杯赛模式下停用旧版单人挑战杯对手池；仅在仍有进行中的旧杯赛时保留。
+  if (game.world?.seasonCupMode === 1 && !hasActiveLegacyCup(game)) {
+    let cleaned = false
+    if (game.pve.cupSeason !== undefined) { delete game.pve.cupSeason; cleaned = true }
+    if (game.pve.cupSeasonDeferred !== undefined) { delete game.pve.cupSeasonDeferred; cleaned = true }
+    return cleaned
+  }
   // 轻量联机快照没有冻结名单，不能在浏览器用实时球队重新生成一份。
-  if (!game.pve || game.pve.cupSeasonDeferred) return false
+  if (game.pve.cupSeasonDeferred) return false
   const old = game.pve.cupSeason
   if (old?.version === 1 && old.seasonIndex === game.season.index && CUP_DEFS.every(def => {
     const field = old.fields?.[def.id]

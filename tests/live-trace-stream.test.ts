@@ -3,16 +3,20 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import type { agentView } from '../server/agent.ts'
 import { computeMatchJob, computeMatchJobWithTrace, matchJobId } from '../server/match-job.ts'
 import { readTraceChunkGz, readTraceHeader, sliceTraceWindowMeta } from '../server/match-trace-store.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
-import { decodeTraceChunk, findCheckpointForFrame, recordPesTrace, sampleInterpolatedFrame, buildTraceMatchState } from '../src/game/pes/trace.ts'
+import { decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame, recordPesTrace, sampleInterpolatedFrame, buildTraceMatchState, type TraceWindowMeta } from '../src/game/pes/trace.ts'
 import { livePlayerRating } from '../src/game/match/shouts.ts'
-import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
-import type { GameState } from '../src/game/types.ts'
+import { displayClock, LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
+import type { Fixture, GameState, MatchRecord, ScheduledMatchShout, SeasonTableRow } from '../src/game/types.ts'
+import { seasonRoundKickoff } from '../src/game/season-cups.ts'
+import { readStoredWorldState } from './account-storage-helpers.ts'
+import { fastMatchResult, withJobStore } from './queued-server-helpers.ts'
 
 const tempDirs: string[] = []
 const servers: AppServer[] = []
@@ -120,163 +124,238 @@ describe('服务端权威 2D 直播轨迹流', () => {
     expect(win.log.every((item) => item.clock <= win.allowedClock + 1)).toBe(true)
   }, 30_000)
 
-  it('联机直播接口防剧透裁剪、支持预压缩块透传，且场边喊话重算后返回新 rev 与 409 旧块拦截', async () => {
+  it('双人联赛并发喊话、权威直播状态和终场积分榜一致', async () => {
     const dir = makeTempDir('fm-trace-e2e-')
-    let clockNow = Date.UTC(2026, 10, 20, 10, 0, 0)
+    let now = Date.UTC(2026, 10, 20, 9)
+    let release!: () => void
+    const recomputing = new Promise<void>((resolve) => { release = resolve })
     const srv = createAppServer({
-      dataDir: dir,
-      staticDir: path.resolve('dist'),
-      tickMs: 25,
-      now: () => clockNow,
+      dataDir: dir, staticDir: path.resolve('dist'), tickMs: 25, now: () => now,
+      memoryPressure: () => false,
       matchQueue: {
         intervalMs: 0,
         compute: async (job) => {
-          if (!job.home.ai || !job.away.ai) return computeMatchJobWithTrace(job)
-          return {
-            id: job.id,
-            record: {
-              id: job.id,
-              seed: job.seed,
-              createdAt: job.kickoffAt,
-              isLeague: true,
-              round: job.round,
-              homeId: job.home.team.id,
-              awayId: job.away.team.id,
-              homeName: job.home.team.name,
-              awayName: job.away.team.name,
-              score: { home: 1, away: 1 },
-              result: 'draw',
-              stats: { home: { possession: 50, passes: 100, passesCompleted: 80, shots: 8, shotsOnTarget: 3, goals: 1, interceptions: 5, tackles: 5, fouls: 5, corners: 3, xg: 1, distance: 100, yellowCards: 0, redCards: 0 }, away: { possession: 50, passes: 100, passesCompleted: 80, shots: 8, shotsOnTarget: 3, goals: 1, interceptions: 5, tackles: 5, fouls: 5, corners: 3, xg: 1, distance: 100, yellowCards: 0, redCards: 0 } },
-              playerStats: [],
-              keyEvents: [],
-              autoSimulated: true,
-            } as never,
-            fixture: { score: { home: 1, away: 1 }, matchId: job.id, scorers: [], assisters: [], autoSimulated: true },
-            injuries: {},
-            conditionLoss: {},
-            appearances: {},
-            cards: [],
+          if (job.home.ai && job.away.ai) return fastMatchResult(job)
+          if (job.liveShouts?.length === 1) await recomputing
+          const home = structuredClone(job.home)
+          home.team.lineup.autoShout = false
+          home.autoSubs = {
+            timed: [{ atMinute: 8, outId: home.team.lineup.starters[1].playerId, inId: home.team.lineup.bench[0] }],
+            onInjury: false,
+            staminaBelow: null,
           }
+          const away = structuredClone(job.away)
+          away.team.lineup.autoShout = false
+          // 固定一次由引擎实际执行的自动喊话，排期数据库中只有用户提交的喊话。
+          return computeMatchJobWithTrace({
+            ...job, home, away,
+            liveShouts: [...(job.liveShouts ?? []), { id: 'auto', side: 'home', kind: 'focus', atClock: 455, auto: true }],
+          })
         },
       },
     })
     servers.push(srv)
-    await new Promise<void>((resolve) => srv.server.listen(0, '127.0.0.1', resolve))
+    // 测试里 compute 在主进程同步执行整场 PES 仿真（可能超过默认 5s keepAliveTimeout），放宽超时避免连接池复用时 ECONNRESET。
+    srv.server.keepAliveTimeout = 60_000
+    srv.server.headersTimeout = 65_000
+    await new Promise<void>((resolve, reject) => {
+      srv.server.once('error', reject)
+      srv.server.listen(0, '127.0.0.1', resolve)
+    })
     const base = `http://127.0.0.1:${(srv.server.address() as AddressInfo).port}`
-
-    const reg = await api<{ token: string; game: GameState }>(base, '/api/register', {
-      method: 'POST',
-      body: { username: 'trace_boss', password: 'password123', clubName: '轨迹联队' },
-    })
-    expect(reg.status).toBe(201)
-    const token = reg.data.token
-    const r1Kickoff = reg.data.game.world!.seasonStartedAt + 4 * 60 * 60_000
-
-    // 赛前 20 分钟锁定并由队列算出首版轨迹
-    clockNow = r1Kickoff - 20 * 60_000
-    await api(base, '/api/game', { token })
-
-    // 推进到开球后 2 分钟（约 180 逻辑秒）等待本场 ready 且带出 liveTraceRev='base'
-    clockNow = r1Kickoff + 2 * 60_000
-    let active: GameState['activeMatch']
-    for (let i = 0; i < 160; i++) {
-      const liveGame = await api<{ game: GameState }>(base, '/api/game', { token })
-      if (liveGame.data.game?.activeMatch?.preplayed && liveGame.data.game.activeMatch.liveTraceRev) {
-        active = liveGame.data.game.activeMatch
-        break
-      }
-      await new Promise((r) => setTimeout(r, 40))
+    const register = async (username: string, clubId: string) => {
+      const res = await api<{ token: string }>(base, '/api/register', {
+        method: 'POST', body: { username, password: 'password123', clubId },
+      })
+      expect(res.status).toBe(201)
+      return res.data.token
     }
-    expect(active?.preplayed).toBe(true)
-    expect(active?.liveJobId).toBeTruthy()
-    expect(active?.liveTraceRev).toBe('base')
-    const jobId = active!.liveJobId!
-
-    // 拉取直播窗口元数据：应被严格截断在 ~240 逻辑秒附近，不剧透终场
-    const meta1 = await api<{ rev: string; complete: boolean; totalChunks: number; chunks: { index: number }[]; allowedClock: number }>(
-      base,
-      `/api/match/live-trace?id=${encodeURIComponent(jobId)}`,
-      { token },
-    )
-    expect(meta1.status).toBe(200)
-    expect(meta1.data.rev).toBe('base')
-    expect(meta1.data.complete).toBe(false)
-    expect(meta1.data.chunks.length).toBeLessThan(meta1.data.totalChunks)
-
-    // 尝试越界请求终场最后一块：应返回 403 防剧透
-    const forbidden = await fetch(
-      `${base}/api/match/live-trace-chunk?id=${encodeURIComponent(jobId)}&chunk=${meta1.data.totalChunks - 1}&rev=base`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    )
-    expect(forbidden.status).toBe(403)
-
-    // 正常拉取第 0 块二进制轨迹：应返回 200 并可正确解码
-    const okChunk = await fetch(
-      `${base}/api/match/live-trace-chunk?id=${encodeURIComponent(jobId)}&chunk=0&rev=base`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    )
-    expect(okChunk.status).toBe(200)
-    const decoded0 = decodeTraceChunk(new Uint8Array(await okChunk.arrayBuffer()))
-    expect(decoded0.count).toBeGreaterThan(0)
-    expect(decoded0.times[0]).toBeCloseTo(0, 1)
-
-    // 发起场边喊话 -> 触发服务端高优先重算
-    const shoutRes = await api<{ ok: boolean; scheduled?: boolean }>(base, '/api/match/action', {
-      method: 'POST',
-      token,
-      body: { action: 'match_shout', kind: 'encourage' },
+    const club = 'd2n_05'
+    const first = await register('trace_first', club)
+    const division = readStoredWorldState(dir).divisions.find((item) => item.clubIds?.includes(club))!
+    const fixture = division.fixtures.find((item) => item.round === 1 && [item.homeId, item.awayId].includes(club))!
+    const second = await register('trace_second', fixture.homeId === club ? fixture.awayId : fixture.homeId)
+    const [homeToken, awayToken] = fixture.homeId === club ? [first, second] : [second, first]
+    const agent = await api<{ token: string }>(base, '/api/agent/token', { method: 'POST', token: homeToken, body: {} })
+    expect(agent.status).toBe(200)
+    const getMatch = async () => {
+      const res = await api<{ result: NonNullable<ReturnType<typeof agentView>['activeMatch']> }>(base, '/api/agent/action', {
+        method: 'POST', token: agent.data.token, body: { action: 'get_match' },
+      })
+      expect(res.status).toBe(200)
+      return res.data.result
+    }
+    const getGame = async (token: string) => {
+      const res = await api<{ game: GameState }>(base, '/api/game', { token })
+      expect(res.status).toBe(200)
+      return res.data.game
+    }
+    const shout = (token: string, fields: { kind?: string; clientRequestId?: string; targetPlayerId?: string } = {}) =>
+      api<{ shout: ScheduledMatchShout; liveShouts: ScheduledMatchShout[]; error?: string }>(base, '/api/match/action', {
+        method: 'POST', token, body: { action: 'match_shout', kind: 'encourage', ...fields },
+      })
+    const wait = <T,>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 15_000, interval: 50 })
+    const kickoff = seasonRoundKickoff(division, 1)
+    expect(kickoff - now).toBeGreaterThan(30 * 60_000)
+    now = kickoff - 20 * 60_000
+    await getGame(homeToken)
+    await srv.runMatchQueue()
+    now = kickoff + 16_666 // ceil(24.999) + 5 = 30
+    const active = await wait(async () => {
+      const live = (await getGame(homeToken)).activeMatch
+      expect(live?.liveTraceRev).toBeTruthy()
+      return live!
     })
-    expect(shoutRes.status).toBe(200)
-    expect(shoutRes.data.ok).toBe(true)
+    const jobId = active.liveJobId!
+    const initialRev = active.liveTraceRev!
+    expect((await getGame(awayToken)).activeMatch).toMatchObject({ liveJobId: jobId, liveTraceRev: initialRev, context: { homeAway: 'away' } })
+    const initial = await getMatch()
+    expect(initial.shouts.history).toEqual([])
 
-    // 等待队列重算落盘并刷新 liveTraceRev
+    const traceUrl = `/api/match/live-trace?id=${jobId}`
+    const chunkUrl = `/api/match/live-trace-chunk?id=${jobId}`
+    const meta = await api<TraceWindowMeta>(base, traceUrl, { token: homeToken })
+    expect(meta).toMatchObject({ status: 200, data: { rev: initialRev, complete: false } })
+    expect(meta.data.chunks.length).toBeLessThan(meta.data.totalChunks)
+    expect((await api(base, `${chunkUrl}&chunk=${meta.data.totalChunks - 1}&rev=${initialRev}`, { token: homeToken })).status).toBe(403)
+    const chunk = await fetch(`${base}${chunkUrl}&chunk=0&rev=${initialRev}`, { headers: { Authorization: `Bearer ${homeToken}` } })
+    expect(chunk.status).toBe(200)
+    expect(decodeTraceChunk(new Uint8Array(await chunk.arrayBuffer())).times[0]).toBeCloseTo(0, 1)
+
+    const bench = await shout(homeToken, { targetPlayerId: initial.availableBench[0].sourceId })
+    expect(bench).toMatchObject({ status: 400, data: { error: expect.stringContaining('替补席') } })
+    const stream = new AbortController()
+    const signal = AbortSignal.any([stream.signal, AbortSignal.timeout(35_000)])
+    async function watchUpdates(token: string) {
+      const res = await fetch(`${base}/api/events?delta=1&slim=1&lazyCup=1`, {
+        headers: { Authorization: `Bearer ${token}` }, signal,
+      })
+      expect(res.status).toBe(200)
+      return async () => {
+        const reader = res.body!.getReader()
+        const decoder = new TextDecoder()
+        let pending = ''
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) throw new Error('SSE ended before live trace update')
+          pending += decoder.decode(value, { stream: true })
+          const events = pending.split('\n\n')
+          pending = events.pop()!
+          for (const event of events) {
+            const data = event.split('\n').find((line) => line.startsWith('data: '))
+            if (!data) continue
+            const payload = JSON.parse(data.slice(6)) as { patch?: Partial<GameState>; game?: GameState }
+            const match = payload.patch?.activeMatch ?? payload.game?.activeMatch
+            if (match?.liveTraceRev?.startsWith('s3-') && match.liveShouts?.length === 2) return match
+          }
+        }
+      }
+    }
+
     let newRev: string | undefined
-    for (let i = 0; i < 160; i++) {
-      const afterShoutGame = await api<{ game: GameState }>(base, '/api/game', { token })
-      const rev = afterShoutGame.data.game?.activeMatch?.liveTraceRev
-      if (rev && rev !== 'base') {
-        newRev = rev
-        break
-      }
-      await new Promise((r) => setTimeout(r, 40))
+    try {
+      const watchers = await Promise.all([watchUpdates(homeToken), watchUpdates(awayToken)])
+      const [homeShout, awayShout] = await Promise.all([
+        shout(homeToken, { clientRequestId: 'same-click' }),
+        shout(awayToken, { clientRequestId: 'same-click', kind: 'fire_up' }),
+      ]).finally(release)
+      expect(homeShout).toMatchObject({ status: 200, data: { shout: { side: 'home', atClock: 30 } } })
+      expect(awayShout).toMatchObject({ status: 200, data: { shout: { side: 'away', atClock: 30 } } })
+      const retry = await shout(homeToken, { clientRequestId: 'same-click' })
+      expect(retry).toMatchObject({ status: 200, data: { shout: homeShout.data.shout } })
+      expect(retry.data.liveShouts).toHaveLength(2)
+      expect((await shout(homeToken)).data.error).toContain('冷却中')
+      const [home, away] = await Promise.all(watchers.map((watch) => watch()))
+      newRev = home.liveTraceRev
+      expect(away.liveTraceRev).toBe(newRev)
+      expect(home.liveShouts).toEqual(away.liveShouts)
+    } finally {
+      stream.abort()
     }
-    expect(newRev).toBeTruthy()
-    expect(newRev).toMatch(/^s1-/)
+    const stale = await api(base, `${chunkUrl}&chunk=0&rev=${initialRev}`, { token: awayToken })
+    expect(stale).toMatchObject({ status: 409, data: { rev: newRev } })
 
-    // 用旧 rev=base 拉块应返回 409 并告知新 rev
-    const staleChunk = await api<{ rev?: string }>(
-      base,
-      `/api/match/live-trace-chunk?id=${encodeURIComponent(jobId)}&chunk=0&rev=base`,
-      { token },
-    )
-    expect(staleChunk.status).toBe(409)
-    expect(staleChunk.data.rev).toBe(newRev)
+    now = kickoff + 96_666 // ceil(144.999) + 5 = 150
+    const lineup = withJobStore(dir, (store) => store.load(jobId, 'input').home.team.lineup)
+    const out = lineup.starters[1].playerId
+    const incoming = lineup.bench[0]
+    expect(await shout(homeToken, { targetPlayerId: out })).toMatchObject({ status: 400, data: { error: expect.stringContaining('已被换下') } })
+    const beforeSecond = await getMatch()
+    expect(beforeSecond.onPitch.some((p) => p.sourceId === incoming)).toBe(true)
+    expect(beforeSecond.bench.find((p) => p.sourceId === out)).toMatchObject({ cameOff: true, onPitch: false })
+    expect(beforeSecond.availableBench.some((p) => p.sourceId === out)).toBe(false)
+    const boundary = await shout(homeToken, { targetPlayerId: incoming })
+    expect(boundary).toMatchObject({ status: 200, data: { shout: { atClock: 150 } } })
+    const pending = await getMatch()
+    expect(pending.shouts.used).toBe(2)
+    expect(pending.shouts.history.map((item) => item.clock)).toEqual([30])
+    const boundaryRev = await wait(async () => {
+      const rev = (await getGame(homeToken)).activeMatch?.liveTraceRev
+      expect(rev).toMatch(/^s4-/)
+      return rev!
+    })
 
-    // 推进到终场公布后：live-trace 返回完整轨迹，最终检查点比分必须与战报完全一致
-    clockNow = r1Kickoff + LEAGUE_REALTIME_MS + 5_000
-    let record: GameState['matchHistory'][number] | undefined
-    for (let i = 0; i < 80; i++) {
-      const finishedGame = await api<{ game: GameState }>(base, '/api/game', { token })
-      record = finishedGame.data.game?.matchHistory.find((item) => item.id === jobId)
-      if (record) break
-      await new Promise((r) => setTimeout(r, 40))
+    const header = readTraceHeader(path.join(dir, 'match-jobs', `${jobId}.trace`))!.header
+    const setClock = (clock: number) => { now = kickoff + Math.ceil(clock * LEAGUE_REALTIME_MS / LOGIC_MATCH_SECONDS) }
+    setClock(155)
+    const afterBoundary = await getMatch()
+    expect(afterBoundary.shouts.history.map((item) => item.clock)).toEqual([30, 150])
+    expect(afterBoundary.shouts.used).toBe(2)
+    expect(afterBoundary.onPitch.find((p) => p.sourceId === incoming)?.mood?.kind).toBe('encourage')
+    setClock(500)
+    const checkpoint = findCheckpointForClock(header.checkpoints, 500)!
+    const live = await getMatch()
+    expect(live).toMatchObject({ score: checkpoint.score, half: 2, finished: false, stats: { player: checkpoint.stats.home } })
+    expect(live.snapshot.score).toEqual(live.score)
+    expect(live.stats.player.passes).toBeGreaterThan(initial.stats.player.passes)
+    expect(live.onPitch.some((p) => p.stamina < 100)).toBe(true)
+    expect(live.shouts.history.map((item) => item.clock)).toEqual([30, 150, 455])
+    expect(live.shouts.history.at(-1)).toMatchObject({ auto: true, kind: 'focus' })
+    expect(live.shouts).toMatchObject({ used: 3, canShout: false })
+    expect(live.commentary).toHaveLength(checkpoint.commentaryCount)
+    expect(live.recentLog.at(-1)?.seq).toBe(header.log[checkpoint.logCount - 1]?.seq)
+    expect([...live.commentary, ...live.recentLog].every((entry) => entry.clock <= displayClock(500, LOGIC_MATCH_SECONDS))).toBe(true)
+    expect(live.commentary.some((entry) => entry.type === 'full')).toBe(false)
+    expect(await shout(homeToken)).toMatchObject({ status: 400, data: { error: expect.stringContaining('冷却中') } })
+    const scored = header.checkpoints.find((cp) => cp.clock >= 500 && !cp.finished && cp.score.home + cp.score.away > 0)!
+    expect(scored).toBeDefined()
+    setClock(scored.clock)
+    expect((await getMatch()).score).toEqual(scored.score)
+
+    now = kickoff + LEAGUE_REALTIME_MS + 5_000
+    const published = await wait(async () => {
+      const games = await Promise.all([getGame(homeToken), getGame(awayToken)])
+      const records = games.map((game) => game.matchHistory.find((item) => item.id === jobId))
+      expect(records.every(Boolean)).toBe(true)
+      return records
+    })
+    const records = await Promise.all([homeToken, awayToken].map((token) => api<{ record: MatchRecord }>(base, `/api/match/record?id=${jobId}`, { token })))
+    const final = await api<TraceWindowMeta>(base, traceUrl, { token: homeToken })
+    expect(final.data).toMatchObject({ rev: boundaryRev, complete: true })
+    const score = final.data.checkpoints.at(-1)!.score
+    expect(final.data.checkpoints.at(-1)?.finished).toBe(true)
+    for (const [i, record] of records.entries()) {
+      expect(record.status).toBe(200)
+      expect(record.data.record.score).toEqual(score)
+      expect(published[i]?.score).toEqual(score)
+      expect(record.data.record.commentary?.filter((entry) => entry.type === 'shout').map(({ clock, team }) => [clock, team]))
+        .toEqual([[30, 'away'], [30, 'home'], [150, 'home'], [455, 'home']])
     }
-    expect(record).toBeDefined()
+    type WorldResponse = { divisions: { id: string; table: SeasonTableRow[]; fixtures: Fixture[] }[] }
+    const tables = await Promise.all([homeToken, awayToken].map((token) => api<WorldResponse>(base, '/api/world/teams', { token })))
+    const standings = tables.map((res) => res.data.divisions.find((item) => item.id === division.divisionId)!)
+    expect(standings[0]).toEqual(standings[1])
+    expect(standings[0].fixtures.find((item) => item.matchId === jobId)).toMatchObject({ played: true, score })
+    for (const side of ['home', 'away'] as const) {
+      const opponent = side === 'home' ? 'away' : 'home'
+      const id = side === 'home' ? fixture.homeId : fixture.awayId
+      expect(standings[0].table.find((row) => row.teamId === id)).toMatchObject({
+        played: 1, gf: score[side], ga: score[opponent], points: score[side] > score[opponent] ? 3 : score[side] === score[opponent] ? 1 : 0,
+      })
+    }
+  }, 90_000)
 
-    const fullMeta = await api<{ rev: string; complete: boolean; checkpoints: { score: { home: number; away: number }; finished: boolean }[] }>(
-      base,
-      `/api/match/live-trace?id=${encodeURIComponent(jobId)}&full=1`,
-      { token },
-    )
-    expect(fullMeta.status).toBe(200)
-    expect(fullMeta.data.rev).toBe(newRev)
-    expect(fullMeta.data.complete).toBe(true)
-    const finalCp = fullMeta.data.checkpoints.at(-1)!
-    expect(finalCp.finished).toBe(true)
-    expect(finalCp.score).toEqual(record!.score)
-  }, 45_000)
-
-  it('前端球场播放服务端轨迹流时不启动本地物理引擎，喊话换版热切换且 404 时平滑降级', async () => {
+  it('前端轨迹热切换、404 降级及临时元数据或块加载故障恢复', async () => {
     const rafQueue: Array<(now: number) => void> = []
     const store = new Map<string, string>()
     const fakeCanvas = { id: 'pitch', width: 1200, height: 768, clientWidth: 900, getContext: () => null } as unknown as HTMLCanvasElement
@@ -331,8 +410,14 @@ describe('服务端权威 2D 直播轨迹流', () => {
     for (const cp of recordedV2.header.checkpoints) cp.score = { ...syntheticScore }
 
     let activeVersion: 'v1' | 'v2' | 'missing' = 'v1'
+    let metaFailure = false
+    let chunkFailure = false
+    let metaRequests = 0
+    let chunkRequests = 0
     pitch.setPesTraceLoaderForTest({
       async fetchMeta() {
+        metaRequests++
+        if (metaFailure) throw Object.assign(new Error('service unavailable'), { status: 503 })
         if (activeVersion === 'missing') {
           const err = new Error('not found') as Error & { status?: number }
           err.status = 404
@@ -349,6 +434,8 @@ describe('服务端权威 2D 直播轨迹流', () => {
         }
       },
       async fetchChunk(_id, chunkIndex, rev) {
+        chunkRequests++
+        if (chunkFailure) throw new TypeError('network failed')
         const src = activeVersion === 'v1' ? recordedV1 : recordedV2
         if (rev && rev !== src.header.rev) return { status: 'stale', rev: src.header.rev }
         return { status: 'ok', bytes: src.rawChunks[chunkIndex], rev: src.header.rev }
@@ -414,7 +501,64 @@ describe('服务端权威 2D 直播轨迹流', () => {
     expect(pitch.pesTraceStatus().active).toBe(false)
     expect(pitch.pesDisplayEngine()).not.toBeNull()
 
-    pitch.setPesTraceLoaderForTest(null)
-    pitch.resetPesView()
+    let now = 10_000
+    const performanceClock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const frame = async (advance: number) => {
+      now += advance
+      const next = rafQueue.shift()
+      expect(next).toBeDefined()
+      next!(now)
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    }
+    try {
+      const missingRequests = metaRequests
+      await frame(8000)
+      expect(metaRequests).toBe(missingRequests)
+      activeVersion = 'v2'
+      active.liveTraceRev = 's1-abcd1234'
+      await frame(16)
+      expect(pitch.pesTraceStatus()).toMatchObject({ active: true, rev: 's1-abcd1234' })
+      expect(pitch.pesDisplayEngine()).toBeNull()
+
+      pitch.resetPesView()
+      metaFailure = true
+      pitch.drawPesPitch(fakeCanvas, ui.matchEngine as PesEngine, { home: '#d33', away: '#39f' })
+      await frame(16)
+      await frame(1200)
+      await frame(2400)
+      await frame(16)
+      expect(pitch.pesTraceStatus().active).toBe(false)
+      expect(pitch.pesDisplayEngine()).not.toBeNull()
+      const failedRequests = metaRequests
+      metaFailure = false
+      await frame(100)
+      expect(metaRequests).toBe(failedRequests)
+      await frame(3600)
+      expect(pitch.pesTraceStatus()).toMatchObject({ active: true, rev: 's1-abcd1234' })
+      expect(pitch.pesDisplayEngine()).toBeNull()
+
+      pitch.resetPesView()
+      chunkFailure = true
+      pitch.drawPesPitch(fakeCanvas, ui.matchEngine as PesEngine, { home: '#d33', away: '#39f' })
+      await frame(16)
+      const failedChunks = chunkRequests
+      await frame(100)
+      expect(chunkRequests).toBe(failedChunks)
+      await frame(1200)
+      await frame(2400)
+      await frame(16)
+      expect(pitch.pesTraceStatus().active).toBe(false)
+      expect(pitch.pesDisplayEngine()).not.toBeNull()
+      activeVersion = 'v1'
+      active.liveTraceRev = 'base'
+      chunkFailure = false
+      await frame(16)
+      expect(pitch.pesTraceStatus()).toMatchObject({ active: true, rev: 'base' })
+      expect(pitch.pesDisplayEngine()).toBeNull()
+    } finally {
+      performanceClock.mockRestore()
+      pitch.setPesTraceLoaderForTest(null)
+      pitch.resetPesView()
+    }
   }, 30_000)
 })

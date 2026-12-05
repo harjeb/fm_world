@@ -8442,7 +8442,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
   {
     "stage": 50,
     "targetCa": 780,
-    "actualCa": 780,
+    "actualCa": 779.9999999999989,
     "kind": "special",
     "team": {
       "id": "captain-tsubasa-all-stars",
@@ -8461,7 +8461,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
       },
       "color": "#1d4ed8",
       "accent": "#facc15",
-      "note": "《足球小将》全明星：大空翼、日向小次郎、若林源三、岬太郎、三杉淳……当前能力压到第 50 关的 780 CA，但每名球员的潜力上限按球星级别保留。",
+      "note": "《足球小将》全明星：大空翼、日向小次郎、若林源三、岬太郎、三杉淳……当前能力压到第 50 关的 780 CA，每名球员拥有贴合原著的 5 星级属性上限与唯一必杀技。",
       "players": [
         [
           "若林源三",
@@ -8478,7 +8478,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "W",
           "fb_attacking",
-          82,
+          83,
           "L"
         ],
         [
@@ -8487,7 +8487,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "CB",
           "cb_stopper",
-          84,
+          85,
           "R"
         ],
         [
@@ -8496,7 +8496,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "CB",
           "cb_stopper",
-          80,
+          82,
           "R"
         ],
         [
@@ -8505,7 +8505,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "W",
           "fb_playmaker",
-          85,
+          87,
           "R"
         ],
         [
@@ -8514,7 +8514,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "CM",
           "cm_mezzala",
-          88,
+          90,
           "R"
         ],
         [
@@ -8523,7 +8523,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "CM",
           "cm_playmaker",
-          94,
+          91,
           "R"
         ],
         [
@@ -8541,7 +8541,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "W",
           "w_dribbler",
-          85,
+          87,
           "L"
         ],
         [
@@ -8550,7 +8550,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "ST",
           "st_finisher",
-          92,
+          91,
           "R"
         ],
         [
@@ -8559,7 +8559,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "W",
           "w_finisher",
-          84,
+          85,
           "R"
         ],
         [
@@ -8577,7 +8577,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "CM",
           "cm_engine",
-          80,
+          81,
           "R"
         ],
         [
@@ -8586,7 +8586,7 @@ export const PEAK_STAGES: PeakStageDef[] = [
           "日本",
           "CM",
           "cm_destroyer",
-          80,
+          81,
           "R"
         ],
         [

@@ -35,7 +35,7 @@ import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachTrainingSkill } from './legend-coaches.ts'
 import { facilityLevel, facilityStageChance } from './economy.ts'
-import { attrMax, attrRating, authoredGain, hiddenOverflowGain, MAIN_ATTR_MAX } from './scale.ts'
+import { attrMax, attrRating, authoredGain, hiddenOverflowGain, mainAttrsFor, MAIN_ATTR_MAX } from './scale.ts'
 import { keyAttrsOf } from './data/key-attrs.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caOf } from './ca.ts'
@@ -106,7 +106,35 @@ export function pickAIPartners(base: Player, teammates: readonly Player[] | unde
 
 const SKILL_TIER_ORDER: Record<SkillTier, number> = { silver: 0, gold: 1, rainbow: 2 }
 
-/** 从俱乐部技能书库存中为本轮培养挑出最多 maxBooksForSeason(seasonIndex) 本匹配位置的书（优先被动彩书、成长/突破与高阶传奇书，兼顾主/辅槽配比）。 */
+/** 从这个赛季起（S3+），AI 选书明显向实战技能倾斜。 */
+export const AI_PRACTICAL_PUSH_SEASON = 3
+/** 主属性平均已达到可用上限的这个比例（含）以上时，训练成长空间有限，同样向实战技能倾斜。 */
+export const AI_PRACTICAL_PUSH_NEAR_LIMIT_RATIO = 0.85
+
+/**
+ * 球员的主属性是否已接近可用上限（按个人上限 ceilings 估算）。
+ * 上限附近的纯成长书几乎不再产生 CA 增量，这时再占书槽不如直接带实战技能。
+ */
+function mainAttrsNearUsableLimit(base: Pick<Player, 'attrs' | 'ceilings' | 'positions'>): boolean {
+  const gk = base.positions.GK > 0
+  let used = 0
+  let room = 0
+  for (const key of mainAttrsFor(gk)) {
+    used += Math.max(0, base.attrs[key] ?? 0)
+    room += Math.max(1, base.ceilings?.[key] ?? attrMax(key, gk))
+  }
+  return room > 0 && used / room >= AI_PRACTICAL_PUSH_NEAR_LIMIT_RATIO
+}
+
+/**
+ * 从俱乐部技能书库存中为本轮培养挑出最多 maxBooksForSeason(seasonIndex) 本匹配位置的书。
+ *
+ * 优先级：被动彩书（如传奇之星）与成长/突破类传奇书保底高分；S3 及以后、或球员主属性已接近可用上限时，
+ * 明显提高匹配位置的「实战型」书籍的优先级（非 growth 家族的传奇书、巅峰书与高阶位置匹配商店书），
+ * 并限制纯训练成长书（growth 家族，不含仍有突破价值的《上限突破》与被动书）在单次选书中的占比
+ * （5 槽时最多 2 槽、4 槽时最多 1 槽），把大部分书槽留给直接提升比赛战力的实战技能书。
+ * 辅助槽上限（maxAux）与位置匹配规则保持不变。
+ */
 export function pickAITrainingBooks(
   base: Player,
   clubBooks: readonly LegendBook[] | undefined,
@@ -114,28 +142,37 @@ export function pickAITrainingBooks(
   seed: number,
 ): LegendBook[] {
   if (!clubBooks?.length) return []
-  const limit = maxBooksForSeason(seasonIndex)
+  const season = Number.isFinite(seasonIndex) ? Math.max(1, Math.floor(seasonIndex)) : 1
+  const limit = maxBooksForSeason(season)
   const eligible = clubBooks.filter((book) => canChooseTrainingBook(base, book).ok)
   if (eligible.length <= limit) return eligible.map((book) => ({ ...book }))
 
   const primary = primaryPositionOf(base)
   const preferredGroups = POSITION_PRIMARY_GROUPS[primary]
-  const rng = derivedRng(seed, 'ai-training-books', base.id, seasonIndex)
+  const rng = derivedRng(seed, 'ai-training-books', base.id, season)
   const auxFull = !canLearnSkill(base.skills, 'injury_prevention') && !canLearnSkill(base.skills, 'injury_resilience')
+  // S3 及以后，或主属性已接近可用上限：提高实战书优先级，并限制纯成长书的占比。
+  const practicalPush = season >= AI_PRACTICAL_PUSH_SEASON || mainAttrsNearUsableLimit(base)
+  const growthCap = practicalPush ? Math.max(1, limit - 3) : Infinity
   const scored = eligible.map((book) => {
     let score = SKILL_TIER_ORDER[book.tier] * 18 + bookLearnChance(base, book) * 8 + rng.float() * 4
     const isAux = !isPassiveTrainingBook(book.id) && skillCategory(book.id) === 'auxiliary'
     const legendDef = (LEGEND_SKILLS as Record<string, (typeof LEGEND_SKILLS)[keyof typeof LEGEND_SKILLS] | undefined>)[book.id]
     const peakDef = (PEAK_SKILLS as Record<string, (typeof PEAK_SKILLS)[keyof typeof PEAK_SKILLS] | undefined>)[book.id]
+    // 纯训练成长书：growth 家族里除《上限突破》之外的书（被动书另算）。
+    const isPureGrowth = legendDef?.family === 'growth' && legendDef.id !== 'lg_ceiling_break'
     if (isPassiveTrainingBook(book.id)) {
       score += 55
     } else if (peakDef) {
-      score += 38
+      score += practicalPush ? 50 : 38
     } else if (legendDef) {
       if (legendDef.id === 'lg_ceiling_break') {
         score += 42
       } else if (legendDef.family === 'growth') {
         score += isAux ? (auxFull ? 4 : 34) : 36
+      } else if (practicalPush) {
+        // 实战型传奇书（iq / move / range / recovery / economy）：高档位直接压过纯成长书。
+        score += isAux ? (auxFull ? 4 : 44) : 58
       } else {
         score += isAux ? (auxFull ? 4 : 24) : 32
       }
@@ -144,21 +181,29 @@ export function pickAITrainingBooks(
     } else {
       const def = (SHOP_SKILLS as Record<string, { group?: ShopSkillGroup } | undefined>)[book.id]
       const idx = def?.group ? preferredGroups.indexOf(def.group) : -1
-      score += idx === 0 ? 32 : idx > 0 ? 18 : 8
+      const highTier = book.tier === 'gold' || book.tier === 'rainbow'
+      score += idx === 0
+        ? practicalPush && highTier ? 50 : 32
+        : idx > 0
+          ? practicalPush && highTier ? 28 : 18
+          : 8
     }
-    return { book, isAux, score }
+    return { book, isAux, isPureGrowth, score }
   })
   scored.sort((a, b) => b.score - a.score)
 
   const picked: LegendBook[] = []
   let auxCount = 0
+  let growthCount = 0
   const maxAux = auxFull ? 0 : Math.min(2, Math.max(1, limit - 2))
   for (const item of scored) {
     if (picked.length >= limit) break
     if (picked.some((b) => b.id === item.book.id)) continue
     if (item.isAux && auxCount >= maxAux) continue
+    if (item.isPureGrowth && growthCount >= growthCap) continue
     picked.push({ ...item.book })
     if (item.isAux) auxCount++
+    if (item.isPureGrowth) growthCount++
   }
   if (picked.length < limit) {
     for (const item of scored) {

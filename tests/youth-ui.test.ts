@@ -38,7 +38,8 @@ it('独立页面、位置能力选择、成长记录和永久标记，不向玩�
   expect(html).toContain('data-youth-focus')
   expect(html).toContain('临时征召')
   expect(html).toContain('正式提拔')
-  expect(html).toContain(`data-action="youth-rename" data-player="${member.player.id}"`)
+  expect(html).toMatch(new RegExp(`data-action="detail" data-player="${member.player.id}">[^<]+</button><button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${member.player.id}"`))
+  expect(html).toContain('title="修改球员名字"')
   expect(html).toContain('入队后姓名固定')
   expect(renderAcademy()).toContain('data-tab="shirt-numbers"')
   expect(html).toContain('当前能力')
@@ -58,6 +59,7 @@ it('独立页面、位置能力选择、成长记录和永久标记，不向玩�
   ui.detailPlayerId = id
   ui.playerDetailView = 'profile'
   expect(renderDetailOverlay()).toContain('正式提拔后才能培养角色卡')
+  expect(renderDetailOverlay()).toContain(`class="youth-rename-btn" data-action="youth-rename" data-player="${id}"`)
   expect(renderDetailOverlay()).toContain('youth-ratings')
   expect(renderDetailOverlay()).not.toContain('原始 CA')
   expect(renderDetailOverlay()).not.toContain('card-row-ca')
@@ -71,6 +73,7 @@ it('独立页面、位置能力选择、成长记录和永久标记，不向玩�
   expect(html).not.toContain('青训上限')
   expect(applyYouthAction(game, { action: 'promote', playerId: id }, now + YOUTH_WEEK_MS).ok).toBe(true)
   expect(renderYouth()).not.toContain(`data-action="youth-rename" data-player="${id}"`)
+  expect(renderDetailOverlay()).not.toContain(`data-action="youth-rename" data-player="${id}"`)
   expect(renderDetailOverlay()).toContain('youth-badge')
   expect(renderDetailOverlay()).toContain('培养角色卡')
 })
@@ -159,14 +162,15 @@ it('阵容锁定时说明名单按钮不可用的原因，培养方向仍可保�
 })
 
 it('商店显示 100 / 200 碎片指导，且过滤已兑换该指导或到期的球员', async () => {
-  const { setGame } = await import('../src/ui/state.ts')
+  const { setGame, ui } = await import('../src/ui/state.ts')
   const { renderShop } = await import('../src/ui/screens/shop.ts')
   const { renderYouth } = await import('../src/ui/screens/youth.ts')
   const now = Date.now()
   const game = createWorldGame(8091)
   ensureYouth(game, now)
   game.shop!.points = 300
-  const [guided, expired, available] = game.youth!.members
+  ui.shopYouthPlayerIds = {}
+  const [guided, expired, available, another] = game.youth!.members
   guided.guidance = { advancedAt: now }
   expired.endsAt = now
   setGame(game)
@@ -177,12 +181,24 @@ it('商店显示 100 / 200 碎片指导，且过滤已兑换该指导或到期�
   expect(advanced).toContain('<b>100</b> 碎片')
   expect(advanced).toContain('成长速度 ×3')
   expect(advanced).not.toContain(guided.player.id)
+  expect(advanced).toContain('data-keep-value')
   expect(elite).toContain('青训特级指导')
   expect(elite).toContain('<b>200</b> 碎片')
   expect(elite).toContain(guided.player.id)
   expect(advanced).toContain(available.player.id)
   expect(elite).not.toContain(expired.player.id)
   expect(renderYouth()).toContain('高级指导 · ×3')
+
+  // 切换选中的青训球员后，重复渲染仍保留当前选择；若球员不再符合条件则自动回退到首位可用球员
+  ui.shopYouthPlayerIds.advanced = another.player.id
+  const switchedAdv = renderShop().split('data-shop-guidance="advanced"')[1].split('</article>')[0]
+  expect(switchedAdv).toContain(`value="${another.player.id}" data-key="${another.player.id}" selected`)
+  expect(switchedAdv).not.toContain(`value="${available.player.id}" data-key="${available.player.id}" selected`)
+
+  ui.shopYouthPlayerIds.advanced = guided.player.id
+  const fallbackAdv = renderShop().split('data-shop-guidance="advanced"')[1].split('</article>')[0]
+  expect(fallbackAdv).toContain(`value="${available.player.id}" data-key="${available.player.id}" selected`)
+  ui.shopYouthPlayerIds = {}
 })
 
 it('MCP exposes youth actions with typed position/focus and forwards them to the authoritative endpoint', async () => {
@@ -198,10 +214,14 @@ it('MCP exposes youth actions with typed position/focus and forwards them to the
     expect(result.isError).toBeFalsy()
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(JSON.parse(String(init.body))).toEqual({ action: 'youth_action', youth })
-    const purchase = { action: 'buy_guidance', playerId: 'academy-test', guidanceId: 'elite' }
-    expect((await client.callTool({ name: 'youth_action', arguments: { youth: purchase } })).isError).toBeFalsy()
-    const [, buy] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
-    expect(JSON.parse(String(buy.body))).toEqual({ action: 'youth_action', youth: purchase })
+    const buy = { action: 'buy_guidance', playerId: 'academy-test', guidanceId: 'elite' }
+    expect((await client.callTool({ name: 'youth_action', arguments: { youth: buy } })).isError).toBeFalsy()
+    const [, buyReq] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(buyReq.body))).toEqual({ action: 'youth_action', youth: buy })
+    const renamed = { action: 'rename', playerId: 'academy-test', name: '林小川' }
+    expect((await client.callTool({ name: 'youth_action', arguments: { youth: renamed } })).isError).toBeFalsy()
+    const [, renameReq] = fetchMock.mock.calls[2] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(renameReq.body))).toEqual({ action: 'youth_action', youth: renamed })
   } finally {
     await client.close()
     await server.close()

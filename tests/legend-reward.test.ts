@@ -4,10 +4,16 @@ import { addLegendBook, awardLegendReward, ensureLegendBooks, hasLegendBook } fr
 import { startTraining, setTrainingBookLoadout } from '../src/game/actions.ts'
 import { SKILLS } from '../src/game/data/skills.ts'
 import { LEGEND_SKILL_DROPS } from '../src/game/data/legend-skills.ts'
-import { applyPveResult } from '../src/game/pve.ts'
-import type { MatchContext, MatchRecord } from '../src/game/types.ts'
+import { applyPveResult, ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
+import { CLASSIC_LEGEND_TEAMS, SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
+import { ACHIEVEMENTS, buildAchievementContext } from '../src/game/achievements.ts'
+import { equipClubCosmetics } from '../src/game/club-cosmetics.ts'
+import type { GameState, MatchContext, MatchRecord } from '../src/game/types.ts'
 
 const TEAM = 'milan-1988-89'
+const win = { result: 'win', score: { home: 2, away: 1 } } as MatchRecord
+const legendContext = (id: string) => ({ isLeague: false, mode: 'legend', opponentId: `legend-${id}`, homeAway: 'home' }) as MatchContext
+const beaten = { played: 1, won: 1, drawn: 0, lost: 0, goals: 2, conceded: 1 }
 
 describe('传奇挑战技能书奖励', () => {
   it('平局给金书，胜利将同名金书升级为彩书，重复胜利转球迷', () => {
@@ -52,6 +58,77 @@ describe('传奇挑战技能书奖励', () => {
     applyPveResult(drawGame, record('draw', 1, 1), context)
     expect(drawGame.pve!.legends[TEAM].drawn).toBe(1)
     expect(hasLegendBook(drawGame, LEGEND_SKILL_DROPS[TEAM], 'gold')).toBe(true)
+  })
+
+  it.each([
+    { teams: SS_LEGEND_TEAMS, title: 'legend_ss_clear', style: 'gold' },
+    { teams: SSS_LEGEND_TEAMS, title: 'legend_sss_clear', style: 'rainbow' },
+  ] as const)('$title 仅在该档十队全通时解锁；各赛果均无技能书、资金及球迷奖励', ({ teams, title, style }) => {
+    const game = createInitialGame(30)
+    const originalEconomy = structuredClone(game.economy)
+    const originalBooks = structuredClone(game.legendBooks)
+    const last = teams.at(-1)!
+    for (const { id } of teams) {
+      for (const result of ['win', 'draw', 'loss'] as const) {
+        for (const first of [true, false]) expect(awardLegendReward(game, id, result, first)).toEqual({})
+      }
+      if (id !== last.id) applyPveResult(game, win, legendContext(id))
+    }
+    expect(syncLegendMasteryRewards(game)).toBe(false)
+    expect(equipClubCosmetics(game, { equippedTitle: title, equippedNameStyle: style }).ok).toBe(false)
+    applyPveResult(game, { result: 'draw', score: { home: 1, away: 1 } } as MatchRecord, legendContext(last.id))
+    expect(game.cosmetics?.unlockedTitles ?? []).not.toContain(title)
+    applyPveResult(game, win, legendContext(last.id))
+    applyPveResult(game, win, legendContext(last.id))
+    expect(game.cosmetics?.unlockedTitles).toEqual([title])
+    expect(game.cosmetics?.unlockedNameStyles).toEqual([style])
+    expect(game.cosmetics?.unlockedKitPatterns).toHaveLength(8)
+    expect(game.cosmetics?.unlockedKitDecals).toHaveLength(8)
+    expect(game.economy).toEqual(originalEconomy)
+    expect(game.legendBooks).toEqual(originalBooks)
+    expect(game.legendRepeatFans).toEqual({})
+    expect(equipClubCosmetics(game, { equippedTitle: title, equippedNameStyle: style }).ok).toBe(true)
+    expect(syncLegendMasteryRewards(game)).toBe(false)
+
+    const migrated: GameState = { ...game, cosmetics: undefined }
+    ensurePve(migrated)
+    expect(migrated.cosmetics?.unlockedNameStyles).toEqual([style])
+    expect(migrated.cosmetics?.unlockedTitles).toEqual([title])
+    expect(migrated.cosmetics?.unlockedKitPatterns).toHaveLength(8)
+    expect(migrated.cosmetics?.unlockedKitDecals).toHaveLength(8)
+  })
+
+  it('经典全通仍计算 50 支经典队，通用挑战里程碑可计入荣誉档', () => {
+    const game = createInitialGame(31)
+    const defs = [...CLASSIC_LEGEND_TEAMS, ...SS_LEGEND_TEAMS, ...SSS_LEGEND_TEAMS]
+    const missing = CLASSIC_LEGEND_TEAMS.find(({ tier }) => tier === 'B')!
+    game.pve!.legends = Object.fromEntries(defs.filter(({ id }) => id !== missing.id).map(({ id }) => [id, beaten]))
+    const achievement = (id: string) => ACHIEVEMENTS.find(item => item.id === id)!
+    const classic = achievement('feat_legend_all_50')
+    expect(classic.target).toBe(50)
+    expect(classic.progressOf(buildAchievementContext(game))).toBe(49)
+    game.pve!.legends[missing.id] = beaten
+    expect(classic.progressOf(buildAchievementContext(game))).toBe(50)
+
+    game.pve!.legends = Object.fromEntries(SS_LEGEND_TEAMS.map(({ id }) => [id, beaten]))
+    const ctx = buildAchievementContext(game)
+    expect(achievement('legend_win_1').progressOf(ctx)).toBe(10)
+    expect(achievement('legend_win_5').progressOf(ctx)).toBe(10)
+    expect(achievement('feat_legend_splus_win').progressOf(ctx)).toBe(0)
+  })
+
+  it('每个 SS 和 SSS 对手只在首胜时解锁自己的一件球衣外观', () => {
+    const game = createInitialGame(34)
+    const context = legendContext('chelsea-2004-05-ss')
+    applyPveResult(game, { ...win, result: 'draw', score: { home: 1, away: 1 } }, context)
+    expect(game.cosmetics?.unlockedKitPatterns ?? []).not.toContain('kp_center_band')
+    applyPveResult(game, win, context)
+    applyPveResult(game, win, context)
+    expect(game.cosmetics?.unlockedKitPatterns.filter(id => id === 'kp_center_band')).toEqual(['kp_center_band'])
+    expect(game.cosmetics?.unlockedTitles).toEqual([])
+    const oldSave: GameState = { ...game, cosmetics: undefined }
+    ensurePve(oldSave)
+    expect(oldSave.cosmetics?.unlockedKitPatterns).toContain('kp_center_band')
   })
 
   it('旧档只保留最高稀有度，并合并同一技能的书槽键', () => {

@@ -1,4 +1,4 @@
-import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier } from '../game/types.ts'
+import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier, TierId } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
@@ -8,6 +8,8 @@ import { ensureAchievements } from '../game/achievements.ts'
 import { restoreActiveEngine } from '../game/actions.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
+import type { LegendTeamDef } from '../game/data/legend-teams.ts'
+import type { YouthGuidanceId } from '../game/youth-guidance.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，成功率每次重绘时重算。 */
 export type NegotiationDraft = {
@@ -28,8 +30,10 @@ import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
-export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match'
-export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'history'
+export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
+export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
+export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
+export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'market' | 'free' | 'ai' | 'offers'
 export type FreeTransferSortKey = 'ca' | 'age' | 'price' | 'pos' | 'name'
@@ -52,6 +56,12 @@ export type UIState = {
   /** 合同页每位球员当前选择的续约年限（3–5 年，仅界面草稿）。 */
   renewYearsByPlayer: Record<string, number>
   shirtNumberDraft: Record<string, string>
+  /** 球衣工坊当前分页。 */
+  kitStudioTab: KitStudioTab
+  /** 球衣工坊里预览（未装备 / 未解锁）的外观，仅界面状态。 */
+  kitPreview: KitPreview
+  /** 商店「青训指导」每项当前选中的在营球员 ID（仅界面状态）。 */
+  shopYouthPlayerIds: Partial<Record<YouthGuidanceId, string>>
   transferTab: TransferTab
   clubSearch: string
   clubPos: PositionFilter
@@ -99,7 +109,7 @@ export type UIState = {
   /** 挑战页当前模式。 */
   challengeMode: ChallengeMode
   /** 传奇挑战档位筛选；默认先看 B 档，所有档位均可自由切换。 */
-  legendTier: 'ALL' | 'S+' | 'S' | 'A' | 'B'
+  legendTier: 'ALL' | LegendTeamDef['tier']
   legendSearch: string
   legendEra: string
   legendCountry: string
@@ -114,6 +124,7 @@ export type UIState = {
   challengeDivision: string | null
   newsDivision: string | null
   worldDivision: string | null
+  worldBestXITier: TierId | null
   worldRound: number | null
   worldFixtureClubId: string
   worldClubId: string | null
@@ -196,6 +207,8 @@ export type UIState = {
   matchShoutPending: boolean
   /** 版本更新说明弹窗是否打开。 */
   changelogOpen: boolean
+  /** 本次页面加载内是否已关闭「主页域名变更」提示框（不持久化，每次刷新重置）。 */
+  domainNoticeDismissed: boolean
   /** 全服聊天侧边抽屉是否打开。 */
   chatOpen: boolean
   chatError: string
@@ -205,6 +218,8 @@ export type UIState = {
   chatPendingShare: (ChatShareRequest & { label: string }) | null
   /** 正在弹窗预览的全服聊天分享消息 ID。 */
   chatPreviewMsgId: string | null
+  /** 每日最佳阵容海报图片生成与分享弹窗。 */
+  bestXiPoster: { tier: TierId; title: string; dateLabel: string; seasonIndex: number; fileName: string; dataUrl: string; copyText: string } | null
   /** 正在查看完整回答的小助手消息 ID。 */
   chatAssistantDetailMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */
@@ -258,6 +273,9 @@ export const ui: UIState = {
   boardSliderDraft: 0,
   renewYearsByPlayer: {},
   shirtNumberDraft: {},
+  kitStudioTab: 'pattern',
+  kitPreview: {},
+  shopYouthPlayerIds: {},
   transferTab: 'market',
   clubSearch: '',
   clubPos: 'ALL',
@@ -310,6 +328,7 @@ export const ui: UIState = {
   draftChosenBookId: null,
   newsDivision: null,
   worldDivision: null,
+  worldBestXITier: null,
   worldRound: null,
   worldFixtureClubId: 'ALL',
   worldClubId: null,
@@ -368,12 +387,14 @@ export const ui: UIState = {
   matchShoutTarget: '',
   matchShoutPending: false,
   changelogOpen: false,
+  domainNoticeDismissed: false,
   chatOpen: false,
   chatError: '',
   chatNotice: '',
   chatMentionQuery: null,
   chatPendingShare: null,
   chatPreviewMsgId: null,
+  bestXiPoster: null,
   chatAssistantDetailMsgId: null,
   mobileNavOpen: false,
   completing: false,

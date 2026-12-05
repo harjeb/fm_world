@@ -254,6 +254,20 @@ describe('FM27 场边情绪喊话系统（8 种喊话 · 全队/单人 · 正负
     expect((engine.state.teams[0].shoutsUsed ?? 0)).toBeGreaterThanOrEqual(1)
     expect(engine.state.log.some((entry) => entry.type === 'shout')).toBe(true)
   })
+
+  it('球员被换下后渲染喊话面板会清空点名目标', () => {
+    const { game, engine } = startFriendly()
+    const team = engine.getTeam('home')
+    const target = team.players.find((p) => p.onPitch && p.position !== 'GK')!
+    const replacement = engine.availableBench()[0]
+    setGame(game)
+    ui.matchEngine = engine
+    ui.matchShoutTarget = target.sourceId
+    expect(renderMatch()).toContain(`value="${target.sourceId}" selected`)
+    expect(engine.substitute(target.id, replacement.id).ok).toBe(true)
+    expect(renderMatch()).toContain('<option value="" selected>全队')
+    expect(ui.matchShoutTarget).toBe('')
+  })
 })
 
 describe('方向 2：联机正式赛直播实时喊话 → 服务端按需重算 & 回放逐帧一致', () => {
@@ -277,8 +291,8 @@ describe('方向 2：联机正式赛直播实时喊话 → 服务端按需重算
     const shoutedJob: MatchJob = {
       ...job,
       liveShouts: [
-        { id: 'sh-home-150-1', side: 'home', kind: 'demand_more', atClock: 150 },
-        { id: 'sh-home-420-2', side: 'home', kind: 'fire_up', atClock: 420 },
+        { id: 'sh-home-30-1', side: 'home', kind: 'demand_more', atClock: 30 },
+        { id: 'sh-home-150-2', side: 'home', kind: 'fire_up', atClock: 150 },
       ],
     }
     const shoutedResult = computeMatchJob(shoutedJob)
@@ -290,16 +304,51 @@ describe('方向 2：联机正式赛直播实时喊话 → 服务端按需重算
     const replayed = replayEngine.simulate()
     expect(replayed.score).toEqual(shoutedResult.record.score)
     expect(replayed.teams[0].shoutsUsed).toBe(2)
+    expect(replayed.teams[0].shoutHistory?.map((record) => record.clock)).toEqual([30, 150])
 
-    // 模拟浏览器在直播第 120 秒无缝注入第一条喊话、第 400 秒注入第二条喊话（不倒带！）
     const liveViewer = PesEngine.restore(baseResult.initialState!)
-    liveViewer.advanceTo(120)
+    liveViewer.advanceTo(25)
     liveViewer.scheduleShouts([shoutedJob.liveShouts![0]])
-    liveViewer.advanceTo(400)
+    liveViewer.advanceTo(145)
     liveViewer.scheduleShouts(shoutedJob.liveShouts!)
     const viewerFinished = liveViewer.simulate()
     expect(viewerFinished.score).toEqual(shoutedResult.record.score)
     expect(viewerFinished.teams[0].shoutsUsed).toBe(2)
+    expect(viewerFinished.teams[0].shoutHistory).toEqual(replayed.teams[0].shoutHistory)
+  })
+
+  it('自动喊话为即将执行的同队手动喊话预留冷却与配额，重算保留提交前的自动喊话', () => {
+    const { engine } = startFriendly()
+    engine.advanceTo(249)
+    const team = engine.getTeam('home')
+    team.autoShout = true
+    team.players.find((p) => p.onPitch && !p.sentOff)!.yellowCards = 1
+    engine.game.match.teams[0].score = engine.game.match.teams[1].score
+    const initial = engine.serialize()
+    const withOverlap = PesEngine.restore(initial)
+    withOverlap.scheduleShouts([{ id: 'overlap', side: 'home', kind: 'focus', atClock: 265, requestedAtClock: 249 }])
+    withOverlap.advanceTo(267)
+    expect(withOverlap.getTeam('home').shoutHistory).toMatchObject([{ scheduledId: 'overlap', clock: 265 }])
+
+    const withQuota = PesEngine.restore(initial)
+    withQuota.getTeam('home').shoutsUsed = SHOUT_MAX_PER_MATCH - 2
+    withQuota.scheduleShouts([
+      { id: 'first', side: 'home', kind: 'focus', atClock: 390 },
+      { id: 'second', side: 'home', kind: 'fire_up', atClock: 510 },
+    ])
+    withQuota.advanceTo(512)
+    expect(withQuota.getTeam('home').shoutHistory?.map((item) => item.scheduledId)).toEqual(['first', 'second'])
+    expect(withQuota.getTeam('home').shoutsUsed).toBe(SHOUT_MAX_PER_MATCH)
+
+    const live = PesEngine.restore(initial)
+    live.advanceTo(255)
+    // 自动喊话的具体类型取决于实时比分/最近进球；这里只验证同队自动喊话已触发并可重算。
+    expect(live.getTeam('home').shoutHistory).toMatchObject([{ auto: true }])
+    expect(live.getTeam('home').shoutHistory).toHaveLength(1)
+    const recomputed = PesEngine.restore(initial)
+    recomputed.scheduleShouts([{ id: 'later', side: 'home', kind: 'focus', atClock: 260, requestedAtClock: 255 }])
+    recomputed.advanceTo(255)
+    expect(recomputed.getTeam('home').shoutHistory).toEqual(live.getTeam('home').shoutHistory)
   })
 
   it('MatchQueue.recomputeLive 阻塞发布过期赛果，并在高优重算完成后放行新结果', async () => {

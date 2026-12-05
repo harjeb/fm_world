@@ -1,3 +1,4 @@
+import { publicClubCosmetics } from '../game/club-cosmetics.ts'
 /**
  * 赛后复盘与全服聊天战报「3D 进球 / 高光特写剧场」（按需懒加载 Three.js 与 matchday.glb）。
  *
@@ -661,12 +662,16 @@ export async function openRecordHighlight3D(
   goalIndex?: number,
   options?: { onShareGoal?: (clip: Highlight3DClip) => void },
 ): Promise<void> {
-  const homeRaw = clubLook(record.homeId).color
-  const awayRaw = clubLook(record.awayId).color
-  const kits =
-    record.homeId === PLAYER_TEAM_ID
+  const homeCosmetics = clubLook(record.homeId)
+  const awayCosmetics = clubLook(record.awayId)
+  const homeRaw = homeCosmetics.color
+  const awayRaw = awayCosmetics.color
+  const kits = {
+    homeCosmetics, awayCosmetics,
+    ...(record.homeId === PLAYER_TEAM_ID
       ? { home: homeRaw, away: distinctKit(awayRaw, homeRaw) }
-      : { home: distinctKit(homeRaw, awayRaw), away: awayRaw }
+      : { home: distinctKit(homeRaw, awayRaw), away: awayRaw }),
+  }
 
   const rosterLookup = buildWorldRosterLookup()
   const clips = buildHighlight3DClipsFromRecord(record, kits, rosterLookup)
@@ -679,8 +684,8 @@ export async function openRecordHighlight3D(
   const competitionLabel = record.isLeague ? `联赛第 ${record.round ?? 1} 轮` : pveModeLabel(record.mode, record.stage)
   await openHighlight3DTheater({
     competitionLabel,
-    homeTeam: { name: record.homeName, color: kits.home },
-    awayTeam: { name: record.awayName, color: kits.away },
+    homeTeam: { name: record.homeName, color: kits.home, ...publicClubCosmetics(kits.homeCosmetics) },
+    awayTeam: { name: record.awayName, color: kits.away, ...publicClubCosmetics(kits.awayCosmetics) },
     clips,
     initialIndex,
     onShareGoal: options?.onShareGoal,
@@ -696,8 +701,8 @@ export async function openSharedMatchHighlight3D(match: ChatSharedMatch, goalInd
   const initialIndex = goalIndex !== undefined ? clamp(goalIndex, 0, Math.max(0, clips.length - 1)) : 0
   await openHighlight3DTheater({
     competitionLabel: match.competition,
-    homeTeam: { name: match.homeName, color: homeKit },
-    awayTeam: { name: match.awayName, color: awayKit },
+    homeTeam: { name: match.homeName, color: homeKit, ...publicClubCosmetics(match.homeCosmetics) },
+    awayTeam: { name: match.awayName, color: awayKit, ...publicClubCosmetics(match.awayCosmetics) },
     clips,
     initialIndex,
   })
@@ -711,8 +716,8 @@ export async function openSharedGoalHighlight3D(shared: ChatSharedGoalClip): Pro
   const clip = buildHighlight3DClipFromSharedGoal(shared, { home: homeKit, away: awayKit }, rosterLookup)
   await openHighlight3DTheater({
     competitionLabel: shared.competition,
-    homeTeam: { name: shared.homeName, color: homeKit },
-    awayTeam: { name: shared.awayName, color: awayKit },
+    homeTeam: { name: shared.homeName, color: homeKit, ...publicClubCosmetics(shared.homeCosmetics) },
+    awayTeam: { name: shared.awayName, color: awayKit, ...publicClubCosmetics(shared.awayCosmetics) },
     clips: [clip],
     initialIndex: 0,
   })

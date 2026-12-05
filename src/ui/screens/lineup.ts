@@ -1,14 +1,23 @@
+import { publicClubCosmetics } from '../../game/club-cosmetics.ts'
+import { jerseySymbol, jerseyToken } from '../club-kit.ts'
 import type { DetailedPosition, Lineup, Player, Position, PreferenceKey, PreferenceLevel, RoleId } from '../../game/types.ts'
 import {
   PREFERENCE_META,
   PREFERENCE_PRESETS,
+  ROLE_LIMIT_REASONS,
   countCustomPreferences,
+  effectivePreferenceValue,
   isPreferenceLevel,
   matchingPreferencePresetId,
   preferenceKeysFor,
+  preferenceLabel,
   preferenceLevelLabel,
+  preferenceLimits,
   preferencePresetsFor,
   preferenceValue,
+  roleCommonPreferenceKeys,
+  roleDefaultPreference,
+  roleSignaturePreferenceKeys,
   summarizeSlotPreferences,
 } from '../../game/action-preferences.ts'
 import { playerCards } from '../../game/cards.ts'
@@ -72,7 +81,7 @@ import {
 } from '../../game/pes/tactics.ts'
 import { MATCH_PLANS, MATCH_PLAN_GROUPS, isMatchPlanId, type MatchPlanId } from '../../game/pes/match-plan.ts'
 import { worldDivisionLabel } from '../../game/world.ts'
-import { RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, fitHeat, formBars, heatLegend, icon, injuryLabel, inkOn, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
+import { FIT_STOPS, RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, distinctKit, fitHeat, formBars, heatLegend, icon, injuryLabel, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel, shortName } from '../format.ts'
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
@@ -181,6 +190,29 @@ function slotPlayerOptions(slot: FormationSlot, role: RoleId, draft: Lineup, for
   }).join('')}`
 }
 
+const BOARD_KIT_ID = 'kit-board-outfield'
+const BOARD_GK_KIT_ID = 'kit-board-keeper'
+
+/** 战术板的球衣 <symbol>：外场球员穿俱乐部当前球衣，门将穿与主色区分的纯色门将服。 */
+function boardKitSymbols(color: string): string {
+  const kit = publicClubCosmetics(game.cosmetics)
+  return `${jerseySymbol(BOARD_KIT_ID, color, kit)}${jerseySymbol(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {})}`
+}
+
+function fitTier(value: number): number {
+  let tier = 1
+  for (const stop of FIT_STOPS) if (value >= stop) tier++
+  return tier
+}
+
+/** 战术板球衣：胸前是球衣号码，底部胶囊是有效评分（按熟练度色阶着色）。 */
+function boardJersey(keeper: boolean, color: string, player: Player, fit: number): string {
+  const badge = { text: fit.toFixed(0), tier: fitTier(fit) }
+  return keeper
+    ? jerseyToken(BOARD_GK_KIT_ID, distinctKit('#f2b632', color), {}, player.number, badge)
+    : jerseyToken(BOARD_KIT_ID, color, publicClubCosmetics(game.cosmetics), player.number, badge)
+}
+
 function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, selectedId: string | null, color: string): string {
   const starter = draft.starters.find((item) => item.slotId === slot.id)
   const player = playerOf(starter?.playerId)
@@ -196,12 +228,13 @@ function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, s
   const selected = selectedId === slot.id
   const canSwitch = candidates.length > 1
   const slotPref = draft.slotPreferences?.[slot.id]
-  const prefCount = countCustomPreferences(slotPref, slot.position === 'GK')
-  const prefSummary = prefCount > 0 ? summarizeSlotPreferences(slotPref, slot.position === 'GK') : ''
-  const hint = `${effLabel}（${effPos}）：拖动圆点可按球场区域切换位置（松手保存）${canSwitch ? `；当前在边界过渡带，可手动切换 ${candidates.join(' / ')}` : ''}${prefSummary ? `；行动偏好：${prefSummary}` : ''}；点击圆点选人、查看热区或微调行动偏好`
+  const prefRole = draft.starters.find((item) => item.slotId === slot.id)?.role
+  const prefCount = countCustomPreferences(slotPref, slot.position === 'GK', prefRole)
+  const prefSummary = prefCount > 0 ? summarizeSlotPreferences(slotPref, slot.position === 'GK', prefRole) : ''
+  const hint = `${effLabel}（${effPos}）：拖动球衣可按球场区域切换位置（松手保存）${canSwitch ? `；当前在边界过渡带，可手动切换 ${candidates.join(' / ')}` : ''}${prefSummary ? `；行动偏好：${prefSummary}` : ''}；点击球衣选人、查看热区或微调行动偏好`
   return `<div class="slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'} ${warn ? 'warn' : ''} ${custom ? 'custom-pos' : ''}${canSwitch ? ' has-boundary' : ''}${prefCount > 0 ? ' has-prefs' : ''}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%" data-drop="${slotTarget(slot.id)}" data-key="${slot.id}">
     <span class="slot-pos-tag ${pitchPositionClass(effPos)}" data-slot-pos-tag="${slot.id}" title="${esc(effLabel)}（${effPos}）${prefSummary ? ` · ${prefSummary}` : ''}">${effPos}${draft.slotPositions?.[slot.id] ? '⇄' : ''}${prefCount > 0 ? '<i class="slot-pref-pip" aria-hidden="true"></i>' : ''}</span>
-    <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" ${player ? `style="background:${esc(color)};color:${inkOn(color)}"` : ''} aria-label="${esc(hint)}" title="${esc(hint)}">${player ? effectiveFit(player, role, slot.position, slot, draft).toFixed(0) : icon('plus', 13)}</div>
+    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" aria-label="${esc(hint)}" title="${esc(hint)}">${player ? boardJersey(slot.position === 'GK', color, player, effectiveFit(player, role, slot.position, slot, draft)) : icon('plus', 13)}</div>
     ${player ? pick(esc(ROLES[role]?.label ?? ''), `<select data-lineup-role="${slot.id}" aria-label="${esc(effLabel)}职责">${roleOptions(effPos, role)}</select>`, 'slot-role') : ''}
     ${pick(esc(player ? shortName(player.name) : effLabel), `<select data-slot-player="${slot.id}" aria-label="${esc(effLabel)}球员">${slotPlayerOptions(slot, role, draft, formation, player?.id)}</select>`, 'slot-player')}
   </div>`
@@ -221,7 +254,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
   const id = benchSlotId(index)
   const selected = selectedId === id
   return `<div class="bench-slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'}" data-drop="${benchTarget(index)}" data-key="${id}">
-    <div class="slot-dot" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}" style="background:${esc(color)};color:${inkOn(color)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? preferredPositionFit(player).toFixed(0) : icon('plus', 13)}</div>
+    <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? boardJersey(primaryPosition(player) === 'GK', color, player, preferredPositionFit(player)) : icon('plus', 13)}</div>
     ${pick(player ? esc(shortName(player.name)) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
     <small>${player ? `${playerPositionLabel(player)}${statusNote(player)}` : `替补 ${index + 1}`}</small>
   </div>`
@@ -707,8 +740,9 @@ function endPositionDrag(event: PointerEvent, commit: boolean): void {
   const state = positionDrag
   if (!state || event.pointerId !== state.pointerId) return
   positionDrag = null
-  document.querySelector('.board')?.classList.remove('pos-dragging')
   if (!state.moved) return
+  state.element.closest('.board')?.classList.remove('pos-dragging')
+  state.element.classList.remove('is-position-dragging')
   dragEndedAt = Date.now()
   clearPreview(state.element)
   if (!commit) {
@@ -881,22 +915,19 @@ document.addEventListener('pointerdown', (event) => {
 document.addEventListener('pointermove', (event) => {
   const state = positionDrag
   if (!state || event.pointerId !== state.pointerId) return
-  const board = document.querySelector<HTMLElement>('.board')
+  const board = state.element.closest<HTMLElement>('.board')
   if (!board) return
   if (!state.moved) {
     if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 5) return
     state.moved = true
     board.classList.add('pos-dragging')
+    state.element.classList.add('is-position-dragging')
     // 拖动启动瞬间，若当前处于个人热区模式，立刻将球场热区切为被拖动球员的 13 分区适配热区
     if (ui.lineupHeatMode === 'auto') {
       const draft = ui.lineupDraft ?? game.lineup
       const formation = FORMATIONS[draft.formationId]
       const oldSvg = board.querySelector('.board-heat-svg')
-      if (formation && oldSvg) {
-        const temp = document.createElement('div')
-        temp.innerHTML = boardHeatLayer(draft, formation, state.slotId)
-        if (temp.firstElementChild) oldSvg.replaceWith(temp.firstElementChild)
-      }
+      if (formation && oldSvg) oldSvg.outerHTML = boardHeatLayer(draft, formation, state.slotId)
     }
   }
   const rect = board.getBoundingClientRect()
@@ -939,7 +970,7 @@ document.addEventListener('click', (event) => {
   if (!dragEndedAt) return
   const recent = Date.now() - dragEndedAt <= CLICK_SUPPRESS_MS
   dragEndedAt = 0
-  if (!recent) return
+  if (!recent || !(event.target as HTMLElement).closest?.('[data-pos-slot]')) return
   event.preventDefault()
   event.stopPropagation()
   event.stopImmediatePropagation()
@@ -964,6 +995,18 @@ document.addEventListener('input', (event) => {
   const draft = ui.lineupDraft ?? structuredClone(game.lineup)
   if (setSlotPreference(draft, slotId, key, level)) {
     ui.lineupDraft = draft
+    refreshLineup()
+  }
+})
+
+// 单选框的 change 同时覆盖鼠标和键盘，点击标签时也只刷新一次。
+document.addEventListener('change', (event) => {
+  if (ui.screen !== 'lineup') return
+  const target = event.target as HTMLInputElement
+  const mode = target.dataset.heatMode
+  if (target.name !== 'lineup-heat-mode' || !target.checked || mode === ui.lineupHeatMode) return
+  if (mode === 'auto' || mode === 'team' || mode === 'off') {
+    ui.lineupHeatMode = mode
     refreshLineup()
   }
 })
@@ -998,15 +1041,6 @@ document.addEventListener('click', (event) => {
   const remove = target.closest<HTMLElement>('[data-preset-delete]')
   if (remove?.dataset.presetDelete) {
     deletePresetById(remove.dataset.presetDelete)
-    return
-  }
-  const heatBtn = target.closest<HTMLElement>('[data-heat-mode]')
-  if (heatBtn?.dataset.heatMode) {
-    const mode = heatBtn.dataset.heatMode
-    if (mode === 'auto' || mode === 'team' || mode === 'off') {
-      ui.lineupHeatMode = mode
-      refreshLineup()
-    }
     return
   }
   const pitchPosBtn = target.closest<HTMLElement>('[data-slot-pitch-pos]')
@@ -1121,7 +1155,7 @@ function lineupFingerprint(lineup: Lineup): string {
     Object.entries(lineup.slotPositions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     Object.entries(lineup.slotPreferences ?? {})
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([slotId, pref]) => [slotId, Object.entries(pref ?? {}).filter(([, v]) => v !== 0).sort(([a], [b]) => a.localeCompare(b))]),
+      .map(([slotId, pref]) => [slotId, Object.entries(pref ?? {}).filter(([, v]) => isPreferenceLevel(v)).sort(([a], [b]) => a.localeCompare(b))]),
     (lineup.presets ?? []).map((preset) => [preset.id, preset.name, preset.createdAt, lineupFingerprint({ ...preset.lineup })]),
   ])
 }
@@ -1165,6 +1199,18 @@ function customSpotCount(lineup: Lineup): number {
     ...Object.keys(lineup.customPositions ?? {}),
     ...Object.keys(lineup.slotPositions ?? {}),
   ]).size
+}
+
+function boardHeatControls(): string {
+  const modes = [
+    { value: 'auto', label: '个人热区', title: '选中或拖动球员时显示该球员的 13 分区位置热区' },
+    { value: 'team', label: '全队覆盖', title: '显示当前 11 人对 13 个球场分区的覆盖密度与空当' },
+    { value: 'off', label: '关闭热区', title: '显示球员和默契连线' },
+  ]
+  return `<div class="board-heat-modes" role="radiogroup" aria-label="球场热区视图">${modes.map(({ value, label, title }) => `
+    <input type="radio" name="lineup-heat-mode" id="lineup-heat-${value}" value="${value}" data-heat-mode="${value}"${ui.lineupHeatMode === value ? ' checked' : ''}>
+    <label for="lineup-heat-${value}" title="${title}">${label}</label>`).join('')}
+  </div>`
 }
 
 /** 战术板热区图层：个人适配热区（选中/拖拽球员时）或全队 13 分区兵力覆盖热区。 */
@@ -1250,18 +1296,21 @@ function boundarySwitchBar(draft: Lineup, formation: FormationDef, selectedId: s
   </div>`
 }
 
-/** 首发槽位个人行动偏好 5 档滑块面板（选中任意首发圆点展开；未选中时汇总已自定义槽位）。 */
+/**
+ * 首发槽位个人行动偏好 5 档滑块面板（选中任意首发圆点展开；未选中时汇总已自定义槽位）。
+ * 职责决定默认档位与可调项（同位置组 5 项通用 + 1–2 项职责专属），滑块从职责默认档位起调。
+ */
 function slotPreferencePanel(draft: Lineup, formation: FormationDef, selectedId: string | null, locked: boolean): string {
   const slot = selectedId ? formation.slots.find((s) => s.id === selectedId) : undefined
   if (!slot) {
     const customized = formation.slots.flatMap((s) => {
       const pref = draft.slotPreferences?.[s.id]
-      const count = countCustomPreferences(pref, s.position === 'GK')
+      const starter = draft.starters.find((item) => item.slotId === s.id)
+      const count = countCustomPreferences(pref, s.position === 'GK', starter?.role)
       if (!count) return []
       const effPos = effectiveSlotPosition(draft, s)
-      const starter = draft.starters.find((item) => item.slotId === s.id)
       const player = playerOf(starter?.playerId)
-      const summary = summarizeSlotPreferences(pref, s.position === 'GK')
+      const summary = summarizeSlotPreferences(pref, s.position === 'GK', starter?.role)
       return [{ slot: s, effPos, player, summary }]
     })
     if (!customized.length) return ''
@@ -1273,41 +1322,55 @@ function slotPreferencePanel(draft: Lineup, formation: FormationDef, selectedId:
   const isGk = slot.position === 'GK'
   const effPos = effectiveSlotPosition(draft, slot)
   const starter = draft.starters.find((item) => item.slotId === slot.id)
+  const role = starter?.role
+  const roleLabel = role ? ROLES[role]?.label ?? '' : ''
   const player = playerOf(starter?.playerId)
   const slotPref = draft.slotPreferences?.[slot.id]
-  const count = countCustomPreferences(slotPref, isGk)
-  const activePreset = matchingPreferencePresetId(slotPref, isGk)
-  const presets = preferencePresetsFor(isGk)
-  const keys = preferenceKeysFor(isGk)
+  const count = countCustomPreferences(slotPref, isGk, role)
+  const activePreset = matchingPreferencePresetId(slotPref, isGk, role)
+  const presets = preferencePresetsFor(isGk, role)
+  const commonKeys = role ? roleCommonPreferenceKeys(role, isGk) : preferenceKeysFor(isGk)
+  const signatureKeys = role ? roleSignaturePreferenceKeys(role) : []
+  const limitReason = role ? ROLE_LIMIT_REASONS[role] : undefined
   const levelTone = (level: PreferenceLevel) => (level > 0 ? 'pos' : level < 0 ? 'neg' : 'mid')
-  const rows = keys.map((key) => {
+  const row = (key: PreferenceKey, signature: boolean) => {
     const meta = PREFERENCE_META[key]
-    const val = preferenceValue(slotPref, key)
+    const label = preferenceLabel(key, role)
+    const val = role ? effectivePreferenceValue(role, slotPref, key) : preferenceValue(slotPref, key)
+    const def = role ? roleDefaultPreference(role, key) : 0
+    const { min, max } = preferenceLimits(role, key)
+    const limited = min > -2 || max < 2
+    const changed = val !== def
     const valText = preferenceLevelLabel(key, val)
-    return `<div class="pref-row">
+    return `<div class="pref-row${signature ? ' pref-row-signature' : ''}${changed ? ' pref-row-changed' : ''}">
       <div class="pref-row-head">
-        <span class="pref-name has-tip" ${tipAttrs(meta.label, meta.desc)}>${esc(meta.label)}</span>
-        <span class="pref-val pref-val-${levelTone(val)}">${esc(valText)}${val !== 0 ? ` (${val > 0 ? `+${val}` : val})` : ''}</span>
+        <span class="pref-name has-tip" ${tipAttrs(label, meta.desc)}>${esc(label)}</span>
+        <span class="pref-val pref-val-${levelTone(val)}">${esc(valText)}${val !== 0 ? ` (${val > 0 ? `+${val}` : val})` : ''}${changed ? '' : '<i class="pref-default-mark">职责默认</i>'}${limited ? '<i class="pref-limit-mark" title="受职责限制">🔒</i>' : ''}</span>
       </div>
       <div class="pref-slider-wrap">
         <span class="pref-end">${esc(meta.lowLabel)}</span>
-        <input type="range" class="pref-slider" min="-2" max="2" step="1" value="${val}" data-slot-pref-slot="${esc(slot.id)}" data-slot-pref-key="${key}" aria-label="${esc(meta.label)}" ${locked ? 'disabled' : ''}>
+        <input type="range" class="pref-slider" min="${min}" max="${max}" step="1" value="${val}" data-slot-pref-slot="${esc(slot.id)}" data-slot-pref-key="${key}" aria-label="${esc(label)}" ${locked ? 'disabled' : ''}>
         <span class="pref-end right">${esc(meta.highLabel)}</span>
       </div>
     </div>`
-  }).join('')
+  }
+  const rows = commonKeys.map((key) => row(key, false)).join('')
+  const signatureRows = signatureKeys.map((key) => row(key, true)).join('')
   return `<section class="pref-panel" aria-label="槽位行动偏好设置">
     <div class="pref-head">
       <div class="pref-title">
         ${pitchCodeBadge(effPos)}
         <b>${esc(DETAILED_POSITION_LABELS[effPos])}${player ? ` · ${esc(shortName(player.name))}` : ''}</b>
-        <span class="tag ${count > 0 ? 'gold' : ''}">${count > 0 ? `已调 ${count} 项` : '引擎默认'}</span>
+        ${roleLabel ? `<span class="tag">${esc(roleLabel)}</span>` : ''}
+        <span class="tag ${count > 0 ? 'gold' : ''}">${count > 0 ? `已调 ${count} 项` : '职责默认'}</span>
       </div>
-      ${count > 0 ? `<button type="button" class="btn small ghost" data-slot-pref-reset="${esc(slot.id)}" ${locked ? 'disabled' : ''}>重置默认</button>` : ''}
+      ${count > 0 ? `<button type="button" class="btn small ghost" data-slot-pref-reset="${esc(slot.id)}" ${locked ? 'disabled' : ''}>恢复职责默认</button>` : ''}
     </div>
     <div class="pref-presets" role="group" aria-label="快捷行动偏好模板">${presets.map((preset) => `<button type="button" class="pref-preset-btn${activePreset === preset.id ? ' active' : ''}" data-slot-pref-slot="${esc(slot.id)}" data-slot-pref-preset="${preset.id}" title="${esc(preset.desc)}" ${locked ? 'disabled' : ''}>${esc(preset.label)}</button>`).join('')}</div>
     <div class="pref-rows">${rows}</div>
-    <p class="hint flat">绑定在此阵型槽位（换人时替补自动继承，随战术预设保存）；仅调整场上决策优先级，不改动基础成功率。</p>
+    ${signatureRows ? `<div class="pref-signature-head"><span class="tag gold">职责专属</span><span class="muted">只有「${esc(roleLabel)}」才有的行动</span></div><div class="pref-rows pref-rows-signature">${signatureRows}</div>` : ''}
+    ${limitReason ? `<p class="hint flat pref-limit-hint">🔒 ${esc(limitReason)}</p>` : ''}
+    <p class="hint flat">不动滑块就按职责默认习惯踢；滑块从职责默认档位起调。绑定在此阵型槽位（换人时替补自动继承，随战术预设保存）；仅调整场上决策优先级，不改动基础成功率。</p>
   </section>`
 }
 
@@ -1353,6 +1416,7 @@ export function renderLineup(): string {
   ui.lineupDraft = draft
   const formation = FORMATIONS[draft.formationId]
   const selectedId = validSelection(formation)
+  const customSpots = customSpotCount(draft)
   const look = clubLook(PLAYER_TEAM_ID)
   const dirty = lineupFingerprint(draft) !== lineupFingerprint(game.lineup) || JSON.stringify(ui.autoSubsDraft ?? emptyAutoSubs()) !== JSON.stringify(game.autoSubs ?? emptyAutoSubs())
   const lock = lineupLockState(game)
@@ -1379,20 +1443,16 @@ export function renderLineup(): string {
           <div class="tac-body">
             <aside class="tac-plan">${planColumn(draft, formation, onlineLock)}</aside>
             <div class="tac-pitch">
-              <div class="board heat-${ui.lineupHeatMode}">${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
+              <div class="tac-board">
+                ${boardHeatControls()}
+                <div class="board heat-${ui.lineupHeatMode}">${boardKitSymbols(look.color)}${boardMarkings()}${boardHeatLayer(draft, formation, selectedId)}${chemistryLines(draft, formation)}${formation.slots.map((slot) => slotCard(slot, draft, formation, selectedId, look.color)).join('')}</div>
+              </div>
               ${boundarySwitchBar(draft, formation, selectedId, onlineLock)}
               ${slotPreferencePanel(draft, formation, selectedId, onlineLock)}
               ${styleImprintQuickPanel(draft, formation, selectedId, onlineLock || !!game.activeMatch)}
-              <div class="pos-bar">
-                <div class="seg seg-compact" role="group" aria-label="球场热区视图">
-                  <button type="button" class="${ui.lineupHeatMode === 'auto' ? 'active' : ''}" data-heat-mode="auto" title="选中或拖动球员时显示该球员的 13 分区位置热区">个人热区</button>
-                  <button type="button" class="${ui.lineupHeatMode === 'team' ? 'active' : ''}" data-heat-mode="team" title="显示当前 11 人对 13 个球场分区的覆盖密度与空当">全队覆盖</button>
-                  <button type="button" class="${ui.lineupHeatMode === 'off' ? 'active' : ''}" data-heat-mode="off">关闭热区</button>
-                </div>
-                ${customSpotCount(draft) ? `<button class="btn small ghost" data-pos-reset>还原默认位置（${customSpotCount(draft)}）</button>` : ''}
-              </div>
-              <p class="hint flat">拖动圆点可按实况 13 个球场分区自由调位（松手保存）；处于区域边界过渡带时，选中圆点即可在上方一键手动切换相邻位置。</p>
-              <p class="hint flat">圆内是有效评分；橙圈表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
+              ${customSpots ? `<div class="pos-bar"><button class="btn small ghost" data-pos-reset>还原默认位置（${customSpots}）</button></div>` : ''}
+              <p class="hint flat">拖动球衣可按实况 13 个球场分区自由调位（松手保存）；处于区域边界过渡带时，选中球员即可在上方一键手动切换相邻位置。</p>
+              <p class="hint flat">球衣胸前是球衣号码，下方胶囊是有效评分；橙色描边表示熟练度低、受伤或停赛。虚线为主要默契搭档，悬停或点按查看详情。</p>
             </div>
             <aside class="tac-bench">
               <h3>替补 <small>${draft.bench.length} / ${BENCH_SLOTS}</small></h3>

@@ -1,3 +1,4 @@
+import type { MatchKits } from './club-kit.ts'
 /**
  * 复盘页的 2D 重看（联机联赛 + 本次会话离线比赛内存缓存）。
  *
@@ -15,7 +16,7 @@ import { NATIONAL_TEMPLATES } from '../game/events/national-templates.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { fetchMatchReplay } from '../online.ts'
 import { chaseReplayClock, paintReplay, replayBannerActive, resetReplayPaint } from './pes-pitch.ts'
-import { clubLook, crest, distinctKit, icon, ownName, panel } from './components.ts'
+import { clubLook, crest, distinctKit, icon, styledClubName, panel } from './components.ts'
 import { clockText, esc } from './format.ts'
 import { game, ui } from './state.ts'
 
@@ -76,16 +77,22 @@ export const replay2d = {
   last: 0,
   /** 正在拖进度条：别用播放进度覆盖滑块。 */
   scrubbing: false,
-  kits: { home: '#4f9dff', away: '#ff5a5f' },
+  kits: { home: '#4f9dff', away: '#ff5a5f' } as MatchKits,
   feedCount: -1,
 }
 
-function kitsOf(record: MatchRecord): { home: string; away: string } {
+function kitsOf(record: MatchRecord): MatchKits {
+  const homeCosmetics = clubLook(record.homeId)
+  const awayCosmetics = clubLook(record.awayId)
   const color = (id: string, name: string) => (record.classicCupSide ? Object.values(NATIONAL_TEMPLATES).find(t => t.name === name)?.color : undefined) ?? clubLook(id).color
   const home = color(record.homeId, record.homeName)
   const away = color(record.awayId, record.awayName)
   // 自己的球队用俱乐部主色，对手撞色时换备用色（和比赛页一致）。
-  return (record.classicCupSide === 'home' || record.homeId === PLAYER_TEAM_ID) ? { home, away: distinctKit(away, home) } : { home: distinctKit(home, away), away }
+  const own = record.classicCupSide === 'home' || (!record.classicCupSide && record.homeId === PLAYER_TEAM_ID)
+  return {
+    ...(record.classicCupSide ? {} : { homeCosmetics, awayCosmetics }),
+    ...(own ? { home, away: distinctKit(away, home) } : { home: distinctKit(home, away), away }),
+  }
 }
 
 function stopLoop(): void {
@@ -452,9 +459,9 @@ export function renderReplay2D(record: MatchRecord): string {
 
   return panel(title, `
     <div class="replay-score">
-      <span class="replay-team">${crest(clubLook(record.homeId), 30)}<b>${ownName(record.homeName, record.homeId === PLAYER_TEAM_ID)}</b></span>
+      <span class="replay-team">${crest(clubLook(record.homeId), 30)}<b>${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)}</b></span>
       <span class="rp-digits"><b class="replay-digits" data-rp-score>${sim.state.score.home} : ${sim.state.score.away}</b><small><span data-rp-clock>${clockText(displayOf(sim))}</span> / ${clockText(end > replay2d.duration ? EXTRA_TIME_DISPLAY_SECONDS : MATCH_DISPLAY_SECONDS)}</small><small data-rp-phase></small></span>
-      <span class="replay-team away"><b>${ownName(record.awayName, record.awayId === PLAYER_TEAM_ID)}</b>${crest(clubLook(record.awayId), 30)}</span>
+      <span class="replay-team away"><b>${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}</b>${crest(clubLook(record.awayId), 30)}</span>
     </div>
     <div class="pitch-wrap"><canvas id="replay-pitch" width="1200" height="768"></canvas></div>
     <div class="replay-controls rp-controls">

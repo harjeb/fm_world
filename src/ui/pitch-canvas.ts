@@ -1,6 +1,7 @@
+import { paintKitMarker } from './club-kit.ts'
 import { shortName } from './format.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
-import { drawPesPitch, isPesEngine, pesFrameCount, pesMotionSnapshot, pesViewEngine, resetPesView } from './pes-pitch.ts'
+import { drawPesPitch, isPesEngine, pesFrameCount, pesMotionSnapshot, pesViewEngine, resetPesView, spectateBaseEngine } from './pes-pitch.ts'
 import { PITCH_LENGTH, PITCH_WIDTH } from '../game/match/team.ts'
 import { game, ui } from './state.ts'
 import { inkOn } from './components.ts'
@@ -12,6 +13,7 @@ import { convexHull, MatchPlayback, type PlaybackSample, type PoseResolver } fro
 import { MotionClock, MotionField, motionProfileOf, type MotionProfile } from '../game/match/motion.ts'
 import { drawFootball2dBase } from './football2d-field.ts'
 import { matchKits } from './screens/match.ts'
+import { spectateKits, spectateStore } from './spectate-store.ts'
 
 const fonts = 'Bahnschrift, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
 const LINE = 'rgba(255,255,255,.62)'
@@ -177,6 +179,8 @@ function drawFrame(canvas: HTMLCanvasElement, engine: GameEngine, sample: Playba
     ctx.arc(px, py, radius, 0, Math.PI * 2)
     ctx.fillStyle = fill
     ctx.fill()
+    const appearance = player.side === 'home' ? kits.homeCosmetics : kits.awayCosmetics
+    if (!isGk) paintKitMarker(ctx, appearance, px, py, radius, fill)
     ctx.lineWidth = (isGk ? 2 : 1.2) * unit
     ctx.strokeStyle = isGk ? kit : 'rgba(10,14,18,.75)'
     ctx.stroke()
@@ -193,6 +197,11 @@ function drawFrame(canvas: HTMLCanvasElement, engine: GameEngine, sample: Playba
     ctx.font = `700 ${12 * unit}px ${fonts}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
+    if (!isGk && (appearance?.equippedKitPattern || appearance?.equippedKitTemplate)) {
+      ctx.strokeStyle = fill
+      ctx.lineWidth = 2.2 * unit
+      ctx.strokeText(String(number), px, py + 1)
+    }
     ctx.fillText(String(number), px, py + 1)
 
     if (showNames) {
@@ -327,13 +336,14 @@ function loop(): void {
  */
 export function drawPitch(): void {
   const canvas = document.getElementById('pitch') as HTMLCanvasElement | null
-  const engine = ui.matchEngine
+  const engine = ui.screen === 'spectate' ? spectateBaseEngine() : ui.matchEngine
   if (!canvas || !engine) return
   // 新引擎（pes2d 物理比赛）有自己的画法：连续运动、球的高度，不走下面的动作队列
   if (isPesEngine(engine)) {
-    drawPesPitch(canvas, engine, matchKits(pesViewEngine(engine)))
+    drawPesPitch(canvas, engine, ui.screen === 'spectate' ? spectateKits() : matchKits(pesViewEngine(engine)))
     return
   }
+  if (ui.screen === 'spectate' || spectateStore.active) return
   const now = performance.now()
   const state = engine.state
   const key = `${game.activeMatch?.startedAt}|${state.seed}|${state.teams.map((team) => team.id).join('|')}`

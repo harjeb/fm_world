@@ -3,7 +3,7 @@ import { awardAISeasonCup } from '../src/game/season-cup-rewards.ts'
 import { recordAIMatchAchievements, syncWorldAIAchievements } from '../src/game/achievements.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { computeWorldTable } from '../src/game/world.ts'
-import { SEASON_CUP_QUALIFICATION_ROUND, advanceSeasonCup, applySeasonCupPlan, completedWorldRound, paysSeasonCupAppearanceGold, planPromotionCup, planSeasonCups, seasonRoundKickoff, syncPromotionPlayoffFromCup, worldRoundsKickedOff, type SeasonCupFixture } from '../src/game/season-cups.ts'
+import { SEASON_CUP_QUALIFICATION_ROUND, advanceSeasonCup, applySeasonCupPlan, completedWorldRound, isPromotionCupId, paysSeasonCupAppearanceGold, planD1PromotionCup, planPromotionCup, planSeasonCups, seasonRoundKickoff, syncPromotionPlayoffFromCup, worldRoundsKickedOff, type SeasonCupFixture } from '../src/game/season-cups.ts'
 import { aggregateScore } from '../src/game/match/knockout.ts'
 import { recordMatchDiscipline } from '../src/game/discipline.ts'
 import { splitSeed } from '../src/game/rng.ts'
@@ -58,12 +58,15 @@ export class MatchScheduler {
       changed = true
     }
     if (this.enableSeasonCups) {
-      const promotionCup = planPromotionCup(world, this.shared.seed, now)
-      if (promotionCup) {
+      const plannedPostseason = [
+        planPromotionCup(world, this.shared.seed, now),
+        planD1PromotionCup(world, this.shared.seed, now),
+      ].filter((cup): cup is NonNullable<typeof cup> => !!cup)
+      if (plannedPostseason.length) {
         if (!world.seasonCups || world.seasonCups.seasonIndex !== world.seasonIndex) {
-          world.seasonCups = { version: 1, seasonIndex: world.seasonIndex, qualificationRound: 38, createdAt: now, drawSeed: this.shared.seed, delayedLeagueRounds: [], cups: [promotionCup] }
+          world.seasonCups = { version: 1, seasonIndex: world.seasonIndex, qualificationRound: 38, createdAt: now, drawSeed: this.shared.seed, delayedLeagueRounds: [], cups: plannedPostseason }
         } else {
-          world.seasonCups.cups.push(promotionCup)
+          world.seasonCups.cups.push(...plannedPostseason)
         }
         syncPromotionPlayoffFromCup(world)
         this.persist()
@@ -294,8 +297,8 @@ export class MatchScheduler {
       }
       for (const { cup } of scheduled) {
         advanceSeasonCup(cup, world.seasonIndex, this.shared.seed)
-        if (cup.id === 'promotion') syncPromotionPlayoffFromCup(world)
-        if (cup.championId && cup.id !== 'promotion') {
+        if (isPromotionCupId(cup.id)) syncPromotionPlayoffFromCup(world)
+        if (cup.championId && !isPromotionCupId(cup.id)) {
           const final = ready.find(item => item.fixture.cupId === cup.id && item.winner === cup.championId)
           const locked = final && (final.job.home.team.id === cup.championId ? final.job.home : final.job.away)
           const ai = locked && !locked.coachId ? this.shared.aiClubs?.[cup.championId] : undefined

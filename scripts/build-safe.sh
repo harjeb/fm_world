@@ -16,6 +16,8 @@ command -v taskset >/dev/null 2>&1 && RUN+=(taskset -c 0)
 
 echo "== 类型检查（单核、低优先级）"
 "${RUN[@]}" npx tsc --noEmit
-echo "== 打包（单核、低优先级）"
+echo "== 前端打包（单核、低优先级）"
 "${RUN[@]}" npx vite build
+echo "== 服务端打包（单核、低优先级）"
+"${RUN[@]}" node scripts/build-server.mjs
 echo "== 完成"

@@ -17,7 +17,7 @@ describe('PvE 数据冻结与历史名单', () => {
   it('完整属性快照有可复核内容 hash，不依赖运行时画像/随机生成器', () => {
     const { hash, ...body } = raw
     expect(createHash('sha256').update(JSON.stringify(body)).digest('hex')).toBe(hash)
-    expect(Object.keys(body.legends)).toHaveLength(50)
+    expect(Object.keys(body.legends)).toEqual(LEGEND_TEAMS.map(({ id }) => id))
     expect(Object.keys(body.peak)).toHaveLength(100)
     expect(Object.keys(body.cups)).toHaveLength(44)
   })

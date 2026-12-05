@@ -31,6 +31,7 @@ import {
   type TacticalInstructionsV2,
   type TacticsParams,
 } from './tactics.ts'
+import { isStandardMatchEnvironment, matchEnvironmentPhysics, playerEnvironmentStartScale, type MatchEnvironmentPhysics } from '../match/environment.ts'
 import {
   DEFAULT_TACTICS,
   emptyStats,
@@ -69,8 +70,12 @@ const FREE_KICK_DELIVERY_RANGE = 50
 /* ------------------------------ 工具 ------------------------------ */
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v)
 const clamp01 = (v: number): number => clamp(v, 0, 1)
-const len = (x: number, y: number): number => Math.hypot(x, y)
-const dist = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.y - b.y)
+const len = (x: number, y: number): number => Math.sqrt(x * x + y * y)
+const dist = (a: Vec2, b: Vec2): number => {
+  const dx = a.x - b.x
+  const dy = a.y - b.y
+  return Math.sqrt(dx * dx + dy * dy)
+}
 const dist2 = (a: Vec2, b: Vec2): number => {
   const dx = a.x - b.x
   const dy = a.y - b.y
@@ -78,8 +83,45 @@ const dist2 = (a: Vec2, b: Vec2): number => {
 }
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t
 const norm = (x: number, y: number): Vec2 => {
-  const l = Math.hypot(x, y) || 1
+  const l = Math.sqrt(x * x + y * y) || 1
   return { x: x / l, y: y / l }
+}
+
+type AirborneBall = Pick<PesBall, 'x' | 'y' | 'z' | 'vx' | 'vy' | 'vz' | 'spin'>
+
+function crossLaunch(from: Vec2, target: Vec2): AirborneBall {
+  const span = clamp(dist(from, target) / 15, 0.9, 1.9)
+  return {
+    x: from.x, y: from.y, z: 0.1,
+    vx: (target.x - from.x) / span, vy: (target.y - from.y) / span, vz: 4.905 * span,
+    spin: 0,
+  }
+}
+
+function advanceAirVelocity(ball: AirborneBall, dt: number, windX: number, windY: number): void {
+  ball.vz -= 9.81 * dt
+  ball.z += ball.vz * dt
+  if (ball.z <= 0) {
+    ball.z = 0
+    if (ball.vz < -1.6) {
+      ball.vz = -ball.vz * 0.5
+      ball.vx *= 0.85
+      ball.vy *= 0.85
+    } else ball.vz = 0
+  }
+  const drag = Math.exp(-0.05 * dt)
+  ball.vx *= drag
+  ball.vy *= drag
+  if (windX !== 0) ball.vx += windX * dt
+  if (windY !== 0) ball.vy += windY * dt
+  if (Math.abs(ball.spin) > 0.05) {
+    const speed = len(ball.vx, ball.vy) || 1
+    const ax = -ball.vy / speed * ball.spin * 0.9
+    const ay = ball.vx / speed * ball.spin * 0.9
+    ball.vx += ax * dt
+    ball.vy += ay * dt
+    ball.spin *= Math.exp(-0.5 * dt)
+  }
 }
 
 function segDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -90,7 +132,9 @@ function segDist(px: number, py: number, ax: number, ay: number, bx: number, by:
   const vv = vx * vx + vy * vy
   let t = vv > 1e-9 ? (wx * vx + wy * vy) / vv : 0
   t = clamp01(t)
-  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t))
+  const dx = px - (ax + vx * t)
+  const dy = py - (ay + vy * t)
+  return Math.sqrt(dx * dx + dy * dy)
 }
 
 /* ------------------------------ 输入 ------------------------------ */
@@ -131,6 +175,8 @@ export interface PesRng {
 
 export interface PesMatchInit {
   spec?: PitchSpec
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮。 */
+  environment?: import('../match/environment.ts').MatchEnvironment
   /** 默认 PCG32 的种子；也可以直接给 `rng`（差分测试用） */
   seed?: number
   rng?: PesRng
@@ -172,6 +218,8 @@ type Choice =
 export class PesMatch {
   readonly spec: PitchSpec
   rules: PesRules
+  /** 比赛环境（风/场地/天气）；undefined = 标准晴夜草皮，物理与旧版逐位一致。 */
+  environment?: import('../match/environment.ts').MatchEnvironment
   contact: ContactModel | null = null
   rng: PesRng
   time = 0
@@ -202,12 +250,43 @@ export class PesMatch {
   frames: PesFrame[] = []
   recordHz = 0
   frameAcc = 0
+  /** 缓存的常量物理参数与可复用工作区（不进存档，零 GC 分配）。 */
+  private readonly envPhysics: MatchEnvironmentPhysics
+  private readonly facingK: number
+  private readonly scratchOutfield: PesPlayer[] = []
+  private readonly scratchOpps: PesPlayer[] = []
+  private readonly scratchNear: PesPlayer[] = []
+  private readonly scratchPicked: PesPlayer[] = []
+  private scratchPrevMarks = new Int16Array(16)
+  private scratchPrevTasks = new Int16Array(64)
+  private scratchClearTasks = new Int16Array(64)
+  private scratchUsedStamp = new Uint32Array(64)
+  private scratchMarkedStamp = new Uint32Array(64)
+  private scratchOppStamp = new Uint32Array(64)
+  private scratchScore = new Float64Array(64)
+  private scratchStamp = 0
+
+  private ensureScratch(): void {
+    const need = this.players.length + 1
+    if (need <= this.scratchPrevTasks.length) return
+    const next = Math.max(need, this.scratchPrevTasks.length * 2)
+    this.scratchPrevTasks = new Int16Array(next)
+    this.scratchClearTasks = new Int16Array(next)
+    this.scratchUsedStamp = new Uint32Array(next)
+    this.scratchMarkedStamp = new Uint32Array(next)
+    this.scratchOppStamp = new Uint32Array(next)
+    this.scratchScore = new Float64Array(next)
+    this.scratchStamp = 0
+  }
 
   constructor(source: PesMatchInit | PesMatchSnapshot, options: PesRestoreOptions = {}) {
     if ('version' in source) {
       const snap = structuredClone(source)
       this.spec = snap.spec
       this.rules = snap.rules
+      this.environment = snap.environment
+      this.envPhysics = matchEnvironmentPhysics(this.environment)
+      this.facingK = 1 - Math.exp(-10 * this.spec.DT)
       this.tacticalMechanics = !!snap.tacticsState
       this.tacticsParams = snap.tacticsState?.params ?? DEFAULT_PARAMS
       this.lastPoss = snap.tacticsState?.lastPoss ?? null
@@ -222,6 +301,7 @@ export class PesMatch {
       this.ball = snap.ball
       this.teams = snap.teams
       this.players = [...snap.teams[0].players, ...snap.teams[0].offPlayers, ...snap.teams[1].players, ...snap.teams[1].offPlayers].sort((a, c) => a.pid - c.pid)
+      this.ensureScratch()
       this.restart = snap.restart
       this.events = snap.events
       this.recordHz = snap.recordHz
@@ -231,6 +311,9 @@ export class PesMatch {
       return
     }
     this.spec = source.spec ?? makePitch7()
+    this.environment = source.environment
+    this.envPhysics = matchEnvironmentPhysics(this.environment)
+    this.facingK = 1 - Math.exp(-10 * this.spec.DT)
     this.tacticalMechanics = !!source.home.tactics?.instructions || !!source.away.tactics?.instructions
     this.rules = { ...NATIVE_RULES, ...source.rules }
     this.tacticsParams = { ...DEFAULT_PARAMS, ...source.tacticsParams }
@@ -355,9 +438,10 @@ export class PesMatch {
     }
 
     // 新指令的上抢任务在本帧决策期间也可能因出球或死球失效。
-    const shapeBall = this.usesTacticalMechanics
-      ? { owner: this.ball.owner, frozen: this.ball.frozen, possession: this.possessionTeam() }
-      : null
+    const checkShape = this.usesTacticalMechanics
+    const shapeOwner = checkShape ? this.ball.owner : -2
+    const shapeFrozen = checkShape ? this.ball.frozen : false
+    const shapePoss = checkShape ? this.possessionTeam() : null
     this.updateShape()
 
     for (const t of this.teams) {
@@ -376,8 +460,8 @@ export class PesMatch {
     }
 
     this.updateBall(dt)
-    if (shapeBall && (shapeBall.owner !== this.ball.owner || shapeBall.frozen !== this.ball.frozen
-      || shapeBall.possession !== this.possessionTeam())) this.clearInstructionShape()
+    if (checkShape && (shapeOwner !== this.ball.owner || shapeFrozen !== this.ball.frozen
+      || shapePoss !== this.possessionTeam())) this.clearInstructionShape()
     for (const t of this.teams) for (const p of t.players) this.move(p, dt)
     this.tryTackles()
     if (this.ball.imprintWindow && this.contact?.gamePlayer?.(this.ball.owner)?.id !== this.ball.imprintWindow.owner)
@@ -387,8 +471,8 @@ export class PesMatch {
     this.updateOpenPlay(dt)
     this.updateTransitions()
     this.checkRules()
-    if (shapeBall && (shapeBall.owner !== this.ball.owner || shapeBall.frozen !== this.ball.frozen
-      || shapeBall.possession !== this.possessionTeam())) this.clearInstructionShape()
+    if (checkShape && (shapeOwner !== this.ball.owner || shapeFrozen !== this.ball.frozen
+      || shapePoss !== this.possessionTeam())) this.clearInstructionShape()
     this.collect(dt)
 
     if (this.time >= this.periodEnd()) this.onHalfEnd()
@@ -414,6 +498,7 @@ export class PesMatch {
       version: 1 as const,
       spec: this.spec,
       rules: this.rules,
+      ...(this.environment ? { environment: this.environment } : {}),
       rng: this.rng.toJSON(),
       time: this.time,
       half: this.half,
@@ -463,7 +548,18 @@ export class PesMatch {
 
   private maxSpeed(p: PesPlayer): number {
     const base = 5.0 + p.ab.pace * 3.6 // 5.0 ~ 8.6 m/s
-    return base * (0.78 + 0.22 * p.stamina) // 体能折损
+    // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免；草皮为 1。
+    return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p)
+  }
+
+  /** 场地适应：环境起步惩罚 × 球员适应技能减免；标准草皮返回 1。 */
+  private environmentScale(p: PesPlayer): number {
+    const physics = this.envPhysics
+    if (physics.playerStartScale >= 1 || !this.environment) return 1
+    // 结算模型（PesSettlement）比 ContactModel 多出 gamePlayer；纯 pes2d 对照时没有它。
+    const holder = (this.contact as { gamePlayer?: (pid: number) => import('../match/types.ts').MatchPlayerState } | null)
+      ?.gamePlayer?.(p.pid) ?? null
+    return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder)
   }
 
   private maxAccel(p: PesPlayer): number {
@@ -558,7 +654,7 @@ export class PesMatch {
     const t = this.teams[out.ti]
     const index = t.players.indexOf(out)
     if (index < 0) throw new Error(`球员 ${pid} 不在场上`)
-    const hadInstructionTask = this.tacticalMechanics && !!t.tactics.instructions && this.instructionTaskKey(t, out) !== ''
+    const hadInstructionTask = this.tacticalMechanics && !!t.tactics.instructions && this.instructionTaskCode(t, out) !== -1
     const nextFamiliarity = incoming.familiarity ?? (t.tactics.instructions ? this.teamFamiliarity(t) : out.familiarity)
     const inc: PesPlayer = {
       pid: this.players.length,
@@ -594,6 +690,7 @@ export class PesMatch {
     t.players[index] = inc
     t.offPlayers.push(out)
     this.players.push(inc)
+    this.ensureScratch()
     const b = this.ball
     if (b.owner === out.pid) {
       b.owner = inc.pid
@@ -933,11 +1030,12 @@ export class PesMatch {
           })
           return { x: base.x + (roll - 0.5) * 0.8, y: base.y + ((roll2 ?? 0.5) - 0.5) * 1.6 }
         })()
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot).to
     const heads = t.players.filter((q) => q !== taker && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
-    const runners = heads.filter((q) => dist(q.pos, spot) < 26).slice(0, 3)
+    const runners = heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
     const target = runners[0] ?? heads[0]
     for (const q of runners) {
-      q.runTarget = { x: spot.x + (this.rng.float() - 0.5) * 3, y: spot.y + (this.rng.float() - 0.5) * 4 }
+      q.runTarget = { x: landing.x + (this.rng.float() - 0.5) * 3, y: landing.y + (this.rng.float() - 0.5) * 4 }
       q.runUntil = this.time + 3.2
       q.mode = 'run'
     }
@@ -954,18 +1052,11 @@ export class PesMatch {
     this.noteOpenKick(taker)
     const t = this.teams[taker.ti]
     const b = this.ball
-    const d = Math.hypot(spot.x - taker.pos.x, spot.y - taker.pos.y)
-    const tf = clamp(d / 15, 0.9, 1.9)
+    const d = len(spot.x - taker.pos.x, spot.y - taker.pos.y)
     if (this.v2 && d > 0.1) taker.facing = norm(spot.x - taker.pos.x, spot.y - taker.pos.y)
     b.owner = -1
     b.frozen = false
-    b.x = taker.pos.x
-    b.y = taker.pos.y
-    b.z = 0.1
-    b.vx = (spot.x - taker.pos.x) / tf
-    b.vy = (spot.y - taker.pos.y) / tf
-    b.vz = 4.905 * tf
-    b.spin = 0
+    Object.assign(b, crossLaunch(taker.pos, spot))
     b.lastTouch = taker.pid
     b.looseT = 0
     const meta: BallMeta = { type: 'pass', from: taker.pid, intended, offside: false, loft: true, cross: result === 'ok' || result === null, ...(setPiece ? { setPiece: true } : {}) }
@@ -1241,7 +1332,8 @@ export class PesMatch {
       return
     }
     const rushPref = this.pref(p, 'gkRush')
-    const rushRadius = (14 + rushPref * 5) * K
+    const sweepHigh = this.pref(p, 'gkSweepHigh')
+    const rushRadius = (14 + rushPref * 5 + Math.max(0, sweepHigh) * 3) * K
     let rush = this.possessionTeam() !== t && dBall < rushRadius && b.z < 1.8 && !b.frozen
     if (rushPref <= -0.99 && dBall > 6.5 * K && b.owner >= 0) rush = false
     if (this.v2 && rush && b.owner >= 0) {
@@ -1255,6 +1347,11 @@ export class PesMatch {
     }
     const to = norm(b.x - g.x, b.y - g.y)
     let r = Math.max(0.5, 1.0 + clamp(dBall / (24 * K), 0, 2.4) + rushPref * 0.9)
+    if (!rush && sweepHigh !== 0) {
+      // 清道夫门将：本方控球或球在远处时站到禁区前沿，随时清理身后直塞（不超出禁区）。
+      const far = this.possessionTeam() === t ? 1 : dBall > 32 * K ? 0.5 : 0
+      if (far > 0) r = clamp(r + sweepHigh * far * 6 * K, 0.5, this.spec.PEN_D - 1.5)
+    }
     if (rush) r = clamp(dBall - 0.9, 0.6, ((this.v2 ? 8.5 : 11) + rushPref * 3.0) * K)
     let tx = g.x + to.x * r
     let ty = g.y + to.y * r
@@ -1271,7 +1368,7 @@ export class PesMatch {
     if (!p.holdUntil) {
       p.holdUntil = isGoalkick
         ? this.time + 0.35 + this.rng.float() * 0.35
-        : this.time + 0.9 + this.rng.float() * 0.9
+        : this.time + (0.9 + this.rng.float() * 0.9) * (1 - 0.4 * this.pref(p, 'gkQuickRelease'))
     }
     if (this.time < p.holdUntil) {
       p.target = { x: p.pos.x, y: clamp(p.pos.y, -3, 3) }
@@ -1283,6 +1380,7 @@ export class PesMatch {
     const opps = this.other(t).players
     const K = this.spec.K
     const distPref = this.pref(p, 'gkDistribution')
+    const quick = this.pref(p, 'gkQuickRelease')
     let best: PesPlayer | null = null
     let bs = 0.28
     if (t.tactics.instructions) p.bias = this.tacticBias(p, 'passing')
@@ -1299,6 +1397,8 @@ export class PesMatch {
           if (md < 22 * K) s -= distPref * 0.14
         }
       }
+      // 快速发动：优先找已经启动或站在前方的队友打反击。
+      if (quick !== 0 && s > -0.5 && (mate.mode === 'run' || (mate.pos.x - p.pos.x) * t.dir > 30 * K)) s += quick * 0.14
       if (s > bs) {
         bs = s
         best = mate
@@ -1338,6 +1438,7 @@ export class PesMatch {
 
     const shootPref = this.pref(p, 'shoot')
     const dribblePref = this.pref(p, 'dribble')
+    const firstTime = this.pref(p, 'firstTime')
 
     // 刚接到球：先带一下（除非被逼得很紧、已近射程、simV2 具备一脚出球，或明确设为少盘带快速出球）
     if (this.time < p.holdUntil && press < 0.5 && dGoal > 26 * K && dribblePref > -0.5 && !(this.v2 && this.contact?.quickRelease?.(this, p))) {
@@ -1347,10 +1448,10 @@ export class PesMatch {
 
     let best: Choice = { type: 'carry', score: 0.1 }
     const finish = this.finishingContext(p, opps)
-    const maxShootDist = (32 + shootPref * 6) * K
+    const maxShootDist = (32 + shootPref * 6 + Math.max(0, this.pref(p, 'longShot')) * 5) * K
     const shotScore = dGoal < maxShootDist ? this.shootValue(p, press, opps, finish) : 0
-    const closeFinishDist = (20 + shootPref * 4) * K
-    const closeFinishMinAngle = Math.max(0.16, 0.26 - Math.max(0, shootPref) * 0.06)
+    const closeFinishDist = (20 + shootPref * 4 + firstTime * 2) * K
+    const closeFinishMinAngle = Math.max(0.13, 0.26 - Math.max(0, shootPref) * 0.06 - Math.max(0, firstTime) * 0.05)
     const closeFinish = this.v2 && this.rules.directFinishing === true && p.shotCd <= 0 && dGoal <= closeFinishDist && finish.angle >= closeFinishMinAngle
     const directFinish = closeFinish && this.hasCloseFinishLane(p, finish)
     // 门前有线路就敢射；还有调整空间就少做保险传球；被贴住时减弱偏好、保留出球选择。
@@ -1487,16 +1588,21 @@ export class PesMatch {
     const openTactical = this.tacticalMechanics && this.openPlay.phase === 'open' && !!v2
     const early = openTactical && v2?.advanced?.possession?.crossTiming === 'early'
     const crossPref = this.pref(p, 'cross')
+    // 下底传中：要带到更靠近底线才起球；提前传中：45° 区域就起球。
+    const byline = this.pref(p, 'byline')
+    const earlyCross = this.pref(p, 'earlyCross')
     const exec = execution(p.familiarity ?? 1, this.tacticsParams)
-    const limit = clamp((early ? lerp(0.27, 0.35, exec) : 0.27) + crossPref * 0.06, 0.20, 0.39)
+    const limit = clamp((early ? lerp(0.27, 0.35, exec) : 0.27) + crossPref * 0.06 - byline * 0.08 + earlyCross * 0.08, 0.12, 0.45)
     if (toLine > limit * P.L || Math.abs(p.pos.y) < P.PEN_W / 2 - 1) return null
     const inBox = (q: PesPlayer): boolean => P.HL - q.pos.x * dir < P.PEN_D + 2 && Math.abs(q.pos.y) < P.PEN_W / 2 + 1
     const mates = t.players.filter((q) => q !== p && q.slot !== 0 && q.stun <= 0 && inBox(q) && !this.isOffside(t, q))
     if (!mates.length) return null
     const g = this.oppGoalOf(t)
     const spot = { x: g.x - dir * this.penaltySpotDepth(), y: -Math.sign(p.pos.y || 1) * 1.8 }
+    // 抢点包抄 / 争顶支点的队友优先被选为传中目标。
+    const cue = (q: PesPlayer): number => dist(q.pos, spot) - 3 * (this.pref(q, 'poach') + this.pref(q, 'aerialTarget'))
     let mate = mates[0]
-    for (const q of mates) if (dist(q.pos, spot) < dist(mate.pos, spot)) mate = q
+    for (const q of mates) if (cue(q) < cue(mate)) mate = q
     const defenders = this.other(t).players.filter((o) => o.slot !== 0 && P.HL - o.pos.x * dir < P.PEN_D + 2 && Math.abs(o.pos.y) < P.PEN_W / 2 + 1).length
     const baseConst = openTactical ? 0.42 : 0.34
     const wingBonus = openTactical && v2?.possession.focus === 'wing'
@@ -1505,12 +1611,17 @@ export class PesMatch {
     const base = baseConst + 0.07 * Math.min(3, mates.length) + 0.12 * press - 0.05 * defenders + wingBonus
     const bias = early ? 0.12 * exec : 0
     const prefBonus = crossPref <= -0.99 ? -0.32 : crossPref * 0.24
-    return { score: base + bias + prefBonus, mate, spot }
+    // 下底后起球更坚决（倒三角）；提前传中在离底线较远时加分。
+    const styleBonus = (byline > 0 ? byline * 0.10 * clamp01(1 - toLine / (0.16 * P.L)) : 0)
+      + (earlyCross > 0 ? earlyCross * 0.08 * clamp01((toLine - 0.18 * P.L) / (0.12 * P.L)) : 0)
+    return { score: base + bias + prefBonus + styleBonus, mate, spot }
   }
 
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
-    const verdict = this.contact!.pass(this, p, mate, spot, 'cross', setPiece,false)
+    // 结算、跑位和争顶都用「按实际飞行推演出的首次触地点」；出脚仍瞄标称点。
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(p.pos, spot).to
+    const verdict = this.contact!.pass(this, p, mate, landing, 'cross', setPiece, false)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
     this.launchCross(p, aim, mate.pid, verdict.result, true, verdict.interceptor, setPiece || !!this.ball.restartStart)
@@ -1519,11 +1630,30 @@ export class PesMatch {
       this.ball.meta.delivery = verdict.delivery
       this.ball.meta.runTrace = verdict.runTrace
     }
-    if (verdict.result === 'ok') this.sendRunners(p, spot, 3)
+    if (verdict.result === 'ok') this.sendRunners(p, landing, 3)
     this.event('pass', p.ti, [p.pid, mate.pid], undefined, {
       kind: 'cross', result: verdict.result, p: Math.round(verdict.p * 1000) / 1000, ...(verdict.interceptor >= 0 ? { icpt: verdict.interceptor } : {}), ...(setPiece ? { setPiece: true } : {}),
     })
     p.mode = 'idle'
+  }
+
+  private predictCrossLanding(from: Vec2, nominal: Vec2): { to: Vec2; seconds: number } {
+    return this.predictFirstGroundContact(crossLaunch(from, nominal))
+  }
+
+  private predictFirstGroundContact(flight: AirborneBall): { to: Vec2; seconds: number } {
+    const ball = { ...flight }
+    const dt = this.spec.DT
+    const physics = this.envPhysics
+    let seconds = 0
+    while (seconds < 6 && (ball.z > 0.01 || ball.vz > 0.01)) {
+      advanceAirVelocity(ball, dt, physics.windX * physics.windAccel, physics.windY * physics.windAccel)
+      ball.x += ball.vx * dt
+      ball.y += ball.vy * dt
+      seconds += dt
+      if (ball.z === 0) break
+    }
+    return { to: { x: ball.x, y: ball.y }, seconds }
   }
 
   /** 传中时禁区里空中能力好的队员冲点。 */
@@ -1600,7 +1730,9 @@ export class PesMatch {
     const attTi = this.players[mt.from].ti
     // 球还有 0.2–0.3 秒落地：按预计落点算谁够得着（跳起争顶的是落点附近的人）
     const fall = (b.vz + Math.sqrt(b.vz * b.vz + 19.62 * Math.max(0, b.z))) / 9.81
-    const land = { x: b.x + b.vx * fall, y: b.y + b.vy * fall }
+    const land = b.meta?.type === 'shot' || isStandardMatchEnvironment(this.environment)
+      ? { x: b.x + b.vx * fall, y: b.y + b.vy * fall }
+      : this.predictFirstGroundContact(b).to
     const att: PesPlayer[] = []
     const def: PesPlayer[] = []
     for (const t of this.teams) {
@@ -1785,7 +1917,10 @@ export class PesMatch {
     const view = finish || this.finishingContext(p, opps)
     const { distance: d, depth, angle: ang } = view
     const shootPref = this.pref(p, 'shoot')
-    const maxShootDist = (32 + shootPref * 6) * K
+    const longShot = this.pref(p, 'longShot')
+    const curlShot = this.pref(p, 'curlShot')
+    const firstTime = this.pref(p, 'firstTime')
+    const maxShootDist = (32 + shootPref * 6 + Math.max(0, longShot) * 5) * K
     if (depth <= 0 || d > maxShootDist) return 0
     // 门将单独评估；身后追兵不能通过线段端点距离把前方射门线路“封死”。
     const lane = this.laneClearance(p.pos, g, view.defenders)
@@ -1800,7 +1935,7 @@ export class PesMatch {
     let s = 0.90 * Math.exp(-d / (16 * K))
       * clamp01(0.30 + ang / 1.5)
       * (0.55 + 0.50 * p.ab.shooting)
-      * (1 - 0.40 * press)
+      * (1 - 0.40 * press * (1 - 0.35 * Math.max(0, firstTime)))
       * clamp01(0.30 + lane / 4.0)
     if (d < 16 * K) s *= 1.45
     if (d < 11 * K) s *= 1.15
@@ -1813,6 +1948,12 @@ export class PesMatch {
       score = score * (1 + 0.34 * shootPref) + shootPref * 0.16 * clamp01((maxShootDist - d) / (16 * K))
     } else if (shootPref < 0) {
       score *= (1 + 0.32 * shootPref)
+    }
+    // 远射：禁区外更愿意起脚；肋部兜射：禁区前沿肋部找远角。
+    if (longShot !== 0 && d > 20 * K) score *= 1 + 0.35 * longShot
+    if (curlShot !== 0 && d > 14 * K && d < 27 * K) {
+      const ay = Math.abs(p.pos.y)
+      if (ay > 3 && ay < this.spec.PEN_W / 2 + 4) score *= 1 + 0.30 * curlShot
     }
     return score
   }
@@ -1880,6 +2021,7 @@ export class PesMatch {
       if (passRisk > 0 && fwd < -2 * K && press < 0.65) s -= 0.16 * passRisk
       if (passRisk < 0) s += (-passRisk) * 0.10 * clamp01(1 - d / (24 * K)) * clamp01(lane / 3)
     }
+    s += this.signaturePassBonus(p, mate, aim, d, fwd, lane)
     const noise = sharedNoise?.value ?? (this.rng.float() - 0.5) * 0.09
     if (sharedNoise) sharedNoise.value = noise
     s += noise
@@ -1911,6 +2053,31 @@ export class PesMatch {
     return s
   }
 
+  /** 职责专属行动对传球候选的偏好（只改选择倾向，不改成功率；不抽随机数）。 */
+  private signaturePassBonus(p: PesPlayer, mate: PesPlayer, aim: Vec2, d: number, fwd: number, lane: number): number {
+    const K = this.spec.K
+    const t = this.teams[p.ti]
+    let s = 0
+    // 出球中卫：对角长传转移到弱侧。
+    const longSwitch = this.pref(p, 'longSwitch')
+    if (longSwitch !== 0 && d > 24 * K && Math.abs(aim.y - p.pos.y) > 16 * K) s += 0.16 * longSwitch * clamp01(lane / 2.5)
+    // 组织中场：致命直塞，找防线身后或正在前插的队友。
+    const killer = this.pref(p, 'killerPass')
+    if (killer !== 0 && fwd > 4 * K) {
+      const behind = aim.x * t.dir > this.secondLastLx(t, this.other(t)) - 1
+      if (behind || mate.mode === 'run') s += 0.16 * killer
+    }
+    // 支点前锋：背身护球后回做给插上的队友。
+    const holdUp = this.pref(p, 'holdUp')
+    if (holdUp > 0 && fwd < 0 && d < 16 * K && lane > 1.2) s += 0.10 * holdUp
+    // 接球人侧：争顶支点吃长传、冲击身后的前锋吃直塞。
+    const aerial = this.pref(mate, 'aerialTarget')
+    if (aerial !== 0 && d > 26 * K && fwd > 0) s += 0.12 * aerial
+    const runBehind = this.pref(mate, 'runBehind')
+    if (runBehind !== 0 && mate.mode === 'run' && fwd > 0) s += 0.08 * runBehind
+    return s
+  }
+
   /** 空当候选只做可达性规划；不抽签，也不调用传球结算。调用方之外的防护也在这里复查启用条件。 */
   private spacePassTarget(p: PesPlayer, mate: PesPlayer, opps: PesPlayer[]): Vec2 | null {
     const P = this.spec
@@ -1925,7 +2092,7 @@ export class PesMatch {
     const lead = clamp(dist(p.pos, mate.pos) / 15, 0.3, 1.2) * scale
     let dx = mate.vel.x * lead
     let dy = mate.vel.y * lead
-    const length = Math.hypot(dx, dy)
+    const length = len(dx, dy)
     if (length > 6 * P.K) { dx *= 6 * P.K / length; dy *= 6 * P.K / length }
     const target = { x: clamp(mate.pos.x + dx, -P.HL + 1, P.HL - 1), y: clamp(mate.pos.y + dy, -P.HW + 1, P.HW - 1) }
     const reference = Math.max(0, this.ball.x * t.dir, this.secondLastLx(t, this.other(t)))
@@ -1954,7 +2121,7 @@ export class PesMatch {
         vx *= drag
         vy *= drag
       } else {
-        const sp = Math.hypot(vx, vy)
+        const sp = len(vx, vy)
         if (sp > 0.02) {
           const next = Math.max(0, sp - (0.55 + 0.012 * sp * sp) * P.DT)
           vx *= next / sp
@@ -1963,7 +2130,7 @@ export class PesMatch {
       }
       x += vx * P.DT
       y += vy * P.DT
-      if (Math.hypot(x - target.x, y - target.y) <= 1) { arrival = elapsed; break }
+      if (len(x - target.x, y - target.y) <= 1) { arrival = elapsed; break }
     }
     if (!arrival) return reject('ballUnreachable')
     const tau = Math.max(0, arrival - clamp(mate.decideT, 0, 0.45))
@@ -1998,6 +2165,12 @@ export class PesMatch {
     if (dribblePref !== 0) {
       base += 0.24 * dribblePref * (dribblePref > 0 ? clamp01(1 - press * 0.75) : 1)
     }
+    // 支点前锋被贴身时更愿意护球回做，而不是硬转身带球。
+    const holdUp = this.pref(p, 'holdUp')
+    if (holdUp > 0) base -= 0.10 * holdUp * clamp01(press * 1.5)
+    // 边路持球：内切 / 下底的球员更愿意继续带。
+    const wide = Math.abs(p.pos.y) > this.spec.PEN_W / 2 - 3
+    if (wide) base += 0.06 * Math.max(0, this.pref(p, 'cutInside')) + 0.05 * Math.max(0, this.pref(p, 'byline'))
     return base
   }
 
@@ -2088,13 +2261,17 @@ export class PesMatch {
       if (runPref !== 0) {
         runProb = clamp(runProb * (1 + 0.85 * runPref), 0.02, 0.65)
       }
+      // 跑位前锋：反复冲击身后，身后空间要求更低。
+      const runBehind = this.pref(p, 'runBehind')
+      if (runBehind !== 0) runProb = clamp(runProb * (1 + 0.9 * runBehind), 0.02, 0.7)
+      const sblNeed = runBehind > 0 ? 4 - 2 * runBehind : 4
       const minRunnerLine = runPref > 0 ? Math.max(0.30, 0.6 - runPref * 0.25) : 0.6
       const observeRunner = this.tacticalMechanics && receiving === 'space'
         && this.openPlay.phase === 'open' && p.line >= minRunnerLine
       const minRunBallLx = this.tacticalMechanics && (receiving === 'space' || inCounter) ? -26 * K : -12 * K
       if (p.line >= minRunnerLine && this.time > p.runUntil && runners < 2 && b.x * t.dir > minRunBallLx) {
         const sbl = this.spaceBehindLine(p, oppTeam)
-        if (sbl > 4) {
+        if (sbl > sblNeed) {
           const started = this.rng.float() < runProb
           if (observeRunner) this.metrics?.runner(p.ti, started ? 'started' : 'rollMiss')
           if (started) {
@@ -2122,6 +2299,10 @@ export class PesMatch {
             } else {
               chanY = clamp(this.homeWorld(p).y + (this.rng.float() - 0.5) * 6, -P.HW + 4, P.HW - 4)
             }
+            // 斜插肋部：冲刺路线拉向中卫与边后卫之间；负值收向中路。
+            const channel = this.pref(p, 'channelRun')
+            if (channel > 0) chanY = lerp(chanY, (Math.sign(this.homeWorld(p).y || chanY) || 1) * 0.22 * P.W, 0.6 * channel)
+            else if (channel < 0) chanY = lerp(chanY, 0, 0.5 * -channel)
             p.runTarget = { x: runLx * t.dir, y: chanY }
             p.runUntil = this.time + 1.4 + this.rng.float() * 1.2
           }
@@ -2130,6 +2311,8 @@ export class PesMatch {
         const reason = this.time <= p.runUntil ? 'activeRun' : runners >= 2 ? 'runnerLimit' : 'ballTooDeep'
         this.metrics?.runner(p.ti, reason)
       }
+
+      this.signatureRun(p, runners)
 
       if (p.runTarget && this.time < p.runUntil) {
         tgt = p.runTarget
@@ -2155,6 +2338,7 @@ export class PesMatch {
           }
           tgt = { x: lerp(tgt.x, sup.x, 0.42), y: lerp(tgt.y, sup.y, 0.42) }
         }
+        tgt = this.signatureSupportSpot(p, tgt, owner)
         if (p.line >= 0.6) {
           const onsideLx = Math.max(0, b.x * t.dir, this.secondLastLx(t, oppTeam)) - 1.2
           tgt.x = Math.min(tgt.x * t.dir, onsideLx) * t.dir
@@ -2207,7 +2391,12 @@ export class PesMatch {
       const toBall = norm(b.x - o.pos.x, b.y - o.pos.y)
       const deepThird = Math.abs(o.pos.x) > P.HL - 35 * K
       const ownThird = o.pos.x * t.dir < -(P.HL - 35 * K)
-      const r = deepThird ? 1.35 : 1.8
+      // 盯人贴身 / 上抢截击贴得更近、站在接球线路上；拖后补位留在对手身后一个身位。
+      const stepUp = this.pref(p, 'stepUp')
+      const sweep = this.pref(p, 'sweepCover')
+      const tight = clamp(this.pref(p, 'markTight') + 0.5 * stepUp - 0.5 * Math.max(0, sweep), -1, 1)
+      const r = (deepThird ? 1.35 : 1.8) * (1 - 0.30 * tight)
+      const goalW = clamp(0.55 + 0.15 * Math.max(0, sweep) - 0.08 * stepUp, 0.3, 0.8)
       const v2 = t.tactics.instructions
       const lowBlockMark = this.tacticalMechanics && !!v2
         && (v2.defense.line === 'low' || v2.defense.intensity === 'low')
@@ -2229,12 +2418,13 @@ export class PesMatch {
           : deepThird ? (this.v2 ? 0.68 : 0.55) : (this.v2 ? 0.50 : 0.36)
       } else {
         p.target = {
-          x: o.pos.x + (dirv.x * 0.55 + toBall.x * 0.45) * r + o.vel.x * 0.10,
-          y: o.pos.y + (dirv.y * 0.55 + toBall.y * 0.45) * r + o.vel.y * 0.10,
+          x: o.pos.x + (dirv.x * goalW + toBall.x * (1 - goalW)) * r + o.vel.x * 0.10,
+          y: o.pos.y + (dirv.y * goalW + toBall.y * (1 - goalW)) * r + o.vel.y * 0.10,
         }
         p.target = this.defensiveWidthTarget(p, p.target)
         p.urgency = deepThird ? (this.v2 ? 0.68 : 0.55) : (this.v2 ? 0.50 : 0.36)
       }
+      if (tight !== 0) p.urgency = clamp(p.urgency + 0.06 * tight, 0.2, 0.95)
       p.mode = 'mark'
       return
     }
@@ -2248,6 +2438,11 @@ export class PesMatch {
       p.urgency = 0.58
     } else {
       p.urgency = this.v2 ? 0.33 : 0.24
+    }
+    // 回防意愿：在球前方失位时全力回追；拉低则留在前场慢回。
+    const trackBack = this.pref(p, 'trackBack')
+    if (trackBack !== 0 && (p.pos.x - b.x) * t.dir > 0) {
+      p.urgency = trackBack > 0 ? Math.max(p.urgency, 0.58 + 0.12 * trackBack) : p.urgency * (1 + 0.3 * trackBack)
     }
     p.mode = 'idle'
   }
@@ -2308,6 +2503,75 @@ export class PesMatch {
       high = Math.min(high, o.pos.y + maxGap)
     }
     return Number.isFinite(proposed) && low <= high ? { x: raw.x, y: clamp(proposed, low, high) } : raw
+  }
+
+  /** 职责专属的无球插上：边后卫套边、前插中场后插禁区（与普通前插共用最多 2 人同时冲刺的上限）。 */
+  private signatureRun(p: PesPlayer, runners: number): void {
+    if (runners >= 2 || this.time <= p.runUntil || p.slot === 0) return
+    const P = this.spec
+    const K = P.K
+    const t = this.teams[p.ti]
+    const b = this.ball
+    const bxt = b.x * t.dir
+    const overlap = this.pref(p, 'overlap')
+    if (overlap > 0 && p.line < 0.45) {
+      const homeY = this.homeWorld(p).y
+      const sameFlank = Math.sign(b.y) === Math.sign(homeY) && Math.abs(b.y) > 6 * K
+      const ahead = bxt - p.pos.x * t.dir
+      if (sameFlank && ahead > 4 * K && bxt > -12 * K && bxt < P.HL - 14 * K && this.rng.float() < 0.03 + 0.06 * overlap) {
+        p.runTarget = { x: clamp(bxt + 9 * K, -P.HL + 6, P.HL - 8 * K) * t.dir, y: (Math.sign(homeY) || 1) * (P.HW - 3.5) }
+        p.runUntil = this.time + 1.8 + 0.6 * overlap
+      }
+      return
+    }
+    const lateRun = this.pref(p, 'lateRun')
+    if (lateRun > 0 && p.line > 0.3 && p.line < 0.75 && bxt > P.HL - 34 * K) {
+      const owner = b.owner >= 0 ? this.players[b.owner] : null
+      if (owner && owner.ti === p.ti && owner !== p && this.rng.float() < 0.03 + 0.05 * lateRun) {
+        const spotLx = P.HL - this.penaltySpotDepth() - 1.5 * K
+        p.runTarget = { x: spotLx * t.dir, y: clamp(-b.y * 0.25, -P.PEN_W / 3, P.PEN_W / 3) }
+        p.runUntil = this.time + 1.6 + 0.5 * lateRun
+      }
+    }
+  }
+
+  /** 职责专属的无球接应站位：抢点包抄、二点前插。 */
+  private signatureSupportSpot(p: PesPlayer, tgt: Vec2, owner: PesPlayer | null): Vec2 {
+    const P = this.spec
+    const K = P.K
+    const t = this.teams[p.ti]
+    const b = this.ball
+    const bxt = b.x * t.dir
+    const poach = this.pref(p, 'poach')
+    if (poach !== 0 && bxt > P.HL - 30 * K && Math.abs(b.y) > P.PEN_W / 2 - 2) {
+      if (poach > 0) {
+        const spot = { x: (P.HL - 5.5 * K) * t.dir, y: (Math.sign(b.y) || 1) * 2.2 }
+        return { x: lerp(tgt.x, spot.x, 0.55 * poach), y: lerp(tgt.y, spot.y, 0.55 * poach) }
+      }
+      return { x: lerp(tgt.x, (P.HL - P.PEN_D - 2 * K) * t.dir, 0.4 * -poach), y: tgt.y }
+    }
+    const second = this.pref(p, 'secondBall')
+    if (second > 0 && owner && owner.ti === p.ti && owner !== p && bxt > P.HL - 28 * K) {
+      const spot = { x: (P.HL - P.PEN_D - 2.5 * K) * t.dir, y: b.y * 0.25 }
+      return { x: lerp(tgt.x, spot.x, 0.5 * second), y: lerp(tgt.y, spot.y, 0.5 * second) }
+    }
+    return tgt
+  }
+
+  /** 上抢人选的距离权重：逼抢积极、上抢截击的球员更容易被派去上抢；屏障/拖后补位的球员守住位置。 */
+  private pressWeight(t: PesTeam, p: PesPlayer, ip: Vec2): number {
+    const K = this.spec.K
+    let f = 1 - 0.18 * this.pref(p, 'press')
+    const stepUp = this.pref(p, 'stepUp')
+    if (stepUp !== 0) {
+      const ahead = (ip.x - p.pos.x) * t.dir
+      if (ahead > 0 && ahead < 14 * K) f -= 0.14 * stepUp
+    }
+    const screen = this.pref(p, 'screen')
+    if (screen > 0 && Math.abs(ip.y - p.pos.y) > 10 * K) f += 0.2 * screen
+    const sweep = this.pref(p, 'sweepCover')
+    if (sweep > 0) f += 0.2 * sweep
+    return clamp(f, 0.55, 1.5)
   }
 
   private decideLoose(p: PesPlayer): void {
@@ -2380,8 +2644,20 @@ export class PesMatch {
     if (!inPoss) {
       // 防线：最高不能超过这条线；同时不能站在球的前面（球门一侧才是防守位置）
       const lineX = clamp(K * (-30 + effLine * 26) + (bxt + P.HL) * 0.16, -40 * K, -5 * K)
+      // 回防意愿：中前场球员防守站位更深 / 更靠前留反击点。
+      const trackBack = this.pref(p, 'trackBack')
+      if (trackBack !== 0 && p.line >= 0.4) lx -= K * trackBack * 5
+      // 屏障防线：钉在后卫线正前方、守住中路。
+      const screen = this.pref(p, 'screen')
+      if (screen > 0) {
+        lx = Math.min(lx, lineX + (10 - 3 * screen) * K)
+        ly *= 1 - 0.35 * screen
+      }
       if (p.line <= 0.35) lx = Math.min(lx, lineX)
       if (p.line <= 0.55) lx = Math.min(lx, bxt - 2.0)
+      // 拖后补位：对手在其半场组织时比防线深一个身位，清理过顶长传；球进入本方半场后回到防线，不破坏越位线。
+      const sweep = this.pref(p, 'sweepCover')
+      if (sweep !== 0 && p.line <= 0.35 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
       lx = Math.max(lx, -P.HL + 6 * K)
     } else {
       const runPref = this.pref(p, 'forwardRun')
@@ -2394,11 +2670,47 @@ export class PesMatch {
       else if (p.line > 0.35) lx = Math.max(lx, Math.min(bxt - 9 * K - holdPull, P.HL - 22 * K - holdPull))
       else if (p.line > 0.22) lx = Math.max(lx, Math.min(bxt - 19 * K - holdPull, P.HL - 30 * K - holdPull))
       else lx = Math.max(lx, Math.min(bxt - 32 * K - holdPull, P.HL - 40 * K - holdPull))
+      const shifted = this.signatureShape(p, lx, ly, lx0, ly0, bxt, byt)
+      lx = shifted.lx
+      ly = shifted.ly
     }
 
     lx = clamp(lx, -P.HL + 3, P.HL - 3)
     ly = clamp(ly, -P.HW + 2.5, P.HW - 2.5)
     return { x: lx * dir, y: ly * dir }
+  }
+
+  /** 职责专属的控球站位：贴边拉开、收中接应、内收组织、回撤要球、游弋线间、拖后补位。 */
+  private signatureShape(p: PesPlayer, lx: number, ly: number, lx0: number, ly0: number, bxt: number, byt: number): { lx: number; ly: number } {
+    const P = this.spec
+    const K = P.K
+    const side = Math.sign(ly0 || ly) || 1
+    const sweep = this.pref(p, 'sweepCover')
+    if (sweep > 0) lx -= K * 4 * sweep
+    const hug = this.pref(p, 'hugLine')
+    if (hug !== 0) ly += side * K * 5 * hug
+    const tuck = this.pref(p, 'tuckIn')
+    if (tuck !== 0) ly *= 1 - 0.35 * tuck
+    const invert = this.pref(p, 'invert')
+    if (invert > 0) {
+      ly *= 1 - 0.5 * invert
+      lx += K * 4 * invert
+    }
+    const drop = this.pref(p, 'dropDeep')
+    if (drop > 0 && bxt < 4 * K) {
+      lx = lerp(lx, bxt - 6 * K, 0.5 * drop)
+      ly = lerp(ly, byt * 0.6, 0.3 * drop)
+    } else if (drop < 0) {
+      lx += K * 3 * -drop
+    }
+    const pocket = this.pref(p, 'pocket')
+    if (pocket > 0) {
+      const t = this.teams[p.ti]
+      const lineLx = this.secondLastLx(t, this.other(t))
+      lx = lerp(lx, Math.min(lx, lineLx - 7 * K), 0.6 * pocket)
+      ly = lerp(ly, side * 0.18 * P.W, 0.4 * pocket)
+    }
+    return { lx, ly }
   }
 
   /**
@@ -2523,7 +2835,7 @@ export class PesMatch {
     tx = p.pos.x + dx * ca - dy * sa
     ty = p.pos.y + dx * sa + dy * ca
 
-    const dd = Math.hypot(tx - p.pos.x, ty - p.pos.y)
+    const dd = len(tx - p.pos.x, ty - p.pos.y)
     const speed = this.v2 && verdict?.result === 'out'
       ? clamp(Math.max(12 + dd * 0.55, dd * 0.92), 14, 30)
       : clamp(8 + dd * 0.45, 9, 27)
@@ -2820,7 +3132,7 @@ export class PesMatch {
       for (const o of opps) {
         const dx = o.pos.x - p.pos.x
         const dy = o.pos.y - p.pos.y
-        const dd = Math.hypot(dx, dy)
+        const dd = len(dx, dy)
         if (dd < 3.2 && dd > 0.2 && (dx * toGoal.x + dy * toGoal.y) / dd > 0.89) {
           blockedAhead = true
           break
@@ -2852,6 +3164,15 @@ export class PesMatch {
         }
       } else {
         dirVec = norm(toGoal.x + side.x * wig * 0.5, toGoal.y + side.y * wig * 0.5)
+      }
+      // 内切：边路持球向禁区肋部切；下底：沿边线直插底线。
+      if (Math.abs(p.pos.y) > P.PEN_W / 2 - 3) {
+        const cutIn = this.pref(p, 'cutInside')
+        if (cutIn !== 0) dirVec = norm(dirVec.x, dirVec.y - Math.sign(p.pos.y) * 0.45 * cutIn)
+        const byline = this.pref(p, 'byline')
+        if (byline > 0 && P.HL - p.pos.x * t.dir > 0.08 * P.L) {
+          dirVec = norm(lerp(dirVec.x, t.dir, 0.6 * byline), lerp(dirVec.y, 0, 0.6 * byline))
+        }
       }
       // 真正单刀/反击甩开防线：身前与齐平位均无外场后卫、已面向球门方向、前方 5m 空旷、且与最近后卫已有 >1.5m 身位优势
       const defenderAheadOrLevel = opps.some((o) => o.role !== 'GK'
@@ -2909,7 +3230,13 @@ export class PesMatch {
     const b = this.ball
     const k = b.z > 0.05 ? 0.05 : 0.42
     const f = (1 - Math.exp(-k * t)) / k
-    return { x: b.x + b.vx * f, y: b.y + b.vy * f }
+    // 空中球要算上风的位移，和 updateBall 用同一套推进规则（射门同样排除在外）。
+    const wind = b.z > 0.05 && b.meta?.type !== 'shot' ? this.envPhysics : null
+    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * t * t : 0
+    return {
+      x: b.x + b.vx * f + (wind ? wind.windX * drift : 0),
+      y: b.y + b.vy * f + (wind ? wind.windY * drift : 0),
+    }
   }
 
   private updateBall(dt: number): void {
@@ -2932,31 +3259,14 @@ export class PesMatch {
     b.looseT += dt
 
     if (b.z > 0.01 || b.vz > 0.01) {
-      b.vz -= 9.81 * dt
-      b.z += b.vz * dt
-      if (b.z <= 0) {
-        b.z = 0
-        if (b.vz < -1.6) {
-          b.vz = -b.vz * 0.5
-          b.vx *= 0.85
-          b.vy *= 0.85
-        } else b.vz = 0
-      }
-      const drag = Math.exp(-0.05 * dt)
-      b.vx *= drag
-      b.vy *= drag
-      if (Math.abs(b.spin) > 0.05) {
-        const sp = len(b.vx, b.vy) || 1
-        const ax = -b.vy / sp * b.spin * 0.9
-        const ay = b.vx / sp * b.spin * 0.9
-        b.vx += ax * dt
-        b.vy += ay * dt
-        b.spin *= Math.exp(-0.5 * dt)
-      }
+      // 判定结果已确定的射门沿用原轨迹。
+      const wind = b.meta?.type === 'shot' ? null : this.envPhysics
+      advanceAirVelocity(b, dt, wind ? wind.windX * wind.windAccel : 0, wind ? wind.windY * wind.windAccel : 0)
     } else {
       const sp = len(b.vx, b.vy)
       if (sp > 0.02) {
-        const dec = (0.55 + 0.012 * sp * sp) * dt
+        // 场地（泥/沙/雪）改变地滚球减速：泥沙更快停下，雪地更滑。
+        const dec = (0.55 + 0.012 * sp * sp) * this.envPhysics.groundDecelScale * dt
         const ns = Math.max(0, sp - dec)
         b.vx *= ns / sp
         b.vy *= ns / sp
@@ -3035,11 +3345,13 @@ export class PesMatch {
     const claimants: PesPlayer[] = []
     let best: PesPlayer | null = null
     let bd = 1e9
+    // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1）。
+    const receptionScale = this.envPhysics.receptionScale
     for (const t of this.teams) {
       for (const p of t.players) {
         if (!eligible(p)) continue
         const d = dist(p.pos, b)
-        let reach = 0.78 + p.ab.control * 0.45 + (sp < 6 ? 0.35 : 0)
+        let reach = (0.78 + p.ab.control * 0.45 + (sp < 6 ? 0.35 : 0)) * receptionScale
         if (b.meta && b.meta.intended === p.pid) reach += 0.35 // 接球人更容易拿到
         if (forced(p)) reach += 0.5
         // 单次接球加成最多只增加几厘米；离落点较远时不计算压力。
@@ -3048,7 +3360,7 @@ export class PesMatch {
         }
         if (d > reach) continue
         if (sp > 6 && !forced(p)) {
-          let ok = p.ab.control * 0.55 + 0.45 - sp / 55
+          let ok = (p.ab.control * 0.55 + 0.45 - sp / 55) * receptionScale
           if (b.meta && b.meta.intended === p.pid) ok += 0.25
           if (this.rng.float() > ok) continue
         }
@@ -3149,14 +3461,17 @@ export class PesMatch {
   /* ---------- 移动 ---------- */
   private move(p: PesPlayer, dt: number): void {
     const t = this.teams[p.ti]
+    const P = this.spec
 
     const dx = p.target.x - p.pos.x
     const dy = p.target.y - p.pos.y
-    const d = Math.hypot(dx, dy)
+    const d = Math.sqrt(dx * dx + dy * dy)
 
-    let want = this.maxSpeed(p) * clamp(p.urgency, 0.1, 1) * 0.88
+    const maxSp = this.maxSpeed(p)
+    let want = maxSp * clamp(p.urgency, 0.1, 1) * 0.88
+    const hasBall = this.ball.owner === p.pid
     const gkDiving = this.v2 && p.role === 'GK' && this.ball.meta?.type === 'shot' && !this.ball.frozen && this.ball.owner < 0
-    const isBreakaway = this.v2 && this.ball.owner === p.pid && p.mode === 'carry' && p.urgency >= 0.895
+    const isBreakaway = this.v2 && hasBall && p.mode === 'carry' && p.urgency >= 0.895
     const burstActive = this.v2 && p.burstUntil !== undefined && this.time < p.burstUntil
     const slowActive = this.v2 && p.slowUntil !== undefined && this.time < p.slowUntil
     const pDrib = p.ab.dribbling ?? p.ab.control
@@ -3164,7 +3479,7 @@ export class PesMatch {
     const bonus = this.contact?.tracksStyleImprintReceptions ? (this.contact.imprintMove?.(this, p) ?? 0) : 0,
       id = bonus ? this.contact?.gamePlayer?.(p.pid)?.styleImprint?.id : undefined
     const unladen = want
-    if (this.ball.owner === p.pid) {
+    if (hasBall) {
       if (this.v2) {
         // simV2：盘带直接提升带球速度与灵活度，力量决定贴身对抗下的抗减速护球能力；
         // 真单刀时由速度+爆发+盘带+控球共同决定高速推球，且不受身后追兵减速
@@ -3173,11 +3488,14 @@ export class PesMatch {
           : (0.72 + 0.06 * p.ab.control + 0.14 * pDrib)
         if (id === 'touchline-carry' && unladen > 0) want += unladen * imprint.carryRecovery(1 - want / unladen, bonus)
         let close = 0
-        for (const o of this.other(t).players) {
+        const oppPlayers = this.teams[1 - p.ti].players
+        for (let i = 0; i < oppPlayers.length; i++) {
+          const o = oppPlayers[i]
           const rx = o.pos.x - p.pos.x
           const ry = o.pos.y - p.pos.y
-          const dd = Math.hypot(rx, ry)
-          if (dd < 2.4 && dd > 1e-4) {
+          const d2 = rx * rx + ry * ry
+          if (d2 < 5.76 && d2 > 1e-8) {
+            const dd = Math.sqrt(d2)
             const front = (rx * p.facing.x + ry * p.facing.y) / dd
             const w = isBreakaway && front <= -0.25 ? 0 : 1.0
             const oStr = o.ab.strength ?? 0.65
@@ -3191,9 +3509,13 @@ export class PesMatch {
         const factor = 0.78 + 0.14 * p.ab.control
         want *= factor + (id==='touchline-carry'?imprint.carryRecovery(1-factor,bonus):0)
         let close = 0
-        for (const o of this.other(t).players) {
-          const dd = dist(o.pos, p.pos)
-          if (dd < 2.4) close += (2.4 - dd) / 2.4
+        const oppPlayers = this.teams[1 - p.ti].players
+        for (let i = 0; i < oppPlayers.length; i++) {
+          const o = oppPlayers[i]
+          const rx = o.pos.x - p.pos.x
+          const ry = o.pos.y - p.pos.y
+          const d2 = rx * rx + ry * ry
+          if (d2 < 5.76) close += (2.4 - Math.sqrt(d2)) / 2.4
         }
         want *= clamp(1 - 0.20 * close, 0.5, 1)
       }
@@ -3213,10 +3535,14 @@ export class PesMatch {
     let dvy = d > 1e-6 ? dy / d * want : 0
 
     // 队友分离力（防扎堆）
-    for (const q of t.players) {
+    const mates = t.players
+    const px = p.pos.x
+    const py = p.pos.y
+    for (let i = 0; i < mates.length; i++) {
+      const q = mates[i]
       if (q === p) continue
-      const ex = p.pos.x - q.pos.x
-      const ey = p.pos.y - q.pos.y
+      const ex = px - q.pos.x
+      const ey = py - q.pos.y
       const e2 = ex * ex + ey * ey
       if (e2 < 7.3 && e2 > 1e-4) {
         const e = Math.sqrt(e2)
@@ -3226,7 +3552,7 @@ export class PesMatch {
       }
     }
 
-    const carryTurnMul = this.v2 && this.ball.owner === p.pid && !isBreakaway ? (0.76 + 0.24 * pDrib) : 1
+    const carryTurnMul = this.v2 && hasBall && !isBreakaway ? (0.76 + 0.24 * pDrib) : 1
     const accMul = gkDiving
       ? 2.2
       : (this.v2 && (isBreakaway || burstActive) ? (1 + 0.35 * p.ab.accel) * carryTurnMul : carryTurnMul)
@@ -3245,49 +3571,52 @@ export class PesMatch {
     p.vel.x += clamp(dvx - p.vel.x, -acc, acc)
     p.vel.y += clamp(dvy - p.vel.y, -acc, acc)
 
-    const sp = Math.hypot(p.vel.x, p.vel.y)
+    const sp = Math.sqrt(p.vel.x * p.vel.x + p.vel.y * p.vel.y)
     const capMul = gkDiving ? 1.35 : (burstActive ? 1.05 + 0.05 * p.ab.accel : 1.05)
-    const cap = this.maxSpeed(p) * capMul
+    const cap = maxSp * capMul
+    let spd = sp
     if (sp > cap) {
-      p.vel.x *= cap / sp
-      p.vel.y *= cap / sp
+      const s = cap / sp
+      p.vel.x *= s
+      p.vel.y *= s
+      spd = cap
     }
 
-    const P = this.spec
-    const ox = p.pos.x
-    const oy = p.pos.y
-    p.pos.x += p.vel.x * dt
-    p.pos.y += p.vel.y * dt
-    p.pos.x = clamp(p.pos.x, -P.HL + 0.6, P.HL - 0.6)
-    p.pos.y = clamp(p.pos.y, -P.HW + 0.6, P.HW - 0.6)
+    const ox = px
+    const oy = py
+    p.pos.x = clamp(px + p.vel.x * dt, -P.HL + 0.6, P.HL - 0.6)
+    p.pos.y = clamp(py + p.vel.y * dt, -P.HW + 0.6, P.HW - 0.6)
 
-    const moved = Math.hypot(p.pos.x - ox, p.pos.y - oy)
+    const mdx = p.pos.x - ox
+    const mdy = p.pos.y - oy
+    const moved = Math.sqrt(mdx * mdx + mdy * mdy)
     p.distance += moved
     t.stats.distance += moved
 
     // 朝向
-    const fs = Math.hypot(p.vel.x, p.vel.y)
     let fx: number
     let fy: number
-    if (fs > 0.6) {
-      fx = p.vel.x / fs
-      fy = p.vel.y / fs
+    if (spd > 0.6) {
+      fx = p.vel.x / spd
+      fy = p.vel.y / spd
     } else {
-      const tgt: Vec2 = this.ball.owner === p.pid ? this.oppGoalOf(t) : this.ball
-      const u = norm(tgt.x - p.pos.x, tgt.y - p.pos.y)
-      fx = u.x
-      fy = u.y
+      const tx = hasBall ? t.dir * P.HL : this.ball.x
+      const ty = hasBall ? 0 : this.ball.y
+      const ux = tx - p.pos.x
+      const uy = ty - p.pos.y
+      const ul = Math.sqrt(ux * ux + uy * uy) || 1
+      fx = ux / ul
+      fy = uy / ul
     }
-    const k = 1 - Math.exp(-10 * dt)
+    const k = dt === P.DT ? this.facingK : 1 - Math.exp(-10 * dt)
     p.facing.x = lerp(p.facing.x, fx, k)
     p.facing.y = lerp(p.facing.y, fy, k)
-    const fl = Math.hypot(p.facing.x, p.facing.y) || 1
+    const fl = Math.sqrt(p.facing.x * p.facing.x + p.facing.y * p.facing.y) || 1
     p.facing.x /= fl
     p.facing.y /= fl
 
     // 体能
-    const spd = Math.hypot(p.vel.x, p.vel.y)
-    const stamMul = this.teams[p.ti].tactics.staminaMul ?? 1
+    const stamMul = t.tactics.staminaMul ?? 1
     if (this.rules.fatigue === 'distance') {
       // 按跑动距离消耗、耐力越高越慢（对齐现有引擎，计划 3.3 / 4.7）。
       // 以 D = 900 为基准，D 不同时按 900 / D 缩放：跑完整场的体力曲线与 D 无关。
@@ -3336,14 +3665,19 @@ export class PesMatch {
           }
           continue
         }
-        const td = dist(d.pos, att.pos)
+        const dx = d.pos.x - att.pos.x
+        const dy = d.pos.y - att.pos.y
+        const d2 = dx * dx + dy * dy
+        // 最大可触发抢断半径 <= 1.70 + 0.18 + 0.14 = 2.02m，先用距离平方快速剪枝跳过 98% 远距防守人
+        if (d2 >= 4.84) continue
+        const td = Math.sqrt(d2)
         if (this.v2) {
-          const toDef = td > 1e-4 ? { x: (d.pos.x - att.pos.x) / td, y: (d.pos.y - att.pos.y) / td } : { x: 0, y: 0 }
-          const behind = toDef.x * att.facing.x + toDef.y * att.facing.y < -0.70
+          const behind = td > 1e-4 ? (dx * att.facing.x + dy * att.facing.y) / td < -0.70 : false
           // 力量对抗身位：更强壮的防守人更容易挤入对抗圈，更强壮的持球人则能多顶开一步护球空间
           const strShift = clamp(((d.ab.strength ?? 0.65) - (att.ab.strength ?? 0.65)) * 0.22, -0.18, 0.18)
+            + 0.14 * this.pref(d, 'tackleHard') - 0.08 * Math.max(0, this.pref(att, 'holdUp'))
           if (td < (behind ? 1.56 : 1.70) + strShift) this.tryTackle(d, att)
-        } else if (td < 1.7) {
+        } else if (td < 1.7 + 0.14 * this.pref(d, 'tackleHard')) {
           this.tryTackle(d, att)
         }
       }
@@ -3411,9 +3745,10 @@ export class PesMatch {
   private tryTackle(def: PesPlayer, att: PesPlayer): void {
     if (def.tackleCd > 0 || att.role === 'GK' || att.noClaim > 0.05) return
     const d = dist(def.pos, att.pos)
-    if (d > (this.v2 ? 1.90 : 1.6)) return
+    const tackleHard = this.pref(def, 'tackleHard')
+    if (d > (this.v2 ? 1.90 : 1.6) + 0.14 * tackleHard) return
 
-    def.tackleCd = 0.75 + this.rng.float() * 0.35
+    def.tackleCd = (0.75 + this.rng.float() * 0.35) * (1 - 0.2 * tackleHard)
 
     const defTeam = this.teams[def.ti]
     if (this.contact) {
@@ -3428,7 +3763,7 @@ export class PesMatch {
       return
     }
 
-    const rel = Math.hypot(def.vel.x - att.vel.x, def.vel.y - att.vel.y)
+    const rel = len(def.vel.x - att.vel.x, def.vel.y - att.vel.y)
     // 是否卡在持球者与球门之间
     const g = this.goalOf(defTeam)
     const goalSide = dist(def.pos, g) < dist(att.pos, g)
@@ -3704,15 +4039,19 @@ export class PesMatch {
   }
 
   /* ---------- 每帧更新压迫/盯人分配 ---------- */
-  private instructionTaskKey(t: PesTeam, p: PesPlayer): string {
-    if (p.pid === t.presser || p.pid === t.presser2) return 'press'
-    if (p.pid === t.cover) return 'cover'
+  private instructionTaskCode(t: PesTeam, p: PesPlayer): number {
+    if (p.pid === t.presser || p.pid === t.presser2) return -3
+    if (p.pid === t.cover) return -2
     const marked = t.marks[p.slot]
-    return marked !== undefined && marked >= 0 ? `mark:${marked}` : ''
+    return marked !== undefined && marked >= 0 ? marked : -1
   }
 
-  private instructionTasks(t: PesTeam): Map<number, string> {
-    return new Map(t.players.map((p) => [p.pid, this.instructionTaskKey(t, p)]))
+  private captureInstructionTasks(t: PesTeam, out: Int16Array): void {
+    const players = t.players
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i]
+      out[p.pid] = this.instructionTaskCode(t, p)
+    }
   }
 
   /** 任务变更后只刷新移动目标，不重新决策、不消耗随机数。 */
@@ -3768,9 +4107,11 @@ export class PesMatch {
     }
   }
 
-  private refreshChangedInstructionTasks(t: PesTeam, previous: Map<number, string>): void {
-    for (const p of t.players) {
-      if ((previous.get(p.pid) ?? '') !== this.instructionTaskKey(t, p)) this.refreshInstructionMovement(p)
+  private refreshChangedInstructionTasks(t: PesTeam, previous: Int16Array): void {
+    const players = t.players
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i]
+      if (previous[p.pid] !== this.instructionTaskCode(t, p)) this.refreshInstructionMovement(p)
     }
   }
 
@@ -3778,7 +4119,7 @@ export class PesMatch {
   private clearInstructionShape(): void {
     for (const t of this.teams) {
       if (!t.tactics.instructions) continue
-      const previous = this.instructionTasks(t)
+      this.captureInstructionTasks(t, this.scratchClearTasks)
       t.presser = -1
       t.presser2 = -1
       t.cover = -1
@@ -3790,7 +4131,7 @@ export class PesMatch {
         delete t.legacyPressOwnerPid
       }
       t.marks.fill(-1)
-      this.refreshChangedInstructionTasks(t, previous)
+      this.refreshChangedInstructionTasks(t, this.scratchClearTasks)
     }
   }
 
@@ -3799,7 +4140,7 @@ export class PesMatch {
     if (!this.tacticalMechanics) return
     for (const t of this.teams) {
       if (!t.tactics.instructions) continue
-      const previous = this.instructionTasks(t)
+      this.captureInstructionTasks(t, this.scratchClearTasks)
       if (t.presser === player.pid) { t.presser = -1; t.pressEvalAt = undefined }
       if (t.presser2 === player.pid) { t.presser2 = -1; t.pressEvalAt = undefined }
       if (t.cover === player.pid) t.cover = -1
@@ -3808,24 +4149,33 @@ export class PesMatch {
       for (let slot = 0; slot < t.marks.length; slot++) {
         if (t.marks[slot] === player.pid) t.marks[slot] = -1
       }
-      this.refreshChangedInstructionTasks(t, previous)
+      this.refreshChangedInstructionTasks(t, this.scratchClearTasks)
     }
   }
 
   private updateShape(): void {
     const b = this.ball
-    for (const t of this.teams) {
+    const P = this.spec
+    const K = P.K
+    const poss = this.possessionTeam()
+    const scores = this.scratchScore
+    for (let ti = 0; ti < this.teams.length; ti++) {
+      const t = this.teams[ti]
       const v2 = t.tactics.instructions
-      const previous = v2 && this.tacticalMechanics ? this.instructionTasks(t) : null
+      const trackPrev = !!(v2 && this.tacticalMechanics)
+      if (trackPrev) this.captureInstructionTasks(t, this.scratchPrevTasks)
       const prevPresser = t.presser
       const prevPresser2 = t.presser2 ?? -1
-      const prevMarks = this.v2 ? t.marks.slice() : null
+      const prevMarks = this.v2 ? this.scratchPrevMarks : null
+      if (prevMarks) {
+        for (let i = 0; i < t.marks.length; i++) prevMarks[i] = t.marks[i]
+      }
       t.marks.fill(-1)
       t.presser = -1
       t.cover = -1
-      if (v2 && this.tacticalMechanics) t.presser2 = -1
-      if (b.frozen || this.possessionTeam() === t) {
-        if (v2 && this.tacticalMechanics) {
+      if (trackPrev) t.presser2 = -1
+      if (b.frozen || poss === t) {
+        if (trackPrev) {
           t.pressEvalAt = undefined
           t.pressOwnerPid = undefined
         }
@@ -3834,73 +4184,116 @@ export class PesMatch {
           delete t.legacyPressEvalAt
           delete t.legacyPressOwnerPid
         }
-        if (previous) this.refreshChangedInstructionTasks(t, previous)
+        if (trackPrev) this.refreshChangedInstructionTasks(t, this.scratchPrevTasks)
         continue
       }
 
-      const outfield = t.players.filter((p) => p.role !== 'GK' && p.stun <= 0)
+      const outfield = this.scratchOutfield
+      outfield.length = 0
+      for (let i = 0; i < t.players.length; i++) {
+        const p = t.players[i]
+        if (p.role !== 'GK' && p.stun <= 0) outfield.push(p)
+      }
       if (!outfield.length) {
-        if (previous) this.refreshChangedInstructionTasks(t, previous)
+        if (trackPrev) this.refreshChangedInstructionTasks(t, this.scratchPrevTasks)
         continue
       }
       const ip = b.owner >= 0 ? { x: b.x + b.vx * 0.2, y: b.y + b.vy * 0.2 } : this.predictBall(0.4)
-      const eta = (p: PesPlayer): number => dist(p.pos, ip) / Math.max(2.5, this.maxSpeed(p) * 0.6)
-      const sorted = outfield.slice().sort((a, c) => eta(a) - eta(c))
       if (v2) {
         this.assignPressers(t, v2, outfield, ip, prevPresser, prevPresser2)
-      } else if (this.v2) {
-        const keepLegacy = t.legacyPressEvalAt !== undefined
-          && this.time < t.legacyPressEvalAt
-          && t.legacyPressOwnerPid === b.owner
-        const prevP = keepLegacy && prevPresser >= 0 ? outfield.find((p) => p.pid === prevPresser) : undefined
-        if (prevP && dist(prevP.pos, ip) <= dist(sorted[0].pos, ip) + 3 * this.spec.K) {
-          t.presser = prevP.pid
-          const nextCover = sorted.find((p) => p.pid !== prevP.pid)
-          t.cover = nextCover ? nextCover.pid : -1
+      } else {
+        const sorted = this.scratchNear
+        sorted.length = 0
+        for (let i = 0; i < outfield.length; i++) {
+          const p = outfield[i]
+          scores[p.pid] = dist(p.pos, ip) / Math.max(2.5, this.maxSpeed(p) * 0.6) * this.pressWeight(t, p, ip)
+          sorted.push(p)
+        }
+        sorted.sort((a, c) => scores[a.pid] - scores[c.pid])
+        if (this.v2) {
+          const keepLegacy = t.legacyPressEvalAt !== undefined
+            && this.time < t.legacyPressEvalAt
+            && t.legacyPressOwnerPid === b.owner
+          let prevP: PesPlayer | undefined
+          if (keepLegacy && prevPresser >= 0) {
+            for (let i = 0; i < outfield.length; i++) {
+              if (outfield[i].pid === prevPresser) { prevP = outfield[i]; break }
+            }
+          }
+          if (prevP && dist(prevP.pos, ip) <= dist(sorted[0].pos, ip) + 3 * K) {
+            t.presser = prevP.pid
+            let nextCover = -1
+            for (let i = 0; i < sorted.length; i++) {
+              if (sorted[i].pid !== prevP.pid) { nextCover = sorted[i].pid; break }
+            }
+            t.cover = nextCover
+          } else {
+            t.presser = sorted[0].pid
+            t.cover = sorted[1] ? sorted[1].pid : -1
+            t.legacyPressEvalAt = this.time + 0.25
+            t.legacyPressOwnerPid = b.owner
+          }
         } else {
           t.presser = sorted[0].pid
           t.cover = sorted[1] ? sorted[1].pid : -1
-          t.legacyPressEvalAt = this.time + 0.25
-          t.legacyPressOwnerPid = b.owner
         }
-      } else {
-        t.presser = sorted[0].pid
-        t.cover = sorted[1] ? sorted[1].pid : -1
       }
 
-      const oppTeam = this.other(t)
-      const opps = oppTeam.players.filter((o) => o.role !== 'GK')
-      const goal = this.goalOf(t)
-      const threats = opps.slice().sort((a, c) =>
-        (dist(a.pos, goal) - a.ab.positioning * 2.5) - (dist(c.pos, goal) - c.ab.positioning * 2.5))
-      const used = new Set<number>([t.presser, t.cover])
-      if (v2 && this.tacticalMechanics && t.presser2 !== undefined) used.add(t.presser2)
+      const oppTeam = this.teams[1 - ti]
+      const threats = this.scratchOpps
+      threats.length = 0
+      const goalX = -t.dir * P.HL
+      const stamp = ++this.scratchStamp
+      const oppStamp = this.scratchOppStamp
+      for (let i = 0; i < oppTeam.players.length; i++) {
+        const o = oppTeam.players[i]
+        if (o.role === 'GK') continue
+        oppStamp[o.pid] = stamp
+        const gdx = o.pos.x - goalX
+        const gdy = o.pos.y
+        scores[o.pid] = Math.sqrt(gdx * gdx + gdy * gdy) - o.ab.positioning * 2.5
+        threats.push(o)
+      }
+      threats.sort((a, c) => scores[a.pid] - scores[c.pid])
+
+      const usedStamp = this.scratchUsedStamp
+      if (t.presser >= 0) usedStamp[t.presser] = stamp
+      if (t.cover >= 0) usedStamp[t.cover] = stamp
+      if (trackPrev && t.presser2 !== undefined && t.presser2 >= 0) usedStamp[t.presser2] = stamp
+
+      const dir = t.dir
+      const maxMark16 = 16 * K
       if (this.v2 && prevMarks) {
         const keepMarks = t.markEvalAt !== undefined && this.time < t.markEvalAt
-        const oppById = new Map(opps.map((o) => [o.pid, o]))
         if (keepMarks) {
           // 0.20s 稳定窗口内保留仍然合法的盯人配对，防止每帧 60Hz 互相切换目标
-          const markedOpps = new Set<number>()
-          for (const d of outfield) {
-            if (used.has(d.pid)) continue
+          const markedStamp = this.scratchMarkedStamp
+          const maxMark17 = 17 * K
+          for (let i = 0; i < outfield.length; i++) {
+            const d = outfield[i]
+            if (usedStamp[d.pid] === stamp) continue
             const mid = prevMarks[d.slot]
-            if (mid === undefined || mid < 0 || mid === b.owner || markedOpps.has(mid)) continue
-            const o = oppById.get(mid)
-            if (o && dist(d.pos, o.pos) < 17 * this.spec.K) {
+            if (mid === undefined || mid < 0 || mid === b.owner || markedStamp[mid] === stamp) continue
+            const o = oppStamp[mid] === stamp ? this.players[mid] : undefined
+            if (o && dist(d.pos, o.pos) < maxMark17) {
               t.marks[d.slot] = o.pid
-              used.add(d.pid)
-              markedOpps.add(o.pid)
+              usedStamp[d.pid] = stamp
+              markedStamp[o.pid] = stamp
             }
           }
-          for (const o of threats) {
-            if (o.pid === b.owner || markedOpps.has(o.pid)) continue
+          for (let j = 0; j < threats.length; j++) {
+            const o = threats[j]
+            if (o.pid === b.owner || markedStamp[o.pid] === stamp) continue
             let best: PesPlayer | null = null
             let bestCost = 1e9
-            for (const d of outfield) {
-              if (used.has(d.pid)) continue
+            for (let i = 0; i < outfield.length; i++) {
+              const d = outfield[i]
+              if (usedStamp[d.pid] === stamp) continue
               const dd = dist(d.pos, o.pos)
-              if (dd >= 16 * this.spec.K) continue
-              const cost = dd + 0.15 * dist(this.homeWorld(d), o.pos)
+              if (dd >= maxMark16) continue
+              const hdx = (d.hn.x - 0.5) * P.L * dir - o.pos.x
+              const hdy = (d.hn.y - 0.5) * P.W * dir - o.pos.y
+              const cost = dd + 0.15 * Math.sqrt(hdx * hdx + hdy * hdy)
               if (cost < bestCost) {
                 bestCost = cost
                 best = d
@@ -3908,22 +4301,26 @@ export class PesMatch {
             }
             if (best) {
               t.marks[best.slot] = o.pid
-              used.add(best.pid)
-              markedOpps.add(o.pid)
+              usedStamp[best.pid] = stamp
+              markedStamp[o.pid] = stamp
             }
           }
         } else {
-          for (const o of threats) {
+          const stickyBonus = 2.6 * K
+          for (let j = 0; j < threats.length; j++) {
+            const o = threats[j]
             if (o.pid === b.owner) continue
             let best: PesPlayer | null = null
             let bestCost = 1e9
-            for (const d of outfield) {
-              if (used.has(d.pid)) continue
+            for (let i = 0; i < outfield.length; i++) {
+              const d = outfield[i]
+              if (usedStamp[d.pid] === stamp) continue
               const dd = dist(d.pos, o.pos)
-              if (dd >= 16 * this.spec.K) continue
-              const homeD = dist(this.homeWorld(d), o.pos)
-              const sticky = prevMarks[d.slot] === o.pid ? 2.6 * this.spec.K : 0
-              const cost = dd + 0.15 * homeD - sticky
+              if (dd >= maxMark16) continue
+              const hdx = (d.hn.x - 0.5) * P.L * dir - o.pos.x
+              const hdy = (d.hn.y - 0.5) * P.W * dir - o.pos.y
+              const sticky = prevMarks[d.slot] === o.pid ? stickyBonus : 0
+              const cost = dd + 0.15 * Math.sqrt(hdx * hdx + hdy * hdy) - sticky
               if (cost < bestCost) {
                 bestCost = cost
                 best = d
@@ -3931,32 +4328,34 @@ export class PesMatch {
             }
             if (best) {
               t.marks[best.slot] = o.pid
-              used.add(best.pid)
+              usedStamp[best.pid] = stamp
             }
           }
           t.markEvalAt = this.time + 0.20
         }
       } else {
-        for (const o of threats) {
+        for (let j = 0; j < threats.length; j++) {
+          const o = threats[j]
           if (o.pid === b.owner) continue
           let best: PesPlayer | null = null
           let bd = 1e9
-          for (const d of outfield) {
-            if (used.has(d.pid)) continue
+          for (let i = 0; i < outfield.length; i++) {
+            const d = outfield[i]
+            if (usedStamp[d.pid] === stamp) continue
             const dd = dist(d.pos, o.pos)
             if (dd < bd) {
               bd = dd
               best = d
             }
           }
-          if (best && bd < 16 * this.spec.K) {
+          if (best && bd < maxMark16) {
             t.marks[best.slot] = o.pid
-            used.add(best.pid)
+            usedStamp[best.pid] = stamp
           }
         }
       }
-      this.metrics?.tasks(this.tiOf(t), t)
-      if (previous) this.refreshChangedInstructionTasks(t, previous)
+      this.metrics?.tasks(ti as TeamIndex, t)
+      if (trackPrev) this.refreshChangedInstructionTasks(t, this.scratchPrevTasks)
     }
   }
 
@@ -4000,43 +4399,77 @@ export class PesMatch {
     const allowed = !regroup && (counterpress || u <= engagement)
     const emergencyLimit = params.emergencyRadius * K
 
-    const near = outfield
-      .filter((p) => dist(p.pos, ip) <= search)
-      .sort((a, c) => dist(a.pos, ip) - dist(c.pos, ip) || a.pid - c.pid)
+    const scores = this.scratchScore
+    const near = this.scratchNear
+    near.length = 0
+    for (let i = 0; i < outfield.length; i++) {
+      const p = outfield[i]
+      const pd = dist(p.pos, ip) * this.pressWeight(t, p, ip)
+      if (pd <= search) {
+        scores[p.pid] = pd
+        near.push(p)
+      }
+    }
+    near.sort((a, c) => scores[a.pid] - scores[c.pid] || a.pid - c.pid)
 
-    let picked: PesPlayer[] = []
+    const picked = this.scratchPicked
+    picked.length = 0
     const canKeepSchedule = this.tacticalMechanics
       && t.pressEvalAt !== undefined
       && this.time < t.pressEvalAt
       && t.pressOwnerPid === b.owner
     if (canKeepSchedule) {
       const keepLimit = allowed ? search + 2.5 * K : emergencyLimit + 1.0 * K
-      const p1 = prevPresser >= 0 ? outfield.find((p) => p.pid === prevPresser && dist(p.pos, ip) <= keepLimit) : undefined
+      let p1: PesPlayer | undefined
+      if (prevPresser >= 0) {
+        for (let i = 0; i < outfield.length; i++) {
+          const p = outfield[i]
+          if (p.pid === prevPresser && dist(p.pos, ip) <= keepLimit) { p1 = p; break }
+        }
+      }
       if (p1 && maxPress >= 1) {
         picked.push(p1)
-        const p2 = allowed && maxPress >= 2 && prevPresser2 >= 0
-          ? outfield.find((p) => p.pid === prevPresser2 && p.pid !== p1.pid && (counterpress || p.stamina >= 0.45) && dist(p.pos, ip) <= search + 3 * K)
-          : undefined
-        if (p2) picked.push(p2)
+        if (allowed && maxPress >= 2 && prevPresser2 >= 0) {
+          const p2Limit = search + 3 * K
+          for (let i = 0; i < outfield.length; i++) {
+            const p = outfield[i]
+            if (p.pid === prevPresser2 && p.pid !== p1.pid && (counterpress || p.stamina >= 0.45) && dist(p.pos, ip) <= p2Limit) {
+              picked.push(p)
+              break
+            }
+          }
+        }
       }
     }
 
     if (!picked.length || (allowed && maxPress >= 2 && picked.length < 2 && near.length >= 2 && !canKeepSchedule)) {
-      if (allowed) {
-        picked = near.slice(0, 1)
+      picked.length = 0
+      if (allowed && near.length > 0) {
+        const first = near[0]
+        picked.push(first)
         if (maxPress >= 2) {
-          const second = near.find((p) => p !== picked[0] && (!this.tacticalMechanics || counterpress || p.stamina >= 0.45))
-          if (second) picked.push(second)
+          for (let i = 1; i < near.length; i++) {
+            const p = near[i]
+            if (!this.tacticalMechanics || counterpress || p.stamina >= 0.45) {
+              picked.push(p)
+              break
+            }
+          }
         }
-      } else {
-        picked = []
       }
       // 紧急上抢：回撤窗口或逼抢线外，身前 3 米内仍允许 1 名合格防守人上前施压（计入留人上限）。
       if (!picked.length && maxPress >= 1) {
         const boxDangerLimit = this.tacticalMechanics && u <= 0.28 ? Math.min(radius, 9 * K) : emergencyLimit
-        const emergency = outfield
-          .filter((p) => dist(p.pos, ip) <= boxDangerLimit)
-          .sort((a, c) => dist(a.pos, ip) - dist(c.pos, ip) || a.pid - c.pid)[0]
+        let emergency: PesPlayer | null = null
+        let bestD = 1e9
+        for (let i = 0; i < outfield.length; i++) {
+          const p = outfield[i]
+          const dd = dist(p.pos, ip)
+          if (dd <= boxDangerLimit && (dd < bestD || (dd === bestD && (!emergency || p.pid < emergency.pid)))) {
+            bestD = dd
+            emergency = p
+          }
+        }
         if (emergency) picked.push(emergency)
       }
       if (this.tacticalMechanics) {
@@ -4045,9 +4478,16 @@ export class PesMatch {
       }
     }
 
-    t.presser = picked[0] ? picked[0].pid : -1
-    t.presser2 = picked[1] ? picked[1].pid : -1
-    t.cover = near.find((p) => !picked.includes(p))?.pid ?? -1
+    const p0 = picked[0]
+    const p1 = picked[1]
+    t.presser = p0 ? p0.pid : -1
+    t.presser2 = p1 ? p1.pid : -1
+    let coverPid = -1
+    for (let i = 0; i < near.length; i++) {
+      const p = near[i]
+      if (p !== p0 && p !== p1) { coverPid = p.pid; break }
+    }
+    t.cover = coverPid
     this.metrics?.press(ti, picked.length, u, this.inWindow(t.lossAt))
   }
 }

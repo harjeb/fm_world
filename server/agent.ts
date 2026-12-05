@@ -1,4 +1,5 @@
-import type { AITeam, AttrKey, DetailedPosition, EventDef, FormationId, GameState, Lineup, PlayerCard, Position, RoleId, RouteId, Tactics, TrainingAutoConfig, TrainingSession } from '../src/game/types.ts'
+import type { ActiveMatchSave, AITeam, AttrKey, DetailedPosition, EventDef, FormationId, GameState, Lineup, PlayerCard, Position, RoleId, RouteId, Tactics, TrainingAutoConfig, TrainingSession } from '../src/game/types.ts'
+import type { MatchPlayerState, MatchState } from '../src/game/match/types.ts'
 import {
   BOARD_CHOICE_MAX_ROUND,
   BOARD_WAGE_SLIDER_ROUNDS,
@@ -26,11 +27,26 @@ import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visi
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
-import { PEAK_STAGES } from '../src/game/data/peak-stages.generated.ts'
-import { PEAK_STAGE_COUNT, buildPeakTeam } from '../src/game/peak.ts'
+import {
+  PEAK_ENDLESS_CA_CAP,
+  PEAK_ENDLESS_CHAPTER_SIZE,
+  PEAK_FIXED_STAGE_COUNT,
+  PEAK_STAGE_COUNT,
+  buildPeakTeam,
+  canPreviewPeakStage,
+  isEndlessPeakStage,
+  isPeakStageNumber,
+  peakChapterFirstStage,
+  peakChapterOf,
+  peakEndlessChapter,
+  peakPreviewThroughStage,
+  peakStageDef,
+} from '../src/game/peak.ts'
 import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { peakStageReward } from '../src/game/data/peak-rewards.ts'
+import { LEGEND_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
+import { kitRewardDetails } from '../src/game/club-cosmetics.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
 import { applyPeakBreakthrough } from '../src/game/peak-milestones.ts'
@@ -91,13 +107,12 @@ import { leagueDisplayClock, leagueMatchClock } from '../src/game/realtime.ts'
 import {
   SHOUT_LIST,
   SHOUT_LIVE_CUTOFF_MINUTE,
-  SHOUT_MAX_PER_MATCH,
   SHOUT_MOOD_META,
   activeShoutStateOf,
   isShoutKind,
   livePlayerRating,
+  liveShoutStatusOf,
   matchMinuteOf,
-  shoutCooldownSeconds,
   shoutStatusOf,
 } from '../src/game/match/shouts.ts'
 import { injuryUntil } from '../src/game/injury.ts'
@@ -109,6 +124,7 @@ import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
 import { SHOP_BOOK_PRICE, buyShopBook, peakStageShopPoints, shopCatalog, shopPointsOf, shopSeasonIndex } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, publicAchievementSummary } from '../src/game/achievements.ts'
 import { traitNameOf } from '../src/game/data/star-traits.ts'
+import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusTheme } from '../src/game/data/peak-coach.ts'
 import {
   applyLineupPreset,
   autoLineup,
@@ -169,6 +185,7 @@ export type AgentOptions = {
   ratingsById?: () => Record<string, number> | undefined
   /** 按需从 SQLite 补全已拆离存储的战报复盘明细（解说/关键事件/技能统计）。 */
   resolveMatchRecord?: (record: GameState['matchHistory'][number]) => GameState['matchHistory'][number]
+  resolveLiveMatchState?: (active: ActiveMatchSave, base: MatchState, now: number) => MatchState | undefined
 }
 
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -358,28 +375,8 @@ function fixtureView(game: GameState, fixture: ReturnType<typeof playerFixture>)
   }
 }
 
-function matchPlayerView(
-  player: {
-    id: string
-    sourceId: string
-    name: string
-    number: number
-    position: Position
-    role: RoleId
-    routeId?: RouteId
-    stamina: number
-    maxStamina: number
-    injured?: boolean
-    yellowCards?: number
-    shoutState?: import('../src/game/types.ts').PlayerShoutState
-    stats?: import('../src/game/types.ts').PlayerMatchStats
-  },
-  clock = 0,
-  durationSeconds = 900,
-) {
-  const activeMood = player.shoutState && clock >= player.shoutState.appliedAt && clock < player.shoutState.expiresAt
-    ? player.shoutState
-    : null
+function matchPlayerView(player: MatchPlayerState, clock: number, durationSeconds: number) {
+  const activeMood = activeShoutStateOf(player, clock)
   const minute = matchMinuteOf(clock, durationSeconds)
   return {
     id: player.id,
@@ -391,8 +388,11 @@ function matchPlayerView(
     routeId: player.routeId ?? null,
     stamina: player.maxStamina > 0 ? Math.round((player.stamina / player.maxStamina) * 1000) / 10 : 0,
     injured: !!player.injured,
+    onPitch: player.onPitch,
+    cameOff: player.cameOff,
+    sentOff: player.sentOff,
     yellowCards: player.yellowCards ?? 0,
-    rating: player.stats ? livePlayerRating(player as import('../src/game/match/types.ts').MatchPlayerState, Math.max(1, minute)) : null,
+    rating: player.stats ? livePlayerRating(player, Math.max(1, minute)) : null,
     mood: activeMood
       ? {
           kind: activeMood.kind,
@@ -408,13 +408,14 @@ function matchPlayerView(
 }
 
 /** 比赛中的可见信息，和手动比赛页 + 教练面板基本一致。 */
-function matchView(game: GameState, now = Date.now()) {
+function matchView(game: GameState, now = Date.now(), options: AgentOptions = {}) {
   const active = game.activeMatch
   if (!active) return null
-  const engine = restoreActiveEngine(game)
-  if (!engine) return null
-  const state = engine.state
   const preplayed = !!active.preplayed
+  const traced = preplayed ? options.resolveLiveMatchState?.(active, active.engineState as MatchState, now) : undefined
+  const engine = traced ? null : restoreActiveEngine(game)
+  const state = traced ?? engine?.state
+  if (!state) return null
   const liveClock = preplayed ? leagueMatchClock(active, now) : state.clock
   const matchClock = active.context.isLeague || preplayed ? leagueDisplayClock(active, now) : displayClock(state.clock, state.durationSeconds)
   const playerSide = active.context.homeAway
@@ -426,20 +427,19 @@ function matchView(game: GameState, now = Date.now()) {
     ? (state.stats.home.possession / (state.stats.home.possession + state.stats.away.possession)) * 100
     : 50
   const liveShouts = active.liveShouts ?? []
-  const shoutStatus = (() => {
-    if (!preplayed) {
-      return shoutStatusOf(playerTeam, state.clock, state.durationSeconds, { finished: state.finished, preplayed: false })
-    }
-    const mineShouts = liveShouts.filter((s) => s.side === playerSide)
-    const last = mineShouts.at(-1)
-    const cooldownUntil = last ? last.atClock + shoutCooldownSeconds(state.durationSeconds) : 0
-    return shoutStatusOf(
-      { shoutsUsed: mineShouts.length, shoutCooldownUntil: cooldownUntil },
-      liveClock,
-      state.durationSeconds,
-      { finished: state.finished, preplayed: true },
-    )
-  })()
+  const shoutStatus = preplayed
+    ? liveShoutStatusOf(playerTeam, liveShouts, liveClock, state.durationSeconds, state.finished)
+    : shoutStatusOf(playerTeam, state.clock, state.durationSeconds, { finished: state.finished || state.phase === 'shootout' })
+  const snapshot = engine?.snapshot() ?? {
+    clock: state.clock,
+    half: state.half,
+    score: { ...state.score },
+    ball: { ...state.ball },
+    players: state.teams.flatMap((team) => team.players.filter((p) => p.onPitch).map((p) => ({
+      id: p.id, name: p.name, number: p.number, side: p.side, x: p.x, y: p.y,
+      stamina: p.stamina, position: p.position, onPitch: p.onPitch,
+    }))),
+  }
   return {
     opponentId: active.context.opponentId,
     opponentName: active.context.opponentName,
@@ -458,6 +458,7 @@ function matchView(game: GameState, now = Date.now()) {
     score: { ...state.score },
     clock: matchClock,
     half: state.half,
+    phase: state.phase,
     step: state.step,
     finished: state.finished,
     possession: { player: playerSide === 'home' ? homePoss : 100 - homePoss, opponent: playerSide === 'home' ? 100 - homePoss : homePoss },
@@ -483,7 +484,7 @@ function matchView(game: GameState, now = Date.now()) {
     },
     onPitch: playerTeam.players.filter((player) => player.onPitch).map((p) => matchPlayerView(p, state.clock, state.durationSeconds)),
     bench: playerTeam.bench.map((p) => matchPlayerView(p, state.clock, state.durationSeconds)),
-    availableBench: engine.availableBench(playerSide).map((p) => matchPlayerView(p, state.clock, state.durationSeconds)),
+    availableBench: playerTeam.bench.filter((p) => !p.cameOff && !p.onPitch && !p.sentOff).map((p) => matchPlayerView(p, state.clock, state.durationSeconds)),
     commentary: (state.commentary ?? []).map((entry) => ({ ...entry, clock: displayClock(entry.clock, state.durationSeconds) })),
     recentLog: state.log.slice(-12).map((entry) => ({
       seq: entry.seq,
@@ -499,7 +500,7 @@ function matchView(game: GameState, now = Date.now()) {
       shout: entry.shout,
     })),
     instructions: state.instructions,
-    snapshot: { ...engine.snapshot(), clock: displayClock(engine.snapshot().clock, state.durationSeconds) },
+    snapshot: { ...snapshot, clock: displayClock(snapshot.clock, state.durationSeconds) },
   }
 }
 
@@ -520,9 +521,23 @@ function matchSummary(record: GameState['matchHistory'][number]) {
   }
 }
 
+/** 巅峰 221 关起的教练场上加成摘要（属性点）。 */
+function coachBonusSummary(stage: number) {
+  const bonus = peakCoachBonus(stage)
+  if (!bonus) return null
+  return {
+    label: peakCoachBonusTheme(stage).label,
+    totalPoints: peakCoachBonusPoints(stage),
+    attrs: [
+      { attr: bonus.main, points: bonus.mainPoints },
+      ...(bonus.subPoints > 0 ? [{ attr: bonus.sub, points: bonus.subPoints }] : []),
+    ],
+  }
+}
+
 function peakStageSummary(stage: number) {
-  const def = PEAK_STAGES[stage - 1]
-  if (!def) return null
+  if (!isPeakStageNumber(stage)) return null
+  const def = peakStageDef(stage)
   const reward = peakStageReward(stage)
   const book = peakSkillForStage(stage)
   return {
@@ -534,20 +549,38 @@ function peakStageSummary(stage: number) {
     season: def.team.season,
     tier: def.team.tier,
     formationId: def.team.formationId,
-    reward: reward ? { kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage), ...(reward.breakthroughCards ? { breakthroughCards: reward.breakthroughCards } : {}) } : null,
+    coachBonus: coachBonusSummary(stage),
+    reward: reward ? {
+      kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage),
+      ...(reward.breakthroughCards ? { breakthroughCards: reward.breakthroughCards } : {}),
+      ...(reward.kit ? { kit: kitRewardDetails(reward.kit) } : {}),
+    } : null,
     peakSkillDrop: book ? { id: book.id, name: book.name, effect: skillEffectText(book.id, 'rainbow') } : null,
   }
 }
 
 function pveSummaryView(game: GameState, now: number) {
   const cleared = game.pve?.peak.cleared ?? 0
-  const nextStage = cleared < PEAK_STAGE_COUNT ? cleared + 1 : null
+  const challenged = Math.max(game.pve?.peak.challenged ?? 0, cleared)
+  // 1 关起无限延伸：第 100 关之后当前关继续加一，不再是 null。
+  const nextStage = cleared + 1
   const legends = game.pve?.legends ?? {}
   return {
     peak: {
       cleared,
       nextStage,
       totalStages: PEAK_STAGE_COUNT,
+      previewThroughStage: peakPreviewThroughStage(cleared),
+      /** 101 关起是无尽之路；fixedStages 之后不再有固定目录。 */
+      endless: {
+        unlocked: cleared >= PEAK_FIXED_STAGE_COUNT,
+        fixedStages: PEAK_FIXED_STAGE_COUNT,
+        highestCleared: cleared,
+        highestChallenged: challenged,
+        currentChapter: cleared >= PEAK_FIXED_STAGE_COUNT ? peakEndlessChapter(cleared + 1) : null,
+        chapterSize: PEAK_ENDLESS_CHAPTER_SIZE,
+        caCap: PEAK_ENDLESS_CA_CAP,
+      },
       dailyLimit: PEAK_DAILY_LIMIT,
       dailyAttempts: peakDailyStatus(game, now),
       breakthroughCards: game.pve?.peak.breakthroughCards ?? 0,
@@ -565,11 +598,15 @@ function pveSummaryView(game: GameState, now: number) {
   }
 }
 
-function pveCatalogView(game: GameState, now: number, body: Record<string, unknown>) {
+function pveCatalogView(game: GameState, now: number, requestedStage: number | undefined, requestedLegendId: string) {
   const summary = pveSummaryView(game, now)
-  const stages = PEAK_STAGES.map((def) => peakStageSummary(def.stage)!)
+  const previewLimit = summary.peak.previewThroughStage
+  const stages = Array.from({ length: Math.min(PEAK_STAGE_COUNT, previewLimit) }, (_, index) => peakStageSummary(index + 1)!)
+  const firstEndlessStage = Math.max(PEAK_FIXED_STAGE_COUNT + 1, peakChapterFirstStage(peakChapterOf(summary.peak.nextStage)))
+  for (let stage = firstEndlessStage; stage <= previewLimit; stage++) stages.push(peakStageSummary(stage)!)
   const legends = LEGEND_TEAMS.map((def) => {
     const drop = legendSkillForTeam(def.id)
+    const kit = LEGEND_KIT_REWARDS.get(def.id)
     const record = legendRecordOf(game, def.id)
     return {
       id: def.id,
@@ -581,6 +618,7 @@ function pveCatalogView(game: GameState, now: number, body: Record<string, unkno
       formationId: def.formationId,
       note: def.note,
       dropSkill: drop ? { id: drop.id, name: drop.name, effect: drop.effect, goldEffect: skillEffectText(drop.id, 'gold'), rainbowEffect: skillEffectText(drop.id, 'rainbow') } : null,
+      ...(kit ? { firstWinKit: kitRewardDetails(kit) } : {}),
       record,
     }
   })
@@ -597,10 +635,9 @@ function pveCatalogView(game: GameState, now: number, body: Record<string, unkno
       alreadyInSquad: rosterSeeds.has(p.id),
     }))
     : null
-  const requestedStage = body.stage !== undefined ? Number(body.stage) : undefined
-  const requestedLegendId = text(body.legendId)
   let preview: unknown = null
-  if (pveContentReady() && requestedStage !== undefined && Number.isInteger(requestedStage) && requestedStage >= 1 && requestedStage <= PEAK_STAGE_COUNT) {
+  // 无尽关卡按需生成，不依赖 pve-snapshots；固定关卡仍要求内容已加载。
+  if (requestedStage !== undefined && (isEndlessPeakStage(requestedStage) || pveContentReady())) {
     const team = buildPeakTeam(requestedStage)
     preview = {
       kind: 'peak',
@@ -871,7 +908,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     trainingBooksByPlayer: Object.fromEntries(game.roster.map((player) => [player.id, trainingBookLoadout(game, player.id)])),
     candidates: Object.values(game.candidates).map((player) => playerView(player, game, now)),
     cards: cardsOf(game).map((card) => cardView(card, game)),
-    activeMatch: matchView(game, now),
+    activeMatch: matchView(game, now, options),
     matchHistory: game.matchHistory.map(matchSummary),
     challengeHistory: game.challengeHistory.map(matchSummary),
     recentMatches: game.matchHistory.slice(0, 5).map(matchSummary),
@@ -1554,12 +1591,17 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       return { ...result, result: result.ok ? matchView(game, now) : undefined }
     }
     case 'get_pve': {
-      return { ok: true, result: pveCatalogView(game, now, body) }
+      const stage = body.stage === undefined ? undefined : Number(body.stage)
+      if (stage !== undefined) {
+        if (!isPeakStageNumber(stage)) return { ok: false, error: '无效关卡' }
+        if (!canPreviewPeakStage(stage, game.pve?.peak.cleared ?? 0)) return { ok: false, error: '巅峰之路最多只能预览到下一章' }
+      }
+      return { ok: true, result: pveCatalogView(game, now, stage, text(body.legendId)) }
     }
     case 'start_peak_challenge': {
       ensurePve(game)
       const cleared = game.pve?.peak.cleared ?? 0
-      const stage = body.stage === undefined ? Math.min(PEAK_STAGE_COUNT, cleared + 1) : Number(body.stage)
+      const stage = body.stage === undefined ? cleared + 1 : Number(body.stage)
       const result = startPeakChallenge(game, stage, now)
       return { ...result, result: result.ok ? matchView(game, now) : undefined }
     }
@@ -1600,7 +1642,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
             }
           : { ok: false, error: '比赛记录不存在' }
       }
-      const view = matchView(game, now)
+      const view = matchView(game, now, options)
       return view ? { ok: true, result: view } : { ok: false, error: '当前没有进行中的比赛' }
     }
     case 'advance_match': {

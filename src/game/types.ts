@@ -1,8 +1,10 @@
+import type { ClubCosmeticsState, PublicClubCosmetics } from './club-cosmetics.ts'
 import type { ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
 import type { StyleImprint, StyleImprintGain, StyleImprintId } from './style-imprint.ts'
 import type { LegacyDetailedPosition, PitchPosition, PositionLine } from './pitch-zones.ts'
+import type { CoachBondDesignation } from './legend-coach-bond.ts'
 
 export type { LegacyDetailedPosition, PitchPosition, PositionLine }
 
@@ -309,6 +311,9 @@ export type ShopAuxSkillId =
   | 'sh_aux_away_steel'
   | 'sh_aux_tired_grit'
   | 'sh_aux_discipline'
+  | 'sh_aux_mud_adapt'
+  | 'sh_aux_sand_adapt'
+  | 'sh_aux_snow_adapt'
   | ShopReserveAuxSkillId
   | ShopDebuffAuxSkillId
 
@@ -570,12 +575,20 @@ export type WorldClub = AITeamDef & {
 
 export type PromotionMatch = {
   id: string
-  /** qualifier=各区 2/3 名加赛，group=小组循环（瑞士轮），runnerup=小组第二再战，legacy 旧赛制用 quarter/semi/third/final。 */
-  stage: 'qualifier' | 'group' | 'runnerup' | 'quarter' | 'semi' | 'third' | 'final'
+  /** qualifier=各区 2/3 名加赛，group=小组循环（瑞士轮），runnerup=小组第二再战，d1-leg1/d1-leg2=精英双区第 2 名主客场附加赛，legacy 旧赛制用 quarter/semi/third/final。 */
+  stage: 'qualifier' | 'group' | 'runnerup' | 'quarter' | 'semi' | 'third' | 'final' | 'd1-leg1' | 'd1-leg2'
   homeId: string
   awayId: string
   score?: { home: number; away: number }
   shootout?: { home: number; away: number }
+}
+
+export type D1PromotionPlayoff = {
+  /** [首回合主队（常规赛成绩次优）, 次回合主队（常规赛成绩较优）] */
+  teams: [string, string]
+  matches: PromotionMatch[]
+  winnerId?: string
+  finished: boolean
 }
 
 export type PromotionPlayoff = {
@@ -588,6 +601,8 @@ export type PromotionPlayoff = {
   groups?: string[][]
   /** 小组第二再战那一组的球队。 */
   runnerUps?: string[]
+  /** 精英联赛双区第 2 名主客场两回合附加赛（仅双区精英联赛有）。 */
+  d1Playoff?: D1PromotionPlayoff
 }
 
 export type DivisionSeasonHonor = {
@@ -609,8 +624,89 @@ export type WorldSeasonSummary = {
 }
 
 export type RoundNewsEdition = { season: number; round: number; matches: import('./football-news.ts').Story[]; transfers: (import('./football-news.ts').Story & { at: number })[] }
+
+export type DailyBestXIEntry = {
+  slotId: string
+  position: Position
+  slotLabel: string
+  x: number
+  y: number
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  /** 当日有效比赛评分（1.0–10.0，保留 1 位小数）。 */
+  rating: number
+  appearances: number
+  minutes: number
+  goals: number
+  assists: number
+  saves?: number
+  goalsConceded?: number
+  cleanSheets?: number
+  tackles?: number
+  interceptions?: number
+}
+
+export type TierDailyBestXI = {
+  version?: number
+  tier: TierId
+  seasonIndex: number
+  dayIndex: number
+  /** 北京时间日期 YYYY-MM-DD。 */
+  dateLabel: string
+  rounds: number[]
+  formationId: ElevenFormationId
+  avgRating: number
+  /** 当日唯一 MVP 球员 ID（同分按未四舍五入均分、决定性贡献与出场时长唯一决出）。 */
+  mvpPlayerId?: string
+  /** 本期评选主选池最低出场场次与分钟数门槛。 */
+  minAppearances?: number
+  minMinutes?: number
+  updatedAt: number
+  /** 严格按阵型 11 个位置顺序排列的入选球员。 */
+  players: DailyBestXIEntry[]
+}
+
+export type DailyBestXISet = Partial<Record<TierId, TierDailyBestXI>>
+
+export type DailySlotRole = 'GK' | 'CB' | 'FB' | 'CM' | 'WING' | 'ST'
+
+/** 当日未结算轮次的轻量个人表现缓存（仅单机使用；每日 22:00 定稿后即清理）。 */
+export type DailyMatchPlayerPerf = {
+  tier: TierId
+  divisionId: string
+  round: number
+  dayIndex: number
+  playerId: string
+  playerName: string
+  clubId: string
+  clubName: string
+  clubColor: string
+  playedPosition: Position
+  playedRole?: DailySlotRole
+  primaryDetailed?: DetailedPosition
+  preferredSide: 'left' | 'center' | 'right'
+  naturalPositions: PositionTable
+  detailedPositions?: DetailedPositionTable
+  rating: number
+  minutes: number
+  goals: number
+  assists: number
+  saves: number
+  goalsConceded: number
+  cleanSheet?: boolean
+  tackles?: number
+  interceptions?: number
+}
+
 export type WorldState = {
   newsEditions?: Record<string, RoundNewsEdition>
+  /** 每个联赛级别最新一次（每日 22:30）更新的每日最佳阵容。 */
+  dailyBestXI?: DailyBestXISet
+  /** 单机尚未抵达 22:00 结算节点的当日比赛表现缓存，定稿后自动清理。 */
+  dailyBestXIPerf?: Record<number, DailyMatchPlayerPerf[]>
   /** Missing means legacy deterministic generation; only new worlds/seasons enable the new generator. */
   positionGenerationVersion?: 1
   version: 1
@@ -688,8 +784,18 @@ export type AutoSubPlan = {
 }
 
 export type PreferenceLevel = -2 | -1 | 0 | 1 | 2
-export type OutfieldPreferenceKey = 'shoot' | 'dribble' | 'passRisk' | 'cross' | 'forwardRun'
-export type GkPreferenceKey = 'gkDistribution' | 'gkRush'
+/** 外场通用行动偏好（按职责分组展示，每组 5 项）。 */
+export type OutfieldCommonPreferenceKey =
+  | 'shoot' | 'dribble' | 'passRisk' | 'cross' | 'forwardRun'
+  | 'press' | 'trackBack' | 'markTight'
+/** 外场职责专属行动偏好（每个职责 1–2 项，其他职责没有）。 */
+export type OutfieldSignaturePreferenceKey =
+  | 'stepUp' | 'sweepCover' | 'longSwitch'
+  | 'overlap' | 'invert' | 'tuckIn' | 'earlyCross' | 'byline' | 'hugLine' | 'cutInside' | 'curlShot'
+  | 'dropDeep' | 'killerPass' | 'screen' | 'tackleHard' | 'lateRun' | 'longShot'
+  | 'poach' | 'firstTime' | 'holdUp' | 'aerialTarget' | 'runBehind' | 'channelRun' | 'pocket' | 'secondBall'
+export type OutfieldPreferenceKey = OutfieldCommonPreferenceKey | OutfieldSignaturePreferenceKey
+export type GkPreferenceKey = 'gkDistribution' | 'gkRush' | 'gkQuickRelease' | 'gkSweepHigh'
 export type PreferenceKey = OutfieldPreferenceKey | GkPreferenceKey
 export type SlotActionPreferences = Partial<Record<PreferenceKey, PreferenceLevel>>
 
@@ -1079,6 +1185,9 @@ export type ScheduledMatchShout = {
   side: 'home' | 'away'
   kind: ShoutKind
   atClock: number
+  /** 直播提交时钟，用于重算时保留提交前已经执行的自动喊话。 */
+  requestedAtClock?: number
+  clientRequestId?: string
   targetPlayerId?: string
   auto?: boolean
 }
@@ -1093,6 +1202,7 @@ export type MatchShoutReaction = {
 
 export type MatchShoutRecord = {
   clock: number
+  scheduledId?: string
   minute: number
   side: 'home' | 'away'
   kind: ShoutKind
@@ -1160,7 +1270,11 @@ export type MatchLogEntry = {
   /** 射门落点（球门线上的具体位置），回放据此把球踢向角落而不是球门正中。 */
   shotAim?: { x: number; y: number }
   /** 点球大战逐球结算（区别于比赛中的点球）。 */
-  shootoutKick?: { goal: boolean }
+  shootoutKick?: {
+    goal: boolean
+    outcome?: 'goal' | 'save' | 'post' | 'wide'
+    targetY?: number
+  }
   snapshot?: MatchSnapshot
 }
 
@@ -1237,7 +1351,7 @@ export type MatchRecord = {
 
 export type MatchInstruction = {
   step: number
-  kind: 'sub' | 'tactic' | 'shout'
+  kind: 'sub' | 'tactic' | 'shout' | 'auto_subs'
   autoReason?: 'injury' | 'timed' | 'stamina' | 'tactical' | 'plan' | 'ai' | 'auto_shout'
   side?: 'home' | 'away'
   outId?: string
@@ -1249,6 +1363,8 @@ export type MatchInstruction = {
   planRuleName?: string
   shoutKind?: ShoutKind
   targetPlayerId?: string
+  /** kind = auto_subs：教练赛中修改的自动换人计划（供服务器重算核验）。 */
+  plan?: AutoSubPlan
 }
 
 export type Fixture = {
@@ -1305,7 +1421,7 @@ export type SeasonState = {
   fixturesFromSeason?: true
 }
 
-export type AITeamDef = {
+export type AITeamDef = PublicClubCosmetics & {
   id: string
   name: string
   /** 真实球队的英文名；冠军联赛的球队和自定义队名没有这一项。 */
@@ -1323,11 +1439,16 @@ export type AITeamDef = {
 export type AITeam = AITeamDef & {
   lineup: Lineup
   players: Player[]
+  /** 巅峰之旅 221 关起的对手教练场上加成（属性点，只影响本场比赛）。 */
+  coachBonus?: import('./data/peak-coach.ts').PeakCoachBonus
+  legendCoachClubId?: string
   starPlayerIds: string[]
   isPlayer?: boolean
   tier?: TierId
   conference?: ConferenceId
   starCount?: number
+  /** 内部机制：传奇教练本赛季的磨合名单缓存（见 legend-coach-bond.ts），按赛季号失效重算。 */
+  coachBond?: CoachBondDesignation
 }
 
 export type FacilityId = 'stadium' | 'academy' | 'medical' | 'shop' | 'sponsor' | 'psychology' | 'tactics'
@@ -1473,6 +1594,8 @@ export type PveState = {
   legendAttemptCounter?: number
   peak: {
     cleared: number
+    /** 最高挑战过的关卡（开赛即记录，未通关也保留）。 */
+    challenged?: number
     history: PvePeakHistoryEntry[]
     /** 开赛时消耗的游戏日次数；旧存档缺省表示尚未记录。 */
     dailyAttempts?: { day: number; count: number }
@@ -1518,6 +1641,7 @@ export type PairChemistry = {
 export type Chemistry = Record<string, PairChemistry>
 
 export type ShopState = {
+  seasonItemPurchases?: Record<number, Partial<Record<string, number>>>
   /** 当前可用商店点数（跨赛季累计不清零）。 */
   points: number
   /** 已发放过赛季排名点数的赛季编号 → 获得点数（按赛季去重）。 */
@@ -1655,6 +1779,7 @@ export type BoardState = {
 
 export type AchievementClaim = {
   claimedAt: number
+  shopPoints?: number
   /** 由 1.0 上线自动补发给已通关老玩家时为 true。 */
   backfilled?: true
 }
@@ -1676,7 +1801,11 @@ export type AchievementState = {
 }
 
 export type GameState = {
-  /** S3 十二码之夜与 S4 星秀轮抽杯的账号活动状态。 */
+  youthEliteGuidanceTickets?: number
+  youthRefreshTickets?: number
+  minorInjuryHealTickets?: number
+  cosmetics?: ClubCosmeticsState
+  /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
   /** 单机活动赛区；联机版本保存在共享世界，不接受客户端上传。 */
   classicCup?: import('./events/classic-cup.ts').ClassicCup
@@ -1723,6 +1852,8 @@ export type GameState = {
   injuries?: Record<string, number>
   /** Sparse relationships between player instances, independent of equipped cards. */
   chemistry?: Chemistry
+  /** 内部机制：玩家俱乐部本赛季的教练磨合名单缓存（见 legend-coach-bond.ts），按赛季号失效重算。 */
+  coachBond?: CoachBondDesignation
   /** 最近 20 场的出场分钟（按球员 id，玩家和本联赛 AI 球队的都记），俱乐部判断放不放人用。 */
   appearances?: Record<string, number[]>
   /** AI 俱乐部发来的报价（收件箱）。 */
@@ -1799,7 +1930,7 @@ export type AIClubState = {
   cupCeilingClaims?: Partial<Record<string, true>>
   /** 还没兑现的设施升级名额（按轮累计的小数）；二级慢、顶级快。 */
   upgradeProgress?: number
-  /** 这个赛季已经买进几个人（竞拍、签自由球员、挖人），每赛季最多 5 人。 */
+  /** 这个赛季已经买进几个人（竞拍、签自由球员、挖人），按赛季限额：S1–S3 每队 5 人，S4 起 10 人。 */
   transfers?: { season: number; bought: number }
   /**
    * 这一圈培养里已经练过的球员（`id|英文名`）。电脑球队按“原始 CA 从高到低、还没练过的”挑人，
@@ -1814,6 +1945,9 @@ export type AIClubState = {
   legendBooksSeason?: number
   achievements?: AchievementState
   achievementShopPoints?: number
+  youthEliteGuidanceTickets?: number
+  youthRefreshTickets?: number
+  cosmetics?: ClubCosmeticsState
   /** 防止同赛季重读、重建阵容时再次提拔。 */
   academyIntakeSeason?: number
   /** 单机跨赛区只存青训球员的原始快照，不为全世界保存整支阵容。 */
@@ -1844,6 +1978,8 @@ export type MatchContext = {
   homeAway: 'home' | 'away'
   durationSeconds?: number
   offside?: boolean
+  /** 比赛环境（风/场地/天气）：目前只有巅峰无尽关卡会带；缺省 = 标准晴夜草皮。 */
+  environment?: import('./match/environment.ts').MatchEnvironment
 }
 
 export type ActiveMatchSave = {

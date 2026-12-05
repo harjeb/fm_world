@@ -2,7 +2,6 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { finishMatch, restoreActiveEngine, startLegendChallenge } from '../src/game/actions.ts'
@@ -10,6 +9,7 @@ import { nextBeijingMidnight } from '../src/game/calendar.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import type { GameState } from '../src/game/types.ts'
+import { requestApp } from './in-memory-app.ts'
 
 beforeAll(loadPveContent)
 const dirs: string[] = []
@@ -56,16 +56,12 @@ describe('传奇挑战每日限次（现实日 20 次，北京时间 00:00 重�
     dirs.push(dir)
     let app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
     servers.push(app)
-    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
-    let base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
-
-    const register = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'legend-user', password: 'secret123' }) })
+    const register = await requestApp(app, '/api/register', { method: 'POST', body: { username: 'legend-user', password: 'secret123' } })
     expect(register.status).toBe(201)
-    const account = await register.json() as { token: string }
-    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${account.token}` }
-    const get = async () => (await fetch(`${base}/api/game`, { headers })).json() as Promise<{ game: GameState; revision: number }>
-    const start = async (legendId = 'milan-1988-89') => fetch(`${base}/api/legend/start`, { method: 'POST', headers, body: JSON.stringify({ legendId }) })
-    const save = async (game: GameState, revision: number) => fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game, baseRevision: revision }) })
+    const token: string = register.body.token
+    const get = async (): Promise<{ game: GameState; revision: number }> => (await requestApp(app, '/api/game', { token })).body
+    const start = (legendId = 'milan-1988-89') => requestApp(app, '/api/legend/start', { method: 'POST', token, body: { legendId } })
+    const save = (game: GameState, revision: number) => requestApp(app, '/api/game', { method: 'PUT', token, body: { game, baseRevision: revision } })
 
     // 并发点击只允许成功 1 次
     const both = await Promise.all([start(), start()])
@@ -108,7 +104,7 @@ describe('传奇挑战每日限次（现实日 20 次，北京时间 00:00 重�
     // 第 21 次被拒绝，且客户端无法通过 PUT /api/game 伪造传奇比赛
     const exhausted = await start()
     expect(exhausted.status).toBe(400)
-    expect((await exhausted.json()).error).toContain(`${LEGEND_DAILY_LIMIT} 次`)
+    expect(exhausted.body.error).toContain(`${LEGEND_DAILY_LIMIT} 次`)
     state = await get()
     const fake = structuredClone(state.game)
     fake.activeMatch = { context: first, engineState: {}, instructions: [], lineup: fake.lineup, startedAt: clock, coachPausesLeft: 3 }
@@ -120,8 +116,6 @@ describe('传奇挑战每日限次（现实日 20 次，北京时间 00:00 重�
     servers.pop()
     app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
     servers.push(app)
-    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
-    base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     expect((await start()).status).toBe(400)
 
     clock = nextBeijingMidnight(clock)

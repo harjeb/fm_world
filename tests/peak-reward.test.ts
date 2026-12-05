@@ -63,10 +63,10 @@ function readyGame(seed = 12345) {
 }
 
 describe('第 50 关全明星奖励', () => {
-  it('通关后可选一名球员，起始 CA 等比压缩至普通球星起跑线，并保留逐人 PA 与个人上限', () => {
+  it('通关后可选一名球员，大空翼降至 270 且不设计全满，全员平衡在 220–270 且核心球员紧贴大空翼、门将约 245', () => {
     const templateTeam = boss()
     const rawTsubasa = tsubasa()
-    expect(caOf(rawTsubasa.attrs, false)).toBeGreaterThan(1000)
+    expect(caOf(rawTsubasa.attrs, false)).toBeGreaterThan(800)
 
     const game = readyGame()
     expect(peakRewardReady(game)).toBe(true)
@@ -78,13 +78,20 @@ describe('第 50 关全明星奖励', () => {
     expect(added.id).not.toBe(rawTsubasa.id)
     expect(added.id.startsWith('reward-')).toBe(true)
     const startCa = caOf(added.attrs, false)
-    expect(startCa).toBeGreaterThanOrEqual(285)
-    expect(startCa).toBeLessThanOrEqual(295)
+    expect(startCa).toBeGreaterThanOrEqual(269)
+    expect(startCa).toBeLessThanOrEqual(270.5)
     expect(caOf(added.baseAttrs, false)).toBeCloseTo(startCa, 5)
-    expect(added.attrs.passing).toBeCloseTo(added.attrs.shooting, 5)
-    expect(added.attrs.passing).toBeGreaterThan(added.attrs.speed)
-    expect(added.attrs.speed).toBeGreaterThan(added.attrs.strength)
-    expect(added.pa).toBeCloseTo(1500, 5)
+    // 大空翼重设画像：10 号组织核心（传球/盘带 > 射门 > 速度 > 抢断/力量），不再平齐或 7×1500 全满
+    expect(added.attrs.passing).toBeGreaterThan(added.attrs.shooting)
+    expect(added.attrs.dribbling).toBeGreaterThan(added.attrs.shooting)
+    expect(added.attrs.shooting).toBeGreaterThan(added.attrs.speed)
+    expect(added.attrs.speed).toBeGreaterThan(added.attrs.tackling)
+    expect(added.attrs.tackling).toBeGreaterThan(added.attrs.strength)
+    expect(added.pa).toBeGreaterThanOrEqual(1380)
+    expect(added.pa).toBeLessThan(1410)
+    expect(added.ceilings.passing).toBe(1485)
+    expect(added.ceilings.tackling).toBeLessThan(1200)
+    expect(added.ceilings.strength).toBeLessThan(1200)
     expect(added.ceilings).toEqual(rawTsubasa.ceilings)
     expect(added.contract?.wage).toBe(TSUBASA_WAGE)
     expect(TSUBASA_WAGE).toBe(1000)
@@ -92,18 +99,30 @@ describe('第 50 关全明星奖励', () => {
     expect(game.pve!.peak.reward50?.playerId).toBe(added.id)
     expect(peakRewardReady(game)).toBe(false)
 
-    // 全部 16 名全明星入队起步 CA 均压缩在 200–295 区间且严格单调保留梯队关系
+    // 全部 16 名全明星入队起步 CA 严格平衡在 220–270 区间
     for (const star of templateTeam.players) {
       const scaled = scaledPeakRewardAttrs(star)
       const ca = caOf(scaled, star.positions.GK > 0)
-      expect(ca).toBeGreaterThanOrEqual(200)
-      expect(ca).toBeLessThanOrEqual(295)
+      expect(ca, star.name).toBeGreaterThanOrEqual(220)
+      expect(ca, star.name).toBeLessThanOrEqual(270.5)
     }
-    const sawada = templateTeam.players.find((p) => p.enName === 'Takeshi Sawada')!
-    expect(caOf(scaledPeakRewardAttrs(sawada), false)).toBeLessThan(startCa)
+    // 核心外场强力球员（日向/岬太郎/三杉淳）紧贴大空翼（差距 <= 5 CA）
+    for (const enName of ['Kojiro Hyuga', 'Taro Misaki', 'Jun Misugi']) {
+      const star = templateTeam.players.find((p) => p.enName === enName)!
+      const ca = caOf(scaledPeakRewardAttrs(star), false)
+      expect(startCa - ca, enName).toBeGreaterThan(0)
+      expect(startCa - ca, enName).toBeLessThanOrEqual(5.5)
+    }
+    // 门将平衡至 245 左右，避免超过 5 星真实门神
+    const wakabayashi = templateTeam.players.find((p) => p.enName === 'Genzo Wakabayashi')!
+    const wakashimazu = templateTeam.players.find((p) => p.enName === 'Ken Wakashimazu')!
+    expect(caOf(scaledPeakRewardAttrs(wakabayashi), true)).toBeCloseTo(246, 0)
+    expect(caOf(scaledPeakRewardAttrs(wakashimazu), true)).toBeCloseTo(236, 0)
+    const taki = templateTeam.players.find((p) => p.enName === 'Hajime Taki')!
+    expect(caOf(scaledPeakRewardAttrs(taki), false)).toBeLessThan(startCa)
   })
 
-  it('方案 B 存量修复：保留已练成库存卡与现役属性不变，仅压缩 baseAttrs，未培养球员同步压缩并严格幂等', async () => {
+  it('存量修复：将旧版高起跑线与全满上限回调至新平衡，并同步将已培养库存卡与现役属性夹回新有效上限（保留突破卡与俱乐部加成）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-peak-repair-'))
     dirs.push(dir)
     const app1 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
@@ -119,13 +138,19 @@ describe('第 50 关全明星奖励', () => {
     const auth = await reg.json() as { token: string; user: { id: string } }
     await app1.shutdown()
 
-    // 构造旧版直接按 1068.8 CA 入队并已练出 1600+ 成品卡的老账号
+    // 构造旧版按 7×1500 全满上限（另含 1 张射门突破卡 +100 -> 1600）与旧 1068 CA 入队、并练出 1650 全满成品卡的老账号
     const rawTsubasa = tsubasa()
     const store = new AccountStore(dir)
     const account = store.accounts.find((a) => a.id === auth.user.id)!
     const legacyPlayer = structuredClone(rawTsubasa)
     legacyPlayer.id = 'reward-legacy-tsubasa'
     legacyPlayer.seedId = rawTsubasa.id
+    for (const k of ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'] as const) {
+      legacyPlayer.ceilings[k] = k === 'shooting' ? 1600 : 1500
+      legacyPlayer.baseAttrs[k] = 1100
+      legacyPlayer.attrs[k] = 1100
+    }
+    legacyPlayer.pa = 1500
     account.game.pve!.peak.cleared = 50
     account.game.roster.pop()
     account.game.roster.push(legacyPlayer)
@@ -136,23 +161,44 @@ describe('第 50 关全明星奖励', () => {
     sess.completed = true
     const trainedCard = addTrainedCard(account.game, sess)
     expect(equipCard(account.game, legacyPlayer.id, trainedCard.id).ok).toBe(true)
-    const cardAttrsBefore = structuredClone(trainedCard.attrs)
-    const equippedCaBefore = caOf(legacyPlayer.attrs, false)
-    expect(equippedCaBefore).toBeGreaterThan(1300)
-    expect(caOf(legacyPlayer.baseAttrs, false)).toBeGreaterThan(1000)
+    expect(caOf(legacyPlayer.baseAttrs, false)).toBeGreaterThan(700)
 
-    // 另有未培养过的新增第 50 关全明星样本验证单机/未练状态修复
-    const untouched = { ...structuredClone(rawTsubasa), id: 'reward-untouched-hyuga', seedId: rawTsubasa.id }
+    // 另有未培养过的新增第 50 关全明星样本验证单机/未练状态修复与严格幂等
+    const untouched = { ...structuredClone(rawTsubasa), id: 'reward-untouched-tsubasa', seedId: rawTsubasa.id }
+    untouched.ceilings = { ...untouched.ceilings, passing: 1500, shooting: 1500, dribbling: 1500, tackling: 1500, strength: 1500, speed: 1500, acceleration: 1500 }
+    untouched.pa = 1500
     expect(repairPeakRewardBaseAttrs([untouched])).toBe(true)
-    expect(caOf(untouched.baseAttrs, false)).toBeLessThanOrEqual(295)
-    expect(caOf(untouched.attrs, false)).toBeLessThanOrEqual(295)
+    expect(caOf(untouched.baseAttrs, false)).toBeCloseTo(270, 0)
+    expect(caOf(untouched.attrs, false)).toBeCloseTo(270, 0)
+    expect(untouched.ceilings.tackling).toBe(1185)
+    expect(untouched.ceilings.strength).toBe(1165)
     expect(repairPeakRewardBaseAttrs([untouched])).toBe(false)
+
+    // 验证俱乐部上限加成（如 5 连胜成就 +50）在夹紧已培养卡时被正确计入
+    const bonusGame = readyGame(44556)
+    const bonusClaim = claimPeakReward(bonusGame, rawTsubasa.id)
+    expect(bonusClaim.ok).toBe(true)
+    if (bonusClaim.ok) {
+      bonusGame.achievements = { version: 1, unlocked: { feat_league_streak_5: 1 }, claimed: { feat_league_streak_5: { claimedAt: 1 } } }
+      const bSess = createTrainingSession(bonusClaim.player, 888)
+      bSess.candidate.attrs.tackling = 1500
+      bSess.candidate.attrs.passing = 1600
+      bSess.completed = true
+      const bCard = addTrainedCard(bonusGame, bSess)
+      expect(equipCard(bonusGame, bonusClaim.player.id, bCard.id).ok).toBe(true)
+      expect(repairPeakRewardBaseAttrs(bonusGame.roster, bonusGame)).toBe(true)
+      expect(bCard.attrs.tackling).toBe(1185 + 50)
+      expect(bCard.attrs.passing).toBe(1485 + 50)
+      expect(bonusClaim.player.attrs.tackling).toBe(1185 + 50)
+      expect(repairPeakRewardBaseAttrs(bonusGame.roster, bonusGame)).toBe(false)
+    }
 
     store.save(account)
     store.flushSync()
     store.close()
 
-    // 服务器启动后：已装备成品卡与现役 attrs 保持不动，仅 baseAttrs 压缩到 ~290 CA
+    // 服务器启动后：baseAttrs 回调至 ~270，个人上限回到新 5 星有形上限（保留射门突破卡 +100 -> 1545），
+    // 且已培养库存卡与现役装备属性全部同步夹回新有效上限
     const app2 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
     servers.push(app2)
     await new Promise<void>((resolve) => app2.server.listen(0, '127.0.0.1', resolve))
@@ -162,14 +208,24 @@ describe('第 50 关全明星奖励', () => {
       .then((r) => r.json() as Promise<{ game: any; revision: number }>)
     const livePlayer = snap.game.roster.find((p: any) => p.id === 'reward-legacy-tsubasa')
     const liveCard = snap.game.cards.find((c: any) => c.id === trainedCard.id)
-    expect(liveCard.attrs).toEqual(cardAttrsBefore)
-    expect(caOf(livePlayer.attrs, false)).toBeCloseTo(equippedCaBefore, 5)
-    expect(caOf(livePlayer.baseAttrs, false)).toBeGreaterThanOrEqual(285)
-    expect(caOf(livePlayer.baseAttrs, false)).toBeLessThanOrEqual(295)
+    expect(caOf(livePlayer.baseAttrs, false)).toBeGreaterThanOrEqual(269)
+    expect(caOf(livePlayer.baseAttrs, false)).toBeLessThanOrEqual(270.5)
+    expect(livePlayer.ceilings.passing).toBe(1485)
+    expect(livePlayer.ceilings.shooting).toBe(1545)
+    expect(livePlayer.ceilings.tackling).toBe(1185)
+    expect(livePlayer.ceilings.strength).toBe(1165)
+    expect(liveCard.attrs.passing).toBe(1485)
+    expect(liveCard.attrs.shooting).toBe(1545)
+    expect(liveCard.attrs.tackling).toBe(1185)
+    expect(liveCard.attrs.strength).toBe(1165)
+    expect(livePlayer.attrs.tackling).toBe(1185)
+    expect(livePlayer.attrs.shooting).toBe(1545)
 
-    // 模拟旧浏览器标签页上传未修复的 baseAttrs：服务器保存时继续拦住并维持新起跑线
+    // 模拟旧浏览器标签页上传未修复的 baseAttrs 与旧全满卡：服务器保存时继续拦住并同步夹回上限
     const staleGame = structuredClone(snap.game)
-    staleGame.roster.find((p: any) => p.id === 'reward-legacy-tsubasa').baseAttrs = structuredClone(rawTsubasa.attrs)
+    const stalePlayer = staleGame.roster.find((p: any) => p.id === 'reward-legacy-tsubasa')
+    stalePlayer.baseAttrs = structuredClone(rawTsubasa.attrs)
+    stalePlayer.attrs.tackling = 1650
     const putRes = await fetch(`${base2}/api/game`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
@@ -178,8 +234,9 @@ describe('第 50 关全明星奖励', () => {
     expect(putRes.status).toBe(200)
     const afterPut = await fetch(`${base2}/api/game`, { headers: { Authorization: `Bearer ${auth.token}` } })
       .then((r) => r.json() as Promise<{ game: any }>)
-    const savedBase = afterPut.game.roster.find((p: any) => p.id === 'reward-legacy-tsubasa').baseAttrs
-    expect(caOf(savedBase, false)).toBeLessThanOrEqual(295)
+    const savedPlayer = afterPut.game.roster.find((p: any) => p.id === 'reward-legacy-tsubasa')
+    expect(caOf(savedPlayer.baseAttrs, false)).toBeLessThanOrEqual(270.5)
+    expect(savedPlayer.attrs.tackling).toBe(1185)
   })
 
   it('每个账号只能领取一次', () => {

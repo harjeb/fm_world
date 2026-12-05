@@ -1,3 +1,4 @@
+import { publicClubCosmetics } from '../../game/club-cosmetics.ts'
 import {
   CHAT_HISTORY_LIMIT,
   CHAT_MAX_LENGTH,
@@ -8,12 +9,14 @@ import {
   type ChatPublicEntityCard,
   type ChatShareRequest,
   type ChatSharedAchievement,
+  type ChatSharedBestXI,
   type ChatSharedBook,
   type ChatSharedBooks,
   type ChatSharedCard,
   type ChatSharedFacilities,
   type ChatSharedGoalClip,
   type ChatSharedHonors,
+  type ChatSharedPeak,
   type ChatSharedLineup,
   type ChatSharedMatch,
   type ChatSharedPerformance,
@@ -22,6 +25,12 @@ import {
 } from '../../game/chat.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, isChatClubMentionName, matchChatMentionNames } from '../../game/chat-mentions.ts'
 import { cardsOf } from '../../game/cards.ts'
+import {
+  formatBestXIEntryStats,
+  formatDailyBestXIRounds,
+  resolveDailyBestXIMvpId,
+} from '../../game/daily-best-xi.ts'
+import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { worldTierLabel } from '../../game/world.ts'
 import { clubNameKey } from '../../game/club-name.ts'
 import { ATTR_META } from '../../game/data/attributes.ts'
@@ -29,8 +38,9 @@ import { ROUTE_EFFECT_DESC, ROUTE_LABELS } from '../../game/data/events.ts'
 import { DETAILED_TO_POSITION } from '../../game/detailed-positions.ts'
 import { INSTRUCTION_GROUPS, getInstructionField, triOf } from '../../game/pes/tactics.ts'
 import { mainAttrsFor } from '../../game/scale.ts'
-import { POSITIONS, type FacilityId } from '../../game/types.ts'
-import { chatState, isOnlineMode, onlineState, serverNow } from '../../online.ts'
+import { POSITIONS, type DailyBestXIEntry, type FacilityId } from '../../game/types.ts'
+import { chatState, isOnlineMode, onlineState, publicCosmeticsFor, publicWorld, serverNow } from '../../online.ts'
+import { PEAK_STAGE_COUNT } from '../../game/peak.ts'
 import {
   achievementBadgeArt,
   attrHeat,
@@ -41,7 +51,7 @@ import {
   bookTitle,
   caHeat,
   compareRow,
-  crest,
+  crest, clubTitleBadge,
   distinctKit,
   matchPositionBadge,
   matchRatingBadge,
@@ -54,6 +64,8 @@ import {
   tag,
   trophyImage,
 } from '../components.ts'
+import { renderBestXIListView, renderBestXIPitchView, resolveBestXIEntryClub } from '../daily-best-xi.ts'
+import { miniJersey } from '../kit-showcase.ts'
 import { esc, formatAchievementValue, positionLabel, shortName } from '../format.ts'
 import { icon, type IconName } from '../icons.ts'
 import { starRating } from '../stars.ts'
@@ -97,6 +109,8 @@ function pendingKindLabel(kind: ChatShareRequest['kind']): string {
     case 'achievement': return '成就'
     case 'youth': return '青训小妖'
     case 'performance': return '球员数据'
+    case 'peak': return '巅峰进度'
+    case 'best-xi': return '每日最佳阵容'
   }
 }
 
@@ -132,13 +146,21 @@ function renderCardEmbed(msgId: string, card: ChatSharedCard): string {
   </button>`
 }
 
-function renderPublicEntityCard(card: ChatPublicEntityCard): string {
+function currentChatCosmetics(id: string, snapshot: Parameters<typeof publicClubCosmetics>[0]) {
+  const publicClub = publicWorld?.clubs.find(club => club.id === id) ?? game.world?.clubs.find(club => club.id === id)
+  return publicCosmeticsFor(id) ?? publicClubCosmetics(publicClub ?? snapshot)
+}
+
+export function renderPublicEntityCard(card: ChatPublicEntityCard): string {
   if (card.kind === 'club') {
+    const cosmetics = currentChatCosmetics(card.clubId, card)
+    const jersey = miniJersey({ color: sanitizeChatColor(card.color), kit: cosmetics, name: card.name }, `chat-club-${card.clubId}`, 'kit-show-chat')
     return `<button type="button" class="chat-embed chat-embed-card chat-entity-club" data-club-open="${esc(card.clubId)}" aria-label="查看球队 ${esc(card.name)} 名单">
       <div class="chat-embed-card-top">
-        ${crest({ name: card.name, color: sanitizeChatColor(card.color) }, 38)}
-        <div class="chat-embed-card-main"><div class="chat-embed-card-name"><b>${esc(card.name)}</b></div>
+        ${crest({ name: card.name, color: sanitizeChatColor(card.color), ...cosmetics }, 38)}
+        <div class="chat-embed-card-main"><div class="chat-embed-card-name"><b>${styledClubName(card.clubId, card.name, false, cosmetics)}</b>${clubTitleBadge(cosmetics)}</div>
           <div class="chat-embed-card-sub"><span>${esc(card.tier === 'legend' ? '传奇杯特邀' : worldTierLabel(card.tier))}</span><span>· 公开球队</span></div></div>
+        ${jersey}
         <span class="chat-embed-cta">查看球队 ${icon('right', 11)}</span>
       </div>
     </button>`
@@ -147,11 +169,15 @@ function renderPublicEntityCard(card: ChatPublicEntityCard): string {
     <div class="chat-embed-card-top">
       ${playerPortrait({ id: card.playerId, name: card.name, country: card.country ?? '', age: card.age, positions: { [card.position]: 100 } }, 38)}
       <div class="chat-embed-card-main"><div class="chat-embed-card-name">${posBadge(card.position)}<b>${esc(card.name)}</b></div>
-        <div class="chat-embed-card-sub"><span>${esc(card.clubName)}</span>${card.country ? `<span>· ${esc(card.country)}</span>` : ''}${card.age !== undefined ? `<span>· ${card.age}岁</span>` : ''}</div></div>
+        <div class="chat-embed-card-sub"><span>${styledClubName(card.clubId, card.clubName)}</span>${card.country ? `<span>· ${esc(card.country)}</span>` : ''}${card.age !== undefined ? `<span>· ${card.age}岁</span>` : ''}</div></div>
       <div class="chat-embed-ca"><small>CA</small>${caHeat(card.ca)}</div>
     </div>
     <div class="chat-embed-foot"><span class="muted small">公开球员 · 发送时数据</span><span class="chat-embed-cta">查看资料 ${icon('right', 11)}</span></div>
   </button>`
+}
+
+function sharedMatchTeamName(match: ChatSharedMatch | ChatSharedGoalClip, side: 'home' | 'away'): string {
+  return styledClubName(match[`${side}LegendId`], match[`${side}Name`], false, publicClubCosmetics(match[`${side}Cosmetics`]))
 }
 
 function renderMatchEmbed(msgId: string, match: ChatSharedMatch): string {
@@ -163,9 +189,9 @@ function renderMatchEmbed(msgId: string, match: ChatSharedMatch): string {
       <span class="muted small">xG ${match.stats.xg[0].toFixed(2)} - ${match.stats.xg[1].toFixed(2)} · 射门 ${match.stats.shots[0]}-${match.stats.shots[1]}</span>
     </div>
     <div class="chat-embed-scoreline">
-      <span class="chat-embed-team">${crest({ name: match.homeName, color: match.homeColor }, 20)}<b>${esc(match.homeName)}</b></span>
+      <span class="chat-embed-team">${crest({ ...publicClubCosmetics(match.homeCosmetics), name: match.homeName, color: match.homeColor }, 20)}<b>${sharedMatchTeamName(match, 'home')}</b></span>
       <span class="chat-embed-digits">${match.score.home} : ${match.score.away}${match.shootout ? `<small>点 ${match.shootout.home}:${match.shootout.away}</small>` : ''}</span>
-      <span class="chat-embed-team away"><b>${esc(match.awayName)}</b>${crest({ name: match.awayName, color: awayKit }, 20)}</span>
+      <span class="chat-embed-team away"><b>${sharedMatchTeamName(match, 'away')}</b>${crest({ ...publicClubCosmetics(match.awayCosmetics), name: match.awayName, color: awayKit }, 20)}</span>
     </div>
     <div class="chat-embed-foot">
       <span class="muted small">${scorerLine ? esc(`⚽ ${scorerLine}${match.goals.length > 3 ? ' …' : ''}`) : match.mvp ? esc(`最佳：${match.mvp.name}`) : '90 分钟激战'}</span>
@@ -185,9 +211,9 @@ function renderGoalEmbed(msgId: string, shared: ChatSharedGoalClip): string {
       <span class="tag solid">🎬 3D 进球</span>
     </div>
     <div class="chat-embed-scoreline">
-      <span class="chat-embed-team">${crest({ name: shared.homeName, color: homeKit }, 20)}<b>${esc(shared.homeName)}</b></span>
+      <span class="chat-embed-team">${crest({ ...publicClubCosmetics(shared.homeCosmetics), name: shared.homeName, color: homeKit }, 20)}<b>${sharedMatchTeamName(shared, 'home')}</b></span>
       <span class="chat-embed-digits">${shared.scoreAfter.home} : ${shared.scoreAfter.away}</span>
-      <span class="chat-embed-team away"><b>${esc(shared.awayName)}</b>${crest({ name: shared.awayName, color: awayKit }, 20)}</span>
+      <span class="chat-embed-team away"><b>${sharedMatchTeamName(shared, 'away')}</b>${crest({ ...publicClubCosmetics(shared.awayCosmetics), name: shared.awayName, color: awayKit }, 20)}</span>
     </div>
     <div class="chat-embed-foot">
       <span class="muted small">${esc(scorerLine)}</span>
@@ -307,7 +333,7 @@ function renderHonorsEmbed(msgId: string, shared: ChatSharedHonors): string {
     </div>
     <div class="chat-honors-strip num-text">
       <span><small>奖杯</small><b>${shared.trophyTotal}</b></span>
-      <span><small>巅峰</small><b>${shared.peakCleared}/${shared.peakTotal}</b></span>
+      <span><small>巅峰</small><b>${shared.peakCleared > shared.peakTotal ? `无尽 ${shared.peakCleared}` : `${shared.peakCleared}/${shared.peakTotal}`}</b></span>
       <span><small>传奇</small><b>${shared.legendWins}/${shared.legendTotal}</b></span>
       <span><small>成就</small><b>${shared.achUnlocked}/${shared.achTotal}</b></span>
     </div>
@@ -369,6 +395,47 @@ function renderPerformanceEmbed(msgId: string, shared: ChatSharedPerformance): s
   </button>`
 }
 
+function renderPeakEmbed(msgId: string, share: ChatSharedPeak): string {
+  const statusLabel = share.status === 'cleared' ? '已通关'
+    : share.status === 'failed' ? '本关未通关'
+      : share.status === 'playing' ? '挑战中'
+        : '尚未挑战'
+  const progress = share.highestCleared > PEAK_STAGE_COUNT
+    ? `最高通关 ${share.highestCleared} 关（无尽之路）`
+    : `最高通关 ${share.highestCleared} / ${PEAK_STAGE_COUNT}`
+  return `<button type="button" class="chat-embed chat-embed-peak" data-chat-msg="${esc(msgId)}">
+    <span class="chat-embed-head"><b>${share.endless ? '无尽之路' : '巅峰之路'} · 第 ${share.stage} 关</b><span class="chat-embed-tag">${esc(statusLabel)}</span></span>
+    <span class="chat-embed-body">${progress} · 最高挑战 ${share.highestChallenged} 关</span>
+    <span class="chat-embed-body">对手 ${esc(share.opponentName)} · ${esc(share.opponentFormation)}${share.environment ? ` · ${esc(share.environment)}` : ''}</span>
+    <div class="chat-embed-foot"><span>${share.lastScore ? `最近比分 ${share.lastScore.home}:${share.lastScore.away}` : '暂无本关战报'}</span><span class="chat-embed-cta">查看挑战页 ${icon('right', 11)}</span></div>
+  </button>`
+}
+
+function renderBestXIEmbed(msgId: string, shared: ChatSharedBestXI): string {
+  const mvpId = resolveDailyBestXIMvpId(shared)
+  const mvp = (mvpId ? shared.players.find((p) => p.playerId === mvpId) : undefined) ?? shared.players[0]
+  const topOthers = [...shared.players]
+    .filter((p) => p.playerId !== mvp?.playerId)
+    .sort((a, b) => b.rating - a.rating || (b.goals + b.assists) - (a.goals + a.assists))
+    .slice(0, 2)
+  const highlightList = [mvp, ...topOthers].filter((item): item is NonNullable<typeof item> => !!item)
+  const chips = highlightList
+    .map((p) => `<span class="chat-lineup-star${p.playerId === mvp?.playerId ? ' is-mvp' : ''}">${posBadge(p.position)}<span>${esc(shortName(p.playerName))}</span><small class="muted">${esc(p.clubName)}</small><b class="num-text">${p.rating.toFixed(1)}</b></span>`)
+    .join('')
+  const rounds = formatDailyBestXIRounds(shared.rounds)
+  return `<button type="button" class="chat-embed chat-embed-best-xi" data-action="chat-preview-msg" data-msg-id="${esc(msgId)}" aria-label="查看${esc(shared.tierLabel)}每日最佳阵容">
+    <div class="chat-embed-match-meta">
+      <span class="tag gold">${icon('star', 11)} ${esc(shared.tierLabel)}每日最佳 · ${esc(shared.formationId)}</span>
+      <span class="chat-embed-rank num-text">均分 <b>${shared.avgRating.toFixed(1)}</b></span>
+    </div>
+    <div class="chat-lineup-stars">${chips}</div>
+    <div class="chat-embed-foot">
+      <span class="muted small">${esc(shared.dateLabel)} · S${shared.seasonIndex}${rounds ? ` ${esc(rounds)}` : ''}${shared.ownCount > 0 ? ` · 分享队 ${shared.ownCount} 人入选` : ''}</span>
+      <span class="chat-embed-cta">查看阵容图 ${icon('right', 11)}</span>
+    </div>
+  </button>`
+}
+
 function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
   switch (share.kind) {
     case 'card': return renderCardEmbed(msgId, share)
@@ -383,6 +450,8 @@ function renderAttachmentEmbed(msgId: string, share: ChatAttachment): string {
     case 'achievement': return renderAchievementEmbed(msgId, share)
     case 'youth': return renderYouthEmbed(msgId, share)
     case 'performance': return renderPerformanceEmbed(msgId, share)
+    case 'peak': return renderPeakEmbed(msgId, share)
+    case 'best-xi': return renderBestXIEmbed(msgId, share)
   }
 }
 
@@ -485,6 +554,8 @@ export function renderChatDrawer(): string {
   const hasMatches = ((game?.matchHistory?.length ?? 0) + (game?.challengeHistory?.length ?? 0)) > 0
   const hasBooks = (game?.legendBooks?.length ?? 0) > 0
   const hasLineup = (game?.lineup?.starters?.length ?? 0) > 0
+  const bestXISource = (online ? publicWorld?.dailyBestXI : undefined) ?? game?.world?.dailyBestXI
+  const hasBestXI = !!bestXISource && (['champions', 'division1', 'division2'] as const).some((t) => (bestXISource[t]?.players?.length ?? 0) > 0)
   const pending = ui.chatPendingShare
 
   const body = !online
@@ -500,9 +571,10 @@ export function renderChatDrawer(): string {
               const assistant = msg.accountId === CHAT_ASSISTANT_ID
               const mentioned = msg.mentions?.some(m => m.accountId === me)
               const color = sanitizeChatColor(msg.clubColor)
+              const cosmetics = mine ? publicClubCosmetics(game.cosmetics) : currentChatCosmetics(msg.clubId, msg)
               const clubNode = msg.clubId
-                ? `<button class="link chat-club" data-club-open="${esc(msg.clubId)}" title="查看球队名单">${styledClubName(msg.clubId, msg.clubName, mine)}</button>`
-                : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine)}</b>`
+                ? `<button class="link chat-club" data-club-open="${esc(msg.clubId)}" title="查看球队名单">${styledClubName(msg.clubId, msg.clubName, mine, cosmetics)}</button>${clubTitleBadge(cosmetics)}`
+                : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine, cosmetics)}</b>`
               const embed = msg.share ? renderAttachmentEmbed(msg.id, msg.share) : ''
               const entities = assistant && msg.entityCards?.length ? `<div class="chat-entity-list">${msg.entityCards.map(renderPublicEntityCard).join('')}</div>` : ''
               const parts = assistant ? assistantBody(msg) : undefined
@@ -510,7 +582,7 @@ export function renderChatDrawer(): string {
               const shown = preview?.truncated ? { ...msg, text: parts!.prefix + preview.text } : msg
               const more = preview?.truncated ? `… <button type="button" class="link chat-assistant-more" data-action="chat-assistant-detail" data-msg-id="${esc(msg.id)}">显示详情</button>` : ''
               return `<div class="chat-msg ${mine ? 'mine' : ''} ${mentioned && !mine ? 'is-mentioned' : ''}" data-key="${esc(msg.id)}">
-                ${crest({ name: msg.clubName, color }, 26)}
+                ${crest({ name: msg.clubName, color, ...cosmetics }, 26)}
                 <div class="chat-msg-body">
                   <div class="chat-msg-meta">
                     ${assistant ? '' : clubNode}
@@ -549,6 +621,7 @@ export function renderChatDrawer(): string {
               <button type="button" class="btn small ghost" data-action="chat-share-facilities">${icon('stadium', 12)}设施</button>
               <button type="button" class="btn small ghost" data-action="chat-share-books" ${hasBooks ? '' : 'disabled title="书库里还没有技能书"'}>${icon('badge', 12)}书库</button>
               <button type="button" class="btn small ghost" data-action="chat-share-honors">${icon('star', 12)}荣誉</button>
+              <button type="button" class="btn small ghost" data-action="chat-pick-best-xi" ${hasBestXI ? '' : 'disabled title="每日 22:30 公布最佳阵容"'}>${icon('star', 12)}最佳阵</button>
             </div>`}
       </div>
       <div class="chat-mention-slot">${renderMentionPicker()}</div>
@@ -601,7 +674,7 @@ function renderSharedCardModalBody(msg: ChatMessage, card: ChatSharedCard): stri
       ${posBadge(pos)}
       <div class="share-modal-title">
         <h1>${esc(card.playerName)} <small>${esc(card.cardTitle)}</small></h1>
-        <p class="hint">来自 ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 16)} <b>${esc(msg.clubName)}</b>（@${esc(msg.username)}） · 路线：${esc(routeText)}${card.country ? ` · ${esc(card.country)}` : ''}${card.age ? ` · ${card.age}岁` : ''}</p>
+        <p class="hint">来自 ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor), ...publicClubCosmetics(msg) }, 16)} <b>${styledClubName(msg.clubId, msg.clubName, false, msg)}</b> ${clubTitleBadge(msg)}（@${esc(msg.username)}） · 路线：${esc(routeText)}${card.country ? ` · ${esc(card.country)}` : ''}${card.age ? ` · ${card.age}岁` : ''}</p>
       </div>
       <div class="share-modal-ca"><small>当前 CA</small>${caHeat(card.ca, 1)}</div>
     </div>
@@ -635,17 +708,17 @@ function renderSharedMatchModalBody(msg: ChatMessage, match: ChatSharedMatch): s
       <span class="share-goal-min num-text">${esc(g.minute)}</span>
       <b>${esc(g.playerName)}</b>
       ${g.assistName ? `<small class="muted">（${esc(g.assistName)} 助攻）</small>` : ''}
-      <span class="tag">${g.side === 'home' ? esc(match.homeName) : esc(match.awayName)}</span>
+      <span class="tag">${sharedMatchTeamName(match, g.side)}</span>
       <button type="button" class="btn small ghost share-goal-3d" data-action="chat-highlight-3d" data-msg-id="${esc(msg.id)}" data-goal-index="${idx}" title="3D 重演此粒进球">🎬 3D</button>
     </div>`).join('')
   const hlItems = match.highlights.map((h) => `<span class="hl-chip is-static"><span class="hl-chip-badge">${esc(h.badge)}</span><span>${esc(h.shortLabel)}</span></span>`).join('')
   const sharedPlayers = match.players ?? []
-  const renderSharedPlayersCol = (side: 'home' | 'away', teamName: string) => {
+  const renderSharedPlayersCol = (side: 'home' | 'away') => {
     const list = sharedPlayers.filter((p) => p.side === side)
     if (list.length === 0) return ''
     const swatch = side === 'home' ? 'cmp-swatch-home' : 'cmp-swatch-away'
     return `<div class="share-match-players-col">
-      <div class="share-match-players-head"><i class="swatch ${swatch}"></i><span>${esc(teamName)}</span></div>
+      <div class="share-match-players-head"><i class="swatch ${swatch}"></i><span>${sharedMatchTeamName(match, side)}</span></div>
       <div class="share-match-players-list">
         ${list.map((p) => `<div class="share-player-row">
           ${matchRatingBadge(p.rating, { compact: true })}
@@ -661,8 +734,8 @@ function renderSharedMatchModalBody(msg: ChatMessage, match: ChatSharedMatch): s
     ? `<div class="share-card-sec" style="--home:${esc(homeKit)};--away:${esc(awayKit)}">
         <h3>球员评分与简要数据</h3>
         <div class="share-match-players">
-          ${renderSharedPlayersCol('home', match.homeName)}
-          ${renderSharedPlayersCol('away', match.awayName)}
+          ${renderSharedPlayersCol('home')}
+          ${renderSharedPlayersCol('away')}
         </div>
       </div>`
     : ''
@@ -670,21 +743,21 @@ function renderSharedMatchModalBody(msg: ChatMessage, match: ChatSharedMatch): s
   return `
     <div class="share-match-top">
       <span class="tag info">${esc(match.competition)}</span>
-      <span class="muted small">由 @${esc(msg.username)}（${esc(msg.clubName)}）分享</span>
+      <span class="muted small">由 @${esc(msg.username)}（${styledClubName(msg.clubId, msg.clubName, false, msg)}）分享</span>
     </div>
     <section class="report-score share-match-score" style="--home:${esc(homeKit)};--away:${esc(awayKit)}">
-      <span class="share-team-col home">${crest({ name: match.homeName, color: homeKit }, 30)}<b>${esc(match.homeName)}</b></span>
+      <span class="share-team-col home">${crest({ ...publicClubCosmetics(match.homeCosmetics), name: match.homeName, color: homeKit }, 30)}<b>${sharedMatchTeamName(match, 'home')}</b></span>
       <div class="report-digits">
         <b>${match.score.home} : ${match.score.away}</b>
         ${match.shootout ? `<small>点球 ${match.shootout.home}:${match.shootout.away}</small>` : ''}
       </div>
-      <span class="share-team-col away"><b>${esc(match.awayName)}</b>${crest({ name: match.awayName, color: awayKit }, 30)}</span>
+      <span class="share-team-col away"><b>${sharedMatchTeamName(match, 'away')}</b>${crest({ ...publicClubCosmetics(match.awayCosmetics), name: match.awayName, color: awayKit }, 30)}</span>
     </section>
     ${match.mvp ? `<div class="banner gold share-mvp-bar">${icon('star', 15)}<b>本场最佳：${esc(match.mvp.name)}</b><span>${esc(match.mvp.line)}</span></div>` : ''}
     <div class="share-match-cols" style="--home:${esc(homeKit)};--away:${esc(awayKit)}">
       <div class="share-card-sec">
         <h3>核心统计对比</h3>
-        <div class="cmp-head"><span><i class="swatch cmp-swatch-home"></i>${esc(match.homeName)}</span><span>${esc(match.awayName)}<i class="swatch cmp-swatch-away"></i></span></div>
+        <div class="cmp-head"><span><i class="swatch cmp-swatch-home"></i>${sharedMatchTeamName(match, 'home')}</span><span>${sharedMatchTeamName(match, 'away')}<i class="swatch cmp-swatch-away"></i></span></div>
         ${compareRow('控球率', match.stats.possession[0], match.stats.possession[1], `${match.stats.possession[0]}%`, `${match.stats.possession[1]}%`)}
         ${compareRow('射门', match.stats.shots[0], match.stats.shots[1])}
         ${compareRow('射正', match.stats.shotsOnTarget[0], match.stats.shotsOnTarget[1])}
@@ -715,9 +788,9 @@ function renderSharedFacilitiesModalBody(msg: ChatMessage, shared: ChatSharedFac
 
   return `
     <div class="share-modal-head">
-      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 46)}
+      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor), ...publicClubCosmetics(msg) }, 46)}
       <div class="share-modal-title">
-        <h1>${esc(msg.clubName)} <small>俱乐部设施</small></h1>
+        <h1>${styledClubName(msg.clubId, msg.clubName, false, msg)} ${clubTitleBadge(msg)} <small>俱乐部设施</small></h1>
         <p class="hint">由 @${esc(msg.username)} 分享 · 第 ${shared.seasonIndex} 赛季 · ${esc(shared.tierLabel)}</p>
       </div>
       <div class="share-modal-ca"><small>总阶段</small><b class="num-text share-big-num">${shared.totalStages}<small>/${shared.maxTotalStages}</small></b></div>
@@ -740,7 +813,7 @@ function renderSharedBookModalBody(msg: ChatMessage, shared: ChatSharedBook): st
       <span class="share-book-art-lg">${bookArt(shared.tier, 54, shared.label)}</span>
       <div class="share-modal-title">
         <h1>${bookTitle(shared.label, shared.tier)}</h1>
-        <p class="hint">由 ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 16)} <b>${esc(msg.clubName)}</b>（@${esc(msg.username)}）分享 · ${BOOK_TIER_NAME[shared.tier]}技能书 · ${BOOK_CAT_LABEL[shared.category]}</p>
+        <p class="hint">由 ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor), ...publicClubCosmetics(msg) }, 16)} <b>${styledClubName(msg.clubId, msg.clubName, false, msg)}</b> ${clubTitleBadge(msg)}（@${esc(msg.username)}）分享 · ${BOOK_TIER_NAME[shared.tier]}技能书 · ${BOOK_CAT_LABEL[shared.category]}</p>
       </div>
     </div>
     <div class="share-book-effect-box tier-${shared.tier}">
@@ -767,9 +840,9 @@ function renderSharedBooksModalBody(msg: ChatMessage, shared: ChatSharedBooks): 
     </div>`).join('')
   return `
     <div class="share-modal-head">
-      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 46)}
+      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor), ...publicClubCosmetics(msg) }, 46)}
       <div class="share-modal-title">
-        <h1>${esc(msg.clubName)} <small>技能书库</small></h1>
+        <h1>${styledClubName(msg.clubId, msg.clubName, false, msg)} ${clubTitleBadge(msg)} <small>技能书库</small></h1>
         <p class="hint">由 @${esc(msg.username)} 分享 · 永久保留、培养期不消耗</p>
       </div>
       <div class="share-modal-ca"><small>总藏书</small><b class="num-text share-big-num">${shared.total} 本</b></div>
@@ -811,10 +884,10 @@ function renderSharedTacticsModalBody(msg: ChatMessage, shared: ChatSharedTactic
 
   return `
     <div class="share-modal-head">
-      ${crest({ name: msg.clubName, color }, 46)}
+      ${crest({ name: msg.clubName, color, ...publicClubCosmetics(msg) }, 46)}
       <div class="share-modal-title">
         <h1>${esc(shared.presetName || '战术方案')} <small>${esc(shared.formationLabel)}</small></h1>
-        <p class="hint">来自 <b>${esc(msg.clubName)}</b>（@${esc(msg.username)}） · 风格：${esc(shared.styleName)}${shared.styleAdjusted ? '（已微调）' : ''} · 计划：${esc(shared.matchPlanName)}</p>
+        <p class="hint">来自 <b>${styledClubName(msg.clubId, msg.clubName, false, msg)}</b> ${clubTitleBadge(msg)}（@${esc(msg.username)}） · 风格：${esc(shared.styleName)}${shared.styleAdjusted ? '（已微调）' : ''} · 计划：${esc(shared.matchPlanName)}</p>
       </div>
       <div class="share-modal-ca"><small>战术执行</small><b class="num-text share-big-num">${shared.familiarityPct}%</b></div>
     </div>
@@ -860,9 +933,9 @@ function renderSharedLineupModalBody(msg: ChatMessage, shared: ChatSharedLineup)
 
   return `
     <div class="share-modal-head">
-      ${crest({ name: msg.clubName, color }, 46)}
+      ${crest({ name: msg.clubName, color, ...publicClubCosmetics(msg) }, 46)}
       <div class="share-modal-title">
-        <h1>${esc(msg.clubName)} <small>首发十一人 · ${esc(shared.formationLabel)}</small></h1>
+        <h1>${styledClubName(msg.clubId, msg.clubName, false, msg)} ${clubTitleBadge(msg)} <small>首发十一人 · ${esc(shared.formationLabel)}</small></h1>
         <p class="hint">由 @${esc(msg.username)} 分享 · ${esc(shared.tierLabel)} · ${esc(shared.styleName)} · 均 CA ${shared.avgCa} · 执行 ${shared.familiarityPct}%</p>
       </div>
       <div class="share-modal-ca"><small>球队 RANK</small><b class="num-text share-big-num">${shared.rating.toLocaleString()}</b></div>
@@ -890,9 +963,9 @@ function renderSharedHonorsModalBody(msg: ChatMessage, shared: ChatSharedHonors)
 
   return `
     <div class="share-modal-head">
-      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 48)}
+      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor), ...publicClubCosmetics(msg) }, 48)}
       <div class="share-modal-title">
-        <h1>${esc(msg.clubName)} <small>荣誉与进度</small></h1>
+        <h1>${styledClubName(msg.clubId, msg.clubName, false, msg)} ${clubTitleBadge(msg)} <small>荣誉与进度</small></h1>
         <p class="hint">由 @${esc(msg.username)} 分享 · 第 ${shared.seasonIndex} 赛季 · ${esc(shared.tierLabel)}${shared.leagueRank ? `（第 ${shared.leagueRank}/${shared.leagueSize} 名）` : ''}</p>
       </div>
       <div class="share-modal-ca"><small>球队 RANK</small><b class="num-text share-big-num">${shared.rating.toLocaleString()}</b></div>
@@ -900,7 +973,7 @@ function renderSharedHonorsModalBody(msg: ChatMessage, shared: ChatSharedHonors)
     <div class="share-kpi-strip">
       <div class="share-kpi"><span>杯赛奖杯</span><b class="num-text">${shared.trophyTotal} 座</b></div>
       <div class="share-kpi"><span>联赛冠军</span><b class="num-text">${shared.leagueTitles} 冠</b></div>
-      <div class="share-kpi"><span>巅峰之路</span><b class="num-text">${shared.peakCleared} / ${shared.peakTotal}</b></div>
+      <div class="share-kpi"><span>巅峰之路</span><b class="num-text">${shared.peakCleared > shared.peakTotal ? `无尽 ${shared.peakCleared} 关` : `${shared.peakCleared} / ${shared.peakTotal}`}</b></div>${shared.peakCleared > shared.peakTotal && shared.peakChallenged ? `<div class="share-kpi"><span>最高挑战</span><b class="num-text">第 ${shared.peakChallenged} 关</b></div>` : ''}
       <div class="share-kpi"><span>传奇挑战</span><b class="num-text">${shared.legendWins} / ${shared.legendTotal}</b></div>
       <div class="share-kpi"><span>俱乐部成就</span><b class="num-text">${shared.achUnlocked} / ${shared.achTotal}</b></div>
       <div class="share-kpi"><span>球迷规模</span><b class="num-text">${shared.fans.toLocaleString()}</b></div>
@@ -918,7 +991,7 @@ function renderSharedAchievementModalBody(msg: ChatMessage, shared: ChatSharedAc
       ${achievementBadgeArt(shared.badge, 54)}
       <div class="share-modal-title">
         <h1>${esc(shared.title)} <small>成就</small></h1>
-        <p class="hint">${esc(msg.clubName)} · @${esc(msg.username)}</p>
+        <p class="hint">${styledClubName(msg.clubId, msg.clubName, false, msg)} · @${esc(msg.username)}</p>
       </div>
       <div class="share-modal-ca"><small>最高纪录</small><b class="num-text share-big-num">${esc(formatAchievementValue(shared.best, shared.unit, shared.recordLowerBound))}</b></div>
     </div>
@@ -936,7 +1009,7 @@ function renderSharedYouthModalBody(msg: ChatMessage, shared: ChatSharedYouth): 
       ${posBadge(pos)}
       <div class="share-modal-title">
         <h1>${esc(shared.playerName)} ${tag(shared.tierLabel, shared.tier === 'genius' ? 'gold' : 'info')}</h1>
-        <p class="hint">来自 ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 16)} <b>${esc(msg.clubName)}</b>（@${esc(msg.username)}） · ${shared.age} 岁 · ${esc(shared.positionLabel)} · ${esc(shared.country)}</p>
+        <p class="hint">来自 ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor), ...publicClubCosmetics(msg) }, 16)} <b>${styledClubName(msg.clubId, msg.clubName, false, msg)}</b> ${clubTitleBadge(msg)}（@${esc(msg.username)}） · ${shared.age} 岁 · ${esc(shared.positionLabel)} · ${esc(shared.country)}</p>
       </div>
     </div>
     <div class="share-kpi-strip share-kpi-strip-2">
@@ -981,9 +1054,46 @@ function renderSharedPerformanceModalBody(msg: ChatMessage, shared: ChatSharedPe
     count(t.interceptions, '拦截'), ['拦截 / 90', per90(t.interceptions, t.minutes)], count(t.touches, '触球'), count(t.distance, '跑动距离（米）'), ['跑动距离 / 90（米）', per90(t.distance, t.minutes)], count(t.yellowCards, '黄牌'), count(t.redCards, '红牌'),
     count(t.rating !== null && t.coverage.rating ? t.rating / t.coverage.rating : null, '平均评分', t.coverage.rating, 1),
   ]
-  return `<div class="share-modal-head"><div class="share-modal-title"><h1>${esc(shared.playerName)} <small>球员数据</small></h1><p class="hint">${esc(msg.clubName)} · @${esc(msg.username)} · ${esc(performancePeriodLabel(shared))} · ${esc(performanceCompetitionLabel(shared))}</p></div></div>
+  return `<div class="share-modal-head"><div class="share-modal-title"><h1>${esc(shared.playerName)} <small>球员数据</small></h1><p class="hint">${styledClubName(msg.clubId, msg.clubName, false, msg)} · @${esc(msg.username)} · ${esc(performancePeriodLabel(shared))} · ${esc(performanceCompetitionLabel(shared))}</p></div></div>
     <div class="share-card-sec"><h3>正式赛事数据</h3><dl class="facts">${rows.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></div>
     <p class="hint">仅统计分享时已保存的联赛与赛季杯赛战报；未收录的场次不计入。新增数据仅汇总有记录的场次，括号为已记录 / 出场场次；— 表示无法计算。该卡片为分享时快照，不会自动更新。</p>`
+}
+
+function resolveSharedBestXIClub(entry: DailyBestXIEntry): ReturnType<typeof resolveBestXIEntryClub> {
+  if (game?.world) return resolveBestXIEntryClub(entry, game.world, isOnlineMode() ? publicWorld : null)
+  const ownClubId = isOnlineMode() ? publicWorld?.ownClubId : null
+  const isOwn = entry.clubId === PLAYER_TEAM_ID || (!!ownClubId && entry.clubId === ownClubId)
+  return {
+    displayClubId: isOwn ? PLAYER_TEAM_ID : entry.clubId,
+    clubName: isOwn && game?.clubName ? game.clubName : entry.clubName,
+    clubColor: sanitizeChatColor(entry.clubColor),
+    isOwn,
+  }
+}
+
+function renderSharedBestXIModalBody(msg: ChatMessage, shared: ChatSharedBestXI): string {
+  const mvpId = resolveDailyBestXIMvpId(shared)
+  const mvp = (mvpId ? shared.players.find((p) => p.playerId === mvpId) : undefined) ?? shared.players[0]
+  const mvpClub = mvp ? resolveSharedBestXIClub(mvp) : undefined
+  const rounds = formatDailyBestXIRounds(shared.rounds)
+  return `
+    <div class="share-modal-head">
+      ${crest({ name: msg.clubName, color: sanitizeChatColor(msg.clubColor) }, 46)}
+      <div class="share-modal-title">
+        <h1>${esc(shared.tierLabel)} · 每日最佳阵容 <small>${esc(shared.formationId)}</small></h1>
+        <p class="hint">由 @${esc(msg.username)}（${esc(msg.clubName)}）分享 · ${esc(shared.dateLabel)} · 第 ${shared.seasonIndex} 赛季${rounds ? ` ${esc(rounds)}` : ''}${shared.ownCount > 0 ? ` · 本队 ${shared.ownCount} 人入选` : ''}</p>
+      </div>
+      <div class="share-modal-ca"><small>阵容均分</small><b class="num-text share-big-num">${shared.avgRating.toFixed(1)}</b></div>
+    </div>
+    ${mvp && mvpClub ? `<div class="banner gold share-mvp-bar">${icon('star', 15)}<b>今日 MVP：${esc(mvp.playerName)}（${esc(mvpClub.clubName)}）· ${mvp.rating.toFixed(1)} 分</b><span>${esc(formatBestXIEntryStats(mvp))}</span></div>` : ''}
+    <div class="bxi-grid">
+      ${renderBestXIPitchView(shared, resolveSharedBestXIClub, { compact: true })}
+      ${renderBestXIListView(shared, resolveSharedBestXIClub)}
+    </div>
+    <div class="share-modal-foot">
+      <button type="button" class="btn" data-action="best-xi-copy-text" data-msg-id="${esc(msg.id)}">${icon('copy', 14)}复制文字榜单</button>
+      <button type="button" class="btn primary" data-action="best-xi-poster" data-msg-id="${esc(msg.id)}">${icon('image', 14)}生成分享图</button>
+    </div>`
 }
 
 function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatSharedGoalClip>): string {
@@ -999,6 +1109,8 @@ function modalLabelOf(msg: ChatMessage, share: Exclude<ChatAttachment, ChatShare
     case 'achievement': return `${share.title} 成就详情`
     case 'youth': return `${share.playerName} 青训小妖名片`
     case 'performance': return `${share.playerName} 球员数据`
+    case 'peak': return `巅峰之路 · 第 ${share.stage} 关`
+    case 'best-xi': return `${share.tierLabel} 每日最佳阵容 (${share.dateLabel})`
   }
 }
 
@@ -1035,9 +1147,11 @@ export function renderChatShareModal(): string {
     case 'achievement': content = renderSharedAchievementModalBody(msg, share); break
     case 'youth': content = renderSharedYouthModalBody(msg, share); break
     case 'performance': content = renderSharedPerformanceModalBody(msg, share); break
+    case 'best-xi': content = renderSharedBestXIModalBody(msg, share); break
   }
+  const wideCls = share.kind === 'best-xi' ? ' is-wide' : ''
   return `<div class="overlay chat-share-overlay" data-action="chat-preview-close">
-    <div class="modal share-preview-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(modalLabelOf(msg, share))}">
+    <div class="modal share-preview-modal${wideCls}" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(modalLabelOf(msg, share))}">
       <button class="modal-close" data-action="chat-preview-close" aria-label="关闭">${icon('close', 16)}</button>
       ${content}
     </div>

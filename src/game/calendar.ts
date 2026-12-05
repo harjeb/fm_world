@@ -1,3 +1,5 @@
+import type { SeasonState } from './types.ts'
+
 /**
  * 赛季赛程与时间基准（单机、联机共用）：
  *
@@ -46,6 +48,23 @@ export function nextBeijingMidnight(at: number): number {
   return (beijingDayIndex(at) + 1) * DAY_MS - BEIJING_OFFSET_MS
 }
 
+/** 自由市场每日刷新时间：北京时间 22:30。 */
+export const FREE_MARKET_REFRESH_HOUR_BJ = 22
+export const FREE_MARKET_REFRESH_MINUTE_BJ = 30
+export const FREE_MARKET_REFRESH_LABEL = '22:30'
+/** 相对北京时间 00:00 的日切偏移（提前 1.5 小时，使 22:30 切换至下一市场日且 00:00 不重复刷新）。 */
+const FREE_MARKET_DAY_SHIFT_MS = (24 - FREE_MARKET_REFRESH_HOUR_BJ) * HOUR_MS - FREE_MARKET_REFRESH_MINUTE_BJ * 60 * 1000
+
+/** 自由市场刷新日编号（每天北京时间 22:30 递增，00:00 不重复切换）。 */
+export function freeMarketDayIndex(at: number): number {
+  return beijingDayIndex(at + FREE_MARKET_DAY_SHIFT_MS)
+}
+
+/** 下一次自由市场刷新（北京时间 22:30）的 Unix 毫秒时间戳。 */
+export function nextFreeMarketRefreshAt(at: number): number {
+  return (freeMarketDayIndex(at) + 1) * DAY_MS - BEIJING_OFFSET_MS - FREE_MARKET_DAY_SHIFT_MS
+}
+
 /** 第 slot 个开赛时间点（从 1970-01-01 起编号，按存档时钟）。 */
 function slotTime(slot: number): number {
   const per = KICKOFF_UTC_HOURS.length
@@ -74,6 +93,12 @@ function slotAtOrBefore(at: number): number {
 export function kickoffAtForRound(startedAt: number, round: number, shift = 0): number {
   const index = Math.max(0, Math.round(round) - 1)
   return slotTime(slotAtOrAfter(startedAt + shift) + index) - shift
+}
+
+/** 已经排定的联赛时间优先，旧存档无字段才回退原始日历。 */
+export function seasonRoundKickoff(season: SeasonState, round: number): number {
+  const fixture = season.fixtures.find(item => item.round === round && Number.isFinite(item.kickoffAt))
+  return fixture?.kickoffAt ?? kickoffAtForRound(season.startedAt, round, season.clockShift)
 }
 
 /** 到 now 为止已经开过球的轮数（0 到 cap）。 */

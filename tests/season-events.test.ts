@@ -227,10 +227,11 @@ describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起�
     expect(game.seasonEvents!.draft!.seats[0].players).toHaveLength(1)
   })
 
-  it('活动页 S3 渲染十二码之夜、S4 渲染 TCG 星秀轮抽杯，且不含任意球实验室', () => {
+  it('活动页 S3 渲染十二码之夜、S4 渲染 TCG 星秀轮抽杯、S5 起轮换经典国家队杯，且不含任意球实验室', () => {
     expect(featuredEventForSeason(3)).toBe('penalty')
-    for (const s of [4, 5, 6]) {
-      expect(featuredEventForSeason(s)).toBe('draft')
+    expect(featuredEventForSeason(4)).toBe('draft')
+    for (const s of [5, 6]) {
+      expect(featuredEventForSeason(s)).toBe('classic')
     }
     expect(PENALTY_STAGES).toHaveLength(9)
 

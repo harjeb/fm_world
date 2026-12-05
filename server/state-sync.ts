@@ -582,7 +582,8 @@ export function projectAiTeam(team: AITeam, slim: boolean): AITeam {
     }
     return out as unknown as Player
   })
-  return { ...team, players }
+  const { coachBond: _coachBond, ...rest } = team
+  return { ...rest, players }
 }
 
 const slimRecordCache = new WeakMap<MatchRecord, { sig: string; value: MatchRecord }>()

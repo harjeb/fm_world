@@ -20,7 +20,7 @@ export function youthGuidanceIssue(game: GameState, member: YouthMember, id: You
 }
 
 type YouthGuidancePurchase =
-  | { ok: true; guidanceId: YouthGuidanceId; playerId: string; price: number; points: number }
+  | { ok: true; guidanceId: YouthGuidanceId; playerId: string; price: number; points: number; usedTicket: boolean }
   | { ok: false; error: string }
 
 /** 购买与应用为同一笔操作；已结算或购买前的成长不加倍。 */
@@ -31,7 +31,8 @@ export function buyYouthGuidance(game: GameState, guidanceId: unknown, playerId:
   if (!member) return { ok: false, error: '球员不在青训营' }
   const initialIssue = youthGuidanceIssue(game, member, guidanceId, now)
   if (initialIssue) return { ok: false, error: initialIssue }
-  const { price } = YOUTH_GUIDANCE_OFFERS[guidanceId]
+  const usedTicket = guidanceId === 'elite' && (game.youthEliteGuidanceTickets ?? 0) > 0
+  const price = usedTicket ? 0 : YOUTH_GUIDANCE_OFFERS[guidanceId].price
   ensureShop(game)
   const shop = game.shop!
   if (shop.points < price) return { ok: false, error: `商店碎片不足：需要 ${price} 碎片，当前 ${shop.points} 碎片` }
@@ -39,6 +40,7 @@ export function buyYouthGuidance(game: GameState, guidanceId: unknown, playerId:
   const issue = youthGuidanceIssue(game, member, guidanceId, now)
   if (issue) return { ok: false, error: issue }
   member.guidance = { ...member.guidance, ...(guidanceId === 'advanced' ? { advancedAt: now } : { elite: true }) }
+  if (usedTicket) game.youthEliteGuidanceTickets!--
   shop.points -= price
-  return { ok: true, guidanceId, playerId, price, points: shop.points }
+  return { ok: true, guidanceId, playerId, price, points: shop.points, usedTicket }
 }

@@ -4,8 +4,8 @@ import { esc } from './format.ts'
  * 全局提示框。放在 #app 之外，重绘不会碰它，也不会被表格的滚动容器裁掉。
  * 元素带上 tipAttrs() 的属性就有提示：鼠标悬停、键盘聚焦都会显示，触屏上点一下显示。
  */
-export function tipAttrs(title: string, body: string, options?: { details?: boolean }): string {
-  return `data-tip-title="${esc(title)}" data-tip="${esc(body)}"${options?.details ? ' data-tip-details' : ''} tabindex="0" aria-label="${esc(`${title}：${body}`)}"`
+export function tipAttrs(title: string, body: string, options?: { details?: boolean; focusable?: boolean }): string {
+  return `data-tip-title="${esc(title)}" data-tip="${esc(body)}"${options?.details ? ' data-tip-details' : ''}${options?.focusable === false ? '' : ` tabindex="0" aria-label="${esc(`${title}：${body}`)}"`}`
 }
 
 const SHOW_DELAY = 120

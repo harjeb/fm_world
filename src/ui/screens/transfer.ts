@@ -3,6 +3,7 @@ import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
   AI_SEASON_BUY_LIMIT,
+  AI_SEASON_BUY_LIMIT_EXPANDED,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -25,6 +26,7 @@ import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleCh
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
 import { boardEffectiveWageCap, isBoardBudgetActive } from '../../game/board.ts'
 import { isLocalFreeAgentAvailable } from '../../game/free-market.ts'
+import { FREE_MARKET_REFRESH_LABEL } from '../../game/calendar.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
 import { assetUrl, caHeat, clubName, countryLabel, emptyState, icon, marketValueLabel, matchesPositionFilter, ownName, pageHead, panel, mainDetailedPosition, pesPositionFilterBar, playerPositionBadge, primaryPosition, tag, traitLabel } from '../components.ts'
 import { countdownText, esc, positionLabel } from '../format.ts'
@@ -236,7 +238,7 @@ function marketTab(): string {
           <li>${icon('swap', 13)}到「从 AI 球队买人」里找人谈判：先过俱乐部这关，再过球员本人这关。</li>
           <li>${icon('star', 13)}每支 AI 球队最多将队内最重要的 ${AI_UNTOUCHABLE_LIMIT} 名核心球员列为非卖品，其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力至少多给 50%，29 岁以上主力至少多给 30%。</li>
           <li>${icon('clock', 13)}轮换球员按最近 20 场的出场时间要价（多给 10%–40%），冷板凳多给 5% 就能谈；若对方两套阵容缺少该位置替代者但仍保有一套合法首发，仍可谈判，但需额外支付 80% 高溢价。达到要价后溢价越多越容易成交。</li>
-          <li>${icon('info', 13)}所有 AI 可同时参与：未补齐两套阵容前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
+          <li>${icon('info', 13)}所有 AI 可同时参与：未补齐两套阵容前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人，第 4 个赛季起放宽到 ${AI_SEASON_BUY_LIMIT_EXPANDED} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
         </ul>`)}
       </div>
     </div>`
@@ -307,7 +309,7 @@ function auctionTab(): string {
     <p class="hint">${icon('clock', 13)} 第一口出价开始 ${AUCTION_DURATION_MS / 3_600_000} 小时倒计时，全服可见；最后 ${AUCTION_EXTEND_MS / 60_000} 分钟内有人跟价，倒计时重新回到 ${AUCTION_EXTEND_MS / 60_000} 分钟。跟价每次至少加 5%，并交出价 2%（至少 1,000）的手续费，手续费不退还。</p>
     ${running.length ? panel(`竞拍中 <small>${running.length}</small>`, `<div class="table-scroll"><table class="dt auction-table"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">原始 CA</th><th>特性</th><th class="num">当前价</th><th>领先</th><th class="num">倒计时</th><th class="num">出价</th></tr></thead><tbody>${auctionRows}</tbody></table></div>`, { flush: true }) : ''}
     ${panel(`自由球员 <small>${agents.length}</small>`, `
-      <p class="hint">市场球探目标在考察期间及报告完成后额外保留 12 小时；并非独占，其他玩家仍可竞拍或签走。</p>
+      <p class="hint">自由市场每日北京时间 ${FREE_MARKET_REFRESH_LABEL} 刷新名单；市场球探目标在考察期间及报告完成后额外保留 12 小时，并非独占，其他玩家仍可竞拍或签走。</p>
       <div class="toolbar in-panel">
         <div class="input-icon">${icon('search', 14)}<input id="club-search" placeholder="搜索姓名 / 国家 / 英文名 / 特性" value="${esc(ui.clubSearch)}"></div>
         <button class="btn small" data-action="club-search">搜索</button>
@@ -374,7 +376,7 @@ function freeTab(): string {
       ${sortSelect('club-sort', ui.clubSort, ui.clubSortDir, FREE_SORT_OPTIONS_OFFLINE)}
       <span class="muted small">阵容 ${game.roster.length} / ${SQUAD_LIMIT} · 余额 ${economy.balance.toLocaleString()}</span>
     </div>
-    <p class="hint">市场球探目标在考察期间及报告完成后额外保留 12 小时；并非独占，仍可能被他人签走。签人要谈判：他会问你的赛季目标和给他的位置，报价越高成功率越高。不是所有球员随时都能碰到。</p>
+    <p class="hint">自由市场每日北京时间 ${FREE_MARKET_REFRESH_LABEL} 刷新名单；市场球探目标在考察期间及报告完成后额外保留 12 小时，并非独占，仍可能被他人签走。签人要谈判：他会问你的赛季目标和给他的位置，报价越高成功率越高。不是所有球员随时都能碰到。</p>
     ${game.roster.length > SQUAD_LIMIT ? `<p class="warn-text">阵容 ${game.roster.length} / ${SQUAD_LIMIT}，已超编：必须裁掉 ${game.roster.length - SQUAD_LIMIT} 人才能进入比赛。</p>` : ''}
     ${rows ? `<div class="table-scroll"><table class="dt"><thead><tr>
       ${sortHead('data-club-sort', 'pos', ui.clubSort, ui.clubSortDir, '位置')}

@@ -9,6 +9,9 @@
  * - 两套阵容缺少替代者时（仍保有一套合法首发），需额外支付高溢价。
  * 达到要价也不是一定成交，溢价越多越容易；同一份报价的结果固定（种子 + 报价决定），换报价才重新判定。
  * 这里只有纯规则，存档读写在 market.ts / transfers.ts。
+ *
+ * AI 的赛季买人名额按赛季放开：S1–S3 每队每赛季最多 5 人，从第 4 赛季（S4）起最多 10 人，
+ * 竞拍、直接签自由球员、挖人共用同一个名额（见 aiSeasonBuyLimit）。
  */
 import type { AIClubState, AITeam, Lineup, Player } from './types.ts'
 import { caOf } from './ca.ts'
@@ -16,8 +19,12 @@ import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { GAME_DAY_MS, HOUR_MS } from './calendar.ts'
 
-/** AI 俱乐部一个赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
+/** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
 export const AI_SEASON_BUY_LIMIT = 5
+/** 从这一赛季起（S4）AI 的赛季买人名额翻倍放开。 */
+export const AI_BUY_LIMIT_EXPAND_SEASON = 4
+/** S4 起每个赛季 AI 俱乐部最多买进的人数。 */
+export const AI_SEASON_BUY_LIMIT_EXPANDED = 10
 /** 每支 AI 俱乐部最多保留几名最重要的核心球员作为非卖品。 */
 export const AI_UNTOUCHABLE_LIMIT = 3
 /** 非核心年轻主力（不在队内 3 个非卖品名额中）的起步溢价要求。 */
@@ -232,13 +239,21 @@ export function releaseRoll(seed: number, playerId: string, offer: number, chanc
 
 /* ---------- AI 一赛季的买人名额 ---------- */
 
+/**
+ * AI 一赛季最多可买几个人：S1–S3 每队 5 人，从第 4 赛季（S4）起每队 10 人。
+ * 竞拍、直接签自由球员、挖人共用这个按赛季的限额。
+ */
+export function aiSeasonBuyLimit(season: number): number {
+  return Number.isFinite(season) && season >= AI_BUY_LIMIT_EXPAND_SEASON ? AI_SEASON_BUY_LIMIT_EXPANDED : AI_SEASON_BUY_LIMIT
+}
+
 export function aiBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined, season: number): number {
   return state?.transfers?.season === season ? state.transfers.bought : 0
 }
 
 /** 还能买几个人（pending = 已经在途、还没结算的，比如正领先的竞拍）。 */
 export function aiBuysLeft(state: Pick<AIClubState, 'transfers'> | undefined, season: number, pending = 0): number {
-  return Math.max(0, AI_SEASON_BUY_LIMIT - aiBuysUsed(state, season) - pending)
+  return Math.max(0, aiSeasonBuyLimit(season) - aiBuysUsed(state, season) - pending)
 }
 
 export function noteAIBuy(state: AIClubState, season: number): void {

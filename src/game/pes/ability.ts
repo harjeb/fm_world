@@ -9,31 +9,70 @@
  */
 import type { TraitCondition } from '../data/star-traits.ts'
 import { MatchRatings } from '../match/ratings.ts'
+import { MAIN_ATTR_SCALE } from '../scale.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import { progressOf, wideZone } from '../match/pitch.ts'
 import type { MatchEventContext, MatchPlayerState } from '../match/types.ts'
-import { ALL_ATTRIBUTES, type AttrKey } from '../types.ts'
+import type { AttrKey } from '../types.ts'
 import type { Abilities } from './spec.ts'
+
+const ABILITY_ATTR_KEYS: readonly AttrKey[] = [
+  'speed',
+  'acceleration',
+  'agility',
+  'endurance',
+  'firstTouch',
+  'dribbling',
+  'composure',
+  'passing',
+  'shooting',
+  'tackling',
+  'defPos',
+  'anticipation',
+  'decisions',
+  'teamwork',
+  'reflexes',
+  'handling',
+  'rushing',
+  'heading',
+  'strength',
+]
 
 /** Shared effective ratings, without applying the physics layer's fatigue penalty twice. */
 export class MotionRatings extends MatchRatings {
   private readonly livePlayers = new WeakMap<MatchPlayerState, MatchPlayerState>()
 
   abilities(player: MatchPlayerState, ctx: MatchEventContext = {}): Abilities {
-    const rested = { ...player, stamina: player.maxStamina }
+    const coach = player.onPitch && !player.sentOff ? player.coachBonus : undefined
+    const baseCoach = coach && (coach.speed || coach.acceleration)
+      ? { ...coach, speed: undefined, acceleration: undefined }
+      : coach
+    const rested = { ...player, stamina: player.maxStamina, ...(baseCoach !== coach ? { coachBonus: baseCoach } : {}) }
     this.livePlayers.set(rested, player)
     const attrs: AttrRecord = {}
-    for (const key of ALL_ATTRIBUTES) attrs[key] = this.eff(rested, key, ctx)
+    for (let i = 0; i < ABILITY_ATTR_KEYS.length; i++) {
+      const key = ABILITY_ATTR_KEYS[i]
+      attrs[key] = this.eff(rested, key, ctx)
+    }
     const abilities = abilityOf(attrs)
+    if (coach?.speed || coach?.acceleration) {
+      const perPoint = DEFAULT_ABILITY_CALIBRATION.motionSlope / MAIN_ATTR_SCALE
+      const speedExtra = (coach.speed ?? 0) * perPoint
+      const accelExtra = (coach.acceleration ?? 0) * perPoint
+      abilities.pace = addCoachMotion(abilities.pace, 0.85 * speedExtra + 0.15 * accelExtra)
+      abilities.accel = addCoachMotion(abilities.accel, 0.7 * accelExtra)
+    }
     let stamina = abilities.stamina
-    if (player.skills.includes('lg_marathon')) stamina += 0.08 * legendMultiplier(player, 'lg_marathon')
-    if (player.skills.includes('lg_second_half_legs') && this.matchProgress() >= 0.5) stamina += 0.15 * legendMultiplier(player, 'lg_second_half_legs')
-    if (player.position === 'GK' && player.skills.includes('lg_gk_economy')) stamina += 0.08 * legendMultiplier(player, 'lg_gk_economy')
-    if (player.skills.includes('lg_defensive_economy') && progressOf(player.side, player.x) < 0.5) stamina += 0.2 * legendMultiplier(player, 'lg_defensive_economy')
-    if (player.skills.includes('lg_off_ball_economy') && !ctx.inBox) stamina += 0.15 * legendMultiplier(player, 'lg_off_ball_economy')
-    if (player.skills.includes('lg_press_machine')) stamina += 0.15 * legendMultiplier(player, 'lg_press_machine')
-    if (player.skills.includes('lg_wing_engine') && wideZone(player)) stamina += 0.2 * legendMultiplier(player, 'lg_wing_engine')
-    if (player.skills.includes('lg_stamina_regen')) stamina += 0.1 * legendMultiplier(player, 'lg_stamina_regen')
+    if (player.skills.length > 0) {
+      if (player.skills.includes('lg_marathon')) stamina += 0.08 * legendMultiplier(player, 'lg_marathon')
+      if (player.skills.includes('lg_second_half_legs') && this.matchProgress() >= 0.5) stamina += 0.15 * legendMultiplier(player, 'lg_second_half_legs')
+      if (player.position === 'GK' && player.skills.includes('lg_gk_economy')) stamina += 0.08 * legendMultiplier(player, 'lg_gk_economy')
+      if (player.skills.includes('lg_defensive_economy') && progressOf(player.side, player.x) < 0.5) stamina += 0.2 * legendMultiplier(player, 'lg_defensive_economy')
+      if (player.skills.includes('lg_off_ball_economy') && !ctx.inBox) stamina += 0.15 * legendMultiplier(player, 'lg_off_ball_economy')
+      if (player.skills.includes('lg_press_machine')) stamina += 0.15 * legendMultiplier(player, 'lg_press_machine')
+      if (player.skills.includes('lg_wing_engine') && wideZone(player)) stamina += 0.2 * legendMultiplier(player, 'lg_wing_engine')
+      if (player.skills.includes('lg_stamina_regen')) stamina += 0.1 * legendMultiplier(player, 'lg_stamina_regen')
+    }
     const shout = this.activeShout(player)
     if (shout?.staminaDrainMul && shout.staminaDrainMul > 1) {
       stamina -= 0.04
@@ -76,6 +115,13 @@ const MOTION_KEYS: ReadonlySet<string> = new Set(['speed', 'acceleration', 'agil
 
 const clamp01 = (value: number): number => (value < 0 ? 0 : value > 1 ? 1 : value)
 
+/** 常用加成线性增长，极深关卡渐近物理上限。 */
+function addCoachMotion(base: number, extra: number): number {
+  const linear = Math.min(extra, 1.25 - base)
+  const overflow = extra - linear
+  return base + linear + 0.25 * overflow / (0.25 + overflow)
+}
+
 /** 单个属性 → 0–1 能力。 */
 export function skillOf(key: AttrKey, rating: number, calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION): number {
   const slope = MOTION_KEYS.has(key) ? calib.motionSlope : calib.slope
@@ -84,19 +130,24 @@ export function skillOf(key: AttrKey, rating: number, calib: AbilityCalibration 
 
 export function abilityOf(attrs: AttrRecord, calib: AbilityCalibration = DEFAULT_ABILITY_CALIBRATION): Abilities {
   const s = (key: AttrKey): number => skillOf(key, attrs[key] ?? calib.anchor, calib)
+  const accel = s('acceleration')
+  const agility = s('agility')
+  const dribbling = s('dribbling')
+  const composure = s('composure')
+  const strength = s('strength')
   return {
-    pace: clamp01(s('speed') * 0.85 + s('acceleration') * 0.15),
-    accel: clamp01(s('acceleration') * 0.7 + s('agility') * 0.3),
+    pace: clamp01(s('speed') * 0.85 + accel * 0.15),
+    accel: clamp01(accel * 0.7 + agility * 0.3),
     stamina: s('endurance'),
-    control: clamp01(s('firstTouch') * 0.4 + s('dribbling') * 0.35 + s('agility') * 0.15 + s('composure') * 0.1),
+    control: clamp01(s('firstTouch') * 0.4 + dribbling * 0.35 + agility * 0.15 + composure * 0.1),
     passing: s('passing'),
     shooting: s('shooting'),
     tackling: s('tackling'),
     positioning: clamp01(s('defPos') * 0.35 + s('anticipation') * 0.25 + s('decisions') * 0.25 + s('teamwork') * 0.15),
     handling: clamp01(s('reflexes') * 0.5 + s('handling') * 0.3 + s('rushing') * 0.2),
-    air: clamp01(s('heading') * 0.7 + s('strength') * 0.3),
-    dribbling: s('dribbling'),
-    strength: s('strength'),
-    composure: s('composure'),
+    air: clamp01(s('heading') * 0.7 + strength * 0.3),
+    dribbling,
+    strength,
+    composure,
   }
 }

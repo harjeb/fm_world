@@ -1,7 +1,9 @@
 import type { AITeam } from './types.ts'
-import { caOf } from './ca.ts'
+import { caCeilingOf, caOf } from './ca.ts'
 import { ALL_ATTRIBUTES } from './types.ts'
 import { attrHardLimit, attrLimit, attrRating, attrStorage, isMainAttr, mainAttrsFor } from './scale.ts'
+import { normalizeCeilings } from './data/attr-profile.ts'
+import { buildTsubasaCeilings } from './data/peak-boss-teams.ts'
 
 /** 以实际首发而非名单前 11 人/最高 CA 的 11 人核算。 */
 export function startingCa(team: AITeam): number {
@@ -113,7 +115,14 @@ export function alignHighCaTeam(source: AITeam, target: number): AITeam {
 export function applyStarPotential(team: AITeam, targets: Record<string, number>): AITeam {
   const result = structuredClone(team)
   for (const player of result.players) {
-    const target = Math.max(caOf(player.attrs, player.positions.GK > 0), targets[player.enName] ?? 1300)
+    const gk = player.positions.GK > 0
+    const curatedCeilings = buildTsubasaCeilings(player.enName, gk)
+    if (curatedCeilings) {
+      player.ceilings = normalizeCeilings(player.attrs, curatedCeilings, (key) => attrLimit(key, gk))
+      player.pa = Math.round(caCeilingOf(player.ceilings, gk) * 10) / 10
+      continue
+    }
+    const target = Math.max(caOf(player.attrs, gk), targets[player.enName] ?? 1300)
     const mini = structuredClone(team)
     mini.players = [structuredClone(player)]
     mini.playerNames = [player.name]

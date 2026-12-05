@@ -9,7 +9,8 @@ import type { Player } from '../src/game/types.ts'
 describe('挑战赛状态与自动填充', () => {
   it('挑战赛从满体能开始，忽略赛前伤病并标记为不产生伤病', () => {
     const game = createInitialGame(301)
-    const player = game.roster.find((item) => item.positions.GK === 0)!
+    const starterIds = new Set(game.lineup.starters.map(({ playerId }) => playerId))
+    const player = game.roster.find((item) => item.positions.GK === 0 && starterIds.has(item.id))!
     player.condition = 20
     game.injuries = { [personKey(player)]: Date.now() + 86_400_000 }
     const result = startChallengeAgainstTeam(game, game.aiTeams[0], 7, Date.now(), 'friendly')

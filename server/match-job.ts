@@ -17,6 +17,8 @@ import { packMatchTrace, traceRevOf } from './match-trace-store.ts'
 
 export type MatchBook = {
   injuries: Record<string, number>
+  /** Original injury expirations, used to discard stale copies after treatment. */
+  healedInjuries?: Record<string, number>
   suspensions: Record<string, Suspension>
   yellowCounts: Record<string, number>
   appearances: Record<string, number[]>
@@ -44,6 +46,8 @@ export type LockedTeam = {
   ai?: boolean
   /** 超过 3 天未上线的玩家球队：由 AI 自动轮换体能低/伤停球员并接管赛中换人，仍走 PES 引擎保留战术与回放。 */
   aiTakeover?: boolean
+  /** 内部机制（见 legend-coach-bond.ts）：锁定时已解析的本赛季教练磨合名单；旧任务没有这一项则不生效。 */
+  coachBond?: readonly string[]
 }
 export type MatchJob = {
   id: string
@@ -105,6 +109,11 @@ export function matchPublicationAt(job: Pick<MatchJob, 'kickoffAt'>, record: Pic
     : LEAGUE_REALTIME_MS)
 }
 
+/** 正式赛是否至少一方由真人教练参与（AI 临时接管的真人球队仍算）。 */
+export function hasHumanParticipant(job: Pick<MatchJob, 'home' | 'away'>): boolean {
+  return !job.home.ai || !job.away.ai
+}
+
 /** 纯计算（含可选服务端权威 2D 直播轨迹）：只读锁定快照，不访问账号、共享世界、网络或真实时钟。 */
 export function computeMatchJobWithTrace(
   job: MatchJob,
@@ -122,6 +131,7 @@ export function computeMatchJobWithTrace(
       aiCoach: !!(locked.ai || locked.aiTakeover),
       preserveLineupTactics: !!locked.aiTakeover || !!job.classicFixtureId,
       legendCoaches: job.legendCoachVersion === 1,
+      ...(locked.coachBond?.length ? { coachBondIds: [...locked.coachBond] } : {}),
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
     if (locked.autoSubs) team.autoSubs = job.classicFixtureId
@@ -132,7 +142,7 @@ export function computeMatchJobWithTrace(
   }
   // 至少一方有教练：开球后要把整场当直播放给教练看，必须用和画面同一个的 PES 引擎。
   // 两支电脑球队互踢没人看，沿用便宜的整步引擎，只要赛果。
-  const live = !job.home.ai || !job.away.ai
+  const live = hasHumanParticipant(job)
   const isSeasonCup = job.competition?.kind === 'seasonCup'
   // 小组赛和两回合首回合允许平局（无点球）；单场淘汰赛和两回合次回合按总比分决胜（总分平点球）。
   const knockout = job.classicFixtureId ? job.round >= 4 : isSeasonCup && job.competition?.stage !== 'group' && job.competition?.leg !== 1

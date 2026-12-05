@@ -157,6 +157,7 @@ export class PesSettlement implements ContactModel {
   private mp: MatchPlayerState[] = []
   /** 游戏球员 id → pid（只含场上的人） */
   private pidById = new Map<string, number>()
+  private staminaMeta: (null | { base: number; secondHalfMul: number; hasAntiPress: boolean })[] = []
   private secondWindUsed = new Set<number>()
   private saveTacticalState = false
   private simV2 = false
@@ -181,6 +182,7 @@ export class PesSettlement implements ContactModel {
       markSkill: (player, skillId, condition, applied) => this.markSkill(player, skillId, condition, applied),
       legacyRules: false,
       get simV2() { return self.simV2 },
+      get environment() { return self.game.environment },
     })
   }
 
@@ -206,17 +208,41 @@ export class PesSettlement implements ContactModel {
     return this.kernel
   }
 
+  private cacheStaminaMeta(pid: number, mp: MatchPlayerState): void {
+    if (!mp.skills.length) {
+      this.staminaMeta[pid] = null
+      return
+    }
+    let base = 1
+    if (mp.skills.includes('iron_lung')) {
+      const tierMul = skillTierMultiplier(mp, 'iron_lung')
+      const cut = 0.05 + (tierMul - 1) * 0.25
+      base *= Math.max(0.5, 1 - cut)
+    }
+    let secondHalfMul = 1
+    if (mp.skills.includes('lg_second_half_legs')) {
+      const cut = Math.min(0.4, 0.15 * legendMultiplier(mp, 'lg_second_half_legs'))
+      secondHalfMul = 1 - cut
+    }
+    const hasAntiPress = mp.skills.includes('sh_aux_r_anti_press_aura')
+    this.staminaMeta[pid] = base === 1 && secondHalfMul === 1 && !hasAntiPress
+      ? null
+      : { base, secondHalfMul, hasAntiPress }
+  }
+
   attach(m: PesMatch): void {
     this.saveTacticalState = m.usesTacticalMechanics
     this.simV2 = !!m.rules.simV2
     const byId = new Map<string, MatchPlayerState>()
     for (const team of this.game.teams) for (const player of [...team.players, ...team.bench]) byId.set(player.id, player)
     this.mp = []
+    this.staminaMeta = []
     this.pidById.clear()
     for (const q of m.players) {
       const player = byId.get(q.ref)
       if (!player) throw new Error(`游戏层找不到球员 ${q.ref}`)
       this.mp[q.pid] = player
+      this.cacheStaminaMeta(q.pid, player)
     }
     for (const t of m.teams) for (const q of t.players) this.pidById.set(q.ref, q.pid)
   }
@@ -224,6 +250,7 @@ export class PesSettlement implements ContactModel {
   /** 物理球员 ↔ 游戏球员的对应关系（换人后更新）。 */
   bind(pid: number, player: MatchPlayerState): void {
     this.mp[pid] = player
+    this.cacheStaminaMeta(pid, player)
     this.pidById.set(player.id, pid)
   }
 
@@ -488,19 +515,16 @@ export class PesSettlement implements ContactModel {
 
   /** simV2：跑动体能消耗倍率（铁肺全程降耗，下半场省力在下半场实时生效）。 */
   staminaDrainScale(m: PesMatch, player: PesPlayer): number {
-    const mp = this.mp[player.pid]
-    if (!mp) return 1
-    let scale = 1
-    if (mp.skills.includes('iron_lung')) {
-      const tierMul = skillTierMultiplier(mp, 'iron_lung')
-      const cut = 0.05 + (tierMul - 1) * 0.25
-      scale *= Math.max(0.5, 1 - cut)
+    const meta = this.staminaMeta[player.pid]
+    if (!meta) return 1
+    let scale = meta.base
+    if (meta.secondHalfMul !== 1 && (m.half >= 2 || m.time >= m.spec.HALF)) {
+      scale *= meta.secondHalfMul
     }
-    if (mp.skills.includes('lg_second_half_legs') && (m.half >= 2 || m.time >= m.spec.HALF)) {
-      const cut = Math.min(0.4, 0.15 * legendMultiplier(mp, 'lg_second_half_legs'))
-      scale *= 1 - cut
+    if (meta.hasAntiPress) {
+      const mp = this.mp[player.pid]
+      if (mp) scale *= reserveStaminaDrainScale(mp, this.teamOf(1 - player.ti))
     }
-    scale *= reserveStaminaDrainScale(mp, this.teamOf(1 - player.ti))
     return scale
   }
 

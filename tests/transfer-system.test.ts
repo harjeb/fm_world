@@ -7,6 +7,7 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredWorld } from './account-storage-helpers.ts'
 import {
   AI_SEASON_BUY_LIMIT,
+  AI_SEASON_BUY_LIMIT_EXPANDED,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -18,6 +19,7 @@ import {
   UNHAPPY_MS,
   YOUNG_STARTER_PREMIUM,
   aiBuysLeft,
+  aiSeasonBuyLimit,
   aiUntouchableIds,
   assessRelease,
   minutesShareOf,
@@ -25,7 +27,7 @@ import {
   releaseChance,
 } from '../src/game/transfer-rules.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
-import { aiBidFor, aiSignFreeAgents, playerValue } from '../src/game/ai-club.ts'
+import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue } from '../src/game/ai-club.ts'
 import { aiTransferOffers, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
 import { refreshAILineups, validateLineup } from '../src/game/squad.ts'
 import { currentEnergy, settleEnergy } from '../src/game/energy.ts'
@@ -165,7 +167,7 @@ describe('玩家向 AI 球队买人', () => {
   })
 })
 
-describe('AI 每赛季最多买 5 人', () => {
+describe('AI 每赛季的买人名额（S1–S3 每队 5 人，S4 起 10 人）', () => {
   it('名额用完后不再出价，也不再签自由球员', () => {
     const game = createWorldGame(2201)
     const club = localMarketClubs(game)[0]
@@ -180,6 +182,48 @@ describe('AI 每赛季最多买 5 人', () => {
     const before = game.freeStars.length
     for (let round = 1; round <= 10; round++) aiSignFreeAgents(game, round)
     expect(game.freeStars.length).toBe(before)
+  })
+
+  it('按赛季的限额：S1–S3 每队 5 人，从第 4 赛季（S4）起每队 10 人', () => {
+    expect(aiSeasonBuyLimit(1)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiSeasonBuyLimit(2)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiSeasonBuyLimit(3)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiSeasonBuyLimit(4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+    expect(aiSeasonBuyLimit(12)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+
+    const game = createWorldGame(2202)
+    const club = localMarketClubs(game)[0]
+    // S3：仍是 5 人，用满后不再有名额。
+    expect(aiBuysLeft(club.state, 3)).toBe(AI_SEASON_BUY_LIMIT)
+    for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 3)
+    expect(aiBuysLeft(club.state, 3)).toBe(0)
+    // 换到 S4：按 10 人的新限额重新计算，在途（pending）一并占位。
+    expect(aiBuysLeft(club.state, 4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+    for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 4)
+    expect(aiBuysLeft(club.state, 4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT)
+    expect(aiBuysLeft(club.state, 4, 2)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT - 2)
+    for (let index = 0; index < AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 4)
+    expect(aiBuysLeft(club.state, 4)).toBe(0)
+    // 下一赛季重新满额。
+    expect(aiBuysLeft(club.state, 5)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+  })
+
+  it('S4 的 10 人名额贯穿签自由球员与设施留底：用满 10 人才停', () => {
+    const game = createWorldGame(2203)
+    game.season.index = 4
+    const club = localMarketClubs(game)[0]
+    // 设施留底与名额联动（用 upgradeFloor > 1 的顶级联赛档位验证）：
+    // S4 买了 5 人（旧限额用满）时仍有名额，设施升级继续给转会留足预算；买满 10 人才回落。
+    const floorWithQuota = aiUpgradeFloor({ transfers: { season: 4, bought: AI_SEASON_BUY_LIMIT } }, 'champions', 4, 18)
+    const floorSpent = aiUpgradeFloor({ transfers: { season: 4, bought: AI_SEASON_BUY_LIMIT_EXPANDED } }, 'champions', 4, 18)
+    expect(floorWithQuota).toBeGreaterThan(floorSpent)
+    expect(aiUpgradeFloor({ transfers: { season: 4, bought: AI_SEASON_BUY_LIMIT_EXPANDED - 1 } }, 'champions', 4, 18)).toBe(floorWithQuota)
+    // 全服用满 10 人后不再签自由球员。
+    for (const state of Object.values(game.aiClubs!)) for (let index = 0; index < AI_SEASON_BUY_LIMIT_EXPANDED; index++) noteAIBuy(state, 4)
+    const before = game.freeStars.length
+    for (let round = 1; round <= 10; round++) aiSignFreeAgents(game, round)
+    expect(game.freeStars.length).toBe(before)
+    expect(Object.values(game.aiClubs!).every((state) => (state.transfers?.bought ?? 0) <= AI_SEASON_BUY_LIMIT_EXPANDED)).toBe(true)
   })
 })
 

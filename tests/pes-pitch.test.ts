@@ -66,6 +66,35 @@ async function modules() {
 describe('新球场：友谊赛推进', () => {
   beforeEach(stubBrowser)
 
+  it('同一帧的主客队喊话横幅依次显示并过期', async () => {
+    const { game, actions, pitch, fresh } = await modules()
+    fresh(91)
+    expect(actions.startSingleChallenge(game, game.aiTeams[0].id).ok).toBe(true)
+    const sim = actions.restoreActiveEngine(game) as PesEngine
+    const texts: string[] = []
+    const ctx = new Proxy({
+      fillText(text: string) { if (text.startsWith('📢')) texts.push(text) },
+      measureText: (text: string) => ({ width: text.length * 10 }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+    }, {
+      get(target, prop) { return Reflect.get(target, prop) ?? (() => {}) },
+    })
+    const canvas = { ...fakeCanvas, getContext: () => ctx } as unknown as HTMLCanvasElement
+    pitch.resetReplayPaint(sim)
+    expect(sim.shout('encourage', 'home').ok).toBe(true)
+    expect(sim.shout('fire_up', 'away').ok).toBe(true)
+    pitch.paintReplay(canvas, sim, kits, 1000)
+    pitch.paintReplay(canvas, sim, kits, 1100)
+    expect(texts).toHaveLength(2)
+    expect(texts.every((text) => text.includes(`主队 ${sim.state.teams[0].name}`))).toBe(true)
+    texts.length = 0
+    expect(pitch.replayBannerActive(3600)).toBe(true)
+    pitch.paintReplay(canvas, sim, kits, 3700)
+    expect(texts).toEqual([expect.stringContaining(`客队 ${sim.state.teams[1].name}`)])
+    expect(pitch.replayBannerActive(6200)).toBe(false)
+  })
+
   it('按速度档推进本地引擎：快档每帧的物理步数是正常档的两倍；暂停时不推进、不排帧', async () => {
     const { game, ui, actions, pitch, fresh } = await modules()
     fresh(41)

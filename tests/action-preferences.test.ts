@@ -1,8 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   PREFERENCE_PRESETS,
+  compactOverridesForRole,
   countCustomPreferences,
+  effectivePreferenceValue,
+  effectiveSlotPreferences,
   matchingPreferencePresetId,
+  preferenceLimits,
+  roleCommonPreferenceKeys,
+  roleSignaturePreferenceKeys,
+  ROLE_SIGNATURE_KEYS,
   normalizeSlotPreferences,
   validateLineupSlotPreferences,
 } from '../src/game/action-preferences.ts'
@@ -61,6 +68,8 @@ function setupDecisionMatch() {
   for (const q of opp.players) q.pos = { x: -20 - (q.pid % 5) * 2, y: 24 + (q.pid % 5) }
   // 门将稳守门线，不出击
   opp.players[0].pos = { x: 51.0, y: 0 }
+  // 清掉职责默认习惯，单独验证每个滑块的引擎效果
+  for (const q of [...team.players, ...opp.players]) q.prefs = {}
   m.phase = 'play'
   m.setPiece = null
   m.restart = null
@@ -92,11 +101,12 @@ describe('槽位 5 档行动偏好校验与持久化', () => {
     expect(clearSlotPreferences(lineup, 'gk')).toBe(true)
     expect(lineup.slotPreferences).toBeUndefined()
 
-    // 快捷预设与匹配识别
+    // 快捷预设与匹配识别（按职责生效后的最终档位比较；与职责默认相同的项不落盘）
     const finisher = PREFERENCE_PRESETS.find((p) => p.id === 'finisher')!
     expect(applySlotPreferenceValues(lineup, 'stl', finisher.values)).toBe(true)
-    expect(matchingPreferencePresetId(lineup.slotPreferences?.stl, false)).toBe('finisher')
-    expect(normalizeSlotPreferences({ shoot: 0, dribble: 2, gkRush: 1 }, false)).toEqual({ dribble: 2 })
+    expect(lineup.slotPreferences?.stl).toEqual({ shoot: 2, passRisk: 1 })
+    expect(matchingPreferencePresetId(lineup.slotPreferences?.stl, false, 'st_runner')).toBe('finisher')
+    expect(normalizeSlotPreferences({ shoot: 0, dribble: 2, gkRush: 1 }, false)).toEqual({ shoot: 0, dribble: 2 })
 
     // 非法校验
     expect(validateLineupSlotPreferences({ stl: { shoot: 3 } }, '4-4-2').ok).toBe(false)
@@ -280,17 +290,21 @@ describe('比赛引擎决策生效（射门/盘带/传球/传中/前插 + 门将
     const input = teamInputFromLineup(g.roster, lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
     const pes = new PesGame({ seed: 77, home: input, away: input, knockout: false, durationSeconds: 30 })
 
+    const stlRole = lineup.starters.find((item) => item.slotId === 'stl')!.role
+    const stored = lineup.slotPreferences?.stl
+    const engine = effectiveSlotPreferences(stlRole, stored, false)
+    expect(engine).toMatchObject({ shoot: 2, forwardRun: 1 })
     const starter = pes.state.teams[0].players.find((p) => p.slotId === 'stl')!
-    expect(starter.actionPreferences).toEqual({ shoot: 2, forwardRun: 1 })
+    expect(starter.actionPreferences).toEqual(stored)
     const starterPid = pes.settlement.pidFor(starter.id)
-    expect(pes.match.players[starterPid].prefs).toEqual({ shoot: 2, forwardRun: 1 })
+    expect(pes.match.players[starterPid].prefs).toEqual(engine)
 
     const benchPlayer = pes.availableBench('home').find((p) => p.positions.GK === 0)!
     expect(pes.substitute(starter.id, benchPlayer.id, 'home').ok).toBe(true)
     const replacement = pes.state.teams[0].players.find((p) => p.slotId === 'stl')!
-    expect(replacement.actionPreferences).toEqual({ shoot: 2, forwardRun: 1 })
+    expect(replacement.actionPreferences).toEqual(stored)
     const repPid = pes.settlement.pidFor(replacement.id)
-    expect(pes.match.players[repPid].prefs).toEqual({ shoot: 2, forwardRun: 1 })
+    expect(pes.match.players[repPid].prefs).toEqual(engine)
 
     const restored = PesGame.restore(JSON.parse(JSON.stringify(pes.serialize())))
     pes.advance(3)
@@ -302,6 +316,8 @@ describe('比赛引擎决策生效（射门/盘带/传球/传中/前插 + 门将
 describe('排阵 UI：5 档行动偏好滑动条与门将/外场区分', () => {
   it('选中外场槽位展示 5 项滑块与快捷模板，选中门将展示 2 项门将专属滑块', () => {
     const draft = autoFillLineup(game.roster, '4-4-2')
+    draft.starters.find((item) => item.slotId === 'stl')!.role = 'st_runner'
+    draft.starters.find((item) => item.slotId === 'gk')!.role = 'gk_line'
     setSlotPreference(draft, 'stl', 'shoot', 2)
     ui.lineupDraft = draft
 
@@ -312,8 +328,16 @@ describe('排阵 UI：5 档行动偏好滑动条与门将/外场区分', () => {
     expect(stHtml).toContain('data-slot-pref-key="shoot"')
     expect(stHtml).toContain('data-slot-pref-key="dribble"')
     expect(stHtml).toContain('data-slot-pref-key="passRisk"')
-    expect(stHtml).toContain('data-slot-pref-key="cross"')
+    expect(stHtml).not.toContain('data-slot-pref-key="cross"')
     expect(stHtml).toContain('data-slot-pref-key="forwardRun"')
+    expect(stHtml).toContain('data-slot-pref-key="press"')
+    // 职责专属：抢身后前锋独有「冲击身后 / 斜插肋部」，不会出现其他职责的专属项
+    expect(stHtml).toContain('职责专属')
+    expect(stHtml).toContain('data-slot-pref-key="runBehind"')
+    expect(stHtml).toContain('data-slot-pref-key="channelRun"')
+    expect(stHtml).not.toContain('data-slot-pref-key="poach"')
+    expect(stHtml).not.toContain('data-slot-pref-key="holdUp"')
+    expect(stHtml).toContain('职责默认')
     expect(stHtml).not.toContain('data-slot-pref-key="gkRush"')
     expect(stHtml).toContain('果断终结')
     expect(stHtml).toContain('slot-pref-pip')
@@ -323,6 +347,8 @@ describe('排阵 UI：5 档行动偏好滑动条与门将/外场区分', () => {
     const gkHtml = renderLineup()
     expect(gkHtml).toContain('data-slot-pref-key="gkDistribution"')
     expect(gkHtml).toContain('data-slot-pref-key="gkRush"')
+    expect(gkHtml).toContain('data-slot-pref-key="gkQuickRelease"')
+    expect(gkHtml).not.toContain('data-slot-pref-key="gkSweepHigh"')
     expect(gkHtml).not.toContain('data-slot-pref-key="shoot"')
     expect(gkHtml).toContain('清道夫出球')
 
@@ -331,5 +357,74 @@ describe('排阵 UI：5 档行动偏好滑动条与门将/外场区分', () => {
     const summaryHtml = renderLineup()
     expect(summaryHtml).toContain('pref-summary-bar')
     expect(summaryHtml).toContain('data-slot="stl"')
+  })
+})
+
+describe('职责驱动的行动偏好：默认档位、硬约束与职责专属行动', () => {
+  it('同一槽位换职责，引擎拿到的偏好随职责默认习惯改变', () => {
+    expect(effectiveSlotPreferences('st_finisher', undefined, false)).toMatchObject({ poach: 1, firstTime: 1 })
+    expect(effectiveSlotPreferences('st_target', undefined, false)).toMatchObject({ dribble: -1, holdUp: 1, aerialTarget: 1 })
+    expect(effectiveSlotPreferences('st_runner', undefined, false)).toMatchObject({ forwardRun: 1, runBehind: 1 })
+    expect(effectiveSlotPreferences('cm_destroyer', undefined, false)).toMatchObject({ forwardRun: -1, press: 1, screen: 1 })
+    // 不属于该职责的专属项不会进引擎
+    expect(effectiveSlotPreferences('st_runner', { poach: 2, shoot: 2 }, false)).not.toHaveProperty('poach')
+    // 玩家覆盖优先于职责默认；显式 0 可把默认档位改回普通
+    expect(effectivePreferenceValue('st_finisher', { poach: 0 }, 'poach')).toBe(0)
+    expect(effectivePreferenceValue('st_finisher', undefined, 'poach')).toBe(1)
+  })
+
+  it('每个职责都有 1–2 项其他职责没有的专属行动', () => {
+    const owners = new Map<string, string[]>()
+    for (const [role, keys] of Object.entries(ROLE_SIGNATURE_KEYS)) {
+      expect(keys.length).toBeGreaterThanOrEqual(1)
+      expect(keys.length).toBeLessThanOrEqual(2)
+      for (const key of keys) owners.set(key, [...(owners.get(key) ?? []), role])
+      // 专属项不与该职责的通用项重复
+      for (const key of keys) expect(roleCommonPreferenceKeys(role, role.startsWith('gk_'))).not.toContain(key)
+    }
+    for (const [, roles] of owners) expect(roles).toHaveLength(1)
+    // 前场三种前锋 + 影锋彼此专属项完全不同
+    const fwd = ['ss_shadow', 'st_finisher', 'st_target', 'st_runner'].map((r) => roleSignaturePreferenceKeys(r).join(','))
+    expect(new Set(fwd).size).toBe(4)
+  })
+
+  it('硬约束：拖后中卫无法前插，写入越界档位会被裁剪', () => {
+    expect(preferenceLimits('cb_cover', 'forwardRun')).toEqual({ min: -2, max: -1 })
+    expect(effectivePreferenceValue('cb_cover', { forwardRun: 2 }, 'forwardRun')).toBe(-1)
+    expect(effectivePreferenceValue('cm_destroyer', { forwardRun: 2 }, 'forwardRun')).toBe(0)
+    expect(compactOverridesForRole('cb_cover', { forwardRun: 2, press: 1 }, false)).toEqual({ press: 1 })
+
+    const g = createInitialGame(404)
+    const lineup = autoFillLineup(g.roster, '4-4-2')
+    lineup.starters.find((item) => item.slotId === 'cbl')!.role = 'cb_cover'
+    expect(setSlotPreference(lineup, 'cbl', 'forwardRun', 2)).toBe(true)
+    // 裁剪到上限 -1，正好等于职责默认 → 不落盘
+    expect(lineup.slotPreferences?.cbl).toBeUndefined()
+    expect(setSlotPreference(lineup, 'cbl', 'forwardRun', -2)).toBe(true)
+    expect(lineup.slotPreferences?.cbl).toEqual({ forwardRun: -2 })
+  })
+
+  it('职责专属行动在比赛引擎里生效（线间游弋 / 屏障防线）', () => {
+    const { m, team, opp } = setupDecisionMatch()
+    const formationTarget = (p: PesPlayer) => (m as unknown as { formationTarget(p: PesPlayer): { x: number; y: number } }).formationTarget(p)
+    const dm = team.players.find((q) => q.role === 'CM')!
+    Object.assign(m.ball, { x: 10, y: 0, owner: dm.pid, frozen: false })
+
+    // 线间游弋：持球态向对方后卫线与中场线之间回收（纵深变化）
+    const ss = team.players.find((q) => q.role === 'ST')!
+    ss.prefs = {}
+    const plain = formationTarget(ss)
+    ss.prefs = { pocket: 2 }
+    const pocket = formationTarget(ss)
+    expect(Math.hypot(pocket.x - plain.x, pocket.y - plain.y)).toBeGreaterThan(1)
+
+    // 屏障防线：无球态钉在本方防线前（更靠后）
+    Object.assign(m.ball, { x: 20, y: 8, owner: opp.players[6].pid, frozen: false })
+    dm.prefs = {}
+    const free = formationTarget(dm)
+    dm.prefs = { screen: 2 }
+    const screen = formationTarget(dm)
+    expect(screen.x).toBeLessThanOrEqual(free.x)
+    expect(screen.x < free.x || Math.abs(screen.y) < Math.abs(free.y)).toBe(true)
   })
 })

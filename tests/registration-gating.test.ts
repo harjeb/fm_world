@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer, type AppServerOptions } from '../server/app.ts'
+import { DOMAIN_NOTICE_SEASON, shouldShowDomainNotice } from '../src/ui/domain-notice.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -100,10 +101,66 @@ describe('/api/public-config', () => {
     expect(JSON.stringify(body)).not.toContain('fm-secret')
   })
 
-  it('closed 模式如实下发', async () => {
+  it('closed 模式如实下发，并公开当前赛季号', async () => {
     const { base } = await start({ registration: 'closed' })
     const body = (await (await fetch(`${base}/api/public-config`)).json()) as Record<string, unknown>
     expect(body.registration).toBe('closed')
     expect(body.turnstileSiteKey).toBe('')
+    expect(body.seasonIndex).toBe(1)
+  })
+})
+
+describe('主页域名变更过渡提示', () => {
+  it('仅在第 3 赛季期间且未在本次刷新内关闭时弹出，进入第 4 赛季后自动停止', () => {
+    expect(shouldShowDomainNotice({
+      dismissed: false,
+      blocked: false,
+      publicSeasonIndex: DOMAIN_NOTICE_SEASON,
+      bootGate: true,
+      onlineMode: false,
+    })).toBe(true)
+
+    expect(shouldShowDomainNotice({
+      dismissed: true,
+      blocked: false,
+      publicSeasonIndex: DOMAIN_NOTICE_SEASON,
+      bootGate: true,
+      onlineMode: false,
+    })).toBe(false)
+
+    expect(shouldShowDomainNotice({
+      dismissed: false,
+      blocked: true,
+      publicSeasonIndex: DOMAIN_NOTICE_SEASON,
+      bootGate: true,
+      onlineMode: false,
+    })).toBe(false)
+
+    expect(shouldShowDomainNotice({
+      dismissed: false,
+      blocked: false,
+      publicSeasonIndex: DOMAIN_NOTICE_SEASON + 1,
+      bootGate: true,
+      onlineMode: true,
+      gameSeasonIndex: DOMAIN_NOTICE_SEASON + 1,
+    })).toBe(false)
+
+    expect(shouldShowDomainNotice({
+      dismissed: false,
+      blocked: false,
+      publicSeasonIndex: 1,
+      bootGate: true,
+      onlineMode: false,
+    })).toBe(false)
+
+    // 联机已进主界面但 publicConfig 尚未就绪时可回退 gameSeasonIndex
+    expect(shouldShowDomainNotice({
+      dismissed: false,
+      blocked: false,
+      publicSeasonIndex: null,
+      bootGate: false,
+      onlineMode: true,
+      gameSeasonIndex: DOMAIN_NOTICE_SEASON,
+    })).toBe(true)
   })
 })

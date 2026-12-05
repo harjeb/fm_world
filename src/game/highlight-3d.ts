@@ -1,3 +1,4 @@
+import { publicClubCosmetics, type PublicClubCosmetics } from './club-cosmetics.ts'
 /**
  * 赛后复盘与聊天战报「3D 进球/高光特写剧场」纯逻辑合成层（无 DOM / Three.js 依赖）。
  *
@@ -43,7 +44,7 @@ export type Highlight3DActor = {
   appearanceId: string
 }
 
-export type Highlight3DTeam = {
+export type Highlight3DTeam = PublicClubCosmetics & {
   name: string
   color: string
 }
@@ -429,12 +430,12 @@ function extractActorNameFromLog(entry: MatchLogEntry): string {
  */
 export function buildHighlight3DClipsFromRecord(
   record: MatchRecord,
-  kits: { home: string; away: string },
+  kits: { home: string; away: string; homeCosmetics?: PublicClubCosmetics; awayCosmetics?: PublicClubCosmetics },
   rosterLookup?: Map<string, RosterActorHint>,
 ): Highlight3DClip[] {
   const duration = record.durationSeconds ?? LOGIC_MATCH_SECONDS
-  const homeTeam: Highlight3DTeam = { name: record.homeName, color: kits.home }
-  const awayTeam: Highlight3DTeam = { name: record.awayName, color: kits.away }
+  const homeTeam: Highlight3DTeam = { name: record.homeName, color: kits.home, ...publicClubCosmetics(kits.homeCosmetics) }
+  const awayTeam: Highlight3DTeam = { name: record.awayName, color: kits.away, ...publicClubCosmetics(kits.awayCosmetics) }
 
   // 合并外部阵容表与本场战报 playerStats，保证双方所有出场球员拥有恒定绑定的外貌与身高号码
   const mergedLookup = new Map<string, RosterActorHint>()
@@ -775,8 +776,8 @@ export function buildHighlight3DClipsFromSharedMatch(
   kits: { home: string; away: string },
   rosterLookup?: ReadonlyMap<string, RosterActorHint>,
 ): Highlight3DClip[] {
-  const homeTeam: Highlight3DTeam = { name: match.homeName, color: kits.home }
-  const awayTeam: Highlight3DTeam = { name: match.awayName, color: kits.away }
+  const homeTeam: Highlight3DTeam = { name: match.homeName, color: kits.home, ...publicClubCosmetics(match.homeCosmetics) }
+  const awayTeam: Highlight3DTeam = { name: match.awayName, color: kits.away, ...publicClubCosmetics(match.awayCosmetics) }
   const homeGk = makeActor(`${match.homeName}:gk-1`, `${match.homeName}门将`, match.homeName, 1, rosterLookup, { isKeeper: true })
   const awayGk = makeActor(`${match.awayName}:gk-1`, `${match.awayName}门将`, match.awayName, 1, rosterLookup, { isKeeper: true })
   const homeDefs = Array.from({ length: 4 }, (_, i) =>
@@ -850,8 +851,8 @@ export function buildHighlight3DClipFromSharedGoal(
   kits?: { home: string; away: string },
   rosterLookup?: ReadonlyMap<string, RosterActorHint>,
 ): Highlight3DClip {
-  const homeTeam: Highlight3DTeam = { name: shared.homeName, color: kits?.home ?? shared.homeColor }
-  const awayTeam: Highlight3DTeam = { name: shared.awayName, color: kits?.away ?? shared.awayColor }
+  const homeTeam: Highlight3DTeam = { name: shared.homeName, color: kits?.home ?? shared.homeColor, ...publicClubCosmetics(shared.homeCosmetics) }
+  const awayTeam: Highlight3DTeam = { name: shared.awayName, color: kits?.away ?? shared.awayColor, ...publicClubCosmetics(shared.awayCosmetics) }
   const defendHome = shared.goal.side === 'away'
   const buildKeeper = (isHomeKeeper: boolean): Highlight3DActor => {
     const teamName = isHomeKeeper ? shared.homeName : shared.awayName

@@ -1,15 +1,20 @@
-import type { GameState } from './types.ts'
+import type { GameState, Player } from './types.ts'
 import { DETAILED_POSITIONS, type DETAILED_POSITION_LABELS } from './detailed-positions.ts'
 import { seasonEndAt } from './calendar.ts'
-import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
+import { S4_YOUTH_COMPENSATION_ID, isYouthTrainee, refreshYouthIntake, settleYouth, validYouthPlan, youthPlayer, YOUTH_CAPACITY, YOUTH_INTAKE_KEEP, YOUTH_WAGE, YOUTH_WEEK_MS, type YouthPlan } from './youth.ts'
 import { SQUAD_LIMIT } from './market.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
 import { lineupLockState } from './season.ts'
 import { buyYouthGuidance, type YouthGuidanceId } from './youth-guidance.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { PLAYER_SEEDS } from './data/players.ts'
+import { LEGEND_TEAMS } from './data/legend-teams.ts'
+import { legendCupRosterNames } from './data/legend-cup-teams.ts'
+import { PEAK_STAGES } from './data/peak-stages.generated.ts'
+import { worldTransferTeams } from './world.ts'
 
-export type YouthAction = { action: 'plan' | 'recruit_position' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'rename' | 'buy_guidance'; playerId?: string; name?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId }
+export type YouthAction = { action: 'plan' | 'recruit_position' | 'refresh_intake' | 'sign' | 'call_up' | 'return' | 'promote' | 'release' | 'rename' | 'buy_guidance'; playerId?: string; name?: string; plan?: YouthPlan; position?: keyof typeof DETAILED_POSITION_LABELS; guidanceId?: YouthGuidanceId; ticketOnly?: boolean }
 export type YouthOutcome = { ok: boolean; error?: string }
 const fail = (error: string): YouthOutcome => ({ ok: false, error })
 
@@ -21,14 +26,67 @@ function youthCustomName(raw: unknown): string | null {
   return [...name].length <= YOUTH_NAME_MAX && /[\p{L}\p{N}]/u.test(name) && /^[\p{L}\p{M}\p{N} .·'’\-]+$/u.test(name) ? name : null
 }
 
+function playerNameKey(name: string): string {
+  return name.normalize('NFKD').toLowerCase().replace(/(\p{Script=Latin})\p{M}+/gu, '$1').replace(/[\p{P}\s]/gu, '')
+}
+
+let reservedPlayerNames: Set<string> | undefined
+function knownPlayerName(key: string): boolean {
+  if (!reservedPlayerNames) {
+    const names = new Set<string>()
+    const add = (name: string, enName: string) => {
+      names.add(playerNameKey(name))
+      names.add(playerNameKey(enName))
+    }
+    for (const { name, enName } of PLAYER_SEEDS) add(name, enName)
+    for (const team of [...LEGEND_TEAMS, ...PEAK_STAGES.map(stage => stage.team)]) {
+      for (const [name, enName] of team.players) add(name, enName)
+    }
+    for (const [name, enName] of legendCupRosterNames()) add(name, enName)
+    reservedPlayerNames = names
+  }
+  return reservedPlayerNames.has(key)
+}
+
+export function* clubPlayersForYouthNaming(game: Pick<GameState, 'roster' | 'youth'>): IterableIterator<Player> {
+  yield* game.roster
+  if (!game.youth) return
+  for (const member of game.youth.members) yield member.player
+  for (const candidate of game.youth.intake.candidates) {
+    if (!game.youth.intake.signed.includes(candidate.player.id)) yield candidate.player
+  }
+}
+
+function youthNameTaken(game: GameState, player: Player, name: string, otherPlayers?: Iterable<Player>): boolean {
+  const key = playerNameKey(name)
+  const matches = (other: Player) => playerNameKey(other.name) === key || playerNameKey(other.enName) === key
+  const matchesOther = (other: Player) => other.id !== player.id && matches(other)
+  if (knownPlayerName(key)) return true
+  for (const other of clubPlayersForYouthNaming(game)) if (matchesOther(other)) return true
+  if (otherPlayers) for (const other of otherPlayers) if (matches(other)) return true
+  return game.freeStars.some(matchesOther) || !!game.reserveStars?.some(matchesOther)
+    || !!game.market?.listings.some(listing => matchesOther(listing.player))
+    || worldTransferTeams(game).some(team => team.players.some(matchesOther))
+}
+
 /** Called only on authoritative state online. All changes are synchronous and persisted atomically by the caller. */
-export function applyYouthAction(game: GameState, raw: unknown, now = Date.now(), locked = false): YouthOutcome {
+export function applyYouthAction(game: GameState, raw: unknown, now = Date.now(), locked = false, otherPlayers?: Iterable<Player>): YouthOutcome {
   if (!raw || typeof raw !== 'object') return fail('青训操作无效')
   const body = raw as YouthAction
-  if (body.action === 'buy_guidance') return buyYouthGuidance(game, body.guidanceId, body.playerId, now)
-  if (!['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'rename'].includes(body.action)) return fail('不支持的青训操作')
+  if (body.action === 'buy_guidance') {
+    if (body.ticketOnly === true && (body.guidanceId !== 'elite' || (game.youthEliteGuidanceTickets ?? 0) <= 0)) return fail('没有免费青训特级指导券')
+    return buyYouthGuidance(game, body.guidanceId, body.playerId, now)
+  }
+  if (!['plan', 'recruit_position', 'refresh_intake', 'sign', 'call_up', 'return', 'promote', 'release', 'rename'].includes(body.action)) return fail('不支持的青训操作')
   settleYouth(game, now)
   const youth = game.youth!
+  if (body.action === 'refresh_intake') {
+    if ((game.youthRefreshTickets ?? 0) <= 0) return fail('没有青训招募刷新券')
+    if (youth.intake.signed.length >= YOUTH_INTAKE_KEEP) return fail('本期签约名额已用完')
+    refreshYouthIntake(game)
+    game.youthRefreshTickets!--
+    return { ok: true }
+  }
   if (body.action === 'recruit_position') {
     if (!body.position || !DETAILED_POSITIONS.includes(body.position)) return fail('目标位置无效')
     youth.recruitPosition = body.position
@@ -46,7 +104,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     member.enrolledAt = member.settledAt = now
     member.plans = [{ at: now, plan: { ...member.plan } }]
     member.player.recoveryAt = now
-    member.player.youthOrigin = { club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS }
+    member.player.youthOrigin = { ...member.player.youthOrigin, club: game.clubName, enrolledAt: now, transferAfter: now + YOUTH_WEEK_MS, attrBalanceVersion: 1 }
     if (isS4Compensation) {
       member.joinedSeason = game.season.index
       // 18 岁只培养至签入当季结束。若赛季延迟切换，仍留一个非零周期完成结业。
@@ -64,6 +122,9 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     ? youthCustomName(body.name)
     : undefined
   if (customName === null) return fail(`名字需为 1–${YOUTH_NAME_MAX} 个字，只能使用文字、数字、空格、短横线、撇号、点或间隔号`)
+  if (customName !== undefined && customName !== player.name && youthNameTaken(game, player, customName, otherPlayers)) {
+    return fail('该球员姓名已存在，请换一个名字')
+  }
   const rename = (name: string) => {
     for (const item of [member.player, player]) {
       item.name = name

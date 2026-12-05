@@ -17,8 +17,9 @@ import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { matchPerformanceOf } from '../economy.ts'
-import { performanceRating } from './performance.ts'
+import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
+import { coachBondIdsFor } from '../legend-coach-bond.ts'
 
 export type TeamIdentity = { id: string; name: string; color: string; accent: string }
 
@@ -32,7 +33,7 @@ export function teamInputFromLineup(
   roster: Player[],
   lineup: Lineup,
   identity: TeamIdentity,
-  options?: { tacticsStage?: number; legendCoachClubId?: string },
+  options?: { tacticsStage?: number; legendCoachClubId?: string; coachBondIds?: readonly string[] },
 ): MatchTeamInput {
   const check = validateLineup(roster, lineup)
   if (!check.valid) throw new Error(`阵容不合法：${check.errors.join('；')}`)
@@ -60,6 +61,7 @@ export function teamInputFromLineup(
   return {
     ...identity,
     ...(options?.legendCoachClubId ? { legendCoachClubId: options.legendCoachClubId } : {}),
+    ...(options?.coachBondIds?.length ? { coachBondIds: [...options.coachBondIds] } : {}),
     formationId: lineup.formationId,
     tactics,
     ...(activePlan ? { matchPlan: activePlan } : {}),
@@ -116,9 +118,13 @@ export function teamInputFromAI(
     preserveLineupTactics?: boolean
     /** 旧队列任务显式传 false，直播重算沿用锁定时的规则。 */
     legendCoaches?: boolean
+    /** 内部机制：本赛季教练磨合名单（见 legend-coach-bond.ts），由知道赛季号的调用方解析后传入。 */
+    coachBondIds?: readonly string[]
   } = {},
 ): MatchTeamInput {
-  const aiCoach = options.aiCoach ?? true
+  const boundCoachId = options.legendCoaches !== false && legendCoachForClub(ai.legendCoachClubId)
+    ? ai.legendCoachClubId : undefined
+  const aiCoach = boundCoachId !== undefined || (options.aiCoach ?? true)
   const players = suspended?.size ? ai.players.filter((player) => !suspended.has(player.id)) : ai.players
   const baseLineup = aiMatchLineup(ai, suspended, options.rotate, options.injured)
   let effectiveLineup = baseLineup
@@ -138,24 +144,52 @@ export function teamInputFromAI(
     applyEliteAICoaching(effectiveLineup, { ...ai, clubStyle: ai.style, seedTactics: ai.tactics })
   }
   const tacticsStage = options.tacticsStage ?? (aiCoach ? defaultAITacticsStage({ ...ai, players, lineup: effectiveLineup }) : 1)
-  const coachClubId = options.legendCoaches !== false && legendCoachForClub(ai.id) ? ai.id : undefined
+  const coachClubId = boundCoachId ?? (options.legendCoaches !== false && legendCoachForClub(ai.id) ? ai.id : undefined)
+  // 旧队列兼容开关（legendCoaches: false）同时关闭磨合：没有教练就没有名单。
+  const coachBondIds = coachClubId && options.coachBondIds?.length ? options.coachBondIds : undefined
   return {
-    ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage, legendCoachClubId: coachClubId }),
+    ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage, legendCoachClubId: coachClubId, ...(coachBondIds ? { coachBondIds } : {}) }),
+    // 巅峰之旅 221 关起：对手教练给在场球员加属性点（只影响本场比赛）。
+    ...(ai.coachBonus ? { coachBonus: structuredClone(ai.coachBonus) } : {}),
     ...(aiCoach
-      ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(coachClubId && !options.preserveLineupTactics ? { autoShout: true } : {}) }
+      ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(boundCoachId || (coachClubId && !options.preserveLineupTactics) ? { autoShout: true } : {}) }
       : { autoSubs: { timed: [], staminaBelow: null, onInjury: true } }),
   }
 }
 
-/** 两支电脑球队的比赛（联赛、升级附加赛）：体能低于 80 的先休息（rotate 默认开）。 */
-export function simulateAIvsAIState(home: AITeam, away: AITeam, seed: number, durationSeconds = LOGIC_MATCH_SECONDS, injuries?: GameState['injuries'], now = Date.now(), suspended?: Set<string>, rotate = true, chemistry?: Chemistry, gameDayMs = GAME_DAY_MS, homeStadiumStage?: number) {
-  const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate }), chemistry, now, gameDayMs)
+/**
+ * 两支电脑球队的比赛（联赛、升级附加赛）：体能低于 80 的先休息（rotate 默认开）。
+ * seasonIndex（可选）是当前赛季号：给了才解析并应用教练磨合名单，不给则不生效。
+ */
+export function simulateAIvsAIState(
+  home: AITeam,
+  away: AITeam,
+  seed: number,
+  durationSeconds = LOGIC_MATCH_SECONDS,
+  injuries?: GameState['injuries'],
+  now = Date.now(),
+  suspended?: Set<string>,
+  rotate = true,
+  chemistry?: Chemistry,
+  gameDayMs = GAME_DAY_MS,
+  homeStadiumStage?: number,
+  seasonIndex?: number,
+  knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
+) {
+  const bondOptions = (team: AITeam) => {
+    const ids = coachBondIdsFor(team.id, team, team.players, seasonIndex ?? 0)
+    return ids.length ? { coachBondIds: ids } : {}
+  }
+  const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, ...bondOptions(home) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
+  const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     home: homeInput,
-    away: withChemistry(teamInputFromAI(away, suspended, { rotate }), chemistry, now, gameDayMs),
-    knockout: false,
+    away: withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs),
+    knockout,
+    ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
+    ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
     durationSeconds,
     offside: false,
     // 世界后台的批量比赛不需要球场回放，避免给每支 AI 队逐帧复制坐标。
@@ -185,18 +219,26 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
   } else {
     result = state.score[playerSide] > state.score[opponentSide] ? 'win' : state.score[playerSide] < state.score[opponentSide] ? 'loss' : 'draw'
   }
-  const playerStats = state.teams.flatMap((team) =>
-    [...team.players, ...team.bench]
+  const playerStats = state.teams.flatMap((team) => {
+    const oppSide = team.side === 'home' ? 'away' : 'home'
+    const teamGoalsConceded = state.score[oppSide]
+    const teamGoalsScored = state.score[team.side]
+    return [...team.players, ...team.bench]
       .filter((player) => player.stats.minutes > 0 || player.stats.touches > 0)
       .map((player) => {
         const stats = { ...player.stats }
         if (stats.number !== undefined && !Number.isFinite(stats.number)) stats.number = 0
         if (!stats.position) stats.position = player.detailedPosition ?? player.position
-        const rating = performanceRating(stats)
+        const role = performanceRoleFor({
+          slotId: player.slotId !== 'bench' ? player.slotId : undefined,
+          position: player.position,
+          detailedPosition: player.detailedPosition,
+        })
+        const rating = performanceRating(stats, { role, teamGoalsConceded, teamGoalsScored })
         if (rating !== undefined) stats.rating = rating
         return stats
-      }),
-  )
+      })
+  })
   const failureStats = (Object.entries(state.failures) as [keyof typeof state.failures, { count: number; examples: string[] }][]).map(
     ([reason, aggregate]) => ({ reason, count: aggregate.count, examples: [...aggregate.examples] }),
   )
@@ -336,6 +378,12 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   const baseRoster = playersAtPerformance(game.roster, matchPerformanceOf(game))
   // 所有非联赛挑战都从满状态开始；联赛仍按存档体能。
   const roster = challenge ? playersAtFullCondition(baseRoster) : baseRoster
+  // 内部机制（见 legend-coach-bond.ts）：按当前赛季解析双方的教练磨合名单；名单评选用原始名单，
+  // 与欠薪打折副本无关。没有传奇教练的俱乐部恒为空。
+  const seasonIndex = game.season?.index ?? 1
+  const playerCoachClubId = legendCoachClubId(game)
+  const playerBondIds = playerCoachClubId ? coachBondIdsFor(playerCoachClubId, game, game.roster, seasonIndex) : []
+  const aiBondIds = coachBondIdsFor(ai.id, ai, ai.players, seasonIndex)
 
   const playerInput = teamInputFromLineup(
     roster,
@@ -346,12 +394,12 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       color: '#34d399',
       accent: '#052e1b',
     },
-    { tacticsStage: game.economy?.tactics ?? 1, legendCoachClubId: legendCoachClubId(game) },
+    { tacticsStage: game.economy?.tactics ?? 1, legendCoachClubId: legendCoachClubId(game), ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}) },
   )
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())
   // 对手是电脑球队：体能低于 80 的先休息，并按俱乐部战术室阶段（或阵容强度估算）计算战术熟练度。
   const aiClubTactics = game.aiClubs?.[ai.id]?.economy.tactics
-  const aiInput = teamInputFromAI(ai, suspended, { rotate: true, tacticsStage: aiClubTactics })
+  const aiInput = teamInputFromAI(ai, suspended, { rotate: true, tacticsStage: aiClubTactics, ...(aiBondIds.length ? { coachBondIds: aiBondIds } : {}) })
   withChemistry(playerInput, game.chemistry, now, game.season.gameDayMs)
   withChemistry(aiInput, game.chemistry, now, game.season.gameDayMs)
   // 联赛与杯赛启用主队球场氛围加成；中立挑战赛/巅峰之路不施加。
@@ -362,6 +410,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   if (rulesVersion === undefined) {
     const pes = new PesEngine({
       seed: context.seed,
+      ...(context.environment ? { environment: context.environment } : {}),
       home: context.homeAway === 'home' ? playerInput : aiInput,
       away: context.homeAway === 'home' ? aiInput : playerInput,
       knockout: context.knockout ?? (!context.isLeague && !context.allowDraw),
@@ -376,6 +425,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   }
   const engine = new MatchEngine({
     seed: context.seed,
+    ...(context.environment ? { environment: context.environment } : {}),
     home: context.homeAway === 'home' ? playerInput : aiInput,
     away: context.homeAway === 'home' ? aiInput : playerInput,
     knockout: context.knockout ?? (!context.isLeague && !context.allowDraw),

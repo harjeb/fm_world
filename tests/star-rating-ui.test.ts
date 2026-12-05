@@ -23,7 +23,14 @@ describe('独立星级样式与青训星级', () => {
   })
   it('当前能力与潜力共用固定尺度、半星递增，不泄露精确能力或上限', () => {
     expect(youthStars(280)).toBe(5)
+    expect(youthStars(240)).toBe(5)
+    expect(youthStars(230)).toBe(5)
+    expect(youthStars(229.9)).toBe(4.5)
+    expect(youthStars(220)).toBe(4.5)
+    expect(youthStars(219.9)).toBe(4)
+    expect(youthStars(210)).toBe(4)
     expect(youthStars(200)).toBe(3.5)
+    expect(youthStars(190)).toBe(3)
     expect(youthStars(80)).toBe(1.5)
     let previous = 0
     for (let ca = 0; ca <= 300; ca++) {

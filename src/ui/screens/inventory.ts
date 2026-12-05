@@ -65,16 +65,23 @@ function buildGroups(): Group[] {
   })
 }
 
-/** 与当前装备的属性相比的非零差值；正在装备或差值为 0 时留空以节省卡片空间。 */
-function deltaText(value: number, reference: number | undefined): string {
+/** 与当前装备比较，主属性用箭头节省空间，CA 保留数字。 */
+function deltaText(value: number, reference: number | undefined, attr?: string): string {
   if (reference === undefined) return ''
   const delta = Math.round(value - reference)
   if (delta === 0) return ''
-  return `<small class="${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : ''}${delta}</small>`
+  const direction = delta > 0 ? 'up' : 'down'
+  const signed = delta > 0 ? `+${delta}` : String(delta)
+  if (attr === undefined) return `<small class="${direction}">${signed}</small>`
+  const description = esc(`${attr}较当前装备 ${signed}`)
+  return `<span class="pcard-trend ${direction}" role="img" title="${description}" aria-label="${description}">${icon(Math.abs(delta) >= 100 ? 'chevrons' : 'chevron', 12)}</span>`
 }
 
 function attrGrid(attrs: Record<AttrKey, number>, keys: readonly AttrKey[], reference: Player | undefined): string {
-  return `<div class="pcard-attrs">${keys.map((key) => `<div class="pcard-attr"><span>${attrLabel(key)}</span><b>${attrHeat(attrs[key])}</b>${deltaText(attrs[key], reference?.attrs[key])}</div>`).join('')}</div>`
+  return `<div class="pcard-attrs">${keys.map((key) => {
+    const label = attrLabel(key)
+    return `<div class="pcard-attr"><span class="pcard-attr-label">${esc(label)}</span><b>${attrHeat(attrs[key])}</b>${deltaText(attrs[key], reference?.attrs[key], label)}</div>`
+  }).join('')}</div>`
 }
 
 function positionRow(player: Pick<Player, 'positions' | 'detailedPositions'>): string {

@@ -1,13 +1,14 @@
 import { starTraitOf } from '../data/star-traits.ts'
 import type { TraitCondition } from '../data/star-traits.ts'
 import type { AttrKey, BaseTraitId } from '../types.ts'
-import { MAIN_ATTR_SCALE, MAX_ATTR_RATING } from '../scale.ts'
+import { MAIN_ATTR_SCALE, isMainAttr, MAX_ATTR_RATING } from '../scale.ts'
 import { TRAITS } from '../data/skills.ts'
 import { effectiveAttr } from '../ca.ts'
 import { detailedPositionValue } from '../detailed-positions.ts'
 import { chemistryKey } from '../chemistry.ts'
 import { derivedRng } from '../rng.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
+import { COACH_BOND_ATTR_MULTIPLIER } from '../legend-coach-bond.ts'
 import { homeAtmosphereBonus } from '../economy.ts'
 import { isHighIntensityTactics } from '../age-profile.ts'
 import { opponentSide, skillTierMultiplier } from './team.ts'
@@ -89,55 +90,61 @@ export class MatchRatings {
   eff(player: MatchPlayerState, key: Parameters<typeof effectiveAttr>[3], ctx: MatchEventContext = {}): number {
     const ratio = player.stamina / Math.max(1, player.maxStamina)
     const gk = player.position === 'GK'
+    // 内部机制（见 legend-coach-bond.ts）：教练磨合名单里的球员在比赛中放大全部主属性，
+    // 并允许突破常规上限（MAX_ATTR_RATING 同倍率抬高）；隐藏属性不受影响。不上任何界面。
+    const bondedMain = player.coachBond === true && isMainAttr(key, gk)
     let value = effectiveAttr(player.attrs, ratio, player.detailedPosition ? detailedPositionValue(player, player.detailedPosition) : player.positions[player.position], key, gk)
+    if (bondedMain) value *= COACH_BOND_ATTR_MULTIPLIER
     if (player.side === 'home') {
       const homeTeam = this.stateOf().teams[0]
       if (homeTeam?.stadiumStage && homeTeam.stadiumStage > 0) {
         value += homeAtmosphereBonus(homeTeam.stadiumStage)
       }
     }
-    const star = starTraitOf(player.traitId)
+    const star = player.traitId ? starTraitOf(player.traitId) : undefined
     if (star?.kind === 'attr' && star.attr === key && this.traitConditionMet(player, star.when, ctx) && this.traitRoll(player, 'attr', star.chance)) value += star.bonus / MAIN_ATTR_SCALE
     if (star?.kind === 'hotStreak' && key === 'shooting') value += (star.bonus / MAIN_ATTR_SCALE) * player.stats.goals
     value += this.teamTraitBonus(player.side, key)
-    if (player.skills.includes('lg_vision_master') && key === 'vision' && (ctx.passing || ctx.finalThird)) value += 7 * legendMultiplier(player, 'lg_vision_master')
-    if (player.skills.includes('lg_game_management') && key === 'passing' && ctx.passing && this.stateOf().score[player.side] > this.stateOf().score[opponentSide(player.side)]) value += 3 * legendMultiplier(player, 'lg_game_management')
-    if (player.skills.includes('lg_clutch') && (key === 'shooting' || key === 'composure') && this.matchProgress() >= 75 / 90) value += 5 * legendMultiplier(player, 'lg_clutch')
     if ((key === 'decisions' || key === 'composure' || key === 'passing' || key === 'tackling') && this.stateOf().score[player.side] < this.stateOf().score[opponentSide(player.side)]) {
-      const team = this.stateOf().teams.find((entry) => entry.side === player.side)
+      const team = this.teamOf(player.side)
       const leader = team?.players.find((entry) => entry.onPitch && entry.skills.includes('lg_leader'))
       if (leader) value += 4 * legendMultiplier(leader, 'lg_leader')
     }
-    if (key === 'composure' && ctx.penalty && player.skills.includes('sh_aux_penalty_calm')) {
-      value += 8 * skillTierMultiplier(player, 'sh_aux_penalty_calm')
-    }
-    if ((key === 'composure' || key === 'decisions') && player.skills.includes('sh_aux_comeback') && this.traitConditionMet(player, 'behind', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_comeback')
-    }
-    if ((key === 'defPos' || key === 'anticipation') && player.skills.includes('sh_aux_hold_lead') && this.traitConditionMet(player, 'ahead', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_hold_lead')
-    }
-    if ((key === 'composure' || key === 'acceleration') && player.skills.includes('sh_aux_late_surge') && this.traitConditionMet(player, 'late', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_late_surge')
-    }
-    if ((key === 'anticipation' || key === 'firstTouch') && player.skills.includes('sh_aux_fast_start') && this.traitConditionMet(player, 'early', ctx)) {
-      value += 6 * skillTierMultiplier(player, 'sh_aux_fast_start')
-    }
-    if ((key === 'acceleration' || key === 'composure' || key === 'anticipation') && player.skills.includes('sh_aux_super_sub') && this.traitConditionMet(player, 'subbedOn', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_super_sub')
-    }
-    if ((key === 'teamwork' || key === 'vision') && player.skills.includes('sh_aux_home_boost') && this.traitConditionMet(player, 'home', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_home_boost')
-    }
-    if ((key === 'composure' || key === 'firstTouch') && player.skills.includes('sh_aux_away_steel') && this.traitConditionMet(player, 'away', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_away_steel')
-    }
-    if ((key === 'agility' || key === 'defPos') && player.skills.includes('sh_aux_tired_grit') && this.traitConditionMet(player, 'tired', ctx)) {
-      value += 5 * skillTierMultiplier(player, 'sh_aux_tired_grit')
+    if (player.skills.length > 0) {
+      if (player.skills.includes('lg_vision_master') && key === 'vision' && (ctx.passing || ctx.finalThird)) value += 7 * legendMultiplier(player, 'lg_vision_master')
+      if (player.skills.includes('lg_game_management') && key === 'passing' && ctx.passing && this.stateOf().score[player.side] > this.stateOf().score[opponentSide(player.side)]) value += 3 * legendMultiplier(player, 'lg_game_management')
+      if (player.skills.includes('lg_clutch') && (key === 'shooting' || key === 'composure') && this.matchProgress() >= 75 / 90) value += 5 * legendMultiplier(player, 'lg_clutch')
+      if (key === 'composure' && ctx.penalty && player.skills.includes('sh_aux_penalty_calm')) {
+        value += 8 * skillTierMultiplier(player, 'sh_aux_penalty_calm')
+      }
+      if ((key === 'composure' || key === 'decisions') && player.skills.includes('sh_aux_comeback') && this.traitConditionMet(player, 'behind', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_comeback')
+      }
+      if ((key === 'defPos' || key === 'anticipation') && player.skills.includes('sh_aux_hold_lead') && this.traitConditionMet(player, 'ahead', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_hold_lead')
+      }
+      if ((key === 'composure' || key === 'acceleration') && player.skills.includes('sh_aux_late_surge') && this.traitConditionMet(player, 'late', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_late_surge')
+      }
+      if ((key === 'anticipation' || key === 'firstTouch') && player.skills.includes('sh_aux_fast_start') && this.traitConditionMet(player, 'early', ctx)) {
+        value += 6 * skillTierMultiplier(player, 'sh_aux_fast_start')
+      }
+      if ((key === 'acceleration' || key === 'composure' || key === 'anticipation') && player.skills.includes('sh_aux_super_sub') && this.traitConditionMet(player, 'subbedOn', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_super_sub')
+      }
+      if ((key === 'teamwork' || key === 'vision') && player.skills.includes('sh_aux_home_boost') && this.traitConditionMet(player, 'home', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_home_boost')
+      }
+      if ((key === 'composure' || key === 'firstTouch') && player.skills.includes('sh_aux_away_steel') && this.traitConditionMet(player, 'away', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_away_steel')
+      }
+      if ((key === 'agility' || key === 'defPos') && player.skills.includes('sh_aux_tired_grit') && this.traitConditionMet(player, 'tired', ctx)) {
+        value += 5 * skillTierMultiplier(player, 'sh_aux_tired_grit')
+      }
     }
     value += reserveAuxAttrBonus(player, key, this.teamOf(player.side), this.opponentTeamOf(player.side))
     value += nationalBondAttrBonus(player, key, this.teamOf(player.side))
-    const trait = TRAITS[player.traitId as BaseTraitId]
+    const trait = player.traitId ? TRAITS[player.traitId as BaseTraitId] : undefined
     if (trait) {
       switch (trait.effect) {
         case 'vision':
@@ -190,7 +197,12 @@ export class MatchRatings {
     if (player.routeId) {
       value += routeAttrDelta(player, key, ctx)
     }
-    return clamp(value * (player.injured ? 0.7 : 1), 1, MAX_ATTR_RATING)
+    const rating = clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
+    // 巅峰之旅的教练场上加成：在常规上限**之后**叠加，满属性球员也不会把加点吃掉。
+    // 首发开球即获得、替补上场即获得；换下或被罚下后不再进入结算。
+    const coachPoints = player.coachBonus?.[key]
+    if (!coachPoints || !player.onPitch || player.sentOff) return rating
+    return rating + coachPoints / MAIN_ATTR_SCALE
   }
 
   traitConditionMet(player: MatchPlayerState, when: TraitCondition, ctx: MatchEventContext = {}): boolean {
@@ -229,23 +241,31 @@ export class MatchRatings {
     return chance >= 100 || derivedRng(this.stateOf().seed, 'star-trait', purpose, this.stateOf().step, player.id).float() * 100 < chance
   }
 
+  private teamTraitEmptyStep = -1
+
   teamTraitBonus(side: MatchSide, key: AttrKey): number {
-    if (this.stateOf().teamTraitStep !== this.stateOf().step) {
-      this.stateOf().teamTraitStep = this.stateOf().step
+    const state = this.stateOf()
+    if (state.teamTraitStep !== state.step) {
+      state.teamTraitStep = state.step
       const traits: Record<string, number> = {}
-      for (const team of this.stateOf().teams) {
+      let count = 0
+      for (const team of state.teams) {
         for (const carrier of team.players) {
+          if (!carrier.onPitch || !carrier.traitId) continue
           const trait = starTraitOf(carrier.traitId)
-          if (!carrier.onPitch || (trait?.kind !== 'aura' && trait?.kind !== 'intimidate')) continue
+          if (trait?.kind !== 'aura' && trait?.kind !== 'intimidate') continue
           if (!this.traitConditionMet(carrier, trait.when)) continue
           const target = `${trait.kind === 'aura' ? carrier.side : opponentSide(carrier.side)}|${trait.attr}`
           const delta = (trait.kind === 'aura' ? trait.bonus : -trait.bonus) / MAIN_ATTR_SCALE
           traits[target] = (traits[target] ?? 0) + delta
+          count++
         }
       }
-      this.stateOf().teamTraits = traits
+      state.teamTraits = traits
+      this.teamTraitEmptyStep = count === 0 ? state.step : -1
     }
-    return this.stateOf().teamTraits?.[`${side}|${key}`] ?? 0
+    if (this.teamTraitEmptyStep === state.step) return 0
+    return state.teamTraits?.[`${side}|${key}`] ?? 0
   }
 }
 

@@ -169,58 +169,62 @@ export function syncCoarseFromDetailed(positions: PositionTable, detailed: Detai
 }
 
 /** Deterministic approximation, not a claim about a historical player's actual role. */
+const clampPos = (v: number): number => (Number.isFinite(v) ? (v < 0 ? 0 : v > 100 ? 100 : v) : 0)
+
 export function inferDetailedPositions(source: PositionSource): Record<DetailedPosition, number> {
   const style = source.style ?? ''
   const wing = style.startsWith('fb_') ? 0 : style.startsWith('w_') ? 2 : 1
   const centre = style === 'cm_destroyer' ? 0 : style === 'cm_creator' || style === 'cm_mezzala' ? 2 : 1
-  const ranks: Partial<Record<DetailedPosition, number>> = {
-    LB: 0, RB: 0, LMF: 1, RMF: 1, LWF: 2, RWF: 2,
-    DMF: 0, CMF: 1, AMF: 2,
-  }
-  // Adjacent roles are only a conservative estimate, not evidence of training.
-  // Use original coarse values only, so estimates cannot cascade into other roles.
-  const adjacent: Partial<Record<DetailedPosition, Partial<Record<Position, number>>>> = {
-    CB: { CM: 0.55, W: wing === 0 ? 0.5 : 0.3 },
-    LB: { CB: 0.55, CM: 0.35 },
-    RB: { CB: 0.55, CM: 0.35 },
-    LMF: { CM: 0.5, ST: 0.35 },
-    RMF: { CM: 0.5, ST: 0.35 },
-    LWF: { CM: 0.5, ST: 0.6 },
-    RWF: { CM: 0.5, ST: 0.6 },
-    DMF: { CB: 0.65, W: wing === 0 ? 0.5 : 0.3 },
-    CMF: { CB: 0.4, W: 0.45, ST: 0.35 },
-    AMF: { W: wing === 2 ? 0.65 : 0.45, ST: 0.6 },
-    SS: { CM: centre === 2 ? 0.72 : 0.45, W: wing === 2 ? 0.65 : 0.35 },
-    CF: { W: wing === 2 ? 0.6 : 0.35, CM: centre === 2 ? 0.55 : 0.4 },
-  }
-  const outfield = source.positions.GK === 0
+  const pos = source.positions
+  const gk0 = pos.GK
+  const cb0 = pos.CB
+  const w0 = pos.W
+  const cm0 = pos.CM
+  const st0 = pos.ST
+  const outfield = gk0 === 0
   const existing = source.detailedPositions
     ? (hasLegacyKeys(source.detailedPositions as Record<string, unknown>)
-        ? convertLegacyDetailedTable(source.detailedPositions as Record<string, unknown>, { positions: source.positions, style: source.style })
+        ? convertLegacyDetailedTable(source.detailedPositions as Record<string, unknown>, { positions: pos, style: source.style })
         : source.detailedPositions)
     : undefined
 
-  return Object.fromEntries(DETAILED_POSITIONS.map(pos => {
-    const coarse = source.positions[DETAILED_TO_POSITION[pos]]
-    const rank = ranks[pos]
-    let penalty = rank === undefined ? 0 : Math.abs(rank - (DETAILED_TO_POSITION[pos] === 'W' ? wing : centre)) * 10
-    if (pos === 'SS') {
-      penalty = style === 'st_false9' ? 0 : style === 'st_runner' ? 6 : 10
-    } else if (pos === 'CF' && style === 'st_false9') {
-      penalty = 4
-    }
-    if (rank !== undefined && DETAILED_TO_POSITION[pos] === 'W') {
-      if ((pos.startsWith('L') && source.foot === 'R') || (pos.startsWith('R') && source.foot === 'L')) penalty += 7
-    }
-    let inferred = Number.isFinite(coarse) ? Math.max(0, Math.min(100, coarse - penalty)) : 0
-    if (outfield && pos !== 'GK' && coarse === 0) {
-      inferred = Math.min(79, Math.max(0, ...Object.entries(adjacent[pos] ?? {}).map(([key, weight]) => {
-        const value = source.positions[key as Position]
-        return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) * weight : 0
-      })))
-    }
-    return [pos, existing?.[pos] ?? inferred]
-  })) as Record<DetailedPosition, number>
+  const cbC = clampPos(cb0)
+  const wC = clampPos(w0)
+  const cmC = clampPos(cm0)
+  const stC = clampPos(st0)
+  const leftFootPen = source.foot === 'R' ? 7 : 0
+  const rightFootPen = source.foot === 'L' ? 7 : 0
+
+  const infer = (coarse: number, penalty: number, adj: number): number => {
+    if (outfield && coarse === 0) return adj < 79 ? adj : 79
+    return Number.isFinite(coarse) ? Math.max(0, Math.min(100, coarse - penalty)) : 0
+  }
+
+  const w0Pen = wing * 10
+  const w1Pen = Math.abs(1 - wing) * 10
+  const w2Pen = Math.abs(2 - wing) * 10
+  const c0Pen = centre * 10
+  const c1Pen = Math.abs(1 - centre) * 10
+  const c2Pen = Math.abs(2 - centre) * 10
+  const ssPen = style === 'st_false9' ? 0 : style === 'st_runner' ? 6 : 10
+  const cfPen = style === 'st_false9' ? 4 : 0
+
+  const res: Record<DetailedPosition, number> = {
+    GK: existing?.GK ?? (Number.isFinite(gk0) ? Math.max(0, Math.min(100, gk0)) : 0),
+    CB: existing?.CB ?? infer(cb0, 0, Math.max(0, cmC * 0.55, wC * (wing === 0 ? 0.5 : 0.3))),
+    LB: existing?.LB ?? infer(w0, w0Pen + leftFootPen, Math.max(0, cbC * 0.55, cmC * 0.35)),
+    RB: existing?.RB ?? infer(w0, w0Pen + rightFootPen, Math.max(0, cbC * 0.55, cmC * 0.35)),
+    DMF: existing?.DMF ?? infer(cm0, c0Pen, Math.max(0, cbC * 0.65, wC * (wing === 0 ? 0.5 : 0.3))),
+    LMF: existing?.LMF ?? infer(w0, w1Pen + leftFootPen, Math.max(0, cmC * 0.5, stC * 0.35)),
+    CMF: existing?.CMF ?? infer(cm0, c1Pen, Math.max(0, cbC * 0.4, wC * 0.45, stC * 0.35)),
+    RMF: existing?.RMF ?? infer(w0, w1Pen + rightFootPen, Math.max(0, cmC * 0.5, stC * 0.35)),
+    AMF: existing?.AMF ?? infer(cm0, c2Pen, Math.max(0, wC * (wing === 2 ? 0.65 : 0.45), stC * 0.6)),
+    LWF: existing?.LWF ?? infer(w0, w2Pen + leftFootPen, Math.max(0, cmC * 0.5, stC * 0.6)),
+    SS: existing?.SS ?? infer(st0, ssPen, Math.max(0, cmC * (centre === 2 ? 0.72 : 0.45), wC * (wing === 2 ? 0.65 : 0.35))),
+    CF: existing?.CF ?? infer(st0, cfPen, Math.max(0, wC * (wing === 2 ? 0.6 : 0.35), cmC * (centre === 2 ? 0.55 : 0.4))),
+    RWF: existing?.RWF ?? infer(w0, w2Pen + rightFootPen, Math.max(0, cmC * 0.5, stC * 0.6)),
+  }
+  return res
 }
 
 const LEGACY_COARSE_GROUPS: Record<Position, readonly string[]> = {

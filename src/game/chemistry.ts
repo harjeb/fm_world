@@ -67,14 +67,24 @@ export function chemistryForPlayersFromIndex(
   ids: Set<string>,
   now: number,
   gameDayMs = GAME_DAY_MS,
+  options?: { shareValues?: boolean },
 ): Chemistry {
   const result: Chemistry = {}
+  const shareValues = options?.shareValues === true
   for (const id of ids) {
     const entries = index.get(id)
     if (!entries) continue
     for (const [key, pair] of entries) {
       if (Object.hasOwn(result, key) || chemistryExpired(pair, now, gameDayMs)) continue
-      result[key] = { ...pair, players: [...pair.players] as [string, string] }
+      if (shareValues) {
+        if (!Object.isFrozen(pair)) {
+          Object.freeze(pair.players)
+          Object.freeze(pair)
+        }
+        result[key] = pair
+      } else {
+        result[key] = { ...pair, players: [...pair.players] as [string, string] }
+      }
     }
   }
   return result
@@ -85,6 +95,9 @@ function pairFor(store: Chemistry, a: string, b: string, now: number, gameDayMs:
   let pair = store[key]
   if (!pair || chemistryExpired(pair, now, gameDayMs)) {
     pair = { players: a < b ? [a, b] : [b, a], minutes: 0, training: 0, lastAt: now }
+    store[key] = pair
+  } else if (Object.isFrozen(pair)) {
+    pair = { ...pair, players: [...pair.players] as [string, string] }
     store[key] = pair
   }
   return pair

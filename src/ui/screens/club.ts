@@ -1,3 +1,5 @@
+import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
+import { renderKitStudio } from '../kit-studio.ts'
 import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { lineupRating } from '../../game/club-rating.ts'
@@ -34,10 +36,11 @@ import {
 } from '../../game/board.ts'
 import { MAIN_ATTR_SCALE } from '../../game/scale.ts'
 import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/training.ts'
+import { ACHIEVEMENTS } from '../../game/achievements.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
-import { assetUrl, caHeat, icon, meter, ownName, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
+import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
@@ -62,6 +65,7 @@ const TABS: { id: ClubTab; label: string }[] = [
   { id: 'facilities', label: '设施' },
   { id: 'contracts', label: '合同与工资' },
   { id: 'shirt-numbers', label: '球衣号码' },
+  { id: 'appearance', label: '外观与头衔' },
   { id: 'history', label: '历史成绩' },
 ]
 
@@ -144,7 +148,7 @@ function historyTab(): string {
       <td class="num">${row ? `${row.won} / ${row.drawn} / ${row.lost}` : '—'}</td>
       <td class="num">${row ? `${row.gf} : ${row.ga}` : '—'}</td>
       <td class="num strong">${row?.points ?? '—'}</td>
-      <td>${season.finished ? ownName(clubNameOf(season.champion), season.champion === PLAYER_TEAM_ID) : '<span class="muted">—</span>'}</td>
+      <td>${season.finished ? styledClubName(season.champion ?? undefined, clubNameOf(season.champion), season.champion === PLAYER_TEAM_ID) : '<span class="muted">—</span>'}</td>
       <td>${badges}</td>
     </tr>`
   }).reverse().join('')
@@ -430,21 +434,29 @@ function boardTab(): string {
     const budgetText = prev.inTrustCrisis ? '0%（信任危机停发）' : `${Math.round(prev.budgetMultiplier * 100)}%`
     const prevRankScore = Math.round(prev.teamRating ?? lineupRating(game.roster, game.lineup, game.cards))
     if (!prev.confirmed) {
-      const pickedD1: BoardAmbition = board.pendingChoicesByTier?.division1 ?? 'expected'
-      const pickedD2: BoardAmbition = board.pendingChoicesByTier?.division2 ?? 'expected'
-      const hasD1Picked = !!board.pendingChoicesByTier?.division1
-      const hasD2Picked = !!board.pendingChoicesByTier?.division2
-      offseasonSection = panel(`休赛期通知 · 升级杯激战中，请分别为「升级 / 留级」各预选一套第 ${prev.nextSeasonIndex} 赛季方案`, `
+      const isD1Playoff = prev.projectedTier === 'division1'
+      const promoTier = isD1Playoff ? 'champions' : 'division1'
+      const stayTier = prev.projectedTier
+      const eventName = isD1Playoff ? '精英升级附加赛' : '升级杯'
+      const promoLabel = isD1Playoff ? '冠军联赛' : '精英联赛'
+      const stayLabel = isD1Playoff ? '精英联赛' : '先锋联赛'
+      const promoShort = isD1Playoff ? '升冠联' : '升精英'
+      const stayShort = isD1Playoff ? '留精英' : '留先锋'
+      const pickedPromo: BoardAmbition = board.pendingChoicesByTier?.[promoTier] ?? 'expected'
+      const pickedStay: BoardAmbition = board.pendingChoicesByTier?.[stayTier] ?? 'expected'
+      const hasPromoPicked = !!board.pendingChoicesByTier?.[promoTier]
+      const hasStayPicked = !!board.pendingChoicesByTier?.[stayTier]
+      offseasonSection = panel(`休赛期通知 · ${eventName}激战中，请分别为「升级 / 留级」各预选一套第 ${prev.nextSeasonIndex} 赛季方案`, `
         <div class="banner gold">
           ${icon('clock', 16)}
           <b>正在争夺升级席位 · 支持双情景提前预选（换季自动匹配真实级别）</b>
-          <span>当前 RANK ${prevRankScore.toLocaleString()} · 升精英预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '（默认）'} · 留先锋预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '（默认）'}</span>
+          <span>当前 RANK ${prevRankScore.toLocaleString()} · ${promoShort}预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '（默认）'} · ${stayShort}预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '（默认）'}</span>
         </div>
-        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入精英」和「留在先锋」两套意向都选好，换季时系统自动按升级杯最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
-        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若升级杯成功升入「精英联赛」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD1].label)}</b>${hasD1Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedD1, 'offseason', false, 'division1', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
-        <h4 class="board-scenario-title">${tag('情景二', 'info')} 若升级杯未出线留在「先锋联赛」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedD2].label)}</b>${hasD2Picked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedD2, 'offseason', false, 'division2', opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
+        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入${promoLabel.slice(0, 2)}」和「留在${stayLabel.slice(0, 2)}」两套意向都选好，换季时系统自动按${eventName}最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
+        ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若${eventName}成功升入「${promoLabel}」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
+        <h4 class="board-scenario-title">${tag('情景二', 'info')} 若${eventName}未出线留在「${stayLabel}」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
       `)
     } else {
       const picked: BoardAmbition = board.pendingChoicesByTier?.[prev.projectedTier] ?? board.pendingChoice ?? 'expected'
@@ -626,6 +638,36 @@ function shirtNumbersTab(): string {
     <div class="pad"><button class="btn primary" data-action="save-shirt-numbers">保存球衣号码</button> <button class="btn ghost" data-action="reset-shirt-numbers">撤销未保存修改</button></div>`, { flush: true })
 }
 
+function appearanceOptions(
+  title: string, slot: keyof PublicClubCosmetics, owned: readonly string[] | undefined,
+  options: [string, { name: string; source?: string; price?: number }][],
+): string {
+  const equipped = game.cosmetics?.[slot]
+  const button = (id: string, name: string, source?: string) => {
+    const selected = (equipped ?? '') === id
+    const locked = id !== '' && !owned?.includes(id)
+    return `<button type="button" class="appearance-choice${selected ? ' selected' : ''}" data-action="equip-club-cosmetics" data-cosmetic-slot="${slot}" data-cosmetic-id="${esc(id)}" aria-pressed="${selected}" ${selected || locked ? 'disabled' : ''}><b>${esc(name)}</b>${locked && source ? `<small>${esc(source)}</small>` : ''}</button>`
+  }
+  return `<section class="appearance-options"><h3>${title}</h3><div class="appearance-choices">
+    ${button('', '默认')}
+    ${options.map(([id, item]) => button(id, item.name,
+      item.source ?? (item.price ? `商店兑换 · ${item.price.toLocaleString()} 点` : `成就 · ${ACHIEVEMENTS.find(def => def.id === id)?.title ?? ''}`))).join('')}
+  </div></section>`
+}
+
+function appearanceTab(): string {
+  const look = clubLook(PLAYER_TEAM_ID)
+  const cosmetics = game.cosmetics
+  return `${panel('球衣工坊', renderKitStudio(look.color))}
+  ${panel('头衔与队名', `<div class="club-appearance">
+    <div class="club-appearance-identity">${crest(look, 40)}<h3>${styledClubName(PLAYER_TEAM_ID, look.name, true, look)}</h3>${clubTitleBadge(look)}</div>
+    <div class="club-appearance-controls">
+      ${appearanceOptions('俱乐部头衔', 'equippedTitle', cosmetics?.unlockedTitles, Object.entries(CLUB_TITLES))}
+      ${appearanceOptions('队名样式', 'equippedNameStyle', cosmetics?.unlockedNameStyles, Object.entries(CLUB_NAME_STYLES))}
+    </div>
+  </div>`)}`
+}
+
 export function renderClub(): string {
   const economy = economyOf(game)
   const wages = worldWageBill(game)
@@ -635,11 +677,11 @@ export function renderClub(): string {
   const net = homeIncome - wagesDue
   const boardActive = isBoardBudgetActive(game)
   const cap = boardEffectiveWageCap(game)
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',
-      title: ownName(game.clubName),
+      title: styledClubName(PLAYER_TEAM_ID, game.clubName, true),
       actions: isOnlineMode() ? `<button class="btn small ghost" data-action="account-open-credentials">${icon('user', 13)}修改账号 / 密码</button>` : '',
     })}
     ${renameRow()}

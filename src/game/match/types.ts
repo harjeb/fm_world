@@ -54,6 +54,8 @@ export type MatchPlayerState = {
   detailedPositions?: DetailedPositionTable
   detailedPosition?: DetailedPosition
   actionPreferences?: SlotActionPreferences
+  /** 对手教练的场上加成（属性点，只影响本场比赛的评分；按球员位置解析成实际属性）。 */
+  coachBonus?: Partial<Record<AttrKey, number>>
   skills: SkillId[]
   skillTiers?: Partial<Record<SkillId, 'silver' | 'gold' | 'rainbow'>>
   traitId: TraitId
@@ -83,6 +85,8 @@ export type MatchPlayerState = {
   personality?: Personality
   /** 当前生效的场边喊话情绪状态（到 expiresAt 自动失效）。 */
   shoutState?: PlayerShoutState
+  /** 内部标记：这名球员处于本赛季的教练磨合名单中（见 legend-coach-bond.ts）；随比赛存档序列化。 */
+  coachBond?: true
   /** v3 连续仿真的速度/朝向；v2 存档没有这一项。 */
   motion?: PlayerMotionState
 }
@@ -218,6 +222,8 @@ export type MatchActionChoice = {
 }
 
 export type MatchBallFlight = {
+  /** 半场结束时球仍在途中。 */
+  truncated?: true
   kind: 'pass' | 'shot' | 'loose'
   from: PitchPoint
   via?: PitchPoint
@@ -306,6 +312,8 @@ export type ShootoutState = {
 export type MatchState = {
   seed: number
   rulesVersion?: number
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
+  environment?: import('./environment.ts').MatchEnvironment
   step: number
   clock: number
   durationSeconds: number
@@ -387,6 +395,8 @@ export type MatchTeamInput = {
   tacticsStage?: number
   /** 十二项战术指令（docs/fm-tactical-styles-and-instructions.md）：给了才走新战术引擎分支。 */
   instructions?: import('../pes/tactics.ts').TacticalInstructionsV2
+  /** 巅峰之旅 221 关起的对手教练场上加成（属性点，只影响本场比赛）。 */
+  coachBonus?: import('../data/peak-coach.ts').PeakCoachBonus
   /** 全队战术熟练度 0–1（缺省 1）。只在新指令下生效。 */
   familiarity?: number
   /** 不含年龄修正的球队基础战术熟练度 0–1（可选）。 */
@@ -397,6 +407,8 @@ export type MatchTeamInput = {
   aiCoach?: boolean
   autoShout?: boolean
   legendCoachClubId?: string
+  /** 内部机制：本赛季教练磨合名单里的球员 id（见 legend-coach-bond.ts）；不给则不生效。 */
+  coachBondIds?: readonly string[]
   autoSubs?: AutoSubPlan
   chemistry?: Record<string, number>
   slotPreferences?: Partial<Record<string, SlotActionPreferences>>
@@ -418,6 +430,8 @@ export type MatchEngineOptions = {
   noInjuries?: boolean
   /** 2 只用于回归对照；默认使用当前规则版本。 */
   rulesVersion?: number
+  /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，行为与旧比赛一致。 */
+  environment?: import('./environment.ts').MatchEnvironment
 }
 
 export type StepResult = {
