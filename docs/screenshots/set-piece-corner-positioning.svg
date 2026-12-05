@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="580" viewBox="0 0 1200 580" role="img" aria-labelledby="diagram-title diagram-description">
+  <title id="diagram-title">进攻角球站位｜左右镜像</title>
+  <desc id="diagram-description">上下两侧角球使用同一套职责。上侧开球时近柱在上，另一侧开球时近柱在下。A1冲近柱，A2接应远柱，B1是可选的短角接应，C1在禁区外保护二点，D1在中线附近留后。实线为球路，虚线为跑位。</desc>
+  <defs>
+    <linearGradient id="background" x2="0" y2="1">
+      <stop stop-color="#142a2b"/>
+      <stop offset="1" stop-color="#101c22"/>
+    </linearGradient>
+    <pattern id="mown-grass" width="104" height="300" patternUnits="userSpaceOnUse">
+      <rect width="104" height="300" fill="#164439"/>
+      <rect width="52" height="300" fill="#1a4b3e"/>
+    </pattern>
+    <marker id="ball-arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="11" markerHeight="11" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1.5 11 6 1 10.5 3.5 6Z" fill="#ffd37e"/>
+    </marker>
+    <marker id="run-arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="m2 2 8 4-8 4" fill="none" stroke="#e7f0d8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <g id="half-pitch">
+      <rect x="8" y="0" width="483" height="300" fill="url(#mown-grass)"/>
+      <g fill="none" stroke="#a7c9ad" stroke-width="1.3" opacity=".72">
+        <path d="M8 .65H491V299.35H8Z M491 57H340V243H491 M491 108H437V192H491 M340 117a49 49 0 0 0 0 66 M8 101a49 49 0 0 1 0 98 M479 .65a12 12 0 0 0 12 12 M479 299.35a12 12 0 0 1 12-12"/>
+        <path d="M491 134h16v32h-16" stroke="#eef5e9" stroke-width="1.8"/>
+        <path d="M496 134v32m5-32v32m-10-24h16m-16 8h16m-16 8h16" stroke-width=".7" opacity=".65"/>
+      </g>
+      <circle cx="399" cy="150" r="2" fill="#b4d0b7"/>
+      <circle cx="8" cy="150" r="2" fill="#b4d0b7"/>
+    </g>
+    <g id="corner-geometry">
+      <rect x="448" y="117" width="33" height="20" rx="5" fill="#ffd37e" fill-opacity=".29" stroke="#ffd37e" stroke-width="1.3"/>
+      <rect x="448" y="163" width="33" height="20" rx="5" fill="#d8e7cf" fill-opacity=".05" stroke="#d8e7cf" stroke-opacity=".6" stroke-dasharray="3 4"/>
+      <path d="M484 14C478 48 517 77 467 124" fill="none" stroke="#172b26" stroke-width="6" stroke-linecap="round"/>
+      <path d="M484 14C478 48 517 77 467 124" fill="none" stroke="#ffd37e" stroke-width="3" stroke-linecap="round" marker-end="url(#ball-arrow)"/>
+      <path d="M403 111C425 110 442 117 451 125 M403 214C423 207 443 184 451 175" fill="none" stroke="#e7f0d8" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" marker-end="url(#run-arrow)"/>
+      <circle cx="487" cy="8" r="8" fill="#fff6de" stroke="#142824" stroke-width="2"/>
+    </g>
+  </defs>
+  <style>
+    text { font-family: 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'PingFang SC', sans-serif; fill: #ecf2ec; }
+    .title { font-size: 32px; font-weight: 700; }
+    .caption { fill: #b8c9c6; font-size: 16px; }
+    .panel-title { font-size: 20px; font-weight: 700; }
+    .small-label { font-size: 14px; font-weight: 600; }
+    .actor { fill: #142723; font-size: 13px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+    .near { fill: #ffd37e; }
+    .role-text { font-size: 15px; }
+  </style>
+
+  <rect width="1200" height="580" fill="url(#background)" rx="16"/>
+  <text class="title" x="34" y="46">进攻角球站位</text>
+  <text class="caption" x="36" y="76">近柱套路示意 · 两边都朝右侧球门进攻，开球点和近远柱上下镜像</text>
+  <rect x="1007" y="28" width="159" height="30" rx="15" fill="#29423f"/>
+  <text class="small-label" x="1086.5" y="49" text-anchor="middle">F M  世 界  /  战 术</text>
+
+  <rect x="32" y="101" width="556" height="372" rx="12" fill="#172d2e" stroke="#34524b"/>
+  <rect x="612" y="101" width="556" height="372" rx="12" fill="#172d2e" stroke="#34524b"/>
+  <text class="panel-title" x="52" y="132">左侧开球</text>
+  <text class="small-label near" x="567" y="131" text-anchor="end">近柱在球门上侧</text>
+  <text class="panel-title" x="632" y="132">右侧开球</text>
+  <text class="small-label near" x="1147" y="131" text-anchor="end">近柱在球门下侧</text>
+
+  <g transform="translate(51 151)">
+    <use href="#half-pitch"/>
+    <use href="#corner-geometry"/>
+    <text class="small-label near" x="410" y="92">近柱</text>
+    <text class="small-label" x="426" y="219" fill-opacity=".86">远柱</text>
+    <circle cx="386" cy="111" r="16" fill="#ffd37e"/><text class="actor" x="386" y="111">A1</text>
+    <circle cx="386" cy="215" r="16" fill="#ffd37e"/><text class="actor" x="386" y="215">A2</text>
+    <circle cx="434" cy="34" r="15" fill="#c1ddbc" stroke="#182b26" stroke-width="2" stroke-dasharray="3 2"/><text class="actor" x="434" y="34">B1</text>
+    <circle cx="300" cy="149" r="16" fill="#9bd9e3"/><text class="actor" x="300" y="149">C1</text>
+    <circle cx="75" cy="203" r="16" fill="#d0c7f6"/><text class="actor" x="75" y="203">D1</text>
+  </g>
+  <g transform="translate(631 151)">
+    <use href="#half-pitch"/>
+    <use href="#corner-geometry" transform="translate(0 300) scale(1 -1)"/>
+    <text class="small-label near" x="410" y="225">近柱</text>
+    <text class="small-label" x="426" y="98" fill-opacity=".86">远柱</text>
+    <circle cx="386" cy="189" r="16" fill="#ffd37e"/><text class="actor" x="386" y="189">A1</text>
+    <circle cx="386" cy="85" r="16" fill="#ffd37e"/><text class="actor" x="386" y="85">A2</text>
+    <circle cx="434" cy="266" r="15" fill="#c1ddbc" stroke="#182b26" stroke-width="2" stroke-dasharray="3 2"/><text class="actor" x="434" y="266">B1</text>
+    <circle cx="300" cy="151" r="16" fill="#9bd9e3"/><text class="actor" x="300" y="151">C1</text>
+    <circle cx="75" cy="97" r="16" fill="#d0c7f6"/><text class="actor" x="75" y="97">D1</text>
+  </g>
+
+  <g transform="translate(36 502)">
+    <path d="M0 0h29" stroke="#ffd37e" stroke-width="3" marker-end="url(#ball-arrow)"/><text class="role-text" x="38" y="5">传球方向</text>
+    <path d="M125 0h28" stroke="#e7f0d8" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#run-arrow)"/><text class="role-text" x="163" y="5">球员跑位</text>
+    <circle cx="272" cy="0" r="6" fill="#ffd37e"/><text class="role-text" x="286" y="5">A1 冲近柱 / A2 远柱接应</text>
+    <circle cx="502" cy="0" r="6" fill="#c1ddbc"/><text class="role-text" x="516" y="5">B1 可选短角接应</text>
+    <circle cx="677" cy="0" r="6" fill="#9bd9e3"/><text class="role-text" x="691" y="5">C1 禁区外保护二点</text>
+    <circle cx="868" cy="0" r="6" fill="#d0c7f6"/><text class="role-text" x="882" y="5">D1 留后防反</text>
+  </g>
+  <path d="M36 526h1128" stroke="#34524b"/>
+  <text class="caption" x="36" y="553">B1 只在选用短角时安排。图中圆点表示职责槽，不指定球员，也不保证实际触球点。</text>
+</svg>
