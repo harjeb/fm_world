@@ -5686,12 +5686,13 @@ button.nm-recent:hover { background: var(--raised); }
   line-height: 1.4;
   white-space: nowrap;
 }
-/* 俱乐部外观与传奇对手的队名流光 */
+/* 俱乐部外观与传奇对手的队名流光：平时显示普通文本色，仅流光掠过那一下呈现金色或彩色 */
 .club-name-gold,
 .club-name-rainbow {
   display: inline-block;
   font-weight: 700;
-  background-image: linear-gradient(100deg, transparent 40%, var(--club-name-glint) 50%, transparent 60%), var(--club-name-gradient);
+  --club-name-base: var(--text);
+  background-image: var(--club-name-sheen), linear-gradient(var(--club-name-base), var(--club-name-base));
   background-size: 280% 100%, 100% 100%;
   background-position: 100% 50%, center;
   background-repeat: no-repeat;
@@ -5702,10 +5703,14 @@ button.nm-recent:hover { background: var(--raised); }
   text-shadow: none;
   animation: club-name-shimmer 10s ease-in-out infinite;
 }
+.page-head.has-banner :is(.club-name-gold, .club-name-rainbow) {
+  --club-name-base: #f3f6fa;
+}
 .club-btn.own .club-name.club-name-gold,
 .club-btn:hover .club-name.club-name-gold,
 .club-btn.own .club-name.club-name-rainbow,
 .club-btn:hover .club-name.club-name-rainbow {
+  --club-name-base: var(--accent);
   color: transparent;
   -webkit-text-fill-color: transparent;
 }
@@ -5713,27 +5718,23 @@ button.nm-recent:hover { background: var(--raised); }
   text-decoration-color: var(--accent);
 }
 .club-name-gold {
-  --club-name-gradient: linear-gradient(100deg, #dba754, #ffe7a4 42%, #d79b43 74%, #ffe7a4);
-  --club-name-glint: #fff8da;
+  --club-name-sheen: linear-gradient(100deg, transparent 36%, rgba(215, 155, 67, 0.88) 42%, #ffe7a4 47%, #fff8da 50%, #f3c460 54%, rgba(215, 155, 67, 0.88) 59%, transparent 64%);
 }
 .club-name-rainbow {
-  --club-name-gradient: linear-gradient(100deg, #ff7eb3, #ffd166 25%, #7cf5a4 50%, #67d4ff 75%, #d094ff);
-  --club-name-glint: #fff6ff;
+  --club-name-sheen: linear-gradient(100deg, transparent 36%, #ff7eb3 41%, #ffd166 45.5%, #7cf5a4 50%, #67d4ff 54.5%, #d094ff 59%, transparent 64%);
 }
 :root[data-theme="light"] .club-name-gold:not(.page-head.has-banner *) {
-  --club-name-gradient: linear-gradient(100deg, #754709, #87500c 42%, #754709 74%, #87500c);
-  --club-name-glint: #91560a;
+  --club-name-sheen: linear-gradient(100deg, transparent 36%, rgba(160, 102, 16, 0.9) 42%, #d89628 48%, #e8b048 50%, #b87612 54%, rgba(154, 96, 12, 0.9) 59%, transparent 64%);
 }
 :root[data-theme="light"] .club-name-rainbow:not(.page-head.has-banner *) {
-  --club-name-gradient: linear-gradient(100deg, #b81f66, #885402 25%, #11724a 50%, #1066a0 75%, #7933c9);
-  --club-name-glint: #983b81;
+  --club-name-sheen: linear-gradient(100deg, transparent 36%, #d92672 41%, #b86c04 45.5%, #128a58 50%, #1078c0 54.5%, #8438d8 59%, transparent 64%);
 }
 @keyframes club-name-shimmer {
-  0%, 90% { background-position: 100% 50%, center; }
+  0%, 86% { background-position: 100% 50%, center; }
   100% { background-position: 0 50%, center; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .club-name-gold, .club-name-rainbow { animation: none; }
+  .club-name-gold, .club-name-rainbow { animation: none; background-position: 100% 50%, center; }
 }
 .legend-honor { flex-wrap: wrap; }
 .legend-honor > span { flex: 1 1 30ch; }
