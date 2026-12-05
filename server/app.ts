@@ -116,9 +116,11 @@ import {
   grantLiveMatchBugCompensation,
   markBoardTrustRecoveryProcessed,
   markLiveMatchBugCompensationProcessed,
+  markMissedBoardTrustRecoveryProcessed,
   markRenewalWageRecalibrationProcessed,
   recalibrateLegacyRenewalWages,
   restoreBoardTrustAfterBug,
+  restoreMissedBoardTrustAfterHandover,
 } from '../src/game/compensation.ts'
 import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
@@ -4041,8 +4043,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? 0
         : grantBoardBugCompensation(account.game, account.createdAt, now())
           + grantLiveMatchBugCompensation(account.game, account.createdAt, now())
-      const boardMultiplierWaived = !isVacantSeat(account.id) && waiveBoardBudgetMultiplierPenalty(account.game)
-      const boardTrustProcessed = !isVacantSeat(account.id) && restoreBoardTrustAfterBug(account.game, now())
+      const boardMultiplierWaived = waiveBoardBudgetMultiplierPenalty(account.game)
+      const boardTrustProcessed = restoreBoardTrustAfterBug(account.game, now())
+      const boardHandoverRestored = restoreMissedBoardTrustAfterHandover(account.game, now())
       const renewalWageRecal = isVacantSeat(account.id)
         ? { processed: false, adjusted: 0 }
         : recalibrateLegacyRenewalWages(account.game, now())
@@ -4089,6 +4092,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || compensationMoney > 0
         || boardMultiplierWaived
         || boardTrustProcessed
+        || boardHandoverRestored
         || renewalWageRecal.processed
         || youthChanged
         || seasonShopAwarded
@@ -4136,7 +4140,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         durableRevision.set(account, account.revision)
         if (youthChanged) markYouthChanged(account)
         // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
-        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
+        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || boardHandoverRestored || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
         // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
         // 否则这些服务端变化会把玩家的下一次保存判成冲突。
         account.updatedAt = now()
@@ -5075,8 +5079,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         createdAt: now(),
         updatedAt: now(),
       }
-      // 新注册或接手空缺球队的教练不参与既有历史问题的一次性补偿。
-      markBoardTrustRecoveryProcessed(account.game, account.createdAt)
+      if (previous) {
+        // 继承历史空缺席位时若该席位尚未完成 S2 补偿，须一并补齐，避免新教练背负旧赛季异常扣分。
+        waiveBoardBudgetMultiplierPenalty(account.game)
+        restoreBoardTrustAfterBug(account.game, account.createdAt)
+        restoreMissedBoardTrustAfterHandover(account.game, account.createdAt)
+      } else {
+        markBoardTrustRecoveryProcessed(account.game, account.createdAt)
+        markMissedBoardTrustRecoveryProcessed(account.game, account.createdAt)
+      }
       markLiveMatchBugCompensationProcessed(account.game, account.createdAt)
       markRenewalWageRecalibrationProcessed(account.game, account.createdAt)
       accountYouthRevision.set(account, account.revision)
