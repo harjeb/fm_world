@@ -3,7 +3,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { createAppServer, type AppServer, type AppServerOptions } from '../server/app.ts'
+import {
+  createAppServer,
+  DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS,
+  DEFAULT_REGISTER_IP_COOLDOWN_MS,
+  DEFAULT_REGISTER_MAX_PER_IP,
+  type AppServer,
+  type AppServerOptions,
+} from '../server/app.ts'
 import { DOMAIN_NOTICE_SEASON, shouldShowDomainNotice } from '../src/ui/domain-notice.ts'
 
 const servers: AppServer[] = []
@@ -19,10 +26,13 @@ async function start(options: Partial<AppServerOptions> = {}) {
   return { app, base: `http://127.0.0.1:${port}`, dir }
 }
 
-async function postRegister(base: string, body: Record<string, unknown>) {
+async function postRegister(base: string, body: Record<string, unknown>, ip?: string) {
   const response = await fetch(`${base}/api/register`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(ip ? { 'X-Forwarded-For': ip } : {}),
+    },
     body: JSON.stringify({ username: `u${Math.random().toString(36).slice(2, 8)}`, password: 'secret123', ...body }),
   })
   return { status: response.status, body: (await response.json()) as Record<string, unknown> }
@@ -87,6 +97,70 @@ describe('注册入口开关', () => {
     const blocked = await postRegister(base, {})
     expect(blocked.status).toBe(429)
     expect(blocked.body.error).toContain('频繁')
+  })
+
+  it('生产默认策略：同一 IP 最多 3 个号、单 IP 冷却 10 分钟、全服每分钟 1 个号，且重启后仍持久化生效', async () => {
+    expect(DEFAULT_REGISTER_MAX_PER_IP).toBe(3)
+    expect(DEFAULT_REGISTER_IP_COOLDOWN_MS).toBe(10 * 60_000)
+    expect(DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS).toBe(60_000)
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-register-policy-'))
+    dirs.push(dir)
+    let clock = Date.UTC(2026, 11, 5, 8, 0, 0)
+    const boot = async () => {
+      const app = createAppServer({
+        dataDir: dir,
+        staticDir: path.resolve('dist'),
+        tickMs: 0,
+        now: () => clock,
+        registerMaxPerIp: DEFAULT_REGISTER_MAX_PER_IP,
+        registerIpCooldownMs: DEFAULT_REGISTER_IP_COOLDOWN_MS,
+        registerGlobalCooldownMs: DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS,
+        registrationPreviewLimitPer10s: 3,
+      })
+      servers.push(app)
+      await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+      return { app, base: `http://127.0.0.1:${(app.server.address() as AddressInfo).port}` }
+    }
+
+    const firstServer = await boot()
+    expect((await postRegister(firstServer.base, {}, '10.0.0.1')).status).toBe(201)
+
+    // 1 分钟全服冷却内，另一 IP 也必须等待
+    clock += 30_000
+    const blockedGlobal = await postRegister(firstServer.base, {}, '10.0.0.2')
+    expect(blockedGlobal.status).toBe(429)
+    expect(blockedGlobal.body.error).toContain('1 分钟')
+
+    // 满 1 分钟后另一 IP 可以注册，但同一 IP 仍受 10 分钟冷却限制
+    clock += 30_000
+    expect((await postRegister(firstServer.base, {}, '10.0.0.2')).status).toBe(201)
+    clock += 60_000
+    const blockedIpCooldown = await postRegister(firstServer.base, {}, '10.0.0.1')
+    expect(blockedIpCooldown.status).toBe(429)
+    expect(blockedIpCooldown.body.error).toContain('10 分钟')
+
+    // 满 10 分钟后可注册第 2、3 个账号；超过第 3 个后即使重启并跨日也永久拒绝
+    clock += 9 * 60_000
+    expect((await postRegister(firstServer.base, {}, '10.0.0.1')).status).toBe(201)
+    clock += 10 * 60_000
+    expect((await postRegister(firstServer.base, {}, '10.0.0.1')).status).toBe(201)
+
+    // /api/registration/clubs 受单 IP 10 秒高频限流与缓存保护
+    for (let i = 0; i < 3; i++) {
+      expect((await fetch(`${firstServer.base}/api/registration/clubs`, { headers: { 'X-Forwarded-For': '10.0.0.9' } })).status).toBe(200)
+    }
+    const previewLimited = await fetch(`${firstServer.base}/api/registration/clubs`, { headers: { 'X-Forwarded-For': '10.0.0.9' } })
+    expect(previewLimited.status).toBe(429)
+
+    await firstServer.app.shutdown()
+    servers.pop()
+
+    clock += 24 * 60 * 60_000
+    const restarted = await boot()
+    const fourth = await postRegister(restarted.base, {}, '10.0.0.1')
+    expect(fourth.status).toBe(403)
+    expect(fourth.body.error).toContain('最多允许注册 3 个账号')
   })
 })
 

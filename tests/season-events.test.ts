@@ -25,11 +25,13 @@ import {
   buildPenaltyStageController,
   canPlayerJoinStage,
   DRAFT_EVENT_MIN_SEASON,
+  draftEventUnlockAt,
   enabledSeasonEventModesForSeason,
   EVENT_DAILY_LIMIT,
   eventDailyQuota,
   eventStageStartIssue,
   featuredEventForSeason,
+  isDraftEventUnlocked,
   isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
@@ -42,6 +44,7 @@ import {
 } from '../src/game/events/season-events.ts'
 import { game as uiGame, startOfflineGame } from '../src/ui/state.ts'
 import { renderSeasonEvents } from '../src/ui/screens/events.ts'
+import { renderChallenge } from '../src/ui/screens/challenge.ts'
 
 describe('3D 环境机制与无门将练习模式', () => {
   it('每个赛季固定同一套环境，且强横风、雪地、泥地、暴雨物理效果符合预期', () => {
@@ -279,5 +282,35 @@ describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起�
     expect(s4Html).toContain('data-action="draft-start-new"')
     expect(s4Html).not.toContain('任意球实验室')
     expect(s4Html).not.toContain('十二码之夜')
+  })
+
+  it('S4 提前换季但未到开赛时间时，星秀轮抽杯保持锁定并在到达 seasonStartedAt 时解锁', () => {
+    const preKickoffNow = Date.UTC(2026, 11, 5, 10, 10)
+    const s4KickoffAt = Date.UTC(2026, 11, 5, 14, 0)
+    const game = createWorldGame(9126, undefined, '锁定测试队', preKickoffNow)
+    game.season.index = 4
+    game.world!.seasonIndex = 4
+    game.world!.seasonStartedAt = s4KickoffAt
+
+    expect(draftEventUnlockAt(game)).toBe(s4KickoffAt)
+    expect(isDraftEventUnlocked(game, preKickoffNow)).toBe(false)
+    const blocked = applySeasonEventAction(game, { action: 'draft_start' }, preKickoffNow)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('12/05 22:00')
+    expect(blocked.error).toContain('解锁')
+
+    startOfflineGame()
+    uiGame.season.index = 4
+    uiGame.world!.seasonIndex = 4
+    uiGame.world!.seasonStartedAt = Date.now() + 2 * 60 * 60_000
+    const lockedEventsHtml = renderSeasonEvents()
+    expect(lockedEventsHtml).toContain('正式解锁')
+    expect(lockedEventsHtml).not.toContain('data-action="draft-start-new"')
+    const lockedChallengeHtml = renderChallenge()
+    expect(lockedChallengeHtml).toContain('正式解锁')
+    expect(lockedChallengeHtml).not.toContain('打开星秀轮抽杯')
+
+    expect(isDraftEventUnlocked(game, s4KickoffAt)).toBe(true)
+    expect(applySeasonEventAction(game, { action: 'draft_start' }, s4KickoffAt).ok).toBe(true)
   })
 })

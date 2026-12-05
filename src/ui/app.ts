@@ -704,6 +704,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
 }
 
 async function submitAccount(): Promise<void> {
+  if (ui.accountBusy) return
   const username = (document.getElementById('account-username') as HTMLInputElement | null)?.value.trim() ?? ''
   const password = (document.getElementById('account-password') as HTMLInputElement | null)?.value ?? ''
   if (!username || !password) {
@@ -711,33 +712,31 @@ async function submitAccount(): Promise<void> {
     render()
     return
   }
+  ui.accountBusy = true
+  render()
   try {
     if (ui.authMode === 'register') {
       const mode = publicConfig.registration
       if (mode === 'closed') {
         ui.notice = '本服务器已关闭注册。'
-        render()
         return
       }
       if (mode === 'unknown') {
         ui.notice = '服务器不可达，无法注册新账号。'
-        render()
         return
       }
       const inviteCode = (document.getElementById('account-invite') as HTMLInputElement | null)?.value.trim() ?? ''
       if (mode === 'invite' && !inviteCode) {
         ui.notice = '请填写邀请码。'
-        render()
         return
       }
       if (publicConfig.turnstileSiteKey && !ui.turnstileToken) {
         ui.notice = '请先完成人机验证。'
-        render()
         return
       }
       const clubId = ui.registrationClubId
       if (!clubId) {
-        showNotice('请先选择要执教的球队；注册后不能更换。')
+        ui.notice = '请先选择要执教的球队；注册后不能更换。'
         return
       }
       const data = await registerOnline(username, password, { inviteCode, turnstileToken: ui.turnstileToken, clubId })
@@ -761,7 +760,11 @@ async function submitAccount(): Promise<void> {
     ui.turnstileToken = ''
     document.getElementById('turnstile-slot')?.replaceChildren()
     ui.notice = error instanceof Error ? error.message : '登录失败'
-    if (ui.authMode === 'register') void refreshRegistrationClubs().catch(() => {})
+    if (ui.authMode === 'register' && /(?:执教|找不到|刷新列表)/.test(ui.notice)) {
+      void refreshRegistrationClubs().catch(() => {})
+    }
+  } finally {
+    ui.accountBusy = false
     render()
   }
 }

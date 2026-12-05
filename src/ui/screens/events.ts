@@ -14,12 +14,14 @@ import {
   currentSeasonEnvironment,
   DRAFT_RANK_REWARDS,
   DRAFT_REWARD_BOOKS,
+  draftEventUnlockAt,
   DUPLICATE_ALL_BOOKS_SHOP_POINTS,
   enabledSeasonEventModesForSeason,
   ensureSeasonEvents,
   EVENT_STAGE_COUNT,
   eventDailyQuota,
   featuredEventForSeason,
+  isDraftEventUnlocked,
   isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
@@ -48,7 +50,7 @@ import { environmentHudSummary, SURFACE_LABELS, WEATHER_LABELS } from '../../gam
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { displayAttr } from '../../game/rating.ts'
 import { bookTitle, caHeat, icon, pageHead, panel, pitchCodeBadge, tag } from '../components.ts'
-import { countdownText, esc } from '../format.ts'
+import { countdownText, esc, kickoffTimeLabel } from '../format.ts'
 import { game, ui } from '../state.ts'
 
 const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: string }> = {
@@ -427,7 +429,41 @@ function renderSwissAndFinishedPhase(draft: DraftCupState, now: number): string 
   `
 }
 
+function unlockCountdownLabel(ms: number): string {
+  if (ms <= 0) return '即将解锁'
+  const totalMin = Math.ceil(ms / 60_000)
+  if (totalMin < 60) return countdownText(ms)
+  const hours = Math.floor(totalMin / 60)
+  const mins = totalMin % 60
+  return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`
+}
+
+function renderDraftLockedPreview(unlockAt: number, now: number): string {
+  const preview = draftThemeForSeason(game.season.index)
+  const unlockText = kickoffTimeLabel(unlockAt)
+  return `
+    ${panel(
+      `活动将在北京时间 ${unlockText} 正式解锁`,
+      `<div class="pad" style="line-height:1.75">
+        <p style="margin:0 0 8px"><b>S${game.season.index} 首轮将于北京时间 ${esc(unlockText)} 开赛，届时将同步解锁「星秀轮抽杯」（还剩 ${esc(unlockCountdownLabel(unlockAt - now))}）。</b></p>
+        <p style="margin:0 0 8px"><b>本季主题卡池：${esc(preview.label)}</b> — ${esc(preview.summary)}</p>
+        <ul style="margin:0;padding-left:18px;color:var(--text-2)">
+          <li><b>八人传包轮抽</b>：你与 7 位 AI 教练同桌传包选卡，两轮大包选满 <b>20 名球员</b>组队。</li>
+          <li><b>全员满练神卡</b>：CA <b>800–1400</b> 成品卡自带 3–5 项银/金/彩技能，公平竞技、不消耗本队体能。</li>
+          <li><b>2D 瑞士轮决胜</b>：4 轮瑞士轮支持 2D 实况指挥或一键结算，按最终名次领取金币、点券与前两名专属彩书。</li>
+        </ul>
+        <div class="btn-row" style="margin-top:14px"><button class="btn" data-nav="challenge">返回挑战页</button></div>
+      </div>`,
+      { flush: true },
+    )}
+  `
+}
+
 function renderDraftEvent(now: number): string {
+  const unlockAt = draftEventUnlockAt(game)
+  if (unlockAt !== undefined && !isDraftEventUnlocked(game, now)) {
+    return renderDraftLockedPreview(unlockAt, now)
+  }
   const ev = ensureSeasonEvents(game, now)
   const quota = eventDailyQuota(game, now)
   const seasonDefaultTheme = draftThemeForSeason(game.season.index)
@@ -487,14 +523,18 @@ export function renderSeasonEvents(): string {
   const activeMode: SeasonEventMode =
     ui.seasonEventMode && isSeasonEventModeEnabled(ui.seasonEventMode, game.season.index) ? ui.seasonEventMode : featured
   const meta = EVENT_TITLES[activeMode]
+  const draftUnlocked = activeMode !== 'draft' || isDraftEventUnlocked(game, now)
+  const draftUnlockAt = draftEventUnlockAt(game)
   const summaryStatus = activeMode === 'draft'
-    ? !ev.draft
-      ? `未开抽 · ${draftThemeForSeason(game.season.index).label}`
-      : ev.draft.phase === 'drafting'
-        ? `轮抽中 · ${ev.draft.seats[0].players.length}/${DRAFT_SQUAD_TARGET} 人`
-        : ev.draft.phase === 'swiss'
-          ? `瑞士轮第 ${ev.draft.swissRound}/${DRAFT_SWISS_ROUNDS} 轮`
-          : `已完赛 · 最佳第 ${ev.draft.bestRank ?? computeDraftStandings(ev.draft).find((r) => r.isPlayer)?.rank ?? 8} 名`
+    ? !draftUnlocked && draftUnlockAt !== undefined
+      ? `将于 ${kickoffTimeLabel(draftUnlockAt)} 解锁`
+      : !ev.draft
+        ? `未开抽 · ${draftThemeForSeason(game.season.index).label}`
+        : ev.draft.phase === 'drafting'
+          ? `轮抽中 · ${ev.draft.seats[0].players.length}/${DRAFT_SQUAD_TARGET} 人`
+          : ev.draft.phase === 'swiss'
+            ? `瑞士轮第 ${ev.draft.swissRound}/${DRAFT_SWISS_ROUNDS} 轮`
+            : `已完赛 · 最佳第 ${ev.draft.bestRank ?? computeDraftStandings(ev.draft).find((r) => r.isPlayer)?.rank ?? 8} 名`
     : `${ev.penalty.cleared}/${EVENT_STAGE_COUNT} 关`
 
   return `
@@ -506,7 +546,9 @@ export function renderSeasonEvents(): string {
           <span class="events-sep">｜</span>
           <span>进度 <b>${esc(summaryStatus)}</b></span>
           <span class="events-sep">｜</span>
-          <span>次数 <b>${quota.remaining}/${quota.limit}</b> <small class="muted">(${esc(countdownText(quota.resetAt - now))})</small></span>
+          ${!draftUnlocked && draftUnlockAt !== undefined
+            ? `<span>距开赛 <b>${esc(unlockCountdownLabel(draftUnlockAt - now))}</b></span>`
+            : `<span>次数 <b>${quota.remaining}/${quota.limit}</b> <small class="muted">(${esc(countdownText(quota.resetAt - now))})</small></span>`}
         </div>
       </div>
       ${

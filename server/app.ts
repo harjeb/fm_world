@@ -182,6 +182,11 @@ export const AI_TAKEOVER_INACTIVE_MS = 3 * 24 * 60 * 60_000
 export const IDLE_COACH_RELEASE_MS = 7 * 24 * 60 * 60_000
 /** 永久保留名单（忽略大小写）：名单内用户永远不会被 7 天未上线清理或回收球队席位；可通过 FM_PROTECTED_USERS 追加。 */
 export const PROTECTED_USERNAMES: readonly string[] = ['harjeb']
+/** 单 IP 历史累计默认最多注册 3 个账号；单 IP 每次注册默认冷却 10 分钟；全服默认 1 分钟内最多注册 1 个账号。 */
+export const DEFAULT_REGISTER_MAX_PER_IP = 3
+export const DEFAULT_REGISTER_IP_COOLDOWN_MS = 10 * 60 * 1000
+export const DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS = 60 * 1000
+export const DEFAULT_REGISTRATION_PREVIEW_LIMIT_PER_10S = 30
 const IDLE_SWEEP_INTERVAL_MS = 5 * 60_000
 const ONLINE_PERSIST_INTERVAL_MS = 5 * 60_000
 
@@ -216,6 +221,14 @@ export type AppServerOptions = {
   turnstileSiteKey?: string
   /** 单 IP 每小时注册次数上限；0 或不填表示不限。 */
   registerLimitPerHour?: number
+  /** 单 IP 历史累计最多允许注册账号数；0 或不填表示不限。 */
+  registerMaxPerIp?: number
+  /** 同一 IP 注册成功后的冷却间隔（毫秒）；0 或不填表示不限。 */
+  registerIpCooldownMs?: number
+  /** 全服两次成功注册之间的全局冷却间隔（毫秒）；0 或不填表示不限。 */
+  registerGlobalCooldownMs?: number
+  /** 注册可选球队列表接口单 IP 每 10 秒请求上限；0 表示不限，默认 30。 */
+  registrationPreviewLimitPer10s?: number
   /** 额外永久保留用户名单（与 PROTECTED_USERNAMES 合并，忽略大小写，永不因离线被清理）。 */
   protectedUsernames?: readonly string[]
   /** 测试用内存压力钩子；省略时按 RSS / 堆占比 / 可用物理内存自动判定。 */
@@ -300,6 +313,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const turnstileSecret = options.turnstileSecret?.trim() ?? ''
   const turnstileSiteKey = options.turnstileSiteKey?.trim() ?? ''
   const registerLimitPerHour = Math.max(0, Math.trunc(options.registerLimitPerHour ?? 0))
+  const registerMaxPerIp = Math.max(0, Math.trunc(options.registerMaxPerIp ?? 0))
+  const registerIpCooldownMs = Math.max(0, Math.trunc(options.registerIpCooldownMs ?? 0))
+  const registerGlobalCooldownMs = Math.max(0, Math.trunc(options.registerGlobalCooldownMs ?? 0))
+  const registrationPreviewLimitPer10s = options.registrationPreviewLimitPer10s === undefined
+    ? DEFAULT_REGISTRATION_PREVIEW_LIMIT_PER_10S
+    : Math.max(0, Math.trunc(options.registrationPreviewLimitPer10s))
   const protectedUsernameKeys = new Set(
     [...PROTECTED_USERNAMES, ...(options.protectedUsernames ?? [])]
       .map((name) => name.trim().toLowerCase())
@@ -1278,6 +1297,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   const registerAttempts = new Map<string, number[]>()
+  const registrationPreviewAttempts = new Map<string, number[]>()
+  const registeredByIp = new Map<string, number[]>()
+  let lastGlobalRegisteredAt = -Infinity
+  for (const entry of accountStore.loadRegistrationHistory()) {
+    const key = entry.ip.startsWith('::ffff:') ? entry.ip.slice(7).toLowerCase() : entry.ip.toLowerCase()
+    const list = registeredByIp.get(key) ?? []
+    list.push(entry.createdAt)
+    registeredByIp.set(key, list)
+    if (entry.createdAt > lastGlobalRegisteredAt) lastGlobalRegisteredAt = entry.createdAt
+  }
+  const REGISTRATION_CLUBS_CACHE_MS = 2000
+  let registrationClubsCache: { key: string; at: number; clubs: ReturnType<typeof publicWorldClub>[] } | null = null
+  let lastRegistrationClubsAdvanceAt = -Infinity
+  const invalidateRegistrationClubsCache = (): void => {
+    registrationClubsCache = null
+  }
   const credentialFailAttempts = new Map<string, number[]>()
   const CREDENTIAL_FAIL_LIMIT = 10
   const CREDENTIAL_FAIL_WINDOW_MS = 15 * 60 * 1000
@@ -3980,7 +4015,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return changed
   }
 
-  function advanceAccount(account: Account, background = false): boolean {
+  function advanceAccount(account: Account, background = false, getBoardRatings?: () => Readonly<Record<string, number>>): boolean {
     try {
       if (!account.game) return false
       durableRevisionOf(account)
@@ -4042,7 +4077,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         : false
       const boardLocked = syncBoardLockState(account.game)
       const boardPreviewed = account.game.season.finished
-        ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, boardRatingsByClubId())
+        ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, getBoardRatings ? getBoardRatings() : boardRatingsByClubId())
         : false
       const youthAttrsRepaired = repairLegacyYouthAttributes(account.game)
       const youthChanged = settleYouth(account.game, now()) || youthAttrsRepaired
@@ -4155,7 +4190,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     withDeferredWorldPersist(() => {
       advanceSharedWorld()
       settleSharedConditions()
-      for (const account of db.accounts) advanceAccount(account, true)
+      let sharedBoardRatings: Readonly<Record<string, number>> | undefined
+      const getBoardRatings = () => (sharedBoardRatings ??= boardRatingsByClubId())
+      for (const account of db.accounts) advanceAccount(account, true, getBoardRatings)
     })
   }
 
@@ -4186,6 +4223,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     accountStore.replaceHolder(account, seat, clubId, name)
     accountSync.delete(account)
     sharedWorld.owners[clubId] = id
+    invalidateRegistrationClubsCache()
     club.name = name
     if (sharedWorld.teams?.[clubId]) sharedWorld.teams[clubId].name = name
     const openingTeam = sharedWorld.cupOpening?.teams[clubId]
@@ -4566,6 +4604,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       try { matchQueue.prunePublishedBefore(next.seasonIndex) }
       catch (error) { console.error('换季后的比赛任务清理失败', error) }
       sweepIdleCoaches(now())
+      invalidateRegistrationClubsCache()
       for (const { account } of drafts) if (isAccountOnlineNow(account)) broadcast(account)
       return { ok: true }
     } catch (error) {
@@ -4637,34 +4676,80 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return url.searchParams.get('token') ?? undefined
   }
 
-  /** Cloudflare 隧道会写入 cf-connecting-ip；直连时退回 socket 地址。 */
+  /** Cloudflare 隧道会写入 cf-connecting-ip；直连时退回 socket 地址并归一化 IPv4 映射地址。 */
   function clientIp(req: IncomingMessage): string {
     const cf = req.headers['cf-connecting-ip']
-    if (typeof cf === 'string' && cf.trim()) return cf.trim()
-    const forwarded = req.headers['x-forwarded-for']
-    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded
-    if (first) {
-      const candidate = first.split(',')[0].trim()
-      if (candidate) return candidate
-    }
-    return req.socket.remoteAddress ?? 'unknown'
+    const raw = typeof cf === 'string' && cf.trim()
+      ? cf.trim()
+      : (() => {
+          const forwarded = req.headers['x-forwarded-for']
+          const first = Array.isArray(forwarded) ? forwarded[0] : forwarded
+          const candidate = first?.split(',')[0].trim()
+          return candidate || req.socket.remoteAddress || 'unknown'
+        })()
+    const normalized = raw.startsWith('::ffff:') ? raw.slice(7) : raw
+    return normalized.toLowerCase()
   }
 
-  function takeRegisterSlot(ip: string): boolean {
-    if (!registerLimitPerHour) return true
-    const at = now()
-    const windowMs = 60 * 60 * 1000
-    const recent = (registerAttempts.get(ip) ?? []).filter((stamp) => at - stamp < windowMs)
-    if (recent.length >= registerLimitPerHour) {
-      registerAttempts.set(ip, recent)
+  function takeRateWindowSlot(buckets: Map<string, number[]>, key: string, limit: number, windowMs: number, at: number): boolean {
+    if (!limit) return true
+    const recent = (buckets.get(key) ?? []).filter((stamp) => at - stamp < windowMs)
+    if (recent.length >= limit) {
+      buckets.set(key, recent)
       return false
     }
     recent.push(at)
-    registerAttempts.set(ip, recent)
-    if (registerAttempts.size > 4096) {
-      for (const [key, list] of registerAttempts) if (!list.some((stamp) => at - stamp < windowMs)) registerAttempts.delete(key)
+    buckets.set(key, recent)
+    if (buckets.size > 4096) {
+      for (const [entryKey, list] of buckets) if (!list.some((stamp) => at - stamp < windowMs)) buckets.delete(entryKey)
     }
     return true
+  }
+
+  function formatRegisterWait(ms: number): string {
+    const totalSec = Math.max(1, Math.ceil(ms / 1000))
+    if (totalSec < 60) return `${totalSec} 秒`
+    const mins = Math.floor(totalSec / 60)
+    const secs = totalSec % 60
+    return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`
+  }
+
+  function registrationGateError(ip: string, at: number): { status: number; error: string } | null {
+    const history = registeredByIp.get(ip)
+    if (registerMaxPerIp > 0 && (history?.length ?? 0) >= registerMaxPerIp) {
+      return { status: 403, error: `同一 IP 最多允许注册 ${registerMaxPerIp} 个账号` }
+    }
+    if (registerIpCooldownMs > 0 && history?.length) {
+      const elapsed = at - history[history.length - 1]
+      if (elapsed >= 0 && elapsed < registerIpCooldownMs) {
+        return {
+          status: 429,
+          error: `同一 IP 注册间隔需 ${formatRegisterWait(registerIpCooldownMs)}，请在 ${formatRegisterWait(registerIpCooldownMs - elapsed)} 后再试`,
+        }
+      }
+    }
+    if (registerGlobalCooldownMs > 0 && lastGlobalRegisteredAt > -Infinity) {
+      const globalElapsed = at - lastGlobalRegisteredAt
+      if (globalElapsed >= 0 && globalElapsed < registerGlobalCooldownMs) {
+        return {
+          status: 429,
+          error: `全服每 ${formatRegisterWait(registerGlobalCooldownMs)} 仅允许注册 1 个账号，请在 ${formatRegisterWait(registerGlobalCooldownMs - globalElapsed)} 后再试`,
+        }
+      }
+    }
+    return null
+  }
+
+  function recordRegistrationForIp(ip: string, accountId: string, at: number): void {
+    const list = registeredByIp.get(ip) ?? []
+    list.push(at)
+    registeredByIp.set(ip, list)
+    if (at > lastGlobalRegisteredAt) lastGlobalRegisteredAt = at
+    accountStore.recordRegistration(ip, accountId, at)
+  }
+
+  function takeRegisterSlot(ip: string): boolean {
+    return takeRateWindowSlot(registerAttempts, ip, registerLimitPerHour, 60 * 60 * 1000, now())
   }
 
   function inviteMatches(given: string): boolean {
@@ -4897,9 +4982,30 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 注册预览不预占球队：仅开放当前处于先锋联赛的空缺球队（含精英联赛降级队与先锋联赛内释放席，不含冠军联赛降级锁定队）。
     if (url.pathname === '/api/registration/clubs' && req.method === 'GET') {
       if (registrationMode === 'closed') return json(res, 403, { error: '本服务器已关闭注册' })
-      advanceAllMatches()
+      const at = now()
+      const ip = clientIp(req)
+      if (!takeRateWindowSlot(registrationPreviewAttempts, ip, registrationPreviewLimitPer10s, 10_000, at)) {
+        return json(res, 429, { error: '刷新球队列表过于频繁，请稍后再试' })
+      }
+      const keyOf = () => `${sharedWorld.world.seasonIndex}:${Object.keys(sharedWorld.owners).length}:${completedWorldRound(sharedWorld.world)}`
+      const initialKey = keyOf()
+      if (registrationClubsCache && registrationClubsCache.key === initialKey && at >= registrationClubsCache.at && at - registrationClubsCache.at < REGISTRATION_CLUBS_CACHE_MS) {
+        await sendJson(200, { clubs: registrationClubsCache.clubs }, true)
+        return
+      }
+      if (at < lastRegistrationClubsAdvanceAt || at - lastRegistrationClubsAdvanceAt >= REGISTRATION_CLUBS_CACHE_MS) {
+        advanceAllMatches()
+        lastRegistrationClubsAdvanceAt = at
+      }
       availableRegistrationClub()
-      const clubs = worldSnapshot().clubs.filter((club) => club.tier === 'division2' && !club.managed && !club.playerLocked && !isClubPlayerLocked(club.id))
+      const clubs = sharedWorld.world.clubs
+        .filter((club) => {
+          if (club.tier !== 'division2' || isClubPlayerLocked(club)) return false
+          const ownerId = sharedWorld.owners[club.id]
+          return !ownerId || isVacantSeat(ownerId) || !db.accounts.some((account) => account.id === ownerId)
+        })
+        .map((club) => publicWorldClub(club, true))
+      registrationClubsCache = { key: keyOf(), at, clubs }
       await sendJson(200, { clubs }, true)
       return
     }
@@ -4907,6 +5013,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/register' && req.method === 'POST') {
       if (registrationMode === 'closed') return json(res, 403, { error: '本服务器已关闭注册' })
       const ip = clientIp(req)
+      const preGate = registrationGateError(ip, now())
+      if (preGate) return json(res, preGate.status, { error: preGate.error })
       if (!takeRegisterSlot(ip)) return json(res, 429, { error: '注册过于频繁，请稍后再试' })
       const body = await readJsonBody(req)
       if (registrationMode === 'invite' && !inviteMatches(String(body.inviteCode ?? '').trim())) {
@@ -4915,6 +5023,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (turnstileSecret && !(await verifyTurnstile(String(body.turnstileToken ?? ''), ip))) {
         return json(res, 400, { error: '人机验证未通过，请刷新后重试' })
       }
+      const postGate = registrationGateError(ip, now())
+      if (postGate) return json(res, postGate.status, { error: postGate.error })
       const username = String(body.username ?? '').trim()
       const password = String(body.password ?? '')
       if (!isChatUsername(username)) return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
@@ -4930,6 +5040,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       let club = requestedClubId ? sharedWorld.world.clubs.find((item) => item.id === requestedClubId) : undefined
       if (requestedClubId) {
         if (!club) return json(res, 400, { error: '找不到这支球队，请刷新列表' })
+        if (club.tier !== 'division2') return json(res, 400, { error: '新玩家只能在先锋联赛中选择空缺球队' })
         if (isClubPlayerLocked(club)) {
           return json(res, 403, { error: '初始或曾从冠军联赛降级的球队已锁定，不开放新玩家选择，请选择其他先锋联赛球队' })
         }
@@ -4937,7 +5048,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!isVacantSeat(ownerId) && db.accounts.some((item) => item.id === ownerId)) {
           return json(res, 409, { error: '这支球队已经有人执教，请选择其他球队' })
         }
-        if (club.tier !== 'division2') return json(res, 400, { error: '新玩家只能在先锋联赛中选择空缺球队' })
       } else {
         // 未指定球队时优先交接托管席，再选二级空位；满员才扩区。
         club = availableRegistrationClub()
@@ -4992,6 +5102,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         accountStore.replaceHolder(previous, account, club.id, club.initialName)
       } else db.accounts.push(account)
       sharedWorld.owners[club.id] = accountId
+      recordRegistrationForIp(ip, account.id, account.createdAt)
+      invalidateRegistrationClubsCache()
       persistWorld({ world: true, teams: true, immediate: true })
       const token = createSession(account.id)
       persistAccount(account)

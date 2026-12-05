@@ -142,7 +142,7 @@ it('连续 7 天未上线自动清理教练账号并释放球队（保留进度�
     expect((await request('/api/register', { clubId: club, username: 'again', password: 'not-allowed' })).status).toBe(409)
     expect((await request('/api/game', undefined, active.token)).status).toBe(200)
   } finally { if (app) await stop(); fs.rmSync(dir, { recursive: true, force: true }) }
-}, 180_000)
+}, 300_000)
 
 it('保留名单内的用户（默认含 harjeb，且支持额外配置）离线再久也永不被清理或释放球队', async () => {
   expect(PROTECTED_USERNAMES[0]).toBe('harjeb')

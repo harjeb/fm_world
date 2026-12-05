@@ -226,6 +226,7 @@ export type UIState = {
   mobileNavOpen: boolean
   completing: boolean
   accountOpen: boolean
+  accountBusy: boolean
   /** 联机账号弹窗内修改账号/密码的表单状态；保存成功后递增 nonce 以清空密码输入框。 */
   accountEditNonce: number
   accountEditError: string
@@ -399,6 +400,7 @@ export const ui: UIState = {
   mobileNavOpen: false,
   completing: false,
   accountOpen: false,
+  accountBusy: false,
   accountEditNonce: 0,
   accountEditError: '',
   accountEditBusy: false,

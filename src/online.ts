@@ -117,11 +117,19 @@ export async function refreshPublicClub(id: string): Promise<void> {
 
 /** 注册前的空缺球队预览；球队仅在注册提交成功时分配。 */
 export let registrationClubs: WorldPublicClub[] | null = null
+let pendingRegistrationClubs: Promise<void> | null = null
 
-export async function refreshRegistrationClubs(): Promise<void> {
-  const data = await requestJson<{ clubs: WorldPublicClub[] }>('/api/registration/clubs')
-  registrationClubs = data.clubs
-  notify()
+export function refreshRegistrationClubs(): Promise<void> {
+  if (pendingRegistrationClubs) return pendingRegistrationClubs
+  pendingRegistrationClubs = requestJson<{ clubs: WorldPublicClub[] }>('/api/registration/clubs')
+    .then((data) => {
+      registrationClubs = data.clubs
+      notify()
+    })
+    .finally(() => {
+      pendingRegistrationClubs = null
+    })
+  return pendingRegistrationClubs
 }
 
 export function refreshPublicWorld(): Promise<void> {

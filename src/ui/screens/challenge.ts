@@ -26,13 +26,13 @@ import { clubRatings, lineupRating } from '../../game/club-rating.ts'
 import { pveContentReady } from '../../game/pve-content.ts'
 import { assetUrl, bookArt, bookTitle, breakthroughCardArt, caHeat, clubName, icon, styledClubName, pageHead, panel, recordResult, resultPill, tag, tile } from '../components.ts'
 import { tipAttrs } from '../tooltip.ts'
-import { aiTeamTacticLabel, countdownText, esc, playerCA, skillName } from '../format.ts'
+import { aiTeamTacticLabel, countdownText, esc, kickoffTimeLabel, playerCA, skillName } from '../format.ts'
 import { divisionRatings } from '../club-view.ts'
 import { starRating } from '../stars.ts'
 import { game, ui } from '../state.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { inPostseason, PLAYER_TEAM_ID } from '../../game/season.ts'
-import { featuredEventForSeason, isSeasonEventsOpen } from '../../game/events/season-events.ts'
+import { draftEventUnlockAt, featuredEventForSeason, isDraftEventUnlocked, isSeasonEventsOpen } from '../../game/events/season-events.ts'
 import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { DEFAULT_FORMATION, FORMATIONS } from '../../game/data/formations.ts'
 import { coreNames, pveRoster, pveTeamButton } from '../pve-details.ts'
@@ -326,6 +326,11 @@ export function renderChallenge(): string {
   const loaded = mode === 'friendly' || (mode === 'cup' ? !game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === game.season.index : pveContentReady())
   const body = !loaded ? '<p class="banner info" role="status">正在加载对手名单，请稍候；加载失败时可重新选择此模式。</p>' : mode === 'friendly' ? renderFriendly() : mode === 'legend' ? renderLegend() : mode === 'cup' ? renderCup() : renderPeak()
   const banner = MODE_BANNER[mode]
+  const challengeNow = isOnlineMode() ? serverNow() : Date.now()
+  const draftUnlockAt = draftEventUnlockAt(game)
+  const draftBanner = isDraftEventUnlocked(game, challengeNow) || draftUnlockAt === undefined
+    ? `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（2D TCG 八人轮抽瑞士轮）</strong><button class="btn primary" data-nav="events">打开星秀轮抽杯</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>8 人传包轮抽 · 4 轮瑞士轮 · 满练成品卡公平竞技</small></div>`
+    : `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（北京时间 ${esc(kickoffTimeLabel(draftUnlockAt))} 正式解锁）</strong><button class="btn" data-nav="events">查看活动预告</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>将于第 ${game.season.index} 赛季开赛时间准时开放轮抽</small></div>`
   return `${pageHead({
     kicker: '挑战 · 纯 PvE',
     title: MODE_LABEL[mode],
@@ -335,7 +340,7 @@ export function renderChallenge(): string {
     accent: banner.accent,
   })}
     ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'draft'
-      ? `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（2D TCG 八人轮抽瑞士轮）</strong><button class="btn primary" data-nav="events">打开星秀轮抽杯</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>8 人传包轮抽 · 4 轮瑞士轮 · 满练成品卡公平竞技</small></div>`
+      ? draftBanner
       : '<div class="toolbar"><strong>S3 · 十二码之夜（3D 点球活动）</strong><button class="btn" data-action="penalty-training">进入 3D 点球训练场</button><button class="btn primary" data-nav="events">打开点球活动</button><small>支持无门将空门与本季环境自由练习</small></div>') : ''}
     <div class="seg challenge-mode-tabs" aria-label="挑战模式">${(Object.keys(MODE_LABEL) as (keyof typeof MODE_LABEL)[]).filter(key => !seasonCupsEnabled || key !== 'cup').map((key) => `<button data-challenge-mode="${key}" class="${key === mode ? 'active' : ''}">${MODE_LABEL[key]}</button>`).join('')}</div>
     ${body}${loaded ? selectedRoster() : ''}`

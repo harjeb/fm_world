@@ -191,7 +191,15 @@ export class AccountStore {
           name TEXT PRIMARY KEY,
           data TEXT NOT NULL,
           updated_at INTEGER NOT NULL
-        );`)
+        );
+        CREATE TABLE IF NOT EXISTS registration_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ip TEXT NOT NULL,
+          account_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS registration_history_ip ON registration_history(ip, created_at);
+        CREATE INDEX IF NOT EXISTS registration_history_created ON registration_history(created_at);`)
       const columns = new Set(this.db.prepare('PRAGMA table_info(accounts)').all().map((row) => row.name as string))
       if (!columns.has('last_online_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_at INTEGER')
       if (!columns.has('ai_takeover_key')) this.db.exec('ALTER TABLE accounts ADD COLUMN ai_takeover_key TEXT')
@@ -516,6 +524,21 @@ export class AccountStore {
     this.assertOpen()
     this.dirtySessions.set(token, accountId)
     this.schedule()
+  }
+
+  loadRegistrationHistory(): Array<{ ip: string; accountId: string; createdAt: number }> {
+    if (this.closed) return []
+    const rows = this.db
+      .prepare('SELECT ip, account_id, created_at FROM registration_history ORDER BY created_at ASC, id ASC')
+      .all() as Array<{ ip: string; account_id: string; created_at: number }>
+    return rows.map((row) => ({ ip: row.ip, accountId: row.account_id, createdAt: row.created_at }))
+  }
+
+  recordRegistration(ip: string, accountId: string, createdAt: number): void {
+    this.assertOpen()
+    this.db
+      .prepare('INSERT INTO registration_history (ip, account_id, created_at) VALUES (?, ?, ?)')
+      .run(ip, accountId, createdAt)
   }
 
   /** SQLite 是交接的提交点；若随后更新 world.json 前宕机，启动时按此表修复归属。 */

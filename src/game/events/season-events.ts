@@ -86,6 +86,39 @@ export function isSeasonEventModeEnabled(mode: SeasonEventMode, seasonIndex?: nu
   return enabledSeasonEventModesForSeason(seasonIndex).includes(mode)
 }
 
+export function draftEventUnlockAt(game: GameState): number | undefined {
+  if ((game.season?.index ?? 1) < DRAFT_EVENT_MIN_SEASON) return undefined
+  const startedAt = game.world?.seasonStartedAt
+  return typeof startedAt === 'number' && Number.isFinite(startedAt) ? startedAt : undefined
+}
+
+export function isDraftEventUnlocked(game: GameState, now = Date.now()): boolean {
+  if (!isSeasonEventModeEnabled('draft', game.season?.index ?? 1)) return false
+  const unlockAt = draftEventUnlockAt(game)
+  return unlockAt === undefined || now >= unlockAt
+}
+
+function formatBeijingUnlockTime(at: number): string {
+  return new Date(at).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function draftGateError(game: GameState, now: number): string | undefined {
+  const seasonIndex = game.season?.index ?? 1
+  if (!isSeasonEventModeEnabled('draft', seasonIndex)) return seasonModeClosedError(seasonIndex)
+  if (!isDraftEventUnlocked(game, now)) {
+    const unlockAt = draftEventUnlockAt(game)!
+    return `「星秀轮抽杯」将于 S${seasonIndex} 正式开赛（北京时间 ${formatBeijingUnlockTime(unlockAt)}）解锁，请届时再来`
+  }
+  return undefined
+}
+
 export function ensureSeasonEvents(game: GameState, now = Date.now()): SeasonEventsState {
   const day = beijingDayIndex(now)
   const seasonIndex = game.season?.index ?? 1
@@ -490,16 +523,19 @@ export function applySeasonEventAction(
       return claimStage9ThemeBook(game, 'penalty', body.bookId, now)
     }
     case 'draft_start': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       return startOrResetDraftEvent(game, body.themeId, now)
     }
     case 'draft_pick': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return pickDraftCard(ev.draft, String(body.cardId ?? ''))
     }
     case 'draft_lineup': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return updateDraftPlayerLineup(ev.draft, {
         formationId: body.formationId,
@@ -509,17 +545,20 @@ export function applySeasonEventAction(
       })
     }
     case 'draft_sim_round': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return simulateCurrentSwissRound(game, ev.draft)
     }
     case 'draft_live_start': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return startLiveSwissMatch(game, ev.draft, now)
     }
     case 'draft_claim_reward': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       return claimDraftRankReward(game, body.bookId)
     }
     default:

@@ -301,8 +301,8 @@ export function renderAccountOverlay(): string {
           ${registrationHint}
           ${onlineState.error ? `<p class="warn-text small">${esc(onlineState.error)}</p>` : ''}
           <div class="btn-row">
-            <button class="btn primary" data-action="account-submit">${registering ? '确认球队并注册' : '登录'}</button>
-            ${canRegister ? `<button class="btn" data-action="account-mode">${registering ? '已有账号，去登录' : '没有账号，去注册'}</button>` : ''}
+            <button class="btn primary" data-action="account-submit" ${ui.accountBusy ? 'disabled' : ''}>${ui.accountBusy ? (registering ? '注册中…' : '登录中…') : registering ? '确认球队并注册' : '登录'}</button>
+            ${canRegister ? `<button class="btn" data-action="account-mode" ${ui.accountBusy ? 'disabled' : ''}>${registering ? '已有账号，去登录' : '没有账号，去注册'}</button>` : ''}
           </div>
         `}
       </div>
