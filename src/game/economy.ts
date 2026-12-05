@@ -14,7 +14,7 @@ export const FACILITY_STAGE_VERSION = 3
 export const STARTING_FANS = 1200
 
 export function fanCapForSeason(seasonIndex = 1): number {
-  return seasonIndex >= 5 ? 500_000 : 150_000
+  return seasonIndex >= 4 ? 500_000 : 150_000
 }
 
 /** 发放粉丝奖励并返回实际增加的人数。 */

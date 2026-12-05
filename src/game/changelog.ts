@@ -81,6 +81,12 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         desc: '部分成就新增球衣外观奖励，新赛季商店更新技能书。',
       },
       {
+        badge: '经营',
+        tone: 'good',
+        title: '球迷上限提升至 50 万',
+        desc: '第 4 赛季起俱乐部球迷规模上限由 15 万提升至 50 万，联赛、成就、传奇挑战与巅峰无尽之路获得的球迷可继续累计。',
+      },
+      {
         badge: '每日更新',
         tone: '',
         title: '自由市场与每日最佳阵容更新时间',

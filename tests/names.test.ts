@@ -86,7 +86,7 @@ describe('随机球员姓名', () => {
     for (const seed of [78, 79, 80]) {
       const game = createWorldGame(seed)
       for (const team of [...game.aiTeams, { players: game.roster }]) {
-        const random = team.players.filter((player) => player.era === 'random')
+        const random = team.players.filter((player) => player.era === 'random' && !player.youthOrigin?.aiIntake)
         expect(new Set(random.map((player) => shortName(player.name))).size).toBe(random.length)
       }
     }

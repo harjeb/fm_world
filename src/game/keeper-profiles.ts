@@ -6,7 +6,7 @@ import type { Player, SkillId, SkillTier } from './types.ts'
 type SkillBuild = { skills?: SkillId[]; skillTiers?: Partial<Record<SkillId, SkillTier>> }
 
 export function keeperLoadoutFor(player: Pick<Player, 'id' | 'seedId' | 'starKey' | 'enName' | 'positions' | 'style'>) {
-  if (!(player.positions.GK > 0)) return undefined
+  if (!((player.positions?.GK ?? 0) > 0)) return undefined
   const ordinary = seedById(player.starKey ?? player.seedId)
   if (!ordinary || ordinary.pos !== 'GK' || ordinary.enName !== player.enName) return undefined
   const profile = starKeeperProfile(ordinary.id)

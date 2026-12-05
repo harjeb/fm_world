@@ -20,8 +20,8 @@ const elite = { id: 'ai_01', tier: 'champions' } as const
 const legends = new Set<string>(LEGEND_SKILL_IDS)
 
 it.each([
-  { seasonIndex: 4, cap: 150_000, fansAfterRound: 150_000 },
-  { seasonIndex: 5, cap: 500_000, fansAfterRound: 150_890 },
+  { seasonIndex: 3, cap: 150_000, fansAfterRound: 150_000 },
+  { seasonIndex: 4, cap: 500_000, fansAfterRound: 150_890 },
 ])('S$seasonIndex AI 经营结算使用当季球迷上限', ({ seasonIndex, cap, fansAfterRound }) => {
   const club = { id: 'd2_20', tier: 'division2' } as const
   const state = createAIClub(club, 16)

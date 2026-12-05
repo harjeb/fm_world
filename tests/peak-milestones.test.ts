@@ -154,8 +154,8 @@ describe('巅峰里程碑奖励', () => {
   })
 
   it.each([
-    { seasonIndex: 4, cap: 150_000 },
-    { seasonIndex: 5, cap: 500_000 },
+    { seasonIndex: 3, cap: 150_000 },
+    { seasonIndex: 4, cap: 500_000 },
   ])('S$seasonIndex 球迷封顶不溢出，损坏的新账本不会再次补发', ({ seasonIndex, cap }) => {
     const game = createInitialGame(96)
     game.season.index = seasonIndex

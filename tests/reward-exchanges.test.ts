@@ -128,8 +128,8 @@ describe('成就兑换配置', () => {
   })
 
   it.each([
-    { seasonIndex: 4, cap: 150_000 },
-    { seasonIndex: 5, cap: 500_000 },
+    { seasonIndex: 3, cap: 150_000 },
+    { seasonIndex: 4, cap: 500_000 },
   ])('S$seasonIndex preserves legacy claims and caps fan rewards while granting other unclaimed rewards', ({ seasonIndex, cap }) => {
     const game = fixture()
     game.season.index = seasonIndex

@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('../src/game/state.ts', async (original) => ({ ...await original<typeof import('../src/game/state.ts')>(), saveGame: mocks.save }))
 vi.mock('../src/ui/morph.ts', () => ({ morph: vi.fn() }))
-vi.mock('../src/ui/tooltip.ts', () => ({ installTooltips: vi.fn(), syncTooltip: vi.fn() }))
+vi.mock('../src/ui/tooltip.ts', () => ({ installTooltips: vi.fn(), syncTooltip: vi.fn(), tipAttrs: () => '' }))
 vi.mock('../src/online.ts', async (original) => ({
   ...await original<typeof import('../src/online.ts')>(), isOnlineMode: () => mocks.online,
   startScoutingOnline: mocks.start, refreshGameOnline: mocks.refresh,

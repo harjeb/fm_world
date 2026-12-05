@@ -1576,7 +1576,10 @@ function updateAIAchievements(
   for (const def of defs) settle(def)
   if (state.economy.fans > ctx.fans) {
     ctx.fans = state.economy.fans
-    settle(ACHIEVEMENT_BY_ID.get('fans_10k')!)
+    for (const id of ['fans_10k', 'kit_fans_3k', 'kit_fans_25k'] as const) {
+      const def = ACHIEVEMENT_BY_ID.get(id)
+      if (def) settle(def)
+    }
   }
   const rainbowBooks = state.books?.filter(book => book.tier === 'rainbow').length ?? 0
   if (rainbowBooks > ctx.rainbowBooks) {

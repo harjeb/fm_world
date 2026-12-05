@@ -141,9 +141,9 @@ describe('economy', () => {
   })
 
   it.each([
-    { seasonIndex: 4, cap: 150_000, fansAfterWin: 150_000 },
+    { seasonIndex: 3, cap: 150_000, fansAfterWin: 150_000 },
+    { seasonIndex: 4, cap: 500_000, fansAfterWin: 154_517 },
     { seasonIndex: 5, cap: 500_000, fansAfterWin: 154_517 },
-    { seasonIndex: 6, cap: 500_000, fansAfterWin: 154_517 },
   ])('S$seasonIndex applies its fan cap in league settlement and facility upgrades', ({ seasonIndex, cap, fansAfterWin }) => {
     const game = oldSave()
     game.season.index = seasonIndex
