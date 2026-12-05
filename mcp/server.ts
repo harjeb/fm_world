@@ -188,11 +188,11 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     facilityId: z.enum(['stadium', 'academy', 'medical', 'shop', 'sponsor', 'psychology', 'tactics']),
   }, (args) => action('upgrade_facility', args))
 
-  register('board_choose_ambition', '选择董事会赛季目标档位', '休赛期预选下赛季目标档位（safe 稳妥 / expected 基准 / ambitious 野心；升级杯未决时可传 tier 分别为 division1 与 division2 各预选一套），或在开季第 1–3 轮切换/确认本赛季目标档位（按新旧档位差额调整转会预算、设施预算、工资帽与余额；第 4 轮起自动锁定）。', {
+  register('board_choose_ambition', '选择董事会赛季目标档位', '休赛期预选下赛季目标档位（safe 稳妥 / expected 基准 / ambitious 野心；升级杯未决时可传 tier 分别为 division1 与 division2 各预选一套），或在开季第 1–6 轮切换/确认本赛季目标档位（按新旧档位差额调整转会预算、设施预算、工资帽与余额；第 7 轮起自动锁定）。', {
     ambition: z.enum(['safe', 'expected', 'ambitious']),
-    scope: z.enum(['offseason', 'current']).optional().describe('可选：休赛期预选传 offseason，开季第 1–3 轮调整传 current；省略时按赛季是否结束自动判断'),
+    scope: z.enum(['offseason', 'current']).optional().describe('可选：休赛期预选传 offseason，开季第 1–6 轮调整传 current；省略时按赛季是否结束自动判断'),
     tier: z.enum(['division2', 'division1', 'champions']).optional().describe('可选：升级杯进行中级别未确定时，指定为 division1（若升级）或 division2（若留级）分别预选'),
-    lock: z.boolean().optional().describe('开季第 1–3 轮时传 true 可提前锁定当前档位'),
+    lock: z.boolean().optional().describe('开季第 1–6 轮时传 true 可提前锁定当前档位'),
   }, (args) => action('board_choose_ambition', args))
 
   register('board_adjust_budget', '调节转会预算与工资帽滑块', '在转会预算与每轮基础工资帽之间按 38:1（每赛季 38 轮）双向调拨额度；严禁触碰独立设施预算。transferDelta 为正表示把多余工资帽转为转会预算，为负表示把转会预算转为工资帽。', {
@@ -296,17 +296,72 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     skillId: z.string().min(1),
   }, (args) => action('buy_shop_book', args))
 
+  register('buy_shop_item', '商店兑换道具券或球衣模板', '消耗商店点数兑换青训招募刷新券（youth_refresh_ticket）、轻伤快速理疗券（minor_injury_heal_ticket）或球衣工坊模板（kit_*）；商品列表与余量见 get_state.shop.tickets 和 kitTemplates。', {
+    itemId: z.string().min(1).describe('商品 ID，来自 get_state.shop.tickets[].id 或 kitTemplates[].id'),
+  }, (args) => action('buy_shop_item', args))
+
+  register('heal_minor_injury', '使用轻伤理疗券', '消耗 1 张轻伤快速理疗券（get_state.tickets.minorInjuryHealTickets），在赛前锁阵窗口外让剩余伤停不超过 6 游戏日且未停赛的一线队球员立即复出。', {
+    playerId: z.string().min(1).describe('要复出的轻伤一线队球员 ID'),
+  }, (args) => action('heal_minor_injury', args))
+
+  register('set_shirt_numbers', '分配一线队球衣号码', '批量保存或局部互换一线队球员的球衣号码（0–99，全队最终不能重复）。支持对象映射 { playerId: number } 或数组 [{ playerId, number }]。', {
+    numbers: z.union([
+      z.record(z.string(), z.number().int().min(0).max(99)),
+      z.array(z.object({ playerId: z.string().min(1), number: z.number().int().min(0).max(99) })),
+    ]).describe('球员 ID 到号码（0–99）的映射，或 [{ playerId, number }] 数组；支持仅传需修改/互换的球员'),
+  }, (args) => action('set_shirt_numbers', args))
+
+  register('equip_club_cosmetics', '配置俱乐部外观与球衣工坊', '装备已解锁的俱乐部称号、队名流光、球衣模板、花纹、贴花，并自由调整贴花位置与花纹/贴花/滚边配色（#rrggbb）；传 null 恢复默认。可选目录与已解锁项见 get_state.cosmetics。', {
+    equippedTitle: z.string().nullable().optional().describe('已解锁的称号 ID，null 卸下'),
+    equippedNameStyle: z.enum(['gold', 'rainbow']).nullable().optional().describe('已解锁的队名流光（gold/rainbow），null 恢复默认'),
+    equippedKitTemplate: z.string().nullable().optional().describe('已解锁的球衣模板 ID，null 恢复默认'),
+    equippedKitPattern: z.string().nullable().optional().describe('已解锁的球衣花纹 ID，null 恢复默认'),
+    equippedKitDecal: z.string().nullable().optional().describe('已解锁的球衣贴花 ID，null 恢复默认'),
+    kitDecalPlacement: z.enum(['chest', 'badge', 'watermark', 'hem']).nullable().optional().describe('贴花摆放位置，null 恢复默认'),
+    kitPatternColor: z.string().regex(/^#[\da-f]{6}$/i).nullable().optional().describe('花纹配色 #rrggbb，null 恢复默认'),
+    kitDecalColor: z.string().regex(/^#[\da-f]{6}$/i).nullable().optional().describe('贴花配色 #rrggbb，null 恢复默认'),
+    kitTrimColor: z.string().regex(/^#[\da-f]{6}$/i).nullable().optional().describe('领口袖口滚边配色 #rrggbb，null 恢复默认'),
+  }, (args) => action('equip_club_cosmetics', args))
+
+  register('set_player_display_position', '设置球员自定义显示位置', '为本队球员设置仅影响展示的自定义细分位置（须当前卡熟练度 ≥ 70，不影响属性或比赛结算）；position 传 null 恢复自动位置。', {
+    playerId: z.string().min(1),
+    position: pitchPositionSchema.nullable().describe('13 实况细分位置之一，传 null 恢复自动位置'),
+  }, (args) => action('set_player_display_position', args))
+
+  const seasonEventSchema = z.discriminatedUnion('action', [
+    z.object({ action: z.literal('draft_start'), themeId: z.enum(['all_star', 'u20_storm', 'veteran_masters', 'specialists']).optional() }),
+    z.object({ action: z.literal('draft_pick'), cardId: z.string().min(1) }),
+    z.object({
+      action: z.literal('draft_lineup'),
+      formationId: formationIdSchema.optional(),
+      mentality: z.enum(['attack', 'balanced', 'defend']).optional(),
+      autoBest: z.boolean().optional(),
+      swapPlayerIds: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
+    }),
+    z.object({ action: z.literal('draft_sim_round') }),
+    z.object({ action: z.literal('draft_live_start') }),
+    z.object({ action: z.literal('draft_claim_reward'), bookId: z.string().min(1).optional() }),
+    z.object({ action: z.literal('start_stage'), mode: z.literal('penalty'), stage: z.number().int().min(1).max(9), playerId: z.string().min(1) }),
+    z.object({ action: z.literal('clear_stage'), mode: z.literal('penalty'), stage: z.number().int().min(1).max(9), playerId: z.string().min(1) }),
+    z.object({ action: z.literal('claim_book'), mode: z.literal('penalty'), bookId: z.string().min(1).optional() }),
+  ])
+
+  register('season_event_action', '参与赛季活动（S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S4 开放「星秀轮抽杯」：draft_start 开局 → draft_pick 选卡 → draft_lineup 调阵 → draft_sim_round 或 draft_live_start 踢 4 轮瑞士轮 → draft_claim_reward 领奖；draft_live_start 开赛后可用 advance_match / play_match 结算。', {
+    event: seasonEventSchema,
+  }, (args) => action('season_event_action', args))
+
   register('claim_achievement', '领取成就奖励', '领取已达成且未领取的成就奖励（含商店点数、金币福利及联赛 5 连胜 +50 / 10 连胜 +100 独立主属性上限加成等；领取上限加成后同步刷新进行中培养上限）。省略 id 或传 all=true 时一键领取全部可领成就。', {
     id: z.string().min(1).optional().describe('成就 ID，来自 get_state.achievements.items[].id；省略时领取全部可领成就'),
     all: z.boolean().optional().describe('传 true 一键领取当前所有已达成且有奖励的未领成就'),
   }, (args) => action('claim_achievement', args))
 
-  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。rename 可在营（含临时征召）修改球员显示名（最多 8 字）；buy_guidance 消耗商店碎片，为指定在营球员兑换并立即使用指导；商品见 get_state.shop.youthGuidance。正式提拔永久停止基础成长；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
+  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。sign 可免费签入本期候选或 S4 补偿 5 星球员（补偿不占普通签约名额）；refresh_intake 消耗 1 张青训招募刷新券刷新未签候选（保留补偿候选）；rename 可在营（含临时征召）修改球员显示名（最多 8 字）；buy_guidance 消耗商店碎片（或 ticketOnly=true 仅用免费特级指导券）为指定在营球员兑换指导。正式提拔永久停止基础成长；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
     youth: z.object({
-      action: z.enum(['plan', 'recruit_position', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance']),
+      action: z.enum(['plan', 'recruit_position', 'refresh_intake', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance']),
       playerId: z.string().optional(),
       name: z.string().optional().describe('rename 时必填、promote 时可选：自定义青训球员显示名（最多 8 字，不可使用已有球员姓名）'),
       guidanceId: z.enum(['advanced', 'elite']).optional().describe('buy_guidance 时必填：高级或特级指导'),
+      ticketOnly: z.boolean().optional().describe('buy_guidance 时可选：传 true 仅使用免费青训特级指导券，不扣商店点数'),
       position: pitchPositionSchema.optional(),
       plan: z.object({
         position: pitchPositionSchema,
@@ -420,13 +475,13 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     clubId: z.string().describe('来自 get_world 的 clubs[].id'),
   }, (args) => action('start_world_friendly', args))
 
-  register('get_pve', '查看巅峰之路与传奇挑战', '读取巅峰之路可预览目录、今日剩余次数、已解锁的全明星奖励候选及传奇强队。可选传 stage 或 legendId 预览对手名单；巅峰关卡最多预览到下一章。', {
+  register('get_pve', '查看巅峰之路与传奇挑战', '读取巅峰之路可预览目录（含无尽之路 101+ 关球场环境、天气风速、对手战术与教练加成）、今日剩余次数、已解锁的全明星奖励候选及传奇强队（含 SS/SSS 档位与首胜外观）。可选传 stage 或 legendId 预览对手名单；巅峰关卡最多预览到下一章。', {
     stage: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     legendId: z.string().min(1).optional(),
   }, (args) => action('get_pve', args))
 
-  register('start_peak_challenge', '开启巅峰之路挑战', '开启一场巅峰之路关卡比赛（满体能、不消耗联赛体能、支持平局点球决胜）；省略 stage 时默认挑战下一未通关关卡。开赛后可用 advance_match / play_match 完成结算。', {
-    stage: z.number().int().min(1).max(100).optional().describe('关卡号 1–100，仅可挑战已通关或当前下一关；省略默认下一关'),
+  register('start_peak_challenge', '开启巅峰之路挑战', '开启一场巅峰之路关卡比赛（含第 101 关起的无尽之路；满体能、不消耗联赛体能、支持平局点球决胜）；省略 stage 时默认挑战下一未通关关卡。开赛后可用 advance_match / play_match 完成结算。', {
+    stage: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional().describe('关卡号（1–100 为固定关，101 起为无尽之路），仅可挑战已通关或当前下一关；省略默认下一关'),
   }, (args) => action('start_peak_challenge', args))
 
   register('start_legend_challenge', '开启传奇挑战', '与历史传奇强队开启一场挑战赛（满体能、允许平局、赢球可掉落该队传奇技能书）；开赛后可用 advance_match / play_match 完成结算。', {
@@ -466,15 +521,32 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     z.object({ kind: z.literal('tactics'), presetId: z.string().max(80).nullable().optional() }),
     z.object({ kind: z.literal('lineup') }),
     z.object({ kind: z.literal('honors') }),
+    z.object({ kind: z.literal('peak') }),
     z.object({ kind: z.literal('achievement'), achievementId: z.string().min(1).max(80) }),
     z.object({ kind: z.literal('youth'), playerId: z.string().min(1).max(80) }),
     z.object({ kind: z.literal('performance'), playerId: z.string().min(1).max(80), period: z.enum(['season', 'career']), competition: z.enum(['all', 'league', 'cup']) }),
+    z.object({ kind: z.literal('best-xi'), tier: z.enum(['division2', 'division1', 'champions']) }),
   ])
 
   register('send_chat', '发送全服聊天或分享卡片', '支持 @球队名 和 @小助手；可附战报、首发或战术卡请小助手分析，回复异步进入聊天记录。分享内容从账号存档提取公开数据，受发言间隔限制。', {
     text: z.string().max(200).optional().describe('聊天文字（最多 200 字）；不传 share 时必填非空，传 share 时可省略自动配默认文案'),
-    share: chatShareSchema.optional().describe('可分享角色卡、球员数据、战报、进球、设施、单本技能书、书库、战术、首发、荣誉、单项成就或在营青训球员'),
+    share: chatShareSchema.optional().describe('可分享角色卡、球员数据、战报、进球、设施、单本技能书、书库、战术、首发、荣誉、巅峰进度、每日最佳阵容、单项成就或在营青训球员'),
   }, (args) => action('send_chat', args))
+
+  register('get_spectate_list', '查看可观战的杯赛直播列表', '列出当前正在直播或即将开球的含真人参赛正式杯赛（纯 AI 对阵不开放观战）。', {}, () => action('get_spectate_list'))
+
+  register('get_spectate_state', '读取杯赛直播观战状态', '按服务端当前时间读取指定杯赛直播的防剧透比分、解说、统计与近期弹幕；支持 sinceRev / sinceLog / sinceCommentary 增量拉取。', {
+    matchId: z.string().min(1).describe('来自 get_spectate_list 的比赛 ID'),
+    sinceRev: z.string().optional(),
+    sinceLog: z.number().int().min(0).optional(),
+    sinceCommentary: z.number().int().min(0).optional(),
+    sinceFrame: z.number().int().min(0).optional(),
+  }, (args) => action('get_spectate_state', args))
+
+  register('send_spectate_danmaku', '发送杯赛直播弹幕', '向正在直播中的含真人参赛杯赛观战房间发送纯文本弹幕（1–40 字，受频率限制）。', {
+    matchId: z.string().min(1).describe('来自 get_spectate_list 的比赛 ID'),
+    text: z.string().min(1).max(40).describe('弹幕正文'),
+  }, (args) => action('send_spectate_danmaku', args))
 
   register('rename_club', '俱乐部改名', '联机时修改俱乐部名字：最多 8 个字，不能和全服已有球队（AI 球队或其他教练的球队）重名；比赛进行中不能改。', {
     name: z.string().min(1).max(8),

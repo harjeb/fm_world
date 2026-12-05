@@ -5264,6 +5264,152 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(sent.ok ? 200 : sent.status, { ...sent, ...(sent.ok ? { result: { message: sent.message, messages: chatMessages } } : {}), revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'get_spectate_list') {
+          await sendJson(200, { ok: true, result: spectateList(now()), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'get_spectate_state') {
+          const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+          const found = spectateMatchOf(matchId)
+          if (!found.ok) {
+            await sendJson(found.status, { ok: false, error: found.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const readNonNegInt = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+          const state = spectateStateOf(found.value, {
+            sinceRev: typeof body.sinceRev === 'string' ? body.sinceRev : undefined,
+            sinceLog: readNonNegInt(body.sinceLog),
+            sinceCommentary: readNonNegInt(body.sinceCommentary),
+            sinceFrame: readNonNegInt(body.sinceFrame),
+          })
+          await sendJson(200, { ok: true, result: state, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'send_spectate_danmaku') {
+          const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+          const found = spectateMatchOf(matchId)
+          if (!found.ok) {
+            await sendJson(found.status, { ok: false, error: found.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (found.value.broadcast.status !== 'live') {
+            const status = found.value.broadcast.status === 'finished' ? 409 : 425
+            const error = found.value.broadcast.status === 'finished' ? '直播已结束' : '直播尚未开始'
+            await sendJson(status, { ok: false, error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const text = normalizeSpectateDanmaku(body.text)
+          if (!text) {
+            await sendJson(400, { ok: false, error: `弹幕需为 1–${SPECTATE_DANMAKU_MAX} 个字`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const t = now()
+          const rate = spectateRooms.checkRate(matchId, agentAccount.id, t)
+          if (!rate.ok) {
+            res.setHeader('Retry-After', String(Math.max(1, Math.ceil(rate.retryAfterMs / 1000))))
+            await sendJson(429, { ok: false, error: rate.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const message: SpectateDanmaku = {
+            id: `d-${crypto.randomBytes(8).toString('hex')}`,
+            matchId,
+            userId: agentAccount.id,
+            userName: agentAccount.username,
+            clubName: agentAccount.game.clubName,
+            text,
+            at: t,
+          }
+          spectateRooms.append(matchId, message)
+          const payload = `data: ${JSON.stringify({ type: 'spectate-danmaku', matchId, message, serverTime: t })}\n\n`
+          for (const client of spectateRooms.subscribers(matchId)) sendClientRaw(client, payload)
+          await sendJson(200, { ok: true, result: { message, messages: spectateRooms.recent(matchId).slice(-SPECTATE_STATE_DANMAKU_LIMIT), serverTime: t }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'heal_minor_injury') {
+          if (typeof body.playerId !== 'string' || !body.playerId) {
+            await sendJson(400, { ok: false, error: '球员 ID 无效', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          const game = structuredClone(agentAccount.game)
+          const player = game.roster.find(item => item.id === body.playerId)
+          const book = sharedWorld.matchBook!
+          const id = player && personKey(player)
+          const sharedUntil = id ? book.injuries[id] : undefined
+          if (id && sharedUntil !== undefined) {
+            const injuries = game.injuries ??= {}
+            injuries[id] = Math.max(injuries[id] ?? 0, sharedUntil)
+          }
+          const cupBan = player && Object.values(book.cupDiscipline ?? {}).some(discipline =>
+            (discipline?.suspensions[player.id]?.matches ?? 0) > 0)
+          const outcome = cupBan ? { ok: false as const, error: '停赛球员不可使用理疗券' }
+            : healMinorInjury(game, body.playerId, at, officialLineupLocked(agentAccount, at) || !!liveMatchFor(agentAccount))
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const injuryKey = id!
+          const previousHealed = book.healedInjuries
+          book.healedInjuries = Object.fromEntries(Object.entries(previousHealed ?? {}).filter(([, until]) => until > at))
+          book.healedInjuries[injuryKey] = Math.max(previousHealed?.[injuryKey] ?? 0, sharedUntil ?? 0, agentAccount.game.injuries?.[injuryKey] ?? 0)
+          delete book.injuries[injuryKey]
+          syncUnlockedAchievements(game, at)
+          const revision = agentAccount.revision + 1
+          const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+          sharedMatchBookVersion++
+          worldDirty = true
+          worldPendingScopes.add('matchBook')
+          try {
+            flushWorldSync(false, { ...agentAccount, ...updated })
+          } catch (error) {
+            if (sharedUntil !== undefined) book.injuries[injuryKey] = sharedUntil
+            book.healedInjuries = previousHealed
+            scheduleWorldWrite()
+            console.error('Agent 理疗存档提交失败', error)
+            return json(res, 503, { error: '理疗操作未保存，请稍后重试' })
+          }
+          Object.assign(agentAccount, updated)
+          ephemeralRevisionDirty.delete(agentAccount.id)
+          accountSync.delete(agentAccount)
+          publishClub(agentAccount)
+          broadcast(agentAccount)
+          await sendJson(200, { ...outcome, result: outcome, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'equip_club_cosmetics') {
+          const clubId = ownedClubId(agentAccount)
+          if (!clubId) {
+            await sendJson(400, { ok: false, error: '找不到本队', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const game = structuredClone(agentAccount.game)
+          const payload = body.cosmetics && typeof body.cosmetics === 'object' && !Array.isArray(body.cosmetics) ? body.cosmetics : body
+          const outcome = equipClubCosmetics(game, payload)
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          syncUnlockedAchievements(game, at)
+          const revision = agentAccount.revision + 1
+          const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+          try {
+            accountStore.writeWorldPartsSync([], [], { ...agentAccount, ...updated })
+          } catch (error) {
+            console.error('Agent 外观存档提交失败', error)
+            return json(res, 503, { error: '外观未保存，请稍后重试' })
+          }
+          Object.assign(agentAccount, updated)
+          ephemeralRevisionDirty.delete(agentAccount.id)
+          accountSync.delete(agentAccount)
+          publishClub(agentAccount)
+          pullSharedWorld(agentAccount)
+          const event = `data: ${JSON.stringify({ type: 'club-cosmetics', clubId, ...publicClubCosmetics(agentAccount.game.cosmetics) })}\n\n`
+          for (const group of clients.values()) for (const client of group) sendClientRaw(client, event)
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { equipped: publicClubCosmetics(agentAccount.game.cosmetics) }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'sign_club_player' || body.action === 'respond_offer') {
           const reply = body.action === 'sign_club_player' ? buyFromAIClub(agentAccount, body) : answerOffer(agentAccount, body)
           await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)

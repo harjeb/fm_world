@@ -39,6 +39,9 @@ describe('MCP 与 Agent API 完整同步校验', () => {
         'get_world',
         'get_chat',
         'send_chat',
+        'get_spectate_list',
+        'get_spectate_state',
+        'send_spectate_danmaku',
         'sign_club_player',
         'respond_offer',
         'rename_club',
@@ -202,6 +205,61 @@ describe('MCP 与 Agent API 完整同步校验', () => {
         text: '神级逆转！',
         share: { kind: 'match', recordId: 'match-99' },
       })
+    } finally {
+      await close()
+    }
+  })
+
+  it('S4 新增工具、无尽之路 101+ 关、青训刷新/免费券、新分享卡与观战工具完整透传', async () => {
+    const { client, fetchMock, close } = await connectMcp()
+    try {
+      const { tools } = await client.listTools()
+      expect(tools.find(tool => tool.name === 'board_choose_ambition')?.description).toContain('第 1–6 轮')
+
+      const requests = [
+        { name: 'get_pve', arguments: { stage: 150 } },
+        { name: 'start_peak_challenge', arguments: { stage: 150 } },
+        { name: 'buy_shop_item', arguments: { itemId: 'youth_refresh_ticket' } },
+        { name: 'heal_minor_injury', arguments: { playerId: 'p1' } },
+        { name: 'set_shirt_numbers', arguments: { numbers: { p1: 10, p2: 7 } } },
+        {
+          name: 'equip_club_cosmetics',
+          arguments: {
+            equippedTitle: 'champions_winner',
+            equippedNameStyle: 'gold',
+            equippedKitTemplate: 'kit_stripe',
+            equippedKitPattern: 'stripes',
+            equippedKitDecal: 'star',
+            kitDecalPlacement: 'chest',
+            kitPatternColor: '#112233',
+            kitDecalColor: '#ffdd00',
+            kitTrimColor: '#ffffff',
+          },
+        },
+        { name: 'set_player_display_position', arguments: { playerId: 'p1', position: 'AMF' } },
+        { name: 'set_player_display_position', arguments: { playerId: 'p1', position: null } },
+        { name: 'youth_action', arguments: { youth: { action: 'refresh_intake' } } },
+        { name: 'youth_action', arguments: { youth: { action: 'buy_guidance', playerId: 'y1', guidanceId: 'elite', ticketOnly: true } } },
+        { name: 'season_event_action', arguments: { event: { action: 'draft_start', themeId: 'all_star' } } },
+        { name: 'season_event_action', arguments: { event: { action: 'draft_pick', cardId: 'draft-r1s0c0' } } },
+        { name: 'season_event_action', arguments: { event: { action: 'draft_lineup', formationId: '4-4-1-1', mentality: 'attack', autoBest: true } } },
+        { name: 'season_event_action', arguments: { event: { action: 'draft_sim_round' } } },
+        { name: 'season_event_action', arguments: { event: { action: 'draft_live_start' } } },
+        { name: 'season_event_action', arguments: { event: { action: 'draft_claim_reward', bookId: 'lg_drill_master' } } },
+        { name: 'send_chat', arguments: { share: { kind: 'peak' } } },
+        { name: 'send_chat', arguments: { share: { kind: 'best-xi', tier: 'champions' } } },
+        { name: 'get_spectate_list', arguments: {} },
+        { name: 'get_spectate_state', arguments: { matchId: 'cup-1', sinceLog: 3, sinceCommentary: 2 } },
+        { name: 'send_spectate_danmaku', arguments: { matchId: 'cup-1', text: '绝杀太帅了！' } },
+      ]
+
+      for (const [index, request] of requests.entries()) {
+        const res = await client.callTool(request)
+        expect(res.isError, `${request.name} failed: ${JSON.stringify(res)}`).toBeFalsy()
+        const [, init] = fetchMock.mock.calls[index] as unknown as [string, RequestInit]
+        expect(JSON.parse(String(init.body))).toEqual({ action: request.name, ...request.arguments })
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(requests.length)
     } finally {
       await close()
     }

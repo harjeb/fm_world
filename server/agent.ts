@@ -46,7 +46,34 @@ import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { peakStageReward } from '../src/game/data/peak-rewards.ts'
 import { LEGEND_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
-import { kitRewardDetails } from '../src/game/club-cosmetics.ts'
+import {
+  CLUB_NAME_STYLES,
+  CLUB_TITLES,
+  KIT_DECALS,
+  KIT_DECAL_PLACEMENTS,
+  KIT_PATTERNS,
+  KIT_TEMPLATES,
+  ensureClubCosmetics,
+  equipClubCosmetics,
+  kitRewardDetails,
+  publicClubCosmetics,
+} from '../src/game/club-cosmetics.ts'
+import { customDisplayPosition, setPlayerDisplayPosition } from '../src/game/display-positions.ts'
+import { setShirtNumbers } from '../src/game/shirt-numbers.ts'
+import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment } from '../src/game/match/environment.ts'
+import {
+  DRAFT_RANK_REWARDS,
+  DRAFT_REWARD_BOOKS,
+  EVENT_DAILY_LIMIT,
+  applySeasonEventAction,
+  draftEventUnlockAt,
+  draftThemeForSeason,
+  eventDailyQuota,
+  featuredEventForSeason,
+  isDraftEventUnlocked,
+  isSeasonEventsOpen,
+} from '../src/game/events/season-events.ts'
+import { DRAFT_POOL_THEMES, computeDraftStandings } from '../src/game/events/draft-cup.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
 import { applyPeakBreakthrough } from '../src/game/peak-milestones.ts'
@@ -64,7 +91,7 @@ import { isOverseasCampAction, trainingDate, trainingOptions, type TrainingActiv
 import type { SkillId } from '../src/game/types.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS, ROUTE_SKILL } from '../src/game/data/events.ts'
 import { SKILLS, canLearnSkill, skillCategory } from '../src/game/data/skills.ts'
-import { economyOf, payWageArrears, upgradeFacility, FACILITIES, facilityLevel, facilityRoundIncome, facilityStageChance, facilityStageInLevel, facilityUpgradeCost, homeAtmosphereBonus, type FacilityId } from '../src/game/economy.ts'
+import { economyOf, fanCapForSeason, payWageArrears, upgradeFacility, FACILITIES, facilityLevel, facilityRoundIncome, facilityStageChance, facilityStageInLevel, facilityUpgradeCost, homeAtmosphereBonus, type FacilityId } from '../src/game/economy.ts'
 import { aiTransferOffers, previewClubSigning, bestMarketValue, buyFreeAgent, listPlayer, cancelListing, releasePlayer, renewContract, signClubPlayer, transferWindowOpen } from '../src/game/market.ts'
 import { isHighOffer, isPlayerNotForSale, setPlayerNotForSale } from '../src/game/transfers.ts'
 import { negotiationDemands, negotiationTerms, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
@@ -115,13 +142,13 @@ import {
   matchMinuteOf,
   shoutStatusOf,
 } from '../src/game/match/shouts.ts'
-import { injuryUntil } from '../src/game/injury.ts'
+import { healMinorInjury, injuryUntil } from '../src/game/injury.ts'
 import { currentEnergy } from '../src/game/energy.ts'
 import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extractMatchHighlights } from '../src/game/review.ts'
 import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { skillEffectText, traitEffectText } from '../src/game/data/skill-effects.ts'
 import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
-import { SHOP_BOOK_PRICE, buyShopBook, peakStageShopPoints, shopCatalog, shopPointsOf, shopSeasonIndex } from '../src/game/shop.ts'
+import { SHOP_BOOK_PRICE, SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, peakStageShopPoints, seasonItemPurchaseCount, shopCatalog, shopPointsOf, shopSeasonIndex, type ShopTicketId } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, publicAchievementSummary } from '../src/game/achievements.ts'
 import { traitNameOf } from '../src/game/data/star-traits.ts'
 import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusTheme } from '../src/game/data/peak-coach.ts'
@@ -294,6 +321,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     height: player.height,
     appearanceId: playerAppearanceId(player),
     primaryPosition: primaryPosition(player),
+    displayPosition: customDisplayPosition(game, player) ?? null,
     ca: displayCA(caOf(player.attrs, isGk)),
     initialCA: initialDisplayCA(player),
     youthOrigin: player.youthOrigin ?? null,
@@ -337,6 +365,7 @@ function economyView(game: GameState) {
   const economy = economyOf(game)
   return {
     ...economy,
+    fanCap: fanCapForSeason(game.season.index),
     facilities: Object.entries(FACILITIES).map(([id, info]) => {
       const facility = id as FacilityId
       const stage = economy[facility]
@@ -540,6 +569,8 @@ function peakStageSummary(stage: number) {
   const def = peakStageDef(stage)
   const reward = peakStageReward(stage)
   const book = peakSkillForStage(stage)
+  const env = peakStageEnvironment(stage)
+  const adaptationSkill = adaptationSkillForSurface(env.surface) ?? null
   return {
     stage: def.stage,
     targetCa: def.targetCa,
@@ -549,6 +580,16 @@ function peakStageSummary(stage: number) {
     season: def.team.season,
     tier: def.team.tier,
     formationId: def.team.formationId,
+    tactics: def.team.tactics,
+    note: def.team.note,
+    environment: {
+      surface: env.surface,
+      weather: env.weather,
+      windDir: env.windDir,
+      windSpeed: env.windSpeed,
+      summary: matchEnvironmentSummary(env),
+      adaptationSkill,
+    },
     coachBonus: coachBonusSummary(stage),
     reward: reward ? {
       kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage),
@@ -556,6 +597,113 @@ function peakStageSummary(stage: number) {
       ...(reward.kit ? { kit: kitRewardDetails(reward.kit) } : {}),
     } : null,
     peakSkillDrop: book ? { id: book.id, name: book.name, effect: skillEffectText(book.id, 'rainbow') } : null,
+  }
+}
+
+function cosmeticsView(game: GameState) {
+  const state = ensureClubCosmetics({ cosmetics: game.cosmetics ? structuredClone(game.cosmetics) : undefined })
+  return {
+    equipped: publicClubCosmetics(state),
+    unlocked: {
+      titles: [...state.unlockedTitles],
+      nameStyles: [...state.unlockedNameStyles],
+      kitTemplates: [...state.unlockedKitTemplates],
+      kitPatterns: [...state.unlockedKitPatterns],
+      kitDecals: [...(state.unlockedKitDecals ?? [])],
+    },
+    catalogs: {
+      titles: Object.entries(CLUB_TITLES).map(([id, def]) => ({ id, name: def.name, source: def.source, ...(def.grade ? { grade: def.grade } : {}) })),
+      nameStyles: Object.entries(CLUB_NAME_STYLES).map(([id, def]) => ({ id, name: def.name, source: def.source })),
+      kitTemplates: Object.entries(KIT_TEMPLATES).map(([id, def]) => ({ id, name: def.name, price: def.price, description: def.description })),
+      kitPatterns: Object.entries(KIT_PATTERNS).map(([id, def]) => ({ id, name: def.name })),
+      kitDecals: Object.entries(KIT_DECALS).map(([id, def]) => ({ id, name: def.name })),
+      decalPlacements: Object.entries(KIT_DECAL_PLACEMENTS).map(([id, def]) => ({ id, name: def.name })),
+    },
+  }
+}
+
+function draftCardView(player: GameState['roster'][number]) {
+  const isGk = player.positions.GK > 0
+  return {
+    id: player.id,
+    name: player.name,
+    enName: player.enName,
+    age: player.age ?? 24,
+    primaryPosition: primaryPosition(player),
+    positions: player.positions,
+    detailedPositions: readDetailedPositions(player),
+    ca: displayCA(caOf(player.attrs, isGk)),
+    ...visibleAttrs(player),
+    traitId: player.traitId,
+    traitName: traitNameOf(player.traitId),
+    skills: player.skills,
+    skillTiers: player.skillTiers ?? {},
+    condition: player.condition,
+  }
+}
+
+function seasonEventsView(game: GameState, now: number) {
+  if (!isSeasonEventsOpen(game)) return null
+  const seasonIndex = game.season.index
+  const ev = game.seasonEvents?.seasonIndex === seasonIndex ? game.seasonEvents : undefined
+  const featuredMode = featuredEventForSeason(seasonIndex)
+  const draftUnlocked = isDraftEventUnlocked(game, now)
+  const draftUnlockAt = draftEventUnlockAt(game) ?? null
+  const rawQuota = ev
+    ? eventDailyQuota(game, now)
+    : { remaining: EVENT_DAILY_LIMIT, limit: EVENT_DAILY_LIMIT, resetAt: null }
+  const dailyQuota = {
+    used: Math.max(0, rawQuota.limit - rawQuota.remaining),
+    remaining: rawQuota.remaining,
+    limit: rawQuota.limit,
+    resetAt: rawQuota.resetAt,
+  }
+  const draft = ev?.draft
+  const playerSeat = draft?.seats[0]
+  return {
+    open: true,
+    seasonIndex,
+    featuredMode,
+    draftUnlocked,
+    draftUnlockAt,
+    dailyQuota,
+    featuredDraftThemeId: draftThemeForSeason(seasonIndex).id,
+    draftThemes: Object.values(DRAFT_POOL_THEMES).map(({ id, label, badge, summary, ruleNote }) => ({ id, label, badge, summary, ruleNote })),
+    draftRankRewards: DRAFT_RANK_REWARDS,
+    draftRewardBooks: DRAFT_REWARD_BOOKS.map((id) => ({ id, name: bookName(id), effect: skillEffectText(id, 'rainbow') })),
+    draftBestRankRewarded: ev?.draftBestRankRewarded ?? null,
+    draftBookChosen: ev?.draftBookChosen ?? null,
+    draft: draft ? {
+      seasonIndex: draft.seasonIndex,
+      themeId: draft.themeId,
+      phase: draft.phase,
+      packRound: draft.packRound,
+      pickInPack: draft.pickInPack,
+      swissRound: draft.swissRound,
+      rewardClaimed: !!draft.rewardClaimed,
+      bestRank: draft.bestRank ?? null,
+      // 仅暴露玩家当前手上的卡包（seat 0），绝不泄露其余 AI 席位或未开启第 2 轮卡包。
+      currentPack: draft.phase === 'drafting' ? (draft.seatPacks[0] ?? []).map(draftCardView) : [],
+      playerTeam: playerSeat ? {
+        id: playerSeat.id,
+        name: playerSeat.name,
+        formationId: playerSeat.lineup.formationId,
+        mentality: playerSeat.lineup.tactics.line === 'high' ? 'attack' : playerSeat.lineup.tactics.line === 'low' ? 'defend' : 'balanced',
+        lineup: playerSeat.lineup,
+        players: playerSeat.players.map(draftCardView),
+      } : null,
+      standings: computeDraftStandings(draft),
+      fixtures: draft.fixtures.map((fx) => ({
+        id: fx.id,
+        round: fx.round,
+        homeId: fx.homeId,
+        awayId: fx.awayId,
+        played: fx.played,
+        score: fx.score ?? null,
+        matchRecordId: fx.matchRecordId ?? null,
+      })),
+    } : null,
+    penalty: featuredMode === 'penalty' ? (ev?.penalty ?? { cleared: 0 }) : null,
   }
 }
 
@@ -639,11 +787,15 @@ function pveCatalogView(game: GameState, now: number, requestedStage: number | u
   // 无尽关卡按需生成，不依赖 pve-snapshots；固定关卡仍要求内容已加载。
   if (requestedStage !== undefined && (isEndlessPeakStage(requestedStage) || pveContentReady())) {
     const team = buildPeakTeam(requestedStage)
+    const stageDef = peakStageSummary(requestedStage)
     preview = {
       kind: 'peak',
       stage: requestedStage,
       name: team.name,
       formationId: team.formationId,
+      tactics: stageDef?.tactics ?? null,
+      note: stageDef?.note ?? null,
+      environment: stageDef?.environment ?? null,
       players: team.players.map((p) => ({ id: p.id, name: p.name, primaryPosition: primaryPosition(p), ca: displayCA(caOf(p.attrs, p.positions.GK > 0)), traitName: traitNameOf(p.traitId), skills: p.skills })),
     }
   } else if (pveContentReady() && requestedLegendId) {
@@ -733,6 +885,13 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
   const slots = lineupSlots(game.roster, game.lineup)
   return {
     club: { name: game.clubName, seed: game.seed, version: game.version },
+    tickets: {
+      youthRefreshTickets: game.youthRefreshTickets ?? 0,
+      minorInjuryHealTickets: game.minorInjuryHealTickets ?? 0,
+      youthEliteGuidanceTickets: game.youthEliteGuidanceTickets ?? 0,
+    },
+    cosmetics: cosmeticsView(game),
+    seasonEvents: seasonEventsView(game, now),
     trainingPoints: Number.isSafeInteger(game.trainingPoints) && (game.trainingPoints ?? 0) >= 0 ? game.trainingPoints ?? 0 : 0,
     trainingPointTiers: TRAINING_POINT_TIERS,
     seasonCups: game.world?.seasonCups ?? null,
@@ -887,6 +1046,26 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       seasonIndex: shopSeasonIndex(game),
       price: SHOP_BOOK_PRICE,
       youthGuidance: Object.entries(YOUTH_GUIDANCE_OFFERS).map(([id, offer]) => ({ id, ...offer })),
+      tickets: (Object.entries(SHOP_TICKET_OFFERS) as [ShopTicketId, (typeof SHOP_TICKET_OFFERS)[ShopTicketId]][]).map(([id, offer]) => {
+        const purchased = seasonItemPurchaseCount(game, id)
+        return {
+          id,
+          name: offer.name,
+          price: offer.price,
+          cap: offer.cap,
+          purchased,
+          remaining: Math.max(0, offer.cap - purchased),
+          owned: game[offer.field] ?? 0,
+          description: offer.description,
+        }
+      }),
+      kitTemplates: Object.entries(KIT_TEMPLATES).map(([id, offer]) => ({
+        id,
+        name: offer.name,
+        price: offer.price,
+        description: offer.description,
+        owned: !!game.cosmetics?.unlockedKitTemplates?.includes(id),
+      })),
       peakClaimedStages: (game.shop?.peakClaimedStages ?? []).length,
       seasonClaims: game.shop?.seasonClaims ?? {},
       catalog: shopCatalog(game.seed, shopSeasonIndex(game)).map((offer) => ({
@@ -1292,6 +1471,48 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const skillId = text(body.skillId)
       if (!skillId) return { ok: false, error: 'skillId 不能为空' }
       const result = buyShopBook(game, skillId)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'buy_shop_item': {
+      const itemId = text(body.itemId)
+      if (!itemId) return { ok: false, error: 'itemId 不能为空' }
+      const result = buyShopItem(game, itemId)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'heal_minor_injury': {
+      const playerId = text(body.playerId)
+      if (!playerId) return { ok: false, error: 'playerId 不能为空' }
+      const result = healMinorInjury(game, playerId, now, lineupLockState(game, now).locked)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'set_shirt_numbers': {
+      const normalized = Array.isArray(body.numbers)
+        ? body.numbers
+        : body.numbers && typeof body.numbers === 'object'
+          ? Object.entries(body.numbers as Record<string, unknown>).map(([playerId, number]) => ({ playerId, number }))
+          : body.numbers
+      const result = setShirtNumbers(game, normalized)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'equip_club_cosmetics': {
+      const payload = body.cosmetics && typeof body.cosmetics === 'object' && !Array.isArray(body.cosmetics)
+        ? body.cosmetics
+        : body
+      const result = equipClubCosmetics(game, payload)
+      return result.ok ? { ok: true, result: { equipped: publicClubCosmetics(game.cosmetics) } } : result
+    }
+    case 'set_player_display_position': {
+      const playerId = text(body.playerId)
+      if (!playerId) return { ok: false, error: 'playerId 不能为空' }
+      const position = body.position === undefined ? null : body.position
+      const result = setPlayerDisplayPosition(game, playerId, position)
+      return result.ok ? { ok: true, result: { playerId, displayPosition: game.playerDisplayPositions?.[playerId] ?? null } } : result
+    }
+    case 'season_event_action': {
+      const payload = body.event && typeof body.event === 'object' && !Array.isArray(body.event)
+        ? body.event
+        : undefined
+      const result = applySeasonEventAction(game, payload, now)
       return result.ok ? { ok: true, result } : result
     }
     case 'claim_achievement': {
