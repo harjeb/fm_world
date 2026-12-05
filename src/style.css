@@ -5701,7 +5701,7 @@ button.nm-recent:hover { background: var(--raised); }
   color: transparent;
   -webkit-text-fill-color: transparent;
   text-shadow: none;
-  animation: club-name-shimmer 10s ease-in-out infinite;
+  animation: club-name-shimmer 5s ease-in-out infinite;
 }
 .page-head.has-banner :is(.club-name-gold, .club-name-rainbow) {
   --club-name-base: #f3f6fa;
@@ -5730,7 +5730,7 @@ button.nm-recent:hover { background: var(--raised); }
   --club-name-sheen: linear-gradient(100deg, transparent 36%, #d92672 41%, #b86c04 45.5%, #128a58 50%, #1078c0 54.5%, #8438d8 59%, transparent 64%);
 }
 @keyframes club-name-shimmer {
-  0%, 86% { background-position: 100% 50%, center; }
+  0%, 76% { background-position: 100% 50%, center; }
   100% { background-position: 0 50%, center; }
 }
 @media (prefers-reduced-motion: reduce) {
