@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.3.0'
+export const APP_VERSION = 'v1.3.1'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,50 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.1',
+    date: '2026-12-05',
+    headline: '比赛播放更稳定，挑战赛与董事会体验优化',
+    summary: '本次更新集中优化比赛播放、挑战赛加载与新账号选队流程，并调整董事会赛季目标与 AI 转会策略。',
+    items: [
+      {
+        badge: '比赛体验',
+        tone: 'gold',
+        title: '直播、观战与复盘播放更稳定',
+        desc: '优化比赛播放的帧调度，减少直播、观战和赛后复盘过程中的偶发卡顿与进度回跳。',
+      },
+      {
+        badge: '挑战赛',
+        tone: 'good',
+        title: '对手加载更可靠',
+        desc: '修复进入或返回挑战赛时对手信息可能没有及时加载的问题。',
+      },
+      {
+        badge: '注册',
+        tone: 'warn',
+        title: '选队预览流程修复',
+        desc: '修复新账号在选队预览阶段可能无法继续完成注册的问题。',
+      },
+      {
+        badge: '董事会',
+        tone: 'good',
+        title: '赛季目标更贴合球队实力',
+        desc: '董事会赛季目标改为按球队当前实力给出更合理的浮动区间，避免目标与阵容差距过大。',
+      },
+      {
+        badge: '转会',
+        tone: '',
+        title: 'AI 球队更合理地保留年轻核心',
+        desc: 'AI 球队在转会、青训提拔和清理冗员时会优先保护有潜力的年轻核心球员。',
+      },
+      {
+        badge: '其他',
+        tone: '',
+        title: '界面与支持作者入口优化',
+        desc: '调整球员名单表格列宽，并新增支持作者入口；本游戏永不增加收费项目。',
+      },
+    ],
+  },
   {
     version: 'v1.3.0',
     date: '2026-12-05',
