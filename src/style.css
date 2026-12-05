@@ -415,19 +415,23 @@ h3:first-child { margin-top: 0; }
 .dt .sorted { color: var(--accent); }
 .sort-mark { font-size: 8px; margin-left: 3px; vertical-align: 1px; }
 /* 两张球员表共用同一套列宽，门将表和外场表的列才对得齐。 */
-.dt.squad { table-layout: fixed; min-width: 1274px; }
+.dt.squad { table-layout: fixed; min-width: 1410px; }
 .dt.squad th, .dt.squad td { overflow: hidden; }
-.dt.squad th:nth-child(1) { width: 86px; }
+.dt.squad .pos-col { width: 86px; }
 .pick.squad-position-pick { height: 28px; }
 .squad-position-pick .pos { flex: none; }
 .squad-position-pick > .ico { flex: none; }
-.dt.squad th:nth-child(2) { width: 150px; }
-.dt.squad th:nth-child(3) { width: 84px; }
-.dt.squad th:nth-child(4) { width: 38px; }
-.dt.squad th:nth-child(5) { width: 62px; }
-.dt.squad th:nth-child(6) { width: 54px; }
+.dt.squad .name-col { width: 144px; }
+.dt.squad .num-col { width: 42px; text-align: center; padding-inline: 4px; }
+.dt.squad td:nth-child(3) { text-align: center; padding-inline: 4px; }
+/* 技能书配置列放的是「配置 x/y」按钮，留足宽度避免被 overflow: hidden 裁切。 */
+.dt.squad .book-col { width: 96px; }
+.dt.squad td:nth-child(4) { padding-inline: 6px; }
+.dt.squad .age-col { width: 38px; }
+.dt.squad .country-col { width: 62px; }
+.dt.squad .era-col { width: 54px; }
 /* 球员卡列放的是下拉框（最小 56px）加左右内边距，太窄会被 overflow: hidden 裁掉。 */
-.dt.squad th:nth-child(7) { width: 92px; }
+.dt.squad .card-col { width: 96px; }
 /* 属性列按类名定宽，外场 7 项和门将 6 项都能对齐，也不会把“速度/爆发”撑成双宽。 */
 .dt.squad .ca-col { width: 54px; }
 .dt.squad .attr-col { width: 48px; }
@@ -2466,6 +2470,28 @@ button.nm-recent:hover { background: var(--raised); }
 .changelog-old-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
 .changelog-old-block ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; color: var(--text-3); }
 .changelog-modal .modal-actions { justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.top-support {
+  padding: 0 7px;
+  border-color: rgba(245, 184, 65, 0.28);
+  background: rgba(245, 184, 65, 0.08);
+}
+.top-support:hover:not(:disabled) {
+  border-color: rgba(245, 184, 65, 0.65);
+  background: rgba(245, 184, 65, 0.18);
+}
+.support-modal { max-width: 520px; margin-top: 10vh; }
+.support-head { display: flex; align-items: center; gap: 10px; padding-right: 30px; margin-bottom: 12px; }
+.support-head h1 { margin-bottom: 0; }
+.support-badge {
+  width: 38px; height: 38px; display: grid; place-items: center; flex: none;
+  border-radius: 8px;
+  background: rgba(245, 184, 65, 0.14);
+  border: 1px solid rgba(245, 184, 65, 0.45);
+}
+.support-modal .banner { margin-bottom: 12px; }
+.support-modal .modal-actions { justify-content: flex-start; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.support-cta { text-decoration: none; }
 
 @media (max-width: 900px) {
   .coach-grid { grid-template-columns: minmax(0, 1fr); }

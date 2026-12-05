@@ -202,6 +202,11 @@ function themeChip(): string {
   return `<button type="button" class="btn ghost top-theme" data-action="theme-toggle" title="${label}" aria-label="${label}" aria-pressed="${light}">${icon(light ? 'moon' : 'sun', 15)}<span class="optional">${light ? '深色' : '浅色'}</span></button>`
 }
 
+/** 爱发电金色鸡腿赞赏入口（纯一次性自愿赞赏，无任何游戏性功能）。 */
+function supportChip(): string {
+  return `<button type="button" class="btn ghost top-support" data-action="support-open" title="请作者加个鸡腿（爱发电 · 纯一次性赞赏，无任何游戏性功能）" aria-label="爱发电赞赏作者">${icon('drumstick', 16)}</button>`
+}
+
 export function renderTopbar(): string {
   const economy = economyOf(game)
   const online = onlineState.status === 'online'
@@ -226,6 +231,7 @@ export function renderTopbar(): string {
         ${themeChip()}
         <button class="btn ghost top-version" data-action="changelog-open" title="查看版本更新说明">${icon('info', 15)}<span>${esc(APP_VERSION)}</span><span class="optional">更新说明</span></button>
         <button class="btn ghost top-account" data-action="account-open">${icon('user', 15)}<span class="account-name">${account}</span>${sync ? `<span class="sync-state ${onlineState.connected && !onlineState.error ? 'ok' : 'muted'}">${sync}</span>` : ''}</button>
+        ${supportChip()}
         ${online ? '' : `<button class="btn ghost" data-action="new-game" title="开始新游戏">${icon('newgame', 15)}<span class="optional">新游戏</span></button>`}
       </div>
       ${continueAction()}

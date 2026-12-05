@@ -99,14 +99,14 @@ function squadTable(players: Player[], gk: boolean): string {
   const attrs = gk ? MAIN_GK_ATTRS : MAIN_FIELD_ATTRS
   return `<div class="table-scroll"><table class="dt squad">
     <thead><tr>
-      ${sortHead('pos', '位置')}
-      ${sortHead('name', '球员')}
-      <th class="num">号码</th>
-      <th>技能书</th>
-      ${sortHead('age', '龄', 'num')}
-      <th>国籍</th>
-      <th>年代</th>
-      <th>球员卡</th>
+      ${sortHead('pos', '位置', 'pos-col')}
+      ${sortHead('name', '球员', 'name-col')}
+      <th class="num num-col">号码</th>
+      <th class="book-col">技能书</th>
+      ${sortHead('age', '龄', 'num age-col')}
+      <th class="country-col">国籍</th>
+      <th class="era-col">年代</th>
+      <th class="card-col">球员卡</th>
       ${sortHead('ca', 'CA', 'num ca-col')}
       ${attrs.map((key, index) => sortHead(`attr${index}`, attrHeadCell(key), 'num attr-col')).join('')}
       ${sortHead('condition', '体能', 'meter-col')}

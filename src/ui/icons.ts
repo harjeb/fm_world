@@ -55,10 +55,13 @@ const PATHS = {
   edit: 'M13.5 3.5l3 3L7 16H4v-3l9.5-9.5zM11.5 5.5l3 3',
 } as const
 
-export type IconName = keyof typeof PATHS | 'play'
+export type IconName = keyof typeof PATHS | 'play' | 'drumstick'
 
 export function icon(name: IconName, size = 16): string {
   const attrs = `class="ico" width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true"`
   if (name === 'play') return `<svg ${attrs} fill="currentColor"><path d="M6 3.8 16 10 6 16.2z"/></svg>`
+  if (name === 'drumstick') {
+    return `<svg ${attrs} fill="none"><path d="M8.6 11.4 5.1 14.9" stroke="#fef3c7" stroke-width="2.7" stroke-linecap="round"/><circle cx="3.8" cy="14.2" r="1.55" fill="#fef3c7" stroke="#b45309" stroke-width="0.9"/><circle cx="5.8" cy="16.2" r="1.55" fill="#fef3c7" stroke="#b45309" stroke-width="0.9"/><path d="M7.4 10.4C7.1 7.6 9.3 3.4 13.4 3.2c2.5-.1 4.1 2 3.6 4.7-.6 3-4.5 5-7.4 4.7-1.2-.1-2.1-1.1-2.2-2.2z" fill="#f5b841" stroke="#b45309" stroke-width="1.2" stroke-linejoin="round"/><path d="M10.4 6.2c1-1.1 2.6-1.4 3.8-.9" stroke="#fef9c3" stroke-width="1.35" stroke-linecap="round"/></svg>`
+  }
   return `<svg ${attrs} fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${PATHS[name]}"/></svg>`
 }

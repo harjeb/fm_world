@@ -531,3 +531,31 @@ export function renderChangelogOverlay(): string {
       </div>
     </div>`
 }
+
+export const AFDIAN_URL = 'https://afdian.com/a/yyapq'
+
+export function renderSupportOverlay(): string {
+  if (!ui.supportOpen) return ''
+  return `
+    <div class="overlay" data-action="support-close">
+      <div class="modal support-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="赞赏支持作者">
+        <button class="modal-close" data-action="support-close" aria-label="关闭">${icon('close', 16)}</button>
+        <div class="support-head">
+          <span class="support-badge">${icon('drumstick', 22)}</span>
+          <div>
+            <div class="kicker">爱发电 · 支持作者</div>
+            <h1>请作者加个鸡腿</h1>
+          </div>
+        </div>
+        <div class="banner warn">
+          <b>纯一次性自愿赞赏，无任何游戏性功能</b>
+          <span>本项目免费开源，所有玩法、属性、概率与更新内容对全部玩家完全一致。爱发电赞赏仅作为纯粹的一次性打赏，用于分摊服务器与日常维护成本，<b>不会提供任何游戏内特权、数值加成、道具、功能解锁或定制承诺</b>，请量力自愿支持。</span>
+        </div>
+        <p class="hint">如果你喜欢 FM 世界，愿意随缘请作者加个鸡腿，可点击下方按钮前往爱发电主页（将在新标签页打开）：</p>
+        <div class="btn-row modal-actions">
+          <a class="btn primary support-cta" href="${AFDIAN_URL}" target="_blank" rel="noopener noreferrer">${icon('drumstick', 16)}前往爱发电赞赏（afdian.com/a/yyapq）</a>
+          <button type="button" class="btn ghost" data-action="support-close">关闭</button>
+        </div>
+      </div>
+    </div>`
+}

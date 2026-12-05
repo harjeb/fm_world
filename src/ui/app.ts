@@ -175,7 +175,7 @@ import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/l
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
 import { preserveLocalActiveMatch, renderMatch, syncMatchLiveDom } from './screens/match.ts'
 import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, syncSpectateLiveDom, toggleSpectateDanmaku } from './spectate.ts'
-import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
+import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay, renderSupportOverlay } from './screens/overlays.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
@@ -326,6 +326,7 @@ function go(screen: Screen): void {
   ui.coachPanel = false
   ui.matchAutoSubsDraft = null
   ui.changelogOpen = false
+  ui.supportOpen = false
   ui.mobileNavOpen = false
   ui.detailPlayerId = null
   ui.lineupSlot = null
@@ -468,6 +469,7 @@ function render(): void {
     ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
+    ${renderSupportOverlay()}
     ${renderNotice()}
   `)
   for (const select of document.querySelectorAll<HTMLSelectElement>(`${matchSelects}, ${youthSelects}`)) {
@@ -3016,6 +3018,14 @@ document.addEventListener('click', async (event) => {
     case 'changelog-close':
       ui.changelogOpen = false
       markChangelogSeen()
+      render()
+      break
+    case 'support-open':
+      ui.supportOpen = true
+      render()
+      break
+    case 'support-close':
+      ui.supportOpen = false
       render()
       break
     case 'account-open':
@@ -5631,6 +5641,8 @@ document.addEventListener('keydown', (event) => {
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()
+    } else if (ui.supportOpen) {
+      ui.supportOpen = false
     } else if (ui.trainingBookPresetEditor) {
       ui.trainingBookPresetEditor = null
     } else if (ui.batchBookPlayerId) {
