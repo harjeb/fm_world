@@ -69,7 +69,9 @@ describe('球员页配置技能书', () => {
     ui.supportOpen = true
     const modal = renderSupportOverlay()
     expect(modal).toContain(AFDIAN_URL)
-    expect(modal).toContain('纯一次性自愿赞赏，无任何游戏性功能')
+    expect(modal).toContain('纯一次性自愿赞赏')
+    expect(modal).toContain('无任何游戏性功能')
+    expect(modal).toContain('本游戏永不会增加收费项目')
     expect(modal).toContain('不会提供任何游戏内特权')
   })
 })
