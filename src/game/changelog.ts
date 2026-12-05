@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.2.16'
+export const APP_VERSION = 'v1.3.0'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,68 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.0',
+    date: '2026-12-05',
+    headline: 'S4 开季 · 星秀轮抽杯与无尽之路开放',
+    summary: '第 4 赛季开启。参加星秀轮抽杯组队参赛，或在巅峰之路继续闯关。本季也更新了青训、球衣工坊、战术板和杯赛观战。',
+    items: [
+      {
+        badge: '赛季活动',
+        tone: 'gold',
+        title: '星秀轮抽杯',
+        desc: '在「活动」参加轮抽，从轮流传递的卡包中选球员组队，再带着选出的阵容踢瑞士轮。',
+      },
+      {
+        badge: '巅峰之路',
+        tone: 'gold',
+        title: '通关后继续挑战无尽之路',
+        desc: '通关第 100 关后解锁无尽之路。赛前可查看对手打法和球场条件，首次赢下新关卡可获得粉丝。',
+      },
+      {
+        badge: '传奇挑战',
+        tone: 'good',
+        title: '新增 SS 与 SSS 档位',
+        desc: '挑战更高难度的传奇球队，首胜可解锁球衣外观，通关对应档位可获得荣誉头衔和队名外观。',
+      },
+      {
+        badge: '青训',
+        tone: 'good',
+        title: '新赛季青训补偿与球员改名',
+        desc: '可在青训学院的「本期招募」领取新赛季补偿球员，也可以为在营青训球员改名。',
+      },
+      {
+        badge: '俱乐部',
+        tone: 'good',
+        title: '球衣工坊与号码编辑',
+        desc: '在球衣工坊搭配球衣模板、花纹和贴花，调整细节配色。也可以在「俱乐部 → 球衣号码」为一线队球员编辑号码。',
+      },
+      {
+        badge: '战术',
+        tone: 'good',
+        title: '战术板热区与球员行动偏好',
+        desc: '战术板可切换个人热区和全队覆盖，排阵时更容易看清球员适合的位置。可按球员角色调整传球、盘带和射门等偏好。',
+      },
+      {
+        badge: '杯赛直播',
+        tone: 'good',
+        title: '有真人参赛的杯赛开放观战',
+        desc: '开球后可从杯赛签表进入 2D 直播，查看比分和实时解说，并向同场观众发送画面弹幕。',
+      },
+      {
+        badge: '成就与商店',
+        tone: '',
+        title: '成就奖励与商店上新',
+        desc: '部分成就新增球衣外观奖励，新赛季商店更新技能书。',
+      },
+      {
+        badge: '每日更新',
+        tone: '',
+        title: '自由市场与每日最佳阵容更新时间',
+        desc: '自由市场每天北京时间 22:30 刷新，各级联赛的每日最佳阵容也在这一时间公布。',
+      },
+    ],
+  },
   {
     version: 'v1.2.16',
     date: '2026-12-04',
