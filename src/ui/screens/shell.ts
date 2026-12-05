@@ -78,12 +78,20 @@ export function renderSidebar(): string {
   const groups = visibleNavGroups()
   let totalAlerts = 0
   let totalBadges = 0
-  for (const group of groups) {
-    for (const item of group.items) {
-      totalAlerts += item.alert?.() ?? 0
-      totalBadges += item.badge?.() ?? 0
-    }
-  }
+  const renderedGroups = groups.map((group) => {
+    const items = group.items.map((item) => {
+      const alert = item.alert?.() ?? 0
+      const badgeVal = item.badge?.() ?? 0
+      totalAlerts += alert
+      totalBadges += badgeVal
+      const count = alert || badgeVal
+      const badge = alert
+        ? `<span class="nav-badge alert" title="${alert} 份待回复的转会报价">${alert}</span>`
+        : count ? `<span class="nav-badge">${count}</span>` : ''
+      return `<button class="nav-item ${ui.screen === item.id ? 'active' : ''}" data-nav="${item.id}" ${ui.screen === item.id ? 'aria-current="page"' : ''}>${icon(item.icon, 18)}<span class="nav-label">${item.label}</span>${badge}</button>`
+    }).join('')
+    return `${group.label ? `<div class="nav-group">${group.label}</div>` : ''}${items}`
+  }).join('')
   const moreBadge = totalAlerts > 0
     ? `<span class="mobile-more-badge is-alert">${totalAlerts}</span>`
     : totalBadges > 0
@@ -96,17 +104,7 @@ export function renderSidebar(): string {
     </button>
     <nav class="side-nav" aria-label="主导航">
       ${game.activeMatch ? `<button class="nav-item live ${ui.screen === 'match' ? 'active' : ''}" data-nav="match">${icon('live', 18)}<span class="nav-label">比赛<span class="nav-extra">进行中</span></span></button>` : ''}
-      ${groups.map((group) => `
-        ${group.label ? `<div class="nav-group">${group.label}</div>` : ''}
-        ${group.items.map((item) => {
-          const alert = item.alert?.() ?? 0
-          const count = alert || (item.badge?.() ?? 0)
-          const badge = alert
-            ? `<span class="nav-badge alert" title="${alert} 份待回复的转会报价">${alert}</span>`
-            : count ? `<span class="nav-badge">${count}</span>` : ''
-          return `<button class="nav-item ${ui.screen === item.id ? 'active' : ''}" data-nav="${item.id}" ${ui.screen === item.id ? 'aria-current="page"' : ''}>${icon(item.icon, 18)}<span class="nav-label">${item.label}</span>${badge}</button>`
-        }).join('')}
-      `).join('')}
+      ${renderedGroups}
     </nav>
     <button type="button" class="mobile-nav-more ${ui.mobileNavOpen ? 'active' : ''}" data-action="mobile-nav-toggle" aria-expanded="${ui.mobileNavOpen}" aria-label="打开全部页面菜单">
       ${icon('menu', 18)}

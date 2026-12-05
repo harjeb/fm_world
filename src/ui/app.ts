@@ -97,7 +97,7 @@ import {
 } from '../game/pes/tactics.ts'
 import { isMatchPlanId } from '../game/pes/match-plan.ts'
 import { seasonStats } from '../game/player-stats.ts'
-import { healMinorInjury, injuryUntil } from '../game/injury.ts'
+import { healMinorInjury, injuryUntil, recordMatchInjuries } from '../game/injury.ts'
 import { mainAttrsFor } from '../game/rating.ts'
 import { attrLabel } from '../game/data/attributes.ts'
 import { claimPeakReward } from '../game/peak-reward.ts'
@@ -109,7 +109,7 @@ import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
 import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
 import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
-import { advanceLeagueRealtime, leagueDisplayClock, setLeagueClock } from '../game/realtime.ts'
+import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { emptyAutoSubs } from '../game/match/management.ts'
@@ -173,8 +173,8 @@ import { renderHome } from './screens/home.ts'
 import { recyclableCards, renderInventory, selectedRecycleCards } from './screens/inventory.ts'
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
-import { renderMatch } from './screens/match.ts'
-import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, toggleSpectateDanmaku } from './spectate.ts'
+import { renderMatch, syncMatchLiveDom } from './screens/match.ts'
+import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, syncSpectateLiveDom, toggleSpectateDanmaku } from './spectate.ts'
 import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay } from './screens/overlays.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
@@ -4257,7 +4257,10 @@ document.addEventListener('click', async (event) => {
       if (ui.matchEngine.state.finished) completeMatch()
       else {
         ui.matchPlaying = !ui.matchPlaying
-        if (!ui.matchPlaying) stopTimer()
+        if (!ui.matchPlaying) {
+          stopTimer()
+          syncActiveEngine(game, ui.matchEngine)
+        }
         render()
       }
       break
@@ -5651,33 +5654,99 @@ function autoAdvanceSeason(): void {
   render()
 }
 
+let lastMatchBackgroundSaveAt = 0
+let deferredMatchSaveHandle: number | null = null
+let lastOfflineLeagueSyncAt = 0
+
+function scheduleDeferredMatchSave(): void {
+  if (deferredMatchSaveHandle !== null) return
+  const run = () => {
+    deferredMatchSaveHandle = null
+    if (ui.bootGate || !game.activeMatch) return
+    lastMatchBackgroundSaveAt = Date.now()
+    // 比赛进行中的后台落盘：联机延迟推送服务器，避免每 4 秒高频上传与阻塞动画帧。
+    persist(isOnlineMode() ? 15_000 : undefined)
+  }
+  const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+  if (typeof ric === 'function') {
+    deferredMatchSaveHandle = ric(run, { timeout: 2000 })
+  } else {
+    deferredMatchSaveHandle = window.setTimeout(run, 120)
+  }
+}
+
+function flushActiveMatchNow(): void {
+  if (ui.bootGate || (!isOnlineMode() && !offlineProgressAllowed())) return
+  if (ui.screen) game.ui = { screen: ui.screen }
+  if (ui.screen === 'match' && ui.matchEngine && game.activeMatch && !game.activeMatch.preplayed) {
+    game.activeMatch.engineState = ui.matchEngine.serialize()
+    game.activeMatch.instructions = [...ui.matchEngine.state.instructions]
+  }
+  lastMatchBackgroundSaveAt = Date.now()
+  saveGame(game)
+}
+
+/** 比赛/观战页动画循环中的轻量刷新：原地增量更新比分/统计/解说，未挂载或状态切换时再回退整页 render()。 */
+function refreshLiveMatchView(): void {
+  if (ui.screen === 'match' && syncMatchLiveDom(app)) return
+  if (ui.screen === 'spectate' && syncSpectateLiveDom(app)) return
+  render()
+}
+
 function tickRealtimeLeague(): void {
   if (ui.bootGate) return
   const active = game.activeMatch
   if (!active || (!active.context.isLeague && !active.preplayed)) return
-  // 服务器预先算好的回放：浏览器自己按时钟追，比分、数据条和文字直播每秒跟着画面刷新一次。
+  // 联机预模拟直播（PES 引擎）：由 pes-pitch.ts 驱动 60fps 球场时钟与局部 DOM 更新，不再每秒强刷整页 render()。
   if (active.preplayed) {
-    if (ui.screen === 'match') render()
+    if (ui.screen === 'match' && !isPesEngine(ui.matchEngine)) render()
     return
   }
-  if (offlineProgressAllowed() && advanceLeagueRealtime(game)) {
-    if (game.activeMatch && ui.screen === 'match') ui.matchEngine = restoreActiveEngine(game)
-    else if (!game.activeMatch) openFinishedLeague(active)
-    persist()
-    render()
+  const watchingPesLeague = ui.screen === 'match' && isPesEngine(ui.matchEngine)
+  if (offlineProgressAllowed()) {
+    const nowMs = Date.now()
+    if (watchingPesLeague && ui.matchEngine) {
+      // 观看离线 PES 联赛时直接原地推进权威引擎（<2ms），不做双重 structuredClone/restore 与每秒 3~5MB 同步写盘。
+      active.elapsedSeconds = leagueElapsed(active, nowMs)
+      const matchElapsed = leagueMatchClock(active, nowMs)
+      const stepped = ui.matchEngine.advanceTo(matchElapsed)
+      if (stepped.changed) recordMatchInjuries(game, ui.matchEngine.state, active.startedAt, true)
+      if (ui.matchEngine.state.finished) {
+        finishMatch(game, ui.matchEngine, nowMs)
+        openFinishedLeague(active)
+        render()
+        return
+      }
+      if (stepped.changed) {
+        if (nowMs - lastOfflineLeagueSyncAt >= 5_000) {
+          lastOfflineLeagueSyncAt = nowMs
+          active.engineState = ui.matchEngine.serialize()
+          active.instructions = [...ui.matchEngine.state.instructions]
+          if (nowMs - lastMatchBackgroundSaveAt >= 30_000) scheduleDeferredMatchSave()
+        }
+        refreshLiveMatchView()
+      }
+    } else if (advanceLeagueRealtime(game, nowMs)) {
+      lastOfflineLeagueSyncAt = nowMs
+      if (game.activeMatch && ui.screen === 'match') ui.matchEngine = restoreActiveEngine(game)
+      else if (!game.activeMatch) openFinishedLeague(active)
+      persist()
+      render()
+    }
   }
-  if (ui.screen === 'match' && game.activeMatch?.context.isLeague) {
+  if (ui.screen === 'match' && game.activeMatch?.context.isLeague && !isPesEngine(ui.matchEngine)) {
     const clock = document.querySelector<HTMLElement>('[data-league-clock]')
     if (clock) clock.textContent = clockText(leagueDisplayClock(game.activeMatch))
     drawPitch()
   }
 }
 
-window.addEventListener('beforeunload', () => {
-  if (ui.bootGate || (!isOnlineMode() && !offlineProgressAllowed())) return
-  if (ui.screen) game.ui = { screen: ui.screen }
-  if (ui.screen === 'match' && ui.matchEngine && game.activeMatch && !game.activeMatch.context.isLeague && !game.activeMatch.preplayed) game.activeMatch.engineState = ui.matchEngine.serialize()
-  saveGame(game)
+window.addEventListener('beforeunload', flushActiveMatchNow)
+window.addEventListener('pagehide', flushActiveMatchNow)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && ui.screen === 'match' && game.activeMatch && !game.activeMatch.preplayed) {
+    flushActiveMatchNow()
+  }
 })
 
 // 联赛回放按服务器时钟走（本机时钟快慢不影响开球和终场）。
@@ -5709,9 +5778,18 @@ setSpectateHooks({
   },
 })
 setPesViewHooks({
-  refresh: () => render(),
+  refresh: () => refreshLiveMatchView(),
   finished: () => completeMatch(),
-  save: (engine) => syncActiveEngine(game, engine),
+  save: (engine) => {
+    if (!game.activeMatch) return
+    // 在动画循环中只做轻量内存快照（~2ms），不在 rAF 内每 4 秒同步 JSON.stringify+gzip 写 3~5MB localStorage；
+    // 真实落盘由后台 30 秒空闲任务以及暂停/操作/切后台/关闭页面时触发。
+    game.activeMatch.engineState = engine.serialize()
+    game.activeMatch.instructions = [...engine.state.instructions]
+    if (Date.now() - lastMatchBackgroundSaveAt >= 30_000) {
+      scheduleDeferredMatchSave()
+    }
+  },
 })
 window.setInterval(tickRealtimeLeague, 1000)
 // 杯赛签表的直播状态（开球/准备中/可观看）会随服务器时间变化，保持轻量轮询。
@@ -5750,7 +5828,10 @@ window.setInterval(() => {
   if (ui.screen === 'challenge' && pveReset && Number.isFinite(pveResetAt) && pveResetAt <= (isOnlineMode() ? serverNow() : Date.now())) render()
 }, 1000)
 window.setInterval(autoAdvanceSeason, 30_000)
-window.setInterval(() => { if (ui.screen !== 'match') render() }, 30_000)
+window.setInterval(() => {
+  if (ui.screen === 'match' || ui.screen === 'spectate' || (ui.screen === 'review' && replay2d.playing)) return
+  render()
+}, 30_000)
 window.setInterval(() => { if (ui.screen === 'world' || ui.screen === 'cups') void refreshPublicWorld() }, 120_000)
 installTooltips()
 render()

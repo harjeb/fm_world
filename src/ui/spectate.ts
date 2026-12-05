@@ -13,7 +13,8 @@ import {
 import { emptyState, icon, panel, tag } from './components.ts'
 import { clockText, esc, kickoffTimeLabel, seasonCupRoundLabel } from './format.ts'
 import { renderCommentary, renderEvent } from './screens/review.ts'
-import { spectatePlaybackSnapshot, type SpectatePlaybackSnapshot } from './pes-pitch.ts'
+import { morph } from './morph.ts'
+import { pesTraceStatus, spectatePlaybackSnapshot, type SpectatePlaybackSnapshot } from './pes-pitch.ts'
 import { game, ui } from './state.ts'
 import { applySpectateState, mergeSpectateDanmaku, resetSpectateStore, spectateStore } from './spectate-store.ts'
 
@@ -87,22 +88,30 @@ export async function pollSpectate(force = false): Promise<void> {
       log: spectateStore.log.length,
       messages: spectateStore.messages,
       timelineFrame: spectateStore.timelineFrame,
+      recomputing: !!spectateStore.state?.recomputing,
       error: spectateStore.error,
     }
     applySpectateState(state)
     spectateStore.loading = false
-    const changed = force || before.status !== state.broadcast.status ||
+    const shellChanged = force || before.status !== state.broadcast.status ||
       before.rev !== state.traceRev ||
+      before.messages !== spectateStore.messages ||
+      before.recomputing !== !!spectateStore.state?.recomputing ||
+      before.error !== ''
+    // 2D 轨迹播放中，仅未来时间线/解说增长无需触发全页重绘（画面循环到对应帧时自动局部同步）。
+    const playbackDriven = pesTraceStatus().active
+    const changed = shellChanged || (!playbackDriven && (
       before.score?.home !== state.score.home || before.score?.away !== state.score.away ||
       before.shootout?.home !== state.shootout?.home || before.shootout?.away !== state.shootout?.away ||
-      before.commentary !== spectateStore.commentary.length || before.log !== spectateStore.log.length || before.messages !== spectateStore.messages ||
-      before.timelineFrame !== spectateStore.timelineFrame || before.error !== ''
+      before.commentary !== spectateStore.commentary.length || before.log !== spectateStore.log.length ||
+      before.timelineFrame !== spectateStore.timelineFrame
+    ))
     if (changed) refresh()
     if (state.broadcast.status === 'scheduled') schedulePoll(8_000)
     else if (state.broadcast.status === 'preparing') schedulePoll(1_500)
     // 终场数据（含逐球点球）已收齐后不再轮询；画面循环会把最后一帧和比分播完。
     else if (state.broadcast.status === 'finished' && state.complete) clearPoll()
-    else schedulePoll(750)
+    else schedulePoll(state.shootout || state.recomputing ? 1_000 : 1_500)
   } catch (error) {
     if (generation !== pollGeneration || !spectateStore.active || spectateStore.matchId !== matchId) return
     spectateStore.error = error instanceof Error ? error.message : '观战状态读取失败'
@@ -295,22 +304,99 @@ function danmakuHistory(): string {
   return panel('历史弹幕', list, { flush: true, className: 'spectate-history', aside: messages.length ? `<span class="muted small">最近 ${messages.length} 条</span>` : undefined })
 }
 
-function scoreboard(broadcast: SpectateBroadcast, state: typeof spectateStore.state, playback: SpectatePlaybackSnapshot | null): string {
-  // 比分、点球和时钟优先读当前播放帧的权威检查点，避免轮询超前于动画。
+function spectateScoreMainInner(broadcast: SpectateBroadcast, state: typeof spectateStore.state, playback: SpectatePlaybackSnapshot | null): string {
   const score = playback?.score ?? state?.score ?? broadcast.score ?? { home: 0, away: 0 }
   const shootout = playback ? playback.shootout : state?.shootout ?? broadcast.shootout
   const clock = playback?.clock ?? state?.clock ?? broadcast.clock ?? 0
   const duration = broadcast.durationSeconds || LOGIC_MATCH_SECONDS
   const label = phaseLabel(broadcast, state, playback)
-  return `<div class="scoreboard spectate-scoreboard">
-    <div class="score-team home"><span class="spectate-crest" style="background:${esc(broadcast.home.color)}"></span><div class="score-team-text"><b>${esc(broadcast.home.name)}</b><small>${broadcast.home.human ? '真人教练' : 'AI 球队'}</small></div></div>
-    <div class="score-main">
+  return `
       <b>${score.home} : ${score.away}</b>
       ${shootout ? `<small aria-live="polite">点球 ${shootout.home} : ${shootout.away}</small>` : ''}
-      <span class="score-clock">${esc(label)} · <span data-pes-clock>${clockText(displayClock(clock, duration))}</span></span>
+      <span class="score-clock">${esc(label)} · <span data-pes-clock>${clockText(displayClock(clock, duration))}</span></span>`
+}
+
+function scoreboard(broadcast: SpectateBroadcast, state: typeof spectateStore.state, playback: SpectatePlaybackSnapshot | null): string {
+  return `<div class="scoreboard spectate-scoreboard">
+    <div class="score-team home"><span class="spectate-crest" style="background:${esc(broadcast.home.color)}"></span><div class="score-team-text"><b>${esc(broadcast.home.name)}</b><small>${broadcast.home.human ? '真人教练' : 'AI 球队'}</small></div></div>
+    <div class="score-main" data-spectate-score-main>${spectateScoreMainInner(broadcast, state, playback)}
     </div>
     <div class="score-team away"><div class="score-team-text"><b>${esc(broadcast.away.name)}</b><small>${broadcast.away.human ? '真人教练' : 'AI 球队'}</small></div><span class="spectate-crest" style="background:${esc(broadcast.away.color)}"></span></div>
   </div>`
+}
+
+function spectateFeedSource(playback: SpectatePlaybackSnapshot | null): { mode: 'c' | 'l'; list: readonly unknown[] } {
+  if (playback?.commentary.length) return { mode: 'c', list: playback.commentary }
+  if (playback) return { mode: 'l', list: playback.log }
+  if (spectateStore.commentary.length) return { mode: 'c', list: spectateStore.commentary }
+  return { mode: 'l', list: spectateStore.log }
+}
+
+const spectateScoreSigCache = new WeakMap<HTMLElement, string>()
+
+/** 观战页的轻量原地 DOM 同步：只更新记分牌与增量新增的文字解说，不触碰弹幕层、球场或全站壳子。 */
+export function syncSpectateLiveDom(root: ParentNode): boolean {
+  if (ui.screen !== 'spectate' || !spectateStore.active) return false
+  const broadcast = spectateStore.broadcast
+  if (!broadcast || (broadcast.status !== 'live' && broadcast.status !== 'finished')) return false
+  const shell = root.querySelector<HTMLElement>('[data-spectate-shell]')
+  if (!shell) return false
+  const playback = spectatePlaybackSnapshot()
+  const state = spectateStore.state
+  const displayedFinished = playback?.finished ?? state?.finished ?? (broadcast.status === 'finished')
+  const shellKey = `${broadcast.matchId}|${broadcast.status}|${displayedFinished ? 1 : 0}`
+  if (shell.dataset.spectateShell !== shellKey) return false
+
+  const scoreMain = shell.querySelector<HTMLElement>('[data-spectate-score-main]')
+  if (scoreMain) {
+    const score = playback?.score ?? state?.score ?? broadcast.score ?? { home: 0, away: 0 }
+    const shootout = playback ? playback.shootout : state?.shootout ?? broadcast.shootout
+    const label = phaseLabel(broadcast, state, playback)
+    const sig = `${score.home}:${score.away}:${label}:${shootout ? `${shootout.home}:${shootout.away}` : ''}`
+    if (spectateScoreSigCache.get(scoreMain) !== sig) {
+      spectateScoreSigCache.set(scoreMain, sig)
+      morph(scoreMain, spectateScoreMainInner(broadcast, state, playback))
+    }
+  }
+
+  const names = { homeName: broadcast.home.name, awayName: broadcast.away.name }
+  const duration = broadcast.durationSeconds || LOGIC_MATCH_SECONDS
+  const feed = spectateFeedSource(playback)
+  const total = feed.list.length
+
+  const aside = shell.querySelector<HTMLElement>('[data-spectate-commentary-aside]')
+  if (aside) {
+    const text = `已释放 ${total} 条`
+    if (aside.textContent !== text) aside.textContent = text
+  }
+
+  const logEl = shell.querySelector<HTMLElement>('[data-spectate-commentary]')
+  if (logEl) {
+    const prevTotal = Number(logEl.dataset.total ?? '-1')
+    const prevMode = logEl.dataset.mode ?? ''
+    if (feed.mode === prevMode && total === prevTotal) {
+      // 无新增解说：零 DOM 操作
+    } else if (feed.mode === prevMode && prevTotal > 0 && total > prevTotal && total - prevTotal < 80) {
+      const added = feed.list.slice(prevTotal).reverse()
+      const html = feed.mode === 'c'
+        ? (added as Parameters<typeof renderCommentary>[0][]).map((entry) => renderCommentary(entry, duration, names)).join('')
+        : (added as Parameters<typeof renderEvent>[0][]).map((entry) => renderEvent(entry, duration, names)).join('')
+      logEl.insertAdjacentHTML('afterbegin', html)
+      while (logEl.childElementCount > 80) logEl.lastElementChild?.remove()
+      logEl.dataset.total = String(total)
+    } else {
+      const recent = feed.list.slice(-80).reverse()
+      const html = recent.length
+        ? (feed.mode === 'c'
+          ? (recent as Parameters<typeof renderCommentary>[0][]).map((entry) => renderCommentary(entry, duration, names)).join('')
+          : (recent as Parameters<typeof renderEvent>[0][]).map((entry) => renderEvent(entry, duration, names)).join(''))
+        : '<p class="muted pad">等待服务端释放第一条解说…</p>'
+      logEl.innerHTML = html
+      logEl.dataset.mode = feed.mode
+      logEl.dataset.total = String(total)
+    }
+  }
+  return true
 }
 
 function roundLabel(broadcast: SpectateBroadcast): string {
@@ -340,14 +426,12 @@ export function renderSpectate(): string {
   }
   const names = { homeName: broadcast.home.name, awayName: broadcast.away.name }
   const duration = broadcast.durationSeconds || LOGIC_MATCH_SECONDS
-  const commentEntries = playback?.commentary.length ? playback.commentary : playback ? playback.log : spectateStore.commentary.length ? spectateStore.commentary : spectateStore.log
-  const renderedCommentary = playback?.commentary.length
-    ? playback.commentary.slice(-80).reverse().map((entry) => renderCommentary(entry, duration, names)).join('')
-    : playback
-      ? playback.log.slice(-80).reverse().map((entry) => renderEvent(entry, duration, names)).join('')
-      : spectateStore.commentary.length
-        ? spectateStore.commentary.slice(-80).reverse().map((entry) => renderCommentary(entry, duration, names)).join('')
-        : spectateStore.log.slice(-80).reverse().map((entry) => renderEvent(entry, duration, names)).join('')
+  const feed = spectateFeedSource(playback)
+  const commentEntries = feed.list
+  const recentFeed = commentEntries.slice(-80).reverse()
+  const renderedCommentary = feed.mode === 'c'
+    ? (recentFeed as Parameters<typeof renderCommentary>[0][]).map((entry) => renderCommentary(entry, duration, names)).join('')
+    : (recentFeed as Parameters<typeof renderEvent>[0][]).map((entry) => renderEvent(entry, duration, names)).join('')
   const canSend = broadcast.status === 'live' && !playback?.finished
   const displayedFinished = playback?.finished ?? state?.finished ?? (broadcast.status === 'finished')
   const composer = `<form class="spectate-composer" data-spectate-form>
@@ -355,7 +439,7 @@ export function renderSpectate(): string {
       <button class="btn primary small" type="submit" ${canSend ? '' : 'disabled'}>${icon('send', 13)}发送</button>
       <button class="btn small ghost" type="button" data-action="spectate-danmaku-toggle">${spectateStore.danmakuHidden ? '显示弹幕' : '隐藏弹幕'}</button>
     </form>`
-  return `<div class="match-shell spectate-shell" style="--home:${esc(broadcast.home.color)};--away:${esc(broadcast.away.color)}">
+  return `<div class="match-shell spectate-shell" data-spectate-shell="${esc(`${broadcast.matchId}|${broadcast.status}|${displayedFinished ? 1 : 0}`)}" style="--home:${esc(broadcast.home.color)};--away:${esc(broadcast.away.color)}">
     ${head}
     ${scoreboard(broadcast, state, playback)}
     <div class="spectate-live-meta">
@@ -370,7 +454,7 @@ export function renderSpectate(): string {
         ${composer}
         ${danmakuHistory()}
       </div>
-      ${panel('文字直播', `<div class="event-log live commentary-log">${renderedCommentary || '<p class="muted pad">等待服务端释放第一条解说…</p>'}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">已释放 ${commentEntries.length} 条</span>` })}
+      ${panel('文字直播', `<div class="event-log live commentary-log" data-spectate-commentary data-mode="${feed.mode}" data-total="${commentEntries.length}">${renderedCommentary || '<p class="muted pad">等待服务端释放第一条解说…</p>'}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small" data-spectate-commentary-aside>已释放 ${commentEntries.length} 条</span>` })}
     </div>
   </div>`
 }
