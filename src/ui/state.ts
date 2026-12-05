@@ -225,6 +225,8 @@ export type UIState = {
   completing: boolean
   accountOpen: boolean
   accountBusy: boolean
+  /** 登录/注册弹窗内联错误提示（避免移动端被键盘或遮罩遮挡底部 toast）。 */
+  accountAuthError: string
   /** 联机账号弹窗内修改账号/密码的表单状态；保存成功后递增 nonce 以清空密码输入框。 */
   accountEditNonce: number
   accountEditError: string
@@ -260,7 +262,7 @@ export function startOfflineGame(): void {
 }
 
 export function setGame(next: GameState): void {
-  ensureLegendBooks(next)
+  if (next) ensureLegendBooks(next)
   game = next
 }
 
@@ -398,6 +400,7 @@ export const ui: UIState = {
   completing: false,
   accountOpen: false,
   accountBusy: false,
+  accountAuthError: '',
   accountEditNonce: 0,
   accountEditError: '',
   accountEditBusy: false,

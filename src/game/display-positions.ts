@@ -16,7 +16,8 @@ export function displayPositionOptions(player: MainDetailedPositionSource): Deta
 }
 
 /** Invalid for the current card? Fall back to automatic display until usable again. */
-export function customDisplayPosition(game: DisplayPositionsGame, player: DisplayPositionPlayer): DetailedPosition | undefined {
+export function customDisplayPosition(game: DisplayPositionsGame | undefined, player: DisplayPositionPlayer): DetailedPosition | undefined {
+  if (!game?.roster?.length) return undefined
   const raw = player.id && game.playerDisplayPositions?.[player.id]
   const position = normalizePitchPosition(raw)
   return isDetailedPosition(position) && canDisplayPosition(player, position) && game.roster.some(own => own.id === player.id) ? position : undefined

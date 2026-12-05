@@ -298,7 +298,7 @@ export function renderAccountOverlay(): string {
           ` : ''}
           ${registering && publicConfig.turnstileSiteKey ? '<div class="turnstile-slot" id="turnstile-slot" data-morph-skip></div>' : ''}
           ${registrationHint}
-          ${onlineState.error ? `<p class="warn-text small">${esc(onlineState.error)}</p>` : ''}
+          ${ui.accountAuthError || onlineState.error ? `<p class="warn-text small" role="alert">${esc(ui.accountAuthError || onlineState.error)}</p>` : ''}
           <div class="btn-row">
             <button class="btn primary" data-action="account-submit" ${ui.accountBusy ? 'disabled' : ''}>${ui.accountBusy ? (registering ? '注册中…' : '登录中…') : registering ? '确认球队并注册' : '登录'}</button>
             ${canRegister ? `<button class="btn" data-action="account-mode" ${ui.accountBusy ? 'disabled' : ''}>${registering ? '已有账号，去登录' : '没有账号，去注册'}</button>` : ''}

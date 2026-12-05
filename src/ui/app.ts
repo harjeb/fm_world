@@ -715,40 +715,49 @@ async function submitAccount(): Promise<void> {
   if (ui.accountBusy) return
   const username = (document.getElementById('account-username') as HTMLInputElement | null)?.value.trim() ?? ''
   const password = (document.getElementById('account-password') as HTMLInputElement | null)?.value ?? ''
-  if (!username || !password) {
-    ui.notice = '请填写用户名和密码。'
+  const inviteCode = (document.getElementById('account-invite') as HTMLInputElement | null)?.value.trim() ?? ''
+  const clubId = ui.registrationClubId || (document.getElementById('account-club') as HTMLSelectElement | null)?.value || ''
+  const failValidation = (message: string) => {
+    ui.accountAuthError = message
+    ui.notice = message
     render()
+  }
+  if (!username || !password) {
+    failValidation('请填写用户名和密码。')
     return
   }
+  if (ui.authMode === 'register') {
+    const mode = publicConfig.registration
+    if (mode === 'closed') {
+      failValidation('本服务器已关闭注册。')
+      return
+    }
+    if (mode === 'unknown') {
+      failValidation('服务器不可达，无法注册新账号。')
+      return
+    }
+    if (mode === 'invite' && !inviteCode) {
+      failValidation('请填写邀请码。')
+      return
+    }
+    if (publicConfig.turnstileSiteKey && !ui.turnstileToken) {
+      failValidation('请先完成人机验证。')
+      return
+    }
+    if (!clubId) {
+      failValidation('请先选择要执教的球队；注册后不能更换。')
+      return
+    }
+    ui.registrationClubId = clubId
+  }
+  ui.accountAuthError = ''
   ui.accountBusy = true
-  render()
   try {
+    render()
     if (ui.authMode === 'register') {
-      const mode = publicConfig.registration
-      if (mode === 'closed') {
-        ui.notice = '本服务器已关闭注册。'
-        return
-      }
-      if (mode === 'unknown') {
-        ui.notice = '服务器不可达，无法注册新账号。'
-        return
-      }
-      const inviteCode = (document.getElementById('account-invite') as HTMLInputElement | null)?.value.trim() ?? ''
-      if (mode === 'invite' && !inviteCode) {
-        ui.notice = '请填写邀请码。'
-        return
-      }
-      if (publicConfig.turnstileSiteKey && !ui.turnstileToken) {
-        ui.notice = '请先完成人机验证。'
-        return
-      }
-      const clubId = ui.registrationClubId
-      if (!clubId) {
-        ui.notice = '请先选择要执教的球队；注册后不能更换。'
-        return
-      }
       const data = await registerOnline(username, password, { inviteCode, turnstileToken: ui.turnstileToken, clubId })
       ui.accountOpen = false
+      ui.accountAuthError = ''
       ui.turnstileToken = ''
       ui.registrationClubId = ''
       ui.recycleSelectedIds = []
@@ -759,6 +768,7 @@ async function submitAccount(): Promise<void> {
     }
     const data = await loginOnline(username, password)
     ui.accountOpen = false
+    ui.accountAuthError = ''
     ui.recycleSelectedIds = []
     ui.recycleConfirm = false
     ui.trainingPointSpend = 0
@@ -767,8 +777,10 @@ async function submitAccount(): Promise<void> {
     /* Turnstile token 一次性有效，失败后清空插槽，render() 会重新挂载控件取新 token。 */
     ui.turnstileToken = ''
     document.getElementById('turnstile-slot')?.replaceChildren()
-    ui.notice = error instanceof Error ? error.message : '登录失败'
-    if (ui.authMode === 'register' && /(?:执教|找不到|刷新列表)/.test(ui.notice)) {
+    const message = error instanceof Error ? error.message : '登录失败'
+    ui.accountAuthError = message
+    ui.notice = message
+    if (ui.authMode === 'register' && /(?:执教|找不到|刷新列表)/.test(message)) {
       void refreshRegistrationClubs().catch(() => {})
     }
   } finally {
@@ -3008,6 +3020,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'account-open':
       ui.accountOpen = true
+      ui.accountAuthError = ''
       ui.accountEditError = ''
       ui.accountEditBusy = false
       ui.authMode = 'login'
@@ -3015,6 +3028,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'account-open-credentials':
       ui.accountOpen = true
+      ui.accountAuthError = ''
       ui.accountEditError = ''
       ui.accountEditBusy = false
       render()
@@ -3022,6 +3036,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'account-close':
       ui.accountOpen = false
+      ui.accountAuthError = ''
       ui.accountEditError = ''
       ui.accountEditBusy = false
       render()
@@ -3036,6 +3051,7 @@ document.addEventListener('click', async (event) => {
         break
       }
       ui.authMode = ui.authMode === 'login' ? 'register' : 'login'
+      ui.accountAuthError = ''
       ui.turnstileToken = ''
       ui.registrationClubId = ''
       render()
@@ -5288,6 +5304,7 @@ document.addEventListener('change', async (event) => {
   }
   if (target.id === 'account-club') {
     ui.registrationClubId = target.value
+    ui.accountAuthError = ''
     render()
     return
   }
