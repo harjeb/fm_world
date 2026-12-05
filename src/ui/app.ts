@@ -170,6 +170,7 @@ import { SKILLS } from '../game/data/skills.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
 import { renderTransfer } from './screens/transfer.ts'
 import { renderHome } from './screens/home.ts'
+import { renderPlayerGuide } from './screens/player-guide.ts'
 import { recyclableCards, renderInventory, selectedRecycleCards } from './screens/inventory.ts'
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
 import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from './auto-sub-editor.ts'
@@ -370,6 +371,8 @@ function renderScreen(): string {
       return renderTransfer()
     case 'home':
       return renderHome()
+    case 'guide':
+      return renderPlayerGuide()
     case 'academy':
       return renderAcademy()
     case 'inventory':

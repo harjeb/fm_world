@@ -27,7 +27,7 @@ function trainingAttention(): number {
 }
 
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
-  { label: '', items: [{ id: 'home', label: '总览', icon: 'home' }] },
+  { label: '', items: [{ id: 'home', label: '总览', icon: 'home' }, { id: 'guide', label: '新手指南', icon: 'guide' }] },
   {
     label: '球队',
     items: [
