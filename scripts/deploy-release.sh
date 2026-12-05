@@ -9,6 +9,7 @@
 #   bash scripts/deploy-release.sh                # 确认无人在线且不在比赛窗口后发布 HEAD
 #   bash scripts/deploy-release.sh --allow-online # 运维已明确授权、并已提前通知玩家时，允许有人在线重启（仍拒绝比赛窗口）
 #   bash scripts/deploy-release.sh --allow-online --countdown 30 [--reason "版本更新维护"] # 全服推送重启倒计时横幅并等待后再停服
+#   bash scripts/deploy-release.sh --allow-unpushed # 运维已明确授权先上线尚未推送至 origin/main 的本地提交
 set -Eeuo pipefail
 umask 077
 
@@ -19,12 +20,14 @@ local_url=http://127.0.0.1:8787
 public_url=https://fm.gworld.work
 check_only=0
 allow_online=0
+allow_unpushed=0
 countdown=0
 restart_reason="服务器即将更新重启"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --check-only) check_only=1 ;;
     --allow-online) allow_online=1 ;;
+    --allow-unpushed) allow_unpushed=1 ;;
     --countdown)
       shift
       [[ $# -gt 0 ]] || { echo "--countdown 需要秒数参数"; exit 64; }
@@ -127,7 +130,11 @@ fi
 
 rev=$(git -C "$repo" rev-parse HEAD)
 short=${rev:0:7}
-[[ $(git -C "$repo" rev-parse origin/main) == "$rev" ]] || { echo "请先将 HEAD 推送至 origin/main"; exit 1; }
+if [[ $allow_unpushed -eq 1 ]]; then
+  echo "已显式授权（--allow-unpushed）：允许发布尚未推送至 origin/main 的本地提交 $short。"
+else
+  [[ $(git -C "$repo" rev-parse origin/main) == "$rev" ]] || { echo "请先将 HEAD 推送至 origin/main"; exit 1; }
+fi
 [[ -z $(git -C "$repo" status --porcelain) ]] || { echo "工作区有未提交改动，终止发布"; exit 1; }
 test -s "$repo/dist/index.html" || { echo "缺少构建产物 dist/index.html，请先运行 npm run build:safe"; exit 1; }
 test -s "$repo/dist-server/index.mjs" || { echo "缺少服务端构建产物 dist-server/index.mjs，请先运行 npm run build:safe"; exit 1; }
