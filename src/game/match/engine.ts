@@ -40,7 +40,7 @@ import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotT
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
 import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
-import { matchEnvironmentPhysics, playerEnvironmentStartScale } from './environment.ts'
+import { matchEnvironmentPhysics, matchEnvironmentWindForHalf, playerEnvironmentStartScale } from './environment.ts'
 import { applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { LOGIC_MATCH_SECONDS, MATCH_BASE_TICK_SECONDS, MATCH_RULES_VERSION, displayClock, matchRuleSet } from './time.ts'
 import type { MatchRuleSet } from './time.ts'
@@ -897,12 +897,7 @@ export class MatchEngine {
    * 下半场与加时上半场把风向量反向两轴，加时下半场再翻回。同一时段两队共用一个向量。
    */
   private windVector(): { x: number; y: number } {
-    const physics = matchEnvironmentPhysics(this.state.environment)
-    if (physics.windAccel <= 0) return { x: 0, y: 0 }
-    const swapped = this.state.half === 2 && this.state.extraTimeHalf !== 2
-    const sign = swapped ? -1 : 1
-    // `|| 0` 避免出现 -0：存档与断言里 0 和 -0 不相等。
-    return { x: physics.windX * sign || 0, y: physics.windY * sign || 0 }
+    return matchEnvironmentWindForHalf(this.state.environment, this.state.half, this.state.extraTimeHalf)
   }
 
   /**

@@ -14,6 +14,7 @@ import { clockText, esc, matchModeLabel, matchSeasonCupId, seasonCupRoundLabel, 
 import { tipAttrs } from '../tooltip.ts'
 import { game, replay, resetReplay, ui } from '../state.ts'
 import { hasReplay2D, renderReplay2D } from '../replay-2d.ts'
+import { officialEnvironmentHint, officialEnvironmentSummary, officialWindFromText, officialWindTowardText } from '../../game/match/official-environment.ts'
 
 export function eventTypeLabel(type: string): string {
   const labels: Record<string, string> = { goal: '进球', shot: '射门', save: '扑救', block: '封堵', foul: '犯规', pass: '传球', dribble: '盘带', tackle: '抢断', contest: '争夺', setpiece: '定位球', penalty: '点球', kickoff: '开球', half: '半场', full: '终场', sub: '换人', injury: '受伤', tactic: '战术', shout: '喊话', miss: '偏出', info: '信息' }
@@ -338,6 +339,7 @@ function renderRecord(record: MatchRecord): string {
       title: `${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)} vs ${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}`,
       actions: `<button class="btn small hl3d-entry-btn" data-action="open-highlight-3d" data-record="${esc(record.id)}" title="打开半场禁区 3D 进球与神扑特写剧场">🎬 3D 高光剧场</button><button class="btn small ghost" data-action="chat-share-match" data-record="${esc(record.id)}" title="把这场战报分享到全服聊天">${icon('chat', 13)}晒战报到聊天</button>`,
     })}
+    ${record.environment ? `<p class="banner info">环境：${esc(officialEnvironmentSummary(record.environment))} · ${esc(officialWindFromText(record.environment))} · ${esc(officialWindTowardText(record.environment))}<br><small>${esc(officialEnvironmentHint(record.environment))}</small></p>` : ''}
     ${record.aggregateScore ? `<p class="banner info">两回合总比分：${styledClubName(record.homeId, record.homeName, record.homeId === PLAYER_TEAM_ID)} ${record.aggregateScore.home}:${record.aggregateScore.away} ${styledClubName(record.awayId, record.awayName, record.awayId === PLAYER_TEAM_ID)}${record.shootout ? ` · 点球 ${record.shootout.home}:${record.shootout.away}` : ''}（不计客场进球）</p>` : ''}
     ${renderReplay2D(record)}
     ${renderReplay(record)}

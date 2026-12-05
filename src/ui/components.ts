@@ -26,7 +26,7 @@ import { clubCupHonorsFor } from '../game/season-cups.ts'
 import { worldTransferTeams } from '../game/world.ts'
 import { latestRoundRankChanges } from '../game/standings-history.ts'
 import { isOnlineMode, marketState, onlineState, publicWorld, publicCosmeticsFor, serverNow } from '../online.ts'
-import { esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
+import { environmentCompactLabel, environmentTooltip, esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
 import { icon } from './icons.ts'
@@ -849,7 +849,7 @@ export function leagueTable(rows: SeasonTableRow[], options: LeagueZoneOptions &
   return `<div class="table-scroll"><table class="dt league"><thead><tr>${head.replace('<th class="num">分</th>', `${ratingHead}<th class="num">分</th>`)}</tr></thead><tbody>${body}</tbody></table></div>${options.compact ? '' : zoneLegend(options)}`
 }
 
-export function fixtureRow(fixture: Fixture, options: { pending?: string; highlightTeamId?: string | null; showRound?: boolean } = {}): string {
+export function fixtureRow(fixture: Fixture, options: { pending?: string; highlightTeamId?: string | null; showRound?: boolean; environment?: import('../game/match/environment.ts').MatchEnvironment | null } = {}): string {
   const score = fixture.played && fixture.score
     ? `${fixture.score.home} : ${fixture.score.away}`
     : options.pending ?? 'vs'
@@ -869,10 +869,13 @@ export function fixtureRow(fixture: Fixture, options: { pending?: string; highli
     scoreTip = ` ${tipAttrs(`第 ${fixture.round} 轮 · ${clubLook(fixture.homeId).name} ${score} ${clubLook(fixture.awayId).name}`, lines.join('\n'))}`
   }
   const roundPrefix = options.showRound ? `<span class="fx-round dim">R${fixture.round}</span>` : ''
+  const environment = options.environment
+    ? `<small class="fx-env" title="${esc(environmentTooltip(options.environment))}">${esc(environmentCompactLabel(options.environment))}</small>`
+    : ''
   return `<div class="fx${options.showRound ? ' with-round' : ''} ${highlighted ? 'me' : ''}">
     ${roundPrefix}
     <span class="fx-team home">${clubName(fixture.homeId)}</span>
-    <span class="fx-score ${fixture.played ? 'played' : ''}${scoreTip ? ' has-tip' : ''}"${scoreTip}>${score}${shootout}</span>
+    <span class="fx-score ${fixture.played ? 'played' : ''}${scoreTip ? ' has-tip' : ''}"${scoreTip}>${score}${shootout}${environment}</span>
     <span class="fx-team away">${clubName(fixture.awayId)}</span>
   </div>`
 }

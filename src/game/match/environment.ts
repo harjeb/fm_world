@@ -196,6 +196,24 @@ export function matchEnvironmentPhysics(environment?: MatchEnvironment | null): 
   }
 }
 
+/**
+ * 抽象引擎（主队始终攻向 +x）在当前时段的实际风向量：
+ * 下半场与加时上半场把世界风向反向两轴，加时下半场再翻回；同一时段两队共用一个向量。
+ * 换边只改变进攻方向，不改变球场坐标系里的实际风向。
+ */
+export function matchEnvironmentWindForHalf(
+  environment: MatchEnvironment | null | undefined,
+  half: 1 | 2,
+  extraTimeHalf?: 1 | 2,
+): { x: number; y: number } {
+  const physics = matchEnvironmentPhysics(environment)
+  if (physics.windAccel <= 0) return { x: 0, y: 0 }
+  const swapped = half === 2 && extraTimeHalf !== 2
+  const sign = swapped ? -1 : 1
+  // `|| 0` 避免出现 -0：存档与断言里 0 和 -0 不相等。
+  return { x: physics.windX * sign || 0, y: physics.windY * sign || 0 }
+}
+
 /* ---------- 场地适应技能 ---------- */
 
 export const MUD_ADAPT_SKILL = 'sh_aux_mud_adapt' as const

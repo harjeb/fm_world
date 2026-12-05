@@ -4,6 +4,7 @@ import { emptyCupRow, sortCupTable, updateCupTable } from './cup-table.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { GAME_DAY_MS, HOUR_MS, ROUND_INTERVAL_MS, kickoffAtForRound, seasonRoundKickoff, postseasonStartAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
 import { LEGEND_CUP_TEAM_IDS, isLegendCupTeamId } from './data/legend-cup-teams.ts'
+import { buildSeasonCupEnvironments, leagueRoundAtTime, OFFICIAL_ENVIRONMENT_MIN_SEASON, OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION } from './match/official-environment.ts'
 
 export { seasonRoundKickoff } from './calendar.ts'
 
@@ -49,7 +50,7 @@ export type SeasonCupGroup = {
   teamIds: string[]
   table: CupTableRow[]
 }
-export type SeasonCupRound = { round: number; kickoffAt: number; stage?: SeasonCupStage; leg?: 1 | 2; byes: string[]; fixtures: SeasonCupFixture[] }
+export type SeasonCupRound = { round: number; kickoffAt: number; stage?: SeasonCupStage; leg?: 1 | 2; byes: string[]; fixtures: SeasonCupFixture[]; environment?: import('./match/environment.ts').MatchEnvironment }
 export type SeasonCup = {
   id: SeasonCupId
   name: string
@@ -58,6 +59,13 @@ export type SeasonCup = {
   rounds: SeasonCupRound[]
   /** 新版星联杯赛制随签表冻结；缺省兼容已生成的单败星联杯。 */
   crossFormatVersion?: 1
+  /**
+   * S5 起按预定档位（dates 下标）保存的环境快照；同一档位所有比赛共用。
+   * 签表球队尚未确定时就能生成；改期只改日期，不重抽。旧杯赛缺省 = 标准环境。
+   */
+  environments?: import('./match/environment.ts').MatchEnvironment[]
+  /** 环境排期版本；与 environments 一起保存。 */
+  environmentVersion?: number
   /** 小组赛的分组与积分榜；纯淘汰赛缺省。 */
   groups?: SeasonCupGroup[]
   /** 升级杯已确定升入精英联赛的球队；按赛区规模分为 3 席和 6 席。 */
@@ -265,7 +273,7 @@ function buildCrossGroups(entrants: readonly string[], seed: number): SeasonCupG
   })
 }
 
-function makeFourTeamGroupRound(cup: Pick<SeasonCup, 'id' | 'dates' | 'groups'>, seasonIndex: number, roundNum: number): SeasonCupRound {
+function makeFourTeamGroupRound(cup: Pick<SeasonCup, 'id' | 'dates' | 'groups' | 'environments'>, seasonIndex: number, roundNum: number): SeasonCupRound {
   const kickoffAt = cup.dates[roundNum - 1]
   const pairings = (cup.id === 'cross' ? CROSS_GROUP_PAIRINGS : GROUP_PAIRINGS)[roundNum - 1]
   const fixtures: SeasonCupFixture[] = []
@@ -285,7 +293,14 @@ function makeFourTeamGroupRound(cup: Pick<SeasonCup, 'id' | 'dates' | 'groups'>,
       })
     }
   }
-  return { round: roundNum, kickoffAt, stage: 'group', byes: [], fixtures }
+  return {
+    round: roundNum,
+    kickoffAt,
+    stage: 'group',
+    byes: [],
+    fixtures,
+    ...(cup.environments?.[roundNum - 1] ? { environment: structuredClone(cup.environments[roundNum - 1]!) } : {}),
+  }
 }
 
 /** 按全部已公布小组赛重算并排序每组积分榜（幂等）。 */
@@ -308,7 +323,7 @@ export function refreshSeasonCupGroups(cup: SeasonCup, seed: number): void {
 }
 
 function makeFixedKnockoutRound(
-  cup: Pick<SeasonCup, 'id' | 'dates'>,
+  cup: Pick<SeasonCup, 'id' | 'dates' | 'environments'>,
   seasonIndex: number,
   roundNum: number,
   entries: readonly { homeId: string; awayId: string; aggregateOffset?: { home: number; away: number } }[],
@@ -327,11 +342,19 @@ function makeFixedKnockoutRound(
     kickoffAt,
     played: false,
   }))
-  return { round: roundNum, kickoffAt, stage: 'knockout', ...(leg ? { leg } : {}), byes: [], fixtures }
+  return {
+    round: roundNum,
+    kickoffAt,
+    stage: 'knockout',
+    ...(leg ? { leg } : {}),
+    byes: [],
+    fixtures,
+    ...(cup.environments?.[roundNum - 1] ? { environment: structuredClone(cup.environments[roundNum - 1]!) } : {}),
+  }
 }
 
 /** 只生成当前轮；未来对阵等待前轮公布后再生成。 */
-function makeRound(cup: Pick<SeasonCup, 'id' | 'dates'>, seasonIndex: number, number: number, players: string[], seed: number): SeasonCupRound {
+function makeRound(cup: Pick<SeasonCup, 'id' | 'dates' | 'environments'>, seasonIndex: number, number: number, players: string[], seed: number): SeasonCupRound {
   const power = 2 ** Math.floor(Math.log2(players.length))
   const byeCount = players.length === power ? 0 : 2 * power - players.length
   const byes = players.slice(0, byeCount)
@@ -341,7 +364,13 @@ function makeRound(cup: Pick<SeasonCup, 'id' | 'dates'>, seasonIndex: number, nu
   for (let i = 0; i < playing.length; i += 2) {
     fixtures.push({ id: `sc-${seasonIndex}-${cup.id}-${number}-${i / 2 + 1}`, cupId: cup.id, round: number, homeId: playing[i], awayId: playing[i + 1], kickoffAt, played: false })
   }
-  return { round: number, kickoffAt, byes, fixtures }
+  return {
+    round: number,
+    kickoffAt,
+    byes,
+    fixtures,
+    ...(cup.environments?.[number - 1] ? { environment: structuredClone(cup.environments[number - 1]!) } : {}),
+  }
 }
 
 /** 按持久化的有效开球时间计算轮次；旧赛季仍走原有日历。 */
@@ -532,6 +561,50 @@ function allocateCoreCupSlots(
   return undefined
 }
 
+/** 杯赛某一档位的环境；同一档位所有比赛共用。旧杯赛缺省 = 标准环境。 */
+export function seasonCupRoundEnvironment(cup: Pick<SeasonCup, 'rounds' | 'environments'>, round: number): import('./match/environment.ts').MatchEnvironment | undefined {
+  const environment = cup.rounds.find(item => item.round === round)?.environment ?? cup.environments?.[round - 1]
+  return environment ? structuredClone(environment) : undefined
+}
+
+/** 双回合淘汰赛的档位：首版两个回合都保持标准；决赛单场不标 leg。 */
+function cupSlotLeg(cup: Pick<SeasonCup, 'id' | 'dates' | 'groups'>, index: number): 1 | 2 | undefined {
+  if (!cup.groups?.length || isPromotionCupId(cup.id)) return undefined
+  // 传奇杯/星联杯固定 3 轮小组赛，之后是 8 强、半决赛的两回合，最后单场决赛。
+  const groupRounds = 3
+  if (index < groupRounds || index >= cup.dates.length - 1) return undefined
+  return (index - groupRounds) % 2 === 0 ? 1 : 2
+}
+
+/**
+ * 为杯赛的预定档位生成 S5 环境快照。签表球队还没确定也能算；已有快照（改期/重启/旧杯赛）
+ * 一律沿用，不重抽、不回溯。档位按原计划开球时间落到联赛的哪个季节来选环境。
+ */
+function ensureCupEnvironments(cup: SeasonCup, world: WorldState, seed: number): void {
+  if (world.seasonIndex < OFFICIAL_ENVIRONMENT_MIN_SEASON) return
+  if (!cup.environments?.length) {
+    cup.environmentVersion = OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION
+    cup.environments = buildSeasonCupEnvironments({
+      worldSeed: seed,
+      seasonIndex: world.seasonIndex,
+      cupId: cup.id,
+      slots: cup.dates.map((kickoffAt, index) => {
+        const leg = cupSlotLeg(cup, index)
+        return { index, kickoffAt, ...(leg ? { leg } : {}), final: index === cup.dates.length - 1 }
+      }),
+      leagueRoundAt: (kickoffAt) => leagueRoundAtTime({
+        index: world.seasonIndex,
+        startedAt: world.seasonStartedAt,
+        ...(world.clockShift ? { clockShift: world.clockShift } : {}),
+      }, kickoffAt),
+    })
+  }
+  for (const [index, round] of cup.rounds.entries()) {
+    const environment = cup.environments[index]
+    if (environment && !round.environment) round.environment = structuredClone(environment)
+  }
+}
+
 /**
  * 生成完整方案但不修改世界；支持两阶段规划：
  * 1) 第 2 赛季起（存在上赛季冠联前 4）：开季即可提前规划传奇杯，从第 5 轮后开赛并延续至赛季末；
@@ -558,6 +631,7 @@ export function planSeasonCups(world: WorldState, seed: number, now: number): Se
     const groups = buildLegendGroups(legendEntrants, seed)
     const legendCup: SeasonCup = { id: 'legend', name: SEASON_CUP_NAMES.legend, entrants: legendEntrants, dates: legendDates, rounds: [], groups }
     legendCup.rounds.push(makeFourTeamGroupRound(legendCup, world.seasonIndex, 1))
+    ensureCupEnvironments(legendCup, world, seed)
     return { version: 1, seasonIndex: world.seasonIndex, qualificationRound: 0, createdAt: now, drawSeed: seed, delayedLeagueRounds: [], cups: [legendCup] }
   }
 
@@ -595,6 +669,7 @@ export function planSeasonCups(world: WorldState, seed: number, now: number): Se
     return cup
   })
   const cups = legendCup ? [...coreCups, legendCup] : coreCups
+  for (const cup of cups) ensureCupEnvironments(cup, world, seed)
   return { version: 1, seasonIndex: world.seasonIndex, qualificationRound, createdAt: existing?.createdAt ?? now, drawSeed, ...(existing?.aiRewardVersion ? { aiRewardVersion: existing.aiRewardVersion } : {}), delayedLeagueRounds: [], cups }
 }
 
@@ -774,7 +849,7 @@ function buildPromotionGroups(qualified: readonly string[], seed: number): Seaso
 
 /** 升级杯小组赛轮次配对（支持 2 / 3 / 4 / 5+ 队每组，确保每队每轮最多 1 场且 3 队组各 1 主 1 客 1 轮空）。 */
 function makePromotionGroupRound(
-  cup: Pick<SeasonCup, 'id' | 'dates' | 'groups'>,
+  cup: Pick<SeasonCup, 'id' | 'dates' | 'groups' | 'environments'>,
   seasonIndex: number,
   roundNum: number,
   groupRoundIndex: number,
@@ -868,11 +943,18 @@ function makePromotionGroupRound(
       })
     }
   }
-  return { round: roundNum, kickoffAt, stage: 'group', byes, fixtures }
+  return {
+    round: roundNum,
+    kickoffAt,
+    stage: 'group',
+    byes,
+    fixtures,
+    ...(cup.environments?.[roundNum - 1] ? { environment: structuredClone(cup.environments[roundNum - 1]!) } : {}),
+  }
 }
 
 /** 常规赛 38 轮全部公布后，在赛后 16 小时休整期内排期正式实时升级杯。 */
-export function planPromotionCup(world: WorldState, _seed: number, now: number): SeasonCup | undefined {
+export function planPromotionCup(world: WorldState, seed: number, now: number): SeasonCup | undefined {
   if (!Number.isFinite(now)) return undefined
   if (completedWorldRound(world) < 38) return undefined
   if (world.seasonCups?.seasonIndex === world.seasonIndex && world.seasonCups.cups.some(cup => cup.id === 'promotion')) {
@@ -886,8 +968,9 @@ export function planPromotionCup(world: WorldState, _seed: number, now: number):
   if (dates.length < totalRounds) return undefined
   const kickoffAt = dates[0]
   if (!hasQualifierRound) {
-    const groups = buildPromotionGroups(champions, _seed)
+    const groups = buildPromotionGroups(champions, seed)
     const cup: SeasonCup = { id: 'promotion', name: SEASON_CUP_NAMES.promotion, entrants, dates, rounds: [], groups, promotedIds: [] }
+    ensureCupEnvironments(cup, world, seed)
     cup.rounds.push(makePromotionGroupRound(cup, world.seasonIndex, 1, 0))
     return cup
   }
@@ -908,7 +991,7 @@ export function planPromotionCup(world: WorldState, _seed: number, now: number):
     })),
   }
   void spots
-  return {
+  const cup: SeasonCup = {
     id: 'promotion',
     name: SEASON_CUP_NAMES.promotion,
     entrants,
@@ -916,6 +999,10 @@ export function planPromotionCup(world: WorldState, _seed: number, now: number):
     rounds: [round1],
     promotedIds: [],
   }
+  ensureCupEnvironments(cup, world, seed)
+  const firstEnvironment = cup.environments?.[0]
+  if (firstEnvironment) round1.environment = structuredClone(firstEnvironment)
+  return cup
 }
 
 /** 双区精英联赛两区第 2 名主客场两回合附加赛资格：常规赛成绩较优者享次回合主场优势（先客后主）。 */
@@ -964,7 +1051,7 @@ export function d1PromotionQualifiers(world: WorldState, throughRound?: number):
 }
 
 /** 常规赛 38 轮全部公布后，为双区精英联赛两区第 2 名排期赛后主客场两回合升级附加赛。 */
-export function planD1PromotionCup(world: WorldState, _seed: number, now: number): SeasonCup | undefined {
+export function planD1PromotionCup(world: WorldState, seed: number, now: number): SeasonCup | undefined {
   if (!Number.isFinite(now)) return undefined
   if (!hasDualD1(world)) return undefined
   if (completedWorldRound(world) < 38) return undefined
@@ -983,6 +1070,7 @@ export function planD1PromotionCup(world: WorldState, _seed: number, now: number
     rounds: [],
     promotedIds: [],
   }
+  ensureCupEnvironments(cup, world, seed)
   cup.rounds.push(makeFixedKnockoutRound(cup, world.seasonIndex, 1, [{ homeId: qual.leg1HomeId, awayId: qual.leg1AwayId }], 1))
   return cup
 }

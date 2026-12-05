@@ -39,6 +39,7 @@ import { simulateAIvsAIState } from './match/setup.ts'
 import { emptyAutoSubs } from './match/management.ts'
 import { economyOf, payWageBill } from './economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, gameDayOfRound, kickoffAtForRound, latestKickoffAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
+import { buildLeagueEnvironmentPlan } from './match/official-environment.ts'
 import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
 
 export const WORLD_ROUNDS = 38
@@ -260,6 +261,7 @@ export function buildWorldDivision(
   const clubIds = clubs.map((club) => club.id)
   const fixtures = buildFixtures(clubIds, startedAt, 'player', world.clockShift)
   const names = new Map(clubs.map((club) => [club.id, club.name]))
+  const environmentPlan = buildLeagueEnvironmentPlan({ worldSeed: seed, seasonIndex: index, divisionId: id })
   const season: SeasonState = {
     index,
     round: 1,
@@ -278,6 +280,7 @@ export function buildWorldDivision(
     tier,
     conference,
     clubIds,
+    ...(environmentPlan ? { environmentPlan } : {}),
   }
   return season
 }
@@ -1542,6 +1545,11 @@ export function syncPlayerDivision(game: GameState): void {
   division.champion = game.season.champion
   division.playerFinish = game.season.playerFinish
   division.round = game.season.round
+  // 单机旧存档/世界赛区共用同一份 38 轮排期；只在赛季号一致时从世界赛区补，不回溯已赛轮次。
+  if (division.environmentPlan && division.environmentPlan.seasonIndex === game.season.index
+    && game.season.environmentPlan !== division.environmentPlan) {
+    game.season.environmentPlan = division.environmentPlan
+  }
   syncBoardLockState(game)
   if (game.season.finished) refreshOffseasonBoardPreview(game)
 }

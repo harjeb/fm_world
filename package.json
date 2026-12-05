@@ -59,7 +59,8 @@
     "tactics:ablation": "tsx scripts/tactics-ablation.ts",
     "tactics:followup": "tsx scripts/tactics-followup.ts",
     "tactics:cross-experiment": "tsx scripts/tactics-cross-experiment.ts",
-    "tactics:cross-contrasts": "tsx scripts/tactics-cross-contrasts.ts"
+    "tactics:cross-contrasts": "tsx scripts/tactics-cross-contrasts.ts",
+    "balance:official-environment": "tsx scripts/official-environment-balance.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

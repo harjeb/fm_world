@@ -1047,6 +1047,8 @@ button.nm-recent:hover { background: var(--raised); }
 .fx-score { display: grid; justify-items: center; color: var(--text-3); font: 400 12px var(--font-num); }
 .fx-score.played { color: var(--text); font-weight: 600; font-size: 13px; }
 .fx-score small { color: var(--warn); font-size: 10px; font-weight: 400; }
+.fx-score .fx-env { color: var(--text-3); font-size: 9.5px; line-height: 1.2; font-weight: 400; white-space: nowrap; }
+.env-tag { white-space: nowrap; }
 .pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 10px; border-top: 1px solid var(--line); }
 .pager-inline { display: flex; align-items: center; gap: 2px; }
 

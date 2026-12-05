@@ -3,7 +3,7 @@ import { awardAISeasonCup } from '../src/game/season-cup-rewards.ts'
 import { recordAIMatchAchievements, syncWorldAIAchievements } from '../src/game/achievements.ts'
 import { seasonCupPlayerStats } from '../src/game/season-cup-stats.ts'
 import { computeWorldTable } from '../src/game/world.ts'
-import { SEASON_CUP_QUALIFICATION_ROUND, advanceSeasonCup, applySeasonCupPlan, completedWorldRound, isPromotionCupId, paysSeasonCupAppearanceGold, planD1PromotionCup, planPromotionCup, planSeasonCups, seasonRoundKickoff, syncPromotionPlayoffFromCup, worldRoundsKickedOff, type SeasonCupFixture } from '../src/game/season-cups.ts'
+import { SEASON_CUP_QUALIFICATION_ROUND, advanceSeasonCup, applySeasonCupPlan, completedWorldRound, isPromotionCupId, paysSeasonCupAppearanceGold, planD1PromotionCup, planPromotionCup, planSeasonCups, seasonCupRoundEnvironment, seasonRoundKickoff, syncPromotionPlayoffFromCup, worldRoundsKickedOff, type SeasonCupFixture } from '../src/game/season-cups.ts'
 import { aggregateScore } from '../src/game/match/knockout.ts'
 import { recordMatchDiscipline } from '../src/game/discipline.ts'
 import { splitSeed } from '../src/game/rng.ts'
@@ -15,6 +15,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { injuryUntil } from '../src/game/injury.ts'
 import { repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
 import { aiMatchLineup } from '../src/game/match/setup.ts'
+import { leagueRoundEnvironment } from '../src/game/match/official-environment.ts'
 import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
 import { MatchQueue } from './match-queue.ts'
@@ -129,10 +130,12 @@ export class MatchScheduler {
       if (this.queue.entries.has(id)) continue
       const home = this.teamFor(fixture.homeId), away = this.teamFor(fixture.awayId)
       if (!home || !away) continue
+      const environment = leagueRoundEnvironment(division, fixture.round)
       const job: MatchJob = {
         id, season: world.seasonIndex, divisionId: division.divisionId!, round: fixture.round, legendCoachVersion: 1,
         kickoffAt, lockedAt: kickoffAt - LINEUP_LOCK_MS, seed: splitSeed(division.seed, `queued-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
         gameDayMs: division.gameDayMs, home: structuredClone(home), away: structuredClone(away),
+        ...(environment ? { environment } : {}),
       }
       // 锁定到开球还有一段时间：快照里的体能按每小时的恢复结算到开球那一刻。
       for (const locked of [job.home, job.away]) {
@@ -220,6 +223,7 @@ export class MatchScheduler {
           }
           locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(player => player.playerId), ...locked.team.lineup.bench], round.kickoffAt, world.divisions[0].gameDayMs)
         }
+        const environment = seasonCupRoundEnvironment(cup, round.round)
         const job: MatchJob = {
           id, season: world.seasonIndex, divisionId: `season-cup-${cup.id}`, round: round.round, legendCoachVersion: 1,
           competition: {
@@ -234,6 +238,7 @@ export class MatchScheduler {
           kickoffAt: round.kickoffAt, lockedAt: round.kickoffAt - LINEUP_LOCK_MS,
           seed: splitSeed(this.shared.seed, `season-cup-${world.seasonIndex}-${fixture.id}`),
           gameDayMs: world.divisions[0].gameDayMs, home: structuredClone(home), away: structuredClone(away),
+          ...(environment ? { environment } : {}),
         }
         this.queue.enqueue(job)
       }

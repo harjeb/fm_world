@@ -34,7 +34,7 @@ import type { AITeam, AutoSubPlan, FormationId, Lineup, Player, PreferenceKey, P
 import { classicCupOnline, isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { game, ui } from '../state.ts'
 import { boardMarkings, boardSpot, bookTitle, pageHead, panel, tag } from '../components.ts'
-import { esc, shortName } from '../format.ts'
+import { environmentCompactLabel, environmentTag, environmentTooltip, esc, shortName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 
 let remote: { key: string; view: ClassicCupView } | undefined
@@ -367,7 +367,7 @@ function bracketCard(view: ClassicCupView, fixture: ClassicFixture | undefined, 
   return `<div class="classic-bracket-match${played ? ' played' : ''}">
     <div class="classic-bracket-team${homeWin ? ' winner' : ''}"><span>${esc(home)}</span><b>${fixture?.score ? fixture.score.home : '—'}</b></div>
     <div class="classic-bracket-team${awayWin ? ' winner' : ''}"><span>${esc(away)}</span><b>${fixture?.score ? fixture.score.away : '—'}</b></div>
-    <div class="classic-bracket-meta"><span>${esc(CLASSIC_ROUNDS[round - 1])}${fixture?.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}</span>${fixture ? fixtureButton(view, fixture) : ''}</div>
+    <div class="classic-bracket-meta"><span>${esc(CLASSIC_ROUNDS[round - 1])}${fixture?.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}${view.environments?.[round - 1] ? ` · ${esc(environmentCompactLabel(view.environments[round - 1]))}` : ''}</span>${fixture ? fixtureButton(view, fixture) : ''}</div>
   </div>`
 }
 
@@ -461,7 +461,7 @@ function fixturesPanel(view: ClassicCupView): string {
   const table = view.table
   if (!table) return ''
   const rounds = [1, 2, 3, 4, 5, 6, 7].map(round => ({ round, fixtures: table.fixtures.filter(fixture => fixture.round === round) })).filter(item => item.fixtures.length)
-  return panel('本轮与历史对阵', `<div class="classic-fixture-rounds">${rounds.map(({ round, fixtures }) => `<section class="classic-fixture-round"><h4>${esc(CLASSIC_ROUNDS[round - 1])}</h4>${fixtures.map(fixture => `<div class="row-line classic-fixture${isOwn(view, fixture.homeId) || isOwn(view, fixture.awayId) ? ' mine' : ''}"><span>${esc(teamLabel(view, fixture.homeId))} <b>${fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'vs'}</b> ${esc(teamLabel(view, fixture.awayId))}${fixture.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}</span>${fixtureButton(view, fixture)}</div>`).join('')}</section>`).join('')}</div>`, { flush: true })
+  return panel('本轮与历史对阵', `<div class="classic-fixture-rounds">${rounds.map(({ round, fixtures }) => `<section class="classic-fixture-round"><h4>${esc(CLASSIC_ROUNDS[round - 1])}</h4>${view.environments?.[round - 1] ? `<div class="muted small" title="${esc(environmentTooltip(view.environments[round - 1]))}">${esc(environmentCompactLabel(view.environments[round - 1]))}</div>` : ''}${fixtures.map(fixture => `<div class="row-line classic-fixture${isOwn(view, fixture.homeId) || isOwn(view, fixture.awayId) ? ' mine' : ''}"><span>${esc(teamLabel(view, fixture.homeId))} <b>${fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'vs'}</b> ${esc(teamLabel(view, fixture.awayId))}${fixture.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}</span>${fixtureButton(view, fixture)}</div>`).join('')}</section>`).join('')}</div>`, { flush: true })
 }
 
 /* ---------- 页面 ---------- */
@@ -491,7 +491,7 @@ export function renderClassicCup(): string {
     ${lineupEditor(view)}
     ${rewardsPanel(view)}
     ${opponentPanel(view)}
-    ${panel('七轮开球时间 · 全部 :30 档', `<div class="rows">${view.kickoffs.map((time, i) => `<div class="row-line"><b>${CLASSIC_ROUNDS[i]}</b><span>${date(time)}</span></div>`).join('')}</div>`, { flush: true })}
+    ${panel('七轮开球时间 · 全部 :30 档', `<div class="rows">${view.kickoffs.map((time, i) => `<div class="row-line"><b>${CLASSIC_ROUNDS[i]}</b><span>${date(time)}</span>${view.environments?.[i] ? environmentTag(view.environments[i]) : ''}</div>`).join('')}</div>`, { flush: true })}
     ${bracketPanel(view)}
     ${standingsPanel(view)}
     ${fixturesPanel(view)}`

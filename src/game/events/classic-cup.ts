@@ -12,6 +12,8 @@ import { validateBackupTactics, validateMatchPlanRules } from '../pes/tactical-p
 import type { AITeam, AutoSubPlan, CupGroupState, LegendBook, Lineup, MatchRecord, SeasonState, Suspension } from '../types.ts'
 import { CLASSIC_CUP_REWARD_BOOK } from '../data/legend-cup-skill.ts'
 import { isNationalTemplateId, NATIONAL_TEMPLATE_IDS, nationalTeam, type NationalTemplateId } from './national-templates.ts'
+import { buildClassicCupEnvironments, leagueRoundAtTime, OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION } from '../match/official-environment.ts'
+import type { MatchEnvironment } from '../match/environment.ts'
 
 export const CLASSIC_CUP_MIN_SEASON = 5
 export const CLASSIC_CUP_ID = 'season-event-classic-national'
@@ -46,12 +48,21 @@ export type ClassicTable = { id: string; seats: string[]; groups: string[][]; fi
 export type ClassicCup = {
   version: 1; seasonIndex: number; seed: number; startsAt: number; enrollmentCloses: number; kickoffs: number[]
   entries: Record<string, ClassicEntry>; tables?: ClassicTable[]; seq: number
+  /**
+   * S5 起第 1–7 轮的固定环境；同一轮所有分桌共用，种子不含分桌 ID。
+   * 首轮环境在报名截止前即可公布；旧杯赛缺省 = 标准环境。
+   */
+  roundEnvironments?: import('../match/environment.ts').MatchEnvironment[]
+  /** 环境排期版本；与 roundEnvironments 一起保存。 */
+  environmentVersion?: number
 }
 export type ClassicCupView = {
   seasonIndex: number; startsAt: number; enrollmentCloses: number; kickoffs: number[]; canEnroll: boolean; canEdit: boolean; registered: number
   own?: { entry: Omit<ClassicEntry, 'coachId'>; team: AITeam }; opponent?: { id: string; templateId: NationalTemplateId; lineup: Lineup }
   table?: ClassicTable; teams: { id: string; templateId: NationalTemplateId; ai: boolean }[]
   standings: { group: string; rows: ReturnType<typeof sortCupTable> }[]
+  /** S5 起每轮固定环境，报名截止前即可公布；旧杯赛缺省。 */
+  environments?: MatchEnvironment[]
 }
 export type ClassicCupAction =
   | { action: 'enroll'; templateId: NationalTemplateId; expected?: number }
@@ -73,7 +84,34 @@ export function classicCupSchedule(start: number, seasonEnd: number, shift = 0):
 
 export function createClassicCup(season: Pick<SeasonState, 'index' | 'startedAt' | 'clockShift'>, seed: number): ClassicCup {
   const startsAt = season.startedAt
-  return { version: 1, seasonIndex: season.index, seed: splitSeed(seed, `classic-cup-${season.index}`), startsAt, ...classicCupSchedule(startsAt, seasonEndAt(startsAt, season.clockShift), season.clockShift), entries: {}, seq: 0 }
+  const schedule = classicCupSchedule(startsAt, seasonEndAt(startsAt, season.clockShift), season.clockShift)
+  const roundEnvironments = buildClassicCupEnvironments({
+    worldSeed: seed,
+    seasonIndex: season.index,
+    kickoffs: schedule.kickoffs,
+    // 环境按原计划开球时间落在联赛的哪一段选季节；与分桌/签表无关。
+    leagueRoundAt: (kickoffAt) => leagueRoundAtTime({
+      index: season.index,
+      startedAt: startsAt,
+      ...(season.clockShift ? { clockShift: season.clockShift } : {}),
+    }, kickoffAt),
+  })
+  return {
+    version: 1,
+    seasonIndex: season.index,
+    seed: splitSeed(seed, `classic-cup-${season.index}`),
+    startsAt,
+    ...schedule,
+    entries: {},
+    seq: 0,
+    ...(season.index >= 5 ? { roundEnvironments, environmentVersion: OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION } : {}),
+  }
+}
+
+/** 经典杯某一轮的环境；同一轮所有分桌共用。旧杯赛缺省 = 标准环境。 */
+export function classicRoundEnvironment(cup: Pick<ClassicCup, 'roundEnvironments'>, round: number): MatchEnvironment | undefined {
+  const environment = cup.roundEnvironments?.[round - 1]
+  return environment ? structuredClone(environment) : undefined
 }
 
 export function classicEntryOf(cup: ClassicCup, coachId: string): ClassicEntry | undefined {
@@ -302,6 +340,7 @@ export function projectClassicCup(cup: ClassicCup, coachId: string, now: number)
     own: sanitized, table: table && { ...table, fixtures: table.fixtures.filter(f => f.round <= table.round) }, ...(opponent ? { opponent: { id: opponent.id, templateId: opponent.templateId, lineup: classicEntryTeam(opponent).lineup } } : {}),
     teams: table?.seats.map(id => ({ id, templateId: cup.entries[id].templateId, ai: !cup.entries[id].coachId })) ?? [],
     standings: table ? classicStandings(cup, table) : [],
+    ...(cup.roundEnvironments ? { environments: structuredClone(cup.roundEnvironments) } : {}),
   }
 }
 

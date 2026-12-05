@@ -1347,6 +1347,8 @@ export type MatchRecord = {
   styleImprintGains?: StyleImprintGain[]
   /** 联机精简模式：文字解说、关键事件、技能统计等复盘明细按需从 /api/match/record 拉取。 */
   detailDeferred?: true
+  /** S5 起正式比赛的完整环境快照；旧战报/旧回放缺省 = 标准环境。 */
+  environment?: import('./match/environment.ts').MatchEnvironment
 }
 
 export type MatchInstruction = {
@@ -1419,6 +1421,11 @@ export type SeasonState = {
   clockShift?: number
   /** 联机精简模式：本赛区赛程与 game.season.fixtures 相同，客户端接收后直接复原。 */
   fixturesFromSeason?: true
+  /**
+   * S5 起正式联赛的 38 轮环境排期（风/场地/天气）。旧存档缺省 = 标准环境，
+   * 不回溯回填已赛轮次；由世界种子 + 赛季 + 赛区 + 排期版本确定后随存档保存。
+   */
+  environmentPlan?: import('./match/official-environment.ts').LeagueEnvironmentPlan
 }
 
 export type AITeamDef = PublicClubCosmetics & {

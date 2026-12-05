@@ -3,6 +3,7 @@ import type { AITeam, AutoSubPlan, Chemistry, Fixture, MatchRecord, ScheduledMat
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { PesEngine, type GameEngine } from '../src/game/pes/engine.ts'
 import type { MatchState } from '../src/game/match/types.ts'
+import type { MatchEnvironment } from '../src/game/match/environment.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
 import { sanitizeAutoSubPlan } from '../src/game/match/management.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
@@ -70,6 +71,8 @@ export type MatchJob = {
   lockedAt: number
   seed: number
   gameDayMs: number
+  /** S5 起正式赛的固定环境快照；旧任务缺省 = 标准环境。 */
+  environment?: MatchEnvironment
   /** 没标记的旧任务重算时不引入新教练加成。 */
   legendCoachVersion?: 1
   home: LockedTeam
@@ -150,9 +153,10 @@ export function computeMatchJobWithTrace(
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
   const extraTimeVersion = knockout ? (job.classicFixtureId ? 1 : job.competition?.extraTimeVersion) : undefined
+  const environment = job.environment ? { environment: structuredClone(job.environment) } : {}
   const engine: GameEngine = (live || job.classicFixtureId)
-    ? new PesEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
-    : new MatchEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
+    ? new PesEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
+    : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   if (live && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
   const initialState = live ? engine.serialize() : undefined

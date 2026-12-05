@@ -11,6 +11,9 @@ import { attrHardLimit, authoredGain, displayAttr, displayCA, displayGain, displ
 import { formatGains } from '../game/training.ts'
 import { STYLES_REV3, inferStyleForInstructions, type StyleId, type TacticalInstructionsV2 } from '../game/pes/tactics.ts'
 import { matchPlanLabel, matchPlanPhaseName, type MatchPlanId } from '../game/pes/match-plan.ts'
+import type { MatchEnvironment } from '../game/match/environment.ts'
+import { officialEnvironmentHint, officialEnvironmentSummary, officialWindFromText, officialWindTowardText } from '../game/match/official-environment.ts'
+import { WIND_DIRECTIONS } from '../game/penalty/environment.ts'
 
 export function esc(value: unknown): string {
   return String(value ?? '')
@@ -321,4 +324,30 @@ export function gainHtml(gains: Partial<Record<AttrKey, number>> | undefined, gk
 export function attrsOf(player: Player, gk: boolean): AttrKey[] {
   const field: AttrKey[] = ['passing', 'firstTouch', 'dribbling', 'shooting', 'tackling', 'heading', 'vision', 'decisions', 'offBall', 'defPos', 'anticipation', 'composure', 'teamwork', 'acceleration', 'speed', 'agility', 'strength', 'endurance']
   return gk ? [...field, 'reflexes', 'handling', 'rushing', 'oneOnOne'] : field
+}
+
+
+/** 赛程/战报里的环境短标签：天气 · 场地 · 风。 */
+export function environmentCompactLabel(environment?: MatchEnvironment | null): string {
+  if (!environment) return '标准晴天'
+  if (environment.weather === 'clear' && environment.surface === 'mud') {
+    const wind = environment.windSpeed > 0.1 ? `${WIND_DIRECTIONS[environment.windDir].label} ${Math.round(environment.windSpeed)}m/s` : '无风'
+    return `雨后 · 泥地 · ${wind}`
+  }
+  const weather = environment.weather === 'clear' ? '晴' : environment.weather === 'rain' ? '雨' : environment.weather === 'snow' ? '雪' : '扬沙'
+  const surface = environment.surface === 'grass' ? '草皮' : environment.surface === 'mud' ? '泥地' : environment.surface === 'snow' ? '积雪' : '沙地'
+  const wind = environment.windSpeed > 0.1 ? `${WIND_DIRECTIONS[environment.windDir].label} ${Math.round(environment.windSpeed)}m/s` : '无风'
+  return `${weather} · ${surface} · ${wind}`
+}
+
+/** 环境的可读提示：先说来向，再说球路偏向，最后附既有物理边界。 */
+export function environmentTooltip(environment?: MatchEnvironment | null): string {
+  if (!environment) return '标准晴天 · 标准草皮 · 无风'
+  return `${officialEnvironmentSummary(environment)}。${officialWindFromText(environment)}；${officialWindTowardText(environment)}。${officialEnvironmentHint(environment)}`
+}
+
+/** 赛程/战报里的环境标签（带完整提示）。 */
+export function environmentTag(environment?: MatchEnvironment | null): string {
+  if (!environment) return ''
+  return `<span class="tag env-tag" title="${esc(environmentTooltip(environment))}">${esc(environmentCompactLabel(environment))}</span>`
 }

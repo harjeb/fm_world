@@ -3672,7 +3672,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const theirs = home ? live.input.away : live.input.home
       const traceInfo = liveTraceHeaderOf(id)
       return {
-        context: { isLeague: true, round: live.input.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
+        context: { isLeague: true, round: live.input.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true, ...(live.input.environment ? { environment: structuredClone(live.input.environment) } : {}) },
         engineState: live.state,
         instructions: [],
         lineup: structuredClone(mine.team.lineup),
@@ -3695,7 +3695,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!live.state || mine.coachId !== account.id) continue
       const traceInfo = liveTraceHeaderOf(id)
       return {
-        context: { isLeague: false, mode: 'cup', cupId: `season-${cup.id}`, cupFixtureId: fixture.id, round: fixture.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
+        context: { isLeague: false, mode: 'cup', cupId: `season-${cup.id}`, cupFixtureId: fixture.id, round: fixture.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true, ...(live.input.environment ? { environment: structuredClone(live.input.environment) } : {}) },
         engineState: live.state, instructions: [], lineup: structuredClone(mine.team.lineup), startedAt: live.input.kickoffAt, coachPausesLeft: 0, preplayed: true,
         ...(live.input.competition?.extraTimeVersion === 1 ? { extendedLive: true as const } : {}),
         liveJobId: id,
@@ -3722,7 +3722,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!state || mine.coachId !== account.id) return
     const trace = liveTraceHeaderOf(id)
     return {
-      context: { isLeague: false, mode: 'cup', cupId: CLASSIC_CUP_ID, cupFixtureId: fixture.id, round: fixture.round, opponentId: opp.team.id, opponentName: opp.team.name, seed: input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
+      context: { isLeague: false, mode: 'cup', cupId: CLASSIC_CUP_ID, cupFixtureId: fixture.id, round: fixture.round, opponentId: opp.team.id, opponentName: opp.team.name, seed: input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true, ...(input.environment ? { environment: structuredClone(input.environment) } : {}) },
       engineState: state, lineup: structuredClone(mine.team.lineup), instructions: [], startedAt, coachPausesLeft: 0,
       preplayed: true, liveJobId: id,
       ...(fixture.round >= 4 ? { extendedLive: true as const } : {}),

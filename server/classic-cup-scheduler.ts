@@ -1,4 +1,4 @@
-import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_LOCK_MS, closeClassicCupEnrollment, settleClassicFixture, type ClassicCup, type ClassicEntry, type ClassicFixture } from '../src/game/events/classic-cup.ts'
+import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_LOCK_MS, classicRoundEnvironment, closeClassicCupEnrollment, settleClassicFixture, type ClassicCup, type ClassicEntry, type ClassicFixture } from '../src/game/events/classic-cup.ts'
 import { prepareClassicSide } from '../src/game/events/classic-cup-lineup.ts'
 import { LEAGUE_REALTIME_MS } from '../src/game/match/time.ts'
 import { DAY_MS } from '../src/game/calendar.ts'
@@ -51,10 +51,12 @@ export function refreshClassicCup(cup: ClassicCup, queue: MatchQueue, now: numbe
     const kickoffAt = cup.kickoffs[fixture.round - 1]
     const id = classicJobId(cup, fixture)
     if (now < kickoffAt - CLASSIC_CUP_LOCK_MS || queue.entries.has(id)) continue
+    const environment = classicRoundEnvironment(cup, fixture.round)
     const job: MatchJob = {
       id, season: cup.seasonIndex, divisionId: 'classic-national', classicFixtureId: fixture.id, round: fixture.round,
       kickoffAt, lockedAt: kickoffAt - CLASSIC_CUP_LOCK_MS, seed: splitSeed(cup.seed, fixture.id), gameDayMs: DAY_MS,
       home: lock(cup.entries[fixture.homeId], fixture.round, kickoffAt), away: lock(cup.entries[fixture.awayId], fixture.round, kickoffAt),
+      ...(environment ? { environment } : {}),
     }
     if (queue.enqueue(job, true)) queued = true
   }

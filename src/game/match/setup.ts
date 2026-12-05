@@ -16,6 +16,7 @@ import { suspendedPlayerIds } from '../discipline.ts'
 import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
+import { isOfficialEnvironmentContext } from './official-environment.ts'
 import { matchPerformanceOf } from '../economy.ts'
 import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
@@ -175,6 +176,8 @@ export function simulateAIvsAIState(
   homeStadiumStage?: number,
   seasonIndex?: number,
   knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
+  /** 正式赛环境（S5+）；缺省 = 标准环境，旧比赛逐位不变。 */
+  environment?: import('../match/environment.ts').MatchEnvironment,
 ) {
   const bondOptions = (team: AITeam) => {
     const ids = coachBondIdsFor(team.id, team, team.players, seasonIndex ?? 0)
@@ -185,6 +188,7 @@ export function simulateAIvsAIState(
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
+    ...(environment ? { environment } : {}),
     home: homeInput,
     away: withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs),
     knockout,
@@ -256,6 +260,7 @@ export function createMatchRecord(game: { season?: { index: number }; lineup: Li
     stage: context.stage,
     cupId: context.cupId,
     cupFixtureId: context.cupFixtureId,
+    ...(state.environment && isOfficialEnvironmentContext(context) ? { environment: structuredClone(state.environment) } : {}),
     ...(context.shootoutOffset ? { aggregateScore: { home: state.score.home + context.shootoutOffset.home, away: state.score.away + context.shootoutOffset.away } } : {}),
     round: context.round,
     homeId: home.id,

@@ -33,6 +33,7 @@ import { pruneChemistry, recordMatchChemistry } from './chemistry.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints } from './style-imprint.ts'
 import { playerFixture, roundKickoffAt } from './lineup-lock.ts'
 import { beijingDayIndex } from './calendar.ts'
+import { buildLeagueEnvironmentPlan, leagueRoundEnvironment } from './match/official-environment.ts'
 import { extractMatchPerfs, fixtureKickoffMs, recordOfflineMatchPerfs, refreshOfflineDailyBestXI } from './daily-best-xi.ts'
 
 export { LINEUP_LOCK_MS, lineupLockState, playerFixture, roundKickoffAt } from './lineup-lock.ts'
@@ -47,11 +48,25 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-export function createSeason(seed: number, aiTeams: AITeam[], clubName: string, startedAt = latestKickoffAt(Date.now()), clockShift = 0): SeasonState {
+export function createSeason(
+  seed: number,
+  aiTeams: AITeam[],
+  clubName: string,
+  startedAt = latestKickoffAt(Date.now()),
+  clockShift = 0,
+  /** 旧版无世界存档的单联赛：S5 起按世界种子 + 赛季号生成固定环境排期。 */
+  official?: { index?: number; worldSeed?: number; divisionId?: string },
+): SeasonState {
   const ids = [PLAYER_TEAM_ID, ...aiTeams.map((team) => team.id)]
   const fixtures = buildFixtures(ids, startedAt, clockShift)
+  const index = official?.index ?? 1
+  const environmentPlan = buildLeagueEnvironmentPlan({
+    worldSeed: official?.worldSeed ?? seed,
+    seasonIndex: index,
+    divisionId: official?.divisionId ?? 'local',
+  })
   const season: SeasonState = {
-    index: 1,
+    index,
     round: 1,
     fixtures,
     table: [],
@@ -64,6 +79,7 @@ export function createSeason(seed: number, aiTeams: AITeam[], clubName: string, 
     roundGameDays: AVERAGE_ROUND_GAME_DAYS,
     kickoffSchedule: KICKOFF_SCHEDULE,
     ...(clockShift ? { clockShift } : {}),
+    ...(environmentPlan ? { environmentPlan } : {}),
   }
   const names = new Map<string, string>([[PLAYER_TEAM_ID, clubName], ...aiTeams.map((team) => [team.id, team.name] as [string, string])])
   season.table = computeTable(ids, fixtures, names)
@@ -105,7 +121,11 @@ export function startNextSeason(game: GameState, now = Date.now()): { ok: boolea
   const index = season.index + 1
   // 老的单联赛存档：新赛季从（存档时钟）最近一个开赛时间点开始，跳过的时间继续算数；时间正常向后走时游戏日历跳到下一年 11/01。
   const nextStartedAt = latestKickoffAt(now, season.clockShift)
-  const next = createSeason(splitSeed(game.seed, `season-${index}`), game.aiTeams, game.clubName, nextStartedAt, season.clockShift)
+  const next = createSeason(splitSeed(game.seed, `season-${index}`), game.aiTeams, game.clubName, nextStartedAt, season.clockShift, {
+    index,
+    worldSeed: game.seed,
+    divisionId: season.divisionId ?? 'local',
+  })
   next.index = index
   if (nextStartedAt >= season.startedAt) {
     const nextCreatedAt = calendarStartForSeason(nextStartedAt, index)
@@ -460,6 +480,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   if (!homeAI && fixture.homeId !== PLAYER_TEAM_ID) return null
   if (!awayAI && fixture.awayId !== PLAYER_TEAM_ID) return null
   if (!game.shared) for (const ai of [homeAI, awayAI]) if (ai) ensureAIStyleImprints(ai.players, game.season.index)
+  const environment = leagueRoundEnvironment(game.season, fixture.round)
   const context: MatchContext = {
     isLeague: true,
     round: fixture.round,
@@ -468,6 +489,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     seed: splitSeed(game.season.seed, `fixture-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
     homeAway: fixture.homeId === PLAYER_TEAM_ID ? 'home' : 'away',
     durationSeconds: LEAGUE_MATCH_SECONDS,
+    ...(environment ? { environment } : {}),
   }
   // 旧补赛流程由调用方结算体能；启用赛前轮换时，直接调用本函数也必须按开球时的体能判断。
   if ((game.autoSubs ?? emptyAutoSubs()).preMatchStaminaBelow != null) settleGameConditions(game, now)
@@ -531,7 +553,8 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     if (!game.shared) for (const ai of [home, away]) ensureAIStyleImprints(ai.players, game.season.index)
     const seed = splitSeed(game.season.seed, `ai-${round}-${fixture.homeId}-${fixture.awayId}`)
     const homeStadiumStage = game.aiClubs?.[home.id]?.economy.stadium ?? 1
-    const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1)
+    const environment = leagueRoundEnvironment(game.season, round)
+    const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1, undefined, environment)
     recordMatchInjuries(game, state, now, historical)
     recordMatchDiscipline(game, state)
     if (Object.isFrozen(fixture)) {
@@ -551,6 +574,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       seed,
       homeAway: 'home',
       durationSeconds: LEAGUE_MATCH_SECONDS,
+      ...(environment ? { environment } : {}),
     })
     record.autoSimulated = true
     settleLocalStyleImprints(game, record)
@@ -728,6 +752,7 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   const opponentId = fixture.homeId === PLAYER_TEAM_ID ? fixture.awayId : fixture.homeId
   const ai = game.aiTeams.find((team) => team.id === opponentId)
   if (!ai) return { ok: false, error: '找不到对手' }
+  const environment = leagueRoundEnvironment(game.season, game.season.round)
   const context: MatchContext = {
     isLeague: true,
     round: game.season.round,
@@ -737,6 +762,7 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
     homeAway: fixture.homeId === PLAYER_TEAM_ID ? 'home' : 'away',
     durationSeconds: LEAGUE_MATCH_SECONDS,
     offside: true,
+    ...(environment ? { environment } : {}),
   }
   if (!game.shared) ensureAIStyleImprints(ai.players, game.season.index)
   // 开球前把休息恢复的体能结算到现在，再生成本场阵容，不改变保存的默认阵容。

@@ -8,7 +8,10 @@ import { renderRankTrendChart } from '../rank-chart.ts'
 import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupRuleDescription, worldLeagueZones } from '../league-zones.ts'
 import { isOnlineMode, onlineKickoffPending, serverNow } from '../../online.ts'
 import { clubLook, clubName, crest, emptyState, fixtureRow, icon, leagueTable, ownName, pageHead, panel, teamForm, resultPill, tag, type FormResult } from '../components.ts'
-import { esc, kickoffTimeLabel, seasonCupRoundLabel } from '../format.ts'
+import { environmentCompactLabel, environmentTooltip, esc, kickoffTimeLabel, seasonCupRoundLabel } from '../format.ts'
+import { leagueRoundEnvironment } from '../../game/match/official-environment.ts'
+import { seasonCupRoundEnvironment } from '../../game/season-cups.ts'
+import type { MatchEnvironment } from '../../game/match/environment.ts'
 import { game, ui } from '../state.ts'
 
 function tierNote(): string {
@@ -38,6 +41,7 @@ type MyFixtureRow = {
   opponent: string
   played: boolean
   score?: { home: number; away: number }
+  environment?: MatchEnvironment
 }
 
 /** 我的联赛赛程：开赛时间跟赛季日历走，不受杯赛加赛影响。 */
@@ -54,6 +58,7 @@ function myLeagueFixtures(): MyFixtureRow[] {
       opponent: home ? fixture.awayId : fixture.homeId,
       played: fixture.played,
       score: fixture.score,
+      environment: leagueRoundEnvironment(game.season, fixture.round),
     }
   })
 }
@@ -79,6 +84,7 @@ function myCupFixtures(): MyFixtureRow[] {
           opponent: home ? fixture.awayId : fixture.homeId,
           played: fixture.played,
           score: fixture.score,
+          environment: seasonCupRoundEnvironment(cup, round.round),
         }
       }))
   })
@@ -102,7 +108,7 @@ function myFixtures(): string {
     }
     return `<tr class="${fixture.key === rows[anchor]?.key ? 'me' : ''}">
       <td class="num-text dim">${esc(kickoffTimeLabel(fixture.kickoffAt))}</td>
-      <td>${tag(esc(fixture.competition), fixture.competitionTone)} <small class="muted">${esc(fixture.roundLabel)}</small></td>
+      <td>${tag(esc(fixture.competition), fixture.competitionTone)} <small class="muted">${esc(fixture.roundLabel)}</small>${fixture.environment ? `<br><small class="muted fx-env" title="${esc(environmentTooltip(fixture.environment))}">${esc(environmentCompactLabel(fixture.environment))}</small>` : ''}</td>
       <td class="dim">${fixture.home ? '主' : '客'}</td>
       <td>${clubName(fixture.opponent)}</td>
       <td class="num">${result || '<span class="muted small">未赛</span>'}</td>
@@ -155,13 +161,14 @@ export function renderSeason(): string {
   const roundFixtures = viewRound === season.round
     ? currentRoundFixtures(game)
     : season.fixtures.filter((item) => item.round === viewRound)
+  const nextEnvironment = fixture ? leagueRoundEnvironment(game.season, fixture.round) : undefined
   const actions = [
     game.activeMatch ? `<button class="btn primary" data-nav="match">${icon('play', 14)}继续比赛</button>` : '',
     season.finished ? `<button class="btn primary" data-action="next-season">${icon('play', 14)}开始下一赛季</button>` : '',
     !season.finished && fixture && !fixture.played && !game.activeMatch
       ? (isOnlineMode()
         ? `<span class="continue-wait">${icon('clock', 14)}下场比赛倒计时 · ${esc(nextMatchCountdown(game, serverNow()))}</span>`
-        : `<button class="btn primary" data-action="start-league">${icon('play', 14)}跳至下一轮 · 对阵 ${esc(teamName(game, fixture.homeId === PLAYER_TEAM_ID ? fixture.awayId : fixture.homeId))}</button>`)
+        : `<button class="btn primary" data-action="start-league"${nextEnvironment ? ` title="${esc(environmentTooltip(nextEnvironment))}"` : ''}>${icon('play', 14)}跳至下一轮 · 对阵 ${esc(teamName(game, fixture.homeId === PLAYER_TEAM_ID ? fixture.awayId : fixture.homeId))}${nextEnvironment ? ` · ${esc(environmentCompactLabel(nextEnvironment))}` : ''}</button>`)
       : '',
     !fixture && !season.finished && !game.activeMatch ? '<button class="btn" data-action="sim-round">模拟本轮</button>' : '',
   ].join('')
@@ -177,7 +184,7 @@ export function renderSeason(): string {
     <div class="grid season-grid">
       ${panel('积分榜', leagueTable(season.table, { tier: season.tier, ...worldLeagueZones(game.world), fixtures: season.fixtures, ratings: clubRatings(game) }), { flush: true })}
       <div class="dash-col">
-        ${panel(`第 ${viewRound} 轮赛程`, `<div class="fx-list">${roundFixtures.map((item) => fixtureRow(item)).join('') || emptyState('本轮没有比赛。')}</div>
+        ${panel(`第 ${viewRound} 轮赛程`, `<div class="fx-list">${roundFixtures.map((item) => fixtureRow(item, { environment: leagueRoundEnvironment(game.season, viewRound) })).join('') || emptyState('本轮没有比赛。')}</div>
           ${viewRound === season.round && !fixture && !season.finished ? '<p class="hint pad">本轮没有你的比赛，等待服务器结算。</p>' : ''}`, {
           flush: true,
           aside: `<div class="pager-inline">

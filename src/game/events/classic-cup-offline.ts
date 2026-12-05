@@ -6,7 +6,7 @@ import { LOGIC_MATCH_SECONDS } from '../match/time.ts'
 import { prepareClassicSide } from './classic-cup-lineup.ts'
 import { prepareMatchInjuries } from '../injury.ts'
 import { splitSeed } from '../rng.ts'
-import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, classicEntryOf, classicTableOf, closeClassicCupEnrollment, createClassicCup, settleClassicFixture, type ClassicEntry } from './classic-cup.ts'
+import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, classicEntryOf, classicRoundEnvironment, classicTableOf, closeClassicCupEnrollment, createClassicCup, settleClassicFixture, type ClassicEntry } from './classic-cup.ts'
 
 export const LOCAL_CLASSIC_COACH = 'local'
 export type OfflineClassicGame = Pick<GameState, 'classicCup' | 'classicCupReplays' | 'classicCupFinishes' | 'challengeHistory' | 'seed' | 'season' | 'shared'>
@@ -39,6 +39,7 @@ export function playDueOfflineClassicRound(game: OfflineClassicGame, now = Date.
   const round = table.round, kickoffAt = cup.kickoffs[round - 1]
   if (now < kickoffAt) return { ok: false, error: '本轮尚未开球' }
   const knockout = round >= 4
+  const environment = classicRoundEnvironment(cup, round)
   for (const fixture of activeClassicFixtures(table)) {
     if (fixture.score) continue
     const home = cup.entries[fixture.homeId], away = cup.entries[fixture.awayId]
@@ -46,13 +47,14 @@ export function playDueOfflineClassicRound(game: OfflineClassicGame, now = Date.
     const isOwn = own.id === home.id || own.id === away.id
     const seed = splitSeed(cup.seed, fixture.id)
     const h = inputOf(home, round), a = inputOf(away, round)
-    const engine = new PesEngine({ seed, home: h.input, away: a.input, knockout, ...(knockout ? { extraTimeVersion: 1 as const } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
+    const engine = new PesEngine({ seed, ...(environment ? { environment } : {}), home: h.input, away: a.input, knockout, ...(knockout ? { extraTimeVersion: 1 as const } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
     prepareMatchInjuries(engine.state, Object.fromEntries([...Object.keys(home.injuryDays ?? {}), ...Object.keys(away.injuryDays ?? {})].map(id => [id, kickoffAt + 1])), kickoffAt)
     const kickoff = isOwn ? engine.serialize() : undefined
     const theirs = homeAway === 'home' ? a : h
     const record = createMatchRecord({ season: { index: cup.seasonIndex }, lineup: homeAway === 'home' ? h.lineup : a.lineup }, engine.simulate(), {
       isLeague: false, mode: 'cup', cupId: CLASSIC_CUP_ID, cupFixtureId: fixture.id, recordKey: fixture.id,
       round, seed, homeAway, knockout, durationSeconds: LOGIC_MATCH_SECONDS, opponentId: theirs.input.id, opponentName: theirs.input.name,
+      ...(environment ? { environment } : {}),
     })
     record.createdAt = kickoffAt
     if (settleClassicFixture(cup, table, fixture, record) && kickoff) {
