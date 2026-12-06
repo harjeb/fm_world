@@ -49,6 +49,28 @@ describe('手机端 UI 导航与适配', () => {
     ui.mobileNavOpen = false
   })
 
+  it.each([
+    [875, '875'],
+    [1_250, '1.3K'],
+    [2_450_000, '2.5M'],
+    [1_200_000_000, '1.2B'],
+    [-1_250_000, '-1.3M'],
+  ])('renders a compact mobile balance for %i and keeps the full amount', async (balance, compact) => {
+    const { economyOf } = await import('../src/game/economy.ts')
+    const { game } = await import('../src/ui/state.ts')
+    const { renderTopbar } = await import('../src/ui/screens/shell.ts')
+    const economy = economyOf(game)
+    const previousBalance = economy.balance
+    try {
+      economy.balance = balance
+      const topbar = renderTopbar()
+      expect(topbar).toContain(`<span class="top-balance-full">${balance.toLocaleString()}</span>`)
+      expect(topbar).toContain(`<span class="top-balance-compact" aria-hidden="true">${compact}</span>`)
+    } finally {
+      economy.balance = previousBalance
+    }
+  })
+
   it('手机端全屏弹窗覆盖规则置于 style.css 末尾，不被后置弹窗 margin-top 覆盖', () => {
     const css = fs.readFileSync(path.resolve('src/style.css'), 'utf8')
     const negoIdx = css.indexOf('.nego-modal { max-width:')

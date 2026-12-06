@@ -207,8 +207,10 @@ function supportChip(): string {
   return `<button type="button" class="btn ghost top-support" data-action="support-open" title="请作者加个鸡腿（爱发电 · 纯一次性赞赏，无任何游戏性功能）" aria-label="爱发电赞赏作者">${icon('drumstick', 16)}</button>`
 }
 
+const compactBalanceFormatter = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
 export function renderTopbar(): string {
-  const economy = economyOf(game)
+  const { balance } = economyOf(game)
   const online = onlineState.status === 'online'
   const account = onlineState.user ? esc(onlineState.user.username) : '登录 / 注册'
   const sync = !online ? '' : onlineState.error ? '同步失败' : onlineState.connected ? '已同步' : '连接中'
@@ -221,7 +223,7 @@ export function renderTopbar(): string {
         : isOnlineMode()
           ? `<div class="top-stat optional"><span>下场比赛</span><b>${esc(nextMatchCountdown(game, serverNow()))}</b></div>`
           : `<div class="top-stat optional"><span>距下一轮</span><b>${esc(matchdayCountdown(game))}</b></div>`}
-      <div class="top-stat top-stat-balance"><span>余额</span><b>${economy.balance.toLocaleString()}</b></div>
+      <div class="top-stat top-stat-balance"><span>余额</span><b><span class="top-balance-full">${balance.toLocaleString()}</span><span class="top-balance-compact" aria-hidden="true">${compactBalanceFormatter.format(balance)}</span></b></div>
       <div class="top-stat optional"><span>转会窗</span><b class="${transferWindowOpen(game) ? 'ok' : 'muted'}">${transferWindowOpen(game) ? '开放' : '关闭'}</b></div>
     </div>
     <div class="top-actions">
