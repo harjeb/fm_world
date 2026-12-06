@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.3.3'
+export const APP_VERSION = 'v1.3.4'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,38 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.4',
+    date: '2026-12-06',
+    headline: '商店新增每赛季属性突破书，传奇教练上限加成调整',
+    summary: '商店新增全部 12 项主属性的赛季限购属性突破书，与巅峰之路突破卡共享每人单项 2 次上限；球员属性同步展示已突破次数，并回调传奇教练的全主属性培养上限加成。',
+    items: [
+      {
+        badge: '商店上新',
+        tone: 'gold',
+        title: '每赛季上架 12 本单属性突破书（+100 / 500 点）',
+        desc: '商店「属性突破书」栏目每赛季固定上架全部 12 项主属性突破书（外场 7 项 + 门将 5 项，传球通用），每项每赛季限兑 1 本、售价 500 商店点数，兑换后跨赛季保留库存，可直接在商店选球员使用，将对应主属性个人上限 +100（硬顶 2000）。',
+      },
+      {
+        badge: '规则调整',
+        tone: 'warn',
+        title: '单属性突破共享 2 次上限',
+        desc: '每名球员的每一项主属性最多可突破 2 次（商店属性突破书与巅峰之路属性突破卡共享此上限），达到上限后不再消耗道具。',
+      },
+      {
+        badge: '界面优化',
+        tone: 'good',
+        title: '球员属性显示已突破次数',
+        desc: '球员详情弹窗、培养页属性表与球员名单表均同步展示各项主属性的突破次数（0/2～2/2），方便直观规划突破书与突破卡分配。',
+      },
+      {
+        badge: '平衡调整',
+        tone: 'gold',
+        title: '传奇教练培养上限加成回调',
+        desc: '传奇教练提供的全主属性培养上限加成由金档 +100 / 彩档 +200 调整为金档 +50 / 彩档 +100，并同步更新教练面板展示说明。',
+      },
+    ],
+  },
   {
     version: 'v1.3.3',
     date: '2026-12-06',
