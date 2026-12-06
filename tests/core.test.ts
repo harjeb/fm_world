@@ -80,10 +80,10 @@ describe('CA / PA 与初始数据', () => {
     expect(none / full).toBeCloseTo(0.6, 5)
   })
 
-  it('500 名真实球星，20 队每队 25 人（11 人制），每队 1-3 名真实球星', () => {
-    expect(PLAYER_SEEDS).toHaveLength(500)
-    expect(new Set(PLAYER_SEEDS.map((seed) => seed.name)).size).toBe(500)
-    expect(new Set(PLAYER_SEEDS.map((seed) => seed.enName)).size).toBe(500)
+  it('700 real stars, with the original league squad sizes and star allocations', () => {
+    expect(PLAYER_SEEDS).toHaveLength(700)
+    expect(new Set(PLAYER_SEEDS.map((seed) => seed.name)).size).toBe(700)
+    expect(new Set(PLAYER_SEEDS.map((seed) => seed.enName)).size).toBe(700)
     const game = createInitialGame(1)
     expect(game.roster).toHaveLength(ELEVEN_SQUAD_SIZE)
     expect(game.aiTeams).toHaveLength(19)

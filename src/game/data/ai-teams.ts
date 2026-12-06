@@ -1,5 +1,5 @@
 import type { AITeam, AITeamDef, FormationId, Player, Position, Tactics } from '../types.ts'
-import { PLAYER_SEEDS, createPlayerFromSeed } from './players.ts'
+import { LEGACY_PLAYER_COUNT, PLAYER_SEEDS, createPlayerFromSeed, seedById } from './players.ts'
 import { createRandomPlayer, randomSquadPositionTemplate } from './random-players.ts'
 import { allocateNaturalSquad } from '../natural-positions.ts'
 import { autoFillLineup, validateLineup } from '../squad.ts'
@@ -72,9 +72,9 @@ function makeDefWithId(def: AITeamDef, id: string, name?: string): AITeamDef {
 export function buildLeague(seed: number, clubName = '青训联队'): LeagueSetup {
   const rng = derivedRng(seed, 'league-setup')
   const allStars = PLAYER_SEEDS.map(createPlayerFromSeed)
-  const available = [...allStars].sort((a, b) => {
-    const tierA = PLAYER_SEEDS.find((s) => s.id === a.seedId)?.tier ?? 0
-    const tierB = PLAYER_SEEDS.find((s) => s.id === b.seedId)?.tier ?? 0
+  const available = allStars.slice(0, LEGACY_PLAYER_COUNT).sort((a, b) => {
+    const tierA = seedById(a.seedId)?.tier ?? 0
+    const tierB = seedById(b.seedId)?.tier ?? 0
     return tierB - tierA || caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0)
   })
   const usedStars = new Set<string>()

@@ -2,11 +2,12 @@ import type { AttrKey, TraitId } from '../types.ts'
 import { ATTR_META } from './attributes.ts'
 import { TRAITS, type BaseTraitId } from './skills.ts'
 import { STAR_TRAITS } from './star-traits.generated.ts'
+import { FM27_STAR_TRAITS } from './star-traits-fm27.generated.ts'
 import { starKeeperProfile, starKeeperTrait } from './star-keepers.ts'
 import { TSUBASA_TRAITS, type TsubasaTraitId } from './tsubasa-specials.ts'
 
 /**
- * 球星专属特性：500 名真实球星每人一个，不重复。
+ * Each real star has a distinct trait; the original records remain frozen for saved matches.
  * 可以是概率加属性（“每次动作 5% 概率射术 +500”），
  * 也可以直接改结果（“单刀时射正率 +5%”）或者别的玩法（全队光环、进球回血、越进越猛）。
  *
@@ -130,7 +131,7 @@ export function starTraitId(seedId: string): TraitId {
 
 export function starTraitOf(id: TraitId): StarTrait | undefined {
   // New keeper identities use new trait IDs; old snapshots keep their original mechanics.
-  return starKeeperTrait(id) ?? STAR_TRAITS[id] ?? TSUBASA_TRAITS[id as TsubasaTraitId]
+  return starKeeperTrait(id) ?? STAR_TRAITS[id] ?? FM27_STAR_TRAITS[id] ?? TSUBASA_TRAITS[id as TsubasaTraitId]
 }
 
 export function traitNameOf(id: TraitId): string {

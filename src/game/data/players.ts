@@ -1,16 +1,17 @@
 import type { AttrKey, Attributes, BaseTraitId, Foot, Position, PositionTable, Player, SkillId, StyleId, TraitId } from '../types.ts'
 import { starTraitId, traitNameOf } from './star-traits.ts'
 import { starKeeperProfile } from './star-keepers.ts'
-import { inferDetailedPositions } from '../detailed-positions.ts'
+import { DETAILED_TO_POSITION, inferDetailedPositions } from '../detailed-positions.ts'
 import { backfillNaturalPlayer } from '../natural-positions.ts'
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS } from '../types.ts'
 import { caCeilingOf, caOf } from '../ca.ts'
-import { attrLimit, attrMax, attrStorage, HIDDEN_ATTR_MAX, isMainAttr } from '../scale.ts'
+import { attrLimit, attrMax, attrStorage, HIDDEN_ATTR_MAX, isMainAttr, mainAttrsFor } from '../scale.ts'
 import { CEILING_JITTER, ceilingRoom, normalizeCeilings, profileFromWeights } from './attr-profile.ts'
 import { fmProfileFor } from './fm-profiles.generated.ts'
 import { curatedProfileFor } from './profiles-curated.ts'
 import { canLearnSkill, TRAITS } from './skills.ts'
 import { EXTRA_SEEDS } from './extra-stars.ts'
+import { FM27_STARS } from './fm27-stars.ts'
 import { deriveAppearanceId } from '../appearance.ts'
 
 export type PlayerSeed = {
@@ -24,6 +25,7 @@ export type PlayerSeed = {
   style: StyleId
   foot: Foot
   height: number
+  source?: 'fm27'
 }
 
 export type SeedTuple = [
@@ -258,6 +260,7 @@ const BASE_SEEDS: SeedTuple[] = [
 ]
 
 const SEEDS: SeedTuple[] = [...BASE_SEEDS, ...EXTRA_SEEDS]
+export const LEGACY_PLAYER_COUNT = SEEDS.length
 
 const STYLE_KEYS: Record<StyleId, Partial<Record<AttrKey, number>>> = {
   gk_wall: { reflexes: 1, handling: 0.95, oneOnOne: 0.85, composure: 0.8, defPos: 0.7, passing: 0.5 },
@@ -540,6 +543,11 @@ function cloneSeedPlayer(template: Player): Player {
 }
 
 const seedPlayerCache = new WeakMap<PlayerSeed, Player>()
+const FM27_STARTING_CA_BONUS = 10
+const FM27_CA_CATCH_UP_TARGET = 250
+// Close part of the gap rather than setting a flat floor, keeping the lower-end ordering.
+// Calibrated on the expansion roster to bring its mean starting CA to 250.
+const FM27_CA_CATCH_UP_SHARE = 0.684
 let officialSeedSet: WeakSet<PlayerSeed> | null = null
 
 export function createPlayerFromSeed(seed: PlayerSeed): Player {
@@ -627,6 +635,21 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
     basePersonality: { ...personality },
     style: seed.style,
   } as Player
+  if (seed.source === 'fm27') {
+    // CA is quadratic in the main attributes. Scale their contribution only, leaving hidden stats and caps intact.
+    const main = mainAttrsFor(isGk)
+    const hiddenOnly = { ...attrs }
+    for (const key of main) hiddenOnly[key] = 0
+    const unboostedCa = caOf(attrs, isGk)
+    const mainCa = unboostedCa - caOf(hiddenOnly, isGk)
+    if (mainCa > 0) {
+      const previousCa = unboostedCa + FM27_STARTING_CA_BONUS
+      const catchUp = Math.max(0, FM27_CA_CATCH_UP_TARGET - previousCa) * FM27_CA_CATCH_UP_SHARE
+      const bonusScale = Math.sqrt(1 + (FM27_STARTING_CA_BONUS + catchUp) / mainCa)
+      for (const key of main) attrs[key] = Math.min(finalCeilings[key], Math.round(attrs[key] * bonusScale * 10) / 10)
+      player.baseAttrs = { ...attrs }
+    }
+  }
   if (seed.era !== 'random') backfillNaturalPlayer(player)
   if (isOfficial) {
     seedPlayerCache.set(seed, player)
@@ -635,7 +658,7 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
   return player
 }
 
-export const PLAYER_SEEDS: PlayerSeed[] = SEEDS.map((tuple, index) => {
+const legacyPlayerSeeds = SEEDS.map((tuple, index): PlayerSeed => {
   const [name, enName, country, era, tier, pos, style, foot = 'R', height] = tuple
   return {
     id: `p${String(index + 1).padStart(3, '0')}`,
@@ -650,6 +673,14 @@ export const PLAYER_SEEDS: PlayerSeed[] = SEEDS.map((tuple, index) => {
     height: height ?? (pos === 'GK' ? 188 : pos === 'CB' ? 187 : pos === 'ST' ? 183 : pos === 'W' ? 178 : 180),
   }
 })
+
+export const PLAYER_SEEDS: PlayerSeed[] = [
+  ...legacyPlayerSeeds,
+  ...FM27_STARS.map(({ id, name, enName, country, tier, positions, style, foot, height }): PlayerSeed => ({
+    id, name, enName, country, era: '2020s', tier, pos: DETAILED_TO_POSITION[positions[0]], style, foot, height,
+    source: 'fm27',
+  })),
+]
 
 officialSeedSet = new WeakSet(PLAYER_SEEDS)
 const PLAYER_SEED_BY_ID = new Map<string, PlayerSeed>(PLAYER_SEEDS.map((seed) => [seed.id, seed]))
@@ -704,4 +735,4 @@ export const PLAYER_STYLE_LABEL: Record<StyleId, string> = {
   st_false9: '伪九号',
 }
 
-export const PLAYER_COUNT = SEEDS.length
+export const PLAYER_COUNT = PLAYER_SEEDS.length

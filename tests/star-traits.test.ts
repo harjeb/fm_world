@@ -72,10 +72,11 @@ function neutralize(engine: MatchEngine): void {
 const attrTrait = (attr: 'tackling' | 'shooting' | 'passing' | 'strength', chance = 100, bonus = 90): StarEffect => ({ kind: 'attr', attr, chance, bonus })
 
 describe('冻结的初版 500 个球星特性数据（旧比赛仍引用）', () => {
-  const all = () => PLAYER_SEEDS.map((seed) => STAR_TRAITS[`star_${seed.id}`])
+  const legacySeeds = PLAYER_SEEDS.slice(0, 500)
+  const all = () => legacySeeds.map((seed) => STAR_TRAITS[`star_${seed.id}`])
 
   it('500 名球星每人一个，id、名字和效果都不重复', () => {
-    expect(PLAYER_SEEDS).toHaveLength(500)
+    expect(legacySeeds).toHaveLength(500)
     expect(all().every(Boolean)).toBe(true)
     expect(Object.keys(STAR_TRAITS)).toHaveLength(500)
     expect(new Set(all().map((trait) => trait.name)).size).toBe(500)
@@ -100,7 +101,7 @@ describe('冻结的初版 500 个球星特性数据（旧比赛仍引用）', ()
 
   it('名字是中文，不和通用特性重名；数值都在合理范围内', () => {
     const generic = new Set(Object.values(TRAITS).map((trait) => trait.name))
-    for (const seed of PLAYER_SEEDS) {
+    for (const seed of legacySeeds) {
       const trait = STAR_TRAITS[`star_${seed.id}`]
       const where = `${seed.name} ${JSON.stringify(trait)}`
       expect(generic.has(trait.name), where).toBe(false)
@@ -170,7 +171,7 @@ describe('冻结的初版 500 个球星特性数据（旧比赛仍引用）', ()
 
   it('加属性时，同星级的外场球员、同样没有条件，概率低的一次加得多', () => {
     for (const tier of [3, 4, 5]) {
-      const attrs = PLAYER_SEEDS.filter((seed) => seed.tier === tier && seed.pos !== 'GK')
+      const attrs = legacySeeds.filter((seed) => seed.tier === tier && seed.pos !== 'GK')
         .flatMap((seed) => {
           const trait = STAR_TRAITS[`star_${seed.id}`]
           return trait.kind === 'attr' && trait.when === 'any' ? [trait] : []
@@ -194,7 +195,7 @@ describe('冻结的初版 500 个球星特性数据（旧比赛仍引用）', ()
 
   it('星级越高，平均来说特性越强', () => {
     const byTier = (value: (trait: StarTrait) => number | null) => [3, 4, 5].map((tier) => {
-      const values = PLAYER_SEEDS.filter((seed) => seed.tier === tier).flatMap((seed) => {
+      const values = legacySeeds.filter((seed) => seed.tier === tier).flatMap((seed) => {
         const result = value(STAR_TRAITS[`star_${seed.id}`])
         return result === null ? [] : [result]
       })

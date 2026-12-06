@@ -879,7 +879,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
     }
   }
-  // 启动时核对全服 500 名真实球星归属与守恒：同步 AI 购入但未登记的球星，并找回因旧版换季漏记失踪的球星。
+  // Reconcile the real-player registry, including entries added since the save was written.
   sharedWorld.reserveStars ??= []
   const startupOwnerIds = new Set(Object.values(sharedWorld.owners))
   const starAudit = reconcileWorldStars({
