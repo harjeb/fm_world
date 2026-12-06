@@ -269,7 +269,7 @@ function scoreActivity(
     const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
     const base = authoredGain(attr, points, gk) * (1 + (coach?.attrs.includes(attr) ? coach.growth : 0))
     const raw = (base + (partnerPerMate * teammates + expectedFacilityBonus(session, attr)) * scaleRatio) * moodScale * campScale
-    const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, before, raw, gk) : raw
+    const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? hiddenOverflowGain(attr, before, raw, gk) : raw
     const delta = caDeltaForAttr(attr, before, ceiling, gain, gk)
     if (delta > 0) total += keyAttrs.has(attr) ? delta * 1.08 : delta
   }
@@ -369,13 +369,13 @@ function optionScore(session: TrainingSession, option: EventOption, keyAttrs: Re
       if (!(points > 0)) continue
       const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
       const raw = (authoredGain(attr, points * scale, gk) + expectedFacilityBonus(session, attr) * scaleRatio) * moodScale
-      const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, attrs[attr], raw, gk) : raw
+      const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? hiddenOverflowGain(attr, attrs[attr], raw, gk) : raw
       const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], gain, gk)
       if (delta > 0) total += (keyAttrs.has(attr) ? delta * 1.08 : delta) * 1000
     }
     for (const [attr, flat] of Object.entries(effect.flatAttrs ?? {}) as [AttrKey, number][]) {
       if (!(flat > 0)) continue
-      const gain = session.hiddenCeilingVersion === 1 ? hiddenOverflowGain(attr, attrs[attr], flat, gk) : flat
+      const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? hiddenOverflowGain(attr, attrs[attr], flat, gk) : flat
       const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], gain, gk)
       if (delta > 0) total += (keyAttrs.has(attr) ? delta * 1.08 : delta) * 1000
     }

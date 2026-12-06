@@ -26,6 +26,7 @@ import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/g
 import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visibleScoutReports, type ScoutReport, type ScoutSource, type ScoutTarget, type VisibleScoutReport } from '../src/game/scouting.ts'
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
+import { hiddenPotentialSummary } from '../src/game/hidden-ceilings.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
 import {
   PEAK_ENDLESS_CA_CAP,
@@ -305,9 +306,10 @@ function visibleGains(gains: Partial<Record<AttrKey, number>>, gk: boolean) {
   return result
 }
 
-export function playerView(player: GameState['roster'][number], game: GameState, now: number) {
+export function playerView(player: GameState['roster'][number], game: GameState, now: number, includeHiddenPotential = false) {
   const isGk = player.positions.GK > 0
   const activeRoute = player.routeId ?? null
+  const intangible = includeHiddenPotential ? hiddenPotentialSummary(player) : null
   return {
     id: player.id,
     name: player.name,
@@ -328,6 +330,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     positions: player.positions,
     detailedPositions: readDetailedPositions(player),
     ...visibleAttrs(player),
+    ...(intangible ? { hiddenPotential: intangible } : {}),
     personality: player.personality,
     traitId: player.traitId,
     traitName: traitNameOf(player.traitId),
@@ -384,7 +387,7 @@ function economyView(game: GameState) {
 
 function playerDetailView(player: GameState['roster'][number], game: GameState, now: number) {
   return {
-    ...playerView(player, game, now),
+    ...playerView(player, game, now, true),
     autoTraining: autoTrainingView(game, player.id),
     // 手动详情页只展示历史标题/正文，不展开历史收益。
     history: (player.history ?? []).map((entry) => ({ action: entry.action, week: entry.week, kind: entry.kind, title: entry.title, text: trainingLogText(entry, player.positions.GK > 0) })),
@@ -978,7 +981,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     transferOffers: (game.transferOffers ?? []).map((offer) => ({ ...offer, high: isHighOffer(offer, game) })),
     teams: game.aiTeams.map((team) => ({ id: team.id, name: team.name, strength: team.strength, style: team.style, formationId: team.formationId })),
     youth: youthView(game, now),
-    roster: game.roster.map((player) => playerView(player, game, now)),
+    roster: game.roster.map((player) => playerView(player, game, now, true)),
     lineup: game.lineup,
     autoSubs: game.autoSubs ?? emptyAutoSubs(),
     autoSubErrors: validateAutoSubPlan(game.roster, game.lineup, game.autoSubs ?? emptyAutoSubs()),

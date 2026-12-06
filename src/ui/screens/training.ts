@@ -6,6 +6,7 @@ import { autoPresetLabel, autoTrainingConfig, autoTrainingPresetsFor, autoTraini
 import { displayCA, initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { caCeilingOf } from '../../game/ca.ts'
 import { clubCeilingBonus, effectiveClubCeilings, effectiveTrainingCeilings } from '../../game/cup-rewards.ts'
+import { hiddenPotentialSummary } from '../../game/hidden-ceilings.ts'
 import { legendCoachCeilingBonus, legendCoachClubId } from '../../game/legend-coaches.ts'
 import { legendCoachPanel } from '../legend-coach.ts'
 import { branchProbability, eventChance, eventGrowthScale, failureChance, planTraining, REST_PARTNER_RECOVERY, trainingActionsForSeason, trainingActionsTotal, trainingDaysForSeason, trainingMaxBooks, trainingQualityChances, TRAINING_ACTION_INFO, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, weekOfAction, type TrainingRequest } from '../../game/training.ts'
@@ -768,6 +769,7 @@ function renderTrainingStart(player: Player): string {
   const base = { ...baseBuild(player) }
   const gk = player.positions.GK > 0
   const ceilingCa = caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))), gk)
+  const intangible = hiddenPotentialSummary(player)
   const seasonIndex = trainingSeasonIndex(game)
   const days = trainingDaysForSeason(seasonIndex)
   const slots = trainingActionsForSeason(seasonIndex)
@@ -776,6 +778,7 @@ function renderTrainingStart(player: Player): string {
     ${panel(esc(player.name), `
       <div class="tile-grid">
         ${tile('当前 CA', playerCA(player).toFixed(1), `原始 ${initialDisplayCA(player).toFixed(0)} · 上限 ${ceilingCa.toFixed(0)}`)}
+        ${tile('无形天花板', intangible.label, intangible.strengths.length ? `突出：${intangible.strengths.map(k => attrLabel(k)).join('、')}` : '球商与精神潜力')}
         ${tile('本轮时长', `${days} 天 · ${slots} 时段`, daysHint)}
         ${tile('精力', String(Math.round(energy)), `开始消耗 ${TRAINING_ENERGY_COST}`)}
       </div>
@@ -847,7 +850,7 @@ function trainingHeader(current: Player, session: TrainingSession, cand: Player)
         ${playerPositionBadge(current)}
         <div>
           <h2>${esc(current.name)} <small>${esc(current.enName)}</small>${campNow ? ` ${tag(`国外特训 ×${OVERSEAS_CAMP_MULTIPLIER}`, 'gold')}` : ''}</h2>
-          <p class="muted small">${when} · 行动 ${session.action}/${total} · ${traitLabel(current.traitId)} · <span${routeTip}>${esc(route)}</span></p>
+          <p class="muted small">${when} · 行动 ${session.action}/${total} · ${traitLabel(current.traitId)} · 无形天花板：${esc(hiddenPotentialSummary(current).label)} · <span${routeTip}>${esc(route)}</span></p>
         </div>
       </div>
       ${autoControls(current)}

@@ -29,7 +29,10 @@ export function renderScoutReport(report: VisibleScoutReport, roster: readonly S
   const gk = 'isGk' in report && report.isGk === true
   const hidden = ALL_ATTRIBUTES.filter(key => !isMainAttr(key, gk) && (gk || !(GK_ATTRIBUTES as readonly string[]).includes(key)))
   const rating = 'positions' in report && report.positions ? renderRelativePositionRatings({ attrs, positions: report.positions, detailedPositions: 'detailedPositions' in report ? report.detailedPositions : undefined }, roster, references) : '<p>位置评分：—（数据不足）</p>'
-  return `<article class="scout-report">${heading}${deleteButton}<p>报告产生时间 ${esc(new Date(report.readyAt).toLocaleString())} · 估计属性有随机误差（±${SCOUT_LEVELS.find(x => x.level === report.level)?.maxError ?? '—'}）</p>${rating}<div class="scout-attrs">${hidden.map(key => `<span class="hidden-attr">${esc(attrLabel(key))} <b>${typeof attrs[key] === 'number' && Number.isFinite(attrs[key]) ? attrs[key] : '—'}</b></span>`).join('')}</div></article>`
+  const potential = 'hiddenPotential' in report && report.hiddenPotential
+    ? `<p class="scout-potential">无形天花板：<strong>${esc(report.hiddenPotential.label)}</strong>${report.hiddenPotential.strengths.length ? ` · 突出潜力：${report.hiddenPotential.strengths.map(k => esc(attrLabel(k))).join('、')}` : ''}${report.hiddenPotential.limits?.length ? ` · 相对短板：${report.hiddenPotential.limits.map(k => esc(attrLabel(k))).join('、')}` : ''}</p>`
+    : ''
+  return `<article class="scout-report">${heading}${deleteButton}<p>报告产生时间 ${esc(new Date(report.readyAt).toLocaleString())} · 估计属性有随机误差（±${SCOUT_LEVELS.find(x => x.level === report.level)?.maxError ?? '—'}）</p>${potential}${rating}<div class="scout-attrs">${hidden.map(key => `<span class="hidden-attr">${esc(attrLabel(key))} <b>${typeof attrs[key] === 'number' && Number.isFinite(attrs[key]) ? attrs[key] : '—'}</b></span>`).join('')}</div></article>`
 }
 
 export function renderScoutControls(playerId: string, source: ScoutSource, clubId?: string): string {

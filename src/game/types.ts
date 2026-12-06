@@ -864,7 +864,7 @@ export type TrainingSkillChoice =
 
 export type TrainingSession = {
   /** 开训时固定隐藏属性上限版本；无此字段的旧课程继续使用 20。 */
-  hiddenCeilingVersion?: 1
+  hiddenCeilingVersion?: 1 | 2
   /** 本轮开始时消耗的培养点，结束或中途取消均不退。 */
   qualityBonusPoints?: 0 | 10 | 20 | 30
   /** 无此字段的旧课程继续使用旧行动规则。 */

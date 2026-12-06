@@ -2710,6 +2710,8 @@ button.nm-recent:hover { background: var(--raised); }
 .scout-report p { margin: .4rem 0; }
 .scout-attrs { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .scout-ratings { display: grid; gap: 4px; }
+.scout-potential { padding: 6px 10px; border-radius: var(--radius); background: var(--panel-2); border-left: 3px solid var(--hidden-attr); color: var(--text-2); font-size: 12.5px; }
+.scout-potential strong { color: var(--hidden-attr); }
 
 /* ---------- 技能书商店 ---------- */
 .shop-grid {

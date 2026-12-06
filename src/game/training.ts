@@ -146,10 +146,19 @@ export type TrainingPlan = {
   caAfter: number
   scale: number
   cappedByCeiling: boolean
+  cappedMain?: boolean
+  cappedHidden?: boolean
   cappedByPa: boolean
   quality?: { label: string; multiplier: number }
   invalid?: boolean
   note?: string
+}
+
+function ceilingCapNote(result: { cappedByCeiling: boolean; cappedMain?: boolean; cappedHidden?: boolean }): string | undefined {
+  if (!result.cappedByCeiling) return undefined
+  if (result.cappedMain && result.cappedHidden) return '部分主属性与无形特质（球商/精神）已触及个人天花板'
+  if (result.cappedHidden) return '部分无形特质（球商/精神）已触及个人天花板'
+  return '部分主属性已达各自上限'
 }
 
 export const TRAINING_ACTION_INFO: { id: TrainingActionId; label: string; desc: string; fatigue: string; energy: string }[] = [
@@ -218,7 +227,7 @@ export function createTrainingSession(player: Player, seed: number, snapshot: Tr
   }
   return {
     scheduleVersion: 1,
-    hiddenCeilingVersion: 1,
+    hiddenCeilingVersion: 2,
     scheduleSeed: seed,
     playerId: player.id,
     seed,
@@ -347,7 +356,7 @@ function applyPlannedTrainingGains(session: TrainingSession, gains: Partial<Reco
 
 function applyTrainingGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>) {
   const gk = candidateIsGk(session)
-  const adjusted = session.hiddenCeilingVersion === 1
+  const adjusted = (session.hiddenCeilingVersion ?? 0) >= 1
     ? Object.fromEntries((Object.entries(gains) as [AttrKey, number][]).map(([key, gain]) =>
       [key, hiddenOverflowGain(key, session.candidate.attrs[key], gain, gk)]))
     : gains
@@ -514,7 +523,7 @@ export function planTraining(session: TrainingSession, request: TrainingRequest,
     const quality = hideQuality ? { label: '成功', multiplier: QUALITY_MULTIPLIER.success } : trainingQuality(session, activity.id)
     const gains = candidateIsGk(session) ? activity.goalkeeperGains ?? activity.gains! : activity.gains!
     const result = actionGains(session, gains, quality.multiplier, teammateCount, 'other', activity.id)
-    return { kind: 'activity', label: activity.label, text: activity.desc, gains: result.actual, fatigue: cost, energyCost: 0, error: false, quality, caBefore: result.caBefore, caAfter: result.caAfter, scale: result.scale, cappedByCeiling: result.cappedByCeiling, cappedByPa: result.cappedByPa, note: result.cappedByCeiling ? '部分属性已达各自上限' : undefined }
+    return { kind: 'activity', label: activity.label, text: activity.desc, gains: result.actual, fatigue: cost, energyCost: 0, error: false, quality, caBefore: result.caBefore, caAfter: result.caAfter, scale: result.scale, cappedByCeiling: result.cappedByCeiling, cappedMain: result.cappedMain, cappedHidden: result.cappedHidden, cappedByPa: result.cappedByPa, note: ceilingCapNote(result) }
   }
   if (request.kind === 'activity') return emptyPlan('培养', '旧课程不支持日历项目。', before)
   return planLegacyTraining(session, request, mentor, teammateCount, hideQuality)
@@ -574,7 +583,8 @@ function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingR
     const result = actionGains(session, gains, quality.multiplier, teammateCount, 'drill')
     const fatigue = trainingFatigueCost(session, 12)
     const noteParts: string[] = []
-    if (result.cappedByCeiling) noteParts.push('部分属性已达各自上限')
+    const capHint = ceilingCapNote(result)
+    if (capHint) noteParts.push(capHint)
     if (related) noteParts.push(`相关属性：${attrLabel(related)}`)
     return {
       kind: 'drill',
@@ -589,6 +599,8 @@ function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingR
       caAfter: result.caAfter,
       scale: result.scale,
       cappedByCeiling: result.cappedByCeiling,
+      cappedMain: result.cappedMain,
+      cappedHidden: result.cappedHidden,
       cappedByPa: result.cappedByPa,
       note: noteParts.join('；'),
     }
@@ -621,8 +633,10 @@ function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingR
       caAfter: result.caAfter,
       scale: result.scale,
       cappedByCeiling: result.cappedByCeiling,
+      cappedMain: result.cappedMain,
+      cappedHidden: result.cappedHidden,
       cappedByPa: result.cappedByPa,
-      note: [result.cappedByCeiling ? '部分属性已达各自上限' : ''].filter(Boolean).join('；') || undefined,
+      note: ceilingCapNote(result),
     }
   }
   if (request.kind === 'match') {
@@ -635,8 +649,8 @@ function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingR
       kind: 'match', label: '队内比赛', text: `按位置与职责练习${attrLabel(focus[0])}、${attrLabel(focus[1])}与团队合作。`,
       gains: result.actual, fatigue: cost, energyCost: 0, error: false, quality,
       caBefore: result.caBefore, caAfter: result.caAfter, scale: result.scale,
-      cappedByCeiling: result.cappedByCeiling, cappedByPa: result.cappedByPa,
-      note: result.cappedByCeiling ? '部分属性已达各自上限' : undefined,
+      cappedByCeiling: result.cappedByCeiling, cappedMain: result.cappedMain, cappedHidden: result.cappedHidden, cappedByPa: result.cappedByPa,
+      note: ceilingCapNote(result),
     }
   }
   if (request.kind === 'position') {
@@ -909,7 +923,8 @@ export function performTrainingAction(session: TrainingSession, request: Trainin
       session.trainedSinceEvent[key] = (session.trainedSinceEvent[key] ?? 0) + 1
       session.focusHistory.push(key)
     }
-    session.log.push({ action: session.action + 1, week: sessionWeek(session, session.action + 1), kind: 'action', title: `${plan.label}${plan.quality ? `（${plan.quality.label}）` : ''}`, text: plan.text, gains: result.actual, fatigue: plan.fatigue })
+    const logText = plan.cappedHidden ? `${plan.text} 部分无形特质（球商/精神）已触及个人天花板。` : plan.text
+    session.log.push({ action: session.action + 1, week: sessionWeek(session, session.action + 1), kind: 'action', title: `${plan.label}${plan.quality ? `（${plan.quality.label}）` : ''}`, text: logText, gains: result.actual, fatigue: plan.fatigue })
   } else if (request.kind === 'drill') {
     const result = applyPlannedTrainingGains(session, plan.gains)
     session.candidate.attrs = result.attrs
@@ -1197,7 +1212,8 @@ function applyEventEffect(session: TrainingSession, effect: EventEffect): { gain
     if (value > 0) combined[key] = (combined[key] ?? 0) + value
   }
   const result = applyTrainingGains(session, combined)
-  if (result.cappedByCeiling) notes.push('部分属性已达各自上限')
+  const capHint = ceilingCapNote(result)
+  if (capHint) notes.push(capHint)
   session.candidate.attrs = result.attrs
   if (effect.fatigue) session.fatigue = Math.max(0, Math.min(100, session.fatigue + effect.fatigue))
   if (effect.personality) {

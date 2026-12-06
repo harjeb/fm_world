@@ -9,8 +9,12 @@ export const HIDDEN_ATTR_SCALE = 5
 export const MAIN_ATTR_MAX = 1500
 export const MAIN_ATTR_HARD_MAX = 2000
 export const HIDDEN_ATTR_MAX = 20
-/** 保持原始/青训生成和设施加成基准 20，仅新培养允许突破至 40。 */
+/** 保持原始/青训生成和设施加成基准 20，仅新培养允许突破至 40（个人差异化上限区间 26–40）。 */
 export const HIDDEN_ATTR_HARD_MAX = 40
+/** 新版差异化个人隐藏属性上限的下限（26–40）；非擅长维度不低于此值。 */
+export const HIDDEN_ATTR_CEILING_MIN = 26
+/** 俱乐部奖杯/成就/教练/技能主属性上限加成向隐藏上限的联动步长：每 +100 主上限联动 +1 隐藏上限（仍封顶 40）。 */
+export const HIDDEN_ATTR_CEILING_LINK_STEP = 100
 /** CA 使用的基础评分：20 以上每点增加 0.5，0–20 的评分不变。 */
 export const HIDDEN_ATTR_OVERFLOW_SLOPE = 0.5
 /** 新培养超过旧上限后，剩余成长按半速计，避免全员快速顶到新上限。 */
@@ -50,6 +54,12 @@ export function attrLimit(key: AttrKey, gk: boolean): number {
 export function attrHardLimit(key: AttrKey, gk: boolean): number {
   if (!gk && (GK_ATTRIBUTES as readonly string[]).includes(key)) return 0
   return isMainAttr(key, gk) ? MAIN_ATTR_HARD_MAX : HIDDEN_ATTR_HARD_MAX
+}
+
+/** 俱乐部/教练/技能主属性上限加成向隐藏属性上限的小幅联动（每 +100 主上限 → +1.0 隐藏上限）。 */
+export function hiddenCeilingBonusFromMain(mainBonus: number): number {
+  if (!Number.isFinite(mainBonus) || mainBonus <= 0) return 0
+  return Math.round((mainBonus / HIDDEN_ATTR_CEILING_LINK_STEP) * 10) / 10
 }
 
 /** 把存档值换成基础角色评分（用于 CA 等）；比赛另用 matchAttrRating。 */

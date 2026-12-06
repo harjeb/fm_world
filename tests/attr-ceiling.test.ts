@@ -2,14 +2,19 @@ import { describe, expect, it } from 'vitest'
 import {
   ceilingsFromProfile,
   fmRatingToWeight,
+  hiddenAttrCeiling,
   normalizeCeilings,
   profileFromFm,
   profileFromWeights,
 } from '../src/game/data/attr-profile.ts'
 import { createPlayerFromSeed, PLAYER_SEEDS } from '../src/game/data/players.ts'
+import { createRandomPlayer } from '../src/game/data/random-players.ts'
 import { effectiveClubCeilings, effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
-import { createTrainingSession } from '../src/game/training.ts'
-import { attrMax, HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from '../src/game/scale.ts'
+import { hiddenPotentialSummary, personalHiddenCeiling, personalHiddenCeilingsOf } from '../src/game/hidden-ceilings.ts'
+import { createTrainingSession, planTraining } from '../src/game/training.ts'
+import { attrMax, HIDDEN_ATTR_CEILING_MIN, HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from '../src/game/scale.ts'
+import { startScouting, visibleScoutReports } from '../src/game/scouting.ts'
+import { createInitialGame } from '../src/game/state.ts'
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type Attributes } from '../src/game/types.ts'
 import { attrCeiling } from '../src/ui/format.ts'
 
@@ -72,13 +77,14 @@ describe('属性上限映射', () => {
     expect(fixed.speed).toBe(1500) // 非法值回退绝对上限
   })
 
-  it('隐藏属性生成基准仍为 20，新培养上限 40，旧课程继续使用 20', () => {
+  it('隐藏属性按画像与星级差异化分档（26–40），兼容旧课程（v0=20 / v1=40）并联动俱乐部上限', () => {
     const players = PLAYER_SEEDS.map(createPlayerFromSeed)
     const fieldPlayer = players.find((p) => p.positions.GK === 0)!
     const gkPlayer = players.find((p) => p.positions.GK > 0)!
     expect(fieldPlayer).toBeTruthy()
     expect(gkPlayer).toBeTruthy()
 
+    // 基础生成 ceilings 保持 20 基准不变（不破坏旧存档与 PA 计算）
     for (const player of players) {
       const isGk = player.positions.GK > 0
       for (const key of ALL_ATTRIBUTES) {
@@ -90,42 +96,92 @@ describe('属性上限映射', () => {
       }
     }
 
-    // ceilingsFromProfile 对外场与门将的隐藏属性也统一返回 20
-    for (const player of [fieldPlayer, gkPlayer]) {
-      const isGk = player.positions.GK > 0
-      const ceilings = ceilingsFromProfile(player.attrs, { passing: 0.2, vision: 0.1 }, { tier: 2, isGk })
-      for (const key of ALL_ATTRIBUTES) {
-        if (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) {
-          expect(ceilings[key]).toBe(0)
-        } else if (!isMainAttr(key, isGk)) {
-          expect(ceilings[key]).toBe(HIDDEN_ATTR_MAX)
-        }
-      }
-    }
+    // 500 名真实球星的个人隐藏属性上限落在 [26, 40]，且因人、因维度显著分化
+    const visionCaps = players.filter((p) => p.positions.GK === 0).map((p) => personalHiddenCeiling(p, 'vision'))
+    expect(visionCaps.every((v) => v >= HIDDEN_ATTR_CEILING_MIN && v <= HIDDEN_ATTR_HARD_MAX)).toBe(true)
+    expect(new Set(visionCaps.map((v) => Math.round(v))).size).toBeGreaterThan(5)
+    expect(Math.max(...visionCaps) - Math.min(...visionCaps)).toBeGreaterThanOrEqual(5)
 
-    // 旧存档中个人隐藏属性上限低于 20 时，新培养与展示可到 40，旧课程保留 20。
+    // 同球员内部、高星与低星随机球员之间均有明显区分
+    expect(hiddenAttrCeiling(1, 5, 0.5)).toBe(40)
+    expect(hiddenAttrCeiling(0, 1, 0)).toBe(HIDDEN_ATTR_CEILING_MIN)
+    expect(hiddenAttrCeiling(0.1, 1, 0.5)).toBeGreaterThanOrEqual(HIDDEN_ATTR_CEILING_MIN)
+    const lowRandom = createRandomPlayer({ seed: 1001, position: 'CB', tier: 1 })
+    const eliteStar = players.find((p) => p.enName === 'Xavi' || p.enName === 'Andrés Iniesta' || p.enName === 'Luka Modrić') ?? fieldPlayer
+    expect(personalHiddenCeiling(eliteStar, 'vision')).toBeGreaterThan(personalHiddenCeiling(lowRandom, 'vision'))
+
+    // 兼容三种培养版本：v0(旧)=20、v1(S4进行中)=40、v2(新)=个人差异化(26-40)+俱乐部联动
     const legacyOutfield = structuredClone(fieldPlayer)
     legacyOutfield.ceilings.vision = 13.4
     legacyOutfield.ceilings.composure = 12.1
     legacyOutfield.ceilings.reflexes = 15
+    const personalVision = personalHiddenCeiling(legacyOutfield, 'vision')
+    expect(personalVision).toBeGreaterThanOrEqual(HIDDEN_ATTR_CEILING_MIN)
+    expect(personalVision).toBeLessThanOrEqual(HIDDEN_ATTR_HARD_MAX)
+
     const effOutfield = effectiveClubCeilings(legacyOutfield, 0)
-    expect(effOutfield.vision).toBe(HIDDEN_ATTR_HARD_MAX)
-    expect(effOutfield.composure).toBe(HIDDEN_ATTR_HARD_MAX)
+    expect(effOutfield.vision).toBe(personalVision)
     expect(effOutfield.reflexes).toBe(0)
-    expect(attrCeiling(legacyOutfield, 'vision')).toBe(HIDDEN_ATTR_HARD_MAX)
+    expect(attrCeiling(legacyOutfield, 'vision')).toBe(personalVision)
+    expect(attrCeiling(legacyOutfield, 'reflexes')).toBe(0)
+
+    // 俱乐部主属性上限加成按每 +100 联动 +1 隐藏上限（封顶 40），且绝不倒扣已有超高属性
+    const effBoosted = effectiveClubCeilings(lowRandom, 250)
+    const baseRandVision = personalHiddenCeiling(lowRandom, 'vision')
+    expect(effBoosted.vision).toBe(Math.min(HIDDEN_ATTR_HARD_MAX, Math.round((baseRandVision + 2.5) * 10) / 10))
+    const overCapped = structuredClone(lowRandom)
+    overCapped.attrs.vision = 39
+    expect(effectiveClubCeilings(overCapped, 0).vision).toBe(39)
+
+    // 旧课程 v0=20、进行中 v1=40、新开 v2=差异化个人上限
     const oldSession = createTrainingSession(legacyOutfield, 42)
     delete oldSession.hiddenCeilingVersion
     expect(effectiveTrainingCeilings(oldSession).vision).toBe(HIDDEN_ATTR_MAX)
-    const newSession = createTrainingSession(legacyOutfield, 42)
-    expect(effectiveTrainingCeilings(newSession).vision).toBe(HIDDEN_ATTR_HARD_MAX)
-    expect(attrCeiling(legacyOutfield, 'reflexes')).toBe(0)
 
-    const legacyGk = structuredClone(gkPlayer)
-    legacyGk.ceilings.vision = 11.5
-    legacyGk.ceilings.heading = 9.2
-    const effGk = effectiveClubCeilings(legacyGk, 0)
-    expect(effGk.vision).toBe(HIDDEN_ATTR_HARD_MAX)
-    expect(effGk.heading).toBe(HIDDEN_ATTR_HARD_MAX)
-    expect(attrCeiling(legacyGk, 'vision')).toBe(HIDDEN_ATTR_HARD_MAX)
+    const v1Session = createTrainingSession(legacyOutfield, 42)
+    v1Session.hiddenCeilingVersion = 1
+    expect(effectiveTrainingCeilings(v1Session).vision).toBe(HIDDEN_ATTR_HARD_MAX)
+
+    const v2Session = createTrainingSession(legacyOutfield, 42)
+    expect(v2Session.hiddenCeilingVersion).toBe(2)
+    expect(effectiveTrainingCeilings(v2Session).vision).toBe(personalVision)
+
+    // 门将外场隐藏属性也差异化
+    const gkHidden = personalHiddenCeilingsOf(gkPlayer)
+    expect(gkHidden.vision).toBeGreaterThanOrEqual(HIDDEN_ATTR_CEILING_MIN)
+    expect(gkHidden.vision).toBeLessThanOrEqual(HIDDEN_ATTR_HARD_MAX)
+    expect(attrCeiling(gkPlayer, 'vision')).toBe(gkHidden.vision)
+  })
+
+  it('培养触及隐藏天花板与球探报告给出不泄密的定性提示', () => {
+    const lowRandom = createRandomPlayer({ seed: 2026, position: 'CB', tier: 1 })
+    const session = createTrainingSession(lowRandom, 77)
+    const caps = effectiveTrainingCeilings(session)
+    // 让所有隐藏属性顶满个人天花板，主属性留有空间
+    for (const key of ALL_ATTRIBUTES) {
+      if (!isMainAttr(key, false) && !(GK_ATTRIBUTES as readonly string[]).includes(key)) {
+        session.candidate.attrs[key] = caps[key]
+      }
+    }
+    const plan = planTraining(session, { kind: 'activity', activityId: 'exchange' }, undefined, 0, true)
+    expect(plan.invalid).toBeFalsy()
+    expect(plan.cappedHidden).toBe(true)
+    expect(plan.note).toContain('无形特质')
+    expect(plan.note).not.toMatch(/\b\d{2}\b/)
+
+    // 球探报告：进行中不泄露 hiddenPotential，完成后仅给出定性评语与突出/短板方向
+    const game = createInitialGame(909)
+    const now = Date.UTC(2026, 11, 6, 4, 0, 0)
+    const target = game.aiTeams[0]!.players[0]!
+    const res = startScouting(game, target, { source: 'club', clubId: game.aiTeams[0]!.id }, 4, now)
+    expect(res.ok, res.error).toBe(true)
+    const pending = visibleScoutReports(game, now)[0]!
+    expect('hiddenPotential' in pending).toBe(false)
+    const ready = visibleScoutReports(game, res.report!.readyAt + 1)[0]!
+    expect('hiddenPotential' in ready && ready.hiddenPotential).toBeTruthy()
+    const summary = 'hiddenPotential' in ready ? ready.hiddenPotential! : hiddenPotentialSummary(target)
+    expect(['elite', 'high', 'solid', 'ordinary']).toContain(summary.tier)
+    expect(summary.strengths.length).toBeGreaterThan(0)
+    expect(JSON.stringify(summary)).not.toMatch(/\b(2[6-9]|3\d|40)\b/)
   })
 })

@@ -3,6 +3,7 @@ import { GAME_DAY_MS } from './calendar.ts'
 import { economyOf } from './economy.ts'
 import { derivedRng } from './rng.ts'
 import { HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from './scale.ts'
+import { hiddenPotentialSummary, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 
 export type ScoutLevel = 1 | 2 | 3 | 4 | 5
 export type ScoutSource = 'club' | 'transfer' | 'market'
@@ -12,6 +13,8 @@ export type ScoutReport = {
   level: ScoutLevel; fee: number; startedAt: number; readyAt: number
   positions: PositionTable; detailedPositions?: DetailedPositionTable; isGk: boolean
   estimatedAttrs: Attributes; snapshotLabel: string
+  /** 完成后公开的定性无形天赋（隐藏属性天花板）评语，不暴露具体上限数值。 */
+  hiddenPotential?: HiddenPotentialSummary
 }
 
 /** 球探耗时：days 为内部 2h 基准倍率，hours 为展示用现实小时数（8h / 6h / 4h / 2h / 1h）。 */
@@ -79,12 +82,14 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   const ledger = game as GameState & { scoutReportSeq?: number }
   const sequence = Number.isSafeInteger(ledger.scoutReportSeq) && (ledger.scoutReportSeq ?? 0) >= 0 ? ledger.scoutReportSeq! + 1 : 1
   if (!Number.isSafeInteger(sequence)) return fail('球探报告编号已耗尽')
+  const hiddenPotential = hiddenPotentialSummary(player, { includeLimits: config.level >= 3 })
   const report: ScoutReport = {
     id: `scout-seq-${game.seed}-${now}-${sequence}`, playerId: player.id, playerName: player.name,
     source: target.source, ...(clubId ? { clubId } : {}), level: config.level, fee: config.fee,
     startedAt: now, readyAt: now + durationMs,
     positions: { ...player.positions }, ...(player.detailedPositions ? { detailedPositions: { ...player.detailedPositions } } : {}),
     isGk, estimatedAttrs, snapshotLabel: player.version > 0 ? `装备版本 v${player.version}` : '原始版本',
+    hiddenPotential,
   }
   economy.balance -= config.fee
   game.economy = economy
@@ -103,12 +108,19 @@ export function scoutKeepsOnMarket(game: Pick<GameState, 'scoutReports' | 'seaso
 }
 
 /** Pending reports intentionally have no position data or estimates. All returned objects are detached. */
-export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'estimatedAttrs' | 'isGk'>
+export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'estimatedAttrs' | 'isGk' | 'hiddenPotential'>
 export function visibleScoutReports(game: GameState, now: number): VisibleScoutReport[] {
   if (!Array.isArray(game.scoutReports)) return []
   return game.scoutReports.map(report => {
-    const { positions, detailedPositions, estimatedAttrs, isGk, ...metadata } = report
+    const { positions, detailedPositions, estimatedAttrs, isGk, hiddenPotential, ...metadata } = report
     if (!Number.isFinite(now) || now < report.readyAt) return metadata
-    return { ...metadata, positions: { ...positions }, ...(detailedPositions ? { detailedPositions: { ...detailedPositions } } : {}), estimatedAttrs: { ...estimatedAttrs }, isGk }
+    return {
+      ...metadata,
+      positions: { ...positions },
+      ...(detailedPositions ? { detailedPositions: { ...detailedPositions } } : {}),
+      estimatedAttrs: { ...estimatedAttrs },
+      isGk,
+      ...(hiddenPotential ? { hiddenPotential: { ...hiddenPotential, strengths: [...hiddenPotential.strengths], ...(hiddenPotential.limits ? { limits: [...hiddenPotential.limits] } : {}) } } : {}),
+    }
   })
 }
