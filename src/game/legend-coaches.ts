@@ -64,7 +64,7 @@ export function legendCoachClubId(game: Pick<GameState, 'world'>): string | unde
 
 export function legendCoachCeilingBonus(clubId: string | undefined): number {
   const skill = legendCoachForClub(clubId)?.training
-  return !skill ? 0 : skill.tier === 'rainbow' ? 100 : 50
+  return !skill ? 0 : skill.tier === 'rainbow' ? 200 : 100
 }
 
 /** 和设施无关：只对选中的常规课程、且实际训练到的属性生效。 */

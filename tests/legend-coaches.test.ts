@@ -44,7 +44,7 @@ describe('传奇教练培养', () => {
     const session = createTrainingSession(trainingPlayer(position), 1)
     session.cupCeilingBonus = 100
     const base = effectiveTrainingCeilings(session)
-    for (const [id, bonus] of [['ai_06', 100], ['ai_12', 50]] as const) {
+    for (const [id, bonus] of [['ai_06', 200], ['ai_12', 100]] as const) {
       const capped = effectiveTrainingCeilings({ ...session, legendCoachClubId: id })
       expect(legendCoachCeilingBonus(id)).toBe(bonus)
       for (const key of ALL_ATTRIBUTES) {

@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.3.4'
+export const APP_VERSION = 'v1.3.5'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.5',
+    date: '2026-12-06',
+    headline: '传奇教练培养上限加成恢复为 +100 / +200',
+    summary: '根据玩家反馈，将传奇教练提供的全主属性培养上限加成改回金档 +100 / 彩档 +200。',
+    items: [
+      {
+        badge: '平衡回调',
+        tone: 'gold',
+        title: '传奇教练上限加成恢复为 +100 / +200',
+        desc: '传奇教练提供的全主属性培养上限加成已恢复为金档 +100、彩档 +200。',
+      },
+      {
+        badge: '界面同步',
+        tone: 'good',
+        title: '教练面板展示同步恢复',
+        desc: '球队资料与培养界面的传奇教练上限加成展示已同步更新。',
+      },
+    ],
+  },
   {
     version: 'v1.3.4',
     date: '2026-12-06',
