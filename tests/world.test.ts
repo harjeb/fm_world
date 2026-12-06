@@ -41,7 +41,7 @@ describe('三级共享世界', () => {
     expect(game.world!.clubs.filter((club) => club.tier === 'division2' && club.conference === 'south')).toHaveLength(20)
     expect(game.world!.clubs.find((club) => club.id === 'player')?.tier).toBe('division2')
     expect(game.roster).toHaveLength(ELEVEN_SQUAD_SIZE)
-    expect(game.freeStars).toHaveLength(250)
+    expect(game.freeStars).toHaveLength(450)
     expect(game.reserveStars).toHaveLength(150)
     expect(game.world!.playerDivisionId).toBe('d2-north')
     expect(d2ClubChoices().length).toBe(40)

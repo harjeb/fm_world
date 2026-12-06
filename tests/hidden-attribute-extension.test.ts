@@ -98,7 +98,7 @@ describe('隐藏属性 40 上限与历史兼容', () => {
   it('现有 500 名球星、12 支传奇杯队和固定种子轮抽的属性与 CA 与旧版完全一致', () => {
     const summary = (p: ReturnType<typeof createPlayerFromSeed>) => ({ attrs: p.attrs, baseAttrs: p.baseAttrs, ceilings: p.ceilings, positions: p.positions, ca: caOf(p.attrs, p.positions.GK > 0) })
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-    const seeds = PLAYER_SEEDS.map(seed => summary(createPlayerFromSeed(seed)))
+    const seeds = PLAYER_SEEDS.slice(0, 500).map(seed => summary(createPlayerFromSeed(seed)))
     const legends = LEGEND_CUP_TEAM_IDS.map(id => ({ id, players: legendCupTeamById(id)!.players.map(summary) }))
     const drafts = Array.from({ length: 15 }, (_, i) => summary(buildMaturedDraftPlayer({ seed: 101 + i, detailedPosition: (['GK', 'CB', 'CMF', 'CF', 'LB'] as const)[i % 5], theme: draftThemeForSeason(2), targetCa: 800 + i * 35, usedNames: new Set(), idPrefix: 'test' })))
     // 对照修改前的同一版本与种子生成的快照；确保不因为上限变化重写现有 PvE 内容。

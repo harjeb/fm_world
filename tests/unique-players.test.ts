@@ -70,11 +70,11 @@ describe('同一个人只出现一次', () => {
     expect(total).toBeGreaterThan(600)
   })
 
-  it('二级开局不送球星，球星总数不变', () => {
+  it('keeps D2 starter squads unchanged and adds the new stars to the market', () => {
     const game = createWorldGame(9, previewD2Clubs(9)[5].id)
     expect(game.roster.filter((player) => player.era !== 'random')).toHaveLength(0)
     expect(game.world!.clubs.reduce((sum, club) => sum + club.starPlayerIds.length, 0)).toBe(100)
-    expect(game.freeStars).toHaveLength(250)
+    expect(game.freeStars).toHaveLength(450)
     expect(game.reserveStars).toHaveLength(150)
   })
 

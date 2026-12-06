@@ -48,7 +48,7 @@ describe('选队预览', () => {
       expect(game.world!.clubs.find((club) => club.id === 'player')!.starPlayerIds).toEqual([])
       const clubStars = game.world!.clubs.reduce((sum, club) => sum + club.starPlayerIds.length, 0)
       expect(clubStars).toBe(100)
-      expect(game.freeStars).toHaveLength(250)
+      expect(game.freeStars).toHaveLength(450)
       expect(game.reserveStars).toHaveLength(150)
     }
   })
