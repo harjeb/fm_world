@@ -24,6 +24,7 @@ import type { MatchPlayerState, MatchSide, MatchState, MatchTeamState, ShootoutS
 import type { PesEngine } from './engine.ts'
 import type { PesEvent, PesPhase, PitchSpec, RestartType } from './spec.ts'
 import type { TacticalInstructionsV2 } from './tactics.ts'
+import { ensureUniqueMatchNumbers, normalizeTraceRosterNumbers } from '../shirt-numbers.ts'
 
 export const TRACE_FORMAT_VERSION = 1
 /** 每 6 个 60Hz 物理步采一帧 = 10 Hz 模拟时间（10 分钟现实直播约 15 帧/现实秒，前端插值到 60 FPS）。 */
@@ -736,7 +737,7 @@ export function recordPesTrace(
       PEN_W: P.PEN_W,
       GOAL_HALF: P.GOAL_HALF,
     },
-    roster: [...rosterMap.values()].sort((a, b) => a.pid - b.pid),
+    roster: normalizeTraceRosterNumbers([...rosterMap.values()].sort((a, b) => a.pid - b.pid)),
     tacticsPool,
     lineupChanges,
     restarts,
@@ -989,6 +990,10 @@ export function buildTraceMatchState(
     for (const item of livePlayers) liveStamByRef.set(item.ref, item.stamina)
   }
 
+  const normalizedRoster = normalizeTraceRosterNumbers(meta.roster)
+  const rosterNumByRef = new Map<string, number>()
+  for (const item of normalizedRoster) rosterNumByRef.set(item.ref, item.num)
+
   const buildTeam = (idx: 0 | 1): MatchTeamState => {
     const baseTeam = baseState.teams[idx]
     const teamCp = cp.teams[idx]
@@ -1054,7 +1059,7 @@ export function buildTraceMatchState(
         id: up.id,
         sourceId: up.sourceId ?? origin?.sourceId ?? up.id,
         name: up.name ?? origin?.name ?? '',
-        number: up.number ?? origin?.number ?? 0,
+        number: rosterNumByRef.get(up.id) ?? up.number ?? origin?.number ?? 0,
         side: baseTeam.side,
         position: up.position ?? origin?.position ?? 'CM',
         ...((up.detailedPosition ?? origin?.detailedPosition) ? { detailedPosition: up.detailedPosition ?? origin?.detailedPosition } : {}),
@@ -1095,6 +1100,7 @@ export function buildTraceMatchState(
       const cameOff = played.has(player.id) || (update?.cameOff ?? false)
       return update ? buildPlayer(update, false, cameOff) : { ...player, onPitch: false, cameOff }
     })
+    ensureUniqueMatchNumbers([...players, ...bench])
     const tactics = preset?.tactics ?? teamCp.tactics ?? baseTeam.tactics
     const instructions = preset?.instructions ?? teamCp.instructions ?? baseTeam.instructions
     return {

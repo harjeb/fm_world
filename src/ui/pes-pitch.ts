@@ -41,6 +41,7 @@ import { clockText, shortName } from './format.ts'
 import { game, ui } from './state.ts'
 import { spectateActiveMatch, spectateKits, spectateStore } from './spectate-store.ts'
 import { spectateSeedOf } from '../game/spectate.ts'
+import { normalizeTraceRosterNumbers } from '../game/shirt-numbers.ts'
 
 const fonts = 'Bahnschrift, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
 const GOALKEEPER_FILL = '#f4f6f8'
@@ -429,7 +430,7 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   tr.meta = pending
   tr.chunks = tr.pendingChunks
   tr.loadingChunks = tr.pendingLoadingChunks
-  tr.rosterByPid = new Map(pending.roster.map((item) => [item.pid, item]))
+  tr.rosterByPid = new Map(normalizeTraceRosterNumbers(pending.roster).map((item) => [item.pid, item]))
   tr.pendingMeta = null
   tr.pendingChunks = new Map()
   tr.pendingLoadingChunks = new Set()
@@ -477,7 +478,7 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
       // 同版本窗口向后推进：无缝保留已缓存帧块，只追加新解锁的窗口与下一块
       tr.meta = nextMeta
       if (tr.rosterByPid.size !== nextMeta.roster.length) {
-        tr.rosterByPid = new Map(nextMeta.roster.map((item) => [item.pid, item]))
+        tr.rosterByPid = new Map(normalizeTraceRosterNumbers(nextMeta.roster).map((item) => [item.pid, item]))
       }
       const needChunk = chunkIndexForClock(nextMeta, targetClock)
       if (tr.chunks.has(needChunk)) tr.consecutiveErrors = 0

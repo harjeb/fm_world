@@ -23,6 +23,7 @@ import { attrHardLimit, attrLimit, attrStorage, isMainAttr } from '../scale.ts'
 import { createRandomPlayer } from '../data/random-players.ts'
 import { DETAILED_TO_POSITION } from '../detailed-positions.ts'
 import { autoFillLineup, validateLineup } from '../squad.ts'
+import { ensureUniqueShirtNumbers } from '../shirt-numbers.ts'
 import { FORMATIONS } from '../data/formations.ts'
 import { derivedRng, splitSeed } from '../rng.ts'
 import { MatchEngine } from '../match/engine.ts'
@@ -589,6 +590,7 @@ function finalizeDraftedSquads(state: DraftCupState): void {
       })
       seat.players[seat.players.length - 1] = fallback
     }
+    ensureUniqueShirtNumbers(seat.players, { allowZero: false })
     seat.lineup = autoFillLineup(seat.players, seat.lineup.formationId, seat.lineup.tactics)
   }
 }
@@ -840,6 +842,7 @@ function applyPostMatchCondition(seat: DraftSeatTeam, keepFatigue: boolean): voi
     }
   }
   if (keepFatigue && !seat.isPlayer) {
+    ensureUniqueShirtNumbers(seat.players, { allowZero: false })
     seat.lineup = autoFillLineup(seat.players, seat.lineup.formationId, seat.lineup.tactics)
   }
 }

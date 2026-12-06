@@ -209,7 +209,12 @@ export function loadGame(): GameState | null {
     const rescheduled = migrateGameSchedule(parsed, Date.now())
     // 7 人制存档迁移到 11 人制：补随机球员、换阵型（只在还有旧阵型时动手）。
     const elevenUpgraded = upgradeElevenASide(parsed)
-    const numbersRepaired = ensureUniqueShirtNumbers(parsed.roster)
+    let numbersRepaired = ensureUniqueShirtNumbers(parsed.roster)
+    for (const team of parsed.aiTeams) {
+      if (team?.players?.length && !team.isPlayer && ensureUniqueShirtNumbers(team.players, { allowZero: false })) {
+        numbersRepaired = true
+      }
+    }
     const repaired = repairLoadedLineup(parsed)
     // 以前 AI 买进来的球员没排进首发，一直坐在名单外：读档时按名单重排一次（单机的 AI 球队都没有教练）。
     const aiLineupsRefreshed = refreshAILineups(parsed.aiTeams.filter((team) => team && !team.isPlayer))

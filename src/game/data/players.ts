@@ -572,6 +572,18 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
   const signatureSkill = seed.era === 'random' ? undefined : starKeeperProfile(seed.id)?.skill ?? STYLE_SKILL[seed.style]
   const skills: SkillId[] = signatureSkill ? [signatureSkill] : rolledSkill ? [STYLE_SKILL[seed.style]] : []
   const detailed = inferDetailedPositions({ positions, foot: seed.foot, style: seed.style })
+  const numericId = Number(seed.id.slice(1))
+  let defaultNumber: number
+  if (Number.isInteger(numericId) && numericId >= 0) {
+    defaultNumber = (numericId % 99) + 1
+  } else {
+    let hash = 2166136261
+    for (let i = 0; i < seed.id.length; i++) {
+      hash ^= seed.id.charCodeAt(i)
+      hash = Math.imul(hash, 16777619)
+    }
+    defaultNumber = ((hash >>> 0) % 99) + 1
+  }
   const player = {
     id: seed.id,
     seedId: seed.id,
@@ -579,7 +591,7 @@ export function createPlayerFromSeed(seed: PlayerSeed): Player {
     enName: seed.enName,
     country: seed.country,
     era: seed.era,
-    number: Number(seed.id.slice(1)) % 99 + 1,
+    number: defaultNumber,
     foot: seed.foot,
     height: seed.height,
     appearanceId: deriveAppearanceId({

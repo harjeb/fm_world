@@ -885,7 +885,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
-  // 有教练的球队阵容是教练自己排的，不动。
+  // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
+  let repairedTeamNumbers = false
+  for (const [clubId, team] of Object.entries(sharedWorld.teams ?? {})) {
+    if (team?.players?.length && ensureUniqueShirtNumbers(team.players, { allowZero: !!sharedWorld.owners[clubId] })) {
+      repairedTeamNumbers = true
+    }
+  }
   refreshAILineups(Object.entries(sharedWorld.teams ?? {}).filter(([clubId]) => !sharedWorld.owners[clubId]).map(([, team]) => team))
   syncAllClubLiveTactics(sharedWorld.world, sharedWorld.teams)
   if (!sharedWorld.matchBook) {
@@ -941,7 +947,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     frozenAppearanceCache.set(playerId, { source: raw, frozen })
     return frozen
   }
-  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled
+  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled || repairedTeamNumbers
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true

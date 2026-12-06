@@ -11,6 +11,7 @@ import {
   validateLineupSlotPreferences,
 } from './action-preferences.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
+import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import {
   DETAILED_POSITION_LABELS,
   detailedPositionForSlot,
@@ -1152,6 +1153,7 @@ export type RefreshableAITeam = {
 }
 
 export function refreshAILineup(team: RefreshableAITeam): boolean {
+  const numbersFixed = ensureUniqueShirtNumbers(team.players, { allowZero: false })
   // AI 偏好随阵容和联赛级别重新生成，不沿用上次生成的配置。
   const previous = team.lineup ? { ...team.lineup } : undefined
   if (previous) {
@@ -1166,10 +1168,10 @@ export function refreshAILineup(team: RefreshableAITeam): boolean {
     strength: team.strength,
     tier: team.tier,
   })
-  if (!validateLineup(team.players, next).valid) return false
+  if (!validateLineup(team.players, next).valid) return numbersFixed
   const changed = JSON.stringify(next) !== JSON.stringify(team.lineup)
   team.lineup = next
-  return changed
+  return changed || numbersFixed
 }
 
 /* ---------- 电脑球队按体能轮换 ---------- */

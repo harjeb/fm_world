@@ -389,6 +389,7 @@ function teamFromClub(world: WorldState, club: WorldClub, seed: number, playerTe
   const ai = aiClubs?.[squadKey]
   const squad = ai && !club.isPlayer ? mergeSignings(ai, mergeAIAcademyGraduates(ai, players)) : players
   if (ai) equipAICards(ai, squad, club.isPlayer ? squadKey : club.id)
+  ensureUniqueShirtNumbers(squad, { allowZero: !!club.isPlayer })
   const lineup = autoFillLineup(squad, club.formationId, club.tactics)
   if (!club.isPlayer) {
     applyAITacticsToLineup(lineup, {
@@ -566,6 +567,7 @@ export function worldTransferTeams(game: GameState): AITeam[] {
       const state = game.aiClubs[club.id]
       team.players = mergeSignings(state, saved ? team.players : mergeAIAcademyGraduates(state, team.players))
       equipAICards(structuredClone(game.aiClubs[club.id]), team.players, club.squadKey ?? club.id)
+      ensureUniqueShirtNumbers(team.players, { allowZero: false })
       team.lineup = repairLineup(team.players, team.lineup).lineup
     }
     const authoritative = !!localTeam || !!saved
@@ -628,6 +630,7 @@ export function rolloverOwnerlessTeams(
     const base = ai && rebuildAcademy ? mergeAIAcademyGraduates(ai, players, signingFilter) : players
     const squad = mergeSource ? mergeSignings(mergeSource, base) : base
     if (ai) equipAICards(ai, squad, club.squadKey ?? club.id)
+    ensureUniqueShirtNumbers(squad, { allowZero: false })
     const lineup = autoFillLineup(squad, club.formationId, club.tactics)
     applyAITacticsToLineup(lineup, {
       players: squad,
