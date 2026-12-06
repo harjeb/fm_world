@@ -115,6 +115,7 @@ import { SKILLS, canLearnSkill, skillCategory } from '../src/game/data/skills.ts
 import {
   analyticsBonusExpeditions,
   analyticsScoutFeeScale,
+  availableFacilityIds,
   economyOf,
   fanCapForSeason,
   payWageArrears,
@@ -126,6 +127,7 @@ import {
   facilityStageInLevel,
   facilityUpgradeCost,
   homeAtmosphereBonus,
+  isFacilityAvailable,
   weatherFacilityHomeMastery,
   weatherFacilitySurfaceMitigation,
   weatherFacilityWeatherMitigation,
@@ -445,14 +447,17 @@ function autoTrainingView(game: GameState, playerId: string) {
 /** 设施用“阶段”存储（每级 5 个，共 25 个），对外同时给出阶段、等级与成长概率。 */
 function economyView(game: GameState) {
   const economy = economyOf(game)
+  const seasonIndex = game.season.index
+  const { analytics, weather, ...baseEconomy } = economy
   return {
-    ...economy,
-    fanCap: fanCapForSeason(game.season.index),
-    facilities: Object.entries(FACILITIES).map(([id, info]) => {
-      const facility = id as FacilityId
+    ...baseEconomy,
+    ...(isFacilityAvailable('analytics', seasonIndex) ? { analytics } : {}),
+    ...(isFacilityAvailable('weather', seasonIndex) ? { weather } : {}),
+    fanCap: fanCapForSeason(seasonIndex),
+    facilities: availableFacilityIds(seasonIndex).map((facility) => {
       const stage = economy[facility]
       return {
-        id, ...info, stage,
+        id: facility, ...FACILITIES[facility], stage,
         level: facilityLevel(stage),
         stageInLevel: facilityStageInLevel(stage),
         growthChance: facilityStageChance(stage),

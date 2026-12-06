@@ -5,7 +5,7 @@ import { PesEngine, type GameEngine } from '../src/game/pes/engine.ts'
 import type { MatchState } from '../src/game/match/types.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
-import { facilityLevel } from '../src/game/economy.ts'
+import { facilityLevel, isFacilityAvailable } from '../src/game/economy.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS, matchPlaybackRealSeconds } from '../src/game/match/time.ts'
 import { matchConditionLoss } from '../src/game/condition.ts'
 import { effectiveMatchConditionFactor } from '../src/game/pes/tactical-plan.ts'
@@ -146,11 +146,13 @@ export function computeMatchJobWithTrace(
   const shootoutOffset = knockout ? job.competition?.aggregateOffset : undefined
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
-  if (typeof job.home.weatherStage === 'number' && job.home.weatherStage > 0) {
-    home.weatherStage = job.home.weatherStage
-    home.weatherHomeAdvantage = true
+  if (isFacilityAvailable('weather', job.season)) {
+    if (typeof job.home.weatherStage === 'number' && job.home.weatherStage > 0) {
+      home.weatherStage = job.home.weatherStage
+      home.weatherHomeAdvantage = true
+    }
+    if (typeof job.away.weatherStage === 'number' && job.away.weatherStage > 0) away.weatherStage = job.away.weatherStage
   }
-  if (typeof job.away.weatherStage === 'number' && job.away.weatherStage > 0) away.weatherStage = job.away.weatherStage
   const extraTimeVersion = knockout ? job.competition?.extraTimeVersion : undefined
   const engine: GameEngine = live
     ? new PesEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), ...(job.environment ? { environment: job.environment } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })

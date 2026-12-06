@@ -17,7 +17,7 @@ import {
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, type ScoutSubject } from '../../game/scout-rating.ts'
 import { DETAILED_POSITION_LABELS } from '../../game/detailed-positions.ts'
 import { ROLES } from '../../game/data/roles.ts'
-import { analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from '../../game/economy.ts'
+import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from '../../game/economy.ts'
 import { transferWindowOpen } from '../../game/market.ts'
 import { isMainAttr, mainAttrsFor } from '../../game/scale.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
@@ -200,8 +200,9 @@ export function renderScoutPanel(): string {
   const hasPendingExp = expeditions.some((exp) => exp.readyAt > now)
   const eco = economyOf(game)
   const balance = eco.balance
-  const labDiscount = analyticsScoutFeeScale(eco.analytics) < 1
-  const labBonusExp = analyticsBonusExpeditions(eco.analytics) > 0
+  const labStage = activeFacilityStage(game, 'analytics')
+  const labDiscount = analyticsScoutFeeScale(labStage) < 1
+  const labBonusExp = analyticsBonusExpeditions(labStage) > 0
   const defaultExpLevel = balance >= 150_000 ? 5 : balance >= 80_000 ? 4 : 3
   const pool = leaguePositionSubjects(game)
   const references = positionReferences(pool)

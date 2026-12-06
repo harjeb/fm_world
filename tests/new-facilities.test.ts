@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createInitialGame } from '../src/game/state.ts'
+import { advanceAIClub, AI_FACILITIES, createAIClub } from '../src/game/ai-club.ts'
+import type { MatchContext } from '../src/game/types.ts'
 import {
   analyticsBonusExpeditions,
   analyticsScoutFeeScale,
@@ -42,11 +44,13 @@ import {
 } from '../src/game/match/environment.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
-import { teamInputFromLineup } from '../src/game/match/setup.ts'
+import { buildMatchEngineForGame, teamInputFromLineup } from '../src/game/match/setup.ts'
 import { computeMatchJob, type MatchJob } from '../server/match-job.ts'
 import { agentView, applyAgentAction } from '../server/agent.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
 import { createFmMcpServer } from '../mcp/server.ts'
+import { renderClub } from '../src/ui/screens/club.ts'
+import { game as currentGame, setGame, ui } from '../src/ui/state.ts'
 
 describe('新设施：运动科学实验室（analytics）与全天候训练基地（weather）', () => {
   it('总造价处于长期资金沉淀区间，且 v3 培养会话升级到 v4 不重复乘 5', () => {
@@ -76,13 +80,14 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
 
   it('运动科学实验室：LV1–LV5 阶梯透视本队球员主/隐藏属性上限，LV5 球探 8 折，满级外派 +1 次/日', () => {
     const game = createInitialGame(502)
+    game.season.index = 4
     const eco = economyOf(game)
     const player = game.roster.find((p) => p.positions.GK === 0)!
     const now = Date.UTC(2026, 5, 10, 4, 0, 0)
 
     // LV1（1 阶段）：仅主属性基础/有效上限与突破空间，隐藏属性锁定
     eco.analytics = 1
-    const r1 = ownPlayerAnalyticsReport(game, player)
+    const r1 = ownPlayerAnalyticsReport(game, player)!
     expect(r1.labLevel).toBe(1)
     expect(r1.mainAttrs.length).toBe(mainAttrsFor(false).length)
     expect(r1.basePeakCa).toBeGreaterThan(0)
@@ -92,19 +97,19 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     expect(r1.hiddenAttrs.every((h) => h.grade === undefined && h.baseCeiling === undefined)).toBe(true)
 
     const gk = game.roster.find((p) => p.positions.GK > 0)!
-    const gkReport = ownPlayerAnalyticsReport(game, gk)
+    const gkReport = ownPlayerAnalyticsReport(game, gk)!
     expect(gkReport.mainAttrs.length).toBe(mainAttrsFor(true).length)
 
     // LV2（6 阶段）：解锁 11 项隐藏属性个人上限分档
     eco.analytics = 6
-    const r2 = ownPlayerAnalyticsReport(game, player)
+    const r2 = ownPlayerAnalyticsReport(game, player)!
     expect(r2.labLevel).toBe(2)
     expect(r2.hiddenMode).toBe('tier')
     expect(r2.hiddenAttrs.every((h) => !!h.grade && !!h.gradeLabel && h.est === undefined)).toBe(true)
 
     // LV3（11 阶段）：解锁 ±2 估值
     eco.analytics = 11
-    const r3 = ownPlayerAnalyticsReport(game, player)
+    const r3 = ownPlayerAnalyticsReport(game, player)!
     expect(r3.labLevel).toBe(3)
     expect(r3.hiddenMode).toBe('approx')
     for (const h of r3.hiddenAttrs) {
@@ -116,7 +121,7 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
 
     // LV4（16 阶段）：解锁精确个人隐藏上限（26–40）与联动有效上限
     eco.analytics = 16
-    const r4 = ownPlayerAnalyticsReport(game, player)
+    const r4 = ownPlayerAnalyticsReport(game, player)!
     expect(r4.labLevel).toBe(4)
     expect(r4.hiddenMode).toBe('exact')
     for (const h of r4.hiddenAttrs) {
@@ -149,6 +154,77 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     expect(expRes.ok, expRes.error).toBe(true)
     expect(beforeExp - economyOf(game).balance).toBe(Math.round(SCOUT_EXPEDITION_LEVELS[2].fee * 0.8))
     expect(scoutExpeditionQuota(game, now).remaining).toBe(2)
+  })
+
+  it('S4 只开放实验室，S5 自动开放全天候训练基地', () => {
+    const game = createInitialGame(506)
+    const eco = economyOf(game)
+    eco.balance = 5_000_000
+    eco.analytics = 24
+    eco.weather = 6
+    game.season.index = 3
+    expect(upgradeFacility(game, 'analytics').ok).toBe(false)
+    expect(ownPlayerAnalyticsReport(game, game.roster[0])).toBeUndefined()
+    expect(effectiveScoutFee(game, 60_000)).toBe(60_000)
+
+    game.season.index = 4
+    expect(upgradeFacility(game, 'analytics').ok).toBe(true)
+    expect(effectiveScoutFee(game, 60_000)).toBe(48_000)
+    expect(scoutExpeditionQuota(game).limit).toBe(3)
+    const before = structuredClone(eco)
+    expect(upgradeFacility(game, 'weather').ok).toBe(false)
+    expect(applyAgentAction(game, { action: 'upgrade_facility', facilityId: 'weather' }).ok).toBe(false)
+    expect(game.economy).toEqual(before)
+    const facilities = agentView(game).economy.facilities.map(facility => facility.id)
+    expect(facilities).toHaveLength(8)
+    expect(facilities).toContain('analytics')
+    expect(facilities).not.toContain('weather')
+    const share = buildChatSharedFacilities(game)
+    expect(share.items.map(item => item.id)).not.toContain('weather')
+    expect(share.maxTotalStages).toBe(8 * MAX_FACILITY_STAGE)
+
+    const oldGame = currentGame
+    const oldTab = ui.clubTab
+    try {
+      setGame(game)
+      ui.clubTab = 'facilities'
+      const current = renderClub()
+      expect(current).toContain('data-facility-card="analytics"')
+      expect(current).not.toContain('全天候训练基地')
+
+      game.season.index = 5
+      expect(eco.weather).toBe(6)
+      expect(upgradeFacility(game, 'weather').ok).toBe(true)
+      expect(eco.weather).toBe(7)
+      expect(renderClub()).toContain('data-facility-card="weather"')
+    } finally {
+      setGame(oldGame)
+      ui.clubTab = oldTab
+    }
+  })
+
+  it('全天候训练基地的 AI 建设与无尽关卡减免从 S5 生效', () => {
+    const club = { id: 'weather-unlock', tier: 'champions' as const }
+    const ai = createAIClub(club, 506)
+    ai.economy.balance = 100_000_000
+    for (const id of AI_FACILITIES) ai.economy[id] = MAX_FACILITY_STAGE
+    ai.economy.weather = 6
+    expect(advanceAIClub(ai, club, undefined, 1, 506, false, 4).upgrades).toBe(0)
+    expect(ai.economy.weather).toBe(6)
+    expect(advanceAIClub(ai, club, undefined, 1, 506, false, 5).upgrades).toBeGreaterThan(0)
+    expect(ai.economy.weather).toBeGreaterThan(6)
+
+    const game = createInitialGame(507)
+    economyOf(game).weather = MAX_FACILITY_STAGE
+    const opponent = game.aiTeams[0]
+    const context: MatchContext = {
+      isLeague: false, mode: 'peak', stage: 201, opponentId: opponent.id,
+      opponentName: opponent.name, seed: 507, homeAway: 'home', environment: peakStageEnvironment(201),
+    }
+    game.season.index = 4
+    expect(buildMatchEngineForGame(game, context, opponent).state.teams[0].weatherStage).toBeUndefined()
+    game.season.index = 5
+    expect(buildMatchEngineForGame(game, context, opponent).state.teams[0].weatherStage).toBe(MAX_FACILITY_STAGE)
   })
 
   it('全天候训练基地：减免曲线单调递增，与场地适应技能乘法叠加且严格不超过 1', () => {
@@ -363,10 +439,14 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     expect(result.initialState?.teams[0].weatherHomeAdvantage).toBe(true)
     expect(result.initialState?.teams[1].weatherStage).toBe(6)
     expect(result.initialState?.teams[1].weatherHomeAdvantage).toBeUndefined()
+    const beforeUnlock = computeMatchJob({ ...job, season: 4, environment: undefined })
+    expect(beforeUnlock.initialState?.teams[0].weatherStage).toBeUndefined()
+    expect(beforeUnlock.initialState?.teams[1].weatherStage).toBeUndefined()
   })
 
   it('Agent API、MCP 工具与聊天设施分享均完整支持 9 座设施与实验室上限透视', async () => {
     const game = createInitialGame(505)
+    game.season.index = 5
     const eco = economyOf(game)
     eco.balance = 5_000_000
     expect(upgradeFacility(game, 'analytics').ok).toBe(true)

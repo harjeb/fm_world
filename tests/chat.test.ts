@@ -1304,7 +1304,7 @@ describe('全服聊天（纯函数与服务端）', () => {
         height: star.height,
         positions: star.positions,
         detailedPositions: star.detailedPositions,
-        attrs: msg.share.attrs,
+        attrs: star.attrs,
         traitId: star.traitId,
         skills: star.skills,
         skillTiers: star.skillTiers,

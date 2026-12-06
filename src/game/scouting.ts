@@ -3,7 +3,7 @@ import { beijingDayIndex, GAME_DAY_MS, nextBeijingMidnight } from './calendar.ts
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
-import { analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
+import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
 import { hiddenPotentialSummary, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
@@ -70,8 +70,8 @@ export const SCOUT_LEVELS: readonly ScoutLevelConfig[] = [
   { level: 5, fee: 60_000, days: 0.125, hours: 0.25, minutes: 15, maxError: 1, ceilingMode: 'exact', peakCaError: 0, ceilingError: 0 },
 ]
 
-export function effectiveScoutFee(game: Pick<GameState, 'economy'>, baseFee: number): number {
-  const scale = analyticsScoutFeeScale(game.economy?.analytics)
+export function effectiveScoutFee(game: Pick<GameState, 'economy' | 'season'>, baseFee: number): number {
+  const scale = analyticsScoutFeeScale(activeFacilityStage(game, 'analytics'))
   return scale === 1 ? baseFee : Math.round((baseFee * scale) / 100) * 100
 }
 
@@ -387,11 +387,11 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
 
 /** 球探外派每日剩余次数（按北京时间 00:00 重置；运动科学实验室满级 25/25 额外 +1 次）。 */
 export function scoutExpeditionQuota(
-  game: Pick<GameState, 'scoutExpeditionDaily' | 'economy'>,
+  game: Pick<GameState, 'scoutExpeditionDaily' | 'economy' | 'season'>,
   now = Date.now(),
 ): { used: number; remaining: number; limit: number; resetAt: number } {
   const day = beijingDayIndex(now)
-  const limit = SCOUT_EXPEDITION_DAILY_LIMIT + analyticsBonusExpeditions(game.economy?.analytics)
+  const limit = SCOUT_EXPEDITION_DAILY_LIMIT + analyticsBonusExpeditions(activeFacilityStage(game, 'analytics'))
   const used = game.scoutExpeditionDaily?.day === day && Number.isFinite(game.scoutExpeditionDaily.used)
     ? Math.max(0, Math.floor(game.scoutExpeditionDaily.used))
     : 0

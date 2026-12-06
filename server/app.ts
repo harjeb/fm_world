@@ -53,7 +53,7 @@ import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
-import { FACILITIES, awardRoundIncome, awardSeasonPrize, economyOf, matchPerformanceOf, payWageBill, upgradeFacility, type FacilityId } from '../src/game/economy.ts'
+import { FACILITIES, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
@@ -2320,17 +2320,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function publicFacilities(economy: AIClubState['economy'] | undefined) {
     if (!economy) return undefined
-    return {
-      stadium: economy.stadium,
-      academy: economy.academy,
-      medical: economy.medical,
-      shop: economy.shop,
-      sponsor: economy.sponsor,
-      psychology: economy.psychology,
-      tactics: economy.tactics,
-      analytics: economy.analytics ?? 1,
-      weather: economy.weather ?? 1,
-    }
+    return Object.fromEntries(availableFacilityIds(serverSeason()).map(id => [id, economy[id] ?? STARTING_FACILITY_STAGE]))
   }
   const publicPlayerCA = (player: Player): number => displayCA(caOf(player.attrs, player.positions.GK > 0))
 
@@ -7167,6 +7157,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (nextBill - rewardWageAllowance > prevBill && nextBill - rewardWageAllowance > effectiveCap) {
             await sendJson(409, { error: `工资变更超出董事会有效工资帽（${effectiveCap.toLocaleString()}/轮），请先在董事会调整预算滑块`, revision: account.revision, game: publicGame(account) }, true)
             return
+          }
+        }
+      }
+      if (body.game.economy) {
+        for (const id of ['analytics', 'weather'] as const) {
+          if (!isFacilityAvailable(id, serverSeason())) {
+            body.game.economy[id] = account.game.economy?.[id] ?? STARTING_FACILITY_STAGE
           }
         }
       }

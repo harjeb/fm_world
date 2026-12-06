@@ -15,7 +15,7 @@ import { suspendedPlayerIds } from '../discipline.ts'
 import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
-import { matchPerformanceOf } from '../economy.ts'
+import { isFacilityAvailable, matchPerformanceOf } from '../economy.ts'
 import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
 import { coachBondIdsFor } from '../legend-coach-bond.ts'
@@ -182,11 +182,13 @@ export function simulateAIvsAIState(
   const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, ...bondOptions(home) }), chemistry, now, gameDayMs)
   const awayInput = withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
-  if (typeof weatherStages?.home === 'number' && weatherStages.home > 0) {
-    homeInput.weatherStage = weatherStages.home
-    homeInput.weatherHomeAdvantage = true
+  if (isFacilityAvailable('weather', seasonIndex ?? 1)) {
+    if (typeof weatherStages?.home === 'number' && weatherStages.home > 0) {
+      homeInput.weatherStage = weatherStages.home
+      homeInput.weatherHomeAdvantage = true
+    }
+    if (typeof weatherStages?.away === 'number' && weatherStages.away > 0) awayInput.weatherStage = weatherStages.away
   }
-  if (typeof weatherStages?.away === 'number' && weatherStages.away > 0) awayInput.weatherStage = weatherStages.away
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
@@ -414,14 +416,16 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
     else aiInput.stadiumStage = game.aiClubs?.[ai.id]?.economy.stadium ?? 1
   }
   // 全天候训练基地：玩家全模式（含巅峰之路无尽环境）生效；联赛与杯赛中按主客队分别启用，主队独享 LV4+ 主场适应加深。
-  if (typeof game.economy?.weather === 'number' && game.economy.weather > 0) {
-    playerInput.weatherStage = game.economy.weather
-  }
-  if (context.isLeague || context.mode === 'cup') {
-    const aiWeather = game.aiClubs?.[ai.id]?.economy.weather
-    if (typeof aiWeather === 'number' && aiWeather > 0) aiInput.weatherStage = aiWeather
-    if (context.homeAway === 'home') playerInput.weatherHomeAdvantage = true
-    else aiInput.weatherHomeAdvantage = true
+  if (isFacilityAvailable('weather', seasonIndex)) {
+    if (typeof game.economy?.weather === 'number' && game.economy.weather > 0) {
+      playerInput.weatherStage = game.economy.weather
+    }
+    if (context.isLeague || context.mode === 'cup') {
+      const aiWeather = game.aiClubs?.[ai.id]?.economy.weather
+      if (typeof aiWeather === 'number' && aiWeather > 0) aiInput.weatherStage = aiWeather
+      if (context.homeAway === 'home') playerInput.weatherHomeAdvantage = true
+      else aiInput.weatherHomeAdvantage = true
+    }
   }
   if (rulesVersion === undefined) {
     const pes = new PesEngine({

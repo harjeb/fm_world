@@ -807,7 +807,7 @@ function renderSharedFacilitiesModalBody(msg: ChatMessage, shared: ChatSharedFac
       <div class="share-kpi"><span>商业工资帽加成</span><b class="num-text">+${shared.commercialWageBonus.toLocaleString()}/轮</b></div>
     </div>
     <div class="share-card-sec">
-      <h3>七大设施等级进度</h3>
+      <h3>设施等级进度</h3>
       <div class="share-fac-list">${rows}</div>
     </div>`
 }

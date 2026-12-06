@@ -1,7 +1,7 @@
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { caOf } from './ca.ts'
-import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, projectedRoundIncome } from './economy.ts'
+import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, isFacilityAvailable, projectedRoundIncome } from './economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS } from './calendar.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
@@ -765,11 +765,10 @@ export function advanceAIClub(
   const allowance = Math.floor(state.upgradeProgress)
   state.upgradeProgress -= allowance
   const floor = aiUpgradeFloor(state, club.tier, seasonIndex, players?.length ?? 0) + Math.max(0, committed)
+  const facilities = AI_FACILITIES.filter(id => isFacilityAvailable(id, seasonIndex))
   let upgrades = 0
   while (upgrades < allowance) {
-    const cost = cheapestUpgrade(state, club.tier)
-    if (cost == null || state.economy.balance - cost < floor) break
-    if (upgradeOneFacility(state, club.tier, seed, floor) === 0) break
+    if (upgradeOneFacility(state, facilities, floor) === 0) break
     upgrades += 1
   }
   return { trained, upgrades }
@@ -971,19 +970,11 @@ export function backfillAITierIncome(
   return { clubs, totalAmount }
 }
 
-/** 当前买得起的最便宜的那次升级要多少钱。 */
-function cheapestUpgrade(state: AIClubState, tier: TierId): number | null {
-  const costs = AI_FACILITIES
-    .map((id) => facilityUpgradeCost(id, state.economy[id] ?? 1))
-    .filter((cost): cost is number => cost != null)
-  return costs.length ? Math.min(...costs) : null
-}
-
 /** 升一次设施（挑阶段最低、优先级最高的那个），不会花到升级留底以下。 */
-function upgradeOneFacility(state: AIClubState, tier: TierId, seed: number, floor: number): number {
+function upgradeOneFacility(state: AIClubState, facilities: readonly FacilityId[], floor: number): number {
   const budget = state.economy.balance - floor
   if (budget <= 0) return 0
-  const options = AI_FACILITIES
+  const options = facilities
     .map((id) => ({ id, stage: state.economy[id] ?? 1, cost: facilityUpgradeCost(id, state.economy[id] ?? 1) }))
     .filter((option) => option.cost != null && option.cost <= budget)
     .sort((a, b) => a.stage - b.stage || AI_FACILITIES.indexOf(a.id) - AI_FACILITIES.indexOf(b.id))
@@ -992,8 +983,6 @@ function upgradeOneFacility(state: AIClubState, tier: TierId, seed: number, floo
   state.economy.balance -= chosen.cost!
   state.economy[chosen.id] = chosen.stage + 1
   state.upgrades += 1
-  void tier
-  void seed
   return 1
 }
 

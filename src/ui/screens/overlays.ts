@@ -47,6 +47,7 @@ const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
 
 function renderOwnAnalyticsPanel(player: Player): string {
   const report = ownPlayerAnalyticsReport(game, player)
+  if (!report) return ''
   const mainChips = report.mainAttrs.map((entry) => {
     const title = `基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用突破/荣誉加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
     const roomBadge = entry.remainingBonusRoom > 0

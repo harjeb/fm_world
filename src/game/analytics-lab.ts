@@ -1,7 +1,7 @@
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type Attributes, type GameState, type Player } from './types.ts'
 import { caCeilingOf } from './ca.ts'
 import { clubCeilingBonus, effectiveClubCeilings } from './cup-rewards.ts'
-import { economyOf, facilityLevel, MAX_FACILITY_STAGE } from './economy.ts'
+import { economyOf, facilityLevel, isFacilityAvailable, MAX_FACILITY_STAGE } from './economy.ts'
 import { personalHiddenCeiling } from './hidden-ceilings.ts'
 import { legendCoachCeilingBonus, legendCoachClubId } from './legend-coaches.ts'
 import { MAX_TOTAL_CEILING_BONUS, remainingCeilingBonusRoom } from './peak-milestones.ts'
@@ -79,7 +79,8 @@ export function hiddenCeilingGrade(ceiling: number): { grade: HiddenCeilingGrade
  * - LV3：逐项解锁 11 项隐藏属性个人上限较准估值（±2）；
  * - LV4–LV5：逐项解锁精确个人隐藏上限（26–40）与联动有效上限。
  */
-export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPlayerAnalyticsReport {
+export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPlayerAnalyticsReport | undefined {
+  if (!isFacilityAvailable('analytics', game.season.index)) return undefined
   const eco = game.economy ?? economyOf(game)
   const labStage = Math.max(1, Math.min(MAX_FACILITY_STAGE, Math.round(eco.analytics ?? 1)))
   const labLevel = facilityLevel(labStage)

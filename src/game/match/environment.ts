@@ -11,6 +11,7 @@
  */
 import type { SkillId, SkillTier } from '../types.ts'
 import {
+  isFacilityAvailable,
   weatherFacilityHomeMastery,
   weatherFacilitySurfaceMitigation,
   weatherFacilityWeatherMitigation,
@@ -344,7 +345,7 @@ export function seasonMatchEnvironment(
   matchKey: string,
   homeWeatherStage?: number,
 ): MatchEnvironment | undefined {
-  if (!Number.isFinite(seasonIndex) || seasonIndex < 5) return undefined
+  if (!Number.isFinite(seasonIndex) || !isFacilityAvailable('weather', seasonIndex)) return undefined
   const h1 = stringHash32(`${seasonIndex}:${round}:${matchKey}:env`, seed)
   const h2 = stringHash32(`${seasonIndex}:${round}:${matchKey}:wind`, seed ^ 0x9e3779b9)
   const roll = h1 % 100

@@ -95,6 +95,21 @@ const LEVEL_CHANCE_FLOOR = [0.2, 0.5, 0.7, 0.8, 0.85]
 export const STARTING_FACILITY_STAGE = 1
 
 const ids = Object.keys(FACILITIES) as FacilityId[]
+const FACILITY_UNLOCK_SEASON: Partial<Record<FacilityId, number>> = { analytics: 4, weather: 5 }
+
+export function isFacilityAvailable(id: FacilityId, seasonIndex: number): boolean {
+  const unlockSeason = FACILITY_UNLOCK_SEASON[id]
+  return unlockSeason === undefined || seasonIndex >= unlockSeason
+}
+
+export function availableFacilityIds(seasonIndex: number): FacilityId[] {
+  return ids.filter(id => isFacilityAvailable(id, seasonIndex))
+}
+
+export function activeFacilityStage(game: Pick<GameState, 'economy' | 'season'>, id: FacilityId): number | undefined {
+  return isFacilityAvailable(id, game.season.index) ? game.economy?.[id] : undefined
+}
+
 const validId = (id: unknown): id is FacilityId => typeof id === 'string' && Object.hasOwn(FACILITIES, id)
 const whole = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
@@ -315,8 +330,9 @@ export function fansAfterResult(fans: number, scored: number, conceded: number, 
 }
 
 export function upgradeFacility(game: GameState, id: FacilityId): { ok: boolean; error?: string } {
-  const economy = economyOf(game)
   if (!validId(id)) return { ok: false, error: '无效的设施' }
+  if (!isFacilityAvailable(id, game.season.index)) return { ok: false, error: '该设施暂未开放' }
+  const economy = economyOf(game)
   if (!validEconomy(economy, game.season.index)) return { ok: false, error: '经济数据无效' }
   const cost = facilityUpgradeCost(id, economy[id])
   if (cost === null) return { ok: false, error: '设施已达到最高等级' }

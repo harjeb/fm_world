@@ -184,7 +184,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     playerId: z.string().describe('球员 ID，来自 get_state 的 roster'),
   }, (args) => action('get_player', args))
 
-  register('upgrade_facility', '升级设施', '第 2 赛季起优先消耗董事会本季「独立设施预算」，不足或用完时自动使用俱乐部余额补足。支持 stadium / academy / medical / shop / sponsor / psychology / tactics / analytics（运动科学实验室）/ weather（全天候训练基地）。', {
+  register('upgrade_facility', '升级设施', '可升级的设施以当前俱乐部状态中的 economy.facilities 为准。第 2 赛季起优先消耗董事会本季「独立设施预算」，不足或用完时自动使用俱乐部余额补足。', {
     facilityId: z.enum(['stadium', 'academy', 'medical', 'shop', 'sponsor', 'psychology', 'tactics', 'analytics', 'weather']),
   }, (args) => action('upgrade_facility', args))
 

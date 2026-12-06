@@ -11,9 +11,9 @@ import { isOnlineMode, marketState, onlineState } from '../../online.ts'
 import {
   analyticsBonusExpeditions,
   analyticsScoutFeeScale,
+  availableFacilityIds,
   BASE_ROUND_INCOME,
   economyOf,
-  FACILITIES,
   facilityLevel,
   facilityRoundIncome,
   facilityStageChance,
@@ -533,7 +533,8 @@ function facilitiesTab(): string {
   const boardActive = isBoardBudgetActive(game)
   const facilityBudget = boardActive ? game.board!.current!.facilityBudget : null
   const initialFacilityBudget = boardActive ? game.board!.current!.initialFacilityBudget : null
-  const cards = (Object.keys(FACILITIES) as FacilityId[]).map((id) => {
+  const facilities = availableFacilityIds(game.season.index)
+  const cards = facilities.map((id) => {
     const info = FACILITY_INFO[id]
     const stage = economy[id]
     const level = facilityLevel(stage)
@@ -632,8 +633,8 @@ function facilitiesTab(): string {
       <li>${icon('cap', 13)}设施提供额外成长，每项主属性各有自己的上限（由球员画像决定，通常不到 1500）。</li>
       <li>${icon('cross', 13)}每次行动或事件中，仅对基础成长为正的属性加成；例如医疗 3 级为每项符合条件的身体主属性额外 +${3 * CATEGORY_BONUS_PER_LEVEL}，球场另计。</li>
       <li>${icon('info', 13)}休息和位置训练不提供额外属性成长；属性达到上限后不再增长。</li>
-      <li>${icon('analytics', 13)}<b>运动科学实验室</b>：在球员详情页展示本队球员的主属性基础/有效上限、理论峰值 CA 与剩余 +500 加成空间；LV2/LV3/LV4 依次解锁 11 项隐藏属性个人上限分档 / ±2 估值 / 精确值；LV5 享球探与外派费用 8 折，满级（25 阶段）额外增加每日 1 次市场外球探外派。</li>
-      <li>${icon('weather', 13)}<b>全天候训练基地</b>：为全队减免泥地/沙地/雪地起步惩罚（最高 40%，与个人适应技能乘法叠加）、LV2 起减免雨雪接球与门将脱手（最高 50%）、LV3 起减免强风高球偏移（最高 45%），在巅峰之路无尽 150+ 与第 5 赛季起正式赛生效；LV4–LV5 保留全部雨雪沙尘与场地特色，仅缓和 >8m/s 极端强风（20%–35%），并赋予主队专属「主场适应加深」（+15% / +25% / +35%，客队不享）。</li>
+      ${facilities.includes('analytics') ? `<li>${icon('analytics', 13)}<b>运动科学实验室</b>：在球员详情页展示本队球员的主属性基础/有效上限、理论峰值 CA 与剩余 +500 加成空间；LV2/LV3/LV4 依次解锁 11 项隐藏属性个人上限分档 / ±2 估值 / 精确值；LV5 享球探与外派费用 8 折，满级（25 阶段）额外增加每日 1 次市场外球探外派。</li>` : ''}
+      ${facilities.includes('weather') ? `<li>${icon('weather', 13)}<b>全天候训练基地</b>：为全队减免泥地/沙地/雪地起步惩罚（最高 40%，与个人适应技能乘法叠加）、LV2 起减免雨雪接球与门将脱手（最高 50%）、LV3 起减免强风高球偏移（最高 45%），在巅峰之路无尽 150+ 与正式赛生效；LV4–LV5 保留全部雨雪沙尘与场地特色，仅缓和 >8m/s 极端强风（20%–35%），并赋予主队专属「主场适应加深」（+15% / +25% / +35%，客队不享）。</li>` : ''}
       <li>${icon('clock', 13)}第 1 赛季单轮培养 15 天（30 时段），第 2 赛季延长 5 天至 20 天（40 时段），第 3 赛季起再延长 5 天至 25 天（50 时段），且第 3 周非比赛日（周二至周四、周六至周日）为国外特训，仅常规训练属性成长 ×3，同时技能卡装备上限提升至 5 张；设施等级在开始培养时锁定，升级从下一次培养生效。</li>
     </ul>`)}
   </div>`

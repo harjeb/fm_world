@@ -15,6 +15,7 @@ import { claimPeakReward, peakRewardReady, reconcileCeilingBreakCards, repairPea
 import { effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
 import { createAIClub, reconcileAIClubCeilingBreak } from '../src/game/ai-club.ts'
 import { addTrainedCard, equipCard } from '../src/game/cards.ts'
+import { economyOf } from '../src/game/economy.ts'
 import { createTrainingSession } from '../src/game/training.ts'
 import { SQUAD_LIMIT } from '../src/game/market.ts'
 import { boardEffectiveWageCap, ensureBoard, evaluateAndRollBoardSeason } from '../src/game/board.ts'
@@ -414,7 +415,7 @@ describe('第 50 关全明星奖励', () => {
     const untouchedLegacy = game.roster.find((p) => p.id !== star.id && p.id !== regular.id && p.positions.GK === 0)!
 
     // 验证新培养会话上限仅加 +50/+70
-    const session = createTrainingSession(regular, 1, game.facilities)
+    const session = createTrainingSession(regular, 1, economyOf(game))
     session.candidate.skills = ['lg_ceiling_break']
     session.candidate.skillTiers = { lg_ceiling_break: 'rainbow' }
     expect(effectiveTrainingCeilings(session).passing).toBe(Math.min(2000, Math.round((regular.ceilings.passing + 70) * 10) / 10))
@@ -456,7 +457,7 @@ describe('第 50 关全明星奖励', () => {
     expect(reconcileCeilingBreakCards(game)).toBe(false)
 
     // AI 球队存量卡同步夹回并重算评分
-    const aiClub = createAIClub({ id: 'ai_test', tier: 'top' }, 42)
+    const aiClub = createAIClub({ id: 'ai_test', tier: 'champions' }, 42)
     aiClub.cards['0'] = {
       rating: 1700,
       attrs: { ...regular.attrs, passing: 1995 },
