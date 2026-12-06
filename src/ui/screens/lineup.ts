@@ -91,6 +91,7 @@ import { chemistryKey } from '../../game/chemistry.ts'
 import { selectChemistryLinks } from '../chemistry-links.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { serverNow } from '../../online.ts'
+import { confirmModal, promptModal } from '../dialog.ts'
 
 const BENCH_SLOTS = BENCH_SIZE
 const benchSlotId = (index: number) => `bench-${index}`
@@ -833,13 +834,21 @@ function applyTacticOnlyById(id: string): void {
   announceLineup(`已将“${preset.name}”的阵型与战术套用到当前阵容，点击顶部「保存阵容」生效。`)
 }
 
-function renamePresetById(id: string): void {
+async function renamePresetById(id: string): Promise<void> {
   const preset = findTacticPreset(game.lineup, id)
   if (!preset) {
     announceLineup('找不到这个战术预设')
     return
   }
-  const name = window.prompt('新的战术名称', preset.name)
+  const name = await promptModal({
+    kicker: '战术预设',
+    title: '修改战术预设名称',
+    message: '请输入新的战术名称。',
+    defaultValue: preset.name,
+    placeholder: '新的战术名称',
+    confirmText: '保存名称',
+    confirmTone: 'primary',
+  })
   if (name === null) return
   const next = structuredClone(game.lineup)
   const result = renameTacticPreset(next, id, name)
@@ -857,13 +866,19 @@ function renamePresetById(id: string): void {
   announceLineup(`已改名为“${result.preset?.name ?? name}”。`)
 }
 
-function deletePresetById(id: string): void {
+async function deletePresetById(id: string): Promise<void> {
   const preset = findTacticPreset(game.lineup, id)
   if (!preset) {
     announceLineup('找不到这个战术预设')
     return
   }
-  if (!window.confirm(`删除战术“${preset.name}”？`)) return
+  if (!await confirmModal({
+    kicker: '战术预设',
+    title: `删除战术“${preset.name}”？`,
+    message: '删除后无法恢复，但不影响当前正在使用的阵容。',
+    confirmText: '确认删除',
+    confirmTone: 'danger',
+  })) return
   const next = structuredClone(game.lineup)
   if (!deleteTacticPreset(next, id)) {
     announceLineup('找不到这个战术预设')
@@ -878,8 +893,14 @@ function deletePresetById(id: string): void {
   announceLineup(`已删除战术“${preset.name}”。`)
 }
 
-function resetPositions(): void {
-  if (!window.confirm('把所有首发恢复到阵型默认位置？')) return
+async function resetPositions(): Promise<void> {
+  if (!await confirmModal({
+    kicker: '战术站位',
+    title: '恢复阵型默认位置？',
+    message: '将把所有首发的自定义站位恢复为当前阵型的默认坐标。',
+    confirmText: '确认恢复',
+    confirmTone: 'primary',
+  })) return
   const next = structuredClone(game.lineup)
   if (!clearSlotPositions(next, game.roster)) {
     announceLineup('现在用的就是阵型默认位置。')
@@ -1031,12 +1052,12 @@ document.addEventListener('click', (event) => {
   }
   const rename = target.closest<HTMLElement>('[data-preset-rename]')
   if (rename?.dataset.presetRename) {
-    renamePresetById(rename.dataset.presetRename)
+    void renamePresetById(rename.dataset.presetRename)
     return
   }
   const remove = target.closest<HTMLElement>('[data-preset-delete]')
   if (remove?.dataset.presetDelete) {
-    deletePresetById(remove.dataset.presetDelete)
+    void deletePresetById(remove.dataset.presetDelete)
     return
   }
   const pitchPosBtn = target.closest<HTMLElement>('[data-slot-pitch-pos]')
@@ -1082,7 +1103,7 @@ document.addEventListener('click', (event) => {
     }
     return
   }
-  if (target.closest('[data-pos-reset]')) resetPositions()
+  if (target.closest('[data-pos-reset]')) void resetPositions()
 })
 
 /* 键盘可达：圆点获得焦点后用方向键微调位置，Home 恢复该位置默认。 */

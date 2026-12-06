@@ -33,6 +33,7 @@ import { esc, positionLabel, shortName } from './format.ts'
 import { icon } from './icons.ts'
 import { panel, primaryPosition, tag } from './components.ts'
 import { tipAttrs } from './tooltip.ts'
+import { promptModal } from './dialog.ts'
 
 const MIN_MINUTE_OPTIONS = [0, 15, 25, 30, 45, 55, 60, 65, 70, 75, 80, 85] as const
 const MAX_MINUTE_OPTIONS = [15, 25, 30, 45, 60, 70, 75, 80, 85, 90] as const
@@ -352,7 +353,7 @@ export function bindFmTacticalPlanHandlers(options: {
     return true
   }
 
-  document.addEventListener('click', (event) => {
+  document.addEventListener('click', async (event) => {
     if (!options.isActiveScreen()) return
     const target = event.target as HTMLElement
     const panelEl = target.closest('.fm-plan-panel')
@@ -432,7 +433,16 @@ export function bindFmTacticalPlanHandlers(options: {
       const slotId = renEl.dataset.fmSlotRename
       const existing = (options.getDraft().backupTactics ?? []).find((b) => b.id === slotId)
       if (!existing) return
-      const name = window.prompt('输入新的备选战术名称（最多 24 字）', existing.name)
+      const name = await promptModal({
+        kicker: '备选战术槽',
+        title: '修改备选战术名称',
+        message: '请输入新的备选战术名称（最多 24 字）。',
+        defaultValue: existing.name,
+        placeholder: '备选战术名称',
+        maxLength: 24,
+        confirmText: '保存名称',
+        confirmTone: 'primary',
+      })
       if (name === null) return
       const trimmed = name.trim()
       if (!trimmed || [...trimmed].length > 24) {

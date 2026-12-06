@@ -37,6 +37,16 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
   const last = member.growth.at(-1)
   const weekSessions = member.growth.filter(g => g.at > now - 7 * DAY_MS && g.caAfter > g.caBefore + 1e-8).length
   const focuses = Object.entries(YOUTH_FOCUSES).filter(([key]) => gk || !['saves', 'handling', 'distribution'].includes(key))
+  const fullYouth = game.youth!.members.length >= YOUTH_CAPACITY
+  const intakeExhausted = !s4Compensation && game.youth!.intake.signed.length >= YOUTH_INTAKE_KEEP
+  const signDisabled = candidate && (fullYouth || intakeExhausted)
+  const signReason = !candidate
+    ? ''
+    : fullYouth
+      ? `青训营已满（${YOUTH_CAPACITY}/${YOUTH_CAPACITY} 人），需先正式提拔或解约 1 名在营球员`
+      : intakeExhausted
+        ? `本期普通免费签约名额（${YOUTH_INTAKE_KEEP} 人）已用完`
+        : ''
   return `<article class="youth-card ${member.tier === 'genius' ? 'youth-genius' : ''}" data-youth-member="${esc(player.id)}" data-key="youth-${esc(player.id)}">
     <header class="youth-card-head">
       <div class="youth-card-id">
@@ -51,7 +61,7 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
       </div>
     </header>
     ${youthRatingSummary(current, member.ceiling)}
-    ${candidate ? `<p class="hint">${s4Compensation ? '免费签入，不占本期招募名额。留营至签入赛季结束，必达 5★；提前正式提拔不会补足。' : '可免费签入青训营'}</p><button class="btn primary" data-action="youth-sign" data-player="${esc(player.id)}" ${game.youth!.members.length >= YOUTH_CAPACITY || (!s4Compensation && game.youth!.intake.signed.length >= YOUTH_INTAKE_KEEP) ? 'disabled' : ''}>${s4Compensation ? '领取补偿球员' : '免费签入'}</button>` : `
+    ${candidate ? `<p class="hint">${s4Compensation ? '免费签入，不占本期招募名额。留营至签入赛季结束，必达 5★；提前正式提拔不会补足。' : '可免费签入青训营'}</p><button class="btn primary" data-action="youth-sign" data-player="${esc(player.id)}" ${signDisabled ? `title="${esc(signReason)}" disabled` : ''}>${s4Compensation ? '领取补偿球员' : '免费签入'}</button>${signReason ? `<p class="hint flat">${esc(signReason)}</p>` : ''}` : `
       <div class="youth-status">${tag(member.calledUp ? '临时征召' : '在营', member.calledUp ? 'solid' : '')}${completed ? tag('成长结束', 'warn') : `<span>剩余 ${duration(member.endsAt - now)}</span>`}${s4Compensation && !completed ? tag('留营到季末必达 5★', 'gold') : ''}</div>
       <div class="youth-plan">
         <label>目标位置<select id="youth-position-${esc(player.id)}" data-youth-position aria-label="${esc(player.name)}的目标位置" ${completed ? 'disabled' : ''}>${positionOptions(member.plan.position, gk)}</select></label>
@@ -62,9 +72,9 @@ function memberCard(member: YouthMember, now: number, locked: boolean, candidate
       <p class="hint">${completed ? '青训成长已结束，可正式提拔。' : `下次结算：${esc(date(Math.min(member.settledAt + DAY_MS, member.endsAt)))}${member.settledAt + DAY_MS <= now ? '（等待正式比赛公布）' : ''}`}</p>
       <div class="youth-actions">
         ${(game.youthEliteGuidanceTickets ?? 0) > 0 && !youthGuidanceIssue(game, member, 'elite', now) ? `<button class="btn" data-action="buy-youth-guidance" data-guidance="elite" data-player="${esc(player.id)}">免费使用特级指导券（余 ${game.youthEliteGuidanceTickets} 张）</button>` : ''}
-        <button class="btn" data-action="youth-${member.calledUp ? 'return' : 'call_up'}" data-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>${member.calledUp ? '返回青训营' : '临时征召'}</button>
-        <button class="btn primary" data-action="youth-promote" data-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>正式提拔</button>
-        <button class="btn ghost" data-action="youth-release" data-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>解约</button>
+        <button class="btn" data-action="youth-${member.calledUp ? 'return' : 'call_up'}" data-player="${esc(player.id)}" ${locked ? 'title="比赛进行中或赛前 30 分钟阵容锁定" disabled' : ''}>${member.calledUp ? '返回青训营' : '临时征召'}</button>
+        <button class="btn primary" data-action="youth-promote" data-player="${esc(player.id)}" ${locked ? 'title="比赛进行中或赛前 30 分钟阵容锁定" disabled' : ''}>正式提拔</button>
+        <button class="btn ghost" data-action="youth-release" data-player="${esc(player.id)}" ${locked ? 'title="比赛进行中或赛前 30 分钟阵容锁定" disabled' : ''}>解约</button>
       </div>
       ${member.growth.length ? `<details class="youth-log"><summary>最近成长记录</summary><div class="table-scroll"><table class="dt"><thead><tr><th>结算</th><th>培养方向</th><th>出场</th><th>比赛系数</th><th>当前能力</th></tr></thead><tbody>${member.growth.slice(-7).reverse().map(g => `<tr><td>${esc(date(g.at))}</td><td>${DETAILED_POSITION_LABELS[g.plan.position]} · ${YOUTH_FOCUSES[g.plan.focus].label}</td><td>${Math.round(g.minutes)} 分钟</td><td>×${g.matchFactor.toFixed(2)}</td><td>${starRating(youthStars(g.caAfter), '训练后当前能力')}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
     `}

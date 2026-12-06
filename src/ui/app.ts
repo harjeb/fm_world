@@ -205,9 +205,11 @@ import { buildDailyBestXIShareText, renderBestXIPosterOverlay, renderDailyBestXI
 import { returnToChallengeAfterWin } from './match-completion.ts'
 import { latestPlayedRound } from '../game/standings-history.ts'
 import { currentTheme, initTheme, isLightTheme, toggleTheme } from './theme.ts'
+import { cancelCurrentDialog, confirmCurrentDialog, confirmModal, isDialogOpen, promptModal, renderDialogModal, setDialogRender, updateDialogInput } from './dialog.ts'
 
 initTheme()
 const app = document.getElementById('app')!
+setDialogRender(() => render())
 const SAVE_FAILURE_NOTICE = '存档保存失败：浏览器未能写入本地存档。请勿刷新或关闭页面。'
 
 function persist(remoteDelayMs?: number): void {
@@ -486,6 +488,7 @@ function render(): void {
     ${renderNewGameOverlay()}
     ${renderChangelogOverlay()}
     ${renderSupportOverlay()}
+    ${renderDialogModal()}
     ${renderNotice()}
   `)
   for (const select of document.querySelectorAll<HTMLSelectElement>(`${matchSelects}, ${youthSelects}`)) {
@@ -2504,18 +2507,51 @@ document.addEventListener('click', async (event) => {
       if (kind === 'recruit_position') body.position = (document.querySelector<HTMLSelectElement>('#youth-recruit-position')?.value ?? '') as YouthAction['position']
       const member = game.youth?.members.find(m => m.player.id === playerId)
       const guidanceWarning = member?.guidance && (isOnlineMode() ? serverNow() : Date.now()) < member.endsAt ? ' 当前青训指导将终止，不退碎片。' : ''
-      if (kind === 'rename' || kind === 'promote') {
+      if (kind === 'rename') {
         if (!member) { showNotice('球员已不在青训营，请刷新页面'); break }
         const currentName = youthPlayer(game, member).name
-        const newName = kind === 'rename'
-          ? window.prompt(`为这名青训球员改名（最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名）：`, currentName)
-          : window.prompt(`正式提拔后姓名将固定。输入新名字（最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名），或留空保留「${currentName}」。`, '')
+        const newName = await promptModal({
+          kicker: '青训营',
+          title: '修改青训球员名字',
+          message: `最多 ${YOUTH_NAME_MAX} 个字，不可使用已有球员姓名。`,
+          defaultValue: currentName,
+          placeholder: '输入新名字',
+          maxLength: YOUTH_NAME_MAX,
+          confirmText: '保存名字',
+          confirmTone: 'primary',
+        })
         if (newName === null) break
-        if (kind === 'rename' || newName.trim()) body.name = newName
-        if (kind === 'promote' && !window.confirm(`确定以「${body.name?.trim() || currentName}」的名字正式提拔？入队后不可改名，基础属性永久定型，不可退回青训。将开放球员卡培养，并签订低薪合同。${guidanceWarning}`)) break
+        body.name = newName
+      } else if (kind === 'promote') {
+        if (!member) { showNotice('球员已不在青训营，请刷新页面'); break }
+        const currentName = youthPlayer(game, member).name
+        const newName = await promptModal({
+          kicker: '青训营 · 正式提拔',
+          title: `确认正式提拔「${currentName}」？`,
+          message: `入队后姓名将固定、基础属性永久定型、不可退回青训；将开放球员卡培养并签订低薪合同。如需改名请在下方输入（最多 ${YOUTH_NAME_MAX} 个字，不可重名），留空则保留原名。${guidanceWarning}`,
+          defaultValue: '',
+          placeholder: `留空保留「${currentName}」`,
+          maxLength: YOUTH_NAME_MAX,
+          confirmText: '确认提拔',
+          confirmTone: 'primary',
+        })
+        if (newName === null) break
+        if (newName.trim()) body.name = newName
       }
-      if (kind === 'release' && !window.confirm(`解约不返金币、材料或球员卡，也不会补发新人。${guidanceWarning} 确定放弃这名青年？`)) break
-      if (kind === 'refresh_intake' && !window.confirm('使用 1 张青训招募刷新券更换本期候选人？未签约的补偿候选和已使用的名额会保留。')) break
+      if (kind === 'release' && !await confirmModal({
+        kicker: '青训营 · 解约确认',
+        title: `确定放弃「${member ? youthPlayer(game, member).name : '该青年球员'}」？`,
+        message: `解约不返金币、材料或球员卡，也不会补发新人。${guidanceWarning}`,
+        confirmText: '确认解约',
+        confirmTone: 'danger',
+      })) break
+      if (kind === 'refresh_intake' && !await confirmModal({
+        kicker: '青训营 · 刷新招募',
+        title: '确认使用 1 张青训招募刷新券？',
+        message: '将更换本期候选人；未签约的补偿候选和已使用的名额会保留。',
+        confirmText: '确认刷新',
+        confirmTone: 'primary',
+      })) break
       const messages: Record<YouthAction['action'], string> = { refresh_intake: '已使用青训招募刷新券，本期候选人已更新。', plan: '培养方向已保存，下个周期生效。', recruit_position: '下期招募方向已保存。', sign: '青年已免费加入青训营。', call_up: '已临时征召，可到战术页安排上场。', return: '已返回青训营，体能和伤停保留。', promote: '已正式提拔，可以开始培养角色卡。', rename: '青训球员姓名已保存。', release: '已解约。', buy_guidance: '已兑换青训指导。' }
       cardActionPending = true
       try {
@@ -2552,8 +2588,15 @@ document.addEventListener('click', async (event) => {
       ui.shopYouthPlayerIds[guidanceId] = playerId
       const { name, price } = YOUTH_GUIDANCE_OFFERS[guidanceId]
       const useTicket = guidanceId === 'elite' && (game.youthEliteGuidanceTickets ?? 0) > 0
-      if (!window.confirm(useTicket ? `使用 1 张免费特级指导券为「${member.player.name}」提供特级指导？`
-        : `确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`)) break
+      if (!await confirmModal({
+        kicker: '青训指导',
+        title: useTicket ? '确认使用特级指导券？' : `确认兑换${name}？`,
+        message: useTicket
+          ? `使用 1 张免费特级指导券为「${member.player.name}」提供特级指导？`
+          : `确定花费 ${price} 碎片为「${member.player.name}」兑换${name}？兑换后立即使用。`,
+        confirmText: useTicket ? '确认使用' : '确认兑换',
+        confirmTone: 'primary',
+      })) break
       const body: YouthAction = useTicket
         ? { action: 'buy_guidance', playerId, guidanceId, ticketOnly: true }
         : { action: 'buy_guidance', playerId, guidanceId }
@@ -2637,7 +2680,13 @@ document.addEventListener('click', async (event) => {
         ?? (Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId].name : undefined)
         ?? shopBreakthroughBookOffer(itemId)?.name
       if (action === 'buy-shop-item' && !itemName) break
-      if (action === 'heal-minor-injury' && (!player || !window.confirm(`使用 1 张轻伤快速理疗券让「${player.name}」复出？`))) break
+      if (action === 'heal-minor-injury' && (!player || !await confirmModal({
+        kicker: '队医室',
+        title: '确认使用轻伤快速理疗券？',
+        message: `使用 1 张轻伤快速理疗券让「${player.name}」立即恢复出战资格？`,
+        confirmText: '确认治疗',
+        confirmTone: 'primary',
+      }))) break
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2673,7 +2722,13 @@ document.addEventListener('click', async (event) => {
       ui.shopBreakthroughPlayerIds[attr] = targetPlayerId
       const usedBefore = playerAttrBreakthroughCount(targetPlayer, attr)
       const label = attrLabel(attr)
-      if (!window.confirm(`确定对「${targetPlayer.name}」使用 1 本${label}突破书（上限 +100，当前已突破 ${usedBefore}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次）？`)) break
+      if (!await confirmModal({
+        kicker: '属性突破书',
+        title: `确认强化「${targetPlayer.name}」？`,
+        message: `将使用 1 本${label}突破书（上限 +100，当前已突破 ${usedBefore}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次）。`,
+        confirmText: '确认使用',
+        confirmTone: 'primary',
+      })) break
       cardActionPending = true
       try {
         let outcome: { playerName: string; attr: AttrKey; amount: number; effectiveAmount: number; usedCount: number; limit: number }
@@ -2747,10 +2802,25 @@ document.addEventListener('click', async (event) => {
       const accept = action === 'offer-accept'
       const markNotForSale = action === 'offer-reject-lock'
       const unhappyPct = Math.round(UNHAPPY_ENERGY_RATE * 100)
-      if (accept && !window.confirm(`以 ${offer.amount.toLocaleString()} 把 ${offer.playerName} 卖给 ${offer.clubName}？`)) break
-      if (!accept && isHighOffer(offer, game) && !window.confirm(`这是超高价报价（身价的 ${(offer.amount / offer.value).toFixed(2)} 倍）。拒绝后 ${offer.playerName} 会短暂不满 ${UNHAPPY_HOURS} 小时，精力恢复降至 ${unhappyPct}%。确定拒绝？`)) break
+      if (accept && !await confirmModal({
+        kicker: '收到的转会报价',
+        title: `确认接受 ${offer.clubName} 的报价？`,
+        message: `将以 ${offer.amount.toLocaleString()} 把 ${offer.playerName} 卖给 ${offer.clubName}，成交后立即到账。`,
+        confirmText: '确认接受',
+        confirmTone: 'primary',
+      })) break
+      if (!accept && isHighOffer(offer, game) && !await confirmModal({
+        kicker: '超高价报价提醒',
+        title: `确认拒绝 ${offer.clubName} 的报价？`,
+        message: `这是超高价报价（身价的 ${(offer.amount / offer.value).toFixed(2)} 倍）。拒绝后 ${offer.playerName} 会短暂不满 ${UNHAPPY_HOURS} 小时，精力恢复降至 ${unhappyPct}%。`,
+        confirmText: markNotForSale ? '拒绝并设非卖' : '确认拒绝',
+        confirmTone: 'danger',
+      })) break
+      cardActionPending = true
       try {
         if (isOnlineMode()) {
+          ui.notice = '正在处理转会报价，请稍候…'
+          render()
           const next = await respondOfferOnline(offerId, accept, markNotForSale)
           const msg = accept
             ? `${offer.playerName} 以 ${offer.amount.toLocaleString()} 转会 ${offer.clubName}。`
@@ -2776,6 +2846,9 @@ document.addEventListener('click', async (event) => {
         }
       } catch (error) {
         showNotice(error instanceof Error ? error.message : '操作失败')
+      } finally {
+        cardActionPending = false
+        render()
       }
       break
     }
@@ -3151,7 +3224,13 @@ document.addEventListener('click', async (event) => {
       }).catch((error) => { ui.notice = error instanceof Error ? error.message : '生成失败'; render() })
       break
     case 'agent-revoke':
-      if (!window.confirm('重置后旧 Agent 令牌立即失效，确定吗？')) break
+      if (!await confirmModal({
+        kicker: 'Agent API',
+        title: '确定重置 Agent 令牌？',
+        message: '重置后旧 Agent 令牌将立即失效，需要使用新令牌重新接入。',
+        confirmText: '确认重置',
+        confirmTone: 'danger',
+      })) break
       void revokeAgentTokenOnline().then(() => { ui.notice = 'Agent 令牌已重置，请重新复制给 AI。'; render() }).catch((error) => { ui.notice = error instanceof Error ? error.message : '重置失败'; render() })
       break
     case 'account-logout':
@@ -3437,7 +3516,13 @@ document.addEventListener('click', async (event) => {
       const preset = trainingBookPresets(game).find(item => item.id === ui.trainingBookPresetEditor?.id)
       if (!preset) break
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
-      if (!window.confirm(`删除方案「${preset.name}」？已套用给球员的技能书不会改变。`)) break
+      if (!await confirmModal({
+        kicker: '技能书方案',
+        title: `删除方案「${preset.name}」？`,
+        message: '已套用给球员的技能书配置不会改变。',
+        confirmText: '确认删除',
+        confirmTone: 'danger',
+      })) break
       removeTrainingBookPreset(game, preset.id)
       if (ui.trainingBookPresetId === preset.id) ui.trainingBookPresetId = null
       editBookPreset(null)
@@ -3682,7 +3767,13 @@ document.addEventListener('click', async (event) => {
     }
     case 'scout-delete': {
       const reportId = actionEl.dataset.report
-      if (!reportId || !window.confirm('确定删除这份球探报告？删除不返费，可能结束该报告的市场暂留。')) break
+      if (!reportId || !await confirmModal({
+        kicker: '球探报告',
+        title: '确定删除这份球探报告？',
+        message: '删除不返还球探费用，且可能结束该报告对市场球员的暂留。',
+        confirmText: '确认删除',
+        confirmTone: 'danger',
+      })) break
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       cardActionPending = true
       syncAutoTraining()
@@ -3792,7 +3883,13 @@ document.addEventListener('click', async (event) => {
     }
     case 'scout-expedition-delete': {
       const expeditionId = actionEl.dataset.expedition
-      if (!expeditionId || !window.confirm('确定删除这条球探外派记录？删除不退费。')) break
+      if (!expeditionId || !await confirmModal({
+        kicker: '球探外派',
+        title: '确定删除这条球探外派记录？',
+        message: '删除后不可恢复，也不会退还外派费用。',
+        confirmText: '确认删除',
+        confirmTone: 'danger',
+      })) break
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       cardActionPending = true
       syncAutoTraining()
@@ -5256,6 +5353,14 @@ document.addEventListener('click', async (event) => {
     case 'go-home':
       go('home')
       break
+    case 'dialog-confirm': {
+      const input = document.querySelector<HTMLInputElement>('[data-dialog-input]')
+      confirmCurrentDialog(input?.value)
+      break
+    }
+    case 'dialog-cancel':
+      cancelCurrentDialog()
+      break
     case 'dismiss-notice':
       ui.notice = ''
       render()
@@ -5265,7 +5370,14 @@ document.addEventListener('click', async (event) => {
 
 document.addEventListener('submit', (event) => {
   const target = event.target
-  if (!(target instanceof HTMLElement) || !target.closest('[data-spectate-form]')) return
+  if (!(target instanceof HTMLElement)) return
+  if (target.closest('[data-dialog-form]')) {
+    event.preventDefault()
+    const input = target.querySelector<HTMLInputElement>('[data-dialog-input]')
+    confirmCurrentDialog(input?.value)
+    return
+  }
+  if (!target.closest('[data-spectate-form]')) return
   event.preventDefault()
   void submitSpectateDanmaku()
 })
@@ -5688,6 +5800,10 @@ document.addEventListener('change', async (event) => {
 document.addEventListener('input', (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLInputElement
+  if (target.dataset?.dialogInput !== undefined) {
+    updateDialogInput(target.value)
+    return
+  }
   if (target.dataset?.shirtNumber !== undefined) {
     ui.shirtNumberDraft[target.dataset.shirtNumber] = target.value
     return
@@ -5830,6 +5946,10 @@ document.addEventListener('dragend', () => {
 document.addEventListener('keydown', (event) => {
   const target = event.target as HTMLElement
   if (event.key === 'Escape') {
+    if (isDialogOpen()) {
+      cancelCurrentDialog()
+      return
+    }
     if (ui.newGameOpen) {
       if (ui.newGameRequired) return
       ui.newGameOpen = false

@@ -489,6 +489,8 @@ function offersTab(): string {
   const offers = game.transferOffers ?? []
   const pending = offers.filter((offer) => offer.status === 'pending')
   const done = offers.filter((offer) => offer.status !== 'pending').slice(0, 12)
+  const acceptBlocked = !!game.activeMatch || !transferWindowOpen(game)
+  const acceptReason = game.activeMatch ? '比赛进行中，暂不能接受转会报价（可先拒绝或等比赛结束）' : !transferWindowOpen(game) ? '转会窗口已关闭' : ''
   const rows = pending.map((offer) => {
     const player = game.roster.find((item) => item.id === offer.playerId)
     const premium = offer.value > 0 ? offer.amount / offer.value - 1 : 0
@@ -503,13 +505,13 @@ function offersTab(): string {
       <td class="num ${premium >= 0 ? 'up' : 'down'}">${premium >= 0 ? '+' : ''}${Math.round(premium * 100)}%</td>
       <td>${high ? tag(`超高价：拒绝短暂不满 ${UNHAPPY_HOURS}h`, 'gold') : '<span class="muted small">拒绝无影响</span>'}</td>
       <td class="num"><span class="countdown" data-countdown-end="${offer.expiresAt}">${countdownText(offer.expiresAt - serverNow())}</span></td>
-      <td class="num actions-cell"><button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${game.activeMatch || !transferWindowOpen(game) ? 'disabled' : ''}>接受</button><button class="btn small ghost" data-action="offer-reject" data-offer="${esc(offer.id)}">拒绝</button>${!alreadyLocked ? `<button class="btn small ghost" data-action="offer-reject-lock" data-offer="${esc(offer.id)}" title="拒绝这份报价并将该球员设为非卖品，之后不再收到 AI 报价">${icon('lock', 11)}拒绝并设非卖</button>` : ''}</td>
+      <td class="num actions-cell"><button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${acceptBlocked ? `disabled title="${esc(acceptReason)}"` : ''}>接受</button><button class="btn small ghost" data-action="offer-reject" data-offer="${esc(offer.id)}">拒绝</button>${!alreadyLocked ? `<button class="btn small ghost" data-action="offer-reject-lock" data-offer="${esc(offer.id)}" title="拒绝这份报价并将该球员设为非卖品，之后不再收到 AI 报价">${icon('lock', 11)}拒绝并设非卖</button>` : ''}</td>
     </tr>`
   }).join('')
   const history = done.map((offer) => `<li><b>${esc(offer.clubName)}</b> 出价 ${offer.amount.toLocaleString()} 求购 <b>${esc(offer.playerName)}</b> · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
   const unhappyPct = Math.round(UNHAPPY_ENERGY_RATE * 100)
   return `${panel(`待回复的报价 <small>${pending.length}</small>`, rows
-      ? `<div class="table-scroll"><table class="dt"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价</th><th class="num">身价</th><th class="num">溢价</th><th></th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `${acceptReason ? `<p class="hint">${esc(acceptReason)}</p>` : ''}<div class="table-scroll"><table class="dt"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价</th><th class="num">身价</th><th class="num">溢价</th><th></th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : emptyState('暂时没有报价。转会窗口里，AI 俱乐部会按两套阵容的位置缺口给你的球员报价。'), { flush: true })}
     ${panel('规则', `<ul class="rule-list">
       <li>${icon('clock', 13)}每轮最多收到 ${MAX_OFFERS_PER_ROUND} 份新报价，收件箱待处理上限 ${MAX_PENDING_OFFERS} 份，同一球员同时最多 1 份；报价 24 小时内有效，不回复算拒绝。</li>
