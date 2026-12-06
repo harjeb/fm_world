@@ -13,7 +13,7 @@
  * AI 的赛季买人名额按赛季放开：S1–S3 每队每赛季最多 5 人，从第 4 赛季（S4）起最多 10 人，
  * 竞拍、直接签自由球员、挖人共用同一个名额（见 aiSeasonBuyLimit）。
  */
-import type { AIClubState, AITeam, Lineup, Player } from './types.ts'
+import type { AIClubState, AITeam, GameState, Lineup, Player } from './types.ts'
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { derivedRng, splitSeed } from './rng.ts'
@@ -63,6 +63,20 @@ export const MAX_PENDING_OFFERS = 3
 /** 某名球员的报价被拒绝或过期后，全服 AI 在此现实小时数内不再对其报价（48 小时 = 12 轮）。 */
 export const OFFER_PLAYER_COOLDOWN_HOURS = 48
 export const OFFER_PLAYER_COOLDOWN_MS = OFFER_PLAYER_COOLDOWN_HOURS * HOUR_MS
+
+/** 汇总仍有效的玩家报价为 AI 俱乐部预留的资金。 */
+export function collectAIOfferCommitments(
+  game: Partial<Pick<GameState, 'transferOffers' | 'roster'>>,
+  now: number,
+  committed = new Map<string, number>(),
+): Map<string, number> {
+  for (const offer of game.transferOffers ?? []) {
+    if (offer.status !== 'pending' || offer.expiresAt <= now) continue
+    if (game.roster && !game.roster.some((player) => player.id === offer.playerId)) continue
+    committed.set(offer.clubId, (committed.get(offer.clubId) ?? 0) + offer.amount)
+  }
+  return committed
+}
 
 export type SquadStatus = 'key' | 'rotation' | 'fringe'
 export type AgeBand = 'young' | 'prime' | 'veteran'

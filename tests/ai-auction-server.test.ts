@@ -4,7 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { AI_FACILITIES } from '../src/game/ai-club.ts'
 import { AI_BID_PREFIX } from '../src/game/auction.ts'
+import { kickoffAtForRound } from '../src/game/calendar.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
 
 const servers: AppServer[] = []
 
@@ -21,20 +24,62 @@ afterEach(() => {
 
 /** 电脑球队也要在自由市场上跟玩家抢人，而且是在服务器那边自动出手，单机联机都成立。 */
 describe('服务器上的电脑球队竞拍', () => {
+  it('AI 升级设施时保留领先竞拍的资金', () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-ai-auction-reserve-'))
+    dirs.push(dataDir)
+    let now = 1_800_000_000_000
+    const options = { dataDir, tickMs: 0, now: () => now, matchQueue: { intervalMs: 0 } }
+    createAppServer(options).close()
+    const stored = readStoredWorld(dataDir)
+    const [bidder, control] = stored.world.clubs.filter(club => club.tier === 'champions')
+    const aiClubs = stored.aiClubs!
+    for (const club of [bidder, control]) {
+      const state = aiClubs[club.id]
+      state.economy.balance = 11_000_000
+      state.upgrades = 0
+      for (const id of AI_FACILITIES) state.economy[id] = 20
+    }
+    const player = stored.freeStars[0]
+    const round = (stored.aiRound ?? 0) + 1
+    now = kickoffAtForRound(stored.world.seasonStartedAt, round, stored.world.clockShift)
+    stored.auctions = [{
+      playerId: player.id, playerName: player.name, startedAt: now - 1000, endsAt: now + 60_000,
+      bids: [{ accountId: `${AI_BID_PREFIX}${bidder.id}`, club: bidder.name, at: now - 1000, amount: 5_000_000 }],
+    }]
+    writeStoredWorld(dataDir, stored)
+
+    createAppServer(options).close()
+    const advanced = readStoredWorld(dataDir)
+    expect(advanced.aiRound).toBe(round)
+    expect(advanced.aiClubs![bidder.id].upgrades).toBe(0)
+    expect(advanced.aiClubs![control.id].upgrades).toBeGreaterThan(0)
+  }, 30_000)
+
   it('同一轮多于三家 AI 同时开拍，玩家仍可与它们竞价', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-ai-auction-'))
     dirs.push(dataDir)
-    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
-    servers.push(app)
-    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
-    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
-    await fetch(base + '/api/market')
-    app.runMarketTick()
-    const reg = await (await fetch(`${base}/api/register`, {
+    const options = { dataDir, staticDir: path.resolve('dist'), tickMs: 0 }
+    const open = async () => {
+      const app = createAppServer(options)
+      servers.push(app)
+      await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+      return { app, base }
+    }
+    const initial = await open()
+    const reg = await (await fetch(`${initial.base}/api/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'ai_auction', password: 'secret123' }),
     })).json() as { token: string }
+    await initial.app.shutdown()
+    const stored = readStoredAccounts(dataDir)
+    stored.accounts[0].game.economy!.balance = 30_000_000
+    writeStoredAccounts(dataDir, stored)
+
+    const { app, base } = await open()
+    await fetch(base + '/api/market')
+    app.runMarketTick()
     const auth = { Authorization: `Bearer ${reg.token}` }
     type Running = {playerId: string; bids: {amount: number; accountId: string}[]}
     const snapshot = await (await fetch(base + '/api/market')).json() as { auctions: Running[] }

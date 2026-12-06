@@ -26,7 +26,7 @@ import {
   noteAIBuy,
   releaseChance,
 } from '../src/game/transfer-rules.ts'
-import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { AI_OFFER_OFFLINE_PAUSE_MS, aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, registerAIStar } from '../src/game/ai-club.ts'
 import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
 import { refreshAILineups, validateLineup } from '../src/game/squad.ts'
@@ -275,6 +275,14 @@ function hungryClubs(seed: number): { game: GameState; clubs: MarketClub[]; buye
   const buyer = clubs[0]
   buyer.team.players = buyer.team.players.filter((player) => !(player.positions.ST >= 70))
   buyer.state.economy.balance = 200_000_000
+  // 新补位门槛是基础 CA 220；把可挖的前锋提到门槛以上，专门验证挖人规则本身。
+  for (const club of clubs) if (club.id !== buyer.id) for (const player of club.team.players) {
+    if (player.positions.ST < 70) continue
+    for (const key of Object.keys(player.attrs) as (keyof Player['attrs'])[]) {
+      player.attrs[key] = Math.min(120 * 15, player.attrs[key] * 1.6)
+      if (player.baseAttrs) player.baseAttrs[key] = player.attrs[key]
+    }
+  }
   return { game, clubs, buyer }
 }
 
@@ -300,6 +308,21 @@ describe('AI 之间挖人', () => {
     expect(aiBuysLeft(buyer.state, game.season.index)).toBeLessThan(AI_SEASON_BUY_LIMIT)
   })
 
+  it('低级别 AI 可以向高级别 AI 球队挖人，卖方保护规则继续生效', () => {
+    const { game, clubs, buyer } = hungryClubs(2303)
+    const seller = clubs.find((club) => club.id !== buyer.id)!
+    seller.tier = 'champions'
+    buyer.tier = 'division2'
+    const all: ReturnType<typeof aiPoachRound> = []
+    for (let round = 1; round <= 60 && !all.some((move) => move.buyerId === buyer.id); round++) {
+      all.push(...aiPoachRound({ clubs, season: game.season.index, round, seed: game.seed, appearances: game.appearances, maxMoves: 3 }))
+    }
+    const move = all.find((item) => item.buyerId === buyer.id)
+    expect(move).toBeDefined()
+    expect(move!.sellerId).toBe(seller.id)
+    expect(buyer.team.players.some((player) => player.id === move!.playerId)).toBe(true)
+  })
+
   it('不论挖多少轮，每家 AI 一个赛季最多买进 5 人', () => {
     const { game, clubs } = hungryClubs(2302)
     for (const club of clubs) club.state.economy.balance = 500_000_000
@@ -320,6 +343,19 @@ function firstOffer(game: GameState, clubs: MarketClub[], now: number) {
   throw new Error('没有收到报价')
 }
 
+describe('联机未回复报价与离线暂停', () => {
+  it('连续离线满 24 小时暂停新一轮报价，重新上线立即恢复；边界按现实时间计算', () => {
+    const createdAt = 1_000_000
+    const now = createdAt + AI_OFFER_OFFLINE_PAUSE_MS
+    expect(aiOffersPausedForOffline(true, undefined, createdAt, now - AI_OFFER_OFFLINE_PAUSE_MS * 10)).toBe(false)
+    expect(aiOffersPausedForOffline(false, createdAt + 1000, createdAt, now - 1)).toBe(false)
+    expect(aiOffersPausedForOffline(false, createdAt + 1000, createdAt, now + 1000)).toBe(true)
+    // 没有 lastOnlineAt 时按 createdAt 兜底。
+    expect(aiOffersPausedForOffline(false, undefined, createdAt, now)).toBe(true)
+    expect(aiOffersPausedForOffline(false, undefined, createdAt, now - 1)).toBe(false)
+  })
+})
+
 describe('AI 给玩家报价', () => {
   it('接受：球员去对方，钱到账，对方占一个买人名额；同一名球员的其他报价撤回', () => {
     const game = createWorldGame(2401)
@@ -336,6 +372,26 @@ describe('AI 给玩家报价', () => {
     expect(economyOf(game).balance).toBe(balance + offer.amount)
     expect(aiBuysLeft(buyer.state, game.season.index)).toBe(AI_SEASON_BUY_LIMIT - 1)
     expect(respondToOffer(game, offer.id, true, now + 2000, buyer, game.season.index).ok).toBe(false)
+  })
+
+  it('两笔已发出且合计付得起的报价，接受第一笔时不按剩余资金 65% 误拒', () => {
+    const game = createWorldGame(2406)
+    const buyer = localMarketClubs(game)[0]
+    const now = Date.now()
+    buyer.state.economy.balance = 10_000_000
+    const starters = new Set(game.lineup.starters.map((starter) => starter.playerId))
+    const [first, second] = game.roster.filter((player) => !starters.has(player.id))
+    const offer = (id: string, player: typeof first, amount: number) => ({
+      id, clubId: buyer.id, clubName: buyer.name, tier: buyer.tier,
+      playerId: player.id, playerName: player.name, amount, value: amount,
+      createdAt: now, expiresAt: now + 3600_000, status: 'pending' as const,
+    })
+    game.transferOffers = [offer('o-big', first, 6_000_000), offer('o-small', second, 2_000_000)]
+    const big = respondToOffer(game, 'o-big', true, now + 1, buyer, game.season.index)
+    expect(big.ok, big.error).toBe(true)
+    const small = respondToOffer(game, 'o-small', true, now + 2, buyer, game.season.index)
+    expect(small.ok, small.error).toBe(true)
+    expect(buyer.state.economy.balance).toBe(2_000_000)
   })
 
   it('拒绝超高价报价：仅短暂不满 4 小时且保留 50% 精力恢复；主力不受 1.6 倍普通溢价影响', () => {

@@ -1,4 +1,4 @@
-import { AI_BALANCE_CAP, AI_SQUAD_LIMIT, isRealStar } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, isRealStar } from './ai-club.ts'
 import { untrainedPlayer } from './cards.ts'
 import { createRandomPlayer } from './data/random-players.ts'
 import { MAX_FACILITY_STAGE } from './economy.ts'
@@ -103,7 +103,7 @@ export function grantAISeasonYouth(
       listed.releasedToMarket = true
       const value = basePlayerMarketValue(listed)
       const amount = Math.round(value * ACADEMY_SALE_RATIO)
-      state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + amount)
+      state.economy.balance += amount
       pool.push(listed)
       sale = { playerId: outgoing.id, playerName: outgoing.name, age: outgoing.age, club: '自由市场', seller: club.name, kind: 'listing', value, amount, at }
       team.players = roster.map((player, index) => index === slot ? graduate : player)

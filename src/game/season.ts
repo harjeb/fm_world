@@ -628,7 +628,7 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
     if (!isRoundComplete(game, round)) break
     awardRoundIncome(game, round)
     settleMarket(game, round)
-    runAIClubs(game, round)
+    runAIClubs(game, round, now)
     // AI 互相挖人、给玩家报价（单机；联机由服务器在共享名册上做）。
     runLocalTransfers(game, round, now)
     if (game.world) {
@@ -665,7 +665,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
   if (!isRoundComplete(game, round)) return { ok: false, error: '本轮仍有比赛未完成' }
   awardRoundIncome(game, round)
   settleMarket(game, round)
-  runAIClubs(game, round)
+  runAIClubs(game, round, now)
   runLocalTransfers(game, round, now)
   if (game.world) {
     simulateOtherDivisions(game, round, game.seed, now)
@@ -916,7 +916,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     if (isRoundComplete(game, round)) {
       awardRoundIncome(game, round)
       settleMarket(game, round)
-      if (!game.shared) runAIClubs(game, round)
+      if (!game.shared) runAIClubs(game, round, now)
       if (game.world) {
         payWorldWages(game, round)
         serveSuspensions(game, round)

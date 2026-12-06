@@ -77,16 +77,16 @@ import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
-import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
-import { aiBuysLeft, noteAIBuy } from '../src/game/transfer-rules.ts'
+import { aiBuysLeft, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
 import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
@@ -1684,30 +1684,41 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const worldRound = () => Math.min(38, Math.max(0, worldRoundsKickedOff(sharedWorld.world, now())))
   /** 转会窗口常开。 */
   const worldWindowOpen = () => true
-  /** 没有教练执教的 AI 俱乐部：共享名册 + 共享账本。ids 给了就只取这几家。 */
-  function sharedMarketClubs(ids?: readonly string[], exceptOffersFrom?: Account, countAuctions = true): MarketClub[] {
-    const book = sharedWorld.aiClubs ?? {}
-    const reserved = new Map<string, { pendingSignings: Player[]; committed: number }>()
-    const hold = (id: string, player: Player, amount: number) => {
-      const r = reserved.get(id) ?? { pendingSignings: [], committed: 0 }
-      r.pendingSignings.push(player); r.committed += amount; reserved.set(id, r)
-    }
-    for (const a of db.accounts) if (a !== exceptOffersFrom) for (const o of a.game.transferOffers ?? []) {
-      if (o.status !== 'pending' || o.expiresAt <= now()) continue
-      const player = a.game.roster.find(p => p.id === o.playerId)
-      if (player) hold(o.clubId, player, o.amount)
+  function sharedMarketReservations(exceptOffersFrom?: Account, countAuctions = true) {
+    // 未回复的玩家报价只占用资金；领先竞拍才同时占用资金和签约/阵容席位。
+    const committed = new Map<string, number>()
+    const pendingSignings = new Map<string, Player[]>()
+    const at = now()
+    for (const account of db.accounts) {
+      if (account !== exceptOffersFrom) collectAIOfferCommitments(account.game, at, committed)
     }
     if (countAuctions) for (const auction of market.auctions) {
       const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
-      const p = buyer && market.pool.find(p => p.id === auction.playerId)
-      if (p && buyer) hold(buyer, p, lead.amount)
+      const player = buyer && market.pool.find(p => p.id === auction.playerId)
+      if (!buyer || !player) continue
+      committed.set(buyer, (committed.get(buyer) ?? 0) + lead.amount)
+      const signings = pendingSignings.get(buyer) ?? []
+      signings.push(player)
+      pendingSignings.set(buyer, signings)
     }
+    return { committed, pendingSignings }
+  }
+
+  /** 没有教练执教的 AI 俱乐部：共享名册 + 共享账本。ids 给了就只取这几家。 */
+  function sharedMarketClubs(ids?: readonly string[], exceptOffersFrom?: Account, countAuctions = true): MarketClub[] {
+    const book = sharedWorld.aiClubs ?? {}
+    const reservations = sharedMarketReservations(exceptOffersFrom, countAuctions)
     return sharedWorld.world.clubs
       .filter((club) => !club.isPlayer && !sharedWorld.owners[club.id] && (!ids || ids.includes(club.id)))
       .flatMap((club) => {
         const team = sharedWorld.teams?.[club.id]
         const state = book[club.id]
-        return team && state ? [{ id: club.id, name: team.name, tier: club.tier ?? 'division2', team, state, ...reserved.get(club.id) }] : []
+        if (!team || !state) return []
+        const pendingSignings = reservations.pendingSignings.get(club.id)
+        const committed = reservations.committed.get(club.id)
+        return [{ id: club.id, name: team.name, tier: club.tier ?? 'division2', team, state,
+          ...(pendingSignings ? { pendingSignings } : {}),
+          ...(committed ? { committed } : {}) }]
       })
   }
 
@@ -1718,6 +1729,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (previous >= round) return
     const rounds = Math.min(round - previous, 38)
     sharedWorld.aiRound = round
+    const { committed } = sharedMarketReservations()
     let releases = 0
     let changed = false
     for (const club of sharedWorld.world.clubs) {
@@ -1725,14 +1737,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const state = (book[club.id] ??= createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`)))
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
-      advanceAIClub(state, club, team, rounds, splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed)
+      const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
+      advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, committed.get(club.id))
       syncAIClubDevelopmentAchievements(state, team, now(), sharedWorld.world.seasonIndex)
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
       if (`${state.economy.balance}|${state.trained}|${state.upgrades}` !== before) changed = true
     }
     if (releases) { market.version++; persistMarket(); broadcastMarket() }
-    // 各家 AI 均可向同级或更低级别的俱乐部买人。
+    // 各家 AI 均可向其他级别的俱乐部买人。
     if (worldWindowOpen()) {
       aiPoachRound({
         clubs: sharedMarketClubs(), season: serverSeason(), round, seed: sharedWorld.seed,
@@ -2496,9 +2509,38 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   /** 电脑球队赢下竞拍：扣钱、把人记进账本，同时直接进当季名单。 */
+  const aiReservedFunds = (clubId: string, exceptAuctionPlayerId?: string): number => {
+    let total = 0
+    for (const account of db.accounts) for (const offer of account.game.transferOffers ?? []) {
+      if (offer.status !== 'pending' || offer.expiresAt <= now() || offer.clubId !== clubId) continue
+      if (account.game.roster.some((player) => player.id === offer.playerId)) total += offer.amount
+    }
+    for (const auction of market.auctions) {
+      if (auction.playerId === exceptAuctionPlayerId) continue
+      const lead = leadingBid(auction)
+      if (aiClubIdOf(lead.accountId) === clubId) total += lead.amount
+    }
+    return total
+  }
   const aiBidder: AIBidder = {
     balance: (clubId) => sharedWorld.aiClubs?.[clubId]?.economy.balance ?? 0,
-    canSign: (clubId) => !sharedWorld.owners[clubId] && aiBuysLeft(sharedWorld.aiClubs?.[clubId], serverSeason()) > 0 && (sharedWorld.teams?.[clubId]?.players.length ?? AI_SQUAD_LIMIT) < AI_SQUAD_LIMIT,
+    available: (clubId, exceptAuctionPlayerId) => {
+      const state = sharedWorld.aiClubs?.[clubId]
+      const club = sharedWorld.world.clubs.find((item) => item.id === clubId)
+      if (!state || !club) return 0
+      const reserve = aiTierProfile(club.tier ?? 'division2').reserve
+      return state.economy.balance - reserve - aiReservedFunds(clubId, exceptAuctionPlayerId)
+    },
+    canSign: (clubId, exceptAuctionPlayerId) => {
+      if (sharedWorld.owners[clubId]) return false
+      const state = sharedWorld.aiClubs?.[clubId]
+      const team = sharedWorld.teams?.[clubId]
+      if (!state || !team) return false
+      const pendingAuctions = market.auctions.filter((auction) =>
+        auction.playerId !== exceptAuctionPlayerId && aiClubIdOf(leadingBid(auction).accountId) === clubId).length
+      return aiBuysLeft(state, serverSeason(), pendingAuctions) > 0
+        && team.players.length + pendingAuctions < AI_SQUAD_LIMIT
+    },
     sign: (clubId, player, amount) => {
       const state = sharedWorld.aiClubs?.[clubId]
       const team = sharedWorld.teams?.[clubId]
@@ -4213,8 +4255,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (expireOffers(account.game, now())) durableChanged = true
       const offerKey = `${account.game.season.index}:${account.game.season.round}`
       if (account.offerKey !== offerKey) {
-        account.offerKey = offerKey
-        if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, account), season: serverSeason(), round: account.game.season.round, now: now(), seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
+        // 连续离线满 24 小时先不消耗当轮 offerKey；重新上线后仍可按正常规则生成当轮报价。
+        if (!aiOffersPausedForOffline(isAccountOnlineNow(account), account.lastOnlineAt, account.createdAt, now())) {
+          account.offerKey = offerKey
+          if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, account), season: serverSeason(), round: account.game.season.round, now: now(), seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
+        }
       }
       if (runAITakeoverUpkeep(account)) durableChanged = true
       if (!durableChanged && !ephemeralChanged) return false

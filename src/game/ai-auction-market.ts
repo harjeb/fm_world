@@ -1,4 +1,4 @@
-import { AI_SQUAD_LIMIT, aiBidFor, strongestFirst } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, aiBidFor, aiFillEligible, strongestFirst } from './ai-club.ts'
 import { analyzeAIDepth } from './ai-depth.ts'
 import { AI_MAX_BIDS, auctionRaiseFee, leadingBid, minimumBid, placeAIBid, type FreeMarket } from './auction.ts'
 import { caOf } from './ca.ts'
@@ -31,7 +31,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       if (!depth.missing && (leads.length || held.length)) break
       const ranked = targets.flatMap(t => {
         const a = auctions.get(t.player.id)
-        if (!t.value || (depth.missing && !depth.improves(t.player)) || (a && (a.endsAt <= now || leadingBid(a).accountId === id || a.bids.filter(b => b.accountId === id).length >= AI_MAX_BIDS))) return []
+        if (!t.value || (depth.missing && (!depth.improves(t.player) || !aiFillEligible(t.player))) || (a && (a.endsAt <= now || leadingBid(a).accountId === id || a.bids.filter(b => b.accountId === id).length >= AI_MAX_BIDS))) return []
         const price = a ? minimumBid(t.player, a) : t.value
         return [{ ...t, price, auction: a }]
       }).sort(strongestFirst)

@@ -14,7 +14,7 @@ import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts
 import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type GameState, type LegendBook, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
 import { FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
-import { aiBuysLeft, aiUntouchableIds, noteAIBuy } from './transfer-rules.ts'
+import { aiBuysLeft, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
@@ -189,11 +189,12 @@ export function aiUpgradeFloor(
 /** 电脑球队阵容上限：比玩家的 25 人低，抢人时会留出位置。 */
 /** 电脑球队名单上限：25 人名单再留 4 个签人的空位。 */
 export const AI_SQUAD_LIMIT = 29
+/** 补位最低基础 CA：低于这个值的人再便宜也不买，宁可留空等下一轮。 */
+export const AI_FILL_MIN_CA = 220
 /** 名单少于这个数就算“人手不够”，会去自由市场补人（比赛名单 18 人再多几个轮换）。 */
 const AI_DEPTH_TARGET = FULL_SQUAD + 4
 /** 一个赛季最多攒下几个外来球员，免得存档越滚越大。 */
 const AI_SIGNING_LIMIT = 6
-export const AI_BALANCE_CAP = 60_000_000
 
 /** 是否为真实球星（含退役重生球星），与随机填充普通人区分。 */
 export function isRealStar(player: Pick<Player, 'starKey' | 'era'>): boolean {
@@ -621,7 +622,7 @@ export function mergeSignings(state: AIClubState, players: Player[]): Player[] {
 }
 
 /** 球员没培养过的样子的 CA（原始属性），不随已装备的培养卡变化。 */
-function originalCa(player: Player): number {
+function originalCa(player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions'>): number {
   return caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
 }
 
@@ -678,12 +679,22 @@ function aiTrainingCeilingBonus(state: AIClubState): number {
  * `applyToTeam = false` 时只练卡片，不动当季名单（服务器用：名册改动要等赛季滚动再统一生效，
  * 否则每个 tick 都会改动全服名册、把每个教练的存档版本推高）。
  */
-export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | 'tier'>, team: AITeam | undefined, rounds: number, seed: number, applyToTeam = true, seasonIndex = 1, worldSeed = seed): AIAdvanceResult {
+export function advanceAIClub(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam | undefined,
+  rounds: number,
+  seed: number,
+  applyToTeam = true,
+  seasonIndex = 1,
+  worldSeed = seed,
+  committed = 0,
+): AIAdvanceResult {
   if (rounds <= 0) return { trained: 0, upgrades: 0 }
   grantAISeasonShopBooks(state, club, worldSeed, seasonIndex)
   const profile = TIER_PROFILE[club.tier] ?? TIER_PROFILE.division2
   // 收入：和玩家同一套公式（基本收入 + 球迷 + 设施 + 级别转播分成），按轮结算。
-  state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + projectedRoundIncome(state.economy, club.tier) * rounds)
+  state.economy.balance += projectedRoundIncome(state.economy, club.tier) * rounds
   state.economy.fans = Math.min(fanCapForSeason(seasonIndex), Math.round(state.economy.fans * (1 + 0.006 * rounds)))
   const players = team?.players
   // 练出来的卡装到球员身上后，首发要跟着重排：评分更高的人才会把原来的主力换下来。
@@ -749,11 +760,11 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
   if (equipped && team) refreshAILineup(team)
 
   // 设施升级按级别限速：二级慢（约两轮升一次）、一级积极、顶级最快；名额按轮累计，钱不够就作废。
-  // 当季还有买人名额且未满员时，先按 upgradeFloor 给转会留足预算，避免设施把现金抽干到买人留底以下。
+  // 设施升级须同时保留可用的转会留底和报价/竞拍已预留的资金。
   state.upgradeProgress = (state.upgradeProgress ?? 0) + profile.upgradePerRound * rounds
   const allowance = Math.floor(state.upgradeProgress)
   state.upgradeProgress -= allowance
-  const floor = aiUpgradeFloor(state, club.tier, seasonIndex, players?.length ?? 0)
+  const floor = aiUpgradeFloor(state, club.tier, seasonIndex, players?.length ?? 0) + Math.max(0, committed)
   let upgrades = 0
   while (upgrades < allowance) {
     const cost = cheapestUpgrade(state, club.tier)
@@ -918,7 +929,7 @@ export function backfillAICardSkills(
 /**
  * 一次性历史补发：此前 advanceAIClub 调用 projectedRoundIncome 时未传入 club.tier，
  * 导致顶级（60万/轮）与一级（15万/轮）无主 AI 球队每轮按二级（3万/轮）结算。
- * 按 world.history 逆推每支球队历季真实级别，补齐全部漏发的转播分成差额（受 AI_BALANCE_CAP 封顶）。
+ * 按 world.history 逆推每支球队历季真实级别，补齐全部漏发的转播分成差额（不设余额上限）。
  */
 export function backfillAITierIncome(
   world: Pick<WorldState, 'clubs' | 'seasonIndex' | 'history'>,
@@ -950,7 +961,7 @@ export function backfillAITierIncome(
     }
     if (missed <= 0) continue
     const before = state.economy.balance
-    state.economy.balance = Math.min(AI_BALANCE_CAP, before + missed)
+    state.economy.balance = before + missed
     const added = state.economy.balance - before
     if (added > 0) {
       clubs++
@@ -990,12 +1001,18 @@ function upgradeOneFacility(state: AIClubState, tier: TierId, seed: number, floo
  * 单机推进：玩家所在联赛那几支队直接练名单；其它联赛的队没有存档里的名单，
  * 就按世界种子复原一份名单当“靶子”，只练账本里的卡（不改名单），所以所有球队都会随时间变强。
  */
-export function advanceAIClubs(game: { world?: WorldState; aiTeams?: AITeam[]; aiClubs?: Record<string, AIClubState>; seed: number; season?: { round: number; index: number } }, rounds = 1): boolean {
+export function advanceAIClubs(
+  game: Partial<Pick<GameState, 'world' | 'aiTeams' | 'aiClubs' | 'roster' | 'transferOffers'>>
+    & { seed: number; season?: Pick<GameState['season'], 'round' | 'index'> },
+  rounds = 1,
+  now = Date.now(),
+): boolean {
   if (!game.world || rounds <= 0) return false
   // 联机账号的 aiClubs 由服务器下发（初始是空对象），本地不要再算一份，否则会和全服名册打架。
   if (game.aiClubs && Object.keys(game.aiClubs).length === 0) return false
   const book = (game.aiClubs ??= seedAIClubs(game.world, game.seed))
   const teams = new Map((game.aiTeams ?? []).map((team) => [team.id, team]))
+  const committed = collectAIOfferCommitments(game, now)
   let ownerless: Record<string, AITeam> | undefined
   for (const club of game.world.clubs) {
     if (club.isPlayer) continue
@@ -1003,7 +1020,8 @@ export function advanceAIClubs(game: { world?: WorldState; aiTeams?: AITeam[]; a
     const own = teams.get(club.id)
     // 其他分区没有存档名单：用种子复原的名单当培养对象，只练账本里的卡，不动任何名单。
     const team = own ?? (ownerless ??= cachedOwnerlessTeams(game.world, game.seed, game.aiClubs))[club.id]
-    advanceAIClub(state, club, team, rounds, splitSeed(game.seed, `ai-advance-${club.id}-${game.season?.round ?? 1}-${rounds}`), !!own, game.world.seasonIndex, game.seed)
+    const seed = splitSeed(game.seed, `ai-advance-${club.id}-${game.season?.round ?? 1}-${rounds}`)
+    advanceAIClub(state, club, team, rounds, seed, !!own, game.world.seasonIndex, game.seed, committed.get(club.id))
   }
   return true
 }
@@ -1033,7 +1051,26 @@ export function aiTransferCashBudget(state: AIClubState, tier: TierId, committed
   const profile = TIER_PROFILE[tier] ?? TIER_PROFILE.division2
   const spendable = state.economy.balance - profile.reserve - Math.max(0, committed)
   if (spendable <= 0) return 0
-  return depth?.missing ? Math.floor(spendable / depth.missing) : Math.floor(spendable * 0.4)
+  // 补位时按剩余缺口均摊；其余情况统一使用单笔硬上限的现金比例。
+  return depth?.missing ? Math.floor(spendable / depth.missing) : Math.floor(spendable * 0.65)
+}
+
+/** 单笔 AI 报价的统一双重硬上限：可用资金 65% 与 身价 × 级别溢价 × 2 取小。 */
+export function aiMaxBid(state: AIClubState, tier: TierId, value: number, committed = 0): number {
+  if (!(value > 0)) return 0
+  const profile = TIER_PROFILE[tier] ?? TIER_PROFILE.division2
+  const spendable = state.economy.balance - profile.reserve - Math.max(0, committed)
+  if (spendable <= 0) return 0
+  return Math.floor(Math.min(spendable * 0.65, value * profile.overpay * 2))
+}
+
+/** 去除培养卡后的基础 CA；补位、挖人、报价、竞拍和自由签约共用。 */
+export function aiBaseCa(player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions'>): number {
+  return originalCa(player)
+}
+
+export function aiFillEligible(player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions'>): boolean {
+  return aiBaseCa(player) >= AI_FILL_MIN_CA
 }
 
 /**
@@ -1051,24 +1088,27 @@ export function aiBidFor(input: AIBidInput): number | null {
   if (input.buysLeft !== undefined && input.buysLeft <= 0) return null
   const profile = TIER_PROFILE[tier] ?? TIER_PROFILE.division2
   if (squad.length >= AI_SQUAD_LIMIT) return null
-  const spendable = state.economy.balance - profile.reserve - Math.max(0, input.committed ?? 0)
+  const committed = Math.max(0, input.committed ?? 0)
+  const spendable = state.economy.balance - profile.reserve - committed
   if (spendable < minimum) return null
 
   const fillsGap = !!input.depth?.improves(player)
-  if (input.depth?.missing && !fillsGap) return null
-  // 补位按剩余缺口均摊可用资金；低 CA 不拦截，也不突破单名额预算或估值溢价上限。
+  // 两套阵容有缺口时，候选人既要能实际减少缺口，也要达到基础 CA 门槛。
+  if (input.depth?.missing && (!fillsGap || !aiFillEligible(player))) return null
+
+  const hardCap = aiMaxBid(state, tier, value, committed)
+  if (hardCap < minimum) return null
+  if (rival != null && rival >= hardCap) return null
+
   if (fillsGap) {
-    const cap = Math.min(
-      aiTransferCashBudget(state, tier, input.committed, input.depth),
-      Math.round(value * profile.overpay * 1.1),
-    )
+    // 补位仍按缺口均摊规划预算，但最终报价必须同时通过现金与身价两道硬上限。
+    const cap = Math.min(aiTransferCashBudget(state, tier, committed, input.depth), hardCap)
     if (cap < minimum || (rival != null && rival >= cap)) return null
     return minimum
   }
 
-  const gk = player.positions.GK > 0
   // 转会不带培养卡：队内球员统一按原始 CA 与原始身价比较，避免练出培养卡的普通人把未培养的市场球星全部拦死。
-  const ca = caOf(player.attrs, gk)
+  const ca = aiBaseCa(player)
   const position = primaryPosition(player)
   const same = squad.filter((item) => primaryPosition(item) === position)
   const weakest = same.length ? Math.min(...same.map((item) => originalCa(item))) : 0
@@ -1089,16 +1129,8 @@ export function aiBidFor(input: AIBidInput): number | null {
   if (need < -ca * 0.03 && !starUpgradesRandom && !reasons.includes('depth') && !reasons.includes('missing')) return null
 
   const big = reasons.includes('upgrade') || reasons.includes('missing')
-  // 用真实球星替换普通随机人时，单笔允许动用更高比例的可用现金（65%），让有钱的顶级/一级队买得起大牌。
-  const cashRatio = big && starUpgradesRandom ? 0.65 : 0.4
-  const cap = Math.min(
-    Math.floor(spendable * cashRatio),
-    Math.round(value * profile.overpay * (big ? 1.1 : 1)),
-  )
-  if (cap < minimum) return null
-  if (rival != null && rival >= cap) return null
-  const want = big ? cap : Math.min(cap, value)
-  const amount = rival != null ? Math.max(minimum, Math.min(cap, Math.ceil(rival * 1.05))) : Math.max(minimum, Math.min(cap, want))
+  const want = big ? hardCap : Math.min(hardCap, value)
+  const amount = rival != null ? Math.max(minimum, Math.min(hardCap, Math.ceil(rival * 1.05))) : Math.max(minimum, Math.min(hardCap, want))
   return Number.isSafeInteger(amount) && amount > 0 ? amount : null
 }
 
@@ -1164,9 +1196,11 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
  * 自由市场也会被电脑球队盯上：比本队同位置强、或者性价比高就签走。
  * 所有球队都可以签人，不因池内人数或其他球队已经成交而跳过。
  */
-export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number } }, round: number, now = Date.now()): number {
+export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number }; transferOffers?: GameState['transferOffers']; roster?: GameState['roster'] }, round: number, now = Date.now()): number {
   if (!game.world || !game.aiClubs || !game.aiTeams?.length) return 0
   if (Object.keys(game.aiClubs).length === 0) return 0
+  // 未回复的玩家报价属于已预留资金：自由市场签约不能把它花掉。
+  const reserved = collectAIOfferCommitments(game, now)
   const anchor = { world: game.world, createdAt: game.createdAt ?? now }
   const targets = game.freeStars.filter(p => isOnMarketToday(anchor, p, now)).map(p => {
     const player = untrainedPlayer(p)
@@ -1186,7 +1220,7 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
       if (!buysLeft || club.players.length >= AI_SQUAD_LIMIT) break
       const pick = targets.find(({ player, price }) =>
         !taken.has(player.id)
-        && aiBidFor({ state, tier: club.tier ?? 'division2', player, squad: club.players, depth, value: price, minimum: price, buysLeft }) !== null,
+        && aiBidFor({ state, tier: club.tier ?? 'division2', player, squad: club.players, depth, value: price, minimum: price, buysLeft, committed: reserved.get(club.id) ?? 0 }) !== null,
       )
       if (!pick) break
       const fillingGap = depth.missing > 0
@@ -1206,12 +1240,12 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
 }
 
 /** 一轮结束后的电脑球队行为：结算收入、培养、升级设施、抢自由球员。 */
-export function runAIClubs(game: GameState, round: number): void {
+export function runAIClubs(game: GameState, round: number, now = Date.now()): void {
   if (!game.world) return
-  advanceAIClubs(game, 1)
+  advanceAIClubs(game, 1, now)
   for (const team of game.aiTeams) {
     const state = game.aiClubs?.[team.id], club = game.world.clubs.find(c => c.id === team.id)
     if (state && club) releaseDepthSurplus(team, state, club, game.freeStars, game.season.index, round)
   }
-  aiSignFreeAgents(game, round)
+  aiSignFreeAgents(game, round, now)
 }
