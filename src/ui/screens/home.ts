@@ -438,7 +438,7 @@ export function renderHome(): string {
       lead: `<span class="kit-show-lead">${crest(look, 52)}${miniJersey({ color: look.color, kit: look, name: look.name }, 'home-lead')}</span>`,
       kicker: `第 ${game.season.index} 赛季 · ${esc(divisionText())}`,
       title: styledClubName(PLAYER_TEAM_ID, game.clubName, true),
-      actions: `<button type="button" class="btn" data-nav="guide">${icon('guide', 16)} 新手指南</button>`,
+      actions: `<button type="button" class="btn" data-nav="guide">${icon('guide', 16)} 游戏指南</button>`,
       banner: assetUrl('assets/banners/banner-home-matchday.webp'),
       bannerPosition: '78% 58%',
       accent: look.color,

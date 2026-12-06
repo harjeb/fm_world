@@ -25,19 +25,42 @@ describe('in-game player guide', () => {
     }
   })
 
-  it('links each chapter and offers direct routes to the first-match steps', async () => {
+  it('renders all 7 chapters, the match engine overview without formula numbers, interactive nav cards, and FAQ accordions', async () => {
     const { renderPlayerGuide } = await import('../src/ui/screens/player-guide.ts')
     const html = renderPlayerGuide()
-    expect(html).toContain('<h1 id="guide-title">FM 世界新手指南</h1>')
-    expect(html).toContain('<strong>xG（预期进球）</strong>')
-    expect(html).toContain('<strong>培养点</strong>')
-    expect(html).toContain('<ol>')
-    expect(html).toContain('<dl')
+    expect(html).toContain('<h1 id="guide-title">FM 世界游戏指南</h1>')
+    expect(html).toContain('xG（预期进球）')
+    expect(html).toContain('<strong>共享培养点</strong>')
+    expect(html).toContain('<ol class="guide-steps">')
+    expect(html).toContain('<dl class="guide-terms"')
+
+    // 比赛引擎双层流程图与 6 类判定卡片，且不泄露具体数值公式
+    expect(html).toContain('class="guide-engine-diagram"')
+    expect(html).toContain('2D 连续物理球场')
+    expect(html).toContain('接触点裁决模型')
+    const engineCards = [...html.matchAll(/class="guide-engine-card /g)]
+    expect(engineCards).toHaveLength(6)
+    const engineSection = html.match(/<section class="guide-section is-engine"[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(engineSection).toContain('传球与拦截')
+    expect(engineSection).toContain('射门与门将扑救')
+    expect(engineSection).not.toMatch(/\d+%|\b0\.\d+\b/)
+
+    // 13 位置速查、功能入口卡片与可折叠常见问题
+    expect(html).toContain('class="guide-pos-map"')
+    expect(html).toContain('class="guide-nav-grid"')
+    expect(html).toContain('class="guide-callout"')
+    const faqItems = [...html.matchAll(/<details class="guide-faq"/g)]
+    expect(faqItems.length).toBeGreaterThanOrEqual(4)
+
+    // 全部 7 章目录锚点与快捷入口均正确闭合
     const links = [...html.matchAll(/href="#(guide-section-\d+)"/g)].map((match) => match[1])
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(7)
     for (const target of links) expect(html).toContain(`id="${target}"`)
-    for (const screen of ['lineup', 'challenge', 'review']) expect(html).toContain(`data-nav="${screen}"`)
+    for (const screen of ['lineup', 'challenge', 'training', 'review', 'transfer', 'club']) {
+      expect(html).toContain(`data-nav="${screen}"`)
+    }
     expect(html).not.toContain('## ')
+    expect(html).not.toContain('### ')
   })
 
   it('restores the guide as the last open screen', async () => {
