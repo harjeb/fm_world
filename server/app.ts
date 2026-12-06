@@ -26,6 +26,7 @@ import {
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
 import { addTrainedCard, cardRecyclePoints, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, repairCardSeq, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
+import { stampValuationSince } from '../src/game/market-valuation.ts'
 import { syncPeakKitRewards, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
@@ -7370,6 +7371,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else {
         incomingGame.trainingBookPresets = account.game.trainingBookPresets
       }
+      const knownClubPlayers = new Map<string, Player>([
+        ...account.game.roster.map((item) => [item.id, item] as const),
+        ...(account.game.market?.listings ?? []).map((item) => [item.player.id, item.player] as const),
+      ])
+      const syncValuationSince = (player: Player) => {
+        const knownClubPlayer = knownClubPlayers.get(player.id)
+        if (!knownClubPlayer) {
+          stampValuationSince(incomingGame, player)
+          return
+        }
+        if (knownClubPlayer.valuationSince !== undefined) player.valuationSince = knownClubPlayer.valuationSince
+        else delete player.valuationSince
+      }
       for (const player of incomingGame.roster) {
         const known = account.game.roster.find((item) => item.id === player.id)
         // 联机比赛体能由已发布的服务器结果决定；旧页面不能把赛后体能恢复成赛前值。
@@ -7386,6 +7400,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         if (known?.unhappy) player.unhappy = known.unhappy
         else delete player.unhappy
+        syncValuationSince(player)
+      }
+      for (const listing of incomingGame.market?.listings ?? []) {
+        syncValuationSince(listing.player)
       }
       account.game = body.game
       accountSync.delete(account)

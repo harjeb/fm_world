@@ -15,9 +15,10 @@ import { analyzeAIDepth } from './ai-depth.ts'
 import { caOf } from './ca.ts'
 import { AI_SQUAD_LIMIT, aiBidFor, aiFillEligible, aiTransferCashBudget, recordAISigning, registerAIStar, strongestFirst } from './ai-club.ts'
 import { untrainedPlayer } from './cards.ts'
-import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
+import { basePlayerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
+import type { MarketValueGame } from './market-valuation.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
@@ -60,6 +61,7 @@ export function joinAIClub(buyer: MarketClub, player: Player, amount: number, se
   const clean = untrainedPlayer(player)
   delete clean.contract
   delete clean.unhappy
+  delete clean.valuationSince
   buyer.team.players = [...buyer.team.players.filter((item) => item.id !== clean.id), clean]
   registerAIStar(world, buyer.id, buyer.team, clean)
   // 新援要能进首发：只修“不合法”的阵容会让他一直坐在名单外。
@@ -139,9 +141,9 @@ export function aiPoachRound(input: {
 
 /* ---------- 给玩家球队的报价 ---------- */
 
-/** 玩家队里这名球员的地位和俱乐部要价（AI 出价时参考）。 */
-export function humanSaleTerms(game: Pick<GameState, 'lineup' | 'appearances'>, player: Player) {
-  return assessRelease({ player, lineup: game.lineup, minutes: game.appearances?.[player.id], value: playerMarketValue(player) })
+/** 玩家队里这名球员的地位、动态身价与参考要价（AI 出价时参考）。 */
+export function humanSaleTerms(game: MarketValueGame & Pick<GameState, 'lineup' | 'appearances'>, player: Player) {
+  return assessRelease({ player, lineup: game.lineup, minutes: game.appearances?.[player.id], value: bestMarketValue(game, player) })
 }
 
 export function pendingOffers(game: Pick<GameState, 'transferOffers'>): TransferOffer[] {

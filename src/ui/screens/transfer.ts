@@ -22,7 +22,6 @@ import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
-import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
 import { boardEffectiveWageCap, isBoardBudgetActive } from '../../game/board.ts'
@@ -177,13 +176,16 @@ function marketTab(): string {
   const market = game.market
   const open = transferWindowOpen(game)
   const listings = market?.listings.length
-    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">要价</th><th class="num">挂牌上限</th><th class="num">成交概率</th><th></th></tr></thead><tbody>${market.listings.map(({ player, price }) => `<tr data-key="${esc(player.id)}">
+    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">要价</th><th class="num">挂牌上限</th><th class="num">成交概率</th><th></th></tr></thead><tbody>${market.listings.map(({ player, price }) => {
+        const marketValue = bestMarketValue(game, player)
+        return `<tr data-key="${esc(player.id)}">
         ${nameCell(player)}
         <td class="num">${price.toLocaleString()}</td>
-        <td class="num dim">${basePlayerMarketValue(player).toLocaleString()}</td>
-        <td class="num">${Math.round(saleChance(price, basePlayerMarketValue(player)) * 100)}%</td>
+        <td class="num dim">${marketValue.toLocaleString()}</td>
+        <td class="num">${Math.round(saleChance(price, marketValue) * 100)}%</td>
         <td class="num"><button class="btn small" data-action="club-cancel" data-player="${esc(player.id)}">取消挂牌</button></td>
-      </tr>`).join('')}</tbody></table></div>`
+      </tr>`
+      }).join('')}</tbody></table></div>`
     : '<p class="muted pad">暂无挂牌。</p>'
   const sellCandidates = sortSellRoster(
     game.roster.filter((player) => matchesPos(player, ui.sellPos)),
@@ -227,7 +229,7 @@ function marketTab(): string {
       <th>要价</th>
     </tr></thead><tbody>${sellRows}</tbody></table></div>` : '<p class="muted pad">该位置没有可展示的球员。</p>'}`
   return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.world ? '转会窗口常开' : '市场开放'}</b><span>仅与本地 NPC 交易，并非玩家之间的市场。</span></div>
-    <p class="hint">新 AI 报价参考动态身价；系统挂牌建议价和上限仍按原始 CA。挂牌成交后该球员的全部卡会销毁，锁定的卡也不例外。</p>
+    <p class="hint">挂牌建议价、挂牌上限与新 AI 报价均参考动态身价；按建议价（身价九折）挂牌必成交。挂牌成交后该球员的全部卡会销毁（锁定的卡也不例外），重新签回后将从新一段效力期重新累计表现。</p>
     <div class="grid two">
       <div class="dash-col">
         ${panel(`已挂牌 <small>${market?.listings.length ?? 0}</small>`, listings, { flush: true })}

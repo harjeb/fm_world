@@ -2236,6 +2236,7 @@ function makeRegen(player: Player): Player {
   delete regen.history
   delete regen.baseSkills
   delete regen.baseSkillTiers
+  delete regen.valuationSince
   regen.basePositions = { ...regen.positions }
   regen.baseDetailedPositions = regen.detailedPositions && { ...regen.detailedPositions }
   regen.basePersonality = { ...regen.personality }
@@ -2316,6 +2317,7 @@ function expireContracts(game: GameState): void {
       return true
     }
     player.contract = undefined
+    delete player.valuationSince
     expired.push(player)
     return false
   })

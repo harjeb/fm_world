@@ -431,7 +431,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     injuryUntil: injuryUntil(game, player, now),
     equippedCardId: player.equippedCardId ?? null,
     cardIds: playerCards(game, player.id).map((card) => card.id),
-    /** 估值（只看原始属性）；挂牌上限和买回价都用这个数。 */
+    /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现）；AI 报价与挂牌建议价/上限均用这个数。 */
     marketValue: bestMarketValue(game, player),
     contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0 } : null,
     renewal: player.contract?.clubId === 'player' ? previewContractRenewal(game, player) : null,

@@ -7,7 +7,7 @@ import { PLAYABLE_PROFICIENCY, positionMultiplier } from '../game/ca.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, POSITION_LINES, POSITION_LINE_LABELS, POSITION_LINE_OF, POSITIONS_BY_LINE, detailedPositionValue, isDetailedPosition, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
 import { PITCH_ZONE_RECTS } from '../game/pitch-zones.ts'
 import type { DetailedPosition } from '../game/types.ts'
-import { marketValuation } from '../game/market-valuation.ts'
+import { isClubControlledPlayer, marketValuation } from '../game/market-valuation.ts'
 import { isYouthTrainee } from '../game/youth.ts'
 import { customDisplayPosition, displayPositionOptions } from '../game/display-positions.ts'
 import { ATTR_META } from '../game/data/attributes.ts'
@@ -464,13 +464,15 @@ export function playerDisplayPositionSelect(player: Player): string {
 export function marketValueLabel(player: Player, showBreakdown = false): string {
   const info = marketValuation(game, player)
   const label = info.value ? info.value.toLocaleString() : '—'
-  if (isYouthTrainee(player) || !game.roster.some(item => item.id === player.id) || !info.baseValue) return label
+  if (isYouthTrainee(player) || !isClubControlledPlayer(game, player.id) || !info.baseValue) return label
   const percent = Math.abs(info.changePercent) < 0.05 ? '0%' : `${info.changePercent > 0 ? '+' : ''}${info.changePercent.toFixed(1)}%`
   const details = [
     `原始 CA 底价：${info.baseValue.toLocaleString()} · 表现调整 ${percent}`,
     `近 10 场正式赛：${info.recentAverage?.toFixed(2) ?? '—'}（有评分 ${info.recentRatedMatches} 场）`,
     `赛季表现${info.usesPreviousSeason ? '（参考上季）' : ''}：${info.seasonAverage?.toFixed(2) ?? '—'}（有评分 ${info.seasonRatedMatches} 场）`,
-    '仅计算本队已记录的正式赛出场；少量出场的波动较小。',
+    player.valuationSince !== undefined
+      ? '仅计算本段效力期本队已记录的正式赛出场（重新签回后重新累计）；少量出场的波动较小。'
+      : '仅计算本队已记录的正式赛出场；少量出场的波动较小。',
   ]
   if (showBreakdown) return `<b>${label}</b> <small class="${info.changePercent > 0 ? 'up' : info.changePercent < 0 ? 'down' : 'muted'}">${percent}</small><details><summary>估价依据</summary>${details.map(line => `<small class="muted block-sub">${esc(line)}</small>`).join('')}</details>`
   return `<span ${tipAttrs('动态身价', details.join('\n'))}>${label}</span>`

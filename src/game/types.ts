@@ -482,6 +482,8 @@ export type Player = {
   marketDay?: number
   /** 解约球员持续公开可签，不使用随机球星挂牌日。 */
   releasedToMarket?: true
+  /** 本段效力期的动态身价战绩起点（毫秒，排除离队重签前旧比赛）；不设则计入全部可用正式赛。 */
+  valuationSince?: number
 }
 
 /** AI 俱乐部给玩家球队的报价。4 个游戏日内不回复就算拒绝。 */

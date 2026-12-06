@@ -3,7 +3,7 @@ import { economyOf } from './economy.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
-import { marketValuation, type MarketValueGame } from './market-valuation.ts'
+import { marketValuation, stampValuationSince, type MarketValueGame } from './market-valuation.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
 import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { aiUntouchableIds, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
@@ -27,7 +27,7 @@ export type MarketOutcome = { ok: boolean; error?: string }
 /** 从 AI 球队买人的默认溢价倍数（谈判的底价就是它）。 */
 export const CLUB_BUYOUT_RATIO = 1.5
 
-/** 本队球员的身价含正式赛表现；外队球员和系统交易仍以原始属性为底价。 */
+/** 本队球员（含挂牌托管中）的身价含本段效力正式赛表现；外队球员和自由市场仍以原始属性为底价。 */
 export function bestMarketValue(game: MarketValueGame, player: Player): number {
   return marketValuation(game, player).value
 }
@@ -50,18 +50,17 @@ export const NPC_BID_RATIO = 0.9
 /** 挂牌价上限 = 估值。高于估值的要价直接拒收，没有等待成交的可能。 */
 export const MAX_LISTING_RATIO = 1
 
-/** 建议挂牌价：按这个价挂等于买家一口价，必定成交。 */
-export function suggestedPrice(_game: Pick<GameState, 'cards'>, player: Player): number {
-  return Math.max(1, Math.round(basePlayerMarketValue(player) * NPC_BID_RATIO))
+/** 建议挂牌价：按这个价挂等于买家一口价（动态身价九成），必定成交。 */
+export function suggestedPrice(game: MarketValueGame, player: Player): number {
+  return Math.max(1, Math.round(bestMarketValue(game, player) * NPC_BID_RATIO))
 }
 
 /**
  * 挂牌成交概率。
  *
- * 买方只按估值折价收购：要价不高于 `NPC_BID_RATIO`（九成）必定成交；
- * 越接近估值越难卖（0.95 倍约五成）；挂到估值或更高就没人要。
- * 因为成交价永远不高于估值，而买入自由球员正是按估值付钱，
- * 「买入 → 加价挂牌 → NPC 接盘 → 回自由市场 → 再买回」的套利环被从根上堵死。
+ * 买方只按当前身价折价收购：要价不高于 `NPC_BID_RATIO`（九成）必定成交；
+ * 越接近当前身价越难卖（0.95 倍约五成）；挂到身价或更高就没人要。
+ * 同时球员重新入队时会在 `joinRoster` 重置战绩起点，防止用同一段旧表现反复低买高卖。
  */
 export function saleChance(price: number, value: number): number {
   if (!positive(value) || !positive(price)) return 0
@@ -89,6 +88,7 @@ function assignContract(game: GameState, player: Player): void {
 /** 球员加入阵容并签合同。联机竞拍结算也走这里。 */
 export function joinRoster(game: GameState, player: Player): void {
   arriveWithoutCards(player)
+  stampValuationSince(game, player)
   game.roster.push(player)
   ensureUniqueShirtNumbers(game.roster)
   assignContract(game, player)
@@ -438,11 +438,10 @@ export function listPlayer(game: GameState, playerId: string, price: number): Ma
   if (!player) return fail('球员不存在')
   if (youthTransferBlocked(player)) return fail('在营青年或提拔未满一周的青训球员不能挂牌')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
-  // 系统挂牌价不拿表现溢价换现金，避免买回同一球员后重复兑现同一段战绩。
-  const value = basePlayerMarketValue(player)
+  const value = bestMarketValue(game, player)
   if (!positive(value)) return fail('球员数据无效')
   if (price > value * MAX_LISTING_RATIO) {
-    return fail(`要价不能高于估值底价 ${value.toLocaleString()}：系统按原始 CA 折价收购`)
+    return fail(`要价不能高于当前身价 ${value.toLocaleString()}：系统最高按动态身价收购`)
   }
   const round = game.season?.round ?? 1
   if (!positive(round)) return fail('赛季轮次无效')
@@ -488,7 +487,7 @@ export function settleMarket(game: GameState, round: number): number {
     if ((listing.listedRound ?? 1) > round) continue
     if (isTsubasaPlayer(listing.player)) continue
     if (deals >= NPC_MAX_DEALS) break
-    const value = basePlayerMarketValue(listing.player)
+    const value = bestMarketValue(game, listing.player)
     const chance = saleChance(listing.price, value)
     if (chance <= 0) continue
     // 预算按轮共享；第一笔不受预算限制，免得贵球员永远卖不掉。
@@ -507,6 +506,7 @@ export function settleMarket(game: GameState, round: number): number {
   for (const listing of sold) {
     recordTransfer(game, listing.player, '市场买家', listing.price, 'listing', game.clubName)
     listing.player.contract = undefined
+    delete listing.player.valuationSince
     destroyPlayerCards(game, listing.player)
   }
   game.freeStars.push(...sold.map(l => l.player))
@@ -578,6 +578,7 @@ export function releasePlayer(game: GameState, playerId: string): MarketOutcome 
   if (game.autoSubs) game.autoSubs = sanitizeAutoSubPlan(roster, game.lineup, game.autoSubs)
   player.contract = undefined
   delete player.marketDay
+  delete player.valuationSince
   player.releasedToMarket = true
   game.freeStars.push(player)
   return { ok: true }

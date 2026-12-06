@@ -8,7 +8,7 @@ export const MARKET_FORM_MATCHES = 10
 const NEUTRAL_RATING = 6.3
 const FULL_MATCH_MINUTES = 90
 
-export type MarketValueGame = Partial<Pick<GameState, 'cards' | 'roster' | 'season' | 'matchHistory' | 'challengeHistory'>>
+export type MarketValueGame = Partial<Pick<GameState, 'cards' | 'roster' | 'market' | 'season' | 'matchHistory' | 'challengeHistory'>>
 export type MarketValuation = {
   value: number
   baseValue: number
@@ -23,6 +23,7 @@ export type MarketValuation = {
 
 type Samples = { appearances: number; rated: number; minutes: number; sum: number }
 type PlayerSamples = { recent: Samples; current: Samples; previous: Samples }
+type PlayerMatchEntry = { createdAt: number; season: number; minutes: number; rating: number | undefined }
 const emptySamples = (): Samples => ({ appearances: 0, rated: 0, minutes: 0, sum: 0 })
 const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n))
 
@@ -44,16 +45,19 @@ function accumulate(sample: Samples, minutes: number, rating: number | undefined
   sample.sum += minutes * rating
 }
 
-function collectSamples(game: MarketValueGame, currentSeason: number): Map<string, PlayerSamples> {
-  const forms = new Map<string, PlayerSamples>()
+function collectHistory(game: MarketValueGame, currentSeason: number): { entries: Map<string, PlayerMatchEntry[]>; latestAt: number } {
+  const entries = new Map<string, PlayerMatchEntry[]>()
   const records = [...(game.matchHistory ?? []), ...(game.challengeHistory ?? [])]
     .filter(record => isOfficialPlayerStatRecord(record) && (record.homeId === 'player' || record.awayId === 'player'))
     .sort((a, b) => b.createdAt - a.createdAt)
+  let latestAt = 0
   const seen = new Set<string>()
   for (const record of records) {
-    const season = record.seasonIndex ?? (game.season && record.createdAt >= game.season.startedAt ? currentSeason : 1)
-    if (season < Math.max(1, currentSeason - 1) || season > currentSeason || seen.has(record.id)) continue
+    if (seen.has(record.id)) continue
     seen.add(record.id)
+    if (Number.isFinite(record.createdAt) && record.createdAt > latestAt) latestAt = record.createdAt
+    const season = record.seasonIndex ?? (game.season && record.createdAt >= game.season.startedAt ? currentSeason : 1)
+    if (season < Math.max(1, currentSeason - 1) || season > currentSeason) continue
     const side = record.homeId === 'player' ? 'home' : 'away'
     const perMatch = new Set<string>()
     for (const stat of record.playerStats ?? []) {
@@ -61,15 +65,20 @@ function collectSamples(game: MarketValueGame, currentSeason: number): Map<strin
       const id = statsId(stat)
       if (!id || perMatch.has(id)) continue
       perMatch.add(id)
-      const form = forms.get(id) ?? { recent: emptySamples(), current: emptySamples(), previous: emptySamples() }
-      const minutes = Math.min(FULL_MATCH_MINUTES, stat.minutes)
-      const rating = ratingOf(stat)
-      if (form.recent.appearances < MARKET_FORM_MATCHES) accumulate(form.recent, minutes, rating)
-      accumulate(season === currentSeason ? form.current : form.previous, minutes, rating)
-      forms.set(id, form)
+      let list = entries.get(id)
+      if (!list) {
+        list = []
+        entries.set(id, list)
+      }
+      list.push({
+        createdAt: record.createdAt,
+        season,
+        minutes: Math.min(FULL_MATCH_MINUTES, stat.minutes),
+        rating: ratingOf(stat),
+      })
     }
   }
-  return forms
+  return { entries, latestAt }
 }
 
 // Histories are appended at the head, or replaced by sync/pruning. Rating/minutes are
@@ -77,26 +86,64 @@ function collectSamples(game: MarketValueGame, currentSeason: number): Map<strin
 type HistoryStamp = { records: MatchRecord[] | undefined; count: number; head: MatchRecord | undefined }
 const stamp = (records: MatchRecord[] | undefined): HistoryStamp => ({ records, count: records?.length ?? 0, head: records?.[0] })
 const sameStamp = (cached: HistoryStamp, records: MatchRecord[] | undefined) => cached.records === records && cached.count === (records?.length ?? 0) && cached.head === records?.[0]
-const byGame = new WeakMap<MarketValueGame, { season: number; startedAt: number | undefined; league: HistoryStamp; challenge: HistoryStamp; samples: Map<string, PlayerSamples> }>()
+const byGame = new WeakMap<MarketValueGame, { season: number; startedAt: number | undefined; league: HistoryStamp; challenge: HistoryStamp; entries: Map<string, PlayerMatchEntry[]>; latestAt: number }>()
 
-function readSamples(game: MarketValueGame): Map<string, PlayerSamples> {
+function readHistory(game: MarketValueGame): { season: number; entries: Map<string, PlayerMatchEntry[]>; latestAt: number } {
   const season = game.season?.index ?? 1
   const startedAt = game.season?.startedAt
   const cached = byGame.get(game)
-  if (cached && cached.season === season && cached.startedAt === startedAt && sameStamp(cached.league, game.matchHistory) && sameStamp(cached.challenge, game.challengeHistory)) return cached.samples
-  const samples = collectSamples(game, season)
-  byGame.set(game, { season, startedAt, league: stamp(game.matchHistory), challenge: stamp(game.challengeHistory), samples })
-  return samples
+  if (cached && cached.season === season && cached.startedAt === startedAt && sameStamp(cached.league, game.matchHistory) && sameStamp(cached.challenge, game.challengeHistory)) {
+    return { season, entries: cached.entries, latestAt: cached.latestAt }
+  }
+  const { entries, latestAt } = collectHistory(game, season)
+  byGame.set(game, { season, startedAt, league: stamp(game.matchHistory), challenge: stamp(game.challengeHistory), entries, latestAt })
+  return { season, entries, latestAt }
+}
+
+function buildPlayerSamples(list: readonly PlayerMatchEntry[] | undefined, currentSeason: number, valuationSince?: number): PlayerSamples | undefined {
+  if (!list?.length) return undefined
+  const cutoff = typeof valuationSince === 'number' && Number.isFinite(valuationSince) ? valuationSince : undefined
+  const form: PlayerSamples = { recent: emptySamples(), current: emptySamples(), previous: emptySamples() }
+  let matched = false
+  for (const entry of list) {
+    if (cutoff !== undefined && entry.createdAt <= cutoff) continue
+    matched = true
+    if (form.recent.appearances < MARKET_FORM_MATCHES) accumulate(form.recent, entry.minutes, entry.rating)
+    accumulate(entry.season === currentSeason ? form.current : form.previous, entry.minutes, entry.rating)
+  }
+  return matched ? form : undefined
+}
+
+export function isClubControlledPlayer(game: MarketValueGame, playerId: string): boolean {
+  return Boolean(
+    game.roster?.some(item => item.id === playerId)
+    || game.market?.listings?.some(item => item.player.id === playerId),
+  )
+}
+
+export function latestOfficialMatchAt(game: MarketValueGame): number {
+  return readHistory(game).latestAt
+}
+
+/** 球员加入或重签入队时重置动态身价统计起点，防止重签后重复兑现离队前的旧战绩。 */
+export function stampValuationSince(game: MarketValueGame, player: Player): void {
+  const latest = latestOfficialMatchAt(game)
+  if (latest > 0) player.valuationSince = latest
+  else delete player.valuationSince
 }
 
 function adjustment(avg: number | null, minutes: number, fullWeight: number): number {
   return avg === null ? 0 : clamp((avg - NEUTRAL_RATING) * 0.13, -0.2, 0.25) * Math.min(1, minutes / fullWeight)
 }
 
-/** Player-club valuation only: original CA anchor, official performance, bounded and shrunk on small samples. */
+/** Player-club valuation only: original CA anchor, official performance in the current spell, bounded and shrunk on small samples. */
 export function marketValuation(game: MarketValueGame, player: Player): MarketValuation {
   const baseValue = basePlayerMarketValue(player)
-  const form = baseValue && !isYouthTrainee(player) && game.roster?.some(item => item.id === player.id) ? readSamples(game).get(player.id) : undefined
+  let form: PlayerSamples | undefined
+  if (baseValue && !isYouthTrainee(player) && isClubControlledPlayer(game, player.id)) {
+    const history = readHistory(game)
+    form = buildPlayerSamples(history.entries.get(player.id), history.season, player.valuationSince)
+  }
   if (!form) return { value: baseValue, baseValue, changePercent: 0, recentAverage: null, recentRatedMatches: 0, seasonAverage: null, seasonRatedMatches: 0, usesPreviousSeason: false }
   const { recent, current, previous } = form
   // Fade the previous season out over the first five full-match equivalents in the new season.
