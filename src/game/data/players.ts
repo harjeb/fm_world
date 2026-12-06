@@ -387,6 +387,10 @@ function styleWeight(style: StyleId, attr: AttrKey, isGk: boolean): number {
   return 0.3
 }
 
+export function explicitStyleWeights(style: StyleId): Partial<Record<AttrKey, number>> {
+  return STYLE_KEYS[style]
+}
+
 export function styleWeightsFor(style: StyleId, isGk: boolean): Partial<Record<AttrKey, number>> {
   const weights: Partial<Record<AttrKey, number>> = {}
   for (const key of ALL_ATTRIBUTES) {

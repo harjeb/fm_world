@@ -184,4 +184,34 @@ describe('属性上限映射', () => {
     expect(summary.strengths.length).toBeGreaterThan(0)
     expect(JSON.stringify(summary)).not.toMatch(/\b(2[6-9]|3\d|40)\b/)
   })
+
+  it('手工画像传奇（如卡卡）与 200 名 FM27 新球星对齐同星级隐藏上限与球商，且不改主属性上限', () => {
+    const kakaSeed = PLAYER_SEEDS.find((s) => s.enName === 'Kaká')!
+    const zidaneSeed = PLAYER_SEEDS.find((s) => s.enName === 'Zinedine Zidane')!
+    const pepeSeed = PLAYER_SEEDS.find((s) => s.enName === 'Pepe')!
+    const kaka = createPlayerFromSeed(kakaSeed)
+    const zidane = createPlayerFromSeed(zidaneSeed)
+    const pepe = createPlayerFromSeed(pepeSeed)
+
+    // 漏写的非招牌隐藏属性按位置/风格基线补齐，卡卡与齐达内进入顶级球商；显式偏低的手工项（佩佩镇定 0.6）仍保留个性差异
+    expect(hiddenPotentialSummary(kaka).tier).toBe('elite')
+    expect(hiddenPotentialSummary(zidane).tier).toBe('elite')
+    expect(personalHiddenCeiling(kaka, 'vision')).toBeGreaterThanOrEqual(37.5)
+    expect(personalHiddenCeiling(pepe, 'composure')).toBeLessThan(personalHiddenCeiling(kaka, 'composure'))
+
+    // 200 名 FM27 新球星同星级（t3/t4）外场隐藏上限均值与 FM 样本（~35.8 / ~37.2）对齐，不再因 0.3 默认权重集体塌陷
+    const hidKeys = ALL_ATTRIBUTES.filter((k) => !isMainAttr(k, false) && !(GK_ATTRIBUTES as readonly string[]).includes(k))
+    const avgHid = (p: ReturnType<typeof createPlayerFromSeed>) => {
+      const caps = personalHiddenCeilingsOf(p)
+      return hidKeys.reduce((sum, k) => sum + (caps[k] ?? 0), 0) / hidKeys.length
+    }
+    const fm27T4 = PLAYER_SEEDS.filter((s) => s.source === 'fm27' && s.tier === 4 && s.pos !== 'GK').map(createPlayerFromSeed)
+    const fm27T3 = PLAYER_SEEDS.filter((s) => s.source === 'fm27' && s.tier === 3 && s.pos !== 'GK').map(createPlayerFromSeed)
+    const mean = (vals: number[]) => vals.reduce((a, b) => a + b, 0) / vals.length
+    expect(fm27T4).toHaveLength(28)
+    expect(fm27T3).toHaveLength(111)
+    expect(mean(fm27T4.map(avgHid))).toBeGreaterThan(36.5)
+    expect(mean(fm27T3.map(avgHid))).toBeGreaterThan(35.0)
+    expect(fm27T4.every((p) => hiddenPotentialSummary(p).tier === 'elite')).toBe(true)
+  })
 })

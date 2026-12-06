@@ -10,7 +10,7 @@ import { hiddenAttrCeiling, profileFromWeights, type AttrProfile } from './data/
 import { fmProfileFor } from './data/fm-profiles.generated.ts'
 import { curatedProfileFor } from './data/profiles-curated.ts'
 import { tsubasaProfileFor } from './data/peak-boss-teams.ts'
-import { seedById, styleWeightsFor } from './data/players.ts'
+import { explicitStyleWeights, seedById } from './data/players.ts'
 
 export type HiddenPotentialTier = 'elite' | 'high' | 'solid' | 'ordinary'
 
@@ -91,32 +91,117 @@ function inferProfileFromAttrs(attrs: Attributes | undefined, gk: boolean): Attr
   return raw
 }
 
+type HiddenArchetype = 'GK' | 'CB' | 'FB' | 'CM' | 'W' | 'ST'
+
+/**
+ * 基于 FM 全样本按位置统计的隐藏属性基线权重（只作用于无形特质上限，不改主属性与 CA 公式）：
+ * 解决手工画像留空项与风格模板非招牌项一律回落 0.3、导致退役传奇及 200 名新球星整体低于 FM 样本的问题。
+ */
+const ARCHETYPE_HIDDEN_BASELINE: Record<HiddenArchetype, AttrProfile> = {
+  GK: {
+    firstTouch: 0.66, dribbling: 0.27, shooting: 0.27, tackling: 0.26, heading: 0.37,
+    vision: 0.62, decisions: 0.85, offBall: 0.31, defPos: 0.86, anticipation: 0.84,
+    teamwork: 0.80, acceleration: 0.66, speed: 0.66, agility: 0.89, strength: 0.81, endurance: 0.84,
+  },
+  CB: {
+    firstTouch: 0.78, heading: 0.87, vision: 0.69, decisions: 0.84, offBall: 0.59,
+    defPos: 0.92, anticipation: 0.90, composure: 0.84, teamwork: 0.91, agility: 0.87, endurance: 0.89,
+  },
+  FB: {
+    firstTouch: 0.85, heading: 0.59, vision: 0.76, decisions: 0.78, offBall: 0.86,
+    defPos: 0.70, anticipation: 0.83, composure: 0.79, teamwork: 0.88, agility: 0.87, endurance: 0.94,
+  },
+  CM: {
+    firstTouch: 0.90, heading: 0.61, vision: 0.86, decisions: 0.86, offBall: 0.81,
+    defPos: 0.75, anticipation: 0.86, composure: 0.87, teamwork: 0.92, agility: 0.85, endurance: 0.88,
+  },
+  W: {
+    firstTouch: 0.90, heading: 0.59, vision: 0.81, decisions: 0.79, offBall: 0.87,
+    defPos: 0.59, anticipation: 0.80, composure: 0.82, teamwork: 0.85, agility: 0.90, endurance: 0.88,
+  },
+  ST: {
+    firstTouch: 0.90, heading: 0.75, vision: 0.80, decisions: 0.82, offBall: 0.90,
+    defPos: 0.48, anticipation: 0.82, composure: 0.87, teamwork: 0.83, agility: 0.90, endurance: 0.85,
+  },
+}
+
+function resolveHiddenArchetype(
+  style: StyleId | undefined,
+  positions: HiddenCeilingSubject['positions'] | undefined,
+  gk: boolean,
+): HiddenArchetype {
+  if (gk || style?.startsWith('gk_')) return 'GK'
+  if (style?.startsWith('fb_')) return 'FB'
+  if (style?.startsWith('cb_')) return 'CB'
+  if (style?.startsWith('w_')) return 'W'
+  if (style?.startsWith('st_')) return 'ST'
+  if (style?.startsWith('cm_')) return 'CM'
+  if (positions) {
+    const candidates: readonly ('CB' | 'W' | 'CM' | 'ST')[] = ['CM', 'ST', 'W', 'CB']
+    let best: 'CB' | 'W' | 'CM' | 'ST' = 'CM'
+    let bestVal = -1
+    for (const pos of candidates) {
+      const val = positions[pos] ?? 0
+      if (val > bestVal) {
+        bestVal = val
+        best = pos
+      }
+    }
+    return best
+  }
+  return 'CM'
+}
+
+function hiddenBaselineProfile(
+  style: StyleId | undefined,
+  positions: HiddenCeilingSubject['positions'] | undefined,
+  gk: boolean,
+): AttrProfile {
+  const arch = resolveHiddenArchetype(style, positions, gk)
+  const out: AttrProfile = { ...ARCHETYPE_HIDDEN_BASELINE[arch] }
+  if (style) {
+    const sig = profileFromWeights(explicitStyleWeights(style))
+    for (const key of Object.keys(out) as AttrKey[]) {
+      const sw = sig[key]
+      if (sw !== undefined) out[key] = Math.round(((out[key] ?? 0.5) * 0.45 + sw * 0.55) * 1000) / 1000
+    }
+    if (style === 'cm_creator' || style === 'cm_mezzala') {
+      out.defPos = 0.55
+    }
+  }
+  return out
+}
+
 function resolveProfileForSubject(player: HiddenCeilingSubject, gk: boolean): AttrProfile {
   const seed = player.seedId ? seedById(player.seedId) : undefined
   const enName = seed?.enName ?? player.enName
+  const style = seed?.style ?? player.style
   if (enName) {
     const fm = fmProfileFor(enName)
     if (fm) return fm
     const curated = curatedProfileFor(enName)
-    if (curated) return curated
+    if (curated) {
+      const merged = hiddenBaselineProfile(style, player.positions, gk)
+      for (const [key, val] of Object.entries(curated) as [AttrKey, number | undefined][]) {
+        if (val !== undefined && !isMainAttr(key, gk) && (gk || !GK_ATTR_SET.has(key))) {
+          merged[key] = val
+        }
+      }
+      return merged
+    }
     const tsubasa = tsubasaProfileFor(enName)
     if (tsubasa) return tsubasa.hiddenWeights
   }
-  const style = seed?.style ?? player.style
-  if (style) {
-    const styleProfile = profileFromWeights(styleWeightsFor(style, gk))
-    const baseProfile = inferProfileFromAttrs(player.baseAttrs ?? player.attrs, gk)
-    const merged: AttrProfile = { ...styleProfile }
-    for (const key of ALL_ATTRIBUTES) {
-      if (isMainAttr(key, gk) || (!gk && GK_ATTR_SET.has(key))) continue
-      const sw = styleProfile[key]
-      const bw = baseProfile[key]
-      if (sw !== undefined && bw !== undefined) merged[key] = sw * 0.72 + bw * 0.28
-      else if (bw !== undefined) merged[key] = bw
-    }
-    return merged
+  const styleBaseline = hiddenBaselineProfile(style, player.positions, gk)
+  if (style) return styleBaseline
+  const baseProfile = inferProfileFromAttrs(player.baseAttrs ?? player.attrs, gk)
+  const merged: AttrProfile = { ...styleBaseline }
+  for (const key of ALL_ATTRIBUTES) {
+    if (isMainAttr(key, gk) || (!gk && GK_ATTR_SET.has(key))) continue
+    const bw = baseProfile[key]
+    if (bw !== undefined) merged[key] = (merged[key] ?? 0.5) * 0.65 + bw * 0.35
   }
-  return inferProfileFromAttrs(player.baseAttrs ?? player.attrs, gk)
+  return merged
 }
 
 function identityKey(player: HiddenCeilingSubject): string {
