@@ -6,7 +6,7 @@ import { youthRatingSummary } from '../stars.ts'
 import { ATTR_GROUPS } from '../../game/data/attributes.ts'
 import { aiTransferOffers } from '../../game/market.ts'
 import { equippedCard, playerCards, untrainedPlayer } from '../../game/cards.ts'
-import { attrRating, initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
+import { initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { worldTransferTeams, type ClubPreview } from '../../game/world.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
@@ -20,7 +20,7 @@ import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
-import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
+import { CA_STOPS, attrBarHtml, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
@@ -166,8 +166,7 @@ export function renderDetailOverlay(): string {
     return `<div class="attr-group">
       <div class="attr-group-title">${group.name}</div>
       ${keys.map((key) => {
-        const rating = attrRating(key, player.attrs[key], gk)
-        return `<div class="attr-row"><span>${attrLabel(key)}</span><span class="attr-bar"><i style="width:${Math.min(100, rating).toFixed(1)}%"></i></span>${attrHeat(player.attrs[key])}</div>`
+        return `<div class="attr-row"><span>${attrLabel(key)}</span>${attrBarHtml('attr-bar', key, player.attrs[key], gk)}${attrHeat(player.attrs[key])}</div>`
       }).join('')}
     </div>`
   }).join('')

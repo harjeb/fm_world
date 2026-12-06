@@ -17,7 +17,7 @@ import type { PlayerForm } from '../game/form.ts'
 import { skillCapacity, skillCategory } from '../game/data/skills.ts'
 import { getSkillTier } from '../game/inheritance.ts'
 import { injuryUntil, minorInjuryHealIssue } from '../game/injury.ts'
-import { attrRating, initialDisplayCA, mainAttrsFor } from '../game/rating.ts'
+import { MAX_ATTR_RATING, attrRating, initialDisplayCA, mainAttrsFor } from '../game/rating.ts'
 import { isMainAttr } from '../game/scale.ts'
 import { PLAYER_TEAM_ID, teamName } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById } from '../game/data/legend-cup-teams.ts'
@@ -280,6 +280,15 @@ function band(value: number, stops: number[]): number {
 
 export function attrHeat(value: number): string {
   return `<span class="heat h${band(value, ATTR_STOPS)}">${Math.round(value)}</span>`
+}
+
+/** 主属性进度条 HTML：0–1500 正常填满底条（100%），超出 1500 的部分以第二色叠加展示突破幅 度（1500–2000 映射 0–100%）。 */
+export function attrBarHtml(barClass: 'attr-bar' | 'share-attr-bar', key: AttrKey, value: number, gk: boolean, minPct = 0): string {
+  const rating = attrRating(key, value, gk)
+  const basePct = Math.max(minPct, Math.min(100, rating))
+  const rawOver = rating > 100.001 ? ((rating - 100) / (MAX_ATTR_RATING - 100)) * 100 : 0
+  const overPct = rawOver > 0 ? Math.max(1.5, Math.min(100, rawOver)) : 0
+  return `<span class="${barClass}"><i style="width:${basePct.toFixed(1)}%"></i>${overPct > 0 ? `<i class="attr-over" style="width:${overPct.toFixed(1)}%"></i>` : ''}</span>`
 }
 
 export function caHeat(value: number, digits = 0): string {
@@ -882,39 +891,90 @@ export function fixtureRow(fixture: Fixture, options: { pending?: string; highli
 const RADAR_FIELD: AttrKey[] = ['shooting', 'dribbling', 'speed', 'acceleration', 'strength', 'tackling', 'passing']
 const RADAR_GK: AttrKey[] = ['reflexes', 'handling', 'composure', 'passing', 'rushing', 'oneOnOne']
 
-/** 六项主属性的六边形。第二名球员（候选）叠加成第二个多边形，用图例说明。 */
+/** 主属性雷达图：默认以 1500 为外圈，附 500/1000/1500 刻度；存在超过 1500 的突破属性时向外延展至 2000 环并以双色突出突破层。 */
 export function attributeRadar(player: { attrs: Partial<Attributes>; positions: Player['positions'] }, compare?: { attrs: Partial<Attributes>; positions: Player['positions'] }, size = 208, colored = false): string {
   const gk = player.positions.GK > 0
   const keys = gk ? RADAR_GK : RADAR_FIELD
   const center = size / 2
-  const radius = size / 2 - 34
+  const OVER_SCALE = 1.2
+  const isOverflowRating = (r: number) => r > 100.001
+  const ratingOf = (target: { attrs: Partial<Attributes> }, index: number) => attrRating(keys[index], target.attrs[keys[index]] ?? 0, gk)
+  const targetHasOverflow = (target: { attrs: Partial<Attributes> }) => keys.some((_, i) => isOverflowRating(ratingOf(target, i)))
+  const hasOverflow = targetHasOverflow(player) || Boolean(compare && targetHasOverflow(compare))
+  const radius = size / 2 - (hasOverflow ? 47 : 34)
+  const maxRingScale = hasOverflow ? OVER_SCALE : 1
+  const labelScale = hasOverflow ? 1.5 : 1.2
   const point = (index: number, scale: number): [number, number] => {
     const angle = -Math.PI / 2 + (index * Math.PI * 2) / keys.length
     return [center + Math.cos(angle) * radius * scale, center + Math.sin(angle) * radius * scale]
   }
-  const path = (scale: (index: number) => number) => keys.map((_, index) => point(index, scale(index)).map((value) => value.toFixed(1)).join(',')).join(' ')
-  const ring = [1 / 3, 2 / 3, 1].map((scale) => `<polygon points="${path(() => scale)}" class="radar-grid"/>`).join('')
+  const coords = (index: number, scale: number) => point(index, scale).map((value) => value.toFixed(1)).join(',')
+  const path = (scale: (index: number) => number) => keys.map((_, index) => coords(index, scale(index))).join(' ')
+  const gridScales: { scale: number; value: number; cls: string; over?: boolean }[] = [
+    { scale: 1 / 3, value: 500, cls: 'radar-grid' },
+    { scale: 2 / 3, value: 1000, cls: 'radar-grid' },
+    { scale: 1, value: 1500, cls: hasOverflow ? 'radar-grid radar-grid-cap' : 'radar-grid' },
+    ...(hasOverflow ? [{ scale: OVER_SCALE, value: 2000, cls: 'radar-grid radar-grid-over', over: true }] : []),
+  ]
+  const ring = gridScales.map(({ scale, cls }) => `<polygon points="${path(() => scale)}" class="${cls}"/>`).join('')
   const axes = keys.map((_, index) => {
-    const [x, y] = point(index, 1)
+    const [x, y] = point(index, maxRingScale)
     return `<line x1="${center}" y1="${center}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" class="radar-grid"/>`
   }).join('')
-  const scaleOf = (target: { attrs: Partial<Attributes> }) => (index: number) => Math.max(0.03, attrRating(keys[index], target.attrs[keys[index]] ?? 0, gk) / 100)
+  const ticks = gridScales.map(({ scale, value, over }) => {
+    const ringY = center - radius * scale
+    const markCls = over ? 'radar-tick-mark radar-tick-mark-over' : 'radar-tick-mark'
+    const textCls = over ? 'radar-tick radar-tick-over' : 'radar-tick'
+    return `<line x1="${(center - 2.5).toFixed(1)}" y1="${ringY.toFixed(1)}" x2="${(center + 2.5).toFixed(1)}" y2="${ringY.toFixed(1)}" class="${markCls}"/><text x="${(center + 5.5).toFixed(1)}" y="${(ringY + 3).toFixed(1)}" text-anchor="start" class="${textCls}">${value}</text>`
+  }).join('')
+  const baseScaleOf = (target: { attrs: Partial<Attributes> }) => (index: number) => Math.max(0.03, Math.min(1, ratingOf(target, index) / 100))
+  const fullScaleOf = (target: { attrs: Partial<Attributes> }) => (index: number) => {
+    const r = ratingOf(target, index)
+    if (isOverflowRating(r)) {
+      return 1 + (OVER_SCALE - 1) * Math.min(1, (r - 100) / (MAX_ATTR_RATING - 100))
+    }
+    return Math.max(0.03, r / 100)
+  }
+  const renderOverflowLayer = (target: { attrs: Partial<Attributes> }, muted: boolean) => {
+    if (!targetHasOverflow(target)) return ''
+    const baseScale = baseScaleOf(target)
+    const fullScale = fullScaleOf(target)
+    const outerPts = keys.map((_, i) => coords(i, fullScale(i)))
+    const innerPtsRev = keys.map((_, i) => {
+      const idx = keys.length - 1 - i
+      return coords(idx, baseScale(idx))
+    })
+    const d = `M ${outerPts.join(' L ')} Z M ${innerPtsRev.join(' L ')} Z`
+    const edges = muted
+      ? ''
+      : keys.map((_, i) => {
+        const next = (i + 1) % keys.length
+        if (!isOverflowRating(ratingOf(target, i)) && !isOverflowRating(ratingOf(target, next))) return ''
+        const [x1, y1] = point(i, fullScale(i))
+        const [x2, y2] = point(next, fullScale(next))
+        return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="radar-over-edge"/>`
+      }).join('')
+    return `<path d="${d}" fill-rule="evenodd" class="${muted ? 'radar-over-fill radar-over-base' : 'radar-over-fill'}"/>${edges}`
+  }
   const labels = keys.map((key, index) => {
-    const [x, y] = point(index, 1.2)
+    const [x, y] = point(index, labelScale)
     const anchor = Math.abs(x - center) < 4 ? 'middle' : x > center ? 'start' : 'end'
     return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" class="radar-label"${colored ? ` style="fill:${attrColor(key)}"` : ''}>${esc(ATTR_META[key].label)}</text>`
   }).join('')
-  const dots = (target: { attrs: Partial<Attributes> }, cls: string) => keys.map((key, index) => {
-    const [x, y] = point(index, scaleOf(target)(index))
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" class="${cls}"${colored ? ` style="fill:${attrColor(key)}"` : ''}/>`
+  const dots = (target: { attrs: Partial<Attributes> }) => keys.map((key, index) => {
+    const over = isOverflowRating(ratingOf(target, index))
+    const [x, y] = point(index, fullScaleOf(target)(index))
+    const dotCls = over ? 'radar-dot radar-dot-over' : 'radar-dot'
+    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" class="${dotCls}"${colored && !over ? ` style="fill:${attrColor(key)}"` : ''}/>`
   }).join('')
   const base = compare ?? player
   const top = compare ? player : null
-  return `<svg class="radar" viewBox="0 0 ${size} ${size}" role="img" aria-label="六项主属性雷达图">
+  return `<svg class="radar" viewBox="0 0 ${size} ${size}" role="img" aria-label="${keys.length}项主属性雷达图">
     ${ring}${axes}
-    <polygon points="${path(scaleOf(base))}" class="${top ? 'radar-base' : 'radar-shape'}"/>
-    ${top ? `<polygon points="${path(scaleOf(top))}" class="radar-shape"/>${dots(top, 'radar-dot')}` : dots(base, 'radar-dot')}
-    ${labels}
+    <polygon points="${path(baseScaleOf(base))}" class="${top ? 'radar-base' : 'radar-shape'}"/>
+    ${top ? renderOverflowLayer(base, true) : ''}
+    ${top ? `<polygon points="${path(baseScaleOf(top))}" class="radar-shape"/>${renderOverflowLayer(top, false)}${dots(top)}` : `${renderOverflowLayer(base, false)}${dots(base)}`}
+    ${ticks}${labels}
   </svg>`
 }
 

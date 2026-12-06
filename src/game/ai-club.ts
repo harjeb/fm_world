@@ -18,10 +18,11 @@ import { aiBuysLeft, aiUntouchableIds, noteAIBuy } from './transfer-rules.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
-import { LEGEND_SKILL_IDS } from './data/legend-skills.ts'
+import { CEILING_BREAK_GOLD_BONUS, LEGEND_SKILL_IDS } from './data/legend-skills.ts'
 import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { legendValue } from './legend-bonus.ts'
 import { legendCoachCeilingBonus, legendCoachForClub } from './legend-coaches.ts'
+import { clampMainAttrsToCaps, effectiveMainCaps } from './peak-reward.ts'
 
 /**
  * 电脑球队的经营。
@@ -425,9 +426,41 @@ function aiCardCeilingBonus(
   skillTiers?: Partial<Record<SkillId, SkillTier>>,
 ): number {
   const list: SkillId[] = skills ? [...skills] : []
-  const skillBreak = legendValue({ skills: list, skillTiers }, 'lg_ceiling_break', 200)
+  const skillBreak = legendValue({ skills: list, skillTiers }, 'lg_ceiling_break', CEILING_BREAK_GOLD_BONUS)
   const peakBreak = list.some((id) => Object.hasOwn(PEAK_SKILLS, id)) ? 50 : 0
   return aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(clubId) + skillBreak + peakBreak
+}
+
+/** 将 AI 球队中携带《上限突破》的培养卡、现役球员及新援按新上限（+50/+70）夹回并重算卡评分。 */
+export function reconcileAIClubCeilingBreak(clubId: string, state: AIClubState | undefined, team: AITeam | undefined): boolean {
+  let changed = false
+  const clubBonus = (state ? aiTrainingCeilingBonus(state) : 0) + legendCoachCeilingBonus(clubId)
+  const players = team?.players ?? []
+  const playerByOwner = new Map<string, Player>()
+  for (const player of players) playerByOwner.set(ownerOf(player), player)
+  if (state?.cards) {
+    for (const [slotKey, card] of Object.entries(state.cards)) {
+      if (!card?.skills?.includes('lg_ceiling_break')) continue
+      const player = (card.owner !== undefined ? playerByOwner.get(card.owner) : undefined) ?? players[Number(slotKey)]
+      if (!player) continue
+      const caps = effectiveMainCaps(player.ceilings, player.positions.GK > 0, clubBonus, card)
+      if (clampMainAttrsToCaps(card.attrs, player.positions.GK > 0, caps)) {
+        card.rating = playerCa({ attrs: card.attrs, positions: player.positions })
+        changed = true
+      }
+    }
+  }
+  for (const player of players) {
+    if (!player.skills?.includes('lg_ceiling_break')) continue
+    const caps = effectiveMainCaps(player.ceilings, player.positions.GK > 0, clubBonus, player)
+    if (clampMainAttrsToCaps(player.attrs, player.positions.GK > 0, caps)) changed = true
+  }
+  for (const signing of state?.signings ?? []) {
+    if (!signing.skills?.includes('lg_ceiling_break')) continue
+    const caps = effectiveMainCaps(signing.ceilings, signing.positions.GK > 0, clubBonus, signing)
+    if (clampMainAttrsToCaps(signing.attrs, signing.positions.GK > 0, caps)) changed = true
+  }
+  return changed
 }
 
 /**

@@ -36,6 +36,8 @@ describe('技能和特性的效果说明', () => {
 
     expect(skillEffectText('lg_peak_striker', 'rainbow')).toContain('射门 / 盘带 当前 +100，上限 +50')
     expect(skillEffectText('lg_peak_striker', 'rainbow')).not.toContain('银/金')
+    expect(skillEffectText('lg_ceiling_break', 'gold')).toBe('主属性上限 +50（最多 2000）。')
+    expect(skillEffectText('lg_ceiling_break', 'rainbow')).toBe('主属性上限 +70（最多 2000）。')
   })
 
   it('数值按等级放大，和比赛结算一致', () => {

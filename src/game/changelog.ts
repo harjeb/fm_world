@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.3.1'
+export const APP_VERSION = 'v1.3.2'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.2',
+    date: '2026-12-06',
+    headline: '《上限突破》平衡调整，能力面板超限显示上线',
+    summary: '调整《上限突破》的能力上限加成并同步存量培养卡，同时为雷达图和属性条新增超过 1500 后的高亮展示与刻度提示。',
+    items: [
+      {
+        badge: '平衡调整',
+        tone: 'gold',
+        title: '《上限突破》效果回调与存量同步',
+        desc: '《上限突破》调整为金档 +50、彩档 +70（最多 2000），已培养的存量超限卡片将按新上限统一同步回调。',
+      },
+      {
+        badge: '界面优化',
+        tone: 'good',
+        title: '雷达图刻度与超限高亮区分',
+        desc: '主属性雷达图与进度条保持 1500 为默认满格刻度，超过 1500 的突破部分改为金色高亮外延和叠加条展示。',
+      },
+    ],
+  },
   {
     version: 'v1.3.1',
     date: '2026-12-05',

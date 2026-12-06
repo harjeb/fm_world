@@ -43,6 +43,7 @@ import { chatState, isOnlineMode, onlineState, publicCosmeticsFor, publicWorld, 
 import { PEAK_STAGE_COUNT } from '../../game/peak.ts'
 import {
   achievementBadgeArt,
+  attrBarHtml,
   attrHeat,
   attributeRadar,
   boardMarkings,
@@ -659,11 +660,11 @@ function renderSharedCardModalBody(msg: ChatMessage, card: ChatSharedCard): stri
     .map((p) => `<span class="tag">${esc(positionLabel(p))} ${Math.round(card.positions[p])}</span>`)
     .join('')
   const attrRows = keys.map((k) => {
-    const val = Math.round(card.attrs[k] ?? 0)
-    const pct = Math.max(4, Math.min(100, (val / 1500) * 100))
+    const raw = card.attrs[k] ?? 0
+    const val = Math.round(raw)
     return `<div class="share-attr-row">
       <span class="share-attr-name">${esc(ATTR_META[k].label)}</span>
-      <span class="share-attr-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
+      ${attrBarHtml('share-attr-bar', k, raw, isGk, 4)}
       <span class="num">${attrHeat(val)}</span>
     </div>`
   }).join('')

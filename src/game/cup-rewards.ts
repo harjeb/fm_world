@@ -6,6 +6,7 @@ import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts
 import type { AttrKey, Attributes, GameState, Player, TrainingSession } from './types.ts'
 import { createPlayerFromSeed, seedById } from './data/players.ts'
 import { normalizeCeilings } from './data/attr-profile.ts'
+import { CEILING_BREAK_GOLD_BONUS } from './data/legend-skills.ts'
 import { legendValue } from './legend-bonus.ts'
 import { addLegendBook } from './legend-books.ts'
 import { attrHardLimit, HIDDEN_ATTR_MAX, isMainAttr, mainAttrsFor } from './scale.ts'
@@ -213,5 +214,5 @@ export function ensureCupCeilingClaims(game: GameState): boolean {
 export function effectiveTrainingCeilings(session: TrainingSession): Attributes {
   const bonus = session.cupCeilingBonus
   const clubBonus = typeof bonus === 'number' && Number.isFinite(bonus) ? Math.max(0, bonus) : 0
-  return effectiveClubCeilings(session.candidate, clubBonus + legendCoachCeilingBonus(session.legendCoachClubId), legendValue(session.candidate, 'lg_ceiling_break', 200), session.hiddenCeilingVersion !== 1)
+  return effectiveClubCeilings(session.candidate, clubBonus + legendCoachCeilingBonus(session.legendCoachClubId), legendValue(session.candidate, 'lg_ceiling_break', CEILING_BREAK_GOLD_BONUS), session.hiddenCeilingVersion !== 1)
 }

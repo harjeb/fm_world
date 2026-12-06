@@ -915,9 +915,19 @@ button.nm-recent:hover { background: var(--raised); }
 .radar-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: center; }
 .radar { display: block; width: 100%; max-width: 230px; height: auto; margin: 0 auto; }
 .radar-grid { fill: none; stroke: var(--line-2); stroke-width: 1; }
+.radar-grid-cap { stroke: var(--text-3); stroke-opacity: 0.55; }
+.radar-grid-over { stroke: rgba(245, 158, 11, 0.45); stroke-dasharray: 2 2; }
+.radar-tick { fill: var(--text-3); font-size: 7.5px; font-family: var(--mono, var(--font)); font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0.85; }
+.radar-tick-over { fill: #fbbf24; font-weight: 600; opacity: 0.95; }
+.radar-tick-mark { stroke: var(--text-3); stroke-width: 1; opacity: 0.65; }
+.radar-tick-mark-over { stroke: #f59e0b; opacity: 0.9; }
 .radar-shape { fill: rgba(205, 243, 63, 0.16); stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 .radar-base { fill: rgba(180, 189, 200, 0.14); stroke: var(--text-3); stroke-width: 1.5; stroke-linejoin: round; }
+.radar-over-fill { fill: rgba(245, 158, 11, 0.28); stroke: none; }
+.radar-over-base { fill: rgba(245, 158, 11, 0.14); }
+.radar-over-edge { fill: none; stroke: #f59e0b; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .radar-dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.radar-dot-over { fill: #f59e0b; stroke: var(--panel); stroke-width: 2; }
 .radar-label { fill: var(--text-2); font-size: 11.5px; font-family: var(--font); }
 .radar-swatch-base { background: var(--text-3); }
 .radar-swatch-top { background: var(--accent); }
@@ -1515,8 +1525,10 @@ button.nm-recent:hover { background: var(--raised); }
 .attr-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 40px; gap: 8px; align-items: center; min-height: 23px; font-size: 12.5px; }
 .attr-row > span:first-child { color: var(--text-2); }
 .attr-row .heat { text-align: right; }
-.attr-bar { height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; }
+.attr-bar { position: relative; height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; }
 .attr-bar i { display: block; height: 100%; background: var(--text-3); border-radius: 2px; }
+.attr-bar .attr-over,
+.share-attr-bar .attr-over { position: absolute; inset: 0 auto 0 0; background: #f59e0b; pointer-events: none; z-index: 1; }
 .facts { margin: 0; display: grid; }
 .facts > div { display: flex; justify-content: space-between; gap: 10px; min-height: 25px; align-items: center; border-bottom: 1px solid var(--line); }
 .facts > div:last-child { border-bottom: 0; }
@@ -3196,6 +3208,12 @@ button.nm-recent:hover { background: var(--raised); }
 /* 雷达图、训练日历与品质弹字 */
 :root[data-theme="light"] .radar-shape { fill: rgba(47, 125, 24, 0.18); }
 :root[data-theme="light"] .radar-base { fill: rgba(91, 103, 120, 0.14); }
+:root[data-theme="light"] .radar-over-fill { fill: rgba(217, 119, 6, 0.24); }
+:root[data-theme="light"] .radar-over-edge { stroke: #d97706; }
+:root[data-theme="light"] .radar-dot-over { fill: #d97706; }
+:root[data-theme="light"] .radar-tick-over { fill: #b45309; }
+:root[data-theme="light"] .attr-bar .attr-over,
+:root[data-theme="light"] .share-attr-bar .attr-over { background: #d97706; }
 :root[data-theme="light"] .cal-slot.done { background: #dbe4ee; color: var(--text); }
 :root[data-theme="light"] .cal-slot.camp { background: rgba(217, 119, 6, 0.14); color: #92400e; box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.35); }
 :root[data-theme="light"] .cal-slot.camp.done { background: #fde68a; color: #78350f; }
@@ -3916,6 +3934,7 @@ button.nm-recent:hover { background: var(--raised); }
   color: var(--text-2);
 }
 .share-attr-bar {
+  position: relative;
   height: 6px;
   background: var(--line-2);
   border-radius: 999px;

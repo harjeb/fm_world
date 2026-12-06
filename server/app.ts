@@ -30,7 +30,7 @@ import { syncPeakKitRewards } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
-import { PEAK_REWARD_STAGE, claimPeakReward, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
+import { PEAK_REWARD_STAGE, claimPeakReward, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { WAGE_CAP } from '../src/game/wages.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeSharedWorldNames, upgradeStarTraits } from '../src/game/names.ts'
@@ -77,7 +77,7 @@ import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
@@ -660,19 +660,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   // 统一迁移账号与共享世界的实时球员；已锁定的比赛任务、回放和杯赛开赛快照不改。
+  let sharedTeamsReconciled = false
   for (const account of db.accounts) {
     const posChanged = account.game ? migratePositionProfiles(account.game) : false
     const keeperChanged = account.game ? upgradeStarTraits(account.game) : false
     const wageFixed = account.game ? repairInflatedContractWages(account.game.roster) : false
     const peakBaseFixed = account.game ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
-    if (peakBaseFixed && account.game) {
+    const ceilingBreakFixed = account.game ? reconcileCeilingBreakCards(account.game) : false
+    if ((peakBaseFixed || ceilingBreakFixed) && account.game) {
       const clubId = ownedClubId(account)
       const sharedTeam = clubId ? sharedWorld.teams?.[clubId] : undefined
       if (sharedTeam) {
         const byId = new Map(account.game.roster.map((player) => [player.id, player]))
         for (let i = 0; i < sharedTeam.players.length; i++) {
           const updated = byId.get(sharedTeam.players[i].id)
-          if (updated) sharedTeam.players[i] = structuredClone(updated)
+          if (updated) {
+            sharedTeam.players[i] = structuredClone(updated)
+            sharedTeamsReconciled = true
+          }
         }
       }
     }
@@ -691,13 +696,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
     }
-    if (posChanged || keeperChanged || wageFixed || peakBaseFixed || renewalRecal.adjusted > 0) {
+    if (posChanged || keeperChanged || wageFixed || peakBaseFixed || ceilingBreakFixed || renewalRecal.adjusted > 0) {
       account.revision++
       account.lastUserRevision = account.revision
       persistAccount(account)
     } else if (renewalRecal.processed) {
       account.revision++
       persistAccount(account)
+    }
+  }
+  let aiCeilingBreakReconciled = false
+  for (const club of sharedWorld.world.clubs) {
+    if (club.isPlayer || sharedWorld.owners[club.id]) continue
+    if (reconcileAIClubCeilingBreak(club.id, sharedWorld.aiClubs?.[club.id], sharedWorld.teams?.[club.id])) {
+      aiCeilingBreakReconciled = true
     }
   }
   for (const team of Object.values(sharedWorld.teams ?? {})) {
@@ -929,7 +941,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     frozenAppearanceCache.set(playerId, { source: raw, frozen })
     return frozen
   }
-  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth
+  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -4057,6 +4069,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
       const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
+      const ceilingBreakRepaired = needsMigration ? reconcileCeilingBreakCards(account.game) : false
       if (sharedWorld.world.seasonCupMode === 1 && account.game.world && !Object.isFrozen(account.game.world) && account.game.world.seasonCupMode !== 1) {
         account.game.world.seasonCupMode = 1
       }
@@ -4128,6 +4141,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || signaturesAdded
         || cardsAdded
         || peakBaseRepaired
+        || ceilingBreakRepaired
         || pveAdded
         || namesUpgraded
         || traitsUpgraded
@@ -6987,6 +7001,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // missing equipped copies are recovered from the canonical card.
       migratePositionProfiles(body.game, false)
       const peakRewardClamped = repairPeakRewardBaseAttrs(body.game.roster, body.game)
+      const ceilingBreakClamped = reconcileCeilingBreakCards(body.game)
       economyOf(body.game)
       // 其他教练的球员不能从 AI 购买入口直接转走。
       const incomingGame: GameState = body.game
@@ -7071,7 +7086,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         updatedAt: account.updatedAt,
         ...(slimPut ? { baseRevision, patchComplete: !missedServerRevision, patch: { ...(playerPatch ? { players: playerPatch } : {}), trainingPoints: account.game.trainingPoints ?? 0 } } : {}),
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ||
-          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || peakKitUnlocked ? { resync: true } : {}),
+          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ? { resync: true } : {}),
       })
       return
     }

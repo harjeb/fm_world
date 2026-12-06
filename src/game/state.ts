@@ -24,7 +24,7 @@ import { backfillAISeasonCupBooks } from './season-cup-rewards.ts'
 import { recalibrateLegacyRenewalWages } from './compensation.ts'
 import { pruneChemistry } from './chemistry.ts'
 import { migratePositionProfiles } from './position-profile-migration.ts'
-import { repairPeakRewardBaseAttrs } from './peak-reward.ts'
+import { reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from './peak-reward.ts'
 
 // 游戏改名后仍沿用旧键，改了已有存档就读不到了。
 export const SAVE_KEY = 'fm-seven-a-side-save-v3'
@@ -234,9 +234,10 @@ export function loadGame(): GameState | null {
     const wagesRepaired = repairInflatedContractWages(parsed.roster)
     const renewalWagesRecalibrated = recalibrateLegacyRenewalWages(parsed, Date.now()).processed
     const peakBaseRepaired = repairPeakRewardBaseAttrs(parsed.roster, parsed)
+    const ceilingBreakRepaired = reconcileCeilingBreakCards(parsed)
     parsed.ui = parsed.ui ?? { screen: 'home' }
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
-    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || numbersRepaired || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired) saveGame(parsed)
+    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || numbersRepaired || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired || ceilingBreakRepaired) saveGame(parsed)
     return parsed
   } catch {
     return null

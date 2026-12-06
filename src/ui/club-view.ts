@@ -5,7 +5,7 @@ import { clubRatings, lineupRating } from '../game/club-rating.ts'
 import { FACILITIES, facilityLevel, facilityStageInLevel } from '../game/economy.ts'
 import { buildOwnerlessTeams } from '../game/world.ts'
 import { ATTR_GROUPS } from '../game/data/attributes.ts'
-import { attrRating, mainAttrsFor } from '../game/rating.ts'
+import { mainAttrsFor } from '../game/rating.ts'
 import { loadedPublicClub, publicWorld, onlineState, type WorldPublicClub, type WorldPublicPlayer } from '../online.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById, legendCupTeamById } from '../game/data/legend-cup-teams.ts'
@@ -13,7 +13,7 @@ import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { legendTeamById } from '../game/legend.ts'
 import { pveContentReady } from '../game/pve-content.ts'
 import { pveRoster } from './pve-details.ts'
-import { attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
+import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
 import { attrLabel, esc, playerCA } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
@@ -127,7 +127,7 @@ export function publicPlayerPanel(player: WorldPublicPlayer): string {
   const attrs = ATTR_GROUPS.filter((group) => gk || group.name !== '门将').map((group) => {
     const keys = group.attrs.filter((key) => mainAttrsFor(gk).includes(key))
     return keys.length
-      ? `<div class="attr-group"><div class="attr-group-title">${esc(group.name)}</div>${keys.map((key) => `<div class="attr-row"><span>${esc(attrLabel(key))}</span><span class="attr-bar"><i style="width:${Math.min(100, attrRating(key, player.attrs[key] ?? 0, gk)).toFixed(1)}%"></i></span>${attrHeat(player.attrs[key] ?? 0)}</div>`).join('')}</div>`
+      ? `<div class="attr-group"><div class="attr-group-title">${esc(group.name)}</div>${keys.map((key) => `<div class="attr-row"><span>${esc(attrLabel(key))}</span>${attrBarHtml('attr-bar', key, player.attrs[key] ?? 0, gk)}${attrHeat(player.attrs[key] ?? 0)}</div>`).join('')}</div>`
       : ''
   }).join('')
   const ageInfo = ageProfileOf(player.age ?? 24, gk)
