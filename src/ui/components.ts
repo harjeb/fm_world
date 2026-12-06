@@ -18,6 +18,7 @@ import { skillCapacity, skillCategory } from '../game/data/skills.ts'
 import { getSkillTier } from '../game/inheritance.ts'
 import { injuryUntil, minorInjuryHealIssue } from '../game/injury.ts'
 import { MAX_ATTR_RATING, attrRating, initialDisplayCA, mainAttrsFor } from '../game/rating.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../game/peak-milestones.ts'
 import { isMainAttr } from '../game/scale.ts'
 import { PLAYER_TEAM_ID, teamName } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById } from '../game/data/legend-cup-teams.ts'
@@ -280,6 +281,22 @@ function band(value: number, stops: number[]): number {
 
 export function attrHeat(value: number): string {
   return `<span class="heat h${band(value, ATTR_STOPS)}">${Math.round(value)}</span>`
+}
+
+/** 球员单项主属性突破次数徽章（如 破 0/2、破 1/2、破 2/2），与巅峰突破卡共享上限。 */
+export function attrBreakthroughBadge(player: Pick<Player, 'attrBreakthroughCounts'> | undefined, key: AttrKey): string {
+  const used = player ? playerAttrBreakthroughCount(player, key) : 0
+  const cls = used >= MAX_ATTR_BREAKTHROUGHS_PER_ATTR ? ' maxed' : used > 0 ? ' active' : ''
+  const title = `${ATTR_META[key].label}突破次数：已使用 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（商店属性突破书与巅峰属性突破卡共享上限）`
+  return `<span class="attr-bt${cls}" title="${esc(title)}">破 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR}</span>`
+}
+
+/** 名单表格单元格内的紧凑突破角标（仅已突破 ≥1 次时显示，不撑宽列）。 */
+export function attrBreakthroughMini(player: Pick<Player, 'attrBreakthroughCounts'> | undefined, key: AttrKey): string {
+  const used = player ? playerAttrBreakthroughCount(player, key) : 0
+  if (used <= 0) return ''
+  const cls = used >= MAX_ATTR_BREAKTHROUGHS_PER_ATTR ? ' maxed' : ' active'
+  return `<sub class="attr-bt-mini${cls}">${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR}</sub>`
 }
 
 /** 主属性进度条 HTML：0–1500 正常填满底条（100%），超出 1500 的部分以第二色叠加展示突破幅 度（1500–2000 映射 0–100%）。 */

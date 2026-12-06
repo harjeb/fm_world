@@ -7,9 +7,10 @@ import { isYouthTrainee } from '../../game/youth.ts'
 import { trainingBookLoadout } from '../training-books.ts'
 import { DETAILED_POSITIONS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
-import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
+import { ATTR_STOPS, CA_STOPS, attrBreakthroughMini, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
 import { youthBadge } from '../components.ts'
-import { esc, playerCA, skillName } from '../format.ts'
+import { attrLabel, esc, playerCA, skillName } from '../format.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../../game/peak-milestones.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { getSkillTier } from '../../game/inheritance.ts'
@@ -86,7 +87,10 @@ function squadRow(player: Player): string {
     <td class="dim">${esc(eraLabel(player.era))}</td>
     <td class="t-card">${playerCards(game, player.id).length ? cardSelect(player) : '<span class="muted small">原始</span>'}</td>
     <td class="num strong">${caHeat(playerCA(player))}</td>
-    ${mainAttrs(player).map((key) => `<td class="num">${attrHeat(player.attrs[key])}</td>`).join('')}
+    ${mainAttrs(player).map((key) => {
+      const used = playerAttrBreakthroughCount(player, key)
+      return `<td class="num" title="${esc(`${attrLabel(key)} · 已突破 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次`)}">${attrHeat(player.attrs[key])}${attrBreakthroughMini(player, key)}</td>`
+    }).join('')}
     <td class="meter-cell">${meter(player.condition ?? 100)}</td>
     <td class="meter-cell">${meter(currentEnergy(player, serverNow()))}</td>
     <td class="num dim">${marketValueLabel(player)}</td>

@@ -20,7 +20,7 @@ import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
-import { CA_STOPS, attrBarHtml, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
+import { CA_STOPS, attrBarHtml, attrBreakthroughBadge, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
@@ -166,7 +166,7 @@ export function renderDetailOverlay(): string {
     return `<div class="attr-group">
       <div class="attr-group-title">${group.name}</div>
       ${keys.map((key) => {
-        return `<div class="attr-row"><span>${attrLabel(key)}</span>${attrBarHtml('attr-bar', key, player.attrs[key], gk)}${attrHeat(player.attrs[key])}</div>`
+        return `<div class="attr-row with-bt"><span>${attrLabel(key)}</span>${attrBarHtml('attr-bar', key, player.attrs[key], gk)}${attrHeat(player.attrs[key])}${attrBreakthroughBadge(player, key)}</div>`
       }).join('')}
     </div>`
   }).join('')

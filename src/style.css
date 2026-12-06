@@ -1523,8 +1523,15 @@ button.nm-recent:hover { background: var(--raised); }
 .attr-group { margin-top: 10px; }
 .attr-group-title { color: var(--text-3); font-size: 11px; margin-bottom: 3px; }
 .attr-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 40px; gap: 8px; align-items: center; min-height: 23px; font-size: 12.5px; }
+.attr-row.with-bt { grid-template-columns: 64px minmax(0, 1fr) 40px 44px; gap: 6px; }
 .attr-row > span:first-child { color: var(--text-2); }
 .attr-row .heat { text-align: right; }
+.attr-bt { display: inline-flex; align-items: center; justify-content: center; padding: 1px 5px; border-radius: 4px; font-size: 10.5px; line-height: 1.35; font-family: var(--font-num); white-space: nowrap; color: var(--text-3); background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); }
+.attr-bt.active { color: #f5b942; background: rgba(245, 185, 66, 0.14); border-color: rgba(245, 185, 66, 0.35); font-weight: 600; }
+.attr-bt.maxed { color: #4fd08a; background: rgba(79, 208, 138, 0.14); border-color: rgba(79, 208, 138, 0.38); font-weight: 600; }
+.attr-bt-mini { margin-left: 2px; font-size: 9.5px; font-family: var(--font-num); vertical-align: sub; }
+.attr-bt-mini.active { color: #f5b942; font-weight: 600; }
+.attr-bt-mini.maxed { color: #4fd08a; font-weight: 700; }
 .attr-bar { position: relative; height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; }
 .attr-bar i { display: block; height: 100%; background: var(--text-3); border-radius: 2px; }
 .attr-bar .attr-over,

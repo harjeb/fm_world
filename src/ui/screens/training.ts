@@ -17,7 +17,7 @@ import { getSkillTier } from '../../game/inheritance.ts'
 import { bookKey, bookLearnChance, bookName, bookRequirementText, canChooseTrainingBook, eventForSession, legendStarTriggersUsed, trainingSkillChance } from '../../game/legend-learning.ts'
 import { isPassiveTrainingBook, LEGEND_STAR_MAX_TRIGGERS } from '../../game/data/legend-cup-skill.ts'
 import { keyAttrsOf } from '../../game/data/key-attrs.ts'
-import { activityColor, assetUrl, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
+import { activityColor, assetUrl, attrBreakthroughBadge, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
 import { attrLabel, attrValue, caDelta, displayEventHint, esc, gainHtml, gainText, pct, playerCA, positionLabel, skillName, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
@@ -700,7 +700,7 @@ function attrCompareTable(current: Player, candidate: Player): string {
   const gk = current.positions.GK > 0
   const rows = mainAttrsFor(gk).map((key) => {
     const delta = candidate.attrs[key] - current.attrs[key]
-    return `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)}</td><td class="num">${attrHeat(current.attrs[key])}</td><td class="num">${attrHeat(candidate.attrs[key])}</td><td class="num ${delta > 0 ? 'up' : delta < 0 ? 'down' : 'dim'}">${delta > 0 ? '+' : ''}${delta.toFixed(1)}</td></tr>`
+    return `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)} ${attrBreakthroughBadge(candidate, key)}</td><td class="num">${attrHeat(current.attrs[key])}</td><td class="num">${attrHeat(candidate.attrs[key])}</td><td class="num ${delta > 0 ? 'up' : delta < 0 ? 'down' : 'dim'}">${delta > 0 ? '+' : ''}${delta.toFixed(1)}</td></tr>`
   }).join('')
   return `<table class="dt"><thead><tr><th>属性</th><th class="num">当前</th><th class="num">新卡</th><th class="num">变化</th></tr></thead><tbody>${rows}</tbody></table>`
 }
@@ -788,13 +788,13 @@ function renderTrainingStart(player: Player): string {
         ${autoControls(player)}
       </div>
     `, { className: 'training-start', aside: playerPositionBadge(player) })}
-    ${panel('培养起点：原始属性', `<div class="radar-pair">${attributeRadar(base, undefined, 208, true)}<div>${attrList(base)}</div></div>`)}
+    ${panel('培养起点：原始属性', `<div class="radar-pair">${attributeRadar(base, undefined, 208, true)}<div>${attrList({ ...base, attrBreakthroughCounts: player.attrBreakthroughCounts })}</div></div>`)}
   </div>
   ${bookPicker(player)}`
 }
 
-function attrList(player: Pick<Player, 'attrs' | 'positions'>): string {
-  return `<table class="dt plain"><tbody>${mainAttrs(player).map((key) => `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)}</td><td class="num">${attrHeat(player.attrs[key])}</td></tr>`).join('')}</tbody></table>`
+function attrList(player: Pick<Player, 'attrs' | 'positions' | 'attrBreakthroughCounts'>): string {
+  return `<table class="dt plain"><tbody>${mainAttrs(player).map((key) => `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)}</td><td class="num">${attrHeat(player.attrs[key])}</td><td class="num">${attrBreakthroughBadge(player, key)}</td></tr>`).join('')}</tbody></table>`
 }
 
 function renderTrainingPlayer(player: Player): string {

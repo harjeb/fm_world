@@ -24,7 +24,10 @@ import { agentView, applyAgentAction } from '../server/agent.ts'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
 import { renderShop } from '../src/ui/screens/shop.ts'
-import { game as uiGame } from '../src/ui/state.ts'
+import { renderDetailOverlay } from '../src/ui/screens/overlays.ts'
+import { renderTraining } from '../src/ui/screens/training.ts'
+import { renderAcademy } from '../src/ui/screens/academy.ts'
+import { game as uiGame, ui } from '../src/ui/state.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -158,12 +161,18 @@ describe('商店每赛季属性突破书（+100 / 500 点）与共享 2 本上�
     expect(rosterEntry.attrBreakthroughLimit).toBe(2)
     expect(rosterEntry.attrBreakthroughCounts.shooting).toBe(1)
 
-    // UI 渲染校验
+    // UI 渲染校验：商店、球员详情、培养页与球员名单均展示突破次数
     const prevShop = uiGame.shop
     const prevBooks = uiGame.attrBreakthroughBooks
+    const prevDetailId = ui.detailPlayerId
+    const prevDetailView = ui.playerDetailView
+    const prevTrainingId = ui.trainingPlayerId
+    const uiPlayer = uiGame.roster.find((p) => p.positions.GK === 0)!
+    const prevCounts = uiPlayer.attrBreakthroughCounts
     try {
       uiGame.shop = { points: 600, seasonClaims: {}, peakClaimedStages: [] }
       uiGame.attrBreakthroughBooks = { shooting: 1 }
+      uiPlayer.attrBreakthroughCounts = { shooting: 1, passing: 2 }
       const html = renderShop()
       expect(html).toContain('属性突破书')
       expect(html).toContain('射术突破书')
@@ -172,9 +181,32 @@ describe('商店每赛季属性突破书（+100 / 500 点）与共享 2 本上�
       expect(html).toContain('兑换（500 点）')
       expect(html).toContain('data-action="use-attr-breakthrough-book"')
       expect(html).toContain('data-attr="shooting"')
+
+      ui.detailPlayerId = uiPlayer.id
+      ui.playerDetailView = 'profile'
+      const detailHtml = renderDetailOverlay()
+      expect(detailHtml).toContain('class="attr-bt active"')
+      expect(detailHtml).toContain('破 1/2')
+      expect(detailHtml).toContain('class="attr-bt maxed"')
+      expect(detailHtml).toContain('破 2/2')
+      expect(detailHtml).toContain('破 0/2')
+
+      ui.trainingPlayerId = uiPlayer.id
+      const trainingHtml = renderTraining()
+      expect(trainingHtml).toContain('破 1/2')
+      expect(trainingHtml).toContain('破 2/2')
+
+      const academyHtml = renderAcademy()
+      expect(academyHtml).toContain('class="attr-bt-mini active">1/2</sub>')
+      expect(academyHtml).toContain('class="attr-bt-mini maxed">2/2</sub>')
+      expect(academyHtml).toContain('已突破 1/2 次')
     } finally {
       uiGame.shop = prevShop
       uiGame.attrBreakthroughBooks = prevBooks
+      ui.detailPlayerId = prevDetailId
+      ui.playerDetailView = prevDetailView
+      ui.trainingPlayerId = prevTrainingId
+      uiPlayer.attrBreakthroughCounts = prevCounts
     }
   })
 
