@@ -33,11 +33,12 @@ describe('S4 Agent API 视图与离线动作', () => {
     expect(view.tickets).toEqual({
       youthRefreshTickets: 0,
       minorInjuryHealTickets: 0,
+      proMedicalTeamTickets: 0,
       youthEliteGuidanceTickets: 0,
       attrBreakthroughBooks: {},
     })
     expect(view.cosmetics.catalogs.kitTemplates.length).toBeGreaterThan(0)
-    expect(view.shop.tickets.map((t) => t.id)).toEqual(['youth_refresh_ticket', 'minor_injury_heal_ticket'])
+    expect(view.shop.tickets.map((t) => t.id)).toEqual(['youth_refresh_ticket', 'minor_injury_heal_ticket', 'pro_medical_team'])
     expect(view.shop.kitTemplates.length).toBe(Object.keys(KIT_TEMPLATES).length)
     expect(view.roster[0].displayPosition).toBeNull()
 
@@ -65,11 +66,13 @@ describe('S4 Agent API 视图与离线动作', () => {
     // 1. 购买青训刷新券、轻伤理疗券和一套球衣模板
     expect(applyAgentAction(game, { action: 'buy_shop_item', itemId: 'youth_refresh_ticket' }, now).ok).toBe(true)
     expect(applyAgentAction(game, { action: 'buy_shop_item', itemId: 'minor_injury_heal_ticket' }, now).ok).toBe(true)
+    expect(applyAgentAction(game, { action: 'buy_shop_item', itemId: 'pro_medical_team' }, now).ok).toBe(true)
     const firstKitId = Object.keys(KIT_TEMPLATES)[0]!
     expect(applyAgentAction(game, { action: 'buy_shop_item', itemId: firstKitId }, now).ok).toBe(true)
     const afterShop = agentView(game, now)
     expect(afterShop.tickets.youthRefreshTickets).toBe(1)
     expect(afterShop.tickets.minorInjuryHealTickets).toBe(1)
+    expect(afterShop.tickets.proMedicalTeamTickets).toBe(1)
     expect(afterShop.cosmetics.unlocked.kitTemplates).toContain(firstKitId)
 
     // 2. 装备球衣模板与配色
@@ -115,6 +118,14 @@ describe('S4 Agent API 视图与离线动作', () => {
     expect(heal.ok, heal.error).toBe(true)
     expect(agentView(game, now).tickets.minorInjuryHealTickets).toBe(0)
     expect(game.injuries?.[personKey(outfield)]).toBeUndefined()
+
+    // 6. 专业医疗团队：60 小时后缩短为 24 小时，库存扣 1。
+    game.injuries = { [personKey(outfield)]: now + 60 * 3600_000 }
+    const pro = applyAgentAction(game, { action: 'use_pro_medical_team', playerId: outfield.id }, now)
+    expect(pro.ok, pro.error).toBe(true)
+    expect(game.injuries?.[personKey(outfield)]).toBe(now + 24 * 3600_000)
+    expect(agentView(game, now).tickets.proMedicalTeamTickets).toBe(0)
+    expect(applyAgentAction(game, { action: 'use_pro_medical_team', playerId: outfield.id }, now).ok).toBe(false)
   })
 
   it('S4 星秀轮抽杯完整闭环（轮抽 → 排阵 → 瑞士轮模拟/实时赛 → 领奖），且绝不泄露隐藏属性或 AI 手牌', () => {

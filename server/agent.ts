@@ -185,7 +185,7 @@ import {
   matchMinuteOf,
   shoutStatusOf,
 } from '../src/game/match/shouts.ts'
-import { healMinorInjury, injuryUntil } from '../src/game/injury.ts'
+import { healMinorInjury, injuryUntil, useProMedicalTeam } from '../src/game/injury.ts'
 import { currentEnergy } from '../src/game/energy.ts'
 import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extractMatchHighlights } from '../src/game/review.ts'
 import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
@@ -993,6 +993,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     tickets: {
       youthRefreshTickets: game.youthRefreshTickets ?? 0,
       minorInjuryHealTickets: game.minorInjuryHealTickets ?? 0,
+      proMedicalTeamTickets: game.proMedicalTeamTickets ?? 0,
       youthEliteGuidanceTickets: game.youthEliteGuidanceTickets ?? 0,
       attrBreakthroughBooks: Object.fromEntries(
         SHOP_BREAKTHROUGH_BOOK_LIST
@@ -1621,6 +1622,12 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const playerId = text(body.playerId)
       if (!playerId) return { ok: false, error: 'playerId 不能为空' }
       const result = healMinorInjury(game, playerId, now, lineupLockState(game, now).locked)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'use_pro_medical_team': {
+      const playerId = text(body.playerId)
+      if (!playerId) return { ok: false, error: 'playerId 不能为空' }
+      const result = useProMedicalTeam(game, playerId, now, lineupLockState(game, now).locked)
       return result.ok ? { ok: true, result } : result
     }
     case 'set_shirt_numbers': {

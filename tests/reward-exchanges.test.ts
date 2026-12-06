@@ -159,6 +159,7 @@ describe('商店兑换与券使用', () => {
   it.each([
     ['youth_refresh_ticket', 'youthRefreshTickets', 150, 4],
     ['minor_injury_heal_ticket', 'minorInjuryHealTickets', 120, 3],
+    ['pro_medical_team', 'proMedicalTeamTickets', 300, 1],
   ] as const)('%s has the specified price, cap and season reset', (item, field, price, cap) => {
     const game = fixture()
     game.shop!.points = price - 1

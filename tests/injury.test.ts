@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
-import { injuryProneness, injuryUntil, personKey, prepareMatchInjuries, recordMatchInjuries } from '../src/game/injury.ts'
+import { injuryProneness, injuryUntil, personKey, prepareMatchInjuries, proMedicalTeamUseIssue, PRO_MEDICAL_TEAM_RECOVERY_MS, recordMatchInjuries, useProMedicalTeam } from '../src/game/injury.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
 import { startTraining, trainingAction, trainingEventChoice, confirmTraining, startLeague, startSingleChallenge, restoreActiveEngine, finishMatch } from '../src/game/actions.ts'
@@ -9,6 +9,7 @@ import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { catchUpSeason, simulateFixture } from '../src/game/season.ts'
 import { kickoffAtForRound } from '../src/game/calendar.ts'
 import { matchRealSeconds } from '../src/game/match/time.ts'
+import type { GameState } from '../src/game/types.ts'
 
 function setup() {
   const game = createInitialGame(12)
@@ -175,5 +176,59 @@ describe('人物伤病', () => {
     expect(JSON.stringify(engine.snapshot())).not.toContain('injuryProneness')
     delete home.personId
     expect(() => injure(home)).not.toThrow()
+  })
+})
+
+
+describe('专业医疗团队', () => {
+  const hour = 3600_000
+  it('只对剩余伤停超过 24 小时的一线队球员生效，60 小时缩短为 24 小时并扣 1 份', () => {
+    const game = createInitialGame(33)
+    const player = game.roster[0]
+    const now = game.season.startedAt - 3 * hour
+    game.proMedicalTeamTickets = 2
+    game.injuries = { [personKey(player)]: now + 60 * hour }
+    expect(useProMedicalTeam(game, player.id, now)).toMatchObject({ ok: true, until: now + PRO_MEDICAL_TEAM_RECOVERY_MS })
+    expect(game.injuries[personKey(player)]).toBe(now + 24 * hour)
+    expect(game.proMedicalTeamTickets).toBe(1)
+    // 重复提交：现在只剩 24 小时，拒绝且不再扣库存。
+    expect(useProMedicalTeam(game, player.id, now + 1)).toMatchObject({ ok: false, error: expect.stringContaining('不超过 24 小时') })
+    expect(game.proMedicalTeamTickets).toBe(1)
+  })
+
+  it('12 小时、健康、比赛进行中或阵容锁定时拒绝并保留库存', () => {
+    const game = createInitialGame(34)
+    const player = game.roster[0]
+    const now = game.season.startedAt - 3 * hour
+    game.proMedicalTeamTickets = 1
+    game.injuries = { [personKey(player)]: now + 12 * hour }
+    expect(useProMedicalTeam(game, player.id, now).ok).toBe(false)
+    expect(game.proMedicalTeamTickets).toBe(1)
+    delete game.injuries[personKey(player)]
+    expect(proMedicalTeamUseIssue(game, player, now)).toContain('没有伤停')
+    expect(useProMedicalTeam(game, player.id, now).ok).toBe(false)
+    expect(game.proMedicalTeamTickets).toBe(1)
+
+    game.injuries = { [personKey(player)]: now + 60 * hour }
+    game.activeMatch = {} as GameState['activeMatch']
+    expect(useProMedicalTeam(game, player.id, now).ok).toBe(false)
+    expect(game.proMedicalTeamTickets).toBe(1)
+    delete game.activeMatch
+    expect(useProMedicalTeam(game, player.id, now, true).ok).toBe(false)
+    expect(game.proMedicalTeamTickets).toBe(1)
+  })
+
+  it('非本队球员和不超过 24 小时的边界都不消耗库存', () => {
+    const game = createInitialGame(35)
+    const player = game.roster[0]
+    const now = game.season.startedAt - 3 * hour
+    game.proMedicalTeamTickets = 1
+    game.injuries = { [personKey(player)]: now + 60 * hour }
+    const stranger = { ...player, id: 'stranger', seedId: 'stranger-person' }
+    expect(useProMedicalTeam(game, stranger.id, now).ok).toBe(false)
+    expect(game.proMedicalTeamTickets).toBe(1)
+    game.injuries[personKey(player)] = now + 24 * hour
+    expect(useProMedicalTeam(game, player.id, now).ok).toBe(false)
+    expect(game.proMedicalTeamTickets).toBe(1)
   })
 })

@@ -2023,6 +2023,10 @@ export function healMinorInjuryOnline(playerId: string): Promise<GameState> {
   return protectedGameAction('/api/injury/heal', { playerId })
 }
 
+export function useProMedicalTeamOnline(playerId: string): Promise<GameState> {
+  return protectedGameAction('/api/injury/pro-medical-team', { playerId })
+}
+
 export function equipClubCosmeticsOnline(changes: ClubCosmeticsChange): Promise<GameState> {
   return protectedGameAction('/api/club/cosmetics', changes)
 }

@@ -16,6 +16,9 @@ import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from '../src/game/detailed-positions.ts'
 import { leaguePositionSubjects } from '../src/game/scout-rating.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
+import { personalHiddenCeilingsOf } from '../src/game/hidden-ceilings.ts'
+import { ownPlayerAnalyticsReport } from '../src/game/analytics-lab.ts'
+import { untrainedPlayer } from '../src/game/cards.ts'
 import {
   SCOUT_EXPEDITION_DAILY_LIMIT,
   SCOUT_EXPEDITION_LEVELS,
@@ -75,9 +78,11 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
       const pending = visibleScoutReports(g, res.report!.readyAt - 1)[0]
       expect(pending).not.toHaveProperty('mainCeilings')
       expect(pending).not.toHaveProperty('estimatedAttrs')
+      expect(pending).not.toHaveProperty('hiddenCeilings')
 
       const done = visibleScoutReports(g, res.report!.readyAt)[0]
       expect('mainCeilings' in done && done.mainCeilings).toBeTruthy()
+      expect('hiddenCeilings' in done && done.hiddenCeilings).toBeTruthy()
       const mc = (done as typeof res.report)!.mainCeilings!
       expect(mc.mode).toBe(cfg.ceilingMode)
       if (cfg.level <= 2) {
@@ -385,4 +390,69 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
     expect(reportHtml).not.toContain('最佳位置（有联赛参照）：</strong>右边锋')
     expect(reportHtml).not.toContain('最佳位置（有联赛参照）：</strong>左边锋')
   })
+  it('报告完成后展示隐藏属性个人上限；旧报告从权威存档补算，找不到球员显示 —', () => {
+    const game = createWorldGame(20261209)
+    economyOf(game).balance = 1_000_000
+    const target = game.aiTeams[0].players.find((player) => player.positions.GK === 0)!
+    const now = 1_765_000_000_000
+    const started = startScouting(game, target, { source: 'club', clubId: game.aiTeams[0].id }, 1, now)
+    expect(started.ok, started.error).toBe(true)
+    const report = structuredClone(started.report!)
+    report.readyAt = now
+    report.estimatedAttrs.teamwork = 9
+    report.hiddenCeilings = { ...report.hiddenCeilings, teamwork: 32 }
+    setGame(game)
+    const html = renderScoutReport(report, leaguePositionSubjects(game), now)
+    expect(html).toContain('隐藏属性个人上限')
+    expect(html).toContain('团队合作上限 <b>32</b>')
+    expect(html).not.toContain('团队合作 <b>9</b>')
+
+    // 旧报告没有上限字段：用当前权威球员补算，和实验室同口径。
+    const legacy = structuredClone(report)
+    delete legacy.hiddenCeilings
+    const expected = personalHiddenCeilingsOf(target).teamwork!
+    const expectedText = Number.isInteger(expected) ? String(expected) : expected.toFixed(1)
+    const legacyHtml = renderScoutReport(legacy, leaguePositionSubjects(game), now)
+    expect(legacyHtml).toContain(`团队合作上限 <b>${expectedText}</b>`)
+    const legacyVisible = visibleScoutReports({ ...game, scoutReports: [legacy] }, now)[0]
+    expect('hiddenCeilings' in legacyVisible && legacyVisible.hiddenCeilings?.teamwork).toBe(expected)
+
+    // 原球员资料已找不到：逐项显示 —，不猜测。
+    const orphan = structuredClone(legacy)
+    orphan.playerId = 'missing-scout-player'
+    const orphanHtml = renderScoutReport(orphan, leaguePositionSubjects(game), now)
+    expect(orphanHtml).toContain('团队合作上限 <b>—</b>')
+    const orphanVisible = visibleScoutReports({ ...game, scoutReports: [orphan] }, now)[0]
+    expect(orphanVisible).not.toHaveProperty('hiddenCeilings')
+
+    // 外派候选同样携带独立上限字段，完成前不可见。
+    const expedition = startScoutExpedition(game, [target], 'ALL', 1, now)
+    expect(expedition.ok, expedition.error).toBe(true)
+    const pending = visibleScoutExpeditions(game, expedition.expedition!.readyAt - 1)[0]
+    expect(pending).not.toHaveProperty('candidates')
+    const done = visibleScoutExpeditions(game, expedition.expedition!.readyAt)[0]
+    const candidate = 'candidates' in done ? done.candidates[0]! : undefined
+    expect(candidate?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(target))
+    const candidateHtml = renderScoutExpeditionCard(done, leaguePositionSubjects(game), expedition.expedition!.readyAt)
+    expect(candidateHtml).toContain('隐藏属性个人上限')
+    expect(candidateHtml).toContain('团队合作上限')
+
+    // 旧外派记录缺少候选上限字段时，同样从权威存档补算。
+    const legacyExp = structuredClone(expedition.expedition!)
+    delete legacyExp.candidates[0]!.hiddenCeilings
+    const legacyDone = visibleScoutExpeditions({ ...game, scoutExpeditions: [legacyExp] }, legacyExp.readyAt)[0]
+    expect('candidates' in legacyDone && legacyDone.candidates[0]!.hiddenCeilings).toEqual(personalHiddenCeilingsOf(target))
+
+    // 签下后（无卡原始版本）在实验室查看同一球员，个人基础上限保持一致。
+    const signed = untrainedPlayer(target)
+    const labGame = structuredClone(game)
+    labGame.season.index = 4
+    economyOf(labGame).analytics = 16
+    labGame.roster.push(signed)
+    const lab = ownPlayerAnalyticsReport(labGame, signed)!
+    for (const entry of lab.hiddenAttrs) {
+      expect(entry.baseCeiling, entry.key).toBe(candidate!.hiddenCeilings![entry.key])
+    }
+  })
+
 })

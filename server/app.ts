@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { discardHealedInjuries, preserveRewardAuthority } from './reward-authority.ts'
 import { PUBLIC_CLUB_COSMETIC_FIELDS, equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
-import { healMinorInjury, personKey } from '../src/game/injury.ts'
+import { healMinorInjury, personKey, useProMedicalTeam } from '../src/game/injury.ts'
 import {
   buildGameDelta,
   compareTeamPlayers,
@@ -1775,6 +1775,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function ownedClubId(account: Account): string | undefined {
     return Object.keys(sharedWorld.owners).find((id) => sharedWorld.owners[id] === account.id)
+  }
+
+  /** 校验并对当前账号使用专业医疗团队；共享账本由调用方在提交成功后更新。 */
+  function stageProMedicalTeam(account: Account, playerId: string, at: number, locked: boolean):
+    | { ok: true; game: GameState; until: number; injuryKey: string; previousBookUntil: number | undefined; previousHealed: number | undefined }
+    | { ok: false; error: string; game: GameState } {
+    const game = structuredClone(account.game)
+    const player = game.roster.find((item) => item.id === playerId)
+    const book = sharedWorld.matchBook!
+    const injuryKey = player && personKey(player)
+    const sharedUntil = injuryKey ? book.injuries[injuryKey] : undefined
+    if (injuryKey && sharedUntil !== undefined) {
+      const injuries = game.injuries ??= {}
+      injuries[injuryKey] = Math.max(injuries[injuryKey] ?? 0, sharedUntil)
+    }
+    const outcome = useProMedicalTeam(game, playerId, at, locked)
+    if (!outcome.ok) return { ok: false, error: outcome.error, game }
+    return {
+      ok: true,
+      game,
+      until: outcome.until,
+      injuryKey: injuryKey!,
+      previousBookUntil: book.injuries[injuryKey!],
+      previousHealed: book.healedInjuries?.[injuryKey!],
+    }
   }
 
   function* otherPlayersForYouthNaming(account: Account): IterableIterator<Player> {
@@ -5452,6 +5477,49 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(200, { ok: true, result: { message, messages: spectateRooms.recent(matchId).slice(-SPECTATE_STATE_DANMAKU_LIMIT), serverTime: t }, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'use_pro_medical_team') {
+          if (typeof body.playerId !== 'string' || !body.playerId) {
+            await sendJson(400, { ok: false, error: '球员 ID 无效', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          const staged = stageProMedicalTeam(agentAccount, body.playerId, at, officialLineupLocked(agentAccount, at) || !!liveMatchFor(agentAccount))
+          if (!staged.ok) {
+            await sendJson(400, { ok: false, error: staged.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const { game, until, injuryKey, previousBookUntil, previousHealed } = staged
+          const book = sharedWorld.matchBook!
+          // 保留旧伤停作为“已处理”标记：旧页面若带着更长的伤停回来，保存时会被丢弃，不能覆盖缩短结果。
+          const staleUntil = Math.max(previousBookUntil ?? 0, previousHealed ?? 0, agentAccount.game.injuries?.[injuryKey] ?? 0)
+          book.injuries[injuryKey] = until
+          book.healedInjuries ??= {}
+          book.healedInjuries[injuryKey] = staleUntil
+          syncUnlockedAchievements(game, at)
+          const revision = agentAccount.revision + 1
+          const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+          sharedMatchBookVersion++
+          worldDirty = true
+          worldPendingScopes.add('matchBook')
+          try {
+            flushWorldSync(false, { ...agentAccount, ...updated })
+          } catch (error) {
+            if (previousBookUntil === undefined) delete book.injuries[injuryKey]
+            else book.injuries[injuryKey] = previousBookUntil
+            if (previousHealed === undefined) delete book.healedInjuries?.[injuryKey]
+            else (book.healedInjuries ??= {})[injuryKey] = previousHealed
+            scheduleWorldWrite()
+            console.error('Agent 专业医疗团队存档提交失败', error)
+            return json(res, 503, { error: '专业医疗团队操作未保存，请稍后重试' })
+          }
+          Object.assign(agentAccount, updated)
+          ephemeralRevisionDirty.delete(agentAccount.id)
+          accountSync.delete(agentAccount)
+          publishClub(agentAccount)
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { playerId: body.playerId, until }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'heal_minor_injury') {
           if (typeof body.playerId !== 'string' || !body.playerId) {
             await sendJson(400, { ok: false, error: '球员 ID 无效', revision: agentAccount.revision, game: agentState() }, true)
@@ -6395,6 +6463,50 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       publishClub(account)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
+    if (url.pathname === '/api/injury/pro-medical-team' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (typeof body?.playerId !== 'string') return json(res, 400, { error: '球员 ID 无效' })
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      const at = now()
+      const staged = stageProMedicalTeam(account, body.playerId, at, officialLineupLocked(account, at) || !!liveMatchFor(account))
+      if (!staged.ok) {
+        await sendJson(400, { ok: false, error: staged.error, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const { game, until, injuryKey, previousBookUntil, previousHealed } = staged
+      const book = sharedWorld.matchBook!
+      // 保留旧伤停作为“已处理”标记：旧页面若带着更长的伤停回来，保存时会被丢弃，不能覆盖缩短结果。
+      const staleUntil = Math.max(previousBookUntil ?? 0, previousHealed ?? 0, account.game.injuries?.[injuryKey] ?? 0)
+      book.injuries[injuryKey] = until
+      book.healedInjuries ??= {}
+      book.healedInjuries[injuryKey] = staleUntil
+      syncUnlockedAchievements(game, at)
+      const revision = account.revision + 1
+      const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+      sharedMatchBookVersion++
+      worldDirty = true
+      worldPendingScopes.add('matchBook')
+      try {
+        flushWorldSync(false, { ...account, ...updated })
+      } catch (error) {
+        if (previousBookUntil === undefined) delete book.injuries[injuryKey]
+        else book.injuries[injuryKey] = previousBookUntil
+        if (previousHealed === undefined) delete book.healedInjuries?.[injuryKey]
+        else (book.healedInjuries ??= {})[injuryKey] = previousHealed
+        scheduleWorldWrite()
+        console.error('专业医疗团队存档提交失败', error)
+        return json(res, 503, { error: '专业医疗团队操作未保存，请稍后重试' })
+      }
+      Object.assign(account, updated)
+      ephemeralRevisionDirty.delete(account.id)
+      accountSync.delete(account)
+      publishClub(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, playerId: body.playerId, until, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
     }
 

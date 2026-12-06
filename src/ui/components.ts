@@ -16,7 +16,7 @@ import { skillEffectText, skillTierNote, traitEffectText } from '../game/data/sk
 import type { PlayerForm } from '../game/form.ts'
 import { skillCapacity, skillCategory } from '../game/data/skills.ts'
 import { getSkillTier } from '../game/inheritance.ts'
-import { injuryUntil, minorInjuryHealIssue } from '../game/injury.ts'
+import { injuryUntil, minorInjuryHealIssue, proMedicalTeamUseIssue } from '../game/injury.ts'
 import { MAX_ATTR_RATING, attrRating, initialDisplayCA, mainAttrsFor } from '../game/rating.ts'
 import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../game/peak-milestones.ts'
 import { isMainAttr } from '../game/scale.ts'
@@ -505,6 +505,12 @@ export function injuryLabel(player: Player): string {
 export function minorInjuryHealButton(player: Player, now = isOnlineMode() ? serverNow() : Date.now()): string {
   if (minorInjuryHealIssue(game, player, now)) return ''
   return `<button type="button" class="btn small" data-action="heal-minor-injury" data-player="${esc(player.id)}">使用理疗券</button>`
+}
+
+export function proMedicalTeamButton(player: Player, now = isOnlineMode() ? serverNow() : Date.now()): string {
+  const issue = proMedicalTeamUseIssue(game, player, now)
+  if (issue) return `<span class="muted small">${esc(issue)}</span>`
+  return `<button type="button" class="btn small" data-action="use-pro-medical-team" data-player="${esc(player.id)}">使用（缩短至 24 小时）</button>`
 }
 
 export function skillTierLabel(player: Pick<Player, 'skillTiers'>, skill: SkillId): string {

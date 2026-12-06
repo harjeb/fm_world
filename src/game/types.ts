@@ -1799,6 +1799,8 @@ export type GameState = {
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number
   minorInjuryHealTickets?: number
+  /** 专业医疗团队：购买后进入库存，可对剩余伤停超过 24 小时的球员缩短至 24 小时。 */
+  proMedicalTeamTickets?: number
   /** 商店兑换的各主属性突破书库存（跨赛季保留，按属性名计数）。 */
   attrBreakthroughBooks?: Partial<Record<AttrKey, number>>
   cosmetics?: ClubCosmeticsState

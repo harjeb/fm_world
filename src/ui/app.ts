@@ -97,7 +97,7 @@ import {
 } from '../game/pes/tactics.ts'
 import { isMatchPlanId } from '../game/pes/match-plan.ts'
 import { seasonStats } from '../game/player-stats.ts'
-import { healMinorInjury, injuryUntil, recordMatchInjuries } from '../game/injury.ts'
+import { healMinorInjury, injuryUntil, recordMatchInjuries, useProMedicalTeam } from '../game/injury.ts'
 import { mainAttrsFor } from '../game/rating.ts'
 import { attrLabel } from '../game/data/attributes.ts'
 import { claimPeakReward } from '../game/peak-reward.ts'
@@ -133,7 +133,7 @@ import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentA
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -2666,6 +2666,7 @@ document.addEventListener('click', async (event) => {
     }
     case 'buy-shop-item':
     case 'heal-minor-injury':
+    case 'use-pro-medical-team':
     case 'equip-club-cosmetics': {
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       const itemId = actionEl.dataset.item ?? ''
@@ -2687,6 +2688,13 @@ document.addEventListener('click', async (event) => {
         confirmText: '确认治疗',
         confirmTone: 'primary',
       }))) break
+      if (action === 'use-pro-medical-team' && (!player || !await confirmModal({
+        kicker: '队医室',
+        title: '确认使用专业医疗团队？',
+        message: `使用 1 份专业医疗团队，把「${player.name}」的剩余伤停缩短至 24 小时？`,
+        confirmText: '确认使用',
+        confirmTone: 'primary',
+      }))) break
       cardActionPending = true
       try {
         if (isOnlineMode()) {
@@ -2694,14 +2702,18 @@ document.addEventListener('click', async (event) => {
           render()
           if (action === 'buy-shop-item') await buyShopItemOnline(itemId)
           else if (action === 'heal-minor-injury') await healMinorInjuryOnline(player!.id)
+          else if (action === 'use-pro-medical-team') await useProMedicalTeamOnline(player!.id)
           else await equipClubCosmeticsOnline(changes)
         } else {
           const result = commitOfflineTransaction(() => action === 'buy-shop-item' ? buyShopItem(game, itemId)
-            : action === 'heal-minor-injury' ? healMinorInjury(game, player!.id) : equipClubCosmetics(game, changes))
+            : action === 'heal-minor-injury' ? healMinorInjury(game, player!.id)
+              : action === 'use-pro-medical-team' ? useProMedicalTeam(game, player!.id)
+                : equipClubCosmetics(game, changes))
           if (!result.ok) throw new Error(result.error)
         }
         ui.notice = action === 'buy-shop-item' ? `已兑换「${itemName}」。`
-          : action === 'heal-minor-injury' ? `「${player!.name}」已恢复出战资格。` : '俱乐部外观已更新。'
+          : action === 'heal-minor-injury' ? `「${player!.name}」已恢复出战资格。`
+            : action === 'use-pro-medical-team' ? `「${player!.name}」的剩余伤停已缩短至 24 小时。` : '俱乐部外观已更新。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '操作失败，请刷新检查'
       } finally {

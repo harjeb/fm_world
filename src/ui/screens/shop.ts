@@ -29,10 +29,11 @@ import type { TierId } from '../../game/types.ts'
 import { worldTierLabel } from '../../game/world.ts'
 import { YOUTH_GUIDANCE_OFFERS, youthGuidanceIssue, type YouthGuidanceId } from '../../game/youth-guidance.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
-import { assetUrl, bookArt, bookTitle, breakthroughCardArt, clubLook, minorInjuryHealButton, pageHead, panel, tag, tile } from '../components.ts'
+import { assetUrl, bookArt, bookTitle, breakthroughCardArt, clubLook, minorInjuryHealButton, pageHead, panel, proMedicalTeamButton, tag, tile } from '../components.ts'
 import { esc } from '../format.ts'
 import { icon } from '../icons.ts'
 import { game, ui } from '../state.ts'
+import { injuryUntil } from '../../game/injury.ts'
 
 function currentRank(): number | null {
   const finish = game.season.playerFinish
@@ -172,15 +173,20 @@ function renderTicketOffers(points: number): string {
     const offer = SHOP_TICKET_OFFERS[id]
     const remaining = Math.max(0, offer.cap - seasonItemPurchaseCount(game, id))
     const canBuy = points >= offer.price && remaining > 0
-    const actions = id === 'youth_refresh_ticket' ? '<button class="btn small ghost" data-nav="youth">前往青训营</button>' : game.roster.map(player => {
-      const button = minorInjuryHealButton(player, now)
-      return button ? `<li><span>${esc(player.name)}</span>${button}</li>` : ''
-    }).join('')
+    const actions = id === 'youth_refresh_ticket'
+      ? '<button class="btn small ghost" data-nav="youth">前往青训营</button>'
+      : id === 'pro_medical_team'
+        ? game.roster.filter(player => injuryUntil(game, player, now) !== null).map(player =>
+            `<li><span>${esc(player.name)}</span>${proMedicalTeamButton(player, now)}</li>`).join('')
+        : game.roster.map(player => {
+            const button = minorInjuryHealButton(player, now)
+            return button ? `<li><span>${esc(player.name)}</span>${button}</li>` : ''
+          }).join('')
     return `<article class="shop-card" data-shop-item="${id}">
       <div class="shop-card-head"><b>${offer.name}</b>${tag(`持有 ${game[offer.field] ?? 0} 张`, 'info')}</div>
       <p class="shop-effect">${offer.description}</p>
       <div class="shop-card-foot"><span class="muted small">本赛季可兑换 ${remaining} / ${offer.cap} 张</span><button type="button" class="btn small primary" data-action="buy-shop-item" data-item="${id}" ${canBuy ? '' : 'disabled'}>${remaining ? `兑换（${offer.price} 点）` : '本季已兑完'}</button></div>
-      ${id === 'youth_refresh_ticket' ? actions : actions ? `<ul class="shop-heal-list">${actions}</ul>` : ''}
+      ${id === 'youth_refresh_ticket' ? actions : actions ? `<ul class="shop-heal-list">${actions}</ul>` : id === 'pro_medical_team' ? '<p class="hint">当前没有受伤的一线队球员。</p>' : ''}
     </article>`
   }).join('')
   return panel('招募与理疗券', `<div class="shop-grid">${cards}</div>`, { flush: true })

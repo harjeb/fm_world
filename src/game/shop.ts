@@ -414,6 +414,7 @@ export function buyShopBook(game: GameState, skillId: string): ShopBuyResult {
 export const SHOP_TICKET_OFFERS = {
   youth_refresh_ticket: { name: '青训招募刷新券', price: 150, cap: 4, field: 'youthRefreshTickets', description: '剩余签约名额时，刷新本期招募候选人，保留未签约的补偿候选。' },
   minor_injury_heal_ticket: { name: '轻伤快速理疗券', price: 120, cap: 3, field: 'minorInjuryHealTickets', description: '赛前锁阵窗口外，可让一线队剩余伤停不超过 6 游戏日（通常为 12 小时）的球员立即复出。' },
+  pro_medical_team: { name: '专业医疗团队', price: 300, cap: 1, field: 'proMedicalTeamTickets', description: '购买后进入库存，可稍后对一名剩余伤停超过 24 小时的一线队球员使用，将伤停缩短至从当前时刻起 24 小时。比赛进行中或阵容锁定、健康、剩余伤停不超过 24 小时时不可使用，库存保留。' },
 } as const
 
 export type ShopTicketId = keyof typeof SHOP_TICKET_OFFERS

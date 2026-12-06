@@ -1,4 +1,4 @@
-import { ALL_ATTRIBUTES, GK_ATTRIBUTES } from '../../game/types.ts'
+import { ALL_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey } from '../../game/types.ts'
 import {
   MAX_SCOUT_REPORTS,
   SCOUT_EXPEDITION_LEVELS,
@@ -17,12 +17,13 @@ import {
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, type ScoutSubject } from '../../game/scout-rating.ts'
 import { DETAILED_POSITION_LABELS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { ROLES } from '../../game/data/roles.ts'
+import { personalHiddenCeilingsOf } from '../../game/hidden-ceilings.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from '../../game/economy.ts'
 import { transferWindowOpen } from '../../game/market.ts'
 import { isMainAttr, mainAttrsFor } from '../../game/scale.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { game } from '../state.ts'
-import { attrHeat, caHeat, countryLabel, playerPositionBadge, staffAvatar, tag, traitLabel } from '../components.ts'
+import { attrHeat, caHeat, countryLabel, playerPositionBadge, staffAvatar, tag, traitLabel, findAnyPlayer } from '../components.ts'
 import { attrLabel, countdownText, esc } from '../format.ts'
 import { starRating } from '../stars.ts'
 
@@ -106,6 +107,21 @@ export function renderScoutMainCeilings(ceilings: ScoutMainCeilingReport | undef
   </div>`
 }
 
+/** 旧报告没有保存上限时，从当前权威存档补算；找不到原球员时逐项显示 —。 */
+function hiddenCeilingsFor(playerId: string, stored?: Partial<Record<AttrKey, number>>): Partial<Record<AttrKey, number>> | undefined {
+  const player = findAnyPlayer(playerId)
+  const fallback = player ? personalHiddenCeilingsOf(player) : undefined
+  if (!stored) return fallback
+  if (!fallback) return stored
+  return { ...fallback, ...stored }
+}
+
+function hiddenCeilingValue(ceilings: Partial<Record<AttrKey, number>> | undefined, key: AttrKey): string {
+  const value = ceilings?.[key]
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return Number.isInteger(value) ? String(value) : value.toFixed(1)
+}
+
 /** Render only information actually delivered by the server and whose deadline has passed. */
 export function renderScoutReport(report: VisibleScoutReport, roster: readonly ScoutSubject[], now: number, references?: ReturnType<typeof positionReferences>): string {
   const ready = Number.isFinite(now) && report.readyAt <= now && 'estimatedAttrs' in report && !!report.estimatedAttrs
@@ -127,7 +143,9 @@ export function renderScoutReport(report: VisibleScoutReport, roster: readonly S
   const potential = 'hiddenPotential' in report && report.hiddenPotential
     ? `<p class="scout-potential">无形天花板：<strong>${esc(report.hiddenPotential.label)}</strong>${report.hiddenPotential.strengths.length ? ` · 突出潜力：${report.hiddenPotential.strengths.map(k => esc(attrLabel(k))).join('、')}` : ''}${report.hiddenPotential.limits?.length ? ` · 相对短板：${report.hiddenPotential.limits.map(k => esc(attrLabel(k))).join('、')}` : ''}</p>`
     : ''
-  return `<article class="scout-report">${heading}${deleteButton}<p>报告产生时间 ${esc(new Date(report.readyAt).toLocaleString())} · 估计属性有随机误差（±${SCOUT_LEVELS.find(x => x.level === report.level)?.maxError ?? '—'}）</p>${ceilings}${potential}${rating}<div class="scout-attrs">${hidden.map(key => `<span class="hidden-attr">${esc(attrLabel(key))} <b>${typeof attrs[key] === 'number' && Number.isFinite(attrs[key]) ? attrs[key] : '—'}</b></span>`).join('')}</div></article>`
+  const hiddenCeilings = hiddenCeilingsFor(report.playerId, 'hiddenCeilings' in report ? report.hiddenCeilings : undefined)
+  const hiddenRows = hidden.map(key => `<span class="hidden-attr">${esc(attrLabel(key))}上限 <b>${hiddenCeilingValue(hiddenCeilings, key)}</b></span>`).join('')
+  return `<article class="scout-report">${heading}${deleteButton}<p>报告产生时间 ${esc(new Date(report.readyAt).toLocaleString())} · 估计属性有随机误差（±${SCOUT_LEVELS.find(x => x.level === report.level)?.maxError ?? '—'}）</p>${ceilings}${potential}${rating}<div class="scout-attrs"><small class="muted">隐藏属性个人上限：</small>${hiddenRows}</div></article>`
 }
 
 export function renderScoutControls(playerId: string, source: ScoutSource, clubId?: string): string {
@@ -136,7 +154,7 @@ export function renderScoutControls(playerId: string, source: ScoutSource, clubI
   const pending = reports.some(r => r.readyAt > now)
   const pool = leaguePositionSubjects(game)
   const references = positionReferences(pool)
-  return `<section class="scout-section"><div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；隐藏属性为估计值，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => {
+  return `<section class="scout-section"><div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；报告完成后还会显示每项隐藏属性个人上限，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => {
     const fee = effectiveScoutFee(game, x.fee)
     const disc = fee < x.fee ? '（8折）' : ''
     return `<option value="${x.level}">${x.level}级 · ${fee.toLocaleString()}${disc} · ${formatScoutDuration(x.minutes)} · 隐藏±${x.maxError} · ${scoutCeilingTierLabel(x)}</option>`
@@ -167,6 +185,8 @@ function renderExpeditionCandidate(
     references,
   )
   const potential = `<p class="scout-potential">无形天花板：<strong>${esc(candidate.hiddenPotential.label)}</strong>${candidate.hiddenPotential.strengths.length ? ` · 突出潜力：${candidate.hiddenPotential.strengths.map((k) => esc(attrLabel(k))).join('、')}` : ''}${candidate.hiddenPotential.limits?.length ? ` · 相对短板：${candidate.hiddenPotential.limits.map((k) => esc(attrLabel(k))).join('、')}` : ''}</p>`
+  const hiddenCeilings = hiddenCeilingsFor(candidate.playerId, candidate.hiddenCeilings)
+  const hiddenRows = hidden.map((key) => `<span class="hidden-attr">${esc(attrLabel(key))}上限 <b>${hiddenCeilingValue(hiddenCeilings, key)}</b></span>`).join('')
   const actionHtml = candidate.launchedAt
     ? tag(online ? '已引入市场并首拍' : '已底价签下', 'good')
     : expired
@@ -192,7 +212,7 @@ function renderExpeditionCandidate(
     ${renderScoutMainCeilings(candidate.mainCeilings, candidate.isGk)}
     ${potential}
     ${rating}
-    <div class="scout-attrs">${hidden.map((key) => `<span class="hidden-attr">${esc(attrLabel(key))} <b>${typeof candidate.estimatedAttrs[key] === 'number' && Number.isFinite(candidate.estimatedAttrs[key]) ? candidate.estimatedAttrs[key] : '—'}</b></span>`).join('')}</div>
+    <div class="scout-attrs"><small class="muted">隐藏属性个人上限：</small>${hiddenRows}</div>
   </div>`
 }
 

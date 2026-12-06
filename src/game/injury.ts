@@ -5,6 +5,7 @@ import { INJURY_PROFILES } from './data/injury-profiles.ts'
 import { derivedRng, type PCG32 } from './rng.ts'
 import { economyOf, facilityLevel } from './economy.ts'
 import { matchRealSeconds } from './match/time.ts'
+import { DAY_MS } from './calendar.ts'
 
 export function personKey(player: Pick<Player, 'id' | 'seedId'>): string {
   return player.seedId || player.id
@@ -52,6 +53,40 @@ export function healMinorInjury(game: GameState, playerId: string, now = Date.no
   delete game.injuries![personKey(player)]
   game.minorInjuryHealTickets!--
   return { ok: true, playerId }
+}
+
+/** 专业医疗团队：把剩余伤停缩短到从当前时刻起 24 小时现实时间。 */
+export const PRO_MEDICAL_TEAM_RECOVERY_MS = DAY_MS
+
+export function proMedicalTeamUseIssue(
+  game: GameState,
+  player: Player,
+  now: number,
+  locked = false,
+): string | undefined {
+  if (!game.roster.some(item => item.id === player.id)) return '只能为本队一线队球员使用专业医疗团队'
+  if (game.activeMatch || locked || lineupLockState(game, now).locked) return '比赛进行中或阵容已锁定，暂不能使用专业医疗团队'
+  const until = injuryUntil(game, player, now)
+  if (until === null) return '该球员当前没有伤停'
+  if (until - now <= PRO_MEDICAL_TEAM_RECOVERY_MS) return '剩余伤停不超过 24 小时，无需使用专业医疗团队'
+  if ((game.proMedicalTeamTickets ?? 0) <= 0) return '没有专业医疗团队'
+}
+
+export function useProMedicalTeam(
+  game: GameState,
+  playerId: string,
+  now = Date.now(),
+  locked = false,
+): { ok: true; playerId: string; until: number } | { ok: false; error: string } {
+  const player = game.roster.find(item => item.id === playerId)
+  if (!player) return { ok: false, error: '只能为本队一线队球员使用专业医疗团队' }
+  const error = proMedicalTeamUseIssue(game, player, now, locked)
+  if (error) return { ok: false, error }
+  const until = now + PRO_MEDICAL_TEAM_RECOVERY_MS
+  game.injuries ??= {}
+  game.injuries[personKey(player)] = until
+  game.proMedicalTeamTickets!--
+  return { ok: true, playerId, until }
 }
 
 export function prepareMatchInjuries(state: MatchState, injuries: GameState['injuries'], now: number): void {

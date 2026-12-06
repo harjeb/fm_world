@@ -296,13 +296,17 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     skillId: z.string().min(1),
   }, (args) => action('buy_shop_book', args))
 
-  register('buy_shop_item', '商店兑换道具券、属性突破书或球衣模板', '消耗商店点数兑换青训招募刷新券（youth_refresh_ticket）、轻伤快速理疗券（minor_injury_heal_ticket）、按主属性分项的属性突破书（attr_breakthrough_*，每赛季各限兑 1 本、500 点）或球衣工坊模板（kit_*）；商品列表与余量见 get_state.shop.tickets、breakthroughBooks 和 kitTemplates。', {
+  register('buy_shop_item', '商店兑换道具券、属性突破书或球衣模板', '消耗商店点数兑换青训招募刷新券（youth_refresh_ticket）、轻伤快速理疗券（minor_injury_heal_ticket）、专业医疗团队（pro_medical_team，300 点，每赛季 1 份）、按主属性分项的属性突破书（attr_breakthrough_*，每赛季各限兑 1 本、500 点）或球衣工坊模板（kit_*）；商品列表与余量见 get_state.shop.tickets、breakthroughBooks 和 kitTemplates。', {
     itemId: z.string().min(1).describe('商品 ID，来自 get_state.shop.tickets[].id、breakthroughBooks[].id 或 kitTemplates[].id'),
   }, (args) => action('buy_shop_item', args))
 
   register('heal_minor_injury', '使用轻伤理疗券', '消耗 1 张轻伤快速理疗券（get_state.tickets.minorInjuryHealTickets），在赛前锁阵窗口外让剩余伤停不超过 6 游戏日且未停赛的一线队球员立即复出。', {
     playerId: z.string().min(1).describe('要复出的轻伤一线队球员 ID'),
   }, (args) => action('heal_minor_injury', args))
+
+  register('use_pro_medical_team', '使用专业医疗团队', '消耗 1 份专业医疗团队（get_state.tickets.proMedicalTeamTickets），在赛前锁阵窗口外把一名剩余伤停超过 24 小时的一线队球员缩短为从当前时刻起 24 小时。健康、剩余不超过 24 小时、比赛进行中或阵容锁定时会拒绝并保留库存。', {
+    playerId: z.string().min(1).describe('要缩短伤停的一线队球员 ID'),
+  }, (args) => action('use_pro_medical_team', args))
 
   register('set_shirt_numbers', '分配一线队球衣号码', '批量保存或局部互换一线队球员的球衣号码（0–99，全队最终不能重复）。支持对象映射 { playerId: number } 或数组 [{ playerId, number }]。', {
     numbers: z.union([

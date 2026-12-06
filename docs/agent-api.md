@@ -67,6 +67,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `equip_club_cosmetics` — 装备已解锁的俱乐部外观与球衣工坊配置（可选目录与已解锁项见 `state.cosmetics`）；联机时实时向全服广播更新。
   - 可选字段：`equippedTitle`、`equippedNameStyle`（`"gold" | "rainbow"`）、`equippedKitTemplate`、`equippedKitPattern`、`equippedKitDecal`、`kitDecalPlacement`（`"chest" | "badge" | "watermark" | "hem"`）、`kitPatternColor` / `kitDecalColor` / `kitTrimColor`（`#rrggbb`）；各字段传 `null` 恢复默认（也可整体包在 `cosmetics` 对象内传入）
 - `heal_minor_injury` — 消耗 1 张轻伤快速理疗券（库存见 `state.tickets.minorInjuryHealTickets`），在赛前 30 分钟锁阵窗口外让剩余伤停 ≤ 6 游戏日且未停赛的一线队球员立即复出。
+- `use_pro_medical_team` — 消耗 1 份专业医疗团队（库存见 `state.tickets.proMedicalTeamTickets`），在赛前 30 分钟锁阵窗口外把一名剩余伤停超过 24 小时的一线队球员缩短为从当前时刻起 24 小时；健康、剩余不超过 24 小时、比赛进行中或阵容锁定时拒绝并保留库存。
   - `playerId`
 
 - `save_lineup_preset` — 保存新阵容预设或覆盖已有阵容预设（已保存预设列表见 `state.lineup.presets`，最多 30 套；每条含 `id`、`name`、`createdAt`、`lineup`）。
@@ -134,7 +135,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `start_next_season` — 联机时由服务器全服统一结算；你的赛季结束且全服各队比赛都完成后，才能开始下一赛季。服务器到赛季结束时间也会自动推进，所有账号同步新赛程、升降级与 AI 名册；`state.season.index` 表示赛季编号。
 - `set_training_books` — 保存指定球员的技能书配置；`playerId`，`bookKeys` 为第 1–2 赛季最多 4 个、第 3 赛季起最多 5 个 `state.legendBooks[].key`（当前上限见 `state.trainingBookLimit`，例如 `lg_drill_master:rainbow`），传空数组清空。位置不符、原始技能已掌握、同一技能重复选不同档位或库存不存在会被拒绝；技能槽满时可配置，成功学习时需替换同类技能。
 - `buy_shop_book` — 消耗商店点数（100 点/本）兑换当季商店上架的金技能书；参数 `{ skillId }`，来自 `state.shop.catalog[].id`（每赛季全服统一轮换 8 外场 + 2 门将 + 2 辅助共 12 本非传奇金书，永久入库不消耗；已有同技能金/彩书不可重复买）。商店点数来自赛季结束排名结算（按联赛级别与排名发放，先锋联赛上游约 4 本、顶级上游可全换 10 本）以及巅峰之路每关首通额外点数（1–100 关共 3660 点，历史已通关自动补发）。
-- `buy_shop_item` — 消耗商店点数兑换实用道具券、按主属性分项的属性突破书或球衣工坊模板；参数 `{ itemId }`，来自 `state.shop.tickets[].id`（如 `youth_refresh_ticket`、`minor_injury_heal_ticket`）、`state.shop.breakthroughBooks[].id`（如 `attr_breakthrough_shooting`，全部 12 项主属性每赛季各限兑 1 本、500 点，库存跨赛季保留）或 `state.shop.kitTemplates[].id`（球衣模板，永久解锁）。
+- `buy_shop_item` — 消耗商店点数兑换实用道具券、按主属性分项的属性突破书或球衣工坊模板；参数 `{ itemId }`，来自 `state.shop.tickets[].id`（如 `youth_refresh_ticket`、`minor_injury_heal_ticket`、`pro_medical_team`）、`state.shop.breakthroughBooks[].id`（如 `attr_breakthrough_shooting`，全部 12 项主属性每赛季各限兑 1 本、500 点，库存跨赛季保留）或 `state.shop.kitTemplates[].id`（球衣模板，永久解锁）。
 - `use_attr_breakthrough_book` — 消耗 1 本商店兑换的指定主属性突破书，把指定球员对应主属性个人上限 +100（硬顶 2000，仅限该属性为主属性的球员；每名球员每项主属性最多突破 2 次，与巅峰之路属性突破卡共享上限；且所有上限奖励（杯赛 + 成就 + 传奇教练 + 技能书 + 突破卡/突破书）单项合计封顶 +500，若正在培养则同步提升候选上限）。参数 `{ playerId, attr }`；库存见 `state.shop.breakthroughBooks` 与 `state.tickets.attrBreakthroughBooks`，球员当前各属性已突破次数见己方球员的 `attrBreakthroughCounts`。
 - `claim_achievement` — 领取已达成且未领取的成就奖励（成就列表与可领数见 `state.achievements`；未解锁的隐藏成就只公开 `？？？` 占位）。奖励包括商店点数、1.0 巅峰首胜 100 万金币福利、以及**独立叠加的联赛连胜俱乐部主属性上限加成**（`feat_league_streak_5` 联赛 5 连胜 +50、`feat_league_streak_10` 联赛 10 连胜 +100，各项独立叠加且与杯赛奖杯上限叠加，领取后立即同步刷新进行中培养的候选上限）。
   - `id?`: 成就 ID（来自 `state.achievements.items[].id`）；省略或传 `all: true` 时一键领取全部可领成就。
@@ -380,7 +381,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 ## 5. MCP
 
-本仓库自带 stdio MCP 服务 `mcp/index.ts`（实现见 `mcp/server.ts`），与上面的联机 HTTP 动作保持 100% 同步（含 `season_event_action`、`buy_shop_item`、`heal_minor_injury`、`set_shirt_numbers`、`equip_club_cosmetics`、`set_player_display_position`、`get_spectate_list`、`get_spectate_state`、`send_spectate_danmaku`、`match_shout`、`set_auto_shout`、`claim_achievement`、`save_lineup_preset`、`apply_lineup_preset`、`board_choose_ambition`、`board_adjust_budget`、`get_world`、`get_pve`、`start_peak_challenge`（支持 101+ 无尽之路）、`start_legend_challenge`、`use_peak_breakthrough`、`use_attr_breakthrough_book`、`claim_peak_reward`、`preview_signing`、`sign_club_player`、`release_player`、`run_auto_training`、`run_batch_training`、`start_scouting`、`get_scout_reports`、`recycle_cards`、`lock_card`、`rename_card`、`get_chat`、`send_chat`、`set_match_auto_subs` 等；已废弃的 `choose_club` 与单机专用 `buy_free_agent` 不注册），另有只读工具 `get_state`、`get_docs` 及文档资源 `fm://agent-api.md`。
+本仓库自带 stdio MCP 服务 `mcp/index.ts`（实现见 `mcp/server.ts`），与上面的联机 HTTP 动作保持 100% 同步（含 `season_event_action`、`buy_shop_item`、`heal_minor_injury`、`use_pro_medical_team`、`set_shirt_numbers`、`equip_club_cosmetics`、`set_player_display_position`、`get_spectate_list`、`get_spectate_state`、`send_spectate_danmaku`、`match_shout`、`set_auto_shout`、`claim_achievement`、`save_lineup_preset`、`apply_lineup_preset`、`board_choose_ambition`、`board_adjust_budget`、`get_world`、`get_pve`、`start_peak_challenge`（支持 101+ 无尽之路）、`start_legend_challenge`、`use_peak_breakthrough`、`use_attr_breakthrough_book`、`claim_peak_reward`、`preview_signing`、`sign_club_player`、`release_player`、`run_auto_training`、`run_batch_training`、`start_scouting`、`get_scout_reports`、`recycle_cards`、`lock_card`、`rename_card`、`get_chat`、`send_chat`、`set_match_auto_subs` 等；已废弃的 `choose_club` 与单机专用 `buy_free_agent` 不注册），另有只读工具 `get_state`、`get_docs` 及文档资源 `fm://agent-api.md`。
 
 ```bash
 FM_AGENT_TOKEN=fm_... FM_SERVER=http://127.0.0.1:8787 npm run mcp

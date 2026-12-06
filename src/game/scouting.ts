@@ -5,7 +5,7 @@ import { untrainedPlayer } from './cards.ts'
 import { NATURAL_STAR_POSITIONS } from './data/natural-star-positions.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
-import { hiddenPotentialSummary, type HiddenPotentialSummary } from './hidden-ceilings.ts'
+import { hiddenPotentialSummary, personalHiddenCeilingsOf, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
 import { derivedRng } from './rng.ts'
@@ -46,8 +46,10 @@ export type ScoutReport = {
   estimatedAttrs: Attributes; snapshotLabel: string
   /** 完成后公开的主属性基础上限与峰值 CA 报告（按球探等级梯度展示）。 */
   mainCeilings?: ScoutMainCeilingReport
-  /** 完成后公开的定性无形天赋（隐藏属性天花板）评语，不暴露具体上限数值。 */
+  /** 完成后公开的定性无形天赋（隐藏属性天花板）评语。 */
   hiddenPotential?: HiddenPotentialSummary
+  /** 报告中每项隐藏属性自己的基础培养上限；与运动科学实验室同口径。 */
+  hiddenCeilings?: Partial<Record<AttrKey, number>>
 }
 
 export type ScoutLevelConfig = {
@@ -147,6 +149,8 @@ export type ScoutExpeditionCandidate = {
   estimatedAttrs: Attributes
   mainCeilings: ScoutMainCeilingReport
   hiddenPotential: HiddenPotentialSummary
+  /** 每项隐藏属性自己的基础培养上限；与运动科学实验室同口径。 */
+  hiddenCeilings?: Partial<Record<AttrKey, number>>
   /** 已由本俱乐部发起公开竞拍（联机）或底价签约（单机）的时间戳。 */
   launchedAt?: number
 }
@@ -319,6 +323,20 @@ function cloneHiddenPotential(potential: HiddenPotentialSummary): HiddenPotentia
   }
 }
 
+/** 旧报告补算：从当前权威存档中找原球员，再用实验室同口径生成隐藏属性个人上限。 */
+export function scoutHiddenCeilingsFor(game: GameState, playerId: string): Partial<Record<AttrKey, number>> | undefined {
+  const candidates = [
+    ...(game.roster ?? []),
+    ...(game.aiTeams ?? []).flatMap((team) => team.players ?? []),
+    ...(game.freeStars ?? []),
+    ...(game.reserveStars ?? []),
+    ...(game.market?.listings ?? []).map((listing) => listing.player),
+    ...(game.world?.transferTeams ? Object.values(game.world.transferTeams).flatMap((team) => team.players ?? []) : []),
+  ]
+  const player = candidates.find((item) => item.id === playerId)
+  return player ? personalHiddenCeilingsOf(player) : undefined
+}
+
 function resolveExpeditionCandidatePrimary(
   candidate: Pick<ScoutExpeditionCandidate, 'playerId' | 'enName' | 'era' | 'positions' | 'detailedPositions' | 'primaryDetailedPosition'>,
 ): DetailedPosition | undefined {
@@ -392,6 +410,7 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
     isGk, estimatedAttrs, snapshotLabel: player.version > 0 ? `装备版本 v${player.version}` : '原始版本',
     mainCeilings,
     hiddenPotential,
+    hiddenCeilings: personalHiddenCeilingsOf(player),
   }
   economy.balance -= fee
   game.economy = economy
@@ -541,6 +560,7 @@ export function startScoutExpedition(
       estimatedAttrs,
       mainCeilings,
       hiddenPotential,
+      hiddenCeilings: personalHiddenCeilingsOf(base),
     }
   })
 
@@ -619,12 +639,16 @@ export function scoutKeepsOnMarket(game: Pick<GameState, 'scoutReports' | 'seaso
 }
 
 /** Pending reports intentionally have no position data, ceilings, or estimates. All returned objects are detached. */
-export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'primaryDetailedPosition' | 'estimatedAttrs' | 'isGk' | 'mainCeilings' | 'hiddenPotential'>
+export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'primaryDetailedPosition' | 'estimatedAttrs' | 'isGk' | 'mainCeilings' | 'hiddenPotential' | 'hiddenCeilings'>
 export function visibleScoutReports(game: GameState, now: number): VisibleScoutReport[] {
   if (!Array.isArray(game.scoutReports)) return []
   return game.scoutReports.map(report => {
-    const { positions, detailedPositions, primaryDetailedPosition, estimatedAttrs, isGk, mainCeilings, hiddenPotential, ...metadata } = report
+    const { positions, detailedPositions, primaryDetailedPosition, estimatedAttrs, isGk, mainCeilings, hiddenPotential, hiddenCeilings, ...metadata } = report
     if (!Number.isFinite(now) || now < report.readyAt) return metadata
+    const fallbackHiddenCeilings = scoutHiddenCeilingsFor(game, report.playerId)
+    const resolvedHiddenCeilings = hiddenCeilings
+      ? (fallbackHiddenCeilings ? { ...fallbackHiddenCeilings, ...hiddenCeilings } : hiddenCeilings)
+      : fallbackHiddenCeilings
     return {
       ...metadata,
       positions: { ...positions },
@@ -634,6 +658,7 @@ export function visibleScoutReports(game: GameState, now: number): VisibleScoutR
       isGk,
       ...(mainCeilings ? { mainCeilings: cloneMainCeilings(mainCeilings) } : {}),
       ...(hiddenPotential ? { hiddenPotential: cloneHiddenPotential(hiddenPotential) } : {}),
+      ...(resolvedHiddenCeilings ? { hiddenCeilings: { ...resolvedHiddenCeilings } } : {}),
     }
   })
 }
@@ -648,6 +673,10 @@ export function visibleScoutExpeditions(game: GameState, now: number): VisibleSc
       ...metadata,
       candidates: (candidates ?? []).map((c) => {
         const primaryDetailedPosition = resolveExpeditionCandidatePrimary(c)
+        const fallbackHiddenCeilings = scoutHiddenCeilingsFor(game, c.playerId)
+        const resolvedHiddenCeilings = c.hiddenCeilings
+          ? (fallbackHiddenCeilings ? { ...fallbackHiddenCeilings, ...c.hiddenCeilings } : c.hiddenCeilings)
+          : fallbackHiddenCeilings
         return {
           ...c,
           skills: [...c.skills],
@@ -658,6 +687,7 @@ export function visibleScoutExpeditions(game: GameState, now: number): VisibleSc
           estimatedAttrs: { ...c.estimatedAttrs },
           mainCeilings: cloneMainCeilings(c.mainCeilings),
           hiddenPotential: cloneHiddenPotential(c.hiddenPotential),
+          ...(resolvedHiddenCeilings ? { hiddenCeilings: { ...resolvedHiddenCeilings } } : {}),
         }
       }),
     }

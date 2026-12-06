@@ -58,6 +58,7 @@ export function preserveRewardAuthority(previous: GameState, incoming: GameState
   incoming.youthEliteGuidanceTickets = previous.youthEliteGuidanceTickets
   incoming.youthRefreshTickets = previous.youthRefreshTickets
   incoming.minorInjuryHealTickets = previous.minorInjuryHealTickets
+  incoming.proMedicalTeamTickets = previous.proMedicalTeamTickets
   incoming.attrBreakthroughBooks = previous.attrBreakthroughBooks ? { ...previous.attrBreakthroughBooks } : undefined
   incoming.cosmetics = structuredClone(previous.cosmetics)
   const prevById = new Map((previous.roster ?? []).map((player) => [player.id, player]))
