@@ -126,7 +126,7 @@ import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { emptyAutoSubs } from '../game/match/management.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
-import { FACILITIES, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
+import { availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier } from '../game/board.ts'
 import { leadingBid, type Auction, type AuctionResult } from '../game/auction.ts'
 import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent } from '../game/market.ts'
@@ -4906,7 +4906,7 @@ document.addEventListener('click', async (event) => {
     }
     case 'chat-share-facilities': {
       const eco = economyOf(game)
-      const ids = Object.keys(FACILITIES) as FacilityId[]
+      const ids = availableFacilityIds(game.season?.index ?? 1)
       const totalStages = ids.reduce((sum, id) => sum + Math.max(1, Math.min(MAX_FACILITY_STAGE, Math.round(eco[id] ?? 1))), 0)
       openChatWithShare({
         kind: 'facilities',

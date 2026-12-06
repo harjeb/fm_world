@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createInitialGame } from '../src/game/state.ts'
+import { achievementSummary, ensureAchievements, syncUnlockedAchievements } from '../src/game/achievements.ts'
 import { advanceAIClub, AI_FACILITIES, createAIClub } from '../src/game/ai-club.ts'
-import type { MatchContext } from '../src/game/types.ts'
+import type { GameState, MatchContext } from '../src/game/types.ts'
 import {
+  activeFacilityStage,
   analyticsBonusExpeditions,
   analyticsScoutFeeScale,
   economyOf,
@@ -497,5 +499,58 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
       await client.close()
       await server.close()
     }
+  })
+
+  it('「帝国基地」成就随赛季开放设施动态判定（S3=7/S4=8/S5=9），新开档 AI 新设施从 1 阶起步，缺 season 时安全兜底', () => {
+    const ai = createAIClub({ id: 'top-ai', tier: 'champions' }, 808)
+    expect(ai.economy.analytics).toBe(1)
+    expect(ai.economy.weather).toBe(1)
+
+    // 缺失 season 字段时不抛错
+    const legacyLike = { economy: { ...ai.economy, analytics: 25 } } as unknown as GameState
+    expect(activeFacilityStage(legacyLike, 'analytics')).toBeUndefined()
+    expect(ownPlayerAnalyticsReport(legacyLike, createInitialGame(508).roster[0]!)).toBeUndefined()
+
+    // S3：7 座基础设施满级即解锁帝国基地（target = 7）
+    const g3 = createInitialGame(509)
+    g3.season.index = 3
+    ensureAchievements(g3, 1000)
+    const e3 = economyOf(g3)
+    e3.stadium = e3.academy = e3.medical = e3.shop = e3.sponsor = e3.psychology = e3.tactics = MAX_FACILITY_STAGE
+    expect(syncUnlockedAchievements(g3, 2000)).toBe(true)
+    const s3Item = achievementSummary(g3).items.find((i) => i.id === 'feat_all_facilities_max')!
+    expect(s3Item.target).toBe(7)
+    expect(s3Item.unlocked).toBe(true)
+
+    // S4：8 座已开放设施（含实验室）满级即可解锁，不被未开放的全天候基地卡住，且跨季到 S5 永久保留
+    const g4 = createInitialGame(510)
+    g4.season.index = 4
+    ensureAchievements(g4, 1000)
+    const e4 = economyOf(g4)
+    e4.stadium = e4.academy = e4.medical = e4.shop = e4.sponsor = e4.psychology = e4.tactics = MAX_FACILITY_STAGE
+    syncUnlockedAchievements(g4, 2000)
+    expect(achievementSummary(g4).items.find((i) => i.id === 'feat_all_facilities_max')!.unlocked).toBe(false)
+    e4.analytics = MAX_FACILITY_STAGE
+    expect(syncUnlockedAchievements(g4, 3000)).toBe(true)
+    const s4Item = achievementSummary(g4).items.find((i) => i.id === 'feat_all_facilities_max')!
+    expect(s4Item.target).toBe(8)
+    expect(s4Item.desc).toContain('8')
+    expect(s4Item.unlocked).toBe(true)
+    g4.season.index = 5
+    expect(achievementSummary(g4).items.find((i) => i.id === 'feat_all_facilities_max')!.unlocked).toBe(true)
+
+    // S5 新冲击：需全部 9 座设施满级
+    const g5 = createInitialGame(511)
+    g5.season.index = 5
+    ensureAchievements(g5, 1000)
+    const e5 = economyOf(g5)
+    e5.stadium = e5.academy = e5.medical = e5.shop = e5.sponsor = e5.psychology = e5.tactics = e5.analytics = MAX_FACILITY_STAGE
+    syncUnlockedAchievements(g5, 2000)
+    expect(achievementSummary(g5).items.find((i) => i.id === 'feat_all_facilities_max')!.unlocked).toBe(false)
+    e5.weather = MAX_FACILITY_STAGE
+    expect(syncUnlockedAchievements(g5, 3000)).toBe(true)
+    const s5Item = achievementSummary(g5).items.find((i) => i.id === 'feat_all_facilities_max')!
+    expect(s5Item.target).toBe(9)
+    expect(s5Item.unlocked).toBe(true)
   })
 })

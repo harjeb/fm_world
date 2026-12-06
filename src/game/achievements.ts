@@ -5,14 +5,13 @@ import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims, MAX_ACH
 import { KIT_ACHIEVEMENTS } from './data/kit-achievements.ts'
 import { ACHIEVEMENT_KIT_REWARDS } from './data/kit-rewards.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, isHighLegendTier } from './data/legend-teams.ts'
-import { awardFans, economyOf, FACILITIES, facilityLevel } from './economy.ts'
+import { availableFacilityIds, awardFans, economyOf, facilityLevel } from './economy.ts'
 import { addLegendBook, hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { ensureShop } from './shop.ts'
 import type {
   AchievementState,
   AIClubState,
   AITeam,
-  FacilityId,
   GameState,
   MatchRecord,
   LegendBook,
@@ -100,6 +99,7 @@ export type AchievementContext = {
   promotedYouth: number
   maxFacilityLv: number
   maxedFacilities: number
+  availableFacilities: number
   fans: number
   trophies: number
   rainbowBooks: number
@@ -113,7 +113,9 @@ export type AchievementDef = {
   category: AchievementCategory
   title: string
   desc: string
+  descOf?: (ctx: AchievementContext) => string
   target: number
+  targetOf?: (ctx: AchievementContext) => number
   unit: string
   reward: AchievementReward
   /** 隐藏成就：未解锁前对外以「？？？」展示，达成后揭晓。 */
@@ -160,7 +162,14 @@ type MatchAchievementMetrics = {
 
 const TIER_LEVEL: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
 const PLAYER_TEAM_ID = 'player'
-const TOTAL_FACILITIES = Object.keys(FACILITIES).length
+
+function achievementTarget(def: AchievementDef, ctx: AchievementContext): number {
+  return def.targetOf ? def.targetOf(ctx) : def.target
+}
+
+function achievementDesc(def: AchievementDef, ctx: AchievementContext): string {
+  return def.descOf ? def.descOf(ctx) : def.desc
+}
 
 function allSeasons(game: GameState): SeasonState[] {
   const byIndex = new Map<number, SeasonState>()
@@ -520,10 +529,11 @@ export function buildAchievementContext(game: GameState): AchievementContext {
   const rosterYouth = (game.roster ?? []).filter((p) => !!p.youthOrigin).length
   const calledUp = (game.youth?.members ?? []).filter((m) => m.calledUp).length
 
+  const openFacilities = availableFacilityIds(game.season?.index ?? 1)
   let maxFacilityLv = 1
   let maxedFacilities = 0
   if (game.economy) {
-    for (const id of Object.keys(FACILITIES) as FacilityId[]) {
+    for (const id of openFacilities) {
       const lv = facilityLevel(game.economy[id] ?? 1)
       if (lv > maxFacilityLv) maxFacilityLv = lv
       if (lv >= 5) maxedFacilities++
@@ -546,6 +556,7 @@ export function buildAchievementContext(game: GameState): AchievementContext {
     promotedYouth: Math.max(rosterYouth, calledUp),
     maxFacilityLv,
     maxedFacilities,
+    availableFacilities: openFacilities.length,
     fans: Math.max(0, Math.floor(game.economy?.fans ?? 0)),
     trophies: Array.isArray(game.pve?.trophies) ? game.pve!.trophies.length : 0,
     rainbowBooks,
@@ -1345,8 +1356,10 @@ const BASE_ACHIEVEMENTS: readonly AchievementDef[] = [
     id: 'feat_all_facilities_max',
     category: 'dynasty_extreme',
     title: '帝国基地',
-    desc: `俱乐部全部 ${TOTAL_FACILITIES} 座设施悉数升至满级 5 级`,
-    target: TOTAL_FACILITIES,
+    desc: '俱乐部当前已开放的全部设施悉数升至满级 5 级',
+    descOf: (ctx) => `俱乐部全部 ${ctx.availableFacilities} 座已开放设施悉数升至满级 5 级`,
+    target: 7,
+    targetOf: (ctx) => ctx.availableFacilities,
     unit: '座',
     reward: { clubTitle: 'feat_all_facilities_max' },
     hidden: true,
@@ -1498,12 +1511,12 @@ function progressValue(value: number | undefined): number {
   return typeof value === 'number' && value > 0 && value <= Number.MAX_SAFE_INTEGER ? Math.floor(value) : 0
 }
 
-function syncAchievementProgress(state: AchievementState, def: AchievementDef, value: number, now: number): boolean {
+function syncAchievementProgress(state: AchievementState, def: AchievementDef, value: number, now: number, target = def.target): boolean {
   const previous = progressValue(state.bestProgress?.[def.id])
   const best = Math.max(previous, progressValue(value))
   if (best > previous) (state.bestProgress ??= {})[def.id] = best
   const claim = state.claimed?.[def.id]
-  if (state.unlocked?.[def.id] === undefined && (claim || best >= def.target)) {
+  if (state.unlocked?.[def.id] === undefined && (claim || best >= target)) {
     (state.unlocked ??= {})[def.id] = claim?.claimedAt ?? now
     return true
   }
@@ -1521,13 +1534,14 @@ export function syncUnlockedAchievements(game: GameState, now = Date.now()): boo
   const ctx = buildAchievementContext(game)
   let changed = false
   for (const def of ACHIEVEMENTS) {
-    changed = syncAchievementProgress(state, def, def.progressOf(ctx), now) || changed
+    changed = syncAchievementProgress(state, def, def.progressOf(ctx), now, achievementTarget(def, ctx)) || changed
   }
   return changed
 }
 
-function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>): AchievementContext {
-  const levels = (Object.keys(FACILITIES) as FacilityId[]).map((id) => facilityLevel(state.economy[id] ?? 1))
+function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>, seasonIndex = 1): AchievementContext {
+  const openFacilities = availableFacilityIds(seasonIndex)
+  const levels = openFacilities.map((id) => facilityLevel(state.economy[id] ?? 1))
   return {
     peakCleared: 0,
     legendWins: 0,
@@ -1539,6 +1553,7 @@ function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>): A
     maxCa: Math.floor(Math.max(0, ...Object.values(state.cards).map((card) => card.rating), ...(team?.players ?? []).map(playerCurrentCa))),
     maxFacilityLv: Math.max(...levels),
     maxedFacilities: levels.filter((lv) => lv >= 5).length,
+    availableFacilities: openFacilities.length,
     fans: state.economy.fans,
     trophies: Object.keys(state.seasonCupGoldClaims ?? {}).filter((key) => /^champion:\d+:(community|league|champions|cross|legend)$/.test(key)).length,
     rainbowBooks: (state.books ?? []).filter((book) => book.tier === 'rainbow').length,
@@ -1561,7 +1576,7 @@ function updateAIAchievements(
     const value = def.progressOf(ctx)
     const next = cumulative && AI_MATCH_COUNTERS.has(def.id)
       ? progressValue(ledger.bestProgress?.[def.id]) + value : value
-    changed = syncAchievementProgress(ledger, def, next, now) || changed
+    changed = syncAchievementProgress(ledger, def, next, now, achievementTarget(def, ctx)) || changed
     if (ledger.unlocked?.[def.id] === undefined || ledger.claimed[def.id] || !hasAchievementReward(def.reward)) return
     if (def.reward.money) state.economy.balance += def.reward.money
     if (def.reward.fans) awardFans(state.economy, def.reward.fans, seasonIndex)
@@ -1605,13 +1620,13 @@ export function unlockedAIAchievementTitles(state: AIClubState | undefined): str
 }
 
 export function syncAIClubDevelopmentAchievements(state: AIClubState, team: AITeam | undefined, now: number, seasonIndex?: number): boolean {
-  return updateAIAchievements(state, defaultAIContext(state, team), now, seasonIndex, AI_DEVELOPMENT_DEFS)
+  return updateAIAchievements(state, defaultAIContext(state, team, seasonIndex ?? 1), now, seasonIndex, AI_DEVELOPMENT_DEFS)
 }
 
 /** 只在正式比赛首次结算时调用；双方分别按自身视角判定胜负。 */
 export function recordAIMatchAchievements(state: AIClubState, clubId: string, record: MatchRecord, now: number): boolean {
   if (record.homeId !== clubId && record.awayId !== clubId) return false
-  const ctx = defaultAIContext(state)
+  const ctx = defaultAIContext(state, undefined, record.seasonIndex ?? 1)
   ctx.match = computeMatchMetrics([record], new Set([clubId]), true)
   return updateAIAchievements(state, ctx, now, record.seasonIndex, AI_MATCH_DEFS, true)
 }
@@ -1631,7 +1646,7 @@ export function syncWorldAIAchievements(
     if (club.isPlayer || owners[club.id]) continue
     const state = aiClubs[club.id]
     if (!state) continue
-    const ctx = defaultAIContext(state, teams?.[club.id])
+    const ctx = defaultAIContext(state, teams?.[club.id], world.seasonIndex)
     const division = divisions.get(club.id)
     const ids = new Set([club.id])
     if (division) {
@@ -1734,22 +1749,24 @@ export function evaluateAchievements(game: GameState): AchievementItemView[] {
   const unlockedMap = game.achievements?.unlocked ?? {}
   const ctx = buildAchievementContext(game)
   return ACHIEVEMENTS.map((def) => {
+    const target = achievementTarget(def, ctx)
+    const desc = achievementDesc(def, ctx)
     const best = bestAchievementProgress(ctx, def, game.achievements)
     const claim = claimedMap[def.id]
     const claimed = !!claim
     const historicalShopPoints = claim && claim.shopPoints === undefined ? LEGACY_ACHIEVEMENT_SHOP_POINTS[def.id] : undefined
     const unlockedAt = unlockedMap[def.id] ?? claim?.claimedAt
-    const unlocked = claimed || unlockedAt !== undefined || best >= def.target
+    const unlocked = claimed || unlockedAt !== undefined || best >= target
     const rewardExists = hasAchievementReward(def.reward)
     return {
       id: def.id,
       category: def.category,
       title: def.title,
-      desc: def.desc,
+      desc,
       // 旧存档若只剩达成记录，门槛是能够确认的最低纪录。
-      current: Math.max(best, unlocked ? def.target : 0),
-      ...(unlocked && best < def.target ? { recordLowerBound: true as const } : {}),
-      target: def.target,
+      current: Math.max(best, unlocked ? target : 0),
+      ...(unlocked && best < target ? { recordLowerBound: true as const } : {}),
+      target,
       unit: def.unit,
       reward: def.reward,
       hidden: !!def.hidden,
@@ -1852,7 +1869,7 @@ export function claimableAchievementCount(game: GameState): number {
   const ctx = buildAchievementContext(game)
   let count = 0
   for (const def of rewardDefs) {
-    if (unlockedMap[def.id] !== undefined || bestAchievementProgress(ctx, def, game.achievements) >= def.target) count++
+    if (unlockedMap[def.id] !== undefined || bestAchievementProgress(ctx, def, game.achievements) >= achievementTarget(def, ctx)) count++
   }
   return count
 }

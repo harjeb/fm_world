@@ -310,8 +310,9 @@ export function createAIClub(club: Pick<WorldClub, 'id' | 'tier'>, seed: number)
       sponsor: Math.max(floor, stage - rng.int(4)),
       psychology: Math.max(floor, stage - rng.int(3)),
       tactics: Math.max(floor, stage - rng.int(4)),
-      analytics: Math.max(1, stage - 6 - rng.int(3)),
-      weather: Math.max(1, stage - 6 - rng.int(3)),
+      // 两座赛季解锁型功能设施统一从 1 阶段起步，与老服迁移后的 AI 保持一致。
+      analytics: 1,
+      weather: 1,
       lastIncomeRound: 0,
     },
     progress: 0,

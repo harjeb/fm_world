@@ -80,7 +80,7 @@ export function hiddenCeilingGrade(ceiling: number): { grade: HiddenCeilingGrade
  * - LV4–LV5：逐项解锁精确个人隐藏上限（26–40）与联动有效上限。
  */
 export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPlayerAnalyticsReport | undefined {
-  if (!isFacilityAvailable('analytics', game.season.index)) return undefined
+  if (!isFacilityAvailable('analytics', game.season?.index ?? 1)) return undefined
   const eco = game.economy ?? economyOf(game)
   const labStage = Math.max(1, Math.min(MAX_FACILITY_STAGE, Math.round(eco.analytics ?? 1)))
   const labLevel = facilityLevel(labStage)
