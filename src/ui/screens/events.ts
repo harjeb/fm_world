@@ -12,7 +12,6 @@ import { hasLegendBook, legendBookLabel } from '../../game/legend-books.ts'
 import {
   canPlayerJoinStage,
   currentSeasonEnvironment,
-  DRAFT_RANK_REWARDS,
   DRAFT_REWARD_BOOKS,
   draftEventUnlockAt,
   DUPLICATE_ALL_BOOKS_SHOP_POINTS,
@@ -28,6 +27,7 @@ import {
   PENALTY_REWARD_BOOKS,
   PENALTY_STAGES,
   playerParticipatedStages,
+  previewDraftRankReward,
   SEASON_EVENTS_MIN_SEASON,
   STAGE_3_REWARD_COINS,
   STAGE_6_REWARD_COINS,
@@ -331,23 +331,63 @@ function renderSwissAndFinishedPhase(draft: DraftCupState, now: number): string 
           { flush: true },
         )
       : (() => {
-          const rw = DRAFT_RANK_REWARDS[playerRow.rank] ?? DRAFT_RANK_REWARDS[8]
-          const canBook = rw.canPickBook && !ev.draftBookChosen
-          const selectedBook = ui.draftChosenBookId ?? DRAFT_REWARD_BOOKS.find((id) => !hasLegendBook(game, id, 'rainbow')) ?? DRAFT_REWARD_BOOKS[0]
+          const preview = previewDraftRankReward(game, playerRow.rank)
+          const savedBook =
+            ui.draftChosenBookId &&
+            DRAFT_REWARD_BOOKS.includes(ui.draftChosenBookId) &&
+            !hasLegendBook(game, ui.draftChosenBookId, 'rainbow')
+              ? ui.draftChosenBookId
+              : null
+          const selectedBook =
+            savedBook ?? DRAFT_REWARD_BOOKS.find((id) => !hasLegendBook(game, id, 'rainbow')) ?? DRAFT_REWARD_BOOKS[0]
+          const deltaParts: string[] = []
+          if (preview.moneyDelta > 0) deltaParts.push(`<b>+${preview.moneyDelta.toLocaleString()} 金币</b>（进俱乐部自有余额）`)
+          if (preview.rankPointsDelta > 0) deltaParts.push(`<b>+${preview.rankPointsDelta} 商店点券</b>（商店页查看）`)
+          if (preview.canClaimBook) {
+            deltaParts.push(
+              preview.allBooksOwned
+                ? `<b>+${preview.bookFallbackPoints} 商店点券</b>（3 本彩书已全拥有，自动折算）`
+                : '<b>自选主题彩书 ×1</b>（库存→技能书查看）',
+            )
+          }
+          const statusLine = draft.rewardClaimed
+            ? `<p class="muted" style="margin:0 0 10px">本轮奖励已入账（单赛季按最高名次差额补领；本季已领最高：第 ${ev.draftBestRankRewarded ?? playerRow.rank} 名${ev.draftBookChosen ? ' · 已领彩书/折算' : ''}）。金币已计入俱乐部顶部「余额」，点券在「商店」查看，彩书在「库存→技能书」查看。</p>`
+            : preview.hasAnyReward
+              ? `<p style="margin:0 0 10px">${
+                  preview.prevBestRank
+                    ? `本季已领过第 ${preview.prevBestRank} 名奖励，本次刷新至 <b>第 ${playerRow.rank} 名</b>，可补领差额：`
+                    : '本轮实际可领：'
+                }${deltaParts.join(' + ')}。</p>`
+              : `<p class="muted" style="margin:0 0 10px">${
+                  preview.prevBestRank === 1
+                    ? '本赛季已领过最高名次（第 1 名）的全部奖励，本轮无可补领差额（金币在俱乐部顶部「余额」，点券在「商店」，彩书在「库存→技能书」查看）。'
+                    : `本赛季已领过第 ${preview.prevBestRank} 名奖励（单赛季按最高名次差额补领），本次第 ${playerRow.rank} 名无可补领差额；刷出更高名次可补领差额。`
+                }</p>`
+          const bookControl =
+            !draft.rewardClaimed && preview.canClaimBook
+              ? preview.allBooksOwned
+                ? `<p class="muted small" style="margin:0 0 10px">前两名专属 3 本彩书（${DRAFT_REWARD_BOOKS.map((id) => legendBookLabel({ id, tier: 'rainbow' })).join(' / ')}）你均已拥有，领取时将自动折算 <b>+${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 商店点券</b>。</p>`
+                : `<div class="form-row" style="max-width:420px;margin-bottom:10px"><label>前两名专属彩书三选一</label><select id="draft-reward-book">${DRAFT_REWARD_BOOKS.map(
+                    (id) =>
+                      `<option value="${id}" ${id === selectedBook ? 'selected' : ''} ${hasLegendBook(game, id, 'rainbow') ? 'disabled' : ''}>${legendBookLabel({ id, tier: 'rainbow' })}${hasLegendBook(game, id, 'rainbow') ? '（已拥有）' : ''}</option>`,
+                  ).join('')}</select></div>`
+              : ''
+          const buttonDisabled = draft.rewardClaimed || !preview.hasAnyReward
+          const buttonLabel = draft.rewardClaimed
+            ? '本轮奖励已入账'
+            : !preview.hasAnyReward
+              ? '本季同档/更高奖励已领'
+              : preview.prevBestRank
+                ? '补领名次差额奖励'
+                : '领取瑞士轮排名奖励'
           return panel(
             `瑞士轮全部结束 · 最终第 ${playerRow.rank} 名奖励结算`,
             `<div class="pad">
-              <p style="margin:0 0 10px">你在 8 支轮抽战队中位列 <b>第 ${playerRow.rank} 名</b>（${playerRow.won}胜 ${playerRow.drawn}平 ${playerRow.lost}负 · ${playerRow.points} 分）！本档基础奖励：<b>${rw.money.toLocaleString()} 金币</b> + <b>商店点券 +${rw.shopPoints}</b>${rw.canPickBook ? ' + <b>自选主题彩书 ×1</b>' : ''}。</p>
-              ${
-                canBook
-                  ? `<div class="form-row" style="max-width:420px;margin-bottom:10px"><label>前两名专属彩书三选一</label><select id="draft-reward-book">${DRAFT_REWARD_BOOKS.map(
-                      (id) =>
-                        `<option value="${id}" ${id === selectedBook ? 'selected' : ''} ${hasLegendBook(game, id, 'rainbow') ? 'disabled' : ''}>${legendBookLabel({ id, tier: 'rainbow' })}${hasLegendBook(game, id, 'rainbow') ? '（已拥有）' : ''}</option>`,
-                    ).join('')}</select></div>`
-                  : ''
-              }
+              <p style="margin:0 0 8px">你在 8 支轮抽战队中位列 <b>第 ${playerRow.rank} 名</b>（${playerRow.won}胜 ${playerRow.drawn}平 ${playerRow.lost}负 · ${playerRow.points} 分）！本档基础奖励：<b>${preview.baseMoney.toLocaleString()} 金币</b> + <b>商店点券 +${preview.baseShopPoints}</b>${preview.baseCanPickBook ? ' + <b>自选主题彩书 ×1</b>' : ''} <small class="muted">（单赛季按最高名次差额补领，彩书每季限 1 次）</small></p>
+              ${statusLine}
+              ${bookControl}
               <div class="btn-row">
-                <button class="btn primary" data-action="draft-claim-reward" ${draft.rewardClaimed ? 'disabled' : ''}>${draft.rewardClaimed ? '本轮奖励已入账' : '领取瑞士轮排名奖励'}</button>
+                <button class="btn primary" data-action="draft-claim-reward" ${buttonDisabled ? 'disabled' : ''}>${buttonLabel}</button>
               </div>
             </div>`,
             { flush: true },

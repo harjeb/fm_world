@@ -1766,8 +1766,13 @@ export async function youthActionOnline(body: import('./game/youth-actions.ts').
 
 export async function seasonEventActionOnline(
   body: import('./game/events/season-events.ts').SeasonEventActionBody,
+  onOutcome?: (outcome: import('./game/events/season-events.ts').SeasonEventActionResult) => void,
 ): Promise<GameState> {
-  return protectedGameAction('/api/season-events/action', () => ({ ...body, baseRevision: onlineState.revision }))
+  return protectedGameAction(
+    '/api/season-events/action',
+    () => ({ ...body, baseRevision: onlineState.revision }),
+    onOutcome ? (result) => onOutcome(result as import('./game/events/season-events.ts').SeasonEventActionResult) : undefined,
+  )
 }
 
 async function resolveTrainingStartConflict(

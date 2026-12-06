@@ -338,22 +338,91 @@ export function startOrResetDraftEvent(
   return { ok: true }
 }
 
+export interface DraftRankRewardPreview {
+  rank: number
+  baseMoney: number
+  baseShopPoints: number
+  baseCanPickBook: boolean
+  prevBestRank?: number
+  moneyDelta: number
+  rankPointsDelta: number
+  canClaimBook: boolean
+  allBooksOwned: boolean
+  bookFallbackPoints: number
+  /** 本次领奖合计可获得的商店点券（名次差额 + 全拥有彩书折算）。 */
+  totalPointsDelta: number
+  hasAnyReward: boolean
+  bookAlreadyClaimed: boolean
+}
+
+export interface SeasonEventActionResult {
+  ok: boolean
+  error?: string
+  autoCoins?: number
+  moneyDelta?: number
+  pointsDelta?: number
+  bookId?: SkillBookId
+  bookFallbackPoints?: number
+}
+
+/** 预览星秀轮抽杯指定名次在本赛季实际可领的差额奖励（只读，不修改存档）。 */
+export function previewDraftRankReward(game: GameState, rank: number): DraftRankRewardPreview {
+  const ev = game.seasonEvents?.seasonIndex === (game.season?.index ?? 1) ? game.seasonEvents : undefined
+  const targetReward = DRAFT_RANK_REWARDS[rank] ?? DRAFT_RANK_REWARDS[8]
+  const prevBest = ev?.draftBestRankRewarded
+  const prevReward = prevBest ? DRAFT_RANK_REWARDS[prevBest] : { money: 0, shopPoints: 0, canPickBook: false }
+  const moneyDelta = Math.max(0, targetReward.money - prevReward.money)
+  const rankPointsDelta = Math.max(0, targetReward.shopPoints - prevReward.shopPoints)
+  const bookAlreadyClaimed = Boolean(ev?.draftBookChosen)
+  const canClaimBook = targetReward.canPickBook && !bookAlreadyClaimed
+  const allBooksOwned = DRAFT_REWARD_BOOKS.every((id) => hasLegendBook(game, id, 'rainbow'))
+  const bookFallbackPoints = canClaimBook && allBooksOwned ? DUPLICATE_ALL_BOOKS_SHOP_POINTS : 0
+  const totalPointsDelta = rankPointsDelta + bookFallbackPoints
+  const hasAnyReward = moneyDelta > 0 || totalPointsDelta > 0 || canClaimBook
+  return {
+    rank,
+    baseMoney: targetReward.money,
+    baseShopPoints: targetReward.shopPoints,
+    baseCanPickBook: targetReward.canPickBook,
+    prevBestRank: prevBest,
+    moneyDelta,
+    rankPointsDelta,
+    canClaimBook,
+    allBooksOwned,
+    bookFallbackPoints,
+    totalPointsDelta,
+    hasAnyReward,
+    bookAlreadyClaimed,
+  }
+}
+
 export function claimDraftRankReward(
   game: GameState,
   chosenBook?: SkillBookId,
-): { ok: boolean; error?: string; moneyDelta?: number; pointsDelta?: number } {
-  const ev = ensureSeasonEvents(game)
+  now = Date.now(),
+): SeasonEventActionResult {
+  const ev = ensureSeasonEvents(game, now)
   const draft = ev.draft
   if (!draft || draft.phase !== 'finished') return { ok: false, error: '请先完成 4 轮瑞士轮比赛' }
+  if (draft.rewardClaimed) {
+    return { ok: false, error: '本轮名次奖励已领取（刷出更高名次可补领差额）' }
+  }
   const rank = computeDraftStandings(draft).find((r) => r.isPlayer)?.rank ?? 8
-  const targetReward = DRAFT_RANK_REWARDS[rank] ?? DRAFT_RANK_REWARDS[8]
-  const prevBest = ev.draftBestRankRewarded
-  const prevReward = prevBest ? DRAFT_RANK_REWARDS[prevBest] : { money: 0, shopPoints: 0, canPickBook: false }
+  const preview = previewDraftRankReward(game, rank)
+  if (!preview.hasAnyReward) {
+    return {
+      ok: false,
+      error: preview.prevBestRank === 1
+        ? '本赛季已领过最高名次（第 1 名）的全部奖励，无需重复领取'
+        : `本赛季已领过第 ${preview.prevBestRank} 名奖励，本次第 ${rank} 名无可补领差额（刷出更高名次可补领差额）`,
+    }
+  }
 
-  if (targetReward.canPickBook && !ev.draftBookChosen) {
+  let grantedBookId: SkillBookId | undefined
+  let bookFallbackPoints = 0
+  if (preview.canClaimBook) {
     ensureLegendBooks(game)
-    const allOwned = DRAFT_REWARD_BOOKS.every((id) => hasLegendBook(game, id, 'rainbow'))
-    if (!allOwned) {
+    if (!preview.allBooksOwned) {
       if (!chosenBook || !DRAFT_REWARD_BOOKS.includes(chosenBook)) {
         return { ok: false, error: '前两名可自选 1 本主题彩书，请先点选心仪彩书再领奖' }
       }
@@ -362,24 +431,29 @@ export function claimDraftRankReward(
       }
       addLegendBook(game, chosenBook, 'rainbow')
       ev.draftBookChosen = chosenBook
+      grantedBookId = chosenBook
     } else {
-      ensureShop(game)
-      game.shop!.points += DUPLICATE_ALL_BOOKS_SHOP_POINTS
+      bookFallbackPoints = DUPLICATE_ALL_BOOKS_SHOP_POINTS
       ev.draftBookChosen = DRAFT_REWARD_BOOKS[0]
     }
   }
 
-  const moneyDelta = Math.max(0, targetReward.money - prevReward.money)
-  const pointsDelta = Math.max(0, targetReward.shopPoints - prevReward.shopPoints)
-  if (moneyDelta === 0 && pointsDelta === 0 && draft.rewardClaimed) {
-    return { ok: false, error: '本轮名次奖励已结算（刷出更高名次可补领差额）' }
+  const moneyDelta = preview.moneyDelta
+  const pointsDelta = preview.rankPointsDelta + bookFallbackPoints
+  if (moneyDelta > 0) economyOf(game).balance += moneyDelta
+  if (pointsDelta > 0) {
+    ensureShop(game)
+    game.shop!.points += pointsDelta
   }
-  economyOf(game).balance += moneyDelta
-  ensureShop(game)
-  game.shop!.points += pointsDelta
-  ev.draftBestRankRewarded = prevBest ? Math.min(prevBest, rank) : rank
+  ev.draftBestRankRewarded = preview.prevBestRank ? Math.min(preview.prevBestRank, rank) : rank
   draft.rewardClaimed = true
-  return { ok: true, moneyDelta, pointsDelta }
+  return {
+    ok: true,
+    moneyDelta,
+    pointsDelta,
+    ...(grantedBookId ? { bookId: grantedBookId } : {}),
+    ...(bookFallbackPoints > 0 ? { bookFallbackPoints } : {}),
+  }
 }
 
 /** Build stateful 9-stage challenge controller for 3D Penalty Shootout (kick-only). */
@@ -486,7 +560,7 @@ export function applySeasonEventAction(
   game: GameState,
   raw: unknown,
   now = Date.now(),
-): { ok: boolean; error?: string; autoCoins?: number; moneyDelta?: number; pointsDelta?: number } {
+): SeasonEventActionResult {
   if (!raw || typeof raw !== 'object') return { ok: false, error: '无效的活动请求' }
   if (!isSeasonEventsOpen(game)) return { ok: false, error: `赛季活动将于第 ${SEASON_EVENTS_MIN_SEASON} 赛季（S3）开放` }
   const body = raw as SeasonEventActionBody
@@ -559,7 +633,7 @@ export function applySeasonEventAction(
     case 'draft_claim_reward': {
       const gate = draftGateError(game, now)
       if (gate) return { ok: false, error: gate }
-      return claimDraftRankReward(game, body.bookId)
+      return claimDraftRankReward(game, body.bookId, now)
     }
     default:
       return { ok: false, error: '不支持的活动操作' }

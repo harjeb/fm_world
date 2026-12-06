@@ -155,6 +155,7 @@ import {
   MAX_STAGES_PER_PLAYER,
   PENALTY_REWARD_BOOKS,
   type SeasonEventActionBody,
+  type SeasonEventActionResult,
   type SeasonEventMode,
 } from '../game/events/season-events.ts'
 import type { CupId } from '../game/data/cup-config.ts'
@@ -4250,15 +4251,28 @@ document.addEventListener('click', async (event) => {
     }
     case 'draft-claim-reward': {
       const bookSel = document.querySelector<HTMLSelectElement>('#draft-reward-book')
-      const bookId = (bookSel?.value ?? ui.draftChosenBookId ?? undefined) as import('../game/types.ts').SkillBookId | undefined
+      const bookId = (bookSel?.value || ui.draftChosenBookId || undefined) as import('../game/types.ts').SkillBookId | undefined
       const body: SeasonEventActionBody = { action: 'draft_claim_reward', bookId }
       try {
-        if (isOnlineMode()) await seasonEventActionOnline(body)
-        else {
+        let outcome: SeasonEventActionResult | undefined
+        if (isOnlineMode()) {
+          await seasonEventActionOnline(body, (res) => { outcome = res })
+        } else {
           const r = commitOfflineTransaction(() => applySeasonEventAction(game, body, Date.now()))
           if (!r.ok) throw new Error(r.error)
+          outcome = r
         }
-        ui.notice = '星秀轮抽杯瑞士轮排名奖励已发放至俱乐部账户！'
+        ui.draftChosenBookId = null
+        const parts: string[] = []
+        if ((outcome?.moneyDelta ?? 0) > 0) parts.push(`金币 +${outcome!.moneyDelta!.toLocaleString()}（俱乐部自有余额）`)
+        if ((outcome?.pointsDelta ?? 0) > 0) {
+          const fallbackNote = (outcome?.bookFallbackPoints ?? 0) > 0 ? `，含全拥有彩书折算 +${outcome!.bookFallbackPoints}` : ''
+          parts.push(`商店点券 +${outcome!.pointsDelta}${fallbackNote}（商店页查看）`)
+        }
+        if (outcome?.bookId) parts.push(`彩虹技能书《${legendBookLabel({ id: outcome.bookId, tier: 'rainbow' })}》（库存→技能书查看）`)
+        ui.notice = parts.length
+          ? `星秀轮抽杯奖励已发放：${parts.join('；')}。`
+          : '星秀轮抽杯瑞士轮排名奖励已结算。'
       } catch (err) {
         ui.notice = err instanceof Error ? err.message : '领奖失败'
       }

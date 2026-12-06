@@ -113,8 +113,44 @@ it('S4 联机账号默认开放 TCG 星秀轮抽杯并拒绝点球/任意球活�
     const pickId = afterStart.game.seasonEvents!.draft!.seatPacks[0][0].id
     const picked = await post('/api/season-events/action', { action: 'draft_pick', cardId: pickId, baseRevision: afterStart.revision })
     expect(picked.status).toBe(200)
-    const afterPick = await picked.json() as Snapshot
-    expect(afterPick.game.seasonEvents?.draft?.seats[0].players).toHaveLength(1)
+    let latest = await picked.json() as Snapshot
+    expect(latest.game.seasonEvents?.draft?.seats[0].players).toHaveLength(1)
+
+    // 完成余下 19 次选牌 + 4 轮瑞士轮，通过联机接口领奖并校验余额、点券与防重复零领奖
+    for (let step = 2; step <= 20; step++) {
+      const cardId = latest.game.seasonEvents!.draft!.seatPacks[0][0].id
+      const res = await post('/api/season-events/action', { action: 'draft_pick', cardId, baseRevision: latest.revision })
+      expect(res.status).toBe(200)
+      latest = await res.json() as Snapshot
+    }
+    expect(latest.game.seasonEvents?.draft?.phase).toBe('swiss')
+    for (let round = 1; round <= 4; round++) {
+      const res = await post('/api/season-events/action', { action: 'draft_sim_round', baseRevision: latest.revision })
+      expect(res.status).toBe(200)
+      latest = await res.json() as Snapshot
+    }
+    expect(latest.game.seasonEvents?.draft?.phase).toBe('finished')
+
+    const balBefore = latest.game.economy!.balance
+    const ptsBefore = latest.game.shop?.points ?? 0
+    const claimRes = await post('/api/season-events/action', {
+      action: 'draft_claim_reward',
+      bookId: 'lg_calm_mind',
+      baseRevision: latest.revision,
+    })
+    expect(claimRes.status).toBe(200)
+    const claimed = await claimRes.json() as Snapshot & { moneyDelta?: number; pointsDelta?: number; bookId?: string }
+    expect(claimed.moneyDelta).toBeGreaterThan(0)
+    expect(claimed.pointsDelta).toBeGreaterThan(0)
+    expect(claimed.game.economy!.balance).toBe(balBefore + claimed.moneyDelta!)
+    expect(claimed.game.shop!.points).toBe(ptsBefore + claimed.pointsDelta!)
+
+    // 重读 /api/game 验证落盘无回滚，再次领奖返回 400 拒绝
+    const reloaded = await (await fetch(`${base}/api/game`, { headers })).json() as Snapshot
+    expect(reloaded.game.economy!.balance).toBe(balBefore + claimed.moneyDelta!)
+    expect(reloaded.game.shop!.points).toBe(ptsBefore + claimed.pointsDelta!)
+    const repeat = await post('/api/season-events/action', { action: 'draft_claim_reward', baseRevision: reloaded.revision })
+    expect(repeat.status).toBe(400)
   } finally {
     await app.shutdown()
     rmSync(dir, { recursive: true, force: true })

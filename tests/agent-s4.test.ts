@@ -34,6 +34,7 @@ describe('S4 Agent API 视图与离线动作', () => {
       youthRefreshTickets: 0,
       minorInjuryHealTickets: 0,
       youthEliteGuidanceTickets: 0,
+      attrBreakthroughBooks: {},
     })
     expect(view.cosmetics.catalogs.kitTemplates.length).toBeGreaterThan(0)
     expect(view.shop.tickets.map((t) => t.id)).toEqual(['youth_refresh_ticket', 'minor_injury_heal_ticket'])
