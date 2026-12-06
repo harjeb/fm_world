@@ -29,7 +29,7 @@ export function legendCoachPanel(clubId: string | undefined, trainingOnly = fals
   const quality = training.perfectBonus ? `；体力 ≥ 60 时完美成功率 +${Math.round(training.perfectBonus * 100)} 个百分点` : ''
   return panel(`传奇教练 · ${esc(coach.name)}`, `
     <p><b>培养提升</b> ${skillTag(training.name, training.tier)} <b>全主属性培养上限 +${legendCoachCeilingBonus(clubId)}</b></p>
-    <p class="hint">${training.maxAge === undefined ? '' : `限 ${training.maxAge} 岁及以下 · `}${training.outfieldOnly ? '外场球员 · ' : ''}${esc(activities)}：${esc(growthAttrs)}基础成长 +${Math.round(training.growth * 100)}%${quality}。隐藏属性上限不变。</p>
+    <p class="hint">${training.maxAge === undefined ? '' : `限 ${training.maxAge} 岁及以下 · `}${training.outfieldOnly ? '外场球员 · ' : ''}${esc(activities)}：${esc(growthAttrs)}基础成长 +${Math.round(training.growth * 100)}%${quality}。并同步小幅提升无形特质天花板。</p>
     ${trainingOnly ? '' : `<p><b>临场指挥</b> ${skillTag(command.name, command.tier)} <b>所有喊话的正向主属性效果 ×${legendCoachShoutMultiplier(command.tier)}</b></p>
     <p class="hint">${CONDITION[command.condition]}，正向反应强化${esc(matchAttrs)}${keeper ? `（门将：${esc(keeper)}）` : ''} ×${command.multiplier}${command.cap ? `，最高 +${command.cap}` : ''}${command.minutes ? `，持续 ${command.minutes} 分钟` : ''}。与同属性基础效果取高，不叠加。</p>`}
   `, { className: 'legend-coach-panel' })

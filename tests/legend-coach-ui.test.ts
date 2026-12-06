@@ -20,6 +20,7 @@ describe('AI 球队资料中的传奇教练', () => {
     const html = renderWorld()
     expect(html).toContain('传奇教练 · 穆里尼奥')
     expect(html).toContain('培养提升')
+    expect(html).toContain('全主属性培养上限 +100')
     expect(html).toContain('<span class="tag skill-rainbow"><span class="skill-label">防守铁壁</span></span>')
     expect(html).toContain('临场指挥')
     expect(html).toContain('<span class="tag skill-rainbow"><span class="skill-label">逆境动员</span></span>')
@@ -30,6 +31,7 @@ describe('AI 球队资料中的传奇教练', () => {
     const summary = { id: 'ai_03', name: '拜仁慕尼黑', color: '#fff', formationId: '4-3-3', tier: 'champions', players: [], rosterDeferred: true } as const
     const html = clubRosterPanel({ ...summary, players: [] })
     expect(html).toContain('传奇教练 · 海因克斯')
+    expect(html).toContain('全主属性培养上限 +50')
     expect(html).toContain('<span class="tag gold">全队联动</span>')
     expect(html).toContain('<span class="tag skill-rainbow"><span class="skill-label">失球不乱</span></span>')
     expect(html).not.toMatch(/(?:彩色|金色) · /)
