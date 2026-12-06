@@ -9,7 +9,7 @@ import { legendCoachCeilingBonus, legendCoachClubId } from './legend-coaches.ts'
 import { buildPeakTeam } from './peak.ts'
 import { ensurePve } from './pve.ts'
 import { SQUAD_LIMIT, joinRoster } from './market.ts'
-import { attrHardLimit, attrLimit, attrRating, attrStorage, mainAttrsFor } from './scale.ts'
+import { attrHardLimit, attrLimit, attrRating, attrStorage, mainAttrsFor, MAX_TOTAL_CEILING_BONUS, playerEmbeddedCeilingBonus } from './scale.ts'
 import { ALL_ATTRIBUTES, type AttrKey, type Attributes, type GameState, type PeakSkillId, type Player, type SkillId, type SkillTier } from './types.ts'
 
 /** 第 50 关全明星 Boss 的奖励关。 */
@@ -76,7 +76,13 @@ export function effectiveMainCaps(
   personalCeilings: Attributes,
   gk: boolean,
   clubAndCoachBonus: number,
-  holder: { skills?: readonly SkillId[]; skillTiers?: Partial<Record<SkillId, SkillTier>> },
+  holder: {
+    skills?: readonly SkillId[]
+    skillTiers?: Partial<Record<SkillId, SkillTier>>
+    attrBreakthroughCounts?: Partial<Record<AttrKey, number>>
+    attrBreakthroughBonus?: Partial<Record<AttrKey, number>>
+  },
+  playerMeta?: Pick<Player, 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
 ): Partial<Record<AttrKey, number>> {
   const peakBonuses = peakSkillPairBonuses(holder.skills)
   const ceilingBreakBonus = legendValue(
@@ -84,11 +90,33 @@ export function effectiveMainCaps(
     'lg_ceiling_break',
     CEILING_BREAK_GOLD_BONUS,
   )
+  const globalBonus = Math.max(0, clubAndCoachBonus) + ceilingBreakBonus
   const caps: Partial<Record<AttrKey, number>> = {}
   for (const key of mainAttrsFor(gk)) {
     const hard = attrHardLimit(key, gk)
-    const personal = Math.min(hard, (personalCeilings[key] ?? hard) + (peakBonuses[key] ?? 0))
-    caps[key] = Math.min(hard, personal + Math.max(0, clubAndCoachBonus) + ceilingBreakBonus)
+    const raw = personalCeilings[key]
+    const personal = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
+    const embedded = playerEmbeddedCeilingBonus(playerMeta ?? holder, key, personal)
+    const baseCap = Math.max(0, personal - embedded)
+    const totalBonus = Math.min(MAX_TOTAL_CEILING_BONUS, globalBonus + embedded + (peakBonuses[key] ?? 0))
+    caps[key] = Math.min(hard, baseCap + totalBonus)
+  }
+  return caps
+}
+
+/** 任意球员单项主属性在「全来源上限奖励合计封顶 +500」规则下的绝对合法上限（用于全服旧卡倒扣夹回）。 */
+export function maxTotalMainCaps(
+  player: Pick<Player, 'ceilings' | 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
+  gk: boolean,
+): Partial<Record<AttrKey, number>> {
+  const caps: Partial<Record<AttrKey, number>> = {}
+  for (const key of mainAttrsFor(gk)) {
+    const hard = attrHardLimit(key, gk)
+    const raw = player.ceilings?.[key]
+    const personal = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
+    const embedded = playerEmbeddedCeilingBonus(player, key, personal)
+    const baseCap = Math.max(0, personal - embedded)
+    caps[key] = Math.min(hard, baseCap + MAX_TOTAL_CEILING_BONUS)
   }
   return caps
 }
@@ -133,7 +161,7 @@ function syncCandidateCeilingsAndClamp(
     }
   }
   if (!onlySkill || target.skills?.includes(onlySkill)) {
-    const caps = effectiveMainCaps(player.ceilings, gk, bonus, target)
+    const caps = effectiveMainCaps(player.ceilings, gk, bonus, target, player)
     if (clampMainAttrsToCaps(target.attrs, gk, caps)) changed = true
   }
   return changed
@@ -150,10 +178,15 @@ function reconcilePlayerBuilds(
 ): boolean {
   let changed = false
   const totalClubBonus = clubBonus + coachBonus
+  const maxCaps = maxTotalMainCaps(player, gk)
   const matchesFilter = (skills?: readonly SkillId[]) => !onlySkill || Boolean(skills?.includes(onlySkill))
   for (const card of game.cards ?? []) {
-    if (card.playerId !== player.id || !matchesFilter(card.skills)) continue
-    if (clampMainAttrsToCaps(card.attrs, gk, effectiveMainCaps(player.ceilings, gk, totalClubBonus, card))) {
+    if (card.playerId !== player.id) continue
+    if (matchesFilter(card.skills)) {
+      if (clampMainAttrsToCaps(card.attrs, gk, effectiveMainCaps(player.ceilings, gk, totalClubBonus, card, player))) {
+        changed = true
+      }
+    } else if (clampMainAttrsToCaps(card.attrs, gk, maxCaps)) {
       changed = true
     }
   }
@@ -164,21 +197,29 @@ function reconcilePlayerBuilds(
     if (syncCandidateCeilingsAndClamp(session.candidate, player, gk, sessionBonus, syncCandidateCeilings, onlySkill)) {
       changed = true
     }
+    if (clampMainAttrsToCaps(session.candidate.attrs, gk, maxCaps)) changed = true
   }
   const pending = game.candidates?.[player.id]
-  if (pending && syncCandidateCeilingsAndClamp(pending, player, gk, totalClubBonus, syncCandidateCeilings, onlySkill)) {
-    changed = true
+  if (pending) {
+    if (syncCandidateCeilingsAndClamp(pending, player, gk, totalClubBonus, syncCandidateCeilings, onlySkill)) {
+      changed = true
+    }
+    if (clampMainAttrsToCaps(pending.attrs, gk, maxCaps)) changed = true
   }
   const equipped = player.equippedCardId
     ? (game.cards ?? []).find((card) => card.id === player.equippedCardId && card.playerId === player.id)
     : undefined
   if (equipped) {
-    if (matchesFilter(equipped.skills) && attrsDiffer(player.attrs, equipped.attrs)) {
+    if (attrsDiffer(player.attrs, equipped.attrs)) {
       player.attrs = { ...equipped.attrs }
       changed = true
     }
-  } else if ((player.version ?? 0) > 0 && matchesFilter(player.skills)) {
-    if (clampMainAttrsToCaps(player.attrs, gk, effectiveMainCaps(player.ceilings, gk, totalClubBonus, player))) {
+  } else if ((player.version ?? 0) > 0) {
+    if (matchesFilter(player.skills)) {
+      if (clampMainAttrsToCaps(player.attrs, gk, effectiveMainCaps(player.ceilings, gk, totalClubBonus, player, player))) {
+        changed = true
+      }
+    } else if (clampMainAttrsToCaps(player.attrs, gk, maxCaps)) {
       changed = true
     }
   }
@@ -251,10 +292,10 @@ export function repairPeakRewardBaseAttrs(roster: Player[], game?: GameState): b
 }
 
 /**
- * 《上限突破》平衡（+200/+280 -> +50/+70）全服存量夹回：
- * 将所有携带 `lg_ceiling_break` 的库存卡、进行中培养候选、待确认候选与未装卡现役球员
- * 按新有效上限（个人上限 + 俱乐部奖杯/成就 + 传奇教练 + 50/70）夹回，并同步现役装备属性。
- * 严格幂等：不会改动未携带 `lg_ceiling_break` 的其他历史球员。
+ * 全服存量超限卡夹回（涵盖《上限突破》+50/+70 与全部上限奖励 +500 统一封顶）：
+ * - 携带 `lg_ceiling_break` 的卡按当前俱乐部有效上限夹回；
+ * - 所有球员的库存卡、进行中培养候选、待确认候选与现役球员，超过「基础个人上限 + 500」的旧卡一律倒扣夹回；
+ * - 同步现役装备属性，严格幂等。
  */
 export function reconcileCeilingBreakCards(game: GameState): boolean {
   let changed = false

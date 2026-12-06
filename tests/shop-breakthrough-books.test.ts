@@ -5,6 +5,10 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { startTraining } from '../src/game/actions.ts'
+import { addTrainedCard, equipCard } from '../src/game/cards.ts'
+import { createTrainingSession } from '../src/game/training.ts'
+import { createAIClub, reconcileAIClubCeilingBreak } from '../src/game/ai-club.ts'
+import { reconcileCeilingBreakCards } from '../src/game/peak-reward.ts'
 import { applyCupCeilingReward, effectiveClubCeilings, effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
 import { grantBookSkill } from '../src/game/legend-learning.ts'
 import { personalHiddenCeiling } from '../src/game/hidden-ceilings.ts'
@@ -278,7 +282,7 @@ describe('商店每赛季属性突破书（+100 / 500 点）与共享 2 本上�
     expect(loaded.game.roster.find((p: any) => p.id === target.id).attrBreakthroughCounts.shooting).toBe(1)
   }, 45_000)
 
-  it('所有上限奖励（杯赛+成就+教练+技能书+突破卡/书）单项合计封顶 +500，且绝不倒扣已有旧卡', () => {
+  it('所有上限奖励（杯赛+成就+教练+技能书+突破卡/书）单项合计封顶 +500，并同步倒扣夹回超限旧卡与 AI 卡', () => {
     const game = createInitialGame(406)
     const field = game.roster.find((p) => p.positions.GK === 0)!
     field.ceilings.shooting = 1300
@@ -325,9 +329,41 @@ describe('商店每赛季属性突破书（+100 / 500 点）与共享 2 本上�
     expect(blockedCard.ok).toBe(false)
     expect(game.pve!.peak.breakthroughCards).toBe(2)
 
-    // 4. 存量旧卡已有高于新 +500 上限的属性（如 1950）时，绝不倒扣
-    const legacyCardPlayer = structuredClone(field)
-    legacyCardPlayer.attrs.shooting = 1950
-    expect(effectiveClubCeilings(legacyCardPlayer, 500, 70, 2).shooting).toBe(1950)
+    // 4. 存量超限旧卡（无论是否携带《上限突破》）与进行中候选全部倒扣夹回「基础个人上限 + 500」
+    const oldSess = createTrainingSession(field, 202)
+    oldSess.candidate.attrs.shooting = 1960 // field 基础上限 1300，吃了 2 本书（personal=1500, embedded=200），新上限 1800
+    oldSess.candidate.attrs.passing = 1920 // 基础上限 1300，新上限 1800
+    oldSess.candidate.skills = [] // 不带 lg_ceiling_break 也必须夹回！
+    oldSess.completed = true
+    const oldCard = addTrainedCard(game, oldSess)
+    expect(equipCard(game, field.id, oldCard.id).ok).toBe(true)
+    session.candidate.attrs.shooting = 1980
+
+    expect(reconcileCeilingBreakCards(game)).toBe(true)
+    expect(oldCard.attrs.shooting).toBe(1800)
+    expect(oldCard.attrs.passing).toBe(1800)
+    expect(field.attrs.shooting).toBe(1800)
+    expect(field.attrs.passing).toBe(1800)
+    expect(session.candidate.attrs.shooting).toBe(1800)
+    // 严格幂等
+    expect(reconcileCeilingBreakCards(game)).toBe(false)
+
+    // 5. AI 球队无《上限突破》但超过 baseCap + 500 的旧卡与现役属性同样倒扣夹回并重算评分
+    const aiPlayer = structuredClone(field)
+    aiPlayer.attrs.shooting = 1975
+    aiPlayer.skills = []
+    const aiClub = createAIClub({ id: 'ai_06', tier: 'champions' }, 42)
+    aiClub.cards['0'] = {
+      rating: 1750,
+      attrs: { ...aiPlayer.attrs },
+      skills: [],
+      skillTiers: {},
+      owner: aiPlayer.seedId,
+    }
+    expect(reconcileAIClubCeilingBreak('ai_06', aiClub, { clubId: 'ai_06', players: [aiPlayer] } as any)).toBe(true)
+    expect(aiClub.cards['0'].attrs.shooting).toBe(1800)
+    expect(aiPlayer.attrs.shooting).toBe(1800)
+    expect(aiClub.cards['0'].rating).toBeLessThan(1750)
+    expect(reconcileAIClubCeilingBreak('ai_06', aiClub, { clubId: 'ai_06', players: [aiPlayer] } as any)).toBe(false)
   })
 })

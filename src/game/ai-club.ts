@@ -22,7 +22,7 @@ import { CEILING_BREAK_GOLD_BONUS, LEGEND_SKILL_IDS } from './data/legend-skills
 import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { legendValue } from './legend-bonus.ts'
 import { legendCoachCeilingBonus, legendCoachForClub } from './legend-coaches.ts'
-import { clampMainAttrsToCaps, effectiveMainCaps } from './peak-reward.ts'
+import { clampMainAttrsToCaps, effectiveMainCaps, maxTotalMainCaps } from './peak-reward.ts'
 
 /**
  * 电脑球队的经营。
@@ -431,7 +431,7 @@ function aiCardCeilingBonus(
   return aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(clubId) + skillBreak + peakBreak
 }
 
-/** 将 AI 球队中携带《上限突破》的培养卡、现役球员及新援按新上限（+50/+70）夹回并重算卡评分。 */
+/** 将 AI 球队中超限的培养卡、现役球员及新援（含《上限突破》回调与全上限奖励 +500 总封顶）夹回并重算卡评分。 */
 export function reconcileAIClubCeilingBreak(clubId: string, state: AIClubState | undefined, team: AITeam | undefined): boolean {
   let changed = false
   const clubBonus = (state ? aiTrainingCeilingBonus(state) : 0) + legendCoachCeilingBonus(clubId)
@@ -440,25 +440,32 @@ export function reconcileAIClubCeilingBreak(clubId: string, state: AIClubState |
   for (const player of players) playerByOwner.set(ownerOf(player), player)
   if (state?.cards) {
     for (const [slotKey, card] of Object.entries(state.cards)) {
-      if (!card?.skills?.includes('lg_ceiling_break')) continue
+      if (!card) continue
       const player = (card.owner !== undefined ? playerByOwner.get(card.owner) : undefined) ?? players[Number(slotKey)]
       if (!player) continue
-      const caps = effectiveMainCaps(player.ceilings, player.positions.GK > 0, clubBonus, card)
-      if (clampMainAttrsToCaps(card.attrs, player.positions.GK > 0, caps)) {
+      const gk = player.positions.GK > 0
+      const caps = card.skills?.includes('lg_ceiling_break')
+        ? effectiveMainCaps(player.ceilings, gk, clubBonus, card, player)
+        : maxTotalMainCaps(player, gk)
+      if (clampMainAttrsToCaps(card.attrs, gk, caps)) {
         card.rating = playerCa({ attrs: card.attrs, positions: player.positions })
         changed = true
       }
     }
   }
   for (const player of players) {
-    if (!player.skills?.includes('lg_ceiling_break')) continue
-    const caps = effectiveMainCaps(player.ceilings, player.positions.GK > 0, clubBonus, player)
-    if (clampMainAttrsToCaps(player.attrs, player.positions.GK > 0, caps)) changed = true
+    const gk = player.positions.GK > 0
+    const caps = player.skills?.includes('lg_ceiling_break')
+      ? effectiveMainCaps(player.ceilings, gk, clubBonus, player, player)
+      : maxTotalMainCaps(player, gk)
+    if (clampMainAttrsToCaps(player.attrs, gk, caps)) changed = true
   }
   for (const signing of state?.signings ?? []) {
-    if (!signing.skills?.includes('lg_ceiling_break')) continue
-    const caps = effectiveMainCaps(signing.ceilings, signing.positions.GK > 0, clubBonus, signing)
-    if (clampMainAttrsToCaps(signing.attrs, signing.positions.GK > 0, caps)) changed = true
+    const gk = signing.positions.GK > 0
+    const caps = signing.skills?.includes('lg_ceiling_break')
+      ? effectiveMainCaps(signing.ceilings, gk, clubBonus, signing, signing)
+      : maxTotalMainCaps(signing, gk)
+    if (clampMainAttrsToCaps(signing.attrs, gk, caps)) changed = true
   }
   return changed
 }
