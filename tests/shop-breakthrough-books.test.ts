@@ -5,11 +5,15 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { startTraining } from '../src/game/actions.ts'
-import { effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
+import { applyCupCeilingReward, effectiveClubCeilings, effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
+import { grantBookSkill } from '../src/game/legend-learning.ts'
+import { personalHiddenCeiling } from '../src/game/hidden-ceilings.ts'
 import {
   MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+  MAX_TOTAL_CEILING_BONUS,
   applyPeakBreakthrough,
   playerAttrBreakthroughCount,
+  remainingCeilingBonusRoom,
   useAttrBreakthroughBook,
 } from '../src/game/peak-milestones.ts'
 import {
@@ -273,4 +277,57 @@ describe('商店每赛季属性突破书（+100 / 500 点）与共享 2 本上�
     expect(loaded.game.attrBreakthroughBooks).toBeUndefined()
     expect(loaded.game.roster.find((p: any) => p.id === target.id).attrBreakthroughCounts.shooting).toBe(1)
   }, 45_000)
+
+  it('所有上限奖励（杯赛+成就+教练+技能书+突破卡/书）单项合计封顶 +500，且绝不倒扣已有旧卡', () => {
+    const game = createInitialGame(406)
+    const field = game.roster.find((p) => p.positions.GK === 0)!
+    field.ceilings.shooting = 1300
+    field.ceilings.passing = 1300
+    field.attrs.shooting = 1200
+
+    // 1. 全局奖励超 500（星联 250 + 满成就 250 + 彩教练 200 + 彩上限突破 70 = 770）→ 仅生效 +500，隐藏联动同步按 +500 折算 +5.0
+    const effOver = effectiveClubCeilings(field, 700, 70, 2)
+    expect(effOver.shooting).toBe(1300 + MAX_TOTAL_CEILING_BONUS)
+    const baseVision = personalHiddenCeiling(field, 'vision')
+    expect(effOver.vision).toBe(Math.min(40, Math.round((baseVision + 5) * 10) / 10))
+
+    // 2. 俱乐部奖励 +350（星联 250 + 100 成就）时，吃 1 本突破书 +100 -> 有效 +450；吃第 2 本受 +500 封顶有效只再增 +50
+    applyCupCeilingReward(game, 'cross') // +250
+    game.achievements = { version: 1, claimed: { feat_league_streak_10: { claimedAt: 1 } } } // +100 => club=350
+    game.attrBreakthroughBooks = { shooting: 3, passing: 2 }
+    game.pve!.peak.breakthroughCards = 2
+
+    expect(remainingCeilingBonusRoom(game, field, 'shooting')).toBe(150)
+    const b1 = useAttrBreakthroughBook(game, field.id, 'shooting')
+    expect(b1).toMatchObject({ ok: true, amount: 100, effectiveAmount: 100, usedCount: 1 })
+    expect(effectiveClubCeilings(field, 350, 0, 2).shooting).toBe(1750) // 1300 + 450
+
+    expect(remainingCeilingBonusRoom(game, field, 'shooting')).toBe(50)
+    const b2 = useAttrBreakthroughBook(game, field.id, 'shooting')
+    expect(b2).toMatchObject({ ok: true, amount: 100, effectiveAmount: 50, usedCount: 2 })
+    expect(effectiveClubCeilings(field, 350, 0, 2).shooting).toBe(1800) // 1300 + 500（封顶！）
+    // 再叠加彩《上限突破》+70 与巅峰书《射手直觉》+50 仍严格封顶 +500
+    expect(effectiveClubCeilings(field, 350, 70, 2).shooting).toBe(1800)
+    expect(startTraining(game, field.id, 19).ok).toBe(true)
+    const session = game.training[field.id]!
+    expect(grantBookSkill(session, { id: 'lg_peak_striker', tier: 'rainbow' }).ok).toBe(true)
+    expect(effectiveTrainingCeilings(session).shooting).toBe(1800)
+
+    // 3. 当俱乐部自身已达 +500（星联 250 + 满成就 250）时，继续吃突破书或巅峰突破卡自动拦截且不扣库存
+    game.achievements.claimed.feat_league_streak_5 = { claimedAt: 1 }
+    game.achievements.claimed.feat_season_player_50_goals = { claimedAt: 1 }
+    game.achievements.claimed.feat_five_goals_player = { claimedAt: 1 } // club=500
+    expect(remainingCeilingBonusRoom(game, field, 'passing')).toBe(0)
+    const blockedBook = useAttrBreakthroughBook(game, field.id, 'passing')
+    expect(blockedBook.ok).toBe(false)
+    expect(game.attrBreakthroughBooks.passing).toBe(2)
+    const blockedCard = applyPeakBreakthrough(game, field.id, 'passing')
+    expect(blockedCard.ok).toBe(false)
+    expect(game.pve!.peak.breakthroughCards).toBe(2)
+
+    // 4. 存量旧卡已有高于新 +500 上限的属性（如 1950）时，绝不倒扣
+    const legacyCardPlayer = structuredClone(field)
+    legacyCardPlayer.attrs.shooting = 1950
+    expect(effectiveClubCeilings(legacyCardPlayer, 500, 70, 2).shooting).toBe(1950)
+  })
 })

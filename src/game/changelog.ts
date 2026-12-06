@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.3.5'
+export const APP_VERSION = 'v1.3.6'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.6',
+    date: '2026-12-06',
+    headline: '全部上限奖励统一封顶 +500，存量旧卡不倒扣',
+    summary: '统一约束所有来源的主属性上限奖励合计最高 +500（仍受单项 2000 硬顶约束），仅对后续培养生效，不倒扣玩家已有存量卡片。',
+    items: [
+      {
+        badge: '平衡规则',
+        tone: 'gold',
+        title: '全部上限奖励单项合计封顶 +500',
+        desc: '杯赛奖杯、俱乐部成就、传奇教练、《上限突破》/巅峰技能书与单属性突破卡/商店属性突破书提供的上限加成，相对球员基础个人上限单项合计最多生效 +500（隐藏特质联动同步按封顶后的有效加成换算）。',
+      },
+      {
+        badge: '防误用保护',
+        tone: 'good',
+        title: '满 +500 封顶时自动拦截避免浪费突破道具',
+        desc: '当俱乐部已有上限奖励与该属性已突破合计达到 +500 总封顶时，商店属性突破书与巅峰属性突破卡会自动拦截并提示，不再白白消耗道具；已有存量培养卡与现役属性绝不倒扣。',
+      },
+    ],
+  },
   {
     version: 'v1.3.5',
     date: '2026-12-06',

@@ -3,19 +3,40 @@ import { awardFans, economyOf } from './economy.ts'
 import { PEAK_MILESTONE_BY_STAGE, PEAK_MILESTONES, peakStageReward } from './data/peak-rewards.ts'
 import { PEAK_KIT_REWARDS } from './data/kit-rewards.ts'
 import { unlockKitReward } from './club-cosmetics.ts'
-import { attrHardLimit, mainAttrsFor } from './rating.ts'
+import { clubCeilingBonus } from './cup-rewards.ts'
+import { legendCoachCeilingBonus, legendCoachClubId } from './legend-coaches.ts'
+import {
+  ATTR_BREAKTHROUGH_AMOUNT,
+  MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+  MAX_TOTAL_CEILING_BONUS,
+  attrHardLimit,
+  mainAttrsFor,
+  playerAttrBreakthroughCount,
+  playerEmbeddedCeilingBonus,
+} from './rating.ts'
 
-/** 每名球员单项主属性最多使用属性突破（巅峰突破卡与商店突破书共享此上限）。 */
-export const MAX_ATTR_BREAKTHROUGHS_PER_ATTR = 2
-export const ATTR_BREAKTHROUGH_AMOUNT = 100
-
-export function playerAttrBreakthroughCount(player: Pick<Player, 'attrBreakthroughCounts'>, attr: AttrKey): number {
-  const raw = player.attrBreakthroughCounts?.[attr]
-  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
-}
+export { ATTR_BREAKTHROUGH_AMOUNT, MAX_ATTR_BREAKTHROUGHS_PER_ATTR, MAX_TOTAL_CEILING_BONUS, playerAttrBreakthroughCount, playerEmbeddedCeilingBonus }
 
 export function playerAttrBreakthroughRemaining(player: Pick<Player, 'attrBreakthroughCounts'>, attr: AttrKey): number {
   return Math.max(0, MAX_ATTR_BREAKTHROUGHS_PER_ATTR - playerAttrBreakthroughCount(player, attr))
+}
+
+/** 俱乐部当前生效的全局主属性上限奖励（杯赛最高档 + 成就独立叠加 + 传奇教练）。 */
+export function clubAndCoachCeilingBonus(game: Pick<GameState, 'pve' | 'achievements' | 'world'>): number {
+  return clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))
+}
+
+/** 在「所有上限奖励合计封顶 +500」规则下，某名球员某项主属性还能通过突破卡/突破书吃进多少有效上限。 */
+export function remainingCeilingBonusRoom(
+  game: Pick<GameState, 'pve' | 'achievements' | 'world'>,
+  player: Pick<Player, 'ceilings' | 'positions' | 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
+  attr: AttrKey,
+): number {
+  const gk = player.positions.GK > 0
+  const hard = attrHardLimit(attr, gk)
+  const personal = Number.isFinite(player.ceilings?.[attr]) && player.ceilings[attr] > 0 ? Math.min(player.ceilings[attr], hard) : hard
+  const embedded = playerEmbeddedCeilingBonus(player, attr, personal)
+  return Math.max(0, MAX_TOTAL_CEILING_BONUS - clubAndCoachCeilingBonus(game) - embedded)
 }
 
 function ensurePeakRewardState(game: GameState): boolean {
@@ -109,7 +130,7 @@ export function ensurePeakMilestones(game: GameState): boolean {
 }
 
 export type PeakBreakthroughResult =
-  | { ok: true; playerName: string; attr: AttrKey; amount: number; usedCount: number; limit: number }
+  | { ok: true; playerName: string; attr: AttrKey; amount: number; effectiveAmount: number; usedCount: number; limit: number }
   | { ok: false; error: string }
 
 function applyMainAttrBreakthrough(game: GameState, playerId: string, attr: AttrKey): PeakBreakthroughResult {
@@ -124,19 +145,29 @@ function applyMainAttrBreakthrough(game: GameState, playerId: string, attr: Attr
   const hard = attrHardLimit(attr, gk)
   const before = Number.isFinite(player.ceilings[attr]) && player.ceilings[attr] > 0 ? player.ceilings[attr] : hard
   if (before >= hard) return { ok: false, error: '该属性已经达到 2000 硬上限' }
+  const bonusRoom = remainingCeilingBonusRoom(game, player, attr)
+  if (bonusRoom <= 0) {
+    return { ok: false, error: `当前俱乐部上限奖励与该属性已突破合计已达 +${MAX_TOTAL_CEILING_BONUS} 总封顶，无法继续突破` }
+  }
   const amount = Math.min(ATTR_BREAKTHROUGH_AMOUNT, hard - before)
+  const effectiveAmount = Math.min(amount, bonusRoom)
   const nextCount = used + 1
+  const prevTrackedBonus = playerEmbeddedCeilingBonus(player, attr, before)
+  const nextTrackedBonus = prevTrackedBonus + amount
   player.ceilings = { ...player.ceilings, [attr]: Math.min(hard, before + ATTR_BREAKTHROUGH_AMOUNT) }
   player.attrBreakthroughCounts = { ...player.attrBreakthroughCounts, [attr]: nextCount }
+  player.attrBreakthroughBonus = { ...player.attrBreakthroughBonus, [attr]: nextTrackedBonus }
   const session = game.training[playerId]
   if (session && !session.completed) {
     const candidate = session.candidate
     const raw = candidate.ceilings?.[attr]
     const current = Number.isFinite(raw) && raw > 0 ? raw : hard
+    const candTracked = playerEmbeddedCeilingBonus(candidate, attr, current)
     candidate.ceilings = { ...candidate.ceilings, [attr]: Math.min(hard, current + amount) }
     candidate.attrBreakthroughCounts = { ...candidate.attrBreakthroughCounts, [attr]: nextCount }
+    candidate.attrBreakthroughBonus = { ...candidate.attrBreakthroughBonus, [attr]: candTracked + amount }
   }
-  return { ok: true, playerName: player.name, attr, amount, usedCount: nextCount, limit: MAX_ATTR_BREAKTHROUGHS_PER_ATTR }
+  return { ok: true, playerName: player.name, attr, amount, effectiveAmount, usedCount: nextCount, limit: MAX_ATTR_BREAKTHROUGHS_PER_ATTR }
 }
 
 /** 使用一张单属性突破卡：只加该主属性上限 +100，不改变当前属性；与商店突破书共享每人单项 2 次上限。 */

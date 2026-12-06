@@ -9,7 +9,7 @@ import { normalizeCeilings } from './data/attr-profile.ts'
 import { CEILING_BREAK_GOLD_BONUS } from './data/legend-skills.ts'
 import { legendValue } from './legend-bonus.ts'
 import { addLegendBook } from './legend-books.ts'
-import { attrHardLimit, HIDDEN_ATTR_MAX, hiddenCeilingBonusFromMain, isMainAttr, mainAttrsFor } from './scale.ts'
+import { attrHardLimit, HIDDEN_ATTR_MAX, hiddenCeilingBonusFromMain, isMainAttr, mainAttrsFor, MAX_TOTAL_CEILING_BONUS, playerEmbeddedCeilingBonus } from './scale.ts'
 import { personalHiddenCeilingsOf, type HiddenCeilingSubject } from './hidden-ceilings.ts'
 
 /** 每种杯赛对应一个俱乐部主属性上限档位；多项冠军只取最高值，不叠加。传奇杯不给上限（改为专属彩书）。 */
@@ -51,15 +51,16 @@ export function clubCeilingBonus(game: Pick<GameState, 'pve' | 'achievements'>):
 
 /**
  * 计算培养使用的实际上限：球员个人上限 + 俱乐部奖杯/成就/教练 + 个人技能。
- * 不修改球员的个人上限；主属性最终不超过 2000，外场门将属性为 0。
+ * 不修改球员的个人上限；所有上限奖励（杯赛 + 成就 + 传奇教练 + 技能书 + 单属性突破卡/突破书）
+ * 相对球员基础个人上限合计最多 +500，且主属性最终不超过 2000，外场门将属性为 0。
  * 隐藏属性上限版本：
  * - `0`（或 `true`）：旧课程沿用开训时的 20 点上限；
  * - `1`：S4 进行中的旧课程沿用统一 40 点上限；
- * - `2`（默认 / `false`）：使用球员画像与星级差异化个人隐藏上限（26–40），并按每 +100 主上限联动 +1 隐藏上限（仍封顶 40）。
- * 当前属性如果已超过计算出的上限则原样保留，绝不倒扣。
+ * - `2`（默认 / `false`）：使用球员画像与星级差异化个人隐藏上限（26–40），并按每 +100 生效主上限联动 +1 隐藏上限（受 +500 总奖励与 40 硬顶约束）。
+ * 当前属性如果已超过计算出的上限则原样保留，绝不倒扣存量旧卡。
  */
 export function effectiveClubCeilings(
-  player: HiddenCeilingSubject & Pick<Player, 'attrs' | 'ceilings' | 'positions'>,
+  player: HiddenCeilingSubject & Pick<Player, 'attrs' | 'ceilings' | 'positions' | 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
   clubBonus: number,
   skillBonus = 0,
   hiddenCeilingMode: boolean | 0 | 1 | 2 = 2,
@@ -70,8 +71,9 @@ export function effectiveClubCeilings(
     : hiddenCeilingMode === 1
       ? 1
       : 2
-  const bonus = Math.max(0, clubBonus) + Math.max(0, skillBonus)
-  const hiddenBonus = mode === 2 ? hiddenCeilingBonusFromMain(bonus) : 0
+  const globalBonus = Math.max(0, clubBonus) + Math.max(0, skillBonus)
+  const cappedGlobalBonus = Math.min(MAX_TOTAL_CEILING_BONUS, globalBonus)
+  const hiddenBonus = mode === 2 ? hiddenCeilingBonusFromMain(cappedGlobalBonus) : 0
   const personalHidden = mode === 2 ? personalHiddenCeilingsOf(player) : undefined
   const result = normalizeCeilings(player.attrs, player.ceilings, (key) => attrHardLimit(key, gk))
   for (const key of Object.keys(result) as AttrKey[]) {
@@ -89,12 +91,15 @@ export function effectiveClubCeilings(
       result[key] = Math.max(Math.min(player.attrs[key], hard), baseCap)
     }
   }
-  if (!bonus) return result
   for (const key of mainAttrsFor(gk)) {
     const hard = attrHardLimit(key, gk)
     const raw = player.ceilings?.[key]
     const personal = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
-    result[key] = Math.max(Math.min(player.attrs[key], hard), Math.min(hard, personal + bonus))
+    const embedded = playerEmbeddedCeilingBonus(player, key, personal)
+    const baseCap = Math.max(0, personal - embedded)
+    const totalBonus = Math.min(MAX_TOTAL_CEILING_BONUS, globalBonus + embedded)
+    const capped = Math.min(hard, baseCap + totalBonus)
+    result[key] = Math.max(Math.min(player.attrs[key], hard), capped)
   }
   return result
 }

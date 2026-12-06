@@ -77,7 +77,7 @@ import {
 import { DRAFT_POOL_THEMES, computeDraftStandings } from '../src/game/events/draft-cup.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
-import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, applyPeakBreakthrough, playerAttrBreakthroughCount, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, MAX_TOTAL_CEILING_BONUS, applyPeakBreakthrough, playerAttrBreakthroughCount, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, peakRewardReady, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
 import { LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { legendSkillForTeam } from '../src/game/data/legend-skills.ts'
@@ -918,6 +918,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       cupCeilingBonus: cupCeilingBonus(game),
       achievementCeilingBonus: achievementCeilingBonus(game),
       clubCeilingBonus: clubCeilingBonus(game),
+      maxTotalCeilingBonus: MAX_TOTAL_CEILING_BONUS,
       cupCeilingClaims: { ...(game.pve?.cupCeilingClaims ?? {}) },
       seasonCupGoldClaims: { ...(game.pve?.seasonCupGoldClaims ?? {}) },
     },
@@ -1072,6 +1073,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         }
       }),
       breakthroughBookLimitPerAttr: MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+      maxTotalCeilingBonus: MAX_TOTAL_CEILING_BONUS,
       breakthroughBooks: SHOP_BREAKTHROUGH_BOOK_LIST.map((offer) => {
         const purchased = seasonItemPurchaseCount(game, offer.id)
         return {

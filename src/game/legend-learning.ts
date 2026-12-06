@@ -19,7 +19,7 @@ import { basicBookDef } from './data/basic-skill-books.ts'
 import { isExclusiveSkill } from './data/tsubasa-specials.ts'
 import { effectiveClubCeilings, effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachCeilingBonus } from './legend-coaches.ts'
-import { attrHardLimit, mainAttrsFor } from './scale.ts'
+import { attrHardLimit, mainAttrsFor, playerEmbeddedCeilingBonus } from './scale.ts'
 import { attrLabel } from './data/attributes.ts'
 import { eventById } from './data/events.ts'
 import { derivedRng } from './rng.ts'
@@ -120,12 +120,16 @@ export function grantBookSkill(session: TrainingSession, book: LegendBook, repla
     const gk = session.candidate.positions.GK > 0
     for (const attr of peak.pair) {
       const hard = attrHardLimit(attr, gk)
-      // 先增加个人上限，再按“个人 + 俱乐部奖杯 + 技能”计算当前值可到达的上限；
-      // 奖杯本身不写进个人 ceilings，换队/入队后仍由俱乐部实时加成。
-      const personal = Math.min(hard, (session.candidate.ceilings[attr] ?? hard) + peak.ceiling)
+      // 先增加个人上限并计入已嵌入上限增量，再按“基础个人 + 总封顶 500 上限奖励”计算有效上限。
+      const before = session.candidate.ceilings[attr] ?? hard
+      const personal = Math.min(hard, before + peak.ceiling)
+      const delta = Math.max(0, personal - before)
       session.candidate.ceilings = { ...session.candidate.ceilings, [attr]: personal }
-      const mode: 0 | 1 | 2 = session.hiddenCeilingVersion === 2 ? 2 : session.hiddenCeilingVersion === 1 ? 1 : 0
-      const effective = effectiveClubCeilings(session.candidate, (session.cupCeilingBonus ?? 0) + legendCoachCeilingBonus(session.legendCoachClubId), 0, mode)
+      if (delta > 0) {
+        const prevEmbedded = playerEmbeddedCeilingBonus(session.candidate, attr, before)
+        session.candidate.attrBreakthroughBonus = { ...session.candidate.attrBreakthroughBonus, [attr]: prevEmbedded + delta }
+      }
+      const effective = effectiveTrainingCeilings(session)
       const current = Math.min(effective[attr] ?? personal, (session.candidate.attrs[attr] ?? 0) + peak.current)
       session.candidate.attrs = { ...session.candidate.attrs, [attr]: current }
     }

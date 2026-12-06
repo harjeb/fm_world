@@ -93,7 +93,7 @@ function trophyCabinet(): string {
     cupBonus > 0 ? `<span class="tag gold">奖杯上限 +${cupBonus}（取最高）</span>` : '',
     achBonus > 0 ? `<span class="tag gold">成就上限 +${achBonus}（独立叠加）</span>` : '',
   ].filter(Boolean)
-  if (cupBonus > 0 && achBonus > 0) bonusParts.push(`<span class="tag info">总上限 +${totalBonus}</span>`)
+  if (cupBonus > 0 && achBonus > 0) bonusParts.push(`<span class="tag info" title="所有上限奖励（杯赛 + 成就 + 传奇教练 + 技能书 + 突破卡/突破书）单项合计封顶 +500">总上限 +${Math.min(500, totalBonus)} / 500</span>`)
   bonusParts.push(`<button type="button" class="btn small ghost" data-action="chat-share-honors" title="把俱乐部荣誉与全模式进度晒到全服聊天">${icon('chat', 12)}晒荣誉</button>`)
   const aside = bonusParts.join(' ')
   if (trophies.length === 0) {

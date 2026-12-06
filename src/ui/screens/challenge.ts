@@ -1,7 +1,7 @@
 import type { AITeam, MatchRecord } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
 import { attrHardLimit, mainAttrsFor } from '../../game/rating.ts'
-import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../../game/peak-milestones.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, MAX_TOTAL_CEILING_BONUS, playerAttrBreakthroughCount, remainingCeilingBonusRoom } from '../../game/peak-milestones.ts'
 import { attrLabel } from '../../game/data/attributes.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS, isHighLegendTier } from '../../game/data/legend-teams.ts'
 import { legendTeamById } from '../../game/legend.ts'
@@ -197,13 +197,15 @@ function peakBreakthroughPanel(): string {
   const gk = player.positions.GK > 0
   const attrs = mainAttrsFor(gk)
   if (!ui.peakCardAttr || !attrs.includes(ui.peakCardAttr)) ui.peakCardAttr = attrs[0]
-  return panel(`属性突破卡 <small>${cards}</small>`, `<div class="breakthrough-box">${breakthroughCardArt(76)}<div class="breakthrough-body"><p class="hint">每张卡让一名球员的一项主属性上限 +100（硬顶 2000）；只加上限，不直接加当前属性。每名球员每项主属性最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与商店属性突破书共享上限）。</p>
+  return panel(`属性突破卡 <small>${cards}</small>`, `<div class="breakthrough-box">${breakthroughCardArt(76)}<div class="breakthrough-body"><p class="hint">每张卡让一名球员的一项主属性上限 +100（硬顶 2000）；只加上限，不直接加当前属性。每名球员每项主属性最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与商店属性突破书共享），且全部上限奖励合计封顶 +${MAX_TOTAL_CEILING_BONUS}。</p>
     <div class="form-row"><label for="peak-card-player">球员</label><select id="peak-card-player" data-peak-card-player>${game.roster.map((item) => `<option value="${esc(item.id)}" ${item.id === player.id ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select></div>
     <div class="form-row"><label for="peak-card-attr">属性</label><select id="peak-card-attr" data-peak-card-attr>${attrs.map((key) => {
       const hard = attrHardLimit(key, gk)
       const cap = Number.isFinite(player.ceilings?.[key]) && player.ceilings[key] > 0 ? player.ceilings[key] : hard
       const used = playerAttrBreakthroughCount(player, key)
-      return `<option value="${key}" ${key === ui.peakCardAttr ? 'selected' : ''}>${esc(attrLabel(key))}（上限 ${Math.round(cap)} · 已突破 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR}）</option>`
+      const room = remainingCeilingBonusRoom(game, player, key)
+      const roomNote = room <= 0 ? ` · 已达 +${MAX_TOTAL_CEILING_BONUS} 总顶` : room < 100 ? ` · 余 +${room}` : ''
+      return `<option value="${key}" ${key === ui.peakCardAttr ? 'selected' : ''}>${esc(attrLabel(key))}（上限 ${Math.round(cap)} · 已突破 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR}${roomNote}）</option>`
     }).join('')}</select></div>
     <button class="btn primary" data-action="use-peak-card" ${game.activeMatch ? 'disabled' : ''}>使用 1 张</button></div></div>`, { flush: true })
 }

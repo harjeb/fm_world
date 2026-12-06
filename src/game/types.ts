@@ -434,6 +434,8 @@ export type Player = {
   ceilings: Attributes
   /** 各主属性已使用属性突破卡/属性突破书的次数（共享每名球员每项最多 2 次上限）。 */
   attrBreakthroughCounts?: Partial<Record<AttrKey, number>>
+  /** 各主属性已写入 ceilings 的突破/巅峰书上限增量，用于执行单项 +500 总上限奖励封顶。 */
+  attrBreakthroughBonus?: Partial<Record<AttrKey, number>>
   pa: number
   positions: PositionTable
   detailedPositions?: DetailedPositionTable

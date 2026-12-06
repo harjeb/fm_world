@@ -2663,7 +2663,7 @@ document.addEventListener('click', async (event) => {
       if (!window.confirm(`确定对「${targetPlayer.name}」使用 1 本${label}突破书（上限 +100，当前已突破 ${usedBefore}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次）？`)) break
       cardActionPending = true
       try {
-        let outcome: { playerName: string; attr: AttrKey; amount: number; usedCount: number; limit: number }
+        let outcome: { playerName: string; attr: AttrKey; amount: number; effectiveAmount: number; usedCount: number; limit: number }
         if (isOnlineMode()) {
           ui.notice = '正在使用属性突破书，请稍候…'
           render()
@@ -2673,7 +2673,8 @@ document.addEventListener('click', async (event) => {
           if (!res.ok) throw new Error(res.error)
           outcome = res
         }
-        ui.notice = `${outcome.playerName} 的${attrLabel(outcome.attr)}上限 +${outcome.amount}（已突破 ${outcome.usedCount}/${outcome.limit} 次）。`
+        const capNote = outcome.effectiveAmount < outcome.amount ? '，受 +500 总上限奖励封顶' : ''
+        ui.notice = `${outcome.playerName} 的${attrLabel(outcome.attr)}上限 +${outcome.effectiveAmount}（已突破 ${outcome.usedCount}/${outcome.limit} 次${capNote}）。`
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '使用属性突破书失败，请刷新检查'
       } finally {
@@ -4309,7 +4310,8 @@ document.addEventListener('click', async (event) => {
       const result = applyPeakBreakthrough(game, ui.peakCardPlayerId, ui.peakCardAttr)
       if (!result.ok) { showNotice(result.error); break }
       persist()
-      showNotice(`${result.playerName} 的${attrLabel(result.attr)}上限 +${result.amount}（已突破 ${result.usedCount}/${result.limit} 次）。`)
+      const capNote = result.effectiveAmount < result.amount ? '，受 +500 总上限奖励封顶' : ''
+      showNotice(`${result.playerName} 的${attrLabel(result.attr)}上限 +${result.effectiveAmount}（已突破 ${result.usedCount}/${result.limit} 次${capNote}）。`)
       render()
       break
     }

@@ -1,19 +1,37 @@
 import type { AttrKey, GameState, Player } from '../src/game/types.ts'
 
-function preservePlayerBreakthroughCounts(previous: Pick<Player, 'attrBreakthroughCounts'> | undefined, incoming: Pick<Player, 'attrBreakthroughCounts'>): void {
+function preservePlayerBreakthroughCounts(
+  previous: Pick<Player, 'attrBreakthroughCounts' | 'attrBreakthroughBonus'> | undefined,
+  incoming: Pick<Player, 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
+): void {
   const prev = previous?.attrBreakthroughCounts
-  if (!prev) return
-  const next = { ...incoming.attrBreakthroughCounts }
-  let changed = false
-  for (const [key, count] of Object.entries(prev) as [AttrKey, number][]) {
-    if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue
-    const cur = typeof next[key] === 'number' && Number.isFinite(next[key]) ? Math.floor(next[key]!) : 0
-    if (cur < Math.floor(count)) {
-      next[key] = Math.floor(count)
-      changed = true
+  if (prev) {
+    const next = { ...incoming.attrBreakthroughCounts }
+    let changed = false
+    for (const [key, count] of Object.entries(prev) as [AttrKey, number][]) {
+      if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue
+      const cur = typeof next[key] === 'number' && Number.isFinite(next[key]) ? Math.floor(next[key]!) : 0
+      if (cur < Math.floor(count)) {
+        next[key] = Math.floor(count)
+        changed = true
+      }
     }
+    if (changed) incoming.attrBreakthroughCounts = next
   }
-  if (changed) incoming.attrBreakthroughCounts = next
+  const prevBonus = previous?.attrBreakthroughBonus
+  if (prevBonus) {
+    const nextBonus = { ...incoming.attrBreakthroughBonus }
+    let changed = false
+    for (const [key, amount] of Object.entries(prevBonus) as [AttrKey, number][]) {
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) continue
+      const cur = typeof nextBonus[key] === 'number' && Number.isFinite(nextBonus[key]) ? nextBonus[key]! : 0
+      if (cur < amount) {
+        nextBonus[key] = amount
+        changed = true
+      }
+    }
+    if (changed) incoming.attrBreakthroughBonus = nextBonus
+  }
 }
 
 /** Shared matches may have copied an injury into other accounts before it was treated. */

@@ -8,6 +8,11 @@ export const MAIN_ATTR_SCALE = 15
 export const HIDDEN_ATTR_SCALE = 5
 export const MAIN_ATTR_MAX = 1500
 export const MAIN_ATTR_HARD_MAX = 2000
+/** 所有主属性上限奖励（杯赛 + 成就 + 传奇教练 + 技能书 + 突破卡/属性突破书）相对基础个人上限的总加成封顶。 */
+export const MAX_TOTAL_CEILING_BONUS = 500
+/** 每名球员单项主属性最多使用属性突破（巅峰突破卡与商店突破书共享此上限）。 */
+export const MAX_ATTR_BREAKTHROUGHS_PER_ATTR = 2
+export const ATTR_BREAKTHROUGH_AMOUNT = 100
 export const HIDDEN_ATTR_MAX = 20
 /** 保持原始/青训生成和设施加成基准 20，仅新培养允许突破至 40（个人差异化上限区间 26–40）。 */
 export const HIDDEN_ATTR_HARD_MAX = 40
@@ -60,6 +65,28 @@ export function attrHardLimit(key: AttrKey, gk: boolean): number {
 export function hiddenCeilingBonusFromMain(mainBonus: number): number {
   if (!Number.isFinite(mainBonus) || mainBonus <= 0) return 0
   return Math.round((mainBonus / HIDDEN_ATTR_CEILING_LINK_STEP) * 10) / 10
+}
+
+export function playerAttrBreakthroughCount(
+  player: { attrBreakthroughCounts?: Partial<Record<AttrKey, number>> },
+  attr: AttrKey,
+): number {
+  const raw = player.attrBreakthroughCounts?.[attr]
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
+}
+
+/** 计算已直接写入 player.ceilings[attr] 的单项突破/巅峰书上限增量（兼容无字段旧档）。 */
+export function playerEmbeddedCeilingBonus(
+  player: { attrBreakthroughCounts?: Partial<Record<AttrKey, number>>; attrBreakthroughBonus?: Partial<Record<AttrKey, number>> },
+  attr: AttrKey,
+  personalCeiling: number,
+): number {
+  const rawBonus = player.attrBreakthroughBonus?.[attr]
+  const tracked = typeof rawBonus === 'number' && Number.isFinite(rawBonus) && rawBonus > 0
+    ? rawBonus
+    : playerAttrBreakthroughCount(player, attr) * ATTR_BREAKTHROUGH_AMOUNT
+  const legacyOver = Math.max(0, personalCeiling - MAIN_ATTR_MAX)
+  return Math.min(personalCeiling, Math.max(tracked, legacyOver))
 }
 
 /** 把存档值换成基础角色评分（用于 CA 等）；比赛另用 matchAttrRating。 */

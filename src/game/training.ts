@@ -214,6 +214,7 @@ export function createTrainingSession(player: Player, seed: number, snapshot: Tr
     attrs: { ...player.attrs },
     ceilings: { ...player.ceilings },
     attrBreakthroughCounts: player.attrBreakthroughCounts && { ...player.attrBreakthroughCounts },
+    attrBreakthroughBonus: player.attrBreakthroughBonus && { ...player.attrBreakthroughBonus },
     positions: { ...player.positions },
     detailedPositions: player.detailedPositions && { ...player.detailedPositions },
     baseDetailedPositions: player.baseDetailedPositions && { ...player.baseDetailedPositions },

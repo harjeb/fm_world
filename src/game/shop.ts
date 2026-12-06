@@ -452,7 +452,7 @@ export const SHOP_BREAKTHROUGH_BOOK_OFFERS: Readonly<Record<string, ShopBreakthr
       price: SHOP_BREAKTHROUGH_BOOK_PRICE,
       cap: SHOP_BREAKTHROUGH_BOOK_SEASON_CAP,
       scope,
-      description: `指定 1 名球员的「${label}」个人上限 +100（硬顶 2000，${scopeNote}）；每名球员单项最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与巅峰属性突破卡共享上限）。`,
+      description: `指定 1 名球员的「${label}」个人上限 +100（硬顶 2000，${scopeNote}）；每名球员单项最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与巅峰属性突破卡共享），且所有上限奖励（杯赛+成就+教练+书+突破）合计封顶 +500。`,
     }]
   }),
 )

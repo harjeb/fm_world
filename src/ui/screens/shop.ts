@@ -23,7 +23,7 @@ import {
   shopSeasonIndex,
   type ShopOffer,
 } from '../../game/shop.ts'
-import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../../game/peak-milestones.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, MAX_TOTAL_CEILING_BONUS, playerAttrBreakthroughCount, remainingCeilingBonusRoom } from '../../game/peak-milestones.ts'
 import { attrHardLimit, mainAttrsFor } from '../../game/rating.ts'
 import type { TierId } from '../../game/types.ts'
 import { worldTierLabel } from '../../game/world.ts'
@@ -114,6 +114,7 @@ function renderBreakthroughBooks(points: number): string {
           const gk = player.positions.GK > 0
           if (!mainAttrsFor(gk).includes(offer.attr)) return false
           if (playerAttrBreakthroughCount(player, offer.attr) >= MAX_ATTR_BREAKTHROUGHS_PER_ATTR) return false
+          if (remainingCeilingBonusRoom(game, player, offer.attr) <= 0) return false
           const hard = attrHardLimit(offer.attr, gk)
           const cur = Number.isFinite(player.ceilings?.[offer.attr]) && player.ceilings[offer.attr] > 0 ? player.ceilings[offer.attr] : hard
           return cur < hard
@@ -135,7 +136,7 @@ function renderBreakthroughBooks(points: number): string {
         .join('')
       const canUse = eligible.length > 0 && !game.activeMatch
       useRow = `<div class="shop-breakthrough-use">
-        <label class="shop-guidance-target">目标球员 <select id="${selectId}" data-shop-breakthrough-player="${offer.attr}" data-keep-value aria-label="${esc(offer.name)}的目标球员" ${eligible.length ? '' : 'disabled'}>${options || '<option value="">暂无可突破球员（已满 2 次或已达 2000）</option>'}</select></label>
+        <label class="shop-guidance-target">目标球员 <select id="${selectId}" data-shop-breakthrough-player="${offer.attr}" data-keep-value aria-label="${esc(offer.name)}的目标球员" ${eligible.length ? '' : 'disabled'}>${options || `<option value="">暂无可突破球员（已满 2 次、已达 2000 或已达 +${MAX_TOTAL_CEILING_BONUS} 总封顶）</option>`}</select></label>
         <button type="button" class="btn small ${canUse ? 'primary' : ''}" data-action="use-attr-breakthrough-book" data-attr="${offer.attr}" ${canUse ? '' : 'disabled'}>使用（+100）</button>
       </div>`
     }
@@ -160,7 +161,7 @@ function renderBreakthroughBooks(points: number): string {
   }).join('')
   return panel(
     `属性突破书 <small>持有 ${totalOwned} 本 · 每本 ${SHOP_BREAKTHROUGH_BOOK_PRICE} 点</small>`,
-    `<p class="hint pad">每项主属性每赛季各上架 1 本（500 点），库存跨赛季永久保留。每本永久提高指定球员对应主属性上限 +100（硬顶 2000）；每名球员每项主属性最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与巅峰之路属性突破卡共享上限）。</p><div class="shop-grid">${cards}</div>`,
+    `<p class="hint pad">每项主属性每赛季各上架 1 本（500 点），库存跨赛季永久保留。每本永久提高指定球员对应主属性上限 +100（硬顶 2000）；每名球员每项主属性最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与巅峰属性突破卡共享），且全部上限奖励（杯赛 + 成就 + 传奇教练 + 技能书 + 突破卡/突破书）单项合计封顶 +${MAX_TOTAL_CEILING_BONUS}。</p><div class="shop-grid">${cards}</div>`,
     { flush: true, aside: tag('每赛季各 1 本', 'gold') },
   )
 }
