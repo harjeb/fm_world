@@ -36,7 +36,11 @@ import { commentLog, commentPossession, restoreCommentary } from './commentary.t
 import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotTargetText } from './shooting.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
-import { matchEnvironmentPhysics, playerEnvironmentStartScale } from './environment.ts'
+import {
+  effectiveWeatherWindScale,
+  matchEnvironmentPhysics,
+  playerEnvironmentStartScale,
+} from './environment.ts'
 import { applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { LOGIC_MATCH_SECONDS, MATCH_BASE_TICK_SECONDS, MATCH_RULES_VERSION, displayClock, matchRuleSet } from './time.ts'
 import type { MatchRuleSet } from './time.ts'
@@ -756,11 +760,12 @@ export class MatchEngine {
     return picked
   }
 
-  /** 场地适应：把环境的起步惩罚和球员的适应技能合并成实际倍率。 */
+  /** 场地适应：把环境的起步惩罚、球员适应技能与俱乐部全天候训练基地合并成实际倍率。 */
   private environmentStartScale(player: MatchPlayerState): number {
     const physics = matchEnvironmentPhysics(this.state.environment)
     if (physics.playerStartScale >= 1) return 1
-    return playerEnvironmentStartScale(physics.playerStartScale, this.state.environment!.surface, player)
+    const team = this.getTeam(player.side)
+    return playerEnvironmentStartScale(physics.playerStartScale, this.state.environment!.surface, player, team.weatherStage)
   }
 
   private motionProfileFor(player: MatchPlayerState): MotionProfile {
@@ -862,13 +867,15 @@ export class MatchEngine {
     to: { x: number; y: number },
     span: number,
     airborne: boolean,
+    weatherStage?: number,
   ): { x: number; y: number } {
     void from
     if (!airborne) return to
     const wind = this.windVector()
     const physics = matchEnvironmentPhysics(this.state.environment)
     if (physics.windAccel <= 0 || (wind.x === 0 && wind.y === 0)) return to
-    const half = 0.5 * physics.windAccel * span * span
+    const windScale = effectiveWeatherWindScale(weatherStage)
+    const half = 0.5 * physics.windAccel * windScale * span * span
     return {
       x: clamp(to.x + wind.x * half, 1, PITCH_LENGTH - 1),
       y: clamp(to.y + wind.y * half, 1, PITCH_WIDTH - 1),
@@ -882,13 +889,14 @@ export class MatchEngine {
   private crossLanding(
     from: { x: number; y: number },
     intended: { x: number; y: number },
+    weatherStage?: number,
   ): { to: { x: number; y: number }; span: number } {
     const nominal = {
       x: clamp(intended.x, 1, PITCH_LENGTH - 1),
       y: clamp(intended.y, 1, PITCH_WIDTH - 1),
     }
     const span = clamp(distance(from, nominal) / 19, 0.18, 2.4)
-    return { to: this.driftFlightTarget(from, nominal, span, true), span }
+    return { to: this.driftFlightTarget(from, nominal, span, true, weatherStage), span }
   }
 
   private releaseContinuousAction(action: MatchActionState): void {
@@ -921,7 +929,7 @@ export class MatchEngine {
       let endsAt = toTick(this.state.clock + span)
       let truncated = false
       if (choice.type === 'cross') {
-        const landing = this.crossLanding(launch, to)
+        const landing = this.crossLanding(launch, to, team.weatherStage)
         const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
         const arrival = toTick(this.state.clock + landing.span)
         endsAt = Math.min(periodEnd, arrival)
@@ -937,14 +945,14 @@ export class MatchEngine {
             x: launch.x + (nominal.x - launch.x) * fraction,
             y: launch.y + (nominal.y - launch.y) * fraction,
           }
-          to = this.driftFlightTarget(launch, partial, elapsed, true)
+          to = this.driftFlightTarget(launch, partial, elapsed, true, team.weatherStage)
         } else {
           to = landing.to
         }
         choice.point = { ...to }
         action.resolveAt = endsAt
       } else if (airborne) {
-        to = this.driftFlightTarget(launch, to, span, true)
+        to = this.driftFlightTarget(launch, to, span, true, team.weatherStage)
         // 结算和画面用同一个落点：环境修正只应用一次。
         choice.point = { x: to.x, y: to.y }
       }
@@ -964,7 +972,7 @@ export class MatchEngine {
       flight = { kind: 'shot', from: launch, to: aim.point, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     } else if (choice.kind === 'clear') {
       const span = clamp(distance(launch, choice.point) / 24, 0.2, Math.max(0.2, action.resolveAt - this.state.clock))
-      flight = { kind: 'loose', from: launch, to: this.driftFlightTarget(launch, choice.point, span, true), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
+      flight = { kind: 'loose', from: launch, to: this.driftFlightTarget(launch, choice.point, span, true, team.weatherStage), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     }
     if (!flight) return
     action.flight = flight
@@ -1903,7 +1911,7 @@ export class MatchEngine {
         })
         // 连续路径的球已经飞到受风后的落点（to 就是球的真实位置）；
         // 批量路径直接在这一步算出受风落点，避免「画面被吹偏、争顶还在原地」。
-        const landing = this.continuous ? to : this.crossLanding(from, to).to
+        const landing = this.continuous ? to : this.crossLanding(from, to, team.weatherStage).to
         this.resolveAerial(team, opp, landing, carrier.side, true, carrier)
         return entry
       }
@@ -2490,7 +2498,7 @@ export class MatchEngine {
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
         this.log('setpiece', sp.teamSide, `${taker.name} 主罚角球。`, { playerId: taker.id })
         // 批量路径没有球路帧，这里用同一个受风落点函数，保证和直播/回放一致。
-        const landing = this.crossLanding({ x: sp.x, y: sp.y }, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }).to
+        const landing = this.crossLanding({ x: sp.x, y: sp.y }, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }, team.weatherStage).to
         this.state.ball = { x: landing.x, y: landing.y, ownerId: null, justReceived: false }
         entry = this.resolveAerial(team, opp, landing, team.side, true, taker)
       }
@@ -2514,7 +2522,7 @@ export class MatchEngine {
           entry = this.resolveShot(taker, team, opp, { point: sp, header: false, penalty: false, freeKick: true })
         } else if (delivery) {
           this.moveAll(team, opp, taker, { ...directChoice, label: '任意球传中' }, time)
-          entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }).to)
+          entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, { x: goalXOf(team.side) - dirOf(team.side) * 8, y: GOAL_Y }, team.weatherStage).to)
         } else {
           const target = this.pickSafeOutlet(team, taker)
           if (target) {

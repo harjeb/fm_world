@@ -397,7 +397,7 @@ describe('高难隐藏成就', () => {
     }
     game.pve!.legends['barcelona-2010-11'] = { played: 1, won: 1, drawn: 0, lost: 0, goals: 2, conceded: 1 }
     const eco = economyOf(game)
-    eco.stadium = eco.academy = eco.medical = eco.shop = eco.sponsor = eco.psychology = eco.tactics = 25
+    eco.stadium = eco.academy = eco.medical = eco.shop = eco.sponsor = eco.psychology = eco.tactics = eco.analytics = eco.weather = 25
     game.legendBooks = [
       { id: 'lg_tiki_taka', tier: 'rainbow' },
       { id: 'lg_counter', tier: 'rainbow' },

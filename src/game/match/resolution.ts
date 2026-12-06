@@ -23,7 +23,11 @@ import {
 } from './tactical-counters.ts'
 import type { MatchRatings } from './ratings.ts'
 import type { MatchPlayerState, MatchSide, MatchTeamState } from './types.ts'
-import { matchEnvironmentPhysics } from './environment.ts'
+import {
+  effectiveWeatherKeeperCatchDelta,
+  effectiveWeatherReceptionScale,
+  matchEnvironmentPhysics,
+} from './environment.ts'
 
 /**
  * 结算内核：球场上每个“接触点”的成败概率与解释（传球、过人、射门、争顶、犯规、牌、伤病）。
@@ -1225,8 +1229,9 @@ export class SettlementKernel {
   /** 传成功之后，接球人离落点多远以内还接得住（超过就变成落点争抢）。传中落点本来就在人群里，放宽。 */
   receptionReach(receiver: MatchPlayerState, type: PassType | undefined): number {
     const base = type === 'cross' ? 8 : 3.4 + this.ratings.eff(receiver, 'anticipation') * 0.02
-    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1）。
-    const weatherScale = matchEnvironmentPhysics(this.hooks.environment).receptionScale
+    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1），经全天候训练基地减免。
+    const baseWeatherScale = matchEnvironmentPhysics(this.hooks.environment).receptionScale
+    const weatherScale = effectiveWeatherReceptionScale(baseWeatherScale, this.ratings.teamOf?.(receiver.side)?.weatherStage)
     const magnet = !this.hooks.legacyRules && receiver.skills.includes('sh_ball_magnet')
     if (magnet) this.hooks.markSkill(receiver, 'sh_ball_magnet', true, true)
     const reach = base
@@ -1322,8 +1327,9 @@ export class SettlementKernel {
     const rCatch = !this.hooks.legacyRules
       ? reserveKeeperCatchBonus(gk, shooter, this.ratings.teamOf?.(shooter.side), (this.ratings.matchProgress?.() ?? 0) >= 75 / 90, this.hooks.markSkill)
       : 0
-    // 雨天湿球：门将抱稳概率下降（标准晴天为 0）。
-    const wet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
+    // 雨天湿球：门将抱稳概率下降（标准晴天为 0），经全天候训练基地减免。
+    const baseWet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
+    const wet = effectiveWeatherKeeperCatchDelta(baseWet, this.ratings.teamOf?.(gk.side)?.weatherStage)
     return clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch + wet, 0.12, 0.92)
   }
 
@@ -1495,8 +1501,12 @@ export class SettlementKernel {
     for (const player of attacking.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, point)
-      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1）。
-      if (dist <= 13 * matchEnvironmentPhysics(this.hooks.environment).longBallReceptionScale) {
+      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1），经全天候训练基地减免。
+      const longBallScale = effectiveWeatherReceptionScale(
+        matchEnvironmentPhysics(this.hooks.environment).longBallReceptionScale,
+        attacking.weatherStage,
+      )
+      if (dist <= 13 * longBallScale) {
         const rawWeight =
           (simV2 ? 0.40 : 0.45) * this.ratings.eff(player, 'heading', { aerial: true }) +
           (simV2 ? 0.35 : 0.25) * this.ratings.eff(player, 'strength', { aerial: true }) +

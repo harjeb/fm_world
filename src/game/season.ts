@@ -1,6 +1,7 @@
 import type { AITeam, Fixture, GameState, MatchContext, MatchRecord, SeasonState, SeasonTableRow } from './types.ts'
 import { splitSeed } from './rng.ts'
 import { buildMatchEngineForGame, createMatchRecord, fixtureScorers, preparePlayerMatch, simulateAIvsAIState } from './match/setup.ts'
+import { seasonMatchEnvironment } from './match/environment.ts'
 import type { GameEngine } from './pes/engine.ts'
 import { ENERGY_RECOVERY_PER_GAME_DAY } from './training.ts'
 import { RECENT_MATCHES } from './transfer-rules.ts'
@@ -448,6 +449,16 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   const awayAI = fixture.awayId === PLAYER_TEAM_ID ? null : game.aiTeams.find((team) => team.id === fixture.awayId)
   if (!homeAI && fixture.homeId !== PLAYER_TEAM_ID) return null
   if (!awayAI && fixture.awayId !== PLAYER_TEAM_ID) return null
+  const homeWeatherStage = fixture.homeId === PLAYER_TEAM_ID
+    ? game.economy?.weather ?? 1
+    : game.aiClubs?.[fixture.homeId]?.economy.weather ?? 1
+  const environment = seasonMatchEnvironment(
+    game.season.seed,
+    game.season.index,
+    fixture.round,
+    `${fixture.homeId}-${fixture.awayId}`,
+    homeWeatherStage,
+  )
   const context: MatchContext = {
     isLeague: true,
     round: fixture.round,
@@ -456,6 +467,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     seed: splitSeed(game.season.seed, `fixture-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
     homeAway: fixture.homeId === PLAYER_TEAM_ID ? 'home' : 'away',
     durationSeconds: LEAGUE_MATCH_SECONDS,
+    ...(environment ? { environment } : {}),
   }
   // 旧补赛流程由调用方结算体能；启用赛前轮换时，直接调用本函数也必须按开球时的体能判断。
   if ((game.autoSubs ?? emptyAutoSubs()).preMatchStaminaBelow != null) settleGameConditions(game, now)
@@ -517,7 +529,32 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     if (!home || !away) continue
     const seed = splitSeed(game.season.seed, `ai-${round}-${fixture.homeId}-${fixture.awayId}`)
     const homeStadiumStage = game.aiClubs?.[home.id]?.economy.stadium ?? 1
-    const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1)
+    const homeWeatherStage = game.aiClubs?.[home.id]?.economy.weather ?? 1
+    const awayWeatherStage = game.aiClubs?.[away.id]?.economy.weather ?? 1
+    const environment = seasonMatchEnvironment(
+      game.season.seed,
+      game.season?.index ?? 1,
+      round,
+      `${fixture.homeId}-${fixture.awayId}`,
+      homeWeatherStage,
+    )
+    const state = simulateAIvsAIState(
+      home,
+      away,
+      seed,
+      LEAGUE_MATCH_SECONDS,
+      game.injuries,
+      now,
+      suspendedPlayerIds(game),
+      true,
+      game.chemistry,
+      game.season.gameDayMs,
+      homeStadiumStage,
+      game.season?.index ?? 1,
+      undefined,
+      environment,
+      { home: homeWeatherStage, away: awayWeatherStage },
+    )
     recordMatchInjuries(game, state, now, historical)
     recordMatchDiscipline(game, state)
     if (Object.isFrozen(fixture)) {
@@ -713,6 +750,16 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   const opponentId = fixture.homeId === PLAYER_TEAM_ID ? fixture.awayId : fixture.homeId
   const ai = game.aiTeams.find((team) => team.id === opponentId)
   if (!ai) return { ok: false, error: '找不到对手' }
+  const homeWeatherStage = fixture.homeId === PLAYER_TEAM_ID
+    ? game.economy?.weather ?? 1
+    : game.aiClubs?.[fixture.homeId]?.economy.weather ?? 1
+  const environment = seasonMatchEnvironment(
+    game.season.seed,
+    game.season.index,
+    game.season.round,
+    `${fixture.homeId}-${fixture.awayId}`,
+    homeWeatherStage,
+  )
   const context: MatchContext = {
     isLeague: true,
     round: game.season.round,
@@ -722,6 +769,7 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
     homeAway: fixture.homeId === PLAYER_TEAM_ID ? 'home' : 'away',
     durationSeconds: LEAGUE_MATCH_SECONDS,
     offside: true,
+    ...(environment ? { environment } : {}),
   }
   // 开球前把休息恢复的体能结算到现在，再生成本场阵容，不改变保存的默认阵容。
   settleGameConditions(game, now)

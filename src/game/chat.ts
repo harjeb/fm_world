@@ -863,6 +863,8 @@ const FACILITY_DISPLAY_ORDER: readonly FacilityId[] = [
   'medical',
   'psychology',
   'tactics',
+  'analytics',
+  'weather',
   'shop',
   'sponsor',
 ]

@@ -1,0 +1,391 @@
+import { describe, expect, it } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { createInitialGame } from '../src/game/state.ts'
+import {
+  analyticsBonusExpeditions,
+  analyticsScoutFeeScale,
+  economyOf,
+  FACILITIES,
+  facilityUpgradeCost,
+  MAX_FACILITY_STAGE,
+  upgradeFacility,
+  weatherFacilitySurfaceMitigation,
+  weatherFacilityWeatherMitigation,
+  weatherFacilityWindMitigation,
+} from '../src/game/economy.ts'
+import { ownPlayerAnalyticsReport } from '../src/game/analytics-lab.ts'
+import { personalHiddenCeiling } from '../src/game/hidden-ceilings.ts'
+import {
+  SCOUT_EXPEDITION_LEVELS,
+  SCOUT_LEVELS,
+  effectiveScoutFee,
+  scoutExpeditionQuota,
+  startScoutExpedition,
+  startScouting,
+} from '../src/game/scouting.ts'
+import { createTrainingSession, facilityGrowthBonus } from '../src/game/training.ts'
+import { buildChatSharedFacilities, isValidChatMessage } from '../src/game/chat.ts'
+import {
+  MUD_ADAPT_SKILL,
+  STANDARD_MATCH_ENVIRONMENT,
+  effectiveWeatherKeeperCatchDelta,
+  effectiveWeatherReceptionScale,
+  effectiveWeatherWindScale,
+  homeWeatherProtection,
+  matchEnvironmentPhysics,
+  peakStageEnvironment,
+  playerEnvironmentStartScale,
+  seasonMatchEnvironment,
+  type MatchEnvironment,
+} from '../src/game/match/environment.ts'
+import { MatchEngine } from '../src/game/match/engine.ts'
+import { PesEngine } from '../src/game/pes/engine.ts'
+import { teamInputFromLineup } from '../src/game/match/setup.ts'
+import { computeMatchJob, type MatchJob } from '../server/match-job.ts'
+import { agentView, applyAgentAction } from '../server/agent.ts'
+import { mainAttrsFor } from '../src/game/scale.ts'
+import { createFmMcpServer } from '../mcp/server.ts'
+
+describe('新设施：运动科学实验室（analytics）与全天候训练基地（weather）', () => {
+  it('总造价处于长期资金沉淀区间，且 v3 培养会话升级到 v4 不重复乘 5', () => {
+    let analyticsTotal = 0
+    let weatherTotal = 0
+    for (let s = 1; s < MAX_FACILITY_STAGE; s++) {
+      analyticsTotal += facilityUpgradeCost('analytics', s)!
+      weatherTotal += facilityUpgradeCost('weather', s)!
+    }
+    expect(analyticsTotal).toBeGreaterThan(12_000_000)
+    expect(analyticsTotal).toBeLessThan(16_000_000)
+    expect(weatherTotal).toBeGreaterThan(13_000_000)
+    expect(weatherTotal).toBeLessThan(17_500_000)
+
+    const game = createInitialGame(501)
+    const player = game.roster.find((p) => p.positions.GK === 0)!
+    const session = createTrainingSession(player, 99, {
+      stadium: 10, academy: 15, medical: 15, shop: 10, sponsor: 10, psychology: 15, tactics: 15,
+    })
+    session.facilityStageVersion = 3
+    // v3 会话升到 v4 时，阶段值（10 / 15）必须原样保留，绝不能乘 5 冲到 25。
+    expect(facilityGrowthBonus(session, 'speed', { stadium: 0, category: 0 })).toBeCloseTo(38)
+    expect(session.facilityLevels?.stadium).toBe(10)
+    expect(session.facilityLevels?.medical).toBe(15)
+    expect(session.facilityStageVersion).toBe(4)
+  })
+
+  it('运动科学实验室：LV1–LV5 阶梯透视本队球员主/隐藏属性上限，LV5 球探 8 折，满级外派 +1 次/日', () => {
+    const game = createInitialGame(502)
+    const eco = economyOf(game)
+    const player = game.roster.find((p) => p.positions.GK === 0)!
+    const now = Date.UTC(2026, 5, 10, 4, 0, 0)
+
+    // LV1（1 阶段）：仅主属性基础/有效上限与突破空间，隐藏属性锁定
+    eco.analytics = 1
+    const r1 = ownPlayerAnalyticsReport(game, player)
+    expect(r1.labLevel).toBe(1)
+    expect(r1.mainAttrs.length).toBe(mainAttrsFor(false).length)
+    expect(r1.basePeakCa).toBeGreaterThan(0)
+    expect(r1.effectivePeakCa).toBeGreaterThanOrEqual(r1.basePeakCa)
+    expect(r1.hiddenMode).toBe('locked')
+    expect(r1.hiddenAttrs.length).toBe(11)
+    expect(r1.hiddenAttrs.every((h) => h.grade === undefined && h.baseCeiling === undefined)).toBe(true)
+
+    const gk = game.roster.find((p) => p.positions.GK > 0)!
+    const gkReport = ownPlayerAnalyticsReport(game, gk)
+    expect(gkReport.mainAttrs.length).toBe(mainAttrsFor(true).length)
+
+    // LV2（6 阶段）：解锁 11 项隐藏属性个人上限分档
+    eco.analytics = 6
+    const r2 = ownPlayerAnalyticsReport(game, player)
+    expect(r2.labLevel).toBe(2)
+    expect(r2.hiddenMode).toBe('tier')
+    expect(r2.hiddenAttrs.every((h) => !!h.grade && !!h.gradeLabel && h.est === undefined)).toBe(true)
+
+    // LV3（11 阶段）：解锁 ±2 估值
+    eco.analytics = 11
+    const r3 = ownPlayerAnalyticsReport(game, player)
+    expect(r3.labLevel).toBe(3)
+    expect(r3.hiddenMode).toBe('approx')
+    for (const h of r3.hiddenAttrs) {
+      const truth = personalHiddenCeiling(player, h.key)
+      expect(Math.abs(h.est! - truth)).toBeLessThanOrEqual(2)
+      expect(truth).toBeGreaterThanOrEqual(h.min!)
+      expect(truth).toBeLessThanOrEqual(h.max!)
+    }
+
+    // LV4（16 阶段）：解锁精确个人隐藏上限（26–40）与联动有效上限
+    eco.analytics = 16
+    const r4 = ownPlayerAnalyticsReport(game, player)
+    expect(r4.labLevel).toBe(4)
+    expect(r4.hiddenMode).toBe('exact')
+    for (const h of r4.hiddenAttrs) {
+      expect(h.baseCeiling).toBe(personalHiddenCeiling(player, h.key))
+      expect(h.effectiveCeiling).toBeGreaterThanOrEqual(h.baseCeiling!)
+    }
+    expect(analyticsScoutFeeScale(16)).toBe(1)
+    expect(analyticsBonusExpeditions(16)).toBe(0)
+    expect(scoutExpeditionQuota(game, now).limit).toBe(2)
+
+    // LV5（21 阶段）：球探与外派费用 8 折，仍为每日 2 次外派
+    economyOf(game).analytics = 21
+    economyOf(game).balance = 1_000_000
+    expect(analyticsScoutFeeScale(21)).toBe(0.8)
+    expect(analyticsBonusExpeditions(21)).toBe(0)
+    expect(effectiveScoutFee(game, SCOUT_LEVELS[4].fee)).toBe(Math.round(SCOUT_LEVELS[4].fee * 0.8))
+    const target = game.freeStars[0]!
+    const beforeScout = economyOf(game).balance
+    const scoutRes = startScouting(game, target, { source: 'market' }, 5, now)
+    expect(scoutRes.ok, scoutRes.error).toBe(true)
+    expect(beforeScout - economyOf(game).balance).toBe(Math.round(SCOUT_LEVELS[4].fee * 0.8))
+
+    // 满级（25 阶段）：额外 +1 次每日市场外外派（共 3 次/日），且享受 8 折费用
+    economyOf(game).analytics = 25
+    expect(analyticsBonusExpeditions(25)).toBe(1)
+    expect(scoutExpeditionQuota(game, now).limit).toBe(3)
+    const beforeExp = economyOf(game).balance
+    const pool = [...(game.reserveStars ?? []), ...game.freeStars.slice(1)]
+    const expRes = startScoutExpedition(game, pool, 'ALL', 3, now)
+    expect(expRes.ok, expRes.error).toBe(true)
+    expect(beforeExp - economyOf(game).balance).toBe(Math.round(SCOUT_EXPEDITION_LEVELS[2].fee * 0.8))
+    expect(scoutExpeditionQuota(game, now).remaining).toBe(2)
+  })
+
+  it('全天候训练基地：减免曲线单调递增，与场地适应技能乘法叠加且严格不超过 1', () => {
+    expect(weatherFacilitySurfaceMitigation(undefined)).toBe(0)
+    expect(weatherFacilitySurfaceMitigation(1)).toBeCloseTo(0.04, 5)
+    expect(weatherFacilitySurfaceMitigation(25)).toBeCloseTo(0.40, 5)
+
+    expect(weatherFacilityWeatherMitigation(5)).toBe(0)
+    expect(weatherFacilityWeatherMitigation(6)).toBeCloseTo(0.10, 5)
+    expect(weatherFacilityWeatherMitigation(25)).toBeCloseTo(0.50, 5)
+
+    expect(weatherFacilityWindMitigation(10)).toBe(0)
+    expect(weatherFacilityWindMitigation(11)).toBeCloseTo(0.10, 5)
+    expect(weatherFacilityWindMitigation(25)).toBeCloseTo(0.45, 5)
+
+    // 泥地起步基础倍率 0.90：无技能无设施=0.90；仅满级设施=0.94；彩适应(45%)+满级设施(40%)=1-0.1*0.55*0.6=0.967
+    expect(playerEnvironmentStartScale(0.9, 'mud', null, undefined)).toBeCloseTo(0.9, 6)
+    expect(playerEnvironmentStartScale(0.9, 'mud', null, 25)).toBeCloseTo(0.94, 6)
+    const rainbowHolder = { skills: [MUD_ADAPT_SKILL], skillTiers: { [MUD_ADAPT_SKILL]: 'rainbow' as const } }
+    expect(playerEnvironmentStartScale(0.9, 'mud', rainbowHolder, 25)).toBeCloseTo(0.967, 6)
+
+    // 雨天接球/门将脱手与强风缩放
+    expect(effectiveWeatherReceptionScale(0.95, undefined)).toBe(0.95)
+    expect(effectiveWeatherReceptionScale(0.95, 25)).toBeCloseTo(0.975, 6)
+    expect(effectiveWeatherKeeperCatchDelta(-0.04, undefined)).toBe(-0.04)
+    expect(effectiveWeatherKeeperCatchDelta(-0.04, 25)).toBeCloseTo(-0.02, 6)
+    expect(effectiveWeatherWindScale(10)).toBe(1)
+    expect(effectiveWeatherWindScale(25)).toBeCloseTo(0.55, 6)
+  })
+
+  it('全天候训练基地在 2D 引擎（PesEngine 与 MatchEngine）中实际减免雨天接球与强风偏移', () => {
+    const game = createInitialGame(503)
+    const baseHome = teamInputFromLineup(game.roster, game.lineup, {
+      id: 'home', name: '主队', color: '#10b981', accent: '#064e3b',
+    })
+    const baseAway = teamInputFromLineup(structuredClone(game.roster), structuredClone(game.lineup), {
+      id: 'away', name: '客队', color: '#3b82f6', accent: '#1e3a8a',
+    })
+
+    // 1) 雨天接球可控距离：在「基础雨天接不住、满级基地接得住」的边界距离验证 PesEngine
+    const rainEnv: MatchEnvironment = { ...STANDARD_MATCH_ENVIRONMENT, weather: 'rain' }
+    const claimInRain = (weatherStage?: number): boolean => {
+      const home = structuredClone(baseHome)
+      const away = structuredClone(baseAway)
+      if (weatherStage !== undefined) home.weatherStage = weatherStage
+      const engine = new PesEngine({ seed: 11, home, away, knockout: false, durationSeconds: 900, environment: rainEnv })
+      const match = engine.game.match
+      const player = match.teams[0].players.find((p) => p.slot > 0)!
+      for (const other of match.players) {
+        if (other === player) continue
+        other.pos = { x: -45, y: -30 }
+        other.noClaim = 1
+      }
+      const clearReach = 0.78 + player.ab.control * 0.45 + 0.35
+      const rawRainReach = clearReach * matchEnvironmentPhysics(rainEnv).receptionScale
+      const maxLabRainReach = clearReach * effectiveWeatherReceptionScale(matchEnvironmentPhysics(rainEnv).receptionScale, 25)
+      player.pos = { x: (rawRainReach + maxLabRainReach) / 2, y: 0 }
+      player.noClaim = 0
+      match.ball = {
+        x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, spin: 0,
+        owner: -1, frozen: false, lastTouch: -1, meta: null, looseT: 0, saveCd: 0,
+      }
+      ;(match as unknown as { resolvePossession(): void }).resolvePossession()
+      return match.ball.owner === player.pid
+    }
+    expect(claimInRain(undefined)).toBe(false)
+    expect(claimInRain(25)).toBe(true)
+
+    // 2) 强侧风（东风 11m/s）下，满级全天候基地出球的空中偏移严格小于未升级球队
+    const eastWind: MatchEnvironment = { ...STANDARD_MATCH_ENVIRONMENT, windDir: 'E', windSpeed: 11 }
+    const windVyAfterStep = (weatherStage?: number): number => {
+      const home = structuredClone(baseHome)
+      const away = structuredClone(baseAway)
+      if (weatherStage !== undefined) home.weatherStage = weatherStage
+      const engine = new PesEngine({ seed: 12, home, away, knockout: false, durationSeconds: 900, environment: eastWind })
+      const match = engine.game.match
+      const passer = match.teams[0].players[1]!
+      match.ball = {
+        x: 0, y: 0, z: 2.5, vx: 0, vy: 0, vz: 0, spin: 0,
+        owner: -1, frozen: false, lastTouch: passer.pid, meta: { type: 'pass', from: passer.pid }, looseT: 0, saveCd: 0,
+      }
+      ;(match as unknown as { updateBall(dt: number): void }).updateBall(0.2)
+      return match.ball.vy
+    }
+    const vyPlain = windVyAfterStep(undefined)
+    const vyMax = windVyAfterStep(25)
+    expect(vyPlain).toBeLessThan(0)
+    expect(vyMax).toBeLessThan(0)
+    expect(Math.abs(vyMax)).toBeCloseTo(Math.abs(vyPlain) * 0.55, 5)
+
+    // 3) MatchEngine 批量引擎也能携带 weatherStage 并通过 MatchResolution 减免泥地起步惩罚
+    const mudEnv: MatchEnvironment = { ...peakStageEnvironment(200) }
+    const mPlain = new MatchEngine({ seed: 21, home: structuredClone(baseHome), away: structuredClone(baseAway), knockout: false, environment: mudEnv })
+    const homeMax = structuredClone(baseHome)
+    homeMax.weatherStage = 25
+    const mMax = new MatchEngine({ seed: 21, home: homeMax, away: structuredClone(baseAway), knockout: false, environment: mudEnv })
+    const pPlain = mPlain.state.teams[0].players[1]!
+    const pMax = mMax.state.teams[0].players[1]!
+    const scalePlain = (mPlain as unknown as { environmentStartScale(p: typeof pPlain): number }).environmentStartScale(pPlain)
+    const scaleMax = (mMax as unknown as { environmentStartScale(p: typeof pMax): number }).environmentStartScale(pMax)
+    expect(scaleMax).toBeGreaterThan(scalePlain)
+  })
+
+  it('S1–S4 保持无赛季气象；S5+ 确定性生成四季环境，并按 LV4/LV5 触发主场防护（方案 2A）', () => {
+    for (const s of [1, 2, 3, 4]) {
+      expect(seasonMatchEnvironment(12345, s, 15, 'clubA-clubB', 1)).toBeUndefined()
+    }
+    const harsh: MatchEnvironment = {
+      ...STANDARD_MATCH_ENVIRONMENT,
+      id: 'test-harsh',
+      surface: 'mud',
+      weather: 'sandstorm',
+      windDir: 'NW',
+      windSpeed: 11,
+    }
+    expect(homeWeatherProtection(harsh, 15)).toEqual(harsh)
+    const lv4 = homeWeatherProtection(harsh, 16)
+    expect(lv4.weather).toBe('clear')
+    expect(lv4.surface).toBe('mud')
+    expect(lv4.windSpeed).toBeCloseTo(7.2, 1)
+    expect(lv4.subtitle).toContain('主场防护')
+
+    const lv5 = homeWeatherProtection(harsh, 21)
+    expect(lv5.surface).toBe('grass')
+    expect(lv5.weather).toBe('clear')
+    expect(lv5.windSpeed).toBeCloseTo(5.0, 1)
+
+    const lv5Max = homeWeatherProtection(harsh, 25)
+    expect(lv5Max.surface).toBe('grass')
+    expect(lv5Max.weather).toBe('clear')
+    expect(lv5Max.windSpeed).toBeLessThanOrEqual(4)
+
+    // S5 整季 38 轮能覆盖草皮以外的多种天气/场地，且确定性一致
+    const weathers = new Set<string>()
+    const surfaces = new Set<string>()
+    for (let r = 1; r <= 38; r++) {
+      const a = seasonMatchEnvironment(777, 5, r, `home-${r}-away-${r}`, 1)!
+      const b = seasonMatchEnvironment(777, 5, r, `home-${r}-away-${r}`, 1)!
+      expect(a).toEqual(b)
+      weathers.add(a.weather)
+      surfaces.add(a.surface)
+    }
+    expect(weathers.size).toBeGreaterThanOrEqual(3)
+    expect(surfaces.size).toBeGreaterThanOrEqual(3)
+  })
+
+  it('联机 MatchJob 正确透传 environment 与双方 weatherStage', () => {
+    const game = createInitialGame(504)
+    const env = seasonMatchEnvironment(999, 5, 25, 'home-away', 1)!
+    const job: MatchJob = {
+      id: 'q-weather-test',
+      season: 5,
+      divisionId: 'champions',
+      round: 25,
+      legendCoachVersion: 1,
+      environment: env,
+      kickoffAt: Date.UTC(2026, 5, 10, 6, 0, 0),
+      lockedAt: Date.UTC(2026, 5, 10, 5, 30, 0),
+      seed: 1001,
+      gameDayMs: 86_400_000,
+      home: {
+        team: { ...game.aiTeams[0], id: 'club_home' },
+        injuries: {},
+        suspended: [],
+        medical: 10,
+        tacticsStage: 10,
+        stadiumStage: 10,
+        weatherStage: 25,
+        coachId: 'u1',
+      },
+      away: {
+        team: { ...game.aiTeams[1], id: 'club_away' },
+        injuries: {},
+        suspended: [],
+        medical: 10,
+        tacticsStage: 10,
+        stadiumStage: 10,
+        weatherStage: 6,
+        ai: true,
+      },
+    }
+    const result = computeMatchJob(job)
+    expect(result.initialState?.environment).toEqual(env)
+    expect(result.initialState?.teams[0].weatherStage).toBe(25)
+    expect(result.initialState?.teams[1].weatherStage).toBe(6)
+  })
+
+  it('Agent API、MCP 工具与聊天设施分享均完整支持 9 座设施与实验室上限透视', async () => {
+    const game = createInitialGame(505)
+    const eco = economyOf(game)
+    eco.balance = 5_000_000
+    expect(upgradeFacility(game, 'analytics').ok).toBe(true)
+    expect(upgradeFacility(game, 'weather').ok).toBe(true)
+    expect(eco.analytics).toBe(2)
+    expect(eco.weather).toBe(2)
+
+    const now = Date.UTC(2026, 5, 10, 4, 0, 0)
+    const view = agentView(game, now)
+    expect(view.economy.facilities.length).toBe(Object.keys(FACILITIES).length)
+    expect(view.economy.facilities.some((f) => f.id === 'analytics')).toBe(true)
+    expect(view.economy.facilities.some((f) => f.id === 'weather')).toBe(true)
+
+    const player = game.roster[0]!
+    const detail = applyAgentAction(game, { action: 'get_player', playerId: player.id }, now)
+    expect(detail.ok).toBe(true)
+    const ceilings = (detail.result as { analyticsCeilings?: { labLevel: number; mainAttrs: unknown[] } }).analyticsCeilings
+    expect(ceilings?.labLevel).toBe(1)
+    expect(ceilings?.mainAttrs.length).toBeGreaterThan(0)
+
+    const share = buildChatSharedFacilities(game)
+    expect(share.items.length).toBe(9)
+    expect(share.items.some((f) => f.id === 'analytics')).toBe(true)
+    expect(share.items.some((f) => f.id === 'weather')).toBe(true)
+    expect(isValidChatMessage({
+      id: 'm-fac-1',
+      accountId: 'acc-1',
+      username: 'tester',
+      clubId: 'club-1',
+      clubName: game.clubName,
+      clubColor: '#34d399',
+      text: '晒一晒俱乐部设施',
+      at: now,
+      share,
+    })).toBe(true)
+
+    // MCP upgrade_facility schema 包含 analytics 和 weather
+    const server = createFmMcpServer({ server: 'http://example.test', token: 'test' })
+    const client = new Client({ name: 'test', version: '1' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+      const tool = (await client.listTools()).tools.find((t) => t.name === 'upgrade_facility')
+      const enumValues = (tool?.inputSchema as { properties?: { facilityId?: { enum?: string[] } } })?.properties?.facilityId?.enum ?? []
+      expect(enumValues).toContain('analytics')
+      expect(enumValues).toContain('weather')
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+})

@@ -253,6 +253,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
   const rows = formationRows(input.formationId, custom, Object.keys(slotPositions).length ? slotPositions : undefined)
   return {
     tactics: tacticsOf(team.tactics, team.instructions),
+    ...(typeof team.weatherStage === 'number' && team.weatherStage > 0 ? { weatherStage: team.weatherStage } : {}),
     players: rows.map((row) => {
       const player = team.players.find((item) => item.slotId === row.slotId)
       if (!player) throw new Error(`阵容缺少位置 ${row.slotId}`)

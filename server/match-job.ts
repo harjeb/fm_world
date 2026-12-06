@@ -36,6 +36,7 @@ export type LockedTeam = {
   medical: number
   tacticsStage?: number
   stadiumStage?: number
+  weatherStage?: number
   /** 锁定时的教练账号，用于避免中途接管重复获得历史战报/荣誉。 */
   coachId?: string
   /** 锁定时这支队能发挥几成（欠薪 0.5）；没有这一项按 1 算。 */
@@ -69,6 +70,8 @@ export type MatchJob = {
   gameDayMs: number
   /** 没标记的旧任务重算时不引入新教练加成。 */
   legendCoachVersion?: 1
+  /** S5+ 正式赛的比赛日环境（风/场地/天气）；S1–S4 与旧任务缺省为标准晴夜草皮。 */
+  environment?: import('../src/game/match/environment.ts').MatchEnvironment
   home: LockedTeam
   away: LockedTeam
   /** 10 分钟联机直播期间由双方教练发起的带时间戳喊话列表，重算后同步回赛果与赛后 2D 回放。 */
@@ -143,10 +146,12 @@ export function computeMatchJobWithTrace(
   const shootoutOffset = knockout ? job.competition?.aggregateOffset : undefined
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
+  if (typeof job.home.weatherStage === 'number' && job.home.weatherStage > 0) home.weatherStage = job.home.weatherStage
+  if (typeof job.away.weatherStage === 'number' && job.away.weatherStage > 0) away.weatherStage = job.away.weatherStage
   const extraTimeVersion = knockout ? job.competition?.extraTimeVersion : undefined
   const engine: GameEngine = live
-    ? new PesEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
-    : new MatchEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
+    ? new PesEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), ...(job.environment ? { environment: job.environment } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
+    : new MatchEngine({ seed: job.seed, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), ...(job.environment ? { environment: job.environment } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   if (live && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
   const initialState = live ? engine.serialize() : undefined

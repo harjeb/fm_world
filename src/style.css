@@ -2736,6 +2736,24 @@ button.nm-recent:hover { background: var(--raised); }
 .scout-exp-launch-box { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .scout-exp-current { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; margin: 6px 0; }
 
+/* ---------- 运动科学实验室 · 本队球员上限评估 ---------- */
+.lab-ceilings { margin-top: 14px; padding: 12px 14px; border-radius: var(--radius); background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--accent); }
+.lab-ceilings-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 8px; }
+.lab-ceilings-title { display: inline-flex; align-items: center; gap: 7px; }
+.lab-ceilings-title h3 { margin: 0; font-size: 14.5px; }
+.lab-peak-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; font-size: 12.5px; }
+.lab-subhead { margin: 8px 0 6px; font-size: 12px; color: var(--muted); }
+.lab-chip-grid { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.lab-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
+.lab-room { padding: 0 5px; border-radius: 999px; background: rgba(79, 208, 138, 0.14); color: var(--good); font-weight: 600; font-size: 11px; }
+.lab-room.is-full { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+.lab-hidden-chip.tone-elite { border-color: rgba(245, 184, 65, 0.45); }
+.lab-hidden-chip.tone-elite b { color: var(--warn); }
+.lab-hidden-chip.tone-high { border-color: rgba(79, 208, 138, 0.4); }
+.lab-hidden-chip.tone-high b { color: var(--good); }
+.lab-hidden-chip.tone-solid { border-color: rgba(96, 165, 250, 0.35); }
+.lab-hidden-hint { margin: 8px 0 0; }
+
 /* ---------- 技能书商店 ---------- */
 .shop-grid {
   display: grid;

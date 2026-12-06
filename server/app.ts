@@ -132,6 +132,7 @@ import { TRAINING_ENERGY_COST } from '../src/game/training.ts'
 import {
   SCOUT_LEVELS,
   SCOUT_EXPEDITION_LEVELS,
+  effectiveScoutFee,
   startScouting,
   deleteScoutReport,
   visibleScoutReports,
@@ -1790,6 +1791,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         medical: 25,
         tacticsStage: 25,
         stadiumStage: 25,
+        weatherStage: 25,
         ai: true,
       }
     }
@@ -1842,6 +1844,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       medical: game ? economyOf(game).medical : sharedWorld.aiClubs?.[clubId]?.economy.medical ?? 1,
       tacticsStage: game ? economyOf(game).tactics : sharedWorld.aiClubs?.[clubId]?.economy.tactics,
       stadiumStage: game ? economyOf(game).stadium : sharedWorld.aiClubs?.[clubId]?.economy.stadium ?? 1,
+      weatherStage: game ? economyOf(game).weather : sharedWorld.aiClubs?.[clubId]?.economy.weather ?? 1,
       // 内部机制：锁定时冻结的本赛季教练磨合名单（见 legend-coach-bond.ts）。
       ...(coachBond.length ? { coachBond } : {}),
       // 锁定时还欠薪：这场只发挥一半。
@@ -2304,7 +2307,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function publicFacilities(economy: AIClubState['economy'] | undefined) {
     if (!economy) return undefined
-    return { stadium: economy.stadium, academy: economy.academy, medical: economy.medical, shop: economy.shop, sponsor: economy.sponsor, psychology: economy.psychology, tactics: economy.tactics }
+    return {
+      stadium: economy.stadium,
+      academy: economy.academy,
+      medical: economy.medical,
+      shop: economy.shop,
+      sponsor: economy.sponsor,
+      psychology: economy.psychology,
+      tactics: economy.tactics,
+      analytics: economy.analytics ?? 1,
+      weather: economy.weather ?? 1,
+    }
   }
   const publicPlayerCA = (player: Player): number => displayCA(caOf(player.attrs, player.positions.GK > 0))
 
@@ -3725,7 +3738,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const theirs = home ? live.input.away : live.input.home
       const traceInfo = liveTraceHeaderOf(id)
       return {
-        context: { isLeague: true, round: live.input.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
+        context: { isLeague: true, round: live.input.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true, ...(live.input.environment ? { environment: live.input.environment } : {}) },
         engineState: live.state,
         instructions: [],
         lineup: structuredClone(mine.team.lineup),
@@ -3748,7 +3761,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!live.state || mine.coachId !== account.id) continue
       const traceInfo = liveTraceHeaderOf(id)
       return {
-        context: { isLeague: false, mode: 'cup', cupId: `season-${cup.id}`, cupFixtureId: fixture.id, round: fixture.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true },
+        context: { isLeague: false, mode: 'cup', cupId: `season-${cup.id}`, cupFixtureId: fixture.id, round: fixture.round, opponentId: theirs.team.id, opponentName: theirs.team.name, seed: live.input.seed, homeAway: home ? 'home' : 'away', durationSeconds: LOGIC_MATCH_SECONDS, offside: true, ...(live.input.environment ? { environment: live.input.environment } : {}) },
         engineState: live.state, instructions: [], lineup: structuredClone(mine.team.lineup), startedAt: live.input.kickoffAt, coachPausesLeft: 0, preplayed: true,
         ...(live.input.competition?.extraTimeVersion === 1 ? { extendedLive: true as const } : {}),
         liveJobId: id,
@@ -5492,8 +5505,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           settleDueAuctions()
           const t = now()
           const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === body.level)
+          const expFee = expConfig ? effectiveScoutFee(agentAccount.game, expConfig.fee) : undefined
           const committedFromBalance = Math.max(0, committedFunds(market.auctions, agentAccount.id) - transferBudgetAvailable(agentAccount.game))
-          if (expConfig && economyOf(agentAccount.game).balance - committedFromBalance < expConfig.fee) {
+          if (expFee !== undefined && economyOf(agentAccount.game).balance - committedFromBalance < expFee) {
             await sendJson(400, { ok: false, error: '可用余额不足，其他领先的竞拍已占用部分资金', revision: agentAccount.revision, game: agentState() }, true)
             return
           }
@@ -6122,7 +6136,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (candidate && (market.auctions.some(a => a.playerId === playerId && a.endsAt > t) || sharedAvailable(candidate, t))) player = untrainedPlayer(candidate)
       }
       if (!player || account.game.roster.some(p => p.id === playerId)) return json(res, 400, { error: '球员不在指定的球探目标中' })
-      const fee = SCOUT_LEVELS.find(item => item.level === level)?.fee
+      const baseFee = SCOUT_LEVELS.find(item => item.level === level)?.fee
+      const fee = baseFee !== undefined ? effectiveScoutFee(account.game, baseFee) : undefined
       const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
       if (fee !== undefined && economyOf(account.game).balance - committedFromBalance < fee) {
         return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
@@ -6158,8 +6173,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return json(res, 400, { error: '球探外派参数无效' })
       }
       const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === level)!
+      const expFee = effectiveScoutFee(account.game, expConfig.fee)
       const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
-      if (economyOf(account.game).balance - committedFromBalance < expConfig.fee) {
+      if (economyOf(account.game).balance - committedFromBalance < expFee) {
         return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
       }
       const t = now()
@@ -7082,7 +7098,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const incomingEco = body.game.economy
         const serverEco = account.game.economy
         if (incomingEco && serverEco) {
-          const facilityBumped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => incomingEco[id] > serverEco[id])
+          const facilityBumped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => (incomingEco[id] ?? 1) > (serverEco[id] ?? 1))
           if (facilityBumped) {
             await sendJson(409, { error: '设施升级须通过官方升级接口提交以同步扣减设施预算与余额，请刷新页面后重试', revision: account.revision, game: publicGame(account) }, true)
             return

@@ -165,7 +165,9 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
 
     // 删除已完成外派记录
     expect(deleteScoutExpedition(game, exp1.expedition!.id, readyAt).ok).toBe(true)
-    expect(agentView(game, readyAt).scouting.expeditionLevels).toEqual(SCOUT_EXPEDITION_LEVELS)
+    expect(agentView(game, readyAt).scouting.expeditionLevels).toEqual(
+      SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: item.fee })),
+    )
 
     // MCP 工具暴露检查
     const server = createFmMcpServer({ server: 'http://example.test', token: 'test' })

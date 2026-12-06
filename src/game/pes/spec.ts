@@ -248,6 +248,8 @@ export interface PesTeam {
   /** simV2：旧滑杆模式下上抢者滞回节流状态。 */
   legacyPressEvalAt?: number
   legacyPressOwnerPid?: number
+  /** 俱乐部全天候训练基地阶段（1–25）；缺省时不做设施减免，兼容旧回放。 */
+  weatherStage?: number
 }
 
 export type BallMetaType = 'pass' | 'cross' | 'shot' | 'blocked' | 'clear' | 'loose' | 'save'

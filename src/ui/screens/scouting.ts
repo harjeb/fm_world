@@ -3,6 +3,7 @@ import {
   MAX_SCOUT_REPORTS,
   SCOUT_EXPEDITION_LEVELS,
   SCOUT_LEVELS,
+  effectiveScoutFee,
   formatScoutDuration,
   scoutCeilingTierLabel,
   scoutExpeditionQuota,
@@ -16,7 +17,7 @@ import {
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, type ScoutSubject } from '../../game/scout-rating.ts'
 import { DETAILED_POSITION_LABELS } from '../../game/detailed-positions.ts'
 import { ROLES } from '../../game/data/roles.ts'
-import { economyOf } from '../../game/economy.ts'
+import { analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from '../../game/economy.ts'
 import { transferWindowOpen } from '../../game/market.ts'
 import { isMainAttr, mainAttrsFor } from '../../game/scale.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
@@ -113,7 +114,11 @@ export function renderScoutControls(playerId: string, source: ScoutSource, clubI
   const pending = reports.some(r => r.readyAt > now)
   const pool = leaguePositionSubjects(game)
   const references = positionReferences(pool)
-  return `<section class="scout-section"><div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；隐藏属性为估计值，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => `<option value="${x.level}">${x.level}级 · ${x.fee.toLocaleString()} · ${formatScoutDuration(x.minutes)} · 隐藏±${x.maxError} · ${scoutCeilingTierLabel(x)}</option>`).join('')}</select></label><button class="btn small primary" data-action="scout-start" data-player="${esc(playerId)}" data-source="${source}"${clubId ? ` data-club="${esc(clubId)}"` : ''} ${pending ? 'disabled' : ''}>确认考察</button></div>${reports.map(r => renderScoutReport(r, pool, now, references)).join('')}</section>`
+  return `<section class="scout-section"><div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；隐藏属性为估计值，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => {
+    const fee = effectiveScoutFee(game, x.fee)
+    const disc = fee < x.fee ? '（8折）' : ''
+    return `<option value="${x.level}">${x.level}级 · ${fee.toLocaleString()}${disc} · ${formatScoutDuration(x.minutes)} · 隐藏±${x.maxError} · ${scoutCeilingTierLabel(x)}</option>`
+  }).join('')}</select></label><button class="btn small primary" data-action="scout-start" data-player="${esc(playerId)}" data-source="${source}"${clubId ? ` data-club="${esc(clubId)}"` : ''} ${pending ? 'disabled' : ''}>确认考察</button></div>${reports.map(r => renderScoutReport(r, pool, now, references)).join('')}</section>`
 }
 
 function renderExpeditionCandidate(
@@ -193,7 +198,10 @@ export function renderScoutPanel(): string {
   const expeditions = [...(game.scoutExpeditions ?? [])].sort((a, b) => b.startedAt - a.startedAt)
   const quota = scoutExpeditionQuota(game, now)
   const hasPendingExp = expeditions.some((exp) => exp.readyAt > now)
-  const balance = economyOf(game).balance
+  const eco = economyOf(game)
+  const balance = eco.balance
+  const labDiscount = analyticsScoutFeeScale(eco.analytics) < 1
+  const labBonusExp = analyticsBonusExpeditions(eco.analytics) > 0
   const defaultExpLevel = balance >= 150_000 ? 5 : balance >= 80_000 ? 4 : 3
   const pool = leaguePositionSubjects(game)
   const references = positionReferences(pool)
@@ -210,6 +218,7 @@ export function renderScoutPanel(): string {
       <div class="scout-expedition-head">
         <h3>球探外派寻人（市场外发掘）</h3>
         ${tag(`今日剩余 ${quota.remaining} / ${quota.limit} 次`, quota.remaining > 0 ? 'gold' : '')}
+        ${labDiscount ? tag(labBonusExp ? '实验室满级 · 8折 +1次/日' : '实验室 LV5 · 费用 8 折', 'info') : ''}
         <span class="muted small">00:00 刷新</span>
       </div>
       <p class="hint">${
@@ -221,7 +230,9 @@ export function renderScoutPanel(): string {
         <label>目标位置 <select data-scout-exp-pos data-keep-value>${EXPEDITION_POS_OPTIONS.map((opt) => `<option value="${opt.id}">${opt.label}</option>`).join('')}</select></label>
         <label>外派等级 <select data-scout-exp-level data-keep-value>${SCOUT_EXPEDITION_LEVELS.map((cfg) => {
           const scoutCfg = SCOUT_LEVELS.find((s) => s.level === cfg.level)!
-          return `<option value="${cfg.level}" ${cfg.level === defaultExpLevel ? 'selected' : ''}>${cfg.level}级 · ${cfg.fee.toLocaleString()} · ${formatScoutDuration(cfg.minutes)} · ${cfg.count}人 · ${scoutCeilingTierLabel(scoutCfg)}</option>`
+          const fee = effectiveScoutFee(game, cfg.fee)
+          const disc = fee < cfg.fee ? '（8折）' : ''
+          return `<option value="${cfg.level}" ${cfg.level === defaultExpLevel ? 'selected' : ''}>${cfg.level}级 · ${fee.toLocaleString()}${disc} · ${formatScoutDuration(cfg.minutes)} · ${cfg.count}人 · ${scoutCeilingTierLabel(scoutCfg)}</option>`
         }).join('')}</select></label>
         <button class="btn small primary" data-action="scout-expedition-start" ${hasPendingExp || quota.remaining <= 0 ? 'disabled' : ''}>${
           hasPendingExp ? '外派进行中…' : quota.remaining <= 0 ? '今日次数已用完' : '派球探外派寻人'

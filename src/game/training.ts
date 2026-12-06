@@ -289,7 +289,7 @@ const FACILITY_IDS: FacilityId[] = ['stadium', 'academy', 'medical', 'shop', 'sp
 function stageSnapshot(session: TrainingSession): TrainingSession['facilityLevels'] {
   const levels = session.facilityLevels
   if (!levels) return undefined
-  if (session.facilityStageVersion !== FACILITY_STAGE_VERSION) {
+  if ((session.facilityStageVersion ?? 1) < 3) {
     for (const id of FACILITY_IDS) {
       if (id === 'psychology' || id === 'tactics') continue
       const value = levels[id]
@@ -299,6 +299,8 @@ function stageSnapshot(session: TrainingSession): TrainingSession['facilityLevel
     // 旧培养快照里的商店/赞助商同时包含培养加成，拆出来以后由新设施继承。
     levels.psychology ??= levels.shop
     levels.tactics ??= levels.sponsor
+    session.facilityStageVersion = FACILITY_STAGE_VERSION
+  } else if (session.facilityStageVersion !== FACILITY_STAGE_VERSION) {
     session.facilityStageVersion = FACILITY_STAGE_VERSION
   }
   return levels

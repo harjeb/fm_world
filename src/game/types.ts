@@ -1440,7 +1440,7 @@ export type AITeam = AITeamDef & {
   coachBond?: CoachBondDesignation
 }
 
-export type FacilityId = 'stadium' | 'academy' | 'medical' | 'shop' | 'sponsor' | 'psychology' | 'tactics'
+export type FacilityId = 'stadium' | 'academy' | 'medical' | 'shop' | 'sponsor' | 'psychology' | 'tactics' | 'analytics' | 'weather'
 
 export type EconomyState = {
   balance: number
@@ -1455,7 +1455,7 @@ export type EconomyState = {
   lastFanChange?: number
   /** 欠球员的工资（发薪时余额不够的部分）；不为 0 时球员在比赛里只发挥一半。 */
   wageArrears?: number
-  /** 设施用的是“阶段”数值（1–25）；2 表示已从旧的 1–5 等级迁移过；3 加了心理/战术两座设施。 */
+  /** 设施用的是“阶段”数值（1–25）；2 表示已从旧的 1–5 等级迁移过；3 加了心理/战术两座设施；4 加了运动科学实验室与全天候训练基地。 */
   stageVersion?: number
   stadium: number
   academy: number
@@ -1468,6 +1468,10 @@ export type EconomyState = {
   psychology: number
   /** 战术研究室：视野、预判、无球跑动、防守站位成长。 */
   tactics: number
+  /** 运动科学实验室：解锁本队球员主/隐藏属性上限透视，满级联动球探优惠与外派次数。 */
+  analytics: number
+  /** 全天候训练基地：全队场地/天气/强风适应减免，高级提供主场极端天气防护。 */
+  weather: number
   lastIncomeRound: number
 }
 

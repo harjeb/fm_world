@@ -84,6 +84,8 @@ const FACILITY_ICONS: Record<FacilityId, IconName> = {
   tactics: 'tactics',
   shop: 'bag',
   sponsor: 'badge',
+  analytics: 'analytics',
+  weather: 'weather',
 }
 
 const FACILITY_SHORT_LABEL: Record<FacilityId, string> = {
@@ -94,6 +96,8 @@ const FACILITY_SHORT_LABEL: Record<FacilityId, string> = {
   tactics: '战术',
   shop: '商店',
   sponsor: '赞助',
+  analytics: '实验室',
+  weather: '全天候',
 }
 
 function pendingKindLabel(kind: ChatShareRequest['kind']): string {

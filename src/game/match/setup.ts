@@ -172,18 +172,24 @@ export function simulateAIvsAIState(
   homeStadiumStage?: number,
   seasonIndex?: number,
   knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
+  environment?: import('./environment.ts').MatchEnvironment,
+  weatherStages?: { home?: number; away?: number },
 ) {
   const bondOptions = (team: AITeam) => {
     const ids = coachBondIdsFor(team.id, team, team.players, seasonIndex ?? 0)
     return ids.length ? { coachBondIds: ids } : {}
   }
   const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, ...bondOptions(home) }), chemistry, now, gameDayMs)
+  const awayInput = withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
+  if (typeof weatherStages?.home === 'number' && weatherStages.home > 0) homeInput.weatherStage = weatherStages.home
+  if (typeof weatherStages?.away === 'number' && weatherStages.away > 0) awayInput.weatherStage = weatherStages.away
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     home: homeInput,
-    away: withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs),
+    away: awayInput,
+    ...(environment ? { environment } : {}),
     knockout,
     ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
     ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
@@ -403,6 +409,14 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   if (context.isLeague || context.mode === 'cup') {
     if (context.homeAway === 'home') playerInput.stadiumStage = game.economy?.stadium ?? 1
     else aiInput.stadiumStage = game.aiClubs?.[ai.id]?.economy.stadium ?? 1
+  }
+  // 全天候训练基地：玩家全模式（含巅峰之路无尽环境）生效；AI 在联赛与杯赛中按其俱乐部设施阶段生效。
+  if (typeof game.economy?.weather === 'number' && game.economy.weather > 0) {
+    playerInput.weatherStage = game.economy.weather
+  }
+  if (context.isLeague || context.mode === 'cup') {
+    const aiWeather = game.aiClubs?.[ai.id]?.economy.weather
+    if (typeof aiWeather === 'number' && aiWeather > 0) aiInput.weatherStage = aiWeather
   }
   if (rulesVersion === undefined) {
     const pes = new PesEngine({

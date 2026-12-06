@@ -1345,7 +1345,7 @@ const BASE_ACHIEVEMENTS: readonly AchievementDef[] = [
     id: 'feat_all_facilities_max',
     category: 'dynasty_extreme',
     title: '帝国基地',
-    desc: '俱乐部全部 7 座设施悉数升至满级 5 级',
+    desc: `俱乐部全部 ${TOTAL_FACILITIES} 座设施悉数升至满级 5 级`,
     target: TOTAL_FACILITIES,
     unit: '座',
     reward: { clubTitle: 'feat_all_facilities_max' },
@@ -1527,7 +1527,7 @@ export function syncUnlockedAchievements(game: GameState, now = Date.now()): boo
 }
 
 function defaultAIContext(state: AIClubState, team?: Pick<AITeam, 'players'>): AchievementContext {
-  const levels = (Object.keys(FACILITIES) as FacilityId[]).map((id) => facilityLevel(state.economy[id]))
+  const levels = (Object.keys(FACILITIES) as FacilityId[]).map((id) => facilityLevel(state.economy[id] ?? 1))
   return {
     peakCleared: 0,
     legendWins: 0,

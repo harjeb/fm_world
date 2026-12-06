@@ -19,6 +19,7 @@ import { releaseChance, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts
 import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
+import { ownPlayerAnalyticsReport, type HiddenCeilingGrade } from '../../game/analytics-lab.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
 import { CA_STOPS, attrBarHtml, attrBreakthroughBadge, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
@@ -36,6 +37,68 @@ import { ageProfileOf } from '../../game/age-profile.ts'
 import { appearanceSummaryText } from '../../game/appearance.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { playerBackJersey } from '../kit-showcase.ts'
+
+const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
+  ordinary: 'dim',
+  solid: 'info',
+  high: 'good',
+  elite: 'gold',
+}
+
+function renderOwnAnalyticsPanel(player: Player): string {
+  const report = ownPlayerAnalyticsReport(game, player)
+  const mainChips = report.mainAttrs.map((entry) => {
+    const title = `基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用突破/荣誉加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
+    const roomBadge = entry.remainingBonusRoom > 0
+      ? `<small class="lab-room">+${entry.remainingBonusRoom}</small>`
+      : `<small class="lab-room is-full">已满</small>`
+    return `<span class="lab-chip" title="${esc(title)}"><span>${esc(attrLabel(entry.key))}</span><b>${entry.current}</b><span class="muted">/</span>${attrHeat(entry.effectiveCeiling)}${roomBadge}</span>`
+  }).join('')
+
+  let hiddenHtml = ''
+  if (report.hiddenMode === 'locked') {
+    hiddenHtml = `<p class="hint lab-hidden-hint">运动科学实验室当前为 <b>LV${report.labLevel}</b>：升至 <b>LV2</b> 解锁 11 项隐藏属性个人上限分档，<b>LV3</b> 解锁 ±2 估值，<b>LV4</b> 解锁精确个人上限（26–40）。</p>`
+  } else {
+    const hiddenLabel =
+      report.hiddenMode === 'exact'
+        ? '隐藏属性个人上限（LV4+ 精确值 · 含荣誉/教练联动有效上限）'
+        : report.hiddenMode === 'approx'
+          ? '隐藏属性个人上限（LV3 估值 ±2 · 升级 LV4 解锁精确值）'
+          : '隐藏属性个人上限分档（LV2 档位 · 升级 LV3 解锁 ±2 估值）'
+    const hiddenChips = report.hiddenAttrs.map((entry) => {
+      const tone = entry.grade ? HIDDEN_GRADE_TONE[entry.grade] : 'dim'
+      if (report.hiddenMode === 'exact') {
+        const capText = entry.effectiveCeiling && entry.baseCeiling && entry.effectiveCeiling > entry.baseCeiling
+          ? `<b>${entry.baseCeiling}</b><small class="muted">→${entry.effectiveCeiling}</small>`
+          : `<b>${entry.baseCeiling}</b>`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(entry.gradeLabel ?? '')}"><span>${esc(attrLabel(entry.key))}</span><small class="muted">${entry.current}/</small>${capText}</span>`
+      }
+      if (report.hiddenMode === 'approx') {
+        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(entry.gradeLabel ?? '')}"><span>${esc(attrLabel(entry.key))}</span><b>≈${entry.est}</b><small class="muted">(${entry.min}–${entry.max})</small></span>`
+      }
+      return `<span class="lab-chip lab-hidden-chip tone-${tone}"><span>${esc(attrLabel(entry.key))}</span><b>${esc(entry.gradeLabel ?? '—')}</b></span>`
+    }).join('')
+    hiddenHtml = `<div class="lab-subhead">${hiddenLabel}</div><div class="lab-chip-grid">${hiddenChips}</div>`
+  }
+
+  return `<section class="lab-ceilings" data-analytics-lab-level="${report.labLevel}">
+    <div class="lab-ceilings-head">
+      <div class="lab-ceilings-title">
+        ${icon('analytics', 15)}
+        <h3>运动科学实验室 · 球员上限评估</h3>
+        ${tag(`LV${report.labLevel}`, report.labLevel >= 4 ? 'gold' : 'info')}
+      </div>
+      <div class="lab-peak-summary">
+        <span>基础峰值 CA <b>${report.basePeakCa}</b></span>
+        <span>当前有效峰值 CA <b>${report.effectivePeakCa}</b></span>
+        <small class="muted">单项加成封顶 +${report.maxTotalBonus}</small>
+      </div>
+    </div>
+    <div class="lab-subhead">主属性（当前 / 当前有效上限 · 右标为剩余可突破/荣誉加成空间）</div>
+    <div class="lab-chip-grid">${mainChips}</div>
+    ${hiddenHtml}
+  </section>`
+}
 
 function cardRows(player: Player): string {
   const cards = playerCards(game, player.id)
@@ -232,6 +295,7 @@ export function renderDetailOverlay(): string {
             ${detailOwned && !isYouthTrainee(player) && !isTsubasaPlayer(player) ? `<button type="button" class="btn wide ${playerNotForSale ? '' : 'ghost'}" style="margin-top:8px" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${playerNotForSale ? '已设为非卖品，AI 不会对该球员报价；点击恢复接收报价' : '标记为非卖品后，AI 不会对该球员发起转会报价'}">${icon(playerNotForSale ? 'lock' : 'unlock', 14)}${playerNotForSale ? '已设为非卖品（点击取消）' : '设为非卖品（屏蔽 AI 报价）'}</button>` : ''}
           </section>
         </div>
+        ${detailOwned && !isYouthTrainee(player) ? renderOwnAnalyticsPanel(player) : ''}
         ${owned && player.history?.length ? `<section class="profile-history"><h3>${worn ? `${esc(cardName(worn))}的培养记录` : '培养记录'}</h3><div class="log compact">${player.history.slice(-8).reverse().map((entry) => `<div class="log-row"><div class="log-head"><b>${esc(entry.title)}</b></div><p>${esc(trainingLogText(entry, gk))}</p></div>`).join('')}</div></section>` : ''}
       </div>
     </div>

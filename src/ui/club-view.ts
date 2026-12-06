@@ -138,7 +138,7 @@ const FACILITY_IDS = Object.keys(FACILITIES) as FacilityId[]
 
 function publicFacilityStages(economy: EconomyState | undefined): WorldPublicClub['facilities'] {
   if (!economy) return undefined
-  return Object.fromEntries(FACILITY_IDS.map((id) => [id, economy[id]]))
+  return Object.fromEntries(FACILITY_IDS.map((id) => [id, economy[id] ?? 1]))
 }
 
 /** 电脑球队的设施等级：比如“球场 3级2阶”。 */

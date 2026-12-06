@@ -3,7 +3,7 @@ import { beijingDayIndex, GAME_DAY_MS, nextBeijingMidnight } from './calendar.ts
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
 import { mainDetailedPosition, POSITION_LINE_OF, type PositionLine } from './detailed-positions.ts'
-import { economyOf } from './economy.ts'
+import { analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
 import { hiddenPotentialSummary, type HiddenPotentialSummary } from './hidden-ceilings.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
@@ -69,6 +69,11 @@ export const SCOUT_LEVELS: readonly ScoutLevelConfig[] = [
   { level: 4, fee: 30_000, days: 0.25, hours: 0.5, minutes: 30, maxError: 2, ceilingMode: 'approx', peakCaError: 20, ceilingError: 20 },
   { level: 5, fee: 60_000, days: 0.125, hours: 0.25, minutes: 15, maxError: 1, ceilingMode: 'exact', peakCaError: 0, ceilingError: 0 },
 ]
+
+export function effectiveScoutFee(game: Pick<GameState, 'economy'>, baseFee: number): number {
+  const scale = analyticsScoutFeeScale(game.economy?.analytics)
+  return scale === 1 ? baseFee : Math.round((baseFee * scale) / 100) * 100
+}
 
 export function formatScoutDuration(minutes: number): string {
   if (minutes < 60) return `${minutes}分钟`
@@ -352,7 +357,8 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   if (!ALL_ATTRIBUTES.every(key => Number.isFinite(player.attrs[key]) && player.attrs[key] >= 0 && (isMainAttr(key, isGk) || (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) || player.attrs[key] <= HIDDEN_ATTR_HARD_MAX))) return fail('属性无效')
   const detached = { ...game, economy: game.economy && { ...game.economy } }
   const economy = economyOf(detached)
-  if (!Number.isSafeInteger(economy.balance) || economy.balance < config.fee) return fail('余额不足或无效')
+  const fee = effectiveScoutFee(detached, config.fee)
+  if (!Number.isSafeInteger(economy.balance) || economy.balance < fee) return fail('余额不足或无效')
   const snapshot = ALL_ATTRIBUTES.map(key => player.attrs[key])
   const seedKey = JSON.stringify([player.id, target.source, clubId ?? null, config.level, player.version ?? 0, isGk, snapshot])
   const rng = derivedRng(game.seed, seedKey)
@@ -365,33 +371,34 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   const hiddenPotential = hiddenPotentialSummary(player, { includeLimits: config.level >= 3 })
   const report: ScoutReport = {
     id: `scout-seq-${game.seed}-${now}-${sequence}`, playerId: player.id, playerName: player.name,
-    source: target.source, ...(clubId ? { clubId } : {}), level: config.level, fee: config.fee,
+    source: target.source, ...(clubId ? { clubId } : {}), level: config.level, fee,
     startedAt: now, readyAt: now + durationMs,
     positions: { ...player.positions }, ...(player.detailedPositions ? { detailedPositions: { ...player.detailedPositions } } : {}),
     isGk, estimatedAttrs, snapshotLabel: player.version > 0 ? `装备版本 v${player.version}` : '原始版本',
     mainCeilings,
     hiddenPotential,
   }
-  economy.balance -= config.fee
+  economy.balance -= fee
   game.economy = economy
   ledger.scoutReportSeq = sequence
   game.scoutReports = [...reports, report]
   return { ok: true, report }
 }
 
-/** 球探外派每日剩余次数（按北京时间 00:00 重置）。 */
+/** 球探外派每日剩余次数（按北京时间 00:00 重置；运动科学实验室满级 25/25 额外 +1 次）。 */
 export function scoutExpeditionQuota(
-  game: Pick<GameState, 'scoutExpeditionDaily'>,
+  game: Pick<GameState, 'scoutExpeditionDaily' | 'economy'>,
   now = Date.now(),
 ): { used: number; remaining: number; limit: number; resetAt: number } {
   const day = beijingDayIndex(now)
+  const limit = SCOUT_EXPEDITION_DAILY_LIMIT + analyticsBonusExpeditions(game.economy?.analytics)
   const used = game.scoutExpeditionDaily?.day === day && Number.isFinite(game.scoutExpeditionDaily.used)
     ? Math.max(0, Math.floor(game.scoutExpeditionDaily.used))
     : 0
   return {
     used,
-    remaining: Math.max(0, SCOUT_EXPEDITION_DAILY_LIMIT - used),
-    limit: SCOUT_EXPEDITION_DAILY_LIMIT,
+    remaining: Math.max(0, limit - used),
+    limit,
     resetAt: nextBeijingMidnight(now),
   }
 }
@@ -433,12 +440,13 @@ export function startScoutExpedition(
   }
   const quota = scoutExpeditionQuota(game, now)
   if (quota.remaining <= 0) {
-    return fail(`今日球探外派次数已用完（每日 ${SCOUT_EXPEDITION_DAILY_LIMIT} 次，北京时间 00:00 刷新）`)
+    return fail(`今日球探外派次数已用完（每日 ${quota.limit} 次，北京时间 00:00 刷新）`)
   }
   const detached = { ...game, economy: game.economy && { ...game.economy } }
   const economy = economyOf(detached)
-  if (!Number.isSafeInteger(economy.balance) || economy.balance < expConfig.fee) {
-    return fail(`余额不足：${expConfig.level}级外派需要 ${expConfig.fee.toLocaleString()}`)
+  const fee = effectiveScoutFee(detached, expConfig.fee)
+  if (!Number.isSafeInteger(economy.balance) || economy.balance < fee) {
+    return fail(`余额不足：${expConfig.level}级外派需要 ${fee.toLocaleString()}`)
   }
 
   const ownIds = new Set(game.roster.map((p) => p.id))
@@ -524,14 +532,14 @@ export function startScoutExpedition(
     id: `exp-seq-${game.seed}-${now}-${sequence}`,
     position,
     level: expConfig.level,
-    fee: expConfig.fee,
+    fee,
     startedAt: now,
     readyAt,
     expiresAt: readyAt + windowMs,
     candidates,
   }
 
-  economy.balance -= expConfig.fee
+  economy.balance -= fee
   game.economy = economy
   ledger.scoutExpeditionSeq = sequence
   game.scoutExpeditionDaily = { day: beijingDayIndex(now), used: quota.used + 1 }

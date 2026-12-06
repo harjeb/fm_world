@@ -11,6 +11,11 @@
  */
 import type { SkillId, SkillTier } from '../types.ts'
 import {
+  weatherFacilitySurfaceMitigation,
+  weatherFacilityWeatherMitigation,
+  weatherFacilityWindMitigation,
+} from '../economy.ts'
+import {
   WIND_DIRECTIONS,
   WEATHER_LABELS,
   SURFACE_LABELS,
@@ -232,21 +237,229 @@ export type AdaptationHolder = {
   skillTiers?: Partial<Record<SkillId, SkillTier>>
 }
 
-/** 单个球员在该环境下的起步/转向倍率：先吃场地惩罚，再由适应技能按档位抵消。 */
+/** 单个球员在该环境下的起步/转向倍率：先吃场地惩罚，再由适应技能与全天候训练基地乘法叠加抵消。 */
 export function playerEnvironmentStartScale(
   baseScale: number,
   surface: SurfaceId,
   holder?: AdaptationHolder | null,
+  weatherStage?: number,
 ): number {
   if (baseScale >= 1) return 1
-  const mitigation = adaptationMitigation(holder?.skills, holder?.skillTiers, surface)
+  const skillMitigation = adaptationMitigation(holder?.skills, holder?.skillTiers, surface)
+  const facilityMitigation = weatherFacilitySurfaceMitigation(weatherStage)
+  return 1 - (1 - baseScale) * (1 - skillMitigation) * (1 - facilityMitigation)
+}
+
+/** 恶劣天气接球/沙尘高球接应倍率：经全天候训练基地（LV2+）减免后的实际倍率。 */
+export function effectiveWeatherReceptionScale(baseScale: number, weatherStage?: number): number {
+  if (baseScale >= 1) return 1
+  const mitigation = weatherFacilityWeatherMitigation(weatherStage)
+  if (mitigation <= 0) return baseScale
   return 1 - (1 - baseScale) * (1 - mitigation)
+}
+
+/** 雨天门将抱球修正（负值）：经全天候训练基地（LV2+）减免后的实际修正。 */
+export function effectiveWeatherKeeperCatchDelta(baseDelta: number, weatherStage?: number): number {
+  if (baseDelta >= 0) return baseDelta
+  const mitigation = weatherFacilityWeatherMitigation(weatherStage)
+  if (mitigation <= 0) return baseDelta
+  return baseDelta * (1 - mitigation)
+}
+
+/** 强风高空球影响系数：经全天候训练基地（LV3+）减免后的实际风力倍率（1 = 无减免）。 */
+export function effectiveWeatherWindScale(weatherStage?: number): number {
+  const mitigation = weatherFacilityWindMitigation(weatherStage)
+  return mitigation > 0 ? 1 - mitigation : 1
+}
+
+function buildEnvironmentSubtitle(
+  surface: SurfaceId,
+  weather: WeatherId,
+  windDir: WindCompass,
+  windSpeed: number,
+  homeProtected = false,
+): string {
+  const windText = windSpeed > 0.1 ? `${WIND_DIRECTIONS[windDir].label} ${Math.round(windSpeed * 10) / 10}m/s` : '无风'
+  const base = surface === 'grass' && weather === 'clear'
+    ? `标准草皮 · ${windText}`
+    : `${SURFACE_LABELS[surface]} · ${WEATHER_LABELS[weather]} · ${windText}`
+  return homeProtected ? `${base} · 主场防护` : base
+}
+
+/**
+ * 方案 2A：主队全天候训练基地（LV4+）对主场极端环境的防护改造。
+ * - LV4（16–20 阶段，顶棚/挡风改造）：风速削弱 35%，屏蔽沙尘暴；
+ * - LV5 1–4 阶（21–24 阶段，地热+排水草坪）：风速削弱 55%，屏蔽沙尘暴，泥地/雪地转为标准草皮；
+ * - LV5 满级（25 阶段，恒温全顶棚主场）：草皮恒定标准草皮、屏蔽恶劣天气、风速削弱 65% 且封顶 4m/s。
+ */
+export function homeWeatherProtection(
+  environment: MatchEnvironment,
+  homeWeatherStage?: number,
+): MatchEnvironment {
+  if (typeof homeWeatherStage !== 'number' || !Number.isFinite(homeWeatherStage) || homeWeatherStage < 16) {
+    return environment
+  }
+  const stage = Math.floor(homeWeatherStage)
+  let surface: SurfaceId = environment.surface
+  let weather: WeatherId = environment.weather
+  let windSpeed = environment.windSpeed
+
+  if (stage >= 25) {
+    surface = 'grass'
+    weather = 'clear'
+    windSpeed = Math.min(4, Math.round(windSpeed * 0.35 * 10) / 10)
+  } else if (stage >= 21) {
+    if (surface === 'mud' || surface === 'snow') surface = 'grass'
+    if (weather === 'sandstorm') weather = 'clear'
+    windSpeed = Math.round(windSpeed * 0.45 * 10) / 10
+  } else {
+    if (weather === 'sandstorm') weather = 'clear'
+    windSpeed = Math.round(windSpeed * 0.65 * 10) / 10
+  }
+  if (windSpeed < 0.2) windSpeed = 0
+
+  const changed = surface !== environment.surface || weather !== environment.weather || windSpeed !== environment.windSpeed
+  if (!changed) return environment
+
+  return {
+    ...environment,
+    surface,
+    weather,
+    windSpeed,
+    label: `${WEATHER_LABELS[weather]} · ${SURFACE_LABELS[surface]}`,
+    subtitle: buildEnvironmentSubtitle(surface, weather, environment.windDir, windSpeed, true),
+  }
+}
+
+/** 稳定的字符串哈希，用于 S5+ 联赛/杯赛确定性气象生成（不消费比赛 RNG）。 */
+function stringHash32(input: string, seed: number): number {
+  let h = (2166136261 ^ (seed >>> 0)) >>> 0
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 16777619) >>> 0
+  }
+  h ^= h >>> 16
+  h = Math.imul(h, 2246822519) >>> 0
+  h ^= h >>> 13
+  return h >>> 0
+}
+
+/**
+ * 正式赛季（联赛/赛季杯）比赛日环境：
+ * - S1–S4（seasonIndex < 5）：返回 undefined，保持原有标准晴夜草皮与旧赛季逐位一致；
+ * - S5 起（seasonIndex >= 5）：按赛季号、轮次与对阵确定性生成四季天气/场地/风力，并叠加主队全天候训练基地防护。
+ */
+export function seasonMatchEnvironment(
+  seed: number,
+  seasonIndex: number,
+  round: number,
+  matchKey: string,
+  homeWeatherStage?: number,
+): MatchEnvironment | undefined {
+  if (!Number.isFinite(seasonIndex) || seasonIndex < 5) return undefined
+  const h1 = stringHash32(`${seasonIndex}:${round}:${matchKey}:env`, seed)
+  const h2 = stringHash32(`${seasonIndex}:${round}:${matchKey}:wind`, seed ^ 0x9e3779b9)
+  const roll = h1 % 100
+  const r = Math.max(1, Math.round(round))
+
+  let surface: SurfaceId = 'grass'
+  let weather: WeatherId = 'clear'
+  let windSpeed = 0
+
+  if (r <= 10) {
+    // 季初（夏末初秋）：多晴朗微风，偶见阵雨、沙地与沙尘
+    if (roll < 60) {
+      windSpeed = h2 % 3 === 0 ? 4 : 0
+    } else if (roll < 75) {
+      weather = 'rain'
+      windSpeed = h2 % 2 === 0 ? 4 : 8
+    } else if (roll < 85) {
+      surface = 'mud'
+      weather = 'rain'
+      windSpeed = h2 % 2 === 0 ? 4 : 8
+    } else if (roll < 95) {
+      surface = 'sand'
+      windSpeed = h2 % 2 === 0 ? 4 : 8
+    } else {
+      surface = 'sand'
+      weather = 'sandstorm'
+      windSpeed = h2 % 3 === 0 ? 11 : 8
+    }
+  } else if (r <= 20) {
+    // 季中（深秋雨季）：降雨、泥泞与大风增多
+    if (roll < 45) {
+      windSpeed = h2 % 2 === 0 ? 4 : 0
+    } else if (roll < 70) {
+      surface = 'mud'
+      weather = 'rain'
+      windSpeed = h2 % 3 === 0 ? 8 : 4
+    } else if (roll < 85) {
+      weather = 'rain'
+      windSpeed = 8
+    } else if (roll < 95) {
+      windSpeed = h2 % 2 === 0 ? 11 : 8
+    } else {
+      surface = 'sand'
+      weather = 'sandstorm'
+      windSpeed = 8
+    }
+  } else if (r <= 30) {
+    // 冬季赛程：降雪、积雪球场、冷雨泥泞与强风
+    if (roll < 40) {
+      windSpeed = h2 % 2 === 0 ? 4 : 0
+    } else if (roll < 65) {
+      surface = 'snow'
+      weather = 'snow'
+      windSpeed = h2 % 2 === 0 ? 8 : 4
+    } else if (roll < 80) {
+      surface = 'mud'
+      weather = 'rain'
+      windSpeed = 8
+    } else if (roll < 90) {
+      surface = 'snow'
+      windSpeed = h2 % 2 === 0 ? 8 : 4
+    } else {
+      windSpeed = h2 % 2 === 0 ? 11 : 8
+    }
+  } else {
+    // 季末冲刺（春季）：以标准草皮为主，穿插春雨泥泞、强风与风沙
+    if (roll < 55) {
+      windSpeed = h2 % 3 === 0 ? 4 : 0
+    } else if (roll < 75) {
+      surface = 'mud'
+      weather = 'rain'
+      windSpeed = h2 % 2 === 0 ? 8 : 4
+    } else if (roll < 85) {
+      surface = 'sand'
+      windSpeed = h2 % 2 === 0 ? 8 : 4
+    } else if (roll < 95) {
+      windSpeed = h2 % 2 === 0 ? 11 : 8
+    } else {
+      surface = 'sand'
+      weather = 'sandstorm'
+      windSpeed = h2 % 2 === 0 ? 11 : 8
+    }
+  }
+
+  const windDir: WindCompass = windSpeed > 0 ? COMPASS[(h2 >>> 4) % COMPASS.length] : 'S'
+  const raw: MatchEnvironment = {
+    version: MATCH_ENVIRONMENT_VERSION,
+    id: `s${seasonIndex}-r${r}-${(h1 >>> 0).toString(36)}`,
+    label: `${WEATHER_LABELS[weather]} · ${SURFACE_LABELS[surface]}`,
+    subtitle: buildEnvironmentSubtitle(surface, weather, windDir, windSpeed, false),
+    windDir,
+    windSpeed,
+    weather,
+    surface,
+  }
+  return homeWeatherProtection(raw, homeWeatherStage)
 }
 
 /** 展示用：环境的一句话摘要。 */
 export function matchEnvironmentSummary(environment?: MatchEnvironment | null): string {
   if (!environment) return '标准晴夜 · 标准草皮 · 无风'
   const dir = WIND_DIRECTIONS[environment.windDir]
-  const wind = environment.windSpeed > 0.1 ? `${dir.label} ${Math.round(environment.windSpeed)}m/s` : '无风'
-  return `${WEATHER_LABELS[environment.weather]} · ${SURFACE_LABELS[environment.surface]} · ${wind}`
+  const wind = environment.windSpeed > 0.1 ? `${dir.label} ${Math.round(environment.windSpeed * 10) / 10}m/s` : '无风'
+  const protectedTag = environment.subtitle?.includes('主场防护') ? ' · 主场防护' : ''
+  return `${WEATHER_LABELS[environment.weather]} · ${SURFACE_LABELS[environment.surface]} · ${wind}${protectedTag}`
 }

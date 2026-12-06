@@ -180,12 +180,12 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
 
   register('get_state', '读取游戏状态', '读取当前俱乐部、阵容、球员属性、训练进度、赛程、积分榜与进行中比赛。每次决策前先调用。', {}, () => read('/api/agent/state'))
 
-  register('get_player', '查看球员详情', '按 playerId 读取一名球员的可见属性、位置、培养历史、体力与精力。隐藏属性不会返回。', {
+  register('get_player', '查看球员详情', '按 playerId 读取一名本队球员的可见属性、位置、培养历史、体力、精力，以及运动科学实验室按当前等级解锁的主/隐藏属性上限评估（analyticsCeilings）。', {
     playerId: z.string().describe('球员 ID，来自 get_state 的 roster'),
   }, (args) => action('get_player', args))
 
-  register('upgrade_facility', '升级设施', '第 2 赛季起优先消耗董事会本季「独立设施预算」，不足或用完时自动使用俱乐部余额补足。', {
-    facilityId: z.enum(['stadium', 'academy', 'medical', 'shop', 'sponsor', 'psychology', 'tactics']),
+  register('upgrade_facility', '升级设施', '第 2 赛季起优先消耗董事会本季「独立设施预算」，不足或用完时自动使用俱乐部余额补足。支持 stadium / academy / medical / shop / sponsor / psychology / tactics / analytics（运动科学实验室）/ weather（全天候训练基地）。', {
+    facilityId: z.enum(['stadium', 'academy', 'medical', 'shop', 'sponsor', 'psychology', 'tactics', 'analytics', 'weather']),
   }, (args) => action('upgrade_facility', args))
 
   register('board_choose_ambition', '选择董事会赛季目标档位', '休赛期预选下赛季目标档位（safe 稳妥 / expected 基准 / ambitious 野心；升级杯未决时可传 tier 分别为 division1 与 division2 各预选一套），或在开季第 1–6 轮切换/确认本赛季目标档位（按新旧档位差额调整转会预算、设施预算、工资帽与余额；第 7 轮起自动锁定）。', {

@@ -8,8 +8,8 @@ export type { EconomyState, FacilityId } from './types.ts'
 export const STAGES_PER_LEVEL = 5
 export const MAX_FACILITY_LEVEL = 5
 export const MAX_FACILITY_STAGE = STAGES_PER_LEVEL * MAX_FACILITY_LEVEL
-/** 存档里的设施数值从“等级”改成“阶段”的版本号；3 加了心理/战术两座设施。 */
-export const FACILITY_STAGE_VERSION = 3
+/** 存档里的设施数值从“等级”改成“阶段”的版本号；3 加了心理/战术两座设施；4 加了运动科学实验室与全天候训练基地。 */
+export const FACILITY_STAGE_VERSION = 4
 
 export const STARTING_FANS = 1200
 
@@ -77,6 +77,9 @@ export const FACILITIES: Record<FacilityId, { label: string; baseCost: number; i
   // 取代它们原来培养加成的两座设施：同样消耗余额，但只影响培养。
   psychology: { label: '心理辅导室', baseCost: 11000, incomePerLevel: 0 },
   tactics: { label: '战术研究室', baseCost: 12000, incomePerLevel: 0 },
+  // 高阶功能建筑：不直接膨胀培养成长或商业工资帽，提供本队上限透视/球探协同与比赛场地天气适应。
+  analytics: { label: '运动科学实验室', baseCost: 24000, incomePerLevel: 0 },
+  weather: { label: '全天候训练基地', baseCost: 26000, incomePerLevel: 0 },
 }
 
 /** 阶段在等级内的费用倍率：第 5 阶段会升到下个等级，所以明显更贵。 */
@@ -127,20 +130,30 @@ export const validEconomy = (e: EconomyState, seasonIndex?: number): boolean =>
   whole(e.fans, 0, fanCapForSeason(seasonIndex)) && whole(e.lastIncomeRound, 0, Number.MAX_SAFE_INTEGER) &&
   ids.every(id => whole(e[id], 1, MAX_FACILITY_STAGE))
 
-/** 旧存档的迁移：1–5 级换成阶段；旧的商店/赞助商阶段同步给新的心理/战术设施。 */
+/** 旧存档的迁移：1–5 级换成阶段；v2→v3 拆出心理/战术；v3→v4 补齐运动科学实验室与全天候训练基地。 */
 function migrateStages(e: EconomyState): boolean {
-  if (e.stageVersion === FACILITY_STAGE_VERSION) return false
-  const fromLevels = e.stageVersion !== 2
-  for (const id of ids) {
-    if (id === 'psychology' || id === 'tactics') continue
-    const value = e[id]
-    e[id] = fromLevels
-      ? (whole(value, 1, MAX_FACILITY_LEVEL) ? value : 1) * STAGES_PER_LEVEL
-      : clampStage(value)
+  if (e.stageVersion === FACILITY_STAGE_VERSION) {
+    let fixed = false
+    if (!whole(e.analytics, 1, MAX_FACILITY_STAGE)) { e.analytics = STARTING_FACILITY_STAGE; fixed = true }
+    if (!whole(e.weather, 1, MAX_FACILITY_STAGE)) { e.weather = STARTING_FACILITY_STAGE; fixed = true }
+    return fixed
   }
-  // v2 存档里商店/赞助商同时管收入和培养；拆出来以后由新设施接管培养部分。
-  e.psychology = clampStage(e.shop)
-  e.tactics = clampStage(e.sponsor)
+  const prevVersion = e.stageVersion ?? 1
+  if (prevVersion < 3) {
+    const fromLevels = prevVersion !== 2
+    for (const id of ids) {
+      if (id === 'psychology' || id === 'tactics' || id === 'analytics' || id === 'weather') continue
+      const value = e[id]
+      e[id] = fromLevels
+        ? (whole(value, 1, MAX_FACILITY_LEVEL) ? value : 1) * STAGES_PER_LEVEL
+        : clampStage(value)
+    }
+    // v2 存档里商店/赞助商同时管收入和培养；拆出来以后由新设施接管培养部分。
+    e.psychology = clampStage(e.shop)
+    e.tactics = clampStage(e.sponsor)
+  }
+  e.analytics = whole(e.analytics, 1, MAX_FACILITY_STAGE) ? e.analytics : STARTING_FACILITY_STAGE
+  e.weather = whole(e.weather, 1, MAX_FACILITY_STAGE) ? e.weather : STARTING_FACILITY_STAGE
   e.stageVersion = FACILITY_STAGE_VERSION
   return true
 }
@@ -165,6 +178,8 @@ export function economyOf(game: GameState): EconomyState {
       sponsor: STARTING_FACILITY_STAGE,
       psychology: STARTING_FACILITY_STAGE,
       tactics: STARTING_FACILITY_STAGE,
+      analytics: STARTING_FACILITY_STAGE,
+      weather: STARTING_FACILITY_STAGE,
       lastIncomeRound: completed,
     }
   } else {
@@ -210,6 +225,41 @@ export function homeAtmosphereBonus(stadiumStage?: number): number {
   const clamped = clampStage(stadiumStage)
   const ratio = (clamped - 1) / (MAX_FACILITY_STAGE - 1)
   return HOME_ATMOSPHERE_BASE + ratio * HOME_STADIUM_MAX_BONUS
+}
+
+/** 运动科学实验室等级提供的球探费用折扣（LV5 即 21 阶段起享 8 折，0.8）。 */
+export function analyticsScoutFeeScale(analyticsStage?: number): number {
+  if (typeof analyticsStage !== 'number' || !Number.isFinite(analyticsStage)) return 1
+  return facilityLevel(analyticsStage) >= 5 ? 0.8 : 1
+}
+
+/** 运动科学实验室满级（25 阶段 / LV5 5/5）额外提供的每日球探外派次数（+1 次）。 */
+export function analyticsBonusExpeditions(analyticsStage?: number): number {
+  if (typeof analyticsStage !== 'number' || !Number.isFinite(analyticsStage)) return 0
+  return clampStage(analyticsStage) >= MAX_FACILITY_STAGE ? 1 : 0
+}
+
+/** 全天候训练基地提供的场地起步惩罚减免（stage 1 为 4% → stage 25 为 40%，与个人场地适应技能乘法叠加）。 */
+export function weatherFacilitySurfaceMitigation(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage <= 0) return 0
+  const clamped = clampStage(weatherStage)
+  return 0.04 + ((clamped - 1) / (MAX_FACILITY_STAGE - 1)) * 0.36
+}
+
+/** 全天候训练基地提供的恶劣天气接球/门将脱手/沙尘衰减减免（LV2 / 6 阶段起 10% → 25 阶段 50%）。 */
+export function weatherFacilityWeatherMitigation(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage < STAGES_PER_LEVEL + 1) return 0
+  const clamped = clampStage(weatherStage)
+  const span = MAX_FACILITY_STAGE - (STAGES_PER_LEVEL + 1)
+  return 0.10 + ((clamped - (STAGES_PER_LEVEL + 1)) / span) * 0.40
+}
+
+/** 全天候训练基地提供的强风高空球适应减免（LV3 / 11 阶段起 10% → 25 阶段 45%）。 */
+export function weatherFacilityWindMitigation(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage < STAGES_PER_LEVEL * 2 + 1) return 0
+  const clamped = clampStage(weatherStage)
+  const minStage = STAGES_PER_LEVEL * 2 + 1
+  return 0.10 + ((clamped - minStage) / (MAX_FACILITY_STAGE - minStage)) * 0.35
 }
 
 /** 尚未踢本轮比赛时的预计收入（home=false 为客场，不计球场门票）；进球及赢球奖金结算时另加。 */

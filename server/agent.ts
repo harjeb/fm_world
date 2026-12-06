@@ -29,6 +29,7 @@ import {
   SCOUT_LEVELS,
   deleteScoutExpedition,
   deleteScoutReport,
+  effectiveScoutFee,
   scoutExpeditionQuota,
   startScoutExpedition,
   startScouting,
@@ -111,7 +112,26 @@ import { isOverseasCampAction, trainingDate, trainingOptions, type TrainingActiv
 import type { SkillId } from '../src/game/types.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS, ROUTE_SKILL } from '../src/game/data/events.ts'
 import { SKILLS, canLearnSkill, skillCategory } from '../src/game/data/skills.ts'
-import { economyOf, fanCapForSeason, payWageArrears, upgradeFacility, FACILITIES, facilityLevel, facilityRoundIncome, facilityStageChance, facilityStageInLevel, facilityUpgradeCost, homeAtmosphereBonus, type FacilityId } from '../src/game/economy.ts'
+import {
+  analyticsBonusExpeditions,
+  analyticsScoutFeeScale,
+  economyOf,
+  fanCapForSeason,
+  payWageArrears,
+  upgradeFacility,
+  FACILITIES,
+  facilityLevel,
+  facilityRoundIncome,
+  facilityStageChance,
+  facilityStageInLevel,
+  facilityUpgradeCost,
+  homeAtmosphereBonus,
+  weatherFacilitySurfaceMitigation,
+  weatherFacilityWeatherMitigation,
+  weatherFacilityWindMitigation,
+  type FacilityId,
+} from '../src/game/economy.ts'
+import { ownPlayerAnalyticsReport } from '../src/game/analytics-lab.ts'
 import { aiTransferOffers, previewClubSigning, bestMarketValue, buyFreeAgent, listPlayer, cancelListing, releasePlayer, renewContract, signClubPlayer, transferWindowOpen } from '../src/game/market.ts'
 import { isHighOffer, isPlayerNotForSale, setPlayerNotForSale } from '../src/game/transfers.ts'
 import { negotiationDemands, negotiationTerms, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
@@ -437,6 +457,16 @@ function economyView(game: GameState) {
         growthChance: facilityStageChance(stage),
         roundIncome: facilityRoundIncome(economy, facility),
         ...(facility === 'stadium' ? { homeOnly: true, homeAtmosphereRating: Number(homeAtmosphereBonus(stage).toFixed(2)) } : {}),
+        ...(facility === 'analytics' ? {
+          scoutFeeScale: analyticsScoutFeeScale(stage),
+          bonusExpeditions: analyticsBonusExpeditions(stage),
+        } : {}),
+        ...(facility === 'weather' ? {
+          surfaceMitigation: Number(weatherFacilitySurfaceMitigation(stage).toFixed(3)),
+          weatherMitigation: Number(weatherFacilityWeatherMitigation(stage).toFixed(3)),
+          windMitigation: Number(weatherFacilityWindMitigation(stage).toFixed(3)),
+          homeProtectionTier: stage >= 25 ? 'full_dome' : stage >= 21 ? 'heated_pitch' : stage >= 16 ? 'wind_canopy' : 'none',
+        } : {}),
         upgradeCost: facilityUpgradeCost(facility, stage),
       }
     }),
@@ -447,6 +477,7 @@ function playerDetailView(player: GameState['roster'][number], game: GameState, 
   return {
     ...playerView(player, game, now, true),
     autoTraining: autoTrainingView(game, player.id),
+    analyticsCeilings: ownPlayerAnalyticsReport(game, player),
     // 手动详情页只展示历史标题/正文，不展开历史收益。
     history: (player.history ?? []).map((entry) => ({ action: entry.action, week: entry.week, kind: entry.kind, title: entry.title, text: trainingLogText(entry, player.positions.GK > 0) })),
   }
@@ -962,9 +993,9 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     trainingPointTiers: TRAINING_POINT_TIERS,
     seasonCups: game.world?.seasonCups ?? null,
     scouting: {
-      levels: SCOUT_LEVELS,
+      levels: SCOUT_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
       maxReports: MAX_SCOUT_REPORTS,
-      expeditionLevels: SCOUT_EXPEDITION_LEVELS,
+      expeditionLevels: SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
       expeditionQuota: scoutExpeditionQuota(game, now),
     },
     scoutReports: (() => {
@@ -1652,9 +1683,9 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       return {
         ok: true,
         result: {
-          levels: SCOUT_LEVELS,
+          levels: SCOUT_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
           maxReports: MAX_SCOUT_REPORTS,
-          expeditionLevels: SCOUT_EXPEDITION_LEVELS,
+          expeditionLevels: SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
           expeditionQuota: scoutExpeditionQuota(game, now),
           reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)),
           expeditions: visibleScoutExpeditions(game, now).map(exp => scoutExpeditionView(exp, game, now, references)),

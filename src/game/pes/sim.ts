@@ -29,7 +29,14 @@ import {
   type TacticalInstructionsV2,
   type TacticsParams,
 } from './tactics.ts'
-import { isStandardMatchEnvironment, matchEnvironmentPhysics, playerEnvironmentStartScale, type MatchEnvironmentPhysics } from '../match/environment.ts'
+import {
+  effectiveWeatherReceptionScale,
+  effectiveWeatherWindScale,
+  isStandardMatchEnvironment,
+  matchEnvironmentPhysics,
+  playerEnvironmentStartScale,
+  type MatchEnvironmentPhysics,
+} from '../match/environment.ts'
 import {
   DEFAULT_TACTICS,
   emptyStats,
@@ -161,6 +168,8 @@ export interface PesTeamInit {
   /** 第 0 个必须是门将 */
   players: PesPlayerInit[]
   tactics?: Partial<PesTactics>
+  /** 俱乐部全天候训练基地阶段（1–25）；缺省时不做设施减免。 */
+  weatherStage?: number
 }
 
 /** 随机数发生器：状态要能取出来写进存档。PCG32 满足它。 */
@@ -343,6 +352,7 @@ export class PesMatch {
       presser: -1,
       cover: -1,
       marks: init.players.map(() => -1),
+      ...(typeof init.weatherStage === 'number' && init.weatherStage > 0 ? { weatherStage: init.weatherStage } : {}),
     }
     init.players.forEach((row, slot) => {
       const hx = (row.nx - 0.5) * P.L * dir
@@ -544,14 +554,23 @@ export class PesMatch {
     return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p)
   }
 
-  /** 场地适应：环境起步惩罚 × 球员适应技能减免；标准草皮返回 1。 */
+  /** 场地适应：环境起步惩罚 × 球员适应技能减免 × 俱乐部全天候训练基地减免；标准草皮返回 1。 */
   private environmentScale(p: PesPlayer): number {
     const physics = this.envPhysics
     if (physics.playerStartScale >= 1 || !this.environment) return 1
     // 结算模型（PesSettlement）比 ContactModel 多出 gamePlayer；纯 pes2d 对照时没有它。
     const holder = (this.contact as { gamePlayer?: (pid: number) => import('../match/types.ts').MatchPlayerState } | null)
       ?.gamePlayer?.(p.pid) ?? null
-    return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder)
+    const weatherStage = this.teams[p.ti]?.weatherStage
+    return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder, weatherStage)
+  }
+
+  /** 根据出球方所属球队的全天候训练基地阶段计算强风倍率（1 = 无设施减免）。 */
+  private windScaleForBall(fromPid?: number): number {
+    if (typeof fromPid !== 'number' || fromPid < 0) return 1
+    const passer = this.players[fromPid]
+    if (!passer) return 1
+    return effectiveWeatherWindScale(this.teams[passer.ti]?.weatherStage)
   }
 
   private maxAccel(p: PesPlayer): number {
@@ -973,7 +992,7 @@ export class PesMatch {
     const b = this.ball
     const g = this.oppGoalOf(t)
     const spot = { x: g.x - t.dir * this.penaltySpotDepth(), y: (this.rng.float() < 0.5 ? -1 : 1) * (0.8 + this.rng.float() * 2.2) }
-    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot).to
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot, t.weatherStage).to
     const heads = t.players.filter((q) => q !== taker && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
     const runners = heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
     const target = runners[0] ?? heads[0]
@@ -1516,7 +1535,7 @@ export class PesMatch {
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
     // 结算、跑位和争顶都用「按实际飞行推演出的首次触地点」；出脚仍瞄标称点。
-    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(p.pos, spot).to
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(p.pos, spot, this.teams[p.ti]?.weatherStage).to
     const verdict = this.contact!.pass(this, p, mate, landing, 'cross', setPiece)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
@@ -1528,17 +1547,20 @@ export class PesMatch {
     p.mode = 'idle'
   }
 
-  private predictCrossLanding(from: Vec2, nominal: Vec2): { to: Vec2; seconds: number } {
-    return this.predictFirstGroundContact(crossLaunch(from, nominal))
+  private predictCrossLanding(from: Vec2, nominal: Vec2, weatherStage?: number): { to: Vec2; seconds: number } {
+    return this.predictFirstGroundContact(crossLaunch(from, nominal), weatherStage)
   }
 
-  private predictFirstGroundContact(flight: AirborneBall): { to: Vec2; seconds: number } {
+  private predictFirstGroundContact(flight: AirborneBall, weatherStage?: number): { to: Vec2; seconds: number } {
     const ball = { ...flight }
     const dt = this.spec.DT
     const physics = this.envPhysics
+    const windScale = effectiveWeatherWindScale(weatherStage)
+    const windAx = physics.windX * physics.windAccel * windScale
+    const windAy = physics.windY * physics.windAccel * windScale
     let seconds = 0
     while (seconds < 6 && (ball.z > 0.01 || ball.vz > 0.01)) {
-      advanceAirVelocity(ball, dt, physics.windX * physics.windAccel, physics.windY * physics.windAccel)
+      advanceAirVelocity(ball, dt, windAx, windAy)
       ball.x += ball.vx * dt
       ball.y += ball.vy * dt
       seconds += dt
@@ -1595,7 +1617,7 @@ export class PesMatch {
     const fall = (b.vz + Math.sqrt(b.vz * b.vz + 19.62 * Math.max(0, b.z))) / 9.81
     const land = b.meta?.type === 'shot' || isStandardMatchEnvironment(this.environment)
       ? { x: b.x + b.vx * fall, y: b.y + b.vy * fall }
-      : this.predictFirstGroundContact(b).to
+      : this.predictFirstGroundContact(b, this.teams[attTi]?.weatherStage).to
     const att: PesPlayer[] = []
     const def: PesPlayer[] = []
     for (const t of this.teams) {
@@ -3030,7 +3052,8 @@ export class PesMatch {
     const f = (1 - Math.exp(-k * t)) / k
     // 空中球要算上风的位移，和 updateBall 用同一套推进规则（射门同样排除在外）。
     const wind = b.z > 0.05 && b.meta?.type !== 'shot' ? this.envPhysics : null
-    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * t * t : 0
+    const windScale = wind && wind.windAccel > 0 ? this.windScaleForBall(b.meta?.from) : 1
+    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * windScale * t * t : 0
     return {
       x: b.x + b.vx * f + (wind ? wind.windX * drift : 0),
       y: b.y + b.vy * f + (wind ? wind.windY * drift : 0),
@@ -3059,7 +3082,8 @@ export class PesMatch {
     if (b.z > 0.01 || b.vz > 0.01) {
       // 判定结果已确定的射门沿用原轨迹。
       const wind = b.meta?.type === 'shot' ? null : this.envPhysics
-      advanceAirVelocity(b, dt, wind ? wind.windX * wind.windAccel : 0, wind ? wind.windY * wind.windAccel : 0)
+      const windScale = wind && wind.windAccel > 0 ? this.windScaleForBall(b.meta?.from) : 1
+      advanceAirVelocity(b, dt, wind ? wind.windX * wind.windAccel * windScale : 0, wind ? wind.windY * wind.windAccel * windScale : 0)
     } else {
       const sp = len(b.vx, b.vy)
       if (sp > 0.02) {
@@ -3119,9 +3143,10 @@ export class PesMatch {
     const claimants: PesPlayer[] = []
     let best: PesPlayer | null = null
     let bd = 1e9
-    // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1）。
-    const receptionScale = this.envPhysics.receptionScale
+    // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1），经各队全天候训练基地减免。
+    const baseReceptionScale = this.envPhysics.receptionScale
     for (const t of this.teams) {
+      const receptionScale = effectiveWeatherReceptionScale(baseReceptionScale, t.weatherStage)
       for (const p of t.players) {
         if (!eligible(p)) continue
         const d = dist(p.pos, b)

@@ -34,8 +34,8 @@ import { clampMainAttrsToCaps, effectiveMainCaps, maxTotalMainCaps } from './pea
  * 全部是确定性的：同一份存档、同一个种子、同一天，结果完全一样。
  */
 
-/** 设施列表，顺序也是电脑球队的升级偏好：先修球场，再修青训。 */
-export const AI_FACILITIES: readonly FacilityId[] = ['stadium', 'academy', 'medical', 'psychology', 'tactics', 'shop', 'sponsor']
+/** 设施列表，顺序也是电脑球队的升级偏好：先修球场，再修青训，中后期同步建全天候训练基地与实验室。 */
+export const AI_FACILITIES: readonly FacilityId[] = ['stadium', 'academy', 'medical', 'psychology', 'tactics', 'shop', 'sponsor', 'weather', 'analytics']
 
 type TierProfile = {
   /** 开局余额。 */
@@ -301,7 +301,7 @@ export function createAIClub(club: Pick<WorldClub, 'id' | 'tier'>, seed: number)
     economy: {
       balance: Math.round(profile.balance * (0.8 + rng.float() * 0.4)),
       fans: Math.round(profile.fans * (0.8 + rng.float() * 0.4)),
-      stageVersion: 3,
+      stageVersion: 4,
       stadium: stage,
       academy: Math.max(floor, stage - rng.int(3)),
       medical: Math.max(floor, stage - rng.int(4)),
@@ -309,6 +309,8 @@ export function createAIClub(club: Pick<WorldClub, 'id' | 'tier'>, seed: number)
       sponsor: Math.max(floor, stage - rng.int(4)),
       psychology: Math.max(floor, stage - rng.int(3)),
       tactics: Math.max(floor, stage - rng.int(4)),
+      analytics: Math.max(1, stage - 6 - rng.int(3)),
+      weather: Math.max(1, stage - 6 - rng.int(3)),
       lastIncomeRound: 0,
     },
     progress: 0,
@@ -961,7 +963,7 @@ export function backfillAITierIncome(
 /** 当前买得起的最便宜的那次升级要多少钱。 */
 function cheapestUpgrade(state: AIClubState, tier: TierId): number | null {
   const costs = AI_FACILITIES
-    .map((id) => facilityUpgradeCost(id, state.economy[id]))
+    .map((id) => facilityUpgradeCost(id, state.economy[id] ?? 1))
     .filter((cost): cost is number => cost != null)
   return costs.length ? Math.min(...costs) : null
 }
@@ -971,7 +973,7 @@ function upgradeOneFacility(state: AIClubState, tier: TierId, seed: number, floo
   const budget = state.economy.balance - floor
   if (budget <= 0) return 0
   const options = AI_FACILITIES
-    .map((id) => ({ id, stage: state.economy[id], cost: facilityUpgradeCost(id, state.economy[id]) }))
+    .map((id) => ({ id, stage: state.economy[id] ?? 1, cost: facilityUpgradeCost(id, state.economy[id] ?? 1) }))
     .filter((option) => option.cost != null && option.cost <= budget)
     .sort((a, b) => a.stage - b.stage || AI_FACILITIES.indexOf(a.id) - AI_FACILITIES.indexOf(b.id))
   if (!options.length) return 0
