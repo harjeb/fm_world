@@ -250,6 +250,8 @@ export interface PesTeam {
   legacyPressOwnerPid?: number
   /** 俱乐部全天候训练基地阶段（1–25）；缺省时不做设施减免，兼容旧回放。 */
   weatherStage?: number
+  /** 联赛/杯赛主队标记，启用 LV4+ 主场专属环境适应加深。 */
+  weatherHomeAdvantage?: boolean
 }
 
 export type BallMetaType = 'pass' | 'cross' | 'shot' | 'blocked' | 'clear' | 'loose' | 'save'

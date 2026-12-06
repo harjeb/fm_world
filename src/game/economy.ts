@@ -262,6 +262,20 @@ export function weatherFacilityWindMitigation(weatherStage?: number): number {
   return 0.10 + ((clamped - minStage) / (MAX_FACILITY_STAGE - minStage)) * 0.35
 }
 
+/**
+ * 全天候训练基地提供的「主场专属环境适应加深」（仅联赛/杯赛主队生效，与基础减免乘法叠加，客队不享受）：
+ * - LV4（16–20 阶段）：+15%；
+ * - LV5 1–4 阶（21–24 阶段）：+25%；
+ * - LV5 满级（25 阶段）：+35%。
+ */
+export function weatherFacilityHomeMastery(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage < STAGES_PER_LEVEL * 3 + 1) return 0
+  const clamped = clampStage(weatherStage)
+  if (clamped >= MAX_FACILITY_STAGE) return 0.35
+  if (clamped >= STAGES_PER_LEVEL * 4 + 1) return 0.25
+  return 0.15
+}
+
 /** 尚未踢本轮比赛时的预计收入（home=false 为客场，不计球场门票）；进球及赢球奖金结算时另加。 */
 export function projectedRoundIncome(
   economy: EconomyState,

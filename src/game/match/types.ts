@@ -139,6 +139,8 @@ export type MatchTeamState = {
   stadiumStage?: number
   /** 俱乐部全天候训练基地阶段（1–25）；减免恶劣场地/天气/强风惩罚，缺省为 0 以兼容旧回放。 */
   weatherStage?: number
+  /** 是否在己方正式赛主场作战（联赛/杯赛主队为 true），启用 LV4+ 主场专属环境适应加深。 */
+  weatherHomeAdvantage?: boolean
   players: MatchPlayerState[]
   bench: MatchPlayerState[]
   autoSubs?: AutoSubPlan
@@ -384,6 +386,8 @@ export type MatchTeamInput = {
   stadiumStage?: number
   /** 俱乐部全天候训练基地阶段（1–25）；减免恶劣场地/天气/强风惩罚。 */
   weatherStage?: number
+  /** 是否在己方正式赛主场作战（联赛/杯赛主队为 true），启用 LV4+ 主场专属环境适应加深。 */
+  weatherHomeAdvantage?: boolean
   /** 是否启用 AI 主教练临场战术调度与智能换人。 */
   aiCoach?: boolean
   autoShout?: boolean

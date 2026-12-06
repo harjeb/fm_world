@@ -195,6 +195,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     ...(input.chemistry && Object.keys(input.chemistry).length ? { chemistry: { ...input.chemistry } } : {}),
     ...(side === 'home' && typeof input.stadiumStage === 'number' && input.stadiumStage > 0 ? { stadiumStage: input.stadiumStage } : {}),
     ...(typeof input.weatherStage === 'number' && input.weatherStage > 0 ? { weatherStage: input.weatherStage } : {}),
+    ...(side === 'home' && input.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
     ...(effectiveInstructions
       ? {
           ...(input.tacticalStyle ? { tacticalStyle: input.tacticalStyle } : {}),

@@ -146,7 +146,10 @@ export function computeMatchJobWithTrace(
   const shootoutOffset = knockout ? job.competition?.aggregateOffset : undefined
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
-  if (typeof job.home.weatherStage === 'number' && job.home.weatherStage > 0) home.weatherStage = job.home.weatherStage
+  if (typeof job.home.weatherStage === 'number' && job.home.weatherStage > 0) {
+    home.weatherStage = job.home.weatherStage
+    home.weatherHomeAdvantage = true
+  }
   if (typeof job.away.weatherStage === 'number' && job.away.weatherStage > 0) away.weatherStage = job.away.weatherStage
   const extraTimeVersion = knockout ? job.competition?.extraTimeVersion : undefined
   const engine: GameEngine = live

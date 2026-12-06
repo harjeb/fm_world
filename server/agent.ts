@@ -126,6 +126,7 @@ import {
   facilityStageInLevel,
   facilityUpgradeCost,
   homeAtmosphereBonus,
+  weatherFacilityHomeMastery,
   weatherFacilitySurfaceMitigation,
   weatherFacilityWeatherMitigation,
   weatherFacilityWindMitigation,
@@ -465,7 +466,8 @@ function economyView(game: GameState) {
           surfaceMitigation: Number(weatherFacilitySurfaceMitigation(stage).toFixed(3)),
           weatherMitigation: Number(weatherFacilityWeatherMitigation(stage).toFixed(3)),
           windMitigation: Number(weatherFacilityWindMitigation(stage).toFixed(3)),
-          homeProtectionTier: stage >= 25 ? 'full_dome' : stage >= 21 ? 'heated_pitch' : stage >= 16 ? 'wind_canopy' : 'none',
+          homeMasteryBonus: Number(weatherFacilityHomeMastery(stage).toFixed(3)),
+          homeWindBuffer: stage >= 25 ? 0.35 : stage >= 21 ? 0.30 : stage >= 16 ? 0.20 : 0,
         } : {}),
         upgradeCost: facilityUpgradeCost(facility, stage),
       }

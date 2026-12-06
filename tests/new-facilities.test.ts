@@ -10,6 +10,7 @@ import {
   facilityUpgradeCost,
   MAX_FACILITY_STAGE,
   upgradeFacility,
+  weatherFacilityHomeMastery,
   weatherFacilitySurfaceMitigation,
   weatherFacilityWeatherMitigation,
   weatherFacilityWindMitigation,
@@ -163,19 +164,30 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     expect(weatherFacilityWindMitigation(11)).toBeCloseTo(0.10, 5)
     expect(weatherFacilityWindMitigation(25)).toBeCloseTo(0.45, 5)
 
-    // 泥地起步基础倍率 0.90：无技能无设施=0.90；仅满级设施=0.94；彩适应(45%)+满级设施(40%)=1-0.1*0.55*0.6=0.967
+    // LV4–LV5 主场专属适应加深（仅主队生效）
+    expect(weatherFacilityHomeMastery(15)).toBe(0)
+    expect(weatherFacilityHomeMastery(16)).toBeCloseTo(0.15, 5)
+    expect(weatherFacilityHomeMastery(21)).toBeCloseTo(0.25, 5)
+    expect(weatherFacilityHomeMastery(25)).toBeCloseTo(0.35, 5)
+
+    // 泥地起步基础倍率 0.90：无技能无设施=0.90；仅满级设施=0.94；彩适应(45%)+满级设施(40%)=0.967；满级主场再叠+35%=1-0.1*0.6*0.65=0.961
     expect(playerEnvironmentStartScale(0.9, 'mud', null, undefined)).toBeCloseTo(0.9, 6)
     expect(playerEnvironmentStartScale(0.9, 'mud', null, 25)).toBeCloseTo(0.94, 6)
+    expect(playerEnvironmentStartScale(0.9, 'mud', null, 25, true)).toBeCloseTo(0.961, 6)
     const rainbowHolder = { skills: [MUD_ADAPT_SKILL], skillTiers: { [MUD_ADAPT_SKILL]: 'rainbow' as const } }
     expect(playerEnvironmentStartScale(0.9, 'mud', rainbowHolder, 25)).toBeCloseTo(0.967, 6)
+    expect(playerEnvironmentStartScale(0.9, 'mud', rainbowHolder, 25, true)).toBeCloseTo(0.97855, 5)
 
-    // 雨天接球/门将脱手与强风缩放
+    // 雨天接球/门将脱手与强风缩放（含主场非对称加深）
     expect(effectiveWeatherReceptionScale(0.95, undefined)).toBe(0.95)
     expect(effectiveWeatherReceptionScale(0.95, 25)).toBeCloseTo(0.975, 6)
+    expect(effectiveWeatherReceptionScale(0.95, 25, true)).toBeCloseTo(1 - 0.05 * 0.5 * 0.65, 6)
     expect(effectiveWeatherKeeperCatchDelta(-0.04, undefined)).toBe(-0.04)
     expect(effectiveWeatherKeeperCatchDelta(-0.04, 25)).toBeCloseTo(-0.02, 6)
+    expect(effectiveWeatherKeeperCatchDelta(-0.04, 25, true)).toBeCloseTo(-0.04 * 0.5 * 0.65, 6)
     expect(effectiveWeatherWindScale(10)).toBe(1)
     expect(effectiveWeatherWindScale(25)).toBeCloseTo(0.55, 6)
+    expect(effectiveWeatherWindScale(25, true)).toBeCloseTo(0.55 * 0.65, 6)
   })
 
   it('全天候训练基地在 2D 引擎（PesEngine 与 MatchEngine）中实际减免雨天接球与强风偏移', () => {
@@ -218,10 +230,11 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
 
     // 2) 强侧风（东风 11m/s）下，满级全天候基地出球的空中偏移严格小于未升级球队
     const eastWind: MatchEnvironment = { ...STANDARD_MATCH_ENVIRONMENT, windDir: 'E', windSpeed: 11 }
-    const windVyAfterStep = (weatherStage?: number): number => {
+    const windVyAfterStep = (weatherStage?: number, weatherHomeAdvantage?: boolean): number => {
       const home = structuredClone(baseHome)
       const away = structuredClone(baseAway)
       if (weatherStage !== undefined) home.weatherStage = weatherStage
+      if (weatherHomeAdvantage) home.weatherHomeAdvantage = true
       const engine = new PesEngine({ seed: 12, home, away, knockout: false, durationSeconds: 900, environment: eastWind })
       const match = engine.game.match
       const passer = match.teams[0].players[1]!
@@ -234,9 +247,12 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     }
     const vyPlain = windVyAfterStep(undefined)
     const vyMax = windVyAfterStep(25)
+    const vyMaxHome = windVyAfterStep(25, true)
     expect(vyPlain).toBeLessThan(0)
     expect(vyMax).toBeLessThan(0)
+    expect(vyMaxHome).toBeLessThan(0)
     expect(Math.abs(vyMax)).toBeCloseTo(Math.abs(vyPlain) * 0.55, 5)
+    expect(Math.abs(vyMaxHome)).toBeCloseTo(Math.abs(vyPlain) * 0.55 * 0.65, 5)
 
     // 3) MatchEngine 批量引擎也能携带 weatherStage 并通过 MatchResolution 减免泥地起步惩罚
     const mudEnv: MatchEnvironment = { ...peakStageEnvironment(200) }
@@ -251,7 +267,7 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     expect(scaleMax).toBeGreaterThan(scalePlain)
   })
 
-  it('S1–S4 保持无赛季气象；S5+ 确定性生成四季环境，并按 LV4/LV5 触发主场防护（方案 2A）', () => {
+  it('S1–S4 保持无赛季气象；S5+ 确定性生成四季环境，LV4/LV5 完整保留雨雪泥沙仅缓和极端强风', () => {
     for (const s of [1, 2, 3, 4]) {
       expect(seasonMatchEnvironment(12345, s, 15, 'clubA-clubB', 1)).toBeUndefined()
     }
@@ -259,33 +275,45 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
       ...STANDARD_MATCH_ENVIRONMENT,
       id: 'test-harsh',
       surface: 'mud',
-      weather: 'sandstorm',
+      weather: 'rain',
       windDir: 'NW',
       windSpeed: 11,
     }
+    const moderateWind: MatchEnvironment = { ...harsh, windSpeed: 8 }
     expect(homeWeatherProtection(harsh, 15)).toEqual(harsh)
+    // <= 8 m/s 的常风和雨雪泥地原样保留
+    expect(homeWeatherProtection(moderateWind, 25)).toEqual(moderateWind)
+
+    // > 8 m/s 极端强风按 LV4/LV5/满级分别缓和 20%/30%/35%，但不改变雨/雪/沙尘或泥/雪/沙地
     const lv4 = homeWeatherProtection(harsh, 16)
-    expect(lv4.weather).toBe('clear')
+    expect(lv4.weather).toBe('rain')
     expect(lv4.surface).toBe('mud')
-    expect(lv4.windSpeed).toBeCloseTo(7.2, 1)
-    expect(lv4.subtitle).toContain('主场防护')
+    expect(lv4.windSpeed).toBeCloseTo(8.8, 1)
+    expect(lv4.subtitle).toContain('挡风缓和')
 
     const lv5 = homeWeatherProtection(harsh, 21)
-    expect(lv5.surface).toBe('grass')
-    expect(lv5.weather).toBe('clear')
-    expect(lv5.windSpeed).toBeCloseTo(5.0, 1)
+    expect(lv5.weather).toBe('rain')
+    expect(lv5.surface).toBe('mud')
+    expect(lv5.windSpeed).toBeCloseTo(7.7, 1)
 
     const lv5Max = homeWeatherProtection(harsh, 25)
-    expect(lv5Max.surface).toBe('grass')
-    expect(lv5Max.weather).toBe('clear')
-    expect(lv5Max.windSpeed).toBeLessThanOrEqual(4)
+    expect(lv5Max.weather).toBe('rain')
+    expect(lv5Max.surface).toBe('mud')
+    expect(lv5Max.windSpeed).toBeCloseTo(7.2, 1)
 
-    // S5 整季 38 轮能覆盖草皮以外的多种天气/场地，且确定性一致
+    // 即使满级主场，暴雪+雪地 / 沙尘暴+沙地也全部保留
+    const snowStorm: MatchEnvironment = { ...STANDARD_MATCH_ENVIRONMENT, id: 'snow-1', surface: 'snow', weather: 'snow', windSpeed: 11 }
+    const snowAfter = homeWeatherProtection(snowStorm, 25)
+    expect(snowAfter.surface).toBe('snow')
+    expect(snowAfter.weather).toBe('snow')
+    expect(snowAfter.windSpeed).toBeCloseTo(7.2, 1)
+
+    // S5 整季 38 轮即使主队满级，仍能覆盖草皮以外的多种天气/场地，且确定性一致
     const weathers = new Set<string>()
     const surfaces = new Set<string>()
     for (let r = 1; r <= 38; r++) {
-      const a = seasonMatchEnvironment(777, 5, r, `home-${r}-away-${r}`, 1)!
-      const b = seasonMatchEnvironment(777, 5, r, `home-${r}-away-${r}`, 1)!
+      const a = seasonMatchEnvironment(777, 5, r, `home-${r}-away-${r}`, 25)!
+      const b = seasonMatchEnvironment(777, 5, r, `home-${r}-away-${r}`, 25)!
       expect(a).toEqual(b)
       weathers.add(a.weather)
       surfaces.add(a.surface)
@@ -332,7 +360,9 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     const result = computeMatchJob(job)
     expect(result.initialState?.environment).toEqual(env)
     expect(result.initialState?.teams[0].weatherStage).toBe(25)
+    expect(result.initialState?.teams[0].weatherHomeAdvantage).toBe(true)
     expect(result.initialState?.teams[1].weatherStage).toBe(6)
+    expect(result.initialState?.teams[1].weatherHomeAdvantage).toBeUndefined()
   })
 
   it('Agent API、MCP 工具与聊天设施分享均完整支持 9 座设施与实验室上限透视', async () => {

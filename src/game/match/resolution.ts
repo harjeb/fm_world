@@ -1229,9 +1229,10 @@ export class SettlementKernel {
   /** 传成功之后，接球人离落点多远以内还接得住（超过就变成落点争抢）。传中落点本来就在人群里，放宽。 */
   receptionReach(receiver: MatchPlayerState, type: PassType | undefined): number {
     const base = type === 'cross' ? 8 : 3.4 + this.ratings.eff(receiver, 'anticipation') * 0.02
-    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1），经全天候训练基地减免。
+    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1），经全天候训练基地与主场适应减免。
     const baseWeatherScale = matchEnvironmentPhysics(this.hooks.environment).receptionScale
-    const weatherScale = effectiveWeatherReceptionScale(baseWeatherScale, this.ratings.teamOf?.(receiver.side)?.weatherStage)
+    const receiverTeam = this.ratings.teamOf?.(receiver.side)
+    const weatherScale = effectiveWeatherReceptionScale(baseWeatherScale, receiverTeam?.weatherStage, !!receiverTeam?.weatherHomeAdvantage)
     const magnet = !this.hooks.legacyRules && receiver.skills.includes('sh_ball_magnet')
     if (magnet) this.hooks.markSkill(receiver, 'sh_ball_magnet', true, true)
     const reach = base
@@ -1327,9 +1328,10 @@ export class SettlementKernel {
     const rCatch = !this.hooks.legacyRules
       ? reserveKeeperCatchBonus(gk, shooter, this.ratings.teamOf?.(shooter.side), (this.ratings.matchProgress?.() ?? 0) >= 75 / 90, this.hooks.markSkill)
       : 0
-    // 雨天湿球：门将抱稳概率下降（标准晴天为 0），经全天候训练基地减免。
+    // 雨天湿球：门将抱稳概率下降（标准晴天为 0），经全天候训练基地与主场适应减免。
     const baseWet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
-    const wet = effectiveWeatherKeeperCatchDelta(baseWet, this.ratings.teamOf?.(gk.side)?.weatherStage)
+    const gkTeam = this.ratings.teamOf?.(gk.side)
+    const wet = effectiveWeatherKeeperCatchDelta(baseWet, gkTeam?.weatherStage, !!gkTeam?.weatherHomeAdvantage)
     return clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch + wet, 0.12, 0.92)
   }
 
@@ -1501,10 +1503,11 @@ export class SettlementKernel {
     for (const player of attacking.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, point)
-      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1），经全天候训练基地减免。
+      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1），经全天候训练基地与主场适应减免。
       const longBallScale = effectiveWeatherReceptionScale(
         matchEnvironmentPhysics(this.hooks.environment).longBallReceptionScale,
         attacking.weatherStage,
+        !!attacking.weatherHomeAdvantage,
       )
       if (dist <= 13 * longBallScale) {
         const rawWeight =

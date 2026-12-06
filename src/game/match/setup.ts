@@ -182,7 +182,10 @@ export function simulateAIvsAIState(
   const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, ...bondOptions(home) }), chemistry, now, gameDayMs)
   const awayInput = withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
-  if (typeof weatherStages?.home === 'number' && weatherStages.home > 0) homeInput.weatherStage = weatherStages.home
+  if (typeof weatherStages?.home === 'number' && weatherStages.home > 0) {
+    homeInput.weatherStage = weatherStages.home
+    homeInput.weatherHomeAdvantage = true
+  }
   if (typeof weatherStages?.away === 'number' && weatherStages.away > 0) awayInput.weatherStage = weatherStages.away
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
@@ -410,13 +413,15 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
     if (context.homeAway === 'home') playerInput.stadiumStage = game.economy?.stadium ?? 1
     else aiInput.stadiumStage = game.aiClubs?.[ai.id]?.economy.stadium ?? 1
   }
-  // 全天候训练基地：玩家全模式（含巅峰之路无尽环境）生效；AI 在联赛与杯赛中按其俱乐部设施阶段生效。
+  // 全天候训练基地：玩家全模式（含巅峰之路无尽环境）生效；联赛与杯赛中按主客队分别启用，主队独享 LV4+ 主场适应加深。
   if (typeof game.economy?.weather === 'number' && game.economy.weather > 0) {
     playerInput.weatherStage = game.economy.weather
   }
   if (context.isLeague || context.mode === 'cup') {
     const aiWeather = game.aiClubs?.[ai.id]?.economy.weather
     if (typeof aiWeather === 'number' && aiWeather > 0) aiInput.weatherStage = aiWeather
+    if (context.homeAway === 'home') playerInput.weatherHomeAdvantage = true
+    else aiInput.weatherHomeAdvantage = true
   }
   if (rulesVersion === undefined) {
     const pes = new PesEngine({
