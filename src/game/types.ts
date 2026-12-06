@@ -1,5 +1,5 @@
 import type { ClubCosmeticsState, PublicClubCosmetics } from './club-cosmetics.ts'
-import type { ScoutReport } from './scouting.ts'
+import type { ScoutExpedition, ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
 import type { LegacyDetailedPosition, PitchPosition, PositionLine } from './pitch-zones.ts'
@@ -1807,6 +1807,10 @@ export type GameState = {
   /** 俱乐部董事会目标、独立转会/设施预算、工资帽与考核记录（第 2 赛季起激活）。 */
   board?: BoardState
   scoutReports?: ScoutReport[]
+  /** 球探外派寻人任务（发掘不在当前自由市场的球员，方案 A：先验货再引爆竞拍）。 */
+  scoutExpeditions?: ScoutExpedition[]
+  /** 球探外派每日次数计数（按北京时间自然日重置）。 */
+  scoutExpeditionDaily?: { day: number; used: number }
   /** 全俱乐部共用的回收培养点；旧档不存在时为 0。 */
   trainingPoints?: number
   version: number

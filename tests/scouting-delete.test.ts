@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import type { GameState } from '../src/game/types.ts'
-import { deleteScoutReport, startScouting } from '../src/game/scouting.ts'
+import { SCOUT_LEVELS, deleteScoutReport, startScouting } from '../src/game/scouting.ts'
 
 beforeAll(loadPveContent)
 let app: AppServer | undefined
@@ -44,12 +44,13 @@ it('only deletes completed owned reports, serializes concurrent deletions and pe
   expect(attempts.map(r => r.status).sort()).toEqual([200, 409])
   const deleted = await get(a)
   expect(deleted.game.scoutReports).toHaveLength(0)
-  expect(deleted.game.economy!.balance).toBe(initial.game.economy!.balance - 20000)
+  const level5Fee = SCOUT_LEVELS.find(item => item.level === 5)!.fee
+  expect(deleted.game.economy!.balance).toBe(initial.game.economy!.balance - level5Fee)
   expect((await post(a, 'delete', { reportId: report.id, baseRevision: ready.revision })).status).toBe(409)
   expect((await post(a, 'start', target)).status).toBe(200)
   const again = await get(a)
   expect(again.game.scoutReports![0].id).not.toBe(report.id)
-  expect(again.game.economy!.balance).toBe(initial.game.economy!.balance - 40000)
+  expect(again.game.economy!.balance).toBe(initial.game.economy!.balance - level5Fee * 2)
 
   // Multiple deletions and starts at the same timestamp must never reuse an ID.
   const local = structuredClone(again.game)

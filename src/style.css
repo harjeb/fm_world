@@ -2719,6 +2719,22 @@ button.nm-recent:hover { background: var(--raised); }
 .scout-ratings { display: grid; gap: 4px; }
 .scout-potential { padding: 6px 10px; border-radius: var(--radius); background: var(--panel-2); border-left: 3px solid var(--hidden-attr); color: var(--text-2); font-size: 12.5px; }
 .scout-potential strong { color: var(--hidden-attr); }
+.scout-ceilings { margin: 6px 0; padding: 8px 10px; border-radius: var(--radius); background: var(--panel-2); border-left: 3px solid var(--warn); }
+.scout-ceilings-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 13px; }
+.scout-ceiling-grid { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; }
+.scout-ceiling-chip, .scout-cur-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; }
+.scout-expedition-box { margin: 12px 0; padding: 12px; border-radius: var(--radius); background: var(--panel-2); border: 1px solid var(--line); }
+.scout-expedition-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.scout-expedition-head h3, .scout-reports-section h3 { margin: 0; font-size: 15px; }
+.scout-reports-section { margin-top: 14px; }
+.scout-exp-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.scout-exp-list { display: grid; gap: 10px; }
+.scout-exp-card { padding: 10px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); }
+.scout-exp-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.scout-exp-identity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scout-exp-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.scout-exp-launch-box { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scout-exp-current { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; margin: 6px 0; }
 
 /* ---------- 技能书商店 ---------- */
 .shop-grid {

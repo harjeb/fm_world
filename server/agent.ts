@@ -23,7 +23,26 @@ import { worldWageBill } from '../src/game/world.ts'
 import { previewContractRenewal } from '../src/game/wages.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
-import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visibleScoutReports, type ScoutReport, type ScoutSource, type ScoutTarget, type VisibleScoutReport } from '../src/game/scouting.ts'
+import {
+  MAX_SCOUT_REPORTS,
+  SCOUT_EXPEDITION_LEVELS,
+  SCOUT_LEVELS,
+  deleteScoutExpedition,
+  deleteScoutReport,
+  scoutExpeditionQuota,
+  startScoutExpedition,
+  startScouting,
+  validateScoutExpeditionLaunch,
+  visibleScoutExpeditions,
+  visibleScoutReports,
+  type ScoutExpedition,
+  type ScoutReport,
+  type ScoutSource,
+  type ScoutTarget,
+  type VisibleScoutExpedition,
+  type VisibleScoutReport,
+} from '../src/game/scouting.ts'
+import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
 import { hiddenPotentialSummary } from '../src/game/hidden-ceilings.ts'
@@ -280,6 +299,41 @@ function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date
     stars: rating.stars,
   })) : null
   return { ...report, ready: !!full && report.readyAt <= now, ...(positionRatings ? { positionRatings } : {}) }
+}
+
+function scoutExpeditionView(
+  exp: VisibleScoutExpedition,
+  game: GameState,
+  now = Date.now(),
+  references?: ReturnType<typeof positionReferences>,
+) {
+  const full = 'candidates' in exp && Array.isArray(exp.candidates) ? exp as ScoutExpedition : undefined
+  const refs = full ? (references ?? positionReferences(leaguePositionSubjects(game))) : undefined
+  return {
+    ...exp,
+    ready: !!full && exp.readyAt <= now,
+    expired: now >= exp.expiresAt,
+    ...(full
+      ? {
+          candidates: full.candidates.map((c) => ({
+            ...c,
+            positionRatings: preferredRatingsWithReferences(
+              { attrs: c.estimatedAttrs, positions: c.positions, ...(c.detailedPositions ? { detailedPositions: c.detailedPositions } : {}) },
+              refs!,
+            ).map((rating) => ({
+              position: rating.position,
+              role: rating.role,
+              roleLabel: ROLES[rating.role].label,
+              score: Math.round(rating.score * 100) / 100,
+              reference: Math.round(rating.reference * 100) / 100,
+              percentile: Math.round(rating.percentile * 10) / 10,
+              sampleSize: rating.sampleSize,
+              stars: rating.stars,
+            })),
+          })),
+        }
+      : {}),
+  }
 }
 
 function scoutTarget(game: GameState, options: AgentOptions, body: Record<string, unknown>): { player?: GameState['roster'][number]; target?: ScoutTarget; error?: string } {
@@ -907,11 +961,21 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     trainingPoints: Number.isSafeInteger(game.trainingPoints) && (game.trainingPoints ?? 0) >= 0 ? game.trainingPoints ?? 0 : 0,
     trainingPointTiers: TRAINING_POINT_TIERS,
     seasonCups: game.world?.seasonCups ?? null,
-    scouting: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS },
+    scouting: {
+      levels: SCOUT_LEVELS,
+      maxReports: MAX_SCOUT_REPORTS,
+      expeditionLevels: SCOUT_EXPEDITION_LEVELS,
+      expeditionQuota: scoutExpeditionQuota(game, now),
+    },
     scoutReports: (() => {
       const reports = visibleScoutReports(game, now)
       const references = reports.some(report => 'estimatedAttrs' in report && report.estimatedAttrs) ? positionReferences(leaguePositionSubjects(game)) : {}
       return reports.map(report => scoutReportView(report, game, now, references))
+    })(),
+    scoutExpeditions: (() => {
+      const exps = visibleScoutExpeditions(game, now)
+      const references = exps.some(exp => 'candidates' in exp && exp.candidates.length > 0) ? positionReferences(leaguePositionSubjects(game)) : {}
+      return exps.map(exp => scoutExpeditionView(exp, game, now, references))
     })(),
     honors: {
       trophies: (game.pve?.trophies ?? []).map(trophy => ({ ...trophy })),
@@ -1585,13 +1649,67 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'get_scout_reports': {
       const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
+      return {
+        ok: true,
+        result: {
+          levels: SCOUT_LEVELS,
+          maxReports: MAX_SCOUT_REPORTS,
+          expeditionLevels: SCOUT_EXPEDITION_LEVELS,
+          expeditionQuota: scoutExpeditionQuota(game, now),
+          reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)),
+          expeditions: visibleScoutExpeditions(game, now).map(exp => scoutExpeditionView(exp, game, now, references)),
+        },
+      }
     }
     case 'delete_scout_report': {
       const result = deleteScoutReport(game, body.reportId, now)
       if (!result.ok) return result
       const references = positionReferences(leaguePositionSubjects(game))
       return { ok: true, result: { ...result, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
+    }
+    case 'start_scout_expedition': {
+      const offMarketPool = [
+        ...game.freeStars.filter((p) => !isLocalFreeAgentAvailable(game, p, now)),
+        ...(game.reserveStars ?? []),
+      ]
+      const result = startScoutExpedition(game, offMarketPool, body.position ?? 'ALL', body.level, now)
+      if (!result.ok || !result.expedition) return { ok: false, error: result.error ?? '无法发起球探外派' }
+      const visible = scoutExpeditionView(visibleScoutExpeditions(game, now).find((item) => item.id === result.expedition!.id)!, game, now)
+      return { ok: true, result: { expedition: visible, expeditionQuota: scoutExpeditionQuota(game, now), balance: economyOf(game).balance } }
+    }
+    case 'launch_scout_expedition_auction': {
+      const checked = validateScoutExpeditionLaunch(game, body.expeditionId, body.playerId, now)
+      if (!checked.ok) return checked
+      const targetId = checked.candidate.playerId
+      let target = game.freeStars.find((p) => p.id === targetId)
+      let fromReserve = false
+      if (!target) {
+        const reserve = (game.reserveStars ?? []).find((p) => p.id === targetId)
+        if (reserve) {
+          target = untrainedPlayer(reserve)
+          fromReserve = true
+        }
+      }
+      if (!target) return { ok: false, error: `${checked.candidate.playerName} 已离开候选池` }
+      const prevReleased = target.releasedToMarket
+      target.releasedToMarket = true
+      if (fromReserve) game.freeStars.push(target)
+      const signed = buyFreeAgent(game, targetId)
+      if (!signed.ok) {
+        if (fromReserve) game.freeStars.pop()
+        else if (prevReleased === undefined) delete target.releasedToMarket
+        else target.releasedToMarket = prevReleased
+        return signed
+      }
+      if (fromReserve) game.reserveStars = (game.reserveStars ?? []).filter((p) => p.id !== targetId)
+      checked.candidate.launchedAt = now
+      return { ok: true, result: { signed: true, playerId: targetId, playerName: checked.candidate.playerName } }
+    }
+    case 'delete_scout_expedition': {
+      const result = deleteScoutExpedition(game, body.expeditionId, now)
+      if (!result.ok) return result
+      const references = positionReferences(leaguePositionSubjects(game))
+      return { ok: true, result: { ...result, expeditions: visibleScoutExpeditions(game, now).map(exp => scoutExpeditionView(exp, game, now, references)) } }
     }
     case 'preview_training': {
       const playerId = text(body.playerId)

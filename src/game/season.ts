@@ -366,6 +366,13 @@ function skipCalendar(game: GameState, delta: number, now: number): { ok: boolea
     report.startedAt -= delta
     report.readyAt -= delta
   }
+  // 球探外派任务（进行中或 12 小时查看窗口内）同步随游戏时间推进。
+  for (const exp of game.scoutExpeditions ?? []) {
+    if (exp.expiresAt <= now) continue
+    exp.startedAt -= delta
+    exp.readyAt -= delta
+    exp.expiresAt -= delta
+  }
   // 报价的回复期限也按游戏日算：时间往前跳，期限跟着往前挪。
   for (const offer of game.transferOffers ?? []) {
     if (offer.status !== 'pending') continue

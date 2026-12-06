@@ -1,0 +1,297 @@
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { createAppServer, type AppServer } from '../server/app.ts'
+import { applyAgentAction, agentView } from '../server/agent.ts'
+import { createFmMcpServer } from '../mcp/server.ts'
+import { AUCTION_DURATION_MS } from '../src/game/auction.ts'
+import { GAME_DAY_MS } from '../src/game/calendar.ts'
+import { economyOf } from '../src/game/economy.ts'
+import { loadPveContent } from '../src/game/pve-content.ts'
+import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
+import { mainDetailedPosition, POSITION_LINE_OF } from '../src/game/detailed-positions.ts'
+import { mainAttrsFor } from '../src/game/scale.ts'
+import {
+  SCOUT_EXPEDITION_DAILY_LIMIT,
+  SCOUT_EXPEDITION_LEVELS,
+  SCOUT_LEVELS,
+  deleteScoutExpedition,
+  scoutExpeditionQuota,
+  startScoutExpedition,
+  startScouting,
+  visibleScoutExpeditions,
+  visibleScoutReports,
+} from '../src/game/scouting.ts'
+import { createWorldGame } from '../src/game/world.ts'
+import { skipToMatchday } from '../src/game/season.ts'
+import type { GameState, Player } from '../src/game/types.ts'
+import { renderScoutControls, renderScoutPanel, renderScoutReport } from '../src/ui/screens/scouting.ts'
+import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
+
+beforeAll(loadPveContent)
+
+let app: AppServer | undefined
+let dir = ''
+const oldUi = { ...ui }
+
+afterEach(async () => {
+  if (app) await app.shutdown()
+  if (dir) fs.rmSync(dir, { recursive: true, force: true })
+  app = undefined
+  dir = ''
+  setGame(originalGame)
+  Object.assign(ui, oldUi)
+})
+
+describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市场外外派（方案 A）', () => {
+  it('4–5 级球探耗时远短于 60 分钟竞拍；1–5 级按梯度展示主属性上限并在完成前严格脱敏', () => {
+    const level4 = SCOUT_LEVELS.find((item) => item.level === 4)!
+    const level5 = SCOUT_LEVELS.find((item) => item.level === 5)!
+    expect(Math.round(level4.days * GAME_DAY_MS)).toBe(30 * 60_000)
+    expect(Math.round(level5.days * GAME_DAY_MS)).toBe(15 * 60_000)
+    expect(Math.round(level5.days * GAME_DAY_MS)).toBeLessThan(AUCTION_DURATION_MS)
+
+    const game = createWorldGame(20261206)
+    economyOf(game).balance = 1_000_000
+    const target = game.aiTeams[0].players.find((p) => p.positions.GK === 0)!
+    // 模拟已使用 1 次属性突破（+100）的球员：球探仍应还原其纯基础上限
+    const pureShootingCap = Math.round(target.ceilings.shooting)
+    const boosted = structuredClone(target)
+    boosted.ceilings.shooting = Math.min(2000, pureShootingCap + 100)
+    boosted.attrBreakthroughCounts = { shooting: 1 }
+    boosted.attrBreakthroughBonus = { shooting: 100 }
+
+    const now = 1_765_000_000_000
+    for (const cfg of SCOUT_LEVELS) {
+      const g = structuredClone(game)
+      const res = startScouting(g, boosted, { source: 'club', clubId: game.aiTeams[0].id }, cfg.level, now)
+      expect(res.ok, res.error).toBe(true)
+      const pending = visibleScoutReports(g, res.report!.readyAt - 1)[0]
+      expect(pending).not.toHaveProperty('mainCeilings')
+      expect(pending).not.toHaveProperty('estimatedAttrs')
+
+      const done = visibleScoutReports(g, res.report!.readyAt)[0]
+      expect('mainCeilings' in done && done.mainCeilings).toBeTruthy()
+      const mc = (done as typeof res.report)!.mainCeilings!
+      expect(mc.mode).toBe(cfg.ceilingMode)
+      if (cfg.level <= 2) {
+        expect(mc.attrs).toBeUndefined()
+        expect(mc.peakCaMax).toBeGreaterThanOrEqual(mc.peakCaMin)
+      } else {
+        expect(mc.attrs).toBeDefined()
+        for (const key of mainAttrsFor(false)) {
+          const entry = mc.attrs![key]!
+          const expectedBase = Math.round(target.ceilings[key])
+          expect(entry.min).toBeLessThanOrEqual(expectedBase)
+          expect(entry.max).toBeGreaterThanOrEqual(expectedBase)
+          if (cfg.level === 5) {
+            expect(entry.value).toBe(expectedBase)
+            expect(entry.min).toBe(expectedBase)
+            expect(entry.max).toBe(expectedBase)
+          }
+        }
+      }
+      // UI 渲染验证
+      const html = renderScoutReport(done, g.roster, res.report!.readyAt)
+      expect(html).toContain('基础满练参考峰值 CA')
+      if (cfg.level === 5) expect(html).toContain('主属性精确基础上限')
+      if (cfg.level === 4) expect(html).toContain('±20')
+      if (cfg.level === 3) expect(html).toContain('±50')
+    }
+
+    setGame(game)
+    const controls = renderScoutControls(target.id, 'club', game.aiTeams[0].id)
+    expect(controls).toContain('15分钟')
+    expect(controls).toContain('主属性精确上限')
+  })
+
+  it('单机球探外派限次、脱敏、可随日历快进完成，支持 Agent/MCP 引入市场并签约', async () => {
+    const now = Date.now()
+    const game = createWorldGame(20261207, undefined, '外派测试队', now)
+    economyOf(game).balance = 50_000_000
+    const offMarketPool = [
+      ...game.freeStars.filter((p) => !isLocalFreeAgentAvailable(game, p, now)),
+      ...(game.reserveStars ?? []),
+    ]
+    expect(offMarketPool.length).toBeGreaterThan(20)
+
+    const exp1 = startScoutExpedition(game, offMarketPool, 'FW', 5, now)
+    expect(exp1.ok, exp1.error).toBe(true)
+    expect(exp1.expedition!.candidates.length).toBeGreaterThanOrEqual(1)
+    expect(exp1.expedition!.candidates.length).toBeLessThanOrEqual(3)
+    expect(exp1.expedition!.candidates.every((c) => {
+      const det = mainDetailedPosition({ positions: c.positions, detailedPositions: c.detailedPositions })
+      return det ? POSITION_LINE_OF[det] === 'FW' : c.positions.ST > 0
+    })).toBe(true)
+    expect(scoutExpeditionQuota(game, now).remaining).toBe(SCOUT_EXPEDITION_DAILY_LIMIT - 1)
+
+    // 未完成前脱敏，且禁止并发开启第 2 个外派
+    expect(visibleScoutExpeditions(game, exp1.expedition!.readyAt - 1)[0]).not.toHaveProperty('candidates')
+    expect(startScoutExpedition(game, offMarketPool, 'ALL', 3, now + 1000).ok).toBe(false)
+
+    // UI 渲染外派面板
+    setGame(game)
+    const panelHtml = renderScoutPanel()
+    expect(panelHtml).toContain('球探外派寻人')
+    expect(panelHtml).toContain('外派寻人中')
+
+    // 完成后可见候选人与精确上限，并通过 Agent 动作引入市场并底价签下
+    const readyAt = exp1.expedition!.readyAt
+    const visible = visibleScoutExpeditions(game, readyAt)[0]
+    expect('candidates' in visible && visible.candidates.length).toBe(exp1.expedition!.candidates.length)
+    const pick = exp1.expedition!.candidates[0]
+    const launch = applyAgentAction(game, {
+      action: 'launch_scout_expedition_auction',
+      expeditionId: exp1.expedition!.id,
+      playerId: pick.playerId,
+    }, readyAt)
+    expect(launch.ok, launch.error).toBe(true)
+    expect(game.roster.some((p) => p.id === pick.playerId)).toBe(true)
+    expect(game.freeStars.some((p) => p.id === pick.playerId)).toBe(false)
+    expect((game.reserveStars ?? []).some((p) => p.id === pick.playerId)).toBe(false)
+
+    // 同日再派第 2 次消耗完当日额度，第 3 次被拒
+    const exp2 = startScoutExpedition(game, offMarketPool, 'ALL', 1, readyAt)
+    expect(exp2.ok, exp2.error).toBe(true)
+    expect(scoutExpeditionQuota(game, readyAt).remaining).toBe(0)
+    // 快进比赛日推进外派完成
+    game.season.round = 2
+    expect(skipToMatchday(game, readyAt).ok).toBe(true)
+    expect(startScoutExpedition(game, offMarketPool, 'ALL', 1, readyAt).ok).toBe(false)
+
+    // 删除已完成外派记录
+    expect(deleteScoutExpedition(game, exp1.expedition!.id, readyAt).ok).toBe(true)
+    expect(agentView(game, readyAt).scouting.expeditionLevels).toEqual(SCOUT_EXPEDITION_LEVELS)
+
+    // MCP 工具暴露检查
+    const server = createFmMcpServer({ server: 'http://example.test', token: 'test' })
+    const client = new Client({ name: 'test', version: '1' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+      const tools = (await client.listTools()).tools
+      for (const name of ['start_scout_expedition', 'launch_scout_expedition_auction', 'delete_scout_expedition']) {
+        expect(tools.some((tool) => tool.name === name)).toBe(true)
+      }
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
+  it('联机方案 A 全闭环：外派发掘不在市场的球星 → 独占查看上限 → 引爆全服公开首拍（免手续费）→ 其他玩家可见并竞拍', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-scout-exp-online-'))
+    let clock = Date.UTC(2026, 11, 6, 4)
+    app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
+    await new Promise<void>((resolve) => app!.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const register = async (username: string) => {
+      const r = await fetch(`${base}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: 'secret123' }),
+      })
+      expect(r.status).toBe(201)
+      return (await r.json() as { token: string }).token
+    }
+    const tokenA = await register('exp_scout_a')
+    const tokenB = await register('exp_scout_b')
+    const hdr = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' })
+    const getGame = async (token: string) => await (await fetch(`${base}/api/game`, { headers: hdr(token) })).json() as { game: GameState; revision: number }
+
+    // 1. 先给账号 A 充裕资金，发起 5 级市场外球探外派
+    const initA = await getGame(tokenA)
+    const fundedA = structuredClone(initA.game)
+    fundedA.economy!.balance = 50_000_000
+    expect((await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers: hdr(tokenA),
+      body: JSON.stringify({ game: fundedA, baseRevision: initA.revision }),
+    })).status).toBe(200)
+    const beforeA = await getGame(tokenA)
+    const expFee = SCOUT_EXPEDITION_LEVELS.find((x) => x.level === 5)!.fee
+    const startedRes = await fetch(`${base}/api/scouting/expedition/start`, {
+      method: 'POST',
+      headers: hdr(tokenA),
+      body: JSON.stringify({ position: 'ALL', level: 5 }),
+    })
+    expect(startedRes.status).toBe(200)
+    const started = await startedRes.json() as { game: GameState; revision: number }
+    expect(started.game.economy!.balance).toBe(beforeA.game.economy!.balance - expFee)
+    expect(started.game.scoutExpeditions).toHaveLength(1)
+    const pendingExp = started.game.scoutExpeditions![0]
+    expect(pendingExp).not.toHaveProperty('candidates')
+
+    // 伪造 PUT /api/game 无法篡改外派结果或重置每日次数
+    const forged = structuredClone(started.game)
+    forged.scoutExpeditionDaily = { day: 0, used: 0 }
+    forged.scoutExpeditions = [{ ...pendingExp, readyAt: 0 } as typeof pendingExp]
+    const putRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers: hdr(tokenA),
+      body: JSON.stringify({ game: forged, baseRevision: started.revision }),
+    })
+    expect(putRes.status).toBe(200)
+    const afterPut = await getGame(tokenA)
+    expect(afterPut.game.scoutExpeditions![0].readyAt).toBe(pendingExp.readyAt)
+    expect(afterPut.game.scoutExpeditionDaily?.used).toBe(1)
+
+    // 2. 推进时钟至外派返回，通过 /api/scouting/reports 拉回市场外候选人（含精确主属性上限）
+    clock = pendingExp.readyAt
+    const reportsRes = await fetch(`${base}/api/scouting/reports`, { headers: hdr(tokenA) })
+    expect(reportsRes.status).toBe(200)
+    const reportsData = await reportsRes.json() as { expeditions: NonNullable<GameState['scoutExpeditions']> }
+    expect(reportsData.expeditions).toHaveLength(1)
+    const completedExp = reportsData.expeditions[0]
+    expect(completedExp.candidates.length).toBeGreaterThanOrEqual(1)
+    const discovered = completedExp.candidates[0]
+    expect(discovered.mainCeilings.mode).toBe('exact')
+
+    // 发起前：该球员不在公开自由市场列表里，且玩家 B 看不到玩家 A 的外派发现
+    const marketBefore = await (await fetch(`${base}/api/market`, { headers: hdr(tokenB) })).json() as { pool: Player[]; auctions: { playerId: string }[] }
+    expect(marketBefore.pool.some((p) => p.id === discovered.playerId)).toBe(false)
+    expect((await getGame(tokenB)).game.scoutExpeditions ?? []).toHaveLength(0)
+
+    // 3. 玩家 A 点击「发起公开首拍（方案 A）」：免手续费把球员引入自由市场并开启 1 小时公开竞拍
+    const balanceBeforeLaunch = (await getGame(tokenA)).game.economy!.balance
+    const launchRes = await fetch(`${base}/api/scouting/expedition/launch`, {
+      method: 'POST',
+      headers: hdr(tokenA),
+      body: JSON.stringify({ expeditionId: completedExp.id, playerId: discovered.playerId }),
+    })
+    const launched = await launchRes.json() as { ok: boolean; error?: string; auction: { playerId: string; endsAt: number; bids: { amount: number }[] }; game: GameState }
+    expect(launchRes.status, launched.error).toBe(200)
+    expect(launched.ok).toBe(true)
+    expect(launched.auction.playerId).toBe(discovered.playerId)
+    expect(launched.auction.endsAt).toBe(clock + AUCTION_DURATION_MS)
+    // 首拍免手续费，余额不变
+    expect(launched.game.economy!.balance).toBe(balanceBeforeLaunch)
+    expect(launched.game.scoutExpeditions![0].candidates.find((c) => c.playerId === discovered.playerId)?.launchedAt).toBe(clock)
+
+    // 4. 全服公开市场立即出现该球员与竞拍，玩家 B 可看到并加价竞拍；玩家 A 不可重复引爆
+    const marketAfter = await (await fetch(`${base}/api/market`, { headers: hdr(tokenB) })).json() as { pool: Player[]; auctions: { playerId: string; bids: { amount: number }[] }[] }
+    expect(marketAfter.pool.some((p) => p.id === discovered.playerId)).toBe(true)
+    expect(marketAfter.auctions.some((a) => a.playerId === discovered.playerId)).toBe(true)
+    const repeatLaunch = await fetch(`${base}/api/scouting/expedition/launch`, {
+      method: 'POST',
+      headers: hdr(tokenA),
+      body: JSON.stringify({ expeditionId: completedExp.id, playerId: discovered.playerId }),
+    })
+    expect(repeatLaunch.status).toBe(400)
+
+    // 5. 删除已完成的外派记录
+    const latestA = await getGame(tokenA)
+    const delRes = await fetch(`${base}/api/scouting/expedition/delete`, {
+      method: 'POST',
+      headers: hdr(tokenA),
+      body: JSON.stringify({ expeditionId: completedExp.id, baseRevision: latestA.revision }),
+    })
+    expect(delRes.status).toBe(200)
+    expect((await getGame(tokenA)).game.scoutExpeditions).toHaveLength(0)
+  }, 120_000)
+})

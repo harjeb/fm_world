@@ -376,18 +376,33 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     points: z.union([z.literal(0), z.literal(10), z.literal(20), z.literal(30)]).optional().describe('本轮投入的共享培养点；余额不足会失败'),
   }, (args) => action('start_training', args))
 
-  register('start_scouting', '委托球探', '考察其他球队或自由市场球员；转会/自由市场考察原始版本，球队目标考察装备版本。完成前不返回估计属性。', {
+  register('start_scouting', '委托球探', '考察其他球队或自由市场球员；转会/自由市场考察原始版本，球队目标考察装备版本。1–2级看峰值CA区间，3级看主属性上限区间，4级看较准上限估值，5级（15分钟）看主属性精确基础上限。完成前不返回估计属性或上限。', {
     playerId: z.string().min(1),
     source: z.enum(['club', 'transfer', 'market']),
     level: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
     clubId: z.string().optional().describe('source=club 或 transfer 时必填，来自 get_world 的 clubs[].id'),
   }, (args) => action('start_scouting', args))
 
-  register('get_scout_reports', '读取球探报告', '读取进行中和已完成的球探报告；已完成报告附相对当前联赛的明细位置星级。', {}, () => action('get_scout_reports', {}))
+  register('get_scout_reports', '读取球探报告与外派结果', '读取进行中和已完成的球探报告与市场外球探外派结果；已完成报告含主属性上限评估、无形天花板评语及相对当前联赛的明细位置星级。', {}, () => action('get_scout_reports', {}))
 
   register('delete_scout_report', '删除球探报告', '删除已完成的球探报告，不退费。', {
     reportId: z.string().min(1),
   }, (args) => action('delete_scout_report', args))
+
+  register('start_scout_expedition', '球探外派寻人', '派球探主动发掘不在当前自由市场的候选球员（每日限2次，同时最多1个进行中）；返回后12小时内仅你可见完整主属性上限报告，可择优发起公开首拍。', {
+    position: z.enum(['ALL', 'GK', 'DF', 'MF', 'FW']).optional().describe('目标位置线，默认 ALL（不限）'),
+    level: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+  }, (args) => action('start_scout_expedition', args))
+
+  register('launch_scout_expedition_auction', '将外派发掘球员引爆上市场并首拍', '方案A：将球探外派发现的市场外球员引入全服自由市场并由你发起免手续费首拍（1小时公开竞拍）；单机模式按底价直接签约。', {
+    expeditionId: z.string().min(1),
+    playerId: z.string().min(1),
+    amount: z.number().int().positive().optional().describe('可选首拍金额（默认起拍价）'),
+  }, (args) => action('launch_scout_expedition_auction', args))
+
+  register('delete_scout_expedition', '删除球探外派记录', '删除已完成或过期的球探外派记录，不退费。', {
+    expeditionId: z.string().min(1),
+  }, (args) => action('delete_scout_expedition', args))
 
   register('preview_training', '预览训练行动', '验证训练并预览成长等信息，不写入存档；交流赛结果在执行时产生，预览不保证比赛结果。', {
     playerId: z.string(),

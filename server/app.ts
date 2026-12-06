@@ -129,7 +129,19 @@ import { validateBackupTactics, validateMatchPlanRules } from '../src/game/pes/t
 import { simulateAITrainingSession } from '../src/game/ai-training.ts'
 import { settleSquadEnergy } from '../src/game/energy.ts'
 import { TRAINING_ENERGY_COST } from '../src/game/training.ts'
-import { SCOUT_LEVELS, startScouting, deleteScoutReport, visibleScoutReports, scoutKeepsOnMarket } from '../src/game/scouting.ts'
+import {
+  SCOUT_LEVELS,
+  SCOUT_EXPEDITION_LEVELS,
+  startScouting,
+  deleteScoutReport,
+  visibleScoutReports,
+  scoutKeepsOnMarket,
+  isScoutExpeditionPosition,
+  startScoutExpedition,
+  validateScoutExpeditionLaunch,
+  deleteScoutExpedition,
+  visibleScoutExpeditions,
+} from '../src/game/scouting.ts'
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
@@ -2618,6 +2630,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
 
+  function offMarketScoutPool(t: number): Player[] {
+    const keptIds = collectScoutKeptIds(t)
+    const auctionIds = new Set(market.auctions.map((item) => item.playerId))
+    const pool: Player[] = []
+    const seen = new Set<string>()
+    for (const candidate of market.pool) {
+      if (seen.has(candidate.id) || onSomeRoster(candidate.id)) continue
+      if (auctionIds.has(candidate.id) || sharedAvailable(candidate, t, keptIds)) continue
+      seen.add(candidate.id)
+      pool.push(candidate)
+    }
+    for (const candidate of sharedWorld.reserveStars ?? []) {
+      if (seen.has(candidate.id) || onSomeRoster(candidate.id)) continue
+      seen.add(candidate.id)
+      pool.push(candidate)
+    }
+    return pool
+  }
+
   function bidFor(account: Account, playerId: unknown, amount: unknown): BidResult {
     if (typeof playerId !== 'string' || !playerId) return { ok: false, error: '无效的球员 ID' }
     if (account.game.activeMatch && !account.game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能出价' }
@@ -3844,6 +3875,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
     game.scoutReports = visibleScoutReports(original, now()) as GameState['scoutReports']
+    game.scoutExpeditions = visibleScoutExpeditions(original, now()) as GameState['scoutExpeditions']
     const cacheEpoch = `${original.namesVersion ?? 0}:${original.traitsVersion ?? 0}:${original.attrsVersion ?? 0}:${sharedTeamsPublicVersion}`
     game.aiTeams = original.aiTeams.map((team) => projectAiTeamCached(team, slim, cacheEpoch))
     if (slim) {
@@ -5456,6 +5488,98 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(200, { ok: true, result: { equipped: publicClubCosmetics(agentAccount.game.cosmetics) }, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
+        if (body.action === 'start_scout_expedition') {
+          settleDueAuctions()
+          const t = now()
+          const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === body.level)
+          const committedFromBalance = Math.max(0, committedFunds(market.auctions, agentAccount.id) - transferBudgetAvailable(agentAccount.game))
+          if (expConfig && economyOf(agentAccount.game).balance - committedFromBalance < expConfig.fee) {
+            await sendJson(400, { ok: false, error: '可用余额不足，其他领先的竞拍已占用部分资金', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const nextGame = structuredClone(agentAccount.game)
+          const resExp = startScoutExpedition(nextGame, offMarketScoutPool(t), body.position ?? 'ALL', body.level, t)
+          if (!resExp.ok || !resExp.expedition) {
+            await sendJson(400, { ok: false, error: resExp.error ?? '无法发起球探外派', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          resExp.expedition.id = `exp-${agentAccount.id}-${resExp.expedition.id}`
+          agentAccount.game = nextGame
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = t
+          pendingAccountCommits.set(agentAccount.id, Symbol('agent-expedition-commit'))
+          persistAccount(agentAccount)
+          if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后重试' })
+          broadcast(agentAccount)
+          const visible = visibleScoutExpeditions(agentAccount.game, t).find((item) => item.id === resExp.expedition!.id)
+          await sendJson(200, { ok: true, result: { expedition: visible, balance: economyOf(agentAccount.game).balance }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'launch_scout_expedition_auction') {
+          if (agentAccount.game.activeMatch && !agentAccount.game.activeMatch.context.isLeague) {
+            await sendJson(400, { ok: false, error: '比赛进行中不能发起竞拍', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          settleDueAuctions()
+          const t = now()
+          const checked = validateScoutExpeditionLaunch(agentAccount.game, body.expeditionId, body.playerId, t)
+          if (!checked.ok) {
+            await sendJson(400, { ok: false, error: checked.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const targetId = checked.candidate.playerId
+          if (onSomeRoster(targetId)) {
+            await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已被其他俱乐部签下，无法发起竞拍`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (market.auctions.some((item) => item.playerId === targetId)) {
+            await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已进入公开竞拍，请直接参与竞拍`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          let promotedFromReserve = false
+          let poolPlayer = market.pool.find((item) => item.id === targetId)
+          if (!poolPlayer) {
+            const reserve = (sharedWorld.reserveStars ?? []).find((item) => item.id === targetId)
+            if (reserve) {
+              poolPlayer = untrainedPlayer(reserve)
+              promotedFromReserve = true
+            }
+          }
+          if (!poolPlayer) {
+            await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已离开候选池，无法发起竞拍`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer) : Number(body.amount)
+          if (promotedFromReserve) market.pool.push(poolPlayer)
+          const nextGame = structuredClone(agentAccount.game)
+          const bid = placeBid(market, nextGame, agentAccount.id, targetId, bidAmount, t)
+          if (!bid.ok) {
+            if (promotedFromReserve) market.pool.pop()
+            await sendJson(400, { ok: false, error: bid.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (promotedFromReserve) {
+            sharedWorld.reserveStars = (sharedWorld.reserveStars ?? []).filter((item) => item.id !== targetId)
+            persistWorld({ world: true, teams: false, matchBook: false })
+          }
+          const targetExp = nextGame.scoutExpeditions?.find((item) => item.id === checked.expedition.id)
+          const targetCand = targetExp?.candidates.find((item) => item.playerId === targetId)
+          if (targetCand) targetCand.launchedAt = t
+          agentAccount.game = nextGame
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = t
+          market.version++
+          persistMarket()
+          persistAccount(agentAccount)
+          broadcastMarket()
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { auction: bid.auction, playerId: targetId, amount: bidAmount }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
         if (body.action === 'sign_club_player' || body.action === 'respond_offer') {
           const reply = body.action === 'sign_club_player' ? buyFromAIClub(agentAccount, body) : answerOffer(agentAccount, body)
           await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
@@ -5923,7 +6047,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/scouting/reports' && req.method === 'GET') {
       const serverTime = now()
-      await sendJson(200, { reports: visibleScoutReports(account.game, serverTime), serverTime })
+      await sendJson(200, {
+        reports: visibleScoutReports(account.game, serverTime),
+        expeditions: visibleScoutExpeditions(account.game, serverTime),
+        serverTime,
+      })
       return
     }
 
@@ -6015,6 +6143,126 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       if (source === 'market') syncMarketVisibility()
       // Never return outcome.report: it contains the complete, private snapshot.
+      await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
+    if (url.pathname === '/api/scouting/expedition/start' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      settleDueAuctions()
+      const position = body.position ?? 'ALL'
+      const level = body.level
+      if (!isScoutExpeditionPosition(position) || !SCOUT_EXPEDITION_LEVELS.some((item) => item.level === level)) {
+        return json(res, 400, { error: '球探外派参数无效' })
+      }
+      const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === level)!
+      const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
+      if (economyOf(account.game).balance - committedFromBalance < expConfig.fee) {
+        return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
+      }
+      const t = now()
+      const game = structuredClone(account.game)
+      const outcome = startScoutExpedition(game, offMarketScoutPool(t), position, level, t)
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      if (outcome.expedition) outcome.expedition.id = `exp-${account.id}-${outcome.expedition.id}`
+      account.game = game
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('scouting-expedition-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/scouting/expedition/launch' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      if (account.game.activeMatch && !account.game.activeMatch.context.isLeague) {
+        return json(res, 400, { error: '比赛进行中不能发起竞拍' })
+      }
+      settleDueAuctions()
+      const t = now()
+      const checked = validateScoutExpeditionLaunch(account.game, body.expeditionId, body.playerId, t)
+      if (!checked.ok) { await sendJson(400, { error: checked.error, revision: account.revision, game: publicGame(account) }, true); return }
+      const targetId = checked.candidate.playerId
+      if (onSomeRoster(targetId)) {
+        await sendJson(400, { error: `${checked.candidate.playerName} 已被其他俱乐部签下，无法发起竞拍`, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      if (market.auctions.some((item) => item.playerId === targetId)) {
+        await sendJson(400, { error: `${checked.candidate.playerName} 已进入公开竞拍，请前往「自由球员」页直接出价`, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      let promotedFromReserve = false
+      let poolPlayer = market.pool.find((item) => item.id === targetId)
+      if (!poolPlayer) {
+        const reserve = (sharedWorld.reserveStars ?? []).find((item) => item.id === targetId)
+        if (reserve) {
+          poolPlayer = untrainedPlayer(reserve)
+          promotedFromReserve = true
+        }
+      }
+      if (!poolPlayer) {
+        await sendJson(400, { error: `${checked.candidate.playerName} 已离开候选池，无法发起竞拍`, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer) : Number(body.amount)
+      if (promotedFromReserve) market.pool.push(poolPlayer)
+      const nextGame = structuredClone(account.game)
+      const bid = placeBid(market, nextGame, account.id, targetId, bidAmount, t)
+      if (!bid.ok) {
+        if (promotedFromReserve) market.pool.pop()
+        await sendJson(400, { error: bid.error, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      if (promotedFromReserve) {
+        sharedWorld.reserveStars = (sharedWorld.reserveStars ?? []).filter((item) => item.id !== targetId)
+        persistWorld({ world: true, teams: false, matchBook: false })
+      }
+      const targetExp = nextGame.scoutExpeditions?.find((item) => item.id === checked.expedition.id)
+      const targetCand = targetExp?.candidates.find((item) => item.playerId === targetId)
+      if (targetCand) targetCand.launchedAt = t
+      account.game = nextGame
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      market.version++
+      pendingAccountCommits.set(account.id, Symbol('scouting-expedition-launch-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      persistMarket()
+      broadcastMarket()
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, auction: bid.auction, market: marketPayload(), revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/scouting/expedition/delete' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      if (typeof body.expeditionId !== 'string' || !body.expeditionId || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '外派记录或版本无效' })
+      if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
+      const game = structuredClone(account.game)
+      const outcome = deleteScoutExpedition(game, body.expeditionId, now())
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      account.game = game
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      pendingAccountCommits.set(account.id, Symbol('scouting-expedition-delete-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
     }
@@ -6809,6 +7057,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }))
       body.game.scoutReports = structuredClone(account.game.scoutReports)
       ;(body.game as GameState & { scoutReportSeq?: number }).scoutReportSeq = (account.game as GameState & { scoutReportSeq?: number }).scoutReportSeq
+      body.game.scoutExpeditions = structuredClone(account.game.scoutExpeditions)
+      body.game.scoutExpeditionDaily = structuredClone(account.game.scoutExpeditionDaily)
+      ;(body.game as GameState & { scoutExpeditionSeq?: number }).scoutExpeditionSeq = (account.game as GameState & { scoutExpeditionSeq?: number }).scoutExpeditionSeq
       body.game.trainingPoints = account.game.trainingPoints
       body.game.achievements = structuredClone(account.game.achievements)
       body.game.board = structuredClone(account.game.board)

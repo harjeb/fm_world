@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
+import { SCOUT_LEVELS } from '../src/game/scouting.ts'
 import type { Player } from '../src/game/types.ts'
 import type { GameState } from '../src/game/types.ts'
 
@@ -68,7 +69,8 @@ it('commits private reports and fees atomically, rejects forged targets and stal
   expect((await put(a, old)).status).toBe(409)
   expect((await put(a, { ...old, revision: Number.MAX_SAFE_INTEGER })).status).toBe(409)
   let current = await get(a)
-  expect(current.game.economy!.balance).toBe(old.game.economy!.balance - 20000)
+  const level5Fee = SCOUT_LEVELS.find(item => item.level === 5)!.fee
+  expect(current.game.economy!.balance).toBe(old.game.economy!.balance - level5Fee)
   current.game.scoutReports = [{ ...pending, readyAt: 0, estimatedAttrs: other.game.roster[0].attrs } as typeof pending]
   expect((await put(a, current)).status).toBe(200)
   current = await get(a)

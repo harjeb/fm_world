@@ -3,7 +3,7 @@ import type { AchievementClaimResult } from './game/achievements.ts'
 import type { PeakBreakthroughResult } from './game/peak-milestones.ts'
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { DailyBestXISet } from './game/types.ts'
-import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
+import type { ScoutExpeditionPosition, ScoutLevel, ScoutSource, VisibleScoutExpedition, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
@@ -1642,7 +1642,26 @@ export async function deleteScoutingOnline(reportId: string): Promise<GameState>
   return protectedGameAction('/api/scouting/delete', () => ({ reportId, baseRevision: onlineState.revision }))
 }
 
-/** 只合并当前存档中仍存在的已完成报告，不应用服务器存档快照。 */
+export async function startScoutExpeditionOnline(position: ScoutExpeditionPosition, level: ScoutLevel): Promise<GameState> {
+  return protectedGameAction('/api/scouting/expedition/start', { position, level })
+}
+
+export async function launchScoutExpeditionAuctionOnline(expeditionId: string, playerId: string, amount?: number): Promise<GameState> {
+  return protectedGameAction(
+    '/api/scouting/expedition/launch',
+    { expeditionId, playerId, ...(amount !== undefined ? { amount } : {}) },
+    (result) => {
+      const payload = result as { market?: MarketMessage } | undefined
+      if (payload?.market) applyMarket(payload.market)
+    },
+  )
+}
+
+export async function deleteScoutExpeditionOnline(expeditionId: string): Promise<GameState> {
+  return protectedGameAction('/api/scouting/expedition/delete', () => ({ expeditionId, baseRevision: onlineState.revision }))
+}
+
+/** 只合并当前存档中仍存在的已完成报告与外派结果，不应用服务器存档快照。 */
 export async function refreshGameOnline(currentGame: () => GameState): Promise<boolean> {
   const requestToken = token
   const user = onlineState.user?.id
@@ -1651,7 +1670,7 @@ export async function refreshGameOnline(currentGame: () => GameState): Promise<b
   await flushOnlineNow()
   if (sessionEpoch !== epoch || token !== requestToken || onlineState.user?.id !== user) return false
   if (!currentSession() || onlineState.error) throw new Error(onlineState.error || '请先连接服务器')
-  let result: { response: Response; data: { reports?: VisibleScoutReport[]; serverTime?: number; error?: string } }
+  let result: { response: Response; data: { reports?: VisibleScoutReport[]; expeditions?: VisibleScoutExpedition[]; serverTime?: number; error?: string } }
   try {
     result = await withRequestTimeout(ACTION_TIMEOUT_MS, async (signal) => {
       const response = await fetch('/api/scouting/reports', { signal, headers: { Authorization: `Bearer ${requestToken}`, 'X-FM-Client': clientId } })
@@ -1671,6 +1690,13 @@ export async function refreshGameOnline(currentGame: () => GameState): Promise<b
     game.scoutReports = game.scoutReports.map(local => {
       const completed = reports.find(report => report.id === local.id && report.playerId === local.playerId && report.source === local.source && report.clubId === local.clubId && report.readyAt === local.readyAt && report.readyAt <= data.serverTime! && 'estimatedAttrs' in report && !!report.estimatedAttrs)
       return completed && 'estimatedAttrs' in completed ? completed : local
+    })
+  }
+  if (Array.isArray(data.expeditions) && Array.isArray(game.scoutExpeditions)) {
+    const expeditions = data.expeditions
+    game.scoutExpeditions = game.scoutExpeditions.map(local => {
+      const completed = expeditions.find(exp => exp.id === local.id && exp.readyAt === local.readyAt && exp.readyAt <= data.serverTime! && 'candidates' in exp && Array.isArray(exp.candidates))
+      return completed && 'candidates' in completed ? completed : local
     })
   }
   syncServerClock(data.serverTime)

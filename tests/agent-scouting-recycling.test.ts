@@ -8,6 +8,7 @@ import { TRAINING_POINT_TIERS } from '../src/game/training.ts'
 import type { PlayerCard } from '../src/game/types.ts'
 import { detailedPositionForSlot, detailedPositionValue } from '../src/game/detailed-positions.ts'
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
+import { SCOUT_LEVELS } from '../src/game/scouting.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -34,7 +35,7 @@ describe('Agent API：球探、回收培养点和细分位置', () => {
     expect(pending.ready).toBe(false)
     const beforeReady = applyAgentAction(game, { action: 'get_scout_reports' }, now + 1000)
     expect((beforeReady.result as any).reports[0].estimatedAttrs).toBeUndefined()
-    const readyAt = now + 4 * game.season.gameDayMs
+    const readyAt = now + Math.round(SCOUT_LEVELS[0].days * game.season.gameDayMs)
     const ready = applyAgentAction(game, { action: 'get_scout_reports' }, readyAt).result as any
     expect(ready.reports[0].estimatedAttrs).toBeTruthy()
     expect(ready.reports[0].ready).toBe(true)

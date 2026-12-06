@@ -103,7 +103,19 @@ import { attrLabel } from '../game/data/attributes.ts'
 import { claimPeakReward } from '../game/peak-reward.ts'
 import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, applyPeakBreakthrough, playerAttrBreakthroughCount, useAttrBreakthroughBook } from '../game/peak-milestones.ts'
 import { cardDisplayName, cardsOf, ensureCards, playerCards, recyclePlayerCards, setCardRecycleLock, untrainedPlayer } from '../game/cards.ts'
-import { SCOUT_LEVELS, startScouting, deleteScoutReport, type ScoutLevel, type ScoutSource } from '../game/scouting.ts'
+import {
+  SCOUT_EXPEDITION_LEVELS,
+  SCOUT_LEVELS,
+  deleteScoutExpedition,
+  deleteScoutReport,
+  isScoutExpeditionPosition,
+  startScoutExpedition,
+  startScouting,
+  validateScoutExpeditionLaunch,
+  type ScoutExpeditionPosition,
+  type ScoutLevel,
+  type ScoutSource,
+} from '../game/scouting.ts'
 import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
@@ -117,11 +129,11 @@ import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shout
 import { FACILITIES, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier } from '../game/board.ts'
 import { leadingBid, type Auction, type AuctionResult } from '../game/auction.ts'
-import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent } from '../game/market.ts'
+import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent } from '../game/market.ts'
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -3690,9 +3702,111 @@ document.addEventListener('click', async (event) => {
       if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
       if (isOnlineMode() && !scoutRefreshPending) {
         scoutRefreshPending = true
-        try { if (await refreshGameOnline(() => game)) ui.notice = '球探报告已刷新。' }
+        try { if (await refreshGameOnline(() => game)) ui.notice = '球探报告已刷新（含外派结果）。' }
         catch (error) { ui.notice = error instanceof Error ? error.message : '报告刷新失败' }
         finally { scoutRefreshPending = false }
+      }
+      render()
+      break
+    }
+    case 'scout-expedition-start': {
+      const controls = actionEl.closest('.scout-expedition-controls')
+      const posRaw = controls?.querySelector<HTMLSelectElement>('[data-scout-exp-pos]')?.value ?? 'ALL'
+      const level = Number(controls?.querySelector<HTMLSelectElement>('[data-scout-exp-level]')?.value)
+      if (!isScoutExpeditionPosition(posRaw) || !SCOUT_EXPEDITION_LEVELS.some((item) => item.level === level)) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      cardActionPending = true
+      syncAutoTraining()
+      try {
+        if (isOnlineMode()) {
+          ui.notice = '服务器正在派遣外派球探，请稍候…'
+          render()
+          await startScoutExpeditionOnline(posRaw as ScoutExpeditionPosition, level as ScoutLevel)
+        } else {
+          const result = commitOfflineTransaction(() => {
+            const at = Date.now()
+            const offMarketPool = [
+              ...game.freeStars.filter((p) => !isLocalFreeAgentAvailable(game, p, at)),
+              ...(game.reserveStars ?? []),
+            ]
+            return startScoutExpedition(game, offMarketPool, posRaw, level, at)
+          })
+          if (!result.ok) throw new Error(result.error ?? '球探外派失败')
+        }
+        ui.notice = '球探已出发寻人，返回后可在球探中心查看市场外候选人上限报告！'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '球探外派失败'
+      } finally {
+        cardActionPending = false
+      }
+      render()
+      break
+    }
+    case 'scout-expedition-launch': {
+      const expeditionId = actionEl.dataset.expedition
+      if (!expeditionId || !playerId) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const bidInput = actionEl.closest('.scout-exp-launch-box')?.querySelector<HTMLInputElement>('[data-exp-bid-amount]')
+      const amount = bidInput ? Math.floor(Number(bidInput.value)) : undefined
+      cardActionPending = true
+      syncAutoTraining()
+      try {
+        if (isOnlineMode()) {
+          ui.notice = '正在将该球员引入公开自由市场并发起首拍…'
+          render()
+          await launchScoutExpeditionAuctionOnline(expeditionId, playerId, amount)
+          ui.notice = '已将球员引入全服自由市场并占免手续费第一口出价（1 小时公开竞拍），可在「自由球员」页查看倒计时！'
+        } else {
+          const result = commitOfflineTransaction(() => {
+            const at = Date.now()
+            const checked = validateScoutExpeditionLaunch(game, expeditionId, playerId, at)
+            if (!checked.ok) return checked
+            let target = game.freeStars.find((p) => p.id === playerId)
+            let fromReserve = false
+            if (!target) {
+              const reserve = (game.reserveStars ?? []).find((p) => p.id === playerId)
+              if (reserve) {
+                target = untrainedPlayer(reserve)
+                fromReserve = true
+              }
+            }
+            if (!target) return { ok: false, error: `${checked.candidate.playerName} 已离开候选池` }
+            target.releasedToMarket = true
+            if (fromReserve) game.freeStars.push(target)
+            const signed = buyFreeAgent(game, playerId)
+            if (!signed.ok) return signed
+            if (fromReserve) game.reserveStars = (game.reserveStars ?? []).filter((p) => p.id !== playerId)
+            checked.candidate.launchedAt = at
+            return { ok: true, playerName: checked.candidate.playerName }
+          })
+          if (!result.ok) throw new Error(result.error ?? '签约失败')
+          ui.notice = `已成功将 ${'playerName' in result ? result.playerName : '目标球员'} 引入市场并按底价签入阵容！`
+        }
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '操作失败'
+      } finally {
+        cardActionPending = false
+      }
+      render()
+      break
+    }
+    case 'scout-expedition-delete': {
+      const expeditionId = actionEl.dataset.expedition
+      if (!expeditionId || !window.confirm('确定删除这条球探外派记录？删除不退费。')) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      cardActionPending = true
+      syncAutoTraining()
+      try {
+        if (isOnlineMode()) await deleteScoutExpeditionOnline(expeditionId)
+        else {
+          const result = commitOfflineTransaction(() => deleteScoutExpedition(game, expeditionId, Date.now()))
+          if (!result.ok) throw new Error(result.error ?? '删除失败')
+        }
+        ui.notice = '球探外派记录已删除。'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '删除失败'
+      } finally {
+        cardActionPending = false
       }
       render()
       break
@@ -5953,7 +6067,8 @@ window.setInterval(() => {
   // 联机待办只在服务器持有估计值，到期后自动拉取一次；失败后限频，仍可手动刷新。
   const at = serverNow()
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&
-      (game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs)) {
+      ((game.scoutReports ?? []).some(report => report.readyAt <= at && !report.estimatedAttrs) ||
+       (game.scoutExpeditions ?? []).some(exp => exp.readyAt <= at && !exp.candidates))) {
     lastScoutRefreshAttempt = at
     // 只合并报告的后台读取不能冻结青训或其它页面。
     scoutRefreshPending = true
