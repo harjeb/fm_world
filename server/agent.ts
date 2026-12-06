@@ -311,6 +311,7 @@ function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date
     attrs: full.estimatedAttrs,
     positions: full.positions,
     ...(full.detailedPositions ? { detailedPositions: full.detailedPositions } : {}),
+    ...(full.primaryDetailedPosition ? { primaryDetailedPosition: full.primaryDetailedPosition } : {}),
   }, references ?? positionReferences(leaguePositionSubjects(game))).map(rating => ({
     position: rating.position,
     role: rating.role,
@@ -341,7 +342,12 @@ function scoutExpeditionView(
           candidates: full.candidates.map((c) => ({
             ...c,
             positionRatings: preferredRatingsWithReferences(
-              { attrs: c.estimatedAttrs, positions: c.positions, ...(c.detailedPositions ? { detailedPositions: c.detailedPositions } : {}) },
+              {
+                attrs: c.estimatedAttrs,
+                positions: c.positions,
+                ...(c.detailedPositions ? { detailedPositions: c.detailedPositions } : {}),
+                ...(c.primaryDetailedPosition ? { primaryDetailedPosition: c.primaryDetailedPosition } : {}),
+              },
               refs!,
             ).map((rating) => ({
               position: rating.position,

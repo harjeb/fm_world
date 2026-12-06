@@ -14,6 +14,7 @@ import { economyOf } from '../src/game/economy.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from '../src/game/detailed-positions.ts'
+import { leaguePositionSubjects } from '../src/game/scout-rating.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
 import {
   SCOUT_EXPEDITION_DAILY_LIMIT,
@@ -29,7 +30,8 @@ import {
 import { createWorldGame } from '../src/game/world.ts'
 import { skipToMatchday } from '../src/game/season.ts'
 import type { GameState, Player } from '../src/game/types.ts'
-import { renderScoutControls, renderScoutPanel, renderScoutReport } from '../src/ui/screens/scouting.ts'
+import { matchesPositionFilter } from '../src/ui/components.ts'
+import { renderScoutControls, renderScoutExpeditionCard, renderScoutPanel, renderScoutReport } from '../src/ui/screens/scouting.ts'
 import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
 
 beforeAll(loadPveContent)
@@ -124,7 +126,11 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
     expect(exp1.expedition!.candidates.length).toBeGreaterThanOrEqual(1)
     expect(exp1.expedition!.candidates.length).toBeLessThanOrEqual(3)
     expect(exp1.expedition!.candidates.every((c) => {
-      const det = mainDetailedPosition({ positions: c.positions, detailedPositions: c.detailedPositions })
+      const det = mainDetailedPosition({
+        positions: c.positions,
+        detailedPositions: c.detailedPositions,
+        primaryDetailedPosition: c.primaryDetailedPosition,
+      })
       return det ? POSITION_LINE_OF[det] === 'FW' : c.positions.ST > 0
     })).toBe(true)
     expect(scoutExpeditionQuota(game, now).remaining).toBe(SCOUT_EXPEDITION_DAILY_LIMIT - 1)
@@ -296,4 +302,87 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
     expect(delRes.status).toBe(200)
     expect((await getGame(tokenA)).game.scoutExpeditions).toHaveLength(0)
   }, 120_000)
+
+  it('每个球员只允许按唯一最佳位置被找到：后卫外派保留主位置，不显示或归类为边锋', () => {
+    const game = createWorldGame(20261207)
+    economyOf(game).balance = 50_000_000
+    const allWorldPlayers = [
+      ...game.roster,
+      ...game.freeStars,
+      ...(game.reserveStars ?? []),
+      ...game.aiTeams.flatMap((t) => t.players),
+    ]
+    const carvajal = allWorldPlayers.find((p) => p.id === 'p244')!
+    const james = allWorldPlayers.find((p) => p.id === 'p230')!
+    const saka = allWorldPlayers.find((p) => p.id === 'p090')!
+    expect(mainDetailedPosition(carvajal)).toBe('RB')
+    expect(carvajal.detailedPositions!.RWF).toBeGreaterThan(carvajal.detailedPositions!.RB!)
+    expect(mainDetailedPosition(james)).toBe('RB')
+    expect(mainDetailedPosition(saka)).toBe('RWF')
+    expect(saka.detailedPositions!.LB).toBeGreaterThanOrEqual(80)
+
+    // 市场/球员卡筛选与球探筛选同样严格遵循“仅最佳位置可被找到”
+    expect(matchesPositionFilter(carvajal, 'DF')).toBe(true)
+    expect(matchesPositionFilter(carvajal, 'RB')).toBe(true)
+    expect(matchesPositionFilter(carvajal, 'FW')).toBe(false)
+    expect(matchesPositionFilter(carvajal, 'RWF')).toBe(false)
+    expect(matchesPositionFilter(carvajal, 'RMF')).toBe(false)
+    expect(matchesPositionFilter(saka, 'FW')).toBe(true)
+    expect(matchesPositionFilter(saka, 'RWF')).toBe(true)
+    expect(matchesPositionFilter(saka, 'DF')).toBe(false)
+    expect(matchesPositionFilter(saka, 'LB')).toBe(false)
+
+    // 1. 球探外派找 DF：只能刷出 Carvajal/Reece James，绝不会混入可客串 LB 的边锋 Saka
+    const now = 1_765_000_000_000
+    const dfRes = startScoutExpedition(game, [carvajal, james, saka], 'DF', 5, now)
+    expect(dfRes.ok, dfRes.error).toBe(true)
+    const exp = dfRes.expedition!
+    expect(exp.candidates.map((c) => c.playerId)).not.toContain(saka.id)
+    expect(exp.candidates.length).toBeGreaterThanOrEqual(1)
+    for (const c of exp.candidates) {
+      expect(c.primaryDetailedPosition).toBe('RB')
+    }
+
+    // 完成后渲染外派卡片：徽章必须是「右后卫」，不能回退成「右边锋/左边锋」；联赛最佳位置也不能写边锋
+    const pool = leaguePositionSubjects(game)
+    setGame(game)
+    const visibleDone = visibleScoutExpeditions(game, exp.readyAt)[0]
+    const html = renderScoutExpeditionCard(visibleDone, pool, exp.readyAt)
+    expect(html).toContain('右后卫')
+    expect(html).not.toContain('>右边锋<')
+    expect(html).not.toContain('>左边锋<')
+    expect(html).not.toContain('最佳位置（有联赛参照）：</strong>右边锋')
+    expect(html).not.toContain('最佳位置（有联赛参照）：</strong>左边锋')
+
+    // 2. 兼容历史存档（未保存 primaryDetailedPosition 的外派候选）：visibleScoutExpeditions 自动补回真实主位置
+    const legacyGame = structuredClone(game)
+    for (const cand of legacyGame.scoutExpeditions![0].candidates) {
+      delete cand.primaryDetailedPosition
+    }
+    const rescued = visibleScoutExpeditions(legacyGame, exp.readyAt)[0]
+    expect('candidates' in rescued && rescued.candidates.every((c) => c.primaryDetailedPosition === 'RB')).toBe(true)
+    const rescuedHtml = renderScoutExpeditionCard(rescued, pool, exp.readyAt)
+    expect(rescuedHtml).toContain('右后卫')
+    expect(rescuedHtml).not.toContain('>右边锋<')
+
+    // 3. 单人球探考察报告在完成前同样不泄露 primaryDetailedPosition，完成后保留真实主位置
+    const gReport = createWorldGame(20261208)
+    economyOf(gReport).balance = 1_000_000
+    const reportTarget = [
+      ...gReport.roster,
+      ...gReport.freeStars,
+      ...(gReport.reserveStars ?? []),
+      ...gReport.aiTeams.flatMap((t) => t.players),
+    ].find((p) => p.id === 'p244')!
+    const scRes = startScouting(gReport, reportTarget, { source: 'market' }, 5, now)
+    expect(scRes.ok, scRes.error).toBe(true)
+    expect(scRes.report!.primaryDetailedPosition).toBe('RB')
+    const pendingReport = visibleScoutReports(gReport, scRes.report!.readyAt - 1)[0]
+    expect(pendingReport).not.toHaveProperty('primaryDetailedPosition')
+    const readyReport = visibleScoutReports(gReport, scRes.report!.readyAt)[0]
+    expect('primaryDetailedPosition' in readyReport && readyReport.primaryDetailedPosition).toBe('RB')
+    const reportHtml = renderScoutReport(readyReport, leaguePositionSubjects(gReport), scRes.report!.readyAt)
+    expect(reportHtml).not.toContain('最佳位置（有联赛参照）：</strong>右边锋')
+    expect(reportHtml).not.toContain('最佳位置（有联赛参照）：</strong>左边锋')
+  })
 })

@@ -3,7 +3,7 @@ import { kitSvgLayers } from './club-kit.ts'
 import type { AttrKey, Attributes, Fixture, Player, Position, RouteId, SeasonTableRow, SkillId, SkillTier, TraitId } from '../game/types.ts'
 import { POSITIONS, type PlayerCard } from '../game/types.ts'
 import { cardDisplayName, playerCards } from '../game/cards.ts'
-import { PLAYABLE_PROFICIENCY, positionMultiplier } from '../game/ca.ts'
+import { positionMultiplier } from '../game/ca.ts'
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, DETAILED_TO_POSITION, POSITION_LINES, POSITION_LINE_LABELS, POSITION_LINE_OF, POSITIONS_BY_LINE, detailedPositionValue, isDetailedPosition, mainDetailedPosition, type MainDetailedPositionSource } from '../game/detailed-positions.ts'
 import { PITCH_ZONE_RECTS } from '../game/pitch-zones.ts'
 import type { DetailedPosition } from '../game/types.ts'
@@ -399,7 +399,7 @@ export function playerPositionBadge(player: PositionBadgePlayer): string {
   return pos ? detailedPositionBadge(pos) : posBadge(primaryPosition(player))
 }
 
-/** 实况 4 条线 + 13 位置统一筛选匹配。 */
+/** 实况 4 条线 + 13 位置统一筛选匹配：每位球员仅允许按其唯一最佳（或自定义主）位置被找到。 */
 export function matchesPositionFilter(
   player: MainDetailedPositionSource & { id?: string },
   filter: string,
@@ -411,17 +411,18 @@ export function matchesPositionFilter(
   if (isGk) return false
   const main = customPos ?? mainDetailedPosition(player)
   if (filter === 'DF' || filter === 'MF' || filter === 'FW') {
-    const members = POSITIONS_BY_LINE[filter]
-    return (main !== undefined && members.includes(main))
-      || members.some((pos) => detailedPositionValue(player, pos) >= PLAYABLE_PROFICIENCY)
+    if (main !== undefined) return POSITIONS_BY_LINE[filter].includes(main)
+    const coarse = primaryPosition(player)
+    return (filter === 'DF' && coarse === 'CB')
+      || (filter === 'FW' && coarse === 'ST')
+      || (filter === 'MF' && (coarse === 'CM' || coarse === 'W'))
   }
   if (isDetailedPosition(filter)) {
-    return main === filter || detailedPositionValue(player, filter) >= PLAYABLE_PROFICIENCY
+    return main === filter
   }
   // 兼容旧粗位置筛选键（如测试或旧状态中的 CB/W/CM/ST）
   if (filter === 'CB' || filter === 'W' || filter === 'CM' || filter === 'ST') {
-    return (main !== undefined && DETAILED_TO_POSITION[main] === filter)
-      || (player.positions[filter] ?? 0) >= PLAYABLE_PROFICIENCY
+    return main !== undefined ? DETAILED_TO_POSITION[main] === filter : primaryPosition(player) === filter
   }
   return true
 }

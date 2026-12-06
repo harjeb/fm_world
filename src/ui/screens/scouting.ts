@@ -15,7 +15,7 @@ import {
   type VisibleScoutReport,
 } from '../../game/scouting.ts'
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, type ScoutSubject } from '../../game/scout-rating.ts'
-import { DETAILED_POSITION_LABELS } from '../../game/detailed-positions.ts'
+import { DETAILED_POSITION_LABELS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { ROLES } from '../../game/data/roles.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from '../../game/economy.ts'
 import { transferWindowOpen } from '../../game/market.ts'
@@ -45,7 +45,22 @@ const EXPEDITION_POS_LABEL: Record<ScoutExpeditionPosition, string> = {
 /** 只使用传入的属性，球探报告不能从真实球员补回隐藏值。 */
 export function renderRelativePositionRatings(subject: ScoutSubject, pool: readonly ScoutSubject[], references = positionReferences(pool)): string {
   const ratings = preferredRatingsWithReferences(subject, references)
-  const stars = ratings.length ? ratings.map((r, i) => `<div>${i === 0 ? '<strong>最佳位置（有联赛参照）：</strong>' : ''}${esc(DETAILED_POSITION_LABELS[r.position])} ${esc(r.position)} ${starRating(r.stars, `${DETAILED_POSITION_LABELS[r.position]}位置能力`, true)} <span class="muted small">${esc(ROLES[r.role].label)} · 同位置 ${r.sampleSize} 人参照 · 百分位 ${r.percentile.toFixed(1)}%</span></div>`).join('') : '—（联赛参照未就绪、该位置无人可踢或属性未知）'
+  const primary = mainDetailedPosition(subject)
+  const ordered = primary
+    ? [...ratings.filter((r) => r.position === primary), ...ratings.filter((r) => r.position !== primary)]
+    : ratings
+  const stars = ordered.length
+    ? ordered.map((r, i) => {
+        const prefix = primary
+          ? r.position === primary
+            ? '<strong>最佳位置（有联赛参照）：</strong>'
+            : '兼任参考：'
+          : i === 0
+            ? '<strong>最佳位置（有联赛参照）：</strong>'
+            : ''
+        return `<div>${prefix}${esc(DETAILED_POSITION_LABELS[r.position])} ${esc(r.position)} ${starRating(r.stars, `${DETAILED_POSITION_LABELS[r.position]}位置能力`, true)} <span class="muted small">${esc(ROLES[r.role].label)} · 同位置 ${r.sampleSize} 人参照 · 百分位 ${r.percentile.toFixed(1)}%</span></div>`
+      }).join('')
+    : '—（联赛参照未就绪、该位置无人可踢或属性未知）'
   return `<div class="scout-ratings">相对当前联赛：${stars}</div><p class="hint">按职责适配与熟练度在联赛同位置球员中的排名打星，3 星是中游水平，百分位越高越靠前。总 CA 不直接决定位置星级；没有可用参照的位置不打分。</p>`
 }
 
@@ -100,7 +115,14 @@ export function renderScoutReport(report: VisibleScoutReport, roster: readonly S
   const attrs = report.estimatedAttrs
   const gk = 'isGk' in report && report.isGk === true
   const hidden = ALL_ATTRIBUTES.filter(key => !isMainAttr(key, gk) && (gk || !(GK_ATTRIBUTES as readonly string[]).includes(key)))
-  const rating = 'positions' in report && report.positions ? renderRelativePositionRatings({ attrs, positions: report.positions, detailedPositions: 'detailedPositions' in report ? report.detailedPositions : undefined }, roster, references) : '<p>位置评分：—（数据不足）</p>'
+  const rating = 'positions' in report && report.positions
+    ? renderRelativePositionRatings({
+        attrs,
+        positions: report.positions,
+        detailedPositions: 'detailedPositions' in report ? report.detailedPositions : undefined,
+        ...('primaryDetailedPosition' in report && report.primaryDetailedPosition ? { primaryDetailedPosition: report.primaryDetailedPosition } : {}),
+      }, roster, references)
+    : '<p>位置评分：—（数据不足）</p>'
   const ceilings = 'mainCeilings' in report ? renderScoutMainCeilings(report.mainCeilings, gk) : ''
   const potential = 'hiddenPotential' in report && report.hiddenPotential
     ? `<p class="scout-potential">无形天花板：<strong>${esc(report.hiddenPotential.label)}</strong>${report.hiddenPotential.strengths.length ? ` · 突出潜力：${report.hiddenPotential.strengths.map(k => esc(attrLabel(k))).join('、')}` : ''}${report.hiddenPotential.limits?.length ? ` · 相对短板：${report.hiddenPotential.limits.map(k => esc(attrLabel(k))).join('、')}` : ''}</p>`
@@ -135,7 +157,12 @@ function renderExpeditionCandidate(
     .map((key) => `<span class="scout-cur-chip">${esc(attrLabel(key))} ${attrHeat(candidate.estimatedAttrs[key])}</span>`)
     .join('')
   const rating = renderRelativePositionRatings(
-    { attrs: candidate.estimatedAttrs, positions: candidate.positions, ...(candidate.detailedPositions ? { detailedPositions: candidate.detailedPositions } : {}) },
+    {
+      attrs: candidate.estimatedAttrs,
+      positions: candidate.positions,
+      ...(candidate.detailedPositions ? { detailedPositions: candidate.detailedPositions } : {}),
+      ...(candidate.primaryDetailedPosition ? { primaryDetailedPosition: candidate.primaryDetailedPosition } : {}),
+    },
     pool,
     references,
   )
@@ -151,7 +178,7 @@ function renderExpeditionCandidate(
   return `<div class="scout-exp-card" data-exp-candidate="${esc(candidate.playerId)}">
     <div class="scout-exp-card-head">
       <div class="scout-exp-identity">
-        ${playerPositionBadge({ positions: candidate.positions, detailedPositions: candidate.detailedPositions })}
+        ${playerPositionBadge({ positions: candidate.positions, detailedPositions: candidate.detailedPositions, primaryDetailedPosition: candidate.primaryDetailedPosition })}
         <b>${esc(candidate.playerName)}</b>
         <small class="muted">${esc(candidate.enName)} · ${esc(countryLabel({ country: candidate.country }))} · ${candidate.age}岁 · 原始 CA ${caHeat(candidate.baseCa)}</small>
         ${candidate.traitId ? traitLabel(candidate.traitId, true) : ''}

@@ -1,4 +1,5 @@
 import type { AttrKey, Attributes, DetailedPosition, DetailedPositionTable, Foot, GameState, PositionTable, RoleId, StyleId } from './types.ts'
+import type { PositionProfile } from './natural-positions.ts'
 import { PLAYABLE_PROFICIENCY, positionMultiplier } from './ca.ts'
 import { ROLES, ROLES_BY_PITCH_POSITION, roleFit } from './data/roles.ts'
 import { DETAILED_POSITIONS, detailedPositionValue, isDetailedPosition } from './detailed-positions.ts'
@@ -18,6 +19,8 @@ export type ScoutSubject = {
   attrs: Partial<Attributes>
   positions: PositionTable
   detailedPositions?: DetailedPositionTable
+  primaryDetailedPosition?: DetailedPosition
+  positionProfile?: PositionProfile
   foot?: Foot
   style?: StyleId
 }

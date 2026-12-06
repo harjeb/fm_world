@@ -1,7 +1,8 @@
-import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS, type AttrKey, type Attributes, type DetailedPositionTable, type GameState, type Player, type PositionLine, type PositionTable } from './types.ts'
+import { ALL_ATTRIBUTES, GK_ATTRIBUTES, POSITIONS, type AttrKey, type Attributes, type DetailedPosition, type DetailedPositionTable, type GameState, type Player, type PositionLine, type PositionTable } from './types.ts'
 import { beijingDayIndex, GAME_DAY_MS, nextBeijingMidnight } from './calendar.ts'
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
+import { NATURAL_STAR_POSITIONS } from './data/natural-star-positions.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
 import { hiddenPotentialSummary, type HiddenPotentialSummary } from './hidden-ceilings.ts'
@@ -41,7 +42,7 @@ export type ScoutMainCeilingReport = {
 export type ScoutReport = {
   id: string; playerId: string; playerName: string; source: ScoutSource; clubId?: string
   level: ScoutLevel; fee: number; startedAt: number; readyAt: number
-  positions: PositionTable; detailedPositions?: DetailedPositionTable; isGk: boolean
+  positions: PositionTable; detailedPositions?: DetailedPositionTable; primaryDetailedPosition?: DetailedPosition; isGk: boolean
   estimatedAttrs: Attributes; snapshotLabel: string
   /** 完成后公开的主属性基础上限与峰值 CA 报告（按球探等级梯度展示）。 */
   mainCeilings?: ScoutMainCeilingReport
@@ -141,6 +142,7 @@ export type ScoutExpeditionCandidate = {
   openingBid: number
   positions: PositionTable
   detailedPositions?: DetailedPositionTable
+  primaryDetailedPosition?: DetailedPosition
   isGk: boolean
   estimatedAttrs: Attributes
   mainCeilings: ScoutMainCeilingReport
@@ -317,6 +319,16 @@ function cloneHiddenPotential(potential: HiddenPotentialSummary): HiddenPotentia
   }
 }
 
+function resolveExpeditionCandidatePrimary(
+  candidate: Pick<ScoutExpeditionCandidate, 'playerId' | 'enName' | 'era' | 'positions' | 'detailedPositions' | 'primaryDetailedPosition'>,
+): DetailedPosition | undefined {
+  if (candidate.primaryDetailedPosition) return candidate.primaryDetailedPosition
+  if (candidate.era !== 'random' && /^p\d+$/.test(candidate.playerId) && Object.hasOwn(NATURAL_STAR_POSITIONS, candidate.enName)) {
+    return NATURAL_STAR_POSITIONS[candidate.enName][0]
+  }
+  return mainDetailedPosition({ positions: candidate.positions, detailedPositions: candidate.detailedPositions })
+}
+
 function primaryLineOf(player: Pick<Player, 'positions' | 'detailedPositions' | 'positionProfile'>): PositionLine {
   if (player.positions.GK > 0) return 'GK'
   const detailed = mainDetailedPosition(player)
@@ -369,11 +381,14 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
   const sequence = Number.isSafeInteger(ledger.scoutReportSeq) && (ledger.scoutReportSeq ?? 0) >= 0 ? ledger.scoutReportSeq! + 1 : 1
   if (!Number.isSafeInteger(sequence)) return fail('球探报告编号已耗尽')
   const hiddenPotential = hiddenPotentialSummary(player, { includeLimits: config.level >= 3 })
+  const primaryDetailedPosition = mainDetailedPosition(player)
   const report: ScoutReport = {
     id: `scout-seq-${game.seed}-${now}-${sequence}`, playerId: player.id, playerName: player.name,
     source: target.source, ...(clubId ? { clubId } : {}), level: config.level, fee,
     startedAt: now, readyAt: now + durationMs,
-    positions: { ...player.positions }, ...(player.detailedPositions ? { detailedPositions: { ...player.detailedPositions } } : {}),
+    positions: { ...player.positions },
+    ...(player.detailedPositions ? { detailedPositions: { ...player.detailedPositions } } : {}),
+    ...(primaryDetailedPosition ? { primaryDetailedPosition } : {}),
     isGk, estimatedAttrs, snapshotLabel: player.version > 0 ? `装备版本 v${player.version}` : '原始版本',
     mainCeilings,
     hiddenPotential,
@@ -504,6 +519,7 @@ export function startScoutExpedition(
     const estimatedAttrs = buildScoutEstimatedAttrs(base, isGk, scoutConfig, derivedRng(game.seed, seedKey))
     const mainCeilings = buildScoutMainCeilings(base, isGk, scoutConfig, derivedRng(game.seed, `${seedKey}:main-ceilings`))
     const hiddenPotential = hiddenPotentialSummary(base, { includeLimits: scoutConfig.level >= 3 })
+    const primaryDetailedPosition = mainDetailedPosition(base) ?? mainDetailedPosition(raw)
     return {
       playerId: base.id,
       playerName: base.name,
@@ -520,6 +536,7 @@ export function startScoutExpedition(
       openingBid: basePlayerMarketValue(base),
       positions: { ...base.positions },
       ...(base.detailedPositions ? { detailedPositions: { ...base.detailedPositions } } : {}),
+      ...(primaryDetailedPosition ? { primaryDetailedPosition } : {}),
       isGk,
       estimatedAttrs,
       mainCeilings,
@@ -602,16 +619,17 @@ export function scoutKeepsOnMarket(game: Pick<GameState, 'scoutReports' | 'seaso
 }
 
 /** Pending reports intentionally have no position data, ceilings, or estimates. All returned objects are detached. */
-export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'estimatedAttrs' | 'isGk' | 'mainCeilings' | 'hiddenPotential'>
+export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'primaryDetailedPosition' | 'estimatedAttrs' | 'isGk' | 'mainCeilings' | 'hiddenPotential'>
 export function visibleScoutReports(game: GameState, now: number): VisibleScoutReport[] {
   if (!Array.isArray(game.scoutReports)) return []
   return game.scoutReports.map(report => {
-    const { positions, detailedPositions, estimatedAttrs, isGk, mainCeilings, hiddenPotential, ...metadata } = report
+    const { positions, detailedPositions, primaryDetailedPosition, estimatedAttrs, isGk, mainCeilings, hiddenPotential, ...metadata } = report
     if (!Number.isFinite(now) || now < report.readyAt) return metadata
     return {
       ...metadata,
       positions: { ...positions },
       ...(detailedPositions ? { detailedPositions: { ...detailedPositions } } : {}),
+      ...(primaryDetailedPosition ? { primaryDetailedPosition } : {}),
       estimatedAttrs: { ...estimatedAttrs },
       isGk,
       ...(mainCeilings ? { mainCeilings: cloneMainCeilings(mainCeilings) } : {}),
@@ -628,16 +646,20 @@ export function visibleScoutExpeditions(game: GameState, now: number): VisibleSc
     if (!Number.isFinite(now) || now < exp.readyAt) return metadata
     return {
       ...metadata,
-      candidates: (candidates ?? []).map((c) => ({
-        ...c,
-        skills: [...c.skills],
-        ...(c.skillTiers ? { skillTiers: { ...c.skillTiers } } : {}),
-        positions: { ...c.positions },
-        ...(c.detailedPositions ? { detailedPositions: { ...c.detailedPositions } } : {}),
-        estimatedAttrs: { ...c.estimatedAttrs },
-        mainCeilings: cloneMainCeilings(c.mainCeilings),
-        hiddenPotential: cloneHiddenPotential(c.hiddenPotential),
-      })),
+      candidates: (candidates ?? []).map((c) => {
+        const primaryDetailedPosition = resolveExpeditionCandidatePrimary(c)
+        return {
+          ...c,
+          skills: [...c.skills],
+          ...(c.skillTiers ? { skillTiers: { ...c.skillTiers } } : {}),
+          positions: { ...c.positions },
+          ...(c.detailedPositions ? { detailedPositions: { ...c.detailedPositions } } : {}),
+          ...(primaryDetailedPosition ? { primaryDetailedPosition } : {}),
+          estimatedAttrs: { ...c.estimatedAttrs },
+          mainCeilings: cloneMainCeilings(c.mainCeilings),
+          hiddenPotential: cloneHiddenPotential(c.hiddenPotential),
+        }
+      }),
     }
   })
 }
