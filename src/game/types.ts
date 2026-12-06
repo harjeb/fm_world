@@ -432,6 +432,8 @@ export type Player = {
   appearanceId?: string
   attrs: Attributes
   ceilings: Attributes
+  /** 各主属性已使用属性突破卡/属性突破书的次数（共享每名球员每项最多 2 次上限）。 */
+  attrBreakthroughCounts?: Partial<Record<AttrKey, number>>
   pa: number
   positions: PositionTable
   detailedPositions?: DetailedPositionTable
@@ -1789,6 +1791,8 @@ export type GameState = {
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number
   minorInjuryHealTickets?: number
+  /** 商店兑换的各主属性突破书库存（跨赛季保留，按属性名计数）。 */
+  attrBreakthroughBooks?: Partial<Record<AttrKey, number>>
   cosmetics?: ClubCosmeticsState
   /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState

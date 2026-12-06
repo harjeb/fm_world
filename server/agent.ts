@@ -77,7 +77,7 @@ import {
 import { DRAFT_POOL_THEMES, computeDraftStandings } from '../src/game/events/draft-cup.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
-import { applyPeakBreakthrough } from '../src/game/peak-milestones.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, applyPeakBreakthrough, playerAttrBreakthroughCount, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, peakRewardReady, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
 import { LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { legendSkillForTeam } from '../src/game/data/legend-skills.ts'
@@ -149,7 +149,7 @@ import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extrac
 import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { skillEffectText, traitEffectText } from '../src/game/data/skill-effects.ts'
 import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
-import { SHOP_BOOK_PRICE, SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, peakStageShopPoints, seasonItemPurchaseCount, shopCatalog, shopPointsOf, shopSeasonIndex, type ShopTicketId } from '../src/game/shop.ts'
+import { SHOP_BOOK_PRICE, SHOP_BREAKTHROUGH_BOOK_LIST, SHOP_TICKET_OFFERS, attrBreakthroughBookCount, buyShopBook, buyShopItem, peakStageShopPoints, seasonItemPurchaseCount, shopCatalog, shopPointsOf, shopSeasonIndex, type ShopTicketId } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, publicAchievementSummary } from '../src/game/achievements.ts'
 import { traitNameOf } from '../src/game/data/star-traits.ts'
 import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusTheme } from '../src/game/data/peak-coach.ts'
@@ -330,7 +330,11 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     positions: player.positions,
     detailedPositions: readDetailedPositions(player),
     ...visibleAttrs(player),
-    ...(intangible ? { hiddenPotential: intangible } : {}),
+    ...(intangible ? {
+      hiddenPotential: intangible,
+      attrBreakthroughLimit: MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+      attrBreakthroughCounts: Object.fromEntries(mainAttrsFor(isGk).map((key) => [key, playerAttrBreakthroughCount(player, key)])),
+    } : {}),
     personality: player.personality,
     traitId: player.traitId,
     traitName: traitNameOf(player.traitId),
@@ -892,6 +896,11 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       youthRefreshTickets: game.youthRefreshTickets ?? 0,
       minorInjuryHealTickets: game.minorInjuryHealTickets ?? 0,
       youthEliteGuidanceTickets: game.youthEliteGuidanceTickets ?? 0,
+      attrBreakthroughBooks: Object.fromEntries(
+        SHOP_BREAKTHROUGH_BOOK_LIST
+          .map((offer) => [offer.attr, attrBreakthroughBookCount(game, offer.attr)] as const)
+          .filter(([, count]) => count > 0),
+      ),
     },
     cosmetics: cosmeticsView(game),
     seasonEvents: seasonEventsView(game, now),
@@ -1059,6 +1068,22 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
           purchased,
           remaining: Math.max(0, offer.cap - purchased),
           owned: game[offer.field] ?? 0,
+          description: offer.description,
+        }
+      }),
+      breakthroughBookLimitPerAttr: MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+      breakthroughBooks: SHOP_BREAKTHROUGH_BOOK_LIST.map((offer) => {
+        const purchased = seasonItemPurchaseCount(game, offer.id)
+        return {
+          id: offer.id,
+          attr: offer.attr,
+          name: offer.name,
+          scope: offer.scope,
+          price: offer.price,
+          cap: offer.cap,
+          purchased,
+          remaining: Math.max(0, offer.cap - purchased),
+          owned: attrBreakthroughBookCount(game, offer.attr),
           description: offer.description,
         }
       }),
@@ -1840,6 +1865,14 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       if (!playerId) return { ok: false, error: '请提供 playerId' }
       if (!(ALL_ATTRIBUTES as readonly string[]).includes(attr)) return { ok: false, error: '无效的属性名' }
       const result = applyPeakBreakthrough(game, playerId, attr as AttrKey)
+      return { ...result, result }
+    }
+    case 'use_attr_breakthrough_book': {
+      const playerId = text(body.playerId)
+      const attr = text(body.attr)
+      if (!playerId) return { ok: false, error: '请提供 playerId' }
+      if (!(ALL_ATTRIBUTES as readonly string[]).includes(attr)) return { ok: false, error: '无效的属性名' }
+      const result = useAttrBreakthroughBook(game, playerId, attr as AttrKey)
       return { ...result, result }
     }
     case 'claim_peak_reward': {

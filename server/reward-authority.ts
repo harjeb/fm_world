@@ -1,4 +1,20 @@
-import type { GameState } from '../src/game/types.ts'
+import type { AttrKey, GameState, Player } from '../src/game/types.ts'
+
+function preservePlayerBreakthroughCounts(previous: Pick<Player, 'attrBreakthroughCounts'> | undefined, incoming: Pick<Player, 'attrBreakthroughCounts'>): void {
+  const prev = previous?.attrBreakthroughCounts
+  if (!prev) return
+  const next = { ...incoming.attrBreakthroughCounts }
+  let changed = false
+  for (const [key, count] of Object.entries(prev) as [AttrKey, number][]) {
+    if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue
+    const cur = typeof next[key] === 'number' && Number.isFinite(next[key]) ? Math.floor(next[key]!) : 0
+    if (cur < Math.floor(count)) {
+      next[key] = Math.floor(count)
+      changed = true
+    }
+  }
+  if (changed) incoming.attrBreakthroughCounts = next
+}
 
 /** Shared matches may have copied an injury into other accounts before it was treated. */
 export function discardHealedInjuries(
@@ -24,7 +40,16 @@ export function preserveRewardAuthority(previous: GameState, incoming: GameState
   incoming.youthEliteGuidanceTickets = previous.youthEliteGuidanceTickets
   incoming.youthRefreshTickets = previous.youthRefreshTickets
   incoming.minorInjuryHealTickets = previous.minorInjuryHealTickets
+  incoming.attrBreakthroughBooks = previous.attrBreakthroughBooks ? { ...previous.attrBreakthroughBooks } : undefined
   incoming.cosmetics = structuredClone(previous.cosmetics)
+  const prevById = new Map((previous.roster ?? []).map((player) => [player.id, player]))
+  for (const player of incoming.roster ?? []) {
+    preservePlayerBreakthroughCounts(prevById.get(player.id), player)
+  }
+  for (const [id, session] of Object.entries(incoming.training ?? {})) {
+    if (!session?.candidate) continue
+    preservePlayerBreakthroughCounts(previous.training?.[id]?.candidate ?? prevById.get(id), session.candidate)
+  }
   const injuries = { ...incoming.injuries }
   discardHealedInjuries(injuries, healed, now)
   for (const [key, until] of Object.entries(previous.injuries ?? {})) {

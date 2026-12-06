@@ -1,5 +1,6 @@
 import { PUBLIC_CLUB_COSMETIC_FIELDS, publicClubCosmetics, type ClubCosmeticsChange, type PublicClubCosmetics } from './game/club-cosmetics.ts'
 import type { AchievementClaimResult } from './game/achievements.ts'
+import type { PeakBreakthroughResult } from './game/peak-milestones.ts'
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { DailyBestXISet } from './game/types.ts'
 import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
@@ -1973,6 +1974,18 @@ export async function buyShopBookOnline(skillId: string): Promise<GameState> {
 
 export function buyShopItemOnline(itemId: string): Promise<GameState> {
   return protectedGameAction('/api/shop/buy', { itemId })
+}
+
+export async function useAttrBreakthroughBookOnline(
+  playerId: string,
+  attr: import('./game/types.ts').AttrKey,
+): Promise<Extract<PeakBreakthroughResult, { ok: true }>> {
+  let outcome: PeakBreakthroughResult | undefined
+  await protectedGameAction('/api/shop/use-breakthrough-book', { playerId, attr }, result => {
+    outcome = result as PeakBreakthroughResult
+  })
+  if (!outcome?.ok) throw new Error('服务器未返回属性突破结果')
+  return outcome
 }
 
 export function healMinorInjuryOnline(playerId: string): Promise<GameState> {

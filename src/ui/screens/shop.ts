@@ -9,7 +9,13 @@ import {
   MAX_PEAK_SHOP_POINTS,
   PEAK_SHOP_POINTS_BANDS,
   SEASON_SHOP_POINTS_TABLE,
-  SHOP_BOOK_PRICE, SHOP_TICKET_OFFERS, seasonItemPurchaseCount, type ShopTicketId,
+  SHOP_BOOK_PRICE,
+  SHOP_BREAKTHROUGH_BOOK_LIST,
+  SHOP_BREAKTHROUGH_BOOK_PRICE,
+  SHOP_TICKET_OFFERS,
+  attrBreakthroughBookCount,
+  seasonItemPurchaseCount,
+  type ShopTicketId,
   peakStageShopPoints,
   seasonShopPoints,
   shopCatalog,
@@ -17,11 +23,13 @@ import {
   shopSeasonIndex,
   type ShopOffer,
 } from '../../game/shop.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../../game/peak-milestones.ts'
+import { attrHardLimit, mainAttrsFor } from '../../game/rating.ts'
 import type { TierId } from '../../game/types.ts'
 import { worldTierLabel } from '../../game/world.ts'
 import { YOUTH_GUIDANCE_OFFERS, youthGuidanceIssue, type YouthGuidanceId } from '../../game/youth-guidance.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
-import { assetUrl, bookArt, bookTitle, clubLook, minorInjuryHealButton, pageHead, panel, tag, tile } from '../components.ts'
+import { assetUrl, bookArt, bookTitle, breakthroughCardArt, clubLook, minorInjuryHealButton, pageHead, panel, tag, tile } from '../components.ts'
 import { esc } from '../format.ts'
 import { icon } from '../icons.ts'
 import { game, ui } from '../state.ts'
@@ -92,6 +100,69 @@ function renderYouthGuidance(points: number): string {
     </article>`
   }).join('')
   return panel('青训指导', `<p class="hint pad">碎片与商店点券共用余额。兑换后立即用于所选球员，每种指导每人限用一次；提前提拔或解约不退碎片。</p><div class="shop-grid">${cards}</div>`, { flush: true, aside: '<button class="btn small ghost" data-nav="youth">前往青训营</button>' })
+}
+
+function renderBreakthroughBooks(points: number): string {
+  const totalOwned = SHOP_BREAKTHROUGH_BOOK_LIST.reduce((sum, offer) => sum + attrBreakthroughBookCount(game, offer.attr), 0)
+  const cards = SHOP_BREAKTHROUGH_BOOK_LIST.map((offer) => {
+    const owned = attrBreakthroughBookCount(game, offer.attr)
+    const remaining = Math.max(0, offer.cap - seasonItemPurchaseCount(game, offer.id))
+    const canBuy = points >= offer.price && remaining > 0
+    const scopeTag = offer.scope === 'any' ? tag('通用', 'good') : offer.scope === 'gk' ? tag('门将', 'info') : tag('外场', '')
+    const eligible = owned > 0
+      ? game.roster.filter((player) => {
+          const gk = player.positions.GK > 0
+          if (!mainAttrsFor(gk).includes(offer.attr)) return false
+          if (playerAttrBreakthroughCount(player, offer.attr) >= MAX_ATTR_BREAKTHROUGHS_PER_ATTR) return false
+          const hard = attrHardLimit(offer.attr, gk)
+          const cur = Number.isFinite(player.ceilings?.[offer.attr]) && player.ceilings[offer.attr] > 0 ? player.ceilings[offer.attr] : hard
+          return cur < hard
+        })
+      : []
+    let useRow = ''
+    if (owned > 0) {
+      const savedId = ui.shopBreakthroughPlayerIds[offer.attr]
+      const selectedId = eligible.some((player) => player.id === savedId) ? savedId! : (eligible[0]?.id ?? '')
+      const selectId = `shop-breakthrough-${offer.attr}`
+      const options = eligible
+        .map((player) => {
+          const gk = player.positions.GK > 0
+          const hard = attrHardLimit(offer.attr, gk)
+          const cap = Number.isFinite(player.ceilings?.[offer.attr]) && player.ceilings[offer.attr] > 0 ? player.ceilings[offer.attr] : hard
+          const used = playerAttrBreakthroughCount(player, offer.attr)
+          return `<option value="${esc(player.id)}" data-key="${esc(player.id)}"${player.id === selectedId ? ' selected' : ''}>${esc(player.name)} · 上限 ${Math.round(cap)} · ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR}</option>`
+        })
+        .join('')
+      const canUse = eligible.length > 0 && !game.activeMatch
+      useRow = `<div class="shop-breakthrough-use">
+        <label class="shop-guidance-target">目标球员 <select id="${selectId}" data-shop-breakthrough-player="${offer.attr}" data-keep-value aria-label="${esc(offer.name)}的目标球员" ${eligible.length ? '' : 'disabled'}>${options || '<option value="">暂无可突破球员（已满 2 次或已达 2000）</option>'}</select></label>
+        <button type="button" class="btn small ${canUse ? 'primary' : ''}" data-action="use-attr-breakthrough-book" data-attr="${offer.attr}" ${canUse ? '' : 'disabled'}>使用（+100）</button>
+      </div>`
+    }
+    return `<article class="shop-card${owned > 0 ? ' owned' : ''}" data-shop-breakthrough="${offer.attr}" data-key="shop-breakthrough-${offer.attr}">
+      <div class="shop-card-head">
+        <div class="shop-card-lead">
+          ${breakthroughCardArt(36)}
+          <div class="shop-card-title">
+            <b>${esc(offer.name)}</b>
+            ${scopeTag}
+          </div>
+        </div>
+        ${tag(`持有 ${owned} 本`, owned > 0 ? 'gold' : 'info')}
+      </div>
+      <p class="shop-effect">${esc(offer.description)}</p>
+      <div class="shop-card-foot">
+        <span class="muted small">本赛季可兑换 ${remaining} / ${offer.cap} 本</span>
+        <button type="button" class="btn small ${canBuy ? 'primary' : ''}" data-action="buy-shop-item" data-item="${offer.id}" ${canBuy ? '' : 'disabled'}>${remaining ? `兑换（${offer.price} 点）` : '本季已兑完'}</button>
+      </div>
+      ${useRow}
+    </article>`
+  }).join('')
+  return panel(
+    `属性突破书 <small>持有 ${totalOwned} 本 · 每本 ${SHOP_BREAKTHROUGH_BOOK_PRICE} 点</small>`,
+    `<p class="hint pad">每项主属性每赛季各上架 1 本（500 点），库存跨赛季永久保留。每本永久提高指定球员对应主属性上限 +100（硬顶 2000）；每名球员每项主属性最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与巅峰之路属性突破卡共享上限）。</p><div class="shop-grid">${cards}</div>`,
+    { flush: true, aside: tag('每赛季各 1 本', 'gold') },
+  )
 }
 
 function renderTicketOffers(points: number): string {
@@ -191,7 +262,7 @@ export function renderShop(): string {
     ${pageHead({
       kicker: '经营 · 每赛季更新',
       title: '技能书商店',
-      sub: '兑换当季技能书、青训指导、招募与理疗券，以及永久收藏的球衣模板。',
+      sub: '兑换当季技能书、属性突破书、青训指导、招募与理疗券，以及永久收藏的球衣模板。',
       actions: `<button class="btn ghost" data-nav="achievements">${icon('star', 13)}前往成就领点券</button><button class="btn ghost" data-nav="training">前往培养配置技能卡 ${icon('right', 13)}</button>`,
       banner: assetUrl('assets/banners/banner-shop.webp'),
       bannerPosition: '80% 48%',
@@ -205,6 +276,7 @@ export function renderShop(): string {
       ${tile('巅峰之路额外点数', `${claimedPeakPts} / ${MAX_PEAK_SHOP_POINTS}`, `已领 ${claimedStages.length} / 100 关`)}
     </div>
     ${renderTicketOffers(points)}
+    ${renderBreakthroughBooks(points)}
     ${renderYouthGuidance(points)}
     ${renderKitOffers(points)}
     ${panel(`外场技能书 <small>${outfieldOwned} / ${outfield.length}</small>`, `<div class="shop-grid">${outfield.map((offer) => renderOfferCard(offer, points)).join('')}</div>`, { flush: true, aside: tag('每本 100 点', 'gold') })}

@@ -26,7 +26,7 @@ import {
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
 import { addTrainedCard, cardRecyclePoints, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, repairCardSeq, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
-import { syncPeakKitRewards } from '../src/game/peak-milestones.ts'
+import { syncPeakKitRewards, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
@@ -4336,6 +4336,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       economy: source.economy ? structuredClone(source.economy) : undefined,
       board: source.board ? structuredClone(source.board) : undefined,
       shop: source.shop ? structuredClone(source.shop) : undefined,
+      attrBreakthroughBooks: source.attrBreakthroughBooks ? { ...source.attrBreakthroughBooks } : undefined,
       achievements: source.achievements ? structuredClone(source.achievements) : undefined,
       injuries: source.injuries ? { ...source.injuries } : undefined,
       market: source.market ? structuredClone(source.market) : undefined,
@@ -4386,6 +4387,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       economy: source.economy ? structuredClone(source.economy) : undefined,
       board: source.board ? structuredClone(source.board) : undefined,
       shop: source.shop ? structuredClone(source.shop) : undefined,
+      attrBreakthroughBooks: source.attrBreakthroughBooks ? { ...source.attrBreakthroughBooks } : undefined,
       achievements: source.achievements ? structuredClone(source.achievements) : undefined,
       injuries: source.injuries ? { ...source.injuries } : undefined,
       market: source.market ? structuredClone(source.market) : undefined,
@@ -6314,7 +6316,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
     }
 
-    if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
+    if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/shop/use-breakthrough-book', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimReply = req.headers['x-fm-slim'] === '1'
@@ -6414,6 +6416,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (typeof body.itemId === 'string' && body.skillId === undefined) outcome = buyShopItem(game, body.itemId)
         else if (typeof body.skillId === 'string' && body.itemId === undefined) outcome = buyShopBook(game, body.skillId)
         else return replyError(400, '请指定一种兑换项')
+      } else if (url.pathname === '/api/shop/use-breakthrough-book') {
+        if (typeof body.playerId !== 'string' || !body.playerId || typeof body.attr !== 'string' || !body.attr) {
+          return replyError(400, '请指定要突破的球员与属性')
+        }
+        outcome = useAttrBreakthroughBook(game, body.playerId, body.attr as import('../src/game/types.ts').AttrKey)
       } else if (url.pathname === '/api/achievements/claim') {
         if (body.all === true || body.id === undefined || body.id === '') outcome = claimAllAchievements(game, now())
         else if (typeof body.id === 'string') outcome = claimAchievement(game, body.id, now())

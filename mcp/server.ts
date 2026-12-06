@@ -296,8 +296,8 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     skillId: z.string().min(1),
   }, (args) => action('buy_shop_book', args))
 
-  register('buy_shop_item', '商店兑换道具券或球衣模板', '消耗商店点数兑换青训招募刷新券（youth_refresh_ticket）、轻伤快速理疗券（minor_injury_heal_ticket）或球衣工坊模板（kit_*）；商品列表与余量见 get_state.shop.tickets 和 kitTemplates。', {
-    itemId: z.string().min(1).describe('商品 ID，来自 get_state.shop.tickets[].id 或 kitTemplates[].id'),
+  register('buy_shop_item', '商店兑换道具券、属性突破书或球衣模板', '消耗商店点数兑换青训招募刷新券（youth_refresh_ticket）、轻伤快速理疗券（minor_injury_heal_ticket）、按主属性分项的属性突破书（attr_breakthrough_*，每赛季各限兑 1 本、500 点）或球衣工坊模板（kit_*）；商品列表与余量见 get_state.shop.tickets、breakthroughBooks 和 kitTemplates。', {
+    itemId: z.string().min(1).describe('商品 ID，来自 get_state.shop.tickets[].id、breakthroughBooks[].id 或 kitTemplates[].id'),
   }, (args) => action('buy_shop_item', args))
 
   register('heal_minor_injury', '使用轻伤理疗券', '消耗 1 张轻伤快速理疗券（get_state.tickets.minorInjuryHealTickets），在赛前锁阵窗口外让剩余伤停不超过 6 游戏日且未停赛的一线队球员立即复出。', {
@@ -488,10 +488,15 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     legendId: z.string().min(1).describe('来自 get_pve 的 legends.teams[].id'),
   }, (args) => action('start_legend_challenge', args))
 
-  register('use_peak_breakthrough', '使用巅峰属性突破卡', '消耗 1 张巅峰之路属性突破卡，将指定球员一项主属性个人上限 +100（不超过 2000 硬上限）。', {
+  register('use_peak_breakthrough', '使用巅峰属性突破卡', '消耗 1 张巅峰之路属性突破卡，将指定球员一项主属性个人上限 +100（不超过 2000 硬上限；每名球员每项主属性最多突破 2 次，与商店属性突破书共享上限）。', {
     playerId: z.string().min(1),
     attr: z.string().min(1).describe('主属性英文名，如 shooting / passing / speed / reflexes'),
   }, (args) => action('use_peak_breakthrough', args))
+
+  register('use_attr_breakthrough_book', '使用商店属性突破书', '消耗 1 本商店兑换的指定主属性突破书，将指定球员对应主属性个人上限 +100（不超过 2000 硬上限；每名球员每项主属性最多突破 2 次，与巅峰属性突破卡共享上限）。库存见 get_state.shop.breakthroughBooks。', {
+    playerId: z.string().min(1),
+    attr: z.string().min(1).describe('主属性英文名，如 passing / shooting / dribbling / tackling / strength / speed / acceleration / reflexes / handling / rushing / oneOnOne / composure'),
+  }, (args) => action('use_attr_breakthrough_book', args))
 
   register('claim_peak_reward', '领取巅峰 50 关全明星奖励', '通关巅峰之路第 50 关后，从第 50 关全明星阵容中任选 1 人加入一线队。', {
     templateId: z.string().min(1).describe('来自 get_pve 的 peak.reward50Candidates[].templateId'),

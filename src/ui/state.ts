@@ -64,6 +64,8 @@ export type UIState = {
   kitPreview: KitPreview
   /** 商店「青训指导」每项当前选中的在营球员 ID（仅界面状态）。 */
   shopYouthPlayerIds: Partial<Record<YouthGuidanceId, string>>
+  /** 商店「属性突破书」每项当前选中的目标球员 ID（仅界面状态）。 */
+  shopBreakthroughPlayerIds: Partial<Record<AttrKey, string>>
   transferTab: TransferTab
   clubSearch: string
   clubPos: PositionFilter
@@ -281,6 +283,7 @@ export const ui: UIState = {
   kitStudioTab: 'pattern',
   kitPreview: {},
   shopYouthPlayerIds: {},
+  shopBreakthroughPlayerIds: {},
   transferTab: 'market',
   clubSearch: '',
   clubPos: 'ALL',

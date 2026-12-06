@@ -2736,6 +2736,7 @@ button.nm-recent:hover { background: var(--raised); }
 .shop-effect { color: var(--text); font-size: 12.5px; line-height: 1.45; }
 .shop-meta { margin: 0; }
 .shop-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); }
+.shop-breakthrough-use { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--line); flex-wrap: wrap; }
 .shop-guidance-target { display: grid; gap: 4px; flex: 1; min-width: 0; font-size: 12px; }
 .shop-guidance-target select { width: 100%; min-width: 0; }
 .pad-grid { padding: 0 12px 12px; }

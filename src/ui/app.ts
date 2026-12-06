@@ -101,7 +101,7 @@ import { healMinorInjury, injuryUntil, recordMatchInjuries } from '../game/injur
 import { mainAttrsFor } from '../game/rating.ts'
 import { attrLabel } from '../game/data/attributes.ts'
 import { claimPeakReward } from '../game/peak-reward.ts'
-import { applyPeakBreakthrough } from '../game/peak-milestones.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, applyPeakBreakthrough, playerAttrBreakthroughCount, useAttrBreakthroughBook } from '../game/peak-milestones.ts'
 import { cardDisplayName, cardsOf, ensureCards, playerCards, recyclePlayerCards, setCardRecycleLock, untrainedPlayer } from '../game/cards.ts'
 import { SCOUT_LEVELS, startScouting, deleteScoutReport, type ScoutLevel, type ScoutSource } from '../game/scouting.ts'
 import { aiTransferOffers } from '../game/market.ts'
@@ -121,7 +121,7 @@ import { bestMarketValue, cancelListing, clubSaleTerms, freeAgentAsking, listPla
 import { minimumBid } from '../game/auction.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, equipClubCosmeticsOnline, healMinorInjuryOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loginOnline, logoutOnline, markChatSeen, marketState, nextWorldSeasonOnline, onlineState, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setPlayerNotForSaleOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -164,7 +164,7 @@ import { renderClub } from './screens/club.ts'
 import { renderAchievements } from './screens/achievements.ts'
 import { claimAchievement, claimAllAchievements } from '../game/achievements.ts'
 import { renderShop } from './screens/shop.ts'
-import { SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, type ShopTicketId } from '../game/shop.ts'
+import { SHOP_BREAKTHROUGH_BOOK_ATTRS, SHOP_TICKET_OFFERS, buyShopBook, buyShopItem, shopBreakthroughBookOffer, type ShopTicketId } from '../game/shop.ts'
 import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance.ts'
 import { SKILLS } from '../game/data/skills.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
@@ -674,6 +674,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
     ui.trainingPointSpend = 0
     ui.shirtNumberDraft = {}
     ui.shopYouthPlayerIds = {}
+    ui.shopBreakthroughPlayerIds = {}
   } else if (Object.keys(ui.shirtNumberDraft).length) {
     const previousNumbers = new Map(game.roster.map(player => [player.id, player.number]))
     const unchanged = new Set(next.roster.filter(player => previousNumbers.get(player.id) === player.number).map(player => player.id))
@@ -2619,7 +2620,9 @@ document.addEventListener('click', async (event) => {
         delete ui.kitPreview[slot as keyof typeof ui.kitPreview]
         clearKitColorDraft()
       }
-      const itemName = kitTemplate(itemId)?.name ?? (Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId].name : undefined)
+      const itemName = kitTemplate(itemId)?.name
+        ?? (Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId].name : undefined)
+        ?? shopBreakthroughBookOffer(itemId)?.name
       if (action === 'buy-shop-item' && !itemName) break
       if (action === 'heal-minor-injury' && (!player || !window.confirm(`使用 1 张轻伤快速理疗券让「${player.name}」复出？`))) break
       cardActionPending = true
@@ -2639,6 +2642,40 @@ document.addEventListener('click', async (event) => {
           : action === 'heal-minor-injury' ? `「${player!.name}」已恢复出战资格。` : '俱乐部外观已更新。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '操作失败，请刷新检查'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
+    case 'use-attr-breakthrough-book': {
+      const attr = actionEl.dataset.attr as AttrKey | undefined
+      if (!attr || !SHOP_BREAKTHROUGH_BOOK_ATTRS.includes(attr)) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const select = actionEl.closest('[data-shop-breakthrough]')?.querySelector<HTMLSelectElement>('select[data-shop-breakthrough-player]')
+        ?? document.querySelector<HTMLSelectElement>(`#shop-breakthrough-${attr}`)
+      const targetPlayerId = actionEl.dataset.player ?? (select?.value || ui.shopBreakthroughPlayerIds[attr])
+      const targetPlayer = game.roster.find((item) => item.id === targetPlayerId)
+      if (!targetPlayer || !targetPlayerId) break
+      ui.shopBreakthroughPlayerIds[attr] = targetPlayerId
+      const usedBefore = playerAttrBreakthroughCount(targetPlayer, attr)
+      const label = attrLabel(attr)
+      if (!window.confirm(`确定对「${targetPlayer.name}」使用 1 本${label}突破书（上限 +100，当前已突破 ${usedBefore}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次）？`)) break
+      cardActionPending = true
+      try {
+        let outcome: { playerName: string; attr: AttrKey; amount: number; usedCount: number; limit: number }
+        if (isOnlineMode()) {
+          ui.notice = '正在使用属性突破书，请稍候…'
+          render()
+          outcome = await useAttrBreakthroughBookOnline(targetPlayerId, attr)
+        } else {
+          const res = commitOfflineTransaction(() => useAttrBreakthroughBook(game, targetPlayerId, attr))
+          if (!res.ok) throw new Error(res.error)
+          outcome = res
+        }
+        ui.notice = `${outcome.playerName} 的${attrLabel(outcome.attr)}上限 +${outcome.amount}（已突破 ${outcome.usedCount}/${outcome.limit} 次）。`
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '使用属性突破书失败，请刷新检查'
       } finally {
         cardActionPending = false
         render()
@@ -3121,6 +3158,7 @@ document.addEventListener('click', async (event) => {
         ui.trainingPointSpend = 0
         ui.shirtNumberDraft = {}
         ui.shopYouthPlayerIds = {}
+        ui.shopBreakthroughPlayerIds = {}
         ui.notice = '已退出联机账号，继续使用本地存档。'
         render()
       })
@@ -4271,7 +4309,7 @@ document.addEventListener('click', async (event) => {
       const result = applyPeakBreakthrough(game, ui.peakCardPlayerId, ui.peakCardAttr)
       if (!result.ok) { showNotice(result.error); break }
       persist()
-      showNotice(`${result.playerName} 的${attrLabel(result.attr)}上限 +${result.amount}。`)
+      showNotice(`${result.playerName} 的${attrLabel(result.attr)}上限 +${result.amount}（已突破 ${result.usedCount}/${result.limit} 次）。`)
       render()
       break
     }
@@ -5146,6 +5184,14 @@ document.addEventListener('change', async (event) => {
     }
     return
   }
+  if (target.dataset.shopBreakthroughPlayer) {
+    const attr = target.dataset.shopBreakthroughPlayer as AttrKey
+    if (SHOP_BREAKTHROUGH_BOOK_ATTRS.includes(attr)) {
+      ui.shopBreakthroughPlayerIds[attr] = target.value || undefined
+      render()
+    }
+    return
+  }
   if (target.dataset.renewYears !== undefined) {
     const id = target.dataset.renewYears
     const years = Number(target.value)
@@ -5526,6 +5572,11 @@ document.addEventListener('input', (event) => {
   if (target.dataset?.shopYouthPlayer) {
     const guidanceId = target.dataset.shopYouthPlayer
     if (isYouthGuidanceId(guidanceId)) ui.shopYouthPlayerIds[guidanceId] = target.value || undefined
+    return
+  }
+  if (target.dataset?.shopBreakthroughPlayer) {
+    const attr = target.dataset.shopBreakthroughPlayer as AttrKey
+    if (SHOP_BREAKTHROUGH_BOOK_ATTRS.includes(attr)) ui.shopBreakthroughPlayerIds[attr] = target.value || undefined
     return
   }
   if (target.dataset.bookPresetName !== undefined && ui.trainingBookPresetEditor) {
