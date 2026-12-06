@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.3.2'
+export const APP_VERSION = 'v1.3.3'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.3.3',
+    date: '2026-12-06',
+    headline: '属性平衡',
+    summary: '本次更新主要进行属性平衡，并包含例行界面与显示优化。',
+    items: [
+      {
+        badge: '平衡调整',
+        tone: 'gold',
+        title: '属性平衡',
+        desc: '对球员属性进行了平衡调整。',
+      },
+      {
+        badge: '优化修复',
+        tone: 'good',
+        title: '界面与显示优化',
+        desc: '优化部分页面交互与比赛号码等显示细节。',
+      },
+    ],
+  },
   {
     version: 'v1.3.2',
     date: '2026-12-06',

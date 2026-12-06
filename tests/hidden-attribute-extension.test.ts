@@ -130,6 +130,7 @@ describe('隐藏属性 40 上限与历史兼容', () => {
   it('旧课程原上限不变；新课程可超过 20，预览与实际一致且上限 40', () => {
     const player = createInitialGame(301).roster.find(item => item.positions.GK === 0)!
     const fresh = createTrainingSession(player, 11)
+    fresh.hiddenCeilingVersion = 1
     delete fresh.scheduleVersion
     fresh.candidate.attrs.firstTouch = 19.9
     const legacy = structuredClone(fresh)
@@ -200,11 +201,15 @@ it('真实服务器重启保存保留旧卡数值和 CA，旧/新课程版本不
   expect((await save(state)).status).toBe(200)
   state = await get()
   expect(state.game.training[localPlayer.id].hiddenCeilingVersion).toBeUndefined()
+  state.game.training[localPlayer.id].hiddenCeilingVersion = 2
+  expect((await save(state)).status).toBe(200)
+  state = await get()
+  expect(state.game.training[localPlayer.id].hiddenCeilingVersion).toBeUndefined()
   const newPlayer = state.game.roster.find(p => !p.positions.GK && p.id !== oldPlayer.id && p.id !== localPlayer.id)!
   const start = await fetch(`${base}/api/training/start`, { method: 'POST', headers, body: JSON.stringify({ playerId: newPlayer.id, bookKeys: [], points: 0 }) })
   expect(start.status).toBe(200)
   state = await get()
-  expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(1)
+  expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(2)
   state.game.training[newPlayer.id].candidate.attrs.teamwork = 35.5
   const newCard = addTrainedCard(state.game, state.game.training[newPlayer.id])
   expect(equipCard(state.game, newPlayer.id, newCard.id).ok).toBe(true)
@@ -213,7 +218,7 @@ it('真实服务器重启保存保留旧卡数值和 CA，旧/新课程版本不
   delete state.game.training[newPlayer.id].hiddenCeilingVersion
   expect((await save(state)).status).toBe(200)
   state = await get()
-  expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(1)
+  expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(2)
   expect(state.game.training[newPlayer.id].candidate.attrs.teamwork).toBe(35.5)
   expect(state.game.cards!.find(item => item.id === newCardId)!.attrs.teamwork).toBe(35.5)
   expect(caOf(state.game.cards!.find(item => item.id === newCardId)!.attrs, false)).toBe(newCardCA)
@@ -227,7 +232,7 @@ it('真实服务器重启保存保留旧卡数值和 CA，旧/新课程版本不
   state = await get()
   expect(state.game.cards!.find(item => item.id === cardId)!.attrs).toEqual(cardAttrs)
   expect(caOf(state.game.cards!.find(item => item.id === cardId)!.attrs, false)).toBe(oldCa)
-  expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(1)
+  expect(state.game.training[newPlayer.id].hiddenCeilingVersion).toBe(2)
   expect(state.game.training[newPlayer.id].candidate.attrs.teamwork).toBe(35.5)
   expect(state.game.cards!.find(item => item.id === newCardId)!.attrs.teamwork).toBe(35.5)
   expect(caOf(state.game.cards!.find(item => item.id === newCardId)!.attrs, false)).toBe(newCardCA)

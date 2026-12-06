@@ -6858,9 +6858,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const previous = account.game.training[id]
         const same = previous && session.playerId === previous.playerId && session.seed === previous.seed && session.startedAt === previous.startedAt
         session.qualityBonusPoints = same && [0, 10, 20, 30].includes(previous.qualityBonusPoints ?? 0) ? previous.qualityBonusPoints : 0
-        // 开训时的隐藏属性规则由服务器固定；普通存档不能擅自更改旧课程的上限。
-        if (same && previous.hiddenCeilingVersion === 1) session.hiddenCeilingVersion = 1
-        else delete session.hiddenCeilingVersion
+        // 开训时的隐藏属性规则由服务器固定；普通存档不能擅自更改旧课程或新课程的上限版本。
+        if (same && (previous.hiddenCeilingVersion === 1 || previous.hiddenCeilingVersion === 2)) {
+          session.hiddenCeilingVersion = previous.hiddenCeilingVersion
+        } else {
+          delete session.hiddenCeilingVersion
+        }
         if (same && previous.legendCoachClubId) session.legendCoachClubId = previous.legendCoachClubId
         else delete session.legendCoachClubId
       }
