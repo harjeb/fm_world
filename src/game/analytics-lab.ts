@@ -1,17 +1,20 @@
 import { ALL_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type Attributes, type GameState, type Player } from './types.ts'
 import { caCeilingOf } from './ca.ts'
 import { clubCeilingBonus, effectiveClubCeilings } from './cup-rewards.ts'
+import { CEILING_BREAK_GOLD_BONUS } from './data/legend-skills.ts'
 import { economyOf, facilityLevel, isFacilityAvailable, MAX_FACILITY_STAGE } from './economy.ts'
 import { personalHiddenCeiling } from './hidden-ceilings.ts'
+import { legendValue } from './legend-bonus.ts'
 import { legendCoachCeilingBonus, legendCoachClubId } from './legend-coaches.ts'
-import { MAX_TOTAL_CEILING_BONUS, remainingCeilingBonusRoom } from './peak-milestones.ts'
+import { MAX_TOTAL_CEILING_BONUS } from './peak-milestones.ts'
+import { peakSkillPairBonuses } from './peak-reward.ts'
 import { derivedRng } from './rng.ts'
 import {
   attrHardLimit,
   attrLimit,
+  basePeakHiddenAttr,
   HIDDEN_ATTR_CEILING_MIN,
   HIDDEN_ATTR_HARD_MAX,
-  HIDDEN_ATTR_MAX,
   hiddenCeilingBonusFromMain,
   isMainAttr,
   mainAttrsFor,
@@ -86,8 +89,10 @@ export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPl
   const labLevel = facilityLevel(labStage)
   const gk = player.positions.GK > 0
   const mainKeys = mainAttrsFor(gk)
-  const clubBonus = clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))
-  const effectiveCeilings = effectiveClubCeilings(player, clubBonus)
+  const clubBonus = Math.max(0, clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game)))
+  const ceilingBreakBonus = legendValue(player, 'lg_ceiling_break', CEILING_BREAK_GOLD_BONUS)
+  const peakPairBonuses = peakSkillPairBonuses(player.skills)
+  const effectiveCeilings = effectiveClubCeilings(player, clubBonus, ceilingBreakBonus, 2)
 
   const basePeakAttrs = {} as Attributes
   const mainAttrs: OwnMainCeilingEntry[] = mainKeys.map((key) => {
@@ -96,11 +101,17 @@ export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPl
     const raw = player.ceilings?.[key]
     const personal = Number.isFinite(raw) && raw > 0 ? Math.min(hardLimit, raw) : baseLimit
     const embedded = playerEmbeddedCeilingBonus(player, key, personal)
-    const baseFloor = Math.round(player.baseAttrs?.[key] ?? player.attrs[key] ?? 0)
+    const baseFloor = Math.round(player.baseAttrs?.[key] ?? (player.equippedCardId ? 0 : player.attrs[key] ?? 0))
     const baseCeiling = Math.round(Math.min(baseLimit, Math.max(baseFloor, personal - embedded)))
-    const effectiveCeiling = Math.round(effectiveCeilings[key])
-    const remainingBonusRoom = Math.round(remainingCeilingBonusRoom(game, player, key))
-    const usedBonus = Math.max(0, MAX_TOTAL_CEILING_BONUS - remainingBonusRoom)
+    const personalBase = Math.max(0, personal - embedded)
+    // 卡面自带的《上限突破》与巅峰双属性突破技能书（如《边路爆点》+50）同样计入单项 +500 总上限加成池。
+    const rawBonus = Math.min(MAX_TOTAL_CEILING_BONUS, clubBonus + embedded + ceilingBreakBonus + (peakPairBonuses[key] ?? 0))
+    const cappedWithSkill = Math.min(hardLimit, personalBase + rawBonus)
+    const preciseEffective = Math.max(effectiveCeilings[key], cappedWithSkill)
+    effectiveCeilings[key] = preciseEffective
+    const effectiveCeiling = Math.round(preciseEffective)
+    const usedBonus = Math.round(Math.min(MAX_TOTAL_CEILING_BONUS, Math.max(rawBonus, effectiveCeiling - baseCeiling)))
+    const remainingBonusRoom = Math.round(Math.max(0, MAX_TOTAL_CEILING_BONUS - usedBonus))
     basePeakAttrs[key] = baseCeiling
     return {
       key,
@@ -115,7 +126,7 @@ export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPl
   for (const key of ALL_ATTRIBUTES) {
     if (isMainAttr(key, gk)) continue
     if (!gk && GK_ATTR_SET.has(key)) basePeakAttrs[key] = 0
-    else basePeakAttrs[key] = Math.max(player.attrs[key] ?? 0, HIDDEN_ATTR_MAX)
+    else basePeakAttrs[key] = basePeakHiddenAttr(player, key)
   }
 
   const basePeakCa = Math.round(caCeilingOf(basePeakAttrs, gk))
@@ -123,7 +134,7 @@ export function ownPlayerAnalyticsReport(game: GameState, player: Player): OwnPl
 
   const hiddenMode: AnalyticsHiddenMode =
     labLevel >= 4 ? 'exact' : labLevel === 3 ? 'approx' : labLevel === 2 ? 'tier' : 'locked'
-  const hiddenBonus = hiddenCeilingBonusFromMain(clubBonus)
+  const hiddenBonus = hiddenCeilingBonusFromMain(Math.min(MAX_TOTAL_CEILING_BONUS, clubBonus + ceilingBreakBonus))
   const hiddenKeys = ALL_ATTRIBUTES.filter((key) => !isMainAttr(key, gk) && (gk || !GK_ATTR_SET.has(key)))
   const hiddenAttrs: OwnHiddenCeilingEntry[] = hiddenKeys.map((key) => {
     const current = Math.round(player.attrs[key] ?? 0)

@@ -61,6 +61,15 @@ export function attrHardLimit(key: AttrKey, gk: boolean): number {
   return isMainAttr(key, gk) ? MAIN_ATTR_HARD_MAX : HIDDEN_ATTR_HARD_MAX
 }
 
+/** 计算基础峰值 CA 时使用的隐藏属性基准：只取未培养原始底值并保底 20，不随当前装备卡的隐藏属性练度浮动。 */
+export function basePeakHiddenAttr(
+  player: { attrs: Partial<Record<AttrKey, number>>; baseAttrs?: Partial<Record<AttrKey, number>>; equippedCardId?: string },
+  key: AttrKey,
+): number {
+  const baseVal = player.baseAttrs?.[key] ?? (player.equippedCardId ? 0 : player.attrs[key] ?? 0)
+  return Math.max(baseVal, HIDDEN_ATTR_MAX)
+}
+
 /** 俱乐部/教练/技能主属性上限加成向隐藏属性上限的小幅联动（每 +100 主上限 → +1.0 隐藏上限）。 */
 export function hiddenCeilingBonusFromMain(mainBonus: number): number {
   if (!Number.isFinite(mainBonus) || mainBonus <= 0) return 0

@@ -49,7 +49,7 @@ function renderOwnAnalyticsPanel(player: Player): string {
   const report = ownPlayerAnalyticsReport(game, player)
   if (!report) return ''
   const mainChips = report.mainAttrs.map((entry) => {
-    const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用突破/荣誉加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
+    const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用上限加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
     const roomBadge = entry.remainingBonusRoom > 0
       ? `<small class="lab-room">+${entry.remainingBonusRoom}</small>`
       : `<small class="lab-room is-full">已满</small>`

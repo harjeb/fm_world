@@ -158,6 +158,43 @@ describe('新设施：运动科学实验室（analytics）与全天候训练基�
     expect(scoutExpeditionQuota(game, now).remaining).toBe(2)
   })
 
+  it('运动科学实验室将巅峰双属性技能与上限突破书计入已用/剩余加成空间', () => {
+    const game = createInitialGame(503)
+    game.season.index = 4
+    economyOf(game).analytics = 25
+    game.pve!.cupCeilingClaims = { cross: true }
+    game.achievements = { version: 1, claimed: {} } // 俱乐部加成固定 +250
+
+    const player = game.roster.find((p) => p.positions.GK === 0)!
+    player.ceilings.speed = 1485
+    player.ceilings.acceleration = 1485
+    player.ceilings.shooting = 1485
+    player.skills = ['lg_peak_wing']
+    player.skillTiers = { lg_peak_wing: 'rainbow' }
+
+    const withWing = ownPlayerAnalyticsReport(game, player)!
+    const speedEntry = withWing.mainAttrs.find((e) => e.key === 'speed')!
+    const accelEntry = withWing.mainAttrs.find((e) => e.key === 'acceleration')!
+    const shootEntry = withWing.mainAttrs.find((e) => e.key === 'shooting')!
+    expect(speedEntry).toMatchObject({ baseCeiling: 1485, effectiveCeiling: 1785, usedBonus: 300, remainingBonusRoom: 200 })
+    expect(accelEntry).toMatchObject({ baseCeiling: 1485, effectiveCeiling: 1785, usedBonus: 300, remainingBonusRoom: 200 })
+    expect(shootEntry).toMatchObject({ baseCeiling: 1485, effectiveCeiling: 1735, usedBonus: 250, remainingBonusRoom: 250 })
+
+    // 换卡或卸卡导致当前卡面隐藏属性（如 37 vs 8）与技能改变时，基础峰值 CA 保持恒定不变
+    const unequippedPeak = withWing.basePeakCa
+    player.equippedCardId = 'card-test-1'
+    player.attrs = { ...player.attrs, teamwork: 38, vision: 37, composure: 35 }
+    const withTrainedHidden = ownPlayerAnalyticsReport(game, player)!
+    expect(withTrainedHidden.basePeakCa).toBe(unequippedPeak)
+
+    // 叠加彩档《上限突破》+70 时：shoot +70 => 320/180；speed +70 => 370/130（与隐藏属性联动同步计入 500 池）
+    player.skills = ['lg_peak_wing', 'lg_ceiling_break']
+    player.skillTiers = { lg_peak_wing: 'rainbow', lg_ceiling_break: 'rainbow' }
+    const withBreak = ownPlayerAnalyticsReport(game, player)!
+    expect(withBreak.mainAttrs.find((e) => e.key === 'speed')).toMatchObject({ effectiveCeiling: 1855, usedBonus: 370, remainingBonusRoom: 130 })
+    expect(withBreak.mainAttrs.find((e) => e.key === 'shooting')).toMatchObject({ effectiveCeiling: 1805, usedBonus: 320, remainingBonusRoom: 180 })
+  })
+
   it('S4 只开放实验室，S5 自动开放全天候训练基地', () => {
     const game = createInitialGame(506)
     const eco = economyOf(game)

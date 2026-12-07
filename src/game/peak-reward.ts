@@ -62,7 +62,7 @@ function attrsDiffer(a: Attributes, b: Attributes): boolean {
   return ALL_ATTRIBUTES.some((key) => Math.abs((a[key] ?? 0) - (b[key] ?? 0)) > 0.2)
 }
 
-function peakSkillPairBonuses(skills: readonly SkillId[] | undefined): Partial<Record<AttrKey, number>> {
+export function peakSkillPairBonuses(skills: readonly SkillId[] | undefined): Partial<Record<AttrKey, number>> {
   const bonuses: Partial<Record<AttrKey, number>> = {}
   for (const skill of skills ?? []) {
     const def = PEAK_SKILLS[skill as PeakSkillId]

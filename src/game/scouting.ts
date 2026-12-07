@@ -13,6 +13,7 @@ import { derivedRng } from './rng.ts'
 import {
   attrHardLimit,
   attrLimit,
+  basePeakHiddenAttr,
   CA_MAX,
   HIDDEN_ATTR_HARD_MAX,
   HIDDEN_ATTR_MAX,
@@ -222,7 +223,7 @@ export function buildScoutMainCeilings(
       exactMain[key] = cap
       peakAttrs[key] = cap
     } else {
-      peakAttrs[key] = Math.max(player.attrs[key], HIDDEN_ATTR_MAX)
+      peakAttrs[key] = basePeakHiddenAttr(player, key)
     }
   }
   const exactPeakCa = clampInt(caOf(peakAttrs, isGk), 100, CA_MAX)
