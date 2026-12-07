@@ -2,7 +2,7 @@
  * 转会规则：俱乐部肯不肯放人、AI 一赛季最多买几个人、拒绝高价报价后球员的不满。
  *
  * 放人看核心名额、角色、年龄、最近 20 场出场时间与对方给的溢价（报价 / 身价 − 1）：
- * - AI 球队最多只保留 3 名最重要的核心球员作为非卖品（AI_UNTOUCHABLE_LIMIT = 3）；
+ * - AI 球队最多只保留 1 名未满 24 岁的真实球星作为非卖品（AI_UNTOUCHABLE_LIMIT = 1）；青训/随机人/联动不保护；
  * - 其余主力均可谈判：非核心年轻主力（24 岁及以下）至少多给 65%，当打之年主力（25–28 岁）至少多给 50%，老将主力（29 岁及以上）至少多给 30%；
  * - 轮换球员：要的溢价随出场时间涨（10%–40%），年轻的再多 10%；
  * - 冷板凳（最近几乎不上场）：身价多给 5% 就能谈；
@@ -25,8 +25,9 @@ export const AI_SEASON_BUY_LIMIT = 5
 export const AI_BUY_LIMIT_EXPAND_SEASON = 4
 /** S4 起每个赛季 AI 俱乐部最多买进的人数。 */
 export const AI_SEASON_BUY_LIMIT_EXPANDED = 10
-/** 每支 AI 俱乐部最多保留几名最重要的核心球员作为非卖品。 */
-export const AI_UNTOUCHABLE_LIMIT = 3
+/** 每支 AI 俱乐部最多保留 1 名未满 24 岁的真实球星作为非卖品。 */
+export const AI_UNTOUCHABLE_LIMIT = 1
+export const AI_PROSPECT_MAX_AGE_EXCLUSIVE = 24
 /** 非核心年轻主力（不在队内 3 个非卖品名额中）的起步溢价要求。 */
 export const YOUNG_STARTER_PREMIUM = 0.65
 /** 看最近多少场的出场时间。 */
@@ -122,32 +123,23 @@ const roundPrice = (value: number): number => Math.ceil(value / 1000) * 1000
  * - 列表展示、谈判预览、成交校验与 AI 互挖共用此名单。
  */
 export function aiUntouchableIds(
-  team: Pick<AITeam, 'players' | 'lineup'>,
+  team: Pick<AITeam, 'players'>,
   limit = AI_UNTOUCHABLE_LIMIT,
 ): Set<string> {
   if (limit <= 0 || !team.players?.length) return new Set()
-  const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
-  const importance = (player: Player): number => {
-    const gk = player.positions.GK > 0
-    const currentCa = caOf(player.attrs, gk)
-    const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
-    const pa = player.pa ?? baseCa
-    const age = player.age ?? 24
-    const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
-    const ageBonus = age <= YOUNG_MAX_AGE ? 18 : age < VETERAN_MIN_AGE ? 10 : age <= 32 ? 0 : -15
-    return (
-      (starterIds.has(player.id) ? 10_000 : 0)
-      + baseCa * 1.4
-      + currentCa * 0.4
-      + pa * 0.25
-      + (isStar ? 45 : 0)
-      + ageBonus
+  const ranked = team.players
+    .filter(player =>
+      (player.age ?? AI_PROSPECT_MAX_AGE_EXCLUSIVE) < AI_PROSPECT_MAX_AGE_EXCLUSIVE
+      && (player.starKey || (player.era && player.era !== 'random'))
+      && !player.youthOrigin
+      && !isTsubasaPlayer(player),
     )
-  }
-  const ranked = [...team.players]
-    .filter((player) => !isTsubasaPlayer(player))
-    .sort((a, b) => importance(b) - importance(a) || a.id.localeCompare(b.id))
-  return new Set(ranked.slice(0, limit).map((player) => player.id))
+    .map(player => {
+      const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
+      return { id: player.id, baseCa, potential: Number.isFinite(player.pa) ? player.pa : baseCa }
+    })
+    .sort((a, b) => b.potential - a.potential || b.baseCa - a.baseCa || a.id.localeCompare(b.id))
+  return new Set(ranked.slice(0, limit).map(player => player.id))
 }
 
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、要价、非卖品。 */
@@ -172,7 +164,7 @@ export function assessRelease(input: {
   let required: number | null
   if (input.untouchable === true) {
     required = null
-    reasons.push(`球队核心非卖品（队内最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
+    reasons.push(`未满 24 岁真实球星保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
   } else if (status === 'key') {
     if (ageBand === 'young') {
       if (input.untouchable === false) {

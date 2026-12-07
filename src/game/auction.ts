@@ -142,7 +142,7 @@ export type Settlement = { result: AuctionResult; winnerId: string | null }
 /** 结算时电脑球队要做的三件事：有多少钱、还能不能收人、收下之后钱和人都怎么记。 */
 export type AIBidder = {
   balance: (clubId: string) => number
-  canSign: (clubId: string) => boolean
+  canSign: (clubId: string, player?: Player) => boolean
   sign: (clubId: string, player: Player, amount: number) => void
 }
 
@@ -163,7 +163,7 @@ export function settleAuctions(market: FreeMarket, gameOf: (accountId: string) =
     const player = market.pool.find((item) => item.id === auction.playerId)
     const eligible = contenders.find((bid) => {
       const clubId = aiClubIdOf(bid.accountId)
-      if (clubId) return !!ai && ai.balance(clubId) >= bid.amount && ai.canSign(clubId)
+      if (clubId) return !!ai && ai.balance(clubId) >= bid.amount && ai.canSign(clubId, player)
       const game = gameOf(bid.accountId)
       return !!game
         && checkTransferBudget(game, bid.amount).ok

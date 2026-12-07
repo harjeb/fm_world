@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
+import { localMarketClubs, respondToOffer } from '../src/game/transfers.ts'
+import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { analyzeAIDepth } from '../src/game/ai-depth.ts'
 import { aiBidFor } from '../src/game/ai-club.ts'
-import { aiBuysLeft, aiSeasonBuyLimitForRound, AI_BUY_RESERVE_SLOTS } from '../src/game/transfer-rules.ts'
-import { aiPlayerFitsStartingGap, aiStartingGapSlots } from '../src/game/ai-competitiveness.ts'
+import { aiBuysLeft, aiSeasonBuyLimitForRound, AI_BUY_RESERVE_SLOTS, aiUntouchableIds } from '../src/game/transfer-rules.ts'
+import { aiPlayerFitsStartingGap, aiS5EmergencyGapSlots, aiS5StartingGapSlots, aiStartingGapSlots } from '../src/game/ai-competitiveness.ts'
 import { autoFillLineup } from '../src/game/squad.ts'
 import { detailedPositionForSlot, detailedPositionValue, effectiveSlotPosition } from '../src/game/detailed-positions.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
@@ -117,6 +119,90 @@ describe('AI 多赛季竞争力：名额预留与真实缺位', () => {
     expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 10 })).toBe(2)
     expect(aiBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, { round: 10 })).toBe(8)
     expect(aiBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, { round: 20 })).toBe(10)
+  })
+
+  it('非卖品只保护 1 名未满 24 岁真实球星；24 岁、青训、随机、联动不保护', () => {
+    const team = freshTeam(8806)
+    const players = team.players.filter(player => !isTsubasaPlayer(player)).slice(0, 5)
+    for (const player of players) {
+      player.age = 22
+      player.starKey = 'test-star'
+      player.era = '2000s'
+      delete player.youthOrigin
+    }
+    // 第 1 人符合；第 2 人刚满 24；第 3 人青训；第 4 人随机；第 5 人同样符合但只能取 1 人。
+    players[1]!.age = 24
+    players[2]!.youthOrigin = { club: 'test', enrolledAt: 1, transferAfter: 2 }
+    players[3]!.starKey = undefined
+    players[3]!.era = 'random'
+    const protectedIds = aiUntouchableIds(team)
+    expect(protectedIds.size).toBe(1)
+    expect(protectedIds.has(players[0]!.id) || protectedIds.has(players[4]!.id)).toBe(true)
+    expect(protectedIds.has(players[0]!.id) && protectedIds.has(players[4]!.id)).toBe(false)
+    expect(protectedIds.has(players[1]!.id)).toBe(false)
+    expect(protectedIds.has(players[2]!.id)).toBe(false)
+    expect(protectedIds.has(players[3]!.id)).toBe(false)
+      })
+
+  it('同一真实缺口在 S1–S4 不启用新增候选门控；S5 才启用', () => {
+    const team = freshTeam(8807)
+    const slot = FORMATIONS[team.lineup.formationId].slots.find(item => item.id === 'rw')
+      ?? FORMATIONS[team.lineup.formationId].slots.find(item => item.id !== 'gk')!
+    const qualified = team.players.filter(player => fits(team, player, slot.id)).map(player => player.id)
+    const available = new Set(team.players.filter(player => !qualified.includes(player.id)).map(player => player.id))
+    expect(aiS5StartingGapSlots(4, team, available)).toEqual([])
+    expect(aiS5StartingGapSlots(5, team, available)).toContain(slot.id)
+  })
+
+  it('短期伤停不触发预留；只有长期缺阵后的真实首发缺口才进入紧急评估', () => {
+    const team = freshTeam(8808)
+    const slot = FORMATIONS[team.lineup.formationId].slots.find(item => item.id === 'rw')
+      ?? FORMATIONS[team.lineup.formationId].slots.find(item => item.id !== 'gk')!
+    const qualified = team.players.filter(player => fits(team, player, slot.id)).map(player => player.id)
+    const now = 1_000_000
+    const short = Object.fromEntries(qualified.map(id => [id, now + 60 * 60_000]))
+    const long = Object.fromEntries(qualified.map(id => [id, now + 3 * 86_400_000]))
+    expect(aiS5EmergencyGapSlots(5, team, short, now)).toEqual([])
+    expect(aiS5EmergencyGapSlots(5, team, long, now)).toContain(slot.id)
+    expect(aiS5EmergencyGapSlots(4, team, long, now)).toEqual([])
+  })
+
+  it('在途补位进入承诺阵容后，同一缺口不再继续开启紧急资格', () => {
+    const team = freshTeam(8809)
+    const slot = FORMATIONS[team.lineup.formationId].slots.find(item => item.id === 'rw')
+      ?? FORMATIONS[team.lineup.formationId].slots.find(item => item.id !== 'gk')!
+    const qualified = team.players.filter(player => fits(team, player, slot.id)).map(player => player.id)
+    const available = new Set(team.players.filter(player => !qualified.includes(player.id)).map(player => player.id))
+    expect(aiS5StartingGapSlots(5, team, available)).toContain(slot.id)
+    const pending = structuredClone(team.players.find(player => fits(team, player, slot.id))!)
+    pending.id = 'pending-fix'
+    const committed = { ...team, players: [...team.players, pending] }
+    const committedAvailable = new Set([...available, pending.id])
+    expect(aiS5StartingGapSlots(5, committed, committedAvailable)).toEqual([])
+  })
+
+  it('真实报价入口：S5 前半程已买 8、首发完整时，接受报价也被额度拒绝', () => {
+    const game = createWorldGame(8810)
+    const buyer = localMarketClubs(game)[0]
+    buyer.state.transfers = { season: 5, bought: 8 }
+    const player = game.roster[0]
+    const offer = {
+      id: 'test-quota-offer',
+      clubId: buyer.id,
+      clubName: buyer.name,
+      tier: buyer.tier,
+      playerId: player.id,
+      playerName: player.name,
+      amount: 1_000,
+      value: 1_000,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      status: 'pending' as const,
+    }
+    game.transferOffers = [offer]
+    const result = respondToOffer(game, offer.id, true, Date.now(), buyer, 5, false, 10)
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('名额')
   })
 
 })

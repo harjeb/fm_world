@@ -2,6 +2,8 @@ import { PLAYABLE_PROFICIENCY } from './ca.ts'
 import { effectiveSlotPosition, detailedPositionValue } from './detailed-positions.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { repairAIStartingLineup } from './squad.ts'
+import { AI_BUY_RESERVE_START_SEASON } from './transfer-rules.ts'
+import { GAME_DAY_MS } from './calendar.ts'
 import type { AITeam, Player } from './types.ts'
 
 /**
@@ -14,6 +16,39 @@ export function aiStartingGapSlots(team: Pick<AITeam, 'players' | 'lineup'>, ava
     available ? { available } : {},
   )
   return repaired.gapSlots
+}
+
+/** S5 起才启用真实首发缺位紧急资格；S1–S4 返回空缺口，保持旧引援策略。 */
+export function aiS5StartingGapSlots(
+  season: number,
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  available?: ReadonlySet<string>,
+): string[] {
+  return Number.isFinite(season) && season >= AI_BUY_RESERVE_START_SEASON
+    ? aiStartingGapSlots(team, available)
+    : []
+}
+
+/** 短期伤停不触发紧急预留：至少预计缺阵 2 个游戏日（约一轮）才进入长期缺位评估。 */
+export const AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS = 2
+
+/** S5 紧急资格：只有“长期缺阵后仍无法排出发首发”的 gap 才允许动用预留。 */
+export function aiS5EmergencyGapSlots(
+  season: number,
+  team: Pick<AITeam, 'players' | 'lineup'>,
+  injuries: Record<string, number> | undefined,
+  now: number,
+  gameDayMs = GAME_DAY_MS,
+): string[] {
+  if (!Number.isFinite(season) || season < AI_BUY_RESERVE_START_SEASON) return []
+  const ids = new Set(team.players.map(player => player.id))
+  const active = new Set(Object.entries(injuries ?? {}).filter(([id, until]) => ids.has(id) && until > now).map(([id]) => id))
+  const longActive = new Set(Object.entries(injuries ?? {}).filter(([id, until]) => ids.has(id) && until > now + AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS * gameDayMs).map(([id]) => id))
+  const available = new Set(team.players.filter(player => !active.has(player.id)).map(player => player.id))
+  const longAvailable = new Set(team.players.filter(player => !longActive.has(player.id)).map(player => player.id))
+  const gap = aiStartingGapSlots(team, available)
+  const longGap = aiStartingGapSlots(team, longAvailable)
+  return longGap.length ? gap : []
 }
 
 /** 候选球员是否真正能填上已识别的首发空槽；不使用默认位置，不把门将放到外场。 */

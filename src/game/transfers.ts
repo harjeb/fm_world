@@ -17,7 +17,7 @@ import { AI_SQUAD_LIMIT, aiBidFor, aiTransferCashBudget, recordAISigning, regist
 import { untrainedPlayer } from './cards.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
-import { aiPlayerFitsStartingGap, aiStartingGapSlots } from './ai-competitiveness.ts'
+import { aiPlayerFitsStartingGap, aiS5StartingGapSlots } from './ai-competitiveness.ts'
 import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
@@ -49,7 +49,11 @@ export type MarketClub = { id: string; name: string; tier: TierId; team: AITeam;
 const TIER_RANK: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
 const roundPrice = (value: number): number => Math.round(value / 1000) * 1000
 const caOfPlayer = (p: Player) => caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0)
-const plannedSquad = (club: MarketClub) => [...club.team.players, ...(club.pendingSignings ?? [])]
+const plannedSquad = (club: MarketClub) => {
+  const seen = new Set(club.team.players.map(p => p.id))
+  const extra = (club.pendingSignings ?? []).filter(p => !seen.has(p.id))
+  return [...club.team.players, ...extra]
+}
 
 function repairTeam(team: AITeam): void {
   const repaired = repairLineup(team.players, team.lineup)
@@ -115,8 +119,8 @@ export function aiPoachRound(input: {
   for (const buyer of buyers) {
     if (moves.length >= (input.maxMoves ?? Infinity)) break
     const squad = plannedSquad(buyer)
-    const gapSlots = aiStartingGapSlots(buyer.team)
-    const buysLeft = aiBuysLeft(buyer.state, season, buyer.pendingSignings?.length ?? 0, { round, emergency: gapSlots.length > 0 })
+    const gapSlots = aiS5StartingGapSlots(season, { ...buyer.team, players: squad })
+    const buysLeft = aiBuysLeft(buyer.state, season, new Set((buyer.pendingSignings ?? []).map(p => p.id)).size, { round, emergency: gapSlots.length > 0 })
     if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
     const depth = analyzeAIDepth({ ...buyer.team, players: squad })
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去挖补强目标。
@@ -317,8 +321,8 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     if (created >= remainingSlots) break
     const orders = pending.filter(o => o.clubId === buyer.id)
     const promised = orders.flatMap(o => game.roster.find(p => p.id === o.playerId) ?? [])
-    const squad = [...plannedSquad(buyer), ...promised]
-    const gapSlots = aiStartingGapSlots(buyer.team)
+    const squad = [...plannedSquad(buyer), ...promised.filter(p => !plannedSquad(buyer).some(q => q.id === p.id))]
+    const gapSlots = aiS5StartingGapSlots(season, { ...buyer.team, players: squad })
     const buysLeft = aiBuysLeft(buyer.state, season, squad.length - buyer.team.players.length, { round, emergency: gapSlots.length > 0 })
     if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
     const committed = (buyer.committed ?? 0) + orders.reduce((s, o) => s + o.amount, 0)
@@ -457,11 +461,11 @@ export function respondToOffer(
   if (isTsubasaPlayer(player)) return { ok: false, error: '足球小将联动球员不允许出售' }
   if (game.training[player.id] && !game.training[player.id].completed) return { ok: false, error: `${player.name} 正在培养，培养结束后才能转会` }
   if (!buyer) return { ok: false, error: '对方球队不存在' }
-  const gapSlots = aiStartingGapSlots(buyer.team)
+  const gapSlots = aiS5StartingGapSlots(season, { ...buyer.team, players: plannedSquad(buyer) })
   if (!aiPlayerFitsStartingGap(buyer.team, player, gapSlots)) {
     return { ok: false, error: `${buyer.name} 目前只接受能填补首发缺位的球员` }
   }
-  const pendingQuota = pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).length
+  const pendingQuota = new Set([...(buyer.pendingSignings ?? []).map(p => p.id), ...pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).map(o => o.playerId)]).size
   if (aiBuysLeft(buyer.state, season, pendingQuota, { round, emergency: gapSlots.length > 0 }) <= 0) {
     return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完` }
   }

@@ -45,7 +45,7 @@ import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cu
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
-import { aiStartingGapSlots } from '../src/game/ai-competitiveness.ts'
+import { aiPlayerFitsStartingGap, aiS5StartingGapSlots } from '../src/game/ai-competitiveness.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
 import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
@@ -1642,6 +1642,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
    */
   const serverSeason = () => sharedWorld.world.seasonIndex
   const worldRound = () => Math.min(38, Math.max(0, worldRoundsKickedOff(sharedWorld.world, now())))
+  const settledWorldRound = () => Math.min(38, Math.max(0, completedWorldRound(sharedWorld.world)))
   /** 转会窗口常开。 */
   const worldWindowOpen = () => true
   /** 没有教练执教的 AI 俱乐部：共享名册 + 共享账本。ids 给了就只取这几家。 */
@@ -1674,6 +1675,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function advanceSharedAIClubs(): void {
     const book = (sharedWorld.aiClubs ??= seedAIClubs(sharedWorld.world, sharedWorld.seed))
     const round = worldRound()
+    const settledRound = settledWorldRound()
     const previous = sharedWorld.aiRound ?? 0
     if (previous >= round) return
     const rounds = Math.min(round - previous, 38)
@@ -1695,7 +1697,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 各家 AI 均可向同级或更低级别的俱乐部买人。
     if (worldWindowOpen()) {
       aiPoachRound({
-        clubs: sharedMarketClubs(), season: serverSeason(), round, seed: sharedWorld.seed,
+        clubs: sharedMarketClubs(), season: serverSeason(), round: settledRound, seed: sharedWorld.seed,
         onMove: (move, player) => {
           const seller = sharedWorld.world.clubs.find((club) => club.id === move.sellerId)
           if (seller) seller.starPlayerIds = seller.starPlayerIds.filter((id) => id !== move.playerId)
@@ -1712,7 +1714,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function aiAuctionTick(): void {
     if (!worldWindowOpen()) return
     const t = now(), kept = collectScoutKeptIds(t)
-    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, undefined, false), serverSeason(), t, p => sharedAvailable(p, t, kept), worldRound())
+    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, undefined, false), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound())
     if (!bids) return
     if (fees) persistWorld({ world: false, teams: false, matchBook: false })
     persistMarket()
@@ -2475,11 +2477,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   /** 电脑球队赢下竞拍：扣钱、把人记进账本，同时直接进当季名单。 */
   const aiBidder: AIBidder = {
     balance: (clubId) => sharedWorld.aiClubs?.[clubId]?.economy.balance ?? 0,
-    canSign: (clubId) => {
+    canSign: (clubId, player) => {
       const team = sharedWorld.teams?.[clubId]
-      const gaps = team ? aiStartingGapSlots(team) : []
+      const gaps = team ? aiS5StartingGapSlots(serverSeason(), team) : []
+      if (team && player && gaps.length && !aiPlayerFitsStartingGap(team, player, gaps)) return false
+      const pending = new Set((sharedMarketClubs([clubId])[0]?.pendingSignings ?? []).map(p => p.id))
+      if (player) pending.delete(player.id)
       return !sharedWorld.owners[clubId]
-        && aiBuysLeft(sharedWorld.aiClubs?.[clubId], serverSeason(), 0, { round: worldRound(), emergency: gaps.length > 0 }) > 0
+        && aiBuysLeft(sharedWorld.aiClubs?.[clubId], serverSeason(), pending.size, { round: settledWorldRound(), emergency: gaps.length > 0 }) > 0
         && (team?.players.length ?? AI_SQUAD_LIMIT) < AI_SQUAD_LIMIT
     },
     sign: (clubId, player, amount) => {
@@ -3211,7 +3216,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const markNotForSale = body.markNotForSale === true
     const offer = account.game.transferOffers?.find((item) => item.id === offerId)
     const buyer = offer ? sharedMarketClubs([offer.clubId], account)[0] : undefined
-    const result = respondToOffer(account.game, offerId, accept, now(), buyer, serverSeason(), markNotForSale, worldRound())
+    const result = respondToOffer(account.game, offerId, accept, now(), buyer, serverSeason(), markNotForSale, settledWorldRound())
     if (result.ok) {
       if (accept) {
         if (offer && buyer) {
@@ -4224,7 +4229,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const offerKey = `${account.game.season.index}:${account.game.season.round}`
       if (account.offerKey !== offerKey) {
         account.offerKey = offerKey
-        if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, account), season: serverSeason(), round: account.game.season.round, now: now(), seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
+        if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, account), season: serverSeason(), round: settledWorldRound(), now: now(), seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
       }
       if (runAITakeoverUpkeep(account)) durableChanged = true
       if (!durableChanged && !ephemeralChanged) return false

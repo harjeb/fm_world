@@ -15,7 +15,7 @@ import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKe
 import { FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { aiBuysLeft, noteAIBuy } from './transfer-rules.ts'
-import { aiPlayerFitsStartingGap, aiStartingGapSlots } from './ai-competitiveness.ts'
+import { aiPlayerFitsStartingGap, aiS5EmergencyGapSlots } from './ai-competitiveness.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
@@ -1117,12 +1117,9 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
     const club = game.aiTeams[(start + i) % game.aiTeams.length], state = game.aiClubs[club.id]
     if (!state) continue
     const season = game.season?.index ?? game.world.seasonIndex
-    const injured = new Set(Object.entries(game.injuries ?? {})
-      .filter(([id, until]: [string, number]) => until > now && club.players.some(player => player.id === id))
-      .map(([id]) => id))
     let depth = analyzeAIDepth(club)
     for (;;) {
-      const gapSlots = aiStartingGapSlots(club, new Set(club.players.filter(p => !injured.has(p.id)).map(p => p.id)))
+      const gapSlots = aiS5EmergencyGapSlots(season, club, game.injuries, now)
       const buysLeft = aiBuysLeft(state, season, 0, { round, emergency: gapSlots.length > 0 })
       if (!buysLeft || club.players.length >= AI_SQUAD_LIMIT) break
       const pick = targets.find(({ player, price }) =>
