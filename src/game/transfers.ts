@@ -25,6 +25,7 @@ import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
 import { creditTransferSale } from './board.ts'
+import { aiCommittedFunds, type AITransferCommitment } from './ai-transfer-commitments.ts'
 import {
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -44,7 +45,7 @@ import {
 } from './transfer-rules.ts'
 
 /** 参与转会的一家 AI 俱乐部：名单 + 账本。 */
-export type MarketClub = { id: string; name: string; tier: TierId; team: AITeam; state: AIClubState; committed?: number; pendingSignings?: Player[]; availability?: AITeamAvailability }
+export type MarketClub = { id: string; name: string; tier: TierId; team: AITeam; state: AIClubState; committed?: number; pendingSignings?: Player[]; availability?: AITeamAvailability; commitments?: readonly AITransferCommitment[] }
 
 const TIER_RANK: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
 const roundPrice = (value: number): number => Math.round(value / 1000) * 1000
@@ -465,15 +466,14 @@ export function respondToOffer(
   if (!aiPlayerFitsStartingGap(buyer.team, player, gapSlots)) {
     return { ok: false, error: `${buyer.name} 目前只接受能填补首发缺位的球员` }
   }
-  // 最终成交只检查“成交后是否仍不超过额度”；其他待回复报价不是合同，
-  // 不能把同一 AI 的两份 pending 报价格死成双方都失败。先成交者占用额度，
-  // 后成交者在自己的请求里会看到已用额度并明确失败。
-  if (aiBuysLeft(buyer.state, season, 0, { round, emergency: gapSlots.length > 0 }) <= 0) {
+  // 联机传入已剔除本笔报价、按成交优先顺序保留的其他承诺。
+  if (aiBuysLeft(buyer.state, season, buyer.commitments?.length ?? 0, { round, emergency: gapSlots.length > 0 }) <= 0) {
     return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完` }
   }
-  const otherCommitments = (buyer.committed ?? 0) + pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).reduce((sum, o) => sum + o.amount, 0)
+  const otherCommitments = buyer.commitments ? aiCommittedFunds(buyer.commitments)
+    : (buyer.committed ?? 0) + pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).reduce((sum, o) => sum + o.amount, 0)
   if (buyer.state.economy.balance - otherCommitments < offer.amount) return { ok: false, error: `${buyer.name} 现在付不起这笔钱了` }
-  if (buyer.team.players.length >= AI_SQUAD_LIMIT) return { ok: false, error: `${buyer.name} 阵容已满` }
+  if (buyer.team.players.length + (buyer.commitments?.length ?? 0) >= AI_SQUAD_LIMIT) return { ok: false, error: `${buyer.name} 阵容已满` }
   const roster = game.roster.filter((item) => item.id !== player.id)
   if (roster.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人` }
   const repaired = repairLineup(roster, game.lineup)

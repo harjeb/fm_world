@@ -5,6 +5,8 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { AI_BID_PREFIX } from '../src/game/auction.ts'
+import { economyOf } from '../src/game/economy.ts'
+import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
 
 const servers: AppServer[] = []
 
@@ -24,17 +26,29 @@ describe('服务器上的电脑球队竞拍', () => {
   it('同一轮多于三家 AI 同时开拍，玩家仍可与它们竞价', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-ai-auction-'))
     dirs.push(dataDir)
-    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    const now = Date.now()
+    const options = { dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => now }
+    const initial = createAppServer(options)
+    servers.push(initial)
+    await new Promise<void>((resolve) => initial.server.listen(0, '127.0.0.1', resolve))
+    const registration = `http://127.0.0.1:${(initial.server.address() as AddressInfo).port}/api/register`
+    const reg = await (await fetch(registration, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ai_auction', password: 'secret123' }),
+    })).json() as { token: string }
+    await initial.shutdown()
+    servers.pop()
+    const accounts = readStoredAccounts(dataDir)
+    economyOf(accounts.accounts[0].game).balance = 50_000_000
+    writeStoredAccounts(dataDir, accounts)
+
+    const app = createAppServer(options)
     servers.push(app)
     await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     await fetch(base + '/api/market')
     app.runMarketTick()
-    const reg = await (await fetch(`${base}/api/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'ai_auction', password: 'secret123' }),
-    })).json() as { token: string }
     const auth = { Authorization: `Bearer ${reg.token}` }
     type Running = {playerId: string; bids: {amount: number; accountId: string}[]}
     const snapshot = await (await fetch(base + '/api/market')).json() as { auctions: Running[] }
@@ -44,7 +58,8 @@ describe('服务器上的电脑球队竞拍', () => {
     const cheap = [...snapshot.auctions].sort((a, b) => a.bids.at(-1)!.amount - b.bids.at(-1)!.amount)[0]
     const price = Math.ceil(cheap.bids.at(-1)!.amount * 1.05)
     const placed = await fetch(base + '/api/market/bid', { method: 'POST', headers: auth, body: JSON.stringify({playerId: cheap.playerId, amount: price}) })
-    expect(placed.status).toBe(200)
+    const reply = await placed.json() as { error?: string }
+    expect(placed.status, reply.error).toBe(200)
     const after = await (await fetch(base + '/api/market')).json() as { auctions: Running[] }
     expect(after.auctions.find(a => a.playerId === cheap.playerId)!.bids.at(-1)!.amount).toBe(price)
   }, 20_000)
