@@ -2669,8 +2669,9 @@ document.addEventListener('click', async (event) => {
               : `已拒绝 ${offer.clubName} 的报价。`
           applyOnlineGame(next, msg)
         } else {
-          const buyer = localMarketClubs(game).find((club) => club.id === offer.clubId)
-          const result = respondToOffer(game, offerId, accept, Date.now(), buyer, game.season.index, markNotForSale, game.season.round)
+          const at = Date.now()
+          const buyer = localMarketClubs(game, at).find((club) => club.id === offer.clubId)
+          const result = respondToOffer(game, offerId, accept, at, buyer, game.season.index, markNotForSale)
           if (!result.ok) { showNotice(result.error ?? '操作失败'); break }
           ui.lineupDraft = null
           ui.autoSubsDraft = null

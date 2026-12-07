@@ -1,4 +1,5 @@
 import { aiClubIdOf, leadingBid, type FreeMarket } from './auction.ts'
+import { untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import type { GameState, Player } from './types.ts'
 
@@ -19,18 +20,18 @@ export function aiOfferCommitments(game: Pick<GameState, 'roster' | 'transferOff
     if (offer.status !== 'pending' || offer.expiresAt <= now || !Number.isSafeInteger(offer.amount) || offer.amount <= 0) return []
     const player = game.roster.find(item => item.id === offer.playerId)
     if (!player || isTsubasaPlayer(player)) return []
-    return [{ kind: 'offer', id: aiOfferCommitmentId(accountId, offer.id), clubId: offer.clubId, player, amount: offer.amount, at: offer.createdAt }]
+    return [{ kind: 'offer', id: aiOfferCommitmentId(accountId, offer.id), clubId: offer.clubId, player: untrainedPlayer(player), amount: offer.amount, at: offer.createdAt }]
   })
 }
 
-export function aiAuctionCommitments(market: Pick<FreeMarket, 'auctions' | 'pool'>): AITransferCommitment[] {
+export function aiAuctionCommitments(market: Pick<FreeMarket, 'auctions' | 'pool'>, requestedClubId?: string): AITransferCommitment[] {
   const players = new Map(market.pool.map(player => [player.id, player]))
   return market.auctions.flatMap(auction => {
     const lead = leadingBid(auction)
     const clubId = lead && aiClubIdOf(lead.accountId)
     const player = clubId && players.get(auction.playerId)
-    if (!lead || !clubId || !player || !Number.isSafeInteger(lead.amount) || lead.amount <= 0) return []
-    return [{ kind: 'auction', id: aiAuctionCommitmentId(auction.playerId), clubId, player, amount: lead.amount, at: lead.at }]
+    if (!lead || !clubId || (requestedClubId && clubId !== requestedClubId) || !player || !Number.isSafeInteger(lead.amount) || lead.amount <= 0) return []
+    return [{ kind: 'auction', id: aiAuctionCommitmentId(auction.playerId), clubId, player: untrainedPlayer(player), amount: lead.amount, at: lead.at }]
   })
 }
 

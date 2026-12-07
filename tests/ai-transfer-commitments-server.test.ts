@@ -5,10 +5,13 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer } from '../server/app.ts'
 import type { SharedWorld } from '../server/world-parts.ts'
+import { aiAuctionCommitments, aiCommittedFunds, aiOfferCommitmentId, aiOfferCommitments } from '../src/game/ai-transfer-commitments.ts'
+import { AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS } from '../src/game/ai-competitiveness.ts'
 import { AI_BID_PREFIX, leadingBid, minimumBid, type Auction, type AuctionResult } from '../src/game/auction.ts'
-import { kickoffAtForRound } from '../src/game/calendar.ts'
+import { GAME_DAY_MS, kickoffAtForRound } from '../src/game/calendar.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { marketDayOf } from '../src/game/free-market.ts'
+import { personKey } from '../src/game/injury.ts'
 import { completedWorldRound, worldRoundsKickedOff } from '../src/game/season-cups.ts'
 import type { GameState, TransferOffer } from '../src/game/types.ts'
 import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
@@ -54,13 +57,14 @@ async function get<T>(base: string, route: string, token?: string): Promise<T> {
 
 type Fixture = {
   bought: number
-  balance?: number | 'auction-only'
+  balance?: number | 'auction-only' | 'all-commitments'
   offers?: 1 | 2
   expiresFirstIn?: number
   auction?: boolean
+  keeperInjuryGameDays?: number
 }
 
-async function setupServer({ bought, balance: initialBalance = BALANCE, offers: offerCount = 2, expiresFirstIn = 60_000, auction: hasAuction = false }: Fixture) {
+async function setupServer({ bought, balance: initialBalance = BALANCE, offers: offerCount = 2, expiresFirstIn = 60_000, auction: hasAuction = false, keeperInjuryGameDays }: Fixture) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-commit-server-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   writeStoredWorld(dir, { seed: SEED, startedAt: kickoffAtForRound(START, 1) })
@@ -78,13 +82,15 @@ async function setupServer({ bought, balance: initialBalance = BALANCE, offers: 
   shared.world.seasonIndex = SEASON
   for (const division of shared.world.divisions) division.index = SEASON
   shared.aiRound = 0
+  const unavailable = keeperInjuryGameDays ? team.players.filter(player => player.positions.GK > 0) : []
+  if (keeperInjuryGameDays) for (const player of unavailable) shared.matchBook!.injuries[personKey(player)] = START + keeperInjuryGameDays * GAME_DAY_MS
   shared.freeMarketDay = marketDayOf({ world: shared.world, createdAt: shared.startedAt }, START)
   const auctionTarget = hasAuction ? shared.freeStars
     .filter(player => player.positions.GK === 0 && minimumBid(player) >= FEE)
     .sort((a, b) => minimumBid(a) - minimumBid(b) || a.id.localeCompare(b.id))[0] : undefined
   if (hasAuction) expect(auctionTarget).toBeDefined()
   const auctionAmount = auctionTarget ? minimumBid(auctionTarget) : 0
-  const balance = initialBalance === 'auction-only' ? auctionAmount : initialBalance
+  const balance = initialBalance === 'auction-only' ? auctionAmount : initialBalance === 'all-commitments' ? auctionAmount + offerCount * FEE : initialBalance
   state.economy.balance = balance
   const auction: Auction | undefined = auctionTarget && {
     playerId: auctionTarget.id, playerName: auctionTarget.name,
@@ -100,7 +106,9 @@ async function setupServer({ bought, balance: initialBalance = BALANCE, offers: 
     economyOf(account.game).balance = BALANCE
     account.game.transferOffers = []
     if (index >= offerCount) return []
-    const player = account.game.roster[0]
+    const player = keeperInjuryGameDays
+      ? account.game.roster.find(player => player.positions.GK > 0 && !account.game.lineup.starters.some(starter => starter.playerId === player.id))!
+      : account.game.roster[0]
     const offer: TransferOffer = {
       id: `offer-${username}`, clubId: buyer.id, clubName: team.name, tier: 'champions',
       playerId: player.id, playerName: player.name, amount: FEE, value: FEE,
@@ -144,11 +152,18 @@ async function setupServer({ bought, balance: initialBalance = BALANCE, offers: 
   expect(live.aiClubs![buyer.id]).toMatchObject({ economy: { balance }, transfers: { season: SEASON, bought } })
   expect(live.teams![buyer.id].players.map(player => player.id)).toEqual(rosterIds)
   expect(live.auctions).toEqual(shared.auctions)
-  const pending = games.flatMap(game => game.transferOffers ?? [])
-    .filter(offer => offer.clubId === buyer.id && offer.status === 'pending' && offer.expiresAt > START)
-  expect(pending).toEqual(offers)
-  expect(pending.reduce((total, offer) => total + offer.amount, 0) + market.auctions.reduce((total, entry) => total + leadingBid(entry).amount, 0))
-    .toBe(offerCount * FEE + auctionAmount)
+  if (keeperInjuryGameDays) {
+    expect(unavailable.length).toBeGreaterThan(0)
+    expect(unavailable.map(player => live.matchBook?.injuries[personKey(player)]))
+      .toEqual(unavailable.map(() => START + keeperInjuryGameDays * GAME_DAY_MS))
+  }
+  const accountIds = SELLERS.map(username => db.accounts.find(item => item.username === username)!.id)
+  const offerHolds = games.flatMap((game, index) => aiOfferCommitments(game, accountIds[index], START))
+  const auctionHolds = aiAuctionCommitments({ pool: live.freeStars, auctions: market.auctions })
+  expect(offerHolds.map(item => item.id)).toEqual(offers.map((offer, index) => aiOfferCommitmentId(accountIds[index], offer.id)))
+  expect(auctionHolds.map(item => item.player.id)).toEqual(auction ? [auction.playerId] : [])
+  expect([...offerHolds, ...auctionHolds].every(item => item.clubId === buyer.id)).toBe(true)
+  expect(aiCommittedFunds([...offerHolds, ...auctionHolds])).toBe(offerCount * FEE + auctionAmount)
   return { app, dir, aiId: buyer.id, base, tokens, offers, rosterIds, balance, auction, auctionTarget, now, setTime: (time: number) => { at = time } }
 }
 
@@ -216,7 +231,7 @@ describe('S5 AI 报价承诺：真实服务器入口', () => {
   })
 
   it.each([
-    { bought: 6, balance: BALANCE, auctionWins: true, reason: '额度和资金都足够' },
+    { bought: 6, balance: 'all-commitments' as const, auctionWins: true, reason: '额度和资金刚好够两笔' },
     { bought: 7, balance: BALANCE, auctionWins: false, reason: '只剩一份名额' },
     { bought: 6, balance: 'auction-only' as const, auctionWins: false, reason: '资金只够竞拍' },
   ])('报价待回复时进入竞拍结算，$reason', async ({ bought, balance, auctionWins }) => {
@@ -262,5 +277,17 @@ describe('S5 AI 报价承诺：真实服务器入口', () => {
     expect(leadingBid(market.auctions[0]).accountId).not.toBe(`${AI_BID_PREFIX}${fixture.aiId}`)
     expect((await answer(base, tokens[0], offer.id)).status).toBe(200)
     await expectCommitted(fixture, 8, fixture.balance - FEE, ['accepted'], [offer.playerId])
+  })
+
+  it.each([
+    { days: AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS - 1, canBuy: false, absence: '短期伤缺' },
+    { days: AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS + 1, canBuy: true, absence: '长期伤缺' },
+  ])('S5 普通额度用完后，报价成交按服务器门将$absence决定是否能用预留', async ({ days, canBuy }) => {
+    const fixture = await setupServer({ bought: 8, offers: 1, keeperInjuryGameDays: days })
+    const { base, tokens, offers: [offer], balance } = fixture
+    const response = await answer(base, tokens[0], offer.id)
+    expect(response.status, response.body.error).toBe(canBuy ? 200 : 400)
+    if (!canBuy) expect(response.body.error).toContain('名额')
+    await expectCommitted(fixture, canBuy ? 9 : 8, balance - (canBuy ? FEE : 0), [canBuy ? 'accepted' : 'pending'], canBuy ? [offer.playerId] : [])
   })
 })

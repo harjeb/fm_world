@@ -4,8 +4,8 @@ import { FORMATIONS } from './data/formations.ts'
 import { repairAIStartingLineup } from './squad.ts'
 import { AI_BUY_RESERVE_START_SEASON } from './transfer-rules.ts'
 import { GAME_DAY_MS } from './calendar.ts'
-import { injuryUntil } from './injury.ts'
-import type { AITeam, Player } from './types.ts'
+import { injuryUntil, personKey } from './injury.ts'
+import type { AITeam, Player, Suspension } from './types.ts'
 
 /**
  * 真实首发缺位：只使用本轮可出场球员，按实际战术位置和“一人一槽”完整匹配后仍有空槽。
@@ -23,7 +23,17 @@ export function aiStartingGapSlots(team: Pick<AITeam, 'players' | 'lineup'>, ava
 export type AITeamAvailability = {
   available: ReadonlySet<string>
   injuries: Record<string, number>
+  suspensions: Readonly<Record<string, Pick<Suspension, 'matches'>>>
   known: boolean
+}
+
+/** 至少两场停赛才视为持续缺阵。单场停赛与短伤都只影响当前可用阵容。 */
+export const AI_EMERGENCY_MIN_SUSPENSION_MATCHES = 2
+
+export function aiRecruitmentAvailable(player: Player, availability: Pick<AITeamAvailability, 'injuries' | 'suspensions'>, now: number, longTerm = false): boolean {
+  const at = longTerm ? now + AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS * GAME_DAY_MS : now
+  const suspensions = Math.max(availability.suspensions[player.id]?.matches ?? 0, availability.suspensions[personKey(player)]?.matches ?? 0)
+  return injuryUntil(availability, player, at) === null && suspensions < (longTerm ? AI_EMERGENCY_MIN_SUSPENSION_MATCHES : 1)
 }
 
 export function aiAvailabilityFromGame(
@@ -31,12 +41,7 @@ export function aiAvailabilityFromGame(
   team: Pick<AITeam, 'players'>,
   now: number,
 ): AITeamAvailability {
-  const injuries = game.injuries ?? {}
-  const suspended = new Set(Object.entries(game.suspensions ?? {}).filter(([, value]) => value.matches > 0).map(([id]) => id))
-  const available = new Set(team.players
-    .filter(player => injuryUntil(game, player, now) === null && !suspended.has(player.id) && !suspended.has(player.seedId ?? ''))
-    .map(player => player.id))
-  return { available, injuries, known: true }
+  return aiAvailabilityFromMatchBook(team, game, now)
 }
 
 export function aiAvailabilityFromMatchBook(
@@ -44,13 +49,9 @@ export function aiAvailabilityFromMatchBook(
   book: { injuries?: Record<string, number>; suspensions?: Record<string, { matches: number }> } | undefined,
   now: number,
 ): AITeamAvailability {
-  if (!book) return { available: new Set(team.players.map(player => player.id)), injuries: {}, known: false }
-  const injuries = book.injuries ?? {}
-  const suspended = new Set(Object.entries(book.suspensions ?? {}).filter(([, value]) => value.matches > 0).map(([id]) => id))
-  const available = new Set(team.players
-    .filter(player => injuryUntil({ injuries }, player, now) === null && !suspended.has(player.id) && !suspended.has(player.seedId ?? ''))
-    .map(player => player.id))
-  return { available, injuries, known: true }
+  const records = { injuries: book?.injuries ?? {}, suspensions: book?.suspensions ?? {} }
+  const available = new Set(team.players.filter(player => aiRecruitmentAvailable(player, records, now)).map(player => player.id))
+  return { ...records, available, known: book?.injuries !== undefined && book?.suspensions !== undefined }
 }
 
 
@@ -77,11 +78,9 @@ export function aiS5EmergencyGapSlots(
   gameDayMs = GAME_DAY_MS,
 ): string[] {
   if (!Number.isFinite(season) || season < AI_BUY_RESERVE_START_SEASON) return []
-  const ids = new Set(team.players.map(player => player.id))
-  const active = new Set(Object.entries(injuries ?? {}).filter(([id, until]) => ids.has(id) && until > now).map(([id]) => id))
-  const longActive = new Set(Object.entries(injuries ?? {}).filter(([id, until]) => ids.has(id) && until > now + AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS * gameDayMs).map(([id]) => id))
-  const available = new Set(team.players.filter(player => !active.has(player.id)).map(player => player.id))
-  const longAvailable = new Set(team.players.filter(player => !longActive.has(player.id)).map(player => player.id))
+  const injuryBook = { injuries }
+  const available = new Set(team.players.filter(player => injuryUntil(injuryBook, player, now) === null).map(player => player.id))
+  const longAvailable = new Set(team.players.filter(player => injuryUntil(injuryBook, player, now + AI_EMERGENCY_MIN_ABSENCE_GAME_DAYS * gameDayMs) === null).map(player => player.id))
   const gap = aiStartingGapSlots(team, available)
   const longGap = aiStartingGapSlots(team, longAvailable)
   return longGap.length ? gap : []

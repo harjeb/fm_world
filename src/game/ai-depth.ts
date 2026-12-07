@@ -1,13 +1,13 @@
 import { PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
-import { detailedPositionForSlot, detailedPositionValue } from './detailed-positions.ts'
+import { detailedPositionValue, effectiveSlotPosition } from './detailed-positions.ts'
 import type { AITeam, Player } from './types.ts'
 
-/** 两套独立的十一人阵容。多面手能腾挪，但不能同时占两个席位。按阵型检查左右边路等细分位置。 */
-export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>) {
-  const eleven = FORMATIONS[team.lineup.formationId].slots.map(detailedPositionForSlot)
-  const seats = [...eleven, ...eleven]
-  const players = team.players
+/** 按实际战术位置匹配首发或两套阵容。多面手可以连锁换位，每个人只占一个槽。 */
+export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies: 1 | 2 = 2) {
+  const eleven = FORMATIONS[team.lineup.formationId].slots.map(slot => effectiveSlotPosition(team.lineup, slot))
+  const seats = copies === 1 ? eleven : [...eleven, ...eleven]
+  const players = [...new Map(team.players.map(player => [player.id, player])).values()]
   const qualifies = (p: Player, pos: typeof seats[number]) => (p.positions.GK > 0) === (pos === 'GK') && detailedPositionValue(p, pos) >= PLAYABLE_PROFICIENCY
   const edges = players.map(p => seats.flatMap((pos, i) => qualifies(p, pos) ? [i] : []))
   const owner: number[] = seats.map(() => -1)
