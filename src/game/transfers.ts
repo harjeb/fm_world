@@ -465,8 +465,10 @@ export function respondToOffer(
   if (!aiPlayerFitsStartingGap(buyer.team, player, gapSlots)) {
     return { ok: false, error: `${buyer.name} 目前只接受能填补首发缺位的球员` }
   }
-  const pendingQuota = new Set([...(buyer.pendingSignings ?? []).map(p => p.id), ...pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).map(o => o.playerId)]).size
-  if (aiBuysLeft(buyer.state, season, pendingQuota, { round, emergency: gapSlots.length > 0 }) <= 0) {
+  // 最终成交只检查“成交后是否仍不超过额度”；其他待回复报价不是合同，
+  // 不能把同一 AI 的两份 pending 报价格死成双方都失败。先成交者占用额度，
+  // 后成交者在自己的请求里会看到已用额度并明确失败。
+  if (aiBuysLeft(buyer.state, season, 0, { round, emergency: gapSlots.length > 0 }) <= 0) {
     return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完` }
   }
   const otherCommitments = (buyer.committed ?? 0) + pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).reduce((sum, o) => sum + o.amount, 0)

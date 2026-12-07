@@ -2482,10 +2482,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const availability = team ? aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, now()) : undefined
       const gaps = availability?.known ? aiS5StartingGapSlots(serverSeason(), team!, availability.available) : []
       if (team && player && gaps.length && !aiPlayerFitsStartingGap(team, player, gaps)) return false
-      const pending = new Set((sharedMarketClubs([clubId])[0]?.pendingSignings ?? []).map(p => p.id))
-      if (player) pending.delete(player.id)
+      // 竞拍结算按顺序提交；其他领先竞拍尚未成交，不能把当前竞拍自己阻塞成双输。
       return !sharedWorld.owners[clubId]
-        && aiBuysLeft(sharedWorld.aiClubs?.[clubId], serverSeason(), pending.size, { round: settledWorldRound(), emergency: gaps.length > 0 }) > 0
+        && aiBuysLeft(sharedWorld.aiClubs?.[clubId], serverSeason(), 0, { round: settledWorldRound(), emergency: gaps.length > 0 }) > 0
         && (team?.players.length ?? AI_SQUAD_LIMIT) < AI_SQUAD_LIMIT
     },
     sign: (clubId, player, amount) => {
