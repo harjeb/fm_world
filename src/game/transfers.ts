@@ -17,6 +17,7 @@ import { AI_SQUAD_LIMIT, aiBidFor, aiTransferCashBudget, recordAISigning, regist
 import { untrainedPlayer } from './cards.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
+import { aiPlayerFitsStartingGap, aiStartingGapSlots } from './ai-competitiveness.ts'
 import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
@@ -113,13 +114,16 @@ export function aiPoachRound(input: {
   }).sort(strongestFirst)
   for (const buyer of buyers) {
     if (moves.length >= (input.maxMoves ?? Infinity)) break
-    const squad = plannedSquad(buyer), buysLeft = aiBuysLeft(buyer.state, season, buyer.pendingSignings?.length ?? 0)
+    const squad = plannedSquad(buyer)
+    const gapSlots = aiStartingGapSlots(buyer.team)
+    const buysLeft = aiBuysLeft(buyer.state, season, buyer.pendingSignings?.length ?? 0, { round, emergency: gapSlots.length > 0 })
     if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
     const depth = analyzeAIDepth({ ...buyer.team, players: squad })
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去挖补强目标。
     if (!depth.missing && squad.length > buyer.team.players.length && analyzeAIDepth(buyer.team).missing > 0) continue
     for (const { seller, player, price, value, terms, depthShortage } of listed) {
       if (seller === buyer || TIER_RANK[seller.tier] > TIER_RANK[buyer.tier] || !seller.team.players.includes(player)) continue
+      if (!aiPlayerFitsStartingGap(buyer.team, player, gapSlots)) continue
       const amount = price
       if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player: untrainedPlayer(player), squad, depth, value, minimum: amount, buysLeft, committed: buyer.committed })) continue
       const sellerDepth = analyzeAIDepth(seller.team)
@@ -314,7 +318,8 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     const orders = pending.filter(o => o.clubId === buyer.id)
     const promised = orders.flatMap(o => game.roster.find(p => p.id === o.playerId) ?? [])
     const squad = [...plannedSquad(buyer), ...promised]
-    const buysLeft = aiBuysLeft(buyer.state, season, squad.length - buyer.team.players.length)
+    const gapSlots = aiStartingGapSlots(buyer.team)
+    const buysLeft = aiBuysLeft(buyer.state, season, squad.length - buyer.team.players.length, { round, emergency: gapSlots.length > 0 })
     if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
     const committed = (buyer.committed ?? 0) + orders.reduce((s, o) => s + o.amount, 0)
     const depth = analyzeAIDepth({ ...buyer.team, players: squad })
@@ -325,6 +330,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       .filter((t) => !pendingPlayerIds.has(t.player.id)
         && !promised.includes(t.player)
         && !isClubInOfferCooldown(game, buyer.id, t.player.id, season)
+        && aiPlayerFitsStartingGap(buyer.team, t.player, gapSlots)
         && (!depth.missing || depth.improves(t.player)))
       .map(t => {
         const price = Math.max(t.value, roundPrice(t.value * (1 + (t.terms.requiredPremium ?? 0.6))))
@@ -428,6 +434,7 @@ export function respondToOffer(
   buyer: MarketClub | undefined,
   season: number,
   markNotForSale = false,
+  round = game.season?.round ?? 1,
 ): OfferResponse {
   expireOffers(game, now)
   const offer = (game.transferOffers ?? []).find((item) => item.id === offerId)
@@ -450,7 +457,14 @@ export function respondToOffer(
   if (isTsubasaPlayer(player)) return { ok: false, error: '足球小将联动球员不允许出售' }
   if (game.training[player.id] && !game.training[player.id].completed) return { ok: false, error: `${player.name} 正在培养，培养结束后才能转会` }
   if (!buyer) return { ok: false, error: '对方球队不存在' }
-  if (aiBuysLeft(buyer.state, season) <= 0) return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完` }
+  const gapSlots = aiStartingGapSlots(buyer.team)
+  if (!aiPlayerFitsStartingGap(buyer.team, player, gapSlots)) {
+    return { ok: false, error: `${buyer.name} 目前只接受能填补首发缺位的球员` }
+  }
+  const pendingQuota = pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).length
+  if (aiBuysLeft(buyer.state, season, pendingQuota, { round, emergency: gapSlots.length > 0 }) <= 0) {
+    return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完` }
+  }
   const otherCommitments = (buyer.committed ?? 0) + pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).reduce((sum, o) => sum + o.amount, 0)
   if (buyer.state.economy.balance - otherCommitments < offer.amount) return { ok: false, error: `${buyer.name} 现在付不起这笔钱了` }
   if (buyer.team.players.length >= AI_SQUAD_LIMIT) return { ok: false, error: `${buyer.name} 阵容已满` }

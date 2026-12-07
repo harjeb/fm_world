@@ -4,11 +4,12 @@ import { AI_MAX_BIDS, auctionRaiseFee, leadingBid, minimumBid, placeAIBid, type 
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
 import { aiBuysLeft } from './transfer-rules.ts'
+import { aiPlayerFitsStartingGap, aiStartingGapSlots } from './ai-competitiveness.ts'
 import type { MarketClub } from './transfers.ts'
 import type { Player } from './types.ts'
 
 /** 每次市场决策所有球队都有一轮选择。开拍与跟价同榜比价，无全服同时竞拍数限制。 */
-export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean): { bids: number; fees: number } {
+export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean, round = season): { bids: number; fees: number } {
   let bids = 0, fees = 0
   const auctions = new Map(market.auctions.map(a => [a.playerId, a]))
   const targets = market.pool.filter(p => auctions.has(p.id) || available(p)).map(p => {
@@ -21,7 +22,8 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     for (;;) {
       const leads = market.auctions.filter(a => leadingBid(a).accountId === id)
       const held = club.pendingSignings ?? []
-      const buysLeft = aiBuysLeft(club.state, season, leads.length + held.length)
+      const gapSlots = aiStartingGapSlots(club.team)
+      const buysLeft = aiBuysLeft(club.state, season, leads.length + held.length, { round, emergency: gapSlots.length > 0 })
       if (!buysLeft || club.team.players.length + leads.length + held.length >= AI_SQUAD_LIMIT) break
       const committed = leads.reduce((sum, a) => sum + leadingBid(a).amount, club.committed ?? 0)
       // 在途领先的新援先算作占位，否则一家球队会同时抢五个替补门将。
@@ -31,7 +33,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       if (!depth.missing && (leads.length || held.length)) break
       const ranked = targets.flatMap(t => {
         const a = auctions.get(t.player.id)
-        if (!t.value || (depth.missing && !depth.improves(t.player)) || (a && (a.endsAt <= now || leadingBid(a).accountId === id || a.bids.filter(b => b.accountId === id).length >= AI_MAX_BIDS))) return []
+        if (!t.value || !aiPlayerFitsStartingGap(club.team, t.player, gapSlots) || (depth.missing && !depth.improves(t.player)) || (a && (a.endsAt <= now || leadingBid(a).accountId === id || a.bids.filter(b => b.accountId === id).length >= AI_MAX_BIDS))) return []
         const price = a ? minimumBid(t.player, a) : t.value
         return [{ ...t, price, auction: a }]
       }).sort(strongestFirst)

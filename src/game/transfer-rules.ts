@@ -252,8 +252,42 @@ export function aiBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined, se
 }
 
 /** 还能买几个人（pending = 已经在途、还没结算的，比如正领先的竞拍）。 */
-export function aiBuysLeft(state: Pick<AIClubState, 'transfers'> | undefined, season: number, pending = 0): number {
-  return Math.max(0, aiSeasonBuyLimit(season) - aiBuysUsed(state, season) - pending)
+
+/** S5 起，前半程保留的赛季买人名额数（首轮设计参数，不是已验证最优）。 */
+export const AI_BUY_RESERVE_SLOTS = 2
+/** 第 19 轮结算后释放前半程预留名额；第 20 轮锁阵前已生效。 */
+export const AI_BUY_RESERVE_RELEASE_ROUND = 19
+/** 预留规则从 S5 开始；S1–S4 保持旧规则。 */
+export const AI_BUY_RESERVE_START_SEASON = 5
+
+export type AIBuyQuotaOptions = {
+  /** 当前锁阵轮次；缺省表示旧调用，不启用 S5 前半程预留。 */
+  round?: number
+  /** 已经由真实首发缺位确认的紧急补位；只允许动用预留额度，不增加总额度。 */
+  emergency?: boolean
+}
+
+/** 当前赛季在指定轮次允许使用的前半程额度（S5 起前 19 轮 = 总上限 − 2）。 */
+export function aiSeasonBuyLimitForRound(season: number, round?: number): number {
+  const full = aiSeasonBuyLimit(season)
+  if (typeof round !== 'number' || !Number.isFinite(round) || !Number.isFinite(season) || season < AI_BUY_RESERVE_START_SEASON) return full
+  return round >= AI_BUY_RESERVE_RELEASE_ROUND ? full : Math.max(0, full - AI_BUY_RESERVE_SLOTS)
+}
+
+/** 当前还能用多少名额；pending 是在途竞拍/待回复报价，会占住普通或预留额度。 */
+export function aiBuysLeft(
+  state: Pick<AIClubState, 'transfers'> | undefined,
+  season: number,
+  pending = 0,
+  options: AIBuyQuotaOptions = {},
+): number {
+  const full = aiSeasonBuyLimit(season)
+  const limit = aiSeasonBuyLimitForRound(season, options.round)
+  const emergencyExtra = options.emergency && season >= AI_BUY_RESERVE_START_SEASON
+    && typeof options.round === 'number' && options.round < AI_BUY_RESERVE_RELEASE_ROUND
+    ? Math.min(AI_BUY_RESERVE_SLOTS, full - limit)
+    : 0
+  return Math.max(0, limit + emergencyExtra - aiBuysUsed(state, season) - pending)
 }
 
 export function noteAIBuy(state: AIClubState, season: number): void {

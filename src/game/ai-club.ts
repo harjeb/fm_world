@@ -15,6 +15,7 @@ import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKe
 import { FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { aiBuysLeft, noteAIBuy } from './transfer-rules.ts'
+import { aiPlayerFitsStartingGap, aiStartingGapSlots } from './ai-competitiveness.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
@@ -1100,7 +1101,7 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
  * 自由市场也会被电脑球队盯上：比本队同位置强、或者性价比高就签走。
  * 所有球队都可以签人，不因池内人数或其他球队已经成交而跳过。
  */
-export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number } }, round: number, now = Date.now()): number {
+export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; injuries?: GameState['injuries']; season?: { index: number } }, round: number, now = Date.now()): number {
   if (!game.world || !game.aiClubs || !game.aiTeams?.length) return 0
   if (Object.keys(game.aiClubs).length === 0) return 0
   const anchor = { world: game.world, createdAt: game.createdAt ?? now }
@@ -1116,12 +1117,17 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
     const club = game.aiTeams[(start + i) % game.aiTeams.length], state = game.aiClubs[club.id]
     if (!state) continue
     const season = game.season?.index ?? game.world.seasonIndex
+    const injured = new Set(Object.entries(game.injuries ?? {})
+      .filter(([id, until]: [string, number]) => until > now && club.players.some(player => player.id === id))
+      .map(([id]) => id))
     let depth = analyzeAIDepth(club)
     for (;;) {
-      const buysLeft = aiBuysLeft(state, season)
+      const gapSlots = aiStartingGapSlots(club, new Set(club.players.filter(p => !injured.has(p.id)).map(p => p.id)))
+      const buysLeft = aiBuysLeft(state, season, 0, { round, emergency: gapSlots.length > 0 })
       if (!buysLeft || club.players.length >= AI_SQUAD_LIMIT) break
       const pick = targets.find(({ player, price }) =>
         !taken.has(player.id)
+        && aiPlayerFitsStartingGap(club, player, gapSlots)
         && aiBidFor({ state, tier: club.tier ?? 'division2', player, squad: club.players, depth, value: price, minimum: price, buysLeft }) !== null,
       )
       if (!pick) break
