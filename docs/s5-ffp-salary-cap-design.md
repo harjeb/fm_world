@@ -223,26 +223,52 @@ export type YouthOrigin = {
 
 ---
 
-## 7. 结算顺序、欠税熔断与防赖账闭环
+## 7. 结算顺序、五重防破产缓冲与「财政和解协议」
 
-### 7.1 单轮经济结算严格顺序（单机 `world.ts` 与联机 `server/app.ts` 共用）
+为防止新政上线瞬间把 S4 老档“一轮扣破产”、避免玩家因误触超帽或 4 轮滚动峰值滞后陷入死循环，建立 **「事前缓冲 + 扣款安全垫 + 欧足联式财政和解自救」** 五重机制，做到**绝不无故逼死正常玩家，同时不给长期摆烂逃税留口子**。
+
+### 7.1 五重缓冲机制
+
+1. **缓冲 ① · S5 首季「新政软着陆过渡期」（保护 S4 老档平滑过渡）**：
+   - **S5 第 1–4 轮（免税宣导期）**：完整计算并公示预计档位、预计税额与超帽明细，但**实际扣税 `0`、收入扣缴 `0%`、不记违规点不扣分**，给老玩家充分时间调名单和降卡；
+   - **S5 第 5–10 轮（半税过渡期）**：奢侈税与收入扣缴一律按 **`50%` 折半征收**，且暂不触发 4 档熔断禁令；**第 11 轮起**正式全额执行。
+2. **缓冲 ② · 常规赛季「2 轮误触宽限期」+「主动降卡立即止血」**：
+   - **每季首次越线 2 轮预警宽限**：任意赛季（含 S6+）俱乐部首次从 0 档合规越过红线进入 1–2 档超帽时，前 **`2` 轮仅发红黄预警，暂免奢侈税与收入扣缴**；若 2 轮内降回 0 档则 0 损失（每季仅触发 1 次，防止“超 2 轮降 1 轮”反复卡 Bug 逃税）；
+   - **主动降帽整改清峰值（破解 4 轮峰值滞后误杀）**：当余额逼近安全垫或已触发欠税时，玩家可点击 **「提交 FFP 降帽整改」**（每季最多 `2` 次）：立即清零指定球员的 4 轮历史 CA 峰值记忆、**按当前实装低档卡即刻重新计帽止血**；代价是被清零峰值的球员在接下来 **`6` 轮正式联赛内锁定不得回穿更高档位卡**，兼顾止血与防钻空子。
+3. **缓冲 ③ ·「最低运营安全垫」（绝不把账户扣光停摆）**：
+   - 每轮结算严格 **先发合同基础周薪、再收 FFP 奢侈税**，确保交税不会连正常球员周薪都拖垮；
+   - 征收奢侈税时强制为俱乐部保留 **最低运营安全垫**（**冠联 `80 万` / 甲级 `30 万`**，足够维持日常基础周薪、医疗与球探运转）：
+     - 实扣奢侈税不超过 `max(0, economy.balance - safetyFloor)`；
+     - 余额触及安全垫后不再强行扣穿，当轮未能缴足的差额和平转入 **`economy.ffpTaxArrears`**（和解欠税账本），**绝不会把俱乐部直接扣到 0 元瘫痪**。
+4. **缓冲 ④ · 欧足联式「财政和解协议（Settlement Agreement）」软着陆**：
+   - 一旦产生 `ffpTaxArrears > 0`，俱乐部自动进入「财政和解自救状态」：
+     - **紧急减帽特权**：无需等待冬窗，立即开放将高帽非核心球员移出 25 人注册名单的权限，并支持使用「主动降帽整改」立刻回到 0 档；
+     - **合规即停罚分 + 温和分期还税**：只要玩家整改回到 **0 档合规状态**，**立即豁免「连续欠税追加扣分」**，改由系统在后续每轮仅从当轮净联赛收入中自动划扣 **`30%`** 平滑偿还欠税（剩余 `70%` 正常入账维持运营！），也可随时手动一键清缴或用卖人款提前还清；
+     - **仅对“欠税且拒不降帽摆烂”施加重罚**：只有存在 `ffpTaxArrears > 0` **且本轮依然保持超帽（≥ 1 档）不肯整改**时，才计入连续拒缴轮次，每累计 `3` 轮额外追加 **`-1` 分**（计入单季 `-12` 分封顶）。
+5. **缓冲 ⑤ · 升班马首季豁免 + 事前算账与「一键压帽配卡」**：
+   - **升班马首季前 10 轮缓冲**：刚从甲级升入冠联的俱乐部，首季前 `10` 轮享 `≤ 115%` 免税宽容线，帮助球迷与建筑爬坡；
+   - **事前实时算账 + 一键配卡**：在换卡与阵容页直接预演下轮预计税额与现金可支撑轮数，并提供 **「一键智能压帽配卡」**（从现有库存卡自动选出卡在 0 档红线内总战力最高的换装方案），零操作门槛避免“不知情突然被收税”。
+
+### 7.2 单轮经济结算严格顺序（单机 `world.ts` 与联机 `server/app.ts` 共用）
 
 每轮正式联赛公布结算时（`due.round > economy.lastIncomeRound`）：
 
 1. **计算当轮毛收入**（`grossIncome`：转播分成 + 球迷 + 设施 + 主场门票 + 进球与赢球奖金）；
-2. **执行 FFP 收入扣缴**：按本轮锁定快照档位扣除 `withheld = Math.round(grossIncome * revCutRate)`，仅将剩余净收入 `grossIncome - withheld` 入账 `economy.balance`；
-3. **发放既有合同周薪与补欠薪**：调用现有 `payWageBill(economy, worldWageBill(game))`；
-4. **征收当轮 FFP 奢侈税与补缴历史欠税**：
-   - `taxDue = roundLuxuryTax + (economy.ffpTaxArrears ?? 0)`；
-   - 从 `economy.balance` 扣除可支付部分；若余额不足，差额写入 **`economy.ffpTaxArrears`**；
-5. **结算违规点与联赛扣分**：更新赛季 `ffpState`，达到 `6` 点步长立即扣分并重算联赛积分榜（`computeWorldTable`）。
+2. **判断缓冲系数与宽限期**：若处于 S5 第 1–4 轮免税期或当季首次越线 2 轮预警期，当轮 `taxFactor = 0`；S5 第 5–10 轮 `taxFactor = 0.5`；否则 `taxFactor = 1`；
+3. **执行 FFP 收入扣缴**：按本轮锁定快照档位与 `taxFactor` 扣除 `withheld = Math.round(grossIncome * revCutRate * taxFactor)`，剩余净收入 `netIncome = grossIncome - withheld` 入账 `economy.balance`；
+4. **发放既有合同周薪与补欠薪**：优先调用现有 `payWageBill(economy, worldWageBill(game))`；
+5. **征收当轮 FFP 奢侈税与和解分期还税（受运营安全垫保护）**：
+   - `safetyFloor` 为冠联 `800,000` / 甲级 `300,000`；可动用余额 `payable = Math.max(0, economy.balance - safetyFloor)`；
+   - 当轮新增奢侈税 `dueNow = Math.round(roundLuxuryTax * taxFactor)`：先从 `payable` 扣除 `paidNow = Math.min(payable, dueNow)`，不足部分 `dueNow - paidNow` 计入 `economy.ffpTaxArrears`；
+   - 若存在历史 `economy.ffpTaxArrears > 0`：当轮已回到 0 档合规时，仅从剩余 `payable - paidNow` 中按 **至多 `Math.round(netIncome * 0.30)`** 自动温和划扣偿还；若本轮仍超帽，则尽力从剩余 `payable - paidNow` 中补缴；
+6. **结算违规点与联赛扣分**：更新赛季 `ffpState`（含拒不整改欠税轮次统计），达到 `6` 点步长立即扣分并重算联赛积分榜（`computeWorldTable`）。
 
-### 7.2 独立欠税账本（`ffpTaxArrears`）与防“花光余额赖账”
+### 7.3 独立欠税账本（`ffpTaxArrears`）与防“花光余额赖账”
 
 - **存在 `ffpTaxArrears > 0` 时**：
-  1. **禁止买人与竞拍新援**（`checkTransferBudget` / `placeBid` / `signClubPlayer` / `signFreeAgent` 一律拦截，仅允许卖人、解约与手动点击「清缴欠税」）；
-  2. **跨赛季不清空**：换季时未缴清的 `ffpTaxArrears` 完整带入下赛季，下季联赛收入与卖人入账优先偿还，彻底杜绝“赛季末欠税冲冠、换季一笔勾销”；
-  3. **连续欠税追加扣分**：冠联中连续 `3` 轮结算后仍存在未清缴 `ffpTaxArrears > 0`，每 `3` 轮额外追加 **`-1` 分**（计入单季 `-12` 分封顶，并同步联动既有欠薪体验）。
+  1. **限制扩张性引援**：`checkTransferBudget` / `placeBid` / `signClubPlayer` / `signFreeAgent` 一律拦截，仅允许卖人、外租、解约、降卡与手动点击「清缴欠税」；
+  2. **跨赛季不清空**：换季时未缴清的 `ffpTaxArrears` 完整带入下赛季，下季通过 0 档合规下的每轮 `30%` 净收入和解划扣或卖人收入逐步清偿，彻底杜绝“赛季末欠税冲冠、换季一笔勾销”；
+  3. **区分自救与摆烂**：已降回 0 档合规执行和解划扣的球队**不追加扣分**；仍维持超帽不肯整改且欠税的球队，每累计 `3` 轮追加 **`-1` 分**（计入单季 `-12` 分封顶）。
 
 ---
 
@@ -287,7 +313,14 @@ export type YouthOrigin = {
      recentMatchCa?: Record<string, { round: number; ca: number }[]>
      violationPoints: number
      pointsDeducted: number
+     /** 处于欠税且拒不降回 0 档的连续违规轮次（合规执行和解划扣时不递增）。 */
      consecutiveArrearsRounds: number
+     /** 本季首次越线 2 轮预警宽限期已消耗轮次（0–2，每季限一次）。 */
+     graceRoundsUsed: number
+     /** 本季已使用的「主动降帽整改清峰值」次数（0–2）。 */
+     complianceResetsUsed: number
+     /** 主动降帽整改后球员的 6 轮升卡锁定（playerId -> { untilRound, maxCa }）。 */
+     cardCapLocks?: Record<string, { untilRound: number; maxCa: number }>
      /** 连续触发过重度违规的赛季数（用于计算累犯税率 1.0 / 1.25 / 1.50）。 */
      repeaterSeasons: number
      history: FfpRoundLedgerEntry[]
@@ -300,15 +333,15 @@ export type YouthOrigin = {
 
 - **`PUT /api/game` 权威保护**：
   - 禁止客户端改写 `youthOrigin.originClubId`、`originAccountId`、`continuousClubLoyalty`（一律以服务端既有球员记录为准）；
-  - 禁止客户端改写 `economy.ffpTaxArrears`、`game.ffp.violationPoints`、`pointsDeducted`、`repeaterSeasons`、`recentMatchCa`、`history`；
-  - 调整 `registeredIds` 走独立校验接口（如 `POST /api/club/ffp-registration`），校验窗口期（开季前 / 冬窗 / 仅补空位或伤病替换）、人数 `18–25` 且完整覆盖当前联赛 18 人大名单。
+  - 禁止客户端改写 `economy.ffpTaxArrears`、`game.ffp.violationPoints`、`pointsDeducted`、`repeaterSeasons`、`recentMatchCa`、`graceRoundsUsed`、`complianceResetsUsed`、`cardCapLocks`、`history`；
+  - 调整 `registeredIds` 与执行「主动降帽整改」走独立校验接口（如 `POST /api/club/ffp-registration`、`POST /api/club/ffp-compliance-reset`），校验窗口期（开季前 / 冬窗 / 欠税紧急减帽 / 补空位或伤病替换）、人数 `18–25` 且完整覆盖当前联赛 18 人大名单；同时校验 `cardCapLocks` 锁定期内不得装备超限高卡。
 - **单轮幂等结算**：与既有 `lastIncomeRound` 绑定在同一次轮次公布原子流程中执行，重连、双设备或重放绝不重复扣税或重复扣分。
 
 ### 9.3 界面与 Agent API 露出
 
 - **俱乐部 → 财务 / 董事会页新增「财政公平（FFP）」总览卡**：
   - 进度条直观展示 **`当前 25 人计帽周薪 / 红线`** 与 0–4 档色带（绿 / 黄 / 橙 / 红 / 紫）；
-  - 实时预估下一轮：`收入扣缴`、`奢侈税`、`是否触发违规点/禁令`，以及存在 `ffpTaxArrears` 时提供「一键清缴欠税」按钮；
+  - 实时预估下一轮：`收入扣缴`、`奢侈税`、`现金可支撑轮数`、`是否处于 S5 过渡期 / 2 轮预警宽限期 / 财政和解协议状态`，并提供 **「一键智能压帽配卡」**、**「提交降帽整改（立即止血）」** 与 **「一键清缴欠税」** 快捷按钮；
   - 展开**逐人薪资帽明细表**（原始合同薪资 + CA 战力附加 + 4 轮峰值锁定提示 + 「本队忠臣青训 -50%」徽章），按计帽额降序排列，一眼看出哪几张 1750+ 神卡最烧帽。
 - **阵容与战术页 / 换卡弹窗实时联动预览**：
   - 给已注册球员切换角色卡时，弹窗实时提示「**换上此卡后 FFP 计帽变化：`+62,000/轮`（总计将进入 2 档重度奢侈税）**」，杜绝玩家不知情被扣分。
@@ -334,4 +367,4 @@ export type YouthOrigin = {
 
 1. **CA 曲线与青训减免精度**：验证 `CA ≤ 1200` 附加为 `0`、`1600 → 20,000`、`1750 → 80,000`、`1900 → 320,000`；验证本队忠臣青训计帽精确 `×0.5`、改名不失效、卖后买回永久失去减免、外购 AI 青训不享减免、足球小将按实装 CA 正常计税。
 2. **防逃税闭环**：验证赛后卸卡不影响当轮已锁定账单；验证轮休 1–3 轮穿白卡仍受 4 轮联赛峰值约束、连续 4 轮降卡后正常回落；验证 PvE 穿 1850 神卡不污染联赛 4 轮峰值；验证联机 `PUT /api/game` 篡改 `continuousClubLoyalty`、`ffpTaxArrears` 或 `violationPoints` 一律被服务端拦截还原。
-3. **跨季与经济闭环**：验证 3/4 档违规点跨档累加每 6 点扣 1 分且单季封顶 `-12` 分、积分榜与升级/降级/董事会考核口径完全一致；验证 `ffpTaxArrears` 跨季不清空且触发转会禁令；验证 S1–S4 及乙级联赛 0 侵入、老存档无损升级。
+3. **跨季、缓冲与防破产闭环**：验证 S5 第 1–4 轮免税宣导、第 5–10 轮半税缓冲与常规赛季首次越线 2 轮预警宽限准确生效；验证「最低运营安全垫」确保扣税绝不扣穿基础周薪与运营底线；验证进入 `ffpTaxArrears` 后降回 0 档合规即停止扣分并按每轮净收入 30% 平滑和解清偿，而欠税拒不整改才追加扣分；验证主动降帽整改立即清零 4 轮峰值且严格执行 6 轮升卡锁定；验证 3/4 档违规点跨档累加每 6 点扣 1 分且单季封顶 `-12` 分、S1–S4 及乙级联赛 0 侵入、老存档无损升级。
