@@ -290,8 +290,10 @@ let pendingGame: GameState | null = null
 let pendingRevision = 0
 let pendingSaveDelayMs = 250
 let pendingBatchTraining: { epoch: number; key: string; playerId: string; baseRevision: number; requestId: string; books: string[]; points: number } | null = null
-let interruptedSave: { game: GameState; baseRevision: number; epoch: number } | null = null
+let interruptedSave: { game: GameState; baseRevision: number; epoch: number; timedOut: boolean } | null = null
 let saveConflictError = false
+let saveErrorRetryable = false
+let inFlightActionCount = 0
 let trainingRequestSeq = 0
 let pendingSingleTraining: { key: string; baseRevision: number; requestId: string; epoch: number; books: string[]; points: number } | null = null
 let saveTimer: number | null = null
@@ -501,11 +503,39 @@ function applyStatePatch(base: GameState, data: StatePatchResponse, options: { i
   }
   return hydrateOnlineGame(next as GameState)
 }
-function clearSaveConflictError(): void {
+function clearSyncError(options: { clearInterruptedIfAdvanced?: boolean; clearNonInterrupted?: boolean } = {}): void {
+  if (options.clearInterruptedIfAdvanced && interruptedSave && onlineState.revision > interruptedSave.baseRevision) {
+    interruptedSave = null
+  }
   if (saveConflictError || onlineState.error.includes('另一设备')) {
     onlineState.error = ''
     saveConflictError = false
+    saveErrorRetryable = false
+    return
   }
+  if (options.clearNonInterrupted && onlineState.error && (!interruptedSave || interruptedSave.epoch !== sessionEpoch)) {
+    onlineState.error = ''
+    saveErrorRetryable = false
+  }
+}
+
+function sameLiveMatchSnapshot(a: GameState | null, b: GameState): boolean {
+  const ma = a?.activeMatch
+  const mb = b.activeMatch
+  if (!ma && !mb) return true
+  if (!ma || !mb) return false
+  if (ma.startedAt !== mb.startedAt || ma.preplayed !== mb.preplayed ||
+      ma.liveTraceRev !== mb.liveTraceRev || ma.context?.fixtureId !== mb.context?.fixtureId ||
+      ma.context?.isLeague !== mb.context?.isLeague) {
+    return false
+  }
+  const sa = ma.liveShouts ?? []
+  const sb = mb.liveShouts ?? []
+  if (sa.length !== sb.length) return false
+  for (let i = 0; i < sa.length; i++) {
+    if (sa[i]?.id !== sb[i]?.id) return false
+  }
+  return true
 }
 
 function triggerResyncFromServer(): void {
@@ -526,7 +556,7 @@ function triggerResyncFromServer(): void {
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)
-        clearSaveConflictError()
+        clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
         remoteGameHandler?.(current.game)
         if (publicWorld && current.game.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
@@ -580,6 +610,8 @@ class OnlineTimeoutError extends Error {
   constructor() { super('服务器响应超时，请检查网络连接。') }
 }
 
+export class OnlineUncertainError extends Error {}
+
 async function withRequestTimeout<T>(ms: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new OnlineTimeoutError()), ms)
@@ -606,6 +638,18 @@ class HttpError extends Error {
 function interruptedRequest(error: unknown): boolean {
   return error instanceof OnlineTimeoutError || error instanceof TypeError ||
     (error instanceof HttpError && [408, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.status))
+}
+
+/** 判断批量培养联机调用的报错是否属于可自动同步重试的瞬断/版本滞后错误。 */
+export function isBatchRetryableOnlineError(error: unknown): boolean {
+  if (error instanceof TrainingSettlementClosedError) return false
+  if (error instanceof OnlineUncertainError) return true
+  if (interruptedRequest(error)) return true
+  if (error instanceof HttpError) {
+    if (error.status === 409) return error.payload?.settlementClosed !== true
+    return error.status >= 500
+  }
+  return false
 }
 
 async function requestJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
@@ -794,6 +838,7 @@ export async function updateAccountCredentialsOnline(payload: {
 function resetOnlineSessionBuffers(clearSynced = false): void {
   interruptedSave = null
   saveConflictError = false
+  saveErrorRetryable = false
   pendingSingleTraining = null
   deferredState = null
   deferredPatches = []
@@ -1033,9 +1078,14 @@ function connectEvents(): void {
         onlineState.lastSync = Date.now()
         onlineState.connected = true
         if (parsed.revision > onlineState.revision) {
-          // 服务端版本已高于本地已确认快照时不能只推进版本号，避免后续保存拿旧快照覆盖服务端状态。
-          if (saving || pendingGame) deferredResync = true
-          else triggerResyncFromServer()
+          if (parsed.source === clientId && (saving || inFlightActionCount > 0)) {
+            // 本端刚刚提交的保存/轻量操作 HTTP 响应仍在路上，跳过抢跑整档 GET，等本端回包应用轻量补丁。
+          } else if (saving || pendingGame) {
+            // 服务端版本已高于本地已确认快照时不能只推进版本号，避免后续保存拿旧快照覆盖服务端状态。
+            deferredResync = true
+          } else {
+            triggerResyncFromServer()
+          }
         }
         notify()
         return
@@ -1072,7 +1122,7 @@ function connectEvents(): void {
               const next = applyStatePatch(syncedGame, parsed)
               noteSyncedGame(next)
               onlineState.revision = parsed.revision
-              clearSaveConflictError()
+              clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
               remoteGameHandler?.(next)
             } else {
               triggerResyncFromServer()
@@ -1094,7 +1144,7 @@ function connectEvents(): void {
         const next = applyStatePatch(syncedGame, parsed)
         noteSyncedGame(next)
         onlineState.revision = parsed.revision
-        clearSaveConflictError()
+        clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
         remoteGameHandler?.(next)
         if (publicWorld && next.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
@@ -1114,11 +1164,17 @@ function connectEvents(): void {
         if (!deferredState || data.revision >= deferredState.revision) deferredState = data
         deferredPatches = []
       } else {
+        const sameRevision = data.revision === onlineState.revision
+        const canSkipOverwrite = sameRevision && !!syncedGame && !saveConflictError && !onlineState.error.includes('另一设备') && sameLiveMatchSnapshot(syncedGame, data.game)
         onlineState.revision = data.revision
-        noteSyncedGame(data.game)
-        if (data.source !== clientId) {
-          clearSaveConflictError()
-          remoteGameHandler?.(data.game)
+        if (canSkipOverwrite) {
+          if (data.source !== clientId) clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
+        } else {
+          noteSyncedGame(data.game)
+          if (data.source !== clientId) {
+            clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
+            remoteGameHandler?.(data.game)
+          }
         }
       }
       if (publicWorld && data.game.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
@@ -1329,6 +1385,7 @@ async function flushSave(): Promise<'conflict' | void> {
     onlineState.lastSync = result.updatedAt
     onlineState.error = ''
     saveConflictError = false
+    saveErrorRetryable = false
     if (result.patch) remoteGameHandler?.(pendingGame ?? savedGame)
   } catch (error) {
     if (epoch !== sessionEpoch || !isOnlineMode()) return
@@ -1338,8 +1395,9 @@ async function flushSave(): Promise<'conflict' | void> {
     const payload = error instanceof HttpError ? error.payload : undefined
     const isOtherDevice = message.includes('另一设备')
     const isConflict = status === 409 || isOtherDevice
-    interruptedSave = interruptedRequest(error) ? { game, baseRevision, epoch } : null
+    interruptedSave = interruptedRequest(error) ? { game, baseRevision, epoch, timedOut: error instanceof OnlineTimeoutError } : null
     saveConflictError = isConflict
+    saveErrorRetryable = interruptedRequest(error) || (status !== undefined && status >= 500)
     onlineState.error = message
     if (isConflict) {
       try {
@@ -1355,12 +1413,13 @@ async function flushSave(): Promise<'conflict' | void> {
         if (pendingGame && pendingRevision <= baseRevision) {
           pendingGame = null
           if (saveTimer !== null) {
-            window.clearTimeout(saveTimer)
+            clearTimeout(saveTimer)
             saveTimer = null
           }
         }
         onlineState.error = ''
         saveConflictError = false
+        saveErrorRetryable = false
         remoteGameHandler?.(current.game)
       } catch {
         // 留到下一次 SSE/手动刷新。
@@ -1379,7 +1438,7 @@ async function flushSave(): Promise<'conflict' | void> {
           onlineState.revision = deferredState.revision
           onlineState.lastSync = Date.now()
           noteSyncedGame(deferredState.game)
-          clearSaveConflictError()
+          clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
           remoteGameHandler?.(deferredState.game)
         }
         deferredState = null
@@ -1406,7 +1465,7 @@ async function flushSave(): Promise<'conflict' | void> {
           }
         }
         if (applied && !deferredResync && syncedGame) {
-          clearSaveConflictError()
+          clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
           remoteGameHandler?.(syncedGame)
         }
       }
@@ -1449,7 +1508,8 @@ async function ensureTrainingSynced(
   }
   ensureActive()
   if (onlineState.error) {
-    if (interruptedSave?.epoch === epoch) throw new Error(options.unconfirmedMessage)
+    if (interruptedSave?.epoch === epoch) throw new OnlineUncertainError(options.unconfirmedMessage)
+    if (saveErrorRetryable) throw new OnlineUncertainError(onlineState.error)
     throw new Error(onlineState.error)
   }
 }
@@ -1589,7 +1649,7 @@ function applyRecoveredSnapshot(
   onlineState.revision = current.revision
   onlineState.lastSync = Date.now()
   noteSyncedGame(current.game)
-  clearSaveConflictError()
+  clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
   remoteGameHandler?.(current.game)
   notify()
   return current.game
@@ -1611,7 +1671,7 @@ async function protectedGameAction(endpoint: string, body: Record<string, unknow
         applyRecoveredSnapshot(epoch, current)
       } catch { /* 保留原始错误，用户可手动刷新检查。 */ }
     }
-    if (error instanceof OnlineTimeoutError) throw new Error('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
+    if (error instanceof OnlineTimeoutError) throw new OnlineUncertainError('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
     throw error
   }
 }
@@ -1801,6 +1861,36 @@ export async function seasonEventActionOnline(
   )
 }
 
+async function applyTrainingConflictSnapshot(
+  epoch: number,
+  current: { game?: GameState; revision?: number },
+  hasTraining: (state: GameState) => boolean,
+): Promise<GameState | null> {
+  if (saving && saveFinished) {
+    try { await saveFinished } catch { /* ignore */ }
+  }
+  if (epoch !== sessionEpoch || !isOnlineMode() || !current.game ||
+      typeof current.revision !== 'number' || !Number.isSafeInteger(current.revision) ||
+      current.revision < onlineState.revision) {
+    return null
+  }
+  if (pendingGame) {
+    const serverHasTraining = hasTraining(current.game)
+    const staleQueue = pendingRevision < current.revision || (serverHasTraining && !hasTraining(pendingGame))
+    if (staleQueue) {
+      pendingGame = null
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer)
+        saveTimer = null
+      }
+    } else if (!serverHasTraining) {
+      // 同版本且服务器尚未开训、本地恰有未落盘的新编辑时，不覆盖页面编辑，只返回权威校验结果。
+      return current.game
+    }
+  }
+  return applyRecoveredSnapshot(epoch, current)
+}
+
 async function resolveTrainingStartConflict(
   epoch: number,
   playerId: string,
@@ -1818,7 +1908,7 @@ async function resolveTrainingStartConflict(
       const payload = error.payload
       let applied: GameState | null = null
       if (payload.game && typeof payload.revision === 'number') {
-        applied = applyRecoveredSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, { requireClearQueue: true })
+        applied = await applyTrainingConflictSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, hasTraining)
       } else if (payload.patch && typeof payload.revision === 'number') {
         applied = applyActionResultPatch(epoch, {
           revision: payload.revision,
@@ -1833,12 +1923,12 @@ async function resolveTrainingStartConflict(
         }
         // 局部恢复没有推进全局版本时，再取一次权威快照，确保后续保存/下一轮使用新版本。
         const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, TRAINING_RECOVERY_TIMEOUT_MS)
-        const recovered = applyRecoveredSnapshot(epoch, current)
+        const recovered = await applyTrainingConflictSnapshot(epoch, current, hasTraining)
         return { uncertain, recoveredGame: recovered ?? applied, inProgress: true }
       }
     }
     const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, TRAINING_RECOVERY_TIMEOUT_MS)
-    const applied = applyRecoveredSnapshot(epoch, current, { requireClearQueue: true })
+    const applied = await applyTrainingConflictSnapshot(epoch, current, hasTraining)
     return { uncertain, recoveredGame: applied, inProgress: !!(applied && hasTraining(applied)) }
   } catch {
     return { uncertain, recoveredGame: null, inProgress: false }
@@ -1889,7 +1979,7 @@ export async function startTrainingOnline(playerId: string, bookKeys: string[], 
       if (!recovery.uncertain) pendingSingleTraining = null
       else if (recovery.recoveredGame && onlineState.revision > request.baseRevision) request.baseRevision = onlineState.revision
     }
-    if (recovery.uncertain) throw new Error('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
+    if (recovery.uncertain) throw new OnlineUncertainError('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
     throw error
   }
 }
@@ -1960,7 +2050,7 @@ export async function startBatchTrainingRoundOnline(
       if (!recovery.uncertain) pendingBatchTraining = null
       else if (recovery.recoveredGame && onlineState.revision > request.baseRevision) request.baseRevision = onlineState.revision
     }
-    if (recovery.uncertain) throw new Error('服务器开训结果尚未确认，请稍后点「继续」。')
+    if (recovery.uncertain) throw new OnlineUncertainError('服务器开训结果尚未确认，请稍后点「继续」。')
     throw error
   }
 }
@@ -2072,8 +2162,8 @@ async function requireSyncedOnline(): Promise<void> {
   const hadActiveSave = !!(pendingGame || saving)
   await flushOnlineNow()
   if (resyncPending) await resyncPending
-  // 早前后台 PUT 超时中断后，用户再次发起买人/转会等联机动作时用原版本重试一次，避免页面被旧超时错误永久锁死。
-  if (!hadActiveSave && epoch === sessionEpoch && isOnlineMode() && interruptedSave?.epoch === epoch) {
+  // 早前后台 PUT 超时中断，或本次排队 PUT 遇到 502/503/504/断网快败后，用原版本重试一次，避免页面被旧瞬断错误永久锁死。
+  if (epoch === sessionEpoch && isOnlineMode() && interruptedSave?.epoch === epoch && (!hadActiveSave || !interruptedSave.timedOut)) {
     const retry = interruptedSave
     interruptedSave = null
     pendingGame = retry.game
@@ -2082,7 +2172,11 @@ async function requireSyncedOnline(): Promise<void> {
     await flushOnlineNow()
     if (resyncPending) await resyncPending
   }
-  if (onlineState.status !== 'online' || onlineState.error) throw new Error(onlineState.error || '请先连接服务器')
+  if (onlineState.status !== 'online') throw new Error('请先连接服务器')
+  if (onlineState.error) {
+    if (saveErrorRetryable) throw new OnlineUncertainError(onlineState.error)
+    throw new Error(onlineState.error)
+  }
 }
 
 async function onlineGameAction(endpoint: string, body: Record<string, unknown>, timeoutMs?: number): Promise<GameState> {
@@ -2111,7 +2205,7 @@ function applyActionResultPatch(epoch: number, result: ActionPatchResult, option
   if (advance) {
     onlineState.revision = Math.max(onlineState.revision, result.revision)
     onlineState.lastSync = Date.now()
-    clearSaveConflictError()
+    clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
   }
   remoteGameHandler?.(next)
   notify()
@@ -2138,11 +2232,17 @@ function applyHttpRecovery(epoch: number, error: unknown): boolean {
 async function submitGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), timeoutMs?: number, receive?: (result: unknown) => void): Promise<GameState> {
   const epoch = sessionEpoch
   const slim = SLIM_ACTION_ENDPOINTS.has(endpoint)
-  const result = await requestJson<ActionPatchResult>(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
-    body: JSON.stringify(typeof body === 'function' ? body() : body),
-  }, timeoutMs)
+  inFlightActionCount++
+  let result: ActionPatchResult
+  try {
+    result = await requestJson<ActionPatchResult>(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
+      body: JSON.stringify(typeof body === 'function' ? body() : body),
+    }, timeoutMs)
+  } finally {
+    inFlightActionCount = Math.max(0, inFlightActionCount - 1)
+  }
   if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
   if (!Number.isSafeInteger(result.revision)) throw new Error('服务器返回的存档无效，请刷新检查。')
   let nextGame: GameState | null = result.game ?? null
@@ -2169,6 +2269,7 @@ async function submitGameAction(endpoint: string, body: Record<string, unknown> 
     onlineState.revision = result.revision
     onlineState.lastSync = Date.now()
     noteSyncedGame(nextGame)
+    clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
     remoteGameHandler?.(nextGame)
     notify()
   }

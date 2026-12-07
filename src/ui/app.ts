@@ -1,6 +1,6 @@
 import { achievementClaimNotice } from './achievement-rewards.ts'
 import { equipClubCosmetics, kitTemplate, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
-import type { AttrKey, AutoTrainingPresetId, DailyBestXIEntry, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics, TierDailyBestXI, TierId } from '../game/types.ts'
+import type { AttrKey, AutoTrainingPresetId, DailyBestXIEntry, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics, TierDailyBestXI, TierId, TrainingSession } from '../game/types.ts'
 import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPending, teamPickPending, upgradeLegacySignatures } from '../game/state.ts'
 import { createWorldGame, previewD2Clubs, worldTierLabel, worldTransferTeams } from '../game/world.ts'
 import { WORLD_TIERS } from '../game/daily-best-xi.ts'
@@ -55,9 +55,11 @@ import {
   affordableRoundsForPlayer,
   BATCH_TICK_MS,
   batchConfigFor,
+  buildPendingSettleUploadSnapshot,
   cancelUnfinishedTraining,
   cardDisplayCA,
   createBatchRun,
+  createPendingSettleSessionStub,
   eligibleBatchPlayers,
   findNextPendingEntryIndex,
   hasMoreRoundsForEntry,
@@ -65,8 +67,11 @@ import {
   normalizeBatchPoints,
   normalizeBatchRounds,
   normalizeRecycleRule,
+  preserveBatchTrainingProgress,
   resolveEffectiveBatchPoints,
+  runBatchOnlineWithRetry,
   shouldAutoRecycleCard,
+  shouldFlushActiveMatchOnline,
   syncActiveRoundClock,
   unfinishedTrainingSnapshot,
   type BatchListFilter,
@@ -120,7 +125,7 @@ import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
 import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
-import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
+import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, isBatchRetryableOnlineError, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
@@ -214,7 +219,10 @@ const SAVE_FAILURE_NOTICE = '存档保存失败：浏览器未能写入本地存
 
 function persist(remoteDelayMs?: number): void {
   if (ui.screen) game.ui = { screen: ui.screen }
-  if (!saveGame(game, remoteDelayMs)) ui.notice = SAVE_FAILURE_NOTICE
+  const snapshot = isOnlineMode() && pendingBatchSettle
+    ? buildPendingSettleUploadSnapshot(game, { playerId: pendingBatchSettle.intent.playerId, sessionStub: pendingBatchSettle.sessionStub })
+    : game
+  if (!saveGame(snapshot, remoteDelayMs)) ui.notice = SAVE_FAILURE_NOTICE
   else if (ui.notice === SAVE_FAILURE_NOTICE) ui.notice = ''
 }
 
@@ -658,16 +666,7 @@ function announceNewOffers(before: ReadonlySet<string>): void {
 const pendingOfferIds = (): Set<string> => new Set((game.transferOffers ?? []).filter((offer) => offer.status === 'pending').map((offer) => offer.id))
 
 function preserveBatchProgress(next: GameState): void {
-  const run = ui.batchRun
-  if (!run || run.status === 'done') return
-  for (const entry of run.entries) {
-    const local = game.training?.[entry.playerId]
-    const remote = next.training?.[entry.playerId]
-    if (local && remote && remote.seed === local.seed && remote.startedAt === local.startedAt &&
-        !remote.completed && (remote.action < local.action || (local.completed && remote.action === local.action))) {
-      next.training = { ...next.training, [entry.playerId]: local }
-    }
-  }
+  preserveBatchTrainingProgress(game, next, ui.batchRun)
 }
 
 function applyOnlineGame(next: GameState, notice?: string): void {
@@ -1281,7 +1280,12 @@ function openTraining(playerId: string): void {
   ui.screen = 'training'
   ui.detailPlayerId = null
   stopTimer()
-  persist()
+  if (isOnlineMode()) {
+    game.ui = { screen: ui.screen }
+    cacheOnlineGame(game)
+  } else {
+    persist()
+  }
   render()
 }
 
@@ -1488,12 +1492,39 @@ function tickAutoTraining(): void {
 /* ---------- 串行批量培养：逐名球员依次等待 N 秒完成，支持随时暂停与快捷分解 ---------- */
 
 let batchTimer: number | null = null
+let batchRetryCancel: (() => void) | null = null
 let batchAsyncBusy = false
 let batchRunSeq = 0
 let batchActiveRoundPoints = 0
 let batchLocalCacheAt = 0
 
+function clearBatchRetryWait(): void {
+  const cancel = batchRetryCancel
+  batchRetryCancel = null
+  cancel?.()
+}
+
+function sleepBatchRetry(ms: number): Promise<boolean> {
+  clearBatchRetryWait()
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      if (batchRetryCancel === cancel) batchRetryCancel = null
+      resolve(ok)
+    }
+    const timer = window.setTimeout(() => finish(true), ms)
+    const cancel = () => {
+      window.clearTimeout(timer)
+      finish(false)
+    }
+    batchRetryCancel = cancel
+  })
+}
+
 function clearBatchTimer(): void {
+  clearBatchRetryWait()
   if (batchTimer !== null) window.clearTimeout(batchTimer)
   batchTimer = null
 }
@@ -1534,16 +1565,40 @@ function finishBatchRun(run: BatchRunState): void {
   render()
 }
 
-async function startBatchRoundForPlayer(playerId: string, books: string[], points: number, canStart: () => boolean): Promise<{ ok: boolean; error?: string; resumed?: boolean }> {
+async function startBatchRoundForPlayer(
+  playerId: string,
+  books: string[],
+  points: number,
+  canStart: () => boolean,
+  entry?: BatchQueueEntry,
+): Promise<{ ok: boolean; error?: string; resumed?: boolean }> {
   if (sharedActionUnavailable()) return { ok: false, error: '联机连接已断开，请先重新连接服务器' }
   if (isOnlineMode()) {
     batchAsyncBusy = true
     clearBatchTimer()
     render()
+    let retried = false
     try {
-      const result = await startBatchTrainingRoundOnline(playerId, books, points, canStart)
+      const result = await runBatchOnlineWithRetry(
+        async () => {
+          if (hasUnfinishedTrainingSession(game, playerId)) return 'resumed' as const
+          return startBatchTrainingRoundOnline(playerId, books, points, canStart)
+        },
+        {
+          isRetryable: isBatchRetryableOnlineError,
+          canContinue: () => canStart() && isOnlineMode(),
+          sleep: sleepBatchRetry,
+          onRetry: (retryNumber, maxRetries) => {
+            retried = true
+            if (entry) entry.note = `网络波动，正在自动重试开训（${retryNumber}/${maxRetries}）…`
+            render()
+          },
+        },
+      )
+      if (retried && entry?.note?.startsWith('网络波动，正在自动重试')) entry.note = undefined
       return { ok: true, resumed: result === 'resumed' }
     } catch (error) {
+      if (retried && entry?.note?.startsWith('网络波动，正在自动重试')) entry.note = undefined
       return { ok: false, error: error instanceof Error ? error.message : '无法开始培养' }
     } finally {
       batchAsyncBusy = false
@@ -1552,7 +1607,7 @@ async function startBatchRoundForPlayer(playerId: string, books: string[], point
   return commitOfflineTransaction(() => startTrainingWithSupport(game, playerId, undefined, books, points, false))
 }
 
-let pendingBatchSettle: { runId: number; intent: PendingTrainingSettlement; cardName: string; ca: number } | null = null
+let pendingBatchSettle: { runId: number; intent: PendingTrainingSettlement; sessionStub: TrainingSession; cardName: string; ca: number } | null = null
 let pendingSettlementRecovery: Promise<boolean> | null = null
 
 function recoverStoredBatchSettlement(): Promise<boolean> {
@@ -1638,9 +1693,23 @@ async function retryPendingBatchSettle(run: BatchRunState, entry: BatchQueueEntr
   batchAsyncBusy = true
   clearBatchTimer()
   render()
+  let retried = false
   try {
-    const receipt = await settleBatchTrainingRoundOnline(pending.intent)
+    const receipt = await runBatchOnlineWithRetry(
+      () => settleBatchTrainingRoundOnline(pending.intent),
+      {
+        isRetryable: isBatchRetryableOnlineError,
+        canContinue: () => ui.batchRun?.id === runId && run.status === 'running' && pendingBatchSettle === pending && isOnlineMode(),
+        sleep: sleepBatchRetry,
+        onRetry: (retryNumber, maxRetries) => {
+          retried = true
+          entry.note = `网络波动，正在自动重试结算（${retryNumber}/${maxRetries}）…`
+          render()
+        },
+      },
+    )
     if (ui.batchRun?.id !== runId || run.status === 'done') return
+    if (retried && entry.note?.startsWith('网络波动，正在自动重试')) entry.note = undefined
     pendingBatchSettle = null
     clearTrainingCheckpoint(entry.playerId)
     const card = cardsOf(game).find(item => item.id === receipt.cardId)
@@ -1650,7 +1719,8 @@ async function retryPendingBatchSettle(run: BatchRunState, entry: BatchQueueEntr
       id: receipt.cardId, name: card ? cardName(card) : pending.cardName, ca: receipt.ca ?? pending.ca,
     }, receipt.recycled, receipt.points)
   } catch (error) {
-    if (ui.batchRun?.id !== runId) return
+    if (retried && entry.note?.startsWith('网络波动，正在自动重试')) entry.note = undefined
+    if (ui.batchRun?.id !== runId || run.status !== 'running') return
     if (error instanceof TrainingSettlementClosedError) {
       pendingBatchSettle = null
       pauseBatchRun(error.message, false)
@@ -1677,6 +1747,7 @@ async function settleCompletedBatchRound(run: BatchRunState, entry: BatchQueueEn
         playerId, session: { playerId, seed, startedAt, action, completed }, cardId: card.id,
         requestId: `settle-${playerId}-${seed}-${startedAt}`, recycleRule: { ...run.recycleRule },
       },
+      sessionStub: createPendingSettleSessionStub(session),
       cardName: cardName(card),
       ca: cardDisplayCA(card),
     }
@@ -1787,7 +1858,7 @@ async function stepBatchRun(): Promise<void> {
       entry.note = `培养点不足，降档使用 ${actualPoints} 点`
     }
     const started = await startBatchRoundForPlayer(player.id, freshBooks, actualPoints,
-      () => ui.batchRun?.id === runId && ui.batchRun.status === 'running')
+      () => ui.batchRun?.id === runId && ui.batchRun.status === 'running', entry)
     const currentRun = ui.batchRun
     if (currentRun?.id !== runId || currentRun.status === 'done') return
     if (!started.ok) {
@@ -5689,7 +5760,7 @@ document.addEventListener('change', async (event) => {
   }
   if (target.id === 'academy-era') {
     ui.academyEra = target.value
-    persist()
+    if (!isOnlineMode()) persist()
     render()
     return
   }
@@ -6074,9 +6145,26 @@ function scheduleDeferredMatchSave(): void {
 function flushActiveMatchNow(): void {
   if (ui.bootGate || (!isOnlineMode() && !offlineProgressAllowed())) return
   if (ui.screen) game.ui = { screen: ui.screen }
-  if (ui.screen === 'match' && ui.matchEngine && game.activeMatch && !game.activeMatch.preplayed) {
-    game.activeMatch.engineState = ui.matchEngine.serialize()
-    game.activeMatch.instructions = [...ui.matchEngine.state.instructions]
+  const hasLocalActiveMatch = !!(game.activeMatch && !game.activeMatch.preplayed)
+  if (ui.screen === 'match' && ui.matchEngine && hasLocalActiveMatch) {
+    game.activeMatch!.engineState = ui.matchEngine.serialize()
+    game.activeMatch!.instructions = [...ui.matchEngine.state.instructions]
+  }
+  if (isOnlineMode()) {
+    // 联机模式下锁屏/切后台不再无条件排队全量 PUT /api/game，避免与批量培养或轻量接口撞车。
+    if (shouldFlushActiveMatchOnline(game, !!pendingBatchSettle)) {
+      lastMatchBackgroundSaveAt = Date.now()
+      saveGame(game)
+      return
+    }
+    if (ui.batchRun && ui.batchRun.status !== 'done') {
+      const activeEntry = ui.batchRun.entries[ui.batchRun.activeIndex]
+      if (activeEntry && game.training[activeEntry.playerId]) {
+        writeTrainingCheckpoint(game, onlineState.user?.id, game.training[activeEntry.playerId])
+      }
+    }
+    cacheOnlineGame(game)
+    return
   }
   lastMatchBackgroundSaveAt = Date.now()
   saveGame(game)

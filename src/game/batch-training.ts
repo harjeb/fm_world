@@ -1,5 +1,6 @@
-import type { GameState, Player, PlayerCard, Position } from './types.ts'
+import type { GameState, Player, PlayerCard, Position, TrainingSession } from './types.ts'
 import { caOf } from './ca.ts'
+import { cardsOf } from './cards.ts'
 import { currentEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
 import { TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, trainingActionsTotal } from './training.ts'
@@ -9,6 +10,8 @@ import { autoTrainingConfig, autoTrainingStep, trainingBookLoadout } from './act
 export const BATCH_ROUND_DURATION_MS = 4000
 /** 串行推进的刷新步长（毫秒）。 */
 export const BATCH_TICK_MS = 200
+/** 联机批量培养遇到可恢复瞬断/版本滞后错误时的有限退避重试间隔（毫秒）。 */
+export const BATCH_ONLINE_RETRY_DELAYS_MS = [600, 1500, 3000] as const
 /** 快捷自动分解 CA 阈值预设。 */
 export const BATCH_RECYCLE_PRESETS = [500, 650, 800, 1000] as const
 /** 单名球员快捷培养次数选项。 */
@@ -454,5 +457,99 @@ export function batchRunTotals(run: BatchRunState): BatchRunTotals {
     activeEntry,
     activeRoundProgress,
     activeRemainingSec,
+  }
+}
+
+/**
+ * 合并远端快照时保留活跃批量任务中更靠前的本地进度：
+ * - 进行中的轮次直接保留本地 session；
+ * - 已完成待结算的轮次必须连同本地预览卡和 candidates 一起保留；若预览卡缺失则不回贴无卡的 completed: true，
+ *   让批量循环从远端未完成会话重新跑完本地收尾并生成预览卡。
+ */
+export function preserveBatchTrainingProgress(
+  current: GameState,
+  next: GameState,
+  run: BatchRunState | null | undefined,
+): void {
+  if (!run || run.status === 'done') return
+  for (const entry of run.entries) {
+    const local = current.training?.[entry.playerId]
+    const remote = next.training?.[entry.playerId]
+    if (!local || !remote || remote.seed !== local.seed || remote.startedAt !== local.startedAt || remote.completed) continue
+    if (remote.action < local.action || (local.completed && remote.action === local.action)) {
+      if (local.completed) {
+        const localCard = local.cardId ? cardsOf(current).find((item) => item.id === local.cardId) : undefined
+        if (!localCard) continue
+        next.training = { ...next.training, [entry.playerId]: local }
+        if (!cardsOf(next).some((item) => item.id === localCard.id)) {
+          next.cards = [...cardsOf(next), localCard]
+        }
+        const localCandidate = current.candidates?.[entry.playerId]
+        if (localCandidate && !next.candidates?.[entry.playerId]) {
+          next.candidates = { ...next.candidates, [entry.playerId]: localCandidate }
+        }
+      } else {
+        next.training = { ...next.training, [entry.playerId]: local }
+      }
+    }
+  }
+}
+
+/** 构造轮末结算待确认期间的安全普通保存快照：恢复未完成会话存根，防止并发 PUT /api/game 冲掉服务端 trainingStarts。 */
+export function buildPendingSettleUploadSnapshot(
+  game: GameState,
+  pending: { playerId: string; sessionStub: TrainingSession } | null | undefined,
+): GameState {
+  if (!pending) return game
+  return {
+    ...game,
+    training: {
+      ...game.training,
+      [pending.playerId]: pending.sessionStub,
+    },
+  }
+}
+
+/** 从已完成的本地批量会话构造未完成存根，用于并发 PUT 期间保活服务端 trainingStarts。 */
+export function createPendingSettleSessionStub(session: TrainingSession): TrainingSession {
+  const stub: TrainingSession = {
+    ...structuredClone(session),
+    completed: false,
+    action: Math.max(0, session.action - 1),
+  }
+  delete stub.cardId
+  return stub
+}
+
+/** 联机模式下仅在存在进行中的本地非预模拟比赛且无待确认轮末结算时，pagehide/beforeunload 才触发全量 PUT /api/game。 */
+export function shouldFlushActiveMatchOnline(game: GameState, hasPendingBatchSettle: boolean): boolean {
+  return !!(game.activeMatch && !game.activeMatch.preplayed) && !hasPendingBatchSettle
+}
+
+export async function runBatchOnlineWithRetry<T>(
+  action: (attempt: number) => Promise<T>,
+  options: {
+    delaysMs?: readonly number[]
+    isRetryable: (error: unknown) => boolean
+    canContinue: () => boolean
+    sleep: (ms: number) => Promise<boolean>
+    onRetry?: (retryNumber: number, maxRetries: number, error: unknown) => void
+  },
+): Promise<T> {
+  const delays = options.delaysMs ?? BATCH_ONLINE_RETRY_DELAYS_MS
+  let attempt = 0
+  while (true) {
+    try {
+      return await action(attempt)
+    } catch (error) {
+      if (attempt >= delays.length || !options.isRetryable(error) || !options.canContinue()) {
+        throw error
+      }
+      const retryNumber = attempt + 1
+      options.onRetry?.(retryNumber, delays.length, error)
+      const waited = await options.sleep(delays[attempt])
+      if (!waited || !options.canContinue()) throw error
+      attempt++
+    }
   }
 }

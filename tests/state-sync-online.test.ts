@@ -425,4 +425,81 @@ describe('/api/game 瘦身、Brotli/Gzip 压缩、/api/events 增量推送与内
     const big = buildGameDelta(d1, g3, digestGameSections(g3))
     expect(big.heavy).toBe(true)
   })
+
+  it('同端 HTTP 写入通过极简 state-sync 推进 Last-Event-ID，SSE 断线重连不再回推全量 state', async () => {
+    const { base } = await startServer()
+    const reg = await (await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-FM-Lazy-Cup': '1', 'X-FM-Slim': '1' },
+      body: JSON.stringify({ username: 'batch_sse_coach', password: 'password123' }),
+    })).json() as { token: string; revision: number; game: GameState }
+    const playerId = reg.game.roster[0].id
+
+    const sse = await openSseReader(
+      `${base}/api/events?token=${reg.token}&client=tab-batch&lazyCup=1&slim=1&delta=1&sinceRevision=${reg.revision}&hasLive=0`,
+      { 'Accept-Encoding': 'gzip' },
+    )
+    let nextRev = reg.revision
+    try {
+      const first = await sse.nextEvent()
+      expect(first.id).toBe(String(reg.revision))
+      expect(first.data.type).toBe('state-sync')
+      expect((await sse.nextEvent()).data.type).toBe('market')
+      expect((await sse.nextEvent()).data.type).toBe('chat')
+      expect((await sse.nextEvent()).data.type).toBe('restart-notice')
+
+      // 本端通过带 X-FM-Client 的轻量 HTTP POST 开训 -> 服务端回发极简 state-sync 推进 Last-Event-ID
+      const startRes = await fetch(`${base}/api/training/start`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${reg.token}`,
+          'Content-Type': 'application/json',
+          'X-FM-Client': 'tab-batch',
+          'X-FM-Slim': '1',
+        },
+        body: JSON.stringify({ playerId, bookKeys: [], points: 0, baseRevision: reg.revision, requestId: 'sse-sync-1' }),
+      })
+      expect(startRes.status).toBe(200)
+      const startBody = await startRes.json() as { revision: number }
+      nextRev = startBody.revision
+      expect(nextRev).toBeGreaterThan(reg.revision)
+
+      const selfSync = await sse.nextEvent()
+      expect(selfSync.id).toBe(String(nextRev))
+      expect(selfSync.data.type).toBe('state-sync')
+      expect(selfSync.data.revision).toBe(nextRev)
+      expect(selfSync.data.source).toBe('tab-batch')
+      expect(selfSync.data).not.toHaveProperty('game')
+    } finally {
+      await sse.close()
+    }
+
+    // 模拟浏览器原生 EventSource 自动重连：URL 仍带着旧 sinceRevision，Header 带着新 Last-Event-ID -> 应免全量 state 下发
+    const reconnectByHeader = await openSseReader(
+      `${base}/api/events?token=${reg.token}&client=tab-batch&lazyCup=1&slim=1&delta=1&sinceRevision=${reg.revision}&hasLive=0`,
+      { 'Accept-Encoding': 'gzip', 'Last-Event-ID': String(nextRev) },
+    )
+    try {
+      const first = await reconnectByHeader.nextEvent()
+      expect(first.id).toBe(String(nextRev))
+      expect(first.data.type).toBe('state-sync')
+      expect(first.data).not.toHaveProperty('game')
+    } finally {
+      await reconnectByHeader.close()
+    }
+
+    // 反向场景：若代理残留旧 Last-Event-ID 而 URL sinceRevision 更新，也取较大值免全量下发
+    const reconnectByQuery = await openSseReader(
+      `${base}/api/events?token=${reg.token}&client=tab-batch&lazyCup=1&slim=1&delta=1&sinceRevision=${nextRev}&hasLive=0`,
+      { 'Accept-Encoding': 'gzip', 'Last-Event-ID': String(reg.revision) },
+    )
+    try {
+      const first = await reconnectByQuery.nextEvent()
+      expect(first.id).toBe(String(nextRev))
+      expect(first.data.type).toBe('state-sync')
+      expect(first.data).not.toHaveProperty('game')
+    } finally {
+      await reconnectByQuery.close()
+    }
+  }, 30_000)
 })

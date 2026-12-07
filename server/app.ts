@@ -367,6 +367,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const resourcePatchCovers = (account: Account, baseRevision: number): boolean =>
     Number.isSafeInteger(baseRevision) && baseRevision <= account.revision &&
     baseRevision >= Math.max(durableRevisionOf(account), projectionRevision.get(account) ?? 0)
+  // 培养热路径只依赖账号自身持久化状态与球员精力/体能，不因纯共享世界投影（projectionRevision）刷新而退化为 730KB 整档 GET。
+  const trainingPatchCovers = (account: Account, baseRevision: number): boolean =>
+    Number.isSafeInteger(baseRevision) && baseRevision <= account.revision &&
+    baseRevision >= durableRevisionOf(account)
   const flushEphemeralRevisions = () => {
     if (ephemeralRevisionDirty.size === 0) return
     for (const account of db.accounts) {
@@ -4016,12 +4020,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!group || group.size === 0) return
     for (const client of group) {
       if (client.closed || client.sink.isClosed()) continue
-      // 保存方本地已经是最新状态；回推完整存档只会让页面卡住，但需要同步其增量基线以便下次差分。
+      // 保存方本地已经是最新状态；回推完整存档只会让页面卡住，但需要同步其增量基线，
+      // 并对增量连接发送极简 state-sync 推进浏览器 EventSource 的 Last-Event-ID，
+      // 避免手机端 SSE 断线重连时因停在旧版本而被下发整档快照。
       if (source && client.id === source) {
         if (client.delta) {
-          const projected = projectGame(account, { lazyCup: client.lazyCup, slim: client.slim })
-          client.lastDigest = digestGameSections(projected, fastSectionTokens(account, client.slim))
-          client.lastRevision = account.revision
+          enqueueClientTask(client, () => {
+            if (client.closed || client.sink.isClosed() || pendingAccountCommits.has(account.id)) return
+            const rev = account.revision
+            const projected = projectGame(account, { lazyCup: client.lazyCup, slim: client.slim })
+            client.lastDigest = digestGameSections(projected, fastSectionTokens(account, client.slim))
+            if (client.lastRevision === rev) return
+            client.lastRevision = rev
+            client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-sync', revision: rev, source, serverTime: now(), ...buildTokenField() })}\n\n`)
+          })
         }
         continue
       }
@@ -6737,7 +6749,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const baseRevision = actionBaseRevision ?? account.revision
       const resourceBaseline = slimReply && targeted ? { roster: snapshotPlayerResources(account, baseRevision) } : null
       advanceAccount(account)
-      const actionPatchComplete = resourcePatchCovers(account, baseRevision)
+      const actionPatchComplete = targeted ? trainingPatchCovers(account, baseRevision) : resourcePatchCovers(account, baseRevision)
       const revisionBeforeAction = account.revision
       // 三个培养热路径直接按操作隔离写入；其他接口继续使用完整克隆以兼容旧行为。
       let game: GameState = targeted ? account.game : structuredClone(account.game)
@@ -6949,7 +6961,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const baseRevision = Number(body.baseRevision)
       const resourceBaseline = { roster: snapshotPlayerResources(account, baseRevision) }
       advanceAccount(account)
-      const patchComplete = resourcePatchCovers(account, baseRevision)
+      const patchComplete = trainingPatchCovers(account, baseRevision)
       const slimReply = req.headers['x-fm-slim'] === '1'
       const playerId = typeof body.playerId === 'string' ? body.playerId : ''
       const requestId = typeof body.requestId === 'string' && body.requestId.length <= 120 ? body.requestId.trim() : ''
@@ -7705,7 +7717,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!/^q-[a-f0-9]{64}$/.test(matchId)) continue
       spectateSubscribe(account, matchId, client.id)
     }
-    const clientRev = parseEventRevision(req.headers['last-event-id']) ?? parseEventRevision(url.searchParams.get('sinceRevision'))
+    const headerRev = parseEventRevision(req.headers['last-event-id'])
+    const queryRev = parseEventRevision(url.searchParams.get('sinceRevision'))
+    const clientRev = headerRev !== undefined && queryRev !== undefined
+      ? Math.max(headerRev, queryRev)
+      : (headerRev ?? queryRev)
     const hasLiveParam = url.searchParams.get('hasLive')
     const liveShoutsParam = url.searchParams.get('liveShouts')
     const liveTraceRevParam = url.searchParams.get('liveTraceRev')
