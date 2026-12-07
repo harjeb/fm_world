@@ -295,6 +295,8 @@ function matchesConditionTarget(player: MatchPlayerState, rule: AutoSubCondition
   }
 }
 
+export const AUTO_SUB_MIN_PROFICIENCY = 70
+
 function pickBestBench(
   bench: MatchPlayerState[],
   out: MatchPlayerState,
@@ -302,12 +304,15 @@ function pickBestBench(
   preferBy: AutoSubPreferBy = 'proficiency',
 ): MatchPlayerState | undefined {
   const proficiency = (p: MatchPlayerState) => out.detailedPosition ? detailedPositionValue(p, out.detailedPosition) : p.positions[out.position]
-  const candidates = bench.filter(
+  // 不论按位置熟练、充沛体力还是综合能力挑选，都先优先满足目标位置熟练度 ≥ 70；仅在无人达标时才回退其余位置 > 0 候选，按所选策略比较体力/CA。
+  const eligible = bench.filter(
     (p) =>
       !p.injured
       && proficiency(p) > 0
       && (minStaminaPct === null || (p.stamina / Math.max(1, p.maxStamina)) * 100 >= minStaminaPct),
   )
+  const qualified = eligible.filter((p) => proficiency(p) >= AUTO_SUB_MIN_PROFICIENCY)
+  const candidates = qualified.length > 0 ? qualified : eligible
   candidates.sort((a, b) => {
     if (preferBy === 'stamina') {
       const diff = b.stamina / Math.max(1, b.maxStamina) - a.stamina / Math.max(1, a.maxStamina)

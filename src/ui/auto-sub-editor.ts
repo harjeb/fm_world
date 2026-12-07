@@ -177,7 +177,7 @@ export function renderAutoSubEditor(options: {
         .map((value) => `<option value="${value}" ${plan.staminaBelow === value ? 'selected' : ''}>${value}%</option>`)
         .join('')}</select></label>
       <label class="field-inline"><span>最早触发</span><select class="compact" aria-label="全局体力最早触发分钟" data-as-scope="${scope}" data-as-field="staminaMinMinute" ${dis}>${minuteSelectOptions(plan.staminaMinMinute)}</select></label>
-      <label class="field-inline"><span>替补挑选</span><select class="compact" aria-label="自动换人替补挑选策略" data-as-scope="${scope}" data-as-field="preferBy" ${dis}>${PREFER_MODES.map(
+      <label class="field-inline"><span>替补挑选</span><select class="compact" aria-label="自动换人替补挑选策略" title="无论选择哪种策略，都会先优先挑选目标位置熟练度 ≥ 70 的替补；无人达标时才按体力或综合能力回退挑选" data-as-scope="${scope}" data-as-field="preferBy" ${dis}>${PREFER_MODES.map(
         (mode) => `<option value="${mode}" ${(plan.preferBy ?? 'proficiency') === mode ? 'selected' : ''}>${AUTO_SUB_PREFER_LABELS[mode]}</option>`,
       ).join('')}</select></label>
       <label class="field-inline check-field" for="${injuryId}"><input type="checkbox" id="${injuryId}" data-as-scope="${scope}" data-as-field="onInjury" ${plan.onInjury ? 'checked' : ''} ${dis}><span>受伤自动换人</span></label>

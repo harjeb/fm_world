@@ -268,6 +268,92 @@ describe('比赛管理', () => {
     expect(e.state.instructions.at(-1)).toMatchObject({ kind: 'sub', outId: st.id, inId: subbedOn.id })
   })
 
+  it('自动换人不论按体力、CA 还是熟练度策略，均先优先满足位置熟练度 ≥ 70，无人达标时再按体力/CA 回退', () => {
+    for (const preferBy of ['proficiency', 'stamina', 'ca'] as const) {
+      const { engine: e } = engine()
+      const team = e.getTeam('home')
+      const cb = team.players.find((p) => p.position === 'CB')!
+      cb.injured = true
+      for (const b of team.bench) {
+        b.positions.CB = 0
+        if (cb.detailedPosition) b.detailedPositions = { ...b.detailedPositions, [cb.detailedPosition]: 0 }
+      }
+      const [highNonFit, fitCb] = team.bench
+      // 高体力 + 高 CA 但中卫熟练度仅 69：有 ≥70 候选时不得靠体力/CA 抢先顶替受伤中卫
+      highNonFit.positions.CB = 69
+      if (cb.detailedPosition) highNonFit.detailedPositions = { ...highNonFit.detailedPositions, [cb.detailedPosition]: 69 }
+      highNonFit.stamina = highNonFit.maxStamina
+      for (const key of ['passing', 'dribbling', 'shooting', 'tackling', 'acceleration', 'speed'] as const) {
+        highNonFit.attrs[key] = 1900
+      }
+
+      // 真实中卫熟练度恰好 70 且体力略低：应优先于 69 熟练度高体能/高 CA 球员上场
+      fitCb.positions.CB = 70
+      if (cb.detailedPosition) fitCb.detailedPositions = { ...fitCb.detailedPositions, [cb.detailedPosition]: 70 }
+      fitCb.stamina = fitCb.maxStamina * 0.85
+
+      team.autoSubs = { timed: [], staminaBelow: null, onInjury: true, preferBy }
+      e.step()
+      expect(team.subsUsed).toBe(1)
+      expect(team.players.some((p) => p.id === fitCb.id && p.onPitch)).toBe(true)
+      expect(team.players.some((p) => p.id === highNonFit.id && p.onPitch)).toBe(false)
+    }
+
+    // 当替补席全员熟练度均 < 70（不满足 70）时，才按所选策略（体力 / CA）从剩余 > 0 候选中回退挑选
+    {
+      const { engine: e } = engine()
+      const team = e.getTeam('home')
+      const cb = team.players.find((p) => p.position === 'CB')!
+      cb.injured = true
+      for (const b of team.bench) {
+        b.positions.CB = 0
+        if (cb.detailedPosition) b.detailedPositions = { ...b.detailedPositions, [cb.detailedPosition]: 0 }
+      }
+      const [higherProfLowerStam, lowerProfHigherStam] = team.bench
+      higherProfLowerStam.positions.CB = 65
+      if (cb.detailedPosition) higherProfLowerStam.detailedPositions = { ...higherProfLowerStam.detailedPositions, [cb.detailedPosition]: 65 }
+      higherProfLowerStam.stamina = higherProfLowerStam.maxStamina * 0.8
+
+      lowerProfHigherStam.positions.CB = 45
+      if (cb.detailedPosition) lowerProfHigherStam.detailedPositions = { ...lowerProfHigherStam.detailedPositions, [cb.detailedPosition]: 45 }
+      lowerProfHigherStam.stamina = lowerProfHigherStam.maxStamina
+
+      team.autoSubs = { timed: [], staminaBelow: null, onInjury: true, preferBy: 'stamina' }
+      e.step()
+      expect(team.subsUsed).toBe(1)
+      expect(team.players.some((p) => p.id === lowerProfHigherStam.id && p.onPitch)).toBe(true)
+    }
+
+    {
+      const { engine: e } = engine()
+      const team = e.getTeam('home')
+      const cb = team.players.find((p) => p.position === 'CB')!
+      cb.stamina = cb.maxStamina * 0.2
+      for (const b of team.bench) {
+        b.stamina = b.maxStamina
+        b.positions.CB = 0
+        if (cb.detailedPosition) b.detailedPositions = { ...b.detailedPositions, [cb.detailedPosition]: 0 }
+      }
+      const [higherProfLowerCa, lowerProfHigherCa] = team.bench
+      higherProfLowerCa.positions.CB = 65
+      if (cb.detailedPosition) higherProfLowerCa.detailedPositions = { ...higherProfLowerCa.detailedPositions, [cb.detailedPosition]: 65 }
+      for (const key of ['passing', 'dribbling', 'shooting', 'tackling', 'acceleration', 'speed'] as const) {
+        higherProfLowerCa.attrs[key] = 600
+      }
+
+      lowerProfHigherCa.positions.CB = 45
+      if (cb.detailedPosition) lowerProfHigherCa.detailedPositions = { ...lowerProfHigherCa.detailedPositions, [cb.detailedPosition]: 45 }
+      for (const key of ['passing', 'dribbling', 'shooting', 'tackling', 'acceleration', 'speed'] as const) {
+        lowerProfHigherCa.attrs[key] = 1800
+      }
+
+      team.autoSubs = { timed: [], staminaBelow: 50, onInjury: false, preferBy: 'ca' }
+      e.step()
+      expect(team.subsUsed).toBe(1)
+      expect(team.players.some((p) => p.id === lowerProfHigherCa.id && p.onPitch)).toBe(true)
+    }
+  })
+
   it('条件换人规则支持按位置/槽位/球员、比分状态与指定替补触发（MatchEngine 与 PesEngine 一致）', () => {
     const { game, engine: e } = engine()
     const team = e.getTeam('home')
