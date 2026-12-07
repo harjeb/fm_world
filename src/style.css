@@ -2525,6 +2525,15 @@ button.nm-recent:hover { background: var(--raised); }
 .support-modal .banner { margin-bottom: 12px; }
 .support-modal .modal-actions { justify-content: flex-start; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .support-cta { text-decoration: none; }
+.support-thanks {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.support-thanks b { color: var(--text); }
 
 @media (max-width: 900px) {
   .coach-grid { grid-template-columns: minmax(0, 1fr); }

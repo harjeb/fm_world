@@ -624,6 +624,7 @@ export function renderSupportOverlay(): string {
           <a class="btn primary support-cta" href="${AFDIAN_URL}" target="_blank" rel="noopener noreferrer">${icon('drumstick', 16)}前往爱发电赞赏（afdian.com/a/yyapq）</a>
           <button type="button" class="btn ghost" data-action="support-close">关闭</button>
         </div>
+        <p class="support-thanks">特别感谢玩家 <b>拼多多给的太多了</b> 赞助一年的服务器运营费用！</p>
       </div>
     </div>`
 }

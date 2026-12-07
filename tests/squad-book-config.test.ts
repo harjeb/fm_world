@@ -73,5 +73,7 @@ describe('球员页配置技能书', () => {
     expect(modal).toContain('无任何游戏性功能')
     expect(modal).toContain('本游戏永不会增加收费项目')
     expect(modal).toContain('不会提供任何游戏内特权')
+    expect(modal).toContain('拼多多给的太多了')
+    expect(modal).toContain('赞助一年的服务器运营费用')
   })
 })
