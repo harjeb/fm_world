@@ -240,7 +240,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 ### 球探
 
-`state.scouting.levels` 给出 1–5 级球探的费用、耗时游戏日和隐藏属性最大误差；`state.scoutReports` 含进行中和已完成报告。考察其他球队/自由市场球员时立即扣费，到期前不返回位置、估计属性或星级；完成后返回 `estimatedAttrs`、`positions`、`detailedPositions`、`isGk` 和相对当前联赛的 `positionRatings`（明细位置、职责、评分、参照分和 0–5 星）。参照分 `reference` 是联赛同位置可比较球员评分的中位数；星级按评分百分位计算，每项附 `percentile`（0–100）及 `sampleSize`（同位置参照人数）。报告基于估计属性，联赛阵容变化可能改变星级；每个目标同一时刻只能有一份未完成报告，最多保存 500 份。自由市场目标会暂留市场，删除报告可能提前结束暂留。
+`state.scouting.levels` 给出 1–5 级球探的费用、耗时游戏日和隐藏属性最大误差；`state.scoutReports` 含进行中和已完成报告。考察其他球队/自由市场球员时立即扣费，到期前不返回位置、估计属性或星级；完成后返回 `estimatedAttrs`、`positions`、`detailedPositions`、`isGk` 和相对当前联赛的 `positionRatings`（明细位置、职责、评分、参照分和 0–5 星）。参照分 `reference` 是联赛同位置可比较球员评分的中位数；其中 `club` 来源（当前装备版本）对比当前联赛阵容，而 `transfer` / `market` 来源与球探外派（未培养原始版本）对比联赛同位置球员的基础原始版本；星级按评分百分位计算，每项附 `percentile`（0–100）及 `sampleSize`（同位置参照人数）。报告基于估计属性，联赛阵容变化可能改变星级；每个目标同一时刻只能有一份未完成报告，最多保存 500 份。自由市场目标会暂留市场，删除报告可能提前结束暂留。
 
 - `start_scouting` — 委托球探考察其他球队或自由市场球员。`source`: `club`（考察装备版本）、`transfer`（考察可转会的原始版本）或 `market`；`clubId` 在 club/transfer 时必填。不能考察本队球员。
   - `playerId`

@@ -1,17 +1,47 @@
-import type { AttrKey, Attributes, DetailedPosition, DetailedPositionTable, Foot, GameState, PositionTable, RoleId, StyleId } from './types.ts'
+import type { AttrKey, Attributes, DetailedPosition, DetailedPositionTable, Foot, GameState, Player, PositionTable, RoleId, StyleId } from './types.ts'
 import type { PositionProfile } from './natural-positions.ts'
 import { PLAYABLE_PROFICIENCY, positionMultiplier } from './ca.ts'
+import { untrainedPlayer } from './cards.ts'
 import { ROLES, ROLES_BY_PITCH_POSITION, roleFit } from './data/roles.ts'
 import { DETAILED_POSITIONS, detailedPositionValue, isDetailedPosition } from './detailed-positions.ts'
+import type { ScoutSource } from './scouting.ts'
+
+export type ScoutPoolBasis = 'current' | 'base'
+
+/** 将包含底表属性的球员对象还原为未培养原始版本，供原始属性口径的联赛参照使用。 */
+export function baseScoutSubject(subject: ScoutSubject): ScoutSubject {
+  const raw = subject as Partial<Player>
+  if (!raw.baseAttrs && !raw.basePositions && !raw.baseDetailedPositions) return subject
+  if (raw.personality && Array.isArray(raw.skills)) return untrainedPlayer(raw as Player)
+  const positions = raw.basePositions ?? subject.positions
+  return {
+    ...subject,
+    attrs: raw.baseAttrs ? { ...raw.baseAttrs } : subject.attrs,
+    positions,
+    ...(raw.baseDetailedPositions
+      ? { detailedPositions: raw.baseDetailedPositions }
+      : subject.detailedPositions
+        ? { detailedPositions: subject.detailedPositions }
+        : {}),
+  }
+}
+
+export function scoutReportRatingBasis(source: ScoutSource): ScoutPoolBasis {
+  return source === 'club' ? 'current' : 'base'
+}
 
 /** 本赛区所有球队的当前阵容；不混入其他赛区或候选球员。数据未加载齐时不伪造联赛参照。 */
-export function leaguePositionSubjects(game: Pick<GameState, 'roster' | 'aiTeams' | 'season'>): ScoutSubject[] {
+export function leaguePositionSubjects(
+  game: Pick<GameState, 'roster' | 'aiTeams' | 'season'>,
+  basis: ScoutPoolBasis = 'current',
+): ScoutSubject[] {
   const ids = game.season.clubIds?.filter(id => id !== 'player')
   const teams = game.aiTeams ?? []
   if (!teams.length || (ids && !ids.length) || ids?.some(id => !teams.some(team => team.id === id))) return []
   const inLeague = ids ? teams.filter(team => ids.includes(team.id)) : teams
   if (inLeague.some(team => !team.players?.length)) return []
-  return [...game.roster, ...inLeague.flatMap(team => team.players)]
+  const pool = [...game.roster, ...inLeague.flatMap(team => team.players)]
+  return basis === 'base' ? pool.map(baseScoutSubject) : pool
 }
 
 /** Only supplied information is used. Attribute values use normal storage units, not 0–100 ratings. */
@@ -56,7 +86,7 @@ function positionScore(subject: ScoutSubject, position: DetailedPosition): { rol
   return best
 }
 
-type PositionReferences = Partial<Record<DetailedPosition, readonly number[]>>
+export type PositionReferences = Partial<Record<DetailedPosition, readonly number[]>>
 
 function referenceScores(pool: readonly ScoutSubject[], position: DetailedPosition): number[] {
   return pool.map(player => positionScore(player, position)?.score)
@@ -94,10 +124,11 @@ export function positionRelativeRating(subject: ScoutSubject, position: Detailed
 }
 
 /** Reuse one sorted distribution per position across all reports. */
-export function positionReferences(pool: readonly ScoutSubject[]): PositionReferences {
+export function positionReferences(pool: readonly ScoutSubject[], basis: ScoutPoolBasis = 'current'): PositionReferences {
+  const sourcePool = basis === 'base' ? pool.map(baseScoutSubject) : pool
   const references: PositionReferences = {}
   for (const position of DETAILED_POSITIONS) {
-    const scores = referenceScores(pool, position)
+    const scores = referenceScores(sourcePool, position)
     if (scores.length) references[position] = scores
   }
   return references

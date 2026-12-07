@@ -15,7 +15,15 @@ import {
   type VisibleScoutExpedition,
   type VisibleScoutReport,
 } from '../../game/scouting.ts'
-import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, type ScoutSubject } from '../../game/scout-rating.ts'
+import {
+  leaguePositionSubjects,
+  positionReferences,
+  preferredRatingsWithReferences,
+  scoutReportRatingBasis,
+  type PositionReferences,
+  type ScoutPoolBasis,
+  type ScoutSubject,
+} from '../../game/scout-rating.ts'
 import { DETAILED_POSITION_LABELS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { ROLES } from '../../game/data/roles.ts'
 import { personalHiddenCeilingsOf } from '../../game/hidden-ceilings.ts'
@@ -45,8 +53,14 @@ const EXPEDITION_POS_LABEL: Record<ScoutExpeditionPosition, string> = {
 }
 
 /** 只使用传入的属性，球探报告不能从真实球员补回隐藏值。 */
-export function renderRelativePositionRatings(subject: ScoutSubject, pool: readonly ScoutSubject[], references = positionReferences(pool)): string {
-  const ratings = preferredRatingsWithReferences(subject, references)
+export function renderRelativePositionRatings(
+  subject: ScoutSubject,
+  pool: readonly ScoutSubject[],
+  references?: PositionReferences,
+  basis: ScoutPoolBasis = 'current',
+): string {
+  const refs = references ?? positionReferences(pool, basis)
+  const ratings = preferredRatingsWithReferences(subject, refs)
   const primary = mainDetailedPosition(subject)
   const ordered = primary
     ? [...ratings.filter((r) => r.position === primary), ...ratings.filter((r) => r.position !== primary)]
@@ -63,7 +77,11 @@ export function renderRelativePositionRatings(subject: ScoutSubject, pool: reado
         return `<div>${prefix}${esc(DETAILED_POSITION_LABELS[r.position])} ${esc(r.position)} ${starRating(r.stars, `${DETAILED_POSITION_LABELS[r.position]}位置能力`, true)} <span class="muted small">${esc(ROLES[r.role].label)} · 同位置 ${r.sampleSize} 人参照 · 百分位 ${r.percentile.toFixed(1)}%</span></div>`
       }).join('')
     : '—（联赛参照未就绪、该位置无人可踢或属性未知）'
-  return `<div class="scout-ratings">相对当前联赛：${stars}</div><p class="hint">按职责适配与熟练度在联赛同位置球员中的排名打星，3 星是中游水平，百分位越高越靠前。总 CA 不直接决定位置星级；没有可用参照的位置不打分。</p>`
+  const heading = basis === 'base' ? '相对当前联赛（基础属性对比）：' : '相对当前联赛：'
+  const hint = basis === 'base'
+    ? '按原始未培养属性与当前联赛同位置球员的基础版本排名打星，3 星是中游水平，百分位越高越靠前。总 CA 不直接决定位置星级；没有可用参照的位置不打分。'
+    : '按职责适配与熟练度在联赛同位置球员中的排名打星，3 星是中游水平，百分位越高越靠前。总 CA 不直接决定位置星级；没有可用参照的位置不打分。'
+  return `<div class="scout-ratings">${heading}${stars}</div><p class="hint">${hint}</p>`
 }
 
 /** 渲染主属性基础上限与无加成参考峰值 CA（按球探等级梯度展示）。 */
@@ -124,7 +142,13 @@ function hiddenCeilingValue(ceilings: Partial<Record<AttrKey, number>> | undefin
 }
 
 /** Render only information actually delivered by the server and whose deadline has passed. */
-export function renderScoutReport(report: VisibleScoutReport, roster: readonly ScoutSubject[], now: number, references?: ReturnType<typeof positionReferences>): string {
+export function renderScoutReport(
+  report: VisibleScoutReport,
+  roster: readonly ScoutSubject[],
+  now: number,
+  references?: PositionReferences,
+  baseReferences?: PositionReferences,
+): string {
   const ready = Number.isFinite(now) && report.readyAt <= now && 'estimatedAttrs' in report && !!report.estimatedAttrs
   const heading = `<b>${esc(report.playerName)}</b> · ${sourceName[report.source]}${report.clubId ? ` (${esc(report.clubId)})` : ''} · ${report.level}级 · ${esc(report.snapshotLabel)} · 发起于 ${esc(new Date(report.startedAt).toLocaleString())}`
   const deleteButton = Number.isFinite(now) && report.readyAt <= now ? `<button class="btn small scout-delete" data-action="scout-delete" data-report="${esc(report.id)}">删除报告</button>` : ''
@@ -132,13 +156,14 @@ export function renderScoutReport(report: VisibleScoutReport, roster: readonly S
   const attrs = report.estimatedAttrs
   const gk = 'isGk' in report && report.isGk === true
   const hidden = ALL_ATTRIBUTES.filter(key => !isMainAttr(key, gk) && (gk || !(GK_ATTRIBUTES as readonly string[]).includes(key)))
+  const basis = scoutReportRatingBasis(report.source)
   const rating = 'positions' in report && report.positions
     ? renderRelativePositionRatings({
         attrs,
         positions: report.positions,
         detailedPositions: 'detailedPositions' in report ? report.detailedPositions : undefined,
         ...('primaryDetailedPosition' in report && report.primaryDetailedPosition ? { primaryDetailedPosition: report.primaryDetailedPosition } : {}),
-      }, roster, references)
+      }, roster, basis === 'base' ? baseReferences : references, basis)
     : '<p>位置评分：—（数据不足）</p>'
   const ceilings = 'mainCeilings' in report ? renderScoutMainCeilings(report.mainCeilings, gk) : ''
   const potential = 'hiddenPotential' in report && report.hiddenPotential
@@ -154,12 +179,14 @@ export function renderScoutControls(playerId: string, source: ScoutSource, clubI
   const reports = (game.scoutReports ?? []).filter(r => r.playerId === playerId && r.source === source && (r.clubId ?? '') === (clubId ?? '')).sort((a, b) => b.startedAt - a.startedAt)
   const pending = reports.some(r => r.readyAt > now)
   const pool = leaguePositionSubjects(game)
-  const references = positionReferences(pool)
+  const basis = scoutReportRatingBasis(source)
+  const references = basis === 'current' ? positionReferences(pool, 'current') : undefined
+  const baseReferences = basis === 'base' ? positionReferences(pool, 'base') : undefined
   return `<section class="scout-section"><div class="staff-lead">${staffAvatar('scout', 38, '首席球探')}<div><h3>球探考察</h3><p class="hint">${source === 'club' ? '考察当前装备版本。' : '考察可购买的原始版本。'}4–5 级球探 30/15 分钟出报告（短于 60 分钟竞拍），可查看主属性基础上限；报告完成后还会显示每项隐藏属性个人上限，考察不保证签约成功。</p></div></div><div class="scout-controls"><label>球探等级 <select data-scout-level data-keep-value>${SCOUT_LEVELS.map(x => {
     const fee = effectiveScoutFee(game, x.fee)
     const disc = fee < x.fee ? '（8折）' : ''
     return `<option value="${x.level}">${x.level}级 · ${fee.toLocaleString()}${disc} · ${formatScoutDuration(x.minutes)} · 隐藏±${x.maxError} · ${scoutCeilingTierLabel(x)}</option>`
-  }).join('')}</select></label><button class="btn small primary" data-action="scout-start" data-player="${esc(playerId)}" data-source="${source}"${clubId ? ` data-club="${esc(clubId)}"` : ''} ${pending ? 'disabled' : ''}>确认考察</button></div>${reports.map(r => renderScoutReport(r, pool, now, references)).join('')}</section>`
+  }).join('')}</select></label><button class="btn small primary" data-action="scout-start" data-player="${esc(playerId)}" data-source="${source}"${clubId ? ` data-club="${esc(clubId)}"` : ''} ${pending ? 'disabled' : ''}>确认考察</button></div>${reports.map(r => renderScoutReport(r, pool, now, references, baseReferences)).join('')}</section>`
 }
 
 function renderExpeditionCandidate(
@@ -167,7 +194,7 @@ function renderExpeditionCandidate(
   candidate: ScoutExpeditionCandidate,
   expired: boolean,
   pool: readonly ScoutSubject[],
-  references: ReturnType<typeof positionReferences>,
+  references: PositionReferences,
 ): string {
   const online = isOnlineMode()
   const canTrade = transferWindowOpen(game) && (!game.activeMatch || !!game.activeMatch.context.isLeague)
@@ -184,6 +211,7 @@ function renderExpeditionCandidate(
     },
     pool,
     references,
+    'base',
   )
   const potential = `<p class="scout-potential">无形天花板：<strong>${esc(candidate.hiddenPotential.label)}</strong>${candidate.hiddenPotential.strengths.length ? ` · 突出潜力：${candidate.hiddenPotential.strengths.map((k) => esc(attrLabel(k))).join('、')}` : ''}${candidate.hiddenPotential.limits?.length ? ` · 相对短板：${candidate.hiddenPotential.limits.map((k) => esc(attrLabel(k))).join('、')}` : ''}</p>`
   const hiddenCeilings = hiddenCeilingsFor(candidate.playerId, candidate.hiddenCeilings)
@@ -221,7 +249,7 @@ export function renderScoutExpeditionCard(
   exp: VisibleScoutExpedition,
   pool: readonly ScoutSubject[],
   now: number,
-  references?: ReturnType<typeof positionReferences>,
+  references?: PositionReferences,
 ): string {
   const ready = Number.isFinite(now) && exp.readyAt <= now && 'candidates' in exp && Array.isArray(exp.candidates)
   const expired = Number.isFinite(now) && now >= exp.expiresAt
@@ -230,7 +258,7 @@ export function renderScoutExpeditionCard(
   if (!ready) {
     return `<article class="scout-report scout-expedition-item">${heading}${deleteButton}<p>外派寻人中 / 等待返回 · <span data-countdown-end="${exp.readyAt}">${countdownText(Math.max(0, exp.readyAt - now))}</span></p></article>`
   }
-  const refs = references ?? positionReferences(pool)
+  const refs = references ?? positionReferences(pool, 'base')
   const windowInfo = expired
     ? '<span class="muted small">已超过 12 小时查看期</span>'
     : `<span class="muted small">查看与发起首拍剩余 <b data-countdown-end="${exp.expiresAt}">${countdownText(Math.max(0, exp.expiresAt - now))}</b></span>`
@@ -253,7 +281,13 @@ export function renderScoutPanel(): string {
   const labBonusExp = analyticsBonusExpeditions(labStage) > 0
   const defaultExpLevel = balance >= 150_000 ? 5 : balance >= 80_000 ? 4 : 3
   const pool = leaguePositionSubjects(game)
-  const references = positionReferences(pool)
+  const references = reports.some(r => r.source === 'club' && r.readyAt <= now && 'estimatedAttrs' in r && !!r.estimatedAttrs)
+    ? positionReferences(pool, 'current')
+    : undefined
+  const baseReferences = (reports.some(r => r.source !== 'club' && r.readyAt <= now && 'estimatedAttrs' in r && !!r.estimatedAttrs) ||
+      expeditions.some(exp => exp.readyAt <= now && 'candidates' in exp && exp.candidates.length > 0))
+    ? positionReferences(pool, 'base')
+    : undefined
   const online = isOnlineMode()
   return `<section class="panel scout-panel">
     <div class="staff-lead">
@@ -287,12 +321,12 @@ export function renderScoutPanel(): string {
           hasPendingExp ? '外派进行中…' : quota.remaining <= 0 ? '今日次数已用完' : '派球探外派寻人'
         }</button>
       </div>
-      ${expeditions.length ? expeditions.map((exp) => renderScoutExpeditionCard(exp, pool, now, references)).join('') : '<p class="muted small" style="margin-top:8px">暂无外派记录。选好位置和球探等级即可出发寻找不在市场的潜力目标。</p>'}
+      ${expeditions.length ? expeditions.map((exp) => renderScoutExpeditionCard(exp, pool, now, baseReferences)).join('') : '<p class="muted small" style="margin-top:8px">暂无外派记录。选好位置和球探等级即可出发寻找不在市场的潜力目标。</p>'}
     </div>
     <div class="scout-reports-section">
       <h3>定点球探报告 <small class="muted">${reports.length}/${MAX_SCOUT_REPORTS}</small></h3>
       <p class="hint">满额后请删除已完成报告再委托；删除不返费，可能结束该报告的市场暂留。</p>
-      ${reports.length ? reports.map(r => renderScoutReport(r, pool, now, references)).join('') : '<p class="muted">暂无球探报告。</p>'}
+      ${reports.length ? reports.map(r => renderScoutReport(r, pool, now, references, baseReferences)).join('') : '<p class="muted">暂无球探报告。</p>'}
     </div>
   </section>`
 }

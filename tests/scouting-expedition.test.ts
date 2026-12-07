@@ -16,8 +16,9 @@ import { createPlayerFromSeed, seedById } from '../src/game/data/players.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from '../src/game/detailed-positions.ts'
-import { leaguePositionSubjects } from '../src/game/scout-rating.ts'
-import { mainAttrsFor } from '../src/game/scale.ts'
+import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
+import { attrStorage, mainAttrsFor } from '../src/game/scale.ts'
+import { FIELD_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type GameState, type Player } from '../src/game/types.ts'
 import { personalHiddenCeilingsOf } from '../src/game/hidden-ceilings.ts'
 import { ownPlayerAnalyticsReport } from '../src/game/analytics-lab.ts'
 import { untrainedPlayer } from '../src/game/cards.ts'
@@ -34,7 +35,6 @@ import {
 } from '../src/game/scouting.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { skipToMatchday } from '../src/game/season.ts'
-import type { GameState, Player } from '../src/game/types.ts'
 import { matchesPositionFilter } from '../src/ui/components.ts'
 import { renderScoutControls, renderScoutExpeditionCard, renderScoutPanel, renderScoutReport } from '../src/ui/screens/scouting.ts'
 import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
@@ -590,5 +590,63 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
     const persisted = readStoredAccounts(dir).accounts.find((a) => a.username === 'scout_backfill_a')!
     expect(persisted.game.scoutReports?.find((r) => r.id === pendingMarketRep.id)?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(marketPlayer))
   }, 30_000)
+
+  it('原始版本考察与外派按联赛基础属性参照打星，俱乐部版本保持当前装备卡参照', () => {
+    const game = createWorldGame(20261210)
+    economyOf(game).balance = 1_000_000
+    for (const member of [...game.roster, ...game.aiTeams.flatMap((team) => team.players)]) {
+      const isGk = member.positions.GK > 0
+      for (const key of [...FIELD_ATTRIBUTES, ...GK_ATTRIBUTES] as AttrKey[]) {
+        if (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) continue
+        member.baseAttrs[key] = attrStorage(key, 38, isGk)
+        member.attrs[key] = attrStorage(key, 100, isGk)
+      }
+      member.version = 1
+    }
+
+    const marketStar = untrainedPlayer(
+      [...(game.freeStars ?? []), ...(game.reserveStars ?? [])].find((p) => p.positions.GK === 0 && (p.detailedPositions?.CF ?? 0) >= 80)!,
+    )
+    const expStar = untrainedPlayer(
+      (game.reserveStars ?? []).find((p) => p.id !== marketStar.id && p.positions.GK === 0)!,
+    )
+    for (const p of [marketStar, expStar]) {
+      for (const key of FIELD_ATTRIBUTES) {
+        p.attrs[key] = attrStorage(key, 48, false)
+        p.baseAttrs[key] = attrStorage(key, 48, false)
+      }
+    }
+    const clubTarget = game.aiTeams[0].players.find((p) => p.positions.GK === 0)!
+    for (const key of FIELD_ATTRIBUTES) {
+      clubTarget.attrs[key] = attrStorage(key, 110, false)
+    }
+    const now = 1_765_000_000_000
+    const mRes = startScouting(game, marketStar, { source: 'market' }, 5, now)
+    const cRes = startScouting(game, clubTarget, { source: 'club', clubId: game.aiTeams[0].id }, 5, now + 1)
+    const eRes = startScoutExpedition(game, [expStar], 'ALL', 5, now + 2)
+    expect(mRes.ok && cRes.ok && eRes.ok).toBe(true)
+
+    const mature = Math.max(mRes.report!.readyAt, cRes.report!.readyAt, eRes.expedition!.readyAt)
+    const pool = leaguePositionSubjects(game)
+    setGame(game)
+
+    const mHtml = renderScoutReport(mRes.report!, pool, mature)
+    expect(mHtml).toContain('相对当前联赛（基础属性对比）：')
+    expect(mHtml).toContain('<b class="rating-number" aria-hidden="true">5.0</b>')
+
+    const cHtml = renderScoutReport(cRes.report!, pool, mature)
+    expect(cHtml).toContain('相对当前联赛：')
+    expect(cHtml).not.toContain('基础属性对比')
+    expect(cHtml).toContain('<b class="rating-number" aria-hidden="true">5.0</b>')
+
+    const expHtml = renderScoutExpeditionCard(eRes.expedition!, pool, mature)
+    expect(expHtml).toContain('相对当前联赛（基础属性对比）：')
+    expect(expHtml).toContain('<b class="rating-number" aria-hidden="true">5.0</b>')
+
+    const panelHtml = renderScoutPanel()
+    expect(panelHtml).toContain('相对当前联赛（基础属性对比）：')
+    expect(panelHtml).toContain('相对当前联赛：')
+    expect(panelHtml).not.toContain('百分位 0.0%')
+  })
 
 })

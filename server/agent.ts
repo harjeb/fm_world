@@ -45,7 +45,7 @@ import {
   type VisibleScoutReport,
 } from '../src/game/scouting.ts'
 import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
-import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
+import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, scoutReportRatingBasis, type PositionReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
 import { hiddenPotentialSummary } from '../src/game/hidden-ceilings.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
@@ -307,15 +307,39 @@ function cardView(card: PlayerCard, game: GameState) {
   }
 }
 
+type LeagueReferenceBundle = { current?: PositionReferences; base?: PositionReferences }
+
+function scoutingReferencesFor(
+  game: GameState,
+  reports: readonly VisibleScoutReport[],
+  expeditions: readonly VisibleScoutExpedition[],
+): LeagueReferenceBundle {
+  const needCurrent = reports.some((report) => report.source === 'club' && 'estimatedAttrs' in report && !!report.estimatedAttrs)
+  const needBase = reports.some((report) => report.source !== 'club' && 'estimatedAttrs' in report && !!report.estimatedAttrs) ||
+    expeditions.some((exp) => 'candidates' in exp && exp.candidates.length > 0)
+  if (!needCurrent && !needBase) return {}
+  const pool = leaguePositionSubjects(game)
+  return {
+    ...(needCurrent ? { current: positionReferences(pool, 'current') } : {}),
+    ...(needBase ? { base: positionReferences(pool, 'base') } : {}),
+  }
+}
+
 /** 球探报告只返回服务器已允许公开的字段；完成后附相对当前联赛的明细位置星级。 */
-function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date.now(), references?: ReturnType<typeof positionReferences>) {
+function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date.now(), refsBundle?: LeagueReferenceBundle) {
   const full = 'estimatedAttrs' in report && report.estimatedAttrs && 'positions' in report && report.positions ? report as ScoutReport : undefined
+  const basis = scoutReportRatingBasis(report.source)
+  const refs = full
+    ? (basis === 'base'
+        ? (refsBundle?.base ?? positionReferences(leaguePositionSubjects(game, 'base')))
+        : (refsBundle?.current ?? positionReferences(leaguePositionSubjects(game, 'current'))))
+    : undefined
   const positionRatings = full ? preferredRatingsWithReferences({
     attrs: full.estimatedAttrs,
     positions: full.positions,
     ...(full.detailedPositions ? { detailedPositions: full.detailedPositions } : {}),
     ...(full.primaryDetailedPosition ? { primaryDetailedPosition: full.primaryDetailedPosition } : {}),
-  }, references ?? positionReferences(leaguePositionSubjects(game))).map(rating => ({
+  }, refs!).map(rating => ({
     position: rating.position,
     role: rating.role,
     roleLabel: ROLES[rating.role].label,
@@ -332,10 +356,10 @@ function scoutExpeditionView(
   exp: VisibleScoutExpedition,
   game: GameState,
   now = Date.now(),
-  references?: ReturnType<typeof positionReferences>,
+  refsBundle?: LeagueReferenceBundle,
 ) {
   const full = 'candidates' in exp && Array.isArray(exp.candidates) ? exp as ScoutExpedition : undefined
-  const refs = full ? (references ?? positionReferences(leaguePositionSubjects(game))) : undefined
+  const refs = full ? (refsBundle?.base ?? positionReferences(leaguePositionSubjects(game, 'base'))) : undefined
   return {
     ...exp,
     ready: !!full && exp.readyAt <= now,
@@ -1017,13 +1041,13 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     },
     scoutReports: (() => {
       const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
-      const references = reports.some(report => 'estimatedAttrs' in report && report.estimatedAttrs) ? positionReferences(leaguePositionSubjects(game)) : {}
-      return reports.map(report => scoutReportView(report, game, now, references))
+      const refsBundle = scoutingReferencesFor(game, reports, [])
+      return reports.map(report => scoutReportView(report, game, now, refsBundle))
     })(),
     scoutExpeditions: (() => {
       const exps = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
-      const references = exps.some(exp => 'candidates' in exp && exp.candidates.length > 0) ? positionReferences(leaguePositionSubjects(game)) : {}
-      return exps.map(exp => scoutExpeditionView(exp, game, now, references))
+      const refsBundle = scoutingReferencesFor(game, [], exps)
+      return exps.map(exp => scoutExpeditionView(exp, game, now, refsBundle))
     })(),
     honors: {
       trophies: (game.pve?.trophies ?? []).map(trophy => ({ ...trophy })),
@@ -1702,7 +1726,9 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       return { ok: true, result: { report, trainingPoints: game.trainingPoints ?? 0, balance: economyOf(game).balance } }
     }
     case 'get_scout_reports': {
-      const references = positionReferences(leaguePositionSubjects(game))
+      const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
+      const expeditions = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, reports, expeditions)
       return {
         ok: true,
         result: {
@@ -1710,16 +1736,17 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
           maxReports: MAX_SCOUT_REPORTS,
           expeditionLevels: SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
           expeditionQuota: scoutExpeditionQuota(game, now),
-          reports: visibleScoutReports(game, now, options.resolveScoutPlayer).map(report => scoutReportView(report, game, now, references)),
-          expeditions: visibleScoutExpeditions(game, now, options.resolveScoutPlayer).map(exp => scoutExpeditionView(exp, game, now, references)),
+          reports: reports.map(report => scoutReportView(report, game, now, refsBundle)),
+          expeditions: expeditions.map(exp => scoutExpeditionView(exp, game, now, refsBundle)),
         },
       }
     }
     case 'delete_scout_report': {
       const result = deleteScoutReport(game, body.reportId, now)
       if (!result.ok) return result
-      const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { ...result, reports: visibleScoutReports(game, now, options.resolveScoutPlayer).map(report => scoutReportView(report, game, now, references)) } }
+      const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, reports, [])
+      return { ok: true, result: { ...result, reports: reports.map(report => scoutReportView(report, game, now, refsBundle)) } }
     }
     case 'start_scout_expedition': {
       const offMarketPool = [
@@ -1762,8 +1789,9 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'delete_scout_expedition': {
       const result = deleteScoutExpedition(game, body.expeditionId, now)
       if (!result.ok) return result
-      const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { ...result, expeditions: visibleScoutExpeditions(game, now, options.resolveScoutPlayer).map(exp => scoutExpeditionView(exp, game, now, references)) } }
+      const expeditions = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, [], expeditions)
+      return { ok: true, result: { ...result, expeditions: expeditions.map(exp => scoutExpeditionView(exp, game, now, refsBundle)) } }
     }
     case 'preview_training': {
       const playerId = text(body.playerId)

@@ -49,11 +49,11 @@ function renderOwnAnalyticsPanel(player: Player): string {
   const report = ownPlayerAnalyticsReport(game, player)
   if (!report) return ''
   const mainChips = report.mainAttrs.map((entry) => {
-    const title = `基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用突破/荣誉加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
+    const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用突破/荣誉加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
     const roomBadge = entry.remainingBonusRoom > 0
       ? `<small class="lab-room">+${entry.remainingBonusRoom}</small>`
       : `<small class="lab-room is-full">已满</small>`
-    return `<span class="lab-chip" title="${esc(title)}"><span>${esc(attrLabel(entry.key))}</span><b>${entry.current}</b><span class="muted">/</span>${attrHeat(entry.effectiveCeiling)}${roomBadge}</span>`
+    return `<span class="lab-chip" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${attrHeat(entry.effectiveCeiling)}${roomBadge}</span>`
   }).join('')
 
   let hiddenHtml = ''
@@ -62,22 +62,26 @@ function renderOwnAnalyticsPanel(player: Player): string {
   } else {
     const hiddenLabel =
       report.hiddenMode === 'exact'
-        ? '隐藏属性个人上限（LV4+ 精确值 · 含荣誉/教练联动有效上限）'
+        ? '隐藏属性（<b class="lab-legend-cur">当前</b> / 基础上限 → 有效上限 · LV4+ 精确值）'
         : report.hiddenMode === 'approx'
-          ? '隐藏属性个人上限（LV3 估值 ±2 · 升级 LV4 解锁精确值）'
-          : '隐藏属性个人上限分档（LV2 档位 · 升级 LV3 解锁 ±2 估值）'
+          ? '隐藏属性（<b class="lab-legend-cur">当前</b> / 个人上限估值 ±2 · 升级 LV4 解锁精确值）'
+          : '隐藏属性（<b class="lab-legend-cur">当前</b> / 个人上限分档 · 升级 LV3 解锁 ±2 估值）'
     const hiddenChips = report.hiddenAttrs.map((entry) => {
       const tone = entry.grade ? HIDDEN_GRADE_TONE[entry.grade] : 'dim'
       if (report.hiddenMode === 'exact') {
-        const capText = entry.effectiveCeiling && entry.baseCeiling && entry.effectiveCeiling > entry.baseCeiling
-          ? `<b>${entry.baseCeiling}</b><small class="muted">→${entry.effectiveCeiling}</small>`
-          : `<b>${entry.baseCeiling}</b>`
-        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(entry.gradeLabel ?? '')}"><span>${esc(attrLabel(entry.key))}</span><small class="muted">${entry.current}/</small>${capText}</span>`
+        const hasBonus = !!(entry.effectiveCeiling && entry.baseCeiling && entry.effectiveCeiling > entry.baseCeiling)
+        const capHtml = hasBonus
+          ? `<span class="lab-cap"><span class="lab-cap-base">${entry.baseCeiling}</span><span class="lab-cap-arrow">→</span><b class="lab-cap-val">${entry.effectiveCeiling}</b></span>`
+          : `<span class="lab-cap"><b class="lab-cap-val">${entry.baseCeiling}</b></span>`
+        const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling}${hasBonus ? ` · 含荣誉/教练联动有效上限 ${entry.effectiveCeiling}` : ''}${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${capHtml}</span>`
       }
       if (report.hiddenMode === 'approx') {
-        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(entry.gradeLabel ?? '')}"><span>${esc(attrLabel(entry.key))}</span><b>≈${entry.est}</b><small class="muted">(${entry.min}–${entry.max})</small></span>`
+        const title = `当前 ${entry.current} · 个人上限估值 ≈${entry.est}（区间 ${entry.min}–${entry.max}）${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">≈${entry.est}</b><span class="lab-cap-range">(${entry.min}–${entry.max})</span></span></span>`
       }
-      return `<span class="lab-chip lab-hidden-chip tone-${tone}"><span>${esc(attrLabel(entry.key))}</span><b>${esc(entry.gradeLabel ?? '—')}</b></span>`
+      const title = `当前 ${entry.current} · 个人上限分档 ${entry.gradeLabel ?? '—'}`
+      return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">${esc(entry.gradeLabel ?? '—')}</b></span></span>`
     }).join('')
     hiddenHtml = `<div class="lab-subhead">${hiddenLabel}</div><div class="lab-chip-grid">${hiddenChips}</div>`
   }
@@ -95,7 +99,7 @@ function renderOwnAnalyticsPanel(player: Player): string {
         <small class="muted">单项加成封顶 +${report.maxTotalBonus}</small>
       </div>
     </div>
-    <div class="lab-subhead">主属性（当前 / 当前有效上限 · 右标为剩余可突破/荣誉加成空间）</div>
+    <div class="lab-subhead">主属性（<b class="lab-legend-cur">当前</b> / 当前有效上限 · 右标为剩余可突破/荣誉加成空间）</div>
     <div class="lab-chip-grid">${mainChips}</div>
     ${hiddenHtml}
   </section>`
