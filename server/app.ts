@@ -45,7 +45,7 @@ import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cu
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
 import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
-import { aiPlayerFitsStartingGap, aiS5StartingGapSlots } from '../src/game/ai-competitiveness.ts'
+import { aiAvailabilityFromMatchBook, aiPlayerFitsStartingGap, aiS5StartingGapSlots } from '../src/game/ai-competitiveness.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
 import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
@@ -1668,7 +1668,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       .flatMap((club) => {
         const team = sharedWorld.teams?.[club.id]
         const state = book[club.id]
-        return team && state ? [{ id: club.id, name: team.name, tier: club.tier ?? 'division2', team, state, ...reserved.get(club.id) }] : []
+        return team && state ? [{ id: club.id, name: team.name, tier: club.tier ?? 'division2', team, state, availability: aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, now()), ...reserved.get(club.id) }] : []
       })
   }
 
@@ -2479,7 +2479,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     balance: (clubId) => sharedWorld.aiClubs?.[clubId]?.economy.balance ?? 0,
     canSign: (clubId, player) => {
       const team = sharedWorld.teams?.[clubId]
-      const gaps = team ? aiS5StartingGapSlots(serverSeason(), team) : []
+      const availability = team ? aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, now()) : undefined
+      const gaps = availability?.known ? aiS5StartingGapSlots(serverSeason(), team!, availability.available) : []
       if (team && player && gaps.length && !aiPlayerFitsStartingGap(team, player, gaps)) return false
       const pending = new Set((sharedMarketClubs([clubId])[0]?.pendingSignings ?? []).map(p => p.id))
       if (player) pending.delete(player.id)

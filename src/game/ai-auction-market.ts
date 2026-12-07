@@ -25,7 +25,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       const committed = leads.reduce((sum, a) => sum + leadingBid(a).amount, club.committed ?? 0)
       // 在途领先的新援先算作占位，否则一家球队会同时抢五个替补门将。
       const squad = [...club.team.players, ...held, ...leads.flatMap(a => byId.get(a.playerId) ?? [])]
-      const gapSlots = aiS5StartingGapSlots(season, { ...club.team, players: squad })
+      const gapSlots = club.availability?.known ? aiS5StartingGapSlots(season, { ...club.team, players: squad }, club.availability.available) : []
       const buysLeft = aiBuysLeft(club.state, season, new Set([...leads.map(a => a.playerId), ...held.map(p => p.id)]).size, { round, emergency: gapSlots.length > 0 })
       if (!buysLeft || club.team.players.length + leads.length + held.length >= AI_SQUAD_LIMIT) break
       const depth = analyzeAIDepth({ lineup: club.team.lineup, players: squad })

@@ -17,7 +17,7 @@ import { AI_SQUAD_LIMIT, aiBidFor, aiTransferCashBudget, recordAISigning, regist
 import { untrainedPlayer } from './cards.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
-import { aiPlayerFitsStartingGap, aiS5StartingGapSlots } from './ai-competitiveness.ts'
+import { aiAvailabilityFromGame, aiPlayerFitsStartingGap, aiS5EmergencyGapSlots, aiS5StartingGapSlots, type AITeamAvailability } from './ai-competitiveness.ts'
 import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
@@ -44,7 +44,7 @@ import {
 } from './transfer-rules.ts'
 
 /** 参与转会的一家 AI 俱乐部：名单 + 账本。 */
-export type MarketClub = { id: string; name: string; tier: TierId; team: AITeam; state: AIClubState; committed?: number; pendingSignings?: Player[] }
+export type MarketClub = { id: string; name: string; tier: TierId; team: AITeam; state: AIClubState; committed?: number; pendingSignings?: Player[]; availability?: AITeamAvailability }
 
 const TIER_RANK: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
 const roundPrice = (value: number): number => Math.round(value / 1000) * 1000
@@ -119,7 +119,7 @@ export function aiPoachRound(input: {
   for (const buyer of buyers) {
     if (moves.length >= (input.maxMoves ?? Infinity)) break
     const squad = plannedSquad(buyer)
-    const gapSlots = aiS5StartingGapSlots(season, { ...buyer.team, players: squad })
+    const gapSlots = buyer.availability?.known ? aiS5StartingGapSlots(season, { ...buyer.team, players: squad }, buyer.availability.available) : []
     const buysLeft = aiBuysLeft(buyer.state, season, new Set((buyer.pendingSignings ?? []).map(p => p.id)).size, { round, emergency: gapSlots.length > 0 })
     if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
     const depth = analyzeAIDepth({ ...buyer.team, players: squad })
@@ -322,7 +322,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     const orders = pending.filter(o => o.clubId === buyer.id)
     const promised = orders.flatMap(o => game.roster.find(p => p.id === o.playerId) ?? [])
     const squad = [...plannedSquad(buyer), ...promised.filter(p => !plannedSquad(buyer).some(q => q.id === p.id))]
-    const gapSlots = aiS5StartingGapSlots(season, { ...buyer.team, players: squad })
+    const gapSlots = buyer.availability?.known ? aiS5StartingGapSlots(season, { ...buyer.team, players: squad }, buyer.availability.available) : []
     const buysLeft = aiBuysLeft(buyer.state, season, squad.length - buyer.team.players.length, { round, emergency: gapSlots.length > 0 })
     if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
     const committed = (buyer.committed ?? 0) + orders.reduce((s, o) => s + o.amount, 0)
@@ -461,7 +461,7 @@ export function respondToOffer(
   if (isTsubasaPlayer(player)) return { ok: false, error: '足球小将联动球员不允许出售' }
   if (game.training[player.id] && !game.training[player.id].completed) return { ok: false, error: `${player.name} 正在培养，培养结束后才能转会` }
   if (!buyer) return { ok: false, error: '对方球队不存在' }
-  const gapSlots = aiS5StartingGapSlots(season, { ...buyer.team, players: plannedSquad(buyer) })
+  const gapSlots = buyer.availability?.known ? aiS5StartingGapSlots(season, { ...buyer.team, players: plannedSquad(buyer) }, buyer.availability.available) : []
   if (!aiPlayerFitsStartingGap(buyer.team, player, gapSlots)) {
     return { ok: false, error: `${buyer.name} 目前只接受能填补首发缺位的球员` }
   }
@@ -509,7 +509,7 @@ export function localMarketClubs(game: GameState): MarketClub[] {
   return game.aiTeams.flatMap((team) => {
     const state = game.aiClubs?.[team.id]
     const club = game.world?.clubs.find((item) => item.id === team.id)
-    return state ? [{ id: team.id, name: team.name, tier: club?.tier ?? team.tier ?? 'division2', team, state }] : []
+    return state ? [{ id: team.id, name: team.name, tier: club?.tier ?? team.tier ?? 'division2', team, state, availability: aiAvailabilityFromGame(game, team, Date.now()) }] : []
   })
 }
 

@@ -4,6 +4,7 @@ import { FORMATIONS } from './data/formations.ts'
 import { repairAIStartingLineup } from './squad.ts'
 import { AI_BUY_RESERVE_START_SEASON } from './transfer-rules.ts'
 import { GAME_DAY_MS } from './calendar.ts'
+import { injuryUntil } from './injury.ts'
 import type { AITeam, Player } from './types.ts'
 
 /**
@@ -17,6 +18,41 @@ export function aiStartingGapSlots(team: Pick<AITeam, 'players' | 'lineup'>, ava
   )
   return repaired.gapSlots
 }
+
+/** 引援上下文：缺阵/停赛与在途承诺必须来自同一份可用名单；未知上下文不得伪装成“健康”或“紧急”。 */
+export type AITeamAvailability = {
+  available: ReadonlySet<string>
+  injuries: Record<string, number>
+  known: boolean
+}
+
+export function aiAvailabilityFromGame(
+  game: Pick<import('./types.ts').GameState, 'injuries' | 'suspensions'>,
+  team: Pick<AITeam, 'players'>,
+  now: number,
+): AITeamAvailability {
+  const injuries = game.injuries ?? {}
+  const suspended = new Set(Object.entries(game.suspensions ?? {}).filter(([, value]) => value.matches > 0).map(([id]) => id))
+  const available = new Set(team.players
+    .filter(player => injuryUntil(game, player, now) === null && !suspended.has(player.id) && !suspended.has(player.seedId ?? ''))
+    .map(player => player.id))
+  return { available, injuries, known: true }
+}
+
+export function aiAvailabilityFromMatchBook(
+  team: Pick<AITeam, 'players'>,
+  book: { injuries?: Record<string, number>; suspensions?: Record<string, { matches: number }> } | undefined,
+  now: number,
+): AITeamAvailability {
+  if (!book) return { available: new Set(team.players.map(player => player.id)), injuries: {}, known: false }
+  const injuries = book.injuries ?? {}
+  const suspended = new Set(Object.entries(book.suspensions ?? {}).filter(([, value]) => value.matches > 0).map(([id]) => id))
+  const available = new Set(team.players
+    .filter(player => injuryUntil({ injuries }, player, now) === null && !suspended.has(player.id) && !suspended.has(player.seedId ?? ''))
+    .map(player => player.id))
+  return { available, injuries, known: true }
+}
+
 
 /** S5 起才启用真实首发缺位紧急资格；S1–S4 返回空缺口，保持旧引援策略。 */
 export function aiS5StartingGapSlots(
