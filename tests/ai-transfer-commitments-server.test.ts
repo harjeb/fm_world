@@ -3,67 +3,120 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { createAppServer, type AppServer } from '../server/app.ts'
+import { createAppServer } from '../server/app.ts'
+import type { SharedWorld } from '../server/world-parts.ts'
+import { kickoffAtForRound } from '../src/game/calendar.ts'
+import { marketDayOf } from '../src/game/free-market.ts'
+import { completedWorldRound, worldRoundsKickedOff } from '../src/game/season-cups.ts'
+import type { GameState, TransferOffer } from '../src/game/types.ts'
 import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
-import type { GameState } from '../src/game/types.ts'
 
-const dirs: string[] = [], servers: AppServer[] = []
-afterEach(() => {
-  while (servers.length) servers.pop()!.close()
-  while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true })
+const SEED = 4032
+const START = Date.UTC(2026, 10, 30, 1, 0)
+const SEASON = 5
+const FEE = 1_000
+const BALANCE = 10_000_000
+const SELLERS = ['commit_a', 'commit_b'] as const
+
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!()
 })
 
-async function register(base: string, username: string): Promise<{ token: string; game: GameState }> {
-  const r = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: 'secret123' }) })
-  expect([200, 201]).toContain(r.status)
-  return await r.json() as { token: string; game: GameState }
+async function listen(dir: string, now: () => number) {
+  const app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), now, tickMs: 0 })
+  cleanups.push(() => app.shutdown())
+  await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  return { app, base }
 }
-async function login(base: string, username: string): Promise<string> {
-  const r = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: 'secret123' }) })
-  return (await r.json() as { token: string }).token
+
+async function authenticate(base: string, route: 'register' | 'login', username: string): Promise<string> {
+  const r = await fetch(`${base}/api/${route}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password: 'secret123' }),
+  })
+  const body = await r.json() as { token?: string }
+  expect(r.status, JSON.stringify(body).slice(0, 400)).toBe(route === 'register' ? 201 : 200)
+  expect(body.token).toBeTruthy()
+  return body.token!
+}
+
+async function get<T>(base: string, route: string, token?: string): Promise<T> {
+  const r = await fetch(`${base}${route}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+  expect(r.status, route).toBe(200)
+  return await r.json() as T
 }
 
 async function setupServer(bought: number) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-commit-server-')); dirs.push(dir)
-  const first = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
-  servers.push(first)
-  await new Promise<void>(resolve => first.server.listen(0, '127.0.0.1', resolve))
-  const base1 = `http://127.0.0.1:${(first.server.address() as AddressInfo).port}`
-  await register(base1, 'commit_a')
-  await register(base1, 'commit_b')
-  first.close(); servers.pop()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-commit-server-'))
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
+  writeStoredWorld(dir, { seed: SEED, startedAt: kickoffAtForRound(START, 1) })
+  const first = await listen(dir, () => START)
+  for (const seller of SELLERS) await authenticate(first.base, 'register', seller)
+  // 先关闭旧进程的写入。启动优先加载 SQLite world_parts，写 world.json 不会替换它。
+  await first.app.shutdown()
 
   const db = readStoredAccounts(dir)
-  const shared = readStoredWorld<any>(dir)
-  const world = shared.world
-  const aiId = world.clubs.find((c: any) => !c.isPlayer && !shared.owners?.[c.id])!.id
-  const state = shared.aiClubs[aiId]
-  state.economy.balance = 100_000_000
-  state.transfers = { season: 5, bought }
-  world.seasonIndex = 5
-  const a = db.accounts.find(x => x.username === 'commit_a')!
-  const b = db.accounts.find(x => x.username === 'commit_b')!
-  for (const [account, suffix] of [[a, 'a'], [b, 'b']] as const) {
-    account.game.season.index = 5
+  const shared = readStoredWorld(dir)
+  const buyer = shared.world.clubs.find(club => !club.isPlayer && !shared.owners[club.id] && club.tier === 'champions')!
+  const state = shared.aiClubs![buyer.id]
+  const team = shared.teams![buyer.id]
+  state.economy.balance = BALANCE
+  state.transfers = { season: SEASON, bought }
+  shared.world.seasonIndex = SEASON
+  for (const division of shared.world.divisions) division.index = SEASON
+  shared.aiRound = 0
+  shared.freeMarketDay = marketDayOf({ world: shared.world, createdAt: shared.startedAt }, START)
+
+  const offers = SELLERS.map(username => {
+    const account = db.accounts.find(item => item.username === username)!
+    account.game.season.index = SEASON
+    account.offerKey = `${SEASON}:1`
     const player = account.game.roster[0]
-    account.game.transferOffers = [{
-      id: `commit-offer-${suffix}`, clubId: aiId, clubName: shared.teams[aiId].name, tier: 'champions',
-      playerId: player.id, playerName: player.name, amount: 1_000, value: 1_000,
-      createdAt: Date.now(), expiresAt: Date.now() + 60_000, status: 'pending',
-    }]
-  }
+    const offer: TransferOffer = {
+      id: `offer-${username}`, clubId: buyer.id, clubName: team.name, tier: 'champions',
+      playerId: player.id, playerName: player.name, amount: FEE, value: FEE,
+      createdAt: START, expiresAt: START + 60_000, status: 'pending',
+    }
+    account.game.transferOffers = [offer]
+    return offer
+  })
   writeStoredAccounts(dir, db)
   writeStoredWorld(dir, shared)
-  const verified = readStoredWorld<any>(dir)
-  expect(verified.world.seasonIndex).toBe(5)
-  expect(verified.aiClubs[aiId].transfers).toEqual({ season: 5, bought })
-  expect(readStoredAccounts(dir).accounts.map(x => x.game.transferOffers?.[0]?.status)).toEqual(['pending', 'pending'])
 
-  const second = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
-  servers.push(second)
-  await new Promise<void>(resolve => second.server.listen(0, '127.0.0.1', resolve))
-  const base2 = `http://127.0.0.1:${(second.server.address() as AddressInfo).port}`
-  return { dir, aiId, base: base2, tokenA: await login(base2, 'commit_a'), tokenB: await login(base2, 'commit_b') }
+  const { app, base } = await listen(dir, () => START)
+  const tokens = await Promise.all(SELLERS.map(username => authenticate(base, 'login', username)))
+  const world = await get<{ seed: number; seasonIndex: number; round: number; divisions: { round: number; finished: boolean }[] }>(base, '/api/world')
+  expect(world).toMatchObject({ seed: SEED, seasonIndex: SEASON, round: 1 })
+  expect(world.divisions.every(division => division.round === 1 && !division.finished)).toBe(true)
+
+  const club = await get<{ seasonIndex: number; club: { managed: boolean; players: { id: string }[] } }>(base, `/api/world/club?id=${buyer.id}`, tokens[0])
+  const rosterIds = team.players.map(player => player.id)
+  expect(club).toMatchObject({ seasonIndex: SEASON, club: { managed: false } })
+  expect(club.club.players.map(player => player.id)).toEqual(rosterIds)
+
+  const games = await Promise.all(tokens.map(token => get<{ game: GameState }>(base, '/api/game', token).then(body => body.game)))
+  for (const [index, game] of games.entries()) {
+    expect(game.season).toMatchObject({ index: SEASON, round: 1, finished: false })
+    expect(game.world?.divisions.map(division => division.index)).toEqual(world.divisions.map(() => SEASON))
+    expect(game.transferOffers).toEqual([offers[index]])
+    expect(game.roster.some(player => player.id === offers[index].playerId)).toBe(true)
+  }
+  // 导出当前服务器对象，而不是读取重启前写入的数据库快照。内部账本不会通过公网接口公开。
+  app.exportWorldJson()
+  const live = JSON.parse(fs.readFileSync(path.join(dir, 'world.json'), 'utf8')) as SharedWorld
+  expect(completedWorldRound(live.world)).toBe(0)
+  expect(worldRoundsKickedOff(live.world, START)).toBe(0)
+  expect(live.aiRound).toBe(0)
+  expect(live.aiClubs![buyer.id]).toMatchObject({ economy: { balance: BALANCE }, transfers: { season: SEASON, bought } })
+  expect(live.teams![buyer.id].players.map(player => player.id)).toEqual(rosterIds)
+  expect(live.auctions).toEqual([])
+  const pending = games.flatMap(game => game.transferOffers ?? [])
+    .filter(offer => offer.clubId === buyer.id && offer.status === 'pending' && offer.expiresAt > START)
+  expect(pending).toEqual(offers)
+  expect(pending.reduce((total, offer) => total + offer.amount, 0)).toBe(2 * FEE)
+  return { app, dir, aiId: buyer.id, base, tokens, offers }
 }
 
 async function answer(base: string, token: string, offerId: string): Promise<{ status: number; error?: string }> {
@@ -72,29 +125,33 @@ async function answer(base: string, token: string, offerId: string): Promise<{ s
 }
 
 describe('S5 AI 报价承诺：真实服务器入口', () => {
+  it('重启后从真实接口读取固定 S5 赛程、共享名册和两份有效报价', async () => {
+    await setupServer(6)
+  })
+
   it('额度足够时两个账号各成交一次，互不抢占已保留额度', async () => {
-    const { dir, aiId, base, tokenA, tokenB } = await setupServer(6)
-    expect((await answer(base, tokenA, 'commit-offer-a')).status).toBe(200)
-    expect((await answer(base, tokenB, 'commit-offer-b')).status).toBe(200)
-    servers.pop()!.close()
-    const world = readStoredWorld<any>(dir)
-    expect(world.aiClubs[aiId].transfers).toEqual({ season: 5, bought: 8 })
+    const { app, dir, aiId, base, tokens, offers } = await setupServer(6)
+    expect((await answer(base, tokens[0], offers[0].id)).status).toBe(200)
+    expect((await answer(base, tokens[1], offers[1].id)).status).toBe(200)
+    await app.shutdown()
+    const world = readStoredWorld(dir)
+    expect(world.aiClubs![aiId].transfers).toEqual({ season: SEASON, bought: 8 })
     const db = readStoredAccounts(dir)
-    const injected = db.accounts.flatMap(x => x.game.transferOffers?.filter((o: any) => o.id.startsWith('commit-offer-')) ?? [])
-    expect(injected.every((o: any) => o.status === 'accepted')).toBe(true)
-  }, 20_000)
+    expect(offers.map(offer => db.accounts.flatMap(account => account.game.transferOffers ?? []).find(item => item.id === offer.id)?.status))
+      .toEqual(['accepted', 'accepted'])
+  })
 
   it('额度只够一笔时先成交一笔，另一笔明确失败且不超买', async () => {
-    const { dir, aiId, base, tokenA, tokenB } = await setupServer(7)
-    expect((await answer(base, tokenA, 'commit-offer-a')).status).toBe(200)
-    const second = await answer(base, tokenB, 'commit-offer-b')
+    const { app, dir, aiId, base, tokens, offers } = await setupServer(7)
+    expect((await answer(base, tokens[0], offers[0].id)).status).toBe(200)
+    const second = await answer(base, tokens[1], offers[1].id)
     expect(second.status).toBe(400)
     expect(second.error).toContain('名额')
-    servers.pop()!.close()
-    const world = readStoredWorld<any>(dir)
-    expect(world.aiClubs[aiId].transfers).toEqual({ season: 5, bought: 8 })
+    await app.shutdown()
+    const world = readStoredWorld(dir)
+    expect(world.aiClubs![aiId].transfers).toEqual({ season: SEASON, bought: 8 })
     const db = readStoredAccounts(dir)
-    const statuses = db.accounts.flatMap(x => x.game.transferOffers?.filter((o: any) => o.id.startsWith('commit-offer-')).map((o: any) => o.status) ?? [])
-    expect(statuses.sort()).toEqual(['accepted', 'pending'])
-  }, 20_000)
+    expect(offers.map(offer => db.accounts.flatMap(account => account.game.transferOffers ?? []).find(item => item.id === offer.id)?.status))
+      .toEqual(['accepted', 'pending'])
+  })
 })
