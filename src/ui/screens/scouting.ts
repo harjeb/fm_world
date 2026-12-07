@@ -7,6 +7,7 @@ import {
   formatScoutDuration,
   scoutCeilingTierLabel,
   scoutExpeditionQuota,
+  seedHiddenCeilingsFor,
   type ScoutExpeditionCandidate,
   type ScoutExpeditionPosition,
   type ScoutMainCeilingReport,
@@ -107,10 +108,10 @@ export function renderScoutMainCeilings(ceilings: ScoutMainCeilingReport | undef
   </div>`
 }
 
-/** 旧报告没有保存上限时，从当前权威存档补算；找不到原球员时逐项显示 —。 */
+/** 旧报告没有保存上限时，从当前权威存档或真实球星种子补算；找不到原球员时逐项显示 —。 */
 function hiddenCeilingsFor(playerId: string, stored?: Partial<Record<AttrKey, number>>): Partial<Record<AttrKey, number>> | undefined {
   const player = findAnyPlayer(playerId)
-  const fallback = player ? personalHiddenCeilingsOf(player) : undefined
+  const fallback = player ? personalHiddenCeilingsOf(player) : seedHiddenCeilingsFor(playerId)
   if (!stored) return fallback
   if (!fallback) return stored
   return { ...fallback, ...stored }

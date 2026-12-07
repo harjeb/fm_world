@@ -136,6 +136,7 @@ import {
   effectiveScoutFee,
   startScouting,
   deleteScoutReport,
+  backfillScoutHiddenCeilings,
   visibleScoutReports,
   scoutKeepsOnMarket,
   isScoutExpeditionPosition,
@@ -1634,6 +1635,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     log: sharedWorld.auctionLog ?? [],
     version: sharedWorld.marketVersion ?? 1,
   }
+  let cachedSharedPlayerIndex: { key: string; byId: Map<string, Player> } | null = null
+  function resolveSharedPlayer(playerId: string): Player | undefined {
+    let revSum = 0
+    for (const account of db.accounts) revSum += account.revision
+    const key = `${sharedWorldVersion}:${sharedTeamsPublicVersion}:${market.version}:${db.accounts.length}:${revSum}`
+    if (!cachedSharedPlayerIndex || cachedSharedPlayerIndex.key !== key) {
+      const byId = new Map<string, Player>()
+      const record = (player: Player | undefined) => {
+        if (player && !byId.has(player.id)) byId.set(player.id, player)
+      }
+      for (const account of db.accounts) {
+        for (const player of account.game.roster ?? []) record(player)
+        for (const listing of account.game.market?.listings ?? []) record(listing.player)
+      }
+      for (const team of Object.values(sharedWorld.teams ?? {})) {
+        for (const player of team.players ?? []) record(player)
+      }
+      for (const player of market.pool) record(player)
+      for (const player of sharedWorld.reserveStars ?? []) record(player)
+      for (const club of Object.values(sharedWorld.aiClubs ?? {})) {
+        for (const player of club.signings ?? []) record(player)
+      }
+      cachedSharedPlayerIndex = { key, byId }
+    }
+    return cachedSharedPlayerIndex.byId.get(playerId)
+  }
   function persistMarket(): void {
     sharedWorld.freeStars = market.pool
     sharedWorld.auctions = market.auctions
@@ -2477,6 +2504,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     persistWorld({ world: true })
     if (cleanedAccounts > 0) {
       console.info(`已清理历史过量报价：整理 ${cleanedAccounts} 个账号，撤回 ${withdrawnOffers} 份重复/过量报价，解除 ${clearedUnhappy} 名球员旧不满状态`)
+    }
+  }
+
+  // 启动幂等补算：为旧版球探报告与旧外派候选补齐个人隐藏属性上限并落盘，避免跨赛区/市场离队后显示为 —。
+  {
+    const backfillAt = now()
+    let backfilledAccounts = 0
+    for (const account of db.accounts) {
+      if (!account.game?.scoutReports?.length && !account.game?.scoutExpeditions?.length) continue
+      if (!backfillScoutHiddenCeilings(account.game, backfillAt, resolveSharedPlayer, { includePending: true })) continue
+      account.revision++
+      persistAccount(account)
+      backfilledAccounts++
+    }
+    if (backfilledAccounts > 0) {
+      console.info(`已为 ${backfilledAccounts} 个账号的历史球探报告与外派记录补齐隐藏属性上限`)
     }
   }
 
@@ -3967,8 +4010,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     delete game.coachBond
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
-    game.scoutReports = visibleScoutReports(original, now()) as GameState['scoutReports']
-    game.scoutExpeditions = visibleScoutExpeditions(original, now()) as GameState['scoutExpeditions']
+    game.scoutReports = visibleScoutReports(original, now(), resolveSharedPlayer) as GameState['scoutReports']
+    game.scoutExpeditions = visibleScoutExpeditions(original, now(), resolveSharedPlayer) as GameState['scoutExpeditions']
     const cacheEpoch = `${original.namesVersion ?? 0}:${original.traitsVersion ?? 0}:${original.attrsVersion ?? 0}:${sharedTeamsPublicVersion}`
     game.aiTeams = original.aiTeams.map((team) => projectAiTeamCached(team, slim, cacheEpoch))
     if (slim) {
@@ -5371,6 +5414,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         isManaged: (clubId) => !!sharedWorld.owners[clubId],
         transferGame: () => transferSnapshot(agentAccount),
         scoutGame: () => scoutingSnapshot(agentAccount),
+        resolveScoutPlayer: resolveSharedPlayer,
         committedAuctions: () => committedFunds(market.auctions, agentAccount.id),
         clubId: () => ownedClubId(agentAccount),
         teamsById: () => sharedWorld.teams,
@@ -5666,7 +5710,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           persistAccount(agentAccount)
           if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后重试' })
           broadcast(agentAccount)
-          const visible = visibleScoutExpeditions(agentAccount.game, t).find((item) => item.id === resExp.expedition!.id)
+          const visible = visibleScoutExpeditions(agentAccount.game, t, resolveSharedPlayer).find((item) => item.id === resExp.expedition!.id)
           await sendJson(200, { ok: true, result: { expedition: visible, balance: economyOf(agentAccount.game).balance }, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
@@ -6203,8 +6247,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/scouting/reports' && req.method === 'GET') {
       const serverTime = now()
       await sendJson(200, {
-        reports: visibleScoutReports(account.game, serverTime),
-        expeditions: visibleScoutExpeditions(account.game, serverTime),
+        reports: visibleScoutReports(account.game, serverTime, resolveSharedPlayer),
+        expeditions: visibleScoutExpeditions(account.game, serverTime, resolveSharedPlayer),
         serverTime,
       })
       return

@@ -3,6 +3,7 @@ import { beijingDayIndex, GAME_DAY_MS, nextBeijingMidnight } from './calendar.ts
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
 import { NATURAL_STAR_POSITIONS } from './data/natural-star-positions.ts'
+import { createPlayerFromSeed, seedById } from './data/players.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from './detailed-positions.ts'
 import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale, economyOf } from './economy.ts'
 import { hiddenPotentialSummary, personalHiddenCeilingsOf, type HiddenPotentialSummary } from './hidden-ceilings.ts'
@@ -323,18 +324,108 @@ function cloneHiddenPotential(potential: HiddenPotentialSummary): HiddenPotentia
   }
 }
 
-/** 旧报告补算：从当前权威存档中找原球员，再用实验室同口径生成隐藏属性个人上限。 */
-export function scoutHiddenCeilingsFor(game: GameState, playerId: string): Partial<Record<AttrKey, number>> | undefined {
-  const candidates = [
-    ...(game.roster ?? []),
-    ...(game.aiTeams ?? []).flatMap((team) => team.players ?? []),
-    ...(game.freeStars ?? []),
-    ...(game.reserveStars ?? []),
-    ...(game.market?.listings ?? []).map((listing) => listing.player),
-    ...(game.world?.transferTeams ? Object.values(game.world.transferTeams).flatMap((team) => team.players ?? []) : []),
-  ]
-  const player = candidates.find((item) => item.id === playerId)
-  return player ? personalHiddenCeilingsOf(player) : undefined
+export type ScoutPlayerResolver = (playerId: string) => Player | undefined
+
+function findLocalScoutPlayer(game: Partial<GameState>, playerId: string): Player | undefined {
+  for (const player of game.roster ?? []) {
+    if (player.id === playerId) return player
+  }
+  for (const team of game.aiTeams ?? []) {
+    for (const player of team.players ?? []) {
+      if (player.id === playerId) return player
+    }
+  }
+  for (const player of game.freeStars ?? []) {
+    if (player.id === playerId) return player
+  }
+  for (const player of game.reserveStars ?? []) {
+    if (player.id === playerId) return player
+  }
+  for (const listing of game.market?.listings ?? []) {
+    if (listing.player.id === playerId) return listing.player
+  }
+  for (const team of Object.values(game.world?.transferTeams ?? {})) {
+    for (const player of team.players ?? []) {
+      if (player.id === playerId) return player
+    }
+  }
+  return undefined
+}
+
+/** 按静态球星种子 ID 补算个人隐藏属性上限（用于已离队或跨池的真实球星旧报告）。 */
+export function seedHiddenCeilingsFor(playerId: string): Partial<Record<AttrKey, number>> | undefined {
+  const seed = seedById(playerId)
+  return seed ? personalHiddenCeilingsOf(createPlayerFromSeed(seed)) : undefined
+}
+
+/** 判断保存的隐藏属性个人上限是否已覆盖当前球员全部应展示维度。 */
+export function hasCompleteHiddenCeilings(
+  ceilings: Partial<Record<AttrKey, number>> | undefined,
+  isGk: boolean,
+): boolean {
+  if (!ceilings) return false
+  for (const key of ALL_ATTRIBUTES) {
+    if (isMainAttr(key, isGk) || (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key))) continue
+    const val = ceilings[key]
+    if (typeof val !== 'number' || !Number.isFinite(val)) return false
+  }
+  return true
+}
+
+/** 旧报告补算：优先从当前权威存档找原球员，其次使用外部跨区解析器，最后回落静态球星种子。 */
+export function scoutHiddenCeilingsFor(
+  game: GameState,
+  playerId: string,
+  resolvePlayer?: ScoutPlayerResolver,
+): Partial<Record<AttrKey, number>> | undefined {
+  const player = findLocalScoutPlayer(game, playerId) ?? resolvePlayer?.(playerId)
+  return player ? personalHiddenCeilingsOf(player) : seedHiddenCeilingsFor(playerId)
+}
+
+function resolveVisibleHiddenCeilings(
+  game: GameState,
+  playerId: string,
+  isGk: boolean,
+  stored: Partial<Record<AttrKey, number>> | undefined,
+  resolvePlayer?: ScoutPlayerResolver,
+): Partial<Record<AttrKey, number>> | undefined {
+  if (hasCompleteHiddenCeilings(stored, isGk)) return stored
+  const fallback = scoutHiddenCeilingsFor(game, playerId, resolvePlayer)
+  if (!stored) return fallback
+  if (!fallback) return stored
+  return { ...fallback, ...stored }
+}
+
+/** 为缺少隐藏属性上限的旧球探报告与旧外派候选补全落盘，避免跨区/离队/过期后显示为 —。 */
+export function backfillScoutHiddenCeilings(
+  game: GameState,
+  now: number,
+  resolvePlayer?: ScoutPlayerResolver,
+  options: { includePending?: boolean } = {},
+): boolean {
+  let changed = false
+  const includePending = options.includePending === true
+  for (const report of game.scoutReports ?? []) {
+    if (!includePending && (!Number.isFinite(now) || report.readyAt > now)) continue
+    const isGk = report.isGk === true || (report.positions?.GK ?? 0) > 0
+    if (hasCompleteHiddenCeilings(report.hiddenCeilings, isGk)) continue
+    const resolved = resolveVisibleHiddenCeilings(game, report.playerId, isGk, report.hiddenCeilings, resolvePlayer)
+    if (!resolved) continue
+    report.hiddenCeilings = { ...resolved }
+    changed = true
+  }
+  for (const exp of game.scoutExpeditions ?? []) {
+    if (!includePending && (!Number.isFinite(now) || exp.readyAt > now)) continue
+    for (const candidate of exp.candidates ?? []) {
+      const isGk = candidate.isGk === true || (candidate.positions?.GK ?? 0) > 0
+      if (hasCompleteHiddenCeilings(candidate.hiddenCeilings, isGk)) continue
+      const resolved = resolveVisibleHiddenCeilings(game, candidate.playerId, isGk, candidate.hiddenCeilings, resolvePlayer)
+      if (!resolved) continue
+      candidate.hiddenCeilings = { ...resolved }
+      changed = true
+    }
+  }
+  return changed
 }
 
 function resolveExpeditionCandidatePrimary(
@@ -640,15 +731,17 @@ export function scoutKeepsOnMarket(game: Pick<GameState, 'scoutReports' | 'seaso
 
 /** Pending reports intentionally have no position data, ceilings, or estimates. All returned objects are detached. */
 export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'primaryDetailedPosition' | 'estimatedAttrs' | 'isGk' | 'mainCeilings' | 'hiddenPotential' | 'hiddenCeilings'>
-export function visibleScoutReports(game: GameState, now: number): VisibleScoutReport[] {
+export function visibleScoutReports(
+  game: GameState,
+  now: number,
+  resolvePlayer?: ScoutPlayerResolver,
+): VisibleScoutReport[] {
   if (!Array.isArray(game.scoutReports)) return []
   return game.scoutReports.map(report => {
     const { positions, detailedPositions, primaryDetailedPosition, estimatedAttrs, isGk, mainCeilings, hiddenPotential, hiddenCeilings, ...metadata } = report
     if (!Number.isFinite(now) || now < report.readyAt) return metadata
-    const fallbackHiddenCeilings = scoutHiddenCeilingsFor(game, report.playerId)
-    const resolvedHiddenCeilings = hiddenCeilings
-      ? (fallbackHiddenCeilings ? { ...fallbackHiddenCeilings, ...hiddenCeilings } : hiddenCeilings)
-      : fallbackHiddenCeilings
+    const gkFlag = isGk === true || (positions?.GK ?? 0) > 0
+    const resolvedHiddenCeilings = resolveVisibleHiddenCeilings(game, report.playerId, gkFlag, hiddenCeilings, resolvePlayer)
     return {
       ...metadata,
       positions: { ...positions },
@@ -664,7 +757,11 @@ export function visibleScoutReports(game: GameState, now: number): VisibleScoutR
 }
 
 /** 进行中的球探外派不泄露任何发掘出的候选人；完成后返回分离副本。 */
-export function visibleScoutExpeditions(game: GameState, now: number): VisibleScoutExpedition[] {
+export function visibleScoutExpeditions(
+  game: GameState,
+  now: number,
+  resolvePlayer?: ScoutPlayerResolver,
+): VisibleScoutExpedition[] {
   if (!Array.isArray(game.scoutExpeditions)) return []
   return game.scoutExpeditions.map((exp) => {
     const { candidates, ...metadata } = exp
@@ -673,10 +770,8 @@ export function visibleScoutExpeditions(game: GameState, now: number): VisibleSc
       ...metadata,
       candidates: (candidates ?? []).map((c) => {
         const primaryDetailedPosition = resolveExpeditionCandidatePrimary(c)
-        const fallbackHiddenCeilings = scoutHiddenCeilingsFor(game, c.playerId)
-        const resolvedHiddenCeilings = c.hiddenCeilings
-          ? (fallbackHiddenCeilings ? { ...fallbackHiddenCeilings, ...c.hiddenCeilings } : c.hiddenCeilings)
-          : fallbackHiddenCeilings
+        const gkFlag = c.isGk === true || (c.positions?.GK ?? 0) > 0
+        const resolvedHiddenCeilings = resolveVisibleHiddenCeilings(game, c.playerId, gkFlag, c.hiddenCeilings, resolvePlayer)
         return {
           ...c,
           skills: [...c.skills],

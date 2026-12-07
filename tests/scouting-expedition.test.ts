@@ -6,11 +6,13 @@ import type { AddressInfo } from 'node:net'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createAppServer, type AppServer } from '../server/app.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts } from './account-storage-helpers.ts'
 import { applyAgentAction, agentView } from '../server/agent.ts'
 import { createFmMcpServer } from '../mcp/server.ts'
 import { AUCTION_DURATION_MS } from '../src/game/auction.ts'
 import { GAME_DAY_MS } from '../src/game/calendar.ts'
 import { economyOf } from '../src/game/economy.ts'
+import { createPlayerFromSeed, seedById } from '../src/game/data/players.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
 import { mainDetailedPosition, POSITION_LINE_OF } from '../src/game/detailed-positions.ts'
@@ -454,5 +456,139 @@ describe('球探升级：分级主属性基础上限 + 15/30 分钟快检 + 市�
       expect(entry.baseCeiling, entry.key).toBe(candidate!.hiddenCeilings![entry.key])
     }
   })
+
+  it('联机启动与读取支持跨赛区球队、他队阵容、共享市场与静态球星种子的旧球探上限补算', async () => {
+    const baseTime = Date.UTC(2026, 11, 7, 3, 0, 0)
+    let fakeNow = baseTime
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-scout-backfill-'))
+    app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0, now: () => fakeNow })
+    await new Promise<void>((resolve) => app!.server.listen(0, '127.0.0.1', resolve))
+    const baseUrl = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const regA = await (await fetch(`${baseUrl}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'scout_backfill_a', password: 'secret123' }),
+    })).json() as { token: string; game: GameState }
+    const regB = await (await fetch(`${baseUrl}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'scout_backfill_b', password: 'secret123' }),
+    })).json() as { token: string; game: GameState }
+    const agentTokRes = await (await fetch(`${baseUrl}/api/agent/token`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${regA.token}`, 'Content-Type': 'application/json' },
+    })).json() as { token: string }
+    await app.shutdown()
+    app = undefined
+
+    const stored = readStoredAccounts(dir)
+    const accA = stored.accounts.find((a) => a.username === 'scout_backfill_a')!
+    const accB = stored.accounts.find((a) => a.username === 'scout_backfill_b')!
+    const worldStore = readStoredWorld<{
+      world: { clubs: { id: string; isPlayer?: boolean }[] }
+      owners: Record<string, string>
+      teams: Record<string, { id: string; players: Player[] }>
+      freeStars: Player[]
+    }>(dir)
+
+    const localTeamIds = new Set(accA.game.aiTeams.map((t) => t.id))
+    const crossTeam = Object.values(worldStore.teams).find(
+      (t) => !localTeamIds.has(t.id) && !worldStore.owners[t.id] && t.players.some((p) => p.positions.GK === 0),
+    )!
+    const crossPlayer = crossTeam.players.find((p) => p.positions.GK === 0 && !/^p\d+$/.test(p.id))
+      ?? crossTeam.players.find((p) => p.positions.GK === 0)!
+    const otherCoachPlayer = accB.game.roster.find((p) => p.positions.GK === 0)!
+    const marketPlayer = worldStore.freeStars.find((p) => p.positions.GK === 0)!
+    const starOnly = createPlayerFromSeed(seedById('p244')!)
+
+    // 单机/静态种子兜底：即使 p244 不在本地任何名单里，也能从静态球星种子还原个人隐藏上限。
+    const seedOnlyGame = createWorldGame(888)
+    economyOf(seedOnlyGame).balance = 1_000_000
+    const seedRepRes = startScouting(seedOnlyGame, starOnly, { source: 'market' }, 5, baseTime)
+    expect(seedRepRes.ok, seedRepRes.error).toBe(true)
+    const seedRep = seedRepRes.report!
+    delete seedRep.hiddenCeilings
+    seedRep.readyAt = baseTime
+    const strippedGame: GameState = {
+      ...seedOnlyGame,
+      roster: seedOnlyGame.roster.filter((p) => p.id !== 'p244'),
+      aiTeams: seedOnlyGame.aiTeams.map((t) => ({ ...t, players: t.players.filter((p) => p.id !== 'p244') })),
+      freeStars: seedOnlyGame.freeStars.filter((p) => p.id !== 'p244'),
+      reserveStars: (seedOnlyGame.reserveStars ?? []).filter((p) => p.id !== 'p244'),
+      scoutReports: [seedRep],
+    }
+    const seedVisible = visibleScoutReports(strippedGame, baseTime)[0]
+    expect('hiddenCeilings' in seedVisible && seedVisible.hiddenCeilings).toEqual(personalHiddenCeilingsOf(starOnly))
+    setGame(strippedGame)
+    const expectedStarTeamwork = personalHiddenCeilingsOf(starOnly).teamwork!
+    const expectedStarText = Number.isInteger(expectedStarTeamwork) ? String(expectedStarTeamwork) : expectedStarTeamwork.toFixed(1)
+    expect(renderScoutReport(seedVisible, leaguePositionSubjects(strippedGame), baseTime)).toContain(`团队合作上限 <b>${expectedStarText}</b>`)
+
+    // 为联机账号写入缺 hiddenCeilings 的跨区/他队/市场(进行中)/外派旧记录
+    const mkLegacyReport = (id: string, player: Player, source: 'club' | 'transfer' | 'market', clubId: string | undefined, readyAt: number) => {
+      const g = structuredClone(accA.game)
+      economyOf(g).balance = 1_000_000
+      const res = startScouting(g, player, { source, ...(clubId ? { clubId } : {}) }, 4, baseTime - 60_000)
+      expect(res.ok, res.error).toBe(true)
+      const rep = res.report!
+      delete rep.hiddenCeilings
+      rep.id = id
+      rep.readyAt = readyAt
+      return rep
+    }
+    const crossRep = mkLegacyReport('legacy-cross-1', crossPlayer, 'transfer', crossTeam.id, baseTime - 1_000)
+    const coachRep = mkLegacyReport('legacy-coach-1', otherCoachPlayer, 'club', accB.game.world?.clubs.find((c) => c.id === 'player')?.squadKey ?? 'coach-b', baseTime - 1_000)
+    const pendingMarketRep = mkLegacyReport('legacy-pending-market-1', marketPlayer, 'market', undefined, baseTime + 30_000)
+    accA.game.scoutReports = [crossRep, coachRep, pendingMarketRep]
+
+    const expRes = startScoutExpedition(structuredClone(accA.game), [crossPlayer], 'ALL', 1, baseTime - 60_000)
+    expect(expRes.ok, expRes.error).toBe(true)
+    const legacyExp = expRes.expedition!
+    legacyExp.readyAt = baseTime - 1_000
+    delete legacyExp.candidates[0]!.hiddenCeilings
+    accA.game.scoutExpeditions = [legacyExp]
+    writeStoredAccounts(dir, stored)
+
+    // 重启服务端：启动自动为全部已完成与待完成旧记录补齐 hiddenCeilings，同时对未到期报告严格脱敏
+    app = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0, now: () => fakeNow })
+    await new Promise<void>((resolve) => app!.server.listen(0, '127.0.0.1', resolve))
+    const baseUrl2 = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const gameSnap = await (await fetch(`${baseUrl2}/api/game`, {
+      headers: { Authorization: `Bearer ${regA.token}` },
+    })).json() as { game: GameState }
+    const repCross = gameSnap.game.scoutReports?.find((r) => r.id === crossRep.id)
+    const repCoach = gameSnap.game.scoutReports?.find((r) => r.id === coachRep.id)
+    const repPending = gameSnap.game.scoutReports?.find((r) => r.id === pendingMarketRep.id)
+    expect(repCross?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(crossPlayer))
+    expect(repCoach?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(otherCoachPlayer))
+    expect(repPending).not.toHaveProperty('hiddenCeilings')
+    expect(gameSnap.game.scoutExpeditions?.[0]?.candidates?.[0]?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(crossPlayer))
+
+    const reportsRes = await (await fetch(`${baseUrl2}/api/scouting/reports`, {
+      headers: { Authorization: `Bearer ${regA.token}` },
+    })).json() as { reports: typeof gameSnap.game.scoutReports; expeditions: typeof gameSnap.game.scoutExpeditions }
+    expect(reportsRes.reports?.find((r) => r.id === crossRep.id)?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(crossPlayer))
+    expect(reportsRes.expeditions?.[0]?.candidates?.[0]?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(crossPlayer))
+
+    const agentRes = await (await fetch(`${baseUrl2}/api/agent/state`, {
+      headers: { Authorization: `Bearer ${agentTokRes.token}` },
+    })).json() as { game: { scoutReports: { id: string; hiddenCeilings?: Record<string, number> }[] } }
+    expect(agentRes.game.scoutReports.find((r) => r.id === crossRep.id)?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(crossPlayer))
+
+    // 时间推进到期后，进行中旧市场报告也展示正确的个人隐藏上限
+    fakeNow = baseTime + 35_000
+    const matureRes = await (await fetch(`${baseUrl2}/api/scouting/reports`, {
+      headers: { Authorization: `Bearer ${regA.token}` },
+    })).json() as { reports: { id: string; hiddenCeilings?: Record<string, number> }[] }
+    expect(matureRes.reports.find((r) => r.id === pendingMarketRep.id)?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(marketPlayer))
+
+    // 确认启动补算已落盘进 SQLite（即使重启前玩家日后离队也不再丢失）
+    await app.shutdown()
+    app = undefined
+    const persisted = readStoredAccounts(dir).accounts.find((a) => a.username === 'scout_backfill_a')!
+    expect(persisted.game.scoutReports?.find((r) => r.id === pendingMarketRep.id)?.hiddenCeilings).toEqual(personalHiddenCeilingsOf(marketPlayer))
+  }, 30_000)
 
 })

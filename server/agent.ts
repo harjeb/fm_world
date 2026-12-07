@@ -37,6 +37,7 @@ import {
   visibleScoutExpeditions,
   visibleScoutReports,
   type ScoutExpedition,
+  type ScoutPlayerResolver,
   type ScoutReport,
   type ScoutSource,
   type ScoutTarget,
@@ -248,6 +249,8 @@ export type AgentOptions = {
   transferGame?: () => GameState
   /** 联机时用全服共享名册/自由市场解析球探目标；只读，不改账号存档。 */
   scoutGame?: () => GameState
+  /** 联机时按 playerId 从全服共享池（全赛区球队/自由市场/竞拍/玩家阵容）解析原球员，用于补齐旧报告隐藏属性上限。 */
+  resolveScoutPlayer?: ScoutPlayerResolver
   /** 联机时领先竞拍占用的资金，用于校验董事会滑块下限与档位下调。 */
   committedAuctions?: () => number
   clubId?: () => string | undefined
@@ -1013,12 +1016,12 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       expeditionQuota: scoutExpeditionQuota(game, now),
     },
     scoutReports: (() => {
-      const reports = visibleScoutReports(game, now)
+      const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
       const references = reports.some(report => 'estimatedAttrs' in report && report.estimatedAttrs) ? positionReferences(leaguePositionSubjects(game)) : {}
       return reports.map(report => scoutReportView(report, game, now, references))
     })(),
     scoutExpeditions: (() => {
-      const exps = visibleScoutExpeditions(game, now)
+      const exps = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
       const references = exps.some(exp => 'candidates' in exp && exp.candidates.length > 0) ? positionReferences(leaguePositionSubjects(game)) : {}
       return exps.map(exp => scoutExpeditionView(exp, game, now, references))
     })(),
@@ -1695,7 +1698,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       if (game.roster.some(item => item.id === resolved.player!.id)) return { ok: false, error: '不能考察本队球员' }
       const result = startScouting(game, resolved.player, resolved.target, body.level, now)
       if (!result.ok || !result.report) return { ok: false, error: result.error ?? '无法发起球探考察' }
-      const report = scoutReportView(visibleScoutReports(game, now).find(item => item.id === result.report!.id)!, game, now)
+      const report = scoutReportView(visibleScoutReports(game, now, options.resolveScoutPlayer).find(item => item.id === result.report!.id)!, game, now)
       return { ok: true, result: { report, trainingPoints: game.trainingPoints ?? 0, balance: economyOf(game).balance } }
     }
     case 'get_scout_reports': {
@@ -1707,8 +1710,8 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
           maxReports: MAX_SCOUT_REPORTS,
           expeditionLevels: SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
           expeditionQuota: scoutExpeditionQuota(game, now),
-          reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)),
-          expeditions: visibleScoutExpeditions(game, now).map(exp => scoutExpeditionView(exp, game, now, references)),
+          reports: visibleScoutReports(game, now, options.resolveScoutPlayer).map(report => scoutReportView(report, game, now, references)),
+          expeditions: visibleScoutExpeditions(game, now, options.resolveScoutPlayer).map(exp => scoutExpeditionView(exp, game, now, references)),
         },
       }
     }
@@ -1716,7 +1719,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const result = deleteScoutReport(game, body.reportId, now)
       if (!result.ok) return result
       const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { ...result, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
+      return { ok: true, result: { ...result, reports: visibleScoutReports(game, now, options.resolveScoutPlayer).map(report => scoutReportView(report, game, now, references)) } }
     }
     case 'start_scout_expedition': {
       const offMarketPool = [
@@ -1725,7 +1728,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       ]
       const result = startScoutExpedition(game, offMarketPool, body.position ?? 'ALL', body.level, now)
       if (!result.ok || !result.expedition) return { ok: false, error: result.error ?? '无法发起球探外派' }
-      const visible = scoutExpeditionView(visibleScoutExpeditions(game, now).find((item) => item.id === result.expedition!.id)!, game, now)
+      const visible = scoutExpeditionView(visibleScoutExpeditions(game, now, options.resolveScoutPlayer).find((item) => item.id === result.expedition!.id)!, game, now)
       return { ok: true, result: { expedition: visible, expeditionQuota: scoutExpeditionQuota(game, now), balance: economyOf(game).balance } }
     }
     case 'launch_scout_expedition_auction': {
@@ -1760,7 +1763,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const result = deleteScoutExpedition(game, body.expeditionId, now)
       if (!result.ok) return result
       const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { ...result, expeditions: visibleScoutExpeditions(game, now).map(exp => scoutExpeditionView(exp, game, now, references)) } }
+      return { ok: true, result: { ...result, expeditions: visibleScoutExpeditions(game, now, options.resolveScoutPlayer).map(exp => scoutExpeditionView(exp, game, now, references)) } }
     }
     case 'preview_training': {
       const playerId = text(body.playerId)
