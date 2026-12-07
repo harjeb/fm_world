@@ -194,7 +194,7 @@ describe('AI 最终锁阵首发修复', () => {
     outfieldStarter.playerId = secondGk.id
     home.lineup.bench = home.lineup.bench.map(id => id === secondGk.id ? outfieldPlayer.id : id)
 
-    const state = simulateAIvsAIState(home, away, 42)
+    const state = simulateAIvsAIState(home, away, 42, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, undefined, undefined, true)
     const gkOutfield = state.teams[0].players.filter(player => player.positions.GK > 0 && player.slotId !== 'gk')
     expect(gkOutfield).toEqual([])
   })

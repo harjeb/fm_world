@@ -188,19 +188,26 @@ export function simulateAIvsAIState(
   knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
   /** 正式赛环境（S5+）；缺省 = 标准环境，旧比赛逐位不变。 */
   environment?: import('../match/environment.ts').MatchEnvironment,
+  /** 由知道赛事类型的调用方显式开启；默认 false，保持升级附加赛/旧入口行为。 */
+  repairLineup = false,
 ) {
+  const injuredFor = (team: AITeam) => new Set(
+    Object.entries(injuries ?? {})
+      .filter(([id, until]) => until > now && team.players.some(player => player.id === id))
+      .map(([id]) => id),
+  )
   const bondOptions = (team: AITeam) => {
     const ids = coachBondIdsFor(team.id, team, team.players, seasonIndex ?? 0)
     return ids.length ? { coachBondIds: ids } : {}
   }
-  const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, repairLineup: true, ...bondOptions(home) }), chemistry, now, gameDayMs)
+  const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, injured: injuredFor(home), repairLineup, ...bondOptions(home) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     ...(environment ? { environment } : {}),
     home: homeInput,
-    away: withChemistry(teamInputFromAI(away, suspended, { rotate, repairLineup: true, ...bondOptions(away) }), chemistry, now, gameDayMs),
+    away: withChemistry(teamInputFromAI(away, suspended, { rotate, injured: injuredFor(away), repairLineup, ...bondOptions(away) }), chemistry, now, gameDayMs),
     knockout,
     ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
     ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
@@ -414,7 +421,12 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())
   // 对手是电脑球队：体能低于 80 的先休息，并按俱乐部战术室阶段（或阵容强度估算）计算战术熟练度。
   const aiClubTactics = game.aiClubs?.[ai.id]?.economy.tactics
-  const aiInput = teamInputFromAI(ai, suspended, { rotate: true, repairLineup: context.isLeague, tacticsStage: aiClubTactics, ...(aiBondIds.length ? { coachBondIds: aiBondIds } : {}) })
+  const aiInjured = new Set(
+    Object.entries(game.injuries ?? {})
+      .filter(([id, until]) => until > now && ai.players.some(player => player.id === id))
+      .map(([id]) => id),
+  )
+  const aiInput = teamInputFromAI(ai, suspended, { rotate: true, injured: aiInjured, repairLineup: context.isLeague, tacticsStage: aiClubTactics, ...(aiBondIds.length ? { coachBondIds: aiBondIds } : {}) })
   withChemistry(playerInput, game.chemistry, now, game.season.gameDayMs)
   withChemistry(aiInput, game.chemistry, now, game.season.gameDayMs)
   // 联赛与杯赛启用主队球场氛围加成；中立挑战赛/巅峰之路不施加。

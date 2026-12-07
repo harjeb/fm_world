@@ -1243,8 +1243,8 @@ function minCostAssignment(cost: readonly (readonly number[])[]): number[] | nul
   return assignment.every(index => index >= 0) ? assignment : null
 }
 
-function playerFitsDetailedSlot(player: Player, slot: FormationSlot): boolean {
-  const pos = detailedPositionForSlot(slot)
+function playerFitsDetailedSlot(player: Player, slot: FormationSlot, lineup: Pick<Lineup, 'customPositions' | 'slotPositions'>): boolean {
+  const pos = effectiveSlotPosition(lineup, slot)
   return (player.positions.GK > 0) === (pos === 'GK') && detailedPositionValue(player, pos) >= PLAYABLE_PROFICIENCY
 }
 
@@ -1279,7 +1279,7 @@ export function repairAIStartingLineup(
     }
     currentBySlot.set(starter.slotId, starter)
     usedCurrent.add(player.id)
-    if (!playerFitsDetailedSlot(player, slot)) currentComplete = false
+    if (!playerFitsDetailedSlot(player, slot, team.lineup)) currentComplete = false
   }
   currentComplete = currentComplete && currentBySlot.size === formation.slots.length
   if (currentComplete) return { lineup: team.lineup, changed: false, gapSlots: [], impossible: false }
@@ -1291,7 +1291,7 @@ export function repairAIStartingLineup(
   const GAP_COST = 1_000
   const cost: number[][] = formation.slots.map((slot, slotIndex) => {
     const row: number[] = availablePlayers.map(player => {
-      if (!playerFitsDetailedSlot(player, slot)) return 1_000_000_000
+      if (!playerFitsDetailedSlot(player, slot, team.lineup)) return 1_000_000_000
       return currentBySlot.get(slot.id)?.playerId === player.id ? 0 : 1
     })
     for (let dummy = 0; dummy < slotCount; dummy++) row.push(dummy === slotIndex ? GAP_COST : 1_000_000_000)
@@ -1324,15 +1324,15 @@ export function repairAIStartingLineup(
     const fallback = current && !used.has(current.id) && ((current.positions.GK > 0) === (slot.position === 'GK'))
       ? current
       : sameKind
-    if (!fallback) return { lineup: team.lineup, changed: false, gapSlots, impossible: true }
+    if (!fallback) continue
     assigned.set(slotId, fallback)
     used.add(fallback.id)
   }
 
   const roleBySlot = new Map(team.lineup.starters.map(starter => [starter.slotId, starter.role]))
-  const starters: Lineup['starters'] = formation.slots.map(slot => {
-    const player = assigned.get(slot.id)!
-    return { slotId: slot.id, playerId: player.id, role: roleBySlot.get(slot.id) ?? slot.defaultRole }
+  const starters: Lineup['starters'] = formation.slots.flatMap(slot => {
+    const player = assigned.get(slot.id)
+    return player ? [{ slotId: slot.id, playerId: player.id, role: roleBySlot.get(slot.id) ?? slot.defaultRole }] : []
   })
 
   const bench: string[] = []

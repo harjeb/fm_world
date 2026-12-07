@@ -554,7 +554,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     const seed = splitSeed(game.season.seed, `ai-${round}-${fixture.homeId}-${fixture.awayId}`)
     const homeStadiumStage = game.aiClubs?.[home.id]?.economy.stadium ?? 1
     const environment = leagueRoundEnvironment(game.season, round)
-    const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1, undefined, environment)
+    const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1, undefined, environment, true)
     recordMatchInjuries(game, state, now, historical)
     recordMatchDiscipline(game, state)
     if (Object.isFrozen(fixture)) {
