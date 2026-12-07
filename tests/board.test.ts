@@ -1248,8 +1248,31 @@ describe('联机服务器董事会接口与权威防篡改', () => {
       body: JSON.stringify({ game: tampered, baseRevision: upBody.revision }),
     })
     expect(put.status).toBe(200)
-    const reloaded = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState }
+    const reloaded = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState; revision: number }
     expect(reloaded.game.board?.confidence ?? 60).not.toBe(100)
+
+    // PUT /api/game 不允许旧页面（stageVersion 过低或建筑阶段低于服务端）回退已升级的设施
+    const staleVersion = structuredClone(reloaded.game)
+    staleVersion.economy = { ...staleVersion.economy!, stageVersion: 3, medical: 1 }
+    const staleRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ game: staleVersion, baseRevision: reloaded.revision }),
+    })
+    expect(staleRes.status).toBe(409)
+
+    const droppedFacility = structuredClone(reloaded.game)
+    droppedFacility.economy = { ...droppedFacility.economy!, medical: 1 }
+    const dropRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ game: droppedFacility, baseRevision: reloaded.revision }),
+    })
+    expect(dropRes.status).toBe(409)
+
+    const afterReject = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState }
+    expect(afterReject.game.economy?.medical).toBe(3)
+    expect(afterReject.game.economy?.stageVersion).toBe(4)
 
     // Agent API /api/agent/state 包含 board 视图
     const tok = await (await fetch(`${base}/api/agent/token`, { method: 'POST', headers })).json() as { token: string }

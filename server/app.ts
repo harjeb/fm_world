@@ -54,7 +54,7 @@ import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
-import { FACILITIES, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
+import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
@@ -7323,9 +7323,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else {
         body.game.seasonEvents = structuredClone(account.game.seasonEvents)
       }
+      const serverEco = account.game.economy
+      const incomingEco = body.game.economy
+      if (incomingEco && serverEco) {
+        // 拦截旧标签页（如过期 stageVersion）或异常降级覆盖服务端建筑等级。
+        const staleStageVersion = (incomingEco.stageVersion ?? 1) < (serverEco.stageVersion ?? FACILITY_STAGE_VERSION)
+        const facilityDropped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => (incomingEco[id] ?? 1) < (serverEco[id] ?? 1))
+        if (staleStageVersion || facilityDropped) {
+          await sendJson(409, { error: '设施数据或页面版本已过期，请刷新页面后重试', revision: account.revision, game: publicGame(account) }, true)
+          return
+        }
+      } else if (!incomingEco && serverEco) {
+        body.game.economy = structuredClone(serverEco)
+      }
       if (isBoardBudgetActive(account.game)) {
-        const incomingEco = body.game.economy
-        const serverEco = account.game.economy
         if (incomingEco && serverEco) {
           const facilityBumped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => (incomingEco[id] ?? 1) > (serverEco[id] ?? 1))
           if (facilityBumped) {

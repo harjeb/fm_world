@@ -265,6 +265,17 @@ describe('economy', () => {
     expect([e.analytics, e.weather]).toEqual([1, 1])
   })
 
+  it('阶段制存档即使意外丢失 stageVersion 也不会按 v1 等级重算降级', () => {
+    const game = oldSave()
+    game.economy = {
+      balance: 80_000, fans: 12_000,
+      stadium: 25, academy: 25, medical: 25, shop: 25, sponsor: 25, psychology: 20, tactics: 18, analytics: 25, weather: 1, lastIncomeRound: 12,
+    } as GameState['economy']
+    const e = economyOf(game)
+    expect(e.stageVersion).toBe(4)
+    expect([e.stadium, e.academy, e.medical, e.shop, e.sponsor, e.psychology, e.tactics, e.analytics, e.weather]).toEqual([25, 25, 25, 25, 25, 20, 18, 25, 1])
+  })
+
   it('pays income once per increasing completed round', () => {
     const game = oldSave()
     const e = economyOf(game)

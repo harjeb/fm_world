@@ -153,8 +153,11 @@ function migrateStages(e: EconomyState): boolean {
     if (!whole(e.weather, 1, MAX_FACILITY_STAGE)) { e.weather = STARTING_FACILITY_STAGE; fixed = true }
     return fixed
   }
-  const prevVersion = e.stageVersion ?? 1
-  if (prevVersion < 3) {
+  const prevVersion = whole(e.stageVersion, 1, Number.MAX_SAFE_INTEGER) ? e.stageVersion : 1
+  // 已有新设施字段或任一设施值大于 5 时，说明已是阶段制存档；即使 stageVersion 意外丢失也不得按 v1 整数等级重算。
+  const hasStageFacilities = e.psychology !== undefined || e.tactics !== undefined || e.analytics !== undefined || e.weather !== undefined
+    || ids.some((id) => typeof e[id] === 'number' && Number.isFinite(e[id]) && e[id] > MAX_FACILITY_LEVEL)
+  if (prevVersion === 2 || (prevVersion < 2 && !hasStageFacilities)) {
     const fromLevels = prevVersion !== 2
     for (const id of ids) {
       if (id === 'psychology' || id === 'tactics' || id === 'analytics' || id === 'weather') continue
@@ -166,6 +169,13 @@ function migrateStages(e: EconomyState): boolean {
     // v2 存档里商店/赞助商同时管收入和培养；拆出来以后由新设施接管培养部分。
     e.psychology = clampStage(e.shop)
     e.tactics = clampStage(e.sponsor)
+  } else if (prevVersion < 3) {
+    for (const id of ids) {
+      if (id === 'psychology' || id === 'tactics' || id === 'analytics' || id === 'weather') continue
+      if (!whole(e[id], 1, MAX_FACILITY_STAGE)) e[id] = clampStage(e[id])
+    }
+    if (!whole(e.psychology, 1, MAX_FACILITY_STAGE)) e.psychology = clampStage(e.shop)
+    if (!whole(e.tactics, 1, MAX_FACILITY_STAGE)) e.tactics = clampStage(e.sponsor)
   }
   e.analytics = whole(e.analytics, 1, MAX_FACILITY_STAGE) ? e.analytics : STARTING_FACILITY_STAGE
   e.weather = whole(e.weather, 1, MAX_FACILITY_STAGE) ? e.weather : STARTING_FACILITY_STAGE
