@@ -792,4 +792,104 @@ describe('联机：向 AI 球队买人走服务器', () => {
     const world = await (await fetch(`${base2}/api/world/teams`, { headers })).json() as { clubs: { id: string; players: { id: string }[] }[] }
     expect(world.clubs.find((c) => c.id === buyerTeam.id)!.players.some((p) => p.id === soldStar.id)).toBe(true)
   })
+
+  it('买方 AI 名额用完或阵容已满时自动撤回失效报价且不触发不满；发报价受剩余名额控量', async () => {
+    const game = createWorldGame(2408)
+    const clubs = localMarketClubs(game)
+    const now = Date.now()
+    const offer = firstOffer(game, clubs, now)
+    offer.amount = Math.ceil(offer.value * STARTER_HIGH_OFFER_RATIO)
+    const buyer = clubs.find((club) => club.id === offer.clubId)!
+    const player = game.roster.find((item) => item.id === offer.playerId)!
+
+    // 买方名额用满后，即使报价也已到期且属于超高价，expireOffers 也应直接撤回而不让球员不满。
+    for (let i = 0; i < AI_SEASON_BUY_LIMIT; i++) noteAIBuy(buyer.state, game.season.index)
+    expect(expireOffers(game, offer.expiresAt + 1000, { clubs, season: game.season.index })).toBe(true)
+    expect(offer.status).toBe('withdrawn')
+    expect(offer.note).toContain('买人名额已用完')
+    expect(player.unhappy).toBeUndefined()
+
+    // 若玩家在自动撤回前直接点接受，respondToOffer 也会当场撤回该失效报价。
+    const offer2 = {
+      ...offer,
+      id: 'offer-dead-direct',
+      status: 'pending' as const,
+      resolvedAt: undefined,
+      note: undefined,
+      expiresAt: now + 3600_000,
+    }
+    game.transferOffers = [offer2]
+    const directRes = respondToOffer(game, offer2.id, true, now + 100, buyer, game.season.index)
+    expect(directRes.ok).toBe(false)
+    expect(directRes.withdrawn).toBe(true)
+    expect(offer2.status).toBe('withdrawn')
+
+    // 源头控量：仅剩 1 个买人名额且已在其他玩家处挂出 1 份待回复报价时，不再继续发新报价。
+    const game2 = createWorldGame(2409)
+    const clubs2 = localMarketClubs(game2)
+    economyOf(game2)
+    const limitedBuyer = clubs2[0]!
+    limitedBuyer.state.economy.balance = 300_000_000
+    for (let i = 0; i < AI_SEASON_BUY_LIMIT - 1; i++) noteAIBuy(limitedBuyer.state, game2.season.index)
+    limitedBuyer.pendingOfferCount = 1
+    expect(generateAIOffers({ game: game2, clubs: [limitedBuyer], season: game2.season.index, round: 1, now, seed: game2.seed })).toBeNull()
+
+    // 联机服务端：买方 AI 名额用满后，拉档或点接受都会自动撤回失效报价并同步最新存档。
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-offer-dead-'))
+    dirs.push(dataDir)
+    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    const reg = await (await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'offer_dead_seller', password: 'secret123' }),
+    })).json() as { token: string; game: GameState }
+    const headers = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+    await app.shutdown()
+    servers.pop()
+
+    const stored = readStoredAccounts(dataDir)
+    const acc = stored.accounts[0]!
+    const targetPlayer = acc.game.roster.at(-1)!
+    const aiBuyer = acc.game.aiTeams[0]!
+    acc.game.transferOffers = [{
+      id: 'offer-dead-online-1',
+      clubId: aiBuyer.id,
+      clubName: aiBuyer.name,
+      playerId: targetPlayer.id,
+      playerName: targetPlayer.name,
+      amount: 100_000,
+      value: 100_000,
+      status: 'pending',
+      createdAt: Date.now() - 1000,
+      expiresAt: Date.now() + 24 * 3600_000,
+    }]
+    writeStoredAccounts(dataDir, stored)
+    const worldStore = readStoredWorld<{ aiClubs: Record<string, { transfers?: { season: number; bought: number } }>; world: { seasonIndex: number } }>(dataDir)
+    const currentSeason = worldStore.world.seasonIndex
+    worldStore.aiClubs[aiBuyer.id]!.transfers = { season: currentSeason, bought: aiSeasonBuyLimit(currentSeason) }
+    const sqlite = await import('node:sqlite')
+    const rawDb = new sqlite.DatabaseSync(path.join(dataDir, 'accounts.sqlite'))
+    rawDb.prepare('UPDATE world_parts SET data = ? WHERE name = ?').run(JSON.stringify(worldStore.aiClubs[aiBuyer.id]), `aiClub:${aiBuyer.id}`)
+    rawDb.close()
+
+    const restarted = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(restarted)
+    await new Promise<void>((resolve) => restarted.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(restarted.server.address() as AddressInfo).port}`
+
+    const res = await fetch(`${base2}/api/transfer/offer`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ offerId: 'offer-dead-online-1', accept: true }),
+    })
+    const body = await res.json() as { ok: boolean; error?: string; offer?: { status: string }; game?: GameState }
+    expect(res.status).toBe(400)
+    expect(body.ok).toBe(false)
+    expect(body.error).toContain('名额')
+    expect(body.offer?.status).toBe('withdrawn')
+    expect(body.game?.transferOffers?.find((item) => item.id === 'offer-dead-online-1')?.status).toBe('withdrawn')
+  })
 })

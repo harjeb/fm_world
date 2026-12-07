@@ -525,8 +525,9 @@ function sameLiveMatchSnapshot(a: GameState | null, b: GameState): boolean {
   if (!ma && !mb) return true
   if (!ma || !mb) return false
   if (ma.startedAt !== mb.startedAt || ma.preplayed !== mb.preplayed ||
-      ma.liveTraceRev !== mb.liveTraceRev || ma.context?.fixtureId !== mb.context?.fixtureId ||
-      ma.context?.isLeague !== mb.context?.isLeague) {
+      ma.liveTraceRev !== mb.liveTraceRev || ma.liveJobId !== mb.liveJobId ||
+      ma.context?.cupFixtureId !== mb.context?.cupFixtureId || ma.context?.round !== mb.context?.round ||
+      ma.context?.seed !== mb.context?.seed || ma.context?.isLeague !== mb.context?.isLeague) {
     return false
   }
   const sa = ma.liveShouts ?? []
@@ -1620,9 +1621,9 @@ export async function buyFromAIClubOnline(body: { teamId: string; playerId: stri
   return onlineGameAction('/api/transfer/ai-buy', body, ACTION_TIMEOUT_MS)
 }
 
-/** 联机回复 AI 俱乐部的报价；拒绝时可顺手设为非卖品。 */
+/** 联机回复 AI 俱乐部的报价；拒绝时可顺手设为非卖品。若报价已被自动撤回则一并同步最新存档。 */
 export async function respondOfferOnline(offerId: string, accept: boolean, markNotForSale = false): Promise<GameState> {
-  return onlineGameAction('/api/transfer/offer', { offerId, accept, ...(markNotForSale ? { markNotForSale: true } : {}) })
+  return protectedGameAction('/api/transfer/offer', { offerId, accept, ...(markNotForSale ? { markNotForSale: true } : {}) })
 }
 
 /** 联机设置或取消阵中球员的「非卖品」标记（AI 不再对其发报价）。 */

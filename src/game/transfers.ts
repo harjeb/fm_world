@@ -45,7 +45,17 @@ import {
 } from './transfer-rules.ts'
 
 /** 参与转会的一家 AI 俱乐部：名单 + 账本。 */
-export type MarketClub = { id: string; name: string; tier: TierId; team: AITeam; state: AIClubState; committed?: number; pendingSignings?: Player[] }
+export type MarketClub = {
+  id: string
+  name: string
+  tier: TierId
+  team: AITeam
+  state: AIClubState
+  committed?: number
+  pendingSignings?: Player[]
+  /** 该 AI 俱乐部当前发给其他玩家且尚未回复的报价数量（避免单名额并发挂出大量失效报价）。 */
+  pendingOfferCount?: number
+}
 
 const roundPrice = (value: number): number => Math.round(value / 1000) * 1000
 const caOfPlayer = (p: Player) => caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0)
@@ -329,7 +339,10 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     // 未回复的玩家报价只占用资金，不占买人名额、阵容席位或两套阵容缺口；领先竞拍才占位。
     const squad = plannedSquad(buyer)
     const buysLeft = aiBuysLeft(buyer.state, season, buyer.pendingSignings?.length ?? 0)
-    if (!buysLeft || squad.length >= AI_SQUAD_LIMIT) continue
+    const squadSlotsLeft = Math.max(0, AI_SQUAD_LIMIT - squad.length)
+    const offerSlotsLeft = Math.min(buysLeft, squadSlotsLeft)
+    if (offerSlotsLeft <= 0) continue
+    if ((buyer.pendingOfferCount ?? 0) + orders.length >= offerSlotsLeft) continue
     const committed = (buyer.committed ?? 0) + orders.reduce((s, o) => s + o.amount, 0)
     const depth = analyzeAIDepth({ ...buyer.team, players: squad })
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去向玩家求购补强目标。
@@ -397,10 +410,37 @@ function declineOffer(game: GameState, offer: TransferOffer, status: 'rejected' 
   return true
 }
 
-/** 过期 / 窗口关闭 / 球员已经不在队里的报价收掉；过期的高价报价同样会让球员不满。 */
-export function expireOffers(game: GameState, now: number): boolean {
+export type ExpireOffersOptions = {
+  clubs?: readonly MarketClub[]
+  season?: number
+}
+
+function buyerOfferWithdrawNote(
+  offer: Pick<TransferOffer, 'clubName' | 'amount'>,
+  buyer: MarketClub | undefined,
+  season: number,
+): string | null {
+  if (!buyer) return `${offer.clubName} 已不再参与 AI 转会报价，报价已撤回`
+  const pendingAuctionSignings = buyer.pendingSignings ?? []
+  if (aiBuysLeft(buyer.state, season, pendingAuctionSignings.length) <= 0) {
+    return `${buyer.name} 本赛季买人名额已用完，报价已撤回`
+  }
+  const buyerSquad = [...buyer.team.players, ...pendingAuctionSignings]
+  if (buyerSquad.length >= AI_SQUAD_LIMIT) {
+    return `${buyer.name} 阵容已满，报价已撤回`
+  }
+  if (buyer.state.economy.balance < offer.amount) {
+    return `${buyer.name} 资金不足，报价已撤回`
+  }
+  return null
+}
+
+/** 过期 / 窗口关闭 / 球员已经不在队里 / 买方 AI 已无名额、阵容已满或资金不足的报价收掉；过期的高价报价同样会让球员不满。 */
+export function expireOffers(game: GameState, now: number, options?: ExpireOffersOptions): boolean {
   let changed = false
   const windowOpen = transferWindowOpen(game)
+  const clubsById = options?.clubs ? new Map(options.clubs.map((club) => [club.id, club])) : undefined
+  const season = options?.season ?? game.season?.index ?? 1
   for (const offer of pendingOffers(game)) {
     const targetPlayer = game.roster.find((player) => player.id === offer.playerId)
     if (!targetPlayer) {
@@ -413,13 +453,24 @@ export function expireOffers(game: GameState, now: number): boolean {
       offer.resolvedAt = now
       offer.note = '足球小将联动球员不允许出售'
       changed = true
-    } else if (offer.expiresAt <= now) {
-      declineOffer(game, offer, 'expired', offer.expiresAt)
-      changed = true
     } else if (!windowOpen) {
       offer.status = 'withdrawn'
       offer.resolvedAt = now
       offer.note = '转会窗口关闭，对方撤回了报价'
+      changed = true
+    } else if (clubsById) {
+      const withdrawNote = buyerOfferWithdrawNote(offer, clubsById.get(offer.clubId), season)
+      if (withdrawNote) {
+        offer.status = 'withdrawn'
+        offer.resolvedAt = now
+        offer.note = withdrawNote
+        changed = true
+      } else if (offer.expiresAt <= now) {
+        declineOffer(game, offer, 'expired', offer.expiresAt)
+        changed = true
+      }
+    } else if (offer.expiresAt <= now) {
+      declineOffer(game, offer, 'expired', offer.expiresAt)
       changed = true
     }
   }
@@ -427,7 +478,15 @@ export function expireOffers(game: GameState, now: number): boolean {
   return changed
 }
 
-export type OfferResponse = { ok: boolean; error?: string; offer?: TransferOffer; unhappy?: boolean; markedNotForSale?: boolean }
+export type OfferResponse = {
+  ok: boolean
+  error?: string
+  offer?: TransferOffer
+  unhappy?: boolean
+  markedNotForSale?: boolean
+  withdrawn?: boolean
+  stateChanged?: boolean
+}
 
 /**
  * 玩家回复报价。接受：球员转去对方（对方扣钱、占一个买进名额），我方收钱；拒绝：记录冷却，超高价报价会让球员短暂不满；
@@ -443,10 +502,17 @@ export function respondToOffer(
   season: number,
   markNotForSale = false,
 ): OfferResponse {
-  expireOffers(game, now)
+  const expired = expireOffers(game, now)
   const offer = (game.transferOffers ?? []).find((item) => item.id === offerId)
-  if (!offer) return { ok: false, error: '找不到这份报价' }
-  if (offer.status !== 'pending') return { ok: false, error: offer.status === 'expired' ? '报价已经过期' : (offer.note ?? '报价已经处理过了'), offer }
+  if (!offer) return { ok: false, error: '找不到这份报价', ...(expired ? { stateChanged: true } : {}) }
+  if (offer.status !== 'pending') {
+    return {
+      ok: false,
+      error: offer.status === 'expired' ? '报价已经过期' : (offer.note ?? '报价已经处理过了'),
+      offer,
+      ...(expired ? { stateChanged: true } : {}),
+    }
+  }
   if (!accept) {
     const unhappy = declineOffer(game, offer, 'rejected', now)
     let markedNotForSale = false
@@ -456,26 +522,32 @@ export function respondToOffer(
     trimOffers(game)
     return { ok: true, offer, unhappy, ...(markedNotForSale ? { markedNotForSale: true } : {}) }
   }
-  if (game.activeMatch) return { ok: false, error: '比赛进行中不能转会' }
-  if (!transferWindowOpen(game)) return { ok: false, error: '转会窗口已关闭' }
+  if (game.activeMatch) return { ok: false, error: '比赛进行中不能转会', ...(expired ? { stateChanged: true } : {}) }
+  if (!transferWindowOpen(game)) return { ok: false, error: '转会窗口已关闭', ...(expired ? { stateChanged: true } : {}) }
   const player = game.roster.find((item) => item.id === offer.playerId)
-  if (!player) return { ok: false, error: '球员已经不在队里' }
-  if (youthTransferBlocked(player, now)) return { ok: false, error: '在营青年或提拔未满一周的青训球员不能转会' }
-  if (isTsubasaPlayer(player)) return { ok: false, error: '足球小将联动球员不允许出售' }
-  if (game.training[player.id] && !game.training[player.id].completed) return { ok: false, error: `${player.name} 正在培养，培养结束后才能转会` }
-  if (!buyer) return { ok: false, error: '对方球队不存在' }
-  const pendingAuctionSignings = buyer.pendingSignings ?? []
-  if (aiBuysLeft(buyer.state, season, pendingAuctionSignings.length) <= 0) return { ok: false, error: `${buyer.name} 本赛季的买人名额已经用完` }
+  if (!player) return { ok: false, error: '球员已经不在队里', ...(expired ? { stateChanged: true } : {}) }
+  if (youthTransferBlocked(player, now)) return { ok: false, error: '在营青年或提拔未满一周的青训球员不能转会', ...(expired ? { stateChanged: true } : {}) }
+  if (isTsubasaPlayer(player)) return { ok: false, error: '足球小将联动球员不允许出售', ...(expired ? { stateChanged: true } : {}) }
+  if (game.training[player.id] && !game.training[player.id].completed) return { ok: false, error: `${player.name} 正在培养，培养结束后才能转会`, ...(expired ? { stateChanged: true } : {}) }
+  const withdrawNote = buyerOfferWithdrawNote(offer, buyer, season)
+  if (!buyer || withdrawNote) {
+    const note = withdrawNote ?? `${offer.clubName} 已不再参与 AI 转会报价，报价已撤回`
+    offer.status = 'withdrawn'
+    offer.resolvedAt = now
+    offer.note = note
+    trimOffers(game)
+    return { ok: false, error: note, offer, withdrawn: true, stateChanged: true }
+  }
   const otherCommitments = (buyer.committed ?? 0) + pendingOffers(game).filter(o => o.id !== offer.id && o.clubId === buyer.id).reduce((sum, o) => sum + o.amount, 0)
-  const buyerSquad = [...buyer.team.players, ...pendingAuctionSignings]
-  if (buyerSquad.length >= AI_SQUAD_LIMIT) return { ok: false, error: `${buyer.name} 阵容已满` }
   // 报价发出时已经校验过 65% / 2 倍上限；成交时只核对已预留资金、实际余额和名额，
   // 不能拿剩余资金重新乘 65%，否则两笔各自合法的报价会互相把对方误拒。
-  if (buyer.state.economy.balance - otherCommitments < offer.amount) return { ok: false, error: `${buyer.name} 现在付不起这笔钱了` }
+  if (buyer.state.economy.balance - otherCommitments < offer.amount) {
+    return { ok: false, error: `${buyer.name} 当前资金已被其他待处理转会占用，暂无法支付`, ...(expired ? { stateChanged: true } : {}) }
+  }
   const roster = game.roster.filter((item) => item.id !== player.id)
-  if (roster.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人` }
+  if (roster.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人`, ...(expired ? { stateChanged: true } : {}) }
   const repaired = repairLineup(roster, game.lineup)
-  if (!validateLineup(roster, repaired.lineup).valid) return { ok: false, error: '卖掉他之后无法组成合法阵容' }
+  if (!validateLineup(roster, repaired.lineup).valid) return { ok: false, error: '卖掉他之后无法组成合法阵容', ...(expired ? { stateChanged: true } : {}) }
   game.roster = roster
   game.lineup = repaired.lineup
   if (game.notForSalePlayerIds) {
@@ -518,9 +590,9 @@ export function localMarketClubs(game: GameState): MarketClub[] {
  * 挖走的招牌球星同时从世界球队的招牌名单里拿掉。
  */
 export function runLocalTransfers(game: GameState, round: number, now: number): void {
-  expireOffers(game, now)
-  if (!transferWindowOpen(game)) return
   const clubs = localMarketClubs(game)
+  expireOffers(game, now, clubs.length ? { clubs, season: game.season.index } : undefined)
+  if (!transferWindowOpen(game)) return
   if (!clubs.length) return
   const season = game.season.index
   // 挖人也不能花掉未回复报价预留的资金；报价占资金但不占名额/阵容席位。

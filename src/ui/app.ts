@@ -2914,7 +2914,11 @@ document.addEventListener('click', async (event) => {
         } else {
           const buyer = localMarketClubs(game).find((club) => club.id === offer.clubId)
           const result = respondToOffer(game, offerId, accept, Date.now(), buyer, game.season.index, markNotForSale)
-          if (!result.ok) { showNotice(result.error ?? '操作失败'); break }
+          if (!result.ok) {
+            if (result.withdrawn || result.stateChanged) persist()
+            showNotice(result.error ?? '操作失败')
+            break
+          }
           ui.lineupDraft = null
           ui.autoSubsDraft = null
           persist()

@@ -83,7 +83,7 @@ import { agentView, applyAgentAction, playerView, type AgentOptions } from './ag
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
-import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
@@ -1689,13 +1689,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const worldRound = () => Math.min(38, Math.max(0, worldRoundsKickedOff(sharedWorld.world, now())))
   /** 转会窗口常开。 */
   const worldWindowOpen = () => true
-  function sharedMarketReservations(exceptOffersFrom?: Account, countAuctions = true) {
-    // 未回复的玩家报价只占用资金；领先竞拍才同时占用资金和签约/阵容席位。
+  function sharedMarketReservations(exceptOffersFrom?: Account, countAuctions = true, includeOffers = true) {
+    // 未回复的玩家报价占用资金与在途报价数；领先竞拍同时占用资金和签约/阵容席位。
     const committed = new Map<string, number>()
     const pendingSignings = new Map<string, Player[]>()
+    const pendingOfferCounts = new Map<string, number>()
     const at = now()
-    for (const account of db.accounts) {
-      if (account !== exceptOffersFrom) collectAIOfferCommitments(account.game, at, committed)
+    if (includeOffers) {
+      for (const account of db.accounts) {
+        if (account === exceptOffersFrom) continue
+        collectAIOfferCommitments(account.game, at, committed)
+        for (const offer of account.game.transferOffers ?? []) {
+          if (offer.status !== 'pending' || offer.expiresAt <= at) continue
+          if (account.game.roster && !account.game.roster.some((player) => player.id === offer.playerId)) continue
+          pendingOfferCounts.set(offer.clubId, (pendingOfferCounts.get(offer.clubId) ?? 0) + 1)
+        }
+      }
     }
     if (countAuctions) for (const auction of market.auctions) {
       const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
@@ -1706,13 +1715,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       signings.push(player)
       pendingSignings.set(buyer, signings)
     }
-    return { committed, pendingSignings }
+    return { committed, pendingSignings, pendingOfferCounts }
   }
 
   /** 没有教练执教的 AI 俱乐部：共享名册 + 共享账本。ids 给了就只取这几家。 */
-  function sharedMarketClubs(ids?: readonly string[], exceptOffersFrom?: Account, countAuctions = true): MarketClub[] {
+  function sharedMarketClubs(ids?: readonly string[], exceptOffersFrom?: Account, countAuctions = true, includeOffers = true): MarketClub[] {
     const book = sharedWorld.aiClubs ?? {}
-    const reservations = sharedMarketReservations(exceptOffersFrom, countAuctions)
+    const reservations = sharedMarketReservations(exceptOffersFrom, countAuctions, includeOffers)
     return sharedWorld.world.clubs
       .filter((club) => !club.isPlayer && !sharedWorld.owners[club.id] && (!ids || ids.includes(club.id)))
       .flatMap((club) => {
@@ -1721,9 +1730,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!team || !state) return []
         const pendingSignings = reservations.pendingSignings.get(club.id)
         const committed = reservations.committed.get(club.id)
+        const pendingOfferCount = reservations.pendingOfferCounts.get(club.id)
         return [{ id: club.id, name: team.name, tier: club.tier ?? 'division2', team, state,
           ...(pendingSignings ? { pendingSignings } : {}),
-          ...(committed ? { committed } : {}) }]
+          ...(committed ? { committed } : {}),
+          ...(pendingOfferCount ? { pendingOfferCount } : {}) }]
       })
   }
 
@@ -3310,7 +3321,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（对方扣钱、占买进名额）；拒绝记录 48 小时冷却，可顺手设为非卖品。 */
-  function answerOffer(account: Account, body: Record<string, unknown>): ServerReply {
+  function answerOffer(account: Account, body: Record<string, unknown>, source?: string): ServerReply {
     const offerId = String(body.offerId ?? '')
     const accept = body.accept === true
     const markNotForSale = body.markNotForSale === true
@@ -3349,7 +3360,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       account.lastUserRevision = account.revision
       account.updatedAt = now()
       persistAccount(account)
-      broadcast(account)
+      broadcast(account, source)
+    } else if (result.withdrawn || result.stateChanged) {
+      account.game.transferOffers = staged.transferOffers
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      persistAccount(account)
+      broadcast(account, source)
     }
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
@@ -4279,8 +4297,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (changed || economyAdded) durableChanged = true
       // 补算里卖给 NPC 或合同到期的球员，这一步进市场。
       if (absorbInto(account)) durableChanged = true
-      // 报价：过期的按拒绝处理；每轮各无主 AI 球队按缺位和可用资金独立报价。
-      if (expireOffers(account.game, now())) durableChanged = true
+      // 报价：过期的按拒绝处理，买方名额耗尽/阵容满/资金不足或已由玩家接管的自动撤回；每轮各无主 AI 球队按缺位和可用资金独立报价。
+      const pendingOfferList = pendingOffers(account.game)
+      if (pendingOfferList.length > 0) {
+        const offerClubIds = [...new Set(pendingOfferList.map((offer) => offer.clubId))]
+        const offerClubs = sharedMarketClubs(offerClubIds, account, true, false)
+        if (expireOffers(account.game, now(), { clubs: offerClubs, season: serverSeason() })) durableChanged = true
+      }
       const offerKey = `${account.game.season.index}:${account.game.season.round}`
       if (account.offerKey !== offerKey) {
         // 连续离线满 24 小时先不消耗当轮 offerKey；重新上线后仍可按正常规则生成当轮报价。
@@ -5816,8 +5839,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/transfer/offer' && req.method === 'POST') {
       advanceAccount(account)
-      const reply = answerOffer(account, await readJsonBody(req))
-      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
+      const reply = answerOffer(account, await readJsonBody(req), String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      const replyOffer = reply.payload.offer as { status?: string } | undefined
+      const includeGame = reply.status === 200 || reply.payload.withdrawn === true || reply.payload.stateChanged === true || (!!replyOffer && replyOffer.status !== 'pending')
+      await sendJson(reply.status, includeGame ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 

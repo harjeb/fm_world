@@ -11,7 +11,7 @@ import { settleYouth, recordYouthMatch, shiftYouthClock } from './youth.ts'
 import { settleCompletedLiveSwissMatch } from './events/draft-cup.ts'
 import { type MatchPlanId } from './pes/match-plan.ts'
 import { effectiveMatchConditionFactor } from './pes/tactical-plan.ts'
-import { expireOffers, runLocalTransfers } from './transfers.ts'
+import { expireOffers, localMarketClubs, runLocalTransfers } from './transfers.ts'
 import { refreshLocalFreeMarket } from './free-market.ts'
 import { awardSeasonPrize } from './economy.ts'
 import { awardSeasonShopPoints } from './shop.ts'
@@ -603,8 +603,8 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
   const records: MatchRecord[] = []
   // 一线队精力按时间补算（比赛进行中、赛季结束后也照常恢复）。
   settleSquadEnergy(game, now)
-  // 过期的报价（4 个游戏日没回复）按拒绝处理。
-  expireOffers(game, now)
+  // 过期的报价（4 个游戏日没回复）按拒绝处理；买方已无名额/阵容满则直接撤回。
+  expireOffers(game, now, game.world && game.aiClubs ? { clubs: localMarketClubs(game), season: game.season.index } : undefined)
   // 自由市场每个游戏日补到 200 人，前几天没人要的随机球员销毁（联机由服务器补）。
   refreshLocalFreeMarket(game, now)
   if (game.activeMatch || game.season.finished) {
