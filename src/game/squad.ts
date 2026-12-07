@@ -1324,9 +1324,22 @@ export function repairAIStartingLineup(
     const fallback = current && !used.has(current.id) && ((current.positions.GK > 0) === (slot.position === 'GK'))
       ? current
       : sameKind
-    if (!fallback) continue
-    assigned.set(slotId, fallback)
-    used.add(fallback.id)
+    if (fallback) {
+      assigned.set(slotId, fallback)
+      used.add(fallback.id)
+      continue
+    }
+    // 没有健康门将时，允许一名健康外场球员临时守门；引擎已有“不是门将”警告并按门将熟练度折损。
+    // 这仍然保留 gk 缺口，不把门将放到外场，也不伪造第 11 人。
+    if (slot.position === 'GK') {
+      const emergency = availablePlayers
+        .filter(player => !used.has(player.id) && player.positions.GK === 0)
+        .sort((a, b) => caOf(a.attrs, false) - caOf(b.attrs, false))[0]
+      if (emergency) {
+        assigned.set(slotId, emergency)
+        used.add(emergency.id)
+      }
+    }
   }
 
   const roleBySlot = new Map(team.lineup.starters.map(starter => [starter.slotId, starter.role]))

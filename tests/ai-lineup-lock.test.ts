@@ -96,15 +96,37 @@ describe('AI 正式联赛最终锁阵：伤停、缺口与位置口径', () => {
     const repaired = repairAIStartingLineup(team, { available })
     expect(repaired.impossible).toBe(true)
     expect(repaired.gapSlots).toEqual(['gk'])
-    expect(repaired.lineup.starters).toHaveLength(10)
-    expect(validateLineup(team.players, repaired.lineup).valid).toBe(false)
-    expect(repaired.lineup.starters.some(starter => starter.slotId === 'gk')).toBe(false)
-    expect(new Set(repaired.lineup.starters.map(starter => starter.playerId)).size).toBe(10)
+    expect(repaired.lineup.starters).toHaveLength(11)
+    const validation = validateLineup(team.players, repaired.lineup)
+    expect(validation.valid).toBe(true)
+    expect(validation.warnings.some(text => text.includes('不是门将'))).toBe(true)
+    const emergency = repaired.lineup.starters.find(starter => starter.slotId === 'gk')!
+    expect(team.players.find(player => player.id === emergency.playerId)!.positions.GK).toBe(0)
+    expect(new Set(repaired.lineup.starters.map(starter => starter.playerId)).size).toBe(11)
     expect(repaired.lineup.starters.every(starter => available.has(starter.playerId))).toBe(true)
     expect(repaired.lineup.starters.some(starter => gks.some(gk => gk.id === starter.playerId))).toBe(false)
     const repairedRw = repaired.lineup.starters.find(starter => starter.slotId === rw.slotId)!
     expect(repairedRw.playerId).not.toBe(gks[1]!.id)
     expect((team.players.find(player => player.id === repairedRw.playerId)!.positions.GK > 0)).toBe(false)
+  })
+
+  it('所有门将不可用时，单机玩家对 AI 仍能开球，并由健康外场球员临时守门', () => {
+    const { game, team } = freshTeam(9928)
+    const now = Date.now()
+    const gks = team.players.filter(player => player.positions.GK > 0)
+    for (const gk of gks) game.injuries = { ...(game.injuries ?? {}), [gk.id]: now + 120_000 }
+    const engine = buildMatchEngineForGame(game, {
+      isLeague: true,
+      opponentId: team.id,
+      opponentName: team.name,
+      seed: 9928,
+      homeAway: 'home',
+    }, team, now)
+    const aiPlayers = engine.state.teams[1].players
+    const emergency = aiPlayers.find(player => player.slotId === 'gk')!
+    const roster = team.players.find(player => player.id === (emergency.sourceId ?? emergency.id))
+    expect(roster?.positions.GK ?? 0).toBe(0)
+    expect(aiPlayers).toHaveLength(11)
   })
 
   it('按实际战术位置判断：适合实际位置但默认位置不合格的首发保留', () => {
