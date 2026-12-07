@@ -7,7 +7,7 @@ import { FORMATIONS } from '../data/formations.ts'
 import { MatchEngine, normalizePossession } from './engine.ts'
 import { PesEngine, type GameEngine } from '../pes/engine.ts'
 import { cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
-import { aiNeedsRotation, aiRotatedLineup, autoFillLineup, computeBaseLineupFamiliarity, computeLineupFamiliarity, validateLineup } from '../squad.ts'
+import { aiNeedsRotation, aiRotatedLineup, autoFillLineup, computeBaseLineupFamiliarity, computeLineupFamiliarity, repairAIStartingLineup, validateLineup } from '../squad.ts'
 import { applyAITacticsToLineup, applyEliteAICoaching, defaultAIAutoSubs, defaultAITacticsStage, hasEliteAICoaching } from '../ai-tactics.ts'
 import { cloneSlotPreferencesMap } from '../action-preferences.ts'
 import { sanitizeSetPiecePlan } from '../pes/set-piece-plan.ts'
@@ -97,14 +97,22 @@ export function teamInputFromLineup(
  * 轮换只影响这一场，存档里的阵容不变。停赛的人先剔除；剔除后阵容不完整时也按轮换重排
  * （不能退回“只看实力”的自动填充，否则体能低的人会被排进首发）。
  */
-export function aiMatchLineup(ai: AITeam, suspended?: Set<string>, rotate = false, injured?: ReadonlySet<string>): Lineup {
+export function aiMatchLineup(
+  ai: AITeam,
+  suspended?: Set<string>,
+  rotate = false,
+  injured?: ReadonlySet<string>,
+  repair = false,
+): Lineup {
   const players = suspended?.size ? ai.players.filter((player) => !suspended.has(player.id)) : ai.players
   const tactics = ai.lineup?.tactics ?? ai.tactics
   const intact = players.length === ai.players.length || validateLineup(players, ai.lineup).valid
-  if (rotate && (!intact || aiNeedsRotation(players, ai.lineup, injured))) {
-    return aiRotatedLineup(players, ai.lineup?.formationId ?? ai.formationId, tactics, ai.lineup, injured)
-  }
-  return intact ? ai.lineup : autoFillLineup(players, ai.formationId, ai.tactics, ai.lineup)
+  const baseLineup = rotate && (!intact || aiNeedsRotation(players, ai.lineup, injured))
+    ? aiRotatedLineup(players, ai.lineup?.formationId ?? ai.formationId, tactics, ai.lineup, injured)
+    : intact ? ai.lineup : autoFillLineup(players, ai.formationId, ai.tactics, ai.lineup)
+  if (!repair) return baseLineup
+  const available = new Set(players.filter(player => !injured?.has(player.id)).map(player => player.id))
+  return repairAIStartingLineup({ players, lineup: baseLineup }, { available }).lineup
 }
 
 /** 电脑球队（或锁定比赛阵容）的比赛输入（见 aiMatchLineup）。 */
@@ -117,6 +125,8 @@ export function teamInputFromAI(
     injured?: ReadonlySet<string>
     aiCoach?: boolean
     preserveLineupTactics?: boolean
+    /** 正式联赛 AI 的最终首发修复；AI 接管真人队时必须保持 false。 */
+    repairLineup?: boolean
     /** 旧队列任务显式传 false，直播重算沿用锁定时的规则。 */
     legendCoaches?: boolean
     /** 内部机制：本赛季教练磨合名单（见 legend-coach-bond.ts），由知道赛季号的调用方解析后传入。 */
@@ -127,7 +137,7 @@ export function teamInputFromAI(
     ? ai.legendCoachClubId : undefined
   const aiCoach = boundCoachId !== undefined || (options.aiCoach ?? true)
   const players = suspended?.size ? ai.players.filter((player) => !suspended.has(player.id)) : ai.players
-  const baseLineup = aiMatchLineup(ai, suspended, options.rotate, options.injured)
+  const baseLineup = aiMatchLineup(ai, suspended, options.rotate, options.injured, options.repairLineup ?? false)
   let effectiveLineup = baseLineup
   if (aiCoach && !options.preserveLineupTactics && (baseLineup !== ai.lineup || !baseLineup.tacticalInstructions)) {
     effectiveLineup = baseLineup === ai.lineup ? structuredClone(baseLineup) : baseLineup
@@ -183,14 +193,14 @@ export function simulateAIvsAIState(
     const ids = coachBondIdsFor(team.id, team, team.players, seasonIndex ?? 0)
     return ids.length ? { coachBondIds: ids } : {}
   }
-  const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, ...bondOptions(home) }), chemistry, now, gameDayMs)
+  const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, repairLineup: true, ...bondOptions(home) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     ...(environment ? { environment } : {}),
     home: homeInput,
-    away: withChemistry(teamInputFromAI(away, suspended, { rotate, ...bondOptions(away) }), chemistry, now, gameDayMs),
+    away: withChemistry(teamInputFromAI(away, suspended, { rotate, repairLineup: true, ...bondOptions(away) }), chemistry, now, gameDayMs),
     knockout,
     ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
     ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
@@ -404,7 +414,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())
   // 对手是电脑球队：体能低于 80 的先休息，并按俱乐部战术室阶段（或阵容强度估算）计算战术熟练度。
   const aiClubTactics = game.aiClubs?.[ai.id]?.economy.tactics
-  const aiInput = teamInputFromAI(ai, suspended, { rotate: true, tacticsStage: aiClubTactics, ...(aiBondIds.length ? { coachBondIds: aiBondIds } : {}) })
+  const aiInput = teamInputFromAI(ai, suspended, { rotate: true, repairLineup: context.isLeague, tacticsStage: aiClubTactics, ...(aiBondIds.length ? { coachBondIds: aiBondIds } : {}) })
   withChemistry(playerInput, game.chemistry, now, game.season.gameDayMs)
   withChemistry(aiInput, game.chemistry, now, game.season.gameDayMs)
   // 联赛与杯赛启用主队球场氛围加成；中立挑战赛/巅峰之路不施加。

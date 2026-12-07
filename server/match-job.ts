@@ -47,6 +47,8 @@ export type LockedTeam = {
   ai?: boolean
   /** 超过 3 天未上线的玩家球队：由 AI 自动轮换体能低/伤停球员并接管赛中换人，仍走 PES 引擎保留战术与回放。 */
   aiTakeover?: boolean
+  /** 服务端已在锁阵时完成 AI 首发修复：重算/回放直接沿用，不再旋转或二次重排。 */
+  lineupLocked?: boolean
   /** 内部机制（见 legend-coach-bond.ts）：锁定时已解析的本赛季教练磨合名单；旧任务没有这一项则不生效。 */
   coachBond?: readonly string[]
 }
@@ -128,11 +130,13 @@ export function computeMatchJobWithTrace(
     const squad = factor < 1 ? { ...locked.team, players: playersAtPerformance(locked.team.players, factor) } : locked.team
     const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > job.kickoffAt).map(([id]) => id))
     const team = teamInputFromAI(squad, new Set(locked.suspended), {
-      rotate: !!(locked.ai || locked.aiTakeover),
+      rotate: !locked.lineupLocked && !!(locked.ai || locked.aiTakeover),
       tacticsStage: locked.tacticsStage,
       injured,
       aiCoach: !!(locked.ai || locked.aiTakeover),
       preserveLineupTactics: !!locked.aiTakeover || !!job.classicFixtureId,
+      // 旧任务没有 lineupLocked，保持旧行为；新任务的最终首发已由 scheduler 修好。
+      repairLineup: false,
       legendCoaches: job.legendCoachVersion === 1,
       ...(locked.coachBond?.length ? { coachBondIds: [...locked.coachBond] } : {}),
     })

@@ -144,7 +144,8 @@ export class MatchScheduler {
         // （体能低于 80 或受伤的先休息、停赛的不排），阵容连同快照一起冻结，战报里记的也是真正上场的名单。
         if (locked.ai || locked.aiTakeover) {
           const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > kickoffAt).map(([id]) => id))
-          locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured)
+          locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover)
+          if (locked.ai && !locked.aiTakeover) locked.lineupLocked = true
         } else {
           this.rotateCoached(locked, kickoffAt)
         }

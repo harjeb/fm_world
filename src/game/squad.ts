@@ -14,6 +14,7 @@ import { applyAITacticsToLineup } from './ai-tactics.ts'
 import {
   DETAILED_POSITION_LABELS,
   detailedPositionForSlot,
+  detailedPositionValue,
   effectiveSlotPosition,
   isPitchPosition,
   isValidSlotPosition,
@@ -1175,6 +1176,187 @@ export function refreshAILineup(team: RefreshableAITeam): boolean {
   const changed = JSON.stringify(next) !== JSON.stringify(team.lineup)
   team.lineup = next
   return changed
+}
+
+
+export type AIStartingLineupRepair = {
+  lineup: Lineup
+  changed: boolean
+  gapSlots: string[]
+  /** 没有完整合格 11 人（真实缺口、伤停或唯一多面手无法同时占两槽）。 */
+  impossible: boolean
+}
+
+/** 匈牙利算法：n 行（首发槽位）到 m 列（可用球员）的最小代价一一匹配；无完整匹配返回 null。 */
+function minCostAssignment(cost: readonly (readonly number[])[]): number[] | null {
+  const n = cost.length
+  const m = cost[0]?.length ?? 0
+  if (n === 0 || m < n) return null
+  const INF = 1_000_000_000
+  const u = Array(n + 1).fill(0)
+  const v = Array(m + 1).fill(0)
+  const p = Array(m + 1).fill(0)
+  const way = Array(m + 1).fill(0)
+  for (let i = 1; i <= n; i++) {
+    p[0] = i
+    let j0 = 0
+    const minv = Array(m + 1).fill(INF)
+    const used = Array(m + 1).fill(false)
+    do {
+      used[j0] = true
+      const i0 = p[j0]
+      let delta = INF
+      let j1 = 0
+      for (let j = 1; j <= m; j++) {
+        if (used[j]) continue
+        const cur = cost[i0 - 1]![j - 1]! - u[i0]! - v[j]!
+        if (cur < minv[j]!) {
+          minv[j] = cur
+          way[j] = j0
+        }
+        if (minv[j]! < delta) {
+          delta = minv[j]!
+          j1 = j
+        }
+      }
+      if (!Number.isFinite(delta) || delta >= INF) return null
+      for (let j = 0; j <= m; j++) {
+        if (used[j]) {
+          u[p[j]!] = u[p[j]!]! + delta
+          v[j] = v[j]! - delta
+        } else {
+          minv[j] = minv[j]! - delta
+        }
+      }
+      j0 = j1
+    } while (p[j0] !== 0)
+    do {
+      const j1 = way[j0]!
+      p[j0] = p[j1]!
+      j0 = j1
+    } while (j0)
+  }
+  const assignment = Array(n).fill(-1)
+  for (let j = 1; j <= m; j++) {
+    if (p[j]! >= 1 && p[j]! <= n) assignment[p[j]! - 1] = j - 1
+  }
+  return assignment.every(index => index >= 0) ? assignment : null
+}
+
+function playerFitsDetailedSlot(player: Player, slot: FormationSlot): boolean {
+  const pos = detailedPositionForSlot(slot)
+  return (player.positions.GK > 0) === (pos === 'GK') && detailedPositionValue(player, pos) >= PLAYABLE_PROFICIENCY
+}
+
+/**
+ * 最终 AI 首发修复：只使用本轮可出场球员，先看现有 11 人是否已经完整合格；
+ * 全部合格时原样返回，不按 CA 重排。有错时用最小改动的一一匹配修复，
+ * 允许连锁换位，但绝不让门将踢外场、重复球员或占用伤停/停赛球员。
+ * 没有完整合格 11 人时返回原阵容并记录真实缺口；这里不买人、不造人。
+ */
+export function repairAIStartingLineup(
+  team: Pick<RefreshableAITeam, 'players' | 'lineup'>,
+  options: { available?: ReadonlySet<string> } = {},
+): AIStartingLineupRepair {
+  const formation = FORMATIONS[team.lineup.formationId]
+  if (!formation) return { lineup: team.lineup, changed: false, gapSlots: [], impossible: true }
+  const available = options.available
+  const availablePlayers = available
+    ? team.players.filter(player => available.has(player.id))
+    : [...team.players]
+  const byId = new Map(availablePlayers.map(player => [player.id, player]))
+  const slotById = new Map(formation.slots.map(slot => [slot.id, slot]))
+
+  const currentBySlot = new Map<string, Lineup['starters'][number]>()
+  const usedCurrent = new Set<string>()
+  let currentComplete = team.lineup.starters.length === formation.slots.length
+  for (const starter of team.lineup.starters) {
+    const slot = slotById.get(starter.slotId)
+    const player = byId.get(starter.playerId)
+    if (!slot || !player || usedCurrent.has(player.id)) {
+      currentComplete = false
+      continue
+    }
+    currentBySlot.set(starter.slotId, starter)
+    usedCurrent.add(player.id)
+    if (!playerFitsDetailedSlot(player, slot)) currentComplete = false
+  }
+  currentComplete = currentComplete && currentBySlot.size === formation.slots.length
+  if (currentComplete) return { lineup: team.lineup, changed: false, gapSlots: [], impossible: false }
+
+  const slotCount = formation.slots.length
+  const playerCount = availablePlayers.length
+  // 真实球员列：0=原槽位，1=连锁换位；每个槽位再加一列“不可避免缺口”，
+  // 用很高的代价保证先尽量填满所有有合格人的槽位，再只留下真正填不了的槽位。
+  const GAP_COST = 1_000
+  const cost: number[][] = formation.slots.map((slot, slotIndex) => {
+    const row: number[] = availablePlayers.map(player => {
+      if (!playerFitsDetailedSlot(player, slot)) return 1_000_000_000
+      return currentBySlot.get(slot.id)?.playerId === player.id ? 0 : 1
+    })
+    for (let dummy = 0; dummy < slotCount; dummy++) row.push(dummy === slotIndex ? GAP_COST : 1_000_000_000)
+    return row
+  })
+  const assignment = minCostAssignment(cost)
+  if (!assignment) return { lineup: team.lineup, changed: false, gapSlots: [], impossible: true }
+
+  const used = new Set<string>()
+  const assigned = new Map<string, Player>()
+  const gapSlots: string[] = []
+  for (let slotIndex = 0; slotIndex < slotCount; slotIndex++) {
+    const playerIndex = assignment[slotIndex]!
+    if (playerIndex < playerCount) {
+      const player = availablePlayers[playerIndex]!
+      assigned.set(formation.slots[slotIndex]!.id, player)
+      used.add(player.id)
+    } else {
+      gapSlots.push(formation.slots[slotIndex]!.id)
+    }
+  }
+
+  // 缺口槽位用可出场的同类别球员兜底：外场缺口绝不用门将凑；优先保留该槽位原球员。
+  for (const slotId of gapSlots) {
+    const slot = slotById.get(slotId)!
+    const current = byId.get(team.lineup.starters.find(starter => starter.slotId === slotId)?.playerId ?? '')
+    const sameKind = availablePlayers.find(player =>
+      !used.has(player.id) && ((player.positions.GK > 0) === (slot.position === 'GK')),
+    )
+    const fallback = current && !used.has(current.id) && ((current.positions.GK > 0) === (slot.position === 'GK'))
+      ? current
+      : sameKind
+    if (!fallback) return { lineup: team.lineup, changed: false, gapSlots, impossible: true }
+    assigned.set(slotId, fallback)
+    used.add(fallback.id)
+  }
+
+  const roleBySlot = new Map(team.lineup.starters.map(starter => [starter.slotId, starter.role]))
+  const starters: Lineup['starters'] = formation.slots.map(slot => {
+    const player = assigned.get(slot.id)!
+    return { slotId: slot.id, playerId: player.id, role: roleBySlot.get(slot.id) ?? slot.defaultRole }
+  })
+
+  const bench: string[] = []
+  for (const id of team.lineup.bench) {
+    if (used.has(id) || !byId.has(id) || bench.includes(id)) continue
+    bench.push(id)
+    if (bench.length >= BENCH_SIZE) break
+  }
+  if (bench.length < BENCH_SIZE) {
+    const remaining = availablePlayers.filter(player => !used.has(player.id) && !bench.includes(player.id))
+    for (const id of buildBench(remaining)) {
+      if (bench.length >= BENCH_SIZE) break
+      if (!used.has(id) && !bench.includes(id)) bench.push(id)
+    }
+  }
+
+  const changed = JSON.stringify(team.lineup.starters) !== JSON.stringify(starters)
+    || JSON.stringify(team.lineup.bench) !== JSON.stringify(bench)
+  return {
+    lineup: changed ? { ...team.lineup, starters, bench } : team.lineup,
+    changed,
+    gapSlots,
+    impossible: gapSlots.length > 0,
+  }
 }
 
 /* ---------- 电脑球队按体能轮换 ---------- */
