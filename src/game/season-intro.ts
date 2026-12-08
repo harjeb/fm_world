@@ -1,0 +1,335 @@
+/**
+ * 新赛季图文新功能介绍配置与已读记录。
+ *
+ * - 仅在玩家实际进入对应赛季（`game.season.index === intro.seasonIndex`）时触发，
+ *   不会提前向低赛季玩家剧透后续赛季玩法；
+ * - 进入新赛季并刷新（或完成跨季结算）后自动弹出一次，关闭后按账号/存档维度记入 localStorage，
+ *   同一赛季不再重复打扰；玩家也可随时从顶栏快捷按钮重新打开查阅。
+ */
+
+import type { GameState } from './types.ts'
+
+export type SeasonIntroIcon =
+  | 'badge'
+  | 'tactics'
+  | 'star'
+  | 'weather'
+  | 'swap'
+  | 'coin'
+  | 'clock'
+  | 'flag'
+  | 'lineup'
+  | 'club'
+  | 'check'
+  | 'info'
+  | 'lock'
+  | 'analytics'
+  | 'stadium'
+  | 'bag'
+
+export type SeasonIntroScreen = 'events' | 'lineup' | 'club' | 'transfer' | 'shop' | 'academy' | 'season'
+export type SeasonIntroClubTab = 'board' | 'ffp' | 'facilities' | 'contracts'
+export type SeasonIntroTransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger'
+
+export type SeasonIntroHighlight = {
+  icon: SeasonIntroIcon
+  label: string
+  detail: string
+}
+
+export type SeasonIntroCta = {
+  label: string
+  screen: SeasonIntroScreen
+  clubTab?: SeasonIntroClubTab
+  transferTab?: SeasonIntroTransferTab
+}
+
+export type SeasonIntroSlide = {
+  id: string
+  badge: string
+  badgeTone?: 'good' | 'gold' | 'warn'
+  shortTitle: string
+  title: string
+  subtitle: string
+  summary: string
+  /** 相对于 public/ 的静态资源路径，渲染时经 assetUrl() 解析。 */
+  image: string
+  imagePos?: string
+  accent: string
+  icon: SeasonIntroIcon
+  chips: readonly string[]
+  highlights: readonly SeasonIntroHighlight[]
+  cta?: SeasonIntroCta
+}
+
+export type SeasonIntro = {
+  seasonIndex: number
+  kicker: string
+  headline: string
+  tagline: string
+  topbarLabel: string
+  startButtonLabel: string
+  slides: readonly SeasonIntroSlide[]
+}
+
+export const SEASON_INTRO_STORAGE_KEY = 'fm-world-season-intro-seen'
+
+export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
+  5: {
+    seasonIndex: 5,
+    kicker: 'SEASON 5 · 新赛季开启',
+    headline: '第 5 赛季全新内容上线',
+    tagline: '经典国家队杯、定位球战术板、球员风格烙印、四季比赛环境与 FM 深度转会体系正式启幕',
+    topbarLabel: 'S5 新玩法',
+    startButtonLabel: '开启第 5 赛季',
+    slides: [
+      {
+        id: 'classic-cup',
+        badge: 'S5 赛季活动',
+        badgeTone: 'gold',
+        shortTitle: '02 经典杯',
+        title: '02 经典国家队杯正式开赛',
+        subtitle: '重返 2002 黄金一代，国家队独立赛程争夺限定荣誉',
+        summary: '执掌经典国家队征战小组赛与淘汰赛，每日 12:00 锁定阵容自动开球。活动赛程与主俱乐部完全隔离，零体能与伤停消耗，冲击赛事专属奖励与限定彩书《同袍之志》。',
+        image: 'assets/banners/banner-season-cups.webp',
+        imagePos: '72% 45%',
+        accent: '#f5b841',
+        icon: 'badge',
+        chips: ['小组赛 + 淘汰赛', '每日 12:00 锁阵开球', '独立体能零消耗'],
+        highlights: [
+          {
+            icon: 'flag',
+            label: '经典国家队阵营',
+            detail: '直接使用固定经典国家队名单排兵布阵，专注纯粹战术博弈。',
+          },
+          {
+            icon: 'clock',
+            label: '独立赛程零负担',
+            detail: '不消耗俱乐部主力体能，不产生联赛伤病与停赛，轻松参赛。',
+          },
+          {
+            icon: 'star',
+            label: '赛事限定荣誉奖励',
+            detail: '按名次领取丰厚赛事奖励，冠军更可斩获限定彩书《同袍之志》。',
+          },
+        ],
+        cta: { label: '前往 02 经典国家队杯', screen: 'events' },
+      },
+      {
+        id: 'set-pieces',
+        badge: '战术升级',
+        badgeTone: 'good',
+        shortTitle: '定位球战术',
+        title: '全新定位球战术板上线',
+        subtitle: '角球、任意球与点球精细编排，让每一次死球成为杀招',
+        summary: '在阵容战术页即可独立设计左右角球主罚手、落点与战术套路（前点、后点、点球点、战术短角球），并指定直接任意球与点球顺位，2D 实况比赛将按你的战术板真实跑位执行。',
+        image: 'assets/facilities/facility-tactics.webp',
+        imagePos: '58% 45%',
+        accent: '#38d39f',
+        icon: 'tactics',
+        chips: ['角球落点策略', '任意球 & 点球顺位', '2D 实况精准跑位'],
+        highlights: [
+          {
+            icon: 'tactics',
+            label: '角球多套落点方案',
+            detail: '自由选择近门柱冲击、后点包抄、中路抢点或短角球配合。',
+          },
+          {
+            icon: 'lineup',
+            label: '主罚手与抢点分工',
+            detail: '结合球员传中、射门、身高与头球特点指派主罚与抢点核心。',
+          },
+          {
+            icon: 'check',
+            label: '无缝接入实况引擎',
+            detail: '联赛、杯赛与友谊赛全面生效，死球进攻效率肉眼可见。',
+          },
+        ],
+        cta: { label: '前往配置定位球战术', screen: 'lineup' },
+      },
+      {
+        id: 'style-imprints',
+        badge: '球员个性',
+        badgeTone: 'gold',
+        shortTitle: '风格烙印',
+        title: '21 种球员风格烙印觉醒',
+        subtitle: '上场沉淀专属球风，让球星在场上踢出鲜明个人烙印',
+        summary: 'S5 起每位球员在正式赛与外租实战中均可积累风格烙印经验，解锁并在 21 种位置专属球风间自由切换——从边路爆点、中场节拍器到清道夫门将，赋予球队真正的战术辨识度。',
+        image: 'assets/banners/banner-challenge-legend.webp',
+        imagePos: '65% 45%',
+        accent: '#c084fc',
+        icon: 'star',
+        chips: ['21 种专属球风', '实战积累经验解锁', '赛场独特决策倾向'],
+        highlights: [
+          {
+            icon: 'star',
+            label: '全位置 21 种烙印',
+            detail: '覆盖锋线、中场、后卫与门将，每名球员皆可匹配最契合的打法。',
+          },
+          {
+            icon: 'analytics',
+            label: '真实驱动比赛决策',
+            detail: '影响跑位选择、传带倾向与防守动作，不再只是纯纸面数值。',
+          },
+          {
+            icon: 'swap',
+            label: '外租练级同步涨经验',
+            detail: '把潜力新星外租出去稳定出场，归队时同样能带回成长后的烙印。',
+          },
+        ],
+        cta: { label: '前往阵容查看烙印', screen: 'lineup' },
+      },
+      {
+        id: 'weather-facility',
+        badge: '赛场环境',
+        badgeTone: 'good',
+        shortTitle: '天气与基地',
+        title: '四季比赛日天气 & 全天候训练基地',
+        subtitle: '晴雨风雪真实落地，新建全天候穹顶守卫主场优势',
+        summary: 'S5 正式联赛与杯赛全面启用四季天气、风向风力与草皮状态，直接影响长传落点、球速与体能消耗。俱乐部同步开放「全天候训练基地」设施，并在商店上架 S5 伤病防护技能书。',
+        image: 'assets/facilities/facility-weather.webp',
+        imagePos: '50% 50%',
+        accent: '#5cc8ff',
+        icon: 'weather',
+        chips: ['四季天气与风力', '新设施：全天候基地', 'S5 伤病防护技能书'],
+        highlights: [
+          {
+            icon: 'weather',
+            label: '赛前预告 · 提前变阵',
+            detail: '赛程与开球界面提前显示比赛日天气与场地，助你因地制宜调整打法。',
+          },
+          {
+            icon: 'stadium',
+            label: '全天候训练基地',
+            detail: '升级新设施可在主场比赛中显著减弱雨雪、大风与恶劣草皮的负面干扰。',
+          },
+          {
+            icon: 'bag',
+            label: '商店新上伤病防护书',
+            detail: 'S5 赛季商店新增多本伤病缓解辅助技能书，护航高强度双线赛程。',
+          },
+        ],
+        cta: { label: '前往俱乐部建设设施', screen: 'club', clubTab: 'facilities' },
+      },
+      {
+        id: 'fm-transfer',
+        badge: '转会重构',
+        badgeTone: 'good',
+        shortTitle: 'FM 转会中心',
+        title: 'FM 深度转会中心全面革新',
+        subtitle: '两阶段结构化确定性谈判，买人、卖人与租借全链路升级',
+        summary: '告别纯碰运气式报价：全新 FM 转会谈判支持「现金首付 + 最多 2 季分期 + 二次利润分成 + 球员互换」，达成俱乐部与个人条款即 100% 签字成交，并带来违约金直通、博斯曼免签与双向租借。',
+        image: 'assets/banners/banner-transfer.webp',
+        imagePos: '68% 48%',
+        accent: '#62aef5',
+        icon: 'swap',
+        chips: ['两阶段确定性谈判', '违约金 & R20 博斯曼', '双向租借 & 主动推销'],
+        highlights: [
+          {
+            icon: 'swap',
+            label: '结构化报价 & 球员互换',
+            detail: '先探价再谈判，灵活组合首付、分期、分成与互换筹码，满意即 100% 落笔。',
+          },
+          {
+            icon: 'clock',
+            label: '违约金直通 & 博斯曼预签',
+            detail: '直接砸解约金跳过俱乐部谈判；第 20 轮起可 0 转会费预签合同到期球星。',
+          },
+          {
+            icon: 'club',
+            label: '主动推销 & 办公室面谈',
+            detail: '向全服俱乐部推荐闲置球员引爆竞价；高价拒售先开办公室对话，续约即可零处罚留人。',
+          },
+        ],
+        cta: { label: '前往 FM 转会雷达', screen: 'transfer', transferTab: 'radar' },
+      },
+      {
+        id: 'ffp-salary-cap',
+        badge: '财政公平',
+        badgeTone: 'warn',
+        shortTitle: 'FFP 薪资帽',
+        title: '冠军联赛 / 甲级联赛 FFP 薪资帽启航',
+        subtitle: '统一薪资管控与青训忠臣减免，打造长线健康的豪门博弈',
+        summary: 'S5 起冠军联赛（软帽 70 万）与甲级联赛（软帽 35 万）统一归口 FFP 薪资帽与阶梯奢侈税，取消旧董事会硬工资帽拦截。合理搭配 25 人注册名单、智能压帽配卡与青训忠臣 50% 减免，轻松平衡战力与财政。',
+        image: 'assets/facilities/facility-sponsor.webp',
+        imagePos: '50% 45%',
+        accent: '#fbbf24',
+        icon: 'coin',
+        chips: ['冠联 70 万 / 甲级 35 万', '本队青训忠臣 50% 减免', '乙级联赛全豁免'],
+        highlights: [
+          {
+            icon: 'coin',
+            label: '统一 FFP · 取消旧硬锁',
+            detail: '冠联与甲级不再受旧董事会硬工资帽封死买人，超帽按梯度缴纳奢侈税。',
+          },
+          {
+            icon: 'check',
+            label: '一键智能压帽 & 25 人注册',
+            detail: 'FFP 面板实时展示每位球员薪资占比，一键自动配卡把控薪资红线。',
+          },
+          {
+            icon: 'lock',
+            label: '青训红利 & 防破产兜底',
+            detail: '本队培养的青训忠臣享 50% FFP 薪资减免，外租归队依旧保留；极端超帽支持和解重置。',
+          },
+        ],
+        cta: { label: '查看 FFP 财政面板', screen: 'club', clubTab: 'ffp' },
+      },
+    ],
+  },
+}
+
+/** 按赛季号取新赛季图文介绍配置；未配置该赛季时返回 null。 */
+export function seasonIntroForSeason(seasonIndex: number): SeasonIntro | null {
+  return SEASON_INTROS[seasonIndex] ?? null
+}
+
+/**
+ * 仅在当前存档实际进入对应赛季时返回该赛季的图文介绍，
+ * 避免 S1–S4 玩家提前看到尚未到达的新赛季剧透。
+ */
+export function seasonIntroForGame(game: Pick<GameState, 'season' | 'world'>): SeasonIntro | null {
+  const activeSeason = game.season?.index ?? 1
+  if (game.world?.seasonIndex !== undefined && game.world.seasonIndex !== activeSeason) {
+    return null
+  }
+  return seasonIntroForSeason(activeSeason)
+}
+
+export function seasonIntroSeenKey(seasonIndex: number, scope = 'default'): string {
+  return `${scope}:s${seasonIndex}`
+}
+
+function readSeenSet(): Set<string> {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SEASON_INTRO_STORAGE_KEY) : null
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((item): item is string => typeof item === 'string'))
+    }
+    return new Set()
+  } catch {
+    return new Set()
+  }
+}
+
+export function hasSeenSeasonIntro(seasonIndex: number, scope = 'default'): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true
+    return readSeenSet().has(seasonIntroSeenKey(seasonIndex, scope))
+  } catch {
+    return true
+  }
+}
+
+export function markSeasonIntroSeen(seasonIndex: number, scope = 'default'): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const next = readSeenSet()
+    next.add(seasonIntroSeenKey(seasonIndex, scope))
+    localStorage.setItem(SEASON_INTRO_STORAGE_KEY, JSON.stringify([...next]))
+  } catch {
+    // 隐私模式或无存储环境静默忽略
+  }
+}
