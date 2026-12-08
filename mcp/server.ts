@@ -195,15 +195,23 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     lock: z.boolean().optional().describe('开季第 1–3 轮时传 true 可提前锁定当前档位'),
   }, (args) => action('board_choose_ambition', args))
 
-  register('board_adjust_budget', '调节转会预算与工资帽滑块', '在转会预算与每轮基础工资帽之间按 38:1（每赛季 38 轮）双向调拨额度；严禁触碰独立设施预算。transferDelta 为正表示把多余工资帽转为转会预算，为负表示把转会预算转为工资帽。', {
+  register('board_adjust_budget', '调节转会预算与工资帽滑块', '在转会预算与每轮基础工资帽之间按 38:1（每赛季 38 轮）双向调拨额度；严禁触碰独立设施预算。第 5 赛季起冠军/甲级联赛薪资帽已统一由 FFP 接管，该滑块停用（乙级与 S2–S4 仍可用）。transferDelta 为正表示把多余工资帽转为转会预算，为负表示把转会预算转为工资帽。', {
     transferDelta: z.number().int().safe().describe('转会预算变动量（正=工资帽转转会，负=转会转工资帽），需为 38 的整数倍或至少 ±38'),
   }, (args) => action('board_adjust_budget', args))
 
   register('pay_wage_arrears', '补发欠薪', '发薪时余额不够会欠薪（state.economy.wageArrears）；欠薪期间球员在比赛里所有属性减半（只发挥 50%），联机按开球前 30 分钟锁定时的状态算。余额够时一次补清全部欠薪；下次发薪时余额够也会先自动补发。', {}, () => action('pay_wage_arrears', {}))
 
-  register('bid_free_agent', '竞拍自由球员', '自由市场全服共用：第一个出价开始 1 小时倒计时，最后 10 分钟内有人跟价，倒计时重新回到 10 分钟；跟价每次至少加 5%，并交出价 2%（至少 1,000）的手续费，手续费不退还。时间到时最高价者得。amount 是出价总额。', {
+  register('bid_free_agent', '竞拍自由球员', '自由市场全服共用：第一个出价开始 20 分钟倒计时，最后 2 分钟内有人跟价，倒计时重新回到 2 分钟；跟价每次至少加 5%，全服竞拍免手续费（0%）。时间到时最高价者得。amount 是出价总额。', {
     playerId: z.string().min(1), amount: z.number().int().positive().safe(),
   }, (args) => action('bid_free_agent', args))
+
+  register('proxy_bid_free_agent', '自由球员代理自动竞拍', '设置心理最高出价（maxBid）：系统仅用当前所需最低领先价出价并冻结 maxBid 资金；有人超过时自动为您跟价直到达到上限，0% 手续费。', {
+    playerId: z.string().min(1), maxBid: z.number().int().positive().safe().describe('心理最高出价上限（正整数）'),
+  }, (args) => action('proxy_bid_free_agent', args))
+
+  register('direct_sign_free_agent', '普通自由球员 0% 手续费直签', '针对无竞拍压力的普通自由球员，直接按 1.0x 基准身价与合理薪资直签入队，无需走 20 分钟竞拍。', {
+    playerId: z.string().min(1),
+  }, (args) => action('direct_sign_free_agent', args))
 
   register('list_player', '挂牌球员', '在本地 NPC 市场挂牌，价格为正整数。', {
     playerId: z.string().min(1), price: z.number().int().positive().safe(),
@@ -227,6 +235,103 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     offer: z.number().int().positive().safe().describe('报价总额，不能低于底价'),
     goal: goalSchema, role: roleSchema,
   }, (args) => action('sign_club_player', args))
+
+  register('transfer_intel', 'FM 转会探价与意愿询问', '向目标俱乐部与球员经纪人探查心理要价、俱乐部底线、FPP压力降价情况以及球员合同诉求（期望周薪/签字费/违约金意愿）。', {
+    teamId: z.string().min(1), playerId: z.string().min(1),
+  }, (args) => action('transfer_intel', args))
+
+  const structuredOfferSchema = z.object({
+    upfront: z.number().int().min(0).safe(),
+    installments: z.object({ total: z.number().int().min(0).safe(), seasons: z.union([z.literal(1), z.literal(2)]) }).optional(),
+    addOns: z.array(z.object({
+      kind: z.enum(['appearances', 'trophy']),
+      threshold: z.number().int().optional(),
+      amount: z.number().int().min(0).safe(),
+      dueSeason: z.number().int().optional(),
+    })).max(2).optional(),
+    sellOnProfitPct: z.number().int().min(0).max(25).optional(),
+    swapPlayerIds: z.array(z.string().min(1)).max(2).optional(),
+  })
+
+  register('transfer_negotiate', 'FM 两阶段结构化转会谈判', '阶段 1（stage=club）与卖家多轮协商现金首付+2季分期+浮动奖金+二次分成+球员互换（带耐心槽与还盘）；达成后进入阶段 2（stage=player）协商个人周薪/签字费/违约金/年限，满足即 100% 确定性成交。', {
+    stage: z.enum(['club', 'player']),
+    teamId: z.string().min(1),
+    playerId: z.string().min(1),
+    sessionId: z.string().min(1).optional(),
+    structured: structuredOfferSchema.optional(),
+    offer: z.number().int().positive().safe().optional().describe('简易纯现金出价（无 structured 时使用）'),
+    lockedFields: z.array(z.enum(['upfront', 'installments', 'addOns', 'sellOnProfitPct', 'swap'])).optional(),
+    answers: z.object({
+      goal: z.enum(['title', 'promotion', 'top-half', 'survival']),
+      role: z.enum(['star', 'first-team', 'rotation']),
+      wage: z.number().int().positive().safe().optional(),
+      signingFee: z.number().int().min(0).safe().optional(),
+      releaseClause: z.number().int().min(0).safe().optional(),
+      years: z.number().int().min(1).max(5).optional(),
+    }).optional(),
+  }, (args) => action('transfer_negotiate', args))
+
+  register('trigger_release_clause', '直接触发解约金条款', '若目标球员合同含有效解约金（或降级后激活的降级解约金），直接支付全额跳过俱乐部谈判阶段，进入阶段 2 个人条款。', {
+    teamId: z.string().min(1), playerId: z.string().min(1),
+  }, (args) => action('trigger_release_clause', args))
+
+  register('sign_bosman', 'R20+ 博斯曼 0 转会费预签', '第 20 轮起，对年满 23 岁且合同将于本赛季末到期的 AI 球员免转会费预签个人协议，下赛季免费加盟。', {
+    teamId: z.string().min(1), playerId: z.string().min(1),
+  }, (args) => action('sign_bosman', args))
+
+  register('offer_player_out', '主动向全服俱乐部推销球员', 'FM「推荐给俱乐部」：在 48h/12h 规则内向需求匹配的 AI 球队推销本队球员（可选设定心理要价或 quickClear）。触发 0-3 份带微型竞价战潜力的报价。成交扣除 8% 团结税并永久销毁卡片与青训忠臣资格。', {
+    playerId: z.string().min(1),
+    askingPrice: z.number().int().positive().safe().optional(),
+    quickClear: z.boolean().optional(),
+  }, (args) => action('offer_player_out', args))
+
+  register('offer_bidwar', '同价加推引爆竞争竞价战', '已有 AI 对本队球员给出 1 份 pending 报价时，按相同要价推荐给其他竞逐 AI 俱乐部触发 3%-8% 微型竞价战。', {
+    offerId: z.string().min(1),
+  }, (args) => action('offer_bidwar', args))
+
+  register('counter_offer', '对 AI 进价发起反报价还盘', '对收到的 AI pending 报价还盘（最多 2 轮，可附带分期与二次利润分成）。AI 在其心理上限（真球星 ≤1.20x / 非球星 ≤1.00x）内即时决定成交、折中还盘或撤回报价。', {
+    offerId: z.string().min(1),
+    structured: structuredOfferSchema,
+  }, (args) => action('counter_offer', args))
+
+  register('set_transfer_status', '设置球员 4 档转会状态与自动底线', '将本队球员设为 open（可接受报价）/ listed（挂牌兜售）/ loan-listed（挂牌外租）/ not-for-sale（非卖品）；可设 askingPrice 与 autoRejectBelow。球员留在阵容可照常出场培养。', {
+    playerId: z.string().min(1),
+    status: z.enum(['open', 'not-for-sale', 'listed', 'loan-listed']),
+    askingPrice: z.number().int().positive().safe().optional(),
+    autoRejectBelow: z.number().int().min(0).safe().optional(),
+  }, (args) => action('set_transfer_status', args))
+
+  register('resolve_office_dialog', '处理办公室留人对话', '当拒绝高价 AI 报价触发短暂不满风险时，在办公室对话中选择：renew（立即加薪续约平息并开启 20 轮免打扰）、set-asking（安抚设定明确心理标价）或 hard-reject（强硬挽留并进入 4 小时 50% 恢复不满期）。', {
+    choice: z.enum(['renew', 'set-asking', 'hard-reject']),
+    askingPrice: z.number().int().positive().safe().optional().describe('choice=set-asking 时必填的心理标价'),
+  }, (args) => action('resolve_office_dialog', args))
+
+  register('loan_action', '租借系统全操作（租入/租出/买断/召回）', '执行租借动作：loan-in（向AI租入轮换/非首发球员，可选工资承担 0.5/0.75/1.0、买断/强制买断条款与角色承诺）、loan-out（将本队青年或冗员挂牌/推荐租出至多 3 人，青训回归保持 50% FFP 忠臣减免）、buy-option（买断租入球员）、recall（召回外租球员）。', {
+    loanAction: z.enum(['loan-in', 'loan-out', 'buy-option', 'recall']),
+    teamId: z.string().min(1).optional(),
+    playerId: z.string().min(1).optional(),
+    agreementId: z.string().min(1).optional(),
+    wageShare: z.union([z.literal(0.5), z.literal(0.75), z.literal(1)]).optional(),
+    promisedRole: z.enum(['star', 'first-team', 'rotation']).optional(),
+    futureFee: z.number().int().min(0).safe().optional(),
+    mandatoryBuy: z.boolean().optional(),
+  }, (args) => action('loan_action', args))
+
+  register('ffp_set_registration', '提交 S5 FFP 25人注册大名单', '第 5 赛季起在开赛前（第 1 轮开打前）与半程冬窗（第 19 轮结算后至第 20 轮开打前），以及欠税紧急减帽期间可自由调整至多 25 人的注册大名单（常规轮次仅可补录空位或替换伤停 ≥4 轮球员；未注册球员无法在联赛上场；大名单内自培忠臣青训最多 4 人享 50% FFP 薪资帽减免）。', {
+    registeredIds: z.array(z.string().min(1)).max(25),
+  }, (args) => action('ffp_set_registration', args))
+
+  register('ffp_auto_cards', '一键自动卸卡降 FFP 薪资帽', '按 FFP 算法自动将非必需球员卡卸回库存（不销毁卡片，仅退回初始属性或按需压低总 CA 薪资），使 4 轮峰值尽可能低于或贴近当前联赛工资帽。', {
+    targetLimit: z.number().int().positive().safe().optional().describe('目标 FFP 薪资帽，默认使用当前所属联赛 FFP 上限'),
+  }, (args) => action('ffp_auto_cards', args))
+
+  register('ffp_compliance_reset', '执行 FFP 紧急合规脱帽（6轮换卡锁）', '立即卸除指定或多余球员卡以将实时 FFP 工资降至帽内，并立清 4 轮峰值记忆以豁免本轮及季末扣分与转会禁令，代价为涉及球员进入 6 轮换卡锁定。', {
+    playerIds: z.array(z.string().min(1)).optional().describe('可选指定要降卡并锁定的球员 ID 列表；省略则自动挑帽内最优组合'),
+  }, (args) => action('ffp_compliance_reset', args))
+
+  register('ffp_pay_arrears', '补缴 S5 FFP 奢侈税欠款', '当余额充足时一次性结清 state.economy.ffpTaxArrears（拖欠 FFP 奢侈税会在欠税期间阻止转会签人，并每连续滞欠 3 轮额外触发违规扣分）。', {}, () => action('ffp_pay_arrears', {}))
+
+  register('board_extra_budget', '向董事会申请临时转会追加预算', '第 2 赛季起若董事会信任度达标（≥70）、无 FFP/转会分期欠款且余额满足健康门槛，每赛季可申请 1 次额外转会预算。', {}, () => action('board_extra_budget', {}))
 
   register('respond_offer', '回复报价', 'AI 俱乐部给你球员的报价（state.transferOffers 里 status 为 pending 的）：accept=true 接受（球员转走、钱到账），false 拒绝（可传 markNotForSale=true 顺手设为非卖品）。拒绝或过期后该球员 48 小时内不再收到任何 AI 报价、同家 AI 本赛季不再重复询价；仅超高价报价（high=true，轮换/替补 ≥ 1.6 倍、主力 ≥ 1.8 倍身价）被拒球员会短暂不满 4 小时，期间精力恢复降至 50%。', {
     offerId: z.string().min(1),

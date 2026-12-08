@@ -1,6 +1,7 @@
 import type { EconomyState, FacilityId, GameState, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
 import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
+import { FFP_START_SEASON, computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, type FfpEvaluation } from './ffp.ts'
 import { observeYouthFacility } from './youth.ts'
 export type { EconomyState, FacilityId } from './types.ts'
 
@@ -269,7 +270,7 @@ export function awardSeasonPrize(game: GameState): number {
 }
 
 /** Call once for each completed round, in increasing order. Skipped rounds are not paid retroactively. */
-export function awardRoundIncome(game: GameState, round: number): number {
+export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOverride?: FfpEvaluation): number {
   const economy = economyOf(game)
   if (!validEconomy(economy) || !whole(round, 1, Number.MAX_SAFE_INTEGER) || round <= economy.lastIncomeRound) return 0
   const fixture = game.season.fixtures.find(item => item.round === round && item.isPlayer === true && item.played === true &&
@@ -284,15 +285,36 @@ export function awardRoundIncome(game: GameState, round: number): number {
   const nextFans = fixture ? fansAfterResult(oldFans, scored, conceded, rankShare === null ? 1 : lossWeightByRank(rankShare)) : oldFans
   const isHome = fixture ? fixture.homeId === 'player' : true
   const won = !!fixture && scored > conceded
-  const income = projectedRoundIncome({ ...economy, fans: nextFans }, game.season.tier, isHome) + Math.min(8, scored) * GOAL_INCOME_BONUS +
+  const grossIncome = projectedRoundIncome({ ...economy, fans: nextFans }, game.season.tier, isHome) + Math.min(8, scored) * GOAL_INCOME_BONUS +
     (won ? LEAGUE_WIN_BONUS + Math.floor(nextFans * 0.35) : 0)
-  if (!Number.isSafeInteger(economy.balance + income)) return 0
-  economy.balance += income
+  let netIncome = grossIncome
+  let withheld = 0
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const tier = game.season.tier ?? 'division2'
+  if (seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')) {
+    const ffp = ensureFfpState(game, seasonIndex)
+    const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+    const evaluation = ffpEvaluationOverride ?? evaluateClubFfp({
+      players: game.roster,
+      tier,
+      seasonIndex,
+      round,
+      clubId,
+      ffp,
+      lineup: game.lineup,
+    })
+    const res = computeRoundIncomeWithholding(evaluation, ffp, round, grossIncome)
+    withheld = res.withheld
+    netIncome = res.netIncome
+    economy.lastFfpRevenueWithheld = withheld
+  }
+  if (!Number.isSafeInteger(economy.balance + netIncome)) return 0
+  economy.balance += netIncome
   economy.fans = nextFans
   economy.lastFanChange = nextFans - oldFans
-  economy.lastRoundIncome = income
+  economy.lastRoundIncome = netIncome
   economy.lastIncomeRound = round
-  return income
+  return netIncome
 }
 
 /* ---------- 欠薪 ---------- */

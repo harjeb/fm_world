@@ -60,7 +60,8 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, awardRoundIncome, awardSeasonPrize, economyOf, matchPerformanceOf, payWageBill, upgradeFacility, type FacilityId } from '../src/game/economy.ts'
-import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
+import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
@@ -78,7 +79,7 @@ import {
 } from '../src/game/match/shouts.ts'
 import type { MatchState } from '../src/game/match/types.ts'
 import { buildTraceMatchState, decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame } from '../src/game/pes/trace.ts'
-import { absorbFreeAgents, aiClubIdOf, committedFunds, leadingBid, minimumBid, placeBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
+import { absorbFreeAgents, aiClubIdOf, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
@@ -90,6 +91,10 @@ import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
+import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
+import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer } from '../src/game/transfer-contracts-loans.ts'
+import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
@@ -609,9 +614,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         })
       }
       const clubNames = new Map(sharedWorld.world.clubs.map((club) => [club.id, club.name]))
+      const startupDeductions = ffpDeductionsForTable(sharedWorld.world.ffpDeductionsByClub)
       for (const division of sharedWorld.world.divisions) {
         if (division.divisionId && touchedDivisions.has(division.divisionId)) {
-          division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, clubNames)
+          division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, clubNames, startupDeductions)
         }
       }
     }
@@ -1688,17 +1694,30 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const state = (book[club.id] ??= createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`)))
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
-      advanceAIClub(state, club, team, rounds, splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed)
+      advanceAIClub(state, club, team, rounds, splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round)
       syncAIClubDevelopmentAchievements(state, team, now())
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
       if (`${state.economy.balance}|${state.trained}|${state.upgrades}` !== before) changed = true
     }
+    if (sharedWorld.world.seasonIndex >= FFP_START_SEASON) {
+      const dMap = ffpDeductionsForTable(sharedWorld.world.ffpDeductionsByClub)
+      if (dMap) {
+        const names = new Map(sharedWorld.world.clubs.map((club) => [club.id, club.name]))
+        for (const division of sharedWorld.world.divisions) {
+          division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, dMap)
+        }
+        changed = true
+      }
+    }
+    ensureAIClubContracts(Object.values(sharedWorld.teams ?? {}), sharedWorld.world.clubs, serverSeason(), sharedWorld.seed)
+    aiRenewContractsRound(sharedMarketClubs(undefined, at), serverSeason(), round)
     if (releases) { market.version++; persistMarket(); broadcastMarket() }
     // 各家 AI 均可向同级或更低级别的俱乐部买人。
     if (worldWindowOpen()) {
+      const marketClubs = sharedMarketClubs(undefined, at)
       aiPoachRound({
-        clubs: sharedMarketClubs(undefined, at), season: serverSeason(), round: settledRound, now: at, seed: sharedWorld.seed,
+        clubs: marketClubs, season: serverSeason(), round: settledRound, now: at, seed: sharedWorld.seed, maxMoves: 6,
         onMove: (move, player) => {
           const seller = sharedWorld.world.clubs.find((club) => club.id === move.sellerId)
           if (seller) seller.starPlayerIds = seller.starPlayerIds.filter((id) => id !== move.playerId)
@@ -1707,6 +1726,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           changed = true
         },
       })
+      for (const acct of db.accounts) {
+        if (!isVacantSeat(acct.id) && acct.game) {
+          if (runAIBosmanTargetsOnPlayer(acct.game, marketClubs, serverSeason(), settledRound, at) > 0) {
+            persistAccount(acct)
+          }
+        }
+      }
       if (syncAllClubLiveTactics(sharedWorld.world, sharedWorld.teams)) changed = true
     }
     if (changed || rounds > 0) persistWorld()
@@ -1789,6 +1815,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const coachBond = game
       ? coachBondIdsFor(clubId, game, game.roster, sharedWorld.world?.seasonIndex ?? 1)
       : coachBondIdsFor(clubId, team, team.players, sharedWorld.world?.seasonIndex ?? 1)
+    const worldClub = sharedWorld.world.clubs.find((club) => club.id === clubId)
     return {
       team: game ? { ...team, name: game.clubName, players: game.roster.map(withCondition), lineup: lockedLineup, formationId: lockedLineup.formationId, tactics: lockedLineup.tactics } : team,
       autoSubs: game
@@ -1813,6 +1840,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 没有教练的电脑球队：开球时体能低于 80 的先休息；超过 3 天未上线的玩家球队则进入 aiTakeover 自动轮换。
       ...(game && account ? { coachId: account.id } : {}),
       ...(game ? (aiTakeover ? { aiTakeover: true } : {}) : { ai: true }),
+      ...(worldClub ? { ffpMeta: { tier: worldClub.tier, accountId: account?.id, ffp: game ? game.ffp : sharedWorld.aiClubs?.[clubId]?.ffp } } : {}),
     }
   }
 
@@ -1878,6 +1906,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             const gains = awardStyleImprintXp(game.roster, record, ownHome ? 'home' : 'away')
             if (gains.length) record.styleImprintGains = gains
           }
+          if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+            recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, game.roster, ownHome ? 'home' : 'away')
+          }
+          const mins = new Map<string, number>()
+          for (const stat of result.record.playerStats) mins.set(stat.sourceId ?? stat.playerId.split(':').slice(1).join(':'), stat.minutes)
+          for (const p of game.roster) {
+            if (!p.contract?.promise) continue
+            p.contract.promise.eligibleRounds = (p.contract.promise.eligibleRounds ?? 0) + 1
+            const m = mins.get(p.id) ?? 0
+            if (m >= 45 || (p.contract.promise.role === 'rotation' && m > 0)) {
+              p.contract.promise.playedRounds = (p.contract.promise.playedRounds ?? 0) + 1
+            }
+          }
           recordYouthMatch(game, record)
           // 真人执教球队独立判定：双方场上球员都可能掉书，已收集（同档或更高档）的不再掉。
           const drops = awardLeagueBookDrops(game, {
@@ -1897,9 +1938,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         const economy = economyOf(game)
         if (coached && due.round > economy.lastIncomeRound) {
-          awardRoundIncome(game, due.round)
+          const lockedTeam = input.home.team.id === clubId ? input.home : input.away
+          awardRoundIncome(game, due.round, lockedTeam.ffpSnapshot)
           // 先补欠薪再发本轮工资，钱不够的记成欠薪（欠薪期间球员只发挥一半，见 world.ts）。
           if (game.season.index > 1) payWageBill(economy, worldWageBill(game))
+          settleGameRoundFfp(game, due.round, { evaluationOverride: lockedTeam.ffpSnapshot, clubId, accountId: account.id })
+          if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+            const pts = game.ffp?.pointsDeducted ?? 0
+            if (pts > 0) (sharedWorld.world.ffpDeductionsByClub ??= {})[clubId] = pts
+            else if (sharedWorld.world.ffpDeductionsByClub) delete sharedWorld.world.ffpDeductionsByClub[clubId]
+          }
           settleMarket(game, due.round)
         }
         applied.add(matchId)
@@ -2112,7 +2160,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (season.kickoffSchedule !== division.kickoffSchedule) { season.kickoffSchedule = division.kickoffSchedule; changed = true }
     if (changed) {
       const names = new Map(account.game.world?.clubs.map((club) => [club.id, club.name]) ?? [])
-      season.table = computeWorldTable(season.clubIds ?? [], season.fixtures, names)
+      const dMap = ffpDeductionsForTable(sharedWorld.world.ffpDeductionsByClub, clubId, account.game.ffp?.pointsDeducted)
+      season.table = computeWorldTable(season.clubIds ?? [], season.fixtures, names, dMap)
       season.finished = season.fixtures.every((fixture) => fixture.played)
       season.champion = season.finished ? season.table[0]?.teamId ?? null : null
       season.playerFinish = season.finished ? season.table.findIndex((row) => row.teamId === 'player') + 1 : null
@@ -2270,7 +2319,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       if (fixturesChanged || clubNameChanged) {
         const names = new Map(sharedWorld.world.clubs.map((club) => [club.id, club.name]))
-        division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
+        division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, ffpDeductionsForTable(sharedWorld.world.ffpDeductionsByClub))
         division.finished = division.fixtures.every((fixture) => fixture.played)
         division.champion = division.finished ? division.table[0]?.teamId ?? null : null
         syncWorldAIAchievements(sharedWorld.world, sharedWorld.aiClubs, sharedWorld.teams, now(), sharedWorld.owners)
@@ -2493,6 +2542,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const team = sharedWorld.teams?.[clubId]
       if (!state || !team) return
       const signing = untrainedPlayer(player)
+      breakYouthLoyalty(signing)
+      signing.contract = { clubId, wage: signing.contract?.wage ?? wageForPlayer(signing), expiresSeason: serverSeason() + 3 }
+      signing.acquiredMeta = { acquiredFee: amount, acquiredSeason: serverSeason(), acquiredRound: settledWorldRound() }
       recordAISigning(state, signing, amount)
       noteAIBuy(state, serverSeason())
       team.players = [...team.players, signing]
@@ -2643,18 +2695,53 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     const result = placeBid(market, account.game, account.id, playerId, Number(amount), now())
     if (result.ok) {
-      // 跟价手续费已经从余额里扣掉了：账号存档也要保存并推给各设备。
-      if (result.fee > 0) {
-        account.revision++
-        account.lastUserRevision = account.revision
-        account.updatedAt = now()
-        persistAccount(account)
-        broadcast(account)
-      }
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      persistAccount(account)
+      broadcast(account)
       persistMarket()
       broadcastMarket()
     }
     return result
+  }
+
+  function proxyBidFor(account: Account, playerId: unknown, maxBidRaw: unknown): BidResult {
+    if (typeof playerId !== 'string' || !playerId) return { ok: false, error: '无效的球员 ID' }
+    if (account.game.activeMatch && !account.game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能出价' }
+    settleDueAuctions()
+    const player = market.pool.find((item) => item.id === playerId)
+    const alreadyBidding = market.auctions.some((item) => item.playerId === playerId)
+    if (player && !alreadyBidding && !sharedAvailable(player, now())) {
+      return { ok: false, error: `${player.name} 现在不在市场，过些天再来看看` }
+    }
+    const result = placeProxyBid(market, account.game, account.id, playerId, Number(maxBidRaw), now())
+    if (result.ok) {
+      persistMarket()
+      broadcastMarket()
+    }
+    return result
+  }
+
+  function directSignFreeAgentOnline(account: Account, playerId: unknown): ServerReply {
+    if (typeof playerId !== 'string' || !playerId) return { status: 400, payload: { ok: false, error: '无效的球员 ID' } }
+    settleDueAuctions()
+    const player = market.pool.find((item) => item.id === playerId)
+    if (player && !sharedAvailable(player, now())) {
+      return { status: 400, payload: { ok: false, error: `${player.name} 现在不在市场，过些天再来看看` } }
+    }
+    const outcome = directSignRegularFreeAgent(market, account.game, playerId, now())
+    if (!outcome.ok) return { status: 400, payload: outcome }
+    publishAccountDeal(account)
+    publishClub(account)
+    account.revision++
+    account.lastUserRevision = account.revision
+    account.updatedAt = now()
+    persistAccount(account)
+    broadcast(account)
+    persistMarket()
+    broadcastMarket()
+    return { status: 200, payload: outcome }
   }
 
   const publicAccount = (account: Account) => ({ id: account.id, username: account.username })
@@ -3141,8 +3228,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function transferOffers(account: Account) {
     const game = transferSnapshot(account)
     return aiTransferOffers(game).map(({ team, player, asking, terms, blocked }) => ({
-      teamId: team.id, teamName: team.name, player: publicPlayer(untrainedPlayer(player)), asking, terms,
-      blocked, demands: negotiationDemands(game, player),
+      teamId: team.id,
+      teamName: team.name,
+      player: {
+        ...publicPlayer(untrainedPlayer(player)),
+        ...(player.contract ? { contract: { expiresSeason: player.contract.expiresSeason } } : {}),
+      },
+      asking,
+      terms,
+      blocked,
+      demands: negotiationDemands(game, player),
     }))
   }
 
@@ -3179,9 +3274,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const staged = structuredClone(account.game)
     staged.aiTeams = [structuredClone(canonical)]
     staged.appearances = sharedWorld.matchBook!.appearances
-    // 卖家收入由共享账本统一入账，不能同时修改账号里的 AI 账本副本。
+    // 把卖家 AI 的 FFP / 清洗状态只读镜像传给评估器；最终资金变更仍以共享账本为准。
     const aiClubs = staged.aiClubs
-    staged.aiClubs = undefined
+    staged.aiClubs = sharedWorld.aiClubs?.[teamId] ? { [teamId]: structuredClone(sharedWorld.aiClubs[teamId]) } : undefined
     const result = signClubPlayer(staged, teamId, playerId, offer, { goal, role })
     staged.aiClubs = aiClubs
     if (result.ok) {
@@ -3191,12 +3286,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       account.game = staged
       accountSync.delete(account)
       sharedWorld.teams![teamId] = structuredClone(updated)
+      sharedTeamsPublicVersion++
       const worldClub = sharedWorld.world.clubs.find(club => club.id === teamId)
       if (worldClub) worldClub.starPlayerIds = [...updated.starPlayerIds]
       const seller = sharedWorld.aiClubs?.[teamId]
+      const mirroredSeller = staged.aiClubs?.[teamId]
       if (seller) {
         seller.economy.balance += offer
         seller.signings = seller.signings.filter((item) => item.id !== playerId)
+        if (seller.fireSalePlayerIds) seller.fireSalePlayerIds = seller.fireSalePlayerIds.filter((id) => id !== playerId)
+        if (mirroredSeller?.replacementNeeds) seller.replacementNeeds = mirroredSeller.replacementNeeds
       }
       publishAccountDeal(account)
       persistWorld()
@@ -3210,7 +3309,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
 
-  /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（对方扣钱、占买进名额）；拒绝记录 48 小时冷却，可顺手设为非卖品。 */
+  /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（扣 8% 团结税）；拒绝高价打开办公室对话。 */
   function answerOffer(account: Account, body: Record<string, unknown>): ServerReply {
     const offerId = String(body.offerId ?? '')
     const accept = body.accept === true
@@ -3224,6 +3323,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (offer && buyer) {
           const moved = buyer.team.players.find((p) => p.id === offer.playerId)
           if (moved) registerAIStar(sharedWorld.world, buyer.id, buyer.team, moved)
+          sharedTeamsPublicVersion++
         }
         publishAccountDeal(account)
         persistWorld()
@@ -3251,6 +3351,213 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       broadcast(account)
     }
     return { status: result.ok ? 200 : 400, payload: { ...result } }
+  }
+
+  function syncAccountMutation(account: Account, updateWorld = false): void {
+    if (updateWorld) {
+      sharedTeamsPublicVersion++
+      publishAccountDeal(account)
+      persistWorld()
+    }
+    publishClub(account)
+    account.revision++
+    account.lastUserRevision = account.revision
+    account.updatedAt = now()
+    persistAccount(account)
+    broadcast(account)
+  }
+
+  function stagedTeamContext(account: Account, teamId: string): { game: GameState; team: AITeam; previousTeams: AITeam[] } | { error: string } {
+    if (sharedWorld.owners[teamId]) return { error: '不能对其他真人玩家执教的球队操作此转会流程' }
+    const canonical = sharedWorld.teams?.[teamId]
+    if (!sharedWorld.world.clubs.some(club => club.id === teamId) || !canonical) {
+      return { error: '找不到目标俱乐部' }
+    }
+    const previousTeams = account.game.aiTeams
+    const staged = structuredClone(account.game)
+    staged.aiTeams = [structuredClone(canonical)]
+    staged.appearances = sharedWorld.matchBook!.appearances
+    if (sharedWorld.aiClubs?.[teamId]) {
+      staged.aiClubs = { ...(staged.aiClubs ?? {}), [teamId]: structuredClone(sharedWorld.aiClubs[teamId]) }
+    }
+    return { game: staged, team: staged.aiTeams[0], previousTeams }
+  }
+
+  function commitStagedTeamToWorld(account: Account, staged: GameState, teamId: string, previousTeams: AITeam[]): void {
+    const updated = staged.aiTeams.find(t => t.id === teamId)
+    if (updated) {
+      sharedWorld.teams![teamId] = structuredClone(updated)
+      const worldClub = sharedWorld.world.clubs.find(c => c.id === teamId)
+      if (worldClub) worldClub.starPlayerIds = [...updated.starPlayerIds]
+      staged.aiTeams = previousTeams.map(team => team.id === teamId ? structuredClone(updated) : team)
+    } else {
+      staged.aiTeams = previousTeams
+    }
+    const stagedSeller = staged.aiClubs?.[teamId]
+    if (stagedSeller && sharedWorld.aiClubs?.[teamId]) {
+      sharedWorld.aiClubs[teamId].economy.balance = stagedSeller.economy.balance
+      sharedWorld.aiClubs[teamId].signings = stagedSeller.signings
+      sharedWorld.aiClubs[teamId].fireSalePlayerIds = stagedSeller.fireSalePlayerIds
+      sharedWorld.aiClubs[teamId].replacementNeeds = stagedSeller.replacementNeeds
+    }
+    staged.appearances = account.game.appearances
+    account.game = staged
+    accountSync.delete(account)
+    syncAccountMutation(account, true)
+  }
+
+  function transferIntelOnline(account: Account, teamId: string, playerId: string): ServerReply {
+    const team = sharedWorld.teams?.[teamId]
+    const player = team?.players.find(p => p.id === playerId)
+    if (!team || !player) return { status: 404, payload: { ok: false, error: '球员不在该俱乐部' } }
+    const snapshot = {
+      ...account.game,
+      appearances: sharedWorld.matchBook!.appearances,
+      ...(sharedWorld.aiClubs?.[teamId] ? { aiClubs: { [teamId]: sharedWorld.aiClubs[teamId] } } : {}),
+    }
+    const at = now()
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        clubIntel: enquireClubTransfer(snapshot, team, player, at),
+        agentIntel: askAgentAvailability(snapshot, player, at),
+      },
+    }
+  }
+
+  function transferNegotiateOnline(account: Account, body: Record<string, unknown>): ServerReply {
+    const at = now()
+    const stage = String(body.stage ?? 'club')
+    const teamId = String(body.teamId ?? '')
+    const playerId = String(body.playerId ?? '')
+    const ctx = stagedTeamContext(account, teamId)
+    if ('error' in ctx) return { status: 400, payload: { ok: false, error: ctx.error } }
+    const player = ctx.team.players.find(p => p.id === playerId)
+    if (!player) return { status: 400, payload: { ok: false, error: '球员已不在该俱乐部名单中' } }
+    if (stage === 'club') {
+      const offer = (body.structured ?? { upfront: Number(body.offer ?? 0) }) as StructuredOffer
+      const res = submitClubNegotiationRound({
+        game: ctx.game,
+        team: ctx.team,
+        player,
+        offer,
+        sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        lockedFields: Array.isArray(body.lockedFields)
+          ? body.lockedFields.filter((f): f is 'upfront' | 'installments' | 'addOns' | 'sellOnProfitPct' | 'swap' =>
+              typeof f === 'string' && ['upfront', 'installments', 'addOns', 'sellOnProfitPct', 'swap'].includes(f))
+          : undefined,
+        now: at,
+      })
+      if (!res.ok) return { status: 400, payload: res }
+      account.game.negotiationSessions = ctx.game.negotiationSessions
+      account.game.transferLedger = ctx.game.transferLedger
+      syncAccountMutation(account, false)
+      return { status: 200, payload: res }
+    }
+    const session = ctx.game.negotiationSessions?.find(s => s.id === String(body.sessionId ?? ''))
+    if (!session) return { status: 400, payload: { ok: false, error: '找不到进行中的谈判会话' } }
+    const answers = body.answers as { goal: SeasonGoal; role: SquadRole; wage?: number; signingFee?: number; releaseClause?: number; years?: number }
+    if (!answers || !Object.hasOwn(SEASON_GOAL_LABELS, answers.goal) || !Object.hasOwn(SQUAD_ROLE_LABELS, answers.role)) {
+      return { status: 400, payload: { ok: false, error: '无效的赛季目标或队内定位' } }
+    }
+    const res = submitPlayerContractStage({
+      game: ctx.game,
+      team: ctx.team,
+      player,
+      session,
+      answers,
+      now: at,
+    })
+    if (res.session.stage === 'agreed') {
+      commitStagedTeamToWorld(account, ctx.game, teamId, ctx.previousTeams)
+    } else {
+      account.game.negotiationSessions = ctx.game.negotiationSessions
+      account.game.transferLedger = ctx.game.transferLedger
+      syncAccountMutation(account, false)
+    }
+    return { status: res.ok ? 200 : 400, payload: res }
+  }
+
+  function releaseClauseOnline(account: Account, body: Record<string, unknown>): ServerReply {
+    const teamId = String(body.teamId ?? '')
+    const playerId = String(body.playerId ?? '')
+    const ctx = stagedTeamContext(account, teamId)
+    if ('error' in ctx) return { status: 400, payload: { ok: false, error: ctx.error } }
+    const player = ctx.team.players.find(p => p.id === playerId)
+    if (!player) return { status: 400, payload: { ok: false, error: '球员不在该俱乐部' } }
+    const started = startReleaseClauseNegotiation({ game: ctx.game, team: ctx.team, player, now: now() })
+    if (!started.ok || !started.session) return { status: 400, payload: started }
+    account.game.negotiationSessions = ctx.game.negotiationSessions
+    syncAccountMutation(account, false)
+    return { status: 200, payload: started }
+  }
+
+  function bosmanOnline(account: Account, body: Record<string, unknown>): ServerReply {
+    const teamId = String(body.teamId ?? '')
+    const playerId = String(body.playerId ?? '')
+    const ctx = stagedTeamContext(account, teamId)
+    if ('error' in ctx) return { status: 400, payload: { ok: false, error: ctx.error } }
+    const player = ctx.team.players.find(p => p.id === playerId)
+    if (!player) return { status: 400, payload: { ok: false, error: '球员不在该俱乐部' } }
+    const started = startBosmanNegotiation({ game: ctx.game, team: ctx.team, player, now: now() })
+    if (!started.ok || !started.session) return { status: 400, payload: started }
+    account.game.negotiationSessions = ctx.game.negotiationSessions
+    syncAccountMutation(account, false)
+    return { status: 200, payload: started }
+  }
+
+  function loanActionOnline(account: Account, body: Record<string, unknown>): ServerReply {
+    const action = String(body.loanAction ?? (body.action === 'loan_action' ? '' : body.action) ?? '')
+    const at = now()
+    if (action === 'loan-in') {
+      const teamId = String(body.teamId ?? '')
+      const playerId = String(body.playerId ?? '')
+      const ctx = stagedTeamContext(account, teamId)
+      if ('error' in ctx) return { status: 400, payload: { ok: false, error: ctx.error } }
+      const player = ctx.team.players.find(p => p.id === playerId)
+      if (!player) return { status: 400, payload: { ok: false, error: '球员不在该俱乐部' } }
+      const wageShare = Number(body.wageShare ?? 1)
+      const share: 0.5 | 0.75 | 1.0 = wageShare === 0.5 ? 0.5 : wageShare === 0.75 ? 0.75 : 1.0
+      const promisedRole = body.promisedRole === 'star' || body.promisedRole === 'rotation' ? body.promisedRole : 'first-team'
+      const res = loanInFromAIClub({
+        game: ctx.game,
+        team: ctx.team,
+        player,
+        wageShare: share,
+        promisedRole,
+        futureFee: typeof body.futureFee === 'number' ? body.futureFee : undefined,
+        mandatoryBuy: body.mandatoryBuy === true,
+        now: at,
+      })
+      if (!res.ok) return { status: 400, payload: res }
+      commitStagedTeamToWorld(account, ctx.game, teamId, ctx.previousTeams)
+      return { status: 200, payload: res }
+    }
+    if (action === 'loan-out') {
+      const playerId = String(body.playerId ?? '')
+      const clubs = sharedMarketClubs(undefined, at)
+      const res = offerLoanOutToAI({ game: account.game, playerId, clubs, now: at })
+      if (!res.ok) return { status: 400, payload: res }
+      syncAccountMutation(account, true)
+      return { status: 200, payload: res }
+    }
+    if (action === 'buy-option') {
+      const agreementId = String(body.agreementId ?? '')
+      const res = exerciseLoanBuyOption(account.game, agreementId, sharedWorld.aiClubs)
+      if (!res.ok) return { status: 400, payload: res }
+      syncAccountMutation(account, true)
+      return { status: 200, payload: res }
+    }
+    if (action === 'recall') {
+      const agreementId = String(body.agreementId ?? '')
+      const teamsList = Object.values(sharedWorld.teams ?? {})
+      const res = recallLoanOutPlayer(account.game, agreementId, teamsList)
+      if (!res.ok) return { status: 400, payload: res }
+      syncAccountMutation(account, true)
+      return { status: 200, payload: res }
+    }
+    return { status: 400, payload: { ok: false, error: '无效的租借操作类型' } }
   }
 
   /** 直播播完后到比分公布之间最多留多久（公布本来就在播完那一刻，这只是防止出现空档）。 */
@@ -3908,6 +4215,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
     game.scoutReports = visibleScoutReports(original, now()) as GameState['scoutReports']
+    if (original.transferOffers?.length) {
+      game.transferOffers = original.transferOffers.map(({ aiMaxWillingness: _omit, ...rest }) => rest)
+    }
     const cacheEpoch = `${original.namesVersion ?? 0}:${original.traitsVersion ?? 0}:${original.attrsVersion ?? 0}:${sharedTeamsPublicVersion}`
     game.aiTeams = original.aiTeams.map((team) => projectAiTeamCached(team, slim, cacheEpoch))
     if (slim) {
@@ -4598,6 +4908,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
       const teams = rolloverOwnerlessTeams(next, teamSeed, survivedAITeams, sharedWorld.aiClubs, excludedForAI, managedClubIds)
+      ensureAIClubContracts(Object.values(teams), next.clubs, next.seasonIndex, sharedWorld.seed)
       for (const { clubId, game } of drafts) {
         teams[clubId] = { ...teams[clubId], players: structuredClone(game.roster), lineup: structuredClone(game.lineup) }
       }
@@ -4666,8 +4977,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.matchBook!.suspensions = {}
       sharedWorld.matchBook!.yellowCounts = {}
       sharedWorld.matchBook!.cupDiscipline = {}
-      // 电脑球队也过了一个赛季：清掉已经并进名单的签入，账本和设施继续滚，并按新赛季级别发放商店技能书、核对球星守恒。
-      for (const state of Object.values(sharedWorld.aiClubs ?? {})) state.signings = []
+      // 电脑球队也过了一个赛季：清掉已经并进名单的签入，滚动 AI FFP 赛季状态，账本和设施继续滚，并按新赛季级别发放商店技能书、核对球星守恒。
+      for (const [clubId, state] of Object.entries(sharedWorld.aiClubs ?? {})) {
+        state.signings = []
+        state.ffp = rollFfpForNextSeason(state.ffp, next.seasonIndex, Boolean(next.promotedToChampionsIds?.includes(clubId))).next
+      }
       grantAllAISeasonShopBooks(next, sharedWorld.aiClubs, sharedWorld.seed, sharedWorld.owners)
       syncWorldAIAchievements(next, sharedWorld.aiClubs, teams, now(), sharedWorld.owners)
       sharedWorld.reserveStars ??= []
@@ -4924,7 +5238,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const team = sharedWorld.teams[item.id]
       const state = sharedWorld.aiClubs[item.id]
       for (let round = 1; round <= aiRounds; round++) {
-        advanceAIClub(state, item, team, 1, splitSeed(sharedWorld.seed, `ai-advance-${item.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed)
+        advanceAIClub(state, item, team, 1, splitSeed(sharedWorld.seed, `ai-advance-${item.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round)
       }
       if (team) {
         refreshAILineup(team)
@@ -5270,10 +5584,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           await sendJson(outcome.ok ? 200 : 400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
-        if (body.action === 'buy_free_agent') return json(res, 400, { error: '联机时自由球员要竞拍，请用 bid_free_agent 出价' })
+        if (body.action === 'buy_free_agent') return json(res, 400, { error: '联机时自由球星请走竞拍（bid_free_agent / proxy_bid_free_agent），普通自由球员可走 direct_sign_free_agent 直签' })
         if (body.action === 'bid_free_agent') {
           const bid = bidFor(agentAccount, body.playerId, body.amount)
           await sendJson(bid.ok ? 200 : 400, { ...bid, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'proxy_bid_free_agent') {
+          const bid = proxyBidFor(agentAccount, body.playerId, body.maxBid ?? body.amount)
+          await sendJson(bid.ok ? 200 : 400, { ...bid, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'direct_sign_free_agent') {
+          const reply = directSignFreeAgentOnline(agentAccount, body.playerId)
+          await sendJson(reply.status, { ...reply.payload, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
         /** 全服信息：世界页、球队详情里能看到的所有球队名单、积分榜与赛程。 */
@@ -5292,6 +5616,75 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         if (body.action === 'sign_club_player' || body.action === 'respond_offer') {
           const reply = body.action === 'sign_club_player' ? buyFromAIClub(agentAccount, body) : answerOffer(agentAccount, body)
+          await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'transfer_intel') {
+          const reply = transferIntelOnline(agentAccount, String(body.teamId ?? ''), String(body.playerId ?? ''))
+          await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'transfer_negotiate') {
+          const reply = transferNegotiateOnline(agentAccount, body)
+          await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'trigger_release_clause') {
+          const reply = releaseClauseOnline(agentAccount, body)
+          await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'sign_bosman') {
+          const reply = bosmanOnline(agentAccount, body)
+          await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'offer_player_out') {
+          const out = offerPlayerOutToClubs({
+            game: agentAccount.game,
+            playerId: String(body.playerId ?? ''),
+            clubs: sharedMarketClubs(undefined, now()),
+            askingPrice: typeof body.askingPrice === 'number' ? body.askingPrice : undefined,
+            quickClear: body.quickClear === true,
+            now: now(),
+            season: serverSeason(),
+            round: settledWorldRound(),
+          })
+          if (out.ok) syncAccountMutation(agentAccount, false)
+          await sendJson(out.ok ? 200 : 400, { ...out, result: out, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'offer_bidwar') {
+          const out = offerOutAtExistingOffer({
+            game: agentAccount.game,
+            offerId: String(body.offerId ?? ''),
+            clubs: sharedMarketClubs(undefined, now()),
+            now: now(),
+            season: serverSeason(),
+            round: settledWorldRound(),
+          })
+          if (out.ok) syncAccountMutation(agentAccount, false)
+          await sendJson(out.ok ? 200 : 400, { ...out, result: out, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'counter_offer') {
+          const offer = agentAccount.game.transferOffers?.find(o => o.id === String(body.offerId ?? ''))
+          const buyer = offer ? sharedMarketClubs([offer.clubId], now())[0] : undefined
+          const res = counterIncomingOffer({
+            game: agentAccount.game,
+            offerId: String(body.offerId ?? ''),
+            counter: body.structured as StructuredOffer,
+            buyer,
+            now: now(),
+            season: serverSeason(),
+            round: settledWorldRound(),
+          })
+          if (res.ok) syncAccountMutation(agentAccount, res.status === 'accepted')
+          await sendJson(res.ok ? 200 : 400, { ...res, result: res, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'loan_action') {
+          const reply = loanActionOnline(agentAccount, body)
           await sendJson(reply.status, { ...reply.payload, result: reply.payload, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
@@ -5405,6 +5798,180 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/transfer/not-for-sale' && req.method === 'POST') {
       advanceAccount(account)
       const reply = toggleNotForSale(account, await readJsonBody(req))
+      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/ffp/registration' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const ids = Array.isArray(body.registeredIds) ? body.registeredIds.filter((id): id is string => typeof id === 'string') : []
+      const res = setFfpRegistration(account.game, ids, now())
+      if (res.ok) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/ffp/compliance-reset' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const ids = Array.isArray(body.playerIds) ? body.playerIds.filter((id): id is string => typeof id === 'string') : undefined
+      const res = executeFfpComplianceReset(account.game, ids)
+      if (res.ok) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/ffp/auto-cards' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const target = typeof body.targetLimit === 'number' && Number.isFinite(body.targetLimit) ? body.targetLimit : undefined
+      const res = autoOptimizeFfpCards(account.game, target)
+      if (res.changed > 0) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/ffp/pay-arrears' && req.method === 'POST') {
+      advanceAccount(account)
+      const res = payFfpTaxArrears(account.game)
+      if (res.ok) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/board/extra-budget' && req.method === 'POST') {
+      advanceAccount(account)
+      const res = requestExtraTransferBudget(account.game)
+      if (res.ok) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/intel' && req.method === 'GET') {
+      advanceAccount(account)
+      const teamId = url.searchParams.get('teamId') ?? ''
+      const playerId = url.searchParams.get('playerId') ?? ''
+      const reply = transferIntelOnline(account, teamId, playerId)
+      await sendJson(reply.status, reply.payload, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/negotiate' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const reply = transferNegotiateOnline(account, body)
+      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/release-clause' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const reply = releaseClauseOnline(account, body)
+      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/bosman' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const reply = bosmanOnline(account, body)
+      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/offer-out' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const res = offerPlayerOutToClubs({
+        game: account.game,
+        playerId: String(body.playerId ?? ''),
+        clubs: sharedMarketClubs(undefined, now()),
+        askingPrice: typeof body.askingPrice === 'number' ? body.askingPrice : undefined,
+        quickClear: body.quickClear === true,
+        now: now(),
+        season: serverSeason(),
+        round: settledWorldRound(),
+      })
+      if (res.ok) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/offer-bidwar' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const res = offerOutAtExistingOffer({
+        game: account.game,
+        offerId: String(body.offerId ?? ''),
+        clubs: sharedMarketClubs(undefined, now()),
+        now: now(),
+        season: serverSeason(),
+        round: settledWorldRound(),
+      })
+      if (res.ok) syncAccountMutation(account, false)
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/counter' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const offer = account.game.transferOffers?.find(o => o.id === String(body.offerId ?? ''))
+      const buyer = offer ? sharedMarketClubs([offer.clubId], now())[0] : undefined
+      const res = counterIncomingOffer({
+        game: account.game,
+        offerId: String(body.offerId ?? ''),
+        counter: body.structured as StructuredOffer,
+        buyer,
+        now: now(),
+        season: serverSeason(),
+        round: settledWorldRound(),
+      })
+      if (res.ok) syncAccountMutation(account, res.status === 'accepted')
+      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/status' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const status = String(body.status ?? 'open')
+      if (!['open', 'not-for-sale', 'listed', 'loan-listed'].includes(status)) {
+        return json(res, 400, { ok: false, error: '无效的球员转会状态' })
+      }
+      const out = setPlayerTransferStatus(account.game, String(body.playerId ?? ''), status as PlayerTransferStatus, {
+        askingPrice: typeof body.askingPrice === 'number' ? body.askingPrice : undefined,
+        autoRejectBelow: typeof body.autoRejectBelow === 'number' ? body.autoRejectBelow : undefined,
+      })
+      if (out.ok) syncAccountMutation(account, false)
+      await sendJson(out.ok ? 200 : 400, { ...out, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/office-dialog' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const choice = String(body.choice ?? '')
+      if (choice !== 'renew' && choice !== 'set-asking' && choice !== 'hard-reject') {
+        return json(res, 400, { ok: false, error: '无效的对话选择' })
+      }
+      const out = resolveOfferOfficeDialog(
+        account.game,
+        choice,
+        typeof body.askingPrice === 'number' ? body.askingPrice : undefined,
+        now(),
+      )
+      if (out.ok) syncAccountMutation(account, false)
+      await sendJson(out.ok ? 200 : 400, { ...out, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
+    if (url.pathname === '/api/transfer/loan' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const reply = loanActionOnline(account, body)
       await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
       return
     }
@@ -5619,6 +6186,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       advanceAccount(account)
       const bid = bidFor(account, body.playerId, body.amount)
       json(res, bid.ok ? 200 : 400, { ...bid, ...marketPayload() })
+      return
+    }
+
+    if (url.pathname === '/api/market/proxy-bid' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const bid = proxyBidFor(account, body.playerId, body.maxBid ?? body.amount)
+      json(res, bid.ok ? 200 : 400, { ...bid, ...marketPayload() })
+      return
+    }
+
+    if (url.pathname === '/api/market/direct-sign' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const reply = directSignFreeAgentOnline(account, body.playerId)
+      await sendJson(reply.status, { ...reply.payload, ...marketPayload(), revision: account.revision, game: publicGame(account) }, true)
       return
     }
 
@@ -6918,10 +7501,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (incomingGame.market?.listings?.some((listing) => isTsubasaPlayer(listing.player))) {
         return json(res, 400, { error: '足球小将联动球员不允许出售', revision: account.revision, game: publicGame(account) })
       }
-      // 报价、报价冷却、非卖品标记、出场记录、球员的不满都以服务器为准。
+      // 报价、报价冷却、非卖品标记、出场记录、球员的不满、FFP 及转会账本都以服务器为准。
       incomingGame.transferOffers = account.game.transferOffers
       incomingGame.offerCooldowns = account.game.offerCooldowns
       incomingGame.notForSalePlayerIds = account.game.notForSalePlayerIds
+      incomingGame.ffp = account.game.ffp
+      incomingGame.boardExtraBudgetSeason = account.game.boardExtraBudgetSeason
+      incomingGame.ffpTrustPenaltyAppliedSeason = account.game.ffpTrustPenaltyAppliedSeason
+      incomingGame.transferLedger = account.game.transferLedger
+      incomingGame.negotiationSessions = account.game.negotiationSessions
+      incomingGame.offerOfficeDialog = account.game.offerOfficeDialog
+      if (account.game.economy) {
+        const incomingEcon = economyOf(incomingGame)
+        if (account.game.economy.ffpTaxArrears !== undefined) incomingEcon.ffpTaxArrears = account.game.economy.ffpTaxArrears
+        else delete incomingEcon.ffpTaxArrears
+        if (account.game.economy.lastFfpTax !== undefined) incomingEcon.lastFfpTax = account.game.economy.lastFfpTax
+        if (account.game.economy.lastFfpRevenueWithheld !== undefined) incomingEcon.lastFfpRevenueWithheld = account.game.economy.lastFfpRevenueWithheld
+        if (account.game.economy.transferDebtArrears !== undefined) incomingEcon.transferDebtArrears = account.game.economy.transferDebtArrears
+        else delete incomingEcon.transferDebtArrears
+      }
       // 私有显示位置走独立校验接口；普通保存不能覆盖或伪造，并清理已离队球员的选项。
       if (account.game.playerDisplayPositions) {
         const ownIds = new Set(incomingGame.roster.map(player => player.id))
@@ -6959,6 +7557,42 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           player.recoveryAt = known.recoveryAt
           player.energy = known.energy
           player.energyAt = known.energyAt
+          if (known.acquiredMeta) player.acquiredMeta = known.acquiredMeta
+          else delete player.acquiredMeta
+          if (known.loan) player.loan = known.loan
+          else delete player.loan
+          if (known.youthOrigin) {
+            player.youthOrigin = {
+              ...(player.youthOrigin ?? known.youthOrigin),
+              originClubId: known.youthOrigin.originClubId,
+              originAccountId: known.youthOrigin.originAccountId,
+              continuousClubLoyalty: known.youthOrigin.continuousClubLoyalty,
+            }
+          }
+          if (known.contract && player.contract) {
+            const renewed = (player.contract.renewals ?? 0) > (known.contract.renewals ?? 0)
+            player.contract.releaseClause = known.contract.releaseClause
+            player.contract.relegationReleaseClause = known.contract.relegationReleaseClause
+            player.contract.promise = known.contract.promise
+            if (renewed) {
+              player.contract.lastRenewedSeason = serverSeason()
+              player.contract.lastRenewedRound = worldRound()
+            } else {
+              player.contract.lastRenewedSeason = known.contract.lastRenewedSeason
+              player.contract.lastRenewedRound = known.contract.lastRenewedRound
+            }
+          }
+          const cardLock = account.game.ffp?.cardCapLocks?.[player.id]
+          if (cardLock && cardLock.untilRound > worldRound()) {
+            const gk = player.positions.GK > 0
+            if (caOf(player.attrs, gk) > cardLock.maxCa + 0.5) {
+              player.attrs = known.attrs
+              player.skills = known.skills
+              player.skillTiers = known.skillTiers
+              player.version = known.version
+              player.equippedCardId = known.equippedCardId
+            }
+          }
         } else {
           delete player.recoveryAt
           player.energyAt ??= now()

@@ -6,6 +6,7 @@ import { FORMATIONS } from './data/formations.ts'
 import { detailedPositionValue, effectiveSlotPosition } from './detailed-positions.ts'
 import { repairAIStartingLineup } from './squad.ts'
 import { AI_BUY_RESERVE_START_SEASON, aiBuysLeft, aiBuysUsed } from './transfer-rules.ts'
+import { summarizeAISquadStats } from './ai-club.ts'
 import type { AIClubState, AITeam, Player, SeasonState } from './types.ts'
 
 export const AI_RECRUITMENT_POLICY = {
@@ -74,6 +75,7 @@ export function aiRecruitmentContext({ team, state, season, settledRound, now, a
     team, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
     current, projected, projectedIds, projectedAvailable, isAvailable,
     currentStarting, projectedStarting, currentDepth, depth, fillsStarting,
+    squadStats: summarizeAISquadStats(projected),
     commitments, committedFunds, availableBudget: state.economy.balance - committedFunds,
     spentSlots: aiBuysUsed(state, season), ordinaryBuysLeft, maxBuysLeft, buysLeft,
   }

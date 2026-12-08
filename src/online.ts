@@ -54,7 +54,7 @@ export const onlineState: {
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
-export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number }
+export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
 export type AITransferOffer = {
   teamId: string
   teamName: string
@@ -1467,6 +1467,108 @@ export async function respondOfferOnline(offerId: string, accept: boolean, markN
 /** 联机设置或取消阵中球员的「非卖品」标记（AI 不再对其发报价）。 */
 export async function setPlayerNotForSaleOnline(playerId: string, notForSale: boolean): Promise<GameState> {
   return onlineGameAction('/api/transfer/not-for-sale', { playerId, notForSale })
+}
+
+export async function setFfpRegistrationOnline(registeredIds: string[]): Promise<GameState> {
+  return onlineGameAction('/api/ffp/registration', { registeredIds })
+}
+
+export async function executeFfpComplianceResetOnline(playerIds?: string[]): Promise<GameState> {
+  return onlineGameAction('/api/ffp/compliance-reset', playerIds ? { playerIds } : {})
+}
+
+export async function autoOptimizeFfpCardsOnline(targetLimit?: number): Promise<GameState> {
+  return onlineGameAction('/api/ffp/auto-cards', targetLimit !== undefined ? { targetLimit } : {})
+}
+
+export async function payFfpTaxArrearsOnline(): Promise<GameState> {
+  return onlineGameAction('/api/ffp/pay-arrears', {})
+}
+
+export async function requestExtraBudgetOnline(): Promise<GameState> {
+  return onlineGameAction('/api/board/extra-budget', {})
+}
+
+export async function fetchTransferIntelOnline(teamId: string, playerId: string): Promise<{
+  clubIntel: import('./game/transfer-negotiation.ts').ClubEnquiryIntel
+  agentIntel: import('./game/transfer-negotiation.ts').AgentAvailabilityIntel
+}> {
+  return requestJson(`/api/transfer/intel?teamId=${encodeURIComponent(teamId)}&playerId=${encodeURIComponent(playerId)}`, { cache: 'no-store' })
+}
+
+export async function negotiateTransferOnline(body: Record<string, unknown>, onResult?: (res: unknown) => void): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/transfer/negotiate', body, ACTION_TIMEOUT_MS, onResult)
+}
+
+export async function triggerReleaseClauseOnline(teamId: string, playerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/transfer/release-clause', { teamId, playerId }, ACTION_TIMEOUT_MS, onResult)
+}
+
+export async function signBosmanOnline(teamId: string, playerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/transfer/bosman', { teamId, playerId }, ACTION_TIMEOUT_MS, onResult)
+}
+
+export async function offerPlayerOutOnline(
+  body: { playerId: string; askingPrice?: number; quickClear?: boolean },
+  onResult?: (res: unknown) => void,
+): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/transfer/offer-out', body, ACTION_TIMEOUT_MS, onResult)
+}
+
+export async function offerBidwarOnline(offerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/transfer/offer-bidwar', { offerId }, ACTION_TIMEOUT_MS, onResult)
+}
+
+export async function counterOfferOnline(
+  offerId: string,
+  structured: import('./game/types.ts').StructuredOffer,
+  onResult?: (res: unknown) => void,
+): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/transfer/counter', { offerId, structured }, ACTION_TIMEOUT_MS, onResult)
+}
+
+export async function setTransferStatusOnline(body: {
+  playerId: string
+  status: import('./game/types.ts').PlayerTransferStatus
+  askingPrice?: number
+  autoRejectBelow?: number
+}): Promise<GameState> {
+  return onlineGameAction('/api/transfer/status', body)
+}
+
+export async function resolveOfficeDialogOnline(
+  choice: 'renew' | 'set-asking' | 'hard-reject',
+  askingPrice?: number,
+): Promise<GameState> {
+  return onlineGameAction('/api/transfer/office-dialog', { choice, ...(askingPrice !== undefined ? { askingPrice } : {}) })
+}
+
+export async function loanActionOnline(body: Record<string, unknown>): Promise<GameState> {
+  return onlineGameAction('/api/transfer/loan', body)
+}
+
+export async function proxyBidOnline(playerId: string, maxBid: number): Promise<MarketMessage & { proxyAutoOutbid?: boolean }> {
+  await flushOnlineNow()
+  const data = await requestJson<MarketMessage & { proxyAutoOutbid?: boolean }>('/api/market/proxy-bid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId, maxBid }),
+  })
+  applyMarket(data)
+  return data
+}
+
+export async function directSignOnline(playerId: string): Promise<GameState> {
+  await requireSyncedOnline()
+  return submitGameAction('/api/market/direct-sign', { playerId }, ACTION_TIMEOUT_MS, (data) => {
+    if (data && typeof data === 'object' && 'auctions' in data) applyMarket(data as MarketMessage)
+  })
 }
 
 export async function setPlayerDisplayPositionOnline(playerId: string, position: DetailedPosition | null): Promise<GameState> {

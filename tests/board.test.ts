@@ -43,6 +43,7 @@ import { bestMarketValue, buyFreeAgent, listPlayer, renewContract, settleMarket 
 import { isOnMarketToday } from '../src/game/market-window.ts'
 import { minimumBid, placeBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
 import { respondToOffer, type MarketClub } from '../src/game/transfers.ts'
+import { applySolidarityTax } from '../src/game/transfer-rules.ts'
 import { MIN_SQUAD } from '../src/game/squad.ts'
 import { advanceWorldSeason, createWorldGame, ensurePromotionPlayoff, simulateOtherDivisions, syncPlayerDivision, wageForPlayer, worldWageBill } from '../src/game/world.ts'
 import { createAIClub } from '../src/game/ai-club.ts'
@@ -552,7 +553,7 @@ describe('独立设施预算、独立转会预算与严格工资帽', () => {
     const beforeOfferBudget = mandate.transferBudget
     const offerRes = respondToOffer(game, 'offer-board-test', true, 2000, buyer, 2)
     expect(offerRes.ok).toBe(true)
-    expect(economy.balance).toBe(balBeforeOffer + 100_000)
+    expect(economy.balance).toBe(balBeforeOffer + applySolidarityTax(100_000).net)
     expect(mandate.transferBudget).toBe(beforeOfferBudget)
   })
 

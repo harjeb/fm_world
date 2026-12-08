@@ -15,6 +15,12 @@ export type ScoutReport = {
   estimatedAttrs: Attributes; snapshotLabel: string
   /** 考察开始时的风格烙印公开进度；旧报告没有该字段。 */
   styleImprint?: StyleImprint
+  /** S5 FM 转会情报：考察俱乐部/转会目标时顺带查清解约金与合同到期。 */
+  intel?: {
+    releaseClause?: number
+    relegationReleaseClause?: number
+    expiresSeason?: number
+  }
 }
 
 /** 球探耗时：days 为内部 2h 基准倍率，hours 为展示用现实小时数（8h / 6h / 4h / 2h / 1h）。 */
@@ -89,6 +95,15 @@ export function startScouting(game: GameState, player: Player, target: ScoutTarg
     positions: { ...player.positions }, ...(player.detailedPositions ? { detailedPositions: { ...player.detailedPositions } } : {}),
     isGk, estimatedAttrs, snapshotLabel: player.version > 0 ? `装备版本 v${player.version}` : '原始版本',
     ...(player.styleImprint ? { styleImprint: { ...player.styleImprint } } : {}),
+    ...((target.source === 'club' || target.source === 'transfer') && (player.contract?.releaseClause || player.contract?.relegationReleaseClause || player.contract?.expiresSeason)
+      ? {
+          intel: {
+            ...(player.contract?.releaseClause ? { releaseClause: player.contract.releaseClause } : {}),
+            ...(player.contract?.relegationReleaseClause ? { relegationReleaseClause: player.contract.relegationReleaseClause } : {}),
+            ...(player.contract?.expiresSeason ? { expiresSeason: player.contract.expiresSeason } : {}),
+          },
+        }
+      : {}),
   }
   economy.balance -= config.fee
   game.economy = economy
@@ -107,12 +122,19 @@ export function scoutKeepsOnMarket(game: Pick<GameState, 'scoutReports' | 'seaso
 }
 
 /** Pending reports intentionally have no position data or estimates. All returned objects are detached. */
-export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'estimatedAttrs' | 'isGk'>
+export type VisibleScoutReport = ScoutReport | Omit<ScoutReport, 'positions' | 'detailedPositions' | 'estimatedAttrs' | 'isGk' | 'intel'>
 export function visibleScoutReports(game: GameState, now: number): VisibleScoutReport[] {
   if (!Array.isArray(game.scoutReports)) return []
   return game.scoutReports.map(report => {
-    const { positions, detailedPositions, estimatedAttrs, isGk, ...metadata } = report
+    const { positions, detailedPositions, estimatedAttrs, isGk, intel, ...metadata } = report
     if (!Number.isFinite(now) || now < report.readyAt) return metadata
-    return { ...metadata, positions: { ...positions }, ...(detailedPositions ? { detailedPositions: { ...detailedPositions } } : {}), estimatedAttrs: { ...estimatedAttrs }, isGk }
+    return {
+      ...metadata,
+      positions: { ...positions },
+      ...(detailedPositions ? { detailedPositions: { ...detailedPositions } } : {}),
+      estimatedAttrs: { ...estimatedAttrs },
+      isGk,
+      ...(intel ? { intel: { ...intel } } : {}),
+    }
   })
 }

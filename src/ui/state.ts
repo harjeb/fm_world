@@ -1,4 +1,4 @@
-import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier, TierId } from '../game/types.ts'
+import type { AttrKey, AutoSubPlan, DetailedPosition, GameState, Lineup, Position, PositionLine, SkillId, SkillTier, TierId, TransferNegotiationSession } from '../game/types.ts'
 import type { ChatShareRequest } from '../game/chat.ts'
 import { loadGame, setTeamPickPending } from '../game/state.ts'
 import { ensureLegendBooks } from '../game/legend-books.ts'
@@ -8,12 +8,13 @@ import { ensureAchievements } from '../game/achievements.ts'
 import { restoreActiveEngine } from '../game/actions.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
+import type { AgentAvailabilityIntel, ClubEnquiryIntel } from '../game/transfer-negotiation.ts'
 import type { LegendTeamDef } from '../game/data/legend-teams.ts'
 import type { YouthGuidanceId } from '../game/youth-guidance.ts'
 
-/** 谈判弹窗的状态：报价和承诺放在这里，成功率每次重绘时重算。 */
+/** 谈判弹窗的状态：报价和承诺放在这里，支持多阶段 FM 结构化谈判、代理最高竞价与条款商谈。 */
 export type NegotiationDraft = {
-  kind: 'free' | 'club' | 'bid'
+  kind: 'free' | 'club' | 'bid' | 'pre-contract'
   playerId: string
   clubId?: string
   asking: number
@@ -25,6 +26,20 @@ export type NegotiationDraft = {
   message?: string
   /** 上一次掷骰的成功率，失败后用来说明“当时是 62%”。 */
   lastChance?: number
+  session?: TransferNegotiationSession
+  clubIntel?: ClubEnquiryIntel
+  agentIntel?: AgentAvailabilityIntel
+  upfront?: number
+  installmentsTotal?: number
+  sellOnPct?: number
+  swapIds?: string[]
+  addOnApps?: number
+  addOnTitle?: number
+  wage?: number
+  signingFee?: number
+  releaseClause?: number
+  years?: number
+  isProxyBid?: boolean
 }
 import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
@@ -33,9 +48,10 @@ import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishe
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
 export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
 export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
-export type ClubTab = 'board' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
+export type ClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
-export type TransferTab = 'market' | 'free' | 'ai' | 'offers'
+export type TransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger' | 'market' | 'ai'
+export type RadarQuickFilter = 'all' | 'ffp' | 'expiring' | 'free-eligible' | 'clause' | 'loanable'
 export type FreeTransferSortKey = 'ca' | 'age' | 'price' | 'pos' | 'name'
 export type AiTransferSortKey = 'ca' | 'age' | 'asking' | 'value' | 'minutes' | 'pos' | 'name'
 export type SellTransferSortKey = 'ca' | 'value' | 'suggested' | 'pos' | 'name'
@@ -80,6 +96,11 @@ export type UIState = {
   sellPos: PositionFilter
   sellSort: SellTransferSortKey
   sellSortDir: 1 | -1
+  radarFilter: RadarQuickFilter
+  ffpRegDraft: string[] | null
+  offerCounterDraft: { offerId: string; upfront: number; instTotal: number; sellOnPct: number } | null
+  officeDialogAskingDraft: string
+  quickClearOpen: boolean
   academySearch: string
   academyPos: PositionFilter
   academyEra: string
@@ -292,6 +313,11 @@ export const ui: UIState = {
   sellPos: 'ALL',
   sellSort: 'ca',
   sellSortDir: -1,
+  radarFilter: 'all',
+  ffpRegDraft: null,
+  offerCounterDraft: null,
+  officeDialogAskingDraft: '',
+  quickClearOpen: false,
   academySearch: '',
   academyPos: 'ALL',
   academyEra: 'ALL',

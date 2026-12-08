@@ -1,19 +1,27 @@
 import type { GameState, MatchRecord, Player, PlayerMatchStats } from './types.ts'
-import { basePlayerMarketValue, VALUE_CAP } from './pricing.ts'
+import { basePlayerMarketValue, isRealStarValuation, VALUE_CAP } from './pricing.ts'
 import { isOfficialPlayerStatRecord } from './player-stats.ts'
 import { performanceRating } from './match/performance.ts'
+import { STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP } from './style-imprint.ts'
 import { isYouthTrainee } from './youth.ts'
 
 export const MARKET_FORM_MATCHES = 10
 const NEUTRAL_RATING = 6.3
 const FULL_MATCH_MINUTES = 90
 
-export type MarketValueGame = Partial<Pick<GameState, 'cards' | 'roster' | 'season' | 'matchHistory' | 'challengeHistory'>>
+export const VALUATION_TOTAL_DELTA_MIN = -0.35
+export const VALUATION_TOTAL_DELTA_MAX = 0.20
+
+export type MarketValueGame = Partial<Pick<GameState, 'cards' | 'roster' | 'season' | 'matchHistory' | 'challengeHistory' | 'world'>>
 export type MarketValuation = {
   value: number
   baseValue: number
   /** 实际身价相对底价的变化（百分比，含原有价格上下限）。 */
   changePercent: number
+  /** 单一有界加法三因子明细：表现 / 风格烙印 / 合同剩余年限。 */
+  formDelta: number
+  imprintDelta: number
+  contractDelta: number
   recentAverage: number | null
   recentRatedMatches: number
   seasonAverage: number | null
@@ -90,21 +98,88 @@ function readSamples(game: MarketValueGame): Map<string, PlayerSamples> {
 }
 
 function adjustment(avg: number | null, minutes: number, fullWeight: number): number {
-  return avg === null ? 0 : clamp((avg - NEUTRAL_RATING) * 0.13, -0.2, 0.25) * Math.min(1, minutes / fullWeight)
+  return avg === null ? 0 : clamp((avg - NEUTRAL_RATING) * 0.13, -0.20, 0.15) * Math.min(1, minutes / fullWeight)
 }
 
-/** Player-club valuation only: original CA anchor, official performance, bounded and shrunk on small samples. */
+export function imprintValueDelta(player: Pick<Player, 'styleImprint'>): number {
+  const xp = player.styleImprint?.xp ?? 0
+  if (xp >= STYLE_IMPRINT_MAX_XP) return 0.06
+  if (xp >= STYLE_IMPRINT_GOLD_XP) return 0.03
+  return 0
+}
+
+export function contractValueDelta(player: Pick<Player, 'contract'>, seasonIndex: number): number {
+  if (!player.contract?.expiresSeason) return 0
+  const remaining = player.contract.expiresSeason - seasonIndex
+  return remaining <= 1 ? -0.20 : 0
+}
+
+/** 真实 AI 收购封顶价（真球星最高 1.20×，青训与随机人最高 1.00×，绝不催生通胀泡沫）。 */
+export function aiAcquisitionCapValue(player: Player, effectiveValue: number): number {
+  const capRatio = isRealStarValuation(player) ? 1.20 : 1.00
+  return Math.min(VALUE_CAP, Math.round(effectiveValue * capRatio / 1_000) * 1_000)
+}
+
+/** S5 有界加法动态估值：锚定原始 CA 底价，叠加表现 (-20%~+15%) + 烙印 (0/+3%/+6%) + 合同年限 (0/-20%)，总上浮硬锁 +20%。 */
 export function marketValuation(game: MarketValueGame, player: Player): MarketValuation {
   const baseValue = basePlayerMarketValue(player)
-  const form = baseValue && !isYouthTrainee(player) && game.roster?.some(item => item.id === player.id) ? readSamples(game).get(player.id) : undefined
-  if (!form) return { value: baseValue, baseValue, changePercent: 0, recentAverage: null, recentRatedMatches: 0, seasonAverage: null, seasonRatedMatches: 0, usesPreviousSeason: false }
+  const own = Boolean(baseValue && !isYouthTrainee(player) && game.roster?.some(item => item.id === player.id))
+  const form = own ? readSamples(game).get(player.id) : undefined
+  if (!own) {
+    return {
+      value: baseValue,
+      baseValue,
+      changePercent: 0,
+      formDelta: 0,
+      imprintDelta: 0,
+      contractDelta: 0,
+      recentAverage: null,
+      recentRatedMatches: 0,
+      seasonAverage: null,
+      seasonRatedMatches: 0,
+      usesPreviousSeason: false,
+    }
+  }
+  const currentSeason = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const imprintDelta = imprintValueDelta(player)
+  const contractDelta = contractValueDelta(player, currentSeason)
+  if (!form) {
+    const totalDelta = clamp(imprintDelta + contractDelta, VALUATION_TOTAL_DELTA_MIN, VALUATION_TOTAL_DELTA_MAX)
+    const value = clamp(Math.round(baseValue * (1 + totalDelta) / 1_000) * 1_000, 1_000, VALUE_CAP)
+    return {
+      value,
+      baseValue,
+      changePercent: baseValue ? (value / baseValue - 1) * 100 : 0,
+      formDelta: 0,
+      imprintDelta,
+      contractDelta,
+      recentAverage: null,
+      recentRatedMatches: 0,
+      seasonAverage: null,
+      seasonRatedMatches: 0,
+      usesPreviousSeason: false,
+    }
+  }
   const { recent, current, previous } = form
   // Fade the previous season out over the first five full-match equivalents in the new season.
   const previousWeight = Math.min(450, previous.minutes) * Math.max(0, 1 - current.minutes / 450)
   const seasonMinutes = current.minutes + previousWeight
   const seasonAverage = seasonMinutes ? (current.sum + (previous.minutes ? previous.sum / previous.minutes * previousWeight : 0)) / seasonMinutes : null
   const recentAverage = recent.minutes ? recent.sum / recent.minutes : null
-  const delta = 0.6 * adjustment(recentAverage, recent.minutes, 450) + 0.4 * adjustment(seasonAverage, seasonMinutes, 900)
-  const value = clamp(Math.round(baseValue * (1 + delta) / 1_000) * 1_000, 1_000, VALUE_CAP)
-  return { value, baseValue, changePercent: (value / baseValue - 1) * 100, recentAverage, recentRatedMatches: recent.rated, seasonAverage, seasonRatedMatches: current.rated + (previousWeight > 0 ? previous.rated : 0), usesPreviousSeason: previousWeight > 0 }
+  const formDelta = clamp(0.6 * adjustment(recentAverage, recent.minutes, 450) + 0.4 * adjustment(seasonAverage, seasonMinutes, 900), -0.20, 0.15)
+  const totalDelta = clamp(formDelta + imprintDelta + contractDelta, VALUATION_TOTAL_DELTA_MIN, VALUATION_TOTAL_DELTA_MAX)
+  const value = clamp(Math.round(baseValue * (1 + totalDelta) / 1_000) * 1_000, 1_000, VALUE_CAP)
+  return {
+    value,
+    baseValue,
+    changePercent: (value / baseValue - 1) * 100,
+    formDelta,
+    imprintDelta,
+    contractDelta,
+    recentAverage,
+    recentRatedMatches: recent.rated,
+    seasonAverage,
+    seasonRatedMatches: current.rated + (previousWeight > 0 ? previous.rated : 0),
+    usesPreviousSeason: previousWeight > 0,
+  }
 }

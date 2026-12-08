@@ -66,8 +66,8 @@ describe('世界 AI 转会界面', () => {
     ui.negotiation.value = preview.value
     const dialog = renderNegotiationOverlay()
     expect(dialog).toContain(team.name)
-    expect(dialog).toContain('俱乐部这关')
-    expect(dialog).toContain(`${(Math.round(preview.chance * 1000) / 10).toFixed(1)}%`)
+    expect(dialog).toContain('阶段 1 / 2')
+    expect(dialog).toContain(`${Math.round(preview.club.chance * 100)}%`)
     expect(game.aiTeams.map(item => item.id)).toEqual(before)
   })
 
@@ -92,17 +92,16 @@ describe('世界 AI 转会界面', () => {
     expect(renderDetailOverlay()).toContain('位置熟练度')
     const answers = { goal: 'title' as const, role: 'star' as const }
     ui.negotiation = { kind: 'club', clubId: team.id, playerId: player.id, asking: asking!, value: terms.value, offer: asking!, ...answers }
-    const playerChance = negotiationTerms({ demands: quote.demands, value: terms.value, asking: asking!, offer: asking!, answers, clubTier: game.season.tier ?? 'division2', clubId: 'player' }).chance
-    const chance = Math.round(releaseChance(terms, asking!) * playerChance * 1000) / 10
+    const clubPct = Math.round(releaseChance(terms, asking!) * 100)
     const dialog = renderNegotiationOverlay()
     expect(dialog).toContain(team.name)
-    expect(dialog).toContain(`${chance.toFixed(1)}%`)
+    expect(dialog).toContain(`${clubPct}%`)
     quote.blocked = '卖方人数不足'
     const blockedHtml = renderTransfer()
     const blockedRow = blockedHtml.match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
     expect(blockedRow).toContain('非卖品')
     expect(blockedRow).not.toContain(`>${asking!.toLocaleString()}<`)
-    const blocked = blockedRow.match(new RegExp(`<button[^>]*data-team="${team.id}"[^>]*>`))![0]
+    const blocked = blockedRow.match(new RegExp(`<button[^>]*data-action="club-buy-ai"[^>]*data-team="${team.id}"[^>]*>`))![0]
     expect(blocked).toContain('disabled')
     expect(blocked).toContain('卖方人数不足')
     expect(game.aiTeams.some(item => item.id === team.id)).toBe(false)
@@ -111,7 +110,7 @@ describe('世界 AI 转会界面', () => {
     game.activeMatch = {} as typeof game.activeMatch
     const matchHtml = renderTransfer()
     expect(matchHtml).toContain('比赛进行中暂不可谈判')
-    const matchBtn = matchHtml.match(new RegExp(`<button[^>]*data-team="${team.id}"[^>]*>`))![0]
+    const matchBtn = matchHtml.match(new RegExp(`<button[^>]*data-action="club-buy-ai"[^>]*data-team="${team.id}"[^>]*>`))![0]
     expect(matchBtn).toContain('disabled')
     expect(matchBtn).toContain('比赛进行中暂不可谈判')
   })

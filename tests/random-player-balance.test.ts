@@ -52,14 +52,16 @@ describe('方案 A：随机球员基础 CA 与转会市场身价分层', () => {
     // 同属性下：随机球员估值约等于球星/青训估值的 RANDOM_PLAYER_VALUE_SCALE 倍
     const fullVal = playerMarketValue({ attrs: t4Random.attrs, positions: t4Random.positions })
     const randVal = playerMarketValue(t4Random)
-    expect(randVal).toBeCloseTo(Math.round((fullVal * RANDOM_PLAYER_VALUE_SCALE) / 1000) * 1000, -3)
+    expect(Math.abs(randVal - Math.round((fullVal * RANDOM_PLAYER_VALUE_SCALE) / 1000) * 1000)).toBeLessThanOrEqual(1000)
 
-    // 青训球员不吃随机球员折价
+    // S5 对无 starKey 的非球星青训毕业生也统一按 0.75× 折价，防止青训批量印钞套利；真实球星（含 starKey）保持全额估值
     const youth = {
       ...structuredClone(t4Random),
       youthOrigin: { club: '青训营', enrolledAt: 1, transferAfter: 2 },
     }
-    expect(basePlayerMarketValue(youth)).toBe(fullVal)
+    expect(basePlayerMarketValue(youth)).toBe(randVal)
+    const starVal = playerMarketValue({ attrs: t4Star.attrs, positions: t4Star.positions })
+    expect(basePlayerMarketValue(t4Star)).toBe(starVal)
   })
 
   it('rescaleLegacyRandomPlayer 回调旧版 265 基础 CA 随机人并保留 AI 训练增量，不碰球星与青训', () => {

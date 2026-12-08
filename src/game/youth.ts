@@ -63,6 +63,12 @@ export type YouthOrigin = {
   aiIntake?: { clubId: string; seasonIndex: number; stars: number }
   /** 新版青训主属性平衡标记（1 = 已按均衡范围缩放）。 */
   attrBalanceVersion?: 1
+  /** 产出该青训的俱乐部稳定 ID（单机为 'player'，联机为注册球队 clubId；AI 青训沿用 aiIntake.clubId）。 */
+  originClubId?: string
+  /** 联机产出账号 ID（避免无主托管换手后错认）。 */
+  originAccountId?: string
+  /** 自青训提拔以来是否从未离开过母队（离开母队即永久置为 false，买回不恢复）。 */
+  continuousClubLoyalty?: boolean
 }
 export type YouthGrowth = { at: number; caBefore: number; caAfter: number; minutes: number; matchFactor: number; plan: YouthPlan }
 export type YouthMember = {
@@ -295,11 +301,44 @@ function generateYouth(
   player.condition = 100
   player.recoveryAt = at
   player.energyAt = at
-  player.youthOrigin = { club: game.clubName, enrolledAt: at, transferAfter: at + YOUTH_WEEK_MS, attrBalanceVersion: 1 }
+  const originClubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  player.youthOrigin = {
+    club: game.clubName,
+    enrolledAt: at,
+    transferAfter: at + YOUTH_WEEK_MS,
+    attrBalanceVersion: 1,
+    originClubId,
+    continuousClubLoyalty: true,
+  }
+  capYouthTrainingCeilings(player, target)
   const plan: YouthPlan = { position, focus: 'balanced' }
   const currentSeasonEnd = seasonEndAt(game.season.startedAt, game.season.clockShift ?? 0)
   return { balanceVersion: 2, ...(compensationId ? { compensationId } : {}), player, initialCa: youthCA(player), ceiling, tier, speed: speed ?? (0.8 + rng.float() * 0.4), initialAge: age, joinedSeason: game.season.index, enrolledAt: at, endsAt: Math.max(at, currentSeasonEnd) + (18 - age) * YOUTH_WEEK_MS, settledAt: at, calledUp: false, plan, plans: [{ at, plan: { ...plan } }], growth: [] }
 }
+/**
+ * 限制青训毕业生的个人主属性训练上限分层（不修改 in-academy `member.ceiling`）：
+ * 3.0★–4.0★ 满训集中在 1350–1520，4.5★ 在 1520–1620，5.0★ 可逼近 1650–1700，
+ * 使 1750+ 巅峰档位仍主要由真实足坛球星与传奇主导。
+ */
+export function capYouthTrainingCeilings(player: Player, target: IntakeStarTarget | number): void {
+  if (!player.ceilings) return
+  const isGk = (player.basePositions?.GK ?? player.positions.GK) > 0
+  let maxMainCeiling: number
+  if (typeof target === 'number') {
+    maxMainCeiling = target >= 230 ? 1480 : target >= 220 ? 1390 : 1270
+  } else {
+    maxMainCeiling = target === 'star50' ? 1480 : target === 'star45' ? 1390 : 1270
+  }
+  const mains: AttrKey[] = isGk
+    ? ['reflexes', 'handling', 'rushing', 'oneOnOne', 'passing', 'composure']
+    : ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration']
+  for (const key of mains) {
+    if (Number.isFinite(player.ceilings[key]) && player.ceilings[key] > maxMainCeiling) {
+      player.ceilings[key] = Math.max(player.baseAttrs[key] ?? 0, maxMainCeiling)
+    }
+  }
+}
+
 function generateYouthBatch(
   game: GameState,
   at: number,

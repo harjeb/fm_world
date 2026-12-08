@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createWorldGame } from '../src/game/world.ts'
-import { buyFromClub, clubAsking, bestMarketValue } from '../src/game/market.ts'
+import { CLUB_BUYOUT_RATIO, buyFromClub, clubAsking, bestMarketValue } from '../src/game/market.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { ALL_ATTRIBUTES } from '../src/game/types.ts'
 
@@ -25,7 +25,7 @@ describe('买入的球员不带卡', () => {
     target.version = 3
     const base = structuredClone(target.baseAttrs)
     const price = clubAsking(game, target)
-    expect(price).toBe(Math.round(bestMarketValue(game, target) * 1.5))
+    expect(price).toBe(Math.round(bestMarketValue(game, target) * CLUB_BUYOUT_RATIO))
     economyOf(game).balance = price * 2
     game.season.round = 1
     expect(buyFromClub(game, team.id, target.id)).toEqual({ ok: true })

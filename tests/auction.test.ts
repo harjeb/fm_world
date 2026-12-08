@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
-import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, AUCTION_RAISE_FEE_MIN, absorbFreeAgents, auctionRaiseFee, committedFunds, leadingBid, minimumBid, placeBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
+import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, AUCTION_RAISE_FEE_MIN, absorbFreeAgents, auctionRaiseFee, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { SQUAD_LIMIT, VALUE_CAP, playerMarketValue, releasePlayer, squadLimitError } from '../src/game/market.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
@@ -29,12 +29,12 @@ function setup() {
 }
 
 describe('竞拍规则', () => {
-  it('第一口价按估值起拍，开始 1 小时倒计时，开拍不收手续费', () => {
+  it('第一口价按估值起拍，开始 20 分钟倒计时，开拍和跟价均免手续费', () => {
     const { market, a, player, value } = setup()
     expect(placeBid(market, a, 'a', player.id, value - 1, 1000).ok).toBe(false)
     const bid = placeBid(market, a, 'a', player.id, value, 1000)
     expect(bid).toMatchObject({ ok: true, fee: 0 })
-    expect(AUCTION_DURATION_MS).toBe(60 * 60_000)
+    expect(AUCTION_DURATION_MS).toBe(20 * 60_000)
     expect(market.auctions).toHaveLength(1)
     expect(market.auctions[0].endsAt).toBe(1000 + AUCTION_DURATION_MS)
     expect(leadingBid(market.auctions[0])).toMatchObject({ accountId: 'a', amount: value, club: a.clubName })
@@ -55,11 +55,11 @@ describe('竞拍规则', () => {
     expect(again).toMatchObject({ ok: false, error: '你已经是最高出价' })
   })
 
-  it('最后 10 分钟内有人跟价，倒计时重新回到 10 分钟；时间还多时不延长', () => {
+  it('最后 2 分钟内有人跟价，倒计时重新回到 2 分钟；时间还多时不延长', () => {
     const { market, a, b, player, value } = setup()
     placeBid(market, a, 'a', player.id, value, 0)
     const original = market.auctions[0].endsAt
-    expect(AUCTION_EXTEND_MS).toBe(10 * 60_000)
+    expect(AUCTION_EXTEND_MS).toBe(2 * 60_000)
     placeBid(market, b, 'b', player.id, minimumBid(player, market.auctions[0]), 1000)
     expect(market.auctions[0].endsAt).toBe(original)
     const late = original - 5000
@@ -67,37 +67,53 @@ describe('竞拍规则', () => {
     expect(market.auctions[0].endsAt).toBe(late + AUCTION_EXTEND_MS)
   })
 
-  it('跟价要交出价 2%（至少 1,000）的手续费，当场扣除，拍不到也不退', () => {
+  it('S5 全免跟价手续费（fee = 0），失败方零损耗，代理封顶自动防抢', () => {
     const { market, a, b, games, player, value } = setup()
-    expect(auctionRaiseFee(10_000)).toBe(AUCTION_RAISE_FEE_MIN)
-    expect(auctionRaiseFee(1_000_000)).toBe(20_000)
+    expect(auctionRaiseFee(10_000)).toBe(0)
+    expect(AUCTION_RAISE_FEE_MIN).toBe(0)
     placeBid(market, a, 'a', player.id, value, 0)
     const raise = minimumBid(player, market.auctions[0])
-    const fee = auctionRaiseFee(raise)
     const result = placeBid(market, b, 'b', player.id, raise, 1)
-    expect(result).toMatchObject({ ok: true, fee })
-    expect(economyOf(b).balance).toBe(10_000_000 - fee)
-    // a 再跟价，b 被超过：b 交的手续费不退。
+    expect(result).toMatchObject({ ok: true, fee: 0 })
+    expect(economyOf(b).balance).toBe(10_000_000)
     const again = minimumBid(player, market.auctions[0])
     placeBid(market, a, 'a', player.id, again, 2)
-    expect(economyOf(a).balance).toBe(10_000_000 - auctionRaiseFee(again))
     const [settled] = settleAuctions(market, (id) => games[id], market.auctions[0].endsAt)
     expect(settled.winnerId).toBe('a')
-    expect(economyOf(b).balance).toBe(10_000_000 - fee)
-    expect(economyOf(a).balance).toBe(10_000_000 - auctionRaiseFee(again) - again)
+    expect(economyOf(b).balance).toBe(10_000_000)
+    expect(economyOf(a).balance).toBe(10_000_000 - again)
   })
 
-  it('余额要够出价加手续费才能跟价', () => {
+  it('代理封顶自动加价守护最高价，普通自由球员支持 0% 直签', () => {
+    const { market, a, b, player, value } = setup()
+    const maxCap = Math.ceil(value * 1.4)
+    const proxyRes = placeProxyBid(market, a, 'a', player.id, maxCap, 0)
+    expect(proxyRes.ok).toBe(true)
+    expect(leadingBid(market.auctions[0]).amount).toBe(value)
+    expect(committedFunds(market.auctions, 'a')).toBe(maxCap)
+    const challengerBid = Math.ceil(value * 1.1)
+    const challenged = placeBid(market, b, 'b', player.id, challengerBid, 100)
+    expect(challenged).toMatchObject({ ok: true, proxyAutoOutbid: true })
+    expect(leadingBid(market.auctions[0]).accountId).toBe('a')
+    expect(leadingBid(market.auctions[0]).amount).toBeGreaterThan(challengerBid)
+
+    const regular = market.pool.find((item) => !item.starKey && item.id !== player.id)
+    if (regular) {
+      const signed = directSignRegularFreeAgent(market, b, regular.id, 200)
+      expect(signed.ok).toBe(true)
+      expect(b.roster.some((item) => item.id === regular.id)).toBe(true)
+    }
+  })
+
+  it('余额必须足额覆盖跟价金额', () => {
     const { market, a, b, player, value } = setup()
     placeBid(market, a, 'a', player.id, value, 0)
     const raise = minimumBid(player, market.auctions[0])
-    economyOf(b).balance = raise + auctionRaiseFee(raise) - 1
+    economyOf(b).balance = raise - 1
     const refused = placeBid(market, b, 'b', player.id, raise, 1)
-    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('手续费') })
-    expect(economyOf(b).balance).toBe(raise + auctionRaiseFee(raise) - 1)
+    expect(refused).toMatchObject({ ok: false, error: '余额不足' })
     economyOf(b).balance += 1
     expect(placeBid(market, b, 'b', player.id, raise, 1).ok).toBe(true)
-    expect(economyOf(b).balance).toBe(raise)
   })
 
   it('领先的出价占用余额：同一笔钱不能同时拍两个人', () => {

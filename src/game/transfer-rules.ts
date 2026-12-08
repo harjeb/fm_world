@@ -13,10 +13,10 @@
  * AI 的赛季买人名额按赛季放开：S1–S3 每队每赛季最多 5 人，从第 4 赛季（S4）起最多 10 人，
  * 竞拍、直接签自由球员、挖人共用同一个名额（见 aiSeasonBuyLimit）。
  */
-import type { AIClubState, AITeam, Lineup, Player } from './types.ts'
+import { isRealStarValuation } from './pricing.ts'
+import type { AIClubState, AITeam, GameState, Lineup, Player, TierId } from './types.ts'
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
-import { derivedRng, splitSeed } from './rng.ts'
 import { GAME_DAY_MS, HOUR_MS } from './calendar.ts'
 
 /** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
@@ -28,8 +28,10 @@ export const AI_SEASON_BUY_LIMIT_EXPANDED = 10
 /** 每支 AI 俱乐部最多保留 1 名未满 24 岁的真实球星作为非卖品。 */
 export const AI_UNTOUCHABLE_LIMIT = 1
 export const AI_PROSPECT_MAX_AGE_EXCLUSIVE = 24
-/** 非核心年轻主力（不在队内 3 个非卖品名额中）的起步溢价要求。 */
-export const YOUNG_STARTER_PREMIUM = 0.65
+/** 非核心年轻主力的起步溢价要求（S5 重构：由 65% 下调至 50%）。 */
+export const YOUNG_STARTER_PREMIUM = 0.50
+export const PRIME_STARTER_PREMIUM = 0.40
+export const VETERAN_STARTER_PREMIUM = 0.20
 /** 看最近多少场的出场时间。 */
 export const RECENT_MATCHES = 20
 /** 24 岁及以下算年轻球员。 */
@@ -40,8 +42,21 @@ export const VETERAN_MIN_AGE = 29
 export const BENCH_WARMER_SHARE = 0.15
 /** 年轻主力最近出场占比低于这个，就不再算“非卖品”。 */
 export const YOUNG_STARTER_LOW_SHARE = 0.35
-/** 两套阵容缺少替代者时（仍保有一套合法首发），替补球员需要额外支付的高溢价。 */
-export const DEPTH_SHORTAGE_PREMIUM = 0.8
+/** 两套阵容缺少替代者时（仍保有一套合法首发），替补球员需额外支付的溢价（S5 重构：由 80% 下调至 45%，命中互换直接归 0）。 */
+export const DEPTH_SHORTAGE_PREMIUM = 0.45
+/** S5 真实 AI 转会成交统一扣除的团结机制与经纪人佣金（直接销毁回收）。 */
+export const TRANSFER_SOLIDARITY_TAX_RATE = 0.08
+/** 防短炒门槛：持有至少 20 轮或正式赛出场至少 10 场，否则 AI 最高出价封顶买入价 0.85 倍。 */
+export const SHORT_FLIP_MIN_ROUNDS = 20
+export const SHORT_FLIP_MIN_APPS = 10
+/** 免签预签（Bosman）加盟后首个完整赛季 38 轮内禁止高价推荐卖给 AI。 */
+export const BOSMAN_LOCK_ROUNDS = 38
+/** 单人「向俱乐部推荐」冷却时间（12 小时）。 */
+export const OFFER_OUT_COOLDOWN_MS = 12 * HOUR_MS
+/** 谈判破裂或拒签冷却时间（12 小时）。 */
+export const NEGOTIATION_COOLDOWN_MS = 12 * HOUR_MS
+/** AI 分期总债上限占下季基础转播总收入比例。 */
+export const INSTALLMENT_DEBT_INCOME_RATIO = 0.40
 /** 报价不低于身价的这个倍数算“高价”（轮换/替补）：拒绝高价报价，球员会短暂不满。 */
 export const HIGH_OFFER_RATIO = 1.6
 /** 球队主力面对普通溢价报价不会闹情绪；只有极高溢价（不低于身价 1.8 倍）被拒才会短暂不满。 */
@@ -85,6 +100,10 @@ export type ReleaseAssessment = {
   /** 俱乐部要价（身价 × (1 + 要求的溢价)，取整到千）；非卖品为 null。 */
   asking: number | null
   value: number
+  /** 是否进入 FFP / 清洗折价名单。 */
+  fireSale?: boolean
+  /** 若已知含解约金，记入评估以便直接触发突破非卖品限制。 */
+  releaseClause?: number
   reasons: string[]
 }
 
@@ -142,16 +161,25 @@ export function aiUntouchableIds(
   return new Set(ranked.slice(0, limit).map(player => player.id))
 }
 
-/** 俱乐部对这名球员的态度：主力/轮换/冷板凳、要价、非卖品。 */
+/** 俱乐部对这名球员的态度：主力/轮换/冷板凳、动态折扣/溢价、要价、非卖品（含 FFP/合同年/解约金解锁）。 */
 export function assessRelease(input: {
-  player: Pick<Player, 'id' | 'age'>
+  player: Pick<Player, 'id' | 'age' | 'contract'>
   lineup: Pick<Lineup, 'starters' | 'bench'>
   minutes?: readonly number[]
   value: number
-  /** 对方两套阵容缺少该位置替代者：可卖，但需要额外高额溢价。 */
+  /** 对方两套阵容缺少该位置替代者：可卖，但需额外溢价（+45%，互换补位可抵消为 0）。 */
   depthShortage?: boolean
-  /** 是否属于该 AI 球队的 3 名核心非卖品之一；传 false 时非核心年轻主力也可溢价谈判。 */
+  /** 是否属于该 AI 球队核心非卖品。 */
   untouchable?: boolean
+  /** AI 处于 FFP 2+ 档或主动清洗名单（放人折扣 -25%）。 */
+  fireSale?: boolean
+  /** AI 现金流吃紧或触发 FFP 轻微超帽压力（-15%）。 */
+  ffpPressure?: boolean
+  /** 俱乐部处于降级或 FFP 3–4 档危机（强制解除非卖品保护）。 */
+  clubCrisis?: boolean
+  /** 当前赛季与轮次，用于判定合同最后一年（-25%）与冬窗最后半年（-40%）自动降价。 */
+  seasonIndex?: number
+  round?: number
 }): ReleaseAssessment {
   const age = input.player.age ?? 24
   const ageBand = ageBandOf(age)
@@ -159,46 +187,76 @@ export function assessRelease(input: {
   const { share, recorded } = minutesShareOf(input.minutes, input.lineup, input.player.id)
   const reasons: string[] = []
   let status: SquadStatus = starter ? 'key' : share < BENCH_WARMER_SHARE ? 'fringe' : 'rotation'
-  // 首发但最近上场很少（刚伤愈、刚被换下来）：按轮换算。
   if (status === 'key' && share < 0.5) status = share < BENCH_WARMER_SHARE ? 'fringe' : 'rotation'
+
+  const remainingSeasons = input.seasonIndex !== undefined && input.player.contract?.expiresSeason !== undefined
+    ? input.player.contract.expiresSeason - input.seasonIndex
+    : undefined
+  const contractExpiringSoon = remainingSeasons !== undefined && remainingSeasons <= 0
+  const contractLastYear = remainingSeasons !== undefined && remainingSeasons <= 1
+  const releaseClause = input.player.contract?.releaseClause
+  const untouchableWaived = Boolean(input.clubCrisis || contractLastYear || (releaseClause && releaseClause > 0))
+  const isUntouchable = input.untouchable === true && !untouchableWaived
+
   let required: number | null
-  if (input.untouchable === true) {
+  if (isUntouchable) {
     required = null
     reasons.push(`未满 24 岁真实球星保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
   } else if (status === 'key') {
     if (ageBand === 'young') {
-      if (input.untouchable === false) {
+      if (input.untouchable === false || untouchableWaived) {
         required = YOUNG_STARTER_PREMIUM
-        reasons.push(`年轻主力：至少多给 ${Math.round(YOUNG_STARTER_PREMIUM * 100)}% 才肯放`)
+        reasons.push(`年轻主力：起步多给 ${Math.round(YOUNG_STARTER_PREMIUM * 100)}% 可谈`)
       } else {
         required = null
         reasons.push('年轻主力，俱乐部不卖')
       }
     } else if (ageBand === 'veteran') {
-      required = 0.3
-      reasons.push(`${age} 岁的主力：至少多给 30% 才肯放`)
+      required = VETERAN_STARTER_PREMIUM
+      reasons.push(`${age} 岁老将主力：多给 ${Math.round(VETERAN_STARTER_PREMIUM * 100)}% 愿放行`)
     } else {
-      required = 0.5
-      reasons.push(`当打之年的主力：至少多给 50% 才肯放`)
+      required = PRIME_STARTER_PREMIUM
+      reasons.push(`当打主力：至少多给 ${Math.round(PRIME_STARTER_PREMIUM * 100)}% 可谈`)
     }
   } else if (status === 'rotation') {
-    required = 0.1 + 0.3 * share + (ageBand === 'young' ? 0.1 : 0)
-    reasons.push(`轮换球员，最近出场 ${Math.round(share * 100)}%：至少多给 ${Math.round(required * 100)}%`)
+    required = 0.1 + 0.2 * share + (ageBand === 'young' ? 0.05 : 0)
+    reasons.push(`轮换球员（近 20 场出场 ${Math.round(share * 100)}%）：起步溢价 +${Math.round(required * 100)}%`)
   } else {
-    required = 0.05
-    reasons.push('坐冷板凳，身价多给一点就能谈')
+    required = 0.03
+    reasons.push('冷板凳球员，接近原价即可谈判')
   }
-  // 年轻主力最近几乎不上场，俱乐部也愿意谈（按轮换算；已被列为队内核心非卖品除外）。
-  if (input.untouchable !== true && status === 'key' && ageBand === 'young' && share < YOUNG_STARTER_LOW_SHARE) {
+
+  if (!isUntouchable && status === 'key' && ageBand === 'young' && share < YOUNG_STARTER_LOW_SHARE) {
     status = 'rotation'
-    required = 0.2 + 0.3 * share
-    reasons.splice(0, reasons.length, `年轻主力但最近出场只有 ${Math.round(share * 100)}%：至少多给 ${Math.round(required * 100)}%`)
+    required = 0.15 + 0.2 * share
+    reasons.splice(0, reasons.length, `年轻主力近期出场仅 ${Math.round(share * 100)}%：按轮换溢价 +${Math.round(required * 100)}%`)
   }
   if (input.depthShortage && required !== null) {
     required += DEPTH_SHORTAGE_PREMIUM
-    reasons.push(`两套阵容缺少替代者：需额外高溢价 +${Math.round(DEPTH_SHORTAGE_PREMIUM * 100)}% 才肯放人`)
+    reasons.push(`两套阵容缺该位置替代者：附加 +${Math.round(DEPTH_SHORTAGE_PREMIUM * 100)}%（可用同位互换抵消归 0）`)
   }
+  if (required !== null) {
+    if (contractLastYear) {
+      const discount = (contractExpiringSoon || (input.round ?? 1) >= 20) ? 0.40 : 0.25
+      required -= discount
+      reasons.push(`合同进入${discount >= 0.40 ? '最后半年' : '最后 1 季'}：俱乐部降价 -${Math.round(discount * 100)}%`)
+    }
+    if (input.fireSale) {
+      required -= 0.25
+      reasons.push('FFP 超帽 / 挂牌清洗特惠：放人折价 -25%')
+    } else if (input.ffpPressure) {
+      required -= 0.15
+      reasons.push('对方财政吃紧 / FFP 承压：放人折价 -15%')
+    }
+    if (untouchableWaived && input.untouchable) {
+      reasons.push(input.clubCrisis ? '俱乐部降级/FFP 危机解除核心锁定' : contractLastYear ? '合同年未续解除核心锁定' : '附带解约金可直达个人谈判')
+    }
+    required = Math.max(-0.30, required)
+  }
+
   const value = Math.max(0, Math.round(input.value))
+  const rawAsking = required === null || value <= 0 ? null : roundPrice(value * (1 + required))
+  const asking = rawAsking !== null && releaseClause && releaseClause > 0 ? Math.min(rawAsking, roundPrice(releaseClause)) : rawAsking
   return {
     status,
     ageBand,
@@ -207,26 +265,57 @@ export function assessRelease(input: {
     recorded,
     starter,
     requiredPremium: required,
-    asking: required === null || value <= 0 ? null : roundPrice(value * (1 + required)),
+    asking,
     value,
+    ...(input.fireSale ? { fireSale: true } : {}),
+    ...(releaseClause ? { releaseClause } : {}),
     reasons,
   }
 }
 
-/** 达到要价后俱乐部点头的概率：溢价超出要求越多越容易，冷板凳最好谈。 */
+/** 确定性放人进度（0–1）：达到俱乐部心理底价 `asking` 即 100% 放行至个人条款阶段（废除随机抽签）。 */
 export function releaseChance(assessment: ReleaseAssessment, offer: number): number {
   if (assessment.requiredPremium === null || assessment.asking === null || assessment.value <= 0) return 0
-  if (!Number.isSafeInteger(offer) || offer < assessment.asking) return 0
-  const premium = offer / assessment.value - 1
-  const base = assessment.status === 'fringe' ? 0.8 : assessment.status === 'rotation' ? 0.55 : 0.45
-  return Math.max(0, Math.min(0.97, base + (premium - assessment.requiredPremium) * 2.5))
+  if (!Number.isSafeInteger(offer) || offer <= 0) return 0
+  return offer >= assessment.asking ? 1 : Math.max(0, Math.min(0.95, (offer / assessment.asking) * 0.85))
 }
 
-/** 俱乐部放不放人：同一份报价结果固定，换报价才重新判定。 */
-export function releaseRoll(seed: number, playerId: string, offer: number, chance: number): boolean {
-  if (!(chance > 0)) return false
-  if (chance >= 0.97) return true
-  return derivedRng(splitSeed(seed, 'club-release'), playerId, offer).chance(chance)
+/** 确定性放人判定：废除看脸掷骰，达到底价必放行。 */
+export function releaseRoll(_seed: number, _playerId: string, _offer: number, chance: number): boolean {
+  return chance >= 1
+}
+
+/** 短炒 / 免签转卖防套利出价封顶校验，返回允许 AI 支付的最高毛价。 */
+export function antiFlipCapForPlayer(
+  game: Pick<GameState, 'season' | 'world' | 'appearances'>,
+  player: Player,
+  effectiveValue: number,
+): { maxAllowed: number; blockedReason: string | null } {
+  const season = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const round = game.season?.round ?? 1
+  const globalCap = Math.round(effectiveValue * (isRealStarValuation(player) ? 1.20 : 1.00) / 1_000) * 1_000
+  const meta = player.acquiredMeta
+  if (!meta) return { maxAllowed: globalCap, blockedReason: null }
+  const roundsHeld = Math.max(0, (season - meta.acquiredSeason) * 38 + (round - meta.acquiredRound))
+  if (meta.bosman && roundsHeld < BOSMAN_LOCK_ROUNDS) {
+    return {
+      maxAllowed: Math.round(effectiveValue * 0.50),
+      blockedReason: `免签（Bosman）加盟未满 ${BOSMAN_LOCK_ROUNDS} 轮，首季禁止通过推荐/高价卖给 AI 套现`,
+    }
+  }
+  const apps = (game.appearances?.[player.id] ?? []).filter(m => m > 0).length
+  if (roundsHeld < SHORT_FLIP_MIN_ROUNDS || apps < SHORT_FLIP_MIN_APPS) {
+    const flipCap = Math.max(1_000, Math.round((meta.acquiredFee * 0.85) / 1_000) * 1_000)
+    return { maxAllowed: Math.min(globalCap, flipCap), blockedReason: null }
+  }
+  return { maxAllowed: globalCap, blockedReason: null }
+}
+
+/** 计算卖给真实 AI 俱乐部扣除 8% 团结费与佣金后的实际净入账。 */
+export function applySolidarityTax(grossAmount: number): { gross: number; tax: number; net: number } {
+  const gross = Math.max(0, Math.round(grossAmount))
+  const tax = Math.round(gross * TRANSFER_SOLIDARITY_TAX_RATE)
+  return { gross, tax, net: gross - tax }
 }
 
 /* ---------- AI 一赛季的买人名额 ---------- */

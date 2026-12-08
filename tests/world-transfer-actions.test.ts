@@ -12,15 +12,17 @@ import { aiTransferMarket, marketState, onlineState, type AITransferOffer } from
 const mocks = vi.hoisted(() => ({
   save: vi.fn(() => true), online: false,
   buy: vi.fn(async (_body: Record<string, unknown>): Promise<unknown> => undefined),
+  negotiate: vi.fn(async (_body: Record<string, unknown>, _onRes?: (res: unknown) => void): Promise<unknown> => undefined),
   refresh: vi.fn(async () => {}),
 }))
 vi.mock('../src/game/state.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../src/game/state.ts')>(), saveGame: mocks.save }))
 vi.mock('../src/ui/morph.ts', () => ({ morph: vi.fn() }))
-vi.mock('../src/ui/tooltip.ts', () => ({ installTooltips: vi.fn(), syncTooltip: vi.fn() }))
+vi.mock('../src/ui/tooltip.ts', () => ({ installTooltips: vi.fn(), syncTooltip: vi.fn(), tipAttrs: vi.fn(() => '') }))
 vi.mock('../src/online.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/online.ts')>(),
   isOnlineMode: () => mocks.online,
   buyFromAIClubOnline: mocks.buy,
+  negotiateTransferOnline: mocks.negotiate,
   refreshAITransferMarket: mocks.refresh,
   loadPublicConfig: () => new Promise(() => {}),
 }))
@@ -59,6 +61,7 @@ beforeEach(() => {
   mocks.online = false
   mocks.save.mockReset().mockReturnValue(true)
   mocks.buy.mockReset()
+  mocks.negotiate.mockReset()
   mocks.refresh.mockReset().mockResolvedValue(undefined)
   economyOf(game).balance = 1_000_000_000
 })
@@ -92,18 +95,20 @@ describe('自由球员报价弹窗', () => {
 })
 
 describe('世界 AI 转会实际点击', () => {
-  it('单机打开跨区谈判，成功交易后卖方快照持久化且本赛区名单不变', async () => {
+  it('单机打开跨区谈判，两阶段成功后卖方快照持久化且本赛区名单不变', async () => {
     const { team, player, asking } = foreignOffer()
     const before = game.aiTeams.map(item => item.id)
     await act('club-buy-ai', { team: team.id, player: player.id })
     expect(ui.negotiation).toMatchObject({ kind: 'club', clubId: team.id, playerId: player.id, asking })
     const demands = negotiationDemands(game, player)
+    ui.negotiation!.upfront = asking!
+    ui.negotiation!.offer = asking!
     ui.negotiation!.goal = demands.goal
     ui.negotiation!.role = demands.role
-    for (let offer = 20_000_000; offer < 100_000_000 && ui.negotiation; offer += 1_000_000) {
-      ui.negotiation.offer = offer
-      await act('nego-confirm')
-    }
+    await act('nego-confirm')
+    expect(ui.negotiation?.session?.stage).toBe('player')
+    await act('nego-fill-demands')
+    await act('nego-confirm')
     expect(ui.negotiation).toBeNull()
     expect(game.roster.some(item => item.id === player.id)).toBe(true)
     expect(game.world!.transferTeams![team.id].players.some(item => item.id === player.id)).toBe(false)
@@ -111,7 +116,7 @@ describe('世界 AI 转会实际点击', () => {
     expect(mocks.save).toHaveBeenCalled()
   })
 
-  it('联机跨区谈判使用公开报价并提交服务器，而非本地修改名册', async () => {
+  it('联机跨区谈判使用公开报价并提交服务器两阶段接口，而非本地修改名册', async () => {
     const { team, player: source, asking, terms } = foreignOffer()
     const player = untrainedPlayer(source)
     const quote: AITransferOffer = { teamId: team.id, teamName: team.name, asking, terms, blocked: null, demands: negotiationDemands(game, player),
@@ -123,9 +128,20 @@ describe('世界 AI 转会实际点击', () => {
     expect(ui.negotiation).toMatchObject({ kind: 'club', clubId: team.id, playerId: player.id, asking })
     const authoritative = structuredClone(game)
     authoritative.roster.push(structuredClone(player))
-    mocks.buy.mockResolvedValueOnce(authoritative)
+    mocks.negotiate.mockImplementationOnce(async (_body, onRes) => {
+      onRes?.({ session: { id: 'nego-1', stage: 'player', clubId: team.id, playerId: player.id, structuredOffer: { upfront: asking! }, patience: 3, maxPatience: 3, reservationPrice: asking!, aiFeedback: '进入阶段 2', round: 1, createdAt: 1, updatedAt: 1 } })
+      return game
+    })
     await act('nego-confirm')
-    expect(mocks.buy).toHaveBeenCalledWith({ teamId: team.id, playerId: player.id, offer: asking, goal: 'promotion', role: 'first-team' })
+    expect(mocks.negotiate).toHaveBeenCalledWith(expect.objectContaining({ stage: 'club', teamId: team.id, playerId: player.id }), expect.any(Function))
+    expect(ui.negotiation?.session?.stage).toBe('player')
+
+    mocks.negotiate.mockImplementationOnce(async (_body, onRes) => {
+      onRes?.({ session: { id: 'nego-1', stage: 'agreed', clubId: team.id, playerId: player.id, structuredOffer: { upfront: asking! }, patience: 3, maxPatience: 3, reservationPrice: asking!, aiFeedback: '正式成交', round: 2, createdAt: 1, updatedAt: 2 } })
+      return authoritative
+    })
+    await act('nego-confirm')
+    expect(mocks.negotiate).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'player', teamId: team.id, playerId: player.id, sessionId: 'nego-1' }), expect.any(Function))
     expect(game.roster.some(item => item.id === player.id)).toBe(true)
     expect(game.aiTeams.some(item => item.id === team.id)).toBe(false)
     expect(mocks.refresh).toHaveBeenCalled()

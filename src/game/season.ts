@@ -24,7 +24,18 @@ import { emptyAutoSubs } from './match/management.ts'
 import { applyPveResult, ensurePve } from './pve.ts'
 import { recordAIMatchAchievements, syncUnlockedAchievements } from './achievements.ts'
 import { awardRoundIncome, economyOf } from './economy.ts'
+import {
+  FFP_START_SEASON,
+  ensureFfpState,
+  ffpDeductionsForTable,
+  migrateYouthLoyalty,
+  recordLeagueMatchCa,
+  resolveRegisteredIds,
+  rollFfpForNextSeason,
+  settleGameRoundFfp,
+} from './ffp.ts'
 import { playerMarketValue, settleMarket } from './market.ts'
+import { settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
 import { LOGIC_MATCH_SECONDS } from './match/time.ts'
 import { advanceWorldSeason, ensurePromotionPlayoff, simulateOtherDivisions, syncPlayerDivision, payWorldWages } from './world.ts'
 import { runAIClubs } from './ai-club.ts'
@@ -135,8 +146,12 @@ export function startNextSeason(game: GameState, now = Date.now()): { ok: boolea
   }
   const economy = economyOf(game)
   awardRoundIncome(game, season.round)
+  settleGameRoundFfp(game, season.round)
   if (market) settleMarket(game, season.round)
+  settleSeasonTransferLedger({ game, nextSeasonIndex: index, aiTeams: game.aiTeams, aiClubs: game.aiClubs, world: game.world })
   economy.lastIncomeRound = 0
+  game.ffp = rollFfpForNextSeason(game.ffp, index, false).next
+  migrateYouthLoyalty(game)
   if (market) {
     market.lastSettledRound = 0
     for (const listing of market.listings) listing.listedRound = 1
@@ -198,7 +213,7 @@ export function teamStrength(game: GameState, id: string): number {
   return game.aiTeams.find((team) => team.id === id)?.strength ?? 1
 }
 
-function computeTable(ids: string[], fixtures: Fixture[], names: Map<string, string>): SeasonTableRow[] {
+function computeTable(ids: string[], fixtures: Fixture[], names: Map<string, string>, deductions?: ReadonlyMap<string, number>): SeasonTableRow[] {
   const rows = new Map<string, SeasonTableRow>()
   for (const id of ids) {
     rows.set(id, { teamId: id, played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, points: 0 })
@@ -229,6 +244,15 @@ function computeTable(ids: string[], fixtures: Fixture[], names: Map<string, str
       away.points++
     }
   }
+  if (deductions?.size) {
+    for (const row of rows.values()) {
+      const cut = Math.min(row.points, Math.max(0, Math.round(deductions.get(row.teamId) ?? 0)))
+      if (cut > 0) {
+        row.points -= cut
+        row.pointsDeducted = cut
+      }
+    }
+  }
   return [...rows.values()].sort((a, b) => {
     if (b.points !== a.points) return b.points - a.points
     const gdA = a.gf - a.ga
@@ -242,7 +266,13 @@ function computeTable(ids: string[], fixtures: Fixture[], names: Map<string, str
 export function updateSeasonTable(game: GameState): void {
   const ids = [PLAYER_TEAM_ID, ...game.aiTeams.map((team) => team.id)]
   const names = new Map<string, string>([[PLAYER_TEAM_ID, game.clubName], ...game.aiTeams.map((team) => [team.id, team.name] as [string, string])])
-  game.season.table = computeTable(ids, game.season.fixtures, names)
+  const squadKey = game.world?.clubs.find((c) => c.id === 'player')?.squadKey
+  game.season.table = computeTable(
+    ids,
+    game.season.fixtures,
+    names,
+    ffpDeductionsForTable(game.world?.ffpDeductionsByClub, squadKey, game.ffp?.pointsDeducted),
+  )
   syncPlayerDivision(game)
   const allPlayed = game.season.fixtures.every((fixture) => fixture.played)
   game.season.finished = allPlayed
@@ -423,11 +453,29 @@ export function skipToPostseasonEnd(game: GameState, now = Date.now()): { ok: bo
   return skipCalendar(game, seasonEndAt(game.season.startedAt, game.season.clockShift) - now, now)
 }
 
+function updateContractPromises(game: GameState, stats: MatchRecord['playerStats']): void {
+  const minutes = new Map<string, number>()
+  for (const stat of stats) {
+    const id = stat.sourceId ?? stat.playerId.split(':').slice(1).join(':')
+    minutes.set(id, stat.minutes)
+  }
+  for (const player of game.roster) {
+    const promise = player.contract?.promise
+    if (!promise) continue
+    promise.eligibleRounds = (promise.eligibleRounds ?? 0) + 1
+    const mins = minutes.get(player.id) ?? 0
+    if (mins >= 45 || (promise.role === 'rotation' && mins > 0)) {
+      promise.playedRounds = (promise.playedRounds ?? 0) + 1
+    }
+  }
+}
+
 /**
  * 联赛踢完一场：两队整个名单各记一笔出场分钟（没进比赛名单、没上场记 0），只留最近 20 场。
  * 俱乐部判断放不放人时看这份记录（见 transfer-rules.ts）。
  */
 function recordAppearances(game: GameState, homeId: string, awayId: string, stats: MatchRecord['playerStats']): void {
+  updateContractPromises(game, stats)
   const minutes = new Map<string, number>()
   for (const stat of stats) minutes.set(stat.sourceId ?? stat.playerId.split(':').slice(1).join(':'), stat.minutes)
   const squads = [homeId, awayId].map((id) => (id === PLAYER_TEAM_ID ? game.roster : game.aiTeams.find((team) => team.id === id)?.players ?? []))
@@ -531,6 +579,9 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   }
   applyMatchConditions(game, record.playerStats, state.teams)
   recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
+  if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+    recordLeagueMatchCa(ensureFfpState(game), fixture.round, record.playerStats, game.roster, context.homeAway)
+  }
   return record
 }
 
@@ -639,6 +690,7 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
       payWorldWages(game, round)
       serveSuspensions(game, round)
     }
+    settleGameRoundFfp(game, round)
     advanced++
     if (round < ROUNDS && !game.season.finished) {
       game.season.round = round + 1
@@ -675,6 +727,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
     payWorldWages(game, round)
     serveSuspensions(game, round)
   }
+  settleGameRoundFfp(game, round)
   if (!game.season.finished && round < ROUNDS) {
     game.season.round = round + 1
     recoverAIEnergy(game, roundGapGameDays(game.season.startedAt, round, game.season.clockShift))
@@ -743,6 +796,12 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   if (game.season.finished) return { ok: false, error: '赛季已经结束' }
   const overLimit = squadLimitError(game)
   if (overLimit) return { ok: false, error: overLimit }
+  if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON && game.roster.length > 25 && (game.season.tier === 'champions' || game.season.tier === 'division1')) {
+    const ffp = ensureFfpState(game)
+    const regSet = new Set(resolveRegisteredIds(game.roster, ffp.registeredIds, game.lineup))
+    const unregistered = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench].filter(id => !regSet.has(id))
+    if (unregistered.length > 0) return { ok: false, error: '当前联赛比赛大名单中有未进入 FFP 25 人注册名单的球员，请先调整注册或换下该球员' }
+  }
   const fixture = playerFixture(game)
   if (!fixture) return { ok: false, error: '本轮没有你的比赛' }
   if (fixture.played) return { ok: false, error: '本轮比赛已经完成' }
@@ -871,6 +930,9 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   if (active.context.isLeague) {
     const home = active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId
     recordAppearances(game, home, home === PLAYER_TEAM_ID ? active.context.opponentId : PLAYER_TEAM_ID, record.playerStats)
+    if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+      recordLeagueMatchCa(ensureFfpState(game), active.context.round ?? game.season.round, record.playerStats, game.roster, active.context.homeAway)
+    }
     const round = active.context.round ?? game.season.round
     const fixture = game.season.fixtures.find((item) => item.round === round && item.isPlayer)
     if (fixture) {
@@ -918,6 +980,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
         payWorldWages(game, round)
         serveSuspensions(game, round)
       }
+      settleGameRoundFfp(game, round)
       if (!game.season.finished && round < ROUNDS) {
         game.season.round = round + 1
         recoverAIEnergy(game, roundGapGameDays(game.season.startedAt, round, game.season.clockShift))

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
-import type { AITeam, AutoSubPlan, Chemistry, Fixture, MatchRecord, ScheduledMatchShout, Suspension } from '../src/game/types.ts'
+import type { AITeam, AutoSubPlan, Chemistry, FfpState, Fixture, MatchRecord, ScheduledMatchShout, Suspension, TierId } from '../src/game/types.ts'
+import type { FfpEvaluation } from '../src/game/ffp.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { PesEngine, type GameEngine } from '../src/game/pes/engine.ts'
 import type { MatchState } from '../src/game/match/types.ts'
@@ -51,6 +52,10 @@ export type LockedTeam = {
   lineupLocked?: boolean
   /** 内部机制（见 legend-coach-bond.ts）：锁定时已解析的本赛季教练磨合名单；旧任务没有这一项则不生效。 */
   coachBond?: readonly string[]
+  /** S5+ 锁阵时计算并冻结的 FFP 本轮帽额/档位评估快照。 */
+  ffpSnapshot?: FfpEvaluation
+  /** 锁阵评估前附带的 FFP 上下文（入队评估后移除）。 */
+  ffpMeta?: { tier: TierId; accountId?: string; ffp?: FfpState }
 }
 export type MatchJob = {
   id: string

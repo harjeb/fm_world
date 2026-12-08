@@ -1,5 +1,6 @@
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
+import { FFP_START_SEASON, evaluateClubFfp } from '../../game/ffp.ts'
 import { matchEdition, transferEdition, type Story } from '../../game/football-news.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import { PLAYER_TEAM_ID, inPostseason, nextSeasonCountdown, roundKickoffAt, shortCountdown, teamName } from '../../game/season.ts'
@@ -10,7 +11,7 @@ import { worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
 import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, canSwitchCurrentBoardAmbition, ensureBoard, refreshOffseasonBoardPreview, syncBoardLockState } from '../../game/board.ts'
 import { achievementSummary } from '../../game/achievements.ts'
 import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
-import { isOnlineMode, serverNow } from '../../online.ts'
+import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, distinctKit, emptyState, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
 import { isHighOffer } from '../../game/transfers.ts'
 import { countdownText, environmentCompactLabel, environmentTooltip, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
@@ -187,11 +188,33 @@ function clubStatusPanel(): string {
   const wages = game.roster.reduce((sum, player) => sum + (player.contract?.wage ?? 0), 0)
   const sessions = Object.values(game.training).filter((session) => !session.completed).length
   const diff = me ? me.gf - me.ga : 0
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const ffpTier = game.season.tier ?? 'division2'
+  const showFfp = seasonIdx >= FFP_START_SEASON && ffpTier !== 'division2'
+  const ffpEval = showFfp ? evaluateClubFfp({
+    players: game.roster,
+    tier: ffpTier,
+    seasonIndex: seasonIdx,
+    round: game.season.round,
+    clubId: game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player',
+    accountId: isOnlineMode() ? onlineState.user?.id : undefined,
+    ffp: game.ffp,
+    lineup: game.lineup,
+  }) : null
+  const arrears = economy.ffpTaxArrears ?? 0
+  const debtArrears = economy.transferDebtArrears ?? 0
+  const balSub = arrears > 0 || debtArrears > 0
+    ? `工资 ${wages.toLocaleString()}/轮 · FFP欠税 ${arrears.toLocaleString()}${debtArrears > 0 ? ` · 分期欠款 ${debtArrears.toLocaleString()}` : ''}`
+    : economy.lastFfpTax
+      ? `工资 ${wages.toLocaleString()}/轮 · 上轮FFP税 ${economy.lastFfpTax.toLocaleString()}`
+      : `工资 ${wages.toLocaleString()} / 轮`
   return panel('俱乐部状态', `<div class="tile-grid">
-    ${tile('联赛排名', rank ? `${rank}<small> / ${table.length}</small>` : '—', me ? `${me.points} 分` : '')}
+    ${tile('联赛排名', rank ? `${rank}<small> / ${table.length}</small>` : '—', me ? `${me.points} 分${(me.pointsDeducted ?? 0) > 0 ? ` (FFP-${me.pointsDeducted})` : ''}` : '')}
     ${tile('战绩', me ? `${me.won}-${me.drawn}-${me.lost}` : '—', `净胜 ${diff > 0 ? '+' : ''}${diff}`)}
-    ${tile('余额', economy.balance.toLocaleString(), `工资 ${wages.toLocaleString()} / 轮`)}
-    ${tile('阵容', `${game.roster.length}<small> / ${SQUAD_LIMIT}</small>`, sessions ? `${sessions} 人培养中` : '无人培养')}
+    ${tile('余额', economy.balance.toLocaleString(), balSub)}
+    ${ffpEval
+      ? tile('FFP 薪资帽', `${Math.round(ffpEval.ratio * 100)}%`, `${ffpEval.tierLevel === 0 ? '合规' : `${ffpEval.tierLevel} 档超帽`} · ${ffpEval.totalCapHit.toLocaleString()} / ${ffpEval.capLimit.toLocaleString()}`)
+      : tile('阵容', `${game.roster.length}<small> / ${SQUAD_LIMIT}</small>`, sessions ? `${sessions} 人培养中` : '无人培养')}
   </div>`, { className: 'club-status span-4' })
 }
 

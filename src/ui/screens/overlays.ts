@@ -28,6 +28,10 @@ import { aggregatePerformance } from '../../game/player-performance.ts'
 import { APP_VERSION, CHANGELOG_RELEASES } from '../../game/changelog.ts'
 import { DOMAIN_NOTICE_OLD_HOST, DOMAIN_NOTICE_SEASON, DOMAIN_NOTICE_URL, shouldShowDomainNotice } from '../domain-notice.ts'
 import { chemistryPartners } from '../chemistry.ts'
+import { caOf } from '../../game/ca.ts'
+import { FFP_START_SEASON, caPayroll, ffpCardLockError } from '../../game/ffp.ts'
+import { evaluateStructuredOffer } from '../../game/transfer-negotiation.ts'
+import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { comparisonCandidates, renderPlayerComparison } from './player-comparison.ts'
 import { publicPlayerPanel } from '../club-view.ts'
 import { renderPlayerPerformance } from './player-performance.ts'
@@ -43,14 +47,34 @@ import { playerBackJersey } from '../kit-showcase.ts'
 function cardRows(player: Player): string {
   const cards = playerCards(game, player.id)
   const locked = game.activeMatch ? 'disabled title="比赛进行中不能换卡"' : ''
-  const row = (id: string, name: string, sub: string, ca: number, active: boolean) => `<div class="card-row ${active ? 'active' : ''}" data-key="${esc(id || 'base')}">
-      <span class="card-row-name"><b>${esc(name)}</b><small>${esc(sub)}</small></span>
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const ffpActive = seasonIdx >= FFP_START_SEASON && (game.season.tier === 'champions' || game.season.tier === 'division1')
+  const curCa = caOf(player.attrs, player.positions.GK > 0)
+  const row = (id: string, name: string, sub: string, ca: number, active: boolean, lockMsg: string | null = null, rawCa?: number) => {
+    const delta = ffpActive && !active && rawCa !== undefined ? caPayroll(rawCa) - caPayroll(curCa) : 0
+    const hint = lockMsg
+      ? ` <small class="down">${esc(lockMsg)}</small>`
+      : ffpActive && !active && delta !== 0
+        ? ` <small class="${delta > 0 ? 'down' : 'up'}">(FFP ${delta > 0 ? '+' : ''}${delta.toLocaleString()}/轮)</small>`
+        : ''
+    return `<div class="card-row ${active ? 'active' : ''}" data-key="${esc(id || 'base')}">
+      <span class="card-row-name"><b>${esc(name)}${hint}</b><small>${esc(sub)}</small></span>
       <span class="card-row-ca">${caHeat(ca)}</span>
-      ${active ? tag('已装备', 'solid') : `<button class="btn small" data-action="card-equip" data-player="${esc(player.id)}" data-card="${esc(id)}" ${locked}>装备</button>`}
+      ${active ? tag('已装备', 'solid') : `<button class="btn small" data-action="card-equip" data-player="${esc(player.id)}" data-card="${esc(id)}" ${lockMsg ? `disabled title="${esc(lockMsg)}"` : locked}>装备</button>`}
     </div>`
+  }
+  const baseCa = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
   return `<div class="card-rows">
-    ${row('', '原始属性', '没有培养过的样子', initialDisplayCA(player), !player.equippedCardId)}
-    ${cards.map((card) => row(card.id, cardName(card), card.routeId ? `${cardRoute(card)} · ${cardRouteEffect(card)}` : cardRoute(card), playerCA(card), card.id === player.equippedCardId)).join('')}
+    ${row('', '原始属性', '没有培养过的样子', initialDisplayCA(player), !player.equippedCardId, null, baseCa)}
+    ${cards.map((card) => row(
+      card.id,
+      cardName(card),
+      card.routeId ? `${cardRoute(card)} · ${cardRouteEffect(card)}` : cardRoute(card),
+      playerCA(card),
+      card.id === player.equippedCardId,
+      ffpActive ? ffpCardLockError(game, player.id, card) : null,
+      caOf(card.attrs, card.positions.GK > 0),
+    )).join('')}
   </div>
   <p class="hint">换卡不影响体能和精力。${cards.length ? `<button class="link" data-nav="inventory">去库存比较 ${icon('right', 12)}</button>` : '培养一轮后这里会多一张卡。'}</p>`
 }
@@ -406,88 +430,162 @@ export function renderNegotiationOverlay(): string {
   const draft = ui.negotiation
   if (!draft) return ''
   const quote = draft.kind === 'club' && isOnlineMode() ? aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId) : undefined
-  if (draft.kind === 'club' && isOnlineMode() && !quote) return `<div class="overlay" data-action="nego-cancel"><div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判"><p>球员已不在转会名单，请刷新后重试。</p><button class="btn" data-action="nego-cancel">关闭</button></div></div>`
+  if (draft.kind === 'club' && isOnlineMode() && !quote && !draft.session) {
+    return `<div class="overlay" data-action="nego-cancel"><div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判"><p>球员已不在转会名单，请刷新后重试。</p><button class="btn" data-action="nego-cancel">关闭</button></div></div>`
+  }
   const sourcePlayer = findAnyPlayer(draft.playerId)
   const fullPlayer = sourcePlayer ? untrainedPlayer(sourcePlayer) : undefined
   const player = quote?.player ?? fullPlayer
   if (!player) return ''
-  const demands = quote?.demands ?? negotiationDemands(game, fullPlayer!)
+  const demands = draft.agentIntel?.demands ?? quote?.demands ?? negotiationDemands(game, fullPlayer!)
   const tier = game.season.tier ?? 'division2'
+  const session = draft.session
+  const stage: 'club' | 'player' = draft.kind === 'club'
+    ? (session?.stage === 'player' || session?.stage === 'agreed' ? 'player' : 'club')
+    : 'player'
+
+  const seller = (draft.kind === 'club' || draft.kind === 'pre-contract') && !quote
+    ? worldTransferTeams(game).find((team) => team.id === draft.clubId)
+    : undefined
+
+  const upfront = draft.upfront ?? draft.offer
+  const instTotal = draft.installmentsTotal ?? 0
+  const sellOnPct = draft.sellOnPct ?? 0
+  const swapIds = draft.swapIds ?? []
+  const evaluated = seller && fullPlayer && stage === 'club'
+    ? evaluateStructuredOffer({
+        game,
+        targetTeam: seller,
+        targetPlayer: fullPlayer,
+        offer: {
+          upfront,
+          ...(instTotal > 0 ? { installments: { seasons: 2, total: instTotal } } : {}),
+          ...(sellOnPct > 0 ? { sellOnProfitPct: sellOnPct } : {}),
+          ...(swapIds.length ? { swapPlayerIds: swapIds } : {}),
+        },
+        wantedPositions: draft.clubIntel?.wantedPositions,
+      })
+    : null
+
+  const offeredWage = draft.wage ?? demands.expectedWage
+  const offeredSigningFee = draft.signingFee ?? demands.expectedSigningFee
+  const offeredClause = draft.releaseClause
+  const offeredYears = draft.years ?? 3
+  const effectiveClubOffer = evaluated?.valid ? evaluated.effectiveValue : draft.offer
   const terms = negotiationTerms({
     demands,
     value: draft.value,
-    asking: draft.asking,
-    offer: draft.offer,
-    answers: { goal: draft.goal, role: draft.role },
+    asking: draft.kind === 'pre-contract' ? draft.value : Math.max(1, draft.asking || draft.value),
+    offer: draft.kind === 'pre-contract' ? draft.value : Math.max(1, effectiveClubOffer || draft.offer),
+    answers: { goal: draft.goal, role: draft.role, wage: offeredWage, signingFee: offeredSigningFee, releaseClause: offeredClause, years: offeredYears },
     clubTier: tier,
     clubId: 'player',
   })
-  // 向 AI 球队买人：先过俱乐部（主力 / 年龄 / 最近出场 / 溢价），再过球员本人，成功率是两关相乘。
-  const seller = draft.kind === 'club' && !quote ? worldTransferTeams(game).find((team) => team.id === draft.clubId) : undefined
-  const clubChance = quote && !quote.blocked ? releaseChance(quote.terms, draft.offer) : 0
+
+  const clubChance = quote && !quote.blocked ? releaseChance(quote.terms, effectiveClubOffer) : 0
   const clubPreview = quote
     ? { value: quote.terms.value, club: { ...quote.terms, blocked: quote.blocked, chance: clubChance }, player: { chance: terms.chance }, chance: clubChance * terms.chance }
-    : seller && fullPlayer ? previewClubSigning(game, seller, fullPlayer, draft.offer, { goal: draft.goal, role: draft.role }) : undefined
-  const chance = Math.round((clubPreview ? clubPreview.chance : terms.chance) * 1000) / 10
-  const clubSection = clubPreview ? `<div class="nego-club">
-      <p><b>俱乐部这关</b> · ${tag(SQUAD_STATUS_LABELS[clubPreview.club.status], clubPreview.club.status === 'key' ? 'good' : clubPreview.club.status === 'rotation' ? 'info' : '')} ${clubPreview.club.age} 岁 · 最近 20 场出场 ${Math.round(clubPreview.club.minutesShare * 100)}%${clubPreview.club.recorded >= 5 ? '' : '（按阵容估算）'} · 身价 ${clubPreview.value.toLocaleString()}</p>
-      <p class="hint">${esc(clubPreview.club.blocked ?? clubPreview.club.reasons.join('；'))} · 俱乐部点头 <b>${(clubPreview.club.chance * 100).toFixed(0)}%</b> × 球员点头 <b>${(clubPreview.player.chance * 100).toFixed(0)}%</b></p>
-    </div>` : ''
+    : seller && fullPlayer ? previewClubSigning(game, seller, fullPlayer, effectiveClubOffer, { goal: draft.goal, role: draft.role }) : undefined
+  const chance = Math.round((stage === 'club' ? (clubPreview?.club.chance ?? 0) : terms.chance) * 1000) / 10
+
   const clubNameOf = (id: string) => game.world?.clubs.find((club) => club.id === id)?.name ?? game.aiTeams.find((team) => team.id === id)?.name ?? id
-  const source = draft.kind === 'free' ? '自由球员' : draft.kind === 'bid' ? '全服竞拍' : `来自 ${quote?.teamName ?? clubNameOf(draft.clubId ?? '')}`
+  const source = draft.kind === 'free'
+    ? '自由球员'
+    : draft.kind === 'bid'
+      ? '全服竞拍（0手续费 · 支持代理封顶）'
+      : draft.kind === 'pre-contract'
+        ? 'R20+ 博斯曼免签预签（0 转会费）'
+        : `FM 两阶段谈判 · ${quote?.teamName ?? clubNameOf(draft.clubId ?? '')}`
+
   const goalButtons = (Object.keys(SEASON_GOAL_LABELS) as SeasonGoal[]).map((goal) =>
     `<button class="btn small ${draft.goal === goal ? 'primary' : 'ghost'}" data-action="nego-goal" data-goal="${goal}">${SEASON_GOAL_LABELS[goal]}</button>`).join('')
   const roleButtons = (Object.keys(SQUAD_ROLE_LABELS) as SquadRole[]).map((role) =>
     `<button class="btn small ${draft.role === role ? 'primary' : 'ghost'}" data-action="nego-role" data-role="${role}">${SQUAD_ROLE_LABELS[role]}</button>`).join('')
-  const demandsLine = [
-    `他想听到的目标：<b>${SEASON_GOAL_LABELS[demands.goal]}</b>`,
-    `他要求的定位：<b>${SQUAD_ROLE_LABELS[demands.role]}</b>`,
-  ].join(' · ')
-  const hardLines = [
-    demands.wantsClubId && demands.wantsClubId !== 'player' ? `<p class="warn-text small">${icon('flag', 13)} 他直说了更想去 <b>${esc(demands.wantsClubName ?? '')}</b>，除非报价高出一大截。</p>` : '',
-    demands.minTier ? `<p class="warn-text small">${icon('star', 13)} 他要求至少踢 <b>${TIER_LABELS[demands.minTier]}</b>（你现在是 ${TIER_LABELS[tier]}）。</p>` : '',
-  ].join('')
-  const reasons = terms.reasons.map((line) => `<li>${esc(line)}</li>`).join('')
-  // 全服竞拍里已经有人出过价：这口是跟价，要另交不退还的手续费；最后 10 分钟内跟价，倒计时重新回到 10 分钟。
-  const auction = draft.kind === 'bid' ? marketState.auctions.find((item) => item.playerId === draft.playerId && item.bids.length > 0) : undefined
-  const fee = auction ? auctionRaiseFee(draft.offer) : 0
+
   const balance = economyOf(game).balance
   const boardTransfer = transferBudgetAvailable(game)
   const committed = draft.kind === 'bid' && isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '', draft.playerId) : 0
-  const canPay = boardTransfer + balance - committed >= draft.offer + fee
+  const cashCost = draft.kind === 'bid'
+    ? draft.offer
+    : stage === 'club'
+      ? upfront
+      : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee)
+  const canPay = boardTransfer + balance - committed >= cashCost
   const wageCheck = fullPlayer ? checkWageCapForSigning(game, fullPlayer) : { ok: true as const }
   const fundingLabel = boardTransfer > 0
     ? `转会预算 ${boardTransfer.toLocaleString()} + 余额 ${balance.toLocaleString()}`
     : `余额 ${balance.toLocaleString()}`
-  return `
-    <div class="overlay" data-action="nego-cancel">
-      <div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判">
-        <button class="modal-close" data-action="nego-cancel" aria-label="关闭">${icon('close', 16)}</button>
-        <div class="kicker">球员谈判 · ${esc(source)}</div>
-        <h1>${esc(player.name)} <small>${playerPositionBadge(player)} 原始 CA ${(quote?.player.ca ?? initialDisplayCA(fullPlayer!)).toFixed(0)}</small></h1>
-        <p class="hint">球员按原始属性转会，培养出的球员卡不随人转移。</p>
-        <p class="hint">${demandsLine}</p>
-        ${hardLines}
+
+  const intelBox = draft.clubIntel || draft.agentIntel
+    ? `<div class="banner info" style="margin-bottom:8px;flex-direction:column;align-items:flex-start;gap:4px">
+        ${draft.clubIntel ? `<div><b>对方俱乐部态度：</b>${esc(draft.clubIntel.stanceLabel)}${draft.clubIntel.askingRange ? ` · 参考要价区间 ${draft.clubIntel.askingRange[0].toLocaleString()}–${draft.clubIntel.askingRange[1].toLocaleString()}` : ''}${draft.clubIntel.wantedPositions.length ? ` · 紧缺位置：<b>${draft.clubIntel.wantedPositions.join(' / ')}</b>（互换可抵消 +45% 溢价）` : ''}</div>` : ''}
+        ${draft.agentIntel ? `<div><b>经纪人探口风：</b>${esc(draft.agentIntel.interestLabel)} · 期望周薪区间 ${draft.agentIntel.wageRange[0].toLocaleString()}–${draft.agentIntel.wageRange[1].toLocaleString()}${draft.agentIntel.knownReleaseClause ? ` · 违约金 ${draft.agentIntel.knownReleaseClause.toLocaleString()}` : ''}</div>` : ''}
+      </div>`
+    : ''
+
+  const clubStageBody = draft.kind === 'bid'
+    ? `<div class="form-row">
+        <label for="nego-offer">${draft.isProxyBid ? '代理心理上限（系统自动按最小增幅领跑至此封顶）' : '出价'}（最低 ${draft.asking.toLocaleString()}，${fundingLabel}）</label>
+        <input id="nego-offer" type="number" min="${draft.asking}" step="1000" value="${draft.offer}" data-nego-offer>
+      </div>
+      <label class="check-field"><input type="checkbox" data-nego-proxy ${draft.isProxyBid ? 'checked' : ''}>启用「代理最高封顶自动跟价」模式</label>`
+    : stage === 'club'
+      ? `${clubPreview ? `<div class="nego-club">
+          <p><b>阶段 1 / 2：俱乐部转会费结构谈判</b>${session ? ` · 耐心 ${session.patience}/${session.maxPatience}` : ''} · ${tag(SQUAD_STATUS_LABELS[clubPreview.club.status], clubPreview.club.status === 'key' ? 'good' : clubPreview.club.status === 'rotation' ? 'info' : '')} · 俱乐部底价 ${('asking' in clubPreview.club ? clubPreview.club.asking : quote?.asking)?.toLocaleString() ?? '非卖品'}</p>
+          <p class="hint">${esc(session?.aiFeedback || clubPreview.club.blocked || clubPreview.club.reasons.join('；'))}</p>
+        </div>` : ''}
+        <div class="grid two" style="gap:8px">
+          <div class="form-row"><label for="nego-upfront">现金首付 (≥50%总现金 · ${fundingLabel})</label><input id="nego-upfront" type="number" min="0" step="1000" value="${upfront}" data-nego-field="upfront"></div>
+          <div class="form-row"><label for="nego-inst">2 季分期总额 (×0.88 等效折算)</label><input id="nego-inst" type="number" min="0" step="1000" value="${instTotal}" data-nego-field="installmentsTotal"></div>
+          <div class="form-row"><label for="nego-sellon">二次利润分成 (%)</label><input id="nego-sellon" type="number" min="0" max="25" step="5" value="${Math.round(sellOnPct * 100)}" data-nego-field="sellOnPct"></div>
+          <div class="form-row"><label for="nego-swap">可选球员互换（可抵消缺位溢价）</label>
+            <select id="nego-swap" data-nego-swap>
+              <option value="">不附带互换球员</option>
+              ${game.roster.filter(p => !isTsubasaPlayer(p) && !p.loan).map(p => `<option value="${esc(p.id)}" ${swapIds.includes(p.id) ? 'selected' : ''}>${esc(p.name)} (${primaryPosition(p)} · 身价 ${basePlayerMarketValue(p).toLocaleString()})</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${evaluated ? `<p class="hint">${evaluated.valid ? `当前方案等效估值：<b>${evaluated.effectiveValue.toLocaleString()}</b>${evaluated.swapWaivesDepthShortage ? '（互换命中紧缺位置，免除 +45% 溢价）' : ''}` : `<span class="warn-text">${esc(evaluated.error ?? '')}</span>`}</p>` : ''}
+        ${session?.counterOffer ? `<p class="banner gold compact"><span>对方还价方案：首付 ${session.counterOffer.upfront.toLocaleString()}${session.counterOffer.installments?.total ? ` + 分期 ${session.counterOffer.installments.total.toLocaleString()}` : ''}</span><button class="btn small primary" data-action="nego-accept-counter">采纳对方还价结构</button></p>` : ''}`
+      : `<p class="hint">${tag('阶段 2 / 2 · 个人条款谈判', 'good')} · 他想听的目标：<b>${SEASON_GOAL_LABELS[demands.goal]}</b> · 要求定位：<b>${SQUAD_ROLE_LABELS[demands.role]}</b>${demands.minTier ? ` · 期望联赛：<b>${TIER_LABELS[demands.minTier]}</b>` : ''}</p>
         <div class="nego-answers">
           <div class="form-row"><label>你的赛季目标</label><div class="seg wrap">${goalButtons}</div></div>
           <div class="form-row"><label>你给他的位置</label><div class="seg wrap">${roleButtons}</div></div>
         </div>
-        ${clubSection}
-        <div class="form-row"><label for="nego-offer">报价（${draft.kind === 'club' ? '俱乐部要价' : '底价'} ${draft.asking.toLocaleString()}，${fundingLabel}）</label>
-          <input id="nego-offer" type="number" min="${draft.asking}" step="1000" value="${draft.offer}" data-nego-offer></div>
-        <div class="nego-chance ${chance >= 70 ? 'good' : chance >= 35 ? 'warn' : 'bad'}">
-          <span>谈判成功率</span><b>${chance.toFixed(1)}%</b><span class="nego-bar"><i style="width:${Math.min(100, chance)}%"></i></span>
+        <div class="grid two" style="gap:8px">
+          <div class="form-row"><label>合同年限 (2–5 年)</label><input type="number" min="2" max="5" value="${offeredYears}" data-nego-field="years"></div>
+          <div class="form-row"><label>周薪 / 轮 (要求 ≥ ${terms.requiredWage.toLocaleString()})</label><input type="number" min="500" step="100" value="${offeredWage}" data-nego-field="wage"></div>
+          <div class="form-row"><label>签字费 (跨级要求 ≥ ${terms.requiredSigningFee.toLocaleString()})</label><input type="number" min="0" step="1000" value="${offeredSigningFee}" data-nego-field="signingFee"></div>
+          <div class="form-row"><label>解约金条款（可选 · 设 ≤ ${Math.round(draft.value * 1.8).toLocaleString()} 减薪 10-15%）</label><input type="number" min="0" step="1000" value="${offeredClause ?? 0}" data-nego-field="releaseClause"></div>
         </div>
-        <ul class="nego-reasons">${reasons}</ul>
+        <div class="toolbar"><button class="btn small ghost" data-action="nego-fill-demands">一键填入球员达标条款 (${terms.requiredWage.toLocaleString()}/轮${terms.requiredSigningFee > 0 ? ` + ${terms.requiredSigningFee.toLocaleString()}签字费` : ''})</button></div>`
+
+  const reasons = terms.reasons.map((line) => `<li>${esc(line)}</li>`).join('')
+  const confirmDisabled = !canPay || !wageCheck.ok || (stage === 'club' && evaluated ? !evaluated.valid : false)
+  const confirmLabel = draft.kind === 'bid'
+    ? (draft.isProxyBid ? '设置代理封顶出价' : '确认出价')
+    : stage === 'club'
+      ? '提交阶段 1 转会报价'
+      : '正式签字确认条款'
+
+  return `
+    <div class="overlay" data-action="nego-cancel">
+      <div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判">
+        <button class="modal-close" data-action="nego-cancel" aria-label="关闭">${icon('close', 16)}</button>
+        <div class="kicker">FM 转会谈判桌 · ${esc(source)}</div>
+        <h1>${esc(player.name)} <small>${playerPositionBadge(player)} 身价 ${draft.value.toLocaleString()} · 原始 CA ${(quote?.player.ca ?? initialDisplayCA(fullPlayer!)).toFixed(0)}</small></h1>
+        ${intelBox}
+        ${clubStageBody}
+        ${draft.kind !== 'bid' ? `<div class="nego-chance ${chance >= 99 ? 'good' : chance >= 50 ? 'warn' : 'bad'}"><span>${stage === 'club' ? '俱乐部接受度' : '球员条款满足度'}</span><b>${chance.toFixed(0)}%</b><span class="nego-bar"><i style="width:${Math.min(100, chance)}%"></i></span></div>` : ''}
+        ${stage === 'player' && draft.kind !== 'bid' ? `<ul class="nego-reasons">${reasons}</ul>` : ''}
         ${draft.message ? `<p class="warn-text">${esc(draft.message)}</p>` : ''}
-        ${fee ? `<p class="warn-text small">${icon('coin', 13)} 跟价手续费 <b>${fee.toLocaleString()}</b>（出价的 2%，至少 1,000），出价成功立即扣除、不退还；如果离落槌不到 ${AUCTION_EXTEND_MS / 60_000} 分钟，倒计时重新回到 ${AUCTION_EXTEND_MS / 60_000} 分钟。</p>` : ''}
-        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够这个报价${fee ? '（含手续费）' : ''}。</p>` : ''}
+        ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够本次首付/签字费现金。</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
-          <button class="btn primary" data-action="nego-confirm" ${canPay && wageCheck.ok ? '' : 'disabled'}>${draft.kind === 'bid' ? '确认出价' : '确认谈判'}</button>
-          <button class="btn ghost" data-action="nego-cancel">再想想</button>
+          <button class="btn primary" data-action="nego-confirm" ${confirmDisabled ? 'disabled' : ''}>${confirmLabel}</button>
+          <button class="btn ghost" data-action="nego-cancel">取消</button>
         </div>
-        <p class="hint">同一份报价 + 同一组回答，结果固定；换报价或换个承诺才会重新掷骰。</p>
+        <p class="hint">S5 确定性判定：报价/条款达成俱乐部与球员要求即 100% 签字成功；培养出的球员卡不随人转移，转会保留原始属性。</p>
       </div>
     </div>`
 }

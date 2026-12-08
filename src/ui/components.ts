@@ -447,7 +447,7 @@ export function marketValueLabel(player: Player, showBreakdown = false): string 
     '仅计算本队已记录的正式赛出场；少量出场的波动较小。',
   ]
   if (showBreakdown) return `<b>${label}</b> <small class="${info.changePercent > 0 ? 'up' : info.changePercent < 0 ? 'down' : 'muted'}">${percent}</small><details><summary>估价依据</summary>${details.map(line => `<small class="muted block-sub">${esc(line)}</small>`).join('')}</details>`
-  return `<span ${tipAttrs('动态身价', details.join('\n'))}>${label}</span>`
+  return typeof tipAttrs === 'function' ? `<span ${tipAttrs('动态身价', details.join('\n'))}>${label}</span>` : `<span>${label}</span>`
 }
 
 export function youthBadge(player: Pick<Player, 'youthOrigin'>): string {
@@ -844,7 +844,10 @@ export function leagueTable(rows: SeasonTableRow[], options: LeagueZoneOptions &
     const rankChange = `<span class="table-rank-change ${direction}" role="img" aria-label="${changeText}" title="${changeText}">${direction === 'up' ? '↑' : direction === 'down' ? '↓' : '—'}</span>`
     // 积分榜里的球队名一律可点开名单（赛季页、世界页都一样）。
     const browse = clubName(row.teamId, 18, look?.name, look?.color)
-    return `<tr class="${row.teamId === PLAYER_TEAM_ID ? 'me' : ''}"><td class="num rank ${zone ? `zone-${zone}` : ''}">${index + 1}</td><td>${rankChange}${browse}</td>${cells}${options.ratings ? `<td class="num dim">${Math.round(options.ratings.get(row.teamId) ?? 0) || ''}</td>` : ''}<td class="num strong">${row.points}</td>${form}</tr>`
+    const deducted = (row.pointsDeducted ?? 0) > 0
+      ? `<small class="down" title="因违反 FFP 财政公平法案被扣除联赛积分"> (-${row.pointsDeducted})</small>`
+      : ''
+    return `<tr class="${row.teamId === PLAYER_TEAM_ID ? 'me' : ''}"><td class="num rank ${zone ? `zone-${zone}` : ''}">${index + 1}</td><td>${rankChange}${browse}</td>${cells}${options.ratings ? `<td class="num dim">${Math.round(options.ratings.get(row.teamId) ?? 0) || ''}</td>` : ''}<td class="num strong">${row.points}${deducted}</td>${form}</tr>`
   }).join('')
   return `<div class="table-scroll"><table class="dt league"><thead><tr>${head.replace('<th class="num">分</th>', `${ratingHead}<th class="num">分</th>`)}</tr></thead><tbody>${body}</tbody></table></div>${options.compact ? '' : zoneLegend(options)}`
 }

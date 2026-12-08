@@ -1,6 +1,7 @@
-import type { GameState, Player, TierId } from './types.ts'
+import type { Contract, GameState, Player, TierId } from './types.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { caOf } from './ca.ts'
+import { wageForPlayer } from './wages.ts'
 
 /** 谈判里可以承诺的赛季目标。 */
 export type SeasonGoal = 'title' | 'promotion' | 'top-half' | 'survival'
@@ -15,9 +16,9 @@ export const SEASON_GOAL_LABELS: Record<SeasonGoal, string> = {
 }
 
 export const SQUAD_ROLE_LABELS: Record<SquadRole, string> = {
-  star: '绝对主力',
+  star: '绝对核心',
   'first-team': '常规首发',
-  rotation: '轮换替补',
+  rotation: '重要轮换',
 }
 
 export const TIER_LABELS: Record<TierId, string> = {
@@ -26,24 +27,35 @@ export const TIER_LABELS: Record<TierId, string> = {
   division2: '先锋联赛',
 }
 
-const TIER_RANK: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
-const GOAL_RANK: Record<SeasonGoal, number> = { survival: 1, 'top-half': 2, promotion: 3, title: 4 }
-const ROLE_RANK: Record<SquadRole, number> = { rotation: 1, 'first-team': 2, star: 3 }
+export const TIER_RANK: Record<TierId, number> = { division2: 1, division1: 2, champions: 3 }
+export const GOAL_RANK: Record<SeasonGoal, number> = { survival: 1, 'top-half': 2, promotion: 3, title: 4 }
+export const ROLE_RANK: Record<SquadRole, number> = { rotation: 1, 'first-team': 2, star: 3 }
 
-/** 球员本人的诉求：这些都是他在谈判里会说的东西。 */
+/** 球员本人的确定性谈判诉求（废除随机 wantsClubId 盲盒锁）。 */
 export type NegotiationDemands = {
   goal: SeasonGoal
   role: SquadRole
-  /** 只肯去这个级别或更高的联赛。 */
+  /** 期望踢的理想级别（低级别球队可通过高定位 + 解约金“跳板”达成）。 */
   minTier: TierId | null
-  /** 直说了想去这支球队；不是你的球队就要多出很多钱。 */
   wantsClubId: string | null
   wantsClubName: string | null
-  /** 0.7–1.4：越高越看重钱，满足诉求的加成也越难凑满。 */
+  /** 0.7–1.3：个人看重合同与野心的系数。 */
   greed: number
+  /** 期望周薪与建议签字费。 */
+  expectedWage: number
+  expectedSigningFee: number
+  /** 跨级低级别掘金时要求加入合理违约金作为跳板。 */
+  asksReleaseClause: boolean
 }
 
-export type NegotiationAnswers = { goal: SeasonGoal; role: SquadRole }
+export type NegotiationAnswers = {
+  goal: SeasonGoal
+  role: SquadRole
+  wage?: number
+  signingFee?: number
+  years?: number
+  releaseClause?: number
+}
 
 export type NegotiationInput = {
   demands: NegotiationDemands
@@ -58,16 +70,20 @@ export type NegotiationInput = {
 }
 
 export type NegotiationTerms = {
+  /** 0–1 确定性条款满足度（>= 1 即 100% 签字；废除随机失败）。 */
   chance: number
+  satisfied: boolean
   reasons: string[]
   hard: string[]
+  requiredWage: number
+  requiredSigningFee: number
 }
 
 export function negotiationKey(player: Pick<Player, 'id' | 'starKey'>): string {
   return player.starKey || player.id
 }
 
-/** 这些诉求完全由球员本人和存档种子决定，存档重开或反复点谈判都不会变。 */
+/** 这些诉求完全由球员本人、原始 CA 和存档种子确定性决定（已移除 wantsClubId 盲盒惩罚）。 */
 export function negotiationDemands(game: Pick<GameState, 'seed' | 'world' | 'season'>, player: Player): NegotiationDemands {
   const rng = derivedRng(splitSeed(game.seed, 'negotiation-demands'), negotiationKey(player))
   const ca = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
@@ -80,115 +96,165 @@ export function negotiationDemands(game: Pick<GameState, 'seed' | 'world' | 'sea
         : (rng.chance(0.6) ? 'top-half' : 'survival')
   const role: SquadRole = ca >= 252 ? 'star' : ca >= 236 ? 'first-team' : 'rotation'
   const minTier: TierId | null = ca >= 268 ? 'champions' : ca >= 255 ? (rng.chance(0.35) ? 'division1' : null) : null
-  const greed = 0.7 + rng.int(61) / 100
-  let wantsClubId: string | null = null
-  let wantsClubName: string | null = null
-  // 三成左右的球员会直说“我想去某支球队”，只从和他同级别或更高的队里挑。
-  if (game.world && rng.chance(0.3)) {
-    const tierRank = TIER_RANK[game.season?.tier ?? 'division2'] ?? 1
-    const clubs = game.world.clubs.filter((club) => (TIER_RANK[club.tier] ?? 1) >= tierRank && club.id !== 'player')
-    if (clubs.length) {
-      const club = clubs[rng.int(clubs.length)]
-      wantsClubId = club.id
-      wantsClubName = club.name
-    }
+  const greed = 0.75 + rng.int(46) / 100
+  const baseWage = wageForPlayer(player)
+  const expectedWage = Math.round((baseWage * (0.95 + (greed - 0.75) * 0.25)) / 50) * 50
+  const expectedSigningFee = Math.round((expectedWage * 38 * 0.15) / 1000) * 1000
+  return {
+    goal,
+    role,
+    minTier,
+    wantsClubId: null,
+    wantsClubName: null,
+    greed,
+    expectedWage,
+    expectedSigningFee,
+    asksReleaseClause: Boolean(minTier),
   }
-  return { goal, role, minTier, wantsClubId, wantsClubName, greed }
 }
 
 /**
- * 谈判成功率。给钱能解决大部分问题，但三种情况很难用钱抹平：
- * 想去的球队不是你家、要求的联赛级别不够、承诺的目标/位置低于他的要求。
+ * 确定性个人条款评估（Stage 2）：
+ * - 承诺队内定位/赛季目标、周薪（可 80%–150%）、签字费（至多单季年薪 50%，不计入 FFP 帽）、违约金折扣（降周薪诉求 8%–15%）；
+ * - 跨级签人不再随机归零，只要定位与出路（合理违约金 + 诚意周薪/签字费）给足即可签约。
  */
 export function negotiationTerms(input: NegotiationInput): NegotiationTerms {
-  const { demands, value, asking, offer, answers, clubTier, clubId } = input
+  const { demands, value, asking, offer, answers, clubTier } = input
   const reasons: string[] = []
   const hard: string[] = []
   if (!(value > 0) || !(asking > 0) || !Number.isSafeInteger(offer) || offer <= 0) {
-    return { chance: 0, reasons: ['报价无效'], hard: ['报价无效'] }
+    return { chance: 0, satisfied: false, reasons: ['报价无效'], hard: ['报价无效'], requiredWage: demands.expectedWage, requiredSigningFee: 0 }
   }
   if (offer < asking) {
-    reasons.push(`对方底价 ${asking.toLocaleString()}，这个报价不会谈`)
-    return { chance: 0, reasons, hard: ['报价低于底价'] }
+    reasons.push(`对方底价 ${asking.toLocaleString()}，转会费尚未达成一致`)
+    return { chance: 0, satisfied: false, reasons, hard: ['报价低于底价'], requiredWage: demands.expectedWage, requiredSigningFee: 0 }
   }
-  const over = offer / asking
-  let chance = 0.45 + (over - 1) * 1.5 / demands.greed
-  reasons.push(`报价是底价的 ${(over * 100).toFixed(0)}%`)
+
+  const myRank = TIER_RANK[clubTier] ?? 1
+  const wantRank = demands.minTier ? (TIER_RANK[demands.minTier] ?? 1) : myRank
+  const tierGap = Math.max(0, wantRank - myRank)
+
+  // 主动写入合理违约金（≤ 1.8× 身价）可降低球员周薪要求 10%（跨级跳板最高降 15%）。
+  const hasSweetReleaseClause = answers.releaseClause !== undefined && answers.releaseClause > 0 && answers.releaseClause <= Math.round(value * 1.85)
+  const clauseDiscount = hasSweetReleaseClause ? (tierGap > 0 ? 0.15 : 0.10) : 0
+  const tierWageMult = 1 + tierGap * 0.15
+  const requiredWage = Math.max(500, Math.round((demands.expectedWage * tierWageMult * (1 - clauseDiscount)) / 50) * 50)
+  const requiredSigningFee = tierGap > 0 ? Math.max(demands.expectedSigningFee, Math.round(requiredWage * 38 * 0.20 / 1000) * 1000) : 0
+
+  const offeredWage = answers.wage ?? demands.expectedWage
+  const offeredSigningFee = answers.signingFee ?? requiredSigningFee
 
   const goalDiff = GOAL_RANK[answers.goal] - GOAL_RANK[demands.goal]
-  if (goalDiff >= 0) {
-    // 承诺的目标越高只增不减：满足底线给 +18%，高于期待再每高一档 +2%（封顶 +24%）。
-    chance += 0.18 + Math.min(0.06, goalDiff * 0.02)
-    reasons.push(
-      goalDiff > 0
-        ? `球队目标「${SEASON_GOAL_LABELS[answers.goal]}」比他期待的更有野心`
-        : `球队目标「${SEASON_GOAL_LABELS[answers.goal]}」符合他的期待`,
-    )
-  } else {
-    chance -= 0.28 + Math.min(0.12, (-goalDiff - 1) * 0.04)
-    reasons.push(`他想听到「${SEASON_GOAL_LABELS[demands.goal]}」，你的目标不够有野心`)
-  }
-
   const roleDiff = ROLE_RANK[answers.role] - ROLE_RANK[demands.role]
-  if (roleDiff >= 0) {
-    chance += 0.15 + Math.min(0.06, roleDiff * 0.03)
-    reasons.push(
-      roleDiff > 0
-        ? `承诺的位置「${SQUAD_ROLE_LABELS[answers.role]}」高于他的要求`
-        : `承诺的位置「${SQUAD_ROLE_LABELS[answers.role]}」他满意`,
-    )
+
+  let score = 0
+  if (goalDiff >= 0) {
+    score += 0.30 + Math.min(0.08, goalDiff * 0.04)
+    reasons.push(`球队目标「${SEASON_GOAL_LABELS[answers.goal]}」符合预期`)
   } else {
-    chance -= 0.3 + Math.min(0.06, (-roleDiff - 1) * 0.06)
-    reasons.push(`他要求「${SQUAD_ROLE_LABELS[demands.role]}」，你只给了「${SQUAD_ROLE_LABELS[answers.role]}」`)
+    score -= 0.18 + (-goalDiff - 1) * 0.08
+    reasons.push(`更希望听到「${SEASON_GOAL_LABELS[demands.goal]}」的建队规划`)
   }
 
-  if (demands.minTier && (TIER_RANK[clubTier] ?? 1) < (TIER_RANK[demands.minTier] ?? 99)) {
-    chance *= 0.12
-    hard.push(`他只想踢${TIER_LABELS[demands.minTier]}，除非报价高到无法拒绝`)
-    reasons.push(`球队级别不够：${TIER_LABELS[clubTier]} < ${TIER_LABELS[demands.minTier]}`)
+  if (roleDiff >= 0) {
+    score += 0.35 + Math.min(0.10, roleDiff * 0.05)
+    reasons.push(`定位「${SQUAD_ROLE_LABELS[answers.role]}」满足出场诉求`)
+  } else {
+    score -= 0.25 + (-roleDiff - 1) * 0.12
+    hard.push(`要求至少「${SQUAD_ROLE_LABELS[demands.role]}」定位`)
+    reasons.push(`定位「${SQUAD_ROLE_LABELS[answers.role]}」低于他要求的「${SQUAD_ROLE_LABELS[demands.role]}」`)
   }
 
-  if (demands.wantsClubId && demands.wantsClubId !== clubId) {
-    chance *= 0.45
-    hard.push(`他更想去 ${demands.wantsClubName ?? '别的球队'}`)
-    reasons.push('他心里有别的下家，需要额外加钱')
+  const wageRatio = offeredWage / Math.max(500, requiredWage)
+  if (wageRatio >= 1) {
+    score += 0.35 + Math.min(0.15, (wageRatio - 1) * 0.4)
+    reasons.push(`周薪 ${offeredWage.toLocaleString()}/轮 达到要求（≥ ${requiredWage.toLocaleString()}）`)
+  } else if (wageRatio >= 0.85) {
+    score += 0.20 * (wageRatio - 0.85) / 0.15
+    reasons.push(`周薪略低，建议提高至 ${requiredWage.toLocaleString()}/轮 或加入违约金减薪`)
+  } else {
+    score -= 0.30
+    reasons.push(`周薪明显低于期望（要求 ≥ ${requiredWage.toLocaleString()}/轮）`)
   }
 
-  chance = Math.max(0.02, Math.min(0.98, chance))
-  return { chance, reasons, hard }
+  if (offeredSigningFee >= requiredSigningFee && requiredSigningFee > 0) {
+    score += 0.08
+    reasons.push(`签字费 ${offeredSigningFee.toLocaleString()} 满足跨级加盟诚意`)
+  } else if (requiredSigningFee > 0) {
+    score -= 0.18
+    hard.push(`低级别跳板需附带至少 ${requiredSigningFee.toLocaleString()} 签字费`)
+    reasons.push(`期望踢${TIER_LABELS[demands.minTier!]}：需提供 ${requiredSigningFee.toLocaleString()} 签字费与核心定位`)
+  }
+
+  if (tierGap > 0) {
+    if (answers.role !== 'star') {
+      score -= 0.25
+      hard.push(`跨级挖角要求「${SQUAD_ROLE_LABELS.star}」核心承诺`)
+      reasons.push(`当前级别低于${TIER_LABELS[demands.minTier!]}，需承诺「绝对核心」并附违约金作为跳板`)
+    } else if (!hasSweetReleaseClause) {
+      score -= 0.15
+      reasons.push(`建议写入合理违约金（≤ ${Math.round(value * 1.8).toLocaleString()}）作为高一级跳板保障`)
+    } else {
+      score += 0.10
+      reasons.push(`已设合理违约金跳板，降低周薪诉求 15%`)
+    }
+  } else if (hasSweetReleaseClause) {
+    reasons.push('合理违约金条款降低周薪诉求 10%')
+  }
+
+  const clamped = Math.max(0, Math.min(1, score))
+  const satisfied = clamped >= 0.999 || (goalDiff >= 0 && roleDiff >= 0 && offeredWage >= requiredWage && offeredSigningFee >= requiredSigningFee && (tierGap === 0 || (answers.role === 'star' && (hasSweetReleaseClause || wageRatio >= 1.15))))
+  return {
+    chance: satisfied ? 1 : Number(clamped.toFixed(3)),
+    satisfied,
+    reasons,
+    hard,
+    requiredWage,
+    requiredSigningFee,
+  }
 }
 
-/** 同一份报价 + 同一组回答，掷骰结果固定；换报价才会重新掷。 */
+/** 确定性个人条款通过判定（不再随机丢骰子）。 */
 export function negotiationRoll(
-  seed: number,
-  player: Player,
-  offer: number,
-  answers: NegotiationAnswers,
+  _seed: number,
+  _player: Player,
+  _offer: number,
+  _answers: NegotiationAnswers,
   chance: number,
 ): boolean {
-  if (!(chance > 0)) return false
-  if (chance >= 0.98) return true
-  const rng = derivedRng(
-    splitSeed(seed, 'negotiation-roll'),
-    negotiationKey(player),
-    offer,
-    answers.goal,
-    answers.role,
-  )
-  return rng.chance(chance)
+  return chance >= 0.999
 }
 
-/** 失败时给一句人话，别只说“失败”。 */
+/** 失败时给出清晰可执行的原因与建议。 */
 export function negotiationFailure(input: NegotiationInput, terms: NegotiationTerms): string {
   const { demands, answers, offer, asking } = input
-  if (offer < asking) return '这个报价连底价都没到，对方直接挂断了电话。'
-  if (demands.minTier && terms.hard.some((line) => line.includes(TIER_LABELS[demands.minTier!]))) {
-    return `他只想踢${TIER_LABELS[demands.minTier]}，对你现在的级别不感兴趣。`
+  if (offer < asking) return `报价低于底价 ${asking.toLocaleString()}，对方拒绝开启谈判。`
+  if (ROLE_RANK[answers.role] < ROLE_RANK[demands.role]) {
+    return `他要求「${SQUAD_ROLE_LABELS[demands.role]}」定位，「${SQUAD_ROLE_LABELS[answers.role]}」未能满足条件。`
   }
-  if (demands.wantsClubId && terms.hard.some((line) => line.includes('更想去'))) {
-    return `他直说了想留在 ${demands.wantsClubName ?? '那支球队'}，除非报价再高一大截。`
+  if (GOAL_RANK[answers.goal] < GOAL_RANK[demands.goal]) {
+    return `他希望听到的建队目标是「${SEASON_GOAL_LABELS[demands.goal]}」。`
   }
-  if (ROLE_RANK[answers.role] < ROLE_RANK[demands.role]) return `他觉得「${SQUAD_ROLE_LABELS[answers.role]}」这个定位没有诚意。`
-  if (GOAL_RANK[answers.goal] < GOAL_RANK[demands.goal]) return `他觉得球队的目标「${SEASON_GOAL_LABELS[answers.goal]}」不够有野心。`
-  return '谈得差不多了，但他觉得还能再要一点。加钱或者换个承诺再试试。'
+  if ((answers.wage ?? demands.expectedWage) < terms.requiredWage) {
+    return `当前周薪未达他要求的 ${terms.requiredWage.toLocaleString()}/轮（可加薪或加入合理违约金抵减周薪）。`
+  }
+  if (terms.hard.length > 0) return terms.hard[0]
+  return '条款尚差一点火候：请调高周薪/签字费或补全违约金条款后再试。'
+}
+
+/** 签约承诺 15 轮履约检查辅助。 */
+export function createContractPromise(
+  role: SquadRole | 'prospect',
+  seasonIndex: number,
+  round: number,
+): Contract['promise'] | undefined {
+  if (role !== 'star' && role !== 'first-team') return undefined
+  return {
+    role,
+    startSeason: seasonIndex,
+    startRound: round,
+    targetRounds: 15,
+    playedRounds: 0,
+    eligibleRounds: 0,
+  }
 }

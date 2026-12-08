@@ -35,6 +35,7 @@ import type {
 import type { SeasonCups } from './season-cups.ts'
 import { lineupRating } from './club-rating.ts'
 import { economyOf, facilityRoundIncome } from './economy.ts'
+import { FFP_START_SEASON } from './ffp.ts'
 import { MIN_SQUAD } from './squad.ts'
 import { wageForPlayer, worldWageBill } from './wages.ts'
 import { hasDualD1, shouldUseDualD1 } from './world.ts'
@@ -268,9 +269,16 @@ export function boardCommercialWageBonus(economy: EconomyState): number {
   return Math.round(commercial * BOARD_COMMERCIAL_WAGE_SHARE)
 }
 
-/** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季返回 null。 */
+/** 第 5 赛季起在启用 FFP 的级别（冠军联赛 / 甲级联赛），薪资帽统一由 FFP 接管，不再使用旧董事会硬工资帽拦截。 */
+export function isBoardWageCapReplacedByFfp(game: Pick<GameState, 'season' | 'world'>): boolean {
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const tier = game.season?.tier ?? 'division2'
+  return seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')
+}
+
+/** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季或已由 FFP 统一接管（S5 起冠联/甲级）时返回 null。 */
 export function boardEffectiveWageCap(game: GameState): number | null {
-  if (!isBoardBudgetActive(game)) return null
+  if (!isBoardBudgetActive(game) || isBoardWageCapReplacedByFfp(game)) return null
   const mandate = game.board!.current!
   const economy = economyOf(game)
   return mandate.wageCap + boardCommercialWageBonus(economy)
@@ -984,14 +992,16 @@ export function chooseBoardAmbition(
   if (nextFacilityBudget < 0) {
     return { ok: false, error: `无法下调至「${picked.label}」：本季已花掉的设施预算超出该档位额度` }
   }
-  const commercialBonus = boardCommercialWageBonus(economy)
-  const currentBill = worldWageBill(game)
-  const minAllowedWageCap = Math.round(picked.wageCap * 0.5)
-  if (wageDelta < 0 && nextWageCap < minAllowedWageCap) {
-    return { ok: false, error: `无法下调至「${picked.label}」：当前基础工资帽低于该档位最低下限` }
-  }
-  if (wageDelta < 0 && nextWageCap + commercialBonus < currentBill && mandate.wageCap + commercialBonus >= currentBill) {
-    return { ok: false, error: `无法下调至「${picked.label}」：下调后有效工资帽 ${(nextWageCap + commercialBonus).toLocaleString()}/轮 低于当前全队工资 ${currentBill.toLocaleString()}/轮` }
+  if (!isBoardWageCapReplacedByFfp(game)) {
+    const commercialBonus = boardCommercialWageBonus(economy)
+    const currentBill = worldWageBill(game)
+    const minAllowedWageCap = Math.round(picked.wageCap * 0.5)
+    if (wageDelta < 0 && nextWageCap < minAllowedWageCap) {
+      return { ok: false, error: `无法下调至「${picked.label}」：当前基础工资帽低于该档位最低下限` }
+    }
+    if (wageDelta < 0 && nextWageCap + commercialBonus < currentBill && mandate.wageCap + commercialBonus >= currentBill) {
+      return { ok: false, error: `无法下调至「${picked.label}」：下调后有效工资帽 ${(nextWageCap + commercialBonus).toLocaleString()}/轮 低于当前全队工资 ${currentBill.toLocaleString()}/轮` }
+    }
   }
 
   mandate.ambition = picked.ambition
@@ -1028,9 +1038,9 @@ export type BoardSliderBounds = {
   committedAuctions: number
 }
 
-/** 计算当前转会预算 ↔ 工资帽双向滑块的合法区间（绝不触碰设施预算）。 */
+/** 计算当前转会预算 ↔ 工资帽双向滑块的合法区间（绝不触碰设施预算；S5 冠联/甲级由 FFP 接管薪资帽后停用返回 null）。 */
 export function boardSliderBounds(game: GameState, committedAuctions = 0): BoardSliderBounds | null {
-  if (!isBoardBudgetActive(game)) return null
+  if (!isBoardBudgetActive(game) || isBoardWageCapReplacedByFfp(game)) return null
   const mandate = game.board!.current!
   const economy = economyOf(game)
   const commercialBonus = boardCommercialWageBonus(economy)
@@ -1073,6 +1083,9 @@ export function adjustBoardBudgetSlider(
 ): BoardActionOutcome & { appliedTransferDelta?: number; appliedWageCapDelta?: number } {
   if (!isBoardBudgetActive(game)) {
     return { ok: false, error: '当前赛季尚未启用董事会预算系统（第 2 赛季起生效）' }
+  }
+  if (isBoardWageCapReplacedByFfp(game)) {
+    return { ok: false, error: '第 5 赛季起冠军/甲级联赛薪资帽已统一由 FFP 接管，董事会转会↔工资帽滑块已停用；如需追加转会资金请使用「申请额外转会预算」' }
   }
   if (typeof transferDelta !== 'number' || !Number.isFinite(transferDelta) || !Number.isSafeInteger(transferDelta)) {
     return { ok: false, error: '调整额度必须是整数' }
@@ -1286,6 +1299,11 @@ export function evaluateAndRollBoardSeason(
     )
     board.confidence = evaluation.confidenceAfter
     board.lastGrade = evaluation.grade
+    if (game.ffp && (game.ffp.heavyOverCapRounds ?? 0) >= 19 && game.ffpTrustPenaltyAppliedSeason !== game.ffp.seasonIndex) {
+      board.confidence = Math.max(BOARD_MIN_CONFIDENCE, board.confidence - 5)
+      evaluation.confidenceAfter = board.confidence
+      game.ffpTrustPenaltyAppliedSeason = game.ffp.seasonIndex
+    }
     if (evaluation.bonusPaid > 0 && Number.isSafeInteger(economy.balance + evaluation.bonusPaid)) {
       economy.balance += evaluation.bonusPaid
     }
@@ -1365,6 +1383,38 @@ export function evaluateAndRollBoardSeason(
   delete board.pendingChoice
   delete board.pendingChoicesByTier
   return { evaluation, mandate }
+}
+
+/**
+ * 向董事会申请额外转会预算（每赛季最多 1 次）：
+ * 要求信任度 ≥ 70、无 FFP/分期欠债且俱乐部余额充裕，批准追加本季初始转会预算的 20%。
+ */
+export function requestExtraTransferBudget(game: GameState): { ok: boolean; error?: string; added?: number } {
+  const mandate = game.board?.current
+  if (!isBoardBudgetActive(game) || !mandate || !game.board) {
+    return { ok: false, error: '当前没有生效的董事会季度预算' }
+  }
+  const board = game.board
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  if (game.boardExtraBudgetSeason === seasonIndex) {
+    return { ok: false, error: '本赛季已经申请过额外转会预算' }
+  }
+  if ((game.economy?.ffpTaxArrears ?? 0) > 0 || (game.economy?.transferDebtArrears ?? 0) > 0) {
+    return { ok: false, error: '存在 FFP 或转会分期欠款，董事会暂不批准追加预算' }
+  }
+  if (board.confidence < 70) {
+    return { ok: false, error: `董事会信任度需达到 70 以上（当前 ${board.confidence}）` }
+  }
+  const minHealthyBalance = mandate.tier === 'champions' ? 3_000_000 : mandate.tier === 'division1' ? 1_000_000 : 300_000
+  const balance = economyOf(game).balance
+  if (balance < minHealthyBalance) {
+    return { ok: false, error: `俱乐部现金流不足（需保留至少 ${minHealthyBalance.toLocaleString()} 健康余额）` }
+  }
+  const rate = board.confidence >= 85 ? 0.25 : 0.15
+  const added = Math.max(200_000, Math.round((Math.max(mandate.initialTransferBudget, 1_000_000) * rate) / 1000) * 1000)
+  mandate.transferBudget += added
+  game.boardExtraBudgetSeason = seasonIndex
+  return { ok: true, added }
 }
 
 /**

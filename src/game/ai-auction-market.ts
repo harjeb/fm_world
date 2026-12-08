@@ -16,6 +16,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     return { player, value: minimumBid(p), ca: caOf(player.attrs, player.positions.GK > 0) }
   })
   for (const club of clubs) {
+    if ((club.state.ffp?.history.at(-1)?.tierLevel ?? 0) >= 4) continue
     const id = `ai:${club.id}`
     const offers = (club.commitments ?? []).filter(item => item.kind === 'offer')
     for (;;) {
@@ -33,7 +34,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
       let placed = false
       for (const { candidate: { player, price, value, auction }, priority } of rankAIRecruitmentCandidates(context, candidates)) {
         const fee = auction ? auctionRaiseFee(price) : 0
-        const plan = aiBidFor({ state: club.state, tier: club.tier, squad: context.projected, depth: context.depth,
+        const plan = aiBidFor({ state: club.state, tier: club.tier, squad: context.projected, depth: context.depth, squadStats: context.squadStats,
           player, value, minimum: price, rival: auction ? leadingBid(auction).amount : null,
           committed: context.committedFunds + fee, buysLeft: context.buysLeft(player), priority })
         if (plan === null) continue

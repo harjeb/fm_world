@@ -18,6 +18,8 @@ import { aiMatchLineup } from '../src/game/match/setup.ts'
 import { leagueRoundEnvironment } from '../src/game/match/official-environment.ts'
 import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
+import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, resolveRegisteredIds } from '../src/game/ffp.ts'
+import { repairLineup } from '../src/game/squad.ts'
 import { MatchQueue } from './match-queue.ts'
 import { emptyMatchBook, matchJobId, matchPublicationAt, seasonCupJobId, type LockedTeam, type MatchBook, type MatchJob, type MatchJobResult } from './match-job.ts'
 
@@ -150,6 +152,31 @@ export class MatchScheduler {
           this.rotateCoached(locked, kickoffAt)
         }
         locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(p => p.playerId), ...locked.team.lineup.bench], kickoffAt, job.gameDayMs)
+        if (world.seasonIndex >= FFP_START_SEASON && division.tier && division.tier !== 'division2') {
+          const meta = locked.ffpMeta
+          if (locked.team.players.length > 25 && meta?.ffp?.registeredIds?.length) {
+            const regSet = new Set(resolveRegisteredIds(locked.team.players, meta.ffp.registeredIds, locked.team.lineup))
+            const usedIds = [...locked.team.lineup.starters.map(s => s.playerId), ...locked.team.lineup.bench]
+            if (usedIds.some(id => !regSet.has(id))) {
+              const registeredPool = locked.team.players.filter(p => regSet.has(p.id))
+              if (registeredPool.length >= 11) {
+                locked.team.lineup = repairLineup(registeredPool, locked.team.lineup).lineup
+              }
+            }
+          }
+          locked.ffpSnapshot = evaluateClubFfp({
+            players: locked.team.players,
+            tier: meta?.tier ?? division.tier,
+            seasonIndex: world.seasonIndex,
+            round: fixture.round,
+            clubId: locked.team.id,
+            accountId: meta?.accountId ?? locked.coachId,
+            isAI: !locked.coachId,
+            ffp: meta?.ffp ?? this.shared.aiClubs?.[locked.team.id]?.ffp,
+            lineup: locked.team.lineup,
+          })
+        }
+        delete locked.ffpMeta
       }
       if (this.queue.enqueue(job, true)) enqueued++
     }
@@ -177,8 +204,9 @@ export class MatchScheduler {
         Object.assign(fixture, result.fixture, { played: true })
       }
       const names = new Map(world.clubs.map((club) => [club.id, club.name]))
+      const deductions = ffpDeductionsForTable(world.ffpDeductionsByClub)
       for (const division of world.divisions) {
-        division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
+        division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, deductions)
         division.finished = division.fixtures.every((fixture) => fixture.played)
         division.champion = division.finished ? division.table[0]?.teamId ?? null : null
       }

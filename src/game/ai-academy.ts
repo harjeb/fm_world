@@ -2,6 +2,7 @@ import { AI_BALANCE_CAP, AI_SQUAD_LIMIT, isRealStar } from './ai-club.ts'
 import { untrainedPlayer } from './cards.ts'
 import { createRandomPlayer } from './data/random-players.ts'
 import { MAX_FACILITY_STAGE } from './economy.ts'
+import { FFP_START_SEASON, breakYouthLoyalty } from './ffp.ts'
 import { neededNaturalPosition } from './natural-positions.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
@@ -9,18 +10,25 @@ import { derivedRng, splitSeed } from './rng.ts'
 import { refreshAILineup } from './squad.ts'
 import { POSITIONS, type AIClubState, type AITeam, type MarketReport, type Player, type WorldClub, type WorldState } from './types.ts'
 import { youthStars } from './youth-rating.ts'
-import { S4_YOUTH_COMPENSATION_SEASON } from './youth.ts'
+import { S4_YOUTH_COMPENSATION_SEASON, capYouthTrainingCeilings } from './youth.ts'
 
 /** 换位用系统回购价（原始身价的九成），成交后球员继续在自由市场上流通。 */
 const ACADEMY_SALE_RATIO = 0.9
 
 /**
  * 与玩家青训同一套星级/CA 标尺：
- * - 1 级起步 190–196（3.0★），随设施平滑爬升至 24 级最高 229.35（严格 4.5★，不超过 230）；
- * - 25 级满设施落在 232–238（严格位于玩家 5.0★ 黄金苗子 230–240 区间内）。
+ * - S1–S4：25 级满设施稳定 232–238（5.0★）；
+ * - S5 起取消满设施每季保底 5.0★，满级常规 205–222，仅 ~9% 概率偶发 225–234 罕见天才，防止 AI 阵中全员小人替代真球星。
  */
-export function aiAcademyBaseCa(academyStage: number, roll: number): number {
+export function aiAcademyBaseCa(academyStage: number, roll: number, seasonIndex = 1): number {
   const stage = Number.isFinite(academyStage) ? Math.min(MAX_FACILITY_STAGE, Math.max(1, Math.round(academyStage))) : 1
+  if (seasonIndex >= FFP_START_SEASON && stage === MAX_FACILITY_STAGE) {
+    if (roll >= 0.91) {
+      const t = (roll - 0.91) / 0.09
+      return 225 + t * 9
+    }
+    return 205 + (roll / 0.91) * 17
+  }
   const center = stage === MAX_FACILITY_STAGE ? 235 : 193 + (stage - 1) * 1.45
   return center + (roll - 0.5) * 6
 }
@@ -63,7 +71,7 @@ export function grantAISeasonYouth(
   const starters = new Set(team?.lineup.starters.map(({ playerId }) => playerId))
   const outgoing = roster.length >= AI_SQUAD_LIMIT
     ? roster.filter((player) => !starters.has(player.id))
-      .sort((a, b) => initialDisplayCA(a) - initialDisplayCA(b) || a.id.localeCompare(b.id))[0]
+      .sort((a, b) => Number(isRealStar(a)) - Number(isRealStar(b)) || initialDisplayCA(a) - initialDisplayCA(b) || a.id.localeCompare(b.id))[0]
     : undefined
   if (roster.length >= AI_SQUAD_LIMIT && (!outgoing || pool.some((player) => player.id === outgoing.id))) return undefined
 
@@ -76,13 +84,23 @@ export function grantAISeasonYouth(
     : rng.pick(POSITIONS)
   // S4 的新秀保底为 5 星，直接替代这一季的常规提拔，不多占一份名单名额。
   const stage = seasonIndex === S4_YOUTH_COMPENSATION_SEASON ? MAX_FACILITY_STAGE : state.economy.academy
-  const targetBaseCa = aiAcademyBaseCa(stage, rng.float())
+  const targetBaseCa = aiAcademyBaseCa(stage, rng.float(), seasonIndex)
   const graduate = createRandomPlayer({
     seed: splitSeed(seed, key), position, detailedPosition: neededNaturalPosition(roster, position, splitSeed(seed, `${key}-position`)),
     tier: targetBaseCa >= 230 ? 4 : targetBaseCa >= 210 ? 3 : 2, targetBaseCa, usedNames: names, idPrefix: key,
   })
   graduate.age = 16
-  graduate.youthOrigin = { club: club.name, enrolledAt: at, promotedAt: at, transferAfter: at, attrBalanceVersion: 1, aiIntake: { clubId: club.id, seasonIndex, stars: youthStars(initialDisplayCA(graduate)) } }
+  graduate.youthOrigin = {
+    club: club.name,
+    enrolledAt: at,
+    promotedAt: at,
+    transferAfter: at,
+    attrBalanceVersion: 1,
+    originClubId: club.id,
+    continuousClubLoyalty: true,
+    aiIntake: { clubId: club.id, seasonIndex, stars: youthStars(initialDisplayCA(graduate)) },
+  }
+  capYouthTrainingCeilings(graduate, targetBaseCa)
 
   let sale: MarketReport | undefined
   if (team) {
@@ -95,6 +113,7 @@ export function grantAISeasonYouth(
       club.starPlayerIds = club.starPlayerIds.filter((id) => id !== outgoing.id)
       team.playerNames = team.playerNames.filter((name) => name !== outgoing.name)
       const listed = untrainedPlayer(outgoing)
+      breakYouthLoyalty(listed)
       delete listed.contract
       delete listed.marketDay
       delete listed.unhappy

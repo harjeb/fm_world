@@ -247,21 +247,34 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
   - `scope?`: `"offseason"`（休赛期预选下赛季）| `"current"`（开季第 1–6 轮切换本季档位，按差额补退预算与余额）
   - `tier?`: `"division1"` | `"division2"` | `"champions"`，升级杯未决（`offseasonPreview.confirmed === false`）时可分别为 `division1`（若升级）和 `division2`（若留级）各预选一套，换季自动按实际级别生效
   - `lock?`: 布尔值，开季第 1–6 轮传 `true` 可提前锁定本季目标
-- `board_adjust_budget` — 转会预算 ↔ 每轮基础工资帽双向滑块（严格按 38:1 换算，绝不触碰独立设施预算）：
+- `board_adjust_budget` — 转会预算 ↔ 每轮基础工资帽双向滑块（严格按 38:1 换算，绝不触碰独立设施预算；**S5 起冠军/甲级联赛薪资帽统一归口 FFP，旧董事会硬工资帽与该滑块停用**，S2–S4 与乙级照常可用）：
   - `transferDelta`: 安全整数；正值表示将富余工资帽转为转会预算（下限为初始工资帽 50% 及当前全队工资需求），负值表示将转会预算转为工资帽（不得动用领先竞拍占用资金）。
+- `board_extra_budget` — 无参数：第 2 赛季起当董事会信任度 `≥ 70`、无 `ffpTaxArrears` / `transferDebtArrears` 欠款且俱乐部现金流满足最低健康门槛时，每赛季可申请 1 次额外转会预算。
+- `ffp_set_registration` — `registeredIds: string[]`（最多 25 人，且必须覆盖当前 18 人联赛大名单；若总人数 `> 25` 则须不少于 18 人）：S5 起管理正式联赛 FFP 25 人注册大名单。开赛前（第 1 轮开打前）、半程冬窗（第 19 轮结算后至第 20 轮开打前）及欠税紧急减帽期可自由增减；常规轮次仅可补录空位或替换伤停 `≥ 4` 轮的球员。未注册球员不可入正式联赛 18 人大名单（友谊赛/PvE 不受限）。大名单内最多 4 名本队连续忠臣青训享 50% FFP 计帽减免。
+- `ffp_auto_cards` — `targetLimit?`（默认当前级别 FFP 软帽：`champions 750,000` / `division1 350,000`）：按 4 轮滚动峰值与阵容位置优先把高计帽替补/轮换换穿低 CA 库存卡或退回原始属性（**不销毁任何库存卡**）。
+- `ffp_compliance_reset` — `playerIds?`（省略时自动选取降帽组合）：S5 紧急合规脱帽整改——立即卸卡降至红线内并清空对应球员近 4 轮联赛 CA 峰值记忆，代价为涉及球员进入 6 轮换卡锁定。
+- `ffp_pay_arrears` — 无参数：余额充足时一次性缴清 `state.economy.ffpTaxArrears`，解除 FFP 欠税转会禁令并清零连续欠税计数。
 - `pay_wage_arrears` — 无参数：补发全部欠薪。每轮结束发工资时先补以前的欠薪再发本轮的，余额不够的部分记在 `state.economy.wageArrears`。**欠薪期间球员在比赛里所有属性减半（只发挥 50%）**，联机按开球前 30 分钟锁定时的状态算。余额必须够一次还清；下次发薪时余额够也会先自动补发。
-- `bid_free_agent` — `playerId`、`amount`：竞拍自由球员。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。第一个出价开始 **1 小时**倒计时，全服可见；每次跟价至少加 5%；**最后 10 分钟内**有人跟价，倒计时重新回到 10 分钟（离结束还早时跟价不改倒计时）；时间到时最高价者得。跟价要交**手续费**：出价的 2%，至少 1,000，出价成功时立即从余额扣除，**不退还**（开拍的第一口不收）；余额必须够「出价 + 手续费」。领先的出价占用余额。`market.auctions` 列出正在进行的竞拍（当前价、领先球队、剩余秒数），`market.recentDeals` 是最近 8 条成交 / 流拍记录（`club` 为 `null` 表示流拍）。电脑球队也会参与竞拍：同位置明显更强、价格远低于阵容均价或人手不足时才会跟价，出价上限是估值乘所在级别系数，并且永远留着底钱，不会为了抬价乱加。
-- `list_player` — `playerId`、`price`：正的安全整数价格，且不得高于球员估值（买家只按估值折价收购；建议价 = 估值 × 0.9，按建议价挂牌必定成交）；挂牌还受阵容、训练和比赛规则限制。
+- `bid_free_agent` — `playerId`、`amount`：竞拍自由球员。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。第一个出价开始 **20 分钟**倒计时，**最后 2 分钟内**有人跟价则重置倒计时至 2 分钟；每次跟价至少加 5%，**全服竞拍免手续费（0%）**。领先出价占用余额，`market.auctions` 列出进行中的竞拍，`market.recentDeals` 为最近成交/流拍记录。
+- `proxy_bid_free_agent` — `playerId`、`maxBid`：代理自动竞拍自由球员（0% 手续费）。按 `maxBid` 冻结心理上限并仅以当前最低所需领先价代拍，有人超越时自动跟拍直至上限。
+- `direct_sign_free_agent` — `playerId`：对无竞拍冲突的普通自由球员按 `1.0x` 基准身价 0% 手续费直签入队。
+- `list_player` — `playerId`、`price`：正的安全整数价格，且不得高于球员估值上限；挂牌还受阵容、租入保护与青训/博斯曼防倒卖规则限制。
 - `cancel_listing` — `playerId`：取消挂牌并将球员放回阵容。
-- `preview_signing` — 向 AI 球队买人前预览，不写入存档。可以谈 `state.market.clubOffers` 里的球员（世界各赛区所有没有教练执教的 AI 球队的球员，和转会页「从 AI 球队买人」同一份名单），每人带 `status`（`key` 主力 / `rotation` 轮换 / `fringe` 冷板凳）、`ageBand`、`minutesShare`（最近 20 场出场时间占比）、`requiredPremium` 和俱乐部要价 `asking`（非卖品为 `null`）。
-
-  俱乐部放人规则：每支 AI 球队最多只保留队内最重要的 3 名核心球员作为非卖品；其余主力均可谈判（非核心年轻主力 24 岁及以下至少多给 65%，当打之年 25–28 岁主力至少多给 50%，29 岁及以上主力至少多给 30%）；轮换球员要多给 10% + 30% × 出场占比（年轻的再加 10%）；冷板凳（出场不到 15%）多给 5% 就能谈；若对方两套阵容缺少该位置替代者但仍能排出合法首发，会额外加收 80% 溢价。达到要价后溢价越多越容易点头（冷板凳最容易）。对方阵容只剩 18 人、门将不足 2 人或卖掉后无法组成合法首发时不放人。出场时间来自最近 20 场联赛记录，不足 5 场时按阵容角色估算。
-  - `teamId`、`playerId`
-  - `offer?`：报价总额，不填按底价 `asking`（估值 × 1.5）
-  - `goal?`：承诺的赛季目标 `title` | `promotion`（默认）| `top-half` | `survival`
-  - `role?`：承诺的队内定位 `star` | `first-team`（默认）| `rotation`
-  - 返回 `value`、`asking`、`forSale`、`balance`，俱乐部这关 `club`（`status`、`age`、`minutesShare`、`requiredPremium`、`chance`、`reasons`、`blocked`），球员这关的诉求 `demands`（想听的 `goal` / `role`、`wantsClubName` 想去的球队、`minTier` 最低联赛级别）、`playerChance` 和 `reasons`，以及两关相乘的总成功率 `chance`，和手动谈判框显示的一样。
-- `sign_club_player` — 按 `preview_signing` 的参数正式报价，转会窗口开放时可用；报价不能低于俱乐部要价。俱乐部和球员两关都过才成交：球员加盟、扣除报价，钱进对方账本（不占对方的买进名额）。失败返回 `error`、`club`（俱乐部的概率和理由）、`chance`、`reasons`。同一份报价 + 同一组承诺的结果固定，换报价或承诺才会重新判定。
+- `transfer_intel` — `teamId`、`playerId`：FM 转会探价与意愿询问，返回目标俱乐部放人底线、心理要价、FPP 折价情况及球员期望周薪/签字费/违约金/目标定位。
+- `transfer_negotiate` — FM 两阶段结构化确定性转会谈判（支持现金首付 + 最多 2 季分期 + 浮动奖金 + 二次分成 + 最多 2 人互换）：
+  - `stage`: `"club"`（阶段 1 谈俱乐部，含耐心槽、锁字段 `lockedFields` 与还盘）| `"player"`（阶段 2 谈个人合同条款，满足即 100% 成交，不再随机拒签）
+  - `teamId`、`playerId`、`sessionId?`、`structured?`（`{ upfront, installments?, addOns?, sellOnProfitPct?, swapPlayerIds? }`）、`offer?`（纯现金简版）、`lockedFields?`、`answers?`（`{ goal, role, wage?, signingFee?, releaseClause?, years? }`）
+- `trigger_release_clause` — `teamId`、`playerId`：对合同含有效解约金（或触发降级解约条款）的球员全额直通支付，跳过阶段 1 直接进入阶段 2 个人合同谈判。
+- `sign_bosman` — `teamId`、`playerId`：第 20 轮起对年满 23 岁且合同在本赛季末到期的 AI 球员发起 0 转会费博斯曼预签，下赛季初免签入队（首季 38 轮内禁倒卖给 AI 套现）。
+- `offer_player_out` — `playerId`、`askingPrice?`、`quickClear?`：主动向全服需求匹配的 AI 俱乐部推荐出售本队球员，触发 0–3 份可触发微型竞价战的报价（成交扣除 8% 团结税，永久销毁对应卡片与青训忠臣资格）。
+- `offer_bidwar` — `offerId`：已有待处理 AI 报价时按同价推荐给其他竞逐俱乐部以引爆 3%–8% 微型竞价战。
+- `counter_offer` — `offerId`、`structured`：对收到的待处理 AI 报价还盘（最多 2 轮，支持首付+分期+二次分成；AI 按有界上限即时接受/反还盘/撤回）。
+- `set_transfer_status` — `playerId`、`status`（`"open"` | `"not-for-sale"` | `"listed"` | `"loan-listed"`）、`askingPrice?`、`autoRejectBelow?`：设置球员 4 档转会状态与自动拒绝底线，球员照常留在阵容出场培养。
+- `resolve_office_dialog` — `choice`（`"renew"` | `"set-asking"` | `"hard-reject"`）、`askingPrice?`：处理高价报价被拒引发的办公室对话（加薪续约免打扰 / 安抚设定心理标价 / 强硬挽留触发 4 小时短暂不满）。
+- `loan_action` — 双向租借与先租后买系统：
+  - `loanAction`: `"loan-in"`（向 AI 租入）| `"loan-out"`（向 AI 租出，上限 3 人，青训回归保持 50% FFP 忠臣减免）| `"buy-option"`（行使买断条款）| `"recall"`（召回无租借费的可召回外租球员）
+  - 对应参数：`teamId?`、`playerId?`、`agreementId?`、`wageShare?`（`0.5 | 0.75 | 1`）、`promisedRole?`（`"star" | "first-team" | "rotation"`）、`futureFee?`、`mandatoryBuy?`
+- `preview_signing` / `sign_club_player` — 旧版单轮 AI 报价预览与签约（继续兼容，新逻辑推荐使用 `transfer_intel` + `transfer_negotiate`）。
 - `respond_offer` — `offerId`、`accept`（布尔）、可选 `markNotForSale`（布尔，拒绝时顺手设为非卖品）：回复 AI 俱乐部给你球员的报价（`state.transferOffers` 里 `status: "pending"` 的）。AI 俱乐部按实际阵型补足两套阵容，每轮最多向单个玩家发送 1 份新报价、收件箱待处理上限 3 份、同一球员同时最多 1 份，且不会向非卖品、48 小时拒绝保护期内或正处于不满状态的球员报价。接受：球员转走、钱立即到账，阵容至少保留 18 人，正在培养的球员要等培养结束。拒绝（或 24 小时过期）：该球员进入 48 小时保护期，且同一家 AI 本赛季不再重复询价同一人；仅**超高价报价**（`high: true`，轮换/替补不低于身价 1.6 倍、主力不低于 1.8 倍）被拒或过期才会触发短暂**不满** 4 小时，期间精力恢复降至 50%（球员的 `unhappy` 有截止时间和原因）。
 - `set_not_for_sale` — `playerId`、`notForSale`（布尔）：将指定球员标记或取消「非卖品」，标记后 AI 俱乐部不再对其发起报价（`roster[].notForSale` 可查看当前状态）。
 - AI 俱乐部每赛季最多**买进** 5 人：竞拍赢下、直接签自由球员、从其他 AI 球队挖人、接受你的报价都算；你从 AI 手里买人、AI 被别人挖走不占名额。联机时 AI 也会按需对自由球员开拍，其他 AI 和玩家照常跟价。
@@ -349,7 +362,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 
 ## 5. MCP
 
-本仓库自带 stdio MCP 服务 `mcp/index.ts`（实现见 `mcp/server.ts`），与上面的联机 HTTP 动作保持 100% 同步（含 `match_shout`、`set_auto_shout`、`claim_achievement`、`save_lineup_preset`、`apply_lineup_preset`、`board_choose_ambition`、`board_adjust_budget`、`get_world`、`get_pve`、`start_peak_challenge`、`start_legend_challenge`、`use_peak_breakthrough`、`claim_peak_reward`、`preview_signing`、`sign_club_player`、`release_player`、`run_auto_training`、`run_batch_training`、`start_scouting`、`get_scout_reports`、`recycle_cards`、`lock_card`、`rename_card`、`get_chat`、`send_chat`、`set_match_auto_subs` 等；已废弃的 `choose_club` 与单机专用 `buy_free_agent` 不注册），另有只读工具 `get_state`、`get_docs` 及文档资源 `fm://agent-api.md`。
+本仓库自带 stdio MCP 服务 `mcp/index.ts`（实现见 `mcp/server.ts`），与上面的联机 HTTP 动作保持 100% 同步（含 `match_shout`、`set_auto_shout`、`claim_achievement`、`save_lineup_preset`、`apply_lineup_preset`、`board_choose_ambition`、`board_adjust_budget`、`board_extra_budget`、`ffp_set_registration`、`ffp_auto_cards`、`ffp_compliance_reset`、`ffp_pay_arrears`、`proxy_bid_free_agent`、`direct_sign_free_agent`、`transfer_intel`、`transfer_negotiate`、`trigger_release_clause`、`sign_bosman`、`offer_player_out`、`offer_bidwar`、`counter_offer`、`set_transfer_status`、`resolve_office_dialog`、`loan_action`、`get_world`、`get_pve`、`start_peak_challenge`、`start_legend_challenge`、`use_peak_breakthrough`、`claim_peak_reward`、`preview_signing`、`sign_club_player`、`release_player`、`run_auto_training`、`run_batch_training`、`start_scouting`、`get_scout_reports`、`recycle_cards`、`lock_card`、`rename_card`、`get_chat`、`send_chat`、`set_match_auto_subs` 等；已废弃的 `choose_club` 与单机专用 `buy_free_agent` 不注册），另有只读工具 `get_state`、`get_docs` 及文档资源 `fm://agent-api.md`。
 
 ```bash
 FM_AGENT_TOKEN=fm_... FM_SERVER=http://127.0.0.1:8787 npm run mcp

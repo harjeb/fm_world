@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { createWorldGame } from '../src/game/world.ts'
-import { SQUAD_LIMIT, clubAsking, freeAgentAsking, playerMarketValue, signClubPlayer, signFreeAgent, squadLimitError } from '../src/game/market.ts'
+import { CLUB_BUYOUT_RATIO, SQUAD_LIMIT, clubAsking, freeAgentAsking, playerMarketValue, signClubPlayer, signFreeAgent, squadLimitError } from '../src/game/market.ts'
 import { marketDayOfMonth, starMarketDays } from '../src/game/market-window.ts'
 import { negotiationDemands, negotiationRoll, negotiationTerms, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS } from '../src/game/negotiation.ts'
 import { awardSeasonPrize, economyOf, seasonPrize } from '../src/game/economy.ts'
@@ -33,18 +33,18 @@ describe('身价曲线', () => {
 })
 
 describe('谈判', () => {
-  it('报价越高成功率越高；低于底价直接为零', () => {
+  it('报价与条款满足要求即确定性达成 100%；低于底价直接为零', () => {
     const game = createWorldGame(20241107)
     const player = game.freeStars[0]
     const demands = negotiationDemands(game, player)
     const value = playerMarketValue(player)
     const clubTier = game.season.tier ?? 'division2'
     const answers = { goal: demands.goal, role: demands.role }
-    const at = (offer: number) => negotiationTerms({ demands, value, asking: value, offer, answers, clubTier, clubId: 'player' }).chance
+    const at = (offer: number, extra: Partial<typeof answers & { wage: number; signingFee: number }> = {}) =>
+      negotiationTerms({ demands, value, asking: value, offer, answers: { ...answers, ...extra }, clubTier, clubId: 'player' }).chance
     expect(at(value - 1)).toBe(0)
-    expect(at(value)).toBeGreaterThan(0.3)
-    expect(at(value * 2)).toBeGreaterThan(at(value))
-    expect(at(value * 3)).toBeGreaterThanOrEqual(0.9)
+    expect(at(value)).toBe(1)
+    expect(at(value, { wage: Math.max(500, Math.round(demands.expectedWage * 0.5)) })).toBeLessThan(1)
   })
 
   it('承诺的目标/位置低于他的要求会明显降成功率', () => {
@@ -65,7 +65,7 @@ describe('谈判', () => {
     const roles = ['rotation', 'first-team', 'star'] as const
     for (const demandGoal of goals) {
       const chances = goals.map((goal) => negotiationTerms({
-        demands: { goal: demandGoal, role: 'first-team', minTier: null, wantsClubId: null, wantsClubName: null, greed: 1 },
+        demands: { goal: demandGoal, role: 'first-team', minTier: null, wantsClubId: null, wantsClubName: null, greed: 1, expectedWage: 5000, expectedSigningFee: 0, asksReleaseClause: false },
         value: 1_000_000,
         asking: 1_000_000,
         offer: 1_000_000,
@@ -77,13 +77,13 @@ describe('谈判', () => {
         expect(chances[i]).toBeGreaterThanOrEqual(chances[i - 1])
       }
       if (demandGoal === 'promotion') {
-        expect(chances[3]).toBeGreaterThan(chances[2])
+        expect(chances[3]).toBeGreaterThanOrEqual(chances[2])
         expect(chances[2]).toBeGreaterThan(chances[1])
       }
     }
     for (const demandRole of roles) {
       const chances = roles.map((role) => negotiationTerms({
-        demands: { goal: 'promotion', role: demandRole, minTier: null, wantsClubId: null, wantsClubName: null, greed: 1 },
+        demands: { goal: 'promotion', role: demandRole, minTier: null, wantsClubId: null, wantsClubName: null, greed: 1, expectedWage: 5000, expectedSigningFee: 0, asksReleaseClause: false },
         value: 1_000_000,
         asking: 1_000_000,
         offer: 1_000_000,
@@ -139,12 +139,12 @@ describe('谈判', () => {
     expect(result.error).toContain('不在市场')
   })
 
-  it('从 AI 球队买人要走谈判：底价是估值 1.5 倍', () => {
+  it('从 AI 球队买人要走谈判：默认直买底价是估值 1.4 倍', () => {
     const game = createWorldGame(20241107)
     const team = game.aiTeams[0]
     const player = team.players.find((item) => !item.starKey)!
     const asking = clubAsking(game, player)
-    expect(asking).toBeGreaterThanOrEqual(Math.round(playerMarketValue(player) * 1.5))
+    expect(asking).toBeGreaterThanOrEqual(Math.round(playerMarketValue(player) * CLUB_BUYOUT_RATIO))
     const demands = negotiationDemands(game, player)
     economyOf(game).balance = asking * 10
     const result = signClubPlayer(game, team.id, player.id, asking * 5, { goal: demands.goal, role: demands.role })

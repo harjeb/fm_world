@@ -31,6 +31,7 @@ import {
   evaluateClubCupStage,
   isBoardBudgetActive,
   isBoardTrustCrisis,
+  isBoardWageCapReplacedByFfp,
   refreshOffseasonBoardPreview,
   syncBoardLockState,
 } from '../../game/board.ts'
@@ -39,6 +40,7 @@ import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/tr
 import { ACHIEVEMENTS } from '../../game/achievements.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
+import { FFP_START_SEASON, evaluateClubFfp, ffpCardLockError, registrationAdjustmentWindow, resolveRegisteredIds } from '../../game/ffp.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
@@ -62,6 +64,7 @@ const GROWTH_FACILITIES = new Set<FacilityId>(['stadium', 'academy', 'medical', 
 
 const TABS: { id: ClubTab; label: string }[] = [
   { id: 'board', label: '董事会' },
+  { id: 'ffp', label: 'FFP 薪资帽' },
   { id: 'facilities', label: '设施' },
   { id: 'contracts', label: '合同与工资' },
   { id: 'shirt-numbers', label: '球衣号码' },
@@ -216,6 +219,7 @@ function boardOptionCard(
   disabled: boolean,
   tier?: TierId,
   lockReason?: string | null,
+  ffpUnified = false,
 ): string {
   const meta = BOARD_AMBITION_META[option.ambition]
   const cupName = BOARD_CUP_LABELS[option.cupId]
@@ -245,7 +249,9 @@ function boardOptionCard(
       <div><dt>${esc(cupName)}目标</dt><dd><b>${esc(BOARD_CUP_STAGE_LABELS[option.cupTarget])}</b></dd></div>
       <div><dt>独立转会预算</dt><dd class="num-text ${option.transferGrant === 0 ? 'down' : ''}"><b>${grantText(option.transferGrant)}</b></dd></div>
       <div><dt>独立设施预算</dt><dd class="num-text ${option.facilityGrant === 0 ? 'down' : ''}"><b>${grantText(option.facilityGrant)}</b></dd></div>
-      <div><dt>基础工资帽 / 轮</dt><dd class="num-text"><b>${option.wageCap.toLocaleString()}</b></dd></div>
+      ${ffpUnified
+        ? '<div><dt>薪资帽口径</dt><dd><b>FFP 统一接管</b></dd></div>'
+        : `<div><dt>基础工资帽 / 轮</dt><dd class="num-text"><b>${option.wageCap.toLocaleString()}</b></dd></div>`}
       <div><dt>达标 / 超额奖金</dt><dd class="num-text">${option.meetBonus.toLocaleString()} / ${option.exceedBonus.toLocaleString()}</dd></div>
     </dl>
     <button class="btn small ${selected && !locked ? 'ghost' : 'primary'}" data-action="board-choose" data-ambition="${option.ambition}" data-scope="${scope}" ${tier ? `data-tier="${tier}"` : ''} ${disabled || selected || locked ? 'disabled' : ''}>${btnText}</button>
@@ -305,6 +311,18 @@ function boardTab(): string {
     const cupOnTrack = BOARD_CUP_STAGE_RANK[cupStatus.stage] >= BOARD_CUP_STAGE_RANK[m.cupTarget]
 
     const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '') : 0
+    const ffpUnified = isBoardWageCapReplacedByFfp(game)
+    const ffpEval = ffpUnified
+      ? evaluateClubFfp({
+          players: game.roster,
+          tier: game.season.tier ?? 'division2',
+          seasonIndex: game.world?.seasonIndex ?? game.season.index,
+          round: game.season.round,
+          clubId: squadKey ?? 'player',
+          ffp: game.ffp,
+          lineup: game.lineup,
+        })
+      : null
     const bounds = boardSliderBounds(game, committed)
     const effectiveCap = boardEffectiveWageCap(game) ?? m.wageCap
     const wages = worldWageBill(game)
@@ -373,14 +391,26 @@ function boardTab(): string {
               <b class="num-text">${m.facilityBudget.toLocaleString()}</b>
               <small class="muted">初始 ${m.initialFacilityBudget.toLocaleString()} · 优先抵扣设施升级，用完可用余额</small>
             </div>
+            ${ffpUnified && ffpEval ? `
+            <div class="board-kpi ${ffpEval.tierLevel >= 3 ? 'over-cap' : ''}">
+              <span class="muted small">FFP 注册薪资帽（已统一接管）</span>
+              <b class="num-text">${ffpEval.totalCapHit.toLocaleString()} / ${ffpEval.capLimit.toLocaleString()}</b>
+              <small class="${ffpEval.tierLevel >= 2 ? 'down' : 'muted'}">当前 ${ffpEval.tierLevel} 档 · 合同周薪 ${wages.toLocaleString()}/轮 · 不再触发旧董事会硬工资帽拦截</small>
+            </div>` : `
             <div class="board-kpi ${wageHeadroom < 0 ? 'over-cap' : ''}">
               <span class="muted small">每轮有效工资帽</span>
               <b class="num-text">${wages.toLocaleString()} / ${effectiveCap.toLocaleString()}</b>
               <small class="${wageHeadroom < 0 ? 'down' : 'muted'}">${wageHeadroom >= 0 ? `剩余空间 +${wageHeadroom.toLocaleString()}/轮` : `已超帽 ${(-wageHeadroom).toLocaleString()}/轮（禁签高薪新援）`} · 基础 ${m.wageCap.toLocaleString()} + 商业 ${commercialBonus.toLocaleString()}</small>
-            </div>
+            </div>`}
           </div>
         `)}
-        ${panel('转会预算 ↔ 工资帽调拨滑块', `
+        ${ffpUnified ? panel('S5 薪资帽统一接管 · 预算管理', `
+          <p class="hint">第 ${FFP_START_SEASON} 赛季起，冠军联赛与甲级联赛的薪资帽已<b>统一归口 FFP 财政公平规则</b>，不再启用旧董事会基础工资帽硬拦截与 38:1 预算滑块。董事会继续负责独立转会预算、设施预算、赛季目标考核与追加预算审批。</p>
+          <div class="board-slider-actions" style="margin-top:12px">
+            <button class="btn small primary" data-action="go-club" data-tab="ffp">前往 FFP 薪资帽面板</button>
+            <button class="btn small" data-action="board-extra-budget" ${(game.boardExtraBudgetSeason === (game.world?.seasonIndex ?? game.season.index) || board.confidence < 70 || (economy.ffpTaxArrears ?? 0) > 0 || (economy.transferDebtArrears ?? 0) > 0) ? 'disabled title="需信任度 ≥ 70、无欠税分期欠款、余额充裕且每季限申请 1 次"' : ''}>申请额外转会预算 (+${board.confidence >= 85 ? '25%' : '15%'})</button>
+          </div>
+        `) : panel('转会预算 ↔ 工资帽调拨滑块', `
           <p class="hint">按 <b>${BOARD_WAGE_SLIDER_ROUNDS} : 1</b>（1 赛季 38 轮）自由在转会预算与每轮基础工资帽之间划转额度；<b>设施预算严格独立，不参与滑块调拨</b>。</p>
           <div class="board-slider-box">
             <div class="board-slider-ends">
@@ -403,6 +433,7 @@ function boardTab(): string {
             <div class="board-slider-actions">
               <button class="btn small primary" data-action="board-slider-apply" data-board-slider-apply ${draftTransferDelta === 0 ? 'disabled' : ''}>应用调整</button>
               <button class="btn small ghost" data-action="board-slider-reset" data-board-slider-reset ${draftTransferDelta === 0 ? 'disabled' : ''}>重置</button>
+              <button class="btn small" data-action="board-extra-budget" ${(game.boardExtraBudgetSeason === (game.world?.seasonIndex ?? game.season.index) || board.confidence < 70 || (economy.ffpTaxArrears ?? 0) > 0 || (economy.transferDebtArrears ?? 0) > 0) ? 'disabled title="需信任度 ≥ 70、无欠税分期欠款、余额充裕且每季限申请 1 次"' : ''}>申请额外转会预算 (+${board.confidence >= 85 ? '25%' : '15%'})</button>
               ${m.sliderShift !== 0 ? `<span class="muted small">本季累计滑块净调拨：转会预算 ${m.sliderShift > 0 ? '+' : ''}${m.sliderShift.toLocaleString()}</span>` : ''}
             </div>
           </div>
@@ -410,8 +441,8 @@ function boardTab(): string {
       </div>
       ${canSwitch ? panel(`开季目标确认与档位切换（第 ${game.season.round} / ${BOARD_CHOICE_MAX_ROUND} 轮可调）`, `
         ${shiftedBanner}
-        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算与工资帽，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
-        <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null)).join('')}</div>
+        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算${ffpUnified ? '' : '与工资帽'}，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
+        <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null, ffpUnified)).join('')}</div>
         <div class="board-lock-row">
           <button class="btn small ghost" data-action="board-choose" data-ambition="${m.ambition}" data-scope="current" data-lock="1">确认并立即锁定「${esc(ambitionLabel)}」</button>
         </div>
@@ -454,9 +485,9 @@ function boardTab(): string {
         </div>
         <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}%。现在就能把「升入${promoLabel.slice(0, 2)}」和「留在${stayLabel.slice(0, 2)}」两套意向都选好，换季时系统自动按${eventName}最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
         ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若${eventName}成功升入「${promoLabel}」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>` : ''}
+        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null, prev.nextSeasonIndex >= FFP_START_SEASON && (promoTier === 'champions' || promoTier === 'division1'))).join('')}</div>` : ''}
         <h4 class="board-scenario-title">${tag('情景二', 'info')} 若${eventName}未出线留在「${stayLabel}」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
+        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null, prev.nextSeasonIndex >= FFP_START_SEASON && (stayTier === 'champions' || stayTier === 'division1'))).join('')}</div>
       `)
     } else {
       const picked: BoardAmbition = board.pendingChoicesByTier?.[prev.projectedTier] ?? board.pendingChoice ?? 'expected'
@@ -467,7 +498,7 @@ function boardTab(): string {
           <span>当前 RANK ${prevRankScore.toLocaleString()}（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 预算系数 ${budgetText} · 工资帽系数 ${Math.round(prev.wageMultiplier * 100)}% · 当前预选：<b>${esc(BOARD_AMBITION_META[picked].label)}</b></span>
         </div>
         <p class="hint">三档目标按本队当前 RANK 在本分区的战力排位动态生成；休赛期可随时更改预选档位，换季开启第 ${prev.nextSeasonIndex} 赛季时自动按所选档位发放独立转会预算与设施预算（未选默认「基准档」）；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可最后调整一次。</p>
-        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === picked, 'offseason', false, prev.projectedTier, opt.ambition === 'ambitious' ? prevLock : null)).join('')}</div>
+        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === picked, 'offseason', false, prev.projectedTier, opt.ambition === 'ambitious' ? prevLock : null, prev.nextSeasonIndex >= FFP_START_SEASON && (prev.projectedTier === 'champions' || prev.projectedTier === 'division1'))).join('')}</div>
       `)
     }
   }
@@ -606,24 +637,47 @@ function contractsTab(): string {
       const renewControl = preview.canRenew
         ? `<select class="contract-years-select" data-renew-years="${esc(player.id)}" aria-label="续约年限">${preview.availableYears.map((y) => `<option value="${y}" ${y === preview.years ? 'selected' : ''}>${y} 年${y === preview.preferredYears ? '·要求' : ''}</option>`).join('')}</select><button class="btn small ${preview.isEarlyRenewal ? '' : 'primary'}" data-action="contract-renew" data-player="${esc(player.id)}" data-years="${preview.years}">${preview.isEarlyRenewal ? '提前续约' : '续约'}</button>`
         : `<button class="btn small" disabled title="${esc(preview.reason ?? '已签满 5 年')}">已签满</button>`
+      const clauseTag = player.contract?.releaseClause
+        ? `<small class="dim block-sub">违约金 ${player.contract.releaseClause.toLocaleString()}</small>`
+        : ''
+      const promiseTag = player.contract?.promise
+        ? `<small class="muted block-sub">定位承诺 ${player.contract.promise.playedRounds ?? 0}/${player.contract.promise.eligibleRounds ?? 0} 场</small>`
+        : ''
+      const cardLockTag = ffpCardLockError(game, player.id, player)
+        ? `<small class="down block-sub">FFP 锁卡中</small>`
+        : ''
       return `<tr data-key="${esc(player.id)}">
         <td>${playerPositionBadge(player)}</td>
         ${nameCell(player)}
         <td class="num">${player.age ?? 24}</td>
         <td class="num strong">${caHeat(playerCA(player))}</td>
-        <td class="num">${player.contract ? `第 ${player.contract.expiresSeason} 赛季` : '—'} ${expiryBadge}</td>
+        <td class="num">${player.contract ? `第 ${player.contract.expiresSeason} 赛季` : '—'} ${expiryBadge}${clauseTag}${promiseTag}</td>
         <td class="num">${player.contract?.wage?.toLocaleString() ?? '—'}${renewals > 0 ? `<small class="dim block-sub">已续 ${renewals} 次</small>` : ''}</td>
         <td class="num">${demandCell}</td>
-        <td class="num dim">${bestMarketValue(game, player).toLocaleString()}</td>
+        <td class="num dim">${bestMarketValue(game, player).toLocaleString()}${cardLockTag}</td>
         <td class="num actions-cell">${renewControl}<button class="btn small ghost" data-action="contract-release" data-player="${esc(player.id)}">解约</button></td>
       </tr>`
     }).join('')
   const wages = worldWageBill(game)
+  const ffpUnified = isBoardWageCapReplacedByFfp(game)
   const cap = boardEffectiveWageCap(game)
   const headroom = cap === null ? null : cap - wages
-  const capBanner = cap !== null
-    ? `<div class="banner ${headroom! >= 0 ? 'info' : 'bad'}">${icon('coin', 16)}<b>每轮工资 ${wages.toLocaleString()} / 有效工资帽 ${cap.toLocaleString()}</b><span>${headroom! >= 0 ? `剩余薪资空间 +${headroom!.toLocaleString()}/轮（含商业设施 30% 加成）` : `已超出工资帽 ${(-headroom!).toLocaleString()}/轮：不能签入高薪新援或加薪续约`}</span><button class="btn small ghost" data-action="go-club" data-tab="board">调整工资帽滑块</button></div>`
-    : ''
+  const ffpEval = ffpUnified
+    ? evaluateClubFfp({
+        players: game.roster,
+        tier: game.season.tier ?? 'division2',
+        seasonIndex: game.world?.seasonIndex ?? game.season.index,
+        round: game.season.round,
+        clubId: game.world?.clubs.find((club) => club.id === 'player')?.squadKey ?? 'player',
+        ffp: game.ffp,
+        lineup: game.lineup,
+      })
+    : null
+  const capBanner = ffpUnified && ffpEval
+    ? `<div class="banner ${ffpEval.tierLevel >= 3 ? 'bad' : ffpEval.tierLevel >= 1 ? 'gold' : 'info'}">${icon('coin', 16)}<b>FFP 注册计帽 ${ffpEval.totalCapHit.toLocaleString()} / ${ffpEval.capLimit.toLocaleString()}（${ffpEval.tierLevel} 档）</b><span>全队合同基础周薪 ${wages.toLocaleString()}/轮 · S5 起已统一由 FFP 薪资帽接管，续约不再触发旧董事会硬工资帽拦截</span><button class="btn small ghost" data-action="go-club" data-tab="ffp">查看 FFP 详情</button></div>`
+    : cap !== null
+      ? `<div class="banner ${headroom! >= 0 ? 'info' : 'bad'}">${icon('coin', 16)}<b>每轮工资 ${wages.toLocaleString()} / 有效工资帽 ${cap.toLocaleString()}</b><span>${headroom! >= 0 ? `剩余薪资空间 +${headroom!.toLocaleString()}/轮（含商业设施 30% 加成）` : `已超出工资帽 ${(-headroom!).toLocaleString()}/轮：不能签入高薪新援或加薪续约`}</span><button class="btn small ghost" data-action="go-club" data-tab="board">调整工资帽滑块</button></div>`
+      : ''
   return `${capBanner}${panel('合同与工资', `<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">CA</th><th class="num">合同至</th><th class="num">现工资 / 轮</th><th class="num">续约要求（3–5 年）</th><th class="num">估值</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <p class="hint pad">球员续约要求签订 3–5 年新合同（从当前赛季起算），每次续约均会根据现工资、培养成长、年龄与年限要求加薪（30 岁及以上涨幅放缓，青训出身球员首次续约享母队 75 折优惠）；合同余 2–4 季时可随时「提前续约」（需延长到期赛季，并含少量提前锁定溢价），签满 5 年后暂无需再续。合同到期赛季结束后球员进入自由市场，阵容不足 18 人时自动保底续约；第 2 赛季起加薪续约与签约新援受董事会每轮有效工资帽限制。</p>`, { flush: true, aside: `<span class="muted small">每轮工资 ${wages.toLocaleString()}${cap !== null ? ` / 帽 ${cap.toLocaleString()}` : ''}</span>` })}`
 }
@@ -668,6 +722,88 @@ function appearanceTab(): string {
   </div>`)}`
 }
 
+function ffpTab(): string {
+  const economy = economyOf(game)
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const tier = game.season.tier ?? 'division2'
+  const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  const evalRes = evaluateClubFfp({
+    players: game.roster,
+    tier,
+    seasonIndex,
+    round: game.season.round,
+    clubId,
+    accountId: isOnlineMode() ? onlineState.user?.id : undefined,
+    ffp: game.ffp,
+    lineup: game.lineup,
+  })
+  const defaultReg = resolveRegisteredIds(game.roster, game.ffp?.registeredIds, game.lineup)
+  const draftReg = ui.ffpRegDraft ?? defaultReg
+  const regSet = new Set(draftReg)
+  const win = registrationAdjustmentWindow(game)
+  const pct = Math.min(200, Math.round(evalRes.ratio * 100))
+  const tierTone = evalRes.tierLevel === 0 ? 'good' : evalRes.tierLevel === 1 ? 'info' : evalRes.tierLevel <= 2 ? 'warn' : 'bad'
+  const tierLabel = evalRes.tierLevel === 0 ? '0 档合规' : `${evalRes.tierLevel} 档超帽`
+  const arrears = economy.ffpTaxArrears ?? 0
+  const resetsUsed = game.ffp?.complianceResetsUsed ?? 0
+  const transferBan = evalRes.tierLevel >= 4 || (economy.transferDebtArrears ?? 0) > 0
+  const regDirty = ui.ffpRegDraft !== null && (ui.ffpRegDraft.length !== defaultReg.length || ui.ffpRegDraft.some(id => !defaultReg.includes(id)))
+
+  const statusBanner = !evalRes.enforced
+    ? `<div class="banner info">${icon('info', 16)}<b>第 1–4 赛季 FFP 保护期</b><span>S5 起正式对冠军联赛与精英联赛启用 FFP 25 人注册薪资帽；当前可提前预览阵容工资帽占比。</span></div>`
+    : evalRes.tier === 'division2'
+      ? `<div class="banner info">${icon('info', 16)}<b>先锋联赛豁免 FFP 奢侈税与扣分</b><span>升入精英联赛或冠军联赛后将按对应 25 人注册工资帽核算。</span></div>`
+      : transferBan
+        ? `<div class="banner bad">${icon('alert', 16)}<b>触发 FFP / 转会引援限制</b><span>${arrears > 0 ? `当前存在 ${arrears.toLocaleString()} FFP 欠税，` : ''}${evalRes.tierLevel >= 4 ? '已处 4 档重罚禁止买人，请先压帽降卡或清理高薪球员。' : '请先清偿分期欠款。'}</span></div>`
+        : ''
+
+  const rows = evalRes.players
+    .slice()
+    .sort((a, b) => Number(regSet.has(b.playerId)) - Number(regSet.has(a.playerId)) || b.capHit - a.capHit)
+    .map((b) => {
+      const p = game.roster.find(x => x.id === b.playerId)
+      const checked = regSet.has(b.playerId)
+      return `<tr data-key="${esc(b.playerId)}">
+        <td><input type="checkbox" data-ffp-reg="${esc(b.playerId)}" ${checked ? 'checked' : ''} aria-label="注册 ${esc(b.playerName)}"></td>
+        <td>${p ? playerPositionBadge(p) : ''}</td>
+        <td class="strong">${esc(b.playerName)}${b.homegrownLoyaltyDiscount ? ` ${tag('忠臣青训 5折', 'good')}` : b.loyalHomegrownEligible ? ` ${tag('青训满额待选', 'info')}` : ''}</td>
+        <td class="num">${Math.round(b.currentCa)} / <span class="${b.rollingPeakCa > b.currentCa + 0.5 ? 'down' : 'dim'}" title="近 4 轮正式联赛登场峰值 CA">${Math.round(b.rollingPeakCa)}</span></td>
+        <td class="num">${b.contractWage.toLocaleString()}</td>
+        <td class="num">${b.caPayrollWage.toLocaleString()}</td>
+        <td class="num strong">${checked ? b.capHit.toLocaleString() : '<span class="muted">未注册 (0)</span>'}</td>
+        <td>${b.cardLockedUntilRound ? tag(`锁升卡至R${b.cardLockedUntilRound}`, 'warn') : '<span class="muted small">可调卡</span>'}</td>
+      </tr>`
+    }).join('')
+
+  const ledgerRows = (game.ffp?.history ?? []).slice(-8).reverse().map((h) => `<tr>
+    <td>第 ${h.round} 轮</td>
+    <td>${h.tierLevel === 0 ? tag('合规', 'good') : tag(`${h.tierLevel} 档`, h.tierLevel >= 3 ? 'bad' : 'warn')}</td>
+    <td class="num">${h.totalCapHit.toLocaleString()}</td>
+    <td class="num">${h.revenueWithheld > 0 ? `-${h.revenueWithheld.toLocaleString()}` : '0'}</td>
+    <td class="num">${h.paidLuxuryTax.toLocaleString()}${h.arrearsAdded > 0 ? ` <small class="down">(欠+${h.arrearsAdded.toLocaleString()})</small>` : ''}</td>
+    <td class="num">${h.pointsDeducted > 0 ? `<span class="down">-${h.pointsDeducted} 分</span>` : '0'}</td>
+  </tr>`).join('')
+
+  return `${statusBanner}
+    <div class="kpi-row">
+      ${tile('注册计帽 / 红线', `${evalRes.totalCapHit.toLocaleString()} / ${evalRes.capLimit.toLocaleString()}`, `${pct}% · ${tag(tierLabel, tierTone)}`)}
+      ${tile('本轮预计扣成与税款', `${evalRes.luxuryTax.toLocaleString()} 税 · ${Math.round(evalRes.revCutRate * 100)}% 扣成`, `累进违规点 ${game.ffp?.violationPoints ?? 0} · 已扣积分 ${game.ffp?.pointsDeducted ?? 0}`)}
+      ${tile('和解欠税账单', arrears.toLocaleString(), arrears > 0 ? `<button class="btn small primary" data-action="ffp-pay-arrears">一键清缴欠税</button>` : '无欠税')}
+      ${tile('25 人联赛注册', `${regSet.size} / 25`, `${win.reason}${evalRes.loyalDiscountCount > 0 ? ` · 忠臣免 50%×${evalRes.loyalDiscountCount}` : ''}`)}
+    </div>
+    ${panel('FFP 合规管控工具箱', `
+      <div class="toolbar">
+        <button class="btn small primary" data-action="ffp-auto-cards">一键智能压帽配卡</button>
+        <button class="btn small" data-action="ffp-compliance-reset" ${resetsUsed >= 2 ? 'disabled title="本赛季降帽整改 2 次额度已用完"' : ''}>提交降帽整改（清 4 轮峰值 · 剩余 ${Math.max(0, 2 - resetsUsed)} 次）</button>
+        <button class="btn small ${regDirty ? 'primary' : 'ghost'}" data-action="ffp-save-registration" ${regDirty ? '' : 'disabled'}>保存 25 人注册名单 (${regSet.size})</button>
+        ${regDirty ? `<button class="btn small ghost" data-action="ffp-reset-registration">还原</button>` : ''}
+      </div>
+      <p class="hint">每季前 25 人进入联赛注册，计帽工资 = 合同薪资 + <b>CA 绩效工资</b>（取现役 CA 与近 4 轮联赛出场峰值较高者）；本队连续效力自培青训前 4 名自动享 50% 减免。未注册球员不计入薪资帽但无法进联赛 18 人名单（可训练/挂牌）。</p>
+    `)}
+    ${panel('一线队计帽明细', `<div class="table-scroll"><table class="dt"><thead><tr><th>注册</th><th>位置</th><th>球员</th><th class="num">现/峰值CA</th><th class="num">合同薪</th><th class="num">CA绩效</th><th class="num">计帽额度</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
+    ${ledgerRows ? panel('最近 FFP 结算记录', `<div class="table-scroll"><table class="dt"><thead><tr><th>轮次</th><th>档位</th><th class="num">计帽总额</th><th class="num">收入预扣</th><th class="num">实缴奢侈税</th><th class="num">累计扣分</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>`, { flush: true }) : ''}`
+}
+
 export function renderClub(): string {
   const economy = economyOf(game)
   const wages = worldWageBill(game)
@@ -676,8 +812,20 @@ export function renderClub(): string {
   const wagesDue = game.world && game.world.seasonIndex <= 1 ? 0 : wages
   const net = homeIncome - wagesDue
   const boardActive = isBoardBudgetActive(game)
+  const ffpUnified = isBoardWageCapReplacedByFfp(game)
   const cap = boardEffectiveWageCap(game)
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const ffpTopEval = ffpUnified
+    ? evaluateClubFfp({
+        players: game.roster,
+        tier: game.season.tier ?? 'division2',
+        seasonIndex: game.world?.seasonIndex ?? game.season.index,
+        round: game.season.round,
+        clubId: game.world?.clubs.find((club) => club.id === 'player')?.squadKey ?? 'player',
+        ffp: game.ffp,
+        lineup: game.lineup,
+      })
+    : null
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',
@@ -689,7 +837,7 @@ export function renderClub(): string {
       ${tile('余额', economy.balance.toLocaleString(), boardActive ? `转会预算 ${game.board!.current!.transferBudget.toLocaleString()} · 设施预算 ${game.board!.current!.facilityBudget.toLocaleString()}` : '')}
       ${tile('球迷', economy.fans.toLocaleString(), economy.lastFanChange === undefined ? '联赛赛果带动球迷增长' : `上轮 ${economy.lastFanChange >= 0 ? '+' : ''}${economy.lastFanChange.toLocaleString()}`)}
       ${tile('预计主场收入', homeIncome.toLocaleString(), economy.lastRoundIncome === undefined ? `客场 ${awayIncome.toLocaleString()}（无门票）` : `客场 ${awayIncome.toLocaleString()} · 上轮实收 ${economy.lastRoundIncome.toLocaleString()}`)}
-      ${tile('每轮工资', wages.toLocaleString(), game.world && game.world.seasonIndex <= 1 ? '首赛季由董事会承担' : cap !== null ? `有效工资帽 ${cap.toLocaleString()}（${cap >= wages ? `余 +${(cap - wages).toLocaleString()}` : `超 ${(wages - cap).toLocaleString()}`}）` : `${game.roster.length} 名球员`)}
+      ${tile('每轮工资', wages.toLocaleString(), game.world && game.world.seasonIndex <= 1 ? '首赛季由董事会承担' : ffpTopEval ? `FFP 计帽 ${ffpTopEval.totalCapHit.toLocaleString()} / ${ffpTopEval.capLimit.toLocaleString()}（${ffpTopEval.tierLevel} 档）` : cap !== null ? `有效工资帽 ${cap.toLocaleString()}（${cap >= wages ? `余 +${(cap - wages).toLocaleString()}` : `超 ${(wages - cap).toLocaleString()}`}）` : `${game.roster.length} 名球员`)}
       ${tile('预计主场净收入', `<span class="${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : ''}${net.toLocaleString()}</span>`, `客场净 ${(awayIncome - wagesDue) >= 0 ? '+' : ''}${(awayIncome - wagesDue).toLocaleString()}（不含奖金交易）`)}
     </div>
     <div class="tabs" role="tablist">

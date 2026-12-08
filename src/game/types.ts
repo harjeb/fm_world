@@ -482,6 +482,167 @@ export type Player = {
   marketDay?: number
   /** 解约球员持续公开可签，不使用随机球星挂牌日。 */
   releasedToMarket?: true
+  /** S5 球员转会挂牌与推荐设定（不移出阵容）。 */
+  transferSettings?: PlayerTransferSettings
+  /** S5 入队成交审计信息（用于短炒 20 轮 / 10 场与免签首季防倒卖校验）。 */
+  acquiredMeta?: PlayerAcquiredMeta
+  /** S5 租借中标记（仅当球员本季外租至当前借入球队时存在）。 */
+  loan?: {
+    agreementId: string
+    fromClubId: string
+    fromClubName: string
+    toClubId: string
+    toClubName: string
+    seasonIndex: number
+    wageShare: number
+    loanFee: number
+    promisedRole: 'star' | 'first-team' | 'rotation'
+    futureFee?: number
+    mandatoryBuy?: boolean
+    recallAllowed: boolean
+  }
+}
+
+export type PlayerTransferStatus = 'open' | 'not-for-sale' | 'listed' | 'loan-listed'
+
+export type PlayerTransferSettings = {
+  status: PlayerTransferStatus
+  /** 玩家自定义的心理标价（供 AI 报价与推荐参考）。 */
+  askingPrice?: number
+  /** 低于此价格的 AI 报价自动静默拒绝。 */
+  autoRejectBelow?: number
+  /** 最近一次主动推荐给俱乐部的时间戳（12h 冷却）。 */
+  lastOfferedOutAt?: number
+}
+
+export type PlayerAcquiredMeta = {
+  acquiredFee: number
+  acquiredSeason: number
+  acquiredRound: number
+  bosman?: boolean
+}
+
+export type StructuredOffer = {
+  upfront: number
+  installments?: { seasons: 2; total: number }
+  addOns?: {
+    appearances?: { target: number; amount: number }
+    titleOrPromotion?: { amount: number }
+  }
+  /** 二次转会纯利润分成比例（0.10–0.25）。 */
+  sellOnProfitPct?: number
+  /** 互换球员 ID 列表（最多 2 人）。 */
+  swapPlayerIds?: string[]
+}
+
+export type TransferNegotiationSession = {
+  id: string
+  direction: 'buy' | 'sell' | 'loan-in' | 'loan-out' | 'pre-contract'
+  stage: 'club' | 'player' | 'agreed' | 'collapsed'
+  clubId: string
+  clubName: string
+  playerId: string
+  playerName: string
+  baseValue: number
+  reservationPrice: number
+  patience: number
+  maxPatience: number
+  round: number
+  currentOffer: StructuredOffer
+  counterOffer?: StructuredOffer
+  lockedFields?: Array<'upfront' | 'installments' | 'addOns' | 'sellOnProfitPct' | 'swap'>
+  playerTerms?: {
+    role: 'star' | 'first-team' | 'rotation' | 'prospect'
+    years: number
+    wage: number
+    signingFee: number
+    releaseClause?: number
+  }
+  playerDemandPreview?: {
+    role: 'star' | 'first-team' | 'rotation' | 'prospect'
+    minYears: number
+    wage: number
+    signingFee: number
+    needsReleaseClause?: boolean
+  }
+  wantedPositions?: string[]
+  aiFeedback: string
+  expiresAt: number
+}
+
+export type LoanAgreement = {
+  id: string
+  playerId: string
+  playerName: string
+  fromClubId: string
+  fromClubName: string
+  toClubId: string
+  toClubName: string
+  seasonIndex: number
+  wageShare: number
+  loanFee: number
+  promisedRole: 'star' | 'first-team' | 'rotation'
+  futureFee?: number
+  mandatoryBuy?: boolean
+  recallAllowed: boolean
+  startedRound?: number
+}
+
+export type TransferLedger = {
+  installmentsOut: Array<{ id: string; toClubId: string; toClubName: string; playerId: string; playerName: string; perSeason: number; remainingSeasons: number }>
+  installmentsIn: Array<{ id: string; fromClubId: string; fromClubName: string; playerId: string; playerName: string; perSeason: number; remainingSeasons: number }>
+  addOnsPending: Array<{ id: string; toClubId: string; playerId: string; type: 'appearances' | 'titleOrPromotion'; targetSeason: number; targetAppearances?: number; amount: number }>
+  sellOnClauses: Array<{ playerId: string; beneficiaryClubId: string; beneficiaryClubName: string; baseFee: number; profitPct: number }>
+  preContracts: Array<{ id: string; playerId: string; playerName: string; fromClubId: string; fromClubName: string; toClubId: string; toClubName: string; arrivesSeason: number; wage: number; years: number; signingFee: number; role: 'star' | 'first-team' | 'rotation' | 'prospect'; releaseClause?: number }>
+  activeLoans: LoanAgreement[]
+  negotiationCooldowns?: Record<string, number>
+}
+
+export type FfpRoundLedgerEntry = {
+  round: number
+  tier: TierId
+  capLimit: number
+  totalCapHit: number
+  tierLevel: 0 | 1 | 2 | 3 | 4
+  revenueWithheld: number
+  luxuryTax: number
+  paidLuxuryTax: number
+  arrearsAdded: number
+  arrearsPaid: number
+  violationPointsAdded: number
+  pointsDeducted: number
+  graceUsed?: boolean
+  transitionFactor?: number
+  promotedGraceApplied?: boolean
+}
+
+export type FfpState = {
+  seasonIndex: number
+  /** 25 人注册名单 ID（空或省略且 roster.length <= 25 时等价于全员注册）。 */
+  registeredIds?: string[]
+  /** 近 4 轮正式联赛中各球员实际登场最高 CA 滑动记录（playerId -> 最近至多 4 条 { round, ca }）。 */
+  recentMatchCa?: Record<string, { round: number; ca: number }[]>
+  violationPoints: number
+  pointsDeducted: number
+  /** 处于欠税且拒不降回 0 档的连续违规轮次（合规执行和解划扣时不递增）。 */
+  consecutiveArrearsRounds: number
+  /** 本季处于 >= 2 档重度奢侈税轮次（>= 19 轮触发下季董事会信任度 -5）。 */
+  heavyOverCapRounds?: number
+  /** 本季首次越线 2 轮预警宽限期已消耗轮次（0–2，每季限一次）。 */
+  graceRoundsUsed: number
+  /** 本季 2 轮预警宽限期是否已关闭（降回 0 档或耗尽后同季不得重开）。 */
+  graceClosed?: boolean
+  /** 本季已使用的「主动降帽整改清峰值」次数（0–2）。 */
+  complianceResetsUsed: number
+  /** 主动降帽整改后球员的 6 轮升卡锁定（playerId -> { untilRound, maxCa }）。 */
+  cardCapLocks?: Record<string, { untilRound: number; maxCa: number }>
+  /** 连续触发过重度违规的赛季数（用于计算累犯税率 1.0 / 1.25 / 1.50）。 */
+  repeaterSeasons: number
+  /** 当季是否全程保持 0 档（用于判断是否洗清累犯记录）。 */
+  maxTierThisSeason?: 0 | 1 | 2 | 3 | 4
+  /** 本季是否从甲级升入冠联（享前 10 轮 115% 升班马宽容线）。 */
+  promotedGrace?: boolean
+  history: FfpRoundLedgerEntry[]
 }
 
 /** AI 俱乐部给玩家球队的报价。4 个游戏日内不回复就算拒绝。 */
@@ -510,6 +671,13 @@ export type TransferOffer = {
   status: 'pending' | 'accepted' | 'rejected' | 'expired' | 'withdrawn'
   resolvedAt?: number
   note?: string
+  /** S5 多轮还价已使用次数（最多 2 轮）及组合报价明细。 */
+  counterRounds?: number
+  structured?: StructuredOffer
+  /** AI 对该目标愿意承受的保密心理上限（供收件箱多轮还价裁定，不暴露给前端）。 */
+  aiMaxWillingness?: number
+  /** 是否来自玩家「向俱乐部推荐」撮合。 */
+  isOfferOut?: boolean
 }
 
 /**
@@ -549,6 +717,24 @@ export type Contract = {
   expiresSeason: number
   /** 已续约次数（用于记录渐进涨薪历史）。 */
   renewals?: number
+  /** 常规解约金（现金或全额首付触发直达阶段 2）。 */
+  releaseClause?: number
+  /** 降级解约金（所属球队降级后下季前 10 轮激活）。 */
+  relegationReleaseClause?: number
+  /** S5 签约承诺与 15 轮履约追踪。 */
+  promise?: {
+    role: 'star' | 'first-team' | 'rotation' | 'prospect'
+    startSeason: number
+    startRound: number
+    targetRounds: number
+    playedRounds?: number
+    eligibleRounds?: number
+    honored?: boolean
+    warned?: boolean
+  }
+  /** 最近一次续约发生的赛季与轮次（用于高价拒绝不满免扰期）。 */
+  lastRenewedSeason?: number
+  lastRenewedRound?: number
 }
 
 export type TierId = 'champions' | 'division1' | 'division2'
@@ -735,6 +921,12 @@ export type WorldState = {
   kickoffSchedule?: number
   /** 单机“跳至比赛日”累计把存档时钟往前拨了多少毫秒；开赛时间点按存档时钟算（联机永远是 0）。 */
   clockShift?: number
+  /** S5 起按俱乐部记录的当季 FFP 扣分（供 computeWorldTable 统一扣除）。 */
+  ffpDeductionsByClub?: Record<string, number>
+  /** 本季刚升入冠联的俱乐部（享受前 10 轮 115% 升班马缓冲）。 */
+  promotedToChampionsIds?: string[]
+  /** 刚降级的俱乐部（下季前 10 轮激活降级解约金）。 */
+  relegatedClubIds?: string[]
 }
 
 export type Suspension = {
@@ -1397,6 +1589,8 @@ export type SeasonTableRow = {
   gf: number
   ga: number
   points: number
+  /** S5 FFP 违规扣除的联赛积分（仅 > 0 时存在）。 */
+  pointsDeducted?: number
 }
 
 export type SeasonState = {
@@ -1473,6 +1667,14 @@ export type EconomyState = {
   lastFanChange?: number
   /** 欠球员的工资（发薪时余额不够的部分）；不为 0 时球员在比赛里只发挥一半。 */
   wageArrears?: number
+  /** S5 FFP 和解欠税账本（> 0 时限制扩张引援，合规执行每轮净收入 30% 偿还）。 */
+  ffpTaxArrears?: number
+  /** 最近一轮被扣除的 FFP 奢侈税实付额。 */
+  lastFfpTax?: number
+  /** 最近一轮被扣缴的 FFP 联赛毛收入。 */
+  lastFfpRevenueWithheld?: number
+  /** S5 跨季转会分期到期未足额扣款的转会欠债（> 0 时禁止买人/租入/竞拍）。 */
+  transferDebtArrears?: number
   /** 设施用的是“阶段”数值（1–25）；2 表示已从旧的 1–5 等级迁移过；3 加了心理/战术两座设施。 */
   stageVersion?: number
   stadium: number
@@ -1904,6 +2106,28 @@ export type GameState = {
   suspensions?: Record<string, Suspension>
   yellowCounts?: Record<string, number>
   settings?: GameSettings
+  /** S5 FFP 注册薪资帽状态账本。 */
+  ffp?: FfpState
+  /** S5 跨赛季转会分期 / 二次分成 / 预签 / 租借账本。 */
+  transferLedger?: TransferLedger
+  /** 进行中的 FM 多轮转会谈判会话（最多保留近期会话）。 */
+  negotiationSessions?: TransferNegotiationSession[]
+  /** 董事会已审批追加预算的最近赛季号（每季最多 1 次）。 */
+  boardExtraBudgetSeason?: number
+  /** 上季因 FFP >= 2 档累计 >= 19 轮触发的信任度惩罚是否已应用赛季号。 */
+  ffpTrustPenaltyAppliedSeason?: number
+  /** 待回应的「高价拒绝办公室对话」状态。 */
+  offerOfficeDialog?: {
+    offerId: string
+    playerId: string
+    playerName: string
+    clubName: string
+    tier: TierId
+    amount: number
+    value: number
+    createdAt: number
+    suggestedAsking: number
+  }
 }
 
 /** 电脑球队练出来的一张卡：属性是绝对值，评分最高的那张才会被留下。 */
@@ -1961,6 +2185,14 @@ export type AIClubState = {
   academyGraduates?: Player[]
   /** 联赛积分表轮换后仍需保留生涯胜场。 */
   achievementLeagueWins?: { throughSeason: number; wins: number }
+  /** S5 AI FFP 状态账本。 */
+  ffp?: FfpState
+  /** S5 AI 跨季转会账本。 */
+  transferLedger?: TransferLedger
+  /** S5 AI 被触发解约金/卖出核心后的定向补强窗口。 */
+  replacementNeeds?: Array<{ position: string; season: number; untilRound: number }>
+  /** S5 AI FFP 超帽/拮据主动挂牌清洗球员 ID。 */
+  fireSalePlayerIds?: string[]
 }
 
 export type MatchContext = {

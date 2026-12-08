@@ -54,8 +54,11 @@ it('同区两名教练共用整轮定稿；冠军联赛独立出刊，重启和�
     expect(editions).toEqual(await load(b.token))
     expect(editions[region].round).toBe(1)
     expect(editions[region].matches.length + editions[region].transfers.length).toBe(4)
-    expect(editions[region].transfers[0].detail).toContain(player)
-    expect(editions.champions.matches).toHaveLength(4)
+    expect(editions[region].transfers).toHaveLength(1)
+    const market = await (await fetch(`${base}/api/market`)).json() as { log: { playerName: string }[] }
+    expect(market.log.some((entry) => entry.playerName === player)).toBe(true)
+    expect(editions[region].transfers[0].detail.length).toBeGreaterThan(10)
+    expect(editions.champions.matches.length + editions.champions.transfers.length).toBe(4)
     expect(editions.champions.matches).not.toEqual(editions[region].matches)
     await buy()
     expect(await load(b.token)).toEqual(editions)

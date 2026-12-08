@@ -2,11 +2,14 @@ import { type AITeam, type GameState, type Player } from './types.ts'
 import { economyOf } from './economy.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
+import { primaryPosition } from './ai-club.ts'
+import { caOf } from './ca.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { marketValuation, type MarketValueGame } from './market-valuation.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
 import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
-import { aiUntouchableIds, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
+import { aiUntouchableIds, antiFlipCapForPlayer, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
+import { aiTermsForTarget } from './transfer-negotiation.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
 import { derivedRng } from './rng.ts'
@@ -17,6 +20,7 @@ import { isLocalFreeAgentAvailable } from './free-market.ts'
 import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { checkTransferBudget, checkWageCapForRenewal, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
+import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
 
 import { recordTransfer } from './transfer-news.ts'
 
@@ -25,7 +29,7 @@ type Listing = Market['listings'][number]
 export type MarketOutcome = { ok: boolean; error?: string }
 
 /** 从 AI 球队买人的默认溢价倍数（谈判的底价就是它）。 */
-export const CLUB_BUYOUT_RATIO = 1.5
+export const CLUB_BUYOUT_RATIO = 1.4
 
 /** 本队球员的身价含正式赛表现；外队球员和系统交易仍以原始属性为底价。 */
 export function bestMarketValue(game: MarketValueGame, player: Player): number {
@@ -87,8 +91,18 @@ function assignContract(game: GameState, player: Player): void {
 }
 
 /** 球员加入阵容并签合同。联机竞拍结算也走这里。 */
-export function joinRoster(game: GameState, player: Player): void {
+export function joinRoster(game: GameState, player: Player, acquiredFee?: number, bosman = false): void {
   arriveWithoutCards(player)
+  delete player.transferSettings
+  delete player.loan
+  if (acquiredFee !== undefined) {
+    player.acquiredMeta = {
+      acquiredFee: Math.max(0, Math.round(acquiredFee)),
+      acquiredSeason: game.world?.seasonIndex ?? game.season?.index ?? 1,
+      acquiredRound: game.season?.round ?? 1,
+      ...(bosman ? { bosman: true } : {}),
+    }
+  }
   game.roster.push(player)
   ensureUniqueShirtNumbers(game.roster)
   assignContract(game, player)
@@ -137,12 +151,29 @@ function isDepthShortage(
  * 出场时间用存档里记下的最近 20 场；没有记录就按他在阵容里的角色估算。
  */
 export function clubSaleTerms(
-  game: Pick<GameState, 'appearances' | 'cards'>,
-  team: Pick<AITeam, 'lineup'> & { players?: Player[] },
+  game: Pick<GameState, 'appearances' | 'cards'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
+  team: Pick<AITeam, 'lineup'> & { players?: Player[]; id?: string },
   player: Player,
   depth?: AIDepth,
   untouchables?: ReadonlySet<string>,
 ): ReleaseAssessment {
+  const aiClub = team.id ? game.aiClubs?.[team.id] : undefined
+  if (team.id && team.players) {
+    return aiTermsForTarget(
+      {
+        appearances: game.appearances,
+        cards: game.cards,
+        season: game.season as GameState['season'],
+        world: game.world,
+        aiClubs: game.aiClubs,
+      },
+      team as AITeam,
+      player,
+      aiClub,
+      depth,
+      untouchables,
+    )
+  }
   const untouchable = team.players?.length
     ? (untouchables ?? aiUntouchableIds(team as Pick<AITeam, 'players' | 'lineup'>)).has(player.id)
     : undefined
@@ -153,6 +184,8 @@ export function clubSaleTerms(
     value: basePlayerMarketValue(player),
     depthShortage: untouchable ? false : isDepthShortage(team, player, depth),
     untouchable,
+    seasonIndex: game.world?.seasonIndex ?? game.season?.index,
+    round: game.season?.round,
   })
 }
 
@@ -253,7 +286,7 @@ export type { NegotiationAnswers, NegotiationDemands } from './negotiation.ts'
 
 function completeSigning(game: GameState, player: Player, fee: number, seller?: string): void {
   spendTransferFunds(game, fee)
-  joinRoster(game, player)
+  joinRoster(game, player, fee, false)
   recordTransfer(game, player, game.clubName, fee, seller ? 'club' : 'free', seller)
 }
 
@@ -268,6 +301,8 @@ function negotiate(
   const value = basePlayerMarketValue(player)
   if (!positive(asking) || !positive(value)) return fail('球员数据无效')
   if (!Number.isSafeInteger(offer) || offer <= 0) return fail('报价必须是正整数')
+  const ffpErr = ffpTransferRestrictionError(game)
+  if (ffpErr) return fail(ffpErr)
   const economy = economyOf(game)
   if (!economy || !validBalance(economy.balance)) return fail('余额数据无效')
   const budgetCheck = checkTransferBudget(game, offer)
@@ -350,12 +385,18 @@ export function signClubPlayer(
   // 再过球员本人这关（他的诉求、想去的球队、联赛级别）。
   const result = negotiate(game, player, offer, answers, terms.asking, game.seed)
   if (!result.ok) return { ...result, club }
+  breakYouthLoyalty(player)
   completeSigning(game, player, offer, team.name)
   // 卖人的钱进对方账本（单机；联机由服务器记到共享账本）。
   const seller = game.aiClubs?.[clubId]
   if (seller) {
     seller.economy.balance += offer
     seller.signings = seller.signings.filter((item) => item.id !== playerId)
+    if (seller.fireSalePlayerIds) seller.fireSalePlayerIds = seller.fireSalePlayerIds.filter((id) => id !== playerId)
+    seller.replacementNeeds = [
+      ...(seller.replacementNeeds ?? []),
+      { position: primaryPosition(player), season: game.world?.seasonIndex ?? game.season?.index ?? 1, untilRound: 38 },
+    ].slice(-8)
   }
   team.players = team.players.filter((item) => item.id !== playerId)
   team.starPlayerIds = team.starPlayerIds.filter((id) => id !== playerId)
@@ -398,6 +439,8 @@ export function buyFreeAgent(game: GameState, playerId: string): MarketOutcome {
   if (!positive(price)) return fail('无效的价格')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   if (!isLocalFreeAgentAvailable(game, player, Date.now())) return fail(`${player.name} 现在不在市场，过些天再来看看`)
+  const ffpErr = ffpTransferRestrictionError(game)
+  if (ffpErr) return fail(ffpErr)
   const economy = economyOf(game)
   if (!economy || !validBalance(economy.balance)) return fail('余额数据无效')
   const budgetCheck = checkTransferBudget(game, price)
@@ -421,6 +464,7 @@ export function listPlayer(game: GameState, playerId: string, price: number): Ma
   if (market?.listings.some(l => l.player.id === playerId)) return fail('球员已挂牌')
   const player = game.roster.find(p => p.id === playerId)
   if (!player) return fail('球员不存在')
+  if (player.loan) return fail('租入球员不可挂牌出售')
   if (youthTransferBlocked(player)) return fail('在营青年或提拔未满一周的青训球员不能挂牌')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
   // 系统挂牌价不拿表现溢价换现金，避免买回同一球员后重复兑现同一段战绩。
@@ -428,6 +472,10 @@ export function listPlayer(game: GameState, playerId: string, price: number): Ma
   if (!positive(value)) return fail('球员数据无效')
   if (price > value * MAX_LISTING_RATIO) {
     return fail(`要价不能高于估值底价 ${value.toLocaleString()}：系统按原始 CA 折价收购`)
+  }
+  const flipAudit = antiFlipCapForPlayer(game, player, value)
+  if (player.acquiredMeta?.bosman && flipAudit.blockedReason && price > Math.round(value * 0.50)) {
+    return fail(`${flipAudit.blockedReason}（挂牌系统兜底上限 ${Math.round(value * 0.50).toLocaleString()}）`)
   }
   const round = game.season?.round ?? 1
   if (!positive(round)) return fail('赛季轮次无效')
@@ -474,23 +522,27 @@ export function settleMarket(game: GameState, round: number): number {
     if (isTsubasaPlayer(listing.player)) continue
     if (deals >= NPC_MAX_DEALS) break
     const value = basePlayerMarketValue(listing.player)
-    const chance = saleChance(listing.price, value)
+    const bosmanFlip = listing.player.acquiredMeta?.bosman ? antiFlipCapForPlayer(game, listing.player, value) : null
+    const cappedPrice = bosmanFlip?.blockedReason ? Math.min(listing.price, Math.round(value * 0.50)) : listing.price
+    const chance = saleChance(cappedPrice, value)
     if (chance <= 0) continue
     // 预算按轮共享；第一笔不受预算限制，免得贵球员永远卖不掉。
-    if (deals > 0 && spent + listing.price > NPC_ROUND_BUDGET) continue
+    if (deals > 0 && spent + cappedPrice > NPC_ROUND_BUDGET) continue
     if (chance < 1 && !derivedRng(game.seed, 'market', round, listing.player.id).chance(chance)) continue
-    if (!Number.isSafeInteger(proceeds + listing.price) || !Number.isSafeInteger(economy.balance + proceeds + listing.price)) return 0
-    proceeds += listing.price
-    spent += listing.price
+    if (!Number.isSafeInteger(proceeds + cappedPrice) || !Number.isSafeInteger(economy.balance + proceeds + cappedPrice)) return 0
+    listing.price = cappedPrice
+    proceeds += cappedPrice
+    spent += cappedPrice
     deals += 1
     sold.push(listing)
     soldIds.add(listing.player.id)
   }
   economy.balance += proceeds
   creditTransferSale(game, proceeds)
-  // 卖出去就是卖出去：他练出来的卡全部销毁，人回到原始属性，买回来也是白板。
+  // 卖出去就是卖出去：他练出来的卡全部销毁，人回到原始属性，买回来也是白板，且永久失去忠臣青训资格。
   for (const listing of sold) {
     recordTransfer(game, listing.player, '市场买家', listing.price, 'listing', game.clubName)
+    breakYouthLoyalty(listing.player)
     listing.player.contract = undefined
     destroyPlayerCards(game, listing.player)
   }
@@ -509,13 +561,17 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   const player = team?.players.find((item) => item.id === playerId)
   if (!team || !player) return fail('球员不在该球队')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  const ffpErr = ffpTransferRestrictionError(game)
+  if (ffpErr) return fail(ffpErr)
   const price = clubAsking(game, player)
+  if (!positive(price)) return fail('该球员目前是非卖品')
   const economy = economyOf(game)
   if (!validBalance(economy.balance)) return fail('余额数据无效')
   const budgetCheck = checkTransferBudget(game, price)
   if (!budgetCheck.ok) return fail(budgetCheck.error)
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return fail(wageCheck.error)
+  breakYouthLoyalty(player)
   completeSigning(game, player, price, team.name)
   team.players = team.players.filter((item) => item.id !== playerId)
   team.starPlayerIds = team.starPlayerIds.filter((id) => id !== playerId)
@@ -541,11 +597,15 @@ export function renewContract(game: GameState, playerId: string, years?: number)
   const wageCheck = checkWageCapForRenewal(game, playerId, preview.demandedWage)
   if (!wageCheck.ok) return fail(wageCheck.error)
   player.contract = {
+    ...(player.contract ?? {}),
     clubId: 'player',
     wage: preview.demandedWage,
     expiresSeason: preview.nextExpiresSeason,
     renewals: (player.contract?.renewals ?? 0) + 1,
+    lastRenewedSeason: game.world?.seasonIndex ?? game.season?.index ?? 1,
+    lastRenewedRound: game.season?.round ?? 1,
   }
+  delete player.unhappy
   return { ok: true }
 }
 
@@ -561,6 +621,7 @@ export function releasePlayer(game: GameState, playerId: string): MarketOutcome 
   game.roster = roster
   game.lineup = repaired.lineup
   if (game.autoSubs) game.autoSubs = sanitizeAutoSubPlan(roster, game.lineup, game.autoSubs)
+  breakYouthLoyalty(player)
   player.contract = undefined
   delete player.marketDay
   player.releasedToMarket = true

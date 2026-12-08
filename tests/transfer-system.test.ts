@@ -13,19 +13,23 @@ import {
   MAX_OFFERS_PER_ROUND,
   MAX_PENDING_OFFERS,
   OFFER_PLAYER_COOLDOWN_MS,
+  PRIME_STARTER_PREMIUM,
   STARTER_HIGH_OFFER_RATIO,
   UNHAPPY_ENERGY_RATE,
   UNHAPPY_HOURS,
   UNHAPPY_MS,
+  VETERAN_STARTER_PREMIUM,
   YOUNG_STARTER_PREMIUM,
   aiBuysLeft,
   aiSeasonBuyLimit,
   aiUntouchableIds,
+  applySolidarityTax,
   assessRelease,
   minutesShareOf,
   noteAIBuy,
   releaseChance,
 } from '../src/game/transfer-rules.ts'
+import { resolveOfferOfficeDialog } from '../src/game/transfer-selling.ts'
 import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue } from '../src/game/ai-club.ts'
 import { aiTransferOffers, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
@@ -46,41 +50,42 @@ const lineupWith = (starters: string[], bench: string[] = []): Pick<Lineup, 'sta
 
 describe('俱乐部放人规则', () => {
   const value = 1_000_000
-  it('年轻主力是非卖品；29 岁以上的主力至少多给 30%，当打之年的主力至少多给 50%', () => {
+  it('年轻主力是非卖品；老将主力 20% 起步，当打主力 40% 起步', () => {
     const young = assessRelease({ player: { id: 'a', age: 22 }, lineup: lineupWith(['a']), value })
     expect(young.status).toBe('key')
     expect(young.requiredPremium).toBeNull()
     expect(young.asking).toBeNull()
     expect(releaseChance(young, value * 3)).toBe(0)
     const veteran = assessRelease({ player: { id: 'a', age: 31 }, lineup: lineupWith(['a']), value })
-    expect(veteran.requiredPremium).toBe(0.3)
-    expect(veteran.asking).toBe(1_300_000)
+    expect(veteran.requiredPremium).toBe(VETERAN_STARTER_PREMIUM)
+    expect(veteran.asking).toBe(1_200_000)
     const prime = assessRelease({ player: { id: 'a', age: 27 }, lineup: lineupWith(['a']), value })
-    expect(prime.requiredPremium).toBe(0.5)
+    expect(prime.requiredPremium).toBe(PRIME_STARTER_PREMIUM)
   })
 
-  it('年轻主力最近很少上场时可以谈；冷板凳多给 5% 就能谈；轮换按出场时间要价', () => {
+  it('年轻主力最近很少上场时可以谈；冷板凳 3% 起步就能谈；轮换按出场时间要价', () => {
     const benchedYoung = assessRelease({ player: { id: 'a', age: 21 }, lineup: lineupWith(['a']), minutes: Array(20).fill(20), value })
     expect(benchedYoung.status).not.toBe('key')
     expect(benchedYoung.requiredPremium).not.toBeNull()
     const fringe = assessRelease({ player: { id: 'b', age: 26 }, lineup: lineupWith(['x']), minutes: Array(20).fill(0), value })
     expect(fringe.status).toBe('fringe')
-    expect(fringe.requiredPremium).toBe(0.05)
-    expect(releaseChance(fringe, 1_050_000)).toBeGreaterThanOrEqual(0.8)
+    expect(fringe.requiredPremium).toBe(0.03)
+    expect(releaseChance(fringe, 1_030_000)).toBe(1)
     const rotation = assessRelease({ player: { id: 'c', age: 26 }, lineup: lineupWith(['x'], ['c']), minutes: Array(20).fill(45), value })
     expect(rotation.status).toBe('rotation')
-    expect(rotation.requiredPremium).toBeCloseTo(0.1 + 0.3 * 0.5, 5)
+    expect(rotation.requiredPremium).toBeCloseTo(0.1 + 0.2 * 0.5, 5)
     const youngRotation = assessRelease({ player: { id: 'c', age: 20 }, lineup: lineupWith(['x'], ['c']), minutes: Array(20).fill(45), value })
-    expect(youngRotation.requiredPremium).toBeCloseTo(0.1 + 0.3 * 0.5 + 0.1, 5)
+    expect(youngRotation.requiredPremium).toBeCloseTo(0.1 + 0.2 * 0.5 + 0.05, 5)
   })
 
-  it('低于要价一律不谈；达到要价后溢价越多越容易成交', () => {
+  it('低于要价接受度不足且随报价上升，达到要价即确定 100% 放人', () => {
     const veteran = assessRelease({ player: { id: 'a', age: 33 }, lineup: lineupWith(['a']), value })
-    expect(releaseChance(veteran, 1_299_000)).toBe(0)
-    const atAsking = releaseChance(veteran, 1_300_000)
+    expect(releaseChance(veteran, 1_199_000)).toBeLessThan(1)
+    const atAsking = releaseChance(veteran, 1_200_000)
     const more = releaseChance(veteran, 1_500_000)
-    expect(atAsking).toBeGreaterThan(0)
-    expect(more).toBeGreaterThan(atAsking)
+    expect(atAsking).toBe(1)
+    expect(more).toBe(1)
+    expect(releaseChance(veteran, 1_000_000)).toBeLessThan(releaseChance(veteran, 1_150_000))
   })
 
   it('出场时间：5 场以上记录按记录算（不足 20 场用阵容估算补齐），否则按阵容角色估算', () => {
@@ -332,7 +337,7 @@ describe('AI 给玩家报价', () => {
     expect(result.ok, result.error).toBe(true)
     expect(game.roster.some((player) => player.id === offer.playerId)).toBe(false)
     expect(buyer.team.players.some((player) => player.id === offer.playerId)).toBe(true)
-    expect(economyOf(game).balance).toBe(balance + offer.amount)
+    expect(economyOf(game).balance).toBe(balance + applySolidarityTax(offer.amount).net)
     expect(aiBuysLeft(buyer.state, game.season.index)).toBe(AI_SEASON_BUY_LIMIT - 1)
     expect(respondToOffer(game, offer.id, true, now + 2000, buyer, game.season.index).ok).toBe(false)
   })
@@ -357,7 +362,8 @@ describe('AI 给玩家报价', () => {
     }
 
     const result = respondToOffer(game, offer.id, false, now, clubs.find((club) => club.id === offer.clubId), game.season.index)
-    expect(result).toMatchObject({ ok: true, unhappy: true })
+    expect(result).toMatchObject({ ok: true, officeDialog: true, unhappy: false })
+    expect(resolveOfferOfficeDialog(game, 'hard-reject', undefined, now)).toMatchObject({ ok: true, unhappy: true })
     expect(UNHAPPY_HOURS).toBe(4)
     expect(UNHAPPY_ENERGY_RATE).toBe(0.5)
     expect(player.unhappy?.until).toBe(now + UNHAPPY_MS)

@@ -41,6 +41,7 @@ import { economyOf, payWageBill } from './economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, gameDayOfRound, kickoffAtForRound, latestKickoffAt, roundsKickedOff, seasonEndAt } from './calendar.ts'
 import { buildLeagueEnvironmentPlan } from './match/official-environment.ts'
 import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
+import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -185,7 +186,12 @@ function buildFixtures(teamIds: string[], startedAt: number, playerId = 'player'
   return fixtures
 }
 
-export function computeWorldTable(ids: string[], fixtures: Fixture[], names: Map<string, string>): SeasonTableRow[] {
+export function computeWorldTable(
+  ids: string[],
+  fixtures: Fixture[],
+  names: Map<string, string>,
+  deductions?: ReadonlyMap<string, number>,
+): SeasonTableRow[] {
   const rows = new Map<string, SeasonTableRow>()
   for (const id of ids) rows.set(id, { teamId: id, played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, points: 0 })
   for (const fixture of fixtures) {
@@ -212,6 +218,15 @@ export function computeWorldTable(ids: string[], fixtures: Fixture[], names: Map
       away.drawn++
       home.points++
       away.points++
+    }
+  }
+  if (deductions?.size) {
+    for (const row of rows.values()) {
+      const cut = Math.min(row.points, Math.max(0, Math.round(deductions.get(row.teamId) ?? 0)))
+      if (cut > 0) {
+        row.points -= cut
+        row.pointsDeducted = cut
+      }
     }
   }
   return [...rows.values()].sort((a, b) => {
@@ -1466,7 +1481,7 @@ export function catchUpExpandedDivision(
     fixture.assisters = tally.assisters
   }
   const names = new Map(division.clubIds?.map((id) => [id, clubs.get(id)?.name ?? id]) ?? [])
-  division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
+  division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, ffpDeductionsForTable(world.ffpDeductionsByClub))
   division.round = world.divisions[0]?.round ?? Math.min(38, Math.max(1, completed))
   division.finished = division.fixtures.every((fixture) => fixture.played)
   if (division.finished) division.champion = division.table[0]?.teamId ?? null
@@ -1495,7 +1510,7 @@ export function advanceOwnerlessWorld(world: WorldState, now = Date.now(), owned
       changed = true
     }
     const names = new Map(division.clubIds?.map((id) => [id, clubs.get(id)?.name ?? id]) ?? [])
-    division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
+    division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, ffpDeductionsForTable(world.ffpDeductionsByClub))
     const nextRound = Math.min(38, Math.max(1, completed))
     if (division.round !== nextRound) changed = true
     division.round = nextRound
@@ -1534,7 +1549,13 @@ export function syncPlayerDivision(game: GameState): void {
   if (!division) return
   const ids = game.season.clubIds ?? ['player', ...game.aiTeams.map((team) => team.id)]
   const names = new Map(ids.map((id) => [id, game.world!.clubs.find((club) => club.id === id)?.name ?? id]))
-  const table = computeWorldTable(ids, game.season.fixtures, names)
+  const squadKey = game.world.clubs.find((c) => c.id === 'player')?.squadKey
+  const table = computeWorldTable(
+    ids,
+    game.season.fixtures,
+    names,
+    ffpDeductionsForTable(game.world.ffpDeductionsByClub, squadKey, game.ffp?.pointsDeducted),
+  )
   game.season.table = table
   game.season.finished = game.season.fixtures.every((fixture) => fixture.played)
   game.season.champion = game.season.finished ? (table[0]?.teamId ?? null) : null
@@ -1592,7 +1613,7 @@ export function simulateOtherDivisions(game: GameState, throughRound: number, se
       }
     }
     const names = new Map(division.clubIds?.map((id) => [id, clubs.get(id)?.name ?? id]) ?? [])
-    division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names)
+    division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, ffpDeductionsForTable(game.world.ffpDeductionsByClub))
     const playedRounds = division.fixtures.reduce((max, fixture) => fixture.played ? Math.max(max, fixture.round) : max, 0)
     division.round = Math.min(38, playedRounds + 1)
     division.finished = division.fixtures.every((fixture) => fixture.played)
@@ -2192,6 +2213,8 @@ function promoteAndRelegate(game: GameState, protectedClubs: ReadonlySet<string>
     championsTop4,
     divisions: divisionHonors,
   })
+  world.promotedToChampionsIds = d1Top.map(canonId)
+  world.relegatedClubIds = [...champsBottom, ...d1Bottom].map(canonId)
   return { promoted, relegated: [...champsBottom, ...d1Bottom] }
 }
 
@@ -2349,6 +2372,7 @@ function expireContracts(game: GameState): void {
       return true
     }
     player.contract = undefined
+    breakYouthLoyalty(player)
     expired.push(player)
     return false
   })
@@ -2366,6 +2390,7 @@ import { archivePastCups } from './pve-season.ts'
 import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncWorldAIAchievements } from './achievements.ts'
 import { evaluateAndRollBoardSeason, oldBoardContextFromSeason, oldBoardContextFromWorld, refreshOffseasonBoardPreview, syncBoardLockState } from './board.ts'
+import { breakYouthLoyalty, ffpDeductionsForTable, migrateYouthLoyalty, rollFfpForNextSeason } from './ffp.ts'
 
 /** 换季跳过休赛期游戏日时，按跳过的毫秒数推进伤病恢复（不改动默契时钟，避免跨赛季清零）。 */
 export function healInjuriesByMs(injuries: GameState['injuries'], deltaMs: number, now: number): void {
@@ -2408,6 +2433,13 @@ export function advanceWorldSeason(
   }
   retireAndRegen(game)
   expireContracts(game)
+  settleSeasonTransferLedger({
+    game,
+    nextSeasonIndex: game.world.seasonIndex + 1,
+    aiTeams: game.aiTeams,
+    aiClubs: game.aiClubs,
+    world: game.world,
+  })
   refillClubStars(game.world, game, protectedClubs)
   // 在重建新赛季赛区名单前先快照经 retireAndRegen 老化/退役后的全部 AI 原班名单：
   // 联机全服换季需要完整保留所有级别（冠联/精英/先锋）的 AI 培养成果，单机换季也需保留本分区存量 AI 阵容。
@@ -2428,6 +2460,7 @@ export function advanceWorldSeason(
   delete world.transferTeams
   delete world.newsEditions
   delete world.dailyBestXIPerf
+  delete world.ffpDeductionsByClub
   world.seasonIndex++
   world.positionGenerationVersion = 1
   world.seasonStartedAt = Math.min(now, scheduledStart) > 0 ? scheduledStart : now
@@ -2457,6 +2490,7 @@ export function advanceWorldSeason(
     }
     const skipIds = new Set(world.clubs.filter((club) => club.isPlayer || protectedClubs.has(club.id)).map((club) => club.id))
     const rolledTeams = rolloverOwnerlessTeams(world, teamSeed, survivedAITeams, aiClubs, excluded, skipIds)
+    ensureAIClubContracts(Object.values(rolledTeams), world.clubs, world.seasonIndex, game.seed)
     if (!game.shared) {
       const owners = Object.fromEntries([...protectedClubs].map((id) => [id, id]))
       const sales = grantAllAISeasonYouth(world, rolledTeams, aiClubs, game.seed, game.freeStars, {
@@ -2503,6 +2537,12 @@ export function advanceWorldSeason(
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
   game.economy = economyOf(game)
   game.economy.lastIncomeRound = 0
+  migrateYouthLoyalty(game)
+  const playerSquadKey = world.clubs.find((c) => c.id === 'player')?.squadKey ?? 'player'
+  game.ffp = rollFfpForNextSeason(game.ffp, world.seasonIndex, Boolean(world.promotedToChampionsIds?.includes(playerSquadKey))).next
+  for (const [cid, state] of Object.entries(game.aiClubs ?? {})) {
+    state.ffp = rollFfpForNextSeason(state.ffp, world.seasonIndex, Boolean(world.promotedToChampionsIds?.includes(cid))).next
+  }
   evaluateAndRollBoardSeason(game, oldBoardContext)
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
   ensurePve(game)
@@ -2584,6 +2624,13 @@ export function advanceSharedAccountSeason(
   game.freeStars.push(...personal.freeStars)
   game.world = personalWorld
   expireContracts(game)
+  settleSeasonTransferLedger({
+    game,
+    nextSeasonIndex: nextWorld.seasonIndex,
+    aiTeams: Object.values(teams),
+    aiClubs: game.aiClubs,
+    world: personalWorld,
+  })
   const previousCalendarStart = oldWorld.calendarStartAt ?? oldWorld.seasonStartedAt
   const nextCalendarStart = nextWorld.calendarStartAt ?? nextWorld.seasonStartedAt
   healInjuriesByMs(game.injuries, Math.max(0, previousCalendarStart - nextCalendarStart), nextWorld.seasonStartedAt)
@@ -2609,6 +2656,8 @@ export function advanceSharedAccountSeason(
   }
   game.economy = economyOf(game)
   game.economy.lastIncomeRound = 0
+  migrateYouthLoyalty(game)
+  game.ffp = rollFfpForNextSeason(game.ffp, nextWorld.seasonIndex, Boolean(nextWorld.promotedToChampionsIds?.includes(clubId))).next
   if (!options?.deferBoardRoll) {
     evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(oldWorld, clubId), teams)
   }

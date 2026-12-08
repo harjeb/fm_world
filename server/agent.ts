@@ -16,9 +16,14 @@ import {
   isBoardBudgetActive,
   isBoardTier,
   isBoardTrustCrisis,
+  isBoardWageCapReplacedByFfp,
   refreshOffseasonBoardPreview,
+  requestExtraTransferBudget,
   syncBoardLockState,
 } from '../src/game/board.ts'
+import { FFP_START_SEASON, autoOptimizeFfpCards, evaluateClubFfp, executeFfpComplianceReset, payFfpTaxArrears, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
+import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
+import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { worldWageBill } from '../src/game/world.ts'
 import { previewContractRenewal } from '../src/game/wages.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
@@ -316,6 +321,10 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     unhappy: player.unhappy ? { until: player.unhappy.until, reason: player.unhappy.reason } : null,
     /** 是否被玩家标记为「非卖品」（AI 不会对其发报价）。 */
     notForSale: isPlayerNotForSale(game, player.id),
+    transferStatus: playerTransferStatusOf(game, player),
+    transferSettings: player.transferSettings ?? null,
+    acquiredMeta: player.acquiredMeta ?? null,
+    loan: player.loan ?? null,
     injuryUntil: injuryUntil(game, player, now),
     equippedCardId: player.equippedCardId ?? null,
     cardIds: playerCards(game, player.id).map((card) => card.id),
@@ -790,8 +799,10 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         ambitiousLocked: !isAmbitiousAllowed(board.confidence, board.lastGrade),
         ambitiousLockReason: ambitiousLockReason(board.confidence, board.lastGrade),
         inTrustCrisis: isBoardTrustCrisis(board.confidence),
+        wageCapUnifiedToFfp: isBoardWageCapReplacedByFfp(game),
         pendingChoice: board.pendingChoice ?? null,
         pendingChoicesByTier: board.pendingChoicesByTier ?? null,
+        extraBudgetUsed: game.boardExtraBudgetSeason === (game.world?.seasonIndex ?? game.season.index),
         current: active && board.current ? {
           ...board.current,
           effectiveWageCap,
@@ -804,6 +815,29 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         history: board.history,
       }
     })(),
+    ffp: (() => {
+      const seasonIdx = game.world?.seasonIndex ?? game.season.index
+      const tier = game.season.tier ?? 'division2'
+      const clubId = options.clubId?.() ?? game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+      const evalRes = evaluateClubFfp({
+        players: game.roster,
+        tier,
+        seasonIndex: seasonIdx,
+        round: game.season.round,
+        clubId,
+        ffp: game.ffp,
+        lineup: game.lineup,
+      })
+      return {
+        registrationWindow: registrationAdjustmentWindow(game),
+        arrears: economyOf(game).ffpTaxArrears ?? 0,
+        transferDebtArrears: economyOf(game).transferDebtArrears ?? 0,
+        ...evalRes,
+      }
+    })(),
+    transferLedger: ensureTransferLedger(game),
+    negotiationSessions: game.negotiationSessions ?? [],
+    offerOfficeDialog: game.offerOfficeDialog ?? null,
     market: {
       transferWindowOpen: transferWindowOpen(game),
       /** 和转会页“从 AI 球队买人”同一份列表；用 preview_signing / sign_club_player 谈判。 */
@@ -1479,6 +1513,48 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'set_not_for_sale': {
       const result = setPlayerNotForSale(game, text(body.playerId), body.notForSale === true)
       return result.ok ? { ok: true, result } : result
+    }
+    case 'set_transfer_status': {
+      const status = text(body.status)
+      if (!['open', 'not-for-sale', 'listed', 'loan-listed'].includes(status)) {
+        return { ok: false, error: 'status 只能是 open / not-for-sale / listed / loan-listed' }
+      }
+      const res = setPlayerTransferStatus(game, text(body.playerId), status as 'open' | 'not-for-sale' | 'listed' | 'loan-listed', {
+        askingPrice: typeof body.askingPrice === 'number' ? body.askingPrice : undefined,
+        autoRejectBelow: typeof body.autoRejectBelow === 'number' ? body.autoRejectBelow : undefined,
+      })
+      return res.ok ? { ok: true, result: res } : res
+    }
+    case 'resolve_office_dialog': {
+      const choice = text(body.choice)
+      if (choice !== 'renew' && choice !== 'set-asking' && choice !== 'hard-reject') {
+        return { ok: false, error: 'choice 只能是 renew / set-asking / hard-reject' }
+      }
+      const res = resolveOfferOfficeDialog(game, choice, typeof body.askingPrice === 'number' ? body.askingPrice : undefined, now)
+      return res.ok ? { ok: true, result: res } : res
+    }
+    case 'ffp_set_registration': {
+      const ids = Array.isArray(body.registeredIds) ? body.registeredIds.filter((id): id is string => typeof id === 'string') : []
+      const res = setFfpRegistration(game, ids, now)
+      return res.ok ? { ok: true, result: res } : res
+    }
+    case 'ffp_auto_cards': {
+      const target = typeof body.targetLimit === 'number' && Number.isFinite(body.targetLimit) ? body.targetLimit : undefined
+      const res = autoOptimizeFfpCards(game, target)
+      return { ok: res.ok, result: res }
+    }
+    case 'ffp_compliance_reset': {
+      const ids = Array.isArray(body.playerIds) ? body.playerIds.filter((id): id is string => typeof id === 'string') : undefined
+      const res = executeFfpComplianceReset(game, ids)
+      return res.ok ? { ok: true, result: res } : res
+    }
+    case 'ffp_pay_arrears': {
+      const res = payFfpTaxArrears(game)
+      return res.ok ? { ok: true, result: res } : res
+    }
+    case 'board_extra_budget': {
+      const res = requestExtraTransferBudget(game)
+      return res.ok ? { ok: true, result: res } : res
     }
     case 'set_auto_training': {
       const playerId = text(body.playerId)

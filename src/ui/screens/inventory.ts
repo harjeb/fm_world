@@ -7,6 +7,8 @@ import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, detailedPositionValue } f
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { bookRequirementText } from '../../game/legend-learning.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
+import { caOf } from '../../game/ca.ts'
+import { FFP_START_SEASON, caPayroll, ffpCardLockError } from '../../game/ffp.ts'
 import { saveGame } from '../../game/state.ts'
 import { isOnlineMode, renameCardOnline } from '../../online.ts'
 import { attrHeat, bookArt, bookTitle, caHeat, cardRoute, cardRouteEffect, emptyState, findAnyPlayer, icon, mainAttrs, matchesPositionFilter, pageHead, panel, pesPositionFilterBar, playerPortrait, playerPositionBadge, skillTag, tag } from '../components.ts'
@@ -228,6 +230,17 @@ function cardTile(card: PlayerCard, owner: Player | undefined): string {
   const cardLabel = card.customName?.trim() || `卡 ${card.serial}`
   const locked = !!card.recycleLocked
   const lockTitle = locked ? '已锁定，点击解锁（锁定后不可回收或删除）' : '点击锁定（锁定后不可回收或删除）'
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const ffpActive = seasonIdx >= FFP_START_SEASON && (game.season.tier === 'champions' || game.season.tier === 'division1')
+  const ffpCardLock = owner && ffpActive ? ffpCardLockError(game, owner.id, card) : null
+  const ffpDelta = owner && !equipped && ffpActive
+    ? caPayroll(caOf(card.attrs, card.positions.GK > 0)) - caPayroll(caOf(owner.attrs, owner.positions.GK > 0))
+    : 0
+  const ffpHint = ffpCardLock
+    ? `<small class="down">${esc(ffpCardLock)}</small>`
+    : ffpActive && owner && !equipped && ffpDelta !== 0
+      ? `<small class="${ffpDelta > 0 ? 'down' : 'up'}" title="换上此卡对 FFP 计帽额度的单轮影响">FFP ${ffpDelta > 0 ? '+' : ''}${ffpDelta.toLocaleString()}/轮</small>`
+      : ''
 
   return `<article class="pcard ${equipped ? 'equipped' : ''}" data-key="${esc(card.id)}">
     <header class="pcard-head">
@@ -244,7 +257,8 @@ function cardTile(card: PlayerCard, owner: Player | undefined): string {
     <footer class="pcard-foot">
       <label class="pcard-recycle-check" title="${esc(recycleTitle)}"><input type="checkbox" data-recycle-card="${esc(card.id)}" ${ui.recycleSelectedIds.includes(card.id) ? 'checked' : ''} ${recycleEligible(card) ? '' : 'disabled'} /><span>${recycleText}</span></label>
       <div class="pcard-actions">
-        ${owner && !equipped ? `<button class="btn small primary" data-action="card-equip" data-player="${esc(owner.id)}" data-card="${esc(card.id)}" ${game.activeMatch ? 'disabled title="比赛进行中不能换卡"' : ''}>装备</button>` : ''}
+        ${ffpHint}
+        ${owner && !equipped ? `<button class="btn small primary" data-action="card-equip" data-player="${esc(owner.id)}" data-card="${esc(card.id)}" ${game.activeMatch ? 'disabled title="比赛进行中不能换卡"' : ffpCardLock ? `disabled title="${esc(ffpCardLock)}"` : ''}>装备</button>` : ''}
         <button class="btn small ghost" data-action="chat-share-card" data-card="${esc(card.id)}" title="晒这张角色卡到全服聊天">${icon('chat', 12)}晒</button>
         <button class="btn small ghost pcard-lock-btn${locked ? ' is-locked' : ''}" data-action="card-recycle-lock" data-card="${esc(card.id)}" data-locked="${locked ? 'false' : 'true'}" aria-pressed="${locked ? 'true' : 'false'}" aria-label="${locked ? '解锁' : '锁定'}${esc(cardLabel)}回收" title="${esc(lockTitle)}">${icon(locked ? 'lock' : 'unlock', 14)}</button>
         ${deleteControls(card, equipped)}

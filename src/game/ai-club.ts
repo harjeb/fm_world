@@ -2,12 +2,24 @@ import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { caOf } from './ca.ts'
 import { MAX_FANS, STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, projectedRoundIncome } from './economy.ts'
+import {
+  FFP_START_SEASON,
+  breakYouthLoyalty,
+  computeRoundIncomeWithholding,
+  createInitialFfpState,
+  evaluateClubFfp,
+  selectAIFfpCardPlan,
+  settleRoundFfp,
+} from './ffp.ts'
 import { AVERAGE_ROUND_GAME_DAYS } from './calendar.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { untrainedPlayer } from './cards.ts'
 import { keeperLoadoutFor, upgradeKeeperSignature } from './keeper-profiles.ts'
 import { isOnMarketToday } from './market-window.ts'
+import { scoutKeepsOnMarket } from './scouting.ts'
+import { TIER_RANK, negotiationDemands } from './negotiation.ts'
+import { wageForPlayer } from './wages.ts'
 import { attrHardLimit, attrMax, isMainAttr } from './scale.ts'
 import { cupCeilingBonusFromClaims } from './cup-rewards.ts'
 import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
@@ -486,6 +498,57 @@ export function equipAICards(state: AIClubState, players: Player[], clubId?: str
   return changed
 }
 
+/** S5+ 按 FFP 预算目标对 AI 非核心/超帽替补降配白卡（保留 state.cards 成品卡不销毁）。 */
+export function applyAIFfpCardBudget(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam | undefined,
+  seasonIndex: number,
+  roundIndex: number,
+): { changed: boolean; evaluation: ReturnType<typeof evaluateClubFfp> | null } {
+  const players = team?.players
+  if (!team || !players?.length || seasonIndex < FFP_START_SEASON || club.tier === 'division2') {
+    return { changed: false, evaluation: null }
+  }
+  const ffp = (state.ffp && state.ffp.seasonIndex === seasonIndex)
+    ? state.ffp
+    : (state.ffp = createInitialFfpState(seasonIndex, state.ffp?.repeaterSeasons ?? 0))
+  const plan = selectAIFfpCardPlan({
+    players,
+    cardMap: state.cards,
+    clubId: club.id,
+    tier: club.tier,
+    seasonIndex,
+    round: roundIndex,
+    balance: state.economy.balance,
+    lineup: team.lineup,
+    ffp,
+  })
+  let changed = false
+  for (const player of players) {
+    if (plan.get(player.id) !== 'base') continue
+    const baseAttrs = player.baseAttrs ?? player.attrs
+    const gk = player.positions.GK > 0
+    if (caOf(player.attrs, gk) > caOf(baseAttrs, gk) + 1) {
+      player.attrs = { ...baseAttrs }
+      if (player.baseSkills) player.skills = [...player.baseSkills]
+      if (player.baseSkillTiers) player.skillTiers = { ...player.baseSkillTiers }
+      changed = true
+    }
+  }
+  const evaluation = evaluateClubFfp({
+    players,
+    tier: club.tier,
+    seasonIndex,
+    round: roundIndex,
+    clubId: club.id,
+    isAI: true,
+    ffp,
+    lineup: team.lineup,
+  })
+  return { changed, evaluation }
+}
+
 /** 只处理一个槽位（练完一张卡后用，不必把整个名单再过一遍）。 */
 function equipSlot(state: AIClubState, players: Player[], slot: number, clubId?: string): boolean {
   const player = players[slot]
@@ -619,16 +682,71 @@ function aiTrainingCeilingBonus(state: AIClubState): number {
  * `applyToTeam = false` 时只练卡片，不动当季名单（服务器用：名册改动要等赛季滚动再统一生效，
  * 否则每个 tick 都会改动全服名册、把每个教练的存档版本推高）。
  */
-export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | 'tier'>, team: AITeam | undefined, rounds: number, seed: number, applyToTeam = true, seasonIndex = 1, worldSeed = seed): AIAdvanceResult {
+export function advanceAIClub(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam | undefined,
+  rounds: number,
+  seed: number,
+  applyToTeam = true,
+  seasonIndex = 1,
+  worldSeed = seed,
+  world?: Pick<WorldState, 'ffpDeductionsByClub' | 'promotedToChampionsIds'>,
+  roundIndex = 1,
+): AIAdvanceResult {
   if (rounds <= 0) return { trained: 0, upgrades: 0 }
   grantAISeasonShopBooks(state, club, worldSeed, seasonIndex)
   const profile = TIER_PROFILE[club.tier] ?? TIER_PROFILE.division2
-  // 收入：和玩家同一套公式（基本收入 + 球迷 + 设施 + 级别转播分成），按轮结算。
-  state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + projectedRoundIncome(state.economy, club.tier) * rounds)
-  state.economy.fans = Math.min(MAX_FANS, Math.round(state.economy.fans * (1 + 0.006 * rounds)))
   const players = team?.players
   // 练出来的卡装到球员身上后，首发要跟着重排：评分更高的人才会把原来的主力换下来。
   let equipped = !!players?.length && applyToTeam && equipAICards(state, players, club.id)
+
+  const grossPerRound = projectedRoundIncome(state.economy, club.tier)
+  const useFfp = seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1') && !!players?.length && applyToTeam
+  if (useFfp) {
+    if (!state.ffp || state.ffp.seasonIndex !== seasonIndex) {
+      const prevRep = state.ffp?.repeaterSeasons ?? 0
+      state.ffp = createInitialFfpState(seasonIndex, prevRep, Boolean(world?.promotedToChampionsIds?.includes(club.id)))
+    }
+    const { evaluation } = applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex)
+    if (evaluation) {
+      for (let step = 0; step < rounds; step++) {
+        const r = Math.min(38, Math.max(1, roundIndex - rounds + 1 + step))
+        const { withheld, netIncome } = computeRoundIncomeWithholding(evaluation, state.ffp, r, grossPerRound)
+        state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + netIncome)
+        state.economy.lastFfpRevenueWithheld = withheld
+        const entry = settleRoundFfp({
+          ffp: state.ffp,
+          economy: state.economy,
+          evaluation,
+          round: r,
+          netIncome,
+          revenueWithheld: withheld,
+        })
+        if (world && entry.pointsDeducted > 0) {
+          ;(world.ffpDeductionsByClub ??= {})[club.id] = entry.pointsDeducted
+        }
+      }
+      if (evaluation.tierLevel >= 2 || state.economy.balance < profile.reserve * 1.5) {
+        const starterIds = new Set(team?.lineup.starters.map(s => s.playerId) ?? [])
+        const sortedIds = evaluation.players
+          .filter(item => !starterIds.has(item.playerId) && !item.homegrownLoyaltyDiscount)
+          .sort((a, b) => b.capHit - a.capHit)
+          .slice(0, 3)
+          .map(item => item.playerId)
+        if (sortedIds.length) state.fireSalePlayerIds = sortedIds
+        else delete state.fireSalePlayerIds
+      } else {
+        delete state.fireSalePlayerIds
+      }
+    } else {
+      state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + grossPerRound * rounds)
+    }
+  } else {
+    // 收入：和玩家同一套公式（基本收入 + 球迷 + 设施 + 级别转播分成），按轮结算。
+    state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + grossPerRound * rounds)
+  }
+  state.economy.fans = Math.min(MAX_FANS, Math.round(state.economy.fans * (1 + 0.006 * rounds)))
 
   const days = rounds * AVERAGE_ROUND_GAME_DAYS
   const rng = derivedRng(seed, 'ai-train', state.trained, rounds)
@@ -686,6 +804,9 @@ export function advanceAIClub(state: AIClubState, club: Pick<WorldClub, 'id' | '
       }
       if (applyToTeam && players && equipSlot(state, players, slot, club.id)) equipped = true
     }
+  }
+  if (applyToTeam && team && seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1')) {
+    if (applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex).changed) equipped = true
   }
   if (equipped && team) refreshAILineup(team)
 
@@ -944,7 +1065,7 @@ export function advanceAIClubs(game: { world?: WorldState; aiTeams?: AITeam[]; a
     const own = teams.get(club.id)
     // 其他分区没有存档名单：用种子复原的名单当培养对象，只练账本里的卡，不动任何名单。
     const team = own ?? (ownerless ??= cachedOwnerlessTeams(game.world, game.seed, game.aiClubs))[club.id]
-    advanceAIClub(state, club, team, rounds, splitSeed(game.seed, `ai-advance-${club.id}-${game.season?.round ?? 1}-${rounds}`), !!own, game.world.seasonIndex, game.seed)
+    advanceAIClub(state, club, team, rounds, splitSeed(game.seed, `ai-advance-${club.id}-${game.season?.round ?? 1}-${rounds}`), !!own, game.world.seasonIndex, game.seed, game.world, game.season?.round ?? 1)
   }
   return true
 }
@@ -967,8 +1088,30 @@ export type AIBidInput = {
   /** 本赛季还能买几个人（S1–S3 每队最多 5 人，S4 起最多 10 人）；不传按不限。 */
   buysLeft?: number
   depth?: AIDepth
+  /** 可选预聚合阵容统计，避免同一轮多候选重复扫全队。 */
+  squadStats?: AISquadStats
   /** S5 引援入口已完成需求分档；出价只负责资金与估值约束。 */
   priority?: AIRecruitmentPriority
+}
+
+export type AISquadStats = {
+  averageValue: number
+  byPos: Record<string, { sameLen: number; weakest: number; weakestRandom: number }>
+}
+
+export function summarizeAISquadStats(squad: readonly Player[]): AISquadStats {
+  const byPos: AISquadStats['byPos'] = {}
+  let totalValue = 0
+  for (const item of squad) {
+    totalValue += basePlayerMarketValue(item)
+    const pos = primaryPosition(item)
+    const ca = originalCa(item)
+    const cur = (byPos[pos] ??= { sameLen: 0, weakest: Infinity, weakestRandom: Infinity })
+    cur.sameLen++
+    if (ca < cur.weakest) cur.weakest = ca
+    if (!isRealStar(item) && ca < cur.weakestRandom) cur.weakestRandom = ca
+  }
+  return { averageValue: squad.length ? totalValue / squad.length : 0, byPos }
 }
 
 /** 单笔转会可用现金上限：两套阵容未齐时按剩余缺口均摊可用资金，补齐后单笔不超过可用资金的四成。 */
@@ -1013,20 +1156,22 @@ export function aiBidFor(input: AIBidInput): number | null {
   // 转会不带培养卡：队内球员统一按原始 CA 与原始身价比较，避免练出培养卡的普通人把未培养的市场球星全部拦死。
   const ca = caOf(player.attrs, gk)
   const position = primaryPosition(player)
-  const same = squad.filter((item) => primaryPosition(item) === position)
-  const weakest = same.length ? Math.min(...same.map((item) => originalCa(item))) : 0
+  const stats = input.squadStats ?? summarizeAISquadStats(squad)
+  const posStats = stats.byPos[position]
+  const sameLen = posStats?.sameLen ?? 0
+  const weakest = sameLen > 0 && Number.isFinite(posStats.weakest) ? posStats.weakest : 0
   const need = ca - weakest
-  const randomsAtPos = same.filter((item) => !isRealStar(item))
   const starUpgradesRandom = isRealStar(player)
-    && randomsAtPos.length > 0
-    && ca > Math.min(...randomsAtPos.map((item) => originalCa(item))) + 5
-  const averageValue = squad.length ? squad.reduce((sum, item) => sum + basePlayerMarketValue(item), 0) / squad.length : 0
-
+    && posStats !== undefined
+    && Number.isFinite(posStats.weakestRandom)
+    && ca > posStats.weakestRandom + 5
   const reasons: string[] = []
-  if (same.length === 0) reasons.push('missing')
+  if (sameLen === 0) reasons.push('missing')
   else if (input.priority === 'upgrade' || need >= Math.max(12, ca * 0.04) || starUpgradesRandom) reasons.push('upgrade')
-  if (averageValue > 0 && value <= averageValue * 0.8) reasons.push('bargain')
   if (squad.length < AI_DEPTH_TARGET) reasons.push('depth')
+  if (!reasons.length && stats.averageValue > 0 && value <= stats.averageValue * 0.8) {
+    reasons.push('bargain')
+  }
   if (!reasons.length) return null
   // 明显不如现有球员、也不缺人，就不花这个钱。
   if (!input.priority && need < -ca * 0.03 && !starUpgradesRandom && !reasons.includes('depth') && !reasons.includes('missing')) return null
@@ -1086,6 +1231,7 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
   state.lastDepthRelease = `${season}:${round}`
   refreshAILineup(team)
   const released = untrainedPlayer(p)
+  breakYouthLoyalty(released)
   delete released.contract
   delete released.marketDay
   delete released.unhappy
@@ -1100,34 +1246,48 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
  * 自由市场也会被电脑球队盯上：比本队同位置强、或者性价比高就签走。
  * 所有球队都可以签人，不因池内人数或其他球队已经成交而跳过。
  */
-export function aiSignFreeAgents(game: Pick<GameState, 'transferNews' | 'transferOffers' | 'injuries' | 'suspensions'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; roster?: Player[]; seed: number; season?: { index: number } }, round: number, now = Date.now()): number {
+export function aiSignFreeAgents(game: Pick<GameState, 'transferNews' | 'transferOffers' | 'injuries' | 'suspensions'> & { scoutReports?: GameState['scoutReports']; world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; roster?: Player[]; seed: number; season?: { index: number; gameDayMs?: number } }, round: number, now = Date.now()): number {
   if (!game.world || !game.aiClubs || !game.aiTeams?.length) return 0
   if (Object.keys(game.aiClubs).length === 0) return 0
-  const anchor = { world: game.world, createdAt: game.createdAt ?? now }
-  const targets = game.freeStars.filter(p => isOnMarketToday(anchor, p, now)).map(p => {
-    const player = untrainedPlayer(p)
-    return { player, price: basePlayerMarketValue(player), ca: originalCa(player) }
-  })
-  const holds = aiOfferCommitments({ roster: game.roster ?? [], transferOffers: game.transferOffers }, 'local', now)
   const season = game.season?.index ?? game.world.seasonIndex
+  const anchor = { world: game.world, createdAt: game.createdAt ?? now }
+  const scoutView = game.scoutReports ? { scoutReports: game.scoutReports, season: { gameDayMs: game.season?.gameDayMs } as GameState['season'] } : null
+  const targets = game.freeStars
+    .filter(p => isOnMarketToday(anchor, p, now) && !(scoutView && scoutKeepsOnMarket(scoutView, p.id, now)))
+    .map(p => {
+      const player = untrainedPlayer(p)
+      return { player, price: basePlayerMarketValue(player), ca: originalCa(player) }
+    })
+  const holds = aiOfferCommitments({ roster: game.roster ?? [], transferOffers: game.transferOffers }, 'local', now)
   const taken = new Set<string>()
   let signed = 0
-  // 轮换先选的球队，但不限制多少家可在同一轮签约。
+  // 轮换先选的球队，S5 起单轮全服自由市场抢人封顶 2 名防刷光高潜。
   const start = derivedRng(game.seed, 'free-buyers', round).int(game.aiTeams.length)
   for (let i = 0; i < game.aiTeams.length; i++) {
+    if (season >= FFP_START_SEASON && signed >= 2) break
     const club = game.aiTeams[(start + i) % game.aiTeams.length], state = game.aiClubs[club.id]
-    if (!state) continue
+    if (!state || (state.ffp?.history.at(-1)?.tierLevel ?? 0) >= 4) continue
+    const tier = club.tier ?? 'division2'
     const availability = aiAvailabilityFromGame(game, club, now)
     const commitments = holds.filter(item => item.clubId === club.id)
     for (;;) {
+      if (season >= FFP_START_SEASON && signed >= 2) break
       const context = aiRecruitmentContext({ team: club, state, season, settledRound: round, now, availability, commitments })
       if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) break
       const pick = rankAIRecruitmentCandidates(context, targets.filter(({ player }) => !taken.has(player.id)))
-        .find(({ candidate: { player, price }, priority }) => aiBidFor({
-          state, tier: club.tier ?? 'division2', player, squad: context.projected, depth: context.depth,
-          value: price, minimum: price, buysLeft: context.buysLeft(player), committed: context.committedFunds, priority,
-        }) !== null)?.candidate
+        .find(({ candidate: { player, price }, priority }) => {
+          if (season >= FFP_START_SEASON) {
+            const demands = negotiationDemands({ seed: game.seed, world: game.world, season: { index: season } as GameState['season'] }, player)
+            if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[tier]) return false
+          }
+          return aiBidFor({
+            state, tier, player, squad: context.projected, depth: context.depth, squadStats: context.squadStats,
+            value: price, minimum: price, buysLeft: context.buysLeft(player), committed: context.committedFunds, priority,
+          }) !== null
+        })?.candidate
       if (!pick) break
+      pick.player.contract = { clubId: club.id, wage: wageForPlayer(pick.player), expiresSeason: season + 3 }
+      pick.player.acquiredMeta = { acquiredFee: pick.price, acquiredSeason: season, acquiredRound: round }
       recordAISigning(state, pick.player, pick.price)
       recordTransfer(game, pick.player, club.name, pick.price, 'free', undefined, now)
       noteAIBuy(state, season)

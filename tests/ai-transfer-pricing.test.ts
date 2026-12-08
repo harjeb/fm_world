@@ -5,7 +5,7 @@ import { caOf } from '../src/game/ca.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
 import { untrainedPlayer } from '../src/game/cards.ts'
 import { aiTransferOffers, bestMarketValue, clubSaleTerms, previewClubSigning, sellerSquadError, signClubPlayer } from '../src/game/market.ts'
-import { AI_UNTOUCHABLE_LIMIT, DEPTH_SHORTAGE_PREMIUM, aiUntouchableIds } from '../src/game/transfer-rules.ts'
+import { AI_UNTOUCHABLE_LIMIT, DEPTH_SHORTAGE_PREMIUM, PRIME_STARTER_PREMIUM, aiUntouchableIds } from '../src/game/transfer-rules.ts'
 import { analyzeAIDepth } from '../src/game/ai-depth.ts'
 import { DEFAULT_FORMATION, FORMATIONS } from '../src/game/data/formations.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION, detailedPositionForSlot } from '../src/game/detailed-positions.ts'
@@ -130,7 +130,7 @@ describe('AI transfer base-player pricing', () => {
     expect(sellerSquadError(team, subGK, depth)).toContain('门将')
     const starterTerms = clubSaleTerms(game, team, nonCoreStarter, depth, untouchables)
     expect(starterTerms.asking).not.toBeNull()
-    expect(starterTerms.requiredPremium!).toBeGreaterThanOrEqual(0.5 + DEPTH_SHORTAGE_PREMIUM - 1e-6)
+    expect(starterTerms.requiredPremium!).toBeGreaterThanOrEqual(PRIME_STARTER_PREMIUM + DEPTH_SHORTAGE_PREMIUM - 1e-6)
 
     // 缺少替代者的非首发外场替补允许谈判，但俱乐部要价叠加额外高溢价。
     expect(sellerSquadError(team, subST, depth)).toBeNull()
@@ -138,7 +138,7 @@ describe('AI transfer base-player pricing', () => {
     const shortageTerms = clubSaleTerms(game, team, subST, depth)
     expect(shortageTerms.requiredPremium).toBeCloseTo(baseTerms.requiredPremium! + DEPTH_SHORTAGE_PREMIUM, 6)
     expect(shortageTerms.asking!).toBeGreaterThan(baseTerms.asking!)
-    expect(shortageTerms.reasons.some((reason) => reason.includes('+80%'))).toBe(true)
+    expect(shortageTerms.reasons.some((reason) => reason.includes(`+${Math.round(DEPTH_SHORTAGE_PREMIUM * 100)}%`))).toBe(true)
 
     const listed = aiTransferOffers(game).find((entry) => entry.team.id === team.id && entry.player.id === subST.id)!
     expect(listed.blocked).toBeNull()

@@ -2,6 +2,7 @@ import type { GameState, Player, PlayerCard, RouteId, TrainingSession } from './
 import { caOf, costAttrs } from './ca.ts'
 import { CA_MAX } from './scale.ts'
 import { inferDetailedPositions } from './detailed-positions.ts'
+import { ffpCardLockError } from './ffp.ts'
 
 /**
  * 球员卡。
@@ -232,6 +233,10 @@ export function equipCard(game: GameState, playerId: string, cardId: string | nu
   const card = cardId === null ? null : cardsOf(game).find((item) => item.id === cardId)
   if (card === undefined) return fail('球员卡不存在')
   if (card && card.playerId !== playerId) return fail('只能装备这名球员自己的卡')
+  if (card) {
+    const lockErr = ffpCardLockError(game, playerId, card)
+    if (lockErr) return fail(lockErr)
+  }
   if ((player.equippedCardId ?? null) === cardId && (player.routeId ?? null) === (card?.routeId ?? null)) return { ok: true }
   wear(player, card ?? baseBuild(player), cardId, card?.routeId ?? null)
   return { ok: true }
