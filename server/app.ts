@@ -112,6 +112,7 @@ import { SPECTATE_DANMAKU_MAX, SPECTATE_STATE_DANMAKU_LIMIT, normalizeSpectateDa
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook, buyShopItem } from '../src/game/shop.ts'
 import { isShopDebuffSkill } from '../src/game/data/shop-debuff-skills.ts'
+import { isShopInjuryAuxSkill } from '../src/game/data/shop-injury-skills.ts'
 import { ACHIEVEMENT_RAINBOW_BOOK_IDS, claimAchievement, claimAllAchievements, ensureAchievements, syncAIClubDevelopmentAchievements, syncUnlockedAchievements, syncWorldAIAchievements, unlockedAIAchievementTitles } from '../src/game/achievements.ts'
 import {
   grantBoardBugCompensation,
@@ -7600,8 +7601,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 技能书永不消耗：服务器联赛掉落的书不能被尚未刷新的旧页面保存覆盖掉；传奇杯首冠专属彩书《传奇之星》只能由服务器权威发放，防客户端伪造。
       const hadLegendStar = (account.game.legendBooks ?? []).some((book) => book.id === LEGEND_STAR_BOOK_ID)
       if (incomingGame.legendBooks?.length) {
-        // 减益书同样只接受商店兑换或联赛掉落的服务器记录，不能从普通保存领取或升档。
-        incomingGame.legendBooks = incomingGame.legendBooks.filter(book => !isShopDebuffSkill(book.id) && (hadLegendStar || book.id !== LEGEND_STAR_BOOK_ID)
+        // 减益书与 S5+ 伤病防护书同样只接受商店兑换或联赛掉落的服务器记录，不能从普通保存领取或升档。
+        incomingGame.legendBooks = incomingGame.legendBooks.filter(book => !isShopDebuffSkill(book.id)
+          && !isShopInjuryAuxSkill(book.id)
+          && (hadLegendStar || book.id !== LEGEND_STAR_BOOK_ID)
           && !(book.tier === 'rainbow' && ACHIEVEMENT_RAINBOW_BOOK_IDS.has(book.id)))
       }
       // 同技能只保留最高稀有度；旧页面也不能让书降档。

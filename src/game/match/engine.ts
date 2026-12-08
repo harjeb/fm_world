@@ -5,6 +5,7 @@ import { skillTierMultiplier } from './team.ts'
 import { recordChance, recordChanceGoal, recordConceded, recordSave, recordShot, recordTackleAttempt } from './performance.ts'
 import { MatchRatings } from './ratings.ts'
 import { reserveStaminaDrainScale } from './tactical-counters.ts'
+import type { InjuryContactKind } from './injury-skills.ts'
 import { FREE_KICK_DELIVERY_RANGE, FREE_KICK_SHOT_RANGE, PRESS_LEVEL, SettlementKernel, pickByWeight, totalWeight } from './resolution.ts'
 import type { PassModel, PassType, ShotModel } from './resolution.ts'
 import type {
@@ -2041,7 +2042,7 @@ export class MatchEngine {
         roll,
         reason: 'position_timing',
       })
-      this.maybeInjure(carrier)
+      this.maybeInjure(carrier, 'tackle')
       return entry
     }
     if (roll < model.p + tackleShare + foulP) {
@@ -2058,7 +2059,7 @@ export class MatchEngine {
         reason: 'position_timing',
         ...(card ? { card } : {}),
       })
-      this.maybeInjure(carrier)
+      this.maybeInjure(carrier, 'foul')
       return entry
     }
     delete this.state.recordKeyPass
@@ -2870,8 +2871,8 @@ export class MatchEngine {
     this.state.playerFailures[player.id] = perPlayer
   }
 
-  private recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState): number {
-    return this.kernel.recoveryDays(rng, player)
+  private recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState, contact?: InjuryContactKind): number {
+    return this.kernel.recoveryDays(rng, player, contact)
   }
 
   private markSkill(player: MatchPlayerState, skillId: SkillId, condition: boolean, applied: boolean): void {
@@ -2927,9 +2928,9 @@ export class MatchEngine {
     return null
   }
 
-  private maybeInjure(player: MatchPlayerState): void {
+  private maybeInjure(player: MatchPlayerState, contact?: InjuryContactKind): void {
     if (this.noInjuries || player.injured) return
-    const { personId, risk } = this.kernel.injuryOdds(player)
+    const { personId, risk } = this.kernel.injuryOdds(player, contact)
     const rng = derivedRng(this.state.seed, 'injury', this.state.step, player.id)
     if (rng.chance(risk)) {
       for (const team of this.state.teams) {
@@ -2938,7 +2939,7 @@ export class MatchEngine {
         }
       }
       this.log('injury', player.side, `${player.name} 在身体接触中受伤。`, {
-        playerId: player.id, injury: { personId, recoveryDays: this.recoveryDays(rng, player) },
+        playerId: player.id, injury: { personId, recoveryDays: this.recoveryDays(rng, player, contact) },
       })
     }
   }

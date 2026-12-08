@@ -232,6 +232,12 @@ export type ShopDebuffMainSkillId =
   | 'sh_d_weak_side_probe'
 
 export type ShopDebuffAuxSkillId = 'sh_aux_d_tired_tackler' | 'sh_aux_d_early_duel' | 'sh_aux_d_late_duel'
+export type ShopInjuryAuxSkillId =
+  | 'sh_aux_fatigue_shield'
+  | 'sh_aux_foul_shield'
+  | 'sh_aux_tackle_cushion'
+  | 'sh_aux_severity_cap'
+  | 'sh_aux_team_med_aura'
 export type ShopDebuffSkillId = ShopDebuffMainSkillId | ShopDebuffAuxSkillId
 
 export type ShopReserveMainSkillId =
@@ -314,6 +320,7 @@ export type ShopAuxSkillId =
   | 'sh_aux_snow_adapt'
   | ShopReserveAuxSkillId
   | ShopDebuffAuxSkillId
+  | ShopInjuryAuxSkillId
 
 export type PeakSkillId = 'lg_peak_striker' | 'lg_peak_engine' | 'lg_peak_wall' | 'lg_peak_wing' | 'lg_peak_keeper'
 export type SpecialBookSkillId = 'lg_legend_star'

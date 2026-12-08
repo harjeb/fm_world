@@ -1,6 +1,7 @@
 import { starTraitOf, type PassScope, type ShotScope } from '../data/star-traits.ts'
 import { ROLES } from '../data/roles.ts'
 import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
+import { injuryRecoveryDaysWithSkills, injuryRiskScale, type InjuryContactKind } from './injury-skills.ts'
 import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
 import type { GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
@@ -1406,23 +1407,24 @@ export class SettlementKernel {
   }
 
   /** 一次身体接触后这名球员受伤的概率（体能、伤病体质、技能、球星特性）。同一个人的所有球员卡共享 personId。 */
-  injuryOdds(player: MatchPlayerState): { personId: string; risk: number } {
+  injuryOdds(player: MatchPlayerState, contact?: InjuryContactKind): { personId: string; risk: number } {
     const personId = player.personId ?? player.sourceId
     const prone = injuryProneness(personId)
     const fatigue = clamp(1 - player.stamina / Math.max(1, player.maxStamina), 0, 1)
     const baseRisk = injuryRisk(prone, fatigue, false)
     const injuryTrait = starTraitOf(player.traitId)
-    const risk = (player.skills.includes('injury_prevention')
+    const baseAfterPrevention = player.skills.includes('injury_prevention')
       ? baseRisk - (baseRisk - injuryRisk(prone, fatigue, true)) * skillTierMultiplier(player, 'injury_prevention')
-      : baseRisk) * (injuryTrait?.kind === 'injury' ? 1 - injuryTrait.risk / 100 : 1)
+      : baseRisk
+    const risk = baseAfterPrevention
+      * (injuryTrait?.kind === 'injury' ? 1 - injuryTrait.risk / 100 : 1)
+      * injuryRiskScale(player, this.ratings.teamOf?.(player.side), contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
     return { personId, risk }
   }
 
-  recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState): number {
+  recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState, contact?: InjuryContactKind): number {
     const days = injuryRecoveryDays(rng, false)
-    if (!player.skills.includes('injury_resilience')) return days
-    const silverDays = Math.max(1, Math.ceil(days * 0.7))
-    return Math.max(1, Math.ceil(days - (days - silverDays) * skillTierMultiplier(player, 'injury_resilience')))
+    return injuryRecoveryDaysWithSkills(days, player, contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
   }
 
   /** 点球大战的主罚顺序：场上外场球员按 射术 + 镇定 从高到低。 */

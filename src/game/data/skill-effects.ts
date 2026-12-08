@@ -2,6 +2,7 @@ import type { BaseTraitId, LegendSkillId, SkillId, SkillTier, TraitEffect, Trait
 import { MAIN_ATTR_SCALE } from '../scale.ts'
 import { TRAITS } from './skills.ts'
 import { isShopDebuffSkill, shopDebuffEffectText } from './shop-debuff-skills.ts'
+import { isShopInjuryAuxSkill, shopInjuryAuxEffectText } from './shop-injury-skills.ts'
 import { LEGEND_SKILLS } from './legend-skills.ts'
 import { PEAK_SKILLS } from './peak-skills.ts'
 import { starTraitOf, starTraitText } from './star-traits.ts'
@@ -166,6 +167,7 @@ const LEGEND_SKILL_EFFECTS: Record<LegendSkillId, (rainbow: boolean) => string> 
 
 export function skillEffectText(id: SkillId, tier: SkillTier = 'silver'): string {
   if (isShopDebuffSkill(id)) return shopDebuffEffectText(id, TIER_MULTIPLIER[tier])
+  if (isShopInjuryAuxSkill(id)) return shopInjuryAuxEffectText(id, TIER_MULTIPLIER[tier])
   const fn = SKILL_EFFECTS[id]
   if (fn) return fn(TIER_MULTIPLIER[tier])
   const legendFn = LEGEND_SKILL_EFFECTS[id as LegendSkillId]

@@ -2,6 +2,7 @@ import type { GameState, LegendBook, LegendBookTier, SkillBookId, SkillTier } fr
 import { LEGEND_SKILL_DROPS } from './data/legend-skills.ts'
 import { SKILLS } from './data/skills.ts'
 import { isUnreleasedShopDebuff } from './data/shop-debuff-skills.ts'
+import { isUnreleasedShopInjuryAux } from './data/shop-injury-skills.ts'
 import { isExclusiveSkill } from './data/tsubasa-specials.ts'
 import { isHighLegendTier, legendTierOf } from './data/legend-teams.ts'
 import { awardFans, economyOf } from './economy.ts'
@@ -20,7 +21,8 @@ function isBookTier(tier: unknown): tier is LegendBookTier {
 }
 
 function isBookId(game: GameState, id: unknown): id is SkillBookId {
-  return typeof id === 'string' && Object.hasOwn(SKILLS, id) && !isExclusiveSkill(id) && !isUnreleasedShopDebuff(game, id)
+  return typeof id === 'string' && Object.hasOwn(SKILLS, id) && !isExclusiveSkill(id)
+    && !isUnreleasedShopDebuff(game, id) && !isUnreleasedShopInjuryAux(game, id)
 }
 
 export function bookKey(book: LegendBook): string {

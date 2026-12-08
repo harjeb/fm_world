@@ -18,6 +18,7 @@ import { shotPositionText, shotTargetText } from '../match/shooting.ts'
 import { recordChance, recordChanceGoal, recordClaim, recordConceded, recordSave, recordShot, recordTackleAttempt } from '../match/performance.ts'
 import { MatchRatings } from '../match/ratings.ts'
 import { reserveStaminaDrainScale } from '../match/tactical-counters.ts'
+import type { InjuryContactKind } from '../match/injury-skills.ts'
 import { SettlementKernel, pickByWeight, totalWeight } from '../match/resolution.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, skillTierMultiplier } from '../match/team.ts'
 import { ensureUniqueMatchNumbers } from '../shirt-numbers.ts'
@@ -499,12 +500,12 @@ export class PesSettlement implements ContactModel {
     const base = { p: keep }
     if (roll < keep) return { outcome: 'keep', card: null, second: false, injured: -1, recoveryDays: 0, ...base }
     if (roll < keep + tackle) {
-      const hurt = this.injury(att, carrier.pid)
+      const hurt = this.injury(att, carrier.pid, 'tackle')
       return { outcome: 'tackle', card: null, second: false, injured: hurt.pid, recoveryDays: hurt.days, ...base }
     }
     if (roll < keep + tackle + foul) {
       const booking = this.book(def)
-      const hurt = this.injury(att, carrier.pid)
+      const hurt = this.injury(att, carrier.pid, 'foul')
       return { outcome: 'foul', card: booking.card, second: booking.second, injured: hurt.pid, recoveryDays: hurt.days, ...base }
     }
     return { outcome: 'loose', card: null, second: false, injured: -1, recoveryDays: 0, ...base }
@@ -534,12 +535,12 @@ export class PesSettlement implements ContactModel {
   }
 
   /** 身体接触后受伤：在体能、体质、技能和特性结算后，单独折算 2D 接触频率；不改变伤期。 */
-  private injury(player: MatchPlayerState, pid: number): { pid: number; days: number } {
+  private injury(player: MatchPlayerState, pid: number, contact?: InjuryContactKind): { pid: number; days: number } {
     if (this.game.noInjuries || player.injured) return { pid: -1, days: 0 }
-    const { risk } = this.kernel.injuryOdds(player)
+    const { risk } = this.kernel.injuryOdds(player, contact)
     const rng = derivedRng(this.game.seed, 'injury', this.game.step, player.id)
     if (!rng.chance(risk * this.extra.tuning.injuryRate)) return { pid: -1, days: 0 }
-    return { pid, days: this.kernel.recoveryDays(rng, player) }
+    return { pid, days: this.kernel.recoveryDays(rng, player, contact) }
   }
 
   /* ---------- 争顶 / 二点球 ---------- */

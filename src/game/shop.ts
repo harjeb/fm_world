@@ -16,6 +16,7 @@ import {
   type ShopSkillScope,
 } from './data/shop-skills.ts'
 import { SHOP_DEBUFF_AUX_IDS, SHOP_DEBUFF_FIRST_SEASON, SHOP_DEBUFF_GK_IDS, SHOP_DEBUFF_OUTFIELD_IDS } from './data/shop-debuff-skills.ts'
+import { SHOP_INJURY_AUX_IDS, SHOP_INJURY_FIRST_SEASON } from './data/shop-injury-skills.ts'
 import { addLegendBook, ensureLegendBooks, hasBookAtOrAbove } from './legend-books.ts'
 import { derivedRng } from './rng.ts'
 
@@ -149,7 +150,7 @@ function buildCategorySeason<T extends string>(
   worldSeed: number,
   label: string,
   targetSeason: number,
-  launch: { season: number; ids: readonly T[] },
+  launch: { season: number; ids: readonly T[] } | readonly { season: number; ids: readonly T[] }[],
 ): { id: T; isDebut: boolean }[] {
   const baseOrder = cycleOrder(basePool, worldSeed, label, 0, perSeason)
   const history: T[][] = []
@@ -176,11 +177,13 @@ function buildCategorySeason<T extends string>(
   let debutQueue = shuffleWith<T>([...remainingBase, ...reservePool], derivedRng(worldSeed, `${label}-reserve-debut`))
   const fullPool: T[] = [...basePool, ...reservePool]
   const rerunCount = Math.floor(perSeason / 2)
+  const launches = Array.isArray(launch) ? launch : [launch]
 
   for (let s = 4; s <= targetSeason; s++) {
-    if (s === launch.season) {
-      fullPool.push(...launch.ids)
-      debutQueue = shuffleWith([...debutQueue, ...launch.ids], derivedRng(worldSeed, `${label}-debut-expansion`, s))
+    const launched = launches.filter((item) => item.season === s).flatMap((item) => item.ids)
+    if (launched.length > 0) {
+      fullPool.push(...launched)
+      debutQueue = shuffleWith([...debutQueue, ...launched], derivedRng(worldSeed, `${label}-debut-expansion`, s))
     }
     const prev = new Set(history[s - 1] ?? [])
     const source = history[s - 3] ?? []
@@ -270,7 +273,10 @@ export function shopCatalog(worldSeed: number, seasonIndex: number): ShopOffer[]
     worldSeed,
     'shop-aux-cycle',
     season,
-    { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_AUX_IDS },
+    [
+      { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_AUX_IDS },
+      { season: SHOP_INJURY_FIRST_SEASON, ids: SHOP_INJURY_AUX_IDS },
+    ],
   )
 
   const mainOffers: ShopOffer[] = [...outfield, ...gk].map(({ id, isDebut }) => ({
