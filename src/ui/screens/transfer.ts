@@ -2,9 +2,15 @@ import type { DetailedPosition, Player, Position, TransferOffer } from '../../ga
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
+  AI_BUY_LIMIT_EXPAND_SEASON,
+  AI_DAILY_BUY_LIMIT,
+  AI_HALF_SEASON_BUY_LIMIT,
+  AI_HALF_SEASON_BUY_LIMIT_SEASON,
+  AI_HALF_SEASON_TOTAL_LIMIT,
   AI_PROSPECT_MAX_AGE_EXCLUSIVE,
   AI_SEASON_BUY_LIMIT,
   AI_SEASON_BUY_LIMIT_EXPANDED,
+  AI_SECOND_HALF_START_ROUND,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -17,7 +23,7 @@ import {
   type SquadStatus,
 } from '../../game/transfer-rules.ts'
 import { isHighOffer, isPlayerNotForSale } from '../../game/transfers.ts'
-import { MIN_SQUAD } from '../../game/squad.ts'
+import { AI_MIN_SQUAD, MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
@@ -240,7 +246,7 @@ function marketTab(): string {
           <li>${icon('swap', 13)}到「从 AI 球队买人」里找人谈判：先过俱乐部这关，再过球员本人这关。</li>
           <li>${icon('star', 13)}每支 AI 球队最多保护 ${AI_UNTOUCHABLE_LIMIT} 名未满 ${AI_PROSPECT_MAX_AGE_EXCLUSIVE} 岁的真实球星，青训球员不占名额。其他球员按现有要价谈判，阵容人数或门将不足时只会暂缓出售。</li>
           <li>${icon('clock', 13)}轮换球员按最近 20 场的出场时间要价（多给 10%–40%），冷板凳多给 5% 就能谈；若对方两套阵容缺少该位置替代者但仍保有一套合法首发，仍可谈判，但需额外支付 80% 高溢价。达到要价后溢价越多越容易成交。</li>
-          <li>${icon('info', 13)}所有 AI 可同时参与：未补齐两套阵容前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人，第 4 个赛季起放宽到 ${AI_SEASON_BUY_LIMIT_EXPANDED} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
+          <li>${icon('info', 13)}所有 AI 可同时参与：未补齐 ${AI_MIN_SQUAD} 人阵容深度前先按剩余缺口均摊预算、在预算内优先买原始 CA 最强的补位球员，补齐后再逐步考虑补强。每队至少保留 ${AI_MIN_SQUAD} 人阵容；每赛季最多买进 ${AI_SEASON_BUY_LIMIT} 人，第 ${AI_BUY_LIMIT_EXPAND_SEASON} 个赛季起放宽到 ${AI_SEASON_BUY_LIMIT_EXPANDED} 人${game.season.index >= AI_HALF_SEASON_BUY_LIMIT_SEASON ? `，第 ${AI_HALF_SEASON_BUY_LIMIT_SEASON} 个赛季起调整为上半赛季（1–${AI_SECOND_HALF_START_ROUND - 1} 轮）与下半赛季（第 ${AI_SECOND_HALF_START_ROUND} 轮起）各最多 ${AI_HALF_SEASON_BUY_LIMIT} 人、全季最多 ${AI_HALF_SEASON_TOTAL_LIMIT} 人` : ''}，且每天最多买进 ${AI_DAILY_BUY_LIMIT} 人（竞拍、挖人、给你报价都算）；你从它们手里买人不占这个名额。</li>
         </ul>`)}
       </div>
     </div>`

@@ -2913,7 +2913,7 @@ document.addEventListener('click', async (event) => {
           applyOnlineGame(next, msg)
         } else {
           const buyer = localMarketClubs(game).find((club) => club.id === offer.clubId)
-          const result = respondToOffer(game, offerId, accept, Date.now(), buyer, game.season.index, markNotForSale)
+          const result = respondToOffer(game, offerId, accept, Date.now(), buyer, game.season.index, markNotForSale, game.season.round)
           if (!result.ok) {
             if (result.withdrawn || result.stateChanged) persist()
             showNotice(result.error ?? '操作失败')

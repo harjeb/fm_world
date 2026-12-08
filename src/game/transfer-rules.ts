@@ -10,21 +10,29 @@
  * 达到要价也不是一定成交，溢价越多越容易；同一份报价的结果固定（种子 + 报价决定），换报价才重新判定。
  * 这里只有纯规则，存档读写在 market.ts / transfers.ts。
  *
- * AI 的赛季买人名额按赛季放开：S1–S3 每队每赛季最多 5 人，从第 4 赛季（S4）起最多 10 人，
- * 竞拍、直接签自由球员、挖人共用同一个名额（见 aiSeasonBuyLimit）。
+ * AI 的赛季买人名额按赛季与每日限额放开：S1–S3 每队每赛季最多 5 人，S4 每队最多 10 人，S5 起半个赛季最多 10 人、全季共 20 人；
+ * 同时每支 AI 球队每天（按北京时间 22:30 自由市场日界）最多买进 3 人。竞拍、直接签自由球员、挖人均共用该限额（见 aiSeasonBuyLimit）。
  */
 import type { AIClubState, AITeam, GameState, Lineup, Player } from './types.ts'
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { derivedRng, splitSeed } from './rng.ts'
-import { GAME_DAY_MS, HOUR_MS } from './calendar.ts'
+import { GAME_DAY_MS, HOUR_MS, KICKOFF_UTC_HOURS, freeMarketDayIndex } from './calendar.ts'
 
 /** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
 export const AI_SEASON_BUY_LIMIT = 5
-/** 从这一赛季起（S4）AI 的赛季买人名额翻倍放开。 */
+/** 从这一赛季起（S4）AI 的赛季买人名额放开至 10 人。 */
 export const AI_BUY_LIMIT_EXPAND_SEASON = 4
-/** S4 起每个赛季 AI 俱乐部最多买进的人数。 */
+/** S4 每个赛季 AI 俱乐部最多买进的人数。 */
 export const AI_SEASON_BUY_LIMIT_EXPANDED = 10
+/** 从第 5 赛季（S5）起 AI 改为半程 10 人、全季 20 人。 */
+export const AI_HALF_SEASON_BUY_LIMIT_SEASON = 5
+export const AI_HALF_SEASON_BUY_LIMIT = 10
+export const AI_HALF_SEASON_TOTAL_LIMIT = 20
+/** 第 20 轮起进入下半程（38 轮制：1–19 轮为上半程，20–38 轮及休赛为下半程）。 */
+export const AI_SECOND_HALF_START_ROUND = 20
+/** AI 球队每日（自由市场日周期）最多买进人数。 */
+export const AI_DAILY_BUY_LIMIT = 3
 /** Maximum number of protected prospects per AI club. */
 export const AI_UNTOUCHABLE_LIMIT = 1
 export const AI_PROSPECT_MAX_AGE_EXCLUSIVE = 24
@@ -235,24 +243,104 @@ export function releaseRoll(seed: number, playerId: string, offer: number, chanc
 /* ---------- AI 一赛季的买人名额 ---------- */
 
 /**
- * AI 一赛季最多可买几个人：S1–S3 每队 5 人，从第 4 赛季（S4）起每队 10 人。
- * 竞拍、直接签自由球员、挖人共用这个按赛季的限额。
+ * AI 一赛季最多可买几个人：S1–S3 每队 5 人，S4 每队 10 人，从第 5 赛季（S5）起半个赛季 10 人、全季共 20 人。
+ * 传 `round` 且处于 S5+ 上半程（< 第 20 轮）时返回上半程限额 10；未传 `round` 返回整季上限。
  */
-export function aiSeasonBuyLimit(season: number): number {
-  return Number.isFinite(season) && season >= AI_BUY_LIMIT_EXPAND_SEASON ? AI_SEASON_BUY_LIMIT_EXPANDED : AI_SEASON_BUY_LIMIT
+export function aiSeasonBuyLimit(season: number, round?: number): number {
+  if (!Number.isFinite(season) || season < AI_BUY_LIMIT_EXPAND_SEASON) return AI_SEASON_BUY_LIMIT
+  if (season < AI_HALF_SEASON_BUY_LIMIT_SEASON) return AI_SEASON_BUY_LIMIT_EXPANDED
+  if (round !== undefined && Number.isFinite(round) && round < AI_SECOND_HALF_START_ROUND) return AI_HALF_SEASON_BUY_LIMIT
+  return AI_HALF_SEASON_TOTAL_LIMIT
+}
+
+export function aiBuyHalfOf(round = 1): 1 | 2 {
+  return Number.isFinite(round) && round >= AI_SECOND_HALF_START_ROUND ? 2 : 1
+}
+
+export function aiBuyDayOf(now = Date.now(), clockShift = 0): number {
+  return freeMarketDayIndex(now + clockShift)
+}
+
+/** 仅传轮次而未传现实时间戳的离线循环（每 6 轮折算 1 天），保证多轮推进与测试不受同一现实时间戳卡死。 */
+export function aiBuyDayForRound(round = 1, now?: number, clockShift = 0): number {
+  return now !== undefined ? aiBuyDayOf(now, clockShift) : Math.floor(Math.max(0, round - 1) / KICKOFF_UTC_HOURS.length)
 }
 
 export function aiBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined, season: number): number {
   return state?.transfers?.season === season ? state.transfers.bought : 0
 }
 
-/** 还能买几个人（pending = 已经在途、还没结算的，比如正领先的竞拍）。 */
-export function aiBuysLeft(state: Pick<AIClubState, 'transfers'> | undefined, season: number, pending = 0): number {
-  return Math.max(0, aiSeasonBuyLimit(season) - aiBuysUsed(state, season) - pending)
+export function aiHalfBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined, season: number, half: 1 | 2): number {
+  const transfers = state?.transfers
+  if (!transfers || transfers.season !== season) return 0
+  if (transfers.half === half) return transfers.halfBought ?? 0
+  if (transfers.half === undefined) {
+    return half === 1 ? transfers.bought : Math.max(0, transfers.bought - AI_HALF_SEASON_BUY_LIMIT)
+  }
+  return half === 2 ? 0 : transfers.bought
 }
 
-export function noteAIBuy(state: AIClubState, season: number): void {
-  state.transfers = { season, bought: aiBuysUsed(state, season) + 1 }
+export function aiDayBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined, day: number): number {
+  return state?.transfers?.day === day ? (state.transfers.dayBought ?? 0) : 0
+}
+
+export type AIBuyCheckOptions = {
+  round?: number
+  day?: number
+}
+
+/** 仅检查当前周期（整季 / S5+ 半程）剩余买人名额，不含每日 3 人限制（供设施留底等资金规划使用）。 */
+export function aiPeriodBuysLeft(
+  state: Pick<AIClubState, 'transfers'> | undefined,
+  season: number,
+  pending = 0,
+  round?: number,
+): number {
+  const seasonLeft = aiSeasonBuyLimit(season) - aiBuysUsed(state, season) - pending
+  if (!Number.isFinite(season) || season < AI_HALF_SEASON_BUY_LIMIT_SEASON) return Math.max(0, seasonLeft)
+  const half = aiBuyHalfOf(round ?? 1)
+  const halfLeft = AI_HALF_SEASON_BUY_LIMIT - aiHalfBuysUsed(state, season, half) - pending
+  return Math.max(0, Math.min(seasonLeft, halfLeft))
+}
+
+export function aiDailyBuysLeft(
+  state: Pick<AIClubState, 'transfers'> | undefined,
+  pending = 0,
+  day = aiBuyDayOf(),
+): number {
+  return Math.max(0, AI_DAILY_BUY_LIMIT - aiDayBuysUsed(state, day) - pending)
+}
+
+/** 还能买几个人（同时受整季 / S5+ 半程与每日 3 人限制约束；pending = 正领先竞拍等在途占用）。 */
+export function aiBuysLeft(
+  state: Pick<AIClubState, 'transfers'> | undefined,
+  season: number,
+  pending = 0,
+  options?: AIBuyCheckOptions,
+): number {
+  const periodLeft = aiPeriodBuysLeft(state, season, pending, options?.round)
+  const day = options?.day ?? aiBuyDayOf()
+  const dailyLeft = aiDailyBuysLeft(state, pending, day)
+  return Math.max(0, Math.min(periodLeft, dailyLeft))
+}
+
+export function noteAIBuy(
+  state: AIClubState,
+  season: number,
+  options?: AIBuyCheckOptions,
+): void {
+  const half = aiBuyHalfOf(options?.round ?? 1)
+  const day = options?.day ?? aiBuyDayOf()
+  const seasonUsed = aiBuysUsed(state, season)
+  const halfUsed = aiHalfBuysUsed(state, season, half)
+  const dayUsed = aiDayBuysUsed(state, day)
+  state.transfers = {
+    season,
+    bought: seasonUsed + 1,
+    ...(Number.isFinite(season) && season >= AI_HALF_SEASON_BUY_LIMIT_SEASON ? { half, halfBought: halfUsed + 1 } : {}),
+    day,
+    dayBought: dayUsed + 1,
+  }
 }
 
 /* ---------- 不满 ---------- */

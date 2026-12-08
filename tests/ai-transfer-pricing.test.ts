@@ -20,6 +20,11 @@ function equippedSeller() {
   game.season.tier = 'division2'
   const { team, player } = game.aiTeams.flatMap(team => team.players.map(player => ({ team, player })))
     .find(({ team, player }) => player.positions.GK === 0 && caOf(player.baseAttrs, false) < 245 && !team.lineup.starters.some(starter => starter.playerId === player.id))!
+  const extra = structuredClone(player)
+  extra.id = 'equipped-seller-extra'
+  extra.name = '阵容补充球员'
+  extra.enName = 'Extra Depth'
+  team.players.push(extra)
   player.age = 31
   const base = untrainedPlayer(player)
   for (const key of mainAttrsFor(false)) player.attrs[key] = 1400
@@ -103,21 +108,22 @@ describe('AI transfer base-player pricing', () => {
       return p
     }
     team.lineup.formationId = DEFAULT_FORMATION
-    // 刚好两套阵容（22 人，无富余），首发属性高于替补。
+    // 26 人（两套阵容 + 4 名富余中卫）使得任意非中卫非门将位置仍缺少替补深度，同时卖掉 1 人后仍满足 AI 至少 25 人上限。
     team.players = [
       ...slots.map((pos, i) => makePlayer(`starter-${pos}-${i}`, pos, 55)),
       ...slots.map((pos, i) => makePlayer(`sub-${pos}-${i}`, pos, 35)),
+      ...Array.from({ length: 4 }, (_, i) => makePlayer(`extra-cb-${i}`, 'CB', 25)),
     ]
     refreshAILineup(team)
     const depth = analyzeAIDepth(team)
     expect(depth.missing).toBe(0)
-    expect(depth.expendable.size).toBe(0)
-
     const untouchables = aiUntouchableIds(team)
     expect(untouchables.size).toBe(0)
-    const nonCoreStarter = team.players.find((p) => p.id.startsWith('starter-') && p.positions.GK === 0 && !untouchables.has(p.id))!
+    const nonCoreStarter = team.players.find((p) => p.id.startsWith('starter-') && p.positions.GK === 0 && p.positions.CB === 0 && !untouchables.has(p.id))!
     const subST = team.players.find((p) => p.id.startsWith('sub-') && p.positions.ST > 0)!
     const subGK = team.players.find((p) => p.id.startsWith('sub-GK'))!
+    expect(depth.expendable.has(nonCoreStarter.id)).toBe(false)
+    expect(depth.expendable.has(subST.id)).toBe(false)
 
     // 仅剩两门将时的替补门将仍受门将底线保护；非核心主力即使缺少两套替补深度也允许高溢价谈判，不再全员锁成非卖品。
     expect(sellerSquadError(team, nonCoreStarter, depth)).toBeNull()

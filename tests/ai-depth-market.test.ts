@@ -4,7 +4,8 @@ import { aiBidFor, aiSignFreeAgents, aiTierProfile, releaseDepthSurplus } from '
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { minimumBid, type FreeMarket, leadingBid } from '../src/game/auction.ts'
 import { generateAIOffers, localMarketClubs } from '../src/game/transfers.ts'
-import { AI_SEASON_BUY_LIMIT } from '../src/game/transfer-rules.ts'
+import { AI_DAILY_BUY_LIMIT, AI_SEASON_BUY_LIMIT, noteAIBuy } from '../src/game/transfer-rules.ts'
+import { DAY_MS } from '../src/game/calendar.ts'
 import { DEFAULT_FORMATION, FORMATIONS } from '../src/game/data/formations.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION, detailedPositionForSlot } from '../src/game/detailed-positions.ts'
 import { attrStorage } from '../src/game/scale.ts'
@@ -90,9 +91,23 @@ describe('AI 的两套阵容与市场', () => {
       pool.push(playerPriced('不缺的强前锋', ['CF'], 180_000))
 
       const market: FreeMarket = { pool, version: 1, auctions: [], log: [] }
-      expect(runAIAuctionMarket(market, [club], 1, 100, () => true).bids).toBe(5)
-      expect(market.auctions).toHaveLength(5)
-      const pickedIds = market.auctions.map(a => a.playerId)
+      expect(runAIAuctionMarket(market, [club], 1, 100, () => true).bids).toBe(AI_DAILY_BUY_LIMIT)
+      expect(market.auctions).toHaveLength(AI_DAILY_BUY_LIMIT)
+      const day1Ids = market.auctions.map(a => a.playerId)
+      expect(day1Ids.every(id => id.endsWith(`-${expectedTier}`))).toBe(true)
+      expect(day1Ids).not.toContain('不缺的强前锋')
+      // 第一天竞拍成交（占 3 个当日名额），第二天按同等单缺口可用预算继续补完剩余 2 个缺口。
+      for (const id of day1Ids) {
+        const picked = pool.find(p => p.id === id)!
+        club.team.players.push(picked)
+        noteAIBuy(club.state, 1, { round: 1, day: 0 })
+      }
+      club.state.economy.balance = reserve + Math.floor((spendable * (gaps.length - day1Ids.length)) / gaps.length)
+      market.pool = pool.filter(p => !day1Ids.includes(p.id))
+      market.auctions = []
+      expect(runAIAuctionMarket(market, [club], 1, 100 + DAY_MS, () => true, 7).bids).toBe(gaps.length - AI_DAILY_BUY_LIMIT)
+      const pickedIds = [...day1Ids, ...market.auctions.map(a => a.playerId)]
+      expect(pickedIds).toHaveLength(gaps.length)
       expect(pickedIds.every(id => id.endsWith(`-${expectedTier}`))).toBe(true)
       expect(pickedIds).not.toContain('不缺的强前锋')
     }
@@ -123,8 +138,11 @@ describe('AI 的两套阵容与市场', () => {
     const now = Date.now()
     for (const p of game.freeStars) p.releasedToMarket = true
 
-    const signed = aiSignFreeAgents(game, 1, now)
-    expect(signed).toBe(5)
+    const day1Signed = aiSignFreeAgents(game, 1, now)
+    expect(day1Signed).toBe(AI_DAILY_BUY_LIMIT)
+    expect(analyzeAIDepth(club.team).missing).toBe(gaps.length - AI_DAILY_BUY_LIMIT)
+    const day2Signed = aiSignFreeAgents(game, 7, now + DAY_MS)
+    expect(day2Signed).toBe(gaps.length - AI_DAILY_BUY_LIMIT)
     expect(analyzeAIDepth(club.team).missing).toBe(0)
     const added = club.team.players.filter(p => p.id.includes('-'))
     expect(added).toHaveLength(5)
@@ -134,7 +152,7 @@ describe('AI 的两套阵容与市场', () => {
     // 补齐两套且下赛季有名额、有余钱后，才会考虑买不缺位置的补强球星。
     club.state.economy.balance = reserve + 5_000_000
     game.season.index += 1
-    expect(aiSignFreeAgents(game, 2, now)).toBeGreaterThanOrEqual(1)
+    expect(aiSignFreeAgents(game, 2, now + DAY_MS * 2)).toBeGreaterThanOrEqual(1)
     expect(club.team.players.some(p => p.id === nonGapStar.id)).toBe(true)
   })
 
@@ -170,7 +188,7 @@ describe('AI 的两套阵容与市场', () => {
   it('未回复报价只占资金，不占买人名额、阵容席位或补位缺口', () => {
     const { club, game, player } = setup()
     club.team.players.splice(club.team.players.findIndex(p => p.positions.GK > 0), 1)
-    club.state.transfers = { season: game.season.index, bought: AI_SEASON_BUY_LIMIT - 1 }
+    club.state.transfers = { season: game.season.index, bought: AI_SEASON_BUY_LIMIT - 2 }
     const pendingGk = player('已报价门将', ['GK'], 45)
     const targetGk = player('可补位门将', ['GK'], 45)
     game.roster.push(pendingGk, targetGk)
@@ -182,7 +200,7 @@ describe('AI 的两套阵容与市场', () => {
     const offer = generateAIOffers({ game, clubs: [club], season: game.season.index, round: 10, now: 100, seed: 1 })
     expect(offer?.playerId).toBe(targetGk.id)
     // 报价占用资金，但买人名额和阵容席位仍按真实名单计算。
-    expect(club.state.transfers?.bought).toBe(AI_SEASON_BUY_LIMIT - 1)
+    expect(club.state.transfers?.bought).toBe(AI_SEASON_BUY_LIMIT - 2)
     expect(club.team.players.some(p => p.id === pendingGk.id)).toBe(false)
   })
 
@@ -235,7 +253,7 @@ describe('AI 的两套阵容与市场', () => {
   it('释放冗员不破坏位置覆盖，解约无收入、只入池一次；超过200人不裁市场球员', () => {
     const { club, game, worldClub, player } = setup()
     club.team.players.splice(club.team.players.findIndex(p => p.positions.GK > 0), 1)
-    club.team.players.push(...Array.from({ length: 4 }, (_, i) => player('富余前锋' + i, ['CF'], 20)))
+    club.team.players.push(...Array.from({ length: 5 }, (_, i) => player('富余前锋' + i, ['CF'], 20)))
     refreshAILineup(club.team)
     const floorPos = (i: number): DetailedPosition =>
       i < 25 ? 'LB' : i < 50 ? 'RB' : i < 60 ? 'LMF' : i < 70 ? 'RMF' : 'CF'
@@ -243,10 +261,13 @@ describe('AI 的两套阵容与市场', () => {
     const before = club.state.economy.balance, depth = analyzeAIDepth(club.team)
     const p = releaseDepthSurplus(club.team, club.state, worldClub, pool, 1, 1)!
     expect(p.releasedToMarket).toBe(true); expect(p.marketDay).toBeUndefined()
+    expect(club.team.players).toHaveLength(25)
     expect(club.team.players.some(x => x.id === p.id)).toBe(false)
     expect(analyzeAIDepth(club.team).missing).toBe(depth.missing)
     expect(club.state.economy.balance).toBe(before)
+    // 同一轮不重复解约，且降到 25 人底线后次轮也不再解约。
     expect(releaseDepthSurplus(club.team, club.state, worldClub, pool, 1, 1)).toBeUndefined()
+    expect(releaseDepthSurplus(club.team, club.state, worldClub, pool, 1, 2)).toBeUndefined()
     const result = refreshFreeMarket({ pool, anchor: game, now: Date.now(), seed: 1 })
     expect(result.changed).toBe(false); expect(result.pool).toHaveLength(202)
     expect(result.pool.filter(x => x.id === p.id)).toHaveLength(1)

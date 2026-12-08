@@ -1934,8 +1934,8 @@ export type AIClubState = {
   cupCeilingClaims?: Partial<Record<string, true>>
   /** 还没兑现的设施升级名额（按轮累计的小数）；二级慢、顶级快。 */
   upgradeProgress?: number
-  /** 这个赛季已经买进几个人（竞拍、签自由球员、挖人），按赛季限额：S1–S3 每队 5 人，S4 起 10 人。 */
-  transfers?: { season: number; bought: number }
+  /** 这个赛季已经买进几个人（竞拍、签自由球员、挖人），按赛季与每日限额：S1–S3 每季 5 人，S4 10 人，S5 起半程 10 人/全季 20 人，每日最多 3 人。 */
+  transfers?: { season: number; bought: number; half?: 1 | 2; halfBought?: number; day?: number; dayBought?: number }
   /**
    * 这一圈培养里已经练过的球员（`id|英文名`）。电脑球队按“原始 CA 从高到低、还没练过的”挑人，
    * 全队都练过一遍后清空重新开一圈；球员离队后自然从名单里剔除。

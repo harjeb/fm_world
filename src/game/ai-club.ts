@@ -12,9 +12,9 @@ import { attrHardLimit, attrMax, isMainAttr } from './scale.ts'
 import { cupCeilingBonusFromClaims } from './cup-rewards.ts'
 import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
 import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type GameState, type LegendBook, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
-import { FULL_SQUAD, refreshAILineup } from './squad.ts'
+import { AI_MIN_SQUAD, FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
-import { aiBuysLeft, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
+import { aiBuyDayForRound, aiBuysLeft, aiPeriodBuysLeft, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
@@ -175,9 +175,10 @@ export function aiUpgradeFloor(
   tier: TierId,
   seasonIndex: number,
   squadSize = 0,
+  round?: number,
 ): number {
   const profile = TIER_PROFILE[tier] ?? TIER_PROFILE.division2
-  const canBuy = squadSize < AI_SQUAD_LIMIT && aiBuysLeft(state, seasonIndex) > 0
+  const canBuy = squadSize < AI_SQUAD_LIMIT && aiPeriodBuysLeft(state, seasonIndex, 0, round) > 0
   const multiplier = canBuy ? Math.max(1, profile.upgradeFloor) : 1
   return Math.round(profile.reserve * multiplier)
 }
@@ -192,7 +193,7 @@ export const AI_SQUAD_LIMIT = 29
 /** 补位最低基础 CA：低于这个值的人再便宜也不买，宁可留空等下一轮。 */
 export const AI_FILL_MIN_CA = 220
 /** 名单少于这个数就算“人手不够”，会去自由市场补人（比赛名单 18 人再多几个轮换）。 */
-const AI_DEPTH_TARGET = FULL_SQUAD + 4
+export const AI_DEPTH_TARGET = AI_MIN_SQUAD
 /** 一个赛季最多攒下几个外来球员，免得存档越滚越大。 */
 const AI_SIGNING_LIMIT = 6
 
@@ -690,6 +691,7 @@ export function advanceAIClub(
   seasonIndex = 1,
   worldSeed = seed,
   committed = 0,
+  round?: number,
 ): AIAdvanceResult {
   if (rounds <= 0) return { trained: 0, upgrades: 0 }
   grantAISeasonShopBooks(state, club, worldSeed, seasonIndex)
@@ -765,7 +767,7 @@ export function advanceAIClub(
   state.upgradeProgress = (state.upgradeProgress ?? 0) + profile.upgradePerRound * rounds
   const allowance = Math.floor(state.upgradeProgress)
   state.upgradeProgress -= allowance
-  const floor = aiUpgradeFloor(state, club.tier, seasonIndex, players?.length ?? 0) + Math.max(0, committed)
+  const floor = aiUpgradeFloor(state, club.tier, seasonIndex, players?.length ?? 0, round) + Math.max(0, committed)
   const facilities = AI_FACILITIES.filter(id => isFacilityAvailable(id, seasonIndex))
   let upgrades = 0
   while (upgrades < allowance) {
@@ -1145,7 +1147,7 @@ export function strongestFirst(a: { price: number; ca: number; player: Player },
  *   同样释放最弱的非首发普通随机人（绝不释放真实球星），留出空位持续用市场球星替换普通人。
  */
 export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: WorldClub, pool: Player[], season: number, round: number): Player | undefined {
-  if (team.players.length <= 22 || state.lastDepthRelease === `${season}:${round}`) return
+  if (team.players.length <= AI_MIN_SQUAD || state.lastDepthRelease === `${season}:${round}`) return
   const depth = analyzeAIDepth(team)
   const trimForUpgrade = !depth.missing && (
     team.players.length >= AI_SQUAD_LIMIT
@@ -1186,13 +1188,16 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
  * 自由市场也会被电脑球队盯上：比本队同位置强、或者性价比高就签走。
  * 所有球队都可以签人，不因池内人数或其他球队已经成交而跳过。
  */
-export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number }; transferOffers?: GameState['transferOffers']; roster?: GameState['roster'] }, round: number, now = Date.now()): number {
+export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number; clockShift?: number }; transferOffers?: GameState['transferOffers']; roster?: GameState['roster'] }, round: number, now?: number): number {
   if (!game.world || !game.aiClubs || !game.aiTeams?.length) return 0
   if (Object.keys(game.aiClubs).length === 0) return 0
+  const effectiveNow = now ?? Date.now()
+  const clockShift = game.world.clockShift ?? game.season?.clockShift ?? 0
+  const buyOptions = { round, day: aiBuyDayForRound(round, now, clockShift) }
   // 未回复的玩家报价属于已预留资金：自由市场签约不能把它花掉。
-  const reserved = collectAIOfferCommitments(game, now)
-  const anchor = { world: game.world, createdAt: game.createdAt ?? now }
-  const targets = game.freeStars.filter(p => isOnMarketToday(anchor, p, now)).map(p => {
+  const reserved = collectAIOfferCommitments(game, effectiveNow)
+  const anchor = { world: game.world, createdAt: game.createdAt ?? effectiveNow }
+  const targets = game.freeStars.filter(p => isOnMarketToday(anchor, p, effectiveNow)).map(p => {
     const player = untrainedPlayer(p)
     return { player, price: basePlayerMarketValue(player), ca: originalCa(player) }
   }).sort(strongestFirst)
@@ -1206,7 +1211,7 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
     const season = game.season?.index ?? game.world.seasonIndex
     let depth = analyzeAIDepth(club)
     for (;;) {
-      const buysLeft = aiBuysLeft(state, season)
+      const buysLeft = aiBuysLeft(state, season, 0, buyOptions)
       if (!buysLeft || club.players.length >= AI_SQUAD_LIMIT) break
       const pick = targets.find(({ player, price }) =>
         !taken.has(player.id)
@@ -1215,8 +1220,8 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
       if (!pick) break
       const fillingGap = depth.missing > 0
       recordAISigning(state, pick.player, pick.price)
-      recordTransfer(game, pick.player, club.name, pick.price, 'free', undefined, now)
-      noteAIBuy(state, season)
+      recordTransfer(game, pick.player, club.name, pick.price, 'free', undefined, effectiveNow)
+      noteAIBuy(state, season, buyOptions)
       taken.add(pick.player.id); signed++
       club.players = [...club.players, pick.player]
       registerAIStar(game.world, club.id, club, pick.player)
@@ -1230,9 +1235,9 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
 }
 
 /** 一轮结束后的电脑球队行为：结算收入、培养、升级设施、抢自由球员。 */
-export function runAIClubs(game: GameState, round: number, now = Date.now()): void {
+export function runAIClubs(game: GameState, round: number, now?: number): void {
   if (!game.world) return
-  advanceAIClubs(game, 1, now)
+  advanceAIClubs(game, 1, now ?? Date.now())
   for (const team of game.aiTeams) {
     const state = game.aiClubs?.[team.id], club = game.world.clubs.find(c => c.id === team.id)
     if (state && club) releaseDepthSurplus(team, state, club, game.freeStars, game.season.index, round)

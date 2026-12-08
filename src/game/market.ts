@@ -5,7 +5,7 @@ import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { marketValuation, stampValuationSince, type MarketValueGame } from './market-valuation.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
-import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
+import { AI_MIN_SQUAD, FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { aiUntouchableIds, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
@@ -219,11 +219,11 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
   }
 }
 
-/** 卖掉这名球员后对方是否仍保有一套完整合法比赛名单（≥ 18 人、≥ 2 名门将、可排出 1 套合法首发）。 */
+/** 卖掉这名球员后对方是否仍保有完整一线队规模（≥ 25 人、≥ 2 名门将、可排出 1 套合法首发）。 */
 export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, player: Player, depth?: AIDepth): string | null {
   if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
   const rest = team.players.filter((item) => item.id !== player.id)
-  if (rest.length < FULL_SQUAD) return `对方阵容只剩 ${team.players.length} 人，不再放人`
+  if (rest.length < AI_MIN_SQUAD) return `对方阵容只剩 ${team.players.length} 人，不再放人`
   if (player.positions.GK > 0 && rest.filter((item) => item.positions.GK > 0).length < 2) return '对方门将不够，不放门将'
   const d = depth ?? analyzeAIDepth(team)
   if (!d.expendable.has(player.id)) {

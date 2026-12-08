@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ELEVEN_SQUAD_SIZE } from '../src/game/eleven.ts'
+import { AI_MIN_SQUAD } from '../src/game/squad.ts'
 import { advanceWorldSeason, createWorldGame, payWorldWages, d2ClubChoices, createOwnerlessWorld, createWorldGameFromWorld, advanceOwnerlessWorld, buildOwnerlessTeams, expandWorldConference, ownerlessWorldFromClub, rolloverOwnerlessTeams, worldForClub, worldTransferTeams } from '../src/game/world.ts'
 import { catchUpExpansionAIClub, createAIClub, equipAICards, playerCa, recoverWipedAITeamCards, seedAIClubs } from '../src/game/ai-club.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
@@ -291,6 +292,13 @@ describe('三级共享世界', () => {
     expect(keptStar).toBeDefined()
     expect(playerCa(keptRandom!)).toBeGreaterThanOrEqual(randomCaBefore - 1)
     expect(playerCa(keptStar!)).toBeGreaterThanOrEqual(starCaBefore - 1)
+    expect(s2Team.players.length).toBeGreaterThanOrEqual(AI_MIN_SQUAD)
+
+    // 换季前即使某队仅剩不足 25 人，跨季重建后也至少补回 25 人。
+    const trimmed = structuredClone(s1Teams)
+    trimmed[targetClub.id].players = trimmed[targetClub.id].players.slice(0, 19)
+    const topped = rolloverOwnerlessTeams(nextWorld, 99999, trimmed, aiClubs)
+    expect(topped[targetClub.id].players.length).toBeGreaterThanOrEqual(AI_MIN_SQUAD)
   })
 
   it('精英联赛扩充南北双区换季时，全服存量 AI 球队（含精英/冠联）保留培养战力不重置，新增扩编队自动补齐战力', () => {

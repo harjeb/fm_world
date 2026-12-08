@@ -87,7 +87,7 @@ import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOff
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
-import { aiBuysLeft, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
+import { aiBuyDayOf, aiBuysLeft, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
 import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
@@ -1792,7 +1792,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
       const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
-      advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, committed.get(club.id))
+      advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, committed.get(club.id), round)
       syncAIClubDevelopmentAchievements(state, team, now(), sharedWorld.world.seasonIndex)
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
@@ -1802,6 +1802,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 各家 AI 均可向其他级别的俱乐部买人。
     if (worldWindowOpen()) {
       aiPoachRound({
+        now: now(),
+        clockShift: sharedWorld.world.clockShift ?? 0,
         clubs: sharedMarketClubs(), season: serverSeason(), round, seed: sharedWorld.seed,
         onMove: (move, player) => {
           const seller = sharedWorld.world.clubs.find((club) => club.id === move.sellerId)
@@ -1819,7 +1821,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function aiAuctionTick(): void {
     if (!worldWindowOpen()) return
     const t = now(), kept = collectScoutKeptIds(t)
-    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, undefined, false), serverSeason(), t, p => sharedAvailable(p, t, kept))
+    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, undefined, false), serverSeason(), t, p => sharedAvailable(p, t, kept), worldRound(), sharedWorld.world.clockShift ?? 0)
     if (!bids) return
     if (fees) persistWorld({ world: false, teams: false, matchBook: false })
     persistMarket()
@@ -2623,7 +2625,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!state || !team) return false
       const pendingAuctions = market.auctions.filter((auction) =>
         auction.playerId !== exceptAuctionPlayerId && aiClubIdOf(leadingBid(auction).accountId) === clubId).length
-      return aiBuysLeft(state, serverSeason(), pendingAuctions) > 0
+      return aiBuysLeft(state, serverSeason(), pendingAuctions, { round: worldRound(), day: aiBuyDayOf(now(), sharedWorld.world.clockShift ?? 0) }) > 0
         && team.players.length + pendingAuctions < AI_SQUAD_LIMIT
     },
     sign: (clubId, player, amount) => {
@@ -2632,7 +2634,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!state || !team) return
       const signing = untrainedPlayer(player)
       recordAISigning(state, signing, amount)
-      noteAIBuy(state, serverSeason())
+      noteAIBuy(state, serverSeason(), { round: worldRound(), day: aiBuyDayOf(now(), sharedWorld.world.clockShift ?? 0) })
       team.players = [...team.players, signing]
       registerAIStar(sharedWorld.world, clubId, team, signing)
       // 拍下的球员要能进首发：只修“不合法”的阵容会让他一直坐在名单外。
@@ -3385,7 +3387,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const stagedBuyer = buyer
       ? { ...buyer, team: structuredClone(buyer.team), state: structuredClone(buyer.state) }
       : undefined
-    const result = respondToOffer(staged, offerId, accept, now(), stagedBuyer, serverSeason(), markNotForSale)
+    const result = respondToOffer(staged, offerId, accept, now(), stagedBuyer, serverSeason(), markNotForSale, worldRound())
     if (result.ok) {
       if (accept) {
         if (offer && stagedBuyer) {
@@ -4356,7 +4358,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (pendingOfferList.length > 0) {
         const offerClubIds = [...new Set(pendingOfferList.map((offer) => offer.clubId))]
         const offerClubs = sharedMarketClubs(offerClubIds, account, true, false)
-        if (expireOffers(account.game, now(), { clubs: offerClubs, season: serverSeason() })) durableChanged = true
+        if (expireOffers(account.game, now(), { clubs: offerClubs, season: serverSeason(), round: worldRound() })) durableChanged = true
       }
       const offerKey = `${account.game.season.index}:${account.game.season.round}`
       if (account.offerKey !== offerKey) {
@@ -5105,7 +5107,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const team = sharedWorld.teams[item.id]
       const state = sharedWorld.aiClubs[item.id]
       for (let round = 1; round <= aiRounds; round++) {
-        advanceAIClub(state, item, team, 1, splitSeed(sharedWorld.seed, `ai-advance-${item.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed)
+        advanceAIClub(state, item, team, 1, splitSeed(sharedWorld.seed, `ai-advance-${item.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed, 0, round)
       }
       if (team) {
         refreshAILineup(team)

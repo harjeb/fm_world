@@ -3,12 +3,12 @@ import { analyzeAIDepth } from './ai-depth.ts'
 import { AI_MAX_BIDS, auctionRaiseFee, leadingBid, minimumBid, placeAIBid, type FreeMarket } from './auction.ts'
 import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
-import { aiBuysLeft } from './transfer-rules.ts'
+import { aiBuyDayOf, aiBuysLeft } from './transfer-rules.ts'
 import type { MarketClub } from './transfers.ts'
 import type { Player } from './types.ts'
 
 /** 每次市场决策所有球队都有一轮选择。开拍与跟价同榜比价，无全服同时竞拍数限制。 */
-export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean): { bids: number; fees: number } {
+export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean, round = 1, clockShift = 0): { bids: number; fees: number } {
   let bids = 0, fees = 0
   const auctions = new Map(market.auctions.map(a => [a.playerId, a]))
   const targets = market.pool.filter(p => auctions.has(p.id) || available(p)).map(p => {
@@ -21,7 +21,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     for (;;) {
       const leads = market.auctions.filter(a => leadingBid(a).accountId === id)
       const held = club.pendingSignings ?? []
-      const buysLeft = aiBuysLeft(club.state, season, leads.length + held.length)
+      const buysLeft = aiBuysLeft(club.state, season, leads.length + held.length, { round, day: aiBuyDayOf(now, clockShift) })
       if (!buysLeft || club.team.players.length + leads.length + held.length >= AI_SQUAD_LIMIT) break
       const committed = leads.reduce((sum, a) => sum + leadingBid(a).amount, club.committed ?? 0)
       // 在途领先的新援先算作占位，否则一家球队会同时抢五个替补门将。

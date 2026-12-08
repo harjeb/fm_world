@@ -6,8 +6,13 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, readStoredWorld, writeStoredAccounts } from './account-storage-helpers.ts'
 import {
+  AI_DAILY_BUY_LIMIT,
+  AI_HALF_SEASON_BUY_LIMIT,
+  AI_HALF_SEASON_BUY_LIMIT_SEASON,
+  AI_HALF_SEASON_TOTAL_LIMIT,
   AI_SEASON_BUY_LIMIT,
   AI_SEASON_BUY_LIMIT_EXPANDED,
+  AI_SECOND_HALF_START_ROUND,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -18,7 +23,10 @@ import {
   UNHAPPY_HOURS,
   UNHAPPY_MS,
   YOUNG_STARTER_PREMIUM,
+  aiBuyDayOf,
   aiBuysLeft,
+  aiDailyBuysLeft,
+  aiPeriodBuysLeft,
   aiSeasonBuyLimit,
   aiUntouchableIds,
   assessRelease,
@@ -29,11 +37,11 @@ import {
 import { AI_OFFER_OFFLINE_PAUSE_MS, aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, registerAIStar } from '../src/game/ai-club.ts'
 import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
-import { refreshAILineups, validateLineup } from '../src/game/squad.ts'
+import { AI_MIN_SQUAD, MIN_SQUAD, refreshAILineups, validateLineup } from '../src/game/squad.ts'
 import { currentEnergy, settleEnergy } from '../src/game/energy.ts'
 import { startTraining } from '../src/game/actions.ts'
 import { catchUpSeason } from '../src/game/season.ts'
-import { GAME_DAY_MS, seasonStartForRound } from '../src/game/calendar.ts'
+import { DAY_MS, GAME_DAY_MS, seasonStartForRound } from '../src/game/calendar.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { playerMarketValue } from '../src/game/pricing.ts'
 import { createWorldGame } from '../src/game/world.ts'
@@ -160,27 +168,32 @@ describe('玩家向 AI 球队买人', () => {
     expect(game.roster.some((item) => item.id === player.id)).toBe(true)
     expect(game.aiTeams.find((item) => item.id === teamId)!.players.some((item) => item.id === player.id)).toBe(false)
     expect(seller.economy.balance).toBe(sellerBefore + offer)
-    expect(aiBuysLeft(seller, game.season.index)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiPeriodBuysLeft(seller, game.season.index)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiBuysLeft(seller, game.season.index)).toBe(AI_DAILY_BUY_LIMIT)
   })
 
-  it('对方阵容只剩一套比赛名单（18 人）时不再放人', () => {
+  it('AI 对方阵容只剩 25 人时不再放人（玩家最低仍为 18 人不变）', () => {
+    expect(AI_MIN_SQUAD).toBe(25)
+    expect(MIN_SQUAD).toBe(18)
     const game = createWorldGame(2102)
     economyOf(game).balance = 100_000_000
     const { teamId, player, offer } = easyTarget(game)
     const team = game.aiTeams.find((item) => item.id === teamId)!
-    team.players = [player, ...team.players.filter((item) => item.id !== player.id)].slice(0, 18)
+    team.players = [player, ...team.players.filter((item) => item.id !== player.id)].slice(0, AI_MIN_SQUAD)
     expect(signClubPlayer(game, teamId, player.id, offer, { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('不再放人') })
   })
 })
 
-describe('AI 每赛季的买人名额（S1–S3 每队 5 人，S4 起 10 人）', () => {
+describe('AI 每赛季的买人名额（S1–S3 每队 5 人，S4 10 人，S5 起半程 10 人/全季 20 人 + 每天最多 3 人）', () => {
   it('名额用完后不再出价，也不再签自由球员', () => {
     const game = createWorldGame(2201)
     const club = localMarketClubs(game)[0]
     for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, game.season.index)
     expect(aiBuysLeft(club.state, game.season.index)).toBe(0)
-    // 换赛季名额自动重置
-    expect(aiBuysLeft(club.state, game.season.index + 1)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiPeriodBuysLeft(club.state, game.season.index)).toBe(0)
+    // 换赛季周期名额重置；若进入次日，每日名额也同步恢复
+    expect(aiPeriodBuysLeft(club.state, game.season.index + 1)).toBe(AI_SEASON_BUY_LIMIT)
+    expect(aiBuysLeft(club.state, game.season.index + 1, 0, { day: aiBuyDayOf() + 1 })).toBe(AI_DAILY_BUY_LIMIT)
     const player = game.freeStars[0]
     club.state.economy.balance = 100_000_000
     expect(aiBidFor({ state: club.state, tier: club.tier, player, squad: [], value: playerValue(player), minimum: playerValue(player), buysLeft: 0 })).toBeNull()
@@ -190,28 +203,100 @@ describe('AI 每赛季的买人名额（S1–S3 每队 5 人，S4 起 10 人）'
     expect(game.freeStars.length).toBe(before)
   })
 
-  it('按赛季的限额：S1–S3 每队 5 人，从第 4 赛季（S4）起每队 10 人', () => {
+  it('按赛季与半程的限额：S1–S3 每队 5 人，S4 每队 10 人，S5 起半程 10 人/全季 20 人', () => {
     expect(aiSeasonBuyLimit(1)).toBe(AI_SEASON_BUY_LIMIT)
     expect(aiSeasonBuyLimit(2)).toBe(AI_SEASON_BUY_LIMIT)
     expect(aiSeasonBuyLimit(3)).toBe(AI_SEASON_BUY_LIMIT)
     expect(aiSeasonBuyLimit(4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
-    expect(aiSeasonBuyLimit(12)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+    expect(aiSeasonBuyLimit(5, 1)).toBe(AI_HALF_SEASON_BUY_LIMIT)
+    expect(aiSeasonBuyLimit(5, AI_SECOND_HALF_START_ROUND - 1)).toBe(AI_HALF_SEASON_BUY_LIMIT)
+    expect(aiSeasonBuyLimit(5, AI_SECOND_HALF_START_ROUND)).toBe(AI_HALF_SEASON_TOTAL_LIMIT)
+    expect(aiSeasonBuyLimit(5)).toBe(AI_HALF_SEASON_TOTAL_LIMIT)
+    expect(aiSeasonBuyLimit(12)).toBe(AI_HALF_SEASON_TOTAL_LIMIT)
 
     const game = createWorldGame(2202)
     const club = localMarketClubs(game)[0]
+    const d0 = aiBuyDayOf()
     // S3：仍是 5 人，用满后不再有名额。
-    expect(aiBuysLeft(club.state, 3)).toBe(AI_SEASON_BUY_LIMIT)
-    for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 3)
-    expect(aiBuysLeft(club.state, 3)).toBe(0)
+    expect(aiPeriodBuysLeft(club.state, 3)).toBe(AI_SEASON_BUY_LIMIT)
+    for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 3, { day: d0 + Math.floor(index / AI_DAILY_BUY_LIMIT) })
+    expect(aiPeriodBuysLeft(club.state, 3)).toBe(0)
     // 换到 S4：按 10 人的新限额重新计算，在途（pending）一并占位。
-    expect(aiBuysLeft(club.state, 4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
-    for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 4)
-    expect(aiBuysLeft(club.state, 4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT)
-    expect(aiBuysLeft(club.state, 4, 2)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT - 2)
-    for (let index = 0; index < AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 4)
-    expect(aiBuysLeft(club.state, 4)).toBe(0)
-    // 下一赛季重新满额。
-    expect(aiBuysLeft(club.state, 5)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+    expect(aiPeriodBuysLeft(club.state, 4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED)
+    for (let index = 0; index < AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 4, { day: d0 + 10 + Math.floor(index / AI_DAILY_BUY_LIMIT) })
+    expect(aiPeriodBuysLeft(club.state, 4)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT)
+    expect(aiPeriodBuysLeft(club.state, 4, 2)).toBe(AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT - 2)
+    for (let index = 0; index < AI_SEASON_BUY_LIMIT_EXPANDED - AI_SEASON_BUY_LIMIT; index++) noteAIBuy(club.state, 4, { day: d0 + 20 + Math.floor(index / AI_DAILY_BUY_LIMIT) })
+    expect(aiPeriodBuysLeft(club.state, 4)).toBe(0)
+
+    // 换到 S5：上半程（1-19 轮）最多 10 人，进入下半程（20 轮起）再开放 10 人、全季最多 20 人。
+    expect(aiPeriodBuysLeft(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, 0, 1)).toBe(AI_HALF_SEASON_BUY_LIMIT)
+    for (let index = 0; index < AI_HALF_SEASON_BUY_LIMIT; index++) {
+      noteAIBuy(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, { round: 1 + index, day: d0 + 30 + Math.floor(index / AI_DAILY_BUY_LIMIT) })
+    }
+    expect(aiPeriodBuysLeft(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, 0, AI_SECOND_HALF_START_ROUND - 1)).toBe(0)
+    expect(aiBuysLeft(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, 0, { round: AI_SECOND_HALF_START_ROUND - 1, day: d0 + 40 })).toBe(0)
+    expect(aiPeriodBuysLeft(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, 0, AI_SECOND_HALF_START_ROUND)).toBe(AI_HALF_SEASON_BUY_LIMIT)
+    for (let index = 0; index < AI_HALF_SEASON_BUY_LIMIT; index++) {
+      noteAIBuy(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, { round: AI_SECOND_HALF_START_ROUND + index, day: d0 + 50 + Math.floor(index / AI_DAILY_BUY_LIMIT) })
+    }
+    expect(aiPeriodBuysLeft(club.state, AI_HALF_SEASON_BUY_LIMIT_SEASON, 0, 38)).toBe(0)
+    expect(club.state.transfers?.bought).toBe(AI_HALF_SEASON_TOTAL_LIMIT)
+
+    // S5 上半程没买满 10 个时，下半程仍最多只能买 10 个（不结转超额）。
+    const partial = createWorldGame(2205)
+    const partialClub = localMarketClubs(partial)[0]
+    for (let index = 0; index < 4; index++) noteAIBuy(partialClub.state, 5, { round: 5, day: d0 + Math.floor(index / AI_DAILY_BUY_LIMIT) })
+    expect(aiPeriodBuysLeft(partialClub.state, 5, 0, 19)).toBe(6)
+    expect(aiPeriodBuysLeft(partialClub.state, 5, 0, 20)).toBe(AI_HALF_SEASON_BUY_LIMIT)
+  })
+
+  it('AI 每天最多买 3 人（按 22:30 刷新日重置），且每日上限不触发设施留底回落与报价撤回', () => {
+    const before2230 = Date.UTC(2026, 11, 8, 14, 29, 0) // 北京时间 22:29
+    const at2230 = Date.UTC(2026, 11, 8, 14, 30, 0)    // 北京时间 22:30
+    const game = createWorldGame(2204)
+    game.season.index = 5
+    const club = localMarketClubs(game)[0]
+    for (let i = 0; i < AI_DAILY_BUY_LIMIT; i++) {
+      noteAIBuy(club.state, 5, { round: 10, day: aiBuyDayOf(before2230) })
+    }
+    expect(aiDailyBuysLeft(club.state, 0, aiBuyDayOf(before2230))).toBe(0)
+    expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(before2230) })).toBe(0)
+    expect(aiPeriodBuysLeft(club.state, 5, 0, 10)).toBe(AI_HALF_SEASON_BUY_LIMIT - AI_DAILY_BUY_LIMIT)
+    // 仅受每日 3 人限制时，设施留底仍按剩余半程名额保护转会预算。
+    expect(aiUpgradeFloor(club.state, 'champions', 5, 22, 10)).toBeGreaterThan(aiUpgradeFloor({ transfers: { season: 5, bought: 10, half: 1, halfBought: 10 } }, 'champions', 5, 22, 10))
+    // 到达 22:30 后进入下一个交易日，当日买人名额恢复 3 人。
+    expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(at2230) })).toBe(AI_DAILY_BUY_LIMIT)
+
+    // 玩家收到报价当天该 AI 已买满 3 人：仅提示今日达上限但不撤回有效报价，次日（22:30 后）可正常接受成交；半程/赛季用满则撤回。
+    const offerPlayer = game.roster[0]!
+    club.state.economy.balance = 50_000_000
+    game.transferOffers = [{
+      id: 'daily-limit-offer', clubId: club.id, clubName: club.name, tier: club.tier,
+      playerId: offerPlayer.id, playerName: offerPlayer.name, amount: 1_000_000, value: 1_000_000,
+      createdAt: before2230, expiresAt: before2230 + DAY_MS * 2, status: 'pending',
+    }]
+    expect(expireOffers(game, before2230 + 1000, { clubs: [club], season: 5, round: 10 })).toBe(false)
+    const blockedToday = respondToOffer(game, 'daily-limit-offer', true, before2230 + 1000, club, 5, false, 10)
+    expect(blockedToday).toMatchObject({ ok: false, error: expect.stringContaining('今日买人名额已达上限') })
+    expect(blockedToday.withdrawn).toBeUndefined()
+    expect(game.transferOffers[0].status).toBe('pending')
+
+    const acceptedNextDay = respondToOffer(game, 'daily-limit-offer', true, at2230 + 1000, club, 5, false, 10)
+    expect(acceptedNextDay.ok, acceptedNextDay.error).toBe(true)
+
+    // S5 上半程买满 10 人后，待处理报价自动撤回（不跨半程继续挂着）。
+    const h1FullClub = localMarketClubs(game)[1]
+    for (let i = 0; i < AI_HALF_SEASON_BUY_LIMIT; i++) {
+      noteAIBuy(h1FullClub.state, 5, { round: 10, day: aiBuyDayOf(before2230) + 10 + Math.floor(i / AI_DAILY_BUY_LIMIT) })
+    }
+    game.transferOffers = [{
+      id: 'h1-full-offer', clubId: h1FullClub.id, clubName: h1FullClub.name, tier: h1FullClub.tier,
+      playerId: game.roster[0]!.id, playerName: game.roster[0]!.name, amount: 1_000_000, value: 1_000_000,
+      createdAt: before2230, expiresAt: before2230 + DAY_MS * 2, status: 'pending',
+    }]
+    expect(expireOffers(game, before2230 + 1000, { clubs: [h1FullClub], season: 5, round: 19 })).toBe(true)
+    expect(game.transferOffers[0]).toMatchObject({ status: 'withdrawn', note: expect.stringContaining('买人名额已用完') })
   })
 
   it('S4 的 10 人名额贯穿签自由球员与设施留底：用满 10 人才停', () => {
@@ -370,7 +455,8 @@ describe('AI 给玩家报价', () => {
     expect(game.roster.some((player) => player.id === offer.playerId)).toBe(false)
     expect(buyer.team.players.some((player) => player.id === offer.playerId)).toBe(true)
     expect(economyOf(game).balance).toBe(balance + offer.amount)
-    expect(aiBuysLeft(buyer.state, game.season.index)).toBe(AI_SEASON_BUY_LIMIT - 1)
+    expect(aiPeriodBuysLeft(buyer.state, game.season.index)).toBe(AI_SEASON_BUY_LIMIT - 1)
+    expect(aiBuysLeft(buyer.state, game.season.index)).toBe(AI_DAILY_BUY_LIMIT - 1)
     expect(respondToOffer(game, offer.id, true, now + 2000, buyer, game.season.index).ok).toBe(false)
   })
 
