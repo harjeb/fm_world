@@ -7050,8 +7050,10 @@ window.setInterval(() => {
     void refreshGameOnline(() => game).catch(() => { /* 可通过报告面板手动重试 */ }).finally(() => { scoutRefreshPending = false })
   }
   for (const element of document.querySelectorAll<HTMLElement>('[data-countdown-end]')) {
-    const clock = element.closest('[data-peak-reset-at], [data-legend-reset-at]') && !isOnlineMode() ? Date.now() : serverNow()
+    const clock = element.closest('[data-peak-reset-at], [data-legend-reset-at], [data-radar-cooldown]') && !isOnlineMode() ? Date.now() : serverNow()
     const left = Number(element.dataset.countdownEnd) - clock
+    const radar = element.closest<HTMLElement>('[data-radar-cooldown]')
+    if (radar && left <= 0) { radar.replaceWith(document.createTextNode('—')); continue }
     element.textContent = countdownText(left)
     element.classList.toggle('urgent', left < 60_000)
   }

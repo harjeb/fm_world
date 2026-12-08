@@ -44,7 +44,7 @@ import { lineupMatchup } from '../../game/lineup-matchup.ts'
 import { emptyAutoSubs, validateAutoSubPlan } from '../../game/match/management.ts'
 import { LINEUP_LOCK_MS, PLAYER_TEAM_ID, lineupLockState, matchdayCountdown, playerFixture, teamName } from '../../game/season.ts'
 import { isOnlineMode } from '../../online.ts'
-import { youthBadge } from '../components.ts'
+import { loanBadge, youthBadge } from '../components.ts'
 import {
   BENCH_SIZE,
   MAX_SUBS,
@@ -214,6 +214,12 @@ function boardJersey(keeper: boolean, color: string, player: Player, fit: number
     : jerseyToken(BOARD_KIT_ID, color, publicClubCosmetics(game.cosmetics), player.number, badge)
 }
 
+function lineupPlayerLabel(player: Player): string {
+  const name = esc(shortName(player.name))
+  const badge = loanBadge(player)
+  return badge ? `<span class="slot-player-name">${name}</span>${badge}` : name
+}
+
 function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, selectedId: string | null, color: string): string {
   const starter = draft.starters.find((item) => item.slotId === slot.id)
   const player = playerOf(starter?.playerId)
@@ -237,7 +243,7 @@ function slotCard(slot: FormationSlot, draft: Lineup, formation: FormationDef, s
     <span class="slot-pos-tag ${pitchPositionClass(effPos)}" data-slot-pos-tag="${slot.id}" title="${esc(effLabel)}（${effPos}）${prefSummary ? ` · ${prefSummary}` : ''}">${effPos}${draft.slotPositions?.[slot.id] ? '⇄' : ''}${prefCount > 0 ? '<i class="slot-pref-pip" aria-hidden="true"></i>' : ''}</span>
     <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" data-pos-slot="${slot.id}" data-action="lineup-slot" data-slot="${slot.id}" aria-label="${esc(hint)}" title="${esc(hint)}">${player ? boardJersey(slot.position === 'GK', color, player, effectiveFit(player, role, slot.position, slot, draft)) : icon('plus', 13)}</div>
     ${player ? pick(esc(ROLES[role]?.label ?? ''), `<select data-lineup-role="${slot.id}" aria-label="${esc(effLabel)}职责">${roleOptions(effPos, role)}</select>`, 'slot-role') : ''}
-    ${pick(esc(player ? shortName(player.name) : effLabel), `<select data-slot-player="${slot.id}" aria-label="${esc(effLabel)}球员">${slotPlayerOptions(slot, role, draft, formation, player?.id)}</select>`, 'slot-player')}
+    ${pick(player ? lineupPlayerLabel(player) : esc(effLabel), `<select data-slot-player="${slot.id}" aria-label="${esc(effLabel)}球员">${slotPlayerOptions(slot, role, draft, formation, player?.id)}</select>`, 'slot-player')}
   </div>`
 }
 
@@ -256,7 +262,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
   const selected = selectedId === id
   return `<div class="bench-slot ${selected ? 'selected' : ''} ${player ? '' : 'vacant'}" data-drop="${benchTarget(index)}" data-key="${id}">
     <div class="slot-dot${player ? ' kit' : ''}" role="button" tabindex="0" aria-pressed="${selected}" ${player ? `draggable="true" data-drag-player="${esc(player.id)}"` : ''} data-action="lineup-slot" data-slot="${id}" title="替补 ${index + 1}">${player ? boardJersey(primaryPosition(player) === 'GK', color, player, preferredPositionFit(player)) : icon('plus', 13)}</div>
-    ${pick(player ? esc(shortName(player.name)) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
+    ${pick(player ? lineupPlayerLabel(player) : '选择球员', `<select data-bench-player="${index}" aria-label="替补 ${index + 1}">${benchPlayerOptions(index, draft, formation)}</select>`, 'slot-player')}
     <small>${player ? `${playerPositionLabel(player)}${statusNote(player)}` : `替补 ${index + 1}`}</small>
   </div>`
 }
@@ -505,7 +511,7 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
   const gk = player.positions.GK > 0
   return `<tr class="${isPicked ? 'me' : ''} ${assignable ? 'clickable' : ''}" data-key="${esc(player.id)}" data-drop="${dropTarget}" ${assignable ? `tabindex="0" data-action="lineup-assign" data-player="${esc(player.id)}"` : ''}>
     <td class="t-place ${placement.slot || placement.benchIndex !== undefined ? '' : 'reserve'}">${pick(place, `<select data-move-player="${esc(player.id)}" aria-label="${esc(player.name)}的位置">${moveOptions(player, draft, formation)}</select>`)}</td>
-    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}${playerFlags(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
+    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${playerFlags(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
     <td class="num t-prof" title="${esc(info.label)}熟练度 ${Math.round(info.proficiency)} / 100，属性折损 ${pct(1 - positionMultiplier(info.proficiency))}">${proficiencyBar(info.proficiency)}</td>
     <td class="num t-cond" title="体能 ${Math.round(player.condition ?? 100)} / 100，比赛开始时映射为初始体力">${fitnessHeart(player.condition ?? 100)}</td>
     <td class="num strong">${fitHeat(info.fit)}</td>

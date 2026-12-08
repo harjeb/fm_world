@@ -67,7 +67,7 @@ import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { FFP_START_SEASON, evaluateClubFfp, ffpCardLockError, registrationAdjustmentWindow, resolveRegisteredIds } from '../../game/ffp.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
-import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
+import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
@@ -229,7 +229,7 @@ function stagePips(stage: number): string {
 }
 
 function nameCell(player: Player): string {
-  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${player.youthOrigin ? '<span class="youth-badge">青训</span>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
+  return `<td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${player.youthOrigin ? '<span class="youth-badge">青训</span>' : ''}<small>${esc(player.enName)}</small>${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>`
 }
 
 function boardConfidenceLabel(confidence: number): { text: string; tone: string } {

@@ -8,7 +8,7 @@ import { trainingBookLoadout } from '../training-books.ts'
 import { DETAILED_POSITIONS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
 import { ATTR_STOPS, CA_STOPS, attrBreakthroughMini, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
-import { youthBadge } from '../components.ts'
+import { loanBadge, youthBadge } from '../components.ts'
 import { attrLabel, esc, playerCA, skillName } from '../format.ts'
 import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../../game/peak-milestones.ts'
 import { tipAttrs } from '../tooltip.ts'
@@ -79,7 +79,7 @@ function squadRow(player: Player): string {
   const more = hiddenSkills.length ? `<span class="muted small has-tip" ${tipAttrs('其余技能', hiddenSkills.map((skill) => `${skillName(skill)} · ${skillTierLabel(player, skill)}：${skillEffectText(skill, getSkillTier(player, skill))}`).join('\n'))}>+${hiddenSkills.length}</span>` : ''
   return `<tr class="clickable" data-action="detail" data-player="${esc(player.id)}" data-key="${esc(player.id)}">
     <td>${pick(playerPositionBadge(player), playerDisplayPositionSelect(player), 'squad-position-pick')}</td>
-    <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${youthBadge(player)}<small>${esc(player.enName)}</small></td>
+    <td class="name-cell"><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}<small>${esc(player.enName)}</small></td>
     <td class="num">${esc(player.number)}</td>
     <td>${bookControl}</td>
     <td class="num">${player.age ?? 24}</td>

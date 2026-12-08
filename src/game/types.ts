@@ -524,8 +524,10 @@ export type PlayerTransferSettings = {
   askingPrice?: number
   /** 低于此价格的 AI 报价自动静默拒绝。 */
   autoRejectBelow?: number
-  /** 最近一次主动推荐给俱乐部的时间戳（12h 冷却）。 */
+  /** Legacy recommendation timestamp; may refer to an attempt with no bids. */
   lastOfferedOutAt?: number
+  /** Timestamp of the latest recommendation that generated at least one bid. */
+  lastSuccessfulOfferOutAt?: number
 }
 
 export type PlayerAcquiredMeta = {

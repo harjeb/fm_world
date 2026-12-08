@@ -1,5 +1,5 @@
 import type { Player } from '../../game/types.ts'
-import { clubLook, youthBadge } from '../components.ts'
+import { clubLook, loanBadge, youthBadge } from '../components.ts'
 import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
 import { isYouthTrainee, youthCA } from '../../game/youth.ts'
 import { youthRatingSummary } from '../stars.ts'
@@ -230,7 +230,7 @@ export function renderDetailOverlay(): string {
   const caBlock = youthMember ? youthRatingSummary(youthCA(player), youthMember.ceiling) : `<div class="big-ca"><span>${transferPreview ? '原始 CA' : 'CA'}</span><b>${caHeat(playerCA(player), 1)}</b><small>${transferPreview ? '转会不包含球员卡' : `原始 CA ${initialDisplayCA(player).toFixed(1)}`}</small></div>`
   const headHtml = (jersey = '') => `<header class="profile-head">
     <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${playerPositionBadge(player)}<div>
-      <h1 class="profile-name-row">${esc(player.name)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''} <small>${esc(player.enName)}</small></h1>
+      <h1 class="profile-name-row">${esc(player.name)}${loanBadge(player)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
     </div></div>
     ${jersey ? `<div class="kit-show-profile-side">${jersey}${caBlock}</div>` : caBlock}
@@ -562,7 +562,7 @@ export function renderNegotiationOverlay(): string {
       ? '全服竞拍（0手续费 · 支持代理封顶）'
       : draft.kind === 'pre-contract'
         ? 'R20+ 博斯曼免签预签（0 转会费）'
-        : `FM 两阶段谈判 · ${quote?.teamName ?? clubNameOf(draft.clubId ?? '')}`
+        : `两阶段谈判 · ${quote?.teamName ?? clubNameOf(draft.clubId ?? '')}`
 
   const goalButtons = (Object.keys(SEASON_GOAL_LABELS) as SeasonGoal[]).map((goal) =>
     `<button class="btn small ${draft.goal === goal ? 'primary' : 'ghost'}" data-action="nego-goal" data-goal="${goal}">${SEASON_GOAL_LABELS[goal]}</button>`).join('')
@@ -643,7 +643,7 @@ export function renderNegotiationOverlay(): string {
     <div class="overlay" data-action="nego-cancel">
       <div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判">
         <button class="modal-close" data-action="nego-cancel" aria-label="关闭">${icon('close', 16)}</button>
-        <div class="kicker">FM 转会谈判桌 · ${esc(source)}</div>
+        <div class="kicker">转会谈判桌 · ${esc(source)}</div>
         <h1>${esc(player.name)} <small>${playerPositionBadge(player)} 身价 ${draft.value.toLocaleString()} · 原始 CA ${(quote?.player.ca ?? initialDisplayCA(fullPlayer!)).toFixed(0)}</small></h1>
         ${intelBox}
         ${clubStageBody}

@@ -486,6 +486,12 @@ export function youthBadge(player: Pick<Player, 'youthOrigin'>): string {
   return `<span class="youth-badge" title="${esc(origin.club)}青训出身${stars ? ` · 入队时 ${stars} 星` : ''}">青训${stars ? ` ${stars}★` : ''}</span>`
 }
 
+export function loanBadge(player: Pick<Player, 'loan'>): string {
+  const loan = player.loan
+  if (loan?.toClubId !== PLAYER_TEAM_ID) return ''
+  return `<span class="tag bad loan-badge" title="租入球员 · 来自 ${esc(loan.fromClubName)}">租</span>`
+}
+
 export function countryLabel(player: Pick<Player, 'country'>): string {
   return player.country === '随机青训' ? '青训' : player.country
 }

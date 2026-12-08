@@ -5,9 +5,10 @@ import { createWorldGame } from '../src/game/world.ts'
 import { createRandomPlayer } from '../src/game/data/random-players.ts'
 import { createPlayerFromSeed, PLAYER_SEEDS } from '../src/game/data/players.ts'
 import { economyOf } from '../src/game/economy.ts'
+import { AI_SQUAD_LIMIT } from '../src/game/ai-club.ts'
 import { NON_STAR_VALUE_SCALE, basePlayerMarketValue, playerMarketValue } from '../src/game/pricing.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../src/game/market-valuation.ts'
-import { TRANSFER_SOLIDARITY_TAX_RATE, antiFlipCapForPlayer, applySolidarityTax } from '../src/game/transfer-rules.ts'
+import { OFFER_OUT_COOLDOWN_MS, TRANSFER_SOLIDARITY_TAX_RATE, antiFlipCapForPlayer, applySolidarityTax } from '../src/game/transfer-rules.ts'
 import { STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP } from '../src/game/style-imprint.ts'
 import { negotiationDemands } from '../src/game/negotiation.ts'
 import { listPlayer, renewContract, settleMarket } from '../src/game/market.ts'
@@ -26,6 +27,7 @@ import {
 import {
   counterIncomingOffer,
   offerOutAtExistingOffer,
+  offerOutCooldownRemaining,
   offerPlayerOutToClubs,
   playerTransferStatusOf,
   resolveOfferOfficeDialog,
@@ -145,6 +147,29 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
     const flip = antiFlipCapForPlayer(game, joined!, basePlayerMarketValue(joined!))
     expect(flip.blockedReason).toContain('Bosman')
     expect(listPlayer(game, joined!.id, Math.round(basePlayerMarketValue(joined!) * 0.8)).ok).toBe(false)
+  })
+
+  it('allows immediate retries after no bids and starts cooldown only after receiving a bid', () => {
+    const game = createWorldGame(604)
+    const player = game.roster.find(p => p.positions.GK === 0)!
+    const [club] = localMarketClubs(game)
+    const fullSquad = Array.from({ length: AI_SQUAD_LIMIT }, (_, i) => ({ ...club.team.players[i % club.team.players.length], id: `full-squad-${i}` }))
+    const fullBuyer = { ...club, team: { ...club.team, players: fullSquad } }
+    club.state.economy.balance = 200_000_000
+    const availableBuyer = { ...club, team: { ...club.team, players: [] } }
+    const attempt = (buyer: typeof club, now: number) => offerPlayerOutToClubs({ game, playerId: player.id, clubs: [buyer], now, season: 1, round: 3 })
+    const firstAt = 1_000_000
+
+    expect(attempt(fullBuyer, firstAt)).toMatchObject({ ok: true, offers: [], blockedReason: expect.stringContaining('已饱和') })
+    expect(attempt(fullBuyer, firstAt + 1)).toMatchObject({ ok: true, offers: [] })
+    const matchedAt = firstAt + 2
+    expect(attempt(availableBuyer, matchedAt)).toMatchObject({ ok: true, offers: [expect.objectContaining({ playerId: player.id })] })
+
+    const legacyPlayer = { ...player, transferSettings: { status: 'open' as const, lastOfferedOutAt: matchedAt } }
+    expect(offerOutCooldownRemaining(game, legacyPlayer, matchedAt)).toBe(OFFER_OUT_COOLDOWN_MS)
+    game.transferOffers = []
+    expect(attempt(availableBuyer, matchedAt + OFFER_OUT_COOLDOWN_MS - 1)).toMatchObject({ ok: false, error: expect.stringContaining('冷却中') })
+    expect(attempt(availableBuyer, matchedAt + OFFER_OUT_COOLDOWN_MS).offers).toHaveLength(1)
   })
 
   it('主动推销 4 档状态、8% 团结税销毁、2 轮反报价还盘、办公室留人对话与 20 轮续约免疫', () => {

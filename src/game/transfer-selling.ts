@@ -161,9 +161,26 @@ export type OfferOutResult = {
   blockedReason?: string
 }
 
+export function offerOutCooldownRemaining(
+  game: Pick<GameState, 'transferOffers'>,
+  player: Pick<Player, 'id' | 'transferSettings'>,
+  now: number,
+): number {
+  const successfulAt = player.transferSettings?.lastSuccessfulOfferOutAt
+  const lastAt = successfulAt ?? player.transferSettings?.lastOfferedOutAt
+  if (lastAt === undefined) return 0
+  const remaining = Math.max(0, lastAt + OFFER_OUT_COOLDOWN_MS - now)
+  if (remaining === 0 || successfulAt !== undefined) return remaining
+
+  // Older saves recorded failed attempts too, so require a matching recommendation bid.
+  const receivedBid = game.transferOffers?.some(offer => offer.playerId === player.id
+    && offer.createdAt === lastAt && offer.isOfferOut && offer.id.startsWith('offer-out-'))
+  return receivedBid ? remaining : 0
+}
+
 /**
  * 「向俱乐部推荐（Offer to Clubs）」：
- * - 不将球员移出 roster；每名球员每 12 小时可推荐一次；
+ * - The player stays in the squad; matching at least one bid starts a 12-hour cooldown.
  * - 实时撮合 0–3 家真实有预算/名额/缺口且未触发 FFP 禁令的 AI 俱乐部返回报价；
  * - 多家竞争触发克制的 3%–8% 微型竞价战，并严格执行 1.20×（真球星）/ 1.00×（青训随机）与防短炒/免签封顶。
  */
@@ -187,9 +204,9 @@ export function offerPlayerOutToClubs(input: {
   const err = playerSellEligibilityError(game, player, now)
   if (err) return fail(err)
 
-  const lastAt = player.transferSettings?.lastOfferedOutAt
-  if (lastAt !== undefined && lastAt + OFFER_OUT_COOLDOWN_MS > now) {
-    const minsLeft = Math.ceil((lastAt + OFFER_OUT_COOLDOWN_MS - now) / 60_000)
+  const remaining = offerOutCooldownRemaining(game, player, now)
+  if (remaining > 0) {
+    const minsLeft = Math.ceil(remaining / 60_000)
     return fail(`${player.name} 刚向全服推荐过（冷却中，约 ${minsLeft} 分钟后再试）`)
   }
 
@@ -210,7 +227,6 @@ export function offerPlayerOutToClubs(input: {
     ...(player.transferSettings ?? { status: 'listed' }),
     status: playerTransferStatusOf(game, player) === 'not-for-sale' ? 'listed' : playerTransferStatusOf(game, player),
     askingPrice: recommendedBase,
-    lastOfferedOutAt: now,
   }
   setPlayerTransferStatus(game, playerId, player.transferSettings.status, { askingPrice: recommendedBase })
 
@@ -230,7 +246,7 @@ export function offerPlayerOutToClubs(input: {
     return {
       ok: true,
       offers: [],
-      blockedReason: `全服 AI 俱乐部当前对该位置均已饱和、资金不足或超出最高收购封顶 ${maxCap.toLocaleString()}，可适当降价、挂牌出租或走底部「经纪人快速清仓」。`,
+      blockedReason: `全服 AI 俱乐部当前对该位置均已饱和、资金不足或超出最高收购封顶 ${maxCap.toLocaleString()}。未收到报价，可调整要价后立即重试，也可挂牌出租或使用「经纪人快速清仓」。`,
     }
   }
 
@@ -261,6 +277,7 @@ export function offerPlayerOutToClubs(input: {
     game.transferOffers.unshift(offer)
     offers.push(offer)
   }
+  player.transferSettings.lastSuccessfulOfferOutAt = now
   return { ok: true, offers }
 }
 

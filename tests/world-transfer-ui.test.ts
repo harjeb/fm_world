@@ -1,13 +1,16 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorldGame, worldTransferTeams } from '../src/game/world.ts'
 import { aiTransferOffers, previewClubSigning, sellerSquadError } from '../src/game/market.ts'
+import { exerciseLoanBuyOption, loanInFromAIClub } from '../src/game/transfer-contracts-loans.ts'
 import { untrainedPlayer } from '../src/game/cards.ts'
 import { negotiationDemands, negotiationTerms } from '../src/game/negotiation.ts'
 import { releaseChance } from '../src/game/transfer-rules.ts'
+import { offerPlayerOutToClubs } from '../src/game/transfer-selling.ts'
 import { initialDisplayCA } from '../src/game/rating.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
 import type { AITransferOffer } from '../src/online.ts'
 import { aiTransferMarket, onlineState } from '../src/online.ts'
+import { esc, shortName } from '../src/ui/format.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
 
 let renderTransfer: typeof import('../src/ui/screens/transfer.ts').renderTransfer
@@ -49,14 +52,73 @@ function foreignOffer() {
 }
 
 describe('世界 AI 转会界面', () => {
+  it('shows the active club or player negotiation cooldown before market value', () => {
+    const { team, player } = foreignOffer()
+    const now = Date.now()
+    ui.aiBuyTeam = team.id
+    ui.aiBuySearch = player.name
+    game.transferLedger = { installmentsOut: [], installmentsIn: [], addOnsPending: [], sellOnClauses: [], preContracts: [], activeLoans: [], negotiationCooldowns: { [`club:${team.id}:${player.id}`]: now + 60_000, [`player:${player.id}`]: now + 120_000 } }
+    const html = renderTransfer()
+    expect(html).toContain('<th>冷却</th>')
+    expect(html).toContain(`data-radar-cooldown="${now + 120_000}"`)
+    expect(html.indexOf('<th>冷却</th>')).toBeLessThan(html.indexOf('身价</th>'))
+    game.transferLedger.negotiationCooldowns![`club:${team.id}:${player.id}`] = now - 1
+    game.transferLedger.negotiationCooldowns![`player:${player.id}`] = now - 1
+    expect(renderTransfer()).not.toContain('data-radar-cooldown=')
+  })
+
+  it('keeps the recommendation button enabled after a legacy zero-bid attempt', () => {
+    const player = game.roster.find(item => item.positions.GK === 0 && !item.youthOrigin)!
+    const now = Date.now()
+    player.transferSettings = { status: 'open', lastOfferedOutAt: now - 1_000 }
+    ui.transferTab = 'sell'
+    expect(renderTransfer()).toContain('<table class="dt transfer-table">')
+
+    const button = () => [...renderTransfer().matchAll(/<button[^>]*data-action="offer-player-out"[^>]*>/g)]
+      .map(([markup]) => markup).find(markup => markup.includes(`data-player="${esc(player.id)}"`))
+    expect(button()).toBeDefined()
+    expect(button()).not.toContain('disabled')
+    expect(offerPlayerOutToClubs({ game, playerId: player.id, clubs: [], now })).toMatchObject({ ok: true, offers: [] })
+    expect(button()).not.toContain('disabled')
+  })
+
+  it('marks an active loan beside the player name and removes the badge after a buyout', async () => {
+    const { renderAcademy } = await import('../src/ui/screens/academy.ts')
+    const { renderClub } = await import('../src/ui/screens/club.ts')
+    const { renderLineup } = await import('../src/ui/screens/lineup.ts')
+    const team = game.aiTeams[0]
+    const player = team.players.find((item) => item.positions.GK === 0 && !team.lineup.starters.some((slot) => slot.playerId === item.id))!
+    player.age = 21
+    const loan = loanInFromAIClub({ game, team, player, wageShare: 0.5, promisedRole: 'first-team', futureFee: 400_000 })
+    expect(loan.ok, loan.error).toBe(true)
+
+    game.lineup.bench[0] = player.id
+    Object.assign(ui, { transferTab: 'sell', clubTab: 'contracts', detailPlayerId: player.id, playerDetailView: 'profile', lineupDraft: null })
+    const badge = `<span class="tag bad loan-badge" title="租入球员 · 来自 ${esc(team.name)}">租</span>`
+    for (const render of [renderAcademy, renderLineup, renderClub, renderTransfer]) {
+      expect(render()).toContain(`>${esc(player.name)}</button>${badge}`)
+    }
+    expect(renderLineup()).toContain(`>${esc(shortName(player.name))}</span>${badge}`)
+    expect(renderDetailOverlay()).toContain(`<h1 class="profile-name-row">${esc(player.name)}${badge}`)
+    const regular = game.roster.find((item) => item.id !== player.id)!
+    expect(renderAcademy()).not.toContain(`>${esc(regular.name)}</button>${badge}`)
+
+    const buyout = exerciseLoanBuyOption(game, loan.agreement!.id)
+    expect(buyout.ok, buyout.error).toBe(true)
+    expect(renderAcademy()).not.toContain('loan-badge')
+    expect(renderDetailOverlay()).not.toContain('loan-badge')
+  })
+
   it('离线按全世界球队和姓名筛选，并可预览跨赛区球员及谈判', () => {
     const { team, player, asking } = foreignOffer()
     const before = game.aiTeams.map(item => item.id)
     ui.aiBuyTeam = team.id
     ui.aiBuySearch = player.name
     const html = renderTransfer()
+    expect(html).toContain('<table class="dt transfer-table">')
     expect(html).toContain('全世界 AI 球队')
     expect(html).toContain(`data-team="${team.id}" data-player="${player.id}"`)
+    expect(html).toMatch(/<button[^>]*data-action="club-buy-ai"[^>]*>谈判<\/button>/)
     expect(html).toContain(player.name)
     ui.detailPlayerId = player.id
     expect(renderDetailOverlay()).toContain(player.name)
@@ -65,6 +127,7 @@ describe('世界 AI 转会界面', () => {
     const preview = previewClubSigning(game, team, player, asking!, answers)
     ui.negotiation.value = preview.value
     const dialog = renderNegotiationOverlay()
+    expect(dialog).toContain('<div class="kicker">转会谈判桌 · 两阶段谈判 · ')
     expect(dialog).toContain(team.name)
     expect(dialog).toContain('阶段 1 / 2')
     expect(dialog).toContain(`${Math.round(preview.club.chance * 100)}%`)
@@ -83,7 +146,10 @@ describe('世界 AI 转会界面', () => {
     aiTransferMarket.offers = [quote]
     aiTransferMarket.loaded = true
     ui.aiBuySearch = player.name
+    const until = Date.now() + 60_000
+    game.transferLedger = { installmentsOut: [], installmentsIn: [], addOnsPending: [], sellOnClauses: [], preContracts: [], activeLoans: [], negotiationCooldowns: { [`club:${team.id}:${player.id}`]: until } }
     const html = renderTransfer()
+    expect(html).toContain(`data-radar-cooldown="${until}"`)
     expect(html).toContain('全世界 AI 球队')
     expect(html).toContain('刷新名单')
     expect(html).toContain(`data-team="${team.id}" data-player="${player.id}"`)
