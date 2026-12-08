@@ -347,7 +347,7 @@ function simulateTrainingExchange(game: GameState, session: TrainingSession, now
   )
   if (game.autoSubs) home.autoSubs = structuredClone(game.autoSubs)
   withChemistry(home, game.chemistry, now, game.season.gameDayMs)
-  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent, undefined, opponentBondIds.length ? { coachBondIds: opponentBondIds } : {}), knockout: false })
+  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent, undefined, opponentBondIds.length ? { coachBondIds: opponentBondIds } : {}), knockout: false, recordPlayback: false })
   const score = engine.simulate().score
   return { week, opponentId: opponent.id, opponentName: opponent.name, ownRating: Math.round(ownRating), opponentRating: Math.round(picked.rating), homeScore: score.home, awayScore: score.away, result: score.home > score.away ? 'win' : score.home < score.away ? 'loss' : 'draw' }
 }

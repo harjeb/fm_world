@@ -91,7 +91,8 @@ import { aiBuysLeft, collectAIOfferCommitments, noteAIBuy } from '../src/game/tr
 import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
-import { runAutoTraining, startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
+import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
+import { applyBatchTrainingWorkerResult, buildTrainingGameSnapshot, TrainingWorkerPool } from './training-pool.ts'
 import { trainingActionsTotal } from '../src/game/training.ts'
 import { cancelUnfinishedTraining, cardDisplayCA, normalizeRecycleRule, unfinishedTrainingSnapshot } from '../src/game/batch-training.ts'
 import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
@@ -411,6 +412,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       release()
     }
   }
+  async function withAccountSlot<T>(accountId: string, fn: () => Promise<T>): Promise<T> {
+    const release = await acquireAgentSlot(accountId)
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+  const trainingWorker = new TrainingWorkerPool()
   const worldPath = path.join(dataDir, WORLD_FILE)
   const worldDualWrite = options.worldDualWrite === true
   const worldExportIntervalMs = options.worldExportIntervalMs ?? 0
@@ -5808,6 +5818,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const live = liveMatchFor(agentAccount)
           const source = live ? { ...agentAccount.game, activeMatch: live } : agentAccount.game
           outcome = applyAgentAction(source, body, now(), agentOptions)
+        } else if (body.action === 'run_batch_training') {
+          const batchAt = now()
+          const snapshotPoints = agentAccount.game.trainingPoints ?? 0
+          const snapshot = buildTrainingGameSnapshot(agentAccount.game)
+          const batchReply = await trainingWorker.batchTraining(snapshot, body, batchAt)
+          if (closed) return json(res, 503, { error: '服务器正在关闭，请稍后重试' })
+          outcome = batchReply.outcome
+          if (outcome.ok) applyBatchTrainingWorkerResult(agentAccount.game, batchReply, snapshotPoints, batchAt)
         } else {
           outcome = applyAgentAction(body.action === 'preview_signing' ? transferSnapshot(agentAccount) : agentAccount.game, body, now(), agentOptions)
         }
@@ -6811,6 +6829,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/shop/use-breakthrough-book', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
+      await withAccountSlot(account.id, async () => {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimReply = req.headers['x-fm-slim'] === '1'
       const targeted = ['/api/cards/recycle', '/api/training/start', '/api/training/cancel-unfinished'].includes(url.pathname)
@@ -7022,15 +7041,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
+      })
+      return
     }
 
     if (url.pathname === '/api/training/settle-round' && req.method === 'POST') {
       const body = await readJsonBody(req)
+      await withAccountSlot(account.id, async () => {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const baseRevision = Number(body.baseRevision)
       const resourceBaseline = { roster: snapshotPlayerResources(account, baseRevision) }
       advanceAccount(account)
-      const patchComplete = trainingPatchCovers(account, baseRevision)
       const slimReply = req.headers['x-fm-slim'] === '1'
       const playerId = typeof body.playerId === 'string' ? body.playerId : ''
       const requestId = typeof body.requestId === 'string' && body.requestId.length <= 120 ? body.requestId.trim() : ''
@@ -7097,32 +7118,45 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return fail(400, '培养尚未完成，不能结算。')
       }
 
-      // 从服务器开训快照重跑批量培养。客户端快照只用于核对会话和完成请求。
-      const working: AccountTrainingGame = {
-        ...game,
-        training: { [playerId]: structuredClone(start) },
-        candidates: {},
-        cards: [...(game.cards ?? [])],
-        chemistry: structuredClone(game.chemistry),
-      }
+      // 从服务器开训快照在后台子进程重跑批量培养，不阻塞 HTTP 主事件循环。
+      const seqProbe = { cards: game.cards, cardSeq: game.cardSeq, recycledCardIds: game.recycledCardIds }
+      repairCardSeq(seqProbe)
+      if (!Number.isSafeInteger((seqProbe.cardSeq ?? 0) + 1)) return fail(409, '球员卡编号超出范围，请同步后重试。')
       const at = now()
-      repairCardSeq(working)
-      if (!Number.isSafeInteger((working.cardSeq ?? 0) + 1)) return fail(409, '球员卡编号超出范围，请同步后重试。')
-      const result = runAutoTraining(working, playerId, 160, { preferEquippedBooks: true, now: at, persist: false })
-      const finished = working.training[playerId]
-      if (!result.ok || !result.completed || !finished?.completed) return fail(409, result.error ?? '服务器无法确认培养结果，请同步后重试。')
-      const serverCard = addTrainedCard(working, finished)
+      const snapshot = buildTrainingGameSnapshot(game, {
+        playerId,
+        start: structuredClone(start),
+        cardSeq: seqProbe.cardSeq,
+      })
+      const settled = await trainingWorker.settleRound(snapshot, playerId, at)
+      if (closed) return json(res, 503, { error: '服务器正在关闭，请稍后重试' })
+      if (!settled.ok) return fail(409, settled.error)
+      const currentLive = game.training[playerId]
+      const currentStart = game.trainingStarts?.[playerId]
+      if (!currentLive || currentLive.completed || currentLive.seed !== start.seed || currentLive.startedAt !== start.startedAt ||
+          !currentStart || currentStart.seed !== start.seed || currentStart.startedAt !== start.startedAt) {
+        return fail(409, '培养会话已变化，请同步后重试。')
+      }
+      const serverCard = settled.card
       serverCard.createdAt = at
+      repairCardSeq(game)
+      if (game.cardSeq !== seqProbe.cardSeq) {
+        game.cardSeq = (game.cardSeq ?? 0) + 1
+        serverCard.id = `card-${game.cardSeq}`
+        serverCard.serial = (game.cards ?? []).reduce((max, item) => (item.playerId === playerId ? Math.max(max, item.serial) : max), 0) + 1
+      } else {
+        game.cardSeq = settled.cardSeq
+      }
       const ca = cardDisplayCA(serverCard)
       const recycled = recycleRule ? recycleRule.enabled && ca < recycleRule.maxCa : body.recycle === true
       const points = recycled ? cardRecyclePoints(serverCard) : 0
       if (points === null) return fail(400, '球员卡能力无效，不能自动分解')
       const nextPoints = (game.trainingPoints ?? 0) + points
       if (!Number.isSafeInteger(nextPoints)) return fail(400, '培养点数溢出')
+      const patchComplete = trainingPatchCovers(account, baseRevision)
 
-      game.cardSeq = working.cardSeq
       const chemistryIds = new Set(game.roster.map(item => item.id))
-      const chemistryChanged = mergeChemistryTraining(game, working.chemistry, chemistryIds, at, game.season.gameDayMs, { prune: false })
+      const chemistryChanged = mergeChemistryTraining(game, settled.chemistry, chemistryIds, at, game.season.gameDayMs, { prune: false })
       if (game.trainingStarts) delete game.trainingStarts[playerId]
       delete game.training[playerId]
       delete game.candidates[playerId]
@@ -7131,9 +7165,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         players: playerResourcePatch(resourceBaseline, game),
       }
       if (chemistryChanged) patch.chemistry = game.chemistry
-      if (working.trainingAutoByPlayer !== game.trainingAutoByPlayer) {
-        game.trainingAutoByPlayer = working.trainingAutoByPlayer
-        patch.trainingAutoByPlayer = { [playerId]: working.trainingAutoByPlayer?.[playerId] ?? null }
+      const nextPlayerAuto = settled.trainingAutoByPlayer?.[playerId]
+      const prevPlayerAuto = game.trainingAutoByPlayer?.[playerId]
+      if (nextPlayerAuto && nextPlayerAuto.autopilot !== prevPlayerAuto?.autopilot) {
+        game.trainingAutoByPlayer = { ...game.trainingAutoByPlayer, [playerId]: nextPlayerAuto }
+        patch.trainingAutoByPlayer = { [playerId]: nextPlayerAuto }
       }
       const cardDelete = clientCardId !== serverCard.id && !currentCard ? [clientCardId] : []
       if (recycled) {
@@ -7163,6 +7199,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const recovery = { cardId: serverCard.id, recycled, points, ca, cardSeq: game.cardSeq }
       if (slimReply) json(res, 200, { ok: true, revision: account.revision, baseRevision, patchComplete, patch, recovery, serverTime: now() })
       else await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      })
       return
     }
 
@@ -7251,6 +7288,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/game' && req.method === 'PUT') {
       const body = await readJsonBody(req)
+      await withAccountSlot(account.id, async () => {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimPut = req.headers['x-fm-slim'] === '1'
       advanceAccount(account)
@@ -7635,6 +7673,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored ||
           legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ? { resync: true } : {}),
       })
+      })
       return
     }
 
@@ -7978,6 +8017,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   const server = http.createServer((req, res) => void handle(req, res))
+  // Keep Node HTTP keep-alive longer than Nginx's upstream 60s timeout to prevent 104 reset 502 races.
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 66_000
   const timer = tickMs > 0
     ? setInterval(() => {
         advanceAllMatches()
@@ -8044,6 +8086,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (worldExportTimer) clearInterval(worldExportTimer)
     if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null }
     matchQueue.close()
+    trainingWorker.close()
     for (const group of [...clients.values()]) {
       for (const client of [...group]) {
         client.cleanup?.()

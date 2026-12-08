@@ -139,6 +139,7 @@ fi
 test -s "$repo/dist/index.html" || { echo "缺少构建产物 dist/index.html，请先运行 npm run build:safe"; exit 1; }
 test -s "$repo/dist-server/index.mjs" || { echo "缺少服务端构建产物 dist-server/index.mjs，请先运行 npm run build:safe"; exit 1; }
 test -s "$repo/dist-server/match-worker.mjs" || { echo "缺少服务端构建产物 dist-server/match-worker.mjs，请先运行 npm run build:safe"; exit 1; }
+test -s "$repo/dist-server/training-worker.mjs" || { echo "缺少服务端构建产物 dist-server/training-worker.mjs，请先运行 npm run build:safe"; exit 1; }
 
 ts=$(date -u +%Y%m%d-%H%M%S)
 release="/opt/fm-world/releases/${ts}-${short}"
@@ -181,7 +182,7 @@ fi
 (
   cd "$release"
   test -s src/game/data/pve-snapshots.generated.json
-  for f in dist-server/index.mjs dist-server/app.mjs dist-server/match-worker.mjs dist-server/account-writer.mjs; do
+  for f in dist-server/index.mjs dist-server/app.mjs dist-server/match-worker.mjs dist-server/training-worker.mjs dist-server/account-writer.mjs; do
     "$node_bin" --check "$f"
   done
   "$node_bin" -e "const m = await import('./dist-server/app.mjs'); if (typeof m.createAppServer !== 'function') throw new Error('missing createAppServer')"

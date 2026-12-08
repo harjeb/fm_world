@@ -120,6 +120,7 @@ export class MatchEngine {
   private recordPlayback = true
   private playbackStepActive = false
   private playbackBeforeReset?: MatchPlaybackPose
+  private intentScheduleCache?: Map<string, { period: number; offset: number }>
 
   constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
     const home = buildMatchTeam(options.home, 'home')
@@ -416,8 +417,13 @@ export class MatchEngine {
       this.glueBallToOwner()
     }
     if (this.state.clock >= action.resolveAt - 1e-6) this.resolveContinuousAction(action)
-    const goal = this.state.log.slice(logStart).some((entry) => entry.type === 'goal')
-    this.recordContinuousFrame(from, action, goal)
+    if (this.recordPlayback && from) {
+      let goal = false
+      for (let i = logStart; i < this.state.log.length; i++) {
+        if (this.state.log[i].type === 'goal') { goal = true; break }
+      }
+      this.recordContinuousFrame(from, action, goal)
+    }
     if (!this.state.action) {
       const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
       if (this.state.clock >= periodEnd - 1e-6 && !this.penaltyHoldsPeriod()) return this.checkPeriodContinuous()
@@ -700,36 +706,47 @@ export class MatchEngine {
     if (!action.targets) action.targets = {}
     const chasers = action.kind === 'loose' ? this.looseChasers() : null
     let anyDue = false
-    for (const player of [...team.players, ...opp.players]) {
-      if (!player.onPitch) continue
-      if (!action.targets[player.id] || this.intentDue(player.id, tick) || chasers?.has(player.id)) {
-        anyDue = true
-        break
+    for (let s = 0; s < 2 && !anyDue; s++) {
+      const side = s === 0 ? team : opp
+      for (const player of side.players) {
+        if (!player.onPitch) continue
+        if (!action.targets[player.id] || this.intentDue(player.id, tick) || chasers?.has(player.id)) {
+          anyDue = true
+          break
+        }
       }
     }
     if (!anyDue) return
     const presser = this.pickPresser(opp, carrier)
     const marking = this.buildMarking(opp, team)
     action.presserId = presser ?? undefined
-    for (const player of [...team.players, ...opp.players]) {
-      if (!player.onPitch) continue
-      if (action.targets[player.id] && !this.intentDue(player.id, tick) && !chasers?.has(player.id)) continue
-      if (chasers?.has(player.id)) {
-        action.targets[player.id] = { x: this.state.ball.x, y: this.state.ball.y }
-        continue
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? team : opp
+      for (const player of side.players) {
+        if (!player.onPitch) continue
+        if (action.targets[player.id] && !this.intentDue(player.id, tick) && !chasers?.has(player.id)) continue
+        if (chasers?.has(player.id)) {
+          action.targets[player.id] = { x: this.state.ball.x, y: this.state.ball.y }
+          continue
+        }
+        const ownTeam = player.side === team.side ? team : opp
+        const otherTeam = player.side === team.side ? opp : team
+        action.targets[player.id] = this.desiredTarget(player, player.side === team.side, ownTeam, otherTeam, carrier, choice, presser, marking)
       }
-      const ownTeam = player.side === team.side ? team : opp
-      const otherTeam = player.side === team.side ? opp : team
-      action.targets[player.id] = this.desiredTarget(player, player.side === team.side, ownTeam, otherTeam, carrier, choice, presser, marking)
     }
     action.targetsAt = this.state.clock
   }
 
   private intentDue(id: string, tick: number): boolean {
-    let hash = 2166136261
-    for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
-    const period = 2 + (hash % 4)
-    return (tick + (hash % period)) % period === 0
+    let cached = this.intentScheduleCache?.get(id)
+    if (!cached) {
+      let hash = 2166136261
+      for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
+      const period = 2 + (hash % 4)
+      cached = { period, offset: hash % period }
+      ;(this.intentScheduleCache ??= new Map()).set(id, cached)
+    }
+    return (tick + cached.offset) % cached.period === 0
   }
 
   private nearestToBall(): MatchPlayerState | undefined {
@@ -811,7 +828,13 @@ export class MatchEngine {
         const moved = Math.hypot(nx - player.x, ny - player.y)
         player.x = nx
         player.y = ny
-        player.motion = { vx: motion.vx, vy: motion.vy, heading: motion.heading }
+        if (stored) {
+          stored.vx = motion.vx
+          stored.vy = motion.vy
+          stored.heading = motion.heading
+        } else {
+          player.motion = { vx: motion.vx, vy: motion.vy, heading: motion.heading }
+        }
         if (moved > 0) {
           player.stats.distance += moved
           this.state.stats[player.side].distance += moved

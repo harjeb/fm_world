@@ -15,6 +15,7 @@ await build({
     index: 'server/index.ts',
     app: 'server/app.ts',
     'match-worker': 'server/match-worker.ts',
+    'training-worker': 'server/training-worker.ts',
   },
   outdir: outDir,
   outExtension: { '.js': '.mjs' },
