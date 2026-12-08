@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
 
 let store: Map<string, string>
 let themeMeta: { content: string; setAttribute: (name: string, value: string) => void }
@@ -68,5 +70,14 @@ describe('浅色 / 深色主题切换与持久化', () => {
     expect(renderTopbar()).toContain('深色')
     expect(renderMobileNavSheet()).toContain('深色')
     ui.mobileNavOpen = false
+  })
+
+  it('浅色模式下 .pick 内的透明覆盖 select 不会被通用浅色 select 背景遮住位置标签', () => {
+    const css = fs.readFileSync(path.resolve('src/style.css'), 'utf8')
+    const lightSelectIdx = css.indexOf(':root[data-theme="light"] select { background-color: var(--panel); }')
+    const lightPickSelectRule = ':root[data-theme="light"] .pick select { background: none; background-color: transparent; }'
+    const lightPickSelectIdx = css.indexOf(lightPickSelectRule)
+    expect(lightSelectIdx).toBeGreaterThan(-1)
+    expect(lightPickSelectIdx).toBeGreaterThan(lightSelectIdx)
   })
 })

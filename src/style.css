@@ -3217,6 +3217,7 @@ button.nm-recent:hover { background: var(--raised); }
 :root[data-theme="light"] .tooltip { background: #ffffff; border-color: var(--line-2); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16); }
 :root[data-theme="light"] input,
 :root[data-theme="light"] select { background-color: var(--panel); }
+:root[data-theme="light"] .pick select { background: none; background-color: transparent; }
 :root[data-theme="light"] .preview { background: var(--panel-2); }
 
 /* 数据表、技能标签与隐藏属性 */
