@@ -1,7 +1,6 @@
 import { ALL_ATTRIBUTES, type AITeam, type AttrKey, type Attributes, type AutoSubPlan, type AutoTrainingPresetId, type EventDef, type EventEffect, type EventOption, type GameState, type Lineup, type MatchMentality, type MatchRecord, type MatchShoutRecord, type Player, type Position, type ShoutKind, type TacticPreset, type TrainingAutoConfig, type TrainingExchange, type TrainingSession } from './types.ts'
 import type { GameEngine } from './pes/engine.ts'
 import { restoreEngine } from './pes/engine.ts'
-import { MatchEngine as Engine } from './match/engine.ts'
 import type { MatchState } from './match/types.ts'
 import { branchProbability, createTrainingSession, FAILURE_STAMINA, failureChance, partnersAt, plainChance, planTraining, performTrainingAction, trainingActionsForSeason, trainingActionsTotal, trainingFatigueCost, resolveTrainingEvent, confirmCandidate, discardCandidate, keepCandidate, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, type PerformResult, type ResolveResult, type TrainingRequest, type TrainingPlan } from './training.ts'
 import { addTrainedCard, closeFinishedTraining, deleteCard, equipCard, untrainedPlayer, type CardOutcome } from './cards.ts'
@@ -28,7 +27,6 @@ import { economyOf } from './economy.ts'
 import { isCooperativeActivity, isOverseasCampAction, partnerAssignment, trainingDate, trainingOptions, type TrainingActivity } from './training-calendar.ts'
 import { recordTrainingChemistry } from './chemistry.ts'
 import { derivedRng, splitSeed } from './rng.ts'
-import { teamInputFromAI, teamInputFromLineup, withChemistry } from './match/setup.ts'
 import { leagueMatchClockAt } from './realtime.ts'
 import { eventById } from './data/events.ts'
 import { attrLabel } from './data/attributes.ts'
@@ -42,7 +40,6 @@ import { getSkillTier } from './inheritance.ts'
 import { maxBooksForSeason } from './data/legend-skills.ts'
 import { clubCeilingBonus, effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachClubId } from './legend-coaches.ts'
-import { coachBondIdsFor } from './legend-coach-bond.ts'
 import { MAIN_ATTR_HARD_MAX, mainAttrsFor } from './rating.ts'
 import { settleEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
@@ -324,32 +321,41 @@ function exchangeLineup(game: GameState, playerId: string): Lineup {
   return validateLineup(game.roster, lineup).valid ? lineup : game.lineup
 }
 
-function simulateTrainingExchange(game: GameState, session: TrainingSession, now: number): TrainingExchange {
+function samplePoisson(rng: ReturnType<typeof derivedRng>, lambda: number): number {
+  const threshold = Math.exp(-lambda)
+  let count = 0
+  let product = 1
+  while (count < 9) {
+    product *= rng.float()
+    if (product <= threshold) break
+    count++
+  }
+  return count
+}
+
+function simulateTrainingExchange(game: GameState, session: TrainingSession): TrainingExchange {
   const week = trainingDate(session.action + 1).week
   const scheduleSeed = session.scheduleSeed ?? session.seed
-  // 交流赛用当前保存的首发（各自当前装备的属性）；培养中的球员一定上场，不在首发就顶替同位置最弱的人。
+  // 交流赛按双方首发 RANK 对比结合确定性泊松抽样直接结算比分，避免在浏览器与服务端培养热路径跑整场逐帧仿真。
   const roster = game.roster
   const lineup = exchangeLineup(game, session.playerId)
-  // 对手按RANK接近：我方RANK（上场首发的 CA 之和，含这名培养球员当前的 CA）乘当周比例，对手一律用基础卡属性。
   const ownRating = lineupRating(roster, lineup)
   const picked = pickExchangeOpponent(game.aiTeams, ownRating, week, (session.exchangeMatches ?? []).map((match) => match.opponentId))
   const opponent = picked.team
-  // 内部机制（见 legend-coach-bond.ts）：交流赛同样按当前赛季解析双方的教练磨合名单。
-  const seasonIndex = game.season?.index ?? 1
-  const playerCoachClubId = legendCoachClubId(game)
-  const playerBondIds = playerCoachClubId ? coachBondIdsFor(playerCoachClubId, game, game.roster, seasonIndex) : []
-  const opponentBondIds = coachBondIdsFor(opponent.id, opponent, opponent.players, seasonIndex)
-  const home = teamInputFromLineup(
-    roster,
-    lineup,
-    { id: 'player', name: game.clubName, color: '#34d399', accent: '#052e1b' },
-    { tacticsStage: game.economy?.tactics ?? 1, ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}) },
-  )
-  if (game.autoSubs) home.autoSubs = structuredClone(game.autoSubs)
-  withChemistry(home, game.chemistry, now, game.season.gameDayMs)
-  const engine = new Engine({ seed: splitSeed(scheduleSeed, `training-exchange-${week}`), home, away: teamInputFromAI(opponent, undefined, opponentBondIds.length ? { coachBondIds: opponentBondIds } : {}), knockout: false, recordPlayback: false })
-  const score = engine.simulate().score
-  return { week, opponentId: opponent.id, opponentName: opponent.name, ownRating: Math.round(ownRating), opponentRating: Math.round(picked.rating), homeScore: score.home, awayScore: score.away, result: score.home > score.away ? 'win' : score.home < score.away ? 'loss' : 'draw' }
+  const homeStrength = Math.max(1, ownRating)
+  const awayStrength = Math.max(1, picked.rating)
+  const ratio = homeStrength / awayStrength
+  // 交流赛给玩家方适度主战加成，使普通难度下胜率显著提高，同时保留悬殊战力差的必败边界。
+  const edge = Math.max(-2.5, Math.min(2.5, Math.log(ratio * 1.35) * 2.5))
+  const homeLambda = Math.min(5.5, Math.max(0.08, 1.25 * Math.exp(edge)))
+  const awayLambda = Math.min(5.5, Math.max(0.08, 1.25 * Math.exp(-edge)))
+  const rng = derivedRng(scheduleSeed, 'training-exchange', week)
+  let homeScore = samplePoisson(rng, homeLambda)
+  let awayScore = samplePoisson(rng, awayLambda)
+  if (ratio <= 0.4 && homeScore >= awayScore) awayScore = homeScore + 2
+  else if (ratio >= 2.5 && awayScore >= homeScore) homeScore = awayScore + 2
+  const result: TrainingExchange['result'] = homeScore > awayScore ? 'win' : homeScore < awayScore ? 'loss' : 'draw'
+  return { week, opponentId: opponent.id, opponentName: opponent.name, ownRating: Math.round(ownRating), opponentRating: Math.round(picked.rating), homeScore, awayScore, result }
 }
 
 export function previewTraining(game: GameState, playerId: string, request: TrainingRequest, hideQuality = false): { plan?: TrainingPlan; error?: string } {
@@ -377,7 +383,7 @@ export function trainingAction(game: GameState, playerId: string, request: Train
   let exchange: TrainingExchange | undefined
   if (request.kind === 'activity' && request.activityId === 'exchange') {
     try {
-      exchange = simulateTrainingExchange(game, game.training[playerId], now)
+      exchange = simulateTrainingExchange(game, game.training[playerId])
     } catch (error) {
       return { ok: false, error: `交流赛无法进行：${error instanceof Error ? error.message : String(error)}`, completed: false }
     }
