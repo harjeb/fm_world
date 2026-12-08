@@ -29,7 +29,8 @@ export function progressAbstractStyleImprints(world: Pick<WorldState, 'seasonInd
       copy = { ...copy }
       ensureAIStyleImprints([copy], world.seasonIndex)
     }
-    const imprint = copy.styleImprint!
+    const imprint = copy.styleImprint
+    if (!imprint) continue
     const keeper = styleImprintRoute(imprint.id).keeper
     const starter = starters.get(player.id)
     // Regular starters rotate one round out of six; four bench outfielders see 5–44 minutes.

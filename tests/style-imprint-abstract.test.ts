@@ -1,6 +1,19 @@
 import { expect, it } from 'vitest'
 import { untrainedPlayer } from '../src/game/cards.ts'
 import { createWorldGame, simulateOtherDivisions, worldTransferTeams } from '../src/game/world.ts'
+import { progressAbstractStyleImprints } from '../src/game/style-imprint-abstract.ts'
+
+it('skips abstract progress when an AI player has no eligible position', () => {
+  const game = createWorldGame(891)
+  game.world!.seasonIndex = 5
+  const team = worldTransferTeams(game)[0]
+  const player = team.players[0]
+  player.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 0 }
+  player.detailedPositions = undefined
+  delete player.styleImprint
+  expect(() => progressAbstractStyleImprints(game.world!, team, 1)).not.toThrow()
+  expect(game.world!.abstractStyleImprints?.[player.id]).toBeUndefined()
+})
 
 it('单机跨赛区仅按真实赛轮发出场经验，旧轮次不补发、转会剥卡不掉进度', () => {
   const game = createWorldGame(890)

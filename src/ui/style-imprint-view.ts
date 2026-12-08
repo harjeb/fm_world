@@ -4,14 +4,18 @@ import {
   STYLE_IMPRINT_GOLD_XP,
   STYLE_IMPRINT_GROUPS,
   STYLE_IMPRINT_MAX_XP,
+  STYLE_IMPRINT_SEASON,
   styleImprintRoute,
   styleImprintTier,
   type StyleImprintGain,
+  type StyleImprintId,
 } from '../game/style-imprint.ts'
 import { ROUTE_LABELS } from '../game/data/events.ts'
 import type { Player } from '../game/types.ts'
+import { isYouthTrainee } from '../game/youth.ts'
 import { routeLabel, tag } from './components.ts'
 import { esc } from './format.ts'
+import { tipAttrs } from './tooltip.ts'
 
 type ImprintOwner = Pick<Player, 'styleImprint'> & Partial<Pick<Player, 'routeId'>>
 
@@ -82,13 +86,69 @@ const actionHints: Record<NonNullable<Player['styleImprint']>['id'], string> = {
   'one-touch-link': '接稳队友的地滚球后不带球，立即完成第一脚短传可加快成长。金色和彩色强化这脚出球。'
 }
 
+const effectHints: Record<NonNullable<Player['styleImprint']>['id'], string> = {
+  'seal-angle': '金→彩：单刀扑救时，一对一 +4.5 → +5.5，扑救反应 +2。',
+  'claim-cross': '金→彩：争抢高传中时，手控球 +4.5、出击 +2；彩色额外覆盖边路斜吊。',
+  'quick-release': '金→彩：抱住射门后快速向前传球，传球 +4.5 → +5.5。',
+  'box-wall': '金→彩：禁区内封堵射门时，防守站位 +4.5 → +5.5，预判 +2。',
+  'chase-behind': '金→彩：回追身后球的前 3 秒，爆发 +4.5 → +5.5。',
+  'clear-the-air': '金→彩：禁区内防守高球第一落点时，头球 +4.5 → +5.5，强壮 +2。',
+  'touchline-lock': '金→彩：本方半场边线一对一抢断时，抢断 +4.5 → +5.5，防守站位 +2。',
+  'overlap-outside': '金→彩：无球外侧套上前 3 秒，爆发 +4.5 → +5.5。',
+  'byline-cutback': '金→彩：底线附近向禁区中央倒三角回传时，传球 +4.5 → +5.5。',
+  'half-turn': '金色：受压接球时第一脚触球 +4.5、镇定 +2；彩色额外强化接稳后 2 秒内的首脚短传，传球 +1.5。',
+  'one-touch-link': '金→彩：接球后 1.5 秒内未带球的首脚短传，传球 +4.5 → +5.5。',
+  'second-contact': '金→彩：解围、头球摆渡或封堵后的首次散球争抢，预判 +4.5 → +5.5。',
+  'final-through': '金→彩：进攻三区直塞给禁区内前插队友时，传球 +4.5 → +5.5，视野 +2。',
+  'blindside-arrival': '金→彩：从队友身后斜插禁区的前 3 秒，无球跑位 +4.5 → +5.5。',
+  'drop-and-release': '金→彩：回撤接球时第一脚触球 +2；3 秒内分球给前插队友时传球 +4.5 → +5.5。',
+  'inside-strong-foot': '金→彩：边路内切后用惯用脚射门时，射门 +4.5 → +5.5。',
+  'touchline-carry': '金→彩：贴线向前冲刺带球时，带球移速损失缩减 15% → 20%，最多返还基础速度的 3 个百分点。',
+  'early-far-cross': '金→彩：进攻三区下底前高传后点时，传球 +4.5 → +5.5。',
+  'box-rebound': '金→彩：队友射门产生反弹后 4 秒内禁区直接补射，射门 +4.5 → +5.5。',
+  'near-post-run': '金→彩：抢近门柱接边路传中直接终结时，射门或头球评分 +4.5 → +5.5。',
+  'layoff-wall': '金→彩：背身接球时第一脚触球 +2；3 秒内首脚短传回做时，传球 +4.5 → +5.5。',
+}
+
+function imprintDescription(id: StyleImprintId): string {
+  return `${styleImprintRoute(id).name}：${actionHints[id]}\n${effectHints[id]}\n完成对应动作 +${styleImprintRoute(id).xpPerAction} 经验；正式比赛出场也可获得经验。80 经验升金，240 经验升彩。\n数值为对应动作的有效评分增量，并非永久属性或成功率。`
+}
+
+export function styleImprintConfirmMessage(player: Player, id: StyleImprintId): string {
+  const warning = player.styleImprint ? '更换后当前烙印经验与金/彩进度将全部清 0。' : player.routeId ? '选定后，旧卡的银色烙印不再生效。' : ''
+  return `为「${player.name}」选择《${styleImprintRoute(id).name}》？\n\n${imprintDescription(id)}${warning ? `\n\n${warning}` : ''}`
+}
+
+function imprintMenu(player: Player, reason: string): string {
+  const imprint = readStyleImprint(player.styleImprint)
+  const label = imprint ? `${styleImprintRoute(imprint.id).name}${canChooseStyleImprint(player, imprint.id) ? '' : '（当前，位置不足 85）'}` : '选择风格烙印'
+  const groups = STYLE_IMPRINT_GROUPS.map(({ label: group, routes }) => {
+    const options = routes.filter(([id]) => canChooseStyleImprint(player, id)).map(([id, name]) => {
+      return `<button type="button" class="imprint-menu-option" data-action="style-imprint-select" data-player="${esc(player.id)}" data-imprint="${id}"><strong>${name}${imprint?.id === id ? ' · 当前' : ''}</strong><span>${esc(effectHints[id])}</span><small>${esc(actionHints[id])}</small></button>`
+    }).join('')
+    return options ? `<div class="imprint-menu-group"><div class="imprint-menu-heading">${group}</div>${options}</div>` : ''
+  }).join('')
+  return `<div class="imprint-menu-wrap"><button type="button" class="imprint-menu-trigger" data-action="style-imprint-menu" data-style-imprint-player="${esc(player.id)}" aria-label="为${esc(player.name)}选择风格烙印" ${reason ? 'disabled' : ''}>${imprint ? `<span ${tipAttrs('风格烙印说明', imprintDescription(imprint.id), { details: true })}>${esc(label)}</span>` : esc(label)} <span aria-hidden="true">▾</span></button><div class="imprint-menu" popover="auto" data-morph-keep-style role="group" aria-label="可选风格烙印">${groups}</div></div>`
+}
+
+function hasEligibleImprint(player: Player): boolean {
+  return STYLE_IMPRINT_GROUPS.some(group => canChooseStyleImprint(player, group.routes[0][0]))
+}
+
+export function renderStyleImprintInline(player: Player, season: number, locked: boolean): string {
+  const reason = season < STYLE_IMPRINT_SEASON ? '第 5 赛季开放' : isYouthTrainee(player) ? '正式提拔后可选择' : locked ? '比赛进行中或阵容锁定时不可更换' : !hasEligibleImprint(player) ? '没有熟练度达到 85 的位置' : ''
+  const imprint = readStyleImprint(player.styleImprint)
+  const summary = imprint ? `${styleImprintTierLabel(imprint.xp)} · ${styleImprintProgressText(imprint)}` : styleImprintTableTag(player)
+  return `<div class="imprint-inline"${reason ? ` title="${esc(reason)}"` : ''}>
+    ${imprintMenu(player, reason)}
+    <small class="imprint-inline-progress">${imprint ? summary : reason ? esc(reason) : summary}${reason && imprint ? ` · ${esc(reason)}` : ''}</small>
+  </div>`
+}
+
 export function renderStyleImprintPicker(player: Player, locked: boolean): string {
   const imprint = readStyleImprint(player.styleImprint)
+  const noEligible = !hasEligibleImprint(player)
   const threshold = imprint && imprint.xp >= STYLE_IMPRINT_GOLD_XP ? STYLE_IMPRINT_MAX_XP : STYLE_IMPRINT_GOLD_XP
-  const groups = STYLE_IMPRINT_GROUPS.map(({ label, routes }) => {
-    const options = routes.filter(([id]) => canChooseStyleImprint(player, id)).map(([id, name]) => `<option value="${id}"${imprint?.id === id ? ' selected' : ''}>${name}</option>`).join('')
-    return options ? `<optgroup label="${label}">${options}</optgroup>` : ''
-  }).join('')
   const legacy = !imprint && player.routeId && ROUTE_LABELS[player.routeId] ? `<p>${tag('旧卡银色基线', 'dim')} ${routeLabel(player.routeId)} <small class="muted">未选定新烙印前仍按旧卡效果触发</small></p>` : ''
   const progress = imprint
     ? `<div class="imprint-progress">${styleImprintSummary(player)} <progress value="${imprint.xp}" max="${threshold}" aria-label="风格烙印经验"></progress> <small>${styleImprintProgressText(imprint)}</small></div>`
@@ -99,10 +159,8 @@ export function renderStyleImprintPicker(player: Player, locked: boolean): strin
   return `<section class="style-imprint-picker" aria-label="风格烙印">
     <h3>风格烙印</h3>
     ${progress || '<p class="hint">尚未选择风格烙印。</p>'}
-    <label class="field-inline"><span>选择路线</span><select data-style-imprint-player="${esc(player.id)}" ${locked ? 'disabled' : ''}>
-      <option value="" disabled${imprint ? '' : ' selected'}>选择风格烙印</option>${groups}
-    </select></label>
-    <p class="hint">${locked ? '比赛进行中或阵容锁定时不可更换。' : warning}</p>
+    <div class="field-inline"><span>选择路线</span>${imprintMenu(player, locked || noEligible ? 'disabled' : '')}</div>
+    <p class="hint">${locked ? '比赛进行中或阵容锁定时不可更换。' : noEligible ? '没有熟练度达到 85 的位置。' : warning}</p>
     <p class="hint">${imprint ? actionHints[imprint.id] : '正式比赛出场（联赛、正式杯赛）才会累计经验；友谊赛、传奇挑战和巅峰之路不加经验。'}</p>
   </section>`
 }

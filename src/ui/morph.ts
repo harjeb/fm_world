@@ -85,6 +85,7 @@ function syncAttributes(a: Element, b: Element): void {
     if (b.hasAttribute(name)) continue
     // 用户手动展开的 <details> 不该因为重绘而收起。
     if (name === 'open' && a.tagName === 'DETAILS') continue
+    if (name === 'style' && a.hasAttribute('data-morph-keep-style')) continue
     a.removeAttribute(name)
   }
 }

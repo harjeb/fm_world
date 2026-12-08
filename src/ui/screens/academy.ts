@@ -16,7 +16,9 @@ import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { getSkillTier } from '../../game/inheritance.ts'
 import { game, ui, type SquadSortKey } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
-import { serverNow } from '../../online.ts'
+import { isOnlineMode, serverNow } from '../../online.ts'
+import { lineupLockState } from '../../game/season.ts'
+import { renderStyleImprintInline } from '../style-imprint-view.ts'
 
 function sortValue(player: Player, key: SquadSortKey): number | string {
   switch (key) {
@@ -71,7 +73,7 @@ function statusTags(player: Player): string {
   return `<span class="tag-row">${tags.join('')}</span>`
 }
 
-function squadRow(player: Player): string {
+function squadRow(player: Player, imprintLocked: boolean): string {
   const bookControl = isYouthTrainee(player) ? '<span class="muted small" title="正式提拔后可配置">未提拔</span>'
     : `<button type="button" class="btn small ghost" data-action="batch-books-open" data-player="${esc(player.id)}" aria-label="为${esc(player.name)}配置技能书">配置 ${trainingBookLoadout(game, player.id).length}/${maxTrainingBooks(game)}</button>`
   const skills = player.skills.slice(0, 2).map((skill) => skillTag(player, skill)).join('')
@@ -86,6 +88,7 @@ function squadRow(player: Player): string {
     <td class="dim">${esc(countryLabel(player))}</td>
     <td class="dim">${esc(eraLabel(player.era))}</td>
     <td class="t-card">${playerCards(game, player.id).length ? cardSelect(player) : '<span class="muted small">原始</span>'}</td>
+    <td class="imprint-cell">${renderStyleImprintInline(player, game.season.index, imprintLocked)}</td>
     <td class="num strong">${caHeat(playerCA(player))}</td>
     ${mainAttrs(player).map((key) => {
       const used = playerAttrBreakthroughCount(player, key)
@@ -101,6 +104,7 @@ function squadRow(player: Player): string {
 
 function squadTable(players: Player[], gk: boolean): string {
   const attrs = gk ? MAIN_GK_ATTRS : MAIN_FIELD_ATTRS
+  const imprintLocked = !!game.activeMatch || (isOnlineMode() && lineupLockState(game, serverNow()).locked)
   return `<div class="table-scroll"><table class="dt squad">
     <thead><tr>
       ${sortHead('pos', '位置', 'pos-col')}
@@ -111,6 +115,7 @@ function squadTable(players: Player[], gk: boolean): string {
       <th class="country-col">国籍</th>
       <th class="era-col">年代</th>
       <th class="card-col">球员卡</th>
+      <th class="imprint-col">风格烙印</th>
       ${sortHead('ca', 'CA', 'num ca-col')}
       ${attrs.map((key, index) => sortHead(`attr${index}`, attrHeadCell(key), 'num attr-col')).join('')}
       ${sortHead('condition', '体能', 'meter-col')}
@@ -119,7 +124,7 @@ function squadTable(players: Player[], gk: boolean): string {
       <th class="mark-col">标记</th>
       <th class="skill-col">特性与技能</th>
     </tr></thead>
-    <tbody>${players.map(squadRow).join('')}</tbody>
+    <tbody>${players.map((player) => squadRow(player, imprintLocked)).join('')}</tbody>
   </table></div>`
 }
 
@@ -132,7 +137,7 @@ export function renderAcademy(): string {
     ${pageHead({
       kicker: '球员',
       title: `${game.roster.length} 名球员`,
-      sub: '可直接在名单里改显示位置、配置培养技能书或更换球员卡。点击球员名字查看详情，点击表头排序。',
+      sub: '可直接在名单里改显示位置、配置技能书、球员卡和风格烙印。点击球员名字查看详情，点击表头排序。',
       actions: '<button class="btn small ghost" data-action="go-club" data-tab="shirt-numbers">分配球衣号码</button>',
     })}
     <div class="toolbar">

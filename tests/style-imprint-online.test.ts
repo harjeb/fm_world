@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,7 +56,7 @@ it('联机烙印只走校验接口，锁阵时不可换，公布后只结算一�
     let base = await listen()
     const register = await fetch(`${base}/api/register`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'style_imprint_coach', password: 'secret123', clubId }),
+      body: JSON.stringify({ username: 'style_imprint_coach', password: randomUUID(), clubId }),
     })
     expect(register.status).toBe(201)
     const { token } = await register.json() as { token: string }
@@ -71,6 +72,10 @@ it('联机烙印只走校验接口，锁阵时不可换，公布后只结算一�
     const fixture = initial.game.season.fixtures.find(f => f.isPlayer && !f.played)!
     const at = fixture.kickoffAt!
     clock = at - LINEUP_LOCK_MS - 1
+    const invalid = await change('box-wall', initial.revision)
+    expect(invalid.status).toBe(400)
+    expect(await invalid.text()).toContain('85')
+    expect(own((await load()).game).styleImprint).toEqual(own(initial.game).styleImprint)
     const selected = await change('seal-angle', initial.revision)
     expect(selected.status, selected.status === 200 ? '' : await selected.clone().text()).toBe(200)
     const snapshot = await selected.json() as Snapshot

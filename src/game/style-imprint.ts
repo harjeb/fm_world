@@ -1,4 +1,4 @@
-import { mainDetailedPosition } from './detailed-positions.ts'
+import { detailedPositionValue, mainDetailedPosition } from './detailed-positions.ts'
 import { hashString } from './rng.ts'
 import type { SeasonCupId } from './season-cups.ts'
 import type { DetailedPosition, GameState, MatchRecord, Player, PlayerMatchStats } from './types.ts'
@@ -37,7 +37,7 @@ export type StyleImprintId = typeof STYLE_IMPRINT_GROUPS[number]['routes'][numbe
 export type StyleImprint = { id: StyleImprintId; xp: number }
 export type StyleImprintGain = { playerId: string; name: string; id: StyleImprintId; before: number; after: number; base: number; actionXp: number; actions: number }
 
-const routes = new Map(STYLE_IMPRINT_GROUPS.flatMap(({ positions, routes }) => routes.map(([id, name, xpPerAction]) => [id, { name, xpPerAction, keeper: positions[0] === 'GK' }] as const)))
+const routes = new Map(STYLE_IMPRINT_GROUPS.flatMap(({ positions, routes }) => routes.map(([id, name, xpPerAction]) => [id, { name, xpPerAction, keeper: positions[0] === 'GK', positions }] as const)))
 
 export function styleImprintRoute(id: StyleImprintId) {
   return routes.get(id)!
@@ -58,9 +58,8 @@ export function styleImprintTier(xp: number): 'learning' | 'gold' | 'rainbow' {
   return xp >= STYLE_IMPRINT_MAX_XP ? 'rainbow' : xp >= STYLE_IMPRINT_GOLD_XP ? 'gold' : 'learning'
 }
 
-export function canChooseStyleImprint(player: Pick<Player, 'positions' | 'basePositions'>, id: StyleImprintId): boolean {
-  // 门将资格属于球员，不随临时装备的卡消失。
-  return !styleImprintRoute(id).keeper || (player.basePositions ?? player.positions).GK > 0
+export function canChooseStyleImprint(player: Pick<Player, 'positions' | 'detailedPositions'> & Partial<Pick<Player, 'style'>>, id: StyleImprintId): boolean {
+  return (styleImprintRoute(id).positions as readonly DetailedPosition[]).some(position => detailedPositionValue(player, position) >= 85)
 }
 
 export function selectStyleImprint(game: Pick<GameState, 'roster' | 'season' | 'activeMatch'>, playerId: unknown, id: unknown, locked = false): { ok: true; changed: boolean } | { ok: false; error: string } {
@@ -69,8 +68,8 @@ export function selectStyleImprint(game: Pick<GameState, 'roster' | 'season' | '
   const player = game.roster.find(p => p.id === playerId)
   if (!player || (player.youthOrigin && player.youthOrigin.promotedAt === undefined)) return { ok: false, error: '只能为本队正式球员选择风格烙印' }
   if (!isStyleImprintId(id)) return { ok: false, error: '风格烙印不存在' }
-  if (!canChooseStyleImprint(player, id)) return { ok: false, error: '只有具备门将资格的球员可以选择门将风格烙印' }
   if (player.styleImprint?.id === id) return { ok: true, changed: false }
+  if (!canChooseStyleImprint(player, id)) return { ok: false, error: '该烙印对应位置的熟练度须达到 85' }
   player.styleImprint = { id, xp: 0 }
   return { ok: true, changed: true }
 }
@@ -81,8 +80,9 @@ export function ensureAIStyleImprints(players: readonly Player[], season: number
   for (const player of players) {
     if (player.styleImprint) continue
     const position = mainDetailedPosition(player)
-    const keeper = canChooseStyleImprint(player, 'seal-angle')
-    const group = keeper ? STYLE_IMPRINT_GROUPS[0] : STYLE_IMPRINT_GROUPS.find(g => g.positions.some(p => p !== 'GK' && p === position)) ?? STYLE_IMPRINT_GROUPS[3]
+    const eligible = STYLE_IMPRINT_GROUPS.filter(group => canChooseStyleImprint(player, group.routes[0][0]))
+    const group = eligible.find(g => (g.positions as readonly DetailedPosition[]).includes(position!)) ?? eligible[0]
+    if (!group) continue
     const [id] = group.routes[hashString(player.id) % group.routes.length]
     player.styleImprint = { id, xp: 0 }
     changed = true

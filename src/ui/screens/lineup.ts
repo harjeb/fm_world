@@ -92,7 +92,7 @@ import { chemistryKey } from '../../game/chemistry.ts'
 import { selectChemistryLinks } from '../chemistry-links.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { serverNow } from '../../online.ts'
-import { renderStyleImprintPicker, styleImprintTableTag } from '../style-imprint-view.ts'
+import { renderStyleImprintInline, renderStyleImprintPicker, styleImprintTableTag } from '../style-imprint-view.ts'
 import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
 import { confirmModal, promptModal } from '../dialog.ts'
@@ -496,7 +496,7 @@ function cardCell(player: Player): string {
   return cardSelect(player)
 }
 
-function playerRow(player: Player, draft: Lineup, formation: FormationDef, selected: FormationSlot | null, selectedId: string | null, form: PlayerForm, placement: { slot?: FormationSlot; role?: RoleId; benchIndex?: number }): string {
+function playerRow(player: Player, draft: Lineup, formation: FormationDef, selected: FormationSlot | null, selectedId: string | null, form: PlayerForm, placement: { slot?: FormationSlot; role?: RoleId; benchIndex?: number }, imprintLocked: boolean): string {
   const info = rowInfo(player, draft, formation, selected)
   const effPos = placement.slot ? effectiveSlotPosition(draft, placement.slot) : undefined
   const placeLabel = effPos ? DETAILED_POSITION_LABELS[effPos] : (placement.benchIndex !== undefined ? `替补 ${placement.benchIndex + 1}` : '未入选')
@@ -518,6 +518,7 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
     <td class="num">${caHeat(playerCA(player))}</td>
     <td class="t-role">${placement.slot && placement.role && effPos ? pick(esc(ROLES[placement.role]?.label ?? ''), `<select data-lineup-role="${placement.slot.id}" aria-label="${esc(placeLabel)}职责">${roleOptions(effPos, placement.role)}</select>`) : '<span class="muted">—</span>'}</td>
     <td class="t-card">${cardCell(player)}</td>
+    <td class="imprint-cell">${renderStyleImprintInline(player, game.season.index, imprintLocked)}</td>
     <td class="t-form">${formBars(form)}</td>
     <td><span class="pos-list">${positions.map((pos) => `<span title="${DETAILED_POSITION_LABELS[pos]} 熟练 ${Math.round(detailedPositionValue(player, pos))}"><span class="pos ${pitchPositionClass(pos)}">${pos}</span></span>`).join('')}</span></td>
     <td class="num dim">${form.apps || '—'}</td>
@@ -529,18 +530,19 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
 function emptyRow(label: string, pitchPos: DetailedPosition | null, slotId: string, drop: string, selectedId: string | null): string {
   return `<tr class="clickable ${selectedId === slotId ? 'me' : ''}" tabindex="0" data-action="lineup-slot" data-slot="${slotId}" data-drop="${drop}" data-key="empty-${slotId}">
     <td class="t-place"><span class="empty-place">${pitchPos ? pitchCodeBadge(pitchPos) : ''}<span>${esc(label)}</span></span></td>
-    <td colspan="12"><span class="warn-text">未安排</span><span class="muted small"> · 点击后选人，或把球员拖到这里</span></td>
+    <td colspan="13"><span class="warn-text">未安排</span><span class="muted small"> · 点击后选人，或把球员拖到这里</span></td>
   </tr>`
 }
 
 function groupRow(label: string, count: string, drop?: string): string {
-  return `<tr class="group-row" ${drop ? `data-drop="${drop}"` : ''} data-key="group-${esc(label)}"><td colspan="13">${esc(label)} <small>${esc(count)}</small></td></tr>`
+  return `<tr class="group-row" ${drop ? `data-drop="${drop}"` : ''} data-key="group-${esc(label)}"><td colspan="14">${esc(label)} <small>${esc(count)}</small></td></tr>`
 }
 
 function squadTable(draft: Lineup, formation: FormationDef, selectedId: string | null): string {
   const selectedSlot = selectedId ? formation.slots.find((slot) => slot.id === selectedId) ?? null : null
   const forms = squadForm(game)
-  const row = (player: Player, placement: { slot?: FormationSlot; role?: RoleId; benchIndex?: number }) => playerRow(player, draft, formation, selectedSlot, selectedId, formOf(forms, player.id), placement)
+  const imprintLocked = !!game.activeMatch || (isOnlineMode() && lineupLockState(game, serverNow()).locked)
+  const row = (player: Player, placement: { slot?: FormationSlot; role?: RoleId; benchIndex?: number }) => playerRow(player, draft, formation, selectedSlot, selectedId, formOf(forms, player.id), placement, imprintLocked)
   const starters = formation.slots.map((slot) => {
     const starter = draft.starters.find((item) => item.slotId === slot.id)
     const player = playerOf(starter?.playerId)
@@ -561,7 +563,7 @@ function squadTable(draft: Lineup, formation: FormationDef, selectedId: string |
       <th class="num t-cond" title="比赛体能属于球员本人，换卡不会恢复">体能</th>
       <th class="num" title="这名球员用这个职责踢这个位置的实际水平（已算位置折损）">有效</th>
       <th class="num">CA</th>
-      <th class="t-role">职责</th><th>球员卡</th>
+      <th class="t-role">职责</th><th>球员卡</th><th>风格烙印</th>
       <th title="最近 5 场联赛的表现分，由进球、拦截、传球等算出，只用于展示">近 5 场</th>
       <th title="熟练度 80 以上的位置；低于 80 不算可踢">可踢位置</th>
       <th class="num" title="本赛季联赛出场">场</th><th class="num" title="本赛季联赛进球（门将显示零封场次）">球/零</th><th class="num" title="本赛季出场时的胜率">胜率</th>

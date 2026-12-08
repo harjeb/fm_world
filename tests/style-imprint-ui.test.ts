@@ -4,6 +4,7 @@ import type { MatchRecord, Player } from '../src/game/types.ts'
 import { renderStyleImprintGains } from '../src/ui/screens/review.ts'
 import {
   renderStyleImprintPicker,
+  renderStyleImprintInline,
   styleImprintGainText,
   styleImprintNotice,
   styleImprintProgressText,
@@ -20,6 +21,17 @@ function withImprint(xp: number): Player {
 }
 
 describe('S5 风格烙印界面文案与战报明细', () => {
+  it('provides an accessible inline picker with season and lock restrictions', () => {
+    const p = withImprint(126)
+    const html = renderStyleImprintInline(p, 5, false)
+    expect(html).toContain(`data-style-imprint-player="${p.id}"`)
+    expect(html).toContain(`aria-label="为${p.name}选择风格烙印"`)
+    expect(html).toContain('半转身（当前，位置不足 85）')
+    expect(html).toContain('126/240 → 彩')
+    expect(renderStyleImprintInline(p, 1, false)).toContain('第 5 赛季开放')
+    expect(renderStyleImprintInline(p, 5, true)).toContain('disabled')
+    expect(renderStyleImprintInline(p, 5, true)).toContain('比赛进行中或阵容锁定')
+  })
   it('修习中、金色、彩色满级都显示下一档门槛和品级', () => {
     const learning = withImprint(40)
     expect(styleImprintProgressText(learning.styleImprint)).toBe('40/80 → 金')

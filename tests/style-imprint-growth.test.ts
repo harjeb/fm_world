@@ -10,6 +10,8 @@ const seasonFive = () => {
   const game = createInitialGame(1405)
   game.season.index = 5
   game.economy!.balance = 50_000_000
+  const player = game.roster.find(item => !item.basePositions.GK)!
+  player.detailedPositions = { ...player.detailedPositions, CB: 85, CMF: 85 }
   return game
 }
 

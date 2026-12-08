@@ -161,7 +161,7 @@ import { renderYouth } from './screens/youth.ts'
 import { ensureYouth, repairLegacyYouthAttributes, settleYouth, type YouthPlan } from '../game/youth.ts'
 import { setShirtNumbers } from '../game/shirt-numbers.ts'
 import { isStyleImprintId, selectStyleImprint, styleImprintRoute } from '../game/style-imprint.ts'
-import { styleImprintNotice } from './style-imprint-view.ts'
+import { styleImprintConfirmMessage, styleImprintNotice } from './style-imprint-view.ts'
 import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/youth-actions.ts'
 import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
@@ -2612,6 +2612,42 @@ document.addEventListener('click', async (event) => {
   const playerId = actionEl.dataset.player
   const recordId = actionEl.dataset.record
   switch (action) {
+    case 'style-imprint-menu': {
+      const menu = actionEl.nextElementSibling as HTMLElement | null
+      if (!menu) break
+      if (menu.matches(':popover-open')) { menu.hidePopover(); break }
+      menu.showPopover()
+      const anchor = actionEl.getBoundingClientRect()
+      const bounds = menu.getBoundingClientRect()
+      menu.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - bounds.width - 8))}px`
+      menu.style.top = `${Math.max(8, anchor.bottom + bounds.height + 8 <= window.innerHeight ? anchor.bottom + 4 : anchor.top - bounds.height - 4)}px`
+      break
+    }
+    case 'style-imprint-select': {
+      const id = actionEl.dataset.imprint
+      const player = game.roster.find(p => p.id === playerId)
+      if (isDialogOpen() || !player || !isStyleImprintId(id) || player.styleImprint?.id === id) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); render(); break }
+      actionEl.closest<HTMLElement>('[popover]')?.hidePopover()
+      const name = styleImprintRoute(id).name
+      const confirmed = await confirmModal({ title: `选择《${name}》`, message: styleImprintConfirmMessage(player, id), confirmText: '确认选择', cancelText: '取消' })
+      if (!confirmed) break
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) await selectStyleImprintOnline(player.id, id)
+        else {
+          const result = commitOfflineTransaction(() => selectStyleImprint(game, player.id, id))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = `已选择《${name}》。`
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '风格烙印保存失败。'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
     case 'youth-plan':
     case 'youth-recruit_position':
     case 'youth-refresh_intake':
@@ -6222,31 +6258,6 @@ document.addEventListener('change', async (event) => {
   const kitColorField = target.dataset.kitColor
   if (kitColorField === 'kitPatternColor' || kitColorField === 'kitDecalColor' || kitColorField === 'kitTrimColor') {
     await commitKitColor(kitColorField, target.value)
-    return
-  }
-  const imprintPlayerId = target.dataset.styleImprintPlayer
-  if (imprintPlayerId) {
-    const id = target.value
-    const player = game.roster.find(p => p.id === imprintPlayerId)
-    if (!player || !isStyleImprintId(id) || player.styleImprint?.id === id) return
-    if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); render(); return }
-    const name = styleImprintRoute(id).name
-    const warning = player.styleImprint ? '更换后当前烙印经验与金/彩进度将全部清 0。' : player.routeId ? '选定后，旧卡的银色烙印不再生效。' : ''
-    if (!window.confirm(`${warning}确定为「${player.name}」选择《${name}》？`)) { target.value = player.styleImprint?.id ?? ''; return }
-    cardActionPending = true
-    try {
-      if (isOnlineMode()) await selectStyleImprintOnline(imprintPlayerId, id)
-      else {
-        const result = commitOfflineTransaction(() => selectStyleImprint(game, imprintPlayerId, id))
-        if (!result.ok) throw new Error(result.error)
-      }
-      ui.notice = `已选择《${name}》。`
-    } catch (error) {
-      ui.notice = error instanceof Error ? error.message : '风格烙印保存失败。'
-    } finally {
-      cardActionPending = false
-      render()
-    }
     return
   }
   if (changeClassicCupDraft(target)) { render(); return }
