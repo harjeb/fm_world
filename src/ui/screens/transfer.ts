@@ -2,6 +2,7 @@ import type { DetailedPosition, Player, PlayerTransferStatus, Position, Transfer
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
+  AI_PROSPECT_MAX_AGE_EXCLUSIVE,
   AI_SEASON_BUY_LIMIT,
   AI_SEASON_BUY_LIMIT_EXPANDED,
   AI_UNTOUCHABLE_LIMIT,
@@ -21,12 +22,12 @@ import { isHighOffer, isPlayerNotForSale } from '../../game/transfers.ts'
 import { playerTransferStatusOf } from '../../game/transfer-selling.ts'
 import { BOSMAN_MIN_AGE, BOSMAN_OPEN_ROUND, currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from '../../game/transfer-negotiation.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuation.ts'
+import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
-import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
 import { boardEffectiveWageCap, isBoardBudgetActive, isBoardWageCapReplacedByFfp } from '../../game/board.ts'
@@ -250,13 +251,16 @@ function marketTab(): string {
   }).join('')
 
   const listings = market?.listings.length
-    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">要价</th><th class="num">系统上限</th><th class="num">概率</th><th></th></tr></thead><tbody>${market.listings.map(({ player, price }) => `<tr data-key="${esc(player.id)}">
+    ? `<div class="table-scroll"><table class="dt"><thead><tr><th>球员</th><th class="num">要价</th><th class="num">系统上限</th><th class="num">概率</th><th></th></tr></thead><tbody>${market.listings.map(({ player, price }) => {
+        const marketValue = bestMarketValue(game, player)
+        return `<tr data-key="${esc(player.id)}">
         ${nameCell(player)}
         <td class="num">${price.toLocaleString()}</td>
-        <td class="num dim">${basePlayerMarketValue(player).toLocaleString()}</td>
-        <td class="num">${Math.round(saleChance(price, basePlayerMarketValue(player)) * 100)}%</td>
+        <td class="num dim">${marketValue.toLocaleString()}</td>
+        <td class="num">${Math.round(saleChance(price, marketValue) * 100)}%</td>
         <td class="num"><button class="btn small" data-action="club-cancel" data-player="${esc(player.id)}">取消挂牌</button></td>
-      </tr>`).join('')}</tbody></table></div>`
+      </tr>`
+      }).join('')}</tbody></table></div>`
     : '<p class="muted pad">暂无系统兜底挂牌。</p>'
 
   const notForSaleCount = game.roster.filter(p => playerTransferStatusOf(game, p) === 'not-for-sale').length
@@ -274,8 +278,7 @@ function marketTab(): string {
       <th>心理要价</th>
       <th></th>
     </tr></thead><tbody>${sellRows}</tbody></table></div>` : '<p class="muted pad">该位置没有可展示的球员。</p>'}`
-
-  return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>FM 出售与外租中心</b><span>挂牌后球员仍留在一线队照常出场，向俱乐部推荐可触发最多 3 家 AI 真实竞争出价；外租可为年轻人涨风格烙印 XP 并保留母队忠臣青训减免资格。</span></div>
+  return `<div class="banner ${open ? 'good' : 'muted'}">${icon('swap', 16)}<b>FM 出售与外租中心</b><span>挂牌后球员仍留在一线队照常出场，向俱乐部推荐可触发最多 3 家 AI 真实竞争出价；外租可为年轻人涨风格烙印 XP 并保留母队忠臣青训减免资格。挂牌成交后该球员的全部卡会销毁，重新签回后将重新累计表现。</span></div>
     ${panel('一线队出售 / 外租控制台', sell, { flush: true })}
     ${panel(`经纪人快速清仓（系统保底折价 ≤ 90%） <small>${market?.listings.length ?? 0} 挂牌中</small>`, `
       <div class="toolbar">
@@ -506,6 +509,9 @@ function aiTab(): string {
     const fireTag = terms.fireSale ? ` ${tag('FFP清洗', 'warn')}` : ''
     const expiryText = player.contract?.expiresSeason ? `S${player.contract.expiresSeason}到期` : '—'
     const clauseText = relClause ? `<small class="gold block-sub">解约金 ${relClause.toLocaleString()}</small>` : ''
+    const untouchable = terms.requiredPremium === null
+    const unavailableReason = untouchable ? terms.reasons[0] ?? '球队保护的年轻球星' : blocked ?? (asking === null ? '球员数据无效' : null)
+    const label = untouchable ? '非卖品' : isTsubasaPlayer(player) ? '不可出售' : '暂不可谈'
     return `<tr data-key="${esc(player.id)}">
       <td>${clubName(team.id, 14)}</td>
       <td>${playerPositionBadge(player)}</td>
@@ -515,10 +521,10 @@ function aiTab(): string {
       <td>${tag(SQUAD_STATUS_LABELS[terms.status], STATUS_TONE[terms.status])}${fireTag}</td>
       <td class="num">${expiryText}${clauseText}</td>
       <td class="num dim">${terms.value.toLocaleString()}</td>
-      <td class="num"${blocked || asking === null ? ` title="${esc(blocked ?? terms.reasons[0] ?? '球队核心非卖品')}"` : ''}>${asking === null || blocked ? tag('非卖品', 'bad') : asking.toLocaleString()}</td>
+      <td class="num"${unavailableReason ? ` title="${esc(unavailableReason)}"` : ''}>${unavailableReason || asking === null ? tag(label, untouchable ? 'bad' : 'warn') : asking.toLocaleString()}</td>
       <td class="num actions-cell">
         <button class="btn small ghost" data-action="transfer-intel" data-team="${esc(team.id)}" data-player="${esc(player.id)}" title="向俱乐部与经纪人探查心理价位与合同意愿">探价</button>
-        <button class="btn small" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${blocked ? `title="${esc(blocked)}"` : asking === null ? `title="${esc(terms.reasons[0] ?? '球队核心非卖品')}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || asking === null || blocked || game.activeMatch ? 'disabled' : ''}>FM谈判</button>
+        <button class="btn small" data-action="club-buy-ai" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${unavailableReason ? `title="${esc(unavailableReason)}"` : game.activeMatch ? 'title="比赛进行中暂不可谈判"' : ''} ${!open || unavailableReason || game.activeMatch ? 'disabled' : ''}>FM谈判</button>
         ${relClause ? `<button class="btn small primary" data-action="trigger-clause" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${game.activeMatch ? 'disabled' : ''}>解约金</button>` : ''}
         ${bosmanReady ? `<button class="btn small primary" data-action="sign-bosman" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${game.activeMatch ? 'disabled' : ''}>0费预签</button>` : ''}
         ${loanReady ? `<button class="btn small ghost" data-action="loan-in-player" data-team="${esc(team.id)}" data-player="${esc(player.id)}" ${game.activeMatch ? 'disabled' : ''}>租入</button>` : ''}
@@ -535,7 +541,7 @@ function aiTab(): string {
     { id: 'clause', label: '含解约金' },
     { id: 'loanable', label: '可租借轮换' },
   ]
-  return `<div class="banner ${game.activeMatch ? 'warn' : open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.activeMatch ? '比赛进行中暂不可谈判' : 'FM 球探引援雷达'}</b><span>${game.activeMatch ? '当前有比赛正在进行，结束后即可恢复谈判。' : '支持 2 阶段结构化报价（现金+2季分期+二次分成+球员互换）、违约金直通、R20+ 博斯曼预签与可租借筛选。'}</span></div>
+  return `<div class="banner ${game.activeMatch ? 'warn' : open ? 'good' : 'muted'}">${icon('swap', 16)}<b>${game.activeMatch ? '比赛进行中暂不可谈判' : 'FM 球探引援雷达'}</b><span>${game.activeMatch ? '当前有比赛正在进行，结束后即可恢复谈判。' : `支持 2 阶段结构化报价（现金+2季分期+二次分成+球员互换）、违约金直通、R${BOSMAN_OPEN_ROUND}+ 博斯曼预签与可租借筛选；每队最多保护 ${AI_UNTOUCHABLE_LIMIT} 名未满 ${AI_PROSPECT_MAX_AGE_EXCLUSIVE} 岁的真实球星。`}</span></div>
     ${panel(`全世界 AI 球队引援名单 <small>${rows.length} 人</small>`, `
       <div class="toolbar in-panel" style="gap:6px;flex-wrap:wrap">
         <div class="seg">${filterPills.map(f => `<button class="btn small ${filter === f.id ? 'primary' : 'ghost'}" data-action="radar-filter" data-filter="${f.id}">${f.label}</button>`).join('')}</div>
@@ -574,6 +580,8 @@ function offersTab(): string {
   const pending = offers.filter((offer) => offer.status === 'pending')
   const done = offers.filter((offer) => offer.status !== 'pending').slice(0, 12)
   const taxPct = Math.round(TRANSFER_SOLIDARITY_TAX_RATE * 100)
+  const acceptBlocked = !!game.activeMatch || !transferWindowOpen(game)
+  const acceptReason = game.activeMatch ? '比赛进行中，暂不能接受转会报价（可先拒绝或等比赛结束）' : !transferWindowOpen(game) ? '转会窗口已关闭' : ''
   const office = game.offerOfficeDialog
   const officePanel = office
     ? panel(`办公室留人面谈 · ${esc(office.playerName)}`, `
@@ -586,7 +594,6 @@ function offersTab(): string {
         </div>
       `)
     : ''
-
   const rows = pending.map((offer) => {
     const player = game.roster.find((item) => item.id === offer.playerId)
     const premium = offer.value > 0 ? offer.amount / offer.value - 1 : 0
@@ -605,11 +612,11 @@ function offersTab(): string {
       <td>${high ? tag(`高价拒绝可进面谈`, 'gold') : '<span class="muted small">常规报价</span>'}${countersUsed > 0 ? `<small class="dim block-sub">还价 ${countersUsed}/2</small>` : ''}</td>
       <td class="num"><span class="countdown" data-countdown-end="${offer.expiresAt}">${countdownText(offer.expiresAt - serverNow())}</span></td>
       <td class="num actions-cell">
-        <button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${game.activeMatch || !transferWindowOpen(game) ? 'disabled' : ''}>接受 (实收${netPreview.toLocaleString()})</button>
+        <button class="btn small primary" data-action="offer-accept" data-offer="${esc(offer.id)}" ${acceptBlocked ? `disabled title="${esc(acceptReason)}"` : ''}>接受 (实收${netPreview.toLocaleString()})</button>
         <button class="btn small" data-action="offer-counter-open" data-offer="${esc(offer.id)}" ${countersUsed >= 2 || game.activeMatch ? 'disabled title="每份报价最多还价 2 轮"' : ''}>还价</button>
         <button class="btn small ghost" data-action="offer-bidwar" data-offer="${esc(offer.id)}" ${game.activeMatch ? 'disabled' : ''} title="通知其他潜在买家加入微型竞价 (+3%–8%)">引竞价</button>
         <button class="btn small ghost" data-action="offer-reject" data-offer="${esc(offer.id)}">拒绝</button>
-        ${!alreadyLocked ? `<button class="btn small ghost" data-action="offer-reject-lock" data-offer="${esc(offer.id)}">${icon('lock', 11)}非卖</button>` : ''}
+        ${!alreadyLocked ? `<button class="btn small ghost" data-action="offer-reject-lock" data-offer="${esc(offer.id)}" title="拒绝这份报价并将该球员设为非卖品，之后不再收到 AI 报价">${icon('lock', 11)}非卖</button>` : ''}
       </td>
     </tr>${counterDraft ? `<tr class="sub-row"><td colspan="9">
       <div class="toolbar in-panel" style="gap:8px;flex-wrap:wrap">
@@ -623,7 +630,7 @@ function offersTab(): string {
   }).join('')
   const history = done.map((offer) => `<li><b>${esc(offer.clubName)}</b> 出价 ${offer.amount.toLocaleString()} 求购 <b>${esc(offer.playerName)}</b> · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
   return `${officePanel}${panel(`待回复的报价 <small>${pending.length}</small>`, rows
-      ? `<div class="table-scroll"><table class="dt"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价 / 税后</th><th class="num">身价</th><th class="num">溢价</th><th>状态</th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `${acceptReason ? `<p class="hint">${esc(acceptReason)}</p>` : ''}<div class="table-scroll"><table class="dt"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价 / 税后</th><th class="num">身价</th><th class="num">溢价</th><th>状态</th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : emptyState('暂时没有报价。可使用「出售与外租 → 向俱乐部推荐」主动招揽买家。'), { flush: true })}
     ${panel('FM 报价与团结税规则', `<ul class="rule-list">
       <li>${icon('coin', 13)}向 AI 俱乐部出售球员均需缴纳 <b>${taxPct}% 转会团结税</b>（系统直接扣除，按实收 92% 入账），彻底杜绝短炒套利。</li>

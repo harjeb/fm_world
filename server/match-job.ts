@@ -8,7 +8,7 @@ import type { MatchEnvironment } from '../src/game/match/environment.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
 import { sanitizeAutoSubPlan } from '../src/game/match/management.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
-import { facilityLevel } from '../src/game/economy.ts'
+import { facilityLevel, isFacilityAvailable } from '../src/game/economy.ts'
 import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS, matchPlaybackRealSeconds } from '../src/game/match/time.ts'
 import { matchConditionLoss } from '../src/game/condition.ts'
 import { effectiveMatchConditionFactor } from '../src/game/pes/tactical-plan.ts'
@@ -40,6 +40,7 @@ export type LockedTeam = {
   medical: number
   tacticsStage?: number
   stadiumStage?: number
+  weatherStage?: number
   /** 锁定时的教练账号，用于避免中途接管重复获得历史战报/荣誉。 */
   coachId?: string
   /** 锁定时这支队能发挥几成（欠薪 0.5）；没有这一项按 1 算。 */
@@ -78,7 +79,7 @@ export type MatchJob = {
   lockedAt: number
   seed: number
   gameDayMs: number
-  /** S5 起正式赛的固定环境快照；旧任务缺省 = 标准环境。 */
+  /** S5 起正式赛的固定环境快照；S1–S4 与旧任务缺省 = 标准晴夜草皮。 */
   environment?: MatchEnvironment
   /** 没标记的旧任务重算时不引入新教练加成。 */
   legendCoachVersion?: 1
@@ -161,6 +162,13 @@ export function computeMatchJobWithTrace(
   const shootoutOffset = knockout ? job.competition?.aggregateOffset : undefined
   const home = input(job.home), away = input(job.away)
   if (typeof job.home.stadiumStage === 'number' && job.home.stadiumStage > 0) home.stadiumStage = job.home.stadiumStage
+  if (isFacilityAvailable('weather', job.season)) {
+    if (typeof job.home.weatherStage === 'number' && job.home.weatherStage > 0) {
+      home.weatherStage = job.home.weatherStage
+      home.weatherHomeAdvantage = true
+    }
+    if (typeof job.away.weatherStage === 'number' && job.away.weatherStage > 0) away.weatherStage = job.away.weatherStage
+  }
   const extraTimeVersion = knockout ? (job.classicFixtureId ? 1 : job.competition?.extraTimeVersion) : undefined
   const environment = job.environment ? { environment: structuredClone(job.environment) } : {}
   const engine: GameEngine = (live || job.classicFixtureId)

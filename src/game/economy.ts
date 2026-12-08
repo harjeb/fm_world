@@ -9,11 +9,22 @@ export type { EconomyState, FacilityId } from './types.ts'
 export const STAGES_PER_LEVEL = 5
 export const MAX_FACILITY_LEVEL = 5
 export const MAX_FACILITY_STAGE = STAGES_PER_LEVEL * MAX_FACILITY_LEVEL
-/** 存档里的设施数值从“等级”改成“阶段”的版本号；3 加了心理/战术两座设施。 */
-export const FACILITY_STAGE_VERSION = 3
+/** 存档里的设施数值从“等级”改成“阶段”的版本号；3 加了心理/战术两座设施；4 加了运动科学实验室与全天候训练基地。 */
+export const FACILITY_STAGE_VERSION = 4
 
 export const STARTING_FANS = 1200
-export const MAX_FANS = 150000
+
+export function fanCapForSeason(seasonIndex = 1): number {
+  return seasonIndex >= 4 ? 500_000 : 150_000
+}
+
+/** 发放粉丝奖励并返回实际增加的人数。 */
+export function awardFans(economy: EconomyState, amount: number, seasonIndex?: number): number {
+  const awarded = Math.min(amount, Math.max(0, fanCapForSeason(seasonIndex) - economy.fans))
+  economy.fans += awarded
+  return awarded
+}
+
 /** 新球队的启动资金按所在联赛级别给：二级只够买一两个能打的，顶级才有本钱谈大牌。 */
 export const STARTING_BALANCE_BY_TIER: Record<TierId, number> = {
   champions: 15_000_000,
@@ -67,6 +78,9 @@ export const FACILITIES: Record<FacilityId, { label: string; baseCost: number; i
   // 取代它们原来培养加成的两座设施：同样消耗余额，但只影响培养。
   psychology: { label: '心理辅导室', baseCost: 11000, incomePerLevel: 0 },
   tactics: { label: '战术研究室', baseCost: 12000, incomePerLevel: 0 },
+  // 高阶功能建筑：不直接膨胀培养成长或商业工资帽，提供本队上限透视/球探协同与比赛场地天气适应。
+  analytics: { label: '运动科学实验室', baseCost: 24000, incomePerLevel: 0 },
+  weather: { label: '全天候训练基地', baseCost: 26000, incomePerLevel: 0 },
 }
 
 /** 阶段在等级内的费用倍率：第 5 阶段会升到下个等级，所以明显更贵。 */
@@ -82,6 +96,21 @@ const LEVEL_CHANCE_FLOOR = [0.2, 0.5, 0.7, 0.8, 0.85]
 export const STARTING_FACILITY_STAGE = 1
 
 const ids = Object.keys(FACILITIES) as FacilityId[]
+const FACILITY_UNLOCK_SEASON: Partial<Record<FacilityId, number>> = { analytics: 4, weather: 5 }
+
+export function isFacilityAvailable(id: FacilityId, seasonIndex: number): boolean {
+  const unlockSeason = FACILITY_UNLOCK_SEASON[id]
+  return unlockSeason === undefined || seasonIndex >= unlockSeason
+}
+
+export function availableFacilityIds(seasonIndex: number): FacilityId[] {
+  return ids.filter(id => isFacilityAvailable(id, seasonIndex))
+}
+
+export function activeFacilityStage(game: Pick<GameState, 'economy'> & Partial<Pick<GameState, 'season'>>, id: FacilityId): number | undefined {
+  return isFacilityAvailable(id, game.season?.index ?? 1) ? game.economy?.[id] : undefined
+}
+
 const validId = (id: unknown): id is FacilityId => typeof id === 'string' && Object.hasOwn(FACILITIES, id)
 const whole = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
@@ -112,25 +141,45 @@ export function facilityStageChance(stage: number): number {
   return floor + (1 - floor) * (step - 1) / (STAGES_PER_LEVEL - 1)
 }
 
-export const validEconomy = (e: EconomyState): boolean =>
+export const validEconomy = (e: EconomyState, seasonIndex?: number): boolean =>
   !!e && typeof e === 'object' && whole(e.balance, 0, Number.MAX_SAFE_INTEGER) &&
-  whole(e.fans, 0, MAX_FANS) && whole(e.lastIncomeRound, 0, Number.MAX_SAFE_INTEGER) &&
+  whole(e.fans, 0, fanCapForSeason(seasonIndex)) && whole(e.lastIncomeRound, 0, Number.MAX_SAFE_INTEGER) &&
   ids.every(id => whole(e[id], 1, MAX_FACILITY_STAGE))
 
-/** 旧存档的迁移：1–5 级换成阶段；旧的商店/赞助商阶段同步给新的心理/战术设施。 */
+/** 旧存档的迁移：1–5 级换成阶段；v2→v3 拆出心理/战术；v3→v4 补齐运动科学实验室与全天候训练基地。 */
 function migrateStages(e: EconomyState): boolean {
-  if (e.stageVersion === FACILITY_STAGE_VERSION) return false
-  const fromLevels = e.stageVersion !== 2
-  for (const id of ids) {
-    if (id === 'psychology' || id === 'tactics') continue
-    const value = e[id]
-    e[id] = fromLevels
-      ? (whole(value, 1, MAX_FACILITY_LEVEL) ? value : 1) * STAGES_PER_LEVEL
-      : clampStage(value)
+  if (e.stageVersion === FACILITY_STAGE_VERSION) {
+    let fixed = false
+    if (!whole(e.analytics, 1, MAX_FACILITY_STAGE)) { e.analytics = STARTING_FACILITY_STAGE; fixed = true }
+    if (!whole(e.weather, 1, MAX_FACILITY_STAGE)) { e.weather = STARTING_FACILITY_STAGE; fixed = true }
+    return fixed
   }
-  // v2 存档里商店/赞助商同时管收入和培养；拆出来以后由新设施接管培养部分。
-  e.psychology = clampStage(e.shop)
-  e.tactics = clampStage(e.sponsor)
+  const prevVersion = whole(e.stageVersion, 1, Number.MAX_SAFE_INTEGER) ? e.stageVersion : 1
+  // 已有新设施字段或任一设施值大于 5 时，说明已是阶段制存档；即使 stageVersion 意外丢失也不得按 v1 整数等级重算。
+  const hasStageFacilities = e.psychology !== undefined || e.tactics !== undefined || e.analytics !== undefined || e.weather !== undefined
+    || ids.some((id) => typeof e[id] === 'number' && Number.isFinite(e[id]) && e[id] > MAX_FACILITY_LEVEL)
+  if (prevVersion === 2 || (prevVersion < 2 && !hasStageFacilities)) {
+    const fromLevels = prevVersion !== 2
+    for (const id of ids) {
+      if (id === 'psychology' || id === 'tactics' || id === 'analytics' || id === 'weather') continue
+      const value = e[id]
+      e[id] = fromLevels
+        ? (whole(value, 1, MAX_FACILITY_LEVEL) ? value : 1) * STAGES_PER_LEVEL
+        : clampStage(value)
+    }
+    // v2 存档里商店/赞助商同时管收入和培养；拆出来以后由新设施接管培养部分。
+    e.psychology = clampStage(e.shop)
+    e.tactics = clampStage(e.sponsor)
+  } else if (prevVersion < 3) {
+    for (const id of ids) {
+      if (id === 'psychology' || id === 'tactics' || id === 'analytics' || id === 'weather') continue
+      if (!whole(e[id], 1, MAX_FACILITY_STAGE)) e[id] = clampStage(e[id])
+    }
+    if (!whole(e.psychology, 1, MAX_FACILITY_STAGE)) e.psychology = clampStage(e.shop)
+    if (!whole(e.tactics, 1, MAX_FACILITY_STAGE)) e.tactics = clampStage(e.sponsor)
+  }
+  e.analytics = whole(e.analytics, 1, MAX_FACILITY_STAGE) ? e.analytics : STARTING_FACILITY_STAGE
+  e.weather = whole(e.weather, 1, MAX_FACILITY_STAGE) ? e.weather : STARTING_FACILITY_STAGE
   e.stageVersion = FACILITY_STAGE_VERSION
   return true
 }
@@ -155,6 +204,8 @@ export function economyOf(game: GameState): EconomyState {
       sponsor: STARTING_FACILITY_STAGE,
       psychology: STARTING_FACILITY_STAGE,
       tactics: STARTING_FACILITY_STAGE,
+      analytics: STARTING_FACILITY_STAGE,
+      weather: STARTING_FACILITY_STAGE,
       lastIncomeRound: completed,
     }
   } else {
@@ -162,7 +213,7 @@ export function economyOf(game: GameState): EconomyState {
     if (game.economy.fans === undefined) {
       // 旧存档没有球迷字段：按已完成的赛季/轮数给予温和起始规模，不倒补旧收入。
       const rounds = Math.max(0, (Math.max(1, game.season?.index ?? 1) - 1) * 38 + game.economy.lastIncomeRound)
-      game.economy.fans = Math.min(MAX_FANS, Math.round(STARTING_FANS * 1.04 ** Math.min(120, rounds)))
+      game.economy.fans = Math.min(fanCapForSeason(game.season?.index), Math.round(STARTING_FANS * 1.04 ** Math.min(120, rounds)))
     }
   }
   return game.economy
@@ -202,6 +253,55 @@ export function homeAtmosphereBonus(stadiumStage?: number): number {
   return HOME_ATMOSPHERE_BASE + ratio * HOME_STADIUM_MAX_BONUS
 }
 
+/** 运动科学实验室等级提供的球探费用折扣（LV5 即 21 阶段起享 8 折，0.8）。 */
+export function analyticsScoutFeeScale(analyticsStage?: number): number {
+  if (typeof analyticsStage !== 'number' || !Number.isFinite(analyticsStage)) return 1
+  return facilityLevel(analyticsStage) >= 5 ? 0.8 : 1
+}
+
+/** 运动科学实验室满级（25 阶段 / LV5 5/5）额外提供的每日球探外派次数（+1 次）。 */
+export function analyticsBonusExpeditions(analyticsStage?: number): number {
+  if (typeof analyticsStage !== 'number' || !Number.isFinite(analyticsStage)) return 0
+  return clampStage(analyticsStage) >= MAX_FACILITY_STAGE ? 1 : 0
+}
+
+/** 全天候训练基地提供的场地起步惩罚减免（stage 1 为 4% → stage 25 为 40%，与个人场地适应技能乘法叠加）。 */
+export function weatherFacilitySurfaceMitigation(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage <= 0) return 0
+  const clamped = clampStage(weatherStage)
+  return 0.04 + ((clamped - 1) / (MAX_FACILITY_STAGE - 1)) * 0.36
+}
+
+/** 全天候训练基地提供的恶劣天气接球/门将脱手/沙尘衰减减免（LV2 / 6 阶段起 10% → 25 阶段 50%）。 */
+export function weatherFacilityWeatherMitigation(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage < STAGES_PER_LEVEL + 1) return 0
+  const clamped = clampStage(weatherStage)
+  const span = MAX_FACILITY_STAGE - (STAGES_PER_LEVEL + 1)
+  return 0.10 + ((clamped - (STAGES_PER_LEVEL + 1)) / span) * 0.40
+}
+
+/** 全天候训练基地提供的强风高空球适应减免（LV3 / 11 阶段起 10% → 25 阶段 45%）。 */
+export function weatherFacilityWindMitigation(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage < STAGES_PER_LEVEL * 2 + 1) return 0
+  const clamped = clampStage(weatherStage)
+  const minStage = STAGES_PER_LEVEL * 2 + 1
+  return 0.10 + ((clamped - minStage) / (MAX_FACILITY_STAGE - minStage)) * 0.35
+}
+
+/**
+ * 全天候训练基地提供的「主场专属环境适应加深」（仅联赛/杯赛主队生效，与基础减免乘法叠加，客队不享受）：
+ * - LV4（16–20 阶段）：+15%；
+ * - LV5 1–4 阶（21–24 阶段）：+25%；
+ * - LV5 满级（25 阶段）：+35%。
+ */
+export function weatherFacilityHomeMastery(weatherStage?: number): number {
+  if (typeof weatherStage !== 'number' || !Number.isFinite(weatherStage) || weatherStage < STAGES_PER_LEVEL * 3 + 1) return 0
+  const clamped = clampStage(weatherStage)
+  if (clamped >= MAX_FACILITY_STAGE) return 0.35
+  if (clamped >= STAGES_PER_LEVEL * 4 + 1) return 0.25
+  return 0.15
+}
+
 /** 尚未踢本轮比赛时的预计收入（home=false 为客场，不计球场门票）；进球及赢球奖金结算时另加。 */
 export function projectedRoundIncome(
   economy: EconomyState,
@@ -229,7 +329,7 @@ export function lossWeightByRank(rankShare: number): number {
  * 一支只能赢三分之一的球队球迷大致持平，常输的球队会一路流失。
  * 进球多/赢得多涨得更快、输得惨掉得更多；比分按 8 球、净胜 4 球封顶，不让异常大比分刷爆经济。
  */
-export function fansAfterResult(fans: number, scored: number, conceded: number, lossWeight = 1): number {
+export function fansAfterResult(fans: number, scored: number, conceded: number, lossWeight = 1, seasonIndex?: number): number {
   const goals = Math.min(8, scored)
   const against = Math.min(8, conceded)
   const margin = Math.min(4, Math.abs(goals - against))
@@ -237,13 +337,15 @@ export function fansAfterResult(fans: number, scored: number, conceded: number, 
   if (scored > conceded) change = 60 + fans * 0.03 + goals * 30 + margin * 30
   else if (scored === conceded) change = goals * 15
   else change = -(40 + fans * (0.025 + margin * 0.005)) * Math.max(0, lossWeight)
-  return Math.max(200, Math.min(MAX_FANS, Math.round(fans + change)))
+  return Math.max(200, Math.min(fanCapForSeason(seasonIndex), Math.round(fans + change)))
 }
 
 export function upgradeFacility(game: GameState, id: FacilityId): { ok: boolean; error?: string } {
-  const economy = economyOf(game)
   if (!validId(id)) return { ok: false, error: '无效的设施' }
-  if (!validEconomy(economy)) return { ok: false, error: '经济数据无效' }
+  const seasonIndex = game.season?.index ?? 1
+  if (!isFacilityAvailable(id, seasonIndex)) return { ok: false, error: '该设施暂未开放' }
+  const economy = economyOf(game)
+  if (!validEconomy(economy, seasonIndex)) return { ok: false, error: '经济数据无效' }
   const cost = facilityUpgradeCost(id, economy[id])
   if (cost === null) return { ok: false, error: '设施已达到最高等级' }
   const funding = checkFacilityBudget(game, cost)
@@ -272,7 +374,8 @@ export function awardSeasonPrize(game: GameState): number {
 /** Call once for each completed round, in increasing order. Skipped rounds are not paid retroactively. */
 export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOverride?: FfpEvaluation): number {
   const economy = economyOf(game)
-  if (!validEconomy(economy) || !whole(round, 1, Number.MAX_SAFE_INTEGER) || round <= economy.lastIncomeRound) return 0
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  if (!validEconomy(economy, seasonIndex) || !whole(round, 1, Number.MAX_SAFE_INTEGER) || round <= economy.lastIncomeRound) return 0
   const fixture = game.season.fixtures.find(item => item.round === round && item.isPlayer === true && item.played === true &&
     (item.homeId === 'player') !== (item.awayId === 'player') && item.score &&
     whole(item.score.home, 0, Number.MAX_SAFE_INTEGER) && whole(item.score.away, 0, Number.MAX_SAFE_INTEGER))
@@ -282,14 +385,13 @@ export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOv
   // 对手越弱，输球掉得越多；对手评分排位未知（旧存档、数据缺失）时按中性力度算。
   const opponentId = fixture ? (fixture.homeId === 'player' ? fixture.awayId : fixture.homeId) : undefined
   const rankShare = opponentId ? opponentRankShare(game, opponentId) : null
-  const nextFans = fixture ? fansAfterResult(oldFans, scored, conceded, rankShare === null ? 1 : lossWeightByRank(rankShare)) : oldFans
+  const nextFans = fixture ? fansAfterResult(oldFans, scored, conceded, rankShare === null ? 1 : lossWeightByRank(rankShare), seasonIndex) : oldFans
   const isHome = fixture ? fixture.homeId === 'player' : true
   const won = !!fixture && scored > conceded
   const grossIncome = projectedRoundIncome({ ...economy, fans: nextFans }, game.season.tier, isHome) + Math.min(8, scored) * GOAL_INCOME_BONUS +
     (won ? LEAGUE_WIN_BONUS + Math.floor(nextFans * 0.35) : 0)
   let netIncome = grossIncome
   let withheld = 0
-  const seasonIndex = game.world?.seasonIndex ?? game.season.index
   const tier = game.season.tier ?? 'division2'
   if (seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')) {
     const ffp = ensureFfpState(game, seasonIndex)

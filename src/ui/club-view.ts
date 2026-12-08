@@ -1,11 +1,11 @@
 import { publicClubCosmetics } from '../game/club-cosmetics.ts'
 import { jerseyPreview } from './club-kit.ts'
-import type { AITeam, EconomyState, FacilityId, WorldState } from '../game/types.ts'
+import type { AITeam, EconomyState, WorldState } from '../game/types.ts'
 import { clubRatings, lineupRating } from '../game/club-rating.ts'
-import { FACILITIES, facilityLevel, facilityStageInLevel } from '../game/economy.ts'
+import { availableFacilityIds, FACILITIES, facilityLevel, facilityStageInLevel } from '../game/economy.ts'
 import { buildOwnerlessTeams } from '../game/world.ts'
 import { ATTR_GROUPS } from '../game/data/attributes.ts'
-import { attrRating, mainAttrsFor } from '../game/rating.ts'
+import { mainAttrsFor } from '../game/rating.ts'
 import { loadedPublicClub, publicWorld, onlineState, type WorldPublicClub, type WorldPublicPlayer } from '../online.ts'
 import { PLAYER_TEAM_ID } from '../game/season.ts'
 import { isLegendCupTeamId, legendCupMetaById, legendCupTeamById } from '../game/data/legend-cup-teams.ts'
@@ -13,7 +13,7 @@ import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { legendTeamById } from '../game/legend.ts'
 import { pveContentReady } from '../game/pve-content.ts'
 import { pveRoster } from './pve-details.ts'
-import { attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
+import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, panel, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
 import { attrLabel, esc, playerCA } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
@@ -129,23 +129,21 @@ export function publicPlayerPanel(player: WorldPublicPlayer): string {
   const attrs = ATTR_GROUPS.filter((group) => gk || group.name !== '门将').map((group) => {
     const keys = group.attrs.filter((key) => mainAttrsFor(gk).includes(key))
     return keys.length
-      ? `<div class="attr-group"><div class="attr-group-title">${esc(group.name)}</div>${keys.map((key) => `<div class="attr-row"><span>${esc(attrLabel(key))}</span><span class="attr-bar"><i style="width:${Math.min(100, attrRating(key, player.attrs[key] ?? 0, gk)).toFixed(1)}%"></i></span>${attrHeat(player.attrs[key] ?? 0)}</div>`).join('')}</div>`
+      ? `<div class="attr-group"><div class="attr-group-title">${esc(group.name)}</div>${keys.map((key) => `<div class="attr-row"><span>${esc(attrLabel(key))}</span>${attrBarHtml('attr-bar', key, player.attrs[key] ?? 0, gk)}${attrHeat(player.attrs[key] ?? 0)}</div>`).join('')}</div>`
       : ''
   }).join('')
   const ageInfo = ageProfileOf(player.age ?? 24, gk)
   return `<div class="profile-grid"><div>${attributeRadar(player)}${attrs}</div><div><h3>位置熟练度</h3>${positionMap(player)}<h3>技能与特性</h3>${traitLabel(player.traitId, true)}${skillGroups(player)}${styleImprintSummary(player)}</div><div><h3>档案</h3><dl class="facts"><div><dt>年龄</dt><dd>${player.age ?? 24} 岁 · ${esc(ageInfo.stageLabel)}</dd></div><div><dt>年龄影响</dt><dd>${esc(ageInfo.summary)}</dd></div><div><dt>国籍</dt><dd>${esc(player.country)}</dd></div><div><dt>身高</dt><dd>${player.height} cm</dd></div><div><dt>惯用脚</dt><dd>${esc(player.foot)}</dd></div><div><dt>装备球员卡</dt><dd>${equippedCardCell(player)}</dd></div></dl><p class="hint">实时体能、训练精力与伤病状态不公开。</p></div></div>`
 }
 
-const FACILITY_IDS = Object.keys(FACILITIES) as FacilityId[]
-
 function publicFacilityStages(economy: EconomyState | undefined): WorldPublicClub['facilities'] {
   if (!economy) return undefined
-  return Object.fromEntries(FACILITY_IDS.map((id) => [id, economy[id]]))
+  return Object.fromEntries(availableFacilityIds(game.season.index).map((id) => [id, economy[id] ?? 1]))
 }
 
 /** 电脑球队的设施等级：比如“球场 3级2阶”。 */
 function facilityTags(facilities: NonNullable<WorldPublicClub['facilities']>): string {
-  return FACILITY_IDS.filter((id) => facilities[id] !== undefined).map((id) => {
+  return availableFacilityIds(game.season.index).filter((id) => facilities[id] !== undefined).map((id) => {
     const stage = facilities[id]!
     return tag(`${FACILITIES[id].label} ${facilityLevel(stage)}级${facilityStageInLevel(stage)}阶`, facilityLevel(stage) >= 3 ? 'gold' : '')
   }).join(' ')

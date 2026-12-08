@@ -16,9 +16,9 @@ describe('economy', () => {
     const game = oldSave()
     const e = economyOf(game)
     expect(e).toEqual({
-      balance: 500_000, fans: STARTING_FANS, stageVersion: 3,
+      balance: 500_000, fans: STARTING_FANS, stageVersion: 4,
       stadium: startStage, academy: startStage, medical: startStage, shop: startStage, sponsor: startStage,
-      psychology: startStage, tactics: startStage,
+      psychology: startStage, tactics: startStage, analytics: startStage, weather: startStage,
       lastIncomeRound: 0,
     })
     expect(economyOf(game)).toBe(e)
@@ -46,7 +46,7 @@ describe('economy', () => {
 
   it('starts a fresh club at the first stage and raises the odds as stages go up', () => {
     const e = economyOf(oldSave())
-    expect([e.stadium, e.academy, e.medical, e.shop, e.sponsor, e.psychology, e.tactics]).toEqual([1, 1, 1, 1, 1, 1, 1])
+    expect([e.stadium, e.academy, e.medical, e.shop, e.sponsor, e.psychology, e.tactics, e.analytics, e.weather]).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1])
     expect(facilityStageChance(1)).toBeCloseTo(0.2)
     for (let stage = 0; stage < MAX_FACILITY_STAGE; stage += STAGES_PER_LEVEL) {
       // 每个等级的第 5 阶段必定触发。
@@ -140,6 +140,26 @@ describe('economy', () => {
     expect(economyOf(game).balance).toBe(500_000 + expected)
   })
 
+  it.each([
+    { seasonIndex: 3, cap: 150_000, fansAfterWin: 150_000 },
+    { seasonIndex: 4, cap: 500_000, fansAfterWin: 154_517 },
+    { seasonIndex: 5, cap: 500_000, fansAfterWin: 154_517 },
+  ])('S$seasonIndex applies its fan cap in league settlement and facility upgrades', ({ seasonIndex, cap, fansAfterWin }) => {
+    const game = oldSave()
+    game.season.index = seasonIndex
+    const economy = economyOf(game)
+    game.season.fixtures = [1, 2].map(round => ({ round, homeId: 'player', awayId: 'ai',
+      isPlayer: true, played: true, score: { home: 1, away: 0 } }))
+    economy.fans = 149_900
+    expect(awardRoundIncome(game, 1)).toBeGreaterThan(0)
+    expect(economy.fans).toBe(fansAfterWin)
+
+    economy.fans = cap - 10
+    expect(awardRoundIncome(game, 2)).toBeGreaterThan(0)
+    expect(economy.fans).toBe(cap)
+    expect(upgradeFacility(game, 'stadium').ok).toBe(true)
+  })
+
   it('does not pay skipped wins retroactively and rejects overflow atomically', () => {
     const game = oldSave()
     const e = economyOf(game)
@@ -221,14 +241,39 @@ describe('economy', () => {
       stadium: 12, academy: 7, medical: 9, shop: 15, sponsor: 22, lastIncomeRound: 4,
     } as GameState['economy']
     const e = economyOf(game)
-    expect(e.stageVersion).toBe(3)
+    expect(e.stageVersion).toBe(4)
     // 原有阶段不动。
     expect([e.stadium, e.academy, e.medical, e.shop, e.sponsor]).toEqual([12, 7, 9, 15, 22])
-    // 新设施继承商店/赞助商的阶段，培养加成不倒退。
-    expect([e.psychology, e.tactics]).toEqual([15, 22])
+    // 新设施继承商店/赞助商的阶段，培养加成不倒退；v4 新增两座功能设施从 1 阶段起步。
+    expect([e.psychology, e.tactics, e.analytics, e.weather]).toEqual([15, 22, 1, 1])
     // 商店/赞助商只影响收入。
     expect(facilityRoundIncome(e, 'shop')).toBeGreaterThan(0)
     expect(facilityRoundIncome(e, 'psychology')).toBe(0)
+    expect(facilityRoundIncome(e, 'analytics')).toBe(0)
+    expect(facilityRoundIncome(e, 'weather')).toBe(0)
+  })
+
+  it('v3 存档升级到 v4：保留原有 7 座设施阶段并补齐运动科学实验室与全天候训练基地', () => {
+    const game = oldSave()
+    game.economy = {
+      balance: 80_000, fans: 12_000, stageVersion: 3,
+      stadium: 25, academy: 25, medical: 25, shop: 25, sponsor: 25, psychology: 20, tactics: 18, lastIncomeRound: 12,
+    } as GameState['economy']
+    const e = economyOf(game)
+    expect(e.stageVersion).toBe(4)
+    expect([e.stadium, e.academy, e.medical, e.shop, e.sponsor, e.psychology, e.tactics]).toEqual([25, 25, 25, 25, 25, 20, 18])
+    expect([e.analytics, e.weather]).toEqual([1, 1])
+  })
+
+  it('阶段制存档即使意外丢失 stageVersion 也不会按 v1 等级重算降级', () => {
+    const game = oldSave()
+    game.economy = {
+      balance: 80_000, fans: 12_000,
+      stadium: 25, academy: 25, medical: 25, shop: 25, sponsor: 25, psychology: 20, tactics: 18, analytics: 25, weather: 1, lastIncomeRound: 12,
+    } as GameState['economy']
+    const e = economyOf(game)
+    expect(e.stageVersion).toBe(4)
+    expect([e.stadium, e.academy, e.medical, e.shop, e.sponsor, e.psychology, e.tactics, e.analytics, e.weather]).toEqual([25, 25, 25, 25, 25, 20, 18, 25, 1])
   })
 
   it('pays income once per increasing completed round', () => {

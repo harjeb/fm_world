@@ -12,6 +12,7 @@ import { playerAppearanceId } from '../appearance.ts'
 import { normalizeSlotPreferences } from '../action-preferences.ts'
 import { readStyleImprint } from '../style-imprint.ts'
 import { peakCoachBonusForPlayer } from '../data/peak-coach.ts'
+import { ensureUniqueMatchNumbers } from '../shirt-numbers.ts'
 
 export const PITCH_LENGTH = 100
 export const PITCH_WIDTH = 64
@@ -142,6 +143,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     mp.stats.staminaLeft = Math.round((mp.stamina / Math.max(1, mp.maxStamina)) * 100)
     return mp
   })
+  ensureUniqueMatchNumbers([...players, ...bench])
   const activePlan = input.matchPlan && input.matchPlan !== 'standard' ? input.matchPlan : undefined
   const hasCustomRules = !!(input.matchPlanRules?.some((r) => r.enabled))
   const effectiveInstructions = input.instructions ?? (activePlan || hasCustomRules ? instructionsFromLegacyTactics(input.tactics) : undefined)
@@ -196,6 +198,8 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     subsUsed: 0,
     ...(input.chemistry && Object.keys(input.chemistry).length ? { chemistry: { ...input.chemistry } } : {}),
     ...(side === 'home' && typeof input.stadiumStage === 'number' && input.stadiumStage > 0 ? { stadiumStage: input.stadiumStage } : {}),
+    ...(typeof input.weatherStage === 'number' && input.weatherStage > 0 ? { weatherStage: input.weatherStage } : {}),
+    ...(side === 'home' && input.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
     ...(effectiveInstructions
       ? {
           ...(input.tacticalStyle ? { tacticalStyle: input.tacticalStyle } : {}),

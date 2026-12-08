@@ -25,11 +25,16 @@ import {
   buildPenaltyStageController,
   canPlayerJoinStage,
   DRAFT_EVENT_MIN_SEASON,
+  DRAFT_RANK_REWARDS,
+  DRAFT_REWARD_BOOKS,
+  DUPLICATE_ALL_BOOKS_SHOP_POINTS,
+  draftEventUnlockAt,
   enabledSeasonEventModesForSeason,
   EVENT_DAILY_LIMIT,
   eventDailyQuota,
   eventStageStartIssue,
   featuredEventForSeason,
+  isDraftEventUnlocked,
   isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
@@ -37,11 +42,15 @@ import {
   PENALTY_REWARD_BOOKS,
   PENALTY_STAGES,
   playerParticipatedStages,
+  previewDraftRankReward,
   STAGE_3_REWARD_COINS,
   STAGE_6_REWARD_COINS,
 } from '../src/game/events/season-events.ts'
-import { game as uiGame, startOfflineGame } from '../src/ui/state.ts'
+import { addLegendBook, hasLegendBook } from '../src/game/legend-books.ts'
+import { shopPointsOf } from '../src/game/shop.ts'
+import { game as uiGame, startOfflineGame, ui } from '../src/ui/state.ts'
 import { renderSeasonEvents } from '../src/ui/screens/events.ts'
+import { renderChallenge } from '../src/ui/screens/challenge.ts'
 
 describe('3D 环境机制与无门将练习模式', () => {
   it('每个赛季固定同一套环境，且强横风、雪地、泥地、暴雨物理效果符合预期', () => {
@@ -280,5 +289,185 @@ describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起�
     expect(s4Html).toContain('data-action="draft-start-new"')
     expect(s4Html).not.toContain('任意球实验室')
     expect(s4Html).not.toContain('十二码之夜')
+  })
+
+  it('S4 提前换季但未到开赛时间时，星秀轮抽杯保持锁定并在到达 seasonStartedAt 时解锁', () => {
+    const preKickoffNow = Date.UTC(2026, 11, 5, 10, 10)
+    const s4KickoffAt = Date.UTC(2026, 11, 5, 14, 0)
+    const game = createWorldGame(9126, undefined, '锁定测试队', preKickoffNow)
+    game.season.index = 4
+    game.world!.seasonIndex = 4
+    game.world!.seasonStartedAt = s4KickoffAt
+
+    expect(draftEventUnlockAt(game)).toBe(s4KickoffAt)
+    expect(isDraftEventUnlocked(game, preKickoffNow)).toBe(false)
+    const blocked = applySeasonEventAction(game, { action: 'draft_start' }, preKickoffNow)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('12/05 22:00')
+    expect(blocked.error).toContain('解锁')
+
+    startOfflineGame()
+    uiGame.season.index = 4
+    uiGame.world!.seasonIndex = 4
+    uiGame.world!.seasonStartedAt = Date.now() + 2 * 60 * 60_000
+    const lockedEventsHtml = renderSeasonEvents()
+    expect(lockedEventsHtml).toContain('正式解锁')
+    expect(lockedEventsHtml).not.toContain('data-action="draft-start-new"')
+    const lockedChallengeHtml = renderChallenge()
+    expect(lockedChallengeHtml).toContain('正式解锁')
+    expect(lockedChallengeHtml).not.toContain('打开星秀轮抽杯')
+
+    expect(isDraftEventUnlocked(game, s4KickoffAt)).toBe(true)
+    expect(applySeasonEventAction(game, { action: 'draft_start' }, s4KickoffAt).ok).toBe(true)
+  })
+
+  it('星秀轮抽杯按赛季最高名次差额补领：无差额时拒绝领奖、全拥有彩书折算计入 pointsDelta、UI 展示差额与去向', () => {
+    const now = Date.UTC(2026, 11, 6, 4)
+    startOfflineGame()
+    uiGame.season.index = DRAFT_EVENT_MIN_SEASON
+    if (uiGame.world) {
+      uiGame.world.seasonIndex = DRAFT_EVENT_MIN_SEASON
+      uiGame.world.seasonStartedAt = now - 60_000
+    }
+
+    /** 构造一轮已完赛且玩家精确落在指定名次（1..8）的瑞士轮状态。 */
+    const setupFinishedRank = (targetRank: number) => {
+      const draft = createDraftCupRun(uiGame)
+      draft.phase = 'finished'
+      draft.swissRound = DRAFT_SWISS_ROUNDS
+      draft.rewardClaimed = false
+      // 通过构造 4 轮积分（高于玩家 targetRank-1 支全胜 4 场，玩家胜 2 场，低于玩家的全负），保证精确排位
+      const seats = draft.seats
+      const higherCount = targetRank - 1
+      const otherIds = seats.slice(1).map((s) => s.id)
+      const winners = new Set(otherIds.slice(0, higherCount))
+      draft.fixtures = []
+      for (let r = 1; r <= DRAFT_SWISS_ROUNDS; r++) {
+        // 构造本轮 4 场：让 winners 永远 5:0 赢，玩家对非 winners 赢、对 winners 输，其余非 winners 0:5 输
+        // 最简单确定性方案：直接按排名给各队分配确定比分
+        const ordered = [
+          ...otherIds.slice(0, higherCount),
+          'player',
+          ...otherIds.slice(higherCount),
+        ]
+        // 第 r 轮用轮转配对：前 4 对后 4 或邻近配对，只要排名靠前者总赢且净胜球递减即可
+        for (let i = 0; i < 4; i++) {
+          const topIdx = i
+          const botIdx = 7 - i
+          draft.fixtures.push({
+            id: `r${r}-m${i}`,
+            round: r,
+            homeId: ordered[topIdx],
+            awayId: ordered[botIdx],
+            played: true,
+            // 排名越靠前，进球越多、失球越少，确保 8 队严格按 ordered 顺序排列
+            score: { home: 9 - topIdx, away: 0 },
+          })
+        }
+      }
+      // 额外微调：对后 4 名（idx 4..7）而言，idx 4 需要排在 idx 5..7 前面；上面 botIdx 分别是 7,6,5,4 失球分别是 9,8,7,6，
+      // 因此 idx 4 净胜球 -6 > idx 5 (-7) > idx 6 (-8) > idx 7 (-9)，严格单调！
+      expect(winners.size).toBe(higherCount)
+      uiGame.seasonEvents = {
+        version: 1,
+        seasonIndex: DRAFT_EVENT_MIN_SEASON,
+        dailyAttempts: { day: 1, used: 0 },
+        penalty: { cleared: 0 },
+        ...(uiGame.seasonEvents ?? {}),
+        draft,
+      }
+      expect(computeDraftStandings(draft).find((r) => r.isPlayer)?.rank).toBe(targetRank)
+    }
+
+    // 1) 首轮第 4 名：正常领取 500,000 金币 + 140 点券
+    setupFinishedRank(4)
+    const bal0 = uiGame.economy!.balance
+    const pts0 = shopPointsOf(uiGame)
+    const htmlRank4 = renderSeasonEvents()
+    expect(htmlRank4).toContain('本轮实际可领')
+    expect(htmlRank4).toContain('500,000 金币')
+    expect(htmlRank4).toContain('+140 商店点券')
+
+    const claim1 = applySeasonEventAction(uiGame, { action: 'draft_claim_reward' }, now)
+    expect(claim1).toEqual({ ok: true, moneyDelta: DRAFT_RANK_REWARDS[4].money, pointsDelta: DRAFT_RANK_REWARDS[4].shopPoints })
+    expect(uiGame.economy!.balance).toBe(bal0 + DRAFT_RANK_REWARDS[4].money)
+    expect(shopPointsOf(uiGame)).toBe(pts0 + DRAFT_RANK_REWARDS[4].shopPoints)
+    // 同轮重复领奖被拒
+    expect(applySeasonEventAction(uiGame, { action: 'draft_claim_reward' }, now).ok).toBe(false)
+
+    // 2) 第 2 轮开新轮但只拿到第 5 名（低名次、rewardClaimed=false）：不能再返回 ok:true + 0，直接拒绝且按钮禁用
+    setupFinishedRank(5)
+    expect(previewDraftRankReward(uiGame, 5).hasAnyReward).toBe(false)
+    const htmlRank5 = renderSeasonEvents()
+    expect(htmlRank5).toContain('本季同档/更高奖励已领')
+    expect(htmlRank5).toContain('data-action="draft-claim-reward" disabled')
+    const balBeforeNoDelta = uiGame.economy!.balance
+    const ptsBeforeNoDelta = shopPointsOf(uiGame)
+    const claimNoDelta = applySeasonEventAction(uiGame, { action: 'draft_claim_reward' }, now)
+    expect(claimNoDelta.ok).toBe(false)
+    expect(claimNoDelta.error).toContain('第 4 名')
+    expect(uiGame.economy!.balance).toBe(balBeforeNoDelta)
+    expect(shopPointsOf(uiGame)).toBe(ptsBeforeNoDelta)
+    expect(uiGame.seasonEvents!.draft!.rewardClaimed).toBe(false)
+
+    // 3) 第 3 轮冲上第 2 名：可补领差额（+400,000 金币 / +100 点券）+ 自选彩书；同时验证已拥有旧选中项自动回退
+    addLegendBook(uiGame, 'lg_calm_mind', 'rainbow')
+    ui.draftChosenBookId = 'lg_calm_mind'
+    setupFinishedRank(2)
+    const htmlRank2 = renderSeasonEvents()
+    expect(htmlRank2).toContain('补领名次差额奖励')
+    expect(htmlRank2).toContain('400,000 金币')
+    expect(htmlRank2).toContain('+100 商店点券')
+    expect(htmlRank2).toMatch(/<option value="lg_vision_master" selected /)
+    const claim2 = applySeasonEventAction(uiGame, { action: 'draft_claim_reward', bookId: 'lg_vision_master' }, now)
+    expect(claim2).toEqual({
+      ok: true,
+      moneyDelta: DRAFT_RANK_REWARDS[2].money - DRAFT_RANK_REWARDS[4].money,
+      pointsDelta: DRAFT_RANK_REWARDS[2].shopPoints - DRAFT_RANK_REWARDS[4].shopPoints,
+      bookId: 'lg_vision_master',
+    })
+    expect(hasLegendBook(uiGame, 'lg_vision_master', 'rainbow')).toBe(true)
+
+    // 4) 第 4 轮登顶第 1 名：彩书本季已领，仅补领第 1 与第 2 名差额（+300,000 金币 / +80 点券），不要求选书
+    setupFinishedRank(1)
+    const preview1 = previewDraftRankReward(uiGame, 1)
+    expect(preview1.canClaimBook).toBe(false)
+    expect(preview1.moneyDelta).toBe(DRAFT_RANK_REWARDS[1].money - DRAFT_RANK_REWARDS[2].money)
+    expect(preview1.totalPointsDelta).toBe(DRAFT_RANK_REWARDS[1].shopPoints - DRAFT_RANK_REWARDS[2].shopPoints)
+    const claim3 = applySeasonEventAction(uiGame, { action: 'draft_claim_reward' }, now)
+    expect(claim3).toEqual({
+      ok: true,
+      moneyDelta: DRAFT_RANK_REWARDS[1].money - DRAFT_RANK_REWARDS[2].money,
+      pointsDelta: DRAFT_RANK_REWARDS[1].shopPoints - DRAFT_RANK_REWARDS[2].shopPoints,
+    })
+
+    // 5) 第 5 轮再次第 1 名：已拿过最高名次全部奖励，拒绝重复领取
+    setupFinishedRank(1)
+    const claimRepeatTop = applySeasonEventAction(uiGame, { action: 'draft_claim_reward' }, now)
+    expect(claimRepeatTop.ok).toBe(false)
+    expect(claimRepeatTop.error).toContain('第 1 名')
+
+    // 6) 新存档 3 本彩书全拥有时首轮第 1 名：折算 +300 点券纳入 pointsDelta，UI 不再渲染全禁用下拉框
+    startOfflineGame()
+    uiGame.season.index = DRAFT_EVENT_MIN_SEASON
+    if (uiGame.world) {
+      uiGame.world.seasonIndex = DRAFT_EVENT_MIN_SEASON
+      uiGame.world.seasonStartedAt = now - 60_000
+    }
+    for (const id of DRAFT_REWARD_BOOKS) addLegendBook(uiGame, id, 'rainbow')
+    setupFinishedRank(1)
+    const allOwnedHtml = renderSeasonEvents()
+    expect(allOwnedHtml).not.toContain('id="draft-reward-book"')
+    expect(allOwnedHtml).toContain(`+${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 商店点券`)
+    const ptsBeforeAllOwned = shopPointsOf(uiGame)
+    const claimAllOwned = applySeasonEventAction(uiGame, { action: 'draft_claim_reward' }, now)
+    expect(claimAllOwned).toEqual({
+      ok: true,
+      moneyDelta: DRAFT_RANK_REWARDS[1].money,
+      pointsDelta: DRAFT_RANK_REWARDS[1].shopPoints + DUPLICATE_ALL_BOOKS_SHOP_POINTS,
+      bookFallbackPoints: DUPLICATE_ALL_BOOKS_SHOP_POINTS,
+    })
+    expect(shopPointsOf(uiGame)).toBe(ptsBeforeAllOwned + DRAFT_RANK_REWARDS[1].shopPoints + DUPLICATE_ALL_BOOKS_SHOP_POINTS)
+    ui.draftChosenBookId = null
   })
 })

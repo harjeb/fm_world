@@ -2,6 +2,23 @@
 
 目标：让真实球星的**每项属性上限**来自真实数据，而不是按风格猜。
 
+## FM27 真实球星扩容
+
+新增 200 名 FM27 在库球员，身份以本地 Steam 安装的 `2700` 数据库核对，国籍、惯用脚、身高和细分位置参考 [FM27 公开分位置名单](https://sortitoutsi.net/football-manager-shortlists)。只保留筛选后的球员身份和基础资料；不提交原始数据库，不复制原始年龄、CA、PA 或逐项属性。新球星和原有真实球星使用同一套 16–26 岁开局年龄规则；星级、初始能力、特性和上限沿用本作规则。
+
+- 清单：`src/game/data/fm27-stars.ts`，新增真实球星 ID 为 `p501`–`p700`。主位置分布：门将 20、中卫 36、边后卫 32、边锋 36、中场 41、中锋 35。旧 ID、属性生成逻辑、初始俱乐部球星分配不变。
+- 新世界或联机旧世界启动时，新球员进入现有 28 天自由市场轮换。离线旧世界沿用换季时的球星补齐流程。不会把 200 人同时常驻挂牌，也不改变 AI 非卖品规则。
+- 本批 200 人的平均开局 CA 约为 250。上一版已到 250 的球员不再上调；低于 250 的球员越低补得越多，不拉成同一数值。只调整未培养的主属性，不提升隐藏属性、个人属性上限或 PA，也不改原有 500 人。
+- 新特性单独写入 `src/game/data/star-traits-fm27.generated.ts`；用 `npm run traits:gen -- --fm27` 重新生成，不覆盖旧 500 人的特性。
+
+在项目目录运行：
+
+```powershell
+npm test -- tests/fm27-stars.test.ts tests/curated-profiles.test.ts tests/club-preview.test.ts tests/core.test.ts tests/world.test.ts tests/unique-players.test.ts tests/star-traits.test.ts tests/ai-club.test.ts -t 'FM27 star expansion|手工画像|选队预览|700 real stars|初始 CA|创建冠军/一级/二级|adds the new stars|500 名球星每人一个|reconcileWorldStars' --maxWorkers=2
+```
+
+预期：新旧 700 个真实球星 ID 都唯一，旧世界首次补齐缺少的新球星，重复启动不再发放；原 500 人的属性快照依旧一致。
+
 ## 一、`AUTFabis FM24 Data Spreadsheet v2.rar` 里有什么
 
 | 文件 | 实际内容 |

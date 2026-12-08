@@ -1,6 +1,7 @@
 import { starTraitOf, type PassScope, type ShotScope } from '../data/star-traits.ts'
 import { ROLES } from '../data/roles.ts'
 import type { DebuffChannel } from '../data/shop-debuff-skills.ts'
+import { injuryRecoveryDaysWithSkills, injuryRiskScale, type InjuryContactKind } from './injury-skills.ts'
 import { hasShopDebuff, strongestDebuff, type DebuffContact } from './shop-debuffs.ts'
 import type { GoalDetail, ShotChanceDetail, SkillId } from '../types.ts'
 import { injuryProneness, injuryRecoveryDays, injuryRisk } from '../injury.ts'
@@ -27,7 +28,11 @@ import type { PlayWindow } from './imprint-play.ts'
 import { styleImprintTier } from '../style-imprint.ts'
 import { halfTurnAt, halfTurnReceiveBonus, touchlineLockAt } from './style-imprint-actions.ts'
 import type { MatchPlayerState, MatchSide, MatchTeamState } from './types.ts'
-import { matchEnvironmentPhysics } from './environment.ts'
+import {
+  effectiveWeatherKeeperCatchDelta,
+  effectiveWeatherReceptionScale,
+  matchEnvironmentPhysics,
+} from './environment.ts'
 
 /**
  * 结算内核：球场上每个“接触点”的成败概率与解释（传球、过人、射门、争顶、犯规、牌、伤病）。
@@ -1276,8 +1281,10 @@ export class SettlementKernel {
   /** 传成功之后，接球人离落点多远以内还接得住（超过就变成落点争抢）。传中落点本来就在人群里，放宽。 */
   receptionReach(receiver: MatchPlayerState, type: PassType | undefined): number {
     const base = type === 'cross' ? 8 : 3.4 + this.ratings.eff(receiver, 'anticipation') * 0.02
-    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1）。
-    const weatherScale = matchEnvironmentPhysics(this.hooks.environment).receptionScale
+    // 雨天湿球 / 雪天打滑：可控距离按天气倍率收缩（标准晴天为 1），经全天候训练基地与主场适应减免。
+    const baseWeatherScale = matchEnvironmentPhysics(this.hooks.environment).receptionScale
+    const receiverTeam = this.ratings.teamOf?.(receiver.side)
+    const weatherScale = effectiveWeatherReceptionScale(baseWeatherScale, receiverTeam?.weatherStage, !!receiverTeam?.weatherHomeAdvantage)
     const magnet = !this.hooks.legacyRules && receiver.skills.includes('sh_ball_magnet')
     if (magnet) this.hooks.markSkill(receiver, 'sh_ball_magnet', true, true)
     const reach = base
@@ -1386,8 +1393,10 @@ export class SettlementKernel {
     const rCatch = !this.hooks.legacyRules
       ? reserveKeeperCatchBonus(gk, shooter, this.ratings.teamOf?.(shooter.side), (this.ratings.matchProgress?.() ?? 0) >= 75 / 90, this.hooks.markSkill)
       : 0
-    // 雨天湿球：门将抱稳概率下降（标准晴天为 0）。
-    const wet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
+    // 雨天湿球：门将抱稳概率下降（标准晴天为 0），经全天候训练基地与主场适应减免。
+    const baseWet = matchEnvironmentPhysics(this.hooks.environment).keeperCatchDelta
+    const gkTeam = this.ratings.teamOf?.(gk.side)
+    const wet = effectiveWeatherKeeperCatchDelta(baseWet, gkTeam?.weatherStage, !!gkTeam?.weatherHomeAdvantage)
     return clamp(0.35 + diff + (skill ? 0.08 * skillTierMultiplier(gk, 'gk_safe_hands') : 0) + (sggk ? 0.1 * skillTierMultiplier(gk, 'ct_sggk') : 0) + rCatch + wet, 0.12, 0.92)
   }
 
@@ -1464,23 +1473,24 @@ export class SettlementKernel {
   }
 
   /** 一次身体接触后这名球员受伤的概率（体能、伤病体质、技能、球星特性）。同一个人的所有球员卡共享 personId。 */
-  injuryOdds(player: MatchPlayerState): { personId: string; risk: number } {
+  injuryOdds(player: MatchPlayerState, contact?: InjuryContactKind): { personId: string; risk: number } {
     const personId = player.personId ?? player.sourceId
     const prone = injuryProneness(personId)
     const fatigue = clamp(1 - player.stamina / Math.max(1, player.maxStamina), 0, 1)
     const baseRisk = injuryRisk(prone, fatigue, false)
     const injuryTrait = starTraitOf(player.traitId)
-    const risk = (player.skills.includes('injury_prevention')
+    const baseAfterPrevention = player.skills.includes('injury_prevention')
       ? baseRisk - (baseRisk - injuryRisk(prone, fatigue, true)) * skillTierMultiplier(player, 'injury_prevention')
-      : baseRisk) * (injuryTrait?.kind === 'injury' ? 1 - injuryTrait.risk / 100 : 1)
+      : baseRisk
+    const risk = baseAfterPrevention
+      * (injuryTrait?.kind === 'injury' ? 1 - injuryTrait.risk / 100 : 1)
+      * injuryRiskScale(player, this.ratings.teamOf?.(player.side), contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
     return { personId, risk }
   }
 
-  recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState): number {
+  recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState, contact?: InjuryContactKind): number {
     const days = injuryRecoveryDays(rng, false)
-    if (!player.skills.includes('injury_resilience')) return days
-    const silverDays = Math.max(1, Math.ceil(days * 0.7))
-    return Math.max(1, Math.ceil(days - (days - silverDays) * skillTierMultiplier(player, 'injury_resilience')))
+    return injuryRecoveryDaysWithSkills(days, player, contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
   }
 
   /** 点球大战的主罚顺序：场上外场球员按 射术 + 镇定 从高到低。 */
@@ -1562,8 +1572,13 @@ export class SettlementKernel {
     for (const player of attacking.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, point)
-      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1）。
-      if (dist <= 13 * matchEnvironmentPhysics(this.hooks.environment).longBallReceptionScale) {
+      // 沙尘暴只影响长高球的接应：争顶池半径按环境倍率收缩（标准环境为 1），经全天候训练基地与主场适应减免。
+      const longBallScale = effectiveWeatherReceptionScale(
+        matchEnvironmentPhysics(this.hooks.environment).longBallReceptionScale,
+        attacking.weatherStage,
+        !!attacking.weatherHomeAdvantage,
+      )
+      if (dist <= 13 * longBallScale) {
         const rawWeight =
           (simV2 ? 0.40 : 0.45) * this.ratings.eff(player, 'heading', { aerial: true }) +
           (simV2 ? 0.35 : 0.25) * this.ratings.eff(player, 'strength', { aerial: true }) +

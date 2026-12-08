@@ -32,6 +32,8 @@ it('shares authoritative cross-division offers and commits a purchase only once'
   expect(candidates.length).toBeGreaterThan(0)
   expect(candidates[0].player).not.toHaveProperty('potential')
   expect(candidates[0]).toHaveProperty('demands')
+  expect(typeof candidates[0].wage).toBe('number')
+  expect(candidates[0].wage).toBeGreaterThan(0)
   const saved = structuredClone(game.game)
   saved.roster.push(candidates[0].player)
   expect((await req('/api/game', a.token, { game: saved, baseRevision: game.revision }, 'PUT')).status).toBe(400)
@@ -49,6 +51,7 @@ it('shares authoritative cross-division offers and commits a purchase only once'
   const before = (await req('/api/game', a.token)).data.game
   const failed = await req('/api/transfer/ai-buy', a.token, { ...deal, offer: 1 })
   expect(failed.status).toBe(400)
+  expect(failed.data.game).toBeUndefined()
   expect((await req('/api/game', a.token)).data.game.roster).toEqual(before.roster)
   // 模拟卖方此前签入过这名球员：卖出后不能再由 AI 签约账本把他恢复。
   await app!.flush(); await app!.shutdown()

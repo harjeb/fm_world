@@ -2,6 +2,7 @@ import type { BaseTraitId, LegendSkillId, SkillId, SkillTier, TraitEffect, Trait
 import { MAIN_ATTR_SCALE } from '../scale.ts'
 import { TRAITS } from './skills.ts'
 import { isShopDebuffSkill, shopDebuffEffectText } from './shop-debuff-skills.ts'
+import { isShopInjuryAuxSkill, shopInjuryAuxEffectText } from './shop-injury-skills.ts'
 import { LEGEND_SKILLS } from './legend-skills.ts'
 import { PEAK_SKILLS } from './peak-skills.ts'
 import { starTraitOf, starTraitText } from './star-traits.ts'
@@ -118,7 +119,7 @@ const LEGEND_SKILL_EFFECTS: Record<LegendSkillId, (rainbow: boolean) => string> 
   lg_fast_learner: (r) => r ? '大成功/完美概率 +7pp。' : '大成功/完美概率 +5pp。',
   lg_physical_gift: (r) => r ? '身体类成长 +28%。' : '身体类成长 +20%。',
   lg_technical_gift: (r) => r ? '技术类成长 +28%。' : '技术类成长 +20%。',
-  lg_ceiling_break: (r) => r ? '主属性上限 +280（最多 1500）。' : '主属性上限 +200（最多 1500）。',
+  lg_ceiling_break: (r) => r ? '主属性上限 +70（最多 2000）。' : '主属性上限 +50（最多 2000）。',
   lg_iron_constitution: (r) => r ? '训练体力消耗 -28%。' : '训练体力消耗 -20%。',
   lg_recovery_pro: (r) => r ? '休息恢复 +42%。' : '休息恢复 +30%。',
   lg_match_ready: (r) => r ? '比赛成长 +35%。' : '比赛成长 +25%。',
@@ -168,6 +169,7 @@ const LEGEND_SKILL_EFFECTS: Record<LegendSkillId, (rainbow: boolean) => string> 
 
 export function skillEffectText(id: SkillId, tier: SkillTier = 'silver'): string {
   if (isShopDebuffSkill(id)) return shopDebuffEffectText(id, TIER_MULTIPLIER[tier])
+  if (isShopInjuryAuxSkill(id)) return shopInjuryAuxEffectText(id, TIER_MULTIPLIER[tier])
   const fn = SKILL_EFFECTS[id]
   if (fn) return fn(TIER_MULTIPLIER[tier])
   const legendFn = LEGEND_SKILL_EFFECTS[id as LegendSkillId]

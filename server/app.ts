@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { discardHealedInjuries, preserveRewardAuthority } from './reward-authority.ts'
 import { PUBLIC_CLUB_COSMETIC_FIELDS, equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
-import { healMinorInjury, personKey } from '../src/game/injury.ts'
+import { healMinorInjury, personKey, useProMedicalTeam } from '../src/game/injury.ts'
 import {
   buildGameDelta,
   compareTeamPlayers,
@@ -26,11 +26,12 @@ import {
 import { createInitialGame, GAME_VERSION, upgradeLegacySignatures } from '../src/game/state.ts'
 import { addTrainedCard, cardRecyclePoints, ensureCards, equipCard, playerCards, recyclePlayerCards, renameCard, repairCardSeq, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
-import { syncPeakKitRewards } from '../src/game/peak-milestones.ts'
+import { stampValuationSince } from '../src/game/market-valuation.ts'
+import { syncPeakKitRewards, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
-import { PEAK_REWARD_STAGE, claimPeakReward, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
+import { PEAK_REWARD_STAGE, claimPeakReward, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { WAGE_CAP } from '../src/game/wages.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeSharedWorldNames, upgradeStarTraits } from '../src/game/names.ts'
@@ -59,7 +60,7 @@ import { classicJobId, refreshClassicCup } from './classic-cup-scheduler.ts'
 import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
-import { FACILITIES, awardRoundIncome, awardSeasonPrize, economyOf, matchPerformanceOf, payWageBill, upgradeFacility, type FacilityId } from '../src/game/economy.ts'
+import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
@@ -85,12 +86,12 @@ import { lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { aiAuctionCommitments, aiAuctionCommitmentId, aiOfferCommitments, type AITransferCommitment } from '../src/game/ai-transfer-commitments.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, catchUpExpansionAIClub, recoverWipedAITeamCards, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
-import { aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer } from '../src/game/transfer-contracts-loans.ts'
@@ -98,11 +99,12 @@ import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
-import { noteAIBuy } from '../src/game/transfer-rules.ts'
+import { aiBuysLeft, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
 import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
-import { runAutoTraining, startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
+import { startChallengeWithOpponent, startLegendChallenge, startPeakChallenge, startTrainingWithSupport } from '../src/game/actions.ts'
+import { applyBatchTrainingWorkerResult, buildTrainingGameSnapshot, TrainingWorkerPool } from './training-pool.ts'
 import { trainingActionsTotal } from '../src/game/training.ts'
 import { cancelUnfinishedTraining, cardDisplayCA, normalizeRecycleRule, unfinishedTrainingSnapshot } from '../src/game/batch-training.ts'
 import { awardAISeasonCup, awardSeasonCupChampion, awardSeasonCupMatch, backfillAISeasonCupBooks } from '../src/game/season-cup-rewards.ts'
@@ -122,15 +124,18 @@ import { SPECTATE_DANMAKU_MAX, SPECTATE_STATE_DANMAKU_LIMIT, normalizeSpectateDa
 import { awardLeagueBookDrops } from '../src/game/league-book-drops.ts'
 import { awardSeasonShopPoints, buyShopBook, buyShopItem } from '../src/game/shop.ts'
 import { isShopDebuffSkill } from '../src/game/data/shop-debuff-skills.ts'
+import { isShopInjuryAuxSkill } from '../src/game/data/shop-injury-skills.ts'
 import { ACHIEVEMENT_RAINBOW_BOOK_IDS, claimAchievement, claimAllAchievements, ensureAchievements, syncAIClubDevelopmentAchievements, syncUnlockedAchievements, syncWorldAIAchievements, unlockedAIAchievementTitles } from '../src/game/achievements.ts'
 import {
   grantBoardBugCompensation,
   grantLiveMatchBugCompensation,
   markBoardTrustRecoveryProcessed,
   markLiveMatchBugCompensationProcessed,
+  markMissedBoardTrustRecoveryProcessed,
   markRenewalWageRecalibrationProcessed,
   recalibrateLegacyRenewalWages,
   restoreBoardTrustAfterBug,
+  restoreMissedBoardTrustAfterHandover,
 } from '../src/game/compensation.ts'
 import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChemistry, mergeChemistryTraining } from '../src/game/chemistry.ts'
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
@@ -140,7 +145,21 @@ import { validateBackupTactics, validateMatchPlanRules } from '../src/game/pes/t
 import { simulateAITrainingSession } from '../src/game/ai-training.ts'
 import { settleSquadEnergy } from '../src/game/energy.ts'
 import { TRAINING_ENERGY_COST } from '../src/game/training.ts'
-import { SCOUT_LEVELS, startScouting, deleteScoutReport, visibleScoutReports, scoutKeepsOnMarket } from '../src/game/scouting.ts'
+import {
+  SCOUT_LEVELS,
+  SCOUT_EXPEDITION_LEVELS,
+  effectiveScoutFee,
+  startScouting,
+  deleteScoutReport,
+  backfillScoutHiddenCeilings,
+  visibleScoutReports,
+  scoutKeepsOnMarket,
+  isScoutExpeditionPosition,
+  startScoutExpedition,
+  validateScoutExpeditionLaunch,
+  deleteScoutExpedition,
+  visibleScoutExpeditions,
+} from '../src/game/scouting.ts'
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
@@ -195,6 +214,11 @@ export const AI_TAKEOVER_INACTIVE_MS = 3 * 24 * 60 * 60_000
 export const IDLE_COACH_RELEASE_MS = 7 * 24 * 60 * 60_000
 /** 永久保留名单（忽略大小写）：名单内用户永远不会被 7 天未上线清理或回收球队席位；可通过 FM_PROTECTED_USERS 追加。 */
 export const PROTECTED_USERNAMES: readonly string[] = ['harjeb']
+/** 单 IP 历史累计默认最多注册 3 个账号；单 IP 每次注册默认冷却 10 分钟；全服默认 1 分钟内最多注册 1 个账号。 */
+export const DEFAULT_REGISTER_MAX_PER_IP = 3
+export const DEFAULT_REGISTER_IP_COOLDOWN_MS = 10 * 60 * 1000
+export const DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS = 60 * 1000
+export const DEFAULT_REGISTRATION_PREVIEW_LIMIT_PER_10S = 30
 const IDLE_SWEEP_INTERVAL_MS = 5 * 60_000
 const ONLINE_PERSIST_INTERVAL_MS = 5 * 60_000
 
@@ -229,6 +253,14 @@ export type AppServerOptions = {
   turnstileSiteKey?: string
   /** 单 IP 每小时注册次数上限；0 或不填表示不限。 */
   registerLimitPerHour?: number
+  /** 单 IP 历史累计最多允许注册账号数；0 或不填表示不限。 */
+  registerMaxPerIp?: number
+  /** 同一 IP 注册成功后的冷却间隔（毫秒）；0 或不填表示不限。 */
+  registerIpCooldownMs?: number
+  /** 全服两次成功注册之间的全局冷却间隔（毫秒）；0 或不填表示不限。 */
+  registerGlobalCooldownMs?: number
+  /** 注册可选球队列表接口单 IP 每 10 秒请求上限；0 表示不限，默认 30。 */
+  registrationPreviewLimitPer10s?: number
   /** 额外永久保留用户名单（与 PROTECTED_USERNAMES 合并，忽略大小写，永不因离线被清理）。 */
   protectedUsernames?: readonly string[]
   /** 测试用内存压力钩子；省略时按 RSS / 堆占比 / 可用物理内存自动判定。 */
@@ -313,6 +345,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const turnstileSecret = options.turnstileSecret?.trim() ?? ''
   const turnstileSiteKey = options.turnstileSiteKey?.trim() ?? ''
   const registerLimitPerHour = Math.max(0, Math.trunc(options.registerLimitPerHour ?? 0))
+  const registerMaxPerIp = Math.max(0, Math.trunc(options.registerMaxPerIp ?? 0))
+  const registerIpCooldownMs = Math.max(0, Math.trunc(options.registerIpCooldownMs ?? 0))
+  const registerGlobalCooldownMs = Math.max(0, Math.trunc(options.registerGlobalCooldownMs ?? 0))
+  const registrationPreviewLimitPer10s = options.registrationPreviewLimitPer10s === undefined
+    ? DEFAULT_REGISTRATION_PREVIEW_LIMIT_PER_10S
+    : Math.max(0, Math.trunc(options.registrationPreviewLimitPer10s))
   const protectedUsernameKeys = new Set(
     [...PROTECTED_USERNAMES, ...(options.protectedUsernames ?? [])]
       .map((name) => name.trim().toLowerCase())
@@ -345,6 +383,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const resourcePatchCovers = (account: Account, baseRevision: number): boolean =>
     Number.isSafeInteger(baseRevision) && baseRevision <= account.revision &&
     baseRevision >= Math.max(durableRevisionOf(account), projectionRevision.get(account) ?? 0)
+  // 培养热路径只依赖账号自身持久化状态与球员精力/体能，不因纯共享世界投影（projectionRevision）刷新而退化为 730KB 整档 GET。
+  const trainingPatchCovers = (account: Account, baseRevision: number): boolean =>
+    Number.isSafeInteger(baseRevision) && baseRevision <= account.revision &&
+    baseRevision >= durableRevisionOf(account)
   const flushEphemeralRevisions = () => {
     if (ephemeralRevisionDirty.size === 0) return
     for (const account of db.accounts) {
@@ -384,6 +426,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       release()
     }
   }
+  async function withAccountSlot<T>(accountId: string, fn: () => Promise<T>): Promise<T> {
+    const release = await acquireAgentSlot(accountId)
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+  const trainingWorker = new TrainingWorkerPool()
   const worldPath = path.join(dataDir, WORLD_FILE)
   const worldDualWrite = options.worldDualWrite === true
   const worldExportIntervalMs = options.worldExportIntervalMs ?? 0
@@ -434,7 +485,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     aiCardSkillsVersion: loadedWorld ? loadedWorld.aiCardSkillsVersion : 1,
     aiTierIncomeBackfillVersion: loadedWorld ? loadedWorld.aiTierIncomeBackfillVersion : 1,
     aiRolloverRecoveryVersion: loadedWorld ? loadedWorld.aiRolloverRecoveryVersion : 2,
-    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 2,
+    boardRankCalibrationVersion: loadedWorld ? loadedWorld.boardRankCalibrationVersion : 3,
     offerFloodCleanupVersion: loadedWorld ? loadedWorld.offerFloodCleanupVersion : 1,
     youthAttrBalanceVersion: loadedWorld ? loadedWorld.youthAttrBalanceVersion : 1,
     freeMarketDay: loadedWorld?.freeMarketDay,
@@ -654,19 +705,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   // 统一迁移账号与共享世界的实时球员；已锁定的比赛任务、回放和杯赛开赛快照不改。
+  let sharedTeamsReconciled = false
   for (const account of db.accounts) {
     const posChanged = account.game ? migratePositionProfiles(account.game) : false
     const keeperChanged = account.game ? upgradeStarTraits(account.game) : false
     const wageFixed = account.game ? repairInflatedContractWages(account.game.roster) : false
     const peakBaseFixed = account.game ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
-    if (peakBaseFixed && account.game) {
+    const ceilingBreakFixed = account.game ? reconcileCeilingBreakCards(account.game) : false
+    if ((peakBaseFixed || ceilingBreakFixed) && account.game) {
       const clubId = ownedClubId(account)
       const sharedTeam = clubId ? sharedWorld.teams?.[clubId] : undefined
       if (sharedTeam) {
         const byId = new Map(account.game.roster.map((player) => [player.id, player]))
         for (let i = 0; i < sharedTeam.players.length; i++) {
           const updated = byId.get(sharedTeam.players[i].id)
-          if (updated) sharedTeam.players[i] = structuredClone(updated)
+          if (updated) {
+            sharedTeam.players[i] = structuredClone(updated)
+            sharedTeamsReconciled = true
+          }
         }
       }
     }
@@ -685,13 +741,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
     }
-    if (posChanged || keeperChanged || wageFixed || peakBaseFixed || renewalRecal.adjusted > 0) {
+    if (posChanged || keeperChanged || wageFixed || peakBaseFixed || ceilingBreakFixed || renewalRecal.adjusted > 0) {
       account.revision++
       account.lastUserRevision = account.revision
       persistAccount(account)
     } else if (renewalRecal.processed) {
       account.revision++
       persistAccount(account)
+    }
+  }
+  let aiCeilingBreakReconciled = false
+  for (const club of sharedWorld.world.clubs) {
+    if (club.isPlayer || sharedWorld.owners[club.id]) continue
+    if (reconcileAIClubCeilingBreak(club.id, sharedWorld.aiClubs?.[club.id], sharedWorld.teams?.[club.id])) {
+      aiCeilingBreakReconciled = true
     }
   }
   for (const team of Object.values(sharedWorld.teams ?? {})) {
@@ -848,7 +911,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
     }
   }
-  // 启动时核对全服 500 名真实球星归属与守恒：同步 AI 购入但未登记的球星，并找回因旧版换季漏记失踪的球星。
+  // Reconcile the real-player registry, including entries added since the save was written.
   sharedWorld.reserveStars ??= []
   const startupOwnerIds = new Set(Object.values(sharedWorld.owners))
   const starAudit = reconcileWorldStars({
@@ -867,7 +930,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   const reconciledStars = starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0
   // 以前 AI 买进来的球员没排进首发（只修“不合法”的阵容），一直坐在名单外：无主的 AI 球队按名单重排一次。
-  // 有教练的球队阵容是教练自己排的，不动。
+  // 有教练的球队阵容是教练自己排的，不动；同时确保所有全服球队（含历史 AI 球队）球衣号码唯一且 AI 无 0 号。
+  let repairedTeamNumbers = false
+  for (const [clubId, team] of Object.entries(sharedWorld.teams ?? {})) {
+    if (team?.players?.length && ensureUniqueShirtNumbers(team.players, { allowZero: !!sharedWorld.owners[clubId] })) {
+      repairedTeamNumbers = true
+    }
+  }
   refreshAILineups(Object.entries(sharedWorld.teams ?? {}).filter(([clubId]) => !sharedWorld.owners[clubId]).map(([, team]) => team))
   syncAllClubLiveTactics(sharedWorld.world, sharedWorld.teams)
   if (!sharedWorld.matchBook) {
@@ -923,7 +992,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     frozenAppearanceCache.set(playerId, { source: raw, frozen })
     return frozen
   }
-  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth
+  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled || repairedTeamNumbers
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -1293,6 +1362,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   const registerAttempts = new Map<string, number[]>()
+  const registrationPreviewAttempts = new Map<string, number[]>()
+  const registeredByIp = new Map<string, number[]>()
+  let lastGlobalRegisteredAt = -Infinity
+  for (const entry of accountStore.loadRegistrationHistory()) {
+    const key = entry.ip.startsWith('::ffff:') ? entry.ip.slice(7).toLowerCase() : entry.ip.toLowerCase()
+    const list = registeredByIp.get(key) ?? []
+    list.push(entry.createdAt)
+    registeredByIp.set(key, list)
+    if (entry.createdAt > lastGlobalRegisteredAt) lastGlobalRegisteredAt = entry.createdAt
+  }
+  const REGISTRATION_CLUBS_CACHE_MS = 2000
+  let registrationClubsCache: { key: string; at: number; clubs: ReturnType<typeof publicWorldClub>[] } | null = null
+  let lastRegistrationClubsAdvanceAt = -Infinity
+  const invalidateRegistrationClubsCache = (): void => {
+    registrationClubsCache = null
+  }
   const credentialFailAttempts = new Map<string, number[]>()
   const CREDENTIAL_FAIL_LIMIT = 10
   const CREDENTIAL_FAIL_WINDOW_MS = 15 * 60 * 1000
@@ -1578,6 +1663,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     log: sharedWorld.auctionLog ?? [],
     version: sharedWorld.marketVersion ?? 1,
   }
+  let cachedSharedPlayerIndex: { key: string; byId: Map<string, Player> } | null = null
+  function resolveSharedPlayer(playerId: string): Player | undefined {
+    let revSum = 0
+    for (const account of db.accounts) revSum += account.revision
+    const key = `${sharedWorldVersion}:${sharedTeamsPublicVersion}:${market.version}:${db.accounts.length}:${revSum}`
+    if (!cachedSharedPlayerIndex || cachedSharedPlayerIndex.key !== key) {
+      const byId = new Map<string, Player>()
+      const record = (player: Player | undefined) => {
+        if (player && !byId.has(player.id)) byId.set(player.id, player)
+      }
+      for (const account of db.accounts) {
+        for (const player of account.game.roster ?? []) record(player)
+        for (const listing of account.game.market?.listings ?? []) record(listing.player)
+      }
+      for (const team of Object.values(sharedWorld.teams ?? {})) {
+        for (const player of team.players ?? []) record(player)
+      }
+      for (const player of market.pool) record(player)
+      for (const player of sharedWorld.reserveStars ?? []) record(player)
+      for (const club of Object.values(sharedWorld.aiClubs ?? {})) {
+        for (const player of club.signings ?? []) record(player)
+      }
+      cachedSharedPlayerIndex = { key, byId }
+    }
+    return cachedSharedPlayerIndex.byId.get(playerId)
+  }
   function persistMarket(): void {
     sharedWorld.freeStars = market.pool
     sharedWorld.auctions = market.auctions
@@ -1657,8 +1768,45 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return [...db.accounts.flatMap(account => aiOfferCommitments(account.game, account.id, at)), ...aiAuctionCommitments(market)]
   }
 
+  function sharedMarketReservations(exceptOffersFrom?: Account, countAuctions = true, includeOffers = true, at = now()) {
+    // 未回复的玩家报价占用资金与在途报价数；领先竞拍同时占用资金和签约/阵容席位。
+    const committed = new Map<string, number>()
+    const pendingSignings = new Map<string, Player[]>()
+    const pendingOfferCounts = new Map<string, number>()
+    if (includeOffers) {
+      for (const account of db.accounts) {
+        if (account === exceptOffersFrom) continue
+        collectAIOfferCommitments(account.game, at, committed)
+        for (const offer of account.game.transferOffers ?? []) {
+          if (offer.status !== 'pending' || offer.expiresAt <= at) continue
+          if (account.game.roster && !account.game.roster.some((player) => player.id === offer.playerId)) continue
+          pendingOfferCounts.set(offer.clubId, (pendingOfferCounts.get(offer.clubId) ?? 0) + 1)
+        }
+      }
+    }
+    if (countAuctions) for (const auction of market.auctions) {
+      const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
+      const player = buyer && market.pool.find(p => p.id === auction.playerId)
+      if (!buyer || !player) continue
+      committed.set(buyer, (committed.get(buyer) ?? 0) + lead.amount)
+      const signings = pendingSignings.get(buyer) ?? []
+      signings.push(player)
+      pendingSignings.set(buyer, signings)
+    }
+    return { committed, pendingSignings, pendingOfferCounts }
+  }
+
   /** 没有教练执教的 AI 俱乐部：共享名册 + 共享账本。ids 给了就只取这几家。 */
-  function sharedMarketClubs(ids?: readonly string[], at = now(), commitments = sharedAICommitments(at)): MarketClub[] {
+  function sharedMarketClubs(
+    ids?: readonly string[],
+    atOrExcept?: number | Account,
+    commitmentsOrAuctions?: AITransferCommitment[] | boolean,
+    includeOffers = true,
+  ): MarketClub[] {
+    const at = typeof atOrExcept === 'number' ? atOrExcept : now()
+    const exceptOffersFrom = typeof atOrExcept === 'object' ? atOrExcept : undefined
+    const commitments = Array.isArray(commitmentsOrAuctions) ? commitmentsOrAuctions : sharedAICommitments(at)
+    const countAuctions = typeof commitmentsOrAuctions === 'boolean' ? commitmentsOrAuctions : true
     const book = sharedWorld.aiClubs ?? {}
     const reserved = new Map<string, AITransferCommitment[]>()
     for (const item of commitments) {
@@ -1666,6 +1814,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (existing) existing.push(item)
       else reserved.set(item.clubId, [item])
     }
+    const reservations = sharedMarketReservations(exceptOffersFrom, countAuctions, includeOffers, at)
     return sharedWorld.world.clubs
       .filter((club) => !club.isPlayer && !sharedWorld.owners[club.id] && (!ids || ids.includes(club.id)))
       .flatMap((club) => {
@@ -1673,8 +1822,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const state = book[club.id]
         if (!team || !state) return []
         const holds = reserved.get(club.id) ?? []
-        return [{ id: club.id, name: team.name, tier: club.tier ?? 'division2', team, state,
-          availability: aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, at), commitments: holds,
+        const pendingSignings = reservations.pendingSignings.get(club.id)
+        const committed = reservations.committed.get(club.id)
+        const pendingOfferCount = reservations.pendingOfferCounts.get(club.id)
+        return [{
+          id: club.id,
+          name: team.name,
+          tier: club.tier ?? 'division2',
+          team,
+          state,
+          availability: aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, at),
+          commitments: holds,
+          ...(pendingSignings ? { pendingSignings } : {}),
+          ...(committed ? { committed } : {}),
+          ...(pendingOfferCount ? { pendingOfferCount } : {}),
         }]
       })
   }
@@ -1687,6 +1848,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (previous >= round) return
     const rounds = Math.min(round - previous, 38)
     sharedWorld.aiRound = round
+    const { committed } = sharedMarketReservations()
     let releases = 0
     let changed = false
     for (const club of sharedWorld.world.clubs) {
@@ -1694,8 +1856,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const state = (book[club.id] ??= createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`)))
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
-      advanceAIClub(state, club, team, rounds, splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`), true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round)
-      syncAIClubDevelopmentAchievements(state, team, now())
+      const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
+      advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round, committed.get(club.id) ?? 0)
+      syncAIClubDevelopmentAchievements(state, team, now(), sharedWorld.world.seasonIndex)
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
       if (`${state.economy.balance}|${state.trained}|${state.upgrades}` !== before) changed = true
@@ -1713,7 +1876,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     ensureAIClubContracts(Object.values(sharedWorld.teams ?? {}), sharedWorld.world.clubs, serverSeason(), sharedWorld.seed)
     aiRenewContractsRound(sharedMarketClubs(undefined, at), serverSeason(), round)
     if (releases) { market.version++; persistMarket(); broadcastMarket() }
-    // 各家 AI 均可向同级或更低级别的俱乐部买人。
+    // 各家 AI 均可向其他级别的俱乐部买人。
     if (worldWindowOpen()) {
       const marketClubs = sharedMarketClubs(undefined, at)
       aiPoachRound({
@@ -1752,6 +1915,31 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return Object.keys(sharedWorld.owners).find((id) => sharedWorld.owners[id] === account.id)
   }
 
+  /** 校验并对当前账号使用专业医疗团队；共享账本由调用方在提交成功后更新。 */
+  function stageProMedicalTeam(account: Account, playerId: string, at: number, locked: boolean):
+    | { ok: true; game: GameState; until: number; injuryKey: string; previousBookUntil: number | undefined; previousHealed: number | undefined }
+    | { ok: false; error: string; game: GameState } {
+    const game = structuredClone(account.game)
+    const player = game.roster.find((item) => item.id === playerId)
+    const book = sharedWorld.matchBook!
+    const injuryKey = player && personKey(player)
+    const sharedUntil = injuryKey ? book.injuries[injuryKey] : undefined
+    if (injuryKey && sharedUntil !== undefined) {
+      const injuries = game.injuries ??= {}
+      injuries[injuryKey] = Math.max(injuries[injuryKey] ?? 0, sharedUntil)
+    }
+    const outcome = useProMedicalTeam(game, playerId, at, locked)
+    if (!outcome.ok) return { ok: false, error: outcome.error, game }
+    return {
+      ok: true,
+      game,
+      until: outcome.until,
+      injuryKey: injuryKey!,
+      previousBookUntil: book.injuries[injuryKey!],
+      previousHealed: book.healedInjuries?.[injuryKey!],
+    }
+  }
+
   function* otherPlayersForYouthNaming(account: Account): IterableIterator<Player> {
     for (const other of db.accounts) {
       if (other !== account && other.game) yield* clubPlayersForYouthNaming(other.game)
@@ -1780,6 +1968,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         medical: 25,
         tacticsStage: 25,
         stadiumStage: 25,
+        weatherStage: 25,
         ai: true,
       }
     }
@@ -1833,6 +2022,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       medical: game ? economyOf(game).medical : sharedWorld.aiClubs?.[clubId]?.economy.medical ?? 1,
       tacticsStage: game ? economyOf(game).tactics : sharedWorld.aiClubs?.[clubId]?.economy.tactics,
       stadiumStage: game ? economyOf(game).stadium : sharedWorld.aiClubs?.[clubId]?.economy.stadium ?? 1,
+      weatherStage: game ? economyOf(game).weather : sharedWorld.aiClubs?.[clubId]?.economy.weather ?? 1,
       // 内部机制：锁定时冻结的本赛季教练磨合名单（见 legend-coach-bond.ts）。
       ...(coachBond.length ? { coachBond } : {}),
       // 锁定时还欠薪：这场只发挥一半。
@@ -2346,7 +2536,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function publicFacilities(economy: AIClubState['economy'] | undefined) {
     if (!economy) return undefined
-    return { stadium: economy.stadium, academy: economy.academy, medical: economy.medical, shop: economy.shop, sponsor: economy.sponsor, psychology: economy.psychology, tactics: economy.tactics }
+    return Object.fromEntries(availableFacilityIds(serverSeason()).map(id => [id, economy[id] ?? STARTING_FACILITY_STAGE]))
   }
   const publicPlayerCA = (player: Player): number => displayCA(caOf(player.attrs, player.positions.GK > 0))
 
@@ -2415,7 +2605,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   // 一次性历史校准：按真实球队 RANK 重新校准本季进行中的董事会目标（已锁定档位只放宽不收紧，不动预算）。
-  if (sharedWorld.boardRankCalibrationVersion !== 2) {
+  if (sharedWorld.boardRankCalibrationVersion !== 3) {
     const startupRatings = boardRatingsByClubId()
     let recalibrated = 0
     for (const account of db.accounts) {
@@ -2433,7 +2623,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         recalibrated++
       }
     }
-    sharedWorld.boardRankCalibrationVersion = 2
+    sharedWorld.boardRankCalibrationVersion = 3
     persistWorld({ world: true })
     if (recalibrated > 0) {
       console.info(`已按球队真实 RANK 重校准 ${recalibrated} 支俱乐部的董事会目标档位`)
@@ -2462,6 +2652,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     persistWorld({ world: true })
     if (cleanedAccounts > 0) {
       console.info(`已清理历史过量报价：整理 ${cleanedAccounts} 个账号，撤回 ${withdrawnOffers} 份重复/过量报价，解除 ${clearedUnhappy} 名球员旧不满状态`)
+    }
+  }
+
+  // 启动幂等补算：为旧版球探报告与旧外派候选补齐个人隐藏属性上限并落盘，避免跨赛区/市场离队后显示为 —。
+  {
+    const backfillAt = now()
+    let backfilledAccounts = 0
+    for (const account of db.accounts) {
+      if (!account.game?.scoutReports?.length && !account.game?.scoutExpeditions?.length) continue
+      if (!backfillScoutHiddenCeilings(account.game, backfillAt, resolveSharedPlayer, { includePending: true })) continue
+      account.revision++
+      persistAccount(account)
+      backfilledAccounts++
+    }
+    if (backfilledAccounts > 0) {
+      console.info(`已为 ${backfilledAccounts} 个账号的历史球探报告与外派记录补齐隐藏属性上限`)
     }
   }
 
@@ -2684,6 +2890,25 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
 
+  function offMarketScoutPool(t: number): Player[] {
+    const keptIds = collectScoutKeptIds(t)
+    const auctionIds = new Set(market.auctions.map((item) => item.playerId))
+    const pool: Player[] = []
+    const seen = new Set<string>()
+    for (const candidate of market.pool) {
+      if (seen.has(candidate.id) || onSomeRoster(candidate.id)) continue
+      if (auctionIds.has(candidate.id) || sharedAvailable(candidate, t, keptIds)) continue
+      seen.add(candidate.id)
+      pool.push(candidate)
+    }
+    for (const candidate of sharedWorld.reserveStars ?? []) {
+      if (seen.has(candidate.id) || onSomeRoster(candidate.id)) continue
+      seen.add(candidate.id)
+      pool.push(candidate)
+    }
+    return pool
+  }
+
   function bidFor(account: Account, playerId: unknown, amount: unknown): BidResult {
     if (typeof playerId !== 'string' || !playerId) return { ok: false, error: '无效的球员 ID' }
     if (account.game.activeMatch && !account.game.activeMatch.context.isLeague) return { ok: false, error: '比赛进行中不能出价' }
@@ -2854,7 +3079,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     broadcastChatAppend(message)
   }
 
-  function answerChatQuestion(account: Account, text: string, assistantTokens: readonly ChatMentionMatch[], share?: ChatAttachment): string | undefined {
+  function answerChatQuestion(account: Account, text: string, assistantTokens: readonly ChatMentionMatch[], share?: ChatAttachment): { error?: string; done?: Promise<void> } {
     let question = ''
     let cursor = 0
     for (const token of assistantTokens) {
@@ -2893,8 +3118,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return [buildAssistantMatchEvidence(record, trace, share?.kind === 'goal' ? share.goalIndex : undefined, entry ? 'published_job' : 'account_archive', publicSharerUsername)]
     }) : undefined
     const result = chatAssistant.ask(account.id, question, share, loadEvidence)
-    if (!result.ok) return result.error
-    void result.answer.then(answer => {
+    if (!result.ok) return { error: result.error }
+    const done = result.answer.then(answer => {
       if (closed) return
       const t = now()
       const clubName = accountClubName(account) || '教练'
@@ -2910,6 +3135,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         mentions: [{ accountId: account.id, clubName }],
       })
     }).catch(() => { console.warn('无法发布小助手回复。') })
+    return { done }
   }
 
   function chatMentionClubs(): { accountId: string; clubName: string }[] {
@@ -2995,7 +3221,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     account: Account,
     rawText: unknown,
     rawShare?: unknown,
-  ): { ok: true; message: ChatMessage; assistantNotice?: string } | { ok: false; error: string; status: number } {
+  ): { ok: true; message: ChatMessage; assistantNotice?: string; assistantDone?: Promise<void> } | { ok: false; error: string; status: number } {
     const parsedShare = parseChatShareRequest(rawShare)
     if (parsedShare === 'invalid') {
       return { ok: false, error: '分享附件格式无效', status: 400 }
@@ -3145,10 +3371,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
     appendPublicChat(message)
-    const assistantNotice = assistantTokens.length
+    const assistant = assistantTokens.length
       ? answerChatQuestion(account, message.text, assistantTokens, share)
       : undefined
-    return { ok: true, message, assistantNotice }
+    return { ok: true, message, assistantNotice: assistant?.error, assistantDone: assistant?.done }
   }
 
   /** 联机改俱乐部名字：最多 8 个字，不能和全服任何其他球队（AI 球队或别的教练的球队）重名。 */
@@ -3227,18 +3453,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function transferOffers(account: Account) {
     const game = transferSnapshot(account)
-    return aiTransferOffers(game).map(({ team, player, asking, terms, blocked }) => ({
-      teamId: team.id,
-      teamName: team.name,
-      player: {
-        ...publicPlayer(untrainedPlayer(player)),
-        ...(player.contract ? { contract: { expiresSeason: player.contract.expiresSeason } } : {}),
-      },
-      asking,
-      terms,
-      blocked,
-      demands: negotiationDemands(game, player),
-    }))
+    return aiTransferOffers(game).map(({ team, player, asking, terms, blocked }) => {
+      const base = untrainedPlayer(player)
+      return {
+        teamId: team.id,
+        teamName: team.name,
+        player: {
+          ...publicPlayer(base),
+          ...(player.contract ? { contract: { expiresSeason: player.contract.expiresSeason } } : {}),
+        },
+        asking,
+        terms,
+        blocked,
+        demands: negotiationDemands(game, player),
+        wage: wageForPlayer(base),
+      }
+    })
   }
 
   /** Agent 球探只读取共享名册/自由市场解析目标；费用和报告仍写入账号自己的存档。 */
@@ -3300,6 +3530,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       publishAccountDeal(account)
       persistWorld()
       publishClub(account)
+      pullSharedTeams(account)
+      pullSharedWorld(account)
+      if (account.game.shared) account.game.reserveStars = frozenSharedReserveStars()
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -3309,31 +3542,56 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
 
-  /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（扣 8% 团结税）；拒绝高价打开办公室对话。 */
-  function answerOffer(account: Account, body: Record<string, unknown>): ServerReply {
+  /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（扣 8% 团结税）；拒绝高价打开办公室对话，可顺手设为非卖品。 */
+  function answerOffer(account: Account, body: Record<string, unknown>, source?: string): ServerReply {
     const offerId = String(body.offerId ?? '')
     const accept = body.accept === true
     const markNotForSale = body.markNotForSale === true
     const offer = account.game.transferOffers?.find((item) => item.id === offerId)
     const at = now()
     const buyer = offer && accept && offer.status === 'pending' ? sharedMarketClubs([offer.clubId], at)[0] : undefined
-    const result = respondToOffer(account.game, offerId, accept, at, buyer, serverSeason(), markNotForSale, settledWorldRound(), account.id)
+    const staged = structuredClone(account.game)
+    const stagedBuyer = buyer
+      ? { ...buyer, team: structuredClone(buyer.team), state: structuredClone(buyer.state) }
+      : undefined
+    const result = respondToOffer(staged, offerId, accept, at, stagedBuyer, serverSeason(), markNotForSale, settledWorldRound(), account.id)
     if (result.ok) {
       if (accept) {
-        if (offer && buyer) {
-          const moved = buyer.team.players.find((p) => p.id === offer.playerId)
-          if (moved) registerAIStar(sharedWorld.world, buyer.id, buyer.team, moved)
+        if (offer && stagedBuyer) {
+          sharedWorld.teams![stagedBuyer.id] = stagedBuyer.team
+          sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
+          const moved = stagedBuyer.team.players.find((p) => p.id === offer.playerId)
+          if (moved) registerAIStar(sharedWorld.world, stagedBuyer.id, stagedBuyer.team, moved)
           sharedTeamsPublicVersion++
         }
+        account.game = staged
+        accountSync.delete(account)
         publishAccountDeal(account)
+        publishClub(account)
         persistWorld()
+        pullSharedTeams(account)
+        pullSharedWorld(account)
+        if (account.game.shared) account.game.reserveStars = frozenSharedReserveStars()
+      } else {
+        staged.world = account.game.world
+        staged.aiTeams = account.game.aiTeams
+        staged.reserveStars = account.game.reserveStars
+        account.game = staged
+        accountSync.delete(account)
+        publishClub(account)
       }
-      publishClub(account)
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
       persistAccount(account)
-      broadcast(account)
+      broadcast(account, source)
+    } else if (result.withdrawn || result.stateChanged) {
+      account.game.transferOffers = staged.transferOffers
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      persistAccount(account)
+      broadcast(account, source)
     }
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
@@ -4214,7 +4472,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     delete game.coachBond
     // Pending reports are deliberately incomplete on the wire, although GameState's
     // offline type describes the complete, server-side report.
-    game.scoutReports = visibleScoutReports(original, now()) as GameState['scoutReports']
+    game.scoutReports = visibleScoutReports(original, now(), resolveSharedPlayer) as GameState['scoutReports']
+    game.scoutExpeditions = visibleScoutExpeditions(original, now(), resolveSharedPlayer) as GameState['scoutExpeditions']
     if (original.transferOffers?.length) {
       game.transferOffers = original.transferOffers.map(({ aiMaxWillingness: _omit, ...rest }) => rest)
     }
@@ -4287,12 +4546,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!group || group.size === 0) return
     for (const client of group) {
       if (client.closed || client.sink.isClosed()) continue
-      // 保存方本地已经是最新状态；回推完整存档只会让页面卡住，但需要同步其增量基线以便下次差分。
+      // 保存方本地已经是最新状态；回推完整存档只会让页面卡住，但需要同步其增量基线，
+      // 并对增量连接发送极简 state-sync 推进浏览器 EventSource 的 Last-Event-ID，
+      // 避免手机端 SSE 断线重连时因停在旧版本而被下发整档快照。
       if (source && client.id === source) {
         if (client.delta) {
-          const projected = projectGame(account, { lazyCup: client.lazyCup, slim: client.slim })
-          client.lastDigest = digestGameSections(projected, fastSectionTokens(account, client.slim))
-          client.lastRevision = account.revision
+          enqueueClientTask(client, () => {
+            if (client.closed || client.sink.isClosed() || pendingAccountCommits.has(account.id)) return
+            const rev = account.revision
+            const projected = projectGame(account, { lazyCup: client.lazyCup, slim: client.slim })
+            client.lastDigest = digestGameSections(projected, fastSectionTokens(account, client.slim))
+            if (client.lastRevision === rev) return
+            client.lastRevision = rev
+            client.sink.writeRaw(`id: ${rev}\ndata: ${JSON.stringify({ type: 'state-sync', revision: rev, source, serverTime: now(), ...buildTokenField() })}\n\n`)
+          })
         }
         continue
       }
@@ -4434,7 +4701,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return changed
   }
 
-  function advanceAccount(account: Account, background = false): boolean {
+  function advanceAccount(account: Account, background = false, getBoardRatings?: () => Readonly<Record<string, number>>): boolean {
     try {
       if (!account.game) return false
       durableRevisionOf(account)
@@ -4449,6 +4716,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
       const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
+      const ceilingBreakRepaired = needsMigration ? reconcileCeilingBreakCards(account.game) : false
       if (sharedWorld.world.seasonCupMode === 1 && account.game.world && !Object.isFrozen(account.game.world) && account.game.world.seasonCupMode !== 1) {
         account.game.world.seasonCupMode = 1
       }
@@ -4459,8 +4727,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? 0
         : grantBoardBugCompensation(account.game, account.createdAt, now())
           + grantLiveMatchBugCompensation(account.game, account.createdAt, now())
-      const boardMultiplierWaived = !isVacantSeat(account.id) && waiveBoardBudgetMultiplierPenalty(account.game)
-      const boardTrustProcessed = !isVacantSeat(account.id) && restoreBoardTrustAfterBug(account.game, now())
+      const boardMultiplierWaived = waiveBoardBudgetMultiplierPenalty(account.game)
+      const boardTrustProcessed = restoreBoardTrustAfterBug(account.game, now())
+      const boardHandoverRestored = restoreMissedBoardTrustAfterHandover(account.game, now())
       const renewalWageRecal = isVacantSeat(account.id)
         ? { processed: false, adjusted: 0 }
         : recalibrateLegacyRenewalWages(account.game, now())
@@ -4497,7 +4766,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         : false
       const boardLocked = syncBoardLockState(account.game)
       const boardPreviewed = account.game.season.finished
-        ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, boardRatingsByClubId())
+        ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, getBoardRatings ? getBoardRatings() : boardRatingsByClubId())
         : false
       const youthAttrsRepaired = repairLegacyYouthAttributes(account.game)
       const youthChanged = settleYouth(account.game, now()) || youthAttrsRepaired
@@ -4508,6 +4777,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || compensationMoney > 0
         || boardMultiplierWaived
         || boardTrustProcessed
+        || boardHandoverRestored
         || renewalWageRecal.processed
         || youthChanged
         || seasonShopAwarded
@@ -4519,6 +4789,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || signaturesAdded
         || cardsAdded
         || peakBaseRepaired
+        || ceilingBreakRepaired
         || pveAdded
         || namesUpgraded
         || traitsUpgraded
@@ -4536,13 +4807,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (changed || economyAdded) durableChanged = true
       // 补算里卖给 NPC 或合同到期的球员，这一步进市场。
       if (absorbInto(account)) durableChanged = true
-      // 报价：过期的按拒绝处理；每轮各无主 AI 球队按缺位和可用资金独立报价。
-      if (expireOffers(account.game, now())) durableChanged = true
+      // 报价：过期的按拒绝处理，买方名额耗尽/阵容满/资金不足或已由玩家接管的自动撤回；每轮各无主 AI 球队按缺位和可用资金独立报价。
+      const pendingOfferList = pendingOffers(account.game)
+      if (pendingOfferList.length > 0) {
+        const offerClubIds = [...new Set(pendingOfferList.map((offer) => offer.clubId))]
+        const offerClubs = sharedMarketClubs(offerClubIds, account, true, false)
+        if (expireOffers(account.game, now(), { clubs: offerClubs, season: serverSeason() })) durableChanged = true
+      }
       const offerKey = `${account.game.season.index}:${account.game.season.round}`
       if (account.offerKey !== offerKey) {
-        account.offerKey = offerKey
-        const at = now()
-        if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, at), season: serverSeason(), round: settledWorldRound(), now: at, seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
+        // 连续离线满 24 小时先不消耗当轮 offerKey；重新上线后仍可按正常规则生成当轮报价。
+        if (!aiOffersPausedForOffline(isAccountOnlineNow(account), account.lastOnlineAt, account.createdAt, now())) {
+          account.offerKey = offerKey
+          const at = now()
+          if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, at), season: serverSeason(), round: settledWorldRound(), now: at, seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
+        }
       }
       if (runAITakeoverUpkeep(account)) durableChanged = true
       if (!durableChanged && !ephemeralChanged) return false
@@ -4557,7 +4836,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         durableRevision.set(account, account.revision)
         if (youthChanged) markYouthChanged(account)
         // 奖励或补偿入账后，旧客户端必须先同步到最新存档。
-        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
+        if (publishedMatches.rewardChanged || seasonShopAwarded || achResult.backfilledMoney > 0 || compensationMoney > 0 || boardMultiplierWaived || boardTrustProcessed || boardHandoverRestored || renewalWageRecal.adjusted > 0 || youthAttrsRepaired) account.lastUserRevision = account.revision
         // lastUserRevision 通常只记录“玩家自己保存”的版本；AI / 共享世界 / 自动结算的改动不算，
         // 否则这些服务端变化会把玩家的下一次保存判成冲突。
         account.updatedAt = now()
@@ -4612,7 +4891,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     withDeferredWorldPersist(() => {
       advanceSharedWorld()
       settleSharedConditions()
-      for (const account of db.accounts) advanceAccount(account, true)
+      let sharedBoardRatings: Readonly<Record<string, number>> | undefined
+      const getBoardRatings = () => (sharedBoardRatings ??= boardRatingsByClubId())
+      for (const account of db.accounts) advanceAccount(account, true, getBoardRatings)
     })
   }
 
@@ -4643,6 +4924,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     accountStore.replaceHolder(account, seat, clubId, name)
     accountSync.delete(account)
     sharedWorld.owners[clubId] = id
+    invalidateRegistrationClubsCache()
     club.name = name
     if (sharedWorld.teams?.[clubId]) sharedWorld.teams[clubId].name = name
     const openingTeam = sharedWorld.cupOpening?.teams[clubId]
@@ -4706,6 +4988,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       economy: source.economy ? structuredClone(source.economy) : undefined,
       board: source.board ? structuredClone(source.board) : undefined,
       shop: source.shop ? structuredClone(source.shop) : undefined,
+      attrBreakthroughBooks: source.attrBreakthroughBooks ? { ...source.attrBreakthroughBooks } : undefined,
       achievements: source.achievements ? structuredClone(source.achievements) : undefined,
       injuries: source.injuries ? { ...source.injuries } : undefined,
       market: source.market ? structuredClone(source.market) : undefined,
@@ -4756,6 +5039,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       economy: source.economy ? structuredClone(source.economy) : undefined,
       board: source.board ? structuredClone(source.board) : undefined,
       shop: source.shop ? structuredClone(source.shop) : undefined,
+      attrBreakthroughBooks: source.attrBreakthroughBooks ? { ...source.attrBreakthroughBooks } : undefined,
       achievements: source.achievements ? structuredClone(source.achievements) : undefined,
       injuries: source.injuries ? { ...source.injuries } : undefined,
       market: source.market ? structuredClone(source.market) : undefined,
@@ -5030,6 +5314,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       try { matchQueue.prunePublishedBefore(next.seasonIndex) }
       catch (error) { console.error('换季后的比赛任务清理失败', error) }
       sweepIdleCoaches(now())
+      invalidateRegistrationClubsCache()
       for (const { account } of drafts) if (isAccountOnlineNow(account)) broadcast(account)
       return { ok: true }
     } catch (error) {
@@ -5101,34 +5386,80 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return url.searchParams.get('token') ?? undefined
   }
 
-  /** Cloudflare 隧道会写入 cf-connecting-ip；直连时退回 socket 地址。 */
+  /** Cloudflare 隧道会写入 cf-connecting-ip；直连时退回 socket 地址并归一化 IPv4 映射地址。 */
   function clientIp(req: IncomingMessage): string {
     const cf = req.headers['cf-connecting-ip']
-    if (typeof cf === 'string' && cf.trim()) return cf.trim()
-    const forwarded = req.headers['x-forwarded-for']
-    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded
-    if (first) {
-      const candidate = first.split(',')[0].trim()
-      if (candidate) return candidate
-    }
-    return req.socket.remoteAddress ?? 'unknown'
+    const raw = typeof cf === 'string' && cf.trim()
+      ? cf.trim()
+      : (() => {
+          const forwarded = req.headers['x-forwarded-for']
+          const first = Array.isArray(forwarded) ? forwarded[0] : forwarded
+          const candidate = first?.split(',')[0].trim()
+          return candidate || req.socket.remoteAddress || 'unknown'
+        })()
+    const normalized = raw.startsWith('::ffff:') ? raw.slice(7) : raw
+    return normalized.toLowerCase()
   }
 
-  function takeRegisterSlot(ip: string): boolean {
-    if (!registerLimitPerHour) return true
-    const at = now()
-    const windowMs = 60 * 60 * 1000
-    const recent = (registerAttempts.get(ip) ?? []).filter((stamp) => at - stamp < windowMs)
-    if (recent.length >= registerLimitPerHour) {
-      registerAttempts.set(ip, recent)
+  function takeRateWindowSlot(buckets: Map<string, number[]>, key: string, limit: number, windowMs: number, at: number): boolean {
+    if (!limit) return true
+    const recent = (buckets.get(key) ?? []).filter((stamp) => at - stamp < windowMs)
+    if (recent.length >= limit) {
+      buckets.set(key, recent)
       return false
     }
     recent.push(at)
-    registerAttempts.set(ip, recent)
-    if (registerAttempts.size > 4096) {
-      for (const [key, list] of registerAttempts) if (!list.some((stamp) => at - stamp < windowMs)) registerAttempts.delete(key)
+    buckets.set(key, recent)
+    if (buckets.size > 4096) {
+      for (const [entryKey, list] of buckets) if (!list.some((stamp) => at - stamp < windowMs)) buckets.delete(entryKey)
     }
     return true
+  }
+
+  function formatRegisterWait(ms: number): string {
+    const totalSec = Math.max(1, Math.ceil(ms / 1000))
+    if (totalSec < 60) return `${totalSec} 秒`
+    const mins = Math.floor(totalSec / 60)
+    const secs = totalSec % 60
+    return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`
+  }
+
+  function registrationGateError(ip: string, at: number): { status: number; error: string } | null {
+    const history = registeredByIp.get(ip)
+    if (registerMaxPerIp > 0 && (history?.length ?? 0) >= registerMaxPerIp) {
+      return { status: 403, error: `同一 IP 最多允许注册 ${registerMaxPerIp} 个账号` }
+    }
+    if (registerIpCooldownMs > 0 && history?.length) {
+      const elapsed = at - history[history.length - 1]
+      if (elapsed >= 0 && elapsed < registerIpCooldownMs) {
+        return {
+          status: 429,
+          error: `同一 IP 注册间隔需 ${formatRegisterWait(registerIpCooldownMs)}，请在 ${formatRegisterWait(registerIpCooldownMs - elapsed)} 后再试`,
+        }
+      }
+    }
+    if (registerGlobalCooldownMs > 0 && lastGlobalRegisteredAt > -Infinity) {
+      const globalElapsed = at - lastGlobalRegisteredAt
+      if (globalElapsed >= 0 && globalElapsed < registerGlobalCooldownMs) {
+        return {
+          status: 429,
+          error: `全服每 ${formatRegisterWait(registerGlobalCooldownMs)} 仅允许注册 1 个账号，请在 ${formatRegisterWait(registerGlobalCooldownMs - globalElapsed)} 后再试`,
+        }
+      }
+    }
+    return null
+  }
+
+  function recordRegistrationForIp(ip: string, accountId: string, at: number): void {
+    const list = registeredByIp.get(ip) ?? []
+    list.push(at)
+    registeredByIp.set(ip, list)
+    if (at > lastGlobalRegisteredAt) lastGlobalRegisteredAt = at
+    accountStore.recordRegistration(ip, accountId, at)
+  }
+
+  function takeRegisterSlot(ip: string): boolean {
+    return takeRateWindowSlot(registerAttempts, ip, registerLimitPerHour, 60 * 60 * 1000, now())
   }
 
   function inviteMatches(given: string): boolean {
@@ -5167,8 +5498,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       serveStatic(req, res, url)
     } catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        if (!res.headersSent) json(res, 413, { error: error.message })
+      if (error instanceof PayloadTooLargeError || error instanceof InvalidRequestBodyError) {
+        if (!res.headersSent) json(res, error.status, { error: error.message })
         else res.end()
         return
       }
@@ -5361,9 +5692,30 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 注册预览不预占球队：仅开放当前处于先锋联赛的空缺球队（含精英联赛降级队与先锋联赛内释放席，不含冠军联赛降级锁定队）。
     if (url.pathname === '/api/registration/clubs' && req.method === 'GET') {
       if (registrationMode === 'closed') return json(res, 403, { error: '本服务器已关闭注册' })
-      advanceAllMatches()
+      const at = now()
+      const ip = clientIp(req)
+      if (!takeRateWindowSlot(registrationPreviewAttempts, ip, registrationPreviewLimitPer10s, 10_000, at)) {
+        return json(res, 429, { error: '刷新球队列表过于频繁，请稍后再试' })
+      }
+      const keyOf = () => `${sharedWorld.world.seasonIndex}:${Object.keys(sharedWorld.owners).length}:${completedWorldRound(sharedWorld.world)}`
+      const initialKey = keyOf()
+      if (registrationClubsCache && registrationClubsCache.key === initialKey && at >= registrationClubsCache.at && at - registrationClubsCache.at < REGISTRATION_CLUBS_CACHE_MS) {
+        await sendJson(200, { clubs: registrationClubsCache.clubs }, true)
+        return
+      }
+      if (at < lastRegistrationClubsAdvanceAt || at - lastRegistrationClubsAdvanceAt >= REGISTRATION_CLUBS_CACHE_MS) {
+        advanceAllMatches()
+        lastRegistrationClubsAdvanceAt = at
+      }
       availableRegistrationClub()
-      const clubs = worldSnapshot().clubs.filter((club) => club.tier === 'division2' && !club.managed && !club.playerLocked && !isClubPlayerLocked(club.id))
+      const clubs = sharedWorld.world.clubs
+        .filter((club) => {
+          if (club.tier !== 'division2' || isClubPlayerLocked(club)) return false
+          const ownerId = sharedWorld.owners[club.id]
+          return !ownerId || isVacantSeat(ownerId) || !db.accounts.some((account) => account.id === ownerId)
+        })
+        .map((club) => publicWorldClub(club, true))
+      registrationClubsCache = { key: keyOf(), at, clubs }
       await sendJson(200, { clubs }, true)
       return
     }
@@ -5371,6 +5723,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/register' && req.method === 'POST') {
       if (registrationMode === 'closed') return json(res, 403, { error: '本服务器已关闭注册' })
       const ip = clientIp(req)
+      const preGate = registrationGateError(ip, now())
+      if (preGate) return json(res, preGate.status, { error: preGate.error })
       if (!takeRegisterSlot(ip)) return json(res, 429, { error: '注册过于频繁，请稍后再试' })
       const body = await readJsonBody(req)
       if (registrationMode === 'invite' && !inviteMatches(String(body.inviteCode ?? '').trim())) {
@@ -5379,6 +5733,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (turnstileSecret && !(await verifyTurnstile(String(body.turnstileToken ?? ''), ip))) {
         return json(res, 400, { error: '人机验证未通过，请刷新后重试' })
       }
+      const postGate = registrationGateError(ip, now())
+      if (postGate) return json(res, postGate.status, { error: postGate.error })
       const username = String(body.username ?? '').trim()
       const password = String(body.password ?? '')
       if (!isChatUsername(username)) return json(res, 400, { error: '用户名需为 2-24 位字母、数字、中文、_ 或 -' })
@@ -5394,6 +5750,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       let club = requestedClubId ? sharedWorld.world.clubs.find((item) => item.id === requestedClubId) : undefined
       if (requestedClubId) {
         if (!club) return json(res, 400, { error: '找不到这支球队，请刷新列表' })
+        if (club.tier !== 'division2') return json(res, 400, { error: '新玩家只能在先锋联赛中选择空缺球队' })
         if (isClubPlayerLocked(club)) {
           return json(res, 403, { error: '初始或曾从冠军联赛降级的球队已锁定，不开放新玩家选择，请选择其他先锋联赛球队' })
         }
@@ -5401,7 +5758,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!isVacantSeat(ownerId) && db.accounts.some((item) => item.id === ownerId)) {
           return json(res, 409, { error: '这支球队已经有人执教，请选择其他球队' })
         }
-        if (club.tier !== 'division2') return json(res, 400, { error: '新玩家只能在先锋联赛中选择空缺球队' })
       } else {
         // 未指定球队时优先交接托管席，再选二级空位；满员才扩区。
         club = availableRegistrationClub()
@@ -5428,8 +5784,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         createdAt: now(),
         updatedAt: now(),
       }
-      // 新注册或接手空缺球队的教练不参与既有历史问题的一次性补偿。
-      markBoardTrustRecoveryProcessed(account.game, account.createdAt)
+      if (previous) {
+        // 继承历史空缺席位时若该席位尚未完成 S2 补偿，须一并补齐，避免新教练背负旧赛季异常扣分。
+        waiveBoardBudgetMultiplierPenalty(account.game)
+        restoreBoardTrustAfterBug(account.game, account.createdAt)
+        restoreMissedBoardTrustAfterHandover(account.game, account.createdAt)
+      } else {
+        markBoardTrustRecoveryProcessed(account.game, account.createdAt)
+        markMissedBoardTrustRecoveryProcessed(account.game, account.createdAt)
+      }
       markLiveMatchBugCompensationProcessed(account.game, account.createdAt)
       markRenewalWageRecalibrationProcessed(account.game, account.createdAt)
       accountYouthRevision.set(account, account.revision)
@@ -5456,6 +5819,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         accountStore.replaceHolder(previous, account, club.id, club.initialName)
       } else db.accounts.push(account)
       sharedWorld.owners[club.id] = accountId
+      recordRegistrationForIp(ip, account.id, account.createdAt)
+      invalidateRegistrationClubsCache()
       persistWorld({ world: true, teams: true, immediate: true })
       const token = createSession(account.id)
       persistAccount(account)
@@ -5524,6 +5889,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         isManaged: (clubId) => !!sharedWorld.owners[clubId],
         transferGame: () => transferSnapshot(agentAccount),
         scoutGame: () => scoutingSnapshot(agentAccount),
+        resolveScoutPlayer: resolveSharedPlayer,
         committedAuctions: () => committedFunds(market.auctions, agentAccount.id),
         clubId: () => ownedClubId(agentAccount),
         teamsById: () => sharedWorld.teams,
@@ -5612,6 +5978,288 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (body.action === 'send_chat') {
           const sent = postChat(agentAccount, body.text, body.share)
           await sendJson(sent.ok ? 200 : sent.status, { ...sent, ...(sent.ok ? { result: { message: sent.message, messages: chatMessages } } : {}), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'get_spectate_list') {
+          await sendJson(200, { ok: true, result: spectateList(now()), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'get_spectate_state') {
+          const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+          const found = spectateMatchOf(matchId)
+          if (!found.ok) {
+            await sendJson(found.status, { ok: false, error: found.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const readNonNegInt = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+          const state = spectateStateOf(found.value, {
+            sinceRev: typeof body.sinceRev === 'string' ? body.sinceRev : undefined,
+            sinceLog: readNonNegInt(body.sinceLog),
+            sinceCommentary: readNonNegInt(body.sinceCommentary),
+            sinceFrame: readNonNegInt(body.sinceFrame),
+          })
+          await sendJson(200, { ok: true, result: state, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'send_spectate_danmaku') {
+          const matchId = typeof body.matchId === 'string' ? body.matchId : ''
+          const found = spectateMatchOf(matchId)
+          if (!found.ok) {
+            await sendJson(found.status, { ok: false, error: found.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (found.value.broadcast.status !== 'live') {
+            const status = found.value.broadcast.status === 'finished' ? 409 : 425
+            const error = found.value.broadcast.status === 'finished' ? '直播已结束' : '直播尚未开始'
+            await sendJson(status, { ok: false, error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const text = normalizeSpectateDanmaku(body.text)
+          if (!text) {
+            await sendJson(400, { ok: false, error: `弹幕需为 1–${SPECTATE_DANMAKU_MAX} 个字`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const t = now()
+          const rate = spectateRooms.checkRate(matchId, agentAccount.id, t)
+          if (!rate.ok) {
+            res.setHeader('Retry-After', String(Math.max(1, Math.ceil(rate.retryAfterMs / 1000))))
+            await sendJson(429, { ok: false, error: rate.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const message: SpectateDanmaku = {
+            id: `d-${crypto.randomBytes(8).toString('hex')}`,
+            matchId,
+            userId: agentAccount.id,
+            userName: agentAccount.username,
+            clubName: agentAccount.game.clubName,
+            text,
+            at: t,
+          }
+          spectateRooms.append(matchId, message)
+          const payload = `data: ${JSON.stringify({ type: 'spectate-danmaku', matchId, message, serverTime: t })}\n\n`
+          for (const client of spectateRooms.subscribers(matchId)) sendClientRaw(client, payload)
+          await sendJson(200, { ok: true, result: { message, messages: spectateRooms.recent(matchId).slice(-SPECTATE_STATE_DANMAKU_LIMIT), serverTime: t }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'use_pro_medical_team') {
+          if (typeof body.playerId !== 'string' || !body.playerId) {
+            await sendJson(400, { ok: false, error: '球员 ID 无效', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          const staged = stageProMedicalTeam(agentAccount, body.playerId, at, officialLineupLocked(agentAccount, at) || !!liveMatchFor(agentAccount))
+          if (!staged.ok) {
+            await sendJson(400, { ok: false, error: staged.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const { game, until, injuryKey, previousBookUntil, previousHealed } = staged
+          const book = sharedWorld.matchBook!
+          // 保留旧伤停作为“已处理”标记：旧页面若带着更长的伤停回来，保存时会被丢弃，不能覆盖缩短结果。
+          const staleUntil = Math.max(previousBookUntil ?? 0, previousHealed ?? 0, agentAccount.game.injuries?.[injuryKey] ?? 0)
+          book.injuries[injuryKey] = until
+          book.healedInjuries ??= {}
+          book.healedInjuries[injuryKey] = staleUntil
+          syncUnlockedAchievements(game, at)
+          const revision = agentAccount.revision + 1
+          const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+          sharedMatchBookVersion++
+          worldDirty = true
+          worldPendingScopes.add('matchBook')
+          try {
+            flushWorldSync(false, { ...agentAccount, ...updated })
+          } catch (error) {
+            if (previousBookUntil === undefined) delete book.injuries[injuryKey]
+            else book.injuries[injuryKey] = previousBookUntil
+            if (previousHealed === undefined) delete book.healedInjuries?.[injuryKey]
+            else (book.healedInjuries ??= {})[injuryKey] = previousHealed
+            scheduleWorldWrite()
+            console.error('Agent 专业医疗团队存档提交失败', error)
+            return json(res, 503, { error: '专业医疗团队操作未保存，请稍后重试' })
+          }
+          Object.assign(agentAccount, updated)
+          ephemeralRevisionDirty.delete(agentAccount.id)
+          accountSync.delete(agentAccount)
+          publishClub(agentAccount)
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { playerId: body.playerId, until }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'heal_minor_injury') {
+          if (typeof body.playerId !== 'string' || !body.playerId) {
+            await sendJson(400, { ok: false, error: '球员 ID 无效', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          const game = structuredClone(agentAccount.game)
+          const player = game.roster.find(item => item.id === body.playerId)
+          const book = sharedWorld.matchBook!
+          const id = player && personKey(player)
+          const sharedUntil = id ? book.injuries[id] : undefined
+          if (id && sharedUntil !== undefined) {
+            const injuries = game.injuries ??= {}
+            injuries[id] = Math.max(injuries[id] ?? 0, sharedUntil)
+          }
+          const cupBan = player && Object.values(book.cupDiscipline ?? {}).some(discipline =>
+            (discipline?.suspensions[player.id]?.matches ?? 0) > 0)
+          const outcome = cupBan ? { ok: false as const, error: '停赛球员不可使用理疗券' }
+            : healMinorInjury(game, body.playerId, at, officialLineupLocked(agentAccount, at) || !!liveMatchFor(agentAccount))
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const injuryKey = id!
+          const previousHealed = book.healedInjuries
+          book.healedInjuries = Object.fromEntries(Object.entries(previousHealed ?? {}).filter(([, until]) => until > at))
+          book.healedInjuries[injuryKey] = Math.max(previousHealed?.[injuryKey] ?? 0, sharedUntil ?? 0, agentAccount.game.injuries?.[injuryKey] ?? 0)
+          delete book.injuries[injuryKey]
+          syncUnlockedAchievements(game, at)
+          const revision = agentAccount.revision + 1
+          const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+          sharedMatchBookVersion++
+          worldDirty = true
+          worldPendingScopes.add('matchBook')
+          try {
+            flushWorldSync(false, { ...agentAccount, ...updated })
+          } catch (error) {
+            if (sharedUntil !== undefined) book.injuries[injuryKey] = sharedUntil
+            book.healedInjuries = previousHealed
+            scheduleWorldWrite()
+            console.error('Agent 理疗存档提交失败', error)
+            return json(res, 503, { error: '理疗操作未保存，请稍后重试' })
+          }
+          Object.assign(agentAccount, updated)
+          ephemeralRevisionDirty.delete(agentAccount.id)
+          accountSync.delete(agentAccount)
+          publishClub(agentAccount)
+          broadcast(agentAccount)
+          await sendJson(200, { ...outcome, result: outcome, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'equip_club_cosmetics') {
+          const clubId = ownedClubId(agentAccount)
+          if (!clubId) {
+            await sendJson(400, { ok: false, error: '找不到本队', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const game = structuredClone(agentAccount.game)
+          const payload = body.cosmetics && typeof body.cosmetics === 'object' && !Array.isArray(body.cosmetics) ? body.cosmetics : body
+          const outcome = equipClubCosmetics(game, payload)
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const at = now()
+          syncUnlockedAchievements(game, at)
+          const revision = agentAccount.revision + 1
+          const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+          try {
+            accountStore.writeWorldPartsSync([], [], { ...agentAccount, ...updated })
+          } catch (error) {
+            console.error('Agent 外观存档提交失败', error)
+            return json(res, 503, { error: '外观未保存，请稍后重试' })
+          }
+          Object.assign(agentAccount, updated)
+          ephemeralRevisionDirty.delete(agentAccount.id)
+          accountSync.delete(agentAccount)
+          publishClub(agentAccount)
+          pullSharedWorld(agentAccount)
+          const event = `data: ${JSON.stringify({ type: 'club-cosmetics', clubId, ...publicClubCosmetics(agentAccount.game.cosmetics) })}\n\n`
+          for (const group of clients.values()) for (const client of group) sendClientRaw(client, event)
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { equipped: publicClubCosmetics(agentAccount.game.cosmetics) }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'start_scout_expedition') {
+          settleDueAuctions()
+          const t = now()
+          const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === body.level)
+          const expFee = expConfig ? effectiveScoutFee(agentAccount.game, expConfig.fee) : undefined
+          const committedFromBalance = Math.max(0, committedFunds(market.auctions, agentAccount.id) - transferBudgetAvailable(agentAccount.game))
+          if (expFee !== undefined && economyOf(agentAccount.game).balance - committedFromBalance < expFee) {
+            await sendJson(400, { ok: false, error: '可用余额不足，其他领先的竞拍已占用部分资金', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const nextGame = structuredClone(agentAccount.game)
+          const resExp = startScoutExpedition(nextGame, offMarketScoutPool(t), body.position ?? 'ALL', body.level, t)
+          if (!resExp.ok || !resExp.expedition) {
+            await sendJson(400, { ok: false, error: resExp.error ?? '无法发起球探外派', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          resExp.expedition.id = `exp-${agentAccount.id}-${resExp.expedition.id}`
+          agentAccount.game = nextGame
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = t
+          pendingAccountCommits.set(agentAccount.id, Symbol('agent-expedition-commit'))
+          persistAccount(agentAccount)
+          if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后重试' })
+          broadcast(agentAccount)
+          const visible = visibleScoutExpeditions(agentAccount.game, t, resolveSharedPlayer).find((item) => item.id === resExp.expedition!.id)
+          await sendJson(200, { ok: true, result: { expedition: visible, balance: economyOf(agentAccount.game).balance }, revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'launch_scout_expedition_auction') {
+          if (agentAccount.game.activeMatch && !agentAccount.game.activeMatch.context.isLeague) {
+            await sendJson(400, { ok: false, error: '比赛进行中不能发起竞拍', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          settleDueAuctions()
+          const t = now()
+          const checked = validateScoutExpeditionLaunch(agentAccount.game, body.expeditionId, body.playerId, t)
+          if (!checked.ok) {
+            await sendJson(400, { ok: false, error: checked.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const targetId = checked.candidate.playerId
+          if (onSomeRoster(targetId)) {
+            await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已被其他俱乐部签下，无法发起竞拍`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (market.auctions.some((item) => item.playerId === targetId)) {
+            await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已进入公开竞拍，请直接参与竞拍`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          let promotedFromReserve = false
+          let poolPlayer = market.pool.find((item) => item.id === targetId)
+          if (!poolPlayer) {
+            const reserve = (sharedWorld.reserveStars ?? []).find((item) => item.id === targetId)
+            if (reserve) {
+              poolPlayer = untrainedPlayer(reserve)
+              promotedFromReserve = true
+            }
+          }
+          if (!poolPlayer) {
+            await sendJson(400, { ok: false, error: `${checked.candidate.playerName} 已离开候选池，无法发起竞拍`, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer) : Number(body.amount)
+          if (promotedFromReserve) market.pool.push(poolPlayer)
+          const nextGame = structuredClone(agentAccount.game)
+          const bid = placeBid(market, nextGame, agentAccount.id, targetId, bidAmount, t)
+          if (!bid.ok) {
+            if (promotedFromReserve) market.pool.pop()
+            await sendJson(400, { ok: false, error: bid.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (promotedFromReserve) {
+            sharedWorld.reserveStars = (sharedWorld.reserveStars ?? []).filter((item) => item.id !== targetId)
+            persistWorld({ world: true, teams: false, matchBook: false })
+          }
+          const targetExp = nextGame.scoutExpeditions?.find((item) => item.id === checked.expedition.id)
+          const targetCand = targetExp?.candidates.find((item) => item.playerId === targetId)
+          if (targetCand) targetCand.launchedAt = t
+          agentAccount.game = nextGame
+          accountSync.delete(agentAccount)
+          agentAccount.revision++
+          agentAccount.lastUserRevision = agentAccount.revision
+          agentAccount.updatedAt = t
+          market.version++
+          persistMarket()
+          persistAccount(agentAccount)
+          broadcastMarket()
+          broadcast(agentAccount)
+          await sendJson(200, { ok: true, result: { auction: bid.auction, playerId: targetId, amount: bidAmount }, revision: agentAccount.revision, game: agentState() }, true)
           return
         }
         if (body.action === 'sign_club_player' || body.action === 'respond_offer') {
@@ -5714,6 +6362,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           const live = liveMatchFor(agentAccount)
           const source = live ? { ...agentAccount.game, activeMatch: live } : agentAccount.game
           outcome = applyAgentAction(source, body, now(), agentOptions)
+        } else if (body.action === 'run_batch_training') {
+          const batchAt = now()
+          const snapshotPoints = agentAccount.game.trainingPoints ?? 0
+          const snapshot = buildTrainingGameSnapshot(agentAccount.game)
+          const batchReply = await trainingWorker.batchTraining(snapshot, body, batchAt)
+          if (closed) return json(res, 503, { error: '服务器正在关闭，请稍后重试' })
+          outcome = batchReply.outcome
+          if (outcome.ok) applyBatchTrainingWorkerResult(agentAccount.game, batchReply, snapshotPoints, batchAt)
         } else {
           outcome = applyAgentAction(body.action === 'preview_signing' ? transferSnapshot(agentAccount) : agentAccount.game, body, now(), agentOptions)
         }
@@ -5783,22 +6439,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (url.pathname === '/api/transfer/ai-buy' && req.method === 'POST') {
       advanceAccount(account)
       const reply = buyFromAIClub(account, await readJsonBody(req))
-      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 
     if (url.pathname === '/api/transfer/offer' && req.method === 'POST') {
       const body = await readJsonBody(req)
       advanceAccount(account)
-      const reply = answerOffer(account, body)
-      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      const reply = answerOffer(account, body, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      const replyOffer = reply.payload.offer as { status?: string } | undefined
+      const includeGame = reply.status === 200 || reply.payload.withdrawn === true || reply.payload.stateChanged === true || (!!replyOffer && replyOffer.status !== 'pending')
+      await sendJson(reply.status, includeGame ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 
     if (url.pathname === '/api/transfer/not-for-sale' && req.method === 'POST') {
       advanceAccount(account)
       const reply = toggleNotForSale(account, await readJsonBody(req))
-      await sendJson(reply.status, { ...reply.payload, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
       return
     }
 
@@ -6341,7 +6999,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/scouting/reports' && req.method === 'GET') {
       const serverTime = now()
-      await sendJson(200, { reports: visibleScoutReports(account.game, serverTime), serverTime })
+      await sendJson(200, {
+        reports: visibleScoutReports(account.game, serverTime, resolveSharedPlayer),
+        expeditions: visibleScoutExpeditions(account.game, serverTime, resolveSharedPlayer),
+        serverTime,
+      })
       return
     }
 
@@ -6412,7 +7074,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (candidate && (market.auctions.some(a => a.playerId === playerId && a.endsAt > t) || sharedAvailable(candidate, t))) player = untrainedPlayer(candidate)
       }
       if (!player || account.game.roster.some(p => p.id === playerId)) return json(res, 400, { error: '球员不在指定的球探目标中' })
-      const fee = SCOUT_LEVELS.find(item => item.level === level)?.fee
+      const baseFee = SCOUT_LEVELS.find(item => item.level === level)?.fee
+      const fee = baseFee !== undefined ? effectiveScoutFee(account.game, baseFee) : undefined
       const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
       if (fee !== undefined && economyOf(account.game).balance - committedFromBalance < fee) {
         return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
@@ -6462,6 +7125,127 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       }
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
+    if (url.pathname === '/api/scouting/expedition/start' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      settleDueAuctions()
+      const position = body.position ?? 'ALL'
+      const level = body.level
+      if (!isScoutExpeditionPosition(position) || !SCOUT_EXPEDITION_LEVELS.some((item) => item.level === level)) {
+        return json(res, 400, { error: '球探外派参数无效' })
+      }
+      const expConfig = SCOUT_EXPEDITION_LEVELS.find((item) => item.level === level)!
+      const expFee = effectiveScoutFee(account.game, expConfig.fee)
+      const committedFromBalance = Math.max(0, committedFunds(market.auctions, account.id) - transferBudgetAvailable(account.game))
+      if (economyOf(account.game).balance - committedFromBalance < expFee) {
+        return json(res, 400, { error: '可用余额不足，其他领先的竞拍已占用部分资金' })
+      }
+      const t = now()
+      const game = structuredClone(account.game)
+      const outcome = startScoutExpedition(game, offMarketScoutPool(t), position, level, t)
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      if (outcome.expedition) outcome.expedition.id = `exp-${account.id}-${outcome.expedition.id}`
+      account.game = game
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      pendingAccountCommits.set(account.id, Symbol('scouting-expedition-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/scouting/expedition/launch' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      if (account.game.activeMatch && !account.game.activeMatch.context.isLeague) {
+        return json(res, 400, { error: '比赛进行中不能发起竞拍' })
+      }
+      settleDueAuctions()
+      const t = now()
+      const checked = validateScoutExpeditionLaunch(account.game, body.expeditionId, body.playerId, t)
+      if (!checked.ok) { await sendJson(400, { error: checked.error, revision: account.revision, game: publicGame(account) }, true); return }
+      const targetId = checked.candidate.playerId
+      if (onSomeRoster(targetId)) {
+        await sendJson(400, { error: `${checked.candidate.playerName} 已被其他俱乐部签下，无法发起竞拍`, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      if (market.auctions.some((item) => item.playerId === targetId)) {
+        await sendJson(400, { error: `${checked.candidate.playerName} 已进入公开竞拍，请前往「自由球员」页直接出价`, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      let promotedFromReserve = false
+      let poolPlayer = market.pool.find((item) => item.id === targetId)
+      if (!poolPlayer) {
+        const reserve = (sharedWorld.reserveStars ?? []).find((item) => item.id === targetId)
+        if (reserve) {
+          poolPlayer = untrainedPlayer(reserve)
+          promotedFromReserve = true
+        }
+      }
+      if (!poolPlayer) {
+        await sendJson(400, { error: `${checked.candidate.playerName} 已离开候选池，无法发起竞拍`, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const bidAmount = body.amount === undefined || body.amount === null || body.amount === '' ? minimumBid(poolPlayer) : Number(body.amount)
+      if (promotedFromReserve) market.pool.push(poolPlayer)
+      const nextGame = structuredClone(account.game)
+      const bid = placeBid(market, nextGame, account.id, targetId, bidAmount, t)
+      if (!bid.ok) {
+        if (promotedFromReserve) market.pool.pop()
+        await sendJson(400, { error: bid.error, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      if (promotedFromReserve) {
+        sharedWorld.reserveStars = (sharedWorld.reserveStars ?? []).filter((item) => item.id !== targetId)
+        persistWorld({ world: true, teams: false, matchBook: false })
+      }
+      const targetExp = nextGame.scoutExpeditions?.find((item) => item.id === checked.expedition.id)
+      const targetCand = targetExp?.candidates.find((item) => item.playerId === targetId)
+      if (targetCand) targetCand.launchedAt = t
+      account.game = nextGame
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = t
+      market.version++
+      pendingAccountCommits.set(account.id, Symbol('scouting-expedition-launch-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      persistMarket()
+      broadcastMarket()
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, auction: bid.auction, market: marketPayload(), revision: account.revision, game: publicGame(account), serverTime: t }, true)
+      return
+    }
+
+    if (url.pathname === '/api/scouting/expedition/delete' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      if (typeof body.expeditionId !== 'string' || !body.expeditionId || !Number.isSafeInteger(body.baseRevision)) return json(res, 400, { error: '外派记录或版本无效' })
+      if (body.baseRevision !== account.revision) { await sendJson(409, { error: '存档已变化，请刷新报告', revision: account.revision, game: publicGame(account) }, true); return }
+      const game = structuredClone(account.game)
+      const outcome = deleteScoutExpedition(game, body.expeditionId, now())
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      account.game = game
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      pendingAccountCommits.set(account.id, Symbol('scouting-expedition-delete-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存失败，操作状态未确认，请稍后刷新存档检查' })
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
     }
 
@@ -6541,6 +7325,50 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       publishClub(account)
       broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
+    if (url.pathname === '/api/injury/pro-medical-team' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      if (typeof body?.playerId !== 'string') return json(res, 400, { error: '球员 ID 无效' })
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      const at = now()
+      const staged = stageProMedicalTeam(account, body.playerId, at, officialLineupLocked(account, at) || !!liveMatchFor(account))
+      if (!staged.ok) {
+        await sendJson(400, { ok: false, error: staged.error, revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const { game, until, injuryKey, previousBookUntil, previousHealed } = staged
+      const book = sharedWorld.matchBook!
+      // 保留旧伤停作为“已处理”标记：旧页面若带着更长的伤停回来，保存时会被丢弃，不能覆盖缩短结果。
+      const staleUntil = Math.max(previousBookUntil ?? 0, previousHealed ?? 0, account.game.injuries?.[injuryKey] ?? 0)
+      book.injuries[injuryKey] = until
+      book.healedInjuries ??= {}
+      book.healedInjuries[injuryKey] = staleUntil
+      syncUnlockedAchievements(game, at)
+      const revision = account.revision + 1
+      const updated = { game, revision, lastUserRevision: revision, updatedAt: at }
+      sharedMatchBookVersion++
+      worldDirty = true
+      worldPendingScopes.add('matchBook')
+      try {
+        flushWorldSync(false, { ...account, ...updated })
+      } catch (error) {
+        if (previousBookUntil === undefined) delete book.injuries[injuryKey]
+        else book.injuries[injuryKey] = previousBookUntil
+        if (previousHealed === undefined) delete book.healedInjuries?.[injuryKey]
+        else (book.healedInjuries ??= {})[injuryKey] = previousHealed
+        scheduleWorldWrite()
+        console.error('专业医疗团队存档提交失败', error)
+        return json(res, 503, { error: '专业医疗团队操作未保存，请稍后重试' })
+      }
+      Object.assign(account, updated)
+      ephemeralRevisionDirty.delete(account.id)
+      accountSync.delete(account)
+      publishClub(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ok: true, playerId: body.playerId, until, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
     }
 
@@ -6777,8 +7605,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
     }
 
-    if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
+    if (['/api/cards/recycle', '/api/cards/lock', '/api/cards/rename', '/api/training/start', '/api/training/cancel-unfinished', '/api/shop/buy', '/api/shop/use-breakthrough-book', '/api/achievements/claim'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJsonBody(req)
+      await withAccountSlot(account.id, async () => {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimReply = req.headers['x-fm-slim'] === '1'
       const targeted = ['/api/cards/recycle', '/api/training/start', '/api/training/cancel-unfinished'].includes(url.pathname)
@@ -6786,7 +7615,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const baseRevision = actionBaseRevision ?? account.revision
       const resourceBaseline = slimReply && targeted ? { roster: snapshotPlayerResources(account, baseRevision) } : null
       advanceAccount(account)
-      const actionPatchComplete = resourcePatchCovers(account, baseRevision)
+      const actionPatchComplete = targeted ? trainingPatchCovers(account, baseRevision) : resourcePatchCovers(account, baseRevision)
       const revisionBeforeAction = account.revision
       // 三个培养热路径直接按操作隔离写入；其他接口继续使用完整克隆以兼容旧行为。
       let game: GameState = targeted ? account.game : structuredClone(account.game)
@@ -6877,6 +7706,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (typeof body.itemId === 'string' && body.skillId === undefined) outcome = buyShopItem(game, body.itemId)
         else if (typeof body.skillId === 'string' && body.itemId === undefined) outcome = buyShopBook(game, body.skillId)
         else return replyError(400, '请指定一种兑换项')
+      } else if (url.pathname === '/api/shop/use-breakthrough-book') {
+        if (typeof body.playerId !== 'string' || !body.playerId || typeof body.attr !== 'string' || !body.attr) {
+          return replyError(400, '请指定要突破的球员与属性')
+        }
+        outcome = useAttrBreakthroughBook(game, body.playerId, body.attr as import('../src/game/types.ts').AttrKey)
       } else if (url.pathname === '/api/achievements/claim') {
         if (body.all === true || body.id === undefined || body.id === '') outcome = claimAllAchievements(game, now())
         else if (typeof body.id === 'string') outcome = claimAchievement(game, body.id, now())
@@ -6985,15 +7819,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
       return
+      })
+      return
     }
 
     if (url.pathname === '/api/training/settle-round' && req.method === 'POST') {
       const body = await readJsonBody(req)
+      await withAccountSlot(account.id, async () => {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const baseRevision = Number(body.baseRevision)
       const resourceBaseline = { roster: snapshotPlayerResources(account, baseRevision) }
       advanceAccount(account)
-      const patchComplete = resourcePatchCovers(account, baseRevision)
       const slimReply = req.headers['x-fm-slim'] === '1'
       const playerId = typeof body.playerId === 'string' ? body.playerId : ''
       const requestId = typeof body.requestId === 'string' && body.requestId.length <= 120 ? body.requestId.trim() : ''
@@ -7060,32 +7896,45 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         return fail(400, '培养尚未完成，不能结算。')
       }
 
-      // 从服务器开训快照重跑批量培养。客户端快照只用于核对会话和完成请求。
-      const working: AccountTrainingGame = {
-        ...game,
-        training: { [playerId]: structuredClone(start) },
-        candidates: {},
-        cards: [...(game.cards ?? [])],
-        chemistry: structuredClone(game.chemistry),
-      }
+      // 从服务器开训快照在后台子进程重跑批量培养，不阻塞 HTTP 主事件循环。
+      const seqProbe = { cards: game.cards, cardSeq: game.cardSeq, recycledCardIds: game.recycledCardIds }
+      repairCardSeq(seqProbe)
+      if (!Number.isSafeInteger((seqProbe.cardSeq ?? 0) + 1)) return fail(409, '球员卡编号超出范围，请同步后重试。')
       const at = now()
-      repairCardSeq(working)
-      if (!Number.isSafeInteger((working.cardSeq ?? 0) + 1)) return fail(409, '球员卡编号超出范围，请同步后重试。')
-      const result = runAutoTraining(working, playerId, 160, { preferEquippedBooks: true, now: at, persist: false })
-      const finished = working.training[playerId]
-      if (!result.ok || !result.completed || !finished?.completed) return fail(409, result.error ?? '服务器无法确认培养结果，请同步后重试。')
-      const serverCard = addTrainedCard(working, finished)
+      const snapshot = buildTrainingGameSnapshot(game, {
+        playerId,
+        start: structuredClone(start),
+        cardSeq: seqProbe.cardSeq,
+      })
+      const settled = await trainingWorker.settleRound(snapshot, playerId, at)
+      if (closed) return json(res, 503, { error: '服务器正在关闭，请稍后重试' })
+      if (!settled.ok) return fail(409, settled.error)
+      const currentLive = game.training[playerId]
+      const currentStart = game.trainingStarts?.[playerId]
+      if (!currentLive || currentLive.completed || currentLive.seed !== start.seed || currentLive.startedAt !== start.startedAt ||
+          !currentStart || currentStart.seed !== start.seed || currentStart.startedAt !== start.startedAt) {
+        return fail(409, '培养会话已变化，请同步后重试。')
+      }
+      const serverCard = settled.card
       serverCard.createdAt = at
+      repairCardSeq(game)
+      if (game.cardSeq !== seqProbe.cardSeq) {
+        game.cardSeq = (game.cardSeq ?? 0) + 1
+        serverCard.id = `card-${game.cardSeq}`
+        serverCard.serial = (game.cards ?? []).reduce((max, item) => (item.playerId === playerId ? Math.max(max, item.serial) : max), 0) + 1
+      } else {
+        game.cardSeq = settled.cardSeq
+      }
       const ca = cardDisplayCA(serverCard)
       const recycled = recycleRule ? recycleRule.enabled && ca < recycleRule.maxCa : body.recycle === true
       const points = recycled ? cardRecyclePoints(serverCard) : 0
       if (points === null) return fail(400, '球员卡能力无效，不能自动分解')
       const nextPoints = (game.trainingPoints ?? 0) + points
       if (!Number.isSafeInteger(nextPoints)) return fail(400, '培养点数溢出')
+      const patchComplete = trainingPatchCovers(account, baseRevision)
 
-      game.cardSeq = working.cardSeq
       const chemistryIds = new Set(game.roster.map(item => item.id))
-      const chemistryChanged = mergeChemistryTraining(game, working.chemistry, chemistryIds, at, game.season.gameDayMs, { prune: false })
+      const chemistryChanged = mergeChemistryTraining(game, settled.chemistry, chemistryIds, at, game.season.gameDayMs, { prune: false })
       if (game.trainingStarts) delete game.trainingStarts[playerId]
       delete game.training[playerId]
       delete game.candidates[playerId]
@@ -7094,9 +7943,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         players: playerResourcePatch(resourceBaseline, game),
       }
       if (chemistryChanged) patch.chemistry = game.chemistry
-      if (working.trainingAutoByPlayer !== game.trainingAutoByPlayer) {
-        game.trainingAutoByPlayer = working.trainingAutoByPlayer
-        patch.trainingAutoByPlayer = { [playerId]: working.trainingAutoByPlayer?.[playerId] ?? null }
+      const nextPlayerAuto = settled.trainingAutoByPlayer?.[playerId]
+      const prevPlayerAuto = game.trainingAutoByPlayer?.[playerId]
+      if (nextPlayerAuto && nextPlayerAuto.autopilot !== prevPlayerAuto?.autopilot) {
+        game.trainingAutoByPlayer = { ...game.trainingAutoByPlayer, [playerId]: nextPlayerAuto }
+        patch.trainingAutoByPlayer = { [playerId]: nextPlayerAuto }
       }
       const cardDelete = clientCardId !== serverCard.id && !currentCard ? [clientCardId] : []
       if (recycled) {
@@ -7126,6 +7977,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const recovery = { cardId: serverCard.id, recycled, points, ca, cardSeq: game.cardSeq }
       if (slimReply) json(res, 200, { ok: true, revision: account.revision, baseRevision, patchComplete, patch, recovery, serverTime: now() })
       else await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      })
       return
     }
 
@@ -7214,6 +8066,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/game' && req.method === 'PUT') {
       const body = await readJsonBody(req)
+      await withAccountSlot(account.id, async () => {
       if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
       const slimPut = req.headers['x-fm-slim'] === '1'
       advanceAccount(account)
@@ -7266,6 +8119,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }))
       body.game.scoutReports = structuredClone(account.game.scoutReports)
       ;(body.game as GameState & { scoutReportSeq?: number }).scoutReportSeq = (account.game as GameState & { scoutReportSeq?: number }).scoutReportSeq
+      body.game.scoutExpeditions = structuredClone(account.game.scoutExpeditions)
+      body.game.scoutExpeditionDaily = structuredClone(account.game.scoutExpeditionDaily)
+      ;(body.game as GameState & { scoutExpeditionSeq?: number }).scoutExpeditionSeq = (account.game as GameState & { scoutExpeditionSeq?: number }).scoutExpeditionSeq
       body.game.trainingPoints = account.game.trainingPoints
       body.game.achievements = structuredClone(account.game.achievements)
       body.game.board = structuredClone(account.game.board)
@@ -7289,11 +8145,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else {
         body.game.seasonEvents = structuredClone(account.game.seasonEvents)
       }
+      const serverEco = account.game.economy
+      const incomingEco = body.game.economy
+      if (incomingEco && serverEco) {
+        // 拦截旧标签页（如过期 stageVersion）或异常降级覆盖服务端建筑等级。
+        const staleStageVersion = (incomingEco.stageVersion ?? 1) < (serverEco.stageVersion ?? FACILITY_STAGE_VERSION)
+        const facilityDropped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => (incomingEco[id] ?? 1) < (serverEco[id] ?? 1))
+        if (staleStageVersion || facilityDropped) {
+          await sendJson(409, { error: '设施数据或页面版本已过期，请刷新页面后重试', revision: account.revision, game: publicGame(account) }, true)
+          return
+        }
+      } else if (!incomingEco && serverEco) {
+        body.game.economy = structuredClone(serverEco)
+      }
       if (isBoardBudgetActive(account.game)) {
-        const incomingEco = body.game.economy
-        const serverEco = account.game.economy
         if (incomingEco && serverEco) {
-          const facilityBumped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => incomingEco[id] > serverEco[id])
+          const facilityBumped = (Object.keys(FACILITIES) as FacilityId[]).some((id) => (incomingEco[id] ?? 1) > (serverEco[id] ?? 1))
           if (facilityBumped) {
             await sendJson(409, { error: '设施升级须通过官方升级接口提交以同步扣减设施预算与余额，请刷新页面后重试', revision: account.revision, game: publicGame(account) }, true)
             return
@@ -7320,6 +8187,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           }
         }
       }
+      if (body.game.economy) {
+        for (const id of ['analytics', 'weather'] as const) {
+          if (!isFacilityAvailable(id, serverSeason())) {
+            body.game.economy[id] = account.game.economy?.[id] ?? STARTING_FACILITY_STAGE
+          }
+        }
+      }
       body.game.cardSeq = Math.max(body.game.cardSeq ?? 0, account.game.cardSeq ?? 0)
       const oldCards = new Map((account.game.cards ?? []).map(card => [card.id, card]))
       for (const [id, session] of Object.entries(body.game.training)) {
@@ -7327,9 +8201,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const previous = account.game.training[id]
         const same = previous && session.playerId === previous.playerId && session.seed === previous.seed && session.startedAt === previous.startedAt
         session.qualityBonusPoints = same && [0, 10, 20, 30].includes(previous.qualityBonusPoints ?? 0) ? previous.qualityBonusPoints : 0
-        // 开训时的隐藏属性规则由服务器固定；普通存档不能擅自更改旧课程的上限。
-        if (same && previous.hiddenCeilingVersion === 1) session.hiddenCeilingVersion = 1
-        else delete session.hiddenCeilingVersion
+        // 开训时的隐藏属性规则由服务器固定；普通存档不能擅自更改旧课程或新课程的上限版本。
+        if (same && (previous.hiddenCeilingVersion === 1 || previous.hiddenCeilingVersion === 2)) {
+          session.hiddenCeilingVersion = previous.hiddenCeilingVersion
+        } else {
+          delete session.hiddenCeilingVersion
+        }
         if (same && previous.legendCoachClubId) session.legendCoachClubId = previous.legendCoachClubId
         else delete session.legendCoachClubId
       }
@@ -7486,6 +8363,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // missing equipped copies are recovered from the canonical card.
       migratePositionProfiles(body.game, false)
       const peakRewardClamped = repairPeakRewardBaseAttrs(body.game.roster, body.game)
+      const ceilingBreakClamped = reconcileCeilingBreakCards(body.game)
       economyOf(body.game)
       // 其他教练的球员不能从 AI 购买入口直接转走。
       const incomingGame: GameState = body.game
@@ -7532,8 +8410,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const ownedUniqueBooks = new Set((account.game.legendBooks ?? []).filter((book) => isUniqueCupBook(book.id)).map((book) => book.id))
       const hadLegendStar = (account.game.legendBooks ?? []).some((book) => book.id === LEGEND_STAR_BOOK_ID)
       if (incomingGame.legendBooks?.length) {
-        // 减益书与赛事唯一彩书只接受服务器记录，不能从普通保存领取或升档。
+        // 减益书、S5+ 伤病防护书与赛事唯一彩书只接受服务器记录，不能从普通保存领取或升档。
         incomingGame.legendBooks = incomingGame.legendBooks.filter(book => !isShopDebuffSkill(book.id)
+          && !isShopInjuryAuxSkill(book.id)
           && (!isUniqueCupBook(book.id) || ownedUniqueBooks.has(book.id))
           && (hadLegendStar || book.id !== LEGEND_STAR_BOOK_ID)
           && !(book.tier === 'rainbow' && ACHIEVEMENT_RAINBOW_BOOK_IDS.has(book.id)))
@@ -7546,6 +8425,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         incomingGame.trainingBookPresets = normalizeTrainingBookPresets(incomingGame.trainingBookPresets)
       } else {
         incomingGame.trainingBookPresets = account.game.trainingBookPresets
+      }
+      const knownClubPlayers = new Map<string, Player>([
+        ...account.game.roster.map((item) => [item.id, item] as const),
+        ...(account.game.market?.listings ?? []).map((item) => [item.player.id, item.player] as const),
+      ])
+      const syncValuationSince = (player: Player) => {
+        const knownClubPlayer = knownClubPlayers.get(player.id)
+        if (!knownClubPlayer) {
+          stampValuationSince(incomingGame, player)
+          return
+        }
+        if (knownClubPlayer.valuationSince !== undefined) player.valuationSince = knownClubPlayer.valuationSince
+        else delete player.valuationSince
       }
       for (const player of incomingGame.roster) {
         const known = account.game.roster.find((item) => item.id === player.id)
@@ -7599,6 +8491,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         if (known?.unhappy) player.unhappy = known.unhappy
         else delete player.unhappy
+        syncValuationSince(player)
+      }
+      for (const listing of incomingGame.market?.listings ?? []) {
+        syncValuationSince(listing.player)
       }
       account.game = body.game
       accountSync.delete(account)
@@ -7624,7 +8520,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         updatedAt: account.updatedAt,
         ...(slimPut ? { baseRevision, patchComplete: !missedServerRevision, patch: { ...(playerPatch ? { players: playerPatch } : {}), trainingPoints: account.game.trainingPoints ?? 0 } } : {}),
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored || imprintsRestored ||
-          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || peakKitUnlocked ? { resync: true } : {}),
+          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ? { resync: true } : {}),
+      })
       })
       return
     }
@@ -7646,7 +8543,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (body.share !== undefined) advanceAccount(account)
       const sent = postChat(account, body.text, body.share)
       if (!sent.ok) return json(res, sent.status, { error: sent.error })
-      json(res, 200, { ...sent, messages: chatMessages, serverTime: now() })
+      const { assistantDone, ...reply } = sent
+      if (assistantDone) await Promise.race([assistantDone, new Promise<void>(resolve => setTimeout(resolve, 150))])
+      json(res, 200, { ...reply, messages: chatMessages, serverTime: now() })
       return
     }
 
@@ -7786,7 +8685,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!/^q-[a-f0-9]{64}$/.test(matchId)) continue
       spectateSubscribe(account, matchId, client.id)
     }
-    const clientRev = parseEventRevision(req.headers['last-event-id']) ?? parseEventRevision(url.searchParams.get('sinceRevision'))
+    const headerRev = parseEventRevision(req.headers['last-event-id'])
+    const queryRev = parseEventRevision(url.searchParams.get('sinceRevision'))
+    const clientRev = headerRev !== undefined && queryRev !== undefined
+      ? Math.max(headerRev, queryRev)
+      : (headerRev ?? queryRev)
     const hasLiveParam = url.searchParams.get('hasLive')
     const liveShoutsParam = url.searchParams.get('liveShouts')
     const liveTraceRevParam = url.searchParams.get('liveTraceRev')
@@ -7964,6 +8867,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   const server = http.createServer((req, res) => void handle(req, res))
+  // Keep Node HTTP keep-alive longer than Nginx's upstream 60s timeout to prevent 104 reset 502 races.
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 66_000
   const timer = tickMs > 0
     ? setInterval(() => {
         advanceAllMatches()
@@ -8030,6 +8936,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (worldExportTimer) clearInterval(worldExportTimer)
     if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null }
     matchQueue.close()
+    trainingWorker.close()
     for (const group of [...clients.values()]) {
       for (const client of [...group]) {
         client.cleanup?.()
@@ -8110,6 +9017,22 @@ class PayloadTooLargeError extends Error {
   constructor() { super('请求体过大') }
 }
 
+class InvalidRequestBodyError extends Error {
+  readonly status = 400
+  constructor(message: string) { super(message) }
+}
+
+/** 解压请求体时同样限制展开后大小，避免压缩炸弹把主线程内存打满。 */
+function gunzipBody(buffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    zlib.gunzip(buffer, { maxOutputLength: MAX_JSON_BODY_BYTES }, (error, result) => {
+      if (!error) return resolve(result)
+      if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') return reject(new PayloadTooLargeError())
+      reject(new InvalidRequestBodyError('请求体解压失败'))
+    })
+  })
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
   let size = 0
@@ -8120,7 +9043,13 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     chunks.push(buf)
   }
   if (chunks.length === 0) return {}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+  const raw = Buffer.concat(chunks)
+  const rawEncoding = req.headers['content-encoding']
+  const encoding = (Array.isArray(rawEncoding) ? rawEncoding[0] : rawEncoding)?.trim().toLowerCase()
+  let body: Buffer = raw
+  if (encoding === 'gzip' || encoding === 'x-gzip') body = await gunzipBody(raw)
+  else if (encoding && encoding !== 'identity') throw new InvalidRequestBodyError(`不支持的请求体编码：${encoding}`)
+  return JSON.parse(body.toString('utf8')) as Record<string, unknown>
 }
 
 function isPlayerCard(value: unknown): boolean {

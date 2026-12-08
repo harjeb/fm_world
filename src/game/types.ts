@@ -1,5 +1,5 @@
 import type { ClubCosmeticsState, PublicClubCosmetics } from './club-cosmetics.ts'
-import type { ScoutReport } from './scouting.ts'
+import type { ScoutExpedition, ScoutReport } from './scouting.ts'
 import type { YouthOrigin, YouthState } from './youth.ts'
 import type { PositionProfile } from './natural-positions.ts'
 import type { StyleImprint, StyleImprintGain, StyleImprintId } from './style-imprint.ts'
@@ -234,6 +234,12 @@ export type ShopDebuffMainSkillId =
   | 'sh_d_weak_side_probe'
 
 export type ShopDebuffAuxSkillId = 'sh_aux_d_tired_tackler' | 'sh_aux_d_early_duel' | 'sh_aux_d_late_duel'
+export type ShopInjuryAuxSkillId =
+  | 'sh_aux_fatigue_shield'
+  | 'sh_aux_foul_shield'
+  | 'sh_aux_tackle_cushion'
+  | 'sh_aux_severity_cap'
+  | 'sh_aux_team_med_aura'
 export type ShopDebuffSkillId = ShopDebuffMainSkillId | ShopDebuffAuxSkillId
 
 export type ShopReserveMainSkillId =
@@ -316,6 +322,7 @@ export type ShopAuxSkillId =
   | 'sh_aux_snow_adapt'
   | ShopReserveAuxSkillId
   | ShopDebuffAuxSkillId
+  | ShopInjuryAuxSkillId
 
 export type PeakSkillId = 'lg_peak_striker' | 'lg_peak_engine' | 'lg_peak_wall' | 'lg_peak_wing' | 'lg_peak_keeper'
 export type SpecialBookSkillId = 'lg_legend_star' | 'lg_national_bond'
@@ -434,6 +441,10 @@ export type Player = {
   appearanceId?: string
   attrs: Attributes
   ceilings: Attributes
+  /** 各主属性已使用属性突破卡/属性突破书的次数（共享每名球员每项最多 2 次上限）。 */
+  attrBreakthroughCounts?: Partial<Record<AttrKey, number>>
+  /** 各主属性已写入 ceilings 的突破/巅峰书上限增量，用于执行单项 +500 总上限奖励封顶。 */
+  attrBreakthroughBonus?: Partial<Record<AttrKey, number>>
   pa: number
   positions: PositionTable
   detailedPositions?: DetailedPositionTable
@@ -482,6 +493,8 @@ export type Player = {
   marketDay?: number
   /** 解约球员持续公开可签，不使用随机球星挂牌日。 */
   releasedToMarket?: true
+  /** 本段效力期的动态身价战绩起点（毫秒，排除离队重签前旧比赛）；不设则计入全部可用正式赛。 */
+  valuationSince?: number
   /** S5 球员转会挂牌与推荐设定（不移出阵容）。 */
   transferSettings?: PlayerTransferSettings
   /** S5 入队成交审计信息（用于短炒 20 轮 / 10 场与免签首季防倒卖校验）。 */
@@ -1064,7 +1077,7 @@ export type TrainingSkillChoice =
 
 export type TrainingSession = {
   /** 开训时固定隐藏属性上限版本；无此字段的旧课程继续使用 20。 */
-  hiddenCeilingVersion?: 1
+  hiddenCeilingVersion?: 1 | 2
   /** 本轮开始时消耗的培养点，结束或中途取消均不退。 */
   qualityBonusPoints?: 0 | 10 | 20 | 30
   /** 无此字段的旧课程继续使用旧行动规则。 */
@@ -1652,7 +1665,7 @@ export type AITeam = AITeamDef & {
   coachBond?: CoachBondDesignation
 }
 
-export type FacilityId = 'stadium' | 'academy' | 'medical' | 'shop' | 'sponsor' | 'psychology' | 'tactics'
+export type FacilityId = 'stadium' | 'academy' | 'medical' | 'shop' | 'sponsor' | 'psychology' | 'tactics' | 'analytics' | 'weather'
 
 export type EconomyState = {
   balance: number
@@ -1675,7 +1688,7 @@ export type EconomyState = {
   lastFfpRevenueWithheld?: number
   /** S5 跨季转会分期到期未足额扣款的转会欠债（> 0 时禁止买人/租入/竞拍）。 */
   transferDebtArrears?: number
-  /** 设施用的是“阶段”数值（1–25）；2 表示已从旧的 1–5 等级迁移过；3 加了心理/战术两座设施。 */
+  /** 设施用的是“阶段”数值（1–25）；2 表示已从旧的 1–5 等级迁移过；3 加了心理/战术两座设施；4 加了运动科学实验室与全天候训练基地。 */
   stageVersion?: number
   stadium: number
   academy: number
@@ -1688,6 +1701,10 @@ export type EconomyState = {
   psychology: number
   /** 战术研究室：视野、预判、无球跑动、防守站位成长。 */
   tactics: number
+  /** 运动科学实验室：解锁本队球员主/隐藏属性上限透视，满级联动球探优惠与外派次数。 */
+  analytics: number
+  /** 全天候训练基地：全队场地/天气/强风适应减免，高级提供主场极端天气防护。 */
+  weather: number
   lastIncomeRound: number
 }
 
@@ -2013,6 +2030,10 @@ export type GameState = {
   youthEliteGuidanceTickets?: number
   youthRefreshTickets?: number
   minorInjuryHealTickets?: number
+  /** 专业医疗团队：购买后进入库存，可对剩余伤停超过 24 小时的球员缩短至 24 小时。 */
+  proMedicalTeamTickets?: number
+  /** 商店兑换的各主属性突破书库存（跨赛季保留，按属性名计数）。 */
+  attrBreakthroughBooks?: Partial<Record<AttrKey, number>>
   cosmetics?: ClubCosmeticsState
   /** S3 起的赛季活动状态（S3 十二码之夜 / S4+ TCG 星秀轮抽杯）。 */
   seasonEvents?: import('./events/season-events.ts').SeasonEventsState
@@ -2031,6 +2052,10 @@ export type GameState = {
   /** 俱乐部董事会目标、独立转会/设施预算、工资帽与考核记录（第 2 赛季起激活）。 */
   board?: BoardState
   scoutReports?: ScoutReport[]
+  /** 球探外派寻人任务（发掘不在当前自由市场的球员，方案 A：先验货再引爆竞拍）。 */
+  scoutExpeditions?: ScoutExpedition[]
+  /** 球探外派每日次数计数（按北京时间自然日重置）。 */
+  scoutExpeditionDaily?: { day: number; used: number }
   /** 全俱乐部共用的回收培养点；旧档不存在时为 0。 */
   trainingPoints?: number
   version: number

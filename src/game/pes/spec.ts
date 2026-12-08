@@ -250,6 +250,10 @@ export interface PesTeam {
   /** simV2：旧滑杆模式下上抢者滞回节流状态。 */
   legacyPressEvalAt?: number
   legacyPressOwnerPid?: number
+  /** 俱乐部全天候训练基地阶段（1–25）；缺省时不做设施减免，兼容旧回放。 */
+  weatherStage?: number
+  /** 联赛/杯赛主队标记，启用 LV4+ 主场专属环境适应加深。 */
+  weatherHomeAdvantage?: boolean
 }
 
 export type BallMetaType = 'pass' | 'cross' | 'shot' | 'blocked' | 'clear' | 'loose' | 'save'
@@ -404,6 +408,8 @@ export interface PesRules {
   simV2?: boolean
   /** 新比赛在门前更倾向自己终结；旧快照缺省保持原来的决策。 */
   directFinishing?: boolean
+  /** 修正前场回传评分漏洞（passRisk<0 / direct 负向加分、进攻三区深度回传、单刀 1v1 突破与末段强攻偏好）；旧快照缺省保持原决策。 */
+  forwardProgression?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -415,7 +421,7 @@ export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e
  * 比赛存档自带 fatiguePerMeter，因此进行中的旧比赛保持原来的消耗系数。
  */
 export const GAME_FATIGUE_PER_METER = 3.8e-4
-export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true, directFinishing: true }
+export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true, directFinishing: true, forwardProgression: true }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */
 export interface PesSetPiece {

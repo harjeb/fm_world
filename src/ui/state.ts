@@ -40,12 +40,14 @@ export type NegotiationDraft = {
   releaseClause?: number
   years?: number
   isProxyBid?: boolean
+  /** 正在向服务器提交谈判/出价，防止重复点击。 */
+  pending?: boolean
 }
 import type { TrainingActionId } from '../game/training.ts'
 import type { TrainingActivityId } from '../game/training-calendar.ts'
 import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishedTraining } from '../game/batch-training.ts'
 
-export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
+export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'guide' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
 export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
 export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
 export type ClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
@@ -78,6 +80,8 @@ export type UIState = {
   kitPreview: KitPreview
   /** 商店「青训指导」每项当前选中的在营球员 ID（仅界面状态）。 */
   shopYouthPlayerIds: Partial<Record<YouthGuidanceId, string>>
+  /** 商店「属性突破书」每项当前选中的目标球员 ID（仅界面状态）。 */
+  shopBreakthroughPlayerIds: Partial<Record<AttrKey, string>>
   transferTab: TransferTab
   clubSearch: string
   clubPos: PositionFilter
@@ -228,8 +232,8 @@ export type UIState = {
   matchShoutPending: boolean
   /** 版本更新说明弹窗是否打开。 */
   changelogOpen: boolean
-  /** 本次页面加载内是否已关闭「主页域名变更」提示框（不持久化，每次刷新重置）。 */
-  domainNoticeDismissed: boolean
+  /** 爱发电赞赏说明弹窗是否打开。 */
+  supportOpen: boolean
   /** 全服聊天侧边抽屉是否打开。 */
   chatOpen: boolean
   chatError: string
@@ -247,6 +251,9 @@ export type UIState = {
   mobileNavOpen: boolean
   completing: boolean
   accountOpen: boolean
+  accountBusy: boolean
+  /** 登录/注册弹窗内联错误提示（避免移动端被键盘或遮罩遮挡底部 toast）。 */
+  accountAuthError: string
   /** 联机账号弹窗内修改账号/密码的表单状态；保存成功后递增 nonce 以清空密码输入框。 */
   accountEditNonce: number
   accountEditError: string
@@ -267,7 +274,7 @@ export type UIState = {
   newGamePreview: { seed: number; clubs: ClubPreview[] } | null
 }
 
-const SAVE_SCREEN: Screen[] = ['youth', 'club', 'achievements', 'shop', 'transfer', 'home', 'academy', 'inventory', 'training', 'lineup', 'season', 'cups', 'events', 'world', 'challenge', 'review', 'match']
+const SAVE_SCREEN: Screen[] = ['youth', 'club', 'achievements', 'shop', 'transfer', 'home', 'guide', 'academy', 'inventory', 'training', 'lineup', 'season', 'cups', 'events', 'world', 'challenge', 'review', 'match']
 
 /** 模式选定后才初始化；启动页不读取、迁移或生成离线世界。 */
 export let game: GameState
@@ -282,7 +289,7 @@ export function startOfflineGame(): void {
 }
 
 export function setGame(next: GameState): void {
-  ensureLegendBooks(next)
+  if (next) ensureLegendBooks(next)
   game = next
 }
 
@@ -297,6 +304,7 @@ export const ui: UIState = {
   kitStudioTab: 'pattern',
   kitPreview: {},
   shopYouthPlayerIds: {},
+  shopBreakthroughPlayerIds: {},
   transferTab: 'market',
   clubSearch: '',
   clubPos: 'ALL',
@@ -413,7 +421,7 @@ export const ui: UIState = {
   matchShoutTarget: '',
   matchShoutPending: false,
   changelogOpen: false,
-  domainNoticeDismissed: false,
+  supportOpen: false,
   chatOpen: false,
   chatError: '',
   chatNotice: '',
@@ -425,6 +433,8 @@ export const ui: UIState = {
   mobileNavOpen: false,
   completing: false,
   accountOpen: false,
+  accountBusy: false,
+  accountAuthError: '',
   accountEditNonce: 0,
   accountEditError: '',
   accountEditBusy: false,

@@ -13,20 +13,22 @@ import { hasLegendBook, legendBookLabel } from '../../game/legend-books.ts'
 import {
   canPlayerJoinStage,
   currentSeasonEnvironment,
-  DRAFT_RANK_REWARDS,
   DRAFT_REWARD_BOOKS,
+  draftEventUnlockAt,
   DUPLICATE_ALL_BOOKS_SHOP_POINTS,
   enabledSeasonEventModesForSeason,
   ensureSeasonEvents,
   EVENT_STAGE_COUNT,
   eventDailyQuota,
   featuredEventForSeason,
+  isDraftEventUnlocked,
   isSeasonEventModeEnabled,
   isSeasonEventsOpen,
   MAX_STAGES_PER_PLAYER,
   PENALTY_REWARD_BOOKS,
   PENALTY_STAGES,
   playerParticipatedStages,
+  previewDraftRankReward,
   SEASON_EVENTS_MIN_SEASON,
   STAGE_3_REWARD_COINS,
   STAGE_6_REWARD_COINS,
@@ -49,7 +51,7 @@ import { environmentHudSummary, SURFACE_LABELS, WEATHER_LABELS } from '../../gam
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { displayAttr } from '../../game/rating.ts'
 import { bookTitle, caHeat, icon, pageHead, panel, pitchCodeBadge, tag } from '../components.ts'
-import { countdownText, esc } from '../format.ts'
+import { countdownText, esc, kickoffTimeLabel } from '../format.ts'
 import { game, ui } from '../state.ts'
 
 const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: string }> = {
@@ -331,23 +333,63 @@ function renderSwissAndFinishedPhase(draft: DraftCupState, now: number): string 
           { flush: true },
         )
       : (() => {
-          const rw = DRAFT_RANK_REWARDS[playerRow.rank] ?? DRAFT_RANK_REWARDS[8]
-          const canBook = rw.canPickBook && !ev.draftBookChosen
-          const selectedBook = ui.draftChosenBookId ?? DRAFT_REWARD_BOOKS.find((id) => !hasLegendBook(game, id, 'rainbow')) ?? DRAFT_REWARD_BOOKS[0]
+          const preview = previewDraftRankReward(game, playerRow.rank)
+          const savedBook =
+            ui.draftChosenBookId &&
+            DRAFT_REWARD_BOOKS.includes(ui.draftChosenBookId) &&
+            !hasLegendBook(game, ui.draftChosenBookId, 'rainbow')
+              ? ui.draftChosenBookId
+              : null
+          const selectedBook =
+            savedBook ?? DRAFT_REWARD_BOOKS.find((id) => !hasLegendBook(game, id, 'rainbow')) ?? DRAFT_REWARD_BOOKS[0]
+          const deltaParts: string[] = []
+          if (preview.moneyDelta > 0) deltaParts.push(`<b>+${preview.moneyDelta.toLocaleString()} 金币</b>（进俱乐部自有余额）`)
+          if (preview.rankPointsDelta > 0) deltaParts.push(`<b>+${preview.rankPointsDelta} 商店点券</b>（商店页查看）`)
+          if (preview.canClaimBook) {
+            deltaParts.push(
+              preview.allBooksOwned
+                ? `<b>+${preview.bookFallbackPoints} 商店点券</b>（3 本彩书已全拥有，自动折算）`
+                : '<b>自选主题彩书 ×1</b>（库存→技能书查看）',
+            )
+          }
+          const statusLine = draft.rewardClaimed
+            ? `<p class="muted" style="margin:0 0 10px">本轮奖励已入账（单赛季按最高名次差额补领；本季已领最高：第 ${ev.draftBestRankRewarded ?? playerRow.rank} 名${ev.draftBookChosen ? ' · 已领彩书/折算' : ''}）。金币已计入俱乐部顶部「余额」，点券在「商店」查看，彩书在「库存→技能书」查看。</p>`
+            : preview.hasAnyReward
+              ? `<p style="margin:0 0 10px">${
+                  preview.prevBestRank
+                    ? `本季已领过第 ${preview.prevBestRank} 名奖励，本次刷新至 <b>第 ${playerRow.rank} 名</b>，可补领差额：`
+                    : '本轮实际可领：'
+                }${deltaParts.join(' + ')}。</p>`
+              : `<p class="muted" style="margin:0 0 10px">${
+                  preview.prevBestRank === 1
+                    ? '本赛季已领过最高名次（第 1 名）的全部奖励，本轮无可补领差额（金币在俱乐部顶部「余额」，点券在「商店」，彩书在「库存→技能书」查看）。'
+                    : `本赛季已领过第 ${preview.prevBestRank} 名奖励（单赛季按最高名次差额补领），本次第 ${playerRow.rank} 名无可补领差额；刷出更高名次可补领差额。`
+                }</p>`
+          const bookControl =
+            !draft.rewardClaimed && preview.canClaimBook
+              ? preview.allBooksOwned
+                ? `<p class="muted small" style="margin:0 0 10px">前两名专属 3 本彩书（${DRAFT_REWARD_BOOKS.map((id) => legendBookLabel({ id, tier: 'rainbow' })).join(' / ')}）你均已拥有，领取时将自动折算 <b>+${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 商店点券</b>。</p>`
+                : `<div class="form-row" style="max-width:420px;margin-bottom:10px"><label>前两名专属彩书三选一</label><select id="draft-reward-book">${DRAFT_REWARD_BOOKS.map(
+                    (id) =>
+                      `<option value="${id}" ${id === selectedBook ? 'selected' : ''} ${hasLegendBook(game, id, 'rainbow') ? 'disabled' : ''}>${legendBookLabel({ id, tier: 'rainbow' })}${hasLegendBook(game, id, 'rainbow') ? '（已拥有）' : ''}</option>`,
+                  ).join('')}</select></div>`
+              : ''
+          const buttonDisabled = draft.rewardClaimed || !preview.hasAnyReward
+          const buttonLabel = draft.rewardClaimed
+            ? '本轮奖励已入账'
+            : !preview.hasAnyReward
+              ? '本季同档/更高奖励已领'
+              : preview.prevBestRank
+                ? '补领名次差额奖励'
+                : '领取瑞士轮排名奖励'
           return panel(
             `瑞士轮全部结束 · 最终第 ${playerRow.rank} 名奖励结算`,
             `<div class="pad">
-              <p style="margin:0 0 10px">你在 8 支轮抽战队中位列 <b>第 ${playerRow.rank} 名</b>（${playerRow.won}胜 ${playerRow.drawn}平 ${playerRow.lost}负 · ${playerRow.points} 分）！本档基础奖励：<b>${rw.money.toLocaleString()} 金币</b> + <b>商店点券 +${rw.shopPoints}</b>${rw.canPickBook ? ' + <b>自选主题彩书 ×1</b>' : ''}。</p>
-              ${
-                canBook
-                  ? `<div class="form-row" style="max-width:420px;margin-bottom:10px"><label>前两名专属彩书三选一</label><select id="draft-reward-book">${DRAFT_REWARD_BOOKS.map(
-                      (id) =>
-                        `<option value="${id}" ${id === selectedBook ? 'selected' : ''} ${hasLegendBook(game, id, 'rainbow') ? 'disabled' : ''}>${legendBookLabel({ id, tier: 'rainbow' })}${hasLegendBook(game, id, 'rainbow') ? '（已拥有）' : ''}</option>`,
-                    ).join('')}</select></div>`
-                  : ''
-              }
+              <p style="margin:0 0 8px">你在 8 支轮抽战队中位列 <b>第 ${playerRow.rank} 名</b>（${playerRow.won}胜 ${playerRow.drawn}平 ${playerRow.lost}负 · ${playerRow.points} 分）！本档基础奖励：<b>${preview.baseMoney.toLocaleString()} 金币</b> + <b>商店点券 +${preview.baseShopPoints}</b>${preview.baseCanPickBook ? ' + <b>自选主题彩书 ×1</b>' : ''} <small class="muted">（单赛季按最高名次差额补领，彩书每季限 1 次）</small></p>
+              ${statusLine}
+              ${bookControl}
               <div class="btn-row">
-                <button class="btn primary" data-action="draft-claim-reward" ${draft.rewardClaimed ? 'disabled' : ''}>${draft.rewardClaimed ? '本轮奖励已入账' : '领取瑞士轮排名奖励'}</button>
+                <button class="btn primary" data-action="draft-claim-reward" ${buttonDisabled ? 'disabled' : ''}>${buttonLabel}</button>
               </div>
             </div>`,
             { flush: true },
@@ -429,7 +471,41 @@ function renderSwissAndFinishedPhase(draft: DraftCupState, now: number): string 
   `
 }
 
+function unlockCountdownLabel(ms: number): string {
+  if (ms <= 0) return '即将解锁'
+  const totalMin = Math.ceil(ms / 60_000)
+  if (totalMin < 60) return countdownText(ms)
+  const hours = Math.floor(totalMin / 60)
+  const mins = totalMin % 60
+  return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`
+}
+
+function renderDraftLockedPreview(unlockAt: number, now: number): string {
+  const preview = draftThemeForSeason(game.season.index)
+  const unlockText = kickoffTimeLabel(unlockAt)
+  return `
+    ${panel(
+      `活动将在北京时间 ${unlockText} 正式解锁`,
+      `<div class="pad" style="line-height:1.75">
+        <p style="margin:0 0 8px"><b>S${game.season.index} 首轮将于北京时间 ${esc(unlockText)} 开赛，届时将同步解锁「星秀轮抽杯」（还剩 ${esc(unlockCountdownLabel(unlockAt - now))}）。</b></p>
+        <p style="margin:0 0 8px"><b>本季主题卡池：${esc(preview.label)}</b> — ${esc(preview.summary)}</p>
+        <ul style="margin:0;padding-left:18px;color:var(--text-2)">
+          <li><b>八人传包轮抽</b>：你与 7 位 AI 教练同桌传包选卡，两轮大包选满 <b>20 名球员</b>组队。</li>
+          <li><b>全员满练神卡</b>：CA <b>800–1400</b> 成品卡自带 3–5 项银/金/彩技能，公平竞技、不消耗本队体能。</li>
+          <li><b>2D 瑞士轮决胜</b>：4 轮瑞士轮支持 2D 实况指挥或一键结算，按最终名次领取金币、点券与前两名专属彩书。</li>
+        </ul>
+        <div class="btn-row" style="margin-top:14px"><button class="btn" data-nav="challenge">返回挑战页</button></div>
+      </div>`,
+      { flush: true },
+    )}
+  `
+}
+
 function renderDraftEvent(now: number): string {
+  const unlockAt = draftEventUnlockAt(game)
+  if (unlockAt !== undefined && !isDraftEventUnlocked(game, now)) {
+    return renderDraftLockedPreview(unlockAt, now)
+  }
   const ev = ensureSeasonEvents(game, now)
   const quota = eventDailyQuota(game, now)
   const seasonDefaultTheme = draftThemeForSeason(game.season.index)
@@ -490,14 +566,18 @@ export function renderSeasonEvents(): string {
   const activeMode: SeasonEventMode =
     ui.seasonEventMode && isSeasonEventModeEnabled(ui.seasonEventMode, game.season.index) ? ui.seasonEventMode : featured
   const meta = EVENT_TITLES[activeMode]
+  const draftUnlocked = activeMode !== 'draft' || isDraftEventUnlocked(game, now)
+  const draftUnlockAt = draftEventUnlockAt(game)
   const summaryStatus = activeMode === 'draft'
-    ? !ev.draft
-      ? `未开抽 · ${draftThemeForSeason(game.season.index).label}`
-      : ev.draft.phase === 'drafting'
-        ? `轮抽中 · ${ev.draft.seats[0].players.length}/${DRAFT_SQUAD_TARGET} 人`
-        : ev.draft.phase === 'swiss'
-          ? `瑞士轮第 ${ev.draft.swissRound}/${DRAFT_SWISS_ROUNDS} 轮`
-          : `已完赛 · 最佳第 ${ev.draft.bestRank ?? computeDraftStandings(ev.draft).find((r) => r.isPlayer)?.rank ?? 8} 名`
+    ? !draftUnlocked && draftUnlockAt !== undefined
+      ? `将于 ${kickoffTimeLabel(draftUnlockAt)} 解锁`
+      : !ev.draft
+        ? `未开抽 · ${draftThemeForSeason(game.season.index).label}`
+        : ev.draft.phase === 'drafting'
+          ? `轮抽中 · ${ev.draft.seats[0].players.length}/${DRAFT_SQUAD_TARGET} 人`
+          : ev.draft.phase === 'swiss'
+            ? `瑞士轮第 ${ev.draft.swissRound}/${DRAFT_SWISS_ROUNDS} 轮`
+            : `已完赛 · 最佳第 ${ev.draft.bestRank ?? computeDraftStandings(ev.draft).find((r) => r.isPlayer)?.rank ?? 8} 名`
     : `${ev.penalty.cleared}/${EVENT_STAGE_COUNT} 关`
 
   return `
@@ -509,7 +589,9 @@ export function renderSeasonEvents(): string {
           <span class="events-sep">｜</span>
           <span>进度 <b>${esc(summaryStatus)}</b></span>
           <span class="events-sep">｜</span>
-          <span>次数 <b>${quota.remaining}/${quota.limit}</b> <small class="muted">(${esc(countdownText(quota.resetAt - now))})</small></span>
+          ${!draftUnlocked && draftUnlockAt !== undefined
+            ? `<span>距开赛 <b>${esc(unlockCountdownLabel(draftUnlockAt - now))}</b></span>`
+            : `<span>次数 <b>${quota.remaining}/${quota.limit}</b> <small class="muted">(${esc(countdownText(quota.resetAt - now))})</small></span>`}
         </div>
       </div>
       ${

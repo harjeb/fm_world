@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import zlib from 'node:zlib'
 import type { ScheduledMatchShout } from '../src/game/types.ts'
 import { TRACE_MAX_SLOTS, decodeTraceChunk, encodeTraceChunk, type RawTraceFrame, type TraceChunkMeta, type TraceHeader, type TraceWindowMeta } from '../src/game/pes/trace.ts'
+import { normalizeTraceRosterNumbers } from '../src/game/shirt-numbers.ts'
 
 const TRACE_MAGIC = Buffer.from('FMT1', 'ascii')
 
@@ -190,10 +191,12 @@ export function sliceTraceWindowMeta(
   visibleFrameTime?: number,
 ): TraceWindowMeta {
   const { chunkOffsets: _offsets, ...baseHeader } = header
+  const normalizedRoster = normalizeTraceRosterNumbers(header.roster)
   const totalChunks = header.chunks.length
   if (full || totalChunks === 0) {
     return {
       ...baseHeader,
+      roster: normalizedRoster,
       allowedFrame: Math.max(0, header.frameCount - 1),
       allowedClock: header.chunks.at(-1)?.endTime ?? header.durationSeconds,
       totalChunks,
@@ -229,14 +232,14 @@ export function sliceTraceWindowMeta(
     : Math.min(allowedFrame, checkpoints.at(-1)?.frame ?? 0)
   // 名单只包含已公开首发和已发生的换人；未上场的替补名字不随轨迹头部下发。
   const roster = visibleClock === undefined
-    ? header.roster
+    ? normalizedRoster
     : (() => {
         const appeared = new Set<number>()
         for (const change of header.lineupChanges) {
           if (change.frame > eventFrame) break
           for (const pid of change.slots) if (pid >= 0) appeared.add(pid)
         }
-        return header.roster.filter((player) => appeared.has(player.pid))
+        return normalizedRoster.filter((player) => appeared.has(player.pid))
       })()
   const reachedEnd = visibleClock === undefined || visibleClock >= (lastChunk?.endTime ?? 0) - 1e-6
   const complete = revealedChunks.length >= totalChunks && reachedEnd && (visibleClock === undefined || checkpoints.at(-1)?.finished === true)

@@ -16,6 +16,7 @@ import { injuryUntil } from '../src/game/injury.ts'
 import { repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
 import { aiMatchLineup } from '../src/game/match/setup.ts'
 import { leagueRoundEnvironment } from '../src/game/match/official-environment.ts'
+import { homeWeatherProtection, seasonMatchEnvironment } from '../src/game/match/environment.ts'
 import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
 import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, resolveRegisteredIds } from '../src/game/ffp.ts'
@@ -132,9 +133,19 @@ export class MatchScheduler {
       if (this.queue.entries.has(id)) continue
       const home = this.teamFor(fixture.homeId), away = this.teamFor(fixture.awayId)
       if (!home || !away) continue
-      const environment = leagueRoundEnvironment(division, fixture.round)
+      const plannedEnv = leagueRoundEnvironment(division, fixture.round)
+      const environment = plannedEnv
+        ? homeWeatherProtection(plannedEnv, home.weatherStage)
+        : seasonMatchEnvironment(
+          division.seed,
+          world.seasonIndex,
+          fixture.round,
+          `${fixture.homeId}-${fixture.awayId}`,
+          home.weatherStage,
+        )
       const job: MatchJob = {
         id, season: world.seasonIndex, divisionId: division.divisionId!, round: fixture.round, legendCoachVersion: 1,
+        ...(environment ? { environment } : {}),
         kickoffAt, lockedAt: kickoffAt - LINEUP_LOCK_MS, seed: splitSeed(division.seed, `queued-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
         gameDayMs: division.gameDayMs, home: structuredClone(home), away: structuredClone(away),
         ...(environment ? { environment } : {}),
@@ -252,9 +263,19 @@ export class MatchScheduler {
           }
           locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(player => player.playerId), ...locked.team.lineup.bench], round.kickoffAt, world.divisions[0].gameDayMs)
         }
-        const environment = seasonCupRoundEnvironment(cup, round.round)
+        const plannedEnv = seasonCupRoundEnvironment(cup, round.round)
+        const environment = plannedEnv
+          ? homeWeatherProtection(plannedEnv, home.weatherStage)
+          : seasonMatchEnvironment(
+            this.shared.seed,
+            world.seasonIndex,
+            round.round,
+            `cup-${cup.id}-${fixture.id}`,
+            home.weatherStage,
+          )
         const job: MatchJob = {
           id, season: world.seasonIndex, divisionId: `season-cup-${cup.id}`, round: round.round, legendCoachVersion: 1,
+          ...(environment ? { environment } : {}),
           competition: {
             kind: 'seasonCup',
             cupId: cup.id,

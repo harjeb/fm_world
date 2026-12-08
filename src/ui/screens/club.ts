@@ -8,7 +8,32 @@ import { worldTierLabel, worldWageBill } from '../../game/world.ts'
 import { previewContractRenewal } from '../../game/wages.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { isOnlineMode, marketState, onlineState } from '../../online.ts'
-import { BASE_ROUND_INCOME, economyOf, FACILITIES, facilityLevel, facilityRoundIncome, facilityStageChance, facilityStageInLevel, facilityUpgradeCost, GOAL_INCOME_BONUS, HOME_ATMOSPHERE_BASE, HOME_STADIUM_MAX_BONUS, homeAtmosphereBonus, LEAGUE_WIN_BONUS, MAX_FACILITY_LEVEL, MAX_FACILITY_STAGE, projectedRoundIncome, STAGES_PER_LEVEL, type FacilityId } from '../../game/economy.ts'
+import {
+  analyticsBonusExpeditions,
+  analyticsScoutFeeScale,
+  availableFacilityIds,
+  BASE_ROUND_INCOME,
+  economyOf,
+  facilityLevel,
+  facilityRoundIncome,
+  facilityStageChance,
+  facilityStageInLevel,
+  facilityUpgradeCost,
+  GOAL_INCOME_BONUS,
+  HOME_ATMOSPHERE_BASE,
+  HOME_STADIUM_MAX_BONUS,
+  homeAtmosphereBonus,
+  LEAGUE_WIN_BONUS,
+  MAX_FACILITY_LEVEL,
+  MAX_FACILITY_STAGE,
+  projectedRoundIncome,
+  STAGES_PER_LEVEL,
+  weatherFacilityHomeMastery,
+  weatherFacilitySurfaceMitigation,
+  weatherFacilityWeatherMitigation,
+  weatherFacilityWindMitigation,
+  type FacilityId,
+} from '../../game/economy.ts'
 import { committedFunds } from '../../game/auction.ts'
 import {
   BOARD_AMBITION_META,
@@ -57,6 +82,8 @@ const FACILITY_INFO: Record<FacilityId, { label: string; icon: IconName; badge: 
   tactics: { label: '战术研究室', icon: 'tactics', badge: '培养加成 · 意识', image: 'assets/facilities/facility-tactics.webp', effect: `视野、预判、无球跑动、防守站位成长 +${CATEGORY_BONUS_PER_LEVEL} / 等级` },
   shop: { label: '球迷商店', icon: 'bag', badge: '商业收入 · 工资帽', image: 'assets/facilities/facility-shop.webp', effect: '只提高每轮余额收入，不加属性' },
   sponsor: { label: '赞助商', icon: 'badge', badge: '商业收入 · 工资帽', image: 'assets/facilities/facility-sponsor.webp', effect: '只提高每轮余额收入，不加属性' },
+  analytics: { label: '运动科学实验室', icon: 'analytics', badge: '上限透视 · 球探联动', image: 'assets/facilities/facility-analytics.webp', effect: '在球员详情中查看本队主/隐藏属性上限与突破空间；LV5 享球探 8 折，满级每日外派 +1 次' },
+  weather: { label: '全天候训练基地', icon: 'weather', badge: '环境适应 · 主场专精', image: 'assets/facilities/facility-weather.webp', effect: '减免泥/沙/雪场地与雨/雪/强风惩罚（巅峰无尽 150+ 与 S5+ 正式赛生效）；LV4+ 享主场专属适应加深并缓和极端强风' },
 }
 
 /** 只有这几座设施参与培养加成；球迷商店和赞助商只影响收入。 */
@@ -97,7 +124,7 @@ function trophyCabinet(): string {
     cupBonus > 0 ? `<span class="tag gold">奖杯上限 +${cupBonus}（取最高）</span>` : '',
     achBonus > 0 ? `<span class="tag gold">成就上限 +${achBonus}（独立叠加）</span>` : '',
   ].filter(Boolean)
-  if (cupBonus > 0 && achBonus > 0) bonusParts.push(`<span class="tag info">总上限 +${totalBonus}</span>`)
+  if (cupBonus > 0 && achBonus > 0) bonusParts.push(`<span class="tag info" title="所有上限奖励（杯赛 + 成就 + 传奇教练 + 技能书 + 突破卡/突破书）单项合计封顶 +500">总上限 +${Math.min(500, totalBonus)} / 500</span>`)
   bonusParts.push(`<button type="button" class="btn small ghost" data-action="chat-share-honors" title="把俱乐部荣誉与全模式进度晒到全服聊天">${icon('chat', 12)}晒荣誉</button>`)
   const aside = bonusParts.join(' ')
   if (trophies.length === 0) {
@@ -538,7 +565,8 @@ function facilitiesTab(): string {
   const boardActive = isBoardBudgetActive(game)
   const facilityBudget = boardActive ? game.board!.current!.facilityBudget : null
   const initialFacilityBudget = boardActive ? game.board!.current!.initialFacilityBudget : null
-  const cards = (Object.keys(FACILITIES) as FacilityId[]).map((id) => {
+  const facilities = availableFacilityIds(game.season.index)
+  const cards = facilities.map((id) => {
     const info = FACILITY_INFO[id]
     const stage = economy[id]
     const level = facilityLevel(stage)
@@ -547,11 +575,41 @@ function facilitiesTab(): string {
     const chance = Math.round(facilityStageChance(stage) * 100)
     const effectText = id === 'stadium'
       ? `${info.effect}；仅主场收门票，主场全队约 +${Math.round(homeAtmosphereBonus(stage) * MAIN_ATTR_SCALE)} 主属性氛围`
-      : info.effect
+      : id === 'analytics'
+        ? level >= 5
+          ? `已解锁精确主/隐藏上限与球探费用 8 折${analyticsBonusExpeditions(stage) > 0 ? '，满级每日球探外派 +1 次（共 3 次/日）' : '；升至 LV5 5/5 解锁每日外派 +1 次'}`
+          : level === 4
+            ? '已解锁本队球员主属性与 11 项隐藏属性精确个人上限；LV5 解锁球探 8 折与满级外派 +1 次/日'
+            : level === 3
+              ? '已解锁主属性上限与隐藏属性个人上限估值（±2）；LV4 解锁精确个人隐藏上限'
+              : level === 2
+                ? '已解锁主属性上限与隐藏属性个人上限分档（普通/优秀/卓越/殿堂）；LV3 解锁 ±2 估值'
+                : '已解锁本队主属性基础/有效上限与突破空间；LV2 起逐步解锁隐藏属性上限'
+        : id === 'weather'
+          ? stage >= MAX_FACILITY_STAGE
+            ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；满级主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 35%`
+            : level >= 5
+              ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；LV5 主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 30%`
+              : level >= 4
+                ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；LV4 主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 20%`
+                : `当前场地起步惩罚减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%（与场地适应技能乘法叠加）${level >= 2 ? `、天气减免 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%` : '；LV2 解锁雨雪/沙尘减免'}${level >= 3 ? `、强风减免 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%` : '；LV3 解锁强风减免'}`
+          : info.effect
     const incomeValue = income
       ? `${income.toLocaleString()}<small class="muted">${id === 'stadium' ? ' / 主场' : ' / 轮'}</small>`
       : '<span class="muted">—</span>'
     const chanceValue = GROWTH_FACILITIES.has(id) ? `${chance}%` : '<span class="muted">—</span>'
+    const metricLeftLabel = id === 'analytics' ? '上限透视' : id === 'weather' ? '场地减免' : '成长概率'
+    const metricLeftValue = id === 'analytics'
+      ? (level >= 4 ? '精确隐藏' : level === 3 ? '隐藏 ±2' : level === 2 ? '隐藏分档' : '主属性')
+      : id === 'weather'
+        ? `${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%`
+        : chanceValue
+    const metricRightLabel = id === 'analytics' ? '球探加成' : id === 'weather' ? '天气 / 强风' : (id === 'stadium' ? '主场门票收入' : '每轮收入')
+    const metricRightValue = id === 'analytics'
+      ? (analyticsBonusExpeditions(stage) > 0 ? '8折 · 外派+1' : analyticsScoutFeeScale(stage) < 1 ? '费用 8 折' : '<span class="muted">LV5 解锁</span>')
+      : id === 'weather'
+        ? `${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}% / ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%`
+        : incomeValue
     const availBudget = facilityBudget ?? 0
     const lackedFunds = cost !== null && availBudget + economy.balance < cost
     const disabledReason = cost === null ? '已满级' : lackedFunds ? (availBudget > 0 ? '设施预算与余额合计不足' : '余额不足') : ''
@@ -580,8 +638,8 @@ function facilitiesTab(): string {
           <small class="muted stage-count">${facilityStageInLevel(stage)} / ${STAGES_PER_LEVEL} 阶段</small>
         </div>
         <div class="facility-metrics">
-          <div><span class="muted small">成长概率</span><b class="num-text">${chanceValue}</b></div>
-          <div><span class="muted small">${id === 'stadium' ? '主场门票收入' : '每轮收入'}</span><b class="num-text">${incomeValue}</b></div>
+          <div><span class="muted small">${metricLeftLabel}</span><b class="num-text">${metricLeftValue}</b></div>
+          <div><span class="muted small">${metricRightLabel}</span><b class="num-text">${metricRightValue}</b></div>
         </div>
         <p class="facility-effect dim">${effectText}</p>
         <div class="facility-foot">
@@ -607,6 +665,8 @@ function facilitiesTab(): string {
       <li>${icon('cap', 13)}设施提供额外成长，每项主属性各有自己的上限（由球员画像决定，通常不到 1500）。</li>
       <li>${icon('cross', 13)}每次行动或事件中，仅对基础成长为正的属性加成；例如医疗 3 级为每项符合条件的身体主属性额外 +${3 * CATEGORY_BONUS_PER_LEVEL}，球场另计。</li>
       <li>${icon('info', 13)}休息和位置训练不提供额外属性成长；属性达到上限后不再增长。</li>
+      ${facilities.includes('analytics') ? `<li>${icon('analytics', 13)}<b>运动科学实验室</b>：在球员详情页展示本队球员的主属性基础/有效上限、理论峰值 CA 与剩余 +500 加成空间；LV2/LV3/LV4 依次解锁 11 项隐藏属性个人上限分档 / ±2 估值 / 精确值；LV5 享球探与外派费用 8 折，满级（25 阶段）额外增加每日 1 次市场外球探外派。</li>` : ''}
+      ${facilities.includes('weather') ? `<li>${icon('weather', 13)}<b>全天候训练基地</b>：为全队减免泥地/沙地/雪地起步惩罚（最高 40%，与个人适应技能乘法叠加）、LV2 起减免雨雪接球与门将脱手（最高 50%）、LV3 起减免强风高球偏移（最高 45%），在巅峰之路无尽 150+ 与正式赛生效；LV4–LV5 保留全部雨雪沙尘与场地特色，仅缓和 >8m/s 极端强风（20%–35%），并赋予主队专属「主场适应加深」（+15% / +25% / +35%，客队不享）。</li>` : ''}
       <li>${icon('clock', 13)}第 1 赛季单轮培养 15 天（30 时段），第 2 赛季延长 5 天至 20 天（40 时段），第 3 赛季起再延长 5 天至 25 天（50 时段），且第 3 周非比赛日（周二至周四、周六至周日）为国外特训，仅常规训练属性成长 ×3，同时技能卡装备上限提升至 5 张；设施等级在开始培养时锁定，升级从下一次培养生效。</li>
     </ul>`)}
   </div>`

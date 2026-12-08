@@ -1,6 +1,7 @@
 import type { AITeam, Fixture, GameState, MatchContext, MatchRecord, SeasonState, SeasonTableRow } from './types.ts'
 import { splitSeed } from './rng.ts'
 import { buildMatchEngineForGame, createMatchRecord, fixtureScorers, preparePlayerMatch, simulateAIvsAIState } from './match/setup.ts'
+import { homeWeatherProtection, seasonMatchEnvironment } from './match/environment.ts'
 import type { GameEngine } from './pes/engine.ts'
 import { ENERGY_RECOVERY_PER_GAME_DAY } from './training.ts'
 import { RECENT_MATCHES } from './transfer-rules.ts'
@@ -10,7 +11,7 @@ import { settleYouth, recordYouthMatch, shiftYouthClock } from './youth.ts'
 import { settleCompletedLiveSwissMatch } from './events/draft-cup.ts'
 import { type MatchPlanId } from './pes/match-plan.ts'
 import { effectiveMatchConditionFactor } from './pes/tactical-plan.ts'
-import { expireOffers, runLocalTransfers } from './transfers.ts'
+import { expireOffers, localMarketClubs, runLocalTransfers } from './transfers.ts'
 import { refreshLocalFreeMarket } from './free-market.ts'
 import { awardSeasonPrize } from './economy.ts'
 import { awardSeasonShopPoints } from './shop.ts'
@@ -422,6 +423,13 @@ function skipCalendar(game: GameState, delta: number, now: number): { ok: boolea
     report.startedAt -= delta
     report.readyAt -= delta
   }
+  // 球探外派任务（进行中或 12 小时查看窗口内）同步随游戏时间推进。
+  for (const exp of game.scoutExpeditions ?? []) {
+    if (exp.expiresAt <= now) continue
+    exp.startedAt -= delta
+    exp.readyAt -= delta
+    exp.expiresAt -= delta
+  }
   // 报价的回复期限也按游戏日算：时间往前跳，期限跟着往前挪。
   for (const offer of game.transferOffers ?? []) {
     if (offer.status !== 'pending') continue
@@ -528,7 +536,19 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   if (!homeAI && fixture.homeId !== PLAYER_TEAM_ID) return null
   if (!awayAI && fixture.awayId !== PLAYER_TEAM_ID) return null
   if (!game.shared) for (const ai of [homeAI, awayAI]) if (ai) ensureAIStyleImprints(ai.players, game.season.index)
-  const environment = leagueRoundEnvironment(game.season, fixture.round)
+  const homeWeatherStage = fixture.homeId === PLAYER_TEAM_ID
+    ? game.economy?.weather ?? 1
+    : game.aiClubs?.[fixture.homeId]?.economy.weather ?? 1
+  const plannedEnv = leagueRoundEnvironment(game.season, fixture.round)
+  const environment = plannedEnv
+    ? homeWeatherProtection(plannedEnv, homeWeatherStage)
+    : seasonMatchEnvironment(
+      game.season.seed,
+      game.season.index,
+      fixture.round,
+      `${fixture.homeId}-${fixture.awayId}`,
+      homeWeatherStage,
+    )
   const context: MatchContext = {
     isLeague: true,
     round: fixture.round,
@@ -604,8 +624,36 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     if (!game.shared) for (const ai of [home, away]) ensureAIStyleImprints(ai.players, game.season.index)
     const seed = splitSeed(game.season.seed, `ai-${round}-${fixture.homeId}-${fixture.awayId}`)
     const homeStadiumStage = game.aiClubs?.[home.id]?.economy.stadium ?? 1
-    const environment = leagueRoundEnvironment(game.season, round)
-    const state = simulateAIvsAIState(home, away, seed, LEAGUE_MATCH_SECONDS, game.injuries, now, suspendedPlayerIds(game), true, game.chemistry, game.season.gameDayMs, homeStadiumStage, game.season?.index ?? 1, undefined, environment, true)
+    const homeWeatherStage = game.aiClubs?.[home.id]?.economy.weather ?? 1
+    const awayWeatherStage = game.aiClubs?.[away.id]?.economy.weather ?? 1
+    const plannedEnv = leagueRoundEnvironment(game.season, round)
+    const environment = plannedEnv
+      ? homeWeatherProtection(plannedEnv, homeWeatherStage)
+      : seasonMatchEnvironment(
+        game.season.seed,
+        game.season?.index ?? 1,
+        round,
+        `${fixture.homeId}-${fixture.awayId}`,
+        homeWeatherStage,
+      )
+    const state = simulateAIvsAIState(
+      home,
+      away,
+      seed,
+      LEAGUE_MATCH_SECONDS,
+      game.injuries,
+      now,
+      suspendedPlayerIds(game),
+      true,
+      game.chemistry,
+      game.season.gameDayMs,
+      homeStadiumStage,
+      game.season?.index ?? 1,
+      undefined,
+      environment,
+      { home: homeWeatherStage, away: awayWeatherStage },
+      true,
+    )
     recordMatchInjuries(game, state, now, historical)
     recordMatchDiscipline(game, state)
     if (Object.isFrozen(fixture)) {
@@ -656,8 +704,8 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
   const records: MatchRecord[] = []
   // 一线队精力按时间补算（比赛进行中、赛季结束后也照常恢复）。
   settleSquadEnergy(game, now)
-  // 过期的报价（4 个游戏日没回复）按拒绝处理。
-  expireOffers(game, now)
+  // 过期的报价（4 个游戏日没回复）按拒绝处理；买方已无名额/阵容满则直接撤回。
+  expireOffers(game, now, game.world && game.aiClubs ? { clubs: localMarketClubs(game), season: game.season.index } : undefined)
   // 自由市场每个游戏日补到 200 人，前几天没人要的随机球员销毁（联机由服务器补）。
   refreshLocalFreeMarket(game, now)
   if (game.activeMatch || game.season.finished) {
@@ -811,7 +859,19 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   const opponentId = fixture.homeId === PLAYER_TEAM_ID ? fixture.awayId : fixture.homeId
   const ai = game.aiTeams.find((team) => team.id === opponentId)
   if (!ai) return { ok: false, error: '找不到对手' }
-  const environment = leagueRoundEnvironment(game.season, game.season.round)
+  const homeWeatherStage = fixture.homeId === PLAYER_TEAM_ID
+    ? game.economy?.weather ?? 1
+    : game.aiClubs?.[fixture.homeId]?.economy.weather ?? 1
+  const plannedEnv = leagueRoundEnvironment(game.season, game.season.round)
+  const environment = plannedEnv
+    ? homeWeatherProtection(plannedEnv, homeWeatherStage)
+    : seasonMatchEnvironment(
+      game.season.seed,
+      game.season.index,
+      game.season.round,
+      `${fixture.homeId}-${fixture.awayId}`,
+      homeWeatherStage,
+    )
   const context: MatchContext = {
     isLeague: true,
     round: game.season.round,

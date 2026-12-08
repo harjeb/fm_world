@@ -26,6 +26,7 @@ function setup() {
 describe('赛季页我的赛程', () => {
   it('联赛和杯赛按开赛时间混排，并标出赛事、轮次和开赛时间', () => {
     const game = setup()
+    for (const f of game.season.fixtures) if (f.round <= 8) { f.played = true; f.score = { home: 1, away: 0 } }
     const cupAt = game.world!.seasonCups!.cups.find(cup => cup.id === 'community')!.rounds[0].fixtures[0].kickoffAt
     const prevRound = game.season.fixtures.find(f => f.isPlayer && f.kickoffAt === cupAt - 2 * 3600_000)!.round
     const nextRound = game.season.fixtures.find(f => f.isPlayer && f.kickoffAt === cupAt + 2 * 3600_000)!.round

@@ -1,6 +1,7 @@
 /** 内联线性图标，统一 20×20 网格、1.6 描边，跟随文字颜色。 */
 const PATHS = {
   home: 'M3 3h6v7H3zM11 3h6v4h-6zM11 9h6v8h-6zM3 12h6v5H3z',
+  guide: 'M10 5.5C8 4 5.5 3.8 2.5 4.5v11.3c3-.7 5.5-.5 7.5 1.2 2-1.7 4.5-1.9 7.5-1.2V4.5C14.5 3.8 12 4 10 5.5zm0 0V17M5 7.5c1-.1 2 0 3 .5M12 8c1-.5 2-.6 3-.5',
   cards: 'M7.5 2.5h9v12.5h-9zM7.5 5.5H3.5v12h9V15',
   grip: 'M7.5 5v.01M12.5 5v.01M7.5 10v.01M12.5 10v.01M7.5 15v.01M12.5 15v.01',
   chevron: 'M5 8l5 5 5-5',
@@ -43,6 +44,8 @@ const PATHS = {
   newgame: 'M4 10a6 6 0 1 1 1.8 4.3M4 15v-4h4',
   tactics: 'M3 17.5 3 8l4.5 2.5V8L12 10.5V8l5 3-5 3v-2.5L7.5 15v2.5z',
   psychology: 'M10 3.2a4.4 4.4 0 0 1 4.2 5.7c.8.9 1.3 2 1.3 3.2 0 2.6-2.1 4.7-4.7 4.7-1.6 0-3-.8-3.9-2M10 3.2a4.4 4.4 0 0 0-4.2 5.7c-.8.9-1.3 2-1.3 3.2 0 1.1.4 2.2 1.1 3M8.4 9.6h.2M11.6 9.6h.2M8.6 12.8c.9.6 2 .6 2.9 0',
+  analytics: 'M3 16.5h14M4.5 13.5l3.5-4 3 2.5 4.5-6.5M12.5 5.5h3v3',
+  weather: 'M6.2 13.2h7.6a3.2 3.2 0 0 0 .4-6.4A4.5 4.5 0 0 0 5.4 7.8a2.7 2.7 0 0 0 .8 5.4zM6.5 16.5l1-1.6M10 16.5l1-1.6M13.5 16.5l1-1.6',
   chat: 'M3.5 4.5h13v9.5H8.2l-3.4 2.8v-2.8H3.5zM7 8.2h6M7 11h4',
   send: 'M17 3.5 9.2 11.3M17 3.5l-4.8 13-3-5.2-5.2-3z',
   image: 'M3.5 4.5h13v11h-13zM6.5 8.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM4 14l3.5-3.5 2.5 2.5 2.5-2.5L16 14',
@@ -55,10 +58,13 @@ const PATHS = {
   edit: 'M13.5 3.5l3 3L7 16H4v-3l9.5-9.5zM11.5 5.5l3 3',
 } as const
 
-export type IconName = keyof typeof PATHS | 'play'
+export type IconName = keyof typeof PATHS | 'play' | 'drumstick'
 
 export function icon(name: IconName, size = 16): string {
   const attrs = `class="ico" width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true"`
   if (name === 'play') return `<svg ${attrs} fill="currentColor"><path d="M6 3.8 16 10 6 16.2z"/></svg>`
+  if (name === 'drumstick') {
+    return `<svg ${attrs} fill="none"><path d="M8.6 11.4 5.1 14.9" stroke="#fef3c7" stroke-width="2.7" stroke-linecap="round"/><circle cx="3.8" cy="14.2" r="1.55" fill="#fef3c7" stroke="#b45309" stroke-width="0.9"/><circle cx="5.8" cy="16.2" r="1.55" fill="#fef3c7" stroke="#b45309" stroke-width="0.9"/><path d="M7.4 10.4C7.1 7.6 9.3 3.4 13.4 3.2c2.5-.1 4.1 2 3.6 4.7-.6 3-4.5 5-7.4 4.7-1.2-.1-2.1-1.1-2.2-2.2z" fill="#f5b841" stroke="#b45309" stroke-width="1.2" stroke-linejoin="round"/><path d="M10.4 6.2c1-1.1 2.6-1.4 3.8-.9" stroke="#fef9c3" stroke-width="1.35" stroke-linecap="round"/></svg>`
+  }
   return `<svg ${attrs} fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${PATHS[name]}"/></svg>`
 }

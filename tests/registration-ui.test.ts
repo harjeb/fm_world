@@ -95,4 +95,19 @@ describe('注册选队预览', () => {
     expect(html).toContain('塞维利亚 · 精英联赛 · 群英区 · RANK 1850')
     expect(html).toContain('比利亚雷亚尔 · 精英联赛 · 豪强区 · RANK 1820')
   })
+
+  it('并发调用 refreshRegistrationClubs 时合并在途请求，避免客户端重复轰炸接口', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return { ok: true, json: async () => ({ clubs: [{ id: 'd2n_01', name: '并发队', tier: 'division2', players: [] }] }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const online = await import('../src/online.ts')
+    await Promise.all([
+      online.refreshRegistrationClubs(),
+      online.refreshRegistrationClubs(),
+      online.refreshRegistrationClubs(),
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })

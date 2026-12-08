@@ -41,6 +41,7 @@ import {
   facilityLevel,
   facilityStageInLevel,
   homeAtmosphereBonus,
+  isFacilityAvailable,
   MAX_FACILITY_STAGE,
 } from './economy.ts'
 import { legendBookLabel } from './legend-books.ts'
@@ -863,6 +864,8 @@ const FACILITY_DISPLAY_ORDER: readonly FacilityId[] = [
   'medical',
   'psychology',
   'tactics',
+  'analytics',
+  'weather',
   'shop',
   'sponsor',
 ]
@@ -887,7 +890,9 @@ function tierLabelOf(game: GameState): string {
 /** 从玩家权威存档生成俱乐部设施等级名片（不含资金余额与欠薪等财务隐私）。 */
 export function buildChatSharedFacilities(game: GameState): ChatSharedFacilities {
   const eco = economyOf(game)
-  const items: ChatSharedFacilityEntry[] = FACILITY_DISPLAY_ORDER.map((id) => {
+  const seasonIndex = Math.max(1, game.season?.index ?? 1)
+  const facilities = FACILITY_DISPLAY_ORDER.filter(id => isFacilityAvailable(id, seasonIndex))
+  const items: ChatSharedFacilityEntry[] = facilities.map((id) => {
     const raw = eco[id]
     const stage = typeof raw === 'number' && Number.isFinite(raw) ? Math.min(MAX_FACILITY_STAGE, Math.max(1, Math.round(raw))) : 1
     return {
@@ -907,10 +912,10 @@ export function buildChatSharedFacilities(game: GameState): ChatSharedFacilities
   return {
     kind: 'facilities',
     tierLabel: tierLabelOf(game),
-    seasonIndex: Math.max(1, game.season?.index ?? 1),
+    seasonIndex,
     fans: Math.max(0, Math.round(eco.fans ?? 0)),
     totalStages,
-    maxTotalStages: FACILITY_DISPLAY_ORDER.length * MAX_FACILITY_STAGE,
+    maxTotalStages: items.length * MAX_FACILITY_STAGE,
     maxedCount,
     homeAtmosphereAttrBonus,
     commercialWageBonus,

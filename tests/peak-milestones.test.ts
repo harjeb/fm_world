@@ -5,7 +5,6 @@ import { mainAttrsFor } from '../src/game/rating.ts'
 import { startTraining } from '../src/game/actions.ts'
 import { effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
 import { PEAK_MILESTONES, peakStageReward } from '../src/game/data/peak-rewards.ts'
-import { MAX_FANS } from '../src/game/economy.ts'
 import { applyPveResult } from '../src/game/pve.ts'
 import type { MatchContext, MatchRecord } from '../src/game/types.ts'
 
@@ -154,11 +153,15 @@ describe('巅峰里程碑奖励', () => {
     expect(ensurePeakMilestones(legacy)).toBe(false)
   })
 
-  it('球迷封顶不溢出，损坏的新账本不会再次补发', () => {
+  it.each([
+    { seasonIndex: 3, cap: 150_000 },
+    { seasonIndex: 4, cap: 500_000 },
+  ])('S$seasonIndex 球迷封顶不溢出，损坏的新账本不会再次补发', ({ seasonIndex, cap }) => {
     const game = createInitialGame(96)
-    game.economy!.fans = MAX_FANS - 10
+    game.season.index = seasonIndex
+    game.economy!.fans = cap - 10
     expect(awardPeakMilestone(game, 11)).toBe(true)
-    expect(game.economy!.fans).toBe(MAX_FANS)
+    expect(game.economy!.fans).toBe(cap)
     game.pve!.peak.cleared = 12
     delete game.pve!.peak.claimedStageRewards
     const balance = game.economy!.balance

@@ -137,6 +137,29 @@ describe('竞拍规则', () => {
     expect(placeBid(market, a, 'a', other.id, playerMarketValue(other), 2).ok).toBe(true)
   })
 
+  it('AI 结算使用可用资金，不花掉给玩家报价预留的钱', () => {
+    const { market, player, value } = setup()
+    const auction = (amount: number) => {
+      market.auctions = [{ playerId: player.id, playerName: player.name, startedAt: 0, endsAt: 100, bids: [{ accountId: 'ai:ai1', club: 'AI', at: 0, amount }] }]
+    }
+    let signed = false
+    const ai = (available: number) => ({
+      balance: () => 1000,
+      available: () => available,
+      canSign: () => true,
+      sign: () => { signed = true },
+    })
+    auction(1000)
+    const [blocked] = settleAuctions(market, () => undefined, 100, ai(500))
+    expect(blocked.winnerId).toBeNull()
+    expect(signed).toBe(false)
+    expect(market.pool.some((item) => item.id === player.id)).toBe(true)
+    auction(value)
+    const [won] = settleAuctions(market, () => undefined, 100, ai(value))
+    expect(won.winnerId).toBe('ai:ai1')
+    expect(signed).toBe(true)
+  })
+
   it('签人可以超编，超出 25 人时由开赛前的阵容检查拦下', () => {
     const { market, a, player, value } = setup()
     const other = market.pool[1]

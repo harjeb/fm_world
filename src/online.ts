@@ -1,10 +1,11 @@
 import { PUBLIC_CLUB_COSMETIC_FIELDS, publicClubCosmetics, type ClubCosmeticsChange, type PublicClubCosmetics } from './game/club-cosmetics.ts'
 import type { AchievementClaimResult } from './game/achievements.ts'
+import type { PeakBreakthroughResult } from './game/peak-milestones.ts'
 import type { Auction, AuctionResult } from './game/auction.ts'
 import type { DailyBestXISet } from './game/types.ts'
-import type { ScoutLevel, ScoutSource, VisibleScoutReport } from './game/scouting.ts'
+import type { ScoutExpeditionPosition, ScoutLevel, ScoutSource, VisibleScoutExpedition, VisibleScoutReport } from './game/scouting.ts'
 import type { CupSeasonState } from './game/cup.ts'
-import { isChatClubMentionName } from './game/chat-mentions.ts'
+import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
@@ -63,6 +64,8 @@ export type AITransferOffer = {
   terms: ReleaseAssessment
   blocked: string | null
   demands: NegotiationDemands
+  /** 签约该球员后的每轮原始合同薪资（用于跨赛区谈判弹窗的工资帽校验）。 */
+  wage?: number
 }
 
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
@@ -117,11 +120,19 @@ export async function refreshPublicClub(id: string): Promise<void> {
 
 /** 注册前的空缺球队预览；球队仅在注册提交成功时分配。 */
 export let registrationClubs: WorldPublicClub[] | null = null
+let pendingRegistrationClubs: Promise<void> | null = null
 
-export async function refreshRegistrationClubs(): Promise<void> {
-  const data = await requestJson<{ clubs: WorldPublicClub[] }>('/api/registration/clubs')
-  registrationClubs = data.clubs
-  notify()
+export function refreshRegistrationClubs(): Promise<void> {
+  if (pendingRegistrationClubs) return pendingRegistrationClubs
+  pendingRegistrationClubs = requestJson<{ clubs: WorldPublicClub[] }>('/api/registration/clubs')
+    .then((data) => {
+      registrationClubs = data.clubs
+      notify()
+    })
+    .finally(() => {
+      pendingRegistrationClubs = null
+    })
+  return pendingRegistrationClubs
 }
 
 export function refreshPublicWorld(): Promise<void> {
@@ -261,6 +272,14 @@ const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
 let sessionEpoch = 0
 let eventSource: EventSource | null = null
+let eventReconnectTimer: ReturnType<typeof setTimeout> | null = null
+let eventReconnectDelayMs = 3_000
+const clearEventReconnect = (): void => {
+  if (eventReconnectTimer !== null) {
+    clearTimeout(eventReconnectTimer)
+    eventReconnectTimer = null
+  }
+}
 let deferredState: StateResponse | null = null
 let deferredPatches: StatePatchResponse[] = []
 let deferredResync = false
@@ -271,7 +290,10 @@ let pendingGame: GameState | null = null
 let pendingRevision = 0
 let pendingSaveDelayMs = 250
 let pendingBatchTraining: { epoch: number; key: string; playerId: string; baseRevision: number; requestId: string; books: string[]; points: number } | null = null
-let interruptedSave: { game: GameState; baseRevision: number; epoch: number } | null = null
+let interruptedSave: { game: GameState; baseRevision: number; epoch: number; timedOut: boolean } | null = null
+let saveConflictError = false
+let saveErrorRetryable = false
+let inFlightActionCount = 0
 let trainingRequestSeq = 0
 let pendingSingleTraining: { key: string; baseRevision: number; requestId: string; epoch: number; books: string[]; points: number } | null = null
 let saveTimer: number | null = null
@@ -306,6 +328,22 @@ function authHeaders(): Record<string, string> {
     'X-FM-Lazy-Cup': '1',
     'X-FM-Slim': '1',
     ...(token ? { Authorization: `Bearer ${token}`, 'X-FM-Client': clientId } : {}),
+  }
+}
+
+/**
+ * 联机存档上传可达数百 KB，手机上行常在 20 秒边缘。共享存档改用 gzip 请求体，
+ * 体积通常降到十分之一；浏览器不支持或压缩失败时静默回退明文，服务端两种都接受。
+ */
+async function encodeSaveUpload(json: string): Promise<{ body: BodyInit; headers: Record<string, string> }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-FM-Slim': '1' }
+  if (typeof CompressionStream === 'undefined') return { body: json, headers }
+  try {
+    const compressed = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))
+    const body = await new Response(compressed).arrayBuffer()
+    return { body, headers: { ...headers, 'Content-Encoding': 'gzip' } }
+  } catch {
+    return { body: json, headers }
   }
 }
 
@@ -358,7 +396,7 @@ function prepareUploadGame(game: GameState): GameState {
   }
 }
 
-/** 还原联机精简模式省略的本赛区重复赛程，并合并已按需加载的杯赛名单和战报明细。 */
+/** 还原联机精简模式省略的本赛区重复赛程与对手底表字段，并合并已按需加载的杯赛名单和战报明细。 */
 export function hydrateOnlineGame<T extends GameState | null | undefined>(game: T): T {
   if (!game) return game
   if (game.world?.divisions && game.season?.fixtures) {
@@ -366,6 +404,18 @@ export function hydrateOnlineGame<T extends GameState | null | undefined>(game: 
       if (division.fixturesFromSeason) {
         division.fixtures = game.season.fixtures
         delete division.fixturesFromSeason
+      }
+    }
+  }
+  if (Array.isArray(game.aiTeams)) {
+    for (const team of game.aiTeams) {
+      if (!Array.isArray(team?.players)) continue
+      for (const player of team.players) {
+        if (!player || Object.isFrozen(player)) continue
+        if (!player.baseAttrs && player.attrs) player.baseAttrs = { ...player.attrs }
+        if (!player.basePositions && player.positions) player.basePositions = { ...player.positions }
+        if (!player.basePersonality && player.personality) player.basePersonality = { ...player.personality }
+        if (!player.baseDetailedPositions && player.detailedPositions) player.baseDetailedPositions = { ...player.detailedPositions }
       }
     }
   }
@@ -453,6 +503,42 @@ function applyStatePatch(base: GameState, data: StatePatchResponse, options: { i
   }
   return hydrateOnlineGame(next as GameState)
 }
+function clearSyncError(options: { clearInterruptedIfAdvanced?: boolean; clearNonInterrupted?: boolean } = {}): void {
+  if (options.clearInterruptedIfAdvanced && interruptedSave && onlineState.revision > interruptedSave.baseRevision) {
+    interruptedSave = null
+  }
+  if (saveConflictError || onlineState.error.includes('另一设备')) {
+    onlineState.error = ''
+    saveConflictError = false
+    saveErrorRetryable = false
+    return
+  }
+  if (options.clearNonInterrupted && onlineState.error && (!interruptedSave || interruptedSave.epoch !== sessionEpoch)) {
+    onlineState.error = ''
+    saveErrorRetryable = false
+  }
+}
+
+function sameLiveMatchSnapshot(a: GameState | null, b: GameState): boolean {
+  const ma = a?.activeMatch
+  const mb = b.activeMatch
+  if (!ma && !mb) return true
+  if (!ma || !mb) return false
+  if (ma.startedAt !== mb.startedAt || ma.preplayed !== mb.preplayed ||
+      ma.liveTraceRev !== mb.liveTraceRev || ma.liveJobId !== mb.liveJobId ||
+      ma.context?.cupFixtureId !== mb.context?.cupFixtureId || ma.context?.round !== mb.context?.round ||
+      ma.context?.seed !== mb.context?.seed || ma.context?.isLeague !== mb.context?.isLeague) {
+    return false
+  }
+  const sa = ma.liveShouts ?? []
+  const sb = mb.liveShouts ?? []
+  if (sa.length !== sb.length) return false
+  for (let i = 0; i < sa.length; i++) {
+    if (sa[i]?.id !== sb[i]?.id) return false
+  }
+  return true
+}
+
 function triggerResyncFromServer(): void {
   if (!token || !isOnlineMode() || resyncPending) return
   const epoch = sessionEpoch
@@ -471,7 +557,7 @@ function triggerResyncFromServer(): void {
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)
-        if (onlineState.error.includes('另一设备')) onlineState.error = ''
+        clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
         remoteGameHandler?.(current.game)
         if (publicWorld && current.game.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
@@ -525,6 +611,8 @@ class OnlineTimeoutError extends Error {
   constructor() { super('服务器响应超时，请检查网络连接。') }
 }
 
+export class OnlineUncertainError extends Error {}
+
 async function withRequestTimeout<T>(ms: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new OnlineTimeoutError()), ms)
@@ -551,6 +639,18 @@ class HttpError extends Error {
 function interruptedRequest(error: unknown): boolean {
   return error instanceof OnlineTimeoutError || error instanceof TypeError ||
     (error instanceof HttpError && [408, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.status))
+}
+
+/** 判断批量培养联机调用的报错是否属于可自动同步重试的瞬断/版本滞后错误。 */
+export function isBatchRetryableOnlineError(error: unknown): boolean {
+  if (error instanceof TrainingSettlementClosedError) return false
+  if (error instanceof OnlineUncertainError) return true
+  if (interruptedRequest(error)) return true
+  if (error instanceof HttpError) {
+    if (error.status === 409) return error.payload?.settlementClosed !== true
+    return error.status >= 500
+  }
+  return false
 }
 
 async function requestJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
@@ -738,6 +838,8 @@ export async function updateAccountCredentialsOnline(payload: {
 
 function resetOnlineSessionBuffers(clearSynced = false): void {
   interruptedSave = null
+  saveConflictError = false
+  saveErrorRetryable = false
   pendingSingleTraining = null
   deferredState = null
   deferredPatches = []
@@ -757,6 +859,7 @@ export async function logoutOnline(): Promise<void> {
   } catch {
     // 离线退出也要清掉本地令牌。
   }
+  clearEventReconnect()
   eventSource?.close()
   eventSource = null
   resetSpectateStore()
@@ -843,7 +946,10 @@ function acceptSession(data: AuthResponse): void {
 
 function connectEvents(): void {
   if (!token || typeof EventSource === 'undefined') return
+  clearEventReconnect()
   eventSource?.close()
+  const epoch = sessionEpoch
+  const closedState = typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2
   const params = new URLSearchParams({
     token,
     client: clientId,
@@ -860,8 +966,11 @@ function connectEvents(): void {
       params.set('liveTraceRev', syncedGame.activeMatch.liveTraceRev ?? '')
     }
   }
-  eventSource = new EventSource(`/api/events?${params.toString()}`)
-  eventSource.onopen = () => {
+  const source = new EventSource(`/api/events?${params.toString()}`)
+  eventSource = source
+  source.onopen = () => {
+    if (epoch !== sessionEpoch || source !== eventSource) return
+    eventReconnectDelayMs = 3_000
     if (pushedClubCosmetics.size) pushedClubCosmetics.clear()
     if (publicWorld) void refreshPublicWorld()
     if (viewedClub) void refreshPublicClub(viewedClub.requested).catch(() => {})
@@ -875,11 +984,24 @@ function connectEvents(): void {
     }
     notify()
   }
-  eventSource.onerror = () => {
+  source.onerror = () => {
+    if (epoch !== sessionEpoch || source !== eventSource) return
     onlineState.connected = false
     notify()
+    // Nginx/Cloudflare 返回 400/502/503 会将原生 EventSource 置为 CLOSED 并停止自动重连，需手动退避拉起。
+    if (source.readyState === closedState && onlineState.status === 'online' && token) {
+      source.close()
+      eventSource = null
+      clearEventReconnect()
+      const delay = eventReconnectDelayMs
+      eventReconnectDelayMs = Math.min(30_000, eventReconnectDelayMs * 2)
+      eventReconnectTimer = setTimeout(() => {
+        eventReconnectTimer = null
+        if (epoch === sessionEpoch && token && onlineState.status === 'online' && !eventSource) connectEvents()
+      }, delay)
+    }
   }
-  eventSource.onmessage = (event) => {
+  source.onmessage = (event) => {
     try {
       const parsed = JSON.parse(event.data) as SsePayload
       if (parsed.type === 'market') {
@@ -935,6 +1057,7 @@ function connectEvents(): void {
         }
         pendingGame = null
         resetOnlineSessionBuffers(false)
+        clearEventReconnect()
         eventSource?.close()
         eventSource = null
         setRemoteSaver(null)
@@ -956,9 +1079,14 @@ function connectEvents(): void {
         onlineState.lastSync = Date.now()
         onlineState.connected = true
         if (parsed.revision > onlineState.revision) {
-          // 服务端版本已高于本地已确认快照时不能只推进版本号，避免后续保存拿旧快照覆盖服务端状态。
-          if (saving || pendingGame) deferredResync = true
-          else triggerResyncFromServer()
+          if (parsed.source === clientId && (saving || inFlightActionCount > 0)) {
+            // 本端刚刚提交的保存/轻量操作 HTTP 响应仍在路上，跳过抢跑整档 GET，等本端回包应用轻量补丁。
+          } else if (saving || pendingGame) {
+            // 服务端版本已高于本地已确认快照时不能只推进版本号，避免后续保存拿旧快照覆盖服务端状态。
+            deferredResync = true
+          } else {
+            triggerResyncFromServer()
+          }
         }
         notify()
         return
@@ -995,7 +1123,7 @@ function connectEvents(): void {
               const next = applyStatePatch(syncedGame, parsed)
               noteSyncedGame(next)
               onlineState.revision = parsed.revision
-              if (onlineState.error.includes('另一设备')) onlineState.error = ''
+              clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
               remoteGameHandler?.(next)
             } else {
               triggerResyncFromServer()
@@ -1017,7 +1145,7 @@ function connectEvents(): void {
         const next = applyStatePatch(syncedGame, parsed)
         noteSyncedGame(next)
         onlineState.revision = parsed.revision
-        if (onlineState.error.includes('另一设备')) onlineState.error = ''
+        clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
         remoteGameHandler?.(next)
         if (publicWorld && next.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
@@ -1037,11 +1165,17 @@ function connectEvents(): void {
         if (!deferredState || data.revision >= deferredState.revision) deferredState = data
         deferredPatches = []
       } else {
+        const sameRevision = data.revision === onlineState.revision
+        const canSkipOverwrite = sameRevision && !!syncedGame && !saveConflictError && !onlineState.error.includes('另一设备') && sameLiveMatchSnapshot(syncedGame, data.game)
         onlineState.revision = data.revision
-        noteSyncedGame(data.game)
-        if (data.source !== clientId) {
-          if (onlineState.error.includes('另一设备')) onlineState.error = ''
-          remoteGameHandler?.(data.game)
+        if (canSkipOverwrite) {
+          if (data.source !== clientId) clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
+        } else {
+          noteSyncedGame(data.game)
+          if (data.source !== clientId) {
+            clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
+            remoteGameHandler?.(data.game)
+          }
         }
       }
       if (publicWorld && data.game.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
@@ -1138,17 +1272,32 @@ export async function sendChatOnline(text: string, share?: ChatShareRequest): Pr
   try {
     if (share) await flushOnlineNow()
     if (epoch !== sessionEpoch) throw new Error('联机会话已变化')
-    const data = await requestJson<{ message: ChatMessage; assistantNotice?: string }>('/api/chat', {
+    const data = await requestJson<{ message: ChatMessage; assistantNotice?: string; messages?: ChatMessage[] }>('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(share ? { text, share } : { text }),
     })
     if (epoch !== sessionEpoch) throw new Error('联机会话已变化')
-    const alreadyHad = chatState.messages.some((item) => item.id === data.message.id)
-    chatState.messages = appendChatMessage(chatState.messages, data.message, CHAT_HISTORY_LIMIT)
+    const incoming = Array.isArray(data.messages) && data.messages.some(item => item.id === data.message.id)
+      ? data.messages.filter(isValidChatMessage)
+      : [data.message]
+    const seenIds = new Set(chatState.messages.map((item) => item.id))
+    const appended: ChatMessage[] = []
+    for (const msg of incoming) {
+      chatState.messages = appendChatMessage(chatState.messages, msg, CHAT_HISTORY_LIMIT)
+      if (!seenIds.has(msg.id)) {
+        seenIds.add(msg.id)
+        appended.push(msg)
+      }
+    }
     markChatSeen()
-    if (!alreadyHad) {
-      for (const listener of chatListeners) listener({ kind: 'append', added: data.message })
+    for (const msg of appended) {
+      for (const listener of chatListeners) listener({ kind: 'append', added: msg })
+    }
+    if (!onlineState.connected && text.includes(CHAT_ASSISTANT_NAME) && /[@＠]/.test(text) && !incoming.some(msg => msg.accountId === CHAT_ASSISTANT_ID && msg.at >= data.message.at)) {
+      if (!eventSource && token) connectEvents()
+      setTimeout(() => { if (epoch === sessionEpoch && !onlineState.connected) void refreshChatOnline() }, 2_000)
+      setTimeout(() => { if (epoch === sessionEpoch && !onlineState.connected) void refreshChatOnline() }, 8_000)
     }
     return data
   } finally {
@@ -1199,11 +1348,16 @@ async function flushSave(): Promise<'conflict' | void> {
   const baseRevision = pendingRevision
   pendingGame = null
   try {
+    // 联赛直播回放、服务端权威共享字段与已入库挑战战报不重复上传，避免大存档触发 413。
+    const json = JSON.stringify({ game: prepareUploadGame(game), baseRevision })
+    const upload = game.shared
+      ? await encodeSaveUpload(json)
+      : { body: json, headers: { 'Content-Type': 'application/json', 'X-FM-Slim': '1' } }
+    if (epoch !== sessionEpoch || !isOnlineMode()) return
     const result = await requestJson<{ ok: boolean; revision: number; updatedAt: number; resync?: boolean; patchComplete?: boolean; baseRevision?: number; patch?: Record<string, unknown> }>('/api/game', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'X-FM-Slim': '1' },
-      // 联赛直播回放、服务端权威共享字段与已入库挑战战报不重复上传，避免大存档触发 413。
-      body: JSON.stringify({ game: prepareUploadGame(game), baseRevision }),
+      headers: upload.headers,
+      body: upload.body,
     }, SAVE_TIMEOUT_MS)
     if (epoch !== sessionEpoch || !isOnlineMode()) return
     interruptedSave = null
@@ -1231,6 +1385,8 @@ async function flushSave(): Promise<'conflict' | void> {
     noteSyncedGame(savedGame)
     onlineState.lastSync = result.updatedAt
     onlineState.error = ''
+    saveConflictError = false
+    saveErrorRetryable = false
     if (result.patch) remoteGameHandler?.(pendingGame ?? savedGame)
   } catch (error) {
     if (epoch !== sessionEpoch || !isOnlineMode()) return
@@ -1239,9 +1395,12 @@ async function flushSave(): Promise<'conflict' | void> {
     const status = error instanceof HttpError ? error.status : undefined
     const payload = error instanceof HttpError ? error.payload : undefined
     const isOtherDevice = message.includes('另一设备')
-    interruptedSave = interruptedRequest(error) ? { game, baseRevision, epoch } : null
+    const isConflict = status === 409 || isOtherDevice
+    interruptedSave = interruptedRequest(error) ? { game, baseRevision, epoch, timedOut: error instanceof OnlineTimeoutError } : null
+    saveConflictError = isConflict
+    saveErrorRetryable = interruptedRequest(error) || (status !== undefined && status >= 500)
     onlineState.error = message
-    if (status === 409 || isOtherDevice) {
+    if (isConflict) {
       try {
         const inline = payload?.game && typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)
           ? { game: payload.game as GameState, revision: payload.revision }
@@ -1255,11 +1414,13 @@ async function flushSave(): Promise<'conflict' | void> {
         if (pendingGame && pendingRevision <= baseRevision) {
           pendingGame = null
           if (saveTimer !== null) {
-            window.clearTimeout(saveTimer)
+            clearTimeout(saveTimer)
             saveTimer = null
           }
         }
-        if (isOtherDevice) onlineState.error = ''
+        onlineState.error = ''
+        saveConflictError = false
+        saveErrorRetryable = false
         remoteGameHandler?.(current.game)
       } catch {
         // 留到下一次 SSE/手动刷新。
@@ -1278,7 +1439,7 @@ async function flushSave(): Promise<'conflict' | void> {
           onlineState.revision = deferredState.revision
           onlineState.lastSync = Date.now()
           noteSyncedGame(deferredState.game)
-          if (onlineState.error.includes('另一设备')) onlineState.error = ''
+          clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
           remoteGameHandler?.(deferredState.game)
         }
         deferredState = null
@@ -1305,7 +1466,7 @@ async function flushSave(): Promise<'conflict' | void> {
           }
         }
         if (applied && !deferredResync && syncedGame) {
-          if (onlineState.error.includes('另一设备')) onlineState.error = ''
+          clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
           remoteGameHandler?.(syncedGame)
         }
       }
@@ -1348,7 +1509,8 @@ async function ensureTrainingSynced(
   }
   ensureActive()
   if (onlineState.error) {
-    if (interruptedSave?.epoch === epoch) throw new Error(options.unconfirmedMessage)
+    if (interruptedSave?.epoch === epoch) throw new OnlineUncertainError(options.unconfirmedMessage)
+    if (saveErrorRetryable) throw new OnlineUncertainError(onlineState.error)
     throw new Error(onlineState.error)
   }
 }
@@ -1456,12 +1618,12 @@ export async function renameClubOnline(name: string): Promise<GameState> {
 
 /** 联机向 AI 球队买人：服务器按放人规则和球员诉求判定，成交后共享名册同步。失败时抛出原因。 */
 export async function buyFromAIClubOnline(body: { teamId: string; playerId: string; offer: number; goal: string; role: string }): Promise<GameState> {
-  return onlineGameAction('/api/transfer/ai-buy', body)
+  return onlineGameAction('/api/transfer/ai-buy', body, ACTION_TIMEOUT_MS)
 }
 
-/** 联机回复 AI 俱乐部的报价；拒绝时可顺手设为非卖品。 */
+/** 联机回复 AI 俱乐部的报价；拒绝时可顺手设为非卖品。若报价已被自动撤回则一并同步最新存档。 */
 export async function respondOfferOnline(offerId: string, accept: boolean, markNotForSale = false): Promise<GameState> {
-  return onlineGameAction('/api/transfer/offer', { offerId, accept, ...(markNotForSale ? { markNotForSale: true } : {}) })
+  return protectedGameAction('/api/transfer/offer', { offerId, accept, ...(markNotForSale ? { markNotForSale: true } : {}) })
 }
 
 /** 联机设置或取消阵中球员的「非卖品」标记（AI 不再对其发报价）。 */
@@ -1590,7 +1752,7 @@ function applyRecoveredSnapshot(
   onlineState.revision = current.revision
   onlineState.lastSync = Date.now()
   noteSyncedGame(current.game)
-  if (onlineState.error.includes('另一设备')) onlineState.error = ''
+  clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
   remoteGameHandler?.(current.game)
   notify()
   return current.game
@@ -1612,7 +1774,7 @@ async function protectedGameAction(endpoint: string, body: Record<string, unknow
         applyRecoveredSnapshot(epoch, current)
       } catch { /* 保留原始错误，用户可手动刷新检查。 */ }
     }
-    if (error instanceof OnlineTimeoutError) throw new Error('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
+    if (error instanceof OnlineTimeoutError) throw new OnlineUncertainError('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
     throw error
   }
 }
@@ -1643,7 +1805,26 @@ export async function deleteScoutingOnline(reportId: string): Promise<GameState>
   return protectedGameAction('/api/scouting/delete', () => ({ reportId, baseRevision: onlineState.revision }))
 }
 
-/** 只合并当前存档中仍存在的已完成报告，不应用服务器存档快照。 */
+export async function startScoutExpeditionOnline(position: ScoutExpeditionPosition, level: ScoutLevel): Promise<GameState> {
+  return protectedGameAction('/api/scouting/expedition/start', { position, level })
+}
+
+export async function launchScoutExpeditionAuctionOnline(expeditionId: string, playerId: string, amount?: number): Promise<GameState> {
+  return protectedGameAction(
+    '/api/scouting/expedition/launch',
+    { expeditionId, playerId, ...(amount !== undefined ? { amount } : {}) },
+    (result) => {
+      const payload = result as { market?: MarketMessage } | undefined
+      if (payload?.market) applyMarket(payload.market)
+    },
+  )
+}
+
+export async function deleteScoutExpeditionOnline(expeditionId: string): Promise<GameState> {
+  return protectedGameAction('/api/scouting/expedition/delete', () => ({ expeditionId, baseRevision: onlineState.revision }))
+}
+
+/** 只合并当前存档中仍存在的已完成报告与外派结果，不应用服务器存档快照。 */
 export async function refreshGameOnline(currentGame: () => GameState): Promise<boolean> {
   const requestToken = token
   const user = onlineState.user?.id
@@ -1652,7 +1833,7 @@ export async function refreshGameOnline(currentGame: () => GameState): Promise<b
   await flushOnlineNow()
   if (sessionEpoch !== epoch || token !== requestToken || onlineState.user?.id !== user) return false
   if (!currentSession() || onlineState.error) throw new Error(onlineState.error || '请先连接服务器')
-  let result: { response: Response; data: { reports?: VisibleScoutReport[]; serverTime?: number; error?: string } }
+  let result: { response: Response; data: { reports?: VisibleScoutReport[]; expeditions?: VisibleScoutExpedition[]; serverTime?: number; error?: string } }
   try {
     result = await withRequestTimeout(ACTION_TIMEOUT_MS, async (signal) => {
       const response = await fetch('/api/scouting/reports', { signal, headers: { Authorization: `Bearer ${requestToken}`, 'X-FM-Client': clientId } })
@@ -1672,6 +1853,13 @@ export async function refreshGameOnline(currentGame: () => GameState): Promise<b
     game.scoutReports = game.scoutReports.map(local => {
       const completed = reports.find(report => report.id === local.id && report.playerId === local.playerId && report.source === local.source && report.clubId === local.clubId && report.readyAt === local.readyAt && report.readyAt <= data.serverTime! && 'estimatedAttrs' in report && !!report.estimatedAttrs)
       return completed && 'estimatedAttrs' in completed ? completed : local
+    })
+  }
+  if (Array.isArray(data.expeditions) && Array.isArray(game.scoutExpeditions)) {
+    const expeditions = data.expeditions
+    game.scoutExpeditions = game.scoutExpeditions.map(local => {
+      const completed = expeditions.find(exp => exp.id === local.id && exp.readyAt === local.readyAt && exp.readyAt <= data.serverTime! && 'candidates' in exp && Array.isArray(exp.candidates))
+      return completed && 'candidates' in completed ? completed : local
     })
   }
   syncServerClock(data.serverTime)
@@ -1784,8 +1972,43 @@ export async function classicCupOnline(action?: import('./game/events/classic-cu
 
 export async function seasonEventActionOnline(
   body: import('./game/events/season-events.ts').SeasonEventActionBody,
+  onOutcome?: (outcome: import('./game/events/season-events.ts').SeasonEventActionResult) => void,
 ): Promise<GameState> {
-  return protectedGameAction('/api/season-events/action', () => ({ ...body, baseRevision: onlineState.revision }))
+  return protectedGameAction(
+    '/api/season-events/action',
+    () => ({ ...body, baseRevision: onlineState.revision }),
+    onOutcome ? (result) => onOutcome(result as import('./game/events/season-events.ts').SeasonEventActionResult) : undefined,
+  )
+}
+
+async function applyTrainingConflictSnapshot(
+  epoch: number,
+  current: { game?: GameState; revision?: number },
+  hasTraining: (state: GameState) => boolean,
+): Promise<GameState | null> {
+  if (saving && saveFinished) {
+    try { await saveFinished } catch { /* ignore */ }
+  }
+  if (epoch !== sessionEpoch || !isOnlineMode() || !current.game ||
+      typeof current.revision !== 'number' || !Number.isSafeInteger(current.revision) ||
+      current.revision < onlineState.revision) {
+    return null
+  }
+  if (pendingGame) {
+    const serverHasTraining = hasTraining(current.game)
+    const staleQueue = pendingRevision < current.revision || (serverHasTraining && !hasTraining(pendingGame))
+    if (staleQueue) {
+      pendingGame = null
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer)
+        saveTimer = null
+      }
+    } else if (!serverHasTraining) {
+      // 同版本且服务器尚未开训、本地恰有未落盘的新编辑时，不覆盖页面编辑，只返回权威校验结果。
+      return current.game
+    }
+  }
+  return applyRecoveredSnapshot(epoch, current)
 }
 
 async function resolveTrainingStartConflict(
@@ -1805,7 +2028,7 @@ async function resolveTrainingStartConflict(
       const payload = error.payload
       let applied: GameState | null = null
       if (payload.game && typeof payload.revision === 'number') {
-        applied = applyRecoveredSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, { requireClearQueue: true })
+        applied = await applyTrainingConflictSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, hasTraining)
       } else if (payload.patch && typeof payload.revision === 'number') {
         applied = applyActionResultPatch(epoch, {
           revision: payload.revision,
@@ -1820,12 +2043,12 @@ async function resolveTrainingStartConflict(
         }
         // 局部恢复没有推进全局版本时，再取一次权威快照，确保后续保存/下一轮使用新版本。
         const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, TRAINING_RECOVERY_TIMEOUT_MS)
-        const recovered = applyRecoveredSnapshot(epoch, current)
+        const recovered = await applyTrainingConflictSnapshot(epoch, current, hasTraining)
         return { uncertain, recoveredGame: recovered ?? applied, inProgress: true }
       }
     }
     const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, TRAINING_RECOVERY_TIMEOUT_MS)
-    const applied = applyRecoveredSnapshot(epoch, current, { requireClearQueue: true })
+    const applied = await applyTrainingConflictSnapshot(epoch, current, hasTraining)
     return { uncertain, recoveredGame: applied, inProgress: !!(applied && hasTraining(applied)) }
   } catch {
     return { uncertain, recoveredGame: null, inProgress: false }
@@ -1876,7 +2099,7 @@ export async function startTrainingOnline(playerId: string, bookKeys: string[], 
       if (!recovery.uncertain) pendingSingleTraining = null
       else if (recovery.recoveredGame && onlineState.revision > request.baseRevision) request.baseRevision = onlineState.revision
     }
-    if (recovery.uncertain) throw new Error('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
+    if (recovery.uncertain) throw new OnlineUncertainError('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
     throw error
   }
 }
@@ -1947,7 +2170,7 @@ export async function startBatchTrainingRoundOnline(
       if (!recovery.uncertain) pendingBatchTraining = null
       else if (recovery.recoveredGame && onlineState.revision > request.baseRevision) request.baseRevision = onlineState.revision
     }
-    if (recovery.uncertain) throw new Error('服务器开训结果尚未确认，请稍后点「继续」。')
+    if (recovery.uncertain) throw new OnlineUncertainError('服务器开训结果尚未确认，请稍后点「继续」。')
     throw error
   }
 }
@@ -1994,8 +2217,24 @@ export function buyShopItemOnline(itemId: string): Promise<GameState> {
   return protectedGameAction('/api/shop/buy', { itemId })
 }
 
+export async function useAttrBreakthroughBookOnline(
+  playerId: string,
+  attr: import('./game/types.ts').AttrKey,
+): Promise<Extract<PeakBreakthroughResult, { ok: true }>> {
+  let outcome: PeakBreakthroughResult | undefined
+  await protectedGameAction('/api/shop/use-breakthrough-book', { playerId, attr }, result => {
+    outcome = result as PeakBreakthroughResult
+  })
+  if (!outcome?.ok) throw new Error('服务器未返回属性突破结果')
+  return outcome
+}
+
 export function healMinorInjuryOnline(playerId: string): Promise<GameState> {
   return protectedGameAction('/api/injury/heal', { playerId })
+}
+
+export function useProMedicalTeamOnline(playerId: string): Promise<GameState> {
+  return protectedGameAction('/api/injury/pro-medical-team', { playerId })
 }
 
 export function equipClubCosmeticsOnline(changes: ClubCosmeticsChange): Promise<GameState> {
@@ -2039,14 +2278,30 @@ export async function nextWorldSeasonOnline(): Promise<GameState> {
 }
 
 async function requireSyncedOnline(): Promise<void> {
+  const epoch = sessionEpoch
+  const hadActiveSave = !!(pendingGame || saving)
   await flushOnlineNow()
   if (resyncPending) await resyncPending
-  if (onlineState.status !== 'online' || onlineState.error) throw new Error(onlineState.error || '请先连接服务器')
+  // 早前后台 PUT 超时中断，或本次排队 PUT 遇到 502/503/504/断网快败后，用原版本重试一次，避免页面被旧瞬断错误永久锁死。
+  if (epoch === sessionEpoch && isOnlineMode() && interruptedSave?.epoch === epoch && (!hadActiveSave || !interruptedSave.timedOut)) {
+    const retry = interruptedSave
+    interruptedSave = null
+    pendingGame = retry.game
+    pendingRevision = retry.baseRevision
+    await flushSave()
+    await flushOnlineNow()
+    if (resyncPending) await resyncPending
+  }
+  if (onlineState.status !== 'online') throw new Error('请先连接服务器')
+  if (onlineState.error) {
+    if (saveErrorRetryable) throw new OnlineUncertainError(onlineState.error)
+    throw new Error(onlineState.error)
+  }
 }
 
-async function onlineGameAction(endpoint: string, body: Record<string, unknown>): Promise<GameState> {
+async function onlineGameAction(endpoint: string, body: Record<string, unknown>, timeoutMs?: number): Promise<GameState> {
   await requireSyncedOnline()
-  return submitGameAction(endpoint, body)
+  return submitGameAction(endpoint, body, timeoutMs)
 }
 
 /** 把轻量操作回包按基线版本合并进当前权威快照；迟到/跳号响应不覆盖已推进的状态。 */
@@ -2070,7 +2325,7 @@ function applyActionResultPatch(epoch: number, result: ActionPatchResult, option
   if (advance) {
     onlineState.revision = Math.max(onlineState.revision, result.revision)
     onlineState.lastSync = Date.now()
-    if (onlineState.error.includes('另一设备')) onlineState.error = ''
+    clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
   }
   remoteGameHandler?.(next)
   notify()
@@ -2097,11 +2352,17 @@ function applyHttpRecovery(epoch: number, error: unknown): boolean {
 async function submitGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), timeoutMs?: number, receive?: (result: unknown) => void): Promise<GameState> {
   const epoch = sessionEpoch
   const slim = SLIM_ACTION_ENDPOINTS.has(endpoint)
-  const result = await requestJson<ActionPatchResult>(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
-    body: JSON.stringify(typeof body === 'function' ? body() : body),
-  }, timeoutMs)
+  inFlightActionCount++
+  let result: ActionPatchResult
+  try {
+    result = await requestJson<ActionPatchResult>(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
+      body: JSON.stringify(typeof body === 'function' ? body() : body),
+    }, timeoutMs)
+  } finally {
+    inFlightActionCount = Math.max(0, inFlightActionCount - 1)
+  }
   if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
   if (!Number.isSafeInteger(result.revision)) throw new Error('服务器返回的存档无效，请刷新检查。')
   let nextGame: GameState | null = result.game ?? null
@@ -2128,6 +2389,7 @@ async function submitGameAction(endpoint: string, body: Record<string, unknown> 
     onlineState.revision = result.revision
     onlineState.lastSync = Date.now()
     noteSyncedGame(nextGame)
+    clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
     remoteGameHandler?.(nextGame)
     notify()
   }

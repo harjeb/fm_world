@@ -1,5 +1,6 @@
 import { caCeilingOf, caOf } from './ca.ts'
 import { clubCeilingBonus } from './cup-rewards.ts'
+import { CEILING_BREAK_GOLD_BONUS } from './data/legend-skills.ts'
 import { buildTsubasaCeilings, buildTsubasaStartingAttrs, tsubasaProfileFor } from './data/peak-boss-teams.ts'
 import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
@@ -8,7 +9,7 @@ import { legendCoachCeilingBonus, legendCoachClubId } from './legend-coaches.ts'
 import { buildPeakTeam } from './peak.ts'
 import { ensurePve } from './pve.ts'
 import { SQUAD_LIMIT, joinRoster } from './market.ts'
-import { attrHardLimit, attrLimit, attrRating, attrStorage, mainAttrsFor } from './scale.ts'
+import { attrHardLimit, attrLimit, attrRating, attrStorage, mainAttrsFor, MAX_TOTAL_CEILING_BONUS, playerEmbeddedCeilingBonus } from './scale.ts'
 import { ALL_ATTRIBUTES, type AttrKey, type Attributes, type GameState, type PeakSkillId, type Player, type SkillId, type SkillTier } from './types.ts'
 
 /** 第 50 关全明星 Boss 的奖励关。 */
@@ -61,7 +62,7 @@ function attrsDiffer(a: Attributes, b: Attributes): boolean {
   return ALL_ATTRIBUTES.some((key) => Math.abs((a[key] ?? 0) - (b[key] ?? 0)) > 0.2)
 }
 
-function peakSkillPairBonuses(skills: readonly SkillId[] | undefined): Partial<Record<AttrKey, number>> {
+export function peakSkillPairBonuses(skills: readonly SkillId[] | undefined): Partial<Record<AttrKey, number>> {
   const bonuses: Partial<Record<AttrKey, number>> = {}
   for (const skill of skills ?? []) {
     const def = PEAK_SKILLS[skill as PeakSkillId]
@@ -71,28 +72,56 @@ function peakSkillPairBonuses(skills: readonly SkillId[] | undefined): Partial<R
   return bonuses
 }
 
-function effectiveMainCaps(
+export function effectiveMainCaps(
   personalCeilings: Attributes,
   gk: boolean,
   clubAndCoachBonus: number,
-  holder: { skills?: readonly SkillId[]; skillTiers?: Partial<Record<SkillId, SkillTier>> },
+  holder: {
+    skills?: readonly SkillId[]
+    skillTiers?: Partial<Record<SkillId, SkillTier>>
+    attrBreakthroughCounts?: Partial<Record<AttrKey, number>>
+    attrBreakthroughBonus?: Partial<Record<AttrKey, number>>
+  },
+  playerMeta?: Pick<Player, 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
 ): Partial<Record<AttrKey, number>> {
   const peakBonuses = peakSkillPairBonuses(holder.skills)
   const ceilingBreakBonus = legendValue(
     { skills: [...(holder.skills ?? [])], skillTiers: holder.skillTiers },
     'lg_ceiling_break',
-    200,
+    CEILING_BREAK_GOLD_BONUS,
   )
+  const globalBonus = Math.max(0, clubAndCoachBonus) + ceilingBreakBonus
   const caps: Partial<Record<AttrKey, number>> = {}
   for (const key of mainAttrsFor(gk)) {
     const hard = attrHardLimit(key, gk)
-    const personal = Math.min(hard, (personalCeilings[key] ?? hard) + (peakBonuses[key] ?? 0))
-    caps[key] = Math.min(hard, personal + Math.max(0, clubAndCoachBonus) + ceilingBreakBonus)
+    const raw = personalCeilings[key]
+    const personal = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
+    const embedded = playerEmbeddedCeilingBonus(playerMeta ?? holder, key, personal)
+    const baseCap = Math.max(0, personal - embedded)
+    const totalBonus = Math.min(MAX_TOTAL_CEILING_BONUS, globalBonus + embedded + (peakBonuses[key] ?? 0))
+    caps[key] = Math.min(hard, baseCap + totalBonus)
   }
   return caps
 }
 
-function clampMainAttrsToCaps(attrs: Attributes, gk: boolean, caps: Partial<Record<AttrKey, number>>): boolean {
+/** 任意球员单项主属性在「全来源上限奖励合计封顶 +500」规则下的绝对合法上限（用于全服旧卡倒扣夹回）。 */
+export function maxTotalMainCaps(
+  player: Pick<Player, 'ceilings' | 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
+  gk: boolean,
+): Partial<Record<AttrKey, number>> {
+  const caps: Partial<Record<AttrKey, number>> = {}
+  for (const key of mainAttrsFor(gk)) {
+    const hard = attrHardLimit(key, gk)
+    const raw = player.ceilings?.[key]
+    const personal = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
+    const embedded = playerEmbeddedCeilingBonus(player, key, personal)
+    const baseCap = Math.max(0, personal - embedded)
+    caps[key] = Math.min(hard, baseCap + MAX_TOTAL_CEILING_BONUS)
+  }
+  return caps
+}
+
+export function clampMainAttrsToCaps(attrs: Attributes, gk: boolean, caps: Partial<Record<AttrKey, number>>): boolean {
   let changed = false
   for (const key of mainAttrsFor(gk)) {
     const cap = caps[key]
@@ -100,6 +129,97 @@ function clampMainAttrsToCaps(attrs: Attributes, gk: boolean, caps: Partial<Reco
     const next = Math.round(cap * 10) / 10
     if ((attrs[key] ?? 0) > next + 1e-6) {
       attrs[key] = next
+      changed = true
+    }
+  }
+  return changed
+}
+
+function syncCandidateCeilingsAndClamp(
+  target: { attrs: Attributes; ceilings?: Attributes; pa?: number; skills?: readonly SkillId[]; skillTiers?: Partial<Record<SkillId, SkillTier>> },
+  player: Player,
+  gk: boolean,
+  bonus: number,
+  syncCeilings: boolean,
+  onlySkill?: SkillId,
+): boolean {
+  let changed = false
+  if (syncCeilings) {
+    const mainKeys = mainAttrsFor(gk)
+    const peakBonuses = peakSkillPairBonuses(target.skills)
+    const nextCeil = { ...player.ceilings }
+    for (const key of mainKeys) {
+      if (peakBonuses[key]) nextCeil[key] = Math.min(attrHardLimit(key, gk), nextCeil[key] + peakBonuses[key]!)
+    }
+    if (!target.ceilings || attrsDiffer(target.ceilings, nextCeil)) {
+      target.ceilings = nextCeil
+      changed = true
+    }
+    if (Math.abs((target.pa ?? 0) - player.pa) > 0.2) {
+      target.pa = player.pa
+      changed = true
+    }
+  }
+  if (!onlySkill || target.skills?.includes(onlySkill)) {
+    const caps = effectiveMainCaps(player.ceilings, gk, bonus, target, player)
+    if (clampMainAttrsToCaps(target.attrs, gk, caps)) changed = true
+  }
+  return changed
+}
+
+function reconcilePlayerBuilds(
+  game: GameState,
+  player: Player,
+  gk: boolean,
+  clubBonus: number,
+  coachBonus: number,
+  syncCandidateCeilings: boolean,
+  onlySkill?: SkillId,
+): boolean {
+  let changed = false
+  const totalClubBonus = clubBonus + coachBonus
+  const maxCaps = maxTotalMainCaps(player, gk)
+  const matchesFilter = (skills?: readonly SkillId[]) => !onlySkill || Boolean(skills?.includes(onlySkill))
+  for (const card of game.cards ?? []) {
+    if (card.playerId !== player.id) continue
+    if (matchesFilter(card.skills)) {
+      if (clampMainAttrsToCaps(card.attrs, gk, effectiveMainCaps(player.ceilings, gk, totalClubBonus, card, player))) {
+        changed = true
+      }
+    } else if (clampMainAttrsToCaps(card.attrs, gk, maxCaps)) {
+      changed = true
+    }
+  }
+  const session = game.training?.[player.id]
+  if (session?.candidate) {
+    const sessionBonus = (typeof session.cupCeilingBonus === 'number' && Number.isFinite(session.cupCeilingBonus) ? Math.max(0, session.cupCeilingBonus) : clubBonus)
+      + legendCoachCeilingBonus(session.legendCoachClubId)
+    if (syncCandidateCeilingsAndClamp(session.candidate, player, gk, sessionBonus, syncCandidateCeilings, onlySkill)) {
+      changed = true
+    }
+    if (clampMainAttrsToCaps(session.candidate.attrs, gk, maxCaps)) changed = true
+  }
+  const pending = game.candidates?.[player.id]
+  if (pending) {
+    if (syncCandidateCeilingsAndClamp(pending, player, gk, totalClubBonus, syncCandidateCeilings, onlySkill)) {
+      changed = true
+    }
+    if (clampMainAttrsToCaps(pending.attrs, gk, maxCaps)) changed = true
+  }
+  const equipped = player.equippedCardId
+    ? (game.cards ?? []).find((card) => card.id === player.equippedCardId && card.playerId === player.id)
+    : undefined
+  if (equipped) {
+    if (attrsDiffer(player.attrs, equipped.attrs)) {
+      player.attrs = { ...equipped.attrs }
+      changed = true
+    }
+  } else if ((player.version ?? 0) > 0) {
+    if (matchesFilter(player.skills)) {
+      if (clampMainAttrsToCaps(player.attrs, gk, effectiveMainCaps(player.ceilings, gk, totalClubBonus, player, player))) {
+        changed = true
+      }
+    } else if (clampMainAttrsToCaps(player.attrs, gk, maxCaps)) {
       changed = true
     }
   }
@@ -154,68 +274,8 @@ export function repairPeakRewardBaseAttrs(roster: Player[], game?: GameState): b
         changed = true
       }
 
-      if (game) {
-        const totalClubBonus = clubBonus + coachBonus
-        // 1. 同步该球员所有已培养库存卡的主属性到新有效上限
-        for (const card of game.cards ?? []) {
-          if (card.playerId !== player.id) continue
-          const cardCaps = effectiveMainCaps(player.ceilings, gk, totalClubBonus, card)
-          if (clampMainAttrsToCaps(card.attrs, gk, cardCaps)) changed = true
-        }
-        // 2. 同步进行中培养会话的候选上限与属性
-        const session = game.training?.[player.id]
-        if (session?.candidate) {
-          const cand = session.candidate
-          const sessionBonus = (typeof session.cupCeilingBonus === 'number' && Number.isFinite(session.cupCeilingBonus) ? Math.max(0, session.cupCeilingBonus) : clubBonus)
-            + legendCoachCeilingBonus(session.legendCoachClubId)
-          const candPeak = peakSkillPairBonuses(cand.skills)
-          const candCeil = { ...player.ceilings }
-          for (const key of mainKeys) {
-            if (candPeak[key]) candCeil[key] = Math.min(attrHardLimit(key, gk), candCeil[key] + candPeak[key]!)
-          }
-          if (attrsDiffer(cand.ceilings, candCeil)) {
-            cand.ceilings = candCeil
-            changed = true
-          }
-          if (Math.abs((cand.pa ?? 0) - player.pa) > 0.2) {
-            cand.pa = player.pa
-            changed = true
-          }
-          const candCaps = effectiveMainCaps(player.ceilings, gk, sessionBonus, cand)
-          if (clampMainAttrsToCaps(cand.attrs, gk, candCaps)) changed = true
-        }
-        // 3. 同步待确认的培养成果候选
-        const pending = game.candidates?.[player.id]
-        if (pending) {
-          const pendPeak = peakSkillPairBonuses(pending.skills)
-          const pendCeil = { ...player.ceilings }
-          for (const key of mainKeys) {
-            if (pendPeak[key]) pendCeil[key] = Math.min(attrHardLimit(key, gk), pendCeil[key] + pendPeak[key]!)
-          }
-          if (attrsDiffer(pending.ceilings, pendCeil)) {
-            pending.ceilings = pendCeil
-            changed = true
-          }
-          if (Math.abs((pending.pa ?? 0) - player.pa) > 0.2) {
-            pending.pa = player.pa
-            changed = true
-          }
-          const pendCaps = effectiveMainCaps(player.ceilings, gk, totalClubBonus, pending)
-          if (clampMainAttrsToCaps(pending.attrs, gk, pendCaps)) changed = true
-        }
-        // 4. 同步球员当前生效的现役属性
-        const equipped = player.equippedCardId
-          ? (game.cards ?? []).find((card) => card.id === player.equippedCardId && card.playerId === player.id)
-          : undefined
-        if (equipped) {
-          if (attrsDiffer(player.attrs, equipped.attrs)) {
-            player.attrs = { ...equipped.attrs }
-            changed = true
-          }
-        } else if ((player.version ?? 0) > 0) {
-          const liveCaps = effectiveMainCaps(player.ceilings, gk, totalClubBonus, player)
-          if (clampMainAttrsToCaps(player.attrs, gk, liveCaps)) changed = true
-        }
+      if (game && reconcilePlayerBuilds(game, player, gk, clubBonus, coachBonus, true)) {
+        changed = true
       }
       continue
     }
@@ -227,6 +287,26 @@ export function repairPeakRewardBaseAttrs(roster: Player[], game?: GameState): b
       player.attrs = { ...nextBase }
     }
     changed = true
+  }
+  return changed
+}
+
+/**
+ * 全服存量超限卡夹回（涵盖《上限突破》+50/+70 与全部上限奖励 +500 统一封顶）：
+ * - 携带 `lg_ceiling_break` 的卡按当前俱乐部有效上限夹回；
+ * - 所有球员的库存卡、进行中培养候选、待确认候选与现役球员，超过「基础个人上限 + 500」的旧卡一律倒扣夹回；
+ * - 同步现役装备属性，严格幂等。
+ */
+export function reconcileCeilingBreakCards(game: GameState): boolean {
+  let changed = false
+  const clubBonus = clubCeilingBonus(game)
+  const coachBonus = legendCoachCeilingBonus(legendCoachClubId(game))
+  for (const player of game.roster ?? []) {
+    if (!player) continue
+    const gk = (player.basePositions ?? player.positions).GK > 0
+    if (reconcilePlayerBuilds(game, player, gk, clubBonus, coachBonus, false, 'lg_ceiling_break')) {
+      changed = true
+    }
   }
   return changed
 }

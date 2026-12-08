@@ -88,6 +88,39 @@ export function isSeasonEventModeEnabled(mode: SeasonEventMode, seasonIndex?: nu
   return enabledSeasonEventModesForSeason(seasonIndex).includes(mode)
 }
 
+export function draftEventUnlockAt(game: GameState): number | undefined {
+  if ((game.season?.index ?? 1) < DRAFT_EVENT_MIN_SEASON) return undefined
+  const startedAt = game.world?.seasonStartedAt
+  return typeof startedAt === 'number' && Number.isFinite(startedAt) ? startedAt : undefined
+}
+
+export function isDraftEventUnlocked(game: GameState, now = Date.now()): boolean {
+  if (!isSeasonEventModeEnabled('draft', game.season?.index ?? 1)) return false
+  const unlockAt = draftEventUnlockAt(game)
+  return unlockAt === undefined || now >= unlockAt
+}
+
+function formatBeijingUnlockTime(at: number): string {
+  return new Date(at).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function draftGateError(game: GameState, now: number): string | undefined {
+  const seasonIndex = game.season?.index ?? 1
+  if (!isSeasonEventModeEnabled('draft', seasonIndex)) return seasonModeClosedError(seasonIndex)
+  if (!isDraftEventUnlocked(game, now)) {
+    const unlockAt = draftEventUnlockAt(game)!
+    return `「星秀轮抽杯」将于 S${seasonIndex} 正式开赛（北京时间 ${formatBeijingUnlockTime(unlockAt)}）解锁，请届时再来`
+  }
+  return undefined
+}
+
 export function ensureSeasonEvents(game: GameState, now = Date.now()): SeasonEventsState {
   const day = beijingDayIndex(now)
   const seasonIndex = game.season?.index ?? 1
@@ -368,22 +401,95 @@ export function claimClassicCupReward(
   }
 }
 
+export interface DraftRankRewardPreview {
+  rank: number
+  baseMoney: number
+  baseShopPoints: number
+  baseCanPickBook: boolean
+  prevBestRank?: number
+  moneyDelta: number
+  rankPointsDelta: number
+  canClaimBook: boolean
+  allBooksOwned: boolean
+  bookFallbackPoints: number
+  /** 本次领奖合计可获得的商店点券（名次差额 + 全拥有彩书折算）。 */
+  totalPointsDelta: number
+  hasAnyReward: boolean
+  bookAlreadyClaimed: boolean
+}
+
+export interface SeasonEventActionResult {
+  ok: boolean
+  error?: string
+  autoCoins?: number
+  moneyDelta?: number
+  pointsDelta?: number
+  bookId?: SkillBookId
+  bookFallbackPoints?: number
+  seasonIndex?: number
+  finish?: ClassicFinish
+  bookGranted?: LegendBook
+  duplicateFallbackPoints?: number
+}
+
+/** 预览星秀轮抽杯指定名次在本赛季实际可领的差额奖励（只读，不修改存档）。 */
+export function previewDraftRankReward(game: GameState, rank: number): DraftRankRewardPreview {
+  const ev = game.seasonEvents?.seasonIndex === (game.season?.index ?? 1) ? game.seasonEvents : undefined
+  const targetReward = DRAFT_RANK_REWARDS[rank] ?? DRAFT_RANK_REWARDS[8]
+  const prevBest = ev?.draftBestRankRewarded
+  const prevReward = prevBest ? DRAFT_RANK_REWARDS[prevBest] : { money: 0, shopPoints: 0, canPickBook: false }
+  const moneyDelta = Math.max(0, targetReward.money - prevReward.money)
+  const rankPointsDelta = Math.max(0, targetReward.shopPoints - prevReward.shopPoints)
+  const bookAlreadyClaimed = Boolean(ev?.draftBookChosen)
+  const canClaimBook = targetReward.canPickBook && !bookAlreadyClaimed
+  const allBooksOwned = DRAFT_REWARD_BOOKS.every((id) => hasLegendBook(game, id, 'rainbow'))
+  const bookFallbackPoints = canClaimBook && allBooksOwned ? DUPLICATE_ALL_BOOKS_SHOP_POINTS : 0
+  const totalPointsDelta = rankPointsDelta + bookFallbackPoints
+  const hasAnyReward = moneyDelta > 0 || totalPointsDelta > 0 || canClaimBook
+  return {
+    rank,
+    baseMoney: targetReward.money,
+    baseShopPoints: targetReward.shopPoints,
+    baseCanPickBook: targetReward.canPickBook,
+    prevBestRank: prevBest,
+    moneyDelta,
+    rankPointsDelta,
+    canClaimBook,
+    allBooksOwned,
+    bookFallbackPoints,
+    totalPointsDelta,
+    hasAnyReward,
+    bookAlreadyClaimed,
+  }
+}
+
 export function claimDraftRankReward(
   game: GameState,
   chosenBook?: SkillBookId,
-): { ok: boolean; error?: string; moneyDelta?: number; pointsDelta?: number } {
-  const ev = ensureSeasonEvents(game)
+  now = Date.now(),
+): SeasonEventActionResult {
+  const ev = ensureSeasonEvents(game, now)
   const draft = ev.draft
   if (!draft || draft.phase !== 'finished') return { ok: false, error: '请先完成 4 轮瑞士轮比赛' }
+  if (draft.rewardClaimed) {
+    return { ok: false, error: '本轮名次奖励已领取（刷出更高名次可补领差额）' }
+  }
   const rank = computeDraftStandings(draft).find((r) => r.isPlayer)?.rank ?? 8
-  const targetReward = DRAFT_RANK_REWARDS[rank] ?? DRAFT_RANK_REWARDS[8]
-  const prevBest = ev.draftBestRankRewarded
-  const prevReward = prevBest ? DRAFT_RANK_REWARDS[prevBest] : { money: 0, shopPoints: 0, canPickBook: false }
+  const preview = previewDraftRankReward(game, rank)
+  if (!preview.hasAnyReward) {
+    return {
+      ok: false,
+      error: preview.prevBestRank === 1
+        ? '本赛季已领过最高名次（第 1 名）的全部奖励，无需重复领取'
+        : `本赛季已领过第 ${preview.prevBestRank} 名奖励，本次第 ${rank} 名无可补领差额（刷出更高名次可补领差额）`,
+    }
+  }
 
-  if (targetReward.canPickBook && !ev.draftBookChosen) {
+  let grantedBookId: SkillBookId | undefined
+  let bookFallbackPoints = 0
+  if (preview.canClaimBook) {
     ensureLegendBooks(game)
-    const allOwned = DRAFT_REWARD_BOOKS.every((id) => hasLegendBook(game, id, 'rainbow'))
-    if (!allOwned) {
+    if (!preview.allBooksOwned) {
       if (!chosenBook || !DRAFT_REWARD_BOOKS.includes(chosenBook)) {
         return { ok: false, error: '前两名可自选 1 本主题彩书，请先点选心仪彩书再领奖' }
       }
@@ -392,24 +498,29 @@ export function claimDraftRankReward(
       }
       addLegendBook(game, chosenBook, 'rainbow')
       ev.draftBookChosen = chosenBook
+      grantedBookId = chosenBook
     } else {
-      ensureShop(game)
-      game.shop!.points += DUPLICATE_ALL_BOOKS_SHOP_POINTS
+      bookFallbackPoints = DUPLICATE_ALL_BOOKS_SHOP_POINTS
       ev.draftBookChosen = DRAFT_REWARD_BOOKS[0]
     }
   }
 
-  const moneyDelta = Math.max(0, targetReward.money - prevReward.money)
-  const pointsDelta = Math.max(0, targetReward.shopPoints - prevReward.shopPoints)
-  if (moneyDelta === 0 && pointsDelta === 0 && draft.rewardClaimed) {
-    return { ok: false, error: '本轮名次奖励已结算（刷出更高名次可补领差额）' }
+  const moneyDelta = preview.moneyDelta
+  const pointsDelta = preview.rankPointsDelta + bookFallbackPoints
+  if (moneyDelta > 0) economyOf(game).balance += moneyDelta
+  if (pointsDelta > 0) {
+    ensureShop(game)
+    game.shop!.points += pointsDelta
   }
-  economyOf(game).balance += moneyDelta
-  ensureShop(game)
-  game.shop!.points += pointsDelta
-  ev.draftBestRankRewarded = prevBest ? Math.min(prevBest, rank) : rank
+  ev.draftBestRankRewarded = preview.prevBestRank ? Math.min(preview.prevBestRank, rank) : rank
   draft.rewardClaimed = true
-  return { ok: true, moneyDelta, pointsDelta }
+  return {
+    ok: true,
+    moneyDelta,
+    pointsDelta,
+    ...(grantedBookId ? { bookId: grantedBookId } : {}),
+    ...(bookFallbackPoints > 0 ? { bookFallbackPoints } : {}),
+  }
 }
 
 /** Build stateful 9-stage challenge controller for 3D Penalty Shootout (kick-only). */
@@ -518,17 +629,7 @@ export function applySeasonEventAction(
   game: GameState,
   raw: unknown,
   now = Date.now(),
-): {
-  ok: boolean
-  error?: string
-  autoCoins?: number
-  moneyDelta?: number
-  pointsDelta?: number
-  seasonIndex?: number
-  finish?: ClassicFinish
-  bookGranted?: LegendBook
-  duplicateFallbackPoints?: number
-} {
+): SeasonEventActionResult {
   if (!raw || typeof raw !== 'object') return { ok: false, error: '无效的活动请求' }
   if (!isSeasonEventsOpen(game)) return { ok: false, error: `赛季活动将于第 ${SEASON_EVENTS_MIN_SEASON} 赛季（S3）开放` }
   const body = raw as SeasonEventActionBody
@@ -565,16 +666,19 @@ export function applySeasonEventAction(
       return claimStage9ThemeBook(game, 'penalty', body.bookId, now)
     }
     case 'draft_start': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       return startOrResetDraftEvent(game, body.themeId, now)
     }
     case 'draft_pick': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return pickDraftCard(ev.draft, String(body.cardId ?? ''))
     }
     case 'draft_lineup': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return updateDraftPlayerLineup(ev.draft, {
         formationId: body.formationId,
@@ -584,18 +688,21 @@ export function applySeasonEventAction(
       })
     }
     case 'draft_sim_round': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return simulateCurrentSwissRound(game, ev.draft)
     }
     case 'draft_live_start': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
       if (!ev.draft) return { ok: false, error: '请先开启一轮星秀轮抽' }
       return startLiveSwissMatch(game, ev.draft, now)
     }
     case 'draft_claim_reward': {
-      if (!isSeasonEventModeEnabled('draft', seasonIndex)) return { ok: false, error: seasonModeClosedError(seasonIndex) }
-      return claimDraftRankReward(game, body.bookId)
+      const gate = draftGateError(game, now)
+      if (gate) return { ok: false, error: gate }
+      return claimDraftRankReward(game, body.bookId, now)
     }
     case 'classic_claim_reward': {
       // 补领历史赛季奖励时不受“当前赛季活动模式”影响：S6+ 仍可领取 S5 的未领奖励。

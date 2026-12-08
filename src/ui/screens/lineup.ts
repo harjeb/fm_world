@@ -95,6 +95,7 @@ import { serverNow } from '../../online.ts'
 import { renderStyleImprintPicker, styleImprintTableTag } from '../style-imprint-view.ts'
 import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
 import { isYouthTrainee } from '../../game/youth.ts'
+import { confirmModal, promptModal } from '../dialog.ts'
 
 const BENCH_SLOTS = BENCH_SIZE
 const benchSlotId = (index: number) => `bench-${index}`
@@ -612,7 +613,7 @@ function autoSubPanel(draft: Lineup, onlineLock = false): string {
   return panel('自动换人设置', `
     ${renderAutoSubEditor({ scope: 'lineup', plan: autoSubs, formationId: draft.formationId, starters, bench, disabled: onlineLock })}
     <p class="hint">赛前轮换独立于场内自动换人：联机在赛前 30 分钟锁定阵容，按预计开球体能判断，只有体能低于阈值才轮换。只从健康、未停赛、位置熟练且体力达标的替补中挑选；不消耗场内换人次数，只影响本场，不覆盖保存的阵容。针对指定球员的赛中规则可能因轮换在本场失效。适用于联赛及正式杯赛；挑战赛满体能，不会触发。</p>
-    <p class="hint">修改后请点击顶部「保存阵容」生效；比赛进行中也可在「教练调整」里随时修改本场设置。手动与自动共用 ${MAX_SUBS} 次换人名额，按受伤、定时、条件规则、全局体力顺序处理。受伤与体力规则只挑学过该位置且未受伤的替补，体力触发还要求替补体力不低于阈值，避免刚换上又立即被换下。红牌停赛 2 场，累计 3 张黄牌停赛 1 场。伤病跟着球员走，换卡不变；恢复前带伤比赛能力下降 30%，不影响精力和培养。</p>
+    <p class="hint">修改后请点击顶部「保存阵容」生效；比赛进行中也可在「教练调整」里随时修改本场设置。手动与自动共用 ${MAX_SUBS} 次换人名额，按受伤、定时、条件规则、全局体力顺序处理。受伤与未指定替补的体力规则会先优先挑选该位置熟练度 ≥ 70 且未受伤的替补，无人达标时才退而从其余学过该位置的替补中按所选策略挑选；体力触发还要求替补体力不低于阈值，避免刚换上又立即被换下。红牌停赛 2 场，累计 3 张黄牌停赛 1 场。伤病跟着球员走，换卡不变；恢复前带伤比赛能力下降 30%，不影响精力和培养。</p>
   `, { aside: `<span class="muted small">${ruleCount ? `已配 ${ruleCount} 条规则` : '支持按位置/体力智能换人'}</span>` })
 }
 
@@ -837,13 +838,21 @@ function applyTacticOnlyById(id: string): void {
   announceLineup(`已将“${preset.name}”的阵型与战术套用到当前阵容，点击顶部「保存阵容」生效。`)
 }
 
-function renamePresetById(id: string): void {
+async function renamePresetById(id: string): Promise<void> {
   const preset = findTacticPreset(game.lineup, id)
   if (!preset) {
     announceLineup('找不到这个战术预设')
     return
   }
-  const name = window.prompt('新的战术名称', preset.name)
+  const name = await promptModal({
+    kicker: '战术预设',
+    title: '修改战术预设名称',
+    message: '请输入新的战术名称。',
+    defaultValue: preset.name,
+    placeholder: '新的战术名称',
+    confirmText: '保存名称',
+    confirmTone: 'primary',
+  })
   if (name === null) return
   const next = structuredClone(game.lineup)
   const result = renameTacticPreset(next, id, name)
@@ -861,13 +870,19 @@ function renamePresetById(id: string): void {
   announceLineup(`已改名为“${result.preset?.name ?? name}”。`)
 }
 
-function deletePresetById(id: string): void {
+async function deletePresetById(id: string): Promise<void> {
   const preset = findTacticPreset(game.lineup, id)
   if (!preset) {
     announceLineup('找不到这个战术预设')
     return
   }
-  if (!window.confirm(`删除战术“${preset.name}”？`)) return
+  if (!await confirmModal({
+    kicker: '战术预设',
+    title: `删除战术“${preset.name}”？`,
+    message: '删除后无法恢复，但不影响当前正在使用的阵容。',
+    confirmText: '确认删除',
+    confirmTone: 'danger',
+  })) return
   const next = structuredClone(game.lineup)
   if (!deleteTacticPreset(next, id)) {
     announceLineup('找不到这个战术预设')
@@ -882,8 +897,14 @@ function deletePresetById(id: string): void {
   announceLineup(`已删除战术“${preset.name}”。`)
 }
 
-function resetPositions(): void {
-  if (!window.confirm('把所有首发恢复到阵型默认位置？')) return
+async function resetPositions(): Promise<void> {
+  if (!await confirmModal({
+    kicker: '战术站位',
+    title: '恢复阵型默认位置？',
+    message: '将把所有首发的自定义站位恢复为当前阵型的默认坐标。',
+    confirmText: '确认恢复',
+    confirmTone: 'primary',
+  })) return
   const next = structuredClone(game.lineup)
   if (!clearSlotPositions(next, game.roster)) {
     announceLineup('现在用的就是阵型默认位置。')
@@ -1035,12 +1056,12 @@ document.addEventListener('click', (event) => {
   }
   const rename = target.closest<HTMLElement>('[data-preset-rename]')
   if (rename?.dataset.presetRename) {
-    renamePresetById(rename.dataset.presetRename)
+    void renamePresetById(rename.dataset.presetRename)
     return
   }
   const remove = target.closest<HTMLElement>('[data-preset-delete]')
   if (remove?.dataset.presetDelete) {
-    deletePresetById(remove.dataset.presetDelete)
+    void deletePresetById(remove.dataset.presetDelete)
     return
   }
   const pitchPosBtn = target.closest<HTMLElement>('[data-slot-pitch-pos]')
@@ -1086,7 +1107,7 @@ document.addEventListener('click', (event) => {
     }
     return
   }
-  if (target.closest('[data-pos-reset]')) resetPositions()
+  if (target.closest('[data-pos-reset]')) void resetPositions()
 })
 
 /* 键盘可达：圆点获得焦点后用方向键微调位置，Home 恢复该位置默认。 */

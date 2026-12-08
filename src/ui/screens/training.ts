@@ -6,6 +6,7 @@ import { autoPresetLabel, autoTrainingConfig, autoTrainingPresetsFor, autoTraini
 import { displayCA, initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { caCeilingOf } from '../../game/ca.ts'
 import { clubCeilingBonus, effectiveClubCeilings, effectiveTrainingCeilings } from '../../game/cup-rewards.ts'
+import { hiddenPotentialSummary } from '../../game/hidden-ceilings.ts'
 import { legendCoachCeilingBonus, legendCoachClubId } from '../../game/legend-coaches.ts'
 import { legendCoachPanel } from '../legend-coach.ts'
 import { branchProbability, eventChance, eventGrowthScale, failureChance, planTraining, REST_PARTNER_RECOVERY, trainingActionsForSeason, trainingActionsTotal, trainingDaysForSeason, trainingMaxBooks, trainingQualityChances, TRAINING_ACTION_INFO, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, weekOfAction, type TrainingRequest } from '../../game/training.ts'
@@ -16,7 +17,7 @@ import { getSkillTier } from '../../game/inheritance.ts'
 import { bookKey, bookLearnChance, bookName, bookRequirementText, canChooseTrainingBook, eventForSession, legendStarTriggersUsed, trainingSkillChance } from '../../game/legend-learning.ts'
 import { isPassiveTrainingBook, LEGEND_STAR_MAX_TRIGGERS } from '../../game/data/legend-cup-skill.ts'
 import { keyAttrsOf } from '../../game/data/key-attrs.ts'
-import { activityColor, assetUrl, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
+import { activityColor, assetUrl, attrBreakthroughBadge, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
 import { attrLabel, attrValue, caDelta, displayEventHint, esc, gainHtml, gainText, pct, playerCA, positionLabel, skillName, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
@@ -699,7 +700,7 @@ function attrCompareTable(current: Player, candidate: Player): string {
   const gk = current.positions.GK > 0
   const rows = mainAttrsFor(gk).map((key) => {
     const delta = candidate.attrs[key] - current.attrs[key]
-    return `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)}</td><td class="num">${attrHeat(current.attrs[key])}</td><td class="num">${attrHeat(candidate.attrs[key])}</td><td class="num ${delta > 0 ? 'up' : delta < 0 ? 'down' : 'dim'}">${delta > 0 ? '+' : ''}${delta.toFixed(1)}</td></tr>`
+    return `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)} ${attrBreakthroughBadge(candidate, key)}</td><td class="num">${attrHeat(current.attrs[key])}</td><td class="num">${attrHeat(candidate.attrs[key])}</td><td class="num ${delta > 0 ? 'up' : delta < 0 ? 'down' : 'dim'}">${delta > 0 ? '+' : ''}${delta.toFixed(1)}</td></tr>`
   }).join('')
   return `<table class="dt"><thead><tr><th>属性</th><th class="num">当前</th><th class="num">新卡</th><th class="num">变化</th></tr></thead><tbody>${rows}</tbody></table>`
 }
@@ -768,6 +769,7 @@ function renderTrainingStart(player: Player): string {
   const base = { ...baseBuild(player) }
   const gk = player.positions.GK > 0
   const ceilingCa = caCeilingOf(effectiveClubCeilings(player, clubCeilingBonus(game) + legendCoachCeilingBonus(legendCoachClubId(game))), gk)
+  const intangible = hiddenPotentialSummary(player)
   const seasonIndex = trainingSeasonIndex(game)
   const days = trainingDaysForSeason(seasonIndex)
   const slots = trainingActionsForSeason(seasonIndex)
@@ -776,6 +778,7 @@ function renderTrainingStart(player: Player): string {
     ${panel(esc(player.name), `
       <div class="tile-grid">
         ${tile('当前 CA', playerCA(player).toFixed(1), `原始 ${initialDisplayCA(player).toFixed(0)} · 上限 ${ceilingCa.toFixed(0)}`)}
+        ${tile('无形天花板', intangible.label, intangible.strengths.length ? `突出：${intangible.strengths.map(k => attrLabel(k)).join('、')}` : '球商与精神潜力')}
         ${tile('本轮时长', `${days} 天 · ${slots} 时段`, daysHint)}
         ${tile('精力', String(Math.round(energy)), `开始消耗 ${TRAINING_ENERGY_COST}`)}
       </div>
@@ -785,13 +788,13 @@ function renderTrainingStart(player: Player): string {
         ${autoControls(player)}
       </div>
     `, { className: 'training-start', aside: playerPositionBadge(player) })}
-    ${panel('培养起点：原始属性', `<div class="radar-pair">${attributeRadar(base, undefined, 208, true)}<div>${attrList(base)}</div></div>`)}
+    ${panel('培养起点：原始属性', `<div class="radar-pair">${attributeRadar(base, undefined, 208, true)}<div>${attrList({ ...base, attrBreakthroughCounts: player.attrBreakthroughCounts })}</div></div>`)}
   </div>
   ${bookPicker(player)}`
 }
 
-function attrList(player: Pick<Player, 'attrs' | 'positions'>): string {
-  return `<table class="dt plain"><tbody>${mainAttrs(player).map((key) => `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)}</td><td class="num">${attrHeat(player.attrs[key])}</td></tr>`).join('')}</tbody></table>`
+function attrList(player: Pick<Player, 'attrs' | 'positions' | 'attrBreakthroughCounts'>): string {
+  return `<table class="dt plain"><tbody>${mainAttrs(player).map((key) => `<tr><td class="attr-name" style="--attr-color:${attrColor(key)}">${attrLabel(key)}</td><td class="num">${attrHeat(player.attrs[key])}</td><td class="num">${attrBreakthroughBadge(player, key)}</td></tr>`).join('')}</tbody></table>`
 }
 
 function renderTrainingPlayer(player: Player): string {
@@ -847,7 +850,7 @@ function trainingHeader(current: Player, session: TrainingSession, cand: Player)
         ${playerPositionBadge(current)}
         <div>
           <h2>${esc(current.name)} <small>${esc(current.enName)}</small>${campNow ? ` ${tag(`国外特训 ×${OVERSEAS_CAMP_MULTIPLIER}`, 'gold')}` : ''}</h2>
-          <p class="muted small">${when} · 行动 ${session.action}/${total} · ${traitLabel(current.traitId)} · <span${routeTip}>${esc(route)}</span></p>
+          <p class="muted small">${when} · 行动 ${session.action}/${total} · ${traitLabel(current.traitId)} · 无形天花板：${esc(hiddenPotentialSummary(current).label)} · <span${routeTip}>${esc(route)}</span></p>
         </div>
       </div>
       ${autoControls(current)}

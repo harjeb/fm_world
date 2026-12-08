@@ -6,27 +6,27 @@ import { youthRatingSummary } from '../stars.ts'
 import { ATTR_GROUPS } from '../../game/data/attributes.ts'
 import { aiTransferOffers } from '../../game/market.ts'
 import { equippedCard, playerCards, untrainedPlayer } from '../../game/cards.ts'
-import { attrRating, initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
+import { initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { worldTransferTeams, type ClubPreview } from '../../game/world.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { aiTransferMarket, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
-import { checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
+import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
 import { releaseChance, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
 import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
+import { ownPlayerAnalyticsReport, type HiddenCeilingGrade } from '../../game/analytics-lab.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
-import { CA_STOPS, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
+import { CA_STOPS, attrBarHtml, attrBreakthroughBadge, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
 import { fixtureTotals, isOwnPlayer } from '../../game/player-stats.ts'
 import { aggregatePerformance } from '../../game/player-performance.ts'
 import { APP_VERSION, CHANGELOG_RELEASES } from '../../game/changelog.ts'
-import { DOMAIN_NOTICE_OLD_HOST, DOMAIN_NOTICE_SEASON, DOMAIN_NOTICE_URL, shouldShowDomainNotice } from '../domain-notice.ts'
 import { chemistryPartners } from '../chemistry.ts'
 import { caOf } from '../../game/ca.ts'
 import { FFP_START_SEASON, caPayroll, ffpCardLockError } from '../../game/ffp.ts'
@@ -43,6 +43,73 @@ import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
 import { PLAYER_TEAM_ID, lineupLockState } from '../../game/season.ts'
 import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-view.ts'
 import { playerBackJersey } from '../kit-showcase.ts'
+
+const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
+  ordinary: 'dim',
+  solid: 'info',
+  high: 'good',
+  elite: 'gold',
+}
+
+function renderOwnAnalyticsPanel(player: Player): string {
+  const report = ownPlayerAnalyticsReport(game, player)
+  if (!report) return ''
+  const mainChips = report.mainAttrs.map((entry) => {
+    const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling} · 当前有效上限 ${entry.effectiveCeiling} · 已用上限加成 +${entry.usedBonus}/${report.maxTotalBonus} · 剩余可加成空间 +${entry.remainingBonusRoom}`
+    const roomBadge = entry.remainingBonusRoom > 0
+      ? `<small class="lab-room">+${entry.remainingBonusRoom}</small>`
+      : `<small class="lab-room is-full">已满</small>`
+    return `<span class="lab-chip" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${attrHeat(entry.effectiveCeiling)}${roomBadge}</span>`
+  }).join('')
+
+  let hiddenHtml = ''
+  if (report.hiddenMode === 'locked') {
+    hiddenHtml = `<p class="hint lab-hidden-hint">运动科学实验室当前为 <b>LV${report.labLevel}</b>：升至 <b>LV2</b> 解锁 11 项隐藏属性个人上限分档，<b>LV3</b> 解锁 ±2 估值，<b>LV4</b> 解锁精确个人上限（26–40）。</p>`
+  } else {
+    const hiddenLabel =
+      report.hiddenMode === 'exact'
+        ? '隐藏属性（<b class="lab-legend-cur">当前</b> / 基础上限 → 有效上限 · LV4+ 精确值）'
+        : report.hiddenMode === 'approx'
+          ? '隐藏属性（<b class="lab-legend-cur">当前</b> / 个人上限估值 ±2 · 升级 LV4 解锁精确值）'
+          : '隐藏属性（<b class="lab-legend-cur">当前</b> / 个人上限分档 · 升级 LV3 解锁 ±2 估值）'
+    const hiddenChips = report.hiddenAttrs.map((entry) => {
+      const tone = entry.grade ? HIDDEN_GRADE_TONE[entry.grade] : 'dim'
+      if (report.hiddenMode === 'exact') {
+        const hasBonus = !!(entry.effectiveCeiling && entry.baseCeiling && entry.effectiveCeiling > entry.baseCeiling)
+        const capHtml = hasBonus
+          ? `<span class="lab-cap"><span class="lab-cap-base">${entry.baseCeiling}</span><span class="lab-cap-arrow">→</span><b class="lab-cap-val">${entry.effectiveCeiling}</b></span>`
+          : `<span class="lab-cap"><b class="lab-cap-val">${entry.baseCeiling}</b></span>`
+        const title = `当前 ${entry.current} · 基础上限 ${entry.baseCeiling}${hasBonus ? ` · 含荣誉/教练联动有效上限 ${entry.effectiveCeiling}` : ''}${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span>${capHtml}</span>`
+      }
+      if (report.hiddenMode === 'approx') {
+        const title = `当前 ${entry.current} · 个人上限估值 ≈${entry.est}（区间 ${entry.min}–${entry.max}）${entry.gradeLabel ? ` · ${entry.gradeLabel}` : ''}`
+        return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">≈${entry.est}</b><span class="lab-cap-range">(${entry.min}–${entry.max})</span></span></span>`
+      }
+      const title = `当前 ${entry.current} · 个人上限分档 ${entry.gradeLabel ?? '—'}`
+      return `<span class="lab-chip lab-hidden-chip tone-${tone}" title="${esc(title)}"><span class="lab-attr-name">${esc(attrLabel(entry.key))}</span><b class="lab-cur">${entry.current}</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">${esc(entry.gradeLabel ?? '—')}</b></span></span>`
+    }).join('')
+    hiddenHtml = `<div class="lab-subhead">${hiddenLabel}</div><div class="lab-chip-grid">${hiddenChips}</div>`
+  }
+
+  return `<section class="lab-ceilings" data-analytics-lab-level="${report.labLevel}">
+    <div class="lab-ceilings-head">
+      <div class="lab-ceilings-title">
+        ${icon('analytics', 15)}
+        <h3>运动科学实验室 · 球员上限评估</h3>
+        ${tag(`LV${report.labLevel}`, report.labLevel >= 4 ? 'gold' : 'info')}
+      </div>
+      <div class="lab-peak-summary">
+        <span>基础峰值 CA <b>${report.basePeakCa}</b></span>
+        <span>当前有效峰值 CA <b>${report.effectivePeakCa}</b></span>
+        <small class="muted">单项加成封顶 +${report.maxTotalBonus}</small>
+      </div>
+    </div>
+    <div class="lab-subhead">主属性（<b class="lab-legend-cur">当前</b> / 当前有效上限 · 右标为剩余可突破/荣誉加成空间）</div>
+    <div class="lab-chip-grid">${mainChips}</div>
+    ${hiddenHtml}
+  </section>`
+}
 
 function cardRows(player: Player): string {
   const cards = playerCards(game, player.id)
@@ -193,8 +260,7 @@ export function renderDetailOverlay(): string {
     return `<div class="attr-group">
       <div class="attr-group-title">${group.name}</div>
       ${keys.map((key) => {
-        const rating = attrRating(key, player.attrs[key], gk)
-        return `<div class="attr-row"><span>${attrLabel(key)}</span><span class="attr-bar"><i style="width:${Math.min(100, rating).toFixed(1)}%"></i></span>${attrHeat(player.attrs[key])}</div>`
+        return `<div class="attr-row with-bt"><span>${attrLabel(key)}</span>${attrBarHtml('attr-bar', key, player.attrs[key], gk)}${attrHeat(player.attrs[key])}${attrBreakthroughBadge(player, key)}</div>`
       }).join('')}
     </div>`
   }).join('')
@@ -262,6 +328,7 @@ export function renderDetailOverlay(): string {
             ${detailOwned && !isYouthTrainee(player) && !isTsubasaPlayer(player) ? `<button type="button" class="btn wide ${playerNotForSale ? '' : 'ghost'}" style="margin-top:8px" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${playerNotForSale ? '已设为非卖品，AI 不会对该球员报价；点击恢复接收报价' : '标记为非卖品后，AI 不会对该球员发起转会报价'}">${icon(playerNotForSale ? 'lock' : 'unlock', 14)}${playerNotForSale ? '已设为非卖品（点击取消）' : '设为非卖品（屏蔽 AI 报价）'}</button>` : ''}
           </section>
         </div>
+        ${detailOwned && !isYouthTrainee(player) ? renderOwnAnalyticsPanel(player) : ''}
         ${owned && player.history?.length ? `<section class="profile-history"><h3>${worn ? `${esc(cardName(worn))}的培养记录` : '培养记录'}</h3><div class="log compact">${player.history.slice(-8).reverse().map((entry) => `<div class="log-row"><div class="log-head"><b>${esc(entry.title)}</b></div><p>${esc(trainingLogText(entry, gk))}</p></div>`).join('')}</div></section>` : ''}
       </div>
     </div>
@@ -327,10 +394,10 @@ export function renderAccountOverlay(): string {
           ` : ''}
           ${registering && publicConfig.turnstileSiteKey ? '<div class="turnstile-slot" id="turnstile-slot" data-morph-skip></div>' : ''}
           ${registrationHint}
-          ${onlineState.error ? `<p class="warn-text small">${esc(onlineState.error)}</p>` : ''}
+          ${ui.accountAuthError || onlineState.error ? `<p class="warn-text small" role="alert">${esc(ui.accountAuthError || onlineState.error)}</p>` : ''}
           <div class="btn-row">
-            <button class="btn primary" data-action="account-submit">${registering ? '确认球队并注册' : '登录'}</button>
-            ${canRegister ? `<button class="btn" data-action="account-mode">${registering ? '已有账号，去登录' : '没有账号，去注册'}</button>` : ''}
+            <button class="btn primary" data-action="account-submit" ${ui.accountBusy ? 'disabled' : ''}>${ui.accountBusy ? (registering ? '注册中…' : '登录中…') : registering ? '确认球队并注册' : '登录'}</button>
+            ${canRegister ? `<button class="btn" data-action="account-mode" ${ui.accountBusy ? 'disabled' : ''}>${registering ? '已有账号，去登录' : '没有账号，去注册'}</button>` : ''}
           </div>
         `}
       </div>
@@ -511,7 +578,11 @@ export function renderNegotiationOverlay(): string {
       ? upfront
       : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee)
   const canPay = boardTransfer + balance - committed >= cashCost
-  const wageCheck = fullPlayer ? checkWageCapForSigning(game, fullPlayer) : { ok: true as const }
+  const wageCheck = quote?.wage !== undefined
+    ? checkWageCapForAmount(game, quote.wage, !!quote.player.youthOrigin)
+    : fullPlayer
+      ? checkWageCapForSigning(game, fullPlayer)
+      : { ok: true as const }
   const fundingLabel = boardTransfer > 0
     ? `转会预算 ${boardTransfer.toLocaleString()} + 余额 ${balance.toLocaleString()}`
     : `余额 ${balance.toLocaleString()}`
@@ -582,7 +653,7 @@ export function renderNegotiationOverlay(): string {
         ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够本次首付/签字费现金。</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
-          <button class="btn primary" data-action="nego-confirm" ${confirmDisabled ? 'disabled' : ''}>${confirmLabel}</button>
+          <button class="btn primary" data-action="nego-confirm" ${confirmDisabled || draft.pending ? 'disabled' : ''}>${draft.pending ? '提交中…' : confirmLabel}</button>
           <button class="btn ghost" data-action="nego-cancel">取消</button>
         </div>
         <p class="hint">S5 确定性判定：报价/条款达成俱乐部与球员要求即 100% 签字成功；培养出的球员卡不随人转移，转会保留原始属性。</p>
@@ -635,51 +706,31 @@ export function renderChangelogOverlay(): string {
     </div>`
 }
 
-export function isDomainNoticeVisible(restoring = false): boolean {
-  const blocked =
-    restoring
-    || ui.accountOpen
-    || ui.newGameOpen
-    || (!ui.bootGate && ui.changelogOpen)
-  return shouldShowDomainNotice({
-    dismissed: ui.domainNoticeDismissed,
-    blocked,
-    publicSeasonIndex: publicConfig.seasonIndex,
-    bootGate: ui.bootGate,
-    onlineMode: isOnlineMode(),
-    gameSeasonIndex: game?.world?.seasonIndex ?? game?.season?.index ?? null,
-  })
-}
+export const AFDIAN_URL = 'https://afdian.com/a/yyapq'
 
-export function renderDomainNoticeOverlay(restoring = false): string {
-  if (!isDomainNoticeVisible(restoring)) return ''
+export function renderSupportOverlay(): string {
+  if (!ui.supportOpen) return ''
   return `
-    <div class="overlay" data-action="domain-notice-close">
-      <div class="modal changelog-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="主页域名变更通知">
-        <button class="modal-close" data-action="domain-notice-close" aria-label="关闭">${icon('close', 16)}</button>
-        <div class="changelog-head">
-          <div class="kicker">重要通知 · 主页变更</div>
-          <span class="tag gold">第 ${DOMAIN_NOTICE_SEASON} 赛季过渡提醒</span>
-        </div>
-        <h1>游戏主页已更换为 ${esc(DOMAIN_NOTICE_URL)}</h1>
-        <p class="hint changelog-summary">原域名 ${esc(DOMAIN_NOTICE_OLD_HOST)} 现已跳转至新主站，所有球队、球员与进度数据完整保留。</p>
-        <div class="changelog-list">
-          <div class="changelog-card">
-            <div class="changelog-card-head">${tag('新网址', 'good')}<b>请更新书签并访问新主页</b></div>
-            <p>新主站地址：<b>${esc(DOMAIN_NOTICE_URL)}</b>（请收藏新地址，避免后续老域名停用后无法访问）。</p>
-          </div>
-          <div class="changelog-card">
-            <div class="changelog-card-head">${tag('登录提醒', 'gold')}<b>首次打开需重新输入一次账号密码</b></div>
-            <p>浏览器登录状态按域名隔离，切换到新域名后需重新登录一次，登录后所有存档自动同步。</p>
+    <div class="overlay" data-action="support-close">
+      <div class="modal support-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="赞赏支持作者">
+        <button class="modal-close" data-action="support-close" aria-label="关闭">${icon('close', 16)}</button>
+        <div class="support-head">
+          <span class="support-badge">${icon('drumstick', 22)}</span>
+          <div>
+            <div class="kicker">爱发电 · 支持作者</div>
+            <h1>请作者加个鸡腿</h1>
           </div>
         </div>
+        <div class="banner warn">
+          <b>纯一次性自愿赞赏 · 无任何游戏性功能 · 本游戏永不会增加收费项目</b>
+          <span>本项目免费开源，<b>本游戏永不会增加收费项目</b>，所有玩法、属性、概率与更新内容对全部玩家完全一致。爱发电赞赏仅作为纯粹的一次性自愿打赏，用于分摊服务器与日常维护成本，<b>不会提供任何游戏内特权、数值加成、道具、功能解锁或定制承诺</b>，请量力自愿支持。</span>
+        </div>
+        <p class="hint">如果你喜欢 FM 世界，愿意随缘请作者加个鸡腿，可点击下方按钮前往爱发电主页（将在新标签页打开）：</p>
         <div class="btn-row modal-actions">
-          <span class="muted small">本提示将在第 ${DOMAIN_NOTICE_SEASON + 1} 赛季开启后自动停止弹出</span>
-          <div class="btn-row">
-            <button type="button" class="btn ghost" data-action="domain-notice-copy">复制新网址</button>
-            <button type="button" class="btn primary" data-action="domain-notice-close">${icon('check', 14)}我知道了</button>
-          </div>
+          <a class="btn primary support-cta" href="${AFDIAN_URL}" target="_blank" rel="noopener noreferrer">${icon('drumstick', 16)}前往爱发电赞赏（afdian.com/a/yyapq）</a>
+          <button type="button" class="btn ghost" data-action="support-close">关闭</button>
         </div>
+        <p class="support-thanks">特别感谢玩家 <b>拼多多给的太多了</b> 赞助一年的服务器运营费用！</p>
       </div>
     </div>`
 }

@@ -12,6 +12,7 @@ import { highestPublicCA, publicChatAnswer, publicChatContext } from '../server/
 import { publicGameplayKnowledge } from '../server/chat-assistant-knowledge.ts'
 import { SKILLS } from '../src/game/data/skills.ts'
 import { SHOP_DEBUFF_OUTFIELD_IDS } from '../src/game/data/shop-debuff-skills.ts'
+import { SHOP_INJURY_AUX_IDS } from '../src/game/data/shop-injury-skills.ts'
 import { APP_VERSION } from '../src/game/changelog.ts'
 import { buildChatSharedLineup, buildChatSharedTactics } from '../src/game/chat.ts'
 import { NEUTRAL_INSTRUCTIONS } from '../src/game/pes/tactics.ts'
@@ -490,6 +491,11 @@ describe('小助手回答范围和频率', () => {
     const s4SkillName = SKILLS[SHOP_DEBUFF_OUTFIELD_IDS[0]].name
     expect(publicGameplayKnowledge(`${s4SkillName}技能有什么用`, 3).join('\n')).not.toContain(`技能「${s4SkillName}」`)
     expect(publicGameplayKnowledge(`${s4SkillName}技能有什么用`, 4).join('\n')).toContain(`技能「${s4SkillName}」`)
+
+    // S5+ 伤病防护辅助书在 S4 严格不透出，进入 S5 后才返回说明
+    const s5SkillName = SKILLS[SHOP_INJURY_AUX_IDS[0]].name
+    expect(publicGameplayKnowledge(`${s5SkillName}技能有什么用`, 4).join('\n')).not.toContain(`技能「${s5SkillName}」`)
+    expect(publicGameplayKnowledge(`${s5SkillName}技能有什么用`, 5).join('\n')).toContain(`技能「${s5SkillName}」`)
 
     // 完整生成 + 审核链路：双方都拿到 publicFacts，且审核不重复带源码
     const seen: Array<{ system: string; payload: any }> = []

@@ -1,4 +1,11 @@
-import { createAppServer, PROTECTED_USERNAMES, type RegistrationMode } from './app.ts'
+import {
+  createAppServer,
+  DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS,
+  DEFAULT_REGISTER_IP_COOLDOWN_MS,
+  DEFAULT_REGISTER_MAX_PER_IP,
+  PROTECTED_USERNAMES,
+  type RegistrationMode,
+} from './app.ts'
 import { chatLlmFromEnv } from './chat-assistant.ts'
 
 const port = Number(process.env.PORT ?? 8787)
@@ -46,6 +53,9 @@ const app = createAppServer({
   turnstileSecret: process.env.FM_TURNSTILE_SECRET?.trim(),
   turnstileSiteKey: process.env.FM_TURNSTILE_SITEKEY?.trim(),
   registerLimitPerHour: Number(process.env.FM_REGISTER_LIMIT_PER_HOUR ?? 5),
+  registerMaxPerIp: Number(process.env.FM_REGISTER_MAX_PER_IP ?? DEFAULT_REGISTER_MAX_PER_IP),
+  registerIpCooldownMs: Number(process.env.FM_REGISTER_IP_COOLDOWN_MS ?? DEFAULT_REGISTER_IP_COOLDOWN_MS),
+  registerGlobalCooldownMs: Number(process.env.FM_REGISTER_GLOBAL_COOLDOWN_MS ?? DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS),
   protectedUsernames: extraProtectedUsers,
   chatLlm,
 })
@@ -76,6 +86,8 @@ server.listen(port, '0.0.0.0', () => {
     `注册入口: ${registration === 'invite' && !inviteCode ? 'closed（缺少 FM_INVITE_CODE）' : registration}`
       + `${process.env.FM_TURNSTILE_SECRET ? ' · Turnstile 已启用' : ''}`
       + ` · 单 IP 每小时 ${process.env.FM_REGISTER_LIMIT_PER_HOUR ?? 5} 次`
+      + ` · 单 IP 最多 ${process.env.FM_REGISTER_MAX_PER_IP ?? DEFAULT_REGISTER_MAX_PER_IP} 号（间隔 ${Math.round(Number(process.env.FM_REGISTER_IP_COOLDOWN_MS ?? DEFAULT_REGISTER_IP_COOLDOWN_MS) / 60_000)}m）`
+      + ` · 全服间隔 ${Math.round(Number(process.env.FM_REGISTER_GLOBAL_COOLDOWN_MS ?? DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS) / 1000)}s`
       + (allProtectedUsers.length ? ` · 永久保留名单: ${allProtectedUsers.join(', ')}` : '')
       + (chatLlm ? ` · 小助手模型: ${chatLlm.model} (effort=${chatLlm.reasoningEffort ?? 'default'})` : ''),
   )

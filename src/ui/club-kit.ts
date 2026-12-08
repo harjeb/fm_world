@@ -51,8 +51,16 @@ type ResolvedKit = {
   customTrim: boolean
 }
 
+const RESOLVED_KIT_CACHE_LIMIT = 48
+const resolvedKitCache = new Map<string, ResolvedKit>()
+
 export function resolveKit(color: string, kit: ClubKit | undefined): ResolvedKit {
   const base = isKitColor(color) ? color : FALLBACK_BASE
+  const cacheKey = kit
+    ? `${base}|${kit.equippedKitTemplate ?? ''}|${kit.equippedKitPattern ?? ''}|${kit.equippedKitDecal ?? ''}|${kit.kitDecalPlacement ?? ''}|${kit.kitPatternColor ?? ''}|${kit.kitDecalColor ?? ''}|${kit.kitTrimColor ?? ''}`
+    : base
+  const cached = resolvedKitCache.get(cacheKey)
+  if (cached) return cached
   const art = templateArt(kit?.equippedKitTemplate)
   const overlay = art?.overlay
   const tone = overlay ? mix(base, overlay.color, overlay.opacity) : base
@@ -64,7 +72,7 @@ export function resolveKit(color: string, kit: ClubKit | undefined): ResolvedKit
   const accent = autoKitAccent(tone)
   const defaultTemplateTrim = art?.trim?.(base, contrast) ?? (template && lum(tone) > 0.68 && lum(template.trim) > 0.65 ? contrast : template?.trim)
   const trim = kit?.kitTrimColor ?? defaultTemplateTrim ?? autoKitTrim(tone)
-  return {
+  const resolved: ResolvedKit = {
     tone,
     contrast,
     overlay,
@@ -79,6 +87,12 @@ export function resolveKit(color: string, kit: ClubKit | undefined): ResolvedKit
     trim,
     customTrim: !!kit?.kitTrimColor,
   }
+  if (resolvedKitCache.size >= RESOLVED_KIT_CACHE_LIMIT) {
+    const oldest = resolvedKitCache.keys().next().value
+    if (oldest !== undefined) resolvedKitCache.delete(oldest)
+  }
+  resolvedKitCache.set(cacheKey, resolved)
+  return resolved
 }
 
 /* ---------------- SVG ---------------- */

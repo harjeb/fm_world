@@ -8,6 +8,10 @@ import { TRAINING_POINT_TIERS } from '../src/game/training.ts'
 import type { PlayerCard } from '../src/game/types.ts'
 import { detailedPositionForSlot, detailedPositionValue } from '../src/game/detailed-positions.ts'
 import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
+import { attrStorage } from '../src/game/scale.ts'
+import { untrainedPlayer } from '../src/game/cards.ts'
+import { SCOUT_LEVELS } from '../src/game/scouting.ts'
+import { FIELD_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey } from '../src/game/types.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -34,7 +38,7 @@ describe('Agent API：球探、回收培养点和细分位置', () => {
     expect(pending.ready).toBe(false)
     const beforeReady = applyAgentAction(game, { action: 'get_scout_reports' }, now + 1000)
     expect((beforeReady.result as any).reports[0].estimatedAttrs).toBeUndefined()
-    const readyAt = now + 4 * game.season.gameDayMs
+    const readyAt = now + Math.round(SCOUT_LEVELS[0].days * game.season.gameDayMs)
     const ready = applyAgentAction(game, { action: 'get_scout_reports' }, readyAt).result as any
     expect(ready.reports[0].estimatedAttrs).toBeTruthy()
     expect(ready.reports[0].ready).toBe(true)
@@ -47,6 +51,35 @@ describe('Agent API：球探、回收培养点和细分位置', () => {
     const deleted = applyAgentAction(game, { action: 'delete_scout_report', reportId: ready.reports[0].id }, readyAt)
     expect(deleted.ok).toBe(true)
     expect((deleted.result as any).reports).toHaveLength(0)
+
+    // 市场/转会考察与外派对比当前联赛基础版本，不受联赛已培养高卡虚高影响
+    for (const p of [...game.roster, ...game.aiTeams.flatMap(t => t.players)]) {
+      const gk = p.positions.GK > 0
+      for (const k of [...FIELD_ATTRIBUTES, ...GK_ATTRIBUTES] as AttrKey[]) {
+        if (!gk && GK_ATTRIBUTES.includes(k as any)) continue
+        p.baseAttrs[k] = attrStorage(k, 38, gk)
+        p.attrs[k] = attrStorage(k, 100, gk)
+      }
+      p.version = 1
+    }
+    const baseStar = untrainedPlayer(game.freeStars.find(p => p.positions.GK === 0)!)
+    for (const k of FIELD_ATTRIBUTES) {
+      baseStar.baseAttrs[k] = attrStorage(k, 48, false)
+      baseStar.attrs[k] = attrStorage(k, 48, false)
+    }
+    game.freeStars[0] = baseStar
+    game.economy!.balance = 1_000_000
+    const marketStart = applyAgentAction(game, { action: 'start_scouting', playerId: baseStar.id, source: 'market', level: 5 }, readyAt)
+    expect(marketStart.ok, marketStart.error).toBe(true)
+    const expStart = applyAgentAction(game, { action: 'start_scout_expedition', position: 'ALL', level: 5 }, readyAt)
+    expect(expStart.ok, expStart.error).toBe(true)
+    const afterBaseReady = Math.max(
+      (marketStart.result as any).report.readyAt,
+      (expStart.result as any).expedition.readyAt,
+    ) + 1000
+    const baseState = applyAgentAction(game, { action: 'get_scout_reports' }, afterBaseReady).result as any
+    expect(baseState.reports[0].positionRatings[0].stars).toBe(5)
+    expect(baseState.expeditions[0].candidates[0].positionRatings.length).toBeGreaterThan(0)
   })
 
   it('回收卡片获得培养点，锁定后不可回收；投入培养点会扣余额并出现在状态中', () => {

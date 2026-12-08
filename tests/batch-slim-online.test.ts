@@ -7,6 +7,7 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { TRAINING_ENERGY_COST } from '../src/game/training.ts'
 import { keepTraining, runAutoTraining } from '../src/game/actions.ts'
+import { buildPendingSettleUploadSnapshot, createPendingSettleSessionStub } from '../src/game/batch-training.ts'
 import { cardsOf } from '../src/game/cards.ts'
 import type { GameState, PlayerCard } from '../src/game/types.ts'
 
@@ -288,4 +289,87 @@ it('连续多名球员留卡由服务端分配唯一 cardSeq/serial，自动分�
   expect(lastSettled.status).toBe(200)
   const lastBody = await lastSettled.json() as Record<string, any>
   expect(Object.keys(lastBody.patch.cards ?? {})[0]).not.toBe(recycledBody.recovery.cardId)
+}, 120_000)
+
+
+it('共享世界投影刷新（projectionRevision）不导致开训/轮末结算退化为 patchComplete: false，且待结算存根 PUT 不冲掉 trainingStarts', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-projection-slim-'))
+  dirs.push(dir)
+  const now = Date.UTC(2026, 11, 4, 12)
+  const app = createAppServer({ dataDir: dir, tickMs: 0, now: () => now })
+  servers.push(app)
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+  const regA = await (await fetch(`${base}/api/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'proj_coach_a', password: 'secret123' }),
+  })).json() as { token: string }
+  const regB = await (await fetch(`${base}/api/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'proj_coach_b', password: 'secret123' }),
+  })).json() as { token: string }
+
+  const authA = { Authorization: `Bearer ${regA.token}`, 'Content-Type': 'application/json', 'X-FM-Slim': '1' }
+  const authB = { Authorization: `Bearer ${regB.token}`, 'Content-Type': 'application/json' }
+  const getA = async () => await (await fetch(`${base}/api/game`, { headers: authA })).json() as { game: GameState; revision: number }
+  const postA = (url: string, body: unknown) => fetch(`${base}${url}`, { method: 'POST', headers: authA, body: JSON.stringify(body) })
+
+  const before = await getA()
+  const playerId = before.game.roster[0].id
+
+  // 另一玩家改队名触发共享世界/对手队伍投影版本增长（不涉及 coach_a 的 durableRevision）
+  const rename1 = await fetch(`${base}/api/club/rename`, {
+    method: 'POST', headers: authB, body: JSON.stringify({ name: '投影测试队甲' }),
+  })
+  expect(rename1.status).toBe(200)
+
+  // coach_a 仍携带刷新前的 baseRevision 开训 -> 服务端应保持 patchComplete: true，避免客户端额外回拉 730KB /api/game
+  const startRes = await postA('/api/training/start', {
+    playerId, bookKeys: [], points: 0, baseRevision: before.revision, requestId: 'proj-start-1',
+  })
+  expect(startRes.status).toBe(200)
+  const startBody = await startRes.json() as Record<string, any>
+  expect(startBody.patchComplete).toBe(true)
+  expect(startBody.game).toBeUndefined()
+
+  // 在本地跑完这轮并构造待结算存根：模拟轮末结算期间发生并发普通 PUT /api/game（如保存技能书预设）
+  const mid = await getA()
+  expect(runAutoTraining(mid.game, playerId, 300, { persist: false }).completed).toBe(true)
+  const completedSession = structuredClone(mid.game.training[playerId])
+  const previewCard = cardsOf(mid.game).find((item) => item.id === completedSession.cardId)!
+  expect(previewCard).toBeTruthy()
+  const stub = createPendingSettleSessionStub(completedSession)
+  // 模拟 settleCompletedBatchRound 已本地摘除 previewCard 与 training[playerId]，但 persist() 附带存根上传
+  const localMutated = structuredClone(mid.game)
+  localMutated.cards = cardsOf(localMutated).filter((item) => item.id !== previewCard.id)
+  delete localMutated.training[playerId]
+  delete localMutated.candidates[playerId]
+  const safeUpload = buildPendingSettleUploadSnapshot(localMutated, { playerId, sessionStub: stub })
+  const putRes = await fetch(`${base}/api/game`, {
+    method: 'PUT', headers: authA,
+    body: JSON.stringify({ game: safeUpload, baseRevision: mid.revision }),
+  })
+  expect(putRes.status).toBe(200)
+  const putBody = await putRes.json() as { revision: number }
+
+  // 再次制造一次共享世界投影刷新
+  const rename2 = await fetch(`${base}/api/club/rename`, {
+    method: 'POST', headers: authB, body: JSON.stringify({ name: '投影测试队乙' }),
+  })
+  expect(rename2.status).toBe(200)
+
+  // 随后提交 settle-round：trainingStarts 仍完好（不报 409 settlementClosed），且在投影刷新后仍返回 patchComplete: true
+  const settleRes = await postA('/api/training/settle-round', {
+    playerId,
+    session: { playerId, seed: completedSession.seed, startedAt: completedSession.startedAt, action: completedSession.action, completed: true },
+    card: { id: previewCard.id },
+    recycle: false,
+    requestId: `proj-settle-${playerId}-${completedSession.seed}-${completedSession.startedAt}`,
+    baseRevision: putBody.revision,
+  })
+  expect(settleRes.status).toBe(200)
+  const settleBody = await settleRes.json() as Record<string, any>
+  expect(settleBody.patchComplete).toBe(true)
+  expect(settleBody.recovery?.cardId).toBeTruthy()
 }, 120_000)

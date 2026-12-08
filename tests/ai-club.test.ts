@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { ALL_ATTRIBUTES, type AIClubState, type Player } from '../src/game/types.ts'
 import {
+  AI_FACILITIES,
   AI_SEASON_SHOP_BOOKS,
   AI_SQUAD_LIMIT,
   advanceAIClub,
   advanceAIClubs,
   aiBidFor,
+  aiMaxBid,
   aiClubOf,
   aiSignFreeAgents,
   aiTierProfile,
   aiUpgradeFloor,
-  AI_BALANCE_CAP,
   backfillAICardSkills,
   backfillAITierIncome,
   createAIClub,
@@ -324,6 +325,32 @@ describe('电脑球队的经营节奏', () => {
     }
   })
 
+  it('单机设施升级保留有效报价的资金，报价到期后恢复升级', () => {
+    const base = game()
+    const team = base.aiTeams[0]
+    const club = { ...base.world!.clubs.find(item => item.id === team.id)!, tier: 'champions' as const }
+    const ai = state(33_000_000)
+    for (const id of AI_FACILITIES) ai.economy[id] = 20
+    base.world = { ...base.world!, clubs: [club] }
+    base.aiClubs = { [club.id]: ai }
+    const now = 1_800_000_000_000
+    const amounts = [19_000_000, 7_000_000, 2_500_000]
+    base.transferOffers = amounts.map((amount, index) => {
+      const player = base.roster[index]
+      return {
+        id: `offer-${index}`, clubId: club.id, clubName: club.name, tier: club.tier,
+        playerId: player.id, playerName: player.name, amount, value: amount,
+        createdAt: now - 60_000, expiresAt: now + 1, status: 'pending',
+      }
+    })
+
+    advanceAIClubs(base, 2, now)
+    expect(ai.upgrades).toBe(0)
+    expect(ai.economy.balance).toBeGreaterThan(amounts.reduce((sum, amount) => sum + amount, 0))
+    advanceAIClubs(base, 1, now + 1)
+    expect(ai.upgrades).toBeGreaterThan(0)
+  })
+
   it('AI 每轮收入按所属联赛真实级别结算（顶级 60 万 / 一级 15 万 / 二级 3 万）', () => {
     const base = game()
     const team = structuredClone(base.aiTeams[0])
@@ -345,7 +372,17 @@ describe('电脑球队的经营节奏', () => {
     expect(d1 - d2).toBe(120_000)
   })
 
-  it('backfillAITierIncome 按历季升降级历史准确补发漏发转播分成，跳过玩家执教球队并受余额上限封顶', () => {
+  it('余额超过 6000 万后轮次收入继续正常累加', () => {
+    const base = game()
+    const team = base.aiTeams[0]
+    const ai = state(61_000_000, 'champions')
+    for (const id of AI_FACILITIES) ai.economy[id] = 25
+    const expected = projectedRoundIncome(ai.economy, 'champions')
+    advanceAIClub(ai, { id: team.id, tier: 'champions' }, undefined, 1, 12, false, 2)
+    expect(ai.economy.balance).toBe(61_000_000 + expected)
+  })
+
+  it('backfillAITierIncome 按历季升降级历史准确补发漏发转播分成，跳过玩家执教球队且不设余额上限', () => {
     const mk = (bal: number) => state(bal, 'champions')
     const world = {
       seasonIndex: 2,
@@ -367,7 +404,7 @@ describe('电脑球队的经营节奏', () => {
       d1_stay: mk(1_000_000),
       d2_stay: mk(1_000_000),
       owned_c: mk(1_000_000),
-      rich_c: mk(AI_BALANCE_CAP - 500_000),
+      rich_c: mk(61_000_000),
     }
     const res = backfillAITierIncome(world, aiClubs, 17, { owned_c: 'player-1' })
     expect(res.clubs).toBe(5)
@@ -377,7 +414,8 @@ describe('电脑球队的经营节奏', () => {
     expect(aiClubs.d1_stay.economy.balance).toBe(1_000_000 + (38 + 17) * 120_000)
     expect(aiClubs.d2_stay.economy.balance).toBe(1_000_000)
     expect(aiClubs.owned_c.economy.balance).toBe(1_000_000)
-    expect(aiClubs.rich_c.economy.balance).toBe(AI_BALANCE_CAP)
+    // 余额已经超过旧的 6000 万上限：补发继续正常累加。
+    expect(aiClubs.rich_c.economy.balance).toBe(61_000_000 + (38 + 17) * 570_000)
   })
 
   it('给服务器用时不改当季名单，只把成长记进卡片', () => {
@@ -478,7 +516,7 @@ describe('电脑球队按原始 CA 培养并换下主力', () => {
 })
 
 describe('电脑球队抢人', () => {
-  it('同位置有明显更好的选择就出手，出价不超过可用资金的四成', () => {
+  it('同位置有明显更好的选择就出手，出价不超过可用资金 65% 与身价 2 倍的双重上限', () => {
     const base = game()
     const team = base.aiTeams[0]
     const ai = state(80_000_000, 'champions')
@@ -489,8 +527,18 @@ describe('电脑球队抢人', () => {
     const bid = aiBidFor({ state: ai, tier: 'champions', player: star, squad: team.players, value, minimum: value })
     expect(bid).not.toBeNull()
     expect(bid!).toBeGreaterThanOrEqual(value)
-    expect(bid!).toBeLessThanOrEqual(Math.floor(spendable * 0.4))
-    expect(bid!).toBeLessThanOrEqual(Math.round(value * tier.overpay * 1.1))
+    expect(bid!).toBeLessThanOrEqual(Math.floor(spendable * 0.65))
+    expect(bid!).toBeLessThanOrEqual(Math.floor(value * tier.overpay * 2))
+  })
+
+  it('单笔报价的两道硬上限分别生效：现金 65% 与身价 × 级别溢价 × 2 取小', () => {
+    const tier = aiTierProfile('champions')
+    const cashLimited = state(tier.reserve + 10_000_000, 'champions')
+    expect(aiMaxBid(cashLimited, 'champions', 1_000_000_000)).toBe(6_500_000)
+    const rich = state(1_000_000_000, 'champions')
+    expect(aiMaxBid(rich, 'champions', 1_000_000)).toBe(2_400_000)
+    expect(aiMaxBid(rich, 'champions', 1_000_000, 5_000_000)).toBe(2_400_000)
+    expect(aiMaxBid(state(tier.reserve + 10_000_000, 'champions'), 'champions', 1_000_000_000, 5_000_000)).toBe(3_250_000)
   })
 
   it('不动留底的钱：余额只比留底多一点就不报价', () => {
@@ -510,7 +558,7 @@ describe('电脑球队抢人', () => {
     const star = scale(team.players[5], 1.6)
     const value = playerValue(star)
     const spendable = ai.economy.balance - aiTierProfile('champions').reserve
-    const cap = Math.min(Math.floor(spendable * 0.4), Math.round(value * aiTierProfile('champions').overpay * 1.1))
+    const cap = Math.min(Math.floor(spendable * 0.65), Math.floor(value * aiTierProfile('champions').overpay * 2))
     const opened = aiBidFor({ state: ai, tier: 'champions', player: star, squad: team.players, value, minimum: value })
     expect(opened).not.toBeNull()
     expect(opened!).toBeLessThanOrEqual(cap)

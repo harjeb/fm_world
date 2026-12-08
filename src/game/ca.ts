@@ -1,6 +1,6 @@
 import type { AttrKey, Attributes, Player } from './types.ts'
 import { FIELD_ATTRIBUTES, GK_ATTRIBUTES } from './types.ts'
-import { attrHardLimit, attrRating, MAX_ATTR_RATING } from './scale.ts'
+import { attrHardLimit, attrRating, isMainAttr, MAX_ATTR_RATING } from './scale.ts'
 
 export const CA_SCALE = 1500
 export const POSITION_FLOOR = 0.6
@@ -39,6 +39,8 @@ export type GainResult = {
   caAfter: number
   scale: number
   cappedByCeiling: boolean
+  cappedMain: boolean
+  cappedHidden: boolean
   cappedByPa: boolean
 }
 
@@ -57,19 +59,25 @@ export function applyGains(
   const caBefore = caOf(before, isGk)
   const clipped: Partial<Record<AttrKey, number>> = {}
   let cappedByCeiling = false
+  let cappedMain = false
+  let cappedHidden = false
   let hasClipped = false
   for (const [key, raw] of Object.entries(gains) as [AttrKey, number][]) {
     if (!raw || raw <= 0) continue
     const room = Math.max(0, ceilings[key] - before[key])
     const amount = Math.min(raw, room)
-    if (amount < raw - 1e-9) cappedByCeiling = true
+    if (amount < raw - 1e-9) {
+      cappedByCeiling = true
+      if (isMainAttr(key, isGk)) cappedMain = true
+      else cappedHidden = true
+    }
     if (amount > 0) {
       clipped[key] = amount
       hasClipped = true
     }
   }
   if (!hasClipped) {
-    return { attrs: before, actual: clipped, requested: gains, caBefore, caAfter: caBefore, scale: 1, cappedByCeiling, cappedByPa: false }
+    return { attrs: before, actual: clipped, requested: gains, caBefore, caAfter: caBefore, scale: 1, cappedByCeiling, cappedMain, cappedHidden, cappedByPa: false }
   }
   const caAfterFull = caOf(addAttrs(before, clipped, isGk), isGk)
   if (caAfterFull <= pa + 1e-9) {
@@ -82,6 +90,8 @@ export function applyGains(
       caAfter: caAfterFull,
       scale: 1,
       cappedByCeiling,
+      cappedMain,
+      cappedHidden,
       cappedByPa: false,
     }
   }
@@ -105,6 +115,8 @@ export function applyGains(
     caAfter: caOf(result, isGk),
     scale,
     cappedByCeiling,
+    cappedMain,
+    cappedHidden,
     cappedByPa: true,
   }
 }

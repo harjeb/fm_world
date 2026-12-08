@@ -1,4 +1,4 @@
-import { AI_BALANCE_CAP, AI_SQUAD_LIMIT, isRealStar } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, isRealStar } from './ai-club.ts'
 import { untrainedPlayer } from './cards.ts'
 import { createRandomPlayer } from './data/random-players.ts'
 import { MAX_FACILITY_STAGE } from './economy.ts'
@@ -8,6 +8,7 @@ import { basePlayerMarketValue } from './pricing.ts'
 import { initialDisplayCA } from './rating.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { refreshAILineup } from './squad.ts'
+import { aiUntouchableIds } from './transfer-rules.ts'
 import { POSITIONS, type AIClubState, type AITeam, type MarketReport, type Player, type WorldClub, type WorldState } from './types.ts'
 import { youthStars } from './youth-rating.ts'
 import { S4_YOUTH_COMPENSATION_SEASON, capYouthTrainingCeilings } from './youth.ts'
@@ -69,8 +70,9 @@ export function grantAISeasonYouth(
   if ((state.academyIntakeSeason ?? 0) >= seasonIndex || (!team && !rememberGraduates)) return undefined
   const roster = team?.players ?? []
   const starters = new Set(team?.lineup.starters.map(({ playerId }) => playerId))
+  const untouchables = aiUntouchableIds({ players: roster })
   const outgoing = roster.length >= AI_SQUAD_LIMIT
-    ? roster.filter((player) => !starters.has(player.id))
+    ? roster.filter((player) => !starters.has(player.id) && !untouchables.has(player.id))
       .sort((a, b) => Number(isRealStar(a)) - Number(isRealStar(b)) || initialDisplayCA(a) - initialDisplayCA(b) || a.id.localeCompare(b.id))[0]
     : undefined
   if (roster.length >= AI_SQUAD_LIMIT && (!outgoing || pool.some((player) => player.id === outgoing.id))) return undefined
@@ -120,7 +122,7 @@ export function grantAISeasonYouth(
       listed.releasedToMarket = true
       const value = basePlayerMarketValue(listed)
       const amount = Math.round(value * ACADEMY_SALE_RATIO)
-      state.economy.balance = Math.min(AI_BALANCE_CAP, state.economy.balance + amount)
+      state.economy.balance += amount
       pool.push(listed)
       sale = { playerId: outgoing.id, playerName: outgoing.name, age: outgoing.age, club: '自由市场', seller: club.name, kind: 'listing', value, amount, at }
       team.players = roster.map((player, index) => index === slot ? graduate : player)

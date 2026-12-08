@@ -43,6 +43,7 @@ import { chatState, isOnlineMode, onlineState, publicCosmeticsFor, publicWorld, 
 import { PEAK_STAGE_COUNT } from '../../game/peak.ts'
 import {
   achievementBadgeArt,
+  attrBarHtml,
   attrHeat,
   attributeRadar,
   boardMarkings,
@@ -83,6 +84,8 @@ const FACILITY_ICONS: Record<FacilityId, IconName> = {
   tactics: 'tactics',
   shop: 'bag',
   sponsor: 'badge',
+  analytics: 'analytics',
+  weather: 'weather',
 }
 
 const FACILITY_SHORT_LABEL: Record<FacilityId, string> = {
@@ -93,6 +96,8 @@ const FACILITY_SHORT_LABEL: Record<FacilityId, string> = {
   tactics: '战术',
   shop: '商店',
   sponsor: '赞助',
+  analytics: '实验室',
+  weather: '全天候',
 }
 
 function pendingKindLabel(kind: ChatShareRequest['kind']): string {
@@ -659,11 +664,11 @@ function renderSharedCardModalBody(msg: ChatMessage, card: ChatSharedCard): stri
     .map((p) => `<span class="tag">${esc(positionLabel(p))} ${Math.round(card.positions[p])}</span>`)
     .join('')
   const attrRows = keys.map((k) => {
-    const val = Math.round(card.attrs[k] ?? 0)
-    const pct = Math.max(4, Math.min(100, (val / 1500) * 100))
+    const raw = card.attrs[k] ?? 0
+    const val = Math.round(raw)
     return `<div class="share-attr-row">
       <span class="share-attr-name">${esc(ATTR_META[k].label)}</span>
-      <span class="share-attr-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
+      ${attrBarHtml('share-attr-bar', k, raw, isGk, 4)}
       <span class="num">${attrHeat(val)}</span>
     </div>`
   }).join('')
@@ -802,7 +807,7 @@ function renderSharedFacilitiesModalBody(msg: ChatMessage, shared: ChatSharedFac
       <div class="share-kpi"><span>商业工资帽加成</span><b class="num-text">+${shared.commercialWageBonus.toLocaleString()}/轮</b></div>
     </div>
     <div class="share-card-sec">
-      <h3>七大设施等级进度</h3>
+      <h3>设施等级进度</h3>
       <div class="share-fac-list">${rows}</div>
     </div>`
 }

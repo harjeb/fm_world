@@ -42,4 +42,28 @@ describe('球探 UI', () => {
     const roster = clubRosterPanel(club, other.id)
     expect(roster).toContain('data-source="club"'); expect(roster).toContain('data-club="test"')
   })
+  it('运动科学实验室的隐藏属性清晰区隔当前值与个人上限（含 LV2/LV3/LV4）', () => {
+    const game = createInitialGame(456)
+    game.season.index = 4
+    const p = game.roster.find(item => item.positions.GK === 0)!
+    p.attrs.firstTouch = 16
+    setGame(game)
+    Object.assign(ui, { screen: 'squad', detailPlayerId: p.id, playerDetailView: 'profile' })
+
+    economyOf(game).analytics = 6 // LV2
+    const lv2 = renderDetailOverlay()
+    expect(lv2).toContain('隐藏属性（<b class="lab-legend-cur">当前</b> / 个人上限分档')
+    expect(lv2).toContain('<b class="lab-cur">16</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">')
+
+    economyOf(game).analytics = 11 // LV3
+    const lv3 = renderDetailOverlay()
+    expect(lv3).toContain('个人上限估值 ±2')
+    expect(lv3).toContain('<b class="lab-cur">16</b><span class="lab-sep">/</span><span class="lab-cap"><b class="lab-cap-val">≈')
+
+    economyOf(game).analytics = 20 // LV4
+    const lv4 = renderDetailOverlay()
+    expect(lv4).toContain('隐藏属性（<b class="lab-legend-cur">当前</b> / 基础上限 → 有效上限 · LV4+ 精确值）')
+    expect(lv4).toContain('<span class="lab-attr-name">第一脚触球</span><b class="lab-cur">16</b><span class="lab-sep">/</span><span class="lab-cap">')
+    expect(lv4).toMatch(/lab-hidden-chip tone-(?:gold|good|info|dim)/)
+  })
 })

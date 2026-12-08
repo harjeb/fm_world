@@ -1,5 +1,8 @@
 import type { AttrKey, LegendSkillId } from '../types.ts'
 
+/** 《上限突破》金档主属性上限加成；彩档通过 legendValue 按 1.4× 倍率折算为 70。 */
+export const CEILING_BREAK_GOLD_BONUS = 50
+
 type SkillCost = '低' | '中' | '高'
 
 export type LegendSkillFamily = 'growth' | 'iq' | 'move' | 'range' | 'recovery' | 'economy'
@@ -39,7 +42,7 @@ export const LEGEND_SKILLS: Record<LegendSkillId, LegendSkillDef> = {
   lg_fast_learner: skill('lg_fast_learner', '悟性', 'growth', 'red-star-1990-91', '中', 'any', [{ attr: 'decisions', gold: 11, rainbow: 14 }], '培养时更容易出现大成功与完美成功。', '每次培养品质判定', '大成功/完美概率 +5pp / +7pp'),
   lg_physical_gift: skill('lg_physical_gift', '身体天赋', 'growth', 'lazio-1999-00', '中', 'field', [{ attr: 'strength', gold: 700, rainbow: 900 }, { attr: 'acceleration', gold: 700, rainbow: 900 }], '加速、速度、敏捷、力量的训练成长更高。', '培养身体类属性', '身体类成长 +20% / +28%'),
   lg_technical_gift: skill('lg_technical_gift', '技术天赋', 'growth', 'river-1996-97', '中', 'field', [{ attr: 'passing', gold: 700, rainbow: 900 }, { attr: 'dribbling', gold: 700, rainbow: 900 }], '传球、射门、盘带、停球的训练成长更高。', '培养技术类属性', '技术类成长 +20% / +28%'),
-  lg_ceiling_break: skill('lg_ceiling_break', '上限突破', 'growth', 'bayern-1974-75', '高', 'field', [{ attr: 'strength', gold: 800, rainbow: 900 }, { attr: 'endurance', gold: 13, rainbow: 15 }], '把球员主属性上限往 1500 顶；已经顶格的球员无效。', '永久', '主属性上限 +200 / +280（最多 1500）'),
+  lg_ceiling_break: skill('lg_ceiling_break', '上限突破', 'growth', 'bayern-1974-75', '高', 'field', [{ attr: 'strength', gold: 800, rainbow: 900 }, { attr: 'endurance', gold: 13, rainbow: 15 }], '提高球员全部主属性上限（叠加奖杯/成就等加成最多 2000）；单项已达 2000 时不再提高。', '永久', '主属性上限 +50 / +70（最多 2000）'),
   lg_iron_constitution: skill('lg_iron_constitution', '钢铁体质', 'growth', 'chelsea-2004-05', '低', 'any', [{ attr: 'endurance', gold: 12, rainbow: 15 }], '每次上训练课消耗的训练体力更少。', '每次训练课', '训练体力消耗 -20% / -28%'),
   lg_recovery_pro: skill('lg_recovery_pro', '恢复专家', 'growth', 'psv-1987-88', '低', 'any', [{ attr: 'endurance', gold: 9, rainbow: 12 }], '休息时恢复更多训练体力。', '选择休息', '休息恢复 +30% / +42%'),
   lg_match_ready: skill('lg_match_ready', '比赛型', 'growth', 'juventus-1997-98', '中', 'any', [{ attr: 'anticipation', gold: 9, rainbow: 12 }], '交流赛/队内比赛的成长更高。', '参加交流赛或队内比赛', '比赛成长 +25% / +35%'),

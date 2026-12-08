@@ -46,6 +46,35 @@ export function restoreBoardTrustAfterBug(game: GameState, at: number): boolean 
   return true
 }
 
+/** 2026-11-29 10:43 BJT 信任度恢复上线后，此前空闲/托管席位在后续交接时未补至 100；对此类 S2 遗漏账号一次性补回。 */
+export const BOARD_TRUST_RECOVERY_DEPLOYMENT = Date.UTC(2026, 10, 29, 4, 30, 0)
+export const BOARD_TRUST_HANDOVER_BACKFILL_ID = 'board-trust-recovery-s2-handover'
+
+export function markMissedBoardTrustRecoveryProcessed(game: GameState, at: number): boolean {
+  const achievements = (game.achievements ??= { version: 1, claimed: {} })
+  const ledger = (achievements.compensations ??= {})
+  if (Object.hasOwn(ledger, BOARD_TRUST_HANDOVER_BACKFILL_ID)) return false
+  ledger[BOARD_TRUST_HANDOVER_BACKFILL_ID] = at
+  return true
+}
+
+/** 仅补回因接手 S2 历史托管席位而遗漏信任度恢复的账号（S2 受影响且在恢复批处理之后才记账，且尚无 S3+ 考核记录）。 */
+export function restoreMissedBoardTrustAfterHandover(game: GameState, at: number): boolean {
+  if (!markMissedBoardTrustRecoveryProcessed(game, at)) return false
+  const board = ensureBoard(game)
+  if (board.confidence >= BOARD_TRUST_RECOVERY_FLOOR) return false
+  const ledger = game.achievements?.compensations ?? {}
+  const history = board.history ?? []
+  if (history.some((entry) => entry.seasonIndex >= 3)) return false
+  const penalizedByS2 = history.some((entry) => entry.seasonIndex <= 2 && entry.confidenceAfter < BOARD_TRUST_RECOVERY_FLOOR)
+  const s2RecoveryAt = ledger[BOARD_TRUST_RECOVERY_ID]
+  const missedPreRecovery = Object.hasOwn(ledger, BOARD_BUG_COMPENSATION_ID)
+    && (s2RecoveryAt === undefined || s2RecoveryAt > BOARD_TRUST_RECOVERY_DEPLOYMENT)
+  if (!penalizedByS2 && !missedPreRecovery) return false
+  board.confidence = BOARD_TRUST_RECOVERY_FLOOR
+  return true
+}
+
 /** 2026-11-29 联机直播比分不一致与批量培养技能书等问题的一次性资金补偿（全体既有教练账号各发放 100 万）。 */
 export const LIVE_MATCH_BUG_COMPENSATION_ID = 'live-match-bug-20261129'
 export const LIVE_MATCH_BUG_COMPENSATION_MONEY = 1_000_000

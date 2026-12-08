@@ -79,6 +79,20 @@ export const MAX_PENDING_OFFERS = 3
 export const OFFER_PLAYER_COOLDOWN_HOURS = 48
 export const OFFER_PLAYER_COOLDOWN_MS = OFFER_PLAYER_COOLDOWN_HOURS * HOUR_MS
 
+/** 汇总仍有效的玩家报价为 AI 俱乐部预留的资金。 */
+export function collectAIOfferCommitments(
+  game: Partial<Pick<GameState, 'transferOffers' | 'roster'>>,
+  now: number,
+  committed = new Map<string, number>(),
+): Map<string, number> {
+  for (const offer of game.transferOffers ?? []) {
+    if (offer.status !== 'pending' || offer.expiresAt <= now) continue
+    if (game.roster && !game.roster.some((player) => player.id === offer.playerId)) continue
+    committed.set(offer.clubId, (committed.get(offer.clubId) ?? 0) + offer.amount)
+  }
+  return committed
+}
+
 export type SquadStatus = 'key' | 'rotation' | 'fringe'
 export type AgeBand = 'young' | 'prime' | 'veteran'
 
@@ -135,12 +149,7 @@ export function minutesShareOf(minutes: readonly number[] | undefined, lineup: P
 
 const roundPrice = (value: number): number => Math.ceil(value / 1000) * 1000
 
-/**
- * 选出 AI 球队最重要的若干名非卖品（默认最多 3 名）：
- * - 优先从首发阵容中挑选；
- * - 综合基础实力（原始 CA）、当前实力（装备卡 CA）、潜力（PA）、真实球星身份与年龄核心权重确定性排序；
- * - 列表展示、谈判预览、成交校验与 AI 互挖共用此名单。
- */
+/** 选出 AI 球队未满 24 岁的保护真实球星非卖品（默认最多 AI_UNTOUCHABLE_LIMIT 名）；青训/随机人/联动不占名额。 */
 export function aiUntouchableIds(
   team: Pick<AITeam, 'players'>,
   limit = AI_UNTOUCHABLE_LIMIT,
@@ -201,7 +210,7 @@ export function assessRelease(input: {
   let required: number | null
   if (isUntouchable) {
     required = null
-    reasons.push(`未满 24 岁真实球星保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
+    reasons.push(`未满 ${AI_PROSPECT_MAX_AGE_EXCLUSIVE} 岁真实球星保护（每队最多 ${AI_UNTOUCHABLE_LIMIT} 个名额），俱乐部不卖`)
   } else if (status === 'key') {
     if (ageBand === 'young') {
       if (input.untouchable === false || untouchableWaived) {

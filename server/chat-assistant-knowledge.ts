@@ -4,6 +4,7 @@ import { STYLE_KEY_ATTRS } from '../src/game/data/key-attrs.ts'
 import { PLAYER_SEEDS, PLAYER_STYLE_LABEL, STYLE_TRAIT } from '../src/game/data/players.ts'
 import { ROLES } from '../src/game/data/roles.ts'
 import { SHOP_DEBUFF_AUX_IDS, SHOP_DEBUFF_FIRST_SEASON, SHOP_DEBUFF_GK_IDS, SHOP_DEBUFF_OUTFIELD_IDS } from '../src/game/data/shop-debuff-skills.ts'
+import { SHOP_INJURY_AUX_IDS, SHOP_INJURY_FIRST_SEASON } from '../src/game/data/shop-injury-skills.ts'
 import { SHOP_RESERVE_AUX_SKILL_IDS, SHOP_RESERVE_GK_SKILL_IDS, SHOP_RESERVE_OUTFIELD_SKILL_IDS } from '../src/game/data/shop-skills.ts'
 import { skillEffectText, skillTierNote, traitEffectText } from '../src/game/data/skill-effects.ts'
 import { SKILLS, TRAITS, skillCategory } from '../src/game/data/skills.ts'
@@ -24,6 +25,8 @@ const SEASON_4_GATED_SKILLS = new Set<string>([
   ...SHOP_DEBUFF_GK_IDS,
   ...SHOP_DEBUFF_AUX_IDS,
 ])
+
+const SEASON_5_GATED_SKILLS = new Set<string>(SHOP_INJURY_AUX_IDS)
 
 const norm = (value: string): string => value.normalize('NFKC').toLocaleLowerCase('zh-CN').replace(/\s+/gu, '')
 
@@ -62,6 +65,7 @@ const ALL_STAR_TRAITS: readonly StarTraitEntry[] = [
 ]
 
 function isSkillOpenForSeason(id: SkillId, seasonIndex: number): boolean {
+  if (SEASON_5_GATED_SKILLS.has(id) && seasonIndex < SHOP_INJURY_FIRST_SEASON) return false
   return seasonIndex >= SHOP_DEBUFF_FIRST_SEASON || !SEASON_4_GATED_SKILLS.has(id)
 }
 

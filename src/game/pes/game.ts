@@ -255,6 +255,8 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
   return {
     tactics: tacticsOf(team.tactics, team.instructions),
     ...(team.setPiecePlan ? { setPiecePlan: structuredClone(team.setPiecePlan) } : {}),
+    ...(typeof team.weatherStage === 'number' && team.weatherStage > 0 ? { weatherStage: team.weatherStage } : {}),
+    ...(team.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
     players: rows.map((row) => {
       const player = team.players.find((item) => item.slotId === row.slotId)
       if (!player) throw new Error(`阵容缺少位置 ${row.slotId}`)
@@ -1085,6 +1087,9 @@ export class PesGame {
           aggression: aiPhase.aggression,
           staminaMul: aiPhase.staminaMul,
         })
+        if (this.match.rules.forwardProgression === true) {
+          this.syncAICoachSlotPreferences(idx as 0 | 1, team, aiPhase.phaseId)
+        }
         changed = true
         if (aiPhase.announcement) {
           g.instructions.push({
@@ -1101,6 +1106,41 @@ export class PesGame {
     }
     if (changed) refreshPlayerFamiliarities(this.match, this.settlement)
     return changed
+  }
+
+  /** AI 教练临场强攻阶段解除赛前控球模板的保守压制（如 passRisk/shoot/cross < 0），切回常规阶段时按基线恢复。 */
+  private syncAICoachSlotPreferences(ti: 0 | 1, team: MatchTeamState, phaseId: string): void {
+    let baseMap = team.baseSlotPreferences
+    if (!baseMap) {
+      const entries = team.players.flatMap((p) => (p.actionPreferences && Object.keys(p.actionPreferences).length ? [[p.slotId, { ...p.actionPreferences }] as const] : []))
+      if (!entries.length) return
+      baseMap = Object.fromEntries(entries)
+      team.baseSlotPreferences = baseMap
+    }
+    const siege = phaseId === 'ai_late_siege'
+    const chase = phaseId === 'ai_second_half_chase' || phaseId === 'ai_early_chase'
+    const updates: { pid: number; prefs: import('../types.ts').SlotActionPreferences | null }[] = []
+    for (const mp of team.players) {
+      if (!mp.onPitch || mp.sentOff) continue
+      const src = baseMap[mp.slotId]
+      const next: import('../types.ts').SlotActionPreferences | undefined = src ? { ...src } : undefined
+      if (next && mp.position !== 'GK') {
+        if (siege) {
+          if ((next.passRisk ?? 0) < 0) delete next.passRisk
+          if ((next.shoot ?? 0) < 0) delete next.shoot
+          if ((next.cross ?? 0) < 0) delete next.cross
+        } else if (chase && (mp.position === 'ST' || mp.position === 'W')) {
+          if ((next.passRisk ?? 0) < 0) delete next.passRisk
+        }
+      }
+      if (next && Object.keys(next).length) mp.actionPreferences = next
+      else delete mp.actionPreferences
+      const pid = this.settlement.pidFor(mp.id)
+      if (pid >= 0) {
+        updates.push({ pid, prefs: effectiveSlotPreferences(mp.role, mp.actionPreferences, mp.position === 'GK') ?? null })
+      }
+    }
+    if (updates.length) this.match.updatePlayerPrefs(ti, updates)
   }
 
   /** 自动换人计划（受伤 / 定时 / 条件 / 体力）与 AI 分波次智能换人，每个模拟秒检查一次。 */

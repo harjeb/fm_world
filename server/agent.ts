@@ -28,9 +28,31 @@ import { worldWageBill } from '../src/game/world.ts'
 import { previewContractRenewal } from '../src/game/wages.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
-import { MAX_SCOUT_REPORTS, SCOUT_LEVELS, deleteScoutReport, startScouting, visibleScoutReports, type ScoutReport, type ScoutSource, type ScoutTarget, type VisibleScoutReport } from '../src/game/scouting.ts'
-import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences } from '../src/game/scout-rating.ts'
+import {
+  MAX_SCOUT_REPORTS,
+  SCOUT_EXPEDITION_LEVELS,
+  SCOUT_LEVELS,
+  deleteScoutExpedition,
+  deleteScoutReport,
+  effectiveScoutFee,
+  scoutExpeditionQuota,
+  startScoutExpedition,
+  startScouting,
+  validateScoutExpeditionLaunch,
+  visibleScoutExpeditions,
+  visibleScoutReports,
+  type ScoutExpedition,
+  type ScoutPlayerResolver,
+  type ScoutReport,
+  type ScoutSource,
+  type ScoutTarget,
+  type VisibleScoutExpedition,
+  type VisibleScoutReport,
+} from '../src/game/scouting.ts'
+import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
+import { leaguePositionSubjects, positionReferences, preferredRatingsWithReferences, scoutReportRatingBasis, type PositionReferences } from '../src/game/scout-rating.ts'
 import { achievementCeilingBonus, clubCeilingBonus, cupCeilingBonus } from '../src/game/cup-rewards.ts'
+import { hiddenPotentialSummary } from '../src/game/hidden-ceilings.ts'
 import { MAIN_ATTR_HARD_MAX } from '../src/game/scale.ts'
 import {
   PEAK_ENDLESS_CA_CAP,
@@ -51,10 +73,37 @@ import { PEAK_DAILY_LIMIT, peakDailyStatus } from '../src/game/peak-attempts.ts'
 import { LEGEND_DAILY_LIMIT, legendDailyStatus } from '../src/game/legend-attempts.ts'
 import { peakStageReward } from '../src/game/data/peak-rewards.ts'
 import { LEGEND_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
-import { kitRewardDetails } from '../src/game/club-cosmetics.ts'
+import {
+  CLUB_NAME_STYLES,
+  CLUB_TITLES,
+  KIT_DECALS,
+  KIT_DECAL_PLACEMENTS,
+  KIT_PATTERNS,
+  KIT_TEMPLATES,
+  ensureClubCosmetics,
+  equipClubCosmetics,
+  kitRewardDetails,
+  publicClubCosmetics,
+} from '../src/game/club-cosmetics.ts'
+import { customDisplayPosition, setPlayerDisplayPosition } from '../src/game/display-positions.ts'
+import { setShirtNumbers } from '../src/game/shirt-numbers.ts'
+import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment } from '../src/game/match/environment.ts'
+import {
+  DRAFT_RANK_REWARDS,
+  DRAFT_REWARD_BOOKS,
+  EVENT_DAILY_LIMIT,
+  applySeasonEventAction,
+  draftEventUnlockAt,
+  draftThemeForSeason,
+  eventDailyQuota,
+  featuredEventForSeason,
+  isDraftEventUnlocked,
+  isSeasonEventsOpen,
+} from '../src/game/events/season-events.ts'
+import { DRAFT_POOL_THEMES, computeDraftStandings } from '../src/game/events/draft-cup.ts'
 import { peakSkillForStage } from '../src/game/data/peak-skills.ts'
 import { playerAppearanceId } from '../src/game/appearance.ts'
-import { applyPeakBreakthrough } from '../src/game/peak-milestones.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, MAX_TOTAL_CEILING_BONUS, applyPeakBreakthrough, playerAttrBreakthroughCount, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, peakRewardReady, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
 import { LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { legendSkillForTeam } from '../src/game/data/legend-skills.ts'
@@ -69,7 +118,29 @@ import { isOverseasCampAction, trainingDate, trainingOptions, type TrainingActiv
 import type { SkillId } from '../src/game/types.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS, ROUTE_SKILL } from '../src/game/data/events.ts'
 import { SKILLS, canLearnSkill, skillCategory } from '../src/game/data/skills.ts'
-import { economyOf, payWageArrears, upgradeFacility, FACILITIES, facilityLevel, facilityRoundIncome, facilityStageChance, facilityStageInLevel, facilityUpgradeCost, homeAtmosphereBonus, type FacilityId } from '../src/game/economy.ts'
+import {
+  analyticsBonusExpeditions,
+  analyticsScoutFeeScale,
+  availableFacilityIds,
+  economyOf,
+  fanCapForSeason,
+  payWageArrears,
+  upgradeFacility,
+  FACILITIES,
+  facilityLevel,
+  facilityRoundIncome,
+  facilityStageChance,
+  facilityStageInLevel,
+  facilityUpgradeCost,
+  homeAtmosphereBonus,
+  isFacilityAvailable,
+  weatherFacilityHomeMastery,
+  weatherFacilitySurfaceMitigation,
+  weatherFacilityWeatherMitigation,
+  weatherFacilityWindMitigation,
+  type FacilityId,
+} from '../src/game/economy.ts'
+import { ownPlayerAnalyticsReport } from '../src/game/analytics-lab.ts'
 import { aiTransferOffers, previewClubSigning, bestMarketValue, buyFreeAgent, listPlayer, cancelListing, releasePlayer, renewContract, signClubPlayer, transferWindowOpen } from '../src/game/market.ts'
 import { isHighOffer, isPlayerNotForSale, setPlayerNotForSale } from '../src/game/transfers.ts'
 import { negotiationDemands, negotiationTerms, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
@@ -120,13 +191,13 @@ import {
   matchMinuteOf,
   shoutStatusOf,
 } from '../src/game/match/shouts.ts'
-import { injuryUntil } from '../src/game/injury.ts'
+import { healMinorInjury, injuryUntil, useProMedicalTeam } from '../src/game/injury.ts'
 import { currentEnergy } from '../src/game/energy.ts'
 import { buildAssistantDiagnosis, buildMatchPlayerSummaries, buildReview, extractMatchHighlights } from '../src/game/review.ts'
 import { cardDisplayName, cardRecyclePoints, cardsOf, playerCards, renameCard, setCardRecycleLock, untrainedPlayer } from '../src/game/cards.ts'
 import { skillEffectText, traitEffectText } from '../src/game/data/skill-effects.ts'
 import { hasBookAtOrAbove } from '../src/game/legend-books.ts'
-import { SHOP_BOOK_PRICE, buyShopBook, peakStageShopPoints, shopCatalog, shopPointsOf, shopSeasonIndex } from '../src/game/shop.ts'
+import { SHOP_BOOK_PRICE, SHOP_BREAKTHROUGH_BOOK_LIST, SHOP_TICKET_OFFERS, attrBreakthroughBookCount, buyShopBook, buyShopItem, peakStageShopPoints, seasonItemPurchaseCount, shopCatalog, shopPointsOf, shopSeasonIndex, type ShopTicketId } from '../src/game/shop.ts'
 import { claimAchievement, claimAllAchievements, publicAchievementSummary } from '../src/game/achievements.ts'
 import { traitNameOf } from '../src/game/data/star-traits.ts'
 import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusTheme } from '../src/game/data/peak-coach.ts'
@@ -183,6 +254,8 @@ export type AgentOptions = {
   transferGame?: () => GameState
   /** 联机时用全服共享名册/自由市场解析球探目标；只读，不改账号存档。 */
   scoutGame?: () => GameState
+  /** 联机时按 playerId 从全服共享池（全赛区球队/自由市场/竞拍/玩家阵容）解析原球员，用于补齐旧报告隐藏属性上限。 */
+  resolveScoutPlayer?: ScoutPlayerResolver
   /** 联机时领先竞拍占用的资金，用于校验董事会滑块下限与档位下调。 */
   committedAuctions?: () => number
   clubId?: () => string | undefined
@@ -239,14 +312,39 @@ function cardView(card: PlayerCard, game: GameState) {
   }
 }
 
+type LeagueReferenceBundle = { current?: PositionReferences; base?: PositionReferences }
+
+function scoutingReferencesFor(
+  game: GameState,
+  reports: readonly VisibleScoutReport[],
+  expeditions: readonly VisibleScoutExpedition[],
+): LeagueReferenceBundle {
+  const needCurrent = reports.some((report) => report.source === 'club' && 'estimatedAttrs' in report && !!report.estimatedAttrs)
+  const needBase = reports.some((report) => report.source !== 'club' && 'estimatedAttrs' in report && !!report.estimatedAttrs) ||
+    expeditions.some((exp) => 'candidates' in exp && exp.candidates.length > 0)
+  if (!needCurrent && !needBase) return {}
+  const pool = leaguePositionSubjects(game)
+  return {
+    ...(needCurrent ? { current: positionReferences(pool, 'current') } : {}),
+    ...(needBase ? { base: positionReferences(pool, 'base') } : {}),
+  }
+}
+
 /** 球探报告只返回服务器已允许公开的字段；完成后附相对当前联赛的明细位置星级。 */
-function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date.now(), references?: ReturnType<typeof positionReferences>) {
+function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date.now(), refsBundle?: LeagueReferenceBundle) {
   const full = 'estimatedAttrs' in report && report.estimatedAttrs && 'positions' in report && report.positions ? report as ScoutReport : undefined
+  const basis = scoutReportRatingBasis(report.source)
+  const refs = full
+    ? (basis === 'base'
+        ? (refsBundle?.base ?? positionReferences(leaguePositionSubjects(game, 'base')))
+        : (refsBundle?.current ?? positionReferences(leaguePositionSubjects(game, 'current'))))
+    : undefined
   const positionRatings = full ? preferredRatingsWithReferences({
     attrs: full.estimatedAttrs,
     positions: full.positions,
     ...(full.detailedPositions ? { detailedPositions: full.detailedPositions } : {}),
-  }, references ?? positionReferences(leaguePositionSubjects(game))).map(rating => ({
+    ...(full.primaryDetailedPosition ? { primaryDetailedPosition: full.primaryDetailedPosition } : {}),
+  }, refs!).map(rating => ({
     position: rating.position,
     role: rating.role,
     roleLabel: ROLES[rating.role].label,
@@ -257,6 +355,46 @@ function scoutReportView(report: VisibleScoutReport, game: GameState, now = Date
     stars: rating.stars,
   })) : null
   return { ...report, ready: !!full && report.readyAt <= now, ...(positionRatings ? { positionRatings } : {}) }
+}
+
+function scoutExpeditionView(
+  exp: VisibleScoutExpedition,
+  game: GameState,
+  now = Date.now(),
+  refsBundle?: LeagueReferenceBundle,
+) {
+  const full = 'candidates' in exp && Array.isArray(exp.candidates) ? exp as ScoutExpedition : undefined
+  const refs = full ? (refsBundle?.base ?? positionReferences(leaguePositionSubjects(game, 'base'))) : undefined
+  return {
+    ...exp,
+    ready: !!full && exp.readyAt <= now,
+    expired: now >= exp.expiresAt,
+    ...(full
+      ? {
+          candidates: full.candidates.map((c) => ({
+            ...c,
+            positionRatings: preferredRatingsWithReferences(
+              {
+                attrs: c.estimatedAttrs,
+                positions: c.positions,
+                ...(c.detailedPositions ? { detailedPositions: c.detailedPositions } : {}),
+                ...(c.primaryDetailedPosition ? { primaryDetailedPosition: c.primaryDetailedPosition } : {}),
+              },
+              refs!,
+            ).map((rating) => ({
+              position: rating.position,
+              role: rating.role,
+              roleLabel: ROLES[rating.role].label,
+              score: Math.round(rating.score * 100) / 100,
+              reference: Math.round(rating.reference * 100) / 100,
+              percentile: Math.round(rating.percentile * 10) / 10,
+              sampleSize: rating.sampleSize,
+              stars: rating.stars,
+            })),
+          })),
+        }
+      : {}),
+  }
 }
 
 function scoutTarget(game: GameState, options: AgentOptions, body: Record<string, unknown>): { player?: GameState['roster'][number]; target?: ScoutTarget; error?: string } {
@@ -283,9 +421,10 @@ function visibleGains(gains: Partial<Record<AttrKey, number>>, gk: boolean) {
   return result
 }
 
-export function playerView(player: GameState['roster'][number], game: GameState, now: number) {
+export function playerView(player: GameState['roster'][number], game: GameState, now: number, includeHiddenPotential = false) {
   const isGk = player.positions.GK > 0
   const activeRoute = player.routeId ?? null
+  const intangible = includeHiddenPotential ? hiddenPotentialSummary(player) : null
   return {
     id: player.id,
     name: player.name,
@@ -299,12 +438,18 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     height: player.height,
     appearanceId: playerAppearanceId(player),
     primaryPosition: primaryPosition(player),
+    displayPosition: customDisplayPosition(game, player) ?? null,
     ca: displayCA(caOf(player.attrs, isGk)),
     initialCA: initialDisplayCA(player),
     youthOrigin: player.youthOrigin ?? null,
     positions: player.positions,
     detailedPositions: readDetailedPositions(player),
     ...visibleAttrs(player),
+    ...(intangible ? {
+      hiddenPotential: intangible,
+      attrBreakthroughLimit: MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+      attrBreakthroughCounts: Object.fromEntries(mainAttrsFor(isGk).map((key) => [key, playerAttrBreakthroughCount(player, key)])),
+    } : {}),
     personality: player.personality,
     traitId: player.traitId,
     traitName: traitNameOf(player.traitId),
@@ -328,7 +473,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     injuryUntil: injuryUntil(game, player, now),
     equippedCardId: player.equippedCardId ?? null,
     cardIds: playerCards(game, player.id).map((card) => card.id),
-    /** 估值（只看原始属性）；挂牌上限和买回价都用这个数。 */
+    /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现）；AI 报价与挂牌建议价/上限均用这个数。 */
     marketValue: bestMarketValue(game, player),
     contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0 } : null,
     renewal: player.contract?.clubId === 'player' ? previewContractRenewal(game, player) : null,
@@ -344,18 +489,33 @@ function autoTrainingView(game: GameState, playerId: string) {
 /** 设施用“阶段”存储（每级 5 个，共 25 个），对外同时给出阶段、等级与成长概率。 */
 function economyView(game: GameState) {
   const economy = economyOf(game)
+  const seasonIndex = game.season.index
+  const { analytics, weather, ...baseEconomy } = economy
   return {
-    ...economy,
-    facilities: Object.entries(FACILITIES).map(([id, info]) => {
-      const facility = id as FacilityId
+    ...baseEconomy,
+    ...(isFacilityAvailable('analytics', seasonIndex) ? { analytics } : {}),
+    ...(isFacilityAvailable('weather', seasonIndex) ? { weather } : {}),
+    fanCap: fanCapForSeason(seasonIndex),
+    facilities: availableFacilityIds(seasonIndex).map((facility) => {
       const stage = economy[facility]
       return {
-        id, ...info, stage,
+        id: facility, ...FACILITIES[facility], stage,
         level: facilityLevel(stage),
         stageInLevel: facilityStageInLevel(stage),
         growthChance: facilityStageChance(stage),
         roundIncome: facilityRoundIncome(economy, facility),
         ...(facility === 'stadium' ? { homeOnly: true, homeAtmosphereRating: Number(homeAtmosphereBonus(stage).toFixed(2)) } : {}),
+        ...(facility === 'analytics' ? {
+          scoutFeeScale: analyticsScoutFeeScale(stage),
+          bonusExpeditions: analyticsBonusExpeditions(stage),
+        } : {}),
+        ...(facility === 'weather' ? {
+          surfaceMitigation: Number(weatherFacilitySurfaceMitigation(stage).toFixed(3)),
+          weatherMitigation: Number(weatherFacilityWeatherMitigation(stage).toFixed(3)),
+          windMitigation: Number(weatherFacilityWindMitigation(stage).toFixed(3)),
+          homeMasteryBonus: Number(weatherFacilityHomeMastery(stage).toFixed(3)),
+          homeWindBuffer: stage >= 25 ? 0.35 : stage >= 21 ? 0.30 : stage >= 16 ? 0.20 : 0,
+        } : {}),
         upgradeCost: facilityUpgradeCost(facility, stage),
       }
     }),
@@ -364,8 +524,9 @@ function economyView(game: GameState) {
 
 function playerDetailView(player: GameState['roster'][number], game: GameState, now: number) {
   return {
-    ...playerView(player, game, now),
+    ...playerView(player, game, now, true),
     autoTraining: autoTrainingView(game, player.id),
+    analyticsCeilings: ownPlayerAnalyticsReport(game, player),
     // 手动详情页只展示历史标题/正文，不展开历史收益。
     history: (player.history ?? []).map((entry) => ({ action: entry.action, week: entry.week, kind: entry.kind, title: entry.title, text: trainingLogText(entry, player.positions.GK > 0) })),
   }
@@ -549,6 +710,8 @@ function peakStageSummary(stage: number) {
   const def = peakStageDef(stage)
   const reward = peakStageReward(stage)
   const book = peakSkillForStage(stage)
+  const env = peakStageEnvironment(stage)
+  const adaptationSkill = adaptationSkillForSurface(env.surface) ?? null
   return {
     stage: def.stage,
     targetCa: def.targetCa,
@@ -558,6 +721,16 @@ function peakStageSummary(stage: number) {
     season: def.team.season,
     tier: def.team.tier,
     formationId: def.team.formationId,
+    tactics: def.team.tactics,
+    note: def.team.note,
+    environment: {
+      surface: env.surface,
+      weather: env.weather,
+      windDir: env.windDir,
+      windSpeed: env.windSpeed,
+      summary: matchEnvironmentSummary(env),
+      adaptationSkill,
+    },
     coachBonus: coachBonusSummary(stage),
     reward: reward ? {
       kind: reward.kind, amount: reward.amount, shopPoints: peakStageShopPoints(stage),
@@ -565,6 +738,113 @@ function peakStageSummary(stage: number) {
       ...(reward.kit ? { kit: kitRewardDetails(reward.kit) } : {}),
     } : null,
     peakSkillDrop: book ? { id: book.id, name: book.name, effect: skillEffectText(book.id, 'rainbow') } : null,
+  }
+}
+
+function cosmeticsView(game: GameState) {
+  const state = ensureClubCosmetics({ cosmetics: game.cosmetics ? structuredClone(game.cosmetics) : undefined })
+  return {
+    equipped: publicClubCosmetics(state),
+    unlocked: {
+      titles: [...state.unlockedTitles],
+      nameStyles: [...state.unlockedNameStyles],
+      kitTemplates: [...state.unlockedKitTemplates],
+      kitPatterns: [...state.unlockedKitPatterns],
+      kitDecals: [...(state.unlockedKitDecals ?? [])],
+    },
+    catalogs: {
+      titles: Object.entries(CLUB_TITLES).map(([id, def]) => ({ id, name: def.name, source: def.source, ...(def.grade ? { grade: def.grade } : {}) })),
+      nameStyles: Object.entries(CLUB_NAME_STYLES).map(([id, def]) => ({ id, name: def.name, source: def.source })),
+      kitTemplates: Object.entries(KIT_TEMPLATES).map(([id, def]) => ({ id, name: def.name, price: def.price, description: def.description })),
+      kitPatterns: Object.entries(KIT_PATTERNS).map(([id, def]) => ({ id, name: def.name })),
+      kitDecals: Object.entries(KIT_DECALS).map(([id, def]) => ({ id, name: def.name })),
+      decalPlacements: Object.entries(KIT_DECAL_PLACEMENTS).map(([id, def]) => ({ id, name: def.name })),
+    },
+  }
+}
+
+function draftCardView(player: GameState['roster'][number]) {
+  const isGk = player.positions.GK > 0
+  return {
+    id: player.id,
+    name: player.name,
+    enName: player.enName,
+    age: player.age ?? 24,
+    primaryPosition: primaryPosition(player),
+    positions: player.positions,
+    detailedPositions: readDetailedPositions(player),
+    ca: displayCA(caOf(player.attrs, isGk)),
+    ...visibleAttrs(player),
+    traitId: player.traitId,
+    traitName: traitNameOf(player.traitId),
+    skills: player.skills,
+    skillTiers: player.skillTiers ?? {},
+    condition: player.condition,
+  }
+}
+
+function seasonEventsView(game: GameState, now: number) {
+  if (!isSeasonEventsOpen(game)) return null
+  const seasonIndex = game.season.index
+  const ev = game.seasonEvents?.seasonIndex === seasonIndex ? game.seasonEvents : undefined
+  const featuredMode = featuredEventForSeason(seasonIndex)
+  const draftUnlocked = isDraftEventUnlocked(game, now)
+  const draftUnlockAt = draftEventUnlockAt(game) ?? null
+  const rawQuota = ev
+    ? eventDailyQuota(game, now)
+    : { remaining: EVENT_DAILY_LIMIT, limit: EVENT_DAILY_LIMIT, resetAt: null }
+  const dailyQuota = {
+    used: Math.max(0, rawQuota.limit - rawQuota.remaining),
+    remaining: rawQuota.remaining,
+    limit: rawQuota.limit,
+    resetAt: rawQuota.resetAt,
+  }
+  const draft = ev?.draft
+  const playerSeat = draft?.seats[0]
+  return {
+    open: true,
+    seasonIndex,
+    featuredMode,
+    draftUnlocked,
+    draftUnlockAt,
+    dailyQuota,
+    featuredDraftThemeId: draftThemeForSeason(seasonIndex).id,
+    draftThemes: Object.values(DRAFT_POOL_THEMES).map(({ id, label, badge, summary, ruleNote }) => ({ id, label, badge, summary, ruleNote })),
+    draftRankRewards: DRAFT_RANK_REWARDS,
+    draftRewardBooks: DRAFT_REWARD_BOOKS.map((id) => ({ id, name: bookName(id), effect: skillEffectText(id, 'rainbow') })),
+    draftBestRankRewarded: ev?.draftBestRankRewarded ?? null,
+    draftBookChosen: ev?.draftBookChosen ?? null,
+    draft: draft ? {
+      seasonIndex: draft.seasonIndex,
+      themeId: draft.themeId,
+      phase: draft.phase,
+      packRound: draft.packRound,
+      pickInPack: draft.pickInPack,
+      swissRound: draft.swissRound,
+      rewardClaimed: !!draft.rewardClaimed,
+      bestRank: draft.bestRank ?? null,
+      // 仅暴露玩家当前手上的卡包（seat 0），绝不泄露其余 AI 席位或未开启第 2 轮卡包。
+      currentPack: draft.phase === 'drafting' ? (draft.seatPacks[0] ?? []).map(draftCardView) : [],
+      playerTeam: playerSeat ? {
+        id: playerSeat.id,
+        name: playerSeat.name,
+        formationId: playerSeat.lineup.formationId,
+        mentality: playerSeat.lineup.tactics.line === 'high' ? 'attack' : playerSeat.lineup.tactics.line === 'low' ? 'defend' : 'balanced',
+        lineup: playerSeat.lineup,
+        players: playerSeat.players.map(draftCardView),
+      } : null,
+      standings: computeDraftStandings(draft),
+      fixtures: draft.fixtures.map((fx) => ({
+        id: fx.id,
+        round: fx.round,
+        homeId: fx.homeId,
+        awayId: fx.awayId,
+        played: fx.played,
+        score: fx.score ?? null,
+        matchRecordId: fx.matchRecordId ?? null,
+      })),
+    } : null,
+    penalty: featuredMode === 'penalty' ? (ev?.penalty ?? { cleared: 0 }) : null,
   }
 }
 
@@ -648,11 +928,15 @@ function pveCatalogView(game: GameState, now: number, requestedStage: number | u
   // 无尽关卡按需生成，不依赖 pve-snapshots；固定关卡仍要求内容已加载。
   if (requestedStage !== undefined && (isEndlessPeakStage(requestedStage) || pveContentReady())) {
     const team = buildPeakTeam(requestedStage)
+    const stageDef = peakStageSummary(requestedStage)
     preview = {
       kind: 'peak',
       stage: requestedStage,
       name: team.name,
       formationId: team.formationId,
+      tactics: stageDef?.tactics ?? null,
+      note: stageDef?.note ?? null,
+      environment: stageDef?.environment ?? null,
       players: team.players.map((p) => ({ id: p.id, name: p.name, primaryPosition: primaryPosition(p), ca: displayCA(caOf(p.attrs, p.positions.GK > 0)), traitName: traitNameOf(p.traitId), skills: p.skills })),
     }
   } else if (pveContentReady() && requestedLegendId) {
@@ -742,20 +1026,44 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
   const slots = lineupSlots(game.roster, game.lineup)
   return {
     club: { name: game.clubName, seed: game.seed, version: game.version },
+    tickets: {
+      youthRefreshTickets: game.youthRefreshTickets ?? 0,
+      minorInjuryHealTickets: game.minorInjuryHealTickets ?? 0,
+      proMedicalTeamTickets: game.proMedicalTeamTickets ?? 0,
+      youthEliteGuidanceTickets: game.youthEliteGuidanceTickets ?? 0,
+      attrBreakthroughBooks: Object.fromEntries(
+        SHOP_BREAKTHROUGH_BOOK_LIST
+          .map((offer) => [offer.attr, attrBreakthroughBookCount(game, offer.attr)] as const)
+          .filter(([, count]) => count > 0),
+      ),
+    },
+    cosmetics: cosmeticsView(game),
+    seasonEvents: seasonEventsView(game, now),
     trainingPoints: Number.isSafeInteger(game.trainingPoints) && (game.trainingPoints ?? 0) >= 0 ? game.trainingPoints ?? 0 : 0,
     trainingPointTiers: TRAINING_POINT_TIERS,
     seasonCups: game.world?.seasonCups ?? null,
-    scouting: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS },
+    scouting: {
+      levels: SCOUT_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
+      maxReports: MAX_SCOUT_REPORTS,
+      expeditionLevels: SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
+      expeditionQuota: scoutExpeditionQuota(game, now),
+    },
     scoutReports: (() => {
-      const reports = visibleScoutReports(game, now)
-      const references = reports.some(report => 'estimatedAttrs' in report && report.estimatedAttrs) ? positionReferences(leaguePositionSubjects(game)) : {}
-      return reports.map(report => scoutReportView(report, game, now, references))
+      const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, reports, [])
+      return reports.map(report => scoutReportView(report, game, now, refsBundle))
+    })(),
+    scoutExpeditions: (() => {
+      const exps = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, [], exps)
+      return exps.map(exp => scoutExpeditionView(exp, game, now, refsBundle))
     })(),
     honors: {
       trophies: (game.pve?.trophies ?? []).map(trophy => ({ ...trophy })),
       cupCeilingBonus: cupCeilingBonus(game),
       achievementCeilingBonus: achievementCeilingBonus(game),
       clubCeilingBonus: clubCeilingBonus(game),
+      maxTotalCeilingBonus: MAX_TOTAL_CEILING_BONUS,
       cupCeilingClaims: { ...(game.pve?.cupCeilingClaims ?? {}) },
       seasonCupGoldClaims: { ...(game.pve?.seasonCupGoldClaims ?? {}) },
     },
@@ -853,7 +1161,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     transferOffers: (game.transferOffers ?? []).map((offer) => ({ ...offer, high: isHighOffer(offer, game) })),
     teams: game.aiTeams.map((team) => ({ id: team.id, name: team.name, strength: team.strength, style: team.style, formationId: team.formationId })),
     youth: youthView(game, now),
-    roster: game.roster.map((player) => playerView(player, game, now)),
+    roster: game.roster.map((player) => playerView(player, game, now, true)),
     lineup: game.lineup,
     autoSubs: game.autoSubs ?? emptyAutoSubs(),
     autoSubErrors: validateAutoSubPlan(game.roster, game.lineup, game.autoSubs ?? emptyAutoSubs()),
@@ -921,6 +1229,43 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       seasonIndex: shopSeasonIndex(game),
       price: SHOP_BOOK_PRICE,
       youthGuidance: Object.entries(YOUTH_GUIDANCE_OFFERS).map(([id, offer]) => ({ id, ...offer })),
+      tickets: (Object.entries(SHOP_TICKET_OFFERS) as [ShopTicketId, (typeof SHOP_TICKET_OFFERS)[ShopTicketId]][]).map(([id, offer]) => {
+        const purchased = seasonItemPurchaseCount(game, id)
+        return {
+          id,
+          name: offer.name,
+          price: offer.price,
+          cap: offer.cap,
+          purchased,
+          remaining: Math.max(0, offer.cap - purchased),
+          owned: game[offer.field] ?? 0,
+          description: offer.description,
+        }
+      }),
+      breakthroughBookLimitPerAttr: MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+      maxTotalCeilingBonus: MAX_TOTAL_CEILING_BONUS,
+      breakthroughBooks: SHOP_BREAKTHROUGH_BOOK_LIST.map((offer) => {
+        const purchased = seasonItemPurchaseCount(game, offer.id)
+        return {
+          id: offer.id,
+          attr: offer.attr,
+          name: offer.name,
+          scope: offer.scope,
+          price: offer.price,
+          cap: offer.cap,
+          purchased,
+          remaining: Math.max(0, offer.cap - purchased),
+          owned: attrBreakthroughBookCount(game, offer.attr),
+          description: offer.description,
+        }
+      }),
+      kitTemplates: Object.entries(KIT_TEMPLATES).map(([id, offer]) => ({
+        id,
+        name: offer.name,
+        price: offer.price,
+        description: offer.description,
+        owned: !!game.cosmetics?.unlockedKitTemplates?.includes(id),
+      })),
       peakClaimedStages: (game.shop?.peakClaimedStages ?? []).length,
       seasonClaims: game.shop?.seasonClaims ?? {},
       catalog: shopCatalog(game.seed, shopSeasonIndex(game)).map((offer) => ({
@@ -1329,6 +1674,54 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const result = buyShopBook(game, skillId)
       return result.ok ? { ok: true, result } : result
     }
+    case 'buy_shop_item': {
+      const itemId = text(body.itemId)
+      if (!itemId) return { ok: false, error: 'itemId 不能为空' }
+      const result = buyShopItem(game, itemId)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'heal_minor_injury': {
+      const playerId = text(body.playerId)
+      if (!playerId) return { ok: false, error: 'playerId 不能为空' }
+      const result = healMinorInjury(game, playerId, now, lineupLockState(game, now).locked)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'use_pro_medical_team': {
+      const playerId = text(body.playerId)
+      if (!playerId) return { ok: false, error: 'playerId 不能为空' }
+      const result = useProMedicalTeam(game, playerId, now, lineupLockState(game, now).locked)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'set_shirt_numbers': {
+      const normalized = Array.isArray(body.numbers)
+        ? body.numbers
+        : body.numbers && typeof body.numbers === 'object'
+          ? Object.entries(body.numbers as Record<string, unknown>).map(([playerId, number]) => ({ playerId, number }))
+          : body.numbers
+      const result = setShirtNumbers(game, normalized)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'equip_club_cosmetics': {
+      const payload = body.cosmetics && typeof body.cosmetics === 'object' && !Array.isArray(body.cosmetics)
+        ? body.cosmetics
+        : body
+      const result = equipClubCosmetics(game, payload)
+      return result.ok ? { ok: true, result: { equipped: publicClubCosmetics(game.cosmetics) } } : result
+    }
+    case 'set_player_display_position': {
+      const playerId = text(body.playerId)
+      if (!playerId) return { ok: false, error: 'playerId 不能为空' }
+      const position = body.position === undefined ? null : body.position
+      const result = setPlayerDisplayPosition(game, playerId, position)
+      return result.ok ? { ok: true, result: { playerId, displayPosition: game.playerDisplayPositions?.[playerId] ?? null } } : result
+    }
+    case 'season_event_action': {
+      const payload = body.event && typeof body.event === 'object' && !Array.isArray(body.event)
+        ? body.event
+        : undefined
+      const result = applySeasonEventAction(game, payload, now)
+      return result.ok ? { ok: true, result } : result
+    }
     case 'claim_achievement': {
       const id = text(body.id)
       const result = body.all === true || !id ? claimAllAchievements(game, now) : claimAchievement(game, id, now)
@@ -1364,18 +1757,76 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       if (game.roster.some(item => item.id === resolved.player!.id)) return { ok: false, error: '不能考察本队球员' }
       const result = startScouting(game, resolved.player, resolved.target, body.level, now)
       if (!result.ok || !result.report) return { ok: false, error: result.error ?? '无法发起球探考察' }
-      const report = scoutReportView(visibleScoutReports(game, now).find(item => item.id === result.report!.id)!, game, now)
+      const report = scoutReportView(visibleScoutReports(game, now, options.resolveScoutPlayer).find(item => item.id === result.report!.id)!, game, now)
       return { ok: true, result: { report, trainingPoints: game.trainingPoints ?? 0, balance: economyOf(game).balance } }
     }
     case 'get_scout_reports': {
-      const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { levels: SCOUT_LEVELS, maxReports: MAX_SCOUT_REPORTS, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
+      const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
+      const expeditions = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, reports, expeditions)
+      return {
+        ok: true,
+        result: {
+          levels: SCOUT_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
+          maxReports: MAX_SCOUT_REPORTS,
+          expeditionLevels: SCOUT_EXPEDITION_LEVELS.map((item) => ({ ...item, effectiveFee: effectiveScoutFee(game, item.fee) })),
+          expeditionQuota: scoutExpeditionQuota(game, now),
+          reports: reports.map(report => scoutReportView(report, game, now, refsBundle)),
+          expeditions: expeditions.map(exp => scoutExpeditionView(exp, game, now, refsBundle)),
+        },
+      }
     }
     case 'delete_scout_report': {
       const result = deleteScoutReport(game, body.reportId, now)
       if (!result.ok) return result
-      const references = positionReferences(leaguePositionSubjects(game))
-      return { ok: true, result: { ...result, reports: visibleScoutReports(game, now).map(report => scoutReportView(report, game, now, references)) } }
+      const reports = visibleScoutReports(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, reports, [])
+      return { ok: true, result: { ...result, reports: reports.map(report => scoutReportView(report, game, now, refsBundle)) } }
+    }
+    case 'start_scout_expedition': {
+      const offMarketPool = [
+        ...game.freeStars.filter((p) => !isLocalFreeAgentAvailable(game, p, now)),
+        ...(game.reserveStars ?? []),
+      ]
+      const result = startScoutExpedition(game, offMarketPool, body.position ?? 'ALL', body.level, now)
+      if (!result.ok || !result.expedition) return { ok: false, error: result.error ?? '无法发起球探外派' }
+      const visible = scoutExpeditionView(visibleScoutExpeditions(game, now, options.resolveScoutPlayer).find((item) => item.id === result.expedition!.id)!, game, now)
+      return { ok: true, result: { expedition: visible, expeditionQuota: scoutExpeditionQuota(game, now), balance: economyOf(game).balance } }
+    }
+    case 'launch_scout_expedition_auction': {
+      const checked = validateScoutExpeditionLaunch(game, body.expeditionId, body.playerId, now)
+      if (!checked.ok) return checked
+      const targetId = checked.candidate.playerId
+      let target = game.freeStars.find((p) => p.id === targetId)
+      let fromReserve = false
+      if (!target) {
+        const reserve = (game.reserveStars ?? []).find((p) => p.id === targetId)
+        if (reserve) {
+          target = untrainedPlayer(reserve)
+          fromReserve = true
+        }
+      }
+      if (!target) return { ok: false, error: `${checked.candidate.playerName} 已离开候选池` }
+      const prevReleased = target.releasedToMarket
+      target.releasedToMarket = true
+      if (fromReserve) game.freeStars.push(target)
+      const signed = buyFreeAgent(game, targetId)
+      if (!signed.ok) {
+        if (fromReserve) game.freeStars.pop()
+        else if (prevReleased === undefined) delete target.releasedToMarket
+        else target.releasedToMarket = prevReleased
+        return signed
+      }
+      if (fromReserve) game.reserveStars = (game.reserveStars ?? []).filter((p) => p.id !== targetId)
+      checked.candidate.launchedAt = now
+      return { ok: true, result: { signed: true, playerId: targetId, playerName: checked.candidate.playerName } }
+    }
+    case 'delete_scout_expedition': {
+      const result = deleteScoutExpedition(game, body.expeditionId, now)
+      if (!result.ok) return result
+      const expeditions = visibleScoutExpeditions(game, now, options.resolveScoutPlayer)
+      const refsBundle = scoutingReferencesFor(game, [], expeditions)
+      return { ok: true, result: { ...result, expeditions: expeditions.map(exp => scoutExpeditionView(exp, game, now, refsBundle)) } }
     }
     case 'preview_training': {
       const playerId = text(body.playerId)
@@ -1693,6 +2144,14 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       if (!playerId) return { ok: false, error: '请提供 playerId' }
       if (!(ALL_ATTRIBUTES as readonly string[]).includes(attr)) return { ok: false, error: '无效的属性名' }
       const result = applyPeakBreakthrough(game, playerId, attr as AttrKey)
+      return { ...result, result }
+    }
+    case 'use_attr_breakthrough_book': {
+      const playerId = text(body.playerId)
+      const attr = text(body.attr)
+      if (!playerId) return { ok: false, error: '请提供 playerId' }
+      if (!(ALL_ATTRIBUTES as readonly string[]).includes(attr)) return { ok: false, error: '无效的属性名' }
+      const result = useAttrBreakthroughBook(game, playerId, attr as AttrKey)
       return { ...result, result }
     }
     case 'claim_peak_reward': {

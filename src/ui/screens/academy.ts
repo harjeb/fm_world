@@ -7,9 +7,10 @@ import { isYouthTrainee } from '../../game/youth.ts'
 import { trainingBookLoadout } from '../training-books.ts'
 import { DETAILED_POSITIONS, mainDetailedPosition } from '../../game/detailed-positions.ts'
 import { customDisplayPosition } from '../../game/display-positions.ts'
-import { ATTR_STOPS, CA_STOPS, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
+import { ATTR_STOPS, CA_STOPS, attrBreakthroughMini, attrHeadCell, attrHeat, caHeat, cardSelect, countryLabel, emptyState, eraLabel, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, matchesPositionFilter, meter, pageHead, panel, pesPositionFilterBar, pick, playerDisplayPositionSelect, playerPositionBadge, skillTag, skillTierLabel, tag, traitLabel } from '../components.ts'
 import { youthBadge } from '../components.ts'
-import { esc, playerCA, skillName } from '../format.ts'
+import { attrLabel, esc, playerCA, skillName } from '../format.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, playerAttrBreakthroughCount } from '../../game/peak-milestones.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { getSkillTier } from '../../game/inheritance.ts'
@@ -86,7 +87,10 @@ function squadRow(player: Player): string {
     <td class="dim">${esc(eraLabel(player.era))}</td>
     <td class="t-card">${playerCards(game, player.id).length ? cardSelect(player) : '<span class="muted small">原始</span>'}</td>
     <td class="num strong">${caHeat(playerCA(player))}</td>
-    ${mainAttrs(player).map((key) => `<td class="num">${attrHeat(player.attrs[key])}</td>`).join('')}
+    ${mainAttrs(player).map((key) => {
+      const used = playerAttrBreakthroughCount(player, key)
+      return `<td class="num" title="${esc(`${attrLabel(key)} · 已突破 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次`)}">${attrHeat(player.attrs[key])}${attrBreakthroughMini(player, key)}</td>`
+    }).join('')}
     <td class="meter-cell">${meter(player.condition ?? 100)}</td>
     <td class="meter-cell">${meter(currentEnergy(player, serverNow()))}</td>
     <td class="num dim">${marketValueLabel(player)}</td>
@@ -99,14 +103,14 @@ function squadTable(players: Player[], gk: boolean): string {
   const attrs = gk ? MAIN_GK_ATTRS : MAIN_FIELD_ATTRS
   return `<div class="table-scroll"><table class="dt squad">
     <thead><tr>
-      ${sortHead('pos', '位置')}
-      ${sortHead('name', '球员')}
-      <th class="num">号码</th>
-      <th>技能书</th>
-      ${sortHead('age', '龄', 'num')}
-      <th>国籍</th>
-      <th>年代</th>
-      <th>球员卡</th>
+      ${sortHead('pos', '位置', 'pos-col')}
+      ${sortHead('name', '球员', 'name-col')}
+      <th class="num num-col">号码</th>
+      <th class="book-col">技能书</th>
+      ${sortHead('age', '龄', 'num age-col')}
+      <th class="country-col">国籍</th>
+      <th class="era-col">年代</th>
+      <th class="card-col">球员卡</th>
       ${sortHead('ca', 'CA', 'num ca-col')}
       ${attrs.map((key, index) => sortHead(`attr${index}`, attrHeadCell(key), 'num attr-col')).join('')}
       ${sortHead('condition', '体能', 'meter-col')}

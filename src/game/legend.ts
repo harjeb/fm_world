@@ -7,6 +7,7 @@ import { FORMATIONS } from './data/formations.ts'
 import { LEGEND_TEAMS, isHighLegendTier, type LegendPlayerTuple, type LegendTeamDef } from './data/legend-teams.ts'
 import { POSITION_BASIC_SKILLS, canLearnSkill } from './data/skills.ts'
 import { bestRoleForPlayer, validateLineup } from './squad.ts'
+import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { curatedProfileFor } from './data/profiles-curated.ts'
 import { fmProfileFor } from './data/fm-profiles.generated.ts'
 import { styleSkillFor, styleTraitFor, styleWeightsFor } from './data/players.ts'
@@ -301,6 +302,7 @@ function buildPlayer(def: LegendTeamDef, tuple: LegendPlayerTuple, index: number
 export function buildHistoricTeam(def: LegendTeamDef, squadSize = 16): AITeam {
   const players = def.players.map((tuple, index) => buildPlayer(def, tuple, index))
   if (players.length !== squadSize) throw new Error(`${def.id}: 需要 ${squadSize} 名球员，实际 ${players.length}`)
+  ensureUniqueShirtNumbers(players, { allowZero: false })
   const formation = FORMATIONS[def.formationId]
   const used = new Set<string>()
   const starters: { slotId: string; playerId: string; role: ReturnType<typeof bestRoleForPlayer>['role'] }[] = []

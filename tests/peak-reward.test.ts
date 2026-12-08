@@ -11,8 +11,11 @@ beforeAll(loadPveContent)
 import { caOf } from '../src/game/ca.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { buildPeakTeam } from '../src/game/peak.ts'
-import { claimPeakReward, peakRewardReady, repairPeakRewardBaseAttrs, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
+import { claimPeakReward, peakRewardReady, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs, scaledPeakRewardAttrs } from '../src/game/peak-reward.ts'
+import { effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
+import { createAIClub, reconcileAIClubCeilingBreak } from '../src/game/ai-club.ts'
 import { addTrainedCard, equipCard } from '../src/game/cards.ts'
+import { economyOf } from '../src/game/economy.ts'
 import { createTrainingSession } from '../src/game/training.ts'
 import { SQUAD_LIMIT } from '../src/game/market.ts'
 import { boardEffectiveWageCap, ensureBoard, evaluateAndRollBoardSeason } from '../src/game/board.ts'
@@ -400,5 +403,127 @@ describe('第 50 关全明星奖励', () => {
     expect(repairInflatedContractWages(game.roster)).toBe(true)
     expect(player.contract?.wage).toBe(1000)
     expect(repairInflatedContractWages(game.roster)).toBe(false)
+  })
+
+  it('《上限突破》平衡至 +50/+70 并统一将全服存量超限卡与 AI 球队卡夹回新上限', async () => {
+    const game = readyGame(33445)
+    const claimed = claimPeakReward(game, tsubasa().id)
+    expect(claimed.ok).toBe(true)
+    if (!claimed.ok) return
+    const star = claimed.player
+    const regular = game.roster.find((p) => p.id !== star.id && p.positions.GK === 0)!
+    const untouchedLegacy = game.roster.find((p) => p.id !== star.id && p.id !== regular.id && p.positions.GK === 0)!
+
+    // 验证新培养会话上限仅加 +50/+70
+    const session = createTrainingSession(regular, 1, economyOf(game))
+    session.candidate.skills = ['lg_ceiling_break']
+    session.candidate.skillTiers = { lg_ceiling_break: 'rainbow' }
+    expect(effectiveTrainingCeilings(session).passing).toBe(Math.min(2000, Math.round((regular.ceilings.passing + 70) * 10) / 10))
+    session.candidate.skillTiers = { lg_ceiling_break: 'gold' }
+    expect(effectiveTrainingCeilings(session).passing).toBe(Math.min(2000, Math.round((regular.ceilings.passing + 50) * 10) / 10))
+
+    // 构造旧版 +280 / +200 遗留超限卡：1) 彩档普通球员，2) 金档大空翼，3) 无《上限突破》的其他历史卡（保持不动）
+    const regExpectedCap = Math.min(2000, Math.round((regular.ceilings.passing + 70) * 10) / 10)
+    const regSess = createTrainingSession(regular, 101)
+    regSess.candidate.attrs.passing = 1990
+    regSess.candidate.skills = [...regular.skills.filter((s) => s !== 'lg_ceiling_break'), 'lg_ceiling_break']
+    regSess.candidate.skillTiers = { ...(regular.skillTiers ?? {}), lg_ceiling_break: 'rainbow' }
+    regSess.completed = true
+    const regCard = addTrainedCard(game, regSess)
+    expect(equipCard(game, regular.id, regCard.id).ok).toBe(true)
+
+    const starExpectedCap = Math.min(2000, star.ceilings.shooting + 50)
+    const starSess = createTrainingSession(star, 102)
+    starSess.candidate.attrs.shooting = 1999
+    starSess.candidate.skills = ['lg_ceiling_break']
+    starSess.candidate.skillTiers = { lg_ceiling_break: 'gold' }
+    starSess.completed = true
+    const starCard = addTrainedCard(game, starSess)
+    expect(equipCard(game, star.id, starCard.id).ok).toBe(true)
+
+    const untouchedSess = createTrainingSession(untouchedLegacy, 103)
+    untouchedSess.candidate.attrs.passing = untouchedLegacy.ceilings.passing + 30
+    untouchedSess.completed = true
+    const untouchedCard = addTrainedCard(game, untouchedSess)
+    expect(equipCard(game, untouchedLegacy.id, untouchedCard.id).ok).toBe(true)
+
+    expect(reconcileCeilingBreakCards(game)).toBe(true)
+    expect(regCard.attrs.passing).toBe(regExpectedCap)
+    expect(regular.attrs.passing).toBe(regExpectedCap)
+    expect(starCard.attrs.shooting).toBe(starExpectedCap)
+    expect(star.attrs.shooting).toBe(starExpectedCap)
+    expect(untouchedCard.attrs.passing).toBe(untouchedLegacy.ceilings.passing + 30)
+    // 严格幂等
+    expect(reconcileCeilingBreakCards(game)).toBe(false)
+
+    // AI 球队存量卡同步夹回并重算评分
+    const aiClub = createAIClub({ id: 'ai_test', tier: 'champions' }, 42)
+    aiClub.cards['0'] = {
+      rating: 1700,
+      attrs: { ...regular.attrs, passing: 1995 },
+      skills: ['lg_ceiling_break'],
+      skillTiers: { lg_ceiling_break: 'gold' },
+      owner: regular.seedId,
+    }
+    const aiTeamPlayer = { ...structuredClone(regular), attrs: { ...regular.attrs, passing: 1995 }, skills: ['lg_ceiling_break'], skillTiers: { lg_ceiling_break: 'gold' as const } }
+    expect(reconcileAIClubCeilingBreak('ai_test', aiClub, { clubId: 'ai_test', players: [aiTeamPlayer] } as any)).toBe(true)
+    expect(aiClub.cards['0'].attrs.passing).toBe(Math.min(2000, regular.ceilings.passing + 50))
+    expect(aiTeamPlayer.attrs.passing).toBe(Math.min(2000, regular.ceilings.passing + 50))
+    expect(aiClub.cards['0'].rating).toBeLessThan(1700)
+    expect(reconcileAIClubCeilingBreak('ai_test', aiClub, { clubId: 'ai_test', players: [aiTeamPlayer] } as any)).toBe(false)
+
+    // 联机存档启动自动修复 + PUT /api/game 拦截旧页回传
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-ceiling-break-'))
+    dirs.push(dir)
+    const app1 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
+    await new Promise<void>((resolve) => app1.server.listen(0, '127.0.0.1', resolve))
+    const base1 = `http://127.0.0.1:${(app1.server.address() as AddressInfo).port}`
+    const reg = await fetch(`${base1}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ceilbreaker', password: 'secret123' }),
+    })
+    expect(reg.status).toBe(201)
+    const auth = await reg.json() as { token: string; user: { id: string } }
+    await app1.shutdown()
+
+    const store = new AccountStore(dir)
+    const account = store.accounts.find((a) => a.id === auth.user.id)!
+    const target = account.game.roster.find((p: any) => p.positions.GK === 0)!
+    const onlineCap = Math.min(2000, Math.round((target.ceilings.shooting + 70) * 10) / 10)
+    const onlineSess = createTrainingSession(target, 104)
+    onlineSess.candidate.skills = ['lg_ceiling_break']
+    onlineSess.candidate.skillTiers = { lg_ceiling_break: 'rainbow' }
+    onlineSess.candidate.attrs.shooting = 1988
+    onlineSess.completed = true
+    const onlineCard = addTrainedCard(account.game, onlineSess)
+    expect(equipCard(account.game, target.id, onlineCard.id).ok).toBe(true)
+    store.save(account)
+    store.flushSync()
+    store.close()
+
+    const app2 = createAppServer({ dataDir: dir, staticDir: path.resolve('dist'), tickMs: 0 })
+    servers.push(app2)
+    await new Promise<void>((resolve) => app2.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(app2.server.address() as AddressInfo).port}`
+    const snap = await fetch(`${base2}/api/game`, { headers: { Authorization: `Bearer ${auth.token}` } })
+      .then((r) => r.json() as Promise<{ game: any; revision: number }>)
+    const fixedOnline = snap.game.roster.find((p: any) => p.id === target.id)
+    const fixedCard = snap.game.cards.find((c: any) => c.id === onlineCard.id)
+    expect(fixedOnline.attrs.shooting).toBe(onlineCap)
+    expect(fixedCard.attrs.shooting).toBe(onlineCap)
+
+    // 旧页回传超限属性同样在 PUT /api/game 被夹回
+    const stalePut = structuredClone(snap.game)
+    stalePut.roster.find((p: any) => p.id === target.id).attrs.shooting = 1990
+    const putRes = await fetch(`${base2}/api/game`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game: stalePut, baseRevision: snap.revision }),
+    })
+    expect(putRes.status).toBe(200)
+    const afterPut = await fetch(`${base2}/api/game`, { headers: { Authorization: `Bearer ${auth.token}` } })
+      .then((r) => r.json() as Promise<{ game: any }>)
+    expect(afterPut.game.roster.find((p: any) => p.id === target.id).attrs.shooting).toBe(onlineCap)
   })
 })

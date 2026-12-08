@@ -18,7 +18,7 @@ import type {
   WorldSeasonSummary,
   WorldState,
 } from './types.ts'
-import { PLAYER_SEEDS, createPlayerFromSeed, seedById } from './data/players.ts'
+import { LEGACY_PLAYER_COUNT, PLAYER_SEEDS, createPlayerFromSeed, seedById } from './data/players.ts'
 import { LEGACY_SQUAD_SIZE, buildNameBook, createRandomPlayer, randomSquadPositionTemplate, type SquadName } from './data/random-players.ts'
 import { allocateNaturalSquad, neededNaturalPosition } from './natural-positions.ts'
 import { DIVISION_IDS, INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, conferenceLabel, conferenceOfDivision, divisionIdForTier, isClubPlayerLocked, pickExpandedZoneClubs, type WorldClubDef } from './data/world-clubs.ts'
@@ -62,18 +62,8 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-function initialAge(id: string): number {
-  return 16 + (hashString(id) % 11)
-}
-
 function makeStars(): Player[] {
-  return PLAYER_SEEDS.map((seed) => {
-    const player = createPlayerFromSeed(seed)
-    player.age = initialAge(seed.id)
-    player.starKey = seed.id
-    player.generation = 0
-    return player
-  })
+  return PLAYER_SEEDS.map(createPlayerFromSeed)
 }
 
 function clubDefs(seed: number): WorldClubDef[] {
@@ -106,7 +96,8 @@ export function createWorld(seed: number, requestedClubId?: string, startedAt = 
   const used = new Set<string>()
   const starAges: Record<string, number> = {}
   for (const star of allStars) starAges[star.id] = star.age ?? 24
-  const byQuality = [...allStars].sort((a, b) => {
+  const foundingStars = allStars.slice(0, LEGACY_PLAYER_COUNT)
+  const byQuality = [...foundingStars].sort((a, b) => {
     const ta = seedById(a.seedId)?.tier ?? 0
     const tb = seedById(b.seedId)?.tier ?? 0
     return tb - ta || caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0)
@@ -125,9 +116,9 @@ export function createWorld(seed: number, requestedClubId?: string, startedAt = 
       hasGk ||= star.positions.GK > 0
     }
   }
-  const remaining = allStars.filter((star) => !used.has(star.id))
+  const remaining = foundingStars.filter((star) => !used.has(star.id))
   // 250 人进入自由市场，其余作为未公开的储备，退役/升班时补充。
-  const freeStars = remaining.slice(0, 250)
+  const freeStars = [...remaining.slice(0, 250), ...allStars.slice(LEGACY_PLAYER_COUNT)]
   const reserveStars = remaining.slice(250)
   const world: WorldState = {
     positionGenerationVersion: 1,
@@ -413,6 +404,7 @@ function teamFromClub(world: WorldState, club: WorldClub, seed: number, playerTe
     ensureAIStyleImprints(squad, world.seasonIndex)
   }
   if (ai) equipAICards(ai, squad, club.isPlayer ? squadKey : club.id)
+  ensureUniqueShirtNumbers(squad, { allowZero: !!club.isPlayer })
   const lineup = autoFillLineup(squad, club.formationId, club.tactics)
   if (!club.isPlayer) {
     applyAITacticsToLineup(lineup, {
@@ -590,6 +582,7 @@ export function worldTransferTeams(game: GameState): AITeam[] {
       const state = game.aiClubs[club.id]
       team.players = mergeSignings(state, saved ? team.players : mergeAIAcademyGraduates(state, team.players))
       equipAICards(structuredClone(game.aiClubs[club.id]), team.players, club.squadKey ?? club.id)
+      ensureUniqueShirtNumbers(team.players, { allowZero: false })
       team.lineup = repairLineup(team.players, team.lineup).lineup
     }
     const authoritative = !!localTeam || !!saved
@@ -659,6 +652,7 @@ export function rolloverOwnerlessTeams(
     const base = ai && rebuildAcademy ? mergeAIAcademyGraduates(ai, players, signingFilter) : players
     const squad = mergeSource ? mergeSignings(mergeSource, base) : base
     if (ai) equipAICards(ai, squad, club.squadKey ?? club.id)
+    ensureUniqueShirtNumbers(squad, { allowZero: false })
     const lineup = autoFillLineup(squad, club.formationId, club.tactics)
     applyAITacticsToLineup(lineup, {
       players: squad,
@@ -761,11 +755,11 @@ function starKeyOf(player: Pick<Player, 'id' | 'seedId' | 'starKey'>): string | 
 }
 
 /**
- * 全服 500 名真实球星归属同步与守恒自愈（幂等）：
+ * Synchronize and recover the real-star registry without duplicating signings or reincarnations.
  * 1. 将无主 AI 现役名单中的真实球星同步回 club.starPlayerIds / team.starPlayerIds / world.starAges，
  *    避免 AI 通过竞拍/自由市场/挖人购入的球星在跨季滚动时被误清；
  * 2. 统计所有玩家名单、AI 名单、市场池与储备池中现存球星的 starKey（含退役重生）；
- * 3. 若有真实球星因历史换季漏记而完全失踪，按原版补回市场池/储备池，保证 500 名球星严格守恒且不重复。
+ * 3. 若有真实球星因历史换季漏记而完全失踪，按原版补回市场池/储备池。
  */
 export function reconcileWorldStars(input: {
   world: WorldState
@@ -857,9 +851,14 @@ export function reconcileWorldStars(input: {
   if (recoverMissing) {
     for (const seed of PLAYER_SEEDS) {
       if (presentKeys.has(seed.id)) continue
+      const newMarketStar = seed.source === 'fm27' && !Object.hasOwn(world.starAges, seed.id)
       const recovered = createPlayerFromSeed(seed)
       world.starAges[recovered.id] = recovered.age ?? 24
-      if (marketStarCount < 250) {
+      if (newMarketStar) {
+        // New stars use the regular listing rotation, without replacing existing market players.
+        marketPool.push(recovered)
+        marketStarCount++
+      } else if (marketStarCount < 250) {
         recovered.releasedToMarket = true
         marketPool.push(recovered)
         marketStarCount++
@@ -2292,6 +2291,7 @@ function makeRegen(player: Player): Player {
   delete regen.history
   delete regen.baseSkills
   delete regen.baseSkillTiers
+  delete regen.valuationSince
   regen.basePositions = { ...regen.positions }
   regen.baseDetailedPositions = regen.detailedPositions && { ...regen.detailedPositions }
   regen.basePersonality = { ...regen.personality }
@@ -2373,6 +2373,7 @@ function expireContracts(game: GameState): void {
     }
     player.contract = undefined
     breakYouthLoyalty(player)
+    delete player.valuationSince
     expired.push(player)
     return false
   })

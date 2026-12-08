@@ -45,8 +45,8 @@ describe('scouting', () => {
     const now = Date.now()
     game.season.gameDayMs = 60_000
     const report = startScouting(game, player, target, 1, now).report!
-    expect(report.readyAt).toBe(now + 4 * game.season.gameDayMs)
-    game.season.round = 2
+    expect(report.readyAt).toBe(now + Math.round(SCOUT_LEVELS[0].days * game.season.gameDayMs))
+    game.season.round = 3
     const oldReady = report.readyAt
     const skipped = skipToMatchday(game, now)
     expect(skipped.ok).toBe(true)

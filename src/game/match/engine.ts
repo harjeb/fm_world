@@ -6,6 +6,7 @@ import { recordStyleImprintAction } from '../style-imprint.ts'
 import { recordChance, recordChanceGoal, recordConceded, recordSave, recordShot, recordTackleAttempt } from './performance.ts'
 import { MatchRatings } from './ratings.ts'
 import { reserveStaminaDrainScale } from './tactical-counters.ts'
+import type { InjuryContactKind } from './injury-skills.ts'
 import { FREE_KICK_DELIVERY_RANGE, FREE_KICK_SHOT_RANGE, PRESS_LEVEL, SettlementKernel, pickByWeight, totalWeight } from './resolution.ts'
 import type { DribbleModel, ImprintPassContext, PassModel, PassType, ShotModel } from './resolution.ts'
 import * as play from './imprint-play.ts'
@@ -40,7 +41,12 @@ import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotT
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
 import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
-import { matchEnvironmentPhysics, matchEnvironmentWindForHalf, playerEnvironmentStartScale } from './environment.ts'
+import {
+  effectiveWeatherWindScale,
+  matchEnvironmentPhysics,
+  matchEnvironmentWindForHalf,
+  playerEnvironmentStartScale,
+} from './environment.ts'
 import { applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { LOGIC_MATCH_SECONDS, MATCH_BASE_TICK_SECONDS, MATCH_RULES_VERSION, displayClock, matchRuleSet } from './time.ts'
 import type { MatchRuleSet } from './time.ts'
@@ -124,6 +130,7 @@ export class MatchEngine {
   private recordPlayback = true
   private playbackStepActive = false
   private playbackBeforeReset?: MatchPlaybackPose
+  private intentScheduleCache?: Map<string, { period: number; offset: number }>
 
   constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
     const home = buildMatchTeam(options.home, 'home')
@@ -420,8 +427,13 @@ export class MatchEngine {
       this.glueBallToOwner()
     }
     if (this.state.clock >= action.resolveAt - 1e-6) this.resolveContinuousAction(action)
-    const goal = this.state.log.slice(logStart).some((entry) => entry.type === 'goal')
-    this.recordContinuousFrame(from, action, goal)
+    if (this.recordPlayback && from) {
+      let goal = false
+      for (let i = logStart; i < this.state.log.length; i++) {
+        if (this.state.log[i].type === 'goal') { goal = true; break }
+      }
+      this.recordContinuousFrame(from, action, goal)
+    }
     if (!this.state.action) {
       const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
       if (this.state.clock >= periodEnd - 1e-6 && !this.penaltyHoldsPeriod()) return this.checkPeriodContinuous()
@@ -728,36 +740,47 @@ export class MatchEngine {
     if (!action.targets) action.targets = {}
     const chasers = action.kind === 'loose' ? this.looseChasers() : null
     let anyDue = false
-    for (const player of [...team.players, ...opp.players]) {
-      if (!player.onPitch) continue
-      if (!action.targets[player.id] || this.intentDue(player.id, tick) || chasers?.has(player.id)) {
-        anyDue = true
-        break
+    for (let s = 0; s < 2 && !anyDue; s++) {
+      const side = s === 0 ? team : opp
+      for (const player of side.players) {
+        if (!player.onPitch) continue
+        if (!action.targets[player.id] || this.intentDue(player.id, tick) || chasers?.has(player.id)) {
+          anyDue = true
+          break
+        }
       }
     }
     if (!anyDue) return
     const presser = this.pickPresser(opp, carrier)
     const marking = this.buildMarking(opp, team)
     action.presserId = presser ?? undefined
-    for (const player of [...team.players, ...opp.players]) {
-      if (!player.onPitch) continue
-      if (action.targets[player.id] && !this.intentDue(player.id, tick) && !chasers?.has(player.id)) continue
-      if (chasers?.has(player.id)) {
-        action.targets[player.id] = { x: this.state.ball.x, y: this.state.ball.y }
-        continue
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? team : opp
+      for (const player of side.players) {
+        if (!player.onPitch) continue
+        if (action.targets[player.id] && !this.intentDue(player.id, tick) && !chasers?.has(player.id)) continue
+        if (chasers?.has(player.id)) {
+          action.targets[player.id] = { x: this.state.ball.x, y: this.state.ball.y }
+          continue
+        }
+        const ownTeam = player.side === team.side ? team : opp
+        const otherTeam = player.side === team.side ? opp : team
+        action.targets[player.id] = this.desiredTarget(player, player.side === team.side, ownTeam, otherTeam, carrier, choice, presser, marking)
       }
-      const ownTeam = player.side === team.side ? team : opp
-      const otherTeam = player.side === team.side ? opp : team
-      action.targets[player.id] = this.desiredTarget(player, player.side === team.side, ownTeam, otherTeam, carrier, choice, presser, marking)
     }
     action.targetsAt = this.state.clock
   }
 
   private intentDue(id: string, tick: number): boolean {
-    let hash = 2166136261
-    for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
-    const period = 2 + (hash % 4)
-    return (tick + (hash % period)) % period === 0
+    let cached = this.intentScheduleCache?.get(id)
+    if (!cached) {
+      let hash = 2166136261
+      for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
+      const period = 2 + (hash % 4)
+      cached = { period, offset: hash % period }
+      ;(this.intentScheduleCache ??= new Map()).set(id, cached)
+    }
+    return (tick + cached.offset) % cached.period === 0
   }
 
   private nearestToBall(): MatchPlayerState | undefined {
@@ -788,11 +811,12 @@ export class MatchEngine {
     return picked
   }
 
-  /** 场地适应：把环境的起步惩罚和球员的适应技能合并成实际倍率。 */
+  /** 场地适应：把环境的起步惩罚、球员适应技能、俱乐部全天候基地与主场适应合并成实际倍率。 */
   private environmentStartScale(player: MatchPlayerState): number {
     const physics = matchEnvironmentPhysics(this.state.environment)
     if (physics.playerStartScale >= 1) return 1
-    return playerEnvironmentStartScale(physics.playerStartScale, this.state.environment!.surface, player)
+    const team = this.getTeam(player.side)
+    return playerEnvironmentStartScale(physics.playerStartScale, this.state.environment!.surface, player, team.weatherStage, !!team.weatherHomeAdvantage)
   }
 
   private motionProfileFor(player: MatchPlayerState): MotionProfile {
@@ -858,7 +882,13 @@ export class MatchEngine {
         const moved = Math.hypot(nx - player.x, ny - player.y)
         player.x = nx
         player.y = ny
-        player.motion = { vx: motion.vx, vy: motion.vy, heading: motion.heading }
+        if (stored) {
+          stored.vx = motion.vx
+          stored.vy = motion.vy
+          stored.heading = motion.heading
+        } else {
+          player.motion = { vx: motion.vx, vy: motion.vy, heading: motion.heading }
+        }
         if (moved > 0) {
           player.stats.distance += moved
           this.state.stats[player.side].distance += moved
@@ -909,13 +939,16 @@ export class MatchEngine {
     to: { x: number; y: number },
     span: number,
     airborne: boolean,
+    weatherStage?: number,
+    isHome = false,
   ): { x: number; y: number } {
     void from
     if (!airborne) return to
     const wind = this.windVector()
     const physics = matchEnvironmentPhysics(this.state.environment)
     if (physics.windAccel <= 0 || (wind.x === 0 && wind.y === 0)) return to
-    const half = 0.5 * physics.windAccel * span * span
+    const windScale = effectiveWeatherWindScale(weatherStage, isHome)
+    const half = 0.5 * physics.windAccel * windScale * span * span
     return {
       x: clamp(to.x + wind.x * half, 1, PITCH_LENGTH - 1),
       y: clamp(to.y + wind.y * half, 1, PITCH_WIDTH - 1),
@@ -929,13 +962,15 @@ export class MatchEngine {
   private crossLanding(
     from: { x: number; y: number },
     intended: { x: number; y: number },
+    weatherStage?: number,
+    isHome = false,
   ): { to: { x: number; y: number }; span: number } {
     const nominal = {
       x: clamp(intended.x, 1, PITCH_LENGTH - 1),
       y: clamp(intended.y, 1, PITCH_WIDTH - 1),
     }
     const span = clamp(distance(from, nominal) / 19, 0.18, 2.4)
-    return { to: this.driftFlightTarget(from, nominal, span, true), span }
+    return { to: this.driftFlightTarget(from, nominal, span, true, weatherStage, isHome), span }
   }
 
   private releaseContinuousAction(action: MatchActionState): void {
@@ -995,7 +1030,7 @@ export class MatchEngine {
       let endsAt = toTick(this.state.clock + span)
       let truncated = false
       if (choice.type === 'cross') {
-        const landing = this.crossLanding(launch, to)
+        const landing = this.crossLanding(launch, to, team.weatherStage, !!team.weatherHomeAdvantage)
         const periodEnd = this.state.half === 1 ? this.durationSeconds / 2 : this.durationSeconds
         const arrival = toTick(this.state.clock + landing.span)
         endsAt = Math.min(periodEnd, arrival)
@@ -1011,14 +1046,14 @@ export class MatchEngine {
             x: launch.x + (nominal.x - launch.x) * fraction,
             y: launch.y + (nominal.y - launch.y) * fraction,
           }
-          to = this.driftFlightTarget(launch, partial, elapsed, true)
+          to = this.driftFlightTarget(launch, partial, elapsed, true, team.weatherStage, !!team.weatherHomeAdvantage)
         } else {
           to = landing.to
         }
         choice.point = { ...to }
         action.resolveAt = endsAt
       } else if (airborne) {
-        to = this.driftFlightTarget(launch, to, span, true)
+        to = this.driftFlightTarget(launch, to, span, true, team.weatherStage, !!team.weatherHomeAdvantage)
         // 结算和画面用同一个落点：环境修正只应用一次。
         choice.point = { x: to.x, y: to.y }
       }
@@ -1040,7 +1075,7 @@ export class MatchEngine {
       flight = { kind: 'shot', from: launch, to: aim.point, startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     } else if (choice.kind === 'clear') {
       const span = clamp(distance(launch, choice.point) / 24, 0.2, Math.max(0.2, action.resolveAt - this.state.clock))
-      flight = { kind: 'loose', from: launch, to: this.driftFlightTarget(launch, choice.point, span, true), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
+      flight = { kind: 'loose', from: launch, to: this.driftFlightTarget(launch, choice.point, span, true, team.weatherStage, !!team.weatherHomeAdvantage), startedAt: this.state.clock, endsAt: toTick(this.state.clock + span) }
     }
     if (!flight) return
     action.flight = flight
@@ -2094,7 +2129,7 @@ export class MatchEngine {
         })
         // 连续路径的球已经飞到受风后的落点（to 就是球的真实位置）；
         // 批量路径直接在这一步算出受风落点，避免「画面被吹偏、争顶还在原地」。
-        const landing = this.continuous ? to : this.crossLanding(from, to).to
+        const landing = this.continuous ? to : this.crossLanding(from, to, team.weatherStage, !!team.weatherHomeAdvantage).to
         this.resolveAerial(team, opp, landing, carrier.side, true, carrier, live ? { d, receiver } : undefined)
         return entry
       }
@@ -2235,7 +2270,7 @@ export class MatchEngine {
         roll,
         reason: 'position_timing',
       })
-      this.maybeInjure(carrier)
+      this.maybeInjure(carrier, 'tackle')
       return entry
     }
     if (roll < success + tackleShare + foulP) {
@@ -2252,7 +2287,7 @@ export class MatchEngine {
         reason: 'position_timing',
         ...(card ? { card } : {}),
       })
-      this.maybeInjure(carrier)
+      this.maybeInjure(carrier, 'foul')
       return entry
     }
     delete this.state.recordKeyPass
@@ -2819,7 +2854,7 @@ export class MatchEngine {
           const note = cornerDeliveryNote(plan?.delivery)
           this.log('setpiece', sp.teamSide, note ? `${taker.name} 按部署把角球发向${note}。` : `${taker.name} 主罚角球。`, { playerId: taker.id })
           // 批量路径没有球路帧，这里用同一个受风落点函数，保证和直播/回放一致。
-          const landing = this.crossLanding({ x: sp.x, y: sp.y }, this.setPieceDeliveryPoint(team, sp, plan?.delivery)).to
+          const landing = this.crossLanding({ x: sp.x, y: sp.y }, this.setPieceDeliveryPoint(team, sp, plan?.delivery), team.weatherStage, !!team.weatherHomeAdvantage).to
           this.state.ball = { x: landing.x, y: landing.y, ownerId: null, justReceived: false }
           entry = this.resolveAerial(team, opp, landing, team.side, true, taker)
         }
@@ -2860,7 +2895,7 @@ export class MatchEngine {
         } else if (mode === 'cross') {
           this.moveAll(team, opp, taker, { ...directChoice, label: '任意球传中' }, time)
           const point = this.setPieceDeliveryPoint(team, sp, fk?.crossTarget)
-          entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, point).to)
+          entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, point, team.weatherStage, !!team.weatherHomeAdvantage).to)
         } else {
           const target = this.pickSafeOutlet(team, taker)
           if (target) {
@@ -3222,8 +3257,8 @@ export class MatchEngine {
     this.state.playerFailures[player.id] = perPlayer
   }
 
-  private recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState): number {
-    return this.kernel.recoveryDays(rng, player)
+  private recoveryDays(rng: Parameters<typeof injuryRecoveryDays>[0], player: MatchPlayerState, contact?: InjuryContactKind): number {
+    return this.kernel.recoveryDays(rng, player, contact)
   }
 
   private markSkill(player: MatchPlayerState, skillId: SkillId, condition: boolean, applied: boolean): void {
@@ -3279,9 +3314,9 @@ export class MatchEngine {
     return null
   }
 
-  private maybeInjure(player: MatchPlayerState): void {
+  private maybeInjure(player: MatchPlayerState, contact?: InjuryContactKind): void {
     if (this.noInjuries || player.injured) return
-    const { personId, risk } = this.kernel.injuryOdds(player)
+    const { personId, risk } = this.kernel.injuryOdds(player, contact)
     const rng = derivedRng(this.state.seed, 'injury', this.state.step, player.id)
     if (rng.chance(risk)) {
       for (const team of this.state.teams) {
@@ -3290,7 +3325,7 @@ export class MatchEngine {
         }
       }
       this.log('injury', player.side, `${player.name} 在身体接触中受伤。`, {
-        playerId: player.id, injury: { personId, recoveryDays: this.recoveryDays(rng, player) },
+        playerId: player.id, injury: { personId, recoveryDays: this.recoveryDays(rng, player, contact) },
       })
     }
   }

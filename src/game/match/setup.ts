@@ -17,7 +17,7 @@ import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { isOfficialEnvironmentContext } from './official-environment.ts'
-import { matchPerformanceOf } from '../economy.ts'
+import { isFacilityAvailable, matchPerformanceOf } from '../economy.ts'
 import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
 import { coachBondIdsFor } from '../legend-coach-bond.ts'
@@ -187,10 +187,14 @@ export function simulateAIvsAIState(
   seasonIndex?: number,
   knockoutOptions?: { knockout?: boolean; shootoutOffset?: { home: number; away: number }; extraTimeVersion?: 1 },
   /** 正式赛环境（S5+）；缺省 = 标准环境，旧比赛逐位不变。 */
-  environment?: import('../match/environment.ts').MatchEnvironment,
+  environment?: import('./environment.ts').MatchEnvironment,
+  /** 兼容两类调用方：传入对象表示双方全天候训练基地阶段，传入布尔值表示旧版 repairLineup。 */
+  weatherStagesOrRepair?: { home?: number; away?: number } | boolean,
   /** 由知道赛事类型的调用方显式开启；默认 false，保持升级附加赛/旧入口行为。 */
-  repairLineup = false,
+  repairLineupArg = false,
 ) {
+  const weatherStages = typeof weatherStagesOrRepair === 'object' ? weatherStagesOrRepair : undefined
+  const repairLineup = typeof weatherStagesOrRepair === 'boolean' ? weatherStagesOrRepair : repairLineupArg
   const injuredFor = (team: AITeam) => new Set(
     Object.entries(injuries ?? {})
       .filter(([id, until]) => until > now && team.players.some(player => player.id === id))
@@ -201,13 +205,21 @@ export function simulateAIvsAIState(
     return ids.length ? { coachBondIds: ids } : {}
   }
   const homeInput = withChemistry(teamInputFromAI(home, suspended, { rotate, injured: injuredFor(home), repairLineup, ...bondOptions(home) }), chemistry, now, gameDayMs)
+  const awayInput = withChemistry(teamInputFromAI(away, suspended, { rotate, injured: injuredFor(away), repairLineup, ...bondOptions(away) }), chemistry, now, gameDayMs)
   if (typeof homeStadiumStage === 'number' && homeStadiumStage > 0) homeInput.stadiumStage = homeStadiumStage
+  if (isFacilityAvailable('weather', seasonIndex ?? 1)) {
+    if (typeof weatherStages?.home === 'number' && weatherStages.home > 0) {
+      homeInput.weatherStage = weatherStages.home
+      homeInput.weatherHomeAdvantage = true
+    }
+    if (typeof weatherStages?.away === 'number' && weatherStages.away > 0) awayInput.weatherStage = weatherStages.away
+  }
   const knockout = Boolean(knockoutOptions?.knockout)
   const engine = new MatchEngine({
     seed,
     ...(environment ? { environment } : {}),
     home: homeInput,
-    away: withChemistry(teamInputFromAI(away, suspended, { rotate, injured: injuredFor(away), repairLineup, ...bondOptions(away) }), chemistry, now, gameDayMs),
+    away: awayInput,
     knockout,
     ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
     ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
@@ -433,6 +445,18 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   if (context.isLeague || context.mode === 'cup') {
     if (context.homeAway === 'home') playerInput.stadiumStage = game.economy?.stadium ?? 1
     else aiInput.stadiumStage = game.aiClubs?.[ai.id]?.economy.stadium ?? 1
+  }
+  // 全天候训练基地：玩家全模式（含巅峰之路无尽环境）生效；联赛与杯赛中按主客队分别启用，主队独享 LV4+ 主场适应加深。
+  if (isFacilityAvailable('weather', seasonIndex)) {
+    if (typeof game.economy?.weather === 'number' && game.economy.weather > 0) {
+      playerInput.weatherStage = game.economy.weather
+    }
+    if (context.isLeague || context.mode === 'cup') {
+      const aiWeather = game.aiClubs?.[ai.id]?.economy.weather
+      if (typeof aiWeather === 'number' && aiWeather > 0) aiInput.weatherStage = aiWeather
+      if (context.homeAway === 'home') playerInput.weatherHomeAdvantage = true
+      else aiInput.weatherHomeAdvantage = true
+    }
   }
   if (rulesVersion === undefined) {
     const pes = new PesEngine({

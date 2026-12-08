@@ -41,6 +41,7 @@ import { clockText, shortName } from './format.ts'
 import { game, ui } from './state.ts'
 import { spectateActiveMatch, spectateKits, spectateStore } from './spectate-store.ts'
 import { spectateSeedOf } from '../game/spectate.ts'
+import { normalizeTraceRosterNumbers } from '../game/shirt-numbers.ts'
 
 const fonts = 'Bahnschrift, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
 const GOALKEEPER_FILL = '#f4f6f8'
@@ -186,6 +187,29 @@ const pv = {
   groundKey: '',
   kits: { home: '#4f9dff', away: '#ff5a5f' } as MatchKits,
   frames: 0,
+  /** 缓存当前画布的布局宽度，避免 60fps 每帧读取 canvas.clientWidth 触发强制同步布局回流。 */
+  measuredCanvas: null as HTMLCanvasElement | null,
+  measuredClientWidth: 0,
+  resizeObserver: null as ResizeObserver | null,
+}
+
+function cachedCanvasClientWidth(canvas: HTMLCanvasElement): number {
+  if (typeof ResizeObserver === 'undefined') return canvas.clientWidth
+  if (pv.measuredCanvas !== canvas) {
+    pv.resizeObserver?.disconnect()
+    pv.measuredCanvas = canvas
+    pv.measuredClientWidth = canvas.clientWidth
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      const width = entry?.contentRect?.width
+      pv.measuredClientWidth = width && width > 0 ? width : canvas.clientWidth
+    })
+    observer.observe(canvas)
+    pv.resizeObserver = observer
+  } else if (pv.measuredClientWidth <= 0) {
+    pv.measuredClientWidth = canvas.clientWidth
+  }
+  return pv.measuredClientWidth
 }
 
 export function isPesEngine(engine: GameEngine | null | undefined): engine is PesEngine {
@@ -236,6 +260,10 @@ function clearView(): void {
   pv.shootoutImpact = null
   pv.shootoutWasFrozen = false
   pv.shootoutLastBallY = 0
+  pv.resizeObserver?.disconnect()
+  pv.resizeObserver = null
+  pv.measuredCanvas = null
+  pv.measuredClientWidth = 0
 }
 
 /** 离开比赛或换一场时清空。 */
@@ -402,7 +430,7 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   tr.meta = pending
   tr.chunks = tr.pendingChunks
   tr.loadingChunks = tr.pendingLoadingChunks
-  tr.rosterByPid = new Map(pending.roster.map((item) => [item.pid, item]))
+  tr.rosterByPid = new Map(normalizeTraceRosterNumbers(pending.roster).map((item) => [item.pid, item]))
   tr.pendingMeta = null
   tr.pendingChunks = new Map()
   tr.pendingLoadingChunks = new Set()
@@ -450,7 +478,7 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
       // 同版本窗口向后推进：无缝保留已缓存帧块，只追加新解锁的窗口与下一块
       tr.meta = nextMeta
       if (tr.rosterByPid.size !== nextMeta.roster.length) {
-        tr.rosterByPid = new Map(nextMeta.roster.map((item) => [item.pid, item]))
+        tr.rosterByPid = new Map(normalizeTraceRosterNumbers(nextMeta.roster).map((item) => [item.pid, item]))
       }
       const needChunk = chunkIndexForClock(nextMeta, targetClock)
       if (tr.chunks.has(needChunk)) tr.consecutiveErrors = 0
@@ -523,14 +551,16 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
     for (const cachedIdx of tr.chunks.keys()) {
       if (cachedIdx < keepFrom) tr.chunks.delete(cachedIdx)
     }
+    const bufferLeft = tr.meta.allowedClock - targetClock
     const nearEdge = !tr.meta.complete && (
-      tr.meta.allowedClock - targetClock < 18
-      || needChunk >= tr.meta.chunks.length - 1
+      bufferLeft < 14
+      || needChunk >= tr.meta.chunks.length
       || tr.meta.recomputing
     )
-    const refreshMs = ui.screen === 'spectate'
-      ? 300
-      : active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2 ? 350 : 2000
+    const urgentEdge = tr.meta.recomputing
+      || bufferLeft < 4
+      || (!!active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2)
+    const refreshMs = urgentEdge ? 500 : 2000
     if (nearEdge && now - tr.lastMetaFetchAt >= refreshMs) {
       requestTraceMeta(tr, now)
     }
@@ -1828,8 +1858,9 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const flip = !shootout && scene.flip
   const X = (x: number) => w / 2 + ((flip ? -x : x) - centerX) * s
   const Y = (y: number) => h / 2 + (flip ? -y : y) * s
-  const unit = canvas.clientWidth > 0 ? w / canvas.clientWidth : 1
-  const showNames = shootout || canvas.clientWidth >= 520
+  const clientWidth = cachedCanvasClientWidth(canvas)
+  const unit = clientWidth > 0 ? w / clientWidth : 1
+  const showNames = shootout || clientWidth >= 520
 
   const groundKey = `${w}x${h}|${P.L}x${P.W}|${centerX}`
   if (!pv.ground || pv.groundKey !== groundKey) {

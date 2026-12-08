@@ -27,7 +27,7 @@ function trainingAttention(): number {
 }
 
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
-  { label: '', items: [{ id: 'home', label: '总览', icon: 'home' }] },
+  { label: '', items: [{ id: 'home', label: '总览', icon: 'home' }, { id: 'guide', label: '游戏指南', icon: 'guide' }] },
   {
     label: '球队',
     items: [
@@ -78,12 +78,20 @@ export function renderSidebar(): string {
   const groups = visibleNavGroups()
   let totalAlerts = 0
   let totalBadges = 0
-  for (const group of groups) {
-    for (const item of group.items) {
-      totalAlerts += item.alert?.() ?? 0
-      totalBadges += item.badge?.() ?? 0
-    }
-  }
+  const renderedGroups = groups.map((group) => {
+    const items = group.items.map((item) => {
+      const alert = item.alert?.() ?? 0
+      const badgeVal = item.badge?.() ?? 0
+      totalAlerts += alert
+      totalBadges += badgeVal
+      const count = alert || badgeVal
+      const badge = alert
+        ? `<span class="nav-badge alert" title="${alert} 份待回复的转会报价">${alert}</span>`
+        : count ? `<span class="nav-badge">${count}</span>` : ''
+      return `<button class="nav-item ${ui.screen === item.id ? 'active' : ''}" data-nav="${item.id}" ${ui.screen === item.id ? 'aria-current="page"' : ''}>${icon(item.icon, 18)}<span class="nav-label">${item.label}</span>${badge}</button>`
+    }).join('')
+    return `${group.label ? `<div class="nav-group">${group.label}</div>` : ''}${items}`
+  }).join('')
   const moreBadge = totalAlerts > 0
     ? `<span class="mobile-more-badge is-alert">${totalAlerts}</span>`
     : totalBadges > 0
@@ -96,17 +104,7 @@ export function renderSidebar(): string {
     </button>
     <nav class="side-nav" aria-label="主导航">
       ${game.activeMatch ? `<button class="nav-item live ${ui.screen === 'match' ? 'active' : ''}" data-nav="match">${icon('live', 18)}<span class="nav-label">比赛<span class="nav-extra">进行中</span></span></button>` : ''}
-      ${groups.map((group) => `
-        ${group.label ? `<div class="nav-group">${group.label}</div>` : ''}
-        ${group.items.map((item) => {
-          const alert = item.alert?.() ?? 0
-          const count = alert || (item.badge?.() ?? 0)
-          const badge = alert
-            ? `<span class="nav-badge alert" title="${alert} 份待回复的转会报价">${alert}</span>`
-            : count ? `<span class="nav-badge">${count}</span>` : ''
-          return `<button class="nav-item ${ui.screen === item.id ? 'active' : ''}" data-nav="${item.id}" ${ui.screen === item.id ? 'aria-current="page"' : ''}>${icon(item.icon, 18)}<span class="nav-label">${item.label}</span>${badge}</button>`
-        }).join('')}
-      `).join('')}
+      ${renderedGroups}
     </nav>
     <button type="button" class="mobile-nav-more ${ui.mobileNavOpen ? 'active' : ''}" data-action="mobile-nav-toggle" aria-expanded="${ui.mobileNavOpen}" aria-label="打开全部页面菜单">
       ${icon('menu', 18)}
@@ -204,8 +202,15 @@ function themeChip(): string {
   return `<button type="button" class="btn ghost top-theme" data-action="theme-toggle" title="${label}" aria-label="${label}" aria-pressed="${light}">${icon(light ? 'moon' : 'sun', 15)}<span class="optional">${light ? '深色' : '浅色'}</span></button>`
 }
 
+/** 爱发电金色鸡腿赞赏入口（纯一次性自愿赞赏，无任何游戏性功能）。 */
+function supportChip(): string {
+  return `<button type="button" class="btn ghost top-support" data-action="support-open" title="请作者加个鸡腿（爱发电 · 纯一次性赞赏，无任何游戏性功能）" aria-label="爱发电赞赏作者">${icon('drumstick', 16)}</button>`
+}
+
+const compactBalanceFormatter = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+
 export function renderTopbar(): string {
-  const economy = economyOf(game)
+  const { balance } = economyOf(game)
   const online = onlineState.status === 'online'
   const account = onlineState.user ? esc(onlineState.user.username) : '登录 / 注册'
   const sync = !online ? '' : onlineState.error ? '同步失败' : onlineState.connected ? '已同步' : '连接中'
@@ -218,7 +223,7 @@ export function renderTopbar(): string {
         : isOnlineMode()
           ? `<div class="top-stat optional"><span>下场比赛</span><b>${esc(nextMatchCountdown(game, serverNow()))}</b></div>`
           : `<div class="top-stat optional"><span>距下一轮</span><b>${esc(matchdayCountdown(game))}</b></div>`}
-      <div class="top-stat top-stat-balance"><span>余额</span><b>${economy.balance.toLocaleString()}</b></div>
+      <div class="top-stat top-stat-balance"><span>余额</span><b><span class="top-balance-full">${balance.toLocaleString()}</span><span class="top-balance-compact" aria-hidden="true">${compactBalanceFormatter.format(balance)}</span></b></div>
       <div class="top-stat optional"><span>转会窗</span><b class="${transferWindowOpen(game) ? 'ok' : 'muted'}">${transferWindowOpen(game) ? '开放' : '关闭'}</b></div>
     </div>
     <div class="top-actions">
@@ -228,6 +233,7 @@ export function renderTopbar(): string {
         ${themeChip()}
         <button class="btn ghost top-version" data-action="changelog-open" title="查看版本更新说明">${icon('info', 15)}<span>${esc(APP_VERSION)}</span><span class="optional">更新说明</span></button>
         <button class="btn ghost top-account" data-action="account-open">${icon('user', 15)}<span class="account-name">${account}</span>${sync ? `<span class="sync-state ${onlineState.connected && !onlineState.error ? 'ok' : 'muted'}">${sync}</span>` : ''}</button>
+        ${supportChip()}
         ${online ? '' : `<button class="btn ghost" data-action="new-game" title="开始新游戏">${icon('newgame', 15)}<span class="optional">新游戏</span></button>`}
       </div>
       ${continueAction()}

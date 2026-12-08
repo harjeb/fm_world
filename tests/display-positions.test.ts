@@ -3,11 +3,13 @@ import { createInitialGame } from '../src/game/state.ts'
 import { caOf } from '../src/game/ca.ts'
 import { customDisplayPosition, displayPositionOptions, setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { mainDetailedPosition } from '../src/game/detailed-positions.ts'
-import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
+import { game as liveGame, setGame, ui } from '../src/ui/state.ts'
 import { renderAcademy } from '../src/ui/screens/academy.ts'
-import { renderDetailOverlay } from '../src/ui/screens/overlays.ts'
+import { renderAccountOverlay, renderDetailOverlay } from '../src/ui/screens/overlays.ts'
 import { playerPositionBadge } from '../src/ui/components.ts'
+import { publicConfig, refreshRegistrationClubs } from '../src/online.ts'
 
+const originalGame = liveGame
 const originalUi = { ...ui }
 afterEach(() => { setGame(originalGame); Object.assign(ui, originalUi) })
 
@@ -21,6 +23,53 @@ function fixture() {
 }
 
 describe('本队自定义显示位置', () => {
+  it('启动页尚未初始化 game 时，注册选队预览与位置徽章不抛异常且展示内联错误', async () => {
+    const { game, player } = fixture()
+    setGame(undefined as unknown as typeof game)
+    expect(liveGame).toBeUndefined()
+    expect(customDisplayPosition(undefined, player)).toBeUndefined()
+    expect(playerPositionBadge(player)).toContain('pos')
+
+    const prevFetch = globalThis.fetch
+    const prevReg = publicConfig.registration
+    try {
+      globalThis.fetch = (async () => new Response(JSON.stringify({
+        clubs: [{
+          id: 'd2n_06',
+          name: '巴罗',
+          color: '#1e56a0',
+          tier: 'division2',
+          conference: 'north',
+          managed: false,
+          aiTakeover: false,
+          formationId: '4-3-3',
+          rating: 9900,
+          players: game.roster.slice(0, 5).map((item) => ({
+            ...item,
+            ca: caOf(item.attrs, item.positions.GK > 0),
+          })),
+        }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch
+      publicConfig.registration = 'invite'
+      await refreshRegistrationClubs()
+      Object.assign(ui, {
+        bootGate: true,
+        accountOpen: true,
+        authMode: 'register',
+        registrationClubId: 'd2n_06',
+        accountAuthError: '邀请码不正确',
+      })
+      const html = renderAccountOverlay()
+      expect(html).toContain('巴罗')
+      expect(html).toContain('确认球队并注册')
+      expect(html).toContain('邀请码不正确')
+      expect(html).toContain('CA ')
+    } finally {
+      globalThis.fetch = prevFetch
+      publicConfig.registration = prevReg
+    }
+  })
+
   it('允许熟练度刚好 70，不接受 69、外队球员或不存在的位置', () => {
     const { game, player, alternative, notReady } = fixture()
     const natural = mainDetailedPosition(player)

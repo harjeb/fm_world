@@ -5,6 +5,8 @@ import { createTrainingSession } from '../src/game/training.ts'
 import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
 import { renderAcademy } from '../src/ui/screens/academy.ts'
 import { renderBatchBookOverlay } from '../src/ui/screens/training.ts'
+import { renderTopbar } from '../src/ui/screens/shell.ts'
+import { AFDIAN_URL, renderSupportOverlay } from '../src/ui/screens/overlays.ts'
 
 const originalUi = { ...ui }
 afterEach(() => { setGame(originalGame); Object.assign(ui, originalUi) })
@@ -48,5 +50,30 @@ describe('球员页配置技能书', () => {
     expect(row()).not.toContain('data-action="batch-books-open"')
     expect(row()).toContain('正式提拔后可配置')
     expect(renderBatchBookOverlay()).toBe('')
+  })
+
+  it('球员表为号码列与技能书列分配独立列宽类名，避免技能书按钮被裁切', () => {
+    setup()
+    const html = renderAcademy()
+    expect(html).toContain('<th class="num num-col">号码</th>')
+    expect(html).toContain('<th class="book-col">技能书</th>')
+    expect(html).toContain('<th class="card-col">球员卡</th>')
+  })
+
+  it('顶栏用户名旁展示金色鸡腿赞赏图标，弹窗包含爱发电链接与纯一次性无游戏性功能提醒', () => {
+    setup()
+    const topbar = renderTopbar()
+    expect(topbar).toMatch(/top-account[\s\S]*?<\/button>\s*<button[^>]*top-support[^>]*data-action="support-open"/)
+    expect(topbar).toContain('#f5b841')
+    expect(renderSupportOverlay()).toBe('')
+    ui.supportOpen = true
+    const modal = renderSupportOverlay()
+    expect(modal).toContain(AFDIAN_URL)
+    expect(modal).toContain('纯一次性自愿赞赏')
+    expect(modal).toContain('无任何游戏性功能')
+    expect(modal).toContain('本游戏永不会增加收费项目')
+    expect(modal).toContain('不会提供任何游戏内特权')
+    expect(modal).toContain('拼多多给的太多了')
+    expect(modal).toContain('赞助一年的服务器运营费用')
   })
 })

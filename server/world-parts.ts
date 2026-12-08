@@ -32,8 +32,8 @@ export type SharedWorld = {
   aiTierIncomeBackfillVersion?: 1
   /** 历史换季 AI 培养卡重置与高级别扩编新队补训一次性修复版本（2 = 含全量随机替补卡恢复）。 */
   aiRolloverRecoveryVersion?: 1 | 2
-  /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（2 = 6名一组精简档位）。 */
-  boardRankCalibrationVersion?: 1 | 2
+  /** 按球队真实 RANK 动态校准董事会目标的一次性迁移版本（3 = 稳妥+5/基准+2平滑容错档位）。 */
+  boardRankCalibrationVersion?: 1 | 2 | 3
   /** 一次性清理历史堆积的重复/过量 AI 报价与旧规则遗留的长期不满状态（1 = 已清理）。 */
   offerFloodCleanupVersion?: 1
   /** 一次性修复旧版偏科青训球员（自由池/球队名册/签约缓存）的属性分布版本（1 = 已修复）。 */

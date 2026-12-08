@@ -1,5 +1,5 @@
 import type { MatchKits } from '../club-kit.ts'
-import type { Player } from '../../game/types.ts'
+import type { ActiveMatchSave, GameState, Player } from '../../game/types.ts'
 import { restoreActiveEngine } from '../../game/actions.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import type { GameEngine } from '../../game/pes/engine.ts'
@@ -35,6 +35,8 @@ import { renderCommentary, renderEvent } from './review.ts'
 import { isPesEngine, pesViewEngine } from '../pes-pitch.ts'
 import { officialEnvironmentSummary } from '../../game/match/official-environment.ts'
 import { environmentTooltip } from '../format.ts'
+import { morph } from '../morph.ts'
+import { matchEnvironmentSummary } from '../../game/match/environment.ts'
 
 /** 比赛双方的队服色：自己用俱乐部主色，对手撞色时换备用色。 */
 export function matchKits(engine: GameEngine): MatchKits {
@@ -206,6 +208,186 @@ function coachPanel(engine: GameEngine): string {
     </div>`, { className: 'coach-panel', aside: `<span class="muted small">换人 ${team.subsUsed} / ${MAX_SUBS} 次（含自动）</span>` })
 }
 
+function matchScoreMainInner(engine: GameEngine): string {
+  const state = engine.state
+  const active = game.activeMatch!
+  const matchClock = (active.context.isLeague || active.preplayed) && !isPesEngine(engine) ? leagueDisplayClock(active) : displayClock(state.clock, state.durationSeconds)
+  const phaseLabel = state.finished ? '全场结束' : state.shootout ? '点球大战' : state.extraTimePlayed ? (matchClock >= 105 * 60 ? '加时下半场' : '加时上半场') : state.half === 1 ? '上半场' : '下半场'
+  const kickDots = (side: 'home' | 'away') => state.log.filter(entry => entry.team === side && entry.shootoutKick).map(entry => entry.shootoutKick!.goal ? '●' : '×').join(' ')
+  return `
+          <b>${state.score.home} : ${state.score.away}</b>
+          ${state.shootout ? `<small aria-live="polite">点球 ${state.shootout.home} : ${state.shootout.away}${state.shootout.suddenDeath && !state.shootout.finished ? ' · 突然死亡' : ''}</small>${state.extraTimePlayed ? `<small>${kickDots('home') || '—'} ｜ ${kickDots('away') || '—'}</small>` : ''}` : ''}
+          <span class="score-clock">${phaseLabel} · <span ${isPesEngine(engine) ? 'data-pes-clock' : active.context.isLeague || active.preplayed ? 'data-league-clock' : ''}>${clockText(matchClock)}</span> / ${clockText(state.extraTimePlayed ? 120 * 60 : MATCH_DISPLAY_SECONDS)}</span>`
+}
+
+function matchStatsInner(engine: GameEngine, homeName: string, awayName: string): string {
+  const state = engine.state
+  const home = state.teams[0]
+  const away = state.teams[1]
+  const homeStats = state.stats.home
+  const awayStats = state.stats.away
+  const totalPoss = homeStats.possession + awayStats.possession
+  const homePoss = totalPoss > 0 ? (homeStats.possession / totalPoss) * 100 : 50
+  return `
+              <div class="cmp-head"><span><i class="swatch cmp-swatch-home"></i>${homeName}</span><span>${awayName}<i class="swatch cmp-swatch-away"></i></span></div>
+              ${compareRow('控球', homePoss, 100 - homePoss, `${homePoss.toFixed(0)}%`, `${(100 - homePoss).toFixed(0)}%`)}
+              ${compareRow('射门', homeStats.shots, awayStats.shots)}
+              ${compareRow('射正', homeStats.shotsOnTarget, awayStats.shotsOnTarget)}
+              ${compareRow('xG', homeStats.xg, awayStats.xg, homeStats.xg.toFixed(2), awayStats.xg.toFixed(2))}
+              ${compareRow('传球', homeStats.passesCompleted, awayStats.passesCompleted, `${homeStats.passesCompleted}/${homeStats.passes}`, `${awayStats.passesCompleted}/${awayStats.passes}`)}
+              ${compareRow('平均体力', avgStamina(home), avgStamina(away), `${avgStamina(home)}%`, `${avgStamina(away)}%`)}`
+}
+
+function matchPlanTagText(mine: MatchTeamState): string {
+  if (mine.matchPlanRules?.some((r) => r.enabled)) {
+    return `FM预案：${mine.activeRuleName ? `${mine.activeRuleName} · ${mine.formationId}` : `主战术 · ${mine.formationId}`}`
+  }
+  if (mine.matchPlan && mine.matchPlan !== 'standard') {
+    return `计划：${matchPlanLabel(mine.matchPlan)}${matchPlanPhaseName(mine.activePlanPhase) ? ` · ${matchPlanPhaseName(mine.activePlanPhase)}` : ''}`
+  }
+  return ''
+}
+
+function matchShellKey(engine: GameEngine): string {
+  const active = game.activeMatch!
+  const state = engine.state
+  return `${active.startedAt}|${active.context.seed}|${active.preplayed ? 1 : 0}|${state.finished ? 1 : 0}`
+}
+
+/**
+ * 联机 SSE 推送新存档时，保护正在客户端实时推进的本地比赛（挑战 / 巅峰 / 传奇 / 友谊 / 本地杯赛）与进行中的预模拟直播：
+ * - 服务器不会推进客户端驱动的挑战赛时钟，若远端快照落后或持平于本地引擎，必须保留本地进度与运行中的引擎，
+ *   防止后台 SSE / 节拍同步把播放中的动画倒回 0:00；
+ * - 同一场联机预模拟直播（preplayed）保留现有开球引擎实例，由 pes-pitch.ts 直接读取新的 liveTraceRev / liveShouts。
+ */
+export function preserveLocalActiveMatch(
+  previous: ActiveMatchSave | undefined,
+  next: GameState,
+  localEngine: GameEngine | null | undefined,
+): { keepEngine: boolean } {
+  const remote = next.activeMatch
+  if (!previous || !remote) return { keepEngine: false }
+  if (previous.startedAt !== remote.startedAt || previous.context.seed !== remote.context.seed) {
+    return { keepEngine: false }
+  }
+  if (previous.preplayed && remote.preplayed) {
+    return { keepEngine: !!localEngine }
+  }
+  if (!previous.context.isLeague && !previous.preplayed && !remote.context.isLeague && !remote.preplayed) {
+    const localClock = localEngine?.state.clock ?? (previous.engineState as { clock?: number } | undefined)?.clock ?? 0
+    const localStep = localEngine?.state.step ?? (previous.engineState as { step?: number } | undefined)?.step ?? 0
+    const remoteClock = (remote.engineState as { clock?: number } | undefined)?.clock ?? 0
+    const remoteStep = (remote.engineState as { step?: number } | undefined)?.step ?? 0
+    if (localClock > remoteClock + 1e-4 || (Math.abs(localClock - remoteClock) <= 1e-4 && localStep >= remoteStep)) {
+      if (localEngine) {
+        previous.engineState = localEngine.serialize()
+        previous.instructions = [...localEngine.state.instructions]
+      }
+      next.activeMatch = previous
+      return { keepEngine: !!localEngine }
+    }
+  }
+  return { keepEngine: false }
+}
+
+const matchLiveNodeCache = new WeakMap<HTMLElement, string>()
+
+function morphIfChanged(node: HTMLElement | null, html: string, keyOverride?: string): void {
+  if (!node) return
+  const token = keyOverride ?? html
+  if (matchLiveNodeCache.get(node) === token) return
+  matchLiveNodeCache.set(node, token)
+  morph(node, html)
+}
+
+/**
+ * 比赛进行中的轻量原地 DOM 同步：
+ * 只更新记分牌、数据统计、场上球员状态、场边喊话栏与增量新增的文字解说，
+ * 避免每秒/每两秒触发全站 render()+morph() 重算侧栏成就、全表移位解说 DOM 或重复绘制 1200×768 球场。
+ * 返回 false 表示页面尚未挂载或已切换状态（如终场），调用方回退到完整 render()。
+ */
+export function syncMatchLiveDom(root: ParentNode): boolean {
+  if (ui.screen !== 'match' || !game.activeMatch || !ui.matchEngine) return false
+  const engine = pesViewEngine(ui.matchEngine)
+  if (!engine) return false
+  const shell = root.querySelector<HTMLElement>('[data-match-shell]')
+  if (!shell) return false
+  const nextShellKey = matchShellKey(engine)
+  if (shell.dataset.matchShell !== nextShellKey) return false
+
+  const state = engine.state
+  const active = game.activeMatch
+  const home = state.teams[0]
+  const away = state.teams[1]
+  const names = { homeName: home.name, awayName: away.name }
+  const kits = matchKits(engine)
+  const mine = active.context.homeAway === 'home' ? home : away
+  const theirs = active.context.homeAway === 'home' ? away : home
+  const homeName = styledClubName(active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId, home.name, active.context.homeAway === 'home')
+  const awayName = styledClubName(active.context.homeAway === 'away' ? PLAYER_TEAM_ID : active.context.opponentId, away.name, active.context.homeAway === 'away')
+  const matchMinute = matchMinuteOf(state.clock, state.durationSeconds)
+  const mineKit = active.context.homeAway === 'home' ? kits.home : kits.away
+  const theirKit = active.context.homeAway === 'home' ? kits.away : kits.home
+
+  const scoreMain = shell.querySelector<HTMLElement>('[data-match-score-main]')
+  if (scoreMain) {
+    const scoreSig = `${state.score.home}:${state.score.away}:${state.half}:${state.extraTimePlayed ? 1 : 0}:${state.clock >= state.durationSeconds * 7 / 6 ? 1 : 0}:${state.shootout ? `${state.shootout.home}:${state.shootout.away}:${state.shootout.attemptsHome}:${state.shootout.attemptsAway}:${state.shootout.suddenDeath ? 1 : 0}:${state.shootout.finished ? 1 : 0}` : ''}:${state.finished ? 1 : 0}`
+    morphIfChanged(scoreMain, matchScoreMainInner(engine), scoreSig)
+  }
+
+  const stepsEl = shell.querySelector<HTMLElement>('[data-match-steps]')
+  if (stepsEl) {
+    const stepsText = `${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}`
+    if (stepsEl.textContent !== stepsText) stepsEl.textContent = stepsText
+  }
+
+  const planTag = shell.querySelector<HTMLElement>('[data-match-plan-tag]')
+  if (planTag) {
+    const nextPlanText = matchPlanTagText(mine)
+    if (planTag.textContent !== nextPlanText) planTag.textContent = nextPlanText
+  }
+
+  const shoutWrap = shell.querySelector<HTMLElement>('[data-match-shout-wrap]')
+  if (shoutWrap) {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    if (!activeEl || activeEl.id !== 'match-shout-target') {
+      morphIfChanged(shoutWrap, dugoutShoutPanel(engine))
+    }
+  }
+
+  morphIfChanged(shell.querySelector<HTMLElement>('[data-match-stats]'), matchStatsInner(engine, homeName, awayName))
+  morphIfChanged(
+    shell.querySelector<HTMLElement>('[data-match-status]'),
+    `${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}`,
+  )
+
+  const logEl = shell.querySelector<HTMLElement>('[data-match-commentary]')
+  if (logEl) {
+    const mode = state.commentary ? 'c' : 'l'
+    const list = state.commentary ?? state.log
+    const prevCount = Number(logEl.dataset.count ?? '-1')
+    const prevMode = logEl.dataset.mode ?? ''
+    if (mode === prevMode && list.length === prevCount) {
+      // 无新增解说：零 DOM 操作
+    } else if (mode === prevMode && prevCount >= 0 && list.length > prevCount) {
+      const added = list.slice(prevCount).reverse()
+      const html = mode === 'c'
+        ? (added as NonNullable<typeof state.commentary>).map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('')
+        : (added as typeof state.log).map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')
+      logEl.insertAdjacentHTML('afterbegin', html)
+      logEl.dataset.count = String(list.length)
+    } else {
+      const fullHtml = mode === 'c'
+        ? state.commentary!.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('')
+        : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')
+      logEl.innerHTML = fullHtml
+      logEl.dataset.mode = mode
+      logEl.dataset.count = String(list.length)
+    }
+  }
+  return true
+}
+
 export function renderMatch(): string {
   if (!game.activeMatch) return emptyState('没有进行中的比赛。')
   if (!ui.matchEngine) ui.matchEngine = restoreActiveEngine(game)
@@ -216,13 +398,8 @@ export function renderMatch(): string {
   const home = state.teams[0]
   const away = state.teams[1]
   const names = { homeName: home.name, awayName: away.name }
-  const homeStats = state.stats.home
-  const awayStats = state.stats.away
   const active = game.activeMatch
   const kits = matchKits(engine)
-  const matchClock = (active.context.isLeague || active.preplayed) && !isPesEngine(engine) ? leagueDisplayClock(active) : displayClock(state.clock, state.durationSeconds)
-  const phaseLabel = state.finished ? '全场结束' : state.shootout ? '点球大战' : state.extraTimePlayed ? (matchClock >= 105 * 60 ? '加时下半场' : '加时上半场') : state.half === 1 ? '上半场' : '下半场'
-  const kickDots = (side: 'home' | 'away') => state.log.filter(entry => entry.team === side && entry.shootoutKick).map(entry => entry.shootoutKick!.goal ? '●' : '×').join(' ')
   const mine = active.context.homeAway === 'home' ? home : away
   const theirs = active.context.homeAway === 'home' ? away : home
   const homeName = styledClubName(active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId, home.name, active.context.homeAway === 'home')
@@ -231,57 +408,43 @@ export function renderMatch(): string {
   const opponentCoach = active.context.mode === 'legend' ? legendCoachCommandBadge(theirs.legendCoachClubId) : ''
   const mineKit = active.context.homeAway === 'home' ? kits.home : kits.away
   const theirKit = active.context.homeAway === 'home' ? kits.away : kits.home
-  const totalPoss = homeStats.possession + awayStats.possession
-  const homePoss = totalPoss > 0 ? (homeStats.possession / totalPoss) * 100 : 50
+  const planText = matchPlanTagText(mine)
+  const commentaryMode = state.commentary ? 'c' : 'l'
+  const commentaryCount = state.commentary ? state.commentary.length : state.log.length
   return `
-    <div class="match-shell" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
+    <div class="match-shell" data-match-shell="${esc(matchShellKey(engine))}" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
       <div class="scoreboard">
         <div class="score-team home">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
-        <div class="score-main">
-          <b>${state.score.home} : ${state.score.away}</b>
-          ${state.shootout ? `<small aria-live="polite">点球 ${state.shootout.home} : ${state.shootout.away}${state.shootout.suddenDeath && !state.shootout.finished ? ' · 突然死亡' : ''}</small>${state.extraTimePlayed ? `<small>${kickDots('home') || '—'} ｜ ${kickDots('away') || '—'}</small>` : ''}` : ''}
-          <span class="score-clock">${phaseLabel} · <span ${isPesEngine(engine) ? 'data-pes-clock' : active.context.isLeague || active.preplayed ? 'data-league-clock' : ''}>${clockText(matchClock)}</span> / ${clockText(state.extraTimePlayed ? 120 * 60 : MATCH_DISPLAY_SECONDS)}</span>
+        <div class="score-main" data-match-score-main>${matchScoreMainInner(engine)}
         </div>
         <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
       </div>
       <div class="match-controls">
         ${active.context.environment ? `<span class="tag env-tag" title="${esc(environmentTooltip(active.context.environment))}">${esc(officialEnvironmentSummary(active.context.environment))}</span>` : ''}
         <div class="seg" role="group" aria-label="球场视图"><button class="${ui.pitchView === 'match' ? 'active' : ''}" data-pitch-view="match">比赛</button><button class="${ui.pitchView === 'tracking' ? 'active' : ''}" data-pitch-view="tracking">战术轨迹</button></div>
-        ${mine.matchPlanRules?.some((r) => r.enabled)
-          ? `<span class="tag gold">FM预案：${esc(mine.activeRuleName ? `${mine.activeRuleName} · ${mine.formationId}` : `主战术 · ${mine.formationId}`)}</span>`
-          : mine.matchPlan && mine.matchPlan !== 'standard'
-            ? `<span class="tag gold">计划：${esc(matchPlanLabel(mine.matchPlan))}${matchPlanPhaseName(mine.activePlanPhase) ? ` · ${esc(matchPlanPhaseName(mine.activePlanPhase))}` : ''}</span>`
-            : ''}
+        ${planText ? `<span class="tag gold" data-match-plan-tag>${esc(planText)}</span>` : ''}
         ${active.preplayed
           ? `<span class="muted small">${active.context.mode === 'cup' ? '杯赛' : '联赛'}直播：阵容已在开赛前 30 分钟锁定，常规时间约 10 分钟${active.extendedLive ? '，加时及点球会延长直播' : ''}；${active.context.cupId === 'season-event-classic-national' ? '' : `${SHOUT_LIVE_CUTOFF_MINUTE} 分钟前可在下方场边喊话实时影响战局，`}结束后统一公布比分和战报。</span>${onlineState.updateAvailable ? `<button type="button" class="btn small primary" data-action="reload-page">服务器已更新，点此刷新对齐直播</button>` : ''}`
           : active.context.isLeague
           ? `<span class="muted small">联赛按现实时间进行，不可暂停、加速或跳过。</span><button class="btn small ${ui.coachPanel ? 'active' : ''}" data-action="match-coach">${icon('coach', 13)}教练调整</button>`
-          : `<span class="muted small steps">${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>
+          : `<span class="muted small steps" data-match-steps>${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>
             <button class="btn ${ui.matchPlaying ? '' : 'primary'}" data-action="match-toggle">${ui.matchPlaying ? `${icon('pause', 14)}暂停` : state.finished ? '已结束' : `${icon('play', 14)}开始 / 继续`}</button>
             <div class="seg" role="group" aria-label="比赛速度"><button class="${ui.matchSpeed === 4000 ? 'active' : ''}" data-speed="4000">慢</button><button class="${ui.matchSpeed === 2700 ? 'active' : ''}" data-speed="2700">正常</button><button class="${ui.matchSpeed === 1350 ? 'active' : ''}" data-speed="1350">快</button></div>
             <button class="btn small" data-action="match-skip">${icon('skip', 13)}跳过到终场</button>
             <button class="btn small ${ui.coachPanel ? 'active' : ''}" data-action="match-coach" ${ui.coachPanel || active.coachPausesLeft > 0 ? '' : 'disabled'}>${icon('coach', 13)}${ui.coachPanel ? '收起调整' : `教练暂停（${active.coachPausesLeft}）`}</button>`}
-        ${active.context.isLeague ? `<span class="muted small steps">${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>` : ''}
+        ${active.context.isLeague ? `<span class="muted small steps" data-match-steps>${state.step} ${isPesEngine(engine) ? '次判定' : '步'} · 种子 ${active.context.seed}</span>` : ''}
       </div>
-      ${dugoutShoutPanel(engine)}
+      <div data-match-shout-wrap>${dugoutShoutPanel(engine)}</div>
       ${ui.coachPanel && !active.preplayed ? coachPanel(engine) : ''}
       <div class="match-grid">
         <div class="match-main">
           <div class="pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas></div>
           <div class="match-sub-grid">
-            ${panel('比赛态势', `
-              <div class="cmp-head"><span><i class="swatch cmp-swatch-home"></i>${homeName}</span><span>${awayName}<i class="swatch cmp-swatch-away"></i></span></div>
-              ${compareRow('控球', homePoss, 100 - homePoss, `${homePoss.toFixed(0)}%`, `${(100 - homePoss).toFixed(0)}%`)}
-              ${compareRow('射门', homeStats.shots, awayStats.shots)}
-              ${compareRow('射正', homeStats.shotsOnTarget, awayStats.shotsOnTarget)}
-              ${compareRow('xG', homeStats.xg, awayStats.xg, homeStats.xg.toFixed(2), awayStats.xg.toFixed(2))}
-              ${compareRow('传球', homeStats.passesCompleted, awayStats.passesCompleted, `${homeStats.passesCompleted}/${homeStats.passes}`, `${awayStats.passesCompleted}/${awayStats.passes}`)}
-              ${compareRow('平均体力', avgStamina(home), avgStamina(away), `${avgStamina(home)}%`, `${avgStamina(away)}%`)}
-            `)}
-            ${panel('场上球员', `<div class="status-grid">${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}</div>`)}
+            ${panel('比赛态势', `<div data-match-stats>${matchStatsInner(engine, homeName, awayName)}</div>`)}
+            ${panel('场上球员', `<div class="status-grid" data-match-status>${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}</div>`)}
           </div>
         </div>
-        ${panel('文字直播', `<div class="event-log live commentary-log">${state.commentary ? state.commentary.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('') : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">${state.commentary ? '全部已发生事件' : '旧存档 · 仅日志'}</span>` })}
+        ${panel('文字直播', `<div class="event-log live commentary-log" data-match-commentary data-mode="${commentaryMode}" data-count="${commentaryCount}">${state.commentary ? state.commentary.slice().reverse().map((entry) => renderCommentary(entry, state.durationSeconds, names)).join('') : state.log.slice().reverse().map((entry) => renderEvent(entry, state.durationSeconds, names)).join('')}</div>`, { flush: true, className: 'live-panel', aside: `<span class="muted small">${state.commentary ? '全部已发生事件' : '旧存档 · 仅日志'}</span>` })}
       </div>
     </div>
   `

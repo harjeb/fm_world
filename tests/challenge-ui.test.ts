@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { loadPveContent } from '../src/game/pve-content.ts'
 beforeAll(loadPveContent)
@@ -135,6 +137,9 @@ describe('挑战页面', () => {
       expect(equipClubCosmetics(next, { equippedTitle: null, equippedNameStyle: null }).ok).toBe(true)
       expect(renderClub()).toContain('data-cosmetic-slot="equippedNameStyle" data-cosmetic-id="" aria-pressed="true"')
       expect(clubName('player')).not.toContain('club-name-rainbow')
+      const styleCss = fs.readFileSync(path.resolve('src/style.css'), 'utf8')
+      expect(styleCss).toContain('linear-gradient(var(--club-name-base), var(--club-name-base))')
+      expect(styleCss).not.toContain('--club-name-gradient')
     } finally {
       setGame(previousGame)
       ui.clubTab = previousTab

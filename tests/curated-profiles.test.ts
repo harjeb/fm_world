@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createPlayerFromSeed, PLAYER_SEEDS } from '../src/game/data/players.ts'
+import { createPlayerFromSeed, LEGACY_PLAYER_COUNT, PLAYER_SEEDS } from '../src/game/data/players.ts'
 import { fmProfileFor } from '../src/game/data/fm-profiles.generated.ts'
 import { CURATED_PROFILE_COUNT, curatedProfileFor } from '../src/game/data/profiles-curated.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS, mainAttrsFor } from '../src/game/scale.ts'
@@ -19,14 +19,15 @@ const mainCeilings = (name: string): number[] => {
 }
 
 describe('手工画像', () => {
+  const legacySeeds = PLAYER_SEEDS.slice(0, LEGACY_PLAYER_COUNT)
   it('补满 FM 导入缺的 89 名，500 个种子全部有画像', () => {
     expect(CURATED_PROFILE_COUNT).toBe(89)
-    const uncovered = PLAYER_SEEDS.filter(seed => !fmProfileFor(seed.enName) && !curatedProfileFor(seed.enName))
+    const uncovered = legacySeeds.filter(seed => !fmProfileFor(seed.enName) && !curatedProfileFor(seed.enName))
     expect(uncovered.map(seed => seed.enName)).toEqual([])
   })
 
   it('每份画像都有形状：归一化到 0-1，招牌属性为 1，且至少三项', () => {
-    for (const seed of PLAYER_SEEDS) {
+    for (const seed of legacySeeds) {
       if (fmProfileFor(seed.enName)) continue
       const profile = curatedProfileFor(seed.enName)
       expect(profile, seed.enName).toBeTruthy()
@@ -41,7 +42,7 @@ describe('手工画像', () => {
   })
 
   it('门将画像必须含门将维度，外场画像一律不碰门将维度', () => {
-    for (const seed of PLAYER_SEEDS) {
+    for (const seed of legacySeeds) {
       if (fmProfileFor(seed.enName)) continue
       const keys = Object.keys(curatedProfileFor(seed.enName) ?? {}) as AttrKey[]
       const gkKeys = keys.filter(key => (GK_ATTRIBUTES as readonly string[]).includes(key))

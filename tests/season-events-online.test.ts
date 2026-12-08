@@ -113,8 +113,85 @@ it('S4 联机账号默认开放 TCG 星秀轮抽杯并拒绝点球/任意球活�
     const pickId = afterStart.game.seasonEvents!.draft!.seatPacks[0][0].id
     const picked = await post('/api/season-events/action', { action: 'draft_pick', cardId: pickId, baseRevision: afterStart.revision })
     expect(picked.status).toBe(200)
-    const afterPick = await picked.json() as Snapshot
-    expect(afterPick.game.seasonEvents?.draft?.seats[0].players).toHaveLength(1)
+    let latest = await picked.json() as Snapshot
+    expect(latest.game.seasonEvents?.draft?.seats[0].players).toHaveLength(1)
+
+    // 完成余下 19 次选牌 + 4 轮瑞士轮，通过联机接口领奖并校验余额、点券与防重复零领奖
+    for (let step = 2; step <= 20; step++) {
+      const cardId = latest.game.seasonEvents!.draft!.seatPacks[0][0].id
+      const res = await post('/api/season-events/action', { action: 'draft_pick', cardId, baseRevision: latest.revision })
+      expect(res.status).toBe(200)
+      latest = await res.json() as Snapshot
+    }
+    expect(latest.game.seasonEvents?.draft?.phase).toBe('swiss')
+    for (let round = 1; round <= 4; round++) {
+      const res = await post('/api/season-events/action', { action: 'draft_sim_round', baseRevision: latest.revision })
+      expect(res.status).toBe(200)
+      latest = await res.json() as Snapshot
+    }
+    expect(latest.game.seasonEvents?.draft?.phase).toBe('finished')
+
+    const balBefore = latest.game.economy!.balance
+    const ptsBefore = latest.game.shop?.points ?? 0
+    const claimRes = await post('/api/season-events/action', {
+      action: 'draft_claim_reward',
+      bookId: 'lg_calm_mind',
+      baseRevision: latest.revision,
+    })
+    expect(claimRes.status).toBe(200)
+    const claimed = await claimRes.json() as Snapshot & { moneyDelta?: number; pointsDelta?: number; bookId?: string }
+    expect(claimed.moneyDelta).toBeGreaterThan(0)
+    expect(claimed.pointsDelta).toBeGreaterThan(0)
+    expect(claimed.game.economy!.balance).toBe(balBefore + claimed.moneyDelta!)
+    expect(claimed.game.shop!.points).toBe(ptsBefore + claimed.pointsDelta!)
+
+    // 重读 /api/game 验证落盘无回滚，再次领奖返回 400 拒绝
+    const reloaded = await (await fetch(`${base}/api/game`, { headers })).json() as Snapshot
+    expect(reloaded.game.economy!.balance).toBe(balBefore + claimed.moneyDelta!)
+    expect(reloaded.game.shop!.points).toBe(ptsBefore + claimed.pointsDelta!)
+    const repeat = await post('/api/season-events/action', { action: 'draft_claim_reward', baseRevision: reloaded.revision })
+    expect(repeat.status).toBe(400)
+  } finally {
+    await app.shutdown()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('S4 已换季但尚未到达 seasonStartedAt 开赛时刻时，服务端拒绝开启星秀轮抽杯，到点后立即解锁', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fm-events-s4-lock-'))
+  const seed = 9126
+  const s4KickoffAt = Date.UTC(2026, 11, 5, 14, 0) // 北京时间 12/05 22:00
+  let clock = Date.UTC(2026, 11, 5, 10, 10) // 北京时间 12/05 18:10（杯赛结束已换季，但未到 S4 首轮开赛）
+  const { world, freeStars, reserveStars } = createOwnerlessWorld(seed, s4KickoffAt)
+  world.seasonIndex = 4
+  for (const division of world.divisions) division.index = 4
+  writeFileSync(join(dir, 'world.json'), JSON.stringify({
+    seed, startedAt: s4KickoffAt, owners: {}, world, freeStars, reserveStars, teams: buildOwnerlessTeams(world, seed),
+    aiRolloverRecoveryVersion: 2,
+  }))
+  const app = createAppServer({ dataDir: dir, now: () => clock, tickMs: 0, matchQueue: { intervalMs: 0 } })
+  try {
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    const reg = await fetch(`${base}/api/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 's4_lock_probe', password: 'secret123' }),
+    })
+    expect(reg.status).toBe(201)
+    const { token } = await reg.json() as { token: string }
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    const post = (body: object) => fetch(`${base}/api/season-events/action`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const initial = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState; revision: number }
+    expect(initial.game.season.index).toBe(4)
+
+    const early = await post({ action: 'draft_start', baseRevision: initial.revision })
+    expect(early.status).toBe(400)
+    expect(((await early.json()) as { error: string }).error).toContain('12/05 22:00')
+
+    clock = s4KickoffAt
+    const latest = await (await fetch(`${base}/api/game`, { headers })).json() as { revision: number }
+    const unlocked = await post({ action: 'draft_start', baseRevision: latest.revision })
+    expect(unlocked.status).toBe(200)
   } finally {
     await app.shutdown()
     rmSync(dir, { recursive: true, force: true })

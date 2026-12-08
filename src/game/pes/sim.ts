@@ -31,7 +31,14 @@ import {
   type TacticalInstructionsV2,
   type TacticsParams,
 } from './tactics.ts'
-import { isStandardMatchEnvironment, matchEnvironmentPhysics, playerEnvironmentStartScale, type MatchEnvironmentPhysics } from '../match/environment.ts'
+import {
+  effectiveWeatherReceptionScale,
+  effectiveWeatherWindScale,
+  isStandardMatchEnvironment,
+  matchEnvironmentPhysics,
+  playerEnvironmentStartScale,
+  type MatchEnvironmentPhysics,
+} from '../match/environment.ts'
 import {
   DEFAULT_TACTICS,
   emptyStats,
@@ -165,6 +172,10 @@ export interface PesTeamInit {
   tactics?: Partial<PesTactics>
   /** 定位球战术；缺省 = 旧自动逻辑（旧快照/旧调用方不需要改）。 */
   setPiecePlan?: import('./set-piece-plan.ts').SetPiecePlan
+  /** 俱乐部全天候训练基地阶段（1–25）；缺省时不做设施减免。 */
+  weatherStage?: number
+  /** 联赛/杯赛主队标记，启用 LV4+ 主场专属环境适应加深。 */
+  weatherHomeAdvantage?: boolean
 }
 
 /** 随机数发生器：状态要能取出来写进存档。PCG32 满足它。 */
@@ -206,6 +217,7 @@ interface FinishView {
   depth: number
   angle: number
   defenders: PesPlayer[]
+  blockers: number
   keeperDistance: number
   clear: boolean
 }
@@ -348,6 +360,8 @@ export class PesMatch {
       cover: -1,
       marks: init.players.map(() => -1),
       ...(init.setPiecePlan ? { setPiecePlan: structuredClone(init.setPiecePlan) } : {}),
+      ...(typeof init.weatherStage === 'number' && init.weatherStage > 0 ? { weatherStage: init.weatherStage } : {}),
+      ...(side === 'home' && init.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
     }
     init.players.forEach((row, slot) => {
       const hx = (row.nx - 0.5) * P.L * dir
@@ -413,6 +427,11 @@ export class PesMatch {
   /** 2D 运动与 AI 演进版本（simV2）；旧回放与原生 pes-diff 为 false。 */
   private get v2(): boolean {
     return !!this.rules.simV2
+  }
+
+  /** 前场推进与反回传决策修复开关（旧快照与原生对照保持 false）。 */
+  private get forwardProgression(): boolean {
+    return this.v2 && this.rules.forwardProgression === true
   }
 
   step(): void {
@@ -552,14 +571,24 @@ export class PesMatch {
     return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p)
   }
 
-  /** 场地适应：环境起步惩罚 × 球员适应技能减免；标准草皮返回 1。 */
+  /** 场地适应：环境起步惩罚 × 球员适应技能减免 × 俱乐部全天候基地 × 主场适应加深；标准草皮返回 1。 */
   private environmentScale(p: PesPlayer): number {
     const physics = this.envPhysics
     if (physics.playerStartScale >= 1 || !this.environment) return 1
     // 结算模型（PesSettlement）比 ContactModel 多出 gamePlayer；纯 pes2d 对照时没有它。
     const holder = (this.contact as { gamePlayer?: (pid: number) => import('../match/types.ts').MatchPlayerState } | null)
       ?.gamePlayer?.(p.pid) ?? null
-    return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder)
+    const team = this.teams[p.ti]
+    return playerEnvironmentStartScale(physics.playerStartScale, this.environment.surface, holder, team?.weatherStage, !!team?.weatherHomeAdvantage)
+  }
+
+  /** 根据出球方所属球队的全天候训练基地与主场适应计算强风倍率（1 = 无设施减免）。 */
+  private windScaleForBall(fromPid?: number): number {
+    if (typeof fromPid !== 'number' || fromPid < 0) return 1
+    const passer = this.players[fromPid]
+    if (!passer) return 1
+    const team = this.teams[passer.ti]
+    return effectiveWeatherWindScale(team?.weatherStage, !!team?.weatherHomeAdvantage)
   }
 
   private maxAccel(p: PesPlayer): number {
@@ -758,6 +787,22 @@ export class PesMatch {
       delete team.legacyPressOwnerPid
       delete team.pressEvalAt
       delete team.pressOwnerPid
+    }
+  }
+
+  /** 动态更新场上球员的个人行动偏好（用于 AI 教练临场强攻阶段释放保守限制并支持恢复）。 */
+  updatePlayerPrefs(
+    ti: TeamIndex,
+    updates: readonly { pid: number; prefs: import('../types.ts').SlotActionPreferences | null }[],
+  ): void {
+    const t = this.teams[ti]
+    if (!t || !updates.length) return
+    const byPid = new Map(t.players.map((p) => [p.pid, p]))
+    for (const u of updates) {
+      const p = byPid.get(u.pid)
+      if (!p) continue
+      if (u.prefs && Object.keys(u.prefs).length) p.prefs = { ...u.prefs }
+      else delete p.prefs
     }
   }
 
@@ -1030,7 +1075,7 @@ export class PesMatch {
           })
           return { x: base.x + (roll - 0.5) * 0.8, y: base.y + ((roll2 ?? 0.5) - 0.5) * 1.6 }
         })()
-    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot).to
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot, t.weatherStage, !!t.weatherHomeAdvantage).to
     const heads = t.players.filter((q) => q !== taker && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
     const runners = heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
     const target = runners[0] ?? heads[0]
@@ -1489,7 +1534,7 @@ export class PesMatch {
       const s = 0.3 + 0.5 * press
       if (s > best.score) best = { type: 'clear', score: s }
     }
-    const sCarry = this.carryValue(p, press, opps)
+    const sCarry = this.carryValue(p, press, opps, finish)
     if (sCarry > best.score) best = { type: 'carry', score: sCarry }
     // 传中：边路持球者在传中区、禁区里有队友时可以选择传中。成败要走结算内核，没接结算的纯物理比赛不传中。
     if (this.rules.cross && this.contact) {
@@ -1620,7 +1665,8 @@ export class PesMatch {
   /** 传中出脚：成败走结算内核（passModel 的 cross 型），到位后落点争顶，攻方赢了直接头球攻门。 */
   private execCross(p: PesPlayer, mate: PesPlayer, spot: Vec2, setPiece = false): void {
     // 结算、跑位和争顶都用「按实际飞行推演出的首次触地点」；出脚仍瞄标称点。
-    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(p.pos, spot).to
+    const team = this.teams[p.ti]
+    const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(p.pos, spot, team?.weatherStage, !!team?.weatherHomeAdvantage).to
     const verdict = this.contact!.pass(this, p, mate, landing, 'cross', setPiece, false)
     if (!setPiece && this.tacticalMechanics && this.openPlay.phase === 'open') this.metrics?.cross(p.ti, verdict.result === 'ok')
     const aim = this.stagePassAim(p, spot.x, spot.y, verdict)
@@ -1637,17 +1683,20 @@ export class PesMatch {
     p.mode = 'idle'
   }
 
-  private predictCrossLanding(from: Vec2, nominal: Vec2): { to: Vec2; seconds: number } {
-    return this.predictFirstGroundContact(crossLaunch(from, nominal))
+  private predictCrossLanding(from: Vec2, nominal: Vec2, weatherStage?: number, isHome = false): { to: Vec2; seconds: number } {
+    return this.predictFirstGroundContact(crossLaunch(from, nominal), weatherStage, isHome)
   }
 
-  private predictFirstGroundContact(flight: AirborneBall): { to: Vec2; seconds: number } {
+  private predictFirstGroundContact(flight: AirborneBall, weatherStage?: number, isHome = false): { to: Vec2; seconds: number } {
     const ball = { ...flight }
     const dt = this.spec.DT
     const physics = this.envPhysics
+    const windScale = effectiveWeatherWindScale(weatherStage, isHome)
+    const windAx = physics.windX * physics.windAccel * windScale
+    const windAy = physics.windY * physics.windAccel * windScale
     let seconds = 0
     while (seconds < 6 && (ball.z > 0.01 || ball.vz > 0.01)) {
-      advanceAirVelocity(ball, dt, physics.windX * physics.windAccel, physics.windY * physics.windAccel)
+      advanceAirVelocity(ball, dt, windAx, windAy)
       ball.x += ball.vx * dt
       ball.y += ball.vy * dt
       seconds += dt
@@ -1730,9 +1779,10 @@ export class PesMatch {
     const attTi = this.players[mt.from].ti
     // 球还有 0.2–0.3 秒落地：按预计落点算谁够得着（跳起争顶的是落点附近的人）
     const fall = (b.vz + Math.sqrt(b.vz * b.vz + 19.62 * Math.max(0, b.z))) / 9.81
+    const attTeam = this.teams[attTi]
     const land = b.meta?.type === 'shot' || isStandardMatchEnvironment(this.environment)
       ? { x: b.x + b.vx * fall, y: b.y + b.vy * fall }
-      : this.predictFirstGroundContact(b).to
+      : this.predictFirstGroundContact(b, attTeam?.weatherStage, !!attTeam?.weatherHomeAdvantage).to
     const att: PesPlayer[] = []
     const def: PesPlayer[] = []
     for (const t of this.teams) {
@@ -1860,19 +1910,36 @@ export class PesMatch {
     // 只考虑真正处在出脚前方的后卫。追兵/肩并肩的球员仍影响压力，但不是射门封堵者。
     const defenders = opps.filter((o) => o.role !== 'GK'
       && (o.pos.x - p.pos.x) * t.dir > 0.25 && (g.x - o.pos.x) * t.dir >= -0.5)
-    const blocked = depth <= 0 || defenders.some((o) => {
-      const progress = (o.pos.x - p.pos.x) * t.dir / depth
-      return progress < 1 && Math.abs(o.pos.y - p.pos.y * (1 - progress)) < 2 + P.GOAL_HALF * progress
-    })
+    let blockers = 0
+    if (depth > 0) {
+      for (const o of defenders) {
+        const progress = (o.pos.x - p.pos.x) * t.dir / depth
+        if (progress < 1 && Math.abs(o.pos.y - p.pos.y * (1 - progress)) < 2 + P.GOAL_HALF * progress) {
+          blockers++
+        }
+      }
+    }
+    const blocked = depth <= 0 || blockers > 0
     const keeper = opps.find((o) => o.role === 'GK')
     return {
       distance,
       depth,
       angle,
       defenders,
+      blockers,
       keeperDistance: keeper ? dist(p.pos, keeper.pos) : Infinity,
       clear: distance <= 28 * K && angle >= 0.25 && !blocked,
     }
+  }
+
+  /** 前场单刀/1v1 突破窗口：距球门 26m 内、射门扇面内至多 1 名防守者且正前方有明显推进空间。 */
+  private isBreakawayDrive(p: PesPlayer, press: number, opps: PesPlayer[], finish: FinishView): boolean {
+    if (!this.forwardProgression || this.rules.directFinishing !== true) return false
+    const K = this.spec.K
+    const dir = this.teams[p.ti].dir
+    if (finish.distance > 26 * K || finish.angle < 0.22 || finish.blockers > 1 || press >= 0.65) return false
+    const ahead = { x: p.pos.x + dir * 5.5, y: p.pos.y }
+    return this.nearestOpp(ahead, opps) >= 3.2
   }
 
   private hasCloseFinishLane(p: PesPlayer, finish: FinishView): boolean {
@@ -2009,6 +2076,18 @@ export class PesMatch {
         if (ownShot > 0.60) s = Math.min(s, ownShot - 0.15)
       }
     }
+    if (this.forwardProgression && fwd < -10 * K) {
+      // 进攻三区抑制向中后场的大幅回传（保留 10 米内短回做/倒三角与中后场正常倒脚）。
+      const attZone = clamp01((dir * p.pos.x - 14 * K) / (18 * K))
+      const deepBack = clamp01((-fwd - 10 * K) / (20 * K))
+      if (attZone > 0 && deepBack > 0) {
+        s -= attZone * deepBack * (0.24 - 0.08 * clamp01(press))
+      }
+    }
+    if (fwd < -3 * K && this.isBreakawayDrive(p, press, opps, view) && !this.isFinishingAssist(p, mate, opps, ownShot)) {
+      // 单刀/1v1 正前方有推进空间时，抑制无谓回传重置进攻。
+      s -= 0.20 * clamp01((-fwd - 3 * K) / (8 * K))
+    }
     const shootPref = this.pref(p, 'shoot')
     const passRisk = this.pref(p, 'passRisk')
     // 高射门欲望在禁区前沿严禁无谓回传；高传球冒险度鼓励向前直塞并抑制无压回传；低传球冒险度偏爱稳健短传。
@@ -2016,7 +2095,11 @@ export class PesMatch {
       s -= 0.28 * shootPref
     }
     if (passRisk !== 0) {
-      s += 0.22 * passRisk * clamp(fwd / (18 * K), -1, 1)
+      // 低传球冒险度只减少冒险向前传球并偏好安全短传，不应负负得正给大幅回传加分。
+      const riskFwd = this.forwardProgression && passRisk < 0
+        ? clamp01(fwd / (18 * K))
+        : clamp(fwd / (18 * K), -1, 1)
+      s += 0.22 * passRisk * riskFwd
       if (mate.mode === 'run' && lane > 1.5) s += 0.14 * passRisk
       if (passRisk > 0 && fwd < -2 * K && press < 0.65) s -= 0.16 * passRisk
       if (passRisk < 0) s += (-passRisk) * 0.10 * clamp01(1 - d / (24 * K)) * clamp01(lane / 3)
@@ -2034,7 +2117,13 @@ export class PesMatch {
       const passing = triOf(v2.possession.passing) * execution(fam, params, INSTRUCTION_DIFFICULTY.passing)
       const focus = triOf(v2.possession.focus) * execution(fam, params, INSTRUCTION_DIFFICULTY.focus)
       const z = clamp(Math.abs(aim.y) / (this.spec.HW - 2.5), 0, 1)
-      let preference = params.wPass * passing * (clamp(d / (40 * K2), 0, 1) - 0.5)
+      const rawDist = clamp(d / (40 * K2), 0, 1) - 0.5
+      // 「直接传球」鼓励向前或横向转移长传，不再把长距离回传当成正收益奖励。
+      const backFrac = this.forwardProgression && passing > 0 && fwd < -2 * K2
+        ? clamp01((-fwd - 2 * K2) / (18 * K2))
+        : 0
+      const passDistBias = backFrac > 0 ? lerp(rawDist, -0.5, backFrac) : rawDist
+      let preference = params.wPass * passing * passDistBias
         + params.wFocus * focus * (z - 0.5)
       const gain = v2.transition.onGain
       if (gain !== 'balanced' && this.inWindow(t.gainAt)) {
@@ -2144,7 +2233,7 @@ export class PesMatch {
     return dist(mate.pos, target) <= reach + 1 ? target : reject('receiverUnreachable')
   }
 
-  private carryValue(p: PesPlayer, press: number, opps: PesPlayer[]): number {
+  private carryValue(p: PesPlayer, press: number, opps: PesPlayer[], finish?: FinishView): number {
     const K = this.spec.K
     const t = this.teams[p.ti]
     const dir = t.dir
@@ -2161,13 +2250,16 @@ export class PesMatch {
       const effTempo = 0.5 + (rawTempo - 0.5) * execution(p.familiarity ?? 1, this.tacticsParams, INSTRUCTION_DIFFICULTY.tempo)
       base += (0.5 - effTempo) * 0.07 * clamp01(1 - press)
     }
+    const breakaway = !!finish && this.isBreakawayDrive(p, press, opps, finish)
     const dribblePref = this.pref(p, 'dribble')
     if (dribblePref !== 0) {
-      base += 0.24 * dribblePref * (dribblePref > 0 ? clamp01(1 - press * 0.75) : 1)
+      const dribbleScale = dribblePref > 0 ? clamp01(1 - press * 0.75) : (breakaway ? 0.35 : 1)
+      base += 0.24 * dribblePref * dribbleScale
     }
-    // 支点前锋被贴身时更愿意护球回做，而不是硬转身带球。
+    // 支点前锋被贴身时更愿意护球回做，但已获得前场单刀/1v1开阔空间时优先继续带向球门。
     const holdUp = this.pref(p, 'holdUp')
-    if (holdUp > 0) base -= 0.10 * holdUp * clamp01(press * 1.5)
+    if (holdUp > 0 && !breakaway) base -= 0.10 * holdUp * clamp01(press * 1.5)
+    if (breakaway) base += 0.14 * clamp01((space - 3.0) / 3.5)
     // 边路持球：内切 / 下底的球员更愿意继续带。
     const wide = Math.abs(p.pos.y) > this.spec.PEN_W / 2 - 3
     if (wide) base += 0.06 * Math.max(0, this.pref(p, 'cutInside')) + 0.05 * Math.max(0, this.pref(p, 'byline'))
@@ -3232,7 +3324,8 @@ export class PesMatch {
     const f = (1 - Math.exp(-k * t)) / k
     // 空中球要算上风的位移，和 updateBall 用同一套推进规则（射门同样排除在外）。
     const wind = b.z > 0.05 && b.meta?.type !== 'shot' ? this.envPhysics : null
-    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * t * t : 0
+    const windScale = wind && wind.windAccel > 0 ? this.windScaleForBall(b.meta?.from) : 1
+    const drift = wind && wind.windAccel > 0 ? 0.5 * wind.windAccel * windScale * t * t : 0
     return {
       x: b.x + b.vx * f + (wind ? wind.windX * drift : 0),
       y: b.y + b.vy * f + (wind ? wind.windY * drift : 0),
@@ -3261,7 +3354,8 @@ export class PesMatch {
     if (b.z > 0.01 || b.vz > 0.01) {
       // 判定结果已确定的射门沿用原轨迹。
       const wind = b.meta?.type === 'shot' ? null : this.envPhysics
-      advanceAirVelocity(b, dt, wind ? wind.windX * wind.windAccel : 0, wind ? wind.windY * wind.windAccel : 0)
+      const windScale = wind && wind.windAccel > 0 ? this.windScaleForBall(b.meta?.from) : 1
+      advanceAirVelocity(b, dt, wind ? wind.windX * wind.windAccel * windScale : 0, wind ? wind.windY * wind.windAccel * windScale : 0)
     } else {
       const sp = len(b.vx, b.vy)
       if (sp > 0.02) {
@@ -3345,9 +3439,10 @@ export class PesMatch {
     const claimants: PesPlayer[] = []
     let best: PesPlayer | null = null
     let bd = 1e9
-    // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1）。
-    const receptionScale = this.envPhysics.receptionScale
+    // 雨天湿球 / 雪天打滑：可控距离与「接快球」的成功率一起收缩（标准晴天为 1），经各队全天候基地与主场适应减免。
+    const baseReceptionScale = this.envPhysics.receptionScale
     for (const t of this.teams) {
+      const receptionScale = effectiveWeatherReceptionScale(baseReceptionScale, t.weatherStage, !!t.weatherHomeAdvantage)
       for (const p of t.players) {
         if (!eligible(p)) continue
         const d = dist(p.pos, b)

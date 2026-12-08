@@ -9,7 +9,7 @@ import { MatchEngine } from '../src/game/match/engine.ts'
 import { evaluateShoutReactions, SHOUT_KINDS, shoutCooldownSeconds } from '../src/game/match/shouts.ts'
 import { teamInputFromAI } from '../src/game/match/setup.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
-import { isMainAttr } from '../src/game/scale.ts'
+import { HIDDEN_ATTR_HARD_MAX, hiddenCeilingBonusFromMain, isMainAttr } from '../src/game/scale.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { trainingOptions } from '../src/game/training-calendar.ts'
 import { createTrainingSession, planTraining, trainingQualityChances } from '../src/game/training.ts'
@@ -48,7 +48,12 @@ describe('传奇教练培养', () => {
       const capped = effectiveTrainingCeilings({ ...session, legendCoachClubId: id })
       expect(legendCoachCeilingBonus(id)).toBe(bonus)
       for (const key of ALL_ATTRIBUTES) {
-        expect(capped[key]).toBe(isMainAttr(key, position === 'GK') ? Math.min(2000, base[key] + bonus) : base[key])
+        const expected = isMainAttr(key, position === 'GK')
+          ? Math.min(2000, base[key] + bonus)
+          : base[key] > 0
+            ? Math.min(HIDDEN_ATTR_HARD_MAX, Math.round((base[key] + hiddenCeilingBonusFromMain(bonus)) * 10) / 10)
+            : 0
+        expect(capped[key]).toBe(expected)
       }
     }
     expect(session.candidate.ceilings.dribbling).toBe(position === 'GK' ? 20 : 1500)

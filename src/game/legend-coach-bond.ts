@@ -66,7 +66,7 @@ export function coachBondIdsFor(
   let ids = holder?.coachBond?.season === season ? holder.coachBond.ids : undefined
   if (!ids) {
     ids = pickCoachBondIds(players)
-    if (holder) holder.coachBond = { season, ids: [...ids] }
+    if (holder && !Object.isFrozen(holder) && Object.isExtensible(holder)) holder.coachBond = { season, ids: [...ids] }
   }
   const inSquad = new Set((players ?? []).map((player) => player.id))
   return ids.filter((id) => inSquad.has(id))

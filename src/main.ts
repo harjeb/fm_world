@@ -1,4 +1,5 @@
 import './style.css'
 import './ui/player-comparison.css'
 import './ui/player-performance.css'
+import './ui/player-guide.css'
 import './ui/app.ts'

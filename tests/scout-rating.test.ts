@@ -3,7 +3,17 @@ import { DETAILED_POSITIONS } from '../src/game/detailed-positions.ts'
 import { ROLES_BY_PITCH_POSITION, roleFit } from '../src/game/data/roles.ts'
 import { attrStorage } from '../src/game/scale.ts'
 import { FIELD_ATTRIBUTES, GK_ATTRIBUTES, type AttrKey, type DetailedPosition } from '../src/game/types.ts'
-import { leaguePositionSubjects, positionReferences, positionRelativeRating, preferredPositionRatings, preferredRatingsWithReferences, type ScoutSubject } from '../src/game/scout-rating.ts'
+import {
+  baseScoutSubject,
+  leaguePositionSubjects,
+  positionReferences,
+  positionRelativeRating,
+  preferredPositionRatings,
+  preferredRatingsWithReferences,
+  scoutReportRatingBasis,
+  type ScoutSubject,
+} from '../src/game/scout-rating.ts'
+import { untrainedPlayer } from '../src/game/cards.ts'
 import { createInitialGame } from '../src/game/state.ts'
 
 function player(rating = 60, position: DetailedPosition = 'CF', gk = false): ScoutSubject {
@@ -112,5 +122,25 @@ describe('position-relative scout ratings', () => {
     const p = player(60); p.detailedPositions!.CMF = 80
     const cmf = player(50, 'CMF')
     expect(preferredPositionRatings(p, [p, cmf]).map(x => x.position)).toEqual(['CF', 'CMF'])
+  })
+
+  it('supports comparing untrained targets against league base snapshots without mixing trained cards', () => {
+    const game = createInitialGame(783)
+    for (const p of [...game.roster, ...game.aiTeams.flatMap(t => t.players)]) {
+      for (const k of [...FIELD_ATTRIBUTES, ...GK_ATTRIBUTES] as AttrKey[]) {
+        const gk = p.positions.GK > 0
+        if (!gk && GK_ATTRIBUTES.includes(k as any)) continue
+        p.baseAttrs[k] = attrStorage(k, 38, gk)
+        p.attrs[k] = attrStorage(k, 100, gk)
+      }
+      p.version = 1
+    }
+    const baseTarget = player(45, 'CF')
+    expect(preferredRatingsWithReferences(baseTarget, positionReferences(leaguePositionSubjects(game, 'current')))[0]!.stars).toBe(1)
+    expect(preferredRatingsWithReferences(baseTarget, positionReferences(leaguePositionSubjects(game, 'base')))[0]!.stars).toBe(5)
+    expect(leaguePositionSubjects(game, 'base')[0]).toEqual(baseScoutSubject(untrainedPlayer(game.roster[0])))
+    expect(scoutReportRatingBasis('club')).toBe('current')
+    expect(scoutReportRatingBasis('market')).toBe('base')
+    expect(scoutReportRatingBasis('transfer')).toBe('base')
   })
 })

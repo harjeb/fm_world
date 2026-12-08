@@ -361,15 +361,15 @@ export function creditTransferSale(_game: GameState, _proceeds: number): number 
   return 0
 }
 
-/** 签约新援前的每轮工资帽校验；青训球员或阵容不足最低人数时豁免。 */
-export function checkWageCapForSigning(
+/** 按已知每轮薪资校验签约后的工资帽；青训球员或阵容不足最低人数时豁免。 */
+export function checkWageCapForAmount(
   game: GameState,
-  player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'youthOrigin' | 'starKey'>,
+  incomingWage: number,
+  exempt = false,
 ): { ok: true } | { ok: false; error: string } {
   const cap = boardEffectiveWageCap(game)
   if (cap === null) return { ok: true }
-  if (player.youthOrigin || game.roster.length < MIN_SQUAD) return { ok: true }
-  const incomingWage = wageForPlayer(player as Player)
+  if (exempt || game.roster.length < MIN_SQUAD) return { ok: true }
   const currentBill = worldWageBill(game)
   const projected = currentBill + incomingWage
   if (projected > cap) {
@@ -379,6 +379,14 @@ export function checkWageCapForSigning(
     }
   }
   return { ok: true }
+}
+
+/** 签约新援前的每轮工资帽校验；青训球员或阵容不足最低人数时豁免。 */
+export function checkWageCapForSigning(
+  game: GameState,
+  player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'youthOrigin' | 'starKey'>,
+): { ok: true } | { ok: false; error: string } {
+  return checkWageCapForAmount(game, wageForPlayer(player as Player), !!player.youthOrigin)
 }
 
 /** 续约涨薪前的工资帽校验；未涨薪时放行。 */
@@ -438,10 +446,17 @@ function targetPairForRank(tier: TierId, powerRank: number, totalClubs: number):
   }
   const d2 = tier === 'division2'
 
-  // 每 6 个排名为一组（1–6 / 7–12 / 13–20），最弱档稳妥止步前 17（不提供 19–20 目标）。
-  if (rank20 <= 6) return buildTargets(1, 3, 6, 'final', 'sf', 'qf')
-  if (rank20 <= 12) return buildTargets(5, 9, 12, 'qf', 'r16', 'qualified')
-  return buildTargets(10, 14, 17, d2 ? 'qualified' : 'r16', d2 ? 'none' : 'qualified', 'none')
+  // 按战力排位平滑映射并保留容错（20 队基准）：
+  // - 稳妥档比当前战力排位多给 5 名容错（如第 6 名→前 11，保级线前 17 封顶）；
+  // - 基准档比当前战力排位多给 2 名容错（第 1 名→前 3，第 6 名→前 8，最松止步前 15）；
+  // - 野心档要求高于当前战力 2 名（第 1–3 名→第 1，第 6 名→前 4，最松止步前 12）。
+  const safe20 = clamp(rank20 + 5, 6, 17)
+  const exp20 = clamp(rank20 + 2, 3, 15)
+  const amb20 = clamp(rank20 - 2, 1, 12)
+  if (rank20 <= 3) return buildTargets(amb20, exp20, safe20, 'final', 'sf', 'qf')
+  if (rank20 <= 6) return buildTargets(amb20, exp20, safe20, 'sf', 'qf', d2 ? 'qualified' : 'r16')
+  if (rank20 <= 12) return buildTargets(amb20, exp20, safe20, 'qf', 'r16', d2 ? 'none' : 'qualified')
+  return buildTargets(amb20, exp20, safe20, d2 ? 'qualified' : 'r16', d2 ? 'none' : 'qualified', 'none')
 }
 
 /**
@@ -1477,6 +1492,14 @@ export function recalibrateActiveBoardMandate(
       mandate.cupTarget = nextCup
       changed = true
     }
+  }
+  if (
+    mandate.previewTargetBeforeRoll
+    && mandate.previewTargetBeforeRoll.leagueTarget === mandate.leagueTarget
+    && mandate.previewTargetBeforeRoll.cupTarget === mandate.cupTarget
+  ) {
+    delete mandate.previewTargetBeforeRoll
+    changed = true
   }
   return changed
 }

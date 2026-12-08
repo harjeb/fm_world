@@ -38,6 +38,7 @@ import {
   transferRetentionRate,
   type OldBoardSeasonContext,
 } from '../src/game/board.ts'
+import { lineupRating } from '../src/game/club-rating.ts'
 import { economyOf, facilityUpgradeCost, upgradeFacility } from '../src/game/economy.ts'
 import { bestMarketValue, buyFreeAgent, listPlayer, renewContract, settleMarket } from '../src/game/market.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
@@ -192,8 +193,8 @@ describe('董事会核心公式与目标生成', () => {
     expect(transferRetentionRate(80)).toBe(0.85)
   })
 
-  it('按球队真实 RANK 动态定档：弱队不要求保底 6 强，同档/大差距不被误归为争冠档，且支持旧档温和重校准', () => {
-    // 1. 全 20 排位三档严格递进且随排位单调放宽，RANK 最低队（19–20）稳妥仅需前 19（绝非保底 6 强）
+  it('按球队真实 RANK 动态定档：弱队不要求保底 6 强，各排位稳妥档均带容错，且支持旧档温和重校准', () => {
+    // 1. 全 20 排位三档严格递进且随排位单调放宽，前 12 名稳妥档均比战力排位多留 5 名容错（保级线前 17 封顶）
     let prevAmb = 0
     let prevExp = 0
     let prevSafe = 0
@@ -204,22 +205,40 @@ describe('董事会核心公式与目标生成', () => {
       expect(ambitious.leagueTarget).toBeGreaterThanOrEqual(prevAmb)
       expect(expected.leagueTarget).toBeGreaterThanOrEqual(prevExp)
       expect(safe.leagueTarget).toBeGreaterThanOrEqual(prevSafe)
+      if (r <= 12) {
+        expect(safe.leagueTarget).toBe(Math.min(17, r + 5))
+        expect(expected.leagueTarget).toBe(Math.min(15, Math.max(3, r + 2)))
+      }
       prevAmb = ambitious.leagueTarget
       prevExp = expected.leagueTarget
       prevSafe = safe.leagueTarget
     }
 
-    const topGroup = buildBoardGoalOptions('champions', 6, 20, BOARD_INITIAL_CONFIDENCE)
-    expect(topGroup.map((o) => o.leagueTarget)).toEqual([6, 3, 1])
+    const rank1 = buildBoardGoalOptions('champions', 1, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(rank1.map((o) => o.leagueTarget)).toEqual([6, 3, 1])
+    expect(rank1.map((o) => o.cupTarget)).toEqual(['qf', 'sf', 'final'])
+
+    const rank6 = buildBoardGoalOptions('champions', 6, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(rank6.map((o) => o.leagueTarget)).toEqual([11, 8, 4])
+    expect(rank6.map((o) => o.cupTarget)).toEqual(['r16', 'qf', 'sf'])
+
+    const rank6D2 = buildBoardGoalOptions('division2', 6, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(rank6D2.map((o) => o.leagueTarget)).toEqual([11, 8, 4])
+    expect(rank6D2.map((o) => o.cupTarget)).toEqual(['qualified', 'qf', 'sf'])
 
     const midGroup = buildBoardGoalOptions('champions', 10, 20, BOARD_INITIAL_CONFIDENCE)
-    expect(midGroup.map((o) => o.leagueTarget)).toEqual([12, 9, 5])
+    expect(midGroup.map((o) => o.leagueTarget)).toEqual([15, 12, 8])
+    expect(midGroup.map((o) => o.cupTarget)).toEqual(['qualified', 'r16', 'qf'])
+
+    const midGroupD2 = buildBoardGoalOptions('division2', 10, 20, BOARD_INITIAL_CONFIDENCE)
+    expect(midGroupD2.map((o) => o.leagueTarget)).toEqual([15, 12, 8])
+    expect(midGroupD2.map((o) => o.cupTarget)).toEqual(['none', 'r16', 'qf'])
 
     const lowerGroup = buildBoardGoalOptions('champions', 16, 20, BOARD_INITIAL_CONFIDENCE)
-    expect(lowerGroup.map((o) => o.leagueTarget)).toEqual([17, 14, 10])
+    expect(lowerGroup.map((o) => o.leagueTarget)).toEqual([17, 15, 12])
 
     const bottom20 = buildBoardGoalOptions('champions', 20, 20, BOARD_INITIAL_CONFIDENCE)
-    expect(bottom20.map((o) => o.leagueTarget)).toEqual([17, 14, 10])
+    expect(bottom20.map((o) => o.leagueTarget)).toEqual([17, 15, 12])
     expect(bottom20.every((o) => o.leagueTarget <= 17)).toBe(true)
     expect(bottom20.find((o) => o.ambition === 'safe')!.cupTarget).toBe('none')
     expect(bottom20.find((o) => o.ambition === 'expected')!.cupTarget).toBe('qualified')
@@ -269,6 +288,31 @@ describe('董事会核心公式与目标生成', () => {
     const lowRatings: Record<string, number> = Object.fromEntries(weakGame.aiTeams.map((t) => [t.id, 100]))
     recalibrateActiveBoardMandate(weakGame, undefined, lowRatings)
     expect(weakMandate.leagueTarget).toBe(16)
+
+    // 未锁定第 1 轮第 6 名旧档（前 6 / 8 强）重校准后放宽到前 11 / 16 强，且不动预算、若与旧预览一致则清除提示
+    const rank6Game = makeSeason2Game('division1', 'safe', 910)
+    const rank6Mandate = rank6Game.board!.current!
+    const myRating = lineupRating(rank6Game.roster, rank6Game.lineup, rank6Game.cards)
+    rank6Mandate.powerRank = 6
+    rank6Mandate.leagueTarget = 6
+    rank6Mandate.cupTarget = 'qf'
+    rank6Mandate.locked = false
+    rank6Mandate.previewTargetBeforeRoll = { powerRank: 6, leagueTarget: 11, cupTarget: 'r16' }
+    const savedR6Transfer = rank6Mandate.transferBudget
+    const savedR6Facility = rank6Mandate.facilityBudget
+    const savedR6Wage = rank6Mandate.wageCap
+    const rank6Ratings: Record<string, number> = Object.fromEntries(
+      rank6Game.aiTeams.map((t, idx) => [t.id, idx < 5 ? Math.round(myRating * 1.1) : Math.max(100, Math.round(myRating * 0.85))]),
+    )
+    expect(recalibrateActiveBoardMandate(rank6Game, undefined, rank6Ratings)).toBe(true)
+    expect(rank6Mandate.powerRank).toBe(6)
+    expect(rank6Mandate.leagueTarget).toBe(11)
+    expect(rank6Mandate.cupTarget).toBe('r16')
+    expect(rank6Mandate.options.map((o) => o.leagueTarget)).toEqual([11, 8, 4])
+    expect(rank6Mandate.previewTargetBeforeRoll).toBeUndefined()
+    expect(rank6Mandate.transferBudget).toBe(savedR6Transfer)
+    expect(rank6Mandate.facilityBudget).toBe(savedR6Facility)
+    expect(rank6Mandate.wageCap).toBe(savedR6Wage)
   })
 
   it('杯赛战绩阶段解析覆盖未入围到夺冠全部阶段', () => {
@@ -937,7 +981,7 @@ describe('赛季末考核奖惩与下赛季预算变化', () => {
     expect(game.board!.offseasonPreview?.promotionPowerRank).toBe(1)
     expect(game.board!.offseasonPreview?.promotionOptions?.find((o) => o.ambition === 'ambitious')?.leagueTarget).toBe(1)
 
-    // 若休赛期预览时尚未拿到对手数据（兜底为前 10 名），换季进入精英后实测第 1 名：应记录 previewTargetBeforeRoll 并在 UI 提醒
+    // 若休赛期预览时尚未拿到对手数据（兜底为前 12 名），换季进入精英后实测第 1 名：应记录 previewTargetBeforeRoll 并在 UI 提醒
     const shiftGame = structuredClone(game)
     shiftGame.board!.offseasonPreview = undefined
     refreshOffseasonBoardPreview(shiftGame, clubId)
@@ -959,14 +1003,14 @@ describe('赛季末考核奖惩与下赛季预算变化', () => {
     expect(rolled.mandate?.leagueTarget).toBe(1)
     expect(rolled.mandate?.previewTargetBeforeRoll).toEqual({
       powerRank: 16,
-      leagueTarget: 10,
+      leagueTarget: 12,
       cupTarget: 'r16',
     })
 
     setGame(shiftGame)
     ui.clubTab = 'board'
     expect(renderClub()).toContain('换季分完组后战力排位变化，开季目标已按新分区重算')
-    expect(renderHome()).toContain('换季分完组后目标由前 10 名调整为前 1 名')
+    expect(renderHome()).toContain('换季分完组后目标由前 12 名调整为前 1 名')
 
     // 玩家在第 1 轮改选档位后，变动提醒自动清除
     expect(chooseBoardAmbition(shiftGame, 'expected', { scope: 'current' }).ok).toBe(true)
@@ -1205,8 +1249,31 @@ describe('联机服务器董事会接口与权威防篡改', () => {
       body: JSON.stringify({ game: tampered, baseRevision: upBody.revision }),
     })
     expect(put.status).toBe(200)
-    const reloaded = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState }
+    const reloaded = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState; revision: number }
     expect(reloaded.game.board?.confidence ?? 60).not.toBe(100)
+
+    // PUT /api/game 不允许旧页面（stageVersion 过低或建筑阶段低于服务端）回退已升级的设施
+    const staleVersion = structuredClone(reloaded.game)
+    staleVersion.economy = { ...staleVersion.economy!, stageVersion: 3, medical: 1 }
+    const staleRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ game: staleVersion, baseRevision: reloaded.revision }),
+    })
+    expect(staleRes.status).toBe(409)
+
+    const droppedFacility = structuredClone(reloaded.game)
+    droppedFacility.economy = { ...droppedFacility.economy!, medical: 1 }
+    const dropRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ game: droppedFacility, baseRevision: reloaded.revision }),
+    })
+    expect(dropRes.status).toBe(409)
+
+    const afterReject = await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState }
+    expect(afterReject.game.economy?.medical).toBe(3)
+    expect(afterReject.game.economy?.stageVersion).toBe(4)
 
     // Agent API /api/agent/state 包含 board 视图
     const tok = await (await fetch(`${base}/api/agent/token`, { method: 'POST', headers })).json() as { token: string }

@@ -26,6 +26,7 @@ import { STYLES_REV3 } from '../src/game/pes/tactics.ts'
 import { chatState, onlineState } from '../src/online.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, chatMentionDraft, chatMentionTokens, matchChatMentionNames } from '../src/game/chat-mentions.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
+import { attrBarHtml, attributeRadar } from '../src/ui/components.ts'
 import { game as uiGame, setGame, ui } from '../src/ui/state.ts'
 import { ensureAchievements } from '../src/game/achievements.ts'
 
@@ -113,12 +114,12 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(chatMentionDraft('hi @', 4)?.query).toBe('')
   })
 
-  it('按完整球队名匹配 @，支持空格、标点和单字队名', () => {
-    const names = ['蓝月', '蓝月 联队', '星·海FC', '光', '小助手']
-    const text = '看下 @蓝月 联队，＠星·海fc！@光 @蓝月联队 @蓝月-其他 @光华 alice@光'
+  it('按完整球队名匹配 @，支持空格、标点和单字队名，并允许 @小助手 后紧跟问题正文', () => {
+    const names = ['蓝月', '蓝月 联队', '星·海FC', '光', '小助手', '小助手Pro']
+    const text = '看下 @蓝月 联队，＠星·海fc！@光 @蓝月联队 @蓝月-其他 @光华 alice@光 @小助手在线人数 @小助手Pro 在线'
     const mentions = matchChatMentionNames(text, names)
-    expect(mentions.map(mention => mention.name)).toEqual(['蓝月 联队', '星·海FC', '光'])
-    expect(mentions.map(mention => text.slice(mention.start, mention.end))).toEqual(['@蓝月 联队', '＠星·海fc', '@光'])
+    expect(mentions.map(mention => mention.name)).toEqual(['蓝月 联队', '星·海FC', '光', '小助手', '小助手Pro'])
+    expect(mentions.map(mention => text.slice(mention.start, mention.end))).toEqual(['@蓝月 联队', '＠星·海fc', '@光', '@小助手', '@小助手Pro'])
     expect(chatMentionDraft('问 @蓝月 联', 7, names)?.query).toBe('蓝月 联')
     expect(chatMentionDraft('@蓝月 联队 你好', 9, names)).toBeNull()
   })
@@ -535,9 +536,21 @@ describe('全服聊天（纯函数与服务端）', () => {
       body: JSON.stringify({ text: '@小助手 现在有多少人在线？' }),
     })
     expect(askOnline.status).toBe(200)
+    const askOnlineBody = await askOnline.json() as { messages: Array<{ accountId: string; text: string }> }
+    expect(askOnlineBody.messages.some(m => m.accountId === CHAT_ASSISTANT_ID && m.text.includes('目前有 1 名玩家在线'))).toBe(true)
     const onlineReply = await readSseUntil(reader, data => data.type === 'chat' && data.message?.accountId === CHAT_ASSISTANT_ID, renamedSnap.rest)
     expect(onlineReply.data.message.text).toBe('@皇家北极星 目前有 1 名玩家在线（按保持游戏连接的账号去重）。')
     expect(onlineReply.data.message.mentions[0].accountId).toBe(alice.user.id)
+
+    // 即使不加空格（@小助手在线人数），也能正常识别并立即在响应中返回小助手回复
+    clock += CHAT_COOLDOWN_MS + 100
+    const noSpaceAsk = await fetch(`${base}/api/chat`, {
+      method: 'POST', headers: { Authorization: `Bearer ${alice.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '@小助手在线人数' }),
+    })
+    expect(noSpaceAsk.status).toBe(200)
+    const noSpaceBody = await noSpaceAsk.json() as { messages: Array<{ accountId: string; text: string }> }
+    expect(noSpaceBody.messages.filter(m => m.accountId === CHAT_ASSISTANT_ID).length).toBeGreaterThanOrEqual(2)
 
     sseController.abort()
   })
@@ -1158,6 +1171,154 @@ describe('全服聊天（纯函数与服务端）', () => {
       chatState.messages = prevMessages
       onlineState.status = prevStatus
       onlineState.user = prevUser
+    }
+  })
+
+  it('2000 突破属性在雷达图与属性条中按 2000 上限渲染，不飞出外圈且保留 1531 与 2000 差异', async () => {
+    const { renderDetailOverlay } = await import('../src/ui/screens/overlays.ts')
+    const { publicPlayerPanel } = await import('../src/ui/club-view.ts')
+    const game = createInitialGame(9901)
+    const star = structuredClone(game.roster.find((p) => p.positions.GK === 0)!)
+    star.attrs = {
+      ...star.attrs,
+      passing: 2000,
+      shooting: 1975,
+      dribbling: 2000,
+      tackling: 1715,
+      strength: 1695,
+      speed: 1531,
+      acceleration: 1895,
+    }
+    const prevGame = uiGame
+    const prevPreview = ui.chatPreviewMsgId
+    const prevDetail = ui.detailPlayerId
+    const prevMessages = chatState.messages
+    try {
+      // 1500 以内默认封顶为 1500 外圈 + 刻度，不绘制突破外延层或溢出进度条
+      const baseOnlyAttrs = {
+        passing: 1500,
+        shooting: 1480,
+        dribbling: 1200,
+        tackling: 1000,
+        strength: 950,
+        speed: 1300,
+        acceleration: 1400,
+      }
+      const normalRadar = attributeRadar({ attrs: baseOnlyAttrs, positions: star.positions }, undefined, 200)
+      expect(normalRadar).toContain('>500<')
+      expect(normalRadar).toContain('>1000<')
+      expect(normalRadar).toContain('>1500<')
+      expect(normalRadar).not.toContain('radar-grid-over')
+      expect(normalRadar).not.toContain('radar-over-fill')
+      expect(normalRadar).not.toContain('>2000<')
+      expect(attrBarHtml('attr-bar', 'passing', 1500, false)).toBe('<span class="attr-bar"><i style="width:100.0%"></i></span>')
+      expect(attrBarHtml('attr-bar', 'shooting', 1480, false)).toBe('<span class="attr-bar"><i style="width:98.7%"></i></span>')
+
+      star.attrs = {
+        ...star.attrs,
+        passing: 2000,
+        shooting: 1975,
+        dribbling: 2000,
+        tackling: 1715,
+        strength: 1480,
+        speed: 1531,
+        acceleration: 1895,
+      }
+      game.roster[0] = star
+      setGame(game)
+      const msg: ChatMessage = {
+        id: 'card-overflow-check',
+        accountId: 'a1',
+        username: 'tester',
+        clubId: 'c1',
+        clubName: '测试队',
+        clubColor: '#cdf33f',
+        text: '晒卡',
+        at: 1000,
+        share: {
+          kind: 'card',
+          cardId: 'card-1',
+          playerId: star.id,
+          playerName: star.name,
+          cardTitle: '卡 2',
+          routeId: 'target_pivot',
+          ca: 1550.4,
+          country: star.country,
+          age: star.age,
+          positions: star.positions,
+          attrs: {
+            passing: 2000,
+            shooting: 1975,
+            dribbling: 2000,
+            tackling: 1715,
+            strength: 1480,
+            speed: 1531,
+            acceleration: 1895,
+          },
+          skills: [...star.skills],
+          skillTiers: star.skillTiers,
+        },
+      }
+      chatState.messages = [msg]
+      ui.chatPreviewMsgId = msg.id
+      const shareHtml = renderChatShareModal()
+      expect(shareHtml).toContain('radar-grid-cap')
+      expect(shareHtml).toContain('radar-grid-over')
+      expect(shareHtml).toContain('radar-over-fill')
+      expect(shareHtml).toContain('radar-over-edge')
+      expect(shareHtml).toContain('>500<')
+      expect(shareHtml).toContain('>1000<')
+      expect(shareHtml).toContain('>1500<')
+      expect(shareHtml).toContain('>2000<')
+      // 底条在 1500 封顶（1480 仅 98.7%），超出 1500 的用第二色 .attr-over 叠加显示
+      expect(shareHtml).toContain('<i style="width:98.7%"></i></span>')
+      expect(shareHtml).toContain('<i style="width:100.0%"></i><i class="attr-over" style="width:100.0%"></i>')
+      expect(shareHtml).toContain('<i style="width:100.0%"></i><i class="attr-over" style="width:95.0%"></i>')
+      expect(shareHtml).toContain('<i style="width:100.0%"></i><i class="attr-over" style="width:6.2%"></i>')
+
+      // 验证雷达图 size=200 (center=100, radius=53, OVER_SCALE=1.2) 中 6 个突破点用 .radar-dot-over，1 个未突破点用 .radar-dot，且与 1.5*radius (79.5) 处的文字留出清晰边距
+      const overDots = [...shareHtml.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="3" class="radar-dot radar-dot-over"/g)]
+      const baseDots = [...shareHtml.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="3" class="radar-dot"/g)]
+      expect(overDots).toHaveLength(6)
+      expect(baseDots).toHaveLength(1)
+      for (const [, cx, cy] of [...overDots, ...baseDots]) {
+        const dist = Math.hypot(Number(cx) - 100, Number(cy) - 100)
+        expect(dist).toBeLessThanOrEqual(53 * 1.2 + 0.1)
+      }
+
+      ui.detailPlayerId = star.id
+      const detailHtml = renderDetailOverlay()
+      expect(detailHtml).toContain('radar-over-fill')
+      expect(detailHtml).toContain('<i style="width:98.7%"></i></span>')
+      expect(detailHtml).toContain('<i class="attr-over" style="width:100.0%"></i>')
+      expect(detailHtml).toContain('<i class="attr-over" style="width:6.2%"></i>')
+
+      const publicHtml = publicPlayerPanel({
+        id: star.id,
+        name: star.name,
+        enName: star.enName,
+        country: star.country,
+        era: star.era,
+        age: star.age,
+        foot: star.foot,
+        height: star.height,
+        positions: star.positions,
+        detailedPositions: star.detailedPositions,
+        attrs: star.attrs,
+        traitId: star.traitId,
+        skills: star.skills,
+        skillTiers: star.skillTiers,
+        ca: 1550.4,
+      })
+      expect(publicHtml).toContain('radar-over-fill')
+      expect(publicHtml).toContain('<i style="width:98.7%"></i></span>')
+      expect(publicHtml).toContain('<i class="attr-over" style="width:100.0%"></i>')
+      expect(publicHtml).toContain('<i class="attr-over" style="width:6.2%"></i>')
+    } finally {
+      setGame(prevGame)
+      ui.chatPreviewMsgId = prevPreview
+      ui.detailPlayerId = prevDetail
+      chatState.messages = prevMessages
     }
   })
 })

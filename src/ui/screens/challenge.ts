@@ -1,6 +1,7 @@
 import type { AITeam, MatchRecord } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
-import { mainAttrsFor } from '../../game/rating.ts'
+import { attrHardLimit, mainAttrsFor } from '../../game/rating.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR, MAX_TOTAL_CEILING_BONUS, playerAttrBreakthroughCount, remainingCeilingBonusRoom } from '../../game/peak-milestones.ts'
 import { attrLabel } from '../../game/data/attributes.ts'
 import { CLASSIC_LEGEND_TEAMS, LEGEND_TEAMS, SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS, isHighLegendTier } from '../../game/data/legend-teams.ts'
 import { legendTeamById } from '../../game/legend.ts'
@@ -26,13 +27,13 @@ import { clubRatings, lineupRating } from '../../game/club-rating.ts'
 import { pveContentReady } from '../../game/pve-content.ts'
 import { assetUrl, bookArt, bookTitle, breakthroughCardArt, caHeat, clubName, icon, styledClubName, pageHead, panel, recordResult, resultPill, tag, tile } from '../components.ts'
 import { tipAttrs } from '../tooltip.ts'
-import { aiTeamTacticLabel, countdownText, esc, playerCA, skillName } from '../format.ts'
+import { aiTeamTacticLabel, countdownText, esc, kickoffTimeLabel, playerCA, skillName } from '../format.ts'
 import { divisionRatings } from '../club-view.ts'
 import { starRating } from '../stars.ts'
 import { game, ui } from '../state.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { inPostseason, PLAYER_TEAM_ID } from '../../game/season.ts'
-import { featuredEventForSeason, isSeasonEventsOpen } from '../../game/events/season-events.ts'
+import { draftEventUnlockAt, featuredEventForSeason, isDraftEventUnlocked, isSeasonEventsOpen } from '../../game/events/season-events.ts'
 import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { DEFAULT_FORMATION, FORMATIONS } from '../../game/data/formations.ts'
 import { coreNames, pveRoster, pveTeamButton } from '../pve-details.ts'
@@ -193,11 +194,19 @@ function peakBreakthroughPanel(): string {
   const player = game.roster.find((item) => item.id === ui.peakCardPlayerId) ?? game.roster[0]
   if (!player) return ''
   ui.peakCardPlayerId = player.id
-  const attrs = mainAttrsFor(player.positions.GK > 0)
+  const gk = player.positions.GK > 0
+  const attrs = mainAttrsFor(gk)
   if (!ui.peakCardAttr || !attrs.includes(ui.peakCardAttr)) ui.peakCardAttr = attrs[0]
-  return panel(`属性突破卡 <small>${cards}</small>`, `<div class="breakthrough-box">${breakthroughCardArt(76)}<div class="breakthrough-body"><p class="hint">每张卡让一名球员的一项主属性上限 +100；只加上限，不直接加当前属性。</p>
+  return panel(`属性突破卡 <small>${cards}</small>`, `<div class="breakthrough-box">${breakthroughCardArt(76)}<div class="breakthrough-body"><p class="hint">每张卡让一名球员的一项主属性上限 +100（硬顶 2000）；只加上限，不直接加当前属性。每名球员每项主属性最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与商店属性突破书共享），且全部上限奖励合计封顶 +${MAX_TOTAL_CEILING_BONUS}。</p>
     <div class="form-row"><label for="peak-card-player">球员</label><select id="peak-card-player" data-peak-card-player>${game.roster.map((item) => `<option value="${esc(item.id)}" ${item.id === player.id ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select></div>
-    <div class="form-row"><label for="peak-card-attr">属性</label><select id="peak-card-attr" data-peak-card-attr>${attrs.map((key) => `<option value="${key}" ${key === ui.peakCardAttr ? 'selected' : ''}>${esc(attrLabel(key))}</option>`).join('')}</select></div>
+    <div class="form-row"><label for="peak-card-attr">属性</label><select id="peak-card-attr" data-peak-card-attr>${attrs.map((key) => {
+      const hard = attrHardLimit(key, gk)
+      const cap = Number.isFinite(player.ceilings?.[key]) && player.ceilings[key] > 0 ? player.ceilings[key] : hard
+      const used = playerAttrBreakthroughCount(player, key)
+      const room = remainingCeilingBonusRoom(game, player, key)
+      const roomNote = room <= 0 ? ` · 已达 +${MAX_TOTAL_CEILING_BONUS} 总顶` : room < 100 ? ` · 余 +${room}` : ''
+      return `<option value="${key}" ${key === ui.peakCardAttr ? 'selected' : ''}>${esc(attrLabel(key))}（上限 ${Math.round(cap)} · 已突破 ${used}/${MAX_ATTR_BREAKTHROUGHS_PER_ATTR}${roomNote}）</option>`
+    }).join('')}</select></div>
     <button class="btn primary" data-action="use-peak-card" ${game.activeMatch ? 'disabled' : ''}>使用 1 张</button></div></div>`, { flush: true })
 }
 
@@ -326,6 +335,11 @@ export function renderChallenge(): string {
   const loaded = mode === 'friendly' || (mode === 'cup' ? !game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === game.season.index : pveContentReady())
   const body = !loaded ? '<p class="banner info" role="status">正在加载对手名单，请稍候；加载失败时可重新选择此模式。</p>' : mode === 'friendly' ? renderFriendly() : mode === 'legend' ? renderLegend() : mode === 'cup' ? renderCup() : renderPeak()
   const banner = MODE_BANNER[mode]
+  const challengeNow = isOnlineMode() ? serverNow() : Date.now()
+  const draftUnlockAt = draftEventUnlockAt(game)
+  const draftBanner = isDraftEventUnlocked(game, challengeNow) || draftUnlockAt === undefined
+    ? `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（2D TCG 八人轮抽瑞士轮）</strong><button class="btn primary" data-nav="events">打开星秀轮抽杯</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>8 人传包轮抽 · 4 轮瑞士轮 · 满练成品卡公平竞技</small></div>`
+    : `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（北京时间 ${esc(kickoffTimeLabel(draftUnlockAt))} 正式解锁）</strong><button class="btn" data-nav="events">查看活动预告</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>将于第 ${game.season.index} 赛季开赛时间准时开放轮抽</small></div>`
   return `${pageHead({
     kicker: '挑战 · 纯 PvE',
     title: MODE_LABEL[mode],
@@ -337,7 +351,7 @@ export function renderChallenge(): string {
     ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'classic'
       ? '<div class="toolbar"><strong>02 经典国家队杯</strong><button class="btn primary" data-nav="events">打开活动赛程</button><small>固定国家队 · 小组赛与淘汰赛</small></div>'
       : featuredEventForSeason(game.season.index) === 'draft'
-      ? `<div class="toolbar"><strong>S${game.season.index} · 星秀轮抽杯（2D TCG 八人轮抽瑞士轮）</strong><button class="btn primary" data-nav="events">打开星秀轮抽杯</button><button class="btn" data-action="penalty-training">3D 点球练习场</button><small>8 人传包轮抽 · 4 轮瑞士轮 · 满练成品卡公平竞技</small></div>`
+        ? draftBanner
       : '<div class="toolbar"><strong>S3 · 十二码之夜（3D 点球活动）</strong><button class="btn" data-action="penalty-training">进入 3D 点球训练场</button><button class="btn primary" data-nav="events">打开点球活动</button><small>支持无门将空门与本季环境自由练习</small></div>') : ''}
     <div class="seg challenge-mode-tabs" aria-label="挑战模式">${(Object.keys(MODE_LABEL) as (keyof typeof MODE_LABEL)[]).filter(key => !seasonCupsEnabled || key !== 'cup').map((key) => `<button data-challenge-mode="${key}" class="${key === mode ? 'active' : ''}">${MODE_LABEL[key]}</button>`).join('')}</div>
     ${body}${loaded ? selectedRoster() : ''}`

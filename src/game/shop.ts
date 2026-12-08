@@ -1,5 +1,8 @@
 import { KIT_TEMPLATES, unlockKitTemplate } from './club-cosmetics.ts'
-import type { GameState, LegendBook, ShopState, TierId } from './types.ts'
+import type { AttrKey, GameState, LegendBook, ShopState, TierId } from './types.ts'
+import { ATTR_META } from './data/attributes.ts'
+import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from './scale.ts'
+import { MAX_ATTR_BREAKTHROUGHS_PER_ATTR } from './peak-milestones.ts'
 import {
   SHOP_BASE_AUX_CATALOG_IDS,
   SHOP_BASE_GK_SKILL_IDS,
@@ -13,6 +16,7 @@ import {
   type ShopSkillScope,
 } from './data/shop-skills.ts'
 import { SHOP_DEBUFF_AUX_IDS, SHOP_DEBUFF_FIRST_SEASON, SHOP_DEBUFF_GK_IDS, SHOP_DEBUFF_OUTFIELD_IDS } from './data/shop-debuff-skills.ts'
+import { SHOP_INJURY_AUX_IDS, SHOP_INJURY_FIRST_SEASON } from './data/shop-injury-skills.ts'
 import { addLegendBook, ensureLegendBooks, hasBookAtOrAbove } from './legend-books.ts'
 import { derivedRng } from './rng.ts'
 
@@ -146,7 +150,7 @@ function buildCategorySeason<T extends string>(
   worldSeed: number,
   label: string,
   targetSeason: number,
-  launch: { season: number; ids: readonly T[] },
+  launch: { season: number; ids: readonly T[] } | readonly { season: number; ids: readonly T[] }[],
 ): { id: T; isDebut: boolean }[] {
   const baseOrder = cycleOrder(basePool, worldSeed, label, 0, perSeason)
   const history: T[][] = []
@@ -173,11 +177,13 @@ function buildCategorySeason<T extends string>(
   let debutQueue = shuffleWith<T>([...remainingBase, ...reservePool], derivedRng(worldSeed, `${label}-reserve-debut`))
   const fullPool: T[] = [...basePool, ...reservePool]
   const rerunCount = Math.floor(perSeason / 2)
+  const launches = Array.isArray(launch) ? launch : [launch]
 
   for (let s = 4; s <= targetSeason; s++) {
-    if (s === launch.season) {
-      fullPool.push(...launch.ids)
-      debutQueue = shuffleWith([...debutQueue, ...launch.ids], derivedRng(worldSeed, `${label}-debut-expansion`, s))
+    const launched = launches.filter((item) => item.season === s).flatMap((item) => item.ids)
+    if (launched.length > 0) {
+      fullPool.push(...launched)
+      debutQueue = shuffleWith([...debutQueue, ...launched], derivedRng(worldSeed, `${label}-debut-expansion`, s))
     }
     const prev = new Set(history[s - 1] ?? [])
     const source = history[s - 3] ?? []
@@ -267,7 +273,10 @@ export function shopCatalog(worldSeed: number, seasonIndex: number): ShopOffer[]
     worldSeed,
     'shop-aux-cycle',
     season,
-    { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_AUX_IDS },
+    [
+      { season: SHOP_DEBUFF_FIRST_SEASON, ids: SHOP_DEBUFF_AUX_IDS },
+      { season: SHOP_INJURY_FIRST_SEASON, ids: SHOP_INJURY_AUX_IDS },
+    ],
   )
 
   const mainOffers: ShopOffer[] = [...outfield, ...gk].map(({ id, isDebut }) => ({
@@ -411,11 +420,71 @@ export function buyShopBook(game: GameState, skillId: string): ShopBuyResult {
 export const SHOP_TICKET_OFFERS = {
   youth_refresh_ticket: { name: '青训招募刷新券', price: 150, cap: 4, field: 'youthRefreshTickets', description: '剩余签约名额时，刷新本期招募候选人，保留未签约的补偿候选。' },
   minor_injury_heal_ticket: { name: '轻伤快速理疗券', price: 120, cap: 3, field: 'minorInjuryHealTickets', description: '赛前锁阵窗口外，可让一线队剩余伤停不超过 6 游戏日（通常为 12 小时）的球员立即复出。' },
+  pro_medical_team: { name: '专业医疗团队', price: 300, cap: 1, field: 'proMedicalTeamTickets', description: '购买后进入库存，可稍后对一名剩余伤停超过 24 小时的一线队球员使用，将伤停缩短至从当前时刻起 24 小时。比赛进行中或阵容锁定、健康、剩余伤停不超过 24 小时时不可使用，库存保留。' },
 } as const
 
 export type ShopTicketId = keyof typeof SHOP_TICKET_OFFERS
 
-export function seasonItemPurchaseCount(game: Pick<GameState, 'season' | 'world' | 'shop'>, id: ShopTicketId): number {
+/** 商店按主属性分项上架的属性突破书：每项主属性每赛季限兑 1 本，售价 500 点，跨赛季保留库存。 */
+export const SHOP_BREAKTHROUGH_BOOK_PRICE = 500
+export const SHOP_BREAKTHROUGH_BOOK_SEASON_CAP = 1
+export const SHOP_BREAKTHROUGH_BOOK_ATTRS = [
+  ...MAIN_FIELD_ATTRS,
+  ...MAIN_GK_ATTRS.filter((key) => !(MAIN_FIELD_ATTRS as readonly string[]).includes(key)),
+] as readonly AttrKey[]
+
+export type ShopBreakthroughBookId = `attr_breakthrough_${AttrKey}`
+export type ShopBreakthroughBookOffer = {
+  id: ShopBreakthroughBookId
+  attr: AttrKey
+  name: string
+  price: number
+  cap: number
+  scope: 'field' | 'gk' | 'any'
+  description: string
+}
+
+export const SHOP_BREAKTHROUGH_BOOK_OFFERS: Readonly<Record<string, ShopBreakthroughBookOffer>> = Object.fromEntries(
+  SHOP_BREAKTHROUGH_BOOK_ATTRS.map((attr) => {
+    const isField = (MAIN_FIELD_ATTRS as readonly string[]).includes(attr)
+    const isGk = (MAIN_GK_ATTRS as readonly string[]).includes(attr)
+    const scope: 'field' | 'gk' | 'any' = isField && isGk ? 'any' : isField ? 'field' : 'gk'
+    const label = ATTR_META[attr].label
+    const scopeNote = scope === 'any' ? '外场/门将通用' : scope === 'field' ? '仅外场球员' : '仅门将'
+    const id: ShopBreakthroughBookId = `attr_breakthrough_${attr}`
+    return [id, {
+      id,
+      attr,
+      name: `${label}突破书`,
+      price: SHOP_BREAKTHROUGH_BOOK_PRICE,
+      cap: SHOP_BREAKTHROUGH_BOOK_SEASON_CAP,
+      scope,
+      description: `指定 1 名球员的「${label}」个人上限 +100（硬顶 2000，${scopeNote}）；每名球员单项最多突破 ${MAX_ATTR_BREAKTHROUGHS_PER_ATTR} 次（与巅峰属性突破卡共享），且所有上限奖励（杯赛+成就+教练+书+突破）合计封顶 +500。`,
+    }]
+  }),
+)
+
+export const SHOP_BREAKTHROUGH_BOOK_LIST: readonly ShopBreakthroughBookOffer[] = SHOP_BREAKTHROUGH_BOOK_ATTRS.map(
+  (attr) => SHOP_BREAKTHROUGH_BOOK_OFFERS[`attr_breakthrough_${attr}`]!,
+)
+
+export function isShopBreakthroughBookId(value: string): value is ShopBreakthroughBookId {
+  return Object.hasOwn(SHOP_BREAKTHROUGH_BOOK_OFFERS, value)
+}
+
+export function shopBreakthroughBookOffer(itemId: string): ShopBreakthroughBookOffer | undefined {
+  return isShopBreakthroughBookId(itemId) ? SHOP_BREAKTHROUGH_BOOK_OFFERS[itemId] : undefined
+}
+
+export function attrBreakthroughBookCount(game: Pick<GameState, 'attrBreakthroughBooks'>, attr: AttrKey): number {
+  const raw = game.attrBreakthroughBooks?.[attr]
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
+}
+
+export function seasonItemPurchaseCount(
+  game: Pick<GameState, 'season' | 'world' | 'shop'>,
+  id: ShopTicketId | ShopBreakthroughBookId,
+): number {
   return game.shop?.seasonItemPurchases?.[shopSeasonIndex(game)]?.[id] ?? 0
 }
 
@@ -425,11 +494,13 @@ export type ShopItemPurchase =
 
 export function buyShopItem(game: GameState, itemId: string): ShopItemPurchase {
   const ticket = Object.hasOwn(SHOP_TICKET_OFFERS, itemId) ? SHOP_TICKET_OFFERS[itemId as ShopTicketId] : undefined
+  const breakthroughBook = shopBreakthroughBookOffer(itemId)
   const template = Object.hasOwn(KIT_TEMPLATES, itemId) ? KIT_TEMPLATES[itemId as keyof typeof KIT_TEMPLATES] : undefined
-  const offer = ticket ?? template
+  const offer = ticket ?? breakthroughBook ?? template
   if (!offer) return { ok: false, error: '商店没有这一兑换项' }
-  const purchased = ticket ? seasonItemPurchaseCount(game, itemId as ShopTicketId) : 0
-  if (ticket && purchased >= ticket.cap) return { ok: false, error: '本赛季兑换次数已用完' }
+  const seasonal = ticket ?? breakthroughBook
+  const purchased = seasonal ? seasonItemPurchaseCount(game, itemId as ShopTicketId | ShopBreakthroughBookId) : 0
+  if (seasonal && purchased >= seasonal.cap) return { ok: false, error: '本赛季兑换次数已用完' }
   if (template && game.cosmetics?.unlockedKitTemplates?.includes(itemId)) return { ok: false, error: '已拥有该球衣模板' }
   ensureShop(game)
   const shop = game.shop!
@@ -439,6 +510,12 @@ export function buyShopItem(game: GameState, itemId: string): ShopItemPurchase {
     const seasonPurchases = ledger[shopSeasonIndex(game)] ??= {}
     seasonPurchases[itemId] = purchased + 1
     game[ticket.field] = (game[ticket.field] ?? 0) + 1
+  } else if (breakthroughBook) {
+    const ledger = shop.seasonItemPurchases ??= {}
+    const seasonPurchases = ledger[shopSeasonIndex(game)] ??= {}
+    seasonPurchases[itemId] = purchased + 1
+    const books = game.attrBreakthroughBooks ??= {}
+    books[breakthroughBook.attr] = attrBreakthroughBookCount(game, breakthroughBook.attr) + 1
   } else {
     unlockKitTemplate(game, itemId)
   }

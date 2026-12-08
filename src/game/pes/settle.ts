@@ -22,8 +22,10 @@ import { halfTurnAt, halfTurnReceiveBonus, shortPassAfterReception } from '../ma
 import { recordChance, recordChanceGoal, recordClaim, recordConceded, recordSave, recordShot, recordTackleAttempt } from '../match/performance.ts'
 import { MatchRatings } from '../match/ratings.ts'
 import { reserveStaminaDrainScale } from '../match/tactical-counters.ts'
+import type { InjuryContactKind } from '../match/injury-skills.ts'
 import { SettlementKernel, pickByWeight, totalWeight } from '../match/resolution.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, skillTierMultiplier } from '../match/team.ts'
+import { ensureUniqueMatchNumbers } from '../shirt-numbers.ts'
 import { clamp, distanceToSegment, goalXOf } from '../match/pitch.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import type { GameState, GoalDetail, MatchLogEntry, MatchTeamStats, SkillId } from '../types.ts'
@@ -135,10 +137,9 @@ export function createGameState(init: PesSettlementInit): MatchState {
     ...(init.noInjuries ? { noInjuries: true } : {}),
   }
   for (const team of state.teams) {
+    // 存档要能 JSON 往返且同队不可重复号码：修复无效/NaN/多 0 号残留为 1–99 唯一号码。
+    ensureUniqueMatchNumbers([...team.players, ...team.bench])
     for (const player of [...team.players, ...team.bench]) {
-      // 存档要能 JSON 往返：世界里个别球员的号码是 NaN，换成 0（= 未知）
-      if (!Number.isFinite(player.number)) player.number = 0
-      if (!Number.isFinite(player.stats.number)) player.stats.number = 0
       for (const skillId of player.skills) {
         state.skillStats.push({ skillId, playerId: player.id, side: player.side, name: player.name, conditions: 0, applied: 0 })
       }
@@ -636,13 +637,13 @@ export class PesSettlement implements ContactModel {
     const base = { p: keep }
     if (roll < keep) return { outcome: 'keep', card: null, second: false, injured: -1, recoveryDays: 0, ...base }
     if (roll < keep + tackle) {
-      const hurt = this.injury(att, carrier.pid)
+      const hurt = this.injury(att, carrier.pid, 'tackle')
       return { outcome: 'tackle', card: null, second: false, injured: hurt.pid, recoveryDays: hurt.days, ...base,
         ...(model.touchlineLock ? { touchlineLock: true } : {}) }
     }
     if (roll < keep + tackle + foul) {
       const booking = this.book(def)
-      const hurt = this.injury(att, carrier.pid)
+      const hurt = this.injury(att, carrier.pid, 'foul')
       return { outcome: 'foul', card: booking.card, second: booking.second, injured: hurt.pid, recoveryDays: hurt.days, ...base }
     }
     return { outcome: 'loose', card: null, second: false, injured: -1, recoveryDays: 0, ...base }
@@ -672,12 +673,12 @@ export class PesSettlement implements ContactModel {
   }
 
   /** 身体接触后受伤：在体能、体质、技能和特性结算后，单独折算 2D 接触频率；不改变伤期。 */
-  private injury(player: MatchPlayerState, pid: number): { pid: number; days: number } {
+  private injury(player: MatchPlayerState, pid: number, contact?: InjuryContactKind): { pid: number; days: number } {
     if (this.game.noInjuries || player.injured) return { pid: -1, days: 0 }
-    const { risk } = this.kernel.injuryOdds(player)
+    const { risk } = this.kernel.injuryOdds(player, contact)
     const rng = derivedRng(this.game.seed, 'injury', this.game.step, player.id)
     if (!rng.chance(risk * this.extra.tuning.injuryRate)) return { pid: -1, days: 0 }
-    return { pid, days: this.kernel.recoveryDays(rng, player) }
+    return { pid, days: this.kernel.recoveryDays(rng, player, contact) }
   }
 
   /* ---------- 争顶 / 二点球 ---------- */

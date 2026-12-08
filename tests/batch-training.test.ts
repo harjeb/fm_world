@@ -14,14 +14,19 @@ import {
   BATCH_ROUND_DURATION_MS,
   BATCH_TICK_MS,
   batchRunTotals,
+  buildPendingSettleUploadSnapshot,
   cancelUnfinishedTraining,
   cardDisplayCA,
   createBatchRun,
+  createPendingSettleSessionStub,
   eligibleBatchPlayers,
   estimateBatchPlan,
   hasMoreRoundsForEntry,
+  preserveBatchTrainingProgress,
   resolveEffectiveBatchPoints,
+  runBatchOnlineWithRetry,
   shouldAutoRecycleCard,
+  shouldFlushActiveMatchOnline,
   syncActiveRoundClock,
   unfinishedTrainingSnapshot,
   type BatchPlayerConfig,
@@ -503,5 +508,145 @@ describe('批量培养界面渲染', () => {
     expect(paused).toContain('data-action="batch-resume"')
     expect(paused).not.toContain('正在培养')
     expect(paused).not.toContain('约剩 4.0s')
+  })
+
+  it('preserveBatchTrainingProgress 保留已完成会话时一并保留预览卡与候选快照，缺失预览卡时不回贴无卡 completed', () => {
+    const g = createWorldGame(2035)
+    const now = Date.now()
+    const p1 = eligibleBatchPlayers(g)[0]
+    p1.energy = 100
+    p1.energyAt = now
+    expect(startTrainingWithSupport(g, p1.id, 404, [], 0, false).ok).toBe(true)
+    const remoteBeforeComplete = structuredClone(g)
+
+    const created = createBatchRun(
+      g, { [p1.id]: { selected: true, rounds: 1, points: 0 } }, { enabled: false, maxCa: 500 }, now, { roundDurationMs: 400 },
+    )
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    created.run.entries[0].status = 'running'
+    expect(advanceBatchRoundTick(g, created.run, 400, false).completedRound).toBe(true)
+    const completedSession = g.training[p1.id]!
+    expect(completedSession.completed).toBe(true)
+    expect(completedSession.cardId).toBeTruthy()
+    expect(cardsOf(g).some((item) => item.id === completedSession.cardId)).toBe(true)
+
+    // 1. 远端快照为同轮未完成状态且没有本地预览卡 -> preserveBatchTrainingProgress 必须连同卡和 candidates 一起保留
+    const nextWithCard = structuredClone(remoteBeforeComplete)
+    preserveBatchTrainingProgress(g, nextWithCard, created.run)
+    expect(nextWithCard.training[p1.id]?.completed).toBe(true)
+    expect(cardsOf(nextWithCard).some((item) => item.id === completedSession.cardId)).toBe(true)
+    if (g.candidates[p1.id]) expect(nextWithCard.candidates[p1.id]).toBeTruthy()
+
+    // 2. 若本地预览卡缺失 -> 禁止回贴无卡的 completed: true，保持远端未完成会话以便重跑收尾
+    const brokenLocal = structuredClone(g)
+    brokenLocal.cards = cardsOf(brokenLocal).filter((item) => item.id !== completedSession.cardId)
+    const nextFallback = structuredClone(remoteBeforeComplete)
+    preserveBatchTrainingProgress(brokenLocal, nextFallback, created.run)
+    expect(nextFallback.training[p1.id]?.completed).toBe(false)
+  })
+
+  it('runBatchOnlineWithRetry 对可恢复错误有限退避重试，对终止错误或手动暂停立即停止', async () => {
+    // 1. 前两次瞬断、第三次成功 -> 不抛错且记录退避时长
+    const sleeps: number[] = []
+    const retries: number[] = []
+    let calls = 0
+    const result = await runBatchOnlineWithRetry(
+      async () => {
+        calls++
+        if (calls < 3) throw new TypeError('network blip')
+        return 'ok'
+      },
+      {
+        delaysMs: [100, 200, 300],
+        isRetryable: (err) => err instanceof TypeError,
+        canContinue: () => true,
+        sleep: async (ms) => { sleeps.push(ms); return true },
+        onRetry: (n) => retries.push(n),
+      },
+    )
+    expect(result).toBe('ok')
+    expect(calls).toBe(3)
+    expect(sleeps).toEqual([100, 200])
+    expect(retries).toEqual([1, 2])
+
+    // 2. 非可重试错误 -> 立即抛出，零退避
+    let fatalCalls = 0
+    await expect(runBatchOnlineWithRetry(
+      async () => {
+        fatalCalls++
+        throw new Error('精力不足')
+      },
+      {
+        delaysMs: [100, 200],
+        isRetryable: () => false,
+        canContinue: () => true,
+        sleep: async () => true,
+      },
+    )).rejects.toThrow('精力不足')
+    expect(fatalCalls).toBe(1)
+
+    // 3. 重试睡眠期间被手动暂停/取消 -> 立即终止，不再发起下一次请求
+    let cancelledCalls = 0
+    await expect(runBatchOnlineWithRetry(
+      async () => {
+        cancelledCalls++
+        throw new TypeError('temporary')
+      },
+      {
+        delaysMs: [100, 200],
+        isRetryable: () => true,
+        canContinue: () => true,
+        sleep: async () => false,
+      },
+    )).rejects.toThrow('temporary')
+    expect(cancelledCalls).toBe(1)
+
+    // 4. 超过最大重试次数后抛出最后一次错误
+    let exhaustedCalls = 0
+    await expect(runBatchOnlineWithRetry(
+      async () => {
+        exhaustedCalls++
+        throw new TypeError(`fail-${exhaustedCalls}`)
+      },
+      {
+        delaysMs: [50, 100],
+        isRetryable: () => true,
+        canContinue: () => true,
+        sleep: async () => true,
+      },
+    )).rejects.toThrow('fail-3')
+    expect(exhaustedCalls).toBe(3)
+  })
+
+  it('shouldFlushActiveMatchOnline 与 buildPendingSettleUploadSnapshot 保护联机切后台和并发保存', () => {
+    const g = createWorldGame(2036)
+    // 无比赛时切后台不应触发全量 PUT
+    expect(shouldFlushActiveMatchOnline(g, false)).toBe(false)
+    // 预模拟联赛直播切后台不应触发全量 PUT
+    g.activeMatch = { preplayed: true } as unknown as typeof g.activeMatch
+    expect(shouldFlushActiveMatchOnline(g, false)).toBe(false)
+    // 本地非预模拟比赛且无待确认批量结算时允许保存
+    g.activeMatch = { preplayed: false } as unknown as typeof g.activeMatch
+    expect(shouldFlushActiveMatchOnline(g, false)).toBe(true)
+    // 若正处于待确认批量结算期间，即使有本地比赛也不在 pagehide 触发无保护全量 PUT
+    expect(shouldFlushActiveMatchOnline(g, true)).toBe(false)
+
+    // 待结算存根快照：保留匹配 seed/startedAt 的未完成会话且不含 cardId
+    const p1 = eligibleBatchPlayers(g)[0]
+    expect(startTrainingWithSupport(g, p1.id, 505, [], 0, false).ok).toBe(true)
+    const session = g.training[p1.id]!
+    session.action = trainingActionsTotal(session)
+    session.completed = true
+    session.cardId = 'preview-card-1'
+    const stub = createPendingSettleSessionStub(session)
+    expect(stub.completed).toBe(false)
+    expect(stub.cardId).toBeUndefined()
+    expect(stub.seed).toBe(session.seed)
+    expect(stub.startedAt).toBe(session.startedAt)
+    delete g.training[p1.id]
+    const upload = buildPendingSettleUploadSnapshot(g, { playerId: p1.id, sessionStub: stub })
+    expect(upload.training[p1.id]).toEqual(stub)
+    expect(g.training[p1.id]).toBeUndefined()
   })
 })

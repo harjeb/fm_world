@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cancelCurrentDialog } from '../src/ui/dialog.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { ensureYouth } from '../src/game/youth.ts'
@@ -7,7 +8,6 @@ import { onlineState } from '../src/online.ts'
 const mocks = vi.hoisted(() => ({
   save: vi.fn(() => true),
   morph: vi.fn(),
-  confirm: vi.fn((_msg: string) => true),
   online: false,
   youthOnline: vi.fn(async (_body: unknown) => {}),
   selectValues: { advanced: '', elite: '' } as Record<string, string>,
@@ -50,7 +50,6 @@ beforeAll(async () => {
     },
   })
   vi.stubGlobal('window', {
-    confirm: mocks.confirm,
     addEventListener: vi.fn(),
     setInterval: vi.fn(),
     setTimeout: vi.fn(() => 1),
@@ -70,6 +69,7 @@ afterAll(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+afterEach(() => { cancelCurrentDialog() })
 
 beforeEach(() => {
   const g = createWorldGame(20261203)
@@ -81,7 +81,6 @@ beforeEach(() => {
   mocks.online = false
   mocks.save.mockReset().mockReturnValue(true)
   mocks.morph.mockReset()
-  mocks.confirm.mockReset().mockReturnValue(true)
   mocks.youthOnline.mockReset().mockResolvedValue(undefined)
   const first = g.youth!.members[0].player.id
   mocks.domSelects.clear()
@@ -122,11 +121,21 @@ describe('商店青训指导切换目标球员后购买', () => {
       contains: () => false,
       closest: (sel: string) => sel === '[data-action]' ? button : sel === '[data-shop-guidance]' ? card : null,
     }
-    await click({ target: button })
+    const pendingClick = click({ target: button })
+    const fullHtml = String(mocks.morph.mock.calls.at(-1)?.[1] ?? '')
+    const modalHtml = fullHtml.slice(fullHtml.indexOf('dialog-overlay'))
+    expect(modalHtml).toContain('dialog-overlay')
+    expect(modalHtml).toContain(third.player.name)
+    expect(modalHtml).not.toContain(first.player.name)
+    const confirmBtn: Record<string, unknown> = {
+      dataset: { action: 'dialog-confirm' },
+      matches: () => false,
+      contains: () => false,
+      closest: (sel: string) => sel === '[data-action]' ? confirmBtn : null,
+    }
+    await click({ target: confirmBtn })
+    await pendingClick
 
-    expect(mocks.confirm).toHaveBeenCalledOnce()
-    expect(mocks.confirm.mock.calls[0][0]).toContain(third.player.name)
-    expect(mocks.confirm.mock.calls[0][0]).not.toContain(first.player.name)
     expect(third.guidance?.advancedAt).toBeTypeOf('number')
     expect(first.guidance?.advancedAt).toBeUndefined()
     expect(ui.notice).toContain(third.player.name)
@@ -151,10 +160,20 @@ describe('商店青训指导切换目标球员后购买', () => {
       contains: () => false,
       closest: (sel: string) => sel === '[data-action]' ? button : sel === '[data-shop-guidance]' ? card : null,
     }
-    await click({ target: button })
+    const pendingClick = click({ target: button })
+    const fullHtml = String(mocks.morph.mock.calls.at(-1)?.[1] ?? '')
+    const modalHtml = fullHtml.slice(fullHtml.indexOf('dialog-overlay'))
+    expect(modalHtml).toContain('dialog-overlay')
+    expect(modalHtml).toContain(second.player.name)
+    const confirmBtn: Record<string, unknown> = {
+      dataset: { action: 'dialog-confirm' },
+      matches: () => false,
+      contains: () => false,
+      closest: (sel: string) => sel === '[data-action]' ? confirmBtn : null,
+    }
+    await click({ target: confirmBtn })
+    await pendingClick
 
-    expect(mocks.confirm).toHaveBeenCalledOnce()
-    expect(mocks.confirm.mock.calls[0][0]).toContain(second.player.name)
     expect(mocks.youthOnline).toHaveBeenCalledWith({ action: 'buy_guidance', playerId: second.player.id, guidanceId: 'elite' })
   })
 })

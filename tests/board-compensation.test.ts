@@ -8,6 +8,8 @@ import {
   BOARD_BUG_COMPENSATION_CUTOFF,
   BOARD_BUG_COMPENSATION_ID,
   BOARD_BUG_COMPENSATION_MONEY,
+  BOARD_TRUST_HANDOVER_BACKFILL_ID,
+  BOARD_TRUST_RECOVERY_DEPLOYMENT,
   BOARD_TRUST_RECOVERY_ID,
   LIVE_MATCH_BUG_COMPENSATION_CUTOFF,
   LIVE_MATCH_BUG_COMPENSATION_ID,
@@ -16,6 +18,7 @@ import {
   grantBoardBugCompensation,
   grantLiveMatchBugCompensation,
   restoreBoardTrustAfterBug,
+  restoreMissedBoardTrustAfterHandover,
 } from '../src/game/compensation.ts'
 import { ALL_ATTRIBUTES } from '../src/game/types.ts'
 import { attrStorage } from '../src/game/scale.ts'
@@ -280,4 +283,44 @@ describe('董事会等问题一次性补偿 100 万', () => {
     expect(after3.body.game.roster.find((p: any) => p.id === target.id).contract.wage).toBe(updatedTarget.contract.wage)
     third.app.close()
   }, 60_000)
+
+  it('接手未完成 S2 信任度补偿的空缺席位导致遗漏时自动补满至 100，S3 新注册或已考核账号不受影响', async () => {
+    // 1. 继承了 S2 B/C/D 异常扣分且在 11-29 恢复之后被注册记账跳过的账号 → 补回至 100
+    const s2Penalized = createInitialGame(2020)
+    ensureAchievements(s2Penalized, BOARD_TRUST_RECOVERY_DEPLOYMENT + 60_000)
+    ;(s2Penalized.achievements!.compensations ??= {})[BOARD_TRUST_RECOVERY_ID] = BOARD_TRUST_RECOVERY_DEPLOYMENT + 60_000
+    const b1 = ensureBoard(s2Penalized)
+    b1.confidence = 56
+    b1.lastGrade = 'B'
+    b1.history.push({
+      seasonIndex: 2, tier: 'division2', ambition: 'expected', leagueTarget: 3, leagueActual: 3,
+      cupId: 'community', cupTarget: 'sf', cupActual: 'qualified', grade: 'B',
+      confidenceBefore: 60, confidenceAfter: 56, bonusPaid: 0, nextBudgetMultiplier: 1,
+      summary: 'test S2 B grade',
+    })
+    expect(restoreMissedBoardTrustAfterHandover(s2Penalized, BOARD_TRUST_RECOVERY_DEPLOYMENT + 120_000)).toBe(true)
+    expect(b1.confidence).toBe(100)
+    expect(s2Penalized.achievements!.compensations![BOARD_TRUST_HANDOVER_BACKFILL_ID]).toBe(BOARD_TRUST_RECOVERY_DEPLOYMENT + 120_000)
+    expect(restoreMissedBoardTrustAfterHandover(s2Penalized, BOARD_TRUST_RECOVERY_DEPLOYMENT + 180_000)).toBe(false)
+
+    // 2. 带有 S2 前历史补偿标记（board-bug-20261128）但错过了 11-29 恢复窗口的空缺接管号 → 补回至 100
+    const missedPreRecovery = createInitialGame(2021)
+    ensureAchievements(missedPreRecovery, BOARD_TRUST_RECOVERY_DEPLOYMENT + 60_000)
+    const missedComp = (missedPreRecovery.achievements!.compensations ??= {})
+    missedComp[BOARD_BUG_COMPENSATION_ID] = BOARD_BUG_COMPENSATION_CUTOFF
+    missedComp[BOARD_TRUST_RECOVERY_ID] = BOARD_TRUST_RECOVERY_DEPLOYMENT + 60_000
+    const b2 = ensureBoard(missedPreRecovery)
+    b2.confidence = 60
+    expect(restoreMissedBoardTrustAfterHandover(missedPreRecovery, BOARD_TRUST_RECOVERY_DEPLOYMENT + 120_000)).toBe(true)
+    expect(b2.confidence).toBe(100)
+
+    // 3. S3 无 S2 历史的全新注册账号 → 保持默认信任度 60 不误补
+    const freshS3 = createInitialGame(2022)
+    ensureAchievements(freshS3, BOARD_TRUST_RECOVERY_DEPLOYMENT + 60_000)
+    ;(freshS3.achievements!.compensations ??= {})[BOARD_TRUST_RECOVERY_ID] = BOARD_TRUST_RECOVERY_DEPLOYMENT + 60_000
+    const b3 = ensureBoard(freshS3)
+    b3.confidence = 60
+    expect(restoreMissedBoardTrustAfterHandover(freshS3, BOARD_TRUST_RECOVERY_DEPLOYMENT + 120_000)).toBe(false)
+    expect(b3.confidence).toBe(60)
+  })
 })

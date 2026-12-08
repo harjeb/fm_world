@@ -41,7 +41,8 @@ describe('facility training growth', () => {
       session.lastEventAction = Object.fromEntries(EVENTS.map(event => [event.id, 100]))
     }
     for (let i = 0; i < 18; i++) {
-      if (enhanced.fatigue + 12 > 100) {
+      // 保持体力高于 30（疲劳 < 70），避免落入随机“失败”区间导致测试依赖日期生成的球员 ID。
+      if (enhanced.fatigue >= 70) {
         for (const session of [enhanced, old]) expect(performTrainingAction(session, { kind: 'rest' }).ok).toBe(true)
       }
       const request = { kind: 'drill', attr: 'speed' } as const

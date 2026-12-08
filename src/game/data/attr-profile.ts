@@ -1,6 +1,6 @@
 import type { AttrKey, Attributes } from '../types.ts'
 import { GK_ATTRIBUTES } from '../types.ts'
-import { attrRating, attrStorage, HIDDEN_ATTR_MAX, isMainAttr } from '../scale.ts'
+import { attrRating, attrStorage, HIDDEN_ATTR_CEILING_MIN, HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, isMainAttr } from '../scale.ts'
 
 /**
  * 球员属性上限的映射层。
@@ -149,6 +149,43 @@ export function ceilingRoom(weight: number | undefined, tier: number): number {
   const w = Number.isFinite(weight) && (weight as number) > 0 ? (weight as number) : DEFAULT_PROFILE_WEIGHT
   const t = Number.isFinite(tier) ? Math.max(1, Math.min(5, tier)) : 3
   return BASE_ROOM + PROFILE_ROOM * w + TIER_ROOM * t
+}
+
+/**
+ * 隐藏属性的个人差异化上限（26–40）：
+ * - 星级（1–5）决定整体天花板档位，画像权重（0–1）决定每项无形特质（球商/精神/身体）的强弱分化；
+ * - 顶级球星的招牌隐藏维度可达 38–40，非擅长维度与低星球员落在 26–34，彻底打破全员统一 40。
+ */
+export function hiddenAttrCeiling(weight: number | undefined, tier: number, jitter01 = 0.5): number {
+  const w = Number.isFinite(weight) && (weight as number) >= 0 ? Math.min(1, weight as number) : DEFAULT_PROFILE_WEIGHT
+  const t = Number.isFinite(tier) ? Math.max(1, Math.min(5, tier)) : 3
+  const j = Number.isFinite(jitter01) ? Math.max(0, Math.min(1, jitter01)) : 0.5
+  const raw = 23.5 + t * 1.4 + w * 9.0 + j * 1.5
+  return Math.max(HIDDEN_ATTR_CEILING_MIN, Math.min(HIDDEN_ATTR_HARD_MAX, Math.round(raw * 10) / 10))
+}
+
+/** 按画像与星级批量计算隐藏属性个人上限（外场门将属性为 0，主属性忽略）。 */
+export function hiddenCeilingsFromProfile(
+  profile: AttrProfile,
+  options: CeilingOptions,
+): Partial<Record<AttrKey, number>> {
+  const { tier, isGk, jitter } = options
+  const out: Partial<Record<AttrKey, number>> = {}
+  const keys: readonly AttrKey[] = [
+    'passing', 'firstTouch', 'dribbling', 'shooting', 'tackling', 'heading',
+    'vision', 'decisions', 'offBall', 'defPos', 'anticipation', 'composure', 'teamwork',
+    'speed', 'acceleration', 'agility', 'strength', 'endurance',
+    'reflexes', 'handling', 'rushing', 'oneOnOne',
+  ]
+  for (const key of keys) {
+    if (isMainAttr(key, isGk)) continue
+    if (!isGk && (GK_ATTRIBUTES as readonly string[]).includes(key)) {
+      out[key] = 0
+      continue
+    }
+    out[key] = hiddenAttrCeiling(profile[key], tier, jitter ? jitter() : 0.5)
+  }
+  return out
 }
 
 const clampRating = (value: number): number => Math.max(1, Math.min(99, Math.round(value * 10) / 10))

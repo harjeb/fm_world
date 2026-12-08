@@ -122,7 +122,7 @@ describe('AI transfer base-player pricing', () => {
     expect(untouchables.size).toBe(1)
     expect(untouchables.has(protectedStar.id)).toBe(true)
     const nonCoreStarter = team.players.find((p) => p.id.startsWith('starter-') && p.positions.GK === 0 && !untouchables.has(p.id))!
-    const subST = team.players.find((p) => p.id.startsWith('sub-') && p.positions.GK === 0)!
+    const subST = team.players.find((p) => p.id.startsWith('sub-') && p.positions.ST > 0)!
     const subGK = team.players.find((p) => p.id.startsWith('sub-GK'))!
 
     // 仅剩两门将时的替补门将仍受门将底线保护；非核心主力即使缺少两套替补深度也允许高溢价谈判，不再全员锁成非卖品。
