@@ -232,6 +232,9 @@ export type UIState = {
   matchShoutPending: boolean
   /** 版本更新说明弹窗是否打开。 */
   changelogOpen: boolean
+  /** 新赛季图文介绍弹窗当前展示的赛季号（null 表示关闭）与页码索引。 */
+  seasonIntroSeason: number | null
+  seasonIntroSlide: number
   /** 爱发电赞赏说明弹窗是否打开。 */
   supportOpen: boolean
   /** 全服聊天侧边抽屉是否打开。 */
@@ -421,6 +424,8 @@ export const ui: UIState = {
   matchShoutTarget: '',
   matchShoutPending: false,
   changelogOpen: false,
+  seasonIntroSeason: null,
+  seasonIntroSlide: 0,
   supportOpen: false,
   chatOpen: false,
   chatError: '',

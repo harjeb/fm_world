@@ -129,6 +129,7 @@ import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTe
 import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
+import { hasSeenSeasonIntro, markSeasonIntroSeen, seasonIntroForGame, seasonIntroForSeason } from '../game/season-intro.ts'
 import { emptyAutoSubs } from '../game/match/management.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
@@ -206,6 +207,7 @@ import { applyAutoSubAction, applyAutoSubFieldChange, type AutoSubScope } from '
 import { preserveLocalActiveMatch, renderMatch, syncMatchLiveDom } from './screens/match.ts'
 import { ensureSpectateList, leaveSpectate, openSpectate, renderSpectate, resumeSpectate, setSpectateHooks, spectateBackToCups, submitSpectateDanmaku, syncSpectateDanmaku, syncSpectateLiveDom, toggleSpectateDanmaku } from './spectate.ts'
 import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, renderNegotiationOverlay, renderNewGameOverlay, renderSupportOverlay } from './screens/overlays.ts'
+import { renderSeasonIntroOverlay } from './screens/season-intro.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
@@ -270,9 +272,28 @@ function announceMarket(previous: Auction[], previousLog: AuctionResult[]): void
   }
 }
 
-/** 首次进入当前版本时自动弹出一次更新说明；启动引导或选队弹窗打开期间暂缓弹出。 */
+function seasonIntroScope(): string {
+  return isOnlineMode() && onlineState.user?.id ? `online:${onlineState.user.id}` : `local:${game.seed}`
+}
+
+/** 进入新赛季（刷新或跨季推进）时自动弹出一次图文新功能介绍；不向低赛季剧透，也不与启动/比赛界面冲突。 */
+function maybeOpenSeasonIntro(): boolean {
+  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return false
+  const intro = seasonIntroForGame(game)
+  if (!intro) return false
+  const scope = seasonIntroScope()
+  if (!hasSeenSeasonIntro(intro.seasonIndex, scope)) {
+    ui.seasonIntroSeason = intro.seasonIndex
+    ui.seasonIntroSlide = 0
+    markSeasonIntroSeen(intro.seasonIndex, scope)
+    return true
+  }
+  return false
+}
+
+/** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队或新赛季图文介绍打开期间暂缓弹出。 */
 function maybeOpenChangelog(): void {
-  if (ui.bootGate || ui.accountOpen || ui.newGameOpen) return
+  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.seasonIntroSeason !== null) return
   if (!hasSeenLatestChangelog()) {
     ui.changelogOpen = true
     markChangelogSeen()
@@ -365,6 +386,7 @@ function go(screen: Screen): void {
   ui.coachPanel = false
   ui.matchAutoSubsDraft = null
   ui.changelogOpen = false
+  ui.seasonIntroSeason = null
   ui.supportOpen = false
   ui.mobileNavOpen = false
   ui.detailPlayerId = null
@@ -384,7 +406,7 @@ function go(screen: Screen): void {
   if (screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && isOnlineMode()) {
     void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
-  if (screen === 'transfer' && ui.transferTab === 'ai' && isOnlineMode()) void refreshAITransferMarket()
+  if (screen === 'transfer' && (ui.transferTab === 'ai' || ui.transferTab === 'radar') && isOnlineMode()) void refreshAITransferMarket()
   if (screen === 'lineup') {
     ui.lineupDraft = structuredClone(game.lineup)
     ui.autoSubsDraft = structuredClone(game.autoSubs ?? emptyAutoSubs())
@@ -512,6 +534,7 @@ function render(): void {
     ${renderTrainingBookPresetEditor()}
     ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
+    ${renderSeasonIntroOverlay()}
     ${renderChangelogOverlay()}
     ${renderSupportOverlay()}
     ${renderDialogModal()}
@@ -734,6 +757,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
     if (!preservedMatch.keepEngine) ui.matchEngine = restoreActiveEngine(game)
   } else if ((previous?.context.isLeague || previous?.preplayed) && !game.activeMatch) openFinishedLeague(previous!)
   if (notice) ui.notice = notice
+  maybeOpenSeasonIntro()
   maybeOpenChangelog()
   if (wasMatch && preservedMatch.keepEngine && !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore && !onlineState.restartNotice && !onlineState.updateAvailable) {
     refreshLiveMatchView()
@@ -3796,6 +3820,63 @@ document.addEventListener('click', async (event) => {
       go('cups')
       break
     }
+    case 'season-intro-open': {
+      const intro = seasonIntroForGame(game)
+      if (!intro) break
+      ui.seasonIntroSeason = intro.seasonIndex
+      ui.seasonIntroSlide = 0
+      markSeasonIntroSeen(intro.seasonIndex, seasonIntroScope())
+      render()
+      break
+    }
+    case 'season-intro-close': {
+      if (ui.seasonIntroSeason !== null) markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
+      ui.seasonIntroSeason = null
+      render()
+      break
+    }
+    case 'season-intro-prev': {
+      if (ui.seasonIntroSeason === null) break
+      ui.seasonIntroSlide = Math.max(0, ui.seasonIntroSlide - 1)
+      render()
+      break
+    }
+    case 'season-intro-next': {
+      if (ui.seasonIntroSeason === null) break
+      const intro = seasonIntroForSeason(ui.seasonIntroSeason)
+      if (!intro) { ui.seasonIntroSeason = null; render(); break }
+      if (ui.seasonIntroSlide >= intro.slides.length - 1) {
+        markSeasonIntroSeen(intro.seasonIndex, seasonIntroScope())
+        ui.seasonIntroSeason = null
+      } else {
+        ui.seasonIntroSlide += 1
+      }
+      render()
+      break
+    }
+    case 'season-intro-slide': {
+      if (ui.seasonIntroSeason === null) break
+      const intro = seasonIntroForSeason(ui.seasonIntroSeason)
+      if (!intro) break
+      const nextSlide = Number(actionEl.dataset.slide)
+      if (Number.isInteger(nextSlide) && nextSlide >= 0 && nextSlide < intro.slides.length) {
+        ui.seasonIntroSlide = nextSlide
+        render()
+      }
+      break
+    }
+    case 'season-intro-cta': {
+      if (ui.seasonIntroSeason !== null) markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
+      ui.seasonIntroSeason = null
+      const clubTab = actionEl.dataset.clubTab as ClubTab | undefined
+      const transferTab = actionEl.dataset.transferTab as TransferTab | undefined
+      const targetScreen = actionEl.dataset.screen as Screen | undefined
+      if (clubTab) ui.clubTab = clubTab
+      if (transferTab) ui.transferTab = transferTab
+      if (targetScreen) go(targetScreen)
+      else render()
+      break
+    }
     case 'changelog-open':
       ui.changelogOpen = true
       markChangelogSeen()
@@ -3938,6 +4019,7 @@ document.addEventListener('click', async (event) => {
       setTeamPickPending(false)
       ui.newGameRequired = false
       Object.assign(ui, { screen: 'home', trainingPlayerId: null, trainingPointSpend: 0, recycleSelectedIds: [], recycleConfirm: false, trainingBookIds: [], trainingTeammateIds: [], peakCardPlayerId: null, peakCardAttr: null, detailPlayerId: null, reviewId: null, lineupDraft: null, lineupSlot: null, autoSubsDraft: null, matchAutoSubsDraft: null, notice: '新游戏已创建。', matchEngine: null, matchPlaying: false, completing: false, coachPanel: false, seasonRound: null, newsDivision: null, worldDivision: null, worldBestXITier: null, bestXiPoster: null, worldRound: null, worldFixtureClubId: 'ALL', worldClubId: null, worldPlayerId: null, newGameOpen: false, newGameClubId: null })
+      maybeOpenSeasonIntro()
       maybeOpenChangelog()
       render()
       break
@@ -4793,6 +4875,7 @@ document.addEventListener('click', async (event) => {
         ? `已跳至新赛季：第 ${game.season.index} 赛季开始。`
         : next.error ?? '休整已结束，可以开始下一赛季'
       persist()
+      if (next.ok) maybeOpenSeasonIntro()
       render()
       break
     }
@@ -4801,11 +4884,15 @@ document.addEventListener('click', async (event) => {
         try {
           await nextWorldSeasonOnline()
           ui.notice = '全服已同步进入新赛季；升降级、年龄与合同已结算。'
+          maybeOpenSeasonIntro()
         } catch (error) { ui.notice = error instanceof Error ? error.message : '全服赛季尚未结束' }
       } else {
         const result = startNextSeasonAction(game)
         ui.notice = result.ok ? `第 ${game.season.index} 赛季已开始；升级附加赛、升降级、年龄与合同已结算。` : result.error ?? '无法开始下一赛季'
-        if (result.ok) persist()
+        if (result.ok) {
+          persist()
+          maybeOpenSeasonIntro()
+        }
       }
       render()
       break
@@ -5377,6 +5464,7 @@ document.addEventListener('click', async (event) => {
       else {
         autoAdvanceSeason()
         if (ensureYouth(game) || repairLegacyYouthAttributes(game)) persist()
+        maybeOpenSeasonIntro()
         maybeOpenChangelog()
       }
       render()
@@ -6788,6 +6876,9 @@ document.addEventListener('keydown', (event) => {
     if (ui.newGameOpen) {
       if (ui.newGameRequired) return
       ui.newGameOpen = false
+    } else if (ui.seasonIntroSeason !== null) {
+      markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
+      ui.seasonIntroSeason = null
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()
@@ -6813,6 +6904,22 @@ document.addEventListener('keydown', (event) => {
     else return
     render()
     return
+  }
+  if (ui.seasonIntroSeason !== null && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    const tagName = target.tagName
+    if (tagName !== 'INPUT' && tagName !== 'TEXTAREA' && tagName !== 'SELECT') {
+      const intro = seasonIntroForSeason(ui.seasonIntroSeason)
+      if (intro) {
+        event.preventDefault()
+        const delta = event.key === 'ArrowRight' ? 1 : -1
+        const nextSlide = Math.max(0, Math.min(intro.slides.length - 1, ui.seasonIntroSlide + delta))
+        if (nextSlide !== ui.seasonIntroSlide) {
+          ui.seasonIntroSlide = nextSlide
+          render()
+        }
+        return
+      }
+    }
   }
   if (event.key === 'ArrowDown' && target.id === 'chat-input' && ui.chatMentionQuery !== null) {
     const first = document.querySelector<HTMLButtonElement>('.chat-mentions button')
@@ -7003,6 +7110,7 @@ setSpectateHooks({
     ui.coachPanel = false
     ui.matchAutoSubsDraft = null
     ui.changelogOpen = false
+    ui.seasonIntroSeason = null
     ui.mobileNavOpen = false
     ui.detailPlayerId = null
     ui.lineupSlot = null
