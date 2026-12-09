@@ -453,6 +453,20 @@ export class PesMatch {
     return this.v2 && this.rules.forwardProgression === true
   }
 
+  /** Physics keeps stepping while the match clock waits for the restart animation. */
+  get clockPaused(): boolean {
+    if (this.phase === 'kickoff' || this.phase === 'restart') return true
+    if (this.phase !== 'play' || !this.contact || this.rules.pauseSetPieceClock !== true) return false
+    const b = this.ball
+    if (this.v2 && this.setPiece?.type === 'fk' && this.setPiece.taker === b.owner && this.time <= this.setPiece.until) return true
+    const meta = b.meta
+    // End the pause at the first outcome, not during subsequent rebounds or open play.
+    // The serialized flight age also bounds malformed/stalled shot animations.
+    const shotAnimation = meta?.setPiece === true && (meta.type === 'shot' || meta.type === 'blocked' && meta.deflected === false)
+    const deliveryAnimation = meta?.restartAnimation === 'fk' && !meta.aerialDone && (meta.type === 'pass' || meta.type === 'cross')
+    return b.owner < 0 && !b.frozen && b.looseT < Math.max(8, this.spec.L / 8) && (shotAnimation || deliveryAnimation)
+  }
+
   step(): void {
     if (this.phase === 'end' || this.phase === 'half' || this.phase === 'shootout') return
     const P = this.spec
@@ -467,7 +481,7 @@ export class PesMatch {
     }
 
     if (this.phase === 'kickoff' || this.phase === 'restart') this.updateRestart(dt)
-    else this.time += dt
+    else if (!this.clockPaused) this.time += dt
 
     if (this.contact && this.time >= this.periodEnd()) {
       this.time = this.periodEnd()
@@ -1621,8 +1635,12 @@ export class PesMatch {
         const spType = this.setPiece.type
         const spResolved = this.setPiece.resolved
         this.setPiece = null
-        if (spType === 'fk' && this.contact && this.freeKickPlay(p, spResolved)) return
-        if (this.execForcedRestartKick(p, spType, opps, spResolved?.shortReceiverId)) return
+        const kicked = (spType === 'fk' && this.contact && this.freeKickPlay(p, spResolved))
+          || this.execForcedRestartKick(p, spType, opps, spResolved?.shortReceiverId)
+        if (kicked) {
+          if (spType === 'fk' && this.rules.pauseSetPieceClock && this.ball.meta) this.ball.meta.restartAnimation = 'fk'
+          return
+        }
       } else if (this.freeKickPlay(p, this.setPiece.resolved)) {
         this.setPiece = null
         return
@@ -3195,6 +3213,7 @@ export class PesMatch {
         b.vy = toBlk.y * 22
         b.vz = 0.6
         b.meta = { type: 'blocked', from: p.pid, rebound: { shooter: p.pid, at: this.time * 900 / (2 * P.HALF) }, result: 'block', blocker: v.blocker, deflected: false,
+          ...(this.rules.pauseSetPieceClock && (req.freeKick || req.penalty) ? { setPiece: true } : {}),
           ...(typeof v.meta.wallPid === 'number' ? { wallPid: v.meta.wallPid } : {}) }
         b.lastTouch = v.blocker
         b.looseT = 0

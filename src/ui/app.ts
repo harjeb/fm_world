@@ -168,7 +168,7 @@ import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/yout
 import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
-import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
+import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
 import { CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH, CLASSIC_FINISH_REWARDS } from '../game/events/classic-cup.ts'
 import { DUPLICATE_ALL_BOOKS_SHOP_POINTS } from '../game/events/season-events.ts'
 import { isNationalTemplateId } from '../game/events/national-templates.ts'
@@ -5424,6 +5424,19 @@ document.addEventListener('click', async (event) => {
       render()
       return
     }
+    case 'classic-instruction':
+    case 'classic-formation': {
+      const value = action === 'classic-formation' ? actionEl.dataset.formation : actionEl.dataset.value
+      const field = action === 'classic-formation' ? 'formation' : `instruction:${actionEl.dataset.field}`
+      if (value !== undefined) changeClassicCupDraft({ dataset: { classicField: field }, value })
+      render()
+      return
+    }
+    case 'classic-slot':
+      rememberClassicEditorSections()
+      selectClassicSlot(actionEl.dataset.slot)
+      render()
+      return
     case 'classic-preview': {
       const template = actionEl.dataset.template
       if (isNationalTemplateId(template)) {

@@ -106,6 +106,19 @@ describe('style imprint position eligibility', () => {
     }
   })
 
+  it('omits skill-book comparisons and estimated success rates from imprint descriptions', () => {
+    const p = fieldPlayer()
+    for (const xp of [0, 80, 240]) {
+      p.styleImprint = { id: 'one-touch-link', xp }
+      for (const text of [renderStyleImprintPicker(p, false), renderStyleImprintInline(p, 5, false), styleImprintConfirmMessage(p, 'one-touch-link')]) {
+        expect(text).not.toContain('半本')
+        expect(text).not.toContain('局面成功率')
+        expect(text).not.toContain('+2.5%')
+        expect(text).toContain('专项加成')
+      }
+    }
+  })
+
   it('AI only chooses eligible groups and leaves players without qualified positions unassigned', () => {
     const p = fieldPlayer()
     p.id = 'test-ai'

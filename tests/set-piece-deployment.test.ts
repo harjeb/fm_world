@@ -5,6 +5,9 @@ import { PesEngine } from '../src/game/pes/engine.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
 import { defaultSetPieceRoutines, type RoutineKind } from '../src/game/set-piece-routines.ts'
 import type { Lineup } from '../src/game/types.ts'
+import { setSlotPosition } from '../src/game/squad.ts'
+import { FORMATIONS } from '../src/game/data/formations.ts'
+import { cloneInstructions, STYLES_REV3 } from '../src/game/pes/tactics.ts'
 
 function lineupWithRoutine(seed: number, kind: RoutineKind, mutate: (routines: ReturnType<typeof defaultSetPieceRoutines>, game: ReturnType<typeof createInitialGame>) => void): { lineup: Lineup; game: ReturnType<typeof createInitialGame> } {
   const game = createInitialGame(seed)
@@ -22,6 +25,49 @@ const pesInternals = (engine: PesEngine) => engine.game.match as unknown as {
 }
 
 describe('set-piece deployment reaches both engines', () => {
+  it('passes custom formation positions and team instructions into the physical engine', () => {
+    const game = createInitialGame(608)
+    const lineup = structuredClone(game.lineup)
+    lineup.tacticalInstructions = cloneInstructions(STYLES_REV3.blank.instructions)
+    lineup.tacticalInstructions.defense.line = 'high'
+    const slot = FORMATIONS[lineup.formationId].slots.find(s => s.position !== 'GK')!
+    const point = { x: slot.x + .02, y: slot.y }
+    setSlotPosition(lineup, slot.id, point, game.roster)
+    const home = teamInputFromLineup(game.roster, lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+    const engine = new PesEngine({ seed: 24, home, away: structuredClone(home), knockout: false })
+    const playerId = lineup.starters.find(s => s.slotId === slot.id)!.playerId
+    const physical = engine.game.match.teams[0].players.find(p => p.ref === `home:${playerId}`)!
+    expect(physical.hn.x).toBeCloseTo(point.x)
+    expect(physical.hn.y).toBeCloseTo(point.y)
+    expect(engine.game.match.teams[0].tactics.instructions).toEqual(lineup.tacticalInstructions)
+  })
+
+  for (const type of ['corner', 'fk'] as const) for (const dir of [1, -1] as const) for (const side of [-1, 1]) {
+    it(`moves players toward configured ${type} attack/defense anchors, direction ${dir}, side ${side}`, () => {
+      const game = createInitialGame(609)
+      const lineup = { ...game.lineup, setPieceRoutines: defaultSetPieceRoutines() }
+      const home = teamInputFromLineup(game.roster, lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+      const engine = new PesEngine({ seed: 25, home, away: structuredClone(home), knockout: false })
+      const m = engine.game.match
+      m.teams[0].dir = dir
+      m.teams[1].dir = dir === 1 ? -1 : 1
+      pesInternals(engine).setRestart(type, { x: dir * (m.spec.HL - (type === 'corner' ? 1 : 25)), y: dir * side * (m.spec.HW - 1) }, m.teams[0])
+      const r = m.restart!
+      expect(r.resolvedAttack?.assignments.length).toBeGreaterThan(0)
+      expect(r.resolvedDefense?.assignments.length).toBeGreaterThan(0)
+      for (const p of m.players) p.decideT = 0
+      engine.game.step()
+      expect(m.phase).toBe('restart')
+      for (const [team, preview] of [[m.teams[0], r.resolvedAttack!], [m.teams[1], r.resolvedDefense!]] as const) {
+        for (const assignment of preview.assignments) {
+          const p = team.players.find(p => p.ref.endsWith(`:${assignment.playerId}`))!
+          expect(p.target.x).toBeCloseTo((assignment.anchor.x - .5) * m.spec.L * team.dir)
+          expect(p.target.y).toBeCloseTo((assignment.anchor.y - .5) * m.spec.W * dir)
+        }
+      }
+    })
+  }
+
   it('uses the v2 taker order and target in the abstract engine', () => {
     const { game, lineup } = lineupWithRoutine(601, 'corner', (routines, game) => {
       const routine = routines.routines.find(item => item.kind === 'corner')!

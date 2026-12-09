@@ -7,7 +7,7 @@ import { createSeason, startLeagueMatch, startNextSeason, updateSeasonTable } fr
 import { seasonEndAt, seasonStartForRound } from '../src/game/calendar.ts'
 import { aiTransferOffers, buyFreeAgent, joinRoster, releasePlayer, renewContract, sellerSquadError, signWorldClubPlayer, transferWindowOpen, playerMarketValue } from '../src/game/market.ts'
 import { negotiationDemands } from '../src/game/negotiation.ts'
-import { isOnMarketToday } from '../src/game/market-window.ts'
+import { isLocalFreeAgentAvailable, refreshLocalFreeMarket } from '../src/game/free-market.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { recordMatchDiscipline, serveSuspensions } from '../src/game/discipline.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
@@ -187,10 +187,13 @@ describe('三级共享世界', () => {
 
   it('合同、续约、解约、转会窗口与工资', () => {
     const game = createWorldGame(4)
+    const now = Date.now()
+    refreshLocalFreeMarket(game, now)
     const balance = economyOf(game).balance
     const player = [...game.freeStars]
-      .filter((item) => isOnMarketToday(game, item) && playerMarketValue(item) <= balance)
+      .filter((item) => isLocalFreeAgentAvailable(game, item, now) && playerMarketValue(item) <= balance)
       .sort((a, b) => playerMarketValue(a) - playerMarketValue(b))[0]
+    expect(player, 'the refreshed market should contain an affordable player').toBeDefined()
     expect(buyFreeAgent(game, player.id).ok).toBe(true)
     expect(player.contract?.clubId).toBe('player')
     const before = player.contract!.expiresSeason

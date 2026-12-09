@@ -924,7 +924,7 @@ function chase(sim: PesEngine, dt: number, target: number, speed = 1): void {
     // The clock stays capped while a pre-whistle shot finishes. Keep animating
     // that flight at the cap, but never advance into play beyond the wall clock.
     const closingHalf = m.phase !== 'shootout' && target >= m.time && m.time >= m.periodEnd()
-    if ((m.phase === 'play' || m.phase === 'shootout') && m.time >= target && !closingHalf) break
+    if (!m.clockPaused && (m.phase === 'play' || m.phase === 'shootout') && m.time >= target && !closingHalf) break
     g.step()
   }
 }

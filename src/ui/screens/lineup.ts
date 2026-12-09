@@ -1,3 +1,4 @@
+import { renderTacticalInstructionRow } from '../tactical-instruction-row.ts'
 import { publicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { jerseySymbol, jerseyToken } from '../club-kit.ts'
 import { satisfactionSummaryTag } from '../satisfaction-view.ts'
@@ -74,7 +75,6 @@ import {
   STYLE_LIST_REV3,
   STYLE_META,
   STYLES_REV3,
-  getInstructionField,
   inferStyleForInstructions,
   instructionsFromLegacyTactics,
   type InstructionFieldDef,
@@ -272,11 +272,7 @@ function benchCard(index: number, draft: Lineup, formation: FormationDef, select
 /* ---------- 战术栏 ---------- */
 
 function instructionRow(active: TacticalInstructionsV2, field: InstructionFieldDef, disabled: boolean): string {
-  const current = getInstructionField(active, field.id)
-  return `<div class="tactic-row">
-    <span class="tactic-label has-tip" ${tipAttrs(field.label, field.desc)}>${esc(field.label)}</span>
-    <div class="seg stretch" role="group" aria-label="${esc(field.label)}">${field.options.map((opt) => `<button class="${current === opt.value ? 'active' : ''}" data-action="lineup-instruction" data-field="${field.id}" data-value="${opt.value}" ${disabled ? 'disabled' : ''}>${esc(opt.label)}</button>`).join('')}</div>
-  </div>`
+  return renderTacticalInstructionRow(active, field, disabled, 'lineup-instruction')
 }
 
 function planColumn(draft: Lineup, formation: FormationDef, disabled: boolean): string {

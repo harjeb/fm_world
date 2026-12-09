@@ -1,3 +1,5 @@
+import { renderTacticalInstructionRow } from '../tactical-instruction-row.ts'
+import { jerseySymbol, jerseyToken } from '../club-kit.ts'
 import {
   CLASSIC_CUP_ID,
   CLASSIC_FINISH,
@@ -27,14 +29,14 @@ import { effectiveSlotPosition, mainDetailedPosition } from '../../game/detailed
 import { isValidSlotPosition, PITCH_POSITIONS, type PitchPosition } from '../../game/pitch-zones.ts'
 import { emptyAutoSubs, sanitizeAutoSubPlan } from '../../game/match/management.ts'
 import { autoFillLineup, movePlayer, setSlotPitchPosition, setSlotPosition, setSlotPreference, slotPosition } from '../../game/squad.ts'
-import { PREFERENCE_LEVELS, PREFERENCE_LEVEL_LABELS, PREFERENCE_META, preferenceKeysFor } from '../../game/action-preferences.ts'
-import { INSTRUCTION_GROUPS, cloneInstructions, getInstructionField, isStyleId, setInstructionField, styleByRevision, STYLES_REV3, type InstructionFieldId } from '../../game/pes/tactics.ts'
+import { PREFERENCE_LEVELS, PREFERENCE_META, effectivePreferenceValue, preferenceLevelLabel, preferenceLimits, rolePreferenceKeys } from '../../game/action-preferences.ts'
+import { INSTRUCTION_GROUPS, cloneInstructions, STYLE_META, isStyleId, setInstructionField, styleByRevision, STYLES_REV3, type InstructionFieldId } from '../../game/pes/tactics.ts'
 import { MATCH_PLAN_LIST, isMatchPlanId } from '../../game/pes/match-plan.ts'
 import type { AITeam, AutoSubPlan, FormationId, Lineup, Player, PreferenceKey, PreferenceLevel, RoleId } from '../../game/types.ts'
 import { classicCupOnline, isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { game, ui } from '../state.ts'
-import { boardMarkings, boardSpot, bookTitle, pageHead, panel, tag } from '../components.ts'
-import { environmentCompactLabel, environmentTag, environmentTooltip, esc, shortName } from '../format.ts'
+import { boardMarkings, boardSpot, bookTitle, distinctKit, pageHead, panel, pick, tag } from '../components.ts'
+import { environmentCompactLabel, environmentTag, environmentTooltip, esc, pitchPositionClass, shortName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 
 let remote: { key: string; view: ClassicCupView } | undefined
@@ -43,6 +45,12 @@ let loading = false
 let lastFetch = -Infinity
 let previewTemplate: NationalTemplateId | undefined
 const openSections = new Set<string>()
+let selectedSlot = 'gk'
+let workspaceKey = ''
+
+export function selectClassicSlot(slotId: string | undefined): void {
+  if (slotId) selectedSlot = slotId
+}
 
 export function rememberClassicEditorSections(): void {
   for (const section of document.querySelectorAll<HTMLDetailsElement>('[data-classic-section]')) {
@@ -93,19 +101,19 @@ export function applyOfflineClassicAction(action: ClassicCupAction): { ok: boole
 
 export function classicSaveAction(): ClassicCupAction | undefined {
   const view = classicView()
-  if (!draft || !view?.own || draft.key !== editKey(view)) return
+  if (!draft || !view?.own || !view.canEdit || ui.completing || draft.key !== editKey(view)) return
   return { action: 'lineup', expected: view.own.entry.lineage, lineup: draft.lineup, autoSubs: sanitizeAutoSubPlan(view.own.team.players, draft.lineup, draft.autoSubs) }
 }
 
 const option = (value: string | number, current: string | number, name: string | number) => `<option value="${esc(String(value))}"${value === current ? ' selected' : ''}>${esc(String(name))}</option>`
 const Beijing = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
-export function changeClassicCupDraft(target: HTMLInputElement | HTMLSelectElement): boolean {
+export function changeClassicCupDraft(target: { dataset: { classicField?: string }; value: string; checked?: boolean }): boolean {
   const field = target.dataset.classicField
   if (!field) return false
   rememberClassicEditorSections()
   const view = classicView()
-  if (!view?.own || !view.canEdit) return true
+  if (!view?.own || !view.canEdit || ui.completing) return true
   const { team, entry } = view.own
   if (draft?.key !== editKey(view)) draft = { key: editKey(view), lineup: structuredClone(team.lineup), autoSubs: structuredClone(entry.autoSubs ?? { ...emptyAutoSubs(), staminaBelow: 45 }) }
   const { value } = target
@@ -128,15 +136,15 @@ export function changeClassicCupDraft(target: HTMLInputElement | HTMLSelectEleme
   else if (kind === 'position' && slot) setSlotPitchPosition(lineup, slotId, value as PitchPosition, team.players)
   else if ((kind === 'x' || kind === 'y') && slot && value && Number.isFinite(Number(value))) setSlotPosition(lineup, slotId, { ...slotPosition(lineup, slot), [kind]: Number(value) / 100 }, team.players)
   else if (kind === 'pref' && slot) setSlotPreference(lineup, slotId, key as PreferenceKey, Number(value) as PreferenceLevel)
-  else if (kind === 'instruction' && lineup.tacticalInstructions) {
-    lineup.tacticalInstructions = setInstructionField(lineup.tacticalInstructions, slotId as InstructionFieldId, value)
+  else if (kind === 'instruction') {
+    lineup.tacticalInstructions = setInstructionField(lineup.tacticalInstructions ?? cloneInstructions(styleByRevision(lineup.tacticalStyle ?? 'blank', 3).instructions), slotId as InstructionFieldId, value)
     lineup.tacticalStyle = 'blank'
   } else if (kind === 'plan' && isMatchPlanId(value)) lineup.matchPlan = value
   else if ((kind === 'stamina' || kind === 'preMatch') && (!value || Number(value) >= 1 && Number(value) <= 99)) {
     if (kind === 'preMatch') plan.preMatchStaminaBelow = value ? Number(value) : null
     else plan.staminaBelow = value ? Number(value) : null
   }
-  else if (kind === 'injury' && target instanceof HTMLInputElement) plan.onInjury = target.checked
+  else if (kind === 'injury' && typeof target.checked === 'boolean') plan.onInjury = target.checked
   else if (kind === 'timed') {
     const current = plan.timed[0] ?? { atMinute: 60, inId: lineup.bench[0], outId: lineup.starters.find(p => p.slotId !== 'gk')?.playerId ?? lineup.starters[0].playerId }
     if (slotId === 'enabled') plan.timed = value === 'yes' ? [current] : []
@@ -236,25 +244,34 @@ function statusBadges(entry: ClassicEntry, player: Player): string {
   return badges.join('')
 }
 
-function visualBoard(team: AITeam, lineup: Lineup, entry: ClassicEntry): string {
+function nationalJersey(player: Player, entry: ClassicEntry): string {
+  const def = NATIONAL_TEMPLATES[entry.templateId]
+  const keeper = player.positions.GK > 0
+  return jerseyToken(keeper ? 'classic-kit-keeper' : 'classic-kit-outfield', keeper ? distinctKit('#f2b632', def.color) : def.color, {}, player.number, { text: String(ratingOf(player)) })
+}
+
+function visualBoard(team: AITeam, lineup: Lineup, entry: ClassicEntry, disabled: boolean): string {
   const formation = FORMATIONS[lineup.formationId]
   const def = NATIONAL_TEMPLATES[entry.templateId]
+  const dis = disabled ? ' disabled' : ''
   const slots = formation.slots.map(slot => {
     const starter = lineup.starters.find(item => item.slotId === slot.id)
     const player = starter ? team.players.find(item => item.id === starter.playerId) : undefined
     const spot = slotPosition(lineup, slot)
     const { left, top } = boardSpot(spot.x, spot.y)
-    return `<div class="classic-board-slot${player ? '' : ' vacant'}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%">
-      <span class="classic-shirt" style="background:${def.color};color:${def.accent}">${player?.number ?? '—'}</span>
-      <b>${esc(player ? shortName(player.name) : '空位')}</b>
-      <small>${esc(DETAILED_LABEL(effectiveSlotPosition(lineup, slot)))}${player ? ` · ${Math.round(ratingOf(player))}` : ''}</small>
-      ${player ? `<div class="classic-board-status">${statusBadges(entry, player)}</div>` : ''}
+    const position = effectiveSlotPosition(lineup, slot)
+    const role = starter?.role ?? slot.defaultRole
+    const warning = player && (entry.injuryDays?.[player.id] || entry.suspensions?.[player.id])
+    return `<div class="slot ${selectedSlot === slot.id ? 'selected' : ''} ${warning ? 'warn' : ''}" data-key="classic-slot-${esc(slot.id)}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%">
+      <span class="slot-pos-tag ${pitchPositionClass(position)}" title="${esc(DETAILED_LABEL(position))}">${position}</span>
+      <button type="button" class="slot-dot${player ? ' kit' : ''}" data-action="classic-slot" data-slot="${esc(slot.id)}" aria-pressed="${selectedSlot === slot.id}" aria-label="${esc(`${slot.label} · ${player?.name ?? '空位'}`)}" title="点击编辑职责与行动偏好；球衣下方显示评分">${player ? nationalJersey(player, entry) : '+'}</button>
+      ${pick(esc(ROLES[role].label), `<select data-classic-field="role:${slot.id}" aria-label="${esc(slot.label)}职责"${dis}>${rolesForSlot(slot, position).map(id => option(id, role, ROLES[id].label)).join('')}</select>`, 'slot-role')}
+      ${pick(esc(player ? shortName(player.name) : '空位'), `<select data-classic-field="starter:${slot.id}" aria-label="${esc(slot.label)}球员"${dis}>${team.players.map(p => option(p.id, player?.id ?? '', `${p.name} · 体能 ${Math.round(entry.condition?.[p.id] ?? 100)}${entry.injuryDays?.[p.id] ? ' · 伤' : ''}${entry.suspensions?.[p.id] ? ' · 停' : ''}`)).join('')}</select>`, 'slot-player')}
     </div>`
   }).join('')
-  return `<section class="classic-board-wrap" aria-label="首发阵型可视化">
-    <div class="classic-board">${boardMarkings()}${slots}</div>
-    <p class="hint flat">圆点为球衣号，下方为姓名、细分位置与评分；体/黄/伤/停只在本活动内生效。</p>
-  </section>`
+  return `<div class="tac-board" aria-label="首发阵型可视化"><div class="board">
+    ${jerseySymbol('classic-kit-outfield', def.color, {})}${jerseySymbol('classic-kit-keeper', distinctKit('#f2b632', def.color), {})}${boardMarkings()}${slots}
+  </div></div>`
 }
 
 function teamStatusTable(team: AITeam, lineup: Lineup, entry: ClassicEntry): string {
@@ -282,7 +299,7 @@ function teamStatusTable(team: AITeam, lineup: Lineup, entry: ClassicEntry): str
 function lineupEditor(view: ClassicCupView): string {
   if (!view.own) return ''
   const { entry, team } = view.own
-  const editing = draft?.key === editKey(view) ? draft : undefined
+  const editing = view.canEdit && draft?.key === editKey(view) ? draft : undefined
   const lineup = editing?.lineup ?? team.lineup
   const plan = editing?.autoSubs ?? entry.autoSubs ?? { ...emptyAutoSubs(), staminaBelow: 45 }
   const labels = (ids: string[], selected: string) => ids.map(id => {
@@ -290,38 +307,60 @@ function lineupEditor(view: ClassicCupView): string {
     return option(id, selected, `#${p.number} ${p.name} · 体能 ${Math.round(entry.condition?.[id] ?? p.condition ?? 100)}${entry.injuryDays?.[id] ? ' · 伤' : ''}${entry.suspensions?.[id] ? ' · 停' : ''}`)
   }).join('')
   const f = FORMATIONS[lineup.formationId]
-  const editor = `<div class="pad">
-    <div class="classic-editor-top">
-      <label>阵型 <select data-classic-field="formation">${FORMATION_LIST.map(f => option(f.id, lineup.formationId, f.id)).join('')}</select></label>
-      <label>战术风格 <select data-classic-field="style">${Object.values(STYLES_REV3).map(style => option(style.id, lineup.tacticalStyle ?? 'blank', style.name)).join('')}</select></label>
-      <label>比赛计划 <select data-classic-field="plan">${MATCH_PLAN_LIST.map(p => option(p.id, lineup.matchPlan ?? 'standard', p.name)).join('')}</select></label>
-    </div>
-    <details ${section('starters')}><summary>首发 · 位置与职责 · 行动偏好</summary>${f.slots.map(slot => {
-      const starter = lineup.starters.find(s => s.slotId === slot.id)
-      const spot = slotPosition(lineup, slot)
-      const position = effectiveSlotPosition(lineup, slot)
-      const gk = slot.position === 'GK'
-      return `<fieldset class="pad"><legend>${slot.label}</legend><label>首发 <select data-classic-field="starter:${slot.id}">${labels(team.players.map(p => p.id), starter?.playerId ?? '')}</select></label>
-        <label>职责 <select data-classic-field="role:${slot.id}">${rolesForSlot(slot, position).map(role => option(role, starter?.role ?? '', ROLES[role].label)).join('')}</select></label>
-        ${gk ? '' : `<label>纵深% <input type="number" min="0" max="100" step="1" data-classic-field="x:${slot.id}" value="${Math.round(spot.x * 100)}"></label><label>宽度% <input type="number" min="0" max="100" step="1" data-classic-field="y:${slot.id}" value="${Math.round(spot.y * 100)}"></label>
-          <label>细分位置 <select data-classic-field="position:${slot.id}">${PITCH_POSITIONS.filter(p => isValidSlotPosition(spot.x, spot.y, p, false)).map(p => option(p, position, p)).join('')}</select></label>`}
-        ${preferenceKeysFor(gk).map(k => `<label>${PREFERENCE_META[k].label} <select data-classic-field="pref:${slot.id}:${k}">${PREFERENCE_LEVELS.map(n => option(n, lineup.slotPreferences?.[slot.id]?.[k] ?? 0, PREFERENCE_LEVEL_LABELS[n])).join('')}</select></label>`).join('')}
-      </fieldset>`
-    }).join('')}</details>
-    <details ${section('bench')}><summary>替补顺序与自动换人</summary>
-      ${lineup.bench.map((pid, index) => `<label>替补 ${index + 1} <select data-classic-field="bench:${index}">${labels(team.players.filter(p => !lineup.starters.some(s => s.playerId === p.id)).map(p => p.id), pid)}</select></label>`).join('')}
+  const navigationKey = `${isOnlineMode() ? onlineKey() : game.seed}:${view.seasonIndex}:${entry.id}:${entry.templateId}`
+  if (workspaceKey !== navigationKey) {
+    workspaceKey = navigationKey
+    selectedSlot = 'gk'
+  }
+  const slot = f.slots.find(item => item.id === selectedSlot) ?? f.slots[0]
+  selectedSlot = slot.id
+  const starter = lineup.starters.find(item => item.slotId === slot.id)
+  const player = team.players.find(item => item.id === starter?.playerId)
+  const spot = slotPosition(lineup, slot)
+  const position = effectiveSlotPosition(lineup, slot)
+  const gk = slot.position === 'GK'
+  const disabled = !view.canEdit || ui.completing
+  const dis = disabled ? ' disabled' : ''
+  const locked = ui.completing ? '正在处理，请稍候' : entry.finish ? `本季${CLASSIC_FINISH[entry.finish]} · 只读` : '本轮阵容已锁定 · 只读'
+  const activePlan = MATCH_PLAN_LIST.find(item => item.id === (lineup.matchPlan ?? 'standard'))!
+  const controls = (content: string) => `<fieldset class="classic-controls"${dis}>${content}</fieldset>`
+  const playerEditor = `<section class="pref-panel classic-player-inspector" data-key="classic-inspector-${esc(slot.id)}" aria-label="球员职责编辑">
+    <div class="pref-head"><h3>${esc(player?.name ?? '空位')} <small>${esc(slot.label)}</small></h3>${player ? statusBadges(entry, player) : ''}</div>
+    ${controls(`<div class="classic-form-grid">
+      <label class="classic-full">首发球员<select data-classic-field="starter:${slot.id}">${labels(team.players.map(p => p.id), starter?.playerId ?? '')}</select></label>
+      <label class="classic-full">职责<select data-classic-field="role:${slot.id}">${rolesForSlot(slot, position).map(role => option(role, starter?.role ?? '', ROLES[role].label)).join('')}</select><small>${esc(starter ? ROLES[starter.role].desc : '')}</small></label>
+      ${gk ? '' : `<label>纵深 %<input type="number" min="0" max="100" step="1" data-classic-field="x:${slot.id}" value="${Math.round(spot.x * 100)}"></label><label>宽度 %<input type="number" min="0" max="100" step="1" data-classic-field="y:${slot.id}" value="${Math.round(spot.y * 100)}"></label>
+      <label class="classic-full">细分位置<select data-classic-field="position:${slot.id}">${PITCH_POSITIONS.filter(p => isValidSlotPosition(spot.x, spot.y, p, false)).map(p => option(p, position, DETAILED_LABEL(p))).join('')}</select></label>`}
+    </div><h4>个人行动偏好</h4><div class="classic-form-grid">${rolePreferenceKeys(starter?.role, gk).map(key => {
+      const limits = preferenceLimits(starter?.role, key)
+      const value = effectivePreferenceValue(starter?.role, lineup.slotPreferences?.[slot.id], key)
+      return `<label>${PREFERENCE_META[key].label}<select data-classic-field="pref:${slot.id}:${key}" title="${esc(PREFERENCE_META[key].desc)}">${PREFERENCE_LEVELS.filter(n => n >= limits.min && n <= limits.max).map(n => option(n, value, preferenceLevelLabel(key, n))).join('')}</select></label>`
+    }).join('')}</div>`)}
+  </section>`
+  const activeInstructions = lineup.tacticalInstructions ?? styleByRevision(lineup.tacticalStyle ?? 'blank', 3).instructions
+  const instructions = INSTRUCTION_GROUPS.map(group => `<section class="tac-phase"><h3>${esc(group.title)}</h3>${group.fields.map(field => renderTacticalInstructionRow(activeInstructions, field, disabled, 'classic-instruction')).join('')}</section>`).join('')
+  const benchCards = lineup.bench.map((id, index) => {
+    const player = team.players.find(p => p.id === id)!
+    return `<div class="bench-slot" data-key="classic-bench-${index}"><div class="slot-dot kit">${nationalJersey(player, entry)}</div>${pick(esc(shortName(player.name)), `<select data-classic-field="bench:${index}" aria-label="替补 ${index + 1}"${dis}>${labels(team.players.filter(p => !lineup.starters.some(s => s.playerId === p.id)).map(p => p.id), id)}</select>`, 'slot-player')}<small>${statusBadges(entry, player)}</small></div>`
+  }).join('')
+  const bench = `<section class="panel"><header class="panel-head"><h2>自动换人</h2></header><div class="panel-body">${controls(`<div class="classic-bench-grid">
       <p><label>赛前轮换阈值 <input type="number" min="1" max="99" data-classic-field="preMatch" value="${plan.preMatchStaminaBelow ?? ''}" placeholder="留空关闭"></label></p>
       <p><label>体力换人阈值 <input type="number" min="1" max="99" data-classic-field="stamina" value="${plan.staminaBelow ?? ''}" placeholder="留空关闭"></label> <label><input type="checkbox" data-classic-field="injury"${plan.onInjury ? ' checked' : ''}>受伤自动换人</label></p>
       <label>定时换人 <select data-classic-field="timed:enabled">${option('no', plan.timed.length ? 'yes' : 'no', '关闭')}${option('yes', plan.timed.length ? 'yes' : 'no', '开启')}</select></label>
       ${plan.timed[0] ? `<label>分钟 <input type="number" min="1" max="89" data-classic-field="timed:minute" value="${plan.timed[0].atMinute ?? 60}"></label><label>换下 <select data-classic-field="timed:out">${labels(lineup.starters.map(s => s.playerId), plan.timed[0].outId)}</select></label><label>换上 <select data-classic-field="timed:in">${labels(lineup.bench, plan.timed[0].inId)}</select></label>` : ''}
-    </details>
-    <details ${section('instructions')}><summary>战术板</summary>${lineup.tacticalInstructions ? INSTRUCTION_GROUPS.map(group => `<fieldset class="pad"><legend>${group.title}</legend>${group.fields.map(field => `<label>${field.label} <select data-classic-field="instruction:${field.id}">${field.options.map(v => option(v.value, getInstructionField(lineup.tacticalInstructions!, field.id), v.label)).join('')}</select></label>`).join('')}</fieldset>`).join('') : ''}</details>
-    <button class="btn primary" data-action="classic-cup-save"${!editing ? ' disabled' : ''}>保存活动阵容</button>
-  </div>`
-  const locked = entry.finish ? CLASSIC_FINISH[entry.finish] : '本轮阵容已锁定'
-  return panel(`${esc(team.name)} · 独立 20 人名单`, `${view.canEdit ? editor : `<p class="hint pad">${locked} · ${esc(lineup.formationId)}</p>`}
-    ${visualBoard(team, lineup, entry)}
-    ${teamStatusTable(team, lineup, entry)}`)
+    </div>`)}</div></section>`
+  const style = STYLE_META[lineup.tacticalStyle ?? 'blank']
+  const save = `<button type="button" class="btn primary" data-action="classic-cup-save"${disabled || !editing ? ' disabled' : ''}>${ui.completing ? '处理中…' : '保存活动战术'}</button>`
+  return `<section class="classic-tactics-workspace" aria-label="国家队战术">
+    <div class="page-head"><div class="page-title"><h2>${esc(team.name)} · 国家队战术 ${editing ? '<span class="tag gold head-tag">有未保存更改</span>' : ''}</h2><p class="page-sub">独立 20 人名单 · 活动战术独立保存，不改变主俱乐部阵容。</p></div><div class="page-actions">${save}</div></div>
+    ${disabled ? `<div class="banner warn">${locked}</div>` : ''}
+    <div class="tactics classic-event-tactics"><div class="tac-main"><section class="panel">
+      <header class="tac-bar"><div class="seg" role="group" aria-label="活动阵型">${FORMATION_LIST.filter(item => !item.legacy).map(item => `<button type="button" class="${lineup.formationId === item.id ? 'active' : ''}" aria-pressed="${lineup.formationId === item.id}" data-action="classic-formation" data-formation="${item.id}" title="${esc(item.desc)}"${dis}>${esc(item.label)}</button>`).join('')}</div></header>
+      <div class="tac-style-bar"><div class="tac-style-pick"><label class="tac-style-label" for="classic-style">战术风格</label><select id="classic-style" class="compact tac-style-select" data-classic-field="style"${dis}>${Object.values(STYLES_REV3).map(item => option(item.id, lineup.tacticalStyle ?? 'blank', item.name)).join('')}</select></div><div class="tac-style-meta"><span class="tac-style-tagline">${esc(style.tagline)}</span><span class="tac-style-tradeoff"><b class="good-text">优</b> ${esc(style.pros)} · <b class="warn-text">忌</b> ${esc(style.cons)}</span></div></div>
+      <div class="tac-style-bar tac-plan-bar"><div class="tac-style-pick"><label class="tac-style-label" for="classic-plan">下场计划</label><select id="classic-plan" class="compact tac-style-select" data-classic-field="plan"${dis}>${MATCH_PLAN_LIST.map(p => option(p.id, lineup.matchPlan ?? 'standard', p.name)).join('')}</select></div><div class="tac-style-meta"><span class="tac-style-tagline">${esc(activePlan.tagline)}</span><span class="tac-style-tradeoff">${esc(activePlan.triggerSummary)}</span></div></div>
+      <div class="tac-body"><aside class="tac-plan">${instructions}<section class="tac-phase"><h3>阵型特点</h3><p class="hint flat">${esc(f.desc)}</p></section></aside><div class="tac-pitch">${visualBoard(team, lineup, entry, disabled)}${playerEditor}<p class="hint flat">点击球衣选中球员；球衣下方可直接调整职责与首发。体能、黄牌、伤停只在本活动内生效。</p></div><aside class="tac-bench"><h3>替补 <small>${lineup.bench.length} / 7</small></h3>${benchCards}</aside></div>
+    </section></div><div class="tac-side">${bench}${panel('球员', teamStatusTable(team, lineup, entry))}</div></div>
+  </section>`
 }
 
 /* ---------- 对手情报与淘汰赛对阵图 ---------- */
@@ -487,8 +526,8 @@ export function renderClassicCup(): string {
     ${online && (active || due) ? '<button class="btn primary" data-action="classic-cup-live">查看 2D 直播</button>' : ''}
     ${!online && due && !own?.finish ? `<button class="btn primary" data-action="classic-cup-settle"${ui.completing ? ' disabled' : ''}>${ui.completing ? '正在模拟本轮…' : '结算到期比赛'}</button>` : ''}
     ${own?.finish ? tag(`本季 ${CLASSIC_FINISH[own.finish]}`, finishTone(own.finish)) : ''}</div>
-    ${panel('选队报名 · 8 选 1', register)}
     ${lineupEditor(view)}
+    ${panel('选队报名 · 8 选 1', register)}
     ${rewardsPanel(view)}
     ${opponentPanel(view)}
     ${panel('七轮开球时间 · 全部 :30 档', `<div class="rows">${view.kickoffs.map((time, i) => `<div class="row-line"><b>${CLASSIC_ROUNDS[i]}</b><span>${date(time)}</span>${view.environments?.[i] ? environmentTag(view.environments[i]) : ''}</div>`).join('')}</div>`, { flush: true })}

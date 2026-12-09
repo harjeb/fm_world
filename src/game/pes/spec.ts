@@ -284,6 +284,8 @@ export interface BallMeta {
   cross?: boolean
   /** 定位球开出的高球（角球或任意球传中），用于落点争顶结算定位球传中技能加成。 */
   setPiece?: boolean
+  /** Initial free-kick delivery only; cleared with the first reception, duel or rebound. */
+  restartAnimation?: 'fk'
   /** 争顶已经结算过 */
   aerialDone?: boolean
   /** 身后传球的计划目标与类型；实际轨迹可因结算结果偏离。 */
@@ -416,6 +418,8 @@ export interface PesRules {
   directFinishing?: boolean
   /** 修正前场回传评分漏洞（passRisk<0 / direct 负向加分、进攻三区深度回传、单刀 1v1 突破与末段强攻偏好）；旧快照缺省保持原决策。 */
   forwardProgression?: boolean
+  /** Freeze the clock during free-kick deliveries and penalty shots; absent in legacy snapshots. */
+  pauseSetPieceClock?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -427,7 +431,7 @@ export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e
  * 比赛存档自带 fatiguePerMeter，因此进行中的旧比赛保持原来的消耗系数。
  */
 export const GAME_FATIGUE_PER_METER = 3.8e-4
-export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true, directFinishing: true, forwardProgression: true }
+export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true, directFinishing: true, forwardProgression: true, pauseSetPieceClock: true }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */
 export interface PesSetPiece {

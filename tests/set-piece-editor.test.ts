@@ -58,6 +58,8 @@ describe('set-piece editor subpage', () => {
     expect(html).toContain('data-sp2-show-starters')
     expect(html).toContain('左侧')
     expect(html).toContain('右侧')
+    expect(html).not.toContain('marker-end')
+    expect(html).not.toContain('<marker')
   })
 
   it('switches to the independent defensive plan without pretending it is an attack routine', () => {

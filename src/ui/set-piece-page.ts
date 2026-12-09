@@ -339,20 +339,16 @@ function previewSvg(routine: Routine, side: RoutineSide, preview: ResolvedRoutin
     if (item.fallbackApplied) {
       const x1 = routine.phase === 'attack' ? 50 : x2
       const y1 = routine.phase === 'attack' ? 66 : 75
-      paths.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(251,191,36,0.75)" stroke-width="0.9" stroke-dasharray="2.4 1.8" marker-end="url(#sp2-arr-dash)" />`)
+      paths.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(251,191,36,0.75)" stroke-width="0.9" stroke-dasharray="2.4 1.8" />`)
     } else if (item.path === 'run') {
       const y1 = Math.min(92, y2 + 9)
-      paths.push(`<line x1="${x2.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(255,255,255,0.72)" stroke-width="0.9" marker-end="url(#sp2-arr-solid)" />`)
+      paths.push(`<line x1="${x2.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(255,255,255,0.72)" stroke-width="0.9" />`)
     } else if (item.instruction === 'stay_if_needed') {
       const y1 = Math.max(8, y2 - 6)
       paths.push(`<line x1="${x2.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(244,114,182,0.7)" stroke-width="0.85" stroke-dasharray="2.2 1.8" />`)
     }
   }
   return `<svg class="sp2-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-    <defs>
-      <marker id="sp2-arr-solid" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="rgba(255,255,255,0.8)" /></marker>
-      <marker id="sp2-arr-dash" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="rgba(251,191,36,0.85)" /></marker>
-    </defs>
     ${paths.join('')}
   </svg>`
 }
