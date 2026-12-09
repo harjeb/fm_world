@@ -1143,9 +1143,9 @@ export function syncActiveEngine(game: GameState, engine: GameEngine, now = Date
   saveGame(game)
 }
 
-export function finishMatch(game: GameState, engine: GameEngine, now = Date.now()): MatchRecord | null {
+export function finishMatch(game: GameState, engine: GameEngine, now = Date.now(), persistMatch = true): MatchRecord | null {
   const record = finishActiveMatch(game, engine, now)
-  if (record) saveGame(game)
+  if (record && persistMatch) saveGame(game)
   return record
 }
 

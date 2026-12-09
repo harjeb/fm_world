@@ -6689,6 +6689,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true)
         return
       }
+      if (body.action === 'draft_live_start') game.ui = { screen: 'match' }
       account.game = game
       accountSync.delete(account)
       account.revision++
@@ -7213,6 +7214,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!account.game.activeMatch && liveMatchFor(account)) { await sendJson(400, { error: '联赛直播期间不能开始巅峰挑战', revision: account.revision, game: publicGame(account), serverTime: now() }, true); return }
       const outcome = startPeakChallenge(account.game, Number(body.stage), now())
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: now() }, true); return }
+      account.game.ui = { screen: 'match' }
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -7255,6 +7257,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!account.game.activeMatch && liveMatchFor(account)) { await sendJson(400, { error: '联赛直播期间不能开始传奇挑战', revision: account.revision, game: publicGame(account), serverTime: now() }, true); return }
       const outcome = startLegendChallenge(account.game, String(body.legendId ?? ''), now())
       if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account), serverTime: now() }, true); return }
+      account.game.ui = { screen: 'match' }
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
