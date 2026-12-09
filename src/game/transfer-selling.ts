@@ -1,9 +1,10 @@
 import { analyzeAIDepth } from './ai-depth.ts'
-import { AI_SQUAD_LIMIT, aiBidFor, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, aiBaseCa, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
 import { aiRecruitmentContext, settledLocalRecruitmentRound } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
 import { creditTransferSale, transferBudgetAvailable } from './board.ts'
-import { caOf } from './ca.ts'
+import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
+import { detailedPositionValue, mainDetailedPosition } from './detailed-positions.ts'
 import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
@@ -131,6 +132,8 @@ function findInterestedAIBuyers(input: {
   const { game, player, clubs, askingPrice, minAcceptable, maxCap, season, round, now } = input
   const clean = untrainedPlayer(player)
   const baseVal = basePlayerMarketValue(clean)
+  const position = mainDetailedPosition(clean)
+  const candidateCa = aiBaseCa(clean)
   const localHolds = aiOfferCommitments(game, 'local', now)
   const matched: Array<{ club: SellClubRef; willingness: number; openingBid: number; score: number }> = []
 
@@ -143,19 +146,11 @@ function findInterestedAIBuyers(input: {
     const budget = aiTransferCashBudget(club.state, club.tier, context.committedFunds, context.depth)
     if (budget < minAcceptable) continue
 
-    const fitsBid = aiBidFor({
-      state: club.state,
-      tier: club.tier,
-      player: clean,
-      squad: context.projected,
-      depth: context.depth,
-      value: Math.max(baseVal, maxCap),
-      minimum: minAcceptable,
-      committed: context.committedFunds,
-      buysLeft: context.buysLeft(clean),
-      priority: context.depth.improves(clean) ? 'starter' : 'upgrade',
-    })
-    if (fitsBid === null && !context.depth.improves(clean)) continue
+    const samePosition = context.projected.filter(p => (p.positions.GK > 0) === (clean.positions.GK > 0)
+      && (position ? detailedPositionValue(p, position) >= PLAYABLE_PROFICIENCY : primaryPosition(p) === primaryPosition(clean)))
+    const weaker = samePosition.map(aiBaseCa).filter(ca => ca < candidateCa)
+    if (!weaker.length) continue
+    const improvement = candidateCa - Math.min(...weaker)
 
     // 真实 AI 心理承受上限：在有效市值与反套利护栏内，至多略高要价 8%–12%，绝不超出 maxCap / 预算。
     const pos = primaryPosition(clean)
@@ -164,11 +159,11 @@ function findInterestedAIBuyers(input: {
     const willingness = Math.min(maxCap, budget, roundK(Math.max(askingPrice, baseVal) * needBonus))
     if (willingness < minAcceptable) continue
     const openingBid = Math.min(willingness, roundK(askingPrice <= willingness ? Math.max(minAcceptable, willingness * 0.90) : willingness))
-    matched.push({ club, willingness, openingBid, score: willingness })
+    matched.push({ club, willingness, openingBid, score: improvement })
   }
 
   matched.sort((a, b) => b.score - a.score || a.club.id.localeCompare(b.club.id))
-  return matched.slice(0, 3)
+  return matched.slice(0, 5)
 }
 
 export type OfferOutResult = {
@@ -198,7 +193,7 @@ export function offerOutCooldownRemaining(
 /**
  * 「向俱乐部推荐（Offer to Clubs）」：
  * - The player stays in the squad; matching at least one bid starts a 12-hour cooldown.
- * - 实时撮合 0–3 家真实有预算/名额/缺口且未触发 FFP 禁令的 AI 俱乐部返回报价；
+ * - Match up to five eligible AI clubs by same-position improvement and available budget.
  * - 多家竞争触发克制的 3%–8% 微型竞价战，并严格执行 1.20×（真球星）/ 1.00×（青训随机）与防短炒/免签封顶。
  */
 export function offerPlayerOutToClubs(input: {
@@ -272,7 +267,7 @@ export function offerPlayerOutToClubs(input: {
   game.transferOffers ??= []
   for (let idx = 0; idx < interested.length; idx++) {
     const { club, willingness, openingBid } = interested[idx]
-    const biddingWarBump = interested.length > 1 ? 1 + (0.03 + (interested.length - 1 - idx) * 0.025) : 1
+    const biddingWarBump = interested.length > 1 ? 1 + Math.min(0.08, 0.03 + (interested.length - 1 - idx) * 0.025) : 1
     const finalBid = Math.min(maxCap, willingness, roundK(openingBid * biddingWarBump))
     const id = `offer-out-${season}-${round}-${club.id}-${player.id}-${now}`
     const offer: TransferOffer = {

@@ -60,6 +60,7 @@ describe('02 经典国家队杯 · 界面渲染', () => {
     expect(html).toContain('领取奖励')
     expect(html).toContain('1,200,000')
     expect(html).toContain('同袍之志')
+    expect(html).not.toContain('唯一彩书 ·')
     expect(html).toContain('四强')
     expect(html).toContain('首发阵型可视化')
     expect(html).toContain('20 人全队状态表')

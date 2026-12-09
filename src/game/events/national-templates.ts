@@ -4,6 +4,7 @@ import { buildHistoricTeam } from '../legend.ts'
 import { playerAppearanceId } from '../appearance.ts'
 import { styleByRevision, legacyTacticsFromInstructions, cloneInstructions, type StyleId } from '../pes/tactics.ts'
 import type { AITeam, ElevenFormationId, Position, StyleId as PlayerStyle } from '../types.ts'
+import { NATIONAL_2002_NAMES } from './national-2002-names.ts'
 
 export const NATIONAL_TEMPLATES = {
   bra: { name: '巴西', formation: '3-4-3', style: 'fluidCounter', color: '#f3ca21', accent: '#155a9c', blurb: '前场个人创造力、边中渗透与反击终结', profile: ['gk_sweeper', 'cb_ballplaying', 'w_dribbler', 'cm_creator', 'st_finisher'], names: 'Alves Costa Silva Rocha Santos Lima Nunes Reis Paz Mota Luz Neves Ramos Sousa Cruz Duarte Pires Leal Melo Bento' },
@@ -44,12 +45,19 @@ export function nationalTeam(templateId: NationalTemplateId, entryId: string): A
     })
     const descriptor: LegendTeamDef = {
       id: `national-02-${templateId}`, club: def.name, clubEn: templateId.toUpperCase(), season: '', coach: '', tier: 'A',
-      formationId: def.formation, color: def.color, accent: def.accent, tactics, note: '2002 战术原型 · 虚构名单', players,
+      formationId: def.formation, color: def.color, accent: def.accent, tactics, note: '2002 国家队名单 · 战术原型', players,
     }
     template = buildHistoricTeam(descriptor, positions.length)
     const starters = new Set(template.lineup.starters.map(p => p.playerId))
     template.lineup.bench = template.players.filter(p => !starters.has(p.id)).slice(0, 7).map(p => p.id)
     for (const p of template.players) p.appearanceId = playerAppearanceId(p)
+    const realNames = NATIONAL_2002_NAMES[templateId]
+    if (!realNames || realNames.length !== template.players.length) throw new Error(`Invalid 2002 roster: ${templateId}`)
+    template.players.forEach((player, index) => {
+      const [name, enName] = realNames[index].split('|')
+      player.name = name
+      player.enName = enName
+    })
     template.lineup.tacticalStyle = def.style
     template.lineup.tacticalInstructions = instructions
     cache.set(templateId, template)

@@ -26,6 +26,16 @@ function result(fixture: ClassicFixture, score = { home: 1, away: 0 }, minutes =
 }
 
 describe('02 经典国家队杯', () => {
+  it('uses recognizable 2002 squad members while preserving entry player ids', () => {
+    const expected = { bra: '罗纳尔多', ita: '布冯', chn: '于根伟', esp: '劳尔', por: '菲戈', arg: '巴蒂斯图塔', eng: '贝克汉姆', ger: '卡恩' }
+    for (const [id, name] of Object.entries(expected)) {
+      const team = nationalTeam(id as keyof typeof expected, 'entry')
+      expect(team.players.map(player => player.name)).toContain(name)
+      expect(new Set(team.players.map(player => player.enName)).size).toBe(20)
+      expect(team.players.map(player => player.id)).toEqual(Array.from({ length: 20 }, (_, index) => `entry-p${index + 1}`))
+    }
+    expect(nationalTeam('chn', 'entry').players.some(player => player.name === '郝海东' || player.enName === 'Hao Haidong')).toBe(false)
+  })
   it('8 套名单固定、各有 20 人且强度处于同一档；同模板席位的实力相同、身份完全隔离', () => {
     expect(NATIONAL_TEMPLATE_IDS).toHaveLength(8)
     const avgs = []

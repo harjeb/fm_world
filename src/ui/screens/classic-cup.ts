@@ -440,7 +440,7 @@ function rewardsPanel(view: ClassicCupView): string {
     const reward = CLASSIC_FINISH_REWARDS[finish]
     const active = ownFinish === finish || ownSeason?.finish === finish
     const extraCell = reward.book
-      ? `<span class="tip" ${tipAttrs(`唯一彩色技能书 ·《${bookSkill.name}》`, `${bookEffect} 重复夺冠自动折算 ${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 商店积分。`)}>${bookTitle(`唯一彩书 · ${bookSkill.name}`, reward.book.tier)}</span>`
+      ? `<span class="tip" ${tipAttrs(`唯一彩色技能书 ·《${bookSkill.name}》`, `${bookEffect} 重复夺冠自动折算 ${DUPLICATE_ALL_BOOKS_SHOP_POINTS} 商店积分。`)}>${bookTitle(bookSkill.name, reward.book.tier)}</span>`
       : `商店积分 ${reward.shopPoints}`
     return `<tr class="${active ? 'me' : ''}"><td>${tag(CLASSIC_FINISH[finish], finishTone(finish))}</td><td class="num strong">${reward.money.toLocaleString()}</td><td>${extraCell}</td><td>${active ? '<b>本季战绩</b>' : ''}</td></tr>`
   }).join('')

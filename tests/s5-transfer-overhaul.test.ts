@@ -156,7 +156,10 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
     const fullSquad = Array.from({ length: AI_SQUAD_LIMIT }, (_, i) => ({ ...club.team.players[i % club.team.players.length], id: `full-squad-${i}` }))
     const fullBuyer = { ...club, team: { ...club.team, players: fullSquad } }
     club.state.economy.balance = 200_000_000
-    const availableBuyer = { ...club, team: { ...club.team, players: [] } }
+    const weaker = structuredClone(player)
+    weaker.id = 'weaker-same-position'
+    for (const key of Object.keys(weaker.baseAttrs) as (keyof typeof weaker.baseAttrs)[]) weaker.baseAttrs[key] = 1
+    const availableBuyer = { ...club, team: { ...club.team, players: [weaker] } }
     const attempt = (buyer: typeof club, now: number) => offerPlayerOutToClubs({ game, playerId: player.id, clubs: [buyer], now, season: 1, round: 3 })
     const firstAt = 1_000_000
 
@@ -170,6 +173,29 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
     game.transferOffers = []
     expect(attempt(availableBuyer, matchedAt + OFFER_OUT_COOLDOWN_MS - 1)).toMatchObject({ ok: false, error: expect.stringContaining('冷却中') })
     expect(attempt(availableBuyer, matchedAt + OFFER_OUT_COOLDOWN_MS).offers).toHaveLength(1)
+  })
+
+  it('recommends to at most five affordable clubs with the largest same-position upgrades', () => {
+    const game = createWorldGame(604)
+    const player = game.roster.find(p => p.positions.GK === 0)!
+    const [base] = localMarketClubs(game)
+    const clubs = Array.from({ length: 7 }, (_, index) => {
+      const weaker = structuredClone(player)
+      weaker.id = `weaker-${index}`
+      for (const key of Object.keys(weaker.baseAttrs) as (keyof typeof weaker.baseAttrs)[]) weaker.baseAttrs[key] *= 0.2 + index * 0.1
+      const state = structuredClone(base.state)
+      state.economy.balance = 200_000_000
+      return { ...base, id: `buyer-${index}`, name: `Buyer ${index}`, state, team: { ...base.team, players: [weaker] } }
+    })
+    const result = offerPlayerOutToClubs({ game, playerId: player.id, clubs, now: 2_000_000, season: 1, round: 3 })
+    expect(result.offers.map(offer => offer.clubId)).toEqual(['buyer-0', 'buyer-1', 'buyer-2', 'buyer-3', 'buyer-4'])
+    expect(result.offers.every(offer => offer.amount <= 200_000_000)).toBe(true)
+    clubs[0].state.economy.balance = 0
+    for (const key of Object.keys(clubs[1].team.players[0].baseAttrs) as (keyof typeof player.baseAttrs)[]) {
+      clubs[1].team.players[0].baseAttrs[key] = player.baseAttrs[key] * 2
+    }
+    const retry = offerPlayerOutToClubs({ game, playerId: player.id, clubs, now: 2_000_000 + OFFER_OUT_COOLDOWN_MS, season: 1, round: 3 })
+    expect(retry.offers.map(offer => offer.clubId)).toEqual(['buyer-2', 'buyer-3', 'buyer-4', 'buyer-5', 'buyer-6'])
   })
 
   it('主动推销 4 档状态、8% 团结税销毁、2 轮反报价还盘、办公室留人对话与 20 轮续约免疫', () => {
