@@ -21,6 +21,7 @@ import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { economyOf } from '../../game/economy.ts'
 import { ownPlayerAnalyticsReport, type HiddenCeilingGrade } from '../../game/analytics-lab.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
+import { goalCriterionFor, goalCriterionText, goalSeasonFor } from '../../game/satisfaction-goals.ts'
 import { CA_STOPS, attrBarHtml, attrBreakthroughBadge, attrHeadCell, attributeRadar, attrHeat, caHeat, cardName, cardRoute, cardRouteEffect, countryLabel, crest, eraLabel, findAnyPlayer, heatLegend, icon, injuryLabel, minorInjuryHealButton, mainAttrs, marketValueLabel, meter, playerPortrait, playerDisplayPositionSelect, playerPositionBadge, positionMap, primaryPosition, routeLabel, skillGroups, skillTag, tag, traitLabel } from '../components.ts'
 import { attrLabel, esc, playerCA, trainingLogText } from '../format.ts'
 import { game, ui } from '../state.ts'
@@ -43,6 +44,7 @@ import { STYLE_IMPRINT_SEASON } from '../../game/style-imprint.ts'
 import { PLAYER_TEAM_ID, lineupLockState } from '../../game/season.ts'
 import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-view.ts'
 import { playerBackJersey } from '../kit-showcase.ts'
+import { renderSatisfactionPanel } from '../satisfaction-view.ts'
 
 const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
   ordinary: 'dim',
@@ -320,6 +322,7 @@ export function renderDetailOverlay(): string {
               <div><span>比赛体能</span>${meter(player.condition ?? 100)}</div>
               <div><span>训练精力</span>${meter(currentEnergy(player, serverNow()))}</div>
             </div>` : ''}
+            ${owned && !youthMember && !isYouthTrainee(player) ? renderSatisfactionPanel(player) : ''}
             <h3>性格</h3>
             <div class="profile-meters">${personality.map(([label, value]) => `<div><span>${label}</span><span class="meter-wrap"><span class="meter neutral"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span><span class="meter-value">${Math.round(value)}</span></span></div>`).join('')}</div>
             ${isYouthTrainee(player) ? `<p class="hint">在营青年通过青训页面培养基础能力；正式提拔后才能培养角色卡。</p><button class="btn wide" data-nav="youth">前往青训</button>` : owned ? (session || candidate
@@ -565,7 +568,11 @@ export function renderNegotiationOverlay(): string {
         : `两阶段谈判 · ${quote?.teamName ?? clubNameOf(draft.clubId ?? '')}`
 
   const goalButtons = (Object.keys(SEASON_GOAL_LABELS) as SeasonGoal[]).map((goal) =>
-    `<button class="btn small ${draft.goal === goal ? 'primary' : 'ghost'}" data-action="nego-goal" data-goal="${goal}">${SEASON_GOAL_LABELS[goal]}</button>`).join('')
+    `<button class="btn small ${draft.goal === goal ? 'primary' : 'ghost'}" data-action="nego-goal" data-goal="${goal}" title="${esc(goalCriterionText(goalCriterionFor(goal, game.season.tier ?? null, game.season.table.length || 20)))}">${SEASON_GOAL_LABELS[goal]}</button>`).join('')
+  const remainingLeagueMatches = game.season.fixtures?.filter(fixture => fixture.isPlayer && !fixture.played).length ?? 38
+  const goalSeason = goalSeasonFor(remainingLeagueMatches, game.season.index)
+  const goalCondition = goalCriterionText(goalCriterionFor(draft.goal, game.season.tier ?? null, game.season.table.length || 20))
+  const goalSeasonNote = goalSeason === game.season.index ? '本季结算' : `第 ${goalSeason} 赛季结算`
   const roleButtons = (Object.keys(SQUAD_ROLE_LABELS) as SquadRole[]).map((role) =>
     `<button class="btn small ${draft.role === role ? 'primary' : 'ghost'}" data-action="nego-role" data-role="${role}">${SQUAD_ROLE_LABELS[role]}</button>`).join('')
 
@@ -620,7 +627,7 @@ export function renderNegotiationOverlay(): string {
         ${session?.counterOffer ? `<p class="banner gold compact"><span>对方还价方案：首付 ${session.counterOffer.upfront.toLocaleString()}${session.counterOffer.installments?.total ? ` + 分期 ${session.counterOffer.installments.total.toLocaleString()}` : ''}</span><button class="btn small primary" data-action="nego-accept-counter">采纳对方还价结构</button></p>` : ''}`
       : `<p class="hint">${tag('阶段 2 / 2 · 个人条款谈判', 'good')} · 他想听的目标：<b>${SEASON_GOAL_LABELS[demands.goal]}</b> · 要求定位：<b>${SQUAD_ROLE_LABELS[demands.role]}</b>${demands.minTier ? ` · 期望联赛：<b>${TIER_LABELS[demands.minTier]}</b>` : ''}</p>
         <div class="nego-answers">
-          <div class="form-row"><label>你的赛季目标</label><div class="seg wrap">${goalButtons}</div></div>
+          <div class="form-row"><label>你的赛季目标</label><div class="seg wrap">${goalButtons}</div><p class="hint">验收条件：<b>${esc(goalCondition)}</b> · ${esc(goalSeasonNote)}；赛季过程中只显示进度，赛季末按正式成绩结算。</p></div>
           <div class="form-row"><label>你给他的位置</label><div class="seg wrap">${roleButtons}</div></div>
         </div>
         <div class="grid two" style="gap:8px">

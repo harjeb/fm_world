@@ -1711,6 +1711,16 @@ export async function resolveOfficeDialogOnline(
   return onlineGameAction('/api/transfer/office-dialog', { choice, ...(askingPrice !== undefined ? { askingPrice } : {}) })
 }
 
+export async function resolveSatisfactionDialogueOnline(body: {
+  playerId: string
+  choice: 'explain' | 'promise-playing-time' | 'promise-release' | 'renew' | 'lower-role' | 'hard-reject'
+  concernId: string
+  askingPrice?: number
+  newRole?: 'star' | 'first-team' | 'rotation' | 'prospect' | null
+}): Promise<GameState> {
+  return onlineGameAction('/api/satisfaction/dialogue', body)
+}
+
 export async function loanActionOnline(body: Record<string, unknown>): Promise<GameState> {
   return onlineGameAction('/api/transfer/loan', body)
 }

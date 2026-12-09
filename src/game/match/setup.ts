@@ -13,6 +13,8 @@ import { cloneSlotPreferencesMap } from '../action-preferences.ts'
 import { sanitizeSetPiecePlan } from '../pes/set-piece-plan.ts'
 import { injuryUntil, prepareMatchInjuries } from '../injury.ts'
 import { suspendedPlayerIds } from '../discipline.ts'
+import { satisfactionMatchEffects } from '../satisfaction-effects.ts'
+import { routinesForLineup } from '../set-piece-routines.ts'
 import { rotatePreMatch } from '../pre-match-rotation.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
@@ -34,7 +36,13 @@ export function teamInputFromLineup(
   roster: Player[],
   lineup: Lineup,
   identity: TeamIdentity,
-  options?: { tacticsStage?: number; legendCoachClubId?: string; coachBondIds?: readonly string[] },
+  options?: {
+    tacticsStage?: number
+    legendCoachClubId?: string
+    coachBondIds?: readonly string[]
+    satisfactionEffects?: Readonly<Record<string, import('../satisfaction-effects.ts').SatisfactionMatchEffect>>
+    setPieceRoutines?: import('../set-piece-routines.ts').SetPieceRoutines
+  },
 ): MatchTeamInput {
   const check = validateLineup(roster, lineup)
   if (!check.valid) throw new Error(`阵容不合法：${check.errors.join('；')}`)
@@ -63,12 +71,14 @@ export function teamInputFromLineup(
     ...identity,
     ...(options?.legendCoachClubId ? { legendCoachClubId: options.legendCoachClubId } : {}),
     ...(options?.coachBondIds?.length ? { coachBondIds: [...options.coachBondIds] } : {}),
+    ...(options?.satisfactionEffects ? { satisfactionEffects: options.satisfactionEffects } : {}),
     formationId: lineup.formationId,
     tactics,
     ...(activePlan ? { matchPlan: activePlan } : {}),
     ...(lineup.autoShout ? { autoShout: true } : {}),
     ...(lineup.slotPreferences ? { slotPreferences: cloneSlotPreferencesMap(lineup.slotPreferences) } : {}),
     ...(setPiecePlan ? { setPiecePlan: structuredClone(setPiecePlan) } : {}),
+    ...(options?.setPieceRoutines ? { setPieceRoutines: structuredClone(options.setPieceRoutines) } : lineup.setPieceRoutines ? { setPieceRoutines: structuredClone(lineup.setPieceRoutines) } : {}),
     ...(hasCustomRules
       ? {
           ...(lineup.backupTactics?.length ? { backupTactics: structuredClone(lineup.backupTactics) } : {}),
@@ -131,6 +141,10 @@ export function teamInputFromAI(
     legendCoaches?: boolean
     /** 内部机制：本赛季教练磨合名单（见 legend-coach-bond.ts），由知道赛季号的调用方解析后传入。 */
     coachBondIds?: readonly string[]
+    /** 锁阵时冻结的满意度效应；AI 球队通常不传。 */
+    satisfactionEffects?: Readonly<Record<string, import('../satisfaction-effects.ts').SatisfactionMatchEffect>>
+    /** 锁阵时冻结的定位球 v2 方案。 */
+    setPieceRoutines?: import('../set-piece-routines.ts').SetPieceRoutines
   } = {},
 ): MatchTeamInput {
   const boundCoachId = options.legendCoaches !== false && legendCoachForClub(ai.legendCoachClubId)
@@ -159,7 +173,13 @@ export function teamInputFromAI(
   // 旧队列兼容开关（legendCoaches: false）同时关闭磨合：没有教练就没有名单。
   const coachBondIds = coachClubId && options.coachBondIds?.length ? options.coachBondIds : undefined
   return {
-    ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, { tacticsStage, legendCoachClubId: coachClubId, ...(coachBondIds ? { coachBondIds } : {}) }),
+    ...teamInputFromLineup(players, effectiveLineup, { id: ai.id, name: ai.name, color: ai.color, accent: ai.accent }, {
+      tacticsStage,
+      legendCoachClubId: coachClubId,
+      ...(coachBondIds ? { coachBondIds } : {}),
+      ...(options.satisfactionEffects ? { satisfactionEffects: options.satisfactionEffects } : {}),
+      ...(options.setPieceRoutines ? { setPieceRoutines: options.setPieceRoutines } : {}),
+    }),
     // 巅峰之旅 221 关起：对手教练给在场球员加属性点（只影响本场比赛）。
     ...(ai.coachBonus ? { coachBonus: structuredClone(ai.coachBonus) } : {}),
     ...(aiCoach
@@ -419,6 +439,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   const playerBondIds = playerCoachClubId ? coachBondIdsFor(playerCoachClubId, game, game.roster, seasonIndex) : []
   const aiBondIds = coachBondIdsFor(ai.id, ai, ai.players, seasonIndex)
 
+  const playerEffects = context.isLeague || context.mode === 'cup' ? satisfactionMatchEffects(game) : undefined
   const playerInput = teamInputFromLineup(
     roster,
     prepared.lineup,
@@ -428,7 +449,13 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       color: '#34d399',
       accent: '#052e1b',
     },
-    { tacticsStage: game.economy?.tactics ?? 1, legendCoachClubId: legendCoachClubId(game), ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}) },
+    {
+      tacticsStage: game.economy?.tactics ?? 1,
+      legendCoachClubId: legendCoachClubId(game),
+      ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}),
+      ...(playerEffects ? { satisfactionEffects: playerEffects } : {}),
+      setPieceRoutines: routinesForLineup(game.lineup),
+    },
   )
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())
   // 对手是电脑球队：体能低于 80 的先休息，并按俱乐部战术室阶段（或阵容强度估算）计算战术熟练度。

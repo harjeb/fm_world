@@ -6496,3 +6496,59 @@ button.nm-recent:hover { background: var(--raised); }
   .spectate-composer input { flex-basis: 100%; }
   .spectate-danmaku-item { font-size: 13px; }
 }
+
+/* 球员满意度：分项、诉求与承诺都使用可读文字，不只靠颜色区分。 */
+.profile-satisfaction{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.profile-satisfaction h3 small{font-weight:400;color:var(--muted);margin-left:6px}
+.satisfaction-score{margin:6px 0 8px;max-width:260px}
+.satisfaction-concerns{display:grid;gap:8px;margin:10px 0}
+.satisfaction-concern{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2,rgba(255,255,255,.02))}
+.satisfaction-concern .toolbar{align-items:center;flex-wrap:wrap;margin-top:6px}
+.satisfaction-actions .compact{max-width:120px}
+.satisfaction-promises{margin:8px 0;padding-left:18px;display:grid;gap:4px;font-size:12px;color:var(--muted)}
+
+/* 定位球 v2：独立子页、职责分组与 sticky 球场预览。 */
+.tactic-subtabs{display:flex;gap:8px;margin:0 0 12px}
+.sp2-page{display:flex;flex-direction:column;gap:12px}
+.sp2-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.sp2-type-tabs,.sp2-side-tabs,.sp2-schemes{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.sp2-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.sp2-grid{display:grid;grid-template-columns:minmax(0,68fr) minmax(260px,32fr);gap:14px;align-items:start}
+.sp2-commands{display:grid;gap:10px;min-width:0}
+.sp2-preview-col{position:sticky;top:76px;display:grid;gap:10px;min-width:0}
+.sp2-card{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--panel-2,rgba(255,255,255,.02));display:grid;gap:8px}
+.sp2-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sp2-form{display:grid;gap:8px}
+.sp2-form label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+.sp2-group{border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;gap:8px}
+.sp2-group-head{display:flex;align-items:center;gap:8px}
+.sp2-group-head .btn{margin-left:auto}
+.sp2-slot{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;padding:8px;border-radius:8px;border:1px solid transparent;cursor:pointer}
+.sp2-slot:hover,.sp2-slot.is-selected{border-color:var(--accent,#5eead4);background:rgba(94,234,212,.06)}
+.sp2-slot-code{font-weight:700;font-size:12px;color:var(--accent,#5eead4);padding-top:5px}
+.sp2-slot-main{display:grid;gap:6px;min-width:0}
+.sp2-slot-line{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.sp2-slot-line select{flex:1 1 150px;min-width:0}
+.sp2-slot-meta{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11px;flex-wrap:wrap}
+.sp2-slot-actions{display:flex;gap:4px;align-items:center}
+.btn.tiny{padding:1px 6px;font-size:11px;line-height:1.5}
+.sp2-pitch{position:relative;aspect-ratio:3/4.2;min-height:320px;border-radius:10px;overflow:hidden;background:linear-gradient(180deg,#0b3b26,#0a2e1f);border:1px solid rgba(255,255,255,.14)}
+.sp2-pitch-goal{position:absolute;left:35%;width:30%;height:4%;border:2px solid rgba(255,255,255,.5)}
+.sp2-pitch-goal-top{top:0;border-top:0}
+.sp2-pitch-goal-bottom{bottom:0;border-bottom:0}
+.sp2-pitch-box{position:absolute;left:18%;width:64%;height:26%;border:1px solid rgba(255,255,255,.35)}
+.sp2-pitch-box-top{top:0;border-top:0}
+.sp2-pitch-box-bottom{bottom:0;border-bottom:0}
+.sp2-pitch-spot{position:absolute;left:50%;top:85%;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.75);transform:translate(-50%,-50%)}
+.sp2-point{position:absolute;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;border:2px solid rgba(255,255,255,.55);background:#0f766e;color:#fff;font-size:10px;display:grid;place-items:center;padding:0}
+.sp2-point.path-run{border-style:solid;background:#c2410c}
+.sp2-point.path-hold{background:#0e7490}
+.sp2-point.path-support{background:#4d7c0f}
+.sp2-point.path-cover{background:#9d174d;border-style:dashed}
+.sp2-point.is-selected{box-shadow:0 0 0 3px rgba(94,234,212,.75);z-index:2}
+.sp2-taker{position:absolute;right:6px;bottom:6px;font-size:10px;padding:2px 6px;border-radius:999px;background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.35)}
+.sp2-path-note{position:absolute;left:8px;bottom:8px;font-size:10px;color:rgba(255,255,255,.72);background:rgba(0,0,0,.35);padding:2px 6px;border-radius:6px}
+.sp2-summary-list{margin:8px 0;padding-left:18px;font-size:12px;color:var(--muted)}
+.sp2-order{display:flex;gap:6px;align-items:center}
+.sp2-order select{flex:1}
+@media (max-width:1279px){.sp2-grid{grid-template-columns:minmax(0,1fr)}.sp2-preview-col{position:static}}

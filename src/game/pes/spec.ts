@@ -205,6 +205,8 @@ export interface PesPlayer {
   touches: number
   /** 战术熟练度 0–1（缺省 1 = 完全熟练）。只影响新指令的执行强度与失误，不改球员能力。 */
   familiarity?: number
+  /** 锁阵时冻结的满意度执行效应；缺省 = 旧行为。不写回 familiarity。 */
+  satisfaction?: import('../satisfaction-effects.ts').SatisfactionMatchEffect
   /** 槽位 5 档个人行动偏好（缺省代表全默认 0；仅调整决策倾向，不改成功率）。 */
   prefs?: import('../types.ts').SlotActionPreferences
   /** 本次决策的指令执行系数（−1…+1）：正 = 按指令执行，负 = 执行反了。每帧重算，不参与存档语义。 */
@@ -224,6 +226,8 @@ export interface PesTeam {
   tactics: PesTactics
   /** 定位球战术（角球/任意球/点球）：只改主罚人与球路选择，缺省 = 旧自动逻辑。 */
   setPiecePlan?: import('./set-piece-plan.ts').SetPiecePlan
+  /** 定位球 v2 方案；缺省时旧 plan 仍生效。 */
+  setPieceRoutines?: import('../set-piece-routines.ts').SetPieceRoutines
   score: number
   stats: PesTeamStats
   /** 场上的球员（红牌罚下、被换下的会移到 offPlayers） */

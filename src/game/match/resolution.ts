@@ -28,6 +28,7 @@ import type { PlayWindow } from './imprint-play.ts'
 import { styleImprintTier } from '../style-imprint.ts'
 import { halfTurnAt, halfTurnReceiveBonus, touchlineLockAt } from './style-imprint-actions.ts'
 import type { MatchPlayerState, MatchSide, MatchTeamState } from './types.ts'
+import { satisfactionProbability } from '../satisfaction-effects.ts'
 import {
   effectiveWeatherKeeperCatchDelta,
   effectiveWeatherReceptionScale,
@@ -134,6 +135,8 @@ export interface KernelHooks {
   readonly simV2?: boolean
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
   readonly environment?: import('./environment.ts').MatchEnvironment | null
+  /** D5 满意度随机浮动：返回 [-1,1] 的独立派生随机数；缺省/关闭时不消耗任何 RNG。 */
+  satisfactionVariance?(player: MatchPlayerState, action: 'pass' | 'shot' | 'dribble'): number | undefined
 }
 
 export class SettlementKernel {
@@ -427,7 +430,13 @@ export class SettlementKernel {
       agePassDelta = (pressure > 2.5 ? profile.pressuredPassDelta : profile.passDelta)
         + lowStaminaStabilityDelta(carrier.age, isGk, stamRatio, highInt)
     }
-    const p = clamp(sigmoid(logit(p0) + (a - d + c) / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97)
+    const p = satisfactionProbability(
+      clamp(sigmoid(logit(p0) + (a - d + c) / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97),
+      carrier.satisfaction,
+      this.hooks.satisfactionVariance?.(carrier, 'pass'),
+      0.05,
+      0.97,
+    )
     return { p, a, d, c, p0, interceptor: main, support, weakFoot: weak, ...(halfTurnReception ? { halfTurnReception: true } : {}) }
   }
 
@@ -598,13 +607,25 @@ export class SettlementKernel {
       }
     }
     const divisor = this.hooks.simV2 ? 22 : 30
-    const p = clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95)
+    const p = satisfactionProbability(
+      clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95),
+      carrier.satisfaction,
+      this.hooks.satisfactionVariance?.(carrier, 'dribble'),
+      floor,
+      0.95,
+    )
     if (!markSkills || !touchlineLockAt(defender, carrier)) return { p, a, d }
     const tier = styleImprintTier(defender.styleImprint!.xp)
     if (tier === 'learning') return { p, a, d, touchlineLock: true }
     // 防守站位按拦截模型的站位权重折入这一次对抗，不改变选人或接触距离。
     d += (this.hooks.simV2 ? 0.5 : 0.6) * (tier === 'gold' ? 4.5 : 5.5) + 0.3 * 2
-    const boostedP = clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95)
+    const boostedP = satisfactionProbability(
+      clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95),
+      carrier.satisfaction,
+      this.hooks.satisfactionVariance?.(carrier, 'dribble'),
+      floor,
+      0.95,
+    )
     return { p, a, d, touchlineLock: true, cleanTackleBoost: Math.max(0, p - boostedP) }
   }
 
@@ -1208,6 +1229,15 @@ export class SettlementKernel {
       if (opts.freeKick) block += simV2 ? 0.08 : 0.05
     }
     block = clamp(block, 0, 0.45)
+    if (shooter.satisfaction) {
+      goalGiven = satisfactionProbability(
+        goalGiven,
+        shooter.satisfaction,
+        this.hooks.satisfactionVariance?.(shooter, 'shot'),
+        0.05,
+        noKeeper || chance.type === 'open_goal' ? 1 : 0.95,
+      )
+    }
     const pGoal = (1 - block) * onTarget * goalGiven
     return { block, ...(wallId ? {wallId}:{}), onTarget, goalGivenOnTarget: goalGiven, pGoal, finishScore, gkScore, distance: dist, chance, ...(sealAngle && gk ? { sealAngleKeeperId: gk.id } : {}) }
   }

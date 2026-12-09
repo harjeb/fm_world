@@ -19,7 +19,7 @@ import { squadLimitError } from './market.ts'
 import { AVERAGE_ROUND_GAME_DAYS, DAY_MS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartForSeason, latestKickoffAt, elapsedGameDays, gameDayOfRound, kickoffAtForRound, seasonEndAt, roundsKickedOff, roundGapGameDays } from './calendar.ts'
 import { worldRoundsKickedOff } from './season-cups.ts'
 import { legendCupMetaById } from './data/legend-cup-teams.ts'
-import { recordMatchInjuries } from './injury.ts'
+import { injuryUntil, recordMatchInjuries } from './injury.ts'
 import { scoutMarketGraceMs } from './scouting.ts'
 import { emptyAutoSubs } from './match/management.ts'
 import { applyPveResult, ensurePve } from './pve.ts'
@@ -47,6 +47,7 @@ import { playerFixture, roundKickoffAt } from './lineup-lock.ts'
 import { beijingDayIndex } from './calendar.ts'
 import { buildLeagueEnvironmentPlan, leagueRoundEnvironment } from './match/official-environment.ts'
 import { extractMatchPerfs, fixtureKickoffMs, recordOfflineMatchPerfs, refreshOfflineDailyBestXI } from './daily-best-xi.ts'
+import { ensureSatisfaction, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 
 export { LINEUP_LOCK_MS, lineupLockState, playerFixture, roundKickoffAt } from './lineup-lock.ts'
 
@@ -130,6 +131,18 @@ export function startNextSeason(game: GameState, now = Date.now()): { ok: boolea
       ids.add(listing.player.id)
     }
   }
+  const seasonRank = season.playerFinish
+    ?? (() => {
+      const index = season.table.findIndex((row) => row.teamId === 'player')
+      return index >= 0 ? index + 1 : null
+    })()
+  settleSatisfactionSeasonEnd(game, {
+    season: season.index,
+    competitionId: 'league',
+    rank: seasonRank,
+    promoted: seasonRank === null ? null : false,
+    relegated: seasonRank === null ? null : seasonRank > season.table.length - 3,
+  })
   const index = season.index + 1
   // 老的单联赛存档：新赛季从（存档时钟）最近一个开赛时间点开始，跳过的时间继续算数；时间正常向后走时游戏日历跳到下一年 11/01。
   const nextStartedAt = latestKickoffAt(now, season.clockShift)
@@ -478,6 +491,12 @@ function updateContractPromises(game: GameState, stats: MatchRecord['playerStats
   }
 }
 
+function unavailablePlayerIdsAt(game: GameState, at: number): Set<string> {
+  const unavailable = suspendedPlayerIds(game)
+  for (const player of game.roster) if (injuryUntil(game, player, at) !== null) unavailable.add(player.id)
+  return unavailable
+}
+
 /**
  * 联赛踢完一场：两队整个名单各记一笔出场分钟（没进比赛名单、没上场记 0），只留最近 20 场。
  * 俱乐部判断放不放人时看这份记录（见 transfer-rules.ts）。
@@ -561,6 +580,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   }
   // 旧补赛流程由调用方结算体能；启用赛前轮换时，直接调用本函数也必须按开球时的体能判断。
   if ((game.autoSubs ?? emptyAutoSubs()).preMatchStaminaBelow != null) settleGameConditions(game, now)
+  const unavailableAtKickoff = unavailablePlayerIdsAt(game, now)
   const prepared = preparePlayerMatch(game, context, now)
   const engine = buildMatchEngineForGame(game, context, homeAI ?? awayAI!, now, suspendedPlayerIds(game), auto ? 2 : undefined, prepared)
   const state = engine.simulate()
@@ -599,6 +619,17 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   }
   applyMatchConditions(game, record.playerStats, state.teams)
   recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
+  ensureSatisfaction(game)
+  settleSatisfactionForOfficialMatch(game, {
+    matchId: record.id,
+    competition: 'league',
+    result: record.result,
+    season: record.seasonIndex ?? game.season.index,
+    lockedPlayers: game.roster,
+    stats: record.playerStats,
+    unavailableIds: unavailableAtKickoff,
+    availableMinutes: record.playbackSeconds ? 120 : 90,
+  })
   if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
     recordLeagueMatchCa(ensureFfpState(game), fixture.round, record.playerStats, game.roster, context.homeAway)
   }
@@ -977,6 +1008,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   const state = engine.serialize()
   if (!state.finished) return null
   economyOf(game)
+  const unavailableAtKickoff = active.context.isLeague ? unavailablePlayerIdsAt(game, active.startedAt) : new Set<string>()
   if (active.context.isLeague) recordMatchInjuries(game, state, active.startedAt, true)
   const record = createMatchRecord({ season: game.season, lineup: active.lineup ?? game.lineup }, state, active.context)
   record.createdAt = active.startedAt
@@ -990,6 +1022,17 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   if (active.context.isLeague) {
     const home = active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId
     recordAppearances(game, home, home === PLAYER_TEAM_ID ? active.context.opponentId : PLAYER_TEAM_ID, record.playerStats)
+    ensureSatisfaction(game)
+    settleSatisfactionForOfficialMatch(game, {
+      matchId: record.id,
+      competition: 'league',
+      result: record.result,
+      season: record.seasonIndex ?? game.season.index,
+      lockedPlayers: game.roster,
+      stats: record.playerStats,
+      unavailableIds: unavailableAtKickoff,
+      availableMinutes: record.playbackSeconds ? 120 : 90,
+    })
     if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
       recordLeagueMatchCa(ensureFfpState(game), active.context.round ?? game.season.round, record.playerStats, game.roster, active.context.homeAway)
     }

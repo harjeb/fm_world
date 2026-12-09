@@ -69,6 +69,7 @@ import { FFP_START_SEASON, evaluateClubFfp, ffpCardLockError, registrationAdjust
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
+import { satisfactionSummaryTag } from '../satisfaction-view.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
 import { game, ui, type ClubTab } from '../state.ts'
@@ -701,8 +702,8 @@ function contractsTab(): string {
         ? `<small class="dim block-sub">违约金 ${player.contract.releaseClause.toLocaleString()}</small>`
         : ''
       const promiseTag = player.contract?.promise
-        ? `<small class="muted block-sub">定位承诺 ${player.contract.promise.playedRounds ?? 0}/${player.contract.promise.eligibleRounds ?? 0} 场</small>`
-        : ''
+        ? `<small class="muted block-sub">定位承诺 ${player.contract.promise.playedRounds ?? 0}/${player.contract.promise.eligibleRounds ?? 0} 场 ${satisfactionSummaryTag(player)}</small>`
+        : satisfactionSummaryTag(player)
       const cardLockTag = ffpCardLockError(game, player.id, player)
         ? `<small class="down block-sub">FFP 锁卡中</small>`
         : ''

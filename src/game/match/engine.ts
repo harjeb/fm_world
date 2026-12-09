@@ -42,6 +42,17 @@ import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from 
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
 import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
 import {
+  activeRoutineFor,
+  freeKickKindFor,
+  metricsForPlayer,
+  resolveSetPieceDeployment,
+  type ResolvedRoutine,
+  type Routine,
+  type RoutineDeployment,
+  type RoutineKind,
+  type RoutineSide,
+} from '../set-piece-routines.ts'
+import {
   effectiveWeatherWindScale,
   matchEnvironmentPhysics,
   matchEnvironmentWindForHalf,
@@ -49,6 +60,7 @@ import {
 } from './environment.ts'
 import { applyMentalityOverlay, cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
 import { LOGIC_MATCH_SECONDS, MATCH_BASE_TICK_SECONDS, MATCH_RULES_VERSION, displayClock, matchRuleSet } from './time.ts'
+import { satisfactionVariance } from '../satisfaction-effects.ts'
 import type { MatchRuleSet } from './time.ts'
 import { capturePlaybackPose, PLAYBACK_FRAME_LIMIT, PLAYBACK_FRAME_LIMIT_V3 } from './playback.ts'
 import { motionProfileOf, motionStateAt, stepMotion } from './kinematics.ts'
@@ -583,26 +595,38 @@ export class MatchEngine {
       target = taker ? this.pickSafeOutlet(team, taker) : null
     } else if (type === 'corner') {
       const plan = team.setPiecePlan?.corners
-      const planned = resolvePlannedTaker(team.players.filter((player) => player.onPitch), plan?.takerId, (player) => player.position === 'GK')
-      const short = plan?.delivery === 'short'
+      const routineData = this.routineFor(team, sp, 'corner')
+      const planned = this.routineTaker(team, routineData)
+        ?? resolvePlannedTaker(team.players.filter((player) => player.onPitch), plan?.takerId, (player) => player.position === 'GK')
+      const short = routineData ? routineData.deployment.delivery === 'short' : plan?.delivery === 'short'
       taker = planned ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
       if (short) {
         // 短角配合：不往禁区传中，改成一脚短交重新组织（放弃一次传中机会）。
         mode = 'pass'
         target = taker ? this.nearestTeammate(team, taker) : null
       } else {
-        const rawTarget = plan?.delivery ?? 'auto'
+        const targetFromRoutine = this.routineTarget(routineData)
+        const rawTarget = targetFromRoutine ?? (plan?.delivery ?? 'auto')
         const targetCorner: DeliveryTarget = rawTarget === 'auto' || rawTarget === 'short' ? 'penalty_spot' : rawTarget
         delivery = deliverySpotByTarget(targetCorner, abstractDeliveryGeometry(gx, dir as 1 | -1, GOAL_Y, sp.y, 8, PITCH_WIDTH))
         mode = 'cross'
       }
     } else if (type === 'free_kick') {
       const fk = team.setPiecePlan?.freeKicks
+      const routineData = this.routineFor(team, sp, 'fk')
       const dist = distance(sp, { x: gx, y: GOAL_Y })
       const inShotRange = dist < FREE_KICK_SHOT_RANGE && Math.abs(sp.y - GOAL_Y) < 22
       const inCrossRange = dist < FREE_KICK_DELIVERY_RANGE
-      // 教练部署只改优先级：偏快发/偏传中直接跳过打门；偏打门不扩射程，不在射程内就按原逻辑走传中。
-      if (fk?.preference === 'pass') mode = 'pass'
+      const routineDelivery = routineData?.deployment.delivery
+      if (routineData) {
+        mode = routineDelivery === 'short'
+          ? 'pass'
+          : (routineDelivery === 'shot' || routineDelivery === 'auto') && inShotRange
+            ? 'shot'
+            : inCrossRange
+              ? 'cross'
+              : 'pass'
+      } else if (fk?.preference === 'pass') mode = 'pass'
       else if (fk?.preference === 'cross') mode = inCrossRange ? 'cross' : 'pass'
       else mode = inShotRange ? 'shot' : inCrossRange ? 'cross' : 'pass'
       const onPitch = team.players.filter((player) => player.onPitch)
@@ -610,10 +634,10 @@ export class MatchEngine {
       const preferredId = mode === 'shot'
         ? fk?.directTakerId ?? fk?.deliveryTakerId
         : fk?.deliveryTakerId ?? fk?.directTakerId
-      const planned = resolvePlannedTaker(onPitch, preferredId, isGk)
+      const planned = this.routineTaker(team, routineData) ?? resolvePlannedTaker(onPitch, preferredId, isGk)
       taker = planned ?? this.pickTaker(team, mode === 'shot' ? 'shoot' : mode === 'cross' ? 'cross' : 'pass', sp.x, sp.y, true)
       if (mode === 'shot') delivery = { x: gx, y: GOAL_Y }
-      else if (mode === 'cross') delivery = this.setPieceDeliveryPoint(team, sp, fk?.crossTarget)
+      else if (mode === 'cross') delivery = this.setPieceDeliveryPoint(team, sp, this.routineTarget(routineData) ?? fk?.crossTarget)
       else target = taker ? this.pickSafeOutlet(team, taker) : null
     } else {
       mode = 'shot'
@@ -700,12 +724,36 @@ export class MatchEngine {
     if (sp.type === 'corner' || (sp.type === 'free_kick' && sp.mode === 'cross')) {
       const gx = goalXOf(team.side)
       const dir = dirOf(team.side)
+      const routineData = this.routineFor(team, sp, sp.type === 'corner' ? 'corner' : 'fk', 'attack', taker?.sourceId)
+      const defenseData = this.routineFor(opp, sp, sp.type === 'corner' ? 'corner' : 'fk', 'defend')
+      const bySource = new Map(team.players.filter(player => player.onPitch).map(player => [player.sourceId, player]))
+      if (routineData) {
+        for (const assignment of routineData.preview.assignments) {
+          const player = bySource.get(assignment.playerId)
+          if (!player) continue
+          targets[player.id] = {
+            x: clamp(dir > 0 ? assignment.anchor.x * PITCH_LENGTH : (1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
+            y: clamp(assignment.anchor.y * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
+          }
+        }
+      }
       const attackers = team.players.filter((player) => player.onPitch && player.position !== 'GK').sort((a, b) => b.attrs.heading - a.attrs.heading)
       const defenders = opp.players.filter((player) => player.onPitch && player.position !== 'GK').sort((a, b) => b.attrs.heading - a.attrs.heading)
-      attackers.slice(0, 3).forEach((player, index) => {
+      if (!routineData) attackers.slice(0, 3).forEach((player, index) => {
         targets[player.id] = { x: clamp(gx - dir * (7 + index * 2), 4, PITCH_LENGTH - 4), y: clamp(GOAL_Y + (index - 1) * 7, 20, 44) }
       })
-      defenders.slice(0, 4).forEach((player, index) => {
+      if (defenseData) {
+        const defDir = dirOf(opp.side)
+        const defBySource = new Map(opp.players.filter(player => player.onPitch).map(player => [player.sourceId, player]))
+        for (const assignment of defenseData.preview.assignments) {
+          const player = defBySource.get(assignment.playerId)
+          if (!player) continue
+          targets[player.id] = {
+            x: clamp(defDir > 0 ? assignment.anchor.x * PITCH_LENGTH : (1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
+            y: clamp(assignment.anchor.y * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
+          }
+        }
+      } else defenders.slice(0, 4).forEach((player, index) => {
         targets[player.id] = { x: clamp(gx - dir * (3 + index * 1.5), 3, PITCH_LENGTH - 3), y: clamp(GOAL_Y + (index - 1.5) * 6, 22, 42) }
       })
       const gk = this.teamGoalkeeper(opp)
@@ -1346,6 +1394,7 @@ export class MatchEngine {
         get environment() {
           return self.state.environment
         },
+        satisfactionVariance: (player, action) => satisfactionVariance(self.state.seed, player, action, self.state.step),
       })
     }
     return this.kernelCache
@@ -2835,8 +2884,9 @@ export class MatchEngine {
       time = this.legacyRules ? 10 : 6
     } else if (sp.type === 'corner') {
       const plan = team.setPiecePlan?.corners
-      const short = plan?.delivery === 'short'
-      const taker = this.plannedTaker(team, plan?.takerId) ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
+      const routineData = this.routineFor(team, sp, 'corner')
+      const short = routineData ? routineData.deployment.delivery === 'short' : plan?.delivery === 'short'
+      const taker = this.routineTaker(team, routineData) ?? this.plannedTaker(team, plan?.takerId) ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
       if (taker) {
         this.moveRunnerToward(taker, sp.x, sp.y, time)
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
@@ -2854,7 +2904,7 @@ export class MatchEngine {
           const note = cornerDeliveryNote(plan?.delivery)
           this.log('setpiece', sp.teamSide, note ? `${taker.name} 按部署把角球发向${note}。` : `${taker.name} 主罚角球。`, { playerId: taker.id })
           // 批量路径没有球路帧，这里用同一个受风落点函数，保证和直播/回放一致。
-          const landing = this.crossLanding({ x: sp.x, y: sp.y }, this.setPieceDeliveryPoint(team, sp, plan?.delivery), team.weatherStage, !!team.weatherHomeAdvantage).to
+          const landing = this.crossLanding({ x: sp.x, y: sp.y }, this.setPieceDeliveryPoint(team, sp, this.routineTarget(routineData) ?? plan?.delivery), team.weatherStage, !!team.weatherHomeAdvantage).to
           this.state.ball = { x: landing.x, y: landing.y, ownerId: null, justReceived: false }
           entry = this.resolveAerial(team, opp, landing, team.side, true, taker)
         }
@@ -2862,24 +2912,27 @@ export class MatchEngine {
       time = this.legacyRules ? 12 : 7
     } else if (sp.type === 'free_kick') {
       const fk = team.setPiecePlan?.freeKicks
+      const routineData = this.routineFor(team, sp, 'fk')
       const distToGoal = distance(sp, { x: goalXOf(team.side), y: GOAL_Y })
       const autoDirect = distToGoal < (this.legacyRules ? 30 : FREE_KICK_SHOT_RANGE) && Math.abs(sp.y - GOAL_Y) < 22
       const inCrossRange = !this.legacyRules && distToGoal < FREE_KICK_DELIVERY_RANGE
-      // 部署只改优先级：偏快发/偏传中跳过打门，偏打门不扩射程，超出射程仍走传中或短传。
-      const mode: 'shot' | 'cross' | 'pass' = fk?.preference === 'pass'
-        ? 'pass'
-        : fk?.preference === 'cross'
-          ? (inCrossRange ? 'cross' : 'pass')
-          : autoDirect
-            ? 'shot'
-            : inCrossRange
-              ? 'cross'
-              : 'pass'
+      const routineDelivery = routineData?.deployment.delivery
+      const mode: 'shot' | 'cross' | 'pass' = routineData
+        ? routineDelivery === 'short' ? 'pass' : (routineDelivery === 'shot' || routineDelivery === 'auto') && autoDirect ? 'shot' : inCrossRange ? 'cross' : 'pass'
+        : fk?.preference === 'pass'
+          ? 'pass'
+          : fk?.preference === 'cross'
+            ? (inCrossRange ? 'cross' : 'pass')
+            : autoDirect
+              ? 'shot'
+              : inCrossRange
+                ? 'cross'
+                : 'pass'
       // 后场的任意球就近开出，不用把别的位置的人叫过来。
       const preferredId = mode === 'shot'
         ? fk?.directTakerId ?? fk?.deliveryTakerId
         : fk?.deliveryTakerId ?? fk?.directTakerId
-      const taker = this.plannedTaker(team, preferredId)
+      const taker = this.routineTaker(team, routineData) ?? this.plannedTaker(team, preferredId)
         ?? (this.legacyRules || mode !== 'pass'
           ? this.pickTaker(team, mode === 'shot' ? 'shoot' : mode === 'cross' ? 'cross' : 'pass', sp.x, sp.y, true)
           : this.nearestOutfielder(team, sp))
@@ -2894,7 +2947,7 @@ export class MatchEngine {
           entry = this.resolveShot(taker, team, opp, { point: sp, header: false, penalty: false, freeKick: true })
         } else if (mode === 'cross') {
           this.moveAll(team, opp, taker, { ...directChoice, label: '任意球传中' }, time)
-          const point = this.setPieceDeliveryPoint(team, sp, fk?.crossTarget)
+          const point = this.setPieceDeliveryPoint(team, sp, this.routineTarget(routineData) ?? fk?.crossTarget)
           entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, point, team.weatherStage, !!team.weatherHomeAdvantage).to)
         } else {
           const target = this.pickSafeOutlet(team, taker)
@@ -3024,6 +3077,49 @@ export class MatchEngine {
       }
     }
     return best
+  }
+
+  private routineSide(sp: { y: number }): RoutineSide {
+    return sp.y < GOAL_Y ? 'left' : 'right'
+  }
+
+  private routineFor(team: MatchTeamState, sp: { x: number; y: number }, type: 'corner' | 'fk', phase: 'attack' | 'defend' = 'attack', autoTakerId?: string): { routine: Routine; deployment: RoutineDeployment; preview: ResolvedRoutine } | undefined {
+    if (!team.setPieceRoutines) return undefined
+    const gx = goalXOf(team.side)
+    const kind: RoutineKind = type === 'corner'
+      ? 'corner'
+      : freeKickKindFor(distance(sp, { x: gx, y: GOAL_Y }), Math.abs(sp.y - GOAL_Y), !this.legacyRules)
+    const side = this.routineSide(sp)
+    const routine = activeRoutineFor(team.setPieceRoutines, kind, phase, side)
+    if (!routine) return undefined
+    const candidates = team.players
+      .filter(player => player.onPitch && player.position !== 'GK')
+      .map(player => ({ id: player.sourceId, name: player.name, metrics: metricsForPlayer(player) }))
+    const preview = resolveSetPieceDeployment(routine, candidates, {
+      side,
+      ...(phase === 'attack' ? { autoTakerId: autoTakerId ?? candidates[0]?.id } : {}),
+      opponentCounterCount: this.getOpponent(team.side).players.filter(player => player.onPitch && player.position !== 'GK' && progressOf(player.side, player.x) > 0.5).length,
+    })
+    return { routine, deployment: routine.sides[side], preview }
+  }
+
+  private routineTaker(team: MatchTeamState, data: { deployment: RoutineDeployment } | undefined): MatchPlayerState | null {
+    if (!data) return null
+    for (const id of data.deployment.takerOrder) {
+      const player = team.players.find(item => item.onPitch && item.sourceId === id && item.position !== 'GK')
+      if (player) return player
+    }
+    return null
+  }
+
+  private routineTarget(data: { deployment: RoutineDeployment } | undefined): DeliveryTarget | undefined {
+    if (!data) return undefined
+    if (data.deployment.target === 'near') return 'near_post'
+    if (data.deployment.target === 'far') return 'far_post'
+    if (data.deployment.target === 'central') return 'penalty_spot'
+    if (data.deployment.delivery === 'inswing') return 'near_post'
+    if (data.deployment.delivery === 'outswing') return 'far_post'
+    return undefined
   }
 
   /** 教练部署的定位球主罚人；不在场上 / 已换下 / 是门将时返回 null（调用方回退自动逻辑）。 */

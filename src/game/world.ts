@@ -42,6 +42,7 @@ import { AVERAGE_ROUND_GAME_DAYS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartFo
 import { buildLeagueEnvironmentPlan } from './match/official-environment.ts'
 import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
 import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
+import { endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -2255,6 +2256,7 @@ function retireAndRegen(game: GameState): void {
   for (const player of retired) {
     const key = player.starKey
     game.roster = game.roster.filter((p) => p.id !== player.id)
+    endSatisfactionMembership(game, player.id)
     for (const team of game.aiTeams) {
       team.players = team.players.filter((p) => p.id !== player.id)
       team.starPlayerIds = team.starPlayerIds.filter((id) => id !== player.id)
@@ -2374,6 +2376,7 @@ function expireContracts(game: GameState): void {
     player.contract = undefined
     breakYouthLoyalty(player)
     delete player.valuationSince
+    endSatisfactionMembership(game, player.id)
     expired.push(player)
     return false
   })
@@ -2416,8 +2419,19 @@ export function advanceWorldSeason(
   const allFinished = game.world.divisions.every((division) => division.fixtures.every((fixture) => fixture.played))
   if (!allFinished) return { ok: false, error: '其他联赛尚未结束' }
   const oldBoardContext = oldBoardContextFromSeason(game.season, game.world)
+  const oldSeason = game.season
+  const oldPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldSeason.tier
   ;(game.seasonHistory ??= []).push(game.season)
   promoteAndRelegate(game, protectedClubs)
+  const nextPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldPlayerTier
+  const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
+  settleSatisfactionSeasonEnd(game, {
+    season: oldSeason.index,
+    competitionId: 'league',
+    rank: oldBoardContext.finish,
+    promoted: oldBoardContext.finish === null ? null : tierRank(nextPlayerTier) > tierRank(oldPlayerTier),
+    relegated: oldBoardContext.finish === null ? null : tierRank(nextPlayerTier) < tierRank(oldPlayerTier),
+  })
   if (fillMarket && !game.shared) {
     // 跨区转会过的名单是权威的；未加载球队仅让精简的青训名册过一岁。
     const local = new Set(game.aiTeams.map((team) => team.id))
@@ -2544,7 +2558,18 @@ export function advanceWorldSeason(
   for (const [cid, state] of Object.entries(game.aiClubs ?? {})) {
     state.ffp = rollFfpForNextSeason(state.ffp, world.seasonIndex, Boolean(world.promotedToChampionsIds?.includes(cid))).next
   }
-  evaluateAndRollBoardSeason(game, oldBoardContext)
+  const boardRoll = evaluateAndRollBoardSeason(game, oldBoardContext)
+  if (boardRoll.evaluation) {
+    settleSatisfactionSeasonEnd(game, {
+      season: oldSeason.index,
+      competitionId: 'league',
+      rank: oldBoardContext.finish,
+      promoted: oldBoardContext.finish === null ? null : tierRank(nextPlayerTier) > tierRank(oldPlayerTier),
+      relegated: oldBoardContext.finish === null ? null : tierRank(nextPlayerTier) < tierRank(oldPlayerTier),
+      boardGrade: boardRoll.evaluation.grade,
+      boardEventId: `board:${oldSeason.index}:${boardRoll.evaluation.grade}`,
+    })
+  }
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
   ensurePve(game)
   return { ok: true, survivedAITeams }
@@ -2597,8 +2622,23 @@ export function advanceSharedAccountSeason(
   options?: { deferWorldHydration?: boolean; deferBoardRoll?: boolean },
 ): void {
   const previousDivision = divisionForClub(oldWorld, clubId)
+  const oldPlayerTier = oldWorld.clubs.find((club) => club.id === clubId)?.tier ?? previousDivision.tier
+  const nextPlayerTier = nextWorld.clubs.find((club) => club.id === clubId)?.tier ?? oldPlayerTier
   game.season = previousDivision
   ;(game.seasonHistory ??= []).push(previousDivision)
+  const previousRank = previousDivision.playerFinish
+    ?? (() => {
+      const index = previousDivision.table.findIndex((row) => row.teamId === 'player')
+      return index >= 0 ? index + 1 : null
+    })()
+  const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
+  settleSatisfactionSeasonEnd(game, {
+    season: previousDivision.index,
+    competitionId: 'league',
+    rank: previousRank,
+    promoted: previousRank === null ? null : tierRank(nextPlayerTier) > tierRank(oldPlayerTier),
+    relegated: previousRank === null ? null : tierRank(nextPlayerTier) < tierRank(oldPlayerTier),
+  })
   const personalWorld: WorldState = {
     ...oldWorld,
     divisions: [],
@@ -2660,9 +2700,21 @@ export function advanceSharedAccountSeason(
   migrateYouthLoyalty(game)
   game.ffp = rollFfpForNextSeason(game.ffp, nextWorld.seasonIndex, Boolean(nextWorld.promotedToChampionsIds?.includes(clubId))).next
   if (!options?.deferBoardRoll) {
-    evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(oldWorld, clubId), teams)
+    const boardRoll = evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(oldWorld, clubId), teams)
+    if (boardRoll.evaluation) {
+      settleSatisfactionSeasonEnd(game, {
+        season: previousDivision.index,
+        competitionId: 'league',
+        rank: previousRank,
+        promoted: previousRank === null ? null : tierRank(nextPlayerTier) > tierRank(oldPlayerTier),
+        relegated: previousRank === null ? null : tierRank(nextPlayerTier) < tierRank(oldPlayerTier),
+        boardGrade: boardRoll.evaluation.grade,
+        boardEventId: `board:${previousDivision.index}:${boardRoll.evaluation.grade}`,
+      })
+    }
   }
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
+  pruneSatisfactionMemberships(game)
   archivePastCups(game)
 }
 

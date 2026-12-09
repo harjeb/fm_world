@@ -2,6 +2,7 @@ import { ALL_ATTRIBUTES, type AITeam, type AttrKey, type Attributes, type AutoSu
 import type { GameEngine } from './pes/engine.ts'
 import { restoreEngine } from './pes/engine.ts'
 import { sanitizeSetPiecePlan } from './pes/set-piece-plan.ts'
+import { ensureSetPieceRoutines, sanitizeSetPieceRoutines } from './set-piece-routines.ts'
 import type { MatchState } from './match/types.ts'
 import { branchProbability, createTrainingSession, FAILURE_STAMINA, failureChance, partnersAt, plainChance, planTraining, performTrainingAction, trainingActionsForSeason, trainingActionsTotal, trainingFatigueCost, resolveTrainingEvent, confirmCandidate, discardCandidate, keepCandidate, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, type PerformResult, type ResolveResult, type TrainingRequest, type TrainingPlan } from './training.ts'
 import { addTrainedCard, closeFinishedTraining, deleteCard, equipCard, untrainedPlayer, type CardOutcome } from './cards.ts'
@@ -841,6 +842,9 @@ export function setLineup(game: GameState, lineup: Lineup, autoSubs: unknown = g
   const plan = sanitizeSetPiecePlan(next.setPiecePlan, new Set(game.roster.map((player) => player.id)))
   if (plan) next.setPiecePlan = plan
   else delete next.setPiecePlan
+  const routines = sanitizeSetPieceRoutines(next.setPieceRoutines)
+  if (routines) next.setPieceRoutines = routines
+  else ensureSetPieceRoutines(next)
   game.lineup = next
   game.autoSubs = structuredClone(autoSubs as AutoSubPlan)
   saveGame(game)

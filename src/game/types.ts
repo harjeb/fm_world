@@ -572,6 +572,7 @@ export type TransferNegotiationSession = {
     wage: number
     signingFee: number
     releaseClause?: number
+    goal?: 'title' | 'promotion' | 'top-half' | 'survival'
   }
   playerDemandPreview?: {
     role: 'star' | 'first-team' | 'rotation' | 'prospect'
@@ -608,7 +609,7 @@ export type TransferLedger = {
   installmentsIn: Array<{ id: string; fromClubId: string; fromClubName: string; playerId: string; playerName: string; perSeason: number; remainingSeasons: number }>
   addOnsPending: Array<{ id: string; toClubId: string; playerId: string; type: 'appearances' | 'titleOrPromotion'; targetSeason: number; targetAppearances?: number; amount: number }>
   sellOnClauses: Array<{ playerId: string; beneficiaryClubId: string; beneficiaryClubName: string; baseFee: number; profitPct: number }>
-  preContracts: Array<{ id: string; playerId: string; playerName: string; fromClubId: string; fromClubName: string; toClubId: string; toClubName: string; arrivesSeason: number; wage: number; years: number; signingFee: number; role: 'star' | 'first-team' | 'rotation' | 'prospect'; releaseClause?: number }>
+  preContracts: Array<{ id: string; playerId: string; playerName: string; fromClubId: string; fromClubName: string; toClubId: string; toClubName: string; arrivesSeason: number; wage: number; years: number; signingFee: number; role: 'star' | 'first-team' | 'rotation' | 'prospect'; releaseClause?: number; goal?: 'title' | 'promotion' | 'top-half' | 'survival' }>
   activeLoans: LoanAgreement[]
   negotiationCooldowns?: Record<string, number>
 }
@@ -746,6 +747,16 @@ export type Contract = {
     eligibleRounds?: number
     honored?: boolean
     warned?: boolean
+    /** 满意度效力期；重新签约会生成新值。 */
+    membershipId?: string
+    /** 签约时双方确认的具体赛季目标条件。 */
+    goal?: {
+      option: 'title' | 'promotion' | 'top-half' | 'survival'
+      criterion: import('./satisfaction-promises.ts').GoalCriterion
+      season: number
+      competitionId: string
+      rulesVersion: number
+    }
   }
   /** 最近一次续约发生的赛季与轮次（用于高价拒绝不满免扰期）。 */
   lastRenewedSeason?: number
@@ -1027,8 +1038,10 @@ export type Lineup = {
   backupTactics?: import('./pes/tactical-plan.ts').BackupTactic[]
   /** FM 式自定义条件比赛计划规则（最多 8 条，按优先级从上到下触发；启用时优先于 matchPlan）。 */
   matchPlanRules?: import('./pes/tactical-plan.ts').MatchPlanRule[]
-  /** 定位球战术（角球/任意球/点球主罚人与套路；人阵解耦，卖人/停赛自动回退自动选择）。 */
+  /** 旧版定位球战术（角球/任意球/点球主罚人与套路；兼容读取）。 */
   setPiecePlan?: import('./pes/set-piece-plan.ts').SetPiecePlan
+  /** 定位球 v2：方案 / 左右侧 / A-B-C-D 职责与逐人指令。 */
+  setPieceRoutines?: import('./set-piece-routines.ts').SetPieceRoutines
   /** 玩家自己摆的位置（0–1 归一化坐标），key 是 starter.slotId。没摆过的位置用阵型默认值。 */
   customPositions?: Record<string, { x: number; y: number }>
   /** 玩家在区域边界过渡带手动指定的位置覆盖（slotId -> PitchPosition）。 */
@@ -2141,6 +2154,10 @@ export type GameState = {
   negotiationSessions?: TransferNegotiationSession[]
   /** 董事会已审批追加预算的最近赛季号（每季最多 1 次）。 */
   boardExtraBudgetSeason?: number
+  /** 本俱乐部球员满意度关系（键为球员 id；离队时结束效力期并删除）。 */
+  satisfaction?: Record<string, import('./satisfaction.ts').SatisfactionState>
+  /** 满意度效力期编号；同一球员重新加盟会获得新的效力期。 */
+  satisfactionSeq?: number
   /** 上季因 FFP >= 2 档累计 >= 19 轮触发的信任度惩罚是否已应用赛季号。 */
   ffpTrustPenaltyAppliedSeason?: number
   /** 待回应的「高价拒绝办公室对话」状态。 */

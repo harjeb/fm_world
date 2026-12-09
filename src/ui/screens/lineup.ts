@@ -1,5 +1,6 @@
 import { publicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { jerseySymbol, jerseyToken } from '../club-kit.ts'
+import { satisfactionSummaryTag } from '../satisfaction-view.ts'
 import type { DetailedPosition, Lineup, Player, Position, PreferenceKey, PreferenceLevel, RoleId } from '../../game/types.ts'
 import {
   PREFERENCE_META,
@@ -86,7 +87,8 @@ import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel
 import { morph } from '../morph.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
 import { bindFmTacticalPlanHandlers, renderFmTacticalPlanPanel } from '../tactical-plan-editor.ts'
-import { bindSetPieceHandlers, renderSetPiecePanel } from '../set-piece-editor.ts'
+import { bindSetPiecePageHandlers, renderSetPiecePage, renderSetPieceSummary } from '../set-piece-page.ts'
+import { ensureSetPieceRoutines } from '../../game/set-piece-routines.ts'
 import { game, ui } from '../state.ts'
 import { chemistryKey } from '../../game/chemistry.ts'
 import { selectChemistryLinks } from '../chemistry-links.ts'
@@ -511,7 +513,7 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
   const gk = player.positions.GK > 0
   return `<tr class="${isPicked ? 'me' : ''} ${assignable ? 'clickable' : ''}" data-key="${esc(player.id)}" data-drop="${dropTarget}" ${assignable ? `tabindex="0" data-action="lineup-assign" data-player="${esc(player.id)}"` : ''}>
     <td class="t-place ${placement.slot || placement.benchIndex !== undefined ? '' : 'reserve'}">${pick(place, `<select data-move-player="${esc(player.id)}" aria-label="${esc(player.name)}的位置">${moveOptions(player, draft, formation)}</select>`)}</td>
-    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${playerFlags(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
+    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${playerFlags(player)}${satisfactionSummaryTag(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
     <td class="num t-prof" title="${esc(info.label)}熟练度 ${Math.round(info.proficiency)} / 100，属性折损 ${pct(1 - positionMultiplier(info.proficiency))}">${proficiencyBar(info.proficiency)}</td>
     <td class="num t-cond" title="体能 ${Math.round(player.condition ?? 100)} / 100，比赛开始时映射为初始体力">${fitnessHeart(player.condition ?? 100)}</td>
     <td class="num strong">${fitHeat(info.fit)}</td>
@@ -1179,6 +1181,7 @@ function lineupFingerprint(lineup: Lineup): string {
     lineup.backupTactics ?? null,
     lineup.matchPlanRules ?? null,
     lineup.setPiecePlan ?? null,
+    lineup.setPieceRoutines ?? null,
     lineup.autoShout ? 1 : 0,
     Object.entries(lineup.customPositions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     Object.entries(lineup.slotPositions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
@@ -1209,7 +1212,7 @@ bindFmTacticalPlanHandlers({
   announce: announceLineup,
 })
 
-bindSetPieceHandlers({
+bindSetPiecePageHandlers({
   isActiveScreen: () => ui.screen === 'lineup',
   isLocked: () => isOnlineMode() && lineupLockState(game).locked,
   getDraft: () => ui.lineupDraft ?? structuredClone(game.lineup),
@@ -1218,8 +1221,8 @@ bindSetPieceHandlers({
     const draft = ui.lineupDraft ?? structuredClone(game.lineup)
     mutator(draft)
     ui.lineupDraft = draft
-    refreshLineup()
   },
+  refresh: refreshLineup,
   announce: announceLineup,
 })
 
@@ -1442,12 +1445,15 @@ export function renderLineup(): string {
     draft.slotPreferences = structuredClone(game.lineup.slotPreferences)
   }
   if (!draft.presets && game.lineup.presets) draft.presets = structuredClone(game.lineup.presets)
+  ensureSetPieceRoutines(draft)
   ui.lineupDraft = draft
   const formation = FORMATIONS[draft.formationId]
   const selectedId = validSelection(formation)
   const customSpots = customSpotCount(draft)
   const look = clubLook(PLAYER_TEAM_ID)
-  const dirty = lineupFingerprint(draft) !== lineupFingerprint(game.lineup) || JSON.stringify(ui.autoSubsDraft ?? emptyAutoSubs()) !== JSON.stringify(game.autoSubs ?? emptyAutoSubs())
+  const baseline = structuredClone(game.lineup)
+  ensureSetPieceRoutines(baseline)
+  const dirty = lineupFingerprint(draft) !== lineupFingerprint(baseline) || JSON.stringify(ui.autoSubsDraft ?? emptyAutoSubs()) !== JSON.stringify(game.autoSubs ?? emptyAutoSubs())
   const lock = lineupLockState(game)
   const onlineLock = isOnlineMode() && lock.locked
   const lockMinutes = Math.max(0, Math.ceil((lock.lockAt - Date.now()) / 60_000))
@@ -1456,12 +1462,26 @@ export function renderLineup(): string {
       ? `<div class="banner warn">${icon('lock', 16)}<b>本轮阵容已锁定</b><span>开赛前 ${LINEUP_LOCK_MS / 60_000} 分钟起不能修改首发、替补、职责、战术和自动换人；服务器用锁定时的阵容、球员属性与状态快照提前排队计算，开赛时公布结果；之后的培养和装备调整只影响后续比赛。</span></div>`
       : `<div class="banner muted">${icon('clock', 16)}<b>距阵容锁定 ${lockMinutes} 分钟</b><span>开赛前 ${LINEUP_LOCK_MS / 60_000} 分钟会锁定本轮阵容，请提前保存。</span></div>`)
     : ''
+  const subTabs = `<div class="tactic-subtabs" role="tablist" aria-label="战术二级导航"><button type="button" role="tab" aria-selected="${ui.lineupTab !== 'set-piece'}" class="btn small ${ui.lineupTab !== 'set-piece' ? 'primary' : 'ghost'}" data-action="lineup-tab" data-tab="squad">阵容与战术</button><button type="button" role="tab" aria-selected="${ui.lineupTab === 'set-piece'}" class="btn small ${ui.lineupTab === 'set-piece' ? 'primary' : 'ghost'}" data-action="lineup-tab" data-tab="set-piece">定位球</button></div>`
+  if (ui.lineupTab === 'set-piece') {
+    return `
+      ${pageHead({
+        title: `战术 · 定位球 ${dirty ? '<span class="tag gold head-tag">未保存</span>' : ''}`,
+        sub: contextLine(),
+        actions: `<button class="btn primary" data-action="lineup-save" ${onlineLock ? 'disabled' : ''}>${icon('check', 14)}保存战术</button>`,
+      })}
+      ${subTabs}
+      ${lockBanner}
+      ${renderSetPiecePage({ draft, roster: game.roster, disabled: onlineLock || !!game.activeMatch })}
+    `
+  }
   return `
     ${pageHead({
       title: `战术 ${dirty ? '<span class="tag gold head-tag">未保存</span>' : ''}`,
       sub: contextLine(),
       actions: `<button type="button" class="btn ghost" data-action="chat-share-lineup" title="把已保存的首发十一人晒到全服聊天">${icon('chat', 13)}晒首发</button><button type="button" class="btn ghost" data-action="chat-share-tactics" title="把已保存的战术方案分享到全服聊天（其他教练可一键导入）">${icon('tactics', 13)}晒战术</button><select id="lineup-auto-mode" class="auto-mode" aria-label="自动填充方式" ${onlineLock ? 'disabled' : ''}><option value="best" ${ui.lineupAutoMode === 'best' ? 'selected' : ''}>最强阵容（CA·熟练度）</option><option value="half" ${ui.lineupAutoMode === 'half' ? 'selected' : ''}>部分轮换（体能优先）</option><option value="full" ${ui.lineupAutoMode === 'full' ? 'selected' : ''}>全部轮换（体能优先）</option></select><button class="btn" data-action="lineup-auto" ${onlineLock ? 'disabled' : ''}>自动填充</button><button class="btn primary" data-action="lineup-save" ${onlineLock ? 'disabled' : ''}>${icon('check', 14)}保存阵容</button>`,
     })}
+    ${subTabs}
     ${lockBanner}
     <div class="tactics">
       <div class="tac-main">
@@ -1492,7 +1512,7 @@ export function renderLineup(): string {
           ${notesSection(draft)}
         </section>
         ${renderFmTacticalPlanPanel({ draft, roster: game.roster, disabled: onlineLock })}
-        ${renderSetPiecePanel({ draft, roster: game.roster, disabled: onlineLock })}
+        ${renderSetPieceSummary({ draft, disabled: onlineLock })}
       </div>
       <div class="tac-side">
         ${presetsPanel(draft)}

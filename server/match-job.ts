@@ -57,6 +57,10 @@ export type LockedTeam = {
   ffpSnapshot?: FfpEvaluation
   /** 锁阵评估前附带的 FFP 上下文（入队评估后移除）。 */
   ffpMeta?: { tier: TierId; accountId?: string; ffp?: FfpState }
+  /** 本队球员锁阵时冻结的满意度执行效应。 */
+  satisfactionEffects?: Readonly<Record<string, import('../src/game/satisfaction-effects.ts').SatisfactionMatchEffect>>
+  /** 锁阵时冻结的定位球 v2 方案。 */
+  setPieceRoutines?: import('../src/game/set-piece-routines.ts').SetPieceRoutines
 }
 export type MatchJob = {
   id: string
@@ -145,6 +149,8 @@ export function computeMatchJobWithTrace(
       repairLineup: false,
       legendCoaches: job.legendCoachVersion === 1,
       ...(locked.coachBond?.length ? { coachBondIds: [...locked.coachBond] } : {}),
+      ...(locked.satisfactionEffects ? { satisfactionEffects: locked.satisfactionEffects } : {}),
+      ...(locked.setPieceRoutines ? { setPieceRoutines: locked.setPieceRoutines } : {}),
     })
     if (locked.chemistry) team.chemistry = { ...locked.chemistry }
     if (locked.autoSubs) team.autoSubs = job.classicFixtureId

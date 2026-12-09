@@ -12,6 +12,7 @@ import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { primaryPosition, registerAIStar } from './ai-club.ts'
 import { createContractPromise, negotiationDemands } from './negotiation.ts'
+import { endSatisfactionMembership, resetSatisfactionAfterLoanReturn } from './satisfaction-game.ts'
 import {
   BOSMAN_MIN_AGE,
   BOSMAN_OPEN_ROUND,
@@ -446,6 +447,7 @@ export function recallLoanOutPlayer(
   }
   game.roster.push(restored)
   ensureUniqueShirtNumbers(game.roster)
+  resetSatisfactionAfterLoanReturn(game, restored.id)
   ledger.activeLoans.splice(idx, 1)
   return { ok: true }
 }
@@ -489,6 +491,7 @@ export function settleSeasonTransferLedger(input: {
       } else {
         // 归还原 AI 球队：销毁租期内玩家练出来的临时卡，风格烙印 XP 随人带走
         game.roster = game.roster.filter(x => x.id !== p.id)
+        endSatisfactionMembership(game, p.id)
         const returned = untrainedPlayer(p)
         destroyPlayerCards(game, p)
         delete returned.loan
@@ -511,6 +514,7 @@ export function settleSeasonTransferLedger(input: {
         // 保留借出前原有的 originClubId & continuousClubLoyalty，同时保留在对方练出的风格烙印 XP
         restored.contract = { clubId: 'player', wage: wageForPlayer(restored), expiresSeason: Math.max(nextSeasonIndex + 1, restored.contract?.expiresSeason ?? nextSeasonIndex + 1) }
         if (!game.roster.some(x => x.id === restored.id)) game.roster.push(restored)
+        resetSatisfactionAfterLoanReturn(game, restored.id)
       }
     }
   }
@@ -534,7 +538,13 @@ export function settleSeasonTransferLedger(input: {
           wage: pre.wage,
           expiresSeason: nextSeasonIndex + pre.years - 1,
           ...(pre.releaseClause ? { releaseClause: pre.releaseClause } : {}),
-          promise: createContractPromise(pre.role, nextSeasonIndex, 1),
+          promise: createContractPromise(pre.role, nextSeasonIndex, 1, pre.goal ? {
+            goal: pre.goal,
+            tier: game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier ?? null,
+            teamCount: game.season?.table?.length || 20,
+            competitionId: 'league',
+            remainingMatches: 38,
+          } : undefined),
         }
         arrived.acquiredMeta = { acquiredFee: 0, acquiredSeason: nextSeasonIndex, acquiredRound: 1, bosman: true }
         if (!game.roster.some(p => p.id === arrived.id)) game.roster.push(arrived)
@@ -545,6 +555,7 @@ export function settleSeasonTransferLedger(input: {
       const source = game.roster.find(p => p.id === pre.playerId)
       if (buyer && source && game.roster.length > MIN_SQUAD) {
         game.roster = game.roster.filter(p => p.id !== pre.playerId)
+        endSatisfactionMembership(game, source.id)
         const departed = untrainedPlayer(source)
         destroyPlayerCards(game, source)
         departed.contract = { clubId: buyer.id, wage: pre.wage, expiresSeason: nextSeasonIndex + pre.years - 1 }

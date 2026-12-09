@@ -64,6 +64,8 @@ import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundInc
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
+import { applySatisfactionDialogueAction, ensureSatisfaction, settleSatisfactionForOfficialMatch } from '../src/game/satisfaction-game.ts'
+import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
@@ -141,6 +143,7 @@ import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChem
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
 import { sanitizeSetPiecePlan } from '../src/game/pes/set-piece-plan.ts'
+import { ensureSetPieceRoutines, routinesForLineup, sanitizeSetPieceRoutines } from '../src/game/set-piece-routines.ts'
 import { validateBackupTactics, validateMatchPlanRules } from '../src/game/pes/tactical-plan.ts'
 import { simulateAITrainingSession } from '../src/game/ai-training.ts'
 import { settleSquadEnergy } from '../src/game/energy.ts'
@@ -2025,6 +2028,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       weatherStage: game ? economyOf(game).weather : sharedWorld.aiClubs?.[clubId]?.economy.weather ?? 1,
       // 内部机制：锁定时冻结的本赛季教练磨合名单（见 legend-coach-bond.ts）。
       ...(coachBond.length ? { coachBond } : {}),
+      // 锁阵时冻结满意度执行效应；之后改阵/签约/沟通/新规则不会重写已开球的比赛。
+      ...(game ? { satisfactionEffects: satisfactionMatchEffects(game) } : {}),
+      // 锁阵时冻结定位球 v2；旧阵容没有新字段时由旧 plan 迁移，旧锁定任务不受影响。
+      ...(game ? { setPieceRoutines: routinesForLineup(game.lineup) } : {}),
       // 锁定时还欠薪：这场只发挥一半。
       ...(game && matchPerformanceOf(game) < 1 ? { performance: matchPerformanceOf(game) } : {}),
       // 没有教练的电脑球队：开球时体能低于 80 的先休息；超过 3 天未上线的玩家球队则进入 aiTakeover 自动轮换。
@@ -2099,6 +2106,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
             recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, game.roster, ownHome ? 'home' : 'away')
           }
+          const ownLocked = ownHome ? input.home : input.away
+          const unavailable = new Set(ownLocked.suspended)
+          for (const [id, until] of Object.entries(ownLocked.injuries)) if (until > input.kickoffAt) unavailable.add(id)
+          ensureSatisfaction(game)
+          settleSatisfactionForOfficialMatch(game, {
+            matchId,
+            competition: 'league',
+            result: record.result,
+            season: input.season,
+            lockedPlayers: ownLocked.team.players,
+            stats: result.record.playerStats,
+            unavailableIds: unavailable,
+            availableMinutes: result.record.playbackSeconds ? 120 : 90,
+          })
           const mins = new Map<string, number>()
           for (const stat of result.record.playerStats) mins.set(stat.sourceId ?? stat.playerId.split(':').slice(1).join(':'), stat.minutes)
           for (const p of game.roster) {
@@ -2159,6 +2180,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (gains.length) record.styleImprintGains = gains
         }
         recordYouthMatch(game, record)
+        const availability = new Set(locked.suspended)
+        for (const [id, until] of Object.entries(locked.injuries)) if (until > input.kickoffAt) availability.add(id)
+        ensureSatisfaction(game)
+        if (settleSatisfactionForOfficialMatch(game, {
+          matchId: fixture.matchId,
+          competition: 'season-cup',
+          result: record.result,
+          season: input.season,
+          lockedPlayers: locked.team.players,
+          stats: result.record.playerStats,
+          unavailableIds: availability,
+          availableMinutes: result.record.playbackSeconds ? 120 : 90,
+        })) changed = true
         const existing = game.challengeHistory.find(item => item.id === fixture.matchId)
         if (!existing) { game.challengeHistory.unshift(record); changed = true }
         else if (record.styleImprintGains) existing.styleImprintGains = record.styleImprintGains
@@ -4715,6 +4749,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (markedShared) account.game.shared = true
       const signaturesAdded = needsMigration ? upgradeLegacySignatures(account.game) : false
       const cardsAdded = ensureCards(account.game)
+      const satisfactionAdded = ensureSatisfaction(account.game)
+      const setPieceRoutinesAdded = ensureSetPieceRoutines(account.game.lineup)
       const peakBaseRepaired = needsMigration ? repairPeakRewardBaseAttrs(account.game.roster, account.game) : false
       const ceilingBreakRepaired = needsMigration ? reconcileCeilingBreakCards(account.game) : false
       if (sharedWorld.world.seasonCupMode === 1 && account.game.world && !Object.isFrozen(account.game.world) && account.game.world.seasonCupMode !== 1) {
@@ -4788,6 +4824,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         || numbersRepaired
         || signaturesAdded
         || cardsAdded
+        || satisfactionAdded
+        || setPieceRoutinesAdded
         || peakBaseRepaired
         || ceilingBreakRepaired
         || pveAdded
@@ -6608,6 +6646,30 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/satisfaction/dialogue' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      advanceAccount(account)
+      const playerId = String(body.playerId ?? '')
+      const choice = String(body.choice ?? '')
+      const choices = ['explain', 'promise-playing-time', 'promise-release', 'renew', 'lower-role', 'hard-reject'] as const
+      if (!choices.includes(choice as typeof choices[number])) {
+        return json(res, 400, { ok: false, error: 'CHOICE_UNAVAILABLE', message: '无效的沟通选项' })
+      }
+      const newRole = body.newRole === 'star' || body.newRole === 'rotation' || body.newRole === 'first-team' || body.newRole === 'prospect'
+        ? body.newRole
+        : undefined
+      const out = applySatisfactionDialogueAction(account.game, {
+        playerId,
+        choice: choice as typeof choices[number],
+        ...(typeof body.concernId === 'string' ? { concernId: body.concernId } : {}),
+        ...(typeof body.askingPrice === 'number' && Number.isFinite(body.askingPrice) ? { askingPrice: Math.round(body.askingPrice) } : {}),
+        ...(newRole ? { newRole } : {}),
+      })
+      if (out.ok) syncAccountMutation(account, false)
+      await sendJson(out.ok ? 200 : 400, { ...out, revision: account.revision, game: publicGame(account) }, true)
+      return
+    }
+
     if (url.pathname === '/api/transfer/office-dialog' && req.method === 'POST') {
       const body = await readJsonBody(req)
       advanceAccount(account)
@@ -8259,6 +8321,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (plan) body.game.lineup.setPiecePlan = plan
         else delete body.game.lineup.setPiecePlan
       }
+      if (body.game.lineup.setPieceRoutines !== undefined) {
+        const routines = sanitizeSetPieceRoutines(body.game.lineup.setPieceRoutines)
+        if (!routines) return json(res, 400, { error: '定位球方案无效：职责、指令或方案数量超限' })
+        body.game.lineup.setPieceRoutines = routines
+      } else ensureSetPieceRoutines(body.game.lineup)
       for (const preset of body.game.lineup.presets ?? []) {
         if (preset?.lineup?.tacticalStyle !== undefined && !isStyleId(preset.lineup.tacticalStyle)) {
           return json(res, 400, { error: `预设“${preset.name}”战术风格无效` })
@@ -8283,6 +8350,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (plan) preset.lineup.setPiecePlan = plan
           else delete preset.lineup.setPiecePlan
         }
+        if (preset?.lineup?.setPieceRoutines !== undefined) {
+          const routines = sanitizeSetPieceRoutines(preset.lineup.setPieceRoutines)
+          if (!routines) return json(res, 400, { error: `预设“${preset.name}”定位球方案无效` })
+          preset.lineup.setPieceRoutines = routines
+        } else ensureSetPieceRoutines(preset.lineup)
       }
       if (account.game.activeMatch?.context.isLeague) {
         body.game.activeMatch = account.game.activeMatch
@@ -8389,6 +8461,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       incomingGame.transferLedger = account.game.transferLedger
       incomingGame.negotiationSessions = account.game.negotiationSessions
       incomingGame.offerOfficeDialog = account.game.offerOfficeDialog
+      // 满意度关系、效力期编号和沟通状态只能由服务器事件推进。
+      incomingGame.satisfaction = account.game.satisfaction
+      incomingGame.satisfactionSeq = account.game.satisfactionSeq
       if (account.game.economy) {
         const incomingEcon = economyOf(incomingGame)
         if (account.game.economy.ffpTaxArrears !== undefined) incomingEcon.ffpTaxArrears = account.game.economy.ffpTaxArrears

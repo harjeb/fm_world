@@ -23,6 +23,7 @@ import {
   noteAIBuy,
 } from './transfer-rules.ts'
 import { currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from './transfer-negotiation.ts'
+import { activeBlockedTransferConcern, createReleasePromiseForConcern, createRenewalPromiseFor, endSatisfactionMembership, ensureSatisfaction, noteSatisfactionBlockedOffer } from './satisfaction-game.ts'
 import { wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
 import type {
@@ -368,6 +369,7 @@ export function executePlayerSaleToAI(input: {
   const roster = game.roster.filter(item => item.id !== player.id)
   const repaired = repairLineup(roster, game.lineup)
   game.roster = roster
+  endSatisfactionMembership(game, player.id)
   if (validateLineup(roster, repaired.lineup).valid) game.lineup = repaired.lineup
   if (game.notForSalePlayerIds) {
     const remaining = game.notForSalePlayerIds.filter(id => id !== player.id)
@@ -550,18 +552,36 @@ export function resolveOfferOfficeDialog(
   const player = game.roster.find(p => p.id === dialog.playerId)
   delete game.offerOfficeDialog
   if (!player) return { ok: true, message: '球员已不在队中。', unhappy: false }
+  ensureSatisfaction(game)
+  const offer = (game.transferOffers ?? []).find(item => item.id === dialog.offerId)
+  noteSatisfactionBlockedOffer(game, player.id, offer ?? {
+    id: dialog.offerId,
+    amount: dialog.amount,
+    value: dialog.value,
+    clubId: `office:${dialog.offerId}`,
+    clubName: dialog.clubName,
+    tier: dialog.tier,
+  })
+  const concern = activeBlockedTransferConcern(game, player.id)
 
   if (choice === 'set-asking') {
     const price = Math.max(dialog.amount, Math.round(askingPrice ?? dialog.suggestedAsking))
     setPlayerTransferStatus(game, player.id, playerTransferStatusOf(game, player), { askingPrice: price })
+    if (concern) createReleasePromiseForConcern(game, player.id, concern.id, price)
     delete player.unhappy
-    return { ok: true, message: `已向 ${player.name} 承诺心理标价 ${price.toLocaleString()}：有人出到该价立即放行，期间无任何不满惩罚。`, unhappy: false }
+    return { ok: true, message: `已向 ${player.name} 承诺心理标价 ${price.toLocaleString()}：合格报价出现时按承诺放行，期间不再叠加旧精力惩罚。`, unhappy: false }
   }
   if (choice === 'hard-reject') {
+    // Legacy short-term energy penalty remains until its expiry; the satisfaction concern is
+    // recorded without a second immediate deduction to avoid punishing the same rejection twice.
     ;(onUnhappy ?? makeUnhappy)(player, `强硬拒绝 ${dialog.clubName} ${dialog.amount.toLocaleString()} 报价`, now)
-    return { ok: true, message: `已强硬拒绝报价，${player.name} 短暂不满（4 小时精力恢复减速）。`, unhappy: true }
+    return { ok: true, message: `已强硬拒绝报价，${player.name} 短暂不满（4 小时精力恢复减速），并保留这次沟通诉求。`, unhappy: true }
   }
-  // 'renew'：前端跳转到合同续约或清理对话等待续约确认
+  // 'renew'：前端跳转到合同续约；只有实际签字后满意度才结算。
+  if (concern && player.contract) {
+    createRenewalPromiseFor(game, player.id, concern.id, Math.round(player.contract.wage * 1.1), 2)
+    concern.status = 'discussing'
+  }
   delete player.unhappy
-  return { ok: true, message: `${player.name} 愿意留下续约，请在「俱乐部 → 合同与工资」完成加薪签字。`, unhappy: false }
+  return { ok: true, message: `${player.name} 愿意留下续约，请在「俱乐部 → 合同与工资」完成加薪签字；点击入口本身不算兑现承诺。`, unhappy: false }
 }

@@ -21,6 +21,7 @@ import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { checkTransferBudget, checkWageCapForRenewal, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
 import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
+import { applySatisfactionRenewal, endSatisfactionMembership } from './satisfaction-game.ts'
 
 import { recordTransfer } from './transfer-news.ts'
 
@@ -622,6 +623,7 @@ export function renewContract(game: GameState, playerId: string, years?: number)
     lastRenewedSeason: game.world?.seasonIndex ?? game.season?.index ?? 1,
     lastRenewedRound: game.season?.round ?? 1,
   }
+  applySatisfactionRenewal(game, player, `renew:${game.world?.seasonIndex ?? game.season?.index ?? 1}:${game.season?.round ?? 1}:${player.id}:${player.contract.renewals}`)
   delete player.unhappy
   return { ok: true }
 }
@@ -637,6 +639,7 @@ export function releasePlayer(game: GameState, playerId: string): MarketOutcome 
   if (!validateLineup(roster, repaired.lineup).valid) return fail('解约后无法组成合法阵容')
   game.roster = roster
   game.lineup = repaired.lineup
+  endSatisfactionMembership(game, playerId)
   if (game.autoSubs) game.autoSubs = sanitizeAutoSubPlan(roster, game.lineup, game.autoSubs)
   breakYouthLoyalty(player)
   player.contract = undefined

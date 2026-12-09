@@ -10,8 +10,10 @@ export type ReleaseTerms = {
 
 export type ReleasePromise = {
   version: 1
+  kind: 'release'
   id: string
   membershipId: string
+  concernId?: string
   windowId: string
   terms: ReleaseTerms
   status: PromiseStatus
@@ -39,14 +41,15 @@ export type ReleaseEvent =
 const idValid = (id: string): boolean => typeof id === 'string' && id.trim().length > 0
 const feeValid = (fee: number): boolean => Number.isSafeInteger(fee) && fee >= 0
 
-export function createReleasePromise(id: string, membershipId: string, windowId: string, terms: ReleaseTerms): ReleasePromise {
+export function createReleasePromise(id: string, membershipId: string, windowId: string, terms: ReleaseTerms, concernId?: string): ReleasePromise {
   if (!idValid(id) || !idValid(membershipId) || !idValid(windowId) || !terms
+    || (concernId !== undefined && !idValid(concernId))
     || !feeValid(terms.minGuaranteedFee) || !feeValid(terms.minUpfrontFee) || terms.minUpfrontFee > terms.minGuaranteedFee
     || !['any-eligible', 'higher-tier', 'named-clubs'].includes(terms.buyerRule) || typeof terms.allowLoan !== 'boolean'
     || (terms.buyerRule === 'named-clubs' && (!Array.isArray(terms.buyerClubIds) || !terms.buyerClubIds.length || !terms.buyerClubIds.every(idValid)))) {
     throw new Error('Invalid release promise')
   }
-  return { version: 1, id, membershipId, windowId, terms: structuredClone(terms), status: 'active' }
+  return { version: 1, kind: 'release', id, membershipId, ...(concernId ? { concernId } : {}), windowId, terms: structuredClone(terms), status: 'active' }
 }
 
 /** Events and their evidence are supplied by the authoritative transfer service, not the client. */

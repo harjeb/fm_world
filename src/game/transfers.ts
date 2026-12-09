@@ -22,6 +22,7 @@ import { aiRecruitmentContext, rankAIRecruitmentCandidates, settledLocalRecruitm
 import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
 import type { MarketValueGame } from './market-valuation.ts'
 import { youthTransferBlocked } from './youth.ts'
+import { applySatisfactionReleaseEvent, endSatisfactionMembership, isHigherTierBuyer, noteSatisfactionBlockedOffer, releaseOfferEvidence } from './satisfaction-game.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
@@ -615,6 +616,8 @@ export function respondToOffer(
   }
   if (!accept) {
     const player = game.roster.find((item) => item.id === offer.playerId)
+    const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
+    if (player) applySatisfactionReleaseEvent(game, player.id, { kind: 'manager-rejected', offer: releaseOfferEvidence(game, offer, isHigherTierBuyer(ownTier, offer.tier)) })
     const triggersOfficeDialog = Boolean(!markNotForSale && player && isHighOffer(offer, game) && !inRenewalImmunity(game, player))
     const unhappy = declineOffer(game, offer, 'rejected', now, triggersOfficeDialog || markNotForSale)
     let markedNotForSale = false
@@ -622,6 +625,7 @@ export function respondToOffer(
       markedNotForSale = true
     }
     if (triggersOfficeDialog && player) {
+      noteSatisfactionBlockedOffer(game, player.id, offer)
       game.offerOfficeDialog = {
         offerId: offer.id,
         playerId: offer.playerId,
@@ -684,6 +688,8 @@ export function respondToOffer(
   if (roster.length < MIN_SQUAD) return { ok: false, error: `阵容必须保留至少 ${MIN_SQUAD} 人`, ...(expired ? { stateChanged: true } : {}) }
   const repaired = repairLineup(roster, game.lineup)
   if (!validateLineup(roster, repaired.lineup).valid) return { ok: false, error: '卖掉他之后无法组成合法阵容', ...(expired ? { stateChanged: true } : {}) }
+  const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
+  applySatisfactionReleaseEvent(game, player.id, { kind: 'transfer-completed', offer: releaseOfferEvidence(game, offer, isHigherTierBuyer(ownTier, offer.tier)) })
   const { netReceived, taxBurned } = executePlayerSaleToAI({
     game,
     player,
@@ -696,6 +702,7 @@ export function respondToOffer(
     kind: 'offer',
     offerValue: offer.value,
   })
+  endSatisfactionMembership(game, player.id)
   offer.status = 'accepted'
   offer.resolvedAt = now
   offer.note = `成交（扣 8% 团结税 ${taxBurned.toLocaleString()}，实收 ${netReceived.toLocaleString()}）`

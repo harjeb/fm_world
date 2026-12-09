@@ -79,6 +79,8 @@ export type MatchPlayerState = {
   stats: PlayerMatchStats
   /** 替补上场的球员；专属特性的“替补上场后”看这一项。 */
   subbedOn?: boolean
+  /** 锁阵时冻结的满意度执行效应；旧比赛/无低满意度球员时缺省 = 旧行为。 */
+  satisfaction?: import('../satisfaction-effects.ts').SatisfactionMatchEffect
   /** “每场一次”的专属特性已经用过。 */
   traitUsed?: boolean
   /** 球员性格（影响场边喊话正负反应）；旧存档可缺省。 */
@@ -115,6 +117,8 @@ export type MatchTeamState = {
   matchPlanRules?: import('../pes/tactical-plan.ts').MatchPlanRule[]
   /** 定位球战术（角球/任意球/点球）：只改主罚人与球路选择，不加成成功率。 */
   setPiecePlan?: import('../pes/set-piece-plan.ts').SetPiecePlan
+  /** 定位球 v2 方案；缺省时旧 plan 仍生效。 */
+  setPieceRoutines?: import('../set-piece-routines.ts').SetPieceRoutines
   /** 赛前主战术基线（供规则解除时完整恢复阵型、自由摆位、职责与偏好球员）。 */
   baseFormationId?: FormationId
   baseCustomPositions?: Record<string, { x: number; y: number }>
@@ -394,6 +398,8 @@ export type MatchTeamInput = {
   matchPlanRules?: import('../pes/tactical-plan.ts').MatchPlanRule[]
   /** 定位球战术（角球/任意球/点球）：只改主罚人与球路选择，不加成成功率。 */
   setPiecePlan?: import('../pes/set-piece-plan.ts').SetPiecePlan
+  /** 定位球 v2 方案；缺省时旧 plan 仍生效。 */
+  setPieceRoutines?: import('../set-piece-routines.ts').SetPieceRoutines
   /** 赛前主战术自定义摆位与战术室阶段（供赛中变阵回切与熟练度实时重算）。 */
   baseCustomPositions?: Record<string, { x: number; y: number }>
   tacticsStage?: number
@@ -420,6 +426,8 @@ export type MatchTeamInput = {
   autoSubs?: AutoSubPlan
   chemistry?: Record<string, number>
   slotPreferences?: Partial<Record<string, SlotActionPreferences>>
+  /** 锁阵时冻结的满意度效应；键为球员 id。 */
+  satisfactionEffects?: Readonly<Record<string, import('../satisfaction-effects.ts').SatisfactionMatchEffect>>
   starters: { player: Player; role: RoleId; slotId: string }[]
   bench: Player[]
 }

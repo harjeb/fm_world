@@ -1,4 +1,4 @@
-export type PromiseStatus = 'active' | 'fulfilled' | 'breached'
+export type PromiseStatus = 'active' | 'fulfilled' | 'breached' | 'cancelled'
 export type PlayingRole = 'star' | 'first-team' | 'rotation'
 export type GoalCriterion =
   | { kind: 'champion' }
@@ -8,18 +8,25 @@ export type GoalCriterion =
 
 export type PlayingTimePromise = {
   version: 1
+  kind: 'playing-time'
   id: string
   membershipId: string
+  concernId?: string
   role: PlayingRole
   targetShare: number
   startSequence: number
+  /** A five-match improvement window; the rolling role agreement itself is not replaced. */
+  targetMatches: number
   status: PromiseStatus
   progress: { matches: number; minuteShareSum: number; matchIds: string[]; lastSequence: number }
 }
 
 export type SeasonGoalPromise = {
   version: 1
+  kind: 'season-goal'
   id: string
+  /** Original negotiation choice, kept for display only; the structured criterion decides. */
+  option?: 'title' | 'promotion' | 'top-half' | 'survival'
   membershipId: string
   season: number
   competitionId: string
@@ -27,6 +34,26 @@ export type SeasonGoalPromise = {
   criterion: GoalCriterion
   status: PromiseStatus
   settledEventId?: string
+}
+
+export type RenewalPromise = {
+  version: 1
+  kind: 'renewal'
+  id: string
+  membershipId: string
+  concernId?: string
+  minWage: number
+  minYears: number
+  status: PromiseStatus
+  signedEventId?: string
+}
+
+export type RenewalEvidence = {
+  eventId: string
+  signed: boolean
+  wage: number
+  years: number
+  season: number
 }
 
 export type SeasonGoalEvidence = {
@@ -45,11 +72,20 @@ const validId = (id: string): boolean => typeof id === 'string' && id.trim().len
 const positiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
 
 /** Start counting with the next eligible official match, never the match before the promise. */
-export function createPlayingTimePromise(id: string, membershipId: string, role: PlayingRole, startSequence: number): PlayingTimePromise {
-  if (!validId(id) || !validId(membershipId) || !Object.hasOwn(roleTarget, role) || !Number.isSafeInteger(startSequence) || startSequence < 0) {
+export function createPlayingTimePromise(
+  id: string,
+  membershipId: string,
+  role: PlayingRole,
+  startSequence: number,
+  options?: { concernId?: string; targetMatches?: number },
+): PlayingTimePromise {
+  if (!validId(id) || !validId(membershipId) || !Object.hasOwn(roleTarget, role) || !Number.isSafeInteger(startSequence) || startSequence < 0
+    || (options?.concernId !== undefined && !validId(options.concernId))
+    || (options?.targetMatches !== undefined && (!Number.isSafeInteger(options.targetMatches) || options.targetMatches < 1))) {
     throw new Error('Invalid playing-time promise')
   }
-  return { version: 1, id, membershipId, role, targetShare: roleTarget[role], startSequence, status: 'active',
+  return { version: 1, kind: 'playing-time', id, membershipId, ...(options?.concernId ? { concernId: options.concernId } : {}), role,
+    targetShare: roleTarget[role], startSequence, targetMatches: options?.targetMatches ?? 5, status: 'active',
     progress: { matches: 0, minuteShareSum: 0, matchIds: [], lastSequence: startSequence } }
 }
 
@@ -73,17 +109,26 @@ export function recordPromisedAppearance(promise: PlayingTimePromise, evidence: 
   next.progress.lastSequence = evidence.sequence
   next.progress.matches++
   next.progress.minuteShareSum += evidence.minuteShare!
-  if (next.progress.matches === 5) {
-    next.status = next.progress.minuteShareSum / 5 >= next.targetShare ? 'fulfilled' : 'breached'
+  if (next.progress.matches === next.targetMatches) {
+    next.status = next.progress.minuteShareSum / next.targetMatches >= next.targetShare ? 'fulfilled' : 'breached'
   }
   return { promise: next, changed: true }
 }
 
-export function createSeasonGoalPromise(id: string, membershipId: string, season: number, competitionId: string, rulesVersion: number, criterion: GoalCriterion): SeasonGoalPromise {
+export function createSeasonGoalPromise(
+  id: string,
+  membershipId: string,
+  season: number,
+  competitionId: string,
+  rulesVersion: number,
+  criterion: GoalCriterion,
+  option?: 'title' | 'promotion' | 'top-half' | 'survival',
+): SeasonGoalPromise {
   if (!validId(id) || !validId(membershipId) || !validId(competitionId) || !positiveInteger(season) || !positiveInteger(rulesVersion)
     || !criterion || !['champion', 'promoted', 'not-relegated', 'max-rank'].includes(criterion.kind)
     || (criterion.kind === 'max-rank' && !positiveInteger(criterion.maxRank))) throw new Error('Invalid season goal')
-  return { version: 1, id, membershipId, season, competitionId, rulesVersion, criterion: structuredClone(criterion), status: 'active' }
+  return { version: 1, kind: 'season-goal', id, membershipId, ...(option ? { option } : {}), season, competitionId, rulesVersion,
+    criterion: structuredClone(criterion), status: 'active' }
 }
 
 /** The caller must persist the promise and its ambition contribution atomically. */
@@ -110,4 +155,35 @@ export function settleSeasonGoalPromise(promise: SeasonGoalPromise, evidence: Se
   if (fulfilled === null) return { promise, changed: false, ambitionDelta: 0 }
   return { promise: { ...promise, status: fulfilled ? 'fulfilled' : 'breached', settledEventId: evidence.eventId },
     changed: true, ambitionDelta: fulfilled ? 6 : -8 }
+}
+
+
+/** Renewal only resolves after the contract is actually signed, never when the page opens. */
+export function createRenewalPromise(
+  id: string,
+  membershipId: string,
+  minWage: number,
+  minYears: number,
+  concernId?: string,
+): RenewalPromise {
+  if (!validId(id) || !validId(membershipId) || !Number.isSafeInteger(minWage) || minWage <= 0
+    || !positiveInteger(minYears) || (concernId !== undefined && !validId(concernId))) throw new Error('Invalid renewal promise')
+  return { version: 1, kind: 'renewal', id, membershipId, ...(concernId ? { concernId } : {}), minWage, minYears, status: 'active' }
+}
+
+export function settleRenewalPromise(promise: RenewalPromise, evidence: RenewalEvidence): {
+  promise: RenewalPromise; changed: boolean; relationshipDelta: number
+} {
+  if (promise.version !== 1) throw new Error('Unsupported promise version')
+  if (!validId(evidence.eventId) || typeof evidence.signed !== 'boolean' || !Number.isSafeInteger(evidence.wage)
+    || evidence.wage < 0 || !Number.isInteger(evidence.years) || evidence.years < 0 || !positiveInteger(evidence.season)) {
+    throw new Error('Invalid renewal evidence')
+  }
+  if (promise.status !== 'active' || !evidence.signed) return { promise, changed: false, relationshipDelta: 0 }
+  const fulfilled = evidence.wage >= promise.minWage && evidence.years >= promise.minYears
+  return {
+    promise: { ...promise, status: fulfilled ? 'fulfilled' : 'breached', signedEventId: evidence.eventId },
+    changed: true,
+    relationshipDelta: fulfilled ? 4 : -10,
+  }
 }

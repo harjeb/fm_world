@@ -5,6 +5,7 @@ import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPendi
 import { createWorldGame, previewD2Clubs, worldTierLabel, worldTransferTeams } from '../game/world.ts'
 import { WORLD_TIERS } from '../game/daily-best-xi.ts'
 import { previewContractRenewal } from '../game/wages.ts'
+import { applySatisfactionDialogueAction } from '../game/satisfaction-game.ts'
 import { friendlyStepMs } from './match-timing.ts'
 import { filterTrainingBookIds, trainingBookLoadout } from './training-books.ts'
 import {
@@ -143,7 +144,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -3228,6 +3229,47 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'satisfaction-dialogue': {
+      const choice = actionEl.dataset.choice as 'explain' | 'promise-playing-time' | 'promise-release' | 'renew' | 'lower-role' | 'hard-reject' | undefined
+      const playerId = actionEl.dataset.player ?? ''
+      const concernId = actionEl.dataset.concern ?? ''
+      if (!choice || !playerId || !concernId) break
+      const askInput = document.querySelector<HTMLInputElement>('[data-satisfaction-asking]')
+      const askingPrice = askInput && Number.isFinite(askInput.valueAsNumber) ? Math.round(askInput.valueAsNumber) : undefined
+      const newRole = actionEl.dataset.newRole === 'star' || actionEl.dataset.newRole === 'first-team' || actionEl.dataset.newRole === 'rotation' || actionEl.dataset.newRole === 'prospect'
+        ? actionEl.dataset.newRole
+        : undefined
+      try {
+        if (isOnlineMode()) {
+          const next = await resolveSatisfactionDialogueOnline({
+            playerId,
+            choice,
+            concernId,
+            ...(askingPrice !== undefined ? { askingPrice } : {}),
+            ...(newRole ? { newRole } : {}),
+          })
+          applyOnlineGame(next, choice === 'renew' ? '续约提议已记录，请前往「俱乐部 → 合同与工资」完成签字。' : '已处理球员沟通。')
+        } else {
+          const res = applySatisfactionDialogueAction(game, {
+            playerId,
+            choice,
+            concernId,
+            ...(askingPrice !== undefined ? { askingPrice } : {}),
+            ...(newRole ? { newRole } : {}),
+          })
+          if (!res.ok) { showNotice(res.message ?? '当前无法进行这项沟通'); break }
+          persist()
+          showNotice(res.message ?? '已处理球员沟通。')
+        }
+        if (choice === 'renew') {
+          ui.clubTab = 'contracts'
+          go('club')
+        }
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '球员沟通失败')
+      }
+      break
+    }
     case 'office-dialog-choice': {
       const choice = actionEl.dataset.choice as 'renew' | 'set-asking' | 'hard-reject' | undefined
       if (!choice) break
@@ -4794,6 +4836,10 @@ document.addEventListener('click', async (event) => {
       render()
       break
     }
+    case 'lineup-tab':
+      ui.lineupTab = actionEl.dataset.tab === 'set-piece' ? 'set-piece' : 'squad'
+      render()
+      break
     case 'lineup-auto':
       if (lineupLockedNow()) {
         showNotice('阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算。')

@@ -16,6 +16,7 @@ import { prepareMatchInjuries } from '../injury.ts'
 import { commentLog } from '../match/commentary.ts'
 import { shotPositionText, shotTargetText } from '../match/shooting.ts'
 import { recordStyleImprintAction } from '../style-imprint.ts'
+import { satisfactionVariance } from '../satisfaction-effects.ts'
 import * as play from '../match/imprint-play.ts'
 import { dirOf, inBox, progressOf } from '../match/pitch.ts'
 import { halfTurnAt, halfTurnReceiveBonus, shortPassAfterReception } from '../match/style-imprint-actions.ts'
@@ -184,6 +185,7 @@ export class PesSettlement implements ContactModel {
       legacyRules: false,
       get simV2() { return self.simV2 },
       get environment() { return self.game.environment },
+      satisfactionVariance: (player, action) => satisfactionVariance(self.game.seed, player, action, self.game.step),
     })
   }
 

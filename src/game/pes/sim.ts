@@ -22,6 +22,18 @@ import * as imprint from '../match/imprint-play.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
 import { deliverySpotByTarget, type DeliveryTarget } from './set-piece-plan.ts'
+import {
+  activeRoutineFor,
+  freeKickKindFor,
+  metricsForPhysicalPlayer,
+  resolveSetPieceDeployment,
+  type ResolvedRoutine,
+  type Routine,
+  type RoutineDeployment,
+  type RoutineKind,
+  type RoutinePhase,
+  type RoutineSide,
+} from '../set-piece-routines.ts'
 import { MatchMetrics } from './metrics.ts'
 import {
   DEFAULT_PARAMS,
@@ -76,6 +88,7 @@ const FREE_KICK_DELIVERY_RANGE = 50
 
 /* ------------------------------ 工具 ------------------------------ */
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v)
+const sourceIdOfRef = (ref: string): string => ref.includes(':') ? ref.slice(ref.indexOf(':') + 1) : ref
 const clamp01 = (v: number): number => clamp(v, 0, 1)
 const len = (x: number, y: number): number => Math.sqrt(x * x + y * y)
 const dist = (a: Vec2, b: Vec2): number => {
@@ -162,6 +175,8 @@ export interface PesPlayerInit {
   ref?: string
   /** 战术熟练度 0–1；缺省 1（只在新指令下生效）。 */
   familiarity?: number
+  /** 锁阵时冻结的满意度执行效应；缺省 = 旧行为。 */
+  satisfaction?: import('../satisfaction-effects.ts').SatisfactionMatchEffect
   /** 槽位 5 档个人行动偏好（缺省代表全 0 默认）。 */
   prefs?: import('../types.ts').SlotActionPreferences
 }
@@ -172,6 +187,8 @@ export interface PesTeamInit {
   tactics?: Partial<PesTactics>
   /** 定位球战术；缺省 = 旧自动逻辑（旧快照/旧调用方不需要改）。 */
   setPiecePlan?: import('./set-piece-plan.ts').SetPiecePlan
+  /** 定位球 v2 方案；缺省时旧 plan 仍生效。 */
+  setPieceRoutines?: import('../set-piece-routines.ts').SetPieceRoutines
   /** 俱乐部全天候训练基地阶段（1–25）；缺省时不做设施减免。 */
   weatherStage?: number
   /** 联赛/杯赛主队标记，启用 LV4+ 主场专属环境适应加深。 */
@@ -360,6 +377,7 @@ export class PesMatch {
       cover: -1,
       marks: init.players.map(() => -1),
       ...(init.setPiecePlan ? { setPiecePlan: structuredClone(init.setPiecePlan) } : {}),
+      ...(init.setPieceRoutines ? { setPieceRoutines: structuredClone(init.setPieceRoutines) } : {}),
       ...(typeof init.weatherStage === 'number' && init.weatherStage > 0 ? { weatherStage: init.weatherStage } : {}),
       ...(side === 'home' && init.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
     }
@@ -395,6 +413,7 @@ export class PesMatch {
         distance: 0,
         touches: 0,
         familiarity: row.familiarity,
+        ...(row.satisfaction ? { satisfaction: { ...row.satisfaction } } : {}),
         ...(row.prefs ? { prefs: { ...row.prefs } } : {}),
       })
     })
@@ -678,7 +697,7 @@ export class PesMatch {
    * 换人：新球员接替 `pid` 的位置（坐标、速度、朝向、目标、职责都继承），拿到一个新的 pid。
    * 被换下的球员移到 offPlayers。返回新球员。
    */
-  substitute(pid: number, incoming: Pick<PesPlayerInit, 'name' | 'abilities' | 'stamina' | 'ref' | 'num' | 'familiarity'>): PesPlayer {
+  substitute(pid: number, incoming: Pick<PesPlayerInit, 'name' | 'abilities' | 'stamina' | 'ref' | 'num' | 'familiarity' | 'satisfaction'>): PesPlayer {
     const out = this.players[pid]
     const t = this.teams[out.ti]
     const index = t.players.indexOf(out)
@@ -714,6 +733,7 @@ export class PesMatch {
       distance: 0,
       touches: 0,
       ...(nextFamiliarity !== undefined ? { familiarity: nextFamiliarity } : {}),
+      ...(incoming.satisfaction ? { satisfaction: { ...incoming.satisfaction } } : {}),
       ...(out.prefs ? { prefs: { ...out.prefs } } : {}),
     }
     t.players[index] = inc
@@ -1009,8 +1029,24 @@ export class PesMatch {
     const byAir = (a: PesPlayer, c: PesPlayer): number => (c.ab.air ?? 0) - (a.ab.air ?? 0)
     if (p.ti === r.ti) {
       if (p.pid === r.taker) return null
+      const routine = this.routineFor(att, this.routineKindFor(r.type === 'corner' ? 'corner' : 'fk', { x: r.x, y: r.y }, att), { x: r.x, y: r.y })
+      const assigned = routine?.preview.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
+      if (assigned) {
+        return {
+          x: -att.dir * P.HL + att.dir * assigned.anchor.x * P.L,
+          y: -P.HW + assigned.anchor.y * P.W,
+        }
+      }
       const index = att.players.filter((q) => q.slot !== 0 && q.pid !== r.taker).sort(byAir).indexOf(p)
       return index >= 0 && index < spots.length ? spots[index] : null
+    }
+    const defense = this.routineFor(defTeam, this.routineKindFor(r.type === 'corner' ? 'corner' : 'fk', { x: r.x, y: r.y }, att), { x: r.x, y: r.y }, 'defend')
+    const assigned = defense?.preview.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
+    if (assigned) {
+      return {
+        x: -defTeam.dir * P.HL + defTeam.dir * assigned.anchor.x * P.L,
+        y: -P.HW + assigned.anchor.y * P.W,
+      }
     }
     const index = defTeam.players.filter((q) => q.slot !== 0).sort(byAir).indexOf(p)
     if (index < 0 || index >= spots.length) return null
@@ -1038,7 +1074,21 @@ export class PesMatch {
     const t = this.teams[taker.ti]
     const b = this.ball
     const g = this.oppGoalOf(t)
-    const delivery = t.setPiecePlan?.corners?.delivery ?? 'auto'
+    const routine = this.routineFor(t, 'corner', b)
+    const routineDelivery = routine?.deployment
+    const mappedTarget: DeliveryTarget | undefined = routineDelivery
+      ? routineDelivery.target === 'near' ? 'near_post'
+        : routineDelivery.target === 'far' ? 'far_post'
+          : routineDelivery.target === 'central' ? 'penalty_spot'
+            : routineDelivery.delivery === 'inswing' ? 'near_post'
+              : routineDelivery.delivery === 'outswing' ? 'far_post'
+                : undefined
+      : undefined
+    const delivery = routineDelivery?.delivery === 'short'
+      ? 'short'
+      : routineDelivery?.delivery
+        ? routineDelivery.delivery === 'shot' ? 'auto' : (mappedTarget ?? 'auto')
+        : t.setPiecePlan?.corners?.delivery ?? 'auto'
     // 短角配合：不传入禁区，一脚短交给最近的接应队友重新组织（放弃一次传中机会）。
     if (delivery === 'short') {
       const mates = t.players.filter((q) => q !== taker && q.slot !== 0 && q.stun <= 0)
@@ -1056,7 +1106,9 @@ export class PesMatch {
     // 旧代码只在首个随机数 >= 0.5 时抽第二个；部署分支保持同样的抽取时机与次数，
     // 让「换套路」不打乱随机数节奏，A/B 对照只差战术本身。
     const P = this.spec
-    const target2: DeliveryTarget | 'auto' = delivery === 'short' ? 'auto' : delivery
+    const target2: DeliveryTarget | 'auto' = delivery === 'short'
+      ? 'auto'
+      : mappedTarget ?? (delivery as DeliveryTarget | 'auto')
     const roll = this.rng.float()
     const roll2 = roll < 0.5 ? null : this.rng.float()
     const autoSpot = target2 === 'auto' || target2 === 'penalty_spot'
@@ -1114,6 +1166,45 @@ export class PesMatch {
     t.stats.passes++
   }
 
+  private routineSide(pos: Vec2): RoutineSide {
+    return pos.y < 0 ? 'left' : 'right'
+  }
+
+  private routineFor(team: PesTeam, kind: RoutineKind, pos: Vec2, phase: RoutinePhase = 'attack'): { routine: Routine; deployment: RoutineDeployment; preview: ResolvedRoutine } | undefined {
+    const routines = team.setPieceRoutines
+    if (!routines) return undefined
+    const side = this.routineSide(pos)
+    const routine = activeRoutineFor(routines, kind, phase, side)
+    if (!routine) return undefined
+    const candidates = team.players
+      .filter(q => q.slot !== 0 && q.role !== 'GK')
+      .map(q => ({ id: sourceIdOfRef(q.ref || String(q.pid)), name: q.name, metrics: metricsForPhysicalPlayer(q) }))
+    const taker = this.restart?.taker !== undefined ? this.players[this.restart.taker] : undefined
+    const preview = resolveSetPieceDeployment(routine, candidates, {
+      side,
+      ...(phase === 'attack' ? { autoTakerId: taker?.ref ? sourceIdOfRef(taker.ref) : undefined } : {}),
+      opponentCounterCount: this.other(team).players.filter(q => q.slot !== 0 && q.pos.x * team.dir > 0).length,
+    })
+    return { routine, deployment: routine.sides[side], preview }
+  }
+
+  private routineKindFor(type: 'corner' | 'fk', pos: Vec2, team: PesTeam): RoutineKind {
+    if (type === 'corner') return 'corner'
+    const units = dist(pos, this.oppGoalOf(team)) * (100 / this.spec.L)
+    const lateral = Math.abs(pos.y) * (64 / this.spec.W)
+    return freeKickKindFor(units, lateral, true)
+  }
+
+  private routineTakerFor(type: 'corner' | 'fk', pos: Vec2, team: PesTeam, cands: readonly PesPlayer[]): PesPlayer | undefined {
+    const found = this.routineFor(team, this.routineKindFor(type, pos, team), pos)
+    if (!found) return undefined
+    for (const id of found.deployment.takerOrder) {
+      const player = cands.find(q => sourceIdOfRef(q.ref ?? '') === id)
+      if (player) return player
+    }
+    return undefined
+  }
+
   /**
    * 教练部署的定位球主罚人。指定人不在场上（卖人/受伤/罚下/被换下）一律返回 undefined，
    * 由调用方回退到原有的自动排序逻辑；人阵解耦，永不报错。
@@ -1124,6 +1215,8 @@ export class PesMatch {
     team: PesTeam,
     cands: readonly PesPlayer[],
   ): PesPlayer | undefined {
+    const routineTaker = this.routineTakerFor(type, pos, team, cands)
+    if (routineTaker) return routineTaker
     const plan = team.setPiecePlan
     if (!plan) return undefined
     if (type === 'corner') {
@@ -1722,20 +1815,32 @@ export class PesMatch {
     const P = this.spec
     const t = this.teams[p.ti]
     const fk = t.setPiecePlan?.freeKicks
+    const routine = this.routineFor(t, this.routineKindFor('fk', p.pos, t), p.pos)
+    const routineDelivery = routine?.deployment.delivery
+    const routineTarget = routine?.deployment.target === 'near' ? 'near_post'
+      : routine?.deployment.target === 'far' ? 'far_post'
+        : routine?.deployment.target === 'central' ? 'penalty_spot'
+          : routineDelivery === 'inswing' ? 'near_post'
+            : routineDelivery === 'outswing' ? 'far_post'
+              : undefined
     const toGoalUnits = dist(p.pos, this.oppGoalOf(t)) * (100 / P.L)
     const lateralUnits = Math.abs(p.pos.y) * (64 / P.W)
     const extra = this.v2 ? (this.contact?.freeKickExtraRange?.(this, p) ?? 0) : 0
     const shotRange = this.v2 ? FREE_KICK_SHOT_RANGE_V2 + extra : FREE_KICK_SHOT_RANGE
     const lateralLimit = this.v2 ? FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5 : 22
     // 教练部署只改“打门/传中/快发”的优先级，不扩射程、不改结算概率。
-    const preference = fk?.preference ?? 'auto'
+    const preference = routine
+      ? routineDelivery === 'short' ? 'pass'
+        : routineDelivery === 'inswing' || routineDelivery === 'outswing' ? 'cross'
+          : 'auto'
+      : fk?.preference ?? 'auto'
     if (preference !== 'cross' && preference !== 'pass' && toGoalUnits < shotRange && lateralUnits < lateralLimit) {
       this.execShot(p, 0, { header: false, penalty: false, freeKick: true })
       return true
     }
     if (preference !== 'pass' && toGoalUnits < FREE_KICK_DELIVERY_RANGE) {
       const g = this.oppGoalOf(t)
-      const target = fk?.crossTarget && fk.crossTarget !== 'auto' ? fk.crossTarget : 'auto'
+      const target = routineTarget ?? (fk?.crossTarget && fk.crossTarget !== 'auto' ? fk.crossTarget : 'auto')
       // 'auto' 保留原来略带一侧的落点（逐位兼容旧行为）；显式落点是教练的选择。
       const spot = target === 'auto'
         ? { x: g.x - t.dir * this.penaltySpotDepth(), y: -Math.sign(p.pos.y || 1) * 1.8 }

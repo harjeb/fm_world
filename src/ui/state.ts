@@ -11,6 +11,7 @@ import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
 import type { AgentAvailabilityIntel, ClubEnquiryIntel } from '../game/transfer-negotiation.ts'
 import type { LegendTeamDef } from '../game/data/legend-teams.ts'
 import type { YouthGuidanceId } from '../game/youth-guidance.ts'
+import type { RoutinePhase, RoutineSide, SetPieceType } from '../game/set-piece-routines.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，支持多阶段 FM 结构化谈判、代理最高竞价与条款商谈。 */
 export type NegotiationDraft = {
@@ -222,6 +223,17 @@ export type UIState = {
   lineupAutoMode: 'best' | 'half' | 'full'
   /** 战术板热区图层模式：auto（选中/拖拽时显示个人适配热区）| team（全队覆盖热区）| off（关闭）。 */
   lineupHeatMode: LineupHeatMode
+  /** 战术页二级导航：阵容与战术 / 定位球。 */
+  lineupTab: 'squad' | 'set-piece'
+  /** 定位球编辑上下文。 */
+  spKind: SetPieceType
+  spPhase: RoutinePhase
+  spSide: RoutineSide
+  spRoutineId: string | null
+  spSelectedSlot: string | null
+  spShowStarters: boolean
+  spNarrowView: 'commands' | 'pitch'
+  spPendingDelete: string | null
   autoSubsDraft: AutoSubPlan | null
   /** 比赛中教练调整面板里的自动换人草稿与“同步保存为默认”勾选状态。 */
   matchAutoSubsDraft: AutoSubPlan | null
@@ -418,6 +430,15 @@ export const ui: UIState = {
   lineupSlot: null,
   lineupAutoMode: 'best',
   lineupHeatMode: 'auto',
+  lineupTab: 'squad',
+  spKind: 'corner',
+  spPhase: 'attack',
+  spSide: 'left',
+  spRoutineId: null,
+  spSelectedSlot: null,
+  spShowStarters: false,
+  spNarrowView: 'commands',
+  spPendingDelete: null,
   autoSubsDraft: null,
   matchAutoSubsDraft: null,
   matchAutoSubsSyncDefault: false,

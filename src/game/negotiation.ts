@@ -2,6 +2,7 @@ import type { Contract, GameState, Player, TierId } from './types.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { caOf } from './ca.ts'
 import { wageForPlayer } from './wages.ts'
+import { goalCriterionFor, goalSeasonFor } from './satisfaction-goals.ts'
 
 /** 谈判里可以承诺的赛季目标。 */
 export type SeasonGoal = 'title' | 'promotion' | 'top-half' | 'survival'
@@ -11,7 +12,7 @@ export type SquadRole = 'star' | 'first-team' | 'rotation'
 export const SEASON_GOAL_LABELS: Record<SeasonGoal, string> = {
   title: '争冠 / 升级',
   promotion: '冲击上游',
-  'top-half': '稳居中游',
+  'top-half': '稳居前半区',
   survival: '保级为主',
 }
 
@@ -242,14 +243,23 @@ export function negotiationFailure(input: NegotiationInput, terms: NegotiationTe
   return '条款尚差一点火候：请调高周薪/签字费或补全违约金条款后再试。'
 }
 
-/** 签约承诺 15 轮履约检查辅助。 */
+/** 签约承诺 15 轮履约检查辅助；轮换与培养定位同样持久化，赛季目标按具体条件保存。 */
 export function createContractPromise(
   role: SquadRole | 'prospect',
   seasonIndex: number,
   round: number,
+  options?: {
+    goal?: SeasonGoal
+    tier?: TierId | null
+    teamCount?: number
+    competitionId?: string
+    remainingMatches?: number
+    goalSeason?: number
+  },
 ): Contract['promise'] | undefined {
-  if (role !== 'star' && role !== 'first-team') return undefined
-  return {
+  if (role !== 'star' && role !== 'first-team' && role !== 'rotation' && role !== 'prospect') return undefined
+  if (!Number.isSafeInteger(seasonIndex) || seasonIndex < 1 || !Number.isSafeInteger(round) || round < 1) return undefined
+  const promise: NonNullable<Contract['promise']> = {
     role,
     startSeason: seasonIndex,
     startRound: round,
@@ -257,4 +267,17 @@ export function createContractPromise(
     playedRounds: 0,
     eligibleRounds: 0,
   }
+  if (options?.goal) {
+    const remaining = options.remainingMatches ?? 38
+    const season = options.goalSeason ?? goalSeasonFor(remaining, seasonIndex)
+    const teamCount = options.teamCount ?? 20
+    promise.goal = {
+      option: options.goal,
+      criterion: goalCriterionFor(options.goal, options.tier ?? null, teamCount),
+      season,
+      competitionId: options.competitionId ?? 'local',
+      rulesVersion: 1,
+    }
+  }
+  return promise
 }

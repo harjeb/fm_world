@@ -255,6 +255,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
   return {
     tactics: tacticsOf(team.tactics, team.instructions),
     ...(team.setPiecePlan ? { setPiecePlan: structuredClone(team.setPiecePlan) } : {}),
+    ...(team.setPieceRoutines ? { setPieceRoutines: structuredClone(team.setPieceRoutines) } : {}),
     ...(typeof team.weatherStage === 'number' && team.weatherStage > 0 ? { weatherStage: team.weatherStage } : {}),
     ...(team.weatherHomeAdvantage ? { weatherHomeAdvantage: true } : {}),
     players: rows.map((row) => {
@@ -271,6 +272,7 @@ function pesTeam(input: MatchTeamInput, team: MatchTeamState, ratings: MotionRat
         stamina: player.stamina / Math.max(1, player.maxStamina),
         ref: player.id,
         familiarity: playerFamiliarityForTeam(team, input, player, simV2),
+        ...(player.satisfaction ? { satisfaction: { ...player.satisfaction } } : {}),
         ...enginePrefs(player),
       }
     }),
@@ -732,6 +734,7 @@ export class PesGame {
       stamina: incoming.stamina / Math.max(1, incoming.maxStamina),
       ref: incoming.id,
       num: incoming.number,
+      ...(incoming.satisfaction ? { satisfaction: { ...incoming.satisfaction } } : {}),
       ...(team.familiarity !== undefined || (this.match.rules.simV2 && incoming.age !== undefined)
         ? { familiarity: playerFamiliarityForTeam(team, undefined, incoming, !!this.match.rules.simV2) }
         : {}),

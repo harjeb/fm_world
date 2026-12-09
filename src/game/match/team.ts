@@ -103,6 +103,8 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     const slot = formation.slots.find((item) => item.id === starter.slotId)
     const position = slot?.position ?? 'CM'
     const mp = toMatchPlayer(starter.player, side, starter.role, starter.slotId, position)
+    const satisfaction = input.satisfactionEffects?.[starter.player.id]
+    if (satisfaction) mp.satisfaction = { ...satisfaction }
     if (bondedIds?.has(starter.player.id)) mp.coachBond = true
     mp.stats.onMinute = 0
     mp.stats.staminaLeft = Math.round((mp.stamina / Math.max(1, mp.maxStamina)) * 100)
@@ -134,6 +136,8 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
   }
   const bench = input.bench.map((player) => {
     const mp = toMatchPlayer(player, side, input.starters[0]?.role ?? 'cm_organizer', 'bench', player.positions.GK > 0 ? 'GK' : 'CM')
+    const satisfaction = input.satisfactionEffects?.[player.id]
+    if (satisfaction) mp.satisfaction = { ...satisfaction }
     mp.onPitch = false
     if (input.coachBonus) {
       const coachBonus = peakCoachBonusForPlayer(input.coachBonus, (player.positions.GK ?? 0) > 0)
@@ -191,6 +195,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
     ...(input.aiCoach ? { aiCoach: true } : {}),
     ...(input.autoShout ? { autoShout: true } : {}),
     ...(input.setPiecePlan ? { setPiecePlan: structuredClone(input.setPiecePlan) } : {}),
+    ...(input.setPieceRoutines ? { setPieceRoutines: structuredClone(input.setPieceRoutines) } : {}),
     ...(input.legendCoachClubId ? { legendCoachClubId: input.legendCoachClubId } : {}),
     players,
     bench,

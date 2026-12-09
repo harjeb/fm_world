@@ -23,6 +23,7 @@ import {
   type NegotiationDemands,
 } from './negotiation.ts'
 import { basePlayerMarketValue, isRealStarValuation } from './pricing.ts'
+import { endSatisfactionMembership } from './satisfaction-game.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
@@ -584,6 +585,17 @@ export function submitPlayerContractStage(input: {
 
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
   const round = game.season?.round ?? 1
+  const goalTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier ?? null
+  const goalTeamCount = game.season?.table?.length || 20
+  const goalRemaining = game.season?.fixtures?.filter(fixture => fixture.isPlayer && !fixture.played).length ?? 38
+  const goalCompetition = 'league'
+  const promiseOptions = {
+    goal: answers.goal,
+    tier: goalTier,
+    teamCount: goalTeamCount,
+    remainingMatches: goalRemaining,
+    competitionId: goalCompetition,
+  }
   const ledger = ensureTransferLedger(game)
   const years = Math.max(2, Math.min(5, Math.round(answers.years ?? 3)))
   const wage = Math.max(500, Math.round((answers.wage ?? wageForPlayer(player)) / 50) * 50)
@@ -609,9 +621,10 @@ export function submitPlayerContractStage(input: {
       signingFee,
       role: answers.role,
       ...(answers.releaseClause ? { releaseClause: answers.releaseClause } : {}),
+      ...(answers.goal ? { goal: answers.goal } : {}),
     })
     session.stage = 'agreed'
-    session.playerTerms = { role: answers.role, years, wage, signingFee, releaseClause: answers.releaseClause }
+    session.playerTerms = { role: answers.role, years, wage, signingFee, releaseClause: answers.releaseClause, ...(answers.goal ? { goal: answers.goal } : {}) }
     session.aiFeedback = `已与 ${player.name} 达成免签预签协议！他将在第 ${seasonIdx + 1} 赛季初以 0 转会费正式加盟。`
     return { ok: true, session }
   }
@@ -632,7 +645,7 @@ export function submitPlayerContractStage(input: {
     wage,
     expiresSeason: seasonIdx + years,
     ...(answers.releaseClause ? { releaseClause: answers.releaseClause } : {}),
-    promise: createContractPromise(answers.role, seasonIdx, round),
+    promise: createContractPromise(answers.role, seasonIdx, round, promiseOptions),
   }
 
   if (team && evaluated) {
@@ -691,6 +704,7 @@ export function submitPlayerContractStage(input: {
     for (const swapP of evaluated.acceptedSwaps) {
       breakYouthLoyalty(swapP)
       game.roster = game.roster.filter(item => item.id !== swapP.id)
+      endSatisfactionMembership(game, swapP.id)
       destroyPlayerCards(game, swapP)
       const cleanSwap = untrainedPlayer(swapP)
       cleanSwap.contract = {
@@ -726,7 +740,7 @@ export function submitPlayerContractStage(input: {
   recordTransfer(game, signed, game.clubName, evaluated?.effectiveValue ?? offerCash, team ? 'club' : 'free', team?.name, now)
 
   session.stage = 'agreed'
-  session.playerTerms = { role: answers.role, years, wage, signingFee, releaseClause: answers.releaseClause }
+  session.playerTerms = { role: answers.role, years, wage, signingFee, releaseClause: answers.releaseClause, ...(answers.goal ? { goal: answers.goal } : {}) }
   session.aiFeedback = `双方正式签字！${signed.name} 加盟本队（合同至第 ${seasonIdx + years} 赛季）。`
   return { ok: true, session }
 }

@@ -1,6 +1,6 @@
 # 球员满意度与交流系统：详细开发文档
 
-> 版本：v0.2 · 2026-12-08。状态：开发提案，尚未实现，不是上线说明。
+> 版本：v0.3 · 2026-12-08。状态：D1–D3 管理闭环已实现，比赛引擎效应默认关闭；实现范围与剩余验证见第 25 节。
 > 本文前 9 节保留产品设计，后续章节给出开发契约；有冲突时以第 10 节以后的具体规则为准。
 > 标记为「建议默认」的数值用于首轮实现和测试，须经平衡仿真确认；新增文件、接口、字段和测试均为拟议内容，不能误认为仓库已具备。
 
@@ -762,4 +762,55 @@ if ($LASTEXITCODE -ne 0) { throw 'Full typecheck failed.' }
 - [ ] 玩家能看到原因、剩余期限、下一步；不被自动出售或不可解释地反复扣分。
 - [ ] 灰度、备份和关闭开关演练完成；文档记录最终采用的规则版本及数值。
 
-本次交付仅完善开发文档，以上复选框保持未完成，不代表系统已经开发或测试上线。
+本轮已按第 25 节落地 D1–D3 管理闭环与对应 UI；引擎效应仍按第 19 节保持关闭。复选框中的比赛引擎、消融验收和灰度演练仍未完成，不能视为已经全量上线。
+
+
+---
+
+## 25. 当前实现状态（2026-12-08）
+
+本节记录本轮实际落地的代码，避免把设计提案误当成上线说明。
+
+### 25.1 已实现
+
+| 阶段 | 落地内容 |
+| --- | --- |
+| D1 纯领域模型 | `satisfaction.ts` 总分/分项/迟滞/恢复/同根因预算/历史与幂等；`satisfaction-promises.ts` 出场、赛季目标、续约承诺；`satisfaction-release.ts` 放行验收；`satisfaction-goals.ts` 旧目标文案到结构化条件的映射；`satisfaction-dialogue.ts` 诉求状态机与冷却；`satisfaction-season.ts` 目标与董事会结算。 |
+| D2 权威接入 | 签约（含轮换与免签预签）保存角色和结构化赛季目标；联赛、正式杯赛按锁阵名单结算；赛季末按正式排名和升降级结算个人目标与董事会评级；转出、退役、合同到期结束效力期；租借归队重置适应窗口；上传合并保留服务端记录。 |
+| D3 交流闭环 | 解释安抚、承诺未来 5 场出场、承诺达到条件放行、加薪续约、强硬拒绝；诉求超时、转会请求提出与三场观察后撤回；办公室对话接入同一套放行/续约承诺，旧短期 `unhappy` 只保留到原有效期。 |
+| D4 UI | 球员详情新增满意度区：总分、四分项、有效样本、定位门槛、承诺进度、诉求与可执行操作；合同列表显示等级；离线与联机共用同一命令入口。 |
+
+### 25.2 代码入口
+
+- `src/game/satisfaction-game.ts`：`ensureSatisfaction`、`settleSatisfactionForOfficialMatch`、`settleSatisfactionSeasonEnd`、`applySatisfactionDialogueAction`。
+- `src/game/satisfaction.ts`：`settleSatisfactionMatch` 与状态校验。
+- `server/app.ts`：联赛/杯赛公布后结算、`POST /api/satisfaction/dialogue`、上传保护。
+- `src/ui/satisfaction-view.ts`：详情面板。
+
+### 25.3 D5 比赛效应
+
+已实现锁阵快照 `SatisfactionMatchEffect`，并随 `LockedTeam`、`MatchTeamInput`、`MatchPlayerState`、PES 物理球员和比赛存档一起冻结。执行与随机两个开关当前都默认关闭，等待消融阈值签字；测试和消融脚本会显式开启：
+
+- 只有满意度低于 55 的球员进入快照；70 分及以上完全走旧基线。
+- 登记的执行入口为三个动作的最终参数：传球成功率、射门入网转化率、盘带成功率。每个动作只乘一次，不修改 `familiarity`、永久属性、训练或对手数据。
+- `executionPenalty ≤ 0.03`，`varianceBudget ≤ 0.02`，合计参数预算不超过 0.05。
+- 随机浮动使用独立派生键 `matchSeed + sourceId + action + stableActionId + effectsVersion`，不消费比赛共享 RNG；当前默认关闭，等待消融签字。
+- 替补在锁阵时同样冻结；旧比赛、旧回放没有该字段时逐位保持旧行为；未来 `effectsVersion` 会明确报不兼容。
+- 消融脚本：`npx tsx scripts/satisfaction-ablation.ts --matches=40`，输出关闭/仅执行/仅随机/两者四组对照、重放一致性和独立随机分布。
+
+### 25.4 有意暂不启用
+
+- **比赛执行效应**：代码、快照和双引擎入口已实现，但线上默认关闭；需用消融报告确认后再打开。
+- **随机浮动**：代码和快照字段已实现，但线上默认关闭；需用消融报告确认后再打开。
+- **AI 俱乐部满意度**：第一阶段只跟踪真人俱乐部；AI 球队不生成需要玩家逐条处理的对话，也不享受规则豁免。
+- **租入/租出期间的双向完整关系**：租出只暂停母队观察，租入球队仍按现有合同与出场记录处理，尚未建立租入俱乐部的独立满意度账本。
+
+### 25.5 回归命令
+
+```bash
+npm test -- --maxWorkers 1 tests/player-satisfaction.test.ts tests/player-satisfaction-promises.test.ts tests/player-satisfaction-contributions.test.ts tests/player-satisfaction-integration.test.ts tests/player-satisfaction-server.test.ts tests/player-satisfaction-ui.test.ts tests/satisfaction-effects.test.ts tests/satisfaction-match-effects.test.ts
+npm run typecheck
+npm run build:safe
+```
+
+`tests/season.test.ts` 的「读取失效阵容时只修复阵容」在本次改动前的基线上同样失败，不属于本功能回归。

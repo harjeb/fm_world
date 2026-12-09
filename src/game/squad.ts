@@ -366,7 +366,7 @@ function preservedExtras(
 }
 
 /** preservedExtras 只需要这几项，所以完整阵容和“记下的快照”都能传进来。 */
-type LineupLike = Pick<Lineup, 'formationId' | 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> & { setPiecePlan?: Lineup['setPiecePlan'] }
+type LineupLike = Pick<Lineup, 'formationId' | 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout'> & { setPiecePlan?: Lineup['setPiecePlan']; setPieceRoutines?: Lineup['setPieceRoutines'] }
 
 /**
  * 最近一次被校验过的阵容里的“额外东西”（自定义摆位、预设、战术风格与指令、比赛计划）。
@@ -749,6 +749,7 @@ export function applyTacticStructureToRoster(
     preferredPlayers?: Record<string, string>
     /** 可选：连同定位球战术一起套用（预设里有就带过来，没给就保留当前设置）。 */
     setPiecePlan?: Lineup['setPiecePlan']
+    setPieceRoutines?: Lineup['setPieceRoutines']
   },
 ): Lineup {
   const formation = FORMATIONS[source.formationId]
@@ -840,6 +841,7 @@ export function applyTacticStructureToRoster(
     ...(currentLineup.backupTactics?.length ? { backupTactics: structuredClone(currentLineup.backupTactics) } : {}),
     ...(currentLineup.matchPlanRules?.length ? { matchPlanRules: structuredClone(currentLineup.matchPlanRules) } : {}),
     ...(source.setPiecePlan ? { setPiecePlan: structuredClone(source.setPiecePlan) } : currentLineup.setPiecePlan ? { setPiecePlan: structuredClone(currentLineup.setPiecePlan) } : {}),
+    ...(source.setPieceRoutines ? { setPieceRoutines: structuredClone(source.setPieceRoutines) } : currentLineup.setPieceRoutines ? { setPieceRoutines: structuredClone(currentLineup.setPieceRoutines) } : {}),
     ...(currentLineup.presets?.length ? { presets: structuredClone(currentLineup.presets) } : {}),
   }
   return next
@@ -866,6 +868,7 @@ export function applyTacticOnlyFromPreset(roster: Player[], currentLineup: Lineu
     slotRoles,
     preferredPlayers,
     ...(p.setPiecePlan ? { setPiecePlan: p.setPiecePlan } : {}),
+    ...(p.setPieceRoutines ? { setPieceRoutines: p.setPieceRoutines } : {}),
   })
 }
 
