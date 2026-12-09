@@ -828,6 +828,27 @@ export function startChallengeAgainstTeam(
   return { ok: true, context }
 }
 
+/** 为友谊赛生成与现有 challengeHistory 不撞车的随机种子，避免达到 40 场上限后重复复用同一种子。 */
+export function nextFriendlySeed(game: GameState, prefix: string, opponentId: string, now = Date.now()): number {
+  const existingSeeds = new Set<number>()
+  const existingIds = new Set<string>()
+  for (const rec of game.challengeHistory) {
+    if (!rec) continue
+    existingSeeds.add(rec.seed)
+    existingIds.add(rec.id)
+  }
+  const baseKey = `${prefix}-${opponentId}-${game.challengeHistory.length}`
+  const base = splitSeed(game.seed, baseKey)
+  if (!existingSeeds.has(base) && !existingIds.has(`m-${base}-C`)) return base
+
+  const stamp = Math.floor(now)
+  for (let attempt = 1; attempt <= 64; attempt++) {
+    const candidate = splitSeed(game.seed, `${baseKey}-${stamp}-${attempt}`)
+    if (!existingSeeds.has(candidate) && !existingIds.has(`m-${candidate}-C`)) return candidate
+  }
+  return splitSeed(base, `fallback-${stamp}-${Math.random()}`)
+}
+
 export function startChallenge(game: GameState, aiId: string, now = Date.now()): { ok: boolean; error?: string; context?: MatchContext } {
   if (game.activeMatch) return { ok: false, error: '已有进行中的比赛' }
   const overLimit = squadLimitError(game)
@@ -839,7 +860,7 @@ export function startChallenge(game: GameState, aiId: string, now = Date.now()):
     mode: 'friendly',
     opponentId: ai.id,
     opponentName: ai.name,
-    seed: splitSeed(game.seed, `friendly-${ai.id}-${game.challengeHistory.length}`),
+    seed: nextFriendlySeed(game, 'friendly', ai.id, now),
     homeAway: 'home',
     durationSeconds: LEAGUE_MATCH_SECONDS,
     offside: true,
@@ -905,7 +926,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
         }
       }
     }
-    game.matchHistory.unshift(record)
+    game.matchHistory = [record, ...game.matchHistory.filter((item) => item.id !== record.id)]
     simulateAIFixturesInRound(game, round, active.startedAt, true)
     updateSeasonTable(game)
     if (game.world) {
@@ -928,7 +949,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       updateSeasonTable(game)
     }
   } else {
-    game.challengeHistory.unshift(record)
+    game.challengeHistory = [record, ...game.challengeHistory.filter((item) => item.id !== record.id)]
     if (active.context.cupId === 'season-event-draft' && active.context.cupFixtureId && game.seasonEvents?.draft) {
       const tally = fixtureScorers(state)
       settleCompletedLiveSwissMatch(

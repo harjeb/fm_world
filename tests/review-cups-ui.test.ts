@@ -90,4 +90,19 @@ describe('复盘赛事筛选', () => {
     expect(html).toContain('暂无已保存的赛季杯赛战报')
     expect(html).toContain('data-filter="all"')
   })
+
+  it('联赛列显示赛季号区分跨赛季同轮次，且复盘页兜底对同 id 战报去重', () => {
+    const s3Round25 = record('m-s3-r25', 100, { isLeague: true, seasonIndex: 3, round: 25, score: { home: 2, away: 0 }, result: 'win' })
+    const s4Round25 = record('m-s4-r25', 200, { isLeague: true, seasonIndex: 4, round: 25, score: { home: 3, away: 0 }, result: 'win' })
+    const dupOlder = record('m-dup-review', 300, { score: { home: 1, away: 0 }, result: 'win', detailDeferred: true })
+    const dupNewer = record('m-dup-review', 400, { score: { home: 4, away: 1 }, result: 'win' })
+
+    show([s3Round25, s4Round25], [dupOlder, dupNewer])
+    const html = renderReview()
+    expect(rows(html)).toEqual(['m-dup-review', 'm-s4-r25', 'm-s3-r25'])
+    expect(html).toContain('第 3 赛季 · 联赛第 25 轮')
+    expect(html).toContain('第 4 赛季 · 联赛第 25 轮')
+    expect(html).toContain('<b>4 : 1</b>')
+    expect(html).not.toContain('<b>1 : 0</b>')
+  })
 })

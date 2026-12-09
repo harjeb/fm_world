@@ -315,7 +315,7 @@ export function startOrResetDraftEvent(
     const quota = consumeEventAttempt(game, now)
     if (!quota.ok) return quota
   }
-  const run = createDraftCupRun(game)
+  const run = createDraftCupRun(game, now)
   if (themeOverride && DRAFT_POOL_THEMES[themeOverride]) {
     // Rebuild with chosen seasonal pool theme for testing/variety
     game.seasonEvents!.draft = {
@@ -327,7 +327,7 @@ export function startOrResetDraftEvent(
             DRAFT_EVENT_MIN_SEASON +
             (['all_star', 'u20_storm', 'veteran_masters', 'specialists'] as const).indexOf(themeOverride),
         },
-      }),
+      }, now),
       seasonIndex: game.season.index,
       bestRank: ev.draft?.bestRank,
     }

@@ -467,9 +467,21 @@ function emptyLineup(formationId: FormationId = '4-3-3'): Lineup {
   }
 }
 
-export function createDraftCupRun(game: GameState): DraftCupState {
+export function createDraftCupRun(game: GameState, now = Date.now()): DraftCupState {
   const seasonIndex = game.season.index
-  const seed = splitSeed(game.seed, `draft-cup-s${seasonIndex}-${Date.now() & 0xffff}`)
+  const prevSeed = game.seasonEvents?.draft?.seed
+  const existingDraftIds = new Set(
+    (game.challengeHistory ?? []).filter((rec) => rec.cupId === 'season-event-draft').map((rec) => rec.id),
+  )
+  let seed = splitSeed(game.seed, `draft-cup-s${seasonIndex}-${Math.floor(now)}`)
+  let attempt = 0
+  while (
+    seed === prevSeed ||
+    [...existingDraftIds].some((id) => id.startsWith('m-draft-') && id.includes(`-${seed}-`))
+  ) {
+    attempt += 1
+    seed = splitSeed(seed, `retry-${attempt}`)
+  }
   const theme = draftThemeForSeason(seasonIndex)
   const usedNames = new Set<string>()
   const seatPacks = generateBoosterPacks(seed, 1, theme, usedNames)
@@ -894,7 +906,7 @@ function simulateSingleDraftFixture(
       knockout: false,
       allowDraw: true,
       noInjuries: true,
-      recordKey: `draft-${state.seasonIndex}-${fixture.id}`,
+      recordKey: `draft-${state.seasonIndex}-${state.seed}-${fixture.id}`,
       opponentId: homeSeat.isPlayer ? awaySeat.id : homeSeat.id,
       opponentName: homeSeat.isPlayer ? awaySeat.name : homeSeat.name,
       seed: matchSeed,
@@ -903,7 +915,7 @@ function simulateSingleDraftFixture(
       offside: true,
     }
     const record = createMatchRecord({ season: game.season, lineup: state.seats[0].lineup }, serialized, context)
-    game.challengeHistory.unshift(record)
+    game.challengeHistory = [record, ...game.challengeHistory.filter((item) => item.id !== record.id)]
     fixture.matchRecordId = record.id
   }
 
@@ -974,7 +986,7 @@ export function startLiveSwissMatch(game: GameState, state: DraftCupState, now =
       knockout: false,
       allowDraw: true,
       noInjuries: true,
-      recordKey: `draft-${state.seasonIndex}-${playerFixture.id}`,
+      recordKey: `draft-${state.seasonIndex}-${state.seed}-${playerFixture.id}`,
       opponentId: oppSeat.id,
       opponentName: oppSeat.name,
       seed: matchSeed,

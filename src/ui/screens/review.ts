@@ -185,7 +185,10 @@ function renderBookDrops(record: MatchRecord): string {
 function reviewCompetitionLabel(record: MatchRecord): string {
   const name = matchModeLabel(record)
   const cupId = matchSeasonCupId(record)
-  if (!cupId) return name
+  if (!cupId) {
+    if (record.isLeague && record.seasonIndex) return `第 ${record.seasonIndex} 赛季 · ${name}`
+    return name
+  }
 
   const world = game.world
   const current = world?.seasonCups
@@ -373,8 +376,25 @@ function renderRecord(record: MatchRecord): string {
 
 const REVIEW_FILTER_LABELS = { all: '全部比赛', league: '联赛', cup: '赛季杯赛' } as const
 
+function pickBetterReviewRecord(a: MatchRecord, b: MatchRecord): MatchRecord {
+  const diff = (b.createdAt ?? 0) - (a.createdAt ?? 0)
+  if (diff !== 0) return diff > 0 ? b : a
+  if (Boolean(a.detailDeferred) !== Boolean(b.detailDeferred)) return a.detailDeferred ? b : a
+  return a
+}
+
+function dedupeReviewRecords(records: MatchRecord[]): MatchRecord[] {
+  const byId = new Map<string, MatchRecord>()
+  for (const item of records) {
+    if (!item?.id) continue
+    const prev = byId.get(item.id)
+    byId.set(item.id, prev ? pickBetterReviewRecord(prev, item) : item)
+  }
+  return [...byId.values()]
+}
+
 export function renderReview(): string {
-  const records = [...game.matchHistory, ...game.challengeHistory]
+  const records = dedupeReviewRecords([...game.matchHistory, ...game.challengeHistory])
   const record = ui.reviewId ? records.find((item) => item.id === ui.reviewId) : null
   if (record) return renderRecord(record)
 

@@ -285,7 +285,7 @@ let deferredPatches: StatePatchResponse[] = []
 let deferredResync = false
 let resyncIncomplete = false
 let syncedGame: GameState | null = null
-const syncedChallengeIds = new Set<string>()
+const syncedChallengeKeys = new Set<string>()
 let resyncPending: Promise<void> | null = null
 let pendingGame: GameState | null = null
 let pendingRevision = 0
@@ -348,11 +348,36 @@ async function encodeSaveUpload(json: string): Promise<{ body: BodyInit; headers
   }
 }
 
+function challengeSyncKey(item: Pick<MatchRecord, 'id' | 'createdAt'>): string {
+  return `${item.id}|${item.createdAt ?? 0}`
+}
+
+function isOfficialSeasonCupRecord(item: Pick<MatchRecord, 'mode' | 'cupId'>): boolean {
+  return item.mode === 'cup' && Boolean(item.cupId?.startsWith('season-'))
+}
+
+function pickBetterRecord(a: MatchRecord, b: MatchRecord): MatchRecord {
+  const diff = (b.createdAt ?? 0) - (a.createdAt ?? 0)
+  if (diff !== 0) return diff > 0 ? b : a
+  if (Boolean(a.detailDeferred) !== Boolean(b.detailDeferred)) return a.detailDeferred ? b : a
+  return a
+}
+
+function dedupeChallengeRecords(records: MatchRecord[]): MatchRecord[] {
+  const byId = new Map<string, MatchRecord>()
+  for (const item of records) {
+    if (!item?.id) continue
+    const prev = byId.get(item.id)
+    byId.set(item.id, prev ? pickBetterRecord(prev, item) : item)
+  }
+  return [...byId.values()]
+}
+
 function noteSyncedGame(game: GameState | null | undefined): void {
   syncedGame = game ?? null
   if (Array.isArray(game?.challengeHistory)) {
     for (const item of game.challengeHistory) {
-      if (item?.id) syncedChallengeIds.add(item.id)
+      if (item?.id) syncedChallengeKeys.add(challengeSyncKey(item))
     }
   }
 }
@@ -372,8 +397,8 @@ function prepareUploadGame(game: GameState): GameState {
         divisions: [],
       }
     : undefined
-  const slimChallenges = (base.challengeHistory ?? []).map((item) => {
-    if (item.cupId?.startsWith('season-') || syncedChallengeIds.has(item.id)) {
+  const slimChallenges = dedupeChallengeRecords(base.challengeHistory ?? []).map((item) => {
+    if (isOfficialSeasonCupRecord(item) || syncedChallengeKeys.has(challengeSyncKey(item))) {
       return {
         id: item.id,
         createdAt: item.createdAt,
@@ -863,7 +888,7 @@ function resetOnlineSessionBuffers(clearSynced = false): void {
   resyncIncomplete = false
   if (clearSynced) syncedGame = null
   pendingBatchTraining = null
-  syncedChallengeIds.clear()
+  syncedChallengeKeys.clear()
   loadedMatchRecords.clear()
   matchRecordRequests.clear()
 }

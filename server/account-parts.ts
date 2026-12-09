@@ -55,8 +55,35 @@ function recordSeasonIndex(record: MatchRecord): number {
   return Number.isInteger(record.seasonIndex) ? record.seasonIndex! : 1
 }
 
+function pickBetterRecord(a: MatchRecord, b: MatchRecord): MatchRecord {
+  const diff = (b.createdAt ?? 0) - (a.createdAt ?? 0)
+  if (diff !== 0) return diff > 0 ? b : a
+  if (Boolean(a.detailDeferred) !== Boolean(b.detailDeferred)) return a.detailDeferred ? b : a
+  return a
+}
+
+function hasDuplicateIds(records: MatchRecord[]): boolean {
+  const seen = new Set<string>()
+  for (const r of records) {
+    if (!r?.id) continue
+    if (seen.has(r.id)) return true
+    seen.add(r.id)
+  }
+  return false
+}
+
+function dedupeMatchRecords(records: MatchRecord[]): MatchRecord[] {
+  const byId = new Map<string, MatchRecord>()
+  for (const r of records) {
+    if (!r?.id) continue
+    const prev = byId.get(r.id)
+    byId.set(r.id, prev ? pickBetterRecord(prev, r) : r)
+  }
+  return [...byId.values()]
+}
+
 /**
- * 裁减超期与超量战报（仅保留本赛季与上赛季，且最多保留近几十场）：
+ * 裁减超期与超量战报（仅保留本赛季与上赛季，且最多保留近几十场），并按 id 自动去重存量重复战报：
  * 裁减前自动同步成就最高纪录与解锁状态，防止历史成就或个人纪录回退。
  */
 export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: string[]; mutated: boolean } {
@@ -66,8 +93,14 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
   const mh = Array.isArray(game.matchHistory) ? game.matchHistory : []
   const ch = Array.isArray(game.challengeHistory) ? game.challengeHistory : []
 
-  const needPruneMh = mh.length > MATCH_HISTORY_MAX_RECORDS || mh.some((r) => r && recordSeasonIndex(r) < minSeason)
-  const needPruneCh = ch.length > CHALLENGE_HISTORY_MAX_RECORDS || ch.some((r) => r && recordSeasonIndex(r) < minSeason)
+  const needPruneMh =
+    mh.length > MATCH_HISTORY_MAX_RECORDS ||
+    mh.some((r) => r && recordSeasonIndex(r) < minSeason) ||
+    hasDuplicateIds(mh)
+  const needPruneCh =
+    ch.length > CHALLENGE_HISTORY_MAX_RECORDS ||
+    ch.some((r) => r && recordSeasonIndex(r) < minSeason) ||
+    hasDuplicateIds(ch)
   if (!needPruneMh && !needPruneCh) return { prunedMatchIds: [], mutated: false }
 
   if (game.achievements) syncUnlockedAchievements(game)
@@ -76,7 +109,7 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
   const kept = new Set<string>()
 
   if (needPruneMh) {
-    const eligible = mh.filter((r) => r && recordSeasonIndex(r) >= minSeason)
+    const eligible = dedupeMatchRecords(mh.filter((r) => r && recordSeasonIndex(r) >= minSeason))
     const nextMh = eligible.length <= MATCH_HISTORY_MAX_RECORDS
       ? eligible
       : [...eligible]
@@ -89,7 +122,7 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
   for (const rec of game.matchHistory ?? []) if (rec?.id) kept.add(rec.id)
 
   if (needPruneCh) {
-    const eligible = ch.filter((r) => r && recordSeasonIndex(r) >= minSeason)
+    const eligible = dedupeMatchRecords(ch.filter((r) => r && recordSeasonIndex(r) >= minSeason))
     let nextCh: MatchRecord[]
     if (eligible.length <= CHALLENGE_HISTORY_MAX_RECORDS) {
       nextCh = eligible

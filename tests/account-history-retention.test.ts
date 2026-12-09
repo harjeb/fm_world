@@ -529,4 +529,135 @@ describe('战报保留上限、playerStats 冷存储拆分与离线零写入', (
     expect(extracted.mutated).toBe(true)
     expect(baseGame.matchHistory[0].playerStats).toHaveLength(2)
   })
+
+  it('AccountStore 自动去重存量重复 id 战报并保留存活 id 的 SQLite 冷明细', async () => {
+    const dir = makeDir()
+    const baseGame = createInitialGame(556, '去重测试队')
+    baseGame.shared = true
+    baseGame.season.index = 3
+    const ownIds = baseGame.roster.slice(0, 3).map((p) => p.id)
+
+    const dupOld = makeRecord({ id: 'm-dup-ch-1', seasonIndex: 3, createdAt: 1000, isLeague: false, mode: 'friendly', ownPlayerIds: ownIds })
+    const dupNew = {
+      ...makeRecord({ id: 'm-dup-ch-1', seasonIndex: 3, createdAt: 2000, isLeague: false, mode: 'friendly', ownPlayerIds: ownIds, homeGoals: 4, awayGoals: 0 }),
+    }
+    const deferredSameTs = {
+      ...makeRecord({ id: 'm-dup-mh-1', seasonIndex: 3, createdAt: 3000, isLeague: true, ownPlayerIds: ownIds }),
+      detailDeferred: true as const,
+      keyEvents: [],
+      commentary: [],
+    }
+    const fullSameTs = makeRecord({ id: 'm-dup-mh-1', seasonIndex: 3, createdAt: 3000, isLeague: true, ownPlayerIds: ownIds, homeGoals: 5, awayGoals: 1 })
+    const uniqueOther = makeRecord({ id: 'm-unique-ch-2', seasonIndex: 3, createdAt: 1500, isLeague: false, mode: 'friendly', ownPlayerIds: ownIds })
+
+    baseGame.matchHistory = [deferredSameTs, fullSameTs]
+    baseGame.challengeHistory = [dupOld, dupNew, uniqueOther]
+
+    const store = new AccountStore(dir, 1000)
+    stores.push(store)
+    const acc: Account = {
+      id: 'coach_dedupe',
+      username: 'coach_dedupe',
+      salt: 's',
+      passwordHash: 'h',
+      game: baseGame,
+      revision: 1,
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+    store.save(acc)
+
+    expect(acc.game.matchHistory).toHaveLength(1)
+    expect(acc.game.matchHistory[0].score).toEqual({ home: 5, away: 1 })
+    expect(acc.game.challengeHistory).toHaveLength(2)
+    expect(acc.game.challengeHistory.map((r) => r.id)).toEqual(['m-dup-ch-1', 'm-unique-ch-2'])
+    expect(acc.game.challengeHistory[0].score).toEqual({ home: 4, away: 0 })
+
+    // 存活 id 的冷存储明细仍可完整查回（未因删除冗余副本而被误清）
+    expect(store.getMatchDetail('coach_dedupe', 'm-dup-ch-1')).toBeTruthy()
+    expect(store.getMatchDetail('coach_dedupe', 'm-dup-mh-1')).toBeTruthy()
+    await store.flush()
+    store.close()
+
+    // 模拟历史库中已落盘的重复战报行，重启 AccountStore 时自动去重并保留原有冷明细
+    const db = new DatabaseSync(path.join(dir, ACCOUNT_DB_FILE))
+    const row = db.prepare('SELECT game_json FROM accounts WHERE id = ?').get('coach_dedupe') as { game_json: string }
+    const legacyGame = JSON.parse(row.game_json) as GameState
+    legacyGame.challengeHistory = [
+      { ...legacyGame.challengeHistory[0] },
+      { ...legacyGame.challengeHistory[0] },
+      legacyGame.challengeHistory[1],
+    ]
+    db.prepare('UPDATE accounts SET game_json = ? WHERE id = ?').run(JSON.stringify(legacyGame), 'coach_dedupe')
+    db.close()
+
+    const reloadedStore = new AccountStore(dir, 1000)
+    stores.push(reloadedStore)
+    const reloaded = reloadedStore.accounts.find((item) => item.id === 'coach_dedupe')!
+    expect(reloaded.game.matchHistory).toHaveLength(1)
+    expect(reloaded.game.challengeHistory).toHaveLength(2)
+    expect(reloadedStore.getMatchDetail('coach_dedupe', 'm-dup-ch-1')).toBeTruthy()
+    expect(reloadedStore.getMatchDetail('coach_dedupe', 'm-dup-mh-1')).toBeTruthy()
+  })
+
+  it('PUT /api/game 对重复 detailDeferred 挑战去重、保留 2D 轮抽杯新战报，同时维持正式赛季杯服务端权威', async () => {
+    const dir = makeDir('fm-put-dedupe-')
+    let clock = 2_000_000
+    const app = createAppServer({ dataDir: dir, tickMs: 0, registration: 'open', now: () => clock })
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const addr = app.server.address() as AddressInfo
+    const base = `http://127.0.0.1:${addr.port}`
+
+    try {
+      const reg = await fetch(`${base}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'coach_put_dedupe', password: 'password123' }),
+      }).then((r) => r.json() as Promise<{ token: string; game: GameState; revision: number }>)
+
+      const headers = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+      const ownIds = reg.game.roster.slice(0, 3).map((p) => p.id)
+
+      const existingFriendly = makeRecord({ id: 'm-fr-existing', seasonIndex: 3, createdAt: clock - 5000, isLeague: false, mode: 'friendly', ownPlayerIds: ownIds })
+
+      const putSeed = await fetch(`${base}/api/game`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ game: { ...reg.game, challengeHistory: [existingFriendly] }, baseRevision: reg.revision }),
+      }).then((r) => r.json() as Promise<{ revision: number }>)
+
+      // 重复 detailDeferred 会合并成 1 条；2D 轮抽杯(mode:'friendly', cupId:'season-event-draft') 会被保留；客户端伪造的正式赛季杯(mode:'cup', cupId:'season-champions') 仍被过滤
+      const draftLiveRecord = makeRecord({ id: 'm-draft-4-999-swiss-r1-m1-C', seasonIndex: 4, createdAt: clock - 1000, isLeague: false, mode: 'friendly', cupId: 'season-event-draft', ownPlayerIds: ownIds })
+      const forgedOfficialCup = makeRecord({ id: 'm-forged-official-cup', seasonIndex: 4, createdAt: clock - 500, isLeague: false, mode: 'cup', cupId: 'season-champions', ownPlayerIds: ownIds })
+      const dupDeferred = {
+        id: 'm-fr-existing',
+        createdAt: existingFriendly.createdAt,
+        mode: 'friendly' as const,
+        playerStats: [],
+        detailDeferred: true as const,
+      }
+
+      const putDup = await fetch(`${base}/api/game`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          game: {
+            ...reg.game,
+            challengeHistory: [forgedOfficialCup, draftLiveRecord, dupDeferred, dupDeferred, dupDeferred],
+          },
+          baseRevision: putSeed.revision,
+        }),
+      })
+      expect(putDup.status).toBe(200)
+
+      const after = await fetch(`${base}/api/game`, { headers }).then((r) => r.json() as Promise<{ game: GameState }>)
+      const frCount = after.game.challengeHistory.filter((r) => r.id === 'm-fr-existing').length
+      expect(frCount).toBe(1)
+      expect(after.game.challengeHistory.some((r) => r.id === 'm-draft-4-999-swiss-r1-m1-C')).toBe(true)
+      expect(after.game.challengeHistory.some((r) => r.id === 'm-forged-official-cup')).toBe(false)
+    } finally {
+      await app.shutdown()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

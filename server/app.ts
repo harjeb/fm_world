@@ -58,7 +58,7 @@ import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundInc
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
-import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
+import type { ActiveMatchSave, GameState, MatchRecord, PlayerCard } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
 import { publishDailyBestXI } from './daily-best-xi.ts'
 import { beijingDayIndex } from '../src/game/calendar.ts'
@@ -7507,20 +7507,38 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       body.game.season = account.game.season
       body.game.matchHistory = account.game.matchHistory
       if (account.game.shared && account.game.seasonHistory) body.game.seasonHistory = account.game.seasonHistory
-      // 正式杯赛战报与荣誉由服务器发布；旧客户端不能伪造或覆盖。精简模式上传的延迟摘要恢复服务器完整战报。
-      const previousChallengesById = new Map(account.game.challengeHistory.map(item => [item.id, item]))
-      const officialRecords = account.game.challengeHistory.filter(item => item.cupId?.startsWith('season-'))
-      const restoredChallenges = (body.game.challengeHistory ?? [])
-        .filter(item => !item.cupId?.startsWith('season-'))
-        .flatMap(item => {
-          if (item.detailDeferred) {
-            const existing = previousChallengesById.get(item.id)
-            // 服务端已裁减的旧延迟摘要不再被旧标签页复活。
-            return existing ? [existing] : []
-          }
-          return [item]
-        })
-      body.game.challengeHistory = [...restoredChallenges, ...officialRecords].sort((a, b) => b.createdAt - a.createdAt)
+      // 正式杯赛战报与荣誉由服务器发布；旧客户端不能伪造或覆盖。精简模式上传的延迟摘要恢复服务器完整战报，并按 id 去重。
+      const isOfficialCup = (item: MatchRecord): boolean =>
+        item.mode === 'cup' && Boolean(item.cupId?.startsWith('season-'))
+      const pickBetterRecord = (a: MatchRecord, b: MatchRecord): MatchRecord => {
+        const diff = (b.createdAt ?? 0) - (a.createdAt ?? 0)
+        if (diff !== 0) return diff > 0 ? b : a
+        if (Boolean(a.detailDeferred) !== Boolean(b.detailDeferred)) return a.detailDeferred ? b : a
+        return a
+      }
+      const previousChallengesById = new Map<string, MatchRecord>()
+      const officialById = new Map<string, MatchRecord>()
+      for (const item of account.game.challengeHistory) {
+        if (!item?.id) continue
+        const prev = previousChallengesById.get(item.id)
+        previousChallengesById.set(item.id, prev ? pickBetterRecord(prev, item) : item)
+        if (isOfficialCup(item)) {
+          const prevOfficial = officialById.get(item.id)
+          officialById.set(item.id, prevOfficial ? pickBetterRecord(prevOfficial, item) : item)
+        }
+      }
+      const restoredById = new Map<string, MatchRecord>()
+      for (const item of body.game.challengeHistory ?? []) {
+        if (!item?.id || isOfficialCup(item) || officialById.has(item.id)) continue
+        const resolved = item.detailDeferred ? previousChallengesById.get(item.id) : item
+        // 服务端已裁减的旧延迟摘要不再被旧标签页复活。
+        if (!resolved) continue
+        const prev = restoredById.get(resolved.id)
+        restoredById.set(resolved.id, prev ? pickBetterRecord(prev, resolved) : resolved)
+      }
+      body.game.challengeHistory = [...restoredById.values(), ...officialById.values()].sort(
+        (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0),
+      )
       if (body.game.world && account.game.world) body.game.world = account.game.world
       // 联机改名只能走 /api/club/rename（要查重名和字数），普通保存不能顺手改掉。
       if (body.game.world) body.game.clubName = account.game.clubName
