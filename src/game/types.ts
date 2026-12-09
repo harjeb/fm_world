@@ -775,6 +775,7 @@ export type WorldClub = AITeamDef & {
   tier: TierId
   conference?: ConferenceId
   starPlayerIds: string[]
+  /** 开档分配的球星人数。后续球星归属由 starPlayerIds 记录。 */
   starCount: number
   isPlayer?: boolean
   /** 初始设定在冠军联赛的豪门锁定标记：即使后续降级到二级也不允许玩家注册或接管。 */

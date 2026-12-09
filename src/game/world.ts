@@ -29,7 +29,6 @@ import { applyAITacticsToLineup } from './ai-tactics.ts'
 import { inferStyleForInstructions } from './pes/tactics.ts'
 import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
 import { grantAllAISeasonYouth, mergeAIAcademyGraduates } from './ai-academy.ts'
-import { untrainedPlayer } from './cards.ts'
 import { ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from './style-imprint.ts'
 import { applyAbstractStyleImprint, progressAbstractStyleImprints } from './style-imprint-abstract.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
@@ -119,7 +118,7 @@ export function createWorld(seed: number, requestedClubId?: string, startedAt = 
     }
   }
   const remaining = foundingStars.filter((star) => !used.has(star.id))
-  // 250 人进入自由市场，其余作为未公开的储备，退役/升班时补充。
+  // 250 人进入自由市场，其余作为未公开的市场储备。
   const freeStars = [...remaining.slice(0, 250), ...allStars.slice(LEGACY_PLAYER_COUNT)]
   const reserveStars = remaining.slice(250)
   const world: WorldState = {
@@ -635,7 +634,7 @@ export function buildOwnerlessTeams(world: WorldState, seed: number, aiClubs?: R
 /**
  * 换季重建全服无主 AI 球队：
  * - 保留上赛季未退役、未被真人签走、未在自由市场的原班主力（含已练过卡的随机球员与上季签入的球员）；
- * - 按新赛季 `club.starPlayerIds` 同步升降级/退役/补强后的真实球星，并用新生成替补补齐至 25 人（至少 2 门将）；
+ * - 按 `club.starPlayerIds` 同步退役和转会后的球星归属，并用新生成替补补齐至 25 人（至少 2 门将）；
  * - 通过 owner 优先匹配重新装备 `aiClubs[id].cards`，避免换季重置掉 AI 一整个赛季的培养成果。
  */
 export function rolloverOwnerlessTeams(
@@ -2008,7 +2007,7 @@ function addExpansionClubs(
       tier,
       conference: conferencePicker(index),
       starPlayerIds: [],
-      starCount: tier === 'division1' ? (strength >= 3 ? 2 : 1) : 0,
+      starCount: 0,
     }
   })
   world.clubs.push(...created)
@@ -2039,7 +2038,7 @@ function assignDualD1Conferences(world: WorldState, incoming: WorldClub[], fullR
   }
 }
 
-function promoteAndRelegate(game: GameState, protectedClubs: ReadonlySet<string> = new Set()): { promoted: string[]; relegated: string[] } {
+function promoteAndRelegate(game: GameState): { promoted: string[]; relegated: string[] } {
   const world = game.world!
   const current = new Map(world.clubs.map((club) => [club.id, club]))
   const resolveClub = (id: string) => current.get(id) ?? world.clubs.find((club) => club.squadKey === id)
@@ -2143,39 +2142,6 @@ function promoteAndRelegate(game: GameState, protectedClubs: ReadonlySet<string>
       }
     }
     assignDualD1Conferences(world, incomingD1, !dualNow)
-  }
-  for (const club of world.clubs) {
-    club.starCount = club.tier === 'champions' ? (club.strength >= 4 ? 4 : 3) : club.tier === 'division1' ? (club.strength >= 3 ? 2 : 1) : 0
-  }
-  const relegated = new Set([...champsBottom, ...d1Bottom])
-  const findLiveStar = (starId: string): Player | undefined => {
-    for (const team of game.aiTeams) {
-      const found = team.players.find((p) => p.id === starId)
-      if (found) return untrainedPlayer(found)
-    }
-    return undefined
-  }
-  const releaseStarToFree = (starId: string) => {
-    const existing = game.freeStars.find((p) => p.id === starId) ?? game.reserveStars?.find((p) => p.id === starId)
-    if (existing) {
-      if (!game.freeStars.some((p) => p.id === existing.id)) game.freeStars.push(existing)
-      game.reserveStars = (game.reserveStars ?? []).filter((p) => p.id !== existing.id)
-      return
-    }
-    const p = findLiveStar(starId) ?? starPlayer(starId, world)
-    if (p && !game.freeStars.some((x) => x.id === p.id)) game.freeStars.push(p)
-  }
-  // 只有降级球队才按新级别名额释放多余球星（降入二级清零、降入一级裁到目标名额）；
-  // 保级/升级球队自己花钱买进的球星不再被强行收走踢回市场。
-  for (const club of world.clubs) {
-    if (club.isPlayer || protectedClubs.has(club.id) || !relegated.has(club.id)) continue
-    while (club.starPlayerIds.length > club.starCount) {
-      releaseStarToFree(club.starPlayerIds.pop()!)
-    }
-    if (club.tier === 'division2') {
-      for (const starId of club.starPlayerIds) releaseStarToFree(starId)
-      club.starPlayerIds = []
-    }
   }
   const championsTop4 = champions.table.slice(0, 4).map((row) => row.teamId)
   const canonId = (id: string) => resolveClub(id)?.squadKey ?? resolveClub(id)?.id ?? id
@@ -2332,24 +2298,6 @@ function ensurePlayerSquad(game: GameState, rng: ReturnType<typeof derivedRng>):
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
 }
 
-function refillClubStars(world: WorldState, game: GameState, protectedClubs: ReadonlySet<string> = new Set()): void {
-  const pool = [...game.freeStars, ...(game.reserveStars ?? [])]
-  const used = new Set(world.clubs.flatMap((club) => club.starPlayerIds))
-  for (const club of world.clubs) {
-    if (club.isPlayer || protectedClubs.has(club.id)) continue
-    const target = club.tier === 'champions' ? club.starCount : club.tier === 'division1' ? club.starCount : 0
-    while (club.starPlayerIds.length < target) {
-      const pick = pool.find((player) => !used.has(player.id) && !!seedById(player.id))
-      if (!pick) break
-      used.add(pick.id)
-      club.starPlayerIds.push(pick.id)
-      game.freeStars = game.freeStars.filter((p) => p.id !== pick.id)
-      game.reserveStars = (game.reserveStars ?? []).filter((p) => p.id !== pick.id)
-      world.starAges[pick.id] = pick.age ?? 24
-    }
-  }
-}
-
 function expireContracts(game: GameState): void {
   if (!game.world) return
   const index = game.world.seasonIndex
@@ -2432,7 +2380,7 @@ export function advanceWorldSeason(
   const oldSeason = game.season
   const oldPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldSeason.tier
   ;(game.seasonHistory ??= []).push(game.season)
-  promoteAndRelegate(game, protectedClubs)
+  promoteAndRelegate(game)
   const nextPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldPlayerTier
   const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
   settleSatisfactionSeasonEnd(game, {
@@ -2466,7 +2414,6 @@ export function advanceWorldSeason(
     world: game.world,
     nextTier: nextPlayerTier,
   })
-  refillClubStars(game.world, game, protectedClubs)
   // 在重建新赛季赛区名单前先快照经 retireAndRegen 老化/退役后的全部 AI 原班名单：
   // 联机全服换季需要完整保留所有级别（冠联/精英/先锋）的 AI 培养成果，单机换季也需保留本分区存量 AI 阵容。
   const survivedAITeams: Record<string, AITeam> = Object.fromEntries(

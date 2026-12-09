@@ -77,6 +77,53 @@ describe('三级共享世界', () => {
     expect(game.seasonHistory?.length).toBe(1)
   })
 
+  it.each([true, false])('升降级后保留 AI 球星及合同（fillMarket=%s）', (fillMarket) => {
+    const game = createWorldGame(71)
+    game.shared = !fillMarket
+    const world = game.world!
+    const relegatedChampions = world.clubs.find(club => club.tier === 'champions')!
+    const [relegatedD1, promotedD1] = world.clubs.filter(club => club.tier === 'division1')
+    const tracked = [relegatedChampions, relegatedD1, promotedD1]
+    const oldTeams = buildOwnerlessTeams(world, game.seed)
+    game.aiTeams = Object.values(oldTeams).filter(team => !team.isPlayer)
+    const starsBefore = tracked.map(club => {
+      const stars = oldTeams[club.id].players.filter(player => player.starKey)
+      expect(stars).toHaveLength(club.starCount)
+      expect(stars.length).toBeGreaterThan(0)
+      for (const player of stars) {
+        player.age = world.starAges[player.id] = 24
+        delete player.retiringSeason
+        player.contract = { clubId: club.id, wage: 12_000, expiresSeason: 5 }
+      }
+      return stars
+    })
+    const relegatedIds = new Set([relegatedChampions.id, relegatedD1.id])
+    const resultRank = (id: string) => id === promotedD1.id ? 1 : relegatedIds.has(id) ? -1 : 0
+    for (const division of world.divisions) {
+      for (const fixture of division.fixtures) {
+        const advantage = resultRank(fixture.homeId) - resultRank(fixture.awayId)
+        fixture.score = { home: Number(advantage > 0), away: Number(advantage < 0) }
+        fixture.played = true
+      }
+    }
+    game.season.finished = true
+    const now = seasonEndAt(world.seasonStartedAt)
+    const rolled = advanceWorldSeason(game, now, new Set(), fillMarket)
+    expect(rolled.ok).toBe(true)
+    const teams = rolloverOwnerlessTeams(world, game.seed, rolled.survivedAITeams!, game.aiClubs)
+    expect(tracked.map(club => club.tier)).toEqual(['division1', 'division2', 'champions'])
+    for (const [index, club] of tracked.entries()) {
+      const stars = starsBefore[index]
+      const starIds = new Set(stars.map(player => player.id))
+      expect(new Set(club.starPlayerIds)).toEqual(starIds)
+      expect(new Set(teams[club.id].players.filter(player => player.starKey).map(player => player.id))).toEqual(starIds)
+      for (const player of stars) {
+        expect(teams[club.id].players.find(item => item.id === player.id)?.contract).toEqual(player.contract)
+        expect(game.freeStars.some(item => item.id === player.id)).toBe(false)
+      }
+    }
+  })
+
   it('跨区签人后换季重建卖方，球员不会在别队复活', () => {
     const game = createWorldGame(20241107)
     economyOf(game).balance = 1_000_000_000
