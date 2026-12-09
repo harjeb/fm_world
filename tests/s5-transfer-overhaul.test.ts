@@ -196,6 +196,10 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
     }
     const retry = offerPlayerOutToClubs({ game, playerId: player.id, clubs, now: 2_000_000 + OFFER_OUT_COOLDOWN_MS, season: 1, round: 3 })
     expect(retry.offers.map(offer => offer.clubId)).toEqual(['buyer-2', 'buyer-3', 'buyer-4', 'buyer-5', 'buyer-6'])
+
+    const vacantHoleBuyer = { ...base, id: 'buyer-empty-pos', name: 'Vacant Hole Buyer', state: { ...clubs[2].state, economy: { ...clubs[2].state.economy, balance: 200_000_000 } }, team: { ...base.team, players: [] } }
+    const vacantAttempt = offerPlayerOutToClubs({ game, playerId: player.id, clubs: [vacantHoleBuyer], now: 2_000_000 + OFFER_OUT_COOLDOWN_MS * 2, season: 1, round: 3 })
+    expect(vacantAttempt.offers.map(o => o.clubId)).toEqual(['buyer-empty-pos'])
   })
 
   it('主动推销 4 档状态、8% 团结税销毁、2 轮反报价还盘、办公室留人对话与 20 轮续约免疫', () => {

@@ -2007,11 +2007,34 @@ function addExpansionClubs(
       tier,
       conference: conferencePicker(index),
       starPlayerIds: [],
-      starCount: 0,
+      starCount: tier === 'division1' ? (strength >= 3 ? 2 : 1) : 0,
     }
   })
   world.clubs.push(...created)
   return created
+}
+
+function seedNewExpansionStars(world: WorldState, game: GameState, created: WorldClub[]): void {
+  if (!created.length) return
+  const used = new Set(world.clubs.flatMap((club) => club.starPlayerIds))
+  for (const club of created) {
+    const target = club.starCount
+    let hasGk = false
+    while (club.starPlayerIds.length < target) {
+      const source = game.reserveStars?.find((p) => !used.has(p.id) && !!seedById(p.id) && !(hasGk && p.positions.GK > 0))
+        ?? game.freeStars.find((p) => !used.has(p.id) && !!seedById(p.id) && !(hasGk && p.positions.GK > 0))
+      if (!source) break
+      used.add(source.id)
+      club.starPlayerIds.push(source.id)
+      hasGk ||= source.positions.GK > 0
+      world.starAges[source.id] = source.age ?? 24
+      if (game.reserveStars?.some((p) => p.id === source.id)) {
+        game.reserveStars = game.reserveStars.filter((p) => p.id !== source.id)
+      } else {
+        game.freeStars = game.freeStars.filter((p) => p.id !== source.id)
+      }
+    }
+  }
 }
 
 function assignDualD1Conferences(world: WorldState, incoming: WorldClub[], fullRebalance: boolean): void {
@@ -2130,6 +2153,7 @@ function promoteAndRelegate(game: GameState): { promoted: string[]; relegated: s
     const d1Missing = Math.max(0, 40 - d1CurrentCount)
     if (d1Missing > 0) {
       const addedD1 = addExpansionClubs(world, game.seed, 'division1', d1Missing, () => undefined)
+      seedNewExpansionStars(world, game, addedD1)
       incomingD1.push(...addedD1)
       for (const c of addedD1) current.set(c.id, c)
     }

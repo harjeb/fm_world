@@ -149,8 +149,8 @@ function findInterestedAIBuyers(input: {
     const samePosition = context.projected.filter(p => (p.positions.GK > 0) === (clean.positions.GK > 0)
       && (position ? detailedPositionValue(p, position) >= PLAYABLE_PROFICIENCY : primaryPosition(p) === primaryPosition(clean)))
     const weaker = samePosition.map(aiBaseCa).filter(ca => ca < candidateCa)
-    if (!weaker.length) continue
-    const improvement = candidateCa - Math.min(...weaker)
+    if (samePosition.length > 0 && !weaker.length) continue
+    const improvement = samePosition.length === 0 ? candidateCa : candidateCa - Math.min(...weaker)
 
     // 真实 AI 心理承受上限：在有效市值与反套利护栏内，至多略高要价 8%–12%，绝不超出 maxCap / 预算。
     const pos = primaryPosition(clean)

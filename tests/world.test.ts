@@ -370,7 +370,7 @@ describe('三级共享世界', () => {
 
     // 模拟全服 representative（在先锋联赛）执行 advanceWorldSeason(..., fillMarket=false)
     const repId = ownerless.world.clubs.find((c) => c.tier === 'division2')!.id
-    const rep = createWorldGameFromWorld(ownerless.world, repId, 202633, ownerless.world.seasonStartedAt, [], [])
+    const rep = createWorldGameFromWorld(ownerless.world, repId, 202633, ownerless.world.seasonStartedAt, [], ownerless.reserveStars)
     rep.world = worldForClub(ownerless.world, repId)
     rep.season = rep.world.divisions.find((d) => d.clubIds?.includes('player'))!
     rep.aiTeams = Object.entries(s1Teams).filter(([id]) => id !== repId).map(([, team]) => structuredClone(team))
@@ -398,10 +398,13 @@ describe('三级共享世界', () => {
     expect(playerCa(keptRandom!)).toBeGreaterThanOrEqual(trackedRandomCa - 1)
     expect(lineupRating(d1TeamAfter.players, d1TeamAfter.lineup)).toBeGreaterThanOrEqual(d1RatingBefore - 50)
 
-    // 2. 验证新增的精英联赛扩编球队（如 d1_21）经 catchUpExpansionAIClub 后战力显著提升，不再停留在原始 1 季白板
+    // 2. 验证新增的精英联赛扩编球队（如 d1_21）分配初始球星且经 catchUpExpansionAIClub 后战力显著提升，不再停留在原始 1 季白板
     const expandedClub = nextWorld.clubs.find((c) => c.tier === 'division1' && !s1Teams[c.id])!
     expect(expandedClub).toBeDefined()
+    expect(expandedClub.starCount).toBeGreaterThanOrEqual(1)
+    expect(expandedClub.starPlayerIds).toHaveLength(expandedClub.starCount)
     const expandedTeam = nextTeams[expandedClub.id]
+    expect(expandedTeam.players.filter((p) => p.starKey)).toHaveLength(expandedClub.starCount)
     const expandedState = aiClubs[expandedClub.id]
     const expandedRatingBefore = lineupRating(expandedTeam.players, expandedTeam.lineup)
     catchUpExpansionAIClub(expandedState, expandedClub, expandedTeam, 3, 202633)

@@ -2,8 +2,8 @@
 // Squad source: https://en.wikipedia.org/wiki/2002_FIFA_World_Cup_squads
 export const NATIONAL_2002_NAMES: Record<string, readonly string[]> = {
   bra: [
-    '马科斯|Marcos', '埃德米尔森|Edmílson', '卢西奥|Lúcio', '罗克·儒尼奥|Roque Júnior', '罗伯特·卡洛斯|Roberto Carlos', '吉尔伯托·席尔瓦|Gilberto Silva', '克莱伯森|Kléberson', '卡福|Cafu', '里瓦尔多|Rivaldo', '罗纳尔多|Ronaldo', '罗纳尔迪尼奥|Ronaldinho',
-    '迪达|Dida', '安德森·波尔加|Anderson Polga', '贝莱蒂|Juliano Belletti', '里卡迪尼奥|Ricardinho', '埃德尼尔森|Edílson', '儒尼奥尔|Júnior', '德尼尔森|Denílson', '儒尼尼奥|Juninho Paulista', '路易松|Luizão',
+    '马科斯|Marcos', '埃德米尔森|Edmílson', '卢西奥|Lúcio', '罗克·儒尼奥尔|Roque Júnior', '罗伯特·卡洛斯|Roberto Carlos', '吉尔伯托·席尔瓦|Gilberto Silva', '克莱伯森|Kléberson', '卡福|Cafu', '里瓦尔多|Rivaldo', '罗纳尔多|Ronaldo', '罗纳尔迪尼奥|Ronaldinho',
+    '迪达|Dida', '安德森·波尔加|Anderson Polga', '贝莱蒂|Juliano Belletti', '里卡迪尼奥|Ricardinho', '埃迪尔森|Edílson', '儒尼奥尔|Júnior', '德尼尔森|Denílson', '儒尼尼奥|Juninho Paulista', '路易松|Luizão',
   ],
   ita: [
     '布冯|Gianluigi Buffon', '马尔蒂尼|Paolo Maldini', '卡纳瓦罗|Fabio Cannavaro', '内斯塔|Alessandro Nesta', '帕努奇|Christian Panucci', '科科|Francesco Coco', '托马西|Damiano Tommasi', '加图索|Gennaro Gattuso', '赞布罗塔|Gianluca Zambrotta', '维埃里|Christian Vieri', '托蒂|Francesco Totti',
