@@ -23,8 +23,19 @@ import {
   noteAIBuy,
 } from './transfer-rules.ts'
 import { currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from './transfer-negotiation.ts'
-import { activeBlockedTransferConcern, createReleasePromiseForConcern, createRenewalPromiseFor, endSatisfactionMembership, ensureSatisfaction, noteSatisfactionBlockedOffer } from './satisfaction-game.ts'
-import { wageForPlayer } from './wages.ts'
+import {
+  activeBlockedTransferConcern,
+  applySatisfactionReleaseEvent,
+  createReleasePromiseForConcern,
+  createRenewalPromiseFor,
+  endSatisfactionMembership,
+  ensureSatisfaction,
+  isHigherTierBuyer,
+  maxReleaseAskingPrice,
+  noteSatisfactionBlockedOffer,
+  releaseOfferEvidence,
+} from './satisfaction-game.ts'
+import { previewContractRenewal, wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
 import type {
   AIClubState,
@@ -493,6 +504,7 @@ export function counterIncomingOffer(input: {
   const aiMax = Math.min(maxCap, Math.max(offer.amount, offer.aiMaxWillingness ?? defaultMax))
   offer.counterRounds = rounds + 1
 
+  const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
   if (effectiveDemand <= aiMax) {
     const finalGross = upfront + instTotal
     if (upfront < Math.floor(finalGross * 0.5)) {
@@ -501,6 +513,10 @@ export function counterIncomingOffer(input: {
     if (buyer.state.economy.balance < upfront) {
       return { ok: false, error: `${buyer.name} 可用现金不足首付金额`, status: 'withdrawn', offer }
     }
+    applySatisfactionReleaseEvent(game, player.id, {
+      kind: 'transfer-completed',
+      offer: releaseOfferEvidence(game, { ...offer, amount: finalGross, structured: counter }, isHigherTierBuyer(ownTier, offer.tier)),
+    })
     const { netReceived, taxBurned } = executePlayerSaleToAI({
       game,
       player,
@@ -533,6 +549,10 @@ export function counterIncomingOffer(input: {
     return { ok: true, status: 'compromised', offer }
   }
 
+  applySatisfactionReleaseEvent(game, player.id, {
+    kind: 'manager-rejected',
+    offer: releaseOfferEvidence(game, offer, isHigherTierBuyer(ownTier, offer.tier)),
+  })
   offer.status = 'withdrawn'
   offer.resolvedAt = now
   offer.note = `还价超出 ${buyer.name} 预算上限（${aiMax.toLocaleString()}），对方撤回报价`
@@ -550,8 +570,17 @@ export function resolveOfferOfficeDialog(
   const dialog = game.offerOfficeDialog
   if (!dialog) return { ok: false, error: '当前没有待处理的球员对话', message: '' }
   const player = game.roster.find(p => p.id === dialog.playerId)
+  if (!player) {
+    delete game.offerOfficeDialog
+    return { ok: true, message: '球员已不在队中。', unhappy: false }
+  }
+  const askCap = Math.max(maxReleaseAskingPrice(game, player), Math.round(dialog.amount * 1.5))
+  if (choice === 'set-asking' && askingPrice !== undefined) {
+    if (!Number.isFinite(askingPrice) || Math.round(askingPrice) <= 0 || Math.round(askingPrice) > askCap) {
+      return { ok: false, error: `心理标价需在 1 至 ${askCap.toLocaleString()} 之间`, message: '' }
+    }
+  }
   delete game.offerOfficeDialog
-  if (!player) return { ok: true, message: '球员已不在队中。', unhappy: false }
   ensureSatisfaction(game)
   const offer = (game.transferOffers ?? []).find(item => item.id === dialog.offerId)
   noteSatisfactionBlockedOffer(game, player.id, offer ?? {
@@ -565,7 +594,7 @@ export function resolveOfferOfficeDialog(
   const concern = activeBlockedTransferConcern(game, player.id)
 
   if (choice === 'set-asking') {
-    const price = Math.max(dialog.amount, Math.round(askingPrice ?? dialog.suggestedAsking))
+    const price = Math.min(askCap, Math.max(dialog.amount, Math.round(askingPrice ?? dialog.suggestedAsking)))
     setPlayerTransferStatus(game, player.id, playerTransferStatusOf(game, player), { askingPrice: price })
     if (concern) createReleasePromiseForConcern(game, player.id, concern.id, price)
     delete player.unhappy
@@ -579,7 +608,10 @@ export function resolveOfferOfficeDialog(
   }
   // 'renew'：前端跳转到合同续约；只有实际签字后满意度才结算。
   if (concern && player.contract) {
-    createRenewalPromiseFor(game, player.id, concern.id, Math.round(player.contract.wage * 1.1), 2)
+    const preview = previewContractRenewal(game, player)
+    const minWage = preview.canRenew ? preview.demandedWage : Math.round(player.contract.wage * 1.1)
+    const minYears = preview.canRenew ? Math.max(1, preview.minYears) : 2
+    createRenewalPromiseFor(game, player.id, concern.id, minWage, minYears)
     concern.status = 'discussing'
   }
   delete player.unhappy

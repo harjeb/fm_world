@@ -8,6 +8,7 @@ import { sanitizeAutoSubPlan } from './match/management.ts'
 import { lineupLockState } from './season.ts'
 import { buyYouthGuidance, type YouthGuidanceId } from './youth-guidance.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
 import { PLAYER_SEEDS } from './data/players.ts'
 import { LEGEND_TEAMS } from './data/legend-teams.ts'
 import { legendCupRosterNames } from './data/legend-cup-teams.ts'
@@ -161,6 +162,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
       player.youthOrigin!.promotedAt = now
       player.youthOrigin!.transferAfter = Math.max(player.youthOrigin!.transferAfter, now + YOUTH_WEEK_MS)
       youth.members = youth.members.filter(m => m !== member)
+      if (game.satisfaction) ensureSatisfaction(game)
     }
     return { ok: true }
   }
@@ -178,6 +180,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
   } else if (body.action === 'return') return fail('球员目前就在青训营')
   if (body.action === 'release') {
     // No currency/cards/materials/free-market entry and no automatic replacement.
+    endSatisfactionMembership(game, player.id)
     youth.members = youth.members.filter(m => m !== member)
   }
   return { ok: true }

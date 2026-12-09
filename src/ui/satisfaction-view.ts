@@ -1,6 +1,7 @@
 import type { Player } from '../game/types.ts'
+import { basePlayerMarketValue } from '../game/pricing.ts'
 import { goalCriterionText } from '../game/satisfaction-goals.ts'
-import { ensureSatisfaction, satisfactionStateOf } from '../game/satisfaction-game.ts'
+import { satisfactionDialogueOptionsFor, satisfactionStateOf } from '../game/satisfaction-game.ts'
 import type { SatisfactionBand, SatisfactionConcernKind, SatisfactionState } from '../game/satisfaction.ts'
 import { game } from './state.ts'
 import { esc } from './format.ts'
@@ -84,29 +85,38 @@ function promiseRows(state: SatisfactionState): string {
 function concernActions(state: SatisfactionState, concernId: string): string {
   const concern = state.concerns.find(item => item.id === concernId)
   if (!concern || concern.status === 'resolved') return ''
+  const player = game.roster.find(item => item.id === state.playerId)
+  const suggested = Math.max(1000, Math.round(player?.transferSettings?.askingPrice || (player ? basePlayerMarketValue(player) : 1000)))
+  const newRole = state.role === 'star' ? 'first-team' : state.role === 'first-team' ? 'rotation' : undefined
+  const options = satisfactionDialogueOptionsFor(game, state.playerId, concern.id)
   if (state.clock.matchSequence < concern.nextDiscussibleMatchSequence) {
-    return `<p class="hint">还需 ${concern.nextDiscussibleMatchSequence - state.clock.matchSequence} 场正式比赛才能再次沟通。</p>`
+    return `<p class="hint">${esc(options[0]?.disabledReason ?? `还需 ${concern.nextDiscussibleMatchSequence - state.clock.matchSequence} 场正式比赛才能再次沟通`)}。</p>`
   }
-  const activeTime = state.promises.playingTime.some(promise => promise.concernId === concern.id && promise.status === 'active')
-  const activeRelease = state.promises.releases.some(promise => promise.concernId === concern.id && promise.status === 'active')
+  const byChoice = new Map(options.map(item => [item.choice, item]))
+  const btn = (choice: typeof options[number]['choice'], label: string, extraAttrs = '', ghost = false) => {
+    const opt = byChoice.get(choice)
+    const enabled = opt?.enabled ?? false
+    const tip = opt?.disabledReason ?? opt?.description ?? ''
+    const cls = `btn small${ghost ? ' ghost' : ''}`
+    return enabled
+      ? `<button class="${cls}" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="${choice}"${extraAttrs} title="${esc(tip)}">${label}</button>`
+      : `<button class="${cls}" disabled title="${esc(tip)}">${label}</button>`
+  }
   const buttons: string[] = []
-  buttons.push(`<button class="btn small" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="explain">解释并安抚</button>`)
-  if (state.role && state.role !== 'prospect' && !activeTime) {
-    buttons.push(`<button class="btn small" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="promise-playing-time">承诺 5 场改善出场</button>`)
+  buttons.push(btn('explain', '解释并安抚'))
+  if (state.role && state.role !== 'prospect') {
+    buttons.push(btn('promise-playing-time', '承诺 5 场改善出场'))
   }
-  if (concern.kind === 'blocked-transfer' && !activeRelease) {
-    const player = game.roster.find(item => item.id === state.playerId)
-    const suggested = Math.max(1, Math.round((player?.transferSettings?.askingPrice ?? 0) || 0))
-    buttons.push(`<input type="number" class="compact" min="1" step="1000" value="${suggested || 1000}" data-satisfaction-asking="${esc(state.playerId)}" aria-label="承诺放行最低转会费"><button class="btn small" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="promise-release">承诺达到该价放行</button>`)
+  if (concern.kind === 'blocked-transfer') {
+    buttons.push(`<input type="number" class="compact" min="1" step="1000" value="${suggested}" data-satisfaction-asking="${esc(state.playerId)}" aria-label="承诺放行最低转会费">${btn('promise-release', '承诺达到该价放行')}`)
   }
-  if (state.role === 'star' || state.role === 'first-team') {
-    const newRole = state.role === 'star' ? 'first-team' : 'rotation'
-    buttons.push(`<button class="btn small" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="lower-role" data-new-role="${newRole}">协商降为${newRole === 'first-team' ? '常规首发' : '重要轮换'}</button>`)
+  if (newRole) {
+    buttons.push(btn('lower-role', `协商降为${newRole === 'first-team' ? '常规首发' : '重要轮换'}`, ` data-new-role="${newRole}"`))
   }
   if (playerContractWage(state.playerId)) {
-    buttons.push(`<button class="btn small" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="renew">提议加薪续约</button>`)
+    buttons.push(btn('renew', '提议加薪续约'))
   }
-  buttons.push(`<button class="btn small ghost" data-action="satisfaction-dialogue" data-player="${esc(state.playerId)}" data-concern="${esc(concern.id)}" data-choice="hard-reject">强硬拒绝</button>`)
+  buttons.push(btn('hard-reject', '强硬拒绝', '', true))
   return `<div class="toolbar satisfaction-actions">${buttons.join('')}</div>`
 }
 
@@ -115,34 +125,40 @@ function playerContractWage(playerId: string): string | undefined {
 }
 
 export function satisfactionSummaryTag(player: Player): string {
-  if (game.roster.some(item => item.id === player.id)) ensureSatisfaction(game)
   const state = satisfactionStateOf(game, player.id)
   if (!state) return ''
   const last = state.history.at(-1)
   const trend = last ? (last.after > last.before ? ' ↑' : last.after < last.before ? ' ↓' : ' →') : ''
   const reason = last ? last.reasonCodes.map(reasonText).join('、') : '暂无变化记录'
-  return `<span title="${esc(reason)}">${tag(`${BAND_LABELS[state.band]}${trend}`, BAND_TONE[state.band])}</span>`
+  const statusTag = state.transferRequest?.status === 'active'
+    ? tag('转会请求', 'bad')
+    : state.concerns.some(concern => concern.status === 'open')
+      ? tag('待沟通', 'warn')
+      : ''
+  return `<span title="${esc(reason)}">${tag(`${BAND_LABELS[state.band]}${trend}`, BAND_TONE[state.band])}${statusTag}</span>`
 }
 
 export function renderSatisfactionPanel(player: Player): string {
   if (!game.roster.some(item => item.id === player.id)) return ''
-  ensureSatisfaction(game)
   const state = satisfactionStateOf(game, player.id)
   if (!state) return ''
   const share = shareOf(state)
   const threshold = state.role === 'star' ? 0.7 : state.role === 'first-team' ? 0.55 : state.role === 'rotation' ? 0.25 : null
   const last = state.history.at(-1)
+  const recentHistory = state.history.slice(-5).reverse()
   const concerns = state.concerns.filter(concern => concern.status !== 'resolved')
   const trend = last ? (last.after > last.before ? '↑' : last.after < last.before ? '↓' : '→') : '→'
+  const exemptCount = Array.isArray(state.exemptAppearances) ? state.exemptAppearances.length : 0
+  const exemptText = exemptCount > 0 ? ` · 已豁免 ${exemptCount} 场伤停/停赛` : ''
   return `<section class="profile-satisfaction">
     <h3>满意度 <small>${BAND_LABELS[state.band]} · ${Math.round(state.score)} ${trend}${state.pendingBand ? ` · 状态观察中` : ''}</small></h3>
-    <div class="satisfaction-score">${meter(state.score, 100, { good: 80, warn: 55 })}</div>
+    <div class="satisfaction-score">${meter(state.score, 100, { good: 55, warn: 35 })}</div>
     <div class="tag-row">${tag(`赛果 ${state.factors.results > 0 ? '+' : ''}${Math.round(state.factors.results)}`, state.factors.results < 0 ? 'warn' : '')}${tag(`出场 ${state.factors.playingTime > 0 ? '+' : ''}${Math.round(state.factors.playingTime)}`, state.factors.playingTime < 0 ? 'warn' : '')}${tag(`目标 ${state.factors.ambition > 0 ? '+' : ''}${Math.round(state.factors.ambition)}`, state.factors.ambition < 0 ? 'warn' : '')}${tag(`关系 ${state.factors.relationship > 0 ? '+' : ''}${Math.round(state.factors.relationship)}`, state.factors.relationship < 0 ? 'warn' : '')}</div>
-    <p class="hint">${state.role ? `定位：${state.role === 'star' ? '绝对核心' : state.role === 'first-team' ? '常规首发' : state.role === 'rotation' ? '重要轮换' : '培养球员'} · ` : '定位未记录 · '}${share === null ? '尚无有效出场样本' : `近 ${state.appearances.length} 场有效出场份额 ${Math.round(share * 100)}%${threshold !== null ? ` / 目标 ${Math.round(threshold * 100)}%` : ''}`}${state.roleWarning ? ' · 出场不足预警' : ''}</p>
+    <p class="hint">${state.role ? `定位：${state.role === 'star' ? '绝对核心' : state.role === 'first-team' ? '常规首发' : state.role === 'rotation' ? '重要轮换' : '培养球员'} · ` : '定位未记录 · '}${share === null ? '尚无有效出场样本' : `近 ${state.appearances.length} 场有效出场份额 ${Math.round(share * 100)}%${threshold !== null ? ` / 目标 ${Math.round(threshold * 100)}%` : ''}`}${exemptText}${state.roleWarning ? ' · 出场不足预警' : ''}</p>
     ${state.transferRequest?.status === 'active' ? `<div class="banner warn">${icon('alert', 14)}<span>球员已提出转会请求：${esc(CONCERN_LABELS[state.concerns.find(item => item.id === state.transferRequest?.concernId)?.kind ?? 'playing-time'])}。不会自动出售。</span></div>` : ''}
-    ${concerns.length ? `<div class="satisfaction-concerns">${concerns.map(concern => `<div class="satisfaction-concern"><div><b>${esc(CONCERN_LABELS[concern.kind])}</b> ${tag(STATUS_LABELS[concern.status] ?? concern.status, concern.status === 'monitoring' ? 'info' : 'warn')} <small class="dim">需在 ${Math.max(0, concern.respondByMatchSequence - state.clock.matchSequence)} 场正式比赛内处理</small></div>${concernActions(state, concern.id)}</div>`).join('')}</div>` : '<p class="hint">当前没有需要处理的诉求。</p>'}
+    ${concerns.length ? `<div class="satisfaction-concerns">${concerns.map(concern => `<div class="satisfaction-concern"><div><b>${esc(CONCERN_LABELS[concern.kind])}</b> ${tag(STATUS_LABELS[concern.status] ?? concern.status, concern.status === 'monitoring' ? 'info' : 'warn')}${concern.status === 'open' ? ` <small class="dim">需在 ${Math.max(0, concern.respondByMatchSequence - state.clock.matchSequence)} 场正式比赛内处理</small>` : ''}</div>${concernActions(state, concern.id)}</div>`).join('')}</div>` : '<p class="hint">当前没有需要处理的诉求。</p>'}
     ${promiseRows(state) ? `<ul class="satisfaction-promises">${promiseRows(state)}</ul>` : ''}
-    ${player.contract?.promise && !player.contract.promise.goal ? '<p class="hint">签约时的赛季目标未记录，不会事后补加要求。</p>' : ''}
-    ${last ? `<p class="hint">上次变化：${last.before} → ${last.after}（${last.reasonCodes.map(reasonText).map(esc).join('、')}）</p>` : ''}
+    ${!player.contract?.promise?.goal && !state.promises.seasonGoals.length ? '<p class="hint">签约时的赛季目标未记录，不会事后补加要求。</p>' : ''}
+    ${recentHistory.length ? `<ul class="satisfaction-history">${recentHistory.map(item => `<li class="hint">变化记录：${item.before} → ${item.after}（${item.reasonCodes.map(reasonText).map(esc).join('、')}）</li>`).join('')}</ul>` : ''}
   </section>`
 }

@@ -15,13 +15,13 @@ import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContract
 import { derivedRng } from './rng.ts'
 import { closeFinishedTraining, destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
-import { negotiationDemands, negotiationFailure, negotiationRoll, negotiationTerms, type NegotiationAnswers, type NegotiationDemands } from './negotiation.ts'
+import { createContractPromise, negotiationDemands, negotiationFailure, negotiationRoll, negotiationTerms, type NegotiationAnswers, type NegotiationDemands } from './negotiation.ts'
 import { isLocalFreeAgentAvailable } from './free-market.ts'
 import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { checkTransferBudget, checkWageCapForRenewal, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
 import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
-import { applySatisfactionRenewal, endSatisfactionMembership } from './satisfaction-game.ts'
+import { applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
 
 import { recordTransfer } from './transfer-news.ts'
 
@@ -86,12 +86,31 @@ export function transferWindowOpen(_game: GameState): boolean {
   return true
 }
 
-function assignContract(game: GameState, player: Player): void {
-  player.contract = { clubId: 'player', wage: wageForPlayer(player), expiresSeason: game.season.index + 3 }
+function assignContract(game: GameState, player: Player, answers?: NegotiationAnswers): void {
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const round = game.season?.round ?? 1
+  const tier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier ?? null
+  const teamCount = game.season?.table?.length || 20
+  const remainingMatches = game.season?.fixtures?.filter(fixture => fixture.isPlayer && !fixture.played).length ?? 38
+  const promise = answers
+    ? createContractPromise(answers.role, seasonIndex, round, {
+        goal: answers.goal,
+        tier,
+        teamCount,
+        competitionId: 'league',
+        remainingMatches,
+      })
+    : undefined
+  player.contract = {
+    clubId: 'player',
+    wage: wageForPlayer(player),
+    expiresSeason: game.season.index + 3,
+    ...(promise ? { promise } : {}),
+  }
 }
 
 /** 球员加入阵容并签合同。联机竞拍结算也走这里。 */
-export function joinRoster(game: GameState, player: Player, acquiredFee?: number, bosman = false): void {
+export function joinRoster(game: GameState, player: Player, acquiredFee?: number, bosman = false, answers?: NegotiationAnswers): void {
   arriveWithoutCards(player)
   delete player.transferSettings
   delete player.loan
@@ -106,7 +125,8 @@ export function joinRoster(game: GameState, player: Player, acquiredFee?: number
   stampValuationSince(game, player)
   game.roster.push(player)
   ensureUniqueShirtNumbers(game.roster)
-  assignContract(game, player)
+  assignContract(game, player, answers)
+  if (game.satisfaction) ensureSatisfaction(game)
 }
 
 // Validate the entire escrow before reading or changing any of it. Old saves have
@@ -285,9 +305,9 @@ export type NegotiationOutcome = MarketOutcome & {
 
 export type { NegotiationAnswers, NegotiationDemands } from './negotiation.ts'
 
-function completeSigning(game: GameState, player: Player, fee: number, seller?: string): void {
+function completeSigning(game: GameState, player: Player, fee: number, seller?: string, answers?: NegotiationAnswers): void {
   spendTransferFunds(game, fee)
-  joinRoster(game, player, fee, false)
+  joinRoster(game, player, fee, false, answers)
   recordTransfer(game, player, game.clubName, fee, seller ? 'club' : 'free', seller)
 }
 
@@ -351,7 +371,7 @@ export function signFreeAgent(
   const result = negotiate(game, player, offer, answers, asking, game.seed)
   if (!result.ok) return result
   if (!positive(asking)) return fail('无效的价格')
-  completeSigning(game, player, offer)
+  completeSigning(game, player, offer, undefined, answers)
   game.freeStars = game.freeStars.filter(p => p.id !== playerId)
   return result
 }
@@ -405,7 +425,7 @@ export function signClubPlayer(
   const result = negotiate(game, player, offer, answers, terms.asking, game.seed)
   if (!result.ok) return { ...result, club }
   breakYouthLoyalty(player)
-  completeSigning(game, player, offer, team.name)
+  completeSigning(game, player, offer, team.name, answers)
   // 卖人的钱进对方账本（单机；联机由服务器记到共享账本）。
   const seller = game.aiClubs?.[clubId]
   if (seller) {
@@ -517,7 +537,8 @@ export function cancelListing(game: GameState, playerId: string): MarketOutcome 
   const index = market?.listings.findIndex(l => l.player.id === playerId) ?? -1
   if (!market || index < 0) return fail('挂牌不存在')
   const [listing] = market.listings.splice(index, 1)
-  assignContract(game, listing.player)
+  if (listing.player.contract) listing.player.contract.clubId = 'player'
+  else assignContract(game, listing.player)
   game.roster.push(listing.player)
   ensureUniqueShirtNumbers(game.roster)
   return { ok: true }
@@ -558,6 +579,7 @@ export function settleMarket(game: GameState, round: number): number {
   creditTransferSale(game, proceeds)
   // 卖出去就是卖出去：他练出来的卡全部销毁，人回到原始属性，买回来也是白板，且永久失去忠臣青训资格。
   for (const listing of sold) {
+    endSatisfactionMembership(game, listing.player.id)
     recordTransfer(game, listing.player, '市场买家', listing.price, 'listing', game.clubName)
     breakYouthLoyalty(listing.player)
     listing.player.contract = undefined

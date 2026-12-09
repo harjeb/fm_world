@@ -5,6 +5,7 @@ import { ensureLegendBooks } from '../game/legend-books.ts'
 import { createWorldGame, type ClubPreview } from '../game/world.ts'
 import { ensurePve } from '../game/pve.ts'
 import { ensureAchievements } from '../game/achievements.ts'
+import { ensureSatisfaction } from '../game/satisfaction-game.ts'
 import { restoreActiveEngine } from '../game/actions.ts'
 import type { GameEngine } from '../game/pes/engine.ts'
 import type { SeasonGoal, SquadRole } from '../game/negotiation.ts'
@@ -299,6 +300,7 @@ export function startOfflineGame(): void {
   game = saved ?? createWorldGame()
   ensurePve(game)
   ensureAchievements(game)
+  ensureSatisfaction(game)
   if (!saved) setTeamPickPending(true)
   restoreSavedScreen()
 }

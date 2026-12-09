@@ -513,7 +513,7 @@ function playerRow(player: Player, draft: Lineup, formation: FormationDef, selec
   const gk = player.positions.GK > 0
   return `<tr class="${isPicked ? 'me' : ''} ${assignable ? 'clickable' : ''}" data-key="${esc(player.id)}" data-drop="${dropTarget}" ${assignable ? `tabindex="0" data-action="lineup-assign" data-player="${esc(player.id)}"` : ''}>
     <td class="t-place ${placement.slot || placement.benchIndex !== undefined ? '' : 'reserve'}">${pick(place, `<select data-move-player="${esc(player.id)}" aria-label="${esc(player.name)}的位置">${moveOptions(player, draft, formation)}</select>`)}</td>
-    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${playerFlags(player)}${satisfactionSummaryTag(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
+    <td class="name-cell t-name"><span class="grip" draggable="true" data-drag-player="${esc(player.id)}" title="拖到球场或替补席">${icon('grip', 13)}</span><button class="name-btn" data-action="detail" data-player="${esc(player.id)}">${esc(player.name)}</button>${loanBadge(player)}${youthBadge(player)}${playerFlags(player)}${isYouthTrainee(player) ? '' : satisfactionSummaryTag(player)}${player.styleImprint || player.routeId ? `<small class="imprint-line">${styleImprintTableTag(player)}</small>` : ''}</td>
     <td class="num t-prof" title="${esc(info.label)}熟练度 ${Math.round(info.proficiency)} / 100，属性折损 ${pct(1 - positionMultiplier(info.proficiency))}">${proficiencyBar(info.proficiency)}</td>
     <td class="num t-cond" title="体能 ${Math.round(player.condition ?? 100)} / 100，比赛开始时映射为初始体力">${fitnessHeart(player.condition ?? 100)}</td>
     <td class="num strong">${fitHeat(info.fit)}</td>
@@ -1214,7 +1214,7 @@ bindFmTacticalPlanHandlers({
 
 bindSetPiecePageHandlers({
   isActiveScreen: () => ui.screen === 'lineup',
-  isLocked: () => isOnlineMode() && lineupLockState(game).locked,
+  isLocked: () => !!game.activeMatch || (isOnlineMode() && lineupLockState(game).locked),
   getDraft: () => ui.lineupDraft ?? structuredClone(game.lineup),
   getRoster: () => game.roster,
   updateDraft: (mutator) => {
@@ -1468,7 +1468,7 @@ export function renderLineup(): string {
       ${pageHead({
         title: `战术 · 定位球 ${dirty ? '<span class="tag gold head-tag">未保存</span>' : ''}`,
         sub: contextLine(),
-        actions: `<button class="btn primary" data-action="lineup-save" ${onlineLock ? 'disabled' : ''}>${icon('check', 14)}保存战术</button>`,
+        actions: `<button class="btn ghost" data-action="lineup-reset" ${!dirty || onlineLock || !!game.activeMatch ? 'disabled' : ''}>撤销修改</button><button class="btn primary" data-action="lineup-save" ${onlineLock || !!game.activeMatch ? 'disabled' : ''}>${icon('check', 14)}保存战术</button>`,
       })}
       ${subTabs}
       ${lockBanner}

@@ -6,6 +6,8 @@ import { openSatisfactionConcern } from '../src/game/satisfaction.ts'
 import { game, setGame, ui } from '../src/ui/state.ts'
 
 let renderDetailOverlay: typeof import('../src/ui/screens/overlays.ts').renderDetailOverlay
+let renderNegotiationOverlay: typeof import('../src/ui/screens/overlays.ts').renderNegotiationOverlay
+let satisfactionSummaryTag: typeof import('../src/ui/satisfaction-view.ts').satisfactionSummaryTag
 let originalGame: typeof game
 let originalUi: typeof ui
 
@@ -16,7 +18,8 @@ beforeAll(async () => {
   vi.stubGlobal('localStorage', storage)
   vi.stubGlobal('window', { localStorage: storage, location: { search: '', hash: '', origin: 'http://localhost' }, addEventListener() {}, matchMedia: () => ({ matches: false }) })
   vi.stubGlobal('document', { documentElement: { dataset: {} }, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} })
-  ;({ renderDetailOverlay } = await import('../src/ui/screens/overlays.ts'))
+  ;({ renderDetailOverlay, renderNegotiationOverlay } = await import('../src/ui/screens/overlays.ts'))
+  ;({ satisfactionSummaryTag } = await import('../src/ui/satisfaction-view.ts'))
 })
 afterAll(() => {
   setGame(originalGame)
@@ -63,5 +66,38 @@ describe('satisfaction player panel', () => {
     const html = renderDetailOverlay()
     expect(html).toContain('还需 3 场正式比赛才能再次沟通')
     expect(html).not.toContain('data-action="satisfaction-dialogue"')
+  })
+
+  it('does not mutate satisfaction while rendering, hides monitoring countdown, disables explain on broken-promise, and disables survival in division2', () => {
+    const uninit = createInitialGame(110)
+    delete uninit.satisfaction
+    setGame(uninit)
+    expect(satisfactionSummaryTag(uninit.roster[0])).toBe('')
+    expect(uninit.satisfaction).toBeUndefined()
+
+    ensureSatisfaction(uninit)
+    const p = uninit.roster[0]
+    const state = uninit.satisfaction![p.id]
+    state.exemptAppearances = [{ matchId: 'ex-1' }, { matchId: 'ex-2' }]
+    state.history.push({ eventId: 'h1', at: { season: 1, matchSequence: 1, worldDay: 1 }, before: 70, after: 66, reasonCodes: ['promise-breached'] })
+    const broken = openSatisfactionConcern(state, { kind: 'broken-promise', rootCauseId: 'broken:1', sourceEventId: 'ev:1', respondByMatches: 2 })!
+    expect(satisfactionSummaryTag(p)).toContain('待沟通')
+    ui.detailPlayerId = p.id
+    const brokenHtml = renderDetailOverlay()
+    expect(brokenHtml).toContain('已豁免 2 场伤停/停赛')
+    expect(brokenHtml).toContain('变化记录：70 → 66')
+    expect(brokenHtml).toMatch(/disabled[^>]*title="[^"]*明确违约后无法再靠口头解释安抚[^"]*">解释并安抚/)
+
+    broken.status = 'monitoring'
+    state.transferRequest = { concernId: broken.id, opened: { season: 1, matchSequence: 1, worldDay: 1 }, status: 'active' }
+    expect(satisfactionSummaryTag(p)).toContain('转会请求')
+    const monitoringHtml = renderDetailOverlay()
+    expect(monitoringHtml).not.toContain('场正式比赛内处理')
+
+    const fa = uninit.freeStars[0]
+    uninit.season.tier = 'division2'
+    ui.negotiation = { kind: 'free', playerId: fa.id, asking: 1000, value: 1000, offer: 1000, goal: 'top-half', role: 'rotation' }
+    const negoHtml = renderNegotiationOverlay()
+    expect(negoHtml).toMatch(/data-goal="survival"[^>]*disabled/)
   })
 })

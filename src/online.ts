@@ -1717,8 +1717,18 @@ export async function resolveSatisfactionDialogueOnline(body: {
   concernId: string
   askingPrice?: number
   newRole?: 'star' | 'first-team' | 'rotation' | 'prospect' | null
+  membershipId?: string
+  expectedRevision?: number
+  requestId?: string
 }): Promise<GameState> {
-  return onlineGameAction('/api/satisfaction/dialogue', body)
+  const payload = {
+    ...body,
+    requestId: body.requestId ?? `sat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    ...(body.expectedRevision !== undefined
+      ? { expectedRevision: body.expectedRevision }
+      : onlineState.revision > 0 ? { expectedRevision: onlineState.revision } : {}),
+  }
+  return onlineGameAction('/api/satisfaction/dialogue', payload)
 }
 
 export async function loanActionOnline(body: Record<string, unknown>): Promise<GameState> {

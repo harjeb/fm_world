@@ -166,7 +166,24 @@ export function cloneSetPiecePlan(plan: SetPiecePlan | undefined): SetPiecePlan 
 
 /* ---------- 主罚人与顺位（两套引擎共用） ---------- */
 
-type PlayerLike = { id: string }
+type PlayerLike = { id: string; sourceId?: string }
+
+export function sourceIdOf(id: string): string {
+  return id.includes(':') ? id.slice(id.indexOf(':') + 1) : id
+}
+
+export function matchesPlannedPlayerId(player: PlayerLike, targetId: string): boolean {
+  if (player.id === targetId) return true
+  const rawPlayer = player.sourceId ?? sourceIdOf(player.id)
+  const rawTarget = sourceIdOf(targetId)
+  return rawPlayer === targetId || rawPlayer === rawTarget
+}
+
+export function effectivePenaltyPlan(team: { setPiecePlan?: SetPiecePlan; setPieceRoutines?: { penalties?: PenaltyPlan } }): PenaltyPlan | undefined {
+  const v2 = team.setPieceRoutines?.penalties
+  if (v2 && (v2.takerId || v2.shootoutOrder.length)) return v2
+  return team.setPiecePlan?.penalties
+}
 
 /**
  * 从在场球员里取指定的主罚人。指定人不在场上、是门将、或已被换下/罚下时返回 undefined，
@@ -178,7 +195,7 @@ export function resolvePlannedTaker<T extends PlayerLike>(
   isGoalkeeper: (player: T) => boolean,
 ): T | undefined {
   if (!takerId) return undefined
-  const found = players.find((player) => player.id === takerId)
+  const found = players.find((player) => matchesPlannedPlayerId(player, takerId))
   if (!found || isGoalkeeper(found)) return undefined
   return found
 }
@@ -192,14 +209,13 @@ export function orderShootoutWithPlan<T extends PlayerLike>(
   order: readonly string[] | undefined,
 ): T[] {
   if (!order?.length) return [...automatic]
-  const byId = new Map(automatic.map((player) => [player.id, player]))
   const planned: T[] = []
   const used = new Set<string>()
   for (const id of order) {
-    const player = byId.get(id)
-    if (!player || used.has(id)) continue
+    const player = automatic.find((item) => matchesPlannedPlayerId(item, id))
+    if (!player || used.has(player.id)) continue
     planned.push(player)
-    used.add(id)
+    used.add(player.id)
   }
   for (const player of automatic) if (!used.has(player.id)) planned.push(player)
   return planned
@@ -211,8 +227,7 @@ export function activeShootoutOrder<T extends PlayerLike>(
   order: readonly string[] | undefined,
 ): string[] {
   if (!order?.length) return []
-  const ids = new Set(onPitch.map((player) => player.id))
-  return order.filter((id) => ids.has(id))
+  return order.filter((id) => onPitch.some((player) => matchesPlannedPlayerId(player, id)))
 }
 
 /* ---------- 落点几何（两套引擎共用同一套相对位置） ---------- */
@@ -271,7 +286,9 @@ export function deliverySpotByTarget(target: DeliveryTarget, g: DeliveryGeometry
     : target === 'far_post'
       ? -nearSign * DELIVERY_TUNING.lateral
       : 0
-  const y = clampNumber(g.goalY + lateral * g.unitY, g.margin, g.width - g.margin)
+  const minY = g.goalY - g.width / 2 + g.margin
+  const maxY = g.goalY + g.width / 2 - g.margin
+  const y = clampNumber(g.goalY + lateral * g.unitY, minY, maxY)
   return { x: g.goalX - g.dir * depth, y }
 }
 

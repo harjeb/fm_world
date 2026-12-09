@@ -44,6 +44,7 @@ export type RenewalPromise = {
   concernId?: string
   minWage: number
   minYears: number
+  deadlineMatchSequence?: number
   status: PromiseStatus
   signedEventId?: string
 }
@@ -165,10 +166,22 @@ export function createRenewalPromise(
   minWage: number,
   minYears: number,
   concernId?: string,
+  deadlineMatchSequence?: number,
 ): RenewalPromise {
   if (!validId(id) || !validId(membershipId) || !Number.isSafeInteger(minWage) || minWage <= 0
-    || !positiveInteger(minYears) || (concernId !== undefined && !validId(concernId))) throw new Error('Invalid renewal promise')
-  return { version: 1, kind: 'renewal', id, membershipId, ...(concernId ? { concernId } : {}), minWage, minYears, status: 'active' }
+    || !positiveInteger(minYears) || (concernId !== undefined && !validId(concernId))
+    || (deadlineMatchSequence !== undefined && !positiveInteger(deadlineMatchSequence))) throw new Error('Invalid renewal promise')
+  return {
+    version: 1,
+    kind: 'renewal',
+    id,
+    membershipId,
+    ...(concernId ? { concernId } : {}),
+    minWage,
+    minYears,
+    ...(deadlineMatchSequence !== undefined ? { deadlineMatchSequence } : {}),
+    status: 'active',
+  }
 }
 
 export function settleRenewalPromise(promise: RenewalPromise, evidence: RenewalEvidence): {

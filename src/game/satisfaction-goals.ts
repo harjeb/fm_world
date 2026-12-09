@@ -17,7 +17,9 @@ export function goalCriterionFor(option: GoalOption, tier: 'champions' | 'divisi
     case 'top-half':
       return { kind: 'max-rank', maxRank: Math.max(1, Math.ceil(teams * 0.5)) }
     case 'survival':
-      return { kind: 'not-relegated' }
+      return tier === 'division2'
+        ? { kind: 'max-rank', maxRank: Math.max(1, Math.ceil(teams * 0.75)) }
+        : { kind: 'not-relegated' }
   }
 }
 

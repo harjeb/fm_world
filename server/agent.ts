@@ -1499,6 +1499,7 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
     ...(backupTactics?.length ? { backupTactics } : {}),
     ...(matchPlanRules?.length ? { matchPlanRules } : {}),
     ...(game.lineup.setPiecePlan ? { setPiecePlan: structuredClone(game.lineup.setPiecePlan) } : {}),
+    ...(game.lineup.setPieceRoutines ? { setPieceRoutines: structuredClone(game.lineup.setPieceRoutines) } : {}),
     ...(autoShout ? { autoShout: true } : {}),
   }
   if (raw.customPositions !== undefined) {

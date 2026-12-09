@@ -275,7 +275,7 @@ export function createContractPromise(
       option: options.goal,
       criterion: goalCriterionFor(options.goal, options.tier ?? null, teamCount),
       season,
-      competitionId: options.competitionId ?? 'local',
+      competitionId: options.competitionId ?? 'league',
       rulesVersion: 1,
     }
   }

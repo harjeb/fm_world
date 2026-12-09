@@ -439,7 +439,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
   const playerBondIds = playerCoachClubId ? coachBondIdsFor(playerCoachClubId, game, game.roster, seasonIndex) : []
   const aiBondIds = coachBondIdsFor(ai.id, ai, ai.players, seasonIndex)
 
-  const playerEffects = context.isLeague || context.mode === 'cup' ? satisfactionMatchEffects(game) : undefined
+  const playerEffects = context.isLeague ? satisfactionMatchEffects(game) : undefined
   const playerInput = teamInputFromLineup(
     roster,
     prepared.lineup,
@@ -454,7 +454,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
       legendCoachClubId: legendCoachClubId(game),
       ...(playerBondIds.length ? { coachBondIds: playerBondIds } : {}),
       ...(playerEffects ? { satisfactionEffects: playerEffects } : {}),
-      setPieceRoutines: routinesForLineup(game.lineup),
+      setPieceRoutines: routinesForLineup(prepared.lineup),
     },
   )
   playerInput.autoSubs = structuredClone(prepared.autoSubs ?? game.autoSubs ?? emptyAutoSubs())

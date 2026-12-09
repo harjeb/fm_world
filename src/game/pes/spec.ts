@@ -349,6 +349,8 @@ export interface PesRestart {
   taker: number
   x: number
   y: number
+  resolvedAttack?: import('../set-piece-routines.ts').ResolvedRoutine
+  resolvedDefense?: import('../set-piece-routines.ts').ResolvedRoutine
 }
 
 export type PesPhase = 'kickoff' | 'restart' | 'play' | 'half' | 'shootout' | 'end'
@@ -432,6 +434,7 @@ export interface PesSetPiece {
   type: 'fk' | 'kickoff' | 'throwin' | 'goalkick'
   taker: number
   until: number
+  resolved?: import('../set-piece-routines.ts').ResolvedRoutine
 }
 
 export interface PesOpenPlayState {

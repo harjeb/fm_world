@@ -5,7 +5,7 @@ import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPendi
 import { createWorldGame, previewD2Clubs, worldTierLabel, worldTransferTeams } from '../game/world.ts'
 import { WORLD_TIERS } from '../game/daily-best-xi.ts'
 import { previewContractRenewal } from '../game/wages.ts'
-import { applySatisfactionDialogueAction } from '../game/satisfaction-game.ts'
+import { applySatisfactionDialogueAction, ensureSatisfaction } from '../game/satisfaction-game.ts'
 import { friendlyStepMs } from './match-timing.ts'
 import { filterTrainingBookIds, trainingBookLoadout } from './training-books.ts'
 import {
@@ -230,6 +230,7 @@ initTheme()
 const app = document.getElementById('app')!
 setDialogRender(() => render())
 const SAVE_FAILURE_NOTICE = '存档保存失败：浏览器未能写入本地存档。请勿刷新或关闭页面。'
+let satisfactionDialogueBusy = false
 
 function persist(remoteDelayMs?: number): void {
   if (ui.screen) game.ui = { screen: ui.screen }
@@ -2131,9 +2132,10 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
     const quote = aiTransferMarket.offers.find((item) => item.teamId === clubId && item.player.id === playerId)
     if (!quote || quote.asking === null || quote.blocked) { showNotice(quote?.blocked ?? '球员已不在转会名单，请刷新。'); return }
     const demands = quote.demands
+    const tier = game.season.tier ?? 'division2'
     ui.negotiation = {
       kind, playerId, clubId, asking: quote.asking, value: quote.terms.value, offer: quote.asking, upfront: quote.asking,
-      goal: demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
+      goal: tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
     }
     render()
     return
@@ -2164,6 +2166,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
         ? 0
         : minimumBid(player, auction)
   const demands = negotiationDemands(game, player)
+  const tier = game.season.tier ?? 'division2'
   ui.negotiation = {
     kind,
     playerId,
@@ -2172,7 +2175,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
     value,
     offer: asking,
     upfront: asking,
-    goal: demands.goal,
+    goal: tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal,
     role: demands.role,
     wage: demands.expectedWage,
     signingFee: demands.expectedSigningFee,
@@ -3230,21 +3233,25 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'satisfaction-dialogue': {
+      if (satisfactionDialogueBusy) break
       const choice = actionEl.dataset.choice as 'explain' | 'promise-playing-time' | 'promise-release' | 'renew' | 'lower-role' | 'hard-reject' | undefined
       const playerId = actionEl.dataset.player ?? ''
       const concernId = actionEl.dataset.concern ?? ''
       if (!choice || !playerId || !concernId) break
-      const askInput = document.querySelector<HTMLInputElement>('[data-satisfaction-asking]')
+      const askInput = actionEl.closest('.satisfaction-concern')?.querySelector<HTMLInputElement>('[data-satisfaction-asking]')
       const askingPrice = askInput && Number.isFinite(askInput.valueAsNumber) ? Math.round(askInput.valueAsNumber) : undefined
       const newRole = actionEl.dataset.newRole === 'star' || actionEl.dataset.newRole === 'first-team' || actionEl.dataset.newRole === 'rotation' || actionEl.dataset.newRole === 'prospect'
         ? actionEl.dataset.newRole
         : undefined
+      satisfactionDialogueBusy = true
       try {
         if (isOnlineMode()) {
+          const membershipId = game.satisfaction?.[playerId]?.membershipId
           const next = await resolveSatisfactionDialogueOnline({
             playerId,
             choice,
             concernId,
+            ...(membershipId ? { membershipId } : {}),
             ...(askingPrice !== undefined ? { askingPrice } : {}),
             ...(newRole ? { newRole } : {}),
           })
@@ -3267,6 +3274,8 @@ document.addEventListener('click', async (event) => {
         }
       } catch (err) {
         showNotice(err instanceof Error ? err.message : '球员沟通失败')
+      } finally {
+        satisfactionDialogueBusy = false
       }
       break
     }
@@ -3613,6 +3622,7 @@ document.addEventListener('click', async (event) => {
     }
     case 'nego-goal':
       if (!ui.negotiation || ui.negotiation.pending) break
+      if ((game.season.tier ?? 'division2') === 'division2' && actionEl.dataset.goal === 'survival') break
       ui.negotiation.goal = (actionEl.dataset.goal as SeasonGoal) ?? ui.negotiation.goal
       ui.negotiation.message = undefined
       render()
@@ -3638,7 +3648,7 @@ document.addEventListener('click', async (event) => {
       if (!src) break
       const demands = draft.agentIntel?.demands ?? negotiationDemands(game, src)
       const tier = game.season.tier ?? 'division2'
-      draft.goal = demands.goal
+      draft.goal = tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal
       draft.role = demands.minTier && demands.minTier !== tier ? 'star' : demands.role
       const terms = negotiationTerms({
         demands,
@@ -4046,7 +4056,9 @@ document.addEventListener('click', async (event) => {
         onlineSessionRequested = false
         // 联机缓存只用于联机会话，不替换独立的离线档。
         const local = loadGame()
-        setGame(local ?? createWorldGame())
+        const nextGame = local ?? createWorldGame()
+        ensureSatisfaction(nextGame)
+        setGame(nextGame)
         if (!local) setTeamPickPending(true)
         stopTimer()
         stopReplay()
@@ -4086,6 +4098,7 @@ document.addEventListener('click', async (event) => {
       if (isOnlineMode() || sharedActionUnavailable()) { showNotice('联机账号不能重开个人世界。'); break }
       const next = createWorldGame(ui.newGamePreview?.seed, ui.newGameClubId ?? undefined)
       ensureYouth(next)
+      ensureSatisfaction(next)
       // 新档写入成功后再切换，不先清空旧存档。
       if (!cacheGameLocally(next)) { showNotice('存档保存失败：新游戏未创建，原有存档未改动。请检查浏览器存储设置和空间。'); break }
       stopTimer()
@@ -4851,6 +4864,17 @@ document.addEventListener('click', async (event) => {
       break
     case 'lineup-save':
       applyLineup()
+      break
+    case 'lineup-reset':
+      if (lineupLockedNow() || game.activeMatch) {
+        showNotice('阵容已锁定或比赛进行中，不能撤销战术修改。')
+        break
+      }
+      ui.lineupDraft = structuredClone(game.lineup)
+      ui.autoSubsDraft = game.autoSubs ? structuredClone(game.autoSubs) : emptyAutoSubs()
+      ui.spSelectedSlot = null
+      ui.notice = '已撤销未保存的战术修改。'
+      render()
       break
     case 'lineup-slot':
       ui.lineupSlot = ui.lineupSlot === actionEl.dataset.slot ? null : actionEl.dataset.slot ?? null

@@ -369,6 +369,10 @@ export function offerLoanOutToAI(input: {
   }
   const fullWage = player.contract?.wage ?? wageForPlayer(player)
   loanedCopy.contract = {
+    ...(player.contract?.releaseClause ? { releaseClause: player.contract.releaseClause } : {}),
+    ...(player.contract?.relegationReleaseClause ? { relegationReleaseClause: player.contract.relegationReleaseClause } : {}),
+    ...(player.contract?.renewals ? { renewals: player.contract.renewals } : {}),
+    ...(player.contract?.promise ? { promise: structuredClone(player.contract.promise) } : {}),
     clubId: borrower.id,
     wage: Math.round(fullWage * wageShare),
     expiresSeason: player.contract?.expiresSeason ?? seasonIdx + 2,
@@ -441,6 +445,10 @@ export function recallLoanOutPlayer(
   const restored = untrainedPlayer(loaned)
   delete restored.loan
   restored.contract = {
+    ...(loaned.contract?.releaseClause ? { releaseClause: loaned.contract.releaseClause } : {}),
+    ...(loaned.contract?.relegationReleaseClause ? { relegationReleaseClause: loaned.contract.relegationReleaseClause } : {}),
+    ...(loaned.contract?.renewals ? { renewals: loaned.contract.renewals } : {}),
+    ...(loaned.contract?.promise ? { promise: structuredClone(loaned.contract.promise) } : {}),
     clubId: 'player',
     wage: wageForPlayer(restored),
     expiresSeason: Math.max((game.world?.seasonIndex ?? game.season.index) + 1, loaned.contract?.expiresSeason ?? 2),
@@ -464,6 +472,8 @@ export function settleSeasonTransferLedger(input: {
   aiTeams: AITeam[]
   aiClubs?: Record<string, AIClubState>
   world?: Pick<WorldState, 'clubs' | 'starAges'>
+  nextTier?: TierId | null
+  nextTeamCount?: number
 }): void {
   const { game, nextSeasonIndex, aiTeams, aiClubs } = input
   const ledger = ensureTransferLedger(game)
@@ -484,7 +494,12 @@ export function settleSeasonTransferLedger(input: {
         if (economy.balance >= agreement.futureFee) economy.balance -= agreement.futureFee
         else economy.transferDebtArrears = (economy.transferDebtArrears ?? 0) + (agreement.futureFee - Math.max(0, economy.balance)), economy.balance = 0
         delete p.loan
-        p.contract = { clubId: 'player', wage: wageForPlayer(p), expiresSeason: nextSeasonIndex + 3 }
+        p.contract = {
+          clubId: 'player',
+          wage: wageForPlayer(p),
+          expiresSeason: nextSeasonIndex + 3,
+          promise: p.contract?.promise ?? createContractPromise(agreement.promisedRole, nextSeasonIndex, 1),
+        }
         p.acquiredMeta = { acquiredFee: agreement.futureFee, acquiredSeason: nextSeasonIndex, acquiredRound: 1 }
         const seller = aiClubs?.[agreement.fromClubId]
         if (seller) seller.economy.balance += agreement.futureFee
@@ -512,7 +527,15 @@ export function settleSeasonTransferLedger(input: {
         const restored = untrainedPlayer(loaned)
         delete restored.loan
         // 保留借出前原有的 originClubId & continuousClubLoyalty，同时保留在对方练出的风格烙印 XP
-        restored.contract = { clubId: 'player', wage: wageForPlayer(restored), expiresSeason: Math.max(nextSeasonIndex + 1, restored.contract?.expiresSeason ?? nextSeasonIndex + 1) }
+        restored.contract = {
+          ...(loaned.contract?.releaseClause ? { releaseClause: loaned.contract.releaseClause } : {}),
+          ...(loaned.contract?.relegationReleaseClause ? { relegationReleaseClause: loaned.contract.relegationReleaseClause } : {}),
+          ...(loaned.contract?.renewals ? { renewals: loaned.contract.renewals } : {}),
+          ...(loaned.contract?.promise ? { promise: structuredClone(loaned.contract.promise) } : {}),
+          clubId: 'player',
+          wage: wageForPlayer(restored),
+          expiresSeason: Math.max(nextSeasonIndex + 1, restored.contract?.expiresSeason ?? nextSeasonIndex + 1),
+        }
         if (!game.roster.some(x => x.id === restored.id)) game.roster.push(restored)
         resetSatisfactionAfterLoanReturn(game, restored.id)
       }
@@ -540,8 +563,8 @@ export function settleSeasonTransferLedger(input: {
           ...(pre.releaseClause ? { releaseClause: pre.releaseClause } : {}),
           promise: createContractPromise(pre.role, nextSeasonIndex, 1, pre.goal ? {
             goal: pre.goal,
-            tier: game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier ?? null,
-            teamCount: game.season?.table?.length || 20,
+            tier: input.nextTier ?? game.world?.clubs.find(club => club.id === 'player')?.tier ?? game.season?.tier ?? null,
+            teamCount: input.nextTeamCount ?? (game.season?.table?.length || 20),
             competitionId: 'league',
             remainingMatches: 38,
           } : undefined),

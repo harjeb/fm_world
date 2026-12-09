@@ -6,6 +6,8 @@ export type ContributionEntry = {
   ageMatches: number
   /** All events caused by the same unresolved root share one negative budget. */
   rootId?: string
+  /** Relationship penalties for unresolved concerns hold until the root cause is resolved. */
+  resolved?: boolean
 }
 
 export type AmbitionLedger = {
@@ -43,6 +45,7 @@ export function addAmbitionContribution(
   sourceId: string,
   points: number,
   rootId?: string,
+  options?: { resolved?: boolean },
 ): { ledger: AmbitionLedger; changed: boolean } {
   assertLedger(ledger)
   if (!validId(sourceId) || !Number.isFinite(points) || points < -10 || points > 10) throw new Error('Invalid ambition contribution')
@@ -52,10 +55,12 @@ export function addAmbitionContribution(
     return { ledger, changed: false }
   }
   const effectiveRoot = rootId
-  const rootTotal = effectiveRoot
-    ? ledger.entries.filter(entry => (entry.rootId ?? entry.sourceId) === effectiveRoot).reduce((sum, entry) => sum + entry.originalPoints, 0)
+  const rootNegTotal = effectiveRoot
+    ? ledger.entries
+        .filter(entry => (entry.rootId ?? entry.sourceId) === effectiveRoot && entry.originalPoints < 0)
+        .reduce((sum, entry) => sum + entry.originalPoints, 0)
     : 0
-  const bounded = effectiveRoot ? Math.max(-15 - rootTotal, points) : points
+  const bounded = points < 0 && effectiveRoot ? Math.max(-15 - rootNegTotal, points) : points
   return {
     ledger: {
       ...ledger,
@@ -64,10 +69,23 @@ export function addAmbitionContribution(
         originalPoints: round(bounded),
         ageMatches: 0,
         ...(effectiveRoot ? { rootId: effectiveRoot } : {}),
+        ...(options?.resolved !== undefined ? { resolved: options.resolved } : {}),
       }],
     },
     changed: true,
   }
+}
+
+export function markRelationshipRootResolved(ledger: AmbitionLedger, rootId: string): AmbitionLedger {
+  assertLedger(ledger)
+  if (!validId(rootId)) return ledger
+  let changed = false
+  const entries = ledger.entries.map(entry => {
+    if ((entry.rootId ?? entry.sourceId) !== rootId || entry.resolved !== false) return entry
+    changed = true
+    return { ...entry, resolved: true }
+  })
+  return changed ? { ...ledger, entries } : ledger
 }
 
 /** Called once for each newly settled official match, not by rendering or wall-clock time. */
@@ -79,10 +97,13 @@ export function advanceAmbition(ledger: AmbitionLedger, matchId: string): { ledg
     ledger: {
       ...ledger,
       settledMatchIds: [...ledger.settledMatchIds, matchId],
-      entries: ledger.entries.map(entry => ({
-        ...entry,
-        ageMatches: Math.min((ledger.holdMatches ?? 3) + (ledger.decayMatches ?? 10), entry.ageMatches + 1),
-      })),
+      entries: ledger.entries.map(entry => {
+        if (ledger.kind === 'relationship' && entry.originalPoints < 0 && entry.resolved === false) return entry
+        return {
+          ...entry,
+          ageMatches: Math.min((ledger.holdMatches ?? 3) + (ledger.decayMatches ?? 10), entry.ageMatches + 1),
+        }
+      }),
     },
     changed: true,
   }

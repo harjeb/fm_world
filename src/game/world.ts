@@ -2454,6 +2454,7 @@ export function advanceWorldSeason(
     aiTeams: game.aiTeams,
     aiClubs: game.aiClubs,
     world: game.world,
+    nextTier: nextPlayerTier,
   })
   refillClubStars(game.world, game, protectedClubs)
   // 在重建新赛季赛区名单前先快照经 retireAndRegen 老化/退役后的全部 AI 原班名单：
@@ -2671,6 +2672,7 @@ export function advanceSharedAccountSeason(
     aiTeams: Object.values(teams),
     aiClubs: game.aiClubs,
     world: personalWorld,
+    nextTier: nextPlayerTier,
   })
   const previousCalendarStart = oldWorld.calendarStartAt ?? oldWorld.seasonStartedAt
   const nextCalendarStart = nextWorld.calendarStartAt ?? nextWorld.seasonStartedAt

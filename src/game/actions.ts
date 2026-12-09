@@ -2,7 +2,7 @@ import { ALL_ATTRIBUTES, type AITeam, type AttrKey, type Attributes, type AutoSu
 import type { GameEngine } from './pes/engine.ts'
 import { restoreEngine } from './pes/engine.ts'
 import { sanitizeSetPiecePlan } from './pes/set-piece-plan.ts'
-import { ensureSetPieceRoutines, sanitizeSetPieceRoutines } from './set-piece-routines.ts'
+import { ensureSetPieceRoutines, validateSetPieceRoutinesStrict } from './set-piece-routines.ts'
 import type { MatchState } from './match/types.ts'
 import { branchProbability, createTrainingSession, FAILURE_STAMINA, failureChance, partnersAt, plainChance, planTraining, performTrainingAction, trainingActionsForSeason, trainingActionsTotal, trainingFatigueCost, resolveTrainingEvent, confirmCandidate, discardCandidate, keepCandidate, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, type PerformResult, type ResolveResult, type TrainingRequest, type TrainingPlan } from './training.ts'
 import { addTrainedCard, closeFinishedTraining, deleteCard, equipCard, untrainedPlayer, type CardOutcome } from './cards.ts'
@@ -838,13 +838,41 @@ export function setLineup(game: GameState, lineup: Lineup, autoSubs: unknown = g
   const errors = [...check.errors, ...validateAutoSubPlan(game.roster, lineup, autoSubs)]
   if (errors.length) return { ok: false, errors }
   const next = structuredClone(lineup)
+  const rosterIds = new Set(game.roster.map((player) => player.id))
+  if (next.setPieceRoutines !== undefined) {
+    const strict = validateSetPieceRoutinesStrict(next.setPieceRoutines, rosterIds)
+    if (!strict.ok) return { ok: false, errors: [strict.error] }
+    next.setPieceRoutines = strict.value
+  }
   // 定位球配置人阵解耦：只保留当前名单里的球员，空配置直接不落库。
-  const plan = sanitizeSetPiecePlan(next.setPiecePlan, new Set(game.roster.map((player) => player.id)))
+  const plan = sanitizeSetPiecePlan(next.setPiecePlan, rosterIds)
   if (plan) next.setPiecePlan = plan
   else delete next.setPiecePlan
-  const routines = sanitizeSetPieceRoutines(next.setPieceRoutines)
-  if (routines) next.setPieceRoutines = routines
-  else ensureSetPieceRoutines(next)
+  const prevPlanPen = JSON.stringify(game.lineup.setPiecePlan?.penalties ?? null)
+  const nextPlanPen = JSON.stringify(plan?.penalties ?? null)
+  const prevV2Pen = JSON.stringify(game.lineup.setPieceRoutines?.penalties ?? null)
+  const nextV2Pen = JSON.stringify(next.setPieceRoutines?.penalties ?? null)
+  if (next.setPieceRoutines) {
+    const v2Pen = next.setPieceRoutines.penalties
+    const v2HasPen = Boolean(v2Pen && (v2Pen.takerId || v2Pen.shootoutOrder.length))
+    if (nextV2Pen !== prevV2Pen) {
+      if (v2HasPen && v2Pen) {
+        const synced = sanitizeSetPiecePlan({ ...(next.setPiecePlan ?? {}), penalties: v2Pen }, rosterIds)
+        if (synced) next.setPiecePlan = synced
+      } else if (next.setPiecePlan) {
+        const synced = sanitizeSetPiecePlan({ ...next.setPiecePlan, penalties: undefined }, rosterIds)
+        if (synced) next.setPiecePlan = synced
+        else delete next.setPiecePlan
+      }
+    } else if (nextPlanPen !== prevPlanPen) {
+      next.setPieceRoutines.penalties = plan?.penalties ? structuredClone(plan.penalties) : { shootoutOrder: [] }
+    } else if (v2HasPen && v2Pen && !next.setPiecePlan?.penalties) {
+      const synced = sanitizeSetPiecePlan({ ...(next.setPiecePlan ?? {}), penalties: v2Pen }, rosterIds)
+      if (synced) next.setPiecePlan = synced
+    }
+  } else {
+    ensureSetPieceRoutines(next)
+  }
   game.lineup = next
   game.autoSubs = structuredClone(autoSubs as AutoSubPlan)
   saveGame(game)

@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import type { GameState } from '../src/game/types.ts'
 import { openSatisfactionConcern } from '../src/game/satisfaction.ts'
+import { createContractPromise } from '../src/game/negotiation.ts'
+import { projectAiTeam } from '../server/state-sync.ts'
 import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
 
 const dirs: string[] = []
@@ -102,6 +104,80 @@ describe('satisfaction online service', () => {
     expect(ok.body.game!.satisfaction![player.id].concerns.find(item => item.id === concern.id)!.status).toBe('discussing')
     const repeat = await dialogue(restarted.base, token, { playerId: player.id, choice: 'explain', concernId: concern.id })
     expect(repeat.status).toBe(400)
-    expect(repeat.body.error).toBe('CHOICE_UNAVAILABLE')
+    expect(repeat.body.error).toBe('COOLDOWN_ACTIVE')
+  })
+
+  it('exposes GET /api/satisfaction/player, enforces requestId idempotency and 409 conflict checks, and strips sensitive AI fields', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-satisfaction-server-'))
+    dirs.push(dir)
+    const first = await start(dir)
+    const coach = await register(first.base, 'satisfaction_c')
+    const initial = await getGame(first.base, coach.token)
+    const player = initial.game.roster[0]
+    await stop(first.app)
+
+    const stored = readStoredAccounts(dir)
+    const account = stored.accounts.find(item => item.game.clubName === initial.game.clubName)!
+    const state = account.game.satisfaction![player.id]
+    const concern = openSatisfactionConcern(state, {
+      kind: 'playing-time', rootCauseId: 'role:first-team', sourceEventId: 'match:server-2', respondByMatches: 2,
+    })!
+    writeStoredAccounts(dir, stored)
+
+    const srv = await start(dir)
+    const token = await login(srv.base, 'satisfaction_c')
+
+    const profileRes = await fetch(`${srv.base}/api/satisfaction/player?playerId=${encodeURIComponent(player.id)}`, { headers: auth(token) })
+    expect(profileRes.status).toBe(200)
+    const profileBody = await profileRes.json() as { ok: boolean; state: { membershipId: string }; optionsByConcern: Record<string, unknown[]>; revision: number }
+    expect(profileBody.ok).toBe(true)
+    expect(profileBody.optionsByConcern[concern.id]).toBeTruthy()
+
+    const badOwner = await fetch(`${srv.base}/api/satisfaction/player?playerId=not-mine`, { headers: auth(token) })
+    expect(badOwner.status).toBe(400)
+    expect((await badOwner.json() as { error: string }).error).toBe('NOT_OWNER')
+
+    const stale = await dialogue(srv.base, token, {
+      playerId: player.id, choice: 'explain', concernId: concern.id, expectedRevision: profileBody.revision - 1,
+    })
+    expect(stale.status).toBe(409)
+    expect(stale.body.error).toBe('STALE_REVISION')
+
+    const wrongMember = await dialogue(srv.base, token, {
+      playerId: player.id, choice: 'explain', concernId: concern.id, membershipId: 'wrong-membership',
+    })
+    expect(wrongMember.status).toBe(409)
+    expect(wrongMember.body.error).toBe('MEMBERSHIP_CHANGED')
+
+    const firstIdem = await dialogue(srv.base, token, {
+      playerId: player.id,
+      choice: 'explain',
+      concernId: concern.id,
+      requestId: 'idem-req-1',
+      expectedRevision: profileBody.revision,
+      membershipId: profileBody.state.membershipId,
+    })
+    expect(firstIdem.status).toBe(200)
+    const secondIdem = await dialogue(srv.base, token, {
+      playerId: player.id,
+      choice: 'explain',
+      concernId: concern.id,
+      requestId: 'idem-req-1',
+    })
+    expect(secondIdem.status).toBe(200)
+    expect(secondIdem.body.revision).toBe(firstIdem.body.revision)
+
+    const aiPlayer = {
+      ...player,
+      unhappy: { reason: 'private', until: Date.now() + 10_000 },
+      contract: { clubId: 'ai-1', wage: 5000, expiresSeason: 3, promise: createContractPromise('star', 1, 1) },
+    }
+    const aiTeam = { ...initial.game.aiTeams[0], players: [aiPlayer] }
+    const projectedFull = projectAiTeam(aiTeam, false)
+    expect(projectedFull.players[0].unhappy).toBeUndefined()
+    expect(projectedFull.players[0].contract?.promise).toBeUndefined()
+    const projectedSlim = projectAiTeam(aiTeam, true)
+    expect(projectedSlim.players[0].unhappy).toBeUndefined()
+    expect(projectedSlim.players[0].contract).toBeUndefined()
   })
 })

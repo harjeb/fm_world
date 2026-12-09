@@ -92,4 +92,29 @@ describe('set-piece editor subpage', () => {
     expect(draft.setPieceRoutines?.version).toBe(2)
     expect(draft.setPiecePlan).toBeUndefined()
   })
+
+  it('hides wall on corner defense, limits shot delivery to shooting_fk, and exposes reset/match lock controls', () => {
+    ui.lineupTab = 'set-piece'
+    ui.spKind = 'corner'
+    ui.spPhase = 'defend'
+    const cornerDefHtml = renderLineup()
+    expect(cornerDefHtml).not.toContain('<option value="wall"')
+
+    ui.spPhase = 'attack'
+    expect(renderLineup()).not.toContain('value="shot"')
+    ui.spKind = 'shooting_fk'
+    expect(renderLineup()).toContain('value="shot"')
+
+    game.activeMatch = {
+      context: { isLeague: true, opponentId: game.aiTeams[0].id, opponentName: game.aiTeams[0].name, seed: 1, homeAway: 'home' },
+      engineState: {},
+      instructions: [],
+      lineup: structuredClone(game.lineup),
+      startedAt: 1,
+      coachPausesLeft: 3,
+    }
+    const lockedHtml = renderLineup()
+    expect(lockedHtml).toContain('data-action="lineup-reset"')
+    expect(lockedHtml).toMatch(/data-action="lineup-save"\s+disabled/)
+  })
 })

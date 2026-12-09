@@ -60,7 +60,7 @@ export function satisfactionEffectForScore(score: number, rulesVersion = 1): Sat
     rulesVersion,
     score,
     executionPenalty: executionEnabled ? round4(SATISFACTION_MAX_EXECUTION_PENALTY * severity) : 0,
-    varianceBudget: round4(SATISFACTION_MAX_VARIANCE_BUDGET * severity),
+    varianceBudget: varianceEnabled ? round4(SATISFACTION_MAX_VARIANCE_BUDGET * severity) : 0,
   }
 }
 
@@ -98,6 +98,7 @@ export function satisfactionProbability(
   min = 0,
   max = 1,
 ): number {
+  if (base <= 0) return 0
   if (!effect) return base
   validateSatisfactionMatchEffect(effect)
   const random = Number.isFinite(z) ? clamp(z!, -1, 1) : 0
@@ -112,7 +113,7 @@ export function satisfactionVariance(
   action: string,
   stableActionId: number,
 ): number | undefined {
-  if (!varianceEnabled || !player.satisfaction || player.satisfaction.varianceBudget <= 0) return undefined
+  if (!player.satisfaction || player.satisfaction.varianceBudget <= 0) return undefined
   const rng = derivedRng(seed, 'satisfaction-variance', player.sourceId || player.id, action, stableActionId, player.satisfaction.effectsVersion)
   return rng.float() * 2 - 1
 }

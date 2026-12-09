@@ -21,7 +21,7 @@
 import * as imprint from '../match/imprint-play.ts'
 import { derivedRng, PCG32 } from '../rng.ts'
 import type { ContactModel, PassKind, PassVerdict, ShotRequest, ShotVerdict } from './contact.ts'
-import { deliverySpotByTarget, type DeliveryTarget } from './set-piece-plan.ts'
+import { deliverySpotByTarget, effectivePenaltyPlan, matchesPlannedPlayerId, type DeliveryTarget } from './set-piece-plan.ts'
 import {
   activeRoutineFor,
   freeKickKindFor,
@@ -976,11 +976,11 @@ export class PesMatch {
             taker.facing = inward
           }
           if (r.type === 'fk' || r.type === 'kickoff' || r.type === 'throwin' || r.type === 'goalkick') {
-            this.setPiece = { type: r.type, taker: taker.pid, until: this.time + 4 }
+            this.setPiece = { type: r.type, taker: taker.pid, until: this.time + 4, ...(r.type === 'fk' && r.resolvedAttack ? { resolved: r.resolvedAttack } : {}) }
           }
         } else if (this.contact && r.type === 'fk') {
           // 任意球：发球人在接下来几秒内按定位球的规则出球（直接射门 / 传中 / 短传）
-          this.setPiece = { type: 'fk', taker: taker.pid, until: this.time + 4 }
+          this.setPiece = { type: 'fk', taker: taker.pid, until: this.time + 4, ...(r.resolvedAttack ? { resolved: r.resolvedAttack } : {}) }
         }
       }
     } else {
@@ -1009,15 +1009,44 @@ export class PesMatch {
     const P = this.spec
     const att = this.teams[r.ti]
     const defTeam = this.other(att)
+    let directShot = false
+    let outOfDeliveryRange = false
     if (r.type === 'fk') {
       const units = dist({ x: r.x, y: r.y }, this.oppGoalOf(att)) * (100 / P.L)
       const lateralUnits = Math.abs(r.y) * (64 / P.W)
       const taker = r.taker >= 0 ? this.players[r.taker] : undefined
       const extra = this.v2 && taker ? (this.contact?.freeKickExtraRange?.(this, taker) ?? 0) : 0
-      const directShot = units < (this.v2 ? FREE_KICK_SHOT_RANGE_V2 + extra : FREE_KICK_SHOT_RANGE)
+      directShot = units < (this.v2 ? FREE_KICK_SHOT_RANGE_V2 + extra : FREE_KICK_SHOT_RANGE)
         && lateralUnits < (this.v2 ? FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5 : 22)
-      if (directShot || units >= FREE_KICK_DELIVERY_RANGE) return null
+      outOfDeliveryRange = units >= FREE_KICK_DELIVERY_RANGE
     } else if (r.type !== 'corner') return null
+
+    const kind = this.routineKindFor(r.type === 'corner' ? 'corner' : 'fk', { x: r.x, y: r.y }, att)
+    const attSide = this.routineSide({ x: r.x, y: r.y }, att.dir)
+    const attPreview = r.resolvedAttack ?? this.routineFor(att, kind, { x: r.x, y: r.y }, 'attack', attSide, att.dir)?.preview
+    const defPreview = r.resolvedDefense ?? this.routineFor(defTeam, kind, { x: r.x, y: r.y }, 'defend', attSide, att.dir)?.preview
+
+    if (p.ti === r.ti) {
+      if (p.pid === r.taker) return null
+      const assigned = attPreview?.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
+      if (assigned) {
+        return {
+          x: (assigned.anchor.x - 0.5) * P.L * att.dir,
+          y: (assigned.anchor.y - 0.5) * P.W * att.dir,
+        }
+      }
+      if (directShot || outOfDeliveryRange) return null
+    } else {
+      const assigned = defPreview?.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
+      if (assigned) {
+        return {
+          x: (assigned.anchor.x - 0.5) * P.L * defTeam.dir,
+          y: (assigned.anchor.y - 0.5) * P.W * att.dir,
+        }
+      }
+      if (directShot || outOfDeliveryRange) return null
+    }
+
     const g = this.oppGoalOf(att)
     const side = Math.sign(r.y) || 1
     const spots: Vec2[] = [
@@ -1028,25 +1057,8 @@ export class PesMatch {
     ]
     const byAir = (a: PesPlayer, c: PesPlayer): number => (c.ab.air ?? 0) - (a.ab.air ?? 0)
     if (p.ti === r.ti) {
-      if (p.pid === r.taker) return null
-      const routine = this.routineFor(att, this.routineKindFor(r.type === 'corner' ? 'corner' : 'fk', { x: r.x, y: r.y }, att), { x: r.x, y: r.y })
-      const assigned = routine?.preview.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
-      if (assigned) {
-        return {
-          x: -att.dir * P.HL + att.dir * assigned.anchor.x * P.L,
-          y: -P.HW + assigned.anchor.y * P.W,
-        }
-      }
       const index = att.players.filter((q) => q.slot !== 0 && q.pid !== r.taker).sort(byAir).indexOf(p)
       return index >= 0 && index < spots.length ? spots[index] : null
-    }
-    const defense = this.routineFor(defTeam, this.routineKindFor(r.type === 'corner' ? 'corner' : 'fk', { x: r.x, y: r.y }, att), { x: r.x, y: r.y }, 'defend')
-    const assigned = defense?.preview.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
-    if (assigned) {
-      return {
-        x: -defTeam.dir * P.HL + defTeam.dir * assigned.anchor.x * P.L,
-        y: -P.HW + assigned.anchor.y * P.W,
-      }
     }
     const index = defTeam.players.filter((q) => q.slot !== 0).sort(byAir).indexOf(p)
     if (index < 0 || index >= spots.length) return null
@@ -1074,25 +1086,25 @@ export class PesMatch {
     const t = this.teams[taker.ti]
     const b = this.ball
     const g = this.oppGoalOf(t)
-    const routine = this.routineFor(t, 'corner', b)
-    const routineDelivery = routine?.deployment
-    const mappedTarget: DeliveryTarget | undefined = routineDelivery
-      ? routineDelivery.target === 'near' ? 'near_post'
-        : routineDelivery.target === 'far' ? 'far_post'
-          : routineDelivery.target === 'central' ? 'penalty_spot'
-            : routineDelivery.delivery === 'inswing' ? 'near_post'
-              : routineDelivery.delivery === 'outswing' ? 'far_post'
+    const preview = this.restart?.resolvedAttack ?? this.routineFor(t, 'corner', b, 'attack', this.routineSide(b, t.dir), t.dir)?.preview
+    const mappedTarget: DeliveryTarget | undefined = preview
+      ? preview.target === 'near' ? 'near_post'
+        : preview.target === 'far' ? 'far_post'
+          : preview.target === 'central' ? 'penalty_spot'
+            : preview.delivery === 'inswing' ? 'near_post'
+              : preview.delivery === 'outswing' ? 'far_post'
                 : undefined
       : undefined
-    const delivery = routineDelivery?.delivery === 'short'
-      ? 'short'
-      : routineDelivery?.delivery
-        ? routineDelivery.delivery === 'shot' ? 'auto' : (mappedTarget ?? 'auto')
-        : t.setPiecePlan?.corners?.delivery ?? 'auto'
-    // 短角配合：不传入禁区，一脚短交给最近的接应队友重新组织（放弃一次传中机会）。
+    const delivery = preview
+      ? (preview.delivery === 'short' ? 'short' : preview.delivery === 'shot' ? 'auto' : (mappedTarget ?? 'auto'))
+      : t.setPiecePlan?.corners?.delivery ?? 'auto'
+    // 短角配合：不传入禁区，一脚短交给指定的接应队友或最近的队友重新组织（放弃一次传中机会）。
     if (delivery === 'short') {
       const mates = t.players.filter((q) => q !== taker && q.slot !== 0 && q.stun <= 0)
-      const mate = mates.sort((a, c) => dist(a.pos, b) - dist(c.pos, b))[0]
+      const shortMate = preview?.shortReceiverId
+        ? mates.find(q => sourceIdOfRef(q.ref ?? '') === preview.shortReceiverId)
+        : undefined
+      const mate = shortMate ?? mates.sort((a, c) => dist(a.pos, b) - dist(c.pos, b))[0]
       if (mate) {
         b.frozen = false
         b.lastTouch = taker.pid
@@ -1129,7 +1141,23 @@ export class PesMatch {
         })()
     const landing = isStandardMatchEnvironment(this.environment) ? spot : this.predictCrossLanding(taker.pos, spot, t.weatherStage, !!t.weatherHomeAdvantage).to
     const heads = t.players.filter((q) => q !== taker && q.slot !== 0).sort((a, c) => (c.ab.air ?? 0) - (a.ab.air ?? 0))
-    const runners = heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
+    let runners: PesPlayer[]
+    if (preview) {
+      const assignedById = new Map(preview.assignments.map(a => [a.playerId, a]))
+      const plannedRunners = t.players.filter((q) => {
+        if (q === taker || q.slot === 0) return false
+        const a = assignedById.get(sourceIdOfRef(q.ref ?? ''))
+        if (!a) return false
+        return a.path === 'run' || (a.path === 'hold' && (a.instruction === 'near_post_hold' || a.instruction === 'far_post_hold' || a.instruction === 'keeper_screen'))
+      }).sort((a, c) => {
+        const aa = assignedById.get(sourceIdOfRef(a.ref ?? ''))
+        const ac = assignedById.get(sourceIdOfRef(c.ref ?? ''))
+        return (aa?.path === 'run' ? 0 : 1) - (ac?.path === 'run' ? 0 : 1) || ((c.ab.air ?? 0) - (a.ab.air ?? 0))
+      }).slice(0, 4)
+      runners = plannedRunners.length ? plannedRunners : heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
+    } else {
+      runners = heads.filter((q) => dist(q.pos, landing) < 26).slice(0, 3)
+    }
     const target = runners[0] ?? heads[0]
     for (const q of runners) {
       q.runTarget = { x: landing.x + (this.rng.float() - 0.5) * 3, y: landing.y + (this.rng.float() - 0.5) * 4 }
@@ -1166,24 +1194,38 @@ export class PesMatch {
     t.stats.passes++
   }
 
-  private routineSide(pos: Vec2): RoutineSide {
-    return pos.y < 0 ? 'left' : 'right'
+  private routineSide(pos: Vec2, attDir: 1 | -1): RoutineSide {
+    return pos.y * attDir < 0 ? 'left' : 'right'
   }
 
-  private routineFor(team: PesTeam, kind: RoutineKind, pos: Vec2, phase: RoutinePhase = 'attack'): { routine: Routine; deployment: RoutineDeployment; preview: ResolvedRoutine } | undefined {
+  private routineFor(
+    team: PesTeam,
+    kind: RoutineKind,
+    pos: Vec2,
+    phase: RoutinePhase = 'attack',
+    side: RoutineSide = this.routineSide(pos, team.dir),
+    attDir: 1 | -1 = team.dir,
+  ): { routine: Routine; deployment: RoutineDeployment; preview: ResolvedRoutine } | undefined {
     const routines = team.setPieceRoutines
     if (!routines) return undefined
-    const side = this.routineSide(pos)
     const routine = activeRoutineFor(routines, kind, phase, side)
     if (!routine) return undefined
     const candidates = team.players
       .filter(q => q.slot !== 0 && q.role !== 'GK')
       .map(q => ({ id: sourceIdOfRef(q.ref || String(q.pid)), name: q.name, metrics: metricsForPhysicalPlayer(q) }))
     const taker = this.restart?.taker !== undefined ? this.players[this.restart.taker] : undefined
+    const otherPlayers = this.other(team).players.filter(q => q.slot !== 0)
+    const opponentCounterCount = phase === 'attack'
+      ? otherPlayers.filter(q => q.pos.x * attDir < 0).length
+      : Math.max(0, otherPlayers.filter(q => q.pos.x * attDir > 0).length - 5)
+    const shortReceiverAvailable = phase === 'attack'
+      ? team.players.some(q => q !== taker && q.slot !== 0 && q.stun <= 0)
+      : true
     const preview = resolveSetPieceDeployment(routine, candidates, {
       side,
       ...(phase === 'attack' ? { autoTakerId: taker?.ref ? sourceIdOfRef(taker.ref) : undefined } : {}),
-      opponentCounterCount: this.other(team).players.filter(q => q.slot !== 0 && q.pos.x * team.dir > 0).length,
+      opponentCounterCount,
+      shortReceiverAvailable,
     })
     return { routine, deployment: routine.sides[side], preview }
   }
@@ -1192,14 +1234,14 @@ export class PesMatch {
     if (type === 'corner') return 'corner'
     const units = dist(pos, this.oppGoalOf(team)) * (100 / this.spec.L)
     const lateral = Math.abs(pos.y) * (64 / this.spec.W)
-    return freeKickKindFor(units, lateral, true)
+    return freeKickKindFor(units, lateral, this.v2)
   }
 
   private routineTakerFor(type: 'corner' | 'fk', pos: Vec2, team: PesTeam, cands: readonly PesPlayer[]): PesPlayer | undefined {
-    const found = this.routineFor(team, this.routineKindFor(type, pos, team), pos)
+    const found = this.routineFor(team, this.routineKindFor(type, pos, team), pos, 'attack', this.routineSide(pos, team.dir), team.dir)
     if (!found) return undefined
     for (const id of found.deployment.takerOrder) {
-      const player = cands.find(q => sourceIdOfRef(q.ref ?? '') === id)
+      const player = cands.find(q => matchesPlannedPlayerId({ id: q.ref || String(q.pid), sourceId: sourceIdOfRef(q.ref ?? '') }, id))
       if (player) return player
     }
     return undefined
@@ -1219,9 +1261,11 @@ export class PesMatch {
     if (routineTaker) return routineTaker
     const plan = team.setPiecePlan
     if (!plan) return undefined
+    const matchCand = (id: string | undefined) => id
+      ? cands.find((q) => matchesPlannedPlayerId({ id: q.ref || String(q.pid), sourceId: sourceIdOfRef(q.ref ?? '') }, id))
+      : undefined
     if (type === 'corner') {
-      const id = plan.corners?.takerId
-      return id ? cands.find((q) => q.ref === id) : undefined
+      return matchCand(plan.corners?.takerId)
     }
     const fk = plan.freeKicks
     if (!fk) return undefined
@@ -1233,8 +1277,8 @@ export class PesMatch {
       const extra = this.contact?.freeKickExtraRange?.(this, q) ?? 0
       return toGoalUnits < FREE_KICK_SHOT_RANGE_V2 + extra && lateralUnits < FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5
     }
-    const direct = fk.directTakerId ? cands.find((q) => q.ref === fk.directTakerId) : undefined
-    const delivery = fk.deliveryTakerId ? cands.find((q) => q.ref === fk.deliveryTakerId) : undefined
+    const direct = matchCand(fk.directTakerId)
+    const delivery = matchCand(fk.deliveryTakerId)
     if (fk.preference === 'cross' || fk.preference === 'pass') return delivery ?? direct
     // 偏打门 / 自动：只有指定人真的在射程内才交给他，否则回退自动或改用传中主罚人（不扩射程）。
     if (direct && canShoot(direct)) return direct
@@ -1287,7 +1331,8 @@ export class PesMatch {
       }
       taker = taker ?? cands[0]
     } else if (type === 'penalty') {
-      const planned = plan?.penalties?.takerId ? cands.find((q) => q.ref === plan.penalties!.takerId) : undefined
+      const penTakerId = effectivePenaltyPlan(team)?.takerId
+      const planned = penTakerId ? cands.find((q) => matchesPlannedPlayerId({ id: q.ref || String(q.pid), sourceId: sourceIdOfRef(q.ref ?? '') }, penTakerId)) : undefined
       if (planned) {
         taker = planned
       } else if (this.v2) {
@@ -1310,7 +1355,16 @@ export class PesMatch {
     }
     b.lastTouch = taker ? taker.pid : -1
     const ti = this.tiOf(team)
-    this.restart = { type, ti, t: 0, taker: taker ? taker.pid : -1, x: pos.x, y: pos.y }
+    const nextRestart: PesRestart = { type, ti, t: 0, taker: taker ? taker.pid : -1, x: pos.x, y: pos.y }
+    this.restart = nextRestart
+    if (type === 'corner' || type === 'fk') {
+      const kind = this.routineKindFor(type, pos, team)
+      const side = this.routineSide(pos, team.dir)
+      const attRes = this.routineFor(team, kind, pos, 'attack', side, team.dir)
+      const defRes = this.routineFor(this.other(team), kind, pos, 'defend', side, team.dir)
+      if (attRes) nextRestart.resolvedAttack = attRes.preview
+      if (defRes) nextRestart.resolvedDefense = defRes.preview
+    }
     this.beginOpenRestart(type, ti, taker ? taker.pid : -1)
     if (this.usesTacticalMechanics) this.clearInstructionShape()
     this.event(type, ti, taker ? [taker.pid] : [])
@@ -1565,10 +1619,11 @@ export class PesMatch {
         this.setPiece = null
       } else if (this.v2) {
         const spType = this.setPiece.type
+        const spResolved = this.setPiece.resolved
         this.setPiece = null
-        if (spType === 'fk' && this.contact && this.freeKickPlay(p)) return
-        if (this.execForcedRestartKick(p, spType, opps)) return
-      } else if (this.freeKickPlay(p)) {
+        if (spType === 'fk' && this.contact && this.freeKickPlay(p, spResolved)) return
+        if (this.execForcedRestartKick(p, spType, opps, spResolved?.shortReceiverId)) return
+      } else if (this.freeKickPlay(p, this.setPiece.resolved)) {
         this.setPiece = null
         return
       }
@@ -1668,9 +1723,17 @@ export class PesMatch {
   }
 
   /** simV2：中圈开球 / 界外球 / 非射程任意球 / 无门将球门球强制出一脚球，禁止违例带球。 */
-  private execForcedRestartKick(p: PesPlayer, kind: PesSetPiece['type'], opps: PesPlayer[]): boolean {
+  private execForcedRestartKick(p: PesPlayer, kind: PesSetPiece['type'], opps: PesPlayer[], shortReceiverId?: string): boolean {
     const K = this.spec.K
     const t = this.teams[p.ti]
+    if (kind === 'fk' && shortReceiverId) {
+      const plannedShort = t.players.find(mate => mate !== p && mate.stun <= 0 && sourceIdOfRef(mate.ref ?? '') === shortReceiverId
+        && dist(p.pos, mate.pos) >= 1.5 && dist(p.pos, mate.pos) <= 50 * K && !this.isOffside(t, mate))
+      if (plannedShort) {
+        this.execPass(p, plannedShort, 0.05, undefined, false)
+        return true
+      }
+    }
     let best: PesPlayer | null = null
     let bestScore = -1e9
     for (const mate of t.players) {
@@ -1811,15 +1874,15 @@ export class PesMatch {
   }
 
   /** 任意球：射程内直接射门，再远一点传中到禁区；返回 false 表示照常处理（短传开出）。 */
-  private freeKickPlay(p: PesPlayer): boolean {
+  private freeKickPlay(p: PesPlayer, cached?: ResolvedRoutine): boolean {
     const P = this.spec
     const t = this.teams[p.ti]
     const fk = t.setPiecePlan?.freeKicks
-    const routine = this.routineFor(t, this.routineKindFor('fk', p.pos, t), p.pos)
-    const routineDelivery = routine?.deployment.delivery
-    const routineTarget = routine?.deployment.target === 'near' ? 'near_post'
-      : routine?.deployment.target === 'far' ? 'far_post'
-        : routine?.deployment.target === 'central' ? 'penalty_spot'
+    const preview = cached ?? this.routineFor(t, this.routineKindFor('fk', p.pos, t), p.pos, 'attack', this.routineSide(p.pos, t.dir), t.dir)?.preview
+    const routineDelivery = preview?.delivery
+    const routineTarget = preview?.target === 'near' ? 'near_post'
+      : preview?.target === 'far' ? 'far_post'
+        : preview?.target === 'central' ? 'penalty_spot'
           : routineDelivery === 'inswing' ? 'near_post'
             : routineDelivery === 'outswing' ? 'far_post'
               : undefined
@@ -1829,16 +1892,20 @@ export class PesMatch {
     const shotRange = this.v2 ? FREE_KICK_SHOT_RANGE_V2 + extra : FREE_KICK_SHOT_RANGE
     const lateralLimit = this.v2 ? FREE_KICK_SHOT_LATERAL_V2 + extra * 0.5 : 22
     // 教练部署只改“打门/传中/快发”的优先级，不扩射程、不改结算概率。
-    const preference = routine
+    const preference = preview
       ? routineDelivery === 'short' ? 'pass'
         : routineDelivery === 'inswing' || routineDelivery === 'outswing' ? 'cross'
-          : 'auto'
+          : routineDelivery === 'shot' ? 'shoot'
+            : 'auto'
       : fk?.preference ?? 'auto'
     if (preference !== 'cross' && preference !== 'pass' && toGoalUnits < shotRange && lateralUnits < lateralLimit) {
       this.execShot(p, 0, { header: false, penalty: false, freeKick: true })
       return true
     }
-    if (preference !== 'pass' && toGoalUnits < FREE_KICK_DELIVERY_RANGE) {
+    const maxDeliveryRange = preview?.kind === 'deep_fk' && (routineDelivery === 'inswing' || routineDelivery === 'outswing' || preview.target !== 'auto')
+      ? 68
+      : FREE_KICK_DELIVERY_RANGE
+    if (preference !== 'pass' && toGoalUnits < maxDeliveryRange) {
       const g = this.oppGoalOf(t)
       const target = routineTarget ?? (fk?.crossTarget && fk.crossTarget !== 'auto' ? fk.crossTarget : 'auto')
       // 'auto' 保留原来略带一侧的落点（逐位兼容旧行为）；显式落点是教练的选择。
@@ -1854,10 +1921,14 @@ export class PesMatch {
             width: P.W,
             margin: 1.5,
           })
-      const mates = t.players.filter((q) => q !== p && q.slot !== 0)
-      if (!mates.length) return false
-      let mate = mates[0]
-      for (const q of mates) if (dist(q.pos, spot) < dist(mate.pos, spot)) mate = q
+      const blockedForCross = preview
+        ? new Set(preview.assignments.filter(a => a.instruction === 'stay_back' || a.instruction === 'cover_outlet' || a.instruction === 'short_support' || (!a.fallbackApplied && a.instruction === 'stay_if_needed')).map(a => a.playerId))
+        : null
+      const mates = t.players.filter((q) => q !== p && q.slot !== 0 && (!blockedForCross || !blockedForCross.has(sourceIdOfRef(q.ref ?? ''))))
+      const fallbackMates = mates.length ? mates : t.players.filter((q) => q !== p && q.slot !== 0)
+      if (!fallbackMates.length) return false
+      let mate = fallbackMates[0]
+      for (const q of fallbackMates) if (dist(q.pos, spot) < dist(mate.pos, spot)) mate = q
       this.execCross(p, mate, spot, true)
       return true
     }

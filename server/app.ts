@@ -64,7 +64,7 @@ import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundInc
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
-import { applySatisfactionDialogueAction, ensureSatisfaction, settleSatisfactionForOfficialMatch } from '../src/game/satisfaction-game.ts'
+import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, PlayerCard } from '../src/game/types.ts'
@@ -143,7 +143,7 @@ import { buildChemistryPlayerIndex, chemistryForPlayersFromIndex, hasExpiredChem
 import { isStyleId, tryValidateInstructions } from '../src/game/pes/tactics.ts'
 import { isMatchPlanId, matchPlanConditionFactor } from '../src/game/pes/match-plan.ts'
 import { sanitizeSetPiecePlan } from '../src/game/pes/set-piece-plan.ts'
-import { ensureSetPieceRoutines, routinesForLineup, sanitizeSetPieceRoutines } from '../src/game/set-piece-routines.ts'
+import { SET_PIECE_ROUTINES_VERSION, ensureSetPieceRoutines, routinesForLineup, sanitizeSetPieceRoutines, validateSetPieceRoutinesStrict } from '../src/game/set-piece-routines.ts'
 import { validateBackupTactics, validateMatchPlanRules } from '../src/game/pes/tactical-plan.ts'
 import { simulateAITrainingSession } from '../src/game/ai-training.ts'
 import { settleSquadEnergy } from '../src/game/energy.ts'
@@ -402,6 +402,28 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   // 关键操作未确认落盘时，不能通过 GET、SSE 或 Agent 把内存里的结果当作已提交。
   const pendingAccountCommits = new Map<string, symbol>()
   const completedTrainingStarts = new WeakMap<Account, Map<string, { revision: number; playerId: string; startedAt: number; baseRevision: number; patchComplete: boolean }>>()
+  const SATISFACTION_RECEIPT_LIMIT = 64
+  const satisfactionReceipts = new Map<string, Map<string, { status: number; body: Record<string, unknown> }>>()
+  function getSatisfactionReceipt(accountId: string, requestId: unknown) {
+    if (typeof requestId !== 'string' || !requestId.trim()) return undefined
+    return satisfactionReceipts.get(accountId)?.get(requestId.trim())
+  }
+  function setSatisfactionReceipt(accountId: string, requestId: unknown, entry: { status: number; body: Record<string, unknown> }) {
+    if (typeof requestId !== 'string' || !requestId.trim()) return
+    const key = requestId.trim()
+    let map = satisfactionReceipts.get(accountId)
+    if (!map) {
+      map = new Map()
+      satisfactionReceipts.set(accountId, map)
+    }
+    if (map.has(key)) map.delete(key)
+    map.set(key, entry)
+    while (map.size > SATISFACTION_RECEIPT_LIMIT) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+  }
   async function confirmAccountCommit(account: Account): Promise<boolean> {
     try {
       let commit: symbol | undefined
@@ -2099,27 +2121,30 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (coached) {
           const ownHome = input.home.team.id === clubId
           const record = recordForClub(input, result, clubId)
-          if ((ownHome ? input.home : input.away).coachId === account.id) {
+          const ownLocked = ownHome ? input.home : input.away
+          if (ownLocked.coachId === account.id) {
             const gains = awardStyleImprintXp(game.roster, record, ownHome ? 'home' : 'away')
             if (gains.length) record.styleImprintGains = gains
           }
           if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
             recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, game.roster, ownHome ? 'home' : 'away')
           }
-          const ownLocked = ownHome ? input.home : input.away
           const unavailable = new Set(ownLocked.suspended)
           for (const [id, until] of Object.entries(ownLocked.injuries)) if (until > input.kickoffAt) unavailable.add(id)
-          ensureSatisfaction(game)
-          settleSatisfactionForOfficialMatch(game, {
-            matchId,
-            competition: 'league',
-            result: record.result,
-            season: input.season,
-            lockedPlayers: ownLocked.team.players,
-            stats: result.record.playerStats,
-            unavailableIds: unavailable,
-            availableMinutes: result.record.playbackSeconds ? 120 : 90,
-          })
+          if (ownLocked.coachId === account.id) {
+            ensureSatisfaction(game)
+            settleSatisfactionForOfficialMatch(game, {
+              matchId,
+              competition: 'league',
+              result: record.result,
+              season: input.season,
+              lockedPlayers: ownLocked.team.players,
+              ownSide: ownHome ? 'home' : 'away',
+              stats: result.record.playerStats,
+              unavailableIds: unavailable,
+              availableMinutes: result.record.playbackSeconds ? 120 : 90,
+            })
+          }
           const mins = new Map<string, number>()
           for (const stat of result.record.playerStats) mins.set(stat.sourceId ?? stat.playerId.split(':').slice(1).join(':'), stat.minutes)
           for (const p of game.roster) {
@@ -2189,6 +2214,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           result: record.result,
           season: input.season,
           lockedPlayers: locked.team.players,
+          ownSide: locked === input.home ? 'home' : 'away',
           stats: result.record.playerStats,
           unavailableIds: availability,
           availableMinutes: result.record.playbackSeconds ? 120 : 90,
@@ -5030,6 +5056,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       achievements: source.achievements ? structuredClone(source.achievements) : undefined,
       injuries: source.injuries ? { ...source.injuries } : undefined,
       market: source.market ? structuredClone(source.market) : undefined,
+      satisfaction: source.satisfaction ? structuredClone(source.satisfaction) : undefined,
+      satisfactionSeq: source.satisfactionSeq,
       freeStars: [],
       reserveStars: [],
       aiTeams: [],
@@ -5082,6 +5110,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       injuries: source.injuries ? { ...source.injuries } : undefined,
       market: source.market ? structuredClone(source.market) : undefined,
       legendBooks: source.legendBooks ? structuredClone(source.legendBooks) : undefined,
+      satisfaction: source.satisfaction ? structuredClone(source.satisfaction) : undefined,
+      satisfactionSeq: source.satisfactionSeq,
       pve: clonePveForSeasonRoll(source.pve),
     }
   }
@@ -5243,7 +5273,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const nextRatingsById = boardRatingsByClubId(teams, drafts)
       for (const { clubId, game, rolledBoard } of drafts) {
         if (rolledBoard) {
-          evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(old, clubId), teams, nextRatingsById)
+          const boardRoll = evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(old, clubId), teams, nextRatingsById)
+          if (boardRoll.evaluation) {
+            settleSatisfactionSeasonEnd(game, {
+              season: old.seasonIndex,
+              competitionId: 'league',
+              rank: null,
+              promoted: null,
+              relegated: null,
+              boardGrade: boardRoll.evaluation.grade,
+              boardEventId: `board:${old.seasonIndex}:${boardRoll.evaluation.grade}`,
+            })
+          }
         }
       }
       syncAllClubLiveTactics(next, teams)
@@ -6646,45 +6687,112 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/satisfaction/player' && req.method === 'GET') {
+      advanceAccount(account)
+      const playerId = String(url.searchParams.get('playerId') ?? '')
+      if (!playerId || !account.game.roster.some(player => player.id === playerId)) {
+        return json(res, 400, { ok: false, error: 'NOT_OWNER', message: '该球员不在你的阵容中' })
+      }
+      ensureSatisfaction(account.game)
+      const state = account.game.satisfaction?.[playerId]
+      if (!state) return json(res, 404, { ok: false, error: 'NOT_FOUND', message: '未找到球员满意度状态' })
+      const optionsByConcern = Object.fromEntries(
+        state.concerns
+          .filter(concern => concern.status !== 'resolved')
+          .map(concern => [concern.id, satisfactionDialogueOptionsFor(account.game, playerId, concern.id)]),
+      )
+      await sendJson(200, { ok: true, state, optionsByConcern, revision: account.revision }, true)
+      return
+    }
+
+    const executeGuardedDialogAction = async (
+      body: Record<string, unknown>,
+      run: () => { ok: boolean; error?: string; message?: string; status?: number; [k: string]: unknown },
+    ) => {
+      await withAccountSlot(account.id, async () => {
+        if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) {
+          return json(res, 503, { ok: false, error: 'SERVER_BUSY', message: '服务器存档尚未确认，请稍后重试' })
+        }
+        const hit = getSatisfactionReceipt(account.id, body.requestId)
+        if (hit) {
+          await sendJson(hit.status, { ...hit.body, game: publicGame(account) }, true)
+          return
+        }
+        advanceAccount(account)
+        if (typeof body.expectedRevision === 'number' && Number.isSafeInteger(body.expectedRevision) && body.expectedRevision !== account.revision) {
+          await sendJson(409, { ok: false, error: 'STALE_REVISION', message: '状态已更新，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
+          return
+        }
+        const out = run()
+        const status = out.status ?? (out.ok ? 200 : 400)
+        const { status: _ignoredStatus, ...payload } = out
+        if (out.ok) {
+          syncAccountMutation(account, false)
+          const responseBody = { ...payload, revision: account.revision }
+          setSatisfactionReceipt(account.id, body.requestId, { status, body: responseBody })
+          await sendJson(status, { ...responseBody, game: publicGame(account) }, true)
+          return
+        }
+        await sendJson(status, { ...payload, revision: account.revision, game: publicGame(account) }, true)
+      })
+    }
+
     if (url.pathname === '/api/satisfaction/dialogue' && req.method === 'POST') {
       const body = await readJsonBody(req)
-      advanceAccount(account)
-      const playerId = String(body.playerId ?? '')
-      const choice = String(body.choice ?? '')
-      const choices = ['explain', 'promise-playing-time', 'promise-release', 'renew', 'lower-role', 'hard-reject'] as const
-      if (!choices.includes(choice as typeof choices[number])) {
-        return json(res, 400, { ok: false, error: 'CHOICE_UNAVAILABLE', message: '无效的沟通选项' })
-      }
-      const newRole = body.newRole === 'star' || body.newRole === 'rotation' || body.newRole === 'first-team' || body.newRole === 'prospect'
-        ? body.newRole
-        : undefined
-      const out = applySatisfactionDialogueAction(account.game, {
-        playerId,
-        choice: choice as typeof choices[number],
-        ...(typeof body.concernId === 'string' ? { concernId: body.concernId } : {}),
-        ...(typeof body.askingPrice === 'number' && Number.isFinite(body.askingPrice) ? { askingPrice: Math.round(body.askingPrice) } : {}),
-        ...(newRole ? { newRole } : {}),
+      await executeGuardedDialogAction(body, () => {
+        const playerId = String(body.playerId ?? '')
+        const choice = String(body.choice ?? '')
+        const choices = ['explain', 'promise-playing-time', 'promise-release', 'renew', 'lower-role', 'hard-reject'] as const
+        if (!choices.includes(choice as typeof choices[number])) {
+          return { ok: false, error: 'CHOICE_UNAVAILABLE', message: '无效的沟通选项' }
+        }
+        if (typeof body.membershipId === 'string' && account.game.roster.some(player => player.id === playerId)) {
+          ensureSatisfaction(account.game)
+          if (account.game.satisfaction?.[playerId]?.membershipId !== body.membershipId) {
+            return { ok: false, status: 409, error: 'MEMBERSHIP_CHANGED', message: '球员效力状态已变化' }
+          }
+        }
+        const newRole = body.newRole === 'star' || body.newRole === 'rotation' || body.newRole === 'first-team' || body.newRole === 'prospect'
+          ? body.newRole
+          : undefined
+        return applySatisfactionDialogueAction(account.game, {
+          playerId,
+          choice: choice as typeof choices[number],
+          ...(typeof body.concernId === 'string' ? { concernId: body.concernId } : {}),
+          ...(typeof body.askingPrice === 'number' && Number.isFinite(body.askingPrice) ? { askingPrice: Math.round(body.askingPrice) } : {}),
+          ...(newRole ? { newRole } : {}),
+        })
       })
-      if (out.ok) syncAccountMutation(account, false)
-      await sendJson(out.ok ? 200 : 400, { ...out, revision: account.revision, game: publicGame(account) }, true)
       return
     }
 
     if (url.pathname === '/api/transfer/office-dialog' && req.method === 'POST') {
       const body = await readJsonBody(req)
-      advanceAccount(account)
-      const choice = String(body.choice ?? '')
-      if (choice !== 'renew' && choice !== 'set-asking' && choice !== 'hard-reject') {
-        return json(res, 400, { ok: false, error: '无效的对话选择' })
-      }
-      const out = resolveOfferOfficeDialog(
-        account.game,
-        choice,
-        typeof body.askingPrice === 'number' ? body.askingPrice : undefined,
-        now(),
-      )
-      if (out.ok) syncAccountMutation(account, false)
-      await sendJson(out.ok ? 200 : 400, { ...out, revision: account.revision, game: publicGame(account) }, true)
+      await executeGuardedDialogAction(body, () => {
+        const choice = String(body.choice ?? '')
+        if (choice !== 'renew' && choice !== 'set-asking' && choice !== 'hard-reject') {
+          return { ok: false, error: 'INVALID_TERMS', message: '无效的对话选择' }
+        }
+        if (choice === 'set-asking' && body.askingPrice !== undefined && account.game.offerOfficeDialog) {
+          const dialog = account.game.offerOfficeDialog
+          const targetPlayer = account.game.roster.find(player => player.id === dialog.playerId)
+          if (typeof body.askingPrice !== 'number' || !Number.isFinite(body.askingPrice) || Math.round(body.askingPrice) <= 0) {
+            return { ok: false, error: 'INVALID_TERMS', message: '请填写有效的心理标价' }
+          }
+          if (targetPlayer) {
+            const cap = Math.max(maxReleaseAskingPrice(account.game, targetPlayer), Math.round(dialog.amount * 1.5))
+            if (Math.round(body.askingPrice) > cap) {
+              return { ok: false, error: 'INVALID_TERMS', message: `心理标价过高，球员最高只接受 ${cap.toLocaleString()}` }
+            }
+          }
+        }
+        return resolveOfferOfficeDialog(
+          account.game,
+          choice,
+          typeof body.askingPrice === 'number' && Number.isFinite(body.askingPrice) ? Math.round(body.askingPrice) : undefined,
+          now(),
+        )
+      })
       return
     }
 
@@ -8137,7 +8245,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 开赛前 30 分钟锁阵容：只拦阵容 / 自动换人，训练、转会、经济等其它改动照常保存。
       if (officialLineupLocked(account, now())) {
         const incoming = body.game as GameState | undefined
-        const lineupChanged = !deepEqual(incoming?.lineup ?? null, account.game.lineup)
+        const compareLineup = incoming?.lineup && incoming.lineup.setPieceRoutines === undefined && account.game.lineup.setPieceRoutines
+          ? { ...incoming.lineup, setPieceRoutines: account.game.lineup.setPieceRoutines }
+          : (incoming?.lineup ?? null)
+        const lineupChanged = !deepEqual(compareLineup, account.game.lineup)
         const subsChanged = !deepEqual(incoming?.autoSubs ?? null, account.game.autoSubs ?? null)
         if (lineupChanged || subsChanged) {
           return json(res, 409, { error: '阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算' })
@@ -8316,16 +8427,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const errors = validateMatchPlanRules(body.game.lineup.matchPlanRules, body.game.lineup.backupTactics)
         if (errors.length) return json(res, 400, { error: `自定义比赛计划无效：${errors.join('；')}` })
       }
+      const lineupRosterIds = new Set(body.game.roster.map((player) => player.id))
       if (body.game.lineup.setPiecePlan !== undefined) {
-        const plan = sanitizeSetPiecePlan(body.game.lineup.setPiecePlan, new Set(body.game.roster.map((player) => player.id)))
+        const plan = sanitizeSetPiecePlan(body.game.lineup.setPiecePlan, lineupRosterIds)
         if (plan) body.game.lineup.setPiecePlan = plan
         else delete body.game.lineup.setPiecePlan
       }
       if (body.game.lineup.setPieceRoutines !== undefined) {
-        const routines = sanitizeSetPieceRoutines(body.game.lineup.setPieceRoutines)
-        if (!routines) return json(res, 400, { error: '定位球方案无效：职责、指令或方案数量超限' })
-        body.game.lineup.setPieceRoutines = routines
-      } else ensureSetPieceRoutines(body.game.lineup)
+        const check = validateSetPieceRoutinesStrict(body.game.lineup.setPieceRoutines, lineupRosterIds)
+        if (!check.ok) return json(res, 400, { error: check.error })
+        body.game.lineup.setPieceRoutines = check.value
+      } else if (
+        account.game.lineup.setPieceRoutines?.version === SET_PIECE_ROUTINES_VERSION
+        && deepEqual(account.game.lineup.setPiecePlan ?? null, body.game.lineup.setPiecePlan ?? null)
+      ) {
+        body.game.lineup.setPieceRoutines = structuredClone(account.game.lineup.setPieceRoutines)
+      } else {
+        ensureSetPieceRoutines(body.game.lineup)
+      }
       for (const preset of body.game.lineup.presets ?? []) {
         if (preset?.lineup?.tacticalStyle !== undefined && !isStyleId(preset.lineup.tacticalStyle)) {
           return json(res, 400, { error: `预设“${preset.name}”战术风格无效` })
@@ -8346,14 +8465,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (errors.length) return json(res, 400, { error: `预设“${preset.name}”自定义比赛计划无效：${errors.join('；')}` })
         }
         if (preset?.lineup?.setPiecePlan !== undefined) {
-          const plan = sanitizeSetPiecePlan(preset.lineup.setPiecePlan, new Set(body.game.roster.map((player) => player.id)))
+          const plan = sanitizeSetPiecePlan(preset.lineup.setPiecePlan, lineupRosterIds)
           if (plan) preset.lineup.setPiecePlan = plan
           else delete preset.lineup.setPiecePlan
         }
         if (preset?.lineup?.setPieceRoutines !== undefined) {
-          const routines = sanitizeSetPieceRoutines(preset.lineup.setPieceRoutines)
-          if (!routines) return json(res, 400, { error: `预设“${preset.name}”定位球方案无效` })
-          preset.lineup.setPieceRoutines = routines
+          const check = validateSetPieceRoutinesStrict(preset.lineup.setPieceRoutines, lineupRosterIds)
+          if (!check.ok) return json(res, 400, { error: `预设“${preset.name}”${check.error}` })
+          preset.lineup.setPieceRoutines = check.value
         } else ensureSetPieceRoutines(preset.lineup)
       }
       if (account.game.activeMatch?.context.isLeague) {
@@ -8536,6 +8655,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
               continuousClubLoyalty: known.youthOrigin.continuousClubLoyalty,
             }
           }
+          if (known.contract && !player.contract) {
+            player.contract = structuredClone(known.contract)
+          }
           if (known.contract && player.contract) {
             const renewed = (player.contract.renewals ?? 0) > (known.contract.renewals ?? 0)
             player.contract.releaseClause = known.contract.releaseClause
@@ -8544,6 +8666,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             if (renewed) {
               player.contract.lastRenewedSeason = serverSeason()
               player.contract.lastRenewedRound = worldRound()
+              applySatisfactionRenewal(incomingGame, player, `renew:${serverSeason()}:${worldRound()}:${player.id}:${player.contract.renewals ?? 1}`)
             } else {
               player.contract.lastRenewedSeason = known.contract.lastRenewedSeason
               player.contract.lastRenewedRound = known.contract.lastRenewedRound
@@ -8570,6 +8693,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       for (const listing of incomingGame.market?.listings ?? []) {
         syncValuationSince(listing.player)
+      }
+      const incomingRosterIds = new Set(incomingGame.roster.map((player) => player.id))
+      const incomingListedIds = new Set((incomingGame.market?.listings ?? []).map((listing) => listing.player.id))
+      const incomingLoanedOutIds = new Set((incomingGame.transferLedger?.activeLoans ?? []).filter((loan) => loan.fromClubId === 'player').map((loan) => loan.playerId))
+      for (const knownPlayer of account.game.roster) {
+        if (!incomingRosterIds.has(knownPlayer.id) && !incomingListedIds.has(knownPlayer.id) && !incomingLoanedOutIds.has(knownPlayer.id)) {
+          endSatisfactionMembership(incomingGame, knownPlayer.id)
+        }
       }
       account.game = body.game
       accountSync.delete(account)

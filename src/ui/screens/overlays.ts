@@ -567,11 +567,17 @@ export function renderNegotiationOverlay(): string {
         ? 'R20+ 博斯曼免签预签（0 转会费）'
         : `两阶段谈判 · ${quote?.teamName ?? clubNameOf(draft.clubId ?? '')}`
 
-  const goalButtons = (Object.keys(SEASON_GOAL_LABELS) as SeasonGoal[]).map((goal) =>
-    `<button class="btn small ${draft.goal === goal ? 'primary' : 'ghost'}" data-action="nego-goal" data-goal="${goal}" title="${esc(goalCriterionText(goalCriterionFor(goal, game.season.tier ?? null, game.season.table.length || 20)))}">${SEASON_GOAL_LABELS[goal]}</button>`).join('')
+  const goalButtons = (Object.keys(SEASON_GOAL_LABELS) as SeasonGoal[]).map((goal) => {
+    const survivalDisabled = tier === 'division2' && goal === 'survival'
+    const tip = survivalDisabled
+      ? '先锋联赛无降级，请选择明确名次目标'
+      : goalCriterionText(goalCriterionFor(goal, game.season.tier ?? null, game.season.table.length || 20))
+    return `<button class="btn small ${draft.goal === goal ? 'primary' : 'ghost'}" data-action="nego-goal" data-goal="${goal}"${survivalDisabled ? ' disabled' : ''} title="${esc(tip)}">${SEASON_GOAL_LABELS[goal]}</button>`
+  }).join('')
   const remainingLeagueMatches = game.season.fixtures?.filter(fixture => fixture.isPlayer && !fixture.played).length ?? 38
   const goalSeason = goalSeasonFor(remainingLeagueMatches, game.season.index)
-  const goalCondition = goalCriterionText(goalCriterionFor(draft.goal, game.season.tier ?? null, game.season.table.length || 20))
+  const activeGoal = tier === 'division2' && draft.goal === 'survival' ? 'top-half' : draft.goal
+  const goalCondition = goalCriterionText(goalCriterionFor(activeGoal, game.season.tier ?? null, game.season.table.length || 20))
   const goalSeasonNote = goalSeason === game.season.index ? '本季结算' : `第 ${goalSeason} 赛季结算`
   const roleButtons = (Object.keys(SQUAD_ROLE_LABELS) as SquadRole[]).map((role) =>
     `<button class="btn small ${draft.role === role ? 'primary' : 'ghost'}" data-action="nego-role" data-role="${role}">${SQUAD_ROLE_LABELS[role]}</button>`).join('')

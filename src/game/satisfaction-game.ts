@@ -1,5 +1,9 @@
 import type { GameState, MatchRecord, Player, TransferOffer } from './types.ts'
+import { basePlayerMarketValue } from './pricing.ts'
+import { previewContractRenewal } from './wages.ts'
 import {
+  activeSatisfactionConcern,
+  addRelationshipContribution,
   createSatisfaction,
   normalizeSatisfaction,
   openSatisfactionConcern,
@@ -12,8 +16,14 @@ import {
 import { createSeasonGoalPromise, createRenewalPromise, settleRenewalPromise } from './satisfaction-promises.ts'
 import { createReleasePromise, resolveReleasePromise, type ReleaseEvent } from './satisfaction-release.ts'
 import { applyBoardSatisfactionContribution, settleSatisfactionSeasonGoals } from './satisfaction-season.ts'
-import { addRelationshipContribution } from './satisfaction.ts'
-import { applySatisfactionDialogue, escalateOverdueSatisfactionConcerns, type SatisfactionDialogueChoice } from './satisfaction-dialogue.ts'
+import {
+  applySatisfactionDialogue,
+  escalateOverdueSatisfactionConcerns,
+  openSatisfactionTransferRequest,
+  satisfactionDialogueOptions,
+  type SatisfactionDialogueChoice,
+  type SatisfactionDialogueOption,
+} from './satisfaction-dialogue.ts'
 
 export type SatisfactionMatchSettlement = {
   matchId: string
@@ -22,6 +32,7 @@ export type SatisfactionMatchSettlement = {
   season: number
   /** Players locked into this club's squad at kickoff. */
   lockedPlayers: readonly Player[]
+  ownSide?: 'home' | 'away'
   stats: MatchRecord['playerStats']
   unavailableIds: ReadonlySet<string>
   availableMinutes?: number
@@ -66,11 +77,13 @@ export function ensureSatisfaction(game: GameState): boolean {
       changed = true
     }
     if (state) {
+      const version = (state as { version?: unknown }).version
+      if (typeof version === 'number' && version > 1) continue
       try {
         normalizeSatisfaction(state)
         validateSatisfaction(state)
       } catch {
-        // Quarantine corrupt/future state instead of letting it break match settlement.
+        // Quarantine corrupt v1 state instead of letting it break match settlement.
         delete store[player.id]
         state = undefined
         changed = true
@@ -139,9 +152,11 @@ export function endSatisfactionMembership(game: GameState, playerId: string): bo
   return true
 }
 
-function statMinutes(stats: MatchRecord['playerStats']): Map<string, number> {
+function statMinutes(stats: MatchRecord['playerStats'], ownSide?: 'home' | 'away'): Map<string, number> {
   const minutes = new Map<string, number>()
   for (const stat of stats) {
+    if (ownSide && stat.side && stat.side !== ownSide) continue
+    if (ownSide && !stat.side && (stat.playerId.startsWith('home:') || stat.playerId.startsWith('away:')) && !stat.playerId.startsWith(`${ownSide}:`)) continue
     const id = stat.sourceId ?? stat.playerId.split(':').slice(1).join(':')
     minutes.set(id, Number.isFinite(stat.minutes) ? stat.minutes : 0)
   }
@@ -156,11 +171,12 @@ export function settleSatisfactionForOfficialMatch(game: GameState, input: Satis
   if (!idValid(input.matchId) || !['league', 'season-cup'].includes(input.competition)) throw new Error('Invalid official match')
   ensureSatisfaction(game)
   const store = game.satisfaction ?? {}
-  const minutes = statMinutes(input.stats)
+  const minutes = statMinutes(input.stats, input.ownSide)
   let changed = false
   for (const player of input.lockedPlayers) {
     const state = store[player.id]
     if (!state) continue
+    if (typeof (state as { version?: unknown }).version === 'number' && state.version > 1) continue
     const exempt = input.unavailableIds.has(player.id)
     const available = input.availableMinutes ?? 90
     const rawPlayed = minutes.get(player.id) ?? 0
@@ -210,7 +226,10 @@ export function settleSatisfactionSeasonEnd(game: GameState, input: Satisfaction
   ensureSatisfaction(game)
   let changed = false
   const eventId = `season:${input.season}:${input.competitionId}`
+  const ownIds = new Set(game.roster.map(player => player.id))
+  const loanedOutIds = new Set((game.transferLedger?.activeLoans ?? []).filter(loan => loan.fromClubId === 'player').map(loan => loan.playerId))
   for (const [playerId, state] of Object.entries(game.satisfaction ?? {})) {
+    if (typeof (state as { version?: unknown }).version === 'number' && state.version > 1) continue
     const goals = settleSatisfactionSeasonGoals(state, {
       eventId,
       season: input.season,
@@ -225,19 +244,21 @@ export function settleSatisfactionSeasonEnd(game: GameState, input: Satisfaction
     const windowId = `window:${input.season}`
     for (const promise of goals.state.promises.releases) {
       if (promise.status !== 'active' || promise.windowId !== windowId) continue
-      const pendingQualifyingOffer = (game.transferOffers ?? []).some(offer =>
-        offer.playerId === playerId && offer.status === 'pending'
-        && (offer.structured?.upfront ?? offer.amount) >= promise.terms.minGuaranteedFee)
+      const pendingQualifyingOffer = (game.transferOffers ?? []).some(offer => {
+        if (offer.playerId !== playerId || offer.status !== 'pending') return false
+        const guaranteed = (offer.structured?.upfront ?? offer.amount) + (offer.structured?.installments?.total ?? 0)
+        return guaranteed >= promise.terms.minGuaranteedFee
+      })
       if (applySatisfactionReleaseEvent(game, playerId, {
         kind: 'window-closed', windowId, pendingTransaction: false, pendingQualifyingOffer,
       }).changed) changed = true
     }
-    if (input.boardGrade && goals.state.joined.season <= input.season) {
+    if (input.boardGrade && ownIds.has(playerId) && !loanedOutIds.has(playerId) && goals.state.joined.season <= input.season) {
       const applied = applyBoardSatisfactionContribution(goals.state, {
         season: input.season,
         grade: input.boardGrade,
         eventId: input.boardEventId ?? eventId,
-        eligibleLeagueMatches: input.eligibleLeagueMatchesById?.[playerId] ?? goals.state.leagueMatchesBySeason?.[input.season],
+        eligibleLeagueMatches: input.eligibleLeagueMatchesById?.[playerId] ?? goals.state.leagueMatchesBySeason?.[input.season] ?? 0,
       })
       if (applied) changed = true
     }
@@ -263,13 +284,15 @@ export function releaseWindowId(game: Pick<GameState, 'season' | 'world'>): stri
 }
 
 export function releaseOfferEvidence(game: GameState, offer: TransferOffer, buyerIsHigherTier: boolean): SatisfactionReleaseOffer {
+  const upfrontFee = Math.round(offer.structured?.upfront ?? offer.amount)
+  const guaranteedFee = Math.round(upfrontFee + (offer.structured?.installments?.total ?? 0))
   return {
     offerId: offer.id,
     windowId: releaseWindowId(game),
     buyerClubId: offer.clubId,
     buyerIsHigherTier,
-    guaranteedFee: offer.structured?.upfront ?? offer.amount,
-    upfrontFee: offer.structured?.upfront ?? offer.amount,
+    guaranteedFee,
+    upfrontFee,
     loan: false,
     valid: offer.status === 'pending' && offer.amount > 0,
     actionable: true,
@@ -299,25 +322,37 @@ export function applySatisfactionReleaseEvent(
     const index = state.promises.releases.indexOf(promise)
     state.promises.releases[index] = result.promise
     delta += result.relationshipDelta
+    let targetConcern = (result.promise.concernId ? state.concerns.find(item => item.id === result.promise.concernId) : undefined)
+      ?? activeSatisfactionConcern(state, 'blocked-transfer')
+    if (result.promise.status === 'breached') {
+      if (!targetConcern) {
+        targetConcern = openSatisfactionConcern(state, {
+          kind: 'blocked-transfer',
+          rootCauseId: `release:${result.promise.id}`,
+          sourceEventId: `release:${result.promise.id}:rejected`,
+          respondByMatches: 2,
+        })
+      } else {
+        targetConcern.status = 'open'
+        delete targetConcern.activePromiseId
+        targetConcern.respondByMatchSequence = state.clock.matchSequence + 2
+        targetConcern.escalationApplied = false
+        const evId = `release:${result.promise.id}:rejected`
+        if (!targetConcern.sourceEventIds.includes(evId)) targetConcern.sourceEventIds.push(evId)
+      }
+      if (targetConcern) openSatisfactionTransferRequest(state, targetConcern.id)
+    } else if (result.promise.status === 'fulfilled' && result.promise.concernId) {
+      resolveSatisfactionConcern(state, result.promise.concernId, `release:${result.promise.id}:${result.promise.resolutionCode}`)
+    }
     if (result.relationshipDelta !== 0) {
       addRelationshipContribution(state, {
         sourceId: `release:${result.promise.id}:${result.promise.resolutionCode}`,
-        rootId: result.promise.concernId ?? result.promise.id,
+        rootId: targetConcern?.id ?? result.promise.concernId ?? result.promise.id,
         points: result.relationshipDelta,
         eventId: `release:${result.promise.id}:${result.promise.resolutionCode}`,
         reasonCodes: [`release:${result.promise.resolutionCode}`],
+        resolved: result.promise.status === 'fulfilled',
       })
-    }
-    if (result.promise.status === 'breached') {
-      openSatisfactionConcern(state, {
-        kind: 'blocked-transfer',
-        rootCauseId: `release:${result.promise.id}`,
-        sourceEventId: `release:${result.promise.id}:rejected`,
-        respondByMatches: 2,
-        activePromiseId: result.promise.id,
-      })
-    } else if (result.promise.status === 'fulfilled' && result.promise.concernId) {
-      resolveSatisfactionConcern(state, result.promise.concernId, `release:${result.promise.id}:${result.promise.resolutionCode}`)
     }
     changed = true
   }
@@ -366,6 +401,19 @@ export function applySatisfactionRenewal(
     if (!result.changed) continue
     const index = state.promises.renewals.indexOf(promise)
     state.promises.renewals[index] = result.promise
+    const concern = promise.concernId ? state.concerns.find(item => item.id === promise.concernId) : undefined
+    if (result.promise.status === 'fulfilled') {
+      if (concern) resolveSatisfactionConcern(state, concern.id, eventId)
+      if (state.transferRequest?.status === 'active' && (!promise.concernId || state.transferRequest.concernId === promise.concernId)) {
+        state.transferRequest.status = 'withdrawn'
+      }
+    } else if (result.promise.status === 'breached' && concern && concern.status !== 'resolved') {
+      concern.status = 'open'
+      delete concern.activePromiseId
+      concern.respondByMatchSequence = state.clock.matchSequence + 2
+      concern.escalationApplied = false
+      if (!concern.sourceEventIds.includes(eventId)) concern.sourceEventIds.push(eventId)
+    }
     if (result.relationshipDelta !== 0) {
       addRelationshipContribution(state, {
         sourceId: `renewal:${promise.id}:${result.promise.status}`,
@@ -373,9 +421,9 @@ export function applySatisfactionRenewal(
         points: result.relationshipDelta,
         eventId: `renewal:${promise.id}:${result.promise.status}`,
         reasonCodes: [`renewal:${result.promise.status}`],
+        resolved: result.promise.status === 'fulfilled',
       })
     }
-    if (promise.concernId) resolveSatisfactionConcern(state, promise.concernId, eventId)
     changed = true
   }
   return changed
@@ -387,6 +435,48 @@ export type SatisfactionDialogueCommand = {
   concernId?: string
   askingPrice?: number
   newRole?: SatisfactionState['role']
+}
+
+export function maxReleaseAskingPrice(game: Pick<GameState, 'transferOffers'>, player: Player): number {
+  const highestPendingOffer = Math.max(
+    0,
+    ...(game.transferOffers ?? [])
+      .filter(offer => offer.playerId === player.id && offer.status === 'pending')
+      .map(offer => (offer.structured?.upfront ?? offer.amount) + (offer.structured?.installments?.total ?? 0)),
+  )
+  return Math.max(1000, Math.round(basePlayerMarketValue(player) * 2.5), Math.round(highestPendingOffer * 1.5))
+}
+
+function renewalTermsFor(game: GameState, player: Player): { minWage: number; minYears: number } | undefined {
+  if (!player.contract) return undefined
+  const preview = previewContractRenewal(game, player)
+  if (!preview.canRenew) return undefined
+  return {
+    minWage: Math.max(1, Math.min(preview.demandedWage, Math.round(player.contract.wage * 1.1))),
+    minYears: Math.max(2, preview.minYears),
+  }
+}
+
+export function satisfactionDialogueOptionsFor(
+  game: GameState,
+  playerId: string,
+  concernId: string,
+): SatisfactionDialogueOption[] {
+  const player = game.roster.find(item => item.id === playerId)
+  const state = game.satisfaction?.[playerId]
+  if (!player || !state) return []
+  const concern = state.concerns.find(item => item.id === concernId)
+  if (!concern) return satisfactionDialogueOptions(state, { concernId })
+  const suggested = Math.max(1000, Math.round(player.transferSettings?.askingPrice || basePlayerMarketValue(player) || 1000))
+  const newRole = state.role === 'star' ? 'first-team' : state.role === 'first-team' ? 'rotation' : undefined
+  const renewal = renewalTermsFor(game, player)
+  return satisfactionDialogueOptions(state, {
+    concernId: concern.id,
+    windowId: releaseWindowId(game),
+    ...(concern.kind === 'blocked-transfer' ? { releaseTerms: releaseTermsFromOffer(suggested) } : {}),
+    ...(newRole ? { newRole } : {}),
+    ...(renewal ? { renewal } : {}),
+  })
 }
 
 /** Validated game-level dialogue command used by both offline UI and the online endpoint. */
@@ -401,15 +491,19 @@ export function applySatisfactionDialogueAction(
   const concern = command.concernId
     ? state.concerns.find(item => item.id === command.concernId)
     : state.concerns.find(item => item.status !== 'resolved')
-  if (!concern) return { ok: false, error: 'CONCERN_CLOSED', message: '当前没有可沟通的诉求' }
-  const releaseTerms = command.choice === 'promise-release'
-    ? (Number.isSafeInteger(command.askingPrice) && (command.askingPrice ?? 0) > 0
-        ? releaseTermsFromOffer(command.askingPrice!)
-        : undefined)
-    : undefined
-  const renewal = command.choice === 'renew' && player.contract
-    ? { minWage: Math.max(1, Math.round(player.contract.wage * 1.1)), minYears: 2 }
-    : undefined
+  if (!concern || concern.status === 'resolved') return { ok: false, error: 'CONCERN_CLOSED', message: '当前没有可沟通的诉求' }
+  let releaseTerms: ReturnType<typeof releaseTermsFromOffer> | undefined
+  if (command.choice === 'promise-release') {
+    if (command.askingPrice === undefined || !Number.isSafeInteger(command.askingPrice) || command.askingPrice <= 0) {
+      return { ok: false, error: 'INVALID_TERMS', message: '请填写有效的承诺放行转会费' }
+    }
+    const maxAsking = maxReleaseAskingPrice(game, player)
+    if (command.askingPrice > maxAsking) {
+      return { ok: false, error: 'INVALID_TERMS', message: `承诺放行要价过高，球员最高只接受 ${maxAsking.toLocaleString()}` }
+    }
+    releaseTerms = releaseTermsFromOffer(command.askingPrice)
+  }
+  const renewal = command.choice === 'renew' ? renewalTermsFor(game, player) : undefined
   const result = applySatisfactionDialogue(state, command.choice, {
     concernId: concern.id,
     windowId: releaseWindowId(game),
@@ -430,6 +524,9 @@ export function resetSatisfactionAfterLoanReturn(game: GameState, playerId: stri
   for (const concern of state.concerns) {
     if (concern.kind === 'playing-time' && concern.status !== 'resolved') concern.status = 'resolved'
   }
+  for (const promise of state.promises.playingTime) {
+    if (promise.status === 'active') promise.status = 'cancelled'
+  }
   state.appearances = []
   state.roleWarning = false
   state.revision++
@@ -448,7 +545,7 @@ export function createRenewalPromiseFor(
   if (!state) return { ok: false }
   const id = `renewal:${state.membershipId}:${state.clock.matchSequence}:${concernId}`
   if (state.promises.renewals.some(promise => promise.id === id && promise.status === 'active')) return { ok: true, id }
-  state.promises.renewals.push(createRenewalPromise(id, state.membershipId, minWage, minYears, concernId))
+  state.promises.renewals.push(createRenewalPromise(id, state.membershipId, minWage, minYears, concernId, state.clock.matchSequence + 5))
   state.revision++
   return { ok: true, id }
 }

@@ -56,9 +56,12 @@ export function satisfactionDialogueOptions(state: SatisfactionState, context: S
     ? state.promises.playingTime.find(promise => promise.id === concern.activePromiseId && promise.status === 'active')
     : state.promises.playingTime.find(promise => promise.concernId === concern.id && promise.status === 'active')
   const activeRelease = state.promises.releases.find(promise => promise.membershipId === state.membershipId && promise.status === 'active')
-  const activeRenewal = state.promises.renewals.find(promise => promise.id === concern.activePromiseId && promise.status === 'active')
-  const explained = concern.lastExplanationMatchSequence !== undefined
-    && state.clock.matchSequence - concern.lastExplanationMatchSequence < 2
+  const activeRenewal = state.promises.renewals.find(promise => (promise.id === concern.activePromiseId || promise.concernId === concern.id) && promise.status === 'active')
+  const explained = concern.kind === 'broken-promise'
+    || (concern.lastExplanationMatchSequence !== undefined && state.clock.matchSequence - concern.lastExplanationMatchSequence < 2)
+  const explainDisabledReason = concern.kind === 'broken-promise'
+    ? '明确违约后无法再靠口头解释安抚'
+    : '刚刚解释过，需要至少 2 场正式比赛后才能再次安抚'
   const role = state.role
   const canPromiseTime = !!role && role !== 'prospect' && !activeTimePromise
   const lowerRole = context.newRole ?? null
@@ -78,7 +81,7 @@ export function satisfactionDialogueOptions(state: SatisfactionState, context: S
       label: '解释并安抚',
       description: '只提供 2 场观察缓冲，不直接清除根因。',
       enabled: !explained,
-      ...(explained ? { disabledReason: '刚刚解释过，需要至少 2 场正式比赛后才能再次安抚' } : {}),
+      ...(explained ? { disabledReason: explainDisabledReason } : {}),
     },
     {
       choice: 'promise-playing-time',
@@ -93,15 +96,16 @@ export function satisfactionDialogueOptions(state: SatisfactionState, context: S
       description: '记录最低转会费、首付和买方范围；合格报价出现时不能反悔。',
       enabled: concern.kind === 'blocked-transfer' && !activeRelease && !!context.releaseTerms,
       ...(concern.kind !== 'blocked-transfer' ? { disabledReason: '只有真实报价被拒后才可以谈放行' }
-        : !context.releaseTerms ? { disabledReason: '缺少可验收的报价条件' }
-          : activeRelease ? { disabledReason: '已有活跃的放行承诺' } : {}),
+        : activeRelease ? { disabledReason: '已有活跃的放行承诺' }
+          : !context.releaseTerms ? { disabledReason: '缺少可验收的报价条件' } : {}),
     },
     {
       choice: 'renew',
       label: '提议加薪续约',
       description: '必须实际完成合同签字才算兑现，点击入口本身不加分。',
       enabled: !!context.renewal && !activeRenewal,
-      ...(context.renewal ? {} : { disabledReason: '当前没有可用的续约条件' }),
+      ...(activeRenewal ? { disabledReason: '已有活跃的续约承诺' }
+        : !context.renewal ? { disabledReason: '当前没有可用的续约条件' } : {}),
     },
     {
       choice: 'lower-role',
@@ -134,6 +138,34 @@ export function applySatisfactionDialogue(
   choice: SatisfactionDialogueChoice,
   context: SatisfactionDialogueContext,
 ): SatisfactionDialogueResult {
+  const targetConcern = previous.concerns.find(item => item.id === context.concernId)
+  if (!targetConcern || targetConcern.status === 'resolved') {
+    return { state: previous, changed: false, error: 'CONCERN_CLOSED', message: '这条诉求已经解决或结束' }
+  }
+  if (previous.clock.matchSequence < targetConcern.nextDiscussibleMatchSequence) {
+    return {
+      state: previous,
+      changed: false,
+      error: 'COOLDOWN_ACTIVE',
+      message: `还需 ${targetConcern.nextDiscussibleMatchSequence - previous.clock.matchSequence} 场正式比赛才能再次沟通`,
+    }
+  }
+  const activeTime = targetConcern.activePromiseId
+    ? previous.promises.playingTime.find(p => p.id === targetConcern.activePromiseId && p.status === 'active')
+    : previous.promises.playingTime.find(p => p.concernId === targetConcern.id && p.status === 'active')
+  const activeRelease = previous.promises.releases.find(p => p.membershipId === previous.membershipId && p.status === 'active')
+  const activeRenewal = previous.promises.renewals.find(p => (p.id === targetConcern.activePromiseId || p.concernId === targetConcern.id) && p.status === 'active')
+  if ((choice === 'promise-playing-time' && activeTime)
+    || (choice === 'promise-release' && activeRelease)
+    || (choice === 'renew' && activeRenewal)) {
+    const conflictOpt = satisfactionDialogueOptions(previous, context).find(item => item.choice === choice)
+    return { state: previous, changed: false, error: 'PROMISE_CONFLICT', message: conflictOpt?.disabledReason ?? '已有同类活跃承诺' }
+  }
+  if ((choice === 'promise-release' && targetConcern.kind === 'blocked-transfer' && !context.releaseTerms)
+    || (choice === 'renew' && !context.renewal)
+    || (choice === 'lower-role' && !context.newRole)) {
+    return { state: previous, changed: false, error: 'INVALID_TERMS', message: '缺少或无效的沟通条款' }
+  }
   const options = satisfactionDialogueOptions(previous, context)
   const option = options.find(item => item.choice === choice)
   if (!option) return { state: previous, changed: false, error: 'CHOICE_UNAVAILABLE', message: '无效的沟通选项' }
@@ -172,11 +204,11 @@ export function applySatisfactionDialogue(
     case 'renew': {
       if (!context.renewal) return { state: previous, changed: false, error: 'INVALID_TERMS', message: '缺少续约条件' }
       const id = `renewal:${state.membershipId}:${sequence}:${concern.id}`
-      const promise = createRenewalPromise(id, state.membershipId, context.renewal.minWage, context.renewal.minYears, concern.id)
+      const promise = createRenewalPromise(id, state.membershipId, context.renewal.minWage, context.renewal.minYears, concern.id, sequence + 5)
       state.promises.renewals.push(promise)
       concern.status = 'discussing'
       concern.activePromiseId = promise.id
-      return { state, changed: true, message: '球员愿意听取续约合同；只有实际签字后才会更新承诺。', navigatesToContracts: true }
+      return { state, changed: true, message: '球员愿意听取续约合同；需在 5 场正式比赛内实际签字兑现。', navigatesToContracts: true }
     }
     case 'lower-role': {
       const newRole = context.newRole as SatisfactionRole
@@ -184,10 +216,10 @@ export function applySatisfactionDialogue(
       replaceSatisfactionRole(state, newRole)
       resolveSatisfactionConcern(state, concern.id, `dialogue:lower-role:${sequence}`)
       addRelationshipContribution(state, {
-        sourceId: `dialogue:lower-role:${state.membershipId}:${sequence}`,
+        sourceId: `dialogue:lower-role:${state.membershipId}:${concern.id}:${sequence}`,
         rootId: concern.id,
         points: 2,
-        eventId: `dialogue:lower-role:${state.membershipId}:${sequence}`,
+        eventId: `dialogue:lower-role:${state.membershipId}:${concern.id}:${sequence}`,
         reasonCodes: ['role-renegotiated'],
       })
       return { state, changed: true, message: '双方同意调整定位，新的出场约定从下一场正式比赛起生效。', roleChangedTo: newRole }
@@ -195,13 +227,14 @@ export function applySatisfactionDialogue(
     case 'hard-reject': {
       concern.escalationApplied = true
       addRelationshipContribution(state, {
-        sourceId: `dialogue:hard-reject:${state.membershipId}:${sequence}`,
+        sourceId: `dialogue:hard-reject:${state.membershipId}:${concern.id}:${sequence}`,
         rootId: concern.id,
         points: -6,
-        eventId: `dialogue:hard-reject:${state.membershipId}:${sequence}`,
+        eventId: `dialogue:hard-reject:${state.membershipId}:${concern.id}:${sequence}`,
         reasonCodes: ['hard-reject'],
+        resolved: false,
       })
-      if (concern.kind === 'blocked-transfer' || (state.band === 'critical' && concern.status !== 'resolved')) {
+      if (concern.kind === 'blocked-transfer' || (state.band === 'critical' && (state.criticalStreak ?? 0) >= 3 && concern.status !== 'resolved')) {
         openSatisfactionTransferRequest(state, concern.id)
       }
       return { state, changed: true, message: '已强硬拒绝：关系下降，诉求保留；球员可能正式提出转会请求。' }
@@ -222,6 +255,12 @@ export function openSatisfactionTransferRequest(state: SatisfactionState, concer
 export function escalateOverdueSatisfactionConcerns(state: SatisfactionState): boolean {
   let changed = false
   for (const concern of state.concerns) {
+    if (concern.status === 'discussing' && concern.explainedUntilMatchSequence !== undefined
+      && state.clock.matchSequence >= concern.explainedUntilMatchSequence && !concern.activePromiseId) {
+      concern.status = 'open'
+      concern.respondByMatchSequence = Math.max(concern.respondByMatchSequence, state.clock.matchSequence + 1)
+      changed = true
+    }
     if (concern.status !== 'open' || concern.escalationApplied) continue
     if (state.clock.matchSequence <= concern.respondByMatchSequence) continue
     concern.escalationApplied = true
@@ -231,12 +270,15 @@ export function escalateOverdueSatisfactionConcerns(state: SatisfactionState): b
       points: -4,
       eventId: `concern-overdue:${concern.id}`,
       reasonCodes: ['concern-not-answered'],
+      resolved: false,
     })
     changed = true
   }
   if (!state.transferRequest || state.transferRequest.status !== 'active') {
     const unresolved = state.concerns.find(concern => concern.status !== 'resolved')
-    if (state.band === 'critical' && unresolved) openSatisfactionTransferRequest(state, unresolved.id)
+    if (state.band === 'critical' && (state.criticalStreak ?? 0) >= 3 && unresolved) {
+      if (openSatisfactionTransferRequest(state, unresolved.id)) changed = true
+    }
   }
   return changed
 }

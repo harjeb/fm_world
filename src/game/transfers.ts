@@ -538,6 +538,15 @@ export function expireOffers(game: GameState, now: number, options?: ExpireOffer
   const windowOpen = transferWindowOpen(game)
   const clubsById = options?.clubs ? new Map(options.clubs.map((club) => [club.id, club])) : undefined
   const season = options?.season ?? game.season?.index ?? 1
+  const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
+  const expirePendingOffer = (offer: TransferOffer) => {
+    applySatisfactionReleaseEvent(game, offer.playerId, {
+      kind: 'manager-rejected',
+      offer: releaseOfferEvidence(game, offer, isHigherTierBuyer(ownTier, offer.tier)),
+    })
+    declineOffer(game, offer, 'expired', offer.expiresAt)
+    changed = true
+  }
   for (const offer of pendingOffers(game)) {
     const targetPlayer = game.roster.find((player) => player.id === offer.playerId)
     if (!targetPlayer) {
@@ -563,12 +572,10 @@ export function expireOffers(game: GameState, now: number, options?: ExpireOffer
         offer.note = withdrawNote
         changed = true
       } else if (offer.expiresAt <= now) {
-        declineOffer(game, offer, 'expired', offer.expiresAt)
-        changed = true
+        expirePendingOffer(offer)
       }
     } else if (offer.expiresAt <= now) {
-      declineOffer(game, offer, 'expired', offer.expiresAt)
-      changed = true
+      expirePendingOffer(offer)
     }
   }
   if (changed) trimOffers(game)

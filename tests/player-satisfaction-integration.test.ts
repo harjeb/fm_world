@@ -17,7 +17,16 @@ import { goalCriterionFor } from '../src/game/satisfaction-goals.ts'
 import { applyBoardSatisfactionContribution } from '../src/game/satisfaction-season.ts'
 import { applySatisfactionRenewal, createRenewalPromiseFor, pruneSatisfactionMemberships } from '../src/game/satisfaction-game.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
-import { resolveOfferOfficeDialog } from '../src/game/transfer-selling.ts'
+import { counterIncomingOffer, resolveOfferOfficeDialog } from '../src/game/transfer-selling.ts'
+import { cancelListing, freeAgentAsking, listPlayer, renewContract, signFreeAgent } from '../src/game/market.ts'
+import { isLocalFreeAgentAvailable } from '../src/game/free-market.ts'
+import { negotiationDemands } from '../src/game/negotiation.ts'
+import { expireOffers } from '../src/game/transfers.ts'
+import { offerLoanOutToAI, recallLoanOutPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
+import { createWorldGame } from '../src/game/world.ts'
+import { economyOf } from '../src/game/economy.ts'
+import { basePlayerMarketValue } from '../src/game/pricing.ts'
+import { previewContractRenewal } from '../src/game/wages.ts'
 
 function signed(game: ReturnType<typeof createInitialGame>, player: Player, role: 'star' | 'first-team' | 'rotation' = 'first-team') {
   player.contract = {
@@ -165,7 +174,7 @@ describe('satisfaction game integration', () => {
     let next = game.satisfaction![player.id]
     expect(next.promises.playingTime).toHaveLength(1)
     expect(next.concerns.find(item => item.id === concern.id)!.status).toBe('monitoring')
-    expect(applySatisfactionDialogueAction(game, { playerId: player.id, choice: 'explain', concernId: concern.id }).error).toBe('CHOICE_UNAVAILABLE')
+    expect(applySatisfactionDialogueAction(game, { playerId: player.id, choice: 'explain', concernId: concern.id }).error).toBe('COOLDOWN_ACTIVE')
     next.clock.matchSequence += 3
     const blocked = openSatisfactionConcern(next, { kind: 'blocked-transfer', rootCauseId: 'offer:test', sourceEventId: 'offer:test' })!
     const rejected = applySatisfactionDialogueAction(game, { playerId: player.id, choice: 'hard-reject', concernId: blocked.id })
@@ -295,5 +304,113 @@ describe('satisfaction game integration', () => {
     expect(noteSatisfactionBlockedOffer(game, player.id, offer)).toBe(true)
     const state = game.satisfaction![player.id]
     expect(state.concerns.filter(concern => concern.kind === 'blocked-transfer')).toHaveLength(1)
+  })
+
+  it('persists contract promise on free-agent signing, keeps it across cancelListing, and maps division2 survival to a concrete rank', () => {
+    const game = createInitialGame(116)
+    game.season.tier = 'division2'
+    economyOf(game).balance = 100_000_000
+    const fa = game.freeStars.find(player => isLocalFreeAgentAvailable(game, player, Date.now()))!
+    const demands = negotiationDemands(game, fa)
+    const asking = freeAgentAsking(game, fa)
+    const res = signFreeAgent(game, fa.id, asking * 3, {
+      goal: 'title',
+      role: 'star',
+      wage: demands.expectedWage * 2,
+      signingFee: demands.expectedSigningFee * 2,
+      years: 3,
+    })
+    expect(res.ok, res.error).toBe(true)
+    const signedPlayer = game.roster.find(item => item.id === fa.id)!
+    expect(signedPlayer.contract?.promise?.role).toBe('star')
+    expect(signedPlayer.contract?.promise?.goal?.criterion).toEqual({ kind: 'promoted' })
+
+    const reserve = game.roster.find(player => !game.lineup.starters.some(s => s.playerId === player.id) && player.id !== fa.id)!
+    reserve.contract = {
+      clubId: 'player', wage: 2_000, expiresSeason: 3,
+      promise: createContractPromise('rotation', 1, 1, { goal: 'survival', tier: 'division2', teamCount: 20, competitionId: 'league', remainingMatches: 30 }),
+    }
+    expect(reserve.contract.promise?.goal?.criterion).toEqual({ kind: 'max-rank', maxRank: 15 })
+    expect(listPlayer(game, reserve.id, basePlayerMarketValue(reserve) * 0.8).ok).toBe(true)
+    expect(cancelListing(game, reserve.id).ok).toBe(true)
+    const restored = game.roster.find(player => player.id === reserve.id)!
+    expect(restored.contract?.promise?.role).toBe('rotation')
+    expect(restored.contract?.promise?.goal?.criterion).toEqual({ kind: 'max-rank', maxRank: 15 })
+  })
+
+  it('settles release promises on offer expiry and withdrawn counter-offers, and clamps office-dialog promises', () => {
+    const game = createWorldGame(117)
+    const target = signed(game, game.roster[0], 'rotation')
+    ensureSatisfaction(game)
+    expect(noteSatisfactionBlockedOffer(game, target.id, {
+      id: 'o0', amount: 200_000, value: 100_000, clubId: game.aiTeams[0].id, clubName: game.aiTeams[0].name, tier: 'champions',
+    })).toBe(true)
+    const concernId = game.satisfaction![target.id].concerns[0].id
+    createReleasePromiseForConcern(game, target.id, concernId, 200_000)
+    game.transferOffers = [{
+      id: 'exp-1', clubId: game.aiTeams[0].id, clubName: game.aiTeams[0].name, tier: 'champions',
+      playerId: target.id, playerName: target.name, amount: 250_000, value: 100_000,
+      createdAt: 10, expiresAt: 100, status: 'pending', counterRounds: 0,
+    }]
+    expect(expireOffers(game, 200)).toBe(true)
+    expect(game.satisfaction![target.id].promises.releases[0].status).toBe('breached')
+
+    const p2 = signed(game, game.roster[1], 'rotation')
+    ensureSatisfaction(game)
+    noteSatisfactionBlockedOffer(game, p2.id, {
+      id: 'c0', amount: 200_000, value: 100_000, clubId: game.aiTeams[0].id, clubName: game.aiTeams[0].name, tier: 'champions',
+    })
+    createReleasePromiseForConcern(game, p2.id, game.satisfaction![p2.id].concerns[0].id, 200_000)
+    game.transferOffers.push({
+      id: 'cnt-1', clubId: game.aiTeams[0].id, clubName: game.aiTeams[0].name, tier: 'champions',
+      playerId: p2.id, playerName: p2.name, amount: 220_000, value: 100_000,
+      createdAt: 10, expiresAt: 10_000, status: 'pending', counterRounds: 0, aiMaxWillingness: 250_000,
+    })
+    const buyerClub = { id: game.aiTeams[0].id, name: game.aiTeams[0].name, tier: 'champions' as const, team: game.aiTeams[0], state: game.aiClubs![game.aiTeams[0].id] }
+    const counterRes = counterIncomingOffer({ game, offerId: 'cnt-1', counter: { upfront: 9_999_999 }, buyer: buyerClub, now: 500 })
+    expect(counterRes.status).toBe('withdrawn')
+    expect(game.satisfaction![p2.id].promises.releases[0].status).toBe('breached')
+
+    const p3 = signed(game, game.roster[2], 'rotation')
+    p3.contract!.expiresSeason = 2
+    game.offerOfficeDialog = {
+      offerId: 'off-3', playerId: p3.id, playerName: p3.name, clubName: '买方', tier: 'champions',
+      amount: 200_000, value: 100_000, createdAt: 1, suggestedAsking: 230_000,
+    }
+    const invalidAsk = resolveOfferOfficeDialog(game, 'set-asking', 999_999_999, 2)
+    expect(invalidAsk.ok).toBe(false)
+    expect(game.offerOfficeDialog).toBeTruthy()
+    const okRenew = resolveOfferOfficeDialog(game, 'renew', undefined, 3)
+    expect(okRenew.ok).toBe(true)
+    const preview = previewContractRenewal(game, p3)
+    expect(preview.canRenew).toBe(true)
+    const renewalResult = renewContract(game, p3.id)
+    expect(renewalResult.ok).toBe(true)
+    expect(game.satisfaction![p3.id].promises.renewals[0].status).toBe('fulfilled')
+  })
+
+  it('preserves contract.promise across loan-out/recall and uses post-promotion nextTier for Bosman pre-contracts', () => {
+    const game = createWorldGame(118)
+    const loanCandidate = signed(game, game.roster.find(player => !game.lineup.starters.some(s => s.playerId === player.id) && !player.youthOrigin)!, 'rotation')
+    const clubs = game.aiTeams.map(team => ({ id: team.id, name: team.name, tier: 'division2' as const, team, state: game.aiClubs![team.id] }))
+    const loaned = offerLoanOutToAI({ game, playerId: loanCandidate.id, clubs, recallAllowed: true, now: Date.now() })
+    expect(loaned.ok, loaned.error).toBe(true)
+    game.season.round = 19
+    expect(recallLoanOutPlayer(game, loaned.agreement!.id, game.aiTeams).ok).toBe(true)
+    const returned = game.roster.find(player => player.id === loanCandidate.id)!
+    expect(returned.contract?.promise?.role).toBe('rotation')
+
+    const seller = game.aiTeams[0]
+    const bosmanSource = seller.players[0]
+    ensureTransferLedger(game).preContracts.push({
+      id: 'pre-1', playerId: bosmanSource.id, playerName: bosmanSource.name,
+      fromClubId: seller.id, fromClubName: seller.name, toClubId: 'player', toClubName: game.clubName,
+      wage: 3_000, years: 3, signingFee: 0, role: 'first-team', goal: 'title', arrivesSeason: 2,
+    })
+    settleSeasonTransferLedger({
+      game, nextSeasonIndex: 2, aiTeams: game.aiTeams, aiClubs: game.aiClubs, world: game.world, nextTier: 'champions',
+    })
+    const arrived = game.roster.find(player => player.id === bosmanSource.id)!
+    expect(arrived.contract?.promise?.goal?.criterion).toEqual({ kind: 'champion' })
   })
 })

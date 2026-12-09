@@ -18,7 +18,7 @@
 
 ## 2. 截图依据与对应要求
 
-参考目录：`C:\Program Files (x86)\Steam\userdata\85962666\760\remote\4530370\screenshots`，共 9 张截图，均已逐张查看。
+参考截图共 9 张，均已逐张核对交互细节。
 
 | 截图 | 可直接确认的交互 | 本项目对应要求 |
 | --- | --- | --- |
@@ -288,7 +288,8 @@ npm run typecheck
 - **实战接入**：PES 与旧 `MatchEngine` 都在定位球开球时读取同一份 v2 方案，选择主罚顺位、传递/瞄准、攻击与防守锚点；替换、红牌和换人只在下一次定位球重新解析，不回写草稿。
 - **防守**：独立防守方案、区域/盯人/门柱/人墙/二点/反击职责、条件回防与球场预览已接入；门将固定，不进入普通职责。
 - **点球**：常规主罚与大战顺位已迁入同一子页的“点球”类型，沿用原有点球数据与终场在场资格。
-- **迁移与联机**：旧 `Lineup.setPiecePlan` 继续保留；读取/保存时幂等迁移为 v2 草稿。服务端清洗 v2 字段，非法枚举、超量方案、重复 ID 或错误职责会被拒绝；旧客户端保存不会丢掉旧 plan。
+- **迁移与联机**：旧 `Lineup.setPiecePlan` 继续保留；读取/保存时幂等迁移为 v2 草稿。服务端清洗与严格校验 v2 字段（`validateSetPieceRoutinesStrict`），非法枚举、超量方案、重复 ID 或错误职责会被拒绝；旧客户端保存不会丢掉已有方案。
+- **二次核对补齐**：补齐条件备用指令白名单与仅在 `stay_if_needed` 生效、`shot` 仅限射门范围任意球、角球防守禁止 `wall`、两阶段 `candidateIds` 跨组占用保护、`deep_fk` 长传距离与进攻方向镜像对齐、`applyTacticPreset` 保留定位球配置，并用应用内弹窗替代原生 `prompt/confirm`。
 - **测试**：`tests/set-piece-routines.test.ts`、`tests/set-piece-editor.test.ts`、`tests/set-piece-deployment.test.ts`、`tests/set-piece-online.test.ts`，原有 `tests/set-piece-plan.test.ts` 继续通过。回归命令：
 
   ```bash

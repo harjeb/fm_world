@@ -11,9 +11,12 @@ import {
   resolveSetPieceDeployment,
   routinesForLineup,
   sanitizeSetPieceRoutines,
+  validateSetPieceRoutinesStrict,
   type RoutineCandidate,
   type RoutineKind,
 } from '../src/game/set-piece-routines.ts'
+import { createInitialGame } from '../src/game/state.ts'
+import { applyTacticPreset, saveTacticPreset } from '../src/game/squad.ts'
 
 function candidates(count = 11): RoutineCandidate[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -133,5 +136,56 @@ describe('set-piece deployment resolver', () => {
     routine.sides.right = structuredClone(routine.sides.left)
     expect(routine.sides.right.slots[0].candidateIds).toEqual(['p7', 'p8'])
     expect(routine.sides.left.takerOrder).toEqual(routine.sides.right.takerOrder)
+  })
+
+  it('rejects invalid instructions, corner walls, non-shooting shots, and duplicate exclusive outlets strictly', () => {
+    const base = defaultSetPieceRoutines()
+    expect(validateSetPieceRoutinesStrict(base).ok).toBe(true)
+
+    const badFallback = structuredClone(base)
+    badFallback.routines[0].sides.left.slots[0].fallbackInstruction = 'near_post_run'
+    expect(validateSetPieceRoutinesStrict(badFallback).ok).toBe(false)
+
+    const badShot = structuredClone(base)
+    badShot.routines.find(r => r.kind === 'corner' && r.phase === 'attack')!.sides.left.delivery = 'shot'
+    expect(validateSetPieceRoutinesStrict(badShot).ok).toBe(false)
+
+    const cornerWall = structuredClone(base)
+    cornerWall.routines.find(r => r.kind === 'corner' && r.phase === 'defend')!.sides.left.slots[0].group = 'wall'
+    cornerWall.routines.find(r => r.kind === 'corner' && r.phase === 'defend')!.sides.left.slots[0].instruction = 'wall'
+    expect(validateSetPieceRoutinesStrict(cornerWall).ok).toBe(false)
+
+    const dupOutlet = structuredClone(base)
+    const attackCorner = dupOutlet.routines.find(r => r.kind === 'corner' && r.phase === 'attack')!
+    attackCorner.sides.left.slots[0] = { slotId: 'x1', group: 'creator', instruction: 'central_outlet', priority: 1, candidateIds: [] }
+    attackCorner.sides.left.slots[1] = { slotId: 'x2', group: 'creator', instruction: 'central_outlet', priority: 2, candidateIds: [] }
+    expect(validateSetPieceRoutinesStrict(dupOutlet).ok).toBe(false)
+  })
+
+  it('reserves manual candidateIds in pass 1 before auto-assigning earlier slots', () => {
+    const routine = createRoutine('corner', 'attack')
+    routine.sides.left.takerOrder = ['p1']
+    routine.sides.left.slots = [
+      { slotId: 'a1', group: 'aerial', instruction: 'near_post_run', priority: 1, candidateIds: [] },
+      { slotId: 'a2', group: 'aerial', instruction: 'far_post_run', priority: 2, candidateIds: ['p2'] },
+    ]
+    const preview = resolveSetPieceDeployment(routine, candidates(), { side: 'left', autoTakerId: 'p1' })
+    const a1 = preview.assignments.find(item => item.slotId === 'a1')!
+    const a2 = preview.assignments.find(item => item.slotId === 'a2')!
+    expect(a2.playerId).toBe('p2')
+    expect(a1.playerId).not.toBe('p2')
+  })
+
+  it('preserves setPieceRoutines when applying a saved tactic preset that lacks v2 routines', () => {
+    const game = createInitialGame(505)
+    const cleanLineup = structuredClone(game.lineup)
+    delete cleanLineup.setPieceRoutines
+    const saved = saveTacticPreset(cleanLineup, '基础阵型')
+    expect(saved.ok).toBe(true)
+    const current = structuredClone(cleanLineup)
+    current.setPieceRoutines = defaultSetPieceRoutines()
+    current.setPieceRoutines.routines[0].name = '自定义角球'
+    const applied = applyTacticPreset(current, saved.preset!.id)!
+    expect(applied.setPieceRoutines?.routines[0].name).toBe('自定义角球')
   })
 })

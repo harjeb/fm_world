@@ -4,6 +4,7 @@ import {
   ambitionTotal,
   createAmbitionLedger,
   createRelationshipLedger,
+  markRelationshipRootResolved,
   relationshipTotal,
   type AmbitionLedger,
 } from './satisfaction-contributions.ts'
@@ -80,9 +81,11 @@ export type SatisfactionState = {
   score: number
   band: SatisfactionBand
   pendingBand?: { band: SatisfactionBand; matches: number }
+  criticalStreak?: number
   factors: { results: number; playingTime: number; ambition: number; relationship: number }
   ledgers: { ambition: AmbitionLedger; relationship: AmbitionLedger }
   appearances: { matchId: string; minuteShare: number }[]
+  exemptAppearances?: { matchId: string }[]
   promises: SatisfactionPromiseSet
   concerns: SatisfactionConcern[]
   transferRequest?: SatisfactionTransferRequest
@@ -218,6 +221,10 @@ export function validateSatisfaction(state: SatisfactionState): void {
   if (!state.promises || !Array.isArray(state.promises.playingTime) || !Array.isArray(state.promises.seasonGoals)
     || !Array.isArray(state.promises.releases) || !Array.isArray(state.promises.renewals)) throw new Error('Invalid satisfaction promises')
   if (state.pendingBand && (!bands.includes(state.pendingBand.band) || !Number.isSafeInteger(state.pendingBand.matches))) throw new Error('Invalid satisfaction band timer')
+  if (state.criticalStreak !== undefined && (!Number.isSafeInteger(state.criticalStreak) || state.criticalStreak < 0)) throw new Error('Invalid critical streak')
+  if (state.exemptAppearances !== undefined && (!Array.isArray(state.exemptAppearances) || state.exemptAppearances.length > 10)) throw new Error('Invalid exempt appearances')
+  const expectedScore = round(clamp(70 + factors.results + factors.playingTime + factors.ambition + factors.relationship, 0, 100))
+  if (Math.abs(state.score - expectedScore) > 0.05) throw new Error('Inconsistent satisfaction score')
 }
 
 function nextBand(state: SatisfactionState): void {
@@ -256,6 +263,13 @@ export function openSatisfactionConcern(
   state: SatisfactionState,
   input: { kind: SatisfactionConcernKind; rootCauseId: string; sourceEventId: string; respondByMatches?: number; activePromiseId?: string },
 ): SatisfactionConcern | undefined {
+  if (!validId(input.rootCauseId) || !validId(input.sourceEventId)) throw new Error('Invalid concern evidence')
+  const active = activeSatisfactionConcern(state, input.kind, input.rootCauseId)
+  if (active) {
+    if (!active.sourceEventIds.includes(input.sourceEventId)) active.sourceEventIds.push(input.sourceEventId)
+    if (input.activePromiseId) active.activePromiseId = input.activePromiseId
+    return active
+  }
   const baseId = openConcernId(state, input.kind, input.rootCauseId)
   let id = baseId
   let existing = state.concerns.find(concern => concern.id === baseId)
@@ -268,7 +282,6 @@ export function openSatisfactionConcern(
     if (input.activePromiseId) existing.activePromiseId = input.activePromiseId
     return existing
   }
-  if (!validId(input.rootCauseId) || !validId(input.sourceEventId)) throw new Error('Invalid concern evidence')
   const concern: SatisfactionConcern = {
     id,
     kind: input.kind,
@@ -290,6 +303,8 @@ export function resolveSatisfactionConcern(state: SatisfactionState, concernId: 
   if (!concern || concern.status === 'resolved') return false
   concern.status = 'resolved'
   if (!concern.sourceEventIds.includes(sourceEventId)) concern.sourceEventIds.push(sourceEventId)
+  state.ledgers.relationship = markRelationshipRootResolved(state.ledgers.relationship, concern.id)
+  state.ledgers.relationship = markRelationshipRootResolved(state.ledgers.relationship, concern.rootCauseId)
   return true
 }
 
@@ -320,16 +335,18 @@ export function activeSatisfactionConcern(state: SatisfactionState, kind: Satisf
 
 export function addRelationshipContribution(
   state: SatisfactionState,
-  input: { sourceId: string; rootId: string; points: number; eventId: string; reasonCodes?: string[] },
+  input: { sourceId: string; rootId: string; points: number; eventId: string; reasonCodes?: string[]; resolved?: boolean },
 ): boolean {
   const before = state.score
-  const result = addAmbitionContribution(state.ledgers.relationship, input.sourceId, input.points, input.rootId)
+  const hasOpenRoot = state.concerns.some(concern =>
+    concern.status !== 'resolved' && (concern.id === input.rootId || concern.rootCauseId === input.rootId))
+  const resolved = input.resolved ?? !(input.points < 0 && hasOpenRoot)
+  const result = addAmbitionContribution(state.ledgers.relationship, input.sourceId, input.points, input.rootId, { resolved })
   if (!result.changed) return false
   state.ledgers.relationship = result.ledger
   state.revision++
   recomputeSatisfaction(state)
   pushHistory(state, input.eventId, before, input.reasonCodes ?? ['relationship-event'])
-  nextBand(state)
   return true
 }
 
@@ -344,7 +361,6 @@ export function addAmbitionContributionToSatisfaction(
   state.revision++
   recomputeSatisfaction(state)
   pushHistory(state, input.eventId, before, input.reasonCodes ?? ['ambition-event'])
-  nextBand(state)
   return true
 }
 
@@ -400,6 +416,9 @@ export function settleSatisfactionMatch(previous: SatisfactionState, event: Sati
   state.factors.results = round(clamp(0.8 * state.factors.results + weight * delta, -8, 8))
 
   const minuteShare = event.participation === 'eligible' && played !== null && available !== null ? played / available : null
+  if (event.participation === 'exempt') {
+    state.exemptAppearances = [...(state.exemptAppearances ?? []), { matchId: event.id }].slice(-10)
+  }
   if (minuteShare !== null) {
     state.appearances.push({ matchId: event.id, minuteShare })
     state.appearances = state.appearances.slice(-10)
@@ -427,9 +446,6 @@ export function settleSatisfactionMatch(previous: SatisfactionState, event: Sati
     }
   }
 
-  state.ledgers.ambition = advanceAmbition(state.ledgers.ambition, event.id).ledger
-  state.ledgers.relationship = advanceAmbition(state.ledgers.relationship, event.id).ledger
-
   for (const promise of state.promises.playingTime) {
     if (promise.status !== 'active') continue
     const result = recordPromisedAppearance(promise, {
@@ -442,16 +458,62 @@ export function settleSatisfactionMatch(previous: SatisfactionState, event: Sati
     const index = state.promises.playingTime.indexOf(promise)
     state.promises.playingTime[index] = result.promise
     if (result.promise.status === 'fulfilled' || result.promise.status === 'breached') {
+      if (result.promise.status === 'fulfilled' && result.promise.concernId) {
+        resolveSatisfactionConcern(state, result.promise.concernId, `promise:${result.promise.id}`)
+      } else if (result.promise.status === 'breached' && result.promise.concernId) {
+        const concern = state.concerns.find(item => item.id === result.promise.concernId)
+        if (concern && concern.status !== 'resolved') {
+          concern.status = 'open'
+          delete concern.activePromiseId
+          concern.respondByMatchSequence = sequence + 2
+          concern.escalationApplied = false
+          const evId = `promise:${result.promise.id}:breached`
+          if (!concern.sourceEventIds.includes(evId)) concern.sourceEventIds.push(evId)
+        }
+      }
       addRelationshipContribution(state, {
         sourceId: `promise:${result.promise.id}:${result.promise.status}`,
         rootId: result.promise.concernId ?? result.promise.id,
         points: result.promise.status === 'fulfilled' ? 4 : -10,
         eventId: `promise:${result.promise.id}:${result.promise.status}`,
         reasonCodes: [result.promise.status === 'fulfilled' ? 'promise-fulfilled' : 'promise-breached'],
+        resolved: result.promise.status === 'fulfilled',
       })
-      if (result.promise.concernId) resolveSatisfactionConcern(state, result.promise.concernId, `promise:${result.promise.id}`)
     }
   }
+
+  for (const promise of state.promises.renewals) {
+    if (promise.status !== 'active' || promise.deadlineMatchSequence === undefined || sequence < promise.deadlineMatchSequence) continue
+    const index = state.promises.renewals.indexOf(promise)
+    state.promises.renewals[index] = { ...promise, status: 'breached', signedEventId: `renewal-expired:${event.id}` }
+    const concern = promise.concernId ? state.concerns.find(item => item.id === promise.concernId) : undefined
+    if (concern && concern.status !== 'resolved') {
+      concern.status = 'open'
+      delete concern.activePromiseId
+      concern.respondByMatchSequence = sequence + 2
+      concern.escalationApplied = false
+      const evId = `renewal:${promise.id}:expired`
+      if (!concern.sourceEventIds.includes(evId)) concern.sourceEventIds.push(evId)
+    }
+    addRelationshipContribution(state, {
+      sourceId: `renewal:${promise.id}:breached`,
+      rootId: promise.concernId ?? promise.id,
+      points: -10,
+      eventId: `renewal:${promise.id}:breached`,
+      reasonCodes: ['promise-breached'],
+      resolved: false,
+    })
+  }
+
+  for (const concern of state.concerns) {
+    if (concern.status === 'discussing' && concern.explainedUntilMatchSequence !== undefined && sequence >= concern.explainedUntilMatchSequence && !concern.activePromiseId) {
+      concern.status = 'open'
+      concern.respondByMatchSequence = Math.max(concern.respondByMatchSequence, sequence + 1)
+    }
+  }
+
+  state.ledgers.ambition = advanceAmbition(state.ledgers.ambition, event.id).ledger
+  state.ledgers.relationship = advanceAmbition(state.ledgers.relationship, event.id).ledger
 
   recomputeSatisfaction(state)
   updateSatisfactionTransferRequest(state)
@@ -461,6 +523,7 @@ export function settleSatisfactionMatch(previous: SatisfactionState, event: Sati
     ...(minuteShare === null ? [] : [`minute-share:${round(minuteShare)}`]),
   ])
   nextBand(state)
+  state.criticalStreak = state.band === 'critical' ? (state.criticalStreak ?? 0) + 1 : 0
   validateSatisfaction(state)
   return { state, changed: true }
 }

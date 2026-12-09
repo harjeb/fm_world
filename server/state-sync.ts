@@ -544,8 +544,8 @@ export function deepEqual(a: unknown, b: unknown, ignoreKeys?: ReadonlySet<strin
   return countA === countB
 }
 
-const AI_TEAM_STRIP_KEYS = new Set(['condition', 'energy'])
-const PUBLIC_PLAYER_IGNORE_KEYS = new Set(['condition', 'energy', 'recoveryAt', 'energyAt'])
+const AI_TEAM_STRIP_KEYS = new Set(['condition', 'energy', 'unhappy'])
+const PUBLIC_PLAYER_IGNORE_KEYS = new Set(['condition', 'energy', 'recoveryAt', 'energyAt', 'unhappy'])
 
 /** 比较两份球队阵容是否一致，区分“含体能的完全一致”与“公开可见字段一致”。 */
 export function compareTeamPlayers(a: readonly Player[], b: readonly Player[]): { anyChanged: boolean; publicChanged: boolean } {
@@ -572,6 +572,11 @@ export function projectAiTeam(team: AITeam, slim: boolean): AITeam {
     for (const [key, value] of Object.entries(player)) {
       if (AI_TEAM_STRIP_KEYS.has(key)) continue
       if (slim && (key === 'recoveryAt' || key === 'energyAt' || key === 'ceilings' || key === 'pa' || key === 'positionProfile' || key === 'contract' || key === 'history')) continue
+      if (key === 'contract' && value && typeof value === 'object') {
+        const { promise: _ignored, ...rest } = value as Record<string, unknown>
+        out[key] = rest
+        continue
+      }
       out[key] = value
     }
     if (slim) {

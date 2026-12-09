@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   SATISFACTION_EFFECTS_VERSION,
   SATISFACTION_EFFECT_THRESHOLD,
@@ -24,12 +24,18 @@ afterEach(() => {
   setSatisfactionVarianceEnabled(false)
   setSatisfactionExecutionEnabled(true)
 })
+afterAll(() => {
+  setSatisfactionExecutionEnabled(false)
+  setSatisfactionVarianceEnabled(false)
+})
 
 describe('satisfaction match effects', () => {
   it('only creates bounded effects below 55 and never grants a high-satisfaction bonus', () => {
     expect(SATISFACTION_EFFECT_THRESHOLD).toBe(55)
     expect(satisfactionEffectForScore(70)).toBeUndefined()
     expect(satisfactionEffectForScore(55)).toBeUndefined()
+    expect(satisfactionEffectForScore(40)!.varianceBudget).toBe(0)
+    setSatisfactionVarianceEnabled(true)
     const mid = satisfactionEffectForScore(40)!
     expect(mid.executionPenalty).toBeCloseTo(0.03 * 15 / 55, 4)
     expect(mid.varianceBudget).toBeCloseTo(0.02 * 15 / 55, 4)
@@ -46,6 +52,7 @@ describe('satisfaction match effects', () => {
   })
 
   it('adjusts one probability locally and clamps the combined budget', () => {
+    setSatisfactionVarianceEnabled(true)
     const effect = satisfactionEffectForScore(0)!
     expect(satisfactionProbability(0.6, undefined, -1)).toBe(0.6)
     expect(satisfactionProbability(0.6, effect, -1)).toBeCloseTo(0.6 * 0.95, 10)
@@ -53,6 +60,7 @@ describe('satisfaction match effects', () => {
     expect(satisfactionProbability(0.6, effect, 1)).toBeCloseTo(0.6 * 0.99, 10)
     expect(satisfactionProbability(1.2, effect, 0, 0.05, 0.97)).toBeLessThanOrEqual(0.97)
     expect(satisfactionProbability(0.01, effect, -1, 0.05, 0.97)).toBe(0.05)
+    expect(satisfactionProbability(0, effect, -1, 0.05, 0.97)).toBe(0)
   })
 
   it('creates a snapshot only for players below 55', () => {
@@ -71,11 +79,12 @@ describe('satisfaction match effects', () => {
   })
 
   it('uses an independent named RNG for variance and is disabled by default', () => {
-    const player = { id: 'p1', sourceId: 'p1', satisfaction: satisfactionEffectForScore(10) } as MatchPlayerState
     expect(satisfactionVarianceEnabled()).toBe(false)
-    const first = satisfactionVariance(1234, player, 'pass', 7)
-    expect(first).toBeUndefined()
+    const withoutVariance = { id: 'p1', sourceId: 'p1', satisfaction: satisfactionEffectForScore(10) } as MatchPlayerState
+    expect(satisfactionVariance(1234, withoutVariance, 'pass', 7)).toBeUndefined()
     setSatisfactionVarianceEnabled(true)
+    expect(satisfactionVariance(1234, withoutVariance, 'pass', 7)).toBeUndefined()
+    const player = { id: 'p1', sourceId: 'p1', satisfaction: satisfactionEffectForScore(10) } as MatchPlayerState
     const a = satisfactionVariance(1234, player, 'pass', 7)!
     const b = satisfactionVariance(1234, player, 'pass', 7)!
     const c = satisfactionVariance(1234, player, 'shot', 7)!
@@ -83,6 +92,8 @@ describe('satisfaction match effects', () => {
     expect(a).toBeGreaterThanOrEqual(-1)
     expect(a).toBeLessThanOrEqual(1)
     expect(a).not.toBe(c)
+    setSatisfactionVarianceEnabled(false)
+    expect(satisfactionVariance(1234, player, 'pass', 7)).toBe(a)
     expect(satisfactionVariance(1234, { ...player, satisfaction: undefined } as MatchPlayerState, 'pass', 7)).toBeUndefined()
   })
 

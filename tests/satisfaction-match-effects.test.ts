@@ -93,7 +93,7 @@ describe('satisfaction match snapshot', () => {
     const started = startLeagueMatch(game)
     expect(started.ok, started.error).toBe(true)
     const engine = PesEngine.restore(game.activeMatch!.engineState as MatchState)
-    const side = engine.state.teams[0].players.some(player => player.id === outId) ? 'home' : 'away'
+    const side = engine.state.teams[0].players.some(player => player.sourceId === outId) ? 'home' : 'away'
     const result = engine.substitute(`${side}:${outId}`, `${side}:${inId}`, side)
     expect(result.ok, result.error).toBe(true)
     const incoming = playersOf(engine.state).find(player => player.sourceId === inId)!

@@ -339,9 +339,9 @@ function rotateTiredStarters(
 function preservedExtras(
   previous: LineupLike | undefined,
   formationId: FormationId,
-): Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout' | 'setPiecePlan'> {
+): Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout' | 'setPiecePlan' | 'setPieceRoutines'> {
   if (!previous) return {}
-  const extras: Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout' | 'setPiecePlan'> = {}
+  const extras: Pick<Lineup, 'customPositions' | 'slotPositions' | 'slotPreferences' | 'presets' | 'tacticalStyle' | 'tacticalInstructions' | 'matchPlan' | 'backupTactics' | 'matchPlanRules' | 'autoShout' | 'setPiecePlan' | 'setPieceRoutines'> = {}
   if (previous.customPositions && previous.formationId === formationId) {
     const spots = Object.fromEntries(Object.entries(previous.customPositions).map(([slotId, spot]) => [slotId, { ...spot }]))
     if (Object.keys(spots).length) extras.customPositions = spots
@@ -360,6 +360,7 @@ function preservedExtras(
   if (previous.backupTactics?.length) extras.backupTactics = structuredClone(previous.backupTactics)
   if (previous.matchPlanRules?.length) extras.matchPlanRules = structuredClone(previous.matchPlanRules)
   if (previous.setPiecePlan) extras.setPiecePlan = structuredClone(previous.setPiecePlan)
+  if (previous.setPieceRoutines) extras.setPieceRoutines = structuredClone(previous.setPieceRoutines)
   if (previous.autoShout) extras.autoShout = true
   if (previous.presets?.length) extras.presets = structuredClone(previous.presets)
   return extras
@@ -430,7 +431,7 @@ export function rememberLineupPositions(roster: Player[], lineup: Lineup): void 
     if (normPref) customPreferencesByPlayer.set(player, normPref)
     else customPreferencesByPlayer.delete(player)
   }
-  if (lineup.customPositions || lineup.slotPositions || lineup.slotPreferences || lineup.presets?.length || lineup.tacticalStyle || lineup.tacticalInstructions || lineup.matchPlan || lineup.backupTactics?.length || lineup.matchPlanRules?.length || lineup.autoShout) {
+  if (lineup.customPositions || lineup.slotPositions || lineup.slotPreferences || lineup.presets?.length || lineup.tacticalStyle || lineup.tacticalInstructions || lineup.matchPlan || lineup.backupTactics?.length || lineup.matchPlanRules?.length || lineup.setPiecePlan || lineup.setPieceRoutines || lineup.autoShout) {
     const players = lineup.starters.flatMap((starter) => playerById(roster, starter.playerId) ?? [])
     const entry: LineupLike & { players: Player[] } = {
       players,
@@ -443,6 +444,8 @@ export function rememberLineupPositions(roster: Player[], lineup: Lineup): void 
       matchPlan: lineup.matchPlan,
       backupTactics: lineup.backupTactics ? structuredClone(lineup.backupTactics) : undefined,
       matchPlanRules: lineup.matchPlanRules ? structuredClone(lineup.matchPlanRules) : undefined,
+      ...(lineup.setPiecePlan ? { setPiecePlan: structuredClone(lineup.setPiecePlan) } : {}),
+      ...(lineup.setPieceRoutines ? { setPieceRoutines: structuredClone(lineup.setPieceRoutines) } : {}),
       ...(lineup.autoShout ? { autoShout: true } : {}),
       presets: lineup.presets ? structuredClone(lineup.presets) : undefined,
     }
@@ -727,6 +730,8 @@ export function applyTacticPreset(lineup: Lineup, id: string): Lineup | null {
   if (lineup.presets?.length) next.presets = structuredClone(lineup.presets)
   if (!next.backupTactics?.length && lineup.backupTactics?.length) next.backupTactics = structuredClone(lineup.backupTactics)
   if (!next.matchPlanRules?.length && lineup.matchPlanRules?.length) next.matchPlanRules = structuredClone(lineup.matchPlanRules)
+  if (!next.setPiecePlan && lineup.setPiecePlan) next.setPiecePlan = structuredClone(lineup.setPiecePlan)
+  if (!next.setPieceRoutines && lineup.setPieceRoutines) next.setPieceRoutines = structuredClone(lineup.setPieceRoutines)
   return next
 }
 

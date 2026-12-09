@@ -40,7 +40,7 @@ import { commentLog, commentPossession, restoreCommentary } from './commentary.t
 import { chooseShotFoot, chooseShotTarget, shotAimPoint, shotPositionText, shotTargetText } from './shooting.ts'
 import { GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, buildMatchTeam, opponentSide } from './team.ts'
 import { evaluateMatchPlan } from '../pes/match-plan.ts'
-import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
+import { abstractDeliveryGeometry, cornerDeliveryNote, deliverySpotByTarget, effectivePenaltyPlan, orderShootoutWithPlan, resolvePlannedTaker, type CornerDelivery, type DeliveryTarget, type FreeKickTarget } from '../pes/set-piece-plan.ts'
 import {
   activeRoutineFor,
   freeKickKindFor,
@@ -584,6 +584,7 @@ export class MatchEngine {
     let taker: MatchPlayerState | null = null
     let target: MatchPlayerState | null = null
     let delivery = { x: sp.x, y: sp.y }
+    let cornerNote = ''
     if (type === 'kickoff') {
       taker = this.pickTaker(team, 'pass', sp.x, sp.y)
       target = taker ? this.pickSafeOutlet(team, taker) : null
@@ -598,26 +599,33 @@ export class MatchEngine {
       const routineData = this.routineFor(team, sp, 'corner')
       const planned = this.routineTaker(team, routineData)
         ?? resolvePlannedTaker(team.players.filter((player) => player.onPitch), plan?.takerId, (player) => player.position === 'GK')
-      const short = routineData ? routineData.deployment.delivery === 'short' : plan?.delivery === 'short'
+      const short = routineData ? routineData.preview.delivery === 'short' : plan?.delivery === 'short'
       taker = planned ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
       if (short) {
         // 短角配合：不往禁区传中，改成一脚短交重新组织（放弃一次传中机会）。
         mode = 'pass'
-        target = taker ? this.nearestTeammate(team, taker) : null
+        const plannedShort = routineData?.preview.shortReceiverId
+          ? team.players.find(p => p.onPitch && p.id !== taker?.id && p.sourceId === routineData.preview.shortReceiverId)
+          : undefined
+        target = taker ? (plannedShort ?? this.nearestTeammate(team, taker)) : null
+        cornerNote = '短角配合'
       } else {
         const targetFromRoutine = this.routineTarget(routineData)
         const rawTarget = targetFromRoutine ?? (plan?.delivery ?? 'auto')
         const targetCorner: DeliveryTarget = rawTarget === 'auto' || rawTarget === 'short' ? 'penalty_spot' : rawTarget
         delivery = deliverySpotByTarget(targetCorner, abstractDeliveryGeometry(gx, dir as 1 | -1, GOAL_Y, sp.y, 8, PITCH_WIDTH))
         mode = 'cross'
+        cornerNote = cornerDeliveryNote(targetFromRoutine ?? plan?.delivery)
       }
     } else if (type === 'free_kick') {
       const fk = team.setPiecePlan?.freeKicks
       const routineData = this.routineFor(team, sp, 'fk')
       const dist = distance(sp, { x: gx, y: GOAL_Y })
       const inShotRange = dist < FREE_KICK_SHOT_RANGE && Math.abs(sp.y - GOAL_Y) < 22
-      const inCrossRange = dist < FREE_KICK_DELIVERY_RANGE
-      const routineDelivery = routineData?.deployment.delivery
+      const routineDelivery = routineData?.preview.delivery
+      const allowDeepCross = routineData?.routine.kind === 'deep_fk'
+        && (routineDelivery === 'inswing' || routineDelivery === 'outswing' || routineData.deployment.target !== 'auto')
+      const inCrossRange = dist < (allowDeepCross ? 68 : FREE_KICK_DELIVERY_RANGE)
       if (routineData) {
         mode = routineDelivery === 'short'
           ? 'pass'
@@ -638,10 +646,15 @@ export class MatchEngine {
       taker = planned ?? this.pickTaker(team, mode === 'shot' ? 'shoot' : mode === 'cross' ? 'cross' : 'pass', sp.x, sp.y, true)
       if (mode === 'shot') delivery = { x: gx, y: GOAL_Y }
       else if (mode === 'cross') delivery = this.setPieceDeliveryPoint(team, sp, this.routineTarget(routineData) ?? fk?.crossTarget)
-      else target = taker ? this.pickSafeOutlet(team, taker) : null
+      else {
+        const plannedShort = routineDelivery === 'short' && routineData?.preview.shortReceiverId
+          ? team.players.find(p => p.onPitch && p.id !== taker?.id && p.sourceId === routineData.preview.shortReceiverId)
+          : undefined
+        target = taker ? (plannedShort ?? this.pickSafeOutlet(team, taker)) : null
+      }
     } else {
       mode = 'shot'
-      const planned = resolvePlannedTaker(team.players.filter((player) => player.onPitch), team.setPiecePlan?.penalties?.takerId, (player) => player.position === 'GK')
+      const planned = resolvePlannedTaker(team.players.filter((player) => player.onPitch), effectivePenaltyPlan(team)?.takerId, (player) => player.position === 'GK')
       taker = planned ?? this.pickTaker(team, 'shoot', gx - dir * 12, GOAL_Y)
       delivery = { x: gx, y: GOAL_Y }
     }
@@ -697,7 +710,6 @@ export class MatchEngine {
     this.state.ball = { x: sp.x, y: sp.y, ownerId: null, justReceived: false }
     action.targets = this.buildSetPieceTargets(action, team, opp)
     action.targetsAt = start
-    const cornerNote = type === 'corner' ? cornerDeliveryNote(team.setPiecePlan?.corners?.delivery) : ''
     const note = type === 'kickoff' ? `${team.name} 在中圈开球。`
       : type === 'throw_in' ? `${team.name} 获得界外球。`
         : type === 'goal_kick' ? `${team.name} 门将开球门球。`
@@ -721,7 +733,8 @@ export class MatchEngine {
       targets[player.id] = this.desiredTarget(player, player.side === team.side, ownTeam, otherTeam, taker ?? player, choice, presser, marking)
     }
     if (taker) targets[taker.id] = { x: sp.x, y: sp.y }
-    if (sp.type === 'corner' || (sp.type === 'free_kick' && sp.mode === 'cross')) {
+    const hasV2 = !!(team.setPieceRoutines || opp.setPieceRoutines)
+    if (sp.type === 'corner' || (sp.type === 'free_kick' && (sp.mode === 'cross' || hasV2))) {
       const gx = goalXOf(team.side)
       const dir = dirOf(team.side)
       const routineData = this.routineFor(team, sp, sp.type === 'corner' ? 'corner' : 'fk', 'attack', taker?.sourceId)
@@ -730,16 +743,16 @@ export class MatchEngine {
       if (routineData) {
         for (const assignment of routineData.preview.assignments) {
           const player = bySource.get(assignment.playerId)
-          if (!player) continue
+          if (!player || (taker && player.id === taker.id)) continue
           targets[player.id] = {
-            x: clamp(dir > 0 ? assignment.anchor.x * PITCH_LENGTH : (1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
-            y: clamp(assignment.anchor.y * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
+            x: clamp((dir > 0 ? assignment.anchor.x : 1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
+            y: clamp((dir > 0 ? assignment.anchor.y : 1 - assignment.anchor.y) * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
           }
         }
       }
       const attackers = team.players.filter((player) => player.onPitch && player.position !== 'GK').sort((a, b) => b.attrs.heading - a.attrs.heading)
       const defenders = opp.players.filter((player) => player.onPitch && player.position !== 'GK').sort((a, b) => b.attrs.heading - a.attrs.heading)
-      if (!routineData) attackers.slice(0, 3).forEach((player, index) => {
+      if (!routineData && (sp.type === 'corner' || sp.mode === 'cross')) attackers.slice(0, 3).forEach((player, index) => {
         targets[player.id] = { x: clamp(gx - dir * (7 + index * 2), 4, PITCH_LENGTH - 4), y: clamp(GOAL_Y + (index - 1) * 7, 20, 44) }
       })
       if (defenseData) {
@@ -749,15 +762,15 @@ export class MatchEngine {
           const player = defBySource.get(assignment.playerId)
           if (!player) continue
           targets[player.id] = {
-            x: clamp(defDir > 0 ? assignment.anchor.x * PITCH_LENGTH : (1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
-            y: clamp(assignment.anchor.y * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
+            x: clamp((defDir > 0 ? assignment.anchor.x : 1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
+            y: clamp((dir > 0 ? assignment.anchor.y : 1 - assignment.anchor.y) * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
           }
         }
-      } else defenders.slice(0, 4).forEach((player, index) => {
+      } else if (sp.type === 'corner' || sp.mode === 'cross') defenders.slice(0, 4).forEach((player, index) => {
         targets[player.id] = { x: clamp(gx - dir * (3 + index * 1.5), 3, PITCH_LENGTH - 3), y: clamp(GOAL_Y + (index - 1.5) * 6, 22, 42) }
       })
       const gk = this.teamGoalkeeper(opp)
-      if (gk) targets[gk.id] = { x: gx - dir, y: GOAL_Y }
+      if (gk && (sp.type === 'corner' || sp.mode === 'cross')) targets[gk.id] = { x: gx - dir, y: GOAL_Y }
     } else if (sp.type === 'penalty') {
       const gx = goalXOf(team.side)
       const dir = dirOf(team.side)
@@ -2885,14 +2898,17 @@ export class MatchEngine {
     } else if (sp.type === 'corner') {
       const plan = team.setPiecePlan?.corners
       const routineData = this.routineFor(team, sp, 'corner')
-      const short = routineData ? routineData.deployment.delivery === 'short' : plan?.delivery === 'short'
+      const short = routineData ? routineData.preview.delivery === 'short' : plan?.delivery === 'short'
       const taker = this.routineTaker(team, routineData) ?? this.plannedTaker(team, plan?.takerId) ?? this.pickTaker(team, short ? 'pass' : 'cross', sp.x, sp.y)
       if (taker) {
         this.moveRunnerToward(taker, sp.x, sp.y, time)
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
         if (short) {
           // 短角配合：放弃一次传中，一脚短交重新组织。
-          const target = this.nearestTeammate(team, taker)
+          const plannedShort = routineData?.preview.shortReceiverId
+            ? team.players.find(p => p.onPitch && p.id !== taker.id && p.sourceId === routineData.preview.shortReceiverId)
+            : undefined
+          const target = plannedShort ?? this.nearestTeammate(team, taker)
           this.log('setpiece', sp.teamSide, `${taker.name} 按部署短传开出角球。`, { playerId: taker.id })
           if (target) {
             const choice: ActionChoice = { kind: 'pass', type: 'short', targetId: target.id, point: target, label: '短角配合', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: 2 }
@@ -2900,8 +2916,8 @@ export class MatchEngine {
             entry = this.resolvePass(team, opp, taker, choice)
           }
         } else {
-          this.prepareCorner(team, opp, sp, time)
-          const note = cornerDeliveryNote(plan?.delivery)
+          this.prepareCorner(team, opp, sp, time, 'corner')
+          const note = cornerDeliveryNote(this.routineTarget(routineData) ?? plan?.delivery)
           this.log('setpiece', sp.teamSide, note ? `${taker.name} 按部署把角球发向${note}。` : `${taker.name} 主罚角球。`, { playerId: taker.id })
           // 批量路径没有球路帧，这里用同一个受风落点函数，保证和直播/回放一致。
           const landing = this.crossLanding({ x: sp.x, y: sp.y }, this.setPieceDeliveryPoint(team, sp, this.routineTarget(routineData) ?? plan?.delivery), team.weatherStage, !!team.weatherHomeAdvantage).to
@@ -2915,8 +2931,10 @@ export class MatchEngine {
       const routineData = this.routineFor(team, sp, 'fk')
       const distToGoal = distance(sp, { x: goalXOf(team.side), y: GOAL_Y })
       const autoDirect = distToGoal < (this.legacyRules ? 30 : FREE_KICK_SHOT_RANGE) && Math.abs(sp.y - GOAL_Y) < 22
-      const inCrossRange = !this.legacyRules && distToGoal < FREE_KICK_DELIVERY_RANGE
-      const routineDelivery = routineData?.deployment.delivery
+      const routineDelivery = routineData?.preview.delivery
+      const allowDeepCross = routineData?.routine.kind === 'deep_fk'
+        && (routineDelivery === 'inswing' || routineDelivery === 'outswing' || routineData.deployment.target !== 'auto')
+      const inCrossRange = !this.legacyRules && distToGoal < (allowDeepCross ? 68 : FREE_KICK_DELIVERY_RANGE)
       const mode: 'shot' | 'cross' | 'pass' = routineData
         ? routineDelivery === 'short' ? 'pass' : (routineDelivery === 'shot' || routineDelivery === 'auto') && autoDirect ? 'shot' : inCrossRange ? 'cross' : 'pass'
         : fk?.preference === 'pass'
@@ -2938,7 +2956,7 @@ export class MatchEngine {
           : this.nearestOutfielder(team, sp))
       if (taker) {
         this.moveRunnerToward(taker, sp.x, sp.y, time)
-        if (mode === 'cross') this.prepareCorner(team, opp, { ...sp }, time)
+        if (mode === 'cross' || team.setPieceRoutines || opp.setPieceRoutines) this.prepareCorner(team, opp, { ...sp }, time, 'fk')
         this.state.ball = { x: sp.x, y: sp.y, ownerId: taker.id, justReceived: false }
         this.log('setpiece', sp.teamSide, `${team.name} 获得任意球，${taker.name} 站在球前。`, { playerId: taker.id })
         const directChoice: ActionChoice = { kind: 'shoot', point: { x: goalXOf(team.side), y: GOAL_Y }, label: '任意球直接射门', estimatedP: 0.3, successValue: 1, failureValue: 0, estimatedTime: time }
@@ -2950,7 +2968,10 @@ export class MatchEngine {
           const point = this.setPieceDeliveryPoint(team, sp, this.routineTarget(routineData) ?? fk?.crossTarget)
           entry = this.deliverFreeKick(team, opp, taker, this.crossLanding(sp, point, team.weatherStage, !!team.weatherHomeAdvantage).to)
         } else {
-          const target = this.pickSafeOutlet(team, taker)
+          const plannedShort = routineDelivery === 'short' && routineData?.preview.shortReceiverId
+            ? team.players.find(p => p.onPitch && p.id !== taker.id && p.sourceId === routineData.preview.shortReceiverId)
+            : undefined
+          const target = plannedShort ?? this.pickSafeOutlet(team, taker)
           if (target) {
             const choice: ActionChoice = { kind: 'pass', type: 'short', targetId: target.id, point: target, label: '任意球', estimatedP: 0.85, successValue: 0, failureValue: 0, estimatedTime: 2 }
             this.moveAll(team, opp, taker, choice, time)
@@ -2960,7 +2981,7 @@ export class MatchEngine {
       }
       time = this.legacyRules ? 12 : 7
     } else if (sp.type === 'penalty') {
-      const taker = this.plannedTaker(team, team.setPiecePlan?.penalties?.takerId) ?? this.pickTaker(team, 'shoot', sp.x, sp.y)
+      const taker = this.plannedTaker(team, effectivePenaltyPlan(team)?.takerId) ?? this.pickTaker(team, 'shoot', sp.x, sp.y)
       if (taker) {
         this.moveRunnerToward(taker, goalXOf(team.side) - dirOf(team.side) * 12, GOAL_Y, time)
         const gk = this.teamGoalkeeper(opp)
@@ -3023,7 +3044,7 @@ export class MatchEngine {
     })
   }
 
-  private prepareCorner(team: MatchTeamState, opp: MatchTeamState, sp: SetPieceState, time = 6): void {
+  private prepareCorner(team: MatchTeamState, opp: MatchTeamState, sp: SetPieceState, time = 6, type: 'corner' | 'fk' = 'corner'): void {
     const attacking = team.players
       .filter((player) => player.onPitch && player.position !== 'GK')
       .sort((a, b) => b.attrs.heading - a.attrs.heading)
@@ -3032,17 +3053,50 @@ export class MatchEngine {
       .sort((a, b) => b.attrs.heading - a.attrs.heading)
     const gx = goalXOf(team.side)
     const dir = dirOf(team.side)
-    // 定位球站位也靠跑：6–7 秒够从附近跑到禁区，不再把人瞬移进禁区。
-    attacking.slice(0, 3).forEach((player, index) => {
-      this.moveRunnerToward(player, clamp(gx - dir * (7 + index * 2), 4, PITCH_LENGTH - 4), clamp(GOAL_Y + (index - 1) * 7, 20, 44), time)
-    })
-    defenders.slice(0, 4).forEach((player, index) => {
-      this.moveRunnerToward(player, clamp(gx - dir * (3 + index * 1.5), 3, PITCH_LENGTH - 3), clamp(GOAL_Y + (index - 1.5) * 6, 22, 42), time)
-    })
+    const defDir = dirOf(opp.side)
+    const routineData = this.routineFor(team, sp, type)
+    const defenseData = this.routineFor(opp, sp, type, 'defend')
+    if (routineData) {
+      const bySource = new Map(team.players.filter(player => player.onPitch).map(player => [player.sourceId, player]))
+      for (const assignment of routineData.preview.assignments) {
+        const player = bySource.get(assignment.playerId)
+        if (!player || player.sourceId === routineData.preview.takerId) continue
+        this.moveRunnerToward(
+          player,
+          clamp((dir > 0 ? assignment.anchor.x : 1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
+          clamp((dir > 0 ? assignment.anchor.y : 1 - assignment.anchor.y) * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
+          time,
+        )
+      }
+    } else {
+      // 定位球站位也靠跑：6–7 秒够从附近跑到禁区，不再把人瞬移进禁区。
+      attacking.slice(0, 3).forEach((player, index) => {
+        this.moveRunnerToward(player, clamp(gx - dir * (7 + index * 2), 4, PITCH_LENGTH - 4), clamp(GOAL_Y + (index - 1) * 7, 20, 44), time)
+      })
+    }
+    if (defenseData) {
+      const defBySource = new Map(opp.players.filter(player => player.onPitch).map(player => [player.sourceId, player]))
+      for (const assignment of defenseData.preview.assignments) {
+        const player = defBySource.get(assignment.playerId)
+        if (!player) continue
+        this.moveRunnerToward(
+          player,
+          clamp((defDir > 0 ? assignment.anchor.x : 1 - assignment.anchor.x) * PITCH_LENGTH, 3, PITCH_LENGTH - 3),
+          clamp((dir > 0 ? assignment.anchor.y : 1 - assignment.anchor.y) * PITCH_WIDTH, 2, PITCH_WIDTH - 2),
+          time,
+        )
+      }
+    } else {
+      defenders.slice(0, 4).forEach((player, index) => {
+        this.moveRunnerToward(player, clamp(gx - dir * (3 + index * 1.5), 3, PITCH_LENGTH - 3), clamp(GOAL_Y + (index - 1.5) * 6, 22, 42), time)
+      })
+    }
     const gk = this.teamGoalkeeper(opp)
     if (gk) this.moveRunnerToward(gk, gx - dir * 1, GOAL_Y, time)
-    sp.x = gx - dir * 1.5
-    sp.y = sp.y < GOAL_Y ? 2 : PITCH_WIDTH - 2
+    if (type === 'corner') {
+      sp.x = gx - dir * 1.5
+      sp.y = sp.y < GOAL_Y ? 2 : PITCH_WIDTH - 2
+    }
   }
 
   private pickTaker(team: MatchTeamState, mode: 'pass' | 'cross' | 'shoot', x: number, y: number, freeKick = false): MatchPlayerState | null {
@@ -3079,26 +3133,32 @@ export class MatchEngine {
     return best
   }
 
-  private routineSide(sp: { y: number }): RoutineSide {
-    return sp.y < GOAL_Y ? 'left' : 'right'
+  private routineSide(sp: { y: number }, attDir: number): RoutineSide {
+    return (sp.y - GOAL_Y) * attDir < 0 ? 'left' : 'right'
   }
 
   private routineFor(team: MatchTeamState, sp: { x: number; y: number }, type: 'corner' | 'fk', phase: 'attack' | 'defend' = 'attack', autoTakerId?: string): { routine: Routine; deployment: RoutineDeployment; preview: ResolvedRoutine } | undefined {
     if (!team.setPieceRoutines) return undefined
-    const gx = goalXOf(team.side)
+    const attacking = phase === 'attack' ? team : this.getOpponent(team.side)
+    const gx = goalXOf(attacking.side)
+    const attDir = dirOf(attacking.side)
     const kind: RoutineKind = type === 'corner'
       ? 'corner'
       : freeKickKindFor(distance(sp, { x: gx, y: GOAL_Y }), Math.abs(sp.y - GOAL_Y), !this.legacyRules)
-    const side = this.routineSide(sp)
+    const side = this.routineSide(sp, attDir)
     const routine = activeRoutineFor(team.setPieceRoutines, kind, phase, side)
     if (!routine) return undefined
     const candidates = team.players
       .filter(player => player.onPitch && player.position !== 'GK')
       .map(player => ({ id: player.sourceId, name: player.name, metrics: metricsForPlayer(player) }))
+    const opponentCounterCount = phase === 'attack'
+      ? this.getOpponent(team.side).players.filter(player => player.onPitch && player.position !== 'GK' && progressOf(player.side, player.x) > 0.5).length
+      : Math.max(0, attacking.players.filter(player => player.onPitch && player.position !== 'GK' && progressOf(player.side, player.x) > 0.6).length - 4)
     const preview = resolveSetPieceDeployment(routine, candidates, {
       side,
       ...(phase === 'attack' ? { autoTakerId: autoTakerId ?? candidates[0]?.id } : {}),
-      opponentCounterCount: this.getOpponent(team.side).players.filter(player => player.onPitch && player.position !== 'GK' && progressOf(player.side, player.x) > 0.5).length,
+      opponentCounterCount,
+      shortReceiverAvailable: candidates.length > 1,
     })
     return { routine, deployment: routine.sides[side], preview }
   }
@@ -3293,7 +3353,7 @@ export class MatchEngine {
     const side = state.current
     const team = this.getTeam(side)
     const gk = this.teamGoalkeeper(this.getOpponent(side))
-    const takers = orderShootoutWithPlan(this.kernel.shootoutOrder(team), team.setPiecePlan?.penalties?.shootoutOrder)
+    const takers = orderShootoutWithPlan(this.kernel.shootoutOrder(team), effectivePenaltyPlan(team)?.shootoutOrder)
     const index = side === 'home' ? state.attemptsHome : state.attemptsAway
     const taker = takers[index % takers.length]
     if (!taker) {

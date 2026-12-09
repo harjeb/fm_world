@@ -433,7 +433,7 @@ export class SettlementKernel {
     const p = satisfactionProbability(
       clamp(sigmoid(logit(p0) + (a - d + c) / 30) + this.passTraitDelta(carrier, main, type, pressure, dist) + agePassDelta, 0.05, 0.97),
       carrier.satisfaction,
-      this.hooks.satisfactionVariance?.(carrier, 'pass'),
+      markSkills ? this.hooks.satisfactionVariance?.(carrier, 'pass') : undefined,
       0.05,
       0.97,
     )
@@ -607,10 +607,11 @@ export class SettlementKernel {
       }
     }
     const divisor = this.hooks.simV2 ? 22 : 30
+    const dribbleVariance = markSkills ? this.hooks.satisfactionVariance?.(carrier, 'dribble') : undefined
     const p = satisfactionProbability(
       clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95),
       carrier.satisfaction,
-      this.hooks.satisfactionVariance?.(carrier, 'dribble'),
+      dribbleVariance,
       floor,
       0.95,
     )
@@ -622,7 +623,7 @@ export class SettlementKernel {
     const boostedP = satisfactionProbability(
       clamp(sigmoid(logit(0.72) + (a - d + c) / divisor) + traitDelta + ageDribbleDelta, floor, 0.95),
       carrier.satisfaction,
-      this.hooks.satisfactionVariance?.(carrier, 'dribble'),
+      dribbleVariance,
       floor,
       0.95,
     )
@@ -1233,7 +1234,7 @@ export class SettlementKernel {
       goalGiven = satisfactionProbability(
         goalGiven,
         shooter.satisfaction,
-        this.hooks.satisfactionVariance?.(shooter, 'shot'),
+        markSkills ? this.hooks.satisfactionVariance?.(shooter, 'shot') : undefined,
         0.05,
         noKeeper || chance.type === 'open_goal' ? 1 : 0.95,
       )

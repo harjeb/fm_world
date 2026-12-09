@@ -66,6 +66,7 @@ function summarize(config: Config) {
     const seed = baseSeed + i * 7919
     const home = { ...baseHome, ...(effects ? { satisfactionEffects: effects } : {}) }
     const engine = new PesEngine({ seed, home, away: baseAway, knockout: false, durationSeconds: 900, offside: true, noInjuries: true })
+    const initialSnapshot = i === 0 ? engine.serialize() : null
     const state = engine.simulate()
     const score = state.score
     goalsFor += score.home
@@ -78,8 +79,8 @@ function summarize(config: Config) {
     passes += state.stats.home.passes
     passesCompleted += state.stats.home.passesCompleted
     shots += state.stats.home.shots
-    if (i === 0) {
-      const restored = PesEngine.restore(engine.serialize())
+    if (i === 0 && initialSnapshot) {
+      const restored = PesEngine.restore(initialSnapshot)
       const replay = restored.simulate()
       replayConsistent = replay.score.home === score.home && replay.score.away === score.away
     }
