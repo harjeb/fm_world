@@ -592,7 +592,7 @@ export function routeLabel(routeId: RouteId | null | undefined): string {
   if (!routeId || !ROUTE_LABELS[routeId]) return ''
   const label = ROUTE_LABELS[routeId]
   const effect = ROUTE_EFFECT_DESC[routeId]
-  return `<span class="tag info tip" ${tipAttrs(`球风烙印 · ${label}`, `${effect}（随角色卡装备同步生效，不占 4+2 技能槽）`)}>烙印 · ${esc(label)}</span>`
+  return `<span class="tag info tip" ${tipAttrs(`球风烙印 · ${label}`, `专属效果：${effect}\n机制说明：随角色卡装备同步生效，不占 4+2 技能槽；选定 S5 新风格烙印后改用新烙印效果。`, { tone: 'info' })}>烙印 · ${esc(label)}</span>`
 }
 
 /**

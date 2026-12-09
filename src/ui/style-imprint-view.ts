@@ -7,6 +7,7 @@ import {
   STYLE_IMPRINT_SEASON,
   styleImprintRoute,
   styleImprintTier,
+  type StyleImprint,
   type StyleImprintGain,
   type StyleImprintId,
 } from '../game/style-imprint.ts'
@@ -110,8 +111,28 @@ const effectHints: Record<NonNullable<Player['styleImprint']>['id'], string> = {
   'layoff-wall': '金→彩：背身接球时第一脚触球 +2；3 秒内首脚短传回做时，传球 +4.5 → +5.5。',
 }
 
-function imprintDescription(id: StyleImprintId): string {
-  return `${styleImprintRoute(id).name}：${actionHints[id]}\n${effectHints[id]}\n完成对应动作 +${styleImprintRoute(id).xpPerAction} 经验；正式比赛出场也可获得经验。80 经验升金，240 经验升彩。\n数值为对应动作的有效评分增量，并非永久属性或成功率。`
+function imprintStatusLine(imprint: StyleImprint): string {
+  const tier = styleImprintTier(imprint.xp)
+  if (tier === 'rainbow') return `七彩满级 ${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP} XP（+5.5 满档生效 · 身价 +6%）`
+  if (tier === 'gold') return `黄金已激活 ${imprint.xp}/${STYLE_IMPRINT_MAX_XP} XP（+4.5 生效中 · 身价 +3%，距七彩差 ${STYLE_IMPRINT_MAX_XP - imprint.xp} XP）`
+  return `修习中 ${imprint.xp}/${STYLE_IMPRINT_GOLD_XP} XP（满 80 升金后开始生效，还差 ${STYLE_IMPRINT_GOLD_XP - imprint.xp} XP）`
+}
+
+function imprintDescription(id: StyleImprintId, imprint?: StyleImprint): string {
+  const route = styleImprintRoute(id)
+  const tier = imprint ? styleImprintTier(imprint.xp) : null
+  const lines: string[] = []
+  if (imprint) lines.push(`当前进度：${imprintStatusLine(imprint)}`)
+  lines.push(`${route.name}：${actionHints[id]}`)
+  lines.push(`专项加成：${effectHints[id]}`)
+  lines.push(
+    tier === 'learning'
+      ? '提升幅度：修习期（0–79）暂不加实战评分；达到 80 升金即开始生效，触发时约等于半本～一本银/金技能书（常见局面成功率 +2.5%～+5%）。'
+      : '提升幅度：仅在触发瞬间为对应动作叠加临时属性评分（约等于多带半本～一本金/彩技能书，局面成功率约 +2.5%～+5%），升金/升彩另 +3% / +6% 身价。',
+  )
+  lines.push(`经验规则：正式联赛/杯赛（含外租）出场 ≥45 分钟保底 +8 XP（≥5 分钟 +5），成功做出该动作 +${route.xpPerAction} XP，单场封顶 20 XP；80 升金、240 满级七彩。`)
+  lines.push('机制说明：不增加面板 CA 与常驻属性，不占 4+2 技能槽，也不额外占用 FFP 工资帽。')
+  return lines.join('\n')
 }
 
 export function styleImprintConfirmMessage(player: Player, id: StyleImprintId): string {
@@ -128,7 +149,10 @@ function imprintMenu(player: Player, reason: string): string {
     }).join('')
     return options ? `<div class="imprint-menu-group"><div class="imprint-menu-heading">${group}</div>${options}</div>` : ''
   }).join('')
-  return `<div class="imprint-menu-wrap"><button type="button" class="imprint-menu-trigger" data-action="style-imprint-menu" data-style-imprint-player="${esc(player.id)}" aria-label="为${esc(player.name)}选择风格烙印" ${reason ? 'disabled' : ''}>${imprint ? `<span ${tipAttrs('风格烙印说明', imprintDescription(imprint.id), { details: true })}>${esc(label)}</span>` : esc(label)} <span aria-hidden="true">▾</span></button><div class="imprint-menu" popover="auto" data-morph-keep-style role="group" aria-label="可选风格烙印">${groups}</div></div>`
+  const tier = imprint ? styleImprintTier(imprint.xp) : null
+  const tipBadge = imprint ? `${styleImprintRoute(imprint.id).name} · ${styleImprintTierLabel(imprint.xp)}` : ''
+  const tipTone = tier === 'rainbow' ? 'rainbow' : tier === 'gold' ? 'gold' : 'info'
+  return `<div class="imprint-menu-wrap"><button type="button" class="imprint-menu-trigger" data-action="style-imprint-menu" data-style-imprint-player="${esc(player.id)}" aria-label="为${esc(player.name)}选择风格烙印" ${reason ? 'disabled' : ''}>${imprint ? `<span ${tipAttrs('风格烙印说明', imprintDescription(imprint.id, imprint), { details: true, tone: tipTone, badge: tipBadge })}>${esc(label)}</span>` : esc(label)} <span aria-hidden="true">▾</span></button><div class="imprint-menu" popover="auto" data-morph-keep-style role="group" aria-label="可选风格烙印">${groups}</div></div>`
 }
 
 function hasEligibleImprint(player: Player): boolean {
@@ -162,6 +186,7 @@ export function renderStyleImprintPicker(player: Player, locked: boolean): strin
     <div class="field-inline"><span>选择路线</span>${imprintMenu(player, locked || noEligible ? 'disabled' : '')}</div>
     <p class="hint">${locked ? '比赛进行中或阵容锁定时不可更换。' : noEligible ? '没有熟练度达到 85 的位置。' : warning}</p>
     <p class="hint">${imprint ? actionHints[imprint.id] : '正式比赛出场（联赛、正式杯赛）才会累计经验；友谊赛、传奇挑战和巅峰之路不加经验。'}</p>
+    <p class="hint"><strong>提升幅度：</strong>0–79 为修习期不加战力；80 升金起触发对应动作临时 +4.5（240 七彩 +5.5，部分路线另 +2 副属性），实战约等于免费多带约 1 本专属技能书，同时不加 CA、不占 4+2 技能槽、不增 FFP 帽，升金/升彩分别 +3% / +6% 身价。</p>
   </section>`
 }
 

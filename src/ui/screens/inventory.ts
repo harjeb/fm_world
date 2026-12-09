@@ -214,7 +214,7 @@ function cardTile(card: PlayerCard, owner: Player | undefined): string {
   const route = cardRoute(card)
   const routeEffect = cardRouteEffect(card)
   const routeAttrs = routeEffect
-    ? `${tipAttrs(`路线 · ${route}`, `${routeEffect}\n装备后在 2D 比赛生效，不占技能槽`)} title="${esc(`球风烙印：${routeEffect}`)}"`
+    ? tipAttrs(`路线 · ${route}`, `触发效果：${routeEffect}\n机制说明：装备后在 2D 比赛生效，不占 4+2 技能槽`, { tone: 'info', badge: '角色卡路线' })
     : ''
   const pts = cardRecyclePoints(card)
   const recycleTitle = pts === null

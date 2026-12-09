@@ -299,7 +299,7 @@ function tacticalStyleBar(draft: Lineup, disabled: boolean): string {
     ? `<button class="btn small ghost" data-action="lineup-style-reset" ${disabled ? 'disabled' : ''}>恢复模板</button>`
     : ''
   const metaHtml = meta
-    ? `<div class="tac-style-meta" ${tipAttrs(styleName, `战术定位：${meta.tagline} 优势：${meta.pros} 代价：${meta.cons}`)}>
+    ? `<div class="tac-style-meta" ${tipAttrs(styleName, `战术定位：${meta.tagline}\n优势：${meta.pros}\n代价：${meta.cons}`)}>
         <span class="tac-style-tagline">${esc(meta.tagline)}</span>
         <span class="tac-style-tradeoff"><b class="good-text">优</b> ${esc(meta.pros)} · <b class="warn-text">忌</b> ${esc(meta.cons)}</span>
       </div>`
@@ -339,7 +339,7 @@ function matchPlanBar(draft: Lineup, disabled: boolean): string {
   const resetBtn = planId !== 'standard'
     ? `<button class="btn small ghost" data-action="lineup-plan-reset" ${disabled ? 'disabled' : ''}>恢复常规</button>`
     : ''
-  const tipBody = `定位：${plan.tagline} 触发机制：${plan.triggerSummary} 赛季影响：${plan.seasonEffect} 挑战影响：${plan.challengeEffect} 优势：${plan.pros} 风险：${plan.cons}`
+  const tipBody = `定位：${plan.tagline}\n触发机制：${plan.triggerSummary}\n赛季影响：${plan.seasonEffect}\n挑战影响：${plan.challengeEffect}\n优势：${plan.pros}\n风险：${plan.cons}`
   const customNote = enabledCustom > 0
     ? `<span class="tag good">FM 自定义计划生效 · ${enabledCustom} 条规则</span>`
     : ''
