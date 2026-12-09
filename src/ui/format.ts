@@ -11,6 +11,7 @@ import { authoredGain, displayAttr, displayCA, displayGain, displayPA, isMainAtt
 import { personalHiddenCeiling } from '../game/hidden-ceilings.ts'
 import { formatGains } from '../game/training.ts'
 import { STYLES_REV3, inferStyleForInstructions, type StyleId, type TacticalInstructionsV2 } from '../game/pes/tactics.ts'
+import { EXTRA_TIME_DISPLAY_SECONDS } from '../game/match/time.ts'
 import { matchPlanLabel, matchPlanPhaseName, type MatchPlanId } from '../game/pes/match-plan.ts'
 
 export function esc(value: unknown): string {
@@ -293,7 +294,7 @@ export function aiTeamTacticLabel(
 }
 
 export function clockText(seconds: number): string {
-  const clamped = Math.max(0, Math.min(5400, seconds))
+  const clamped = Math.max(0, Math.min(EXTRA_TIME_DISPLAY_SECONDS, seconds))
   const minute = Math.floor(clamped / 60)
   const second = Math.floor(clamped % 60)
   return `${minute}:${String(second).padStart(2, '0')}`
