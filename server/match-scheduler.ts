@@ -13,7 +13,7 @@ import { LEAGUE_REALTIME_MS } from '../src/game/match/time.ts'
 import { RECENT_MATCHES } from '../src/game/transfer-rules.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { injuryUntil } from '../src/game/injury.ts'
-import { repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
+import { hasPreMatchRotation, repairSuspendedLineup, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
 import { aiMatchLineup } from '../src/game/match/setup.ts'
 import { leagueRoundEnvironment } from '../src/game/match/official-environment.ts'
 import { homeWeatherProtection, seasonMatchEnvironment } from '../src/game/match/environment.ts'
@@ -155,21 +155,31 @@ export class MatchScheduler {
         for (const player of locked.team.players) settleCondition(player, kickoffAt, job.gameDayMs, this.shared.matchBook!.conditionAt[player.id])
         // 没有教练的电脑球队（或超过 3 天未上线的 AI 接管球队）：锁定这一刻就按开球时的体能与伤停轮换
         // （体能低于 80 或受伤的先休息、停赛的不排），阵容连同快照一起冻结，战报里记的也是真正上场的名单。
+        const ffpEligible = world.seasonIndex >= FFP_START_SEASON
+          && division.tier
+          && division.tier !== 'division2'
+          && locked.team.players.length > 25
+          && locked.ffpMeta?.ffp?.registeredIds?.length
+          ? new Set(resolveRegisteredIds(locked.team.players, locked.ffpMeta.ffp.registeredIds, locked.team.lineup, {
+            clubId: locked.team.id,
+            accountId: locked.ffpMeta?.accountId ?? locked.coachId,
+            isAI: !locked.coachId,
+          }))
+          : undefined
         if (locked.ai || locked.aiTakeover) {
           const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > kickoffAt).map(([id]) => id))
           locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover)
           if (locked.ai && !locked.aiTakeover) locked.lineupLocked = true
         } else {
-          this.rotateCoached(locked, kickoffAt)
+          this.rotateCoached(locked, kickoffAt, ffpEligible)
         }
         locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(p => p.playerId), ...locked.team.lineup.bench], kickoffAt, job.gameDayMs)
         if (world.seasonIndex >= FFP_START_SEASON && division.tier && division.tier !== 'division2') {
           const meta = locked.ffpMeta
-          if (locked.team.players.length > 25 && meta?.ffp?.registeredIds?.length) {
-            const regSet = new Set(resolveRegisteredIds(locked.team.players, meta.ffp.registeredIds, locked.team.lineup))
+          if (ffpEligible) {
             const usedIds = [...locked.team.lineup.starters.map(s => s.playerId), ...locked.team.lineup.bench]
-            if (usedIds.some(id => !regSet.has(id))) {
-              const registeredPool = locked.team.players.filter(p => regSet.has(p.id))
+            if (usedIds.some(id => !ffpEligible.has(id))) {
+              const registeredPool = locked.team.players.filter(p => ffpEligible.has(p.id))
               if (registeredPool.length >= 11) {
                 locked.team.lineup = repairLineup(registeredPool, locked.team.lineup).lineup
               }
@@ -295,9 +305,8 @@ export class MatchScheduler {
     }
   }
 
-  private rotateCoached(locked: LockedTeam, kickoffAt: number): void {
-    const threshold = locked.autoSubs?.preMatchStaminaBelow
-    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 1 || threshold > 99) return
+  private rotateCoached(locked: LockedTeam, kickoffAt: number, eligibleIds?: ReadonlySet<string>): void {
+    if (!hasPreMatchRotation(locked.autoSubs)) return
     const suspended = new Set(locked.suspended)
     const unavailable = new Set(suspended)
     for (const player of locked.team.players) {
@@ -305,7 +314,7 @@ export class MatchScheduler {
     }
     // 比赛引擎会剔除停赛球员。提前修复本场名单，避免建队时重排其他首发并丢失战术配置。
     const lineup = repairSuspendedLineup(locked.team.players, locked.team.lineup, suspended, unavailable)
-    const rotated = rotatePreMatch(locked.team.players, lineup, locked.autoSubs, unavailable)
+    const rotated = rotatePreMatch(locked.team.players, lineup, locked.autoSubs, unavailable, eligibleIds ? { eligibleIds } : undefined)
     locked.team.lineup = rotated.lineup
     locked.autoSubs = rotated.autoSubs
   }

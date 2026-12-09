@@ -84,22 +84,61 @@ export function negotiationKey(player: Pick<Player, 'id' | 'starKey'>): string {
   return player.starKey || player.id
 }
 
-/** 这些诉求完全由球员本人、原始 CA 和存档种子确定性决定（已移除 wantsClubId 盲盒惩罚）。 */
+/** 这些诉求由球员本人原始 CA、年龄和存档种子确定性决定（已移除 wantsClubId 盲盒惩罚；高龄老将与超新星会按年龄合理下调核心定位与联赛门槛）。 */
 export function negotiationDemands(game: Pick<GameState, 'seed' | 'world' | 'season'>, player: Player): NegotiationDemands {
   const rng = derivedRng(splitSeed(game.seed, 'negotiation-demands'), negotiationKey(player))
   const ca = caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0)
-  const goal: SeasonGoal = ca >= 262
+  const age = typeof player.age === 'number' && Number.isFinite(player.age) ? player.age : 25
+
+  const rawGoal: SeasonGoal = ca >= 262
     ? 'title'
     : ca >= 246
       ? (rng.chance(0.65) ? 'title' : 'promotion')
       : ca >= 230
         ? (rng.chance(0.5) ? 'promotion' : 'top-half')
         : (rng.chance(0.6) ? 'top-half' : 'survival')
-  const role: SquadRole = ca >= 252 ? 'star' : ca >= 236 ? 'first-team' : 'rotation'
-  const minTier: TierId | null = ca >= 268 ? 'champions' : ca >= 255 ? (rng.chance(0.35) ? 'division1' : null) : null
+  const rawRole: SquadRole = ca >= 252 ? 'star' : ca >= 236 ? 'first-team' : 'rotation'
+  const rawMinTier: TierId | null = ca >= 268 ? 'champions' : ca >= 255 ? (rng.chance(0.35) ? 'division1' : null) : null
+
+  // 年龄修正：36+ 岁临近退役的老将即便 290 CA 也接受重要轮换，不再强求核心/顶级联赛；
+  // 32–35 岁逐级下调核心定位预期；20 岁及以下年轻小将也适当降低核心与争冠硬门槛。
+  let role: SquadRole = rawRole
+  if (age >= 36) {
+    role = 'rotation'
+  } else if (age >= 34) {
+    role = rawRole === 'star' ? 'first-team' : (rawRole === 'first-team' && ca < 248 ? 'rotation' : rawRole)
+  } else if (age >= 32) {
+    role = rawRole === 'star' && ca < 272
+      ? 'first-team'
+      : (rawRole === 'first-team' && ca < 242 ? 'rotation' : rawRole)
+  } else if (age <= 20) {
+    role = rawRole === 'star' && ca < 270
+      ? 'first-team'
+      : (rawRole === 'first-team' && ca < 244 ? 'rotation' : rawRole)
+  }
+
+  let goal: SeasonGoal = rawGoal
+  if (age >= 36) {
+    goal = ca >= 255 ? 'top-half' : 'survival'
+  } else if (age >= 34) {
+    if (rawGoal === 'title' && ca < 276) goal = 'promotion'
+  } else if (age <= 20) {
+    if (rawGoal === 'title' && ca < 272) goal = 'promotion'
+  }
+
+  let minTier: TierId | null = rawMinTier
+  if (age >= 35) {
+    minTier = null
+  } else if (age >= 33) {
+    minTier = rawMinTier === 'champions' ? (ca >= 280 ? 'champions' : 'division1') : null
+  } else if (age <= 20) {
+    minTier = rawMinTier === 'champions' ? (ca >= 278 ? 'champions' : 'division1') : null
+  }
+
   const greed = 0.75 + rng.int(46) / 100
+  const ageWageFactor = age >= 36 ? 0.70 : age >= 34 ? 0.82 : age >= 32 ? 0.90 : 1
   const baseWage = wageForPlayer(player)
-  const expectedWage = Math.round((baseWage * (0.95 + (greed - 0.75) * 0.25)) / 50) * 50
+  const expectedWage = Math.max(500, Math.round((baseWage * (0.95 + (greed - 0.75) * 0.25) * ageWageFactor) / 50) * 50)
   const expectedSigningFee = Math.round((expectedWage * 38 * 0.15) / 1000) * 1000
   return {
     goal,

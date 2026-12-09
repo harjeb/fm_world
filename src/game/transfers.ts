@@ -24,6 +24,7 @@ import type { MarketValueGame } from './market-valuation.ts'
 import { youthTransferBlocked } from './youth.ts'
 import { applySatisfactionReleaseEvent, endSatisfactionMembership, isHigherTierBuyer, noteSatisfactionBlockedOffer, releaseOfferEvidence } from './satisfaction-game.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
 import { breakYouthLoyalty } from './ffp.ts'
@@ -379,6 +380,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     .filter((player) => {
       const status = playerTransferStatusOf(game, player)
       return !isTsubasaPlayer(player)
+        && !isRetiringThisSeason(season, player)
         && !youthTransferBlocked(player, now)
         && !player.loan
         && !(game.training[player.id] && !game.training[player.id].completed)
@@ -654,6 +656,7 @@ export function respondToOffer(
   if (!player) return { ok: false, error: '球员已经不在队里', ...(expired ? { stateChanged: true } : {}) }
   if (youthTransferBlocked(player, now)) return { ok: false, error: '在营青年或提拔未满一周的青训球员不能转会', ...(expired ? { stateChanged: true } : {}) }
   if (isTsubasaPlayer(player)) return { ok: false, error: '足球小将联动球员不允许出售', ...(expired ? { stateChanged: true } : {}) }
+  if (isRetiringThisSeason(season, player)) return { ok: false, error: retiringLockReason(player), ...(expired ? { stateChanged: true } : {}) }
   if (game.training[player.id] && !game.training[player.id].completed) return { ok: false, error: `${player.name} 正在培养，培养结束后才能转会`, ...(expired ? { stateChanged: true } : {}) }
   if (player.loan) return { ok: false, error: `${player.name} 当前为租借球员，不能转售`, ...(expired ? { stateChanged: true } : {}) }
   if (!buyer) {

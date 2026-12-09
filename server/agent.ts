@@ -26,6 +26,7 @@ import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStat
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { worldWageBill } from '../src/game/world.ts'
 import { previewContractRenewal } from '../src/game/wages.ts'
+import { isRetiringThisSeason } from '../src/game/retirement.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
 import {
@@ -259,6 +260,7 @@ export type AgentOptions = {
   /** 联机时领先竞拍占用的资金，用于校验董事会滑块下限与档位下调。 */
   committedAuctions?: () => number
   clubId?: () => string | undefined
+  accountId?: string
   teamsById?: () => Record<string, AITeam> | undefined
   ratingsById?: () => Record<string, number> | undefined
   /** 按需从 SQLite 补全已拆离存储的战报复盘明细（解说/关键事件/技能统计）。 */
@@ -476,6 +478,8 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现）；AI 报价与挂牌建议价/上限均用这个数。 */
     marketValue: bestMarketValue(game, player),
     contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0 } : null,
+    retiringSeason: player.retiringSeason ?? null,
+    retiringThisSeason: isRetiringThisSeason(game, player),
     renewal: player.contract?.clubId === 'player' ? previewContractRenewal(game, player) : null,
   }
 }
@@ -1133,6 +1137,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         seasonIndex: seasonIdx,
         round: game.season.round,
         clubId,
+        ...(options.accountId ? { accountId: options.accountId } : {}),
         ffp: game.ffp,
         lineup: game.lineup,
       })
@@ -1987,7 +1992,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'ffp_set_registration': {
       const ids = Array.isArray(body.registeredIds) ? body.registeredIds.filter((id): id is string => typeof id === 'string') : []
-      const res = setFfpRegistration(game, ids, now)
+      const res = setFfpRegistration(game, ids, now, options.accountId)
       return res.ok ? { ok: true, result: res } : res
     }
     case 'ffp_auto_cards': {

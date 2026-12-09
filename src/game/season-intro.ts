@@ -250,12 +250,12 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
         shortTitle: 'FFP 薪资帽',
         title: '冠军联赛 / 甲级联赛 FFP 薪资帽启航',
         subtitle: '统一薪资管控与青训忠臣减免，打造长线健康的豪门博弈',
-        summary: 'S5 起冠军联赛（软帽 70 万）与甲级联赛（软帽 35 万）统一归口 FFP 薪资帽与阶梯奢侈税，取消旧董事会硬工资帽拦截。合理搭配 25 人注册名单、智能压帽配卡与青训忠臣 50% 减免，轻松平衡战力与财政。',
+        summary: 'S5 起冠军联赛（软帽 75 万）与甲级联赛（软帽 35 万）统一归口 FFP 薪资帽与阶梯奢侈税，取消旧董事会硬工资帽拦截。本队青训免占 25 人成年注册名额，合理搭配一键压帽配卡与青训忠臣 50% 减免，轻松平衡战力与财政。',
         image: 'assets/facilities/facility-sponsor.webp',
         imagePos: '50% 45%',
         accent: '#fbbf24',
         icon: 'coin',
-        chips: ['冠联 70 万 / 甲级 35 万', '本队青训忠臣 50% 减免', '乙级联赛全豁免'],
+        chips: ['冠联 75 万 / 甲级 35 万', '本队青训免额 + 忠臣 5 折', '乙级联赛全豁免'],
         highlights: [
           {
             icon: 'coin',
@@ -264,13 +264,13 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
           },
           {
             icon: 'check',
-            label: '一键智能压帽 & 25 人注册',
-            detail: 'FFP 面板实时展示每位球员薪资占比，一键自动配卡把控薪资红线。',
+            label: '智能压帽 & 25 人成年注册',
+            detail: '成年非青训限注册 25 人，本队青训（含临时征召）不占名额并照算 FFP 计帽。',
           },
           {
             icon: 'lock',
             label: '青训红利 & 防破产兜底',
-            detail: '本队培养的青训忠臣享 50% FFP 薪资减免，外租归队依旧保留；极端超帽支持和解重置。',
+            detail: '本队培养的青训忠臣前 4 名享 50% 计帽减免，外租归队保留；极端超帽支持和解重置。',
           },
         ],
         cta: { label: '查看 FFP 财政面板', screen: 'club', clubTab: 'ffp' },

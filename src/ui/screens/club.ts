@@ -6,6 +6,7 @@ import { lineupRating } from '../../game/club-rating.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { worldTierLabel, worldWageBill } from '../../game/world.ts'
 import { previewContractRenewal } from '../../game/wages.ts'
+import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { isOnlineMode, marketState, onlineState } from '../../online.ts'
 import {
@@ -65,7 +66,7 @@ import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/tr
 import { ACHIEVEMENTS } from '../../game/achievements.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
-import { FFP_START_SEASON, evaluateClubFfp, ffpCardLockError, registrationAdjustmentWindow, resolveRegisteredIds } from '../../game/ffp.ts'
+import { FFP_MAX_REGISTERED, FFP_START_SEASON, evaluateClubFfp, ffpCardLockError, registrationAdjustmentWindow, resolveFfpRegistration } from '../../game/ffp.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
@@ -347,6 +348,7 @@ function boardTab(): string {
           seasonIndex: game.world?.seasonIndex ?? game.season.index,
           round: game.season.round,
           clubId: squadKey ?? 'player',
+          accountId: isOnlineMode() ? onlineState.user?.id : undefined,
           ffp: game.ffp,
           lineup: game.lineup,
         })
@@ -677,27 +679,32 @@ function contractsTab(): string {
   const rows = [...game.roster]
     .sort((a, b) => (a.contract?.expiresSeason ?? 0) - (b.contract?.expiresSeason ?? 0) || playerCA(b) - playerCA(a))
     .map((player) => {
+      const retiring = isRetiringThisSeason(game, player)
       const basePreview = previewContractRenewal(game, player)
       const draftYears = ui.renewYearsByPlayer[player.id]
       const chosenYears = draftYears !== undefined && basePreview.availableYears.includes(draftYears) ? draftYears : undefined
       const preview = chosenYears === undefined ? basePreview : previewContractRenewal(game, player, chosenYears)
-      const expiryBadge = !player.contract
-        ? ''
-        : preview.remainingSeasons <= 0
-          ? tag('本季到期', 'gold')
-          : preview.remainingSeasons === 1
-            ? tag('余 1 季', 'dim')
-            : tag(`余 ${preview.remainingSeasons} 季`, 'dim')
+      const expiryBadge = retiring
+        ? tag('本季末退役', 'bad')
+        : !player.contract
+          ? ''
+          : preview.remainingSeasons <= 0
+            ? tag('本季到期', 'gold')
+            : preview.remainingSeasons === 1
+              ? tag('余 1 季', 'dim')
+              : tag(`余 ${preview.remainingSeasons} 季`, 'dim')
       const renewals = player.contract?.renewals ?? 0
       const demandCell = preview.canRenew
         ? `<div class="contract-demand">
             <div>→ <b>${preview.demandedWage.toLocaleString()}</b>/轮 ${preview.raiseAmount > 0 ? `<span class="down">+${preview.raiseAmount.toLocaleString()} (+${preview.raisePct}%)</span>` : '<span class="dim">已封顶</span>'}</div>
             <small class="dim">至第 ${preview.nextExpiresSeason} 赛季 · 要求 ${preview.preferredYears} 年${preview.isEarlyRenewal ? ' · 提前续约' : ''}${preview.isYouthFirstRenewal ? ' · 青训首续75折' : ''}</small>
           </div>`
-        : `<span class="dim">已签满 5 年</span>`
+        : retiring
+          ? `<span class="dim">本赛季末退役，不可续约或交易</span>`
+          : `<span class="dim">已签满 5 年</span>`
       const renewControl = preview.canRenew
         ? `<select class="contract-years-select" data-renew-years="${esc(player.id)}" aria-label="续约年限">${preview.availableYears.map((y) => `<option value="${y}" ${y === preview.years ? 'selected' : ''}>${y} 年${y === preview.preferredYears ? '·要求' : ''}</option>`).join('')}</select><button class="btn small ${preview.isEarlyRenewal ? '' : 'primary'}" data-action="contract-renew" data-player="${esc(player.id)}" data-years="${preview.years}">${preview.isEarlyRenewal ? '提前续约' : '续约'}</button>`
-        : `<button class="btn small" disabled title="${esc(preview.reason ?? '已签满 5 年')}">已签满</button>`
+        : `<button class="btn small" disabled title="${esc(preview.reason ?? (retiring ? '已宣布本赛季末退役，无法续约' : '已签满 5 年'))}">${retiring ? '禁续约' : '已签满'}</button>`
       const clauseTag = player.contract?.releaseClause
         ? `<small class="dim block-sub">违约金 ${player.contract.releaseClause.toLocaleString()}</small>`
         : ''
@@ -716,7 +723,7 @@ function contractsTab(): string {
         <td class="num">${player.contract?.wage?.toLocaleString() ?? '—'}${renewals > 0 ? `<small class="dim block-sub">已续 ${renewals} 次</small>` : ''}</td>
         <td class="num">${demandCell}</td>
         <td class="num dim">${bestMarketValue(game, player).toLocaleString()}${cardLockTag}</td>
-        <td class="num actions-cell">${renewControl}<button class="btn small ghost" data-action="contract-release" data-player="${esc(player.id)}">解约</button></td>
+        <td class="num actions-cell">${renewControl}<button class="btn small ghost" data-action="contract-release" data-player="${esc(player.id)}" ${retiring ? 'disabled title="已宣布本赛季末退役，不可解约或交易"' : ''}>解约</button></td>
       </tr>`
     }).join('')
   const wages = worldWageBill(game)
@@ -730,6 +737,7 @@ function contractsTab(): string {
         seasonIndex: game.world?.seasonIndex ?? game.season.index,
         round: game.season.round,
         clubId: game.world?.clubs.find((club) => club.id === 'player')?.squadKey ?? 'player',
+        accountId: isOnlineMode() ? onlineState.user?.id : undefined,
         ffp: game.ffp,
         lineup: game.lineup,
       })
@@ -788,19 +796,22 @@ function ffpTab(): string {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   const tier = game.season.tier ?? 'division2'
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  const accountId = isOnlineMode() ? onlineState.user?.id : undefined
   const evalRes = evaluateClubFfp({
     players: game.roster,
     tier,
     seasonIndex,
     round: game.season.round,
     clubId,
-    accountId: isOnlineMode() ? onlineState.user?.id : undefined,
+    accountId,
     ffp: game.ffp,
     lineup: game.lineup,
   })
-  const defaultReg = resolveRegisteredIds(game.roster, game.ffp?.registeredIds, game.lineup)
-  const draftReg = ui.ffpRegDraft ?? defaultReg
-  const regSet = new Set(draftReg)
+  const regSplit = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, { clubId, accountId })
+  const defaultSeniorReg = regSplit.seniorIds
+  const draftSeniorReg = ui.ffpRegDraft ?? defaultSeniorReg
+  const seniorRegSet = new Set(draftSeniorReg)
+  const lockSeniorEdit = regSplit.seniorCount <= FFP_MAX_REGISTERED
   const win = registrationAdjustmentWindow(game)
   const pct = Math.min(200, Math.round(evalRes.ratio * 100))
   const tierTone = evalRes.tierLevel === 0 ? 'good' : evalRes.tierLevel === 1 ? 'info' : evalRes.tierLevel <= 2 ? 'warn' : 'bad'
@@ -808,26 +819,36 @@ function ffpTab(): string {
   const arrears = economy.ffpTaxArrears ?? 0
   const resetsUsed = game.ffp?.complianceResetsUsed ?? 0
   const transferBan = evalRes.tierLevel >= 4 || (economy.transferDebtArrears ?? 0) > 0
-  const regDirty = ui.ffpRegDraft !== null && (ui.ffpRegDraft.length !== defaultReg.length || ui.ffpRegDraft.some(id => !defaultReg.includes(id)))
+  const regDirty = ui.ffpRegDraft !== null && (ui.ffpRegDraft.length !== defaultSeniorReg.length || ui.ffpRegDraft.some(id => !defaultSeniorReg.includes(id)))
 
   const statusBanner = !evalRes.enforced
-    ? `<div class="banner info">${icon('info', 16)}<b>第 1–4 赛季 FFP 保护期</b><span>S5 起正式对冠军联赛与精英联赛启用 FFP 25 人注册薪资帽；当前可提前预览阵容工资帽占比。</span></div>`
+    ? `<div class="banner info">${icon('info', 16)}<b>第 1–4 赛季 FFP 保护期</b><span>S5 起正式对冠军联赛与精英联赛启用 FFP 25 人成年注册薪资帽（本队青训免占名额）；当前可提前预览阵容工资帽占比。</span></div>`
     : evalRes.tier === 'division2'
-      ? `<div class="banner info">${icon('info', 16)}<b>先锋联赛豁免 FFP 奢侈税与扣分</b><span>升入精英联赛或冠军联赛后将按对应 25 人注册工资帽核算。</span></div>`
+      ? `<div class="banner info">${icon('info', 16)}<b>先锋联赛豁免 FFP 奢侈税与扣分</b><span>升入精英联赛或冠军联赛后将按对应 25 人成年注册工资帽核算。</span></div>`
       : transferBan
         ? `<div class="banner bad">${icon('alert', 16)}<b>触发 FFP / 转会引援限制</b><span>${arrears > 0 ? `当前存在 ${arrears.toLocaleString()} FFP 欠税，` : ''}${evalRes.tierLevel >= 4 ? '已处 4 档重罚禁止买人，请先压帽降卡或清理高薪球员。' : '请先清偿分期欠款。'}</span></div>`
         : ''
 
   const rows = evalRes.players
     .slice()
-    .sort((a, b) => Number(regSet.has(b.playerId)) - Number(regSet.has(a.playerId)) || b.capHit - a.capHit)
+    .sort((a, b) => Number(b.homegrownExempt || seniorRegSet.has(b.playerId)) - Number(a.homegrownExempt || seniorRegSet.has(a.playerId)) || b.capHit - a.capHit)
     .map((b) => {
       const p = game.roster.find(x => x.id === b.playerId)
-      const checked = regSet.has(b.playerId)
+      const checked = b.homegrownExempt || seniorRegSet.has(b.playerId)
+      const regBox = b.homegrownExempt
+        ? `<input type="checkbox" checked disabled title="本队青训免占 25 人成年注册名额，具备参赛资格并计入 FFP" aria-label="青训免额 ${esc(b.playerName)}">`
+        : `<input type="checkbox" data-ffp-reg="${esc(b.playerId)}" ${checked ? 'checked' : ''} ${lockSeniorEdit ? 'disabled title="成年非青训人数未超 25 人，全员自动注册"' : ''} aria-label="注册 ${esc(b.playerName)}">`
+      const badge = b.youthTrainee
+        ? ` ${tag('在营征召·免额', 'good')}`
+        : b.homegrownLoyaltyDiscount
+          ? ` ${tag('忠臣青训 5折·免额', 'good')}`
+          : b.homegrownExempt
+            ? ` ${tag('本队青训·免额', 'info')}`
+            : ''
       return `<tr data-key="${esc(b.playerId)}">
-        <td><input type="checkbox" data-ffp-reg="${esc(b.playerId)}" ${checked ? 'checked' : ''} aria-label="注册 ${esc(b.playerName)}"></td>
+        <td>${regBox}</td>
         <td>${p ? playerPositionBadge(p) : ''}</td>
-        <td class="strong">${esc(b.playerName)}${b.homegrownLoyaltyDiscount ? ` ${tag('忠臣青训 5折', 'good')}` : b.loyalHomegrownEligible ? ` ${tag('青训满额待选', 'info')}` : ''}</td>
+        <td class="strong">${esc(b.playerName)}${badge}</td>
         <td class="num">${Math.round(b.currentCa)} / <span class="${b.rollingPeakCa > b.currentCa + 0.5 ? 'down' : 'dim'}" title="近 4 轮正式联赛登场峰值 CA">${Math.round(b.rollingPeakCa)}</span></td>
         <td class="num">${b.contractWage.toLocaleString()}</td>
         <td class="num">${b.caPayrollWage.toLocaleString()}</td>
@@ -850,16 +871,16 @@ function ffpTab(): string {
       ${tile('注册计帽 / 红线', `${evalRes.totalCapHit.toLocaleString()} / ${evalRes.capLimit.toLocaleString()}`, `${pct}% · ${tag(tierLabel, tierTone)}`)}
       ${tile('本轮预计扣成与税款', `${evalRes.luxuryTax.toLocaleString()} 税 · ${Math.round(evalRes.revCutRate * 100)}% 扣成`, `累进违规点 ${game.ffp?.violationPoints ?? 0} · 已扣积分 ${game.ffp?.pointsDeducted ?? 0}`)}
       ${tile('和解欠税账单', arrears.toLocaleString(), arrears > 0 ? `<button class="btn small primary" data-action="ffp-pay-arrears">一键清缴欠税</button>` : '无欠税')}
-      ${tile('25 人联赛注册', `${regSet.size} / 25`, `${win.reason}${evalRes.loyalDiscountCount > 0 ? ` · 忠臣免 50%×${evalRes.loyalDiscountCount}` : ''}`)}
+      ${tile('25 人成年注册', `${seniorRegSet.size} / 25${regSplit.exemptIds.length > 0 ? ` <small>+${regSplit.exemptIds.length} 青训</small>` : ''}`, `${win.reason}${evalRes.loyalDiscountCount > 0 ? ` · 忠臣免 50%×${evalRes.loyalDiscountCount}` : ''}`)}
     </div>
     ${panel('FFP 合规管控工具箱', `
       <div class="toolbar">
         <button class="btn small primary" data-action="ffp-auto-cards">一键智能压帽配卡</button>
         <button class="btn small" data-action="ffp-compliance-reset" ${resetsUsed >= 2 ? 'disabled title="本赛季降帽整改 2 次额度已用完"' : ''}>提交降帽整改（清 4 轮峰值 · 剩余 ${Math.max(0, 2 - resetsUsed)} 次）</button>
-        <button class="btn small ${regDirty ? 'primary' : 'ghost'}" data-action="ffp-save-registration" ${regDirty ? '' : 'disabled'}>保存 25 人注册名单 (${regSet.size})</button>
+        <button class="btn small ${regDirty ? 'primary' : 'ghost'}" data-action="ffp-save-registration" ${regDirty ? '' : 'disabled'}>保存成年注册名单 (${seniorRegSet.size} / 25)</button>
         ${regDirty ? `<button class="btn small ghost" data-action="ffp-reset-registration">还原</button>` : ''}
       </div>
-      <p class="hint">每季前 25 人进入联赛注册，计帽工资 = 合同薪资 + <b>CA 绩效工资</b>（取现役 CA 与近 4 轮联赛出场峰值较高者）；本队连续效力自培青训前 4 名自动享 50% 减免。未注册球员不计入薪资帽但无法进联赛 18 人名单（可训练/挂牌）。</p>
+      <p class="hint">每季至多 <b>25 名成年/非本队青训球员</b>占 A 名单注册席位；<b>本队青训（在营临时征召 + 本队连续效力自培青训）作为 B 名单免占 25 人名额</b>，自动具备联赛资格并照算 FFP 计帽（已提拔忠臣前 4 名享 50% 减免）。未注册成年球员计帽为 0 且无法进联赛 18 人名单（可训练/挂牌）。</p>
     `)}
     ${panel('一线队计帽明细', `<div class="table-scroll"><table class="dt"><thead><tr><th>注册</th><th>位置</th><th>球员</th><th class="num">现/峰值CA</th><th class="num">合同薪</th><th class="num">CA绩效</th><th class="num">计帽额度</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
     ${ledgerRows ? panel('最近 FFP 结算记录', `<div class="table-scroll"><table class="dt"><thead><tr><th>轮次</th><th>档位</th><th class="num">计帽总额</th><th class="num">收入预扣</th><th class="num">实缴奢侈税</th><th class="num">累计扣分</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>`, { flush: true }) : ''}`
@@ -882,6 +903,7 @@ export function renderClub(): string {
         seasonIndex: game.world?.seasonIndex ?? game.season.index,
         round: game.season.round,
         clubId: game.world?.clubs.find((club) => club.id === 'player')?.squadKey ?? 'player',
+        accountId: isOnlineMode() ? onlineState.user?.id : undefined,
         ffp: game.ffp,
         lineup: game.lineup,
       })

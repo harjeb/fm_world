@@ -42,12 +42,20 @@ const VALID_PLAN_KEYS = new Set([
   'timed',
   'staminaBelow',
   'preMatchStaminaBelow',
+  'preMatchReplaceInjured',
+  'preMatchPool',
+  'preMatchPreferBy',
+  'preMatchSlotRules',
   'staminaPositions',
   'staminaMinMinute',
   'preferBy',
   'conditionRules',
   'onInjury',
 ])
+const VALID_PRE_MATCH_POOLS = new Set<string>(['bench', 'squad'])
+const VALID_PRE_MATCH_SLOT_RULE_KEYS = new Set<string>(['slotId', 'staminaBelow', 'priority', 'candidateIds', 'allowFallback'])
+const MAX_PRE_MATCH_SLOT_RULES = 11
+const MAX_PRE_MATCH_CANDIDATES = 5
 const VALID_SCORE_STATES = new Set<string>(['any', 'leading', 'drawing', 'trailing', 'not_leading'])
 const VALID_PREFER_BY = new Set<string>(['proficiency', 'stamina', 'ca'])
 const VALID_TARGET_KINDS = new Set<string>(['any', 'position', 'slot', 'player'])
@@ -81,6 +89,35 @@ export function sanitizeAutoSubPlan(roster: Player[], lineup: Lineup, plan: Auto
       return true
     })
   }
+  if (next.preMatchSlotRules) {
+    const rosterIds = new Set(roster.map((p) => p.id))
+    const seenSlots = new Set<string>()
+    next.preMatchSlotRules = next.preMatchSlotRules
+      .filter((r) => {
+        if (!r || !slotIds.has(r.slotId) || seenSlots.has(r.slotId)) return false
+        seenSlots.add(r.slotId)
+        return true
+      })
+      .map((r) => {
+        const cleanedCands = r.candidateIds
+          ? [...new Set(r.candidateIds.filter((id) => rosterIds.has(id)))].slice(0, MAX_PRE_MATCH_CANDIDATES)
+          : undefined
+        return {
+          ...r,
+          ...(cleanedCands?.length ? { candidateIds: cleanedCands } : { candidateIds: undefined }),
+        }
+      })
+      .filter((r) =>
+        r.staminaBelow !== undefined
+        || (r.priority !== undefined && r.priority !== 3)
+        || (r.candidateIds && r.candidateIds.length > 0)
+        || r.allowFallback === false)
+      .map((r) => {
+        if (r.candidateIds === undefined) delete r.candidateIds
+        return r
+      })
+    if (next.preMatchSlotRules.length === 0) delete next.preMatchSlotRules
+  }
   return validateAutoSubPlan(roster, lineup, next).length === 0 ? next : emptyAutoSubs()
 }
 
@@ -99,6 +136,15 @@ function validateSharedPlanFields(p: Record<string, unknown>, errors: string[]):
   }
   if (p.preMatchStaminaBelow !== undefined && p.preMatchStaminaBelow !== null && (typeof p.preMatchStaminaBelow !== 'number' || !Number.isFinite(p.preMatchStaminaBelow) || p.preMatchStaminaBelow < 1 || p.preMatchStaminaBelow > 99)) {
     errors.push('赛前体力阈值必须为 null 或 1-99')
+  }
+  if (p.preMatchReplaceInjured !== undefined && typeof p.preMatchReplaceInjured !== 'boolean') {
+    errors.push('preMatchReplaceInjured 必须是布尔值')
+  }
+  if (p.preMatchPool !== undefined && (typeof p.preMatchPool !== 'string' || !VALID_PRE_MATCH_POOLS.has(p.preMatchPool))) {
+    errors.push('赛前轮换可选人池无效')
+  }
+  if (p.preMatchPreferBy !== undefined && (typeof p.preMatchPreferBy !== 'string' || !VALID_PREFER_BY.has(p.preMatchPreferBy))) {
+    errors.push('赛前轮换替补挑选策略无效')
   }
   if (p.staminaPositions !== undefined) {
     if (!Array.isArray(p.staminaPositions)) {
@@ -188,10 +234,71 @@ export function validateAutoSubPlan(roster: Player[], lineup: Lineup, plan: unkn
         }
       }
     }
+    if (p.preMatchSlotRules !== undefined) {
+      validatePreMatchSlotRules(p.preMatchSlotRules, new Set((FORMATIONS[lineup.formationId]?.slots ?? []).map((s) => s.id)), new Set(roster.map((x) => x.id)), errors)
+    }
   } catch {
     errors.push('换人计划或阵容格式错误')
   }
   return errors
+}
+
+function validatePreMatchSlotRules(
+  raw: unknown,
+  slotIds: ReadonlySet<string>,
+  rosterIds: ReadonlySet<string> | null,
+  errors: string[],
+): void {
+  if (!Array.isArray(raw)) {
+    errors.push('赛前位置轮换规则必须是数组')
+    return
+  }
+  if (raw.length > MAX_PRE_MATCH_SLOT_RULES) {
+    errors.push(`赛前位置轮换规则最多 ${MAX_PRE_MATCH_SLOT_RULES} 条`)
+  }
+  const seenSlots = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push('赛前位置轮换规则格式错误')
+      continue
+    }
+    const r = item as Record<string, unknown>
+    if (Object.keys(r).some((k) => !VALID_PRE_MATCH_SLOT_RULE_KEYS.has(k))) {
+      errors.push('赛前位置轮换规则存在未知字段')
+    }
+    if (typeof r.slotId !== 'string' || !slotIds.has(r.slotId)) {
+      errors.push('赛前位置轮换规则的阵型槽位不在当前阵型中')
+    } else if (seenSlots.has(r.slotId)) {
+      errors.push('赛前位置轮换规则不能包含重复槽位')
+    } else {
+      seenSlots.add(r.slotId)
+    }
+    if (r.staminaBelow !== undefined && r.staminaBelow !== null && (typeof r.staminaBelow !== 'number' || !Number.isFinite(r.staminaBelow) || r.staminaBelow < 1 || r.staminaBelow > 99)) {
+      errors.push('赛前位置体力阈值必须为 null 或 1-99')
+    }
+    if (r.priority !== undefined && (typeof r.priority !== 'number' || !Number.isInteger(r.priority) || r.priority < 1 || r.priority > 5)) {
+      errors.push('赛前位置优先级必须为 1-5 的整数')
+    }
+    if (r.allowFallback !== undefined && typeof r.allowFallback !== 'boolean') {
+      errors.push('allowFallback 必须是布尔值')
+    }
+    if (r.candidateIds !== undefined) {
+      if (!Array.isArray(r.candidateIds)) {
+        errors.push('赛前位置候选顺位必须是数组')
+      } else {
+        if (r.candidateIds.length > MAX_PRE_MATCH_CANDIDATES) {
+          errors.push(`每个位置最多指定 ${MAX_PRE_MATCH_CANDIDATES} 名替补顺位`)
+        }
+        const seenCands = new Set<string>()
+        for (const id of r.candidateIds) {
+          if (typeof id !== 'string' || !id) errors.push('赛前候选球员 ID 无效')
+          else if (seenCands.has(id)) errors.push('同一位置的替补顺位不能重复')
+          else if (rosterIds && !rosterIds.has(id)) errors.push('赛前候选球员不在当前一线队名单中')
+          else seenCands.add(id)
+        }
+      }
+    }
+  }
 }
 
 /** 比赛进行中校验自动换人计划（基于当前场上球员与可用替补席）。 */
@@ -259,6 +366,9 @@ export function validateLiveAutoSubPlan(team: MatchTeamState, plan: unknown): st
           }
         }
       }
+    }
+    if (p.preMatchSlotRules !== undefined) {
+      validatePreMatchSlotRules(p.preMatchSlotRules, slotIds, null, errors)
     }
   } catch {
     errors.push('换人计划格式错误')

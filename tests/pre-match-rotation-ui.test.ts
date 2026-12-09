@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { renderAutoSubEditor, applyAutoSubFieldChange } from '../src/ui/auto-sub-editor.ts'
+import { renderAutoSubEditor, applyAutoSubAction, applyAutoSubFieldChange } from '../src/ui/auto-sub-editor.ts'
 import { emptyAutoSubs } from '../src/game/match/management.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { setLineup } from '../src/game/actions.ts'
@@ -67,5 +67,44 @@ describe('赛前轮换界面', () => {
     expect(applyAutoSubFieldChange(field('80', 'lineup', true), () => plan)).toBeNull()
     expect(applyAutoSubFieldChange(field('100'), () => plan)).toBeNull()
     expect(plan.preMatchStaminaBelow).toBe(50)
+  })
+
+  it('按位置精细设置：修改选人范围、伤病顶替、单槽位阈值/锁定、优先级、替补顺位与一键通宵托管预设', () => {
+    const game = createInitialGame(12)
+    const draft = structuredClone(game.autoSubs ?? emptyAutoSubs())
+    const getDraft = () => draft
+    const slotId = game.lineup.starters[1].slotId
+    const cand1 = game.lineup.bench[0]
+    const cand2 = game.lineup.bench[1]
+
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asField: 'preMatchPool' }, value: 'squad', disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('squad')
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asField: 'preMatchPreferBy' }, value: 'ca', disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPreferBy).toBe('ca')
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asField: 'preMatchReplaceInjured' }, checked: true, disabled: false } as unknown as HTMLInputElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchReplaceInjured).toBe(true)
+
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asPmPrio: slotId }, value: '1', disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asPmStamina: slotId }, value: '78', disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asPmCand: slotId, candIndex: '0' }, value: cand1, disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asPmCand: slotId, candIndex: '1' }, value: cand2, disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asPmFallback: slotId }, checked: false, disabled: false } as unknown as HTMLInputElement, getDraft)).toBe('lineup')
+
+    expect(draft.preMatchSlotRules).toEqual([{
+      slotId,
+      priority: 1,
+      staminaBelow: 78,
+      candidateIds: [cand1, cand2],
+      allowFallback: false,
+    }])
+    expect(setLineup(game, structuredClone(game.lineup), draft).ok).toBe(true)
+
+    // 一键通宵托管预设：自动锁门将、中前场 78%、开启伤病顶替与全队池；重置后清空单位置规则
+    const presetBtn = { dataset: { asScope: 'lineup', preset: 'overnight', formation: game.lineup.formationId } } as unknown as HTMLElement
+    expect(applyAutoSubAction('auto-sub-pm-preset', presetBtn, getDraft)).toBe('lineup')
+    expect(draft.preMatchSlotRules?.some(r => r.slotId === 'gk' && r.staminaBelow === null)).toBe(true)
+    const resetBtn = { dataset: { asScope: 'lineup', preset: 'reset', formation: game.lineup.formationId } } as unknown as HTMLElement
+    expect(applyAutoSubAction('auto-sub-pm-preset', resetBtn, getDraft)).toBe('lineup')
+    expect(draft.preMatchSlotRules).toBeUndefined()
   })
 })

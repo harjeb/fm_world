@@ -626,7 +626,7 @@ export function findAnyPlayer(id: string): Player | undefined {
     ?? game.freeStars.find((player) => player.id === id)
     ?? marketState.pool.find((player) => player.id === id)
     ?? game.aiTeams.flatMap((team) => team.players).find((player) => player.id === id)
-    ?? (!isOnlineMode() && ui.screen === 'transfer' && ui.transferTab === 'ai'
+    ?? (!isOnlineMode() && ui.screen === 'transfer' && (ui.transferTab === 'ai' || ui.transferTab === 'radar')
       ? worldTransferTeams(game).flatMap((team) => team.players).find((player) => player.id === id)
       : undefined)
 }

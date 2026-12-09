@@ -1,5 +1,6 @@
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason } from './retirement.ts'
 import type { GameState, Player } from './types.ts'
 
 /** 《足球小将》全明星球员统一周薪。 */
@@ -24,11 +25,11 @@ export const STAR_WAGE_FLOOR = 4_000
 /** 青训出身球员首次续约（从青训合同转首份职业长约）的母队折扣。 */
 export const YOUTH_FIRST_RENEWAL_DISCOUNT = 0.75
 
-/** 续约成长定价（按 1500 CA 尺度校准：与 fairWage 比例联动 + 封顶固定补贴，避免低薪阵容因线性 CA 加成崩盘）。 */
-const RENEWAL_GROWTH_RATE_PER_1000_CA = 0.50
-const RENEWAL_GROWTH_MAX_RATE = 0.55
-const RENEWAL_GROWTH_FLAT_PER_CA = 0.65
-const RENEWAL_GROWTH_FLAT_CAP = 700
+/** 续约成长定价（按 1500 CA 尺度校准：首续涨幅约控制在 +30%–40%，与 fairWage 比例联动 + 封顶固定补贴）。 */
+const RENEWAL_GROWTH_RATE_PER_1000_CA = 0.24
+const RENEWAL_GROWTH_MAX_RATE = 0.28
+const RENEWAL_GROWTH_FLAT_PER_CA = 0.35
+const RENEWAL_GROWTH_FLAT_CAP = 350
 
 /** 球员续约可接受的新合同年限区间（从当前赛季起算）。 */
 export const CONTRACT_RENEWAL_MIN_YEARS = 3
@@ -105,10 +106,11 @@ export function previewContractRenewal(
 ): ContractRenewalPreview {
   const currentSeason = game.world?.seasonIndex ?? game.season.index
   const currentExpires = player.contract?.expiresSeason ?? currentSeason
+  const isRetiring = isRetiringThisSeason(currentSeason, player)
   const remainingSeasons = Math.max(0, currentExpires - currentSeason)
   const minYears = Math.max(CONTRACT_RENEWAL_MIN_YEARS, remainingSeasons + 1)
   const maxYears = CONTRACT_RENEWAL_MAX_YEARS
-  const canRenew = minYears <= maxYears
+  const canRenew = !isRetiring && minYears <= maxYears
   const availableYears = canRenew
     ? Array.from({ length: maxYears - minYears + 1 }, (_, index) => minYears + index)
     : []
@@ -151,13 +153,15 @@ export function previewContractRenewal(
   const raiseRate = (0.15 + growthRate + yearPremium + earlyPremium) * ageFactor
   const minRaise = currentWage + Math.max(100, Math.round((currentWage * 0.10 * ageFactor) / 50) * 50)
   const raisedFromCurrent = roundWage(currentWage * (1 + raiseRate))
-  const targetFromFair = roundWage(marketFairWage * (1.08 + yearPremium + earlyPremium))
+  const targetFromFair = roundWage(marketFairWage * (1.05 + yearPremium + earlyPremium))
   const demandedWage = tsubasa ? TSUBASA_WAGE : Math.min(RENEWAL_WAGE_CAP, Math.max(minRaise, raisedFromCurrent, targetFromFair))
   const raiseAmount = Math.max(0, demandedWage - currentWage)
   const raisePct = currentWage > 0 ? Math.round((raiseAmount / currentWage) * 100) : 0
 
   let reason: string | undefined
-  if (!canRenew) {
+  if (isRetiring) {
+    reason = '已宣布本赛季末退役，无法续约'
+  } else if (!canRenew) {
     reason = `合同已签至第 ${currentExpires} 赛季（余 ${remainingSeasons} 季），已满 ${CONTRACT_RENEWAL_MAX_YEARS} 年无需续约`
   } else if (!validYears) {
     reason = `球员要求签订 ${CONTRACT_RENEWAL_MIN_YEARS}-${CONTRACT_RENEWAL_MAX_YEARS} 年新合同，且须晚于当前到期赛季（第 ${currentExpires} 赛季）`

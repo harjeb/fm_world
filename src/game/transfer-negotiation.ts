@@ -4,6 +4,7 @@ import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from 
 import { caOf } from './ca.ts'
 import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { TIER_ROUND_INCOME, economyOf } from './economy.ts'
 import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
 import {
@@ -330,6 +331,7 @@ export function evaluateStructuredOffer(input: {
     const p = game.roster.find(item => item.id === sid)
     if (!p) return fail('互换球员不在本队阵容内')
     if (youthTransferBlocked(p) || isTsubasaPlayer(p)) return fail(`${p.name} 不可用于转会互换`)
+    if (isRetiringThisSeason(game, p)) return fail(retiringLockReason(p))
     if (game.training[p.id] && !game.training[p.id].completed) return fail(`${p.name} 正在培养中`)
     if (p.loan) return fail(`${p.name} 处于租借期，不可互换`)
     const pos = primaryPosition(p)
@@ -425,6 +427,7 @@ export function submitClubNegotiationRound(input: {
   const ffpErr = ffpTransferRestrictionError(game)
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
 
   const ledger = ensureTransferLedger(game)
   const coolKey = `club:${team.id}:${player.id}`
@@ -756,6 +759,7 @@ export function startReleaseClauseNegotiation(input: {
   if (game.activeMatch) return { ok: false, error: '比赛进行中不能触发解约金' }
   const ffpErr = ffpTransferRestrictionError(game)
   if (ffpErr) return { ok: false, error: ffpErr }
+  if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
   const round = game.season?.round ?? 1
   const relClause = player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
     ? player.contract.relegationReleaseClause
@@ -806,6 +810,9 @@ export function startBosmanNegotiation(input: {
   const { game, team, player, now = Date.now() } = input
   const round = game.season?.round ?? 1
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  if (isRetiringThisSeason(seasonIdx, player)) {
+    return { ok: false, error: `${player.name} 已宣布将在本赛季末退役，不可免签预签` }
+  }
   if (round < BOSMAN_OPEN_ROUND) {
     return { ok: false, error: `博斯曼免签预签将于第 ${BOSMAN_OPEN_ROUND} 轮（半程冬窗）起开放` }
   }

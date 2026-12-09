@@ -38,7 +38,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
           player, value, minimum: price, rival: auction ? leadingBid(auction).amount : null,
           committed: context.committedFunds + fee, buysLeft: context.buysLeft(player), priority })
         if (plan === null) continue
-        const bid = placeAIBid(market, club, player.id, price, now)
+        const bid = placeAIBid(market, club, player.id, price, now, season)
         if (!bid.ok) continue
         auctions.set(player.id, bid.auction)
         fees += bid.fee; club.state.economy.balance -= bid.fee

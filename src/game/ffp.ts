@@ -55,6 +55,8 @@ export type FfpPlayerBreakdown = {
   playerId: string
   playerName: string
   registered: boolean
+  homegrownExempt: boolean
+  youthTrainee: boolean
   currentCa: number
   rollingPeakCa: number
   effectiveCa: number
@@ -73,6 +75,8 @@ export type FfpEvaluation = {
   enforced: boolean
   capLimit: number
   registeredIds: string[]
+  seniorRegisteredIds: string[]
+  homegrownExemptIds: string[]
   totalCapHit: number
   ratio: number
   tierLevel: FfpTierLevel
@@ -210,37 +214,106 @@ export function ensureFfpState(game: Pick<GameState, 'ffp' | 'season' | 'world'>
   return game.ffp
 }
 
-/** 获取当前有效 25 人注册名单 ID（外租离队球员已在原俱乐部之外，不再占注册名额；<= 25 人时自动全员注册）。 */
+export type FfpRegistrationContext = {
+  clubId?: string
+  accountId?: string
+  isAI?: boolean
+}
+
+export type ResolvedFfpRegistration = {
+  /** 成年/非本队青训球员 25 人注册名单（A 名单）。 */
+  seniorIds: string[]
+  /** 本队青训 B 名单（在营临时征召 + 本队连续效力自培青训）：免占 25 人名额，仍计入 FFP。 */
+  exemptIds: string[]
+  /** 所有具备正式联赛出场资格且计入 FFP 的球员 ID（A 名单 ∪ B 名单）。 */
+  eligibleIds: string[]
+  /** 成年/非本队青训总人数（≤ 25 时全员自动注册）。 */
+  seniorCount: number
+}
+
+/** 从存档构造 FFP 俱乐部上下文，确保联机/单机一致识别本队青训归属。 */
+export function ffpClubContext(
+  game: Pick<GameState, 'world'>,
+  accountId?: string,
+): FfpRegistrationContext {
+  return {
+    clubId: game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player',
+    ...(accountId ? { accountId } : {}),
+    isAI: false,
+  }
+}
+
+/** 判定球员是否作为本队青训 B 名单（在营临时征召 + 本队连续效力自培青训）免占 25 人注册名额。 */
+export function isFfpHomegrownExempt(
+  player: Pick<Player, 'youthOrigin'>,
+  clubId: string,
+  accountId?: string,
+  isAI = false,
+): boolean {
+  return (!isAI && isYouthTrainee(player as Player)) || isLoyalHomegrown(player, clubId, accountId, isAI)
+}
+
+/** 拆分并解析 A 名单（至多 25 名成年/非青训）与 B 名单（本队青训免占名额）。 */
+export function resolveFfpRegistration(
+  players: readonly Player[],
+  explicitIds?: readonly string[],
+  lineup?: Pick<Lineup, 'starters' | 'bench'>,
+  context?: FfpRegistrationContext,
+): ResolvedFfpRegistration {
+  const clubId = context?.clubId ?? 'player'
+  const accountId = context?.accountId
+  const isAI = context?.isAI ?? false
+  const exempt = players.filter(p => isFfpHomegrownExempt(p, clubId, accountId, isAI))
+  const exemptIds = exempt.map(p => p.id)
+  const exemptSet = new Set(exemptIds)
+  const senior = players.filter(p => !exemptSet.has(p.id))
+  const seniorCount = senior.length
+  if (seniorCount <= FFP_MAX_REGISTERED) {
+    const seniorIds = senior.map(p => p.id)
+    return { seniorIds, exemptIds, eligibleIds: [...seniorIds, ...exemptIds], seniorCount }
+  }
+  const seniorSet = new Set(senior.map(p => p.id))
+  const seniorPicked: string[] = []
+  const pushSenior = (id: string) => {
+    if (seniorSet.has(id) && !seniorPicked.includes(id) && seniorPicked.length < FFP_MAX_REGISTERED) {
+      seniorPicked.push(id)
+    }
+  }
+  const hadLegacyExempt = Boolean(explicitIds?.some(id => exemptSet.has(id)))
+  if (explicitIds !== undefined) {
+    for (const id of explicitIds) pushSenior(id)
+  }
+  // 首次默认、旧版带青训占格列表迁移、或有效出场总人数不足 18 人时，按阵容与 CA 补齐至多 25 个成年名额。
+  const minTotal = Math.min(FFP_MIN_REGISTERED, players.length)
+  const needBackfill = explicitIds === undefined
+    || hadLegacyExempt
+    || (seniorPicked.length + exemptIds.length < minTotal)
+  if (needBackfill && seniorPicked.length < FFP_MAX_REGISTERED && lineup) {
+    for (const s of lineup.starters) pushSenior(s.playerId)
+    for (const b of lineup.bench) pushSenior(b)
+  }
+  if (needBackfill && seniorPicked.length < FFP_MAX_REGISTERED) {
+    const rest = [...senior]
+      .filter(p => !seniorPicked.includes(p.id))
+      .sort((a, b) => caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0) || a.id.localeCompare(b.id))
+    for (const p of rest) pushSenior(p.id)
+  }
+  return {
+    seniorIds: seniorPicked,
+    exemptIds,
+    eligibleIds: [...seniorPicked, ...exemptIds],
+    seniorCount,
+  }
+}
+
+/** 获取所有具备正式联赛出场资格且计入 FFP 的球员 ID（A 名单 25 人上限 + B 名单本队青训免占名额）。 */
 export function resolveRegisteredIds(
   players: readonly Player[],
   explicitIds?: readonly string[],
   lineup?: Pick<Lineup, 'starters' | 'bench'>,
+  context?: FfpRegistrationContext,
 ): string[] {
-  const active = players
-  const validSet = new Set(active.map(p => p.id))
-  if (active.length <= FFP_MAX_REGISTERED) {
-    return active.map(p => p.id)
-  }
-  const picked: string[] = []
-  const pushUnique = (id: string) => {
-    if (validSet.has(id) && !picked.includes(id) && picked.length < FFP_MAX_REGISTERED) {
-      picked.push(id)
-    }
-  }
-  if (explicitIds?.length) {
-    for (const id of explicitIds) pushUnique(id)
-  }
-  if (picked.length < FFP_MAX_REGISTERED && lineup) {
-    for (const s of lineup.starters) pushUnique(s.playerId)
-    for (const b of lineup.bench) pushUnique(b)
-  }
-  if (picked.length < FFP_MAX_REGISTERED) {
-    const rest = [...active]
-      .filter(p => !picked.includes(p.id))
-      .sort((a, b) => caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0) || a.id.localeCompare(b.id))
-    for (const p of rest) pushUnique(p.id)
-  }
-  return picked
+  return resolveFfpRegistration(players, explicitIds, lineup, context).eligibleIds
 }
 
 /** 校验当前节点是否处于 FFP 25 人注册自由调整窗口（开季 R1 前 / 半程 R19 后 / 欠税应急减帽）。 */
@@ -258,36 +331,49 @@ export function registrationAdjustmentWindow(
   return { freeWindow: false, reason: '常规轮次仅支持补录空位或长期伤停（≥4 轮）替换' }
 }
 
-/** 更新 25 人联赛注册名单，校验窗口期、人数 18–25 及比赛大名单覆盖。 */
+/** 更新成年 25 人联赛注册名单（本队青训自动免占名额具备资格），校验窗口期、人数与比赛大名单覆盖。 */
 export function setFfpRegistration(
   game: GameState,
   nextIds: readonly string[],
   now = Date.now(),
+  accountId?: string,
 ): { ok: boolean; error?: string; registeredIds?: string[] } {
   const season = game.world?.seasonIndex ?? game.season.index
   const ffp = ensureFfpState(game, season)
-  const clean = [...new Set(nextIds)].filter(id => game.roster.some(p => p.id === id))
-  if (game.roster.length > FFP_MAX_REGISTERED && (clean.length < FFP_MIN_REGISTERED || clean.length > FFP_MAX_REGISTERED)) {
-    return { ok: false, error: `联赛注册名单需为 ${FFP_MIN_REGISTERED}–${FFP_MAX_REGISTERED} 人` }
+  const ctx = ffpClubContext(game, accountId)
+  const rosterMap = new Map(game.roster.map(p => [p.id, p]))
+  const validNext = [...new Set(nextIds)].filter(id => rosterMap.has(id))
+  const exemptIds = game.roster
+    .filter(p => isFfpHomegrownExempt(p, ctx.clubId ?? 'player', ctx.accountId, false))
+    .map(p => p.id)
+  const exemptSet = new Set(exemptIds)
+  const allSeniors = game.roster.filter(p => !exemptSet.has(p.id))
+  const cleanSenior = allSeniors.length <= FFP_MAX_REGISTERED
+    ? allSeniors.map(p => p.id)
+    : validNext.filter(id => !exemptSet.has(id))
+
+  if (allSeniors.length > FFP_MAX_REGISTERED && cleanSenior.length > FFP_MAX_REGISTERED) {
+    return { ok: false, error: `成年非青训注册人数不能超过 ${FFP_MAX_REGISTERED} 人（本队青训不占名额）` }
   }
-  if (clean.length > FFP_MAX_REGISTERED) {
-    return { ok: false, error: `注册人数不能超过 ${FFP_MAX_REGISTERED} 人` }
+  const minTotal = Math.min(FFP_MIN_REGISTERED, game.roster.length)
+  if (allSeniors.length > FFP_MAX_REGISTERED && cleanSenior.length + exemptIds.length < minTotal) {
+    return { ok: false, error: `合计可出场人数需至少为 ${minTotal} 人（成年注册 ${cleanSenior.length} + 本队青训免额 ${exemptIds.length}）` }
   }
-  const cleanSet = new Set(clean)
+  const eligibleSet = new Set([...cleanSenior, ...exemptIds])
   const matchIds = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench]
-  const uncovered = matchIds.filter(id => game.roster.some(p => p.id === id) && !cleanSet.has(id))
+  const uncovered = matchIds.filter(id => rosterMap.has(id) && !eligibleSet.has(id))
   if (uncovered.length > 0) {
-    return { ok: false, error: '当前联赛 18 人大名单中有球员未在注册名单内，请先调整阵型或替补' }
+    return { ok: false, error: '当前联赛 18 人大名单中有未注册的成年球员，请先调整阵型或替补' }
   }
 
-  const prev = resolveRegisteredIds(game.roster, ffp.registeredIds, game.lineup)
+  const prev = resolveFfpRegistration(game.roster, ffp.registeredIds, game.lineup, ctx)
   const { freeWindow } = registrationAdjustmentWindow(game)
-  if (!freeWindow) {
+  if (!freeWindow && allSeniors.length > FFP_MAX_REGISTERED) {
     const roundMs = (game.season.roundGameDays || 2) * (game.season.gameDayMs || DAY_MS)
     const longTermThreshold = now + roundMs * 4
-    const removedHealthy = prev.filter(id => {
-      if (cleanSet.has(id)) return false
-      if (!game.roster.some(p => p.id === id)) return false
+    const removedHealthy = prev.seniorIds.filter(id => {
+      if (eligibleSet.has(id)) return false
+      if (!rosterMap.has(id)) return false
       const injuredUntil = game.injuries?.[id] ?? 0
       return !(injuredUntil >= longTermThreshold)
     })
@@ -295,8 +381,8 @@ export function setFfpRegistration(
       return { ok: false, error: '常规轮次仅允许补录空位或替换伤停 ≥4 轮的球员（自由调整窗口：开赛前与第 19 轮冬窗）' }
     }
   }
-  ffp.registeredIds = clean
-  return { ok: true, registeredIds: clean }
+  ffp.registeredIds = cleanSenior
+  return { ok: true, registeredIds: [...cleanSenior, ...exemptIds] }
 }
 
 /** 在正式联赛赛果公布后，记录当轮实际登场的球员 CA 作为 4 轮滚动峰值基准（仅正式联赛，不含 PvE/友谊赛/杯赛）。 */
@@ -387,26 +473,34 @@ export function evaluateClubFfp(input: {
   const { players, tier, seasonIndex, round, clubId, accountId, isAI = false, ffp, lineup } = input
   const enforced = seasonIndex >= FFP_START_SEASON
   const capLimit = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
-  const registeredIds = resolveRegisteredIds(players, ffp?.registeredIds, lineup)
+  const regSplit = resolveFfpRegistration(players, ffp?.registeredIds, lineup, { clubId, accountId, isAI })
+  const registeredIds = regSplit.eligibleIds
+  const seniorRegisteredIds = regSplit.seniorIds
+  const homegrownExemptIds = regSplit.exemptIds
   const regSet = new Set(registeredIds)
+  const exemptSet = new Set(homegrownExemptIds)
   const lookbackMinRound = Math.max(1, round - (FFP_PEAK_LOOKBACK_ROUNDS - 1))
 
   const drafts = players.map(player => {
     const gk = player.positions.GK > 0
     const currentCa = caOf(player.attrs, gk)
     const registered = regSet.has(player.id)
+    const homegrownExempt = exemptSet.has(player.id)
+    const youthTrainee = !isAI && isYouthTrainee(player)
     const peakEntries = (ffp?.recentMatchCa?.[player.id] ?? []).filter(e => e.round >= lookbackMinRound && e.round <= round)
     const rollingPeakCa = peakEntries.reduce((m, e) => Math.max(m, e.ca), currentCa)
     const effectiveCa = Math.max(currentCa, rollingPeakCa)
     const contractWage = player.contract?.wage ?? wageForPlayer(player)
     const caPayrollWage = caPayroll(effectiveCa)
     const rawCapHit = contractWage + caPayrollWage
-    const loyalHomegrownEligible = isLoyalHomegrown(player, clubId, accountId, isAI)
+    const loyalHomegrownEligible = !youthTrainee && isLoyalHomegrown(player, clubId, accountId, isAI)
     const lock = ffp?.cardCapLocks?.[player.id]
     return {
       playerId: player.id,
       playerName: player.name,
       registered,
+      homegrownExempt,
+      youthTrainee,
       currentCa,
       rollingPeakCa,
       effectiveCa,
@@ -418,7 +512,7 @@ export function evaluateClubFfp(input: {
     }
   })
 
-  // 25 人注册名单中至多 4 名忠臣青训享 50% 减免（按绝对减免额降序自动选取最优前 4 名）。
+  // 合资格名单中至多 4 名正式提拔忠臣青训享 50% 减免（按绝对减免额降序自动选取最优前 4 名）。
   const eligibleReg = drafts
     .filter(d => d.registered && d.loyalHomegrownEligible)
     .sort((a, b) => b.rawCapHit - a.rawCapHit || a.playerId.localeCompare(b.playerId))
@@ -444,6 +538,8 @@ export function evaluateClubFfp(input: {
       enforced,
       capLimit,
       registeredIds,
+      seniorRegisteredIds,
+      homegrownExemptIds,
       totalCapHit,
       ratio,
       tierLevel: 0,
@@ -467,6 +563,8 @@ export function evaluateClubFfp(input: {
       enforced,
       capLimit,
       registeredIds,
+      seniorRegisteredIds,
+      homegrownExemptIds,
       totalCapHit,
       ratio,
       tierLevel: 0,
@@ -513,6 +611,8 @@ export function evaluateClubFfp(input: {
       enforced,
       capLimit,
       registeredIds,
+      seniorRegisteredIds,
+      homegrownExemptIds,
       totalCapHit,
       ratio,
       tierLevel: level,
@@ -566,6 +666,8 @@ export function evaluateClubFfp(input: {
     enforced,
     capLimit,
     registeredIds,
+    seniorRegisteredIds,
+    homegrownExemptIds,
     totalCapHit,
     ratio,
     tierLevel: level,

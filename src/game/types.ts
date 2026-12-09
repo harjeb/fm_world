@@ -478,6 +478,8 @@ export type Player = {
   energy: number
   /** 年龄；旧存档没有时按 24 岁处理。 */
   age?: number
+  /** 已宣布将在该赛季结束时退役（从该赛季首日起生效并禁止转会/外租/续约）。 */
+  retiringSeason?: number
   /** 真实球星跨代重生的稳定键。 */
   starKey?: string
   /** 第几代同名球员；原始球星为 0。 */
@@ -931,6 +933,8 @@ export type WorldState = {
   playerDivisionId: string
   /** 所有真实球星的年龄，按 player.id。 */
   starAges: Record<string, number>
+  /** 已完成“本季末退役名单”宣布的赛季编号，避免同赛季反复摇奖。 */
+  retirementAnnouncedSeason?: number
   /** 单机跨赛区转会后卖方的持久化快照。 */
   transferTeams?: Record<string, AITeam>
   /** 跨赛区没有完整持久化名册，只存抽象联赛中球员的烙印履历。 */
@@ -975,6 +979,19 @@ export type Tactics = {
 export type MatchMentality = 'attack' | 'balanced' | 'defend'
 export type AutoSubScoreState = 'any' | 'leading' | 'drawing' | 'trailing' | 'not_leading'
 export type AutoSubPreferBy = 'proficiency' | 'stamina' | 'ca'
+export type PreMatchRotationPool = 'bench' | 'squad'
+export type PreMatchSlotRotationRule = {
+  /** 对应阵型中的首发槽位 ID（如 gk / lb / lcb / rcb / rb / cm1 / st 等）。 */
+  slotId: string
+  /** 该槽位独立赛前体能阈值：1–99 表示低于此值轮换；null 表示锁定不因体能轮换；undefined 沿用全局赛前阈值。 */
+  staminaBelow?: number | null
+  /** 多位置同时轮换抢替补时的优先顺序：1（最高）– 5（最低），缺省 3（普通）。 */
+  priority?: number
+  /** 该槽位按顺序优先顶替的候选球员 ID（最多 5 人，支持选替补席或全队合资格名单成员）。 */
+  candidateIds?: string[]
+  /** 优先候选人均不可用时，是否允许回退自动挑选同位置替补（缺省 true）。 */
+  allowFallback?: boolean
+}
 export type AutoSubConditionRule = {
   /** 目标范围：任意位置 / 指定大位置（GK·CB·W·CM·ST） / 指定阵型槽位 / 指定球员 */
   targetKind: 'any' | 'position' | 'slot' | 'player'
@@ -988,8 +1005,16 @@ export type AutoSubConditionRule = {
 export type AutoSubPlan = {
   timed: { atMinute?: number; /** 旧档字段：按旧 10 分钟比赛秒数解释，新计划使用 atMinute。 */ atSeconds?: number; outId: string; inId: string }[]
   staminaBelow: number | null
-  /** 赛前轮换体能阈值；缺省或 null 关闭。 */
+  /** 赛前轮换全局默认体能阈值；缺省或 null 关闭全局轮换（若配置了单槽位阈值或伤病顶替仍生效）。 */
   preMatchStaminaBelow?: number | null
+  /** 赛前轮换是否自动顶替带伤首发（缺省 false 兼容旧档）。 */
+  preMatchReplaceInjured?: boolean
+  /** 赛前轮换自动兜底挑人池：'bench' 仅替补席（默认）；'squad' 允许从全队合资格注册大名单挑人。 */
+  preMatchPool?: PreMatchRotationPool
+  /** 赛前轮换兜底挑人排序策略（缺省 'proficiency'）。 */
+  preMatchPreferBy?: AutoSubPreferBy
+  /** 按首发槽位独立配置的赛前轮换规则（体能阈值/锁定、抢人优先级、1→N 替补候选顺位）。 */
+  preMatchSlotRules?: PreMatchSlotRotationRule[]
   /** 全局体力换人生效位置（缺省代表全部 5 个位置，兼容旧存档）。 */
   staminaPositions?: Position[]
   /** 全局体力换人最早生效分钟（0–89.9，缺省 0）。 */

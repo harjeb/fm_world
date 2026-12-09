@@ -10,6 +10,7 @@ import {
 } from './satisfaction-contributions.ts'
 import {
   recordPromisedAppearance,
+  SATISFACTION_ROLE_MIN_SHARE,
   type PlayingTimePromise,
   type RenewalPromise,
   type SeasonGoalPromise,
@@ -110,9 +111,9 @@ export type SatisfactionMatch = {
   worldDay?: number
 }
 
-const roleLimits: Record<Exclude<SatisfactionRole, null | 'prospect'>, number> = {
-  star: 0.7, 'first-team': 0.55, rotation: 0.25,
-}
+export { SATISFACTION_ROLE_MIN_SHARE } from './satisfaction-promises.ts'
+/** 开球时体能低于此值且本场未出场（0 分钟）视为低体能保护性轮休，豁免计入出场分母。 */
+export const SATISFACTION_FATIGUE_REST_CONDITION = 75
 const roles: readonly SatisfactionRole[] = [null, 'prospect', 'star', 'first-team', 'rotation']
 const bands: readonly SatisfactionBand[] = ['happy', 'stable', 'unhappy', 'critical']
 const concernKinds: readonly SatisfactionConcernKind[] = ['playing-time', 'ambition', 'blocked-transfer', 'broken-promise', 'renewal']
@@ -424,7 +425,7 @@ export function settleSatisfactionMatch(previous: SatisfactionState, event: Sati
     state.appearances = state.appearances.slice(-10)
     const role = state.role
     if (role && role !== 'prospect') {
-      const threshold = roleLimits[role]
+      const threshold = SATISFACTION_ROLE_MIN_SHARE[role]
       const share = state.appearances.reduce((sum, item) => sum + item.minuteShare, 0) / state.appearances.length
       state.roleWarning = state.appearances.length >= 6 && share < threshold - 0.05
       if (state.appearances.length >= 10) {

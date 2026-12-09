@@ -18,6 +18,7 @@ import { previewClubSigning } from '../../game/market.ts'
 import { releaseChance, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
 import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
+import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { economyOf } from '../../game/economy.ts'
 import { ownPlayerAnalyticsReport, type HiddenCeilingGrade } from '../../game/analytics-lab.ts'
 import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, TIER_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../../game/negotiation.ts'
@@ -213,7 +214,8 @@ function detailClubId(playerId: string, ownClub: boolean, transferClub?: string)
 export function renderDetailOverlay(): string {
   if (!ui.detailPlayerId) return ''
   // 联机转会名单以服务器报价为准；即使本赛区缓存里也有同一名球员，也不能显示过期的装备卡属性。
-  const offer = isOnlineMode() && ui.screen === 'transfer' && ui.transferTab === 'ai' && !game.roster.some((item) => item.id === ui.detailPlayerId)
+  const isBuyTab = ui.transferTab === 'ai' || ui.transferTab === 'radar'
+  const offer = isOnlineMode() && ui.screen === 'transfer' && isBuyTab && !game.roster.some((item) => item.id === ui.detailPlayerId)
     ? aiTransferMarket.offers.find((item) => item.player.id === ui.detailPlayerId) : undefined
   const offered = offer?.player
   if (offered) return `<div class="overlay" data-action="close-detail"><div class="modal profile" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(offered.name)} 球员详情"><button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button><div class="profile-id kit-show-offer-id">${playerPortrait(offered, 52)}<div><h1>${esc(offered.name)} <small>${esc(offered.enName)}</small></h1><p class="hint">转会预览：展示球员的原始属性，不含球员卡。</p></div>${offer?.teamId ? playerBackJersey(offered, clubLook(offer.teamId)) : ''}</div>${publicPlayerPanel(offered)}${renderScoutControls(offered.id, 'transfer', offer!.teamId)}</div></div>`
@@ -223,16 +225,17 @@ export function renderDetailOverlay(): string {
   // 在转会市场预览别人球队的球员时，展示实际能买到的原始球员，而不是不随转会转移的卡。
   const transferPreview = !owned && ui.screen === 'transfer'
   const player = transferPreview ? untrainedPlayer(source) : source
-  const transferClub = transferPreview && ui.transferTab === 'ai' ? aiTransferOffers({ ...game, aiTeams: worldTransferTeams(game) }).find(item => item.player.id === player.id)?.team.id : undefined
+  const transferClub = transferPreview && isBuyTab ? aiTransferOffers({ ...game, aiTeams: worldTransferTeams(game) }).find(item => item.player.id === player.id)?.team.id : undefined
   const gk = player.positions.GK > 0
   const youthMember = ui.screen === 'youth' ? [...(game.youth?.members ?? []), ...(game.youth?.intake.candidates ?? [])].find(m => m.player.id === player.id) : undefined
   const detailOwned = owned && !youthMember
+  const retiringThisSeason = isRetiringThisSeason(game, source) || isRetiringThisSeason(game, player)
   const playerNotForSale = detailOwned && isPlayerNotForSale(game, player.id)
   const inCampYouth = game.youth?.members.some((m) => m.player.id === player.id) && isYouthTrainee(player)
   const caBlock = youthMember ? youthRatingSummary(youthCA(player), youthMember.ceiling) : `<div class="big-ca"><span>${transferPreview ? '原始 CA' : 'CA'}</span><b>${caHeat(playerCA(player), 1)}</b><small>${transferPreview ? '转会不包含球员卡' : `原始 CA ${initialDisplayCA(player).toFixed(1)}`}</small></div>`
   const headHtml = (jersey = '') => `<header class="profile-head">
     <div class="profile-id">${playerPortrait(player, 56, { youth: !!youthMember })}${playerPositionBadge(player)}<div>
-      <h1 class="profile-name-row">${esc(player.name)}${loanBadge(player)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''} <small>${esc(player.enName)}</small></h1>
+      <h1 class="profile-name-row">${esc(player.name)}${loanBadge(player)}${inCampYouth ? `<button type="button" class="youth-rename-btn" data-action="youth-rename" data-player="${esc(player.id)}" title="修改球员名字" aria-label="修改${esc(player.name)}的名字">${icon('edit', 14)}</button>` : ''}${youthBadge(player)}${playerNotForSale ? ` ${tag('非卖品', 'gold')}` : ''}${retiringThisSeason ? ` ${tag('本季末退役', 'bad')}` : ''} <small>${esc(player.enName)}</small></h1>
       <p class="muted">球员详情 · ${[countryLabel(player), player.era === 'random' ? '' : player.era, gk ? '门将' : '外场'].filter(Boolean).map(esc).join(' · ')}</p>
     </div></div>
     ${jersey ? `<div class="kit-show-profile-side">${jersey}${caBlock}</div>` : caBlock}
@@ -293,6 +296,7 @@ export function renderDetailOverlay(): string {
         <button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button>
         ${head}${detailNavigation(detailOwned)}
         ${!owned && ui.screen === 'transfer' && (ui.transferTab === 'free' || transferClub) ? renderScoutControls(player.id, ui.transferTab === 'free' ? 'market' : 'transfer', transferClub) : ''}
+        ${retiringThisSeason ? `<div class="banner bad">${icon('clock', 16)}<b>告别赛季 · 本赛季末退役</b><span>该球员已宣布将于第 ${game.season.index} 赛季结束后退役，本赛季内不可交易、外租、解约或续约。</span></div>` : ''}
         ${injury ? `<div class="banner bad">${icon('cross', 16)}<span>${injury}；带伤比赛能力下降 30%，不影响精力或培养。</span>${minorInjuryHealButton(player)}</div>` : ''}
         <div class="profile-grid">
           <section class="profile-col">
@@ -504,6 +508,9 @@ export function renderNegotiationOverlay(): string {
     return `<div class="overlay" data-action="nego-cancel"><div class="modal nego-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="球员谈判"><p>球员已不在转会名单，请刷新后重试。</p><button class="btn" data-action="nego-cancel">关闭</button></div></div>`
   }
   const sourcePlayer = findAnyPlayer(draft.playerId)
+    ?? ((draft.kind === 'club' || draft.kind === 'pre-contract') && !quote && draft.clubId
+      ? worldTransferTeams(game).find((team) => team.id === draft.clubId)?.players.find((item) => item.id === draft.playerId)
+      : undefined)
   const fullPlayer = sourcePlayer ? untrainedPlayer(sourcePlayer) : undefined
   const player = quote?.player ?? fullPlayer
   if (!player) return ''
@@ -590,7 +597,9 @@ export function renderNegotiationOverlay(): string {
     : stage === 'club'
       ? upfront
       : (draft.kind === 'pre-contract' ? offeredSigningFee : upfront + offeredSigningFee)
+  const quickCashTotal = upfront + offeredSigningFee
   const canPay = boardTransfer + balance - committed >= cashCost
+  const canPayQuick = boardTransfer + balance - committed >= quickCashTotal
   const wageCheck = quote?.wage !== undefined
     ? checkWageCapForAmount(game, quote.wage, !!quote.player.youthOrigin)
     : fullPlayer
@@ -600,12 +609,31 @@ export function renderNegotiationOverlay(): string {
     ? `转会预算 ${boardTransfer.toLocaleString()} + 余额 ${balance.toLocaleString()}`
     : `余额 ${balance.toLocaleString()}`
 
-  const intelBox = draft.clubIntel || draft.agentIntel
-    ? `<div class="banner info" style="margin-bottom:8px;flex-direction:column;align-items:flex-start;gap:4px">
-        ${draft.clubIntel ? `<div><b>对方俱乐部态度：</b>${esc(draft.clubIntel.stanceLabel)}${draft.clubIntel.askingRange ? ` · 参考要价区间 ${draft.clubIntel.askingRange[0].toLocaleString()}–${draft.clubIntel.askingRange[1].toLocaleString()}` : ''}${draft.clubIntel.wantedPositions.length ? ` · 紧缺位置：<b>${draft.clubIntel.wantedPositions.join(' / ')}</b>（互换可抵消 +45% 溢价）` : ''}</div>` : ''}
-        ${draft.agentIntel ? `<div><b>经纪人探口风：</b>${esc(draft.agentIntel.interestLabel)} · 期望周薪区间 ${draft.agentIntel.wageRange[0].toLocaleString()}–${draft.agentIntel.wageRange[1].toLocaleString()}${draft.agentIntel.knownReleaseClause ? ` · 违约金 ${draft.agentIntel.knownReleaseClause.toLocaleString()}` : ''}</div>` : ''}
-      </div>`
+  const intelParts: string[] = []
+  if (draft.clubIntel) {
+    intelParts.push(`俱乐部：${esc(draft.clubIntel.stanceLabel)}${draft.clubIntel.wantedPositions.length ? ` · 紧缺 <b>${draft.clubIntel.wantedPositions.join('/')}</b>（互换免溢价）` : ''}`)
+  }
+  if (draft.agentIntel) {
+    intelParts.push(`经纪人：${esc(draft.agentIntel.interestLabel)} · 期望周薪 ${draft.agentIntel.wageRange[0].toLocaleString()}–${draft.agentIntel.wageRange[1].toLocaleString()}${draft.agentIntel.knownReleaseClause ? ` · 违约金 ${draft.agentIntel.knownReleaseClause.toLocaleString()}` : ''}`)
+  }
+  const intelBox = intelParts.length
+    ? `<div class="banner info compact nego-intel-line"><span>${intelParts.join(' ｜ ')}</span></div>`
     : ''
+
+  const hasAdvancedClub = instTotal > 0 || sellOnPct > 0 || swapIds.length > 0
+    || Boolean(session?.counterOffer && ((session.counterOffer.installments?.total ?? 0) > 0 || (session.counterOffer.sellOnProfitPct ?? 0) > 0))
+  const hasAdvancedPlayer = terms.requiredSigningFee > 0 || offeredSigningFee > 0 || Boolean(offeredClause) || offeredYears !== 3 || demands.asksReleaseClause
+  const clubAccepted = clubPreview ? (!clubPreview.club.blocked && clubPreview.club.chance >= 0.99) : false
+  const canQuickSign = stage === 'club' && draft.kind === 'club' && canPayQuick && wageCheck.ok && (evaluated ? evaluated.valid : true) && clubAccepted && terms.chance >= 0.99
+  const quickDisabledReason = !canPayQuick
+    ? '可用资金不足（含签字费）'
+    : !wageCheck.ok
+      ? (wageCheck.error ?? '工资超帽')
+      : evaluated && !evaluated.valid
+        ? (evaluated.error ?? '报价结构无效')
+        : !clubAccepted
+          ? '当前出价低于俱乐部底价，可提高现金或点「分步谈判」砍价'
+          : '默认个人条款未完全满足，请点「分步谈判 / 自定义条款」微调'
 
   const clubStageBody = draft.kind === 'bid'
     ? `<div class="form-row">
@@ -615,41 +643,58 @@ export function renderNegotiationOverlay(): string {
       <label class="check-field"><input type="checkbox" data-nego-proxy ${draft.isProxyBid ? 'checked' : ''}>启用「代理最高封顶自动跟价」模式</label>`
     : stage === 'club'
       ? `${clubPreview ? `<div class="nego-club">
-          <p><b>阶段 1 / 2：俱乐部转会费结构谈判</b>${session ? ` · 耐心 ${session.patience}/${session.maxPatience}` : ''} · ${tag(SQUAD_STATUS_LABELS[clubPreview.club.status], clubPreview.club.status === 'key' ? 'good' : clubPreview.club.status === 'rotation' ? 'info' : '')} · 俱乐部底价 ${('asking' in clubPreview.club ? clubPreview.club.asking : quote?.asking)?.toLocaleString() ?? '非卖品'}</p>
-          <p class="hint">${esc(session?.aiFeedback || clubPreview.club.blocked || clubPreview.club.reasons.join('；'))}</p>
+          <p><b>阶段 1 / 2 · 俱乐部转会费</b>${session ? ` · 耐心 ${session.patience}/${session.maxPatience}` : ''} · ${tag(SQUAD_STATUS_LABELS[clubPreview.club.status], clubPreview.club.status === 'key' ? 'good' : clubPreview.club.status === 'rotation' ? 'info' : '')} · 底价 <b>${('asking' in clubPreview.club ? clubPreview.club.asking : quote?.asking)?.toLocaleString() ?? '非卖品'}</b></p>
+          ${session?.aiFeedback || clubPreview.club.blocked ? `<p class="hint">${esc(session?.aiFeedback || clubPreview.club.blocked || '')}</p>` : ''}
         </div>` : ''}
-        <div class="grid two" style="gap:8px">
-          <div class="form-row"><label for="nego-upfront">现金首付 (≥50%总现金 · ${fundingLabel})</label><input id="nego-upfront" type="number" min="0" step="1000" value="${upfront}" data-nego-field="upfront"></div>
-          <div class="form-row"><label for="nego-inst">2 季分期总额 (×0.88 等效折算)</label><input id="nego-inst" type="number" min="0" step="1000" value="${instTotal}" data-nego-field="installmentsTotal"></div>
-          <div class="form-row"><label for="nego-sellon">二次利润分成 (%)</label><input id="nego-sellon" type="number" min="0" max="25" step="5" value="${Math.round(sellOnPct * 100)}" data-nego-field="sellOnPct"></div>
-          <div class="form-row"><label for="nego-swap">可选球员互换（可抵消缺位溢价）</label>
-            <select id="nego-swap" data-nego-swap>
-              <option value="">不附带互换球员</option>
-              ${game.roster.filter(p => !isTsubasaPlayer(p) && !p.loan).map(p => `<option value="${esc(p.id)}" ${swapIds.includes(p.id) ? 'selected' : ''}>${esc(p.name)} (${primaryPosition(p)} · 身价 ${basePlayerMarketValue(p).toLocaleString()})</option>`).join('')}
-            </select>
-          </div>
+        <div class="form-row">
+          <label for="nego-upfront">全现金出价（${fundingLabel}）</label>
+          <input id="nego-upfront" type="number" min="0" step="1000" value="${upfront}" data-nego-field="upfront">
         </div>
-        ${evaluated ? `<p class="hint">${evaluated.valid ? `当前方案等效估值：<b>${evaluated.effectiveValue.toLocaleString()}</b>${evaluated.swapWaivesDepthShortage ? '（互换命中紧缺位置，免除 +45% 溢价）' : ''}` : `<span class="warn-text">${esc(evaluated.error ?? '')}</span>`}</p>` : ''}
-        ${session?.counterOffer ? `<p class="banner gold compact"><span>对方还价方案：首付 ${session.counterOffer.upfront.toLocaleString()}${session.counterOffer.installments?.total ? ` + 分期 ${session.counterOffer.installments.total.toLocaleString()}` : ''}</span><button class="btn small primary" data-action="nego-accept-counter">采纳对方还价结构</button></p>` : ''}`
-      : `<p class="hint">${tag('阶段 2 / 2 · 个人条款谈判', 'good')} · 他想听的目标：<b>${SEASON_GOAL_LABELS[demands.goal]}</b> · 要求定位：<b>${SQUAD_ROLE_LABELS[demands.role]}</b>${demands.minTier ? ` · 期望联赛：<b>${TIER_LABELS[demands.minTier]}</b>` : ''}</p>
+        <div class="nego-preset-summary">
+          <span>默认个人条款${terms.chance >= 0.99 ? tag('已自动达标', 'good') : tag(`满足度 ${Math.round(terms.chance * 100)}%`, 'warn')}：<b>${SQUAD_ROLE_LABELS[draft.role]}</b> · <b>${SEASON_GOAL_LABELS[draft.goal]}</b> · 周薪 <b>${offeredWage.toLocaleString()}/轮</b>${offeredSigningFee > 0 ? ` + 签字费 <b>${offeredSigningFee.toLocaleString()}</b>` : ''}${offeredClause ? ` · 解约金 <b>${offeredClause.toLocaleString()}</b>` : ''}</span>
+        </div>
+        <details class="nego-advanced"${hasAdvancedClub ? ' open' : ''}>
+          <summary>高级砍价（2 季分期 / 二次利润分成 / 球员互换省钱）</summary>
+          <div class="grid two" style="gap:8px;margin-top:8px">
+            <div class="form-row"><label for="nego-inst">2 季分期总额 (×0.88 折算)</label><input id="nego-inst" type="number" min="0" step="1000" value="${instTotal}" data-nego-field="installmentsTotal"></div>
+            <div class="form-row"><label for="nego-sellon">二次利润分成 (%)</label><input id="nego-sellon" type="number" min="0" max="25" step="5" value="${Math.round(sellOnPct * 100)}" data-nego-field="sellOnPct"></div>
+            <div class="form-row" style="grid-column:1 / -1"><label for="nego-swap">可选球员互换（命中紧缺位置可免 +45% 溢价）</label>
+              <select id="nego-swap" data-nego-swap>
+                <option value="">不附带互换球员</option>
+                ${game.roster.filter(p => !isTsubasaPlayer(p) && !p.loan && !isRetiringThisSeason(game, p)).map(p => `<option value="${esc(p.id)}" ${swapIds.includes(p.id) ? 'selected' : ''}>${esc(p.name)} (${primaryPosition(p)} · 身价 ${basePlayerMarketValue(p).toLocaleString()})</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          ${evaluated ? `<p class="hint">${evaluated.valid ? `当前方案等效估值：<b>${evaluated.effectiveValue.toLocaleString()}</b>${evaluated.swapWaivesDepthShortage ? '（互换命中紧缺位置，免除 +45% 溢价）' : ''}` : `<span class="warn-text">${esc(evaluated.error ?? '')}</span>`}</p>` : ''}
+        </details>
+        ${session?.counterOffer ? `<p class="banner gold compact"><span>对方还价方案：首付 ${session.counterOffer.upfront.toLocaleString()}${session.counterOffer.installments?.total ? ` + 分期 ${session.counterOffer.installments.total.toLocaleString()}` : ''}</span><button class="btn small primary" data-action="nego-accept-counter">采纳对方还价</button></p>` : ''}`
+      : `<p class="hint">${tag('阶段 2 / 2 · 个人条款', 'good')} · 期望：<b>${SEASON_GOAL_LABELS[demands.goal]}</b> · <b>${SQUAD_ROLE_LABELS[demands.role]}</b>${demands.minTier ? ` · <b>${TIER_LABELS[demands.minTier]}</b>` : ''}</p>
         <div class="nego-answers">
-          <div class="form-row"><label>你的赛季目标</label><div class="seg wrap">${goalButtons}</div><p class="hint">验收条件：<b>${esc(goalCondition)}</b> · ${esc(goalSeasonNote)}；赛季过程中只显示进度，赛季末按正式成绩结算。</p></div>
+          <div class="form-row"><label>你的赛季目标</label><div class="seg wrap">${goalButtons}</div><p class="hint">验收：<b>${esc(goalCondition)}</b>（${esc(goalSeasonNote)}）</p></div>
           <div class="form-row"><label>你给他的位置</label><div class="seg wrap">${roleButtons}</div></div>
         </div>
-        <div class="grid two" style="gap:8px">
-          <div class="form-row"><label>合同年限 (2–5 年)</label><input type="number" min="2" max="5" value="${offeredYears}" data-nego-field="years"></div>
-          <div class="form-row"><label>周薪 / 轮 (要求 ≥ ${terms.requiredWage.toLocaleString()})</label><input type="number" min="500" step="100" value="${offeredWage}" data-nego-field="wage"></div>
-          <div class="form-row"><label>签字费 (跨级要求 ≥ ${terms.requiredSigningFee.toLocaleString()})</label><input type="number" min="0" step="1000" value="${offeredSigningFee}" data-nego-field="signingFee"></div>
-          <div class="form-row"><label>解约金条款（可选 · 设 ≤ ${Math.round(draft.value * 1.8).toLocaleString()} 减薪 10-15%）</label><input type="number" min="0" step="1000" value="${offeredClause ?? 0}" data-nego-field="releaseClause"></div>
+        <div class="form-row">
+          <label>周薪 / 轮（要求 ≥ ${terms.requiredWage.toLocaleString()}）</label>
+          <div class="toolbar" style="gap:8px">
+            <input type="number" min="500" step="100" value="${offeredWage}" data-nego-field="wage" style="flex:1">
+            <button class="btn small ${terms.chance < 0.99 ? 'primary' : 'ghost'}" data-action="nego-fill-demands">一键填满达标条款</button>
+          </div>
         </div>
-        <div class="toolbar"><button class="btn small ghost" data-action="nego-fill-demands">一键填入球员达标条款 (${terms.requiredWage.toLocaleString()}/轮${terms.requiredSigningFee > 0 ? ` + ${terms.requiredSigningFee.toLocaleString()}签字费` : ''})</button></div>`
+        <details class="nego-advanced"${hasAdvancedPlayer ? ' open' : ''}>
+          <summary>更多合同细节（${offeredYears} 年 · 签字费 ${offeredSigningFee.toLocaleString()}${offeredClause ? ` · 解约金 ${offeredClause.toLocaleString()}` : ''}）</summary>
+          <div class="grid two" style="gap:8px;margin-top:8px">
+            <div class="form-row"><label>合同年限 (2–5 年)</label><input type="number" min="2" max="5" value="${offeredYears}" data-nego-field="years"></div>
+            <div class="form-row"><label>签字费 (要求 ≥ ${terms.requiredSigningFee.toLocaleString()})</label><input type="number" min="0" step="1000" value="${offeredSigningFee}" data-nego-field="signingFee"></div>
+            <div class="form-row" style="grid-column:1 / -1"><label>解约金条款（可选 · 设 ≤ ${Math.round(draft.value * 1.8).toLocaleString()} 可减薪 10–15%）</label><input type="number" min="0" step="1000" value="${offeredClause ?? 0}" data-nego-field="releaseClause"></div>
+          </div>
+        </details>`
 
   const reasons = terms.reasons.map((line) => `<li>${esc(line)}</li>`).join('')
   const confirmDisabled = !canPay || !wageCheck.ok || (stage === 'club' && evaluated ? !evaluated.valid : false)
   const confirmLabel = draft.kind === 'bid'
     ? (draft.isProxyBid ? '设置代理封顶出价' : '确认出价')
     : stage === 'club'
-      ? '提交阶段 1 转会报价'
+      ? (canQuickSign ? '分步谈判 / 自定义条款' : '提交阶段 1 报价')
       : '正式签字确认条款'
 
   return `
@@ -661,15 +706,18 @@ export function renderNegotiationOverlay(): string {
         ${intelBox}
         ${clubStageBody}
         ${draft.kind !== 'bid' ? `<div class="nego-chance ${chance >= 99 ? 'good' : chance >= 50 ? 'warn' : 'bad'}"><span>${stage === 'club' ? '俱乐部接受度' : '球员条款满足度'}</span><b>${chance.toFixed(0)}%</b><span class="nego-bar"><i style="width:${Math.min(100, chance)}%"></i></span></div>` : ''}
-        ${stage === 'player' && draft.kind !== 'bid' ? `<ul class="nego-reasons">${reasons}</ul>` : ''}
+        ${stage === 'player' && draft.kind !== 'bid' && terms.chance < 0.99 ? `<ul class="nego-reasons">${reasons}</ul>` : ''}
         ${draft.message ? `<p class="warn-text">${esc(draft.message)}</p>` : ''}
         ${!canPay ? `<p class="warn-text small">${boardTransfer > 0 ? '转会预算与余额合计' : '余额'}不够本次首付/签字费现金。</p>` : ''}
         ${!wageCheck.ok ? `<p class="warn-text small">${esc(wageCheck.error)}</p>` : ''}
         <div class="btn-row">
-          <button class="btn primary" data-action="nego-confirm" ${confirmDisabled || draft.pending ? 'disabled' : ''}>${draft.pending ? '提交中…' : confirmLabel}</button>
+          ${stage === 'club' && draft.kind === 'club'
+            ? `<button class="btn primary" data-action="nego-quick-sign" ${!canQuickSign || draft.pending ? 'disabled' : ''}${!canQuickSign ? ` title="${esc(quickDisabledReason)}"` : ''}>${draft.pending ? '签约中…' : `一键签约（${quickCashTotal.toLocaleString()}）`}</button>
+               <button class="btn ${canQuickSign ? 'ghost' : 'primary'}" data-action="nego-confirm" ${confirmDisabled || draft.pending ? 'disabled' : ''}>${draft.pending ? '提交中…' : confirmLabel}</button>`
+            : `<button class="btn primary" data-action="nego-confirm" ${confirmDisabled || draft.pending ? 'disabled' : ''}>${draft.pending ? '提交中…' : confirmLabel}</button>`}
           <button class="btn ghost" data-action="nego-cancel">取消</button>
         </div>
-        <p class="hint">S5 确定性判定：报价/条款达成俱乐部与球员要求即 100% 签字成功；培养出的球员卡不随人转移，转会保留原始属性。</p>
+        <p class="hint">价格与条款达标即 100% 成交；培养出的球员卡不随人转移，转会保留原始属性。</p>
       </div>
     </div>`
 }

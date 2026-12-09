@@ -118,11 +118,23 @@ const autoSubConditionRuleSchema = z.object({
   inId: z.string().optional().describe('可选指定替补球员 ID'),
 })
 
+const preMatchSlotRuleSchema = z.object({
+  slotId: z.string().min(1).describe('首发阵型槽位 ID（如 gk / lb / lcb / rcb / rb / cm1 / st）'),
+  staminaBelow: z.number().min(1).max(99).nullable().optional().describe('该槽位独立赛前体能阈值（1-99）；null 为锁定不因体能轮换；省略则沿用全局赛前阈值'),
+  priority: z.number().int().min(1).max(5).optional().describe('多位置同时轮换抢替补时的优先级：1（最高）到 5（最低），默认 3'),
+  candidateIds: z.array(z.string().min(1)).max(5).optional().describe('该槽位按顺序优先顶替的替补/大名单球员 ID 列表（最多 5 人）'),
+  allowFallback: z.boolean().optional().describe('优先候选人均不可用时是否自动回退同位置挑人（默认 true）'),
+})
+
 const autoSubsSchema = z.object({
   timed: z.array(z.object({ atMinute: z.number().gt(0).lt(90), outId: z.string(), inId: z.string() })).max(5)
     .describe('指定首发换下和替补换上的比赛分钟数（0-90），达到后在事件边界执行'),
   staminaBelow: z.number().min(1).max(99).nullable().describe('比赛中体力百分比低于此值时换人；null 为关闭'),
-  preMatchStaminaBelow: z.number().min(1).max(99).nullable().optional().describe('赛前按预计开球体能轮换低于此值的首发；null 或省略为关闭，不消耗比赛换人次数'),
+  preMatchStaminaBelow: z.number().min(1).max(99).nullable().optional().describe('赛前按预计开球体能轮换低于此值的首发；null 或省略为关闭全局阈值，不消耗比赛换人次数'),
+  preMatchReplaceInjured: z.boolean().optional().describe('可选：赛前锁阵时自动用健康替补顶替带伤首发（默认 false）'),
+  preMatchPool: z.enum(['bench', 'squad']).optional().describe('可选：赛前轮换兜底挑人池（bench 仅 7 人替补席[默认] / squad 全队合资格注册大名单）'),
+  preMatchPreferBy: z.enum(['proficiency', 'stamina', 'ca']).optional().describe('可选：赛前轮换兜底挑人偏好（proficiency 位置熟练优先 / stamina 充沛体力优先 / ca 综合能力优先）'),
+  preMatchSlotRules: z.array(preMatchSlotRuleSchema).max(11).optional().describe('可选：按首发槽位独立配置赛前体力阈值/锁定、抢人优先级（1-5）与 1→5 替补顺位'),
   staminaPositions: z.array(positionSchema).optional().describe('可选：限制全局体力换人只替换指定位置（如 ["W","CM","ST"]）'),
   staminaMinMinute: z.number().min(0).lt(90).optional().describe('可选：全局体力换人最早触发分钟（0-89）'),
   preferBy: z.enum(['proficiency', 'stamina', 'ca']).optional().describe('可选：自动替补挑选策略（proficiency 位置熟练优先 / stamina 充沛体力优先 / ca 综合能力优先）'),

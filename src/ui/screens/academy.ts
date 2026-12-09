@@ -18,6 +18,7 @@ import { game, ui, type SquadSortKey } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
 import { lineupLockState } from '../../game/season.ts'
+import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { renderStyleImprintInline } from '../style-imprint-view.ts'
 
 function sortValue(player: Player, key: SquadSortKey): number | string {
@@ -68,6 +69,7 @@ function statusTags(player: Player): string {
   else if (game.lineup.bench.includes(player.id)) tags.push(tag('替补'))
   if (injuryLabel(player)) tags.push(tag('受伤', 'bad'))
   if (game.suspensions?.[player.id]) tags.push(tag('停赛', 'bad'))
+  if (isRetiringThisSeason(game, player)) tags.push(tag('本季末退役', 'bad'))
   if (session && !session.completed) tags.push(tag(session.pendingEventId ? '待处理事件' : '培养中', session.pendingEventId ? 'gold' : 'info'))
   if (candidate || session?.completed) tags.push(tag('新卡', 'good'))
   return `<span class="tag-row">${tags.join('')}</span>`

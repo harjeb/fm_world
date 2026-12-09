@@ -6,6 +6,7 @@ import { FORMATIONS } from '../../game/data/formations.ts'
 import { PLAYER_TEAM_ID, inPostseason, nextSeasonCountdown, roundKickoffAt, shortCountdown, teamName } from '../../game/season.ts'
 import { validateLineup } from '../../game/squad.ts'
 import { SQUAD_LIMIT } from '../../game/market.ts'
+import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { trainingActionsTotal } from '../../game/training.ts'
 import { worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
 import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, canSwitchCurrentBoardAmbition, ensureBoard, refreshOffseasonBoardPreview, syncBoardLockState } from '../../game/board.ts'
@@ -304,6 +305,17 @@ function inboxItems(): InboxItem[] {
   if (game.roster.length > SQUAD_LIMIT) {
     items.push({ tone: 'bad', icon: 'alert', title: `阵容超编 ${game.roster.length} / ${SQUAD_LIMIT}`, detail: `裁掉 ${game.roster.length - SQUAD_LIMIT} 人才能进入比赛。`, attrs: 'data-nav="transfer"' })
   }
+  const retiring = game.roster.filter((player) => isRetiringThisSeason(game, player))
+  if (retiring.length) {
+    const names = retiring.slice(0, 3).map((player) => player.name).join('、')
+    items.push({
+      tone: 'bad',
+      icon: 'clock',
+      title: `${retiring.length} 名球员宣布本赛季末退役`,
+      detail: `${names}${retiring.length > 3 ? ` 等 ${retiring.length} 人` : ''} · 告别赛季，不可交易、外租或续约。`,
+      attrs: 'data-nav="squad"',
+    })
+  }
   const offers = (game.transferOffers ?? []).filter((offer) => offer.status === 'pending')
   if (offers.length) {
     const soonest = Math.min(...offers.map((offer) => offer.expiresAt))
@@ -448,6 +460,19 @@ function boardAlert(): string {
   return ''
 }
 
+function retirementAlert(): string {
+  const retiring = game.roster.filter((player) => isRetiringThisSeason(game, player))
+  if (!retiring.length) return ''
+  const names = retiring.slice(0, 4).map((player) => `${player.name}（${player.age ?? 35}岁）`).join('、')
+  const extra = retiring.length > 4 ? ` 等 ${retiring.length} 人` : ''
+  return `<section class="offer-alert retire-alert" role="status">
+    <div class="offer-alert-head">${icon('clock', 18)}<b>告别赛季通知 · 本赛季共有 ${retiring.length} 名一线队球员将在赛季末退役</b>
+      <span class="muted">${esc(names + extra)} · 已退出转会市场，本赛季内不可出售、外租、解约或续约。</span>
+      <button class="btn small" data-nav="squad">查看阵容 ${icon('right', 12)}</button>
+      <button class="btn small ghost" data-action="go-club" data-tab="contracts">合同总览 ${icon('right', 12)}</button></div>
+  </section>`
+}
+
 function achievementAlert(): string {
   const summary = achievementSummary(game)
   if (summary.claimable <= 0) return ''
@@ -473,6 +498,7 @@ export function renderHome(): string {
       accent: look.color,
     })}
     ${wageArrearsAlert()}
+    ${retirementAlert()}
     ${offerAlert()}
     ${boardAlert()}
     ${achievementAlert()}

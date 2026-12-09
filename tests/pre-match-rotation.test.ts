@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { FORMATIONS } from '../src/game/data/formations.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION } from '../src/game/detailed-positions.ts'
-import { emptyAutoSubs, validateAutoSubPlan, validateLiveAutoSubPlan } from '../src/game/match/management.ts'
+import { emptyAutoSubs, sanitizeAutoSubPlan, validateAutoSubPlan, validateLiveAutoSubPlan } from '../src/game/match/management.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
-import { rotatePreMatch } from '../src/game/pre-match-rotation.ts'
+import { hasPreMatchRotation, rotatePreMatch } from '../src/game/pre-match-rotation.ts'
 import type { AutoSubPlan, Player, Position } from '../src/game/types.ts'
 
 function fixture() {
@@ -135,5 +135,125 @@ describe('赛前体能轮换', () => {
       expect(validateAutoSubPlan(f.roster, f.lineup, plan)).not.toEqual([])
       expect(validateLiveAutoSubPlan(team, plan)).not.toEqual([])
     }
+  })
+
+  it('按位置独立体能阈值、锁定不换、抢人优先级与 1→N 候选顺位（含关闭自动兜底）', () => {
+    const f = fixture(), [a, b] = f.field
+    const posA = f.position(a.slotId)
+    const posB = f.position(b.slotId)
+
+    // 1) a 单独提至 80%，b 设为 null 锁定不换（全局 65%）；a=75 轮换、b=40 不换
+    f.byId(a.playerId).condition = 75
+    f.byId(b.playerId).condition = 40
+    const subA = f.makeBench(0, posA, 90, 90)
+    const subB = f.makeBench(1, posB, 95, 95)
+    const planLock: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: 65,
+      preMatchSlotRules: [
+        { slotId: a.slotId, staminaBelow: 80 },
+        { slotId: b.slotId, staminaBelow: null },
+      ],
+    }
+    const rLock = rotatePreMatch(f.roster, f.lineup, planLock)
+    expect(rLock.changes).toEqual([{ outId: a.playerId, inId: subA.id, slotId: a.slotId }])
+    expect(rLock.lineup.starters.find(s => s.slotId === b.slotId)!.playerId).toBe(b.playerId)
+
+    // 2) 槽位抢人优先级：a 优先级 1（体能 62），b 优先级 3（体能 30 更累），共用同一万金油替补 shared -> a 先抢到！
+    f.byId(a.playerId).condition = 62
+    f.byId(b.playerId).condition = 30
+    subA.condition = 10
+    subB.condition = 10
+    const shared = f.makeBench(2, posA, 92, 90)
+    shared.positions[posB] = 90
+    for (const d of DETAILED_POSITIONS) shared.detailedPositions![d] = shared.positions[DETAILED_TO_POSITION[d]]
+    const planPrio: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: 70,
+      preMatchSlotRules: [
+        { slotId: a.slotId, priority: 1 },
+        { slotId: b.slotId, priority: 3 },
+      ],
+    }
+    const rPrio = rotatePreMatch(f.roster, f.lineup, planPrio)
+    expect(rPrio.changes).toEqual([{ outId: a.playerId, inId: shared.id, slotId: a.slotId }])
+
+    // 3) 候选顺位 1→2 压过更高熟练度替补；第 1 顺位不可用时自动顺延第 2 顺位；关闭兜底时不乱换
+    f.byId(a.playerId).condition = 50
+    f.byId(b.playerId).condition = 100
+    const highProf = f.makeBench(0, posA, 95, 99)
+    const cand1 = f.makeBench(1, posA, 85, 72)
+    const cand2 = f.makeBench(2, posA, 82, 70)
+    const planCand: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: null,
+      preMatchSlotRules: [{ slotId: a.slotId, staminaBelow: 75, candidateIds: [cand1.id, cand2.id], allowFallback: false }],
+    }
+    expect(hasPreMatchRotation(planCand)).toBe(true)
+    expect(rotatePreMatch(f.roster, f.lineup, planCand).changes).toEqual([{ outId: a.playerId, inId: cand1.id, slotId: a.slotId }])
+    // 第 1 顺位受伤时顺延第 2 顺位
+    expect(rotatePreMatch(f.roster, f.lineup, planCand, new Set([cand1.id])).changes).toEqual([{ outId: a.playerId, inId: cand2.id, slotId: a.slotId }])
+    // 第 1、2 顺位均受伤且 allowFallback=false：宁可保留原首发也不换高熟练度 highProf
+    expect(rotatePreMatch(f.roster, f.lineup, planCand, new Set([cand1.id, cand2.id])).changes).toEqual([])
+    expect(highProf.id).toBeTruthy()
+  })
+
+  it('全队大名单池（遵守 FFP 资格）、伤病首发自动顶替与配置校验清理', () => {
+    const f = fixture(), out = f.field[0], pos = f.position(out.slotId)
+    const starterSet = new Set(f.lineup.starters.map(s => s.playerId))
+    const benchSet = new Set(f.lineup.bench)
+    const reserves = f.roster.filter(p => !starterSet.has(p.id) && !benchSet.has(p.id))
+    const reserveOk = reserves[0]
+    const reserveUnreg = reserves[1]
+    for (const p of [reserveOk, reserveUnreg]) {
+      p.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 0, [pos]: 92 }
+      p.detailedPositions = Object.fromEntries(DETAILED_POSITIONS.map(d => [d, p.positions[DETAILED_TO_POSITION[d]]]))
+      p.condition = 98
+    }
+    // 给未注册球员更高熟练，确保 FFP eligibleIds 会跳过它而选 reserveOk
+    reserveUnreg.positions[pos] = 99
+    for (const d of DETAILED_POSITIONS) reserveUnreg.detailedPositions![d] = reserveUnreg.positions[DETAILED_TO_POSITION[d]]
+
+    // 首发满体能但带伤：开启 preMatchReplaceInjured + preMatchPool='squad' 后自动从大名单顶替，替补席保持 7 人无重复
+    f.byId(out.playerId).condition = 95
+    const planSquad: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: null,
+      preMatchReplaceInjured: true,
+      preMatchPool: 'squad',
+      preMatchPreferBy: 'ca',
+    }
+    expect(hasPreMatchRotation(planSquad)).toBe(true)
+    const eligible = new Set(f.roster.filter(p => p.id !== reserveUnreg.id).map(p => p.id))
+    const rotated = rotatePreMatch(f.roster, f.lineup, planSquad, new Set([out.playerId]), { eligibleIds: eligible })
+    expect(rotated.changes).toEqual([{ outId: out.playerId, inId: reserveOk.id, slotId: out.slotId }])
+    expect(rotated.lineup.bench).toHaveLength(f.lineup.bench.length)
+    expect(new Set([...rotated.lineup.starters.map(s => s.playerId), ...rotated.lineup.bench]).size).toBe(rotated.lineup.starters.length + rotated.lineup.bench.length)
+
+    // 校验 & sanitizeAutoSubPlan 覆盖新字段
+    const validPlan: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchReplaceInjured: true,
+      preMatchPool: 'squad',
+      preMatchPreferBy: 'ca',
+      preMatchSlotRules: [{ slotId: out.slotId, staminaBelow: 78, priority: 1, candidateIds: [reserveOk.id], allowFallback: false }],
+    }
+    expect(validateAutoSubPlan(f.roster, f.lineup, validPlan)).toEqual([])
+    const input = teamInputFromLineup(f.game.roster, f.game.lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+    const team = new MatchEngine({ seed: 12, home: input, away: input, knockout: false }).getTeam('home')
+    expect(validateLiveAutoSubPlan(team, validPlan)).toEqual([])
+
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...validPlan, preMatchSlotRules: [{ slotId: 'bad-slot', priority: 1 }] })).not.toEqual([])
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...validPlan, preMatchSlotRules: [{ slotId: out.slotId, priority: 6 }] })).not.toEqual([])
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...validPlan, preMatchSlotRules: [{ slotId: out.slotId, candidateIds: ['ghost-id'] }] })).not.toEqual([])
+
+    const sanitized = sanitizeAutoSubPlan(f.roster.filter(p => p.id !== reserveOk.id), f.lineup, {
+      ...validPlan,
+      preMatchSlotRules: [
+        { slotId: out.slotId, candidateIds: [reserveOk.id] },
+        { slotId: 'not-in-formation', staminaBelow: 80 },
+      ],
+    })
+    expect(sanitized.preMatchSlotRules).toBeUndefined()
   })
 })

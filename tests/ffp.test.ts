@@ -41,10 +41,13 @@ import {
   evaluateClubFfp,
   executeFfpComplianceReset,
   ffpCardLockError,
+  ffpClubContext,
   ffpTransferRestrictionError,
+  isFfpHomegrownExempt,
   isLoyalHomegrown,
   payFfpTaxArrears,
   recordLeagueMatchCa,
+  resolveFfpRegistration,
   resolveRegisteredIds,
   rollFfpForNextSeason,
   selectAIFfpCardPlan,
@@ -52,6 +55,7 @@ import {
   settleGameRoundFfp,
   settleRoundFfp,
 } from '../src/game/ffp.ts'
+import { YOUTH_WAGE } from '../src/game/youth.ts'
 import type { Player, PlayerCard } from '../src/game/types.ts'
 
 function pumpRosterCa(players: Player[], targetCa: number, count = 11): void {
@@ -155,6 +159,153 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
 
     breakYouthLoyalty(tested)
     expect(isLoyalHomegrown(tested, clubKey)).toBe(false)
+  })
+
+  it('方案 B：在营临时征召与本队忠臣青训免占 25 人成年名额且仍计入 FFP（含旧档迁移与外购区分）', () => {
+    const game = createInitialGame(514)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    const clubKey = 'player'
+
+    // 1) 构造 26 名成年非本队青训（其中第 26 名为外购 AI 青训，必须占成年名额）+ 3 名正式提拔忠臣青训 + 1 名在营临时征召 = 30 人上限
+    while (game.roster.length < 26) {
+      const clone = structuredClone(game.roster.at(-1)!)
+      clone.id = `senior-${game.roster.length}`
+      clone.name = `成年球员${game.roster.length}`
+      delete clone.youthOrigin
+      game.roster.push(clone)
+    }
+    const boughtYouth = game.roster[25]
+    boughtYouth.youthOrigin = {
+      club: 'AI 豪门',
+      enrolledAt: 1,
+      promotedAt: 1,
+      transferAfter: 2,
+      aiIntake: { clubId: 'ai_01', seasonIndex: 2, stars: 4 },
+      continuousClubLoyalty: false,
+    }
+    expect(isFfpHomegrownExempt(boughtYouth, clubKey)).toBe(false)
+
+    // 先保留 3 名本队正式提拔高卡忠臣 + 1 名临时征召（共 4 名本队免额青训 + 26 名成年 = 30 人）
+    const promotedYouthIds: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const y = structuredClone(game.roster[10])
+      y.id = `hg-promoted-${i}`
+      y.name = `自培忠臣${i}`
+      pumpRosterCa([y], 1650)
+      y.contract = { clubId: clubKey, wage: 10_000, expiresSeason: 7 }
+      y.youthOrigin = { club: game.clubName, enrolledAt: 1, promotedAt: 1, transferAfter: 2, originClubId: clubKey, continuousClubLoyalty: true }
+      game.roster.push(y)
+      promotedYouthIds.push(y.id)
+    }
+    const trainee = structuredClone(game.roster[12])
+    trainee.id = 'hg-trainee'
+    trainee.name = '在营征召小将'
+    trainee.contract = { clubId: clubKey, wage: YOUTH_WAGE, expiresSeason: 8 }
+    trainee.youthOrigin = { club: game.clubName, enrolledAt: 1, transferAfter: 2, originClubId: clubKey, continuousClubLoyalty: true }
+    delete trainee.youthOrigin.promotedAt
+    game.roster.push(trainee)
+
+    // 模拟升级前旧档曾在 registeredIds 中塞进了 22 名成年 + 3 名自培忠臣 = 25 个 ID（把第 25 名成年和外购 AI 青训挤到名单外）
+    game.season.round = 1
+    ensureFfpState(game, FFP_START_SEASON).registeredIds = [
+      ...game.roster.slice(0, 22).map(p => p.id),
+      ...promotedYouthIds,
+    ]
+    const split = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game))
+    expect(split.seniorCount).toBe(26)
+    expect(split.seniorIds).toHaveLength(25)
+    expect(split.exemptIds).toEqual([...promotedYouthIds, trainee.id])
+    // 释放 3 个被青训占掉的成年名额后，自动把原本可进前 25 的成年球员补齐到 25 人，仅第 26 名成年（按阵容/CA）未注册
+    const unregisteredSeniors = game.roster.slice(0, 26).filter(p => !split.seniorIds.includes(p.id))
+    expect(unregisteredSeniors).toHaveLength(1)
+
+    // 评估 FFP：B 名单青训免占名额但仍按规则计入 FFP，3 名正式忠臣拿 5 折，临时征召不抢 5 折名额
+    const evalRes = evaluateClubFfp({
+      players: game.roster,
+      tier: 'champions',
+      seasonIndex: FFP_START_SEASON,
+      round: 6,
+      clubId: clubKey,
+      ffp: game.ffp,
+      lineup: game.lineup,
+    })
+    expect(evalRes.seniorRegisteredIds).toHaveLength(25)
+    expect(evalRes.homegrownExemptIds).toHaveLength(4)
+    expect(evalRes.loyalDiscountCount).toBe(3)
+    const traineeRow = evalRes.players.find(p => p.playerId === trainee.id)!
+    expect(traineeRow.registered).toBe(true)
+    expect(traineeRow.homegrownExempt).toBe(true)
+    expect(traineeRow.youthTrainee).toBe(true)
+    expect(traineeRow.homegrownLoyaltyDiscount).toBe(false)
+    expect(traineeRow.capHit).toBe(YOUTH_WAGE)
+    const promotedRow = evalRes.players.find(p => p.playerId === promotedYouthIds[0])!
+    expect(promotedRow.registered).toBe(true)
+    expect(promotedRow.homegrownExempt).toBe(true)
+    expect(promotedRow.homegrownLoyaltyDiscount).toBe(true)
+    expect(promotedRow.capHit).toBe(Math.round(promotedRow.rawCapHit * 0.5))
+
+    // 保存注册只选 25 名成年人（含外购 AI 青训亦可进入成年名单），临时征召与本队忠臣均可直接进首发踢正式联赛
+    const selectedSeniors = game.roster.filter(p => p.id !== game.roster[24].id && !p.youthOrigin?.originClubId).slice(0, 24).concat([boughtYouth]).map(p => p.id)
+    expect(setFfpRegistration(game, selectedSeniors, 2000).ok).toBe(true)
+    expect(game.ffp!.registeredIds).toHaveLength(25)
+    game.lineup.starters[0].playerId = trainee.id
+    game.lineup.starters[1].playerId = promotedYouthIds[0]
+    expect(startLeagueMatch(game, 3000)).toEqual(expect.objectContaining({ ok: true }))
+
+    // 清除上一场测试用开局态，再把未注册的第 25 名成年人放进首发：正式联赛精准拦截
+    delete game.activeMatch
+    game.lineup.starters[2].playerId = game.roster[24].id
+    const blocked = startLeagueMatch(game, 3000)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('FFP 25 人')
+  })
+
+  it('方案 B 边界：成年人数 <= 25 时即使全队 > 25 人也全员自动注册；只注册部分成年空出名额也不会被反向补满', () => {
+    const game = createInitialGame(515)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    const clubKey = 'player'
+
+    // 初始 25 名成年 + 5 名本队忠臣青训 = 30 人（成年 <= 25），R10 窗口关闭期间全员仍自动可上场
+    for (let i = 0; i < 5; i++) {
+      const y = structuredClone(game.roster[0])
+      y.id = `b-list-${i}`
+      y.name = `B名单新秀${i}`
+      y.contract = { clubId: clubKey, wage: 4_000, expiresSeason: 7 }
+      y.youthOrigin = { club: game.clubName, enrolledAt: 1, promotedAt: 1, transferAfter: 2, originClubId: clubKey, continuousClubLoyalty: true }
+      game.roster.push(y)
+    }
+    game.season.round = 10
+    const splitAuto = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game))
+    expect(splitAuto.seniorCount).toBeLessThanOrEqual(FFP_MAX_REGISTERED)
+    expect(splitAuto.eligibleIds).toHaveLength(game.roster.length)
+    game.lineup.starters[0].playerId = 'b-list-4'
+    expect(startLeagueMatch(game, 3000)).toEqual(expect.objectContaining({ ok: true }))
+    delete game.activeMatch
+
+    // 再把 2 名替补青训换成成年人（变成 27 成年 + 3 青训 = 30 人，成年 > 25）：在 R1 手动仅勾选 22 名成年人，保存后保持 22 名不强行补回 25 名
+    game.roster = game.roster.filter(p => p.id !== 'b-list-0' && p.id !== 'b-list-1')
+    for (let i = 0; i < 2; i++) {
+      const s = structuredClone(game.roster[0])
+      s.id = `adult-extra-${i}`
+      delete s.youthOrigin
+      game.roster.push(s)
+    }
+    game.season.round = 1
+    const matchSeniorIds = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench]
+      .filter(id => !id.startsWith('b-list-'))
+    const chosen22 = [...new Set([
+      ...matchSeniorIds,
+      ...game.roster.filter(p => !p.youthOrigin).map(p => p.id),
+    ])].slice(0, 22)
+    expect(setFfpRegistration(game, chosen22, 4000).ok).toBe(true)
+    const afterManual = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game))
+    expect(afterManual.seniorIds).toHaveLength(22)
+    expect(afterManual.exemptIds).toHaveLength(3)
+    expect(afterManual.eligibleIds).toHaveLength(25)
   })
 
   it('4 轮滑动峰值记忆防临战卸卡逃帽；紧急合规重置立清峰值并触发 6 轮换卡锁定', () => {

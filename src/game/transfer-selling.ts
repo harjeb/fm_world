@@ -6,6 +6,7 @@ import { creditTransferSale, transferBudgetAvailable } from './board.ts'
 import { caOf } from './ca.ts'
 import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { economyOf } from './economy.ts'
 import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
 import { aiAcquisitionCapValue, marketValuation } from './market-valuation.ts'
@@ -79,6 +80,9 @@ export function setPlayerTransferStatus(
   if ((status === 'listed' || status === 'loan-listed') && isTsubasaPlayer(player)) {
     return { ok: false, error: '足球小将联动球员不允许挂牌出售或出租' }
   }
+  if (isRetiringThisSeason(game, player) && status !== 'not-for-sale') {
+    return { ok: false, error: retiringLockReason(player) }
+  }
   const prev = player.transferSettings
   player.transferSettings = {
     ...(prev ?? {}),
@@ -101,6 +105,7 @@ export function setPlayerTransferStatus(
 function playerSellEligibilityError(game: GameState, player: Player, now: number): string | null {
   if (game.activeMatch) return '比赛进行中不能转会'
   if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
+  if (isRetiringThisSeason(game, player)) return retiringLockReason(player)
   if (youthTransferBlocked(player, now)) return '在营青年或提拔未满一周的青训球员不能出售'
   if (game.training[player.id] && !game.training[player.id].completed) return `${player.name} 正在培养，完成后才能出售`
   if (player.loan) return `${player.name} 当前为租借球员，不能转售`

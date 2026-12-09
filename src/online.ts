@@ -55,7 +55,7 @@ export const onlineState: {
 }
 
 /** 全服自由市场。只有联机时有内容；单机还是用存档里的 freeStars。 */
-export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
+export type WorldPublicPlayer = Pick<Player, 'styleImprint' | 'youthOrigin' | 'retiringSeason' | 'id' | 'name' | 'enName' | 'country' | 'era' | 'age' | 'foot' | 'height' | 'positions' | 'detailedPositions' | 'traitId' | 'skills' | 'skillTiers'> & { primaryDetailedPosition?: import('./game/types.ts').DetailedPosition; attrs: Partial<Attributes>; ca: number; baseCa?: number; contract?: { expiresSeason?: number; releaseClause?: number; relegationReleaseClause?: number } }
 export type AITransferOffer = {
   teamId: string
   teamName: string

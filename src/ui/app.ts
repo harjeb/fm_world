@@ -131,15 +131,16 @@ import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchCl
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { hasSeenSeasonIntro, markSeasonIntroSeen, seasonIntroForGame, seasonIntroForSeason } from '../game/season-intro.ts'
-import { emptyAutoSubs } from '../game/match/management.ts'
+import { isRetiringThisSeason, retiringLockReason } from '../game/retirement.ts'
+import { emptyAutoSubs, sanitizeAutoSubPlan } from '../game/match/management.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
-import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
+import { autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, setFfpRegistration } from '../game/ffp.ts'
 import { directSignRegularFreeAgent, leadingBid, placeProxyBid, type Auction, type AuctionResult } from '../game/auction.ts'
-import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent } from '../game/market.ts'
+import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice } from '../game/market.ts'
 import { minimumBid } from '../game/auction.ts'
-import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, negotiationDemands, negotiationTerms, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
+import { SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, negotiationDemands, negotiationTerms, type NegotiationDemands, type SeasonGoal, type SquadRole } from '../game/negotiation.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
@@ -291,6 +292,47 @@ function maybeOpenSeasonIntro(): boolean {
     return true
   }
   return false
+}
+
+const RETIRE_NOTICE_KEY = 'fm_world_retire_notice_v1'
+
+function hasSeenRetirementNotice(seasonIndex: number, scope: string): boolean {
+  try {
+    return localStorage.getItem(RETIRE_NOTICE_KEY) === `${scope}:${seasonIndex}`
+  } catch {
+    return false
+  }
+}
+
+function markRetirementNoticeSeen(seasonIndex: number, scope: string): void {
+  try {
+    localStorage.setItem(RETIRE_NOTICE_KEY, `${scope}:${seasonIndex}`)
+  } catch {}
+}
+
+/** 新赛季开季第一天（含跨季或开季刷新进入）提示本赛季末退役球员，不可交易、外租或续约。 */
+function maybeNotifySeasonRetirements(force = false): void {
+  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.screen === 'match' || ui.screen === 'spectate') return
+  const retiring = game.roster.filter((player) => isRetiringThisSeason(game, player))
+  if (!retiring.length) return
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const scope = seasonIntroScope()
+  if (!force && hasSeenRetirementNotice(seasonIndex, scope)) return
+  markRetirementNoticeSeen(seasonIndex, scope)
+  const names = retiring.slice(0, 4).map((player) => player.name).join('、')
+  const extra = retiring.length > 4 ? ` 等 ${retiring.length} 人` : ''
+  const msg = `告别赛季通知：${names}${extra} 已宣布将在第 ${seasonIndex} 赛季末退役，本赛季内不可交易、外租或续约。`
+  const canPrepend = !ui.notice
+    || ui.notice.startsWith('第 ')
+    || ui.notice.startsWith('全服已同步')
+    || ui.notice.startsWith('已跳至新赛季')
+    || ui.notice.startsWith('离线模式')
+    || ui.notice === '新游戏已创建。'
+  if (canPrepend) {
+    ui.notice = ui.notice && !ui.notice.includes('告别赛季通知') && !ui.notice.startsWith('离线模式')
+      ? `${ui.notice} ${msg}`
+      : msg
+  }
 }
 
 /** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队或新赛季图文介绍打开期间暂缓弹出。 */
@@ -761,6 +803,7 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   if (notice) ui.notice = notice
   maybeOpenSeasonIntro()
   maybeOpenChangelog()
+  maybeNotifySeasonRetirements()
   if (wasMatch && preservedMatch.keepEngine && !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore && !onlineState.restartNotice && !onlineState.updateAvailable) {
     refreshLiveMatchView()
   } else {
@@ -2126,18 +2169,60 @@ function applyLineup(): void {
   render()
 }
 
-/** 打开谈判弹窗：初始化两阶段结构化报价、经纪人需求、竞拍底价或代理上限。 */
+const TIER_RANK_ORDER: Record<string, number> = { division2: 0, division1: 1, champions: 2 }
+
+/** 自动将谈判草稿填至 100% 满足球员底线（含跨级核心定位、签字费与减薪违约金），免去手动试错。 */
+function prefillSatisfyingDemands(draft: NonNullable<typeof ui.negotiation>, demands: NegotiationDemands): void {
+  const tier = game.season.tier ?? 'division2'
+  const myRank = TIER_RANK_ORDER[tier] ?? 0
+  const wantRank = demands.minTier ? (TIER_RANK_ORDER[demands.minTier] ?? myRank) : myRank
+  const tierGap = Math.max(0, wantRank - myRank)
+  draft.goal = tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal
+  draft.role = tierGap > 0 ? 'star' : demands.role
+  if (tierGap > 0 && !draft.releaseClause && draft.value > 0) {
+    draft.releaseClause = Math.max(1000, Math.round((draft.value * 1.65) / 1000) * 1000)
+  }
+  const askVal = draft.kind === 'pre-contract' ? Math.max(1, draft.value) : Math.max(1, draft.asking || draft.value)
+  const offerVal = draft.kind === 'pre-contract' ? askVal : Math.max(askVal, draft.upfront ?? draft.offer)
+  const terms = negotiationTerms({
+    demands,
+    value: Math.max(1, draft.value),
+    asking: askVal,
+    offer: offerVal,
+    answers: { goal: draft.goal, role: draft.role, releaseClause: draft.releaseClause, years: draft.years ?? 3 },
+    clubTier: tier,
+    clubId: 'player',
+  })
+  draft.wage = terms.requiredWage
+  draft.signingFee = terms.requiredSigningFee
+}
+
+/** 打开谈判弹窗：自动预填达标条款与俱乐部/经纪人情报，支持一键全现金签约或展开高级分期/互换砍价。 */
 function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerId: string, clubId?: string, extra?: { isProxyBid?: boolean }): void {
   if (kind === 'club' && isOnlineMode()) {
     const quote = aiTransferMarket.offers.find((item) => item.teamId === clubId && item.player.id === playerId)
-    if (!quote || quote.asking === null || quote.blocked) { showNotice(quote?.blocked ?? '球员已不在转会名单，请刷新。'); return }
-    const demands = quote.demands
-    const tier = game.season.tier ?? 'division2'
-    ui.negotiation = {
-      kind, playerId, clubId, asking: quote.asking, value: quote.terms.value, offer: quote.asking, upfront: quote.asking,
-      goal: tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
+    if (!quote || isRetiringThisSeason(game, quote.player) || quote.asking === null || quote.blocked) {
+      showNotice(quote && isRetiringThisSeason(game, quote.player) ? retiringLockReason(quote.player) : quote?.blocked ?? '球员已不在转会名单，请刷新。')
+      return
     }
+    const demands = quote.demands
+    const draft: NonNullable<typeof ui.negotiation> = {
+      kind, playerId, clubId, asking: quote.asking, value: quote.terms.value, offer: quote.asking, upfront: quote.asking,
+      goal: demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
+    }
+    prefillSatisfyingDemands(draft, demands)
+    ui.negotiation = draft
     render()
+    if (onlineState.connected && clubId) {
+      void fetchTransferIntelOnline(clubId, playerId).then((intel) => {
+        if (ui.negotiation === draft) {
+          draft.clubIntel = intel.clubIntel
+          draft.agentIntel = intel.agentIntel
+          prefillSatisfyingDemands(draft, intel.agentIntel.demands)
+          render()
+        }
+      }).catch(() => {})
+    }
     return
   }
   const player = kind === 'bid'
@@ -2147,6 +2232,10 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
       : worldTransferTeams(game).find((team) => team.id === clubId)?.players.find((item) => item.id === playerId)
   if (!player) {
     showNotice('找不到这名球员。')
+    return
+  }
+  if (isRetiringThisSeason(game, player)) {
+    showNotice(retiringLockReason(player))
     return
   }
   const value = bestMarketValue(game, player)
@@ -2166,8 +2255,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
         ? 0
         : minimumBid(player, auction)
   const demands = negotiationDemands(game, player)
-  const tier = game.season.tier ?? 'division2'
-  ui.negotiation = {
+  const draft: NonNullable<typeof ui.negotiation> = {
     kind,
     playerId,
     clubId,
@@ -2175,13 +2263,16 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
     value,
     offer: asking,
     upfront: asking,
-    goal: tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal,
+    goal: demands.goal,
     role: demands.role,
     wage: demands.expectedWage,
     signingFee: demands.expectedSigningFee,
     years: 3,
     isProxyBid: extra?.isProxyBid,
+    ...(kind === 'club' && team ? { clubIntel: enquireClubTransfer(game, team, player), agentIntel: askAgentAvailability(game, player) } : {}),
   }
+  if (kind !== 'bid') prefillSatisfyingDemands(draft, draft.agentIntel?.demands ?? demands)
+  ui.negotiation = draft
   render()
 }
 
@@ -3074,18 +3165,19 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'ffp-save-registration': {
-      const ids = ui.ffpRegDraft ?? resolveRegisteredIds(game.roster, game.ffp?.registeredIds, game.lineup)
+      const accountId = isOnlineMode() ? onlineState.user?.id : undefined
+      const ids = ui.ffpRegDraft ?? resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game, accountId)).seniorIds
       try {
         if (isOnlineMode()) {
           const next = await setFfpRegistrationOnline(ids)
           ui.ffpRegDraft = null
-          applyOnlineGame(next, `已保存 FFP ${ids.length} 人联赛注册名单。`)
+          applyOnlineGame(next, `已保存 FFP ${ids.length} 名成年联赛注册名单（本队青训免占名额）。`)
         } else {
-          const res = setFfpRegistration(game, ids)
+          const res = setFfpRegistration(game, ids, Date.now(), accountId)
           if (!res.ok) { showNotice(res.error ?? '注册保存失败'); break }
           ui.ffpRegDraft = null
           persist()
-          showNotice(`已保存 FFP ${ids.length} 人联赛注册名单。`)
+          showNotice(`已保存 FFP ${ids.length} 名成年联赛注册名单（本队青训免占名额）。`)
         }
       } catch (err) {
         showNotice(err instanceof Error ? err.message : '注册保存失败')
@@ -3191,7 +3283,21 @@ document.addEventListener('click', async (event) => {
       const offerId = actionEl.dataset.offer
       const offer = offerId ? game.transferOffers?.find(o => o.id === offerId) : undefined
       if (!offer) break
-      ui.offerCounterDraft = { offerId: offer.id, upfront: Math.round(offer.amount * 1.08 / 1000) * 1000, instTotal: 0, sellOnPct: 0.1 }
+      ui.offerCounterDraft = { offerId: offer.id, upfront: Math.round(offer.amount * 1.08 / 1000) * 1000, instTotal: 0, sellOnPct: 0 }
+      render()
+      break
+    }
+    case 'offer-counter-preset': {
+      const offerId = actionEl.dataset.offer
+      const pctNum = Number(actionEl.dataset.pct)
+      const offer = offerId ? game.transferOffers?.find(o => o.id === offerId) : undefined
+      if (!offer || !Number.isFinite(pctNum)) break
+      ui.offerCounterDraft = {
+        offerId: offer.id,
+        upfront: Math.round((offer.amount * (1 + pctNum / 100)) / 1000) * 1000,
+        instTotal: ui.offerCounterDraft?.offerId === offer.id ? ui.offerCounterDraft.instTotal : 0,
+        sellOnPct: ui.offerCounterDraft?.offerId === offer.id ? ui.offerCounterDraft.sellOnPct : 0,
+      }
       render()
       break
     }
@@ -3644,27 +3750,122 @@ document.addEventListener('click', async (event) => {
     case 'nego-fill-demands': {
       if (!ui.negotiation) break
       const draft = ui.negotiation
+      const quote = draft.kind === 'club' && isOnlineMode()
+        ? aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId)
+        : undefined
       const src = findAnyPlayer(draft.playerId)
-      if (!src) break
-      const demands = draft.agentIntel?.demands ?? negotiationDemands(game, src)
-      const tier = game.season.tier ?? 'division2'
-      draft.goal = tier === 'division2' && demands.goal === 'survival' ? 'top-half' : demands.goal
-      draft.role = demands.minTier && demands.minTier !== tier ? 'star' : demands.role
-      const terms = negotiationTerms({
-        demands,
-        value: draft.value,
-        asking: Math.max(1, draft.asking || draft.value),
-        offer: Math.max(1, draft.upfront ?? draft.offer),
-        answers: { goal: draft.goal, role: draft.role, releaseClause: draft.releaseClause },
-        clubTier: tier,
-        clubId: 'player',
-      })
-      draft.wage = terms.requiredWage
-      draft.signingFee = terms.requiredSigningFee
-      if (demands.asksReleaseClause && !draft.releaseClause) {
-        draft.releaseClause = Math.round((draft.value * 1.65) / 1000) * 1000
-      }
+      const demands = draft.agentIntel?.demands ?? quote?.demands ?? (src ? negotiationDemands(game, src) : undefined)
+      if (!demands) break
+      prefillSatisfyingDemands(draft, demands)
       render()
+      break
+    }
+    case 'nego-quick-sign': {
+      const draft = ui.negotiation
+      if (!draft || draft.pending || draft.kind !== 'club') break
+      const player = aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId)?.player ?? findAnyPlayer(draft.playerId)
+      if (!player) { ui.negotiation = null; showNotice('球员已不在转会名单，请刷新。'); break }
+      if (sharedActionUnavailable()) { draft.message = '联机连接已断开，请先重新连接服务器。'; render(); break }
+      const structured = {
+        upfront: draft.upfront ?? draft.offer,
+        ...(draft.installmentsTotal ? { installments: { seasons: 2 as const, total: draft.installmentsTotal } } : {}),
+        ...(draft.sellOnPct ? { sellOnProfitPct: draft.sellOnPct } : {}),
+        ...(draft.swapIds?.length ? { swapPlayerIds: draft.swapIds } : {}),
+      }
+      const answers = {
+        goal: draft.goal,
+        role: draft.role,
+        wage: draft.wage,
+        signingFee: draft.signingFee,
+        releaseClause: draft.releaseClause,
+        years: draft.years,
+      }
+      if (isOnlineMode()) {
+        draft.pending = true
+        draft.message = undefined
+        render()
+        try {
+          let session1: typeof draft.session
+          const next1 = await negotiateTransferOnline({
+            stage: 'club',
+            teamId: draft.clubId ?? '',
+            playerId: draft.playerId,
+            sessionId: draft.session?.id,
+            structured,
+            answers,
+          }, (res) => {
+            session1 = (res as { session?: typeof draft.session }).session
+          })
+          if (!session1 || session1.stage !== 'player') {
+            draft.pending = false
+            if (session1) draft.session = session1
+            draft.message = session1?.aiFeedback ?? '俱乐部尚未接受该报价，请调整后重试。'
+            applyOnlineGame(next1)
+            if (ui.negotiation === draft) render()
+            break
+          }
+          draft.session = session1
+          const stage2Res: { session?: typeof session1 } = {}
+          const next2 = await negotiateTransferOnline({
+            stage: 'player',
+            teamId: draft.clubId ?? '',
+            playerId: draft.playerId,
+            sessionId: session1.id,
+            structured,
+            answers,
+          }, (res) => {
+            stage2Res.session = (res as { session?: typeof session1 }).session
+          })
+          draft.pending = false
+          if (stage2Res.session && stage2Res.session.stage === 'player') {
+            draft.session = stage2Res.session
+            draft.message = stage2Res.session.aiFeedback
+            applyOnlineGame(next2)
+            if (ui.negotiation === draft) render()
+          } else {
+            if (ui.negotiation === draft) ui.negotiation = null
+            ui.lineupDraft = null
+            ui.autoSubsDraft = null
+            applyOnlineGame(next2, `一键签约成功：${player.name} 已正式加盟！${styleImprintNotice(player) ? `；${styleImprintNotice(player)}` : ''}`)
+            void refreshAITransferMarket()
+          }
+        } catch (error) {
+          draft.pending = false
+          const message = error instanceof Error ? error.message : '一键签约失败'
+          draft.message = message
+          if (message.includes('不在该球队') || message.includes('其他玩家执教')) void refreshAITransferMarket()
+          if (ui.negotiation === draft) render()
+        }
+        break
+      }
+      const team = worldTransferTeams(game).find(t => t.id === draft.clubId)
+      const targetPlayer = team?.players.find(p => p.id === draft.playerId)
+      if (!team || !targetPlayer) { draft.message = '找不到目标俱乐部球员'; render(); break }
+      const clubRes = submitClubNegotiationRound({ game, team, player: targetPlayer, offer: structured, sessionId: draft.session?.id })
+      if (!clubRes.ok || !clubRes.session || clubRes.session.stage !== 'player') {
+        if (clubRes.session) draft.session = clubRes.session
+        draft.message = clubRes.error ?? clubRes.session?.aiFeedback ?? '俱乐部尚未同意该报价'
+        persist()
+        render()
+        break
+      }
+      draft.session = clubRes.session
+      const playerRes = submitPlayerContractStage({ game, team, player: targetPlayer, session: clubRes.session, answers })
+      if (!playerRes.ok) {
+        draft.session = playerRes.session
+        draft.message = playerRes.error ?? playerRes.session.aiFeedback
+        persist()
+        render()
+        break
+      }
+      if (game.world && !game.shared && !game.aiTeams.some(t => t.id === team.id)) {
+        ;(game.world.transferTeams ??= {})[team.id] = team
+      }
+      ui.negotiation = null
+      ui.lineupDraft = null
+      ui.autoSubsDraft = null
+      persist()
+      showNotice(playerRes.session.aiFeedback)
       break
     }
     case 'nego-cancel':
@@ -3815,8 +4016,17 @@ document.addEventListener('click', async (event) => {
       ui.transferTab = 'free'
       go('transfer')
       break
-    case 'club-list':
-    case 'club-cancel':
+    case 'quick-sell-player': {
+      if (!playerId) break
+      const player = game.roster.find(p => p.id === playerId)
+      if (!player) break
+      const floorPrice = suggestedPrice(game, player)
+      if (typeof window.confirm === 'function' && !window.confirm(`确认以 9 折系统保底价 ${floorPrice.toLocaleString()} 快速挂牌出售 ${player.name}？（下一轮自动成交，成交后个人卡会销毁）`)) break
+      const result = listPlayer(game, playerId, floorPrice)
+      if (result.ok) persist()
+      showNotice(result.ok ? `已按 9 折保底价 ${floorPrice.toLocaleString()} 挂牌 ${player.name}，下一轮自动成交。` : `速卖失败：${result.error ?? '未知错误'}`)
+      break
+    }
     case 'club-list':
     case 'club-cancel': {
       if (!playerId) break
@@ -4112,6 +4322,7 @@ document.addEventListener('click', async (event) => {
       Object.assign(ui, { screen: 'home', trainingPlayerId: null, trainingPointSpend: 0, recycleSelectedIds: [], recycleConfirm: false, trainingBookIds: [], trainingTeammateIds: [], peakCardPlayerId: null, peakCardAttr: null, detailPlayerId: null, reviewId: null, lineupDraft: null, lineupSlot: null, autoSubsDraft: null, matchAutoSubsDraft: null, notice: '新游戏已创建。', matchEngine: null, matchPlaying: false, completing: false, coachPanel: false, seasonRound: null, newsDivision: null, worldDivision: null, worldBestXITier: null, bestXiPoster: null, worldRound: null, worldFixtureClubId: 'ALL', worldClubId: null, worldPlayerId: null, newGameOpen: false, newGameClubId: null })
       maybeOpenSeasonIntro()
       maybeOpenChangelog()
+      maybeNotifySeasonRetirements()
       render()
       break
     }
@@ -4897,6 +5108,7 @@ document.addEventListener('click', async (event) => {
         ui.lineupDraft = structuredClone(
           autoFillLineup(available, actionEl.dataset.formation as Lineup['formationId'], ui.lineupDraft.tactics, ui.lineupDraft),
         )
+        if (ui.autoSubsDraft) ui.autoSubsDraft = sanitizeAutoSubPlan(game.roster, ui.lineupDraft, ui.autoSubsDraft)
         ui.lineupSlot = null
         render()
       }
@@ -4981,7 +5193,10 @@ document.addEventListener('click', async (event) => {
         ? `已跳至新赛季：第 ${game.season.index} 赛季开始。`
         : next.error ?? '休整已结束，可以开始下一赛季'
       persist()
-      if (next.ok) maybeOpenSeasonIntro()
+      if (next.ok) {
+        maybeOpenSeasonIntro()
+        maybeNotifySeasonRetirements(true)
+      }
       render()
       break
     }
@@ -4991,6 +5206,7 @@ document.addEventListener('click', async (event) => {
           await nextWorldSeasonOnline()
           ui.notice = '全服已同步进入新赛季；升降级、年龄与合同已结算。'
           maybeOpenSeasonIntro()
+          maybeNotifySeasonRetirements(true)
         } catch (error) { ui.notice = error instanceof Error ? error.message : '全服赛季尚未结束' }
       } else {
         const result = startNextSeasonAction(game)
@@ -4998,6 +5214,7 @@ document.addEventListener('click', async (event) => {
         if (result.ok) {
           persist()
           maybeOpenSeasonIntro()
+          maybeNotifySeasonRetirements(true)
         }
       }
       render()
@@ -5572,6 +5789,7 @@ document.addEventListener('click', async (event) => {
         if (ensureYouth(game) || repairLegacyYouthAttributes(game)) persist()
         maybeOpenSeasonIntro()
         maybeOpenChangelog()
+        maybeNotifySeasonRetirements()
       }
       render()
       break
@@ -6669,7 +6887,8 @@ document.addEventListener('change', async (event) => {
   }
   if (target.dataset.ffpReg !== undefined) {
     const id = target.dataset.ffpReg
-    const base = ui.ffpRegDraft ?? resolveRegisteredIds(game.roster, game.ffp?.registeredIds, game.lineup)
+    const ffpCtx = ffpClubContext(game, isOnlineMode() ? onlineState.user?.id : undefined)
+    const base = ui.ffpRegDraft ?? resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpCtx).seniorIds
     const checked = (target as HTMLInputElement).checked
     ui.ffpRegDraft = checked ? [...new Set([...base, id])] : base.filter(x => x !== id)
     render()

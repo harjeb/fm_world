@@ -78,4 +78,25 @@ describe('player satisfaction match settlement', () => {
     expect(() => settleSatisfactionMatch({ ...state, factors: { ...state.factors, results: NaN } }, match('1'))).toThrow()
     expect(() => settleSatisfactionMatch({ ...state, version: 2 as 1 }, match('1'))).toThrow()
   })
+
+  it('uses stamina-calibrated playing-time thresholds (star 50%, first-team 38%, rotation 15%)', () => {
+    // 绝对核心：10 场每场踢 45 分钟（50%）应达标不扣分且加正向角色分
+    let star = createSatisfaction('club', 'star', 'm-star', 'star')
+    for (let i = 0; i < 10; i++) star = settleSatisfactionMatch(star, match(`s-${i}`, { result: 'draw', playedMinutes: 45 })).state
+    expect(star.roleWarning).toBe(false)
+    expect(star.factors.playingTime).toBeGreaterThan(0)
+
+    // 常规首发：10 场每场踢 35 分钟（38.9% >= 38%）应达标不触发诉求
+    let firstTeam = createSatisfaction('club', 'ft', 'm-ft', 'first-team')
+    for (let i = 0; i < 10; i++) firstTeam = settleSatisfactionMatch(firstTeam, match(`f-${i}`, { result: 'draw', playedMinutes: 35 })).state
+    expect(firstTeam.roleWarning).toBe(false)
+    expect(firstTeam.factors.playingTime).toBeGreaterThan(0)
+    expect(firstTeam.concerns).toHaveLength(0)
+
+    // 重要轮换：10 场每场替补 15 分钟（16.7% >= 15%）应达标
+    let rotation = createSatisfaction('club', 'rot', 'm-rot', 'rotation')
+    for (let i = 0; i < 10; i++) rotation = settleSatisfactionMatch(rotation, match(`r-${i}`, { result: 'draw', playedMinutes: 15 })).state
+    expect(rotation.roleWarning).toBe(false)
+    expect(rotation.factors.playingTime).toBeGreaterThan(0)
+  })
 })

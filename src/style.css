@@ -2234,6 +2234,32 @@ button.nm-recent:hover { background: var(--raised); }
 .nego-chance.bad .nego-bar { color: var(--bad); }
 .nego-reasons { margin: 4px 0 10px; padding-left: 18px; color: var(--text-2); font-size: 12px; }
 .nego-reasons li { margin: 2px 0; }
+.nego-intel-line { margin-bottom: 8px; font-size: 12px; line-height: 1.45; }
+.nego-preset-summary {
+  margin: 8px 0;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.nego-advanced, .counter-advanced {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--line-2);
+  background: rgba(255, 255, 255, 0.02);
+}
+.nego-advanced > summary, .counter-advanced > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-2);
+  user-select: none;
+}
+.nego-advanced > summary:hover, .counter-advanced > summary:hover { color: var(--text); }
+.transfer-rules-toggle { margin: 12px 0; }
 
 /* ---------- 培养品质弹出：执行行动后在屏幕中央停留约 2 秒 ---------- */
 .quality-popup {
@@ -2471,6 +2497,33 @@ button.nm-recent:hover { background: var(--raised); }
 /* ---------- 智能自动换人编辑器 + 赛中教练调整 + 版本更新说明 ---------- */
 .auto-sub-editor { display: grid; gap: 8px; }
 .auto-sub-editor .auto-sub-rules { gap: 10px 16px; margin-bottom: 0; }
+.pre-match-panel {
+  display: grid; gap: 8px; padding: 8px 10px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.pm-slots-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding-top: 4px; border-top: 1px dashed var(--line);
+}
+.pm-slot-list { display: grid; gap: 6px; }
+.pm-slot-row {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.95fr) 86px 104px minmax(220px, 2.2fr) auto;
+  gap: 6px; align-items: center; padding: 6px 8px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.pm-slot-row.is-custom { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.pm-slot-head { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.pm-slot-head b { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-slot-head small { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-slot-row select { width: 100%; height: 26px; font-size: 12px; }
+.pm-cand-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 5px; min-width: 0; }
+.pm-fallback-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; cursor: pointer; }
+@media (max-width: 900px) {
+  .pm-slot-row { grid-template-columns: minmax(0, 1fr) 88px 104px; }
+  .pm-cand-group { grid-column: 1 / -1; }
+  .pm-fallback-check { grid-column: 1 / -1; justify-self: start; }
+}
 .auto-sub-pos-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 6px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);

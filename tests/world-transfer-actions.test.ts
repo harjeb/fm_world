@@ -146,4 +146,60 @@ describe('世界 AI 转会实际点击', () => {
     expect(game.aiTeams.some(item => item.id === team.id)).toBe(false)
     expect(mocks.refresh).toHaveBeenCalled()
   })
+
+  it('极简体验：单机点开谈判自动预填达标条款并支持「一键签约」直接签下球员', async () => {
+    const { team, player } = foreignOffer()
+    await act('club-buy-ai', { team: team.id, player: player.id })
+    expect(ui.negotiation).toBeTruthy()
+    expect(ui.negotiation!.clubIntel).toBeTruthy()
+    expect(ui.negotiation!.agentIntel).toBeTruthy()
+    await act('nego-quick-sign')
+    expect(ui.negotiation).toBeNull()
+    expect(game.roster.some(item => item.id === player.id)).toBe(true)
+    expect(mocks.save).toHaveBeenCalled()
+  })
+
+  it('极简体验：联机「一键签约」连续完成阶段 1 与阶段 2 谈判', async () => {
+    const { team, player: source, asking, terms } = foreignOffer()
+    const player = untrainedPlayer(source)
+    const quote: AITransferOffer = {
+      teamId: team.id, teamName: team.name, asking, terms, blocked: null, demands: negotiationDemands(game, player),
+      player: { id: player.id, name: player.name, enName: player.enName, country: player.country, era: player.era, age: player.age, foot: player.foot, height: player.height, positions: player.positions, detailedPositions: player.detailedPositions, traitId: player.traitId, skills: player.skills, skillTiers: player.skillTiers, attrs: player.attrs, ca: initialDisplayCA(player) },
+    }
+    mocks.online = true
+    Object.assign(onlineState, { status: 'online', user: { id: 'coach', username: 'coach' } })
+    aiTransferMarket.offers = [quote]
+    await act('club-buy-ai', { team: team.id, player: player.id })
+    const authoritative = structuredClone(game)
+    authoritative.roster.push(structuredClone(player))
+    mocks.negotiate
+      .mockImplementationOnce(async (_body, onRes) => {
+        onRes?.({ session: { id: 'quick-1', stage: 'player', clubId: team.id, playerId: player.id, structuredOffer: { upfront: asking! }, patience: 3, maxPatience: 3, reservationPrice: asking!, aiFeedback: '进入阶段 2', round: 1, createdAt: 1, updatedAt: 1 } })
+        return game
+      })
+      .mockImplementationOnce(async (_body, onRes) => {
+        onRes?.({ session: { id: 'quick-1', stage: 'agreed', clubId: team.id, playerId: player.id, structuredOffer: { upfront: asking! }, patience: 3, maxPatience: 3, reservationPrice: asking!, aiFeedback: '正式成交', round: 2, createdAt: 1, updatedAt: 2 } })
+        return authoritative
+      })
+    await act('nego-quick-sign')
+    expect(mocks.negotiate).toHaveBeenCalledTimes(2)
+    expect(mocks.negotiate).toHaveBeenNthCalledWith(1, expect.objectContaining({ stage: 'club', teamId: team.id, playerId: player.id }), expect.any(Function))
+    expect(mocks.negotiate).toHaveBeenNthCalledWith(2, expect.objectContaining({ stage: 'player', teamId: team.id, playerId: player.id, sessionId: 'quick-1' }), expect.any(Function))
+    expect(ui.negotiation).toBeNull()
+    expect(game.roster.some(item => item.id === player.id)).toBe(true)
+    expect(mocks.refresh).toHaveBeenCalled()
+  })
+
+  it('快捷还价按钮 (+8% / +15%) 直接更新纯现金还价草稿，不默认强加利润分成', async () => {
+    const target = game.roster[0]
+    game.transferOffers = [{
+      id: 'off-1', clubId: game.aiTeams[0].id, clubName: game.aiTeams[0].name,
+      playerId: target.id, playerName: target.name, amount: 1_000_000, value: 900_000,
+      createdAt: 1, expiresAt: Date.now() + 60_000, status: 'pending', counterRounds: 0,
+    }]
+    await act('offer-counter-open', { offer: 'off-1' })
+    expect(ui.offerCounterDraft).toEqual({ offerId: 'off-1', upfront: 1_080_000, instTotal: 0, sellOnPct: 0 })
+    await act('offer-counter-preset', { offer: 'off-1', pct: '15' })
+    expect(ui.offerCounterDraft).toEqual({ offerId: 'off-1', upfront: 1_150_000, instTotal: 0, sellOnPct: 0 })
+  })
 })

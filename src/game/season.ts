@@ -21,6 +21,7 @@ import { worldRoundsKickedOff } from './season-cups.ts'
 import { legendCupMetaById } from './data/legend-cup-teams.ts'
 import { injuryUntil, recordMatchInjuries } from './injury.ts'
 import { scoutMarketGraceMs } from './scouting.ts'
+import { hasPreMatchRotation } from './pre-match-rotation.ts'
 import { emptyAutoSubs } from './match/management.ts'
 import { applyPveResult, ensurePve } from './pve.ts'
 import { recordAIMatchAchievements, syncUnlockedAchievements } from './achievements.ts'
@@ -28,6 +29,7 @@ import { awardRoundIncome, economyOf } from './economy.ts'
 import {
   FFP_START_SEASON,
   ensureFfpState,
+  ffpClubContext,
   ffpDeductionsForTable,
   migrateYouthLoyalty,
   recordLeagueMatchCa,
@@ -579,7 +581,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     ...(environment ? { environment } : {}),
   }
   // 旧补赛流程由调用方结算体能；启用赛前轮换时，直接调用本函数也必须按开球时的体能判断。
-  if ((game.autoSubs ?? emptyAutoSubs()).preMatchStaminaBelow != null) settleGameConditions(game, now)
+  if (hasPreMatchRotation(game.autoSubs ?? emptyAutoSubs())) settleGameConditions(game, now)
   const unavailableAtKickoff = unavailablePlayerIdsAt(game, now)
   const prepared = preparePlayerMatch(game, context, now)
   const engine = buildMatchEngineForGame(game, context, homeAI ?? awayAI!, now, suspendedPlayerIds(game), auto ? 2 : undefined, prepared)
@@ -878,9 +880,9 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   if (overLimit) return { ok: false, error: overLimit }
   if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON && game.roster.length > 25 && (game.season.tier === 'champions' || game.season.tier === 'division1')) {
     const ffp = ensureFfpState(game)
-    const regSet = new Set(resolveRegisteredIds(game.roster, ffp.registeredIds, game.lineup))
+    const regSet = new Set(resolveRegisteredIds(game.roster, ffp.registeredIds, game.lineup, ffpClubContext(game)))
     const unregistered = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench].filter(id => !regSet.has(id))
-    if (unregistered.length > 0) return { ok: false, error: '当前联赛比赛大名单中有未进入 FFP 25 人注册名单的球员，请先调整注册或换下该球员' }
+    if (unregistered.length > 0) return { ok: false, error: '当前联赛比赛大名单中有未进入 FFP 25 人成年注册名单的球员，请先调整注册或换下该球员' }
   }
   const fixture = playerFixture(game)
   if (!fixture) return { ok: false, error: '本轮没有你的比赛' }

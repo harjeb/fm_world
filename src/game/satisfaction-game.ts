@@ -8,6 +8,7 @@ import {
   normalizeSatisfaction,
   openSatisfactionConcern,
   resolveSatisfactionConcern,
+  SATISFACTION_FATIGUE_REST_CONDITION,
   settleSatisfactionMatch,
   validateSatisfaction,
   type SatisfactionMatch,
@@ -164,8 +165,9 @@ function statMinutes(stats: MatchRecord['playerStats'], ownSide?: 'home' | 'away
 }
 
 /**
- * Applies one official match to every locked player. Healthy players who were not
- * selected count as zero minutes; only authoritative injury/suspension evidence exempts them.
+ * Applies one official match to every locked player. Healthy rested players who were not
+ * selected count as zero minutes; authoritative injury/suspension OR low-condition fatigue
+ * rest (condition < SATISFACTION_FATIGUE_REST_CONDITION with 0 minutes played) exempts them.
  */
 export function settleSatisfactionForOfficialMatch(game: GameState, input: SatisfactionMatchSettlement): boolean {
   if (!idValid(input.matchId) || !['league', 'season-cup'].includes(input.competition)) throw new Error('Invalid official match')
@@ -177,9 +179,13 @@ export function settleSatisfactionForOfficialMatch(game: GameState, input: Satis
     const state = store[player.id]
     if (!state) continue
     if (typeof (state as { version?: unknown }).version === 'number' && state.version > 1) continue
-    const exempt = input.unavailableIds.has(player.id)
     const available = input.availableMinutes ?? 90
     const rawPlayed = minutes.get(player.id) ?? 0
+    const restedForFatigue = rawPlayed <= 0
+      && typeof player.condition === 'number'
+      && Number.isFinite(player.condition)
+      && player.condition < SATISFACTION_FATIGUE_REST_CONDITION
+    const exempt = input.unavailableIds.has(player.id) || restedForFatigue
     const played = exempt ? null : Math.max(0, Math.min(available, rawPlayed))
     const event: SatisfactionMatch = {
       id: input.matchId,

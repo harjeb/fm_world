@@ -27,6 +27,7 @@ import { migratePositionProfiles } from './position-profile-migration.ts'
 import { reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from './peak-reward.ts'
 import { ensureSatisfaction } from './satisfaction-game.ts'
 import { ensureSetPieceRoutines } from './set-piece-routines.ts'
+import { announceSeasonRetirements, lockRetiringOffersAndListings } from './retirement.ts'
 
 // 游戏改名后仍沿用旧键，改了已有存档就读不到了。
 export const SAVE_KEY = 'fm-seven-a-side-save-v3'
@@ -246,7 +247,13 @@ export function loadGame(): GameState | null {
     const chemistryPruned = pruneChemistry(parsed.chemistry, Date.now(), parsed.season.gameDayMs)
     const satisfactionAdded = ensureSatisfaction(parsed)
     const setPieceRoutinesAdded = ensureSetPieceRoutines(parsed.lineup)
-    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || numbersRepaired || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired || ceilingBreakRepaired || satisfactionAdded || setPieceRoutinesAdded) saveGame(parsed)
+    let retirementsAnnounced = false
+    if (parsed.world && parsed.world.retirementAnnouncedSeason !== parsed.world.seasonIndex) {
+      announceSeasonRetirements(parsed)
+      lockRetiringOffersAndListings(parsed)
+      retirementsAnnounced = true
+    }
+    if (positionsMigrated || chemistryPruned || rescheduled || elevenUpgraded || numbersRepaired || repaired || aiLineupsRefreshed || migrated || signaturesAdded || economyAdded || cardsAdded || namesUpgraded || traitsUpgraded || attrsUpgraded || pveAdded || achievementsAdded || aiProgressUpdated || wagesRepaired || renewalWagesRecalibrated || peakBaseRepaired || ceilingBreakRepaired || satisfactionAdded || setPieceRoutinesAdded || retirementsAnnounced) saveGame(parsed)
     return parsed
   } catch {
     return null

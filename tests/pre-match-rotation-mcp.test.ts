@@ -14,11 +14,21 @@ describe('赛前轮换 MCP', () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     try {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
-      const result = await client.callTool({ name: 'set_auto_subs', arguments: { plan: { timed: [], staminaBelow: null, onInjury: false, preMatchStaminaBelow: 75 } } })
+      const plan = {
+        timed: [],
+        staminaBelow: null,
+        onInjury: false,
+        preMatchStaminaBelow: 75,
+        preMatchReplaceInjured: true,
+        preMatchPool: 'squad' as const,
+        preMatchPreferBy: 'ca' as const,
+        preMatchSlotRules: [{ slotId: 'st', staminaBelow: 80, priority: 1, candidateIds: ['p1', 'p2'], allowFallback: false }],
+      }
+      const result = await client.callTool({ name: 'set_auto_subs', arguments: { plan } })
       expect(result.isError).toBeFalsy()
       expect(fetchMock).toHaveBeenCalledOnce()
       const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-      expect(JSON.parse(String(init.body))).toMatchObject({ action: 'set_auto_subs', plan: { preMatchStaminaBelow: 75 } })
+      expect(JSON.parse(String(init.body))).toMatchObject({ action: 'set_auto_subs', plan })
     } finally {
       await client.close()
       await server.close()

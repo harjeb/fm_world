@@ -181,4 +181,28 @@ describe('世界 AI 转会界面', () => {
     expect(matchBtn).toContain('disabled')
     expect(matchBtn).toContain('比赛进行中暂不可谈判')
   })
+
+  it('极简转会 UI：买人隐藏冗余探价按钮、卖人提供一键9折速卖与非卖切换、谈判弹窗折叠高级项并展示一键签约', () => {
+    const { team, player, asking } = foreignOffer()
+    ui.aiBuyTeam = team.id
+    ui.aiBuySearch = player.name
+    const buyHtml = renderTransfer()
+    expect(buyHtml).not.toContain('data-action="transfer-intel"')
+
+    ui.transferTab = 'sell'
+    const sellHtml = renderTransfer()
+    expect(sellHtml).toContain('data-action="quick-sell-player"')
+    expect(sellHtml).toContain('data-action="toggle-not-for-sale"')
+
+    const demands = negotiationDemands(game, player)
+    const preview = previewClubSigning(game, team, player, asking!, { goal: demands.goal, role: demands.role })
+    ui.negotiation = {
+      kind: 'club', clubId: team.id, playerId: player.id, asking: asking!, value: preview.value,
+      offer: asking!, upfront: asking!, goal: demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
+    }
+    const dialog = renderNegotiationOverlay()
+    expect(dialog).toContain('data-action="nego-quick-sign"')
+    expect(dialog).toContain('一键签约')
+    expect(dialog).toContain('<details class="nego-advanced">')
+  })
 })

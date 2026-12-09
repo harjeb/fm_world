@@ -17,6 +17,7 @@ import { isRealStarValuation } from './pricing.ts'
 import type { AIClubState, AITeam, GameState, Lineup, Player, TierId } from './types.ts'
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason } from './retirement.ts'
 import { GAME_DAY_MS, HOUR_MS } from './calendar.ts'
 
 /** S1–S3 赛季里 AI 俱乐部一赛季最多买进几个人（竞拍、直接签自由球员、挖人都算）。 */
@@ -118,6 +119,8 @@ export type ReleaseAssessment = {
   fireSale?: boolean
   /** 若已知含解约金，记入评估以便直接触发突破非卖品限制。 */
   releaseClause?: number
+  /** 是否已宣布将在当前赛季结束时退役。 */
+  retiring?: boolean
   reasons: string[]
 }
 
@@ -172,7 +175,7 @@ export function aiUntouchableIds(
 
 /** 俱乐部对这名球员的态度：主力/轮换/冷板凳、动态折扣/溢价、要价、非卖品（含 FFP/合同年/解约金解锁）。 */
 export function assessRelease(input: {
-  player: Pick<Player, 'id' | 'age' | 'contract'>
+  player: Pick<Player, 'id' | 'age' | 'contract' | 'retiringSeason'>
   lineup: Pick<Lineup, 'starters' | 'bench'>
   minutes?: readonly number[]
   value: number
@@ -194,6 +197,21 @@ export function assessRelease(input: {
   const ageBand = ageBandOf(age)
   const starter = input.lineup.starters.some((starter) => starter.playerId === input.player.id)
   const { share, recorded } = minutesShareOf(input.minutes, input.lineup, input.player.id)
+  if (input.seasonIndex !== undefined && isRetiringThisSeason(input.seasonIndex, input.player)) {
+    return {
+      status: starter ? 'key' : share < BENCH_WARMER_SHARE ? 'fringe' : 'rotation',
+      ageBand,
+      age,
+      minutesShare: share,
+      recorded,
+      starter,
+      requiredPremium: null,
+      asking: null,
+      value: input.value,
+      retiring: true,
+      reasons: ['已宣布本赛季末退役，退出转会市场'],
+    }
+  }
   const reasons: string[] = []
   let status: SquadStatus = starter ? 'key' : share < BENCH_WARMER_SHARE ? 'fringe' : 'rotation'
   if (status === 'key' && share < 0.5) status = share < BENCH_WARMER_SHARE ? 'fringe' : 'rotation'

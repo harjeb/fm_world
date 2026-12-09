@@ -68,7 +68,12 @@ export type SeasonGoalEvidence = {
   relegated: boolean | null
 }
 
-const roleTarget: Record<PlayingRole, number> = { star: 0.7, 'first-team': 0.55, rotation: 0.25 }
+/** 各出场定位对应的近 10 场（及 5 场改善承诺）最低有效出场份额门槛（适配高频赛程与体能轮换）。 */
+export const SATISFACTION_ROLE_MIN_SHARE: Readonly<Record<PlayingRole, number>> = {
+  star: 0.5,
+  'first-team': 0.38,
+  rotation: 0.15,
+}
 const validId = (id: string): boolean => typeof id === 'string' && id.trim().length > 0
 const positiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
 
@@ -80,13 +85,13 @@ export function createPlayingTimePromise(
   startSequence: number,
   options?: { concernId?: string; targetMatches?: number },
 ): PlayingTimePromise {
-  if (!validId(id) || !validId(membershipId) || !Object.hasOwn(roleTarget, role) || !Number.isSafeInteger(startSequence) || startSequence < 0
+  if (!validId(id) || !validId(membershipId) || !Object.hasOwn(SATISFACTION_ROLE_MIN_SHARE, role) || !Number.isSafeInteger(startSequence) || startSequence < 0
     || (options?.concernId !== undefined && !validId(options.concernId))
     || (options?.targetMatches !== undefined && (!Number.isSafeInteger(options.targetMatches) || options.targetMatches < 1))) {
     throw new Error('Invalid playing-time promise')
   }
   return { version: 1, kind: 'playing-time', id, membershipId, ...(options?.concernId ? { concernId: options.concernId } : {}), role,
-    targetShare: roleTarget[role], startSequence, targetMatches: options?.targetMatches ?? 5, status: 'active',
+    targetShare: SATISFACTION_ROLE_MIN_SHARE[role], startSequence, targetMatches: options?.targetMatches ?? 5, status: 'active',
     progress: { matches: 0, minuteShareSum: 0, matchIds: [], lastSequence: startSequence } }
 }
 

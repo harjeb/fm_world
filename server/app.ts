@@ -29,6 +29,7 @@ import { ensurePve, syncLegendMasteryRewards } from '../src/game/pve.ts'
 import { stampValuationSince } from '../src/game/market-valuation.ts'
 import { syncPeakKitRewards, useAttrBreakthroughBook } from '../src/game/peak-milestones.ts'
 import { hasActiveLegacyCup } from '../src/game/cup.ts'
+import { announcePlayerPoolRetirements, isRetiringThisSeason, lockRetiringOffersAndListings } from '../src/game/retirement.ts'
 import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
@@ -2605,7 +2606,28 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const visible = Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]]))
     // ca 是现在装备的那张卡；baseCa 是没练过的原始属性，两者之差就是卡带来的提升。
     const baseCa = baseAttrs ? displayCA(caOf(baseAttrs, positions.GK > 0)) : undefined
-    return { id, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: player.positionProfile?.primary, attrs: visible, traitId, skills, skillTiers, ca: publicPlayerCA(player), baseCa, youthOrigin: player.youthOrigin, styleImprint: player.styleImprint }
+    return {
+      id,
+      name,
+      enName,
+      country,
+      era,
+      age,
+      foot,
+      height,
+      positions,
+      detailedPositions,
+      primaryDetailedPosition: player.positionProfile?.primary,
+      attrs: visible,
+      traitId,
+      skills,
+      skillTiers,
+      ca: publicPlayerCA(player),
+      baseCa,
+      youthOrigin: player.youthOrigin,
+      styleImprint: player.styleImprint,
+      ...(player.retiringSeason !== undefined ? { retiringSeason: player.retiringSeason } : {}),
+    }
   }
   // 清理旧版新账号准备期并补齐真实在线时间戳。
   for (const account of db.accounts) {
@@ -2713,6 +2735,37 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (cleanedAccounts > 0) {
       console.info(`已清理历史过量报价：整理 ${cleanedAccounts} 个账号，撤回 ${withdrawnOffers} 份重复/过量报价，解除 ${clearedUnhappy} 名球员旧不满状态`)
     }
+  }
+
+  // 启动幂等补算：若当前赛季尚未生成「告别赛季退役名单」，在服务端开季补齐并锁定挂牌/待回复报价。
+  if (sharedWorld.world.retirementAnnouncedSeason !== sharedWorld.world.seasonIndex) {
+    const season = sharedWorld.world.seasonIndex
+    const announcedAt = now()
+    let teamsChanged = false
+    for (const [clubId, team] of Object.entries(sharedWorld.teams ?? {})) {
+      if (sharedWorld.owners[clubId]) continue
+      if (announcePlayerPoolRetirements(team.players, splitSeed(sharedWorld.seed, `world-retire-${clubId}`), season).length) {
+        teamsChanged = true
+      }
+    }
+    for (const account of db.accounts) {
+      if (!account.game) continue
+      const clubId = ownedClubId(account)
+      const rosterSeed = splitSeed(account.game.seed, `club-${clubId || account.id}-retirement`)
+      const announced = announcePlayerPoolRetirements(account.game.roster, rosterSeed, season)
+      if (account.game.world) account.game.world.retirementAnnouncedSeason = season
+      const locked = lockRetiringOffersAndListings(account.game, announcedAt)
+      if (announced.length || locked) {
+        if (clubId && sharedWorld.teams?.[clubId]) {
+          sharedWorld.teams[clubId] = { ...sharedWorld.teams[clubId], players: structuredClone(account.game.roster) }
+          teamsChanged = true
+        }
+        account.revision++
+        persistAccount(account)
+      }
+    }
+    sharedWorld.world.retirementAnnouncedSeason = season
+    persistWorld({ world: true, teams: teamsChanged })
   }
 
   // 启动幂等补算：为旧版球探报告与旧外派候选补齐个人隐藏属性上限并落盘，避免跨赛区/市场离队后显示为 —。
@@ -5261,6 +5314,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const teams = rolloverOwnerlessTeams(next, teamSeed, survivedAITeams, sharedWorld.aiClubs, excludedForAI, managedClubIds)
       ensureAIClubContracts(Object.values(teams), next.clubs, next.seasonIndex, sharedWorld.seed)
+      for (const [clubId, team] of Object.entries(teams)) {
+        if (managedClubIds.has(clubId)) continue
+        announcePlayerPoolRetirements(team.players, splitSeed(sharedWorld.seed, `world-retire-${clubId}`), next.seasonIndex)
+      }
+      next.retirementAnnouncedSeason = next.seasonIndex
       for (const { clubId, game } of drafts) {
         teams[clubId] = { ...teams[clubId], players: structuredClone(game.roster), lineup: structuredClone(game.lineup) }
       }
@@ -5971,6 +6029,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         resolveScoutPlayer: resolveSharedPlayer,
         committedAuctions: () => committedFunds(market.auctions, agentAccount.id),
         clubId: () => ownedClubId(agentAccount),
+        accountId: agentAccount.id,
         teamsById: () => sharedWorld.teams,
         ratingsById: () => boardRatingsByClubId(),
         resolveMatchRecord: (record) => hydrateAccountMatchRecord(agentAccount.id, record),
@@ -6543,7 +6602,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const body = await readJsonBody(req)
       advanceAccount(account)
       const ids = Array.isArray(body.registeredIds) ? body.registeredIds.filter((id): id is string => typeof id === 'string') : []
-      const res = setFfpRegistration(account.game, ids, now())
+      const res = setFfpRegistration(account.game, ids, now(), account.id)
       if (res.ok) syncAccountMutation(account, false)
       await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
       return
@@ -8567,8 +8626,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (incomingGame.roster.some((player) => canonicalAI.has(player.id) && !previousRoster.has(player.id))) {
         return json(res, 400, { error: '从 AI 球队买人请通过转会谈判（页面可能需要刷新）', revision: account.revision, game: publicGame(account) })
       }
+      const seasonNow = serverSeason()
       if (incomingGame.market?.listings?.some((listing) => isTsubasaPlayer(listing.player))) {
         return json(res, 400, { error: '足球小将联动球员不允许出售', revision: account.revision, game: publicGame(account) })
+      }
+      if (incomingGame.market?.listings?.some((listing) => isRetiringThisSeason(seasonNow, listing.player) || isRetiringThisSeason(seasonNow, account.game.roster.find((p) => p.id === listing.player.id)))) {
+        return json(res, 400, { error: '已宣布本赛季末退役的球员不可挂牌或出售', revision: account.revision, game: publicGame(account) })
+      }
+      const nextRosterIds = new Set(incomingGame.roster.map((player) => player.id))
+      if (account.game.roster.some((player) => isRetiringThisSeason(seasonNow, player) && !nextRosterIds.has(player.id))) {
+        return json(res, 400, { error: '已宣布本赛季末退役的球员本赛季内不可解约、出售或离队', revision: account.revision, game: publicGame(account) })
       }
       // 报价、报价冷却、非卖品标记、出场记录、球员的不满、FFP 及转会账本都以服务器为准。
       incomingGame.transferOffers = account.game.transferOffers
@@ -8647,6 +8714,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           else delete player.acquiredMeta
           if (known.loan) player.loan = known.loan
           else delete player.loan
+          if (known.retiringSeason !== undefined) player.retiringSeason = known.retiringSeason
+          else delete player.retiringSeason
           if (known.youthOrigin) {
             player.youthOrigin = {
               ...(player.youthOrigin ?? known.youthOrigin),
@@ -8659,17 +8728,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             player.contract = structuredClone(known.contract)
           }
           if (known.contract && player.contract) {
-            const renewed = (player.contract.renewals ?? 0) > (known.contract.renewals ?? 0)
-            player.contract.releaseClause = known.contract.releaseClause
-            player.contract.relegationReleaseClause = known.contract.relegationReleaseClause
-            player.contract.promise = known.contract.promise
-            if (renewed) {
-              player.contract.lastRenewedSeason = serverSeason()
-              player.contract.lastRenewedRound = worldRound()
-              applySatisfactionRenewal(incomingGame, player, `renew:${serverSeason()}:${worldRound()}:${player.id}:${player.contract.renewals ?? 1}`)
+            if (isRetiringThisSeason(seasonNow, known)) {
+              player.contract = structuredClone(known.contract)
             } else {
-              player.contract.lastRenewedSeason = known.contract.lastRenewedSeason
-              player.contract.lastRenewedRound = known.contract.lastRenewedRound
+              const renewed = (player.contract.renewals ?? 0) > (known.contract.renewals ?? 0)
+              player.contract.releaseClause = known.contract.releaseClause
+              player.contract.relegationReleaseClause = known.contract.relegationReleaseClause
+              player.contract.promise = known.contract.promise
+              if (renewed) {
+                player.contract.lastRenewedSeason = serverSeason()
+                player.contract.lastRenewedRound = worldRound()
+                applySatisfactionRenewal(incomingGame, player, `renew:${serverSeason()}:${worldRound()}:${player.id}:${player.contract.renewals ?? 1}`)
+              } else {
+                player.contract.lastRenewedSeason = known.contract.lastRenewedSeason
+                player.contract.lastRenewedRound = known.contract.lastRenewedRound
+              }
             }
           }
           const cardLock = account.game.ffp?.cardCapLocks?.[player.id]

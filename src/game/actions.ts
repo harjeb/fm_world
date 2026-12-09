@@ -23,7 +23,7 @@ import { LEGEND_DAILY_LIMIT, legendDailyStatus, nextLegendAttempt, recordLegendA
 import { ensurePve } from './pve.ts'
 import { cupPlayerFixture, cupTeam, enterCup } from './cup-run.ts'
 import type { CupId } from './data/cup-config.ts'
-import { emptyAutoSubs, validateAutoSubPlan } from './match/management.ts'
+import { emptyAutoSubs, sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
 import { injuryUntil, recordMatchInjuries } from './injury.ts'
 import { economyOf } from './economy.ts'
 import { isCooperativeActivity, isOverseasCampAction, partnerAssignment, trainingDate, trainingOptions, type TrainingActivity } from './training-calendar.ts'
@@ -885,7 +885,8 @@ export function setAutoSubs(game: GameState, plan: unknown): { ok: boolean; erro
 
 export function autoLineup(game: GameState, formationId = game.lineup.formationId): { ok: boolean; errors: string[] } {
   const available = game.roster.filter((player) => injuryUntil(game, player) === null)
-  return setLineup(game, autoFillLineup(available, formationId, game.lineup.tactics, game.lineup))
+  const nextLineup = autoFillLineup(available, formationId, game.lineup.tactics, game.lineup)
+  return setLineup(game, nextLineup, sanitizeAutoSubPlan(game.roster, nextLineup, game.autoSubs))
 }
 
 export function saveLineupPreset(
@@ -939,6 +940,8 @@ export function applyLineupPreset(
   }
   const result = setLineup(game, next, game.autoSubs ?? emptyAutoSubs())
   if (result.ok) return { ok: true, preset: structuredClone(preset), clearedAutoSubs: false }
+  const sanitized = setLineup(game, next, sanitizeAutoSubPlan(game.roster, next, game.autoSubs))
+  if (sanitized.ok) return { ok: true, preset: structuredClone(preset), clearedAutoSubs: false }
   const fallback = setLineup(game, next, emptyAutoSubs())
   return fallback.ok ? { ok: true, preset: structuredClone(preset), clearedAutoSubs: true } : { ok: false, error: fallback.errors.join('；') }
 }

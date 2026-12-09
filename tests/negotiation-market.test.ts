@@ -152,6 +152,59 @@ describe('谈判', () => {
     expect(team.players.some((item) => item.id === player.id)).toBe(false)
     expect(game.roster.some((item) => item.id === player.id)).toBe(true)
   })
+
+  it('球员谈判诉求充分考虑年龄：就算 290 CA，38 岁老将也不会要求明星核心或顶级联赛门槛', () => {
+    const game = createWorldGame(20241107)
+    const template = structuredClone(game.freeStars.find((item) => item.starKey)!)
+    // 将基础属性统一调到 ~290 CA（外场球员：约 685 主属性 / 9 隐藏属性附近即可稳定 ≥ 285 CA）
+    const gk = template.positions.GK > 0
+    for (const key of Object.keys(template.baseAttrs) as (keyof typeof template.baseAttrs)[]) {
+      if (gk) continue
+      template.baseAttrs[key] = ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'].includes(key) ? 680 : 9
+    }
+    const baseAt = (age: number) => {
+      const p = structuredClone(template)
+      p.age = age
+      if (gk) {
+        p.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 100 }
+        p.basePositions = { ...p.positions }
+        for (const key of Object.keys(p.baseAttrs) as (keyof typeof p.baseAttrs)[]) {
+          p.baseAttrs[key] = ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'].includes(key) ? 680 : 9
+        }
+      }
+      p.attrs = { ...p.baseAttrs }
+      return p
+    }
+    const prime = baseAt(26)
+    const midVet = baseAt(34)
+    const legend38 = baseAt(38)
+    const dPrime = negotiationDemands(game, prime)
+    const dMid = negotiationDemands(game, midVet)
+    const d38 = negotiationDemands(game, legend38)
+
+    expect(dPrime.role).toBe('star')
+    expect(dPrime.minTier).toBe('champions')
+    expect(dMid.role).toBe('first-team')
+    expect(d38.role).toBe('rotation')
+    expect(d38.minTier).toBeNull()
+    expect(d38.asksReleaseClause).toBe(false)
+    expect(d38.goal).not.toBe('title')
+    expect(d38.expectedWage).toBeLessThan(dPrime.expectedWage)
+
+    // 38 岁 290 CA 老将去乙级队接受「重要轮换 + 稳居前半区」，无需核心承诺和解约金跳板即可 100% 签约
+    const val = playerMarketValue(legend38)
+    const terms38 = negotiationTerms({
+      demands: d38,
+      value: val,
+      asking: val,
+      offer: val,
+      answers: { goal: d38.goal, role: 'rotation', wage: d38.expectedWage },
+      clubTier: 'division2',
+      clubId: 'player',
+    })
+    expect(terms38.satisfied).toBe(true)
+    expect(terms38.chance).toBe(1)
+  })
 })
 
 describe('排名奖金与阵容上限', () => {

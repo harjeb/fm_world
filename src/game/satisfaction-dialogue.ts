@@ -10,6 +10,7 @@ import {
 import {
   createPlayingTimePromise,
   createRenewalPromise,
+  SATISFACTION_ROLE_MIN_SHARE,
   type PlayingRole,
 } from './satisfaction-promises.ts'
 import { createReleasePromise, type ReleaseTerms } from './satisfaction-release.ts'
@@ -39,7 +40,6 @@ export type SatisfactionDialogueOption = {
 }
 
 const roleRank: Record<Exclude<SatisfactionRole, null>, number> = { prospect: 0, rotation: 1, 'first-team': 2, star: 3 }
-const roleShare: Record<Exclude<SatisfactionRole, null | 'prospect'>, number> = { star: 0.7, 'first-team': 0.55, rotation: 0.25 }
 const COOLDOWN_MATCHES = 3
 
 export function satisfactionDialogueOptions(state: SatisfactionState, context: SatisfactionDialogueContext): SatisfactionDialogueOption[] {
@@ -69,7 +69,7 @@ export function satisfactionDialogueOptions(state: SatisfactionState, context: S
     ? state.appearances.reduce((sum, item) => sum + item.minuteShare, 0) / state.appearances.length
     : null
   const lowerSupported = lowerRole && lowerRole !== 'prospect' && lowerRole !== null
-    ? currentShare === null || currentShare >= roleShare[lowerRole] - 0.05
+    ? currentShare === null || currentShare >= SATISFACTION_ROLE_MIN_SHARE[lowerRole] - 0.05
     : false
   const canLower = !!role && !!lowerRole && lowerRole !== 'prospect' && roleRank[lowerRole] < roleRank[role] && lowerSupported
     && !state.promises.playingTime.some(promise => promise.status === 'active' || promise.status === 'breached')

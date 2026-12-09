@@ -6,9 +6,12 @@ import {
   type AutoSubScoreState,
   type FormationId,
   type Position,
+  type PreMatchRotationPool,
+  type PreMatchSlotRotationRule,
 } from '../game/types.ts'
 import { FORMATIONS } from '../game/data/formations.ts'
 import { AUTO_SUB_PREFER_LABELS, AUTO_SUB_SCORE_LABELS, autoSubDisplaySeconds } from '../game/match/management.ts'
+import { PRE_MATCH_DEFAULT_PRIORITY, PRE_MATCH_EXPLICIT_MIN_PROFICIENCY, PRE_MATCH_MAX_CANDIDATES } from '../game/pre-match-rotation.ts'
 import { MAX_SUBS } from '../game/squad.ts'
 import { esc, positionLabel } from './format.ts'
 import { icon } from './icons.ts'
@@ -34,10 +37,60 @@ export type AutoSubBenchOption = {
   injured?: boolean
 }
 
+export type AutoSubSquadOption = {
+  playerId: string
+  name: string
+  position: Position
+  staminaPct?: number
+  ca?: number
+  inBench?: boolean
+  inStarters?: boolean
+  injured?: boolean
+  slotProf?: Record<string, number>
+}
+
 const MINUTE_PRESETS = [0, 30, 45, 55, 60, 65, 70, 75, 80] as const
 const SCORE_STATES: readonly AutoSubScoreState[] = ['any', 'leading', 'drawing', 'trailing', 'not_leading']
 const PREFER_MODES: readonly AutoSubPreferBy[] = ['proficiency', 'stamina', 'ca']
 const TARGET_POS_ORDER: readonly Position[] = ['ST', 'W', 'CM', 'CB', 'GK']
+const PRE_MATCH_PRIORITY_LABELS: Record<number, string> = {
+  1: 'P1 最高',
+  2: 'P2 较高',
+  3: 'P3 普通',
+  4: 'P4 较低',
+  5: 'P5 最低',
+}
+
+let preMatchSlotsExpanded: boolean | null = null
+
+function isSlotRuleEmpty(rule: PreMatchSlotRotationRule): boolean {
+  return rule.staminaBelow === undefined
+    && (rule.priority === undefined || rule.priority === PRE_MATCH_DEFAULT_PRIORITY)
+    && (!rule.candidateIds || rule.candidateIds.length === 0)
+    && rule.allowFallback !== false
+}
+
+function upsertPreMatchSlotRule(
+  plan: AutoSubPlan,
+  slotId: string,
+  mutate: (rule: PreMatchSlotRotationRule) => void,
+): void {
+  const list = (plan.preMatchSlotRules ??= [])
+  let rule = list.find((r) => r.slotId === slotId)
+  if (!rule) {
+    rule = { slotId }
+    list.push(rule)
+  }
+  mutate(rule)
+  if (rule.candidateIds) {
+    rule.candidateIds = [...new Set(rule.candidateIds.filter(Boolean))].slice(0, PRE_MATCH_MAX_CANDIDATES)
+    if (rule.candidateIds.length === 0) delete rule.candidateIds
+  }
+  if (rule.priority === PRE_MATCH_DEFAULT_PRIORITY) delete rule.priority
+  if (rule.allowFallback === true) delete rule.allowFallback
+  plan.preMatchSlotRules = list.filter((r) => !isSlotRuleEmpty(r))
+  if (plan.preMatchSlotRules.length === 0) delete plan.preMatchSlotRules
+}
 
 function minuteSelectOptions(current: number | undefined): string {
   const val = current ?? 0
@@ -72,15 +125,114 @@ export function renderAutoSubEditor(options: {
   formationId: FormationId
   starters: AutoSubStarterOption[]
   bench: AutoSubBenchOption[]
+  squad?: AutoSubSquadOption[]
   disabled?: boolean
 }): string {
-  const { scope, plan, formationId, starters, bench, disabled = false } = options
+  const { scope, plan, formationId, starters, bench, squad, disabled = false } = options
   const dis = disabled ? 'disabled' : ''
   const staminaId = scope === 'lineup' ? 'auto-sub-stamina' : 'match-auto-sub-stamina'
   const injuryId = scope === 'lineup' ? 'auto-sub-injury' : 'match-auto-sub-injury'
   const activePositions = new Set<Position>(plan.staminaPositions ?? POSITIONS)
   const slots = FORMATIONS[formationId]?.slots ?? []
   const condRules = plan.conditionRules ?? []
+  const pmRules = plan.preMatchSlotRules ?? []
+  const pmRuleBySlot = new Map(pmRules.map((r) => [r.slotId, r]))
+  const pmPool: AutoSubSquadOption[] = squad ?? bench.map((b) => ({
+    playerId: b.playerId,
+    name: b.name,
+    position: b.position,
+    staminaPct: b.staminaPct,
+    inBench: true,
+    injured: b.injured,
+  }))
+  const pmExpanded = preMatchSlotsExpanded ?? (pmRules.length > 0)
+
+  const preMatchSection = scope === 'lineup'
+    ? (() => {
+        const globalStaminaLabel = plan.preMatchStaminaBelow != null ? `${plan.preMatchStaminaBelow}%` : '关闭'
+        const slotRows = starters.map((s) => {
+          const rule = pmRuleBySlot.get(s.slotId)
+          const prio = rule?.priority ?? PRE_MATCH_DEFAULT_PRIORITY
+          const thresholdVal = rule && 'staminaBelow' in rule
+            ? (rule.staminaBelow === null ? 'lock' : String(rule.staminaBelow))
+            : 'inherit'
+          const cands = rule?.candidateIds ?? []
+          const visibleCandCount = Math.min(PRE_MATCH_MAX_CANDIDATES, Math.max(2, cands.length + 1))
+          const isGkSlot = s.position === 'GK'
+          const eligibleCands = pmPool
+            .filter((opt) => opt.playerId !== s.playerId && (isGkSlot ? opt.position === 'GK' : opt.position !== 'GK'))
+            .sort((a, b) => {
+              const pa = a.slotProf?.[s.slotId] ?? (a.position === s.position ? 85 : 0)
+              const pb = b.slotProf?.[s.slotId] ?? (b.position === s.position ? 85 : 0)
+              return Number(pb >= PRE_MATCH_EXPLICIT_MIN_PROFICIENCY) - Number(pa >= PRE_MATCH_EXPLICIT_MIN_PROFICIENCY)
+                || pb - pa
+                || Number(Boolean(b.inBench)) - Number(Boolean(a.inBench))
+                || (b.ca ?? 0) - (a.ca ?? 0)
+            })
+          const candSelects = Array.from({ length: visibleCandCount }, (_, ci) => {
+            const currentId = cands[ci] ?? ''
+            const chosenElsewhere = new Set(cands.filter((id, idx) => idx !== ci && id))
+            const opts = eligibleCands
+              .filter((opt) => !chosenElsewhere.has(opt.playerId) || opt.playerId === currentId)
+              .map((opt) => {
+                const prof = opt.slotProf?.[s.slotId]
+                const tagText = opt.inBench ? '替' : opt.inStarters ? '首' : '队'
+                const meta = [
+                  prof !== undefined ? `熟${Math.round(prof)}` : positionLabel(opt.position),
+                  opt.ca !== undefined ? `CA${Math.round(opt.ca)}` : '',
+                  opt.staminaPct !== undefined ? `体${opt.staminaPct}%` : '',
+                ].filter(Boolean).join('·')
+                return `<option value="${esc(opt.playerId)}" ${currentId === opt.playerId ? 'selected' : ''}>${tagText}·${esc(opt.name)} (${meta})</option>`
+              }).join('')
+            return `<select class="compact pm-cand-select" aria-label="${esc(s.slotLabel)} 第${ci + 1}替补顺位" data-as-scope="lineup" data-as-pm-cand="${esc(s.slotId)}" data-cand-index="${ci}" ${dis}><option value="">顺位${ci + 1}：自动</option>${opts}</select>`
+          }).join('')
+          return `<div class="pm-slot-row ${rule ? 'is-custom' : ''}" data-key="pm-slot-${esc(s.slotId)}">
+            <div class="pm-slot-head">
+              <b>${esc(s.slotLabel)}</b>
+              <small>${esc(s.name)}${s.staminaPct !== undefined ? ` · 体${s.staminaPct}%` : ''}</small>
+            </div>
+            <select class="compact pm-prio-select" aria-label="${esc(s.slotLabel)} 抢人优先级" title="多个位置同时缺体能且共用同一替补时，优先级越高越先挑人" data-as-scope="lineup" data-as-pm-prio="${esc(s.slotId)}" ${dis}>
+              ${[1, 2, 3, 4, 5].map((p) => `<option value="${p}" ${prio === p ? 'selected' : ''}>${PRE_MATCH_PRIORITY_LABELS[p]}</option>`).join('')}
+            </select>
+            <select class="compact pm-stamina-select" aria-label="${esc(s.slotLabel)} 赛前体能阈值" data-as-scope="lineup" data-as-pm-stamina="${esc(s.slotId)}" ${dis}>
+              <option value="inherit" ${thresholdVal === 'inherit' ? 'selected' : ''}>全局(${globalStaminaLabel})</option>
+              <option value="lock" ${thresholdVal === 'lock' ? 'selected' : ''}>锁定不换</option>
+              ${Array.from({ length: 99 }, (_, i) => i + 1).map((v) => `<option value="${v}" ${thresholdVal === String(v) ? 'selected' : ''}>低于 ${v}%</option>`).join('')}
+            </select>
+            <div class="pm-cand-group">${candSelects}</div>
+            <label class="pm-fallback-check" title="优先顺位均不可用时，是否自动匹配其他同位置健康替补">
+              <input type="checkbox" data-as-scope="lineup" data-as-pm-fallback="${esc(s.slotId)}" ${rule?.allowFallback !== false ? 'checked' : ''} ${dis}>
+              <span>兜底</span>
+            </label>
+          </div>`
+        }).join('')
+
+        return `<div class="pre-match-panel">
+          <div class="auto-sub-rules">
+            <label class="field-inline" for="auto-sub-pre-match-stamina"><span>赛前轮换：体能低于</span><select id="auto-sub-pre-match-stamina" class="compact" data-as-scope="lineup" data-as-field="preMatchStaminaBelow" ${dis}><option value="" ${plan.preMatchStaminaBelow == null ? 'selected' : ''}>关闭</option>${Array.from({ length: 99 }, (_, i) => i + 1).map((value) => `<option value="${value}" ${plan.preMatchStaminaBelow === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label>
+            <label class="field-inline"><span>选人范围</span><select class="compact" aria-label="赛前轮换可选人池" data-as-scope="lineup" data-as-field="preMatchPool" ${dis}>
+              <option value="bench" ${(plan.preMatchPool ?? 'bench') === 'bench' ? 'selected' : ''}>仅替补席</option>
+              <option value="squad" ${plan.preMatchPool === 'squad' ? 'selected' : ''}>全队合资格名单</option>
+            </select></label>
+            <label class="field-inline"><span>兜底策略</span><select class="compact" aria-label="赛前轮换兜底挑人策略" data-as-scope="lineup" data-as-field="preMatchPreferBy" ${dis}>${PREFER_MODES.map(
+              (mode) => `<option value="${mode}" ${(plan.preMatchPreferBy ?? 'proficiency') === mode ? 'selected' : ''}>${AUTO_SUB_PREFER_LABELS[mode]}</option>`,
+            ).join('')}</select></label>
+            <label class="field-inline check-field" for="auto-sub-pre-match-injured"><input type="checkbox" id="auto-sub-pre-match-injured" data-as-scope="lineup" data-as-field="preMatchReplaceInjured" ${plan.preMatchReplaceInjured ? 'checked' : ''} ${dis}><span>伤病首发自动顶替</span></label>
+          </div>
+          ${starters.length ? `<div class="pm-slots-bar">
+            <button type="button" class="btn small ghost" data-action="auto-sub-pm-toggle" data-as-scope="lineup" aria-expanded="${pmExpanded}">
+              ${pmExpanded ? '收起' : '展开'}按位置精细设置（体力阈值 · 抢人优先级 · 替补顺位）${pmRules.length ? ` · 已配 ${pmRules.length}/${starters.length}` : ''}
+            </button>
+            <div class="btn-row compact">
+              <button type="button" class="btn small ghost" data-action="auto-sub-pm-preset" data-as-scope="lineup" data-formation="${esc(formationId)}" data-preset="overnight" title="开启全队选人池与伤病自动顶替，门将锁定、中卫 68%、中前场 78%" ${dis}>一键通宵托管</button>
+              <button type="button" class="btn small ghost" data-action="auto-sub-pm-preset" data-as-scope="lineup" data-formation="${esc(formationId)}" data-preset="front78" title="中前场边锋/中场/前锋体能低于 78% 自动轮换，门将锁定不换" ${dis}>中前场 78%</button>
+              ${pmRules.length ? `<button type="button" class="btn small ghost" data-action="auto-sub-pm-preset" data-as-scope="lineup" data-formation="${esc(formationId)}" data-preset="reset" ${dis}>重置位置</button>` : ''}
+            </div>
+          </div>
+          ${pmExpanded ? `<div class="pm-slot-list">${slotRows}</div>` : ''}` : ''}
+        </div>`
+      })()
+    : ''
 
   const posChips = POSITIONS.map((pos) => {
     const active = activePositions.has(pos)
@@ -171,7 +323,7 @@ export function renderAutoSubEditor(options: {
     .join('')
 
   return `<div class="auto-sub-editor" data-as-root="${scope}">
-    ${scope === 'lineup' ? `<div class="auto-sub-rules"><label class="field-inline" for="auto-sub-pre-match-stamina"><span>赛前轮换：体能低于</span><select id="auto-sub-pre-match-stamina" class="compact" data-as-scope="lineup" data-as-field="preMatchStaminaBelow" ${dis}><option value="" ${plan.preMatchStaminaBelow == null ? 'selected' : ''}>关闭</option>${Array.from({ length: 99 }, (_, i) => i + 1).map((value) => `<option value="${value}" ${plan.preMatchStaminaBelow === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></div>` : ''}
+    ${preMatchSection}
     <div class="auto-sub-rules">
       <label class="field-inline" for="${staminaId}"><span>全局体力低于</span><select id="${staminaId}" class="compact" data-as-scope="${scope}" data-as-field="staminaBelow" ${dis}><option value="">关闭</option>${Array.from({ length: 99 }, (_, i) => i + 1)
         .map((value) => `<option value="${value}" ${plan.staminaBelow === value ? 'selected' : ''}>${value}%</option>`)
@@ -256,6 +408,48 @@ export function applyAutoSubAction(
       else if (preset === 'front') plan.staminaPositions = ['W', 'CM', 'ST']
       return scope
     }
+    case 'auto-sub-pm-toggle': {
+      if (scope !== 'lineup') return null
+      const plan = getDraft(scope)
+      const currentlyOpen = preMatchSlotsExpanded ?? Boolean(plan?.preMatchSlotRules?.length)
+      preMatchSlotsExpanded = !currentlyOpen
+      return scope
+    }
+    case 'auto-sub-pm-preset': {
+      if (scope !== 'lineup') return null
+      const plan = getDraft(scope)
+      if (!plan) return null
+      const preset = actionEl.dataset.preset
+      const formationId = actionEl.dataset.formation as FormationId | undefined
+      const fSlots = formationId ? (FORMATIONS[formationId]?.slots ?? []) : []
+      if (preset === 'reset') {
+        delete plan.preMatchSlotRules
+        return scope
+      }
+      if (preset === 'front78' || preset === 'overnight') {
+        if (preset === 'overnight') {
+          plan.preMatchPool = 'squad'
+          plan.preMatchReplaceInjured = true
+          if (plan.preMatchStaminaBelow == null) plan.preMatchStaminaBelow = 68
+        }
+        for (const slot of fSlots) {
+          if (slot.position === 'GK') {
+            upsertPreMatchSlotRule(plan, slot.id, (r) => { r.staminaBelow = null })
+          } else if (slot.position === 'ST' || slot.position === 'W' || slot.position === 'CM') {
+            upsertPreMatchSlotRule(plan, slot.id, (r) => {
+              r.staminaBelow = 78
+              if (preset === 'overnight' && slot.position === 'ST') r.priority = 1
+              else if (preset === 'overnight' && slot.position === 'W') r.priority = 2
+            })
+          } else if (preset === 'overnight' && slot.position === 'CB') {
+            upsertPreMatchSlotRule(plan, slot.id, (r) => { r.staminaBelow = 68 })
+          }
+        }
+        preMatchSlotsExpanded = true
+        return scope
+      }
+      return null
+    }
     default:
       return null
   }
@@ -276,11 +470,20 @@ export function applyAutoSubFieldChange(
       || target.dataset.autoSubIn !== undefined)
   if (!rawScope && !isLegacyLineup) return null
   const scope: AutoSubScope = rawScope === 'match' ? 'match' : 'lineup'
-  if (target.dataset.asField === 'preMatchStaminaBelow' && (rawScope !== 'lineup' || target.disabled)) return null
+  const field = target.dataset.asField
+  const isPreMatchTarget =
+    field === 'preMatchStaminaBelow'
+    || field === 'preMatchPool'
+    || field === 'preMatchPreferBy'
+    || field === 'preMatchReplaceInjured'
+    || target.dataset.asPmPrio !== undefined
+    || target.dataset.asPmStamina !== undefined
+    || target.dataset.asPmCand !== undefined
+    || target.dataset.asPmFallback !== undefined
+  if (isPreMatchTarget && (rawScope !== 'lineup' || target.disabled)) return null
   const plan = getDraft(scope)
   if (!plan) return null
 
-  const field = target.dataset.asField
   if (field === 'preMatchStaminaBelow') {
     if (target.value === '') plan.preMatchStaminaBelow = null
     else {
@@ -288,6 +491,65 @@ export function applyAutoSubFieldChange(
       if (!Number.isInteger(value) || value < 1 || value > 99) return null
       plan.preMatchStaminaBelow = value
     }
+    return scope
+  }
+  if (field === 'preMatchPool') {
+    const val = target.value as PreMatchRotationPool
+    if (val === 'squad') plan.preMatchPool = 'squad'
+    else delete plan.preMatchPool
+    return scope
+  }
+  if (field === 'preMatchPreferBy') {
+    const val = target.value as AutoSubPreferBy
+    if (!val || val === 'proficiency') delete plan.preMatchPreferBy
+    else plan.preMatchPreferBy = val
+    return scope
+  }
+  if (field === 'preMatchReplaceInjured') {
+    if ((target as HTMLInputElement).checked) plan.preMatchReplaceInjured = true
+    else delete plan.preMatchReplaceInjured
+    return scope
+  }
+
+  if (target.dataset.asPmPrio !== undefined) {
+    const slotId = target.dataset.asPmPrio
+    const prio = Number(target.value)
+    if (!Number.isInteger(prio) || prio < 1 || prio > 5) return null
+    upsertPreMatchSlotRule(plan, slotId, (r) => { r.priority = prio })
+    return scope
+  }
+  if (target.dataset.asPmStamina !== undefined) {
+    const slotId = target.dataset.asPmStamina
+    if (target.value === 'inherit') {
+      upsertPreMatchSlotRule(plan, slotId, (r) => { delete r.staminaBelow })
+      return scope
+    }
+    if (target.value === 'lock') {
+      upsertPreMatchSlotRule(plan, slotId, (r) => { r.staminaBelow = null })
+      return scope
+    }
+    const val = Number(target.value)
+    if (!Number.isInteger(val) || val < 1 || val > 99) return null
+    upsertPreMatchSlotRule(plan, slotId, (r) => { r.staminaBelow = val })
+    return scope
+  }
+  if (target.dataset.asPmCand !== undefined) {
+    const slotId = target.dataset.asPmCand
+    const candIndex = Number(target.dataset.candIndex)
+    if (!Number.isInteger(candIndex) || candIndex < 0 || candIndex >= PRE_MATCH_MAX_CANDIDATES) return null
+    upsertPreMatchSlotRule(plan, slotId, (r) => {
+      const next = [...(r.candidateIds ?? [])]
+      while (next.length <= candIndex) next.push('')
+      next[candIndex] = target.value
+      r.candidateIds = next.filter(Boolean)
+    })
+    return scope
+  }
+  if (target.dataset.asPmFallback !== undefined) {
+    const slotId = target.dataset.asPmFallback
+    upsertPreMatchSlotRule(plan, slotId, (r) => {
+      r.allowFallback = (target as HTMLInputElement).checked
+    })
     return scope
   }
   if (field === 'staminaBelow' || target.id === 'auto-sub-stamina') {

@@ -43,6 +43,7 @@ import { buildLeagueEnvironmentPlan } from './match/official-environment.ts'
 import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
 import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
 import { endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
+import { announcePlayerPoolRetirements, announceSeasonRetirements, lockRetiringOffersAndListings, retirementChanceForNextAge } from './retirement.ts'
 
 export const WORLD_ROUNDS = 38
 const START_YEAR = 2026
@@ -438,7 +439,7 @@ export function buildWorldDivisionTeams(
   return { playerTeam: player, aiTeams: teams.filter((team) => !team.isPlayer) }
 }
 
-function createWorldGameFromSetup(setup: WorldSetup, seed: number, startedAt: number, clubName?: string, aiClubs?: Record<string, AIClubState>): GameState {
+function createWorldGameFromSetup(setup: WorldSetup, seed: number, startedAt: number, clubName?: string, aiClubs?: Record<string, AIClubState>, shared = false): GameState {
   const playerClub = setup.playerClub
   if (clubName) playerClub.name = clubName
   const division = setup.world.divisions.find((item) => item.divisionId === setup.world.playerDivisionId)!
@@ -482,6 +483,9 @@ function createWorldGameFromSetup(setup: WorldSetup, seed: number, startedAt: nu
     player.contract = { clubId: 'player', wage: wageForPlayer(player), expiresSeason: division.index + 3 }
   }
   economyOf(game)
+  if (!shared && setup.world.retirementAnnouncedSeason !== division.index) {
+    announceSeasonRetirements(game)
+  }
   return game
 }
 
@@ -1452,7 +1456,7 @@ export function createWorldGameFromWorld(
     freeStars: structuredClone(freeStars),
     reserveStars: structuredClone(reserveStars),
   // 联机账号的电脑球队以服务器为准，不在这里另算一份（传空对象表示“由服务器推进”）。
-  }, seed, startedAt, clubName, {})
+  }, seed, startedAt, clubName, {}, true)
   game.shared = true
   return game
 }
@@ -2226,21 +2230,26 @@ function retireAndRegen(game: GameState): void {
   for (const team of game.aiTeams) for (const p of team.players) all.set(p.id, p)
   for (const p of game.roster) all.set(p.id, p)
   const rng = derivedRng(game.seed, 'retirement', world.seasonIndex)
+  const announcedForSeason = world.retirementAnnouncedSeason === world.seasonIndex
   const retired: Player[] = []
   for (const player of all.values()) {
     if (player.youthOrigin && player.youthOrigin.promotedAt === undefined) continue
     player.age = (player.age ?? 24) + 1
     if (player.starKey) world.starAges[player.id] = player.age
-    const age = player.age
-    const chance = age >= 40 ? 1 : age === 39 ? 0.9 : age === 38 ? 0.7 : age === 37 ? 0.5 : age === 36 ? 0.3 : age === 35 ? 0.15 : 0
-    if (rng.chance(chance)) retired.push(player)
+    const nextAge = player.age
+    const alreadyAnnounced = typeof player.retiringSeason === 'number' && player.retiringSeason <= world.seasonIndex
+    const chance = retirementChanceForNextAge(nextAge)
+    const shouldRetire = alreadyAnnounced
+      || chance >= 1
+      || (!announcedForSeason && derivedRng(game.seed, 'retirement-announce', world.seasonIndex, player.id).chance(chance))
+    if (shouldRetire) retired.push(player)
   }
   // 其他级别联赛的球星也要老化；他们不在当前阵容中，只保留年龄/归属信息。
   for (const id of Object.keys(world.starAges)) {
     if (all.has(id)) continue
     const age = world.starAges[id]
     const nextAge = age + 1
-    const chance = nextAge >= 40 ? 1 : nextAge === 39 ? 0.9 : nextAge === 38 ? 0.7 : nextAge === 37 ? 0.5 : nextAge === 36 ? 0.3 : nextAge === 35 ? 0.15 : 0
+    const chance = retirementChanceForNextAge(nextAge)
     if (rng.chance(chance)) {
       world.starAges[id] = nextAge
       const original = starPlayer(id, world)
@@ -2294,6 +2303,7 @@ function makeRegen(player: Player): Player {
   delete regen.baseSkills
   delete regen.baseSkillTiers
   delete regen.valuationSince
+  delete regen.retiringSeason
   regen.basePositions = { ...regen.positions }
   regen.baseDetailedPositions = regen.detailedPositions && { ...regen.detailedPositions }
   regen.basePersonality = { ...regen.personality }
@@ -2572,6 +2582,8 @@ export function advanceWorldSeason(
     })
   }
   if (game.market) { game.market.lastSettledRound = 0; for (const listing of game.market.listings) listing.listedRound = 1 }
+  announceSeasonRetirements(game, { force: true })
+  lockRetiringOffersAndListings(game, now)
   ensurePve(game)
   return { ok: true, survivedAITeams }
 }
@@ -2650,9 +2662,10 @@ export function advanceSharedAccountSeason(
     })),
     starAges: Object.fromEntries(game.roster.filter((player) => player.starKey).map((player) => [player.id, player.age ?? 24])),
   }
+  const rosterSeed = splitSeed(game.seed, `club-${clubId}-retirement`)
   const personal: GameState = {
     ...game,
-    seed: splitSeed(game.seed, `club-${clubId}-retirement`),
+    seed: rosterSeed,
     world: personalWorld,
     roster: structuredClone(game.roster),
     lineup: structuredClone(game.lineup),
@@ -2666,6 +2679,8 @@ export function advanceSharedAccountSeason(
   game.freeStars.push(...personal.freeStars)
   game.world = personalWorld
   expireContracts(game)
+  announcePlayerPoolRetirements(game.roster, rosterSeed, nextWorld.seasonIndex)
+  lockRetiringOffersAndListings(game)
   settleSeasonTransferLedger({
     game,
     nextSeasonIndex: nextWorld.seasonIndex,

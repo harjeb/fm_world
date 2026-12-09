@@ -413,4 +413,32 @@ describe('satisfaction game integration', () => {
     const arrived = game.roster.find(player => player.id === bosmanSource.id)!
     expect(arrived.contract?.promise?.goal?.criterion).toEqual({ kind: 'champion' })
   })
+
+  it('exempts low-condition rested players (condition < 75 with 0 min) while still counting fresh omissions and tired appearances', () => {
+    const game = createInitialGame(119)
+    const tiredRested = signed(game, game.roster[0], 'star')
+    const tiredPlayed = signed(game, game.roster[1], 'star')
+    const freshOmitted = signed(game, game.roster[2], 'star')
+    tiredRested.condition = 64
+    tiredPlayed.condition = 62
+    freshOmitted.condition = 88
+    ensureSatisfaction(game)
+    expect(settleSatisfactionForOfficialMatch(game, {
+      matchId: 'fatigue-1',
+      competition: 'league',
+      result: 'win',
+      season: 1,
+      lockedPlayers: [tiredRested, tiredPlayed, freshOmitted],
+      stats: [stat(tiredPlayed.id, 60)],
+      unavailableIds: new Set(),
+    })).toBe(true)
+    // 低体能轮休（0 分钟）豁免，不计入出场分母
+    expect(game.satisfaction![tiredRested.id].appearances).toHaveLength(0)
+    expect(game.satisfaction![tiredRested.id].exemptAppearances).toEqual([{ matchId: 'fatigue-1' }])
+    // 低体能但上场踢了 60 分钟，仍正常计入正向出场份额
+    expect(game.satisfaction![tiredPlayed.id].appearances).toHaveLength(1)
+    expect(game.satisfaction![tiredPlayed.id].appearances[0].minuteShare).toBeCloseTo(60 / 90)
+    // 体能充沛却没上场，计为 0 分钟
+    expect(game.satisfaction![freshOmitted.id].appearances).toEqual([{ matchId: 'fatigue-1', minuteShare: 0 }])
+  })
 })

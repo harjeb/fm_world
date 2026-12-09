@@ -2,7 +2,7 @@ import type { Player } from '../game/types.ts'
 import { basePlayerMarketValue } from '../game/pricing.ts'
 import { goalCriterionText } from '../game/satisfaction-goals.ts'
 import { satisfactionDialogueOptionsFor, satisfactionStateOf } from '../game/satisfaction-game.ts'
-import type { SatisfactionBand, SatisfactionConcernKind, SatisfactionState } from '../game/satisfaction.ts'
+import { SATISFACTION_ROLE_MIN_SHARE, type SatisfactionBand, type SatisfactionConcernKind, type SatisfactionState } from '../game/satisfaction.ts'
 import { game } from './state.ts'
 import { esc } from './format.ts'
 import { icon, meter, tag } from './components.ts'
@@ -143,13 +143,13 @@ export function renderSatisfactionPanel(player: Player): string {
   const state = satisfactionStateOf(game, player.id)
   if (!state) return ''
   const share = shareOf(state)
-  const threshold = state.role === 'star' ? 0.7 : state.role === 'first-team' ? 0.55 : state.role === 'rotation' ? 0.25 : null
+  const threshold = state.role && state.role !== 'prospect' ? SATISFACTION_ROLE_MIN_SHARE[state.role] : null
   const last = state.history.at(-1)
   const recentHistory = state.history.slice(-5).reverse()
   const concerns = state.concerns.filter(concern => concern.status !== 'resolved')
   const trend = last ? (last.after > last.before ? '↑' : last.after < last.before ? '↓' : '→') : '→'
   const exemptCount = Array.isArray(state.exemptAppearances) ? state.exemptAppearances.length : 0
-  const exemptText = exemptCount > 0 ? ` · 已豁免 ${exemptCount} 场伤停/停赛` : ''
+  const exemptText = exemptCount > 0 ? ` · 已豁免 ${exemptCount} 场伤停/停赛/轮休` : ''
   return `<section class="profile-satisfaction">
     <h3>满意度 <small>${BAND_LABELS[state.band]} · ${Math.round(state.score)} ${trend}${state.pendingBand ? ` · 状态观察中` : ''}</small></h3>
     <div class="satisfaction-score">${meter(state.score, 100, { good: 55, warn: 35 })}</div>

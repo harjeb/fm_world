@@ -4,6 +4,7 @@ import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from 
 import { caOf } from './ca.ts'
 import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { economyOf } from './economy.ts'
 import { ffpTransferRestrictionError } from './ffp.ts'
 import { basePlayerMarketValue } from './pricing.ts'
@@ -106,7 +107,7 @@ export function aiRenewContractsRound(
     if (ffpTier >= 2 && club.state.economy.balance < 5_000_000) continue
     const starters = new Set(club.team.lineup.starters.map(s => s.playerId))
     const exp = club.team.players
-      .filter(p => p.contract && p.contract.expiresSeason <= seasonIndex)
+      .filter(p => p.contract && p.contract.expiresSeason <= seasonIndex && !isRetiringThisSeason(seasonIndex, p))
       .sort((a, b) => Number(starters.has(b.id)) - Number(starters.has(a.id)) || (a.age ?? 24) - (b.age ?? 24) || caOf(b.baseAttrs ?? b.attrs, b.positions.GK > 0) - caOf(a.baseAttrs ?? a.attrs, a.positions.GK > 0))
     for (const p of exp.slice(0, 3)) {
       const age = p.age ?? 24
@@ -142,6 +143,7 @@ export function runAIBosmanTargetsOnPlayer(
     && !existingPre.has(p.id)
     && !notForSale.has(p.id)
     && !isTsubasaPlayer(p)
+    && !isRetiringThisSeason(seasonIndex, p)
     && !youthTransferBlocked(p)
     && !p.loan,
   )
@@ -189,6 +191,7 @@ export function loanInFromAIClub(input: {
   const ffpErr = ffpTransferRestrictionError(game)
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
 
   const ledger = ensureTransferLedger(game)
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
@@ -206,6 +209,7 @@ export function loanInFromAIClub(input: {
     value: baseVal,
     depthShortage: false,
     untouchable: aiUntouchableIds(team).has(player.id),
+    seasonIndex: seasonIdx,
   })
   const age = player.age ?? 24
   if (terms.status === 'key' || (terms.status === 'rotation' && age > 23 && !mandatoryBuy)) {
@@ -294,6 +298,7 @@ export function offerLoanOutToAI(input: {
   const player = game.roster.find(p => p.id === playerId)
   if (!player) return fail('球员不在阵容中')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (youthTransferBlocked(player, now)) return fail('在营青年或提拔未满一周的青训球员不能外租')
   if (player.loan) return fail('该球员本身为租入球员，不能转租')
   if (game.training[player.id] && !game.training[player.id].completed) return fail(`${player.name} 正在培养中`)

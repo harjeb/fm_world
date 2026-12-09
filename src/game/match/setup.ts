@@ -15,7 +15,8 @@ import { injuryUntil, prepareMatchInjuries } from '../injury.ts'
 import { suspendedPlayerIds } from '../discipline.ts'
 import { satisfactionMatchEffects } from '../satisfaction-effects.ts'
 import { routinesForLineup } from '../set-piece-routines.ts'
-import { rotatePreMatch } from '../pre-match-rotation.ts'
+import { hasPreMatchRotation, rotatePreMatch } from '../pre-match-rotation.ts'
+import { FFP_START_SEASON, ffpClubContext, resolveRegisteredIds } from '../ffp.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { isOfficialEnvironmentContext } from './official-environment.ts'
@@ -420,10 +421,16 @@ function playersAtFullCondition(players: Player[]): Player[] {
 /** 联赛按开球前已结算的体能轮换；挑战赛本来就是满体能，不需要轮换。 */
 export function preparePlayerMatch(game: GameState, context: MatchContext, now: number): ReturnType<typeof rotatePreMatch> {
   const effectivePlan = game.autoSubs ?? emptyAutoSubs()
-  if (!context.isLeague || effectivePlan.preMatchStaminaBelow == null) return { lineup: game.lineup, autoSubs: effectivePlan, changes: [] }
+  if (!context.isLeague || !hasPreMatchRotation(effectivePlan)) return { lineup: game.lineup, autoSubs: effectivePlan, changes: [] }
   const unavailable = suspendedPlayerIds(game)
   for (const player of game.roster) if (injuryUntil(game, player, now) !== null) unavailable.add(player.id)
-  return rotatePreMatch(game.roster, game.lineup, effectivePlan, unavailable)
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const eligibleIds = seasonIdx >= FFP_START_SEASON
+    && game.roster.length > 25
+    && (game.season.tier === 'champions' || game.season.tier === 'division1')
+    ? new Set(resolveRegisteredIds(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game)))
+    : undefined
+  return rotatePreMatch(game.roster, game.lineup, effectivePlan, unavailable, eligibleIds ? { eligibleIds } : undefined)
 }
 
 export function buildMatchEngineForGame(game: GameState, context: MatchContext, ai: AITeam, now = Date.now(), suspended?: Set<string>, rulesVersion?: number, prepared = preparePlayerMatch(game, context, now)): GameEngine {

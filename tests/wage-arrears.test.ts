@@ -147,8 +147,18 @@ describe('工资口径与存量天价合同修复', () => {
     topLegend.contract = { clubId: 'player', wage: WAGE_CAP, expiresSeason: 2 }
     game.roster.push(topLegend)
     const preview = previewContractRenewal(game, topLegend, 4)
-    expect(preview.demandedWage).toBeGreaterThan(WAGE_CAP)
-    expect(preview.demandedWage).toBeLessThanOrEqual(RENEWAL_WAGE_CAP)
+    // 顶级球星（初始 25,000 满薪、高练度成长）首次常规续约涨幅控制在约 30%–40%
+    const primeStar = structuredClone(topLegend)
+    primeStar.age = 24
+    for (const key of ALL_ATTRIBUTES) primeStar.attrs[key] = attrStorage(key, 90, false)
+    primeStar.contract = { clubId: 'player', wage: WAGE_CAP, expiresSeason: 2 }
+    const first3y = previewContractRenewal(game, primeStar, 3)
+    expect(first3y.raisePct).toBeGreaterThanOrEqual(28)
+    expect(first3y.raisePct).toBeLessThanOrEqual(40)
+    const first5y = previewContractRenewal(game, primeStar, 5)
+    expect(first5y.raisePct).toBeGreaterThanOrEqual(30)
+    expect(first5y.raisePct).toBeLessThanOrEqual(40)
+    expect(first5y.demandedWage).toBeLessThanOrEqual(RENEWAL_WAGE_CAP)
   })
 
   it('repairInflatedContractWages 修复天价存量合同且不伤及正常签约、渐进加薪续约与青训合同', () => {

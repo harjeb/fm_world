@@ -2,6 +2,7 @@ import { joinRoster, transferWindowOpen } from './market.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { checkTransferBudget, checkWageCapForSigning, spendTransferFunds } from './board.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { ffpTransferRestrictionError } from './ffp.ts'
 import { recordTransfer } from './transfer-news.ts'
 import type { GameState, MarketReport, Player } from './types.ts'
@@ -86,10 +87,13 @@ const leadingCount = (auctions: Auction[], accountId: string, except?: string) =
   auctions.filter((auction) => auction.playerId !== except && auction.bids.length > 0 && leadingBid(auction).accountId === accountId).length
 
 /** 电脑球队出价：没有账号，只有俱乐部和钱，规则和玩家一样（必须够最低价、不能自己压自己）。 */
-export function placeAIBid(market: FreeMarket, club: { id: string; name: string }, playerId: string, amount: number, now: number): BidResult {
+export function placeAIBid(market: FreeMarket, club: { id: string; name: string }, playerId: string, amount: number, now: number, seasonIndex?: number): BidResult {
   const accountId = `${AI_BID_PREFIX}${club.id}`
   const player = market.pool.find((item) => item.id === playerId)
   if (!player) return fail('这名球员已经不在自由市场了')
+  if (seasonIndex !== undefined ? isRetiringThisSeason(seasonIndex, player) : player.retiringSeason !== undefined) {
+    return fail(retiringLockReason(player))
+  }
   if (!Number.isSafeInteger(amount) || amount <= 0) return fail('出价必须是正整数')
   const auction = market.auctions.find((item) => item.playerId === playerId)
   if (auction && leadingBid(auction).accountId === accountId) return fail('已经是最高出价')
@@ -112,6 +116,7 @@ export function placeAIBid(market: FreeMarket, club: { id: string; name: string 
 export function placeBid(market: FreeMarket, game: GameState, accountId: string, playerId: string, amount: number, now: number): BidResult {
   const player = market.pool.find((item) => item.id === playerId)
   if (!player) return fail('这名球员已经不在自由市场了')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (!Number.isSafeInteger(amount) || amount <= 0) return fail('出价必须是正整数')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   const ffpErr = ffpTransferRestrictionError(game)
@@ -147,6 +152,7 @@ export function placeBid(market: FreeMarket, game: GameState, accountId: string,
 export function placeProxyBid(market: FreeMarket, game: GameState, accountId: string, playerId: string, maxBid: number, now: number): BidResult {
   const player = market.pool.find((item) => item.id === playerId)
   if (!player) return fail('这名球员已经不在自由市场了')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (!Number.isSafeInteger(maxBid) || maxBid <= 0) return fail('心理上限出价必须是正整数')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   const ffpErr = ffpTransferRestrictionError(game)
@@ -197,6 +203,7 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   if (ffpErr) return { ok: false, error: ffpErr }
   const player = market.pool.find((item) => item.id === playerId)
   if (!player) return { ok: false, error: '这名球员已经不在自由市场了' }
+  if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
   if (player.starKey || isTsubasaPlayer(player)) return { ok: false, error: '自由球星需通过 20 分钟竞拍公平签约，不可直签' }
   if (market.auctions.some((item) => item.playerId === playerId)) return { ok: false, error: '该球员正在竞拍中，请参与竞价' }
   if (game.roster.some((item) => item.id === playerId)) return { ok: false, error: '他已经在你的阵容里' }

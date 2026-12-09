@@ -19,6 +19,7 @@ import { createContractPromise, negotiationDemands, negotiationFailure, negotiat
 import { isLocalFreeAgentAvailable } from './free-market.ts'
 import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
+import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { checkTransferBudget, checkWageCapForRenewal, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
 import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
 import { applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
@@ -226,7 +227,7 @@ export type ClubTransferOffer = { team: GameState['aiTeams'][number]; player: Pl
  * 每人带着俱乐部的态度和要价；非卖品 asking 为 null。手动界面和 Agent 共用这份列表。
  */
 export function aiTransferOffers(
-  game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'>,
+  game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
   isManaged: (clubId: string) => boolean = () => false,
 ): ClubTransferOffer[] {
   return game.aiTeams
@@ -236,7 +237,7 @@ export function aiTransferOffers(
       const untouchables = aiUntouchableIds(team)
       return team.players.map(player => {
         const terms = clubSaleTerms(game, team, player, depth, untouchables)
-        return { team, player, asking: terms.asking, terms, blocked: sellerSquadError(team, player, depth) }
+        return { team, player, asking: terms.asking, terms, blocked: sellerSquadError(team, player, depth, game) }
       })
     })
 }
@@ -276,8 +277,10 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
 }
 
 /** 卖掉这名球员后对方是否仍保有一套完整合法比赛名单（≥ 18 人、≥ 2 名门将、可排出 1 套合法首发）。 */
-export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, player: Player, depth?: AIDepth): string | null {
+export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, player: Player, depth?: AIDepth, game?: Partial<Pick<GameState, 'season' | 'world'>>): string | null {
   if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
+  const seasonIdx = game?.world?.seasonIndex ?? game?.season?.index
+  if (seasonIdx !== undefined && isRetiringThisSeason(seasonIdx, player)) return retiringLockReason(player)
   const rest = team.players.filter((item) => item.id !== player.id)
   if (rest.length < FULL_SQUAD) return `对方阵容只剩 ${team.players.length} 人，不再放人`
   if (player.positions.GK > 0 && rest.filter((item) => item.positions.GK > 0).length < 2) return '对方门将不够，不放门将'
@@ -364,6 +367,7 @@ export function signFreeAgent(
   if (!validMarket(market) || !uniquePlayers(game, market)) return fail('市场数据无效或球员重复')
   const player = game.freeStars.find(p => p.id === playerId)
   if (!player) return fail('球员不存在')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   // 挂牌日程是隐藏的：只说“现在不在市场”，不告诉玩家具体哪天挂牌。
   if (!isLocalFreeAgentAvailable(game, player, Date.now())) return fail(`${player.name} 现在不在市场，过些天再来看看`)
@@ -406,6 +410,7 @@ export function signClubPlayer(
   const team = game.aiTeams.find((item) => item.id === clubId)
   const player = team?.players.find((item) => item.id === playerId)
   if (!team || !player) return fail('球员不在该球队')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   const depth = analyzeAIDepth(team)
   // 先过俱乐部这关：主力 / 年龄 / 最近出场 / 溢价决定肯不肯放人，同一份报价结果固定。
   const terms = clubSaleTerms(game, team, player, depth)
@@ -473,6 +478,7 @@ export function buyFreeAgent(game: GameState, playerId: string): MarketOutcome {
   if (!validMarket(market) || !uniquePlayers(game, market)) return fail('市场数据无效或球员重复')
   const player = game.freeStars.find(p => p.id === playerId)
   if (!player) return fail('球员不存在')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   const price = basePlayerMarketValue(player)
   if (!positive(price)) return fail('无效的价格')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
@@ -505,6 +511,7 @@ export function listPlayer(game: GameState, playerId: string, price: number): Ma
   if (player.loan) return fail('租入球员不可挂牌出售')
   if (youthTransferBlocked(player)) return fail('在营青年或提拔未满一周的青训球员不能挂牌')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   const value = bestMarketValue(game, player)
   if (!positive(value)) return fail('球员数据无效')
   if (price > value * MAX_LISTING_RATIO) {
@@ -601,6 +608,7 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   const player = team?.players.find((item) => item.id === playerId)
   if (!team || !player) return fail('球员不在该球队')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   const ffpErr = ffpTransferRestrictionError(game)
   if (ffpErr) return fail(ffpErr)
   if (aiUntouchableIds(team).has(player.id)) return fail(`${player.name} 是${team.name}的非卖品`)
@@ -656,6 +664,7 @@ export function releasePlayer(game: GameState, playerId: string): MarketOutcome 
   const player = game.roster.find((item) => item.id === playerId)
   if (!player) return fail('球员不在你的阵容')
   if (isYouthTrainee(player)) return fail('在营青年请在青训页面退回或解约')
+  if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   const roster = game.roster.filter((item) => item.id !== playerId)
   const repaired = repairLineup(roster, game.lineup)
   if (!validateLineup(roster, repaired.lineup).valid) return fail('解约后无法组成合法阵容')
