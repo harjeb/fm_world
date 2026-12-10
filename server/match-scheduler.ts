@@ -7,7 +7,7 @@ import { SEASON_CUP_QUALIFICATION_ROUND, advanceSeasonCup, applySeasonCupPlan, c
 import { aggregateScore } from '../src/game/match/knockout.ts'
 import { recordMatchDiscipline } from '../src/game/discipline.ts'
 import { splitSeed } from '../src/game/rng.ts'
-import { GAME_DAY_MS } from '../src/game/calendar.ts'
+import { DAY_MS, GAME_DAY_MS } from '../src/game/calendar.ts'
 import { LINEUP_LOCK_MS } from '../src/game/season.ts'
 import { LEAGUE_REALTIME_MS } from '../src/game/match/time.ts'
 import { RECENT_MATCHES } from '../src/game/transfer-rules.ts'
@@ -168,7 +168,11 @@ export class MatchScheduler {
           : undefined
         if (locked.ai || locked.aiTakeover) {
           const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > kickoffAt).map(([id]) => id))
-          locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover)
+          const { restBelow, chase } = locked.ai && !locked.aiTakeover
+            ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
+            : { restBelow: undefined, chase: undefined }
+          locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover, restBelow)
+          if (chase) locked.aiCeilingChase = chase
           if (locked.ai && !locked.aiTakeover) locked.lineupLocked = true
         } else {
           this.rotateCoached(locked, kickoffAt, ffpEligible)
@@ -267,7 +271,9 @@ export class MatchScheduler {
           for (const player of locked.team.players) settleCondition(player, round.kickoffAt, world.divisions[0].gameDayMs, this.shared.matchBook!.conditionAt[player.id])
           if (locked.ai || locked.aiTakeover) {
             const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > round.kickoffAt).map(([playerId]) => playerId))
-            locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured)
+            const cupAllIn = Boolean(locked.ai && !locked.aiTakeover && this.aiWantsCupCeiling(locked.team.id, cup.id))
+            locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, false, cupAllIn ? 62 : undefined)
+            if (cupAllIn) locked.aiCeilingChase = { cupAllIn: true }
           } else {
             this.rotateCoached(locked, round.kickoffAt)
           }
@@ -303,6 +309,48 @@ export class MatchScheduler {
         this.queue.enqueue(job)
       }
     }
+  }
+
+  /** 判断 AI 球队是否因尚未获得该杯赛上限（或传奇杯彩书）而在本杯赛中全力出击。 */
+  private aiWantsCupCeiling(clubId: string, cupId: import('../src/game/season-cups.ts').SeasonCupId): boolean {
+    const goal = this.shared.aiClubs?.[clubId]?.ceilingGoal
+    return Boolean(goal?.bottlenecked && goal.targetCups.includes(cupId))
+  }
+
+  /** 为处于上限瓶颈期的 AI 计算联赛当轮的体能轮换阈值与赛中追成就意图（护未解锁的 5/10 连胜、冲 5 球/50 球、为未获杯赛留力）。 */
+  private aiLeagueCeilingPlan(
+    division: WorldState['divisions'][number],
+    clubId: string,
+    kickoffAt: number,
+  ): { restBelow?: number; chase?: import('../src/game/types.ts').AICeilingChase } {
+    const goal = this.shared.aiClubs?.[clubId]?.ceilingGoal
+    if (!goal?.bottlenecked) return {}
+    const played = division.fixtures
+      .filter((f) => f.played && f.score && (f.homeId === clubId || f.awayId === clubId))
+      .sort((a, b) => a.round - b.round)
+    let streak = 0
+    for (let i = played.length - 1; i >= 0; i--) {
+      const f = played[i]
+      const home = f.homeId === clubId
+      const won = home ? f.score!.home > f.score!.away : f.score!.away > f.score!.home
+      if (won) streak++
+      else break
+    }
+    const streakProtect = (goal.targetAchievements.includes('feat_league_streak_5') && streak >= 2)
+      || (goal.targetAchievements.includes('feat_league_streak_10') && streak >= 4)
+    const goalHunt = goal.targetAchievements.includes('feat_five_goals_player')
+      || goal.targetAchievements.includes('feat_season_player_50_goals')
+    const upcomingTargetCup = goal.targetCups.length > 0 && (this.shared.world.seasonCups?.cups ?? []).some((cup) =>
+      goal.targetCups.includes(cup.id) && !cup.championId && cup.rounds.some((r) =>
+        r.kickoffAt > kickoffAt && r.kickoffAt <= kickoffAt + DAY_MS
+        && r.fixtures.some((f) => !f.played && (f.homeId === clubId || f.awayId === clubId)),
+      ),
+    )
+    const restBelow = streakProtect ? 66 : upcomingTargetCup ? 86 : undefined
+    const chase: import('../src/game/types.ts').AICeilingChase | undefined = streakProtect || goalHunt
+      ? { ...(streakProtect ? { streakProtect: true } : {}), ...(goalHunt ? { goalHunt: true } : {}) }
+      : undefined
+    return { restBelow, chase }
   }
 
   private rotateCoached(locked: LockedTeam, kickoffAt: number, eligibleIds?: ReadonlySet<string>): void {

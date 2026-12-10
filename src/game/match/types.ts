@@ -137,6 +137,8 @@ export type MatchTeamState = {
   planConditionFactor?: number
   /** 是否启用 AI 主教练临场战术调度与智能换人。 */
   aiCoach?: boolean
+  /** AI 本场追逐未解锁杯赛/成就上限的目标意图（旧回放缺省不影响）。 */
+  aiCeilingChase?: import('../types.ts').AICeilingChase
   /** AI 主教练当前生效的临场战术阶段 ID。 */
   aiCoachPhase?: string
   /** 赛前战术指令基线（供临场心态叠加与回切恢复使用）。 */
@@ -419,6 +421,8 @@ export type MatchTeamInput = {
   weatherHomeAdvantage?: boolean
   /** 是否启用 AI 主教练临场战术调度与智能换人。 */
   aiCoach?: boolean
+  /** AI 本场追逐未解锁杯赛/成就上限的目标意图。 */
+  aiCeilingChase?: import('../types.ts').AICeilingChase
   autoShout?: boolean
   legendCoachClubId?: string
   /** 内部机制：本赛季教练磨合名单里的球员 id（见 legend-coach-bond.ts）；不给则不生效。 */

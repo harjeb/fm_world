@@ -660,6 +660,14 @@ export type FfpState = {
   maxTierThisSeason?: 0 | 1 | 2 | 3 | 4
   /** 本季是否从甲级升入冠联（享前 10 轮 115% 升班马宽容线）。 */
   promotedGrace?: boolean
+  /** AI 本季初依据上赛季期末余额锁定的 FFP 目标计帽上限。 */
+  seasonTargetCap?: number
+  /** AI 本季初快照的上赛季期末余额。 */
+  seasonStartBalance?: number
+  /** 本季永久卖人释放的 75% 可再用引援计帽额度（受 FFP 限制期允许「先卖后买/等额降帽」）。 */
+  recycledTransferCap?: number
+  /** 本季在 FFP 限制期内使用的「底薪替补/小妖特例」签约次数（每季至多 2 次）。 */
+  minExceptionUsed?: number
   history: FfpRoundLedgerEntry[]
 }
 
@@ -2215,6 +2223,15 @@ export type AICard = {
 }
 
 /** 一支电脑球队的经营状态。设施同样是 1–25 阶段，和玩家的经济系统共用一套函数。 */
+export type AICeilingChase = {
+  /** 正在全力追逐尚未获得的杯赛上限/传奇杯彩书（杯赛全主力出战、提高抢胜意愿）。 */
+  cupAllIn?: boolean
+  /** 正在保护尚未解锁的联赛 5/10 连胜上限成就（联赛关键期不轻率轮休主力）。 */
+  streakProtect?: boolean
+  /** 正在冲击尚未解锁的单场 5 球 / 单季 50 球上限成就（大比分领先不收脚、不提前换下头号射手）。 */
+  goalHunt?: boolean
+}
+
 export type AIClubState = {
   economy: EconomyState
   /** 还没兑现的培养名额（按游戏日累计的小数）。 */
@@ -2263,6 +2280,25 @@ export type AIClubState = {
   replacementNeeds?: Array<{ position: string; season: number; untilRound: number }>
   /** S5 AI FFP 超帽/拮据主动挂牌清洗球员 ID。 */
   fireSalePlayerIds?: string[]
+  /** S5 AI 花钱加练与冲冠 CA 专项突破投资账本（按赛季重置，用于限制单季上限）。 */
+  paidInvestment?: {
+    season: number
+    paidTrainings: number
+    breakthroughs: number
+    /** 本赛季按主属性分项已购入的属性突破书计数（与玩家商店完全一致：每种主属性每季至多 1 本）。 */
+    breakthroughAttrsUsed?: Partial<Record<AttrKey, number>>
+    booksBought?: number
+    titlePush?: boolean
+  }
+  /** AI 对当前「俱乐部上限瓶颈」的自我感知与追逐目标（仅包含尚未获得过的杯赛上限与成就上限）。 */
+  ceilingGoal?: {
+    season: number
+    bottlenecked: boolean
+    clubBonus: number
+    missingClubBonus: number
+    targetCups: import('./season-cups.ts').SeasonCupId[]
+    targetAchievements: string[]
+  }
 }
 
 export type MatchContext = {

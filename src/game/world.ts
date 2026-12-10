@@ -2393,6 +2393,7 @@ export function advanceWorldSeason(
   now = Date.now(),
   protectedClubs: ReadonlySet<string> = new Set(),
   fillMarket = true,
+  observer?: { onTeamsRolled?: (teams: Record<string, AITeam>) => void },
 ): { ok: boolean; error?: string; survivedAITeams?: Record<string, AITeam> } {
   if (!game.world) return { ok: false, error: '世界数据不存在' }
   if (game.activeMatch || !game.season.finished) return { ok: false, error: '赛季尚未结束或比赛进行中' }
@@ -2487,6 +2488,7 @@ export function advanceWorldSeason(
     }
     const skipIds = new Set(world.clubs.filter((club) => club.isPlayer || protectedClubs.has(club.id)).map((club) => club.id))
     const rolledTeams = rolloverOwnerlessTeams(world, teamSeed, survivedAITeams, aiClubs, excluded, skipIds)
+    observer?.onTeamsRolled?.(rolledTeams)
     ensureAIClubContracts(Object.values(rolledTeams), world.clubs, world.seasonIndex, game.seed)
     if (!game.shared) {
       const owners = Object.fromEntries([...protectedClubs].map((id) => [id, id]))

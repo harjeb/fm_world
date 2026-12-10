@@ -28,12 +28,22 @@ export const FFP_COMPLIANCE_LOCK_ROUNDS = 6
 export const FFP_GRACE_ROUNDS = 2
 export const FFP_SETTLEMENT_INCOME_RATE = 0.30
 export const FFP_HEAVY_BOARD_TRUST_ROUNDS = 19
+export const FFP_RECYCLED_CAP_RATE = 0.75
+export const FFP_MIN_EXCEPTION_WAGE = 6_000
+export const FFP_MIN_EXCEPTION_CAP = 12_000
+export const FFP_MIN_EXCEPTION_MAX_PER_SEASON = 2
+export const AI_FFP_TIER4_LOW_CAP = 25_000
 
 export const FFP_SOFT_CAP: Record<TierId, number> = {
   champions: 750_000,
   division1: 350_000,
   division2: 200_000,
 }
+
+/** 冠军联赛 FFP 分档边界：1 档封顶 97.5 万、2 档重度奢侈税封顶 165 万（无扣分，允许全轮换 1700–1775 冲冠）、3 档红线封顶 240 万（允许全轮换 1775–1815 豪赌冲冠，超线进 4 档熔断）。 */
+export const FFP_CHAMPIONS_TIER1_MAX = 975_000
+export const FFP_CHAMPIONS_TIER2_MAX = 1_650_000
+export const FFP_CHAMPIONS_TIER3_MAX = 2_400_000
 
 export const FFP_SAFETY_FLOOR: Record<TierId, number> = {
   champions: 800_000,
@@ -627,29 +637,29 @@ export function evaluateClubFfp(input: {
     }
   }
 
-  // 冠军联赛五档累进税表（起征线 750,000）
+  // 冠军联赛五档累进税表（起征线 750,000；2 档扩展至 1,650,000、3 档扩展至 2,400,000 以支持不降白替补的 1700–1800 冲冠阵容）
   let baseTax = 0
   let cut = 0
   let level: FfpTierLevel = 0
   let vPts = 0
-  if (totalCapHit > 750_000) {
-    baseTax += (Math.min(totalCapHit, 975_000) - 750_000) * 1.0
+  if (totalCapHit > FFP_SOFT_CAP.champions) {
+    baseTax += (Math.min(totalCapHit, FFP_CHAMPIONS_TIER1_MAX) - FFP_SOFT_CAP.champions) * 1.0
     level = 1
     cut = 0.15
   }
-  if (totalCapHit > 975_000) {
-    baseTax += (Math.min(totalCapHit, 1_275_000) - 975_000) * 2.0
+  if (totalCapHit > FFP_CHAMPIONS_TIER1_MAX) {
+    baseTax += (Math.min(totalCapHit, FFP_CHAMPIONS_TIER2_MAX) - FFP_CHAMPIONS_TIER1_MAX) * 2.0
     level = 2
     cut = 0.35
   }
-  if (totalCapHit > 1_275_000) {
-    baseTax += (Math.min(totalCapHit, 1_650_000) - 1_275_000) * 3.5
+  if (totalCapHit > FFP_CHAMPIONS_TIER2_MAX) {
+    baseTax += (Math.min(totalCapHit, FFP_CHAMPIONS_TIER3_MAX) - FFP_CHAMPIONS_TIER2_MAX) * 3.5
     level = 3
     cut = 0.60
     vPts = 1
   }
-  if (totalCapHit > 1_650_000) {
-    baseTax += (totalCapHit - 1_650_000) * 5.0
+  if (totalCapHit > FFP_CHAMPIONS_TIER3_MAX) {
+    baseTax += (totalCapHit - FFP_CHAMPIONS_TIER3_MAX) * 5.0
     level = 4
     cut = 0.85
     vPts = 2
@@ -726,32 +736,204 @@ export function resolveRoundFfpModifiers(
   }
 }
 
-/** 玩家/AI 俱乐部当前是否因 FFP 4 档熔断或存在欠税/转会欠债而被限制引援。 */
-export function ffpTransferRestrictionError(game: Pick<GameState, 'roster' | 'lineup' | 'economy' | 'ffp' | 'season' | 'world'>): string | null {
-  if ((game.economy?.transferDebtArrears ?? 0) > 0) {
-    return `存在转会分期欠款 ${(game.economy!.transferDebtArrears!).toLocaleString()}，还清前仅可卖人或解约`
-  }
-  const arrears = game.economy?.ffpTaxArrears ?? 0
-  if (arrears > 0) {
-    return `处于 FFP 财政和解欠税状态（欠税 ${arrears.toLocaleString()}），还清或合规偿还前禁止买人/竞拍/租入`
-  }
+export type FfpTransferContext = {
+  /** 拟签入/租入的球员。 */
+  incoming?: Pick<Player, 'id' | 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'contract' | 'youthOrigin' | 'age'>
+  /** 拟议周薪（如第 2 阶段个人条款填报周薪或续约谈判薪资）。 */
+  incomingWage?: number
+  /** 租借承担周薪比例（默认 1）。 */
+  wageShare?: number
+  /** 阶段 1 球员互换中拟送出的本队球员 ID。 */
+  outgoingPlayerIds?: readonly string[]
+}
+
+export type FfpTransferExemptionResult =
+  | { allowed: true; mode: 'none' | 'swap' | 'recycled' | 'min-exception'; incomingCap: number; outCap: number }
+  | { allowed: false; incomingCap: number; outCap: number }
+
+export function incomingTransferCapHit(
+  incoming: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'contract'>,
+  incomingWage?: number,
+  wageShare = 1,
+): number {
+  const gk = (incoming.basePositions ?? incoming.positions).GK > 0
+  const baseCa = caOf(incoming.baseAttrs ?? incoming.attrs, gk)
+  const baseWage = incomingWage !== undefined && Number.isFinite(incomingWage) && incomingWage > 0
+    ? Math.round(incomingWage)
+    : (incoming.contract?.wage ?? wageForPlayer(incoming as Player))
+  return Math.max(0, Math.round(baseWage * wageShare)) + caPayroll(baseCa)
+}
+
+/** 计算拟引援在 FFP 受限期（欠税 / 4 档熔断）下是否触发净降帽互换、卖人回血额度或底薪特例豁免。 */
+export function evaluateFfpTransferExemption(
+  game: Pick<GameState, 'roster' | 'lineup' | 'economy' | 'ffp' | 'season' | 'world'>,
+  ctx?: FfpTransferContext,
+): FfpTransferExemptionResult {
+  if (!ctx?.incoming) return { allowed: false, incomingCap: 0, outCap: 0 }
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
-  if (seasonIndex < FFP_START_SEASON) return null
   const tier = game.season?.tier ?? 'division2'
-  if (tier !== 'champions') return null
+  const round = game.season?.round ?? 1
+  const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   const evalNow = evaluateClubFfp({
     players: game.roster,
     tier,
     seasonIndex,
-    round: game.season?.round ?? 1,
-    clubId: game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player',
+    round,
+    clubId,
     ffp: game.ffp,
     lineup: game.lineup,
   })
-  if (evalNow.transferBanned) {
-    return `触发 FFP 4 档严重违规转会注册禁令（计帽 ${evalNow.totalCapHit.toLocaleString()} > 1,650,000），请先降卡/裁员至 ≤2 档`
+  const wageShare = ctx.wageShare ?? 1
+  const rawWage = ctx.incomingWage !== undefined && Number.isFinite(ctx.incomingWage) && ctx.incomingWage > 0
+    ? Math.round(ctx.incomingWage)
+    : (ctx.incoming.contract?.wage ?? wageForPlayer(ctx.incoming as Player))
+  const effectiveWage = Math.round(rawWage * wageShare)
+  const incomingCap = incomingTransferCapHit(ctx.incoming, rawWage, wageShare)
+
+  // 1) 球员互换净降帽 / 等额置换直通
+  let outCap = 0
+  if (ctx.outgoingPlayerIds?.length) {
+    const byId = new Map(evalNow.players.map(item => [item.playerId, item.capHit]))
+    for (const id of ctx.outgoingPlayerIds) outCap += byId.get(id) ?? 0
+    if (incomingCap <= outCap) {
+      return { allowed: true, mode: 'swap', incomingCap, outCap }
+    }
   }
-  return null
+
+  // 2) 卖人回血计帽额度池（差额也允许先按互换抵扣一部分，再用回血额度补齐）
+  const neededAfterSwap = Math.max(0, incomingCap - outCap)
+  const ffp = game.ffp?.seasonIndex === seasonIndex ? game.ffp : undefined
+  const recycled = Math.max(0, ffp?.recycledTransferCap ?? 0)
+  if (recycled >= neededAfterSwap && neededAfterSwap > 0) {
+    return { allowed: true, mode: 'recycled', incomingCap: neededAfterSwap, outCap }
+  }
+
+  // 3) 底薪替补 / 小妖特例（防 4 档/欠税俱乐部连廉价替补都签不进）
+  const minUsed = ffp?.minExceptionUsed ?? 0
+  if (
+    (game.roster.length < FFP_MAX_REGISTERED || game.roster.length < 22)
+    && effectiveWage <= FFP_MIN_EXCEPTION_WAGE
+    && incomingCap <= FFP_MIN_EXCEPTION_CAP
+    && (minUsed < FFP_MIN_EXCEPTION_MAX_PER_SEASON || game.roster.length < 22)
+  ) {
+    return { allowed: true, mode: 'min-exception', incomingCap, outCap }
+  }
+
+  return { allowed: false, incomingCap, outCap }
+}
+
+/** 玩家永久卖人/离队时记录 75% FFP 回血计帽额度（供受限期先卖后买使用）。 */
+export function creditFfpRecycledCap(
+  game: Pick<GameState, 'roster' | 'lineup' | 'ffp' | 'season' | 'world'>,
+  leavingPlayer: Player,
+): number {
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const tier = game.season?.tier ?? 'division2'
+  if (seasonIndex < FFP_START_SEASON || (tier !== 'champions' && tier !== 'division1')) return 0
+  const round = game.season?.round ?? 1
+  const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  const rosterForEval = game.roster.some(p => p.id === leavingPlayer.id)
+    ? game.roster
+    : [...game.roster, leavingPlayer]
+  const evalNow = evaluateClubFfp({
+    players: rosterForEval,
+    tier,
+    seasonIndex,
+    round,
+    clubId,
+    ffp: game.ffp,
+    lineup: game.lineup,
+  })
+  const hit = evalNow.players.find(item => item.playerId === leavingPlayer.id)?.capHit ?? 0
+  const credit = Math.round(hit * FFP_RECYCLED_CAP_RATE)
+  if (credit <= 0) return 0
+  const ffp = ensureFfpState(game, seasonIndex)
+  ffp.recycledTransferCap = (ffp.recycledTransferCap ?? 0) + credit
+  return credit
+}
+
+/** 玩家在 FFP 受限期通过豁免条款完成引援时，扣除已消耗的回血额度或特例次数。 */
+export function consumeFfpTransferExemption(
+  game: Pick<GameState, 'roster' | 'lineup' | 'economy' | 'ffp' | 'season' | 'world'>,
+  ctx: FfpTransferContext,
+): void {
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const tier = game.season?.tier ?? 'division2'
+  if (seasonIndex < FFP_START_SEASON || tier !== 'champions') return
+  const arrears = game.economy?.ffpTaxArrears ?? 0
+  const round = game.season?.round ?? 1
+  const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  const evalNow = evaluateClubFfp({
+    players: game.roster,
+    tier,
+    seasonIndex,
+    round,
+    clubId,
+    ffp: game.ffp,
+    lineup: game.lineup,
+  })
+  if (arrears <= 0 && !evalNow.transferBanned) return
+  const res = evaluateFfpTransferExemption(game, ctx)
+  if (!res.allowed) return
+  const ffp = ensureFfpState(game, seasonIndex)
+  if (res.mode === 'recycled') {
+    ffp.recycledTransferCap = Math.max(0, (ffp.recycledTransferCap ?? 0) - res.incomingCap)
+  } else if (res.mode === 'min-exception') {
+    ffp.minExceptionUsed = (ffp.minExceptionUsed ?? 0) + 1
+  }
+}
+
+/** 玩家/AI 俱乐部当前是否因 FFP 4 档熔断或存在欠税/转会欠债而被限制引援（支持净降帽互换、卖人回血与底薪特例豁免）。 */
+export function ffpTransferRestrictionError(
+  game: Pick<GameState, 'roster' | 'lineup' | 'economy' | 'ffp' | 'season' | 'world'>,
+  ctx?: FfpTransferContext,
+): string | null {
+  if ((game.economy?.transferDebtArrears ?? 0) > 0) {
+    return `存在转会分期欠款 ${(game.economy!.transferDebtArrears!).toLocaleString()}，还清前仅可卖人或解约`
+  }
+  const arrears = game.economy?.ffpTaxArrears ?? 0
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const tier = game.season?.tier ?? 'division2'
+  const evalNow = seasonIndex >= FFP_START_SEASON && tier === 'champions'
+    ? evaluateClubFfp({
+        players: game.roster,
+        tier,
+        seasonIndex,
+        round: game.season?.round ?? 1,
+        clubId: game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player',
+        ffp: game.ffp,
+        lineup: game.lineup,
+      })
+    : null
+  const restricted = arrears > 0 || Boolean(evalNow?.transferBanned)
+  if (!restricted) return null
+
+  if (ctx?.incoming) {
+    const exemption = evaluateFfpTransferExemption(game, ctx)
+    if (exemption.allowed) return null
+    const recycled = game.ffp?.seasonIndex === seasonIndex ? Math.max(0, game.ffp.recycledTransferCap ?? 0) : 0
+    const prefix = arrears > 0
+      ? `处于 FFP 财政和解欠税状态（欠税 ${arrears.toLocaleString()}）`
+      : `触发 FFP 4 档严重违规限制（计帽 ${evalNow!.totalCapHit.toLocaleString()} > ${FFP_CHAMPIONS_TIER3_MAX.toLocaleString()}）`
+    return `${prefix}：新援占帽 ${exemption.incomingCap.toLocaleString()}，超过可用卖人回血额度 ${recycled.toLocaleString()}（可用高帽球员互换、先卖高薪释放额度，或使用周薪 ≤ ${FFP_MIN_EXCEPTION_WAGE.toLocaleString()} 的底薪特例）`
+  }
+
+  if (arrears > 0) {
+    return `处于 FFP 财政和解欠税状态（欠税 ${arrears.toLocaleString()}），还清前仅支持净降帽互换、卖人回血或底薪特例补员`
+  }
+  return `触发 FFP 4 档严重违规限制（计帽 ${evalNow!.totalCapHit.toLocaleString()} > ${FFP_CHAMPIONS_TIER3_MAX.toLocaleString()}），仅支持净降帽互换、卖人回血或底薪特例补员`
+}
+
+/** AI 俱乐部在处于 FFP 4 档超帽期间仍允许补缺或低占帽年轻换血（避免彻底停摆）。 */
+export function aiFfpAllowsSigning(
+  state: { ffp?: FfpState },
+  player: Pick<Player, 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'contract' | 'age'>,
+  fillsGap = false,
+): boolean {
+  const tierLevel = state.ffp?.history.at(-1)?.tierLevel ?? 0
+  if (tierLevel < 4) return true
+  if (fillsGap) return true
+  return (player.age ?? 25) <= 25 && incomingTransferCapHit(player) <= AI_FFP_TIER4_LOW_CAP
 }
 
 /** 联合计算单轮收入扣缴额（供 economy.ts / ai-club.ts 调用；真实扣税与扣分见 settleClubFfpLuxuryAndDeductions）。 */
@@ -992,7 +1174,8 @@ export function autoOptimizeFfpCards(
   const cards = game.cards ?? []
   const round = game.season.round
 
-  // 排序：非首发、非替补优先降卡；同时跳过受近期 4 轮峰值限制（降了本轮立即仍按峰值算）以外仍有降幅空间的人。
+  // 排序：非首发、非替补优先降卡；跳过已被近 4 轮出战峰值锁定或 CA 附加工资已为 0 的球员，避免降卡却零减帽。
+  const breakdownById = new Map(beforeEval.players.map(item => [item.playerId, item]))
   const priorityScore = (p: Player) => (starterIds.has(p.id) ? 200 : benchIds.has(p.id) ? 100 : 0)
   const candidates = [...game.roster]
     .filter(p => beforeEval.registeredIds.includes(p.id) && !isYouthTrainee(p))
@@ -1004,8 +1187,21 @@ export function autoOptimizeFfpCards(
     if (currentTotal <= limit) break
     const gk = player.positions.GK > 0
     const curCa = caOf(player.attrs, gk)
+    const breakdown = breakdownById.get(player.id)
+    if (breakdown && breakdown.caPayrollWage <= 0) continue
     const lock = game.ffp?.cardCapLocks?.[player.id]
     if (lock && lock.untilRound > round) continue
+
+    const snapshot = {
+      attrs: { ...player.attrs },
+      positions: { ...player.positions },
+      detailedPositions: player.detailedPositions ? { ...player.detailedPositions } : undefined,
+      skills: [...player.skills],
+      skillTiers: player.skillTiers ? { ...player.skillTiers } : undefined,
+      routeId: player.routeId,
+      equippedCardId: player.equippedCardId,
+      version: player.version,
+    }
     // 找一张同一球员更低 CA 的库存卡，或退回原始属性（version 0）
     const lowerCards = cards
       .filter(c => c.playerId === player.id && caOf(c.attrs, c.positions.GK > 0) < curCa - 1)
@@ -1020,7 +1216,6 @@ export function autoOptimizeFfpCards(
       player.routeId = chosen.routeId
       player.equippedCardId = chosen.id
       player.version = chosen.version
-      changed++
     } else if (curCa > caOf(player.baseAttrs ?? player.attrs, gk) + 1) {
       player.attrs = { ...(player.baseAttrs ?? player.attrs) }
       player.positions = { ...(player.basePositions ?? player.positions) }
@@ -1029,7 +1224,6 @@ export function autoOptimizeFfpCards(
       if (player.baseSkillTiers) player.skillTiers = { ...player.baseSkillTiers }
       delete player.equippedCardId
       player.version = 0
-      changed++
     } else {
       continue
     }
@@ -1042,6 +1236,22 @@ export function autoOptimizeFfpCards(
       ffp: game.ffp,
       lineup: game.lineup,
     })
+    if (nextEval.totalCapHit >= currentTotal) {
+      // 受近 4 轮出战峰值或其他规则锁定导致本次降卡未产生实际降帽效果时，回滚该球员当前配卡
+      player.attrs = snapshot.attrs
+      player.positions = snapshot.positions
+      if (snapshot.detailedPositions) player.detailedPositions = snapshot.detailedPositions
+      else delete player.detailedPositions
+      player.skills = snapshot.skills
+      if (snapshot.skillTiers) player.skillTiers = snapshot.skillTiers
+      else delete player.skillTiers
+      player.routeId = snapshot.routeId
+      if (snapshot.equippedCardId) player.equippedCardId = snapshot.equippedCardId
+      else delete player.equippedCardId
+      player.version = snapshot.version
+      continue
+    }
+    changed++
     currentTotal = nextEval.totalCapHit
   }
   return {
@@ -1051,8 +1261,59 @@ export function autoOptimizeFfpCards(
     totalAfter: currentTotal,
     message: changed > 0
       ? `已调整 ${changed} 名球员配卡，预计注册计帽由 ${beforeEval.totalCapHit.toLocaleString()} 降至 ${currentTotal.toLocaleString()}`
-      : '没有找到可降配的高 CA 球员卡',
+      : '未找到本轮可立即降低计帽的球员卡（部分球员可能受 6 轮换卡锁或近 4 轮出战峰值锁定）',
   }
+}
+
+/**
+ * 仅 AI 使用：依据「上赛季期末余额」与连续超帽累犯次数决定本赛季 FFP 目标档位上限。
+ * - 冠联（将冲冠资格收窄到真正攒足 ≥ 1.15 亿弹药的少数头部豪门，避免拉高普通保级队）：
+ *   - 连续超帽 ≥ 2 季且现金 < 1.6 亿时触发冷静重置季（回归 0 档 750,000 清零累犯并蓄力）；
+ *   - 其余按上季末余额分档：≥1.9亿 → 2,150,000（3 档豪赌冲冠，全替补不降白冲 1770–1810）；
+ *     ≥1.5亿 → 1,650,000（2 档顶段重金冲冠，无扣分冲 1730–1775）；
+ *     ≥1.15亿 → 1,400,000（2 档冲冠，全替补冲 1700–1750）；
+ *     ≥6,000万 → 950,000（1 档稳上游，不触发冲冠专项投入）；<6,000万 → 750,000（0 档蓄力）。
+ * - 甲级：≥9,500万 → 540,000（2 档冲超）；≥6,500万 → 480,000（2 档初段冲超）；≥3,500万 → 420,000（1 档）；其余 350,000。
+ */
+export function aiSeasonTargetCapFromBalance(tier: TierId, prevBalance: number, repeaterSeasons = 0): number {
+  const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
+  if (tier === 'champions') {
+    if (repeaterSeasons >= 2) {
+      if (prevBalance >= 220_000_000) return FFP_CHAMPIONS_TIER2_MAX
+      if (prevBalance >= 160_000_000) return 1_400_000
+      return softCap
+    }
+    if (prevBalance >= 190_000_000) return 2_150_000
+    if (prevBalance >= 150_000_000) return FFP_CHAMPIONS_TIER2_MAX
+    if (prevBalance >= 115_000_000) return 1_400_000
+    if (prevBalance >= 60_000_000) return 950_000
+    return softCap
+  }
+  if (tier === 'division1') {
+    if (prevBalance >= 95_000_000) return 540_000
+    if (prevBalance >= 65_000_000) return 480_000
+    if (prevBalance >= 35_000_000) return 420_000
+    return softCap
+  }
+  return softCap
+}
+
+/** 判定该 AI 本赛季是否进入「冲冠 / 冲超 CA 专项投入」模式（仅少数攒足弹药的头部强队触发）。 */
+export function isAITitlePushSeason(tier: TierId, seasonTargetCap: number | undefined): boolean {
+  if (seasonTargetCap === undefined) return false
+  if (tier === 'champions') return seasonTargetCap >= 1_400_000
+  if (tier === 'division1') return seasonTargetCap >= 480_000
+  return false
+}
+
+/** AI 俱乐部按上赛季余额定标与当轮现金底线计算 FFP 配卡/续约上限（避免资金骤降时硬扛崩盘）。 */
+export function aiFfpBudgetCap(tier: TierId, liveBalance: number, ffp?: Pick<FfpState, 'seasonTargetCap'>): number {
+  const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
+  const liveCap = aiSeasonTargetCapFromBalance(tier, liveBalance)
+  if (ffp?.seasonTargetCap === undefined) return liveCap
+  const emergencyFloor = tier === 'champions' ? 25_000_000 : tier === 'division1' ? 10_000_000 : 0
+  if (liveBalance < emergencyFloor) return Math.min(ffp.seasonTargetCap, liveCap)
+  return Math.max(softCap, ffp.seasonTargetCap)
 }
 
 /**
@@ -1076,9 +1337,7 @@ export function selectAIFfpCardPlan(input: {
     for (const p of players) plan.set(p.id, 'keep')
     return plan
   }
-  const softCap = FFP_SOFT_CAP[tier]
-  // 冠联余额充裕且处于高投入争冠区间可上浮到 125%，否则严格卡在 100% 软帽内
-  const budgetCap = tier === 'champions' && balance > 30_000_000 ? Math.round(softCap * 1.25) : softCap
+  const budgetCap = aiFfpBudgetCap(tier, balance, ffp)
   const evalCur = evaluateClubFfp({
     players,
     tier,

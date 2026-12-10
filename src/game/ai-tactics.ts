@@ -683,8 +683,29 @@ export function evaluateAICoachTactics(
     )
   }
 
-  // 下半场两球以上领先：慢节奏稳控球权、降低逼抢消耗保护主力体能
+  const chase = team.aiCeilingChase
+  const hotScorerOnPitch = onPitch.some((p) => (p.stats?.goals ?? 0) >= 2 && staminaRatio(p) >= 0.42)
+
+  // 下半场两球以上领先：
+  // - 若 AI 正在主动追逐未解锁的「单场 5 球 / 单季 50 球」上限成就且手握实力优势或主力射手已梅开二度，则不收脚、继续强攻喂球；
+  // - 其余情况慢节奏稳控球权、降低逼抢消耗保护主力体能。
   if (minute >= 55 && scoreDiff >= 2) {
+    if (chase?.goalHunt && (hotScorerOnPitch || strengthDiff >= 20) && avgStaminaPct >= 44) {
+      const overlaid = applyMentalityOverlay(base, 'attack')
+      const inst = patchInst(overlaid, (d) => {
+        d.possession.tempo = 'fast'
+        d.transition.onGain = 'counter'
+        d.advanced = { ...d.advanced, possession: { ...d.advanced?.possession, receiving: 'space' } }
+      })
+      return build(
+        'ai_goal_hunt',
+        'attack',
+        inst,
+        0.68,
+        1.06,
+        '教练临场部署：球队正冲击射手成就上限，大比分领先仍保持攻势继续为锋线喂球！',
+      )
+    }
     const inst = patchInst(base, (d) => {
       d.possession.tempo = 'slow'
       d.transition.onGain = 'hold'
@@ -748,8 +769,9 @@ export function evaluateAICoachTactics(
     )
   }
 
-  // 82 分钟后一球领先：深度锁门保胜果
-  if (minute >= 82 && scoreDiff === 1) {
+  // 82 分钟后（追杯赛/护连胜提前至 78 分钟）一球领先：深度锁门保胜果
+  const lockMinute = chase?.cupAllIn || chase?.streakProtect ? 78 : 82
+  if (minute >= lockMinute && scoreDiff === 1) {
     const inst = patchInst(base, (d) => {
       d.possession.tempo = 'slow'
       d.possession.width = 'narrow'
@@ -786,10 +808,12 @@ export function evaluateAICoachTactics(
     )
   }
 
-  // 72 分钟后平局：优势方/高压风格且体能充沛则提速争胜；劣势方或体能见底则守平抢分
-  if (minute >= 72 && scoreDiff === 0) {
+  // 72 分钟后（追杯赛/护连胜提前至 68 分钟）平局：优势方/高压风格/追上限且体能充沛则提速争胜；劣势方或体能见底则守平抢分
+  const winnerMinute = chase?.cupAllIn || chase?.streakProtect ? 68 : 72
+  if (minute >= winnerMinute && scoreDiff === 0) {
     const aggressiveStyle = team.tacticalStyle === 'highPress' || team.tacticalStyle === 'wingPlay'
-    if ((strengthDiff >= 40 || myRedCards < oppRedCards || aggressiveStyle) && avgStaminaPct >= 46) {
+    const minStaminaForPush = chase?.cupAllIn || chase?.streakProtect ? 42 : 46
+    if ((strengthDiff >= 40 || myRedCards < oppRedCards || aggressiveStyle || chase?.cupAllIn || chase?.streakProtect) && avgStaminaPct >= minStaminaForPush) {
       const inst = applyMentalityOverlay(base, 'attack')
       return build(
         'ai_seek_winner',
@@ -908,12 +932,21 @@ export function executeAICoachSubs(options: AICoachSubOptions): void {
         ? 0.88
         : 0.92
 
+  // 追逐「单场 5 球 / 单季 50 球」上限成就且两球以上领先时，保留头号中锋/当场最热射手在场打满，不因轮休提前换下
+  const goalHunt = Boolean(team.aiCeilingChase?.goalHunt)
+  const protectedScorerId = goalHunt && scoreDiff >= 2
+    ? team.players
+        .filter((p) => p.onPitch && !p.injured && p.position !== 'GK' && p.yellowCards === 0 && staminaRatio(p) >= 0.44 && (p.position === 'ST' || (p.stats?.goals ?? 0) >= 2))
+        .sort((a, b) => (b.stats?.goals ?? 0) - (a.stats?.goals ?? 0) || Number(b.position === 'ST') - Number(a.position === 'ST') || matchPlayerCa(b) - matchPlayerCa(a))[0]?.id
+    : undefined
+
   while (madeThisStep < stepLimit && team.subsUsed < waveCap) {
     const bench = availableBench().filter((b) => !b.injured && b.positions.GK === 0)
     if (!bench.length) break
 
     const candidates = team.players.filter((p) => {
       if (!p.onPitch || p.subbedOn || p.position === 'GK') return false
+      if (p.id === protectedScorerId) return false
       const pct = staminaRatio(p) * 100
       if (minute < 60) return p.yellowCards >= 1 && pct < maxOutStaminaPct
       return pct < maxOutStaminaPct || (p.yellowCards >= 1 && pct < 78)

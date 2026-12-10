@@ -1387,14 +1387,14 @@ export function repairAIStartingLineup(
 /** 电脑球队的球员体能低于这个就先休息（联赛踢满一场掉 70，见 condition.ts）。 */
 export const AI_REST_BELOW = 80
 
-const restedEnough = (player: Player): boolean => (player.condition ?? 100) >= AI_REST_BELOW
+const restedEnough = (player: Player, restBelow = AI_REST_BELOW): boolean => (player.condition ?? 100) >= restBelow
 
 /** 这套首发里有没有该休息的人、受伤的人（或不在名单上的人）。 */
-export function aiNeedsRotation(players: Player[], lineup: Lineup, injured?: ReadonlySet<string>): boolean {
+export function aiNeedsRotation(players: Player[], lineup: Lineup, injured?: ReadonlySet<string>, restBelow = AI_REST_BELOW): boolean {
   const byId = new Map(players.map((player) => [player.id, player]))
   return lineup.starters.some((starter) => {
     const player = byId.get(starter.playerId)
-    return !player || !restedEnough(player) || !!injured?.has(player.id)
+    return !player || !restedEnough(player, restBelow) || !!injured?.has(player.id)
   })
 }
 
@@ -1402,12 +1402,12 @@ export function aiNeedsRotation(players: Player[], lineup: Lineup, injured?: Rea
  * 首发先限定体能池，再分位置：健康达标的人够十一名，不允许疲劳球员挤进首发（包括门将）。
  * 不足十一人才按剩余体能从高到低放宽，伤员排在所有健康人之后。只用于这一场。
  */
-export function aiRotatedLineup(players: Player[], formationId: FormationId, tactics?: Tactics, previous?: LineupLike, injured?: ReadonlySet<string>): Lineup {
+export function aiRotatedLineup(players: Player[], formationId: FormationId, tactics?: Tactics, previous?: LineupLike, injured?: ReadonlySet<string>, restBelow = AI_REST_BELOW): Lineup {
   const formation = FORMATIONS[formationId]
   const used = new Set<string>()
   const starters = [] as Lineup['starters']
   const orderedSlots = [...formation.slots].sort((a, b) => (a.position === 'GK' ? -1 : b.position === 'GK' ? 1 : 0))
-  const fitness = (p: Player) => Math.min(AI_REST_BELOW, p.condition ?? 100) - (injured?.has(p.id) ? 200 : 0)
+  const fitness = (p: Player) => Math.min(restBelow, p.condition ?? 100) - (injured?.has(p.id) ? 200 : 0)
   const ranked = [...players].sort((a, b) => fitness(b) - fitness(a))
   const cutoff = ranked.length >= orderedSlots.length ? fitness(ranked[orderedSlots.length - 1]) : -Infinity
   const eligible = ranked.filter(p => fitness(p) >= cutoff)

@@ -6,9 +6,13 @@ import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { costAttrs, caOf } from '../src/game/ca.ts'
 import { createInitialGame } from '../src/game/state.ts'
-import { ensureCards, equipCard } from '../src/game/cards.ts'
+import { ensureCards, equipCard, untrainedPlayer } from '../src/game/cards.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { isMainAttr, mainAttrsFor } from '../src/game/scale.ts'
+import { SHOP_BREAKTHROUGH_BOOK_ATTRS, SHOP_BREAKTHROUGH_BOOK_SEASON_CAP } from '../src/game/shop.ts'
+import { evaluateAICoachTactics, executeAICoachSubs } from '../src/game/ai-tactics.ts'
+import { buildMatchTeam } from '../src/game/match/team.ts'
+import { teamInputFromAI } from '../src/game/match/setup.ts'
 import {
   BOARD_WAGE_SLIDER_ROUNDS,
   adjustBoardBudgetSlider,
@@ -24,9 +28,15 @@ import {
 } from '../src/game/board.ts'
 import { startChallenge, startLeagueMatch } from '../src/game/season.ts'
 import { cancelListing, listPlayer, settleMarket } from '../src/game/market.ts'
-import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget } from '../src/game/ai-club.ts'
-import { economyOf } from '../src/game/economy.ts'
+import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget, advanceAIClub, evaluateAICeilingGoal, reconcileAIClubCeilingBreak, AI_PAID_TRAINING_CONFIG, AI_TITLE_PUSH_BREAKTHROUGH_CONFIG, AI_TITLE_PUSH_BOOK_CONFIG } from '../src/game/ai-club.ts'
+import { economyOf, projectedRoundIncome } from '../src/game/economy.ts'
+import { rosterWageBill } from '../src/game/wages.ts'
+import { consumeFfpTransferExemption, creditFfpRecycledCap, aiFfpAllowsSigning, aiFfpBudgetCap, aiSeasonTargetCapFromBalance, isAITitlePushSeason, FFP_RECYCLED_CAP_RATE } from '../src/game/ffp.ts'
+import { AI_POACH_BID_WAR_MAX_MULTIPLIER, DEFAULT_AI_POACH_MAX_MOVES } from '../src/game/transfers.ts'
 import {
+  FFP_CHAMPIONS_TIER1_MAX,
+  FFP_CHAMPIONS_TIER2_MAX,
+  FFP_CHAMPIONS_TIER3_MAX,
   FFP_COMPLIANCE_LOCK_ROUNDS,
   FFP_MAX_LOYAL_YOUTH_DISCOUNTS,
   FFP_MAX_REGISTERED,
@@ -361,7 +371,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     if (game.world) game.world.seasonIndex = FFP_START_SEASON
     const economy = economyOf(game)
     economy.balance = FFP_SAFETY_FLOOR.champions + 20_000
-    pumpRosterCa(game.roster, 1780, 18) // 远超冠联软帽进入 4 档熔断
+    pumpRosterCa(game.roster, 1820, 18) // 远超冠联 4 档熔断线（2,400,000）
     // R1–4 免税过渡，不扣分
     game.season.round = 2
     const r2 = settleGameRoundFfp(game, 2, { netIncome: 500_000 })!
@@ -562,5 +572,277 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(isBoardWageCapReplacedByFfp(s4Champ)).toBe(false)
     expect(boardEffectiveWageCap(s4Champ)).toBeGreaterThan(0)
     expect(boardSliderBounds(s4Champ)).not.toBeNull()
+  })
+
+  it('autoOptimizeFfpCards 跳过受近 4 轮出战峰值锁定的球员，避免零降帽却把主力退回白卡', () => {
+    const game = createInitialGame(514)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 12
+    ensureCards(game)
+    const starterIdSet = new Set(game.lineup.starters.map(s => s.playerId))
+    const starterPlayers = game.roster.filter(p => starterIdSet.has(p.id))
+    const nonStarterPlayers = game.roster.filter(p => !starterIdSet.has(p.id))
+    const targetPlayers = [...starterPlayers, ...nonStarterPlayers.slice(0, 4)]
+    pumpRosterCa(targetPlayers, 1750, targetPlayers.length)
+
+    // 先为全部 11 名首发登记上一轮 1750 CA 出战峰值（本轮降卡立即按峰值算、减额为 0）；
+    // 而 4 名非首发替补没有近期出战峰值锁，可正常退卡降帽。
+    const ffp = ensureFfpState(game, FFP_START_SEASON)
+    const starterIds = starterPlayers.map(p => p.id)
+    recordLeagueMatchCa(
+      ffp,
+      11,
+      starterIds.map(id => ({ playerId: `home:${id}`, sourceId: id, side: 'home' as const, minutes: 90, goals: 0, assists: 0, shots: 0, saves: 0, yellow: 0, red: 0, rating: 7 })),
+      game.roster,
+      'home',
+    )
+
+    const opt1 = autoOptimizeFfpCards(game, FFP_SOFT_CAP.champions)
+    expect(opt1.ok).toBe(true)
+    expect(opt1.changed).toBe(4)
+    expect(opt1.totalAfter).toBeLessThan(opt1.totalBefore)
+    for (const id of starterIds) {
+      const p = game.roster.find(x => x.id === id)!
+      expect(caOf(p.attrs, p.positions.GK > 0)).toBeGreaterThan(1700)
+    }
+
+    // 仅剩被 4 轮峰值锁死的首发时再次调用：不得为了零减帽而破坏首发配卡
+    const opt2 = autoOptimizeFfpCards(game, FFP_SOFT_CAP.champions)
+    expect(opt2.ok).toBe(true)
+    expect(opt2.changed).toBe(0)
+    expect(opt2.totalAfter).toBe(opt1.totalAfter)
+    for (const id of starterIds) {
+      const p = game.roster.find(x => x.id === id)!
+      expect(caOf(p.attrs, p.positions.GK > 0)).toBeGreaterThan(1700)
+    }
+  })
+
+  it('方案 A/B/C 与 AI 周薪、冲冠 CA 投入与限额加练/累犯冷静期', () => {
+    // 冠联 5 档边界核对：750k / 975k / 1,650k / 2,400k（不降白替补也可冲 1700–1800）
+    const chTierCheck = createInitialGame(516)
+    chTierCheck.season.index = FFP_START_SEASON
+    chTierCheck.season.tier = 'champions'
+    for (const p of chTierCheck.roster) {
+      for (const k of costAttrs(p.positions.GK > 0)) p.attrs[k] = isMainAttr(k, p.positions.GK > 0) ? 800 : 10
+      p.contract = { clubId: 'player', wage: 0, expiresSeason: 7 }
+    }
+    chTierCheck.roster[0].contract!.wage = FFP_CHAMPIONS_TIER1_MAX
+    expect(evaluateClubFfp({ players: chTierCheck.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: chTierCheck.lineup }).tierLevel).toBe(1)
+    chTierCheck.roster[0].contract!.wage = FFP_CHAMPIONS_TIER2_MAX
+    expect(evaluateClubFfp({ players: chTierCheck.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: chTierCheck.lineup }).tierLevel).toBe(2)
+    chTierCheck.roster[0].contract!.wage = FFP_CHAMPIONS_TIER3_MAX
+    expect(evaluateClubFfp({ players: chTierCheck.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: chTierCheck.lineup }).tierLevel).toBe(3)
+    chTierCheck.roster[0].contract!.wage = FFP_CHAMPIONS_TIER3_MAX + 100_000
+    expect(evaluateClubFfp({ players: chTierCheck.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: chTierCheck.lineup }).tierLevel).toBe(4)
+
+    // 方案 A + 按上赛季末余额与累犯次数决定 AI 本季 FFP 目标档位（冲冠 2–3 档 + 累犯冷静期）
+    expect(aiSeasonTargetCapFromBalance('champions', 40_000_000)).toBe(FFP_SOFT_CAP.champions)
+    expect(aiSeasonTargetCapFromBalance('champions', 80_000_000)).toBe(950_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 120_000_000)).toBe(1_400_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 160_000_000)).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(aiSeasonTargetCapFromBalance('champions', 200_000_000)).toBe(2_150_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 140_000_000, 2)).toBe(FFP_SOFT_CAP.champions) // 连续超帽 2 季且 <1.6亿进入冷静蓄力季
+    expect(aiSeasonTargetCapFromBalance('champions', 230_000_000, 2)).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(isAITitlePushSeason('champions', 1_400_000)).toBe(true)
+    expect(isAITitlePushSeason('champions', 950_000)).toBe(false)
+    expect(isAITitlePushSeason('division1', 480_000)).toBe(true)
+    expect(isAITitlePushSeason('division1', 420_000)).toBe(false)
+    expect(aiFfpBudgetCap('champions', 200_000_000)).toBe(2_150_000)
+    expect(aiFfpBudgetCap('division1', 10_000_000)).toBe(FFP_SOFT_CAP.division1)
+    expect(aiFfpBudgetCap('division1', 40_000_000)).toBe(420_000)
+    expect(aiFfpBudgetCap('division1', 70_000_000)).toBe(480_000)
+    expect(aiFfpBudgetCap('division1', 100_000_000)).toBe(540_000)
+    expect(DEFAULT_AI_POACH_MAX_MOVES).toBe(10)
+    expect(AI_POACH_BID_WAR_MAX_MULTIPLIER).toBeLessThanOrEqual(1.4)
+
+    // 赛季初锁定上季末余额目标后，即使盘中花掉一部分现金仍继续追赶本季目标；仅跌破急救线才回落
+    const lockedFfp = { ...createInitialFfpState(5), seasonStartBalance: 200_000_000, seasonTargetCap: 2_150_000 }
+    expect(aiFfpBudgetCap('champions', 120_000_000, lockedFfp)).toBe(2_150_000)
+    expect(aiFfpBudgetCap('champions', 15_000_000, lockedFfp)).toBe(FFP_SOFT_CAP.champions)
+
+    // 方案 B：4 档限制期依然禁止纯烧钱，但支持 1) 净降帽互换、2) 卖人回血 75%、3) 底薪特例补员
+    const g = createWorldGame(515)
+    g.season.index = g.world!.seasonIndex = FFP_START_SEASON
+    g.season.tier = 'champions'
+    g.season.round = 12
+    pumpRosterCa(g.roster, 1820, 18) // > 2,400,000 -> tierLevel 4 transferBanned
+    expect(ffpTransferRestrictionError(g)).toContain('4 档')
+
+    const highIncoming = structuredClone(g.aiTeams[0].players[0])
+    highIncoming.id = 'incoming-star'
+    for (const k of costAttrs(highIncoming.positions.GK > 0)) {
+      highIncoming.attrs[k] = isMainAttr(k, highIncoming.positions.GK > 0) ? 1650 : 25
+      highIncoming.baseAttrs![k] = isMainAttr(k, highIncoming.positions.GK > 0) ? 1650 : 25
+    }
+    highIncoming.contract = { clubId: 'ai_1', wage: 30_000, expiresSeason: 7 }
+    expect(ffpTransferRestrictionError(g, { incoming: highIncoming })).toContain('超过可用卖人回血额度')
+
+    // 互换出高帽主力 -> 净降帽允许通行
+    expect(ffpTransferRestrictionError(g, { incoming: highIncoming, outgoingPlayerIds: [g.roster[0].id] })).toBeNull()
+
+    // 卖掉 2 名高帽主力 -> 回血 75% 额度足够覆盖 1 名新援并消耗额度
+    const evalBefore = evaluateClubFfp({ players: g.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: g.lineup })
+    const p0Hit = evalBefore.players.find(x => x.playerId === g.roster[0].id)!.capHit
+    const p1Hit = evalBefore.players.find(x => x.playerId === g.roster[1].id)!.capHit
+    const credit0 = creditFfpRecycledCap(g, g.roster[0])
+    creditFfpRecycledCap(g, g.roster[1])
+    expect(credit0).toBe(Math.round(p0Hit * FFP_RECYCLED_CAP_RATE))
+    expect(g.ffp!.recycledTransferCap).toBe(Math.round(p0Hit * FFP_RECYCLED_CAP_RATE) + Math.round(p1Hit * FFP_RECYCLED_CAP_RATE))
+    expect(ffpTransferRestrictionError(g, { incoming: highIncoming })).toBeNull()
+    consumeFfpTransferExemption(g, { incoming: highIncoming })
+    expect(g.ffp!.recycledTransferCap).toBeLessThan(Math.round(p0Hit * FFP_RECYCLED_CAP_RATE) + Math.round(p1Hit * FFP_RECYCLED_CAP_RATE))
+
+    // 底薪替补/小妖特例（人手不足 25 人 + 周薪 <= 6000 + 低计帽）
+    const lowProspect = structuredClone(g.aiTeams[0].players[1])
+    lowProspect.id = 'incoming-prospect'
+    for (const k of costAttrs(lowProspect.positions.GK > 0)) {
+      lowProspect.attrs[k] = isMainAttr(k, lowProspect.positions.GK > 0) ? 800 : 12
+      lowProspect.baseAttrs![k] = isMainAttr(k, lowProspect.positions.GK > 0) ? 800 : 12
+    }
+    lowProspect.contract = { clubId: 'ai_1', wage: 4_000, expiresSeason: 7 }
+    g.ffp!.recycledTransferCap = 0
+    g.roster = g.roster.slice(0, 22)
+    expect(ffpTransferRestrictionError(g, { incoming: lowProspect })).toBeNull()
+    consumeFfpTransferExemption(g, { incoming: lowProspect })
+    expect(g.ffp!.minExceptionUsed).toBe(1)
+
+    // 方案 C：AI 处于 4 档超帽期间仍允许补缺或签 <=25岁低占帽年轻换血
+    const t4State = createAIClub({ id: 'ai_1', tier: 'champions' }, 515)
+    t4State.ffp = { ...createInitialFfpState(5), history: [{ round: 10, tier: 'champions', capLimit: 750_000, totalCapHit: 1_700_000, tierLevel: 4, revenueWithheld: 0, luxuryTax: 0, paidLuxuryTax: 0, arrearsAdded: 0, arrearsPaid: 0, violationPointsAdded: 0, pointsDeducted: 0 }] }
+    lowProspect.age = 21
+    expect(aiFfpAllowsSigning(t4State, lowProspect, false)).toBe(true)
+    expect(aiFfpAllowsSigning(t4State, highIncoming, false)).toBe(false)
+    expect(aiFfpAllowsSigning(t4State, highIncoming, true)).toBe(true)
+
+    // AI 扣周薪：S1 董事会承担不扣，S2 起按真实周薪扣款，且 S2–S4 不盲目触发花钱加练
+    const aiTeam = structuredClone(g.aiTeams[0])
+    for (const p of aiTeam.players) p.contract = { clubId: aiTeam.id, wage: 10_000, expiresSeason: 4 }
+    const wageSum = rosterWageBill(aiTeam.players)
+    expect(wageSum).toBe(aiTeam.players.length * 10_000)
+
+    const s1Club = createAIClub({ id: aiTeam.id, tier: 'champions' }, 515)
+    s1Club.economy.balance = 50_000_000
+    s1Club.upgradeProgress = -999
+    const s1Inc = projectedRoundIncome(s1Club.economy, 'champions')
+    advanceAIClub(s1Club, { id: aiTeam.id, tier: 'champions' }, aiTeam, 1, 515, true, 1)
+    expect(s1Club.economy.balance).toBe(50_000_000 + s1Inc)
+
+    const s2Club = createAIClub({ id: aiTeam.id, tier: 'champions' }, 515)
+    s2Club.economy.balance = 50_000_000
+    s2Club.upgradeProgress = -999
+    const s2Inc = projectedRoundIncome(s2Club.economy, 'champions')
+    const s2Adv = advanceAIClub(s2Club, { id: aiTeam.id, tier: 'champions' }, aiTeam, 1, 515, true, 2)
+    expect(s2Adv.paidTrained ?? 0).toBe(0)
+    expect(s2Club.economy.balance).toBe(50_000_000 + s2Inc - wageSum)
+
+    // S5 冲冠队（余额 ≥ 1.8亿 -> 3 档目标 1,450,000）：触发合法属性突破 + 成长书补齐 + 限额 CA 专项打磨，且真实拉升首发 CA 并不越界
+    const pushTeam = structuredClone(aiTeam)
+    for (const p of pushTeam.players) {
+      const gk = p.positions.GK > 0
+      for (const attr of mainAttrsFor(gk)) p.ceilings[attr] = Math.min(p.ceilings[attr], 1400)
+    }
+    const starterAvgCa = (tm: typeof pushTeam) => {
+      const ids = new Set(tm.lineup.starters.map(s => s.playerId))
+      const st = tm.players.filter(p => ids.has(p.id))
+      return st.reduce((s, p) => s + caOf(p.attrs, p.positions.GK > 0), 0) / st.length
+    }
+    const t3Club = createAIClub({ id: pushTeam.id, tier: 'champions' }, 515)
+    t3Club.economy.balance = 200_000_000
+    t3Club.upgradeProgress = -999
+    // 先跑 1 轮常规培养出底卡，再观测连续多轮冲冠特训带来的真实 CA 抬升
+    const t3Adv = advanceAIClub(t3Club, { id: pushTeam.id, tier: 'champions' }, pushTeam, 1, 515, true, FFP_START_SEASON)
+    expect(t3Club.ffp?.seasonTargetCap).toBe(2_150_000)
+    expect(t3Club.paidInvestment?.titlePush).toBe(true)
+    expect(t3Adv.booksBought).toBe(AI_TITLE_PUSH_BOOK_CONFIG.maxPerSeason)
+    expect(t3Adv.breakthroughs).toBe(AI_TITLE_PUSH_BREAKTHROUGH_CONFIG.champions.maxPerRound)
+    expect(t3Adv.paidTrained).toBe(3)
+    expect(t3Adv.paidTrainingSpent).toBe(AI_TITLE_PUSH_BOOK_CONFIG.cost + 3 * AI_PAID_TRAINING_CONFIG.champions.titlePushCost)
+
+    const caAfterR1 = starterAvgCa(pushTeam)
+    for (let r = 2; r <= 10; r++) {
+      advanceAIClub(t3Club, { id: pushTeam.id, tier: 'champions' }, pushTeam, 1, 515 + r, true, FFP_START_SEASON, 515, undefined, r)
+    }
+    expect(starterAvgCa(pushTeam)).toBeGreaterThan(caAfterR1 + 20)
+    // 冲冠打磨严格遵守合法有效上限与 +500 总上限规则，不得触发倒扣夹回
+    expect(reconcileAIClubCeilingBreak(pushTeam.id, t3Club, pushTeam)).toBe(false)
+
+    // 校验 AI 买属性突破书与玩家完全一致：每季每种主属性最多 1 本（总计不超过 12 种），且永久绑定到具体球员对象上
+    const attrsUsed = t3Club.paidInvestment?.breakthroughAttrsUsed ?? {}
+    for (const [attr, count] of Object.entries(attrsUsed)) {
+      expect(SHOP_BREAKTHROUGH_BOOK_ATTRS).toContain(attr)
+      expect(count).toBeLessThanOrEqual(SHOP_BREAKTHROUGH_BOOK_SEASON_CAP)
+    }
+    expect(t3Club.paidInvestment!.breakthroughs).toBeLessThanOrEqual(SHOP_BREAKTHROUGH_BOOK_ATTRS.length * SHOP_BREAKTHROUGH_BOOK_SEASON_CAP)
+    const brokenPlayer = pushTeam.players.find(p => Object.values(p.attrBreakthroughCounts ?? {}).some(v => (v ?? 0) > 0))!
+    expect(brokenPlayer).toBeDefined()
+    const brokenAttr = Object.keys(brokenPlayer.attrBreakthroughCounts!)[0] as keyof typeof brokenPlayer.ceilings
+    const strippedCopy = untrainedPlayer(brokenPlayer)
+    // 退回白卡/转会后，吃书上限仍牢牢绑定在该球员身上，不丢失也不污染其他队友
+    expect(strippedCopy.attrBreakthroughCounts?.[brokenAttr]).toBe(brokenPlayer.attrBreakthroughCounts?.[brokenAttr])
+    expect(strippedCopy.ceilings[brokenAttr]).toBe(brokenPlayer.ceilings[brokenAttr])
+
+    // 单季加练与突破次数均受严格上限控制，达到上限后不再继续扣费
+    t3Club.paidInvestment!.paidTrainings = AI_PAID_TRAINING_CONFIG.champions.titlePushMaxPerSeason
+    t3Club.paidInvestment!.breakthroughs = AI_TITLE_PUSH_BREAKTHROUGH_CONFIG.champions.maxPerSeason
+    const cappedAdv = advanceAIClub(t3Club, { id: pushTeam.id, tier: 'champions' }, pushTeam, 1, 530, true, FFP_START_SEASON, 515, undefined, 11)
+    expect(cappedAdv.paidTrained ?? 0).toBe(0)
+    expect(cappedAdv.breakthroughs ?? 0).toBe(0)
+    expect(cappedAdv.booksBought ?? 0).toBe(0)
+  })
+
+  it('AI 察觉上限瓶颈时仅追逐未获得的杯赛/成就上限，并在赛中落实不收脚与不提前换下头号射手', () => {
+    const g = createWorldGame(521)
+    const aiTeam = structuredClone(g.aiTeams[0])
+    const club = { id: 'd1_01', tier: 'champions' as const } // 无传奇教练加成（coachBonus = 0）
+    const state = createAIClub(club, 521)
+    // 把首发主属性拉到接近当前上限，触发瓶颈感知
+    const starterIds = new Set(aiTeam.lineup.starters.map(s => s.playerId))
+    for (const p of aiTeam.players) {
+      if (!starterIds.has(p.id)) continue
+      const gk = p.positions.GK > 0
+      for (const attr of mainAttrsFor(gk)) p.attrs[attr] = p.ceilings[attr]
+    }
+    const goal1 = evaluateAICeilingGoal(state, club, aiTeam, FFP_START_SEASON)
+    expect(goal1.bottlenecked).toBe(true)
+    expect(goal1.targetCups).toContain('cross')
+    expect(goal1.targetCups).toContain('champions')
+    expect(goal1.targetAchievements).toContain('feat_league_streak_5')
+    expect(goal1.targetAchievements).toContain('feat_five_goals_player')
+
+    // 一旦已获得星联杯（+250，最高档杯赛上限）和 5 连胜成就，不再把已获得的杯赛/成就放进追逐目标
+    state.cupCeilingClaims = { cross: true }
+    state.achievements = { version: 1, unlocked: { feat_league_streak_5: 1 }, claimed: { feat_league_streak_5: 1 } }
+    const goal2 = evaluateAICeilingGoal(state, club, aiTeam, FFP_START_SEASON)
+    expect(goal2.targetCups).not.toContain('cross')
+    expect(goal2.targetCups).not.toContain('champions')
+    expect(goal2.targetAchievements).not.toContain('feat_league_streak_5')
+    expect(goal2.targetAchievements).toContain('feat_league_streak_10')
+
+    // 赛中追射手成就（goalHunt）：两球领先不切慢节奏养老，且保留头号前锋在场打满
+    const homeInput = teamInputFromAI(aiTeam, undefined, { aiCoach: true, aiCeilingChase: { goalHunt: true } })
+    const awayInput = teamInputFromAI(structuredClone(g.aiTeams[1]), undefined, { aiCoach: true })
+    const homeState = buildMatchTeam(homeInput, 'home')
+    const awayState = buildMatchTeam(awayInput, 'away')
+    const striker = homeState.players.find(p => p.onPitch && p.position === 'ST') ?? homeState.players.find(p => p.onPitch && p.position !== 'GK')!
+    striker.stats.goals = 2
+    const phase = evaluateAICoachTactics(homeState, awayState, { minute: 65, scoreDiff: 3 })
+    expect(phase?.phaseId).toBe('ai_goal_hunt')
+    expect(phase?.mentality).toBe('attack')
+
+    striker.stamina = striker.maxStamina * 0.68
+    const subbedOut: string[] = []
+    executeAICoachSubs({
+      team: homeState,
+      clockSeconds: 75 * 60,
+      durationSeconds: 90 * 60,
+      scoreDiff: 3,
+      availableBench: () => homeState.bench.filter(b => !b.cameOff),
+      substitute: (outId) => {
+        subbedOut.push(outId)
+        return true
+      },
+    })
+    expect(subbedOut).not.toContain(striker.id)
   })
 })

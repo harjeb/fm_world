@@ -193,6 +193,7 @@ export function buildMatchTeam(input: MatchTeamInput, side: MatchSide): MatchTea
         }
       : {}),
     ...(input.aiCoach ? { aiCoach: true } : {}),
+    ...(input.aiCeilingChase ? { aiCeilingChase: { ...input.aiCeilingChase } } : {}),
     ...(input.autoShout ? { autoShout: true } : {}),
     ...(input.setPiecePlan ? { setPiecePlan: structuredClone(input.setPiecePlan) } : {}),
     ...(input.setPieceRoutines ? { setPieceRoutines: structuredClone(input.setPieceRoutines) } : {}),

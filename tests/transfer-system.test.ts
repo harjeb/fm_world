@@ -309,12 +309,13 @@ describe('AI 之间挖人', () => {
     expect(buyer.team.players.some((player) => player.id === move!.playerId)).toBe(true)
     const seller = clubs.find((club) => club.id === move!.sellerId)!
     expect(seller.team.players.some((player) => player.id === move!.playerId)).toBe(false)
-    // 账本对得上：每家 = 原来的钱 + 卖人收入 − 买人支出
+    // 账本对得上：每家 = 原来的钱 + 卖人实收（扣 8% 团结税）− 买人支出
     for (const club of clubs) {
-      const received = all.filter((item) => item.sellerId === club.id).reduce((sum, item) => sum + item.amount, 0)
+      const received = all.filter((item) => item.sellerId === club.id).reduce((sum, item) => sum + applySolidarityTax(item.amount).net, 0)
       const paid = all.filter((item) => item.buyerId === club.id).reduce((sum, item) => sum + item.amount, 0)
       expect(club.state.economy.balance, club.name).toBe(balances.get(club.id)! + received - paid)
     }
+    expect(all.every((item) => (item.taxBurned ?? 0) === applySolidarityTax(item.amount).tax)).toBe(true)
     expect(aiBuysLeft(buyer.state, game.season.index)).toBeLessThan(AI_SEASON_BUY_LIMIT)
   })
 

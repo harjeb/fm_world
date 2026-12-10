@@ -1,13 +1,19 @@
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { recordTransfer } from './transfer-news.ts'
-import { caOf } from './ca.ts'
-import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, isFacilityAvailable, projectedRoundIncome } from './economy.ts'
+import { caCeilingOf, caOf } from './ca.ts'
+import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, isFacilityAvailable, payWageBill, projectedRoundIncome } from './economy.ts'
 import {
+  FFP_CHAMPIONS_TIER2_MAX,
+  FFP_SOFT_CAP,
   FFP_START_SEASON,
+  aiFfpAllowsSigning,
+  aiFfpBudgetCap,
+  aiSeasonTargetCapFromBalance,
   breakYouthLoyalty,
   computeRoundIncomeWithholding,
   createInitialFfpState,
   evaluateClubFfp,
+  isAITitlePushSeason,
   selectAIFfpCardPlan,
   settleRoundFfp,
 } from './ffp.ts'
@@ -19,11 +25,24 @@ import { keeperLoadoutFor, upgradeKeeperSignature } from './keeper-profiles.ts'
 import { isOnMarketToday } from './market-window.ts'
 import { scoutKeepsOnMarket } from './scouting.ts'
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
-import { wageForPlayer } from './wages.ts'
-import { attrHardLimit, attrMax, isMainAttr } from './scale.ts'
-import { cupCeilingBonusFromClaims } from './cup-rewards.ts'
-import { achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
-import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type GameState, type LegendBook, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
+import { rosterWageBill, wageForPlayer } from './wages.ts'
+import {
+  ATTR_BREAKTHROUGH_AMOUNT,
+  MAX_ATTR_BREAKTHROUGHS_PER_ATTR,
+  MAX_TOTAL_CEILING_BONUS,
+  attrHardLimit,
+  attrMax,
+  attrRating,
+  hiddenOverflowGain,
+  isMainAttr,
+  mainAttrsFor,
+  playerAttrBreakthroughCount,
+  playerEmbeddedCeilingBonus,
+} from './scale.ts'
+import { CUP_CEILING_BONUS, cupCeilingBonusFromClaims, effectiveClubCeilings } from './cup-rewards.ts'
+import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
+import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type FfpState, type GameState, type LegendBook, type LegendSkillId, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
+import type { SeasonCupId } from './season-cups.ts'
 import { FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { aiBuysLeft, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
@@ -31,7 +50,7 @@ import { aiAvailabilityFromGame } from './ai-competitiveness.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, type AIRecruitmentPriority } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
-import { shopCatalog } from './shop.ts'
+import { SHOP_BREAKTHROUGH_BOOK_ATTRS, SHOP_BREAKTHROUGH_BOOK_SEASON_CAP, shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
 import { CEILING_BREAK_GOLD_BONUS, LEGEND_SKILL_IDS } from './data/legend-skills.ts'
 import { PEAK_SKILLS } from './data/peak-skills.ts'
@@ -438,16 +457,27 @@ function clampAttrs(attrs: Attributes, gk: boolean, clubBonus = 0): void {
   }
 }
 
+function hasPlayerBreakthrough(
+  player?: Pick<Player, 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
+): boolean {
+  if (!player) return false
+  for (const v of Object.values(player.attrBreakthroughCounts ?? {})) if ((v ?? 0) > 0) return true
+  for (const v of Object.values(player.attrBreakthroughBonus ?? {})) if ((v ?? 0) > 0) return true
+  return false
+}
+
 function aiCardCeilingBonus(
   state: AIClubState,
   clubId?: string,
   skills?: readonly SkillId[],
   skillTiers?: Partial<Record<SkillId, SkillTier>>,
+  player?: Pick<Player, 'attrBreakthroughCounts' | 'attrBreakthroughBonus'>,
 ): number {
   const list: SkillId[] = skills ? [...skills] : []
   const skillBreak = legendValue({ skills: list, skillTiers }, 'lg_ceiling_break', CEILING_BREAK_GOLD_BONUS)
   const peakBreak = list.some((id) => Object.hasOwn(PEAK_SKILLS, id)) ? 50 : 0
-  return aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(clubId) + skillBreak + peakBreak
+  const playerBreak = hasPlayerBreakthrough(player) ? ATTR_BREAKTHROUGH_AMOUNT : 0
+  return aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(clubId) + skillBreak + peakBreak + playerBreak
 }
 
 /** 将 AI 球队中超限的培养卡、现役球员及新援（含《上限突破》回调与全上限奖励 +500 总封顶）夹回并重算卡评分。 */
@@ -537,7 +567,7 @@ export function equipAICards(state: AIClubState, players: Player[], clubId?: str
       continue
     }
     if (card.rating > current + 0.5) {
-      const clubBonus = aiCardCeilingBonus(state, clubId, card.skills ?? player.skills, card.skills ? card.skillTiers : player.skillTiers)
+      const clubBonus = aiCardCeilingBonus(state, clubId, card.skills ?? player.skills, card.skills ? card.skillTiers : player.skillTiers, player)
       for (const attr of ALL_ATTRIBUTES) player.attrs[attr] = card.attrs[attr] ?? player.attrs[attr]
       clampAttrs(player.attrs, player.positions.GK > 0, clubBonus)
       applyCardSkills(player, card)
@@ -562,6 +592,207 @@ export function equipAICards(state: AIClubState, players: Player[], clubId?: str
   return changed
 }
 
+/** 仅 AI 花钱加练配置（S5 起生效；区分普通蓄力队与冲冠专项队，严格限制单季次数与留底资金）。 */
+export const AI_PAID_TRAINING_CONFIG: Record<TierId, {
+  cost: number
+  minBalance: number
+  floor: number
+  maxPerSeason: number
+  titlePushCost: number
+  titlePushFloor: number
+  titlePushMaxPerSeason: number
+}> = {
+  champions: {
+    cost: 800_000,
+    minBalance: 90_000_000,
+    floor: 85_000_000,
+    maxPerSeason: 6,
+    titlePushCost: 1_000_000,
+    titlePushFloor: 25_000_000,
+    titlePushMaxPerSeason: 60,
+  },
+  division1: {
+    cost: 400_000,
+    minBalance: 45_000_000,
+    floor: 40_000_000,
+    maxPerSeason: 6,
+    titlePushCost: 500_000,
+    titlePushFloor: 18_000_000,
+    titlePushMaxPerSeason: 14,
+  },
+  division2: {
+    cost: 180_000,
+    minBalance: 15_000_000,
+    floor: 12_000_000,
+    maxPerSeason: 4,
+    titlePushCost: 180_000,
+    titlePushFloor: 12_000_000,
+    titlePushMaxPerSeason: 4,
+  },
+}
+
+/**
+ * AI 购入单属性上限突破书配置：
+ * - 严格对齐玩家商店限制：每赛季每种主属性（SHOP_BREAKTHROUGH_BOOK_ATTRS 共 12 种）至多购入 1 本（SHOP_BREAKTHROUGH_BOOK_SEASON_CAP = 1）；
+ * - 吃书后上限加成直接写入并永久绑定在该球员身上（player.ceilings / attrBreakthroughCounts / attrBreakthroughBonus），
+ *   同样受每名球员单项 2 次与全来源 +500 总上限封顶约束。
+ */
+export const AI_TITLE_PUSH_BREAKTHROUGH_CONFIG: Record<'champions' | 'division1', {
+  cost: number
+  floor: number
+  normalFloor: number
+  maxPerSeason: number
+  maxPerAttrPerSeason: number
+  maxPerRound: number
+}> = {
+  champions: {
+    cost: 1_800_000,
+    floor: 30_000_000,
+    normalFloor: 55_000_000,
+    maxPerSeason: SHOP_BREAKTHROUGH_BOOK_ATTRS.length * SHOP_BREAKTHROUGH_BOOK_SEASON_CAP,
+    maxPerAttrPerSeason: SHOP_BREAKTHROUGH_BOOK_SEASON_CAP,
+    maxPerRound: 2,
+  },
+  division1: {
+    cost: 1_200_000,
+    floor: 18_000_000,
+    normalFloor: 30_000_000,
+    maxPerSeason: SHOP_BREAKTHROUGH_BOOK_ATTRS.length * SHOP_BREAKTHROUGH_BOOK_SEASON_CAP,
+    maxPerAttrPerSeason: SHOP_BREAKTHROUGH_BOOK_SEASON_CAP,
+    maxPerRound: 1,
+  },
+}
+
+/** 仅 AI 冠联冲冠模式补齐成长类传奇书的配置（每季最多 1 本，且仅限常规传奇挑战池）。 */
+export const AI_TITLE_PUSH_BOOK_CONFIG = {
+  cost: 4_000_000,
+  floor: 45_000_000,
+  maxPerSeason: 1,
+  books: [
+    'lg_ceiling_break',
+    'lg_fast_learner',
+    'lg_drill_master',
+    'lg_technical_gift',
+    'lg_physical_gift',
+    'lg_match_ready',
+  ] as readonly LegendSkillId[],
+} as const
+
+function ensureAIFfpState(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  seasonIndex: number,
+  world?: Pick<WorldState, 'promotedToChampionsIds'>,
+): FfpState {
+  if (!state.ffp || state.ffp.seasonIndex !== seasonIndex) {
+    const prevRep = state.ffp?.repeaterSeasons ?? 0
+    const prevBalance = state.economy.balance
+    state.ffp = {
+      ...createInitialFfpState(seasonIndex, prevRep, Boolean(world?.promotedToChampionsIds?.includes(club.id))),
+      seasonStartBalance: prevBalance,
+      seasonTargetCap: aiSeasonTargetCapFromBalance(club.tier, prevBalance, prevRep),
+    }
+  } else if (state.ffp.seasonTargetCap === undefined) {
+    state.ffp.seasonStartBalance = state.economy.balance
+    state.ffp.seasonTargetCap = aiSeasonTargetCapFromBalance(club.tier, state.economy.balance, state.ffp.repeaterSeasons ?? 0)
+  }
+  return state.ffp
+}
+
+function ensureAIPaidInvestment(
+  state: AIClubState,
+  tier: TierId,
+  seasonIndex: number,
+  targetCap?: number,
+): NonNullable<AIClubState['paidInvestment']> {
+  if (!state.paidInvestment || state.paidInvestment.season !== seasonIndex) {
+    state.paidInvestment = {
+      season: seasonIndex,
+      paidTrainings: 0,
+      breakthroughs: 0,
+      breakthroughAttrsUsed: {},
+      booksBought: 0,
+      titlePush: isAITitlePushSeason(tier, targetCap),
+    }
+  } else {
+    state.paidInvestment.breakthroughAttrsUsed ??= {}
+    if (state.paidInvestment.titlePush === undefined && targetCap !== undefined) {
+      state.paidInvestment.titlePush = isAITitlePushSeason(tier, targetCap)
+    }
+  }
+  return state.paidInvestment
+}
+
+/**
+ * 评估 AI 俱乐部当前是否已出现「主力快摸到当前天花板、原因在于俱乐部上限不足（< +500）」的瓶颈，
+ * 并列出尚未获得过的杯赛上限目标（含未拿过的传奇杯彩书）与尚未解锁的成就上限目标，
+ * 供比赛轮换、赛中战术、买上限书与冲冠策略统一决策，避免 AI 傻傻卡在当前上限原地空转。
+ */
+export function evaluateAICeilingGoal(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam | undefined,
+  seasonIndex: number,
+): NonNullable<AIClubState['ceilingGoal']> {
+  const cupBonus = cupCeilingBonusFromClaims(state.cupCeilingClaims)
+  const achBonus = achievementCeilingBonusFromClaims(state.achievements?.claimed)
+  const coachBonus = legendCoachCeilingBonus(club.id)
+  const clubBonus = cupBonus + achBonus + coachBonus
+  const missingClubBonus = Math.max(0, MAX_TOTAL_CEILING_BONUS - clubBonus)
+
+  const targetCups: SeasonCupId[] = []
+  if (missingClubBonus > 0) {
+    if (cupBonus < CUP_CEILING_BONUS.cross && !state.cupCeilingClaims?.cross) targetCups.push('cross')
+    if (club.tier === 'champions' && cupBonus < CUP_CEILING_BONUS.champions && !state.cupCeilingClaims?.champions) targetCups.push('champions')
+    if (club.tier === 'division1' && cupBonus < CUP_CEILING_BONUS.league && !state.cupCeilingClaims?.league) targetCups.push('league')
+    if (club.tier === 'division2' && cupBonus < CUP_CEILING_BONUS.community && !state.cupCeilingClaims?.community) targetCups.push('community')
+  }
+  if (club.tier === 'champions' && !hasInventoryBookAtOrAbove(state.books, { id: 'lg_legend_star', tier: 'rainbow' })) {
+    targetCups.push('legend')
+  }
+
+  const claimed = state.achievements?.claimed ?? {}
+  const targetAchievements = missingClubBonus > 0
+    ? Object.keys(ACHIEVEMENT_CEILING_BONUSES).filter((id) => !claimed[id])
+    : []
+
+  let bottlenecked = false
+  if (missingClubBonus > 0 && team?.players?.length && team.lineup?.starters?.length) {
+    const starterIds = new Set(team.lineup.starters.map(s => s.playerId))
+    let totalStarters = 0
+    let nearCeiling = 0
+    for (let slot = 0; slot < team.players.length; slot++) {
+      const p = team.players[slot]
+      if (!starterIds.has(p.id)) continue
+      totalStarters++
+      const gk = p.positions.GK > 0
+      const card = state.cards[String(slot)]
+      const curAttrs = card?.attrs ?? p.attrs
+      const curCa = card ? card.rating : playerCa(p)
+      const skillBreak = gk
+        ? 0
+        : legendValue({ skills: [...(card?.skills ?? p.skills)], skillTiers: card ? card.skillTiers : p.skillTiers }, 'lg_ceiling_break', CEILING_BREAK_GOLD_BONUS)
+      const eff = effectiveClubCeilings(p, clubBonus, skillBreak, 2)
+      const mains = mainAttrsFor(gk)
+      const cappedMains = mains.filter((attr) => (eff[attr] - (curAttrs[attr] ?? 0)) <= 65).length
+      const effMaxCa = caCeilingOf(eff, gk)
+      if (cappedMains >= Math.ceil(mains.length * 0.65) || curCa >= effMaxCa - 240) {
+        nearCeiling++
+      }
+    }
+    bottlenecked = totalStarters > 0 && nearCeiling >= Math.ceil(totalStarters * 0.45)
+  }
+
+  return {
+    season: seasonIndex,
+    bottlenecked,
+    clubBonus,
+    missingClubBonus,
+    targetCups,
+    targetAchievements,
+  }
+}
+
 /** S5+ 按 FFP 预算目标对 AI 非核心/超帽替补降配白卡（保留 state.cards 成品卡不销毁）。 */
 export function applyAIFfpCardBudget(
   state: AIClubState,
@@ -574,9 +805,7 @@ export function applyAIFfpCardBudget(
   if (!team || !players?.length || seasonIndex < FFP_START_SEASON || club.tier === 'division2') {
     return { changed: false, evaluation: null }
   }
-  const ffp = (state.ffp && state.ffp.seasonIndex === seasonIndex)
-    ? state.ffp
-    : (state.ffp = createInitialFfpState(seasonIndex, state.ffp?.repeaterSeasons ?? 0))
+  const ffp = ensureAIFfpState(state, club, seasonIndex)
   const plan = selectAIFfpCardPlan({
     players,
     cardMap: state.cards,
@@ -619,7 +848,7 @@ function equipSlot(state: AIClubState, players: Player[], slot: number, clubId?:
   if (!player) return false
   const card = cardOf(state, slot, player)
   const current = playerCa(player)
-  const clubBonus = aiCardCeilingBonus(state, clubId, card.skills ?? player.skills, card.skills ? card.skillTiers : player.skillTiers)
+  const clubBonus = aiCardCeilingBonus(state, clubId, card.skills ?? player.skills, card.skills ? card.skillTiers : player.skillTiers, player)
   if (card.rating > current + 0.4) {
     for (const key of ALL_ATTRIBUTES) player.attrs[key] = card.attrs[key] ?? player.attrs[key]
     clampAttrs(player.attrs, player.positions.GK > 0, clubBonus)
@@ -734,10 +963,302 @@ export function aiTrainingPerDay(tier: TierId, rng: ReturnType<typeof derivedRng
 
 /* ------------------------------------------------------------------- 每轮推进 */
 
-export type AIAdvanceResult = { trained: number; upgrades: number }
+export type AIAdvanceResult = {
+  trained: number
+  upgrades: number
+  paidTrained?: number
+  paidTrainingSpent?: number
+  breakthroughs?: number
+  breakthroughSpent?: number
+  booksBought?: number
+}
 
 function aiTrainingCeilingBonus(state: AIClubState): number {
   return cupCeilingBonusFromClaims(state.cupCeilingClaims) + achievementCeilingBonusFromClaims(state.achievements?.claimed)
+}
+
+function trainAISlot(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  players: Player[] | undefined,
+  slot: number,
+  seasonIndex: number,
+  seed: number,
+  applyToTeam: boolean,
+  caFocus = false,
+): boolean {
+  if (slot < 0) return false
+  const base = players?.[slot]
+  if (!base) return false
+  const card = cardOf(state, slot, base)
+  const trainedPlayer = simulateAITrainingRound(
+    base,
+    seed,
+    state.economy,
+    seasonIndex,
+    aiTrainingCeilingBonus(state),
+    players,
+    state.books,
+    legendCoachForClub(club.id) ? club.id : undefined,
+    caFocus,
+  )
+  const rating = playerCa(trainedPlayer)
+  const trainedSkills = [...trainedPlayer.skills]
+  const trainedSkillTiers = trainedPlayer.skillTiers ? { ...trainedPlayer.skillTiers } : {}
+  const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers)
+  const oldSkillScore = aiSkillScore(card.skills ?? base.skills, card.skills ? card.skillTiers : base.skillTiers)
+  const betterRating = caFocus
+    ? (rating > card.rating + 12 || (rating > card.rating + 0.4 && (rating + newSkillScore * 0.5 >= card.rating + oldSkillScore * 0.5)))
+    : (rating > card.rating + 0.4 && (rating + newSkillScore >= card.rating + oldSkillScore))
+  const betterSkillsAtSameCa = rating >= card.rating - 0.4 && newSkillScore > oldSkillScore
+  const backfillLegacySkills = card.skills === undefined && newSkillScore > oldSkillScore
+  if (betterRating || betterSkillsAtSameCa) {
+    state.cards[String(slot)] = {
+      rating,
+      attrs: { ...trainedPlayer.attrs },
+      skills: trainedSkills,
+      skillTiers: trainedSkillTiers,
+      ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
+      owner: card.owner,
+    }
+    if (applyToTeam && players && equipSlot(state, players, slot, club.id)) return true
+  } else if (backfillLegacySkills) {
+    state.cards[String(slot)] = {
+      ...card,
+      skills: trainedSkills,
+      skillTiers: trainedSkillTiers,
+      ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
+    }
+    if (applyToTeam && players && equipSlot(state, players, slot, club.id)) return true
+  }
+  return false
+}
+
+function totalBreakthroughsUsed(player: Pick<Player, 'attrBreakthroughCounts'>): number {
+  let sum = 0
+  for (const v of Object.values(player.attrBreakthroughCounts ?? {})) sum += Math.max(0, Math.floor(v ?? 0))
+  return sum
+}
+
+/**
+ * AI 购入并使用 1 本主属性上限突破书：
+ * - 与玩家商店完全同权：同一赛季内每种主属性（SHOP_BREAKTHROUGH_BOOK_ATTRS）至多购入 1 本；
+ * - 吃书后的 +100 上限直接写入并永久绑定到该球员对象上（ceilings / attrBreakthroughCounts / attrBreakthroughBonus）；
+ * - 严格遵守每名球员单项 2 次与全来源 +500 总上限封顶规则。
+ */
+function applyAITitlePushBreakthrough(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam,
+  inv: NonNullable<AIClubState['paidInvestment']>,
+): AttrKey | null {
+  const clubAndCoachBonus = aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(club.id)
+  if (clubAndCoachBonus >= MAX_TOTAL_CEILING_BONUS) return null
+  const attrsUsed = (inv.breakthroughAttrsUsed ??= {})
+  const starterIds = new Set(team.lineup.starters.map(s => s.playerId))
+  const ordered = [...team.players]
+    .sort((a, b) => {
+      const aStart = starterIds.has(a.id) ? 1 : 0
+      const bStart = starterIds.has(b.id) ? 1 : 0
+      if (aStart !== bStart) return bStart - aStart
+      const btDiff = totalBreakthroughsUsed(a) - totalBreakthroughsUsed(b)
+      if (btDiff !== 0) return btDiff
+      const sa = (isRealStar(a) ? 600 : 0) + ((a.age ?? 25) <= 28 ? 300 : 0) + originalCa(a)
+      const sb = (isRealStar(b) ? 600 : 0) + ((b.age ?? 25) <= 28 ? 300 : 0) + originalCa(b)
+      return sb - sa
+    })
+  for (const player of ordered) {
+    const gk = player.positions.GK > 0
+    let bestAttr: AttrKey | null = null
+    let bestUsed = Infinity
+    let bestRoom = 0
+    for (const attr of mainAttrsFor(gk)) {
+      if (!SHOP_BREAKTHROUGH_BOOK_ATTRS.includes(attr)) continue
+      if ((attrsUsed[attr] ?? 0) >= SHOP_BREAKTHROUGH_BOOK_SEASON_CAP) continue
+      const used = playerAttrBreakthroughCount(player, attr)
+      if (used >= MAX_ATTR_BREAKTHROUGHS_PER_ATTR) continue
+      const hard = attrHardLimit(attr, gk)
+      const raw = player.ceilings?.[attr]
+      const personal = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
+      if (personal >= hard) continue
+      const embedded = playerEmbeddedCeilingBonus(player, attr, personal)
+      const room = MAX_TOTAL_CEILING_BONUS - clubAndCoachBonus - embedded
+      if (room <= 0) continue
+      const effGain = Math.min(ATTR_BREAKTHROUGH_AMOUNT, hard - personal, room)
+      if (effGain <= 0) continue
+      if (used < bestUsed || (used === bestUsed && effGain > bestRoom)) {
+        bestAttr = attr
+        bestUsed = used
+        bestRoom = effGain
+      }
+    }
+    if (!bestAttr) continue
+    const hard = attrHardLimit(bestAttr, gk)
+    const raw = player.ceilings?.[bestAttr]
+    const before = Number.isFinite(raw) && raw > 0 ? Math.min(raw, hard) : hard
+    const amount = Math.min(ATTR_BREAKTHROUGH_AMOUNT, hard - before)
+    const prevEmbedded = playerEmbeddedCeilingBonus(player, bestAttr, before)
+    player.ceilings = { ...player.ceilings, [bestAttr]: Math.min(hard, before + amount) }
+    player.attrBreakthroughCounts = { ...player.attrBreakthroughCounts, [bestAttr]: bestUsed + 1 }
+    player.attrBreakthroughBonus = { ...player.attrBreakthroughBonus, [bestAttr]: prevEmbedded + amount }
+    attrsUsed[bestAttr] = (attrsUsed[bestAttr] ?? 0) + 1
+    return bestAttr
+  }
+  return null
+}
+
+/** 冲冠模式（仅冠联）：采购一本尚未拥有的成长类传奇书，提升冲冠 CA 特训转化效率（每季最多 1 本）。 */
+function buyAITitlePushBook(state: AIClubState): boolean {
+  const existing = (state.books ??= [])
+  for (const id of AI_TITLE_PUSH_BOOK_CONFIG.books) {
+    const book: LegendBook = { id, tier: 'rainbow' }
+    if (hasInventoryBookAtOrAbove(existing, book)) continue
+    storeInventoryBook(existing, book)
+    return true
+  }
+  return false
+}
+
+/**
+ * 计算某张 AI 卡在合法有效上限（effectiveClubCeilings）内的专项加练打磨目标上限：
+ * - 主属性严格不超合法有效上限（受 +500 总上限与 2000 硬顶约束）；
+ * - 隐藏属性在专项加练中至多打磨到 min(个人有效上限, 34/28)，不突破任何规则上限。
+ */
+function paidPolishEffectiveCeilings(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  player: Player,
+  card: AICard,
+): Attributes {
+  const gk = player.positions.GK > 0
+  const clubAndCoachBonus = aiTrainingCeilingBonus(state) + legendCoachCeilingBonus(club.id)
+  const cardSkills = card.skills ?? player.skills
+  const cardSkillTiers = card.skills ? card.skillTiers : player.skillTiers
+  const skillBreak = gk
+    ? 0
+    : legendValue({ skills: [...cardSkills], skillTiers: cardSkillTiers }, 'lg_ceiling_break', CEILING_BREAK_GOLD_BONUS)
+  return effectiveClubCeilings(player, clubAndCoachBonus, skillBreak, 2)
+}
+
+function paidPolishRoom(
+  player: Player,
+  card: AICard,
+  eff: Attributes,
+  intense: boolean,
+): { room: number; hardCap: number; effMaxCa: number; needsBaseRoll: boolean } {
+  const gk = player.positions.GK > 0
+  const hardCap = gk ? 1520 : 1900
+  const effMaxCa = caCeilingOf(eff, gk)
+  const targetMax = Math.min(effMaxCa, hardCap)
+  const hiddenCap = intense ? 36 : 26
+  const mains = new Set(mainAttrsFor(gk))
+  // 估算按当前打磨规则（隐藏属性封顶 36/26）能达到的实际理论 CA 上限
+  const polishCeilingAttrs = { ...card.attrs }
+  for (const attr of ALL_ATTRIBUTES) {
+    const cap = mains.has(attr) ? eff[attr] : Math.min(eff[attr], hiddenCap)
+    if (cap > (polishCeilingAttrs[attr] ?? 0)) polishCeilingAttrs[attr] = cap
+  }
+  const polishMaxCa = Math.min(targetMax, caOf(polishCeilingAttrs, gk))
+  const room = Math.max(0, polishMaxCa - card.rating)
+  const needsBaseRoll = card.rating < Math.min(effMaxCa - 360, gk ? 950 : 1280)
+  return { room, hardCap, effMaxCa, needsBaseRoll }
+}
+
+/** 挑当前最值得花钱加练/打磨的 1 个槽位：首发绝对优先，并优先补齐仍有最大合法 CA 提升空间的短板主力。 */
+function pickBestPaidTrainingSlot(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  team: AITeam,
+  titlePush: boolean,
+): number {
+  const starterIds = new Set(team.lineup.starters.map(s => s.playerId))
+  const minRoom = titlePush ? 12 : 45
+  let bestSlot = -1
+  let bestScore = -Infinity
+  for (let slot = 0; slot < team.players.length; slot++) {
+    const p = team.players[slot]
+    const card = cardOf(state, slot, p)
+    const eff = paidPolishEffectiveCeilings(state, club, p, card)
+    const { room, needsBaseRoll } = paidPolishRoom(p, card, eff, titlePush)
+    if (!needsBaseRoll && room < minRoom) continue
+    const isStarter = starterIds.has(p.id)
+    // 非冲冠模式不浪费钱打磨替补；冲冠模式首发绝对优先
+    if (!titlePush && !isStarter) continue
+    const score = (isStarter ? 100_000 : 0)
+      + (needsBaseRoll ? 4_000 : 0)
+      + room * 15
+      + (isRealStar(p) ? 600 : 0)
+      + originalCa(p)
+    if (score > bestScore) {
+      bestScore = score
+      bestSlot = slot
+    }
+  }
+  return bestSlot
+}
+
+/**
+ * 花钱加练执行器：
+ * - 若该球员尚无成熟培养卡（如新援白卡），先跑一轮完整 50 时段培养出带技能的底卡；
+ * - 若已有成熟培养卡，则在严格不超合法上限（effectiveClubCeilings）的前提下，花钱打磨其短板主属性与隐藏属性，
+ *   让冲冠队的资金投入真正转化为可见、稳定的 CA 提升，而不是反复重掷同一条 50 时段随机分布。
+ */
+function runAIPaidTrainingSession(
+  state: AIClubState,
+  club: Pick<WorldClub, 'id' | 'tier'>,
+  players: Player[],
+  slot: number,
+  seasonIndex: number,
+  seed: number,
+  intense: boolean,
+): boolean {
+  const base = players[slot]
+  if (!base) return false
+  const card = cardOf(state, slot, base)
+  const eff = paidPolishEffectiveCeilings(state, club, base, card)
+  const { room, hardCap, needsBaseRoll } = paidPolishRoom(base, card, eff, intense)
+  if (needsBaseRoll) {
+    return trainAISlot(state, club, players, slot, seasonIndex, seed, true, intense)
+  }
+  if (room < 1 || card.rating >= hardCap) return false
+
+  const gk = base.positions.GK > 0
+  const mains = new Set(mainAttrsFor(gk))
+  const hiddenCap = intense ? 36 : 26
+  const nextAttrs: Attributes = { ...card.attrs }
+  const picks: { attr: AttrKey; gain: number; delta: number }[] = []
+  for (const attr of ALL_ATTRIBUTES) {
+    const isMain = mains.has(attr)
+    const cap = isMain ? eff[attr] : Math.min(eff[attr], hiddenCap)
+    if (!(cap > 0)) continue
+    const cur = nextAttrs[attr] ?? 0
+    const attrRoom = Math.max(0, cap - cur)
+    if (attrRoom < (isMain ? 4 : 0.15)) continue
+    const step = isMain ? (intense ? 120 : 60) : (intense ? 3.0 : 1.4)
+    const rawGain = isMain ? step : hiddenOverflowGain(attr, cur, step, gk)
+    const gain = Math.min(attrRoom, rawGain)
+    const r0 = attrRating(attr, cur, gk) / 100
+    const r1 = attrRating(attr, cur + gain, gk) / 100
+    const delta = Math.max(0, r1 * r1 - r0 * r0)
+    if (delta > 0) picks.push({ attr, gain, delta })
+  }
+  if (!picks.length) return false
+  picks.sort((a, b) => b.delta - a.delta)
+  const take = intense ? 6 : 3
+  for (const item of picks.slice(0, take)) {
+    const isMain = mains.has(item.attr)
+    const cap = isMain ? eff[item.attr] : Math.min(eff[item.attr], hiddenCap)
+    nextAttrs[item.attr] = Math.min(cap, Math.round(((nextAttrs[item.attr] ?? 0) + item.gain) * 10) / 10)
+  }
+  const nextRating = playerCa({ attrs: nextAttrs, positions: base.positions })
+  if (nextRating <= card.rating + 0.5) return false
+  state.cards[String(slot)] = {
+    ...card,
+    rating: nextRating,
+    attrs: nextAttrs,
+    owner: card.owner,
+  }
+  return equipSlot(state, players, slot, club.id)
 }
 
 /**
@@ -769,21 +1290,27 @@ export function advanceAIClub(
   let equipped = !!players?.length && applyToTeam && equipAICards(state, players, club.id)
 
   const grossPerRound = projectedRoundIncome(state.economy, club.tier)
+  const wagePerRound = seasonIndex > 1 && applyToTeam && players?.length ? rosterWageBill(players) : 0
+  const creditGrossAndPayWages = () => {
+    for (let step = 0; step < rounds; step++) {
+      state.economy.balance += grossPerRound
+      if (wagePerRound > 0) payWageBill(state.economy, wagePerRound)
+    }
+  }
   const useFfp = seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1') && !!players?.length && applyToTeam
   if (useFfp) {
-    if (!state.ffp || state.ffp.seasonIndex !== seasonIndex) {
-      const prevRep = state.ffp?.repeaterSeasons ?? 0
-      state.ffp = createInitialFfpState(seasonIndex, prevRep, Boolean(world?.promotedToChampionsIds?.includes(club.id)))
-    }
+    const ffp = ensureAIFfpState(state, club, seasonIndex, world)
     const { evaluation } = applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex)
+    const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp)
     if (evaluation) {
       for (let step = 0; step < rounds; step++) {
         const r = Math.min(38, Math.max(1, roundIndex - rounds + 1 + step))
-        const { withheld, netIncome } = computeRoundIncomeWithholding(evaluation, state.ffp, r, grossPerRound)
+        const { withheld, netIncome } = computeRoundIncomeWithholding(evaluation, ffp, r, grossPerRound)
         state.economy.balance += netIncome
+        if (wagePerRound > 0) payWageBill(state.economy, wagePerRound)
         state.economy.lastFfpRevenueWithheld = withheld
         const entry = settleRoundFfp({
-          ffp: state.ffp,
+          ffp,
           economy: state.economy,
           evaluation,
           round: r,
@@ -794,7 +1321,14 @@ export function advanceAIClub(
           ;(world.ffpDeductionsByClub ??= {})[club.id] = entry.pointsDeducted
         }
       }
-      if (evaluation.tierLevel >= 2 || state.economy.balance < profile.reserve * 1.5) {
+      if (
+        evaluation.tierLevel >= 4
+        || evaluation.totalCapHit > Math.max(budgetCap, FFP_CHAMPIONS_TIER2_MAX)
+        || (evaluation.tierLevel >= 2 && state.economy.balance < 30_000_000)
+        || state.economy.balance < profile.reserve * 1.5
+        || (state.economy.ffpTaxArrears ?? 0) > 0
+        || (state.economy.wageArrears ?? 0) > 0
+      ) {
         const starterIds = new Set(team?.lineup.starters.map(s => s.playerId) ?? [])
         const sortedIds = evaluation.players
           .filter(item => !starterIds.has(item.playerId) && !item.homegrownLoyaltyDiscount)
@@ -807,11 +1341,11 @@ export function advanceAIClub(
         delete state.fireSalePlayerIds
       }
     } else {
-      state.economy.balance += grossPerRound * rounds
+      creditGrossAndPayWages()
     }
   } else {
-    // 收入：和玩家同一套公式（基本收入 + 球迷 + 设施 + 级别转播分成），按轮结算。
-    state.economy.balance += grossPerRound * rounds
+    // 收入：和玩家同一套公式（基本收入 + 球迷 + 设施 + 级别转播分成），按轮结算，并从 S2 起按实发周薪扣款。
+    creditGrossAndPayWages()
   }
   state.economy.fans = Math.min(fanCapForSeason(seasonIndex), Math.round(state.economy.fans * (1 + 0.006 * rounds)))
 
@@ -824,52 +1358,105 @@ export function advanceAIClub(
   let trained = 0
   for (let step = 0; step < sessions; step++) {
     const slot = pickSlot(state, players)
-    if (slot < 0) break
-    const base = players?.[slot]
-    // 没有当季名单（其他分区）就不练：账本里的卡等下赛季随名单重建，免得把 GK 属性练到场上球员身上。
-    if (!base) break
-    const card = cardOf(state, slot, base)
-    // 真实培养：从原始属性开始跑完当季培养时段（30 / 40 / 50）、6 名正常陪练、商店技能书、事件与周一交流赛技能学习。
-    const trainedPlayer = simulateAITrainingRound(
-      base,
-      splitSeed(seed, `program-${state.trained}-${slot}`),
-      state.economy,
-      seasonIndex,
-      aiTrainingCeilingBonus(state),
-      players,
-      state.books,
-      legendCoachForClub(club.id) ? club.id : undefined,
-    )
+    if (slot < 0 || !players?.[slot]) break
+    if (trainAISlot(state, club, players, slot, seasonIndex, splitSeed(seed, `program-${state.trained}-${slot}`), applyToTeam)) {
+      equipped = true
+    }
     state.trained += 1
     trained += 1
-    const rating = playerCa(trainedPlayer)
-    const trainedSkills = [...trainedPlayer.skills]
-    const trainedSkillTiers = trainedPlayer.skillTiers ? { ...trainedPlayer.skillTiers } : {}
-    const newSkillScore = aiSkillScore(trainedSkills, trainedSkillTiers)
-    const oldSkillScore = aiSkillScore(card.skills ?? base.skills, card.skills ? card.skillTiers : base.skillTiers)
-    const betterRating = rating > card.rating + 0.4 && (rating + newSkillScore >= card.rating + oldSkillScore)
-    const betterSkillsAtSameCa = rating >= card.rating - 0.4 && newSkillScore > oldSkillScore
-    const backfillLegacySkills = card.skills === undefined && newSkillScore > oldSkillScore
-    if (betterRating || betterSkillsAtSameCa) {
-      state.cards[String(slot)] = {
-        rating,
-        attrs: { ...trainedPlayer.attrs },
-        skills: trainedSkills,
-        skillTiers: trainedSkillTiers,
-        ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
-        owner: card.owner,
+  }
+
+  // 更新 AI 对当前「上限瓶颈」与未获得杯赛/成就上限目标的自我感知（每轮刷新，供赛前轮换、赛中战术与买书决策共享）
+  if (applyToTeam && team && players?.length) {
+    state.ceilingGoal = evaluateAICeilingGoal(state, club, team, seasonIndex)
+  }
+
+  // S5+ AI 专项 CA 投入（限额花钱加练 + 与玩家同权的单季每项 1 本属性突破书 + 冲冠成长书投入）：
+  // 1) 非冲冠队受严格单季加练上限与较高现金留底约束，避免盲目烧干余粮；
+  // 2) 当 AI 意识到主力快触当前上限且俱乐部上限 < +500（bottlenecked）或进入冲冠模式时，会按与玩家完全一致的限额采购属性突破书（永久绑定球员）；
+  // 3) 进入「冲冠 / 冲超模式」的富豪队把资金集中投向核心首发的 CA 专项打磨，真正靠战力冲冠并承接 FFP 2–3 档。
+  let paidTrained = 0
+  let paidTrainingSpent = 0
+  let breakthroughs = 0
+  let breakthroughSpent = 0
+  let booksBought = 0
+  if (seasonIndex >= FFP_START_SEASON && applyToTeam && team && players?.length) {
+    const paidCfg = AI_PAID_TRAINING_CONFIG[club.tier] ?? AI_PAID_TRAINING_CONFIG.division2
+    const activeBudgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, state.ffp)
+    const inv = ensureAIPaidInvestment(state, club.tier, seasonIndex, state.ffp?.seasonTargetCap ?? activeBudgetCap)
+    const titlePush = Boolean(inv.titlePush) && activeBudgetCap > (FFP_SOFT_CAP[club.tier] ?? FFP_SOFT_CAP.division2)
+    const ceilingBottlenecked = Boolean(state.ceilingGoal?.bottlenecked)
+    const upgradeBaseFloor = aiUpgradeFloor(state, club.tier, seasonIndex, players.length) + Math.max(0, committed)
+    const ffpNow = useFfp
+      ? evaluateClubFfp({ players, tier: club.tier, seasonIndex, round: roundIndex, clubId: club.id, isAI: true, ffp: state.ffp, lineup: team.lineup })
+      : null
+    const belowTargetCap = !ffpNow || ffpNow.totalCapHit < activeBudgetCap * 0.97
+
+    // 2a. 冠联冲冠队或上限受限的富豪冠联队：每季至多补齐 1 本常规成长类传奇书（含《上限突破》），提高特训 CA 转化率
+    if (
+      (titlePush || (ceilingBottlenecked && state.economy.balance >= 75_000_000))
+      && club.tier === 'champions'
+      && belowTargetCap
+      && (inv.booksBought ?? 0) < AI_TITLE_PUSH_BOOK_CONFIG.maxPerSeason
+    ) {
+      const bookFloor = Math.max(AI_TITLE_PUSH_BOOK_CONFIG.floor, upgradeBaseFloor)
+      if (state.economy.balance - AI_TITLE_PUSH_BOOK_CONFIG.cost >= bookFloor && buyAITitlePushBook(state)) {
+        state.economy.balance -= AI_TITLE_PUSH_BOOK_CONFIG.cost
+        inv.booksBought = (inv.booksBought ?? 0) + 1
+        booksBought += 1
+        paidTrainingSpent += AI_TITLE_PUSH_BOOK_CONFIG.cost
       }
-      // 按名单下标装这个槽位自己的卡（不能拿一个人当 0 号槽位去套）。
-      if (applyToTeam && players && equipSlot(state, players, slot, club.id)) equipped = true
-    } else if (backfillLegacySkills) {
-      // 老账本无技能字段的旧卡：保留高 CA 属性，补上本轮真实培养学到的技能。
-      state.cards[String(slot)] = {
-        ...card,
-        skills: trainedSkills,
-        skillTiers: trainedSkillTiers,
-        ...(trainedPlayer.routeId ? { routeId: trainedPlayer.routeId } : {}),
+    }
+
+    // 2b. 冠联/甲级（冲冠队或已察觉上限瓶颈的球队）：按与玩家完全一致的「每季每种主属性限 1 本」购入属性突破书并绑定到核心球员
+    if ((titlePush || ceilingBottlenecked) && belowTargetCap && (club.tier === 'champions' || club.tier === 'division1')) {
+      const btCfg = AI_TITLE_PUSH_BREAKTHROUGH_CONFIG[club.tier]
+      const btFloor = Math.max(titlePush ? btCfg.floor : btCfg.normalFloor, upgradeBaseFloor)
+      const btRemaining = Math.max(0, btCfg.maxPerSeason - inv.breakthroughs)
+      const btBudget = Math.min(btRemaining, rounds * btCfg.maxPerRound)
+      for (let bStep = 0; bStep < btBudget; bStep++) {
+        if (state.economy.balance - btCfg.cost < btFloor) break
+        if (!applyAITitlePushBreakthrough(state, club, team, inv)) break
+        state.economy.balance -= btCfg.cost
+        inv.breakthroughs += 1
+        breakthroughs += 1
+        breakthroughSpent += btCfg.cost
       }
-      if (applyToTeam && players && equipSlot(state, players, slot, club.id)) equipped = true
+    }
+
+    // 2c. 限额且首发优先的花钱加练/专项打磨（每步动态核对 FFP 上限，达到目标档位即停手）
+    const sessionCost = titlePush ? paidCfg.titlePushCost : paidCfg.cost
+    const seasonMax = titlePush ? paidCfg.titlePushMaxPerSeason : paidCfg.maxPerSeason
+    const seasonRemaining = Math.max(0, seasonMax - inv.paidTrainings)
+    const perRoundCap = titlePush && club.tier === 'champions' ? 3 : 1
+    const maxPaid = Math.min(rounds * perRoundCap, seasonRemaining, 10)
+    const cashFloor = Math.max(titlePush ? paidCfg.titlePushFloor : paidCfg.floor, upgradeBaseFloor)
+    const minBalTrigger = titlePush ? cashFloor + sessionCost : paidCfg.minBalance
+    if (maxPaid > 0 && belowTargetCap && state.economy.balance >= minBalTrigger && state.economy.balance - sessionCost >= cashFloor) {
+      for (let pStep = 0; pStep < maxPaid; pStep++) {
+        if (state.economy.balance - sessionCost < cashFloor) break
+        if (useFfp && pStep > 0) {
+          const liveFfp = evaluateClubFfp({ players, tier: club.tier, seasonIndex, round: roundIndex, clubId: club.id, isAI: true, ffp: state.ffp, lineup: team.lineup })
+          if (liveFfp.totalCapHit >= activeBudgetCap * 0.97) break
+        }
+        const slot = pickBestPaidTrainingSlot(state, club, team, titlePush)
+        if (slot < 0) break
+        const upgraded = runAIPaidTrainingSession(
+          state,
+          club,
+          players,
+          slot,
+          seasonIndex,
+          splitSeed(seed, `paid-program-${seasonIndex}-${roundIndex}-${pStep}-${slot}`),
+          titlePush,
+        )
+        if (!upgraded) break
+        state.economy.balance -= sessionCost
+        inv.paidTrainings += 1
+        paidTrainingSpent += sessionCost
+        paidTrained += 1
+        equipped = true
+      }
     }
   }
   if (applyToTeam && team && seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1')) {
@@ -889,7 +1476,13 @@ export function advanceAIClub(
     if (upgradeOneFacility(state, facilities, floor) === 0) break
     upgrades += 1
   }
-  return { trained, upgrades }
+  return {
+    trained,
+    upgrades,
+    ...(paidTrained > 0 ? { paidTrained, paidTrainingSpent } : paidTrainingSpent > 0 ? { paidTrainingSpent } : {}),
+    ...(breakthroughs > 0 ? { breakthroughs, breakthroughSpent } : {}),
+    ...(booksBought > 0 ? { booksBought } : {}),
+  }
 }
 
 /**
@@ -1186,13 +1779,18 @@ export function aiTransferCashBudget(state: AIClubState, tier: TierId, committed
   return depth?.missing ? Math.floor(spendable / depth.missing) : Math.floor(spendable * 0.65)
 }
 
-/** 单笔 AI 报价的统一双重硬上限：可用资金 65% 与 身价 × 级别溢价 × 2 取小。 */
+/** 单笔 AI 报价的统一双重硬上限：可用资金 65% 与 身价 × 级别溢价 × 2 × FFP 冲档倍率 取小。 */
 export function aiMaxBid(state: AIClubState, tier: TierId, value: number, committed = 0): number {
   if (!(value > 0)) return 0
   const profile = TIER_PROFILE[tier] ?? TIER_PROFILE.division2
   const spendable = state.economy.balance - profile.reserve - Math.max(0, committed)
   if (spendable <= 0) return 0
-  return Math.floor(Math.min(spendable * 0.65, value * profile.overpay * 2))
+  const targetCap = state.ffp?.seasonTargetCap
+  const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
+  const bidScale = targetCap !== undefined && targetCap > softCap
+    ? (targetCap >= softCap * 1.70 ? 1.28 : targetCap >= softCap * 1.35 ? 1.18 : 1.08)
+    : 1
+  return Math.floor(Math.min(spendable * 0.65, value * profile.overpay * 2 * bidScale))
 }
 
 /** 去除培养卡后的基础 CA；补位、挖人、报价、竞拍和自由签约共用。 */
@@ -1224,6 +1822,7 @@ export function aiBidFor(input: AIBidInput): number | null {
   if (spendable < minimum) return null
 
   const fillsGap = input.priority === 'starter' || input.priority === 'backup' || (!input.priority && !!input.depth?.improves(player))
+  if ((state.economy.wageArrears ?? 0) > 0 && !fillsGap && minimum > 500_000) return null
   if (!input.priority && input.depth?.missing && !fillsGap) return null
 
   const hardCap = aiMaxBid(state, tier, value, committed)
@@ -1339,22 +1938,23 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews' | 'transfe
   const holds = aiOfferCommitments({ roster: game.roster ?? [], transferOffers: game.transferOffers }, 'local', now)
   const taken = new Set<string>()
   let signed = 0
-  // 轮换先选的球队，S5 起单轮全服自由市场抢人封顶 2 名防刷光高潜。
+  // 轮换先选的球队，S5 起放宽自由市场抢人到每轮 6 名，兼顾市场流动与防一次抽空高潜。
   const start = derivedRng(game.seed, 'free-buyers', round).int(game.aiTeams.length)
   for (let i = 0; i < game.aiTeams.length; i++) {
-    if (season >= FFP_START_SEASON && signed >= 2) break
+    if (season >= FFP_START_SEASON && signed >= 6) break
     const club = game.aiTeams[(start + i) % game.aiTeams.length], state = game.aiClubs[club.id]
-    if (!state || (state.ffp?.history.at(-1)?.tierLevel ?? 0) >= 4) continue
+    if (!state) continue
     const tier = club.tier ?? 'division2'
     const availability = aiAvailabilityFromGame(game, club, now)
     const commitments = holds.filter(item => item.clubId === club.id)
     for (;;) {
-      if (season >= FFP_START_SEASON && signed >= 2) break
+      if (season >= FFP_START_SEASON && signed >= 6) break
       const context = aiRecruitmentContext({ team: club, state, season, settledRound: round, now, availability, commitments })
       if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) break
       const pick = rankAIRecruitmentCandidates(context, targets.filter(({ player }) => !taken.has(player.id)))
         .find(({ candidate: { player, price }, priority }) => {
           if (season >= FFP_START_SEASON) {
+            if (!aiFfpAllowsSigning(state, player, priority === 'starter' || priority === 'backup')) return false
             const demands = negotiationDemands({ seed: game.seed, world: game.world, season: { index: season } as GameState['season'] }, player)
             if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[tier]) return false
           }

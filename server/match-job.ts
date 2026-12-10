@@ -61,6 +61,8 @@ export type LockedTeam = {
   satisfactionEffects?: Readonly<Record<string, import('../src/game/satisfaction-effects.ts').SatisfactionMatchEffect>>
   /** 锁阵时冻结的定位球 v2 方案。 */
   setPieceRoutines?: import('../src/game/set-piece-routines.ts').SetPieceRoutines
+  /** 锁阵时冻结的 AI 追逐未解锁杯赛/成就上限意图。 */
+  aiCeilingChase?: import('../src/game/types.ts').AICeilingChase
 }
 export type MatchJob = {
   id: string
@@ -144,6 +146,7 @@ export function computeMatchJobWithTrace(
       tacticsStage: locked.tacticsStage,
       injured,
       aiCoach: !!(locked.ai || locked.aiTakeover),
+      ...(locked.aiCeilingChase ? { aiCeilingChase: { ...locked.aiCeilingChase } } : {}),
       preserveLineupTactics: !!locked.aiTakeover || !!job.classicFixtureId,
       // 旧任务没有 lineupLocked，保持旧行为；新任务的最终首发已由 scheduler 修好。
       repairLineup: false,

@@ -12,7 +12,10 @@ import { OFFER_OUT_COOLDOWN_MS, TRANSFER_SOLIDARITY_TAX_RATE, antiFlipCapForPlay
 import { STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP } from '../src/game/style-imprint.ts'
 import { negotiationDemands } from '../src/game/negotiation.ts'
 import { listPlayer, renewContract, settleMarket } from '../src/game/market.ts'
-import { generateAIOffers, localMarketClubs, respondToOffer } from '../src/game/transfers.ts'
+import { costAttrs, caOf } from '../src/game/ca.ts'
+import { isMainAttr } from '../src/game/scale.ts'
+import { refreshAILineup } from '../src/game/squad.ts'
+import { aiPoachRound, generateAIOffers, localMarketClubs, respondToOffer } from '../src/game/transfers.ts'
 import {
   BOSMAN_MIN_AGE,
   BOSMAN_OPEN_ROUND,
@@ -43,7 +46,7 @@ import {
   runAIBosmanTargetsOnPlayer,
   settleSeasonTransferLedger,
 } from '../src/game/transfer-contracts-loans.ts'
-import { FFP_START_SEASON, isLoyalHomegrown } from '../src/game/ffp.ts'
+import { FFP_SOFT_CAP, FFP_START_SEASON, evaluateClubFfp, isLoyalHomegrown } from '../src/game/ffp.ts'
 
 describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借', () => {
   it('有界加法估值：表现 [-20%,+15%] + 烙印 +3%/+6% + 合同年 -20%，上限封顶 1.20× 真球星 / 1.00× 非球星', () => {
@@ -321,5 +324,131 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
       game.transferLedger?.preContracts.some(pc => pc.playerId === expiringOwn.id && pc.fromClubId === 'player')
       || clubs.some(c => c.team.players.length > 0),
     ).toBe(true)
+  })
+
+  it('S5 AI 续约随 CA 成长定价且受 FFP 约束，AI 互挖尊重级别意愿并保护非危机在约核心球星', () => {
+    const game = createWorldGame(609)
+    game.season.index = game.world!.seasonIndex = FFP_START_SEASON
+    const clubs = localMarketClubs(game, 100_000)
+    const renewClub = clubs[0]
+    renewClub.tier = 'champions'
+    renewClub.state.economy.balance = 20_000_000
+    const starSeed = PLAYER_SEEDS.find(s => s.tier === 3 && s.pos === 'ST') ?? PLAYER_SEEDS.find(s => s.pos === 'ST')!
+    const starStarter = createPlayerFromSeed(starSeed)
+    starStarter.age = 24
+    starStarter.contract = { clubId: renewClub.id, wage: 10_000, expiresSeason: FFP_START_SEASON }
+    for (const key of costAttrs(false)) {
+      if (isMainAttr(key, false)) starStarter.attrs[key] = 1600
+    }
+    renewClub.team.players = [starStarter, ...renewClub.team.players.slice(0, 23)]
+    refreshAILineup(renewClub.team)
+    aiRenewContractsRound([renewClub], FFP_START_SEASON, 14)
+    expect(starStarter.contract!.expiresSeason).toBeGreaterThan(FFP_START_SEASON)
+    expect(starStarter.contract!.wage).toBeGreaterThan(12_000)
+
+    // AI 俱乐部贴近 FFP 软帽时不再把到期替补强行高薪续爆红线
+    const tightClub = clubs[1]
+    tightClub.tier = 'champions'
+    tightClub.state.economy.balance = 10_000_000
+    for (const p of tightClub.team.players) {
+      p.contract = { clubId: tightClub.id, wage: 30_000, expiresSeason: FFP_START_SEASON + 2 }
+    }
+    const tightSub = tightClub.team.players.find(p => !tightClub.team.lineup.starters.some(s => s.playerId === p.id))!
+    tightSub.contract = { clubId: tightClub.id, wage: 40_000, expiresSeason: FFP_START_SEASON }
+    for (const key of costAttrs(tightSub.positions.GK > 0)) {
+      if (isMainAttr(key, tightSub.positions.GK > 0)) tightSub.attrs[key] = 1650
+    }
+    aiRenewContractsRound([tightClub], FFP_START_SEASON, 14)
+    const tightEval = evaluateClubFfp({
+      players: tightClub.team.players, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 14,
+      clubId: tightClub.id, isAI: true, ffp: tightClub.state.ffp, lineup: tightClub.team.lineup,
+    })
+    expect(tightSub.contract!.expiresSeason).toBe(FFP_START_SEASON)
+    expect(tightEval.totalCapHit).toBeGreaterThan(FFP_SOFT_CAP.champions)
+
+    // AI 互挖 S5+：保护健康豪门 <29 岁在约主力真球星，且低级别不得强挖只愿踢冠联的球星
+    const seller = clubs[2]
+    const d2Buyer = clubs[3]
+    const champBuyer = clubs[4]
+    seller.tier = 'champions'
+    d2Buyer.tier = 'division2'
+    champBuyer.tier = 'champions'
+    for (const c of [seller, d2Buyer, champBuyer]) c.state.economy.balance = 200_000_000
+    d2Buyer.team.players = d2Buyer.team.players.filter(p => p.positions.ST < 70).slice(0, 22)
+    champBuyer.team.players = champBuyer.team.players.filter(p => p.positions.ST < 70).slice(0, 22)
+
+    const topSeed = PLAYER_SEEDS.filter(s => s.tier === 3).sort((a, b) => {
+      const pa = createPlayerFromSeed(a), pb = createPlayerFromSeed(b)
+      return caOf(pb.attrs, pb.positions.GK > 0) - caOf(pa.attrs, pa.positions.GK > 0)
+    }).find(s => createPlayerFromSeed(s).positions.ST >= 70) ?? PLAYER_SEEDS.find(s => s.tier === 3)!
+    const franchiseStar = createPlayerFromSeed(topSeed)
+    franchiseStar.id = 'franchise-star-cf'
+    franchiseStar.age = 25
+    franchiseStar.positions = { ...franchiseStar.positions, ST: 100 }
+    franchiseStar.detailedPositions = { ...(franchiseStar.detailedPositions ?? {}), CF: 100 }
+    for (const k of costAttrs(false)) {
+      if (isMainAttr(k, false)) {
+        franchiseStar.attrs[k] = 750
+        franchiseStar.baseAttrs![k] = 750
+      }
+    }
+    franchiseStar.contract = { clubId: seller.id, wage: 20_000, expiresSeason: FFP_START_SEASON + 3 }
+    const sellerOthers = seller.team.players.filter(p => p.positions.ST < 70).slice(0, 23)
+    seller.team.players = [franchiseStar, ...sellerOthers]
+    refreshAILineup(seller.team)
+    expect(negotiationDemands(game, franchiseStar).minTier).toBe('champions')
+    expect(seller.team.lineup.starters.some(s => s.playerId === franchiseStar.id)).toBe(true)
+
+    for (let r = 1; r <= 12; r++) {
+      aiPoachRound({ clubs: [d2Buyer, champBuyer, seller], season: FFP_START_SEASON, round: r, seed: 609 + r, maxMoves: 3 })
+    }
+    expect(seller.team.players.some(p => p.id === franchiseStar.id)).toBe(true)
+
+    // 若进入合同最后 1 年：同级冠联可正常挖角，低级 division2 仍受 minTier 意愿拦截
+    const topUpSeller = () => {
+      while (seller.team.players.length < 22) {
+        const filler = structuredClone(sellerOthers[seller.team.players.length % sellerOthers.length])
+        filler.id = `seller-filler-${seller.team.players.length}-${seller.team.players.map(x => x.id).join('').length}`
+        filler.starKey = undefined
+        seller.team.players.push(filler)
+      }
+      refreshAILineup(seller.team)
+    }
+    d2Buyer.state.transfers = { season: FFP_START_SEASON, bought: 0 }
+    d2Buyer.team.players = d2Buyer.team.players.filter(p => p.positions.ST < 70).slice(0, 24)
+    refreshAILineup(d2Buyer.team)
+    topUpSeller()
+    franchiseStar.contract.expiresSeason = FFP_START_SEASON + 1
+    for (let r = 13; r <= 24; r++) {
+      aiPoachRound({ clubs: [d2Buyer, seller], season: FFP_START_SEASON, round: r, seed: 609 + r, maxMoves: 3 })
+    }
+    expect(d2Buyer.team.players.some(p => p.id === franchiseStar.id)).toBe(false)
+
+    champBuyer.state.transfers = { season: FFP_START_SEASON, bought: 0 }
+    champBuyer.team.players = champBuyer.team.players.filter(p => p.positions.ST < 70).slice(0, 24)
+    refreshAILineup(champBuyer.team)
+    if (!seller.team.players.some(p => p.id === 'seller-backup-st')) {
+      const backupSt = structuredClone(sellerOthers[0])
+      backupSt.id = 'seller-backup-st'
+      backupSt.starKey = 'seller-backup-st-untouchable'
+      backupSt.age = 21
+      backupSt.positions = { ...backupSt.positions, ST: 95 }
+      backupSt.detailedPositions = { ...(backupSt.detailedPositions ?? {}), CF: 95, ST: 95 }
+      for (const k of costAttrs(false)) {
+        if (isMainAttr(k, false)) {
+          backupSt.attrs[k] = 400
+          backupSt.baseAttrs![k] = 400
+        }
+      }
+      backupSt.contract = { clubId: seller.id, wage: 10_000, expiresSeason: FFP_START_SEASON + 3 }
+      seller.team.players.push(backupSt)
+    }
+    topUpSeller()
+    let champPoached = false
+    for (let r = 25; r <= 60 && !champPoached; r++) {
+      const moves = aiPoachRound({ clubs: [champBuyer, seller], season: FFP_START_SEASON, round: r, seed: 609 + r, maxMoves: 3 })
+      champPoached = moves.some(m => m.playerId === franchiseStar.id && m.buyerId === champBuyer.id)
+    }
+    expect(champPoached).toBe(true)
   })
 })

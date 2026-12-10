@@ -6,7 +6,14 @@ import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { economyOf } from './economy.ts'
-import { ffpTransferRestrictionError } from './ffp.ts'
+import {
+  FFP_START_SEASON,
+  aiFfpBudgetCap,
+  consumeFfpTransferExemption,
+  creditFfpRecycledCap,
+  evaluateClubFfp,
+  ffpTransferRestrictionError,
+} from './ffp.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
@@ -22,7 +29,7 @@ import {
 } from './transfer-negotiation.ts'
 import { aiUntouchableIds, assessRelease, noteAIBuy } from './transfer-rules.ts'
 import { recordTransfer } from './transfer-news.ts'
-import { wageForPlayer } from './wages.ts'
+import { RENEWAL_WAGE_CAP, previewContractRenewal, wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
 import type {
   AIClubState,
@@ -93,7 +100,8 @@ export function ensureAIClubContracts(
 
 /**
  * 第 12–18 轮 AI 提前续约护核：
- * 优先续约年轻核心与当打主力，仅让高薪老将/位置冗余或受 FFP 挤压的球员流入 R20+ 免签池。
+ * 优先续约年轻核心与当打主力，采用与真人同一套 CA 成长溢价定价（previewContractRenewal），
+ * 并在 S5+ 冠联/甲级 FFP 预算内约束涨薪空间，让高龄老将或高薪替补自然到期流入 R20+ 免签池。
  */
 export function aiRenewContractsRound(
   clubs: ReadonlyArray<{ id: string; tier: TierId; team: AITeam; state: AIClubState }>,
@@ -102,20 +110,60 @@ export function aiRenewContractsRound(
 ): number {
   if (round < 12 || round > 18) return 0
   let renewed = 0
+  const simSeason = { index: seasonIndex } as GameState['season']
   for (const club of clubs) {
     const ffpTier = club.state.ffp?.history.at(-1)?.tierLevel ?? 0
     if (ffpTier >= 2 && club.state.economy.balance < 5_000_000) continue
     const starters = new Set(club.team.lineup.starters.map(s => s.playerId))
+    const ffpEnforced = seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1')
+    const budgetCap = aiFfpBudgetCap(club.tier, club.state.economy.balance, club.state.ffp)
+    const evalCur = ffpEnforced
+      ? evaluateClubFfp({
+          players: club.team.players,
+          tier: club.tier,
+          seasonIndex,
+          round,
+          clubId: club.id,
+          isAI: true,
+          ffp: club.state.ffp,
+          lineup: club.team.lineup,
+        })
+      : null
+    let currentCapHit = evalCur?.totalCapHit ?? 0
+    const registeredIds = evalCur ? new Set(evalCur.registeredIds) : null
+    const loyaltyById = evalCur ? new Map(evalCur.players.map(item => [item.playerId, item.homegrownLoyaltyDiscount])) : null
+
     const exp = club.team.players
       .filter(p => p.contract && p.contract.expiresSeason <= seasonIndex && !isRetiringThisSeason(seasonIndex, p))
       .sort((a, b) => Number(starters.has(b.id)) - Number(starters.has(a.id)) || (a.age ?? 24) - (b.age ?? 24) || caOf(b.baseAttrs ?? b.attrs, b.positions.GK > 0) - caOf(a.baseAttrs ?? a.attrs, a.positions.GK > 0))
     for (const p of exp.slice(0, 3)) {
       const age = p.age ?? 24
-      // 30 岁以上老将或替补在 FFP 紧缩下更倾向自然到期流入自由/免签池
-      if (age >= 30 && !starters.has(p.id)) continue
-      if (ffpTier >= 3 && !starters.has(p.id)) continue
-      const nextWage = Math.min(45_000, Math.round((p.contract!.wage * 1.12) / 50) * 50)
-      p.contract!.expiresSeason = seasonIndex + (age <= 24 ? 4 : 3)
+      const isStarter = starters.has(p.id)
+      // 30 岁以上老将或替补在 FFP 紧缩下更倾向自然到期流入自由/免签池；但现金充足冲 2–3 档豪门保留替补深度
+      if (age >= 30 && !isStarter && club.state.economy.balance < 100_000_000) continue
+      if (ffpTier >= 3 && !isStarter && club.state.economy.balance < 80_000_000) continue
+      const preview = previewContractRenewal({ season: simSeason }, p)
+      if (!preview.canRenew) continue
+      const oldWage = p.contract!.wage
+      const growthWage = Math.min(RENEWAL_WAGE_CAP, Math.max(oldWage, preview.demandedWage))
+      const mildWage = Math.min(RENEWAL_WAGE_CAP, Math.max(oldWage, Math.round((oldWage * 1.12) / 50) * 50))
+      const discounted = Boolean(loyaltyById?.get(p.id))
+      const inReg = !registeredIds || registeredIds.has(p.id)
+      const capDeltaFor = (candidateWage: number) => {
+        if (!inReg) return 0
+        const raw = Math.max(0, candidateWage - oldWage)
+        return discounted ? Math.round(raw * 0.5) : raw
+      }
+      let nextWage = growthWage
+      if (ffpEnforced && currentCapHit + capDeltaFor(nextWage) > budgetCap) {
+        if (!isStarter) continue
+        const room = Math.max(0, budgetCap - currentCapHit)
+        const maxAllowed = oldWage + (discounted ? room * 2 : room)
+        nextWage = Math.min(growthWage, Math.max(Math.min(mildWage, maxAllowed), oldWage))
+        nextWage = Math.round(nextWage / 50) * 50
+      }
+      currentCapHit += capDeltaFor(nextWage)
+      p.contract!.expiresSeason = preview.nextExpiresSeason
       p.contract!.wage = nextWage
       p.contract!.renewals = (p.contract!.renewals ?? 0) + 1
       renewed++
@@ -188,7 +236,7 @@ export function loanInFromAIClub(input: {
   const { game, team, player, wageShare, promisedRole, futureFee, mandatoryBuy, now = Date.now() } = input
   const fail = (error: string) => ({ ok: false, error })
   if (game.activeMatch) return fail('比赛进行中不能租借')
-  const ffpErr = ffpTransferRestrictionError(game)
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player, wageShare })
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
@@ -233,6 +281,7 @@ export function loanInFromAIClub(input: {
   const rep = repairLineup(rest, team.lineup)
   if (!validateLineup(rest, rep.lineup).valid) return fail(`${team.name} 放租后无法凑齐合法首发`)
 
+  consumeFfpTransferExemption(game, { incoming: player, wageShare })
   if (loanFee > 0) spendTransferFunds(game, loanFee)
   team.players = rest
   team.lineup = rep.lineup
@@ -398,15 +447,16 @@ export function exerciseLoanBuyOption(
   if (idx < 0) return { ok: false, error: '找不到该租入协议' }
   const agreement = ledger.activeLoans[idx]
   if (!(agreement.futureFee && agreement.futureFee > 0)) return { ok: false, error: '该租借协议未约定买断条款' }
-  const ffpErr = ffpTransferRestrictionError(game)
-  if (ffpErr) return { ok: false, error: ffpErr }
   const player = game.roster.find(p => p.id === agreement.playerId)
   if (!player) return { ok: false, error: '租入球员不在队中' }
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player, outgoingPlayerIds: [player.id] })
+  if (ffpErr) return { ok: false, error: ffpErr }
   const budget = checkTransferBudget(game, agreement.futureFee)
   if (!budget.ok) return budget
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return wageCheck
 
+  consumeFfpTransferExemption(game, { incoming: player, outgoingPlayerIds: [player.id] })
   spendTransferFunds(game, agreement.futureFee)
   const seller = (aiClubs ?? game.aiClubs)?.[agreement.fromClubId]
   if (seller) seller.economy.balance += agreement.futureFee
@@ -582,6 +632,7 @@ export function settleSeasonTransferLedger(input: {
       const buyer = teamById.get(pre.toClubId)
       const source = game.roster.find(p => p.id === pre.playerId)
       if (buyer && source && game.roster.length > MIN_SQUAD) {
+        creditFfpRecycledCap(game, source)
         game.roster = game.roster.filter(p => p.id !== pre.playerId)
         endSatisfactionMembership(game, source.id)
         const departed = untrainedPlayer(source)

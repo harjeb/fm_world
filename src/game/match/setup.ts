@@ -114,12 +114,13 @@ export function aiMatchLineup(
   rotate = false,
   injured?: ReadonlySet<string>,
   repair = false,
+  restBelow?: number,
 ): Lineup {
   const players = suspended?.size ? ai.players.filter((player) => !suspended.has(player.id)) : ai.players
   const tactics = ai.lineup?.tactics ?? ai.tactics
   const intact = players.length === ai.players.length || validateLineup(players, ai.lineup).valid
-  const baseLineup = rotate && (!intact || aiNeedsRotation(players, ai.lineup, injured))
-    ? aiRotatedLineup(players, ai.lineup?.formationId ?? ai.formationId, tactics, ai.lineup, injured)
+  const baseLineup = rotate && (!intact || aiNeedsRotation(players, ai.lineup, injured, restBelow))
+    ? aiRotatedLineup(players, ai.lineup?.formationId ?? ai.formationId, tactics, ai.lineup, injured, restBelow)
     : intact ? ai.lineup : autoFillLineup(players, ai.formationId, ai.tactics, ai.lineup)
   if (!repair) return baseLineup
   const available = new Set(players.filter(player => !injured?.has(player.id)).map(player => player.id))
@@ -132,9 +133,13 @@ export function teamInputFromAI(
   suspended?: Set<string>,
   options: {
     rotate?: boolean
+    /** 可选体能轮换阈值（默认 80；追杯赛/护连胜时可适当降低以派强阵）。 */
+    restBelow?: number
     tacticsStage?: number
     injured?: ReadonlySet<string>
     aiCoach?: boolean
+    /** AI 本场追逐未解锁杯赛/成就上限的目标意图。 */
+    aiCeilingChase?: import('../types.ts').AICeilingChase
     preserveLineupTactics?: boolean
     /** 正式联赛 AI 的最终首发修复；AI 接管真人队时必须保持 false。 */
     repairLineup?: boolean
@@ -152,7 +157,7 @@ export function teamInputFromAI(
     ? ai.legendCoachClubId : undefined
   const aiCoach = boundCoachId !== undefined || (options.aiCoach ?? true)
   const players = suspended?.size ? ai.players.filter((player) => !suspended.has(player.id)) : ai.players
-  const baseLineup = aiMatchLineup(ai, suspended, options.rotate, options.injured, options.repairLineup ?? false)
+  const baseLineup = aiMatchLineup(ai, suspended, options.rotate, options.injured, options.repairLineup ?? false, options.restBelow)
   let effectiveLineup = baseLineup
   if (aiCoach && !options.preserveLineupTactics && (baseLineup !== ai.lineup || !baseLineup.tacticalInstructions)) {
     effectiveLineup = baseLineup === ai.lineup ? structuredClone(baseLineup) : baseLineup
@@ -184,7 +189,12 @@ export function teamInputFromAI(
     // 巅峰之旅 221 关起：对手教练给在场球员加属性点（只影响本场比赛）。
     ...(ai.coachBonus ? { coachBonus: structuredClone(ai.coachBonus) } : {}),
     ...(aiCoach
-      ? { aiCoach: true, autoSubs: defaultAIAutoSubs(), ...(boundCoachId || (coachClubId && !options.preserveLineupTactics) ? { autoShout: true } : {}) }
+      ? {
+          aiCoach: true,
+          ...(options.aiCeilingChase ? { aiCeilingChase: { ...options.aiCeilingChase } } : {}),
+          autoSubs: defaultAIAutoSubs(),
+          ...(boundCoachId || (coachClubId && !options.preserveLineupTactics) ? { autoShout: true } : {}),
+        }
       : { autoSubs: { timed: [], staminaBelow: null, onInjury: true } }),
   }
 }

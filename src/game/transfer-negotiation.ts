@@ -6,11 +6,12 @@ import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { TIER_ROUND_INCOME, economyOf } from './economy.ts'
-import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
+import { breakYouthLoyalty, consumeFfpTransferExemption, ffpTransferRestrictionError } from './ffp.ts'
 import {
   NEGOTIATION_COOLDOWN_MS,
   INSTALLMENT_DEBT_INCOME_RATIO,
   aiUntouchableIds,
+  applySolidarityTax,
   assessRelease,
   type ReleaseAssessment,
 } from './transfer-rules.ts'
@@ -424,7 +425,7 @@ export function submitClubNegotiationRound(input: {
   const { game, team, player, offer, lockedFields, now = Date.now() } = input
   const fail = (error: string) => ({ ok: false, error })
   if (game.activeMatch) return fail('比赛进行中不能谈判')
-  const ffpErr = ffpTransferRestrictionError(game)
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player, outgoingPlayerIds: offer.swapPlayerIds })
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
@@ -536,6 +537,13 @@ export function submitPlayerContractStage(input: {
 }): { ok: boolean; error?: string; session: TransferNegotiationSession } {
   const { game, team, player, session, answers, now = Date.now() } = input
   if (session.stage !== 'player') return { ok: false, error: '谈判尚未进入个人条款阶段', session }
+  const ffpCtx = session.direction === 'pre-contract'
+    ? undefined
+    : { incoming: player, incomingWage: answers.wage, outgoingPlayerIds: session.currentOffer.swapPlayerIds }
+  if (ffpCtx) {
+    const ffpErr = ffpTransferRestrictionError(game, ffpCtx)
+    if (ffpErr) return { ok: false, error: ffpErr, session }
+  }
   const wageCheck = checkWageCapForSigning(game, player)
   if (!wageCheck.ok) return { ok: false, error: wageCheck.error, session }
 
@@ -633,6 +641,7 @@ export function submitPlayerContractStage(input: {
   }
 
   // 立即成交
+  if (ffpCtx) consumeFfpTransferExemption(game, ffpCtx)
   if (totalUpfrontNeeded > 0) spendTransferFunds(game, totalUpfrontNeeded)
   const signed = untrainedPlayer(player)
   if (team) breakYouthLoyalty(signed)
@@ -720,12 +729,13 @@ export function submitPlayerContractStage(input: {
     }
 
     const seller = game.aiClubs?.[team.id]
+    const sellerProceeds = applySolidarityTax(offerCash).net
     if (seller) {
-      seller.economy.balance += offerCash
+      seller.economy.balance += sellerProceeds
       seller.signings = seller.signings.filter(item => item.id !== player.id)
       ;(seller.replacementNeeds ??= []).push({ position: primaryPosition(player), season: seasonIdx, untilRound: round + 2 })
     }
-    input.onSellerProceeds?.(team.id, offerCash, team)
+    input.onSellerProceeds?.(team.id, sellerProceeds, team)
     const rep = repairLineup(team.players, team.lineup)
     if (validateLineup(team.players, rep.lineup).valid) team.lineup = rep.lineup
     if (game.world?.transferTeams?.[team.id]) game.world.transferTeams[team.id] = team
@@ -757,7 +767,7 @@ export function startReleaseClauseNegotiation(input: {
 }): { ok: boolean; error?: string; session?: TransferNegotiationSession; clause?: number } {
   const { game, team, player, now = Date.now() } = input
   if (game.activeMatch) return { ok: false, error: '比赛进行中不能触发解约金' }
-  const ffpErr = ffpTransferRestrictionError(game)
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return { ok: false, error: ffpErr }
   if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
   const round = game.season?.round ?? 1

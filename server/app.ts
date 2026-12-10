@@ -1906,7 +1906,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (worldWindowOpen()) {
       const marketClubs = sharedMarketClubs(undefined, at)
       aiPoachRound({
-        clubs: marketClubs, season: serverSeason(), round: settledRound, now: at, seed: sharedWorld.seed, maxMoves: 6,
+        clubs: marketClubs, season: serverSeason(), round: settledRound, now: at, seed: sharedWorld.seed, maxMoves: 10,
         onMove: (move, player) => {
           const seller = sharedWorld.world.clubs.find((club) => club.id === move.sellerId)
           if (seller) seller.starPlayerIds = seller.starPlayerIds.filter((id) => id !== move.playerId)
@@ -1930,7 +1930,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function aiAuctionTick(): void {
     if (!worldWindowOpen()) return
     const t = now(), kept = collectScoutKeptIds(t)
-    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound())
+    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed)
     if (!bids) return
     if (fees) persistWorld({ world: false, teams: false, matchBook: false })
     persistMarket()

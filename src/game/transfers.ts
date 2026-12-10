@@ -13,7 +13,7 @@ import type { AIClubState, AITeam, GameState, Player, TierId, TransferOffer } fr
 import { recordTransfer } from './transfer-news.ts'
 import { analyzeAIDepth } from './ai-depth.ts'
 import { caOf } from './ca.ts'
-import { AI_SQUAD_LIMIT, aiBidFor, aiTransferCashBudget, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
+import { AI_SQUAD_LIMIT, aiBidFor, aiMaxBid, aiTransferCashBudget, isRealStar, primaryPosition, recordAISigning, registerAIStar } from './ai-club.ts'
 import { untrainedPlayer } from './cards.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
@@ -27,7 +27,8 @@ import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
-import { breakYouthLoyalty } from './ffp.ts'
+import { FFP_START_SEASON, aiFfpAllowsSigning, breakYouthLoyalty } from './ffp.ts'
+import { TIER_RANK, negotiationDemands } from './negotiation.ts'
 import { aiAcquisitionCapValue } from './market-valuation.ts'
 import { wageForPlayer } from './wages.ts'
 import { executePlayerSaleToAI, playerTransferStatusOf, setPlayerTransferStatus } from './transfer-selling.ts'
@@ -42,9 +43,11 @@ import {
   STARTER_HIGH_OFFER_RATIO,
   UNHAPPY_ENERGY_RATE,
   UNHAPPY_HOURS,
+  VETERAN_MIN_AGE,
   aiBuysLeft,
   aiUntouchableIds,
   antiFlipCapForPlayer,
+  applySolidarityTax,
   assessRelease,
   collectAIOfferCommitments,
   makeUnhappy,
@@ -101,8 +104,8 @@ export function joinAIClub(buyer: MarketClub, player: Player, amount: number, se
   noteAIBuy(buyer.state, season)
 }
 
-/** 一名球员离开 AI 球队：名单、阵容、招牌球星、还没并进名单的签约、忠臣锁定解除与补缺需求。 */
-export function leaveAIClub(seller: MarketClub, player: Player, amount: number): void {
+/** 一名球员离开 AI 球队：名单、阵容、招牌球星、还没并进名单的签约、忠臣锁定解除与补缺需求（并扣除 8% 团结税）。 */
+export function leaveAIClub(seller: MarketClub, player: Player, amount: number): { tax: number; net: number } {
   breakYouthLoyalty(player)
   seller.team.players = seller.team.players.filter((item) => item.id !== player.id)
   seller.team.starPlayerIds = seller.team.starPlayerIds.filter((id) => id !== player.id)
@@ -113,15 +116,25 @@ export function leaveAIClub(seller: MarketClub, player: Player, amount: number):
     ...(seller.state.replacementNeeds ?? []),
     { position: primaryPosition(player), season: player.acquiredMeta?.acquiredSeason ?? 1, untilRound: 38 },
   ].slice(-8)
-  seller.state.economy.balance += amount
+  const { tax, net } = applySolidarityTax(amount)
+  seller.state.economy.balance += net
   repairTeam(seller.team)
+  return { tax, net }
 }
 
-export type PoachMove = { buyerId: string; sellerId: string; playerId: string; playerName: string; amount: number }
+export type PoachMove = { buyerId: string; sellerId: string; playerId: string; playerName: string; amount: number; taxBurned?: number }
+
+/** 每轮 AI 互挖默认成交上限，避免全服阵容过度高频洗牌冲毁培养卡与余粮。 */
+export const DEFAULT_AI_POACH_MAX_MOVES = 10
+/** S5+ AI 互挖真实球星存在有效竞价对手时的抬价权重与封顶系数。 */
+export const AI_POACH_BID_WAR_WEIGHT = 0.45
+export const AI_POACH_BID_WAR_MAX_MULTIPLIER = 1.35
+export const AI_POACH_BID_WAR_VALUE_CAP = 2.4
+const AI_POACH_BID_WAR_MIN_RIVAL_BALANCE = 30_000_000
 
 /**
  * AI 之间挖人（转会窗口内每轮调用一次）。每家有名额、有需要的 AI 独立选人；
- * 允许低级别球队挖高级别球队的人，卖方仍按放人规则掷骰。一轮最多 maxMoves 笔。
+ * 允许低级别球队挖高级别球队的人，卖方仍按放人规则掷骰。一轮最多 maxMoves 笔（默认 10 笔）。
  */
 export function aiPoachRound(input: {
   clubs: MarketClub[]
@@ -139,8 +152,7 @@ export function aiPoachRound(input: {
   const rng = derivedRng(input.seed, 'poach-order', season, round)
   for (let i = buyers.length - 1; i > 0; i--) { const j = rng.int(i + 1); [buyers[i], buyers[j]] = [buyers[j], buyers[i]] }
   const eligibleBuyers = buyers.filter((buyer) =>
-    (buyer.state.ffp?.history.at(-1)?.tierLevel ?? 0) < 4
-    && buyer.team.players.length < AI_SQUAD_LIMIT
+    buyer.team.players.length < AI_SQUAD_LIMIT
     && aiBuysLeft(buyer.state, season) > 0)
   if (!eligibleBuyers.length) return moves
 
@@ -152,13 +164,40 @@ export function aiPoachRound(input: {
     const depth = analyzeAIDepth(seller.team)
     sellerDepths.set(seller.id, depth)
     const untouchables = aiUntouchableIds(seller.team)
+    const starterIds = new Set(seller.team.lineup.starters.map(s => s.playerId))
     const lastTier = seller.state.ffp?.history.at(-1)?.tierLevel ?? 0
+    const intentionalPush = Boolean(seller.state.paidInvestment?.titlePush)
+      && seller.state.economy.balance >= 35_000_000
+      && !(seller.state.economy.ffpTaxArrears && seller.state.economy.ffpTaxArrears > 0)
     return seller.team.players.flatMap(player => {
       if (sellerSquadError(seller.team, player, depth)) return []
       const value = basePlayerMarketValue(player)
       const untouchable = untouchables.has(player.id)
       const depthShortage = !untouchable && !depth.expendable.has(player.id)
       const fireSale = Boolean(seller.state.fireSalePlayerIds?.includes(player.id))
+      const ffpPressure = !fireSale && !intentionalPush && lastTier >= 2
+      const clubCrisis = lastTier >= 4 || (lastTier >= 3 && !intentionalPush)
+      const remaining = player.contract?.expiresSeason !== undefined ? player.contract.expiresSeason - season : undefined
+      const contractLastYear = remaining !== undefined && remaining <= 1
+      const hasClause = Boolean(player.contract?.releaseClause && player.contract.releaseClause > 0)
+      const richRetention = intentionalPush || (seller.state.ffp?.seasonTargetCap ?? 0) >= 937_500 || seller.state.economy.balance >= 100_000_000
+      const protectAge = intentionalPush ? VETERAN_MIN_AGE + 3 : richRetention ? VETERAN_MIN_AGE + 2 : VETERAN_MIN_AGE
+      const trainedStarterProtected = intentionalPush
+        && starterIds.has(player.id)
+        && (player.age ?? 24) < VETERAN_MIN_AGE + 2
+        && caOf(player.attrs, player.positions.GK > 0) >= 1600
+      if (
+        season >= FFP_START_SEASON
+        && starterIds.has(player.id)
+        && ((isRealStar(player) && (player.age ?? 24) < protectAge) || trainedStarterProtected)
+        && !fireSale
+        && !ffpPressure
+        && !clubCrisis
+        && !contractLastYear
+        && !hasClause
+      ) {
+        return []
+      }
       const terms = assessRelease({
         player,
         lineup: seller.team.lineup,
@@ -167,16 +206,17 @@ export function aiPoachRound(input: {
         depthShortage,
         untouchable,
         fireSale,
-        ffpPressure: !fireSale && lastTier >= 2,
-        clubCrisis: lastTier >= 3,
+        ffpPressure,
+        clubCrisis,
         seasonIndex: season,
         round,
       })
       return terms.asking === null ? [] : [{ seller, source: player, player: untrainedPlayer(player), price: terms.asking, value, terms, ca: caOfPlayer(player), depthShortage }]
     })
   })
+  const roundMoveLimit = input.maxMoves ?? DEFAULT_AI_POACH_MAX_MOVES
   for (const buyer of eligibleBuyers) {
-    if (moves.length >= (input.maxMoves ?? Infinity)) break
+    if (moves.length >= roundMoveLimit) break
     const context = aiRecruitmentContext({ ...buyer, season, settledRound: round, now })
     if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) continue
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去挖补强目标。
@@ -184,6 +224,11 @@ export function aiPoachRound(input: {
     const ranked = rankAIRecruitmentCandidates(context, listed.filter(({ seller, source }) =>
       seller !== buyer && !movedOut.has(`${seller.id}:${source.id}`)))
     for (const { candidate: { seller, source, player, price, value, terms, depthShortage }, priority } of ranked) {
+      if (season >= FFP_START_SEASON) {
+        if (!aiFfpAllowsSigning(buyer.state, player, priority === 'starter' || priority === 'backup')) continue
+        const demands = negotiationDemands({ seed: input.seed, season: { index: season } as GameState['season'] }, player)
+        if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[buyer.tier]) continue
+      }
       const amount = price
       if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
         depth: context.depth, squadStats: context.squadStats, value, minimum: amount, buysLeft: context.buysLeft(player), committed: context.committedFunds + (buyer.committed ?? 0), priority })) continue
@@ -197,12 +242,45 @@ export function aiPoachRound(input: {
         if (!depthShortage && !sellerDepth.expendable.has(player.id)) continue
       }
       if (!releaseRoll(splitSeed(input.seed, `poach-${season}-${round}-${buyer.id}`), player.id, amount, releaseChance(terms, amount))) continue
-      leaveAIClub(seller, source, amount)
-      joinAIClub(buyer, player, amount, season)
+      let finalAmount = amount
+      if (season >= FFP_START_SEASON && isRealStar(player)) {
+        const demands = negotiationDemands({ seed: input.seed, season: { index: season } as GameState['season'] }, player)
+        const buyerCap = aiMaxBid(buyer.state, buyer.tier, value, context.committedFunds + (buyer.committed ?? 0))
+        const hardWarCap = Math.min(
+          buyerCap,
+          roundPrice(amount * AI_POACH_BID_WAR_MAX_MULTIPLIER),
+          roundPrice(value * AI_POACH_BID_WAR_VALUE_CAP),
+        )
+        if (hardWarCap > amount) {
+          const pos = primaryPosition(player)
+          const candCa = caOfPlayer(player)
+          let maxRivalCap = 0
+          for (const rival of eligibleBuyers) {
+            if (rival === buyer || rival === seller) continue
+            if (rival.state.economy.balance < AI_POACH_BID_WAR_MIN_RIVAL_BALANCE) continue
+            if (TIER_RANK[rival.tier] < TIER_RANK[buyer.tier] && rival.tier === 'division2') continue
+            if (rival.team.players.length >= AI_SQUAD_LIMIT || aiBuysLeft(rival.state, season) <= 0) continue
+            if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[rival.tier]) continue
+            if (!aiFfpAllowsSigning(rival.state, player, true)) continue
+            const samePos = rival.team.players.filter(x => primaryPosition(x) === pos)
+            const weakestCa = samePos.length ? Math.min(...samePos.map(caOfPlayer)) : 0
+            if (samePos.length >= 2 && candCa < weakestCa + 3) continue
+            const rCap = aiMaxBid(rival.state, rival.tier, value, rival.committed ?? 0)
+            if (rCap > maxRivalCap) maxRivalCap = rCap
+          }
+          if (maxRivalCap > amount) {
+            const battleTop = Math.min(hardWarCap, maxRivalCap)
+            const raised = roundPrice(amount + (battleTop - amount) * AI_POACH_BID_WAR_WEIGHT)
+            if (raised > amount && raised <= hardWarCap) finalAmount = raised
+          }
+        }
+      }
+      const { tax } = leaveAIClub(seller, source, finalAmount)
+      joinAIClub(buyer, player, finalAmount, season)
       movedOut.add(`${seller.id}:${source.id}`)
       dirtySellers.add(seller.id)
       dirtySellers.add(buyer.id)
-      const move = { buyerId: buyer.id, sellerId: seller.id, playerId: player.id, playerName: player.name, amount }
+      const move = { buyerId: buyer.id, sellerId: seller.id, playerId: player.id, playerName: player.name, amount: finalAmount, taxBurned: tax }
       moves.push(move)
       input.onMove?.(move, source)
       break
@@ -422,7 +500,6 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
   const localHolds = aiOfferCommitments(game, 'local', now)
   for (const buyer of buyers) {
     if (created >= remainingSlots) break
-    if ((buyer.state.ffp?.history.at(-1)?.tierLevel ?? 0) >= 4) continue
     if (buyer.pendingOfferCount && aiBuysLeft(buyer.state, season, (buyer.pendingSignings?.length ?? 0) + buyer.pendingOfferCount) <= 0) continue
     const commitments = buyer.commitments ?? localHolds.filter(item => item.clubId === buyer.id)
     const context = aiRecruitmentContext({ ...buyer, season, settledRound: round, now, commitments })
@@ -447,6 +524,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
         return [{ ...t, price }]
       })
     for (const { candidate: { player, price, value, maxCap }, priority } of rankAIRecruitmentCandidates(context, candidates)) {
+      if (!aiFfpAllowsSigning(buyer.state, player, priority === 'starter' || priority === 'backup')) continue
       const id = `offer-${season}-${round}-${buyer.id}-${player.id}`
       if (seen.has(id)) continue
       // 玩家决定是否放人：估值只用于衡量预算，不因其在玩家队里是主力而禁止询价。

@@ -259,6 +259,10 @@ export function repairInflatedContractWages(roster: Player[]): boolean {
   return changed
 }
 
+export function rosterWageBill(players: readonly Pick<Player, 'contract'>[]): number {
+  return players.reduce((sum, player) => sum + (player.contract?.wage ?? 0), 0)
+}
+
 export function worldWageBill(game: Pick<GameState, 'roster'>): number {
-  return game.roster.reduce((sum, player) => sum + (player.contract?.wage ?? 0), 0)
+  return rosterWageBill(game.roster)
 }

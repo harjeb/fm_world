@@ -73,6 +73,7 @@ export function aiRecruitmentContext({ team, state, season, settledRound, now, a
   }
   return {
     team, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
+    season, balance: state.economy.balance, seasonTargetCap: state.ffp?.seasonTargetCap,
     current, projected, projectedIds, projectedAvailable, isAvailable,
     currentStarting, projectedStarting, currentDepth, depth, fillsStarting,
     squadStats: summarizeAISquadStats(projected),
@@ -96,8 +97,17 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     const player = playerId ? currentPlayers.get(playerId) : undefined
     const position = effectiveSlotPosition(projectedLineup, slot)
     if (!player || (player.positions.GK > 0) !== (position === 'GK') || detailedPositionValue(player, position) < PLAYABLE_PROFICIENCY) return []
-    return [{ position, ca: caOf(player.baseAttrs ?? player.attrs, player.positions.GK > 0) }]
+    return [{
+      position,
+      ca: caOf(player.baseAttrs ?? player.attrs, player.positions.GK > 0),
+      age: player.age ?? 24,
+      star: Boolean(player.starKey || (player.era && player.era !== 'random')),
+    }]
   }) : []
+  const ambitiousRich = context.season >= 5 && (
+    (context.seasonTargetCap !== undefined && context.seasonTargetCap >= 980_000)
+    || context.balance >= 80_000_000
+  )
   return candidates.flatMap((candidate): { candidate: T; priority?: AIRecruitmentPriority; improvement: number }[] => {
     const { player, ca } = candidate
     if (context.projectedIds.has(player.id)) return []
@@ -107,10 +117,14 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     if (context.isAvailable(player, true) && context.depth.improves(player)) return [{ candidate, priority: 'backup', improvement: 1 }]
     if (context.currentDepth.improves(player) && context.depth.missing < context.currentDepth.missing) return []
     if (!context.isAvailable(player)) return []
-    const upgrade = Math.max(0, ...starters.filter(slot => (player.positions.GK > 0) === (slot.position === 'GK')
-      && detailedPositionValue(player, slot.position) >= PLAYABLE_PROFICIENCY).map(slot => ca - slot.ca))
-    if (upgrade < Math.max(AI_RECRUITMENT_POLICY.minimumUpgradeCa, ca * AI_RECRUITMENT_POLICY.minimumUpgradeRatio)) return []
-    return [{ candidate, priority: 'upgrade', improvement: upgrade }]
+    const matching = starters.filter(slot => (player.positions.GK > 0) === (slot.position === 'GK')
+      && detailedPositionValue(player, slot.position) >= PLAYABLE_PROFICIENCY)
+    const upgrade = Math.max(0, ...matching.map(slot => ca - slot.ca))
+    const isStar = Boolean(player.starKey || (player.era && player.era !== 'random'))
+    const richUpgradeOk = ambitiousRich && isStar && matching.some(slot =>
+      ca - slot.ca >= 3 || (!slot.star && ca >= slot.ca - 3) || (slot.age >= 29 && (player.age ?? 24) <= 26 && ca >= slot.ca - 3))
+    if (!richUpgradeOk && upgrade < Math.max(AI_RECRUITMENT_POLICY.minimumUpgradeCa, ca * AI_RECRUITMENT_POLICY.minimumUpgradeRatio)) return []
+    return [{ candidate, priority: 'upgrade', improvement: Math.max(upgrade, richUpgradeOk ? 4 : 0) }]
   }).sort((a, b) => (a.priority && b.priority ? priorityOrder[a.priority] - priorityOrder[b.priority] : 0)
     || b.improvement - a.improvement || a.candidate.price - b.candidate.price || a.candidate.player.id.localeCompare(b.candidate.player.id))
 }

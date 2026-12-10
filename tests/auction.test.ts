@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
-import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, AUCTION_RAISE_FEE_MIN, absorbFreeAgents, auctionRaiseFee, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
+import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, AUCTION_RAISE_FEE_MIN, absorbFreeAgents, aiMaxBidsForSeason, auctionRaiseFee, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeAIBid, placeBid, placeProxyBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { SQUAD_LIMIT, VALUE_CAP, playerMarketValue, releasePlayer, squadLimitError } from '../src/game/market.ts'
 import { mainAttrsFor } from '../src/game/scale.ts'
@@ -502,5 +502,35 @@ describe('全服自由市场', () => {
     expect(placed.status).toBe(200)
     const after = await placed.json() as { game: { market: { auctions: { playerId: string; leadingIsYou: boolean; secondsLeft: number; currentBid: number }[] } } }
     expect(after.game.market.auctions[0]).toMatchObject({ playerId: target.player.id, leadingIsYou: true, currentBid: target.price, secondsLeft: AUCTION_DURATION_MS / 1000 })
+  })
+
+  it('S5 起 AI 适度放宽竞拍跟价轮次（封顶 4–5 口）并与玩家代理出价互相抬价', () => {
+    const { market, a, player, value } = setup()
+    a.season.index = 5
+    economyOf(a).balance = 50_000_000
+    const proxyMax = Math.round(value * 2.2)
+    expect(placeProxyBid(market, a, 'a', player.id, proxyMax, 1000).ok).toBe(true)
+    const aiClub = { id: 'ai_01', name: '皇马' }
+    expect(aiMaxBidsForSeason(5)).toBe(4)
+    expect(aiMaxBidsForSeason(5, 150_000_000)).toBe(5)
+
+    // AI 连续 3 次竞价，每次都被玩家代理上限自动顶回防抢并实质推高当前出价
+    for (let i = 0; i < 3; i++) {
+      const next = minimumBid(player, market.auctions[0])
+      const res = placeAIBid(market, aiClub, player.id, next, 2000 + i * 1000, 5)
+      expect(res.ok).toBe(true)
+      expect(res.ok && res.proxyAutoOutbid).toBe(true)
+      expect(leadingBid(market.auctions[0]).accountId).toBe('a')
+    }
+    expect(leadingBid(market.auctions[0]).amount).toBeGreaterThan(Math.round(value * 1.25))
+
+    // 第 4 次竞价超过玩家代理上限时真正反超领跑，且超过 4 口封顶后不再无限抬价
+    const overtake = placeAIBid(market, aiClub, player.id, proxyMax + 50_000, 6000, 5)
+    expect(overtake.ok).toBe(true)
+    expect(overtake.ok && overtake.proxyAutoOutbid).toBeFalsy()
+    expect(leadingBid(market.auctions[0]).accountId).toBe('ai:ai_01')
+    expect(placeBid(market, a, 'a', player.id, minimumBid(player, market.auctions[0]), 7000).ok).toBe(true)
+    const overLimit = placeAIBid(market, aiClub, player.id, minimumBid(player, market.auctions[0]), 8000, 5)
+    expect(overLimit.ok).toBe(false)
   })
 })

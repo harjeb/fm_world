@@ -9,7 +9,7 @@ import { destroyPlayerCards, untrainedPlayer } from './cards.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { economyOf } from './economy.ts'
-import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
+import { aiFfpAllowsSigning, breakYouthLoyalty, creditFfpRecycledCap, ffpTransferRestrictionError } from './ffp.ts'
 import { aiAcquisitionCapValue, marketValuation } from './market-valuation.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
 import { basePlayerMarketValue } from './pricing.ts'
@@ -138,7 +138,6 @@ function findInterestedAIBuyers(input: {
   const matched: Array<{ club: SellClubRef; willingness: number; openingBid: number; score: number }> = []
 
   for (const club of clubs) {
-    if ((club.state.ffp?.history.at(-1)?.tierLevel ?? 0) >= 4) continue
     const commits = club.commitments ?? localHolds.filter(c => c.clubId === club.id)
     const context = aiRecruitmentContext({ ...club, season, settledRound: round, now, commitments: commits })
     if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) continue
@@ -148,6 +147,7 @@ function findInterestedAIBuyers(input: {
 
     const samePosition = context.projected.filter(p => (p.positions.GK > 0) === (clean.positions.GK > 0)
       && (position ? detailedPositionValue(p, position) >= PLAYABLE_PROFICIENCY : primaryPosition(p) === primaryPosition(clean)))
+    if (!aiFfpAllowsSigning(club.state, clean, samePosition.length === 0)) continue
     const weaker = samePosition.map(aiBaseCa).filter(ca => ca < candidateCa)
     if (samePosition.length > 0 && !weaker.length) continue
     const improvement = samePosition.length === 0 ? candidateCa : candidateCa - Math.min(...weaker)
@@ -377,6 +377,7 @@ export function executePlayerSaleToAI(input: {
   const instTotal = Math.max(0, Math.round(input.installmentsTotal ?? 0))
   const totalGross = grossUpfront + instTotal
 
+  creditFfpRecycledCap(game, player)
   const roster = game.roster.filter(item => item.id !== player.id)
   const repaired = repairLineup(roster, game.lineup)
   game.roster = roster

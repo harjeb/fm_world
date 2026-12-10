@@ -140,6 +140,7 @@ export function pickAITrainingBooks(
   clubBooks: readonly LegendBook[] | undefined,
   seasonIndex: number,
   seed: number,
+  caFocus = false,
 ): LegendBook[] {
   if (!clubBooks?.length) return []
   const season = Number.isFinite(seasonIndex) ? Math.max(1, Math.floor(seasonIndex)) : 1
@@ -151,8 +152,9 @@ export function pickAITrainingBooks(
   const preferredGroups = POSITION_PRIMARY_GROUPS[primary]
   const rng = derivedRng(seed, 'ai-training-books', base.id, season)
   const auxFull = !canLearnSkill(base.skills, 'injury_prevention') && !canLearnSkill(base.skills, 'injury_resilience')
-  // S3 及以后，或主属性已接近可用上限：提高实战书优先级，并限制纯成长书的占比。
-  const practicalPush = season >= AI_PRACTICAL_PUSH_SEASON || mainAttrsNearUsableLimit(base)
+  // S3 及以后，或主属性已接近可用上限：提高实战书优先级，并限制纯成长书的占比；
+  // 若 AI 处于冲冠 CA 专项培养（caFocus），则放开成长书配额、优先冲上限与全属性成长书。
+  const practicalPush = !caFocus && (season >= AI_PRACTICAL_PUSH_SEASON || mainAttrsNearUsableLimit(base))
   const growthCap = practicalPush ? Math.max(1, limit - 3) : Infinity
   const scored = eligible.map((book) => {
     let score = SKILL_TIER_ORDER[book.tier] * 18 + bookLearnChance(base, book) * 8 + rng.float() * 4
@@ -162,14 +164,14 @@ export function pickAITrainingBooks(
     // 纯训练成长书：growth 家族里除《上限突破》之外的书（被动书另算）。
     const isPureGrowth = legendDef?.family === 'growth' && legendDef.id !== 'lg_ceiling_break'
     if (isPassiveTrainingBook(book.id)) {
-      score += 55
+      score += caFocus ? 90 : 55
     } else if (peakDef) {
-      score += practicalPush ? 50 : 38
+      score += caFocus ? 75 : practicalPush ? 50 : 38
     } else if (legendDef) {
       if (legendDef.id === 'lg_ceiling_break') {
-        score += 42
+        score += caFocus ? 100 : 42
       } else if (legendDef.family === 'growth') {
-        score += isAux ? (auxFull ? 4 : 34) : 36
+        score += caFocus ? 82 : (isAux ? (auxFull ? 4 : 34) : 36)
       } else if (practicalPush) {
         // 实战型传奇书（iq / move / range / recovery / economy）：高档位直接压过纯成长书。
         score += isAux ? (auxFull ? 4 : 44) : 58
@@ -441,9 +443,10 @@ export function simulateAITrainingSession(
   teammates?: readonly Player[],
   clubBooks?: readonly LegendBook[],
   legendCoachClubId?: string,
+  caFocus = false,
 ): TrainingSession {
   const cleanBase = untrainedPlayer(base)
-  const books = pickAITrainingBooks(cleanBase, clubBooks, seasonIndex, seed)
+  const books = pickAITrainingBooks(cleanBase, clubBooks, seasonIndex, seed, caFocus)
   const session = createTrainingSession(cleanBase, seed, {
     stadium: economy.stadium,
     academy: economy.academy,
@@ -491,8 +494,9 @@ export function simulateAITrainingRound(
   teammates?: readonly Player[],
   clubBooks?: readonly LegendBook[],
   legendCoachClubId?: string,
+  caFocus = false,
 ): Player {
-  return simulateAITrainingSession(base, seed, economy, seasonIndex, cupCeilingBonus, teammates, clubBooks, legendCoachClubId).candidate
+  return simulateAITrainingSession(base, seed, economy, seasonIndex, cupCeilingBonus, teammates, clubBooks, legendCoachClubId, caFocus).candidate
 }
 
 export function aiTrainingGain(base: Player, trained: Player): number {

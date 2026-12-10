@@ -21,7 +21,7 @@ import { isYouthTrainee, youthTransferBlocked } from './youth.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason, retiringLockReason } from './retirement.ts'
 import { checkTransferBudget, checkWageCapForRenewal, checkWageCapForSigning, creditTransferSale, spendTransferFunds } from './board.ts'
-import { breakYouthLoyalty, ffpTransferRestrictionError } from './ffp.ts'
+import { breakYouthLoyalty, consumeFfpTransferExemption, creditFfpRecycledCap, ffpTransferRestrictionError } from './ffp.ts'
 import { applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
 
 import { recordTransfer } from './transfer-news.ts'
@@ -112,6 +112,7 @@ function assignContract(game: GameState, player: Player, answers?: NegotiationAn
 
 /** 球员加入阵容并签合同。联机竞拍结算也走这里。 */
 export function joinRoster(game: GameState, player: Player, acquiredFee?: number, bosman = false, answers?: NegotiationAnswers): void {
+  if (!bosman) consumeFfpTransferExemption(game, { incoming: player })
   arriveWithoutCards(player)
   delete player.transferSettings
   delete player.loan
@@ -325,7 +326,7 @@ function negotiate(
   const value = basePlayerMarketValue(player)
   if (!positive(asking) || !positive(value)) return fail('球员数据无效')
   if (!Number.isSafeInteger(offer) || offer <= 0) return fail('报价必须是正整数')
-  const ffpErr = ffpTransferRestrictionError(game)
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   const economy = economyOf(game)
   if (!economy || !validBalance(economy.balance)) return fail('余额数据无效')
@@ -483,7 +484,7 @@ export function buyFreeAgent(game: GameState, playerId: string): MarketOutcome {
   if (!positive(price)) return fail('无效的价格')
   if (!transferWindowOpen(game)) return fail('转会窗口已关闭')
   if (!isLocalFreeAgentAvailable(game, player, Date.now())) return fail(`${player.name} 现在不在市场，过些天再来看看`)
-  const ffpErr = ffpTransferRestrictionError(game)
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   const economy = economyOf(game)
   if (!economy || !validBalance(economy.balance)) return fail('余额数据无效')
@@ -586,6 +587,7 @@ export function settleMarket(game: GameState, round: number): number {
   creditTransferSale(game, proceeds)
   // 卖出去就是卖出去：他练出来的卡全部销毁，人回到原始属性，买回来也是白板，且永久失去忠臣青训资格。
   for (const listing of sold) {
+    creditFfpRecycledCap(game, listing.player)
     endSatisfactionMembership(game, listing.player.id)
     recordTransfer(game, listing.player, '市场买家', listing.price, 'listing', game.clubName)
     breakYouthLoyalty(listing.player)
@@ -609,7 +611,7 @@ export function buyFromClub(game: GameState, clubId: string, playerId: string): 
   if (!team || !player) return fail('球员不在该球队')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
-  const ffpErr = ffpTransferRestrictionError(game)
+  const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return fail(ffpErr)
   if (aiUntouchableIds(team).has(player.id)) return fail(`${player.name} 是${team.name}的非卖品`)
   const price = clubAsking(game, player)
