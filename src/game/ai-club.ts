@@ -1188,7 +1188,12 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
  * 自由市场也会被电脑球队盯上：比本队同位置强、或者性价比高就签走。
  * 所有球队都可以签人，不因池内人数或其他球队已经成交而跳过。
  */
-export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number; clockShift?: number }; transferOffers?: GameState['transferOffers']; roster?: GameState['roster'] }, round: number, now?: number): number {
+export function aiSignFreeAgents(
+  game: Pick<GameState, 'transferNews'> & { world?: WorldState; createdAt?: number; aiClubs?: Record<string, AIClubState>; aiTeams?: AITeam[]; freeStars: Player[]; seed: number; season?: { index: number; clockShift?: number }; transferOffers?: GameState['transferOffers']; roster?: GameState['roster'] },
+  round: number,
+  now?: number,
+  onSign?: (club: AITeam, state: AIClubState, player: Player) => void,
+): number {
   if (!game.world || !game.aiClubs || !game.aiTeams?.length) return 0
   if (Object.keys(game.aiClubs).length === 0) return 0
   const effectiveNow = now ?? Date.now()
@@ -1226,6 +1231,7 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
       club.players = [...club.players, pick.player]
       registerAIStar(game.world, club.id, club, pick.player)
       refreshAILineup(club)
+      onSign?.(club, state, pick.player)
       depth = analyzeAIDepth(club)
       if (fillingGap && !depth.missing) break
     }
@@ -1235,12 +1241,17 @@ export function aiSignFreeAgents(game: Pick<GameState, 'transferNews'> & { world
 }
 
 /** 一轮结束后的电脑球队行为：结算收入、培养、升级设施、抢自由球员。 */
-export function runAIClubs(game: GameState, round: number, now?: number): void {
+export function runAIClubs(
+  game: GameState,
+  round: number,
+  now?: number,
+  onSign?: (club: AITeam, state: AIClubState, player: Player) => void,
+): void {
   if (!game.world) return
   advanceAIClubs(game, 1, now ?? Date.now())
   for (const team of game.aiTeams) {
     const state = game.aiClubs?.[team.id], club = game.world.clubs.find(c => c.id === team.id)
     if (state && club) releaseDepthSurplus(team, state, club, game.freeStars, game.season.index, round)
   }
-  aiSignFreeAgents(game, round, now)
+  aiSignFreeAgents(game, round, now, onSign)
 }

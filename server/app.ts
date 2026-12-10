@@ -58,7 +58,7 @@ import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundInc
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
-import type { ActiveMatchSave, GameState, MatchRecord, PlayerCard } from '../src/game/types.ts'
+import type { ActiveMatchSave, GameState, MatchRecord, PlayerCard, TransferOffer } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
 import { publishDailyBestXI } from './daily-best-xi.ts'
 import { beijingDayIndex } from '../src/game/calendar.ts'
@@ -83,7 +83,7 @@ import { agentView, applyAgentAction, playerView, type AgentOptions } from './ag
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
-import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
+import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, withdrawCompetingAIOffers, type MarketClub } from '../src/game/transfers.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
@@ -1810,6 +1810,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (seller) seller.starPlayerIds = seller.starPlayerIds.filter((id) => id !== move.playerId)
           registerAIStar(sharedWorld.world, move.buyerId, sharedWorld.teams?.[move.buyerId], player)
           publishDeal({ playerId: move.playerId, playerName: move.playerName, club: sharedWorld.teams?.[move.buyerId]?.name ?? move.buyerId, amount: move.amount, at: now(), kind: 'club', seller: seller?.name })
+          reconcileAIOffersAfterBuy(move.buyerId, player)
           changed = true
         },
       })
@@ -2641,6 +2642,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       refreshAILineup(team)
       const club = sharedWorld.world.clubs.find((item) => item.id === clubId)
       if (club) syncClubLiveTactics(club, team)
+      reconcileAIOffersAfterBuy(clubId, signing)
     },
   }
 
@@ -3376,13 +3378,37 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
 
+  /** AI 通过报价成交、竞拍或挖人签下新援后，立即撤回其余账号上同俱乐部已失效或同位置竞争中的待处理报价。 */
+  function reconcileAIOffersAfterBuy(
+    buyerId: string,
+    boughtPlayer?: Player,
+    acceptedOffer?: Pick<TransferOffer, 'id' | 'targetPosition'>,
+    exceptAccount?: Account,
+  ): void {
+    const at = now()
+    const season = serverSeason()
+    const round = worldRound()
+    const buyer = sharedMarketClubs([buyerId], undefined, true, false)[0]
+    for (const other of db.accounts) {
+      if (other === exceptAccount) continue
+      if (!(other.game.transferOffers ?? []).some((o) => o.status === 'pending' && o.clubId === buyerId)) continue
+      if (!withdrawCompetingAIOffers(other.game, buyer, buyerId, season, at, { round, boughtPlayer, acceptedOffer })) continue
+      other.revision++
+      durableRevision.set(other, other.revision)
+      other.updatedAt = at
+      persistAccount(other)
+      broadcast(other)
+    }
+  }
+
   /** 玩家回复 AI 的报价：接受就把人转到对方的共享名册（对方扣钱、占买进名额）；拒绝记录 48 小时冷却，可顺手设为非卖品。 */
   function answerOffer(account: Account, body: Record<string, unknown>, source?: string): ServerReply {
     const offerId = String(body.offerId ?? '')
     const accept = body.accept === true
     const markNotForSale = body.markNotForSale === true
     const offer = account.game.transferOffers?.find((item) => item.id === offerId)
-    const buyer = offer ? sharedMarketClubs([offer.clubId], account)[0] : undefined
+    const soldPlayer = offer ? account.game.roster.find((item) => item.id === offer.playerId) : undefined
+    const buyer = offer ? sharedMarketClubs([offer.clubId], account, true, false)[0] : undefined
     const staged = structuredClone(account.game)
     const stagedBuyer = buyer
       ? { ...buyer, team: structuredClone(buyer.team), state: structuredClone(buyer.state) }
@@ -3395,6 +3421,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           sharedWorld.aiClubs![stagedBuyer.id] = stagedBuyer.state
           const moved = stagedBuyer.team.players.find((p) => p.id === offer.playerId)
           if (moved) registerAIStar(sharedWorld.world, stagedBuyer.id, stagedBuyer.team, moved)
+          reconcileAIOffersAfterBuy(stagedBuyer.id, moved ?? soldPlayer, offer, account)
         }
         account.game = staged
         accountSync.delete(account)

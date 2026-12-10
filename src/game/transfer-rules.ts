@@ -280,8 +280,20 @@ export function aiHalfBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined
   return half === 2 ? 0 : transfers.bought
 }
 
-export function aiDayBuysUsed(state: Pick<AIClubState, 'transfers'> | undefined, day: number): number {
-  return state?.transfers?.day === day ? (state.transfers.dayBought ?? 0) : 0
+export function aiDayBuysUsed(
+  state: Pick<AIClubState, 'transfers'> | undefined,
+  day: number,
+  season?: number,
+): number {
+  const transfers = state?.transfers
+  if (!transfers || transfers.day === undefined) return 0
+  const used = transfers.dayBought ?? 0
+  if (transfers.day === day) return used
+  if (day < transfers.day) return 0
+  // 同赛季内（或未指定赛季）将超额占用的当日名额顺延扣减到次日及后续交易日；跨赛季不结转欠账。
+  if (season !== undefined && transfers.season !== season) return 0
+  const elapsedDays = day - transfers.day
+  return Math.max(0, used - elapsedDays * AI_DAILY_BUY_LIMIT)
 }
 
 export type AIBuyCheckOptions = {
@@ -307,8 +319,9 @@ export function aiDailyBuysLeft(
   state: Pick<AIClubState, 'transfers'> | undefined,
   pending = 0,
   day = aiBuyDayOf(),
+  season?: number,
 ): number {
-  return Math.max(0, AI_DAILY_BUY_LIMIT - aiDayBuysUsed(state, day) - pending)
+  return Math.max(0, AI_DAILY_BUY_LIMIT - aiDayBuysUsed(state, day, season) - pending)
 }
 
 /** 还能买几个人（同时受整季 / S5+ 半程与每日 3 人限制约束；pending = 正领先竞拍等在途占用）。 */
@@ -320,7 +333,7 @@ export function aiBuysLeft(
 ): number {
   const periodLeft = aiPeriodBuysLeft(state, season, pending, options?.round)
   const day = options?.day ?? aiBuyDayOf()
-  const dailyLeft = aiDailyBuysLeft(state, pending, day)
+  const dailyLeft = aiDailyBuysLeft(state, pending, day, season)
   return Math.max(0, Math.min(periodLeft, dailyLeft))
 }
 
@@ -333,7 +346,7 @@ export function noteAIBuy(
   const day = options?.day ?? aiBuyDayOf()
   const seasonUsed = aiBuysUsed(state, season)
   const halfUsed = aiHalfBuysUsed(state, season, half)
-  const dayUsed = aiDayBuysUsed(state, day)
+  const dayUsed = aiDayBuysUsed(state, day, season)
   state.transfers = {
     season,
     bought: seasonUsed + 1,

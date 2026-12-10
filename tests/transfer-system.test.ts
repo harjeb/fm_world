@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createAppServer, type AppServer } from '../server/app.ts'
-import { readStoredAccounts, readStoredWorld, writeStoredAccounts } from './account-storage-helpers.ts'
+import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
 import {
   AI_DAILY_BUY_LIMIT,
   AI_HALF_SEASON_BUY_LIMIT,
@@ -36,6 +36,7 @@ import {
 } from '../src/game/transfer-rules.ts'
 import { AI_OFFER_OFFLINE_PAUSE_MS, aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
 import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, registerAIStar } from '../src/game/ai-club.ts'
+import { AI_BID_PREFIX } from '../src/game/auction.ts'
 import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
 import { AI_MIN_SQUAD, MIN_SQUAD, refreshAILineups, validateLineup } from '../src/game/squad.ts'
 import { currentEnergy, settleEnergy } from '../src/game/energy.ts'
@@ -251,16 +252,17 @@ describe('AI 每赛季的买人名额（S1–S3 每队 5 人，S4 10 人，S5 �
     expect(aiPeriodBuysLeft(partialClub.state, 5, 0, 20)).toBe(AI_HALF_SEASON_BUY_LIMIT)
   })
 
-  it('AI 每天最多买 3 人（按 22:30 刷新日重置），且每日上限不触发设施留底回落与报价撤回', () => {
+  it('AI 每天最多买 3 人（按 22:30 刷新日重置）；玩家接受 AI 报价若当日名额已满仍可成交，并扣减明日与总名额', () => {
     const before2230 = Date.UTC(2026, 11, 8, 14, 29, 0) // 北京时间 22:29
     const at2230 = Date.UTC(2026, 11, 8, 14, 30, 0)    // 北京时间 22:30
+    const nextDayAfter2230 = at2230 + DAY_MS
     const game = createWorldGame(2204)
     game.season.index = 5
     const club = localMarketClubs(game)[0]
     for (let i = 0; i < AI_DAILY_BUY_LIMIT; i++) {
       noteAIBuy(club.state, 5, { round: 10, day: aiBuyDayOf(before2230) })
     }
-    expect(aiDailyBuysLeft(club.state, 0, aiBuyDayOf(before2230))).toBe(0)
+    expect(aiDailyBuysLeft(club.state, 0, aiBuyDayOf(before2230), 5)).toBe(0)
     expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(before2230) })).toBe(0)
     expect(aiPeriodBuysLeft(club.state, 5, 0, 10)).toBe(AI_HALF_SEASON_BUY_LIMIT - AI_DAILY_BUY_LIMIT)
     // 仅受每日 3 人限制时，设施留底仍按剩余半程名额保护转会预算。
@@ -268,22 +270,40 @@ describe('AI 每赛季的买人名额（S1–S3 每队 5 人，S4 10 人，S5 �
     // 到达 22:30 后进入下一个交易日，当日买人名额恢复 3 人。
     expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(at2230) })).toBe(AI_DAILY_BUY_LIMIT)
 
-    // 玩家收到报价当天该 AI 已买满 3 人：仅提示今日达上限但不撤回有效报价，次日（22:30 后）可正常接受成交；半程/赛季用满则撤回。
-    const offerPlayer = game.roster[0]!
+    // 当日 AI 已买满 3 人但半程仍有名额：玩家接受报价仍可成交，同时总/半程名额减 1、明日每日名额减 1。
+    const starters = new Set(game.lineup.starters.map((s) => s.playerId))
+    const [offerPlayer1, offerPlayer2] = game.roster.filter((p) => !starters.has(p.id) && p.positions.GK === 0)
     club.state.economy.balance = 50_000_000
-    game.transferOffers = [{
-      id: 'daily-limit-offer', clubId: club.id, clubName: club.name, tier: club.tier,
-      playerId: offerPlayer.id, playerName: offerPlayer.name, amount: 1_000_000, value: 1_000_000,
-      createdAt: before2230, expiresAt: before2230 + DAY_MS * 2, status: 'pending',
-    }]
+    game.transferOffers = [
+      {
+        id: 'daily-limit-offer-1', clubId: club.id, clubName: club.name, tier: club.tier,
+        targetPosition: 'CB',
+        playerId: offerPlayer1.id, playerName: offerPlayer1.name, amount: 1_000_000, value: 1_000_000,
+        createdAt: before2230, expiresAt: before2230 + DAY_MS * 2, status: 'pending',
+      },
+      {
+        id: 'daily-limit-offer-2', clubId: club.id, clubName: club.name, tier: club.tier,
+        targetPosition: 'CMF',
+        playerId: offerPlayer2.id, playerName: offerPlayer2.name, amount: 1_000_000, value: 1_000_000,
+        createdAt: before2230, expiresAt: before2230 + DAY_MS * 2, status: 'pending',
+      },
+    ]
     expect(expireOffers(game, before2230 + 1000, { clubs: [club], season: 5, round: 10 })).toBe(false)
-    const blockedToday = respondToOffer(game, 'daily-limit-offer', true, before2230 + 1000, club, 5, false, 10)
-    expect(blockedToday).toMatchObject({ ok: false, error: expect.stringContaining('今日买人名额已达上限') })
-    expect(blockedToday.withdrawn).toBeUndefined()
-    expect(game.transferOffers[0].status).toBe('pending')
+    const acceptedOverDaily1 = respondToOffer(game, 'daily-limit-offer-1', true, before2230 + 1000, club, 5, false, 10)
+    expect(acceptedOverDaily1.ok, acceptedOverDaily1.error).toBe(true)
+    expect(aiPeriodBuysLeft(club.state, 5, 0, 10)).toBe(AI_HALF_SEASON_BUY_LIMIT - AI_DAILY_BUY_LIMIT - 1)
+    expect(aiDailyBuysLeft(club.state, 0, aiBuyDayOf(before2230), 5)).toBe(0)
+    expect(aiDailyBuysLeft(club.state, 0, aiBuyDayOf(at2230), 5)).toBe(AI_DAILY_BUY_LIMIT - 1)
+    expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(at2230) })).toBe(AI_DAILY_BUY_LIMIT - 1)
 
-    const acceptedNextDay = respondToOffer(game, 'daily-limit-offer', true, at2230 + 1000, club, 5, false, 10)
-    expect(acceptedNextDay.ok, acceptedNextDay.error).toBe(true)
+    // 同日再接受第 2 份（非同位置）报价：明日继续少 1 个名额（3 -> 1），且次日正常买完剩余 1 个后，后天恢复 3 人。
+    const acceptedOverDaily2 = respondToOffer(game, 'daily-limit-offer-2', true, before2230 + 2000, club, 5, false, 10)
+    expect(acceptedOverDaily2.ok, acceptedOverDaily2.error).toBe(true)
+    expect(aiPeriodBuysLeft(club.state, 5, 0, 10)).toBe(AI_HALF_SEASON_BUY_LIMIT - AI_DAILY_BUY_LIMIT - 2)
+    expect(aiDailyBuysLeft(club.state, 0, aiBuyDayOf(at2230), 5)).toBe(AI_DAILY_BUY_LIMIT - 2)
+    noteAIBuy(club.state, 5, { round: 10, day: aiBuyDayOf(at2230) })
+    expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(at2230) })).toBe(0)
+    expect(aiBuysLeft(club.state, 5, 0, { round: 10, day: aiBuyDayOf(nextDayAfter2230) })).toBe(AI_DAILY_BUY_LIMIT)
 
     // S5 上半程买满 10 人后，待处理报价自动撤回（不跨半程继续挂着）。
     const h1FullClub = localMarketClubs(game)[1]
@@ -977,5 +997,264 @@ describe('联机：向 AI 球队买人走服务器', () => {
     expect(body.error).toContain('名额')
     expect(body.offer?.status).toBe('withdrawn')
     expect(body.game?.transferOffers?.find((item) => item.id === 'offer-dead-online-1')?.status).toBe('withdrawn')
+  })
+
+  it('单机 respondToOffer：第一位门将报价接受后同位置竞争报价立刻撤回；耗尽总名额时其余报价一并撤回', () => {
+    const game = createWorldGame(2410)
+    const buyer = localMarketClubs(game)[0]!
+    const now = Date.now()
+    buyer.state.economy.balance = 50_000_000
+    const starters = new Set(game.lineup.starters.map((s) => s.playerId))
+    const gks = game.roster.filter((p) => !starters.has(p.id) && p.positions.GK > 0)
+    const cb = game.roster.find((p) => !starters.has(p.id) && p.positions.GK === 0)!
+    expect(gks.length).toBeGreaterThanOrEqual(2)
+    game.transferOffers = [
+      { id: 'local-gk-1', clubId: buyer.id, clubName: buyer.name, tier: buyer.tier, targetPosition: 'GK', playerId: gks[0].id, playerName: gks[0].name, amount: 500_000, value: 500_000, createdAt: now, expiresAt: now + DAY_MS, status: 'pending' },
+      { id: 'local-gk-2', clubId: buyer.id, clubName: buyer.name, tier: buyer.tier, targetPosition: 'GK', playerId: gks[1].id, playerName: gks[1].name, amount: 500_000, value: 500_000, createdAt: now, expiresAt: now + DAY_MS, status: 'pending' },
+      { id: 'local-cb-1', clubId: buyer.id, clubName: buyer.name, tier: buyer.tier, targetPosition: 'CB', playerId: cb.id, playerName: cb.name, amount: 500_000, value: 500_000, createdAt: now, expiresAt: now + DAY_MS, status: 'pending' },
+    ]
+    const res1 = respondToOffer(game, 'local-gk-1', true, now + 100, buyer, game.season.index)
+    expect(res1.ok, res1.error).toBe(true)
+    expect(game.transferOffers.find((o) => o.id === 'local-gk-2')).toMatchObject({ status: 'withdrawn', note: expect.stringContaining('已签下同位置球员') })
+    expect(game.transferOffers.find((o) => o.id === 'local-cb-1')?.status).toBe('pending')
+
+    // 若 AI 仅剩 1 个赛季总名额，成交后所有剩余报价（即使不同位置）全部撤回。
+    const game2 = createWorldGame(2411)
+    const buyer2 = localMarketClubs(game2)[0]!
+    buyer2.state.economy.balance = 50_000_000
+    for (let i = 0; i < AI_SEASON_BUY_LIMIT - 1; i++) noteAIBuy(buyer2.state, game2.season.index)
+    const starters2 = new Set(game2.lineup.starters.map((s) => s.playerId))
+    const gk2 = game2.roster.find((p) => !starters2.has(p.id) && p.positions.GK > 0)!
+    const cb2 = game2.roster.find((p) => !starters2.has(p.id) && p.positions.GK === 0)!
+    game2.transferOffers = [
+      { id: 'exhaust-gk', clubId: buyer2.id, clubName: buyer2.name, tier: buyer2.tier, targetPosition: 'GK', playerId: gk2.id, playerName: gk2.name, amount: 500_000, value: 500_000, createdAt: now, expiresAt: now + DAY_MS, status: 'pending' },
+      { id: 'exhaust-cb', clubId: buyer2.id, clubName: buyer2.name, tier: buyer2.tier, targetPosition: 'CB', playerId: cb2.id, playerName: cb2.name, amount: 500_000, value: 500_000, createdAt: now, expiresAt: now + DAY_MS, status: 'pending' },
+    ]
+    const resExhaust = respondToOffer(game2, 'exhaust-gk', true, now + 100, buyer2, game2.season.index)
+    expect(resExhaust.ok, resExhaust.error).toBe(true)
+    expect(game2.transferOffers.find((o) => o.id === 'exhaust-cb')).toMatchObject({ status: 'withdrawn', note: expect.stringContaining('买人名额已用完') })
+  })
+
+  it('联机 3 名玩家门将竞争报价：首位接受可超今日限额成交并预支明日名额，其余 2 队门将报价即时撤回（不同位置保留；总名额用尽全撤）', async () => {
+    let clock = Date.UTC(2026, 11, 8, 14, 0, 0) // 北京时间 22:00（22:30 日界前）
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-multi-gk-offer-'))
+    dirs.push(dataDir)
+    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const register = async (username: string) =>
+      (await fetch(`${base}/api/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: 'secret123' }),
+      })).json() as Promise<{ token: string; user: { id: string }; game: GameState }>
+
+    const u1 = await register('gk_seller_1')
+    const u2 = await register('gk_seller_2')
+    const u3 = await register('gk_seller_3')
+    await app.shutdown()
+    servers.pop()
+
+    const stored = readStoredAccounts(dataDir)
+    const acc1 = stored.accounts.find((a) => a.id === u1.user.id)!
+    const acc2 = stored.accounts.find((a) => a.id === u2.user.id)!
+    const acc3 = stored.accounts.find((a) => a.id === u3.user.id)!
+
+    const pickNonStarter = (game: GameState, wantGk: boolean) => {
+      const starters = new Set(game.lineup.starters.map((s) => s.playerId))
+      return game.roster.find((p) => !starters.has(p.id) && (wantGk ? p.positions.GK > 0 : p.positions.GK === 0))!
+    }
+    const gk1 = pickNonStarter(acc1.game, true)
+    const gk2 = pickNonStarter(acc2.game, true)
+    const cb2 = pickNonStarter(acc2.game, false)
+    const gk3 = pickNonStarter(acc3.game, true)
+
+    const worldStore = readStoredWorld<{
+      world: { seasonIndex: number; clockShift?: number; clubs: { id: string; isPlayer?: boolean }[] }
+      owners: Record<string, string>
+      aiClubs: Record<string, { economy: { balance: number }; transfers?: { season: number; bought: number; half?: 1 | 2; halfBought?: number; day?: number; dayBought?: number } }>
+    }>(dataDir)
+    const buyerClub = acc1.game.aiTeams.find((t) => !worldStore.owners[t.id])!
+    const currentSeason = worldStore.world.seasonIndex
+    const today = aiBuyDayOf(clock, worldStore.world.clockShift ?? 0)
+    const aiState = worldStore.aiClubs[buyerClub.id]!
+    aiState.economy.balance = 100_000_000
+    aiState.transfers = {
+      season: currentSeason,
+      bought: AI_DAILY_BUY_LIMIT,
+      ...(currentSeason >= AI_HALF_SEASON_BUY_LIMIT_SEASON ? { half: 1, halfBought: AI_DAILY_BUY_LIMIT } : {}),
+      day: today,
+      dayBought: AI_DAILY_BUY_LIMIT,
+    }
+    writeStoredWorld(dataDir, worldStore as unknown as Record<string, unknown>)
+
+    const makeOffer = (id: string, player: Player, pos: 'GK' | 'CB') => ({
+      id,
+      clubId: buyerClub.id,
+      clubName: buyerClub.name,
+      tier: buyerClub.tier,
+      targetPosition: pos,
+      playerId: player.id,
+      playerName: player.name,
+      amount: 500_000,
+      value: 500_000,
+      createdAt: clock - 1000,
+      expiresAt: clock + DAY_MS,
+      status: 'pending' as const,
+    })
+    acc1.game.transferOffers = [makeOffer('offer-gk-1', gk1, 'GK')]
+    acc2.game.transferOffers = [makeOffer('offer-gk-2', gk2, 'GK'), makeOffer('offer-cb-2', cb2, 'CB')]
+    acc3.game.transferOffers = [makeOffer('offer-gk-3', gk3, 'GK')]
+    writeStoredAccounts(dataDir, stored)
+
+    const restarted = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock })
+    servers.push(restarted)
+    await new Promise<void>((resolve) => restarted.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(restarted.server.address() as AddressInfo).port}`
+
+    const h1 = { Authorization: `Bearer ${u1.token}`, 'Content-Type': 'application/json' }
+    const h2 = { Authorization: `Bearer ${u2.token}`, 'Content-Type': 'application/json' }
+    const h3 = { Authorization: `Bearer ${u3.token}`, 'Content-Type': 'application/json' }
+
+    // 1. 第一位玩家接受门将报价：即使该 AI 今日已买满 3 人（且另有同俱乐部其他竞争报价）仍应成交成功。
+    const res1 = await fetch(`${base2}/api/transfer/offer`, {
+      method: 'POST',
+      headers: h1,
+      body: JSON.stringify({ offerId: 'offer-gk-1', accept: true }),
+    })
+    const body1 = await res1.json() as { ok: boolean; error?: string; game?: GameState }
+    expect(res1.status, body1.error).toBe(200)
+    expect(body1.ok).toBe(true)
+
+    // 2. 玩家 2 和玩家 3 的门将报价立即撤回；玩家 2 的中卫报价因 AI 仍有名额保留 pending。
+    const snap2 = await (await fetch(`${base2}/api/game`, { headers: h2 })).json() as { game: GameState }
+    expect(snap2.game.transferOffers?.find((o) => o.id === 'offer-gk-2')).toMatchObject({
+      status: 'withdrawn',
+      note: expect.stringContaining('已签下同位置球员'),
+    })
+    expect(snap2.game.transferOffers?.find((o) => o.id === 'offer-cb-2')?.status).toBe('pending')
+
+    const snap3 = await (await fetch(`${base2}/api/game`, { headers: h3 })).json() as { game: GameState }
+    expect(snap3.game.transferOffers?.find((o) => o.id === 'offer-gk-3')).toMatchObject({
+      status: 'withdrawn',
+      note: expect.stringContaining('已签下同位置球员'),
+    })
+
+    // 玩家 2 再尝试接受已撤回的门将报价会被拒绝。
+    const retryGk2 = await fetch(`${base2}/api/transfer/offer`, {
+      method: 'POST',
+      headers: h2,
+      body: JSON.stringify({ offerId: 'offer-gk-2', accept: true }),
+    })
+    expect(retryGk2.status).toBe(400)
+
+    // 3. 验证总/半程名额已减 1（3 -> 4），且跨过 22:30 进入次日后可用每日名额从 3 变为 2。
+    await restarted.shutdown()
+    servers.pop()
+    const worldAfter = readStoredWorld<{
+      aiClubs: Record<string, { transfers?: { season: number; bought: number; half?: 1 | 2; halfBought?: number; day?: number; dayBought?: number } }>
+    }>(dataDir)
+    const afterTransfers = worldAfter.aiClubs[buyerClub.id]!.transfers!
+    expect(afterTransfers.bought).toBe(AI_DAILY_BUY_LIMIT + 1)
+    expect(aiPeriodBuysLeft({ transfers: afterTransfers }, currentSeason, 0, 1)).toBe(AI_SEASON_BUY_LIMIT - AI_DAILY_BUY_LIMIT - 1)
+    expect(aiDailyBuysLeft({ transfers: afterTransfers }, 0, today + 1, currentSeason)).toBe(AI_DAILY_BUY_LIMIT - 1)
+
+    // 4. 若该 AI 只剩最后 1 个总名额，再成交 1 人后其余不同位置待处理报价（如 CB）也立即撤回。
+    // 给玩家 3 挂一份中卫报价再让玩家 2 接受 CB，此时 S1 5 人总名额恰好用满（4 -> 5）。
+    const storedBeforeExhaust = readStoredAccounts(dataDir)
+    const acc3Before = storedBeforeExhaust.accounts.find((a) => a.id === u3.user.id)!
+    const cb3 = pickNonStarter(acc3Before.game, false)
+    acc3Before.game.transferOffers = [...(acc3Before.game.transferOffers ?? []), makeOffer('offer-cb-3', cb3, 'CB')]
+    writeStoredAccounts(dataDir, storedBeforeExhaust)
+
+    const restarted3 = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock })
+    servers.push(restarted3)
+    await new Promise<void>((resolve) => restarted3.server.listen(0, '127.0.0.1', resolve))
+    const base4 = `http://127.0.0.1:${(restarted3.server.address() as AddressInfo).port}`
+
+    const acceptCb2 = await fetch(`${base4}/api/transfer/offer`, {
+      method: 'POST',
+      headers: h2,
+      body: JSON.stringify({ offerId: 'offer-cb-2', accept: true }),
+    })
+    expect((await acceptCb2.json() as { ok: boolean }).ok).toBe(true)
+
+    const snap3Exhausted = await (await fetch(`${base4}/api/game`, { headers: h3 })).json() as { game: GameState }
+    expect(snap3Exhausted.game.transferOffers?.find((o) => o.id === 'offer-cb-3')).toMatchObject({
+      status: 'withdrawn',
+      note: expect.stringContaining('买人名额已用完'),
+    })
+  })
+
+  it('联机 AI 通过自由市场竞拍签下门将后，玩家手里同 AI 的待处理门将报价即时撤回', async () => {
+    let clock = Date.UTC(2026, 11, 8, 12, 0, 0)
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-auction-reconcile-'))
+    dirs.push(dataDir)
+    const app = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    const u1 = await (await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'auction_offer_watcher', password: 'secret123' }),
+    })).json() as { token: string; user: { id: string }; game: GameState }
+    await app.shutdown()
+    servers.pop()
+
+    const stored = readStoredAccounts(dataDir)
+    const acc = stored.accounts.find((a) => a.id === u1.user.id)!
+    const starters = new Set(acc.game.lineup.starters.map((s) => s.playerId))
+    const gkPlayer = acc.game.roster.find((p) => !starters.has(p.id) && p.positions.GK > 0)!
+    const cbPlayer = acc.game.roster.find((p) => !starters.has(p.id) && p.positions.GK === 0)!
+
+    const worldStore = readStoredWorld<{
+      world: { seasonIndex: number }
+      owners: Record<string, string>
+      freeStars: Player[]
+      auctions: unknown[]
+      aiClubs: Record<string, { economy: { balance: number } }>
+    }>(dataDir)
+    const aiTeam = acc.game.aiTeams.find((t) => !worldStore.owners[t.id])!
+    worldStore.aiClubs[aiTeam.id]!.economy.balance = 100_000_000
+
+    // 从另一套存档拿一位带时间戳标记的自由门将进自由市场与进行中竞拍。
+    const marketGk = structuredClone(gkPlayer)
+    marketGk.id = 'market-auction-gk-1'
+    marketGk.name = '市场拍卖门将'
+    worldStore.freeStars = [...(worldStore.freeStars ?? []), marketGk]
+    worldStore.auctions = [{
+      playerId: marketGk.id,
+      playerName: marketGk.name,
+      startedAt: clock - 10_000,
+      endsAt: clock - 1,
+      bids: [{ accountId: `${AI_BID_PREFIX}${aiTeam.id}`, club: aiTeam.name, amount: 600_000, at: clock - 5_000 }],
+    }]
+    writeStoredWorld(dataDir, worldStore as unknown as Record<string, unknown>)
+
+    acc.game.transferOffers = [
+      { id: 'watch-gk-offer', clubId: aiTeam.id, clubName: aiTeam.name, tier: aiTeam.tier, targetPosition: 'GK', playerId: gkPlayer.id, playerName: gkPlayer.name, amount: 500_000, value: 500_000, createdAt: clock - 10_000, expiresAt: clock + DAY_MS, status: 'pending' },
+      { id: 'watch-cb-offer', clubId: aiTeam.id, clubName: aiTeam.name, tier: aiTeam.tier, targetPosition: 'CB', playerId: cbPlayer.id, playerName: cbPlayer.name, amount: 500_000, value: 500_000, createdAt: clock - 10_000, expiresAt: clock + DAY_MS, status: 'pending' },
+    ]
+    writeStoredAccounts(dataDir, stored)
+
+    const restarted = createAppServer({ dataDir, staticDir: path.resolve('dist'), tickMs: 0, now: () => clock })
+    servers.push(restarted)
+    await new Promise<void>((resolve) => restarted.server.listen(0, '127.0.0.1', resolve))
+    const base2 = `http://127.0.0.1:${(restarted.server.address() as AddressInfo).port}`
+
+    // 启动即自动结算到期竞拍（或请求 /api/market），AI 签下门将后，玩家账号的同位置 GK 报价立刻撤回、CB 保留。
+    await fetch(`${base2}/api/market`)
+    const snap = await (await fetch(`${base2}/api/game`, {
+      headers: { Authorization: `Bearer ${u1.token}` },
+    })).json() as { game: GameState }
+    expect(snap.game.transferOffers?.find((o) => o.id === 'watch-gk-offer')).toMatchObject({
+      status: 'withdrawn',
+      note: expect.stringContaining('已签下同位置球员'),
+    })
+    expect(snap.game.transferOffers?.find((o) => o.id === 'watch-cb-offer')?.status).toBe('pending')
   })
 })
