@@ -4,8 +4,9 @@ import { createMatchRecord, teamInputFromLineup, teamInputFromAI } from '../src/
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
 import { recordPesTrace } from '../src/game/pes/trace.ts'
-import { displayClock } from '../src/game/match/time.ts'
+import { EXTRA_TIME_DISPLAY_SECONDS, MATCH_DISPLAY_SECONDS, displayClock } from '../src/game/match/time.ts'
 import { buildHighlightWindows, extractMatchHighlights } from '../src/game/review.ts'
+import { clockText } from '../src/ui/format.ts'
 
 let cachedInputs: { home: ReturnType<typeof teamInputFromLineup>; away: ReturnType<typeof teamInputFromAI> } | null = null
 function baseInputs() {
@@ -233,5 +234,24 @@ describe('加时引擎基础', () => {
     expect(checkedPost).toBe(true)
     expect(checkedWide).toBe(true)
     expect([...outcomes].sort()).toEqual(['goal', 'post', 'save', 'wide'])
+  })
+
+  it('clockText 支持加时赛 90:00 以上直到 120:00 的时钟显示', () => {
+    expect(clockText(0)).toBe('0:00')
+    expect(clockText(MATCH_DISPLAY_SECONDS)).toBe('90:00')
+    expect(clockText(5401)).toBe('90:01')
+    expect(clockText(6300)).toBe('105:00')
+    expect(clockText(EXTRA_TIME_DISPLAY_SECONDS)).toBe('120:00')
+    expect(clockText(EXTRA_TIME_DISPLAY_SECONDS + 300)).toBe('120:00')
+
+    const etGoalSeed = findExtraTimeGoalSeed()
+    const result = make(etGoalSeed, true).simulate()
+    const record = createMatchRecord(createInitialGame(123), result, { isLeague: false, mode: 'cup', opponentId: 'away', opponentName: 'Away', homeAway: 'home', seed: etGoalSeed })
+    const goal = record.goalDetails!.find(g => g.clock > record.durationSeconds!)!
+    const goalClockText = clockText(displayClock(goal.clock, record.durationSeconds))
+    const [goalMinute] = goalClockText.split(':').map(Number)
+    expect(goalMinute).toBeGreaterThanOrEqual(90)
+    expect(goalClockText).not.toBe('90:00')
+    expect(clockText(displayClock(result.clock, record.durationSeconds))).toBe('120:00')
   })
 })

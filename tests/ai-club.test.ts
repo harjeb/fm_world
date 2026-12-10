@@ -29,6 +29,7 @@ import {
   runAIClubs,
   seedAIClubs,
 } from '../src/game/ai-club.ts'
+import { aiBuyDayOf } from '../src/game/transfer-rules.ts'
 import { AI_BID_PREFIX, AUCTION_DURATION_MS, placeAIBid, settleAuctions, type FreeMarket } from '../src/game/auction.ts'
 import { facilityUpgradeCost, facilityLevel, projectedRoundIncome } from '../src/game/economy.ts'
 import { AVERAGE_ROUND_GAME_DAYS } from '../src/game/calendar.ts'
@@ -322,6 +323,10 @@ describe('电脑球队的经营节奏', () => {
       const afterQuota = advanceAIClub(ai, { id: team.id, tier }, team, 2, 79, true, 2)
       expect(afterQuota.upgrades).toBeGreaterThan(0)
       expect(ai.economy.balance).toBeGreaterThanOrEqual(profile.reserve)
+
+      // 仅当日买满 3 人、但周期买人名额仍有剩余时，升级留底不能回落，继续保护转会预算。
+      ai.transfers = { season: 4, bought: 3, day: aiBuyDayOf(), dayBought: 3 }
+      expect(aiUpgradeFloor(ai, tier, 4, team.players.length, 10)).toBe(expectedFloor)
     }
   })
 

@@ -11,7 +11,7 @@ import { settleYouth, recordYouthMatch, shiftYouthClock } from './youth.ts'
 import { settleCompletedLiveSwissMatch } from './events/draft-cup.ts'
 import { type MatchPlanId } from './pes/match-plan.ts'
 import { effectiveMatchConditionFactor } from './pes/tactical-plan.ts'
-import { expireOffers, localMarketClubs, runLocalTransfers } from './transfers.ts'
+import { expireOffers, localMarketClubs, pendingOffers, runLocalTransfers, withdrawCompetingAIOffers } from './transfers.ts'
 import { refreshLocalFreeMarket } from './free-market.ts'
 import { awardSeasonPrize } from './economy.ts'
 import { awardSeasonShopPoints } from './shop.ts'
@@ -733,13 +733,28 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
   updateSeasonTable(game)
 }
 
+function runLocalAIClubs(game: GameState, round: number, now: number): void {
+  const clubsById = new Map(localMarketClubs(game).map((club) => [club.id, club]))
+  runAIClubs(game, round, now, (club, state, player) => {
+    if (!pendingOffers(game).some((offer) => offer.clubId === club.id)) return
+    const marketClub = clubsById.get(club.id) ?? {
+      id: club.id,
+      name: club.name,
+      tier: game.world?.clubs.find((item) => item.id === club.id)?.tier ?? club.tier ?? 'division2',
+      team: club,
+      state,
+    }
+    withdrawCompetingAIOffers(game, marketClub, club.id, game.season.index, now, { round, boughtPlayer: player })
+  })
+}
+
 /** 真实时间推进：到点的轮次自动结算，包括玩家未进行的比赛。 */
 export function catchUpSeason(game: GameState, now = Date.now()): { advanced: number; records: MatchRecord[]; rested: boolean } {
   const records: MatchRecord[] = []
   // 一线队精力按时间补算（比赛进行中、赛季结束后也照常恢复）。
   settleSquadEnergy(game, now)
   // 过期的报价（4 个游戏日没回复）按拒绝处理；买方已无名额/阵容满则直接撤回。
-  expireOffers(game, now, game.world && game.aiClubs ? { clubs: localMarketClubs(game), season: game.season.index } : undefined)
+  expireOffers(game, now, game.world && game.aiClubs ? { clubs: localMarketClubs(game), season: game.season.index, round: game.season.round } : undefined)
   // 自由市场每个游戏日补到 200 人，前几天没人要的随机球员销毁（联机由服务器补）。
   refreshLocalFreeMarket(game, now)
   if (game.activeMatch || game.season.finished) {
@@ -763,7 +778,7 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
     if (!isRoundComplete(game, round)) break
     awardRoundIncome(game, round)
     settleMarket(game, round)
-    runAIClubs(game, round, now)
+    runLocalAIClubs(game, round, now)
     // AI 互相挖人、给玩家报价（单机；联机由服务器在共享名册上做）。
     runLocalTransfers(game, round, now)
     if (game.world) {
@@ -801,7 +816,7 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
   if (!isRoundComplete(game, round)) return { ok: false, error: '本轮仍有比赛未完成' }
   awardRoundIncome(game, round)
   settleMarket(game, round)
-  runAIClubs(game, round, now)
+  runLocalAIClubs(game, round, now)
   runLocalTransfers(game, round, now)
   if (game.world) {
     simulateOtherDivisions(game, round, game.seed, now)
@@ -975,6 +990,27 @@ export function startChallengeAgainstTeam(
   return { ok: true, context }
 }
 
+/** 为友谊赛生成与现有 challengeHistory 不撞车的随机种子，避免达到 40 场上限后重复复用同一种子。 */
+export function nextFriendlySeed(game: GameState, prefix: string, opponentId: string, now = Date.now()): number {
+  const existingSeeds = new Set<number>()
+  const existingIds = new Set<string>()
+  for (const rec of game.challengeHistory) {
+    if (!rec) continue
+    existingSeeds.add(rec.seed)
+    existingIds.add(rec.id)
+  }
+  const baseKey = `${prefix}-${opponentId}-${game.challengeHistory.length}`
+  const base = splitSeed(game.seed, baseKey)
+  if (!existingSeeds.has(base) && !existingIds.has(`m-${base}-C`)) return base
+
+  const stamp = Math.floor(now)
+  for (let attempt = 1; attempt <= 64; attempt++) {
+    const candidate = splitSeed(game.seed, `${baseKey}-${stamp}-${attempt}`)
+    if (!existingSeeds.has(candidate) && !existingIds.has(`m-${candidate}-C`)) return candidate
+  }
+  return splitSeed(base, `fallback-${stamp}-${Math.random()}`)
+}
+
 export function startChallenge(game: GameState, aiId: string, now = Date.now()): { ok: boolean; error?: string; context?: MatchContext } {
   if (game.activeMatch) return { ok: false, error: '已有进行中的比赛' }
   const overLimit = squadLimitError(game)
@@ -986,7 +1022,7 @@ export function startChallenge(game: GameState, aiId: string, now = Date.now()):
     mode: 'friendly',
     opponentId: ai.id,
     opponentName: ai.name,
-    seed: splitSeed(game.seed, `friendly-${ai.id}-${game.challengeHistory.length}`),
+    seed: nextFriendlySeed(game, 'friendly', ai.id, now),
     homeAway: 'home',
     durationSeconds: LEAGUE_MATCH_SECONDS,
     offside: true,
@@ -1071,7 +1107,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
         }
       }
     }
-    game.matchHistory.unshift(record)
+    game.matchHistory = [record, ...game.matchHistory.filter((item) => item.id !== record.id)]
     simulateAIFixturesInRound(game, round, active.startedAt, true)
     updateSeasonTable(game)
     if (game.world) {
@@ -1082,7 +1118,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
     if (isRoundComplete(game, round)) {
       awardRoundIncome(game, round)
       settleMarket(game, round)
-      if (!game.shared) runAIClubs(game, round, now)
+      if (!game.shared) runLocalAIClubs(game, round, now)
       if (game.world) {
         payWorldWages(game, round)
         serveSuspensions(game, round)
@@ -1095,7 +1131,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       updateSeasonTable(game)
     }
   } else {
-    game.challengeHistory.unshift(record)
+    game.challengeHistory = [record, ...game.challengeHistory.filter((item) => item.id !== record.id)]
     if (active.context.cupId === 'season-event-draft' && active.context.cupFixtureId && game.seasonEvents?.draft) {
       const tally = fixtureScorers(state)
       settleCompletedLiveSwissMatch(

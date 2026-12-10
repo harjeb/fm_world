@@ -54,8 +54,10 @@ export const BENCH_SIZE = 7
 export const MAX_SUBS = 5
 /** 一场比赛的完整名单：首发 + 替补。补青训、AI 名单都以它为下限。 */
 export const FULL_SQUAD = STARTERS + BENCH_SIZE
-/** 卖人 / 解约后至少要留几个人：一套完整的比赛名单（首发 + 替补）。 */
+/** 卖人 / 解约后玩家至少要留几个人：一套完整的比赛名单（首发 + 替补）。 */
 export const MIN_SQUAD = FULL_SQUAD
+/** AI 球队最低保留与补人目标人数（按 11 人制 25 人模板）。 */
+export const AI_MIN_SQUAD = 25
 
 export type LineupSlotView = {
   slotId: string

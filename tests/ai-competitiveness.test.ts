@@ -4,7 +4,7 @@ import { localMarketClubs, respondToOffer } from '../src/game/transfers.ts'
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { analyzeAIDepth } from '../src/game/ai-depth.ts'
 import { aiBidFor } from '../src/game/ai-club.ts'
-import { aiBuysLeft, aiSeasonBuyLimitForRound, AI_BUY_RESERVE_SLOTS, aiUntouchableIds } from '../src/game/transfer-rules.ts'
+import { aiBuysLeft, aiPeriodBuysLeft, aiSeasonBuyLimitForRound, AI_BUY_RESERVE_SLOTS, AI_DAILY_BUY_LIMIT, AI_HALF_SEASON_BUY_LIMIT, aiUntouchableIds } from '../src/game/transfer-rules.ts'
 import { aiPlayerFitsStartingGap, aiS5EmergencyGapSlots, aiS5StartingGapSlots, aiStartingGapSlots } from '../src/game/ai-competitiveness.ts'
 import { autoFillLineup } from '../src/game/squad.ts'
 import { detailedPositionForSlot, detailedPositionValue, effectiveSlotPosition } from '../src/game/detailed-positions.ts'
@@ -37,23 +37,25 @@ function breakGkOutfield(team: AITeam): string {
 }
 
 describe('AI 多赛季竞争力：名额预留与真实缺位', () => {
-  it('S5 前 19 轮普通额度为总上限减 2；第 20 轮释放；S1–S4 保持旧规则', () => {
-    const state = { transfers: { season: 5, bought: 8 } }
+  it('S5 上半程前 18 轮普通额度为半程上限减 2；第 19 轮释放、第 20 轮开启下半程并受每日 3 人限额约束；S1–S4 保持旧规则', () => {
+    const state = { transfers: { season: 5, bought: 8, half: 1 as const, halfBought: 8 } }
     expect(aiSeasonBuyLimitForRound(5, 10)).toBe(8)
-    expect(aiBuysLeft(state, 5, 0, { round: 10 })).toBe(0)
-    expect(aiBuysLeft(state, 5, 0, { round: 10, emergency: true })).toBe(AI_BUY_RESERVE_SLOTS)
-    expect(aiBuysLeft(state, 5, 0, { round: 19 })).toBe(2)
-    expect(aiBuysLeft(state, 5, 0, { round: 20 })).toBe(2)
-    expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 10 })).toBe(2)
-    expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 20 })).toBe(2)
+    expect(aiBuysLeft(state, 5, 0, { round: 10, reserve: true })).toBe(0)
+    expect(aiBuysLeft(state, 5, 0, { round: 10, reserve: true, emergency: true })).toBe(AI_BUY_RESERVE_SLOTS)
+    expect(aiBuysLeft(state, 5, 0, { round: 19, reserve: true })).toBe(2)
+    expect(aiPeriodBuysLeft(state, 5, 0, 20, { reserve: true })).toBe(AI_HALF_SEASON_BUY_LIMIT)
+    expect(aiBuysLeft(state, 5, 0, { round: 20, reserve: true })).toBe(AI_DAILY_BUY_LIMIT)
+    expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 10, reserve: true })).toBe(2)
+    expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 20, reserve: true })).toBe(2)
   })
 
-  it('预留额度是总额度的一部分：9/10 后仍不产生第 11 个名额', () => {
-    const nine = { transfers: { season: 5, bought: 9 } }
-    expect(aiBuysLeft(nine, 5, 0, { round: 10, emergency: true })).toBe(1)
-    expect(aiBuysLeft({ transfers: { season: 5, bought: 10 } }, 5, 0, { round: 20, emergency: true })).toBe(0)
-    const eight = { transfers: { season: 5, bought: 8 } }
-    expect(aiBuysLeft(eight, 5, 2, { round: 10, emergency: true })).toBe(0)
+  it('预留额度是半程总额度的一部分：上半程 9/10 后仍不产生第 11 个名额', () => {
+    const nine = { transfers: { season: 5, bought: 9, half: 1 as const, halfBought: 9 } }
+    expect(aiBuysLeft(nine, 5, 0, { round: 10, reserve: true, emergency: true })).toBe(1)
+    expect(aiBuysLeft({ transfers: { season: 5, bought: 10, half: 1, halfBought: 10 } }, 5, 0, { round: 19, reserve: true, emergency: true })).toBe(0)
+    expect(aiBuysLeft({ transfers: { season: 5, bought: 20, half: 2, halfBought: 10 } }, 5, 0, { round: 20, reserve: true, emergency: true })).toBe(0)
+    const eight = { transfers: { season: 5, bought: 8, half: 1 as const, halfBought: 8 } }
+    expect(aiBuysLeft(eight, 5, 2, { round: 10, reserve: true, emergency: true })).toBe(0)
   })
 
   it('错位可由内部重排解决时，真实首发缺口为空', () => {
@@ -116,9 +118,10 @@ describe('AI 多赛季竞争力：名额预留与真实缺位', () => {
   })
 
   it('换季重置买人计数；S4 及以前不启用预留', () => {
-    expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 10 })).toBe(2)
-    expect(aiBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, { round: 10 })).toBe(8)
-    expect(aiBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, { round: 20 })).toBe(10)
+    expect(aiBuysLeft({ transfers: { season: 4, bought: 8 } }, 4, 0, { round: 10, reserve: true })).toBe(2)
+    expect(aiPeriodBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, 10, { reserve: true })).toBe(8)
+    expect(aiPeriodBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, 20, { reserve: true })).toBe(AI_HALF_SEASON_BUY_LIMIT)
+    expect(aiBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, { round: 10, reserve: true })).toBe(AI_DAILY_BUY_LIMIT)
   })
 
   it('非卖品只保护 1 名未满 24 岁真实球星；24 岁、青训、随机、联动不保护', () => {

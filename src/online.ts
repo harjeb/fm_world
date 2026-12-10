@@ -283,8 +283,9 @@ const clearEventReconnect = (): void => {
 let deferredState: StateResponse | null = null
 let deferredPatches: StatePatchResponse[] = []
 let deferredResync = false
+let resyncIncomplete = false
 let syncedGame: GameState | null = null
-const syncedChallengeIds = new Set<string>()
+const syncedChallengeKeys = new Set<string>()
 let resyncPending: Promise<void> | null = null
 let pendingGame: GameState | null = null
 let pendingRevision = 0
@@ -347,11 +348,36 @@ async function encodeSaveUpload(json: string): Promise<{ body: BodyInit; headers
   }
 }
 
+function challengeSyncKey(item: Pick<MatchRecord, 'id' | 'createdAt'>): string {
+  return `${item.id}|${item.createdAt ?? 0}`
+}
+
+function isOfficialSeasonCupRecord(item: Pick<MatchRecord, 'mode' | 'cupId'>): boolean {
+  return item.mode === 'cup' && Boolean(item.cupId?.startsWith('season-'))
+}
+
+function pickBetterRecord(a: MatchRecord, b: MatchRecord): MatchRecord {
+  const diff = (b.createdAt ?? 0) - (a.createdAt ?? 0)
+  if (diff !== 0) return diff > 0 ? b : a
+  if (Boolean(a.detailDeferred) !== Boolean(b.detailDeferred)) return a.detailDeferred ? b : a
+  return a
+}
+
+function dedupeChallengeRecords(records: MatchRecord[]): MatchRecord[] {
+  const byId = new Map<string, MatchRecord>()
+  for (const item of records) {
+    if (!item?.id) continue
+    const prev = byId.get(item.id)
+    byId.set(item.id, prev ? pickBetterRecord(prev, item) : item)
+  }
+  return [...byId.values()]
+}
+
 function noteSyncedGame(game: GameState | null | undefined): void {
   syncedGame = game ?? null
   if (Array.isArray(game?.challengeHistory)) {
     for (const item of game.challengeHistory) {
-      if (item?.id) syncedChallengeIds.add(item.id)
+      if (item?.id) syncedChallengeKeys.add(challengeSyncKey(item))
     }
   }
 }
@@ -371,8 +397,8 @@ function prepareUploadGame(game: GameState): GameState {
         divisions: [],
       }
     : undefined
-  const slimChallenges = (base.challengeHistory ?? []).map((item) => {
-    if (item.cupId?.startsWith('season-') || syncedChallengeIds.has(item.id)) {
+  const slimChallenges = dedupeChallengeRecords(base.challengeHistory ?? []).map((item) => {
+    if (isOfficialSeasonCupRecord(item) || syncedChallengeKeys.has(challengeSyncKey(item))) {
       return {
         id: item.id,
         createdAt: item.createdAt,
@@ -542,6 +568,9 @@ function sameLiveMatchSnapshot(a: GameState | null, b: GameState): boolean {
 function triggerResyncFromServer(): void {
   if (!token || !isOnlineMode() || resyncPending) return
   const epoch = sessionEpoch
+  const startedRevision = onlineState.revision
+  let supersededDuringFetch = false
+  let fetchFailed = false
   const run = requestJson<CoachSnapshot & { game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, 20_000)
     .then((current) => {
       if (epoch !== sessionEpoch || !isOnlineMode() || !current.game || !Number.isSafeInteger(current.revision)) return
@@ -554,6 +583,8 @@ function triggerResyncFromServer(): void {
         return
       }
       if (current.revision >= onlineState.revision) {
+        resyncIncomplete = false
+        deferredResync = false
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)
@@ -561,12 +592,22 @@ function triggerResyncFromServer(): void {
         remoteGameHandler?.(current.game)
         if (publicWorld && current.game.world?.seasonIndex !== publicWorld.seasonIndex) void refreshPublicWorld()
         notify()
+      } else if (resyncIncomplete && onlineState.revision > startedRevision) {
+        supersededDuringFetch = true
       }
     })
     .catch(() => {
+      fetchFailed = true
+      if (epoch === sessionEpoch && isOnlineMode()) resyncIncomplete = true
       // 留到下一次 SSE 或用户手动刷新。
     })
-    .finally(() => { if (resyncPending === run) resyncPending = null })
+    .finally(() => {
+      if (resyncPending === run) resyncPending = null
+      if (!fetchFailed && ((supersededDuringFetch && resyncIncomplete) || deferredResync) && epoch === sessionEpoch && isOnlineMode() && !saving && !pendingGame) {
+        deferredResync = false
+        triggerResyncFromServer()
+      }
+    })
   resyncPending = run
 }
 
@@ -844,9 +885,10 @@ function resetOnlineSessionBuffers(clearSynced = false): void {
   deferredState = null
   deferredPatches = []
   deferredResync = false
+  resyncIncomplete = false
   if (clearSynced) syncedGame = null
   pendingBatchTraining = null
-  syncedChallengeIds.clear()
+  syncedChallengeKeys.clear()
   loadedMatchRecords.clear()
   matchRecordRequests.clear()
 }
@@ -1078,7 +1120,7 @@ function connectEvents(): void {
         if (parsed.clubCoaches) onlineState.clubCoaches = parsed.clubCoaches
         onlineState.lastSync = Date.now()
         onlineState.connected = true
-        if (parsed.revision > onlineState.revision) {
+        if (parsed.revision > onlineState.revision || resyncIncomplete) {
           if (parsed.source === clientId && (saving || inFlightActionCount > 0)) {
             // 本端刚刚提交的保存/轻量操作 HTTP 响应仍在路上，跳过抢跑整档 GET，等本端回包应用轻量补丁。
           } else if (saving || pendingGame) {
@@ -1096,7 +1138,7 @@ function connectEvents(): void {
         syncServerBuild(parsed.buildToken)
         if (parsed.clubCoaches) onlineState.clubCoaches = parsed.clubCoaches
         onlineState.connected = true
-        if (parsed.revision > onlineState.revision || !syncedGame) {
+        if (parsed.revision > onlineState.revision || !syncedGame || resyncIncomplete) {
           if (saving || pendingGame) deferredResync = true
           else triggerResyncFromServer()
         }
@@ -1119,7 +1161,7 @@ function connectEvents(): void {
           if (parsed.revision > onlineState.revision) {
             if (saving || pendingGame) {
               deferredResync = true
-            } else if (syncedGame && parsed.baseRevision === onlineState.revision) {
+            } else if (!resyncIncomplete && syncedGame && parsed.baseRevision === onlineState.revision) {
               const next = applyStatePatch(syncedGame, parsed)
               noteSyncedGame(next)
               onlineState.revision = parsed.revision
@@ -1137,7 +1179,7 @@ function connectEvents(): void {
           notify()
           return
         }
-        if (!syncedGame || parsed.baseRevision !== onlineState.revision) {
+        if (!syncedGame || resyncIncomplete || parsed.baseRevision !== onlineState.revision) {
           triggerResyncFromServer()
           notify()
           return
@@ -1166,11 +1208,12 @@ function connectEvents(): void {
         deferredPatches = []
       } else {
         const sameRevision = data.revision === onlineState.revision
-        const canSkipOverwrite = sameRevision && !!syncedGame && !saveConflictError && !onlineState.error.includes('另一设备') && sameLiveMatchSnapshot(syncedGame, data.game)
+        const canSkipOverwrite = sameRevision && !resyncIncomplete && !!syncedGame && !saveConflictError && !onlineState.error.includes('另一设备') && sameLiveMatchSnapshot(syncedGame, data.game)
         onlineState.revision = data.revision
         if (canSkipOverwrite) {
           if (data.source !== clientId) clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
         } else {
+          resyncIncomplete = false
           noteSyncedGame(data.game)
           if (data.source !== clientId) {
             clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
@@ -1363,6 +1406,15 @@ async function flushSave(): Promise<'conflict' | void> {
     interruptedSave = null
     if (result.resync === true || result.patchComplete === false) {
       deferredResync = true
+      resyncIncomplete = true
+      if (result.revision >= onlineState.revision) {
+        if (pendingGame && pendingRevision === baseRevision) pendingRevision = result.revision
+        onlineState.revision = Math.max(onlineState.revision, result.revision)
+        onlineState.lastSync = result.updatedAt
+        onlineState.error = ''
+        saveConflictError = false
+        saveErrorRetryable = false
+      }
       return
     }
     if (result.revision < onlineState.revision) return
@@ -1408,6 +1460,7 @@ async function flushSave(): Promise<'conflict' | void> {
         const current = inline ?? await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
         if (epoch !== sessionEpoch || !isOnlineMode() || !current.game || !Number.isSafeInteger(current.revision)) return
         hydrateOnlineGame(current.game)
+        resyncIncomplete = false
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)
@@ -1441,6 +1494,9 @@ async function flushSave(): Promise<'conflict' | void> {
           noteSyncedGame(deferredState.game)
           clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
           remoteGameHandler?.(deferredState.game)
+          resyncIncomplete = false
+        } else if (resyncIncomplete) {
+          deferredResync = true
         }
         deferredState = null
       }
@@ -1470,9 +1526,13 @@ async function flushSave(): Promise<'conflict' | void> {
           remoteGameHandler?.(syncedGame)
         }
       }
-      if (deferredResync) {
-        deferredResync = false
-        triggerResyncFromServer()
+      if (deferredResync || (resyncIncomplete && !onlineState.error)) {
+        if (!resyncPending) {
+          deferredResync = false
+          triggerResyncFromServer()
+        } else {
+          deferredResync = true
+        }
       }
     }
     notify()
@@ -1572,6 +1632,7 @@ export async function startPeakOnline(stage: number): Promise<GameState> {
       const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
       if (epoch === sessionEpoch && isOnlineMode() && current.game && Number.isSafeInteger(current.revision) && current.revision >= onlineState.revision) {
         hydrateOnlineGame(current.game)
+        resyncIncomplete = false
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)
@@ -1598,6 +1659,7 @@ export async function startLegendOnline(legendId: string): Promise<GameState> {
       const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
       if (epoch === sessionEpoch && isOnlineMode() && current.game && Number.isSafeInteger(current.revision) && current.revision >= onlineState.revision) {
         hydrateOnlineGame(current.game)
+        resyncIncomplete = false
         onlineState.revision = current.revision
         onlineState.lastSync = Date.now()
         noteSyncedGame(current.game)

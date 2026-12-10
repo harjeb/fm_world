@@ -6,11 +6,12 @@ import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
 import { FFP_START_SEASON, aiFfpAllowsSigning } from './ffp.ts'
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
+import { aiBuyDayOf } from './transfer-rules.ts'
 import type { MarketClub } from './transfers.ts'
 import type { GameState, Player } from './types.ts'
 
 /** 每次市场决策所有球队都有一轮选择。开拍与跟价同榜比价，无全服同时竞拍数限制。 */
-export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean, round?: number, seed = season): { bids: number; fees: number } {
+export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], season: number, now: number, available: (p: Player) => boolean, round?: number, seed = season, clockShift = 0): { bids: number; fees: number } {
   let bids = 0, fees = 0
   const auctions = new Map(market.auctions.map(a => [a.playerId, a]))
   const targets = market.pool.filter(p => auctions.has(p.id) || available(p)).map(p => {
@@ -23,7 +24,7 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
     const offers = (club.commitments ?? []).filter(item => item.kind === 'offer')
     for (;;) {
       const commitments = [...offers, ...aiAuctionCommitments(market, club.id)]
-      const context = aiRecruitmentContext({ ...club, season, settledRound: round, now, commitments })
+      const context = aiRecruitmentContext({ ...club, season, settledRound: round, now, buyDay: aiBuyDayOf(now, clockShift), commitments })
       if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) break
       // 补位的报价还未结算时，不提前按已齐两套去追补强。
       if (!context.usesPriorities && !context.depth.missing && commitments.length) break

@@ -19,6 +19,7 @@ import {
   draftThemeForSeason,
   pickDraftCard,
   simulateCurrentSwissRound,
+  startLiveSwissMatch,
 } from '../src/game/events/draft-cup.ts'
 import {
   applySeasonEventAction,
@@ -469,5 +470,49 @@ describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起�
     })
     expect(shopPointsOf(uiGame)).toBe(ptsBeforeAllOwned + DRAFT_RANK_REWARDS[1].shopPoints + DUPLICATE_ALL_BOOKS_SHOP_POINTS)
     ui.draftChosenBookId = null
+  })
+
+  it('同赛季重开星秀轮抽杯后，瑞士轮战报 recordKey 含当次 seed，不生成重复 id', () => {
+    const now = Date.UTC(2026, 10, 24, 4)
+    const game = createWorldGame(9988, undefined, '轮抽去重测试队', now)
+    game.season.index = DRAFT_EVENT_MIN_SEASON
+    if (game.world) {
+      game.world.seasonIndex = DRAFT_EVENT_MIN_SEASON
+      game.world.seasonStartedAt = now - 60_000
+    }
+
+    const pickAll = (draft: NonNullable<NonNullable<typeof game.seasonEvents>['draft']>) => {
+      for (let step = 1; step <= DRAFT_SQUAD_TARGET; step++) {
+        const currentPack = draft.seatPacks[0]
+        const chosen = step === 1 ? (currentPack.find((c) => c.positions.GK > 0) ?? currentPack[0]) : currentPack[0]
+        expect(pickDraftCard(draft, chosen.id).ok).toBe(true)
+      }
+    }
+
+    // 第 1 次开启并完整模拟 4 轮
+    expect(applySeasonEventAction(game, { action: 'draft_start' }, now).ok).toBe(true)
+    const seed1 = game.seasonEvents!.draft!.seed
+    pickAll(game.seasonEvents!.draft!)
+    for (let r = 1; r <= DRAFT_SWISS_ROUNDS; r++) {
+      expect(simulateCurrentSwissRound(game, game.seasonEvents!.draft!).ok).toBe(true)
+    }
+
+    // 同赛季相同时间戳立即重开第 2 次并跑完 3 轮 + 第 4 轮走 live 开球，校验种子与 recordKey 互不重复
+    expect(applySeasonEventAction(game, { action: 'draft_start' }, now).ok).toBe(true)
+    const seed2 = game.seasonEvents!.draft!.seed
+    expect(seed2).not.toBe(seed1)
+    pickAll(game.seasonEvents!.draft!)
+    for (let r = 1; r <= DRAFT_SWISS_ROUNDS - 1; r++) {
+      expect(simulateCurrentSwissRound(game, game.seasonEvents!.draft!).ok).toBe(true)
+    }
+    const liveFixture = game.seasonEvents!.draft!.fixtures.find(
+      (f) => f.round === 4 && (f.homeId === 'player' || f.awayId === 'player'),
+    )!
+    expect(startLiveSwissMatch(game, game.seasonEvents!.draft!, now + 1000).ok).toBe(true)
+    expect(game.activeMatch?.context.recordKey).toBe(`draft-${DRAFT_EVENT_MIN_SEASON}-${seed2}-${liveFixture.id}`)
+
+    const ids = game.challengeHistory.map((rec) => rec.id)
+    expect(ids).toHaveLength(DRAFT_SWISS_ROUNDS + DRAFT_SWISS_ROUNDS - 1)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })

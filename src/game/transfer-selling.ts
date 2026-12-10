@@ -17,8 +17,10 @@ import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { recordTransfer } from './transfer-news.ts'
 import {
+  type AIBuyCheckOptions,
   OFFER_OUT_COOLDOWN_MS,
   OFFER_RESPONSE_MS,
+  aiBuyDayOf,
   antiFlipCapForPlayer,
   applySolidarityTax,
   makeUnhappy,
@@ -372,8 +374,9 @@ export function executePlayerSaleToAI(input: {
   season: number
   kind: 'offer' | 'listing'
   offerValue: number
+  buyOptions?: AIBuyCheckOptions
 }): { netReceived: number; taxBurned: number } {
-  const { game, player, buyer, grossUpfront, now, season, kind, offerValue } = input
+  const { game, player, buyer, grossUpfront, now, season, kind, offerValue, buyOptions } = input
   const instTotal = Math.max(0, Math.round(input.installmentsTotal ?? 0))
   const totalGross = grossUpfront + instTotal
 
@@ -443,7 +446,7 @@ export function executePlayerSaleToAI(input: {
   registerAIStar(game.world, buyer.id, buyer.team, clean)
   refreshAILineup(buyer.team)
   recordAISigning(buyer.state, clean, grossUpfront)
-  noteAIBuy(buyer.state, season)
+  noteAIBuy(buyer.state, season, buyOptions ?? { round: game.season?.round ?? 1, day: aiBuyDayOf(now, game.world?.clockShift ?? game.season?.clockShift ?? 0) })
   recordTransfer(game, clean, buyer.name, totalGross, kind, game.clubName, now, offerValue)
   return { netReceived: net, taxBurned: tax }
 }

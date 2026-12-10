@@ -377,7 +377,7 @@ function pruneLiveAutoSubDraft(): void {
 }
 
 /** 开始一场友谊赛：切到比赛页并自动播放。 */
-function openFriendly(result: { ok: boolean; error?: string }): void {
+function openFriendly(result: { ok: boolean; error?: string }, options: { remoteSave?: boolean } = {}): void {
   if (!result.ok) {
     showNotice(result.error ?? '无法开始挑战')
     return
@@ -388,7 +388,13 @@ function openFriendly(result: { ok: boolean; error?: string }): void {
   ui.coachPanel = false
   ui.matchAutoSubsDraft = null
   ui.completing = false
-  persist()
+  if (options.remoteSave === false && isOnlineMode()) {
+    game.ui = { screen: 'match' }
+    if (!cacheOnlineGame(game)) ui.notice = SAVE_FAILURE_NOTICE
+    else if (ui.notice === SAVE_FAILURE_NOTICE) ui.notice = ''
+  } else {
+    persist()
+  }
   render()
 }
 
@@ -1333,7 +1339,7 @@ function completeMatch(): void {
   ui.matchPlaying = false
   const engine = ui.matchEngine
   const previousActive = game.activeMatch
-  const record = finishMatch(game, engine)
+  const record = finishMatch(game, engine, Date.now(), false)
   ui.coachPanel = false
   ui.matchAutoSubsDraft = null
   if (record) {
@@ -3104,7 +3110,7 @@ document.addEventListener('click', async (event) => {
         } else {
           const at = Date.now()
           const buyer = localMarketClubs(game, at).find((club) => club.id === offer.clubId)
-          const result = respondToOffer(game, offerId, accept, at, buyer, game.season.index, markNotForSale)
+          const result = respondToOffer(game, offerId, accept, at, buyer, game.season.index, markNotForSale, game.season.round)
           if (!result.ok) {
             if (result.withdrawn || result.stateChanged) persist()
             showNotice(result.error ?? '操作失败')
@@ -5622,7 +5628,7 @@ document.addEventListener('click', async (event) => {
           const r = commitOfflineTransaction(() => applySeasonEventAction(game, body, Date.now()))
           if (!r.ok) throw new Error(r.error)
         }
-        openFriendly({ ok: true })
+        openFriendly({ ok: true }, { remoteSave: !isOnlineMode() })
       } catch (err) {
         ui.notice = err instanceof Error ? err.message : '无法进入 2D 直播球场'
         render()
@@ -5670,7 +5676,7 @@ document.addEventListener('click', async (event) => {
       render()
       try {
         await startLegendOnline(teamId)
-        openFriendly({ ok: true })
+        openFriendly({ ok: true }, { remoteSave: false })
       } catch (error) {
         showNotice(error instanceof Error ? error.message : '无法开始传奇挑战')
       } finally {
@@ -5690,7 +5696,7 @@ document.addEventListener('click', async (event) => {
       render()
       try {
         await startPeakOnline(stage)
-        openFriendly({ ok: true })
+        openFriendly({ ok: true }, { remoteSave: false })
       } catch (error) {
         showNotice(error instanceof Error ? error.message : '无法开始巅峰挑战')
       } finally {

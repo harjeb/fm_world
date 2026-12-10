@@ -5,7 +5,7 @@ import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { detailedPositionValue, effectiveSlotPosition } from './detailed-positions.ts'
 import { repairAIStartingLineup } from './squad.ts'
-import { AI_BUY_RESERVE_START_SEASON, aiBuysLeft, aiBuysUsed } from './transfer-rules.ts'
+import { AI_BUY_RESERVE_START_SEASON, aiBuyDayOf, aiBuysLeft, aiBuysUsed } from './transfer-rules.ts'
 import { summarizeAISquadStats } from './ai-club.ts'
 import type { AIClubState, AITeam, Player, SeasonState } from './types.ts'
 
@@ -35,15 +35,20 @@ type RecruitmentInput = {
   season: number
   settledRound?: number
   now: number
+  /** 可选自由市场交易日（用于每日 3 人限额判断，缺省按 now 计算）。 */
+  buyDay?: number
+  /** 玩家接受待回复报价时允许透支当日 3 人限额（顺延次日扣减），仅受半程/总名额约束。 */
+  ignoreDailyLimit?: boolean
   availability?: AITeamAvailability
   commitments?: readonly AITransferCommitment[]
 }
 
-export function aiRecruitmentContext({ team, state, season, settledRound, now, availability, commitments = [] }: RecruitmentInput) {
+export function aiRecruitmentContext({ team, state, season, settledRound, now, buyDay, ignoreDailyLimit = false, availability, commitments = [] }: RecruitmentInput) {
   const usesPriorities = season >= AI_BUY_RESERVE_START_SEASON
   const roundKnown = settledRound !== undefined && Number.isFinite(settledRound)
   // 旧档缺阶段时保留普通额度；缺任一账本或阶段时关闭紧急预留资格。
   const round = roundKnown ? settledRound : usesPriorities ? 0 : undefined
+  const day = buyDay ?? aiBuyDayOf(now)
   const availabilityKnown = availability?.known === true
   const books = availability ?? { injuries: {}, suspensions: {} }
   const current = [...new Map(team.players.map(player => [player.id, player])).values()]
@@ -62,10 +67,10 @@ export function aiRecruitmentContext({ team, state, season, settledRound, now, a
   const currentDepth = analyzeAIDepth({ ...team, players: usesPriorities ? currentLong : current }, AI_RECRUITMENT_POLICY.coverageWithBackups)
   const depth = analyzeAIDepth({ ...team, players: usesPriorities ? projectedLong : projected }, AI_RECRUITMENT_POLICY.coverageWithBackups)
   const committedFunds = aiCommittedFunds(commitments)
-  const ordinaryBuysLeft = aiBuysLeft(state, season, commitments.length, { round })
+  const ordinaryBuysLeft = aiBuysLeft(state, season, commitments.length, { round, day, reserve: true, ignoreDaily: ignoreDailyLimit })
   const fillsStarting = (player: Player) => isAvailable(player) && projectedStarting.improves(player)
   const maxBuysLeft = usesPriorities && roundKnown && availabilityKnown && projectedStarting.missing && emergencyStarting.missing
-    ? aiBuysLeft(state, season, commitments.length, { round, emergency: true })
+    ? aiBuysLeft(state, season, commitments.length, { round, day, reserve: true, emergency: true, ignoreDaily: ignoreDailyLimit })
     : ordinaryBuysLeft
   const buysLeft = (player: Player) => {
     const emergency = maxBuysLeft > ordinaryBuysLeft && fillsStarting(player) && emergencyStarting.improves(player)

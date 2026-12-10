@@ -13,7 +13,7 @@ import { applyTacticPreset, autoFillLineup, bestRoleForPlayer, deleteTacticPrese
 import { FORMATIONS } from './data/formations.ts'
 import { caOf, positionMultiplier } from './ca.ts'
 import { lineupRating } from './club-rating.ts'
-import { advanceSeasonRound, finishActiveMatch, skipToMatchday, startChallenge, startChallengeAgainstTeam, startLeagueMatch, startNextSeason } from './season.ts'
+import { advanceSeasonRound, finishActiveMatch, nextFriendlySeed, skipToMatchday, startChallenge, startChallengeAgainstTeam, startLeagueMatch, startNextSeason } from './season.ts'
 import { cachedOwnerlessTeams } from './world.ts'
 import { legendTeamById } from './legend.ts'
 import { buildPeakTeam, isPeakStageNumber } from './peak.ts'
@@ -1063,7 +1063,7 @@ export function startWorldChallenge(game: GameState, clubId: string, now = Date.
   const own = game.aiTeams.find((team) => team.id === clubId)
   const ai = own ?? (game.world ? cachedOwnerlessTeams(game.world, game.seed, game.aiClubs)[clubId] : undefined)
   if (!ai) return { ok: false, error: '找不到这支球队' }
-  const seed = splitSeed(game.seed, `world-friendly-${clubId}-${game.challengeHistory.length}`)
+  const seed = nextFriendlySeed(game, 'world-friendly', clubId, now)
   const result = startChallengeAgainstTeam(game, ai, seed, now)
   if (result.ok) saveGame(game)
   return { ok: result.ok, error: result.error }
@@ -1157,7 +1157,7 @@ export function startCupMatch(game: GameState, cupId: CupId, now = Date.now()): 
 export function startChallengeWithOpponent(game: GameState, opponent: AITeam, now = Date.now()): { ok: boolean; error?: string } {
   const error = validateAutoSubPlan(game.roster, game.lineup, game.autoSubs ?? emptyAutoSubs())[0]
   if (error) return { ok: false, error: `自动换人规则无效：${error}` }
-  const seed = splitSeed(game.seed, `world-friendly-${opponent.id}-${game.challengeHistory.length}`)
+  const seed = nextFriendlySeed(game, 'world-friendly', opponent.id, now)
   const result = startChallengeAgainstTeam(game, opponent, seed, now)
   if (result.ok) saveGame(game)
   return { ok: result.ok, error: result.error }
@@ -1184,9 +1184,9 @@ export function syncActiveEngine(game: GameState, engine: GameEngine, now = Date
   saveGame(game)
 }
 
-export function finishMatch(game: GameState, engine: GameEngine, now = Date.now()): MatchRecord | null {
+export function finishMatch(game: GameState, engine: GameEngine, now = Date.now(), persistMatch = true): MatchRecord | null {
   const record = finishActiveMatch(game, engine, now)
-  if (record) saveGame(game)
+  if (record && persistMatch) saveGame(game)
   return record
 }
 

@@ -199,7 +199,12 @@ describe('S5 统一引援上下文与优先级', () => {
     seller.tier = club.tier
     seller.state.transfers = { season: 5, bought: aiSeasonBuyLimit(5) }
     const right = makePlayer('卖方可出售右后卫', ['RB'], 34)
-    seller.team.players.push(right)
+    seller.team.players.push(
+      right,
+      makePlayer('卖方冗员1', ['CB'], 28),
+      makePlayer('卖方冗员2', ['CM'], 28),
+      makePlayer('卖方冗员3', ['CF'], 28),
+    )
     const tryPoach = () => aiPoachRound({
       clubs: [localMarketClubs(game, NOW)[0], seller], season: 5, round: EARLY, now: NOW, seed: 9021, maxMoves: 1,
     })
@@ -232,7 +237,7 @@ describe('S5 统一引援上下文与优先级', () => {
     function scenario(season: number) {
       const { game, club, team, makePlayer, context } = setup(season, 8)
       const upgrade = makePlayer('普通升级前锋', ['CF'], 40)
-      const late = makePlayer('补首发左后卫', ['LB'], 34)
+      const late = makePlayer('补首发左后卫', ['LB'], 39)
       const rows: { 阶段: string; 行为: string; 累计支出: number; 账面余额: number; 承诺资金: number; 普通可用名额: number; 赛季未承诺名额: number; 首发缺口: string }[] = []
       const push = (阶段: string, 行为: string, round = EARLY) => {
         const read = context(round)

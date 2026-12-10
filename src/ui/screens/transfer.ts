@@ -2,9 +2,15 @@ import type { DetailedPosition, Player, Position, TransferOffer } from '../../ga
 import { DETAILED_POSITIONS, DETAILED_POSITION_LABELS, POSITION_LINES, POSITION_LINE_LABELS, POSITIONS_BY_LINE } from '../../game/detailed-positions.ts'
 import { PLAYABLE_PROFICIENCY } from '../../game/ca.ts'
 import {
+  AI_BUY_LIMIT_EXPAND_SEASON,
+  AI_DAILY_BUY_LIMIT,
+  AI_HALF_SEASON_BUY_LIMIT,
+  AI_HALF_SEASON_BUY_LIMIT_SEASON,
+  AI_HALF_SEASON_TOTAL_LIMIT,
   AI_PROSPECT_MAX_AGE_EXCLUSIVE,
   AI_SEASON_BUY_LIMIT,
   AI_SEASON_BUY_LIMIT_EXPANDED,
+  AI_SECOND_HALF_START_ROUND,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -23,7 +29,7 @@ import { offerOutCooldownRemaining, playerTransferStatusOf } from '../../game/tr
 import { BOSMAN_MIN_AGE, BOSMAN_OPEN_ROUND, currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from '../../game/transfer-negotiation.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuation.ts'
 import { basePlayerMarketValue } from '../../game/pricing.ts'
-import { MIN_SQUAD } from '../../game/squad.ts'
+import { AI_MIN_SQUAD, MIN_SQUAD } from '../../game/squad.ts'
 import { economyOf } from '../../game/economy.ts'
 import { AUCTION_DURATION_MS, AUCTION_EXTEND_MS, committedFunds, leadingBid, minimumBid } from '../../game/auction.ts'
 import { traitEffectText } from '../../game/data/skill-effects.ts'

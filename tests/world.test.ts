@@ -1,6 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import { ELEVEN_SQUAD_SIZE } from '../src/game/eleven.ts'
-import { advanceWorldSeason, createWorldGame, payWorldWages, d2ClubChoices, createOwnerlessWorld, createWorldGameFromWorld, advanceOwnerlessWorld, buildOwnerlessTeams, expandWorldConference, ownerlessWorldFromClub, rolloverOwnerlessTeams, worldForClub, worldTransferTeams } from '../src/game/world.ts'
+import { AI_MIN_SQUAD } from '../src/game/squad.ts'
+import {
+  REGEN_BASE_CA_DELTA,
+  REGEN_BASE_CA_MAX,
+  REGEN_CEILING_DELTA,
+  REGEN_CEILING_MAX,
+  REGEN_PA_DELTA,
+  advanceWorldSeason,
+  createWorldGame,
+  makeRegen,
+  payWorldWages,
+  d2ClubChoices,
+  createOwnerlessWorld,
+  createWorldGameFromWorld,
+  advanceOwnerlessWorld,
+  buildOwnerlessTeams,
+  expandWorldConference,
+  ownerlessWorldFromClub,
+  rolloverOwnerlessTeams,
+  worldForClub,
+  worldTransferTeams,
+} from '../src/game/world.ts'
+import { createPlayerFromSeed, seedById } from '../src/game/data/players.ts'
+import { caCeilingOf, caOf } from '../src/game/ca.ts'
+import { isMainAttr, mainAttrsFor } from '../src/game/scale.ts'
 import { catchUpExpansionAIClub, createAIClub, equipAICards, playerCa, recoverWipedAITeamCards, seedAIClubs } from '../src/game/ai-club.ts'
 import { lineupRating } from '../src/game/club-rating.ts'
 import { createSeason, startLeagueMatch, startNextSeason, updateSeasonTable } from '../src/game/season.ts'
@@ -12,7 +36,7 @@ import { economyOf } from '../src/game/economy.ts'
 import { recordMatchDiscipline, serveSuspensions } from '../src/game/discipline.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { allPlayers, inputFor, makeTeams } from './helpers.ts'
-import type { GameState } from '../src/game/types.ts'
+import { ALL_ATTRIBUTES, type GameState } from '../src/game/types.ts'
 
 function finishSeason(game: GameState, playerGoals = 5): void {
   for (const fixture of game.season.fixtures) {
@@ -341,6 +365,13 @@ describe('三级共享世界', () => {
     expect(keptStar).toBeDefined()
     expect(playerCa(keptRandom!)).toBeGreaterThanOrEqual(randomCaBefore - 1)
     expect(playerCa(keptStar!)).toBeGreaterThanOrEqual(starCaBefore - 1)
+    expect(s2Team.players.length).toBeGreaterThanOrEqual(AI_MIN_SQUAD)
+
+    // 换季前即使某队仅剩不足 25 人，跨季重建后也至少补回 25 人。
+    const trimmed = structuredClone(s1Teams)
+    trimmed[targetClub.id].players = trimmed[targetClub.id].players.slice(0, 19)
+    const topped = rolloverOwnerlessTeams(nextWorld, 99999, trimmed, aiClubs)
+    expect(topped[targetClub.id].players.length).toBeGreaterThanOrEqual(AI_MIN_SQUAD)
   })
 
   it('精英联赛扩充南北双区换季时，全服存量 AI 球队（含精英/冠联）保留培养战力不重置，新增扩编队自动补齐战力', () => {
@@ -444,5 +475,185 @@ describe('三级共享世界', () => {
     expect(recoverWipedAITeamCards(partialState, d1Club, partialWipedTeam, 3, 202633)).toBe(false)
     // 未被重置的正常球队直接跳过
     expect(recoverWipedAITeamCards(aiClubs[d1Club.id], d1Club, d1TeamAfter, 3, 202633)).toBe(false)
+  })
+
+  it('球星退役重生会剥离前代培养并始终以 0 代基准随机浮动（基础CA ±5封顶300、主属性上限 ±100封顶1485、PA ±5）且不跨代漂移', () => {
+    for (const id of ['p151', 'p001', 'p501']) {
+      const orig = createPlayerFromSeed(seedById(id)!)
+      orig.starKey = id
+      orig.generation = 0
+      const isGk = orig.positions.GK > 0
+      const mains = mainAttrsFor(isGk)
+      const origBaseCa = caOf(orig.baseAttrs, isGk)
+      const veteran = structuredClone(orig)
+      veteran.age = 40
+      veteran.equippedCardId = 'card-trained'
+      veteran.version = 3
+      veteran.routeId = 'route_finisher' as typeof veteran.routeId
+      veteran.baseSkills = [...orig.skills]
+      veteran.baseSkillTiers = { ...orig.skillTiers }
+      veteran.skills = [...orig.skills, 'pressing_engine', 'tactical_anchor']
+      veteran.skillTiers = { ...orig.skillTiers, pressing_engine: 'rainbow', tactical_anchor: 'gold' }
+      veteran.history = [{ round: 1, title: '射门特训', attrs: { shooting: 100 }, points: 20 } as unknown as NonNullable<typeof veteran.history>[number]]
+      veteran.attrBreakthroughCounts = {}
+      veteran.attrBreakthroughBonus = {}
+      for (const k of mains) {
+        veteran.attrs[k] = 1750
+        veteran.ceilings[k] += 200
+        veteran.attrBreakthroughCounts[k] = 2
+        veteran.attrBreakthroughBonus[k] = 200
+      }
+      veteran.attrs.decisions = 19
+      veteran.personality = { professionalism: 99, ambition: 99, adaptability: 99 }
+      if (veteran.detailedPositions) {
+        veteran.detailedPositions = Object.fromEntries(Object.keys(veteran.detailedPositions).map((k) => [k, 100])) as typeof veteran.detailedPositions
+      }
+
+      const g1 = makeRegen(veteran, { seed: 77 })
+      const cleanG1 = makeRegen(orig, { seed: 77 })
+      expect(g1).toEqual(cleanG1)
+
+      let prev: typeof orig = veteran
+      let caAbove = 0
+      let caBelow = 0
+      let paAbove = 0
+      let paBelow = 0
+      let ceilAbove = 0
+      let ceilBelow = 0
+
+      for (let gen = 1; gen <= 20; gen++) {
+        const prevTrained = structuredClone(prev)
+        prevTrained.equippedCardId = `card-${gen}`
+        prevTrained.version = gen
+        for (const k of mains) {
+          prevTrained.attrs[k] = 1700
+          prevTrained.ceilings[k] = Math.min(2000, prevTrained.ceilings[k] + 150)
+        }
+        const g = makeRegen(prevTrained, { seed: 77 })
+        expect(g.id).toBe(`regen-${id}-${gen}`)
+        expect(g.starKey).toBe(id)
+        expect(g.age).toBe(16)
+        expect(g.generation).toBe(gen)
+        expect(g.version).toBe(0)
+        expect(g.equippedCardId).toBeUndefined()
+        expect(g.history).toBeUndefined()
+        expect(g.baseSkills).toBeUndefined()
+        expect(g.baseSkillTiers).toBeUndefined()
+        expect(g.routeId).toBeUndefined()
+        expect(g.attrBreakthroughCounts).toBeUndefined()
+        expect(g.attrBreakthroughBonus).toBeUndefined()
+        expect(g.contract).toBeUndefined()
+        expect(g.valuationSince).toBeUndefined()
+
+        expect(g.attrs).toEqual(g.baseAttrs)
+        expect(g.skills).toEqual(orig.skills)
+        expect(g.skillTiers).toEqual(orig.skillTiers)
+        expect(g.signatureSkill).toBe(orig.signatureSkill)
+        expect(g.positions).toEqual(orig.positions)
+        expect(g.detailedPositions).toEqual(orig.detailedPositions)
+        expect(g.baseDetailedPositions).toEqual(orig.baseDetailedPositions)
+        expect(g.personality).toEqual(orig.personality)
+        expect(g.traitId).toBe(orig.traitId)
+
+        const baseCa = caOf(g.attrs, isGk)
+        expect(baseCa).toBeGreaterThanOrEqual(origBaseCa - REGEN_BASE_CA_DELTA)
+        expect(baseCa).toBeLessThanOrEqual(Math.min(REGEN_BASE_CA_MAX, origBaseCa + REGEN_BASE_CA_DELTA))
+        expect(baseCa).toBeLessThanOrEqual(REGEN_BASE_CA_MAX)
+        if (baseCa > origBaseCa + 0.05) caAbove++
+        else if (baseCa < origBaseCa - 0.05) caBelow++
+
+        for (const k of ALL_ATTRIBUTES) {
+          if (isMainAttr(k, isGk)) {
+            expect(g.ceilings[k]).toBeGreaterThanOrEqual(g.baseAttrs[k])
+            expect(g.ceilings[k]).toBeGreaterThanOrEqual(orig.ceilings[k] - REGEN_CEILING_DELTA)
+            expect(g.ceilings[k]).toBeLessThanOrEqual(Math.min(REGEN_CEILING_MAX, orig.ceilings[k] + REGEN_CEILING_DELTA))
+            if (g.ceilings[k] > orig.ceilings[k] + 0.05) ceilAbove++
+            else if (g.ceilings[k] < orig.ceilings[k] - 0.05) ceilBelow++
+          } else {
+            expect(g.ceilings[k]).toBe(orig.ceilings[k])
+          }
+        }
+
+        expect(g.pa).toBeGreaterThanOrEqual(baseCa)
+        expect(g.pa).toBeLessThanOrEqual(caCeilingOf(g.ceilings, isGk))
+        expect(g.pa).toBeGreaterThanOrEqual(orig.pa - REGEN_PA_DELTA)
+        expect(g.pa).toBeLessThanOrEqual(orig.pa + REGEN_PA_DELTA)
+        if (g.pa > orig.pa + 0.05) paAbove++
+        else if (g.pa < orig.pa - 0.05) paBelow++
+
+        prev = g
+      }
+
+      expect(caAbove).toBeGreaterThan(0)
+      expect(caBelow).toBeGreaterThan(0)
+      expect(paAbove).toBeGreaterThan(0)
+      expect(paBelow).toBeGreaterThan(0)
+      expect(ceilAbove).toBeGreaterThan(0)
+      expect(ceilBelow).toBeGreaterThan(0)
+    }
+  })
+
+  it('未加载赛区中 1 代重生球星退役能继续生成 2 代；贴近 300/1485 上限与非种子球星路径均不超封顶', () => {
+    const game = createWorldGame(9)
+    // 把 1 代重生球星放到 world.starAges（不放在 roster/aiTeams/freeStars），模拟在其他赛区效力到 40 岁
+    const p151Orig = createPlayerFromSeed(seedById('p151')!)
+    const g1Expected = makeRegen(p151Orig, { generation: 2, seed: game.seed })
+    game.freeStars = game.freeStars.filter((p) => p.id !== 'p151' && p.starKey !== 'p151')
+    for (const club of game.world!.clubs) club.starPlayerIds = club.starPlayerIds.filter((id) => id !== 'p151')
+    delete game.world!.starAges.p151
+    game.world!.starAges['regen-p151-1'] = 40
+
+    finishSeason(game)
+    expect(next(game).ok).toBe(true)
+    const g2 = game.freeStars.find((p) => p.id === 'regen-p151-2')
+    expect(g2).toBeDefined()
+    expect(g2!.generation).toBe(2)
+    expect(g2!.age).toBe(16)
+    expect(g2!.attrs).toEqual(g1Expected.attrs)
+    expect(g2!.baseAttrs).toEqual(g1Expected.baseAttrs)
+    expect(g2!.ceilings).toEqual(g1Expected.ceilings)
+    expect(g2!.pa).toBe(g1Expected.pa)
+
+    // 贴近上限 (baseCa ~ 299, ceiling = 1460) 的非 PLAYER_SEEDS 自定义球星降级分支
+    const custom = structuredClone(p151Orig)
+    custom.id = 'custom-star'
+    custom.seedId = 'custom-star'
+    custom.starKey = 'custom-star'
+    custom.generation = 0
+    const bump = Math.sqrt(299 / caOf(custom.baseAttrs, false))
+    for (const k of ALL_ATTRIBUTES) {
+      if (custom.baseAttrs[k] > 0) {
+        custom.baseAttrs[k] = Math.min(isMainAttr(k, false) ? 1500 : 20, Math.round(custom.baseAttrs[k] * bump * 10) / 10)
+      }
+    }
+    const baseDecision = custom.baseAttrs.decisions
+    custom.ceilings.passing = 1460
+    custom.pa = 780
+    custom.equippedCardId = 'card-c'
+    custom.version = 2
+    custom.baseSkills = [...custom.skills]
+    custom.skills = [...custom.skills, 'pressing_engine']
+    custom.attrs = { ...custom.baseAttrs, passing: 1700 }
+    custom.ceilings.passing += 200
+    custom.attrBreakthroughCounts = { passing: 2 }
+    custom.attrBreakthroughBonus = { passing: 200 }
+
+    const customOrigBaseCa = caOf(custom.baseAttrs, false)
+    for (let seed = 1; seed <= 20; seed++) {
+      const c1 = makeRegen(custom, { seed })
+      expect(c1.generation).toBe(1)
+      expect(c1.skills).toEqual(custom.baseSkills)
+      const c1Ca = caOf(c1.attrs, false)
+      expect(c1Ca).toBeLessThanOrEqual(REGEN_BASE_CA_MAX)
+      expect(c1Ca).toBeGreaterThanOrEqual(customOrigBaseCa - REGEN_BASE_CA_DELTA)
+      expect(c1.ceilings.passing).toBeLessThanOrEqual(REGEN_CEILING_MAX)
+      expect(c1.ceilings.passing).toBeGreaterThanOrEqual(1460 - REGEN_CEILING_DELTA)
+      expect(c1.pa).toBeGreaterThanOrEqual(780 - REGEN_PA_DELTA)
+      expect(c1.pa).toBeLessThanOrEqual(780 + REGEN_PA_DELTA)
+      // 无形属性随基础 CA 二次方同步小幅浮动（非全 0），仍在 1..20 合法上限内
+      expect(c1.attrs.decisions).toBeGreaterThan(0)
+      expect(c1.attrs.decisions).toBeLessThanOrEqual(20)
+      expect(baseDecision).toBeGreaterThan(0)
+    }
   })
 })

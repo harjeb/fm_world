@@ -1304,3 +1304,166 @@ it('isBatchRetryableOnlineError 准确区分可自动重试错误与终止类错
   expect(online.isBatchRetryableOnlineError(new online.TrainingSettlementClosedError('已关闭'))).toBe(false)
   expect(online.isBatchRetryableOnlineError(new Error('精力不足'))).toBe(false)
 })
+
+it('友谊赛达到 40 场上限后重复挑战同一对手生成不撞车的种子，且上传时不会把新同 id 战报误压成 detailDeferred', async () => {
+  const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+  const { finishActiveMatch, nextFriendlySeed } = await import('../src/game/season.ts')
+  const { startWorldChallenge, restoreActiveEngine } = await import('../src/game/actions.ts')
+  const game = createInitialGame(404, '友谊不重复')
+  const opp = game.aiTeams[0]!
+
+  // 填满 40 条历史，并把 baseKey=40 时的默认种子占掉
+  const baseSeed40 = nextFriendlySeed({ ...game, challengeHistory: [] }, 'world-friendly', opp.id, 1_000)
+  const usedSeedAt40 = nextFriendlySeed(
+    {
+      ...game,
+      challengeHistory: Array.from({ length: 40 }, (_, i) => ({
+        id: `m-seed-${i}-C`,
+        seed: i === 0 ? baseSeed40 : 9000 + i,
+        createdAt: 1000 + i,
+        seasonIndex: 1,
+        isLeague: false,
+        mode: 'friendly' as const,
+        homeId: 'player',
+        awayId: opp.id,
+        opponentId: opp.id,
+        homeName: game.clubName,
+        awayName: opp.name,
+        score: { home: 1, away: 0 },
+        result: 'win' as const,
+        stats: { home: {} as never, away: {} as never },
+        lineup: game.lineup,
+        playerStats: [],
+        skillStats: [],
+        failureStats: [],
+        keyEvents: [],
+        instructions: [],
+      })),
+    },
+    'world-friendly',
+    opp.id,
+    1_000,
+  )
+  expect(usedSeedAt40).not.toBe(baseSeed40)
+
+  // 用真实 startWorldChallenge + finishActiveMatch 跑满并再约同一对手，seed / id 均不得撞车
+  const challengeRes = startWorldChallenge(
+    {
+      ...game,
+      challengeHistory: Array.from({ length: 40 }, (_, i) => ({
+        id: i === 0 ? `m-${nextFriendlySeed({ ...game, challengeHistory: Array.from({ length: 40 }) as never }, 'world-friendly', opp.id, 100)}-C` : `m-fill-${i}-C`,
+        seed: i === 0 ? nextFriendlySeed({ ...game, challengeHistory: Array.from({ length: 40 }) as never }, 'world-friendly', opp.id, 100) : 8000 + i,
+        createdAt: 100 + i,
+        seasonIndex: 1,
+        isLeague: false,
+        mode: 'friendly' as const,
+        homeId: 'player',
+        awayId: opp.id,
+        opponentId: opp.id,
+        homeName: game.clubName,
+        awayName: opp.name,
+        score: { home: 1, away: 0 },
+        result: 'win' as const,
+        stats: { home: {} as never, away: {} as never },
+        lineup: game.lineup,
+        playerStats: [],
+        skillStats: [],
+        failureStats: [],
+        keyEvents: [],
+        instructions: [],
+      })),
+    },
+    opp.id,
+    999_999,
+  )
+  expect(challengeRes.ok).toBe(true)
+
+  // 验证 startWorldChallenge 在真实游戏对象上开球 -> 完赛写入时不会保留重复 id
+  const realGame = createInitialGame(505, '真实去重')
+  const oppReal = realGame.aiTeams[0]!
+  expect(startWorldChallenge(realGame, oppReal.id, 10_000).ok).toBe(true)
+  const firstSeed = realGame.activeMatch!.context.seed
+  const eng1 = restoreActiveEngine(realGame)!
+  eng1.simulate()
+  const rec1 = finishActiveMatch(realGame, eng1, 10_500)!
+  expect(startWorldChallenge(realGame, oppReal.id, 20_000).ok).toBe(true)
+  const secondSeed = realGame.activeMatch!.context.seed
+  expect(secondSeed).not.toBe(firstSeed)
+  // 人为注入同 id 冲突记录后再完成第 2 场，确认 finishActiveMatch 自动替换为唯 1 条新战报
+  realGame.challengeHistory.push({ ...rec1, id: `m-${secondSeed}-C`, createdAt: 1 })
+  const eng2 = restoreActiveEngine(realGame)!
+  eng2.simulate()
+  finishActiveMatch(realGame, eng2, 20_500)
+  const ids = realGame.challengeHistory.map((r) => r.id)
+  expect(ids).toHaveLength(2)
+  expect(new Set(ids).size).toBe(2)
+
+  // 验证 online.ts：同 id 不同 createdAt 的新战报不被误压缩，2D 轮抽杯不被当官方杯压缩，且客户端上传前去重
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { createAppServer } = await import('../server/app.ts')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-online-dedupe-'))
+  const srv = createAppServer({ dataDir: dir, tickMs: 0, registration: 'open' })
+  await new Promise<void>((resolve) => srv.server.listen(0, '127.0.0.1', resolve))
+  const { port } = srv.server.address() as { port: number }
+  const baseUrl = `http://127.0.0.1:${port}`
+  const realFetch = globalThis.fetch
+
+  try {
+    const reg = await realFetch(`${baseUrl}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sync_key_tester', password: 'password123' }),
+    }).then((r) => r.json() as Promise<{ token: string; revision: number; game: import('../src/game/types.ts').GameState }>)
+    const auth = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+    const seededRec = { ...rec1, id: 'm-sync-key-1', createdAt: 50_000 }
+    await realFetch(`${baseUrl}/api/game`, {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({ game: { ...reg.game, challengeHistory: [seededRec] }, baseRevision: reg.revision }),
+    })
+
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    })
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    vi.stubGlobal('EventSource', FakeEvents)
+
+    let lastPutJson = ''
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/game' && init?.method === 'PUT') {
+        const headers = init.headers as Record<string, string> | undefined
+        if (init.body instanceof ArrayBuffer || ArrayBuffer.isView(init.body)) {
+          const view = init.body instanceof ArrayBuffer ? new Uint8Array(init.body) : new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength)
+          lastPutJson = headers?.['Content-Encoding'] === 'gzip' ? gunzipSync(view).toString('utf8') : Buffer.from(view).toString('utf8')
+        } else {
+          lastPutJson = String(init.body ?? '')
+        }
+      }
+      return realFetch(`${baseUrl}${url}`, init)
+    }))
+
+    const online = await import('../src/online.ts')
+    const logged = await online.loginOnline('sync_key_tester', 'password123')
+    const newerSameId = { ...rec1, id: 'm-sync-key-1', createdAt: 60_000 }
+    const draftLive = { ...rec1, id: 'm-draft-live-1', createdAt: 61_000, mode: 'friendly' as const, cupId: 'season-event-draft' }
+    logged.game.challengeHistory = [draftLive, newerSameId, { ...newerSameId, createdAt: 55_000 }]
+    saveGame(logged.game)
+    await online.flushOnlineNow()
+
+    const sent = JSON.parse(lastPutJson) as { game: import('../src/game/types.ts').GameState }
+    expect(sent.game.challengeHistory).toHaveLength(2)
+    const sentSameId = sent.game.challengeHistory.find((r) => r.id === 'm-sync-key-1')!
+    const sentDraftLive = sent.game.challengeHistory.find((r) => r.id === 'm-draft-live-1')!
+    expect(sentSameId.detailDeferred).toBeUndefined()
+    expect(sentSameId.createdAt).toBe(60_000)
+    expect(sentDraftLive.detailDeferred).toBeUndefined()
+  } finally {
+    await srv.shutdown()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -18,13 +18,14 @@ import type {
   WorldSeasonSummary,
   WorldState,
 } from './types.ts'
+import { ALL_ATTRIBUTES } from './types.ts'
 import { LEGACY_PLAYER_COUNT, PLAYER_SEEDS, createPlayerFromSeed, seedById } from './data/players.ts'
 import { LEGACY_SQUAD_SIZE, buildNameBook, createRandomPlayer, randomSquadPositionTemplate, type SquadName } from './data/random-players.ts'
 import { allocateNaturalSquad, neededNaturalPosition } from './natural-positions.ts'
 import { DIVISION_IDS, INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, conferenceLabel, conferenceOfDivision, divisionIdForTier, isClubPlayerLocked, pickExpandedZoneClubs, type WorldClubDef } from './data/world-clubs.ts'
 export { INITIAL_CHAMPIONS_CLUB_IDS, isClubPlayerLocked }
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION } from './names.ts'
-import { FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
+import { AI_MIN_SQUAD, FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
 import { inferStyleForInstructions } from './pes/tactics.ts'
 import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
@@ -32,7 +33,9 @@ import { grantAllAISeasonYouth, mergeAIAcademyGraduates } from './ai-academy.ts'
 import { ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from './style-imprint.ts'
 import { applyAbstractStyleImprint, progressAbstractStyleImprints } from './style-imprint-abstract.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
-import { caOf } from './ca.ts'
+import { untrainedPlayer } from './cards.ts'
+import { caCeilingOf, caOf } from './ca.ts'
+import { attrLimit, mainAttrsFor, playerEmbeddedCeilingBonus } from './scale.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
 import { simulateAIvsAIState } from './match/setup.ts'
 import { emptyAutoSubs } from './match/management.ts'
@@ -315,14 +318,23 @@ function buildAllDivisions(world: WorldState, seed: number, startedAt: number): 
   return result
 }
 
-function starPlayer(id: string, world: WorldState): Player | undefined {
+function starPlayer(id: string, world: WorldState, worldSeed = 0): Player | undefined {
   const seed = seedById(id)
-  if (!seed) return undefined
-  const player = createPlayerFromSeed(seed)
-  player.starKey = id
-  player.generation = 0
-  player.age = world.starAges[id] ?? player.age ?? 24
-  return player
+  if (seed) {
+    const player = createPlayerFromSeed(seed)
+    player.starKey = id
+    player.generation = 0
+    player.age = world.starAges[id] ?? player.age ?? 24
+    return player
+  }
+  const match = /^regen-(.+)-(\d+)$/.exec(id)
+  if (!match) return undefined
+  const regenSeed = seedById(match[1])
+  const generation = Number(match[2])
+  if (!regenSeed || !Number.isInteger(generation) || generation < 1) return undefined
+  const regen = makeRegen(createPlayerFromSeed(regenSeed), { generation, seed: worldSeed })
+  regen.age = world.starAges[id] ?? 16
+  return regen
 }
 
 function clubById(world: WorldState, id: string): WorldClub {
@@ -369,7 +381,7 @@ function teamFromClub(world: WorldState, club: WorldClub, seed: number, playerTe
   }
   // 玩家已经签下的球星不会再出现在这支队，哪怕旧存档的名单还没清掉他。
   const held = new Set((playerTeam?.roster ?? []).map((player) => player.id))
-  const stars = club.starPlayerIds.filter((id) => !held.has(id)).map((id) => starPlayer(id, world)).filter((p): p is Player => !!p)
+  const stars = club.starPlayerIds.filter((id) => !held.has(id)).map((id) => starPlayer(id, world, seed)).filter((p): p is Player => !!p)
   const byPosition = new Map<string, Player[]>()
   for (const star of stars) {
     const pos = (['GK', 'CB', 'W', 'CM', 'ST'] as const).find((p) => star.positions[p] >= 70) ?? (star.positions.GK > 0 ? 'GK' : 'CM')
@@ -684,7 +696,7 @@ export function rolloverOwnerlessTeams(
     const prev = previousTeams[club.id]
     if (!prev?.players?.length) {
       const available = fresh.players.filter((p) => !claimedIds.has(p.id))
-      out[club.id] = buildAITeam(club, available.length >= MIN_SQUAD ? available : fresh.players, allowSigning, true)
+      out[club.id] = buildAITeam(club, available.length >= AI_MIN_SQUAD ? available : fresh.players, allowSigning, true)
       for (const p of out[club.id].players) claimedIds.add(p.id)
       continue
     }
@@ -714,7 +726,7 @@ export function rolloverOwnerlessTeams(
     }
     for (const starId of club.starPlayerIds) {
       if (keptIds.has(starId) || claimedIds.has(starId)) continue
-      const star = starPlayer(starId, nextWorld)
+      const star = starPlayer(starId, nextWorld, seed)
       if (star) addPlayer(star)
     }
 
@@ -725,7 +737,7 @@ export function rolloverOwnerlessTeams(
       if (filler.positions.GK > 0) addPlayer(filler)
     }
     for (const filler of freshRandoms) {
-      if (kept.length >= FULL_SQUAD) break
+      if (kept.length >= AI_MIN_SQUAD) break
       addPlayer(filler)
     }
     while (kept.length > 29) {
@@ -2242,11 +2254,11 @@ function retireAndRegen(game: GameState): void {
     const chance = retirementChanceForNextAge(nextAge)
     if (rng.chance(chance)) {
       world.starAges[id] = nextAge
-      const original = starPlayer(id, world)
+      const original = starPlayer(id, world, game.seed)
       for (const club of world.clubs) club.starPlayerIds = club.starPlayerIds.filter((starId) => starId !== id)
       delete world.starAges[id]
       if (original?.starKey) {
-        const regen = makeRegen(original)
+        const regen = makeRegen(original, { seed: game.seed })
         world.starAges[regen.id] = 16
         game.freeStars.push(regen)
       }
@@ -2265,7 +2277,7 @@ function retireAndRegen(game: GameState): void {
     for (const club of world.clubs) club.starPlayerIds = club.starPlayerIds.filter((id) => id !== player.id)
     delete world.starAges[player.id]
     if (key) {
-      const regen = makeRegen(player)
+      const regen = makeRegen(player, { seed: game.seed })
       world.starAges[regen.id] = 16
       game.freeStars.push(regen)
     }
@@ -2274,34 +2286,122 @@ function retireAndRegen(game: GameState): void {
   ensurePlayerSquad(game, rng)
 }
 
-function makeRegen(player: Player): Player {
-  const regen = structuredClone(player)
-  const generation = (player.generation ?? 0) + 1
-  regen.id = `regen-${player.starKey ?? player.id}-${generation}`
-  regen.seedId = player.seedId
+export const REGEN_BASE_CA_DELTA = 5
+export const REGEN_BASE_CA_MAX = 300
+export const REGEN_CEILING_DELTA = 100
+export const REGEN_CEILING_MAX = 1485
+export const REGEN_PA_DELTA = 5
+
+/**
+ * 为退役球星生成 16 岁重生白板：
+ * - 真实球星始终从原版 0 代种子重建（非种子球星还原未练卡原始底板并剥离突破上限），不跨代漂移，也不继承前代卡属性/学卡技能/路线烙印/突破加成；
+ * - 基础 CA 在原版 ±5 内随机（封顶 300），按二次方等比例缩放基础属性；
+ * - 主属性上限独立在原版 ±100 内随机（封顶 1485、不低于自身新基础属性），1–20 无形属性上限保持原样；
+ * - 潜力 `pa` 在原版 ±5 内随机（落在新基础 CA 与新上限 CA 之间）。
+ */
+export function makeRegen(player: Player, options?: { generation?: number; seed?: number }): Player {
+  const regenMatch = !player.starKey ? /^regen-(.+)-(\d+)$/.exec(player.id) : null
+  const starKey = player.starKey
+    ?? seedById(player.seedId)?.id
+    ?? seedById(player.id)?.id
+    ?? (regenMatch ? seedById(regenMatch[1])?.id : undefined)
+  const seed = starKey ? seedById(starKey) : undefined
+  const generation = options?.generation ?? ((player.generation ?? 0) + 1)
+  const regen = seed ? createPlayerFromSeed(seed) : untrainedPlayer(structuredClone(player))
+  const isGk = regen.positions.GK > 0
+
+  regen.id = `regen-${starKey ?? player.id}-${generation}`
+  regen.seedId = seed?.id ?? player.seedId
+  if (starKey) regen.starKey = starKey
   regen.age = 16
   regen.generation = generation
-  regen.contract = undefined
   regen.condition = 100
   regen.energy = 100
-  // 新一代是另一个人：不继承上一代的卡和培养记录，当前状态就是他的原始属性。
+  // 新一代是另一个人：彻底清空合同、培养卡、技能卡、突破记录与状态残留。
   regen.version = 0
+  delete regen.contract
   delete regen.equippedCardId
   delete regen.routeId
   delete regen.styleImprint
   delete regen.history
   delete regen.baseSkills
   delete regen.baseSkillTiers
+  delete regen.routeId
   delete regen.valuationSince
   delete regen.retiringSeason
-  regen.basePositions = { ...regen.positions }
-  regen.baseDetailedPositions = regen.detailedPositions && { ...regen.detailedPositions }
-  regen.basePersonality = { ...regen.personality }
-  for (const key of Object.keys(regen.attrs) as (keyof typeof regen.attrs)[]) {
-    regen.attrs[key] = Math.round(regen.attrs[key] * 0.62 * 10) / 10
-    regen.baseAttrs[key] = regen.attrs[key]
+  delete regen.unhappy
+  delete regen.marketDay
+  delete regen.releasedToMarket
+  delete regen.energyAt
+  delete regen.recoveryAt
+
+  if (!seed && (player.attrBreakthroughCounts || player.attrBreakthroughBonus)) {
+    for (const key of mainAttrsFor(isGk)) {
+      const bonus = playerEmbeddedCeilingBonus(player, key, regen.ceilings[key])
+      if (bonus > 0) {
+        regen.ceilings[key] = Math.max(
+          regen.baseAttrs[key],
+          Math.round((regen.ceilings[key] - bonus) * 10) / 10,
+        )
+      }
+    }
   }
-  regen.pa = Math.max(caOf(regen.attrs, regen.positions.GK > 0), regen.pa * 0.78)
+  delete regen.attrBreakthroughCounts
+  delete regen.attrBreakthroughBonus
+
+  regen.basePositions = { ...regen.positions }
+  regen.baseDetailedPositions = regen.detailedPositions ? { ...regen.detailedPositions } : undefined
+  regen.basePersonality = { ...regen.personality }
+
+  const rng = derivedRng(options?.seed ?? 0, 'regen-v2', starKey ?? player.id, generation)
+  const origBaseCa = caOf(regen.baseAttrs, isGk)
+  const caDelta = Math.round((rng.float() * 2 - 1) * REGEN_BASE_CA_DELTA * 10) / 10
+  const caUpper = Math.min(REGEN_BASE_CA_MAX, origBaseCa + REGEN_BASE_CA_DELTA)
+  const caLower = Math.min(caUpper, Math.max(1, origBaseCa - REGEN_BASE_CA_DELTA))
+  const targetBaseCa = Math.min(caUpper, Math.max(caLower, origBaseCa + caDelta))
+  if (origBaseCa > 0) {
+    const scale = Math.sqrt(targetBaseCa / origBaseCa)
+    for (const key of ALL_ATTRIBUTES) {
+      const limit = attrLimit(key, isGk)
+      if (limit > 0) {
+        regen.baseAttrs[key] = Math.min(limit, Math.round(regen.baseAttrs[key] * scale * 10) / 10)
+      } else {
+        regen.baseAttrs[key] = 0
+      }
+    }
+    const scaledCa = caOf(regen.baseAttrs, isGk)
+    if (scaledCa > caUpper) {
+      const trim = Math.sqrt(Math.max(0.01, caUpper - 0.05) / scaledCa)
+      for (const key of ALL_ATTRIBUTES) {
+        if (attrLimit(key, isGk) > 0) {
+          regen.baseAttrs[key] = Math.floor(regen.baseAttrs[key] * trim * 10) / 10
+        }
+      }
+    } else if (scaledCa < caLower) {
+      const bump = Math.sqrt(Math.min(caUpper - 0.01, caLower + 0.05) / Math.max(0.01, scaledCa))
+      for (const key of ALL_ATTRIBUTES) {
+        const limit = attrLimit(key, isGk)
+        if (limit > 0) {
+          regen.baseAttrs[key] = Math.min(limit, Math.ceil(regen.baseAttrs[key] * bump * 10) / 10)
+        }
+      }
+    }
+  }
+  regen.attrs = { ...regen.baseAttrs }
+
+  for (const key of mainAttrsFor(isGk)) {
+    const ceilingDelta = Math.round((rng.float() * 2 - 1) * REGEN_CEILING_DELTA * 10) / 10
+    regen.ceilings[key] = Math.min(
+      REGEN_CEILING_MAX,
+      Math.max(regen.baseAttrs[key], Math.round((regen.ceilings[key] + ceilingDelta) * 10) / 10),
+    )
+  }
+
+  const actualBaseCa = caOf(regen.attrs, isGk)
+  const ceilingCa = caCeilingOf(regen.ceilings, isGk)
+  const paDelta = Math.round((rng.float() * 2 - 1) * REGEN_PA_DELTA * 10) / 10
+  const maxPa = Math.max(actualBaseCa, ceilingCa - 0.05)
+  regen.pa = Math.round(Math.max(actualBaseCa, Math.min(maxPa, regen.pa + paDelta)) * 10) / 10
   return regen
 }
 

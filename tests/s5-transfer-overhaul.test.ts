@@ -406,7 +406,7 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
 
     // 若进入合同最后 1 年：同级冠联可正常挖角，低级 division2 仍受 minTier 意愿拦截
     const topUpSeller = () => {
-      while (seller.team.players.length < 22) {
+      while (seller.team.players.length < 26) {
         const filler = structuredClone(sellerOthers[seller.team.players.length % sellerOthers.length])
         filler.id = `seller-filler-${seller.team.players.length}-${seller.team.players.map(x => x.id).join('').length}`
         filler.starKey = undefined
@@ -446,6 +446,7 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
     topUpSeller()
     let champPoached = false
     for (let r = 25; r <= 60 && !champPoached; r++) {
+      topUpSeller()
       const moves = aiPoachRound({ clubs: [champBuyer, seller], season: FFP_START_SEASON, round: r, seed: 609 + r, maxMoves: 3 })
       champPoached = moves.some(m => m.playerId === franchiseStar.id && m.buyerId === champBuyer.id)
     }
