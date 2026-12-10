@@ -40,10 +40,12 @@ export interface Abilities {
   handling: number
   /** 空中能力（头球 / 对抗 / 身高）：决定角球和传中时谁冲点；原版 pes2d 没有这一项 */
   air?: number
-  /** simV2 物理运动直连的单项能力：盘带 / 力量 / 镇定（旧存档缺省时回退到 control / 0.65） */
+  /** simV2 物理运动直连的单项能力：盘带 / 力量 / 镇定 / 视野 / 无球跑位（旧存档缺省时回退到 control / 0.65） */
   dribbling?: number
   strength?: number
   composure?: number
+  vision?: number
+  offBall?: number
 }
 
 /** 战术滑杆，0–1（第 5 节）。 */
@@ -420,6 +422,22 @@ export interface PesRules {
   forwardProgression?: boolean
   /** Freeze the clock during free-kick deliveries and penalty shots; absent in legacy snapshots. */
   pauseSetPieceClock?: boolean
+  /** 下半场由客队开球；旧比赛快照缺省时保留主队开球。 */
+  alternateHalfKickoff?: boolean
+  /** 门将面对射正时使用射正后的条件进球概率；旧快照沿用射前 xG。 */
+  keeperOnTargetXg?: boolean
+  /** 主场加成比例；缺省为旧规则的 1，供版本化校准使用。 */
+  homeAtmosphereScale?: number
+  /** 受阻射门的选择惩罚；缺省为 0，供版本化校准使用。 */
+  shotDecisionCaution?: number
+  /** 普通射门基础条件进球率；缺省使用原有 0.38。 */
+  normalShotGoalBase?: number
+  /**
+   * 综合平衡性更新 v2（docs/match-engine-attribute-skill-rebalance-plan.md）：
+   * 涵盖射门节奏收敛、vision/offBall 接入、前场体力校准、低覆盖技能通道修复与技能数值平衡。
+   * 旧比赛快照缺省时保持原行为。
+   */
+  rebalanceV2?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -431,7 +449,23 @@ export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e
  * 比赛存档自带 fatiguePerMeter，因此进行中的旧比赛保持原来的消耗系数。
  */
 export const GAME_FATIGUE_PER_METER = 3.8e-4
-export const GAME_RULES: PesRules = { fatigue: 'distance', fatiguePerMeter: GAME_FATIGUE_PER_METER, cross: true, offside: true, penalties: true, simV2: true, directFinishing: true, forwardProgression: true, pauseSetPieceClock: true }
+export const GAME_RULES: PesRules = {
+  fatigue: 'distance',
+  fatiguePerMeter: GAME_FATIGUE_PER_METER,
+  cross: true,
+  offside: true,
+  penalties: true,
+  simV2: true,
+  directFinishing: true,
+  forwardProgression: true,
+  pauseSetPieceClock: true,
+  alternateHalfKickoff: true,
+  keeperOnTargetXg: true,
+  homeAtmosphereScale: 0.35,
+  shotDecisionCaution: 1,
+  normalShotGoalBase: 0.22,
+  rebalanceV2: true,
+}
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */
 export interface PesSetPiece {

@@ -1,3 +1,4 @@
+import { GAME_RULES } from '../../game/pes/spec.ts'
 import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { renderKitStudio } from '../kit-studio.ts'
 import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
@@ -576,8 +577,9 @@ function facilitiesTab(): string {
     const cost = facilityUpgradeCost(id, stage)
     const income = facilityRoundIncome(economy, id)
     const chance = Math.round(facilityStageChance(stage) * 100)
+    const atmoScale = GAME_RULES.homeAtmosphereScale ?? 1
     const effectText = id === 'stadium'
-      ? `${info.effect}；仅主场收门票，主场全队约 +${Math.round(homeAtmosphereBonus(stage) * MAIN_ATTR_SCALE)} 主属性氛围`
+      ? `${info.effect}；仅主场收门票，主场全队约 +${Math.round(homeAtmosphereBonus(stage) * atmoScale * MAIN_ATTR_SCALE)} 主属性氛围`
       : id === 'analytics'
         ? level >= 5
           ? `已解锁精确主/隐藏上限与球探费用 8 折${analyticsBonusExpeditions(stage) > 0 ? '，满级每日球探外派 +1 次（共 3 次/日）' : '；升至 LV5 5/5 解锁每日外派 +1 次'}`
@@ -651,8 +653,9 @@ function facilitiesTab(): string {
       </div>
     </article>`
   }).join('')
-  const minAtmo = Math.round(HOME_ATMOSPHERE_BASE * MAIN_ATTR_SCALE)
-  const maxAtmo = Math.round((HOME_ATMOSPHERE_BASE + HOME_STADIUM_MAX_BONUS) * MAIN_ATTR_SCALE)
+  const atmoScale = GAME_RULES.homeAtmosphereScale ?? 1
+  const minAtmo = Math.round(HOME_ATMOSPHERE_BASE * atmoScale * MAIN_ATTR_SCALE)
+  const maxAtmo = Math.round((HOME_ATMOSPHERE_BASE + HOME_STADIUM_MAX_BONUS) * atmoScale * MAIN_ATTR_SCALE)
   const budgetBanner = boardActive
     ? `<div class="banner ${facilityBudget! > 0 ? 'info' : 'gold'}">${icon('coin', 16)}<b>本赛季独立设施预算：剩余 ${facilityBudget!.toLocaleString()} / 初始 ${initialFacilityBudget!.toLocaleString()}</b><span>升级设施优先扣除独立设施预算（不扣余额）；设施预算不足或用完后，自动使用俱乐部余额补足，两者互不冲突。</span><button class="btn small ghost" data-action="go-club" data-tab="board">查看董事会</button></div>`
     : ''

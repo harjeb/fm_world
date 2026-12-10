@@ -182,7 +182,7 @@ export function computeMatchJobWithTrace(
   const environment = job.environment ? { environment: structuredClone(job.environment) } : {}
   const engine: GameEngine = (live || job.classicFixtureId)
     ? new PesEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
-    : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2 })
+    : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2, keeperOnTargetXg: true, homeAtmosphereScale: 0.5, rebalanceV2: true, normalShotGoalBase: 0.28 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
   if (live && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
   const initialState = live ? engine.serialize() : undefined

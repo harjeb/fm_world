@@ -1,4 +1,5 @@
 import type { DailySlotRole, DetailedPosition, PlayerMatchStats, Position } from '../types.ts'
+import type { MatchPlayerState } from './types.ts'
 
 export type PerformanceRole = DailySlotRole
 
@@ -72,6 +73,13 @@ export function recordTackleAttempt(stats: PlayerMatchStats): void {
 export function recordSave(stats: PlayerMatchStats, xg = 0): void {
   if (stats.saves !== undefined) stats.saves++
   if (stats.xgConceded !== undefined && Number.isFinite(xg) && xg > 0) stats.xgConceded += xg
+}
+
+/** 喊话反应继续使用射前 xG；只在新统计口径中调用，并在更新正式统计之前调用。 */
+export function recordKeeperShoutXg(player: MatchPlayerState, xg: number): void {
+  if (player.stats.xgConceded === undefined) return
+  const current = player.shoutXgConceded ?? player.stats.xgConceded
+  player.shoutXgConceded = current + (Number.isFinite(xg) && xg > 0 ? xg : 0)
 }
 
 export function recordConceded(stats: PlayerMatchStats, xg = 0): void {

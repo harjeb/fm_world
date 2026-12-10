@@ -889,6 +889,10 @@ function simulateSingleDraftFixture(
     offside: true,
     recordPlayback: isPlayerMatch,
     rulesVersion: isPlayerMatch ? 3 : 2,
+    keeperOnTargetXg: true,
+    homeAtmosphereScale: 0.5,
+    rebalanceV2: true,
+    normalShotGoalBase: 0.28,
   })
   const serialized = engine.simulate()
   fixture.played = true

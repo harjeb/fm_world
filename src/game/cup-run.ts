@@ -34,7 +34,7 @@ function playAI(game: GameState, run: CupRun, fixture: CupFixture, knockout = fa
   // 后台无画面批量结算；决胜场也实际续踢加时，不用 CA 判胜。
   const engine = new MatchEngine({
     seed: splitSeed(roundSeed(run), fixture.id), home: teamInputFromAI(home), away: teamInputFromAI(away),
-    knockout, shootoutOffset: offset, extraTimeVersion: knockout ? 1 : undefined, offside: true, rulesVersion: 2, recordPlayback: false, durationSeconds: LOGIC_MATCH_SECONDS,
+    knockout, shootoutOffset: offset, extraTimeVersion: knockout ? 1 : undefined, offside: true, rulesVersion: 2, keeperOnTargetXg: true, homeAtmosphereScale: 0.5, rebalanceV2: true, normalShotGoalBase: 0.28, recordPlayback: false, durationSeconds: LOGIC_MATCH_SECONDS,
   })
   const state = engine.simulate()
   fixture.score = { ...state.score }

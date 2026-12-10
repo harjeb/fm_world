@@ -261,6 +261,10 @@ export function simulateAIvsAIState(
     // 后台只产出赛果：用 v2 的整步模拟，避免几百场比赛按 0.1 秒重算跑位。
     // 需要展示的比赛（用户自己的联赛/友谊赛）仍走 v3。
     rulesVersion: 2,
+    keeperOnTargetXg: true,
+    homeAtmosphereScale: 0.5,
+    rebalanceV2: true,
+    normalShotGoalBase: 0.28,
   })
   prepareMatchInjuries(engine.state, injuries, now)
   return engine.simulate()

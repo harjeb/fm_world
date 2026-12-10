@@ -133,6 +133,10 @@ export interface KernelHooks {
   readonly legacyRules: boolean
   /** 2D simV2 增强属性平衡（仅新 PES 比赛启用，不影响旧引擎 pes-equiv 与历史回放）。 */
   readonly simV2?: boolean
+  /** PES 普通射门基础进球率的实验覆盖；缺省保留旧规则。 */
+  readonly normalShotGoalBase?: number
+  /** 综合平衡性更新 v2：启用 vision/offBall 接入、射门机会校准与技能重平衡。 */
+  readonly rebalanceV2?: boolean
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
   readonly environment?: import('./environment.ts').MatchEnvironment | null
   /** D5 满意度随机浮动：返回 [-1,1] 的独立派生随机数；缺省/关闭时不消耗任何 RNG。 */
@@ -202,15 +206,41 @@ export class SettlementKernel {
     const dist = distance(from, to)
     const interceptors = this.findLineInterceptors(opp, from, to)
     const main = interceptors[0]?.player ?? null
-    let a = this.hooks.simV2
-      ? 0.65 * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' }) + 0.25 * this.ratings.eff(carrier, 'composure') + 0.1 * this.ratings.eff(receiver, 'firstTouch', { finalThird: progressOf(carrier.side, receiver.x) > 0.65 })
-      : 0.7 * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' }) + 0.2 * this.ratings.eff(carrier, 'composure') + 0.1 * this.ratings.eff(receiver, 'firstTouch', { finalThird: progressOf(carrier.side, receiver.x) > 0.65 })
+    const reb = !!this.hooks.rebalanceV2
+    const carrierFinalThird = progressOf(carrier.side, from.x) > 0.65
+    const receiverFinalThird = progressOf(carrier.side, receiver.x) > 0.65
+    let a: number
+    if (reb) {
+      const longish = type === 'long' || type === 'through' || type === 'cross' || dist > 20
+      const wPass = longish ? 0.46 : 0.52
+      const wVis = longish ? 0.24 : 0.18
+      const effVision = this.ratings.eff(carrier, 'vision', { passing: true, finalThird: carrierFinalThird })
+      a = wPass * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' })
+        + wVis * effVision
+        + 0.20 * this.ratings.eff(carrier, 'composure')
+        + 0.10 * this.ratings.eff(receiver, 'firstTouch', { finalThird: receiverFinalThird })
+      if (main && longish) {
+        // 长传/直塞/传中时，视野与拦截者预判形成线路博弈（零和）
+        a += (effVision - this.ratings.eff(main, 'anticipation')) * 0.10
+      }
+      if (markSkills && carrier.skills.includes('lg_vision_master')) {
+        this.hooks.markSkill(carrier, 'lg_vision_master', true, true)
+      }
+    } else {
+      a = this.hooks.simV2
+        ? 0.65 * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' }) + 0.25 * this.ratings.eff(carrier, 'composure') + 0.1 * this.ratings.eff(receiver, 'firstTouch', { finalThird: receiverFinalThird })
+        : 0.7 * this.ratings.eff(carrier, 'passing', { passing: true, crossing: type === 'cross' }) + 0.2 * this.ratings.eff(carrier, 'composure') + 0.1 * this.ratings.eff(receiver, 'firstTouch', { finalThird: receiverFinalThird })
+    }
     if (imprint?.passingBonus) a += (this.hooks.simV2 ? 0.65 : 0.7) * imprint.passingBonus
     a += 0.1 * ((imprint?.visionBonus ?? 0) + (imprint?.touchBonus ?? 0))
     const support = interceptors.slice(1, 2).reduce((sum, item) => sum + Math.min(6, Math.max(0, item.score) * 0.1), 0)
-    let d = main ? 0.75 * this.ratings.eff(main, 'tackling') + 0.25 * this.ratings.eff(main, 'agility') + Math.min(12, support) : 0
+    let d = main
+      ? (reb
+        ? 0.42 * this.ratings.eff(main, 'tackling') + 0.28 * this.ratings.eff(main, 'anticipation') + 0.15 * this.ratings.eff(main, 'defPos') + 0.15 * this.ratings.eff(main, 'agility')
+        : 0.75 * this.ratings.eff(main, 'tackling') + 0.25 * this.ratings.eff(main, 'agility')) + Math.min(12, support)
+      : 0
     if (main?.skills.includes('cb_intercept') && !this.hooks.legacyRules) {
-      d += 3 * skillTierMultiplier(main, 'cb_intercept')
+      d += (reb ? 2.2 : 3) * skillTierMultiplier(main, 'cb_intercept')
       if (markSkills) this.hooks.markSkill(main, 'cb_intercept', true, true)
     }
     if (main?.skills.includes('sh_lane_cut') && !this.hooks.legacyRules) {
@@ -220,7 +250,7 @@ export class SettlementKernel {
       } else if (markSkills) this.hooks.markSkill(main, 'sh_lane_cut', false, false)
     }
     if (main?.skills.includes('sweeper')) {
-      d += 4 * skillTierMultiplier(main, 'sweeper')
+      d += (reb ? 2.5 : 4) * skillTierMultiplier(main, 'sweeper')
       if (markSkills) this.hooks.markSkill(main, 'sweeper', true, true)
     }
     if (main && !this.hooks.legacyRules) {
@@ -244,10 +274,21 @@ export class SettlementKernel {
       a += 0.1 * bonus.firstTouch + 0.05 * bonus.composure
     }
     c += nearestToReceiver ? Math.min(5, receiverPressure * 0.25) : 3
+    if (reb && nearestToReceiver && progressOf(carrier.side, receiver.x) > 0.5) {
+      // 进攻半场接应脱身：接球人无球跑位 vs 最近盯防者站位/预判（零和，不抬高同评分整体成功率）
+      const recOffBall = this.ratings.eff(receiver, 'offBall', { finalThird: receiverFinalThird })
+      const defMark = 0.5 * this.ratings.eff(nearestToReceiver, 'defPos') + 0.5 * this.ratings.eff(nearestToReceiver, 'anticipation')
+      c += (recOffBall - defMark) * 0.20
+      if (markSkills && receiver.skills.includes('lg_off_ball_iq')) {
+        this.hooks.markSkill(receiver, 'lg_off_ball_iq', true, true)
+      }
+    }
     c -= pressure * 0.8
     if (this.hooks.simV2 && pressure > 2 && pressureDist) {
-      // 高压逼抢下，持球人镇定 vs 逼抢者抢断/敏捷的相对优势（零和，避免全员高评分整体膨胀）
-      const oppPress = 0.6 * this.ratings.eff(pressureDist, 'tackling') + 0.4 * this.ratings.eff(pressureDist, 'agility')
+      // 高压逼抢下，持球人镇定 vs 逼抢者抢断/敏捷/预判的相对优势（零和，避免全员高评分整体膨胀）
+      const oppPress = reb
+        ? 0.40 * this.ratings.eff(pressureDist, 'tackling') + 0.35 * this.ratings.eff(pressureDist, 'agility') + 0.25 * this.ratings.eff(pressureDist, 'anticipation')
+        : 0.6 * this.ratings.eff(pressureDist, 'tackling') + 0.4 * this.ratings.eff(pressureDist, 'agility')
       c += (this.ratings.eff(carrier, 'composure') - oppPress) * 0.022 * Math.min(pressure, 6)
     }
     if (weak) c -= 4
@@ -404,15 +445,15 @@ export class SettlementKernel {
           if (markSkills) this.hooks.markSkill(carrier, 'gk_sweeper', true, true)
         }
         if (receiver.skills.includes('sh_ball_magnet')) {
-          a += 4.5 * skillTierMultiplier(receiver, 'sh_ball_magnet')
+          a += (reb ? 3.0 : 4.5) * skillTierMultiplier(receiver, 'sh_ball_magnet')
           if (markSkills) this.hooks.markSkill(receiver, 'sh_ball_magnet', true, true)
         }
         if (receiver.skills.includes('lg_anticipate')) {
-          a += 6.5 * legendMultiplier(receiver, 'lg_anticipate')
+          a += (reb ? 4.0 : 6.5) * legendMultiplier(receiver, 'lg_anticipate')
           if (markSkills) this.hooks.markSkill(receiver, 'lg_anticipate', true, true)
         }
         if (carrier.skills.includes('lg_calm_mind') && pressure > 2) {
-          a += 6 * legendMultiplier(carrier, 'lg_calm_mind')
+          a += (reb ? 4.0 : 6) * legendMultiplier(carrier, 'lg_calm_mind')
           if (markSkills) this.hooks.markSkill(carrier, 'lg_calm_mind', true, true)
         }
       }
@@ -488,7 +529,7 @@ export class SettlementKernel {
       ? 0.50 * this.ratings.eff(defender, 'tackling') + 0.22 * this.ratings.eff(defender, 'strength') + 0.14 * this.ratings.eff(defender, 'agility') + 0.14 * this.ratings.eff(defender, 'acceleration')
       : 0.6 * this.ratings.eff(defender, 'tackling') + 0.15 * this.ratings.eff(defender, 'agility') + 0.1 * this.ratings.eff(defender, 'strength') + 0.15 * this.ratings.eff(defender, 'acceleration')
     if (defender.skills.includes('sweeper')) {
-      d += 3 * skillTierMultiplier(defender, 'sweeper')
+      d += (this.hooks.rebalanceV2 ? 2.2 : 3) * skillTierMultiplier(defender, 'sweeper')
       if (markSkills) this.hooks.markSkill(defender, 'sweeper', true, true)
     }
     let c = -pressure * 2 - (weak ? 3 : 0)
@@ -544,7 +585,7 @@ export class SettlementKernel {
         if (markSkills) this.hooks.markSkill(defender, 'lg_slide_tackle', true, true)
       }
       if (this.hooks.simV2 && carrier.skills.includes('lg_calm_mind') && pressure) {
-        a += 5 * legendMultiplier(carrier, 'lg_calm_mind')
+        a += (this.hooks.rebalanceV2 ? 3.5 : 5) * legendMultiplier(carrier, 'lg_calm_mind')
         if (markSkills) this.hooks.markSkill(carrier, 'lg_calm_mind', true, true)
       }
       if (carrier.skills.includes('ct_chokkaku_feint')) {
@@ -753,23 +794,26 @@ export class SettlementKernel {
       const far = Math.max(0, dist - 20)
       return mk('free_kick', '任意球', clamp(0.46 - far * 0.008, 0.3, 0.46), 0.1, 0.75, clamp(0.3 - far * 0.003, 0.24, 0.3), '直接任意球，有人墙和距离影响')
     }
-    if (opts.header) return mk('header', '头球', 0.5, 0.2, 0.88, 0.36, '头球，使用头球与镇定')
+    if (opts.header) return mk('header', '头球', 0.5, 0.2, 0.88, this.hooks.rebalanceV2 ? 0.34 : 0.36, '头球，使用头球与镇定')
     if (dist <= 8 && angle >= 35 && nearest > 8 && blockers === 0 && gkOut) {
       return mk('open_goal', '近距空门', 0.94, 0.9, 0.99, 0.82, '近距离、角度开放、门将未覆盖')
     }
     if (dist <= 16 && angle >= 24 && nearest > 6.5 && blockers === 0) {
       // 接近空门时把单刀参数连续抬高，避免 8 米边界跳变。
       const nearOpen = clamp((10 - dist) / 2, 0, 1) * clamp((nearest - 6) / 2, 0, 1) * clamp((angle - 30) / 5, 0, 1)
-      return mk('clear_chance', '干净单刀', 0.85 + 0.09 * nearOpen, 0.78 + 0.12 * nearOpen, 0.97, 0.6, '距门近、角度开放、外场防守来不及干扰')
+      return mk('clear_chance', '干净单刀', 0.85 + 0.09 * nearOpen, 0.78 + 0.12 * nearOpen, 0.97, this.hooks.rebalanceV2 ? 0.58 : 0.6, '距门近、角度开放、外场防守来不及干扰')
     }
     if (dist <= 18 && angle >= 18 && nearest > 4.5 && blockers === 0) {
       const nearClear = clamp((18 - dist) / 2, 0, 1) * clamp((nearest - 5) / 1.5, 0, 1) * clamp((angle - 20) / 4, 0, 1)
-      return mk('box_open', '禁区空位', 0.77 + 0.08 * nearClear, 0.65 + 0.13 * nearClear, 0.95, 0.48, '禁区内空位，仍有门将')
+      return mk('box_open', '禁区空位', 0.77 + 0.08 * nearClear, 0.65 + 0.13 * nearClear, 0.95, this.hooks.rebalanceV2 ? 0.42 : 0.48, '禁区内空位，仍有门将')
     }
     if (dist <= 26 && angle >= 12) {
       const nearBox = clamp((20 - dist) / 2, 0, 1)
-      const base = clamp(0.62 - Math.max(0, dist - 20) * 0.02 - (nearest <= 4 ? 0.06 : 0) + 0.17 * nearBox, 0.47, 0.72)
-      return mk('normal', '普通射门', base, 0.35 + 0.3 * nearBox, 0.9, 0.38, nearest <= 4 ? '有贴身干扰的普通射门' : '角度尚可的普通射门')
+      const base = this.hooks.rebalanceV2
+        ? clamp(0.53 - Math.max(0, dist - 20) * 0.02 - (nearest <= 4 ? 0.06 : 0) + 0.10 * nearBox, 0.38, 0.64)
+        : clamp(0.62 - Math.max(0, dist - 20) * 0.02 - (nearest <= 4 ? 0.06 : 0) + 0.17 * nearBox, 0.47, 0.72)
+      const floor = this.hooks.rebalanceV2 ? 0.28 + 0.24 * nearBox : 0.35 + 0.3 * nearBox
+      return mk('normal', '普通射门', base, floor, 0.9, this.hooks.normalShotGoalBase ?? 0.38, nearest <= 4 ? '有贴身干扰的普通射门' : '角度尚可的普通射门')
     }
     const nearNormal = clamp((34 - dist) / 8, 0, 1)
     const base = clamp(0.6 - Math.max(0, dist - 20) * 0.023 - Math.max(0, 16 - angle) * 0.004, 0.16, 0.6)
@@ -834,6 +878,17 @@ export class SettlementKernel {
         finishScore += ((effComp - (0.5 * defTkl + 0.5 * gkComp)) * 0.18
           + (effStr - defStr) * 0.22
           + (opts.header ? 0 : (effDrib - defTkl) * 0.16)) * chance.pressure
+      }
+      // 禁区内抢点跑位脱身：射手无球跑位 vs 最近防守者防守站位（零和）
+      if (this.hooks.rebalanceV2 && inBoxShot && !opts.penalty && !opts.freeKick) {
+        const marker = nearestDef ?? this.nearestOpponent(opp, opts.point, true)
+        if (marker) {
+          const offGain = (this.ratings.eff(shooter, 'offBall', { inBox: true }) - this.ratings.eff(marker, 'defPos')) * 0.26
+          finishScore += offGain
+          if (markSkills && shooter.skills.includes('lg_off_ball_iq')) {
+            this.hooks.markSkill(shooter, 'lg_off_ball_iq', true, true)
+          }
+        }
       }
     } else {
       finishScore = opts.header
@@ -920,6 +975,9 @@ export class SettlementKernel {
           if (!gkOut && opts.penalty) {
             gkScore += 6 * skillTierMultiplier(gk, 'sh_gk_penalty')
             if (markSkills) this.hooks.markSkill(gk, 'sh_gk_penalty', true, true)
+          } else if (this.hooks.rebalanceV2 && !gkOut && !opts.penalty && (chance.type === 'clear_chance' || (inBoxShot && dist <= 12))) {
+            gkScore += 2.5 * skillTierMultiplier(gk, 'sh_gk_penalty')
+            if (markSkills) this.hooks.markSkill(gk, 'sh_gk_penalty', true, true)
           } else if (markSkills) this.hooks.markSkill(gk, 'sh_gk_penalty', false, false)
         }
         if (gk.skills.includes('sh_gk_box_command')) {
@@ -948,15 +1006,28 @@ export class SettlementKernel {
         }
       }
       if (!this.hooks.legacyRules) {
-        if (gkOut && shooter.skills.includes('lg_chip') && dist > 10) {
-          const m = legendMultiplier(shooter, 'lg_chip')
-          goalGiven += 0.12 * m
-          if (markSkills) this.hooks.markSkill(shooter, 'lg_chip', true, true)
+        const gkDistOwnGoal = distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y })
+        if (shooter.skills.includes('lg_chip')) {
+          if (gkOut && dist > 10) {
+            const m = legendMultiplier(shooter, 'lg_chip')
+            goalGiven += 0.12 * m
+            if (markSkills) this.hooks.markSkill(shooter, 'lg_chip', true, true)
+          } else if (this.hooks.rebalanceV2 && gkDistOwnGoal > 6.5 && dist > 8 && !opts.penalty && !opts.header) {
+            const m = legendMultiplier(shooter, 'lg_chip')
+            goalGiven += 0.06 * m
+            if (markSkills) this.hooks.markSkill(shooter, 'lg_chip', true, true)
+          }
         }
-        if (gkOut && dist > 25 && shooter.skills.includes('lg_halfway_lob')) {
-          const m = legendMultiplier(shooter, 'lg_halfway_lob')
-          goalGiven += 0.25 * m
-          if (markSkills) this.hooks.markSkill(shooter, 'lg_halfway_lob', true, true)
+        if (shooter.skills.includes('lg_halfway_lob')) {
+          if (gkOut && dist > 25) {
+            const m = legendMultiplier(shooter, 'lg_halfway_lob')
+            goalGiven += 0.25 * m
+            if (markSkills) this.hooks.markSkill(shooter, 'lg_halfway_lob', true, true)
+          } else if (this.hooks.rebalanceV2 && gkDistOwnGoal > 16 && dist > 18 && !opts.penalty && !opts.header) {
+            const m = legendMultiplier(shooter, 'lg_halfway_lob')
+            goalGiven += 0.12 * m
+            if (markSkills) this.hooks.markSkill(shooter, 'lg_halfway_lob', true, true)
+          }
         }
         if (shooter.skills.includes('lg_cannon_shot')) {
           const m = legendMultiplier(shooter, 'lg_cannon_shot')
@@ -990,8 +1061,9 @@ export class SettlementKernel {
     onTarget += rShot.onTarget
     goalGiven += rShot.goalGiven
     if (shooter.skills.includes('box_hunter') && inBoxShot) {
-      onTarget += 0.04 * skillTierMultiplier(shooter, 'box_hunter')
-      goalGiven += 0.03 * skillTierMultiplier(shooter, 'box_hunter')
+      const m = skillTierMultiplier(shooter, 'box_hunter')
+      onTarget += (this.hooks.rebalanceV2 ? 0.025 : 0.04) * m
+      goalGiven += (this.hooks.rebalanceV2 ? 0.02 : 0.03) * m
       if (markSkills) this.hooks.markSkill(shooter, 'box_hunter', true, true)
     } else if (shooter.skills.includes('box_hunter')) {
       if (markSkills) this.hooks.markSkill(shooter, 'box_hunter', false, false)
@@ -1009,10 +1081,17 @@ export class SettlementKernel {
     } else if (shooter.skills.includes('weak_foot')) {
       if (markSkills) this.hooks.markSkill(shooter, 'weak_foot', false, false)
     }
-    if (opts.penalty && shooter.skills.includes('penalty_specialist')) {
-      onTarget += 0.05 * skillTierMultiplier(shooter, 'penalty_specialist')
-      goalGiven += 0.04 * skillTierMultiplier(shooter, 'penalty_specialist')
-      if (markSkills) this.hooks.markSkill(shooter, 'penalty_specialist', true, true)
+    if (shooter.skills.includes('penalty_specialist')) {
+      if (opts.penalty) {
+        onTarget += 0.05 * skillTierMultiplier(shooter, 'penalty_specialist')
+        goalGiven += 0.04 * skillTierMultiplier(shooter, 'penalty_specialist')
+        if (markSkills) this.hooks.markSkill(shooter, 'penalty_specialist', true, true)
+      } else if (this.hooks.rebalanceV2 && !opts.header && ((inBoxShot && chance.pressure < 0.25) || opts.freeKick)) {
+        const m = skillTierMultiplier(shooter, 'penalty_specialist')
+        onTarget += 0.015 * m
+        goalGiven += 0.015 * m
+        if (markSkills) this.hooks.markSkill(shooter, 'penalty_specialist', true, true)
+      }
     }
     if (!this.hooks.legacyRules) {
       if (shooter.skills.includes('lg_low_drive') && inBoxShot && !opts.header && !opts.penalty) {
@@ -1108,8 +1187,8 @@ export class SettlementKernel {
       if (simV2 && !opts.penalty && !opts.freeKick) {
         if (shooter.skills.includes('lg_calm_mind') && chance.pressure > 0.2) {
           const m = legendMultiplier(shooter, 'lg_calm_mind')
-          onTarget += 0.045 * m
-          goalGiven += 0.035 * m
+          onTarget += (this.hooks.rebalanceV2 ? 0.03 : 0.045) * m
+          goalGiven += (this.hooks.rebalanceV2 ? 0.025 : 0.035) * m
           if (markSkills) this.hooks.markSkill(shooter, 'lg_calm_mind', true, true)
         }
         if (shooter.skills.includes('lg_opportunist') && (inBoxShot || chance.type === 'clear_chance' || chance.type === 'box_open')) {
@@ -1627,6 +1706,7 @@ export class SettlementKernel {
         contestants.push({ player, weight: weight * (0.85 + jitter() * 0.3), side: attackingSide })
         if (player.skills.includes('aerial')) this.hooks.markSkill(player, 'aerial', true, true)
         if (!this.hooks.legacyRules && player.skills.includes('sh_target_header')) this.hooks.markSkill(player, 'sh_target_header', true, true)
+        if (this.hooks.rebalanceV2 && player.skills.includes('lg_off_ball_iq')) this.hooks.markSkill(player, 'lg_off_ball_iq', true, true)
         if (!this.hooks.legacyRules && player.skills.includes('ct_aerial_command')) this.hooks.markSkill(player, 'ct_aerial_command', true, true)
         if (!this.hooks.legacyRules && player.skills.includes('ct_power_tackle')) this.hooks.markSkill(player, 'ct_power_tackle', true, true)
       }
@@ -1696,6 +1776,7 @@ export class SettlementKernel {
           if (simV2 && gk && !this.hooks.legacyRules && player.skills.includes('gk_sweeper')) this.hooks.markSkill(player, 'gk_sweeper', true, true)
           if (simV2 && !gk && !this.hooks.legacyRules && player.skills.includes('sh_ball_magnet')) this.hooks.markSkill(player, 'sh_ball_magnet', true, true)
           if (simV2 && !gk && !this.hooks.legacyRules && player.skills.includes('lg_anticipate')) this.hooks.markSkill(player, 'lg_anticipate', true, true)
+          if (this.hooks.rebalanceV2 && !gk && player.skills.includes('lg_off_ball_iq')) this.hooks.markSkill(player, 'lg_off_ball_iq', true, true)
           if (simV2 && !gk && !this.hooks.legacyRules && player.skills.includes('lg_opportunist') && progress > 0.65) this.hooks.markSkill(player, 'lg_opportunist', true, true)
           if (!gk && !this.hooks.legacyRules && player.skills.includes('cb_cover') && progress < 0.5) this.hooks.markSkill(player, 'cb_cover', true, true)
           if (!gk && !this.hooks.legacyRules && player.skills.includes('ct_face_block') && progress < 0.5) this.hooks.markSkill(player, 'ct_face_block', true, true)

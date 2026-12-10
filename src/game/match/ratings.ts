@@ -51,7 +51,7 @@ export function nationalBondAttrBonus(
  * 评分所需的比赛状态。MatchState 满足它；别的引擎（比如新的 2D 物理引擎）只要提供这几个字段就能复用同一套评分。
  * `teamTraits / teamTraitStep` 是光环特性的逐步缓存，会写回这个对象。
  */
-export type RatingsState = Pick<MatchState, 'seed' | 'step' | 'clock' | 'score' | 'teams' | 'teamTraits' | 'teamTraitStep'>
+export type RatingsState = Pick<MatchState, 'seed' | 'step' | 'clock' | 'score' | 'teams' | 'teamTraits' | 'teamTraitStep' | 'homeAtmosphereScale' | 'rebalanceV2'>
 
 /**
  * 属性评分：把球员的原始属性换成“这一刻的有效评分”（体能折损、位置熟练度、受伤、专属特性、球队光环、基础特性）。
@@ -98,7 +98,7 @@ export class MatchRatings {
     if (player.side === 'home') {
       const homeTeam = this.stateOf().teams[0]
       if (homeTeam?.stadiumStage && homeTeam.stadiumStage > 0) {
-        value += homeAtmosphereBonus(homeTeam.stadiumStage)
+        value += homeAtmosphereBonus(homeTeam.stadiumStage) * (this.stateOf().homeAtmosphereScale ?? 1)
       }
     }
     const star = player.traitId ? starTraitOf(player.traitId) : undefined
@@ -112,10 +112,16 @@ export class MatchRatings {
     }
     if (player.skills.length > 0) {
       if (player.skills.includes('lg_vision_master') && key === 'vision' && (ctx.passing || ctx.finalThird)) value += 7 * legendMultiplier(player, 'lg_vision_master')
+      if (this.stateOf().rebalanceV2 && player.skills.includes('lg_off_ball_iq') && key === 'offBall') value += 6 * legendMultiplier(player, 'lg_off_ball_iq')
       if (player.skills.includes('lg_game_management') && key === 'passing' && ctx.passing && this.stateOf().score[player.side] > this.stateOf().score[opponentSide(player.side)]) value += 3 * legendMultiplier(player, 'lg_game_management')
       if (player.skills.includes('lg_clutch') && (key === 'shooting' || key === 'composure') && this.matchProgress() >= 75 / 90) value += 5 * legendMultiplier(player, 'lg_clutch')
-      if (key === 'composure' && ctx.penalty && player.skills.includes('sh_aux_penalty_calm')) {
-        value += 8 * skillTierMultiplier(player, 'sh_aux_penalty_calm')
+      if (key === 'composure' && player.skills.includes('sh_aux_penalty_calm')) {
+        if (ctx.penalty) {
+          value += 8 * skillTierMultiplier(player, 'sh_aux_penalty_calm')
+        } else if (this.stateOf().rebalanceV2 && this.matchProgress() >= 75 / 90) {
+          const diff = this.stateOf().score[player.side] - this.stateOf().score[opponentSide(player.side)]
+          if (diff <= 0 && diff >= -1) value += 2.5 * skillTierMultiplier(player, 'sh_aux_penalty_calm')
+        }
       }
       if ((key === 'composure' || key === 'decisions') && player.skills.includes('sh_aux_comeback') && this.traitConditionMet(player, 'behind', ctx)) {
         value += 5 * skillTierMultiplier(player, 'sh_aux_comeback')

@@ -290,6 +290,7 @@ export class PesGame {
       return
     }
     const duration = source.durationSeconds ?? LOGIC_MATCH_SECONDS
+    const rules = { ...GAME_RULES, offside: source.offside ?? false, ...source.rules }
     this.settlement = new MotionSettlement({
       seed: source.seed,
       home: source.home,
@@ -302,13 +303,14 @@ export class PesGame {
       now: source.now,
     })
     const game = this.settlement.game
+    if (rules.homeAtmosphereScale !== undefined) game.homeAtmosphereScale = rules.homeAtmosphereScale
+    if (rules.rebalanceV2) game.rebalanceV2 = true
     if (source.environment) {
       game.environment = structuredClone(source.environment)
     }
     if (source.shootoutOffset) game.shootoutOffset = { ...source.shootoutOffset }
     if (source.knockout && source.extraTimeVersion === 1) game.extraTimeVersion = 1
     const ratings = new MotionRatings(() => game, () => game.durationSeconds)
-    const rules = { ...GAME_RULES, offside: source.offside ?? false, ...source.rules }
     const simV2 = !!rules.simV2
     this.match = new PesMatch({
       spec: source.spec ?? makeGamePitch(duration),

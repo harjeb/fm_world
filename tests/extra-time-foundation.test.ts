@@ -42,14 +42,15 @@ function findShootoutSeed(): number {
 
 function findExtraTimeGoalSeed(): number {
   if (cachedExtraGoalSeed !== null) return cachedExtraGoalSeed
-  for (let seed = 1; seed <= 80; seed++) {
+  // 下半场改为客队开球与 rebalanceV2 后，优先使用已验证的新规则加时进球样本。
+  for (const seed of [112, 108, ...Array.from({ length: 80 }, (_, index) => index + 1)]) {
     const res = make(seed, true).simulate()
     if (res.extraTimePlayed && !res.shootout && res.score.home !== res.score.away) {
       cachedExtraGoalSeed = seed
       return seed
     }
   }
-  throw new Error('no extra-time goal seed found in 1..80')
+  throw new Error('no extra-time goal seed found in the regression fixtures')
 }
 
 describe('加时引擎基础', () => {

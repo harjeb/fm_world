@@ -50,6 +50,7 @@ import { displayClock, LOGIC_MATCH_SECONDS } from './match/time.ts'
 import { PEAK_STAGE_COUNT } from './peak.ts'
 import { aggregatePerformance, type PerformanceCompetition, type PerformancePeriod, type PerformanceTotals } from './player-performance.ts'
 import { isMatchPlanId, MATCH_PLANS, type MatchPlanId } from './pes/match-plan.ts'
+import { GAME_RULES } from './pes/spec.ts'
 import {
   inferStyleForInstructions,
   instructionsFromLegacyTactics,
@@ -907,7 +908,7 @@ export function buildChatSharedFacilities(game: GameState): ChatSharedFacilities
   })
   const totalStages = items.reduce((sum, item) => sum + item.stage, 0)
   const maxedCount = items.filter((item) => item.maxed).length
-  const homeAtmosphereAttrBonus = Math.round(homeAtmosphereBonus(eco.stadium) * MAIN_ATTR_SCALE)
+  const homeAtmosphereAttrBonus = Math.round(homeAtmosphereBonus(eco.stadium) * (GAME_RULES.homeAtmosphereScale ?? 1) * MAIN_ATTR_SCALE)
   const commercialWageBonus = boardCommercialWageBonus(eco)
   return {
     kind: 'facilities',

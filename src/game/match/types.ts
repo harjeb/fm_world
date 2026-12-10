@@ -77,6 +77,8 @@ export type MatchPlayerState = {
   yellowCards: number
   sentOff: boolean
   stats: PlayerMatchStats
+  /** 喊话反应沿用旧射前 xG，避免评分统计修正改变进行中的比赛。 */
+  shoutXgConceded?: number
   /** 替补上场的球员；专属特性的“替补上场后”看这一项。 */
   subbedOn?: boolean
   /** 锁阵时冻结的满意度执行效应；旧比赛/无低满意度球员时缺省 = 旧行为。 */
@@ -322,6 +324,14 @@ export type ShootoutState = {
 export type MatchState = {
   seed: number
   rulesVersion?: number
+  /** 新比赛门将统计使用射正条件进球概率，旧快照缺省沿用射前 xG。 */
+  keeperOnTargetXg?: boolean
+  /** 本场主场属性加成系数；旧快照缺省为 1。 */
+  homeAtmosphereScale?: number
+  /** 综合平衡性更新 v2 开关；旧快照缺省为 false。 */
+  rebalanceV2?: boolean
+  /** 抽象引擎普通射门基础转化率覆盖；旧快照缺省为原有 0.38。 */
+  normalShotGoalBase?: number
   /** 比赛环境（风/场地/天气）；缺省 = 标准晴夜草皮，所有修正为中性。 */
   environment?: import('./environment.ts').MatchEnvironment
   step: number

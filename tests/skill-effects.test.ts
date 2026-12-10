@@ -41,9 +41,9 @@ describe('技能和特性的效果说明', () => {
   })
 
   it('数值按等级放大，和比赛结算一致', () => {
-    expect(skillEffectText('box_hunter', 'silver')).toBe('在禁区内起脚：射正率 +4%，进球率 +3%。')
-    expect(skillEffectText('box_hunter', 'gold')).toBe('在禁区内起脚：射正率 +4.8%，进球率 +3.6%。')
-    expect(skillEffectText('box_hunter', 'rainbow')).toBe('在禁区内起脚：射正率 +5.6%，进球率 +4.2%。')
+    expect(skillEffectText('box_hunter', 'silver')).toBe('在禁区内起脚：射正率 +2.5%，进球率 +2%。')
+    expect(skillEffectText('box_hunter', 'gold')).toBe('在禁区内起脚：射正率 +3%，进球率 +2.4%。')
+    expect(skillEffectText('box_hunter', 'rainbow')).toBe('在禁区内起脚：射正率 +3.5%，进球率 +2.8%。')
     expect(skillEffectText('iron_lung', 'silver')).toContain('-5%')
     expect(skillEffectText('iron_lung', 'gold')).toContain('-10%')
     expect(skillEffectText('iron_lung', 'rainbow')).toContain('-15%')

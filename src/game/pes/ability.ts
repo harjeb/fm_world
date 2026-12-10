@@ -36,6 +36,8 @@ const ABILITY_ATTR_KEYS: readonly AttrKey[] = [
   'rushing',
   'heading',
   'strength',
+  'vision',
+  'offBall',
 ]
 
 /** Shared effective ratings, without applying the physics layer's fatigue penalty twice. */
@@ -149,5 +151,7 @@ export function abilityOf(attrs: AttrRecord, calib: AbilityCalibration = DEFAULT
     dribbling,
     strength,
     composure,
+    vision: s('vision'),
+    offBall: s('offBall'),
   }
 }

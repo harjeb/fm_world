@@ -20,7 +20,7 @@ import { satisfactionVariance } from '../satisfaction-effects.ts'
 import * as play from '../match/imprint-play.ts'
 import { dirOf, inBox, progressOf } from '../match/pitch.ts'
 import { halfTurnAt, halfTurnReceiveBonus, shortPassAfterReception } from '../match/style-imprint-actions.ts'
-import { recordChance, recordChanceGoal, recordClaim, recordConceded, recordSave, recordShot, recordTackleAttempt } from '../match/performance.ts'
+import { recordChance, recordChanceGoal, recordClaim, recordConceded, recordKeeperShoutXg, recordSave, recordShot, recordTackleAttempt } from '../match/performance.ts'
 import { MatchRatings } from '../match/ratings.ts'
 import { reserveStaminaDrainScale } from '../match/tactical-counters.ts'
 import type { InjuryContactKind } from '../match/injury-skills.ts'
@@ -86,7 +86,7 @@ interface Extra {
   /** 单独追踪创造机会，防止复用助攻状态导致反弹射门重复计数。旧存档缺省表示不完整。 */
   keyPass?: { passer: number; receiver: number; t: number; cross: boolean } | null
   /** 最近一脚射门的细节（进球战报用） */
-  lastShot: { pid: number; t: number; xg: number; /** 这脚射门已经写进文字直播 */ logged: boolean; meta: Record<string, number | string | boolean>; keyPasser?: number } | null
+  lastShot: { pid: number; t: number; xg: number; /** 这脚射门已经写进文字直播 */ logged: boolean; meta: Record<string, number | string | boolean>; keyPasser?: number; keeperXgRecorded?: boolean } | null
   /** 新战术实验快照保存已触发的单场一次体力技能，旧快照保持原结构。 */
   secondWindUsed?: number[]
   /** 每个 pid 上场 / 离场的模拟时刻（算出场分钟；没有 left 表示踢到终场） */
@@ -159,10 +159,12 @@ export class PesSettlement implements ContactModel {
   private mp: MatchPlayerState[] = []
   /** 游戏球员 id → pid（只含场上的人） */
   private pidById = new Map<string, number>()
-  private staminaMeta: (null | { base: number; secondHalfMul: number; hasAntiPress: boolean })[] = []
+  private staminaMeta: (null | { skillsRef: readonly SkillId[]; tiersRef: MatchPlayerState['skillTiers']; base: number; secondHalfMul: number; hasAntiPress: boolean })[] = []
   private secondWindUsed = new Set<number>()
   private saveTacticalState = false
   private simV2 = false
+  private normalShotGoalBase: number | undefined
+  private rebalanceV2 = false
   readonly tracksStyleImprintReceptions: boolean
 
   constructor(source: PesSettlementInit | PesSettlementJSON) {
@@ -184,6 +186,8 @@ export class PesSettlement implements ContactModel {
       markSkill: (player, skillId, condition, applied) => this.markSkill(player, skillId, condition, applied),
       legacyRules: false,
       get simV2() { return self.simV2 },
+      get normalShotGoalBase() { return self.normalShotGoalBase },
+      get rebalanceV2() { return self.rebalanceV2 },
       get environment() { return self.game.environment },
       satisfactionVariance: (player, action) => satisfactionVariance(self.game.seed, player, action, self.game.step),
     })
@@ -222,20 +226,25 @@ export class PesSettlement implements ContactModel {
       const cut = 0.05 + (tierMul - 1) * 0.25
       base *= Math.max(0.5, 1 - cut)
     }
+    if (this.rebalanceV2 && mp.skills.includes('injury_prevention')) {
+      const tierMul = skillTierMultiplier(mp, 'injury_prevention')
+      base *= Math.max(0.85, 1 - 0.04 * tierMul)
+    }
     let secondHalfMul = 1
     if (mp.skills.includes('lg_second_half_legs')) {
       const cut = Math.min(0.4, 0.15 * legendMultiplier(mp, 'lg_second_half_legs'))
       secondHalfMul = 1 - cut
     }
     const hasAntiPress = mp.skills.includes('sh_aux_r_anti_press_aura')
-    this.staminaMeta[pid] = base === 1 && secondHalfMul === 1 && !hasAntiPress
-      ? null
-      : { base, secondHalfMul, hasAntiPress }
+    this.staminaMeta[pid] = { skillsRef: mp.skills, tiersRef: mp.skillTiers, base, secondHalfMul, hasAntiPress }
   }
 
   attach(m: PesMatch): void {
     this.saveTacticalState = m.usesTacticalMechanics
     this.simV2 = !!m.rules.simV2
+    this.normalShotGoalBase = m.rules.normalShotGoalBase
+    this.rebalanceV2 = !!m.rules.rebalanceV2
+    if (this.rebalanceV2) this.game.rebalanceV2 = true
     const byId = new Map<string, MatchPlayerState>()
     for (const team of this.game.teams) for (const player of [...team.players, ...team.bench]) byId.set(player.id, player)
     this.mp = []
@@ -518,15 +527,19 @@ export class PesSettlement implements ContactModel {
 
   /** simV2：跑动体能消耗倍率（铁肺全程降耗，下半场省力在下半场实时生效）。 */
   staminaDrainScale(m: PesMatch, player: PesPlayer): number {
-    const meta = this.staminaMeta[player.pid]
+    const mp = this.mp[player.pid]
+    let meta = this.staminaMeta[player.pid]
+    if (mp && (!meta || meta.skillsRef !== mp.skills || meta.tiersRef !== mp.skillTiers)) {
+      this.cacheStaminaMeta(player.pid, mp)
+      meta = this.staminaMeta[player.pid]
+    }
     if (!meta) return 1
     let scale = meta.base
     if (meta.secondHalfMul !== 1 && (m.half >= 2 || m.time >= m.spec.HALF)) {
       scale *= meta.secondHalfMul
     }
-    if (meta.hasAntiPress) {
-      const mp = this.mp[player.pid]
-      if (mp) scale *= reserveStaminaDrainScale(mp, this.teamOf(1 - player.ti))
+    if (meta.hasAntiPress && mp) {
+      scale *= reserveStaminaDrainScale(mp, this.teamOf(1 - player.ti))
     }
     return scale
   }
@@ -595,6 +608,8 @@ export class PesSettlement implements ContactModel {
       gk: round3(s.model.gkScore),
       onTarget: round3(s.onTarget),
       goalGiven: round3(s.goalGiven),
+      // 展示字段只保留三位小数；门将评分使用最终射门结算的完整精度。
+      ...(m.rules.keeperOnTargetXg ? { keeperOnTargetXg: s.goalGiven } : {}),
       block: round3(raw.block),
       foot: s.foot ?? 'head',
       technique: s.technique,
@@ -603,6 +618,18 @@ export class PesSettlement implements ContactModel {
       oy: Math.round(point.y * 10) / 10,
     }
     return { result, blocker: result === 'block' ? (s.model.wallId ? this.pidById.get(s.model.wallId)! : this.blockerOf(m, shooter, point)) : -1, xg: raw.goal, hold, meta }
+  }
+
+  /** 一脚射门至多计一次门将预期失球；旧规则保留原射前 xG 口径。 */
+  private keeperShotXg(m: PesMatch, time: number, shooterPid: number | undefined, result: 'goal' | 'save'): number {
+    const shot = this.extra.lastShot
+    if (!shot || time - shot.t > 8) return 0
+    if (!m.rules.keeperOnTargetXg) return shot.xg
+    if (time < shot.t || shot.keeperXgRecorded || shooterPid !== shot.pid || shot.meta.result !== result) return 0
+    shot.keeperXgRecorded = true
+    const conditional = shot.meta.keeperOnTargetXg
+    // 非标准来源的旧事件可能没有条件概率，沿用原概率以兼容恢复。
+    return typeof conditional === 'number' && Number.isFinite(conditional) && conditional >= 0 && conditional <= 1 ? conditional : shot.xg
   }
 
   /** 封堵者：射门线路上离线段最近的防守者（内核只给封堵分数，不给人）。 */
@@ -632,8 +659,9 @@ export class PesSettlement implements ContactModel {
     // 现有引擎里一次盘带对抗对应一个回合动作（约 2.5 秒）；物理比赛里同一段纠缠会反复上抢（每次间隔约 0.9 秒），
     // 所以每次上抢只承担其中 DUEL_RATE 的失败风险，整段纠缠的累计风险才和现有引擎相当。
     const { duelRate, duelFoulRate } = this.extra.tuning
+    const inDefBox = this.rebalanceV2 && inBox(att.side, att)
     const tackle = duelRate * odds.tackle
-    const foul = duelFoulRate * odds.foul
+    const foul = duelFoulRate * odds.foul * (inDefBox ? 0.55 : 1)
     const keep = 1 - duelRate * (odds.tackle + odds.loose) - foul
     const roll = m.rng.float()
     const base = { p: keep }
@@ -656,7 +684,8 @@ export class PesSettlement implements ContactModel {
     const player = this.mp[carrier.pid]
     const odds = this.kernel.tacticalFoulOdds(player, this.teamOf(1 - carrier.ti))
     if (!odds) return null
-    const chance = odds.chance * this.extra.tuning.tacticalFoulRate
+    const inDefBox = this.rebalanceV2 && inBox(player.side, player)
+    const chance = odds.chance * this.extra.tuning.tacticalFoulRate * (inDefBox ? 0.45 : 1)
     if (!derivedRng(this.game.seed, 'tactical-foul', this.game.step, player.id).chance(chance)) return null
     const booking = this.book(odds.defender, odds.yellow, odds.red)
     return { defender: this.pidOf(odds.defender), card: booking.card, second: booking.second, injured: -1, recoveryDays: 0, p: chance }
@@ -796,6 +825,8 @@ export class PesSettlement implements ContactModel {
       case 'goal': {
         const scorer = this.mp[e.actors[0]]
         const own = e.meta?.own === true
+        const lastShot = this.extra.lastShot
+        if (m.rules.keeperOnTargetXg && !own && lastShot?.keeperXgRecorded && lastShot.pid === e.actors[0] && lastShot.meta.result === 'goal' && e.t >= lastShot.t && e.t - lastShot.t <= 8) break
         const side = sideOf(e.ti as TeamIndex)
         g.stats[side].goals++
         g.lastGoalBy = side
@@ -804,7 +835,11 @@ export class PesSettlement implements ContactModel {
         {
           const concedingTeam = g.teams[side === 'home' ? 1 : 0]
           const concedingGk = this.kernel.teamGoalkeeper(concedingTeam)
-          const shotXg = !own && this.extra.lastShot && e.t - this.extra.lastShot.t <= 8 ? this.extra.lastShot.xg : 0
+          if (m.rules.keeperOnTargetXg && concedingGk) {
+            const oldXg = !own && lastShot && e.t - lastShot.t <= 8 ? lastShot.xg : 0
+            recordKeeperShoutXg(concedingGk, oldXg)
+          }
+          const shotXg = !own ? this.keeperShotXg(m, e.t, e.actors[0], 'goal') : 0
           if (concedingGk) recordConceded(concedingGk.stats, shotXg)
         }
         if (!own && scorer) {
@@ -883,7 +918,10 @@ export class PesSettlement implements ContactModel {
           recordClaim(keeper.stats)
           break
         }
-        const shotXg = this.extra.lastShot && e.t - this.extra.lastShot.t <= 8 ? this.extra.lastShot.xg : 0
+        const lastShot = this.extra.lastShot
+        if (m.rules.keeperOnTargetXg && lastShot?.keeperXgRecorded && lastShot.pid === e.actors[1] && lastShot.meta.result === 'save' && e.t >= lastShot.t && e.t - lastShot.t <= 8) break
+        if (m.rules.keeperOnTargetXg) recordKeeperShoutXg(keeper, lastShot && e.t - lastShot.t <= 8 ? lastShot.xg : 0)
+        const shotXg = this.keeperShotXg(m, e.t, e.actors[1], 'save')
         recordSave(keeper.stats, shotXg)
         if (m.ball.meta?.type === 'shot') {
           if (e.meta?.hold && !m.ball.meta.setPiece) m.ball.imprintWindow = play.windowFor(keeper, 'quick-release', this.now(m))
@@ -954,6 +992,7 @@ export class PesSettlement implements ContactModel {
             this.recover(player, m, 'lg_halftime_recovery', 8)
             if (this.simV2 && player.skills.includes('iron_lung')) this.markSkill(player, 'iron_lung', true, true)
             if (this.simV2 && player.skills.includes('lg_second_half_legs')) this.markSkill(player, 'lg_second_half_legs', true, true)
+            if (this.rebalanceV2 && player.skills.includes('injury_prevention')) this.markSkill(player, 'injury_prevention', true, true)
           }
         }
         this.note('half', 'none', '上半场结束，双方交换半场。', {}, e.t)

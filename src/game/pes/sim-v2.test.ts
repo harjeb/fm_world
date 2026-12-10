@@ -561,10 +561,10 @@ describe('simV2 2D 动画与 AI 演进回归', () => {
     const baseRecv = k.passModel(att, mate, 'short', aTeam, att, mate, false)
     mate.skills = ['sh_ball_magnet']; mate.skillTiers = { sh_ball_magnet: 'gold' }
     const magRecv = k.passModel(att, mate, 'short', aTeam, att, mate, false)
-    expect(magRecv.a - baseRecv.a).toBeCloseTo(4.5 * 1.2, 4)
+    expect(magRecv.a - baseRecv.a).toBeCloseTo((GAME_RULES.rebalanceV2 ? 3.0 : 4.5) * 1.2, 4)
     mate.skills = ['lg_anticipate']; mate.skillTiers = { lg_anticipate: 'gold' }
     const antRecv = k.passModel(att, mate, 'short', aTeam, att, mate, false)
-    expect(antRecv.a - baseRecv.a).toBeCloseTo(6.5, 4)
+    expect(antRecv.a - baseRecv.a).toBeCloseTo(GAME_RULES.rebalanceV2 ? 4.0 : 6.5, 4)
 
     // 7. sh_tight_angle（偏侧/小角度 <36° 射正与进球双提升）
     reset()
@@ -585,9 +585,9 @@ describe('simV2 2D 动画与 AI 演进回归', () => {
     const baseCalmDrib = k.dribbleModel(att, oppDef, false)
     const baseCalmShot = k.shotModel(att, hTeam, aTeam, { point: att, header: false, penalty: false, freeKick: false, foot: 'right' })
     att.skills = ['lg_calm_mind']; att.skillTiers = { lg_calm_mind: 'gold' }
-    expect(k.passModel(att, mate, 'short', aTeam, att, mate, false).a).toBeGreaterThan(baseCalmPass.a + 5)
-    expect(k.dribbleModel(att, oppDef, false).a).toBeGreaterThan(baseCalmDrib.a + 4)
-    expect(k.shotModel(att, hTeam, aTeam, { point: att, header: false, penalty: false, freeKick: false, foot: 'right' }).pGoal).toBeGreaterThan(baseCalmShot.pGoal + 0.02)
+    expect(k.passModel(att, mate, 'short', aTeam, att, mate, false).a).toBeGreaterThan(baseCalmPass.a + (GAME_RULES.rebalanceV2 ? 3.5 : 5))
+    expect(k.dribbleModel(att, oppDef, false).a).toBeGreaterThan(baseCalmDrib.a + (GAME_RULES.rebalanceV2 ? 3 : 4))
+    expect(k.shotModel(att, hTeam, aTeam, { point: att, header: false, penalty: false, freeKick: false, foot: 'right' }).pGoal).toBeGreaterThan(baseCalmShot.pGoal + (GAME_RULES.rebalanceV2 ? 0.01 : 0.02))
 
     // 9. lg_opportunist（禁区内终结 + 前场二点球）
     reset()
@@ -604,7 +604,7 @@ describe('simV2 2D 动画与 AI 演进回归', () => {
     const beforeMatePass = k.passModel(mate, att, 'short', aTeam, mate, att, false)
     const beforeMateShot = k.shotModel(mate, hTeam, aTeam, { point: { x: 89, y: 32 }, header: false, penalty: false, freeKick: false, foot: 'right' })
     att.skills = ['lg_leader']; att.skillTiers = { lg_leader: 'gold' }
-    expect(k.passModel(mate, att, 'short', aTeam, mate, att, false).a).toBeGreaterThan(beforeMatePass.a + 3)
+    expect(k.passModel(mate, att, 'short', aTeam, mate, att, false).a).toBeGreaterThan(beforeMatePass.a + (GAME_RULES.rebalanceV2 ? 2.5 : 3))
     expect(k.shotModel(mate, hTeam, aTeam, { point: { x: 89, y: 32 }, header: false, penalty: false, freeKick: false, foot: 'right' }).finishScore).toBeGreaterThan(beforeMateShot.finishScore + 1)
   })
 })

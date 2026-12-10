@@ -261,6 +261,7 @@ export function livePlayerRating(
   })
   const direct = performanceRating({
     ...player.stats,
+    ...(player.shoutXgConceded === undefined ? {} : { xgConceded: player.shoutXgConceded }),
     minutes: Math.max(player.stats.minutes || 0, played),
     yellowCards: player.yellowCards,
     redCards: player.sentOff ? 1 : 0,

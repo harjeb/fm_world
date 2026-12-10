@@ -3,7 +3,7 @@ import type { ShotScope, TraitCondition } from '../data/star-traits.ts'
 import type { BaseTraitId } from '../types.ts'
 import { skillTierMultiplier } from './team.ts'
 import { recordStyleImprintAction } from '../style-imprint.ts'
-import { recordChance, recordChanceGoal, recordConceded, recordSave, recordShot, recordTackleAttempt } from './performance.ts'
+import { recordChance, recordChanceGoal, recordConceded, recordKeeperShoutXg, recordSave, recordShot, recordTackleAttempt } from './performance.ts'
 import { MatchRatings } from './ratings.ts'
 import { reserveStaminaDrainScale } from './tactical-counters.ts'
 import type { InjuryContactKind } from './injury-skills.ts'
@@ -144,7 +144,7 @@ export class MatchEngine {
   private playbackBeforeReset?: MatchPlaybackPose
   private intentScheduleCache?: Map<string, { period: number; offset: number }>
 
-  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
+  constructor(options: { seed: number; home: MatchTeamInput; away: MatchTeamInput; knockout: boolean; shootoutOffset?: { home: number; away: number }; durationSeconds?: number; offside?: boolean; noInjuries?: boolean; recordPlayback?: boolean; rulesVersion?: number; keeperOnTargetXg?: boolean; homeAtmosphereScale?: number; rebalanceV2?: boolean; normalShotGoalBase?: number; extraTimeVersion?: 1; environment?: import('../match/environment.ts').MatchEnvironment }) {
     const home = buildMatchTeam(options.home, 'home')
     const away = buildMatchTeam(options.away, 'away')
     this.decisionRng = derivedRng(options.seed, 'match-decision')
@@ -160,6 +160,10 @@ export class MatchEngine {
     this.state = {
       seed: options.seed,
       rulesVersion: options.rulesVersion ?? MATCH_RULES_VERSION,
+      ...(options.keeperOnTargetXg ? { keeperOnTargetXg: true } : {}),
+      ...(options.homeAtmosphereScale !== undefined ? { homeAtmosphereScale: options.homeAtmosphereScale } : {}),
+      ...(options.rebalanceV2 ? { rebalanceV2: true } : {}),
+      ...(options.normalShotGoalBase !== undefined ? { normalShotGoalBase: options.normalShotGoalBase } : {}),
       step: 0,
       clock: 0,
       durationSeconds: this.durationSeconds,
@@ -960,6 +964,7 @@ export class MatchEngine {
         let drain = (moved * 0.028 + 0.018 * (dt / 4.1)) * pressIntensity * this.staminaFactor(player) / enduranceFactor
         if (!this.legacyRules) drain *= 0.77
         if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
+        if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
         if (!this.legacyRules) drain *= reserveStaminaDrainScale(player, this.state.teams[player.side === 'home' ? 1 : 0])
         if (player.position === 'GK') drain *= 0.5
         if (player.side === opp.side && presser === player.id) drain *= 1.12
@@ -1404,6 +1409,12 @@ export class MatchEngine {
         get legacyRules() {
           return legacy()
         },
+        get rebalanceV2() {
+          return !!self.state.rebalanceV2
+        },
+        get normalShotGoalBase() {
+          return self.state.normalShotGoalBase
+        },
         get environment() {
           return self.state.environment
         },
@@ -1598,6 +1609,7 @@ export class MatchEngine {
       if (team.tactics.tempo === 'fast' && dx > 0.5) tactical += 0.01
       if (team.tactics.attack === 'wing' && wideZone(carrier)) tactical += 0.012
       tactical += preferenceValue(prefs, 'dribble') * 0.012
+      if (this.state.rebalanceV2 && dx > 0) tactical += 0.018
       const choice: ActionChoice = {
         kind: 'dribble',
         start: { x: carrier.x, y: carrier.y },
@@ -1809,6 +1821,7 @@ export class MatchEngine {
       let drain = (move * 0.028 + 0.018) * pressIntensity * this.staminaFactor(player) / enduranceFactor
       if (!this.legacyRules) drain *= 0.77 // 更密集的动作不应使终场体力按步数额外翻倍。
       if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
+      if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
       if (!this.legacyRules) drain *= reserveStaminaDrainScale(player, this.state.teams[player.side === 'home' ? 1 : 0])
       if (player.position === 'GK') drain *= 0.5
       if (player.side === opp.side && presser === player.id) drain *= 1.12
@@ -2277,7 +2290,11 @@ export class MatchEngine {
       (preserved.id === 'quick-release' || preserved.id === 'drop-and-release' || preserved.id === 'layoff-wall')
         ? preserved
         : undefined
-    const inTackleRange = defender ? distance(defender, carrier) < 4.2 : false
+    const inTackleRange = defender
+      ? (this.state.rebalanceV2
+        ? (distance(defender, carrier) < 6.5 || (choice.start ? distanceToSegment(defender, choice.start, carrier) < 5.8 : false))
+        : distance(defender, carrier) < 4.2)
+      : false
     if (!defender || !inTackleRange) {
       carrier.stats.touches++
       const moved = this.legacyRules ? this.moveCarrier(carrier, choice.point, time) : choice.start ? distance(choice.start, carrier) : 0
@@ -2486,7 +2503,10 @@ export class MatchEngine {
     if (roll < raw.goal) {
       if (creator) recordChanceGoal(creator.stats)
       const gkConceded = this.teamGoalkeeper(opp)
-      if (gkConceded) recordConceded(gkConceded.stats, raw.goal)
+      if (gkConceded) {
+        if (this.state.keeperOnTargetXg) recordKeeperShoutXg(gkConceded, raw.goal)
+        recordConceded(gkConceded.stats, this.state.keeperOnTargetXg ? goalGiven : raw.goal)
+      }
       this.state.score[shooter.side]++
       this.state.lastGoalBy = shooter.side
       shooter.stats.goals++
@@ -2522,7 +2542,8 @@ export class MatchEngine {
       this.statsOf(team).shotsOnTarget++
       const gk = this.teamGoalkeeper(opp)
       if (gk) {
-        recordSave(gk.stats, raw.goal)
+        if (this.state.keeperOnTargetXg) recordKeeperShoutXg(gk, raw.goal)
+        recordSave(gk.stats, this.state.keeperOnTargetXg ? goalGiven : raw.goal)
         if (model.sealAngleKeeperId === gk.id) recordStyleImprintAction(gk.stats, 'seal-angle')
       }
       if (gk && opts.penalty) {

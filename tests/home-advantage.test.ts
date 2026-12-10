@@ -5,6 +5,7 @@ import { buildMatchEngineForGame } from '../src/game/match/setup.ts'
 import { MatchRatings } from '../src/game/match/ratings.ts'
 import { MotionRatings } from '../src/game/pes/ability.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
+import { GAME_RULES } from '../src/game/pes/spec.ts'
 import { computeMatchJob, type MatchJob } from '../server/match-job.ts'
 import { inputFor, makeTeams } from './helpers.ts'
 
@@ -36,9 +37,10 @@ describe('2D 引擎主场氛围与球场等级加成', () => {
     const ap0 = neutral.state.teams[1].players[1]
     const ap5 = lv5.state.teams[1].players[1]
 
-    // 主队属性按 homeAtmosphereBonus 精确抬升（1 阶段 +1.0，25 阶段 +3.0）
-    expect(r1.eff(hp1, 'passing') - r0.eff(hp0, 'passing')).toBeCloseTo(homeAtmosphereBonus(1), 5)
-    expect(r5.eff(hp5, 'passing') - r0.eff(hp0, 'passing')).toBeCloseTo(homeAtmosphereBonus(MAX_FACILITY_STAGE), 5)
+    // 主队属性按 homeAtmosphereBonus × 当前规则比例精确抬升
+    const scale = GAME_RULES.homeAtmosphereScale ?? 1
+    expect(r1.eff(hp1, 'passing') - r0.eff(hp0, 'passing')).toBeCloseTo(homeAtmosphereBonus(1) * scale, 5)
+    expect(r5.eff(hp5, 'passing') - r0.eff(hp0, 'passing')).toBeCloseTo(homeAtmosphereBonus(MAX_FACILITY_STAGE) * scale, 5)
     expect(r5.eff(hp5, 'passing')).toBeGreaterThan(r1.eff(hp1, 'passing'))
 
     // 客队不受主队球场氛围影响
