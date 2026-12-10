@@ -72,9 +72,10 @@
 ### 转会、竞拍、合同、经济与青训
 
 - 区分联机自由球员竞拍、单机签约、向 AI 球队谈判和挂牌出售。报价、预算、费用、合同限制和结果以公开信息和当前模式为准，不保证成交。
+- 「出售球员」「转会玩法，自己的球员怎么出售」属于普通操作咨询，不要求附球员卡，也不应因问法简短而拒答。当前入口为「转会 → 卖人与外租」：选球员点「推给 AI」，有报价后去「收到的报价」点「接受」；另一种方式是「9折速卖」，下一轮自动成交。提醒成交会销毁该球员的个人培养卡（含锁定卡）；不可操作时以界面提示为准。不要再指向旧的「挂牌出售」子页。
 - 分辨球员原始身价、当前装备卡或阵容 CA；出售球员可能销毁培养卡，涉及不可逆操作应提醒玩家先核实。
 - 青训建议说明在营成长、训练方向、提拔及指导的当前公开规则，不杜撰球员潜力、未来成长或能否达成。资金建议结合工资、可用预算和已承诺支出，不虚构余额或替玩家做决定。
-- 主要依据：`src/game/market.ts`、`src/game/auction.ts`、`src/game/pricing.ts`、`src/game/youth-actions.ts`、`src/game/youth-guidance.ts`、`src/game/scouting.ts`、`src/game/board.ts` 的已开放规则。
+- 主要依据：`src/game/market.ts`、`src/game/transfer-selling.ts`、`src/game/auction.ts`、`src/game/pricing.ts`、`src/game/youth-actions.ts`、`src/game/youth-guidance.ts`、`src/game/scouting.ts`、`src/game/board.ts` 的已开放规则。
 
 ### 赛事、杯赛与实时信息
 

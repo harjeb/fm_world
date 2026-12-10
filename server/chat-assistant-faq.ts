@@ -1,13 +1,17 @@
 export const FAQ_REFUSAL = '我只回答《FM 世界》的公开玩法。可以问我在线人数、赛程、杯赛冠军、版本、注册状态，也可以问培养、阵容或转会玩法。'
 
-export type ApprovedReply = { id: string; topic: string; text: string }
+export type ApprovedReply = { id: string; topic: string; text: string; direct?: boolean }
 type Topic = { match: RegExp; replies: readonly ApprovedReply[] }
 
 const POINTS = '(?:培养点|训练点|技能点)'
 const BATCH = '(?:一键)?批量(?:培养|训练)'
 const HOW = '(?:怎么|如何|哪里|在哪(?:里)?)'
+const OWN_PLAYER = '(?:(?:我|自己)的?|我(?:们)?队(?:里|内|中)的?|队(?:内|里|中)的?)?球员'
+const SELL_PLAYER = '(?:出售|卖(?:掉|出)?|挂牌(?:出售)?)'
+const SELL_HOW = '(?:怎么|如何|怎样|在哪(?:里)?)'
 
-// These whole-question matches are only the built-in fallback, not a gate for the configured LLM.
+// Whole-question matches provide a fallback, or an explicitly verified direct answer.
+// Unmatched questions still reach the configured model; never match just a keyword here.
 const TOPICS: readonly Topic[] = [
   {
     match: new RegExp(`^(?:${[
@@ -52,8 +56,18 @@ const TOPICS: readonly Topic[] = [
     ],
   },
   {
+    match: new RegExp(`^(?:转会(?:玩法)?[,，:：]?)?(?:${[
+      `${OWN_PLAYER}(?:应该|要|可以|能)?${SELL_HOW}(?:才能|能|可以)?${SELL_PLAYER}`,
+      `(?:${SELL_HOW}(?:才能|能|可以)?)?${SELL_PLAYER}${OWN_PLAYER}`,
+      `(?:我(?:想|要)|想|要)${SELL_PLAYER}${OWN_PLAYER}`,
+      '(?:卖人|出售球员|挂牌出售)(?:入口)?(?:在哪(?:里)?|怎么操作|怎么玩)?',
+      '(?:推给AI|9折速卖)(?:怎么(?:用|操作)|是什么|在哪(?:里)?)?',
+    ].join('|')})(?:啊|呀|呢|吗)?$`, 'iu'),
+    replies: [{ id: 'sell_players', topic: '如何出售自己的球员', direct: true, text: '打开「转会 → 卖人与外租」，找到球员点「推给 AI」，有报价后去「收到的报价」点「接受」。也可点「9折速卖」，下一轮自动成交。成交会销毁该球员的个人培养卡（含锁定卡），出售前请确认。按钮不可用时先查看提示。' }],
+  },
+  {
     match: /^(?:(?:转会|挂牌|竞拍|非卖品|自由球员)(?:玩法|怎么玩|怎么(?:买|卖|签|设置|取消|竞拍|出价)|是什么|有什么用)?|(?:怎么|如何)(?:买|签)(?:自由球员|AI球队的球员)|(?:怎么|如何)(?:设置|取消)非卖品|(?:怎么|如何)挂牌(?:出售)?球员)$/iu,
-    replies: [{ id: 'transfers', topic: '转会、竞拍和非卖品', text: '在「转会」页可挂牌出售、向 AI 球队谈判或去自由球员市场。联机自由球员通过「全服竞拍」签约；不想收到 AI 报价的球员，可以在挂牌出售页设为「非卖品」。' }],
+    replies: [{ id: 'transfers', topic: '转会、竞拍和非卖品', text: '在「转会 → 卖人与外租」出售球员或设为「非卖品」，在「买人」向 AI 球队谈判。联机自由球员通过「全服竞拍」签约；卖人可点「推给 AI」，有报价后去「收到的报价」处理，也可选「9折速卖」。' }],
   },
   {
     match: /^(?=.*(?:冠军杯|星联杯|联盟杯|社区杯|传奇杯|升级杯|升级附加赛|精英升级附加赛|杯赛|赛季杯赛))(?=.*(?:怎么(?:参与|参加|报名|玩)|如何(?:参与|参加|报名)|参赛(?:资格|条件|方式)|什么资格|资格(?:是什么|怎么(?:获得|来|定)))).+$/u,
@@ -72,9 +86,9 @@ const TOPICS: readonly Topic[] = [
 /** Player-visible knowledge only; never include source code, private records or unreleased designs. */
 export const PUBLIC_GAME_GUIDE = [
   ...TOPICS.flatMap(topic => topic.replies.map(({ topic, text }) => `${topic}：${text}`)),
-  '从 AI 球队买人：打开「转会 → 从 AI 球队买人」，按球队、位置或姓名找球员，可勾选「仅看可谈」。比较要价与可用转会资金，选好目标后点「谈判」，俱乐部与球员都同意才能签约。非卖品不可谈，不是出价就保证成交。',
+  '从 AI 球队买人：打开「转会 → 买人」，按球队、位置或姓名找球员，可勾选「仅看可谈」。比较要价与可用转会资金，选好目标后点「谈判」，俱乐部与球员都同意才能签约。非卖品不可谈，不是出价就保证成交。',
   '买自由球员：联机打开「转会 → 全服竞拍」，自由市场每日北京时间 22:30 刷新名单，可查看起拍价、当前价、剩余时间及可用资金；竞拍进行中的其他出价会占用可用资金。单机自由球员走谈判。',
-  '卖人：打开「转会 → 挂牌出售」，为球员设置要价并挂牌，可取消挂牌。挂牌出售成交后，该球员的所有培养卡会销毁，锁定卡也不例外；挂牌前可先回收不需要的卡。',
+  '卖人限制：在「转会 → 卖人与外租」操作；正在培养、租入或未满足青训出售条件等球员不能出售，卖人后必须保留合法阵容。「推给 AI」不保证收到报价，未收到报价时按界面提示调整后重试。成交会销毁该球员的个人培养卡，锁定卡也不例外；出售前可先回收不需要的卡。',
   '预算与补强：转会页显示可用转会预算、自有余额和竞拍占用。预算有限时，可以先按阵容缺口筛位置，再比较可谈球员的要价与原始 CA；不猜实际签约价格。没有公开的球员或名单数据时，请引导去转会页查看。',
   '公开数据位置：在「世界」查看各赛区与公开球队名单；在「赛季」与「世界」查看每日北京时间 22:30 公布的各级联赛每日最佳阵容；在「杯赛」选择赛事可查看历届冠军；顶栏版本号打开更新说明。没有当前统计或具体结果时，不得编造。',
   '分析具体战报优先使用本次分享的比赛；明确问本人最近比赛时可使用服务端提供的本人已结束战报和轨迹。点评战术卡、球员卡只用分享快照，不关联历史战报；没有相关数据时可以回答一般机制，不得编造。回答全服公开。',

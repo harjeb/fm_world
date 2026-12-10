@@ -25,8 +25,8 @@ const TOPICS: readonly SourceTopic[] = [
   { match: /体能|体力|疲劳|恢复|精力|伤病|轮换|赛程/iu, files: [
     'src/game/condition.ts', 'src/game/energy.ts', 'src/game/match/setup.ts', 'src/game/match/time.ts',
   ] },
-  { match: /转会|球探|竞拍|挂牌|自由球员|买人|卖人|预算|工资|身价|合同/iu, files: [
-    'src/game/market.ts', 'src/game/transfers.ts', 'src/game/auction.ts', 'src/game/pricing.ts', 'src/game/scouting.ts', 'src/game/scout-rating.ts',
+  { match: /转会|球探|竞拍|挂牌|自由球员|买人|出售|卖|推给\s*AI|9\s*折速卖|预算|工资|身价|合同/iu, files: [
+    'src/game/market.ts', 'src/game/transfers.ts', 'src/game/transfer-selling.ts', 'src/game/auction.ts', 'src/game/pricing.ts', 'src/game/scouting.ts', 'src/game/scout-rating.ts',
   ] },
   { match: /青训|指导|提拔|小妖|新人/iu, files: [
     'src/game/youth.ts', 'src/game/youth-actions.ts', 'src/game/youth-guidance.ts',

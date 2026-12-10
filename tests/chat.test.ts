@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import os from 'node:os'
 import path from 'node:path'
@@ -47,7 +48,7 @@ async function register(base: string, username: string) {
   const response = await fetch(`${base}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password: 'secret123' }),
+    body: JSON.stringify({ username, password: randomUUID() }),
   })
   expect(response.status).toBe(201)
   return response.json() as Promise<{ token: string; user: { id: string; username: string }; game: Record<string, any> }>
@@ -221,8 +222,26 @@ describe('全服聊天（纯函数与服务端）', () => {
     expect(bobAsked.assistantNotice).toBeUndefined()
     expect(bobAsked.message.accountId).toBe(bob.user.id)
 
-    const reserved = await fetch(`${base}/api/register`, { method: 'POST', headers, body: JSON.stringify({ username: CHAT_ASSISTANT_NAME, password: 'secret123' }) })
+    const reserved = await fetch(`${base}/api/register`, { method: 'POST', headers, body: JSON.stringify({ username: CHAT_ASSISTANT_NAME, password: randomUUID() }) })
     expect(reserved.status).toBe(409)
+  })
+
+  it('answers player-selling questions sent through real assistant mentions', async () => {
+    let clock = Date.now()
+    const { base } = await start(() => clock)
+    const { token } = await register(base, 'selling_faq')
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    for (const text of ['@小助手 转会玩法，自己的球员怎么出售', '@小助手 出售球员', '@小助手出售球员']) {
+      clock += CHAT_COOLDOWN_MS
+      const sent = await fetch(`${base}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ text }) })
+      expect(sent.status).toBe(200)
+      const body = await sent.json() as { messages: ChatMessage[] }
+      const reply = body.messages.at(-1)!
+      expect(reply.accountId).toBe(CHAT_ASSISTANT_ID)
+      expect(reply.text).toContain('卖人与外租')
+      expect(reply.text).toContain('收到的报价')
+      expect(reply.text).toContain('9折速卖')
+    }
   })
 
   it('小助手公开名片实时广播、持久化，普通玩家不能伪造名片', async () => {

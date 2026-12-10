@@ -317,7 +317,9 @@ export function createChatAssistant(
       }
       // Exact public lookups use server values. General questions don't need to match a preset phrase.
       const blocked = SENSITIVE_QUESTION.test(question.normalize('NFKC'))
-      const publicAnswer = blocked ? undefined : publicChatAnswer(question, t, publicSources)
+      // Verified how-to replies do not depend on model availability; shared context still uses analysis.
+      const directReply = !blocked && !share ? approvedReplies(question)?.find(reply => reply.direct)?.text : undefined
+      const publicAnswer = blocked ? undefined : publicChatAnswer(question, t, publicSources) ?? directReply
       const usesModel = !!(url && !blocked && publicAnswer === undefined)
       const evidence = share?.kind === 'tactics' || share?.kind === 'card' ? undefined : loadMatchEvidence
       // Infrastructure backpressure is not a player's quota; a busy request doesn't count.
