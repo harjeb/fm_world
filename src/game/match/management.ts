@@ -371,7 +371,12 @@ export function executeTeamAutoSubs(options: {
       if ((rule.minMinute ?? 0) > 0 && displayMinute < rule.minMinute!) continue
       if (!matchesScoreState(rule.scoreState, scoreDiff)) continue
       const tiredCandidates = team.players
-        .filter((p) => p.onPitch && matchesConditionTarget(p, rule) && (p.stamina / Math.max(1, p.maxStamina)) * 100 < rule.staminaBelow)
+        .filter((p) =>
+          p.onPitch
+          && (!p.subbedOn || rule.targetKind === 'player')
+          && matchesConditionTarget(p, rule)
+          && (p.stamina / Math.max(1, p.maxStamina)) * 100 < rule.staminaBelow,
+        )
         .sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)
       for (const out of tiredCandidates) {
         if (team.subsUsed >= MAX_SUBS) break
@@ -389,7 +394,7 @@ export function executeTeamAutoSubs(options: {
   if (plan.staminaBelow !== null && displayMinute >= (plan.staminaMinMinute ?? 0)) {
     const allowedPositions = plan.staminaPositions !== undefined ? new Set(plan.staminaPositions) : null
     for (const out of team.players
-      .filter((p) => p.onPitch && (!allowedPositions || allowedPositions.has(p.position)) && (p.stamina / Math.max(1, p.maxStamina)) * 100 < plan.staminaBelow!)
+      .filter((p) => p.onPitch && !p.subbedOn && (!allowedPositions || allowedPositions.has(p.position)) && (p.stamina / Math.max(1, p.maxStamina)) * 100 < plan.staminaBelow!)
       .sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)) {
       if (team.subsUsed >= MAX_SUBS) break
       const incoming = pickBestBench(availableBench(), out, plan.staminaBelow!, preferBy)
