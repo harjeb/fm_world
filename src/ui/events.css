@@ -591,11 +591,30 @@
   .classic-preview,
   .classic-reward-layout,
   .classic-bracket {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .classic-bracket-final {
     grid-column: auto;
     max-width: none;
+  }
+}
+@media (max-width: 600px) {
+  .event-striker-pick {
+    width: 100%;
+    max-width: 100%;
+  }
+  .event-striker-pick select {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+  .classic-bracket-half,
+  .classic-bracket-final {
+    min-width: 0;
+    overflow-x: auto;
+  }
+  .classic-bracket-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

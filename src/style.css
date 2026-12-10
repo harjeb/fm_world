@@ -276,7 +276,7 @@ abbr[title] { text-decoration: none; cursor: help; }
 .link:hover { color: var(--accent); }
 
 input, select {
-  height: 30px; padding: 0 8px; min-width: 0;
+  height: 30px; padding: 0 8px; min-width: 0; max-width: 100%;
   background: var(--bg); border: 1px solid var(--line-2); border-radius: var(--radius); color: var(--text);
 }
 input:focus, select:focus { outline: none; border-color: var(--accent); }
@@ -305,7 +305,7 @@ select.compact, input.compact { height: 24px; font-size: 12px; }
 .turnstile-slot { min-height: 65px; margin: 10px 0 4px; }
 .turnstile-slot:empty::after { content: "人机验证加载中…"; color: var(--text-3); font-size: 12px; }
 
-.seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: var(--radius); overflow: hidden; }
+.seg { display: inline-flex; max-width: 100%; border: 1px solid var(--line-2); border-radius: var(--radius); overflow: hidden; }
 .seg button { height: 28px; padding: 0 10px; background: transparent; border: 0; border-left: 1px solid var(--line-2); color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .seg button:first-child { border-left: 0; }
 .seg button:hover { background: var(--raised); color: var(--text); }
@@ -333,7 +333,7 @@ select.compact, input.compact { height: 24px; font-size: 12px; }
 .panel-head h2 { font-size: 13px; font-weight: 600; }
 .panel-head h2 small { margin-left: 4px; color: var(--text-3); font: 400 12px var(--font-num); }
 .panel-aside { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.panel-body { padding: 12px; }
+.panel-body { padding: 12px; min-width: 0; }
 .panel-body.flush { padding: 0; }
 .panel-body.flush > .hint:not(.pad), .panel-body.flush > .warn-text:not(.pad), .panel-body.flush > p.muted:not(.pad) { padding: 8px 12px; margin: 0; }
 h3 { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 14px 0 8px; }
@@ -390,7 +390,7 @@ h3:first-child { margin-top: 0; }
 .table-legend { padding: 8px 12px; border-top: 1px solid var(--line); }
 
 /* ---------- 数据表 ---------- */
-.table-scroll { overflow-x: auto; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+.table-scroll { max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
 .dt { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
 .dt th {
   height: 27px; padding: 0 8px; text-align: left; white-space: nowrap;
@@ -2627,17 +2627,20 @@ button.nm-recent:hover { background: var(--raised); }
 }
 
 /* ---------- 智能自动换人编辑器 + 赛中教练调整 + 版本更新说明 ---------- */
-.auto-sub-editor { display: grid; gap: 8px; }
-.auto-sub-editor .auto-sub-rules { gap: 10px 16px; margin-bottom: 0; }
+.auto-sub-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.auto-sub-editor .auto-sub-rules { gap: 10px 16px; margin-bottom: 0; min-width: 0; }
 .pre-match-panel {
-  display: grid; gap: 8px; padding: 8px 10px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 10px; min-width: 0;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
 }
 .pm-slots-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding-top: 4px; border-top: 1px dashed var(--line);
+  padding-top: 4px; border-top: 1px dashed var(--line); min-width: 0; max-width: 100%;
 }
-.pm-slot-list { display: grid; gap: 6px; }
+.pm-slots-bar > .btn {
+  max-width: 100%; white-space: normal; height: auto; min-height: 26px; padding: 4px 8px; line-height: 1.35; text-align: left;
+}
+.pm-slot-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .pm-slot-row {
   display: grid;
   grid-template-columns: minmax(112px, 0.95fr) 86px 104px minmax(220px, 2.2fr) auto;
@@ -3332,8 +3335,10 @@ button.nm-recent:hover { background: var(--raised); }
   .chat-drawer { width: 100vw; border-left: 0; }
 }
 
-.scout-section, .scout-panel { margin: 1rem 0; padding: 1rem; border: 1px solid var(--raised); border-radius: 8px; }
-.scout-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.scout-section, .scout-panel { margin: 1rem 0; padding: 1rem; border: 1px solid var(--raised); border-radius: 8px; min-width: 0; max-width: 100%; }
+.scout-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; min-width: 0; max-width: 100%; }
+.scout-controls > label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.scout-controls select { min-width: 0; max-width: 100%; }
 .scout-report { padding: .75rem 0; border-top: 1px solid var(--raised); }
 .scout-delete { margin-inline-start: .75rem; }
 .scout-report p { margin: .4rem 0; }
@@ -3355,7 +3360,7 @@ button.nm-recent:hover { background: var(--raised); }
 .scout-exp-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .scout-exp-identity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .scout-exp-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.scout-exp-launch-box { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scout-exp-launch-box { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
 .scout-exp-current { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; margin: 6px 0; }
 
 /* ---------- 运动科学实验室 · 本队球员上限评估 ---------- */
@@ -3672,19 +3677,19 @@ button.nm-recent:hover { background: var(--raised); }
 .sp-order-row .btn { padding: 0 6px; height: 24px; font-size: 11px; }
 
 @media (max-width: 900px) {
-  .sp-grid { grid-template-columns: 1fr; }
+  .sp-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 900px) {
-  .fm-rule-row { grid-template-columns: 1fr; gap: 4px; }
+  .fm-rule-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .fm-rule-tag { justify-self: start; padding: 0 8px; }
-  .fm-slots-grid { grid-template-columns: 1fr; }
+  .fm-slots-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 900px) {
-  .board-options { grid-template-columns: 1fr; }
-  .board-budget-kpis { grid-template-columns: 1fr; }
-  .board-targets, .board-slider-preview { grid-template-columns: 1fr; }
+  .board-options { grid-template-columns: minmax(0, 1fr); }
+  .board-budget-kpis { grid-template-columns: minmax(0, 1fr); }
+  .board-targets, .board-slider-preview { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 360px) {
@@ -5510,10 +5515,12 @@ button.nm-recent:hover { background: var(--raised); }
 
 .batch-toolbar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--panel-2);
+  min-width: 0;
 }
 .batch-toolbar-row {
   display: flex;
@@ -5521,6 +5528,8 @@ button.nm-recent:hover { background: var(--raised); }
   justify-content: space-between;
   gap: 10px 14px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .batch-btn-group,
 .batch-recycle-bar,
@@ -5529,6 +5538,8 @@ button.nm-recent:hover { background: var(--raised); }
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .batch-sep {
   width: 1px;
@@ -6778,3 +6789,97 @@ select.compact.tiny{padding:1px 22px 1px 8px;background-position:right 6px cente
 .sp2-narrow-toggle{display:none;gap:4px}
 @media (max-width:1279px) and (min-width:1024px){.sp2-grid{grid-template-columns:minmax(0,58fr) minmax(240px,42fr)}}
 @media (max-width:1023px){.sp2-narrow-toggle{display:flex}.sp2-grid{grid-template-columns:minmax(0,1fr)}.sp2-preview-col{position:static}.sp2-grid.view-commands .sp2-preview-col{display:none}.sp2-grid.view-pitch .sp2-commands{display:none}}
+
+/* ---------- 手机端横向防溢出统一兜底（置于末尾保证覆盖后置功能模块） ---------- */
+@media (max-width: 760px) {
+  html, body { overflow-x: clip; }
+  .app-shell, .workspace, .content { max-width: 100%; min-width: 0; }
+
+  /* 顶栏在联机（竞拍+聊天+S5新玩法+版本号+账号+赞赏）下自动柔和换行，不撑宽整页 */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    height: auto;
+    min-height: 44px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px;
+    gap: 5px 8px;
+    max-width: 100%;
+  }
+  .top-stats { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+  .top-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .top-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  /* 主题切换已内置于底部「全部」抽屉头部，窄屏释放顶栏横向空间 */
+  .top-theme { display: none; }
+  .top-season-intro { font-size: 11.5px; padding: 0 6px; }
+  .top-actions > .continue,
+  .top-actions > .continue-wait { margin-left: auto; max-width: 100%; }
+
+  /* 通用表单、分段开关与长按钮在手机端绝不撑破容器 */
+  .btn { max-width: 100%; }
+  .field-inline { max-width: 100%; min-width: 0; flex-wrap: wrap; }
+  .seg:not(.wrap):not(.sc-tabs) { max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+
+  /* 批量培养工具条：分段选项自动换行，避免 CA < 1000 等按钮撑宽屏幕 */
+  .batch-toolbar { padding: 10px; }
+  .batch-toolbar .seg {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    border: 0;
+    overflow: visible;
+    max-width: 100%;
+    width: 100%;
+  }
+  .batch-toolbar .seg button {
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius);
+    flex: 1 1 auto;
+    height: 30px;
+    padding: 0 8px;
+  }
+  .batch-toolbar .seg button:first-child { border-left: 1px solid var(--line-2); }
+  .batch-sep { display: none; }
+
+  /* 转会/球探外派长下拉框占满可用宽度，不撑破转会中心所有标签页 */
+  .scout-section, .scout-panel { padding: 10px; }
+  .scout-controls { gap: 8px; }
+  .scout-controls > label { flex: 1 1 100%; width: 100%; }
+  .scout-controls select { width: 100%; max-width: 100%; text-overflow: ellipsis; }
+  .scout-exp-action .btn,
+  .scout-exp-launch-box .btn { white-space: normal; height: auto; min-height: 28px; padding: 4px 8px; line-height: 1.35; }
+
+  /* 战术页：FM 条件规则、赛前轮换位置卡、自动换人编辑器全部约束在 100% 宽度内 */
+  .auto-sub-cond-list, .auto-sub-timed-list { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+  .fm-slot-select { min-width: 0; width: 100%; max-width: 100%; }
+  .fm-inline-group { flex-wrap: wrap; max-width: 100%; }
+  .fm-inline-group select { max-width: 100%; width: 100%; }
+  .fm-rule-name { min-width: 0; width: 100%; }
+  .sp2-order { flex-wrap: wrap; }
+  .sp2-order select { min-width: 0; max-width: 100%; }
+  .input-icon { max-width: 100%; }
+  .input-icon input { width: 100%; max-width: 100%; }
+}
+
+@media (max-width: 600px) {
+  .pm-slot-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pm-slot-head { grid-column: 1 / -1; }
+}
