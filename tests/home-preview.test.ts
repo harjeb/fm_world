@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { lineupLockState, nextMatchCountdown, roundKickoffAt } from '../src/game/season.ts'
+import { buildLeagueEnvironmentPlan } from '../src/game/match/official-environment.ts'
 import type { GameState, MatchRecord } from '../src/game/types.ts'
 import { game as originalGame, setGame } from '../src/ui/state.ts'
 import { onlineState } from '../src/online.ts'
@@ -94,6 +95,26 @@ describe('总览下一轮预告', () => {
     expect(html).toContain('第 1 轮结果')
     expect(html).toContain('class="nm-recent"')
     expect(html).not.toContain('data-record="record-round-one"')
+  })
+
+  it('S5 下一轮环境预告以图案胶囊显示天气、场地与风向罗盘，并通过悬停提示提供完整说明', () => {
+    const game = createInitialGame(505)
+    game.season.index = 5
+    game.season.environmentPlan = buildLeagueEnvironmentPlan({ worldSeed: 505, seasonIndex: 5, divisionId: 'champions' })
+    const anomalyRound = game.season.environmentPlan.anomalyRounds[0] ?? 1
+    game.season.round = anomalyRound
+    for (const fixture of game.season.fixtures) {
+      if (fixture.round < anomalyRound) { fixture.played = true; fixture.score = { home: 1, away: 0 } }
+    }
+    setGame(game)
+    const html = renderHome()
+    expect(html).toContain('class="nm-env')
+    expect(html).toContain('nm-env-weather')
+    expect(html).toContain('nm-env-surface')
+    expect(html).toContain('nm-env-wind')
+    expect(html).toContain('nm-env-compass')
+    expect(html).toContain('data-tip-title="下一轮球场环境"')
+    expect(html).not.toMatch(/<div class="nm-meta"[^>]*>(?:晴|雨|雪|扬沙|雨后)\s*·/)
   })
 })
 

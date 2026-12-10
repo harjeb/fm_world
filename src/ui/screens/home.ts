@@ -13,9 +13,9 @@ import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, canSwitchCurrentBoardAmbit
 import { achievementSummary } from '../../game/achievements.ts'
 import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
 import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
-import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, distinctKit, emptyState, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
+import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, distinctKit, emptyState, environmentVisualBadge, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
 import { isHighOffer } from '../../game/transfers.ts'
-import { countdownText, environmentCompactLabel, environmentTooltip, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
+import { countdownText, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
 import { leagueRoundEnvironment } from '../../game/match/official-environment.ts'
 import { seasonCupRoundEnvironment } from '../../game/season-cups.ts'
 import { game, ui } from '../state.ts'
@@ -174,7 +174,7 @@ function nextMatchPanel(): string {
         ${nextMatchKits(fixture.homeId, fixture.awayId, '<div class="nm-vs">VS</div>')}
         <div class="nm-meta">${homeIsMe ? '主场' : '客场'} · ${cupFirst ? tag(esc(cup!.cup.name), 'gold') : tag('联赛', 'info')} ${esc(cupRoundText)}</div>
         <div class="nm-meta">${icon('clock', 13)} ${esc(kickoffTimeLabel(kickoffAt))} · ${kickoffAt > now ? `距开赛 ${esc(countdown)}` : esc(countdown)}</div>
-        ${environment ? `<div class="nm-meta" title="${esc(environmentTooltip(environment))}">${esc(environmentCompactLabel(environment))}</div>` : ''}
+        ${environment ? environmentVisualBadge(environment) : ''}
         ${startButton}
       </div>
       ${nextMatchSide(fixture.awayId, 'right', !homeIsMe)}

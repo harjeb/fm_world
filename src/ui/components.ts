@@ -27,6 +27,9 @@ import { clubCupHonorsFor } from '../game/season-cups.ts'
 import { worldTransferTeams } from '../game/world.ts'
 import { latestRoundRankChanges } from '../game/standings-history.ts'
 import { isOnlineMode, marketState, onlineState, publicWorld, publicCosmeticsFor, serverNow } from '../online.ts'
+import type { MatchEnvironment } from '../game/match/environment.ts'
+import { officialEnvironmentHint, officialWindFromText, officialWindTowardText } from '../game/match/official-environment.ts'
+import { WIND_DIRECTIONS } from '../game/penalty/environment.ts'
 import { environmentCompactLabel, environmentTooltip, esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
@@ -1180,6 +1183,148 @@ export function mainAttrs(player: Pick<Player, 'positions'>): readonly AttrKey[]
 
 export function attrHeadCell(key: AttrKey): string {
   return `<abbr title="${esc(ATTR_META[key].label)}：${esc(ATTR_META[key].desc)}">${esc(ATTR_META[key].label.length > 3 ? ATTR_META[key].label.slice(0, 2) : ATTR_META[key].label)}</abbr>`
+}
+
+function weatherGlyphSvg(environment: MatchEnvironment): string {
+  if (environment.weather === 'clear' && environment.surface === 'mud') {
+    // 雨后转晴：暖阳从云后探出
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="15.5" cy="8.2" r="3.4" fill="#fbbf24"/>
+      <path d="M15.5 2.6v1.6M21.1 8.2h-1.6M19.5 4.2l-1.1 1.1M11.5 4.2l1.1 1.1M19.5 12.2l-1.1-1.1" stroke="#fbbf24" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M6.4 18.2h9.2a3.3 3.3 0 0 0 .4-6.6 4.6 4.6 0 0 0-8.8-1.1 3.1 3.1 0 0 0-.8 6.1z" fill="#cbd5e1" stroke="#94a3b8" stroke-width="0.9" stroke-linejoin="round"/>
+      <path d="M6.6 15.6c1.2-.9 2.7-1.1 4.4-.7" stroke="#f8fafc" stroke-width="1.1" stroke-linecap="round" opacity="0.7"/>
+    </svg>`
+  }
+  if (environment.weather === 'clear') {
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="7.8" fill="rgba(251,191,36,0.18)"/>
+      <circle cx="12" cy="12" r="4.3" fill="#fbbf24" stroke="#fde68a" stroke-width="0.9"/>
+      <path d="M12 2.4v2.3M12 19.3v2.3M2.4 12h2.3M19.3 12h2.3M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6" stroke="#fbbf24" stroke-width="1.7" stroke-linecap="round"/>
+    </svg>`
+  }
+  if (environment.weather === 'rain') {
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6.5 14.4h10.2a3.5 3.5 0 0 0 .5-7 5 5 0 0 0-9.6-1.2 3.3 3.3 0 0 0-1.1 6.4z" fill="#94a3b8" stroke="#cbd5e1" stroke-width="0.9" stroke-linejoin="round"/>
+      <path d="M7.6 12.2c1.1-.8 2.6-1 4.1-.6" stroke="#e2e8f0" stroke-width="1.1" stroke-linecap="round" opacity="0.65"/>
+      <path d="M8.4 16.4l-1.4 3.4M12.6 16.4l-1.4 3.4M16.8 16.4l-1.4 3.4" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+    </svg>`
+  }
+  if (environment.weather === 'snow') {
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6.5 13.8h10.2a3.5 3.5 0 0 0 .5-7 5 5 0 0 0-9.6-1.2 3.3 3.3 0 0 0-1.1 6.4z" fill="#b8c7d9" stroke="#64748b" stroke-width="0.95" stroke-linejoin="round"/>
+      <path d="M7.6 11.4c1.2-.8 2.6-1 4.2-.6" stroke="#f8fafc" stroke-width="1.1" stroke-linecap="round" opacity="0.75"/>
+      <g stroke="#38bdf8" stroke-width="1.4" stroke-linecap="round">
+        <path d="M8 16.2v3.6M6.5 17.1l3 1.8M9.5 17.1l-3 1.8"/>
+        <path d="M13 17.2v3.6M11.5 18.1l3 1.8M14.5 18.1l-3 1.8"/>
+        <path d="M17.5 15.8v3.2M16.2 16.6l2.6 1.6M18.8 16.6l-2.6 1.6"/>
+      </g>
+    </svg>`
+  }
+  // sandstorm
+  return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M3 8.5h11.2a2.6 2.6 0 1 0-2-4.2" fill="none" stroke="#fbbf24" stroke-width="1.75" stroke-linecap="round"/>
+    <path d="M4.2 13h14.3a2.4 2.4 0 1 1-1.9 3.9" fill="none" stroke="#f59e0b" stroke-width="1.75" stroke-linecap="round"/>
+    <path d="M3 17.4h8.6" fill="none" stroke="#d97706" stroke-width="1.6" stroke-linecap="round"/>
+    <circle cx="18.2" cy="8.2" r="1.1" fill="#fde68a"/>
+    <circle cx="15.2" cy="18.4" r="1.05" fill="#fde68a"/>
+    <circle cx="20.4" cy="11.2" r="0.95" fill="#fbbf24"/>
+  </svg>`
+}
+
+function surfaceGlyphSvg(surface: MatchEnvironment['surface']): string {
+  if (surface === 'grass') {
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="4.5" width="19" height="15" rx="3.2" fill="#1b6b3e" stroke="#4ade80" stroke-width="1"/>
+      <rect x="5.5" y="5" width="3.5" height="14" fill="#23844d"/>
+      <rect x="12.5" y="5" width="3.5" height="14" fill="#23844d"/>
+      <line x1="12" y1="5" x2="12" y2="19" stroke="rgba(255,255,255,0.65)" stroke-width="1"/>
+      <circle cx="12" cy="12" r="2.7" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="1"/>
+    </svg>`
+  }
+  if (surface === 'mud') {
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="4.5" width="19" height="15" rx="3.2" fill="#5c3a1e" stroke="#b45309" stroke-width="1"/>
+      <ellipse cx="9.2" cy="13.8" rx="4.2" ry="2.2" fill="#3a210d"/>
+      <ellipse cx="15.8" cy="10.2" rx="3.1" ry="1.6" fill="#3a210d"/>
+      <path d="M7.5 13.3c1-.4 2.2-.4 3.2 0" stroke="#93c5fd" stroke-width="0.9" stroke-linecap="round" opacity="0.65"/>
+      <path d="M6.4 9.5l-.8-2.2M7.2 9.4l.7-2M16.5 16.5l-.7-2M17.3 16.4l.7-1.9" stroke="#65a30d" stroke-width="1.2" stroke-linecap="round"/>
+    </svg>`
+  }
+  if (surface === 'snow') {
+    return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="4.5" width="19" height="15" rx="3.2" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+      <path d="M3 14.2c3-1.8 6-1.8 9 0s6 1.8 9 0v4.8H3z" fill="#f8fafc"/>
+      <line x1="12" y1="5.2" x2="12" y2="18.8" stroke="rgba(59,130,246,0.38)" stroke-width="0.9" stroke-dasharray="2 1.5"/>
+      <circle cx="7.4" cy="9.2" r="1" fill="#ffffff"/>
+      <circle cx="16.8" cy="8.6" r="1.1" fill="#ffffff"/>
+    </svg>`
+  }
+  // sand
+  return `<svg class="nm-env-svg" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="2.5" y="4.5" width="19" height="15" rx="3.2" fill="#b45309" stroke="#f59e0b" stroke-width="1"/>
+    <path d="M3 13.4c3.2-2.2 6.4-2.2 9.6 0s5.4 1.6 8.4-.6v6.2H3z" fill="#d97706"/>
+    <path d="M4.5 10.6c2.5-1.1 5-1.1 7.5 0s4.8 1 7.3-.2" fill="none" stroke="#fde68a" stroke-width="1.1" stroke-linecap="round" opacity="0.85"/>
+    <circle cx="8" cy="15.8" r="0.8" fill="#fef3c7"/>
+    <circle cx="15.5" cy="15.2" r="0.8" fill="#fef3c7"/>
+  </svg>`
+}
+
+function windGlyphSvg(environment: MatchEnvironment): string {
+  const speed = Math.round(environment.windSpeed)
+  const calm = environment.windSpeed <= 0.1
+  const gale = environment.windSpeed >= 10
+  if (calm) {
+    return `<svg class="nm-env-svg nm-env-compass" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.32"/>
+      <path d="M12 3.4v1.8M12 18.8v1.8M3.4 12h1.8M18.8 12h1.8" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" opacity="0.38"/>
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" opacity="0.45"/>
+    </svg>`
+  }
+  const deg = WIND_DIRECTIONS[environment.windDir]?.screenDeg ?? 0
+  const arrowColor = gale ? '#fb923c' : '#38bdf8'
+  return `<svg class="nm-env-svg nm-env-compass" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="8.8" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.34"/>
+    <path d="M12 3.2v1.9" stroke="#e2e8f0" stroke-width="1.4" stroke-linecap="round" opacity="0.7"/>
+    <path d="M12 18.9v1.9M3.2 12h1.9M18.9 12h1.9" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" opacity="0.32"/>
+    <g transform="rotate(${deg} 12 12)">
+      <path d="M12 17.6V7.4" stroke="${arrowColor}" stroke-width="2" stroke-linecap="round"/>
+      <path d="M8.5 10.6 12 6.6l3.5 4" fill="none" stroke="${arrowColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </svg><span class="nm-env-speed${gale ? ' is-gale' : ''}">${speed}<small>m/s</small></span>`
+}
+
+/** 总览「下一轮预告」专用的图案化环境预报条（天气图标 + 场地纹理图标 + 风向风速罗盘，悬停/点按展开完整说明）。 */
+export function environmentVisualBadge(environment?: MatchEnvironment | null): string {
+  if (!environment) return ''
+  const isAfterRainMud = environment.weather === 'clear' && environment.surface === 'mud'
+  const windy = environment.windSpeed > 0.1
+  const gale = environment.windSpeed >= 10
+  const anomaly = environment.weather !== 'clear' || environment.surface !== 'grass' || windy
+  const weatherText = isAfterRainMud
+    ? '雨后转晴'
+    : environment.weather === 'clear' ? '晴天'
+      : environment.weather === 'rain' ? '降雨'
+        : environment.weather === 'snow' ? '降雪' : '扬沙'
+  const surfaceText = environment.surface === 'grass' ? '标准草皮'
+    : environment.surface === 'mud' ? '泥泞草地'
+      : environment.surface === 'snow' ? '积雪球场' : '松软沙地'
+  const windText = windy
+    ? `${officialWindFromText(environment)} · ${officialWindTowardText(environment)}`
+    : '无风 · 球路不受风影响'
+  const tipBody = `天气：${weatherText}\n场地：${surfaceText}\n风况：${windText}\n说明：${officialEnvironmentHint(environment)}`
+  const tone = environment.weather === 'sandstorm' || environment.surface === 'mud' || environment.surface === 'sand' || gale
+    ? 'warn'
+    : environment.weather === 'rain' || environment.weather === 'snow' || windy
+      ? 'info'
+      : 'good'
+  const visualWeather = isAfterRainMud ? 'after-rain' : environment.weather
+  return `<div class="nm-env${anomaly ? ' is-anomaly' : ''}${gale ? ' is-gale' : ''}" data-weather="${esc(visualWeather)}" data-surface="${esc(environment.surface)}" ${tipAttrs('下一轮球场环境', tipBody, { tone, badge: anomaly ? '异常环境' : '标准环境' })}>
+    <span class="nm-env-item nm-env-weather">${weatherGlyphSvg(environment)}</span>
+    <i class="nm-env-sep" aria-hidden="true"></i>
+    <span class="nm-env-item nm-env-surface">${surfaceGlyphSvg(environment.surface)}</span>
+    <i class="nm-env-sep" aria-hidden="true"></i>
+    <span class="nm-env-item nm-env-wind">${windGlyphSvg(environment)}</span>
+  </div>`
 }
 
 export { icon }

@@ -119,4 +119,32 @@ describe('set-piece editor subpage', () => {
     expect(lockedHtml).toContain('data-action="lineup-reset"')
     expect(lockedHtml).toMatch(/data-action="lineup-save"\s+disabled/)
   })
+
+  it('renders the redesigned isotropic tactical pitch with delivery arc, group tones, named pills, and defensive auras', () => {
+    ui.lineupTab = 'set-piece'
+    ui.spKind = 'corner'
+    ui.spPhase = 'attack'
+    ui.spSide = 'left'
+    ui.spShowStarters = true
+    const atkHtml = renderLineup()
+    expect(atkHtml).toContain('viewBox="0 0 300 420"')
+    expect(atkHtml).toContain('sp2-pitch-head')
+    expect(atkHtml).toContain('sp2-ball-arc')
+    expect(atkHtml).toContain('sp2-ball-icon')
+    expect(atkHtml).toContain('tone-aerial')
+    expect(atkHtml).toContain('sp2-pt-code')
+    expect(atkHtml).toContain('sp2-pt-name')
+    expect(atkHtml).not.toContain('marker-end')
+    expect(atkHtml).not.toContain('<marker')
+
+    ui.spKind = 'shooting_fk'
+    ui.spPhase = 'defend'
+    ui.spSide = 'right'
+    const defHtml = renderLineup()
+    expect(defHtml).toContain('sp2-zone-aura')
+    expect(defHtml).toContain('sp2-gk-ref is-own')
+    expect(defHtml).toContain('tone-zone')
+    expect(defHtml).not.toContain('marker-end')
+    expect(defHtml).not.toContain('<marker')
+  })
 })

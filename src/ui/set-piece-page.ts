@@ -236,24 +236,86 @@ type PreviewBox = {
   fixed: boolean
 }
 
+const PITCH_W = 300
+const PITCH_H = 420
+const PAD_X = 14
+const PAD_Y = 16
+const FIELD_W = PITCH_W - PAD_X * 2
+const FIELD_H = PITCH_H - PAD_Y * 2
+
+const GROUP_HEX: Record<RoutineGroup | DefenseGroup, string> = {
+  aerial: '#fb923c',
+  finisher: '#4ade80',
+  creator: '#38bdf8',
+  cover: '#f472b6',
+  zone: '#38bdf8',
+  man: '#a78bfa',
+  post: '#2dd4bf',
+  wall: '#f59e0b',
+  outlet: '#a3e635',
+  counter: '#f472b6',
+}
+
+const DELIVERY_LABELS: Record<RoutineDeployment['delivery'], string> = {
+  auto: '自动传中',
+  inswing: '内弧球',
+  outswing: '外弧球',
+  short: '短传配合',
+  shot: '直接射门',
+}
+
+const TARGET_LABELS: Record<RoutineDeployment['target'], string> = {
+  auto: '自动落点',
+  near: '近门柱',
+  far: '远门柱',
+  central: '禁区中央',
+}
+
+function toSvgX(pctX: number): number {
+  return PAD_X + (pctX / 100) * FIELD_W
+}
+
+function toSvgY(pctY: number): number {
+  return PAD_Y + (pctY / 100) * FIELD_H
+}
+
+function toCssLeft(pctX: number): string {
+  return `${((toSvgX(pctX) / PITCH_W) * 100).toFixed(2)}%`
+}
+
+function toCssTop(pctY: number): string {
+  return `${((toSvgY(pctY) / PITCH_H) * 100).toFixed(2)}%`
+}
+
+function ballSpot(kind: RoutineKind, side: RoutineSide, phase: RoutinePhase): { x: number; y: number } {
+  const atk = kind === 'corner'
+    ? (side === 'left' ? { x: 0, y: 0 } : { x: 100, y: 0 })
+    : kind === 'wide_fk'
+      ? (side === 'left' ? { x: 6, y: 21 } : { x: 94, y: 21 })
+      : kind === 'deep_fk'
+        ? (side === 'left' ? { x: 18, y: 52 } : { x: 82, y: 52 })
+        : (side === 'left' ? { x: 37, y: 27 } : { x: 63, y: 27 })
+  return phase === 'attack' ? atk : { x: atk.x, y: 100 - atk.y }
+}
+
 function takerSpot(kind: RoutineKind, side: RoutineSide): { x: number; y: number; left: string; top: string } {
   const pos = kind === 'corner'
-    ? (side === 'left' ? { x: 7, y: 4.5 } : { x: 93, y: 4.5 })
+    ? (side === 'left' ? { x: 14, y: 5.5 } : { x: 86, y: 5.5 })
     : kind === 'wide_fk'
-      ? (side === 'left' ? { x: 12, y: 22 } : { x: 88, y: 22 })
+      ? (side === 'left' ? { x: 14, y: 26.5 } : { x: 86, y: 26.5 })
       : kind === 'deep_fk'
-        ? (side === 'left' ? { x: 22, y: 54 } : { x: 78, y: 54 })
-        : (side === 'left' ? { x: 38, y: 27 } : { x: 62, y: 27 })
-  return { ...pos, left: `${pos.x}%`, top: `${pos.y}%` }
+        ? (side === 'left' ? { x: 19, y: 57.5 } : { x: 81, y: 57.5 })
+        : (side === 'left' ? { x: 37, y: 32.5 } : { x: 63, y: 32.5 })
+  return { ...pos, left: toCssLeft(pos.x), top: toCssTop(pos.y) }
 }
 
 function labelHalfWidthPct(label: string, showStarters: boolean): number {
   if (!showStarters) return 6.2
   let units = 0
   for (const ch of label) {
-    units += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.2 : 0.65
+    units += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.15 : 0.62
   }
-  return Math.min(18, Math.max(9.5, 4.5 + units * 2.1))
+  return Math.min(19.5, Math.max(13.5, 7.8 + units * 2.55))
 }
 
 function layoutPreviewPoints(
@@ -263,11 +325,11 @@ function layoutPreviewPoints(
   labels: ReadonlyMap<string, string>,
   showStarters: boolean,
 ): Map<string, PreviewPos> {
-  const halfH = showStarters ? 3.8 : 4.6
+  const halfH = showStarters ? 3.5 : 4.2
   const clampBox = (box: PreviewBox) => {
     if (box.fixed) return
-    box.x = Math.max(box.halfW + 2, Math.min(98 - box.halfW, box.x))
-    box.y = Math.max(box.halfH + 2.5, Math.min(97.5 - box.halfH, box.y))
+    box.x = Math.max(box.halfW + 1.5, Math.min(98.5 - box.halfW, box.x))
+    box.y = Math.max(box.halfH + 2.2, Math.min(97.8 - box.halfH, box.y))
   }
   const boxes: PreviewBox[] = preview.assignments.map((item) => {
     const label = labels.get(item.slotId) ?? item.slotId
@@ -282,40 +344,75 @@ function layoutPreviewPoints(
     clampBox(box)
     return box
   })
+  const bSpot = ballSpot(routine.kind, side, routine.phase)
+  boxes.push({ x: bSpot.x, y: bSpot.y, halfW: 4.5, halfH: 2.8, fixed: true })
   if (routine.phase === 'attack') {
     const spot = takerSpot(routine.kind, side)
-    boxes.push({ x: spot.x, y: spot.y, halfW: 9.5, halfH: 3.8, fixed: true })
+    boxes.push({ x: spot.x, y: spot.y, halfW: 10.5, halfH: 3.6, fixed: true })
   }
-  for (let pass = 0; pass < 24; pass++) {
+  const pushAxis = (
+    a: PreviewBox,
+    b: PreviewBox,
+    axis: 'x' | 'y',
+    amount: number,
+    sign: number,
+    minBound: (box: PreviewBox) => number,
+    maxBound: (box: PreviewBox) => number,
+  ) => {
+    const aMin = !a.fixed && a[axis] <= minBound(a) + 1.2
+    const bMin = !b.fixed && b[axis] <= minBound(b) + 1.2
+    const aMax = !a.fixed && a[axis] >= maxBound(a) - 1.2
+    const bMax = !b.fixed && b[axis] >= maxBound(b) - 1.2
+    if (a.fixed) b[axis] -= sign * amount * 1.05
+    else if (b.fixed) a[axis] += sign * amount * 1.05
+    else if (aMin && sign < 0) b[axis] += amount * 1.05
+    else if (bMin && sign > 0) a[axis] += amount * 1.05
+    else if (aMax && sign > 0) b[axis] -= amount * 1.05
+    else if (bMax && sign < 0) a[axis] -= amount * 1.05
+    else {
+      a[axis] += sign * amount * 0.55
+      b[axis] -= sign * amount * 0.55
+    }
+  }
+  for (let pass = 0; pass < 80; pass++) {
+    let moved = false
     for (let i = 0; i < boxes.length; i++) {
       for (let j = i + 1; j < boxes.length; j++) {
         const a = boxes[i]
         const b = boxes[j]
-        let dx = a.x - b.x
-        let dy = a.y - b.y
-        const minDx = a.halfW + b.halfW
-        const minDy = a.halfH + b.halfH
+        const dx = a.x - b.x
+        const dy = a.y - b.y
+        const minDx = a.halfW + b.halfW + 1.0
+        const minDy = a.halfH + b.halfH + 0.7
         if (Math.abs(dx) >= minDx || Math.abs(dy) >= minDy) continue
-        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) dx = i < j ? -1 : 1
+        moved = true
         const overlapX = minDx - Math.abs(dx)
         const overlapY = minDy - Math.abs(dy)
-        if (overlapX / minDx <= overlapY / minDy) {
-          const sign = dx >= 0 ? 1 : -1
-          const step = overlapX * 0.55
-          if (a.fixed) b.x -= sign * overlapX * 1.05
-          else if (b.fixed) a.x += sign * overlapX * 1.05
-          else { a.x += sign * step; b.x -= sign * step }
+        const signX = Math.abs(dx) > 0.05 ? (dx >= 0 ? 1 : -1) : ((i + j) % 2 === 0 ? -1 : 1)
+        const signY = Math.abs(dy) > 0.05 ? (dy >= 0 ? 1 : -1) : (i < j ? -1 : 1)
+        const aLeft = !a.fixed && a.x <= a.halfW + 2.5
+        const bLeft = !b.fixed && b.x <= b.halfW + 2.5
+        const aRight = !a.fixed && a.x >= 97.5 - a.halfW
+        const bRight = !b.fixed && b.x >= 97.5 - b.halfW
+        const horizJam = (aLeft && bLeft) || (aRight && bRight)
+        const aTop = !a.fixed && a.y <= a.halfH + 3.2
+        const bTop = !b.fixed && b.y <= b.halfH + 3.2
+        const aBot = !a.fixed && a.y >= 96.8 - a.halfH
+        const bBot = !b.fixed && b.y >= 96.8 - b.halfH
+        const vertJam = (aTop && bTop) || (aBot && bBot)
+        const moveHoriz = vertJam || (!horizJam && (overlapX * FIELD_W) <= (overlapY * FIELD_H))
+        if (moveHoriz) {
+          pushAxis(a, b, 'x', overlapX, signX, box => box.halfW + 1.5, box => 98.5 - box.halfW)
+          if (pass < 45 && !vertJam) pushAxis(a, b, 'y', overlapY * 0.22, signY, box => box.halfH + 2.2, box => 97.8 - box.halfH)
         } else {
-          const sign = dy >= 0 ? 1 : -1
-          const step = overlapY * 0.55
-          if (a.fixed) b.y -= sign * overlapY * 1.05
-          else if (b.fixed) a.y += sign * overlapY * 1.05
-          else { a.y += sign * step; b.y -= sign * step }
+          pushAxis(a, b, 'y', overlapY, signY, box => box.halfH + 2.2, box => 97.8 - box.halfH)
+          if (pass < 45 && !horizJam) pushAxis(a, b, 'x', overlapX * 0.25, signX, box => box.halfW + 1.5, box => 98.5 - box.halfW)
         }
         clampBox(a)
         clampBox(b)
       }
     }
+    if (!moved) break
   }
   const out = new Map<string, PreviewPos>()
   for (const box of boxes) {
@@ -324,76 +421,337 @@ function layoutPreviewPoints(
   return out
 }
 
-function previewSvg(routine: Routine, side: RoutineSide, preview: ResolvedRoutine, positions: ReadonlyMap<string, PreviewPos>): string {
+/** 纯几何箭头折线（不依赖 SVG marker，避免跨浏览器/变形问题）。 */
+function chevronPath(x: number, y: number, angleRad: number, size = 6.5): string {
+  const spread = 0.52
+  const lx = x - size * Math.cos(angleRad - spread)
+  const ly = y - size * Math.sin(angleRad - spread)
+  const rx = x - size * Math.cos(angleRad + spread)
+  const ry = y - size * Math.sin(angleRad + spread)
+  return `M ${lx.toFixed(1)} ${ly.toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)} L ${rx.toFixed(1)} ${ry.toFixed(1)}`
+}
+
+function pitchMarkingsLayer(routine: Routine, side: RoutineSide): string {
+  const stripeH = FIELD_H / 10
+  const stripes = Array.from({ length: 10 }, (_, idx) =>
+    `<rect x="${PAD_X}" y="${(PAD_Y + idx * stripeH).toFixed(1)}" width="${FIELD_W}" height="${(stripeH + 0.3).toFixed(1)}" class="sp2-stripe${idx % 2 ? ' is-alt' : ''}" />`,
+  ).join('')
+  const isAtk = routine.phase === 'attack'
+  const spotCy = isAtk ? 102 : 318
+  // 禁区纵深 ~21%（82px），与 anchorFor 的 push_up(16%)/edge_run(22%)/central_outlet(28%) 对齐
+  const boxX = 69
+  const boxW = 162
+  const boxH = 82
+  const sixX = 108
+  const sixW = 84
+  const sixH = 33
+  const goalX = 125
+  const goalW = 50
+  const goalH = 10
+  const topY = PAD_Y
+  const botY = PAD_Y + FIELD_H
+  const midY = PAD_Y + FIELD_H / 2
+  const activeCornerArc = routine.kind === 'corner'
+    ? (isAtk
+      ? (side === 'left' ? `M ${PAD_X} ${topY + 10} A 10 10 0 0 0 ${PAD_X + 10} ${topY}` : `M ${PAD_X + FIELD_W - 10} ${topY} A 10 10 0 0 0 ${PAD_X + FIELD_W} ${topY + 10}`)
+      : (side === 'left' ? `M ${PAD_X} ${botY - 10} A 10 10 0 0 1 ${PAD_X + 10} ${botY}` : `M ${PAD_X + FIELD_W - 10} ${botY} A 10 10 0 0 1 ${PAD_X + FIELD_W} ${botY - 10}`))
+    : ''
+
+  return `<defs>
+      <radialGradient id="sp2-turf-spot" cx="50%" cy="${isAtk ? '24%' : '76%'}" r="62%">
+        <stop offset="0%" stop-color="rgba(110, 231, 183, 0.14)" />
+        <stop offset="58%" stop-color="rgba(16, 185, 129, 0.03)" />
+        <stop offset="100%" stop-color="rgba(4, 15, 10, 0.36)" />
+      </radialGradient>
+      <pattern id="sp2-net-pat" width="5" height="5" patternUnits="userSpaceOnUse">
+        <path d="M 0 5 L 5 0 M 0 0 L 5 5" stroke="rgba(255,255,255,0.2)" stroke-width="0.6" />
+      </pattern>
+    </defs>
+    <rect x="0" y="0" width="${PITCH_W}" height="${PITCH_H}" class="sp2-apron" />
+    ${stripes}
+    <rect x="${PAD_X}" y="${PAD_Y}" width="${FIELD_W}" height="${FIELD_H}" fill="url(#sp2-turf-spot)" />
+    <rect x="${PAD_X}" y="${isAtk ? midY : topY}" width="${FIELD_W}" height="${FIELD_H / 2}" fill="rgba(4, 12, 9, 0.22)" />
+
+    <g class="sp2-lines">
+      <rect x="${PAD_X}" y="${topY}" width="${FIELD_W}" height="${FIELD_H}" />
+      <line x1="${PAD_X}" y1="${midY}" x2="${PAD_X + FIELD_W}" y2="${midY}" />
+      <circle cx="${PITCH_W / 2}" cy="${midY}" r="36" />
+      <circle cx="${PITCH_W / 2}" cy="${midY}" r="2.1" class="sp2-line-spot" />
+
+      <rect x="${boxX}" y="${topY}" width="${boxW}" height="${boxH}" />
+      <rect x="${sixX}" y="${topY}" width="${sixW}" height="${sixH}" />
+      <path d="M 122 ${topY + boxH} A 34 34 0 0 0 178 ${topY + boxH}" />
+      <circle cx="${PITCH_W / 2}" cy="${topY + 56}" r="2.1" class="sp2-line-spot" />
+
+      <rect x="${boxX}" y="${botY - boxH}" width="${boxW}" height="${boxH}" />
+      <rect x="${sixX}" y="${botY - sixH}" width="${sixW}" height="${sixH}" />
+      <path d="M 122 ${botY - boxH} A 34 34 0 0 1 178 ${botY - boxH}" />
+      <circle cx="${PITCH_W / 2}" cy="${botY - 56}" r="2.1" class="sp2-line-spot" />
+
+      <path d="M ${PAD_X} ${topY + 10} A 10 10 0 0 0 ${PAD_X + 10} ${topY}" />
+      <path d="M ${PAD_X + FIELD_W - 10} ${topY} A 10 10 0 0 0 ${PAD_X + FIELD_W} ${topY + 10}" />
+      <path d="M ${PAD_X} ${botY - 10} A 10 10 0 0 1 ${PAD_X + 10} ${botY}" />
+      <path d="M ${PAD_X + FIELD_W - 10} ${botY} A 10 10 0 0 1 ${PAD_X + FIELD_W} ${botY - 10}" />
+    </g>
+
+    ${activeCornerArc ? `<path d="${activeCornerArc}" class="sp2-active-corner" />` : ''}
+
+    <rect x="${goalX}" y="${topY - goalH}" width="${goalW}" height="${goalH}" fill="url(#sp2-net-pat)" class="sp2-goal-frame${isAtk ? ' is-active-atk' : ''}" />
+    <rect x="${goalX}" y="${botY}" width="${goalW}" height="${goalH}" fill="url(#sp2-net-pat)" class="sp2-goal-frame${!isAtk ? ' is-active-def' : ''}" />
+
+    <g class="sp2-gk-ref${isAtk ? ' is-opp' : ' is-own'}">
+      <circle cx="${PITCH_W / 2}" cy="${isAtk ? topY + 12 : botY - 12}" r="9.5" />
+      <text x="${PITCH_W / 2}" y="${isAtk ? topY + 15.2 : botY - 8.8}" text-anchor="middle">GK</text>
+    </g>
+    <circle cx="${PITCH_W / 2}" cy="${spotCy}" r="0.1" opacity="0" />`
+}
+
+function previewSvg(
+  routine: Routine,
+  side: RoutineSide,
+  preview: ResolvedRoutine,
+  positions: ReadonlyMap<string, PreviewPos>,
+  slotGroups: ReadonlyMap<string, RoutineGroup | DefenseGroup>,
+): string {
   const deployment = deploymentOf(routine, side)
-  const paths: string[] = []
-  if (routine.phase === 'attack' && deployment.delivery !== 'shot') {
-    const cx = preview.target === 'near' ? (side === 'left' ? 40 : 60) : preview.target === 'far' ? (side === 'left' ? 60 : 40) : 50
-    const cy = preview.target === 'near' ? 9 : preview.target === 'far' ? 11 : 13
-    paths.push(`<ellipse class="sp2-target-zone" cx="${cx}" cy="${cy}" rx="10" ry="6" />`)
-  }
-  for (const item of preview.assignments) {
-    const pos = positions.get(item.slotId)
-    const x2 = pos ? pos.x : item.anchor.y * 100
-    const y2 = pos ? pos.y : (1 - item.anchor.x) * 100
-    if (item.fallbackApplied) {
-      const x1 = routine.phase === 'attack' ? 50 : x2
-      const y1 = routine.phase === 'attack' ? 66 : 75
-      paths.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(251,191,36,0.75)" stroke-width="0.9" stroke-dasharray="2.4 1.8" />`)
-    } else if (item.path === 'run') {
-      const y1 = Math.min(92, y2 + 9)
-      paths.push(`<line x1="${x2.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(255,255,255,0.72)" stroke-width="0.9" />`)
-    } else if (item.instruction === 'stay_if_needed') {
-      const y1 = Math.max(8, y2 - 6)
-      paths.push(`<line x1="${x2.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(244,114,182,0.7)" stroke-width="0.85" stroke-dasharray="2.2 1.8" />`)
+  const isAtk = routine.phase === 'attack'
+  const selectedId = ui.spSelectedSlot
+  const layers: string[] = []
+  const bPos = ballSpot(routine.kind, side, routine.phase)
+  const bx = toSvgX(bPos.x)
+  const by = toSvgY(bPos.y)
+
+  if (isAtk) {
+    if (deployment.delivery === 'shot') {
+      const gx = PITCH_W / 2 + (side === 'left' ? 14 : -14)
+      const gy = PAD_Y + 2
+      const cx = (bx + gx) / 2 + (side === 'left' ? -24 : 24)
+      const cy = (by + gy) / 2 - 12
+      const endAngle = Math.atan2(gy - cy, gx - cx)
+      layers.push(`<g class="sp2-delivery-shot">
+        <path d="M ${bx.toFixed(1)} ${by.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${gx.toFixed(1)} ${gy.toFixed(1)}" class="sp2-ball-arc is-shot" />
+        <path d="${chevronPath(gx, gy, endAngle, 7.5)}" class="sp2-ball-arrow is-shot" />
+        <circle cx="${gx.toFixed(1)}" cy="${gy.toFixed(1)}" r="7" class="sp2-shot-reticle" />
+      </g>`)
+    } else if (deployment.delivery === 'short') {
+      const shortSlot = preview.assignments.find(item => item.instruction === 'short_support')
+      const targetPos = shortSlot ? positions.get(shortSlot.slotId) : undefined
+      if (targetPos) {
+        const sx = toSvgX(targetPos.x)
+        const sy = toSvgY(targetPos.y)
+        const ang = Math.atan2(sy - by, sx - bx)
+        const dist = Math.hypot(sx - bx, sy - by)
+        const trim = Math.min(18, dist * 0.35)
+        const ex = sx - Math.cos(ang) * trim
+        const ey = sy - Math.sin(ang) * trim
+        layers.push(`<g class="sp2-delivery-short">
+          <line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" class="sp2-ball-arc is-short" />
+          <path d="${chevronPath(ex, ey, ang, 6.5)}" class="sp2-ball-arrow is-short" />
+        </g>`)
+      }
+    } else {
+      const targetPctX = preview.target === 'near' ? (side === 'left' ? 39 : 61) : preview.target === 'far' ? (side === 'left' ? 61 : 39) : 50
+      const targetPctY = preview.target === 'near' ? 9.5 : preview.target === 'far' ? 11.5 : 13
+      const tx = toSvgX(targetPctX)
+      const ty = toSvgY(targetPctY)
+      const curveLift = deployment.delivery === 'inswing' ? -22 : deployment.delivery === 'outswing' ? 24 : -8
+      const cx = (bx + tx) / 2
+      const cy = Math.max(PAD_Y + 2, (by + ty) / 2 + curveLift)
+      const endAngle = Math.atan2(ty - cy, tx - cx)
+      layers.push(`<g class="sp2-delivery-cross">
+        <ellipse class="sp2-target-zone-outer" cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" rx="28" ry="18" />
+        <ellipse class="sp2-target-zone" cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" rx="17" ry="11" />
+        <path d="M ${(tx - 4).toFixed(1)} ${ty.toFixed(1)} H ${(tx + 4).toFixed(1)} M ${tx.toFixed(1)} ${(ty - 4).toFixed(1)} V ${(ty + 4).toFixed(1)}" class="sp2-target-cross" />
+        <path d="M ${bx.toFixed(1)} ${by.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}" class="sp2-ball-arc" />
+        <path d="${chevronPath(tx, ty, endAngle, 6.8)}" class="sp2-ball-arrow" />
+      </g>`)
+    }
+  } else {
+    // 防守视角：标注对方罚球威胁来源、区域防区光晕、门柱锚点与人墙连线
+    const gx = PITCH_W / 2
+    const gy = PAD_Y + FIELD_H - 6
+    const ang = Math.atan2(gy - by, gx - bx)
+    const tx = bx + Math.cos(ang) * Math.min(72, Math.hypot(gx - bx, gy - by) * 0.55)
+    const ty = by + Math.sin(ang) * Math.min(72, Math.hypot(gx - bx, gy - by) * 0.55)
+    layers.push(`<g class="sp2-def-threat">
+      <line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" class="sp2-threat-line" />
+      <path d="${chevronPath(tx, ty, ang, 5.5)}" class="sp2-threat-arrow" />
+    </g>`)
+
+    const wallPoints: { x: number; y: number }[] = []
+    for (const item of preview.assignments) {
+      const pos = positions.get(item.slotId)
+      const sx = toSvgX(pos ? pos.x : item.anchor.y * 100)
+      const sy = toSvgY(pos ? pos.y : (1 - item.anchor.x) * 100)
+      const dimCls = selectedId && selectedId !== item.slotId ? ' is-dim' : ''
+      if (item.instruction.startsWith('zone_')) {
+        layers.push(`<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="22" class="sp2-zone-aura${dimCls}" />`)
+      } else if (item.instruction === 'post_near' || item.instruction === 'post_far') {
+        layers.push(`<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="14" class="sp2-post-aura${dimCls}" />`)
+      } else if (item.instruction === 'wall') {
+        wallPoints.push({ x: sx, y: sy })
+      }
+    }
+    if (wallPoints.length >= 2) {
+      wallPoints.sort((a, b) => a.x - b.x)
+      const first = wallPoints[0]
+      const last = wallPoints[wallPoints.length - 1]
+      layers.push(`<line x1="${first.x.toFixed(1)}" y1="${first.y.toFixed(1)}" x2="${last.x.toFixed(1)}" y2="${last.y.toFixed(1)}" class="sp2-wall-bar" />`)
     }
   }
-  return `<svg class="sp2-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-    ${paths.join('')}
+
+  // 逐人跑位 / 条件移位向量
+  for (const item of preview.assignments) {
+    const pos = positions.get(item.slotId)
+    const x2 = toSvgX(pos ? pos.x : item.anchor.y * 100)
+    const y2 = toSvgY(pos ? pos.y : (1 - item.anchor.x) * 100)
+    const group = slotGroups.get(item.slotId) ?? (isAtk ? 'aerial' : 'zone')
+    const color = GROUP_HEX[group] ?? '#5eead4'
+    const isSel = selectedId === item.slotId
+    const dimOpacity = selectedId && !isSel ? ' opacity="0.28"' : ''
+
+    if (item.fallbackApplied) {
+      const x1 = toSvgX(isAtk ? 50 : (pos ? pos.x : 50))
+      const y1 = toSvgY(isAtk ? Math.min(44, (pos ? pos.y : 16) + 22) : Math.max(58, (pos ? pos.y : 85) - 20))
+      const ang = Math.atan2(y2 - y1, x2 - x1)
+      const dist = Math.hypot(x2 - x1, y2 - y1)
+      if (dist > 18) {
+        const ex = x2 - Math.cos(ang) * 16
+        const ey = y2 - Math.sin(ang) * 16
+        const cx = (x1 + ex) / 2 + (x2 >= x1 ? 10 : -10)
+        const cy = (y1 + ey) / 2
+        const endAng = Math.atan2(ey - cy, ex - cx)
+        layers.push(`<g class="sp2-vec is-fallback"${dimOpacity}>
+          <circle cx="${x1.toFixed(1)}" cy="${y1.toFixed(1)}" r="2.6" fill="#fbbf24" opacity="0.65" />
+          <path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="#fbbf24" stroke-width="${isSel ? 2.1 : 1.45}" stroke-dasharray="4 3" stroke-linecap="round" opacity="${isSel ? 0.95 : 0.7}" />
+          <path d="${chevronPath(ex, ey, endAng, 5.5)}" fill="none" stroke="#fbbf24" stroke-width="${isSel ? 2 : 1.45}" stroke-linecap="round" stroke-linejoin="round" opacity="${isSel ? 0.95 : 0.78}" />
+        </g>`)
+      }
+    } else if (item.path === 'run') {
+      const lateralShift = item.instruction === 'near_post_run'
+        ? (side === 'left' ? -14 : 14)
+        : item.instruction === 'far_post_run'
+          ? (side === 'left' ? 14 : -14)
+          : 0
+      const x1 = Math.max(PAD_X + 10, Math.min(PAD_X + FIELD_W - 10, x2 + lateralShift))
+      const y1 = Math.min(PAD_Y + FIELD_H - 12, y2 + 34)
+      const ang = Math.atan2(y2 - y1, x2 - x1)
+      const ex = x2 - Math.cos(ang) * 16
+      const ey = y2 - Math.sin(ang) * 16
+      layers.push(`<g class="sp2-vec is-run"${dimOpacity}>
+        <circle cx="${x1.toFixed(1)}" cy="${y1.toFixed(1)}" r="2.6" fill="${color}" opacity="0.65" />
+        <line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${color}" stroke-width="${isSel ? 2.2 : 1.6}" stroke-linecap="round" opacity="${isSel ? 0.98 : 0.82}" />
+        <path d="${chevronPath(ex, ey, ang, 5.8)}" fill="none" stroke="${color}" stroke-width="${isSel ? 2.2 : 1.6}" stroke-linecap="round" stroke-linejoin="round" />
+      </g>`)
+    } else if (item.instruction === 'stay_if_needed') {
+      const y1 = Math.max(PAD_Y + 14, y2 - 24)
+      const ang = Math.atan2(y1 - y2, 0)
+      const ex = x2
+      const ey = y2 - 15
+      layers.push(`<g class="sp2-vec is-cond"${dimOpacity}>
+        <line x1="${x2.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="${color}" stroke-width="${isSel ? 1.9 : 1.4}" stroke-dasharray="3.5 3" stroke-linecap="round" opacity="0.82" />
+        <path d="${chevronPath(ex, y1, ang, 5)}" fill="none" stroke="${color}" stroke-width="${isSel ? 1.9 : 1.4}" stroke-linecap="round" stroke-linejoin="round" />
+      </g>`)
+    } else if (!isAtk && item.instruction === 'counter') {
+      const yTarget = Math.max(PAD_Y + 20, y2 - 36)
+      const sy = y2 - 15
+      layers.push(`<g class="sp2-vec is-counter"${dimOpacity}>
+        <line x1="${x2.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${yTarget.toFixed(1)}" stroke="${color}" stroke-width="${isSel ? 2.1 : 1.5}" stroke-dasharray="4 2.5" stroke-linecap="round" opacity="0.85" />
+        <path d="${chevronPath(x2, yTarget, -Math.PI / 2, 5.5)}" fill="none" stroke="${color}" stroke-width="${isSel ? 2.1 : 1.5}" stroke-linecap="round" stroke-linejoin="round" />
+      </g>`)
+    }
+  }
+
+  // 足球点位图标（置于顶层）
+  layers.push(`<g class="sp2-ball-icon${isAtk ? '' : ' is-threat'}">
+    <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="7.5" class="sp2-ball-halo" />
+    <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="4.4" class="sp2-ball-core" />
+    <polygon points="${bx.toFixed(1)},${(by - 2).toFixed(1)} ${(bx + 1.9).toFixed(1)},${(by - 0.6).toFixed(1)} ${(bx + 1.2).toFixed(1)},${(by + 1.6).toFixed(1)} ${(bx - 1.2).toFixed(1)},${(by + 1.6).toFixed(1)} ${(bx - 1.9).toFixed(1)},${(by - 0.6).toFixed(1)}" class="sp2-ball-patch" />
+  </g>`)
+
+  return `<svg class="sp2-svg" viewBox="0 0 ${PITCH_W} ${PITCH_H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    ${pitchMarkingsLayer(routine, side)}
+    ${layers.join('')}
   </svg>`
 }
 
 function previewPitch(roster: Player[], routine: Routine, side: RoutineSide, preview: ReturnType<typeof resolveSetPieceDeployment>): string {
   const showStarters = ui.spShowStarters
   const byId = new Map(roster.map(player => [player.id, player]))
-  const slots = deploymentOf(routine, side).slots
+  const deployment = deploymentOf(routine, side)
+  const slots = deployment.slots
   const labels = new Map<string, string>()
   const codes = new Map<string, string>()
+  const slotGroups = new Map<string, RoutineGroup | DefenseGroup>()
   for (const item of preview.assignments) {
     const slot = slots.find(s => s.slotId === item.slotId)
     const code = slot ? slotCode(slot, slots) : item.slotId
     codes.set(item.slotId, code)
+    if (slot) slotGroups.set(item.slotId, slot.group)
     const player = byId.get(item.playerId)
-    const label = showStarters ? (player ? `${player.number ?? ''} ${shortName(player.name)}`.trim() : item.playerId) : code
+    const label = showStarters ? (player ? shortName(player.name) : item.playerId) : code
     labels.set(item.slotId, label)
   }
   const positions = layoutPreviewPoints(routine, side, preview, labels, showStarters)
+  const hasSelection = Boolean(ui.spSelectedSlot && preview.assignments.some(item => item.slotId === ui.spSelectedSlot))
   const points = preview.assignments.map(item => {
     const code = codes.get(item.slotId) ?? item.slotId
     const label = labels.get(item.slotId) ?? code
     const player = byId.get(item.playerId)
+    const group = slotGroups.get(item.slotId) ?? (routine.phase === 'attack' ? 'aerial' : 'zone')
     const pos = positions.get(item.slotId)
-    const leftPct = (pos ? pos.x : item.anchor.y * 100).toFixed(2)
-    const topPct = (pos ? pos.y : (1 - item.anchor.x) * 100).toFixed(2)
+    const leftCss = toCssLeft(pos ? pos.x : item.anchor.y * 100)
+    const topCss = toCssTop(pos ? pos.y : (1 - item.anchor.x) * 100)
     const fallbackCls = item.fallbackApplied ? ' is-fallback' : ''
-    return `<button type="button" class="sp2-point ${showStarters ? 'is-named' : ''}${fallbackCls} ${ui.spSelectedSlot === item.slotId ? 'is-selected' : ''} path-${item.path}" style="left:${leftPct}%;top:${topPct}%" data-sp2-select-slot="${esc(item.slotId)}" title="${esc(code)} · ${esc(instructionText(item.instruction))} · ${esc(player?.name ?? item.playerId)}"><span>${esc(label)}</span></button>`
+    const selCls = ui.spSelectedSlot === item.slotId ? ' is-selected' : (hasSelection ? ' is-dimmed' : '')
+    const inner = showStarters
+      ? `<i class="sp2-pt-code">${esc(code)}</i><span class="sp2-pt-name">${esc(label)}</span>`
+      : `<span>${esc(code)}</span>`
+    return `<button type="button" class="sp2-point tone-${esc(group)} ${showStarters ? 'is-named' : ''}${fallbackCls}${selCls} path-${item.path}" style="left:${leftCss};top:${topCss}" data-sp2-select-slot="${esc(item.slotId)}" title="${esc(code)} · ${esc(instructionText(item.instruction))} · ${esc(player?.name ?? item.playerId)}">${inner}</button>`
   }).join('')
   const taker = routine.phase === 'attack' && preview.takerId ? byId.get(preview.takerId) : undefined
   const tSpot = takerSpot(routine.kind, side)
+  const deliverySummary = routine.phase === 'attack'
+    ? (deployment.delivery === 'shot' || deployment.delivery === 'short'
+      ? DELIVERY_LABELS[deployment.delivery]
+      : `${DELIVERY_LABELS[deployment.delivery]} → ${TARGET_LABELS[deployment.target]}`)
+    : `门将固定 · ${preview.assignments.length} 人布防`
+  const legendHtml = routine.phase === 'attack'
+    ? `<span class="sp2-leg"><i class="sp2-leg-line is-ball"></i>球路</span>
+      <span class="sp2-leg"><i class="sp2-leg-line is-run"></i>跑位</span>
+      <span class="sp2-leg"><i class="sp2-leg-line is-cond"></i>条件/备用</span>
+      <span class="sp2-leg-groups">
+        <i class="sp2-leg-dot tone-aerial">A</i>
+        <i class="sp2-leg-dot tone-finisher">B</i>
+        <i class="sp2-leg-dot tone-creator">C</i>
+        <i class="sp2-leg-dot tone-cover">D</i>
+      </span>`
+    : `<span class="sp2-leg"><i class="sp2-leg-zone"></i>区域覆盖</span>
+      <span class="sp2-leg"><i class="sp2-leg-line is-counter"></i>反击</span>
+      <span class="sp2-leg"><i class="sp2-leg-line is-cond"></i>备用</span>
+      <span class="sp2-leg-groups">
+        <i class="sp2-leg-dot tone-zone">Z</i>
+        <i class="sp2-leg-dot tone-man">M</i>
+        <i class="sp2-leg-dot tone-post">P</i>
+        ${routine.kind !== 'corner' ? '<i class="sp2-leg-dot tone-wall">W</i>' : ''}
+        <i class="sp2-leg-dot tone-counter">C</i>
+      </span>`
   return `<div class="sp2-pitch-wrap">
-    <div class="sp2-pitch">
-      <div class="sp2-pitch-midline"></div>
-      <div class="sp2-pitch-goal sp2-pitch-goal-top"></div>
-      <div class="sp2-pitch-goal sp2-pitch-goal-bottom"></div>
-      <div class="sp2-pitch-box sp2-pitch-box-top"></div>
-      <div class="sp2-pitch-box sp2-pitch-box-bottom"></div>
-      <div class="sp2-pitch-spot sp2-pitch-spot-top"></div>
-      <div class="sp2-pitch-spot"></div>
-      ${previewSvg(routine, side, preview, positions)}
-      ${points}
-      ${routine.phase === 'attack' ? `<div class="sp2-taker" style="left:${tSpot.left};top:${tSpot.top}" title="主罚点">${esc(taker ? shortName(taker.name) : '主罚')}</div>` : ''}
+    <div class="sp2-pitch-head">
+      <div class="sp2-pitch-head-left">
+        <span class="sp2-pitch-phase ${routine.phase === 'attack' ? 'is-atk' : 'is-def'}">${routine.phase === 'attack' ? '进攻' : '防守'}</span>
+        <b>${esc(ROUTINE_KIND_LABELS[routine.kind])}</b>
+        <span class="sp2-pitch-side-pill">${side === 'left' ? '左侧' : '右侧'}</span>
+      </div>
+      <span class="sp2-pitch-delivery">${esc(deliverySummary)}</span>
     </div>
-    <div class="sp2-path-note">${routine.phase === 'attack' ? '上方为进攻球门 · ' : '下方为本方球门 · '}实线：跑位 · 虚线：条件/备用</div>
+    <div class="sp2-pitch">
+      <div class="sp2-pitch-dir ${routine.phase === 'attack' ? 'is-top' : 'is-bottom'}" aria-hidden="true">${routine.phase === 'attack' ? '▲ 进攻方向' : '▼ 本方防守球门'}</div>
+      ${previewSvg(routine, side, preview, positions, slotGroups)}
+      ${points}
+      ${routine.phase === 'attack' ? `<div class="sp2-taker" style="left:${tSpot.left};top:${tSpot.top}" title="主罚点"><i class="sp2-taker-dot"></i><span>${esc(taker ? shortName(taker.name) : '主罚')}</span></div>` : ''}
+    </div>
+    <div class="sp2-path-note">${legendHtml}</div>
   </div>`
 }
 
