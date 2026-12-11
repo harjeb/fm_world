@@ -45,6 +45,7 @@ const rainbowBooks = {
   feat_pass_accuracy_90: 'sh_halfspace_pass', feat_red_card_win: 'sh_counter_press',
 }
 const titleRewards = {
+  feat_season_perfect: '无敌是多么寂寞',
   feat_season_invincible: '不败神话', feat_champions_title: '欧陆霸主', feat_season_100_pts: '百分王朝', feat_league_streak_15: '连胜机器',
   feat_legend_all_50: '传奇终结者', peak_clear_100: '百关之王', feat_trophies_5: '五冠豪门', feat_all_facilities_max: '绿茵帝国',
   feat_rating_10: '完美大师', feat_gk_saves_12: '叹息之墙',
@@ -98,7 +99,7 @@ describe('成就兑换配置', () => {
     const summary = achievementSummary(game)
     expect(summary).toMatchObject({
       pendingMoney: 1_000_000, pendingShopPoints: 200, pendingCeilingBonus: 250, pendingFans: 14600,
-      pendingEliteGuidanceTickets: 6, pendingRefreshTickets: 8, pendingSkillBooks: 8, pendingClubTitles: 10, pendingKitPatterns: 24, pendingKitDecals: 18,
+      pendingEliteGuidanceTickets: 6, pendingRefreshTickets: 8, pendingSkillBooks: 8, pendingClubTitles: 11, pendingKitPatterns: 24, pendingKitDecals: 18,
     })
     expect(claimAllAchievements(game, now)).toMatchObject({
       ok: true, money: 1_000_000, shopPoints: 200, fans: 14600, totalCeilingBonus: 250,

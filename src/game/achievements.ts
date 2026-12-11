@@ -132,6 +132,7 @@ type SeasonAchievementMetrics = {
   maxSeasonGoals: number
   maxSeasonPlayerGoals: number
   invincibleSeasons: number
+  perfectSeasons: number
   maxWinStreak: number
   maxUnbeatenStreak: number
   maxCleanSheetStreak: number
@@ -329,6 +330,7 @@ function computeSeasonMetrics(
   let maxSeasonPoints = 0
   let maxSeasonGoals = 0
   let invincibleSeasons = 0
+  let perfectSeasons = 0
   let curWinStreak = 0
   let maxWinStreak = 0
   let curUnbeaten = 0
@@ -345,6 +347,7 @@ function computeSeasonMetrics(
       if (Number.isFinite(row.points)) maxSeasonPoints = Math.max(maxSeasonPoints, Math.floor(row.points))
       if (Number.isFinite(row.gf)) maxSeasonGoals = Math.max(maxSeasonGoals, Math.floor(row.gf))
       if (season.finished && row.played >= 38 && row.lost === 0) invincibleSeasons++
+      if (season.finished && row.played >= 38 && row.won === row.played && row.drawn === 0 && row.lost === 0) perfectSeasons++
     }
     if (season.finished && ((usePlayerFinish && season.playerFinish === 1) || (season.champion != null && ownIds.has(season.champion)))) {
       leagueTitles++
@@ -390,6 +393,7 @@ function computeSeasonMetrics(
     maxSeasonGoals,
     maxSeasonPlayerGoals,
     invincibleSeasons,
+    perfectSeasons,
     maxWinStreak,
     maxUnbeatenStreak,
     maxCleanSheetStreak,
@@ -1272,6 +1276,17 @@ const BASE_ACHIEVEMENTS: readonly AchievementDef[] = [
     reward: { clubTitle: 'feat_season_invincible' },
     hidden: true,
     progressOf: (ctx) => ctx.season.invincibleSeasons,
+  },
+  {
+    id: 'feat_season_perfect',
+    category: 'season_mastery',
+    title: '无敌是多么寂寞',
+    desc: '单赛季 38 轮完赛豪取联赛全胜（38 胜 0 平 0 负）',
+    target: 1,
+    unit: '季',
+    reward: { clubTitle: 'feat_season_perfect' },
+    hidden: true,
+    progressOf: (ctx) => ctx.season.perfectSeasons,
   },
   {
     id: 'feat_season_100_goals',

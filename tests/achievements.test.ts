@@ -20,6 +20,7 @@ import { startTraining } from '../src/game/actions.ts'
 import { applyCupCeilingReward, clubCeilingBonus, cupCeilingBonus, effectiveClubCeilings } from '../src/game/cup-rewards.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { ensureShop, shopPointsOf } from '../src/game/shop.ts'
+import { CLUB_TITLES, equipClubCosmetics } from '../src/game/club-cosmetics.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import { roundKickoffAt } from '../src/game/season.ts'
@@ -309,12 +310,12 @@ describe('高难隐藏成就', () => {
     const standard = ACHIEVEMENTS.filter((a) => !a.hidden)
     const hidden = ACHIEVEMENTS.filter((a) => a.hidden)
     expect(standard).toHaveLength(48)
-    expect(hidden).toHaveLength(53)
-    expect(ACHIEVEMENTS).toHaveLength(101)
+    expect(hidden).toHaveLength(54)
+    expect(ACHIEVEMENTS).toHaveLength(102)
 
     const game = createWorldGame(1007)
     const pub = publicAchievementSummary(game)
-    expect(pub.hiddenTotal).toBe(53)
+    expect(pub.hiddenTotal).toBe(54)
     expect(pub.hiddenUnlocked).toBe(0)
     const tenGoalPub = pub.items.find((i) => i.id === 'feat_team_10_goals')!
     expect(tenGoalPub.title).toBe('？？？')
@@ -628,5 +629,44 @@ describe('高难隐藏成就', () => {
     expect(achievementCeilingBonus(game)).toBe(250)
     expect(applyCupCeilingReward(game, 'cross')).toBe(250)
     expect(clubCeilingBonus(game)).toBe(500)
+  })
+
+  it('联赛单赛季 38 轮全胜解锁隐藏成就「无敌是多么寂寞」并奖励同名头衔', () => {
+    const game = createInitialGame(1099)
+    const ownRow = game.season.table.find((row) => row.teamId === 'player')!
+
+    // 37 胜 1 平 0 负完赛：仅解锁不败金身，不解锁全胜成就
+    game.season.finished = true
+    ownRow.played = 38
+    ownRow.won = 37
+    ownRow.drawn = 1
+    ownRow.lost = 0
+    ownRow.points = 112
+    const drawSummary = achievementSummary(game)
+    expect(drawSummary.items.find((i) => i.id === 'feat_season_invincible')?.unlocked).toBe(true)
+    expect(drawSummary.items.find((i) => i.id === 'feat_season_perfect')?.unlocked).toBe(false)
+
+    // 38 胜 0 平 0 负但赛季尚未完赛：不解锁
+    game.season.finished = false
+    ownRow.won = 38
+    ownRow.drawn = 0
+    ownRow.points = 114
+    expect(achievementSummary(game).items.find((i) => i.id === 'feat_season_perfect')?.unlocked).toBe(false)
+
+    // 38 轮完赛全胜：解锁并可领取「无敌是多么寂寞」头衔且可佩戴
+    game.season.finished = true
+    const summary = achievementSummary(game)
+    const perfect = summary.items.find((i) => i.id === 'feat_season_perfect')!
+    expect(perfect.unlocked).toBe(true)
+    expect(perfect.claimable).toBe(true)
+    expect(perfect.title).toBe('无敌是多么寂寞')
+    expect(CLUB_TITLES.feat_season_perfect?.name).toBe('无敌是多么寂寞')
+
+    const claimed = claimAchievement(game, 'feat_season_perfect', 50_000)
+    expect(claimed.ok).toBe(true)
+    if (claimed.ok) expect(claimed.clubTitles).toEqual(['feat_season_perfect'])
+    expect(game.cosmetics?.unlockedTitles).toContain('feat_season_perfect')
+    expect(equipClubCosmetics(game, { equippedTitle: 'feat_season_perfect' })).toEqual({ ok: true })
+    expect(game.cosmetics?.equippedTitle).toBe('feat_season_perfect')
   })
 })
