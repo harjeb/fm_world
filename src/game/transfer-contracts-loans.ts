@@ -20,7 +20,7 @@ import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { primaryPosition, registerAIStar } from './ai-club.ts'
 import { createContractPromise, negotiationDemands } from './negotiation.ts'
-import { endSatisfactionMembership, resetSatisfactionAfterLoanReturn } from './satisfaction-game.ts'
+import { endSatisfactionMembership, ensureSatisfaction, resetSatisfactionAfterLoanReturn } from './satisfaction-game.ts'
 import {
   BOSMAN_MIN_AGE,
   BOSMAN_OPEN_ROUND,
@@ -330,6 +330,7 @@ export function loanInFromAIClub(input: {
   }
   game.roster.push(clean)
   ensureUniqueShirtNumbers(game.roster)
+  if (game.satisfaction) ensureSatisfaction(game)
   return { ok: true, agreement }
 }
 
@@ -626,6 +627,7 @@ export function settleSeasonTransferLedger(input: {
         }
         arrived.acquiredMeta = { acquiredFee: 0, acquiredSeason: nextSeasonIndex, acquiredRound: 1, bosman: true }
         if (!game.roster.some(p => p.id === arrived.id)) game.roster.push(arrived)
+        if (game.satisfaction) ensureSatisfaction(game)
         recordTransfer(game, arrived, game.clubName, 0, 'club', pre.fromClubName)
       }
     } else if (pre.fromClubId === 'player') {

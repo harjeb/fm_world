@@ -71,7 +71,7 @@ import { FFP_MAX_REGISTERED, FFP_START_SEASON, evaluateClubFfp, ffpCardLockError
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
 import { esc, playerCA } from '../format.ts'
-import { satisfactionSummaryTag } from '../satisfaction-view.ts'
+import { satisfactionRoleBrief, satisfactionSummaryTag } from '../satisfaction-view.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
 import { game, ui, type ClubTab } from '../state.ts'
@@ -700,20 +700,26 @@ function contractsTab(): string {
       const demandCell = preview.canRenew
         ? `<div class="contract-demand">
             <div>→ <b>${preview.demandedWage.toLocaleString()}</b>/轮 ${preview.raiseAmount > 0 ? `<span class="down">+${preview.raiseAmount.toLocaleString()} (+${preview.raisePct}%)</span>` : '<span class="dim">已封顶</span>'}</div>
-            <small class="dim">至第 ${preview.nextExpiresSeason} 赛季 · 要求 ${preview.preferredYears} 年${preview.isEarlyRenewal ? ' · 提前续约' : ''}${preview.isYouthFirstRenewal ? ' · 青训首续75折' : ''}</small>
+            <small class="dim">至第 ${preview.nextExpiresSeason} 赛季 · 要求 ${preview.preferredYears} 年${preview.isEarlyRenewal ? ' · 提前续约' : ''}${preview.isYouthFirstRenewal ? ' · 青训首续75折' : ''}${preview.satisfactionPremiumPct ? ` · 留人溢价+${preview.satisfactionPremiumPct}%` : ''}</small>
           </div>`
         : retiring
           ? `<span class="dim">本赛季末退役，不可续约或交易</span>`
-          : `<span class="dim">已签满 5 年</span>`
+          : preview.blockedByTransferRequest
+            ? `<span class="down">已提转会请求，拒绝常规续约（请点球员处理诉求）</span>`
+            : `<span class="dim">已签满 5 年</span>`
       const renewControl = preview.canRenew
         ? `<select class="contract-years-select" data-renew-years="${esc(player.id)}" aria-label="续约年限">${preview.availableYears.map((y) => `<option value="${y}" ${y === preview.years ? 'selected' : ''}>${y} 年${y === preview.preferredYears ? '·要求' : ''}</option>`).join('')}</select><button class="btn small ${preview.isEarlyRenewal ? '' : 'primary'}" data-action="contract-renew" data-player="${esc(player.id)}" data-years="${preview.years}">${preview.isEarlyRenewal ? '提前续约' : '续约'}</button>`
-        : `<button class="btn small" disabled title="${esc(preview.reason ?? (retiring ? '已宣布本赛季末退役，无法续约' : '已签满 5 年'))}">${retiring ? '禁续约' : '已签满'}</button>`
+        : `<button class="btn small" disabled title="${esc(preview.reason ?? (retiring ? '已宣布本赛季末退役，无法续约' : '已签满 5 年'))}">${retiring ? '禁续约' : preview.blockedByTransferRequest ? '拒续约' : '已签满'}</button>`
       const clauseTag = player.contract?.releaseClause
         ? `<small class="dim block-sub">违约金 ${player.contract.releaseClause.toLocaleString()}</small>`
         : ''
-      const promiseTag = player.contract?.promise
-        ? `<small class="muted block-sub">定位承诺 ${player.contract.promise.playedRounds ?? 0}/${player.contract.promise.eligibleRounds ?? 0} 场 ${satisfactionSummaryTag(player)}</small>`
-        : satisfactionSummaryTag(player)
+      const roleBrief = satisfactionRoleBrief(player)
+      const satTag = satisfactionSummaryTag(player)
+      const promiseTag = roleBrief
+        ? `<small class="muted block-sub">${esc(roleBrief)} ${satTag}</small>`
+        : player.contract?.promise
+          ? `<small class="muted block-sub">定位承诺 ${player.contract.promise.playedRounds ?? 0}/${player.contract.promise.eligibleRounds ?? 0} 场 ${satTag}</small>`
+          : satTag
       const cardLockTag = ffpCardLockError(game, player.id, player)
         ? `<small class="down block-sub">FFP 锁卡中</small>`
         : ''

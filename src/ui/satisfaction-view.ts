@@ -124,6 +124,24 @@ function playerContractWage(playerId: string): string | undefined {
   return game.roster.find(item => item.id === playerId)?.contract?.wage?.toString()
 }
 
+const ROLE_LABELS: Record<Exclude<SatisfactionState['role'], null>, string> = {
+  star: '绝对核心',
+  'first-team': '常规首发',
+  rotation: '重要轮换',
+  prospect: '培养球员',
+}
+
+export function satisfactionRoleBrief(player: Player): string {
+  const state = satisfactionStateOf(game, player.id)
+  if (!state?.role) return ''
+  const label = ROLE_LABELS[state.role]
+  if (state.role === 'prospect') return `定位 ${label}`
+  const share = shareOf(state)
+  const threshold = SATISFACTION_ROLE_MIN_SHARE[state.role]
+  if (share === null) return `定位 ${label} · 暂无有效样本`
+  return `定位 ${label} · 近 ${state.appearances.length} 场 ${Math.round(share * 100)}%/${Math.round(threshold * 100)}%`
+}
+
 export function satisfactionSummaryTag(player: Player): string {
   const state = satisfactionStateOf(game, player.id)
   if (!state) return ''

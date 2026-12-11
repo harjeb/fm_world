@@ -69,6 +69,10 @@ export type ContractRenewalPreview = {
   isEarlyRenewal: boolean
   /** 是否享受青训球员首次续约（母队 75 折）优惠。 */
   isYouthFirstRenewal: boolean
+  /** 是否因球员已提出转会请求而被拒绝常规续约（需先处理诉求或面谈提议加薪续约）。 */
+  blockedByTransferRequest?: boolean
+  /** 因不满 / 转会请求产生的额外留人加薪溢价百分比（0 / 5 / 10 / 15）。 */
+  satisfactionPremiumPct?: number
   currentSeason: number
   currentExpires: number
   remainingSeasons: number
@@ -100,17 +104,22 @@ export type ContractRenewalPreview = {
  * - 每次续约均在当前工资与成长后身价定位之间取高值，确保历次续约持续涨薪（封顶 RENEWAL_WAGE_CAP）。
  */
 export function previewContractRenewal(
-  game: Pick<GameState, 'season' | 'world'>,
+  game: Pick<GameState, 'season' | 'world'> & Partial<Pick<GameState, 'satisfaction'>>,
   player: Player,
   requestedYears?: number,
+  options?: { allowTransferRequest?: boolean },
 ): ContractRenewalPreview {
   const currentSeason = game.world?.seasonIndex ?? game.season.index
   const currentExpires = player.contract?.expiresSeason ?? currentSeason
   const isRetiring = isRetiringThisSeason(currentSeason, player)
+  const sat = game.satisfaction?.[player.id]
+  const hasActiveTransferRequest = sat?.transferRequest?.status === 'active'
+  const hasActiveRenewalPromise = Boolean(sat?.promises.renewals.some((promise) => promise.status === 'active'))
+  const blockedByTransferRequest = Boolean(hasActiveTransferRequest && !hasActiveRenewalPromise && !options?.allowTransferRequest)
   const remainingSeasons = Math.max(0, currentExpires - currentSeason)
   const minYears = Math.max(CONTRACT_RENEWAL_MIN_YEARS, remainingSeasons + 1)
   const maxYears = CONTRACT_RENEWAL_MAX_YEARS
-  const canRenew = !isRetiring && minYears <= maxYears
+  const canRenew = !isRetiring && !blockedByTransferRequest && minYears <= maxYears
   const availableYears = canRenew
     ? Array.from({ length: maxYears - minYears + 1 }, (_, index) => minYears + index)
     : []
@@ -150,10 +159,11 @@ export function previewContractRenewal(
   const yearPremium = (effectiveYears - CONTRACT_RENEWAL_MIN_YEARS) * 0.025
   const earlyPremium = isEarlyRenewal ? 0.04 : 0
   const growthRate = caGain >= 500 ? 0.03 : 0
-  const raiseRate = (0.15 + growthRate + yearPremium + earlyPremium) * ageFactor
+  const satisfactionPremium = hasActiveTransferRequest ? 0.15 : sat?.band === 'critical' ? 0.10 : sat?.band === 'unhappy' ? 0.05 : 0
+  const raiseRate = (0.15 + growthRate + yearPremium + earlyPremium + satisfactionPremium) * ageFactor
   const minRaise = currentWage + Math.max(100, Math.round((currentWage * 0.10 * ageFactor) / 50) * 50)
   const raisedFromCurrent = roundWage(currentWage * (1 + raiseRate))
-  const targetFromFair = roundWage(marketFairWage * (1.05 + yearPremium + earlyPremium))
+  const targetFromFair = roundWage(marketFairWage * (1.05 + yearPremium + earlyPremium + satisfactionPremium))
   const demandedWage = tsubasa ? TSUBASA_WAGE : Math.min(RENEWAL_WAGE_CAP, Math.max(minRaise, raisedFromCurrent, targetFromFair))
   const raiseAmount = Math.max(0, demandedWage - currentWage)
   const raisePct = currentWage > 0 ? Math.round((raiseAmount / currentWage) * 100) : 0
@@ -161,6 +171,8 @@ export function previewContractRenewal(
   let reason: string | undefined
   if (isRetiring) {
     reason = '已宣布本赛季末退役，无法续约'
+  } else if (blockedByTransferRequest) {
+    reason = '球员已提出转会请求，暂拒绝常规续约；请先在球员详情中处理诉求或提议加薪续约'
   } else if (!canRenew) {
     reason = `合同已签至第 ${currentExpires} 赛季（余 ${remainingSeasons} 季），已满 ${CONTRACT_RENEWAL_MAX_YEARS} 年无需续约`
   } else if (!validYears) {
@@ -172,6 +184,8 @@ export function previewContractRenewal(
     validYears,
     isEarlyRenewal,
     isYouthFirstRenewal,
+    ...(blockedByTransferRequest ? { blockedByTransferRequest: true } : {}),
+    ...(satisfactionPremium > 0 ? { satisfactionPremiumPct: Math.round(satisfactionPremium * 100) } : {}),
     currentSeason,
     currentExpires,
     remainingSeasons,

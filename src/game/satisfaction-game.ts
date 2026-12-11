@@ -132,14 +132,15 @@ export function satisfactionStateOf(game: GameState, playerId: string): Satisfac
   return game.satisfaction?.[playerId]
 }
 
-/** Removes stale relationships after a wholesale roster rebuild, keeping active loan-outs. */
+/** Removes stale relationships after a wholesale roster rebuild, keeping active loan-outs and escrow listings. */
 export function pruneSatisfactionMemberships(game: GameState): boolean {
   if (!game.satisfaction) return false
   const own = new Set(game.roster.map(player => player.id))
   const loanedOut = new Set((game.transferLedger?.activeLoans ?? []).filter(loan => loan.fromClubId === 'player').map(loan => loan.playerId))
+  const listed = new Set((game.market?.listings ?? []).map(listing => listing.player.id))
   let changed = false
   for (const playerId of Object.keys(game.satisfaction)) {
-    if (own.has(playerId) || loanedOut.has(playerId)) continue
+    if (own.has(playerId) || loanedOut.has(playerId) || listed.has(playerId)) continue
     delete game.satisfaction[playerId]
     changed = true
   }
@@ -248,12 +249,17 @@ export function settleSatisfactionSeasonEnd(game: GameState, input: Satisfaction
     })
     if (goals.changed) changed = true
     const windowId = `window:${input.season}`
+    const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
     for (const promise of goals.state.promises.releases) {
       if (promise.status !== 'active' || promise.windowId !== windowId) continue
       const pendingQualifyingOffer = (game.transferOffers ?? []).some(offer => {
-        if (offer.playerId !== playerId || offer.status !== 'pending') return false
-        const guaranteed = (offer.structured?.upfront ?? offer.amount) + (offer.structured?.installments?.total ?? 0)
-        return guaranteed >= promise.terms.minGuaranteedFee
+        if (offer.playerId !== playerId || offer.status !== 'pending' || !(offer.amount > 0)) return false
+        const upfront = Math.round(offer.structured?.upfront ?? offer.amount)
+        const guaranteed = Math.round(upfront + (offer.structured?.installments?.total ?? 0))
+        if (guaranteed < promise.terms.minGuaranteedFee || upfront < promise.terms.minUpfrontFee) return false
+        if (promise.terms.buyerRule === 'higher-tier' && !isHigherTierBuyer(ownTier, offer.tier)) return false
+        if (promise.terms.buyerRule === 'named-clubs' && !promise.terms.buyerClubIds?.includes(offer.clubId)) return false
+        return true
       })
       if (applySatisfactionReleaseEvent(game, playerId, {
         kind: 'window-closed', windowId, pendingTransaction: false, pendingQualifyingOffer,
@@ -453,13 +459,15 @@ export function maxReleaseAskingPrice(game: Pick<GameState, 'transferOffers'>, p
   return Math.max(1000, Math.round(basePlayerMarketValue(player) * 2.5), Math.round(highestPendingOffer * 1.5))
 }
 
-function renewalTermsFor(game: GameState, player: Player): { minWage: number; minYears: number } | undefined {
+/** 按最短合法续约年限生成可兑现的续约承诺条款（允许带转会请求的球员通过面谈进入续约路径）。 */
+export function renewalTermsForPlayer(game: GameState, player: Player): { minWage: number; minYears: number } | undefined {
   if (!player.contract) return undefined
-  const preview = previewContractRenewal(game, player)
-  if (!preview.canRenew) return undefined
+  const base = previewContractRenewal(game, player, undefined, { allowTransferRequest: true })
+  if (!base.canRenew) return undefined
+  const minPreview = previewContractRenewal(game, player, base.minYears, { allowTransferRequest: true })
   return {
-    minWage: Math.max(1, Math.min(preview.demandedWage, Math.round(player.contract.wage * 1.1))),
-    minYears: Math.max(2, preview.minYears),
+    minWage: Math.max(1, minPreview.demandedWage),
+    minYears: Math.max(2, base.minYears),
   }
 }
 
@@ -475,7 +483,7 @@ export function satisfactionDialogueOptionsFor(
   if (!concern) return satisfactionDialogueOptions(state, { concernId })
   const suggested = Math.max(1000, Math.round(player.transferSettings?.askingPrice || basePlayerMarketValue(player) || 1000))
   const newRole = state.role === 'star' ? 'first-team' : state.role === 'first-team' ? 'rotation' : undefined
-  const renewal = renewalTermsFor(game, player)
+  const renewal = renewalTermsForPlayer(game, player)
   return satisfactionDialogueOptions(state, {
     concernId: concern.id,
     windowId: releaseWindowId(game),
@@ -509,7 +517,7 @@ export function applySatisfactionDialogueAction(
     }
     releaseTerms = releaseTermsFromOffer(command.askingPrice)
   }
-  const renewal = command.choice === 'renew' ? renewalTermsFor(game, player) : undefined
+  const renewal = command.choice === 'renew' ? renewalTermsForPlayer(game, player) : undefined
   const result = applySatisfactionDialogue(state, command.choice, {
     concernId: concern.id,
     windowId: releaseWindowId(game),
@@ -552,6 +560,10 @@ export function createRenewalPromiseFor(
   const id = `renewal:${state.membershipId}:${state.clock.matchSequence}:${concernId}`
   if (state.promises.renewals.some(promise => promise.id === id && promise.status === 'active')) return { ok: true, id }
   state.promises.renewals.push(createRenewalPromise(id, state.membershipId, minWage, minYears, concernId, state.clock.matchSequence + 5))
+  const concern = state.concerns.find(item => item.id === concernId)
+  if (concern && concern.status !== 'resolved') {
+    concern.activePromiseId = id
+  }
   state.revision++
   return { ok: true, id }
 }

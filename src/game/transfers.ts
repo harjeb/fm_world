@@ -513,14 +513,16 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       const val = bestMarketValue(game, player)
       const flip = antiFlipCapForPlayer(game, player, val)
       const status = playerTransferStatusOf(game, player)
+      const hasTransferRequest = game.satisfaction?.[player.id]?.transferRequest?.status === 'active'
       const s5Caps = season >= FFP_START_SEASON
       return {
         source: player,
         player: untrainedPlayer(player),
         terms: humanSaleTerms(game, player),
         value: val,
-        ca: caOfPlayer(player) + (status === 'listed' ? 20 : 0),
+        ca: caOfPlayer(player) + (status === 'listed' ? 20 : 0) + (hasTransferRequest ? 18 : 0),
         status,
+        hasTransferRequest,
         maxCap: s5Caps ? Math.min(aiAcquisitionCapValue(player, val), flip.maxAllowed) : Infinity,
         blockedReason: s5Caps ? flip.blockedReason : null,
       }
@@ -559,7 +561,9 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
         if (t.status === 'listed' && ask && ask > t.maxCap) return []
         const desired = t.status === 'listed' && ask
           ? ask
-          : Math.max(t.value, roundPrice(t.value * (1 + Math.min(0.35, t.terms.requiredPremium ?? 0.35))))
+          : t.hasTransferRequest
+            ? Math.max(t.value, roundPrice(t.value * (1 + Math.min(0.10, t.terms.requiredPremium ?? 0.10))))
+            : Math.max(t.value, roundPrice(t.value * (1 + Math.min(0.35, t.terms.requiredPremium ?? 0.35))))
         const price = Math.min(t.maxCap, desired)
         const rejectBelow = t.source.transferSettings?.autoRejectBelow
         if (rejectBelow && price < rejectBelow) return []
@@ -815,14 +819,17 @@ export function respondToOffer(
     const player = game.roster.find((item) => item.id === offer.playerId)
     const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
     if (player) applySatisfactionReleaseEvent(game, player.id, { kind: 'manager-rejected', offer: releaseOfferEvidence(game, offer, isHigherTierBuyer(ownTier, offer.tier)) })
-    const triggersOfficeDialog = Boolean(!markNotForSale && player && isHighOffer(offer, game) && !inRenewalImmunity(game, player))
+    const blocksHighOffer = Boolean(player && isHighOffer(offer, game) && !inRenewalImmunity(game, player))
+    const triggersOfficeDialog = Boolean(!markNotForSale && blocksHighOffer)
     const unhappy = declineOffer(game, offer, 'rejected', now, triggersOfficeDialog || markNotForSale)
     let markedNotForSale = false
     if (markNotForSale && setPlayerNotForSale(game, offer.playerId, true).ok) {
       markedNotForSale = true
     }
-    if (triggersOfficeDialog && player) {
+    if (blocksHighOffer && player) {
       noteSatisfactionBlockedOffer(game, player.id, offer)
+    }
+    if (triggersOfficeDialog && player) {
       game.offerOfficeDialog = {
         offerId: offer.id,
         playerId: offer.playerId,

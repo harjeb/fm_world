@@ -38,6 +38,7 @@ import {
   maxReleaseAskingPrice,
   noteSatisfactionBlockedOffer,
   releaseOfferEvidence,
+  renewalTermsForPlayer,
 } from './satisfaction-game.ts'
 import { previewContractRenewal, wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
@@ -584,6 +585,14 @@ export function resolveOfferOfficeDialog(
       return { ok: false, error: `心理标价需在 1 至 ${askCap.toLocaleString()} 之间`, message: '' }
     }
   }
+  let renewalTerms: { minWage: number; minYears: number } | undefined
+  if (choice === 'renew') {
+    renewalTerms = renewalTermsForPlayer(game, player)
+    if (!renewalTerms) {
+      const preview = previewContractRenewal(game, player, undefined, { allowTransferRequest: true })
+      return { ok: false, error: preview.reason ?? '该球员当前合同已签满或无法续约，请选择承诺心理标价或强硬拒绝', message: '' }
+    }
+  }
   delete game.offerOfficeDialog
   ensureSatisfaction(game)
   const offer = (game.transferOffers ?? []).find(item => item.id === dialog.offerId)
@@ -611,11 +620,8 @@ export function resolveOfferOfficeDialog(
     return { ok: true, message: `已强硬拒绝报价，${player.name} 短暂不满（4 小时精力恢复减速），并保留这次沟通诉求。`, unhappy: true }
   }
   // 'renew'：前端跳转到合同续约；只有实际签字后满意度才结算。
-  if (concern && player.contract) {
-    const preview = previewContractRenewal(game, player)
-    const minWage = preview.canRenew ? preview.demandedWage : Math.round(player.contract.wage * 1.1)
-    const minYears = preview.canRenew ? Math.max(1, preview.minYears) : 2
-    createRenewalPromiseFor(game, player.id, concern.id, minWage, minYears)
+  if (concern && renewalTerms) {
+    createRenewalPromiseFor(game, player.id, concern.id, renewalTerms.minWage, renewalTerms.minYears)
     concern.status = 'discussing'
   }
   delete player.unhappy

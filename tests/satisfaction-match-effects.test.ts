@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { ensureSatisfaction } from '../src/game/satisfaction-game.ts'
 import { setSatisfactionExecutionEnabled, setSatisfactionVarianceEnabled } from '../src/game/satisfaction-effects.ts'
@@ -19,10 +19,9 @@ function playersOf(state: MatchState) {
   return state.teams.flatMap(team => [...team.players, ...team.bench])
 }
 
-beforeAll(() => setSatisfactionExecutionEnabled(true))
 afterAll(() => {
-  setSatisfactionExecutionEnabled(false)
-  setSatisfactionVarianceEnabled(false)
+  setSatisfactionExecutionEnabled(true)
+  setSatisfactionVarianceEnabled(true)
 })
 
 describe('satisfaction match snapshot', () => {

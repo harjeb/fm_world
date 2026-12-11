@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import {
   SATISFACTION_EFFECTS_VERSION,
   SATISFACTION_EFFECT_THRESHOLD,
@@ -6,6 +6,7 @@ import {
   SATISFACTION_MAX_EXECUTION_PENALTY,
   SATISFACTION_MAX_VARIANCE_BUDGET,
   satisfactionEffectForScore,
+  satisfactionExecutionEnabled,
   satisfactionMatchEffects,
   satisfactionProbability,
   satisfactionVariance,
@@ -19,26 +20,28 @@ import type { MatchPlayerState } from '../src/game/match/types.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { ensureSatisfaction } from '../src/game/satisfaction-game.ts'
 
-beforeAll(() => setSatisfactionExecutionEnabled(true))
 afterEach(() => {
-  setSatisfactionVarianceEnabled(false)
   setSatisfactionExecutionEnabled(true)
+  setSatisfactionVarianceEnabled(true)
 })
 afterAll(() => {
-  setSatisfactionExecutionEnabled(false)
-  setSatisfactionVarianceEnabled(false)
+  setSatisfactionExecutionEnabled(true)
+  setSatisfactionVarianceEnabled(true)
 })
 
 describe('satisfaction match effects', () => {
-  it('only creates bounded effects below 55 and never grants a high-satisfaction bonus', () => {
+  it('enables execution and variance by default, only creates bounded effects below 55, and never grants a high-satisfaction bonus', () => {
+    expect(satisfactionExecutionEnabled()).toBe(true)
+    expect(satisfactionVarianceEnabled()).toBe(true)
     expect(SATISFACTION_EFFECT_THRESHOLD).toBe(55)
     expect(satisfactionEffectForScore(70)).toBeUndefined()
     expect(satisfactionEffectForScore(55)).toBeUndefined()
-    expect(satisfactionEffectForScore(40)!.varianceBudget).toBe(0)
-    setSatisfactionVarianceEnabled(true)
     const mid = satisfactionEffectForScore(40)!
     expect(mid.executionPenalty).toBeCloseTo(0.03 * 15 / 55, 4)
     expect(mid.varianceBudget).toBeCloseTo(0.02 * 15 / 55, 4)
+    setSatisfactionVarianceEnabled(false)
+    expect(satisfactionEffectForScore(40)!.varianceBudget).toBe(0)
+    setSatisfactionVarianceEnabled(true)
     const low = satisfactionEffectForScore(0)!
     expect(low.executionPenalty).toBe(SATISFACTION_MAX_EXECUTION_PENALTY)
     expect(low.varianceBudget).toBe(SATISFACTION_MAX_VARIANCE_BUDGET)
@@ -78,8 +81,9 @@ describe('satisfaction match effects', () => {
     expect(satisfactionMatchEffects(game)).toBeUndefined()
   })
 
-  it('uses an independent named RNG for variance and is disabled by default', () => {
-    expect(satisfactionVarianceEnabled()).toBe(false)
+  it('uses an independent named RNG for variance and honors toggle overrides', () => {
+    expect(satisfactionVarianceEnabled()).toBe(true)
+    setSatisfactionVarianceEnabled(false)
     const withoutVariance = { id: 'p1', sourceId: 'p1', satisfaction: satisfactionEffectForScore(10) } as MatchPlayerState
     expect(satisfactionVariance(1234, withoutVariance, 'pass', 7)).toBeUndefined()
     setSatisfactionVarianceEnabled(true)

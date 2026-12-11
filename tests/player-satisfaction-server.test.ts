@@ -7,6 +7,8 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import type { GameState } from '../src/game/types.ts'
 import { openSatisfactionConcern } from '../src/game/satisfaction.ts'
 import { createContractPromise } from '../src/game/negotiation.ts'
+import { createReleasePromiseForConcern, noteSatisfactionBlockedOffer } from '../src/game/satisfaction-game.ts'
+import { previewContractRenewal } from '../src/game/wages.ts'
 import { projectAiTeam } from '../server/state-sync.ts'
 import { readStoredAccounts, writeStoredAccounts } from './account-storage-helpers.ts'
 
@@ -179,5 +181,65 @@ describe('satisfaction online service', () => {
     const projectedSlim = projectAiTeam(aiTeam, true)
     expect(projectedSlim.players[0].unhappy).toBeUndefined()
     expect(projectedSlim.players[0].contract).toBeUndefined()
+  })
+
+  it('preserves satisfaction release-promise breach when answering an expired online offer, and guards PUT /api/game renewals', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-satisfaction-server-'))
+    dirs.push(dir)
+    const first = await start(dir)
+    const coach = await register(first.base, 'satisfaction_d')
+    const initial = await getGame(first.base, coach.token)
+    const player = initial.game.roster[0]
+    const player2 = initial.game.roster[1]
+    await stop(first.app)
+
+    const stored = readStoredAccounts(dir)
+    const account = stored.accounts.find(item => item.game.clubName === initial.game.clubName)!
+    const buyerClub = account.game.world!.clubs.find(c => !c.isPlayer && c.tier === 'champions')!
+    // 1. Expired qualifying offer on player with active release promise
+    noteSatisfactionBlockedOffer(account.game, player.id, {
+      id: 'init-off', amount: 200_000, value: 100_000, clubId: buyerClub.id, clubName: buyerClub.name, tier: 'champions',
+    })
+    const cId = account.game.satisfaction![player.id].concerns[0].id
+    createReleasePromiseForConcern(account.game, player.id, cId, 200_000)
+    account.game.transferOffers = [{
+      id: 'exp-online-1', clubId: buyerClub.id, clubName: buyerClub.name, tier: 'champions',
+      playerId: player.id, playerName: player.name, amount: 250_000, value: 100_000,
+      createdAt: now() - 10_000, expiresAt: now() - 1_000, status: 'pending', counterRounds: 0,
+    }]
+    // 2. Active transferRequest on player2 with NO renewal promise (should block forged PUT renewal)
+    const s2 = account.game.satisfaction![player2.id]
+    const c2 = openSatisfactionConcern(s2, { kind: 'playing-time', rootCauseId: 'role:first-team', sourceEventId: 'm:2' })!
+    s2.transferRequest = { concernId: c2.id, opened: { ...s2.clock }, status: 'active' }
+    player2.contract = { clubId: 'player', wage: 2_000, expiresSeason: 2, renewals: 0 }
+    writeStoredAccounts(dir, stored)
+
+    const srv = await start(dir)
+    const token = await login(srv.base, 'satisfaction_d')
+    const respondRes = await fetch(`${srv.base}/api/transfer/offer`, {
+      method: 'POST', headers: auth(token), body: JSON.stringify({ offerId: 'exp-online-1', accept: false }),
+    })
+    expect(respondRes.status).toBe(400)
+    const afterOffer = await getGame(srv.base, token)
+    expect(afterOffer.game.satisfaction![player.id].promises.releases[0].status).toBe('breached')
+
+    // Forged renewal on transferRequest player via PUT /api/game must be reverted and flagged resync
+    const forgedGame = structuredClone(afterOffer.game)
+    const p2Ref = forgedGame.roster.find(p => p.id === player2.id)!
+    const forgedPreview = previewContractRenewal(forgedGame, p2Ref, 3, { allowTransferRequest: true })
+    p2Ref.contract = {
+      ...p2Ref.contract!,
+      wage: forgedPreview.demandedWage,
+      expiresSeason: forgedPreview.nextExpiresSeason,
+      renewals: 1,
+    }
+    const putRes = await fetch(`${srv.base}/api/game`, {
+      method: 'PUT', headers: auth(token), body: JSON.stringify({ game: forgedGame, baseRevision: afterOffer.revision }),
+    })
+    expect(putRes.status).toBe(200)
+    const putBody = await putRes.json() as { resync?: boolean }
+    expect(putBody.resync).toBe(true)
+    const afterPut = await getGame(srv.base, token)
+    expect(afterPut.game.roster.find(p => p.id === player2.id)!.contract?.renewals ?? 0).toBe(0)
   })
 })

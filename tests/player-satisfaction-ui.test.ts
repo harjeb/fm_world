@@ -7,6 +7,7 @@ import { game, setGame, ui } from '../src/ui/state.ts'
 
 let renderDetailOverlay: typeof import('../src/ui/screens/overlays.ts').renderDetailOverlay
 let renderNegotiationOverlay: typeof import('../src/ui/screens/overlays.ts').renderNegotiationOverlay
+let renderClub: typeof import('../src/ui/screens/club.ts').renderClub
 let satisfactionSummaryTag: typeof import('../src/ui/satisfaction-view.ts').satisfactionSummaryTag
 let originalGame: typeof game
 let originalUi: typeof ui
@@ -19,6 +20,7 @@ beforeAll(async () => {
   vi.stubGlobal('window', { localStorage: storage, location: { search: '', hash: '', origin: 'http://localhost' }, addEventListener() {}, matchMedia: () => ({ matches: false }) })
   vi.stubGlobal('document', { documentElement: { dataset: {} }, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} })
   ;({ renderDetailOverlay, renderNegotiationOverlay } = await import('../src/ui/screens/overlays.ts'))
+  ;({ renderClub } = await import('../src/ui/screens/club.ts'))
   ;({ satisfactionSummaryTag } = await import('../src/ui/satisfaction-view.ts'))
 })
 afterAll(() => {
@@ -99,5 +101,24 @@ describe('satisfaction player panel', () => {
     ui.negotiation = { kind: 'free', playerId: fa.id, asking: 1000, value: 1000, offer: 1000, goal: 'top-half', role: 'rotation' }
     const negoHtml = renderNegotiationOverlay()
     expect(negoHtml).toMatch(/data-goal="survival"[^>]*disabled/)
+  })
+
+  it('unifies role brief and transfer-request renewal block on the club contracts tab', () => {
+    const player = game.roster[0]
+    player.contract = {
+      clubId: 'player', wage: 2_000, expiresSeason: 2,
+      promise: createContractPromise('star', 1, 1),
+    }
+    ensureSatisfaction(game)
+    const state = game.satisfaction![player.id]
+    state.appearances = [{ matchId: 'm1', minuteShare: 0.8 }]
+    const concern = openSatisfactionConcern(state, { kind: 'playing-time', rootCauseId: 'role:star', sourceEventId: 'm:1' })!
+    state.transferRequest = { concernId: concern.id, opened: { ...state.clock }, status: 'active' }
+    ui.clubTab = 'contracts'
+    const html = renderClub()
+    expect(html).toContain('定位 绝对核心 · 近 1 场 80%/50%')
+    expect(html).not.toContain('定位承诺 0/0 场')
+    expect(html).toContain('已提转会请求，拒绝常规续约')
+    expect(html).toContain('>拒续约</button>')
   })
 })

@@ -25,7 +25,7 @@ import {
   type NegotiationDemands,
 } from './negotiation.ts'
 import { basePlayerMarketValue, isRealStarValuation } from './pricing.ts'
-import { endSatisfactionMembership } from './satisfaction-game.ts'
+import { endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
@@ -745,6 +745,7 @@ export function submitPlayerContractStage(input: {
 
   game.roster.push(signed)
   ensureUniqueShirtNumbers(game.roster)
+  if (game.satisfaction) ensureSatisfaction(game)
   const myRep = repairLineup(game.roster, game.lineup)
   if (game.roster.length >= MIN_SQUAD && validateLineup(game.roster, myRep.lineup).valid) {
     game.lineup = myRep.lineup

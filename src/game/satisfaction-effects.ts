@@ -4,7 +4,7 @@
  * 规则（docs/player-satisfaction-design.md 第 19 节）：
  * - 只有满意度低于 55 的球员才进入快照；高满意度不获得额外战力。
  * - executionPenalty 最大 0.03，varianceBudget 最大 0.02，合计参数预算不超过 0.05。
- * - 随机浮动使用独立派生随机数，不消费比赛共享 RNG；默认关闭，仅消融实验/显式测试开启。
+ * - 随机浮动使用独立派生随机数，不消费比赛共享 RNG；默认与执行效应一同开启（可在测试/消融脚本中切换）。
  * - 旧快照没有 `satisfaction` 字段时逐位保持旧行为。
  */
 import type { MatchPlayerState } from './match/types.ts'
@@ -29,10 +29,10 @@ export type SatisfactionMatchEffect = {
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value))
 const round4 = (value: number): number => Math.round(value * 10_000) / 10_000
 
-let varianceEnabled = false
-let executionEnabled = false
+let varianceEnabled = true
+let executionEnabled = true
 
-/** Default off until the ablation thresholds are signed off; tests/script enable it explicitly. */
+/** Toggle for independent derived-RNG variance; enabled by default for scores below 55. */
 export function setSatisfactionVarianceEnabled(enabled: boolean): void {
   varianceEnabled = enabled
 }
@@ -41,7 +41,7 @@ export function satisfactionVarianceEnabled(): boolean {
   return varianceEnabled
 }
 
-/** Release switch for tactical execution; default off pending sign-off. */
+/** Release switch for tactical execution; enabled by default for scores below 55. */
 export function setSatisfactionExecutionEnabled(enabled: boolean): void {
   executionEnabled = enabled
 }

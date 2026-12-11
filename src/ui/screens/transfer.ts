@@ -36,6 +36,7 @@ import { traitEffectText } from '../../game/data/skill-effects.ts'
 import { traitNameOf } from '../../game/data/star-traits.ts'
 import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleChance, suggestedPrice, transferWindowOpen } from '../../game/market.ts'
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
+import { previewContractRenewal } from '../../game/wages.ts'
 import { boardEffectiveWageCap, isBoardBudgetActive, isBoardWageCapReplacedByFfp } from '../../game/board.ts'
 import { evaluateClubFfp } from '../../game/ffp.ts'
 import { isLocalFreeAgentAvailable } from '../../game/free-market.ts'
@@ -609,11 +610,14 @@ function offersTab(): string {
   const acceptBlocked = !!game.activeMatch || !transferWindowOpen(game)
   const acceptReason = game.activeMatch ? '比赛进行中，暂不能接受转会报价（可先拒绝或等比赛结束）' : !transferWindowOpen(game) ? '转会窗口已关闭' : ''
   const office = game.offerOfficeDialog
+  const officePlayer = office ? game.roster.find((item) => item.id === office.playerId) : undefined
+  const officeRenewPreview = officePlayer ? previewContractRenewal(game, officePlayer, undefined, { allowTransferRequest: true }) : null
+  const officeRenewBlocked = Boolean(officeRenewPreview && !officeRenewPreview.canRenew)
   const officePanel = office
     ? panel(`办公室留人面谈 · ${esc(office.playerName)}`, `
         <div class="banner warn">${icon('alert', 16)}<b>${esc(office.clubName)} 的高价报价（${office.amount.toLocaleString()}）已被你拒绝，${esc(office.playerName)} 来到办公室询问未来规划</b></div>
         <div class="toolbar" style="margin-top:8px;gap:8px;flex-wrap:wrap">
-          <button class="btn small primary" data-action="office-dialog-choice" data-choice="renew">加薪续约留队（前往合同页签字）</button>
+          <button class="btn small primary" data-action="office-dialog-choice" data-choice="renew"${officeRenewBlocked ? ` disabled title="${esc(officeRenewPreview?.reason ?? '当前合同已签满或无法续约')}"` : ''}>加薪续约留队（前往合同页签字）</button>
           <input type="number" class="compact" min="${office.amount}" step="1000" value="${ui.officeDialogAskingDraft || office.suggestedAsking}" data-office-asking aria-label="承诺放行心理标价">
           <button class="btn small" data-action="office-dialog-choice" data-choice="set-asking">承诺心理标价放行（零精力惩罚）</button>
           <button class="btn small ghost" data-action="office-dialog-choice" data-choice="hard-reject">强硬拒绝（触发 ${UNHAPPY_HOURS}h 短暂不满）</button>

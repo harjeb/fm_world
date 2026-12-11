@@ -34,7 +34,7 @@ import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
-import { WAGE_CAP } from '../src/game/wages.ts'
+import { WAGE_CAP, previewContractRenewal } from '../src/game/wages.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeSharedWorldNames, upgradeStarTraits } from '../src/game/names.ts'
 import { advanceSharedAccountSeason, advanceWorldSeason, buildOwnerlessTeams, catchUpExpandedDivision, createOwnerlessWorld, createWorldGameFromWorld, computeWorldTable, ensureWorldCalendar, ensureWorldHistoryDivisions, healInjuriesByMs, migrateLegacyExpandedTactics, ownerlessWorldFromClub, pickFreeClubForNewAccount, expandWorldConference, ensurePromotionPlayoff, reconcileWorldStars, repairInflatedContractWages, rolloverOwnerlessTeams, syncAllClubLiveTactics, syncClubLiveTactics, wageForPlayer, worldForClub, worldSlots, worldWageBill, type WorldForClubReadOnlyCache } from '../src/game/world.ts'
 import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickExpandedZoneClubs } from '../src/game/data/world-clubs.ts'
@@ -63,7 +63,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
-import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
@@ -3728,6 +3728,15 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       broadcast(account, source)
     } else if (result.withdrawn || result.stateChanged) {
       account.game.transferOffers = staged.transferOffers
+      account.game.offerCooldowns = staged.offerCooldowns
+      account.game.satisfaction = staged.satisfaction
+      account.game.satisfactionSeq = staged.satisfactionSeq
+      const stagedUnhappy = new Map(staged.roster.map((player) => [player.id, player.unhappy] as const))
+      for (const player of account.game.roster) {
+        const nextUnhappy = stagedUnhappy.get(player.id)
+        if (nextUnhappy) player.unhappy = nextUnhappy
+        else delete player.unhappy
+      }
       account.revision++
       account.lastUserRevision = account.revision
       account.updatedAt = now()
@@ -8749,6 +8758,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (knownClubPlayer.valuationSince !== undefined) player.valuationSince = knownClubPlayer.valuationSince
         else delete player.valuationSince
       }
+      let satisfactionRenewed = false
+      let contractRenewalCorrected = false
       for (const player of incomingGame.roster) {
         const known = account.game.roster.find((item) => item.id === player.id)
         // 联机比赛体能由已发布的服务器结果决定；旧页面不能把赛后体能恢复成赛前值。
@@ -8779,15 +8790,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (known.contract && player.contract) {
             if (isRetiringThisSeason(seasonNow, known)) {
               player.contract = structuredClone(known.contract)
+              contractRenewalCorrected = true
             } else {
               const renewed = (player.contract.renewals ?? 0) > (known.contract.renewals ?? 0)
               player.contract.releaseClause = known.contract.releaseClause
               player.contract.relegationReleaseClause = known.contract.relegationReleaseClause
               player.contract.promise = known.contract.promise
               if (renewed) {
-                player.contract.lastRenewedSeason = serverSeason()
-                player.contract.lastRenewedRound = worldRound()
-                applySatisfactionRenewal(incomingGame, player, `renew:${serverSeason()}:${worldRound()}:${player.id}:${player.contract.renewals ?? 1}`)
+                const requestedYears = Number.isSafeInteger(player.contract.expiresSeason)
+                  ? player.contract.expiresSeason - serverSeason()
+                  : undefined
+                const preview = previewContractRenewal(account.game, known, requestedYears)
+                const wageCheck = preview.canRenew && preview.validYears
+                  ? checkWageCapForRenewal(account.game, known.id, preview.demandedWage)
+                  : { ok: false }
+                if (!preview.canRenew || !preview.validYears || !wageCheck.ok) {
+                  player.contract = structuredClone(known.contract)
+                  contractRenewalCorrected = true
+                } else {
+                  if (player.contract.wage !== preview.demandedWage || player.contract.expiresSeason !== preview.nextExpiresSeason) {
+                    contractRenewalCorrected = true
+                  }
+                  player.contract.wage = preview.demandedWage
+                  player.contract.expiresSeason = preview.nextExpiresSeason
+                  player.contract.renewals = (known.contract.renewals ?? 0) + 1
+                  player.contract.lastRenewedSeason = serverSeason()
+                  player.contract.lastRenewedRound = worldRound()
+                  if (applySatisfactionRenewal(incomingGame, player, `renew:${serverSeason()}:${worldRound()}:${player.id}:${player.contract.renewals}`)) {
+                    satisfactionRenewed = true
+                  }
+                }
               } else {
                 player.contract.lastRenewedSeason = known.contract.lastRenewedSeason
                 player.contract.lastRenewedRound = known.contract.lastRenewedRound
@@ -8848,7 +8880,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         updatedAt: account.updatedAt,
         ...(slimPut ? { baseRevision, patchComplete: !missedServerRevision, patch: { ...(playerPatch ? { players: playerPatch } : {}), trainingPoints: account.game.trainingPoints ?? 0 } } : {}),
         ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored || imprintsRestored ||
-          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ? { resync: true } : {}),
+          legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ||
+          satisfactionRenewed || contractRenewalCorrected ? { resync: true } : {}),
       })
       })
       return
