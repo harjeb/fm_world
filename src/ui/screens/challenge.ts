@@ -84,7 +84,7 @@ function renderFriendly(): string {
       const best = [...team.players].sort((a, b) => playerCA(b) - playerCA(a))
       const rank = ratings.get(team.id) ?? ('lineup' in team && team.lineup ? lineupRating(team.players, team.lineup) : undefined)
       const formationId = 'lineup' in team && team.lineup ? team.lineup.formationId : team.formationId
-      return `<tr><td>${clubName(team.id)}</td><td>${formationId}</td><td>${esc(aiTeamTacticLabel(team))}</td><td>${starRating(team.strength, '球队实力')}</td><td class="num strong">${rank ? Math.round(rank) : '约战后再看'}</td><td>${best.slice(0, 3).map((p) => esc(p.name)).join('、')}</td><td><button class="btn small" data-action="start-world-challenge" data-team="${esc(team.id)}" ${game.activeMatch ? 'disabled' : ''}>约战</button></td></tr>`
+      return `<tr><td>${clubName(team.id)}</td><td>${formationId}</td><td>${esc(aiTeamTacticLabel(team))}</td><td>${starRating(team.strength, '球队实力')}</td><td class="num strong">${rank ? Math.round(rank) : '约战后再看'}</td><td>${best.slice(0, 3).map((p) => esc(p.name)).join('、')}</td><td><button class="btn small" data-action="start-world-challenge" data-team="${esc(team.id)}" ${game.activeMatch || ui.completing ? 'disabled' : ''}>约战</button></td></tr>`
     }).join('')}</tbody></table></div>`, { flush: true })}${recordsPanel(game.challengeHistory.filter((record) => !record.mode || record.mode === 'friendly'))}</div>`
 }
 

@@ -530,4 +530,242 @@ describe('联机直播同步与版本一致性防护', () => {
     expect(serverAfterPeak.game.activeMatch).toBeUndefined()
     expect(serverAfterPeak.game.challengeHistory.some((r) => r.id === peakRec!.id)).toBe(true)
   }, 60_000)
+
+  it('后台培养 POST 在途期间跳过挑战，不复活 activeMatch 且不撞 409（含 patchComplete=false）', async () => {
+    vi.resetModules()
+    const store = new Map<string, string>([['fm-online-token', 'tok-batch-skip-race']])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    })
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    class MockEventSource {
+      onmessage: ((event: { data: string }) => void) | null = null
+      onopen: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(_url: string) {}
+      close() {}
+    }
+    vi.stubGlobal('EventSource', MockEventSource)
+
+    const { createInitialGame, saveGame } = await import('../src/game/state.ts')
+    const { finishMatch, restoreActiveEngine, startSingleChallenge } = await import('../src/game/actions.ts')
+    const baseGame = createInitialGame(77)
+    const playerId = baseGame.roster[0]!.id
+    const withActive = structuredClone(baseGame)
+    expect(startSingleChallenge(withActive, baseGame.aiTeams[0]!.id, 4_000_000).ok).toBe(true)
+    const afterSkip = structuredClone(withActive)
+    const engine = restoreActiveEngine(afterSkip)!
+    engine.simulate()
+    const record = finishMatch(afterSkip, engine, 4_001_000, false)
+    expect(record).toBeTruthy()
+    expect(afterSkip.activeMatch).toBeUndefined()
+
+    let releaseTrainingPost!: (response: Response) => void
+    const callOrder: string[] = []
+    const putBaseRevisions: number[] = []
+    let serverRev = 20
+    let serverGame: GameState = structuredClone(withActive)
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/training/start' && init?.method === 'POST') {
+        callOrder.push('post-start')
+        return new Promise<Response>((resolve) => { releaseTrainingPost = resolve })
+      }
+      if (url === '/api/game' && init?.method === 'PUT') {
+        callOrder.push('put')
+        const body = JSON.parse(String(init.body)) as { game: GameState; baseRevision: number }
+        putBaseRevisions.push(body.baseRevision)
+        if (body.baseRevision !== serverRev) {
+          return Response.json({ error: '存档已在另一设备更新', revision: serverRev, game: serverGame }, { status: 409 })
+        }
+        serverRev++
+        serverGame = structuredClone(body.game)
+        return Response.json({ ok: true, revision: serverRev, baseRevision: body.baseRevision, updatedAt: Date.now(), patchComplete: true })
+      }
+      if (url === '/api/game') {
+        callOrder.push('get')
+        return Response.json({ user: { id: 'u1', username: 'u1' }, game: serverGame, revision: serverRev })
+      }
+      return Response.json({})
+    }))
+
+    const online = await import('../src/online.ts')
+    const received: GameState[] = []
+    online.setRemoteGameHandler((g) => received.push(structuredClone(g)))
+    await online.initOnline()
+    expect(online.onlineState.revision).toBe(20)
+
+    // 1. 后台批量培养发出 /api/training/start（在途，此时服务端仍处于 activeMatch）
+    const trainingPromise = online.startBatchTrainingRoundOnline(playerId, [], 0, () => true)
+    await vi.waitFor(() => expect(releaseTrainingPost).toBeDefined())
+
+    // 2. 在 POST 尚未回包时，玩家点击「跳过到终场」立即排队 0ms 保存（activeMatch = undefined）
+    saveGame(afterSkip, 0)
+    const flushPromise = online.flushOnlineNow()
+    await Promise.resolve()
+    // PUT 必须等待在途 POST，绝不能拿旧 baseRevision=20 抢跑撞 409
+    expect(callOrder).toEqual(['get', 'post-start'])
+
+    // 3. POST 回包（模拟 patchComplete=false 的世界投影领先场景，仍携带 training 增量补丁）
+    serverRev = 22
+    const startedSession = { playerId, seed: 99, startedAt: 4_000_500, action: 0, completed: false, mode: 'drill' as const }
+    serverGame.training[playerId] = startedSession as never
+    releaseTrainingPost(Response.json({
+      ok: true,
+      revision: 22,
+      baseRevision: 20,
+      patchComplete: false,
+      patch: { training: { [playerId]: startedSession }, trainingPoints: 5 },
+    }))
+    await trainingPromise
+    await flushPromise
+
+    // 期间每一次推送给 UI 的状态都不允许复活 activeMatch，且 PUT 使用推进后的 baseRevision=22 成功落盘
+    expect(received.length).toBeGreaterThan(0)
+    expect(received.every((g) => g.activeMatch === undefined)).toBe(true)
+    expect(putBaseRevisions).toEqual([22])
+    expect(online.onlineState.error).toBe('')
+    expect(serverGame.activeMatch).toBeUndefined()
+    expect(serverGame.training[playerId]).toMatchObject({ playerId, seed: 99 })
+    expect(serverGame.challengeHistory.some((r) => r.id === record!.id)).toBe(true)
+  })
+
+  it('挑战战报满 40 条裁减旧巅峰记录后，携带失效 detailDeferred 摘要跳过挑战不再触发 409 回滚', async () => {
+    await loadPveContent()
+    const dataDir = makeDir('fm-peak-prune-')
+    const clock = Date.UTC(2026, 10, 14, 3)
+    const srv = createAppServer({ dataDir, tickMs: 0, now: () => clock })
+    apps.add(srv)
+    await new Promise<void>((resolve) => srv.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(srv.server.address() as AddressInfo).port}`
+
+    const reg = await (await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'peak_prune_user', password: 'secret123' }),
+    })).json() as { token: string; game: GameState; revision: number }
+    const auth = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+
+    const startRes = await fetch(`${base}/api/peak/start`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ stage: 1 }),
+    })
+    expect(startRes.status).toBe(200)
+    const started = await startRes.json() as { game: GameState; revision: number }
+    expect(started.game.activeMatch).toBeDefined()
+
+    const { finishMatch, restoreActiveEngine } = await import('../src/game/actions.ts')
+    const finished = structuredClone(started.game)
+    const eng = restoreActiveEngine(finished)!
+    eng.simulate()
+    const rec = finishMatch(finished, eng, clock + 1000, false)
+    expect(rec).toBeTruthy()
+    expect(finished.activeMatch).toBeUndefined()
+
+    // 模拟客户端缓存里仍保留一条已被服务端 40 条上限裁减掉的旧巅峰延迟摘要
+    finished.challengeHistory.push({
+      id: 'm-peak-v2-old-pruned-C',
+      createdAt: clock - 999_999,
+      mode: 'peak',
+      detailDeferred: true,
+    } as never)
+
+    const putRes = await fetch(`${base}/api/game`, {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({ game: finished, baseRevision: started.revision }),
+    })
+    expect(putRes.status).toBe(200)
+
+    const latest = await (await fetch(`${base}/api/game`, { headers: auth })).json() as { game: GameState }
+    expect(latest.game.activeMatch).toBeUndefined()
+    expect(latest.game.challengeHistory.some((r) => r.id === rec!.id)).toBe(true)
+    expect(latest.game.challengeHistory.some((r) => r.id === 'm-peak-v2-old-pruned-C')).toBe(false)
+  }, 60_000)
+
+  it('SSE 重连同版本时不为非预模拟挑战赛补推 activeMatch，且真实 409 回滚复活挑战时会通知页面提示', async () => {
+    await loadPveContent()
+    const dataDir = makeDir('fm-sse-challenge-')
+    const clock = Date.UTC(2026, 10, 14, 4)
+    const srv = createAppServer({ dataDir, tickMs: 0, now: () => clock })
+    apps.add(srv)
+    await new Promise<void>((resolve) => srv.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(srv.server.address() as AddressInfo).port}`
+
+    const reg = await (await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sse_chal_user', password: 'secret123' }),
+    })).json() as { token: string }
+    const auth = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
+    const started = await (await fetch(`${base}/api/peak/start`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ stage: 1 }),
+    })).json() as { game: GameState; revision: number }
+    expect(started.game.activeMatch?.preplayed).toBeFalsy()
+
+    const ctrl = new AbortController()
+    const sseRes = await fetch(
+      `${base}/api/events?token=${reg.token}&client=chal-reconn&lazyCup=1&slim=1&delta=1&sinceRevision=${started.revision}&hasLive=0`,
+      { signal: ctrl.signal },
+    )
+    expect(sseRes.status).toBe(200)
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let raw = ''
+    while (!raw.includes('data: ') || !raw.slice(raw.indexOf('data: ')).includes('\n\n')) {
+      const { value, done } = await reader.read()
+      if (done) break
+      raw += decoder.decode(value, { stream: true })
+    }
+    ctrl.abort()
+    const firstDataLine = raw.split('\n').find((line) => line.startsWith('data: '))
+    expect(firstDataLine).toBeDefined()
+    const payload = JSON.parse(firstDataLine!.slice(6)) as { type: string; patch?: Record<string, unknown> }
+    expect(payload.type).toBe('state-sync')
+    expect(payload.patch).toBeUndefined()
+
+    // 验证真实 409 回滚复活挑战赛时，remoteGameHandler 会收到明确提示而不是静默回滚
+    vi.resetModules()
+    const store = new Map<string, string>([['fm-online-token', 'tok-conflict-notice']])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    })
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    class MockEventSource {
+      onmessage: ((event: { data: string }) => void) | null = null
+      onopen: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(_url: string) {}
+      close() {}
+    }
+    vi.stubGlobal('EventSource', MockEventSource)
+
+    const { saveGame } = await import('../src/game/state.ts')
+    const skipped = structuredClone(started.game)
+    skipped.activeMatch = undefined
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/game' && init?.method === 'PUT') {
+        return Response.json({ error: '存档已在另一设备更新', revision: started.revision + 1, game: started.game }, { status: 409 })
+      }
+      if (url === '/api/game') {
+        return Response.json({ user: { id: 'u1', username: 'u1' }, game: started.game, revision: started.revision })
+      }
+      return Response.json({})
+    }))
+
+    const online = await import('../src/online.ts')
+    const notices: (string | undefined)[] = []
+    online.setRemoteGameHandler((_g, notice) => notices.push(notice))
+    await online.initOnline()
+    saveGame(skipped, 0)
+    await online.flushOnlineNow()
+    expect(notices.at(-1)).toContain('本场挑战结果未能保存')
+  }, 60_000)
 })

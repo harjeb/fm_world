@@ -7923,7 +7923,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const digest = digestGameSections(projected, fastSectionTokens(account, client.slim))
         client.lastRevision = rev
         client.lastDigest = digest
-        if (projected.activeMatch && (hasLiveParam === '0' || liveShoutsMismatch || liveTraceMismatch)) {
+        if (projected.activeMatch?.preplayed && (hasLiveParam === '0' || liveShoutsMismatch || liveTraceMismatch)) {
           await client.sink.writeEventAsync(
             rev,
             { type: 'state-patch', baseRevision: rev, revision: rev, clubCoaches: coaches, serverTime, ...buildField, patch: { activeMatch: projected.activeMatch } },
