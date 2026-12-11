@@ -1,7 +1,13 @@
 import type { AITeam, Fixture, GameState, MatchContext, MatchRecord, SeasonState, SeasonTableRow } from './types.ts'
 import { splitSeed } from './rng.ts'
 import { buildMatchEngineForGame, createMatchRecord, fixtureScorers, preparePlayerMatch, simulateAIvsAIState } from './match/setup.ts'
-import { homeWeatherProtection, seasonMatchEnvironment } from './match/environment.ts'
+import {
+  effectiveTemperatureConditionScale,
+  homeWeatherProtection,
+  matchEnvironmentPhysics,
+  seasonMatchEnvironment,
+  type MatchEnvironment,
+} from './match/environment.ts'
 import type { GameEngine } from './pes/engine.ts'
 import { ENERGY_RECOVERY_PER_GAME_DAY } from './training.ts'
 import { RECENT_MATCHES } from './transfer-rules.ts'
@@ -519,16 +525,21 @@ function recordAppearances(game: GameState, homeId: string, awayId: string, stat
   }
 }
 
-function applyMatchConditions(
+export function applyMatchConditions(
   game: GameState,
   stats: MatchRecord['playerStats'],
-  teams?: readonly [{ matchPlan?: MatchPlanId; planConditionFactor?: number }, { matchPlan?: MatchPlanId; planConditionFactor?: number }],
+  teams?: readonly [
+    { matchPlan?: MatchPlanId; planConditionFactor?: number; weatherStage?: number; weatherHomeAdvantage?: boolean },
+    { matchPlan?: MatchPlanId; planConditionFactor?: number; weatherStage?: number; weatherHomeAdvantage?: boolean },
+  ],
+  environment?: MatchEnvironment | null,
 ): void {
   const all = new Map<string, { condition: number }>()
   for (const player of game.roster) all.set(player.id, player)
   for (const team of game.aiTeams) for (const player of team.players) all.set(player.id, player)
-  const homeFactor = effectiveMatchConditionFactor(teams?.[0])
-  const awayFactor = effectiveMatchConditionFactor(teams?.[1])
+  const envCondBase = matchEnvironmentPhysics(environment).conditionLossScale
+  const homeFactor = effectiveMatchConditionFactor(teams?.[0]) * effectiveTemperatureConditionScale(envCondBase, teams?.[0]?.weatherStage, !!teams?.[0]?.weatherHomeAdvantage)
+  const awayFactor = effectiveMatchConditionFactor(teams?.[1]) * effectiveTemperatureConditionScale(envCondBase, teams?.[1]?.weatherStage, !!teams?.[1]?.weatherHomeAdvantage)
   for (const stat of stats) {
     const id = stat.sourceId ?? stat.playerId.split(':').slice(1).join(':')
     const player = all.get(id)
@@ -619,7 +630,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
       playerStats: record.playerStats,
     }))
   }
-  applyMatchConditions(game, record.playerStats, state.teams)
+  applyMatchConditions(game, record.playerStats, state.teams, state.environment)
   recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
   ensureSatisfaction(game)
   settleSatisfactionForOfficialMatch(game, {
@@ -727,7 +738,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       }))
     }
     recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
-    applyMatchConditions(game, record.playerStats, state.teams)
+    applyMatchConditions(game, record.playerStats, state.teams, state.environment)
     recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
   }
   updateSeasonTable(game)
@@ -1057,7 +1068,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
   // 只有联赛扣体能：挑战里的比赛（友谊赛、单场挑战、世界挑战）都不扣。
-  if (active.context.isLeague) applyMatchConditions(game, record.playerStats, state.teams)
+  if (active.context.isLeague) applyMatchConditions(game, record.playerStats, state.teams, state.environment)
   if (active.context.isLeague) {
     const home = active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId
     recordAppearances(game, home, home === PLAYER_TEAM_ID ? active.context.opponentId : PLAYER_TEAM_ID, record.playerStats)

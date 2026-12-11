@@ -26,7 +26,8 @@ import {
 } from './negotiation.ts'
 import { basePlayerMarketValue, isRealStarValuation } from './pricing.ts'
 import { endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
-import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { ensureClubShirtNumbers } from './shirt-numbers.ts'
+import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
 import { recordTransfer } from './transfer-news.ts'
@@ -714,6 +715,7 @@ export function submitPlayerContractStage(input: {
     if (worldClub) worldClub.starPlayerIds = worldClub.starPlayerIds.filter(id => id !== player.id)
 
     for (const swapP of evaluated.acceptedSwaps) {
+      archiveDepartingLegend(game, swapP, 'departed', now)
       breakYouthLoyalty(swapP)
       game.roster = game.roster.filter(item => item.id !== swapP.id)
       endSatisfactionMembership(game, swapP.id)
@@ -744,7 +746,7 @@ export function submitPlayerContractStage(input: {
   }
 
   game.roster.push(signed)
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   if (game.satisfaction) ensureSatisfaction(game)
   const myRep = repairLineup(game.roster, game.lineup)
   if (game.roster.length >= MIN_SQUAD && validateLineup(game.roster, myRep.lineup).valid) {

@@ -1,6 +1,7 @@
 import { type AITeam, type GameState, type Player } from './types.ts'
 import { economyOf } from './economy.ts'
-import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { ensureClubShirtNumbers } from './shirt-numbers.ts'
+import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { primaryPosition } from './ai-club.ts'
 import { caOf } from './ca.ts'
@@ -126,7 +127,7 @@ export function joinRoster(game: GameState, player: Player, acquiredFee?: number
   }
   stampValuationSince(game, player)
   game.roster.push(player)
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   assignContract(game, player, answers)
   if (game.satisfaction) ensureSatisfaction(game)
 }
@@ -548,7 +549,7 @@ export function cancelListing(game: GameState, playerId: string): MarketOutcome 
   if (listing.player.contract) listing.player.contract.clubId = 'player'
   else assignContract(game, listing.player)
   game.roster.push(listing.player)
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   return { ok: true }
 }
 
@@ -587,6 +588,7 @@ export function settleMarket(game: GameState, round: number): number {
   creditTransferSale(game, proceeds)
   // 卖出去就是卖出去：他练出来的卡全部销毁，人回到原始属性，买回来也是白板，且永久失去忠臣青训资格。
   for (const listing of sold) {
+    archiveDepartingLegend(game, listing.player, 'departed')
     creditFfpRecycledCap(game, listing.player)
     endSatisfactionMembership(game, listing.player.id)
     recordTransfer(game, listing.player, '市场买家', listing.price, 'listing', game.clubName)
@@ -670,6 +672,7 @@ export function releasePlayer(game: GameState, playerId: string): MarketOutcome 
   const roster = game.roster.filter((item) => item.id !== playerId)
   const repaired = repairLineup(roster, game.lineup)
   if (!validateLineup(roster, repaired.lineup).valid) return fail('解约后无法组成合法阵容')
+  archiveDepartingLegend(game, player, 'departed')
   game.roster = roster
   game.lineup = repaired.lineup
   endSatisfactionMembership(game, playerId)

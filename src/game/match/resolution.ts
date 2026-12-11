@@ -30,6 +30,7 @@ import { halfTurnAt, halfTurnReceiveBonus, touchlineLockAt } from './style-impri
 import type { MatchPlayerState, MatchSide, MatchTeamState } from './types.ts'
 import { satisfactionProbability } from '../satisfaction-effects.ts'
 import {
+  effectiveTemperatureInjuryScale,
   effectiveWeatherKeeperCatchDelta,
   effectiveWeatherReceptionScale,
   matchEnvironmentPhysics,
@@ -1592,9 +1593,16 @@ export class SettlementKernel {
     const baseAfterPrevention = player.skills.includes('injury_prevention')
       ? baseRisk - (baseRisk - injuryRisk(prone, fatigue, true)) * skillTierMultiplier(player, 'injury_prevention')
       : baseRisk
+    const team = this.ratings.teamOf?.(player.side)
+    const tempInjury = effectiveTemperatureInjuryScale(
+      matchEnvironmentPhysics(this.hooks.environment).injuryScale,
+      team?.weatherStage,
+      !!team?.weatherHomeAdvantage,
+    )
     const risk = baseAfterPrevention
       * (injuryTrait?.kind === 'injury' ? 1 - injuryTrait.risk / 100 : 1)
-      * injuryRiskScale(player, this.ratings.teamOf?.(player.side), contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
+      * injuryRiskScale(player, team, contact, this.hooks.legacyRules, (p, id, cond, app) => this.hooks.markSkill(p, id, cond, app))
+      * tempInjury
     return { personId, risk }
   }
 

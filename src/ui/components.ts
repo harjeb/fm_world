@@ -27,7 +27,7 @@ import { clubCupHonorsFor } from '../game/season-cups.ts'
 import { worldTransferTeams } from '../game/world.ts'
 import { latestRoundRankChanges } from '../game/standings-history.ts'
 import { isOnlineMode, marketState, onlineState, publicWorld, publicCosmeticsFor, serverNow } from '../online.ts'
-import type { MatchEnvironment } from '../game/match/environment.ts'
+import { formatTemperatureText, hasTemperatureEffect, temperatureBandOf, type MatchEnvironment } from '../game/match/environment.ts'
 import { officialEnvironmentHint, officialWindFromText, officialWindTowardText } from '../game/match/official-environment.ts'
 import { WIND_DIRECTIONS } from '../game/penalty/environment.ts'
 import { environmentCompactLabel, environmentTooltip, esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
@@ -1319,13 +1319,35 @@ function windGlyphSvg(environment: MatchEnvironment): string {
   </svg><span class="nm-env-speed${gale ? ' is-gale' : ''}">${speed}<small>m/s</small></span>`
 }
 
-/** 总览「下一轮预告」专用的图案化环境预报条（天气图标 + 场地纹理图标 + 风向风速罗盘，悬停/点按展开完整说明）。 */
+function temperatureGlyphSvg(temperature: number): string {
+  const t = Math.round(temperature)
+  const band = temperatureBandOf(t)
+  const color = band === 'freezing' ? '#60a5fa'
+    : band === 'cold' ? '#38bdf8'
+      : band === 'mild' ? '#4ade80'
+        : band === 'hot' ? '#fbbf24' : '#f43f5e'
+  // 液柱顶端 y 坐标：严寒最低(13.8)，酷暑最高(5.6)
+  const fillTop = band === 'freezing' ? 13.8
+    : band === 'cold' ? 12.0
+      : band === 'mild' ? 9.8
+        : band === 'hot' ? 7.6 : 5.6
+  return `<svg class="nm-env-svg nm-env-thermo" width="18" height="20" viewBox="0 0 20 24" aria-hidden="true">
+    <path d="M10 3.2a2.6 2.6 0 0 0-2.6 2.6v7.4a4.4 4.4 0 1 0 5.2 0V5.8A2.6 2.6 0 0 0 10 3.2Z" fill="rgba(148,163,184,0.14)" stroke="currentColor" stroke-width="1.35" opacity="0.72"/>
+    <line x1="10" y1="15.4" x2="10" y2="${fillTop}" stroke="${color}" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="10" cy="16.6" r="2.4" fill="${color}"/>
+  </svg><span class="nm-env-temp is-${band}">${t}<small>°C</small></span>`
+}
+
+/** 总览「下一轮预告」专用的图案化环境预报条（天气图标 + 场地纹理图标 + 风向风速罗盘 + S6+ 温度计，悬停/点按展开完整说明）。 */
 export function environmentVisualBadge(environment?: MatchEnvironment | null): string {
   if (!environment) return ''
   const isAfterRainMud = environment.weather === 'clear' && environment.surface === 'mud'
   const windy = environment.windSpeed > 0.1
   const gale = environment.windSpeed >= 10
-  const anomaly = environment.weather !== 'clear' || environment.surface !== 'grass' || windy
+  const hasTemp = typeof environment.temperature === 'number' && Number.isFinite(environment.temperature)
+  const tempBand = hasTemp ? temperatureBandOf(environment.temperature) : 'mild'
+  const tempAnomaly = hasTemperatureEffect(environment)
+  const anomaly = environment.weather !== 'clear' || environment.surface !== 'grass' || windy || tempAnomaly
   const weatherText = isAfterRainMud
     ? '雨后转晴'
     : environment.weather === 'clear' ? '晴天'
@@ -1337,19 +1359,23 @@ export function environmentVisualBadge(environment?: MatchEnvironment | null): s
   const windText = windy
     ? `${officialWindFromText(environment)} · ${officialWindTowardText(environment)}`
     : '无风 · 球路不受风影响'
-  const tipBody = `天气：${weatherText}\n场地：${surfaceText}\n风况：${windText}\n说明：${officialEnvironmentHint(environment)}`
-  const tone = environment.weather === 'sandstorm' || environment.surface === 'mud' || environment.surface === 'sand' || gale
+  const tempLine = hasTemp ? `\n气温：${formatTemperatureText(environment.temperature)}` : ''
+  const tipBody = `天气：${weatherText}${tempLine}\n场地：${surfaceText}\n风况：${windText}\n说明：${officialEnvironmentHint(environment)}`
+  const tone = environment.weather === 'sandstorm' || environment.surface === 'mud' || environment.surface === 'sand' || gale || tempBand === 'scorching' || tempBand === 'freezing'
     ? 'warn'
-    : environment.weather === 'rain' || environment.weather === 'snow' || windy
+    : environment.weather === 'rain' || environment.weather === 'snow' || windy || tempBand === 'hot' || tempBand === 'cold'
       ? 'info'
       : 'good'
   const visualWeather = isAfterRainMud ? 'after-rain' : environment.weather
-  return `<div class="nm-env${anomaly ? ' is-anomaly' : ''}${gale ? ' is-gale' : ''}" data-weather="${esc(visualWeather)}" data-surface="${esc(environment.surface)}" ${tipAttrs('下一轮球场环境', tipBody, { tone, badge: anomaly ? '异常环境' : '标准环境' })}>
+  const tempPart = hasTemp
+    ? `<i class="nm-env-sep" aria-hidden="true"></i><span class="nm-env-item nm-env-temperature">${temperatureGlyphSvg(environment.temperature!)}</span>`
+    : ''
+  return `<div class="nm-env${anomaly ? ' is-anomaly' : ''}${gale ? ' is-gale' : ''}" data-weather="${esc(visualWeather)}" data-surface="${esc(environment.surface)}"${hasTemp ? ` data-temp="${esc(tempBand)}"` : ''} ${tipAttrs('下一轮球场环境', tipBody, { tone, badge: anomaly ? '异常环境' : '标准环境' })}>
     <span class="nm-env-item nm-env-weather">${weatherGlyphSvg(environment)}</span>
     <i class="nm-env-sep" aria-hidden="true"></i>
     <span class="nm-env-item nm-env-surface">${surfaceGlyphSvg(environment.surface)}</span>
     <i class="nm-env-sep" aria-hidden="true"></i>
-    <span class="nm-env-item nm-env-wind">${windGlyphSvg(environment)}</span>
+    <span class="nm-env-item nm-env-wind">${windGlyphSvg(environment)}</span>${tempPart}
   </div>`
 }
 

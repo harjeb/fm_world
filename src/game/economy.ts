@@ -288,6 +288,11 @@ export function weatherFacilityWindMitigation(weatherStage?: number): number {
   return 0.10 + ((clamped - minStage) / (MAX_FACILITY_STAGE - minStage)) * 0.35
 }
 
+/** 全天候训练基地提供的极端温度（高耗体 / 低温降速 / 极温伤病）减免（LV2 / 6 阶段起 10% → 25 阶段 50%）。 */
+export function weatherFacilityTemperatureMitigation(weatherStage?: number): number {
+  return weatherFacilityWeatherMitigation(weatherStage)
+}
+
 /**
  * 全天候训练基地提供的「主场专属环境适应加深」（仅联赛/杯赛主队生效，与基础减免乘法叠加，客队不享受）：
  * - LV4（16–20 阶段）：+15%；

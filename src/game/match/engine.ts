@@ -53,6 +53,8 @@ import {
   type RoutineSide,
 } from '../set-piece-routines.ts'
 import {
+  effectiveTemperatureMoveScale,
+  effectiveTemperatureStaminaScale,
   effectiveWeatherWindScale,
   matchEnvironmentPhysics,
   matchEnvironmentWindForHalf,
@@ -884,6 +886,23 @@ export class MatchEngine {
     return playerEnvironmentStartScale(physics.playerStartScale, this.state.environment!.surface, player, team.weatherStage, !!team.weatherHomeAdvantage)
   }
 
+  private temperatureStaminaScale(player: MatchPlayerState): number {
+    const physics = matchEnvironmentPhysics(this.state.environment)
+    if (physics.staminaDrainScale <= 1) return 1
+    const team = this.getTeam(player.side)
+    return effectiveTemperatureStaminaScale(physics.staminaDrainScale, team.weatherStage, !!team.weatherHomeAdvantage)
+  }
+
+  private temperatureMoveScales(player: MatchPlayerState): { pace: number; accel: number } {
+    const physics = matchEnvironmentPhysics(this.state.environment)
+    if (physics.paceScale >= 1 && physics.accelScale >= 1) return { pace: 1, accel: 1 }
+    const team = this.getTeam(player.side)
+    return {
+      pace: effectiveTemperatureMoveScale(physics.paceScale, team.weatherStage, !!team.weatherHomeAdvantage),
+      accel: effectiveTemperatureMoveScale(physics.accelScale, team.weatherStage, !!team.weatherHomeAdvantage),
+    }
+  }
+
   private motionProfileFor(player: MatchPlayerState): MotionProfile {
     // 用整数百分位做键：缓存连同 profile 一起存档，读档后不会在动作中途重算。
     const staminaKey = Math.round((player.stamina / Math.max(1, player.maxStamina)) * 100)
@@ -891,9 +910,10 @@ export class MatchEngine {
     const cached = this.state.motionProfiles[player.id]
     if (cached && cached.stamina === staminaKey) return cached.profile
     const scale = this.environmentStartScale(player)
+    const tempMove = this.temperatureMoveScales(player)
     const profile = motionProfileOf({
-      speed: this.eff(player, 'speed'),
-      acceleration: this.eff(player, 'acceleration', { wide: wideZone(player) }) * scale,
+      speed: this.eff(player, 'speed') * tempMove.pace,
+      acceleration: this.eff(player, 'acceleration', { wide: wideZone(player) }) * scale * tempMove.accel,
       agility: this.eff(player, 'agility'),
       stamina: staminaKey / 100,
     })
@@ -961,7 +981,7 @@ export class MatchEngine {
         const endurance = this.eff(player, 'endurance')
         const enduranceFactor = 0.7 + endurance / 180
         const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0)
-        let drain = (moved * 0.028 + 0.018 * (dt / 4.1)) * pressIntensity * this.staminaFactor(player) / enduranceFactor
+        let drain = (moved * 0.028 + 0.018 * (dt / 4.1)) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
         if (!this.legacyRules) drain *= 0.77
         if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
         if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
@@ -1818,7 +1838,7 @@ export class MatchEngine {
       const endurance = this.eff(player, 'endurance')
       const enduranceFactor = 0.7 + endurance / 180
       const pressIntensity = 1 + (player.side === opp.side ? PRESS_LEVEL[opp.tactics.press] * 0.08 : 0) + (player.role === 'cm_destroyer' ? 0.06 : 0)
-      let drain = (move * 0.028 + 0.018) * pressIntensity * this.staminaFactor(player) / enduranceFactor
+      let drain = (move * 0.028 + 0.018) * pressIntensity * this.staminaFactor(player) * this.temperatureStaminaScale(player) / enduranceFactor
       if (!this.legacyRules) drain *= 0.77 // 更密集的动作不应使终场体力按步数额外翻倍。
       if (player.skills.includes('iron_lung')) drain *= 1 - (0.05 + (skillTierMultiplier(player, 'iron_lung') - 1) * 0.25)
       if (this.state.rebalanceV2 && player.skills.includes('injury_prevention')) drain *= Math.max(0.85, 1 - 0.04 * skillTierMultiplier(player, 'injury_prevention'))
@@ -2742,7 +2762,7 @@ export class MatchEngine {
     const accel = this.eff(player, 'acceleration')
     let maxSpeed = 5.4 + 3.2 * (speed / 100) + 0.3 * (accel / 100)
     if (player.role === 'st_runner' || player.role === 'w_winger') maxSpeed += 0.3
-    maxSpeed *= this.environmentStartScale(player)
+    maxSpeed *= this.environmentStartScale(player) * this.temperatureMoveScales(player).pace
     const cap = maxSpeed * time * (0.75 + 0.25 * ratio)
     const dx = x - player.x
     const dy = y - player.y
@@ -2753,7 +2773,7 @@ export class MatchEngine {
     player.y = clamp(player.y + (dy / dist) * move, 2, PITCH_WIDTH - 2)
     player.stats.distance += move
     this.state.stats[player.side].distance += move
-    player.stamina = Math.max(0, player.stamina - move * 0.03 * this.staminaFactor(player))
+    player.stamina = Math.max(0, player.stamina - move * 0.03 * this.staminaFactor(player) * this.temperatureStaminaScale(player))
     player.stats.staminaLeft = Math.round(player.stamina / Math.max(1, player.maxStamina) * 100)
     return move
   }

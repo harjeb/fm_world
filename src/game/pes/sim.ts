@@ -44,6 +44,8 @@ import {
   type TacticsParams,
 } from './tactics.ts'
 import {
+  effectiveTemperatureMoveScale,
+  effectiveTemperatureStaminaScale,
   effectiveWeatherReceptionScale,
   effectiveWeatherWindScale,
   isStandardMatchEnvironment,
@@ -600,8 +602,10 @@ export class PesMatch {
 
   private maxSpeed(p: PesPlayer): number {
     const base = 5.0 + p.ab.pace * 3.6 // 5.0 ~ 8.6 m/s
-    // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免；草皮为 1。
-    return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p)
+    // 场地（泥/沙/雪）让起步更吃力，场地适应技能按档位减免；低温再折减跑动极速（受全天候基地减免）。
+    const team = this.teams[p.ti]
+    const tempPace = effectiveTemperatureMoveScale(this.envPhysics.paceScale, team?.weatherStage, !!team?.weatherHomeAdvantage)
+    return base * (0.78 + 0.22 * p.stamina) * this.environmentScale(p) * tempPace
   }
 
   /** 场地适应：环境起步惩罚 × 球员适应技能减免 × 俱乐部全天候基地 × 主场适应加深；标准草皮返回 1。 */
@@ -626,7 +630,10 @@ export class PesMatch {
 
   private maxAccel(p: PesPlayer): number {
     // simV2 拉开爆发力（acceleration+agility）梯度：高爆发起速/变向明显更快，低爆发重型球员起步更沉
-    return this.v2 ? (2.8 + p.ab.accel * 5.6) : (3.5 + p.ab.accel * 4.5) // v1: 3.5~8.0, v2: 2.8~8.4 m/s²
+    const base = this.v2 ? (2.8 + p.ab.accel * 5.6) : (3.5 + p.ab.accel * 4.5) // v1: 3.5~8.0, v2: 2.8~8.4 m/s²
+    const team = this.teams[p.ti]
+    const tempAccel = effectiveTemperatureMoveScale(this.envPhysics.accelScale, team?.weatherStage, !!team?.weatherHomeAdvantage)
+    return base * tempAccel
   }
 
   private reactionTime(p: PesPlayer): number {
@@ -3993,8 +4000,9 @@ export class PesMatch {
     p.facing.x /= fl
     p.facing.y /= fl
 
-    // 体能
-    const stamMul = t.tactics.staminaMul ?? 1
+    // 体能（高温额外增耗，受俱乐部全天候基地与主场适应减免）
+    const tempStam = effectiveTemperatureStaminaScale(this.envPhysics.staminaDrainScale, t.weatherStage, !!t.weatherHomeAdvantage)
+    const stamMul = (t.tactics.staminaMul ?? 1) * tempStam
     if (this.rules.fatigue === 'distance') {
       // 按跑动距离消耗、耐力越高越慢（对齐现有引擎，计划 3.3 / 4.7）。
       // 以 D = 900 为基准，D 不同时按 900 / D 缩放：跑完整场的体力曲线与 D 无关。

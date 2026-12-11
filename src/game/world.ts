@@ -32,7 +32,8 @@ import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, merg
 import { grantAllAISeasonYouth, mergeAIAcademyGraduates } from './ai-academy.ts'
 import { ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from './style-imprint.ts'
 import { applyAbstractStyleImprint, progressAbstractStyleImprints } from './style-imprint-abstract.ts'
-import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { ensureClubShirtNumbers, ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caCeilingOf, caOf } from './ca.ts'
 import { attrLimit, mainAttrsFor, playerEmbeddedCeilingBonus } from './scale.ts'
@@ -2266,6 +2267,9 @@ function retireAndRegen(game: GameState): void {
   }
   for (const player of retired) {
     const key = player.starKey
+    if (game.roster.some((p) => p.id === player.id)) {
+      archiveDepartingLegend(game, player, 'retired')
+    }
     game.roster = game.roster.filter((p) => p.id !== player.id)
     endSatisfactionMembership(game, player.id)
     for (const team of game.aiTeams) {
@@ -2417,7 +2421,7 @@ function ensurePlayerSquad(game: GameState, rng: ReturnType<typeof derivedRng>):
     game.roster.push(player)
     slot++
   }
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   const repaired = repairLineup(game.roster, game.lineup)
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
 }
@@ -2455,6 +2459,7 @@ function expireContracts(game: GameState): void {
       player.contract!.expiresSeason = index + 2
       return true
     }
+    archiveDepartingLegend(game, player, 'departed')
     player.contract = undefined
     breakYouthLoyalty(player)
     delete player.valuationSince
@@ -2742,6 +2747,7 @@ export function advanceSharedAccountSeason(
     world: personalWorld,
     roster: structuredClone(game.roster),
     lineup: structuredClone(game.lineup),
+    ...(game.hallOfFame ? { hallOfFame: structuredClone(game.hallOfFame) } : {}),
     aiTeams: [],
     freeStars: [],
     reserveStars: [],
@@ -2749,6 +2755,7 @@ export function advanceSharedAccountSeason(
   retireAndRegen(personal)
   game.roster = personal.roster
   game.lineup = personal.lineup
+  if (personal.hallOfFame) game.hallOfFame = personal.hallOfFame
   game.freeStars.push(...personal.freeStars)
   game.world = personalWorld
   expireContracts(game)

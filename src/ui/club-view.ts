@@ -1,6 +1,8 @@
 import { publicClubCosmetics } from '../game/club-cosmetics.ts'
-import { jerseyPreview } from './club-kit.ts'
-import type { AITeam, EconomyState, WorldState } from '../game/types.ts'
+import { publicHallOfFameOf } from '../game/hall-of-fame.ts'
+import { jerseyPreview, type ClubKit } from './club-kit.ts'
+import './hall-of-fame.css'
+import type { AITeam, EconomyState, PublicClubHallOfFame, WorldState } from '../game/types.ts'
 import { clubRatings, lineupRating } from '../game/club-rating.ts'
 import { availableFacilityIds, FACILITIES, facilityLevel, facilityStageInLevel } from '../game/economy.ts'
 import { buildOwnerlessTeams } from '../game/world.ts'
@@ -14,7 +16,7 @@ import { legendTeamById } from '../game/legend.ts'
 import { pveContentReady } from '../game/pve-content.ts'
 import { pveRoster } from './pve-details.ts'
 import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, isSuperAiClub, panel, superAiTag, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
-import { attrLabel, esc, playerCA } from './format.ts'
+import { attrLabel, esc, playerCA, positionLabel } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
 import { game, ui } from './state.ts'
@@ -103,6 +105,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
   const roster = id === PLAYER_TEAM_ID
     ? game.roster
     : deferred ? [] : localTeam?.players ?? world?.transferTeams?.[id]?.players ?? (world ? ownerlessTeamsNow(world)[id]?.players : undefined) ?? []
+  const ownHallOfFame = id === PLAYER_TEAM_ID ? publicHallOfFameOf(game) : undefined
   return {
     id,
     name: id === PLAYER_TEAM_ID ? game.clubName : club.name,
@@ -114,6 +117,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     ...(deferred ? { rosterDeferred: true as const } : {}),
     facilities: id === PLAYER_TEAM_ID ? undefined : publicFacilityStages(game.aiClubs?.[id]?.economy),
     aiAchievements: id === PLAYER_TEAM_ID ? undefined : unlockedAIAchievementTitles(game.aiClubs?.[id]),
+    ...(ownHallOfFame ? { hallOfFame: ownHallOfFame } : {}),
     players: (world && id !== PLAYER_TEAM_ID && !localTeam ? roster.map(p => applyAbstractStyleImprint(world, p)) : roster).map(({ styleImprint, youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
       id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin, styleImprint,
       attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
@@ -164,6 +168,53 @@ function equippedCardCell(player: WorldPublicPlayer): string {
   return `<span class="has-tip" ${tip}><span class="muted small">原始 ${Math.round(player.baseCa!)}</span> ${tag(`卡 +${gain}`, 'gold')}</span>`
 }
 
+function publicHallOfFamePanel(
+  hof: PublicClubHallOfFame,
+  look: ClubKit & { color: string },
+  previewId: string,
+): string {
+  const jerseys = hof.retiredNumbers.length
+    ? `<div class="hof-jersey-wall is-compact">${hof.retiredNumbers.map((item) => {
+        const backName = item.enName ?? item.playerName
+        const svg = jerseyPreview(look.color, look, `${previewId}-ret-${item.number}`, `退役球衣 #${item.number} ${item.playerName}`, {
+          view: 'back',
+          number: item.number,
+          name: backName,
+        })
+        return `<div class="hof-jersey-card">
+          <div class="hof-jersey-svg">${svg}</div>
+          <div class="hof-plaque">
+            <span class="hof-plaque-num">永久封存 #${item.number}</span>
+            <b class="hof-plaque-name">${esc(item.playerName)}</b>
+            <span class="hof-plaque-meta">${esc(positionLabel(item.position))} · S${item.retiredSeason} 封存</span>
+            ${item.note ? `<div class="hof-plaque-note">“${esc(item.note)}”</div>` : ''}
+          </div>
+        </div>`
+      }).join('')}</div>`
+    : ''
+  const legends = hof.entries.length
+    ? `<div class="hof-public-list">${hof.entries.map((entry) => {
+        const statText = entry.position === 'GK'
+          ? `${entry.stats.apps}场 · ${entry.stats.cleanSheets}零封${entry.stats.titles > 0 ? ` · ${entry.stats.titles}冠` : ''}`
+          : `${entry.stats.apps}场 · ${entry.stats.goals}球${entry.stats.assists}助${entry.stats.titles > 0 ? ` · ${entry.stats.titles}冠` : ''}`
+        const tipLines = [
+          `${entry.name}（#${entry.shirtNumber} · ${positionLabel(entry.position)} · S${entry.fromSeason}–S${entry.toSeason}）`,
+          `正式赛：${statText}`,
+          entry.reasons.length ? `荣誉头衔：${entry.reasons.join(' / ')}` : '',
+          entry.tribute ? `俱乐部铭文：“${entry.tribute}”` : '',
+        ].filter(Boolean).join('\n')
+        return `<span class="hof-public-pill has-tip" ${tipAttrs('俱乐部名人堂名宿', tipLines, { tone: 'good', badge: entry.status === 'active' ? '现役传奇' : entry.status === 'retired' ? '本队退役' : '功勋名宿' })}>
+          ${tag(`#${entry.shirtNumber}`, 'gold')}
+          <b>${esc(entry.name)}</b>
+          <small>${esc(statText)}</small>
+        </span>`
+      }).join('')}</div>`
+    : ''
+  return panel('俱乐部名人堂 & 退役球衣', `${jerseys}${legends}`, {
+    aside: `<span class="muted small">${hof.entries.length} 位名宿 · ${hof.retiredNumbers.length} 件封存球衣</span>`,
+  })
+}
+
 /** 任意界面点击球队后弹出的名单（世界页也复用同一份）。 */
 export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | null, previewId = `public-kit-${club.id}`): string {
   const coach = legendCoachPanel(club.id === PLAYER_TEAM_ID ? legendCoachClubId(game) : club.id)
@@ -185,10 +236,15 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   const subtitle = legendMeta
     ? `传奇杯历史特邀豪门 · 首发平均 CA ${legendMeta.targetCa} · 主教练：${esc(legendMeta.coach)} · ${esc(legendMeta.note)}`
     : `公开 CA、属性、位置、技能和他们现在装备的球员卡；实时体能、训练精力与伤病状态不公开。CA 是装备卡的评分，“原始”是没练过的属性。${club.aiTakeover ? ' 该球队教练已超过 3 天未上线，当前由 AI 临时接管阵容轮换与日常培养；若连续 7 天未上线将自动清理账号并释放球队席位。' : ''}`
+  const hof = club.hallOfFame ?? (own ? publicHallOfFameOf(game) : undefined)
+  const hofSection = hof && (hof.entries.length > 0 || hof.retiredNumbers.length > 0)
+    ? publicHallOfFamePanel(hof, look, previewId)
+    : ''
   return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${!own && isSuperAiClub(club.id) ? ` ${superAiTag('超级AI 执教')}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
     ${club.facilities ? `<p class="hint">设施：${facilityTags(club.facilities)}</p>` : ''}
     ${club.aiAchievements?.length ? `<details class="hint"><summary>已解锁 ${club.aiAchievements.length} 项成就</summary><p>${club.aiAchievements.map((title) => tag(esc(title), 'gold')).join(' ')}</p></details>` : ''}
     <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">年龄</th><th class="num">CA</th><th>风格烙印</th><th>装备卡</th><th>特性</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
+    ${hofSection}
     ${selected ? `<div id="club-player-detail">${publicPlayerPanel(selected)}${!own && !isLegendCupTeamId(club.id) && !game.roster.some(p => p.id === selected.id) ? renderScoutControls(selected.id, 'club', club.id) : ''}</div>` : selectedId ? '<p class="hint pad">该球员已不在当前球队名单中，可能已转会或离队。</p>' : ''}`
 }
 

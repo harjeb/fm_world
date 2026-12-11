@@ -14,6 +14,7 @@ import { aiAcquisitionCapValue, marketValuation } from './market-valuation.ts'
 import { sanitizeAutoSubPlan, validateAutoSubPlan } from './match/management.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { recordTransfer } from './transfer-news.ts'
 import {
@@ -381,6 +382,7 @@ export function executePlayerSaleToAI(input: {
   const instTotal = Math.max(0, Math.round(input.installmentsTotal ?? 0))
   const totalGross = grossUpfront + instTotal
 
+  archiveDepartingLegend(game, player, 'departed', now)
   creditFfpRecycledCap(game, player)
   const roster = game.roster.filter(item => item.id !== player.id)
   const repaired = repairLineup(roster, game.lineup)

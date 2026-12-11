@@ -14,6 +14,7 @@ import {
   isFacilityAvailable,
   weatherFacilityHomeMastery,
   weatherFacilitySurfaceMitigation,
+  weatherFacilityTemperatureMitigation,
   weatherFacilityWeatherMitigation,
   weatherFacilityWindMitigation,
 } from '../economy.ts'
@@ -33,8 +34,51 @@ export { WEATHER_LABELS, SURFACE_LABELS }
 /** 环境规则版本：改动映射或参数时递增，已经开赛的比赛沿用开赛快照。 */
 export const MATCH_ENVIRONMENT_VERSION = 1
 
+/** 正式比赛环境启用温度系统的起始赛季（S1–S5 与旧比赛快照不带温度，保持向后兼容）。 */
+export const TEMPERATURE_MIN_SEASON = 6
+
+export type TemperatureBand = 'freezing' | 'cold' | 'mild' | 'hot' | 'scorching'
+
+export const TEMPERATURE_LABELS: Record<TemperatureBand, string> = {
+  freezing: '严寒',
+  cold: '寒冷',
+  mild: '舒适',
+  hot: '炎热',
+  scorching: '酷暑',
+}
+
+/**
+ * 五档温度划分（°C）：
+ * - 严寒：≤ 0°C
+ * - 寒冷：1–8°C
+ * - 舒适：9–24°C（缺省温度按舒适处理，无任何修正）
+ * - 炎热：25–31°C
+ * - 酷暑：≥ 32°C
+ */
+export function temperatureBandOf(temperature?: number | null): TemperatureBand {
+  if (typeof temperature !== 'number' || !Number.isFinite(temperature)) return 'mild'
+  const t = Math.round(temperature)
+  if (t <= 0) return 'freezing'
+  if (t <= 8) return 'cold'
+  if (t <= 24) return 'mild'
+  if (t <= 31) return 'hot'
+  return 'scorching'
+}
+
+export function hasTemperatureEffect(environment?: MatchEnvironment | null): boolean {
+  return !!environment && typeof environment.temperature === 'number' && Number.isFinite(environment.temperature) && temperatureBandOf(environment.temperature) !== 'mild'
+}
+
+export function formatTemperatureText(temperature?: number | null): string {
+  if (typeof temperature !== 'number' || !Number.isFinite(temperature)) return ''
+  const t = Math.round(temperature)
+  return `${t}°C ${TEMPERATURE_LABELS[temperatureBandOf(t)]}`
+}
+
 export type MatchEnvironment = PitchEnvironment & {
   version: typeof MATCH_ENVIRONMENT_VERSION
+  /** S6+ 正式比赛气温（整数 °C）；缺省时按舒适温度处理，保证 S1–S5 与旧回放不变。 */
+  temperature?: number
 }
 
 /** 无风 · 晴 · 草皮。缺省环境，所有倍率为 1。 */
@@ -134,7 +178,7 @@ export type MatchEnvironmentPhysics = {
   windAccel: number
   /** 地滚球减速倍率（>1 更快停下）。 */
   groundDecelScale: number
-  /** 外场球员接球可控距离倍率。 */
+  /** 外场球员接球可控距离倍率（合并天气湿滑与低温僵硬）。 */
   receptionScale: number
   /** 门将抱球概率修正（负值更容易脱手）。 */
   keeperCatchDelta: number
@@ -144,6 +188,18 @@ export type MatchEnvironmentPhysics = {
   hiVisBall: boolean
   /** 沙尘只影响长高球的接应。 */
   longBallReceptionScale: number
+  /** 当前气温档位（无温度字段时恒为 mild）。 */
+  temperatureBand: TemperatureBand
+  /** 高温带来的赛中体力消耗倍率（炎热 1.12 / 酷暑 1.22，其余 1）。 */
+  staminaDrainScale: number
+  /** 高温带来的赛后持久体能损耗倍率（炎热 1.08 / 酷暑 1.16，其余 1）。 */
+  conditionLossScale: number
+  /** 低温带来的跑动极速倍率（寒冷 0.97 / 严寒 0.94，其余 1）。 */
+  paceScale: number
+  /** 低温带来的启动加速倍率（寒冷 0.96 / 严寒 0.92，其余 1）。 */
+  accelScale: number
+  /** 极端温度（严寒 / 酷暑）带来的伤病风险倍率（1.15，其余 1）。 */
+  injuryScale: number
 }
 
 /** 气象来向 → 球场坐标的推动方向：+x 指北、+y 指东。 */
@@ -168,23 +224,35 @@ const NEUTRAL_PHYSICS: MatchEnvironmentPhysics = {
   playerStartScale: 1,
   hiVisBall: false,
   longBallReceptionScale: 1,
+  temperatureBand: 'mild',
+  staminaDrainScale: 1,
+  conditionLossScale: 1,
+  paceScale: 1,
+  accelScale: 1,
+  injuryScale: 1,
 }
 
 export function isStandardMatchEnvironment(environment?: MatchEnvironment | null): boolean {
   return !environment
-    || (environment.windSpeed <= 0.1 && environment.weather === 'clear' && environment.surface === 'grass')
+    || (environment.windSpeed <= 0.1
+      && environment.weather === 'clear'
+      && environment.surface === 'grass'
+      && !hasTemperatureEffect(environment))
 }
 
-/** 环境 → 全场物理参数。无风草皮晴天返回全 1，保证旧比赛逐位不变。 */
+/** 环境 → 全场物理参数。无风草皮晴天且温度舒适返回全 1，保证旧比赛逐位不变。 */
 export function matchEnvironmentPhysics(environment?: MatchEnvironment | null): MatchEnvironmentPhysics {
   if (isStandardMatchEnvironment(environment)) return { ...NEUTRAL_PHYSICS }
   const env = environment!
   const vector = WIND_VECTOR[env.windDir]
   const speed = Math.max(0, Math.min(24, env.windSpeed))
+  const temperatureBand = temperatureBandOf(env.temperature)
+  const weatherReception = env.weather === 'rain' ? 0.95 : env.weather === 'snow' ? 0.97 : 1
+  const tempReception = temperatureBand === 'freezing' ? 0.96 : temperatureBand === 'cold' ? 0.98 : 1
   return {
-    windX: vector.x * speed,
-    windY: vector.y * speed,
-    windAccel: WIND_ACCEL_PER_MPS,
+    windX: speed > 0.1 ? vector.x * speed : 0,
+    windY: speed > 0.1 ? vector.y * speed : 0,
+    windAccel: speed > 0.1 ? WIND_ACCEL_PER_MPS : 0,
     groundDecelScale:
       env.surface === 'mud'
         ? 1.15
@@ -193,13 +261,18 @@ export function matchEnvironmentPhysics(environment?: MatchEnvironment | null): 
           : env.surface === 'snow'
             ? 0.9
             : 1,
-    receptionScale:
-      env.weather === 'rain' ? 0.95 : env.weather === 'snow' ? 0.97 : 1,
+    receptionScale: Math.round(weatherReception * tempReception * 10_000) / 10_000,
     keeperCatchDelta: env.weather === 'rain' ? -0.04 : 0,
     playerStartScale:
       env.surface === 'mud' ? 0.9 : env.surface === 'sand' ? 0.93 : env.surface === 'snow' ? 0.95 : 1,
     hiVisBall: env.surface === 'snow' || env.weather === 'snow',
     longBallReceptionScale: env.weather === 'sandstorm' ? 0.96 : 1,
+    temperatureBand,
+    staminaDrainScale: temperatureBand === 'scorching' ? 1.22 : temperatureBand === 'hot' ? 1.12 : 1,
+    conditionLossScale: temperatureBand === 'scorching' ? 1.16 : temperatureBand === 'hot' ? 1.08 : 1,
+    paceScale: temperatureBand === 'freezing' ? 0.94 : temperatureBand === 'cold' ? 0.97 : 1,
+    accelScale: temperatureBand === 'freezing' ? 0.92 : temperatureBand === 'cold' ? 0.96 : 1,
+    injuryScale: temperatureBand === 'freezing' || temperatureBand === 'scorching' ? 1.15 : 1,
   }
 }
 
@@ -298,23 +371,56 @@ export function effectiveWeatherWindScale(weatherStage?: number, isHome = false)
   return (1 - mitigation) * (1 - homeMastery)
 }
 
+function temperatureMitigationFactor(weatherStage?: number, isHome = false): number {
+  const mitigation = weatherFacilityTemperatureMitigation(weatherStage)
+  const homeMastery = isHome ? weatherFacilityHomeMastery(weatherStage) : 0
+  return (1 - mitigation) * (1 - homeMastery)
+}
+
+/** 高温赛中体力消耗倍率：经全天候训练基地（LV2+）与主场适应加深（LV4+）减免后的实际倍率（≥ 1）。 */
+export function effectiveTemperatureStaminaScale(baseScale: number, weatherStage?: number, isHome = false): number {
+  if (baseScale <= 1) return 1
+  return 1 + (baseScale - 1) * temperatureMitigationFactor(weatherStage, isHome)
+}
+
+/** 高温赛后持久体能损耗倍率：经全天候训练基地与主场适应减免后的实际倍率（≥ 1）。 */
+export function effectiveTemperatureConditionScale(baseScale: number, weatherStage?: number, isHome = false): number {
+  if (baseScale <= 1) return 1
+  return 1 + (baseScale - 1) * temperatureMitigationFactor(weatherStage, isHome)
+}
+
+/** 低温跑动/加速倍率：经全天候训练基地与主场适应减免后的实际倍率（≤ 1）。 */
+export function effectiveTemperatureMoveScale(baseScale: number, weatherStage?: number, isHome = false): number {
+  if (baseScale >= 1) return 1
+  return 1 - (1 - baseScale) * temperatureMitigationFactor(weatherStage, isHome)
+}
+
+/** 极端温度伤病风险倍率：经全天候训练基地与主场适应减免后的实际倍率（≥ 1）。 */
+export function effectiveTemperatureInjuryScale(baseScale: number, weatherStage?: number, isHome = false): number {
+  if (baseScale <= 1) return 1
+  return 1 + (baseScale - 1) * temperatureMitigationFactor(weatherStage, isHome)
+}
+
 function buildEnvironmentSubtitle(
   surface: SurfaceId,
   weather: WeatherId,
   windDir: WindCompass,
   windSpeed: number,
   windBuffered = false,
+  temperature?: number,
 ): string {
   const windText = windSpeed > 0.1 ? `${WIND_DIRECTIONS[windDir].label} ${Math.round(windSpeed * 10) / 10}m/s` : '无风'
+  const tempText = formatTemperatureText(temperature)
   const base = surface === 'grass' && weather === 'clear'
     ? `标准草皮 · ${windText}`
     : `${SURFACE_LABELS[surface]} · ${WEATHER_LABELS[weather]} · ${windText}`
-  return windBuffered ? `${base} · 挡风缓和` : base
+  const withTemp = tempText ? `${base} · ${tempText}` : base
+  return windBuffered ? `${withTemp} · 挡风缓和` : withTemp
 }
 
 /**
  * 主场看台挡风改造（LV4+）：
- * - 完整保留全部天气（雨/雪/沙尘）与场地（泥/沙/雪地），绝不抹除气象玩法与场地适应价值；
+ * - 完整保留全部天气（雨/雪/沙尘）、温度与场地（泥/沙/雪地），绝不抹除气象玩法与场地适应价值；
  * - 仅在出现 >8 m/s 极端强风时通过看台结构缓和风速：LV4 降 20%、LV5 1–4 阶降 30%、满级（25 阶）降 35%（如 11→7.2 m/s）；
  * - 主队在自己主场还额外享有非对称的「主场适应加深」（见 weatherFacilityHomeMastery），客队不享受。
  */
@@ -334,7 +440,7 @@ export function homeWeatherProtection(
   return {
     ...environment,
     windSpeed,
-    subtitle: buildEnvironmentSubtitle(environment.surface, environment.weather, environment.windDir, windSpeed, true),
+    subtitle: buildEnvironmentSubtitle(environment.surface, environment.weather, environment.windDir, windSpeed, true, environment.temperature),
   }
 }
 
@@ -351,10 +457,22 @@ function stringHash32(input: string, seed: number): number {
   return h >>> 0
 }
 
+/** S6+ 按轮次阶段与天气/场地确定性生成合理气温（°C）。 */
+function pickSeasonFallbackTemperature(round: number, weather: WeatherId, surface: SurfaceId, h: number): number {
+  const span = (min: number, max: number) => min + (h % (max - min + 1))
+  if (weather === 'snow' || surface === 'snow') return span(-6, 0)
+  if (weather === 'sandstorm') return span(31, 37)
+  if (round <= 10) return weather === 'rain' ? span(12, 18) : surface === 'sand' ? span(26, 33) : span(14, 26)
+  if (round <= 20) return weather === 'rain' ? span(19, 25) : span(25, 36)
+  if (round <= 30) return weather === 'rain' ? span(2, 8) : span(-3, 9)
+  return weather === 'rain' ? span(10, 17) : span(14, 25)
+}
+
 /**
  * 正式赛季（联赛/赛季杯）比赛日环境：
  * - S1–S4（seasonIndex < 5）：返回 undefined，保持原有标准晴夜草皮与旧赛季逐位一致；
- * - S5 起（seasonIndex >= 5）：按赛季号、轮次与对阵确定性生成四季天气/场地/风力，并叠加主队全天候训练基地防护。
+ * - S5 起（seasonIndex >= 5）：按赛季号、轮次与对阵确定性生成四季天气/场地/风力，并叠加主队全天候训练基地防护；
+ * - S6 起（seasonIndex >= 6）：额外附带气温（°C），不影响 S5 既有行为。
  */
 export function seasonMatchEnvironment(
   seed: number,
@@ -449,15 +567,19 @@ export function seasonMatchEnvironment(
   }
 
   const windDir: WindCompass = windSpeed > 0 ? COMPASS[(h2 >>> 4) % COMPASS.length] : 'S'
+  const temperature = seasonIndex >= TEMPERATURE_MIN_SEASON
+    ? pickSeasonFallbackTemperature(r, weather, surface, stringHash32(`${seasonIndex}:${round}:${matchKey}:temp`, seed ^ 0x85ebca6b))
+    : undefined
   const raw: MatchEnvironment = {
     version: MATCH_ENVIRONMENT_VERSION,
     id: `s${seasonIndex}-r${r}-${(h1 >>> 0).toString(36)}`,
     label: `${WEATHER_LABELS[weather]} · ${SURFACE_LABELS[surface]}`,
-    subtitle: buildEnvironmentSubtitle(surface, weather, windDir, windSpeed, false),
+    subtitle: buildEnvironmentSubtitle(surface, weather, windDir, windSpeed, false, temperature),
     windDir,
     windSpeed,
     weather,
     surface,
+    ...(temperature !== undefined ? { temperature } : {}),
   }
   return homeWeatherProtection(raw, homeWeatherStage)
 }
@@ -467,6 +589,7 @@ export function matchEnvironmentSummary(environment?: MatchEnvironment | null): 
   if (!environment) return '标准晴夜 · 标准草皮 · 无风'
   const dir = WIND_DIRECTIONS[environment.windDir]
   const wind = environment.windSpeed > 0.1 ? `${dir.label} ${Math.round(environment.windSpeed * 10) / 10}m/s` : '无风'
+  const tempText = formatTemperatureText(environment.temperature)
   const bufferedTag = environment.subtitle?.includes('挡风缓和') ? ' · 挡风缓和' : ''
-  return `${WEATHER_LABELS[environment.weather]} · ${SURFACE_LABELS[environment.surface]} · ${wind}${bufferedTag}`
+  return `${WEATHER_LABELS[environment.weather]} · ${SURFACE_LABELS[environment.surface]} · ${wind}${tempText ? ` · ${tempText}` : ''}${bufferedTag}`
 }

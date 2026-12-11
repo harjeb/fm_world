@@ -162,10 +162,11 @@ import { renderAcademy } from './screens/academy.ts'
 import { renderYouth } from './screens/youth.ts'
 import { ensureYouth, repairLegacyYouthAttributes, settleYouth, type YouthPlan } from '../game/youth.ts'
 import { setShirtNumbers } from '../game/shirt-numbers.ts'
+import { inductHallOfFame, retireShirtNumber, unretireShirtNumber } from '../game/hall-of-fame.ts'
 import { isStyleImprintId, selectStyleImprint, styleImprintRoute } from '../game/style-imprint.ts'
 import { styleImprintConfirmMessage, styleImprintNotice } from './style-imprint-view.ts'
 import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/youth-actions.ts'
-import { applyLoadedCupSeason, applyLoadedMatchRecords, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, youthActionOnline } from '../online.ts'
+import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, retireShirtNumberOnline, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, unretireShirtNumberOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
@@ -4065,7 +4066,7 @@ document.addEventListener('click', async (event) => {
       cardActionPending = true
       try {
         if (isOnlineMode()) {
-          const preview = setShirtNumbers({ roster: game.roster.map(player => ({ ...player })) }, numbers)
+          const preview = setShirtNumbers({ roster: game.roster.map(player => ({ ...player })), hallOfFame: game.hallOfFame }, numbers)
           if (!preview.ok) throw new Error(preview.error)
           ui.notice = '正在保存球衣号码，请稍候…'
           render()
@@ -4078,6 +4079,83 @@ document.addEventListener('click', async (event) => {
         ui.notice = '球衣号码已保存。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '球衣号码保存失败，请刷新检查'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
+    case 'hof-induct': {
+      if (!playerId) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const inputEl = actionEl.closest('[data-hof-candidate]')?.querySelector<HTMLInputElement>('[data-hof-tribute]')
+        ?? document.querySelector<HTMLInputElement>(`[data-hof-tribute="${CSS.escape(playerId)}"]`)
+      const tribute = inputEl?.value.trim() || undefined
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          ui.notice = '正在将该传奇收录进俱乐部名人堂…'
+          render()
+          await inductHallOfFameOnline(playerId, tribute)
+        } else {
+          const result = commitOfflineTransaction(() => inductHallOfFame(game, { playerId, tribute }))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = '已成功收录进俱乐部名人堂！'
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '名人堂收录失败，请刷新后重试'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
+    case 'hof-retire-number': {
+      if (!playerId) break
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const numAttr = actionEl.dataset.number
+      const num = numAttr !== undefined && numAttr !== '' ? Number(numAttr) : undefined
+      const legendName = game.hallOfFame?.entries.find((entry) => entry.playerId === playerId)?.name ?? '该名宿'
+      const labelNum = num !== undefined && Number.isInteger(num) ? `#${num}` : ''
+      if (!window.confirm(`确定为名宿 ${legendName} 永久封存 ${labelNum} 号球衣吗？封存后一线队球员不可再穿着此号码（日后可随时在名人堂解封传承）。`)) break
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          ui.notice = `正在封存 ${labelNum} 号球衣…`
+          render()
+          await retireShirtNumberOnline(playerId, num)
+        } else {
+          const result = commitOfflineTransaction(() => retireShirtNumber(game, { playerId, number: num }))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = `${legendName} 的 ${labelNum} 号球衣已正式封存并悬挂至荣誉墙！`
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '封存球衣号码失败，请刷新后重试'
+      } finally {
+        cardActionPending = false
+        render()
+      }
+      break
+    }
+    case 'hof-unretire-number': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器'); break }
+      const num = Number(actionEl.dataset.number)
+      if (!Number.isInteger(num)) break
+      const owner = game.hallOfFame?.retiredNumbers.find((item) => item.number === num)
+      if (!window.confirm(`确定解封传承 #${num} 号球衣${owner ? `（原属名宿 ${owner.playerName}）` : ''}吗？解封后新球员可重新披挂此号码，名宿仍永久保留在俱乐部名人堂中。`)) break
+      cardActionPending = true
+      try {
+        if (isOnlineMode()) {
+          ui.notice = `正在解封 #${num} 号球衣…`
+          render()
+          await unretireShirtNumberOnline(num)
+        } else {
+          const result = commitOfflineTransaction(() => unretireShirtNumber(game, num))
+          if (!result.ok) throw new Error(result.error)
+        }
+        ui.notice = `#${num} 号球衣已解封传承，可在「球衣号码」中重新分配。`
+      } catch (error) {
+        ui.notice = error instanceof Error ? error.message : '解封球衣号码失败，请刷新后重试'
       } finally {
         cardActionPending = false
         render()

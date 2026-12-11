@@ -52,7 +52,7 @@ import type { BatchPlayerConfig, BatchRecycleRule, BatchRunState, BatchUnfinishe
 export type Screen = 'youth' | 'club' | 'achievements' | 'shop' | 'transfer' | 'home' | 'guide' | 'academy' | 'inventory' | 'training' | 'lineup' | 'season' | 'cups' | 'events' | 'world' | 'challenge' | 'review' | 'match' | 'spectate'
 export type KitStudioTab = 'template' | 'pattern' | 'decal' | 'color'
 export type KitPreview = Partial<Record<'equippedKitPattern' | 'equippedKitTemplate' | 'equippedKitDecal', string>>
-export type ClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'shirt-numbers' | 'appearance' | 'history'
+export type ClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'shirt-numbers' | 'hall-of-fame' | 'appearance' | 'history'
 export type AchievementFilter = 'all' | 'standard' | 'hidden' | 'unlocked'
 export type TransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger' | 'market' | 'ai'
 export type RadarQuickFilter = 'all' | 'ffp' | 'expiring' | 'free-eligible' | 'clause' | 'loanable'

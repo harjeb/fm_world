@@ -931,6 +931,29 @@ button.nm-recent:hover { background: var(--raised); }
 .nm-env-speed.is-gale {
   color: #fb923c;
 }
+.nm-env-temp {
+  font-family: var(--font-num);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.nm-env-temp small {
+  font-size: 9.5px;
+  font-weight: 500;
+  margin-left: 0.5px;
+  opacity: 0.85;
+}
+.nm-env-temp.is-freezing { color: #93c5fd; }
+.nm-env-temp.is-cold { color: #7dd3fc; }
+.nm-env-temp.is-mild { color: #86efac; }
+.nm-env-temp.is-hot { color: #fbbf24; }
+.nm-env-temp.is-scorching { color: #fb7185; }
+.nm-env[data-temp='scorching'] {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(244, 63, 94, 0.34), 0 3px 10px rgba(0, 0, 0, 0.3);
+}
+.nm-env[data-temp='freezing'] {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(96, 165, 250, 0.36), 0 3px 10px rgba(0, 0, 0, 0.3);
+}
 :root[data-theme="light"] .nm-env {
   border-color: rgba(15, 23, 42, 0.14);
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(241, 245, 249, 0.96));
@@ -953,6 +976,11 @@ button.nm-recent:hover { background: var(--raised); }
 :root[data-theme="light"] .nm-env-sep { background: rgba(15, 23, 42, 0.14); }
 :root[data-theme="light"] .nm-env-speed { color: #0369a1; }
 :root[data-theme="light"] .nm-env-speed.is-gale { color: #c2410c; }
+:root[data-theme="light"] .nm-env-temp.is-freezing { color: #1d4ed8; }
+:root[data-theme="light"] .nm-env-temp.is-cold { color: #0369a1; }
+:root[data-theme="light"] .nm-env-temp.is-mild { color: #15803d; }
+:root[data-theme="light"] .nm-env-temp.is-hot { color: #b45309; }
+:root[data-theme="light"] .nm-env-temp.is-scorching { color: #be123c; }
 
 .msg { align-items: flex-start; }
 .msg .ico { margin-top: 2px; }

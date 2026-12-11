@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { syncUnlockedAchievements } from '../src/game/achievements.ts'
+import { archivePrunedMatchRecordsForHallOfFame } from '../src/game/hall-of-fame.ts'
 import { isOfficialPlayerStatRecord } from '../src/game/player-stats.ts'
 import type { AITeam, Fixture, GameState, MatchRecord, Player, SeasonState } from '../src/game/types.ts'
 import type { SeasonCups } from '../src/game/season-cups.ts'
@@ -106,6 +107,7 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
   if (game.achievements) syncUnlockedAchievements(game)
 
   const dropped = new Set<string>()
+  const droppedRecords = new Map<string, MatchRecord>()
   const kept = new Set<string>()
 
   if (needPruneMh) {
@@ -116,7 +118,13 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
           .sort((a, b) => recordSeasonIndex(b) - recordSeasonIndex(a) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
           .slice(0, MATCH_HISTORY_MAX_RECORDS)
     const nextSet = new Set(nextMh)
-    for (const rec of mh) if (rec?.id && !nextSet.has(rec)) dropped.add(rec.id)
+    for (const rec of mh) {
+      if (rec?.id && !nextSet.has(rec)) {
+        dropped.add(rec.id)
+        const prev = droppedRecords.get(rec.id)
+        droppedRecords.set(rec.id, prev ? pickBetterRecord(prev, rec) : rec)
+      }
+    }
     game.matchHistory = nextMh
   }
   for (const rec of game.matchHistory ?? []) if (rec?.id) kept.add(rec.id)
@@ -142,12 +150,24 @@ export function pruneAccountMatchHistory(game: GameState): { prunedMatchIds: str
       nextCh = [...priority, ...others].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
     }
     const nextSet = new Set(nextCh)
-    for (const rec of ch) if (rec?.id && !nextSet.has(rec)) dropped.add(rec.id)
+    for (const rec of ch) {
+      if (rec?.id && !nextSet.has(rec)) {
+        dropped.add(rec.id)
+        const prev = droppedRecords.get(rec.id)
+        droppedRecords.set(rec.id, prev ? pickBetterRecord(prev, rec) : rec)
+      }
+    }
     game.challengeHistory = nextCh
   }
   for (const rec of game.challengeHistory ?? []) if (rec?.id) kept.add(rec.id)
 
   const prunedMatchIds = [...dropped].filter((id) => !kept.has(id))
+  if (prunedMatchIds.length > 0) {
+    const permanentlyPruned = prunedMatchIds
+      .map((id) => droppedRecords.get(id))
+      .filter((rec): rec is MatchRecord => Boolean(rec))
+    archivePrunedMatchRecordsForHallOfFame(game, permanentlyPruned)
+  }
   return { prunedMatchIds, mutated: true }
 }
 

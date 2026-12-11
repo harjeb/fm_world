@@ -15,7 +15,17 @@
 import { roundsKickedOff } from '../calendar.ts'
 import { WIND_DIRECTIONS } from '../penalty/environment.ts'
 import { derivedRng } from '../rng.ts'
-import { MATCH_ENVIRONMENT_VERSION, matchEnvironmentPhysics, type MatchEnvironment, type SurfaceId, type WeatherId, type WindCompass } from './environment.ts'
+import {
+  MATCH_ENVIRONMENT_VERSION,
+  TEMPERATURE_MIN_SEASON,
+  formatTemperatureText,
+  matchEnvironmentPhysics,
+  temperatureBandOf,
+  type MatchEnvironment,
+  type SurfaceId,
+  type WeatherId,
+  type WindCompass,
+} from './environment.ts'
 import type { SeasonState } from '../types.ts'
 
 /** 从这一赛季开始，正式比赛使用固定环境排期。 */
@@ -73,16 +83,18 @@ export function leaguePhaseForRound(round: number): Phase {
   return OFFICIAL_LEAGUE_PHASES.find((phase) => value >= phase.from && value <= phase.to) ?? OFFICIAL_LEAGUE_PHASES[0]!
 }
 
-function standardOfficialEnvironment(id: string, competitionLabel: string): MatchEnvironment {
+function standardOfficialEnvironment(id: string, competitionLabel: string, temperature?: number): MatchEnvironment {
+  const tempText = formatTemperatureText(temperature)
   return {
     version: MATCH_ENVIRONMENT_VERSION,
     id,
     label: '标准晴天',
-    subtitle: `晴天 · 标准草皮 · 无风（${competitionLabel}）`,
+    subtitle: `晴天 · 标准草皮 · 无风${tempText ? ` · ${tempText}` : ''}（${competitionLabel}）`,
     windDir: 'S',
     windSpeed: 0,
     weather: 'clear',
     surface: 'grass',
+    ...(temperature !== undefined ? { temperature } : {}),
   }
 }
 
@@ -92,9 +104,11 @@ function officialEnvironment(
   surface: SurfaceId,
   windDir: WindCompass,
   windSpeed: number,
+  temperature?: number,
 ): MatchEnvironment {
   const direction = windSpeed > 0.1 ? WIND_DIRECTIONS[windDir].label : '无风'
   const wind = windSpeed > 0.1 ? `${direction} ${Math.round(windSpeed)}m/s` : '无风'
+  const tempText = formatTemperatureText(temperature)
   // 晴天 + 泥地 = 雨后泥地，避免玩家误读成「边下雨边泥地」。
   const condition = weather === 'clear' && surface === 'mud'
     ? '雨后泥地'
@@ -103,12 +117,49 @@ function officialEnvironment(
     version: MATCH_ENVIRONMENT_VERSION,
     id,
     label: condition,
-    subtitle: `${condition} · ${wind}`,
+    subtitle: `${condition} · ${wind}${tempText ? ` · ${tempText}` : ''}`,
     windDir,
     windSpeed,
     weather,
     surface,
+    ...(temperature !== undefined ? { temperature } : {}),
   }
+}
+
+/** S6+ 正式比赛按春夏秋冬阶段与当轮天气/场地生成确定性气温（整数 °C）。 */
+function pickPhaseTemperature(
+  rng: { int(max: number): number },
+  phase: PhaseId,
+  weather: WeatherId,
+  surface: SurfaceId,
+): number {
+  const between = (min: number, max: number) => min + rng.int(max - min + 1)
+  if (weather === 'snow' || surface === 'snow') return between(-6, 0)
+  if (weather === 'sandstorm') return between(31, 37)
+  const roll = rng.int(100)
+  if (phase === 'spring') {
+    if (weather === 'rain') return between(11, 18)
+    if (roll < 15) return between(4, 8)
+    if (roll < 30) return between(25, 27)
+    return between(13, 21)
+  }
+  if (phase === 'summer') {
+    if (weather === 'rain') return between(20, 26)
+    if (surface === 'sand') return between(29, 36)
+    if (roll < 35) return between(32, 37)
+    if (roll < 80) return between(26, 31)
+    return between(21, 24)
+  }
+  if (phase === 'autumn') {
+    if (weather === 'rain') return between(8, 16)
+    if (roll < 25) return between(3, 8)
+    if (roll < 40) return between(25, 28)
+    return between(12, 20)
+  }
+  // winter
+  if (roll < 25) return between(-5, 0)
+  if (roll < 85) return between(1, 8)
+  return between(9, 12)
 }
 
 /** 从排好的候选里枚举组合；phase 最多 10 轮，组合数很小。 */
@@ -240,20 +291,27 @@ export function buildLeagueEnvironmentPlan(input: {
   const anomalySet = new Set(anomalyRounds)
   const galeSet = new Set(galeRounds)
   const rounds: MatchEnvironment[] = []
+  const withTemp = seasonIndex >= TEMPERATURE_MIN_SEASON
+  const tempRng = withTemp
+    ? derivedRng(worldSeed, 'official-temperature', 'league', OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION, seasonIndex, divisionId)
+    : null
   for (let round = 1; round <= OFFICIAL_LEAGUE_ROUNDS; round++) {
+    const phase = leaguePhaseForRound(round).id
     if (!anomalySet.has(round)) {
-      rounds.push(standardOfficialEnvironment(`official-league-standard-${divisionId}-r${round}`, `联赛第 ${round} 轮`))
+      const temperature = tempRng ? pickPhaseTemperature(tempRng, phase, 'clear', 'grass') : undefined
+      rounds.push(standardOfficialEnvironment(`official-league-standard-${divisionId}-r${round}`, `联赛第 ${round} 轮`, temperature))
       continue
     }
     if (galeSet.has(round)) {
-      rounds.push(officialEnvironment(`official-league-gale-${divisionId}-r${round}`, 'clear', 'grass', COMPASS[seed.int(COMPASS.length)]!, OFFICIAL_GALE_WIND_SPEED))
+      const temperature = tempRng ? pickPhaseTemperature(tempRng, phase, 'clear', 'grass') : undefined
+      rounds.push(officialEnvironment(`official-league-gale-${divisionId}-r${round}`, 'clear', 'grass', COMPASS[seed.int(COMPASS.length)]!, OFFICIAL_GALE_WIND_SPEED, temperature))
       continue
     }
-    const phase = leaguePhaseForRound(round).id
     const combo = pickCombo(seed, phase)
     const windSpeed = REGULAR_WIND_SPEEDS[seed.int(REGULAR_WIND_SPEEDS.length)]!
     const windDir = COMPASS[seed.int(COMPASS.length)]!
-    rounds.push(officialEnvironment(`official-league-${phase}-${divisionId}-r${round}`, combo.weather, combo.surface, windDir, windSpeed))
+    const temperature = tempRng ? pickPhaseTemperature(tempRng, phase, combo.weather, combo.surface) : undefined
+    rounds.push(officialEnvironment(`official-league-${phase}-${divisionId}-r${round}`, combo.weather, combo.surface, windDir, windSpeed, temperature))
   }
   return {
     version: 1,
@@ -314,21 +372,34 @@ export function buildSeasonCupEnvironments(input: {
   leagueRoundAt: (kickoffAt: number) => number
 }): MatchEnvironment[] {
   const { worldSeed, seasonIndex, cupId, slots } = input
-  const standard = () => standardOfficialEnvironment('official-cup-standard', '杯赛')
-  if (seasonIndex < OFFICIAL_ENVIRONMENT_MIN_SEASON || slots.length === 0) return slots.map(standard)
-  if (slots.length <= 2) return slots.map(standard)
+  const withTemp = seasonIndex >= TEMPERATURE_MIN_SEASON
+  const standard = (temperature?: number) => standardOfficialEnvironment('official-cup-standard', '杯赛', temperature)
+  if (seasonIndex < OFFICIAL_ENVIRONMENT_MIN_SEASON || slots.length === 0) return slots.map(() => standard())
+  const tempRng = withTemp
+    ? derivedRng(worldSeed, 'official-temperature', 'season-cup', OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION, seasonIndex, cupId)
+    : null
+  if (slots.length <= 2) {
+    return slots.map((slot) => {
+      const temperature = tempRng ? (slot.final || slot.leg !== undefined ? 18 : pickPhaseTemperature(tempRng, leaguePhaseForRound(input.leagueRoundAt(slot.kickoffAt)).id, 'clear', 'grass')) : undefined
+      return standard(temperature)
+    })
+  }
   const seed = derivedRng(worldSeed, 'official-environment', 'season-cup', OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION, seasonIndex, cupId)
   // 双回合淘汰赛首版整体保持标准（两个回合都不排异常）；只让单场档位参与配额。
   const eligible = slots.filter((slot) => !slot.final && slot.leg === undefined)
   const target = Math.min(eligible.length, Math.floor(slots.length / 3))
   const picked = new Set(pickSpreadRounds(seed, eligible.map((slot) => slot.index), target))
   return slots.map((slot) => {
-    if (!picked.has(slot.index)) return standard()
     const phase = leaguePhaseForRound(input.leagueRoundAt(slot.kickoffAt)).id
+    if (!picked.has(slot.index)) {
+      const temperature = tempRng ? (slot.final || slot.leg !== undefined ? 18 : pickPhaseTemperature(tempRng, phase, 'clear', 'grass')) : undefined
+      return standard(temperature)
+    }
     const combo = pickCombo(seed, phase)
     const windSpeed = REGULAR_WIND_SPEEDS[seed.int(REGULAR_WIND_SPEEDS.length)]!
     const windDir = COMPASS[seed.int(COMPASS.length)]!
-    return officialEnvironment(`official-cup-${cupId}-r${slot.index + 1}`, combo.weather, combo.surface, windDir, windSpeed)
+    const temperature = tempRng ? pickPhaseTemperature(tempRng, phase, combo.weather, combo.surface) : undefined
+    return officialEnvironment(`official-cup-${cupId}-r${slot.index + 1}`, combo.weather, combo.surface, windDir, windSpeed, temperature)
   })
 }
 
@@ -340,18 +411,27 @@ export function buildClassicCupEnvironments(input: {
   leagueRoundAt: (kickoffAt: number) => number
 }): MatchEnvironment[] {
   const { worldSeed, seasonIndex, kickoffs } = input
-  const standard = () => standardOfficialEnvironment('official-classic-standard', '经典国家队杯')
-  if (seasonIndex < OFFICIAL_ENVIRONMENT_MIN_SEASON) return kickoffs.map(standard)
+  const withTemp = seasonIndex >= TEMPERATURE_MIN_SEASON
+  const standard = (temperature?: number) => standardOfficialEnvironment('official-classic-standard', '经典国家队杯', temperature)
+  if (seasonIndex < OFFICIAL_ENVIRONMENT_MIN_SEASON) return kickoffs.map(() => standard())
   const seed = derivedRng(worldSeed, 'official-environment', 'classic-cup', OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION, seasonIndex)
+  const tempRng = withTemp
+    ? derivedRng(worldSeed, 'official-temperature', 'classic-cup', OFFICIAL_ENVIRONMENT_SCHEDULE_VERSION, seasonIndex)
+    : null
   const selectable = kickoffs.map((_, index) => index).filter((index) => index < kickoffs.length - 1)
   const picked = new Set(pickSpreadRounds(seed, selectable, Math.min(2, selectable.length)))
   return kickoffs.map((kickoffAt, index) => {
-    if (!picked.has(index)) return standard()
     const phase = leaguePhaseForRound(input.leagueRoundAt(kickoffAt)).id
+    const isFinal = index === kickoffs.length - 1
+    if (!picked.has(index)) {
+      const temperature = tempRng ? (isFinal ? 18 : pickPhaseTemperature(tempRng, phase, 'clear', 'grass')) : undefined
+      return standard(temperature)
+    }
     const combo = pickCombo(seed, phase)
     const windSpeed = REGULAR_WIND_SPEEDS[seed.int(REGULAR_WIND_SPEEDS.length)]!
     const windDir = COMPASS[seed.int(COMPASS.length)]!
-    return officialEnvironment(`official-classic-r${index + 1}`, combo.weather, combo.surface, windDir, windSpeed)
+    const temperature = tempRng ? pickPhaseTemperature(tempRng, phase, combo.weather, combo.surface) : undefined
+    return officialEnvironment(`official-classic-r${index + 1}`, combo.weather, combo.surface, windDir, windSpeed, temperature)
   })
 }
 
@@ -379,10 +459,12 @@ export function officialWindTowardText(environment?: MatchEnvironment | null): s
 export function officialEnvironmentSummary(environment?: MatchEnvironment | null): string {
   if (!environment) return '晴天 · 标准草皮 · 无风'
   const wind = environment.windSpeed > 0.1 ? `${WIND_DIRECTIONS[environment.windDir].label} ${Math.round(environment.windSpeed)}m/s` : '无风'
-  if (environment.weather === 'clear' && environment.surface === 'mud') return `雨后泥地 · ${wind}`
+  const temp = formatTemperatureText(environment.temperature)
+  const suffix = temp ? ` · ${temp}` : ''
+  if (environment.weather === 'clear' && environment.surface === 'mud') return `雨后泥地 · ${wind}${suffix}`
   const weather = OFFICIAL_WEATHER_LABELS[environment.weather]
   const surface = OFFICIAL_SURFACE_LABELS[environment.surface]
-  return `${weather} · ${surface} · ${wind}`
+  return `${weather} · ${surface} · ${wind}${suffix}`
 }
 
 /** 简短的战术提示，只描述已有物理边界。 */
@@ -395,6 +477,11 @@ export function officialEnvironmentHint(environment?: MatchEnvironment | null): 
   if (environment.weather === 'rain') hints.push('接球可控距离缩短，门将抱球更容易脱手')
   if (environment.weather === 'snow') hints.push('接球可控距离略缩短')
   if (environment.weather === 'sandstorm') hints.push('长高球接应距离略缩短')
+  const band = temperatureBandOf(environment.temperature)
+  if (band === 'scorching') hints.push('酷暑高温：赛中体力消耗显著加快（+22%），赛后体能损耗增加，极温伤病风险略升')
+  else if (band === 'hot') hints.push('炎热天气：赛中体力消耗加快（+12%），赛后体能损耗略增')
+  else if (band === 'cold') hints.push('寒冷天气：跑动与起步略慢，停球手感略降')
+  else if (band === 'freezing') hints.push('严寒低温：跑动与起步明显受限，停球手感下降，极温伤病风险略升')
   return hints.length ? `${hints.join('；')}。` : '标准场：无额外环境修正。'
 }
 

@@ -92,7 +92,16 @@ import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
 import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
-import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
+import { ensureClubShirtNumbers, ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
+import {
+  archiveDepartingLegend,
+  inductHallOfFame,
+  preserveHallOfFame,
+  publicHallOfFameOf,
+  retireShirtNumber,
+  retiredNumberSet,
+  unretireShirtNumber,
+} from '../src/game/hall-of-fame.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
 import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, withdrawCompetingAIOffers, type MarketClub } from '../src/game/transfers.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
@@ -3189,6 +3198,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function publicWorldClub(club: WorldClub, includeRoster: boolean) {
     const { owner, controller, team, name, players } = worldClubSource(club)
+    const hallOfFame = includeRoster && controller ? publicHallOfFameOf(controller.game) : undefined
     return {
       id: club.id, name, color: club.color,
       ...publicClubCosmetics(club),
@@ -3202,6 +3212,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       rating: controller ? Math.round(lineupRating(controller.game.roster, controller.game.lineup)) : team ? Math.round(lineupRating(team.players, team.lineup)) : undefined,
       facilities: owner ? undefined : publicFacilities(sharedWorld.aiClubs?.[club.id]?.economy),
       aiAchievements: !owner && includeRoster ? unlockedAIAchievementTitles(sharedWorld.aiClubs?.[club.id]) : undefined,
+      ...(hallOfFame ? { hallOfFame } : {}),
     }
   }
 
@@ -4929,7 +4940,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const needsMigration = sync.migratedGame !== account.game
       // 7 人制存档迁移到 11 人制（只在还有旧阵型时动手）。
       const elevenUpgraded = needsMigration ? upgradeElevenASide(account.game) : false
-      const numbersRepaired = needsMigration && ensureUniqueShirtNumbers(account.game.roster)
+      const numbersRepaired = needsMigration && ensureClubShirtNumbers(account.game)
       // 联机账号的世界、电脑球队和自由市场由服务器维护：打上标记，本地的单机逻辑就不会另算一份。
       const markedShared = !account.game.shared
       if (markedShared) account.game.shared = true
@@ -6049,7 +6060,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }))
         account.game.lineup = structuredClone(initialTeam.lineup)
       }
-      ensureUniqueShirtNumbers(account.game.roster)
+      ensureClubShirtNumbers(account.game)
       const inheritedCupBonuses = sharedWorld.aiClubs?.[club.id]?.cupCeilingClaims
       if (inheritedCupBonuses && !previous) {
         ensurePve(account.game)
@@ -7612,6 +7623,54 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (
+      (url.pathname === '/api/club/hall-of-fame/induct'
+        || url.pathname === '/api/club/hall-of-fame/retire-number'
+        || url.pathname === '/api/club/hall-of-fame/unretire-number')
+      && req.method === 'POST'
+    ) {
+      const body = await readJsonBody(req)
+      if (pendingAccountCommits.has(account.id) && !await confirmAccountCommit(account)) return json(res, 503, { error: '服务器存档尚未确认，请稍后重试' })
+      advanceAccount(account)
+      const baseRevision = body.baseRevision
+      if (typeof baseRevision !== 'number' || !Number.isSafeInteger(baseRevision) || baseRevision > account.revision || baseRevision < (account.lastUserRevision ?? account.revision)) {
+        await sendJson(409, { error: '俱乐部数据已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
+        return
+      }
+      const game: GameState = {
+        ...account.game,
+        ...(account.game.hallOfFame ? { hallOfFame: structuredClone(account.game.hallOfFame) } : {}),
+      }
+      const at = now()
+      const outcome = url.pathname === '/api/club/hall-of-fame/induct'
+        ? inductHallOfFame(game, {
+            playerId: typeof body.playerId === 'string' ? body.playerId : '',
+            tribute: typeof body.tribute === 'string' ? body.tribute : undefined,
+            now: at,
+          })
+        : url.pathname === '/api/club/hall-of-fame/retire-number'
+          ? retireShirtNumber(game, {
+              playerId: typeof body.playerId === 'string' ? body.playerId : '',
+              number: typeof body.number === 'number' ? body.number : undefined,
+              note: typeof body.note === 'string' ? body.note : undefined,
+              now: at,
+            })
+          : unretireShirtNumber(game, typeof body.number === 'number' ? body.number : -1)
+      if (!outcome.ok) { await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true); return }
+      account.game = game
+      accountSync.delete(account)
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = at
+      pendingAccountCommits.set(account.id, Symbol('hall-of-fame-commit'))
+      persistAccount(account)
+      if (!await confirmAccountCommit(account)) return json(res, 503, { error: '服务器保存尚未确认，请刷新检查，勿重复操作' })
+      publishClub(account)
+      broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+      await sendJson(200, { ...outcome, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      return
+    }
+
     if (url.pathname === '/api/injury/heal' && req.method === 'POST') {
       const body = await readJsonBody(req)
       if (typeof body?.playerId !== 'string') return json(res, 400, { error: '球员 ID 无效' })
@@ -8442,7 +8501,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const youthError = preserveYouthState(account.game, body.game, now())
       if (youthError) { await sendJson(400, { error: youthError, revision: account.revision, game: publicGame(account) }, true); return }
       const imprintsRestored = preserveStyleImprints(account.game, body.game, market.pool)
-      const shirtNumbersRestored = preserveShirtNumbers(account.game.roster, body.game.roster)
+      const hallOfFameRestored = preserveHallOfFame(account.game, body.game)
+      const shirtNumbersRestored = preserveShirtNumbers(account.game.roster, body.game.roster, retiredNumberSet(account.game))
       if (account.game.shared) {
         body.game.reserveStars = account.game.reserveStars
         body.game.aiTeams = account.game.aiTeams
@@ -8924,6 +8984,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const incomingLoanedOutIds = new Set((incomingGame.transferLedger?.activeLoans ?? []).filter((loan) => loan.fromClubId === 'player').map((loan) => loan.playerId))
       for (const knownPlayer of account.game.roster) {
         if (!incomingRosterIds.has(knownPlayer.id) && !incomingListedIds.has(knownPlayer.id) && !incomingLoanedOutIds.has(knownPlayer.id)) {
+          archiveDepartingLegend(incomingGame, knownPlayer, 'departed', now())
           endSatisfactionMembership(incomingGame, knownPlayer.id)
         }
       }
@@ -8950,7 +9011,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         revision: account.revision,
         updatedAt: account.updatedAt,
         ...(slimPut ? { baseRevision, patchComplete: !missedServerRevision, patch: { ...(playerPatch ? { players: playerPatch } : {}), trainingPoints: account.game.trainingPoints ?? 0 } } : {}),
-        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored || imprintsRestored ||
+        ...(missedServerRevision || absorbedFreeAgents || discardedSettledReleases || shirtNumbersRestored || imprintsRestored || hallOfFameRestored ||
           legendProgressCorrected || legendMasteryUnlocked || peakProgressCorrected || peakRewardClamped || ceilingBreakClamped || peakKitUnlocked ||
           satisfactionRenewed || contractRenewalCorrected ? { resync: true } : {}),
       })

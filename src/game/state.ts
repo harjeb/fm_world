@@ -15,7 +15,7 @@ import { splitSeed } from './rng.ts'
 import { economyOf } from './economy.ts'
 import { addLegacySignature } from './data/players.ts'
 import { ensureCards } from './cards.ts'
-import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { ensureClubShirtNumbers, ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeStarTraits } from './names.ts'
 import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncUnlockedAchievements, syncWorldAIAchievements } from './achievements.ts'
@@ -212,7 +212,7 @@ export function loadGame(): GameState | null {
     const rescheduled = migrateGameSchedule(parsed, Date.now())
     // 7 人制存档迁移到 11 人制：补随机球员、换阵型（只在还有旧阵型时动手）。
     const elevenUpgraded = upgradeElevenASide(parsed)
-    let numbersRepaired = ensureUniqueShirtNumbers(parsed.roster)
+    let numbersRepaired = ensureClubShirtNumbers(parsed)
     for (const team of parsed.aiTeams) {
       if (team?.players?.length && !team.isPlayer && ensureUniqueShirtNumbers(team.players, { allowZero: false })) {
         numbersRepaired = true

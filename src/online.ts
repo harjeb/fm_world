@@ -7,7 +7,7 @@ import type { ScoutExpeditionPosition, ScoutLevel, ScoutSource, VisibleScoutExpe
 import type { CupSeasonState } from './game/cup.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
-import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
+import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, PublicClubHallOfFame, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
 import type { SpectateDanmaku, SpectateInfoResponse, SpectateListResponse, SpectateStateResponse } from './game/spectate.ts'
 import { mergeSpectateDanmaku, resetSpectateStore, spectateStore } from './ui/spectate-store.ts'
@@ -73,7 +73,7 @@ export type AITransferOffer = {
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
 export const aiTransferMarket: { offers: AITransferOffer[]; loading: boolean; loaded: boolean; error: string } = { offers: [], loading: false, loaded: false, error: '' }
 let aiTransferRequest = 0
-export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[] }
+export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[]; /** 俱乐部名人堂与退役球衣号码（详情页公开展示）。 */ hallOfFame?: PublicClubHallOfFame }
 export type WorldPublicSnapshot = {
   seasonIndex: number
   ownClubId: string | null
@@ -2054,6 +2054,30 @@ export async function selectStyleImprintOnline(playerId: string, id: import('./g
 
 export async function setShirtNumbersOnline(numbers: import('./game/shirt-numbers.ts').ShirtNumberChange[]): Promise<GameState> {
   return protectedGameAction('/api/club/shirt-numbers', () => ({ numbers, baseRevision: onlineState.revision }))
+}
+
+export async function inductHallOfFameOnline(playerId: string, tribute?: string): Promise<GameState> {
+  return protectedGameAction('/api/club/hall-of-fame/induct', () => ({
+    playerId,
+    ...(tribute ? { tribute } : {}),
+    baseRevision: onlineState.revision,
+  }))
+}
+
+export async function retireShirtNumberOnline(playerId: string, number?: number, note?: string): Promise<GameState> {
+  return protectedGameAction('/api/club/hall-of-fame/retire-number', () => ({
+    playerId,
+    ...(number !== undefined ? { number } : {}),
+    ...(note ? { note } : {}),
+    baseRevision: onlineState.revision,
+  }))
+}
+
+export async function unretireShirtNumberOnline(number: number): Promise<GameState> {
+  return protectedGameAction('/api/club/hall-of-fame/unretire-number', () => ({
+    number,
+    baseRevision: onlineState.revision,
+  }))
 }
 
 export async function youthActionOnline(body: import('./game/youth-actions.ts').YouthAction): Promise<GameState> {

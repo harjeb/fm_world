@@ -69,8 +69,20 @@ import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards
 import { legendBookLabel } from '../../game/legend-books.ts'
 import { FFP_MAX_REGISTERED, FFP_START_SEASON, evaluateClubFfp, ffpCardLockError, registrationAdjustmentWindow, resolveFfpRegistration } from '../../game/ffp.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
+import {
+  HOF_MIN_APPS,
+  HOF_MIN_CLEAN_SHEETS,
+  HOF_MIN_GOAL_CONTRIBUTIONS,
+  HOF_MIN_TITLE_APPS,
+  HOF_MIN_TITLES,
+  HOF_TRIBUTE_MAX_LEN,
+  MAX_RETIRED_NUMBERS,
+  collectHallOfFameOverview,
+} from '../../game/hall-of-fame.ts'
+import { jerseyPreview } from '../club-kit.ts'
+import '../hall-of-fame.css'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
-import { esc, playerCA } from '../format.ts'
+import { esc, playerCA, positionLabel } from '../format.ts'
 import { satisfactionRoleBrief, satisfactionSummaryTag } from '../satisfaction-view.ts'
 import { tipAttrs } from '../tooltip.ts'
 import type { IconName } from '../icons.ts'
@@ -86,7 +98,7 @@ const FACILITY_INFO: Record<FacilityId, { label: string; icon: IconName; badge: 
   shop: { label: '球迷商店', icon: 'bag', badge: '商业收入 · 工资帽', image: 'assets/facilities/facility-shop.webp', effect: '只提高每轮余额收入，不加属性' },
   sponsor: { label: '赞助商', icon: 'badge', badge: '商业收入 · 工资帽', image: 'assets/facilities/facility-sponsor.webp', effect: '只提高每轮余额收入，不加属性' },
   analytics: { label: '运动科学实验室', icon: 'analytics', badge: '上限透视 · 球探联动', image: 'assets/facilities/facility-analytics.webp', effect: '在球员详情中查看本队主/隐藏属性上限与突破空间；LV5 享球探 8 折，满级每日外派 +1 次' },
-  weather: { label: '全天候训练基地', icon: 'weather', badge: '环境适应 · 主场专精', image: 'assets/facilities/facility-weather.webp', effect: '减免泥/沙/雪场地与雨/雪/强风惩罚（巅峰无尽 150+ 与 S5+ 正式赛生效）；LV4+ 享主场专属适应加深并缓和极端强风' },
+  weather: { label: '全天候训练基地', icon: 'weather', badge: '环境适应 · 主场专精', image: 'assets/facilities/facility-weather.webp', effect: '减免泥/沙/雪场地、雨/雪/强风及 S6+ 极端温度惩罚（巅峰无尽 150+ 与 S5+ 正式赛生效）；LV4+ 享主场专属适应加深并缓和极端强风' },
 }
 
 /** 只有这几座设施参与培养加成；球迷商店和赞助商只影响收入。 */
@@ -98,6 +110,7 @@ const TABS: { id: ClubTab; label: string }[] = [
   { id: 'facilities', label: '设施' },
   { id: 'contracts', label: '合同与工资' },
   { id: 'shirt-numbers', label: '球衣号码' },
+  { id: 'hall-of-fame', label: '名人堂' },
   { id: 'appearance', label: '外观与头衔' },
   { id: 'history', label: '历史成绩' },
 ]
@@ -592,12 +605,12 @@ function facilitiesTab(): string {
                 : '已解锁本队主属性基础/有效上限与突破空间；LV2 起逐步解锁隐藏属性上限'
         : id === 'weather'
           ? stage >= MAX_FACILITY_STAGE
-            ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；满级主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 35%`
+            ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气/温度 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；满级主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 35%`
             : level >= 5
-              ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；LV5 主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 30%`
+              ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气/温度 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；LV5 主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 30%`
               : level >= 4
-                ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；LV4 主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 20%`
-                : `当前场地起步惩罚减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%（与场地适应技能乘法叠加）${level >= 2 ? `、天气减免 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%` : '；LV2 解锁雨雪/沙尘减免'}${level >= 3 ? `、强风减免 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%` : '；LV3 解锁强风减免'}`
+                ? `场地减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%、天气/温度 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%、强风 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%；LV4 主场专属适应再 +${Math.round(weatherFacilityHomeMastery(stage) * 100)}%（客队不享），并缓和 >8m/s 极端强风 20%`
+                : `当前场地起步惩罚减免 ${Math.round(weatherFacilitySurfaceMitigation(stage) * 100)}%（与场地适应技能乘法叠加）${level >= 2 ? `、天气/温度减免 ${Math.round(weatherFacilityWeatherMitigation(stage) * 100)}%` : '；LV2 解锁雨雪/沙尘与极端温度减免'}${level >= 3 ? `、强风减免 ${Math.round(weatherFacilityWindMitigation(stage) * 100)}%` : '；LV3 解锁强风减免'}`
           : info.effect
     const incomeValue = income
       ? `${income.toLocaleString()}<small class="muted">${id === 'stadium' ? ' / 主场' : ' / 轮'}</small>`
@@ -672,7 +685,7 @@ function facilitiesTab(): string {
       <li>${icon('cross', 13)}每次行动或事件中，仅对基础成长为正的属性加成；例如医疗 3 级为每项符合条件的身体主属性额外 +${3 * CATEGORY_BONUS_PER_LEVEL}，球场另计。</li>
       <li>${icon('info', 13)}休息和位置训练不提供额外属性成长；属性达到上限后不再增长。</li>
       ${facilities.includes('analytics') ? `<li>${icon('analytics', 13)}<b>运动科学实验室</b>：在球员详情页展示本队球员的主属性基础/有效上限、理论峰值 CA 与剩余 +500 加成空间；LV2/LV3/LV4 依次解锁 11 项隐藏属性个人上限分档 / ±2 估值 / 精确值；LV5 享球探与外派费用 8 折，满级（25 阶段）额外增加每日 1 次市场外球探外派。</li>` : ''}
-      ${facilities.includes('weather') ? `<li>${icon('weather', 13)}<b>全天候训练基地</b>：为全队减免泥地/沙地/雪地起步惩罚（最高 40%，与个人适应技能乘法叠加）、LV2 起减免雨雪接球与门将脱手（最高 50%）、LV3 起减免强风高球偏移（最高 45%），在巅峰之路无尽 150+ 与正式赛生效；LV4–LV5 保留全部雨雪沙尘与场地特色，仅缓和 >8m/s 极端强风（20%–35%），并赋予主队专属「主场适应加深」（+15% / +25% / +35%，客队不享）。</li>` : ''}
+      ${facilities.includes('weather') ? `<li>${icon('weather', 13)}<b>全天候训练基地</b>：为全队减免泥地/沙地/雪地起步惩罚（最高 40%，与个人适应技能乘法叠加）、LV2 起减免雨雪接球、门将脱手与 S6+ 极端温度（炎热/酷暑体力损耗与寒冷/严寒跑动/接球损耗，最高 50%）、LV3 起减免强风高球偏移（最高 45%），在巅峰之路无尽 150+ 与正式赛生效；LV4–LV5 保留全部雨雪沙尘与场地特色，仅缓和 >8m/s 极端强风（20%–35%），并赋予主队专属「主场适应加深」（+15% / +25% / +35%，客队不享）。</li>` : ''}
       <li>${icon('clock', 13)}第 1 赛季单轮培养 15 天（30 时段），第 2 赛季延长 5 天至 20 天（40 时段），第 3 赛季起再延长 5 天至 25 天（50 时段），且第 3 周非比赛日（周二至周四、周六至周日）为国外特训，仅常规训练属性成长 ×3，同时技能卡装备上限提升至 5 张；设施等级在开始培养时锁定，升级从下一次培养生效。</li>
     </ul>`)}
   </div>`
@@ -761,13 +774,153 @@ function contractsTab(): string {
 }
 
 function shirtNumbersTab(): string {
+  const retired = [...(game.hallOfFame?.retiredNumbers ?? [])].sort((a, b) => a.number - b.number)
+  const retiredBanner = retired.length
+    ? `<div class="banner gold">${icon('lock', 16)}<div><b>已退役封存的球衣号码（${retired.length} / ${MAX_RETIRED_NUMBERS}）</b><span>以下传奇号码已封存，不可分配给现役球员；如需传承启用，请前往「名人堂」解封。</span><div class="hof-retired-chips">${retired.map((item) => `<span class="hof-retired-chip"><b>#${item.number}</b>${esc(item.playerName)}</span>`).join('')}</div></div><button class="btn small ghost" data-action="go-club" data-tab="hall-of-fame">前往名人堂</button></div>`
+    : ''
   const rows = game.roster.map((player) => `<tr>
     <td>${playerPositionBadge(player)}</td><td class="strong">${esc(player.name)}</td><td>${styleImprintTableTag(player)}</td>
     <td class="num"><input class="compact shirt-number-input" type="text" inputmode="numeric" size="3" data-shirt-number="${esc(player.id)}" aria-label="${esc(player.name)}的球衣号码" value="${esc(ui.shirtNumberDraft[player.id] ?? String(player.number))}"></td>
   </tr>`).join('')
-  return panel('球衣号码', `<p class="hint pad">一线队球衣号码为 0–99，同队不能重复。交换号码时，可以改好两人的号码再一起保存。</p>
+  return `${retiredBanner}${panel('球衣号码', `<p class="hint pad">一线队球衣号码为 0–99，同队不能重复，且不能占用已在「名人堂」封存的退役号码。交换号码时，可以改好两人的号码再一起保存。</p>
     <div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th>风格烙印</th><th class="num">号码</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="pad"><button class="btn primary" data-action="save-shirt-numbers">保存球衣号码</button> <button class="btn ghost" data-action="reset-shirt-numbers">撤销未保存修改</button></div>`, { flush: true })
+    <div class="pad"><button class="btn primary" data-action="save-shirt-numbers">保存球衣号码</button> <button class="btn ghost" data-action="reset-shirt-numbers">撤销未保存修改</button></div>`, { flush: true })}`
+}
+
+function hallOfFameTab(): string {
+  const overview = collectHallOfFameOverview(game)
+  const look = clubLook(PLAYER_TEAM_ID)
+  const retiredByPlayer = new Map(overview.retiredNumbers.map((item) => [item.playerId, item]))
+  const activeNumberOwner = new Map(game.roster.map((player) => [player.number, player.name]))
+
+  const rulesBar = `<div class="hof-rules-bar">
+    <span>${icon('star', 14)} <b>名人堂入选门槛（仅计本俱乐部正式赛：联赛 + 正式赛季杯赛，满足其一即可）</b>：</span>
+    <span>出场 ≥ <b>${HOF_MIN_APPS}</b> 场</span>
+    <span>· 进球+助攻 ≥ <b>${HOF_MIN_GOAL_CONTRIBUTIONS}</b></span>
+    <span>· 门将零封 ≥ <b>${HOF_MIN_CLEAN_SHEETS}</b> 场</span>
+    <span>· 随队夺冠 ≥ <b>${HOF_MIN_TITLES}</b> 座且出场 ≥ <b>${HOF_MIN_TITLE_APPS}</b> 场</span>
+    <span class="muted">（纯荣誉陈列与公开展示，不提供属性/训练加成；现役达标可先入选，退役或离队后方可封存号码，上限 ${MAX_RETIRED_NUMBERS} 件）</span>
+  </div>`
+
+  const jerseyCards = overview.retiredNumbers.map((item) => {
+    const backName = item.enName ?? item.playerName
+    const svg = jerseyPreview(look.color, look, `hof-jersey-${item.number}`, `退役球衣 #${item.number} ${item.playerName}`, {
+      view: 'back',
+      number: item.number,
+      name: backName,
+    })
+    return `<article class="hof-jersey-card" data-retired-number="${item.number}">
+      <div class="hof-jersey-svg">${svg}</div>
+      <div class="hof-plaque">
+        <span class="hof-plaque-num">永久封存 #${item.number}</span>
+        <b class="hof-plaque-name">${esc(item.playerName)}</b>
+        <span class="hof-plaque-meta">${esc(positionLabel(item.position))} · S${item.retiredSeason} 封存</span>
+        ${item.note ? `<div class="hof-plaque-note">“${esc(item.note)}”</div>` : ''}
+      </div>
+      <button type="button" class="btn small ghost" data-action="hof-unretire-number" data-number="${item.number}" title="解封后新球员可重新披挂 #${item.number}，不影响名宿的名人堂席位">${icon('unlock', 12)}解封传承</button>
+    </article>`
+  })
+  for (let i = overview.retiredNumbers.length; i < MAX_RETIRED_NUMBERS; i++) {
+    jerseyCards.push(`<div class="hof-jersey-card is-empty">
+      <div class="hof-jersey-slot"># ?</div>
+      <span class="muted small">空缺封存席位 ${i + 1} / ${MAX_RETIRED_NUMBERS}</span>
+      <span class="muted small">名宿退役或离队后可封存</span>
+    </div>`)
+  }
+  const jerseyWallPanel = panel('退役球衣荣誉墙', `<div class="hof-jersey-wall">${jerseyCards.join('')}</div>`, {
+    aside: `<span class="muted small">已封存 ${overview.retiredNumbers.length} / ${MAX_RETIRED_NUMBERS} 件</span>`,
+  })
+
+  const statusTag = (status: 'active' | 'retired' | 'departed') =>
+    status === 'active' ? tag('现役传奇', 'good') : status === 'retired' ? tag('本队退役', 'gold') : tag('功勋离队', 'info')
+
+  const legendCards = overview.entries.length
+    ? `<div class="hof-legends-grid">${overview.entries.map((entry) => {
+        const retiredInfo = retiredByPlayer.get(entry.playerId)
+        const isGk = entry.position === 'GK'
+        const conflictPlayer = activeNumberOwner.get(entry.shirtNumber)
+        const atCap = overview.retiredNumbers.length >= MAX_RETIRED_NUMBERS
+        const retireControl = retiredInfo
+          ? tag(`#${retiredInfo.number} 球衣已封存`, 'gold')
+          : entry.status === 'active'
+            ? `<span class="muted small">现役效力中 · 退役或离队后可封存 #${entry.shirtNumber}</span>`
+            : atCap
+              ? `<button type="button" class="btn small" disabled title="已达封存上限 ${MAX_RETIRED_NUMBERS} 件，请先解封传承已有号码">封存已满 (${MAX_RETIRED_NUMBERS}/${MAX_RETIRED_NUMBERS})</button>`
+              : conflictPlayer
+                ? `<button type="button" class="btn small" disabled title="当前一线队球员 ${esc(conflictPlayer)} 正身穿 #${entry.shirtNumber}，请先在「球衣号码」换号后再封存">#${entry.shirtNumber} 正由 ${esc(conflictPlayer)} 穿着</button>`
+                : `<button type="button" class="btn small primary" data-action="hof-retire-number" data-player="${esc(entry.playerId)}" data-number="${entry.shirtNumber}">${icon('lock', 12)}封存 #${entry.shirtNumber} 球衣</button>`
+
+        const statCells = isGk
+          ? `<div class="hof-stat-cell"><b>${entry.stats.apps}</b><span>正式出场</span></div>
+             <div class="hof-stat-cell"><b>${entry.stats.cleanSheets}</b><span>正式零封</span></div>
+             <div class="hof-stat-cell"><b>${entry.stats.saves}</b><span>正式扑救</span></div>
+             <div class="hof-stat-cell"><b>${entry.stats.titles}</b><span>随队冠军</span></div>`
+          : `<div class="hof-stat-cell"><b>${entry.stats.apps}</b><span>正式出场</span></div>
+             <div class="hof-stat-cell"><b>${entry.stats.goals}</b><span>正式进球</span></div>
+             <div class="hof-stat-cell"><b>${entry.stats.assists}</b><span>正式助攻</span></div>
+             <div class="hof-stat-cell"><b>${entry.stats.titles}</b><span>随队冠军</span></div>`
+
+        return `<article class="hof-legend-card" data-hof-entry="${esc(entry.playerId)}">
+          <div class="hof-legend-head">
+            <div class="hof-legend-id">
+              <span class="hof-legend-num${retiredInfo ? ' is-retired' : ''}">#${entry.shirtNumber}</span>
+              <div class="hof-legend-title">
+                <div class="hof-legend-name">${esc(entry.name)} ${statusTag(entry.status)}</div>
+                <div class="hof-legend-sub">${esc(positionLabel(entry.position))} · S${entry.fromSeason}–S${entry.toSeason}${entry.peakCa > 0 ? ` · 巅峰 CA ${entry.peakCa}` : ''} · S${entry.inductedSeason} 入选</div>
+              </div>
+            </div>
+          </div>
+          <div class="hof-legend-stats">${statCells}</div>
+          <div class="hof-legend-tags">${entry.reasons.map((r) => tag(esc(r), 'gold')).join('')}</div>
+          ${entry.tribute ? `<p class="hof-tribute">“${esc(entry.tribute)}”</p>` : ''}
+          <div class="hof-legend-foot">${retireControl}</div>
+        </article>`
+      }).join('')}</div>`
+    : `<p class="hint">俱乐部尚未收录任何名人堂名宿。当球员在正式赛事达成百场功勋、锋线传奇、铜墙铁壁或冠军功臣任一门槛后，即可在此为其立碑铭记。</p>`
+
+  const legendsPanel = panel('俱乐部名人堂名宿', legendCards, {
+    aside: `<span class="muted small">共 ${overview.entries.length} 位名宿 · 所有玩家查看俱乐部时可见</span>`,
+  })
+
+  const candidateRows = overview.eligibleCandidates.length
+    ? overview.eligibleCandidates.map((c) => {
+        const isGk = c.position === 'GK'
+        const summary = isGk
+          ? `${c.stats.apps}场 · ${c.stats.cleanSheets}零封 · ${c.stats.saves}扑救 · ${c.stats.titles}冠`
+          : `${c.stats.apps}场 · ${c.stats.goals}球 · ${c.stats.assists}助 · ${c.stats.titles}冠`
+        return `<div class="hof-candidate-row" data-hof-candidate="${esc(c.playerId)}">
+          <div class="hof-candidate-info">
+            <div class="hof-legend-name">${tag(`#${c.shirtNumber}`, '')} <b>${esc(c.name)}</b> ${statusTag(c.status)} ${c.eligibility.reasons.map((r) => tag(esc(r), 'gold')).join('')}</div>
+            <div class="hof-legend-sub">${esc(positionLabel(c.position))} · S${c.fromSeason}–S${c.toSeason}${c.peakCa > 0 ? ` · 巅峰 CA ${c.peakCa}` : ''} · ${esc(summary)}</div>
+          </div>
+          <div class="hof-candidate-actions">
+            <input type="text" class="hof-tribute-input" maxlength="${HOF_TRIBUTE_MAX_LEN}" placeholder="写一句铭文寄语（可选，最多${HOF_TRIBUTE_MAX_LEN}字）" data-hof-tribute="${esc(c.playerId)}" aria-label="${esc(c.name)}的名人堂寄语">
+            <button type="button" class="btn small primary" data-action="hof-induct" data-player="${esc(c.playerId)}">${icon('star', 12)}收录名人堂</button>
+          </div>
+        </div>`
+      }).join('')
+    : `<p class="hint">当前暂无达到门槛的待收录球员。继续率领功勋老将征战联赛与正式杯赛吧！</p>`
+
+  const candidatesPanel = panel('合资格待收录传奇', candidateRows, {
+    aside: overview.eligibleCandidates.length ? tag(`${overview.eligibleCandidates.length} 人可收录`, 'gold') : '<span class="muted small">暂无待收录</span>',
+  })
+
+  const progressPanel = overview.nearLegends.length
+    ? panel('现役潜在传奇冲刺进度', `<div class="hof-progress-list">${overview.nearLegends.map((c) => {
+        const pct = Math.round(c.eligibility.closestProgress * 100)
+        return `<div class="hof-progress-card">
+          <div class="hof-progress-head">
+            <b>#${c.shirtNumber} ${esc(c.name)}</b>
+            <span class="muted small">${esc(c.eligibility.progressLabel)}</span>
+          </div>
+          <div class="hof-progress-bar"><i style="width:${pct}%"></i></div>
+        </div>`
+      }).join('')}</div>`, {
+        aside: '<span class="muted small">按距最近门槛完成度排序</span>',
+      })
+    : ''
+
+  return `<div class="hof-stack">${rulesBar}${jerseyWallPanel}${legendsPanel}${candidatesPanel}${progressPanel}</div>`
 }
 
 function appearanceOptions(
@@ -917,7 +1070,7 @@ export function renderClub(): string {
         lineup: game.lineup,
       })
     : null
-  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
+  const body = ui.clubTab === 'board' ? boardTab() : ui.clubTab === 'ffp' ? ffpTab() : ui.clubTab === 'contracts' ? contractsTab() : ui.clubTab === 'shirt-numbers' ? shirtNumbersTab() : ui.clubTab === 'hall-of-fame' ? hallOfFameTab() : ui.clubTab === 'appearance' ? appearanceTab() : ui.clubTab === 'history' ? historyTab() : facilitiesTab()
   return `
     ${pageHead({
       kicker: '俱乐部',

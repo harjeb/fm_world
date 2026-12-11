@@ -6,13 +6,15 @@ export function isShirtNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 99
 }
 
-/** Preserve already valid allocations first; fill duplicates/invalid slots without taking another player's number. */
+/** Preserve already valid allocations first; fill duplicates/invalid/retired slots without taking another player's number. */
 export function ensureUniqueShirtNumbers(
   roster: readonly Pick<Player, 'number'>[],
-  options: { allowZero?: boolean } = {},
+  options: { allowZero?: boolean; retiredNumbers?: ReadonlySet<number> } = {},
 ): boolean {
   const allowZero = options.allowZero ?? true
-  const valid = (value: unknown): value is number => isShirtNumber(value) && (allowZero || value !== 0)
+  const retired = options.retiredNumbers
+  const valid = (value: unknown): value is number =>
+    isShirtNumber(value) && (allowZero || value !== 0) && !retired?.has(value)
   const used = new Set<number>()
   const needsNumber: Pick<Player, 'number'>[] = []
   for (const player of roster) {
@@ -22,14 +24,25 @@ export function ensureUniqueShirtNumbers(
   let changed = false
   let next = 1
   for (const player of needsNumber) {
-    while (next <= 99 && used.has(next)) next++
-    const available = next <= 99 ? next : used.has(0) ? undefined : 0
+    while (next <= 99 && (used.has(next) || retired?.has(next))) next++
+    const available = next <= 99 ? next : (allowZero && !used.has(0) && !retired?.has(0)) ? 0 : undefined
     if (available === undefined) break // Normal first-team roster cap is smaller than the number pool.
     player.number = available
     used.add(available)
     changed = true
   }
   return changed
+}
+
+/** 俱乐部一线队号码自动去重，并跳过已退役封存的球衣号码。 */
+export function ensureClubShirtNumbers(
+  game: Pick<GameState, 'roster' | 'hallOfFame'>,
+  options: { allowZero?: boolean } = {},
+): boolean {
+  const retiredNumbers = game.hallOfFame?.retiredNumbers?.length
+    ? new Set(game.hallOfFame.retiredNumbers.map((item) => item.number))
+    : undefined
+  return ensureUniqueShirtNumbers(game.roster, { ...options, retiredNumbers })
 }
 
 /**
@@ -76,10 +89,17 @@ export function normalizeTraceRosterNumbers<T extends { ti: 0 | 1; num: number }
 }
 
 /** Check the final squad as a unit, so 2 players can swap numbers in a single save. */
-export function setShirtNumbers(game: Pick<GameState, 'roster'>, raw: unknown): { ok: true } | { ok: false; error: string } {
+export function setShirtNumbers(
+  game: Pick<GameState, 'roster' | 'hallOfFame'>,
+  raw: unknown,
+): { ok: true } | { ok: false; error: string } {
   if (!Array.isArray(raw) || raw.length > game.roster.length) return { ok: false, error: '球衣号码分配无效' }
   const players = new Map(game.roster.map((player) => [player.id, player]))
   const changes = new Map<string, number>()
+  const retiredByNumber = new Map<number, string>()
+  for (const item of game.hallOfFame?.retiredNumbers ?? []) {
+    if (isShirtNumber(item.number)) retiredByNumber.set(item.number, item.playerName)
+  }
   for (const entry of raw) {
     if (!entry || typeof entry.playerId !== 'string' || !players.has(entry.playerId) || changes.has(entry.playerId)) {
       return { ok: false, error: '球衣号码只能分配给本队一线队球员，同一球员不能提交两次' }
@@ -91,6 +111,10 @@ export function setShirtNumbers(game: Pick<GameState, 'roster'>, raw: unknown): 
   for (const player of game.roster) {
     const number = changes.get(player.id) ?? player.number
     if (!isShirtNumber(number)) return { ok: false, error: `请给${player.name}分配 0–99 的球衣号码` }
+    const legendName = retiredByNumber.get(number)
+    if (legendName !== undefined) {
+      return { ok: false, error: `球衣号码 #${number} 已为俱乐部名宿 ${legendName} 退役封存，如需重新启用请先在「名人堂」解封传承` }
+    }
     const other = assigned.get(number)
     if (other !== undefined) return { ok: false, error: `球衣号码 ${number} 重复：${other}、${player.name}` }
     assigned.set(number, player.name)
@@ -99,8 +123,12 @@ export function setShirtNumbers(game: Pick<GameState, 'roster'>, raw: unknown): 
   return { ok: true }
 }
 
-/** Ordinary saves may bring in signings, but cannot overwrite the server's manual assignments. */
-export function preserveShirtNumbers(previous: readonly Player[], incoming: readonly Player[]): boolean {
+/** Ordinary saves may bring in signings, but cannot overwrite the server's manual assignments or take retired numbers. */
+export function preserveShirtNumbers(
+  previous: readonly Player[],
+  incoming: readonly Player[],
+  retiredNumbers?: ReadonlySet<number>,
+): boolean {
   const old = new Map(previous.map((player) => [player.id, player.number]))
   const stayed: Player[] = [], arrived: Player[] = []
   let changed = false
@@ -112,5 +140,5 @@ export function preserveShirtNumbers(previous: readonly Player[], incoming: read
       stayed.push(player)
     } else arrived.push(player)
   }
-  return ensureUniqueShirtNumbers([...stayed, ...arrived]) || changed
+  return ensureUniqueShirtNumbers([...stayed, ...arrived], { retiredNumbers }) || changed
 }

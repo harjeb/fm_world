@@ -4,7 +4,11 @@ import type { FfpEvaluation } from '../src/game/ffp.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { PesEngine, type GameEngine } from '../src/game/pes/engine.ts'
 import type { MatchState } from '../src/game/match/types.ts'
-import type { MatchEnvironment } from '../src/game/match/environment.ts'
+import {
+  effectiveTemperatureConditionScale,
+  matchEnvironmentPhysics,
+  type MatchEnvironment,
+} from '../src/game/match/environment.ts'
 import { createMatchRecord, fixtureScorers, playersAtPerformance, teamInputFromAI } from '../src/game/match/setup.ts'
 import { sanitizeAutoSubPlan } from '../src/game/match/management.ts'
 import { prepareMatchInjuries } from '../src/game/injury.ts'
@@ -220,11 +224,12 @@ export function computeMatchJobWithTrace(
   record.autoSimulated = true
   const conditionLoss: Record<string, number> = {}
   const appearances: Record<string, number> = Object.fromEntries([...job.home.team.players, ...job.away.team.players].map((player) => [player.id, 0]))
-  const homeFactor = effectiveMatchConditionFactor(state.teams[0])
-  const awayFactor = effectiveMatchConditionFactor(state.teams[1])
+  const envCondBase = matchEnvironmentPhysics(job.environment).conditionLossScale
+  const homeFactor = effectiveMatchConditionFactor(state.teams[0]) * effectiveTemperatureConditionScale(envCondBase, job.home.weatherStage, true)
+  const awayFactor = effectiveMatchConditionFactor(state.teams[1]) * effectiveTemperatureConditionScale(envCondBase, job.away.weatherStage, false)
   for (const stat of record.playerStats) {
     const id = stat.sourceId ?? stat.playerId.split(':').slice(1).join(':')
-    // 踢满 90 分钟掉 70 点（见 condition.ts），叠加比赛计划倍率，和单机结算同一个算法。
+    // 踢满 90 分钟掉 70 点（见 condition.ts），叠加比赛计划与高温环境体能倍率，和单机结算同一个算法。
     conditionLoss[id] = matchConditionLoss(stat.minutes, stat.side === 'home' ? homeFactor : awayFactor)
     appearances[id] = Math.round(stat.minutes)
   }

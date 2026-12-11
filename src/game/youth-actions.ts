@@ -7,7 +7,8 @@ import { MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
 import { sanitizeAutoSubPlan } from './match/management.ts'
 import { lineupLockState } from './season.ts'
 import { buyYouthGuidance, type YouthGuidanceId } from './youth-guidance.ts'
-import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { ensureClubShirtNumbers } from './shirt-numbers.ts'
+import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { endSatisfactionMembership, ensureSatisfaction } from './satisfaction-game.ts'
 import { PLAYER_SEEDS } from './data/players.ts'
 import { LEGEND_TEAMS } from './data/legend-teams.ts'
@@ -153,7 +154,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
     if (!member.calledUp) {
       if (game.roster.some(p => p.id === player.id)) return fail('球员已在一线队，请刷新')
       game.roster.push(player)
-      ensureUniqueShirtNumbers(game.roster)
+      ensureClubShirtNumbers(game)
       member.calledUp = true
     }
     player.contract = { clubId: 'player', wage: YOUTH_WAGE, expiresSeason: game.season.index + Math.max(3, 20 - (player.age ?? 18)) }
@@ -180,6 +181,7 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
   } else if (body.action === 'return') return fail('球员目前就在青训营')
   if (body.action === 'release') {
     // No currency/cards/materials/free-market entry and no automatic replacement.
+    archiveDepartingLegend(game, player, 'departed', now)
     endSatisfactionMembership(game, player.id)
     youth.members = youth.members.filter(m => m !== member)
   }

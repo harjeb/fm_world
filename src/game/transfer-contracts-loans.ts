@@ -16,7 +16,8 @@ import {
 } from './ffp.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { derivedRng, splitSeed } from './rng.ts'
-import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
+import { ensureClubShirtNumbers } from './shirt-numbers.ts'
+import { archiveDepartingLegend } from './hall-of-fame.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { primaryPosition, registerAIStar } from './ai-club.ts'
 import { createContractPromise, negotiationDemands } from './negotiation.ts'
@@ -329,7 +330,7 @@ export function loanInFromAIClub(input: {
     promise: createContractPromise(promisedRole, seasonIdx, game.season.round),
   }
   game.roster.push(clean)
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   if (game.satisfaction) ensureSatisfaction(game)
   return { ok: true, agreement }
 }
@@ -510,7 +511,7 @@ export function recallLoanOutPlayer(
     expiresSeason: Math.max((game.world?.seasonIndex ?? game.season.index) + 1, loaned.contract?.expiresSeason ?? 2),
   }
   game.roster.push(restored)
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   resetSatisfactionAfterLoanReturn(game, restored.id)
   ledger.activeLoans.splice(idx, 1)
   return { ok: true }
@@ -561,6 +562,7 @@ export function settleSeasonTransferLedger(input: {
         if (seller) seller.economy.balance += agreement.futureFee
       } else {
         // 归还原 AI 球队：销毁租期内玩家练出来的临时卡，风格烙印 XP 随人带走
+        archiveDepartingLegend(game, p, 'departed')
         game.roster = game.roster.filter(x => x.id !== p.id)
         endSatisfactionMembership(game, p.id)
         const returned = untrainedPlayer(p)
@@ -634,6 +636,7 @@ export function settleSeasonTransferLedger(input: {
       const buyer = teamById.get(pre.toClubId)
       const source = game.roster.find(p => p.id === pre.playerId)
       if (buyer && source && game.roster.length > MIN_SQUAD) {
+        archiveDepartingLegend(game, source, 'departed')
         creditFfpRecycledCap(game, source)
         game.roster = game.roster.filter(p => p.id !== pre.playerId)
         endSatisfactionMembership(game, source.id)
@@ -677,7 +680,7 @@ export function settleSeasonTransferLedger(input: {
   ledger.installmentsIn = nextIn
 
   // 清除借后/预签后可能遗留的阵型与号码问题
-  ensureUniqueShirtNumbers(game.roster)
+  ensureClubShirtNumbers(game)
   const myRep = repairLineup(game.roster, game.lineup)
   if (validateLineup(game.roster, myRep.lineup).valid) game.lineup = myRep.lineup
 }

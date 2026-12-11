@@ -2208,6 +2208,105 @@ export type GameState = {
     createdAt: number
     suggestedAsking: number
   }
+  /** 俱乐部名人堂与退役球衣号码（纯荣誉陈列与号码封存，不提供属性或训练加成）。 */
+  hallOfFame?: ClubHallOfFame
+}
+
+/** 俱乐部名人堂统计快照（仅统计本俱乐部正式赛：联赛 + 正式赛季杯赛）。 */
+export type HallOfFameStats = {
+  apps: number
+  goals: number
+  assists: number
+  cleanSheets: number
+  saves: number
+  /** 随本俱乐部夺得的正式赛事冠军数（联赛冠军 + 正式赛季杯赛冠军）。 */
+  titles: number
+}
+
+export type HallOfFameStatus = 'active' | 'retired' | 'departed'
+
+export type HallOfFameEntry = {
+  playerId: string
+  name: string
+  enName?: string
+  position: Position
+  detailedPosition?: DetailedPosition
+  /** 效力本俱乐部时的代表号码（0–99）。 */
+  shirtNumber: number
+  fromSeason: number
+  toSeason: number
+  /** 巅峰展示 CA（0–1500）。 */
+  peakCa: number
+  stats: HallOfFameStats
+  /** 达成的名人堂资格标签（如「百场功勋」「锋线传奇」「铜墙铁壁」「冠军功臣」）。 */
+  reasons: string[]
+  /** 教练寄语/铭文（最多 40 字）。 */
+  tribute?: string
+  status: HallOfFameStatus
+  inductedAt: number
+  inductedSeason: number
+}
+
+/** 退役或离队时自动保存的合资格名人堂候选快照。 */
+export type HallOfFameCandidate = {
+  playerId: string
+  name: string
+  enName?: string
+  position: Position
+  detailedPosition?: DetailedPosition
+  shirtNumber: number
+  fromSeason: number
+  toSeason: number
+  peakCa: number
+  stats: HallOfFameStats
+  reasons: string[]
+  status: 'retired' | 'departed'
+  archivedAt: number
+}
+
+/** 俱乐部封存的退役球衣号码（上限 5 个，支持手动解封传承）。 */
+export type RetiredShirtNumber = {
+  number: number
+  playerId: string
+  playerName: string
+  enName?: string
+  position: Position
+  retiredAt: number
+  retiredSeason: number
+  note?: string
+}
+
+/** 战报超期/超量裁剪前自动累加归档的本俱乐部正式赛生涯底账（避免 60 场上限导致百场功勋无法累计）。 */
+export type HallOfFameArchivedCareer = {
+  name: string
+  position: Position
+  detailedPosition?: DetailedPosition
+  lastNumber?: number
+  wornNumbers?: number[]
+  fromSeason: number
+  toSeason: number
+  apps: number
+  goals: number
+  assists: number
+  cleanSheets: number
+  saves: number
+  leagueSeasons: number[]
+  officialSeasons: number[]
+  cupSeasons: string[]
+}
+
+export type ClubHallOfFame = {
+  entries: HallOfFameEntry[]
+  retiredNumbers: RetiredShirtNumber[]
+  candidates?: HallOfFameCandidate[]
+  /** 历史已被裁剪的正式赛生涯底账（键为 playerId，与现存 matchHistory/challengeHistory 互斥不重复计）。 */
+  archivedCareer?: Record<string, HallOfFameArchivedCareer>
+}
+
+/** 对外公开的俱乐部名人堂展示数据。 */
+export type PublicClubHallOfFame = {
+  entries: HallOfFameEntry[]
+  retiredNumbers: RetiredShirtNumber[]
 }
 
 /** 电脑球队练出来的一张卡：属性是绝对值，评分最高的那张才会被留下。 */
