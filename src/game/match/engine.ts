@@ -25,7 +25,7 @@ import type {
   MatchMentality,
   AutoSubPlan,
 } from '../types.ts'
-import { evaluateShoutReactions, isShoutKind, normalizeScheduledShouts, pickAutoShout, resolveShoutTarget, shoutCooldownSeconds, shoutStatusOf } from './shouts.ts'
+import { evaluateShoutReactions, isShoutKind, normalizeScheduledShouts, pickAutoShout, reservesManualShout, resolveShoutTarget, shoutCooldownSeconds, shoutStatusOf } from './shouts.ts'
 import { MATCH_TACTICS, MATCH_MENTALITY_LABELS, executeTeamAutoSubs, validateLiveAutoSubPlan } from './management.ts'
 import { evaluateAICoachTactics, executeAICoachSubs } from '../ai-tactics.ts'
 import { FORMATIONS } from '../data/formations.ts'
@@ -3645,16 +3645,30 @@ export class MatchEngine {
   private applyAutoAIShouts(): void {
     const { teams, clock, score, log } = this.state
     for (const team of teams) {
-      if (!team.aiCoach || !team.autoShout) continue
       for (const player of team.players) {
         if (player.shoutState && clock >= player.shoutState.expiresAt) delete player.shoutState
       }
+    }
+    const schedule = this.state.scheduledShouts ?? []
+    const applied = new Set(this.state.appliedShoutIds)
+    for (const item of schedule) {
+      if (item.atClock > Math.floor(clock)) break
+      if (applied.has(item.id)) continue
+      const team = this.getTeam(item.side)
+      if (!item.auto || !reservesManualShout(schedule, applied, team, item.atClock, this.durationSeconds)) {
+        this.shout(item.kind, item.side, item.targetPlayerId, item.atClock, !!item.auto, item.id)
+      }
+      applied.add(item.id)
+      ;(this.state.appliedShoutIds ??= []).push(item.id)
+    }
+    for (const team of teams) {
+      if (!team.aiCoach || !team.autoShout || reservesManualShout(schedule, applied, team, clock, this.durationSeconds)) continue
       const pick = pickAutoShout({ team, clock, durationSeconds: this.durationSeconds, score, log })
       if (pick) this.shout(pick.kind, team.side, pick.targetPlayerId, clock, true)
     }
   }
 
-  shout(kind: ShoutKind, side: MatchSide = 'home', targetPlayerId?: string, eventClock = this.state.clock, auto = false): { ok: true; record: MatchShoutRecord } | { ok: false; error: string } {
+  shout(kind: ShoutKind, side: MatchSide = 'home', targetPlayerId?: string, eventClock = this.state.clock, auto = false, scheduledId?: string): { ok: true; record: MatchShoutRecord } | { ok: false; error: string } {
     if (this.state.finished) return { ok: false, error: '比赛已经结束' }
     if (!isShoutKind(kind)) return { ok: false, error: '无效的喊话类型' }
     const team = this.getTeam(side)
@@ -3675,6 +3689,7 @@ export class MatchEngine {
       knockout: this.knockout,
       auto,
     })
+    if (scheduledId) record.scheduledId = scheduledId
     for (const player of team.players) {
       const next = states.get(player.id)
       if (next) player.shoutState = next

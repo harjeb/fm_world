@@ -9,7 +9,7 @@ import { recordMatchDiscipline } from '../src/game/discipline.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { DAY_MS, GAME_DAY_MS } from '../src/game/calendar.ts'
 import { LINEUP_LOCK_MS } from '../src/game/season.ts'
-import { LEAGUE_REALTIME_MS } from '../src/game/match/time.ts'
+import { LEAGUE_REALTIME_MS, LOGIC_MATCH_SECONDS } from '../src/game/match/time.ts'
 import { RECENT_MATCHES } from '../src/game/transfer-rules.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { injuryUntil } from '../src/game/injury.ts'
@@ -21,6 +21,8 @@ import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
 import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, resolveRegisteredIds } from '../src/game/ffp.ts'
 import { repairLineup } from '../src/game/squad.ts'
+import { superAiShoutSchedule } from '../src/game/super-ai.ts'
+import { normalizeScheduledShouts } from '../src/game/match/shouts.ts'
 import { MatchQueue } from './match-queue.ts'
 import { emptyMatchBook, matchJobId, matchPublicationAt, seasonCupJobId, type LockedTeam, type MatchBook, type MatchJob, type MatchJobResult } from './match-job.ts'
 
@@ -168,9 +170,12 @@ export class MatchScheduler {
           : undefined
         if (locked.ai || locked.aiTakeover) {
           const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > kickoffAt).map(([id]) => id))
-          const { restBelow, chase } = locked.ai && !locked.aiTakeover
-            ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
-            : { restBelow: undefined, chase: undefined }
+          // 超级AI：轮换阈值由大模型赛前给出，不再走普通 AI 的追杯/护连胜派阵。
+          const { restBelow, chase } = locked.superAi
+            ? { restBelow: locked.superAi.restBelow, chase: undefined }
+            : locked.ai && !locked.aiTakeover
+              ? this.aiLeagueCeilingPlan(division, locked.team.id, kickoffAt)
+              : { restBelow: undefined, chase: undefined }
           locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, !locked.aiTakeover, restBelow)
           if (chase) locked.aiCeilingChase = chase
           if (locked.ai && !locked.aiTakeover) locked.lineupLocked = true
@@ -203,6 +208,13 @@ export class MatchScheduler {
         }
         delete locked.ffpMeta
       }
+      const superShouts = (['home', 'away'] as const).flatMap((side) => {
+        const locked = job[side]
+        if (!locked.superAi?.shouts.length) return []
+        const onPitch = new Set(locked.team.lineup.starters.map((s) => s.playerId))
+        return superAiShoutSchedule(locked.superAi.shouts, side, LOGIC_MATCH_SECONDS, onPitch)
+      })
+      if (superShouts.length) job.liveShouts = normalizeScheduledShouts([...(job.liveShouts ?? []), ...superShouts])
       if (this.queue.enqueue(job, true)) enqueued++
     }
     if (enqueued > 0) this.queue.flushIndex()

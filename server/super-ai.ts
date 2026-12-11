@@ -1,0 +1,868 @@
+/**
+ * 超级AI 导演：为全服赛季选定由大模型执教的电脑球队，每轮赛前通过 LLM 决策
+ * 阵容/战术/喊话计划/转会目标/培养重点/设施升级/赛前宣言与赛后总结。
+ *
+ * 原则：
+ * 1. 所有规则（资金、FFP、转会名额、体能、位置熟练度、喊话次数与冷却）与真人/普通 AI 完全同权。
+ * 2. 禁止向模型传递内部隐藏机制字段（如 coachBond）；仅提供玩家可见的公开教练技能与俱乐部信息。
+ * 3. 单线程串行请求 + 超时与失败退避，任何失败都不阻塞游戏主循环并安全退回普通 AI 兜底。
+ */
+import type { FreeMarket } from '../src/game/auction.ts'
+import { minimumBid } from '../src/game/auction.ts'
+import { AI_FACILITIES, aiMaxBid, aiTransferCashBudget, primaryPosition } from '../src/game/ai-club.ts'
+import { analyzeAIDepth } from '../src/game/ai-depth.ts'
+import { caOf, PLAYABLE_PROFICIENCY } from '../src/game/ca.ts'
+import { publicClubCosmetics, type PublicClubCosmetics } from '../src/game/club-cosmetics.ts'
+import { lineupRating } from '../src/game/club-rating.ts'
+import { settleCondition } from '../src/game/condition.ts'
+import { FORMATION_LIST, FORMATIONS, isLegacyFormation } from '../src/game/data/formations.ts'
+import { FFP_START_SEASON, aiFfpAllowsSigning, evaluateClubFfp } from '../src/game/ffp.ts'
+import { legendCoachForClub } from '../src/game/legend-coaches.ts'
+import { sellerSquadError } from '../src/game/market.ts'
+import { SHOUT_KINDS, SHOUT_META } from '../src/game/match/shouts.ts'
+import { TIER_RANK, negotiationDemands } from '../src/game/negotiation.ts'
+import { MATCH_PLAN_LIST } from '../src/game/pes/match-plan.ts'
+import { STYLE_IDS, STYLES_REV3 } from '../src/game/pes/tactics.ts'
+import { basePlayerMarketValue } from '../src/game/pricing.ts'
+import { LINEUP_LOCK_MS } from '../src/game/season.ts'
+import { completedWorldRound, seasonRoundKickoff } from '../src/game/season-cups.ts'
+import { autoFillLineup, repairLineup, validateLineup } from '../src/game/squad.ts'
+import {
+  SUPER_AI_ANALYSIS_LIMIT,
+  SUPER_AI_DEFAULT_REST_BELOW,
+  SUPER_AI_LAST_SHOUT_MINUTE,
+  SUPER_AI_LOG_LIMIT,
+  SUPER_AI_MAX_FOCUS,
+  SUPER_AI_MAX_SELL,
+  SUPER_AI_MAX_SHOUTS,
+  SUPER_AI_MAX_TARGETS,
+  SUPER_AI_SUMMARY_LIMIT,
+  SUPER_AI_TAUNT_LIMIT,
+  clampSuperAiCount,
+  parseSuperAiDecision,
+  selectSuperAiClubs,
+  type SuperAiClubRuntime,
+  type SuperAiDecision,
+  type SuperAiPendingPost,
+  type SuperAiTarget,
+} from '../src/game/super-ai.ts'
+import { aiBuyDayOf, aiBuysLeft, aiUntouchableIds, assessRelease } from '../src/game/transfer-rules.ts'
+import type {
+  AITeam,
+  Fixture,
+  Lineup,
+  Player,
+  WorldClub,
+  WorldState,
+} from '../src/game/types.ts'
+
+type DivisionState = WorldState['divisions'][number]
+import { syncClubLiveTactics } from '../src/game/world.ts'
+import { parseLineup } from './agent.ts'
+import type { SuperAiCompleter } from './super-ai-llm.ts'
+import type { SharedWorld } from './world-parts.ts'
+
+const PRE_LOCK_BUFFER_MS = 3 * 60_000
+const RETRY_DELAY_MS = 10 * 60_000
+const MAX_FAILURES_PER_ROUND = 3
+const MAX_CANDIDATES = 25
+const TAUNT_LEAD_MS = 60 * 60_000
+
+export type SuperAiOwnerInfo = {
+  accountId: string
+  clubName: string
+  isTakeover: boolean
+}
+
+export type SuperAiDirectorDeps = {
+  sharedWorld: SharedWorld
+  market: FreeMarket
+  now: () => number
+  completer?: SuperAiCompleter
+  count: number
+  isOwned: (clubId: string) => boolean
+  ownerInfo: (clubId: string) => SuperAiOwnerInfo | undefined
+  isMarketAvailable: (player: Player, at: number) => boolean
+  postChat: (input: {
+    clubId: string
+    clubName: string
+    clubColor: string
+    cosmetics?: PublicClubCosmetics
+    text: string
+    at: number
+    mention?: { accountId: string; clubName: string }
+  }) => void
+  persistWorld: () => void
+}
+
+export type SuperAiDirector = {
+  readonly enabled: boolean
+  ensureSeason: () => boolean
+  clubIds: () => string[]
+  isSuperAi: (clubId: string) => boolean
+  activePlan: (clubId: string, at?: number) => SuperAiClubRuntime['plan'] | undefined
+  targets: () => Map<string, readonly SuperAiTarget[]>
+  tick: () => Promise<void>
+  close: () => void
+}
+
+type PromptCandidate = {
+  id: string
+  name: string
+  pos: string
+  age: number
+  ca: number
+  pot: number
+  price: number
+  source: string
+}
+
+const SYSTEM_PROMPT = [
+  '你是《FM 世界》全服联赛里的「超级AI」主教练兼体育总监。你将直接像人类玩家一样操控整支俱乐部，目标是以现有预算与规则拼出最佳战绩（脱离降级区/冲刺更好排名）。',
+  '',
+  '【核心玩法规则与限制（必须遵守）】',
+  `1. 阵容与位置：必须是合法 11 人制阵型，首发 11 人且恰好 1 名门将（GK 位置仅限 GK 属性 > 0 的球员）。球员在目标位置熟练度 ≥ ${PLAYABLE_PROFICIENCY} 为完全胜任，低于 65 属性会明显折损。替补最多 12 人，切勿重复 ID 或放入伤员/停赛球员。`,
+  `2. 体能与轮换：restBelow（40–85，默认 ${SUPER_AI_DEFAULT_REST_BELOW}）决定赛前自动轮换体能低于该值的疲劳球员。联赛启用特定高耗能比赛计划时会额外耗体能。`,
+  `3. 场边喊话与传奇教练：每场最多预约 ${SUPER_AI_MAX_SHOUTS} 次喊话，最晚第 ${SUPER_AI_LAST_SHOUT_MINUTE} 分钟，相邻两次间隔至少 12 分钟；指定 targetPlayerId 时须为预计首发成员。可设 autoShout=true 让引擎自动补位喊话。若俱乐部绑定了主教练指挥技（command），可配合其触发条件与分钟段（例如未领先/落后/领先时）安排战术或喊话节奏。`,
+  `4. 转会与 FFP 同权：所有报价与竞拍走普通 AI 相同的资金上限与每日/赛季买入名额（buysLeft），不能透支。transfers.buy 最多列出 ${SUPER_AI_MAX_TARGETS} 名 candidates 中确实能改善短板的球员与心理最高价 maxFee（空数组表示本轮不买人）；transfers.sell 最多挂牌 ${SUPER_AI_MAX_SELL} 名冗员或高薪包袱。`,
+  `5. 培养与设施：training.focus 最多指定 ${SUPER_AI_MAX_FOCUS} 名本队球员 ID 在轮训中优先训练（不增加总次数）；facilities 按优先升级顺序排列设施 ID。`,
+  `6. 全服聊天发言：taunt 为赛前在全服频道发布的狂傲宣言（≤ ${SUPER_AI_TAUNT_LIMIT} 字，机智有梗但不人身攻击，严禁任何网址或 @ 符号）；若上轮已踢完，summary 为简洁赛后复盘（≤ ${SUPER_AI_SUMMARY_LIMIT} 字）；analysis 为简明战术思路（≤ ${SUPER_AI_ANALYSIS_LIMIT} 字）。`,
+  '',
+  '【输出格式】',
+  '只输出一个合法 JSON 对象，不要附加解释文字，严格使用以下字段：',
+  '{',
+  '  "analysis": "简短的排兵、针对对手与引援分析",',
+  '  "lineup": {',
+  '    "formationId": "4231",',
+  '    "starters": [{ "slotId": "gk", "playerId": "球员ID" }],',
+  '    "bench": ["替补ID1"],',
+  '    "tacticalStyle": "gegenpress",',
+  '    "matchPlan": "standard",',
+  '    "autoShout": true',
+  '  },',
+  '  "restBelow": 65,',
+  '  "shouts": [{ "minute": 25, "kind": "encourage", "targetPlayerId": "可选首发ID" }],',
+  '  "transfers": { "buy": [{ "playerId": "候选ID", "maxFee": 12000000 }], "sell": ["冗员ID"] },',
+  '  "training": { "focus": ["重点培养ID"] },',
+  '  "facilities": ["tactics", "academy", "medical"],',
+  '  "taunt": "赛前宣言",',
+  '  "summary": "上场总结（无上场时可留空）"',
+  '}',
+].join('\n')
+
+function divisionOfClub(divisions: readonly DivisionState[], clubId: string): DivisionState | undefined {
+  return divisions.find((division) => division.clubIds?.includes(clubId))
+}
+
+function nextPendingFixture(division: DivisionState, clubId: string): Fixture | undefined {
+  let best: Fixture | undefined
+  for (const fixture of division.fixtures) {
+    if (fixture.played) continue
+    if (fixture.homeId !== clubId && fixture.awayId !== clubId) continue
+    if (!best || fixture.round < best.round) best = fixture
+  }
+  return best
+}
+
+function lastPlayedFixture(division: DivisionState, clubId: string): Fixture | undefined {
+  let best: Fixture | undefined
+  for (const fixture of division.fixtures) {
+    if (!fixture.played || !fixture.score) continue
+    if (fixture.homeId !== clubId && fixture.awayId !== clubId) continue
+    if (!best || fixture.round > best.round) best = fixture
+  }
+  return best
+}
+
+function teamRecentForm(division: DivisionState, clubId: string, limit = 5): string[] {
+  const played = division.fixtures
+    .filter((f) => f.played && f.score && (f.homeId === clubId || f.awayId === clubId))
+    .sort((a, b) => b.round - a.round)
+    .slice(0, limit)
+  return played.map((f) => {
+    const isHome = f.homeId === clubId
+    const my = isHome ? f.score!.home : f.score!.away
+    const opp = isHome ? f.score!.away : f.score!.home
+    return my > opp ? 'W' : my < opp ? 'L' : 'D'
+  })
+}
+
+function rankPosition(division: DivisionState, clubId: string): { rank: number; points: number; gd: number; gf: number; ga: number; played: number; total: number } | undefined {
+  const idx = division.table.findIndex((row) => row.teamId === clubId)
+  if (idx < 0) return undefined
+  const row = division.table[idx]
+  return {
+    rank: idx + 1,
+    points: row.points,
+    gd: row.gf - row.ga,
+    gf: row.gf,
+    ga: row.ga,
+    played: row.played,
+    total: division.table.length,
+  }
+}
+
+function gatherCandidates(input: {
+  sharedWorld: SharedWorld
+  market: FreeMarket
+  club: WorldClub
+  team: AITeam
+  aiClub: NonNullable<SharedWorld['aiClubs']>[string]
+  rosterIds: ReadonlySet<string>
+  isOwned: (clubId: string) => boolean
+  isMarketAvailable: (player: Player, at: number) => boolean
+  at: number
+}): PromptCandidate[] {
+  const { sharedWorld, market, club, aiClub, rosterIds, isOwned, isMarketAvailable, at } = input
+  const season = sharedWorld.world.seasonIndex
+  const settledRound = completedWorldRound(sharedWorld.world)
+  const tier = club.tier ?? 'division2'
+  const auctions = new Map(market.auctions.map((auction) => [auction.playerId, auction]))
+  const collected: PromptCandidate[] = []
+  const seen = new Set<string>()
+
+  const pushIfValid = (player: Player, value: number, price: number, source: string) => {
+    if (seen.has(player.id) || rosterIds.has(player.id) || !(price > 0) || !(value > 0)) return
+    if (season >= FFP_START_SEASON) {
+      if (!aiFfpAllowsSigning(aiClub, player, true)) return
+      const demands = negotiationDemands({ seed: sharedWorld.seed, season: { index: season } as never }, player)
+      if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[tier]) return
+    }
+    const maxAllowed = aiMaxBid(aiClub, tier, value, 0)
+    if (maxAllowed <= 0 || price > Math.max(maxAllowed * 1.2, maxAllowed)) return
+    seen.add(player.id)
+    const isGk = player.positions.GK > 0
+    const ca = Math.round(caOf(player.attrs, isGk))
+    collected.push({
+      id: player.id,
+      name: player.name,
+      pos: primaryPosition(player),
+      age: player.age ?? 24,
+      ca,
+      pot: Math.round(Number.isFinite(player.pa) ? player.pa : ca),
+      price: Math.round(price),
+      source,
+    })
+  }
+
+  for (const player of market.pool) {
+    const auction = auctions.get(player.id)
+    if (!auction && !isMarketAvailable(player, at)) continue
+    if (auction && auction.endsAt <= at) continue
+    const price = minimumBid(player, auction)
+    const baseVal = basePlayerMarketValue(player) || price
+    if (price > 0) pushIfValid(player, baseVal, price, auction ? 'auction' : 'free')
+  }
+
+  for (const sellerClub of sharedWorld.world.clubs) {
+    if (sellerClub.id === club.id || sellerClub.isPlayer || isOwned(sellerClub.id)) continue
+    const sellerTeam = sharedWorld.teams?.[sellerClub.id]
+    const sellerState = sharedWorld.aiClubs?.[sellerClub.id]
+    if (!sellerTeam || !sellerState) continue
+    const depth = analyzeAIDepth(sellerTeam)
+    const untouchables = aiUntouchableIds(sellerTeam)
+    const lastTier = sellerState.ffp?.history.at(-1)?.tierLevel ?? 0
+    const intentionalPush = Boolean(sellerState.paidInvestment?.titlePush)
+      && sellerState.economy.balance >= 35_000_000
+      && !(sellerState.economy.ffpTaxArrears && sellerState.economy.ffpTaxArrears > 0)
+    const ffpPressure = !intentionalPush && lastTier >= 2
+    const clubCrisis = lastTier >= 4 || (lastTier >= 3 && !intentionalPush)
+    for (const player of sellerTeam.players) {
+      if (sellerSquadError(sellerTeam, player, depth)) continue
+      const depthShortage = !untouchables.has(player.id) && !depth.expendable.has(player.id)
+      const fireSale = Boolean(sellerState.fireSalePlayerIds?.includes(player.id))
+      if (!depthShortage && !depth.expendable.has(player.id) && !fireSale) continue
+      const value = basePlayerMarketValue(player)
+      if (!(value > 0)) continue
+      const terms = assessRelease({
+        player,
+        lineup: sellerTeam.lineup,
+        minutes: sharedWorld.matchBook?.appearances?.[player.id],
+        value,
+        depthShortage,
+        untouchable: untouchables.has(player.id),
+        fireSale,
+        ffpPressure: !fireSale && ffpPressure,
+        clubCrisis,
+        seasonIndex: season,
+        round: settledRound,
+      })
+      if (terms.asking !== null && terms.asking > 0) {
+        pushIfValid(player, value, terms.asking, sellerTeam.name)
+      }
+    }
+  }
+
+  collected.sort((a, b) => b.ca - a.ca || a.price - b.price || a.id.localeCompare(b.id))
+  return collected.slice(0, MAX_CANDIDATES)
+}
+
+/** 构造发往 LLM 的紧凑 JSON 提示词载荷（只含白名单安全字段）。 */
+export function buildSuperAiPrompt(input: {
+  sharedWorld: SharedWorld
+  market: FreeMarket
+  division: DivisionState
+  club: WorldClub
+  team: AITeam
+  aiClub: NonNullable<SharedWorld['aiClubs']>[string]
+  fixture: Fixture
+  lastFixture?: Fixture
+  opponentInfo: (clubId: string) => SuperAiOwnerInfo | undefined
+  isOwned: (clubId: string) => boolean
+  isMarketAvailable: (player: Player, at: number) => boolean
+  at: number
+}): { system: string; user: string; candidateIds: Set<string>; lastFixtureOpponent?: string } {
+  const { sharedWorld, market, division, club, team, aiClub, fixture, lastFixture, opponentInfo, isOwned, isMarketAvailable, at } = input
+  const season = sharedWorld.world.seasonIndex
+  const tier = club.tier ?? 'division2'
+  const settledRound = completedWorldRound(sharedWorld.world)
+  const clockShift = sharedWorld.world.clockShift ?? 0
+  const homeAway: 'home' | 'away' = fixture.homeId === club.id ? 'home' : 'away'
+  const oppId = homeAway === 'home' ? fixture.awayId : fixture.homeId
+  const oppClub = sharedWorld.world.clubs.find((c) => c.id === oppId)
+  const oppTeam = sharedWorld.teams?.[oppId]
+  const oppOwner = opponentInfo(oppId)
+  const oppTable = rankPosition(division, oppId)
+  const myTable = rankPosition(division, club.id)
+  const inRelegationZone = Boolean(
+    myTable && (tier === 'champions' || tier === 'division1') && myTable.rank > Math.max(1, myTable.total - 3),
+  )
+
+  const legendCoach = legendCoachForClub(team.legendCoachClubId ?? club.id)
+  const ffpEval = season >= FFP_START_SEASON
+    ? evaluateClubFfp({
+        players: team.players,
+        tier,
+        seasonIndex: season,
+        round: fixture.round,
+        clubId: club.id,
+        isAI: true,
+        ffp: aiClub.ffp,
+        lineup: team.lineup,
+      })
+    : undefined
+
+  const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
+  const injuries = sharedWorld.matchBook?.injuries ?? {}
+  const suspensions = sharedWorld.matchBook?.suspensions ?? {}
+  const rosterIds = new Set(team.players.map((p) => p.id))
+
+  const squad = team.players.map((p) => {
+    const condProbe = { condition: p.condition ?? 100, recoveryAt: p.recoveryAt }
+    settleCondition(condProbe, at, division.gameDayMs)
+    const isGk = p.positions.GK > 0
+    const ca = Math.round(caOf(p.attrs, isGk))
+    const profs: Record<string, number> = {}
+    for (const [k, v] of Object.entries(p.positions)) {
+      if (v >= 50) profs[k] = Math.round(v)
+    }
+    return {
+      id: p.id,
+      name: p.name,
+      pos: primaryPosition(p),
+      age: p.age ?? 24,
+      ca,
+      pot: Math.round(Number.isFinite(p.pa) ? p.pa : ca),
+      cond: Math.round(condProbe.condition),
+      injured: Boolean(injuries[p.id] && injuries[p.id] > at),
+      suspended: Boolean(suspensions[p.id] && suspensions[p.id].matches > 0),
+      starter: starterIds.has(p.id),
+      value: Math.round(basePlayerMarketValue(p)),
+      wage: Math.round(p.contract?.wage ?? 0),
+      skills: p.skills.slice(0, 6),
+      profs,
+    }
+  })
+
+  const oppPlayers = (oppTeam?.players ?? [])
+    .map((p) => ({
+      name: p.name,
+      pos: primaryPosition(p),
+      ca: Math.round(caOf(p.attrs, p.positions.GK > 0)),
+    }))
+    .sort((a, b) => b.ca - a.ca)
+    .slice(0, 6)
+
+  const lastOpponentName = lastFixture
+    ? (sharedWorld.teams?.[lastFixture.homeId === club.id ? lastFixture.awayId : lastFixture.homeId]?.name
+      ?? sharedWorld.world.clubs.find((c) => c.id === (lastFixture.homeId === club.id ? lastFixture.awayId : lastFixture.homeId))?.name)
+    : undefined
+
+  const lastMatch = lastFixture && lastFixture.score
+    ? (() => {
+        const wasHome = lastFixture.homeId === club.id
+        const myScore = wasHome ? lastFixture.score.home : lastFixture.score.away
+        const oppScore = wasHome ? lastFixture.score.away : lastFixture.score.home
+        return {
+          round: lastFixture.round,
+          homeAway: wasHome ? 'home' : 'away',
+          opponentName: lastOpponentName ?? '对手',
+          score: `${lastFixture.score.home}:${lastFixture.score.away}`,
+          outcome: myScore > oppScore ? 'W' : myScore < oppScore ? 'L' : 'D',
+        }
+      })()
+    : undefined
+
+  const candidates = gatherCandidates({
+    sharedWorld,
+    market,
+    club,
+    team,
+    aiClub,
+    rosterIds,
+    isOwned,
+    isMarketAvailable,
+    at,
+  })
+  const candidateIds = new Set(candidates.map((c) => c.id))
+
+  const userPayload = {
+    club: {
+      id: club.id,
+      name: team.name,
+      tier,
+      conference: club.conference,
+      rank: myTable?.rank,
+      totalClubs: myTable?.total,
+      inRelegationZone,
+      points: myTable?.points ?? 0,
+      gd: myTable?.gd ?? 0,
+      played: myTable?.played ?? 0,
+      squadRank: Math.round(lineupRating(team.players, team.lineup)),
+      balance: Math.round(aiClub.economy.balance),
+      transferBudget: Math.round(aiTransferCashBudget(aiClub, tier)),
+      buysLeft: aiBuysLeft(aiClub, season, 0, { round: settledRound, day: aiBuyDayOf(at, clockShift) }),
+      ffp: ffpEval
+        ? { tierLevel: ffpEval.tierLevel, totalCapHit: Math.round(ffpEval.totalCapHit), capLimit: Math.round(ffpEval.capLimit) }
+        : undefined,
+      facilities: Object.fromEntries(AI_FACILITIES.map((id) => [id, aiClub.economy[id] ?? 1])),
+      currentFormationId: team.lineup.formationId,
+      currentTacticalStyle: team.lineup.tacticalStyle ?? 'balanced',
+      currentMatchPlan: team.lineup.matchPlan ?? 'standard',
+      legendCoach: legendCoach
+        ? {
+            name: legendCoach.name,
+            command: {
+              name: legendCoach.command.name,
+              condition: legendCoach.command.condition,
+              multiplier: legendCoach.command.multiplier,
+              attrs: legendCoach.command.attrs,
+              ...(legendCoach.command.minutes ? { minutes: legendCoach.command.minutes } : {}),
+            },
+          }
+        : undefined,
+    },
+    nextMatch: {
+      season,
+      round: fixture.round,
+      homeAway,
+      opponent: {
+        id: oppId,
+        name: oppOwner?.clubName ?? oppTeam?.name ?? oppClub?.name ?? oppId,
+        isHuman: Boolean(oppOwner),
+        isTakeover: Boolean(oppOwner?.isTakeover),
+        rankPos: oppTable?.rank,
+        points: oppTable?.points,
+        squadRank: oppTeam ? Math.round(lineupRating(oppTeam.players, oppTeam.lineup)) : undefined,
+        formationId: oppTeam?.lineup.formationId ?? oppClub?.liveFormationId ?? oppClub?.formationId,
+        tacticalStyle: oppTeam?.lineup.tacticalStyle ?? oppClub?.liveTacticalStyle,
+        recentForm: teamRecentForm(division, oppId),
+        topPlayers: oppPlayers,
+      },
+    },
+    ...(lastMatch ? { lastMatch } : {}),
+    squad,
+    candidates,
+    options: {
+      formations: FORMATION_LIST.map((f) => ({
+        id: f.id,
+        label: f.label,
+        slots: f.slots.map((s) => `${s.id}:${s.position}`),
+      })),
+      styles: STYLE_IDS.map((id) => ({ id, name: STYLES_REV3[id].name })),
+      matchPlans: MATCH_PLAN_LIST.map((m) => ({ id: m.id, name: m.name, tagline: m.tagline })),
+      shouts: SHOUT_KINDS.map((id) => ({ id, label: SHOUT_META[id].label, desc: SHOUT_META[id].shortDesc })),
+      facilities: [...AI_FACILITIES],
+    },
+  }
+
+  return {
+    system: SYSTEM_PROMPT,
+    user: JSON.stringify(userPayload),
+    candidateIds,
+    lastFixtureOpponent: lastOpponentName,
+  }
+}
+
+function applyDecisionLineup(
+  team: AITeam,
+  club: WorldClub,
+  decision: SuperAiDecision,
+): { lineup?: Lineup; actions: string[] } {
+  const actions: string[] = []
+  if (!decision.lineup) return { actions }
+  const raw: Record<string, unknown> = { ...decision.lineup }
+  const requestedFormation = typeof raw.formationId === 'string' ? raw.formationId.trim() : ''
+  if (!requestedFormation || !(requestedFormation in FORMATIONS) || isLegacyFormation(requestedFormation)) {
+    return { actions }
+  }
+  if (raw.autoShout === undefined) raw.autoShout = true
+
+  let candidate: Lineup | undefined
+  const parsed = parseLineup({ lineup: team.lineup, roster: team.players }, raw)
+  if (parsed.lineup) {
+    candidate = parsed.lineup
+  } else {
+    const filled = autoFillLineup(team.players, requestedFormation as Lineup['formationId'], team.lineup.tactics, team.lineup)
+    const fallbackRaw: Record<string, unknown> = {
+      formationId: requestedFormation,
+      starters: filled.starters,
+      bench: filled.bench,
+      autoShout: raw.autoShout,
+      ...(raw.tacticalStyle !== undefined ? { tacticalStyle: raw.tacticalStyle } : {}),
+      ...(raw.matchPlan !== undefined ? { matchPlan: raw.matchPlan } : {}),
+    }
+    const retried = parseLineup({ lineup: filled, roster: team.players }, fallbackRaw)
+    candidate = retried.lineup ?? filled
+  }
+
+  const check = validateLineup(team.players, candidate)
+  const finalLineup = check.valid ? candidate : repairLineup(team.players, candidate).lineup
+  if (!validateLineup(team.players, finalLineup).valid) return { actions }
+
+  team.lineup = finalLineup
+  team.formationId = finalLineup.formationId
+  team.tactics = { ...finalLineup.tactics }
+  syncClubLiveTactics(club, team)
+  actions.push(`阵型:${finalLineup.formationId}`)
+  if (finalLineup.tacticalStyle) actions.push(`风格:${finalLineup.tacticalStyle}`)
+  if (finalLineup.matchPlan) actions.push(`计划:${finalLineup.matchPlan}`)
+  return { lineup: finalLineup, actions }
+}
+
+export function createSuperAiDirector(deps: SuperAiDirectorDeps): SuperAiDirector {
+  const enabled = Boolean(deps.completer && clampSuperAiCount(deps.count, 0) > 0)
+  const abort = new AbortController()
+  let closed = false
+  let busy = false
+
+  const clearDirectives = (clubId: string): boolean => {
+    const aiClub = deps.sharedWorld.aiClubs?.[clubId]
+    if (!aiClub?.superAi) return false
+    delete aiClub.superAi
+    return true
+  }
+
+  const ensureSeason = (): boolean => {
+    const seasonIndex = deps.sharedWorld.world.seasonIndex
+    if (!enabled) {
+      let cleared = false
+      for (const aiClub of Object.values(deps.sharedWorld.aiClubs ?? {})) {
+        if (aiClub.superAi) {
+          delete aiClub.superAi
+          cleared = true
+        }
+      }
+      if (cleared) deps.persistWorld()
+      return false
+    }
+
+    const existing = deps.sharedWorld.superAi
+    if (existing && existing.seasonIndex === seasonIndex) {
+      let ownedCleared = false
+      for (const id of existing.clubIds) {
+        if (deps.isOwned(id) && clearDirectives(id)) ownedCleared = true
+      }
+      if (ownedCleared) deps.persistWorld()
+      return false
+    }
+
+    for (const id of Object.keys(deps.sharedWorld.aiClubs ?? {})) {
+      clearDirectives(id)
+    }
+
+    const clubIds = selectSuperAiClubs({
+      divisions: deps.sharedWorld.world.divisions,
+      eligible: (id) => !deps.isOwned(id) && Boolean(deps.sharedWorld.teams?.[id]) && Boolean(deps.sharedWorld.aiClubs?.[id]),
+      rating: (id) => {
+        const team = deps.sharedWorld.teams![id]
+        return lineupRating(team.players, team.lineup)
+      },
+      count: deps.count,
+    })
+
+    const clubs: Record<string, SuperAiClubRuntime> = {}
+    for (const id of clubIds) clubs[id] = { log: [] }
+    deps.sharedWorld.superAi = {
+      version: 1,
+      seasonIndex,
+      selectedAt: deps.now(),
+      clubIds,
+      clubs,
+    }
+    deps.persistWorld()
+    const names = clubIds.map((id) => deps.sharedWorld.teams?.[id]?.name ?? id)
+    console.log(`[super-ai] S${seasonIndex} 选定 ${clubIds.length} 支超级AI: ${names.join(', ') || '无'}`)
+    return true
+  }
+
+  const clubIds = (): string[] => {
+    if (!enabled) return []
+    const state = deps.sharedWorld.superAi
+    if (!state || state.seasonIndex !== deps.sharedWorld.world.seasonIndex) return []
+    return state.clubIds.filter((id) => !deps.isOwned(id))
+  }
+
+  const isSuperAi = (clubId: string): boolean => {
+    return clubIds().includes(clubId)
+  }
+
+  const activePlan = (clubId: string, at = deps.now()): SuperAiClubRuntime['plan'] | undefined => {
+    if (!isSuperAi(clubId)) return undefined
+    const plan = deps.sharedWorld.superAi?.clubs[clubId]?.plan
+    if (!plan || at > plan.kickoffAt) return undefined
+    return plan
+  }
+
+  const targets = (): Map<string, readonly SuperAiTarget[]> => {
+    const out = new Map<string, readonly SuperAiTarget[]>()
+    if (!enabled) return out
+    const state = deps.sharedWorld.superAi
+    if (!state || state.seasonIndex !== deps.sharedWorld.world.seasonIndex) return out
+    for (const id of state.clubIds) {
+      if (deps.isOwned(id)) continue
+      const runtime = state.clubs[id]
+      if (runtime && runtime.targets !== undefined) out.set(id, runtime.targets)
+    }
+    return out
+  }
+
+  const postDueMessages = (at: number): void => {
+    const state = deps.sharedWorld.superAi
+    if (!enabled || !state || state.seasonIndex !== deps.sharedWorld.world.seasonIndex) return
+    let changed = false
+    for (const clubId of state.clubIds) {
+      if (deps.isOwned(clubId)) continue
+      const runtime = state.clubs[clubId]
+      const posts = runtime?.posts
+      if (!posts?.length) continue
+      const club = deps.sharedWorld.world.clubs.find((c) => c.id === clubId)
+      const team = deps.sharedWorld.teams?.[clubId]
+      const clubName = team?.name ?? club?.name ?? clubId
+      const clubColor = team?.color ?? club?.color ?? '#4fd08a'
+      const cosmetics = club ? publicClubCosmetics(club) : undefined
+      const remaining: SuperAiPendingPost[] = []
+      for (const post of posts) {
+        if (post.kind === 'taunt' && runtime.plan && at > runtime.plan.kickoffAt) {
+          changed = true
+          continue
+        }
+        if (post.postAt <= at) {
+          const text = post.mention ? `@${post.mention.clubName} ${post.text}` : post.text
+          deps.postChat({
+            clubId,
+            clubName,
+            clubColor,
+            ...(cosmetics ? { cosmetics } : {}),
+            text,
+            at,
+            ...(post.mention ? { mention: post.mention } : {}),
+          })
+          changed = true
+          continue
+        }
+        remaining.push(post)
+      }
+      if (remaining.length !== posts.length) {
+        if (remaining.length) runtime.posts = remaining
+        else delete runtime.posts
+      }
+    }
+    if (changed) deps.persistWorld()
+  }
+
+  const markFailure = (runtime: SuperAiClubRuntime, key: string, at: number): void => {
+    const countSoFar = runtime.failedKey === key ? (runtime.failures ?? 0) : 0
+    runtime.failedKey = key
+    runtime.failures = countSoFar + 1
+    runtime.retryAt = at + RETRY_DELAY_MS
+    deps.persistWorld()
+  }
+
+  const decideForClub = async (clubId: string, division: DivisionState, fixture: Fixture, kickoffAt: number): Promise<void> => {
+    const state = deps.sharedWorld.superAi
+    if (!state || closed || deps.isOwned(clubId) || !deps.completer) return
+    const club = deps.sharedWorld.world.clubs.find((c) => c.id === clubId)
+    const team = deps.sharedWorld.teams?.[clubId]
+    const aiClub = deps.sharedWorld.aiClubs?.[clubId]
+    if (!club || !team || !aiClub) return
+
+    const season = deps.sharedWorld.world.seasonIndex
+    const key = `${season}-${fixture.round}`
+    const runtime = (state.clubs[clubId] ??= { log: [] })
+    const startAt = deps.now()
+    const lastFixture = lastPlayedFixture(division, clubId)
+    const prompt = buildSuperAiPrompt({
+      sharedWorld: deps.sharedWorld,
+      market: deps.market,
+      division,
+      club,
+      team,
+      aiClub,
+      fixture,
+      lastFixture,
+      opponentInfo: deps.ownerInfo,
+      isOwned: deps.isOwned,
+      isMarketAvailable: deps.isMarketAvailable,
+      at: startAt,
+    })
+
+    let raw: string | undefined
+    try {
+      raw = await deps.completer(prompt.system, prompt.user, abort.signal)
+    } catch (error) {
+      if (!closed) {
+        console.warn(`[super-ai] ${team.name} 第 ${fixture.round} 轮 LLM 调用异常`, error instanceof Error ? error.message : '')
+        markFailure(runtime, key, deps.now())
+      }
+      return
+    }
+    if (closed || deps.isOwned(clubId)) return
+    if (!raw) {
+      markFailure(runtime, key, deps.now())
+      return
+    }
+
+    const rosterIds = new Set(team.players.map((p) => p.id))
+    const decision = parseSuperAiDecision(raw, {
+      rosterIds,
+      candidateIds: prompt.candidateIds,
+      facilities: AI_FACILITIES,
+    })
+    if (!decision) {
+      console.warn(`[super-ai] ${team.name} 第 ${fixture.round} 轮 JSON 解析失败，保持兜底`)
+      markFailure(runtime, key, deps.now())
+      return
+    }
+
+    const applyAt = deps.now()
+    const applied = applyDecisionLineup(team, club, decision)
+    runtime.plan = {
+      kickoffAt,
+      restBelow: decision.restBelow,
+      shouts: decision.shouts,
+      ...(applied.lineup ? { lineup: structuredClone(applied.lineup) } : {}),
+    }
+    runtime.targets = decision.buy
+    const directives: NonNullable<(typeof aiClub)['superAi']> = {
+      ...(decision.trainingFocus.length ? { trainingFocus: decision.trainingFocus } : {}),
+      ...(decision.facilityPriority.length ? { facilityPriority: decision.facilityPriority } : {}),
+      ...(decision.sell.length ? { sellIds: decision.sell } : {}),
+    }
+    if (Object.keys(directives).length) aiClub.superAi = directives
+    else delete aiClub.superAi
+
+    if (decision.sell.length) {
+      const merged = [...new Set([...(aiClub.fireSalePlayerIds ?? []), ...decision.sell])]
+        .filter((id) => rosterIds.has(id))
+      if (merged.length) aiClub.fireSalePlayerIds = merged
+    }
+
+    const actions = [...applied.actions]
+    if (decision.shouts.length) actions.push(`喊话:${decision.shouts.length}`)
+    if (decision.buy.length) actions.push(`引援:${decision.buy.length}`)
+    if (decision.sell.length) actions.push(`出售:${decision.sell.length}`)
+    if (decision.trainingFocus.length) actions.push(`重点培养:${decision.trainingFocus.length}`)
+    if (decision.facilityPriority.length) actions.push(`设施:${decision.facilityPriority[0]}`)
+
+    const oppId = fixture.homeId === clubId ? fixture.awayId : fixture.homeId
+    const oppName = deps.ownerInfo(oppId)?.clubName
+      ?? deps.sharedWorld.teams?.[oppId]?.name
+      ?? deps.sharedWorld.world.clubs.find((c) => c.id === oppId)?.name
+
+    runtime.log = [
+      ...runtime.log,
+      {
+        at: applyAt,
+        season,
+        round: fixture.round,
+        ...(oppName ? { opponent: oppName } : {}),
+        analysis: decision.analysis,
+        actions,
+      },
+    ].slice(-SUPER_AI_LOG_LIMIT)
+
+    const posts: SuperAiPendingPost[] = []
+    if (decision.summary && lastFixture) {
+      posts.push({ kind: 'summary', text: decision.summary, postAt: applyAt })
+    }
+    if (decision.taunt) {
+      const tauntAt = Math.max(applyAt, kickoffAt - TAUNT_LEAD_MS)
+      if (tauntAt < kickoffAt) {
+        const oppOwner = deps.ownerInfo(oppId)
+        posts.push({
+          kind: 'taunt',
+          text: decision.taunt,
+          postAt: tauntAt,
+          ...(oppOwner ? { mention: { accountId: oppOwner.accountId, clubName: oppOwner.clubName } } : {}),
+        })
+      }
+    }
+    if (posts.length) runtime.posts = posts
+    else delete runtime.posts
+
+    runtime.decisionKey = key
+    delete runtime.failures
+    delete runtime.failedKey
+    delete runtime.retryAt
+    deps.persistWorld()
+    postDueMessages(applyAt)
+  }
+
+  const tick = async (): Promise<void> => {
+    if (!enabled || closed) return
+    ensureSeason()
+    postDueMessages(deps.now())
+    if (busy) return
+    busy = true
+    try {
+      const season = deps.sharedWorld.world.seasonIndex
+      for (const clubId of clubIds()) {
+        if (closed || deps.isOwned(clubId)) continue
+        const division = divisionOfClub(deps.sharedWorld.world.divisions, clubId)
+        if (!division) continue
+        const fixture = nextPendingFixture(division, clubId)
+        if (!fixture) continue
+        const kickoffAt = Number.isFinite(fixture.kickoffAt) ? fixture.kickoffAt! : seasonRoundKickoff(division, fixture.round)
+        const key = `${season}-${fixture.round}`
+        const runtime = deps.sharedWorld.superAi?.clubs[clubId]
+        if (runtime?.decisionKey === key) continue
+        const at = deps.now()
+        if (at >= kickoffAt - LINEUP_LOCK_MS - PRE_LOCK_BUFFER_MS) continue
+        if (runtime?.failedKey === key) {
+          if ((runtime.failures ?? 0) >= MAX_FAILURES_PER_ROUND) continue
+          if (runtime.retryAt && at < runtime.retryAt) continue
+        }
+        await decideForClub(clubId, division, fixture, kickoffAt)
+      }
+    } finally {
+      busy = false
+    }
+  }
+
+  const close = (): void => {
+    closed = true
+    abort.abort()
+  }
+
+  return {
+    enabled,
+    ensureSeason,
+    clubIds,
+    isSuperAi,
+    activePlan,
+    targets,
+    tick,
+    close,
+  }
+}

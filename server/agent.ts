@@ -1378,7 +1378,7 @@ function parseTrainingRequest(value: unknown): TrainingRequest | null {
   return null
 }
 
-function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?: string } {
+export function parseLineup(game: Pick<GameState, 'lineup' | 'roster'>, value: unknown): { lineup?: Lineup; error?: string } {
   const raw = asRecord(value)
   const formationId = text(raw.formationId) as FormationId
   const formation = FORMATIONS[formationId]

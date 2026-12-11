@@ -933,7 +933,13 @@ function pickSlot(state: AIClubState, players: Player[] | undefined): number {
   const owners = new Set(players.map(ownerOf))
   // 已经离队的人不再占着记录。
   const trained = new Set((state.trainedOwners ?? []).filter((owner) => owners.has(owner)))
+  // 超级AI 指定的培养重点：同一圈里先练这些人（仍然一圈每人一次，不增加训练次数）。
+  const focus = state.superAi?.trainingFocus ?? []
   const pick = (): number => {
+    for (const id of focus) {
+      const slot = players.findIndex((player) => player.id === id)
+      if (slot >= 0 && !trained.has(ownerOf(players[slot]))) return slot
+    }
     let best = -1
     let bestCa = -Infinity
     players.forEach((player, slot) => {
@@ -1686,10 +1692,16 @@ export function backfillAITierIncome(
 function upgradeOneFacility(state: AIClubState, facilities: readonly FacilityId[], floor: number): number {
   const budget = state.economy.balance - floor
   if (budget <= 0) return 0
+  const priority = state.superAi?.facilityPriority ?? []
+  const rank = (id: FacilityId) => {
+    const index = priority.indexOf(id)
+    return index < 0 ? priority.length : index
+  }
   const options = facilities
     .map((id) => ({ id, stage: state.economy[id] ?? 1, cost: facilityUpgradeCost(id, state.economy[id] ?? 1) }))
     .filter((option) => option.cost != null && option.cost <= budget)
-    .sort((a, b) => a.stage - b.stage || AI_FACILITIES.indexOf(a.id) - AI_FACILITIES.indexOf(b.id))
+    // 超级AI 按自己定的设施顺序升级；普通电脑球队仍先补最低级的设施。
+    .sort((a, b) => rank(a.id) - rank(b.id) || a.stage - b.stage || AI_FACILITIES.indexOf(a.id) - AI_FACILITIES.indexOf(b.id))
   if (!options.length) return 0
   const chosen = options[0]
   state.economy.balance -= chosen.cost!

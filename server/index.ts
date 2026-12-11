@@ -7,6 +7,7 @@ import {
   type RegistrationMode,
 } from './app.ts'
 import { chatLlmFromEnv } from './chat-assistant.ts'
+import { superAiCountFromEnv, superAiLlmFromEnv } from './super-ai-llm.ts'
 
 const port = Number(process.env.PORT ?? 8787)
 
@@ -30,6 +31,8 @@ if (registration === 'invite' && !inviteCode) {
 }
 
 const chatLlm = chatLlmFromEnv(process.env)
+const superAiLlm = superAiLlmFromEnv(process.env)
+const superAiCount = superAiCountFromEnv(process.env)
 
 const rawExportInterval = process.env.FM_WORLD_EXPORT_INTERVAL_MS
 const parsedExportInterval = rawExportInterval !== undefined && rawExportInterval.trim() !== '' ? Number(rawExportInterval) : undefined
@@ -58,6 +61,8 @@ const app = createAppServer({
   registerGlobalCooldownMs: Number(process.env.FM_REGISTER_GLOBAL_COOLDOWN_MS ?? DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS),
   protectedUsernames: extraProtectedUsers,
   chatLlm,
+  superAiLlm,
+  superAiCount,
 })
 
 const { server } = app
@@ -89,6 +94,7 @@ server.listen(port, '0.0.0.0', () => {
       + ` · 单 IP 最多 ${process.env.FM_REGISTER_MAX_PER_IP ?? DEFAULT_REGISTER_MAX_PER_IP} 号（间隔 ${Math.round(Number(process.env.FM_REGISTER_IP_COOLDOWN_MS ?? DEFAULT_REGISTER_IP_COOLDOWN_MS) / 60_000)}m）`
       + ` · 全服间隔 ${Math.round(Number(process.env.FM_REGISTER_GLOBAL_COOLDOWN_MS ?? DEFAULT_REGISTER_GLOBAL_COOLDOWN_MS) / 1000)}s`
       + (allProtectedUsers.length ? ` · 永久保留名单: ${allProtectedUsers.join(', ')}` : '')
-      + (chatLlm ? ` · 小助手模型: ${chatLlm.model} (effort=${chatLlm.reasoningEffort ?? 'default'})` : ''),
+      + (chatLlm ? ` · 小助手模型: ${chatLlm.model} (effort=${chatLlm.reasoningEffort ?? 'default'})` : '')
+      + (superAiLlm && superAiCount > 0 ? ` · 超级AI: ${superAiCount} 队 (${superAiLlm.model}, effort=${superAiLlm.reasoningEffort ?? 'default'}, source=${superAiLlm.source})` : ''),
   )
 })

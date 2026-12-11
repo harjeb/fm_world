@@ -20,6 +20,7 @@ import { basePlayerMarketValue } from './pricing.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { aiAvailabilityFromGame, type AITeamAvailability } from './ai-competitiveness.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, settledLocalRecruitmentRound } from './ai-recruitment.ts'
+import { rankSuperAiCandidates, type SuperAiTarget } from './super-ai.ts'
 import { bestMarketValue, sellerSquadError, transferWindowOpen } from './market.ts'
 import type { MarketValueGame } from './market-valuation.ts'
 import { youthTransferBlocked } from './youth.ts'
@@ -184,6 +185,8 @@ export function aiPoachRound(input: {
   appearances?: Record<string, number[]>
   maxMoves?: number
   onMove?: (move: PoachMove, player: Player) => void
+  /** 超级AI 买家的目标清单：有清单的买家只按清单顺序买（空清单 = 本轮不买），没有清单的买家走普通 AI 逻辑。 */
+  superAiTargets?: ReadonlyMap<string, readonly SuperAiTarget[]>
 }): PoachMove[] {
   const { clubs, season, round, now = Date.now() } = input
   const buyOptions: AIBuyCheckOptions = { round, day: aiBuyDayForRound(round, input.now, input.clockShift) }
@@ -259,10 +262,14 @@ export function aiPoachRound(input: {
     if (moves.length >= roundMoveLimit) break
     const context = aiRecruitmentContext({ ...buyer, season, settledRound: round, now, buyDay: buyOptions.day })
     if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) continue
+    const superTargets = input.superAiTargets?.get(buyer.id)
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去挖补强目标。
-    if (!context.usesPriorities && !context.depth.missing && context.currentDepth.missing > 0) continue
-    const ranked = rankAIRecruitmentCandidates(context, listed.filter(({ seller, source }) =>
-      seller !== buyer && !movedOut.has(`${seller.id}:${source.id}`)))
+    if (!superTargets && !context.usesPriorities && !context.depth.missing && context.currentDepth.missing > 0) continue
+    const pool = listed.filter(({ seller, source }) =>
+      seller !== buyer && !movedOut.has(`${seller.id}:${source.id}`))
+    const ranked = superTargets
+      ? rankSuperAiCandidates(superTargets, pool, context.projectedIds)
+      : rankAIRecruitmentCandidates(context, pool)
     for (const { candidate: { seller, source, player, price, value, terms, depthShortage }, priority } of ranked) {
       if (season >= FFP_START_SEASON) {
         if (!aiFfpAllowsSigning(buyer.state, player, priority === 'starter' || priority === 'backup')) continue
@@ -270,7 +277,11 @@ export function aiPoachRound(input: {
         if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[buyer.tier]) continue
       }
       const amount = price
-      if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
+      if (superTargets) {
+        // 超级AI：目标与心理价位由 LLM 决定，但资金上限与普通 AI 完全一致。
+        if (context.buysLeft(player) <= 0) continue
+        if (amount > aiMaxBid(buyer.state, buyer.tier, value, context.committedFunds + (buyer.committed ?? 0))) continue
+      } else if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
         depth: context.depth, squadStats: context.squadStats, value, minimum: amount, buysLeft: context.buysLeft(player), committed: context.committedFunds + (buyer.committed ?? 0), priority })) continue
       if (dirtySellers.has(seller.id)) {
         const sellerDepth = analyzeAIDepth(seller.team)
@@ -283,7 +294,7 @@ export function aiPoachRound(input: {
       }
       if (!releaseRoll(splitSeed(input.seed, `poach-${season}-${round}-${buyer.id}`), player.id, amount, releaseChance(terms, amount))) continue
       let finalAmount = amount
-      if (season >= FFP_START_SEASON && isRealStar(player)) {
+      if (!superTargets && season >= FFP_START_SEASON && isRealStar(player)) {
         const demands = negotiationDemands({ seed: input.seed, season: { index: season } as GameState['season'] }, player)
         const buyerCap = aiMaxBid(buyer.state, buyer.tier, value, context.committedFunds + (buyer.committed ?? 0))
         const hardWarCap = Math.min(
@@ -481,7 +492,7 @@ export function cleanupFloodedOffers(game: GameState, now: number): { changed: b
  * 为避免报价刷屏与连续拒绝锁死精力：每轮最多生成 MAX_OFFERS_PER_ROUND 份、全队待处理上限 MAX_PENDING_OFFERS 份、
  * 同一球员同时最多 1 份，并跳过非卖品、48 小时冷却期内与当前不满的球员；同家 AI 本赛季不重复向被拒球员报价。
  */
-export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; season: number; round: number; now: number; seed: number }): TransferOffer | null {
+export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; season: number; round: number; now: number; seed: number; superAiTargets?: ReadonlyMap<string, readonly SuperAiTarget[]> }): TransferOffer | null {
   const { game, clubs, season, round, now } = input
   if (!transferWindowOpen(game) || game.activeMatch) return null
   if (game.roster.length <= MIN_SQUAD) return null
@@ -550,8 +561,9 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) continue
     const offerSlotsLeft = Math.min(context.maxBuysLeft, Math.max(0, AI_SQUAD_LIMIT - context.projected.length))
     if (buyer.pendingOfferCount !== undefined && buyer.pendingOfferCount >= offerSlotsLeft) continue
+    const superTargets = input.superAiTargets?.get(buyer.id)
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去向玩家求购补强目标。
-    if (!context.usesPriorities && !context.depth.missing && context.currentDepth.missing > 0) continue
+    if (!superTargets && !context.usesPriorities && !context.depth.missing && context.currentDepth.missing > 0) continue
     const budget = aiTransferCashBudget(buyer.state, buyer.tier, context.committedFunds, context.depth)
     const candidates = targets
       .filter((t) => !pendingPlayerIds.has(t.player.id)
@@ -569,13 +581,21 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
         if (rejectBelow && price < rejectBelow) return []
         return [{ ...t, price }]
       })
-    for (const { candidate: { player, price, value, maxCap }, priority } of rankAIRecruitmentCandidates(context, candidates)) {
+    const superFees = superTargets ? new Map(superTargets.map(target => [target.playerId, target.maxFee])) : null
+    const ranked = superTargets
+      // 超级AI：只向 LLM 点名的球员报价，报价不超过其心理价位。
+      ? rankSuperAiCandidates(superTargets, candidates.map(t => ({ ...t, price: Math.min(t.price, superFees!.get(t.player.id) ?? t.price) })), context.projectedIds)
+      : rankAIRecruitmentCandidates(context, candidates)
+    for (const { candidate: { player, price, value, maxCap }, priority } of ranked) {
       if (!aiFfpAllowsSigning(buyer.state, player, priority === 'starter' || priority === 'backup')) continue
       const id = `offer-${season}-${round}-${buyer.id}-${player.id}`
       if (seen.has(id)) continue
       // 玩家决定是否放人：估值只用于衡量预算，不因其在玩家队里是主力而禁止询价。
       if (price > budget) continue
-      if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
+      if (superTargets) {
+        if (context.buysLeft(player) <= 0) continue
+        if (price > aiMaxBid(buyer.state, buyer.tier, value, context.committedFunds + (buyer.committed ?? 0))) continue
+      } else if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
         depth: context.depth, squadStats: context.squadStats, value, minimum: price, committed: context.committedFunds + (buyer.committed ?? 0), buysLeft: context.buysLeft(player), priority })) continue
       const aiMaxWillingness = Math.min(Number.isFinite(maxCap) ? maxCap : roundPrice(price * 1.12), Math.max(price, roundPrice(price * 1.12)))
       const isGapFill = priority === 'starter' || priority === 'backup' || context.depth.missing > 0

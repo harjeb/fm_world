@@ -7,6 +7,7 @@ import { emptyAutoSubs, MATCH_MENTALITY_LABELS } from '../../game/match/manageme
 import {
   SHOUT_LIST,
   SHOUT_LIVE_CUTOFF_MINUTE,
+  SHOUT_META,
   SHOUT_MOOD_META,
   activeShoutStateOf,
   livePlayerRating,
@@ -18,12 +19,14 @@ import {
 import { displayClock, MATCH_DISPLAY_SECONDS } from '../../game/match/time.ts'
 import { formatPlayerBriefStats } from '../../game/match/performance.ts'
 import type { MatchPlayerState, MatchTeamState } from '../../game/match/types.ts'
+import type { MatchShoutRecord } from '../../game/types.ts'
+import { SUPER_AI_MARK, SUPER_AI_NAME, isSuperAiShoutId } from '../../game/super-ai.ts'
 import { leagueDisplayClock, leagueMatchClock } from '../../game/realtime.ts'
 import { lineupLockState, PLAYER_TEAM_ID } from '../../game/season.ts'
 import { MAX_SUBS } from '../../game/squad.ts'
 import { isOnlineMode, onlineState } from '../../online.ts'
 import { renderAutoSubEditor } from '../auto-sub-editor.ts'
-import { clubLook, compareRow, crest, distinctKit, emptyState, icon, matchRatingBadge, meter, styledClubName, panel, posBadge, primaryPosition, tag } from '../components.ts'
+import { clubLook, compareRow, crest, distinctKit, emptyState, icon, isSuperAiClub, matchRatingBadge, meter, styledClubName, panel, posBadge, primaryPosition, superAiMark, tag } from '../components.ts'
 import { clockText, esc, positionLabel, teamStatusTacticBadge, teamTacticSummary } from '../format.ts'
 import { legendCoachForClub } from '../../game/legend-coaches.ts'
 import { legendCoachCommandBadge } from '../legend-coach.ts'
@@ -385,7 +388,85 @@ export function syncMatchLiveDom(root: ParentNode): boolean {
       logEl.dataset.count = String(list.length)
     }
   }
+  announceSuperAiShouts(shell, engine)
   return true
+}
+
+/** 记分牌队名：超级AI 一侧在队名旁挂大号发光 🤖。 */
+function scoreTeamName(nameHtml: string, superAi: boolean): string {
+  return superAi
+    ? `<b class="super-ai-score-name"><span class="super-ai-score-text">${nameHtml}</span>${superAiMark('lg')}</b>`
+    : `<b>${nameHtml}</b>`
+}
+
+function superAiScoreSub(): string {
+  return `<span class="super-ai-score-sub">${SUPER_AI_NAME} 执教 · </span>`
+}
+
+/** 每场比赛每一侧已经看过的喊话条数；首次看到只记数不播放，避免刷新/拖动进度时把旧指令全部重放。 */
+const superAiShoutSeen = new Map<string, number>()
+/** 超过这么多比赛逻辑秒才被看到的指令视为历史记录，不再飞弹幕。 */
+const SUPER_AI_SHOUT_FX_STALE_SECONDS = 30
+const SUPER_AI_SHOUT_FX_MAX_NODES = 3
+const SUPER_AI_SHOUT_FX_MS = 4600
+
+/** 超级AI 指令弹幕的文字：「🤖 超级AI 指令 · 点燃斗志 → 球员名」。 */
+export function superAiShoutText(record: Pick<MatchShoutRecord, 'kind' | 'targetName'>): string {
+  const label = SHOUT_META[record.kind]?.label ?? '喊话'
+  return `${SUPER_AI_MARK} ${SUPER_AI_NAME} 指令 · ${label} → ${record.targetName || '全队'}`
+}
+
+/** 渲染一条超级AI 指令弹幕（纯 HTML，便于测试与复用）。 */
+export function superAiShoutBannerHtml(record: Pick<MatchShoutRecord, 'kind' | 'targetName' | 'minute'>): string {
+  const label = SHOUT_META[record.kind]?.label ?? '喊话'
+  return `<span class="super-ai-shout-fx-bot" aria-hidden="true">${SUPER_AI_MARK}</span><span class="super-ai-shout-fx-title">${SUPER_AI_NAME} 指令</span><span class="super-ai-shout-fx-kind">${esc(label)}</span><span class="super-ai-shout-fx-arrow" aria-hidden="true">→</span><span class="super-ai-shout-fx-target">${esc(record.targetName || '全队')}</span><span class="super-ai-shout-fx-min num-text">${Math.max(1, Math.round(record.minute))}'</span>`
+}
+
+function spawnSuperAiShoutBanner(layer: HTMLElement, record: MatchShoutRecord, lane: number): void {
+  if (typeof document === 'undefined') return
+  while (layer.childElementCount >= SUPER_AI_SHOUT_FX_MAX_NODES) layer.firstElementChild?.remove()
+  const node = document.createElement('div')
+  node.className = 'super-ai-shout-fx'
+  node.style.setProperty('--sai-lane', String(lane % 3))
+  node.setAttribute('role', 'status')
+  node.setAttribute('aria-label', superAiShoutText(record))
+  node.innerHTML = superAiShoutBannerHtml(record)
+  layer.appendChild(node)
+  let removed = false
+  const remove = () => {
+    if (removed) return
+    removed = true
+    node.remove()
+  }
+  node.addEventListener('animationend', (event) => { if (event.target === node) remove() })
+  setTimeout(remove, SUPER_AI_SHOUT_FX_MS + 400)
+}
+
+/** 直播/回放中超级AI 一侧刚执行的喊话：在球场上飞过一条霓虹「超级AI 指令」弹幕。 */
+function announceSuperAiShouts(shell: HTMLElement, engine: GameEngine): void {
+  const active = game.activeMatch
+  const layer = shell.querySelector<HTMLElement>('[data-super-ai-fx]')
+  if (!active || !layer) return
+  const state = engine.state
+  const shellKey = matchShellKey(engine)
+  if (superAiShoutSeen.size > 16) {
+    for (const key of superAiShoutSeen.keys()) if (!key.startsWith(`${shellKey}:`)) superAiShoutSeen.delete(key)
+  }
+  let lane = layer.childElementCount
+  for (const [index, side] of (['home', 'away'] as const).entries()) {
+    const history = state.teams[index]?.shoutHistory ?? []
+    const seenKey = `${shellKey}:${side}`
+    const seen = superAiShoutSeen.get(seenKey)
+    superAiShoutSeen.set(seenKey, history.length)
+    if (seen === undefined || history.length <= seen) continue
+    const clubId = side === active.context.homeAway ? PLAYER_TEAM_ID : active.context.opponentId
+    const sideSuperAi = isSuperAiClub(clubId)
+    for (const record of history.slice(seen)) {
+      if (!sideSuperAi && !isSuperAiShoutId(record.scheduledId)) continue
+      if (state.clock - record.clock > SUPER_AI_SHOUT_FX_STALE_SECONDS) continue
+      spawnSuperAiShoutBanner(layer, record, lane++)
+    }
+  }
 }
 
 export function renderMatch(): string {
@@ -404,6 +485,9 @@ export function renderMatch(): string {
   const theirs = active.context.homeAway === 'home' ? away : home
   const homeName = styledClubName(active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId, home.name, active.context.homeAway === 'home')
   const awayName = styledClubName(active.context.homeAway === 'away' ? PLAYER_TEAM_ID : active.context.opponentId, away.name, active.context.homeAway === 'away')
+  const opponentSuperAi = isSuperAiClub(active.context.opponentId)
+  const homeSuperAi = opponentSuperAi && active.context.homeAway === 'away'
+  const awaySuperAi = opponentSuperAi && active.context.homeAway === 'home'
   const matchMinute = matchMinuteOf(state.clock, state.durationSeconds)
   const opponentCoach = active.context.mode === 'legend' ? legendCoachCommandBadge(theirs.legendCoachClubId) : ''
   const mineKit = active.context.homeAway === 'home' ? kits.home : kits.away
@@ -414,10 +498,10 @@ export function renderMatch(): string {
   return `
     <div class="match-shell" data-match-shell="${esc(matchShellKey(engine))}" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
       <div class="scoreboard">
-        <div class="score-team home">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
+        <div class="score-team home${homeSuperAi ? ' is-super-ai' : ''}">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text">${scoreTeamName(homeName, homeSuperAi)}<small>${active.context.homeAway === 'home' ? '你' : '对手'}${homeSuperAi ? superAiScoreSub() : ''}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
         <div class="score-main" data-match-score-main>${matchScoreMainInner(engine)}
         </div>
-        <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
+        <div class="score-team away${awaySuperAi ? ' is-super-ai' : ''}"><div class="score-team-text">${scoreTeamName(awayName, awaySuperAi)}<small>${awaySuperAi ? superAiScoreSub() : ''}${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
       </div>
       <div class="match-controls">
         ${active.context.environment ? `<span class="tag env-tag" title="${esc(environmentTooltip(active.context.environment))}">${esc(officialEnvironmentSummary(active.context.environment))}</span>` : ''}
@@ -438,7 +522,7 @@ export function renderMatch(): string {
       ${ui.coachPanel && !active.preplayed ? coachPanel(engine) : ''}
       <div class="match-grid">
         <div class="match-main">
-          <div class="pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas></div>
+          <div class="pitch-wrap pitch-wrap--fx"><canvas id="pitch" width="1200" height="768"></canvas><div class="super-ai-fx-layer" data-super-ai-fx data-morph-skip aria-live="polite"></div></div>
           <div class="match-sub-grid">
             ${panel('比赛态势', `<div data-match-stats>${matchStatsInner(engine, homeName, awayName)}</div>`)}
             ${panel('场上球员', `<div class="status-grid" data-match-status>${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}</div>`)}

@@ -1,0 +1,463 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createAppServer, type AppServer } from '../server/app.ts'
+import { AI_FACILITIES, advanceAIClub, createAIClub, seedAIClubs } from '../src/game/ai-club.ts'
+import { analyzeAIDepth } from '../src/game/ai-depth.ts'
+import { MatchEngine } from '../src/game/match/engine.ts'
+import { teamInputFromAI } from '../src/game/match/setup.ts'
+import { caOf } from '../src/game/ca.ts'
+import { basePlayerMarketValue } from '../src/game/pricing.ts'
+import { splitSeed } from '../src/game/rng.ts'
+import {
+  SUPER_AI_ANALYSIS_LIMIT,
+  SUPER_AI_SUMMARY_LIMIT,
+  SUPER_AI_TAUNT_LIMIT,
+  isSuperAiShoutId,
+  parseSuperAiDecision,
+  rankSuperAiCandidates,
+  selectSuperAiClubs,
+  superAiChatAccountId,
+  superAiShoutSchedule,
+} from '../src/game/super-ai.ts'
+import { aiUntouchableIds, assessRelease } from '../src/game/transfer-rules.ts'
+import { aiPoachRound, type MarketClub } from '../src/game/transfers.ts'
+import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
+
+const servers: AppServer[] = []
+const dirs: string[] = []
+
+afterEach(async () => {
+  for (const app of servers.splice(0)) await app.shutdown()
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+})
+
+describe('超级AI 核心规则与服务器集成', () => {
+  it('selectSuperAiClubs 仅在冠军/甲级挑选纯 AI 中 RANK 最低者，跳过乙级和真人队', () => {
+    const ratings: Record<string, number> = {
+      c_human_low: 1200,
+      c_ai_low: 1500,
+      c_ai_high: 1800,
+      d1a_ai_low: 1350,
+      d1a_ai_high: 1600,
+      d1b_ai_low: 1420,
+      d2_ai_ultra_low: 900,
+    }
+    const humanIds = new Set(['c_human_low'])
+    const divisions = [
+      { tier: 'champions' as const, clubIds: ['c_human_low', 'c_ai_high', 'c_ai_low'] },
+      { tier: 'division1' as const, clubIds: ['d1a_ai_high', 'd1a_ai_low'] },
+      { tier: 'division1' as const, clubIds: ['d1b_ai_low'] },
+      { tier: 'division2' as const, clubIds: ['d2_ai_ultra_low'] },
+    ]
+    const picked3 = selectSuperAiClubs({
+      divisions,
+      eligible: (id) => !humanIds.has(id),
+      rating: (id) => ratings[id],
+      count: 3,
+    })
+    expect(picked3).toEqual(['d1a_ai_low', 'd1b_ai_low', 'c_ai_low'])
+
+    const picked2 = selectSuperAiClubs({
+      divisions,
+      eligible: (id) => !humanIds.has(id),
+      rating: (id) => ratings[id],
+      count: 2,
+    })
+    expect(picked2).toEqual(['d1a_ai_low', 'd1b_ai_low'])
+
+    expect(
+      selectSuperAiClubs({
+        divisions,
+        eligible: () => true,
+        rating: (id) => ratings[id],
+        count: 0,
+      }),
+    ).toEqual([])
+  })
+
+  it('parseSuperAiDecision 解析代码块 JSON 并严格过滤与清洗文本、喊话、转会与设施', () => {
+    const raw = `分析如下：\n\`\`\`json
+    {
+      "analysis": "针对对手高位逼抢@某人 https://evil.example \`code\` ${'长'.repeat(300)}",
+      "lineup": {
+        "formationId": "4231",
+        "starters": [{ "slotId": "gk", "playerId": "p1" }],
+        "bench": ["p2", "not-in-roster"],
+        "tacticalStyle": "gegenpress",
+        "matchPlan": "fastStart",
+        "customPositions": { "gk": { "x": 0.5, "y": 0.5 } }
+      },
+      "restBelow": 99,
+      "shouts": [
+        { "minute": 15, "kind": "encourage", "targetPlayerId": "p1" },
+        { "minute": 20, "kind": "fire_up" },
+        { "minute": 35, "kind": "demand_more", "targetPlayerId": "unknown" },
+        { "minute": 90, "kind": "praise" },
+        { "minute": 50, "kind": "invalid_kind" }
+      ],
+      "transfers": {
+        "buy": [
+          { "playerId": "cand1", "maxFee": 5000000 },
+          { "playerId": "not-cand", "maxFee": 9999999 },
+          { "playerId": "p1", "maxFee": 1000000 },
+          { "playerId": "cand2", "maxFee": -100 }
+        ],
+        "sell": ["p3", "ghost", "p3"]
+      },
+      "training": { "focus": ["p2", "ghost", "p3"] },
+      "facilities": ["analytics", "bad_facility", "tactics"],
+      "taunt": "http://bad.link @对手 今晚必胜！${'喊'.repeat(120)}",
+      "summary": "上轮赢球了 @粉丝 ${'赞'.repeat(150)}"
+    }
+    \`\`\``
+
+    const parsed = parseSuperAiDecision(raw, {
+      rosterIds: new Set(['p1', 'p2', 'p3']),
+      candidateIds: new Set(['cand1', 'cand2']),
+      facilities: AI_FACILITIES,
+    })
+    expect(parsed).not.toBeNull()
+    expect(parsed!.lineup?.bench).toEqual(['p2'])
+    expect(parsed!.lineup?.customPositions).toBeUndefined()
+    expect(parsed!.restBelow).toBe(85)
+    // 20 分钟与 15 分钟间距 < 12 被过滤；90 > 85 被过滤；unknown targetPlayerId 被剥离
+    expect(parsed!.shouts).toEqual([
+      { minute: 15, kind: 'encourage', targetPlayerId: 'p1' },
+      { minute: 35, kind: 'demand_more' },
+    ])
+    expect(parsed!.buy).toEqual([{ playerId: 'cand1', maxFee: 5_000_000 }])
+    expect(parsed!.sell).toEqual(['p3'])
+    expect(parsed!.trainingFocus).toEqual(['p2', 'p3'])
+    expect(parsed!.facilityPriority).toEqual(['analytics', 'tactics'])
+    expect(parsed!.taunt).not.toContain('http')
+    expect(parsed!.taunt).not.toContain('@')
+    expect([...parsed!.taunt].length).toBeLessThanOrEqual(SUPER_AI_TAUNT_LIMIT)
+    expect([...parsed!.summary].length).toBeLessThanOrEqual(SUPER_AI_SUMMARY_LIMIT)
+    expect([...parsed!.analysis].length).toBeLessThanOrEqual(SUPER_AI_ANALYSIS_LIMIT)
+
+    expect(parseSuperAiDecision('不是 JSON', {
+      rosterIds: new Set(['p1']),
+      candidateIds: new Set(),
+      facilities: AI_FACILITIES,
+    })).toBeNull()
+  })
+
+  it('superAiShoutSchedule 折算分钟并把非首发目标退化为全队喊话', () => {
+    const schedule = superAiShoutSchedule(
+      [
+        { minute: 30, kind: 'fire_up', targetPlayerId: 'starter-1' },
+        { minute: 60, kind: 'focus', targetPlayerId: 'bench-1' },
+      ],
+      'away',
+      900,
+      new Set(['starter-1']),
+    )
+    expect(schedule).toHaveLength(2)
+    expect(schedule[0]).toEqual({
+      id: 'sai-away-1-30',
+      side: 'away',
+      kind: 'fire_up',
+      atClock: 300,
+      targetPlayerId: 'starter-1',
+    })
+    expect(schedule[1]).toEqual({
+      id: 'sai-away-2-60',
+      side: 'away',
+      kind: 'focus',
+      atClock: 600,
+    })
+    expect(isSuperAiShoutId(schedule[0].id)).toBe(true)
+    expect(isSuperAiShoutId('sh-home-120')).toBe(false)
+  })
+
+  it('rankSuperAiCandidates 按目标顺序筛选，且培养重点与设施优先顺序在不增加总次数的前提下生效', () => {
+    const ranked = rankSuperAiCandidates(
+      [
+        { playerId: 'b', maxFee: 1_000_000 },
+        { playerId: 'a', maxFee: 2_000_000 },
+        { playerId: 'c', maxFee: 5_000_000 },
+      ],
+      [
+        { player: { id: 'a' }, price: 1_800_000 },
+        { player: { id: 'b' }, price: 1_500_000 }, // 超出 maxFee
+        { player: { id: 'c' }, price: 3_000_000 }, // 在 excludeIds 中
+      ],
+      new Set(['c']),
+    )
+    expect(ranked.map((item) => item.candidate.player.id)).toEqual(['a'])
+
+    const now = Date.UTC(2026, 10, 10, 0)
+    const { world } = createOwnerlessWorld(303, now)
+    const teams = buildOwnerlessTeams(world, 303)
+    const club = world.clubs.find((c) => c.tier === 'division2')!
+    const teamBase = structuredClone(teams[club.id])
+    // 选原始 CA 最低的球员作为 focus：普通 AI 按原始 CA 从高到低练（1 轮只练几人），轮不到最后一位
+    const sortedByBaseCa = teamBase.players
+      .map((player, slot) => ({ player, slot, baseCa: caOf(player.baseAttrs ?? player.attrs, player.positions.GK > 0) }))
+      .sort((a, b) => a.baseCa - b.baseCa)
+    const { slot: targetSlot, player: focusPlayer } = sortedByBaseCa[0]
+    const focusOwner = `${focusPlayer.id}|${focusPlayer.enName}`
+
+    const makeState = (superAi?: NonNullable<ReturnType<typeof createAIClub>['superAi']>) => {
+      const s = createAIClub(club, 303)
+      s.economy.balance = 500_000_000
+      for (const f of AI_FACILITIES) s.economy[f] = 2
+      s.economy.medical = 1
+      s.economy.tactics = 3
+      s.progress = 0
+      s.upgradeProgress = 0.6
+      if (superAi) s.superAi = superAi
+      return s
+    }
+
+    const normalState = makeState()
+    const superState = makeState({ trainingFocus: [focusPlayer.id], facilityPriority: ['tactics'] })
+    const teamSuper = structuredClone(teamBase)
+
+    const resNormal = advanceAIClub(normalState, club, teamBase, 1, 555, true, 1, 303, undefined, 1, 0)
+    const resSuper = advanceAIClub(superState, club, teamSuper, 1, 555, true, 1, 303, undefined, 1, 0)
+
+    expect(resSuper.trained).toBe(resNormal.trained)
+    expect(resSuper.trained).toBeGreaterThan(0)
+    expect(superState.trainedOwners?.[0]).toBe(focusOwner)
+    expect(normalState.trainedOwners).not.toContain(focusOwner)
+    expect(resNormal.upgrades).toBe(1)
+    expect(resSuper.upgrades).toBe(1)
+    expect(normalState.economy.medical).toBe(2)
+    expect(normalState.economy.tactics).toBe(3)
+    expect(superState.economy.medical).toBe(1)
+    expect(superState.economy.tactics).toBe(4)
+  })
+
+  it('aiPoachRound 配合 superAiTargets 按模型心理价位精准引援，超价或空清单不买', () => {
+    const now = Date.UTC(2026, 10, 10, 0)
+    const { world, freeStars } = createOwnerlessWorld(707, now)
+    const book = seedAIClubs(world, 707)
+    const teams = buildOwnerlessTeams(world, 707, book)
+    const clubs = world.clubs.filter((c) => c.tier === 'champions').slice(0, 2)
+    const [buyerClub, sellerClub] = clubs
+
+    const buyerState = book[buyerClub.id]
+    buyerState.economy.balance = 500_000_000
+    const sellerTeam = teams[sellerClub.id]
+    const sellerState = book[sellerClub.id]
+    // 默认建队恰好 25 人（AI_MIN_SQUAD）；塞入第 26 名非核心外场球员后卖方才会放行
+    const extraBase = freeStars.find((p) => p.positions.GK === 0)!
+    const candidate = structuredClone(extraBase)
+    sellerTeam.players.push(candidate)
+    const depth = analyzeAIDepth(sellerTeam)
+    const untouchables = aiUntouchableIds(sellerTeam)
+    const depthShortage = !untouchables.has(candidate.id) && !depth.expendable.has(candidate.id)
+    sellerState.fireSalePlayerIds = [candidate.id]
+    const asking = assessRelease({
+      player: candidate,
+      lineup: sellerTeam.lineup,
+      value: basePlayerMarketValue(candidate),
+      depthShortage,
+      untouchable: untouchables.has(candidate.id),
+      fireSale: true,
+      seasonIndex: 1,
+      round: 1,
+    }).asking!
+    expect(asking).toBeGreaterThan(0)
+
+    const marketClubs: MarketClub[] = [
+      { id: buyerClub.id, name: teams[buyerClub.id].name, tier: buyerClub.tier, team: teams[buyerClub.id], state: buyerState },
+      { id: sellerClub.id, name: sellerTeam.name, tier: sellerClub.tier, team: sellerTeam, state: sellerState },
+    ]
+
+    // 心理价位低于要价时，不会成交
+    const missed = aiPoachRound({
+      clubs: structuredClone(marketClubs),
+      season: 1,
+      round: 1,
+      now,
+      seed: 707,
+      maxMoves: 5,
+      superAiTargets: new Map([[buyerClub.id, [{ playerId: candidate.id, maxFee: Math.max(1, asking - 10_000) }]]]),
+    })
+    expect(missed).toHaveLength(0)
+
+    // 心理价位足够时精准买下指定球员
+    const bought = aiPoachRound({
+      clubs: marketClubs,
+      season: 1,
+      round: 1,
+      now,
+      seed: 707,
+      maxMoves: 5,
+      superAiTargets: new Map([[buyerClub.id, [{ playerId: candidate.id, maxFee: asking }]]]),
+    })
+    expect(bought).toHaveLength(1)
+    expect(bought[0].buyerId).toBe(buyerClub.id)
+    expect(bought[0].playerId).toBe(candidate.id)
+  })
+
+  it('MatchEngine 执行超级AI 预约喊话并写回 scheduledId', () => {
+    const { world } = createOwnerlessWorld(515, Date.UTC(2026, 10, 10, 0))
+    const teams = buildOwnerlessTeams(world, 515)
+    const [homeClub, awayClub] = world.clubs.filter((c) => c.tier === 'champions')
+    const homeTeam = teams[homeClub.id]
+    const awayTeam = teams[awayClub.id]
+    const homeInput = teamInputFromAI(homeTeam, undefined, { preserveLineupTactics: true })
+    const awayInput = teamInputFromAI(awayTeam, undefined, { preserveLineupTactics: true })
+
+    const engine = new MatchEngine({
+      seed: 515,
+      home: homeInput,
+      away: awayInput,
+      knockout: false,
+      durationSeconds: 900,
+      offside: true,
+      recordPlayback: false,
+      rulesVersion: 2,
+      keeperOnTargetXg: true,
+      homeAtmosphereScale: 0.5,
+      rebalanceV2: true,
+      normalShotGoalBase: 0.28,
+    })
+    engine.scheduleShouts(superAiShoutSchedule([{ minute: 20, kind: 'demand_more' }], 'home', 900))
+    const state = engine.simulate()
+    const shoutRecord = state.teams[0].shoutHistory?.find((item) => item.scheduledId === 'sai-home-1-20')
+    expect(shoutRecord).toBeDefined()
+    expect(shoutRecord?.kind).toBe('demand_more')
+  })
+
+  it('createAppServer 集成：选定最低 RANK 非乙级队、LLM 决策入队生效并定时发全服聊天，count=0 时关闭', async () => {
+    // 2026-11-10 00:00 UTC -> 首轮开球 02:00 UTC，满足 >=33 分钟锁阵缓冲
+    let clock = Date.UTC(2026, 10, 10, 0, 0)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-super-ai-test-'))
+    dirs.push(dir)
+    const seenPrompts: Record<string, unknown>[] = []
+
+    const app = createAppServer({
+      dataDir: dir,
+      staticDir: path.resolve('dist'),
+      tickMs: 0,
+      now: () => clock,
+      superAiCount: 2,
+      superAiCompleter: async (_system, user) => {
+        const payload = JSON.parse(user) as {
+          club: { id: string }
+          squad: { id: string; pos: string }[]
+          candidates: { id: string; price: number }[]
+          options: { formations: { id: string; slots: { id?: string }[] | string[] }[] }
+        }
+        seenPrompts.push(payload)
+        const gk = payload.squad.find((p) => p.pos === 'GK') ?? payload.squad[0]
+        const outfield = payload.squad.filter((p) => p.id !== gk.id)
+        const f4231 = payload.options.formations.find((f) => f.id === '4231') ?? payload.options.formations[0]
+        const slotIds = f4231.slots.map((entry) => (typeof entry === 'string' ? entry.split(':')[0] : String(entry.id)))
+        let outIdx = 0
+        const starters = slotIds.map((slotId) => ({
+          slotId,
+          playerId: slotId === 'gk' ? gk.id : outfield[outIdx++].id,
+        }))
+        const bench = outfield.slice(outIdx, outIdx + 5).map((p) => p.id)
+        const cand = payload.candidates[0]
+        return JSON.stringify({
+          analysis: '改打压迫体系并在半场前抢开局',
+          lineup: {
+            formationId: f4231.id,
+            starters,
+            bench,
+            tacticalStyle: 'gegenpress',
+            matchPlan: 'fastStart',
+            autoShout: true,
+          },
+          restBelow: 55,
+          shouts: [
+            { minute: 20, kind: 'encourage' },
+            { minute: 65, kind: 'fire_up', targetPlayerId: starters[1].playerId },
+          ],
+          transfers: {
+            buy: cand ? [{ playerId: cand.id, maxFee: cand.price + 500_000 }] : [],
+            sell: outfield[outIdx] ? [outfield[outIdx].id] : [],
+          },
+          training: { focus: [outfield[0].id] },
+          facilities: ['analytics', 'tactics'],
+          taunt: '今晚看谁先顶不住节奏！',
+          summary: '',
+        })
+      },
+    })
+    servers.push(app)
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+
+    // 注册并检查 clubCoaches 下发，随后持 token 查询世界详情与聊天
+    const reg = await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester1', password: 'secret123' }),
+    })
+    expect(reg.status).toBe(201)
+    const regData = await reg.json() as { token: string; clubCoaches: Record<string, string> }
+    const authHeaders = { Authorization: `Bearer ${regData.token}` }
+
+    const worldRes = await fetch(`${base}/api/world/teams`, {
+      headers: { ...authHeaders, 'X-FM-World-Summary': '1' },
+    })
+    expect(worldRes.status).toBe(200)
+    const worldSnap = await worldRes.json() as {
+      clubs: { id: string; tier: string; managed?: boolean; superAi?: boolean; rating?: number }[]
+    }
+    const superClubs = worldSnap.clubs.filter((c) => c.superAi)
+    expect(superClubs).toHaveLength(2)
+    expect(superClubs.every((c) => c.tier !== 'division2' && !c.managed)).toBe(true)
+    for (const c of superClubs) {
+      expect(regData.clubCoaches[c.id]).toBe('superAi')
+    }
+
+    // 触发 LLM 决策
+    await app.runSuperAiTick()
+    expect(seenPrompts).toHaveLength(2)
+    for (const payload of seenPrompts) {
+      expect(JSON.stringify(payload)).not.toContain('coachBond')
+    }
+
+    // 检查世界团队阵型是否已更新（未到发宣言时间前不发聊天）
+    const chatBefore = await (await fetch(`${base}/api/chat`)).json() as { messages: { accountId: string; text: string }[] }
+    expect(chatBefore.messages.some((m) => m.accountId.startsWith('super-ai:'))).toBe(false)
+
+    // 推进到开球前 45 分钟，宣言到点应立即发出
+    clock = Date.UTC(2026, 10, 10, 1, 15)
+    await app.runSuperAiTick()
+    expect(seenPrompts).toHaveLength(2) // 同轮不重复调用模型
+    const chatAfter = await (await fetch(`${base}/api/chat`)).json() as {
+      messages: { accountId: string; username: string; text: string; clubId: string }[]
+    }
+    const superPosts = chatAfter.messages.filter((m) => superClubs.some((c) => m.accountId === superAiChatAccountId(c.id)))
+    expect(superPosts).toHaveLength(2)
+    expect(superPosts[0].username).toBe('超级AI')
+    expect(superPosts[0].text).toContain('今晚看谁先顶不住节奏')
+
+    // 未配置 LLM 或 count = 0 时功能完全关闭
+    const offDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-super-ai-off-'))
+    dirs.push(offDir)
+    const appOff = createAppServer({
+      dataDir: offDir,
+      staticDir: path.resolve('dist'),
+      tickMs: 0,
+      now: () => clock,
+      superAiCount: 0,
+    })
+    servers.push(appOff)
+    await new Promise<void>((resolve) => appOff.server.listen(0, '127.0.0.1', resolve))
+    const offPort = (appOff.server.address() as AddressInfo).port
+    const offReg = await (await fetch(`http://127.0.0.1:${offPort}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester2', password: 'secret123' }),
+    })).json() as { token: string }
+    const offWorld = await (await fetch(`http://127.0.0.1:${offPort}/api/world/teams`, {
+      headers: { Authorization: `Bearer ${offReg.token}`, 'X-FM-World-Summary': '1' },
+    })).json() as {
+      clubs: { superAi?: boolean }[]
+    }
+    expect(offWorld.clubs.some((c) => c.superAi)).toBe(false)
+  })
+})

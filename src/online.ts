@@ -23,7 +23,9 @@ const ACTION_TIMEOUT_MS = 25_000
 const RECOVERY_TIMEOUT_MS = 15_000
 const TRAINING_RECOVERY_TIMEOUT_MS = 30_000
 
-type ClubCoaches = Record<string, 'human' | 'takeover'>
+/** 球队执教者：真人（human）、真人超过 3 天未上线由 AI 接管（takeover）、大模型执教的超级AI（superAi，不算真人）。 */
+export type ClubCoachKind = 'human' | 'takeover' | 'superAi'
+export type ClubCoaches = Record<string, ClubCoachKind>
 type CoachSnapshot = { clubCoaches?: ClubCoaches }
 
 export type OnlineUser = { id: string; username: string }
@@ -71,7 +73,7 @@ export type AITransferOffer = {
 /** 市场列表是临时公开快照，不加入账号的本赛区赛程或保存数据。 */
 export const aiTransferMarket: { offers: AITransferOffer[]; loading: boolean; loaded: boolean; error: string } = { offers: [], loading: false, loaded: false, error: '' }
 let aiTransferRequest = 0
-export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[] }
+export type WorldPublicClub = PublicClubCosmetics & Pick<AITeam, 'id' | 'name' | 'color' | 'formationId'> & { rosterDeferred?: true; tier: TierId; conference?: ConferenceId; managed?: boolean; /** 教练已超过 3 天未上线，当前由 AI 临时接管。 */ aiTakeover?: boolean; /** 由大模型执教的超级AI 球队（电脑球队，不算真人）。 */ superAi?: boolean; /** RANK：首发 CA 之和。 */ rating?: number; players: WorldPublicPlayer[]; /** 设施阶段（1–25）；电脑球队公开，玩家管理的球队不公开。 */ facilities?: Partial<Record<FacilityId, number>>; aiAchievements?: string[] }
 export type WorldPublicSnapshot = {
   seasonIndex: number
   ownClubId: string | null
@@ -135,6 +137,25 @@ export function refreshRegistrationClubs(): Promise<void> {
   return pendingRegistrationClubs
 }
 
+/**
+ * 由公开世界快照重建执教者表：真人/接管来自 managed，超级AI 来自 superAi 标记；
+ * 快照不带 superAi 标记的旧服务器也保留实时推送里已知的超级AI 球队，避免刷新世界页后 🤖 消失。
+ */
+export function worldClubCoaches(clubs: readonly Pick<WorldPublicClub, 'id' | 'managed' | 'aiTakeover' | 'superAi'>[], previous: ClubCoaches | null): ClubCoaches {
+  const coaches: ClubCoaches = {}
+  const snapshotFlagsSuperAi = clubs.some(club => club.superAi)
+  for (const club of clubs) {
+    if (club.managed) coaches[club.id] = club.aiTakeover ? 'takeover' : 'human'
+    else if (club.superAi) coaches[club.id] = 'superAi'
+  }
+  if (!snapshotFlagsSuperAi) {
+    for (const [id, kind] of Object.entries(previous ?? {})) {
+      if (kind === 'superAi' && !coaches[id]) coaches[id] = 'superAi'
+    }
+  }
+  return coaches
+}
+
 export function refreshPublicWorld(): Promise<void> {
   if (!isOnlineMode()) return Promise.resolve()
   const epoch = sessionEpoch
@@ -143,7 +164,7 @@ export function refreshPublicWorld(): Promise<void> {
   const promise = requestJson<WorldPublicSnapshot>('/api/world/teams', { headers: { 'X-FM-World-Summary': '1' } }, ACTION_TIMEOUT_MS).then(data => {
     if (request === publicWorldRequest && sessionEpoch === epoch && isOnlineMode() && Array.isArray(data.clubs) && Array.isArray(data.divisions)) {
       publicWorld = { ...data, clubs: data.clubs.map(withPushedCosmetics) }
-      onlineState.clubCoaches = Object.fromEntries(data.clubs.filter(club => club.managed).map(club => [club.id, club.aiTakeover ? 'takeover' : 'human']))
+      onlineState.clubCoaches = worldClubCoaches(data.clubs, onlineState.clubCoaches)
       notify()
     }
   }).catch(() => {

@@ -46,7 +46,7 @@ import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cu
 import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
-import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
+import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup, validateLineup } from '../src/game/squad.ts'
 import { aiAvailabilityFromMatchBook } from '../src/game/ai-competitiveness.ts'
 import { aiRecruitmentContext } from '../src/game/ai-recruitment.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
@@ -167,6 +167,9 @@ import {
 import { migrateLivePlayerPositions, migratePositionProfiles, preservePositionProfiles } from '../src/game/position-profile-migration.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_LIMIT, CHAT_MENTION_SUGGESTIONS, chatMentionTokens, chatUsernameKey, isChatAssistantName, isChatClubMentionName, isChatMentionQuery, isChatUsername, matchChatMentionNames, type ChatMention, type ChatMentionMatch } from '../src/game/chat-mentions.ts'
 import { createChatAssistant, type ChatLlmConfig } from './chat-assistant.ts'
+import { createSuperAiCompleter, type SuperAiCompleter, type SuperAiLlmConfig } from './super-ai-llm.ts'
+import { createSuperAiDirector } from './super-ai.ts'
+import { SUPER_AI_DEFAULT_COUNT, SUPER_AI_NAME, superAiChatAccountId } from '../src/game/super-ai.ts'
 import { buildAssistantMatchEvidence } from './chat-assistant-match.ts'
 import { highestPublicCA } from './chat-assistant-public.ts'
 import { assistantEntityCards, type AssistantPublicClub } from './chat-assistant-entities.ts'
@@ -271,6 +274,12 @@ export type AppServerOptions = {
   memoryPressure?: () => boolean
   /** 不配置模型时，小助手仅回答内置的玩法问题。 */
   chatLlm?: ChatLlmConfig
+  /** 超级AI 的 LLM 配置（可选；优先 FM_SUPER_AI_LLM_*，未配则回退小助手模型）。 */
+  superAiLlm?: SuperAiLlmConfig
+  /** 每赛季超级AI 球队上限（默认 3，0 关闭）。 */
+  superAiCount?: number
+  /** 测试注入的超级AI 模型调用函数（优先于 superAiLlm）。 */
+  superAiCompleter?: SuperAiCompleter
   /** 测试用前端构建标识；省略时自动从 staticDir/index.html 读取。 */
   buildToken?: string
 }
@@ -309,6 +318,8 @@ export type AppServer = {
   runMatchQueue: () => Promise<void>
   /** 驱动与定时器相同的一轮市场决策（运维 / 隔离测试）。 */
   runMarketTick: () => void
+  /** 驱动一次超级AI 赛前决策与定时发言检查（运维 / 测试）。 */
+  runSuperAiTick: () => Promise<void>
 }
 
 const WORLD_FILE = 'world.json'
@@ -1434,13 +1445,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   /** 只返回球队 ID 和公开执教状态，不带账号 ID、在线时间或球员名单。 */
-  function clubCoaches(): Record<string, 'human' | 'takeover'> {
+  function clubCoaches(): Record<string, 'human' | 'takeover' | 'superAi'> {
     const accounts = new Map(db.accounts.map(account => [account.id, account]))
-    const result: Record<string, 'human' | 'takeover'> = {}
+    const result: Record<string, 'human' | 'takeover' | 'superAi'> = {}
     const at = now()
     for (const [clubId, ownerId] of Object.entries(sharedWorld.owners)) {
       const owner = accounts.get(ownerId)
       if (owner && !isVacantSeat(ownerId)) result[clubId] = isAccountAITakeover(owner, at) ? 'takeover' : 'human'
+    }
+    for (const id of superAiDirector.clubIds()) {
+      if (!result[id]) result[id] = 'superAi'
     }
     return result
   }
@@ -1689,6 +1703,42 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     log: sharedWorld.auctionLog ?? [],
     version: sharedWorld.marketVersion ?? 1,
   }
+  const superAiDirector = createSuperAiDirector({
+    sharedWorld,
+    market,
+    now,
+    completer: options.superAiCompleter ?? createSuperAiCompleter(options.superAiLlm),
+    count: options.superAiCount ?? SUPER_AI_DEFAULT_COUNT,
+    isOwned: (clubId) => Boolean(sharedWorld.owners[clubId] && !isVacantSeat(sharedWorld.owners[clubId])),
+    ownerInfo: (clubId) => {
+      const ownerId = sharedWorld.owners[clubId]
+      if (!ownerId || isVacantSeat(ownerId)) return undefined
+      const owner = db.accounts.find((item) => item.id === ownerId)
+      if (!owner) return undefined
+      const club = sharedWorld.world.clubs.find((item) => item.id === clubId)
+      return {
+        accountId: owner.id,
+        clubName: accountClubName(owner) || club?.name || clubId,
+        isTakeover: isAccountAITakeover(owner),
+      }
+    },
+    isMarketAvailable: (player, at) => sharedAvailable(player, at, collectScoutKeptIds(at)),
+    postChat: ({ clubId, clubName, clubColor, cosmetics, text, at, mention }) => {
+      appendPublicChat({
+        id: chatId(at),
+        at,
+        accountId: superAiChatAccountId(clubId),
+        username: SUPER_AI_NAME,
+        clubId,
+        clubName,
+        clubColor: sanitizeChatColor(clubColor),
+        ...(cosmetics ?? {}),
+        text,
+        ...(mention ? { mentions: [mention] } : {}),
+      })
+    },
+    persistWorld: () => persistWorld(),
+  })
   let cachedSharedPlayerIndex: { key: string; byId: Map<string, Player> } | null = null
   function resolveSharedPlayer(playerId: string): Player | undefined {
     let revSum = 0
@@ -1884,6 +1934,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
       const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
       advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round, committed.get(club.id) ?? 0)
+      if (state.superAi?.sellIds?.length && team) {
+        const rosterSet = new Set(team.players.map((p) => p.id))
+        const merged = [...new Set([...(state.fireSalePlayerIds ?? []), ...state.superAi.sellIds])].filter((id) => rosterSet.has(id))
+        if (merged.length) state.fireSalePlayerIds = merged
+      }
       syncAIClubDevelopmentAchievements(state, team, now(), sharedWorld.world.seasonIndex)
       if (team && releaseDepthSurplus(team, state, club, market.pool, serverSeason(), round)) releases++
       if (syncClubLiveTactics(club, team)) changed = true
@@ -1906,7 +1961,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (worldWindowOpen()) {
       const marketClubs = sharedMarketClubs(undefined, at)
       aiPoachRound({
-        clubs: marketClubs, season: serverSeason(), round: settledRound, now: at, clockShift: sharedWorld.world.clockShift ?? 0, seed: sharedWorld.seed, maxMoves: 10,
+        clubs: marketClubs, season: serverSeason(), round: settledRound, now: at, clockShift: sharedWorld.world.clockShift ?? 0, seed: sharedWorld.seed, maxMoves: 10, superAiTargets: superAiDirector.targets(),
         onMove: (move, player) => {
           const seller = sharedWorld.world.clubs.find((club) => club.id === move.sellerId)
           if (seller) seller.starPlayerIds = seller.starPlayerIds.filter((id) => id !== move.playerId)
@@ -1931,7 +1986,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function aiAuctionTick(): void {
     if (!worldWindowOpen()) return
     const t = now(), kept = collectScoutKeptIds(t)
-    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed, sharedWorld.world.clockShift ?? 0)
+    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed, sharedWorld.world.clockShift ?? 0, superAiDirector.targets())
     if (!bids) return
     if (fees) persistWorld({ world: false, teams: false, matchBook: false })
     persistMarket()
@@ -2028,12 +2083,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 内部机制（见 legend-coach-bond.ts）：锁定时按当前赛季解析教练磨合名单并随任务冻结，
     // 之后的名册变动不影响已锁定的比赛；旧任务没有这一项，重算时不生效。
     // 玩家俱乐部的名单缓存写进账号存档（与客户端本地计算共用同一份）；AI 俱乐部写进共享世界球队。
+    const superPlan = !game ? superAiDirector.activePlan(clubId, now()) : undefined
+    const superLineup = superPlan?.lineup
+      ? (validateLineup(team.players, superPlan.lineup).valid
+        ? structuredClone(superPlan.lineup)
+        : repairLineup(team.players, superPlan.lineup).lineup)
+      : undefined
     const coachBond = game
       ? coachBondIdsFor(clubId, game, game.roster, sharedWorld.world?.seasonIndex ?? 1)
       : coachBondIdsFor(clubId, team, team.players, sharedWorld.world?.seasonIndex ?? 1)
     const worldClub = sharedWorld.world.clubs.find((club) => club.id === clubId)
     return {
-      team: game ? { ...team, name: game.clubName, players: game.roster.map(withCondition), lineup: lockedLineup, formationId: lockedLineup.formationId, tactics: lockedLineup.tactics } : team,
+      team: game
+        ? { ...team, name: game.clubName, players: game.roster.map(withCondition), lineup: lockedLineup, formationId: lockedLineup.formationId, tactics: lockedLineup.tactics }
+        : superLineup
+          ? { ...team, lineup: superLineup, formationId: superLineup.formationId, tactics: { ...superLineup.tactics } }
+          : team,
       autoSubs: game
         ? aiTakeover
           ? {
@@ -2061,6 +2126,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       // 没有教练的电脑球队：开球时体能低于 80 的先休息；超过 3 天未上线的玩家球队则进入 aiTakeover 自动轮换。
       ...(game && account ? { coachId: account.id } : {}),
       ...(game ? (aiTakeover ? { aiTakeover: true } : {}) : { ai: true }),
+      ...(superPlan ? { superAi: { restBelow: superPlan.restBelow, shouts: structuredClone(superPlan.shouts) } } : {}),
       ...(worldClub ? { ffpMeta: { tier: worldClub.tier, accountId: account?.id, ffp: game ? game.ffp : sharedWorld.aiClubs?.[clubId]?.ffp } } : {}),
     }
   }
@@ -3127,6 +3193,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       id: club.id, name, color: club.color,
       ...publicClubCosmetics(club),
       tier: club.tier, conference: club.conference, managed: !!owner && !isVacantSeat(owner.id), aiTakeover: !!owner && !isVacantSeat(owner.id) && isAccountAITakeover(owner),
+      ...(superAiDirector.isSuperAi(club.id) ? { superAi: true } : {}),
       ...(isClubPlayerLocked(club) ? { playerLocked: true } : {}),
       formationId: controller?.game.lineup.formationId ?? team?.formationId ?? club.formationId,
       players: includeRoster ? players.map(publicPlayer) : [],
@@ -4055,11 +4122,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const legend = legendCupTeamById(clubId)
     const club = sharedWorld.world.clubs.find((item) => item.id === clubId || item.squadKey === clubId)
     const team = locked?.team
+    const human = locked ? !locked.ai : spectateHumanClub(clubId)
+    const superAi = !human && Boolean(locked?.superAi || superAiDirector.isSuperAi(clubId))
     return {
       id: clubId,
       name: team?.name ?? club?.name ?? legend?.name ?? legendCupMetaById(clubId)?.name ?? clubId,
       color: team?.color ?? club?.color ?? legend?.color ?? '#5b8cff',
-      human: locked ? !locked.ai : spectateHumanClub(clubId),
+      human,
+      ...(superAi ? { superAi: true } : {}),
     }
   }
 
@@ -4974,7 +5044,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!aiOffersPausedForOffline(isAccountOnlineNow(account), account.lastOnlineAt, account.createdAt, now())) {
           account.offerKey = offerKey
           const at = now()
-          if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, at), season: serverSeason(), round: settledWorldRound(), now: at, seed: splitSeed(sharedWorld.seed, `offers-${account.id}`) })) durableChanged = true
+          if (generateAIOffers({ game: account.game, clubs: sharedMarketClubs(undefined, at), season: serverSeason(), round: settledWorldRound(), now: at, seed: splitSeed(sharedWorld.seed, `offers-${account.id}`), superAiTargets: superAiDirector.targets() })) durableChanged = true
         }
       }
       if (runAITakeoverUpkeep(account)) durableChanged = true
@@ -5469,6 +5539,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         persistMarket()
         broadcastMarket()
       }
+      superAiDirector.ensureSeason()
       persistWorld({ world: true, teams: true, matchBook: true, immediate: true })
       for (const { account } of drafts) {
         if (isAccountOnlineNow(account)) account.lastOnlineSeason = next.seasonIndex
@@ -9238,6 +9309,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         autoPlayoff()
         autoSweepIdleCoaches()
         aiAuctionTick()
+        void superAiDirector.tick().catch((error) => console.warn('[super-ai] tick failed', error))
       }, tickMs)
     : null
   timer?.unref?.()
@@ -9279,6 +9351,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   advanceAllMatches()
   autoRollSharedSeason()
   autoPlayoff()
+  superAiDirector.ensureSeason()
   cupOpeningTeams()
   sweepIdleCoaches(now())
   lastIdleSweepAt = now()
@@ -9290,6 +9363,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (stopped) return stopped
     closed = true
     chatAssistant.close()
+    superAiDirector.close()
     invalidateChemistryIndex()
     if (timer) clearInterval(timer)
     if (matchTimer) clearInterval(matchTimer)
@@ -9350,6 +9424,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     accountCount: () => aliveAccountIds().length,
     runMatchQueue,
     runMarketTick: aiAuctionTick,
+    runSuperAiTick: () => superAiDirector.tick(),
   }
 }
 

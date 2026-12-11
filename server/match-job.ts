@@ -63,6 +63,8 @@ export type LockedTeam = {
   setPieceRoutines?: import('../src/game/set-piece-routines.ts').SetPieceRoutines
   /** 锁阵时冻结的 AI 追逐未解锁杯赛/成就上限意图。 */
   aiCeilingChase?: import('../src/game/types.ts').AICeilingChase
+  /** 超级AI（LLM 执教）锁阵时冻结的赛前计划：轮换阈值与预约喊话；阵容与战术原样保留。 */
+  superAi?: { restBelow: number; shouts: import('../src/game/super-ai.ts').SuperAiShout[] }
 }
 export type MatchJob = {
   id: string
@@ -147,7 +149,7 @@ export function computeMatchJobWithTrace(
       injured,
       aiCoach: !!(locked.ai || locked.aiTakeover),
       ...(locked.aiCeilingChase ? { aiCeilingChase: { ...locked.aiCeilingChase } } : {}),
-      preserveLineupTactics: !!locked.aiTakeover || !!job.classicFixtureId,
+      preserveLineupTactics: !!locked.aiTakeover || !!locked.superAi || !!job.classicFixtureId,
       // 旧任务没有 lineupLocked，保持旧行为；新任务的最终首发已由 scheduler 修好。
       repairLineup: false,
       legendCoaches: job.legendCoachVersion === 1,
@@ -184,7 +186,8 @@ export function computeMatchJobWithTrace(
     ? new PesEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true })
     : new MatchEngine({ seed: job.seed, ...environment, home, away, knockout, extraTimeVersion, ...(shootoutOffset ? { shootoutOffset } : {}), durationSeconds: LOGIC_MATCH_SECONDS, offside: true, recordPlayback: false, rulesVersion: 2, keeperOnTargetXg: true, homeAtmosphereScale: 0.5, rebalanceV2: true, normalShotGoalBase: 0.28 })
   prepareMatchInjuries(engine.state, { ...job.home.injuries, ...job.away.injuries }, job.kickoffAt)
-  if (live && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
+  // 超级AI 的预约喊话在锁阵时写进 liveShouts；电脑对电脑的比赛也要执行。
+  if ((live || job.home.superAi || job.away.superAi) && job.liveShouts?.length) engine.scheduleShouts(job.liveShouts)
   const initialState = live ? engine.serialize() : undefined
   const recorded = live && options.recordTrace !== false
     ? recordPesTrace(engine as PesEngine, traceRevOf(job.liveShouts))

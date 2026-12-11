@@ -40,6 +40,8 @@ export type SharedWorld = {
   youthAttrBalanceVersion?: 1
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
+  /** 超级AI：本赛季由 LLM 接管的电脑球队与其赛前决策。 */
+  superAi?: import('../src/game/super-ai.ts').SuperAiWorldState
   /** 自由市场最近一次每日补充是第几个游戏日。 */
   freeMarketDay?: number
   /** 仅含已经公布的比赛影响；未公布结果永远留在私有任务目录。 */

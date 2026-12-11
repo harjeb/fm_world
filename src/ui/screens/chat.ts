@@ -24,6 +24,7 @@ import {
   type ChatSharedYouth,
 } from '../../game/chat.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, CHAT_MENTION_SUGGESTIONS, isChatClubMentionName, matchChatMentionNames } from '../../game/chat-mentions.ts'
+import { SUPER_AI_MARK, SUPER_AI_NAME, isSuperAiChatAccount } from '../../game/super-ai.ts'
 import { cardsOf } from '../../game/cards.ts'
 import {
   formatBestXIEntryStats,
@@ -62,6 +63,7 @@ import {
   skillGroups,
   skillTag,
   styledClubName,
+  superAiTag,
   tag,
   trophyImage,
 } from '../components.ts'
@@ -534,7 +536,7 @@ function renderMentionPicker(): string {
   const query = ui.chatMentionQuery
   if (query === null) return ''
   const key = clubNameKey(query)
-  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id && m.accountId !== CHAT_ASSISTANT_ID).map(m => m.clubName)
+  const recent = [...chatState.messages].reverse().filter(m => m.accountId !== onlineState.user?.id && m.accountId !== CHAT_ASSISTANT_ID && !isSuperAiChatAccount(m.accountId)).map(m => m.clubName)
   const candidates = [...new Map([...recent, ...chatState.mentionClubs, CHAT_ASSISTANT_NAME]
     .filter(name => isChatClubMentionName(name) && clubNameKey(name).startsWith(key))
     .map(name => [clubNameKey(name), name])).values()]
@@ -542,6 +544,11 @@ function renderMentionPicker(): string {
   return `<div class="chat-mentions" role="group" aria-label="提及球队">
     ${candidates.length ? candidates.slice(0, CHAT_MENTION_SUGGESTIONS).map(name => `<button type="button" class="btn small ghost" data-action="chat-mention" data-mention="${esc(name)}">@${esc(name)}${name === CHAT_ASSISTANT_NAME ? ' · 官方' : ''}</button>`).join('') : '<span class="muted small">输入球队名查找</span>'}
   </div>`
+}
+
+/** 超级AI 发言的头像：🤖 + 俱乐部主色的全息光环。 */
+function superAiChatAvatar(clubName: string): string {
+  return `<span class="super-ai-avatar" role="img" aria-label="${esc(SUPER_AI_NAME)} · ${esc(clubName)}"><span aria-hidden="true">${SUPER_AI_MARK}</span></span>`
 }
 
 function shouldShowCaption(msg: ChatMessage): boolean {
@@ -574,33 +581,36 @@ export function renderChatDrawer(): string {
           : messages.map((msg) => {
               const mine = msg.accountId === me
               const assistant = msg.accountId === CHAT_ASSISTANT_ID
+              const superAi = isSuperAiChatAccount(msg.accountId)
               const mentioned = msg.mentions?.some(m => m.accountId === me)
               const color = sanitizeChatColor(msg.clubColor)
               const cosmetics = mine ? publicClubCosmetics(game.cosmetics) : currentChatCosmetics(msg.clubId, msg)
               const clubNode = msg.clubId
                 ? `<button class="link chat-club" data-club-open="${esc(msg.clubId)}" title="查看球队名单">${styledClubName(msg.clubId, msg.clubName, mine, cosmetics)}</button>${clubTitleBadge(cosmetics)}`
                 : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine, cosmetics)}</b>`
+              const superAiLabel = superAi ? superAiTag() : ''
               const embed = msg.share ? renderAttachmentEmbed(msg.id, msg.share) : ''
               const entities = assistant && msg.entityCards?.length ? `<div class="chat-entity-list">${msg.entityCards.map(renderPublicEntityCard).join('')}</div>` : ''
               const parts = assistant ? assistantBody(msg) : undefined
               const preview = parts ? assistantPreview(parts.body) : undefined
               const shown = preview?.truncated ? { ...msg, text: parts!.prefix + preview.text } : msg
               const more = preview?.truncated ? `… <button type="button" class="link chat-assistant-more" data-action="chat-assistant-detail" data-msg-id="${esc(msg.id)}">显示详情</button>` : ''
-              return `<div class="chat-msg ${mine ? 'mine' : ''} ${mentioned && !mine ? 'is-mentioned' : ''}" data-key="${esc(msg.id)}">
-                ${crest({ name: msg.clubName, color, ...cosmetics }, 26)}
+              return `<div class="chat-msg ${mine ? 'mine' : ''} ${mentioned && !mine ? 'is-mentioned' : ''}${superAi ? ' chat-msg--super-ai' : ''}" data-key="${esc(msg.id)}"${superAi ? ` style="--sai-club:${esc(color)}"` : ''}>
+                ${superAi ? superAiChatAvatar(msg.clubName) : crest({ name: msg.clubName, color, ...cosmetics }, 26)}
                 <div class="chat-msg-body">
                   <div class="chat-msg-meta">
                     ${assistant ? '' : clubNode}
+                    ${superAiLabel}
                     ${assistant
                       ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(CHAT_ASSISTANT_NAME)}" title="向小助手提问">@${esc(CHAT_ASSISTANT_NAME)}</button>`
-                      : !mine && isChatClubMentionName(msg.clubName)
+                      : !mine && !superAi && isChatClubMentionName(msg.clubName)
                         ? `<button type="button" class="link chat-user" data-action="chat-mention" data-mention="${esc(msg.clubName)}" title="提及这支球队">@${esc(msg.clubName)}</button>`
                         : ''}
                     ${assistant ? '<span class="tag">官方</span>' : ''}
                     ${mine ? '<span class="chat-mine-tag">我</span>' : ''}
                     <time class="chat-time num-text">${esc(formatChatTime(msg.at, now))}</time>
                   </div>
-                  ${shouldShowCaption(msg) ? `<p class="chat-text${assistant ? ' chat-text--assistant' : ''}">${renderChatText(shown, me)}${more}</p>` : ''}
+                  ${shouldShowCaption(msg) ? `<p class="chat-text${assistant ? ' chat-text--assistant' : ''}${superAi ? ' chat-text--super-ai' : ''}">${renderChatText(shown, me)}${more}</p>` : ''}
                   ${embed}
                   ${entities}
                 </div>

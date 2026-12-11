@@ -1,5 +1,6 @@
 import { displayClock, LOGIC_MATCH_SECONDS } from '../game/match/time.ts'
-import { SPECTATE_DANMAKU_MAX, SPECTATE_STATE_DANMAKU_LIMIT, type SpectateBroadcast, type SpectateStatus } from '../game/spectate.ts'
+import { SPECTATE_DANMAKU_MAX, SPECTATE_STATE_DANMAKU_LIMIT, type SpectateBroadcast, type SpectateStatus, type SpectateTeam } from '../game/spectate.ts'
+import { SUPER_AI_MARK, SUPER_AI_NAME } from '../game/super-ai.ts'
 import {
   fetchSpectateList,
   fetchSpectateState,
@@ -10,7 +11,7 @@ import {
   unsubscribeSpectate,
   onlineState,
 } from '../online.ts'
-import { emptyState, icon, panel, tag } from './components.ts'
+import { emptyState, icon, isSuperAiClub, panel, superAiMark, tag } from './components.ts'
 import { clockText, esc, kickoffTimeLabel, seasonCupRoundLabel } from './format.ts'
 import { renderCommentary, renderEvent } from './screens/review.ts'
 import { morph } from './morph.ts'
@@ -316,12 +317,28 @@ function spectateScoreMainInner(broadcast: SpectateBroadcast, state: typeof spec
       <span class="score-clock">${esc(label)} · <span data-pes-clock>${clockText(displayClock(clock, duration))}</span></span>`
 }
 
+/** 观战记分牌：服务器显式标记的超级AI，或联机执教者表里登记为超级AI 的球队（真人教练优先）。 */
+function spectateSuperAi(team: SpectateTeam): boolean {
+  return !team.human && (team.superAi === true || isSuperAiClub(team.id))
+}
+
+function spectateTeamName(team: SpectateTeam): string {
+  return spectateSuperAi(team)
+    ? `<b class="super-ai-score-name"><span class="super-ai-score-text">${esc(team.name)}</span>${superAiMark('lg')}</b>`
+    : `<b>${esc(team.name)}</b>`
+}
+
+export function spectateCoachLabel(team: SpectateTeam): string {
+  if (team.human) return '真人教练'
+  return spectateSuperAi(team) ? `<span class="super-ai-score-sub">${SUPER_AI_MARK} ${SUPER_AI_NAME}</span>` : 'AI 球队'
+}
+
 function scoreboard(broadcast: SpectateBroadcast, state: typeof spectateStore.state, playback: SpectatePlaybackSnapshot | null): string {
   return `<div class="scoreboard spectate-scoreboard">
-    <div class="score-team home"><span class="spectate-crest" style="background:${esc(broadcast.home.color)}"></span><div class="score-team-text"><b>${esc(broadcast.home.name)}</b><small>${broadcast.home.human ? '真人教练' : 'AI 球队'}</small></div></div>
+    <div class="score-team home${spectateSuperAi(broadcast.home) ? ' is-super-ai' : ''}"><span class="spectate-crest" style="background:${esc(broadcast.home.color)}"></span><div class="score-team-text">${spectateTeamName(broadcast.home)}<small>${spectateCoachLabel(broadcast.home)}</small></div></div>
     <div class="score-main" data-spectate-score-main>${spectateScoreMainInner(broadcast, state, playback)}
     </div>
-    <div class="score-team away"><div class="score-team-text"><b>${esc(broadcast.away.name)}</b><small>${broadcast.away.human ? '真人教练' : 'AI 球队'}</small></div><span class="spectate-crest" style="background:${esc(broadcast.away.color)}"></span></div>
+    <div class="score-team away${spectateSuperAi(broadcast.away) ? ' is-super-ai' : ''}"><div class="score-team-text">${spectateTeamName(broadcast.away)}<small>${spectateCoachLabel(broadcast.away)}</small></div><span class="spectate-crest" style="background:${esc(broadcast.away.color)}"></span></div>
   </div>`
 }
 

@@ -11,6 +11,8 @@ export type SpectateTeam = {
   color: string
   /** 锁阵快照里这支队是否有真人教练（AI 临时接管仍算真人参与）。 */
   human: boolean
+  /** 这支队由大模型执教（超级AI）。旧服务器不发此字段，界面再用联机执教者表兜底。 */
+  superAi?: boolean
 }
 
 export type SpectateBroadcast = {

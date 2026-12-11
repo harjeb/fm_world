@@ -2301,6 +2301,8 @@ export type AIClubState = {
     targetCups: import('./season-cups.ts').SeasonCupId[]
     targetAchievements: string[]
   }
+  /** 超级AI（大模型执教）下达的长期指令：培养重点、设施升级顺序、挂牌出售名单。普通电脑球队没有这一项。 */
+  superAi?: import('./super-ai.ts').SuperAiDirectives
 }
 
 export type MatchContext = {
