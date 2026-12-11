@@ -215,7 +215,7 @@ import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
 import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
-import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner } from './screens/shell.ts'
+import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner, syncChatUnreadBadge } from './screens/shell.ts'
 import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining, renderTrainingBookPresetEditor } from './screens/training.ts'
 import { removeTrainingBookPreset, storeTrainingBookPreset, trainingBookPresets } from '../game/training-book-presets.ts'
 import { renderWorld } from './screens/world.ts'
@@ -792,11 +792,17 @@ function applyOnlineGame(next: GameState, notice?: string): void {
     restoreSavedScreen()
     ui.bootGate = false
   } else announceNewOffers(offersBefore)
-  // 联机缓存与离线进度分开；推送频繁，缓存每隔 10 秒再更新，换队或换季例外。
+  // 联机缓存与离线进度分开；推送频繁，直播/观战期间延后到空闲时段写入，避免每 10 秒同步 JSON.stringify 卡顿动画。
   const stamp = Date.now()
-  if (clubChanged || stamp - lastOnlineCacheAt > 10_000) {
+  const watchingLive = !firstLoad && !clubChanged && (ui.screen === 'match' || ui.screen === 'spectate')
+  if (clubChanged || (!watchingLive && stamp - lastOnlineCacheAt > 10_000)) {
     lastOnlineCacheAt = stamp
     cacheOnlineGame(next)
+  } else if (watchingLive && stamp - lastOnlineCacheAt > 60_000) {
+    lastOnlineCacheAt = stamp
+    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+    if (typeof ric === 'function') ric(() => cacheOnlineGame(game), { timeout: 5_000 })
+    else window.setTimeout(() => cacheOnlineGame(game), 500)
   }
   upgradeLegacySignatures(game)
   ensureCards(game)
@@ -810,7 +816,8 @@ function applyOnlineGame(next: GameState, notice?: string): void {
   maybeOpenSeasonIntro()
   maybeOpenChangelog()
   maybeNotifySeasonRetirements()
-  if (wasMatch && preservedMatch.keepEngine && !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore && !onlineState.restartNotice && !onlineState.updateAvailable) {
+  const quietLive = !firstLoad && !clubChanged && !notice && ui.notice === noticeBefore && !onlineState.restartNotice && !onlineState.updateAvailable
+  if ((wasMatch && preservedMatch.keepEngine && quietLive) || (ui.screen === 'spectate' && quietLive)) {
     refreshLiveMatchView()
   } else {
     render()
@@ -1248,6 +1255,8 @@ function bootOnline(): void {
       markChatSeen()
       render()
       if (stick) scrollChatToBottom(true)
+    } else if ((ui.screen === 'match' || ui.screen === 'spectate') && syncChatUnreadBadge(app)) {
+      return
     } else {
       render()
     }
