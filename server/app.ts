@@ -6179,7 +6179,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
-    // 服务端权威 2D 直播轨迹窗口元数据（直播中按当前时钟 + 30 逻辑秒裁剪防剧透；赛后返回全量）。
+    function liveTraceWindowClock(live: ActiveMatchSave, durationSeconds: number, at: number): number {
+      const clock = leagueMatchClock(live, at)
+      if (!live.extendedLive) return clock + 30
+      // 加时杯赛在常规 90' 和加时 120' 内同样保留 30 逻辑秒（20 现实秒）前瞻缓冲，
+      // 仅在 90' / 120' 边界封顶防剧透，进入点球大战后按实时逐球释放。
+      if (clock < durationSeconds - 1e-4) return Math.min(durationSeconds - 0.1, clock + 30)
+      const extraEnd = durationSeconds * 4 / 3
+      if (clock < extraEnd - 1e-4) return Math.min(extraEnd - 0.1, clock + 30)
+      return clock
+    }
+
+    // 服务端权威 2D 直播轨迹窗口元数据（直播中按允许前瞻窗口精确裁剪并与分片截断帧严格对齐；赛后返回全量）。
     if (url.pathname === '/api/match/live-trace' && req.method === 'GET') {
       const id = url.searchParams.get('id') ?? ''
       if (!/^q-[a-f0-9]{64}$/.test(id)) return json(res, 404, { error: '无效的比赛 ID' })
@@ -6203,8 +6214,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!traceInfo) return matchQueue.traceFile(id)
         ? json(res, 503, { error: '轨迹文件暂时无法读取' })
         : json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
-      const clock = isLive ? leagueMatchClock(live, t) : Number.POSITIVE_INFINITY
-      const meta = sliceTraceWindowMeta(traceInfo.header, clock + 30, !isLive, matchQueue.isRecomputing(id), isLive && live.extendedLive ? clock : undefined)
+      const ceiling = isLive ? liveTraceWindowClock(live, traceInfo.header.durationSeconds, t) : Number.POSITIVE_INFINITY
+      const cut = isLive ? traceCutOf(id, traceInfo, ceiling) : null
+      const meta = sliceTraceWindowMeta(
+        traceInfo.header,
+        ceiling,
+        !isLive,
+        matchQueue.isRecomputing(id),
+        isLive && live.extendedLive ? ceiling : undefined,
+        cut?.frame,
+        cut?.time,
+      )
       await sendJson(200, { ...meta, serverTime: t }, true)
       return
     }
@@ -6241,7 +6261,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const chunkMeta = traceInfo.header.chunks[chunkIndex]
       if (!chunkMeta) return json(res, 404, { error: '轨迹块不存在' })
-      if (isLive) allowedClock = leagueMatchClock(live, t) + 30
+      if (isLive) allowedClock = liveTraceWindowClock(live, traceInfo.header.durationSeconds, t)
       if (allowedClock !== undefined && allowedClock !== Number.POSITIVE_INFINITY && chunkIndex > 0 && chunkMeta.startTime > allowedClock) {
         return json(res, 403, { error: '该直播片段尚未到播映时间' })
       }

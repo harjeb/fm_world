@@ -288,6 +288,7 @@ export function preserveLocalActiveMatch(
 }
 
 const matchLiveNodeCache = new WeakMap<HTMLElement, string>()
+const matchStatusSyncMeta = new WeakMap<HTMLElement, { at: number; sig: string }>()
 
 function morphIfChanged(node: HTMLElement | null, html: string, keyOverride?: string): void {
   if (!node) return
@@ -348,15 +349,28 @@ export function syncMatchLiveDom(root: ParentNode): boolean {
   if (shoutWrap) {
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null
     if (!activeEl || activeEl.id !== 'match-shout-target') {
-      morphIfChanged(shoutWrap, dugoutShoutPanel(engine))
+      const shoutSig = `${mine.shoutsUsed ?? 0}|${mine.shoutCooldownUntil ?? 0}|${mine.shoutHistory?.length ?? 0}|${(active.liveShouts ?? []).map((s) => s.id).join(',')}|${ui.matchShoutPending ? 1 : 0}|${ui.matchShoutTarget}|${mine.subsUsed}|${Math.floor(matchMinute)}|${state.finished ? 1 : 0}`
+      if (matchLiveNodeCache.get(shoutWrap) !== shoutSig) {
+        matchLiveNodeCache.set(shoutWrap, shoutSig)
+        morph(shoutWrap, dugoutShoutPanel(engine))
+      }
     }
   }
 
   morphIfChanged(shell.querySelector<HTMLElement>('[data-match-stats]'), matchStatsInner(engine, homeName, awayName))
-  morphIfChanged(
-    shell.querySelector<HTMLElement>('[data-match-status]'),
-    `${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}`,
-  )
+  const statusEl = shell.querySelector<HTMLElement>('[data-match-status]')
+  if (statusEl) {
+    const eventSig = `${state.score.home}:${state.score.away}|${mine.subsUsed}:${theirs.subsUsed}|${mine.shoutHistory?.length ?? 0}:${theirs.shoutHistory?.length ?? 0}|${state.half}|${state.finished ? 1 : 0}`
+    const prevMeta = matchStatusSyncMeta.get(statusEl)
+    const nowMs = Date.now()
+    if (!prevMeta || prevMeta.sig !== eventSig || nowMs - prevMeta.at >= 2500) {
+      matchStatusSyncMeta.set(statusEl, { at: nowMs, sig: eventSig })
+      morphIfChanged(
+        statusEl,
+        `${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}`,
+      )
+    }
+  }
 
   const logEl = shell.querySelector<HTMLElement>('[data-match-commentary]')
   if (logEl) {

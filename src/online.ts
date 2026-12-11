@@ -612,9 +612,19 @@ function triggerResyncFromServer(): void {
   resyncPending = run
 }
 
-/** 对准服务器时钟。联赛直播回放按它算“比赛踢到第几分钟”，所以必须在应用存档之前就同步好。 */
+let serverClockSynced = false
+
+/** 对准服务器时钟：首次或大跨度跳变直接对齐，常规回包低通平滑吸收 RTT 抖动，避免直播时钟倒跳造成画面定格。 */
 function syncServerClock(serverTime: unknown): void {
-  if (typeof serverTime === 'number' && Number.isFinite(serverTime)) marketState.serverOffset = serverTime - Date.now()
+  if (typeof serverTime !== 'number' || !Number.isFinite(serverTime)) return
+  const sample = serverTime - Date.now()
+  if (!serverClockSynced || Math.abs(sample - marketState.serverOffset) > 10_000) {
+    marketState.serverOffset = sample
+    serverClockSynced = true
+    return
+  }
+  const delta = sample - marketState.serverOffset
+  marketState.serverOffset += Math.max(-80, Math.min(80, delta * 0.15))
 }
 
 const SLIM_ACTION_ENDPOINTS = new Set(['/api/training/start', '/api/cards/recycle', '/api/training/cancel-unfinished', '/api/training/settle-round'])
@@ -887,7 +897,10 @@ function resetOnlineSessionBuffers(clearSynced = false): void {
   deferredPatches = []
   deferredResync = false
   resyncIncomplete = false
-  if (clearSynced) syncedGame = null
+  if (clearSynced) {
+    syncedGame = null
+    serverClockSynced = false
+  }
   pendingBatchTraining = null
   syncedChallengeKeys.clear()
   loadedMatchRecords.clear()
@@ -1235,7 +1248,7 @@ function applyMarket(data: MarketMessage): void {
   const previousLog = marketState.log
   marketState.auctions = data.auctions
   marketState.log = data.log
-  marketState.serverOffset = data.serverTime - Date.now()
+  syncServerClock(data.serverTime)
   for (const listener of marketListeners) listener(previous, previousLog)
   if (data.version !== marketState.version) void refreshMarketPool()
   notify()

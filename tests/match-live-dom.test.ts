@@ -5,10 +5,12 @@ import { preserveLocalActiveMatch, renderMatch, syncMatchLiveDom } from '../src/
 import { renderSpectate, syncSpectateLiveDom } from '../src/ui/spectate.ts'
 import { resetSpectateStore, spectateStore } from '../src/ui/spectate-store.ts'
 import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
-import { drawPesPitch, resetPesView, setPesTraceLoaderForTest, setPesViewHooks } from '../src/ui/pes-pitch.ts'
-import { recordPesTrace } from '../src/game/pes/trace.ts'
+import { drawPesPitch, pesTraceStatus, resetPesView, setPesTraceLoaderForTest, setPesViewHooks, spectateBaseEngine } from '../src/ui/pes-pitch.ts'
+import { decodeTraceChunk, encodeTraceChunk, recordPesTrace, TRACE_MAX_SLOTS } from '../src/game/pes/trace.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
+import { setLeagueClock } from '../src/game/realtime.ts'
 import { onlineState } from '../src/online.ts'
+import { setSpectateBroadcast } from '../src/ui/spectate-store.ts'
 
 /** 最小 DOM 替身：验证 syncMatchLiveDom / syncSpectateLiveDom 只做局部更新和增量头部插入。 */
 function makeFakeNode(attrs: Record<string, string> = {}) {
@@ -62,6 +64,7 @@ afterEach(() => {
   setPesTraceLoaderForTest(null)
   setPesViewHooks(null)
   resetSpectateStore()
+  setLeagueClock(Date.now)
   ui.screen = originalScreen
   ui.matchEngine = originalEngine
   onlineState.status = 'offline'
@@ -291,5 +294,154 @@ describe('比赛页与观战页局部增量 DOM 刷新', () => {
     const r4 = preserveLocalActiveMatch(liveLocal.activeMatch, liveRemote, localEngine)
     expect(r4.keepEngine).toBe(true)
     expect(liveRemote.activeMatch!.liveTraceRev).toBe('s1-newrev')
+  })
+
+  it('截断分片在冷却期内不会被 60fps 重复狂刷，且观战具备 5 秒缓冲而本队直播保持 0 延迟', async () => {
+    const rafQueue: ((now: number) => void)[] = []
+    const fakeCanvas = { id: 'pitch', width: 1200, height: 768, clientWidth: 900, getContext: () => null } as unknown as HTMLCanvasElement
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        location: { search: '', hash: '', origin: 'http://localhost' },
+        addEventListener() {},
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: (cb: (now: number) => void) => { rafQueue.push(cb); return rafQueue.length },
+        cancelAnimationFrame: () => { rafQueue.length = 0 },
+      },
+    })
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        documentElement: { dataset: {} },
+        getElementById: () => fakeCanvas,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        createElement: () => ({ style: {}, classList: { add() {} }, getContext: () => null }),
+      },
+    })
+
+    const g = createInitialGame(88, '防卡顿队')
+    setGame(g)
+    expect(startSingleChallenge(g, g.aiTeams[0].id).ok).toBe(true)
+    const active = g.activeMatch!
+    const baseEngine = PesEngine.restore(structuredClone(active.engineState) as never)
+    const recorded = recordPesTrace(baseEngine, 'base')
+    const decoded1 = decodeTraceChunk(recorded.rawChunks[1], recorded.header.posScale)
+    // 故意构造一个比 meta.chunks[1].endFrame 更短的截断前缀（仅 40 帧），模拟边界截断
+    const partialFrames = Array.from({ length: Math.min(40, decoded1.count) }, (_, i) => {
+      const px = new Int16Array(TRACE_MAX_SLOTS)
+      const py = new Int16Array(TRACE_MAX_SLOTS)
+      const ang = new Uint8Array(TRACE_MAX_SLOTS)
+      const stam = new Uint8Array(TRACE_MAX_SLOTS)
+      for (let s = 0; s < TRACE_MAX_SLOTS; s++) {
+        px[s] = Math.round(decoded1.px[i * TRACE_MAX_SLOTS + s] * recorded.header.posScale)
+        py[s] = Math.round(decoded1.py[i * TRACE_MAX_SLOTS + s] * recorded.header.posScale)
+        ang[s] = 0
+        stam[s] = Math.round(decoded1.stam[i * TRACE_MAX_SLOTS + s] * 100)
+      }
+      return {
+        time100: Math.round(decoded1.times[i] * 100),
+        flags: decoded1.flags[i],
+        owner: decoded1.owner[i] + 1,
+        bx: Math.round(decoded1.ballX[i] * recorded.header.posScale),
+        by: Math.round(decoded1.ballY[i] * recorded.header.posScale),
+        bz: Math.round(decoded1.ballZ[i] * recorded.header.posScale),
+        px, py, ang, stam,
+      }
+    })
+    const partialChunk1 = encodeTraceChunk(partialFrames)
+
+    const kickoffAt = 5_000_000
+    let fakeNow = kickoffAt + 6_000 // 开球后 6 现实秒 = 9 逻辑秒（在 chunk 0，预取 chunk 1）
+    setLeagueClock(() => fakeNow)
+    active.preplayed = true
+    active.liveJobId = 'q-' + 'd'.repeat(64)
+    active.liveTraceRev = 'base'
+    active.startedAt = kickoffAt
+    ui.screen = 'match'
+    ui.matchEngine = restoreActiveEngine(g)
+    onlineState.status = 'online'
+
+    const chunkCalls = new Map<number, number>()
+    setPesViewHooks({ refresh() {}, finished() {}, save() {} })
+    setPesTraceLoaderForTest({
+      async fetchMeta() {
+        return {
+          ...recorded.header,
+          chunks: recorded.header.chunks.slice(0, 2),
+          totalChunks: recorded.header.chunks.length,
+          allowedClock: recorded.header.chunks[1].endTime,
+          allowedFrame: recorded.header.chunks[1].endFrame,
+          complete: false,
+          recomputing: false,
+        }
+      },
+      async fetchChunk(_id, idx) {
+        chunkCalls.set(idx, (chunkCalls.get(idx) ?? 0) + 1)
+        return { status: 'ok', bytes: idx === 1 ? partialChunk1 : recorded.rawChunks[idx], rev: 'base' } as const
+      },
+    })
+
+    drawPesPitch(fakeCanvas, ui.matchEngine as PesEngine, { home: '#d33', away: '#39f' })
+    await new Promise((r) => setTimeout(r, 20))
+    const basePerf = performance.now()
+    // 连续跑 10 帧（间隔 16ms，在 1500ms 冷却期内）：chunk 1 绝不可被 60fps 死循环重复拉取
+    for (let i = 0; i < 10; i++) {
+      const cb = rafQueue.shift()
+      if (cb) cb(basePerf + (i + 1) * 16)
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    expect(chunkCalls.get(1)).toBe(1)
+
+    // 本队直播保持 0 延迟（约 9 逻辑秒 -> frame ~90），且时钟轻微倒跳 400ms 不倒退
+    const ownFrameBefore = pesTraceStatus().frame
+    expect(ownFrameBefore).toBeGreaterThanOrEqual(75)
+    fakeNow -= 400
+    const cbBack = rafQueue.shift()
+    if (cbBack) cbBack(basePerf + 220)
+    await new Promise((r) => setTimeout(r, 5))
+    expect(pesTraceStatus().frame).toBeGreaterThanOrEqual(ownFrameBefore)
+
+    // 切到观战页（开球后 60 秒 -> 满 5 秒缓冲，播放时刻滞后 5 现实秒 ≈ 7.5 逻辑秒）
+    resetPesView()
+    fakeNow = kickoffAt + 60_000
+    const [home, away] = recorded.state.teams
+    setSpectateBroadcast({
+      matchId: 'q-' + 'e'.repeat(64), cupId: 'community', cupName: '社区杯', fixtureId: 'fx', round: 1,
+      kickoffAt, startedAt: kickoffAt,
+      home: { id: home.id, name: home.name, color: home.color, human: true },
+      away: { id: away.id, name: away.name, color: away.color, human: false },
+      hasHuman: true, status: 'live', durationSeconds: recorded.header.durationSeconds, traceRev: 'base',
+    })
+    spectateStore.active = true
+    spectateStore.matchId = 'q-' + 'e'.repeat(64)
+    spectateStore.status = 'live'
+    ui.screen = 'spectate'
+    setPesTraceLoaderForTest({
+      async fetchMeta() {
+        return {
+          ...recorded.header,
+          allowedClock: 90,
+          allowedFrame: recorded.header.frameCount - 1,
+          totalChunks: recorded.header.chunks.length,
+          complete: false,
+          recomputing: false,
+        }
+      },
+      async fetchChunk(_id, idx) {
+        return { status: 'ok', bytes: recorded.rawChunks[idx], rev: 'base' } as const
+      },
+    })
+    drawPesPitch(fakeCanvas, spectateBaseEngine() as never, { home: '#d33', away: '#39f' })
+    await new Promise((r) => setTimeout(r, 30))
+    const spectateStatus = pesTraceStatus()
+    expect(spectateStatus.active).toBe(true)
+    // 60 现实秒对应 90 逻辑秒；滞后 5 现实秒后播放帧对应逻辑时钟应精准落在 82.5 秒附近（绝不提前到 90 秒）
+    const cIdx = Math.floor(spectateStatus.frame / recorded.header.chunkFrames)
+    const decoded = decodeTraceChunk(recorded.rawChunks[cIdx], recorded.header.posScale)
+    const frameTime = decoded.times[spectateStatus.frame - cIdx * recorded.header.chunkFrames]
+    expect(frameTime).toBeLessThanOrEqual(83)
+    expect(frameTime).toBeGreaterThanOrEqual(81.5)
   })
 })

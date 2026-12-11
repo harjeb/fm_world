@@ -195,6 +195,33 @@ function chatChip(): string {
   return `<button class="btn ghost top-chat ${ui.chatOpen ? 'active' : ''}" data-action="chat-toggle" title="全服聊天（保留最新 50 条）">${icon('chat', 15)}<span class="optional">聊天</span>${badge}</button>`
 }
 
+/** 直播/观战且聊天抽屉关闭时仅原地更新顶栏未读角标，避免每条全服聊天触发整站重绘卡顿球场动画。 */
+export function syncChatUnreadBadge(root: ParentNode): boolean {
+  const btn = root.querySelector<HTMLElement>('button[data-action="chat-toggle"]')
+  if (!btn) return false
+  const unread = isOnlineMode() && !ui.chatOpen ? chatState.unread : 0
+  const mentions = isOnlineMode() && !ui.chatOpen ? chatState.mentionUnread : 0
+  let badge = btn.querySelector<HTMLElement>('.chat-unread')
+  if (mentions <= 0 && unread <= 0) {
+    badge?.remove()
+    return true
+  }
+  if (!badge) {
+    badge = btn.ownerDocument.createElement('span')
+    btn.append(badge)
+  }
+  if (mentions > 0) {
+    badge.className = 'chat-unread is-mention'
+    badge.title = `${mentions} 条消息提到你`
+    badge.textContent = `@${mentions}`
+  } else {
+    badge.className = 'chat-unread'
+    badge.removeAttribute('title')
+    badge.textContent = unread > 99 ? '99+' : String(unread)
+  }
+  return true
+}
+
 /** 浅色 / 深色主题切换入口。 */
 function themeChip(): string {
   const light = isLightTheme()

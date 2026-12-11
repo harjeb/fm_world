@@ -10,6 +10,9 @@ let leagueNow: () => number = () => Date.now()
 export function setLeagueClock(clock: () => number): void {
   leagueNow = clock
 }
+export function leagueClockNow(): number {
+  return leagueNow()
+}
 
 /** 现实联赛进度（0..约 600 秒），不是引擎逻辑时钟。 */
 export function leagueElapsed(active: ActiveMatchSave, now = leagueNow()): number {

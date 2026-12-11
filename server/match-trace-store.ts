@@ -212,14 +212,16 @@ export function sliceTraceWindowMeta(
   let chunks = revealedChunks
   let allowedFrame = lastChunk ? lastChunk.endFrame : 0
   let allowedClockOut = lastChunk ? lastChunk.endTime : 0
-  if (visibleClock !== undefined && lastChunk && lastChunk.endFrame > 0) {
+  if (lastChunk && lastChunk.endFrame > 0 && (visibleClock !== undefined || visibleFrame !== undefined)) {
     const exactCut = visibleFrame !== undefined
     const cutFrame = exactCut
       ? Math.max(lastChunk.startFrame, Math.min(lastChunk.endFrame, visibleFrame!))
-      : traceFrameAtClock(lastChunk, visibleClock)
+      : traceFrameAtClock(lastChunk, visibleClock!)
     if (cutFrame < lastChunk.endFrame || exactCut) {
       allowedFrame = cutFrame
-      allowedClockOut = Math.min(visibleClock, visibleFrameTime ?? lastChunk.endTime)
+      allowedClockOut = visibleClock !== undefined
+        ? Math.min(visibleClock, visibleFrameTime ?? lastChunk.endTime)
+        : (visibleFrameTime ?? Math.min(allowedClock, lastChunk.endTime))
       chunks = [...revealedChunks.slice(0, -1), { ...lastChunk, endFrame: cutFrame, endTime: allowedClockOut }]
     }
   }
