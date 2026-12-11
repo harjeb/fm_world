@@ -295,12 +295,13 @@ let interruptedSave: { game: GameState; baseRevision: number; epoch: number; tim
 let saveConflictError = false
 let saveErrorRetryable = false
 let inFlightActionCount = 0
+const inFlightActionWaiters = new Set<Promise<void>>()
 let trainingRequestSeq = 0
 let pendingSingleTraining: { key: string; baseRevision: number; requestId: string; epoch: number; books: string[]; points: number } | null = null
 let saveTimer: number | null = null
 let saving = false
 let saveFinished: Promise<void> | null = null
-let remoteGameHandler: ((game: GameState) => void) | null = null
+let remoteGameHandler: ((game: GameState, notice?: string) => void) | null = null
 const listeners = new Set<() => void>()
 
 export function subscribeOnline(listener: () => void): () => void {
@@ -308,7 +309,7 @@ export function subscribeOnline(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
-export function setRemoteGameHandler(handler: ((game: GameState) => void) | null): void {
+export function setRemoteGameHandler(handler: ((game: GameState, notice?: string) => void) | null): void {
   remoteGameHandler = handler
 }
 
@@ -1371,10 +1372,16 @@ function scheduleSave(): void {
 
 function queueSave(game: GameState, delayMs = 250): void {
   if (!token) return
+  const hadPending = pendingGame !== null
   pendingGame = structuredClone(game)
   pendingRevision = onlineState.revision
-  pendingSaveDelayMs = delayMs
+  // 已有更紧急的保存（如终场 0ms 立即落盘）时，紧随其后的普通页面切换不能把计时器推迟回 250ms。
+  pendingSaveDelayMs = hadPending ? Math.min(pendingSaveDelayMs, delayMs) : delayMs
   scheduleSave()
+}
+
+export function hasPendingOnlineSave(): boolean {
+  return !!(pendingGame || saving)
 }
 
 async function flushSave(): Promise<'conflict' | void> {
@@ -1382,8 +1389,22 @@ async function flushSave(): Promise<'conflict' | void> {
     await saveFinished
     return
   }
-  if (!token || !pendingGame) return
   const epoch = sessionEpoch
+  // 后台轻量操作（如批量培养开训/结算）在途时先等其回包并把增量补丁合入 pendingGame，
+  // 避免 PUT /api/game 与 POST 携带同一 baseRevision 对撞 409 回滚已结束的本地挑战。
+  while (inFlightActionWaiters.size > 0 && epoch === sessionEpoch && isOnlineMode()) {
+    await Promise.all([...inFlightActionWaiters])
+  }
+  if (epoch !== sessionEpoch || !isOnlineMode()) return
+  if (saving) {
+    await saveFinished
+    return
+  }
+  if (!token || !pendingGame) return
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer)
+    saveTimer = null
+  }
   saving = true
   let finishSave!: () => void
   saveFinished = new Promise<void>((resolve) => { finishSave = resolve })
@@ -1474,7 +1495,15 @@ async function flushSave(): Promise<'conflict' | void> {
         onlineState.error = ''
         saveConflictError = false
         saveErrorRetryable = false
-        remoteGameHandler?.(current.game)
+        const restoredChallenge = !game.activeMatch
+          && !!current.game.activeMatch
+          && !current.game.activeMatch.context.isLeague
+          && !current.game.activeMatch.preplayed
+        const conflictNotice = restoredChallenge
+          ? `同步冲突：${message}，本场挑战结果未能保存，请重新进入比赛完成结算。`
+          : undefined
+        if (conflictNotice) remoteGameHandler?.(current.game, conflictNotice)
+        else remoteGameHandler?.(current.game)
       } catch {
         // 留到下一次 SSE/手动刷新。
       }
@@ -1850,10 +1879,10 @@ async function protectedGameAction(endpoint: string, body: Record<string, unknow
     const handled = applyHttpRecovery(epoch, error)
     const recoveryPayload = error instanceof HttpError && !!error.payload && (!!error.payload.game || !!error.payload.patch || error.payload.resync === true)
     const shouldRecover = !handled && (!(error instanceof HttpError && error.status >= 400 && error.status < 500) || recoveryPayload)
-    if (shouldRecover) {
+    if (shouldRecover && !saving && !pendingGame) {
       try {
         const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
-        applyRecoveredSnapshot(epoch, current)
+        applyRecoveredSnapshot(epoch, current, { requireClearQueue: true })
       } catch { /* 保留原始错误，用户可手动刷新检查。 */ }
     }
     if (error instanceof OnlineTimeoutError) throw new OnlineUncertainError('服务器响应超时，操作结果尚未确认。请刷新检查后再操作。')
@@ -2393,32 +2422,50 @@ function applyActionResultPatch(epoch: number, result: ActionPatchResult, option
   if (result.baseRevision !== undefined && onlineState.revision < result.baseRevision) return null
   if (result.revision === onlineState.revision && result.baseRevision !== undefined && result.baseRevision < onlineState.revision) return syncedGame
   if (!result.patch) return null
-  const advance = options.advance !== false && result.patchComplete === true
+  const complete = result.patchComplete === true
+  const allowPartialWithPending = options.advance !== false && !complete && !!pendingGame
+  const advance = options.advance !== false && (complete || allowPartialWithPending)
   // 409 的局部卡片/训练信息只用于提示和恢复本次操作，不能把全局版本推进到不含对方战术变更的版本。
   if (options.advance !== false && !advance) return null
+  const previousRevision = onlineState.revision
+  const patchBase = result.baseRevision ?? previousRevision
   const patch: StatePatchResponse = {
     type: 'state-patch',
-    baseRevision: result.baseRevision ?? onlineState.revision,
+    baseRevision: patchBase,
     revision: result.revision,
     patch: result.patch,
   }
   const next = applyStatePatch(syncedGame, patch, { incremental: true })
   noteSyncedGame(next)
+  if (allowPartialWithPending) {
+    deferredResync = true
+    resyncIncomplete = true
+  }
+  let displayGame = next
+  if (pendingGame) {
+    // 后台轻量动作在途期间若有未落盘的本地保存（如刚跳过挑战的终场快照），
+    // 把服务器增量补丁合并到 pendingGame 并推进基线版本，绝不拿仍含旧 activeMatch 的 syncedGame 覆写页面。
+    if (pendingRevision >= patchBase && pendingRevision <= result.revision) {
+      pendingGame = applyStatePatch(pendingGame, patch, { incremental: true })
+      if (advance) pendingRevision = Math.max(pendingRevision, result.revision)
+    }
+    displayGame = pendingGame
+  }
   if (advance) {
     onlineState.revision = Math.max(onlineState.revision, result.revision)
     onlineState.lastSync = Date.now()
     clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
   }
-  remoteGameHandler?.(next)
+  remoteGameHandler?.(displayGame)
   notify()
-  return next
+  return displayGame
 }
 
 function applyHttpRecovery(epoch: number, error: unknown): boolean {
   if (!(error instanceof HttpError) || !error.payload) return false
   const payload = error.payload
   if (payload.game && typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) {
-    return applyRecoveredSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }) !== null
+    return applyRecoveredSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, { requireClearQueue: true }) !== null
   }
   if (payload.patch && typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) {
     return applyActionResultPatch(epoch, {
@@ -2434,46 +2481,52 @@ function applyHttpRecovery(epoch: number, error: unknown): boolean {
 async function submitGameAction(endpoint: string, body: Record<string, unknown> | (() => Record<string, unknown>), timeoutMs?: number, receive?: (result: unknown) => void): Promise<GameState> {
   const epoch = sessionEpoch
   const slim = SLIM_ACTION_ENDPOINTS.has(endpoint)
+  let releaseAction!: () => void
+  const actionDone = new Promise<void>((resolve) => { releaseAction = resolve })
   inFlightActionCount++
+  inFlightActionWaiters.add(actionDone)
   let result: ActionPatchResult
+  let nextGame: GameState | null = null
   try {
     result = await requestJson<ActionPatchResult>(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
       body: JSON.stringify(typeof body === 'function' ? body() : body),
     }, timeoutMs)
+    if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
+    if (!Number.isSafeInteger(result.revision)) throw new Error('服务器返回的存档无效，请刷新检查。')
+    nextGame = result.game ?? null
+    let appliedPatch = false
+    if (!nextGame && result.patch) {
+      nextGame = applyActionResultPatch(epoch, result)
+      appliedPatch = !!nextGame
+    }
+    if (!nextGame && result.revision <= onlineState.revision && syncedGame) {
+      // 迟到/重复响应：本地版本已经包含这次操作，不再回退覆盖。
+      nextGame = syncedGame
+    }
+    if (!nextGame) {
+      const current = await requestJson<{ game: GameState; revision: number }>('/api/game', undefined, slim ? TRAINING_RECOVERY_TIMEOUT_MS : RECOVERY_TIMEOUT_MS)
+      if (current.game && Number.isSafeInteger(current.revision) && current.revision >= result.revision) {
+        nextGame = current.game
+        result.revision = current.revision
+      }
+    }
+    if (!nextGame) throw new Error('服务器返回的存档无效，请刷新检查。')
+    if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
+    hydrateOnlineGame(nextGame)
+    if (!appliedPatch && result.revision >= onlineState.revision) {
+      onlineState.revision = result.revision
+      onlineState.lastSync = Date.now()
+      noteSyncedGame(nextGame)
+      clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
+      if (!pendingGame) remoteGameHandler?.(nextGame)
+      notify()
+    }
   } finally {
     inFlightActionCount = Math.max(0, inFlightActionCount - 1)
-  }
-  if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
-  if (!Number.isSafeInteger(result.revision)) throw new Error('服务器返回的存档无效，请刷新检查。')
-  let nextGame: GameState | null = result.game ?? null
-  let appliedPatch = false
-  if (!nextGame && result.patch) {
-    nextGame = applyActionResultPatch(epoch, result)
-    appliedPatch = !!nextGame
-  }
-  if (!nextGame && result.revision <= onlineState.revision && syncedGame) {
-    // 迟到/重复响应：本地版本已经包含这次操作，不再回退覆盖。
-    nextGame = syncedGame
-  }
-  if (!nextGame) {
-    const current = await requestJson<{ game: GameState; revision: number }>('/api/game', undefined, slim ? TRAINING_RECOVERY_TIMEOUT_MS : RECOVERY_TIMEOUT_MS)
-    if (current.game && Number.isSafeInteger(current.revision) && current.revision >= result.revision) {
-      nextGame = current.game
-      result.revision = current.revision
-    }
-  }
-  if (!nextGame) throw new Error('服务器返回的存档无效，请刷新检查。')
-  if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')
-  hydrateOnlineGame(nextGame)
-  if (!appliedPatch && result.revision >= onlineState.revision) {
-    onlineState.revision = result.revision
-    onlineState.lastSync = Date.now()
-    noteSyncedGame(nextGame)
-    clearSyncError({ clearInterruptedIfAdvanced: true, clearNonInterrupted: true })
-    remoteGameHandler?.(nextGame)
-    notify()
+    inFlightActionWaiters.delete(actionDone)
+    releaseAction()
   }
   receive?.(result)
   return nextGame

@@ -5,6 +5,7 @@ export { KIT_DECALS, KIT_DECAL_PLACEMENTS, STARTER_KIT_DECALS, STARTER_KIT_PATTE
 export type ClubTitleDef = { name: string; source: string; grade?: 'SS' | 'SSS' }
 
 export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
+  feat_season_perfect: { name: '无敌是多么寂寞', source: '联赛全胜赛季' },
   feat_season_invincible: { name: '不败神话', source: '不败赛季' },
   feat_champions_title: { name: '欧陆霸主', source: '冠军联赛夺冠' },
   feat_season_100_pts: { name: '百分王朝', source: '单赛季联赛百分' },

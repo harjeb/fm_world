@@ -126,7 +126,7 @@ import { aiTransferOffers } from '../game/market.ts'
 import { isLocalFreeAgentAvailable } from '../game/free-market.ts'
 import { upgradeBurstAttr, upgradeNames, upgradeStarTraits } from '../game/names.ts'
 import { PLAYER_TEAM_ID, catchUpSeason, lineupLockState, settleGameConditions, skipToPostseasonEnd } from '../game/season.ts'
-import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, isBatchRetryableOnlineError, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
+import { cancelBatchUnfinishedOnline, clearPendingBatchTraining, fetchFriendlyTeam, flushOnlineNow, hasPendingOnlineSave, isBatchRetryableOnlineError, isOnlineMode, prepareBatchTrainingOnline, settleBatchTrainingRoundOnline, TrainingSettlementClosedError } from '../online.ts'
 import { advanceLeagueRealtime, leagueDisplayClock, leagueElapsed, leagueMatchClock, setLeagueClock } from '../game/realtime.ts'
 import { displayClock } from '../game/match/time.ts'
 import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
@@ -1232,7 +1232,7 @@ async function submitChat(): Promise<void> {
 let lastOnlineBannerSig = ''
 
 function bootOnline(): void {
-  setRemoteGameHandler((next) => applyOnlineGame(next))
+  setRemoteGameHandler((next, notice) => applyOnlineGame(next, notice))
   subscribeOnline(() => {
     const sig = `${onlineState.status}|${onlineState.connected ? 1 : 0}|${onlineState.error}|${onlineState.updateAvailable ? 1 : 0}|${onlineState.restartNotice?.restartAt ?? ''}|${onlineState.restartNotice?.reason ?? ''}|${onlineState.user?.username ?? ''}`
     const statusChanged = sig !== lastOnlineBannerSig
@@ -1343,6 +1343,7 @@ function completeMatch(): void {
   ui.coachPanel = false
   ui.matchAutoSubsDraft = null
   if (record) {
+    ui.matchEngine = null
     maybeCacheFinishedReplay(record, previousActive)
     if (!returnToChallengeAfterWin(ui, record)) {
       resetReplay(record.id)
@@ -1357,7 +1358,7 @@ function completeMatch(): void {
     ui.screen = 'match'
   }
   ui.completing = false
-  persist()
+  persist(record ? 0 : undefined)
   render()
 }
 
@@ -5262,13 +5263,20 @@ document.addEventListener('click', async (event) => {
     }
     case 'start-world-challenge': {
       const teamId = actionEl.dataset.team
-      if (!teamId) break
+      if (!teamId || ui.completing) break
       if (isOnlineMode()) {
-        void (async () => {
+        ui.completing = true
+        render()
+        try {
           const fetched = await fetchFriendlyTeam(teamId)
-          if ('error' in fetched) { showNotice(fetched.error); return }
+          if ('error' in fetched) { showNotice(fetched.error); break }
           openFriendly(startChallengeWithOpponent(game, fetched.team))
-        })()
+        } catch (error) {
+          showNotice(error instanceof Error ? error.message : '无法开始约战')
+        } finally {
+          ui.completing = false
+          render()
+        }
       } else {
         openFriendly(startWorldChallenge(game, teamId))
       }
@@ -7334,6 +7342,9 @@ function flushActiveMatchNow(): void {
       lastMatchBackgroundSaveAt = Date.now()
       saveGame(game)
       return
+    }
+    if (hasPendingOnlineSave() && !pendingBatchSettle) {
+      void flushOnlineNow()
     }
     if (ui.batchRun && ui.batchRun.status !== 'done') {
       const activeEntry = ui.batchRun.entries[ui.batchRun.activeIndex]
