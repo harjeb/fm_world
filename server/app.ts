@@ -1715,12 +1715,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return cachedSharedPlayerIndex.byId.get(playerId)
   }
-  function persistMarket(): void {
+  function persistMarket(options?: { incremental?: boolean; parts?: readonly WorldPartScope[] }): void {
     sharedWorld.freeStars = market.pool
     sharedWorld.auctions = market.auctions
     sharedWorld.auctionLog = market.log
     sharedWorld.marketVersion = market.version
-    persistWorld({ world: false, teams: false, matchBook: false })
+    if (options?.incremental) {
+      persistWorld({ world: false, teams: false, matchBook: false, incremental: true, parts: options.parts ?? ['auctions', 'auctionLog', 'freeStars', 'meta'] })
+    } else {
+      persistWorld({ world: false, teams: false, matchBook: false })
+    }
   }
   // 市场日志也是总览的全服成交来源；与名册一起由调用方 persistWorld。
   function publishDeal(report: AuctionResult): void {
@@ -1810,14 +1814,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
     }
-    if (countAuctions) for (const auction of market.auctions) {
-      const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
-      const player = buyer && market.pool.find(p => p.id === auction.playerId)
-      if (!buyer || !player) continue
-      committed.set(buyer, (committed.get(buyer) ?? 0) + lead.amount)
-      const signings = pendingSignings.get(buyer) ?? []
-      signings.push(player)
-      pendingSignings.set(buyer, signings)
+    if (countAuctions && market.auctions.length) {
+      const poolById = new Map(market.pool.map(p => [p.id, p]))
+      for (const auction of market.auctions) {
+        const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
+        const player = buyer && poolById.get(auction.playerId)
+        if (!buyer || !player) continue
+        committed.set(buyer, (committed.get(buyer) ?? 0) + lead.amount)
+        const signings = pendingSignings.get(buyer) ?? []
+        signings.push(player)
+        pendingSignings.set(buyer, signings)
+      }
     }
     return { committed, pendingSignings, pendingOfferCounts }
   }
@@ -1928,13 +1935,47 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (changed || rounds > 0) persistWorld()
   }
 
+  /** 拍卖 tick 专用俱乐部视图：只附带玩家待回复报价占用，拍卖占用由 runAIAuctionMarket 内部增量维护。 */
+  function sharedAuctionMarketClubs(at: number): MarketClub[] {
+    const book = sharedWorld.aiClubs ?? {}
+    const reserved = new Map<string, AITransferCommitment[]>()
+    for (const account of db.accounts) {
+      for (const item of aiOfferCommitments(account.game, account.id, at)) {
+        const existing = reserved.get(item.clubId)
+        if (existing) existing.push(item)
+        else reserved.set(item.clubId, [item])
+      }
+    }
+    const clubs: MarketClub[] = []
+    for (const club of sharedWorld.world.clubs) {
+      if (club.isPlayer || sharedWorld.owners[club.id]) continue
+      const team = sharedWorld.teams?.[club.id]
+      const state = book[club.id]
+      if (!team || !state) continue
+      clubs.push({
+        id: club.id,
+        name: team.name,
+        tier: club.tier ?? 'division2',
+        team,
+        state,
+        availability: aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, at),
+        commitments: reserved.get(club.id) ?? [],
+      })
+    }
+    return clubs
+  }
+
   function aiAuctionTick(): void {
     if (!worldWindowOpen()) return
     const t = now(), kept = collectScoutKeptIds(t)
-    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed, sharedWorld.world.clockShift ?? 0)
+    const { bids, fees } = runAIAuctionMarket(market, sharedAuctionMarketClubs(t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed, sharedWorld.world.clockShift ?? 0)
     if (!bids) return
-    if (fees) persistWorld({ world: false, teams: false, matchBook: false })
-    persistMarket()
+    if (fees) {
+      persistWorld({ world: false, teams: false, matchBook: false })
+      persistMarket()
+    } else {
+      persistMarket({ incremental: true, parts: ['auctions'] })
+    }
     broadcastMarket()
   }
 

@@ -1,5 +1,5 @@
 import { aiRecruitmentAvailable, type AITeamAvailability } from './ai-competitiveness.ts'
-import { analyzeAIDepth } from './ai-depth.ts'
+import { analyzeAIDepth, type AIDepth } from './ai-depth.ts'
 import { aiCommittedFunds, type AITransferCommitment } from './ai-transfer-commitments.ts'
 import { caOf, PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
@@ -53,35 +53,98 @@ export function aiRecruitmentContext({ team, state, season, settledRound, now, b
   const books = availability ?? { injuries: {}, suspensions: {} }
   const current = [...new Map(team.players.map(player => [player.id, player])).values()]
   // 旧档已付款但尚未入队的签约只占阵容位置，支出与已用名额已经记在账上。
-  const incoming = [...commitments.map(item => item.player), ...(state.signings ?? [])]
-  const projected = [...new Map([...incoming, ...current].map(player => [player.id, player])).values()]
+  const signings = state.signings ?? []
+  const projected = commitments.length === 0 && signings.length === 0
+    ? current
+    : [...new Map([...commitments.map(item => item.player), ...signings, ...current].map(player => [player.id, player])).values()]
   const projectedIds = new Set(projected.map(player => player.id))
   const isAvailable = (player: Player, longTerm = false) => aiRecruitmentAvailable(player, books, now, longTerm)
-  const currentAvailable = current.filter(player => isAvailable(player))
-  const projectedAvailable = projected.filter(player => isAvailable(player))
-  const currentLong = current.filter(player => isAvailable(player, true))
-  const projectedLong = projected.filter(player => isAvailable(player, true))
-  const currentStarting = analyzeAIDepth({ ...team, players: currentAvailable }, 1)
-  const projectedStarting = analyzeAIDepth({ ...team, players: projectedAvailable }, 1)
-  const emergencyStarting = analyzeAIDepth({ ...team, players: projectedLong }, 1)
-  const currentDepth = analyzeAIDepth({ ...team, players: usesPriorities ? currentLong : current }, AI_RECRUITMENT_POLICY.coverageWithBackups)
-  const depth = analyzeAIDepth({ ...team, players: usesPriorities ? projectedLong : projected }, AI_RECRUITMENT_POLICY.coverageWithBackups)
+  let hasBooks = false
+  for (const _ in books.injuries) { hasBooks = true; break }
+  if (!hasBooks) for (const _ in books.suspensions) { hasBooks = true; break }
+
+  // 伤停筛选与深度图匹配按需懒算并复用相同名单的结果，避免额度为 0 或无伤停时重复 5 次二分图匹配与全队估值。
+  let cachedCurrentAvailable: Player[] | undefined
+  let cachedProjectedAvailable: Player[] | undefined
+  let cachedCurrentLong: Player[] | undefined
+  let cachedProjectedLong: Player[] | undefined
+  const getCurrentAvailable = (): Player[] => {
+    if (cachedCurrentAvailable) return cachedCurrentAvailable
+    if (!hasBooks) return (cachedCurrentAvailable = current)
+    const filtered = current.filter(player => isAvailable(player))
+    cachedCurrentAvailable = filtered.length === current.length ? current : filtered
+    if (cachedCurrentAvailable === current) cachedCurrentLong = current
+    return cachedCurrentAvailable
+  }
+  const getProjectedAvailable = (): Player[] => {
+    if (cachedProjectedAvailable) return cachedProjectedAvailable
+    if (projected === current) return (cachedProjectedAvailable = getCurrentAvailable())
+    if (!hasBooks) return (cachedProjectedAvailable = projected)
+    const filtered = projected.filter(player => isAvailable(player))
+    cachedProjectedAvailable = filtered.length === projected.length ? projected : filtered
+    if (cachedProjectedAvailable === projected) cachedProjectedLong = projected
+    return cachedProjectedAvailable
+  }
+  const getCurrentLong = (): Player[] => {
+    if (cachedCurrentLong) return cachedCurrentLong
+    if (!hasBooks) return (cachedCurrentLong = current)
+    const filtered = current.filter(player => isAvailable(player, true))
+    cachedCurrentLong = filtered.length === current.length ? current : filtered
+    return cachedCurrentLong
+  }
+  const getProjectedLong = (): Player[] => {
+    if (cachedProjectedLong) return cachedProjectedLong
+    if (projected === current) return (cachedProjectedLong = getCurrentLong())
+    if (!hasBooks) return (cachedProjectedLong = projected)
+    const filtered = projected.filter(player => isAvailable(player, true))
+    cachedProjectedLong = filtered.length === projected.length ? projected : filtered
+    return cachedProjectedLong
+  }
+
+  const depthCache1: Array<{ players: Player[]; result: AIDepth }> = []
+  const depthCache2: Array<{ players: Player[]; result: AIDepth }> = []
+  const samePlayers = (a: Player[], b: Player[]) => a === b || (a.length === b.length && a.every((p, i) => p === b[i]))
+  const getDepth = (players: Player[], copies: 1 | 2): AIDepth => {
+    const cache = copies === 1 ? depthCache1 : depthCache2
+    for (let i = 0; i < cache.length; i++) {
+      if (samePlayers(cache[i].players, players)) return cache[i].result
+    }
+    const result = analyzeAIDepth({ ...team, players }, copies)
+    cache.push({ players, result })
+    return result
+  }
+  const getCurrentStarting = () => getDepth(getCurrentAvailable(), 1)
+  const getProjectedStarting = () => getDepth(getProjectedAvailable(), 1)
+  const getEmergencyStarting = () => getDepth(getProjectedLong(), 1)
+  const getCurrentDepth = () => getDepth(usesPriorities ? getCurrentLong() : current, AI_RECRUITMENT_POLICY.coverageWithBackups)
+  const getProjectedDepth = () => getDepth(usesPriorities ? getProjectedLong() : projected, AI_RECRUITMENT_POLICY.coverageWithBackups)
+
   const committedFunds = aiCommittedFunds(commitments)
   const ordinaryBuysLeft = aiBuysLeft(state, season, commitments.length, { round, day, reserve: true, ignoreDaily: ignoreDailyLimit })
-  const fillsStarting = (player: Player) => isAvailable(player) && projectedStarting.improves(player)
-  const maxBuysLeft = usesPriorities && roundKnown && availabilityKnown && projectedStarting.missing && emergencyStarting.missing
+  const fillsStarting = (player: Player) => isAvailable(player) && getProjectedStarting().improves(player)
+  const emergencyBuysLeft = usesPriorities && roundKnown && availabilityKnown
     ? aiBuysLeft(state, season, commitments.length, { round, day, reserve: true, emergency: true, ignoreDaily: ignoreDailyLimit })
     : ordinaryBuysLeft
+  const maxBuysLeft = emergencyBuysLeft > ordinaryBuysLeft && getProjectedStarting().missing && getEmergencyStarting().missing
+    ? emergencyBuysLeft
+    : ordinaryBuysLeft
   const buysLeft = (player: Player) => {
-    const emergency = maxBuysLeft > ordinaryBuysLeft && fillsStarting(player) && emergencyStarting.improves(player)
+    const emergency = maxBuysLeft > ordinaryBuysLeft && fillsStarting(player) && getEmergencyStarting().improves(player)
     return emergency ? maxBuysLeft : ordinaryBuysLeft
   }
+  let cachedSquadStats: ReturnType<typeof summarizeAISquadStats> | undefined
   return {
     team, usesPriorities, availabilityKnown, settledRoundKnown: roundKnown, settledRound: round,
     season, balance: state.economy.balance, seasonTargetCap: state.ffp?.seasonTargetCap,
-    current, projected, projectedIds, projectedAvailable, isAvailable,
-    currentStarting, projectedStarting, currentDepth, depth, fillsStarting,
-    squadStats: summarizeAISquadStats(projected),
+    current, projected, projectedIds,
+    get projectedAvailable() { return getProjectedAvailable() },
+    isAvailable,
+    get currentStarting() { return getCurrentStarting() },
+    get projectedStarting() { return getProjectedStarting() },
+    get currentDepth() { return getCurrentDepth() },
+    get depth() { return getProjectedDepth() },
+    fillsStarting,
+    get squadStats() { return (cachedSquadStats ??= summarizeAISquadStats(projected)) },
     commitments, committedFunds, availableBudget: state.economy.balance - committedFunds,
     spentSlots: aiBuysUsed(state, season), ordinaryBuysLeft, maxBuysLeft, buysLeft,
   }

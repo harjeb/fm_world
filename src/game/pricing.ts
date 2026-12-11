@@ -37,7 +37,8 @@ export function playerMarketValue(player: ValuationPlayer): number {
 
 /** 转会不带培养卡：估值只看原始属性，但仍拒绝当前属性非法的球员。 */
 export function basePlayerMarketValue(player: Player): number {
-  if (!playerMarketValue(player)) return 0
+  const current = playerMarketValue(player)
+  if (!current || (!player.baseAttrs && !player.basePositions)) return current
   return playerMarketValue({
     attrs: player.baseAttrs ?? player.attrs,
     positions: player.basePositions ?? player.positions,

@@ -271,7 +271,7 @@ export function aiPoachRound(input: {
       }
       const amount = price
       if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
-        depth: context.depth, squadStats: context.squadStats, value, minimum: amount, buysLeft: context.buysLeft(player), committed: context.committedFunds + (buyer.committed ?? 0), priority })) continue
+        depth: context.depth, get squadStats() { return context.squadStats }, value, minimum: amount, buysLeft: context.buysLeft(player), committed: context.committedFunds + (buyer.committed ?? 0), priority })) continue
       if (dirtySellers.has(seller.id)) {
         const sellerDepth = analyzeAIDepth(seller.team)
         sellerDepths.set(seller.id, sellerDepth)
@@ -576,7 +576,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
       // 玩家决定是否放人：估值只用于衡量预算，不因其在玩家队里是主力而禁止询价。
       if (price > budget) continue
       if (!aiBidFor({ state: buyer.state, tier: buyer.tier, player, squad: context.projected,
-        depth: context.depth, squadStats: context.squadStats, value, minimum: price, committed: context.committedFunds + (buyer.committed ?? 0), buysLeft: context.buysLeft(player), priority })) continue
+        depth: context.depth, get squadStats() { return context.squadStats }, value, minimum: price, committed: context.committedFunds + (buyer.committed ?? 0), buysLeft: context.buysLeft(player), priority })) continue
       const aiMaxWillingness = Math.min(Number.isFinite(maxCap) ? maxCap : roundPrice(price * 1.12), Math.max(price, roundPrice(price * 1.12)))
       const isGapFill = priority === 'starter' || priority === 'backup' || context.depth.missing > 0
       const offer: TransferOffer = {

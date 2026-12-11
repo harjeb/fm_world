@@ -44,13 +44,23 @@ export function aiAvailabilityFromGame(
   return aiAvailabilityFromMatchBook(team, game, now)
 }
 
+function hasAnyAvailabilityRecord(records: Pick<AITeamAvailability, 'injuries' | 'suspensions'>): boolean {
+  for (const _ in records.injuries) return true
+  for (const _ in records.suspensions) return true
+  return false
+}
+
 export function aiAvailabilityFromMatchBook(
   team: Pick<AITeam, 'players'>,
   book: { injuries?: Record<string, number>; suspensions?: Record<string, { matches: number }> } | undefined,
   now: number,
 ): AITeamAvailability {
   const records = { injuries: book?.injuries ?? {}, suspensions: book?.suspensions ?? {} }
-  const available = new Set(team.players.filter(player => aiRecruitmentAvailable(player, records, now)).map(player => player.id))
+  const checkEach = hasAnyAvailabilityRecord(records)
+  const available = new Set<string>()
+  for (const player of team.players) {
+    if (!checkEach || aiRecruitmentAvailable(player, records, now)) available.add(player.id)
+  }
   return { ...records, available, known: book?.injuries !== undefined && book?.suspensions !== undefined }
 }
 
