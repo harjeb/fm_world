@@ -44,7 +44,7 @@ import { AVERAGE_ROUND_GAME_DAYS, GAME_DAY_MS, KICKOFF_SCHEDULE, calendarStartFo
 import { buildLeagueEnvironmentPlan } from './match/official-environment.ts'
 import { recordOfflineMatchPerfs, synthesizeOfflineAbstractMatchPerfs } from './daily-best-xi.ts'
 import { ensureAIClubContracts, settleSeasonTransferLedger } from './transfer-contracts-loans.ts'
-import { endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
+import { applySatisfactionRenewal, endSatisfactionMembership, pruneSatisfactionMemberships, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 import { announcePlayerPoolRetirements, announceSeasonRetirements, lockRetiringOffersAndListings, retirementChanceForNextAge } from './retirement.ts'
 
 export const WORLD_ROUNDS = 38
@@ -1548,15 +1548,17 @@ export {
   STAR_WAGE_MULTIPLIER,
   WAGE_CAP,
   YOUTH_FIRST_RENEWAL_DISCOUNT,
+  isPlayerAutoRenew,
   preferredRenewalYears,
   previewContractRenewal,
   recalibrateRenewedContractWages,
   repairInflatedContractWages,
+  setPlayerAutoRenew,
   wageForPlayer,
   worldWageBill,
   type ContractRenewalPreview,
 } from './wages.ts'
-import { wageForPlayer, worldWageBill } from './wages.ts'
+import { isPlayerAutoRenew, previewContractRenewal, wageForPlayer, worldWageBill } from './wages.ts'
 
 export function syncPlayerDivision(game: GameState): void {
   if (!game.world) return
@@ -2422,13 +2424,54 @@ function ensurePlayerSquad(game: GameState, rng: ReturnType<typeof derivedRng>):
   if (repaired.changed && validateLineup(game.roster, repaired.lineup).valid) game.lineup = repaired.lineup
 }
 
-function expireContracts(game: GameState): void {
+function expireContracts(game: GameState, nextSeasonIndex?: number, nextTier?: TierId): void {
   if (!game.world) return
   const index = game.world.seasonIndex
+  const targetSeason = nextSeasonIndex ?? index + 1
+  const targetTier = nextTier ?? game.season?.tier ?? 'division2'
+  const nextIsFfp = isFfpActive(targetSeason, targetTier)
+  const bosmanLeaving = new Set(
+    (game.transferLedger?.preContracts ?? [])
+      .filter((pre) => pre.fromClubId === 'player' && pre.arrivesSeason <= targetSeason)
+      .map((pre) => pre.playerId),
+  )
   const isExpiring = (player: Player): boolean => {
     if (player.youthOrigin && player.youthOrigin.promotedAt === undefined) return false
+    if (bosmanLeaving.has(player.id)) return false
     return Boolean(player.contract && player.contract.clubId === 'player' && player.contract.expiresSeason <= index)
   }
+
+  // 1) 自动续约（默认开启）：到期球员优先按常规续约定价（3–5 年）自动续约；
+  //    S5 起全级别归口 FFP 后不再受旧董事会硬工资帽拦截，S2–S4 仍遵循旧硬帽（按战力优先）。
+  const initialNonExpiring = game.roster.filter((player) => !isExpiring(player))
+  const autoRenewCandidates = game.roster
+    .filter((player) => isExpiring(player) && isPlayerAutoRenew(player))
+    .sort((a, b) => caOf(b.attrs, b.positions.GK > 0) - caOf(a.attrs, a.positions.GK > 0))
+  if (autoRenewCandidates.length > 0 && !initialNonExpiring.some((player) => player.positions.GK > 0)) {
+    const gkIndex = autoRenewCandidates.findIndex((player) => player.positions.GK > 0)
+    if (gkIndex > 0) {
+      const [topGk] = autoRenewCandidates.splice(gkIndex, 1)
+      autoRenewCandidates.unshift(topGk)
+    }
+  }
+  for (const player of autoRenewCandidates) {
+    const preview = previewContractRenewal(game, player)
+    if (!preview.canRenew) continue
+    if (!nextIsFfp && !checkWageCapForRenewal(game, player.id, preview.demandedWage).ok) continue
+    player.contract = {
+      ...(player.contract ?? {}),
+      clubId: 'player',
+      wage: preview.demandedWage,
+      expiresSeason: preview.nextExpiresSeason,
+      renewals: (player.contract?.renewals ?? 0) + 1,
+      lastRenewedSeason: index,
+      lastRenewedRound: game.season?.round ?? WORLD_ROUNDS,
+    }
+    applySatisfactionRenewal(game, player, `auto-renew:${index}:${player.id}:${player.contract.renewals}`)
+    delete player.unhappy
+  }
+
+  // 2) 剩余仍到期的球员（已关闭自动续约、转会请求拒续或 S2–S4 受旧硬帽限制）：保底留满 18 人，其余进入自由市场。
   const keptNonExpiring = game.roster.filter((player) => !isExpiring(player))
   const expiringCandidates = game.roster.filter(isExpiring)
   const protectedIds = new Set<string>()
@@ -2475,8 +2518,8 @@ function payWorldWages(game: GameState, round: number): number {
 import { archivePastCups } from './pve-season.ts'
 import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncWorldAIAchievements } from './achievements.ts'
-import { capturePreFfpWages, evaluateAndRollBoardSeason, oldBoardContextFromSeason, oldBoardContextFromWorld, refreshOffseasonBoardPreview, syncBoardLockState } from './board.ts'
-import { breakYouthLoyalty, ffpDeductionsForTable, migrateYouthLoyalty, rollFfpForNextSeason } from './ffp.ts'
+import { capturePreFfpWages, checkWageCapForRenewal, evaluateAndRollBoardSeason, oldBoardContextFromSeason, oldBoardContextFromWorld, refreshOffseasonBoardPreview, syncBoardLockState } from './board.ts'
+import { breakYouthLoyalty, ffpDeductionsForTable, isFfpActive, migrateYouthLoyalty, rollFfpForNextSeason } from './ffp.ts'
 
 /** 换季跳过休赛期游戏日时，按跳过的毫秒数推进伤病恢复（不改动默契时钟，避免跨赛季清零）。 */
 export function healInjuriesByMs(injuries: GameState['injuries'], deltaMs: number, now: number): void {
@@ -2531,7 +2574,7 @@ export function advanceWorldSeason(
     }
   }
   retireAndRegen(game)
-  expireContracts(game)
+  expireContracts(game, game.world.seasonIndex + 1, nextPlayerTier)
   settleSeasonTransferLedger({
     game,
     nextSeasonIndex: game.world.seasonIndex + 1,
@@ -2754,7 +2797,7 @@ export function advanceSharedAccountSeason(
   game.lineup = personal.lineup
   game.freeStars.push(...personal.freeStars)
   game.world = personalWorld
-  expireContracts(game)
+  expireContracts(game, nextWorld.seasonIndex, nextPlayerTier)
   announcePlayerPoolRetirements(game.roster, rosterSeed, nextWorld.seasonIndex)
   lockRetiringOffersAndListings(game)
   settleSeasonTransferLedger({

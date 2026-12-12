@@ -1,7 +1,7 @@
 import type { EconomyState, FacilityId, GameState, TierId } from './types.ts'
 import { opponentRankShare } from './club-rating.ts'
 import { checkFacilityBudget, spendFacilityBudget } from './board-budget.ts'
-import { FFP_START_SEASON, computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, type FfpEvaluation } from './ffp.ts'
+import { computeRoundIncomeWithholding, ensureFfpState, evaluateClubFfp, isFfpActive, type FfpEvaluation } from './ffp.ts'
 import { observeYouthFacility } from './youth.ts'
 export type { EconomyState, FacilityId } from './types.ts'
 
@@ -393,7 +393,7 @@ export function awardRoundIncome(game: GameState, round: number, ffpEvaluationOv
   let netIncome = grossIncome
   let withheld = 0
   const tier = game.season.tier ?? 'division2'
-  if (seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')) {
+  if (isFfpActive(seasonIndex, tier) && Array.isArray(game.roster)) {
     const ffp = ensureFfpState(game, seasonIndex)
     const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
     const evaluation = ffpEvaluationOverride ?? evaluateClubFfp({

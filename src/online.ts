@@ -1735,6 +1735,11 @@ export async function setPlayerNotForSaleOnline(playerId: string, notForSale: bo
   return onlineGameAction('/api/transfer/not-for-sale', { playerId, notForSale })
 }
 
+/** 联机开关阵中球员的「到期自动续约」（默认开启）。 */
+export async function setPlayerAutoRenewOnline(playerId: string, autoRenew: boolean): Promise<GameState> {
+  return onlineGameAction('/api/contract/auto-renew', { playerId, autoRenew })
+}
+
 export async function setFfpRegistrationOnline(registeredIds: string[]): Promise<GameState> {
   return onlineGameAction('/api/ffp/registration', { registeredIds })
 }

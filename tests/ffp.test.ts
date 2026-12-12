@@ -105,8 +105,18 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     const d2 = createWorldGame(502)
     d2.season.index = FFP_START_SEASON
     d2.season.tier = 'division2'
-    pumpRosterCa(d2.roster, 1500, 15)
-    expect(settleGameRoundFfp(d2, 10)).toBeNull()
+    if (d2.world) d2.world.seasonIndex = FFP_START_SEASON
+    pumpRosterCa(d2.roster, 1600, 12)
+    const eD2 = evaluateClubFfp({ players: d2.roster, tier: 'division2', seasonIndex: FFP_START_SEASON, round: 11, clubId: 'player', lineup: d2.lineup })
+    expect(eD2.enforced).toBe(true)
+    expect(eD2.capLimit).toBe(FFP_SOFT_CAP.division2)
+    expect(eD2.tierLevel).toBeGreaterThanOrEqual(1)
+    expect(eD2.violationPointsAdded).toBe(0)
+    expect(eD2.transferBanned).toBe(false)
+    const d2Entry = settleGameRoundFfp(d2, 11)
+    expect(d2Entry).not.toBeNull()
+    expect(d2Entry!.pointsDeducted).toBe(0)
+    expect(economyOf(d2).balance).toBeGreaterThanOrEqual(FFP_SAFETY_FLOOR.division2)
   })
 
   it('25 人大名单注册窗口限制（开赛前与 R19–R20 冬窗）与联赛未注册上场拦截，友谊赛不受限', () => {
@@ -393,7 +403,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(payFfpTaxArrears(game).ok).toBe(true)
     expect(economy.ffpTaxArrears).toBeUndefined()
 
-    // 若赛季存在扣分与重度超帽，换季累加累犯与信任度惩罚
+    // 若赛季存在扣分与重度超帽，换季累加累犯与信任度惩罚，且写入 pendingBoardTrustPenalty 供董事会考核消费
     const { next, boardTrustPenalty } = rollFfpForNextSeason({
       ...createInitialFfpState(5),
       violationPoints: 14,
@@ -403,6 +413,32 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     }, 6, false)
     expect(next.repeaterSeasons).toBe(1)
     expect(boardTrustPenalty).toBe(5)
+    expect(next.pendingBoardTrustPenalty).toEqual({ seasonIndex: 5, amount: 5 })
+
+    // 联机/单机换季先执行 rollFfpForNextSeason 再执行 evaluateAndRollBoardSeason 时，-5 信任度惩罚准确落地且幂等不重复扣除
+    const rolledBoardGame = createInitialGame(5061)
+    rolledBoardGame.season.index = 5
+    rolledBoardGame.season.tier = 'champions'
+    if (rolledBoardGame.world) rolledBoardGame.world.seasonIndex = 5
+    evaluateAndRollBoardSeason(rolledBoardGame, { seasonIndex: 4, tier: 'champions', finish: 5, totalTeams: 20, clubIds: [] })
+    rolledBoardGame.board!.confidence = 80
+    rolledBoardGame.ffp = {
+      ...createInitialFfpState(5),
+      heavyOverCapRounds: 20,
+      maxTierThisSeason: 2,
+    }
+    const rolledFfp = rollFfpForNextSeason(rolledBoardGame.ffp, 6, false)
+    rolledBoardGame.ffp = rolledFfp.next
+    rolledBoardGame.season.index = 6
+    if (rolledBoardGame.world) rolledBoardGame.world.seasonIndex = 6
+    const boardOutcome = evaluateAndRollBoardSeason(rolledBoardGame, { seasonIndex: 5, tier: 'champions', finish: 1, totalTeams: 20, clubIds: [] })
+    // 夺冠评 S (+14 -> 94)，再扣 FFP 长期重度超帽 -5 -> 89
+    expect(boardOutcome.evaluation?.grade).toBe('S')
+    expect(boardOutcome.evaluation?.confidenceAfter).toBe(89)
+    expect(boardOutcome.evaluation?.summary).toContain('FFP 长期重度超帽信任度 -5')
+    expect(rolledBoardGame.board!.confidence).toBe(89)
+    expect(rolledBoardGame.ffpTrustPenaltyAppliedSeason).toBe(5)
+    expect(rolledBoardGame.ffp.pendingBoardTrustPenalty).toBeUndefined()
   })
 
   it('自动压帽配卡不销毁玩家库存卡；AI FFP 预算选卡保持 aiClubs.cards 完好且严格压帽', () => {
@@ -524,7 +560,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     }
   })
 
-  it('方案 A：S5 起冠联与甲级薪资帽统一归口 FFP，取消旧董事会硬工资帽拦截与 38:1 滑块；S4 与乙级照常保留', () => {
+  it('方案 A：S5 起全级别联赛（冠联 / 甲级 / 先锋）薪资帽统一归口 FFP，取消旧董事会硬工资帽拦截与 38:1 滑块；S4 照常保留', () => {
     // 1) S5 冠联：旧董事会工资帽退场，允许超旧 24 万帽续约/签人，停用滑块，保留档位切换与追加预算
     const s5Champ = createInitialGame(509)
     s5Champ.season.index = FFP_START_SEASON
@@ -556,15 +592,35 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(boardEffectiveWageCap(s5D1)).toBeNull()
     expect(adjustBoardBudgetSlider(s5D1, -100 * BOARD_WAGE_SLIDER_ROUNDS).ok).toBe(false)
 
-    // 3) S5 乙级与 S4 冠联仍保留旧董事会有效工资帽与滑块
+    // 3) S5 先锋（乙级）同样统一归口 FFP（20 万软帽，温和缓冲税，无扣分无禁买）
     const s5D2 = createInitialGame(511)
     s5D2.season.index = FFP_START_SEASON
     s5D2.season.tier = 'division2'
     if (s5D2.world) s5D2.world.seasonIndex = FFP_START_SEASON
     evaluateAndRollBoardSeason(s5D2, { seasonIndex: FFP_START_SEASON - 1, tier: 'division2', finish: 6, totalTeams: 20, clubIds: [] })
-    expect(isBoardWageCapReplacedByFfp(s5D2)).toBe(false)
-    expect(boardEffectiveWageCap(s5D2)).toBeGreaterThan(0)
-    expect(boardSliderBounds(s5D2)).not.toBeNull()
+    expect(isBoardWageCapReplacedByFfp(s5D2)).toBe(true)
+    expect(boardEffectiveWageCap(s5D2)).toBeNull()
+    expect(boardSliderBounds(s5D2)).toBeNull()
+    expect(adjustBoardBudgetSlider(s5D2, -100 * BOARD_WAGE_SLIDER_ROUNDS).ok).toBe(false)
+    for (const p of s5D2.roster) {
+      p.contract = { clubId: 'player', wage: 0, expiresSeason: FFP_START_SEASON + 2 }
+    }
+    s5D2.roster[0].contract!.wage = 250_000
+    const d2T1 = evaluateClubFfp({ players: s5D2.roster, tier: 'division2', seasonIndex: FFP_START_SEASON, round: 11, clubId: 'player', lineup: s5D2.lineup })
+    expect(d2T1.tierLevel).toBe(1)
+    expect(d2T1.luxuryTax).toBe(Math.round(50_000 * 0.4))
+    expect(d2T1.revCutRate).toBe(0.05)
+    expect(d2T1.violationPointsAdded).toBe(0)
+    expect(d2T1.transferBanned).toBe(false)
+    s5D2.roster[0].contract!.wage = 360_000
+    const d2T3 = evaluateClubFfp({ players: s5D2.roster, tier: 'division2', seasonIndex: FFP_START_SEASON, round: 11, clubId: 'player', lineup: s5D2.lineup })
+    expect(d2T3.tierLevel).toBe(3)
+    expect(d2T3.luxuryTax).toBe(Math.round(60_000 * 0.4 + 80_000 * 0.8 + 20_000 * 1.5))
+    expect(d2T3.revCutRate).toBe(0.30)
+    expect(d2T3.violationPointsAdded).toBe(0)
+    expect(d2T3.transferBanned).toBe(false)
+
+    // 4) S4 仍保留旧董事会有效工资帽与滑块
 
     const s4Champ = createInitialGame(512)
     s4Champ.season.index = 4

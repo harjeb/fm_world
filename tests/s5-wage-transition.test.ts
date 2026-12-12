@@ -141,18 +141,36 @@ describe('S4 → S5 工资帽', () => {
     expect(previewGameFfp(game)).toMatchObject({ tierLevel: 3, forecast: { taxFactor: 0.5, violationPointsAdded: 0 } })
   })
 
-  it('乙级仅显示董事会硬帽，不能误用免税期工具改变阵容', () => {
-    const game = clubWithPayroll(300_000)
+  it('S5 先锋联赛（乙级）统一接入 FFP 20 万软帽，S4 则保持未启用且不改动阵容', () => {
+    const game = clubWithPayroll(250_000)
     game.season.tier = 'division2'
     evaluateAndRollBoardSeason(game, { seasonIndex: 4, tier: 'division2', finish: 12, totalTeams: 20, clubIds: [] })
+    expect(boardEffectiveWageCap(game)).toBeNull()
     const html = renderClub()
-    expect(html).toContain('董事会硬帽 ' + boardEffectiveWageCap(game)!.toLocaleString())
-    expect(html).not.toMatch(/ffp-auto-cards|ffp-compliance-reset|ffp-save-registration/)
-    const before = structuredClone(game.ffp)
-    expect(setFfpRegistration(game, []).ok).toBe(false)
-    expect(executeFfpComplianceReset(game, [game.roster[0].id]).ok).toBe(false)
-    expect(autoOptimizeFfpCards(game).ok).toBe(false)
-    expect(settleGameRoundFfp(game, 1)).toBeNull()
-    expect(game.ffp).toEqual(before)
+    expect(html).toContain(' / ' + (200_000).toLocaleString())
+    expect(html).toContain('ffp-auto-cards')
+    // 首次超帽 1 档享有 2 轮宽限期，第 3 轮（R13）起按 0.4× 征收 20,000 奢侈税且零扣分
+    expect(settleGameRoundFfp(game, 11)).toMatchObject({ tier: 'division2', tierLevel: 1, paidLuxuryTax: 0, graceUsed: true, pointsDeducted: 0 })
+    expect(settleGameRoundFfp(game, 12)).toMatchObject({ tier: 'division2', tierLevel: 1, paidLuxuryTax: 0, graceUsed: true, pointsDeducted: 0 })
+    const r13 = settleGameRoundFfp(game, 13)
+    expect(r13).toMatchObject({ tier: 'division2', tierLevel: 1, paidLuxuryTax: 20_000, pointsDeducted: 0 })
+    expect(r13?.graceUsed).toBeFalsy()
+
+    // S4 仍未启用 FFP，工具箱全部拦截且不改动状态
+    const s4 = clubWithPayroll(300_000)
+    s4.season.index = 4
+    s4.season.tier = 'division2'
+    if (s4.world) s4.world.seasonIndex = 4
+    evaluateAndRollBoardSeason(s4, { seasonIndex: 3, tier: 'division2', finish: 12, totalTeams: 20, clubIds: [] })
+    setGame(s4)
+    const s4Html = renderClub()
+    expect(s4Html).toContain('董事会硬帽 ' + boardEffectiveWageCap(s4)!.toLocaleString())
+    expect(s4Html).not.toMatch(/ffp-auto-cards|ffp-compliance-reset|ffp-save-registration/)
+    const before = structuredClone(s4.ffp)
+    expect(setFfpRegistration(s4, []).ok).toBe(false)
+    expect(executeFfpComplianceReset(s4, [s4.roster[0].id]).ok).toBe(false)
+    expect(autoOptimizeFfpCards(s4).ok).toBe(false)
+    expect(settleGameRoundFfp(s4, 1)).toBeNull()
+    expect(s4.ffp).toEqual(before)
   })
 })

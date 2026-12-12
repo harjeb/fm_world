@@ -13,6 +13,7 @@ import {
   creditFfpRecycledCap,
   evaluateClubFfp,
   ffpTransferRestrictionError,
+  isFfpActive,
 } from './ffp.ts'
 import { basePlayerMarketValue } from './pricing.ts'
 import { derivedRng, splitSeed } from './rng.ts'
@@ -29,7 +30,7 @@ import {
 } from './transfer-negotiation.ts'
 import { aiUntouchableIds, assessRelease, noteAIBuy } from './transfer-rules.ts'
 import { recordTransfer } from './transfer-news.ts'
-import { RENEWAL_WAGE_CAP, previewContractRenewal, wageForPlayer } from './wages.ts'
+import { RENEWAL_WAGE_CAP, isPlayerAutoRenew, previewContractRenewal, wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
 import type {
   AIClubState,
@@ -115,7 +116,7 @@ export function aiRenewContractsRound(
     const ffpTier = club.state.ffp?.history.at(-1)?.tierLevel ?? 0
     if (ffpTier >= 2 && club.state.economy.balance < 5_000_000) continue
     const starters = new Set(club.team.lineup.starters.map(s => s.playerId))
-    const ffpEnforced = seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1')
+    const ffpEnforced = isFfpActive(seasonIndex, club.tier)
     const budgetCap = aiFfpBudgetCap(club.tier, club.state.economy.balance, club.state.ffp)
     const evalCur = ffpEnforced
       ? evaluateClubFfp({
@@ -190,6 +191,7 @@ export function runAIBosmanTargetsOnPlayer(
     && (p.age ?? 24) >= BOSMAN_MIN_AGE
     && !existingPre.has(p.id)
     && !notForSale.has(p.id)
+    && !isPlayerAutoRenew(p)
     && !isTsubasaPlayer(p)
     && !isRetiringThisSeason(seasonIndex, p)
     && !youthTransferBlocked(p)
@@ -587,6 +589,7 @@ export function settleSeasonTransferLedger(input: {
           ...(loaned.contract?.releaseClause ? { releaseClause: loaned.contract.releaseClause } : {}),
           ...(loaned.contract?.relegationReleaseClause ? { relegationReleaseClause: loaned.contract.relegationReleaseClause } : {}),
           ...(loaned.contract?.renewals ? { renewals: loaned.contract.renewals } : {}),
+          ...(loaned.contract?.autoRenew !== undefined ? { autoRenew: loaned.contract.autoRenew } : {}),
           ...(loaned.contract?.promise ? { promise: structuredClone(loaned.contract.promise) } : {}),
           clubId: 'player',
           wage: wageForPlayer(restored),

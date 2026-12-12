@@ -261,10 +261,10 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
   - `scope?`: `"offseason"`（休赛期预选下赛季）| `"current"`（开季第 1–6 轮切换本季档位，按差额补退预算与余额）
   - `tier?`: `"division1"` | `"division2"` | `"champions"`，升级杯未决（`offseasonPreview.confirmed === false`）时可分别为 `division1`（若升级）和 `division2`（若留级）各预选一套，换季自动按实际级别生效
   - `lock?`: 布尔值，开季第 1–6 轮传 `true` 可提前锁定本季目标
-- `board_adjust_budget` — 转会预算 ↔ 每轮基础工资帽双向滑块（严格按 38:1 换算，绝不触碰独立设施预算；**S5 起冠军/甲级联赛薪资帽统一归口 FFP，旧董事会硬工资帽与该滑块停用**，S2–S4 与乙级照常可用）：
+- `board_adjust_budget` — 转会预算 ↔ 每轮基础工资帽双向滑块（严格按 38:1 换算，绝不触碰独立设施预算；**S5 起全级别联赛（冠联 / 精英 / 先锋）薪资帽统一归口 FFP，旧董事会硬工资帽与该滑块停用**，S2–S4 照常可用）：
   - `transferDelta`: 安全整数；正值表示将富余工资帽转为转会预算（下限为初始工资帽 50% 及当前全队工资需求），负值表示将转会预算转为工资帽（不得动用领先竞拍占用资金）。
 - `board_extra_budget` — 无参数：第 2 赛季起当董事会信任度 `≥ 70`、无 `ffpTaxArrears` / `transferDebtArrears` 欠款且俱乐部现金流满足最低健康门槛时，每赛季可申请 1 次额外转会预算。
-- `state.ffp`：`enforced` 表示本季本级别是否执行 FFP。S5 起仅冠联、甲级启用注册、智能配卡和降帽整改，其他情况调用会返回未启用错误。`totalCapHit / capLimit` 是注册计帽额与软帽，`luxuryTax / revCutRate` 为过渡和宽限减免前的税与扣成；`forecast` 是下一未结算轮的试算，含 `round`、`luxuryTax`（预计应缴）、`revCutRate`（实际扣成比例）、`taxFactor`、`graceUsed`、`violationPointsAdded`（档位新增点数，不含欠税追罚）。未启用或赛季结束时为 `null`。乙级工资帽看 `state.board.current.effectiveWageCap`。
+- `state.ffp`：`enforced` 表示本季本级别是否执行 FFP。S5 起全级别联赛（冠联 75 万 / 甲级 35 万 / 先锋 20 万）统一启用注册、智能配卡和降帽整改（仅冠联设扣分与四档禁令，甲级/先锋为缓冲奢侈税不扣分不禁买），S1–S4 调用会返回未启用错误。`totalCapHit / capLimit` 是注册计帽额与软帽，`luxuryTax / revCutRate` 为过渡和宽限减免前的税与扣成；`forecast` 是下一未结算轮的试算，含 `round`、`luxuryTax`（预计应缴）、`revCutRate`（实际扣成比例）、`taxFactor`、`graceUsed`、`violationPointsAdded`（档位新增点数，不含欠税追罚）。未启用或赛季结束时为 `null`。
 - `ffp_set_registration` — `registeredIds: string[]`（最多 25 名成年非本队青训；加本队青训后至少 18 人，覆盖联赛大名单）。本队青训自动具备联赛资格，不占 25 人名额，仍计帽，至多 4 名正式提拔的忠臣青训享 50% 减免。成年非本队青训不超过 25 人时全员自动注册。首轮前、半程冬窗（第 19 轮结算后至第 20 轮开打前）及欠税应急期可自由调整；平时仅可补录空位或替换伤停 ≥ 4 轮的球员。
 - `ffp_auto_cards` — `targetLimit?`（默认当前级别 FFP 软帽：`champions 750,000` / `division1 350,000`）：按 4 轮滚动峰值与阵容位置优先把高计帽替补/轮换换穿低 CA 库存卡或退回原始属性（**不销毁任何库存卡**）。
 - `ffp_compliance_reset` — `playerIds?`：先换好低 CA 卡，再提交清除指定球员的近 4 轮峰值。省略时只锁定受到历史峰值影响的球员；锁定期 6 轮，期间不能换回更高 CA 卡。每季最多 2 次，不清除已产生的税款或扣分。
@@ -292,6 +292,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `preview_signing` / `sign_club_player` — 旧版单轮 AI 报价预览与签约（继续兼容，新逻辑推荐使用 `transfer_intel` + `transfer_negotiate`；每支 AI 球队最多保护 1 名未满 24 岁的真实球星，青训球员不占保护名额，阵容人数或门将不足时暂不可谈并通过 `blocked` 返回原因）。
 - `respond_offer` — `offerId`、`accept`（布尔）、可选 `markNotForSale`（布尔，拒绝时顺手设为非卖品）：回复 AI 俱乐部给你球员的报价（`state.transferOffers` 里 `status: "pending"` 的）。AI 俱乐部按实际阵型补足两套阵容，每轮最多向单个玩家发送 1 份新报价、收件箱待处理上限 3 份、同一球员同时最多 1 份，且不会向非卖品、48 小时拒绝保护期内或正处于不满状态的球员报价。接受：球员转走、钱立即到账，阵容至少保留 18 人，正在培养的球员要等培养结束。拒绝（或 24 小时过期）：该球员进入 48 小时保护期，且同一家 AI 本赛季不再重复询价同一人；仅**超高价报价**（`high: true`，轮换/替补不低于身价 1.6 倍、主力不低于 1.8 倍）被拒或过期才会触发短暂**不满** 4 小时，期间精力恢复降至 50%（球员的 `unhappy` 有截止时间和原因）。
 - `set_not_for_sale` — `playerId`、`notForSale`（布尔）：将指定球员标记或取消「非卖品」，标记后 AI 俱乐部不再对其发起报价（`roster[].notForSale` 可查看当前状态）。
+- `set_auto_renew` — `playerId`、`autoRenew`（布尔）：开启（默认）或关闭指定球员的「到期自动续约」（`roster[].autoRenew` 与 `roster[].contract.autoRenew` 可查看）。开启时合同到期将按常规条件（3–5 年）自动续约并避免被 AI 博斯曼免签挖角；关闭后到期进入自由市场。
 - AI 俱乐部每赛季最多**买进** 5 人：竞拍赢下、直接签自由球员、从其他 AI 球队挖人、接受你的报价都算；你从 AI 手里买人、AI 被别人挖走不占名额。联机时 AI 也会按需对自由球员开拍，其他 AI 和玩家照常跟价。
 - `renew_contract` — `playerId`、可选 `years`（3–5 年，从当前赛季起算且须晚于原到期赛季；省略时按球员要求年限续约）：续约或提前续约；每次续约按当前工资、能力成长与年限要求渐进加薪，可先查看球员 `renewal` 字段了解要求年限、薪资与涨幅；返回新合同。
 - `release_player` — `playerId`：解约一线队球员并送入自由市场。青训球员正式提拔后无需等待即可解约；7 天限制仍适用于挂牌和接受转会报价。比赛中不能解约，解约后须保留至少 18 人及合法阵容。

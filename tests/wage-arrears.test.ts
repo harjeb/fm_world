@@ -340,10 +340,13 @@ describe('工资口径与存量天价合同修复', () => {
     const safeFive = outfield.slice(0, 5)
     const safeIds = new Set(safeFive.map((p) => p.id))
     for (const player of game.roster) {
+      const expiring = !safeIds.has(player.id)
       player.contract = {
         clubId: 'player',
         wage: player.contract?.wage ?? 1_000,
-        expiresSeason: safeIds.has(player.id) ? currentSeason + 3 : currentSeason,
+        expiresSeason: expiring ? currentSeason : currentSeason + 3,
+        // 本用例测试「未自动续约导致大批合同到期」时的 18 人保底兜底逻辑
+        ...(expiring ? { autoRenew: false } : {}),
       }
     }
 

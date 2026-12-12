@@ -647,6 +647,8 @@ export type FfpState = {
   consecutiveArrearsRounds: number
   /** 本季处于 >= 2 档重度奢侈税轮次（>= 19 轮触发下季董事会信任度 -5）。 */
   heavyOverCapRounds?: number
+  /** 换季跨过 rollFfpForNextSeason 暂存的待结算董事会信任度扣减，供 evaluateAndRollBoardSeason 消费后清除。 */
+  pendingBoardTrustPenalty?: { seasonIndex: number; amount: number }
   /** 本季首次越线 2 轮预警宽限期已消耗轮次（0–2，每季限一次）。 */
   graceRoundsUsed: number
   /** 本季 2 轮预警宽限期是否已关闭（降回 0 档或耗尽后同季不得重开）。 */
@@ -744,6 +746,8 @@ export type Contract = {
   wage: number
   /** 到期赛季序号；该赛季结束后进入自由市场。 */
   expiresSeason: number
+  /** 合同到期时是否自动续约（缺省/undefined 默认视为开启 true；设为 false 时到期进入自由市场）。 */
+  autoRenew?: boolean
   /** 已续约次数（用于记录渐进涨薪历史）。 */
   renewals?: number
   /** 常规解约金（现金或全额首付触发直达阶段 2）。 */

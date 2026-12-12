@@ -25,7 +25,7 @@ import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, prev
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { worldWageBill } from '../src/game/world.ts'
-import { previewContractRenewal } from '../src/game/wages.ts'
+import { isPlayerAutoRenew, previewContractRenewal, setPlayerAutoRenew } from '../src/game/wages.ts'
 import { isRetiringThisSeason } from '../src/game/retirement.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
@@ -468,6 +468,8 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     unhappy: player.unhappy ? { until: player.unhappy.until, reason: player.unhappy.reason } : null,
     /** 是否被玩家标记为「非卖品」（AI 不会对其发报价）。 */
     notForSale: isPlayerNotForSale(game, player.id),
+    /** 合同到期是否自动续约（缺省默认开启 true）。 */
+    autoRenew: isPlayerAutoRenew(player),
     transferStatus: playerTransferStatusOf(game, player),
     transferSettings: player.transferSettings ?? null,
     acquiredMeta: player.acquiredMeta ?? null,
@@ -477,7 +479,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     cardIds: playerCards(game, player.id).map((card) => card.id),
     /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现）；AI 报价与挂牌建议价/上限均用这个数。 */
     marketValue: bestMarketValue(game, player),
-    contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0 } : null,
+    contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0, autoRenew: isPlayerAutoRenew(player) } : null,
     retiringSeason: player.retiringSeason ?? null,
     retiringThisSeason: isRetiringThisSeason(game, player),
     renewal: player.contract?.clubId === 'player' ? previewContractRenewal(game, player) : null,
@@ -1957,6 +1959,11 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'set_not_for_sale': {
       const result = setPlayerNotForSale(game, text(body.playerId), body.notForSale === true)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'set_auto_renew': {
+      if (typeof body.autoRenew !== 'boolean') return { ok: false, error: 'autoRenew 参数必须是布尔值' }
+      const result = setPlayerAutoRenew(game, text(body.playerId), body.autoRenew)
       return result.ok ? { ok: true, result } : result
     }
     case 'set_transfer_status': {

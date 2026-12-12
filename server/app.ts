@@ -34,7 +34,7 @@ import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
-import { WAGE_CAP, previewContractRenewal } from '../src/game/wages.ts'
+import { WAGE_CAP, previewContractRenewal, setPlayerAutoRenew } from '../src/game/wages.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeSharedWorldNames, upgradeStarTraits } from '../src/game/names.ts'
 import { advanceSharedAccountSeason, advanceWorldSeason, buildOwnerlessTeams, catchUpExpandedDivision, createOwnerlessWorld, createWorldGameFromWorld, computeWorldTable, ensureWorldCalendar, ensureWorldHistoryDivisions, healInjuriesByMs, migrateLegacyExpandedTactics, ownerlessWorldFromClub, pickFreeClubForNewAccount, expandWorldConference, ensurePromotionPlayoff, reconcileWorldStars, repairInflatedContractWages, rolloverOwnerlessTeams, syncAllClubLiveTactics, syncClubLiveTactics, wageForPlayer, worldForClub, worldSlots, worldWageBill, type WorldForClubReadOnlyCache } from '../src/game/world.ts'
 import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickExpandedZoneClubs } from '../src/game/data/world-clubs.ts'
@@ -3787,6 +3787,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
 
+  /** 玩家开关指定球员的「到期自动续约」（缺省默认开启，关闭后合同到期进入自由市场）。 */
+  function toggleAutoRenew(account: Account, body: Record<string, unknown>): ServerReply {
+    const playerId = String(body.playerId ?? '')
+    if (typeof body.autoRenew !== 'boolean') return { status: 400, payload: { ok: false, error: 'autoRenew 参数必须是布尔值' } }
+    const result = setPlayerAutoRenew(account.game, playerId, body.autoRenew)
+    if (result.ok) {
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      persistAccount(account)
+      broadcast(account)
+    }
+    return { status: result.ok ? 200 : 400, payload: { ...result } }
+  }
+
   /** 玩家设置或取消指定球员的「非卖品」标记（标记后 AI 不再对其发起报价）。 */
   function toggleNotForSale(account: Account, body: Record<string, unknown>): ServerReply {
     const playerId = String(body.playerId ?? '')
@@ -6676,6 +6691,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/contract/auto-renew' && req.method === 'POST') {
+      advanceAccount(account)
+      const reply = toggleAutoRenew(account, await readJsonBody(req))
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
+      return
+    }
+
     if (url.pathname === '/api/ffp/registration' && req.method === 'POST') {
       const body = await readJsonBody(req)
       advanceAccount(account)
@@ -8857,6 +8879,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
               player.contract.releaseClause = known.contract.releaseClause
               player.contract.relegationReleaseClause = known.contract.relegationReleaseClause
               player.contract.promise = known.contract.promise
+              player.contract.autoRenew = known.contract.autoRenew
               if (renewed) {
                 const requestedYears = Number.isSafeInteger(player.contract.expiresSeason)
                   ? player.contract.expiresSeason - serverSeason()

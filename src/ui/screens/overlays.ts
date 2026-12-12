@@ -31,7 +31,8 @@ import { aggregatePerformance } from '../../game/player-performance.ts'
 import { APP_VERSION, CHANGELOG_RELEASES } from '../../game/changelog.ts'
 import { chemistryPartners } from '../chemistry.ts'
 import { caOf } from '../../game/ca.ts'
-import { FFP_START_SEASON, caPayroll, ffpCardLockError } from '../../game/ffp.ts'
+import { isPlayerAutoRenew } from '../../game/wages.ts'
+import { caPayroll, ffpCardLockError, isFfpActive } from '../../game/ffp.ts'
 import { evaluateStructuredOffer } from '../../game/transfer-negotiation.ts'
 import { basePlayerMarketValue } from '../../game/pricing.ts'
 import { comparisonCandidates, renderPlayerComparison } from './player-comparison.ts'
@@ -118,7 +119,7 @@ function cardRows(player: Player): string {
   const cards = playerCards(game, player.id)
   const locked = game.activeMatch ? 'disabled title="比赛进行中不能换卡"' : ''
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
-  const ffpActive = seasonIdx >= FFP_START_SEASON && (game.season.tier === 'champions' || game.season.tier === 'division1')
+  const ffpActive = isFfpActive(seasonIdx, game.season.tier)
   const curCa = caOf(player.attrs, player.positions.GK > 0)
   const row = (id: string, name: string, sub: string, ca: number, active: boolean, lockMsg: string | null = null, rawCa?: number) => {
     const delta = ffpActive && !active && rawCa !== undefined ? caPayroll(rawCa) - caPayroll(curCa) : 0
@@ -284,6 +285,9 @@ export function renderDetailOverlay(): string {
   ]
   if (player.contract) {
     facts.push(['合同至', `第 ${player.contract.expiresSeason} 赛季`], ['工资 / 轮', player.contract.wage.toLocaleString()])
+    if (owned && !isYouthTrainee(player)) {
+      facts.push(['到期自动续约', isPlayerAutoRenew(player) ? '已开启' : '已关闭'])
+    }
   }
   const personality: [string, number][] = [
     ['职业素养', player.personality.professionalism],
@@ -333,6 +337,10 @@ export function renderDetailOverlay(): string {
               ? `<div class="banner good compact split"><b>${candidate || session?.completed ? '培养出了新球员卡' : '正在培养'}</b><button class="btn primary small" data-action="open-training" data-player="${esc(player.id)}">查看培养</button></div>`
               : `<button class="btn primary wide" data-action="open-training" data-player="${esc(player.id)}">${icon('play', 14)}培养角色卡</button>`) : '<p class="hint">这名球员不在你的阵容中。</p>'}
             ${detailOwned && !isYouthTrainee(player) && !isTsubasaPlayer(player) ? `<button type="button" class="btn wide ${playerNotForSale ? '' : 'ghost'}" style="margin-top:8px" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${playerNotForSale ? '已设为非卖品，AI 不会对该球员报价；点击恢复接收报价' : '标记为非卖品后，AI 不会对该球员发起转会报价'}">${icon(playerNotForSale ? 'lock' : 'unlock', 14)}${playerNotForSale ? '已设为非卖品（点击取消）' : '设为非卖品（屏蔽 AI 报价）'}</button>` : ''}
+            ${detailOwned && !isYouthTrainee(player) && player.contract?.clubId === 'player' && !retiringThisSeason ? (() => {
+              const autoRenewOn = isPlayerAutoRenew(player)
+              return `<button type="button" class="btn wide ${autoRenewOn ? '' : 'ghost'}" style="margin-top:8px" data-action="toggle-auto-renew" data-player="${esc(player.id)}" aria-pressed="${autoRenewOn}" title="${autoRenewOn ? '已开启：合同到期将按常规条件自动续约，且避免被 AI 博斯曼免签挖角；点击关闭' : '已关闭：合同到期后将进入自由市场；点击开启自动续约'}">${icon(autoRenewOn ? 'check' : 'clock', 14)}${autoRenewOn ? '到期自动续约：已开启（点击关闭）' : '到期自动续约：已关闭（点击开启）'}</button>`
+            })() : ''}
           </section>
         </div>
         ${detailOwned && !isYouthTrainee(player) ? renderOwnAnalyticsPanel(player) : ''}

@@ -207,7 +207,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     lock: z.boolean().optional().describe('开季第 1–6 轮时传 true 可提前锁定当前档位'),
   }, (args) => action('board_choose_ambition', args))
 
-  register('board_adjust_budget', '调节转会预算与工资帽滑块', '在转会预算与每轮基础工资帽之间按 38:1（每赛季 38 轮）双向调拨额度；严禁触碰独立设施预算。第 5 赛季起冠军/甲级联赛薪资帽已统一由 FFP 接管，该滑块停用（乙级与 S2–S4 仍可用）。transferDelta 为正表示把多余工资帽转为转会预算，为负表示把转会预算转为工资帽。', {
+  register('board_adjust_budget', '调节转会预算与工资帽滑块', '在转会预算与每轮基础工资帽之间按 38:1（每赛季 38 轮）双向调拨额度；严禁触碰独立设施预算。第 5 赛季起全级别联赛薪资帽已统一由 FFP 接管，该滑块停用（S2–S4 仍可用）。transferDelta 为正表示把多余工资帽转为转会预算，为负表示把转会预算转为工资帽。', {
     transferDelta: z.number().int().safe().describe('转会预算变动量（正=工资帽转转会，负=转会转工资帽），需为 38 的整数倍或至少 ±38'),
   }, (args) => action('board_adjust_budget', args))
 
@@ -329,15 +329,15 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     mandatoryBuy: z.boolean().optional(),
   }, (args) => action('loan_action', args))
 
-  register('ffp_set_registration', '提交 S5 FFP 成年注册名单', 'S5 起仅冠联与甲级启用。成年非本队青训最多 25 人；本队青训自动注册且仍计帽，正式提拔的连续忠臣最多 4 人享 50% 减免。须覆盖当前比赛大名单。首轮前、半程冬窗及欠税应急期可自由调整，平时仅可补录或替换伤停至少 4 轮的球员。', {
+  register('ffp_set_registration', '提交 S5 FFP 成年注册名单', 'S5 起全级别联赛（冠联 / 甲级 / 先锋）统一启用。成年非本队青训最多 25 人；本队青训自动注册且仍计帽，正式提拔的连续忠臣最多 4 人享 50% 减免。须覆盖当前比赛大名单。首轮前、半程冬窗及欠税应急期可自由调整，平时仅可补录或替换伤停至少 4 轮的球员。', {
     registeredIds: z.array(z.string().min(1)).max(25),
   }, (args) => action('ffp_set_registration', args))
 
-  register('ffp_auto_cards', '一键配卡降低 FFP 计帽', 'S5 起仅冠联与甲级启用。优先为替补和轮换换穿低 CA 卡或退回初始属性，不销毁卡片，不清除近 4 轮联赛峰值。', {
+  register('ffp_auto_cards', '一键配卡降低 FFP 计帽', 'S5 起全级别联赛统一启用。优先为替补和轮换换穿低 CA 卡或退回初始属性，不销毁卡片，不清除近 4 轮联赛峰值。', {
     targetLimit: z.number().int().positive().safe().optional().describe('目标 FFP 薪资帽，默认使用当前所属联赛 FFP 上限'),
   }, (args) => action('ffp_auto_cards', args))
 
-  register('ffp_compliance_reset', '执行 FFP 降帽整改', 'S5 起仅冠联与甲级启用。先换低 CA 卡，再清除相关球员近 4 轮的联赛 CA 峰值，随后 6 轮禁止升卡。每季最多两次，不撤销已有欠税或扣分。', {
+  register('ffp_compliance_reset', '执行 FFP 降帽整改', 'S5 起全级别联赛统一启用。先换低 CA 卡，再清除相关球员近 4 轮的联赛 CA 峰值，随后 6 轮禁止升卡。每季最多两次，不撤销已有欠税或扣分。', {
     playerIds: z.array(z.string().min(1)).optional().describe('清峰值并锁定升卡的球员 ID；省略时自动选择受历史峰值影响的球员'),
   }, (args) => action('ffp_compliance_reset', args))
 
@@ -355,6 +355,11 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     playerId: z.string().min(1),
     notForSale: z.boolean(),
   }, (args) => action('set_not_for_sale', args))
+
+  register('set_auto_renew', '设置球员到期自动续约开关', '为阵中已签合同球员开启（autoRenew=true，默认开启）或关闭（false）到期自动续约。开启时赛季末合同到期将按常规续约条件（3–5 年）自动续约并避免被 AI 博斯曼免签挖角；关闭后到期进入自由市场。', {
+    playerId: z.string().min(1),
+    autoRenew: z.boolean(),
+  }, (args) => action('set_auto_renew', args))
 
   register('renew_contract', '续约 / 提前续约', '给自己的球员续约或提前续约（3-5 年新合同，从当前赛季起算且须晚于原到期赛季）。每次续约均按当前工资、能力成长与年限要求加薪；可先查看 get_state 中球员的 renewal 字段了解要求的年限、薪资与涨幅。', {
     playerId: z.string().min(1),

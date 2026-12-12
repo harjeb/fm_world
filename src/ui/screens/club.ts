@@ -6,7 +6,8 @@ import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { lineupRating } from '../../game/club-rating.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
 import { worldTierLabel, worldWageBill } from '../../game/world.ts'
-import { previewContractRenewal } from '../../game/wages.ts'
+import { isPlayerAutoRenew, previewContractRenewal } from '../../game/wages.ts'
+import { isYouthTrainee } from '../../game/youth.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
 import { isOnlineMode, marketState, onlineState } from '../../online.ts'
@@ -427,7 +428,7 @@ function boardTab(): string {
           </div>
         `)}
         ${ffpUnified ? panel('S5 薪资帽统一接管 · 预算管理', `
-          <p class="hint">第 ${FFP_START_SEASON} 赛季起，冠军联赛与甲级联赛的薪资帽已<b>统一归口 FFP 财政公平规则</b>，不再启用旧董事会基础工资帽硬拦截与 38:1 预算滑块。董事会继续负责独立转会预算、设施预算、赛季目标考核与追加预算审批。</p>
+          <p class="hint">第 ${FFP_START_SEASON} 赛季起，全级别联赛（冠联 75 万 / 甲级 35 万 / 先锋 20 万）的薪资帽已<b>统一归口 FFP 财政公平规则</b>，不再启用旧董事会基础工资帽硬拦截与 38:1 预算滑块。董事会继续负责独立转会预算、设施预算、赛季目标考核与追加预算审批。</p>
           <div class="board-slider-actions" style="margin-top:12px">
             <button class="btn small primary" data-action="go-club" data-tab="ffp">前往 FFP 薪资帽面板</button>
             <button class="btn small" data-action="board-extra-budget" ${(game.boardExtraBudgetSeason === (game.world?.seasonIndex ?? game.season.index) || board.confidence < 70 || (economy.ffpTaxArrears ?? 0) > 0 || (economy.transferDebtArrears ?? 0) > 0) ? 'disabled title="需信任度 ≥ 70、无欠税分期欠款、余额充裕且每季限申请 1 次"' : ''}>申请额外转会预算 (+${board.confidence >= 85 ? '25%' : '15%'})</button>
@@ -510,9 +511,9 @@ function boardTab(): string {
         </div>
         <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 升级：${wagePolicy(promoTier)} · 留级：${wagePolicy(stayTier)}。现在就能把「升入${promoLabel.slice(0, 2)}」和「留在${stayLabel.slice(0, 2)}」两套意向都选好，换季时系统自动按${eventName}最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
         ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若${eventName}成功升入「${promoLabel}」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null, prev.nextSeasonIndex >= FFP_START_SEASON && (promoTier === 'champions' || promoTier === 'division1'))).join('')}</div>` : ''}
+        <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null, isFfpActive(prev.nextSeasonIndex, promoTier))).join('')}</div>` : ''}
         <h4 class="board-scenario-title">${tag('情景二', 'info')} 若${eventName}未出线留在「${stayLabel}」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
-        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null, prev.nextSeasonIndex >= FFP_START_SEASON && (stayTier === 'champions' || stayTier === 'division1'))).join('')}</div>
+        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null, isFfpActive(prev.nextSeasonIndex, stayTier))).join('')}</div>
       `)
     } else {
       const picked: BoardAmbition = board.pendingChoicesByTier?.[prev.projectedTier] ?? board.pendingChoice ?? 'expected'
@@ -523,7 +524,7 @@ function boardTab(): string {
           <span>当前 RANK ${prevRankScore.toLocaleString()}（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 预算系数 ${budgetText} · ${wagePolicy(prev.projectedTier)} · 当前预选：<b>${esc(BOARD_AMBITION_META[picked].label)}</b></span>
         </div>
         <p class="hint">三档目标按本队当前 RANK 在本分区的战力排位动态生成；休赛期可随时更改预选档位，换季开启第 ${prev.nextSeasonIndex} 赛季时自动按所选档位发放独立转会预算与设施预算（未选默认「基准档」）；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可最后调整一次。</p>
-        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === picked, 'offseason', false, prev.projectedTier, opt.ambition === 'ambitious' ? prevLock : null, prev.nextSeasonIndex >= FFP_START_SEASON && (prev.projectedTier === 'champions' || prev.projectedTier === 'division1'))).join('')}</div>
+        <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === picked, 'offseason', false, prev.projectedTier, opt.ambition === 'ambitious' ? prevLock : null, isFfpActive(prev.nextSeasonIndex, prev.projectedTier))).join('')}</div>
       `)
     }
   }
@@ -704,6 +705,13 @@ function contractsTab(): string {
       const renewControl = preview.canRenew
         ? `<select class="contract-years-select" data-renew-years="${esc(player.id)}" aria-label="续约年限">${preview.availableYears.map((y) => `<option value="${y}" ${y === preview.years ? 'selected' : ''}>${y} 年${y === preview.preferredYears ? '·要求' : ''}</option>`).join('')}</select><button class="btn small ${preview.isEarlyRenewal ? '' : 'primary'}" data-action="contract-renew" data-player="${esc(player.id)}" data-years="${preview.years}">${preview.isEarlyRenewal ? '提前续约' : '续约'}</button>`
         : `<button class="btn small" disabled title="${esc(preview.reason ?? (retiring ? '已宣布本赛季末退役，无法续约' : '已签满 5 年'))}">${retiring ? '禁续约' : preview.blockedByTransferRequest ? '拒续约' : '已签满'}</button>`
+      const trainee = isYouthTrainee(player)
+      const autoRenewOn = isPlayerAutoRenew(player)
+      const autoRenewCell = !player.contract || trainee
+        ? '<span class="muted small">—</span>'
+        : retiring
+          ? `<button class="btn small ghost" disabled title="已宣布本赛季末退役，无法续约">退役</button>`
+          : `<button class="btn small ${autoRenewOn ? 'primary' : 'ghost'}" data-action="toggle-auto-renew" data-player="${esc(player.id)}" aria-pressed="${autoRenewOn}" title="${autoRenewOn ? (preview.blockedByTransferRequest ? '已开启自动续约（但球员已提转会请求，需先处理诉求）；点击关闭' : '已开启：合同到期将按常规条件自动续约，且免受 AI 博斯曼免签挖角；点击关闭') : '已关闭：合同到期将自由离队（R20 起可被 AI 博斯曼免签）；点击开启'}">${autoRenewOn ? '开' : '关'}</button>`
       const clauseTag = player.contract?.releaseClause
         ? `<small class="dim block-sub">违约金 ${player.contract.releaseClause.toLocaleString()}</small>`
         : ''
@@ -726,6 +734,7 @@ function contractsTab(): string {
         <td class="num">${player.contract?.wage?.toLocaleString() ?? '—'}${renewals > 0 ? `<small class="dim block-sub">已续 ${renewals} 次</small>` : ''}</td>
         <td class="num">${demandCell}</td>
         <td class="num dim">${bestMarketValue(game, player).toLocaleString()}${cardLockTag}</td>
+        <td class="num">${autoRenewCell}</td>
         <td class="num actions-cell">${renewControl}<button class="btn small ghost" data-action="contract-release" data-player="${esc(player.id)}" ${retiring ? 'disabled title="已宣布本赛季末退役，不可解约或交易"' : ''}>解约</button></td>
       </tr>`
     }).join('')
@@ -739,8 +748,8 @@ function contractsTab(): string {
     : cap !== null
       ? `<div class="banner ${headroom! >= 0 ? 'info' : 'bad'}">${icon('coin', 16)}<b>每轮工资 ${wages.toLocaleString()} / 有效工资帽 ${cap.toLocaleString()}</b><span>${headroom! >= 0 ? `剩余薪资空间 +${headroom!.toLocaleString()}/轮（含商业设施 30% 加成）` : `已超出工资帽 ${(-headroom!).toLocaleString()}/轮：不能签入高薪新援或加薪续约`}</span><button class="btn small ghost" data-action="go-club" data-tab="board">调整工资帽滑块</button></div>`
       : ''
-  return `${capBanner}${panel('合同与工资', `<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">CA</th><th class="num">合同至</th><th class="num">现工资 / 轮</th><th class="num">续约要求（3–5 年）</th><th class="num">估值</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="hint pad">球员续约要求签订 3–5 年新合同（从当前赛季起算），每次续约均会根据现工资、培养成长、年龄与年限要求加薪（30 岁及以上涨幅放缓，青训出身球员首次续约享母队 75 折优惠）；合同余 2–4 季时可随时「提前续约」（需延长到期赛季，并含少量提前锁定溢价），签满 5 年后暂无需再续。合同到期赛季结束后球员进入自由市场，阵容不足 18 人时自动保底续约；${ffpUnified ? '加薪会增加注册球员的 FFP 计帽额。' : '第 2 赛季起加薪续约与签约新援受董事会每轮有效工资帽限制。'}</p>`, { flush: true, aside: `<span class="muted small">每轮工资 ${wages.toLocaleString()}${cap !== null ? ` / 帽 ${cap.toLocaleString()}` : ''}</span>` })}`
+  return `${capBanner}${panel('合同与工资', `<div class="table-scroll"><table class="dt"><thead><tr><th>位置</th><th>球员</th><th class="num">龄</th><th class="num">CA</th><th class="num">合同至</th><th class="num">现工资 / 轮</th><th class="num">续约要求（3–5 年）</th><th class="num">估值</th><th class="num">自动续约</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="hint pad">球员续约要求签订 3–5 年新合同（从当前赛季起算），每次续约均会根据现工资、培养成长、年龄与年限要求加薪（30 岁及以上涨幅放缓，青训出身球员首次续约享母队 75 折优惠）；合同余 2–4 季时可随时「提前续约」（需延长到期赛季，并含少量提前锁定溢价），签满 5 年后暂无需再续。每名球员默认开启「自动续约」：赛季末合同到期时按常规要求自动续约并避免被 AI 博斯曼免签挖角；关闭开关后到期进入自由市场（阵容不足 18 人时自动保底续约）。${ffpUnified ? '加薪会增加注册球员的 FFP 计帽额。' : '第 2–4 赛季加薪续约与签约新援受董事会每轮有效工资帽限制。'}</p>`, { flush: true, aside: `<span class="muted small">每轮工资 ${wages.toLocaleString()}${cap !== null ? ` / 帽 ${cap.toLocaleString()}` : ''}</span>` })}`
 }
 
 function shirtNumbersTab(): string {
@@ -793,7 +802,7 @@ function ffpTab(): string {
   const payArrears = arrears > 0 ? '<button class="btn small primary" data-action="ffp-pay-arrears">一键清缴欠税</button>' : ''
   const summary = esc(wageCapSummary(game, accountId))
   if (!isFfpActive(seasonIndex, tier)) {
-    const message = seasonIndex < FFP_START_SEASON ? '当前赛季未启用 FFP' : '先锋联赛免征 FFP，不限 25 人注册'
+    const message = '当前赛季未启用 FFP（第 5 赛季起全级别联赛启用）'
     return `<div class="banner info">${icon('info', 16)}<b>${message}</b><span>${summary}</span>
       <button class="btn small" data-action="go-club" data-tab="board">查看董事会</button></div>
       ${arrears > 0 ? `<div class="banner bad">往季欠税 ${arrears.toLocaleString()} ${payArrears}</div>` : ''}`

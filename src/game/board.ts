@@ -35,7 +35,7 @@ import type {
 import type { SeasonCups } from './season-cups.ts'
 import { lineupRating } from './club-rating.ts'
 import { economyOf, facilityRoundIncome } from './economy.ts'
-import { FFP_START_SEASON, isFfpActive } from './ffp.ts'
+import { FFP_HEAVY_BOARD_TRUST_ROUNDS, FFP_START_SEASON, isFfpActive } from './ffp.ts'
 import { MIN_SQUAD } from './squad.ts'
 import { wageForPlayer, worldWageBill } from './wages.ts'
 import { hasDualD1, shouldUseDualD1 } from './world.ts'
@@ -269,7 +269,7 @@ export function boardCommercialWageBonus(economy: EconomyState): number {
   return Math.round(commercial * BOARD_COMMERCIAL_WAGE_SHARE)
 }
 
-/** 第 5 赛季起在启用 FFP 的级别（冠军联赛 / 甲级联赛），薪资帽统一由 FFP 接管，不再使用旧董事会硬工资帽拦截。 */
+/** 第 5 赛季起全级别联赛（冠联 / 精英 / 先锋）薪资帽统一由 FFP 接管，不再使用旧董事会硬工资帽拦截。 */
 export function isBoardWageCapReplacedByFfp(game: Pick<GameState, 'season' | 'world'>): boolean {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
@@ -281,7 +281,7 @@ export function capturePreFfpWages(game: GameState) {
   return { cap: boardEffectiveWageCap(game), wageBill: worldWageBill(game) }
 }
 
-/** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季或已由 FFP 统一接管（S5 起冠联/甲级）时返回 null。 */
+/** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季或已由 FFP 统一接管（S5 起全级别）时返回 null。 */
 export function boardEffectiveWageCap(game: GameState): number | null {
   if (!isBoardBudgetActive(game) || isBoardWageCapReplacedByFfp(game)) return null
   const mandate = game.board!.current!
@@ -1058,7 +1058,7 @@ export type BoardSliderBounds = {
   committedAuctions: number
 }
 
-/** 计算当前转会预算 ↔ 工资帽双向滑块的合法区间（绝不触碰设施预算；S5 冠联/甲级由 FFP 接管薪资帽后停用返回 null）。 */
+/** 计算当前转会预算 ↔ 工资帽双向滑块的合法区间（绝不触碰设施预算；S5 起全级别由 FFP 接管薪资帽后停用返回 null）。 */
 export function boardSliderBounds(game: GameState, committedAuctions = 0): BoardSliderBounds | null {
   if (!isBoardBudgetActive(game) || isBoardWageCapReplacedByFfp(game)) return null
   const mandate = game.board!.current!
@@ -1105,7 +1105,7 @@ export function adjustBoardBudgetSlider(
     return { ok: false, error: '当前赛季尚未启用董事会预算系统（第 2 赛季起生效）' }
   }
   if (isBoardWageCapReplacedByFfp(game)) {
-    return { ok: false, error: '第 5 赛季起冠军/甲级联赛薪资帽已统一由 FFP 接管，董事会转会↔工资帽滑块已停用；如需追加转会资金请使用「申请额外转会预算」' }
+    return { ok: false, error: '第 5 赛季起全级别联赛薪资帽已统一由 FFP 接管，董事会转会↔工资帽滑块已停用；如需追加转会资金请使用「申请额外转会预算」' }
   }
   if (typeof transferDelta !== 'number' || !Number.isFinite(transferDelta) || !Number.isSafeInteger(transferDelta)) {
     return { ok: false, error: '调整额度必须是整数' }
@@ -1319,10 +1319,20 @@ export function evaluateAndRollBoardSeason(
     )
     board.confidence = evaluation.confidenceAfter
     board.lastGrade = evaluation.grade
-    if (game.ffp && (game.ffp.heavyOverCapRounds ?? 0) >= 19 && game.ffpTrustPenaltyAppliedSeason !== game.ffp.seasonIndex) {
-      board.confidence = Math.max(BOARD_MIN_CONFIDENCE, board.confidence - 5)
+    const pendingFfpPenalty = game.ffp?.pendingBoardTrustPenalty?.seasonIndex === oldContext.seasonIndex
+      ? game.ffp.pendingBoardTrustPenalty
+      : (game.ffp && game.ffp.seasonIndex === oldContext.seasonIndex && (game.ffp.heavyOverCapRounds ?? 0) >= FFP_HEAVY_BOARD_TRUST_ROUNDS
+        ? { seasonIndex: game.ffp.seasonIndex, amount: 5 }
+        : null)
+    if (pendingFfpPenalty && pendingFfpPenalty.amount > 0 && game.ffpTrustPenaltyAppliedSeason !== pendingFfpPenalty.seasonIndex) {
+      board.confidence = Math.max(BOARD_MIN_CONFIDENCE, board.confidence - pendingFfpPenalty.amount)
       evaluation.confidenceAfter = board.confidence
-      game.ffpTrustPenaltyAppliedSeason = game.ffp.seasonIndex
+      evaluation.nextBudgetMultiplier = confidenceBudgetMultiplier(board.confidence, evaluation.grade)
+      evaluation.summary = `${evaluation.summary}；FFP 长期重度超帽信任度 -${pendingFfpPenalty.amount}`
+      game.ffpTrustPenaltyAppliedSeason = pendingFfpPenalty.seasonIndex
+    }
+    if (game.ffp?.pendingBoardTrustPenalty?.seasonIndex === oldContext.seasonIndex) {
+      delete game.ffp.pendingBoardTrustPenalty
     }
     if (evaluation.bonusPaid > 0 && Number.isSafeInteger(economy.balance + evaluation.bonusPaid)) {
       economy.balance += evaluation.bonusPaid
