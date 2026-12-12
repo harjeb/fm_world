@@ -265,7 +265,7 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
           {
             icon: 'check',
             label: '智能压帽 & 25 人成年注册',
-            detail: '21 岁及以上非青训限注册 25 人（开季第 1–6 轮自由调整，第 6 轮后锁定），本队青训与 U20（20 岁及以下）不占名额并照算 FFP 计帽。',
+            detail: '21 岁及以上非青训限注册 25 人（开季第 1–6 轮与第 19–24 轮冬窗自由调整，窗口结束后锁定），本队青训与 U20（20 岁及以下）不占名额并照算 FFP 计帽。',
           },
           {
             icon: 'lock',

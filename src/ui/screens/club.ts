@@ -951,7 +951,7 @@ function ffpTab(): string {
         <button class="btn small ${regDirty && !invalidSize ? 'primary' : 'ghost'}" data-action="ffp-save-registration" ${regDirty && !invalidSize ? '' : 'disabled'}>保存成年注册名单 (${seniorRegSet.size} / 25)</button>
         ${regDirty ? `<button class="btn small ghost" data-action="ffp-reset-registration">还原</button>` : ''}
       </div>
-      <p class="hint">每季至多 <b>25 名成年（21 岁及以上非本队青训）球员</b>占 A 名单注册席位，<b>开季第 1–6 轮及第 19 轮冬窗可自由调整，第 6 轮后锁定</b>；<b>本队青训（在营临时征召 + 本队连续效力自培青训）与 U20（20 岁及以下）球员作为 B 名单免占 25 人名额</b>，自动具备联赛资格并照算 FFP 计帽（仅正式提拔忠臣前 4 名享 50% 减免）。未注册成年球员计帽为 0 且无法进联赛 18 人名单（可训练/挂牌）。</p>
+      <p class="hint">每季至多 <b>25 名成年（21 岁及以上非本队青训）球员</b>占 A 名单注册席位，<b>开季第 1–6 轮及第 19–24 轮冬窗可自由调整，第 6 / 24 轮结束后锁定</b>；<b>本队青训（在营临时征召 + 本队连续效力自培青训）与 U20（20 岁及以下）球员作为 B 名单免占 25 人名额</b>，自动具备联赛资格并照算 FFP 计帽（仅正式提拔忠臣前 4 名享 50% 减免）。未注册成年球员计帽为 0 且无法进联赛 18 人名单（可训练/挂牌）。</p>
     `)}
     ${panel('一线队计帽明细', `<div class="table-scroll"><table class="dt"><thead><tr><th>注册</th><th>位置</th><th>球员</th><th class="num">现/峰值CA</th><th class="num">合同薪</th><th class="num">CA绩效</th><th class="num">计帽额度</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
     ${ledgerRows ? panel('最近 FFP 结算记录', `<div class="table-scroll"><table class="dt"><thead><tr><th>轮次</th><th>档位</th><th class="num">计帽总额</th><th class="num">收入预扣</th><th class="num">实缴奢侈税</th><th class="num">累计扣分</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>`, { flush: true }) : ''}`

@@ -39,6 +39,8 @@ import {
   FFP_CHAMPIONS_TIER3_MAX,
   FFP_COMPLIANCE_LOCK_ROUNDS,
   FFP_FREE_REG_MAX_ROUND,
+  FFP_WINTER_REG_START_ROUND,
+  FFP_WINTER_REG_MAX_ROUND,
   FFP_MAX_LOYAL_YOUTH_DISCOUNTS,
   FFP_MAX_REGISTERED,
   FFP_SAFETY_FLOOR,
@@ -152,6 +154,20 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(registrationAdjustmentWindow(game).freeWindow).toBe(false)
     const swapOutHealthy = game.roster.filter(p => p.id !== keepIds[keepIds.length - 1]).slice(0, FFP_MAX_REGISTERED).map(p => p.id)
     expect(setFfpRegistration(game, swapOutHealthy, 2500).ok).toBe(false)
+
+    // 半程冬窗第 19–24 轮（共 6 轮）重新开放自由调整，第 24 轮结束后（第 25 轮）再次锁定
+    game.season.round = FFP_WINTER_REG_START_ROUND
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(true)
+    game.season.round = FFP_WINTER_REG_MAX_ROUND
+    for (const f of game.season.fixtures) if (f.round <= FFP_WINTER_REG_MAX_ROUND - 1) f.played = true
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(true)
+    expect(setFfpRegistration(game, swapOutHealthy, 2600).ok).toBe(true)
+    // 换回 keepIds 并在 R24 结束后进入 R25 锁定
+    expect(setFfpRegistration(game, keepIds, 2700).ok).toBe(true)
+    for (const f of game.season.fixtures) if (f.round === FFP_WINTER_REG_MAX_ROUND) f.played = true
+    game.season.round = FFP_WINTER_REG_MAX_ROUND + 1
+    expect(registrationAdjustmentWindow(game).freeWindow).toBe(false)
+    expect(setFfpRegistration(game, swapOutHealthy, 2800).ok).toBe(false)
 
     // 若把未注册球员塞入首发大名单，正式联赛拦截、友谊赛不拦
     game.season.round = 1
