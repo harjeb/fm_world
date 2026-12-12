@@ -25,14 +25,23 @@ export function aiOfferCommitments(game: Pick<GameState, 'roster' | 'transferOff
 }
 
 export function aiAuctionCommitments(market: Pick<FreeMarket, 'auctions' | 'pool'>, requestedClubId?: string): AITransferCommitment[] {
-  const players = new Map(market.pool.map(player => [player.id, player]))
-  return market.auctions.flatMap(auction => {
+  if (!market.auctions.length) return []
+  const matching: Array<{ auction: FreeMarket['auctions'][number]; lead: ReturnType<typeof leadingBid>; clubId: string }> = []
+  for (const auction of market.auctions) {
     const lead = leadingBid(auction)
     const clubId = lead && aiClubIdOf(lead.accountId)
-    const player = clubId && players.get(auction.playerId)
-    if (!lead || !clubId || (requestedClubId && clubId !== requestedClubId) || !player || !Number.isSafeInteger(lead.amount) || lead.amount <= 0) return []
-    return [{ kind: 'auction', id: aiAuctionCommitmentId(auction.playerId), clubId, player: untrainedPlayer(player), amount: lead.amount, at: lead.at }]
-  })
+    if (!lead || !clubId || (requestedClubId && clubId !== requestedClubId) || !Number.isSafeInteger(lead.amount) || lead.amount <= 0) continue
+    matching.push({ auction, lead, clubId })
+  }
+  if (!matching.length) return []
+  const players = new Map(market.pool.map(player => [player.id, player]))
+  const result: AITransferCommitment[] = []
+  for (const { auction, lead, clubId } of matching) {
+    const player = players.get(auction.playerId)
+    if (!player) continue
+    result.push({ kind: 'auction', id: aiAuctionCommitmentId(auction.playerId), clubId, player: untrainedPlayer(player), amount: lead.amount, at: lead.at })
+  }
+  return result
 }
 
 export function aiCommittedFunds(commitments: readonly AITransferCommitment[]): number {

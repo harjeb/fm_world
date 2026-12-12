@@ -438,6 +438,8 @@ export interface PesRules {
    * 旧比赛快照缺省时保持原行为。
    */
   rebalanceV2?: boolean
+  /** Wait for assigned players to move into position. Absent in legacy snapshots. */
+  setPieceSetupTime?: boolean
 }
 
 export const NATIVE_RULES: PesRules = { fatigue: 'native', fatiguePerMeter: 2.0e-4, cross: false, offside: true, penalties: false }
@@ -465,6 +467,7 @@ export const GAME_RULES: PesRules = {
   shotDecisionCaution: 1,
   normalShotGoalBase: 0.22,
   rebalanceV2: true,
+  setPieceSetupTime: true,
 }
 
 /** 刚开出的定位球 / 重开球：发球人按对应规则强制出球（不能违例直接带球）。 */

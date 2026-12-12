@@ -329,16 +329,16 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     mandatoryBuy: z.boolean().optional(),
   }, (args) => action('loan_action', args))
 
-  register('ffp_set_registration', '提交 S5 FFP 25人注册大名单', '第 5 赛季起在开赛前（第 1 轮开打前）与半程冬窗（第 19 轮结算后至第 20 轮开打前），以及欠税紧急减帽期间可自由调整至多 25 人的注册大名单（常规轮次仅可补录空位或替换伤停 ≥4 轮球员；未注册球员无法在联赛上场；大名单内自培忠臣青训最多 4 人享 50% FFP 薪资帽减免）。', {
+  register('ffp_set_registration', '提交 S5 FFP 成年注册名单', 'S5 起仅冠联与甲级启用。成年非本队青训最多 25 人；本队青训自动注册且仍计帽，正式提拔的连续忠臣最多 4 人享 50% 减免。须覆盖当前比赛大名单。首轮前、半程冬窗及欠税应急期可自由调整，平时仅可补录或替换伤停至少 4 轮的球员。', {
     registeredIds: z.array(z.string().min(1)).max(25),
   }, (args) => action('ffp_set_registration', args))
 
-  register('ffp_auto_cards', '一键自动卸卡降 FFP 薪资帽', '按 FFP 算法自动将非必需球员卡卸回库存（不销毁卡片，仅退回初始属性或按需压低总 CA 薪资），使 4 轮峰值尽可能低于或贴近当前联赛工资帽。', {
+  register('ffp_auto_cards', '一键配卡降低 FFP 计帽', 'S5 起仅冠联与甲级启用。优先为替补和轮换换穿低 CA 卡或退回初始属性，不销毁卡片，不清除近 4 轮联赛峰值。', {
     targetLimit: z.number().int().positive().safe().optional().describe('目标 FFP 薪资帽，默认使用当前所属联赛 FFP 上限'),
   }, (args) => action('ffp_auto_cards', args))
 
-  register('ffp_compliance_reset', '执行 FFP 紧急合规脱帽（6轮换卡锁）', '立即卸除指定或多余球员卡以将实时 FFP 工资降至帽内，并立清 4 轮峰值记忆以豁免本轮及季末扣分与转会禁令，代价为涉及球员进入 6 轮换卡锁定。', {
-    playerIds: z.array(z.string().min(1)).optional().describe('可选指定要降卡并锁定的球员 ID 列表；省略则自动挑帽内最优组合'),
+  register('ffp_compliance_reset', '执行 FFP 降帽整改', 'S5 起仅冠联与甲级启用。先换低 CA 卡，再清除相关球员近 4 轮的联赛 CA 峰值，随后 6 轮禁止升卡。每季最多两次，不撤销已有欠税或扣分。', {
+    playerIds: z.array(z.string().min(1)).optional().describe('清峰值并锁定升卡的球员 ID；省略时自动选择受历史峰值影响的球员'),
   }, (args) => action('ffp_compliance_reset', args))
 
   register('ffp_pay_arrears', '补缴 S5 FFP 奢侈税欠款', '当余额充足时一次性结清 state.economy.ffpTaxArrears（拖欠 FFP 奢侈税会在欠税期间阻止转会签人，并每连续滞欠 3 轮额外触发违规扣分）。', {}, () => action('ffp_pay_arrears', {}))

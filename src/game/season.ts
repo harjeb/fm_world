@@ -37,6 +37,7 @@ import {
   ensureFfpState,
   ffpClubContext,
   ffpDeductionsForTable,
+  isFfpActive,
   migrateYouthLoyalty,
   recordLeagueMatchCa,
   resolveRegisteredIds,
@@ -589,6 +590,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     seed: splitSeed(game.season.seed, `fixture-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
     homeAway: fixture.homeId === PLAYER_TEAM_ID ? 'home' : 'away',
     durationSeconds: LEAGUE_MATCH_SECONDS,
+    offside: true,
     ...(environment ? { environment } : {}),
   }
   // 旧补赛流程由调用方结算体能；启用赛前轮换时，直接调用本函数也必须按开球时的体能判断。
@@ -644,7 +646,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     unavailableIds: unavailableAtKickoff,
     availableMinutes: record.playbackSeconds ? 120 : 90,
   })
-  if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+  if (isFfpActive(game.world?.seasonIndex ?? game.season.index, game.season.tier)) {
     recordLeagueMatchCa(ensureFfpState(game), fixture.round, record.playerStats, game.roster, context.homeAway)
   }
   return record
@@ -796,8 +798,8 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
       simulateOtherDivisions(game, round, game.seed, roundKickoffAt(game, round))
       refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
       payWorldWages(game, round)
-      serveSuspensions(game, round)
     }
+    serveSuspensions(game, round)
     settleGameRoundFfp(game, round)
     advanced++
     if (round < ROUNDS && !game.season.finished) {
@@ -833,8 +835,8 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
     simulateOtherDivisions(game, round, game.seed, now)
     refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
     payWorldWages(game, round)
-    serveSuspensions(game, round)
   }
+  serveSuspensions(game, round)
   settleGameRoundFfp(game, round)
   if (!game.season.finished && round < ROUNDS) {
     game.season.round = round + 1
@@ -1084,7 +1086,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       unavailableIds: unavailableAtKickoff,
       availableMinutes: record.playbackSeconds ? 120 : 90,
     })
-    if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+    if (isFfpActive(game.world?.seasonIndex ?? game.season.index, game.season.tier)) {
       recordLeagueMatchCa(ensureFfpState(game), active.context.round ?? game.season.round, record.playerStats, game.roster, active.context.homeAway)
     }
     const round = active.context.round ?? game.season.round
@@ -1130,10 +1132,8 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       awardRoundIncome(game, round)
       settleMarket(game, round)
       if (!game.shared) runLocalAIClubs(game, round, now)
-      if (game.world) {
-        payWorldWages(game, round)
-        serveSuspensions(game, round)
-      }
+      if (game.world) payWorldWages(game, round)
+      serveSuspensions(game, round)
       settleGameRoundFfp(game, round)
       if (!game.season.finished && round < ROUNDS) {
         game.season.round = round + 1

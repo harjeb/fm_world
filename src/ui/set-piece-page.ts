@@ -309,36 +309,20 @@ function takerSpot(kind: RoutineKind, side: RoutineSide): { x: number; y: number
   return { ...pos, left: toCssLeft(pos.x), top: toCssTop(pos.y) }
 }
 
-function labelHalfWidthPct(label: string, showStarters: boolean): number {
-  if (!showStarters) return 6.2
-  let units = 0
-  for (const ch of label) {
-    units += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.15 : 0.62
-  }
-  return Math.min(19.5, Math.max(13.5, 7.8 + units * 2.55))
-}
-
-function layoutPreviewPoints(
-  routine: Routine,
-  side: RoutineSide,
-  preview: ResolvedRoutine,
-  labels: ReadonlyMap<string, string>,
-  showStarters: boolean,
-): Map<string, PreviewPos> {
-  const halfH = showStarters ? 3.5 : 4.2
+// Reserve a fixed badge and caption footprint regardless of the name toggle.
+function layoutPreviewPoints(routine: Routine, side: RoutineSide, preview: ResolvedRoutine): Map<string, PreviewPos> {
   const clampBox = (box: PreviewBox) => {
     if (box.fixed) return
     box.x = Math.max(box.halfW + 1.5, Math.min(98.5 - box.halfW, box.x))
     box.y = Math.max(box.halfH + 2.2, Math.min(97.8 - box.halfH, box.y))
   }
   const boxes: PreviewBox[] = preview.assignments.map((item) => {
-    const label = labels.get(item.slotId) ?? item.slotId
     const box: PreviewBox = {
       slotId: item.slotId,
       x: item.anchor.y * 100,
       y: (1 - item.anchor.x) * 100,
-      halfW: labelHalfWidthPct(label, showStarters),
-      halfH,
+      halfW: 8,
+      halfH: 6,
       fixed: false,
     }
     clampBox(box)
@@ -680,7 +664,6 @@ function previewPitch(roster: Player[], routine: Routine, side: RoutineSide, pre
   const byId = new Map(roster.map(player => [player.id, player]))
   const deployment = deploymentOf(routine, side)
   const slots = deployment.slots
-  const labels = new Map<string, string>()
   const codes = new Map<string, string>()
   const slotGroups = new Map<string, RoutineGroup | DefenseGroup>()
   for (const item of preview.assignments) {
@@ -688,15 +671,11 @@ function previewPitch(roster: Player[], routine: Routine, side: RoutineSide, pre
     const code = slot ? slotCode(slot, slots) : item.slotId
     codes.set(item.slotId, code)
     if (slot) slotGroups.set(item.slotId, slot.group)
-    const player = byId.get(item.playerId)
-    const label = showStarters ? (player ? shortName(player.name) : item.playerId) : code
-    labels.set(item.slotId, label)
   }
-  const positions = layoutPreviewPoints(routine, side, preview, labels, showStarters)
+  const positions = layoutPreviewPoints(routine, side, preview)
   const hasSelection = Boolean(ui.spSelectedSlot && preview.assignments.some(item => item.slotId === ui.spSelectedSlot))
   const points = preview.assignments.map(item => {
     const code = codes.get(item.slotId) ?? item.slotId
-    const label = labels.get(item.slotId) ?? code
     const player = byId.get(item.playerId)
     const group = slotGroups.get(item.slotId) ?? (routine.phase === 'attack' ? 'aerial' : 'zone')
     const pos = positions.get(item.slotId)
@@ -704,10 +683,8 @@ function previewPitch(roster: Player[], routine: Routine, side: RoutineSide, pre
     const topCss = toCssTop(pos ? pos.y : (1 - item.anchor.x) * 100)
     const fallbackCls = item.fallbackApplied ? ' is-fallback' : ''
     const selCls = ui.spSelectedSlot === item.slotId ? ' is-selected' : (hasSelection ? ' is-dimmed' : '')
-    const inner = showStarters
-      ? `<i class="sp2-pt-code">${esc(code)}</i><span class="sp2-pt-name">${esc(label)}</span>`
-      : `<span>${esc(code)}</span>`
-    return `<button type="button" class="sp2-point tone-${esc(group)} ${showStarters ? 'is-named' : ''}${fallbackCls}${selCls} path-${item.path}" style="left:${leftCss};top:${topCss}" data-sp2-select-slot="${esc(item.slotId)}" title="${esc(code)} · ${esc(instructionText(item.instruction))} · ${esc(player?.name ?? item.playerId)}">${inner}</button>`
+    const caption = showStarters ? `<span class="sp2-pt-name">${esc(player ? shortName(player.name) : item.playerId)}</span>` : ''
+    return `<button type="button" class="sp2-point tone-${esc(group)}${fallbackCls}${selCls} path-${item.path}" style="left:${leftCss};top:${topCss}" data-sp2-select-slot="${esc(item.slotId)}" title="${esc(code)} · ${esc(instructionText(item.instruction))} · ${esc(player?.name ?? item.playerId)}"><span class="sp2-pt-code">${esc(code)}</span>${caption}</button>`
   }).join('')
   const taker = routine.phase === 'attack' && preview.takerId ? byId.get(preview.takerId) : undefined
   const tSpot = takerSpot(routine.kind, side)

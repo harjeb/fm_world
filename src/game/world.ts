@@ -2480,7 +2480,7 @@ function payWorldWages(game: GameState, round: number): number {
 import { archivePastCups } from './pve-season.ts'
 import { ensurePve } from './pve.ts'
 import { ensureAchievements, syncWorldAIAchievements } from './achievements.ts'
-import { evaluateAndRollBoardSeason, oldBoardContextFromSeason, oldBoardContextFromWorld, refreshOffseasonBoardPreview, syncBoardLockState } from './board.ts'
+import { capturePreFfpWages, evaluateAndRollBoardSeason, oldBoardContextFromSeason, oldBoardContextFromWorld, refreshOffseasonBoardPreview, syncBoardLockState } from './board.ts'
 import { breakYouthLoyalty, ffpDeductionsForTable, migrateYouthLoyalty, rollFfpForNextSeason } from './ffp.ts'
 
 /** 换季跳过休赛期游戏日时，按跳过的毫秒数推进伤病恢复（不改动默契时钟，避免跨赛季清零）。 */
@@ -2507,6 +2507,7 @@ export function advanceWorldSeason(
   const allFinished = game.world.divisions.every((division) => division.fixtures.every((fixture) => fixture.played))
   if (!allFinished) return { ok: false, error: '其他联赛尚未结束' }
   const oldBoardContext = oldBoardContextFromSeason(game.season, game.world)
+  const previousBoardWages = capturePreFfpWages(game)
   const oldSeason = game.season
   const oldPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldSeason.tier
   ;(game.seasonHistory ??= []).push(game.season)
@@ -2644,6 +2645,7 @@ export function advanceWorldSeason(
   migrateYouthLoyalty(game)
   const playerSquadKey = world.clubs.find((c) => c.id === 'player')?.squadKey ?? 'player'
   game.ffp = rollFfpForNextSeason(game.ffp, world.seasonIndex, Boolean(world.promotedToChampionsIds?.includes(playerSquadKey))).next
+  if (previousBoardWages) game.ffp.previousBoardWages = previousBoardWages
   for (const [cid, state] of Object.entries(game.aiClubs ?? {})) {
     state.ffp = rollFfpForNextSeason(state.ffp, world.seasonIndex, Boolean(world.promotedToChampionsIds?.includes(cid))).next
   }
@@ -2716,6 +2718,7 @@ export function advanceSharedAccountSeason(
   const oldPlayerTier = oldWorld.clubs.find((club) => club.id === clubId)?.tier ?? previousDivision.tier
   const nextPlayerTier = nextWorld.clubs.find((club) => club.id === clubId)?.tier ?? oldPlayerTier
   game.season = previousDivision
+  const previousBoardWages = capturePreFfpWages(game)
   ;(game.seasonHistory ??= []).push(previousDivision)
   const previousRank = previousDivision.playerFinish
     ?? (() => {
@@ -2796,6 +2799,7 @@ export function advanceSharedAccountSeason(
   game.economy.lastIncomeRound = 0
   migrateYouthLoyalty(game)
   game.ffp = rollFfpForNextSeason(game.ffp, nextWorld.seasonIndex, Boolean(nextWorld.promotedToChampionsIds?.includes(clubId))).next
+  if (previousBoardWages) game.ffp.previousBoardWages = previousBoardWages
   if (!options?.deferBoardRoll) {
     const boardRoll = evaluateAndRollBoardSeason(game, oldBoardContextFromWorld(oldWorld, clubId), teams)
     if (boardRoll.evaluation) {

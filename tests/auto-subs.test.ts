@@ -492,4 +492,75 @@ describe('比赛管理', () => {
       else delete (globalThis as Record<string, unknown>).localStorage
     }
   })
+
+  it('体力条件与全局体力自动换人不会把已替补登场的球员再次换下，仅伤病换人可接替受伤替补', () => {
+    // 1. MatchEngine: conditionRules 与全局 staminaBelow 均跳过 subbedOn 球员
+    {
+      const { engine: e } = engine()
+      const team = e.getTeam('home')
+      for (const p of team.players) p.stamina = p.maxStamina * 0.95
+      for (const b of team.bench) {
+        b.stamina = b.maxStamina * 0.9
+        b.positions.ST = 85
+      }
+      const st = team.players.find((p) => p.position === 'ST')!
+      st.stamina = st.maxStamina * 0.5
+      team.autoSubs = {
+        timed: [],
+        staminaBelow: 65,
+        conditionRules: [{ targetKind: 'position', targetValue: 'ST', staminaBelow: 60, minMinute: 45, scoreState: 'any' }],
+        onInjury: true,
+      }
+      e.state.half = 2
+      e.state.clock = (e.state.durationSeconds * 46) / 90
+      e.step()
+      expect(team.subsUsed).toBe(1)
+      const subbed = team.players.find((p) => p.subbedOn)!
+      expect(subbed).toBeDefined()
+
+      // 替补上场几分钟后体力跌破 60%，不得被条件换人或全局体力换人二次换下
+      subbed.stamina = subbed.maxStamina * 0.45
+      e.state.clock = (e.state.durationSeconds * 53) / 90
+      e.step()
+      expect(team.subsUsed).toBe(1)
+      expect(team.players.some((p) => p.id === subbed.id && p.onPitch)).toBe(true)
+
+      // 但若该替补随后受伤且开启 onInjury，仍可正常用剩余替补换下
+      subbed.injured = true
+      e.step()
+      expect(team.subsUsed).toBe(2)
+      expect(team.players.some((p) => p.id === subbed.id && p.onPitch)).toBe(false)
+    }
+
+    // 2. PesEngine: 复刻 45' 替补登场后 52' 体力掉破阈值不再二次换下
+    {
+      const { game } = engine()
+      const input = teamInputFromLineup(game.roster, game.lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+      const pes = new PesEngine({ seed: 42, home: input, away: input, knockout: false, durationSeconds: 90 })
+      const pesHome = pes.getTeam('home')
+      for (const b of pesHome.bench) {
+        b.positions.CB = 90
+        b.stamina = b.maxStamina * 0.65
+      }
+      pes.setAutoSubs({
+        timed: [],
+        staminaBelow: 65,
+        staminaMinMinute: 60,
+        conditionRules: [{ targetKind: 'position', targetValue: 'CB', staminaBelow: 60, minMinute: 0, scoreState: 'any' }],
+        onInjury: true,
+      }, 'home')
+      const cb = pesHome.players.find((p) => p.position === 'CB')!
+      const cbPhys = pes.game.match.teams[0].players.find((q) => q.ref === cb.id)!
+      cbPhys.stamina = 0.52
+      pes.advanceTo(2)
+      expect(pes.getTeam('home').subsUsed).toBe(1)
+
+      const subbed = pes.getTeam('home').players.find((p) => p.subbedOn)!
+      const subbedPhys = pes.game.match.teams[0].players.find((q) => q.ref === subbed.id)!
+      subbedPhys.stamina = 0.55
+      pes.advanceTo(4)
+      expect(pes.getTeam('home').subsUsed).toBe(1)
+      expect(pes.getTeam('home').players.some((p) => p.id === subbed.id && p.onPitch)).toBe(true)
+    }
+  })
 })

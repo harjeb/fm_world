@@ -95,12 +95,16 @@ function applyBidWithProxyDefense(
   return false
 }
 
-/** 开拍按原始属性估值；已有出价时至少加 5% 且至少多 1。 */
-export function minimumBid(player: Player, auction?: Auction | null): number {
-  const value = basePlayerMarketValue(player)
+/** 已知原始估值时直接计算最低出价，避免热路径重复跑全属性估值。 */
+export function minimumBidFromValue(value: number, auction?: Auction | null): number {
   if (!value || !auction?.bids.length) return value
   const current = leadingBid(auction).amount
   return Math.max(value, Math.ceil(current * (1 + AUCTION_MIN_RAISE)), current + 1)
+}
+
+/** 开拍按原始属性估值；已有出价时至少加 5% 且至少多 1。 */
+export function minimumBid(player: Player, auction?: Auction | null): number {
+  return minimumBidFromValue(basePlayerMarketValue(player), auction)
 }
 
 /** 这个账号正领先的出价一共占了多少钱（含代理封顶预留）；一笔钱不能同时拿去竞拍两个人。 */

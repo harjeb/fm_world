@@ -249,7 +249,7 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
         badgeTone: 'warn',
         shortTitle: 'FFP 薪资帽',
         title: '冠军联赛 / 甲级联赛 FFP 薪资帽启航',
-        subtitle: '统一薪资管控与青训忠臣减免，打造长线健康的豪门博弈',
+        subtitle: '冠联与精英联赛改用软帽，先锋联赛继续使用董事会工资帽',
         summary: 'S5 起冠军联赛（软帽 75 万）与甲级联赛（软帽 35 万）统一归口 FFP 薪资帽与阶梯奢侈税，取消旧董事会硬工资帽拦截。本队青训免占 25 人成年注册名额，合理搭配一键压帽配卡与青训忠臣 50% 减免，轻松平衡战力与财政。',
         image: 'assets/facilities/facility-sponsor.webp',
         imagePos: '50% 45%',
@@ -259,8 +259,8 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
         highlights: [
           {
             icon: 'coin',
-            label: '统一 FFP · 取消旧硬锁',
-            detail: '冠联与甲级不再受旧董事会硬工资帽封死买人，超帽按梯度缴纳奢侈税。',
+            label: 'S5 前 4 轮免税',
+            detail: '冠联与甲级取消董事会硬帽。前 4 轮不扣成、不扣分，第 5–10 轮税和扣成减半，第 11 轮起按常规规则结算。',
           },
           {
             icon: 'check',

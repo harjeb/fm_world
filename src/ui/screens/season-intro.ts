@@ -2,7 +2,9 @@ import { seasonIntroForSeason } from '../../game/season-intro.ts'
 import { assetUrl, tag } from '../components.ts'
 import { esc } from '../format.ts'
 import { icon } from '../icons.ts'
-import { ui } from '../state.ts'
+import { game, ui } from '../state.ts'
+import { isOnlineMode, onlineState } from '../../online.ts'
+import { wageCapSummary } from '../wage-cap.ts'
 
 /** 渲染游戏风格的新赛季图文功能介绍弹窗（支持逐页翻阅、目录直选、快捷直达玩法入口）。 */
 export function renderSeasonIntroOverlay(): string {
@@ -13,6 +15,9 @@ export function renderSeasonIntroOverlay(): string {
   const total = intro.slides.length
   const index = Math.max(0, Math.min(total - 1, ui.seasonIntroSlide))
   const slide = intro.slides[index]!
+  const summary = slide.id === 'ffp-salary-cap' && game?.season.index === intro.seasonIndex
+    ? wageCapSummary(game, isOnlineMode() ? onlineState.user?.id : undefined)
+    : slide.summary
   const isFirst = index === 0
   const isLast = index === total - 1
   const counter = `${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`
@@ -127,7 +132,7 @@ export function renderSeasonIntroOverlay(): string {
 
         <div class="si-body">
           <div class="si-lead-row">
-            <p class="si-summary">${esc(slide.summary)}</p>
+            <p class="si-summary">${esc(summary)}</p>
             ${ctaButton}
           </div>
           <div class="si-highlights">${highlightsHtml}</div>

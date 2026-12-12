@@ -120,6 +120,24 @@ describe('set-piece editor subpage', () => {
     expect(lockedHtml).toMatch(/data-action="lineup-save"\s+disabled/)
   })
 
+  it('keeps the same badge centers and paths when names are toggled', () => {
+    ui.lineupTab = 'set-piece'
+    const centers = (html: string) => Array.from(html.matchAll(/class="sp2-point [^"]*" style="([^"]*)" data-sp2-select-slot="([^"]+)"/g), match => [match[2], match[1]])
+    for (const kind of ['corner', 'wide_fk', 'deep_fk', 'shooting_fk'] as const) {
+      for (const phase of ['attack', 'defend'] as const) for (const side of ['left', 'right'] as const) {
+        Object.assign(ui, { spKind: kind, spPhase: phase, spSide: side, spRoutineId: null, spShowStarters: false })
+        const plain = renderLineup()
+        ui.spShowStarters = true
+        const named = renderLineup()
+        expect(centers(plain).length).toBeGreaterThan(0)
+        expect(centers(named)).toEqual(centers(plain))
+        expect(named.match(/<svg class="sp2-svg"[\s\S]*?<\/svg>/)?.[0]).toEqual(plain.match(/<svg class="sp2-svg"[\s\S]*?<\/svg>/)?.[0])
+        expect(plain).not.toContain('sp2-pt-name')
+        expect(named).toContain('sp2-pt-name')
+      }
+    }
+  })
+
   it('renders the redesigned isotropic tactical pitch with delivery arc, group tones, named pills, and defensive auras', () => {
     ui.lineupTab = 'set-piece'
     ui.spKind = 'corner'

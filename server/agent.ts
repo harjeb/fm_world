@@ -21,7 +21,7 @@ import {
   requestExtraTransferBudget,
   syncBoardLockState,
 } from '../src/game/board.ts'
-import { FFP_START_SEASON, autoOptimizeFfpCards, evaluateClubFfp, executeFfpComplianceReset, payFfpTaxArrears, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
+import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { worldWageBill } from '../src/game/world.ts'
@@ -1099,7 +1099,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       const economy = economyOf(game)
       const committed = options.committedAuctions?.() ?? 0
       const effectiveWageCap = boardEffectiveWageCap(game)
-      const commercialWageBonus = boardCommercialWageBonus(economy)
+      const commercialWageBonus = isBoardWageCapReplacedByFfp(game) ? 0 : boardCommercialWageBonus(economy)
       const currentWageBill = worldWageBill(game)
       return {
         confidence: board.confidence,
@@ -1128,19 +1128,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       }
     })(),
     ffp: (() => {
-      const seasonIdx = game.world?.seasonIndex ?? game.season.index
-      const tier = game.season.tier ?? 'division2'
-      const clubId = options.clubId?.() ?? game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
-      const evalRes = evaluateClubFfp({
-        players: game.roster,
-        tier,
-        seasonIndex: seasonIdx,
-        round: game.season.round,
-        clubId,
-        ...(options.accountId ? { accountId: options.accountId } : {}),
-        ffp: game.ffp,
-        lineup: game.lineup,
-      })
+      const evalRes = previewGameFfp(game, options.accountId, options.clubId?.())
       return {
         registrationWindow: registrationAdjustmentWindow(game),
         arrears: economyOf(game).ffpTaxArrears ?? 0,
@@ -1998,7 +1986,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'ffp_auto_cards': {
       const target = typeof body.targetLimit === 'number' && Number.isFinite(body.targetLimit) ? body.targetLimit : undefined
       const res = autoOptimizeFfpCards(game, target)
-      return { ok: res.ok, result: res }
+      return res.ok ? { ok: true, result: res } : { ok: false, error: res.message }
     }
     case 'ffp_compliance_reset': {
       const ids = Array.isArray(body.playerIds) ? body.playerIds.filter((id): id is string => typeof id === 'string') : undefined

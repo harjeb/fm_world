@@ -7,40 +7,107 @@ import type { AITeam, Player } from './types.ts'
 export function analyzeAIDepth(team: Pick<AITeam, 'players' | 'lineup'>, copies: 1 | 2 = 2) {
   const eleven = FORMATIONS[team.lineup.formationId].slots.map(slot => effectiveSlotPosition(team.lineup, slot))
   const seats = copies === 1 ? eleven : [...eleven, ...eleven]
+  const seatCount = seats.length
   const players = [...new Map(team.players.map(player => [player.id, player])).values()]
   const qualifies = (p: Player, pos: typeof seats[number]) => (p.positions.GK > 0) === (pos === 'GK') && detailedPositionValue(p, pos) >= PLAYABLE_PROFICIENCY
-  const edges = players.map(p => seats.flatMap((pos, i) => qualifies(p, pos) ? [i] : []))
-  const owner: number[] = seats.map(() => -1)
-  function assign(player: number, seen: Set<number>): boolean {
-    for (const seat of edges[player]) {
-      if (seen.has(seat)) continue
-      seen.add(seat)
-      if (owner[seat] === -1 || assign(owner[seat], seen)) { owner[seat] = player; return true }
+  // 同一阵型两套席位存在大量重复细分位置，每个球员按去重后的位置只算一次熟练度，再按原席位升序建边。
+  const uniquePositions: (typeof seats[number])[] = []
+  const posIdxMap = new Map<typeof seats[number], number>()
+  const seatPosIdx = new Int32Array(seatCount)
+  for (let i = 0; i < seatCount; i++) {
+    const pos = seats[i]
+    let idx = posIdxMap.get(pos)
+    if (idx === undefined) {
+      idx = uniquePositions.length
+      posIdxMap.set(pos, idx)
+      uniquePositions.push(pos)
+    }
+    seatPosIdx[i] = idx
+  }
+  const useBitmask = seatCount <= 30
+  const posOk = new Uint8Array(uniquePositions.length)
+  const edges: number[][] = new Array(players.length)
+  const edgeMask = useBitmask ? new Int32Array(players.length) : null
+  for (let pIdx = 0; pIdx < players.length; pIdx++) {
+    const p = players[pIdx]
+    const isGk = p.positions.GK > 0
+    for (let u = 0; u < uniquePositions.length; u++) {
+      const pos = uniquePositions[u]
+      posOk[u] = isGk === (pos === 'GK') && detailedPositionValue(p, pos) >= PLAYABLE_PROFICIENCY ? 1 : 0
+    }
+    const list: number[] = []
+    let mask = 0
+    for (let s = 0; s < seatCount; s++) {
+      if (posOk[seatPosIdx[s]]) {
+        list.push(s)
+        if (useBitmask) mask |= 1 << s
+      }
+    }
+    edges[pIdx] = list
+    if (edgeMask) edgeMask[pIdx] = mask
+  }
+  const owner: number[] = new Array(seatCount).fill(-1)
+  const seenStamp = new Int32Array(seatCount)
+  let stamp = 0
+  function assign(player: number): boolean {
+    const list = edges[player]
+    for (let k = 0; k < list.length; k++) {
+      const seat = list[k]
+      if (seenStamp[seat] === stamp) continue
+      seenStamp[seat] = stamp
+      if (owner[seat] === -1 || assign(owner[seat])) { owner[seat] = player; return true }
     }
     return false
   }
-  players.forEach((_, i) => assign(i, new Set()))
-  const spare = new Set<number>(), openings = new Set<number>()
+  for (let i = 0; i < players.length; i++) {
+    stamp++
+    assign(i)
+  }
+  const assigned = new Uint8Array(players.length)
+  for (let s = 0; s < seatCount; s++) if (owner[s] >= 0) assigned[owner[s]] = 1
+  const spare = new Uint8Array(players.length)
+  const openings = new Uint8Array(seatCount)
   // 交替路径：从空席位反查，签下能直接补位、或能解除多面手占用的人，都能增加覆盖。
   function findOpening(seat: number) {
-    if (openings.has(seat)) return
-    openings.add(seat)
-    for (let j = 0; j < owner.length; j++) if (owner[j] >= 0 && edges[owner[j]].includes(seat)) findOpening(j)
+    if (openings[seat]) return
+    openings[seat] = 1
+    if (edgeMask) {
+      const bit = 1 << seat
+      for (let j = 0; j < seatCount; j++) if (owner[j] >= 0 && (edgeMask[owner[j]] & bit) !== 0) findOpening(j)
+    } else {
+      for (let j = 0; j < seatCount; j++) if (owner[j] >= 0 && edges[owner[j]].includes(seat)) findOpening(j)
+    }
   }
-  owner.forEach((p, i) => { if (p < 0) findOpening(i) })
+  for (let i = 0; i < seatCount; i++) if (owner[i] < 0) findOpening(i)
   // 从未占席球员正向走，路径上的任意一人离开都不会减少最大覆盖。
   function findSpare(i: number) {
-    if (spare.has(i)) return
-    spare.add(i)
-    for (const seat of edges[i]) if (owner[seat] >= 0) findSpare(owner[seat])
+    if (spare[i]) return
+    spare[i] = 1
+    const list = edges[i]
+    for (let k = 0; k < list.length; k++) {
+      const seat = list[k]
+      if (owner[seat] >= 0) findSpare(owner[seat])
+    }
   }
-  players.forEach((_, i) => { if (!owner.includes(i)) findSpare(i) })
-  const needs = [...new Set([...openings].map(i => seats[i]))]
+  for (let i = 0; i < players.length; i++) if (!assigned[i]) findSpare(i)
+  const needsSet = new Set<typeof seats[number]>()
+  const shortPositions: (typeof seats[number])[] = []
+  let missing = 0
+  for (let i = 0; i < seatCount; i++) {
+    if (openings[i]) needsSet.add(seats[i])
+    if (owner[i] < 0) {
+      missing++
+      shortPositions.push(seats[i])
+    }
+  }
+  const needs = [...needsSet]
+  const expendable = new Set<string>()
+  for (let i = 0; i < players.length; i++) if (spare[i]) expendable.add(players[i].id)
   return {
-    missing: owner.filter(i => i < 0).length,
-    shortPositions: owner.flatMap((p, i) => p < 0 ? [seats[i]] : []),
+    missing,
+    shortPositions,
     improves: (p: Player) => needs.some(pos => qualifies(p, pos)),
-    expendable: new Set([...spare].map(i => players[i].id)),
+    expendable,
   }
 }
 export type AIDepth = ReturnType<typeof analyzeAIDepth>

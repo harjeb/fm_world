@@ -636,6 +636,7 @@ export type FfpRoundLedgerEntry = {
 
 export type FfpState = {
   seasonIndex: number
+  previousBoardWages?: { cap: number | null; wageBill: number }
   /** 25 人注册名单 ID（空或省略且 roster.length <= 25 时等价于全员注册）。 */
   registeredIds?: string[]
   /** 近 4 轮正式联赛中各球员实际登场最高 CA 滑动记录（playerId -> 最近至多 4 条 { round, ca }）。 */

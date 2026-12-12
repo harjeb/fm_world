@@ -62,7 +62,7 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
-import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
+import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
@@ -1774,12 +1774,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     return cachedSharedPlayerIndex.byId.get(playerId)
   }
-  function persistMarket(): void {
+  function persistMarket(options?: { incremental?: boolean; parts?: readonly WorldPartScope[] }): void {
     sharedWorld.freeStars = market.pool
     sharedWorld.auctions = market.auctions
     sharedWorld.auctionLog = market.log
     sharedWorld.marketVersion = market.version
-    persistWorld({ world: false, teams: false, matchBook: false })
+    if (options?.incremental) {
+      persistWorld({ world: false, teams: false, matchBook: false, incremental: true, parts: options.parts ?? ['auctions', 'auctionLog', 'freeStars', 'meta'] })
+    } else {
+      persistWorld({ world: false, teams: false, matchBook: false })
+    }
   }
   // 市场日志也是总览的全服成交来源；与名册一起由调用方 persistWorld。
   function publishDeal(report: AuctionResult): void {
@@ -1869,14 +1873,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
     }
-    if (countAuctions) for (const auction of market.auctions) {
-      const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
-      const player = buyer && market.pool.find(p => p.id === auction.playerId)
-      if (!buyer || !player) continue
-      committed.set(buyer, (committed.get(buyer) ?? 0) + lead.amount)
-      const signings = pendingSignings.get(buyer) ?? []
-      signings.push(player)
-      pendingSignings.set(buyer, signings)
+    if (countAuctions && market.auctions.length) {
+      const poolById = new Map(market.pool.map(p => [p.id, p]))
+      for (const auction of market.auctions) {
+        const lead = leadingBid(auction), buyer = aiClubIdOf(lead.accountId)
+        const player = buyer && poolById.get(auction.playerId)
+        if (!buyer || !player) continue
+        committed.set(buyer, (committed.get(buyer) ?? 0) + lead.amount)
+        const signings = pendingSignings.get(buyer) ?? []
+        signings.push(player)
+        pendingSignings.set(buyer, signings)
+      }
     }
     return { committed, pendingSignings, pendingOfferCounts }
   }
@@ -1992,13 +1999,47 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (changed || rounds > 0) persistWorld()
   }
 
+  /** 拍卖 tick 专用俱乐部视图：只附带玩家待回复报价占用，拍卖占用由 runAIAuctionMarket 内部增量维护。 */
+  function sharedAuctionMarketClubs(at: number): MarketClub[] {
+    const book = sharedWorld.aiClubs ?? {}
+    const reserved = new Map<string, AITransferCommitment[]>()
+    for (const account of db.accounts) {
+      for (const item of aiOfferCommitments(account.game, account.id, at)) {
+        const existing = reserved.get(item.clubId)
+        if (existing) existing.push(item)
+        else reserved.set(item.clubId, [item])
+      }
+    }
+    const clubs: MarketClub[] = []
+    for (const club of sharedWorld.world.clubs) {
+      if (club.isPlayer || sharedWorld.owners[club.id]) continue
+      const team = sharedWorld.teams?.[club.id]
+      const state = book[club.id]
+      if (!team || !state) continue
+      clubs.push({
+        id: club.id,
+        name: team.name,
+        tier: club.tier ?? 'division2',
+        team,
+        state,
+        availability: aiAvailabilityFromMatchBook(team, sharedWorld.matchBook, at),
+        commitments: reserved.get(club.id) ?? [],
+      })
+    }
+    return clubs
+  }
+
   function aiAuctionTick(): void {
     if (!worldWindowOpen()) return
     const t = now(), kept = collectScoutKeptIds(t)
-    const { bids, fees } = runAIAuctionMarket(market, sharedMarketClubs(undefined, t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed, sharedWorld.world.clockShift ?? 0, superAiDirector.targets())
+    const { bids, fees } = runAIAuctionMarket(market, sharedAuctionMarketClubs(t), serverSeason(), t, p => sharedAvailable(p, t, kept), settledWorldRound(), sharedWorld.seed, sharedWorld.world.clockShift ?? 0, superAiDirector.targets())
     if (!bids) return
-    if (fees) persistWorld({ world: false, teams: false, matchBook: false })
-    persistMarket()
+    if (fees) {
+      persistWorld({ world: false, teams: false, matchBook: false })
+      persistMarket()
+    } else {
+      persistMarket({ incremental: true, parts: ['auctions'] })
+    }
     broadcastMarket()
   }
 
@@ -2203,8 +2244,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             const gains = awardStyleImprintXp(game.roster, record, ownHome ? 'home' : 'away')
             if (gains.length) record.styleImprintGains = gains
           }
-          if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
-            recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, game.roster, ownHome ? 'home' : 'away')
+          if (isFfpActive(sharedWorld.world.seasonIndex, game.season.tier)) {
+            recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, ownLocked.team.players, ownHome ? 'home' : 'away')
           }
           const unavailable = new Set(ownLocked.suspended)
           for (const [id, until] of Object.entries(ownLocked.injuries)) if (until > input.kickoffAt) unavailable.add(id)
@@ -6743,7 +6784,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const target = typeof body.targetLimit === 'number' && Number.isFinite(body.targetLimit) ? body.targetLimit : undefined
       const res = autoOptimizeFfpCards(account.game, target)
       if (res.changed > 0) syncAccountMutation(account, false)
-      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(res.ok ? 200 : 400, { ...res, ...(!res.ok ? { error: res.message } : {}), revision: account.revision, game: publicGame(account) }, true)
       return
     }
 
@@ -7232,7 +7273,18 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
-    // 服务端权威 2D 直播轨迹窗口元数据（直播中按当前时钟 + 30 逻辑秒裁剪防剧透；赛后返回全量）。
+    function liveTraceWindowClock(live: ActiveMatchSave, durationSeconds: number, at: number): number {
+      const clock = leagueMatchClock(live, at)
+      if (!live.extendedLive) return clock + 30
+      // 加时杯赛在常规 90' 和加时 120' 内同样保留 30 逻辑秒（20 现实秒）前瞻缓冲，
+      // 仅在 90' / 120' 边界封顶防剧透，进入点球大战后按实时逐球释放。
+      if (clock < durationSeconds - 1e-4) return Math.min(durationSeconds - 0.1, clock + 30)
+      const extraEnd = durationSeconds * 4 / 3
+      if (clock < extraEnd - 1e-4) return Math.min(extraEnd - 0.1, clock + 30)
+      return clock
+    }
+
+    // 服务端权威 2D 直播轨迹窗口元数据（直播中按允许前瞻窗口精确裁剪并与分片截断帧严格对齐；赛后返回全量）。
     if (url.pathname === '/api/match/live-trace' && req.method === 'GET') {
       const id = url.searchParams.get('id') ?? ''
       if (!/^q-[a-f0-9]{64}$/.test(id)) return json(res, 404, { error: '无效的比赛 ID' })
@@ -7256,8 +7308,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (!traceInfo) return matchQueue.traceFile(id)
         ? json(res, 503, { error: '轨迹文件暂时无法读取' })
         : json(res, 404, { error: '该场比赛暂无服务端轨迹流' })
-      const clock = isLive ? leagueMatchClock(live, t) : Number.POSITIVE_INFINITY
-      const meta = sliceTraceWindowMeta(traceInfo.header, clock + 30, !isLive, matchQueue.isRecomputing(id), isLive && live.extendedLive ? clock : undefined)
+      const ceiling = isLive ? liveTraceWindowClock(live, traceInfo.header.durationSeconds, t) : Number.POSITIVE_INFINITY
+      const cut = isLive ? traceCutOf(id, traceInfo, ceiling) : null
+      const meta = sliceTraceWindowMeta(
+        traceInfo.header,
+        ceiling,
+        !isLive,
+        matchQueue.isRecomputing(id),
+        isLive && live.extendedLive ? ceiling : undefined,
+        cut?.frame,
+        cut?.time,
+      )
       await sendJson(200, { ...meta, serverTime: t }, true)
       return
     }
@@ -7294,7 +7355,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       const chunkMeta = traceInfo.header.chunks[chunkIndex]
       if (!chunkMeta) return json(res, 404, { error: '轨迹块不存在' })
-      if (isLive) allowedClock = leagueMatchClock(live, t) + 30
+      if (isLive) allowedClock = liveTraceWindowClock(live, traceInfo.header.durationSeconds, t)
       if (allowedClock !== undefined && allowedClock !== Number.POSITIVE_INFINITY && chunkIndex > 0 && chunkMeta.startTime > allowedClock) {
         return json(res, 403, { error: '该直播片段尚未到播映时间' })
       }
@@ -8958,7 +9019,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             }
           }
           const cardLock = account.game.ffp?.cardCapLocks?.[player.id]
-          if (cardLock && cardLock.untilRound > worldRound()) {
+          if (cardLock && isFfpActive(serverSeason(), account.game.season.tier) && cardLock.untilRound > ffpPlanningRound(account.game)) {
             const gk = player.positions.GK > 0
             if (caOf(player.attrs, gk) > cardLock.maxCa + 0.5) {
               player.attrs = known.attrs
@@ -9212,7 +9273,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         const digest = digestGameSections(projected, fastSectionTokens(account, client.slim))
         client.lastRevision = rev
         client.lastDigest = digest
-        if (projected.activeMatch && (hasLiveParam === '0' || liveShoutsMismatch || liveTraceMismatch)) {
+        if (projected.activeMatch?.preplayed && (hasLiveParam === '0' || liveShoutsMismatch || liveTraceMismatch)) {
           await client.sink.writeEventAsync(
             rev,
             { type: 'state-patch', baseRevision: rev, revision: rev, clubCoaches: coaches, serverTime, ...buildField, patch: { activeMatch: projected.activeMatch } },

@@ -503,13 +503,15 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
       })).json() as { token: string; game: any; revision: number }
       const headers = { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' }
       const autoRes = await fetch(`${base}/api/ffp/auto-cards`, { method: 'POST', headers, body: '{}' })
-      expect(autoRes.status).toBe(200)
+      expect(autoRes.status).toBe(400)
+      expect(await autoRes.json()).toMatchObject({ error: expect.stringContaining('未启用 FFP') })
       const registeredIds = resolveRegisteredIds(reg.game.roster, reg.game.ffp?.registeredIds, reg.game.lineup)
       const regRes = await fetch(`${base}/api/ffp/registration`, {
         method: 'POST', headers, body: JSON.stringify({ registeredIds }),
       })
-      expect(regRes.status).toBe(200)
+      expect(regRes.status).toBe(400)
       const regBody = await regRes.json() as { game: any; revision: number }
+      expect(regBody.game.ffp).toEqual(reg.game.ffp)
       const forged = structuredClone(regBody.game ?? reg.game)
       forged.ffp = { seasonIndex: 5, violationPoints: 0, pointsDeducted: 0, consecutiveArrearsRounds: 0, heavyOverCapRounds: 0, graceRoundsUsed: 0, graceClosed: false, complianceResetsUsed: 99, repeaterSeasons: 0, maxTierThisSeason: 0, history: [] }
       const putRes = await fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game: forged, baseRevision: regBody.revision }) })

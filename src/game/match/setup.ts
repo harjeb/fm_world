@@ -7,7 +7,7 @@ import { FORMATIONS } from '../data/formations.ts'
 import { MatchEngine, normalizePossession } from './engine.ts'
 import { PesEngine, type GameEngine } from '../pes/engine.ts'
 import { cloneInstructions, instructionsFromLegacyTactics, legacyTacticsFromInstructions } from '../pes/tactics.ts'
-import { aiNeedsRotation, aiRotatedLineup, autoFillLineup, computeBaseLineupFamiliarity, computeLineupFamiliarity, repairAIStartingLineup, validateLineup } from '../squad.ts'
+import { aiNeedsRotation, aiRotatedLineup, autoFillLineup, computeBaseLineupFamiliarity, computeLineupFamiliarity, repairAIStartingLineup, STARTERS, validateLineup } from '../squad.ts'
 import { applyAITacticsToLineup, applyEliteAICoaching, defaultAIAutoSubs, defaultAITacticsStage, hasEliteAICoaching } from '../ai-tactics.ts'
 import { cloneSlotPreferencesMap } from '../action-preferences.ts'
 import { sanitizeSetPiecePlan } from '../pes/set-piece-plan.ts'
@@ -24,6 +24,14 @@ import { isFacilityAvailable, matchPerformanceOf } from '../economy.ts'
 import { performanceRating, performanceRoleFor } from './performance.ts'
 import { legendCoachClubId, legendCoachForClub } from '../legend-coaches.ts'
 import { coachBondIdsFor } from '../legend-coach-bond.ts'
+
+// Shared by automatic league fixtures and AI matches, not by saved replays or PES.
+const ABSTRACT_MATCH_BALANCE = {
+  keeperOnTargetXg: true,
+  homeAtmosphereScale: 0.5,
+  rebalanceV2: true,
+  normalShotGoalBase: 0.28,
+} as const
 
 export type TeamIdentity = { id: string; name: string; color: string; accent: string }
 
@@ -124,6 +132,14 @@ export function aiMatchLineup(
     : intact ? ai.lineup : autoFillLineup(players, ai.formationId, ai.tactics, ai.lineup)
   if (!repair) return baseLineup
   const available = new Set(players.filter(player => !injured?.has(player.id)).map(player => player.id))
+  const repaired = repairAIStartingLineup({ players, lineup: baseLineup }, { available }).lineup
+  const missing = STARTERS - repaired.starters.length
+  if (missing <= 0 || !rotate || !injured?.size) return repaired
+  // Keep the rotation policy's injury fallback only when the healthy XI is impossible.
+  // Suspended players were already excluded. Match preparation still applies injury penalties.
+  const emergency = players.filter(player => injured.has(player.id))
+    .sort((a, b) => Number(a.positions.GK > 0) - Number(b.positions.GK > 0) || (b.condition ?? 100) - (a.condition ?? 100))
+  for (const player of emergency.slice(0, missing)) available.add(player.id)
   return repairAIStartingLineup({ players, lineup: baseLineup }, { available }).lineup
 }
 
@@ -255,16 +271,13 @@ export function simulateAIvsAIState(
     ...(knockoutOptions?.shootoutOffset ? { shootoutOffset: knockoutOptions.shootoutOffset } : {}),
     ...(knockout && knockoutOptions?.extraTimeVersion === 1 ? { extraTimeVersion: 1 as const } : {}),
     durationSeconds,
-    offside: false,
+    offside: true,
     // 世界后台的批量比赛不需要球场回放，避免给每支 AI 队逐帧复制坐标。
     recordPlayback: false,
     // 后台只产出赛果：用 v2 的整步模拟，避免几百场比赛按 0.1 秒重算跑位。
     // 需要展示的比赛（用户自己的联赛/友谊赛）仍走 v3。
     rulesVersion: 2,
-    keeperOnTargetXg: true,
-    homeAtmosphereScale: 0.5,
-    rebalanceV2: true,
-    normalShotGoalBase: 0.28,
+    ...ABSTRACT_MATCH_BALANCE,
   })
   prepareMatchInjuries(engine.state, injuries, now)
   return engine.simulate()
@@ -532,6 +545,7 @@ export function buildMatchEngineForGame(game: GameState, context: MatchContext, 
     durationSeconds: context.durationSeconds,
     offside: context.offside ?? false,
     noInjuries: context.noInjuries ?? challenge,
+    ...ABSTRACT_MATCH_BALANCE,
     ...(rulesVersion === undefined ? {} : { rulesVersion }),
   })
   if (!challenge && !context.noInjuries) prepareMatchInjuries(engine.state, game.injuries, now)

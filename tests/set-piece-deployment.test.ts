@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { decodeTraceChunk, recordPesTrace, TRACE_MAX_SLOTS } from '../src/game/pes/trace.ts'
 import { createInitialGame } from '../src/game/state.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
-import { PesEngine } from '../src/game/pes/engine.ts'
+import { isPesState, PesEngine } from '../src/game/pes/engine.ts'
 import { teamInputFromLineup } from '../src/game/match/setup.ts'
 import { defaultSetPieceRoutines, type RoutineKind } from '../src/game/set-piece-routines.ts'
 import type { Lineup } from '../src/game/types.ts'
@@ -67,6 +68,74 @@ describe('set-piece deployment reaches both engines', () => {
       }
     })
   }
+
+  for (const [kind, depth, lateral, dir] of [
+    ['corner', 1, -0.97, 1], ['wide_fk', 25, 0.8, -1],
+    ['shooting_fk', 20, -0.12, -1], ['deep_fk', 60, 0.3, 1],
+  ] as const) {
+    it(`shows both sides in position in the last frozen ${kind} replay frame`, () => {
+      const game = createInitialGame(609)
+      const lineup = { ...game.lineup, setPieceRoutines: defaultSetPieceRoutines() }
+      const home = teamInputFromLineup(game.roster, lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+      const engine = new PesEngine({ seed: 25, home, away: structuredClone(home), knockout: false, durationSeconds: 900 })
+      const m = engine.game.match
+      m.half = engine.state.half = 2
+      m.time = engine.state.clock = 898
+      const attack = m.teams[dir === 1 ? 0 : 1]
+      pesInternals(engine).setRestart(kind === 'corner' ? 'corner' : 'fk', { x: dir * (m.spec.HL - depth), y: dir * lateral * m.spec.HW }, attack)
+      const r = m.restart!
+      expect(r.resolvedAttack?.kind).toBe(kind)
+      expect(r.resolvedDefense?.kind).toBe(kind)
+      const singleRunner = kind === 'shooting_fk' || kind === 'wide_fk'
+      if (singleRunner) m.players[r.taker].pos = { x: r.x, y: r.y }
+      const spots = [r.resolvedAttack!, r.resolvedDefense!].flatMap(plan => {
+        const team = plan.phase === 'attack' ? attack : m.other(attack)
+        return plan.assignments.map(a => {
+          const p = team.players.find(q => q.ref.endsWith(`:${a.playerId}`))!
+          const x = (a.anchor.x - 0.5) * m.spec.L * team.dir
+          const y = (a.anchor.y - 0.5) * m.spec.W * dir
+          if (singleRunner) {
+            p.pos = { x, y }
+            p.vel = { x: 0, y: 0 }
+            p.decideT = 0
+          }
+          return { p, x, y }
+        })
+      })
+      // A single trailing runner must not be ignored even if the taker is ready.
+      if (singleRunner) spots[0].p.pos.x -= dir * 18
+      const trace = recordPesTrace(engine, 'deployment')
+      const frames = decodeTraceChunk(trace.rawChunks[0])
+      const release = frames.flags.findIndex(flags => !(flags & 8))
+      expect(release).toBeGreaterThan(1)
+      expect(frames.times[release - 1]).toBe(898)
+      for (const { p, x, y } of spots) {
+        const offset = (release - 1) * TRACE_MAX_SLOTS + p.ti * 11 + p.slot
+        expect(Math.hypot(frames.px[offset] - x, frames.py[offset] - y)).toBeLessThan(3.5)
+      }
+    })
+  }
+
+  it('bounds the setup wait and preserves immediate kicks in legacy snapshots', () => {
+    const { game, lineup } = lineupWithRoutine(609, 'corner', () => {})
+    const home = teamInputFromLineup(game.roster, lineup, { id: 'p', name: 'P', color: '#fff', accent: '#000' })
+    const engine = new PesEngine({ seed: 25, home, away: structuredClone(home), knockout: false })
+    const m = engine.game.match
+    pesInternals(engine).setRestart('corner', { x: m.spec.HL - 1, y: m.spec.HW - 1 }, m.teams[0])
+    const r = m.restart!
+    m.players[r.taker].pos = { x: r.x, y: r.y }
+    const snapshot = engine.serialize()
+    if (!isPesState(snapshot)) throw new Error('Missing PES snapshot')
+    delete snapshot.pes.snapshot.rules.setPieceSetupTime
+    const legacy = PesEngine.restore(snapshot)
+    legacy.game.step()
+    expect(legacy.game.match.restart).toBeNull()
+    engine.game.step()
+    expect(m.restart).toBe(r)
+    r.t = 20
+    engine.game.step()
+    expect(m.restart).toBeNull()
+  })
 
   it('uses the v2 taker order and target in the abstract engine', () => {
     const { game, lineup } = lineupWithRoutine(601, 'corner', (routines, game) => {

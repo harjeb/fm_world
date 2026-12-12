@@ -37,7 +37,7 @@ export function validatePeakSave(previous: GameState, incoming: GameState): stri
   const oldIds = new Set((previous.challengeHistory ?? []).filter(record => record?.mode === 'peak').map(record => record.id))
   let confirmedCleared = previousCleared
   for (const record of incoming.challengeHistory ?? []) {
-    if (record?.mode !== 'peak' || oldIds.has(record.id)) continue
+    if (record?.mode !== 'peak' || record.detailDeferred || oldIds.has(record.id)) continue
     if (!before || record.id !== peakMatchId(before) || record.stage !== before.context.stage) {
       return '存档已在另一设备更新：巅峰战报与服务器正在进行的比赛不一致，请刷新页面'
     }

@@ -1770,9 +1770,7 @@ export type AISquadStats = {
 
 export function summarizeAISquadStats(squad: readonly Player[]): AISquadStats {
   const byPos: AISquadStats['byPos'] = {}
-  let totalValue = 0
   for (const item of squad) {
-    totalValue += basePlayerMarketValue(item)
     const pos = primaryPosition(item)
     const ca = originalCa(item)
     const cur = (byPos[pos] ??= { sameLen: 0, weakest: Infinity, weakestRandom: Infinity })
@@ -1780,7 +1778,17 @@ export function summarizeAISquadStats(squad: readonly Player[]): AISquadStats {
     if (ca < cur.weakest) cur.weakest = ca
     if (!isRealStar(item) && ca < cur.weakestRandom) cur.weakestRandom = ca
   }
-  return { averageValue: squad.length ? totalValue / squad.length : 0, byPos }
+  let cachedAverageValue: number | undefined
+  return {
+    get averageValue() {
+      if (cachedAverageValue !== undefined) return cachedAverageValue
+      let totalValue = 0
+      for (const item of squad) totalValue += basePlayerMarketValue(item)
+      cachedAverageValue = squad.length ? totalValue / squad.length : 0
+      return cachedAverageValue
+    },
+    byPos,
+  }
 }
 
 /** 单笔转会可用现金上限：两套阵容未齐时按剩余缺口均摊可用资金，补齐后单笔不超过可用资金的四成。 */
@@ -1981,7 +1989,7 @@ export function aiSignFreeAgents(
             if (demands.minTier && TIER_RANK[demands.minTier] > TIER_RANK[tier]) return false
           }
           return aiBidFor({
-            state, tier, player, squad: context.projected, depth: context.depth, squadStats: context.squadStats,
+            state, tier, player, squad: context.projected, depth: context.depth, get squadStats() { return context.squadStats },
             value: price, minimum: price, buysLeft: context.buysLeft(player), committed: context.committedFunds, priority,
           }) !== null
         })?.candidate

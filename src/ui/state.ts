@@ -306,6 +306,7 @@ export function startOfflineGame(): void {
 }
 
 export function setGame(next: GameState): void {
+  if (game?.season?.index !== next?.season?.index || game?.seed !== next?.seed) ui.ffpRegDraft = null
   if (next) ensureLegendBooks(next)
   game = next
 }

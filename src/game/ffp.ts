@@ -1,6 +1,6 @@
 import { caOf } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
-import { DAY_MS } from './calendar.ts'
+import { DAY_MS, SEASON_ROUNDS } from './calendar.ts'
 import { economyOf } from './economy.ts'
 import { wageForPlayer } from './wages.ts'
 import { isYouthTrainee } from './youth.ts'
@@ -33,6 +33,17 @@ export const FFP_MIN_EXCEPTION_WAGE = 6_000
 export const FFP_MIN_EXCEPTION_CAP = 12_000
 export const FFP_MIN_EXCEPTION_MAX_PER_SEASON = 2
 export const AI_FFP_TIER4_LOW_CAP = 25_000
+
+export function isFfpActive(seasonIndex: number, tier?: TierId): boolean {
+  return seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')
+}
+
+export function ffpPlanningRound(game: Pick<GameState, 'season' | 'ffp'>): number {
+  const settled = game.ffp && game.ffp.seasonIndex === game.season?.index ? game.ffp.history.at(-1)?.round ?? 0 : 0
+  return Math.min(SEASON_ROUNDS, Math.max(game.season?.round ?? 1, settled + 1))
+}
+
+const FFP_INACTIVE_MESSAGE = '当前联赛未启用 FFP 注册薪资帽，无需调整注册或压帽。'
 
 export const FFP_SOFT_CAP: Record<TierId, number> = {
   champions: 750_000,
@@ -349,6 +360,7 @@ export function setFfpRegistration(
   accountId?: string,
 ): { ok: boolean; error?: string; registeredIds?: string[] } {
   const season = game.world?.seasonIndex ?? game.season.index
+  if (!isFfpActive(season, game.season.tier)) return { ok: false, error: FFP_INACTIVE_MESSAGE }
   const ffp = ensureFfpState(game, season)
   const ctx = ffpClubContext(game, accountId)
   const rosterMap = new Map(game.roster.map(p => [p.id, p]))
@@ -425,11 +437,12 @@ export function executeFfpComplianceReset(
   playerIds?: readonly string[],
 ): { ok: boolean; error?: string; affected?: number } {
   const season = game.world?.seasonIndex ?? game.season.index
+  if (!isFfpActive(season, game.season.tier)) return { ok: false, error: FFP_INACTIVE_MESSAGE }
   const ffp = ensureFfpState(game, season)
   if ((ffp.complianceResetsUsed ?? 0) >= FFP_MAX_COMPLIANCE_RESETS) {
     return { ok: false, error: `本赛季降帽整改次数已用完（最多 ${FFP_MAX_COMPLIANCE_RESETS} 次）` }
   }
-  const round = game.season?.round ?? 1
+  const round = ffpPlanningRound(game)
   const targets = playerIds?.length
     ? playerIds.filter(id => game.roster.some(p => p.id === id))
     : game.roster.map(p => p.id)
@@ -456,10 +469,10 @@ export function executeFfpComplianceReset(
 /** 校验在主动降帽 6 轮升卡锁定期内能否装备高阶卡。 */
 export function ffpCardLockError(game: Pick<GameState, 'ffp' | 'season' | 'world'>, playerId: string, card: Pick<PlayerCard, 'attrs' | 'positions'>): string | null {
   const season = game.world?.seasonIndex ?? game.season.index
-  if (season < FFP_START_SEASON || !game.ffp || game.ffp.seasonIndex !== season) return null
+  if (!isFfpActive(season, game.season.tier) || !game.ffp || game.ffp.seasonIndex !== season) return null
   const lock = game.ffp.cardCapLocks?.[playerId]
   if (!lock) return null
-  const round = game.season?.round ?? 1
+  const round = ffpPlanningRound(game)
   if (round >= lock.untilRound) return null
   const nextCa = caOf(card.attrs, card.positions.GK > 0)
   if (nextCa > lock.maxCa + 1) {
@@ -481,7 +494,7 @@ export function evaluateClubFfp(input: {
   lineup?: Pick<Lineup, 'starters' | 'bench'>
 }): FfpEvaluation {
   const { players, tier, seasonIndex, round, clubId, accountId, isAI = false, ffp, lineup } = input
-  const enforced = seasonIndex >= FFP_START_SEASON
+  const enforced = isFfpActive(seasonIndex, tier)
   const capLimit = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
   const regSplit = resolveFfpRegistration(players, ffp?.registeredIds, lineup, { clubId, accountId, isAI })
   const registeredIds = regSplit.eligibleIds
@@ -736,6 +749,42 @@ export function resolveRoundFfpModifiers(
   }
 }
 
+export function previewGameFfp(
+  game: Pick<GameState, 'roster' | 'lineup' | 'season' | 'world' | 'ffp'>,
+  accountId?: string,
+  clubId = ffpClubContext(game).clubId ?? 'player',
+  registeredIds?: string[],
+) {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  const round = ffpPlanningRound(game)
+  const state = game.ffp?.seasonIndex === seasonIndex
+    ? game.ffp
+    : createInitialFfpState(seasonIndex, 0, game.world?.promotedToChampionsIds?.includes(clubId))
+  const evaluation = evaluateClubFfp({
+    players: game.roster,
+    tier: game.season.tier ?? 'division2',
+    seasonIndex,
+    round,
+    clubId,
+    accountId,
+    lineup: game.lineup,
+    ffp: registeredIds ? { ...state, registeredIds } : state,
+  })
+  const { taxFactor, graceUsed, allowDeductions } = resolveRoundFfpModifiers(evaluation, state, round)
+  const settled = game.season.finished || state.history.some(entry => entry.round === round)
+  return {
+    ...evaluation,
+    forecast: !evaluation.enforced || settled ? null : {
+      round,
+      taxFactor,
+      graceUsed,
+      luxuryTax: Math.round(evaluation.luxuryTax * taxFactor),
+      revCutRate: evaluation.revCutRate * taxFactor,
+      violationPointsAdded: allowDeductions ? evaluation.violationPointsAdded : 0,
+    },
+  }
+}
+
 export type FfpTransferContext = {
   /** 拟签入/租入的球员。 */
   incoming?: Pick<Player, 'id' | 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'contract' | 'youthOrigin' | 'age'>
@@ -772,7 +821,7 @@ export function evaluateFfpTransferExemption(
   if (!ctx?.incoming) return { allowed: false, incomingCap: 0, outCap: 0 }
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
-  const round = game.season?.round ?? 1
+  const round = ffpPlanningRound(game)
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   const evalNow = evaluateClubFfp({
     players: game.roster,
@@ -830,7 +879,7 @@ export function creditFfpRecycledCap(
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
   if (seasonIndex < FFP_START_SEASON || (tier !== 'champions' && tier !== 'division1')) return 0
-  const round = game.season?.round ?? 1
+  const round = ffpPlanningRound(game)
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   const rosterForEval = game.roster.some(p => p.id === leavingPlayer.id)
     ? game.roster
@@ -861,7 +910,7 @@ export function consumeFfpTransferExemption(
   const tier = game.season?.tier ?? 'division2'
   if (seasonIndex < FFP_START_SEASON || tier !== 'champions') return
   const arrears = game.economy?.ffpTaxArrears ?? 0
-  const round = game.season?.round ?? 1
+  const round = ffpPlanningRound(game)
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   const evalNow = evaluateClubFfp({
     players: game.roster,
@@ -899,7 +948,7 @@ export function ffpTransferRestrictionError(
         players: game.roster,
         tier,
         seasonIndex,
-        round: game.season?.round ?? 1,
+        round: ffpPlanningRound(game),
         clubId: game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player',
         ffp: game.ffp,
         lineup: game.lineup,
@@ -1067,6 +1116,9 @@ export function settleGameRoundFfp(
     ffp,
     lineup: game.lineup,
   })
+  if (!ffp.registeredIds && evaluation.players.length - evaluation.homegrownExemptIds.length > FFP_MAX_REGISTERED) {
+    ffp.registeredIds = [...evaluation.seniorRegisteredIds]
+  }
   const entry = settleRoundFfp({
     ffp,
     economy,
@@ -1149,12 +1201,16 @@ export function autoOptimizeFfpCards(
 ): { ok: boolean; changed: number; totalBefore: number; totalAfter: number; message: string } {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
   const tier = game.season?.tier ?? 'division2'
+  if (!isFfpActive(seasonIndex, tier)) {
+    return { ok: false, changed: 0, totalBefore: 0, totalAfter: 0, message: FFP_INACTIVE_MESSAGE }
+  }
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
+  const round = ffpPlanningRound(game)
   const beforeEval = evaluateClubFfp({
     players: game.roster,
     tier,
     seasonIndex,
-    round: game.season.round,
+    round,
     clubId,
     ffp: game.ffp,
     lineup: game.lineup,
@@ -1172,7 +1228,6 @@ export function autoOptimizeFfpCards(
   const starterIds = new Set(game.lineup.starters.map(s => s.playerId))
   const benchIds = new Set(game.lineup.bench)
   const cards = game.cards ?? []
-  const round = game.season.round
 
   // 排序：非首发、非替补优先降卡；跳过已被近 4 轮出战峰值锁定或 CA 附加工资已为 0 的球员，避免降卡却零减帽。
   const breakdownById = new Map(beforeEval.players.map(item => [item.playerId, item]))

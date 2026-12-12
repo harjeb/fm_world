@@ -21,7 +21,7 @@ import type {
 import { POSITIONS } from './types.ts'
 import { achievementSummary, evaluateAchievements } from './achievements.ts'
 import { playerAppearanceId } from './appearance.ts'
-import { boardCommercialWageBonus } from './board.ts'
+import { boardCommercialWageBonus, isBoardWageCapReplacedByFfp } from './board.ts'
 import { caOf } from './ca.ts'
 import { cardDisplayName, cardsOf } from './cards.ts'
 import { lineupRating } from './club-rating.ts'
@@ -909,7 +909,7 @@ export function buildChatSharedFacilities(game: GameState): ChatSharedFacilities
   const totalStages = items.reduce((sum, item) => sum + item.stage, 0)
   const maxedCount = items.filter((item) => item.maxed).length
   const homeAtmosphereAttrBonus = Math.round(homeAtmosphereBonus(eco.stadium) * (GAME_RULES.homeAtmosphereScale ?? 1) * MAIN_ATTR_SCALE)
-  const commercialWageBonus = boardCommercialWageBonus(eco)
+  const commercialWageBonus = isBoardWageCapReplacedByFfp(game) ? 0 : boardCommercialWageBonus(eco)
   return {
     kind: 'facilities',
     tierLabel: tierLabelOf(game),

@@ -33,7 +33,7 @@ import {
   type TraceRosterPlayer,
   type TraceWindowMeta,
 } from '../game/pes/trace.ts'
-import { leagueMatchClock } from '../game/realtime.ts'
+import { leagueClockNow, leagueMatchClock } from '../game/realtime.ts'
 import type { ActiveMatchSave, CommentaryEntry, MatchLogEntry } from '../game/types.ts'
 import { fetchLiveTraceChunk, fetchLiveTraceMeta, isOnlineMode } from '../online.ts'
 import { inkOn } from './components.ts'
@@ -68,6 +68,11 @@ const MAX_STEPS_PER_FRAME = 600
 /** 联赛画面落后现实时钟超过这么多模拟秒（比如标签页挂在后台），直接复制权威存档，不逐帧追。 */
 const RESYNC_LAG = 20
 const BANNER_MS = 2600
+/** 第三方杯赛观战（只读无喊话）滞后 5 现实秒播放，配合服务端 0 前瞻防剧透确保平稳帧缓冲；开球前 15 秒平滑建满缓冲，避免 00:00 干等。 */
+const SPECTATE_BUFFER_MS = 5_000
+const SPECTATE_BUFFER_RAMP_MS = 15_000
+/** 局部截断分片续拉的最小冷却（避免边界帧差引发 60fps 重复请求）。 */
+const PARTIAL_CHUNK_REFETCH_COOLDOWN_MS = 1_500
 
 const RESTART_LABEL: Record<RestartType, string> = {
   kickoff: '开球',
@@ -135,12 +140,17 @@ interface TracePlaybackState {
   rosterByPid: Map<number, TraceRosterPlayer>
   chunks: Map<number, DecodedTraceChunk>
   loadingChunks: Set<number>
+  chunkFetchedAt: Map<number, number>
+  chunkFetchedFrames: Map<number, number>
   loadingMeta: boolean
   pendingMeta: TraceWindowMeta | null
   pendingChunks: Map<number, DecodedTraceChunk>
   pendingLoadingChunks: Set<number>
+  pendingChunkFetchedAt: Map<number, number>
+  pendingChunkFetchedFrames: Map<number, number>
   lastMetaFetchAt: number
   cursorFrame: number
+  maxTargetClock: number
   initialized: boolean
   fxSeen: number
   logSeen: number
@@ -264,6 +274,10 @@ function clearView(): void {
   pv.resizeObserver = null
   pv.measuredCanvas = null
   pv.measuredClientWidth = 0
+  if (liveRefreshTimer !== null) {
+    globalThis.clearTimeout(liveRefreshTimer)
+    liveRefreshTimer = null
+  }
 }
 
 /** 离开比赛或换一场时清空。 */
@@ -320,12 +334,17 @@ function makeTraceState(jobId: string, rev: string): TracePlaybackState {
     rosterByPid: new Map(),
     chunks: new Map(),
     loadingChunks: new Set(),
+    chunkFetchedAt: new Map(),
+    chunkFetchedFrames: new Map(),
     loadingMeta: false,
     pendingMeta: null,
     pendingChunks: new Map(),
     pendingLoadingChunks: new Set(),
+    pendingChunkFetchedAt: new Map(),
+    pendingChunkFetchedFrames: new Map(),
     lastMetaFetchAt: 0,
     cursorFrame: 0,
+    maxTargetClock: 0,
     initialized: false,
     fxSeen: 0,
     logSeen: 0,
@@ -343,6 +362,37 @@ function isUsingServerTrace(tr: TracePlaybackState | null): tr is TracePlaybackS
   return !!tr && !tr.fallbackToLocal
 }
 
+let liveRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleLiveRefresh(): void {
+  if (!hooks || liveRefreshTimer !== null) return
+  liveRefreshTimer = globalThis.setTimeout(() => {
+    liveRefreshTimer = null
+    hooks?.refresh()
+  }, 0)
+}
+
+/** 直播播映目标逻辑时钟：自己参赛保持 0 延迟（喊话实时显示）；第三方观战滞后 5 现实秒提供平滑缓冲。 */
+function playbackTargetClock(active: ActiveMatchSave): number {
+  if (ui.screen === 'spectate') {
+    const nowMs = leagueClockNow()
+    const elapsedMs = Math.max(0, nowMs - active.startedAt)
+    const bufferMs = Math.min(SPECTATE_BUFFER_MS, (elapsedMs / SPECTATE_BUFFER_RAMP_MS) * SPECTATE_BUFFER_MS)
+    return leagueMatchClock(active, nowMs - bufferMs)
+  }
+  return leagueMatchClock(active)
+}
+
+/** 同一次播放流内单调非递减目标时钟：吸收微小抖动，防止时钟倒退导致动画定格。 */
+function monotonicTargetClock(tr: TracePlaybackState, active: ActiveMatchSave): number {
+  const raw = playbackTargetClock(active)
+  if (raw < tr.maxTargetClock && tr.maxTargetClock - raw < 15) {
+    return tr.maxTargetClock
+  }
+  tr.maxTargetClock = raw
+  return raw
+}
+
 function scheduleNextFrameIfNeeded(): void {
   if (pv.frame === null && (isLive() || pv.banner || pv.bubbles.length > 0)) {
     pv.frame = window.requestAnimationFrame(frame)
@@ -356,6 +406,8 @@ function resetTraceRequests(tr: TracePlaybackState): void {
   tr.pendingMeta = null
   tr.pendingChunks = new Map()
   tr.pendingLoadingChunks = new Set()
+  tr.pendingChunkFetchedAt = new Map()
+  tr.pendingChunkFetchedFrames = new Map()
   tr.lastMetaFetchAt = 0
 }
 
@@ -376,11 +428,25 @@ function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkI
   if (now < tr.retryAfter || !chunkMeta) return
   const targetMap = isPending ? tr.pendingChunks : tr.chunks
   const loadingSet = isPending ? tr.pendingLoadingChunks : tr.loadingChunks
-  // 跨越播出边界的当前分片会随服务器时钟增长：已缓存前缀不够长时允许重新拉取并覆盖。
+  const fetchedAtMap = isPending ? tr.pendingChunkFetchedAt : tr.chunkFetchedAt
+  const fetchedFramesMap = isPending ? tr.pendingChunkFetchedFrames : tr.chunkFetchedFrames
+  // 跨越播出边界的当前分片会随服务器时钟增长：已缓存前缀不够长时允许重新拉取并覆盖；
+  // 若服务器上次返回的前缀少于当前 meta 预期帧数，加冷却避免 60fps 无限死循环重拉。
   const availableFrames = Math.min(meta.chunkFrames, chunkMeta.endFrame - chunkMeta.startFrame + 1)
   const cached = targetMap.get(chunkIndex)
   if (loadingSet.has(chunkIndex) || (cached && cached.count >= availableFrames)) return
+  if (cached && cached.count > 0) {
+    const lastFetchedAt = fetchedAtMap.get(chunkIndex) ?? 0
+    const lastExpected = fetchedFramesMap.get(chunkIndex) ?? 0
+    const metaExpanded = availableFrames > lastExpected
+    const curChunk = Math.floor(tr.cursorFrame / meta.chunkFrames)
+    const localCursor = tr.cursorFrame - chunkIndex * meta.chunkFrames
+    const runningDry = !isPending && curChunk === chunkIndex && cached.count - localCursor <= 20
+    if (!metaExpanded && !runningDry && now - lastFetchedAt < PARTIAL_CHUNK_REFETCH_COOLDOWN_MS) return
+  }
   loadingSet.add(chunkIndex)
+  fetchedAtMap.set(chunkIndex, now)
+  fetchedFramesMap.set(chunkIndex, availableFrames)
   const expectedRev = meta.rev
   const generation = tr.requestGeneration
   const isCurrent = () => pv.trace === tr && tr.requestGeneration === generation &&
@@ -397,6 +463,7 @@ function requestTraceChunk(tr: TracePlaybackState, meta: TraceWindowMeta, chunkI
       return
     }
     const decoded = decodeTraceChunk(res.bytes, meta.posScale)
+    fetchedAtMap.set(chunkIndex, performance.now())
     if (isPending) {
       targetMap.set(chunkIndex, decoded)
       tryCommitPendingTrace(tr)
@@ -418,7 +485,7 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   const active = viewMatch()
   if (!pending || !active) return false
   // 直播分片的公开时钟停在请求时刻，浏览器时钟在等待响应时仍会前进。
-  const targetClock = Math.min(leagueMatchClock(active), pending.allowedClock)
+  const targetClock = Math.min(playbackTargetClock(active), pending.allowedClock)
   const needChunk = chunkIndexForClock(pending, targetClock)
   if (!tr.pendingChunks.get(needChunk)?.count) return false
 
@@ -430,10 +497,15 @@ function tryCommitPendingTrace(tr: TracePlaybackState): boolean {
   tr.meta = pending
   tr.chunks = tr.pendingChunks
   tr.loadingChunks = tr.pendingLoadingChunks
+  tr.chunkFetchedAt = tr.pendingChunkFetchedAt
+  tr.chunkFetchedFrames = tr.pendingChunkFetchedFrames
   tr.rosterByPid = new Map(normalizeTraceRosterNumbers(pending.roster).map((item) => [item.pid, item]))
   tr.pendingMeta = null
   tr.pendingChunks = new Map()
   tr.pendingLoadingChunks = new Set()
+  tr.pendingChunkFetchedAt = new Map()
+  tr.pendingChunkFetchedFrames = new Map()
+  tr.maxTargetClock = targetClock
 
   const nextFrame = findFrameForClock(tr.chunks, tr.meta, targetClock)
   tr.cursorFrame = nextFrame
@@ -472,7 +544,7 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
     if (pv.trace !== tr || tr.requestGeneration !== generation) return
     tr.loadingMeta = false
     const active = viewMatch()
-    const targetClock = active ? leagueMatchClock(active) : 0
+    const targetClock = active ? playbackTargetClock(active) : 0
     tr.targetRev = nextMeta.rev
     if (!tr.fallbackToLocal && tr.meta && tr.meta.rev === nextMeta.rev) {
       // 同版本窗口向后推进：无缝保留已缓存帧块，只追加新解锁的窗口与下一块
@@ -489,6 +561,8 @@ function requestTraceMeta(tr: TracePlaybackState, now: number): void {
       tr.pendingMeta = nextMeta
       tr.pendingChunks = new Map()
       tr.pendingLoadingChunks = new Set()
+      tr.pendingChunkFetchedAt = new Map()
+      tr.pendingChunkFetchedFrames = new Map()
       const needChunk = chunkIndexForClock(nextMeta, Math.min(targetClock, nextMeta.allowedClock))
       requestTraceChunk(tr, nextMeta, needChunk, true, performance.now())
     }
@@ -525,7 +599,7 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
   }
   if (tr.missing) return null
   const active = viewMatch()
-  const targetClock = active ? leagueMatchClock(active) : 0
+  const targetClock = active ? monotonicTargetClock(tr, active) : 0
 
   // 需要首次加载或切换到新版本
   if (tr.fallbackToLocal || !tr.meta || tr.meta.rev !== tr.targetRev) {
@@ -549,7 +623,11 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
     requestTraceChunk(tr, tr.meta, needChunk + 1, false, now)
     const keepFrom = Math.max(0, Math.min(curChunk, needChunk) - 2)
     for (const cachedIdx of tr.chunks.keys()) {
-      if (cachedIdx < keepFrom) tr.chunks.delete(cachedIdx)
+      if (cachedIdx < keepFrom) {
+        tr.chunks.delete(cachedIdx)
+        tr.chunkFetchedAt.delete(cachedIdx)
+        tr.chunkFetchedFrames.delete(cachedIdx)
+      }
     }
     const bufferLeft = tr.meta.allowedClock - targetClock
     const nearEdge = !tr.meta.complete && (
@@ -558,7 +636,7 @@ function ensureTracePlayback(engine: PesEngine, now: number): TracePlaybackState
       || tr.meta.recomputing
     )
     const urgentEdge = tr.meta.recomputing
-      || bufferLeft < 4
+      || bufferLeft < (ui.screen === 'spectate' ? 2.5 : 4)
       || (!!active?.extendedLive && targetClock >= tr.meta.durationSeconds * EXTRA_TIME_FACTOR - 2)
     const refreshMs = urgentEdge ? 500 : 2000
     if (nearEdge && now - tr.lastMetaFetchAt >= refreshMs) {
@@ -646,7 +724,8 @@ function traceViewEngineOf(baseEngine: PesEngine, tr: TracePlaybackState): GameE
   if (!meta || !tr.initialized) return baseEngine
   const frameIdx = Math.floor(tr.cursorFrame)
   const cp = findCheckpointForFrame(meta.checkpoints, frameIdx)
-  const bucket = Math.floor(frameIdx / 5)
+  // 检查点变化（进球/红黄牌/换人/喊话/战术）会立刻击穿缓存；常规体力采样放宽到 ~1.6 秒一桶减少高频重建开销。
+  const bucket = Math.floor(frameIdx / 25)
   const key = `${meta.rev}|${cp?.frame ?? -1}|${bucket}`
   if (tr.viewEngine && tr.viewKey === key) return tr.viewEngine
   const state = buildTraceMatchState(baseEngine.state, meta, frameIdx, tr.lastSample?.time, tr.lastSample?.players)
@@ -2162,7 +2241,7 @@ function frame(now: number): void {
       pv.last = 0
       return
     }
-    const target = leagueMatchClock(active)
+    const target = monotonicTargetClock(trace, active)
     if (live && trace.initialized && trace.meta) {
       advanceTrace(trace, dt, target)
     }
@@ -2186,7 +2265,7 @@ function frame(now: number): void {
         pv.scoreKey = scoreKey
         if (scoreChanged || (grew && now - pv.refreshAt > 600) || (now - pv.refreshAt > 2500)) {
           pv.refreshAt = now
-          hooks.refresh()
+          scheduleLiveRefresh()
         }
       }
     } else if (ui.screen !== 'spectate' && (!reducedMotion() || now - pv.paintAt > 250)) {
@@ -2239,14 +2318,14 @@ function frame(now: number): void {
     }
     if ((changed && now - pv.refreshAt > 450) || now - pv.refreshAt > 2000) {
       pv.refreshAt = now
-      hooks.refresh()
+      scheduleLiveRefresh()
     }
   } else if (isLeague && hooks) {
     const scoreChanged = pv.scoreKey !== '' && scoreKey !== pv.scoreKey
     pv.scoreKey = scoreKey
     if (scoreChanged || (grew && now - pv.refreshAt > 600)) {
       pv.refreshAt = now
-      hooks.refresh()
+      scheduleLiveRefresh()
     }
   }
   scheduleNextFrameIfNeeded()

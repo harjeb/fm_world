@@ -221,6 +221,12 @@ describe('服务端权威 2D 直播轨迹流', () => {
     const chunk = await fetch(`${base}${chunkUrl}&chunk=0&rev=${initialRev}`, { headers: { Authorization: `Bearer ${homeToken}` } })
     expect(chunk.status).toBe(200)
     expect(decodeTraceChunk(new Uint8Array(await chunk.arrayBuffer())).times[0]).toBeCloseTo(0, 1)
+    // 最后一个已解锁分片的 meta 截断帧必须与 /api/match/live-trace-chunk 实际下发帧数对齐，防止前端每帧重复拉取。
+    const tailMeta = meta.data.chunks.at(-1)!
+    const tailRes = await fetch(`${base}${chunkUrl}&chunk=${tailMeta.index}&rev=${initialRev}`, { headers: { Authorization: `Bearer ${homeToken}` } })
+    expect(tailRes.status).toBe(200)
+    const tailDecoded = decodeTraceChunk(new Uint8Array(await tailRes.arrayBuffer()), meta.data.posScale)
+    expect(tailDecoded.count).toBeGreaterThanOrEqual(tailMeta.endFrame - tailMeta.startFrame + 1)
 
     const bench = await shout(homeToken, { targetPlayerId: initial.availableBench[0].sourceId })
     expect(bench).toMatchObject({ status: 400, data: { error: expect.stringContaining('替补席') } })
