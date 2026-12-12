@@ -35,7 +35,7 @@ import type {
 import type { SeasonCups } from './season-cups.ts'
 import { lineupRating } from './club-rating.ts'
 import { economyOf, facilityRoundIncome } from './economy.ts'
-import { FFP_START_SEASON } from './ffp.ts'
+import { FFP_START_SEASON, isFfpActive } from './ffp.ts'
 import { MIN_SQUAD } from './squad.ts'
 import { wageForPlayer, worldWageBill } from './wages.ts'
 import { hasDualD1, shouldUseDualD1 } from './world.ts'
@@ -273,7 +273,12 @@ export function boardCommercialWageBonus(economy: EconomyState): number {
 export function isBoardWageCapReplacedByFfp(game: Pick<GameState, 'season' | 'world'>): boolean {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
-  return seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')
+  return isFfpActive(seasonIndex, tier)
+}
+
+export function capturePreFfpWages(game: GameState) {
+  if (game.season.index !== FFP_START_SEASON - 1) return undefined
+  return { cap: boardEffectiveWageCap(game), wageBill: worldWageBill(game) }
 }
 
 /** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季或已由 FFP 统一接管（S5 起冠联/甲级）时返回 null。 */

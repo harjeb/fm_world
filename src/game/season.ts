@@ -31,6 +31,7 @@ import {
   ensureFfpState,
   ffpClubContext,
   ffpDeductionsForTable,
+  isFfpActive,
   migrateYouthLoyalty,
   recordLeagueMatchCa,
   resolveRegisteredIds,
@@ -633,7 +634,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     unavailableIds: unavailableAtKickoff,
     availableMinutes: record.playbackSeconds ? 120 : 90,
   })
-  if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+  if (isFfpActive(game.world?.seasonIndex ?? game.season.index, game.season.tier)) {
     recordLeagueMatchCa(ensureFfpState(game), fixture.round, record.playerStats, game.roster, context.homeAway)
   }
   return record
@@ -1073,7 +1074,7 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       unavailableIds: unavailableAtKickoff,
       availableMinutes: record.playbackSeconds ? 120 : 90,
     })
-    if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
+    if (isFfpActive(game.world?.seasonIndex ?? game.season.index, game.season.tier)) {
       recordLeagueMatchCa(ensureFfpState(game), active.context.round ?? game.season.round, record.playerStats, game.roster, active.context.homeAway)
     }
     const round = active.context.round ?? game.season.round

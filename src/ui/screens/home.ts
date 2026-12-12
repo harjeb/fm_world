@@ -1,6 +1,6 @@
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
-import { FFP_START_SEASON, evaluateClubFfp } from '../../game/ffp.ts'
+import { FFP_START_SEASON, previewGameFfp } from '../../game/ffp.ts'
 import { matchEdition, transferEdition, type Story } from '../../game/football-news.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import { PLAYER_TEAM_ID, inPostseason, nextSeasonCountdown, roundKickoffAt, shortCountdown, teamName } from '../../game/season.ts'
@@ -9,7 +9,7 @@ import { SQUAD_LIMIT } from '../../game/market.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
 import { trainingActionsTotal } from '../../game/training.ts'
 import { worldDivisionLabel, worldTierLabel } from '../../game/world.ts'
-import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, canSwitchCurrentBoardAmbition, ensureBoard, refreshOffseasonBoardPreview, syncBoardLockState } from '../../game/board.ts'
+import { BOARD_AMBITION_META, BOARD_CHOICE_MAX_ROUND, boardEffectiveWageCap, canSwitchCurrentBoardAmbition, ensureBoard, isBoardWageCapReplacedByFfp, refreshOffseasonBoardPreview, syncBoardLockState } from '../../game/board.ts'
 import { achievementSummary } from '../../game/achievements.ts'
 import { legendCupMetaById } from '../../game/data/legend-cup-teams.ts'
 import { isOnlineMode, onlineState, serverNow } from '../../online.ts'
@@ -190,18 +190,8 @@ function clubStatusPanel(): string {
   const sessions = Object.values(game.training).filter((session) => !session.completed).length
   const diff = me ? me.gf - me.ga : 0
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
-  const ffpTier = game.season.tier ?? 'division2'
-  const showFfp = seasonIdx >= FFP_START_SEASON && ffpTier !== 'division2'
-  const ffpEval = showFfp ? evaluateClubFfp({
-    players: game.roster,
-    tier: ffpTier,
-    seasonIndex: seasonIdx,
-    round: game.season.round,
-    clubId: game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player',
-    accountId: isOnlineMode() ? onlineState.user?.id : undefined,
-    ffp: game.ffp,
-    lineup: game.lineup,
-  }) : null
+  const ffpEval = isBoardWageCapReplacedByFfp(game) ? previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined) : null
+  const hardCap = seasonIdx >= FFP_START_SEASON && !ffpEval ? boardEffectiveWageCap(game) : null
   const arrears = economy.ffpTaxArrears ?? 0
   const debtArrears = economy.transferDebtArrears ?? 0
   const balSub = arrears > 0 || debtArrears > 0
@@ -215,7 +205,9 @@ function clubStatusPanel(): string {
     ${tile('余额', economy.balance.toLocaleString(), balSub)}
     ${ffpEval
       ? tile('FFP 薪资帽', `${Math.round(ffpEval.ratio * 100)}%`, `${ffpEval.tierLevel === 0 ? '合规' : `${ffpEval.tierLevel} 档超帽`} · ${ffpEval.totalCapHit.toLocaleString()} / ${ffpEval.capLimit.toLocaleString()}`)
-      : tile('阵容', `${game.roster.length}<small> / ${SQUAD_LIMIT}</small>`, sessions ? `${sessions} 人培养中` : '无人培养')}
+      : hardCap !== null && wages > hardCap
+        ? tile('董事会工资帽', `超 ${(wages - hardCap).toLocaleString()}`, `${wages.toLocaleString()} / ${hardCap.toLocaleString()} · 可在董事会调拨`)
+        : tile('阵容', `${game.roster.length}<small> / ${SQUAD_LIMIT}</small>`, sessions ? `${sessions} 人培养中` : '无人培养')}
   </div>`, { className: 'club-status span-4' })
 }
 
@@ -450,7 +442,9 @@ function boardAlert(): string {
     const m = board.current
     const shiftText = m.previewTargetBeforeRoll
       ? `换季分完组后目标由前 ${m.previewTargetBeforeRoll.leagueTarget} 名调整为前 ${m.leagueTarget} 名，请在第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前核对或改选档位`
-      : `第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可切换档位，并可用滑块调节转会预算与工资帽`
+      : isBoardWageCapReplacedByFfp(game)
+        ? `第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可切换档位，FFP 软帽不随档位变化`
+        : `第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可切换档位，并可用滑块调节转会预算与工资帽`
     return `<section class="offer-alert board-alert" role="status">
       <div class="offer-alert-head">${icon('flag', 18)}<b>第 ${m.seasonIndex} 赛季董事会目标待确认（当前：${esc(BOARD_AMBITION_META[m.ambition].label)} · 联赛前 ${m.leagueTarget} 名）</b>
         <span class="muted">${shiftText}</span>

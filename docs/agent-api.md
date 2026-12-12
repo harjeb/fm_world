@@ -264,9 +264,10 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `board_adjust_budget` — 转会预算 ↔ 每轮基础工资帽双向滑块（严格按 38:1 换算，绝不触碰独立设施预算；**S5 起冠军/甲级联赛薪资帽统一归口 FFP，旧董事会硬工资帽与该滑块停用**，S2–S4 与乙级照常可用）：
   - `transferDelta`: 安全整数；正值表示将富余工资帽转为转会预算（下限为初始工资帽 50% 及当前全队工资需求），负值表示将转会预算转为工资帽（不得动用领先竞拍占用资金）。
 - `board_extra_budget` — 无参数：第 2 赛季起当董事会信任度 `≥ 70`、无 `ffpTaxArrears` / `transferDebtArrears` 欠款且俱乐部现金流满足最低健康门槛时，每赛季可申请 1 次额外转会预算。
-- `ffp_set_registration` — `registeredIds: string[]`（最多 25 人，且必须覆盖当前 18 人联赛大名单；若总人数 `> 25` 则须不少于 18 人）：S5 起管理正式联赛 FFP 25 人注册大名单。开赛前（第 1 轮开打前）、半程冬窗（第 19 轮结算后至第 20 轮开打前）及欠税紧急减帽期可自由增减；常规轮次仅可补录空位或替换伤停 `≥ 4` 轮的球员。未注册球员不可入正式联赛 18 人大名单（友谊赛/PvE 不受限）。大名单内最多 4 名本队连续忠臣青训享 50% FFP 计帽减免。
+- `state.ffp`：`enforced` 表示本季本级别是否执行 FFP。S5 起仅冠联、甲级启用注册、智能配卡和降帽整改，其他情况调用会返回未启用错误。`totalCapHit / capLimit` 是注册计帽额与软帽，`luxuryTax / revCutRate` 为过渡和宽限减免前的税与扣成；`forecast` 是下一未结算轮的试算，含 `round`、`luxuryTax`（预计应缴）、`revCutRate`（实际扣成比例）、`taxFactor`、`graceUsed`、`violationPointsAdded`（档位新增点数，不含欠税追罚）。未启用或赛季结束时为 `null`。乙级工资帽看 `state.board.current.effectiveWageCap`。
+- `ffp_set_registration` — `registeredIds: string[]`（最多 25 名成年非本队青训；加本队青训后至少 18 人，覆盖联赛大名单）。本队青训自动具备联赛资格，不占 25 人名额，仍计帽，至多 4 名正式提拔的忠臣青训享 50% 减免。成年非本队青训不超过 25 人时全员自动注册。首轮前、半程冬窗（第 19 轮结算后至第 20 轮开打前）及欠税应急期可自由调整；平时仅可补录空位或替换伤停 ≥ 4 轮的球员。
 - `ffp_auto_cards` — `targetLimit?`（默认当前级别 FFP 软帽：`champions 750,000` / `division1 350,000`）：按 4 轮滚动峰值与阵容位置优先把高计帽替补/轮换换穿低 CA 库存卡或退回原始属性（**不销毁任何库存卡**）。
-- `ffp_compliance_reset` — `playerIds?`（省略时自动选取降帽组合）：S5 紧急合规脱帽整改——立即卸卡降至红线内并清空对应球员近 4 轮联赛 CA 峰值记忆，代价为涉及球员进入 6 轮换卡锁定。
+- `ffp_compliance_reset` — `playerIds?`：先换好低 CA 卡，再提交清除指定球员的近 4 轮峰值。省略时只锁定受到历史峰值影响的球员；锁定期 6 轮，期间不能换回更高 CA 卡。每季最多 2 次，不清除已产生的税款或扣分。
 - `ffp_pay_arrears` — 无参数：余额充足时一次性缴清 `state.economy.ffpTaxArrears`，解除 FFP 欠税转会禁令并清零连续欠税计数。
 - `pay_wage_arrears` — 无参数：补发全部欠薪。每轮结束发工资时先补以前的欠薪再发本轮的，余额不够的部分记在 `state.economy.wageArrears`。**欠薪期间球员在比赛里所有属性减半（只发挥 50%）**，联机按开球前 30 分钟锁定时的状态算。余额必须够一次还清；下次发薪时余额够也会先自动补发。
 - `bid_free_agent` — `playerId`、`amount`：竞拍自由球员。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。第一个出价开始 **20 分钟**倒计时，**最后 2 分钟内**有人跟价则重置倒计时至 2 分钟；每次跟价至少加 5%，**全服竞拍免手续费（0%）**。领先出价占用余额，`market.auctions` 列出进行中的竞拍，`market.recentDeals` 为最近成交/流拍记录。

@@ -62,7 +62,7 @@ import { preserveStyleImprints } from './style-imprint-guard.ts'
 import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
-import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, evaluateClubFfp, executeFfpComplianceReset, ffpDeductionsForTable, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
+import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
 import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
@@ -2169,8 +2169,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             const gains = awardStyleImprintXp(game.roster, record, ownHome ? 'home' : 'away')
             if (gains.length) record.styleImprintGains = gains
           }
-          if ((sharedWorld.world.seasonIndex ?? game.season.index) >= FFP_START_SEASON) {
-            recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, game.roster, ownHome ? 'home' : 'away')
+          if (isFfpActive(sharedWorld.world.seasonIndex, game.season.tier)) {
+            recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, ownLocked.team.players, ownHome ? 'home' : 'away')
           }
           const unavailable = new Set(ownLocked.suspended)
           for (const [id, until] of Object.entries(ownLocked.injuries)) if (until > input.kickoffAt) unavailable.add(id)
@@ -6702,7 +6702,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const target = typeof body.targetLimit === 'number' && Number.isFinite(body.targetLimit) ? body.targetLimit : undefined
       const res = autoOptimizeFfpCards(account.game, target)
       if (res.changed > 0) syncAccountMutation(account, false)
-      await sendJson(res.ok ? 200 : 400, { ...res, revision: account.revision, game: publicGame(account) }, true)
+      await sendJson(res.ok ? 200 : 400, { ...res, ...(!res.ok ? { error: res.message } : {}), revision: account.revision, game: publicGame(account) }, true)
       return
     }
 
@@ -8888,7 +8888,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             }
           }
           const cardLock = account.game.ffp?.cardCapLocks?.[player.id]
-          if (cardLock && cardLock.untilRound > worldRound()) {
+          if (cardLock && isFfpActive(serverSeason(), account.game.season.tier) && cardLock.untilRound > ffpPlanningRound(account.game)) {
             const gk = player.positions.GK > 0
             if (caOf(player.attrs, gk) > cardLock.maxCa + 0.5) {
               player.attrs = known.attrs

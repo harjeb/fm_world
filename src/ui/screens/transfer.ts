@@ -38,7 +38,7 @@ import { SQUAD_LIMIT, aiTransferOffers, bestMarketValue, freeAgentAsking, saleCh
 import { worldTransferTeams, worldWageBill } from '../../game/world.ts'
 import { previewContractRenewal } from '../../game/wages.ts'
 import { boardEffectiveWageCap, isBoardBudgetActive, isBoardWageCapReplacedByFfp } from '../../game/board.ts'
-import { evaluateClubFfp } from '../../game/ffp.ts'
+import { previewGameFfp } from '../../game/ffp.ts'
 import { isLocalFreeAgentAvailable } from '../../game/free-market.ts'
 import { FREE_MARKET_REFRESH_LABEL } from '../../game/calendar.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
@@ -722,16 +722,7 @@ function boardBudgetStrip(): string {
   const totalAvail = Math.max(0, transferPool + economy.balance - committed)
   const wages = worldWageBill(game)
   if (isBoardWageCapReplacedByFfp(game)) {
-    const ffpEval = evaluateClubFfp({
-      players: game.roster,
-      tier: game.season.tier ?? 'division2',
-      seasonIndex: game.world?.seasonIndex ?? game.season.index,
-      round: game.season.round,
-      clubId: game.world?.clubs.find((club) => club.id === 'player')?.squadKey ?? 'player',
-      accountId: isOnlineMode() ? onlineState.user?.id : undefined,
-      ffp: game.ffp,
-      lineup: game.lineup,
-    })
+    const ffpEval = previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined)
     return `<div class="board-budget-strip">
       <span><small class="muted">可用转会预算（优先抵扣）</small><b class="num-text">${transferPool.toLocaleString()}</b><small class="muted">（含自有余额共可买 ${totalAvail.toLocaleString()}${committed > 0 ? ` · 竞拍占 ${committed.toLocaleString()}` : ''}）</small></span>
       <span><small class="muted">FFP 薪资帽（S5 统一接管）</small><b class="num-text ${ffpEval.tierLevel >= 3 ? 'down' : ''}">${ffpEval.totalCapHit.toLocaleString()} / ${ffpEval.capLimit.toLocaleString()}</b><small class="${ffpEval.tierLevel >= 2 ? 'down' : 'muted'}">（${ffpEval.tierLevel} 档 · 合同周薪 ${wages.toLocaleString()}/轮）</small></span>
