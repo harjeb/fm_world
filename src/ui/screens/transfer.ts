@@ -22,9 +22,11 @@ import {
   UNHAPPY_ENERGY_RATE,
   UNHAPPY_HOURS,
   antiFlipCapForPlayer,
+  type ReleaseAssessment,
   type SquadStatus,
 } from '../../game/transfer-rules.ts'
 import { isHighOffer, isPlayerNotForSale } from '../../game/transfers.ts'
+import { loanInRejectionReason, loanWindowError } from '../../game/transfer-contracts-loans.ts'
 import { offerOutCooldownRemaining, playerTransferStatusOf } from '../../game/transfer-selling.ts'
 import { BOSMAN_MIN_AGE, BOSMAN_OPEN_ROUND, currentInstallmentDebt, ensureTransferLedger, maxInstallmentDebt } from '../../game/transfer-negotiation.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../../game/market-valuation.ts'
@@ -231,6 +233,9 @@ function marketTab(): string {
           : `<button class="btn small ${isNotForSale ? 'warn' : 'ghost'}" data-action="toggle-not-for-sale" data-player="${esc(player.id)}" title="${isNotForSale ? '当前为非卖品，AI 不会报价；点击恢复可谈' : '点击设为非卖品，屏蔽 AI 报价'}">${isNotForSale ? `${icon('lock', 11)}非卖` : '可谈'}</button>`
     const actionDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(flipAudit.blockedReason) || !open || Boolean(game.activeMatch)
     const quickSellDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || !open || Boolean(game.activeMatch) || isFloorListed
+    const loanOutErr = loanWindowError(game)
+    const loanOutDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(loanOutErr) || Boolean(game.activeMatch)
+    const loanOutTitle = retiringBlocked ? retiringLockReason(player) : loanOutErr ?? ''
     return `<tr data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
       ${nameCell(player)}
@@ -241,7 +246,7 @@ function marketTab(): string {
       <td class="num actions-cell">
         <button class="btn small primary" data-action="offer-player-out" data-player="${esc(player.id)}" ${actionDisabled || coolLeft > 0 ? `disabled title="${esc(coolLeft > 0 ? `推荐冷却中（余 ${countdownText(coolLeft)}）` : listTitle)}"` : 'title="向全服 AI 推销，报价将出现在「收到的报价」"'}>推给 AI</button>
         <button class="btn small" data-action="quick-sell-player" data-player="${esc(player.id)}" ${quickSellDisabled ? `disabled title="${esc(isFloorListed ? '已挂 9 折保底，等待下一轮成交' : listTitle || '当前暂不可速卖')}"` : `title="按 9 折系统保底价 ${floorAsk.toLocaleString()} 快速挂牌，下一轮成交"`}>${isFloorListed ? '已挂9折' : '9折速卖'}</button>
-        <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || game.activeMatch ? `disabled${retiringBlocked ? ` title="${esc(retiringLockReason(player))}"` : ''}` : ''}>外租</button>
+        <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${loanOutDisabled ? `disabled${loanOutTitle ? ` title="${esc(loanOutTitle)}"` : ''}` : ''}>外租</button>
       </td>
     </tr>`
   }).join('')
@@ -481,7 +486,8 @@ function aiTab(): string {
   const isBosmanOk = (p: Pick<Player, 'age'> & { contract?: { expiresSeason?: number } }) => round >= BOSMAN_OPEN_ROUND && (p.age ?? 24) >= BOSMAN_MIN_AGE && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx
   const isExpiring = (p: { contract?: { expiresSeason?: number } }) => p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx + 1
   const hasClause = (p: { contract?: { releaseClause?: number; relegationReleaseClause?: number } }, tId: string, tClause?: number) => Boolean(tClause || p.contract?.releaseClause || (p.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(tId)))
-  const isLoanable = (p: Pick<Player, 'age'>, status: SquadStatus) => status === 'fringe' || (status === 'rotation' && (p.age ?? 24) <= 23)
+  const loanWindowErr = loanWindowError(game)
+  const isLoanable = (p: Pick<Player, 'name' | 'age'>, terms: ReleaseAssessment) => loanInRejectionReason({ player: p, terms }) === null
 
   const rows = all
     .filter((item) => (ui.aiBuyTeam === 'ALL' || item.team.id === ui.aiBuyTeam)
@@ -492,7 +498,7 @@ function aiTab(): string {
         || (filter === 'expiring' && isExpiring(item.player))
         || (filter === 'free-eligible' && isBosmanOk(item.player))
         || (filter === 'clause' && hasClause(item.player, item.team.id, item.terms.releaseClause))
-        || (filter === 'loanable' && isLoanable(item.player, item.terms.status)))
+        || (filter === 'loanable' && !loanWindowErr && !item.blocked && isLoanable(item.player, item.terms)))
       && (!search || [item.player.name, item.player.enName, item.player.country, item.team.name].some((value) => value?.toLowerCase().includes(search))))
     .sort((a, b) => {
       if (sortKey === 'asking') {
@@ -527,7 +533,7 @@ function aiTab(): string {
         ?? (player.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(team.id)
           ? player.contract.relegationReleaseClause
           : player.contract?.releaseClause))
-    const loanReady = !retiring && !blocked && isLoanable(player, terms.status)
+    const loanReady = !loanWindowErr && !retiring && !blocked && isLoanable(player, terms)
     const fireTag = terms.fireSale ? ` ${tag('FFP特惠', 'warn')}` : ''
     const expiryText = player.contract?.expiresSeason ? `S${player.contract.expiresSeason}到期` : ''
     const contractSub = [expiryText, relClause ? `解约金 ${relClause.toLocaleString()}` : ''].filter(Boolean).join(' · ')

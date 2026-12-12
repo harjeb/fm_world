@@ -124,6 +124,8 @@ export type ReleaseAssessment = {
   /** 俱乐部要价（身价 × (1 + 要求的溢价)，取整到千）；非卖品为 null。 */
   asking: number | null
   value: number
+  /** 两套阵容缺少该位置替代者（出售加溢价，非甩卖时拒绝纯租借）。 */
+  depthShortage?: boolean
   /** 是否进入 FFP / 清洗折价名单。 */
   fireSale?: boolean
   /** 若已知含解约金，记入评估以便直接触发突破非卖品限制。 */
@@ -133,16 +135,21 @@ export type ReleaseAssessment = {
   reasons: string[]
 }
 
+/** 转会窗口常开。 */
+export function transferWindowOpen(_game: Pick<GameState, 'season'>): boolean {
+  return true
+}
+
 export function ageBandOf(age: number): AgeBand {
   if (age <= YOUNG_MAX_AGE) return 'young'
   if (age >= VETERAN_MIN_AGE) return 'veteran'
   return 'prime'
 }
 
-/** 没有出场记录时按阵容角色估算：首发几乎踢满，替补偶尔上，名单外不上。 */
+/** 没有出场记录时按阵容角色估算：首发几乎踢满，比赛日替补算常规轮换，大名单外才是冷板凳。 */
 function estimatedShare(lineup: Pick<Lineup, 'starters' | 'bench'>, playerId: string): number {
   if (lineup.starters.some((starter) => starter.playerId === playerId)) return 0.92
-  if (lineup.bench.includes(playerId)) return 0.12
+  if (lineup.bench.includes(playerId)) return 0.20
   return 0
 }
 
@@ -303,6 +310,7 @@ export function assessRelease(input: {
     requiredPremium: required,
     asking,
     value,
+    ...(input.depthShortage ? { depthShortage: true } : {}),
     ...(input.fireSale ? { fireSale: true } : {}),
     ...(releaseClause ? { releaseClause } : {}),
     reasons,

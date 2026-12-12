@@ -3763,7 +3763,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 报价和预览只读；不复制整份全世界名单，成交时再单独克隆卖家。
     const validClubs = new Set(sharedWorld.world.clubs.map((club) => club.id))
     const aiTeams = Object.entries(sharedWorld.teams ?? {}).filter(([id]) => !sharedWorld.owners[id] && validClubs.has(id)).map(([, team]) => team)
-    return { ...account.game, aiTeams, appearances: sharedWorld.matchBook!.appearances }
+    return {
+      ...account.game,
+      aiTeams,
+      appearances: sharedWorld.matchBook!.appearances,
+      ...(sharedWorld.aiClubs ? { aiClubs: sharedWorld.aiClubs } : {}),
+    }
   }
 
   function transferOffers(account: Account) {

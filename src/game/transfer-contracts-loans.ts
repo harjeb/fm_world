@@ -26,9 +26,16 @@ import {
   BOSMAN_MIN_AGE,
   BOSMAN_OPEN_ROUND,
   MAX_BOSMAN_PRE_CONTRACTS_PER_SEASON,
+  aiTermsForTarget,
   ensureTransferLedger,
 } from './transfer-negotiation.ts'
-import { aiUntouchableIds, assessRelease, noteAIBuy } from './transfer-rules.ts'
+import {
+  YOUNG_STARTER_LOW_SHARE,
+  aiUntouchableIds,
+  noteAIBuy,
+  transferWindowOpen,
+  type ReleaseAssessment,
+} from './transfer-rules.ts'
 import { recordTransfer } from './transfer-news.ts'
 import { RENEWAL_WAGE_CAP, isPlayerAutoRenew, previewContractRenewal, wageForPlayer } from './wages.ts'
 import { youthTransferBlocked } from './youth.ts'
@@ -44,6 +51,49 @@ import type {
 
 export const MAX_LOAN_IN = 2
 export const MAX_LOAN_OUT = 3
+/** 每赛季开放租入 / 外租的截止轮次（覆盖夏窗与冬窗 R19–20 召回后的补租期，第 23 轮起关窗防赛季末临时租人）。 */
+export const LOAN_DEADLINE_ROUND = 22
+
+/** 校验当前是否处于允许租借的窗口期。 */
+export function loanWindowError(game: Pick<GameState, 'season'>): string | null {
+  if (!transferWindowOpen(game)) return '转会窗口已关闭'
+  if (game.season?.finished) return '赛季已结束，请在下一赛季再操作租借'
+  const round = game.season?.round ?? 1
+  if (round > LOAN_DEADLINE_ROUND) {
+    return `本季租借窗口已于第 ${LOAN_DEADLINE_ROUND} 轮关闭（第 1–${LOAN_DEADLINE_ROUND} 轮开放）`
+  }
+  return null
+}
+
+/** 统一判定一名 AI 球员是否满足租入条件（后端成交与前端雷达共用同一套口径）。 */
+export function loanInRejectionReason(input: {
+  player: Pick<Player, 'name' | 'age'>
+  teamName?: string
+  terms: Pick<ReleaseAssessment, 'status' | 'requiredPremium' | 'minutesShare' | 'depthShortage' | 'fireSale' | 'retiring' | 'reasons'>
+  mandatoryBuy?: boolean
+}): string | null {
+  const { player, teamName = '对方俱乐部', terms, mandatoryBuy = false } = input
+  const age = player.age ?? 24
+  if (terms.retiring) return terms.reasons[0] ?? `${player.name} 将在本赛季末退役，不可租借`
+  if (terms.requiredPremium === null) {
+    return `${player.name} 是 ${teamName} 的非卖品核心，对方拒绝外租`
+  }
+  if (terms.status === 'key') {
+    return `${player.name} 目前是 ${teamName} 的主力球员，对方不愿外租`
+  }
+  if (terms.status === 'rotation') {
+    if (age > 23 && !mandatoryBuy) {
+      return `${player.name} 是 ${teamName} 的成熟轮换，不附带强制买断对方不愿外租`
+    }
+    if (terms.minutesShare >= YOUNG_STARTER_LOW_SHARE && !mandatoryBuy && !terms.fireSale) {
+      return `${player.name} 近期在 ${teamName} 出场稳定，对方不愿外租`
+    }
+  }
+  if (terms.depthShortage && !terms.fireSale) {
+    return `${teamName} 在该位置阵容深度不足，暂不外租`
+  }
+  return null
+}
 
 /** 为全服 AI 球队所有缺合同的球员按确定性分布补齐真实合同年限与分层解约金。 */
 export function ensureAIClubContracts(
@@ -238,6 +288,8 @@ export function loanInFromAIClub(input: {
   const { game, team, player, wageShare, promisedRole, futureFee, mandatoryBuy, now = Date.now() } = input
   const fail = (error: string) => ({ ok: false, error })
   if (game.activeMatch) return fail('比赛进行中不能租借')
+  const windowErr = loanWindowError(game)
+  if (windowErr) return fail(windowErr)
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player, wageShare })
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
@@ -252,19 +304,11 @@ export function loanInFromAIClub(input: {
   if (game.roster.some(p => p.id === player.id)) return fail('该球员已在你的阵容中')
 
   const baseVal = basePlayerMarketValue(player)
-  const terms = assessRelease({
-    player,
-    lineup: team.lineup,
-    minutes: game.appearances?.[player.id],
-    value: baseVal,
-    depthShortage: false,
-    untouchable: aiUntouchableIds(team).has(player.id),
-    seasonIndex: seasonIdx,
-  })
+  const depth = analyzeAIDepth(team)
+  const terms = aiTermsForTarget(game, team, player, game.aiClubs?.[team.id], depth)
   const age = player.age ?? 24
-  if (terms.status === 'key' || (terms.status === 'rotation' && age > 23 && !mandatoryBuy)) {
-    return fail(`${player.name} 目前是 ${team.name} 的核心或成熟主力，对方不愿外租`)
-  }
+  const rejectReason = loanInRejectionReason({ player, teamName: team.name, terms, mandatoryBuy })
+  if (rejectReason) return fail(rejectReason)
 
   const loanFee = terms.status === 'fringe' && age <= 23 && promisedRole !== 'rotation'
     ? 0
@@ -280,6 +324,9 @@ export function loanInFromAIClub(input: {
 
   const rest = team.players.filter(p => p.id !== player.id)
   if (rest.length < MIN_SQUAD) return fail(`${team.name} 一线队人手不足，暂不外租`)
+  if (player.positions.GK > 0 && rest.filter(p => p.positions.GK > 0).length < 2) {
+    return fail(`${team.name} 门将人手不足，暂不外租`)
+  }
   const rep = repairLineup(rest, team.lineup)
   if (!validateLineup(rest, rep.lineup).valid) return fail(`${team.name} 放租后无法凑齐合法首发`)
 
@@ -347,6 +394,8 @@ export function offerLoanOutToAI(input: {
   const { game, playerId, clubs, now = Date.now(), recallAllowed = false } = input
   const fail = (error: string) => ({ ok: false, error })
   if (game.activeMatch) return fail('比赛进行中不能外租')
+  const windowErr = loanWindowError(game)
+  if (windowErr) return fail(windowErr)
   const player = game.roster.find(p => p.id === playerId)
   if (!player) return fail('球员不在阵容中')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
@@ -366,21 +415,42 @@ export function offerLoanOutToAI(input: {
   const rep = repairLineup(rest, game.lineup)
   if (!validateLineup(rest, rep.lineup).valid) return fail('外租后无法组成合法阵容')
 
-  // 优先匹配乙级 / 甲级缺位置的 AI 俱乐部
+  // 优先匹配缺位置、能负担分摊周薪且未陷入 FFP 3+ 档危机的 AI 俱乐部
   const pos = primaryPosition(player)
-  const sortedClubs = [...clubs]
-    .filter(c => c.team.players.length < 28 && !c.team.players.some(p => p.id === playerId))
-    .sort((a, b) => {
-      const aNeeds = a.team.players.filter(p => primaryPosition(p) === pos).length
-      const bNeeds = b.team.players.filter(p => primaryPosition(p) === pos).length
-      if (aNeeds !== bNeeds) return aNeeds - bNeeds
-      const tierScore = (t: TierId) => (t === 'division2' ? 0 : t === 'division1' ? 1 : 2)
-      return tierScore(a.tier) - tierScore(b.tier)
+  const age = player.age ?? 24
+  const fullWage = player.contract?.wage ?? wageForPlayer(player)
+  const playerBaseCa = caOf(player.baseAttrs ?? player.attrs, player.positions.GK > 0)
+  const shareForTier = (tier: TierId): 0.5 | 0.75 | 1.0 => (tier === 'champions' ? 1.0 : tier === 'division1' ? 0.75 : 0.5)
+  const candidates = clubs
+    .filter(c => {
+      if (c.team.players.length >= 28 || c.team.players.some(p => p.id === playerId)) return false
+      if (isFfpActive(seasonIdx, c.tier) && (c.state.ffp?.history.at(-1)?.tierLevel ?? 0) >= 3) return false
+      const share = shareForTier(c.tier)
+      const clubWage = Math.round(fullWage * share)
+      if ((c.state.economy?.balance ?? 0) < clubWage * 10) return false
+      return true
     })
-  const borrower = sortedClubs[0]
-  if (!borrower) return fail('全服暂未找到有合适名额接盘外租的 AI 俱乐部')
+    .map(c => {
+      const depth = analyzeAIDepth(c.team)
+      const improves = depth.improves(player)
+      const posCount = c.team.players.filter(p => primaryPosition(p) === pos).length
+      const cas = c.team.players
+        .map(p => caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0))
+        .sort((x, y) => x - y)
+      const medianCa = cas.length ? cas[Math.floor(cas.length / 2)] : 0
+      return { club: c, improves, posCount, medianCa }
+    })
+    .filter(item => age <= 23 || item.improves || item.posCount < 3 || playerBaseCa >= item.medianCa)
+    .sort((a, b) => {
+      if (a.improves !== b.improves) return a.improves ? -1 : 1
+      if (a.posCount !== b.posCount) return a.posCount - b.posCount
+      const tierScore = (t: TierId) => (t === 'division2' ? 0 : t === 'division1' ? 1 : 2)
+      return tierScore(a.club.tier) - tierScore(b.club.tier)
+    })
+  const borrower = candidates[0]?.club
+  if (!borrower) return fail('全服暂未找到有薪资预算且有位置需求接盘外租的 AI 俱乐部')
 
-  const wageShare: 0.5 | 0.75 | 1.0 = borrower.tier === 'champions' ? 1.0 : borrower.tier === 'division1' ? 0.75 : 0.5
+  const wageShare: 0.5 | 0.75 | 1.0 = shareForTier(borrower.tier)
   const baseVal = basePlayerMarketValue(player)
   const loanFee = recallAllowed
     ? 0
@@ -424,7 +494,6 @@ export function offerLoanOutToAI(input: {
     promisedRole: 'first-team',
     recallAllowed: canRecall,
   }
-  const fullWage = player.contract?.wage ?? wageForPlayer(player)
   loanedCopy.contract = {
     ...(player.contract?.releaseClause ? { releaseClause: player.contract.releaseClause } : {}),
     ...(player.contract?.relegationReleaseClause ? { relegationReleaseClause: player.contract.relegationReleaseClause } : {}),

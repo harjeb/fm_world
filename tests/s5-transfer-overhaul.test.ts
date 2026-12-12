@@ -8,7 +8,8 @@ import { economyOf } from '../src/game/economy.ts'
 import { AI_SQUAD_LIMIT } from '../src/game/ai-club.ts'
 import { NON_STAR_VALUE_SCALE, basePlayerMarketValue, playerMarketValue } from '../src/game/pricing.ts'
 import { aiAcquisitionCapValue, marketValuation } from '../src/game/market-valuation.ts'
-import { OFFER_OUT_COOLDOWN_MS, TRANSFER_SOLIDARITY_TAX_RATE, antiFlipCapForPlayer, applySolidarityTax } from '../src/game/transfer-rules.ts'
+import { analyzeAIDepth } from '../src/game/ai-depth.ts'
+import { OFFER_OUT_COOLDOWN_MS, TRANSFER_SOLIDARITY_TAX_RATE, aiUntouchableIds, antiFlipCapForPlayer, applySolidarityTax, assessRelease } from '../src/game/transfer-rules.ts'
 import { STYLE_IMPRINT_GOLD_XP, STYLE_IMPRINT_MAX_XP } from '../src/game/style-imprint.ts'
 import { negotiationDemands } from '../src/game/negotiation.ts'
 import { listPlayer, renewContract, settleMarket } from '../src/game/market.ts'
@@ -37,6 +38,7 @@ import {
   setPlayerTransferStatus,
 } from '../src/game/transfer-selling.ts'
 import {
+  LOAN_DEADLINE_ROUND,
   aiRenewContractsRound,
   ensureAIClubContracts,
   exerciseLoanBuyOption,
@@ -451,5 +453,111 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
       champPoached = moves.some(m => m.playerId === franchiseStar.id && m.buyerId === champBuyer.id)
     }
     expect(champPoached).toBe(true)
+  })
+
+  it('租借补漏洞：限制窗口期、替补席按轮换判定、拦截非卖品/高出场轮换/位置深度不足，并校验外租接盘预算与需求', () => {
+    const game = createWorldGame(612)
+    game.season.index = FFP_START_SEASON
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    game.season.round = 3
+    economyOf(game).balance = 50_000_000
+    const clubs = localMarketClubs(game)
+    const seller = clubs[0]
+    ensureAIClubContracts(clubs.map(c => c.team), clubs, game.season.index, game.seed)
+
+    // 1. 开季前 5 轮：比赛日替补席按轮换判定（不再误判为冷板凳），26 岁替补不带强制买断不可纯租
+    const benchId = seller.team.lineup.bench.find(id => {
+      const p = seller.team.players.find(x => x.id === id)
+      return p && p.positions.GK === 0
+    })!
+    const benchPlayer = seller.team.players.find(p => p.id === benchId)!
+    benchPlayer.age = 26
+    benchPlayer.starKey = undefined
+    benchPlayer.era = 'random'
+    const benchTerms = assessRelease({
+      player: benchPlayer,
+      lineup: seller.team.lineup,
+      value: basePlayerMarketValue(benchPlayer),
+      seasonIndex: game.season.index,
+    })
+    expect(benchTerms.status).toBe('rotation')
+    expect(loanInFromAIClub({ game, team: seller.team, player: benchPlayer, wageShare: 0.75, promisedRole: 'first-team' }).ok).toBe(false)
+
+    // 2. 非卖品保护：未满 24 岁的 AI 保护核心真实球星即使不在首发，也禁止被租入
+    for (const p of seller.team.players) {
+      p.age = 27
+      delete p.starKey
+      p.era = 'random'
+    }
+    const depth = analyzeAIDepth(seller.team)
+    const expendableId = [...depth.expendable].find(id => {
+      const p = seller.team.players.find(x => x.id === id)
+      return p && p.positions.GK === 0 && !seller.team.lineup.starters.some(s => s.playerId === id)
+    })!
+    const wonderkid = seller.team.players.find(p => p.id === expendableId)!
+    wonderkid.age = 21
+    wonderkid.starKey = 'protected_wonderkid_loan_test'
+    wonderkid.era = 'modern'
+    wonderkid.pa = 1400
+    wonderkid.contract = { clubId: seller.id, wage: 6000, expiresSeason: game.season.index + 3 }
+    expect(aiUntouchableIds(seller.team).has(wonderkid.id)).toBe(true)
+    const untouchableRes = loanInFromAIClub({ game, team: seller.team, player: wonderkid, wageShare: 0.75, promisedRole: 'first-team' })
+    expect(untouchableRes.ok).toBe(false)
+    expect(untouchableRes.error).toContain('非卖品')
+
+    // 3. 年轻轮换近期出场稳定（>=35%）不愿纯租，除非对方处于 FFP 甩卖
+    wonderkid.starKey = undefined
+    wonderkid.era = 'random'
+    game.appearances = { ...(game.appearances ?? {}), [wonderkid.id]: Array(20).fill(40) }
+    const activeRotRes = loanInFromAIClub({ game, team: seller.team, player: wonderkid, wageShare: 0.75, promisedRole: 'first-team' })
+    expect(activeRotRes.ok).toBe(false)
+    expect(activeRotRes.error).toContain('出场稳定')
+
+    // 4. 位置深度不足：不在 expendable 的非主力球员（非 FFP 甩卖时）拒租
+    const nonExpendable = seller.team.players.find(p =>
+      p.positions.GK === 0
+      && !seller.team.lineup.starters.some(s => s.playerId === p.id)
+      && !depth.expendable.has(p.id),
+    )
+    if (nonExpendable) {
+      nonExpendable.age = 20
+      const depthRes = loanInFromAIClub({ game, team: seller.team, player: nonExpendable, wageShare: 0.75, promisedRole: 'first-team' })
+      expect(depthRes.ok).toBe(false)
+      expect(depthRes.error).toContain('阵容深度不足')
+    }
+
+    // 5. 窗口期校验：超过第 22 轮或赛季已结束禁止租入与外租
+    delete game.appearances[wonderkid.id]
+    game.season.round = LOAN_DEADLINE_ROUND + 1
+    const closedIn = loanInFromAIClub({ game, team: seller.team, player: wonderkid, wageShare: 0.75, promisedRole: 'first-team' })
+    expect(closedIn.ok).toBe(false)
+    expect(closedIn.error).toContain('租借窗口')
+
+    const ownCandidate = game.roster.find(p => p.positions.GK === 0 && !p.youthOrigin && !game.lineup.starters.some(s => s.playerId === p.id))!
+    const closedOut = offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs, now: 100_000 })
+    expect(closedOut.ok).toBe(false)
+    expect(closedOut.error).toContain('租借窗口')
+
+    game.season.round = 10
+    game.season.finished = true
+    expect(loanInFromAIClub({ game, team: seller.team, player: wonderkid, wageShare: 0.75, promisedRole: 'first-team' }).ok).toBe(false)
+    expect(offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs, now: 100_000 }).ok).toBe(false)
+
+    // 6. 外租接盘校验：破产或 FFP 3 档危机 AI 不强行接盘，健康且有需求的 AI 正常接盘
+    game.season.finished = false
+    ownCandidate.age = 21
+    ownCandidate.contract = { clubId: 'player', wage: 10_000, expiresSeason: game.season.index + 2 }
+    const brokeClub = structuredClone(clubs[1])
+    brokeClub.state.economy.balance = 1000
+    expect(offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs: [brokeClub], now: 100_000 }).ok).toBe(false)
+
+    const crisisClub = structuredClone(clubs[1])
+    crisisClub.tier = 'champions'
+    crisisClub.state.economy.balance = 50_000_000
+    crisisClub.state.ffp = { history: [{ seasonIndex: game.season.index, tierLevel: 3, excessRatio: 0.25, luxuryTax: 0 }] as never }
+    expect(offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs: [crisisClub], now: 100_000 }).ok).toBe(false)
+
+    // 恢复合规条件：窗口内、位置冗余、非核心的 21 岁冷板凳/低出场球员可正常租入
+    expect(loanInFromAIClub({ game, team: seller.team, player: wonderkid, wageShare: 0.75, promisedRole: 'first-team' }).ok).toBe(true)
   })
 })

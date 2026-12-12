@@ -8,7 +8,8 @@ import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { marketValuation, stampValuationSince, type MarketValueGame } from './market-valuation.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
 import { AI_MIN_SQUAD, FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
-import { aiUntouchableIds, antiFlipCapForPlayer, assessRelease, releaseChance, releaseRoll, type ReleaseAssessment } from './transfer-rules.ts'
+import { aiUntouchableIds, antiFlipCapForPlayer, assessRelease, releaseChance, releaseRoll, transferWindowOpen, type ReleaseAssessment } from './transfer-rules.ts'
+export { transferWindowOpen } from './transfer-rules.ts'
 import { aiTermsForTarget } from './transfer-negotiation.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
@@ -81,11 +82,6 @@ const validBalance = (balance: number) => Number.isSafeInteger(balance) && balan
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
 /** 一线队人数上限（11 人制：25 人名单再留 5 个签人的空位）。 */
 export const SQUAD_LIMIT = 30
-
-/** 转会窗口常开。 */
-export function transferWindowOpen(_game: GameState): boolean {
-  return true
-}
 
 function assignContract(game: GameState, player: Player, answers?: NegotiationAnswers): void {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
