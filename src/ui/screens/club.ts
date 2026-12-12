@@ -1,7 +1,7 @@
 import { GAME_RULES } from '../../game/pes/spec.ts'
 import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { renderKitStudio } from '../kit-studio.ts'
-import type { BoardAmbition, BoardEvaluation, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
+import type { BoardAmbition, BoardEvaluation, BoardFocus, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { lineupRating } from '../../game/club-rating.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
@@ -48,6 +48,8 @@ import {
   BOARD_CUP_LABELS,
   BOARD_CUP_STAGE_LABELS,
   BOARD_CUP_STAGE_RANK,
+  BOARD_FOCUS_META,
+  BOARD_FOCUS_ORDER,
   BOARD_GRADE_META,
   BOARD_WAGE_SLIDER_ROUNDS,
   ambitiousLockReason,
@@ -55,12 +57,14 @@ import {
   boardEffectiveWageCap,
   boardSliderBounds,
   canSwitchCurrentBoardAmbition,
+  effectiveCrossCupBonus,
   ensureBoard,
   evaluateClubCupStage,
   isBoardBudgetActive,
   isBoardTrustCrisis,
   isBoardWageCapReplacedByFfp,
   refreshOffseasonBoardPreview,
+  resolveBoardFocus,
   syncBoardLockState,
 } from '../../game/board.ts'
 import { MAIN_ATTR_SCALE } from '../../game/scale.ts'
@@ -244,6 +248,30 @@ function boardConfidenceLabel(confidence: number): { text: string; tone: string 
   return { text: '信任危机', tone: 'bad' }
 }
 
+function boardFocusSelector(
+  selected: BoardFocus,
+  scope: 'offseason' | 'current',
+  disabled: boolean,
+  tier?: TierId,
+): string {
+  return `<div class="board-focus-box">
+    <div class="board-focus-head">
+      <b>考核重心（调整联赛 / 杯赛评分比重）</b>
+      <span class="muted small">不改变预算与工资帽，与目标档位同步在第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后锁定</span>
+    </div>
+    <div class="board-focus-grid">
+      ${BOARD_FOCUS_ORDER.map((focus) => {
+        const meta = BOARD_FOCUS_META[focus]
+        const active = focus === selected
+        return `<button type="button" class="board-focus-card ${active ? 'selected' : ''}" data-action="board-choose-focus" data-focus="${focus}" data-scope="${scope}" ${tier ? `data-tier="${tier}"` : ''} aria-pressed="${active}" ${disabled || active ? 'disabled' : ''}>
+          <div class="board-focus-card-head"><b>${esc(meta.label)}</b>${tag(meta.shortLabel, active ? 'gold' : '')}</div>
+          <small class="muted">${esc(meta.tagline)}</small>
+        </button>`
+      }).join('')}
+    </div>
+  </div>`
+}
+
 function boardOptionCard(
   option: BoardGoalOption,
   selected: boolean,
@@ -331,7 +359,7 @@ function boardTab(): string {
       </div>
     </div>
     ${statusBanner}
-    <p class="hint">每赛季开启时由董事会分别拨付「独立转会预算」与「独立设施预算」，均与俱乐部自有余额互不冲突：买人优先抵扣转会预算、升级设施优先抵扣设施预算，预算用完后仍可直接用余额支付。${ffpUnified ? '商业收入和目标档位不改变 FFP 软帽。' : '每轮工资帽严格生效，超帽无法签人。'}未达标会影响信任度和下季预算；信任度 &lt; ${BOARD_AMBITIOUS_MIN_CONFIDENCE} 或上季 C/D 级时锁定「野心档」，信任危机（&lt; ${BOARD_CRISIS_CONFIDENCE}）将停发全部独立转会与设施预算。</p>
+    <p class="hint">每赛季开启时由董事会分别拨付「独立转会预算」与「独立设施预算」，均与俱乐部自有余额互不冲突：买人优先抵扣转会预算、升级设施优先抵扣设施预算，预算用完后仍可直接用余额支付。${ffpUnified ? '商业收入和目标档位不改变 FFP 软帽。' : '每轮工资帽严格生效，超帽无法签人。'}星联杯成绩作为额外荣誉加分计入赛季末考核（仅加分不扣分，跨级下克上加分更高）。未达标会影响信任度和下季预算；信任度 &lt; ${BOARD_AMBITIOUS_MIN_CONFIDENCE} 或上季 C/D 级时锁定「野心档」，信任危机（&lt; ${BOARD_CRISIS_CONFIDENCE}）将停发全部独立转会与设施预算。</p>
   `)
 
   let currentSection = ''
@@ -343,6 +371,12 @@ function boardTab(): string {
     const clubIds = ['player', ...(squadKey ? [squadKey] : [])]
     const cupStatus = evaluateClubCupStage(game.world?.seasonCups, clubIds, m.cupId)
     const cupOnTrack = BOARD_CUP_STAGE_RANK[cupStatus.stage] >= BOARD_CUP_STAGE_RANK[m.cupTarget]
+    const currentFocus = resolveBoardFocus(m.focus)
+    const focusMeta = BOARD_FOCUS_META[currentFocus]
+    const leagueWeightPct = Math.round(focusMeta.leagueWeight * 100)
+    const cupWeightPct = Math.round(focusMeta.cupWeight * 100)
+    const crossStatus = evaluateClubCupStage(game.world?.seasonCups, clubIds, 'cross')
+    const crossBonus = crossStatus.cupPresent ? effectiveCrossCupBonus(m.tier, crossStatus.stage, currentFocus) : 0
 
     const committed = isOnlineMode() ? committedFunds(marketState.auctions, onlineState.user?.id ?? '') : 0
     const ffpEval = ffpUnified ? previewGameFfp(game, isOnlineMode() ? onlineState.user?.id : undefined) : null
@@ -388,18 +422,24 @@ function boardTab(): string {
         ${panel(`第 ${m.seasonIndex} 赛季董事会目标`, `
           <div class="board-targets">
             <div class="board-target-item">
-              <span class="muted small">联赛目标（权重 ${cupOptional ? '100%' : '70%'}）</span>
+              <span class="muted small">联赛目标（权重 ${cupOptional ? '100%' : `${leagueWeightPct}%`}）</span>
               <b>${esc(worldTierLabel(m.tier))} · 前 ${m.leagueTarget} 名</b>
               <span class="small ${currentRank ? (leagueOnTrack ? 'up' : 'down') : 'muted'}">${currentRank ? `当前第 ${currentRank} 名 · ${leagueOnTrack ? '达标区间' : '暂未达标'}` : '开赛后统计'}</span>
             </div>
             <div class="board-target-item">
-              <span class="muted small">${esc(BOARD_CUP_LABELS[m.cupId])}目标（${cupOptional ? '无硬性要求 · 额外加分' : '权重 30%'}）</span>
+              <span class="muted small">${esc(BOARD_CUP_LABELS[m.cupId])}目标（${cupOptional ? `无硬性要求 · 额外加分${focusMeta.cupBonusMul !== 1 ? ` ×${focusMeta.cupBonusMul.toFixed(2)}` : ''}` : `权重 ${cupWeightPct}%`}）</span>
               <b>${esc(BOARD_CUP_STAGE_LABELS[m.cupTarget])}</b>
               <span class="small ${cupProgressTone}">${cupStatus.cupPresent ? `当前进度：${esc(BOARD_CUP_ACTUAL_STAGE_LABELS[cupStatus.stage])}` : '第 6 轮后按排名抽签产生'}</span>
+            </div>
+            <div class="board-target-item">
+              <span class="muted small">星联杯（荣誉加分${focusMeta.cupBonusMul !== 1 ? ` ×${focusMeta.cupBonusMul.toFixed(2)}` : ''} · 不扣分）</span>
+              <b>${crossStatus.cupPresent ? esc(BOARD_CUP_ACTUAL_STAGE_LABELS[crossStatus.stage]) : '第 6 轮产生 32 强'}</b>
+              <span class="small ${crossBonus > 0 ? 'up' : 'muted'}">${crossStatus.cupPresent ? (crossBonus > 0 ? `当前评分加成 +${Math.round(crossBonus * 100)} 分` : crossStatus.stage === 'qualified' ? '小组出线起计入荣誉加分' : '未参赛不扣分') : '跨级晋级/夺冠可大幅提振总评'}</span>
             </div>
           </div>
           <div class="board-meta-strip">
             <span>档位：<b>${esc(ambitionLabel)}</b> ${m.locked ? tag('已锁定', '') : tag(`第 ${BOARD_CHOICE_MAX_ROUND} 轮结束前可调`, 'gold')}</span>
+            <span>考核重心：<b>${esc(focusMeta.label)}（${esc(focusMeta.shortLabel)}）</b></span>
             <span>赛季初战力：<b>RANK ${liveRankScore.toLocaleString()} · 第 ${m.powerRank} / ${m.totalClubs}</b></span>
             <span>达标 / 超额奖金：<b class="num-text">${m.meetBonus.toLocaleString()} / ${m.exceedBonus.toLocaleString()}</b></span>
           </div>
@@ -464,10 +504,11 @@ function boardTab(): string {
       </div>
       ${canSwitch ? panel(`开季目标确认与档位切换（第 ${game.season.round} / ${BOARD_CHOICE_MAX_ROUND} 轮可调）`, `
         ${shiftedBanner}
-        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算${ffpUnified ? '' : '与工资帽'}，不影响俱乐部自有余额），第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
+        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算${ffpUnified ? '' : '与工资帽'}，不影响俱乐部自有余额）与联赛/杯赛考核重心，第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
+        ${boardFocusSelector(currentFocus, 'current', false)}
         <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null, ffpUnified)).join('')}</div>
         <div class="board-lock-row">
-          <button class="btn small ghost" data-action="board-choose" data-ambition="${m.ambition}" data-scope="current" data-lock="1">确认并立即锁定「${esc(ambitionLabel)}」</button>
+          <button class="btn small ghost" data-action="board-choose" data-ambition="${m.ambition}" data-scope="current" data-lock="1">确认并立即锁定「${esc(ambitionLabel)} · ${esc(focusMeta.label)}」</button>
         </div>
       `) : ''}
     `
@@ -501,29 +542,37 @@ function boardTab(): string {
       const stayShort = isD1Playoff ? '留精英' : '留先锋'
       const pickedPromo: BoardAmbition = board.pendingChoicesByTier?.[promoTier] ?? 'expected'
       const pickedStay: BoardAmbition = board.pendingChoicesByTier?.[stayTier] ?? 'expected'
+      const pickedPromoFocus: BoardFocus = resolveBoardFocus(board.pendingFocusByTier?.[promoTier])
+      const pickedStayFocus: BoardFocus = resolveBoardFocus(board.pendingFocusByTier?.[stayTier])
       const hasPromoPicked = !!board.pendingChoicesByTier?.[promoTier]
       const hasStayPicked = !!board.pendingChoicesByTier?.[stayTier]
+      const hasPromoAnyPicked = hasPromoPicked || !!board.pendingFocusByTier?.[promoTier]
+      const hasStayAnyPicked = hasStayPicked || !!board.pendingFocusByTier?.[stayTier]
       offseasonSection = panel(`休赛期通知 · ${eventName}激战中，请分别为「升级 / 留级」各预选一套第 ${prev.nextSeasonIndex} 赛季方案`, `
         <div class="banner gold">
           ${icon('clock', 16)}
           <b>正在争夺升级席位 · 支持双情景提前预选（换季自动匹配真实级别）</b>
-          <span>当前 RANK ${prevRankScore.toLocaleString()} · ${promoShort}预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '（默认）'} · ${stayShort}预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '（默认）'}</span>
+          <span>当前 RANK ${prevRankScore.toLocaleString()} · ${promoShort}预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}/${esc(BOARD_FOCUS_META[pickedPromoFocus].label)}</b>${hasPromoAnyPicked ? '' : '（默认）'} · ${stayShort}预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}/${esc(BOARD_FOCUS_META[pickedStayFocus].label)}</b>${hasStayAnyPicked ? '' : '（默认）'}</span>
         </div>
-        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 升级：${wagePolicy(promoTier)} · 留级：${wagePolicy(stayTier)}。现在就能把「升入${promoLabel.slice(0, 2)}」和「留在${stayLabel.slice(0, 2)}」两套意向都选好，换季时系统自动按${eventName}最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
+        <p class="hint">三档目标按本队当前 RANK 在目标级别中的战力排位动态生成 · 预算系数 ${budgetText} · 升级：${wagePolicy(promoTier)} · 留级：${wagePolicy(stayTier)}。现在就能把「升入${promoLabel.slice(0, 2)}」和「留在${stayLabel.slice(0, 2)}」两套意向（含联赛/杯赛考核重心）都选好，换季时系统自动按${eventName}最终结果生效对应那一套；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可调整。</p>
         ${prev.promotionOptions?.length ? `<h4 class="board-scenario-title">${tag('情景一', 'good')} 若${eventName}成功升入「${promoLabel}」${prev.promotionPowerRank ? `（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.promotionPowerRank}/${prev.promotionTotalClubs ?? 20}）` : ''}· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedPromo].label)}</b>${hasPromoPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        ${boardFocusSelector(pickedPromoFocus, 'offseason', false, promoTier)}
         <div class="board-options">${prev.promotionOptions.map((opt) => boardOptionCard(opt, opt.ambition === pickedPromo, 'offseason', false, promoTier, opt.ambition === 'ambitious' ? prevLock : null, isFfpActive(prev.nextSeasonIndex, promoTier))).join('')}</div>` : ''}
         <h4 class="board-scenario-title">${tag('情景二', 'info')} 若${eventName}未出线留在「${stayLabel}」（RANK ${prevRankScore.toLocaleString()} · 战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 当前预选：<b>${esc(BOARD_AMBITION_META[pickedStay].label)}</b>${hasStayPicked ? '' : '<small class="muted">（默认）</small>'}</h4>
+        ${boardFocusSelector(pickedStayFocus, 'offseason', false, stayTier)}
         <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === pickedStay, 'offseason', false, stayTier, opt.ambition === 'ambitious' ? prevLock : null, isFfpActive(prev.nextSeasonIndex, stayTier))).join('')}</div>
       `)
     } else {
       const picked: BoardAmbition = board.pendingChoicesByTier?.[prev.projectedTier] ?? board.pendingChoice ?? 'expected'
+      const pickedFocus: BoardFocus = resolveBoardFocus(board.pendingFocusByTier?.[prev.projectedTier] ?? board.pendingFocus)
       offseasonSection = panel(`休赛期通知 · 第 ${prev.nextSeasonIndex} 赛季董事会目标与预算预选`, `
         <div class="banner ${prev.inTrustCrisis ? 'bad' : 'good'}">
           ${icon('star', 16)}
           <b>下赛季级别已确认：${esc(worldTierLabel(prev.projectedTier))}</b>
-          <span>当前 RANK ${prevRankScore.toLocaleString()}（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 预算系数 ${budgetText} · ${wagePolicy(prev.projectedTier)} · 当前预选：<b>${esc(BOARD_AMBITION_META[picked].label)}</b></span>
+          <span>当前 RANK ${prevRankScore.toLocaleString()}（战力预估第 ${prev.powerRank}/${prev.totalClubs}）· 预算系数 ${budgetText} · ${wagePolicy(prev.projectedTier)} · 当前预选：<b>${esc(BOARD_AMBITION_META[picked].label)} · ${esc(BOARD_FOCUS_META[pickedFocus].label)}</b></span>
         </div>
-        <p class="hint">三档目标按本队当前 RANK 在本分区的战力排位动态生成；休赛期可随时更改预选档位，换季开启第 ${prev.nextSeasonIndex} 赛季时自动按所选档位发放独立转会预算与设施预算（未选默认「基准档」）；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可最后调整一次。</p>
+        <p class="hint">三档目标按本队当前 RANK 在本分区的战力排位动态生成；休赛期可随时更改预选档位与联赛/杯赛考核重心，换季开启第 ${prev.nextSeasonIndex} 赛季时自动按所选方案生效（未选默认「基准档 · 均衡考核」）；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内仍可最后调整一次。</p>
+        ${boardFocusSelector(pickedFocus, 'offseason', false, prev.projectedTier)}
         <div class="board-options">${prev.options.map((opt) => boardOptionCard(opt, opt.ambition === picked, 'offseason', false, prev.projectedTier, opt.ambition === 'ambitious' ? prevLock : null, isFfpActive(prev.nextSeasonIndex, prev.projectedTier))).join('')}</div>
       `)
     }
@@ -542,9 +591,9 @@ function boardTab(): string {
     return `<tr>
       <td class="strong">第 ${entry.seasonIndex} 赛季</td>
       <td>${esc(worldTierLabel(entry.tier))}</td>
-      <td>${esc(BOARD_AMBITION_META[entry.ambition].label)}</td>
+      <td>${esc(BOARD_AMBITION_META[entry.ambition].label)}${entry.focus && entry.focus !== 'balanced' ? `<br><small class="muted">${esc(BOARD_FOCUS_META[entry.focus].label)}</small>` : ''}</td>
       <td class="num">前 ${entry.leagueTarget} / <b>第 ${entry.leagueActual}</b></td>
-      <td>${esc(BOARD_CUP_LABELS[entry.cupId])} ${esc(BOARD_CUP_STAGE_LABELS[entry.cupTarget])} / <b>${esc(BOARD_CUP_ACTUAL_STAGE_LABELS[entry.cupActual])}</b></td>
+      <td>${esc(BOARD_CUP_LABELS[entry.cupId])} ${esc(BOARD_CUP_STAGE_LABELS[entry.cupTarget])} / <b>${esc(BOARD_CUP_ACTUAL_STAGE_LABELS[entry.cupActual])}</b>${entry.crossCupActual && entry.crossCupActual !== 'none' ? `<br><small class="muted">星联杯 <b>${esc(BOARD_CUP_ACTUAL_STAGE_LABELS[entry.crossCupActual])}</b>${entry.crossCupBonus && entry.crossCupBonus > 0 ? ` <span class="up">(+${Math.round(entry.crossCupBonus * 100)}分)</span>` : ''}</small>` : ''}</td>
       <td>${tag(grade.label, grade.tone)}</td>
       <td class="num ${delta >= 0 ? 'up' : 'down'}">${entry.confidenceBefore} → ${entry.confidenceAfter} (${delta >= 0 ? '+' : ''}${delta})</td>
       <td class="num">${entry.bonusPaid > 0 ? `+${entry.bonusPaid.toLocaleString()}` : '<span class="muted">—</span>'}</td>

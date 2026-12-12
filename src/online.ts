@@ -2381,14 +2381,27 @@ export async function claimAchievementOnline(id?: string): Promise<Extract<Achie
 
 export async function chooseBoardAmbitionOnline(
   ambition: import('./game/types.ts').BoardAmbition,
-  options: { scope?: 'offseason' | 'current'; tier?: import('./game/types.ts').TierId; lock?: boolean } = {},
+  options: { scope?: 'offseason' | 'current'; tier?: import('./game/types.ts').TierId; focus?: import('./game/types.ts').BoardFocus; lock?: boolean } = {},
 ): Promise<GameState> {
   return protectedGameAction('/api/board/choose', () => ({
     baseRevision: onlineState.revision,
     ambition,
     ...(options.scope ? { scope: options.scope } : {}),
     ...(options.tier ? { tier: options.tier } : {}),
+    ...(options.focus ? { focus: options.focus } : {}),
     ...(options.lock ? { lock: true } : {}),
+  }))
+}
+
+export async function chooseBoardFocusOnline(
+  focus: import('./game/types.ts').BoardFocus,
+  options: { scope?: 'offseason' | 'current'; tier?: import('./game/types.ts').TierId } = {},
+): Promise<GameState> {
+  return protectedGameAction('/api/board/choose', () => ({
+    baseRevision: onlineState.revision,
+    focus,
+    ...(options.scope ? { scope: options.scope } : {}),
+    ...(options.tier ? { tier: options.tier } : {}),
   }))
 }
 

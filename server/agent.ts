@@ -2,6 +2,7 @@ import type { ActiveMatchSave, AITeam, AttrKey, DetailedPosition, EventDef, Form
 import type { MatchPlayerState, MatchState } from '../src/game/match/types.ts'
 import {
   BOARD_CHOICE_MAX_ROUND,
+  BOARD_FOCUS_META,
   BOARD_WAGE_SLIDER_ROUNDS,
   adjustBoardBudgetSlider,
   ambitiousLockReason,
@@ -10,15 +11,20 @@ import {
   boardSliderBounds,
   canSwitchCurrentBoardAmbition,
   chooseBoardAmbition,
+  chooseBoardFocus,
+  effectiveCrossCupBonus,
   ensureBoard,
+  evaluateClubCupStage,
   isAmbitiousAllowed,
   isBoardAmbition,
   isBoardBudgetActive,
+  isBoardFocus,
   isBoardTier,
   isBoardTrustCrisis,
   isBoardWageCapReplacedByFfp,
   refreshOffseasonBoardPreview,
   requestExtraTransferBudget,
+  resolveBoardFocus,
   syncBoardLockState,
 } from '../src/game/board.ts'
 import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
@@ -1103,6 +1109,19 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       const effectiveWageCap = boardEffectiveWageCap(game)
       const commercialWageBonus = isBoardWageCapReplacedByFfp(game) ? 0 : boardCommercialWageBonus(economy)
       const currentWageBill = worldWageBill(game)
+      const boardClubIds = [...new Set([
+        'player',
+        ...(options.clubId?.() ? [options.clubId()!] : []),
+        ...(game.world?.clubs.find((c) => c.id === 'player')?.squadKey ? [game.world.clubs.find((c) => c.id === 'player')!.squadKey!] : []),
+      ])]
+      const crossCupStatus = active && board.current
+        ? evaluateClubCupStage(game.world?.seasonCups, boardClubIds, 'cross')
+        : null
+      const currentFocus = active && board.current ? resolveBoardFocus(board.current.focus) : 'balanced'
+      const currentFocusMeta = BOARD_FOCUS_META[currentFocus]
+      const crossCupBonus = active && board.current && crossCupStatus?.cupPresent
+        ? effectiveCrossCupBonus(board.current.tier, crossCupStatus.stage, currentFocus)
+        : 0
       return {
         confidence: board.confidence,
         lastGrade: board.lastGrade ?? null,
@@ -1116,14 +1135,22 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         wageCapUnifiedToFfp: isBoardWageCapReplacedByFfp(game),
         pendingChoice: board.pendingChoice ?? null,
         pendingChoicesByTier: board.pendingChoicesByTier ?? null,
+        pendingFocus: board.pendingFocus ?? null,
+        pendingFocusByTier: board.pendingFocusByTier ?? null,
         extraBudgetUsed: game.boardExtraBudgetSeason === (game.world?.seasonIndex ?? game.season.index),
         current: active && board.current ? {
           ...board.current,
+          focus: currentFocus,
+          leagueWeight: currentFocusMeta.leagueWeight,
+          cupWeight: currentFocusMeta.cupWeight,
+          cupBonusMultiplier: currentFocusMeta.cupBonusMul,
           effectiveWageCap,
           commercialWageBonus,
           currentWageBill,
           wageHeadroom: effectiveWageCap === null ? null : effectiveWageCap - currentWageBill,
           sliderBounds: boardSliderBounds(game, committed),
+          crossCupStage: crossCupStatus?.stage ?? 'none',
+          crossCupBonus,
         } : null,
         offseasonPreview: board.offseasonPreview ?? null,
         history: board.history,
@@ -1884,6 +1911,8 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'board_choose_ambition': {
       const ambition = body.ambition
       if (!isBoardAmbition(ambition)) return { ok: false, error: 'ambition 只能是 safe / expected / ambitious' }
+      const focus = isBoardFocus(body.focus) ? body.focus : undefined
+      if (body.focus !== undefined && !focus) return { ok: false, error: 'focus 只能是 balanced / league / cup' }
       const scope = body.scope === 'offseason' || body.scope === 'current' ? body.scope : undefined
       if (body.scope !== undefined && !scope) return { ok: false, error: 'scope 只能是 offseason 或 current' }
       const tier = isBoardTier(body.tier) ? body.tier : undefined
@@ -1892,8 +1921,25 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const result = chooseBoardAmbition(game, ambition, {
         ...(scope ? { scope } : {}),
         ...(tier ? { tier } : {}),
+        ...(focus ? { focus } : {}),
         ...(body.lock === true ? { lock: true } : {}),
         committedAuctions: options.committedAuctions?.() ?? 0,
+        clubId: options.clubId?.(),
+        teamsById: options.teamsById?.(),
+        ratingsById: options.ratingsById?.(),
+      })
+      return result.ok ? { ok: true, result: { ok: true, board: game.board } } : result
+    }
+    case 'board_choose_focus': {
+      const focus = body.focus
+      if (!isBoardFocus(focus)) return { ok: false, error: 'focus 只能是 balanced / league / cup' }
+      const scope = body.scope === 'offseason' || body.scope === 'current' ? body.scope : undefined
+      if (body.scope !== undefined && !scope) return { ok: false, error: 'scope 只能是 offseason 或 current' }
+      const tier = isBoardTier(body.tier) ? body.tier : undefined
+      if (body.tier !== undefined && !tier) return { ok: false, error: 'tier 只能是 division2 / division1 / champions' }
+      const result = chooseBoardFocus(game, focus, {
+        ...(scope ? { scope } : {}),
+        ...(tier ? { tier } : {}),
         clubId: options.clubId?.(),
         teamsById: options.teamsById?.(),
         ratingsById: options.ratingsById?.(),

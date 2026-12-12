@@ -200,12 +200,19 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     facilityId: z.enum(['stadium', 'academy', 'medical', 'shop', 'sponsor', 'psychology', 'tactics', 'analytics', 'weather']),
   }, (args) => action('upgrade_facility', args))
 
-  register('board_choose_ambition', '选择董事会赛季目标档位', '休赛期预选下赛季目标档位（safe 稳妥 / expected 基准 / ambitious 野心；升级杯未决时可传 tier 分别为 division1 与 division2 各预选一套），或在开季第 1–6 轮切换/确认本赛季目标档位（按新旧档位差额调整转会预算、设施预算、工资帽与余额；第 7 轮起自动锁定）。', {
+  register('board_choose_ambition', '选择董事会赛季目标档位', '休赛期预选下赛季目标档位（safe 稳妥 / expected 基准 / ambitious 野心；升级杯未决时可传 tier 分别为 division1 与 division2 各预选一套），或在开季第 1–6 轮切换/确认本赛季目标档位（按新旧档位差额调整转会预算、设施预算、工资帽与余额；第 7 轮起自动锁定）。也可同时传 focus 设定联赛/杯赛考核重心。', {
     ambition: z.enum(['safe', 'expected', 'ambitious']),
+    focus: z.enum(['balanced', 'league', 'cup']).optional().describe('可选：同时设置考核重心（balanced 均衡 70/30、league 联赛优先 85/15、cup 杯赛优先 50/50）'),
     scope: z.enum(['offseason', 'current']).optional().describe('可选：休赛期预选传 offseason，开季第 1–6 轮调整传 current；省略时按赛季是否结束自动判断'),
     tier: z.enum(['division2', 'division1', 'champions']).optional().describe('可选：升级杯进行中级别未确定时，指定为 division1（若升级）或 division2（若留级）分别预选'),
     lock: z.boolean().optional().describe('开季第 1–6 轮时传 true 可提前锁定当前档位'),
   }, (args) => action('board_choose_ambition', args))
+
+  register('board_choose_focus', '选择董事会考核重心（联赛优先/均衡/杯赛优先）', '在休赛期或开季第 1–6 轮设置本赛季/下赛季董事会考核比重：balanced 均衡（联赛 70% / 本级杯赛 30% / 星联杯 ×1.00）、league 联赛优先（联赛 85% / 本级杯赛 15% / 星联杯 ×0.80）、cup 杯赛优先（联赛 50% / 本级杯赛 50% / 星联杯 ×1.25）。第 7 轮起或手动锁档后自动锁定，不改变预算额度。', {
+    focus: z.enum(['balanced', 'league', 'cup']),
+    scope: z.enum(['offseason', 'current']).optional().describe('可选：休赛期预选传 offseason，开季第 1–6 轮调整传 current；省略时按赛季是否结束自动判断'),
+    tier: z.enum(['division2', 'division1', 'champions']).optional().describe('可选：升级杯进行中级别未确定时，指定对应情景的级别'),
+  }, (args) => action('board_choose_focus', args))
 
   register('board_adjust_budget', '调节转会预算与工资帽滑块', '在转会预算与每轮基础工资帽之间按 38:1（每赛季 38 轮）双向调拨额度；严禁触碰独立设施预算。第 5 赛季起全级别联赛薪资帽已统一由 FFP 接管，该滑块停用（S2–S4 仍可用）。transferDelta 为正表示把多余工资帽转为转会预算，为负表示把转会预算转为工资帽。', {
     transferDelta: z.number().int().safe().describe('转会预算变动量（正=工资帽转转会，负=转会转工资帽），需为 38 的整数倍或至少 ±38'),

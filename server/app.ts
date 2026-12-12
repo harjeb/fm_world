@@ -63,7 +63,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
-import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
@@ -7847,20 +7847,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       let outcome: { ok: boolean; error?: string }
       if (url.pathname === '/api/board/choose') {
-        if (!isBoardAmbition(body.ambition)) return json(res, 400, { error: '目标档位无效（safe / expected / ambitious）' })
+        const hasAmbition = body.ambition !== undefined
+        const hasFocus = body.focus !== undefined
+        if (!hasAmbition && !hasFocus) return json(res, 400, { error: '请提供目标档位（ambition）或考核重心（focus）' })
+        if (hasAmbition && !isBoardAmbition(body.ambition)) return json(res, 400, { error: '目标档位无效（safe / expected / ambitious）' })
+        const focus = isBoardFocus(body.focus) ? body.focus : undefined
+        if (hasFocus && !focus) return json(res, 400, { error: '考核重心无效（balanced / league / cup）' })
         const scope = body.scope === 'offseason' || body.scope === 'current' ? body.scope : undefined
         if (body.scope !== undefined && !scope) return json(res, 400, { error: 'scope 无效' })
         const tier = isBoardTier(body.tier) ? body.tier : undefined
         if (body.tier !== undefined && !tier) return json(res, 400, { error: 'tier 无效（division2 / division1 / champions）' })
-        outcome = chooseBoardAmbition(game, body.ambition, {
-          ...(scope ? { scope } : {}),
-          ...(tier ? { tier } : {}),
-          ...(body.lock === true ? { lock: true } : {}),
-          committedAuctions: committedFunds(market.auctions, account.id),
-          clubId: ownedClubId(account),
-          teamsById: sharedWorld.teams,
-          ratingsById: boardRatingsByClubId(),
-        })
+        if (hasAmbition) {
+          outcome = chooseBoardAmbition(game, body.ambition as import('../src/game/types.ts').BoardAmbition, {
+            ...(scope ? { scope } : {}),
+            ...(tier ? { tier } : {}),
+            ...(focus ? { focus } : {}),
+            ...(body.lock === true ? { lock: true } : {}),
+            committedAuctions: committedFunds(market.auctions, account.id),
+            clubId: ownedClubId(account),
+            teamsById: sharedWorld.teams,
+            ratingsById: boardRatingsByClubId(),
+          })
+        } else {
+          outcome = chooseBoardFocus(game, focus!, {
+            ...(scope ? { scope } : {}),
+            ...(tier ? { tier } : {}),
+            clubId: ownedClubId(account),
+            teamsById: sharedWorld.teams,
+            ratingsById: boardRatingsByClubId(),
+          })
+        }
       } else if (url.pathname === '/api/board/slider') {
         if (typeof body.transferDelta !== 'number' || !Number.isSafeInteger(body.transferDelta)) return json(res, 400, { error: '预算调整额度必须是整数' })
         outcome = adjustBoardBudgetSlider(game, body.transferDelta, committedFunds(market.auctions, account.id))

@@ -1939,6 +1939,7 @@ export type ShopState = {
 }
 
 export type BoardAmbition = 'safe' | 'expected' | 'ambitious'
+export type BoardFocus = 'balanced' | 'league' | 'cup'
 export type BoardGrade = 'S' | 'A' | 'B' | 'C' | 'D'
 export type BoardCupStage = 'none' | 'qualified' | 'r16' | 'qf' | 'sf' | 'final' | 'champion'
 export type BoardCupId = 'community' | 'league' | 'champions'
@@ -1964,6 +1965,8 @@ export type BoardSeasonMandate = {
   /** 赛季初评估时的球队 RANK（首发最强卡 CA 之和）。 */
   teamRating?: number
   ambition: BoardAmbition
+  /** 董事会考核重心（缺省等价 balanced：联赛 70% / 杯赛 30%；league 85/15；cup 50/50）。 */
+  focus?: BoardFocus
   leagueTarget: number
   cupId: BoardCupId
   cupTarget: BoardCupStage
@@ -2025,11 +2028,17 @@ export type BoardEvaluation = {
   seasonIndex: number
   tier: TierId
   ambition: BoardAmbition
+  /** 本季考核生效的联赛/杯赛权重重心（旧历史缺省等价 balanced）。 */
+  focus?: BoardFocus
   leagueTarget: number
   leagueActual: number
   cupId: BoardCupId
   cupTarget: BoardCupStage
   cupActual: BoardCupStage
+  /** 星联杯（跨级杯）本季实际进度（仅作为荣誉加分项，不扣分）。 */
+  crossCupActual?: BoardCupStage
+  /** 星联杯为本季董事会综合评分贡献的额外加分（0 或正数）。 */
+  crossCupBonus?: number
   grade: BoardGrade
   confidenceBefore: number
   confidenceAfter: number
@@ -2053,6 +2062,10 @@ export type BoardState = {
   pendingChoice?: BoardAmbition
   /** 休赛期按级别分别预选的目标档位（升级杯未决时可同时为一级/二级各选一套，换季按实际级别生效）。 */
   pendingChoicesByTier?: Partial<Record<TierId, BoardAmbition>>
+  /** 休赛期预选的下赛季考核重心（均衡 / 联赛优先 / 杯赛优先；未选默认 balanced）。 */
+  pendingFocus?: BoardFocus
+  /** 休赛期按级别分别预选的考核重心（升级杯未决时可为不同情景各选一套）。 */
+  pendingFocusByTier?: Partial<Record<TierId, BoardFocus>>
   /** 休赛期生成的下赛季目标与预算预览。 */
   offseasonPreview?: BoardOffseasonPreview
   /** 历年董事会考核记录（最新在前，最多保留 20 条）。 */
