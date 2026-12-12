@@ -348,11 +348,29 @@ describe('每日最佳阵容评选与展示', () => {
     expect(hammeredGk).toBeLessThan(5.0)
     expect(cleanGk).toBeGreaterThan(hammeredGk + 3.0)
 
-    const ironCb = performanceRating({ ...baseStat, tackles: 3, tackleAttempts: 4, interceptions: 6, goals: 0 }, { role: 'CB', teamGoalsConceded: 0 })!
-    const leakyScoringCb = performanceRating({ ...baseStat, tackles: 0, tackleAttempts: 1, interceptions: 2, shots: 2, shotsOnTarget: 1, goals: 1 }, { role: 'CB', teamGoalsConceded: 6 })!
-    expect(ironCb).toBeGreaterThanOrEqual(7.8)
+    const ironCb = performanceRating({ ...baseStat, tackles: 3, tackleAttempts: 14, interceptions: 6, passes: 14, passesCompleted: 12, goals: 0 }, { role: 'CB', teamGoalsConceded: 0, teamGoalsScored: 1 })!
+    const leakyScoringCb = performanceRating({ ...baseStat, tackles: 0, tackleAttempts: 1, interceptions: 2, shots: 2, shotsOnTarget: 1, goals: 1 }, { role: 'CB', teamGoalsConceded: 6, teamGoalsScored: 1 })!
+    expect(ironCb).toBeGreaterThanOrEqual(8.3)
     expect(leakyScoringCb).toBeLessThan(6.5)
-    expect(ironCb).toBeGreaterThan(leakyScoringCb + 1.5)
+    expect(ironCb).toBeGreaterThan(leakyScoringCb + 2.0)
+
+    // 攻防位置评分平衡：零封铁闸中卫/攻防兼备边卫能超越 1-2 球前锋；哑火前锋不能靠传球刷出高分；帽子戏法前锋至少 9.7，带球破门的铁闸中卫同样可达顶级满分档。
+    const blankSt = performanceRating({ ...baseStat, shots: 4, shotsOnTarget: 2, chancesCreated: 1, passes: 25, passesCompleted: 20, interceptions: 2 }, { role: 'ST', teamGoalsConceded: 1, teamGoalsScored: 0 })!
+    const oneGoalSt = performanceRating({ ...baseStat, goals: 1, shots: 3, shotsOnTarget: 2, chancesCreated: 1, passes: 25, passesCompleted: 20, interceptions: 2 }, { role: 'ST', teamGoalsConceded: 0, teamGoalsScored: 1 })!
+    const twoGoalSt = performanceRating({ ...baseStat, goals: 2, shots: 5, shotsOnTarget: 4, chancesCreated: 1, passes: 25, passesCompleted: 20, interceptions: 2 }, { role: 'ST', teamGoalsConceded: 1, teamGoalsScored: 2 })!
+    const pureHatTrickSt = performanceRating({ ...baseStat, goals: 3, shots: 4, shotsOnTarget: 3, passes: 3, passesCompleted: 2 }, { role: 'ST', teamGoalsConceded: 1, teamGoalsScored: 3 })!
+    const hatTrickSt = performanceRating({ ...baseStat, goals: 3, assists: 1, shots: 5, shotsOnTarget: 4, chancesCreated: 2, passes: 25, passesCompleted: 20 }, { role: 'ST', teamGoalsConceded: 1, teamGoalsScored: 4 })!
+    const topFb = performanceRating({ ...baseStat, tackles: 2, tackleAttempts: 6, interceptions: 3, assists: 1, chancesCreated: 2, xa: 0.4, passes: 15, passesCompleted: 13 }, { role: 'FB', teamGoalsConceded: 0, teamGoalsScored: 2 })!
+    const monsterCb = performanceRating({ ...baseStat, tackles: 4, tackleAttempts: 14, interceptions: 8, goals: 1, shots: 1, shotsOnTarget: 1, passes: 15, passesCompleted: 14 }, { role: 'CB', teamGoalsConceded: 0, teamGoalsScored: 2 })!
+    expect(blankSt).toBeLessThanOrEqual(6.4)
+    expect(oneGoalSt).toBeGreaterThanOrEqual(7.3)
+    expect(twoGoalSt).toBeGreaterThanOrEqual(8.4)
+    expect(pureHatTrickSt).toBeGreaterThanOrEqual(9.7)
+    expect(hatTrickSt).toBeGreaterThanOrEqual(9.9)
+    expect(ironCb).toBeGreaterThan(oneGoalSt)
+    expect(ironCb).toBeGreaterThan(twoGoalSt)
+    expect(topFb).toBeGreaterThan(twoGoalSt)
+    expect(monsterCb).toBeGreaterThanOrEqual(pureHatTrickSt)
   })
 
   it('北京时间 22:30 统一公布三级全服每日最佳阵容，22:30 前（含 22:10 赛果公布后）不提前泄露并跨重启持久化', async () => {

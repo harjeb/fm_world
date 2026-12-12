@@ -92,8 +92,27 @@ afterEach(() => {
 describe('赛后总结：球员评分与简要数据', () => {
   it('能按位置生成可读的简要数据，并支持存储评分与回退计算', () => {
     const striker = makeStat({ rating: undefined })
-    expect(resolvePlayerMatchRating(striker)).toBe(8.6)
+    expect(resolvePlayerMatchRating(striker)).toBe(8.8)
     expect(formatPlayerBriefStats(striker, { includeCards: false })).toBe('2球 · 1助 · 射4(正3) · 造机会1 · 传20/24')
+
+    // 无 context 回退计算时应识别 stats.position（后卫与前锋不再统一误按 CM 评分）
+    const defender = makeStat({
+      playerId: 'home:cb1',
+      name: '铁血中卫',
+      position: 'CB',
+      goals: 0,
+      assists: 0,
+      shots: 0,
+      shotsOnTarget: 0,
+      chancesCreated: 0,
+      passes: 16,
+      passesCompleted: 14,
+      tackles: 4,
+      tackleAttempts: 12,
+      interceptions: 8,
+      rating: undefined,
+    })
+    expect(resolvePlayerMatchRating(defender)).toBeGreaterThanOrEqual(7.8)
 
     const keeper = makeStat({
       playerId: 'home:gk1',
@@ -229,6 +248,39 @@ describe('赛后总结：球员评分与简要数据', () => {
     expect(summary.homeAvgRating).toBe(8.0)
     expect(summary.awayAvgRating).toBe(6.5)
     expect(summary.home.map((p) => p.name)).toEqual(['林锋', '顾门神'])
+
+    // 同分时抢断与拦截也计入影响力，高光后卫能够压过仅进 1 球的前锋当选 MVP
+    const tiedCb = makeStat({
+      playerId: 'home:cb2',
+      sourceId: 'cb2',
+      name: '零封中卫',
+      position: 'CB',
+      goals: 0,
+      assists: 0,
+      shots: 0,
+      shotsOnTarget: 0,
+      chancesCreated: 0,
+      tackles: 4,
+      tackleAttempts: 6,
+      interceptions: 7,
+      rating: 8.4,
+    })
+    const tiedSt = makeStat({
+      playerId: 'home:st2',
+      sourceId: 'st2',
+      name: '单球前锋',
+      position: 'CF',
+      goals: 1,
+      assists: 0,
+      shots: 5,
+      shotsOnTarget: 2,
+      chancesCreated: 0,
+      tackles: 0,
+      tackleAttempts: 1,
+      interceptions: 0,
+      rating: 8.4,
+    })
+    expect(buildMatchPlayerSummaries(makeRecord([tiedSt, tiedCb])).mvp?.name).toBe('零封中卫')
 
     setGame({ ...originalGame, matchHistory: [rec], challengeHistory: [] })
     ui.reviewId = rec.id
