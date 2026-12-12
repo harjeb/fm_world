@@ -20,6 +20,7 @@ import type {
   BoardCupId,
   BoardCupStage,
   BoardEvaluation,
+  BoardFocus,
   BoardGoalOption,
   BoardGrade,
   BoardOffseasonPreview,
@@ -35,7 +36,7 @@ import type {
 import type { SeasonCups } from './season-cups.ts'
 import { lineupRating } from './club-rating.ts'
 import { economyOf, facilityRoundIncome } from './economy.ts'
-import { FFP_START_SEASON, isFfpActive } from './ffp.ts'
+import { FFP_HEAVY_BOARD_TRUST_ROUNDS, FFP_START_SEASON, isFfpActive } from './ffp.ts'
 import { MIN_SQUAD } from './squad.ts'
 import { wageForPlayer, worldWageBill } from './wages.ts'
 import { hasDualD1, shouldUseDualD1 } from './world.ts'
@@ -58,6 +59,41 @@ export const BOARD_COMMERCIAL_WAGE_SHARE = 0.30
 const BOARD_HISTORY_LIMIT = 20
 
 export const BOARD_AMBITION_ORDER: readonly BoardAmbition[] = ['safe', 'expected', 'ambitious']
+export const BOARD_FOCUS_ORDER: readonly BoardFocus[] = ['balanced', 'league', 'cup']
+
+export const BOARD_FOCUS_META: Record<BoardFocus, {
+  label: string
+  shortLabel: string
+  tagline: string
+  leagueWeight: number
+  cupWeight: number
+  cupBonusMul: number
+}> = {
+  balanced: {
+    label: '均衡考核',
+    shortLabel: '均衡 70/30',
+    tagline: '默认标准：联赛 70% + 本级杯赛 30%，星联杯按标准系数荣誉加分',
+    leagueWeight: 0.70,
+    cupWeight: 0.30,
+    cupBonusMul: 1.00,
+  },
+  league: {
+    label: '联赛优先',
+    shortLabel: '联赛 85/15',
+    tagline: '重心放在联赛排位：联赛权重提至 85%、本级杯赛降至 15%（星联杯与无要求杯赛加分 ×0.80）',
+    leagueWeight: 0.85,
+    cupWeight: 0.15,
+    cupBonusMul: 0.80,
+  },
+  cup: {
+    label: '杯赛优先',
+    shortLabel: '杯赛 50/50',
+    tagline: '重心倾注杯赛争冠：本级杯赛权重提至 50%、联赛降至 50%（星联杯与无要求杯赛加分 ×1.25）',
+    leagueWeight: 0.50,
+    cupWeight: 0.50,
+    cupBonusMul: 1.25,
+  },
+}
 
 export const BOARD_AMBITION_META: Record<BoardAmbition, {
   label: string
@@ -129,6 +165,22 @@ export const BOARD_CUP_LABELS: Record<BoardCupId, string> = {
   champions: '冠军杯',
 }
 
+/**
+ * 星联杯（跨级杯）荣誉加分表（仅加分不扣分）：
+ * - 冠联全员参赛，小组出局不白送分，淘汰赛 16 强起逐档加分，夺冠 +0.40；
+ * - 精英/先锋获得星联杯席位及下克上晋级难度更高，同阶段享受更高荣誉加分；
+ * - 即使在降级（leagueScore = 0）且本级杯赛夺冠的极端情景下，合计得分仍 < 0.90，守住降级不可评 A/S 的底线。
+ */
+export const BOARD_CROSS_CUP_BONUS: Record<TierId, Record<BoardCupStage, number>> = {
+  champions: { none: 0, qualified: 0, r16: 0.04, qf: 0.08, sf: 0.16, final: 0.26, champion: 0.40 },
+  division1: { none: 0, qualified: 0.03, r16: 0.08, qf: 0.14, sf: 0.22, final: 0.32, champion: 0.45 },
+  division2: { none: 0, qualified: 0.05, r16: 0.12, qf: 0.20, sf: 0.28, final: 0.38, champion: 0.50 },
+}
+
+export function crossCupScoreBonus(tier: TierId, stage: BoardCupStage): number {
+  return (BOARD_CROSS_CUP_BONUS[tier] ?? BOARD_CROSS_CUP_BONUS.division2)[stage] ?? 0
+}
+
 export const BOARD_CUP_STAGE_RANK: Record<BoardCupStage, number> = {
   none: 0,
   qualified: 1,
@@ -185,6 +237,20 @@ const roundFifty = (value: number): number => Math.max(0, Math.round(value / 50)
 
 export function isBoardAmbition(value: unknown): value is BoardAmbition {
   return value === 'safe' || value === 'expected' || value === 'ambitious'
+}
+
+export function isBoardFocus(value: unknown): value is BoardFocus {
+  return value === 'balanced' || value === 'league' || value === 'cup'
+}
+
+export function resolveBoardFocus(focus?: BoardFocus): BoardFocus {
+  return isBoardFocus(focus) ? focus : 'balanced'
+}
+
+export function effectiveCrossCupBonus(tier: TierId, stage: BoardCupStage, focus?: BoardFocus): number {
+  const base = crossCupScoreBonus(tier, stage)
+  if (base <= 0) return 0
+  return Math.round(base * BOARD_FOCUS_META[resolveBoardFocus(focus)].cupBonusMul * 1000) / 1000
 }
 
 /** 获取或初始化董事会状态（不自动激活第 1 赛季预算限制，保证旧档与首赛季零侵入）。 */
@@ -269,7 +335,7 @@ export function boardCommercialWageBonus(economy: EconomyState): number {
   return Math.round(commercial * BOARD_COMMERCIAL_WAGE_SHARE)
 }
 
-/** 第 5 赛季起在启用 FFP 的级别（冠军联赛 / 甲级联赛），薪资帽统一由 FFP 接管，不再使用旧董事会硬工资帽拦截。 */
+/** 第 5 赛季起全级别联赛（冠联 / 精英 / 先锋）薪资帽统一由 FFP 接管，不再使用旧董事会硬工资帽拦截。 */
 export function isBoardWageCapReplacedByFfp(game: Pick<GameState, 'season' | 'world'>): boolean {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
@@ -281,7 +347,7 @@ export function capturePreFfpWages(game: GameState) {
   return { cap: boardEffectiveWageCap(game), wageBill: worldWageBill(game) }
 }
 
-/** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季或已由 FFP 统一接管（S5 起冠联/甲级）时返回 null。 */
+/** 当前有效每轮工资帽（基础工资帽 + 商业分成加成）；非激活赛季或已由 FFP 统一接管（S5 起全级别）时返回 null。 */
 export function boardEffectiveWageCap(game: GameState): number | null {
   if (!isBoardBudgetActive(game) || isBoardWageCapReplacedByFfp(game)) return null
   const mandate = game.board!.current!
@@ -772,11 +838,11 @@ export function projectNextSeasonTier(
   return { tier: 'division2', confirmed: false }
 }
 
-/** 评估某俱乐部在本赛季指定正式杯赛中的最终成绩阶段。 */
+/** 评估某俱乐部在本赛季指定正式杯赛（含星联杯 cross）中的最终成绩阶段。 */
 export function evaluateClubCupStage(
   seasonCups: SeasonCups | undefined,
   clubIds: Iterable<string>,
-  cupId: BoardCupId,
+  cupId: BoardCupId | 'cross',
 ): { stage: BoardCupStage; cupPresent: boolean } {
   if (!seasonCups) return { stage: 'none', cupPresent: false }
   const cup = seasonCups.cups.find((item) => item.id === cupId)
@@ -788,6 +854,7 @@ export function evaluateClubCupStage(
 
   let deepestTeamsLeft = Infinity
   for (const round of cup.rounds) {
+    if (round.stage === 'group') continue
     const appeared = round.byes.some((id) => idSet.has(id))
       || round.fixtures.some((fixture) => idSet.has(fixture.homeId) || idSet.has(fixture.awayId))
     if (!appeared) continue
@@ -873,10 +940,24 @@ export function refreshOffseasonBoardPreview(
       delete board.pendingChoice
       syncedChoice = true
     }
-  } else if (board.pendingChoice) {
-    // 升级杯仍在进行：历史旧字段不再作为单一盲选，清空后交由 pendingChoicesByTier 按级别分别保存
-    delete board.pendingChoice
-    syncedChoice = true
+    const tierFocus = board.pendingFocusByTier?.[projection.tier]
+    if (tierFocus && board.pendingFocus !== tierFocus) {
+      board.pendingFocus = tierFocus
+      syncedChoice = true
+    } else if (!tierFocus && board.pendingFocus && board.pendingFocusByTier && Object.keys(board.pendingFocusByTier).length > 0) {
+      delete board.pendingFocus
+      syncedChoice = true
+    }
+  } else {
+    // 升级杯仍在进行：历史旧字段不再作为单一盲选，清空后交由 pendingChoicesByTier / pendingFocusByTier 按级别分别保存
+    if (board.pendingChoice) {
+      delete board.pendingChoice
+      syncedChoice = true
+    }
+    if (board.pendingFocus) {
+      delete board.pendingFocus
+      syncedChoice = true
+    }
   }
 
   const nextPreview: BoardOffseasonPreview = {
@@ -932,12 +1013,65 @@ export function isBoardTier(value: unknown): value is TierId {
   return value === 'division2' || value === 'division1' || value === 'champions'
 }
 
+export function chooseBoardFocus(
+  game: GameState,
+  focus: BoardFocus,
+  options: { scope?: 'offseason' | 'current'; tier?: TierId; clubId?: string; teamsById?: Record<string, AITeam>; ratingsById?: Readonly<Record<string, number>> } = {},
+): BoardActionOutcome {
+  if (!isBoardFocus(focus)) return { ok: false, error: '无效的考核重心，请选择 balanced / league / cup' }
+  const board = ensureBoard(game)
+  syncBoardLockState(game)
+
+  const useOffseason = options.scope === 'offseason' || (options.scope !== 'current' && !!game.season?.finished)
+  if (useOffseason) {
+    if (!game.season?.finished) return { ok: false, error: '当前尚未进入休赛期，无法预选下赛季考核重心' }
+    refreshOffseasonBoardPreview(game, options.clubId, options.teamsById, options.ratingsById)
+    const preview = board.offseasonPreview
+    if (!preview) return { ok: false, error: '暂未生成休赛期目标方案' }
+    if (!preview.confirmed) {
+      const promoTargetTier = promotionTargetTierOf(preview.projectedTier)
+      const targetTier: TierId = options.tier ?? preview.projectedTier
+      const allowed = new Set<TierId>([preview.projectedTier, ...(preview.promotionOptions?.length && promoTargetTier ? [promoTargetTier] : [])])
+      if (!allowed.has(targetTier)) {
+        return {
+          ok: false,
+          error: promoTargetTier === 'champions'
+            ? '无效的休赛期预选级别，请分别为冠军联赛或精英联赛方案选择'
+            : '无效的休赛期预选级别，请分别为精英联赛或先锋联赛方案选择',
+        }
+      }
+      ;(board.pendingFocusByTier ??= {})[targetTier] = focus
+      return { ok: true }
+    }
+    if (options.tier && options.tier !== preview.projectedTier) {
+      return { ok: false, error: '下赛季联赛级别已确定，请为对应级别选择考核重心' }
+    }
+    board.pendingFocus = focus
+    ;(board.pendingFocusByTier ??= {})[preview.projectedTier] = focus
+    return { ok: true }
+  }
+
+  if (!isBoardBudgetActive(game)) {
+    return { ok: false, error: '当前赛季尚未启用董事会预算考核（第 2 赛季起生效，休赛期可提前预选下赛季重心）' }
+  }
+  const mandate = board.current!
+  if (mandate.locked || (game.season?.round ?? 1) > BOARD_CHOICE_MAX_ROUND) {
+    mandate.locked = true
+    return { ok: false, error: `本赛季考核重心已锁定（仅第 1–${BOARD_CHOICE_MAX_ROUND} 轮可调整）` }
+  }
+  mandate.focus = focus
+  return { ok: true }
+}
+
 export function chooseBoardAmbition(
   game: GameState,
   ambition: BoardAmbition,
-  options: { scope?: 'offseason' | 'current'; tier?: TierId; lock?: boolean; committedAuctions?: number; clubId?: string; teamsById?: Record<string, AITeam>; ratingsById?: Readonly<Record<string, number>> } = {},
+  options: { scope?: 'offseason' | 'current'; tier?: TierId; focus?: BoardFocus; lock?: boolean; committedAuctions?: number; clubId?: string; teamsById?: Record<string, AITeam>; ratingsById?: Readonly<Record<string, number>> } = {},
 ): BoardActionOutcome {
   if (!isBoardAmbition(ambition)) return { ok: false, error: '无效的目标档位，请选择 safe / expected / ambitious' }
+  if (options.focus !== undefined && !isBoardFocus(options.focus)) {
+    return { ok: false, error: '无效的考核重心，请选择 balanced / league / cup' }
+  }
   const board = ensureBoard(game)
   syncBoardLockState(game)
 
@@ -964,6 +1098,7 @@ export function chooseBoardAmbition(
         }
       }
       ;(board.pendingChoicesByTier ??= {})[targetTier] = ambition
+      if (options.focus !== undefined) (board.pendingFocusByTier ??= {})[targetTier] = options.focus
       return { ok: true }
     }
     if (options.tier && options.tier !== preview.projectedTier) {
@@ -971,6 +1106,10 @@ export function chooseBoardAmbition(
     }
     board.pendingChoice = ambition
     ;(board.pendingChoicesByTier ??= {})[preview.projectedTier] = ambition
+    if (options.focus !== undefined) {
+      board.pendingFocus = options.focus
+      ;(board.pendingFocusByTier ??= {})[preview.projectedTier] = options.focus
+    }
     return { ok: true }
   }
 
@@ -990,6 +1129,7 @@ export function chooseBoardAmbition(
   if (!picked) return { ok: false, error: '找不到该档位方案' }
 
   if (mandate.ambition === ambition) {
+    if (options.focus !== undefined) mandate.focus = options.focus
     if (options.lock) mandate.locked = true
     delete mandate.previewTargetBeforeRoll
     return { ok: true }
@@ -1025,6 +1165,7 @@ export function chooseBoardAmbition(
   }
 
   mandate.ambition = picked.ambition
+  if (options.focus !== undefined) mandate.focus = options.focus
   mandate.leagueTarget = picked.leagueTarget
   mandate.cupId = picked.cupId
   mandate.cupTarget = picked.cupTarget
@@ -1058,7 +1199,7 @@ export type BoardSliderBounds = {
   committedAuctions: number
 }
 
-/** 计算当前转会预算 ↔ 工资帽双向滑块的合法区间（绝不触碰设施预算；S5 冠联/甲级由 FFP 接管薪资帽后停用返回 null）。 */
+/** 计算当前转会预算 ↔ 工资帽双向滑块的合法区间（绝不触碰设施预算；S5 起全级别由 FFP 接管薪资帽后停用返回 null）。 */
 export function boardSliderBounds(game: GameState, committedAuctions = 0): BoardSliderBounds | null {
   if (!isBoardBudgetActive(game) || isBoardWageCapReplacedByFfp(game)) return null
   const mandate = game.board!.current!
@@ -1105,7 +1246,7 @@ export function adjustBoardBudgetSlider(
     return { ok: false, error: '当前赛季尚未启用董事会预算系统（第 2 赛季起生效）' }
   }
   if (isBoardWageCapReplacedByFfp(game)) {
-    return { ok: false, error: '第 5 赛季起冠军/甲级联赛薪资帽已统一由 FFP 接管，董事会转会↔工资帽滑块已停用；如需追加转会资金请使用「申请额外转会预算」' }
+    return { ok: false, error: '第 5 赛季起全级别联赛薪资帽已统一由 FFP 接管，董事会转会↔工资帽滑块已停用；如需追加转会资金请使用「申请额外转会预算」' }
   }
   if (typeof transferDelta !== 'number' || !Number.isFinite(transferDelta) || !Number.isSafeInteger(transferDelta)) {
     return { ok: false, error: '调整额度必须是整数' }
@@ -1153,8 +1294,10 @@ function scoreSeasonMandate(
   cupActual: BoardCupStage,
   cupPresent: boolean,
   confidenceBefore: number,
+  crossCupActual: BoardCupStage = 'none',
+  crossCupPresent = false,
 ): BoardEvaluation {
-  // 1. 联赛得分（杯赛有硬性要求时占 70% 权重；杯赛无硬性要求或未启用时占 100% 基础权重）
+  // 1. 联赛得分（杯赛有硬性要求时默认占 70% 权重，可按考核重心调整为 85% / 50%；杯赛无硬性要求或未启用时占 100% 基础权重）
   const relegated = mandate.tier !== 'division2' && leagueActual > totalTeams - 3
   const expectedRelegationAvoid = mandate.leagueTarget <= totalTeams - 3
   let leagueScore: number
@@ -1163,16 +1306,19 @@ function scoreSeasonMandate(
   } else if ((leagueActual === 1 && mandate.leagueTarget > 1) || leagueActual <= mandate.leagueTarget - 3) {
     leagueScore = 1.2
   } else if (mandate.leagueTarget === 1 && leagueActual === 1) {
-    // 兑现「夺冠」最高目标：配杯赛决赛评 A，配杯赛夺冠（双冠王）可评 S（1.08×0.7 + 1.20×0.3 = 1.116）
+    // 兑现「夺冠」最高目标：配杯赛决赛评 A，配杯赛夺冠（双冠王）或星联杯 8 强+可评 S
     leagueScore = 1.08
   } else if (mandate.leagueTarget <= 4 && leagueActual < mandate.leagueTarget) {
     // 前 2–4 的紧目标已无「-3」空间，实际高于目标（如目标前 3 拿第 2）记明显超额
     leagueScore = 1.12
   } else if (leagueActual < mandate.leagueTarget) {
-    // 略高于目标（超 1–2 名）：单靠联赛不白送 S，但配杯赛超额可稳定评 S
+    // 略高于目标（超 1–2 名）：单靠联赛不白送 S，但配杯赛超额或星联杯佳绩可稳定评 S
     leagueScore = 1.06
   } else if (leagueActual <= mandate.leagueTarget) {
     leagueScore = 1.0
+  } else if (leagueActual === mandate.leagueTarget + 1) {
+    // 仅差 1 名：避免「联赛差 1 名 + 杯赛差 1 轮」直接掉入 C 级
+    leagueScore = 0.75
   } else if (leagueActual <= mandate.leagueTarget + 2) {
     leagueScore = 0.65
   } else if (leagueActual <= mandate.leagueTarget + 5) {
@@ -1181,28 +1327,52 @@ function scoreSeasonMandate(
     leagueScore = 0.0
   }
 
-  // 2. 杯赛得分（有硬性要求时占 30% 权重；无硬性要求时仅作额外加分，不稀释或虚抬联赛成绩）
+  // 2. 本级杯赛得分（有硬性要求时按所选重心分配联赛/杯赛权重：均衡 70/30、联赛优先 85/15、杯赛优先 50/50；
+  //    无硬性要求时杯赛仅作额外加分，并按重心缩放加分倍率）
+  const focus = resolveBoardFocus(mandate.focus)
+  const focusMeta = BOARD_FOCUS_META[focus]
   const targetStageRank = BOARD_CUP_STAGE_RANK[mandate.cupTarget]
   const actualStageRank = BOARD_CUP_STAGE_RANK[cupActual]
   let totalScore: number
   if (!cupPresent) {
     totalScore = leagueScore
   } else if (targetStageRank === 0) {
-    const cupBonus = actualStageRank >= 3 ? 0.10 : actualStageRank >= 2 ? 0.06 : actualStageRank >= 1 ? 0.03 : 0
-    totalScore = leagueScore + cupBonus
+    const rawCupBonus = actualStageRank >= BOARD_CUP_STAGE_RANK.champion ? 0.22
+      : actualStageRank >= BOARD_CUP_STAGE_RANK.final ? 0.17
+      : actualStageRank >= BOARD_CUP_STAGE_RANK.sf ? 0.13
+      : actualStageRank >= BOARD_CUP_STAGE_RANK.qf ? 0.10
+      : actualStageRank >= BOARD_CUP_STAGE_RANK.r16 ? 0.06
+      : actualStageRank >= BOARD_CUP_STAGE_RANK.qualified ? 0.03
+      : 0
+    totalScore = leagueScore + Math.round(rawCupBonus * focusMeta.cupBonusMul * 1000) / 1000
   } else {
     let cupScore: number
-    if (actualStageRank > targetStageRank || (actualStageRank === targetStageRank && targetStageRank >= BOARD_CUP_STAGE_RANK.champion)) {
+    if (actualStageRank >= BOARD_CUP_STAGE_RANK.champion && targetStageRank < BOARD_CUP_STAGE_RANK.champion) {
+      // 本级杯赛超额夺冠：含金量高于一般超额晋级
+      cupScore = 1.35
+    } else if (actualStageRank > targetStageRank || (actualStageRank === targetStageRank && targetStageRank >= BOARD_CUP_STAGE_RANK.champion)) {
       cupScore = 1.2
     } else if (actualStageRank === targetStageRank) {
       cupScore = 1.0
     } else if (actualStageRank === targetStageRank - 1) {
       cupScore = 0.55
+    } else if (actualStageRank === targetStageRank - 2 && actualStageRank > 0) {
+      cupScore = 0.25
     } else {
       cupScore = 0.15
     }
-    totalScore = leagueScore * 0.70 + cupScore * 0.30
+    totalScore = leagueScore * focusMeta.leagueWeight + cupScore * focusMeta.cupWeight
   }
+
+  // 3. 星联杯（跨级杯）额外荣誉加分：仅加分不扣分，高含金量战绩与下克上可显著提振总评，并随考核重心缩放
+  const crossCupBonus = crossCupPresent ? effectiveCrossCupBonus(mandate.tier, crossCupActual, focus) : 0
+  totalScore += crossCupBonus
+
+  // 降级底线守恒：若预期保级却遭遇降级，即使选择「杯赛优先」或杯赛夺冠，总评最高止步 B 级（不发 A/S 奖金、不涨信任度）
+  if (relegated && expectedRelegationAvoid && totalScore >= 0.90) {
+    totalScore = 0.89
+  }
+
   let grade: BoardGrade
   let confidenceDelta: number
   let bonusPaid = 0
@@ -1229,24 +1399,30 @@ function scoreSeasonMandate(
 
   const confidenceAfter = clamp(confidenceBefore + confidenceDelta, BOARD_MIN_CONFIDENCE, BOARD_MAX_CONFIDENCE)
   const nextBudgetMultiplier = confidenceBudgetMultiplier(confidenceAfter, grade)
+  const focusPrefix = focus !== 'balanced' ? `【${focusMeta.label}】` : ''
   const cupText = cupPresent
     ? `，${BOARD_CUP_LABELS[mandate.cupId]}目标「${BOARD_CUP_STAGE_LABELS[mandate.cupTarget]}」实际「${BOARD_CUP_ACTUAL_STAGE_LABELS[cupActual]}」`
+    : ''
+  const crossText = crossCupPresent && crossCupActual !== 'none'
+    ? `，星联杯「${BOARD_CUP_ACTUAL_STAGE_LABELS[crossCupActual]}」${crossCupBonus > 0 ? `（荣誉加分 +${Math.round(crossCupBonus * 100)}）` : ''}`
     : ''
   const bonusText = bonusPaid > 0 ? `，发放奖金 ${bonusPaid.toLocaleString()}` : ''
   const nextBudgetNote = nextBudgetMultiplier === 0
     ? '信任危机停发下季独立预算'
     : `下季预算倍率 ${Math.round(nextBudgetMultiplier * 100)}%`
-  const summary = `联赛目标前 ${mandate.leagueTarget} 实得第 ${leagueActual} 名${cupText} → ${BOARD_GRADE_META[grade].label}（信任度 ${confidenceBefore}→${confidenceAfter}${bonusText}，${nextBudgetNote}）`
+  const summary = `${focusPrefix}联赛目标前 ${mandate.leagueTarget} 实得第 ${leagueActual} 名${cupText}${crossText} → ${BOARD_GRADE_META[grade].label}（信任度 ${confidenceBefore}→${confidenceAfter}${bonusText}，${nextBudgetNote}）`
 
   return {
     seasonIndex: mandate.seasonIndex,
     tier: mandate.tier,
     ambition: mandate.ambition,
+    ...(focus !== 'balanced' ? { focus } : {}),
     leagueTarget: mandate.leagueTarget,
     leagueActual,
     cupId: mandate.cupId,
     cupTarget: mandate.cupTarget,
     cupActual,
+    ...(crossCupPresent && crossCupActual !== 'none' ? { crossCupActual, crossCupBonus } : {}),
     grade,
     confidenceBefore,
     confidenceAfter,
@@ -1275,7 +1451,17 @@ export function previewSeasonEvaluation(
   const squadKey = game.world?.clubs.find((club) => club.id === 'player')?.squadKey
   if (squadKey) ids.add(squadKey)
   const cupResult = evaluateClubCupStage(seasonCups, ids, mandate.cupId)
-  return scoreSeasonMandate(mandate, finish, Math.max(1, game.season.table.length), cupResult.stage, cupResult.cupPresent, board.confidence)
+  const crossResult = evaluateClubCupStage(seasonCups, ids, 'cross')
+  return scoreSeasonMandate(
+    mandate,
+    finish,
+    Math.max(1, game.season.table.length),
+    cupResult.stage,
+    cupResult.cupPresent,
+    board.confidence,
+    crossResult.stage,
+    crossResult.cupPresent,
+  )
 }
 
 export type OldBoardSeasonContext = {
@@ -1309,6 +1495,7 @@ export function evaluateAndRollBoardSeason(
       ? oldContext.finish
       : Math.max(1, oldContext.totalTeams)
     const cupResult = evaluateClubCupStage(oldContext.seasonCups, oldContext.clubIds, mandate.cupId)
+    const crossResult = evaluateClubCupStage(oldContext.seasonCups, oldContext.clubIds, 'cross')
     evaluation = scoreSeasonMandate(
       mandate,
       leagueActual,
@@ -1316,13 +1503,25 @@ export function evaluateAndRollBoardSeason(
       cupResult.stage,
       cupResult.cupPresent,
       board.confidence,
+      crossResult.stage,
+      crossResult.cupPresent,
     )
     board.confidence = evaluation.confidenceAfter
     board.lastGrade = evaluation.grade
-    if (game.ffp && (game.ffp.heavyOverCapRounds ?? 0) >= 19 && game.ffpTrustPenaltyAppliedSeason !== game.ffp.seasonIndex) {
-      board.confidence = Math.max(BOARD_MIN_CONFIDENCE, board.confidence - 5)
+    const pendingFfpPenalty = game.ffp?.pendingBoardTrustPenalty?.seasonIndex === oldContext.seasonIndex
+      ? game.ffp.pendingBoardTrustPenalty
+      : (game.ffp && game.ffp.seasonIndex === oldContext.seasonIndex && (game.ffp.heavyOverCapRounds ?? 0) >= FFP_HEAVY_BOARD_TRUST_ROUNDS
+        ? { seasonIndex: game.ffp.seasonIndex, amount: 5 }
+        : null)
+    if (pendingFfpPenalty && pendingFfpPenalty.amount > 0 && game.ffpTrustPenaltyAppliedSeason !== pendingFfpPenalty.seasonIndex) {
+      board.confidence = Math.max(BOARD_MIN_CONFIDENCE, board.confidence - pendingFfpPenalty.amount)
       evaluation.confidenceAfter = board.confidence
-      game.ffpTrustPenaltyAppliedSeason = game.ffp.seasonIndex
+      evaluation.nextBudgetMultiplier = confidenceBudgetMultiplier(board.confidence, evaluation.grade)
+      evaluation.summary = `${evaluation.summary}；FFP 长期重度超帽信任度 -${pendingFfpPenalty.amount}`
+      game.ffpTrustPenaltyAppliedSeason = pendingFfpPenalty.seasonIndex
+    }
+    if (game.ffp?.pendingBoardTrustPenalty?.seasonIndex === oldContext.seasonIndex) {
+      delete game.ffp.pendingBoardTrustPenalty
     }
     if (evaluation.bonusPaid > 0 && Number.isSafeInteger(economy.balance + evaluation.bonusPaid)) {
       economy.balance += evaluation.bonusPaid
@@ -1337,6 +1536,8 @@ export function evaluateAndRollBoardSeason(
     delete board.current
     delete board.pendingChoice
     delete board.pendingChoicesByTier
+    delete board.pendingFocus
+    delete board.pendingFocusByTier
     return { evaluation }
   }
 
@@ -1352,6 +1553,12 @@ export function evaluateAndRollBoardSeason(
   if (chosenAmbition === 'ambitious' && !isAmbitiousAllowed(board.confidence, board.lastGrade)) {
     chosenAmbition = 'expected'
   }
+  const tierFocusSpecific = board.pendingFocusByTier?.[nextTier]
+  const chosenFocus: BoardFocus = isBoardFocus(tierFocusSpecific)
+    ? tierFocusSpecific
+    : isBoardFocus(board.pendingFocus)
+      ? board.pendingFocus
+      : 'balanced'
   const picked = options.find((item) => item.ambition === chosenAmbition) ?? options[1] ?? options[0]
   const retentionRate = transferRetentionRate(board.confidence)
 
@@ -1382,6 +1589,7 @@ export function evaluateAndRollBoardSeason(
     totalClubs,
     teamRating,
     ambition: picked.ambition,
+    focus: chosenFocus,
     leagueTarget: picked.leagueTarget,
     cupId: picked.cupId,
     cupTarget: picked.cupTarget,
@@ -1402,6 +1610,8 @@ export function evaluateAndRollBoardSeason(
   board.current = mandate
   delete board.pendingChoice
   delete board.pendingChoicesByTier
+  delete board.pendingFocus
+  delete board.pendingFocusByTier
   return { evaluation, mandate }
 }
 

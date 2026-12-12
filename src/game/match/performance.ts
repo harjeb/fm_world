@@ -95,13 +95,27 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
+/** 按次数阶梯累和：支持帽子戏法等里程碑加权，并对 4 次及以上的超高频事件按末尾权重封顶。 */
+function tieredSum(count: number, weights: readonly number[]): number {
+  const n = Math.max(0, Math.floor(count))
+  let sum = 0
+  for (let i = 0; i < n; i++) sum += weights[Math.min(i, weights.length - 1)]
+  return sum
+}
+
+/** 凹函数饱和曲线：兼顾低频与高频比赛节奏，既给顶级防守/组织留足高光空间又避免线性膨胀。 */
+function softCap(value: number, cap: number, scale: number): number {
+  if (!(value > 0) || !(cap > 0) || !(scale > 0)) return 0
+  return cap * (1 - Math.exp(-value / scale))
+}
+
 /**
  * 分位置 1–10 分赛后事件评分：
- * - 门将（GK）：看重零封、失球控制、扑救率、扑救量、门线阻止超预期失球与出击摘球，大比分丢球明显扣分；
- * - 中卫（CB）：看重零封/低失球防线稳健度、抢断与拦截，进球/助攻仅作适度加成；
- * - 边后卫/翼卫（FB）：兼顾防线稳健/抢断拦截与边路组织助攻；
+ * - 门将（GK）：看重零封、失球控制、按射正样本置信度加权的扑救率、扑救量、门线阻止超预期失球与出击摘球，大比分丢球明显扣分；
+ * - 中卫（CB）：看重零封/低失球防线稳健度、抢断拦截与出球质量，高光防守可突破 8.8–10.0 参与 MVP 竞争；
+ * - 边后卫/翼卫（FB）：兼顾防线稳健、边路断拦、出球推进与助攻/关键传球；
  * - 中场（CM）：综合传控组织、创造机会、防守拦截与攻防参与；
- * - 边锋/前锋（WING / ST）：以进球、助攻、创造机会与射正效率为核心。
+ * - 边锋/前锋（WING / ST）：消除进球/射正与助攻/造机会双重计分，对哑火与浪射适度问责，同时确保帽子戏法（≥3 球）达到 9.7–10.0 档位。
  * 仅对完整记录的比赛计算；旧快照或缺失字段返回 undefined。
  */
 export function performanceRating(
@@ -113,8 +127,15 @@ export function performanceRating(
   if (values.some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0) || minutes <= 0 || shotsOnTarget! > shots || passesCompleted > passes || tackles > tackleAttempts!) return undefined
   if (![stats.yellowCards ?? 0, stats.redCards ?? 0].every(value => Number.isFinite(value) && value >= 0)) return undefined
 
+  const inferredRoleFromStats = stats.position
+    ? performanceRoleFor(
+        stats.position === 'GK' || stats.position === 'CB' || stats.position === 'W' || stats.position === 'CM' || stats.position === 'ST'
+          ? { position: stats.position }
+          : { detailedPosition: stats.position },
+      )
+    : undefined
   const inferredGk = (saves! > 0 || (stats.claims ?? 0) > 0 || (stats.goalsConceded ?? 0) > 0)
-  const role: PerformanceRole = performanceRoleFor(context) ?? (inferredGk ? 'GK' : 'CM')
+  const role: PerformanceRole = performanceRoleFor(context) ?? inferredRoleFromStats ?? (inferredGk ? 'GK' : 'CM')
 
   const cc = Number.isFinite(stats.chancesCreated) ? stats.chancesCreated! : 0
   const xa = Number.isFinite(stats.xa) ? stats.xa! : 0
@@ -123,14 +144,22 @@ export function performanceRating(
   const teamGa = typeof context?.teamGoalsConceded === 'number' && Number.isFinite(context.teamGoalsConceded) && context.teamGoalsConceded >= 0
     ? context.teamGoalsConceded
     : undefined
+  const teamGs = typeof context?.teamGoalsScored === 'number' && Number.isFinite(context.teamGoalsScored) && context.teamGoalsScored >= 0
+    ? context.teamGoalsScored
+    : undefined
   const conceded = typeof stats.goalsConceded === 'number' && Number.isFinite(stats.goalsConceded) && stats.goalsConceded >= 0
     ? stats.goalsConceded
     : teamGa
 
   const minShare = clamp(minutes / 90, 0, 1)
+  // 剔除已转化为进球/助攻的射正与造机会，避免同一事件被双重计分放大前锋优势。
+  const otherSot = Math.max(0, shotsOnTarget! - goals)
+  const otherCc = Math.max(0, cc - assists!)
   const missedShots = Math.max(0, shots - shotsOnTarget!)
   const cardPenalty = (stats.yellowCards ?? 0) * 0.15 + (stats.redCards ?? 0) * 0.65
-  const passAccAdj = passes >= 5 ? clamp(((passesCompleted / passes) - 0.75) * 0.8, -0.25, 0.25) : 0
+  const passAccAdj = passes >= 4 ? clamp(((passesCompleted / passes) - 0.74) * 0.85, -0.25, 0.28) : 0
+  const won = teamGs !== undefined && teamGa !== undefined && teamGs > teamGa
+  const drew = teamGs !== undefined && teamGa !== undefined && teamGs === teamGa
 
   let score = 6.0
 
@@ -138,50 +167,73 @@ export function performanceRating(
     const gc = conceded ?? 0
     const shotsFaced = saves! + gc
     const hasConcededContext = conceded !== undefined
-    const saveRate = shotsFaced >= 3 ? saves! / shotsFaced : (gc === 0 ? 0.85 : 0.6)
+    const saveRate = shotsFaced >= 2 ? saves! / shotsFaced : (gc === 0 ? 0.8 : 0.55)
+    const rateConfidence = clamp(shotsFaced / 7, 0, 1)
     const cleanBonus = hasConcededContext && minutes >= 60
-      ? (gc === 0 ? 1.15 : gc === 1 ? 0.55 : gc === 2 ? 0.15 : 0) * minShare
+      ? (gc === 0 ? 0.84 : gc === 1 ? 0.46 : gc === 2 ? 0.22 : 0) * minShare
       : 0
-    const concededPenalty = hasConcededContext && gc >= 3 ? Math.min(2.6, (gc - 2) * 0.25) : 0
-    const saveRateAdj = hasConcededContext && shotsFaced >= 3 ? clamp((saveRate - 0.64) * 3.0, -1.0, 1.2) * minShare : 0
-    const saveVol = Math.min(0.65, saves! * 0.065)
-    const preventedBonus = hasConcededContext && xgc > 0 ? clamp((xgc - gc) * 0.2, -0.35, 0.45) : 0
+    const concededPenalty = hasConcededContext && gc >= 3 ? Math.min(2.5, (gc - 2) * 0.21) : 0
+    const saveRateAdj = hasConcededContext && shotsFaced >= 2
+      ? clamp((saveRate - 0.64) * 2.3, -0.95, 0.88) * rateConfidence * minShare
+      : 0
+    const saveVol = softCap(saves! * 0.14, 1.15, 1.0)
+    const preventedBonus = hasConcededContext && xgc > 0 ? clamp((xgc - gc) * 0.24, -0.4, 0.55) : 0
     const claimBonus = Math.min(0.35, claims * 0.12)
     score = 6.0 + cleanBonus - concededPenalty + saveRateAdj + saveVol + preventedBonus + claimBonus
-      + Math.min(0.2, passesCompleted * 0.01) + goals * 0.4 + assists! * 0.15 - cardPenalty
+      + Math.min(0.18, passesCompleted * 0.01) + tieredSum(goals, [0.75, 0.70, 1.20]) + tieredSum(assists!, [0.35, 0.28]) - cardPenalty
   } else if (role === 'CB') {
     const defClean = teamGa !== undefined
-      ? (teamGa === 0 ? 1.1 : teamGa === 1 ? 0.58 : teamGa === 2 ? 0.2 : teamGa >= 4 ? -Math.min(1.4, (teamGa - 3) * 0.22) : 0) * minShare
+      ? (teamGa === 0 ? 0.84 : teamGa === 1 ? 0.48 : teamGa === 2 ? 0.22 : teamGa >= 4 ? -Math.min(1.5, (teamGa - 3) * 0.26) : 0) * minShare
       : 0
-    const defActions = Math.min(1.4, tackles * 0.18 + interceptions * 0.13)
-    const failedTacklePen = Math.max(0, tackleAttempts! - tackles) * 0.02
-    score = 6.0 + defClean + defActions - failedTacklePen + Math.min(0.35, passesCompleted * 0.015) + passAccAdj
-      + goals * 0.38 + assists! * 0.28 + cc * 0.08 - missedShots * 0.03 - cardPenalty
+    const solidityWin = teamGa !== undefined && won && teamGa <= 1 ? 0.16 * minShare
+      : teamGa !== undefined && won && teamGa === 2 ? 0.10 * minShare
+      : teamGa !== undefined && drew && teamGa <= 1 ? 0.04 * minShare : 0
+    // 取消按物理对抗原始次数扣分对活跃中卫的误伤，用凹函数提升铁闸高光防守天花板。
+    const defActions = softCap(tackles * 0.30 + interceptions * 0.18, 2.75, 2.25)
+    const buildUp = softCap(passesCompleted * 0.02, 0.30, 0.30) + passAccAdj
+    const goalWeight = teamGa !== undefined && teamGa >= 4 ? [0.40, 0.32, 0.30] : [0.88, 0.84, 1.38, 0.30]
+    const attack = tieredSum(goals, goalWeight) + tieredSum(assists!, [0.58, 0.45])
+      + Math.min(0.34, otherCc * 0.16) + Math.min(0.18, otherSot * 0.07)
+    score = 6.0 + defClean + solidityWin + defActions + buildUp + attack - missedShots * 0.025 - cardPenalty
   } else if (role === 'FB') {
     const defClean = teamGa !== undefined
-      ? (teamGa === 0 ? 0.95 : teamGa === 1 ? 0.5 : teamGa === 2 ? 0.18 : teamGa >= 4 ? -Math.min(1.25, (teamGa - 3) * 0.19) : 0) * minShare
+      ? (teamGa === 0 ? 0.76 : teamGa === 1 ? 0.44 : teamGa === 2 ? 0.20 : teamGa >= 4 ? -Math.min(1.35, (teamGa - 3) * 0.22) : 0) * minShare
       : 0
-    const defActions = Math.min(1.15, tackles * 0.2 + interceptions * 0.15)
-    score = 6.0 + defClean + defActions + Math.min(0.4, passesCompleted * 0.018) + passAccAdj
-      + cc * 0.18 + Math.min(0.3, xa * 0.35) + assists! * 0.42 + goals * 0.45 + shotsOnTarget! * 0.06
-      - missedShots * 0.03 - cardPenalty
+    const solidityWin = teamGa !== undefined && won && teamGa <= 1 ? 0.15 * minShare
+      : teamGa !== undefined && won && teamGa === 2 ? 0.10 * minShare
+      : teamGa !== undefined && drew && teamGa <= 1 ? 0.04 * minShare : 0
+    const defActions = softCap(tackles * 0.39 + interceptions * 0.24, 2.30, 1.70)
+    const buildUp = softCap(passesCompleted * 0.022, 0.32, 0.30) + passAccAdj
+    const attack = tieredSum(goals, [0.95, 0.90, 1.50, 0.30]) + tieredSum(assists!, [0.62, 0.48, 0.36])
+      + softCap(otherCc * 0.24, 0.56, 0.50) + Math.min(0.30, xa * 0.36) + Math.min(0.22, otherSot * 0.08)
+    score = 6.0 + defClean + solidityWin + defActions + buildUp + attack - missedShots * 0.025 - cardPenalty
   } else if (role === 'CM') {
     const defSupport = teamGa !== undefined
-      ? (teamGa === 0 ? 0.38 : teamGa === 1 ? 0.16 : teamGa >= 5 ? -Math.min(0.5, (teamGa - 4) * 0.1) : 0) * minShare
+      ? (teamGa === 0 ? 0.48 : teamGa === 1 ? 0.26 : teamGa === 2 ? 0.10 : teamGa >= 5 ? -Math.min(0.55, (teamGa - 4) * 0.12) : 0) * minShare
       : 0
-    const defActions = Math.min(1.0, tackles * 0.14 + interceptions * 0.1)
-    score = 6.0 + defSupport + defActions + Math.min(0.45, passesCompleted * 0.016) + passAccAdj
-      + cc * 0.15 + Math.min(0.3, xa * 0.3) + assists! * 0.48 + goals * 0.6 + shotsOnTarget! * 0.08
-      - missedShots * 0.03 - cardPenalty
+    const defActions = softCap(tackles * 0.28 + interceptions * 0.175, 1.80, 1.50)
+    const buildUp = softCap(passesCompleted * 0.024, 0.44, 0.38) + passAccAdj
+    const attack = tieredSum(goals, [0.98, 0.96, 1.66, 0.25]) + tieredSum(assists!, [0.62, 0.48, 0.38, 0.26])
+      + softCap(otherCc * 0.25, 0.62, 0.50) + Math.min(0.32, xa * 0.35) + Math.min(0.25, otherSot * 0.08)
+    score = 6.0 + defSupport + defActions + buildUp + attack - missedShots * 0.03 - cardPenalty
   } else if (role === 'WING') {
-    score = 6.0 + goals * 0.68 + assists! * 0.5 + cc * 0.15 + Math.min(0.3, xa * 0.28) + shotsOnTarget! * 0.1
-      + Math.min(0.55, tackles * 0.08 + interceptions * 0.06) + Math.min(0.35, passesCompleted * 0.012) + passAccAdj * 0.5
-      - missedShots * 0.03 - cardPenalty
+    const attack = tieredSum(goals, [1.00, 0.98, 1.62, 0.25, 0.15]) + tieredSum(assists!, [0.62, 0.48, 0.38, 0.24, 0.16])
+      + softCap(otherCc * 0.23, 0.55, 0.50) + Math.min(0.30, xa * 0.30) + Math.min(0.28, otherSot * 0.08)
+    const support = softCap(tackles * 0.14 + interceptions * 0.10, 0.44, 0.52)
+      + softCap(passesCompleted * 0.016, 0.28, 0.30) + passAccAdj * 0.6
+    const winBoost = won ? 0.10 * minShare : 0
+    score = 6.06 + attack + support + winBoost - missedShots * 0.03 - cardPenalty
   } else {
     // ST
-    score = 6.0 + goals * 0.66 + assists! * 0.44 + cc * 0.1 + shotsOnTarget! * 0.1
-      + Math.min(0.35, tackles * 0.05 + interceptions * 0.04) + Math.min(0.25, passesCompleted * 0.01)
-      - missedShots * 0.035 - cardPenalty
+    const attack = tieredSum(goals, [1.06, 1.02, 1.54, 0.25, 0.15]) + tieredSum(assists!, [0.58, 0.44, 0.30, 0.18])
+      + softCap(otherCc * 0.13, 0.30, 0.36) + Math.min(0.26, otherSot * 0.075)
+    const support = softCap(tackles * 0.065 + interceptions * 0.045, 0.20, 0.36)
+      + softCap(passesCompleted * 0.008, 0.18, 0.26) + passAccAdj * 0.32
+    const blankPen = goals === 0 && assists === 0 && minutes >= 45
+      ? (0.07 + Math.min(0.14, Math.max(0, shots - 2) * 0.035)) * minShare
+      : 0
+    const winBoost = won ? 0.10 * minShare : 0
+    score = 6.0 + attack + support + winBoost - blankPen - missedShots * 0.035 - cardPenalty
   }
 
   return Math.round(clamp(score, 1, 10) * 10) / 10

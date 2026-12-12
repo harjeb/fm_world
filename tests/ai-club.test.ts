@@ -135,7 +135,10 @@ describe('单机后台培养所有联赛', () => {
 })
 
 describe('电脑球队的经营节奏', () => {
-  it('按级别决定每天练几次：二级约 1 次，一级 2–3 次，顶级 3–5 次', () => {
+  it('按级别决定每天练几次：先锋 2–3 次，精英与冠军 3–5 次', () => {
+    expect(aiTierProfile('division2').perDay).toEqual([2, 3])
+    expect(aiTierProfile('division1').perDay).toEqual([3, 5])
+    expect(aiTierProfile('champions').perDay).toEqual([3, 5])
     const counted: Record<string, number> = {}
     for (const tier of ['division2', 'division1', 'champions'] as const) {
       const base = game()
@@ -144,12 +147,11 @@ describe('电脑球队的经营节奏', () => {
       const result = advanceAIClub(ai, { id: team.id, tier }, team, 5, 11)
       counted[tier] = result.trained
       const [low, high] = aiTierProfile(tier).perDay
-      expect(result.trained).toBeGreaterThanOrEqual(low * 5 * 0.5)
+      expect(result.trained).toBeGreaterThanOrEqual(low * 5 * AVERAGE_ROUND_GAME_DAYS)
       expect(result.trained).toBeLessThanOrEqual(high * 5 * AVERAGE_ROUND_GAME_DAYS)
-      void low
     }
-    expect(counted.division2).toBeLessThan(counted.division1)
-    expect(counted.division1).toBeLessThan(counted.champions)
+    expect(counted.division2).toBeLessThanOrEqual(counted.division1)
+    expect(counted.division1).toBe(counted.champions)
   })
 
   it('每次训练是一整轮（按当季时段）只练一个人；卡只套自己的槽位，只受个人属性上限约束', () => {
@@ -438,9 +440,11 @@ describe('电脑球队的经营节奏', () => {
 
 describe('电脑球队按原始 CA 培养并换下主力', () => {
   const ownerKey = (player: Player) => `${player.id}|${player.enName}`
-  /** 不到一个游戏日的一轮：二级球队刚好练 1 个人。 */
-  const oneSession = (ai: AIClubState, team: Parameters<typeof advanceAIClub>[2], seed: number) =>
-    advanceAIClub(ai, { id: team!.id, tier: 'division2' }, team, 0.5, seed)
+  /** 0.25 轮（0.5 游戏日）清空残余进度后，二级（2–3 次/日）稳定刚好练 1 个人。 */
+  const oneSession = (ai: AIClubState, team: Parameters<typeof advanceAIClub>[2], seed: number) => {
+    ai.progress = 0
+    return advanceAIClub(ai, { id: team!.id, tier: 'division2' }, team, 0.25, seed)
+  }
 
   it('新买的高水平球星原始 CA 最高又没练过，第一个轮到他', () => {
     const team = structuredClone(game().aiTeams[0])

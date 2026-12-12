@@ -3708,7 +3708,7 @@ button.nm-recent:hover { background: var(--raised); }
 .board-policy-pills { display: flex; gap: 12px; flex-wrap: wrap; }
 .board-policy-pills > div { background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 112px; }
 .board-policy-pills b { font-size: 14px; font-variant-numeric: tabular-nums; }
-.board-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.board-targets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
 .board-target-item { background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
 .board-meta-strip { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--dim); padding: 8px 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
 .board-budget-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -3723,6 +3723,13 @@ button.nm-recent:hover { background: var(--raised); }
 .board-slider-preview b { font-size: 16px; }
 .board-slider-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .board-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+.board-focus-box { margin-top: 10px; padding: 10px 12px; background: rgba(255,255,255,.02); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
+.board-focus-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.board-focus-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.board-focus-card { text-align: left; background: rgba(255,255,255,.025); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 4px; color: inherit; cursor: pointer; transition: border-color .15s, background .15s; }
+.board-focus-card:hover:not(:disabled) { border-color: rgba(205,243,63,.45); background: rgba(255,255,255,.045); }
+.board-focus-card.selected { border-color: var(--accent); background: rgba(205,243,63,.08); cursor: default; }
+.board-focus-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }
 .board-scenario-title { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; font-size: 13px; color: var(--text); font-weight: 600; }
 .board-opt { background: rgba(255,255,255,.025); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color .15s, background .15s; }
 .board-opt.selected { border-color: var(--accent); background: rgba(205,243,63,.06); }
@@ -3813,6 +3820,7 @@ button.nm-recent:hover { background: var(--raised); }
 
 @media (max-width: 900px) {
   .board-options { grid-template-columns: minmax(0, 1fr); }
+  .board-focus-grid { grid-template-columns: minmax(0, 1fr); }
   .board-budget-kpis { grid-template-columns: minmax(0, 1fr); }
   .board-targets, .board-slider-preview { grid-template-columns: minmax(0, 1fr); }
 }
@@ -4121,12 +4129,16 @@ button.nm-recent:hover { background: var(--raised); }
 }
 :root[data-theme="light"] .chat-mine-tag { border-color: rgba(47, 125, 24, 0.38); }
 :root[data-theme="light"] .board-alert,
-:root[data-theme="light"] .board-opt.selected { border-color: rgba(47, 125, 24, 0.45); background: rgba(47, 125, 24, 0.07); }
+:root[data-theme="light"] .board-opt.selected,
+:root[data-theme="light"] .board-focus-card.selected { border-color: rgba(47, 125, 24, 0.45); background: rgba(47, 125, 24, 0.07); }
+:root[data-theme="light"] .board-focus-card:hover:not(:disabled) { border-color: rgba(47, 125, 24, 0.35); background: var(--hover); }
 :root[data-theme="light"] .board-opt.locked { border-color: rgba(220, 38, 38, 0.4); }
 :root[data-theme="light"] .board-policy-pills > div,
 :root[data-theme="light"] .board-target-item,
 :root[data-theme="light"] .board-kpi,
 :root[data-theme="light"] .board-slider-preview > div,
+:root[data-theme="light"] .board-focus-box,
+:root[data-theme="light"] .board-focus-card,
 :root[data-theme="light"] .board-opt,
 :root[data-theme="light"] .board-budget-strip { background: var(--panel-2); }
 :root[data-theme="light"] .board-opt-dl > div { border-bottom-color: var(--line); }

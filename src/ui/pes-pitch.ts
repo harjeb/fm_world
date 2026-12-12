@@ -42,6 +42,8 @@ import { game, ui } from './state.ts'
 import { spectateActiveMatch, spectateKits, spectateStore } from './spectate-store.ts'
 import { spectateSeedOf } from '../game/spectate.ts'
 import { normalizeTraceRosterNumbers } from '../game/shirt-numbers.ts'
+import type { MatchEnvironment } from '../game/match/environment.ts'
+import { drawPitchSurfaceOverlay, drawPitchWeatherOverlay, pitchSurfacePalette, usesHiVisBall } from './pitch-weather.ts'
 
 const fonts = 'Bahnschrift, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
 const GOALKEEPER_FILL = '#f4f6f8'
@@ -1223,22 +1225,35 @@ interface RenderScene {
   ball: { x: number; y: number; z: number; vx: number; vy: number; owner: number; frozen: boolean; shotFlying: boolean }
   players: RenderPlayer[]
   shootoutHud?: ShootoutHud | null
+  environment?: MatchEnvironment | null
 }
 
-function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: TracePitchSpec | PitchSpec, s: number, centerX = 0): void {
+function drawGround(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  P: TracePitchSpec | PitchSpec,
+  s: number,
+  centerX = 0,
+  environment?: MatchEnvironment | null,
+): void {
   const X = (x: number) => w / 2 + (x - centerX) * s
   const Y = (y: number) => h / 2 + y * s
+  const surface = environment?.surface ?? 'grass'
+  const weather = environment?.weather ?? 'clear'
+  const palette = pitchSurfacePalette(surface, weather)
   const grass = ctx.createLinearGradient(0, 0, 0, h)
-  grass.addColorStop(0, '#15502f')
-  grass.addColorStop(1, '#0d3a26')
+  grass.addColorStop(0, palette.top)
+  grass.addColorStop(1, palette.bottom)
   ctx.fillStyle = grass
   ctx.fillRect(0, 0, w, h)
   const stripes = 10
-  ctx.fillStyle = 'rgba(255,255,255,0.032)'
+  ctx.fillStyle = palette.stripe
   for (let index = 0; index < stripes; index += 2) ctx.fillRect(X(-P.HL + (index * P.L) / stripes), Y(-P.HW), (P.L / stripes) * s, P.W * s)
+  drawPitchSurfaceOverlay(ctx, w, h, P, s, centerX, surface, weather)
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.66)'
-  ctx.fillStyle = 'rgba(255,255,255,0.66)'
+  ctx.strokeStyle = palette.line
+  ctx.fillStyle = palette.line
   ctx.lineWidth = Math.max(1.6, s * 0.12)
   ctx.strokeRect(X(-P.HL), Y(-P.HW), P.L * s, P.W * s)
   ctx.beginPath(); ctx.moveTo(X(0), Y(-P.HW)); ctx.lineTo(X(0), Y(P.HW)); ctx.stroke()
@@ -1259,7 +1274,7 @@ function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: Trac
     ctx.beginPath(); ctx.arc(X(spot), Y(0), P.CIRCLE * s, mid - arc, mid + arc); ctx.stroke()
     // 球网在场外，球门线加粗
     ctx.save()
-    ctx.strokeStyle = 'rgba(255,255,255,0.2)'
+    ctx.strokeStyle = palette.goalNet
     ctx.lineWidth = 1
     const depth = 1.7 * s
     for (let index = 0; index <= 6; index++) {
@@ -1267,17 +1282,17 @@ function drawGround(ctx: CanvasRenderingContext2D, w: number, h: number, P: Trac
       ctx.beginPath(); ctx.moveTo(X(gx), yy); ctx.lineTo(X(gx) + side * depth, yy); ctx.stroke()
     }
     ctx.beginPath(); ctx.moveTo(X(gx) + side * depth, Y(-P.GOAL_HALF)); ctx.lineTo(X(gx) + side * depth, Y(P.GOAL_HALF)); ctx.stroke()
-    ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+    ctx.strokeStyle = palette.goalLine
     ctx.lineWidth = Math.max(3, s * 0.24)
     ctx.beginPath(); ctx.moveTo(X(gx), Y(-P.GOAL_HALF)); ctx.lineTo(X(gx), Y(P.GOAL_HALF)); ctx.stroke()
     ctx.restore()
     // 球门口的微光，让进攻方向一眼看得出
     const glow = ctx.createRadialGradient(X(gx), Y(0), 2, X(gx), Y(0), s * 8)
-    glow.addColorStop(0, 'rgba(255,255,255,0.10)')
+    glow.addColorStop(0, palette.goalGlow)
     glow.addColorStop(1, 'rgba(255,255,255,0)')
     ctx.fillStyle = glow
     ctx.fillRect(X(gx) - s * 8, Y(0) - s * 8, s * 16, s * 16)
-    ctx.fillStyle = 'rgba(255,255,255,0.66)'
+    ctx.fillStyle = palette.line
   }
   const corner = Math.max(1, s * 0.9)
   for (const [cx, cy, start] of [[-P.HL, -P.HW, 0], [P.HL, -P.HW, Math.PI / 2], [P.HL, P.HW, Math.PI], [-P.HL, P.HW, Math.PI * 1.5]] as [number, number, number][]) {
@@ -1898,6 +1913,7 @@ function sceneFromSim(sim: PesEngine): RenderScene {
     },
     players,
     shootoutHud: m.phase === 'shootout' ? buildShootoutHud(sim.state.teams, sim.state.shootout, sim.state.log) : null,
+    environment: sim.state.environment ?? (ui.screen === 'match' ? game.activeMatch?.context.environment : undefined),
   }
 }
 
@@ -1920,6 +1936,7 @@ function sceneFromTrace(sampled: InterpolatedTraceFrame, meta: TraceWindowMeta, 
       bobPhase: sampled.frame * 0.45 + p.pid * 0.7,
     })),
     shootoutHud,
+    environment: baseEngine.state.environment ?? (ui.screen === 'spectate' ? spectateStore.broadcast?.environment : game.activeMatch?.context.environment),
   }
 }
 
@@ -1941,13 +1958,15 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   const unit = clientWidth > 0 ? w / clientWidth : 1
   const showNames = shootout || clientWidth >= 520
 
-  const groundKey = `${w}x${h}|${P.L}x${P.W}|${centerX}`
+  const envSurface = scene.environment?.surface ?? 'grass'
+  const envWeather = scene.environment?.weather ?? 'clear'
+  const groundKey = `${w}x${h}|${P.L}x${P.W}|${centerX}|${envSurface}|${envWeather}`
   if (!pv.ground || pv.groundKey !== groundKey) {
     pv.ground = document.createElement('canvas')
     pv.ground.width = w
     pv.ground.height = h
     const layer = pv.ground.getContext('2d')
-    if (layer) drawGround(layer, w, h, P, s, centerX)
+    if (layer) drawGround(layer, w, h, P, s, centerX, scene.environment)
     pv.groundKey = groundKey
     pv.trail = []
   }
@@ -2091,6 +2110,7 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   if (speed > (shootout ? 3.5 : 5) && !b.frozen) pv.trail.push({ x: bx, y: by - lift, at: now })
   const trailMs = shootout ? 340 : 260
   while (pv.trail.length && (now - pv.trail[0].at > trailMs || pv.trail.length > (shootout ? 24 : 18))) pv.trail.shift()
+  const hiVisBall = usesHiVisBall(scene.environment)
   if (pv.trail.length > 1) {
     for (let index = 1; index < pv.trail.length; index++) {
       const age = Math.max(0, 1 - (now - pv.trail[index].at) / trailMs)
@@ -2100,7 +2120,9 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
       ctx.lineTo(pv.trail[index].x, pv.trail[index].y)
       ctx.strokeStyle = shootout
         ? `rgba(255, 240, 178, ${(age * 0.72).toFixed(3)})`
-        : `rgba(255,255,255,${Math.max(0, age * 0.5)})`
+        : hiVisBall
+          ? `rgba(255, 162, 68, ${Math.max(0, age * 0.62).toFixed(3)})`
+          : `rgba(255,255,255,${Math.max(0, age * 0.5)})`
       ctx.lineWidth = shootout ? radius * (0.3 + 0.85 * frac) : radius * 0.9
       ctx.lineCap = 'round'
       ctx.stroke()
@@ -2113,11 +2135,14 @@ function paintScene(canvas: HTMLCanvasElement, scene: RenderScene, now: number):
   ctx.fill()
   ctx.beginPath()
   ctx.arc(bx, by - lift, radius, 0, Math.PI * 2)
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = hiVisBall ? '#ff7a18' : '#ffffff'
   ctx.fill()
-  ctx.strokeStyle = '#10141a'
+  ctx.strokeStyle = hiVisBall ? '#241206' : '#10141a'
   ctx.lineWidth = 1.4 * unit
   ctx.stroke()
+
+  // 天气与风向粒子层（飘雪 / 斜雨与水花 / 狂沙 / 大风流线），绘于球场与球员之上、横幅与喊话气泡之下
+  drawPitchWeatherOverlay(ctx, w, h, scene.environment, flip, unit, now, reducedMotion())
 
   // 场边喊话头顶情绪气泡（3.8 秒平滑浮起淡出）
   if (pv.bubbles.length) {
@@ -2177,7 +2202,8 @@ let spectateEngineCache: { key: string; engine: GameEngine } | null = null
 export function spectateBaseEngine(): GameEngine | null {
   const broadcast = spectateStore.broadcast
   if (!broadcast || (broadcast.status !== 'live' && broadcast.status !== 'finished')) return null
-  const key = `${broadcast.matchId}|${broadcast.home.name}|${broadcast.away.name}`
+  const envKey = broadcast.environment ? `${broadcast.environment.weather}|${broadcast.environment.surface}|${broadcast.environment.windDir}|${broadcast.environment.windSpeed}` : ''
+  const key = `${broadcast.matchId}|${broadcast.home.name}|${broadcast.away.name}|${envKey}`
   if (spectateEngineCache?.key === key) return spectateEngineCache.engine
   const stats = () => ({ possession: 50, passes: 0, passesCompleted: 0, shots: 0, shotsOnTarget: 0, goals: 0, interceptions: 0, tackles: 0, fouls: 0, corners: 0, xg: 0, distance: 0, yellowCards: 0, redCards: 0 })
   const team = (side: 'home' | 'away', info: typeof broadcast.home) => ({
@@ -2210,6 +2236,7 @@ export function spectateBaseEngine(): GameEngine | null {
     log: [],
     commentary: [],
     instructions: [],
+    ...(broadcast.environment ? { environment: broadcast.environment } : {}),
   } as unknown as MatchState
   const engine = {
     kind: 'pes' as const,

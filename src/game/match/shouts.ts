@@ -270,8 +270,16 @@ export function livePlayerRating(
     ...(score ? { teamGoalsConceded: score[oppSide], teamGoalsScored: score[player.side] } : {}),
   })
   if (direct !== undefined) return direct
-  const base = 6.3 + player.stats.goals * 0.8 + (player.stats.assists ?? 0) * 0.5 + (player.stats.saves ?? 0) * 0.1 - player.yellowCards * 0.2
-  return Math.round(Math.max(4.5, Math.min(9.8, base)) * 10) / 10
+  const goalBonus = player.stats.goals >= 3
+    ? 3.5 + Math.min(0.4, (player.stats.goals - 3) * 0.2)
+    : player.stats.goals * 1.05
+  const base = 6.2
+    + goalBonus
+    + Math.min(1.6, (player.stats.assists ?? 0) * 0.5)
+    + Math.min(0.8, (player.stats.saves ?? 0) * 0.1)
+    + Math.min(1.2, (player.stats.tackles ?? 0) * 0.18 + (player.stats.interceptions ?? 0) * 0.12)
+    - player.yellowCards * 0.2
+  return Math.round(Math.max(4.5, Math.min(10, base)) * 10) / 10
 }
 
 function recentGoalContext(log: MatchLogEntry[], clock: number, durationSeconds: number, side: MatchSide): { recentScored: boolean; recentConceded: boolean } {

@@ -22,8 +22,10 @@ import {
   buildBoardGoalOptions,
   checkWageCapForSigning,
   chooseBoardAmbition,
+  chooseBoardFocus,
   confidenceBudgetMultiplier,
   confidenceWageCapMultiplier,
+  crossCupScoreBonus,
   effectivePowerRankFromRatings,
   ensureBoard,
   estimateDivisionPowerRank,
@@ -32,6 +34,7 @@ import {
   isAmbitiousAllowed,
   isBoardBudgetActive,
   isBoardTrustCrisis,
+  previewSeasonEvaluation,
   recalibrateActiveBoardMandate,
   refreshOffseasonBoardPreview,
   syncBoardLockState,
@@ -1236,6 +1239,20 @@ describe('联机服务器董事会接口与权威防篡改', () => {
     })
     expect(chooseEarly.status).toBe(400)
 
+    const focusInvalid = await fetch(`${base}/api/board/choose`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ focus: 'invalid' }),
+    })
+    expect(focusInvalid.status).toBe(400)
+
+    const focusEarly = await fetch(`${base}/api/board/choose`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ focus: 'cup', scope: 'current' }),
+    })
+    expect(focusEarly.status).toBe(400)
+
     // PUT /api/game 篡改 game.board 不会覆盖服务器权威状态
     const tampered = structuredClone(upBody.game)
     tampered.board = {
@@ -1284,5 +1301,329 @@ describe('联机服务器董事会接口与权威防篡改', () => {
     const agentBody = await agentRes.json() as { game: { board: { confidence: number; active: boolean } } }
     expect(agentBody.game.board.confidence).toBe(BOARD_INITIAL_CONFIDENCE)
     expect(agentBody.game.board.active).toBe(false)
+  })
+})
+
+function makeCrossCup(
+  clubId: string,
+  reached: 'none' | 'qualified' | 'r16' | 'qf' | 'sf' | 'final' | 'champion',
+): SeasonCups['cups'][number] {
+  const fillers = Array.from({ length: 32 }, (_, idx) => `x${idx + 1}`)
+  const entrants = reached === 'none' ? fillers : [clubId, ...fillers.slice(0, 31)]
+  const rounds: SeasonCups['cups'][number]['rounds'] = []
+  // 模拟新版 8×4 小组赛（3 轮，每轮 16 场）
+  for (let gr = 1; gr <= 3; gr++) {
+    rounds.push({
+      round: gr,
+      kickoffAt: gr * 1000,
+      stage: 'group',
+      byes: [],
+      fixtures: Array.from({ length: 16 }, (_, idx) => ({
+        id: `cross-g${gr}-${idx}`,
+        cupId: 'cross',
+        round: gr,
+        stage: 'group',
+        groupIndex: Math.floor(idx / 2),
+        homeId: entrants[idx * 2],
+        awayId: entrants[idx * 2 + 1],
+        kickoffAt: gr * 1000,
+        played: true,
+        score: { home: 2, away: 1 },
+      })),
+    })
+  }
+  const addTwoLeg = (roundBase: number, count: number) => {
+    for (const leg of [1, 2] as const) {
+      rounds.push({
+        round: roundBase + leg - 1,
+        kickoffAt: (roundBase + leg) * 1000,
+        stage: 'knockout',
+        leg,
+        byes: [],
+        fixtures: Array.from({ length: count }, (_, idx) => ({
+          id: `cross-r${roundBase}-l${leg}-${idx}`,
+          cupId: 'cross',
+          round: roundBase + leg - 1,
+          stage: 'knockout',
+          leg,
+          homeId: idx === 0 ? (leg === 1 ? clubId : `opp-${roundBase}`) : `k${roundBase}-${idx}a`,
+          awayId: idx === 0 ? (leg === 1 ? `opp-${roundBase}` : clubId) : `k${roundBase}-${idx}b`,
+          kickoffAt: (roundBase + leg) * 1000,
+          played: true,
+          score: { home: 2, away: 1 },
+          ...(leg === 2 ? { winnerId: idx === 0 ? clubId : `k${roundBase}-${idx}a` } : {}),
+        })),
+      })
+    }
+  }
+  if (['r16', 'qf', 'sf', 'final', 'champion'].includes(reached)) addTwoLeg(4, 8)
+  if (['qf', 'sf', 'final', 'champion'].includes(reached)) addTwoLeg(6, 4)
+  if (['sf', 'final', 'champion'].includes(reached)) addTwoLeg(8, 2)
+  if (['final', 'champion'].includes(reached)) {
+    rounds.push({
+      round: 10,
+      kickoffAt: 10_000,
+      stage: 'knockout',
+      byes: [],
+      fixtures: [{
+        id: 'cross-final',
+        cupId: 'cross',
+        round: 10,
+        stage: 'knockout',
+        homeId: clubId,
+        awayId: 'opp-final',
+        kickoffAt: 10_000,
+        played: true,
+        score: { home: reached === 'champion' ? 2 : 0, away: reached === 'champion' ? 0 : 2 },
+        winnerId: reached === 'champion' ? clubId : 'opp-final',
+      }],
+    })
+  }
+  return {
+    id: 'cross',
+    name: '星联杯',
+    entrants,
+    dates: rounds.map((r) => r.kickoffAt),
+    rounds,
+    crossFormatVersion: 1,
+    ...(reached === 'champion' ? { championId: clubId } : { championId: 'opp-final' }),
+  }
+}
+
+describe('星联杯纳入董事会评分与梯度优化', () => {
+  it('evaluateClubCupStage 精准识别新版 8×4 小组赛 + 两回合淘汰赛星联杯全部阶段', () => {
+    const wrap = (cup: SeasonCups['cups'][number]): SeasonCups => ({
+      version: 1,
+      seasonIndex: 4,
+      qualificationRound: 6,
+      createdAt: 1000,
+      delayedLeagueRounds: [],
+      cups: [cup],
+    })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'none')), ['player'], 'cross')).toEqual({ stage: 'none', cupPresent: true })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'qualified')), ['player'], 'cross')).toEqual({ stage: 'qualified', cupPresent: true })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'r16')), ['player'], 'cross')).toEqual({ stage: 'r16', cupPresent: true })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'qf')), ['player'], 'cross')).toEqual({ stage: 'qf', cupPresent: true })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'sf')), ['player'], 'cross')).toEqual({ stage: 'sf', cupPresent: true })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'final')), ['player'], 'cross')).toEqual({ stage: 'final', cupPresent: true })
+    expect(evaluateClubCupStage(wrap(makeCrossCup('player', 'champion')), ['player'], 'cross')).toEqual({ stage: 'champion', cupPresent: true })
+  })
+
+  it('冠联球队夺得星联杯冠军可挽救联赛波动（原 C 级升为 A 级，且休赛期预演与正式结算一致）', () => {
+    const game = makeSeason2Game('champions', 'ambitious', 9101)
+    game.board!.confidence = 100
+    game.board!.current!.leagueTarget = 3
+    game.board!.current!.cupTarget = 'sf'
+    const baseCup = makeTestCup('champions', 'player', 'sf')
+    const cupsWithCross: SeasonCups = {
+      ...baseCup,
+      cups: [...baseCup.cups, makeCrossCup('player', 'champion')],
+    }
+    game.world!.seasonCups = cupsWithCross
+    game.season.finished = true
+    game.season.playerFinish = 8
+
+    // 休赛期只读预演应已计入星联杯冠军加分：评 A，不锁定野心档
+    const preview = previewSeasonEvaluation(game, cupsWithCross)
+    expect(preview?.grade).toBe('A')
+    expect(preview?.crossCupActual).toBe('champion')
+    expect(preview?.crossCupBonus).toBe(crossCupScoreBonus('champions', 'champion'))
+    expect(preview?.summary).toContain('星联杯「夺得冠军」（荣誉加分 +40）')
+    refreshOffseasonBoardPreview(game)
+    expect(game.board!.offseasonPreview?.ambitiousLocked).toBe(false)
+
+    // 正式换季考核与预演一致，并写入 history
+    game.season.index = 3
+    game.season.finished = false
+    const rolled = evaluateAndRollBoardSeason(game, {
+      seasonIndex: 2,
+      tier: 'champions',
+      finish: 8,
+      totalTeams: 20,
+      seasonCups: cupsWithCross,
+      clubIds: ['player'],
+    })
+    expect(rolled.evaluation?.grade).toBe('A')
+    expect(rolled.evaluation?.bonusPaid).toBe(game.board!.history[0].bonusPaid)
+    expect(rolled.evaluation?.bonusPaid).toBeGreaterThan(0)
+    expect(rolled.evaluation?.crossCupActual).toBe('champion')
+    expect(rolled.evaluation?.crossCupBonus).toBe(0.4)
+
+    // UI 与 Agent state 正确展示星联杯荣誉加分卡片与历史考核列
+    game.world!.seasonCups = cupsWithCross
+    setGame(game)
+    ui.clubTab = 'board'
+    const html = renderClub()
+    expect(html).toContain('星联杯（荣誉加分 · 不扣分）')
+    expect(html).toContain('当前评分加成 +40 分')
+    expect(html).toContain('星联杯 <b>夺得冠军</b>')
+    const view = agentView(game)
+    expect(view.board.current?.crossCupStage).toBe('champion')
+    expect(view.board.current?.crossCupBonus).toBe(0.4)
+    expect(view.board.history[0]?.crossCupActual).toBe('champion')
+  })
+
+  it('精英/先锋跨级星联杯享更高下克上加分，冠联小组出局不白送分，降级队双冠仍守住不可评 A/S 底线', () => {
+    // 1. 精英双达标 + 星联杯 8 强 → S
+    const d1 = makeSeason2Game('division1', 'expected', 9102)
+    d1.board!.current!.leagueTarget = 6
+    d1.board!.current!.cupTarget = 'qf'
+    d1.season.index = 3
+    const d1Cups: SeasonCups = {
+      ...makeTestCup('league', 'player', 'qf'),
+      cups: [...makeTestCup('league', 'player', 'qf').cups, makeCrossCup('player', 'qf')],
+    }
+    const d1Roll = evaluateAndRollBoardSeason(d1, {
+      seasonIndex: 2, tier: 'division1', finish: 6, totalTeams: 20, seasonCups: d1Cups, clubIds: ['player'],
+    })
+    expect(d1Roll.evaluation?.grade).toBe('S')
+    expect(d1Roll.evaluation?.crossCupBonus).toBe(0.14)
+
+    // 2. 先锋双达标 + 星联杯 16 强 → S
+    const d2 = makeSeason2Game('division2', 'expected', 9103)
+    d2.board!.current!.leagueTarget = 8
+    d2.board!.current!.cupTarget = 'r16'
+    d2.season.index = 3
+    const d2Cups: SeasonCups = {
+      ...makeTestCup('community', 'player', 'r16'),
+      cups: [...makeTestCup('community', 'player', 'r16').cups, makeCrossCup('player', 'r16')],
+    }
+    const d2Roll = evaluateAndRollBoardSeason(d2, {
+      seasonIndex: 2, tier: 'division2', finish: 8, totalTeams: 20, seasonCups: d2Cups, clubIds: ['player'],
+    })
+    expect(d2Roll.evaluation?.grade).toBe('S')
+    expect(d2Roll.evaluation?.crossCupBonus).toBe(0.12)
+
+    // 3. 冠联全员参赛，小组出局不加分（精确达标联赛第 1 + 冠军杯决赛仍评 A，不白送 S）
+    const cGroup = makeSeason2Game('champions', 'ambitious', 9104)
+    cGroup.board!.current!.leagueTarget = 1
+    cGroup.board!.current!.cupTarget = 'final'
+    cGroup.season.index = 3
+    const cGroupCups: SeasonCups = {
+      ...makeTestCup('champions', 'player', 'final'),
+      cups: [...makeTestCup('champions', 'player', 'final').cups, makeCrossCup('player', 'qualified')],
+    }
+    const cGroupRoll = evaluateAndRollBoardSeason(cGroup, {
+      seasonIndex: 2, tier: 'champions', finish: 1, totalTeams: 20, seasonCups: cGroupCups, clubIds: ['player'],
+    })
+    expect(cGroupRoll.evaluation?.grade).toBe('A')
+    expect(cGroupRoll.evaluation?.crossCupBonus).toBe(0)
+
+    // 4. 降级底线守恒：精英队惨遭降级（第 19 名），即便联盟杯+星联杯双冠最高也仅 B 级（不发奖金、扣信任度）
+    const rel = makeSeason2Game('division1', 'expected', 9105)
+    rel.board!.current!.leagueTarget = 10
+    rel.board!.current!.cupTarget = 'r16'
+    rel.season.index = 3
+    const relCups: SeasonCups = {
+      ...makeTestCup('league', 'player', 'champion'),
+      cups: [...makeTestCup('league', 'player', 'champion').cups, makeCrossCup('player', 'champion')],
+    }
+    const relRoll = evaluateAndRollBoardSeason(rel, {
+      seasonIndex: 2, tier: 'division1', finish: 19, totalTeams: 20, seasonCups: relCups, clubIds: ['player'],
+    })
+    expect(relRoll.evaluation?.grade).toBe('B')
+    expect(relRoll.evaluation?.bonusPaid).toBe(0)
+    expect(relRoll.evaluation!.confidenceAfter).toBeLessThan(relRoll.evaluation!.confidenceBefore)
+
+    // 5. 评分梯度优化：联赛仅差 1 名（前 5 实得第 6）+ 杯赛仅差 1 轮（4 强实得 8 强）→ B · 基本及格（不再误判 C 级锁野心档）
+    const nearMiss = makeSeason2Game('division1', 'expected', 9106)
+    nearMiss.board!.current!.leagueTarget = 5
+    nearMiss.board!.current!.cupTarget = 'sf'
+    nearMiss.season.index = 3
+    const nearRoll = evaluateAndRollBoardSeason(nearMiss, {
+      seasonIndex: 2, tier: 'division1', finish: 6, totalTeams: 20,
+      seasonCups: makeTestCup('league', 'player', 'qf'), clubIds: ['player'],
+    })
+    expect(nearRoll.evaluation?.grade).toBe('B')
+  })
+
+  it('玩家可选择考核重心（均衡 70/30、联赛优先 85/15、杯赛优先 50/50）：显著改变评分权重，第 7 轮锁定，降级底线守恒', () => {
+    // 1. 联赛优先（85/15）：联赛稳达标（第 5 / 前 5）但杯赛差 1 轮（8 强 / 4 强）→ 均衡下 0.865(B)，联赛优先下 0.9325(A)
+    const leaguePref = makeSeason2Game('division1', 'expected', 9201)
+    leaguePref.board!.current!.leagueTarget = 5
+    leaguePref.board!.current!.cupTarget = 'sf'
+    expect(chooseBoardFocus(leaguePref, 'league', { scope: 'current' })).toEqual({ ok: true })
+    expect(leaguePref.board!.current!.focus).toBe('league')
+    leaguePref.season.index = 3
+    const leagueRoll = evaluateAndRollBoardSeason(leaguePref, {
+      seasonIndex: 2, tier: 'division1', finish: 5, totalTeams: 20,
+      seasonCups: makeTestCup('league', 'player', 'qf'), clubIds: ['player'],
+    })
+    expect(leagueRoll.evaluation?.grade).toBe('A')
+    expect(leagueRoll.evaluation?.focus).toBe('league')
+    expect(leagueRoll.evaluation?.summary).toContain('【联赛优先】')
+
+    // 2. 杯赛优先（50/50，星联杯 ×1.25）：冠联联赛第 8（前 3）+ 冠军杯 4 强 + 星联杯冠军 → 均衡下 A(0.91)，杯赛优先下 S(1.15)
+    const cupPref = makeSeason2Game('champions', 'ambitious', 9202)
+    cupPref.board!.current!.leagueTarget = 3
+    cupPref.board!.current!.cupTarget = 'sf'
+    expect(chooseBoardFocus(cupPref, 'cup', { scope: 'current' })).toEqual({ ok: true })
+    const cupSet: SeasonCups = {
+      ...makeTestCup('champions', 'player', 'sf'),
+      cups: [...makeTestCup('champions', 'player', 'sf').cups, makeCrossCup('player', 'champion')],
+    }
+    cupPref.world!.seasonCups = cupSet
+    // 验证前端卡片权重与星联杯倍率实时同步、Agent 暴露权重
+    setGame(cupPref)
+    ui.clubTab = 'board'
+    const html = renderClub()
+    expect(html).toContain('联赛目标（权重 50%）')
+    expect(html).toContain('冠军杯目标（权重 50%）')
+    expect(html).toContain('星联杯（荣誉加分 ×1.25 · 不扣分）')
+    expect(html).toContain('当前评分加成 +50 分')
+    expect(html).toContain('data-action="board-choose-focus"')
+    const view = agentView(cupPref)
+    expect(view.board.current?.focus).toBe('cup')
+    expect(view.board.current?.leagueWeight).toBe(0.5)
+    expect(view.board.current?.cupWeight).toBe(0.5)
+    expect(view.board.current?.cupBonusMultiplier).toBe(1.25)
+    expect(view.board.current?.crossCupBonus).toBe(0.5)
+
+    cupPref.season.index = 3
+    const cupRoll = evaluateAndRollBoardSeason(cupPref, {
+      seasonIndex: 2, tier: 'champions', finish: 8, totalTeams: 20, seasonCups: cupSet, clubIds: ['player'],
+    })
+    expect(cupRoll.evaluation?.grade).toBe('S')
+    expect(cupRoll.evaluation?.focus).toBe('cup')
+    expect(cupRoll.evaluation?.crossCupBonus).toBe(0.5)
+    expect(cupRoll.evaluation?.summary).toContain('【杯赛优先】')
+
+    // 3. 降级底线守恒：即便选了杯赛优先（50/50）且国内杯赛+星联杯双冠，降级队仍止步 B 级（绝不评 A/S）
+    const relCup = makeSeason2Game('division1', 'expected', 9203)
+    relCup.board!.current!.leagueTarget = 10
+    relCup.board!.current!.cupTarget = 'r16'
+    expect(chooseBoardFocus(relCup, 'cup', { scope: 'current' }).ok).toBe(true)
+    const relCups: SeasonCups = {
+      ...makeTestCup('league', 'player', 'champion'),
+      cups: [...makeTestCup('league', 'player', 'champion').cups, makeCrossCup('player', 'champion')],
+    }
+    relCup.season.index = 3
+    const relRoll = evaluateAndRollBoardSeason(relCup, {
+      seasonIndex: 2, tier: 'division1', finish: 19, totalTeams: 20, seasonCups: relCups, clubIds: ['player'],
+    })
+    expect(relRoll.evaluation?.grade).toBe('B')
+    expect(relRoll.evaluation?.bonusPaid).toBe(0)
+
+    // 4. 第 7 轮锁定后不可马后炮改重心；休赛期预选重心可在换季后生效；Agent board_choose_focus 生效
+    const lockGame = makeSeason2Game('division2', 'expected', 9204)
+    expect(applyAgentAction(lockGame, { action: 'board_choose_focus', focus: 'cup', scope: 'current' }).ok).toBe(true)
+    expect(lockGame.board!.current!.focus).toBe('cup')
+    lockGame.season.round = BOARD_CHOICE_MAX_ROUND + 1
+    expect(chooseBoardFocus(lockGame, 'league', { scope: 'current' }).ok).toBe(false)
+    expect(lockGame.board!.current!.focus).toBe('cup')
+
+    // 休赛期预选 league → 换季后自动继承到新 mandate
+    lockGame.season.finished = true
+    lockGame.season.playerFinish = 10
+    refreshOffseasonBoardPreview(lockGame)
+    expect(chooseBoardFocus(lockGame, 'league', { scope: 'offseason' }).ok).toBe(true)
+    expect(lockGame.board!.pendingFocus).toBe('league')
+    lockGame.season.index = 3
+    lockGame.season.finished = false
+    const rolledNext = evaluateAndRollBoardSeason(lockGame, {
+      seasonIndex: 2, tier: 'division2', finish: 10, totalTeams: 20, clubIds: ['player'],
+    })
+    expect(rolledNext.mandate?.focus).toBe('league')
+    expect(lockGame.board!.pendingFocus).toBeUndefined()
   })
 })

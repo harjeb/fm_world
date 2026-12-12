@@ -913,7 +913,7 @@ export function startLeagueMatch(game: GameState, now = Date.now()): { ok: boole
   if (game.season.finished) return { ok: false, error: '赛季已经结束' }
   const overLimit = squadLimitError(game)
   if (overLimit) return { ok: false, error: overLimit }
-  if ((game.world?.seasonIndex ?? game.season.index) >= FFP_START_SEASON && game.roster.length > 25 && (game.season.tier === 'champions' || game.season.tier === 'division1')) {
+  if (isFfpActive(game.world?.seasonIndex ?? game.season.index, game.season.tier) && game.roster.length > 25) {
     const ffp = ensureFfpState(game)
     const regSet = new Set(resolveRegisteredIds(game.roster, ffp.registeredIds, game.lineup, ffpClubContext(game)))
     const unregistered = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench].filter(id => !regSet.has(id))

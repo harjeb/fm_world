@@ -399,7 +399,7 @@ export function buildAssistantDiagnosis(record: MatchRecord): AssistantDiagnosis
 
   const mvp = [...record.playerStats]
     .filter((p) => p.side === mySide && (p.minutes > 0 || p.touches > 0))
-    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || b.goals * 3 + (b.assists ?? 0) * 2 + (b.saves ?? 0) - (a.goals * 3 + (a.assists ?? 0) * 2 + (a.saves ?? 0)))[0]
+    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || impactScore(b) - impactScore(a))[0]
   if (mvp) {
     const parts: string[] = []
     if (mvp.goals > 0) parts.push(`${mvp.goals} 球`)
@@ -516,7 +516,11 @@ export type MatchPlayerRatingsSummary = {
 }
 
 function impactScore(stats: PlayerMatchStats): number {
-  return stats.goals * 3 + (stats.assists ?? 0) * 2 + (stats.saves ?? 0)
+  return stats.goals * 3
+    + (stats.assists ?? 0) * 2
+    + (stats.saves ?? 0)
+    + (stats.tackles ?? 0) * 1.2
+    + (stats.interceptions ?? 0) * 0.8
 }
 
 function compareMatchPlayerSummary(a: MatchPlayerSummary, b: MatchPlayerSummary): number {
@@ -526,7 +530,6 @@ function compareMatchPlayerSummary(a: MatchPlayerSummary, b: MatchPlayerSummary)
   const ia = impactScore(a.stats)
   const ib = impactScore(b.stats)
   if (ib !== ia) return ib - ia
-  if (b.stats.shots !== a.stats.shots) return b.stats.shots - a.stats.shots
   if (b.minutes !== a.minutes) return b.minutes - a.minutes
   return a.name.localeCompare(b.name, 'zh-Hans-CN')
 }

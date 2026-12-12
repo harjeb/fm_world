@@ -20,7 +20,7 @@ import { leagueRoundEnvironment } from '../src/game/match/official-environment.t
 import { homeWeatherProtection, seasonMatchEnvironment } from '../src/game/match/environment.ts'
 import { chemistrySnapshot, pruneChemistry, recordMatchChemistry } from '../src/game/chemistry.ts'
 import { awardStyleImprintXp, ensureAIStyleImprints, STYLE_IMPRINT_SEASON } from '../src/game/style-imprint.ts'
-import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, resolveRegisteredIds } from '../src/game/ffp.ts'
+import { FFP_START_SEASON, evaluateClubFfp, ffpDeductionsForTable, isFfpActive, resolveRegisteredIds } from '../src/game/ffp.ts'
 import { repairLineup } from '../src/game/squad.ts'
 import { superAiShoutSchedule } from '../src/game/super-ai.ts'
 import { normalizeScheduledShouts } from '../src/game/match/shouts.ts'
@@ -158,9 +158,7 @@ export class MatchScheduler {
         for (const player of locked.team.players) settleCondition(player, kickoffAt, job.gameDayMs, this.shared.matchBook!.conditionAt[player.id])
         // 没有教练的电脑球队（或超过 3 天未上线的 AI 接管球队）：锁定这一刻就按开球时的体能与伤停轮换
         // （体能低于 80 或受伤的先休息、停赛的不排），阵容连同快照一起冻结，战报里记的也是真正上场的名单。
-        const ffpEligible = world.seasonIndex >= FFP_START_SEASON
-          && division.tier
-          && division.tier !== 'division2'
+        const ffpEligible = isFfpActive(world.seasonIndex, division.tier)
           && locked.team.players.length > 25
           && locked.ffpMeta?.ffp?.registeredIds?.length
           ? new Set(resolveRegisteredIds(locked.team.players, locked.ffpMeta.ffp.registeredIds, locked.team.lineup, {
@@ -184,7 +182,7 @@ export class MatchScheduler {
           this.rotateCoached(locked, kickoffAt, ffpEligible)
         }
         locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(p => p.playerId), ...locked.team.lineup.bench], kickoffAt, job.gameDayMs)
-        if (world.seasonIndex >= FFP_START_SEASON && division.tier && division.tier !== 'division2') {
+        if (isFfpActive(world.seasonIndex, division.tier) && division.tier) {
           const meta = locked.ffpMeta
           if (ffpEligible) {
             const usedIds = [...locked.team.lineup.starters.map(s => s.playerId), ...locked.team.lineup.bench]

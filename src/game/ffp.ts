@@ -16,7 +16,7 @@ import type {
   TierId,
 } from './types.ts'
 
-/** S5 起正式启用冠联/甲级 FFP 注册薪资帽。 */
+/** S5 起全级别联赛（冠联 / 精英 / 先锋）统一启用 FFP 注册薪资帽。 */
 export const FFP_START_SEASON = 5
 export const FFP_MIN_REGISTERED = 18
 export const FFP_MAX_REGISTERED = 25
@@ -35,7 +35,7 @@ export const FFP_MIN_EXCEPTION_MAX_PER_SEASON = 2
 export const AI_FFP_TIER4_LOW_CAP = 25_000
 
 export function isFfpActive(seasonIndex: number, tier?: TierId): boolean {
-  return seasonIndex >= FFP_START_SEASON && (tier === 'champions' || tier === 'division1')
+  return seasonIndex >= FFP_START_SEASON && (tier === undefined || tier === 'champions' || tier === 'division1' || tier === 'division2')
 }
 
 export function ffpPlanningRound(game: Pick<GameState, 'season' | 'ffp'>): number {
@@ -59,7 +59,7 @@ export const FFP_CHAMPIONS_TIER3_MAX = 2_400_000
 export const FFP_SAFETY_FLOOR: Record<TierId, number> = {
   champions: 800_000,
   division1: 300_000,
-  division2: 0,
+  division2: 100_000,
 }
 
 export type FfpTierLevel = 0 | 1 | 2 | 3 | 4
@@ -284,10 +284,11 @@ export function resolveFfpRegistration(
   const clubId = context?.clubId ?? 'player'
   const accountId = context?.accountId
   const isAI = context?.isAI ?? false
-  const exempt = players.filter(p => isFfpHomegrownExempt(p, clubId, accountId, isAI))
+  const list = Array.isArray(players) ? players : []
+  const exempt = list.filter(p => isFfpHomegrownExempt(p, clubId, accountId, isAI))
   const exemptIds = exempt.map(p => p.id)
   const exemptSet = new Set(exemptIds)
-  const senior = players.filter(p => !exemptSet.has(p.id))
+  const senior = list.filter(p => !exemptSet.has(p.id))
   const seniorCount = senior.length
   if (seniorCount <= FFP_MAX_REGISTERED) {
     const seniorIds = senior.map(p => p.id)
@@ -554,7 +555,7 @@ export function evaluateClubFfp(input: {
   const totalCapHit = breakdowns.reduce((sum, item) => sum + item.capHit, 0)
   const ratio = capLimit > 0 ? totalCapHit / capLimit : 0
 
-  if (!enforced || tier === 'division2') {
+  if (!enforced) {
     return {
       seasonIndex,
       tier,
@@ -594,6 +595,54 @@ export function evaluateClubFfp(input: {
       baseLuxuryTax: 0,
       luxuryTax: 0,
       revCutRate: 0,
+      violationPointsAdded: 0,
+      repeaterMultiplier: 1,
+      transferBanned: false,
+      loyalDiscountCount: discountIds.size,
+      players: breakdowns,
+    }
+  }
+
+  if (tier === 'division2') {
+    const d2Cap = FFP_SOFT_CAP.division2
+    const d2T1 = Math.round(d2Cap * 1.3)
+    const d2T2 = Math.round(d2Cap * 1.7)
+    let baseTax = 0
+    let cut = 0
+    let level: FfpTierLevel = 0
+    if (totalCapHit > d2Cap) {
+      const b1 = Math.min(totalCapHit, d2T1) - d2Cap
+      baseTax += b1 * 0.4
+      level = 1
+      cut = 0.05
+    }
+    if (totalCapHit > d2T1) {
+      const b2 = Math.min(totalCapHit, d2T2) - d2T1
+      baseTax += b2 * 0.8
+      level = 2
+      cut = 0.15
+    }
+    if (totalCapHit > d2T2) {
+      const b3 = totalCapHit - d2T2
+      baseTax += b3 * 1.5
+      level = 3
+      cut = 0.30
+    }
+    const baseLuxuryTax = Math.round(baseTax)
+    return {
+      seasonIndex,
+      tier,
+      enforced,
+      capLimit,
+      registeredIds,
+      seniorRegisteredIds,
+      homegrownExemptIds,
+      totalCapHit,
+      ratio,
+      tierLevel: level,
+      baseLuxuryTax,
+      luxuryTax: baseLuxuryTax,
+      revCutRate: cut,
       violationPointsAdded: 0,
       repeaterMultiplier: 1,
       transferBanned: false,
@@ -712,7 +761,7 @@ export function resolveRoundFfpModifiers(
   round: number,
   mutateGrace = false,
 ): { taxFactor: number; graceUsed: boolean; allowDeductions: boolean } {
-  if (!evaluation.enforced || evaluation.tier === 'division2') {
+  if (!evaluation.enforced) {
     return { taxFactor: 0, graceUsed: false, allowDeductions: false }
   }
   let baseFactor = 1
@@ -878,7 +927,7 @@ export function creditFfpRecycledCap(
 ): number {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
-  if (seasonIndex < FFP_START_SEASON || (tier !== 'champions' && tier !== 'division1')) return 0
+  if (!isFfpActive(seasonIndex, tier)) return 0
   const round = ffpPlanningRound(game)
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   const rosterForEval = game.roster.some(p => p.id === leavingPlayer.id)
@@ -908,7 +957,7 @@ export function consumeFfpTransferExemption(
 ): void {
   const seasonIndex = game.world?.seasonIndex ?? game.season?.index ?? 1
   const tier = game.season?.tier ?? 'division2'
-  if (seasonIndex < FFP_START_SEASON || tier !== 'champions') return
+  if (!isFfpActive(seasonIndex, tier)) return
   const arrears = game.economy?.ffpTaxArrears ?? 0
   const round = ffpPlanningRound(game)
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
@@ -1098,9 +1147,8 @@ export function settleGameRoundFfp(
   options?: { evaluationOverride?: FfpEvaluation; revenueWithheld?: number; netIncome?: number; clubId?: string; accountId?: string },
 ): FfpRoundLedgerEntry | null {
   const seasonIndex = game.world?.seasonIndex ?? game.season.index
-  if (seasonIndex < FFP_START_SEASON) return null
   const tier = game.season.tier ?? 'division2'
-  if (tier === 'division2') return null
+  if (!isFfpActive(seasonIndex, tier)) return null
   const ffp = ensureFfpState(game, seasonIndex)
   const existing = ffp.history.find(h => h.round === round)
   if (existing) return existing
@@ -1188,8 +1236,12 @@ export function rollFfpForNextSeason(
       trustPenalty = 5
     }
   }
+  const next = createInitialFfpState(nextSeasonIndex, nextRepeater, promotedToChampions)
+  if (trustPenalty > 0 && prev) {
+    next.pendingBoardTrustPenalty = { seasonIndex: prev.seasonIndex, amount: trustPenalty }
+  }
   return {
-    next: createInitialFfpState(nextSeasonIndex, nextRepeater, promotedToChampions),
+    next,
     boardTrustPenalty: trustPenalty,
   }
 }
@@ -1388,7 +1440,7 @@ export function selectAIFfpCardPlan(input: {
 }): Map<string, 'keep' | 'base'> {
   const { players, clubId, tier, seasonIndex, round, balance, lineup, ffp } = input
   const plan = new Map<string, 'keep' | 'base'>()
-  if (seasonIndex < FFP_START_SEASON || tier === 'division2') {
+  if (!isFfpActive(seasonIndex, tier)) {
     for (const p of players) plan.set(p.id, 'keep')
     return plan
   }

@@ -4,7 +4,7 @@ import type { AttrKey, AutoTrainingPresetId, DailyBestXIEntry, DetailedPosition,
 import { cacheGameLocally, cacheOnlineGame, loadGame, saveGame, setTeamPickPending, teamPickPending, upgradeLegacySignatures } from '../game/state.ts'
 import { createWorldGame, previewD2Clubs, worldTierLabel, worldTransferTeams } from '../game/world.ts'
 import { WORLD_TIERS } from '../game/daily-best-xi.ts'
-import { previewContractRenewal } from '../game/wages.ts'
+import { isPlayerAutoRenew, previewContractRenewal, setPlayerAutoRenew } from '../game/wages.ts'
 import { applySatisfactionDialogueAction, ensureSatisfaction } from '../game/satisfaction-game.ts'
 import { friendlyStepMs } from './match-timing.ts'
 import { filterTrainingBookIds, trainingBookLoadout } from './training-books.ts'
@@ -135,7 +135,7 @@ import { isRetiringThisSeason, retiringLockReason } from '../game/retirement.ts'
 import { emptyAutoSubs, sanitizeAutoSubPlan } from '../game/match/management.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
-import { BOARD_AMBITION_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, isBoardAmbition, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
+import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
 import { autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, setFfpRegistration } from '../game/ffp.ts'
 import { directSignRegularFreeAgent, leadingBid, placeProxyBid, type Auction, type AuctionResult } from '../game/auction.ts'
 import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice } from '../game/market.ts'
@@ -145,7 +145,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -336,13 +336,15 @@ function maybeNotifySeasonRetirements(force = false): void {
   }
 }
 
-/** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队或新赛季图文介绍打开期间暂缓弹出。 */
-function maybeOpenChangelog(): void {
-  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.seasonIntroSeason !== null) return
+/** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队、比赛或新赛季图文介绍打开期间暂缓弹出。 */
+function maybeOpenChangelog(): boolean {
+  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.seasonIntroSeason !== null || ui.screen === 'match' || ui.screen === 'spectate') return false
   if (!hasSeenLatestChangelog()) {
     ui.changelogOpen = true
     markChangelogSeen()
+    return true
   }
+  return false
 }
 
 function getAutoSubDraft(scope: AutoSubScope) {
@@ -3622,6 +3624,26 @@ document.addEventListener('click', async (event) => {
       }
       break
     }
+    case 'toggle-auto-renew': {
+      const playerId = actionEl.dataset.player
+      const player = playerId ? game.roster.find((item) => item.id === playerId) : undefined
+      if (!playerId || !player) break
+      const nextFlag = !isPlayerAutoRenew(player)
+      try {
+        if (isOnlineMode()) {
+          const next = await setPlayerAutoRenewOnline(playerId, nextFlag)
+          applyOnlineGame(next, nextFlag ? `已开启 ${player.name} 的到期自动续约。` : `已关闭 ${player.name} 的到期自动续约（合同到期将进入自由市场）。`)
+        } else {
+          const result = setPlayerAutoRenew(game, playerId, nextFlag)
+          if (!result.ok) { showNotice(result.error ?? '操作失败'); break }
+          persist()
+          showNotice(nextFlag ? `已开启 ${player.name} 的到期自动续约。` : `已关闭 ${player.name} 的到期自动续约（合同到期将进入自由市场）。`)
+        }
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : '操作失败')
+      }
+      break
+    }
     case 'toggle-not-for-sale': {
       const playerId = actionEl.dataset.player
       const player = playerId ? game.roster.find((item) => item.id === playerId) : undefined
@@ -3705,6 +3727,43 @@ document.addEventListener('click', async (event) => {
         persist()
       }
       showNotice(result.ok ? successText : (result.error ?? '董事会操作失败'))
+      break
+    }
+    case 'board-choose-focus': {
+      const focus = actionEl.dataset.focus
+      if (!isBoardFocus(focus)) break
+      const scope: 'offseason' | 'current' | undefined = actionEl.dataset.scope === 'offseason' || actionEl.dataset.scope === 'current'
+        ? actionEl.dataset.scope
+        : undefined
+      const tier = isBoardTier(actionEl.dataset.tier) ? actionEl.dataset.tier : undefined
+      const meta = BOARD_FOCUS_META[focus]
+      const offseasonPrev = game.board?.offseasonPreview
+      const unconfirmedOffseason = scope === 'offseason' && offseasonPrev?.confirmed === false
+      const tierPrefix = !unconfirmedOffseason
+        ? ''
+        : tier === 'champions'
+          ? '（若升入冠联）'
+          : tier === 'division1'
+            ? (offseasonPrev?.projectedTier === 'division1' ? '（若留在精英）' : '（若升入精英）')
+            : tier === 'division2'
+              ? '（若留在先锋）'
+              : ''
+      const successText = scope === 'offseason'
+        ? `已预选下赛季考核重心${tierPrefix}：${meta.label}（${meta.shortLabel}）。`
+        : `已将本赛季考核重心调整为「${meta.label}（${meta.shortLabel}）」。`
+      const focusOpts = { ...(scope ? { scope } : {}), ...(tier ? { tier } : {}) }
+      if (isOnlineMode()) {
+        try {
+          const next = await chooseBoardFocusOnline(focus, focusOpts)
+          applyOnlineGame(next, successText)
+        } catch (failure) {
+          showNotice(failure instanceof Error ? failure.message : '设置考核重心失败')
+        }
+        break
+      }
+      const result = chooseBoardFocus(game, focus, focusOpts)
+      if (result.ok) persist()
+      showNotice(result.ok ? successText : (result.error ?? '设置考核重心失败'))
       break
     }
     case 'board-slider-apply': {
@@ -4224,6 +4283,7 @@ document.addEventListener('click', async (event) => {
     case 'season-intro-close': {
       if (ui.seasonIntroSeason !== null) markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
       ui.seasonIntroSeason = null
+      maybeOpenChangelog()
       render()
       break
     }
@@ -4240,6 +4300,7 @@ document.addEventListener('click', async (event) => {
       if (ui.seasonIntroSlide >= intro.slides.length - 1) {
         markSeasonIntroSeen(intro.seasonIndex, seasonIntroScope())
         ui.seasonIntroSeason = null
+        maybeOpenChangelog()
       } else {
         ui.seasonIntroSlide += 1
       }
@@ -5289,6 +5350,7 @@ document.addEventListener('click', async (event) => {
       persist()
       if (next.ok) {
         maybeOpenSeasonIntro()
+        maybeOpenChangelog()
         maybeNotifySeasonRetirements(true)
       }
       render()
@@ -5300,6 +5362,7 @@ document.addEventListener('click', async (event) => {
           await nextWorldSeasonOnline()
           ui.notice = '全服已同步进入新赛季；升降级、年龄与合同已结算。'
           maybeOpenSeasonIntro()
+          maybeOpenChangelog()
           maybeNotifySeasonRetirements(true)
         } catch (error) { ui.notice = error instanceof Error ? error.message : '全服赛季尚未结束' }
       } else {
@@ -5308,6 +5371,7 @@ document.addEventListener('click', async (event) => {
         if (result.ok) {
           persist()
           maybeOpenSeasonIntro()
+          maybeOpenChangelog()
           maybeNotifySeasonRetirements(true)
         }
       }
@@ -7293,6 +7357,7 @@ document.addEventListener('keydown', (event) => {
     } else if (ui.seasonIntroSeason !== null) {
       markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
       ui.seasonIntroSeason = null
+      maybeOpenChangelog()
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()

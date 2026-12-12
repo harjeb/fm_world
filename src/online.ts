@@ -1756,6 +1756,11 @@ export async function setPlayerNotForSaleOnline(playerId: string, notForSale: bo
   return onlineGameAction('/api/transfer/not-for-sale', { playerId, notForSale })
 }
 
+/** 联机开关阵中球员的「到期自动续约」（默认开启）。 */
+export async function setPlayerAutoRenewOnline(playerId: string, autoRenew: boolean): Promise<GameState> {
+  return onlineGameAction('/api/contract/auto-renew', { playerId, autoRenew })
+}
+
 export async function setFfpRegistrationOnline(registeredIds: string[]): Promise<GameState> {
   return onlineGameAction('/api/ffp/registration', { registeredIds })
 }
@@ -2421,14 +2426,27 @@ export async function claimAchievementOnline(id?: string): Promise<Extract<Achie
 
 export async function chooseBoardAmbitionOnline(
   ambition: import('./game/types.ts').BoardAmbition,
-  options: { scope?: 'offseason' | 'current'; tier?: import('./game/types.ts').TierId; lock?: boolean } = {},
+  options: { scope?: 'offseason' | 'current'; tier?: import('./game/types.ts').TierId; focus?: import('./game/types.ts').BoardFocus; lock?: boolean } = {},
 ): Promise<GameState> {
   return protectedGameAction('/api/board/choose', () => ({
     baseRevision: onlineState.revision,
     ambition,
     ...(options.scope ? { scope: options.scope } : {}),
     ...(options.tier ? { tier: options.tier } : {}),
+    ...(options.focus ? { focus: options.focus } : {}),
     ...(options.lock ? { lock: true } : {}),
+  }))
+}
+
+export async function chooseBoardFocusOnline(
+  focus: import('./game/types.ts').BoardFocus,
+  options: { scope?: 'offseason' | 'current'; tier?: import('./game/types.ts').TierId } = {},
+): Promise<GameState> {
+  return protectedGameAction('/api/board/choose', () => ({
+    baseRevision: onlineState.revision,
+    focus,
+    ...(options.scope ? { scope: options.scope } : {}),
+    ...(options.tier ? { tier: options.tier } : {}),
   }))
 }
 

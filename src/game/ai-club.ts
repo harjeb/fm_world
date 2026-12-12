@@ -14,6 +14,7 @@ import {
   createInitialFfpState,
   evaluateClubFfp,
   isAITitlePushSeason,
+  isFfpActive,
   selectAIFfpCardPlan,
   settleRoundFfp,
 } from './ffp.ts'
@@ -93,8 +94,8 @@ type TierProfile = {
 
 const TIER_PROFILE: Record<TierId, TierProfile> = {
   champions: { balance: 12_000_000, fans: 44_000, stage: [12, 18], minStage: 11, reserve: 3_000_000, upgradeFloor: 2.5, upgradePerRound: 4, overpay: 1.2, perDay: [3, 5] },
-  division1: { balance: 6_000_000, fans: 17_000, stage: [8, 13], minStage: 1, reserve: 1_500_000, upgradeFloor: 2, upgradePerRound: 2, overpay: 1.1, perDay: [2, 3] },
-  division2: { balance: 2_500_000, fans: 6_000, stage: [3, 7], minStage: 1, reserve: 600_000, upgradeFloor: 1, upgradePerRound: 0.6, overpay: 1.0, perDay: [1, 1] },
+  division1: { balance: 6_000_000, fans: 17_000, stage: [8, 13], minStage: 1, reserve: 1_500_000, upgradeFloor: 2, upgradePerRound: 2, overpay: 1.1, perDay: [3, 5] },
+  division2: { balance: 2_500_000, fans: 6_000, stage: [3, 7], minStage: 1, reserve: 600_000, upgradeFloor: 1, upgradePerRound: 0.6, overpay: 1.0, perDay: [2, 3] },
 }
 
 export const aiTierProfile = (tier: TierId): TierProfile => TIER_PROFILE[tier]
@@ -803,7 +804,7 @@ export function applyAIFfpCardBudget(
   roundIndex: number,
 ): { changed: boolean; evaluation: ReturnType<typeof evaluateClubFfp> | null } {
   const players = team?.players
-  if (!team || !players?.length || seasonIndex < FFP_START_SEASON || club.tier === 'division2') {
+  if (!team || !players?.length || !isFfpActive(seasonIndex, club.tier)) {
     return { changed: false, evaluation: null }
   }
   const ffp = ensureAIFfpState(state, club, seasonIndex)
@@ -962,7 +963,7 @@ function pickSlot(state: AIClubState, players: Player[] | undefined): number {
   return slot
 }
 
-/** 每支球队每天练几次。二级约 1 次，一级 2–3 次，顶级 3–5 次。 */
+/** 每支球队每个游戏日培养次数：先锋（二级）2–3 次，精英（一级）与冠军（顶级）3–5 次。 */
 export function aiTrainingPerDay(tier: TierId, rng: ReturnType<typeof derivedRng>): number {
   const [low, high] = (TIER_PROFILE[tier] ?? TIER_PROFILE.division2).perDay
   return low + rng.int(high - low + 1)
@@ -1304,7 +1305,7 @@ export function advanceAIClub(
       if (wagePerRound > 0) payWageBill(state.economy, wagePerRound)
     }
   }
-  const useFfp = seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1') && !!players?.length && applyToTeam
+  const useFfp = isFfpActive(seasonIndex, club.tier) && !!players?.length && applyToTeam
   if (useFfp) {
     const ffp = ensureAIFfpState(state, club, seasonIndex, world)
     const { evaluation } = applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex)
@@ -1466,7 +1467,7 @@ export function advanceAIClub(
       }
     }
   }
-  if (applyToTeam && team && seasonIndex >= FFP_START_SEASON && (club.tier === 'champions' || club.tier === 'division1')) {
+  if (applyToTeam && team && isFfpActive(seasonIndex, club.tier)) {
     if (applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex).changed) equipped = true
   }
   if (equipped && team) refreshAILineup(team)

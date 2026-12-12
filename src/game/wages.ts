@@ -273,6 +273,28 @@ export function repairInflatedContractWages(roster: Player[]): boolean {
   return changed
 }
 
+export function isPlayerAutoRenew(player: Pick<Player, 'contract'>): boolean {
+  return player.contract?.autoRenew !== false
+}
+
+/** 开关单名球员的到期自动续约（缺省默认开启，关闭后合同到期进入自由市场）。 */
+export function setPlayerAutoRenew(
+  game: Pick<GameState, 'roster'>,
+  playerId: string,
+  autoRenew: boolean,
+): { ok: boolean; error?: string; playerId?: string; autoRenew?: boolean } {
+  const player = game.roster.find((item) => item.id === playerId)
+  if (!player) return { ok: false, error: '球员不在你的阵容' }
+  if (player.youthOrigin && player.youthOrigin.promotedAt === undefined) {
+    return { ok: false, error: '在营青训暂不参与合同自动续约' }
+  }
+  if (!player.contract || player.contract.clubId !== 'player') {
+    return { ok: false, error: '该球员没有可设置的俱乐部合同' }
+  }
+  player.contract.autoRenew = autoRenew === true
+  return { ok: true, playerId, autoRenew: player.contract.autoRenew }
+}
+
 export function rosterWageBill(players: readonly Pick<Player, 'contract'>[]): number {
   return players.reduce((sum, player) => sum + (player.contract?.wage ?? 0), 0)
 }

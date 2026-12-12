@@ -899,28 +899,45 @@ export function synthesizeOfflineAbstractMatchPerfs(
       if (row.teamId === clubId) assisterAssists.set(row.playerId, row.assists)
     }
 
-    const resultBoost = gf > ga ? 0.35 : gf === ga ? 0.05 : -0.25
-    const strengthBoost = (club.strength - 75) * 0.012
-    const cleanSheet = ga === 0 ? 0.45 : 0
+    const resultBoost = gf > ga ? 0.25 : gf === ga ? 0.05 : -0.2
+    const strengthBoost = (club.strength - 75) * 0.01
     for (let slot = 0; slot < 11; slot++) {
       const playerId = `${clubId}-${slot + 1}`
       const playerName = names[slot] ?? playerId
       const pos = SLOT_POSITIONS[slot]
+      const role = SLOT_ROLES[slot]
       const goals = scorerGoals.get(playerId) ?? 0
       const assists = assisterAssists.get(playerId) ?? 0
       const saves = pos === 'GK' ? Math.max(0, Math.round(2 + rng.float() * 4 - ga * 0.25)) : 0
-      const defClean = pos === 'GK' || pos === 'CB' ? cleanSheet : pos === 'W' ? cleanSheet * 0.4 : 0
+      const tackles = role === 'CB' ? Math.round(1 + rng.float() * 3) : role === 'CM' || role === 'FB' ? Math.round(rng.float() * 2.4) : 0
+      const interceptions = role === 'CB' ? Math.round(2 + rng.float() * 4.5) : role === 'CM' || role === 'FB' ? Math.round(1 + rng.float() * 3) : Math.round(rng.float() * 1.8)
+      const defClean = role === 'GK' || role === 'CB' || role === 'FB'
+        ? (ga === 0 ? 0.84 : ga === 1 ? 0.48 : ga === 2 ? 0.20 : ga >= 4 ? -Math.min(1.2, (ga - 3) * 0.24) : 0)
+        : role === 'CM'
+          ? (ga === 0 ? 0.40 : ga === 1 ? 0.18 : 0)
+          : 0
+      const defWork = role === 'CB'
+        ? Math.min(1.85, tackles * 0.28 + interceptions * 0.17)
+        : role === 'FB'
+          ? Math.min(1.6, tackles * 0.34 + interceptions * 0.22)
+          : role === 'CM'
+            ? Math.min(1.15, tackles * 0.22 + interceptions * 0.14)
+            : 0
+      const goalPts = goals === 0 ? 0 : goals === 1 ? 1.05 : goals === 2 ? 2.08 : 3.60 + Math.min(2, goals - 3) * 0.25
+      const assistPts = assists === 0 ? 0 : assists === 1 ? 0.58 : 0.58 + Math.min(3, assists - 1) * 0.42
+      const stBlank = role === 'ST' && goals === 0 && assists === 0 ? -0.12 : 0
       const raw =
-        6.1 +
+        6.05 +
         resultBoost +
         strengthBoost +
         defClean +
-        goals * 0.85 +
-        assists * 0.55 +
-        saves * 0.06 +
-        (rng.float() - 0.5) * 0.9 -
-        (pos === 'GK' || pos === 'CB' ? ga * 0.14 : 0)
-      const rating = Math.round(Math.max(4.5, Math.min(9.9, raw)) * 10) / 10
+        defWork +
+        goalPts +
+        assistPts +
+        stBlank +
+        saves * 0.12 +
+        (rng.float() - 0.5) * 0.8
+      const rating = Math.round(Math.max(4.5, Math.min(10, raw)) * 10) / 10
       const det = SLOT_DETAILED[slot]
       out.push({
         tier: division.tier!,
@@ -933,12 +950,12 @@ export function synthesizeOfflineAbstractMatchPerfs(
         clubName: club.name,
         clubColor: club.color,
         playedPosition: pos,
-        playedRole: SLOT_ROLES[slot],
+        playedRole: role,
         primaryDetailed: det,
         preferredSide: SLOT_SIDES[slot],
         naturalPositions: {
           GK: pos === 'GK' ? 100 : 0,
-          CB: pos === 'CB' ? 100 : SLOT_ROLES[slot] === 'FB' ? 45 : 20,
+          CB: pos === 'CB' ? 100 : role === 'FB' ? 45 : 20,
           W: pos === 'W' ? 100 : pos === 'CM' ? 50 : 25,
           CM: pos === 'CM' ? 100 : pos === 'W' ? 50 : 25,
           ST: pos === 'ST' ? 100 : pos === 'W' ? 50 : 20,
@@ -951,8 +968,8 @@ export function synthesizeOfflineAbstractMatchPerfs(
         saves,
         goalsConceded: pos === 'GK' ? ga : ga,
         cleanSheet: ga === 0,
-        tackles: pos === 'CB' ? Math.round(1 + rng.float() * 3) : pos === 'CM' || SLOT_ROLES[slot] === 'FB' ? Math.round(rng.float() * 2) : 0,
-        interceptions: pos === 'CB' ? Math.round(2 + rng.float() * 4) : pos === 'CM' ? Math.round(1 + rng.float() * 3) : Math.round(rng.float() * 2),
+        tackles,
+        interceptions,
       })
     }
   }

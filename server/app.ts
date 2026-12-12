@@ -34,14 +34,14 @@ import { ensureLegendBooks } from '../src/game/legend-books.ts'
 import { normalizeTrainingBookPresets } from '../src/game/training-book-presets.ts'
 import { PEAK_REWARD_STAGE, claimPeakReward, reconcileCeilingBreakCards, repairPeakRewardBaseAttrs } from '../src/game/peak-reward.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
-import { WAGE_CAP, previewContractRenewal } from '../src/game/wages.ts'
+import { WAGE_CAP, previewContractRenewal, setPlayerAutoRenew } from '../src/game/wages.ts'
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION, upgradeBurstAttr, upgradeNames, upgradeSharedWorldNames, upgradeStarTraits } from '../src/game/names.ts'
 import { advanceSharedAccountSeason, advanceWorldSeason, buildOwnerlessTeams, catchUpExpandedDivision, createOwnerlessWorld, createWorldGameFromWorld, computeWorldTable, ensureWorldCalendar, ensureWorldHistoryDivisions, healInjuriesByMs, migrateLegacyExpandedTactics, ownerlessWorldFromClub, pickFreeClubForNewAccount, expandWorldConference, ensurePromotionPlayoff, reconcileWorldStars, repairInflatedContractWages, rolloverOwnerlessTeams, syncAllClubLiveTactics, syncClubLiveTactics, wageForPlayer, worldForClub, worldSlots, worldWageBill, type WorldForClubReadOnlyCache } from '../src/game/world.ts'
 import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickExpandedZoneClubs } from '../src/game/data/world-clubs.ts'
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound } from '../src/game/season-cups.ts'
+import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonCupRoundEnvironment, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
@@ -63,7 +63,7 @@ import { settleCondition } from '../src/game/condition.ts'
 import { splitSeed } from '../src/game/rng.ts'
 import { FACILITIES, FACILITY_STAGE_VERSION, availableFacilityIds, awardRoundIncome, awardSeasonPrize, economyOf, isFacilityAvailable, matchPerformanceOf, payWageBill, upgradeFacility, STARTING_FACILITY_STAGE, type FacilityId } from '../src/game/economy.ts'
 import { FFP_START_SEASON, autoOptimizeFfpCards, breakYouthLoyalty, ensureFfpState, executeFfpComplianceReset, ffpDeductionsForTable, ffpPlanningRound, isFfpActive, payFfpTaxArrears, recordLeagueMatchCa, rollFfpForNextSeason, setFfpRegistration, settleGameRoundFfp } from '../src/game/ffp.ts'
-import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
+import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap, checkWageCapForRenewal, chooseBoardAmbition, chooseBoardFocus, evaluateAndRollBoardSeason, isBoardAmbition, isBoardBudgetActive, isBoardFocus, isBoardTier, oldBoardContextFromWorld, recalibrateActiveBoardMandate, refreshOffseasonBoardPreview, requestExtraTransferBudget, syncBoardLockState, transferBudgetAvailable, waiveBoardBudgetMultiplierPenalty } from '../src/game/board.ts'
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
@@ -3869,6 +3869,21 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return { status: result.ok ? 200 : 400, payload: { ...result } }
   }
 
+  /** 玩家开关指定球员的「到期自动续约」（缺省默认开启，关闭后合同到期进入自由市场）。 */
+  function toggleAutoRenew(account: Account, body: Record<string, unknown>): ServerReply {
+    const playerId = String(body.playerId ?? '')
+    if (typeof body.autoRenew !== 'boolean') return { status: 400, payload: { ok: false, error: 'autoRenew 参数必须是布尔值' } }
+    const result = setPlayerAutoRenew(account.game, playerId, body.autoRenew)
+    if (result.ok) {
+      account.revision++
+      account.lastUserRevision = account.revision
+      account.updatedAt = now()
+      persistAccount(account)
+      broadcast(account)
+    }
+    return { status: result.ok ? 200 : 400, payload: { ...result } }
+  }
+
   /** 玩家设置或取消指定球员的「非卖品」标记（标记后 AI 不再对其发起报价）。 */
   function toggleNotForSale(account: Account, body: Record<string, unknown>): ServerReply {
     const playerId = String(body.playerId ?? '')
@@ -4195,6 +4210,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     kickoffAt: number
     extendedLive: boolean
     hasHuman: boolean
+    environment?: import('../src/game/match/environment.ts').MatchEnvironment
   }
   // 同一场比赛的锁阵快照只解码一次；观众请求只取队伍/规则元数据，不重复解析整份阵容。
   const spectateJobMeta = new Map<string, SpectateJobMeta>()
@@ -4211,6 +4227,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       kickoffAt: input.kickoffAt,
       extendedLive: input.competition.extraTimeVersion === 1,
       hasHuman: hasHumanParticipant(input),
+      ...(input.environment ? { environment: input.environment } : {}),
     }
     spectateJobMeta.set(matchId, meta)
     const limit = memoryMonitor.isUnderPressure() ? 24 : 64
@@ -4363,6 +4380,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         while (spectateMetaCache.size > limit) spectateMetaCache.delete(spectateMetaCache.keys().next().value!)
       }
     }
+    const spectateEnvironment = jobMeta?.environment ?? ref.round.environment ?? seasonCupRoundEnvironment(ref.cup, ref.round.round)
     const broadcast: SpectateBroadcast = {
       matchId,
       cupId: ref.cup.id,
@@ -4382,6 +4400,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ...(status === 'live' || status === 'finished' ? { traceRev: trace?.header.rev } : {}),
       ...(checkpoint ? { score: { ...checkpoint.score }, clock: checkpoint.clock, finished: checkpoint.finished } : {}),
       ...(checkpoint?.shootout ? { shootout: { ...checkpoint.shootout } } : {}),
+      ...(spectateEnvironment ? { environment: spectateEnvironment } : {}),
     }
     if (status === 'finished') finishSpectateRoom(matchId, t)
     return { ok: true, value: { ref, entry, broadcast, trace, meta, checkpoint, officialFinished, clock, recomputing, full } }
@@ -6762,6 +6781,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/contract/auto-renew' && req.method === 'POST') {
+      advanceAccount(account)
+      const reply = toggleAutoRenew(account, await readJsonBody(req))
+      await sendJson(reply.status, reply.status === 200 ? { ...reply.payload, revision: account.revision, game: publicGame(account) } : { ...reply.payload, revision: account.revision }, true)
+      return
+    }
+
     if (url.pathname === '/api/ffp/registration' && req.method === 'POST') {
       const body = await readJsonBody(req)
       advanceAccount(account)
@@ -7959,20 +7985,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       let outcome: { ok: boolean; error?: string }
       if (url.pathname === '/api/board/choose') {
-        if (!isBoardAmbition(body.ambition)) return json(res, 400, { error: '目标档位无效（safe / expected / ambitious）' })
+        const hasAmbition = body.ambition !== undefined
+        const hasFocus = body.focus !== undefined
+        if (!hasAmbition && !hasFocus) return json(res, 400, { error: '请提供目标档位（ambition）或考核重心（focus）' })
+        if (hasAmbition && !isBoardAmbition(body.ambition)) return json(res, 400, { error: '目标档位无效（safe / expected / ambitious）' })
+        const focus = isBoardFocus(body.focus) ? body.focus : undefined
+        if (hasFocus && !focus) return json(res, 400, { error: '考核重心无效（balanced / league / cup）' })
         const scope = body.scope === 'offseason' || body.scope === 'current' ? body.scope : undefined
         if (body.scope !== undefined && !scope) return json(res, 400, { error: 'scope 无效' })
         const tier = isBoardTier(body.tier) ? body.tier : undefined
         if (body.tier !== undefined && !tier) return json(res, 400, { error: 'tier 无效（division2 / division1 / champions）' })
-        outcome = chooseBoardAmbition(game, body.ambition, {
-          ...(scope ? { scope } : {}),
-          ...(tier ? { tier } : {}),
-          ...(body.lock === true ? { lock: true } : {}),
-          committedAuctions: committedFunds(market.auctions, account.id),
-          clubId: ownedClubId(account),
-          teamsById: sharedWorld.teams,
-          ratingsById: boardRatingsByClubId(),
-        })
+        if (hasAmbition) {
+          outcome = chooseBoardAmbition(game, body.ambition as import('../src/game/types.ts').BoardAmbition, {
+            ...(scope ? { scope } : {}),
+            ...(tier ? { tier } : {}),
+            ...(focus ? { focus } : {}),
+            ...(body.lock === true ? { lock: true } : {}),
+            committedAuctions: committedFunds(market.auctions, account.id),
+            clubId: ownedClubId(account),
+            teamsById: sharedWorld.teams,
+            ratingsById: boardRatingsByClubId(),
+          })
+        } else {
+          outcome = chooseBoardFocus(game, focus!, {
+            ...(scope ? { scope } : {}),
+            ...(tier ? { tier } : {}),
+            clubId: ownedClubId(account),
+            teamsById: sharedWorld.teams,
+            ratingsById: boardRatingsByClubId(),
+          })
+        }
       } else if (url.pathname === '/api/board/slider') {
         if (typeof body.transferDelta !== 'number' || !Number.isSafeInteger(body.transferDelta)) return json(res, 400, { error: '预算调整额度必须是整数' })
         outcome = adjustBoardBudgetSlider(game, body.transferDelta, committedFunds(market.auctions, account.id))
@@ -8992,6 +9034,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
               player.contract.releaseClause = known.contract.releaseClause
               player.contract.relegationReleaseClause = known.contract.relegationReleaseClause
               player.contract.promise = known.contract.promise
+              player.contract.autoRenew = known.contract.autoRenew
               if (renewed) {
                 const requestedYears = Number.isSafeInteger(player.contract.expiresSeason)
                   ? player.contract.expiresSeason - serverSeason()

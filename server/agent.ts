@@ -2,6 +2,7 @@ import type { ActiveMatchSave, AITeam, AttrKey, DetailedPosition, EventDef, Form
 import type { MatchPlayerState, MatchState } from '../src/game/match/types.ts'
 import {
   BOARD_CHOICE_MAX_ROUND,
+  BOARD_FOCUS_META,
   BOARD_WAGE_SLIDER_ROUNDS,
   adjustBoardBudgetSlider,
   ambitiousLockReason,
@@ -10,22 +11,27 @@ import {
   boardSliderBounds,
   canSwitchCurrentBoardAmbition,
   chooseBoardAmbition,
+  chooseBoardFocus,
+  effectiveCrossCupBonus,
   ensureBoard,
+  evaluateClubCupStage,
   isAmbitiousAllowed,
   isBoardAmbition,
   isBoardBudgetActive,
+  isBoardFocus,
   isBoardTier,
   isBoardTrustCrisis,
   isBoardWageCapReplacedByFfp,
   refreshOffseasonBoardPreview,
   requestExtraTransferBudget,
+  resolveBoardFocus,
   syncBoardLockState,
 } from '../src/game/board.ts'
 import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
 import { worldWageBill } from '../src/game/world.ts'
-import { previewContractRenewal } from '../src/game/wages.ts'
+import { isPlayerAutoRenew, previewContractRenewal, setPlayerAutoRenew } from '../src/game/wages.ts'
 import { isRetiringThisSeason } from '../src/game/retirement.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
@@ -468,6 +474,8 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     unhappy: player.unhappy ? { until: player.unhappy.until, reason: player.unhappy.reason } : null,
     /** 是否被玩家标记为「非卖品」（AI 不会对其发报价）。 */
     notForSale: isPlayerNotForSale(game, player.id),
+    /** 合同到期是否自动续约（缺省默认开启 true）。 */
+    autoRenew: isPlayerAutoRenew(player),
     transferStatus: playerTransferStatusOf(game, player),
     transferSettings: player.transferSettings ?? null,
     acquiredMeta: player.acquiredMeta ?? null,
@@ -477,7 +485,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     cardIds: playerCards(game, player.id).map((card) => card.id),
     /** 动态估值（以原始 CA 为底价并结合本段效力正式赛表现）；AI 报价与挂牌建议价/上限均用这个数。 */
     marketValue: bestMarketValue(game, player),
-    contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0 } : null,
+    contract: player.contract ? { wage: player.contract.wage, expiresSeason: player.contract.expiresSeason, renewals: player.contract.renewals ?? 0, autoRenew: isPlayerAutoRenew(player) } : null,
     retiringSeason: player.retiringSeason ?? null,
     retiringThisSeason: isRetiringThisSeason(game, player),
     renewal: player.contract?.clubId === 'player' ? previewContractRenewal(game, player) : null,
@@ -1101,6 +1109,19 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       const effectiveWageCap = boardEffectiveWageCap(game)
       const commercialWageBonus = isBoardWageCapReplacedByFfp(game) ? 0 : boardCommercialWageBonus(economy)
       const currentWageBill = worldWageBill(game)
+      const boardClubIds = [...new Set([
+        'player',
+        ...(options.clubId?.() ? [options.clubId()!] : []),
+        ...(game.world?.clubs.find((c) => c.id === 'player')?.squadKey ? [game.world.clubs.find((c) => c.id === 'player')!.squadKey!] : []),
+      ])]
+      const crossCupStatus = active && board.current
+        ? evaluateClubCupStage(game.world?.seasonCups, boardClubIds, 'cross')
+        : null
+      const currentFocus = active && board.current ? resolveBoardFocus(board.current.focus) : 'balanced'
+      const currentFocusMeta = BOARD_FOCUS_META[currentFocus]
+      const crossCupBonus = active && board.current && crossCupStatus?.cupPresent
+        ? effectiveCrossCupBonus(board.current.tier, crossCupStatus.stage, currentFocus)
+        : 0
       return {
         confidence: board.confidence,
         lastGrade: board.lastGrade ?? null,
@@ -1114,14 +1135,22 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
         wageCapUnifiedToFfp: isBoardWageCapReplacedByFfp(game),
         pendingChoice: board.pendingChoice ?? null,
         pendingChoicesByTier: board.pendingChoicesByTier ?? null,
+        pendingFocus: board.pendingFocus ?? null,
+        pendingFocusByTier: board.pendingFocusByTier ?? null,
         extraBudgetUsed: game.boardExtraBudgetSeason === (game.world?.seasonIndex ?? game.season.index),
         current: active && board.current ? {
           ...board.current,
+          focus: currentFocus,
+          leagueWeight: currentFocusMeta.leagueWeight,
+          cupWeight: currentFocusMeta.cupWeight,
+          cupBonusMultiplier: currentFocusMeta.cupBonusMul,
           effectiveWageCap,
           commercialWageBonus,
           currentWageBill,
           wageHeadroom: effectiveWageCap === null ? null : effectiveWageCap - currentWageBill,
           sliderBounds: boardSliderBounds(game, committed),
+          crossCupStage: crossCupStatus?.stage ?? 'none',
+          crossCupBonus,
         } : null,
         offseasonPreview: board.offseasonPreview ?? null,
         history: board.history,
@@ -1882,6 +1911,8 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'board_choose_ambition': {
       const ambition = body.ambition
       if (!isBoardAmbition(ambition)) return { ok: false, error: 'ambition 只能是 safe / expected / ambitious' }
+      const focus = isBoardFocus(body.focus) ? body.focus : undefined
+      if (body.focus !== undefined && !focus) return { ok: false, error: 'focus 只能是 balanced / league / cup' }
       const scope = body.scope === 'offseason' || body.scope === 'current' ? body.scope : undefined
       if (body.scope !== undefined && !scope) return { ok: false, error: 'scope 只能是 offseason 或 current' }
       const tier = isBoardTier(body.tier) ? body.tier : undefined
@@ -1890,8 +1921,25 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       const result = chooseBoardAmbition(game, ambition, {
         ...(scope ? { scope } : {}),
         ...(tier ? { tier } : {}),
+        ...(focus ? { focus } : {}),
         ...(body.lock === true ? { lock: true } : {}),
         committedAuctions: options.committedAuctions?.() ?? 0,
+        clubId: options.clubId?.(),
+        teamsById: options.teamsById?.(),
+        ratingsById: options.ratingsById?.(),
+      })
+      return result.ok ? { ok: true, result: { ok: true, board: game.board } } : result
+    }
+    case 'board_choose_focus': {
+      const focus = body.focus
+      if (!isBoardFocus(focus)) return { ok: false, error: 'focus 只能是 balanced / league / cup' }
+      const scope = body.scope === 'offseason' || body.scope === 'current' ? body.scope : undefined
+      if (body.scope !== undefined && !scope) return { ok: false, error: 'scope 只能是 offseason 或 current' }
+      const tier = isBoardTier(body.tier) ? body.tier : undefined
+      if (body.tier !== undefined && !tier) return { ok: false, error: 'tier 只能是 division2 / division1 / champions' }
+      const result = chooseBoardFocus(game, focus, {
+        ...(scope ? { scope } : {}),
+        ...(tier ? { tier } : {}),
         clubId: options.clubId?.(),
         teamsById: options.teamsById?.(),
         ratingsById: options.ratingsById?.(),
@@ -1957,6 +2005,11 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     }
     case 'set_not_for_sale': {
       const result = setPlayerNotForSale(game, text(body.playerId), body.notForSale === true)
+      return result.ok ? { ok: true, result } : result
+    }
+    case 'set_auto_renew': {
+      if (typeof body.autoRenew !== 'boolean') return { ok: false, error: 'autoRenew 参数必须是布尔值' }
+      const result = setPlayerAutoRenew(game, text(body.playerId), body.autoRenew)
       return result.ok ? { ok: true, result } : result
     }
     case 'set_transfer_status': {
