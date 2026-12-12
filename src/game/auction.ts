@@ -9,10 +9,10 @@ import type { GameState, MarketReport, Player } from './types.ts'
 
 /**
  * S5 联机自由球员市场：
- * - 自由球星采用 20 分钟限时竞拍（最后 2 分钟顺延 2 分钟），取消 2% 跟价手续费并支持代理最高价自动跟价；
+ * - 自由球星采用 60 分钟限时竞拍（最后 2 分钟顺延 2 分钟），取消 2% 跟价手续费并支持代理最高价自动跟价；
  * - 普通自由球员可在无进行中竞拍时按身价底价即时直签入队。
  */
-export const AUCTION_DURATION_MS = 20 * 60_000
+export const AUCTION_DURATION_MS = 60 * 60_000
 export const AUCTION_EXTEND_MS = 2 * 60_000
 /** S5 起取消 2% 沉没跟价手续费。 */
 export const AUCTION_RAISE_FEE_RATE = 0
@@ -237,7 +237,7 @@ export function directSignRegularFreeAgent(market: FreeMarket, game: GameState, 
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return { ok: false, error: ffpErr }
   if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
-  if (player.starKey || isTsubasaPlayer(player)) return { ok: false, error: '自由球星需通过 20 分钟竞拍公平签约，不可直签' }
+  if (player.starKey || isTsubasaPlayer(player)) return { ok: false, error: '自由球星需通过 60 分钟竞拍公平签约，不可直签' }
   if (market.auctions.some((item) => item.playerId === playerId)) return { ok: false, error: '该球员正在竞拍中，请参与竞价' }
   if (game.roster.some((item) => item.id === playerId)) return { ok: false, error: '他已经在你的阵容里' }
   const amount = basePlayerMarketValue(player)

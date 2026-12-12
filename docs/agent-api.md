@@ -301,7 +301,7 @@ Agent 令牌只能访问 `/api/agent/*`；不能读取账号资料、不能修�
 - `ffp_compliance_reset` — `playerIds?`：先换好低 CA 卡，再提交清除指定球员的近 4 轮峰值。省略时只锁定受到历史峰值影响的球员；锁定期 6 轮，期间不能换回更高 CA 卡。每季最多 2 次，不清除已产生的税款或扣分。
 - `ffp_pay_arrears` — 无参数：余额充足时一次性缴清 `state.economy.ffpTaxArrears`，解除 FFP 欠税转会禁令并清零连续欠税计数。
 - `pay_wage_arrears` — 无参数：补发全部欠薪。每轮结束发工资时先补以前的欠薪再发本轮的，余额不够的部分记在 `state.economy.wageArrears`。**欠薪期间球员在比赛里所有属性减半（只发挥 50%）**，联机按开球前 30 分钟锁定时的状态算。余额必须够一次还清；下次发薪时余额够也会先自动补发。
-- `bid_free_agent` — `playerId`、`amount`：竞拍自由球员。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。第一个出价开始 **20 分钟**倒计时，**最后 2 分钟内**有人跟价则重置倒计时至 2 分钟；每次跟价至少加 5%，**全服竞拍免手续费（0%）**。领先出价占用余额，`market.auctions` 列出进行中的竞拍，`market.recentDeals` 为最近成交/流拍记录。
+- `bid_free_agent` — `playerId`、`amount`：竞拍自由球员。自由市场全服共用，`market.freeAgents[].price` 是这名球员现在至少要出的价。第一个出价开始 **60 分钟**倒计时，**最后 2 分钟内**有人跟价则重置倒计时至 2 分钟；每次跟价至少加 5%，**全服竞拍免手续费（0%）**。领先出价占用余额，`market.auctions` 列出进行中的竞拍，`market.recentDeals` 为最近成交/流拍记录。
 - `proxy_bid_free_agent` — `playerId`、`maxBid`：代理自动竞拍自由球员（0% 手续费）。按 `maxBid` 冻结心理上限并仅以当前最低所需领先价代拍，有人超越时自动跟拍直至上限。
 - `direct_sign_free_agent` — `playerId`：对无竞拍冲突的普通自由球员按 `1.0x` 基准身价 0% 手续费直签入队。
 - `list_player` — `playerId`、`price`：正的安全整数价格，且不得高于球员估值上限；挂牌还受阵容、租入保护与青训/博斯曼防倒卖规则限制。

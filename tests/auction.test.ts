@@ -29,12 +29,12 @@ function setup() {
 }
 
 describe('竞拍规则', () => {
-  it('第一口价按估值起拍，开始 20 分钟倒计时，开拍和跟价均免手续费', () => {
+  it('第一口价按估值起拍，开始 60 分钟倒计时，开拍和跟价均免手续费', () => {
     const { market, a, player, value } = setup()
     expect(placeBid(market, a, 'a', player.id, value - 1, 1000).ok).toBe(false)
     const bid = placeBid(market, a, 'a', player.id, value, 1000)
     expect(bid).toMatchObject({ ok: true, fee: 0 })
-    expect(AUCTION_DURATION_MS).toBe(20 * 60_000)
+    expect(AUCTION_DURATION_MS).toBe(60 * 60_000)
     expect(market.auctions).toHaveLength(1)
     expect(market.auctions[0].endsAt).toBe(1000 + AUCTION_DURATION_MS)
     expect(leadingBid(market.auctions[0])).toMatchObject({ accountId: 'a', amount: value, club: a.clubName })
