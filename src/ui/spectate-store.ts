@@ -95,6 +95,7 @@ export function makeSpectateMatch(broadcast: SpectateBroadcast): ActiveMatchSave
       homeAway: 'home',
       durationSeconds: broadcast.durationSeconds || LOGIC_MATCH_SECONDS,
       offside: true,
+      ...(broadcast.environment ? { environment: broadcast.environment } : {}),
     },
     engineState: null,
     instructions: [],
@@ -118,6 +119,7 @@ export function setSpectateBroadcast(broadcast: SpectateBroadcast, traceRev?: st
   } else {
     if (rev && spectateStore.match.liveTraceRev !== rev) spectateStore.match.liveTraceRev = rev
     if (broadcast.extendedLive) spectateStore.match.extendedLive = true
+    if (broadcast.environment) spectateStore.match.context.environment = broadcast.environment
   }
   spectateStore.broadcast = broadcast
   spectateStore.status = broadcast.status

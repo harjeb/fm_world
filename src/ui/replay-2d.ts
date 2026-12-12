@@ -147,6 +147,7 @@ export function ensureReplay2D(record: MatchRecord | undefined): void {
   const cached = kickoff ? { engineState: kickoff, durationSeconds: record.durationSeconds ?? LOGIC_MATCH_SECONDS } : localReplays.get(record.id)
   if (cached) {
     replay2d.initial = structuredClone(cached.engineState)
+    if (!replay2d.initial.environment && record.environment) replay2d.initial.environment = structuredClone(record.environment)
     replay2d.duration = cached.durationSeconds
     replay2d.end = Math.max(replay2d.duration, record.playbackSeconds ?? 0)
     replay2d.sim = PesEngine.restore(replay2d.initial)
@@ -162,6 +163,7 @@ export function ensureReplay2D(record: MatchRecord | undefined): void {
   fetchMatchReplay(id).then((data) => {
     if (replay2d.id !== id) return
     replay2d.initial = data.engineState as MatchState
+    if (!replay2d.initial.environment && record.environment) replay2d.initial.environment = structuredClone(record.environment)
     replay2d.duration = data.durationSeconds
     replay2d.end = Math.max(replay2d.duration, data.playbackSeconds ?? record.playbackSeconds ?? 0)
     replay2d.sim = PesEngine.restore(replay2d.initial)

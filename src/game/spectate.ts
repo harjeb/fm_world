@@ -1,4 +1,5 @@
 import type { CommentaryEntry, MatchLogEntry } from './types.ts'
+import type { MatchEnvironment } from './match/environment.ts'
 import type { ShootoutState } from './match/types.ts'
 import type { SeasonCupId, SeasonCupStage } from './season-cups.ts'
 
@@ -34,6 +35,7 @@ export type SpectateBroadcast = {
   shootout?: { home: number; away: number }
   clock?: number
   finished?: boolean
+  environment?: MatchEnvironment
 }
 
 export type SpectateDanmaku = {

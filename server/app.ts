@@ -41,7 +41,7 @@ import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickEx
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound } from '../src/game/season-cups.ts'
+import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonCupRoundEnvironment, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
@@ -4125,6 +4125,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     kickoffAt: number
     extendedLive: boolean
     hasHuman: boolean
+    environment?: import('../src/game/match/environment.ts').MatchEnvironment
   }
   // 同一场比赛的锁阵快照只解码一次；观众请求只取队伍/规则元数据，不重复解析整份阵容。
   const spectateJobMeta = new Map<string, SpectateJobMeta>()
@@ -4141,6 +4142,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       kickoffAt: input.kickoffAt,
       extendedLive: input.competition.extraTimeVersion === 1,
       hasHuman: hasHumanParticipant(input),
+      ...(input.environment ? { environment: input.environment } : {}),
     }
     spectateJobMeta.set(matchId, meta)
     const limit = memoryMonitor.isUnderPressure() ? 24 : 64
@@ -4293,6 +4295,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         while (spectateMetaCache.size > limit) spectateMetaCache.delete(spectateMetaCache.keys().next().value!)
       }
     }
+    const spectateEnvironment = jobMeta?.environment ?? ref.round.environment ?? seasonCupRoundEnvironment(ref.cup, ref.round.round)
     const broadcast: SpectateBroadcast = {
       matchId,
       cupId: ref.cup.id,
@@ -4312,6 +4315,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       ...(status === 'live' || status === 'finished' ? { traceRev: trace?.header.rev } : {}),
       ...(checkpoint ? { score: { ...checkpoint.score }, clock: checkpoint.clock, finished: checkpoint.finished } : {}),
       ...(checkpoint?.shootout ? { shootout: { ...checkpoint.shootout } } : {}),
+      ...(spectateEnvironment ? { environment: spectateEnvironment } : {}),
     }
     if (status === 'finished') finishSpectateRoom(matchId, t)
     return { ok: true, value: { ref, entry, broadcast, trace, meta, checkpoint, officialFinished, clock, recomputing, full } }
