@@ -38,6 +38,8 @@ export type SharedWorld = {
   offerFloodCleanupVersion?: 1
   /** 一次性修复旧版偏科青训球员（自由池/球队名册/签约缓存）的属性分布版本（1 = 已修复）。 */
   youthAttrBalanceVersion?: 1
+  /** S5 开赛前一次性按 CA 蛇形重排同级别多赛区并采用随机配对重建赛程的版本标记（1 = 已完成）。 */
+  s5ZoneFixtureRebalanceVersion?: 1
   /** 电脑球队的钱、设施和培养成果；全服一份，跟着赛季一起滚。 */
   aiClubs?: Record<string, AIClubState>
   /** 自由市场最近一次每日补充是第几个游戏日。 */

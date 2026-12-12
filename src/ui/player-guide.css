@@ -654,7 +654,7 @@ button.guide-nav-card:hover .guide-nav-go { color: var(--accent); transform: tra
   color: var(--text-2);
   font-size: 13px;
 }
-.guide-faq-body p:last-child { margin-bottom: 0; }
+.guide-faq-body > :last-child { margin-bottom: 0; }
 
 /* ---------- 底部操作栏 ---------- */
 .guide-footer {

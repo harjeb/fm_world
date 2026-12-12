@@ -20,6 +20,10 @@ import type {
 export const FFP_START_SEASON = 5
 export const FFP_MIN_REGISTERED = 18
 export const FFP_MAX_REGISTERED = 25
+/** 开季后 FFP 注册名单允许自由调整的最大轮次（第 1–6 轮可调，第 6 轮后锁定）。 */
+export const FFP_FREE_REG_MAX_ROUND = 6
+/** 20 岁及以下（U20）球员与本队青训一样免占 25 人成年注册名额（仍计入 FFP 计帽）。 */
+export const FFP_U20_EXEMPT_MAX_AGE = 20
 export const FFP_MAX_LOYAL_YOUTH_DISCOUNTS = 4
 export const FFP_PEAK_LOOKBACK_ROUNDS = 4
 export const FFP_MAX_SEASON_DEDUCTION = 12
@@ -77,6 +81,7 @@ export type FfpPlayerBreakdown = {
   playerName: string
   registered: boolean
   homegrownExempt: boolean
+  u20Exempt: boolean
   youthTrainee: boolean
   currentCa: number
   rollingPeakCa: number
@@ -242,13 +247,13 @@ export type FfpRegistrationContext = {
 }
 
 export type ResolvedFfpRegistration = {
-  /** 成年/非本队青训球员 25 人注册名单（A 名单）。 */
+  /** 成年（21 岁及以上且非本队青训）球员 25 人注册名单（A 名单）。 */
   seniorIds: string[]
-  /** 本队青训 B 名单（在营临时征召 + 本队连续效力自培青训）：免占 25 人名额，仍计入 FFP。 */
+  /** 免占 25 人成年名额的 B 名单（本队青训 + U20 20 岁及以下）：免占名额，仍计入 FFP。 */
   exemptIds: string[]
   /** 所有具备正式联赛出场资格且计入 FFP 的球员 ID（A 名单 ∪ B 名单）。 */
   eligibleIds: string[]
-  /** 成年/非本队青训总人数（≤ 25 时全员自动注册）。 */
+  /** 占 25 人成年名额的球员总人数（≤ 25 时全员自动注册）。 */
   seniorCount: number
 }
 
@@ -274,7 +279,22 @@ export function isFfpHomegrownExempt(
   return (!isAI && isYouthTrainee(player as Player)) || isLoyalHomegrown(player, clubId, accountId, isAI)
 }
 
-/** 拆分并解析 A 名单（至多 25 名成年/非青训）与 B 名单（本队青训免占名额）。 */
+/** 判定球员是否属于 U20（20 岁及以下）免占 25 人成年注册名额（仍照常计入 FFP 计帽）。 */
+export function isFfpU20Exempt(player: Pick<Player, 'age'>): boolean {
+  return typeof player.age === 'number' && Number.isFinite(player.age) && player.age <= FFP_U20_EXEMPT_MAX_AGE
+}
+
+/** 判定球员是否免占 25 人成年注册名额（本队青训 B 名单或 U20 20 岁及以下）。 */
+export function isFfpSlotExempt(
+  player: Pick<Player, 'youthOrigin' | 'age'>,
+  clubId: string,
+  accountId?: string,
+  isAI = false,
+): boolean {
+  return isFfpHomegrownExempt(player, clubId, accountId, isAI) || isFfpU20Exempt(player)
+}
+
+/** 拆分并解析 A 名单（至多 25 名成年非青训）与 B 名单（本队青训 + U20 免占名额）。 */
 export function resolveFfpRegistration(
   players: readonly Player[],
   explicitIds?: readonly string[],
@@ -285,7 +305,7 @@ export function resolveFfpRegistration(
   const accountId = context?.accountId
   const isAI = context?.isAI ?? false
   const list = Array.isArray(players) ? players : []
-  const exempt = list.filter(p => isFfpHomegrownExempt(p, clubId, accountId, isAI))
+  const exempt = list.filter(p => isFfpSlotExempt(p, clubId, accountId, isAI))
   const exemptIds = exempt.map(p => p.id)
   const exemptSet = new Set(exemptIds)
   const senior = list.filter(p => !exemptSet.has(p.id))
@@ -338,7 +358,7 @@ export function resolveRegisteredIds(
   return resolveFfpRegistration(players, explicitIds, lineup, context).eligibleIds
 }
 
-/** 校验当前节点是否处于 FFP 25 人注册自由调整窗口（开季 R1 前 / 半程 R19 后 / 欠税应急减帽）。 */
+/** 校验当前节点是否处于 FFP 25 人注册自由调整窗口（开季第 1–6 轮 / 半程 R19 后冬窗 / 欠税应急减帽）。 */
 export function registrationAdjustmentWindow(
   game: Pick<GameState, 'season' | 'economy' | 'world'>,
   round = game.season.round,
@@ -346,14 +366,16 @@ export function registrationAdjustmentWindow(
   const arrears = game.economy?.ffpTaxArrears ?? 0
   if (arrears > 0) return { freeWindow: true, reason: '财政和解紧急减帽特权开放中' }
   const settled = game.economy?.lastIncomeRound ?? 0
-  const r1Played = game.season.fixtures.some(f => f.round === 1 && f.played)
-  if (!r1Played && round <= 1) return { freeWindow: true, reason: '开赛前注册窗口' }
+  const r6Played = game.season.fixtures.some(f => f.round === FFP_FREE_REG_MAX_ROUND && f.played)
+  if (!r6Played && round <= FFP_FREE_REG_MAX_ROUND) {
+    return { freeWindow: true, reason: `开季注册窗口（第 1–${FFP_FREE_REG_MAX_ROUND} 轮自由调整，第 ${FFP_FREE_REG_MAX_ROUND} 轮后锁定）` }
+  }
   const r20Played = game.season.fixtures.some(f => f.round === 20 && f.played)
   if (settled >= 19 && round <= 20 && !r20Played) return { freeWindow: true, reason: '半程冬窗自由调整期' }
-  return { freeWindow: false, reason: '常规轮次仅支持补录空位或长期伤停（≥4 轮）替换' }
+  return { freeWindow: false, reason: `第 ${FFP_FREE_REG_MAX_ROUND} 轮后已锁定（仅支持补录空位、第 19 轮冬窗或长期伤停 ≥4 轮替换）` }
 }
 
-/** 更新成年 25 人联赛注册名单（本队青训自动免占名额具备资格），校验窗口期、人数与比赛大名单覆盖。 */
+/** 更新成年 25 人联赛注册名单（本队青训与 U20 自动免占名额具备资格），校验窗口期、人数与比赛大名单覆盖。 */
 export function setFfpRegistration(
   game: GameState,
   nextIds: readonly string[],
@@ -367,7 +389,7 @@ export function setFfpRegistration(
   const rosterMap = new Map(game.roster.map(p => [p.id, p]))
   const validNext = [...new Set(nextIds)].filter(id => rosterMap.has(id))
   const exemptIds = game.roster
-    .filter(p => isFfpHomegrownExempt(p, ctx.clubId ?? 'player', ctx.accountId, false))
+    .filter(p => isFfpSlotExempt(p, ctx.clubId ?? 'player', ctx.accountId, false))
     .map(p => p.id)
   const exemptSet = new Set(exemptIds)
   const allSeniors = game.roster.filter(p => !exemptSet.has(p.id))
@@ -376,11 +398,11 @@ export function setFfpRegistration(
     : validNext.filter(id => !exemptSet.has(id))
 
   if (allSeniors.length > FFP_MAX_REGISTERED && cleanSenior.length > FFP_MAX_REGISTERED) {
-    return { ok: false, error: `成年非青训注册人数不能超过 ${FFP_MAX_REGISTERED} 人（本队青训不占名额）` }
+    return { ok: false, error: `成年非免额球员注册人数不能超过 ${FFP_MAX_REGISTERED} 人（本队青训与 U20 不占名额）` }
   }
   const minTotal = Math.min(FFP_MIN_REGISTERED, game.roster.length)
   if (allSeniors.length > FFP_MAX_REGISTERED && cleanSenior.length + exemptIds.length < minTotal) {
-    return { ok: false, error: `合计可出场人数需至少为 ${minTotal} 人（成年注册 ${cleanSenior.length} + 本队青训免额 ${exemptIds.length}）` }
+    return { ok: false, error: `合计可出场人数需至少为 ${minTotal} 人（成年注册 ${cleanSenior.length} + 青训/U20 免额 ${exemptIds.length}）` }
   }
   const eligibleSet = new Set([...cleanSenior, ...exemptIds])
   const matchIds = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench]
@@ -401,7 +423,7 @@ export function setFfpRegistration(
       return !(injuredUntil >= longTermThreshold)
     })
     if (removedHealthy.length > 0) {
-      return { ok: false, error: '常规轮次仅允许补录空位或替换伤停 ≥4 轮的球员（自由调整窗口：开赛前与第 19 轮冬窗）' }
+      return { ok: false, error: `第 ${FFP_FREE_REG_MAX_ROUND} 轮后注册名单已锁定，常规轮次仅允许补录空位或替换伤停 ≥4 轮的球员（自由窗口：开季第 1–${FFP_FREE_REG_MAX_ROUND} 轮与第 19 轮冬窗）` }
     }
   }
   ffp.registeredIds = cleanSenior
@@ -510,6 +532,7 @@ export function evaluateClubFfp(input: {
     const currentCa = caOf(player.attrs, gk)
     const registered = regSet.has(player.id)
     const homegrownExempt = exemptSet.has(player.id)
+    const u20Exempt = isFfpU20Exempt(player)
     const youthTrainee = !isAI && isYouthTrainee(player)
     const peakEntries = (ffp?.recentMatchCa?.[player.id] ?? []).filter(e => e.round >= lookbackMinRound && e.round <= round)
     const rollingPeakCa = peakEntries.reduce((m, e) => Math.max(m, e.ca), currentCa)
@@ -524,6 +547,7 @@ export function evaluateClubFfp(input: {
       playerName: player.name,
       registered,
       homegrownExempt,
+      u20Exempt,
       youthTrainee,
       currentCa,
       rollingPeakCa,

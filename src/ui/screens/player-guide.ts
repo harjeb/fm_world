@@ -22,11 +22,12 @@ interface ParsedChapter {
 const CHAPTER_META: readonly ChapterMeta[] = [
   { icon: 'play', shortTitle: '五步上手', subtitle: '从零开始踢完第一场并看懂战报', kind: 'steps' },
   { icon: 'tactics', shortTitle: '比赛引擎', subtitle: '2D 物理跑位与接触点裁决如何分出胜负', kind: 'engine' },
-  { icon: 'lineup', shortTitle: '战术与复盘', subtitle: '站位、职责、13 细分位置与数据复盘', kind: 'tactics' },
-  { icon: 'season', shortTitle: '赛程与模式', subtitle: '联赛、杯赛、巅峰无尽之路与赛季活动' },
-  { icon: 'training', shortTitle: '培养与青训', subtitle: '球员卡成长机制、技能书与青训提拔' },
-  { icon: 'swap', shortTitle: '转会与经营', subtitle: 'AI 谈判、自由市场、工资帽与三大资源' },
-  { icon: 'guide', shortTitle: '地图与问答', subtitle: '全页面快捷入口与高频问题排查', kind: 'directory' },
+  { icon: 'lineup', shortTitle: '战术与复盘', subtitle: '站位、职责、定位球、13 细分位置与数据复盘', kind: 'tactics' },
+  { icon: 'season', shortTitle: '赛程与模式', subtitle: '联赛、天气、杯赛、巅峰无尽之路与赛季活动' },
+  { icon: 'analytics', shortTitle: '属性全解', subtitle: '22 项主属性、门将属性与隐藏属性实战作用' },
+  { icon: 'training', shortTitle: '培养与青训', subtitle: '球员卡成长机制、技能书、风格烙印与青训提拔' },
+  { icon: 'swap', shortTitle: '转会与经营', subtitle: '深度转会、FFP 薪资帽、董事会预算与三大资源' },
+  { icon: 'guide', shortTitle: '地图与问答', subtitle: '全页面快捷入口与高频疑问解答', kind: 'directory' },
 ]
 
 interface FeatureRoute {

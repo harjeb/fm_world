@@ -149,7 +149,7 @@ import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, star
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../game/transfer-selling.ts'
 import { exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer } from '../game/transfer-contracts-loans.ts'
 import { clubNameError, normalizeClubName } from '../game/club-name.ts'
-import { adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
+import { OnlineUncertainError, adjustBoardBudgetOnline, aiTransferMarket, autoOptimizeFfpCardsOnline, autoRecycleCardsOnline, bidOnline, buyFromAIClubOnline, buyShopBookOnline, buyShopItemOnline, counterOfferOnline, directSignOnline, equipClubCosmeticsOnline, executeFfpComplianceResetOnline, fetchTransferIntelOnline, healMinorInjuryOnline, useProMedicalTeamOnline, useAttrBreakthroughBookOnline, chatState, chooseBoardAmbitionOnline, chooseBoardFocusOnline, claimAchievementOnline, claimPeakRewardOnline, createAgentTokenOnline, hasOnlineSession, initOnline, leagueActionOnline, loadPublicConfig, loanActionOnline, loginOnline, logoutOnline, markChatSeen, marketState, negotiateTransferOnline, nextWorldSeasonOnline, offerBidwarOnline, offerPlayerOutOnline, onlineState, payFfpTaxArrearsOnline, proxyBidOnline, publicConfig, publicWorld, recycleCardsOnline, refreshAITransferMarket, refreshChatOnline, refreshGameOnline, refreshPublicWorld, refreshRegistrationClubs, registerOnline, renameClubOnline, requestExtraBudgetOnline, resolveOfficeDialogOnline, resolveSatisfactionDialogueOnline, respondOfferOnline, revokeAgentTokenOnline, searchChatMentionsOnline, sendChatOnline, serverNow, setCardRecycleLockOnline, setFfpRegistrationOnline, setPlayerAutoRenewOnline, setPlayerNotForSaleOnline, setTransferStatusOnline, signBosmanOnline, startLegendOnline, startPeakOnline, startScoutingOnline, deleteScoutingOnline, startScoutExpeditionOnline, launchScoutExpeditionAuctionOnline, deleteScoutExpeditionOnline, startBatchTrainingRoundOnline, startTrainingOnline, setRemoteGameHandler, subscribeChat, subscribeMarket, subscribeOnline, triggerReleaseClauseOnline, updateAccountCredentialsOnline, upgradeFacilityOnline } from '../online.ts'
 import { agentHandoffText } from './agent-handoff.ts'
 import { isHighOffer, isPlayerNotForSale, localMarketClubs, respondToOffer, setPlayerNotForSale } from '../game/transfers.ts'
 import { TRANSFER_SOLIDARITY_TAX_RATE, UNHAPPY_ENERGY_RATE, UNHAPPY_HOURS } from '../game/transfer-rules.ts'
@@ -3195,13 +3195,13 @@ document.addEventListener('click', async (event) => {
         if (isOnlineMode()) {
           const next = await setFfpRegistrationOnline(ids)
           ui.ffpRegDraft = null
-          applyOnlineGame(next, `已保存 FFP ${ids.length} 名成年联赛注册名单（本队青训免占名额）。`)
+          applyOnlineGame(next, `已保存 FFP ${ids.length} 名成年联赛注册名单（本队青训与 U20 免占名额）。`)
         } else {
           const res = setFfpRegistration(game, ids, Date.now(), accountId)
           if (!res.ok) { showNotice(res.error ?? '注册保存失败'); break }
           ui.ffpRegDraft = null
           persist()
-          showNotice(`已保存 FFP ${ids.length} 名成年联赛注册名单（本队青训免占名额）。`)
+          showNotice(`已保存 FFP ${ids.length} 名成年联赛注册名单（本队青训与 U20 免占名额）。`)
         }
       } catch (err) {
         showNotice(err instanceof Error ? err.message : '注册保存失败')
@@ -3862,6 +3862,8 @@ document.addEventListener('click', async (event) => {
         years: draft.years,
       }
       if (isOnlineMode()) {
+        const prevSessionId = draft.session?.id
+        const prevRound = draft.session?.round ?? 0
         draft.pending = true
         draft.message = undefined
         render()
@@ -3879,6 +3881,11 @@ document.addEventListener('click', async (event) => {
           })
           if (!session1 || session1.stage !== 'player') {
             draft.pending = false
+            if (session1?.stage === 'collapsed') {
+              if (ui.negotiation === draft) ui.negotiation = null
+              applyOnlineGame(next1, session1.aiFeedback || '对方已中止本次谈判。')
+              break
+            }
             if (session1) draft.session = session1
             draft.message = session1?.aiFeedback ?? '俱乐部尚未接受该报价，请调整后重试。'
             applyOnlineGame(next1)
@@ -3898,7 +3905,10 @@ document.addEventListener('click', async (event) => {
             stage2Res.session = (res as { session?: typeof session1 }).session
           })
           draft.pending = false
-          if (stage2Res.session && stage2Res.session.stage === 'player') {
+          if (stage2Res.session?.stage === 'collapsed') {
+            if (ui.negotiation === draft) ui.negotiation = null
+            applyOnlineGame(next2, stage2Res.session.aiFeedback || '球员已中止本次谈判。')
+          } else if (stage2Res.session && stage2Res.session.stage === 'player') {
             draft.session = stage2Res.session
             draft.message = stage2Res.session.aiFeedback
             applyOnlineGame(next2)
@@ -3912,6 +3922,30 @@ document.addEventListener('click', async (event) => {
           }
         } catch (error) {
           draft.pending = false
+          if (game.roster.some((p) => p.id === draft.playerId)) {
+            if (ui.negotiation === draft) ui.negotiation = null
+            ui.lineupDraft = null
+            ui.autoSubsDraft = null
+            showNotice(`一键签约成功：${player.name} 已正式加盟！${styleImprintNotice(player) ? `；${styleImprintNotice(player)}` : ''}`)
+            void refreshAITransferMarket()
+            break
+          }
+          const recovered = game.negotiationSessions?.find((s) =>
+            s.clubId === draft.clubId && s.playerId === draft.playerId
+            && (prevSessionId ? (s.id === prevSessionId || s.round > prevRound) : true))
+          if (recovered && (recovered.id !== prevSessionId || recovered.round > prevRound || recovered.stage !== draft.session?.stage || recovered.patience !== draft.session?.patience)) {
+            if (recovered.stage === 'collapsed') {
+              if (ui.negotiation === draft) ui.negotiation = null
+              showNotice(recovered.aiFeedback || '对方已中止本次谈判。')
+              break
+            }
+            draft.session = recovered
+            draft.message = error instanceof OnlineUncertainError
+              ? `网络波动但已同步服务器最新进度：${recovered.aiFeedback}`
+              : (error instanceof Error ? error.message : '一键签约失败')
+            if (ui.negotiation === draft) render()
+            break
+          }
           const message = error instanceof Error ? error.message : '一键签约失败'
           draft.message = message
           if (message.includes('不在该球队') || message.includes('其他玩家执教')) void refreshAITransferMarket()
@@ -3999,6 +4033,8 @@ document.addEventListener('click', async (event) => {
 
       if (draft.kind === 'club' || draft.kind === 'pre-contract') {
         if (isOnlineMode()) {
+          const prevSessionId = draft.session?.id
+          const prevRound = draft.session?.round ?? 0
           draft.pending = true
           draft.message = undefined
           render()
@@ -4015,12 +4051,10 @@ document.addEventListener('click', async (event) => {
               returnedSession = (res as { session?: typeof draft.session }).session
             })
             draft.pending = false
-            if (returnedSession && returnedSession.stage === 'player') {
-              draft.session = returnedSession
-              draft.message = returnedSession.aiFeedback
-              applyOnlineGame(next)
-              if (ui.negotiation === draft) render()
-            } else if (returnedSession && returnedSession.stage === 'club') {
+            if (returnedSession?.stage === 'collapsed') {
+              if (ui.negotiation === draft) ui.negotiation = null
+              applyOnlineGame(next, returnedSession.aiFeedback || '对方已中止本次谈判。')
+            } else if (returnedSession && (returnedSession.stage === 'player' || returnedSession.stage === 'club')) {
               draft.session = returnedSession
               draft.message = returnedSession.aiFeedback
               applyOnlineGame(next)
@@ -4034,6 +4068,30 @@ document.addEventListener('click', async (event) => {
             }
           } catch (error) {
             draft.pending = false
+            if (draft.kind === 'club' && game.roster.some((p) => p.id === draft.playerId)) {
+              if (ui.negotiation === draft) ui.negotiation = null
+              ui.lineupDraft = null
+              ui.autoSubsDraft = null
+              showNotice(`谈判成功：${player.name} 已正式签字！${styleImprintNotice(player) ? `；${styleImprintNotice(player)}` : ''}`)
+              void refreshAITransferMarket()
+              break
+            }
+            const recovered = game.negotiationSessions?.find((s) =>
+              s.clubId === draft.clubId && s.playerId === draft.playerId
+              && (prevSessionId ? (s.id === prevSessionId || s.round > prevRound) : true))
+            if (recovered && (recovered.id !== prevSessionId || recovered.round > prevRound || recovered.stage !== draft.session?.stage || recovered.patience !== draft.session?.patience)) {
+              if (recovered.stage === 'collapsed') {
+                if (ui.negotiation === draft) ui.negotiation = null
+                showNotice(recovered.aiFeedback || '对方已中止本次谈判。')
+                break
+              }
+              draft.session = recovered
+              draft.message = error instanceof OnlineUncertainError
+                ? `网络波动但已同步服务器最新进度：${recovered.aiFeedback}`
+                : (error instanceof Error ? error.message : '谈判失败')
+              if (ui.negotiation === draft) render()
+              break
+            }
             const message = error instanceof Error ? error.message : '谈判失败'
             draft.message = message
             if (message.includes('不在该球队') || message.includes('其他玩家执教')) void refreshAITransferMarket()

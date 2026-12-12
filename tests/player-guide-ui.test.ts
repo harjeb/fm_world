@@ -25,7 +25,8 @@ describe('in-game player guide', () => {
     }
   })
 
-  it('renders all 7 chapters, the match engine overview without formula numbers, interactive nav cards, and FAQ accordions', async () => {
+  it('renders all 8 chapters, all 22 attributes, the match engine overview without formula numbers, interactive nav cards, and FAQ accordions', async () => {
+    const { ATTR_META } = await import('../src/game/data/attributes.ts')
     const { renderPlayerGuide } = await import('../src/ui/screens/player-guide.ts')
     const html = renderPlayerGuide()
     expect(html).toContain('<h1 id="guide-title">FM 世界游戏指南</h1>')
@@ -45,22 +46,36 @@ describe('in-game player guide', () => {
     expect(engineSection).toContain('射门与门将扑救')
     expect(engineSection).not.toMatch(/\d+%|\b0\.\d+\b/)
 
-    // 13 位置速查、功能入口卡片与可折叠常见问题
+    // 球员属性全解章节覆盖全部 22 项属性（外场主属性、门将主属性与隐藏属性）
+    const attrSection = html.match(/<section class="guide-section" id="guide-section-5"[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(attrSection).toContain('球员属性全解：22 项属性各管什么')
+    for (const meta of Object.values(ATTR_META)) {
+      expect(attrSection).toContain(`<strong>${meta.label}</strong>`)
+    }
+
+    // 13 位置速查、功能入口卡片与可折叠常见问题（含高频 S5 疑问解答）
     expect(html).toContain('class="guide-pos-map"')
     expect(html).toContain('class="guide-nav-grid"')
     expect(html).toContain('class="guide-callout"')
     const faqItems = [...html.matchAll(/<details class="guide-faq"/g)]
-    expect(faqItems.length).toBeGreaterThanOrEqual(4)
+    expect(faqItems.length).toBeGreaterThanOrEqual(10)
+    expect(html).toContain('申请额外转会预算')
+    expect(html).toContain('是董事会白给的本赛季免费额度')
+    expect(html).toContain('FFP 薪资帽和合同周薪有什么区别')
+    expect(html).toContain('风格烙印')
+    expect(html).toContain('考核重心')
+    expect(html).toContain('本季末退役')
 
-    // 全部 7 章目录锚点与快捷入口均正确闭合
+    // 全部 8 章目录锚点与快捷入口均正确闭合，且不泄露未解析 Markdown 标记
     const links = [...html.matchAll(/href="#(guide-section-\d+)"/g)].map((match) => match[1])
-    expect(links).toHaveLength(7)
+    expect(links).toHaveLength(8)
     for (const target of links) expect(html).toContain(`id="${target}"`)
     for (const screen of ['lineup', 'challenge', 'training', 'review', 'transfer', 'club']) {
       expect(html).toContain(`data-nav="${screen}"`)
     }
     expect(html).not.toContain('## ')
     expect(html).not.toContain('### ')
+    expect(html).not.toContain('`')
   })
 
   it('restores the guide as the last open screen', async () => {

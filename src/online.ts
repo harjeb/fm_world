@@ -633,6 +633,7 @@ type ActionPatchResult = {
   revision: number
   baseRevision?: number
   patch?: Record<string, unknown>
+  remove?: string[]
   patchComplete?: boolean
   game?: GameState
   resync?: boolean
@@ -1768,31 +1769,26 @@ export async function fetchTransferIntelOnline(teamId: string, playerId: string)
 }
 
 export async function negotiateTransferOnline(body: Record<string, unknown>, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/negotiate', body, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/negotiate', body, onResult)
 }
 
 export async function triggerReleaseClauseOnline(teamId: string, playerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/release-clause', { teamId, playerId }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/release-clause', { teamId, playerId }, onResult)
 }
 
 export async function signBosmanOnline(teamId: string, playerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/bosman', { teamId, playerId }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/bosman', { teamId, playerId }, onResult)
 }
 
 export async function offerPlayerOutOnline(
   body: { playerId: string; askingPrice?: number; quickClear?: boolean },
   onResult?: (res: unknown) => void,
 ): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/offer-out', body, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/offer-out', body, onResult)
 }
 
 export async function offerBidwarOnline(offerId: string, onResult?: (res: unknown) => void): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/offer-bidwar', { offerId }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/offer-bidwar', { offerId }, onResult)
 }
 
 export async function counterOfferOnline(
@@ -1800,8 +1796,7 @@ export async function counterOfferOnline(
   structured: import('./game/types.ts').StructuredOffer,
   onResult?: (res: unknown) => void,
 ): Promise<GameState> {
-  await requireSyncedOnline()
-  return submitGameAction('/api/transfer/counter', { offerId, structured }, ACTION_TIMEOUT_MS, onResult)
+  return protectedGameAction('/api/transfer/counter', { offerId, structured }, onResult)
 }
 
 export async function setTransferStatusOnline(body: {
@@ -1810,14 +1805,14 @@ export async function setTransferStatusOnline(body: {
   askingPrice?: number
   autoRejectBelow?: number
 }): Promise<GameState> {
-  return onlineGameAction('/api/transfer/status', body)
+  return protectedGameAction('/api/transfer/status', body)
 }
 
 export async function resolveOfficeDialogOnline(
   choice: 'renew' | 'set-asking' | 'hard-reject',
   askingPrice?: number,
 ): Promise<GameState> {
-  return onlineGameAction('/api/transfer/office-dialog', { choice, ...(askingPrice !== undefined ? { askingPrice } : {}) })
+  return protectedGameAction('/api/transfer/office-dialog', { choice, ...(askingPrice !== undefined ? { askingPrice } : {}) })
 }
 
 export async function resolveSatisfactionDialogueOnline(body: {
@@ -1837,11 +1832,11 @@ export async function resolveSatisfactionDialogueOnline(body: {
       ? { expectedRevision: body.expectedRevision }
       : onlineState.revision > 0 ? { expectedRevision: onlineState.revision } : {}),
   }
-  return onlineGameAction('/api/satisfaction/dialogue', payload)
+  return protectedGameAction('/api/satisfaction/dialogue', payload)
 }
 
 export async function loanActionOnline(body: Record<string, unknown>): Promise<GameState> {
-  return onlineGameAction('/api/transfer/loan', body)
+  return protectedGameAction('/api/transfer/loan', body)
 }
 
 export async function proxyBidOnline(playerId: string, maxBid: number): Promise<MarketMessage & { proxyAutoOutbid?: boolean }> {
@@ -2465,6 +2460,7 @@ function applyActionResultPatch(epoch: number, result: ActionPatchResult, option
     baseRevision: patchBase,
     revision: result.revision,
     patch: result.patch,
+    ...(result.remove?.length ? { remove: result.remove } : {}),
   }
   const next = applyStatePatch(syncedGame, patch, { incremental: true })
   noteSyncedGame(next)
@@ -2499,12 +2495,14 @@ function applyHttpRecovery(epoch: number, error: unknown): boolean {
     return applyRecoveredSnapshot(epoch, { game: payload.game as GameState, revision: payload.revision }, { requireClearQueue: true }) !== null
   }
   if (payload.patch && typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) {
+    const complete = payload.patchComplete === true
     return applyActionResultPatch(epoch, {
       revision: payload.revision,
       baseRevision: typeof payload.baseRevision === 'number' && Number.isSafeInteger(payload.baseRevision) ? payload.baseRevision : undefined,
-      patchComplete: false,
+      patchComplete: complete,
       patch: payload.patch as Record<string, unknown>,
-    }, { advance: false }) !== null
+      ...(Array.isArray(payload.remove) ? { remove: payload.remove as string[] } : {}),
+    }, { advance: complete }) !== null
   }
   return false
 }
@@ -2519,9 +2517,14 @@ async function submitGameAction(endpoint: string, body: Record<string, unknown> 
   let result: ActionPatchResult
   let nextGame: GameState | null = null
   try {
+    const actionHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (slim) actionHeaders['X-FM-Slim'] = '1'
+    if (syncedGame && !resyncIncomplete && !pendingGame && Number.isSafeInteger(onlineState.revision) && onlineState.revision >= 0) {
+      actionHeaders['X-FM-Base-Rev'] = String(onlineState.revision)
+    }
     result = await requestJson<ActionPatchResult>(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(slim ? { 'X-FM-Slim': '1' } : {}) },
+      headers: actionHeaders,
       body: JSON.stringify(typeof body === 'function' ? body() : body),
     }, timeoutMs)
     if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化')

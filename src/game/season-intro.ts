@@ -250,7 +250,7 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
         shortTitle: 'FFP 薪资帽',
         title: '全级别联赛 FFP 薪资帽启航',
         subtitle: '冠联 75 万 / 精英 35 万 / 先锋 20 万，全面取代旧董事会硬工资帽',
-        summary: 'S5 起全级别联赛（冠军 75 万、精英 35 万、先锋 20 万）统一归口 FFP 薪资帽与阶梯奢侈税，取消旧董事会硬工资帽拦截。本队青训免占 25 人成年注册名额，合理搭配一键压帽配卡与青训忠臣 50% 减免，轻松平衡战力与财政。',
+        summary: 'S5 起全级别联赛（冠军 75 万、精英 35 万、先锋 20 万）统一归口 FFP 薪资帽与阶梯奢侈税，取消旧董事会硬工资帽拦截。本队青训与 U20（20 岁及以下）免占 25 人成年注册名额，开季前 6 轮可自由调整注册，搭配一键压帽配卡与青训忠臣 50% 减免，轻松平衡战力与财政。',
         image: 'assets/facilities/facility-sponsor.webp',
         imagePos: '50% 45%',
         accent: '#fbbf24',
@@ -265,7 +265,7 @@ export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
           {
             icon: 'check',
             label: '智能压帽 & 25 人成年注册',
-            detail: '成年非青训限注册 25 人，本队青训（含临时征召）不占名额并照算 FFP 计帽。',
+            detail: '21 岁及以上非青训限注册 25 人（开季第 1–6 轮自由调整，第 6 轮后锁定），本队青训与 U20（20 岁及以下）不占名额并照算 FFP 计帽。',
           },
           {
             icon: 'lock',
