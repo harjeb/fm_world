@@ -960,8 +960,12 @@ export class PesMatch {
       taker.mode = 'support'
       // 点球：留 2 秒让双方退出禁区，主罚人到位后才出脚；simV2 放宽超时至 10 秒并提高跑速，杜绝 5 秒空气开球
       const waitForPenalty = this.contact !== null && r.type === 'penalty'
-      const timeout = this.v2 ? 10 : 5
-      const ready = waitForPenalty ? ((d < 1.3 && r.t >= 2.2) || r.t > timeout) : (d < 1.3 || r.t > timeout)
+      const waitForSetup = this.contact !== null && this.rules.setPieceSetupTime === true
+        && (r.type === 'corner' || r.type === 'fk') && !!(r.resolvedAttack || r.resolvedDefense)
+      // Keep the clock stopped while players move. Bound the wait for unreachable assignments.
+      const timeout = waitForSetup ? 20 : this.v2 ? 10 : 5
+      const ready = r.t > timeout || (d < 1.3 && (!waitForPenalty || r.t >= 2.2)
+        && (!waitForSetup || this.setPieceBoxSettled(r)))
       if (ready) {
         if (this.contact && r.type === 'corner') {
           this.cornerKick(taker)
@@ -1014,6 +1018,32 @@ export class PesMatch {
     return { x, y: clamp(side * (3 + p.slot * 2.2), -P.HW + 2.5, P.HW - 2.5) }
   }
 
+  /** Depth follows each team's goal; both sides use the attacker's near/far axis. */
+  private plannedSetPiecePoint(p: PesPlayer, r: PesRestart, preview: ResolvedRoutine | undefined): Vec2 | null {
+    if (!preview) return null
+    const sourceId = sourceIdOfRef(p.ref || String(p.pid))
+    const assigned = preview.assignments.find(item => item.playerId === sourceId)
+    if (!assigned) return null
+    return {
+      x: (assigned.anchor.x - 0.5) * this.spec.L * this.teams[p.ti].dir,
+      y: (assigned.anchor.y - 0.5) * this.spec.W * this.teams[r.ti].dir,
+    }
+  }
+
+  private setPieceBoxSettled(r: PesRestart): boolean {
+    // The global player list also contains substituted players. Only wait for active assignments.
+    for (const team of this.teams) {
+      const preview = team === this.teams[r.ti] ? r.resolvedAttack : r.resolvedDefense
+      if (!preview) continue
+      for (const p of team.players) {
+        if (p.slot === 0 || p.pid === r.taker) continue
+        const point = this.plannedSetPiecePoint(p, r, preview)
+        if (point && dist(p.pos, point) > 2.6) return false
+      }
+    }
+    return true
+  }
+
   /**
    * 角球和前场任意球传中开出前的站位：进攻方空中能力最好的几个人进禁区（近门柱、点球点、远门柱、禁区弧），
    * 防守方空中最好的几个人一对一盯住（站在对应进攻者靠球门一侧）。返回 null = 不用特殊站位。
@@ -1035,31 +1065,16 @@ export class PesMatch {
       outOfDeliveryRange = units >= FREE_KICK_DELIVERY_RANGE
     } else if (r.type !== 'corner') return null
 
-    const kind = this.routineKindFor(r.type === 'corner' ? 'corner' : 'fk', { x: r.x, y: r.y }, att)
-    const attSide = this.routineSide({ x: r.x, y: r.y }, att.dir)
-    const attPreview = r.resolvedAttack ?? this.routineFor(att, kind, { x: r.x, y: r.y }, 'attack', attSide, att.dir)?.preview
-    const defPreview = r.resolvedDefense ?? this.routineFor(defTeam, kind, { x: r.x, y: r.y }, 'defend', attSide, att.dir)?.preview
-
-    if (p.ti === r.ti) {
-      if (p.pid === r.taker) return null
-      const assigned = attPreview?.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
-      if (assigned) {
-        return {
-          x: (assigned.anchor.x - 0.5) * P.L * att.dir,
-          y: (assigned.anchor.y - 0.5) * P.W * att.dir,
-        }
-      }
-      if (directShot || outOfDeliveryRange) return null
-    } else {
-      const assigned = defPreview?.assignments.find(item => item.playerId === sourceIdOfRef(p.ref ?? ''))
-      if (assigned) {
-        return {
-          x: (assigned.anchor.x - 0.5) * P.L * defTeam.dir,
-          y: (assigned.anchor.y - 0.5) * P.W * att.dir,
-        }
-      }
-      if (directShot || outOfDeliveryRange) return null
+    if (p.pid === r.taker) return null
+    const attacking = p.ti === r.ti
+    let preview = attacking ? r.resolvedAttack : r.resolvedDefense
+    if (!preview && this.teams[p.ti].setPieceRoutines) {
+      const kind = this.routineKindFor(r.type, r, att)
+      preview = this.routineFor(this.teams[p.ti], kind, r, attacking ? 'attack' : 'defend', this.routineSide(r, att.dir), att.dir)?.preview
     }
+    const planned = this.plannedSetPiecePoint(p, r, preview)
+    if (planned) return planned
+    if (directShot || outOfDeliveryRange) return null
 
     const g = this.oppGoalOf(att)
     const side = Math.sign(r.y) || 1
@@ -1483,6 +1498,23 @@ export class PesMatch {
     return null
   }
 
+  private positionForRestart(p: PesPlayer): void {
+    const r = this.restart
+    if (r?.taker === p.pid) return
+    p.runTarget = null
+    if (this.contact && r?.type === 'penalty') {
+      p.target = this.penaltyPosition(p, r)
+      p.urgency = 0.6
+    } else {
+      const box = this.contact && r ? this.boxPosition(p, r) : null
+      p.target = box ?? this.formationTarget(p)
+      // Sprint on long approaches, then slow down near the assigned spot.
+      const hurry = box && this.rules.setPieceSetupTime && (r?.resolvedAttack || r?.resolvedDefense) && dist(p.pos, box) > 8
+      p.urgency = hurry ? 1 : box ? 0.75 : 0.28
+    }
+    p.mode = 'idle'
+  }
+
   private decide(p: PesPlayer): void {
     const b = this.ball
     if (b.owner === p.pid) {
@@ -1494,28 +1526,7 @@ export class PesMatch {
       this.decideGK(p)
       return
     }
-    if (b.frozen) {
-      if (this.restart && this.restart.taker === p.pid) return
-      p.runTarget = null
-      if (this.contact && this.restart && this.restart.type === 'penalty') {
-        p.target = this.penaltyPosition(p, this.restart)
-        p.urgency = 0.6
-        p.mode = 'idle'
-        return
-      }
-      // 角球 / 前场任意球传中：进攻方空中好的人进禁区站点，防守方一对一盯住
-      const box = this.contact && this.restart ? this.boxPosition(p, this.restart) : null
-      if (box) {
-        p.target = box
-        p.urgency = 0.75
-        p.mode = 'idle'
-        return
-      }
-      p.target = this.formationTarget(p)
-      p.urgency = 0.28
-      p.mode = 'idle'
-      return
-    }
+    if (b.frozen) return this.positionForRestart(p)
     if (this.possessionTeam()) this.decideOffBall(p)
     else this.decideLoose(p)
   }
@@ -4450,20 +4461,7 @@ export class PesMatch {
       p.mode = 'idle'
       return
     }
-    if (b.frozen) {
-      if (this.restart?.taker === p.pid) return
-      p.runTarget = null
-      if (this.contact && this.restart?.type === 'penalty') {
-        p.target = this.penaltyPosition(p, this.restart)
-        p.urgency = 0.6
-      } else {
-        const box = this.contact && this.restart ? this.boxPosition(p, this.restart) : null
-        p.target = box ?? this.formationTarget(p)
-        p.urgency = box ? 0.75 : 0.28
-      }
-      p.mode = 'idle'
-      return
-    }
+    if (b.frozen) return this.positionForRestart(p)
     if (this.contact && b.owner < 0 && b.meta?.icpt === p.pid) {
       p.target = this.interceptPoint(p, 1.8)
       p.urgency = 1

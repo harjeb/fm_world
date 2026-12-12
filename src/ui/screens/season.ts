@@ -7,7 +7,7 @@ import { dailyBestXIPanel } from '../daily-best-xi.ts'
 import { renderRankTrendChart } from '../rank-chart.ts'
 import { d1PromotionRuleDescription, postseasonScheduleInfo, promotionCupRuleDescription, worldLeagueZones } from '../league-zones.ts'
 import { isOnlineMode, onlineKickoffPending, serverNow } from '../../online.ts'
-import { clubLook, clubName, crest, emptyState, fixtureRow, icon, leagueTable, ownName, pageHead, panel, teamForm, resultPill, tag, type FormResult } from '../components.ts'
+import { clubLook, clubName, crest, emptyState, fixtureEnvironmentIcons, fixtureRow, icon, leagueTable, ownName, pageHead, panel, teamForm, resultPill, tag, type FormResult } from '../components.ts'
 import { environmentCompactLabel, environmentTooltip, esc, kickoffTimeLabel, seasonCupRoundLabel } from '../format.ts'
 import { leagueRoundEnvironment } from '../../game/match/official-environment.ts'
 import { seasonCupRoundEnvironment } from '../../game/season-cups.ts'
@@ -108,7 +108,7 @@ function myFixtures(): string {
     }
     return `<tr class="${fixture.key === rows[anchor]?.key ? 'me' : ''}">
       <td class="num-text dim">${esc(kickoffTimeLabel(fixture.kickoffAt))}</td>
-      <td>${tag(esc(fixture.competition), fixture.competitionTone)} <small class="muted">${esc(fixture.roundLabel)}</small>${fixture.environment ? `<br><small class="muted fx-env" title="${esc(environmentTooltip(fixture.environment))}">${esc(environmentCompactLabel(fixture.environment))}</small>` : ''}</td>
+      <td>${tag(esc(fixture.competition), fixture.competitionTone)} <small class="muted">${esc(fixture.roundLabel)}</small>${fixture.environment ? `<br>${fixtureEnvironmentIcons(fixture.environment)}` : ''}</td>
       <td class="dim">${fixture.home ? '主' : '客'}</td>
       <td>${clubName(fixture.opponent)}</td>
       <td class="num">${result || '<span class="muted small">未赛</span>'}</td>

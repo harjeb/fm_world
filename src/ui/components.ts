@@ -30,7 +30,7 @@ import { isOnlineMode, marketState, onlineState, publicWorld, publicCosmeticsFor
 import type { MatchEnvironment } from '../game/match/environment.ts'
 import { officialEnvironmentHint, officialWindFromText, officialWindTowardText } from '../game/match/official-environment.ts'
 import { WIND_DIRECTIONS } from '../game/penalty/environment.ts'
-import { environmentCompactLabel, environmentTooltip, esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
+import { environmentTooltip, esc, pitchPositionClass, playerCA, positionClass, positionLabel, positionLineClass, skillName, traitName } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
 import { icon } from './icons.ts'
@@ -916,13 +916,10 @@ export function fixtureRow(fixture: Fixture, options: { pending?: string; highli
     scoreTip = ` ${tipAttrs(`第 ${fixture.round} 轮 · ${clubLook(fixture.homeId).name} ${score} ${clubLook(fixture.awayId).name}`, lines.join('\n'))}`
   }
   const roundPrefix = options.showRound ? `<span class="fx-round dim">R${fixture.round}</span>` : ''
-  const environment = options.environment
-    ? `<small class="fx-env" title="${esc(environmentTooltip(options.environment))}">${esc(environmentCompactLabel(options.environment))}</small>`
-    : ''
   return `<div class="fx${options.showRound ? ' with-round' : ''} ${highlighted ? 'me' : ''}">
     ${roundPrefix}
     <span class="fx-team home">${clubName(fixture.homeId)}</span>
-    <span class="fx-score ${fixture.played ? 'played' : ''}${scoreTip ? ' has-tip' : ''}"${scoreTip}>${score}${shootout}${environment}</span>
+    <span class="fx-score ${fixture.played ? 'played' : ''}"><span${scoreTip ? ` class="has-tip"${scoreTip}` : ''}>${score}${shootout}</span>${fixtureEnvironmentIcons(options.environment)}</span>
     <span class="fx-team away">${clubName(fixture.awayId)}</span>
   </div>`
 }
@@ -1291,6 +1288,16 @@ function windGlyphSvg(environment: MatchEnvironment): string {
       <path d="M8.5 10.6 12 6.6l3.5 4" fill="none" stroke="${arrowColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
   </svg><span class="nm-env-speed${gale ? ' is-gale' : ''}">${speed}<small>m/s</small></span>`
+}
+
+/** Keep the narrow score column free of text; full conditions remain available on focus or tap. */
+export function fixtureEnvironmentIcons(environment?: MatchEnvironment | null): string {
+  if (!environment) return ''
+  const windColor = environment.windSpeed <= 0.1 ? 'currentColor' : environment.windSpeed >= 10 ? '#fb923c' : '#38bdf8'
+  const wind = `<svg class="nm-env-svg" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="${windColor}" stroke-width="2" stroke-linecap="round">
+    <path d="M3 8h8a2.7 2.7 0 1 0-2.7-2.7M2 12h16a3 3 0 1 0-3-3M5 16h9a2.6 2.6 0 1 1-2.6 2.6"/>
+  </svg>`
+  return `<span class="fx-env" ${tipAttrs('球场环境', environmentTooltip(environment))}>${weatherGlyphSvg(environment)}${surfaceGlyphSvg(environment.surface)}${wind}</span>`
 }
 
 /** 总览「下一轮预告」专用的图案化环境预报条（天气图标 + 场地纹理图标 + 风向风速罗盘，悬停/点按展开完整说明）。 */

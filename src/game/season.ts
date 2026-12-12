@@ -579,6 +579,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
     seed: splitSeed(game.season.seed, `fixture-${fixture.round}-${fixture.homeId}-${fixture.awayId}`),
     homeAway: fixture.homeId === PLAYER_TEAM_ID ? 'home' : 'away',
     durationSeconds: LEAGUE_MATCH_SECONDS,
+    offside: true,
     ...(environment ? { environment } : {}),
   }
   // 旧补赛流程由调用方结算体能；启用赛前轮换时，直接调用本函数也必须按开球时的体能判断。
@@ -786,8 +787,8 @@ export function catchUpSeason(game: GameState, now = Date.now()): { advanced: nu
       simulateOtherDivisions(game, round, game.seed, roundKickoffAt(game, round))
       refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
       payWorldWages(game, round)
-      serveSuspensions(game, round)
     }
+    serveSuspensions(game, round)
     settleGameRoundFfp(game, round)
     advanced++
     if (round < ROUNDS && !game.season.finished) {
@@ -823,8 +824,8 @@ export function advanceSeasonRound(game: GameState, now = Date.now()): { ok: boo
     simulateOtherDivisions(game, round, game.seed, now)
     refreshOfflineDailyBestXI(game.world, Math.max(now, roundKickoffAt(game, round)))
     payWorldWages(game, round)
-    serveSuspensions(game, round)
   }
+  serveSuspensions(game, round)
   settleGameRoundFfp(game, round)
   if (!game.season.finished && round < ROUNDS) {
     game.season.round = round + 1
@@ -1120,10 +1121,8 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       awardRoundIncome(game, round)
       settleMarket(game, round)
       if (!game.shared) runLocalAIClubs(game, round, now)
-      if (game.world) {
-        payWorldWages(game, round)
-        serveSuspensions(game, round)
-      }
+      if (game.world) payWorldWages(game, round)
+      serveSuspensions(game, round)
       settleGameRoundFfp(game, round)
       if (!game.season.finished && round < ROUNDS) {
         game.season.round = round + 1
