@@ -161,6 +161,10 @@ export type ClubEnquiryIntel = {
   bosmanEligible: boolean
   activeReleaseClause?: number
   scouted: boolean
+  /** 各位置最低原始 CA（供联机前端精准预览球员互换能否升级对方名单）。 */
+  weakestBaseCaByPos?: Record<string, number>
+  /** 若互换命中紧缺位置免除 +45% 溢价后的心理底价。 */
+  askingWithSwapWaiver?: number | null
 }
 
 export function isClubRelegatedInWorld(game: Pick<GameState, 'world'>, clubId: string): boolean {
@@ -239,6 +243,17 @@ export function enquireClubTransfer(
   const askingRange: [number, number] | null = terms.asking
     ? [Math.round(terms.asking * (1 - tol) / 1000) * 1000, Math.round(terms.asking * (1 + tol) / 1000) * 1000]
     : null
+  const weakestBaseCaByPos: Record<string, number> = {}
+  for (const tp of team.players) {
+    const pos = primaryPosition(tp)
+    const ca = caOf(tp.baseAttrs ?? tp.attrs, tp.positions.GK > 0)
+    if (weakestBaseCaByPos[pos] === undefined || ca < weakestBaseCaByPos[pos]) {
+      weakestBaseCaByPos[pos] = ca
+    }
+  }
+  const askingWithSwapWaiver = terms.asking === null
+    ? null
+    : reservationPriceWithSwap(game, team, player, true).asking
   return {
     clubId: team.id,
     clubName: team.name,
@@ -251,6 +266,8 @@ export function enquireClubTransfer(
     bosmanEligible,
     ...(scouted && activeReleaseClause ? { activeReleaseClause } : {}),
     scouted,
+    weakestBaseCaByPos,
+    askingWithSwapWaiver,
   }
 }
 
@@ -271,10 +288,14 @@ export type EvaluatedStructuredOffer = {
 /** 计算组合报价在 AI 眼中的「综合等效估值」与互换校验（同时校验首付 ≥ 50% 与分期总额上限）。 */
 export function evaluateStructuredOffer(input: {
   game: GameState
-  targetTeam: AITeam
-  targetPlayer: Player
+  targetTeam?: AITeam
+  targetPlayer?: Player
   offer: StructuredOffer
   wantedPositions?: readonly string[]
+  baseTargetValue?: number
+  targetAge?: number
+  targetPrimaryPos?: string
+  weakestBaseCaByPos?: Readonly<Record<string, number>>
 }): EvaluatedStructuredOffer {
   const { game, targetTeam, targetPlayer, offer } = input
   const fail = (error: string): EvaluatedStructuredOffer => ({
@@ -311,7 +332,7 @@ export function evaluateStructuredOffer(input: {
     }
   }
 
-  const wanted = input.wantedPositions ?? aiWantedPositions(targetTeam)
+  const wanted = input.wantedPositions ?? (targetTeam ? aiWantedPositions(targetTeam) : [])
   const swapIds = [...new Set(offer.swapPlayerIds ?? [])]
   if (swapIds.length > 2) return fail('每次互换最多附带 2 名球员')
 
@@ -327,7 +348,8 @@ export function evaluateStructuredOffer(input: {
     }
   }
 
-  const baseTargetVal = basePlayerMarketValue(targetPlayer)
+  const baseTargetVal = targetPlayer ? basePlayerMarketValue(targetPlayer) : Math.max(0, Math.round(input.baseTargetValue ?? 0))
+  const targetPrimaryPos = targetPlayer ? primaryPosition(targetPlayer) : input.targetPrimaryPos
   for (const sid of swapIds) {
     const p = game.roster.find(item => item.id === sid)
     if (!p) return fail('互换球员不在本队阵容内')
@@ -337,11 +359,17 @@ export function evaluateStructuredOffer(input: {
     if (p.loan) return fail(`${p.name} 处于租借期，不可互换`)
     const pos = primaryPosition(p)
     const val = basePlayerMarketValue(p)
-    const hitsWanted = wanted.includes(pos) || pos === primaryPosition(targetPlayer)
-    const targetPosPlayers = targetTeam.players.filter(tp => primaryPosition(tp) === pos)
-    const weakestSamePos = targetPosPlayers.length ? Math.min(...targetPosPlayers.map(tp => caOf(tp.baseAttrs ?? tp.attrs, tp.positions.GK > 0))) : 0
+    const hitsWanted = wanted.includes(pos) || (targetPrimaryPos !== undefined && pos === targetPrimaryPos)
     const myBaseCa = caOf(p.baseAttrs ?? p.attrs, p.positions.GK > 0)
-    const upgradesSamePos = targetPosPlayers.length === 0 || myBaseCa > weakestSamePos + 6
+    let upgradesSamePos = true
+    if (targetTeam) {
+      const targetPosPlayers = targetTeam.players.filter(tp => primaryPosition(tp) === pos)
+      const weakestSamePos = targetPosPlayers.length ? Math.min(...targetPosPlayers.map(tp => caOf(tp.baseAttrs ?? tp.attrs, tp.positions.GK > 0))) : 0
+      upgradesSamePos = targetPosPlayers.length === 0 || myBaseCa > weakestSamePos + 6
+    } else if (input.weakestBaseCaByPos) {
+      const weakestSamePos = input.weakestBaseCaByPos[pos]
+      upgradesSamePos = weakestSamePos === undefined || myBaseCa > weakestSamePos + 6
+    }
     if (hitsWanted) {
       swapCredit += val
       swapWaivesDepthShortage = true
@@ -360,7 +388,7 @@ export function evaluateStructuredOffer(input: {
   const addOnsCredit = Math.round(appAddon * 0.75 + titleAddon * titleDiscount)
 
   const sellPct = Math.max(0, Math.min(0.25, offer.sellOnProfitPct ?? 0))
-  const targetAge = targetPlayer.age ?? 24
+  const targetAge = targetPlayer ? (targetPlayer.age ?? 24) : (input.targetAge ?? 24)
   const ageWeight = targetAge <= 24 ? 0.80 : targetAge <= 28 ? 0.40 : 0
   const sellOnCredit = Math.round(baseTargetVal * sellPct * ageWeight)
 

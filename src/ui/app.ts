@@ -2220,6 +2220,49 @@ function prefillSatisfyingDemands(draft: NonNullable<typeof ui.negotiation>, dem
   draft.signingFee = terms.requiredSigningFee
 }
 
+/** 将正在进行的未过期谈判会话同步回弹窗草稿，避免关闭或刷新后重头谈或丢失对方还价。 */
+function resumeNegotiationSession(draft: NonNullable<typeof ui.negotiation>, clubId: string | undefined, playerId: string): void {
+  if (!clubId) return
+  const now = isOnlineMode() ? serverNow() : Date.now()
+  const existing = (game.negotiationSessions ?? []).find((s) =>
+    s.clubId === clubId && s.playerId === playerId
+    && (s.stage === 'club' || s.stage === 'player')
+    && s.expiresAt > now)
+  if (!existing) return
+  draft.session = existing
+  draft.asking = existing.reservationPrice
+  draft.upfront = existing.currentOffer.upfront
+  draft.offer = existing.currentOffer.upfront
+  draft.installmentsTotal = existing.currentOffer.installments?.total ?? 0
+  draft.sellOnPct = existing.currentOffer.sellOnProfitPct ?? 0
+  draft.swapIds = existing.currentOffer.swapPlayerIds ? [...existing.currentOffer.swapPlayerIds] : []
+  draft.message = existing.aiFeedback || undefined
+}
+
+/** 提交谈判前从 DOM 读取最新输入值，防止未触发 blur/change 直接点按钮时提交旧数值。 */
+function syncNegotiationInputsFromDom(draft: NonNullable<typeof ui.negotiation>): void {
+  const modal = document.querySelector('.nego-modal')
+  if (!modal) return
+  for (const el of modal.querySelectorAll<HTMLInputElement>('[data-nego-field]')) {
+    const field = el.dataset.negoField
+    const raw = el.valueAsNumber
+    const val = Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0
+    if (field === 'upfront') { draft.upfront = val; draft.offer = val }
+    else if (field === 'installmentsTotal') draft.installmentsTotal = val
+    else if (field === 'sellOnPct') draft.sellOnPct = Math.min(0.25, Math.max(0, val / 100))
+    else if (field === 'years') draft.years = Math.max(2, Math.min(5, val || 3))
+    else if (field === 'wage') draft.wage = Math.max(500, val || 500)
+    else if (field === 'signingFee') draft.signingFee = val
+    else if (field === 'releaseClause') draft.releaseClause = val > 0 ? val : undefined
+  }
+  const swapEl = modal.querySelector<HTMLSelectElement>('[data-nego-swap]')
+  if (swapEl) draft.swapIds = swapEl.value ? [swapEl.value] : []
+  const offerEl = modal.querySelector<HTMLInputElement>('[data-nego-offer]')
+  if (offerEl && Number.isFinite(offerEl.valueAsNumber)) {
+    draft.offer = Math.max(draft.asking, Math.round(offerEl.valueAsNumber))
+  }
+}
+
 /** 打开谈判弹窗：自动预填达标条款与俱乐部/经纪人情报，支持一键全现金签约或展开高级分期/互换砍价。 */
 function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerId: string, clubId?: string, extra?: { isProxyBid?: boolean }): void {
   if (kind === 'club' && isOnlineMode()) {
@@ -2234,6 +2277,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
       goal: demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
     }
     prefillSatisfyingDemands(draft, demands)
+    resumeNegotiationSession(draft, clubId, playerId)
     ui.negotiation = draft
     render()
     if (onlineState.connected && clubId) {
@@ -2295,6 +2339,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
     ...(kind === 'club' && team ? { clubIntel: enquireClubTransfer(game, team, player), agentIntel: askAgentAvailability(game, player) } : {}),
   }
   if (kind !== 'bid') prefillSatisfyingDemands(draft, draft.agentIntel?.demands ?? demands)
+  if (kind === 'club') resumeNegotiationSession(draft, clubId, playerId)
   ui.negotiation = draft
   render()
 }
@@ -3820,14 +3865,18 @@ document.addEventListener('click', async (event) => {
       ui.negotiation.message = undefined
       render()
       break
-    case 'nego-accept-counter':
-      if (!ui.negotiation?.session?.counterOffer) break
-      ui.negotiation.upfront = ui.negotiation.session.counterOffer.upfront
-      ui.negotiation.offer = ui.negotiation.session.counterOffer.upfront
-      ui.negotiation.installmentsTotal = ui.negotiation.session.counterOffer.installments?.total ?? 0
-      ui.negotiation.sellOnPct = ui.negotiation.session.counterOffer.sellOnProfitPct ?? 0
+    case 'nego-accept-counter': {
+      const counter = ui.negotiation?.session?.counterOffer
+      if (!ui.negotiation || !counter) break
+      ui.negotiation.upfront = counter.upfront
+      ui.negotiation.offer = counter.upfront
+      ui.negotiation.installmentsTotal = counter.installments?.total ?? 0
+      ui.negotiation.sellOnPct = counter.sellOnProfitPct ?? 0
+      ui.negotiation.swapIds = counter.swapPlayerIds ? [...counter.swapPlayerIds] : []
+      ui.negotiation.message = undefined
       render()
       break
+    }
     case 'nego-fill-demands': {
       if (!ui.negotiation) break
       const draft = ui.negotiation
@@ -3844,6 +3893,7 @@ document.addEventListener('click', async (event) => {
     case 'nego-quick-sign': {
       const draft = ui.negotiation
       if (!draft || draft.pending || draft.kind !== 'club') break
+      syncNegotiationInputsFromDom(draft)
       const player = aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId)?.player ?? findAnyPlayer(draft.playerId)
       if (!player) { ui.negotiation = null; showNotice('球员已不在转会名单，请刷新。'); break }
       if (sharedActionUnavailable()) { draft.message = '联机连接已断开，请先重新连接服务器。'; render(); break }
@@ -3990,6 +4040,7 @@ document.addEventListener('click', async (event) => {
     case 'nego-confirm': {
       const draft = ui.negotiation
       if (!draft || draft.pending) break
+      syncNegotiationInputsFromDom(draft)
       const player = aiTransferMarket.offers.find((item) => item.teamId === draft.clubId && item.player.id === draft.playerId)?.player ?? findAnyPlayer(draft.playerId)
       if (!player) { ui.negotiation = null; showNotice('球员已不在转会名单，请刷新。'); break }
       if ((draft.kind === 'club' || draft.kind === 'pre-contract') && sharedActionUnavailable()) { draft.message = '联机连接已断开，请先重新连接服务器。'; render(); break }
@@ -7204,11 +7255,13 @@ document.addEventListener('change', async (event) => {
     else if (field === 'wage') ui.negotiation.wage = Math.max(500, val || 500)
     else if (field === 'signingFee') ui.negotiation.signingFee = val
     else if (field === 'releaseClause') ui.negotiation.releaseClause = val > 0 ? val : undefined
+    ui.negotiation.message = undefined
     render()
     return
   }
   if (target.dataset.negoSwap !== undefined && ui.negotiation && !ui.negotiation.pending) {
     ui.negotiation.swapIds = target.value ? [target.value] : []
+    ui.negotiation.message = undefined
     render()
     return
   }
@@ -7396,6 +7449,35 @@ document.addEventListener('input', (event) => {
     ui.aiBuySearch = target.value
     ui.aiBuyPage = 0
     render()
+  }
+  if (target.dataset.negoField !== undefined && ui.negotiation && !ui.negotiation.pending) {
+    if (target.value.trim() === '') return
+    const raw = target.valueAsNumber
+    if (!Number.isFinite(raw) || raw < 0) return
+    const val = Math.round(raw)
+    const field = target.dataset.negoField
+    let updated = false
+    if (field === 'upfront') { ui.negotiation.upfront = val; ui.negotiation.offer = val; updated = true }
+    else if (field === 'installmentsTotal') { ui.negotiation.installmentsTotal = val; updated = true }
+    else if (field === 'sellOnPct' && val <= 25) { ui.negotiation.sellOnPct = val / 100; updated = true }
+    else if (field === 'years' && val >= 2 && val <= 5) { ui.negotiation.years = val; updated = true }
+    else if (field === 'wage' && val >= 500) { ui.negotiation.wage = val; updated = true }
+    else if (field === 'signingFee') { ui.negotiation.signingFee = val; updated = true }
+    else if (field === 'releaseClause') { ui.negotiation.releaseClause = val > 0 ? val : undefined; updated = true }
+    if (updated) {
+      ui.negotiation.message = undefined
+      render()
+    }
+    return
+  }
+  if (target.dataset.negoOffer !== undefined && ui.negotiation && !ui.negotiation.pending) {
+    if (target.value.trim() === '') return
+    const raw = target.valueAsNumber
+    if (!Number.isFinite(raw) || raw < ui.negotiation.asking) return
+    ui.negotiation.offer = Math.round(raw)
+    ui.negotiation.message = undefined
+    render()
+    return
   }
 })
 

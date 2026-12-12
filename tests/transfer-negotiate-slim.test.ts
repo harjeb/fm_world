@@ -5,6 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createAppServer } from '../server/app.ts'
+import { primaryPosition } from '../src/game/ai-club.ts'
+import { basePlayerMarketValue } from '../src/game/pricing.ts'
+import { createInitialGame } from '../src/game/state.ts'
+import { enquireClubTransfer, evaluateStructuredOffer } from '../src/game/transfer-negotiation.ts'
 import type { GameState } from '../src/game/types.ts'
 import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
 
@@ -337,5 +341,44 @@ describe('transfer negotiate slim patch, broadcast source, and seasonCupHistory 
       await app.shutdown()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('evaluates structured swap/sell-on/installment offers identically in online preview without full seller team', () => {
+    const game = createInitialGame(7339)
+    const seller = game.aiTeams[0]
+    const target = seller.players.find((p) => !p.positions.GK)!
+    const intel = enquireClubTransfer(game, seller, target)
+    expect(intel.weakestBaseCaByPos).toBeDefined()
+    expect(Object.keys(intel.weakestBaseCaByPos!).length).toBeGreaterThan(0)
+
+    const wantedPos = intel.wantedPositions[0] ?? primaryPosition(target)
+    const swapCandidate = game.roster.find((p) => !p.positions.GK && primaryPosition(p) === wantedPos)
+      ?? game.roster.find((p) => !p.positions.GK)!
+    const offer = {
+      upfront: 683_000,
+      installments: { seasons: 2 as const, total: 200_000 },
+      sellOnProfitPct: 0.1,
+      swapPlayerIds: [swapCandidate.id],
+    }
+
+    const serverEval = evaluateStructuredOffer({
+      game,
+      targetTeam: seller,
+      targetPlayer: target,
+      offer,
+      wantedPositions: intel.wantedPositions,
+    })
+    const onlinePreviewEval = evaluateStructuredOffer({
+      game,
+      offer,
+      wantedPositions: intel.wantedPositions,
+      baseTargetValue: basePlayerMarketValue(target),
+      targetAge: target.age,
+      targetPrimaryPos: primaryPosition(target),
+      weakestBaseCaByPos: intel.weakestBaseCaByPos,
+    })
+    expect(onlinePreviewEval).toEqual(serverEval)
+    expect(onlinePreviewEval.valid).toBe(true)
+    expect(onlinePreviewEval.effectiveValue).toBeGreaterThan(offer.upfront)
   })
 })

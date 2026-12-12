@@ -532,7 +532,7 @@ export function renderNegotiationOverlay(): string {
     ? (session?.stage === 'player' || session?.stage === 'agreed' ? 'player' : 'club')
     : 'player'
 
-  const seller = (draft.kind === 'club' || draft.kind === 'pre-contract') && !quote
+  const seller = (draft.kind === 'club' || draft.kind === 'pre-contract') && draft.clubId
     ? worldTransferTeams(game).find((team) => team.id === draft.clubId)
     : undefined
 
@@ -540,7 +540,7 @@ export function renderNegotiationOverlay(): string {
   const instTotal = draft.installmentsTotal ?? 0
   const sellOnPct = draft.sellOnPct ?? 0
   const swapIds = draft.swapIds ?? []
-  const evaluated = seller && fullPlayer && stage === 'club'
+  const evaluated = draft.kind === 'club' && stage === 'club'
     ? evaluateStructuredOffer({
         game,
         targetTeam: seller,
@@ -551,7 +551,11 @@ export function renderNegotiationOverlay(): string {
           ...(sellOnPct > 0 ? { sellOnProfitPct: sellOnPct } : {}),
           ...(swapIds.length ? { swapPlayerIds: swapIds } : {}),
         },
-        wantedPositions: draft.clubIntel?.wantedPositions,
+        wantedPositions: draft.clubIntel?.wantedPositions ?? session?.wantedPositions,
+        baseTargetValue: draft.value,
+        targetAge: player.age,
+        targetPrimaryPos: primaryPosition(player),
+        weakestBaseCaByPos: draft.clubIntel?.weakestBaseCaByPos,
       })
     : null
 
@@ -559,20 +563,28 @@ export function renderNegotiationOverlay(): string {
   const offeredSigningFee = draft.signingFee ?? demands.expectedSigningFee
   const offeredClause = draft.releaseClause
   const offeredYears = draft.years ?? 3
-  const effectiveClubOffer = evaluated?.valid ? evaluated.effectiveValue : draft.offer
+  const effectiveClubOffer = evaluated?.valid ? evaluated.effectiveValue : upfront
+  const baseClubAsking = session?.reservationPrice ?? draft.clubIntel?.terms.asking ?? quote?.asking ?? draft.asking
+  const effectiveAsking = stage === 'club' && evaluated?.valid && evaluated.swapWaivesDepthShortage && draft.clubIntel?.askingWithSwapWaiver != null
+    ? draft.clubIntel.askingWithSwapWaiver
+    : baseClubAsking
+  const termsAsking = draft.kind === 'pre-contract' ? draft.value : Math.max(1, effectiveAsking || draft.value)
   const terms = negotiationTerms({
     demands,
     value: draft.value,
-    asking: draft.kind === 'pre-contract' ? draft.value : Math.max(1, draft.asking || draft.value),
-    offer: draft.kind === 'pre-contract' ? draft.value : Math.max(1, effectiveClubOffer || draft.offer),
+    asking: termsAsking,
+    // 个人条款达标预览以俱乐部阶段达成底价为前提；俱乐部出价是否达标由下方 clubAccepted 独立校验。
+    offer: draft.kind === 'club' ? termsAsking : Math.max(1, effectiveClubOffer || draft.offer),
     answers: { goal: draft.goal, role: draft.role, wage: offeredWage, signingFee: offeredSigningFee, releaseClause: offeredClause, years: offeredYears },
     clubTier: tier,
     clubId: 'player',
   })
 
-  const clubChance = quote && !quote.blocked ? releaseChance(quote.terms, effectiveClubOffer) : 0
-  const clubPreview = quote
-    ? { value: quote.terms.value, club: { ...quote.terms, blocked: quote.blocked, chance: clubChance }, player: { chance: terms.chance }, chance: clubChance * terms.chance }
+  const clubTermsForChance = quote ? { ...quote.terms, asking: effectiveAsking } : draft.clubIntel ? { ...draft.clubIntel.terms, asking: effectiveAsking } : undefined
+  const clubBlocked = quote?.blocked ?? (draft.clubIntel?.stance === 'not-for-sale' ? draft.clubIntel.stanceLabel : null)
+  const clubChance = clubTermsForChance && !clubBlocked ? releaseChance(clubTermsForChance, effectiveClubOffer) : 0
+  const clubPreview = clubTermsForChance
+    ? { value: clubTermsForChance.value, club: { ...clubTermsForChance, blocked: clubBlocked, chance: clubChance }, player: { chance: terms.chance }, chance: clubChance * terms.chance }
     : seller && fullPlayer ? previewClubSigning(game, seller, fullPlayer, effectiveClubOffer, { goal: draft.goal, role: draft.role }) : undefined
   const chance = Math.round((stage === 'club' ? (clubPreview?.club.chance ?? 0) : terms.chance) * 1000) / 10
 
@@ -646,6 +658,17 @@ export function renderNegotiationOverlay(): string {
           ? '当前出价低于俱乐部底价，可提高现金或点「分步谈判」砍价'
           : '默认个人条款未完全满足，请点「分步谈判 / 自定义条款」微调'
 
+  const counterSummary = session?.counterOffer
+    ? [
+        `首付 ${session.counterOffer.upfront.toLocaleString()}`,
+        ...(session.counterOffer.installments?.total ? [`分期 ${session.counterOffer.installments.total.toLocaleString()}`] : []),
+        ...(session.counterOffer.sellOnProfitPct ? [`二次分成 ${Math.round(session.counterOffer.sellOnProfitPct * 100)}%`] : []),
+        ...(session.counterOffer.swapPlayerIds?.length
+          ? [`互换 ${session.counterOffer.swapPlayerIds.map((id) => game.roster.find((p) => p.id === id)?.name ?? id).join('、')}`]
+          : []),
+      ].join(' + ')
+    : ''
+
   const clubStageBody = draft.kind === 'bid'
     ? `<div class="form-row">
         <label for="nego-offer">${draft.isProxyBid ? '代理心理上限（系统自动按最小增幅领跑至此封顶）' : '出价'}（最低 ${draft.asking.toLocaleString()}，${fundingLabel}）</label>
@@ -654,7 +677,7 @@ export function renderNegotiationOverlay(): string {
       <label class="check-field"><input type="checkbox" data-nego-proxy ${draft.isProxyBid ? 'checked' : ''}>启用「代理最高封顶自动跟价」模式</label>`
     : stage === 'club'
       ? `${clubPreview ? `<div class="nego-club">
-          <p><b>阶段 1 / 2 · 俱乐部转会费</b>${session ? ` · 耐心 ${session.patience}/${session.maxPatience}` : ''} · ${tag(SQUAD_STATUS_LABELS[clubPreview.club.status], clubPreview.club.status === 'key' ? 'good' : clubPreview.club.status === 'rotation' ? 'info' : '')} · 底价 <b>${('asking' in clubPreview.club ? clubPreview.club.asking : quote?.asking)?.toLocaleString() ?? '非卖品'}</b></p>
+          <p><b>阶段 1 / 2 · 俱乐部转会费</b>${session ? ` · 耐心 ${session.patience}/${session.maxPatience}` : ''} · ${tag(SQUAD_STATUS_LABELS[clubPreview.club.status], clubPreview.club.status === 'key' ? 'good' : clubPreview.club.status === 'rotation' ? 'info' : '')} · 底价 <b>${('asking' in clubPreview.club ? clubPreview.club.asking : quote?.asking)?.toLocaleString() ?? '非卖品'}</b>${evaluated?.valid && evaluated.swapWaivesDepthShortage && baseClubAsking && effectiveAsking < baseClubAsking ? ` <small class="up">（互换已免 +45% 溢价，原 ${baseClubAsking.toLocaleString()}）</small>` : ''}</p>
           ${session?.aiFeedback || clubPreview.club.blocked ? `<p class="hint">${esc(session?.aiFeedback || clubPreview.club.blocked || '')}</p>` : ''}
         </div>` : ''}
         <div class="form-row">
@@ -678,7 +701,7 @@ export function renderNegotiationOverlay(): string {
           </div>
           ${evaluated ? `<p class="hint">${evaluated.valid ? `当前方案等效估值：<b>${evaluated.effectiveValue.toLocaleString()}</b>${evaluated.swapWaivesDepthShortage ? '（互换命中紧缺位置，免除 +45% 溢价）' : ''}` : `<span class="warn-text">${esc(evaluated.error ?? '')}</span>`}</p>` : ''}
         </details>
-        ${session?.counterOffer ? `<p class="banner gold compact"><span>对方还价方案：首付 ${session.counterOffer.upfront.toLocaleString()}${session.counterOffer.installments?.total ? ` + 分期 ${session.counterOffer.installments.total.toLocaleString()}` : ''}</span><button class="btn small primary" data-action="nego-accept-counter">采纳对方还价</button></p>` : ''}`
+        ${session?.counterOffer ? `<p class="banner gold compact"><span>对方还价方案：${esc(counterSummary)}</span><button class="btn small primary" data-action="nego-accept-counter">采纳对方还价</button></p>` : ''}`
       : `<p class="hint">${tag('阶段 2 / 2 · 个人条款', 'good')} · 期望：<b>${SEASON_GOAL_LABELS[demands.goal]}</b> · <b>${SQUAD_ROLE_LABELS[demands.role]}</b>${demands.minTier ? ` · <b>${TIER_LABELS[demands.minTier]}</b>` : ''}</p>
         <div class="nego-answers">
           <div class="form-row"><label>你的赛季目标</label><div class="seg wrap">${goalButtons}</div><p class="hint">验收：<b>${esc(goalCondition)}</b>（${esc(goalSeasonNote)}）</p></div>
