@@ -50,8 +50,8 @@ import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../s
 import { aiAvailabilityFromMatchBook } from '../src/game/ai-competitiveness.ts'
 import { aiRecruitmentContext } from '../src/game/ai-recruitment.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
-import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
-import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
+import { DAY_MS, GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
+import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, publicYouthOrigin, recordYouthMatch, recoverLegacyPromotedYouthDevelopment, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleAIYouthGrowthForClub, settleYouth, observeYouthFacility, type YouthOriginSource } from '../src/game/youth.ts'
 import { applyYouthAction, clubPlayersForYouthNaming } from '../src/game/youth-actions.ts'
 import { applySeasonEventAction } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
@@ -85,7 +85,7 @@ import type { MatchState } from '../src/game/match/types.ts'
 import { buildTraceMatchState, decodeTraceChunk, findCheckpointForClock, findCheckpointForFrame } from '../src/game/pes/trace.ts'
 import { absorbFreeAgents, aiClubIdOf, committedFunds, directSignRegularFreeAgent, leadingBid, minimumBid, placeBid, placeProxyBid, settleAuctions, type AIBidder, type Auction, type AuctionResult, type BidResult, type FreeMarket } from '../src/game/auction.ts'
 import { isOnMarketToday } from '../src/game/market-window.ts'
-import { lineupRating } from '../src/game/club-rating.ts'
+import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { aiAuctionCommitments, aiAuctionCommitmentId, aiOfferCommitments, type AITransferCommitment } from '../src/game/ai-transfer-commitments.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
@@ -850,6 +850,52 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     sharedWorld.youthAttrBalanceVersion = 1
     if (marketYouthRepaired) sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
   }
+  function sharedYouthOriginSources(): YouthOriginSource[] {
+    const sources: YouthOriginSource[] = []
+    for (const account of db.accounts) {
+      if (account.game) sources.push({ ...account.game, accountId: account.id })
+    }
+    return sources
+  }
+  // 为旧存档已正式提拔（含流入自由市场或被 AI 签下）的青训球员恢复原定基础 CA 目标，并补齐 AI 队内已到期成长。
+  let recoveredLegacyPromotedYouthWorld = false
+  {
+    const startupAt = now()
+    const startupSeason = sharedWorld.world.divisions[0]
+    const needsStartupRecovery = (player: Player | undefined) => Boolean(
+      player?.youthOrigin
+      && player.youthOrigin.promotedAt !== undefined
+      && !player.youthOrigin.aiIntake
+      && (!player.youthOrigin.development
+        || (player.youthOrigin.development.settledAt < player.youthOrigin.development.endsAt
+          && Math.min(player.youthOrigin.development.settledAt + DAY_MS, player.youthOrigin.development.endsAt) <= startupAt)),
+    )
+    let cachedSources: YouthOriginSource[] | undefined
+    const getSources = () => (cachedSources ??= sharedYouthOriginSources())
+    const fallback = { season: startupSeason, seed: sharedWorld.seed, now: startupAt }
+    let marketRecovered = false
+    for (const player of sharedWorld.freeStars) {
+      if (needsStartupRecovery(player) && recoverLegacyPromotedYouthDevelopment(player, getSources(), fallback)) {
+        recoveredLegacyPromotedYouthWorld = true
+        marketRecovered = true
+      }
+    }
+    for (const player of sharedWorld.reserveStars ?? []) {
+      if (needsStartupRecovery(player) && recoverLegacyPromotedYouthDevelopment(player, getSources(), fallback)) {
+        recoveredLegacyPromotedYouthWorld = true
+      }
+    }
+    for (const club of sharedWorld.world.clubs) {
+      if (club.isPlayer || sharedWorld.owners[club.id]) continue
+      const team = sharedWorld.teams?.[club.id]
+      const state = sharedWorld.aiClubs?.[club.id]
+      if (!team?.players?.some(needsStartupRecovery) && !state?.signings?.some(needsStartupRecovery)) continue
+      if (settleAIYouthGrowthForClub(team, state, startupAt, { originSources: getSources(), season: startupSeason, seed: sharedWorld.seed })) {
+        recoveredLegacyPromotedYouthWorld = true
+      }
+    }
+    if (marketRecovered) sharedWorld.marketVersion = (sharedWorld.marketVersion ?? 1) + 1
+  }
   // 早期扩区（v0.4.18 前）的 d2z* 球队战术统一写死为默认均衡：按确定性洗牌补齐多样化基底战术，
   // 同步更新无主 AI 球队的基底战术（真人执教球队阵容不动）。
   migrateLegacyExpandedTactics(sharedWorld.world, sharedWorld.seed, {
@@ -1018,7 +1064,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     frozenAppearanceCache.set(playerId, { source: raw, frozen })
     return frozen
   }
-  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled || repairedTeamNumbers
+  let worldDirty = rescaledLegacyRandoms || repairedLegacyYouthWorld || recoveredLegacyPromotedYouthWorld || backfilledAICardSkills || backfilledAITierIncome || grantedAIShopBooks || recoveredAITeams || reconciledStars || grantedStartupAcademyYouth || sharedTeamsReconciled || aiCeilingBreakReconciled || repairedTeamNumbers
   let worldWriteUrgent = false
   let worldPendingFullScan = true
   let worldPendingIncludeChemistry = true
@@ -1776,13 +1822,49 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return published
   }
   updateDailyBestXI()
+  function settleSharedAIYouth(at = now()): boolean {
+    const season = sharedWorld.world.divisions[0]
+    const needsSettle = (player: Player | undefined) => {
+      const origin = player?.youthOrigin
+      if (!origin || origin.promotedAt === undefined || origin.aiIntake) return false
+      const dev = origin.development
+      if (!dev) return true
+      return dev.settledAt < dev.endsAt && Math.min(dev.settledAt + DAY_MS, dev.endsAt) <= at
+    }
+    const changedTeamIds: string[] = []
+    const changedAiClubIds: string[] = []
+    let cachedSources: YouthOriginSource[] | undefined
+    const getSources = () => (cachedSources ??= sharedYouthOriginSources())
+    for (const club of sharedWorld.world.clubs) {
+      if (club.isPlayer || sharedWorld.owners[club.id]) continue
+      const team = sharedWorld.teams?.[club.id]
+      const state = sharedWorld.aiClubs?.[club.id]
+      if (!team?.players?.some(needsSettle) && !state?.signings?.some(needsSettle)) continue
+      if (settleAIYouthGrowthForClub(team, state, at, { originSources: getSources(), season, seed: sharedWorld.seed })) {
+        if (team) changedTeamIds.push(club.id)
+        if (state) changedAiClubIds.push(club.id)
+      }
+    }
+    if (!changedTeamIds.length && !changedAiClubIds.length) return false
+    persistWorld({
+      world: false,
+      teams: true,
+      matchBook: false,
+      incremental: true,
+      teamIds: changedTeamIds,
+      aiClubIds: changedAiClubIds,
+    })
+    return true
+  }
+
   function advanceSharedWorld(): boolean {
     const changed = matchScheduler.refresh(now())
     const activityChanged = refreshClassicActivity()
+    const aiYouthChanged = settleSharedAIYouth(now())
     advanceSharedAIClubs()
     const newsPublished = updateRoundNews()
     const bestXIPublished = updateDailyBestXI()
-    return changed || newsPublished || bestXIPublished || activityChanged
+    return changed || aiYouthChanged || newsPublished || bestXIPublished || activityChanged
   }
 
   /**
@@ -1884,11 +1966,23 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const { committed } = sharedMarketReservations()
     let releases = 0
     let changed = false
+    const aiNeedsYouthSettle = (player: Player | undefined) => {
+      const origin = player?.youthOrigin
+      if (!origin || origin.promotedAt === undefined || origin.aiIntake) return false
+      const dev = origin.development
+      return !dev || (dev.settledAt < dev.endsAt && Math.min(dev.settledAt + DAY_MS, dev.endsAt) <= at)
+    }
+    let cachedRoundYouthSources: YouthOriginSource[] | undefined
+    const getRoundYouthSources = () => (cachedRoundYouthSources ??= sharedYouthOriginSources())
     for (const club of sharedWorld.world.clubs) {
       if (club.isPlayer || sharedWorld.owners[club.id]) continue
       const state = (book[club.id] ??= createAIClub(club, splitSeed(sharedWorld.seed, `ai-club-${club.id}`)))
       const team = sharedWorld.teams?.[club.id]
       const before = `${state.economy.balance}|${state.trained}|${state.upgrades}`
+      if ((team?.players?.some(aiNeedsYouthSettle) || state.signings?.some(aiNeedsYouthSettle))
+        && settleAIYouthGrowthForClub(team, state, at, { originSources: getRoundYouthSources(), season: sharedWorld.world.divisions[0], seed: sharedWorld.seed })) {
+        changed = true
+      }
       const seed = splitSeed(sharedWorld.seed, `ai-advance-${club.id}-${round}`)
       advanceAIClub(state, club, team, rounds, seed, true, sharedWorld.world.seasonIndex, sharedWorld.seed, sharedWorld.world, round, committed.get(club.id) ?? 0)
       syncAIClubDevelopmentAchievements(state, team, now(), sharedWorld.world.seasonIndex)
@@ -2666,7 +2760,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       skillTiers,
       ca: publicPlayerCA(player),
       baseCa,
-      youthOrigin: player.youthOrigin,
+      youthOrigin: publicYouthOrigin(player.youthOrigin),
       styleImprint: player.styleImprint,
       ...(player.retiringSeason !== undefined ? { retiringSeason: player.retiringSeason } : {}),
     }
@@ -4981,7 +5075,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         ? refreshOffseasonBoardPreview(account.game, ownedClubId(account), sharedWorld.teams, getBoardRatings ? getBoardRatings() : boardRatingsByClubId())
         : false
       const youthAttrsRepaired = repairLegacyYouthAttributes(account.game)
-      const youthChanged = settleYouth(account.game, now()) || youthAttrsRepaired
+      const needsLegacyYouthOrigin = (account.game.roster ?? []).some((p) => p?.youthOrigin && p.youthOrigin.promotedAt !== undefined && !p.youthOrigin.aiIntake && !p.youthOrigin.development)
+        || (account.game.freeStars ?? []).some((p) => p?.youthOrigin && p.youthOrigin.promotedAt !== undefined && !p.youthOrigin.aiIntake && !p.youthOrigin.development)
+      const youthChanged = settleYouth(
+        account.game,
+        now(),
+        needsLegacyYouthOrigin ? { originSources: sharedYouthOriginSources() } : undefined,
+      ) || youthAttrsRepaired
       // 体能与训练精力均由服务器按实时时间自动结算，避免联机球员停留在低精力无法开启培养。
       const rested = settleAccountConditions(account)
       const energySettled = settleSquadEnergy(account.game, now(), 1)
@@ -5312,7 +5412,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       for (const player of market.pool) delete representative.world.starAges[player.id]
       delete representative.activeMatch
       const protectedClubs = new Set(managed.map(({ clubId }) => clubId).filter((id) => id !== representativeId))
-      const result = advanceWorldSeason(representative, now(), protectedClubs, false)
+      const rebalanceRatings: Record<string, number> = {}
+      for (const [id, team] of Object.entries(sharedWorld.teams ?? {})) {
+        if (team?.players?.length) rebalanceRatings[id] = bestElevenRating(team.players)
+      }
+      for (const { account, clubId } of managed) {
+        if (account.game?.roster?.length) {
+          rebalanceRatings[clubId] = bestElevenRating(account.game.roster, account.game.cards)
+        }
+      }
+      if (rebalanceRatings[representativeId] !== undefined) {
+        rebalanceRatings.player = rebalanceRatings[representativeId]
+      }
+      const result = advanceWorldSeason(representative, now(), protectedClubs, false, { clubRatingsById: rebalanceRatings })
       if (!result.ok) return result
       const next = ownerlessWorldFromClub(representative.world!, representativeId)
       const nextReserveStars = representative.reserveStars ?? []
@@ -8885,6 +8997,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
               originClubId: known.youthOrigin.originClubId,
               originAccountId: known.youthOrigin.originAccountId,
               continuousClubLoyalty: known.youthOrigin.continuousClubLoyalty,
+              ...(known.youthOrigin.development ? { development: structuredClone(known.youthOrigin.development) } : {}),
             }
           }
           if (known.contract && !player.contract) {

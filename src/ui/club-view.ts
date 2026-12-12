@@ -20,6 +20,7 @@ import { renderClubRankTrendPanel } from './rank-chart.ts'
 import { game, ui } from './state.ts'
 import { renderScoutControls } from './screens/scouting.ts'
 import { youthBadge } from './components.ts'
+import { publicYouthOrigin } from '../game/youth.ts'
 import { ageProfileOf } from '../game/age-profile.ts'
 import { unlockedAIAchievementTitles } from '../game/achievements.ts'
 import { legendCoachClubId } from '../game/legend-coaches.ts'
@@ -86,7 +87,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
       formationId: legendTeam.formationId,
       rating: Math.round(lineupRating(legendTeam.players, legendTeam.lineup)),
       players: legendTeam.players.map(({ youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
-        id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin,
+        id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin: publicYouthOrigin(youthOrigin),
         attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
         traitId, skills, skillTiers, ca: playerCA({ attrs, positions }),
         baseCa: baseAttrs ? playerCA({ attrs: baseAttrs, positions }) : undefined,
@@ -115,7 +116,7 @@ export function publicClubFor(world: WorldState | undefined, id: string): WorldP
     facilities: id === PLAYER_TEAM_ID ? undefined : publicFacilityStages(game.aiClubs?.[id]?.economy),
     aiAchievements: id === PLAYER_TEAM_ID ? undefined : unlockedAIAchievementTitles(game.aiClubs?.[id]),
     players: (world && id !== PLAYER_TEAM_ID && !localTeam ? roster.map(p => applyAbstractStyleImprint(world, p)) : roster).map(({ styleImprint, youthOrigin, id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, positionProfile, attrs, baseAttrs, traitId, skills, skillTiers }) => ({
-      id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin, styleImprint,
+      id: playerId, name, enName, country, era, age, foot, height, positions, detailedPositions, primaryDetailedPosition: positionProfile?.primary, youthOrigin: publicYouthOrigin(youthOrigin), styleImprint,
       attrs: Object.fromEntries(mainAttrsFor(positions.GK > 0).map((key) => [key, attrs[key]])),
       traitId, skills, skillTiers, ca: playerCA({ attrs, positions }),
       baseCa: baseAttrs ? playerCA({ attrs: baseAttrs, positions }) : undefined,

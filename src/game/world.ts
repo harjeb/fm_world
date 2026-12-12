@@ -35,6 +35,7 @@ import { applyAbstractStyleImprint, progressAbstractStyleImprints } from './styl
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caCeilingOf, caOf } from './ca.ts'
+import { bestElevenRating } from './club-rating.ts'
 import { attrLimit, mainAttrsFor, playerEmbeddedCeilingBonus } from './scale.ts'
 import { derivedRng, splitSeed, hashString } from './rng.ts'
 import { simulateAIvsAIState } from './match/setup.ts'
@@ -2051,6 +2052,120 @@ function seedNewExpansionStars(world: WorldState, game: GameState, created: Worl
   }
 }
 
+/** 从 S5 开始，每个赛季开赛前对同级别多赛区（精英双区 / 先锋各区）按球队 CA 排序并蛇形平均分配。 */
+export const CONFERENCE_REBALANCE_START_SEASON = 5
+
+function conferenceSortKey(conf: ConferenceId): number {
+  if (conf === 'north') return 0
+  if (conf === 'south') return 1
+  const match = /^zone(\d+)$/.exec(conf)
+  return match ? Number(match[1]) : 999
+}
+
+/**
+ * 按球队 CA 从高到低排序后，用蛇形分配（0..k-1、k-1..0 交替）平均分配到指定赛区列表，
+ * 确保同级别各区队数均衡且整体 CA 实力分布尽量一致。
+ */
+export function rebalanceTierConferences(
+  world: WorldState,
+  tier: 'division1' | 'division2',
+  conferences: readonly ConferenceId[],
+  clubRatingsById?: Readonly<Record<string, number>>,
+): boolean {
+  const uniqueConfs = [...new Set(conferences)].sort((a, b) => conferenceSortKey(a) - conferenceSortKey(b))
+  if (uniqueConfs.length < 2) return false
+  const tierClubs = world.clubs.filter((club) => club.tier === tier)
+  if (tierClubs.length < 2) return false
+  const directRating = (club: WorldClub): number | undefined => {
+    const bySquad = club.squadKey ? clubRatingsById?.[club.squadKey] : undefined
+    if (typeof bySquad === 'number' && Number.isFinite(bySquad)) return bySquad
+    const byId = clubRatingsById?.[club.id]
+    if (typeof byId === 'number' && Number.isFinite(byId)) return byId
+    return undefined
+  }
+  const known = tierClubs.map(directRating).filter((value): value is number => value !== undefined)
+  const avgKnown = known.length > 0 ? known.reduce((sum, v) => sum + v, 0) / known.length : 0
+  const effectiveRating = (club: WorldClub): number => {
+    const exact = directRating(club)
+    if (exact !== undefined) return exact
+    return avgKnown > 0 ? avgKnown * (0.85 + 0.05 * club.strength) : club.strength * 2000
+  }
+  const stableId = (club: WorldClub) => club.squadKey ?? club.id
+  const sorted = [...tierClubs].sort((a, b) =>
+    (effectiveRating(b) - effectiveRating(a))
+    || (b.strength - a.strength)
+    || stableId(a).localeCompare(stableId(b)),
+  )
+  const k = uniqueConfs.length
+  sorted.forEach((club, index) => {
+    const row = Math.floor(index / k)
+    const col = index % k
+    const slot = row % 2 === 0 ? col : (k - 1 - col)
+    club.conference = uniqueConfs[slot]
+  })
+  return true
+}
+
+/** 对当前世界中所有包含多个分区的级别（双区精英联赛 + 多区先锋联赛）执行按 CA 排序后的均衡重排。 */
+export function rebalanceWorldConferencesByCA(
+  world: WorldState,
+  clubRatingsById?: Readonly<Record<string, number>>,
+  dualD1 = hasDualD1(world),
+): boolean {
+  let changed = false
+  if (dualD1) {
+    if (rebalanceTierConferences(world, 'division1', ['north', 'south'], clubRatingsById)) changed = true
+  }
+  const d2Confs = [...new Set(
+    world.clubs
+      .filter((club) => club.tier === 'division2')
+      .map((club) => club.conference ?? 'north'),
+  )]
+  if (d2Confs.length >= 2) {
+    if (rebalanceTierConferences(world, 'division2', d2Confs, clubRatingsById)) changed = true
+  }
+  return changed
+}
+
+function collectWorldRebalanceRatings(
+  game: GameState,
+  provided?: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const out: Record<string, number> = { ...(provided ?? {}) }
+  const world = game.world
+  if (!world) return out
+  const playerClub = world.clubs.find((club) => club.id === 'player')
+  if (game.roster?.length) {
+    const playerRating = bestElevenRating(game.roster, game.cards)
+    if (out.player === undefined) out.player = playerRating
+    if (playerClub?.squadKey && out[playerClub.squadKey] === undefined) out[playerClub.squadKey] = playerRating
+  }
+  for (const team of game.aiTeams ?? []) {
+    if (team?.players?.length && out[team.id] === undefined) {
+      out[team.id] = bestElevenRating(team.players)
+    }
+  }
+  for (const [id, team] of Object.entries(world.transferTeams ?? {})) {
+    if (team?.players?.length && out[id] === undefined) {
+      out[id] = bestElevenRating(team.players)
+    }
+  }
+  const missingClub = world.clubs.some((club) =>
+    (club.tier === 'division1' || club.tier === 'division2')
+    && out[club.squadKey ?? club.id] === undefined
+    && out[club.id] === undefined,
+  )
+  if (missingClub && !game.shared) {
+    const ownerless = cachedOwnerlessTeams(world, game.seed, game.aiClubs)
+    for (const [id, team] of Object.entries(ownerless)) {
+      if (team?.players?.length && out[id] === undefined) {
+        out[id] = bestElevenRating(team.players)
+      }
+    }
+  }
+  return out
+}
+
 function assignDualD1Conferences(world: WorldState, incoming: WorldClub[], fullRebalance: boolean): void {
   const allD1 = world.clubs.filter((club) => club.tier === 'division1')
   if (fullRebalance) {
@@ -2075,7 +2190,7 @@ function assignDualD1Conferences(world: WorldState, incoming: WorldClub[], fullR
   }
 }
 
-function promoteAndRelegate(game: GameState): { promoted: string[]; relegated: string[] } {
+function promoteAndRelegate(game: GameState, clubRatingsById?: Readonly<Record<string, number>>): { promoted: string[]; relegated: string[] } {
   const world = game.world!
   const current = new Map(world.clubs.map((club) => [club.id, club]))
   const resolveClub = (id: string) => current.get(id) ?? world.clubs.find((club) => club.squadKey === id)
@@ -2179,6 +2294,10 @@ function promoteAndRelegate(game: GameState): { promoted: string[]; relegated: s
         for (const c of addedD2) current.set(c.id, c)
       }
     }
+  }
+  if (world.seasonIndex + 1 >= CONFERENCE_REBALANCE_START_SEASON) {
+    rebalanceWorldConferencesByCA(world, clubRatingsById, dualNext)
+  } else if (dualNext) {
     assignDualD1Conferences(world, incomingD1, !dualNow)
   }
   const championsTop4 = champions.table.slice(0, 4).map((row) => row.teamId)
@@ -2536,7 +2655,7 @@ export function advanceWorldSeason(
   now = Date.now(),
   protectedClubs: ReadonlySet<string> = new Set(),
   fillMarket = true,
-  observer?: { onTeamsRolled?: (teams: Record<string, AITeam>) => void },
+  observer?: { onTeamsRolled?: (teams: Record<string, AITeam>) => void; clubRatingsById?: Readonly<Record<string, number>> },
 ): { ok: boolean; error?: string; survivedAITeams?: Record<string, AITeam> } {
   if (!game.world) return { ok: false, error: '世界数据不存在' }
   if (game.activeMatch || !game.season.finished) return { ok: false, error: '赛季尚未结束或比赛进行中' }
@@ -2548,8 +2667,11 @@ export function advanceWorldSeason(
   const previousBoardWages = capturePreFfpWages(game)
   const oldSeason = game.season
   const oldPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldSeason.tier
+  const rebalanceRatings = game.world.seasonIndex + 1 >= CONFERENCE_REBALANCE_START_SEASON
+    ? collectWorldRebalanceRatings(game, observer?.clubRatingsById)
+    : undefined
   ;(game.seasonHistory ??= []).push(game.season)
-  promoteAndRelegate(game)
+  promoteAndRelegate(game, rebalanceRatings)
   const nextPlayerTier = game.world.clubs.find((club) => club.id === 'player')?.tier ?? oldPlayerTier
   const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
   settleSatisfactionSeasonEnd(game, {
@@ -2757,12 +2879,13 @@ export function advanceSharedAccountSeason(
   const nextPlayerTier = nextWorld.clubs.find((club) => club.id === clubId)?.tier ?? oldPlayerTier
   game.season = previousDivision
   const previousBoardWages = capturePreFfpWages(game)
-  ;(game.seasonHistory ??= []).push(previousDivision)
   const previousRank = previousDivision.playerFinish
     ?? (() => {
       const index = previousDivision.table.findIndex((row) => row.teamId === 'player')
       return index >= 0 ? index + 1 : null
     })()
+  if (previousRank !== null) previousDivision.playerFinish = previousRank
+  ;(game.seasonHistory ??= []).push(previousDivision)
   const tierRank = (tier: TierId | undefined): number => tier === 'champions' ? 3 : tier === 'division1' ? 2 : 1
   settleSatisfactionSeasonEnd(game, {
     season: previousDivision.index,

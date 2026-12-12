@@ -1,4 +1,4 @@
-import type { AttrKey, Attributes, DetailedPosition, GameState, MatchRecord, Player, PlayerMatchStats, Position } from './types.ts'
+import type { AIClubState, AITeam, AttrKey, Attributes, DetailedPosition, GameState, MatchRecord, Player, PlayerMatchStats, Position, SeasonState } from './types.ts'
 import { ALL_ATTRIBUTES } from './types.ts'
 import { caOf, costAttrs } from './ca.ts'
 import { attrHardLimit, attrLimit, attrRating, attrStorage } from './scale.ts'
@@ -7,6 +7,7 @@ import { derivedRng } from './rng.ts'
 import { createRandomPlayer } from './data/random-players.ts'
 import { DETAILED_POSITIONS, DETAILED_TO_POSITION } from './detailed-positions.ts'
 import { settleCondition } from './condition.ts'
+import { refreshAILineup } from './squad.ts'
 import { youthStars } from './youth-rating.ts'
 
 export const YOUTH_CAPACITY = 8
@@ -52,6 +53,24 @@ export const YOUTH_FOCUSES = {
 } satisfies Record<string, { label: string; attrs: AttrKey[] }>
 export type YouthFocus = keyof typeof YOUTH_FOCUSES
 export type YouthPlan = { position: DetailedPosition; focus: YouthFocus }
+export type YouthDevelopment = {
+  /** 原定青训基础 CA 目标上限（来自青训营 member.ceiling，绝非 1500 标尺的 player.pa）。 */
+  targetCa: number
+  /** 入营初始基础 CA（用于成长进度曲线）。 */
+  initialCa: number
+  /** 个人成长速度系数（0.8–1.2，补偿青训 1.0–1.2）。 */
+  speed: number
+  /** 青训基础成长截止时间戳（18 岁所在赛季结束）。 */
+  endsAt: number
+  /** 上一次基础成长结算时间戳。 */
+  settledAt: number
+  /** 已结算周期数（延续 youthDailyRoll 的确定性序列号）。 */
+  periods: number
+  /** 提拔时延续的青训培养方向。 */
+  plan: YouthPlan
+  /** 确定性每日掷骰种子（跨队/AI 购入后仍保持稳定）。 */
+  seed: number
+}
 export type YouthOrigin = {
   club: string
   enrolledAt: number
@@ -69,6 +88,17 @@ export type YouthOrigin = {
   originAccountId?: string
   /** 自青训提拔以来是否从未离开过母队（离开母队即永久置为 false，买回不恢复）。 */
   continuousClubLoyalty?: boolean
+  /** 正式提拔后保留的原定青训基础 CA 目标与未完成的青训成长进度（旧档可确定性恢复）。 */
+  development?: YouthDevelopment
+}
+export type YouthOriginSource = Pick<GameState, 'seed' | 'createdAt' | 'clubName' | 'season'> & {
+  economy?: GameState['economy']
+  world?: GameState['world']
+  youth?: GameState['youth']
+  accountId?: string
+}
+export type SettleYouthOptions = {
+  originSources?: readonly YouthOriginSource[]
 }
 export type YouthGrowth = { at: number; caBefore: number; caAfter: number; minutes: number; matchFactor: number; plan: YouthPlan }
 export type YouthMember = {
@@ -126,6 +156,26 @@ const clamp = (value: number, lo: number, hi: number) => Math.max(lo, Math.min(h
 export const youthCA = (player: Player): number => caOf(player.baseAttrs, player.basePositions.GK > 0)
 export const isYouthTrainee = (player: Player): boolean => !!player.youthOrigin && player.youthOrigin.promotedAt === undefined
 export const youthTransferBlocked = (player: Player, now = Date.now()): boolean => !!player.youthOrigin && (isYouthTrainee(player) || now < player.youthOrigin.transferAfter)
+/** 对外展示与共享世界公开视图使用：剥离内部成长数值，避免暴露原始目标 CA 或速度系数。 */
+export function publicYouthOrigin(origin: YouthOrigin | undefined): YouthOrigin | undefined {
+  if (!origin) return undefined
+  if (!origin.development) return origin
+  const { development: _hidden, ...rest } = origin
+  return rest
+}
+/** 正式提拔的青训球员是否仍处于原定青训基础成长窗口内。 */
+export function isPromotedYouthGrowing(player: Player, now = Date.now()): boolean {
+  const dev = player.youthOrigin?.development
+  return Boolean(
+    player.youthOrigin
+    && player.youthOrigin.promotedAt !== undefined
+    && !player.youthOrigin.aiIntake
+    && dev
+    && dev.settledAt < dev.endsAt
+    && now < dev.endsAt
+    && youthCA(player) < dev.targetCa - 1e-6,
+  )
+}
 export function youthPlayer(game: GameState, member: YouthMember): Player {
   return member.calledUp ? game.roster.find(p => p.id === member.player.id) ?? member.player : member.player
 }
@@ -186,6 +236,15 @@ const ACADEMY_INTAKE_PROFILES: Record<1 | 2 | 3 | 4 | 5, AcademyIntakeProfile> =
   3: { guaranteed45: false, first45Chance: 0.50, second45Chance: 0.05, star50Chance: 0.025, youngAgeChance: 0.52, goldenYoungAgeChance: 0.60 },
   4: { guaranteed45: false, first45Chance: 0.65, second45Chance: 0.12, star50Chance: 0.035, youngAgeChance: 0.62, goldenYoungAgeChance: 0.70 },
   5: { guaranteed45: false, first45Chance: 0.80, second45Chance: 0.20, star50Chance: 0.05, youngAgeChance: 0.72, goldenYoungAgeChance: 0.82 },
+}
+
+/** v0.4.29–v1.2.13 旧版设施梯度（仅用于旧存档已提拔青训的确定性恢复）。 */
+const LEGACY_ACADEMY_INTAKE_PROFILES_V1: Record<1 | 2 | 3 | 4 | 5, AcademyIntakeProfile> = {
+  1: { guaranteed45: false, first45Chance: 0.25, second45Chance: 0, star50Chance: 0.04, youngAgeChance: 0.40, goldenYoungAgeChance: 0.45 },
+  2: { guaranteed45: false, first45Chance: 0.40, second45Chance: 0, star50Chance: 0.06, youngAgeChance: 0.44, goldenYoungAgeChance: 0.50 },
+  3: { guaranteed45: true, first45Chance: 1, second45Chance: 0.25, star50Chance: 0.10, youngAgeChance: 0.52, goldenYoungAgeChance: 0.60 },
+  4: { guaranteed45: true, first45Chance: 1, second45Chance: 0.55, star50Chance: 0.20, youngAgeChance: 0.62, goldenYoungAgeChance: 0.70 },
+  5: { guaranteed45: true, first45Chance: 1, second45Chance: 0.80, star50Chance: 0.35, youngAgeChance: 0.72, goldenYoungAgeChance: 0.82 },
 }
 
 function academyLevelForStage(stage: number): 1 | 2 | 3 | 4 | 5 {
@@ -441,14 +500,25 @@ export function recordYouthMatch(game: GameState, record: MatchRecord): boolean 
   const youth = game.youth
   if (!youth || !(record.isLeague || (record.mode === 'cup' && record.cupId?.startsWith('season-')))) return false
   let changed = false
-  for (const member of youth.members) {
-    if (record.createdAt < member.settledAt || record.createdAt < member.enrolledAt || record.createdAt >= member.endsAt || youth.matches.some(m => m.id === record.id && m.playerId === member.player.id)) continue
-    const stats = record.playerStats.find(s => s.sourceId === member.player.id)
-    if (!stats || !Number.isFinite(stats.minutes) || stats.minutes <= 0) continue
-    const player = youthPlayer(game, member)
+  const seen = new Set<string>()
+  const maybeRecord = (player: Player, enrolledAt: number, settledAt: number, endsAt: number) => {
+    if (seen.has(player.id)) return
+    seen.add(player.id)
+    if (record.createdAt < settledAt || record.createdAt < enrolledAt || record.createdAt >= endsAt || youth.matches.some(m => m.id === record.id && m.playerId === player.id)) return
+    const stats = record.playerStats.find(s => s.sourceId === player.id)
+    if (!stats || !Number.isFinite(stats.minutes) || stats.minutes <= 0) return
     const position = (Object.keys(player.positions) as Position[]).sort((a, b) => player.positions[b] - player.positions[a])[0]
     youth.matches.push({ id: record.id, at: record.createdAt, playerId: player.id, minutes: Math.min(90, stats.minutes), bonus: youthPerformanceBonus(stats, position) })
     changed = true
+  }
+  for (const member of youth.members) {
+    maybeRecord(youthPlayer(game, member), member.enrolledAt, member.settledAt, member.endsAt)
+  }
+  for (const player of game.roster ?? []) {
+    const origin = player.youthOrigin
+    const dev = origin?.development
+    if (!origin || origin.promotedAt === undefined || origin.aiIntake || !dev || dev.settledAt >= dev.endsAt) continue
+    maybeRecord(player, origin.enrolledAt, dev.settledAt, dev.endsAt)
   }
   return changed
 }
@@ -465,7 +535,7 @@ export function youthMatchFactor(youth: YouthState, playerId: string, from: numb
 }
 
 /** Spend a CA budget across a full-attribute base floor plus gentle position/focus emphasis. */
-export function growYouthAttributes(player: Player, plan: YouthPlan, budget: number, ceiling: number): number {
+export function growYouthAttributes(player: Player, plan: YouthPlan, budget: number, ceiling: number, syncCurrentAttrs = true): number {
   const gk = player.basePositions.GK > 0
   const before = youthCA(player)
   const target = Math.min(ceiling, before + Math.max(0, budget))
@@ -502,7 +572,8 @@ export function growYouthAttributes(player: Player, plan: YouthPlan, budget: num
     else hi = mid
   }
   player.baseAttrs = build(lo)
-  player.attrs = { ...player.baseAttrs }
+  if (syncCurrentAttrs) player.attrs = { ...player.baseAttrs }
+  syncYouthCeilings(player, gk)
   return Math.max(0, youthCA(player) - before)
 }
 
@@ -534,12 +605,531 @@ function shiftAttrsByBaseDelta(attrs: Attributes, oldBase: Attributes, newBase: 
   })) as Attributes
 }
 
-function syncYouthCeilings(player: Player, gk: boolean): void {
+export function syncYouthCeilings(player: Player, gk: boolean): void {
   if (!player.ceilings) return
   player.ceilings = Object.fromEntries(ALL_ATTRIBUTES.map(key => [
     key,
     Math.min(attrLimit(key, gk), Math.max(player.ceilings[key] ?? 0, player.baseAttrs[key] ?? 0)),
   ])) as Attributes
+}
+
+type ParsedAcademyId =
+  | { kind: 's4'; gameSeed: number; slot: string; playerSeed: number }
+  | { kind: 'initial'; gameSeed: number; slot: string; batchKey: 'initial'; slotIndex: number; count: number; preferSlotZero: false; playerSeed: number }
+  | { kind: 'intake'; gameSeed: number; slot: string; batchKey: string; period: number; refreshCount?: number; slotIndex: number; count: number; preferSlotZero: true; playerSeed: number }
+
+function parseAcademyPlayerId(id: string): ParsedAcademyId | null {
+  const s4 = /^academy-(-?\d+)-(downtime-s4)-([0-9a-z]+)$/.exec(id)
+  if (s4) {
+    const gameSeed = Number(s4[1])
+    const playerSeed = parseInt(s4[3], 36)
+    if (Number.isSafeInteger(gameSeed) && Number.isSafeInteger(playerSeed) && playerSeed >= 0 && playerSeed < 0x7fffffff) {
+      return { kind: 's4', gameSeed, slot: s4[2], playerSeed }
+    }
+    return null
+  }
+  const initial = /^academy-(-?\d+)-initial-(\d+)-([0-9a-z]+)$/.exec(id)
+  if (initial) {
+    const gameSeed = Number(initial[1])
+    const slotIndex = Number(initial[2])
+    const playerSeed = parseInt(initial[3], 36)
+    if (Number.isSafeInteger(gameSeed) && Number.isSafeInteger(slotIndex) && slotIndex >= 0 && slotIndex < INITIAL_POSITIONS.length
+      && Number.isSafeInteger(playerSeed) && playerSeed >= 0 && playerSeed < 0x7fffffff) {
+      return { kind: 'initial', gameSeed, slot: `initial-${slotIndex}`, batchKey: 'initial', slotIndex, count: INITIAL_POSITIONS.length, preferSlotZero: false, playerSeed }
+    }
+    return null
+  }
+  const refresh = /^academy-(-?\d+)-(intake-(\d+)-refresh-(\d+))-(\d+)-([0-9a-z]+)$/.exec(id)
+  if (refresh) {
+    const gameSeed = Number(refresh[1])
+    const batchKey = refresh[2]
+    const period = Number(refresh[3])
+    const refreshCount = Number(refresh[4])
+    const slotIndex = Number(refresh[5])
+    const playerSeed = parseInt(refresh[6], 36)
+    if (Number.isSafeInteger(gameSeed) && Number.isSafeInteger(period) && period >= 0
+      && Number.isSafeInteger(refreshCount) && refreshCount >= 1
+      && Number.isSafeInteger(slotIndex) && slotIndex >= 0 && slotIndex < YOUTH_INTAKE_SIZE
+      && Number.isSafeInteger(playerSeed) && playerSeed >= 0 && playerSeed < 0x7fffffff) {
+      return { kind: 'intake', gameSeed, slot: `${batchKey}-${slotIndex}`, batchKey, period, refreshCount, slotIndex, count: YOUTH_INTAKE_SIZE, preferSlotZero: true, playerSeed }
+    }
+    return null
+  }
+  const intake = /^academy-(-?\d+)-(intake-(\d+))-(\d+)-([0-9a-z]+)$/.exec(id)
+  if (intake) {
+    const gameSeed = Number(intake[1])
+    const batchKey = intake[2]
+    const period = Number(intake[3])
+    const slotIndex = Number(intake[4])
+    const playerSeed = parseInt(intake[5], 36)
+    if (Number.isSafeInteger(gameSeed) && Number.isSafeInteger(period) && period >= 0
+      && Number.isSafeInteger(slotIndex) && slotIndex >= 0 && slotIndex < YOUTH_INTAKE_SIZE
+      && Number.isSafeInteger(playerSeed) && playerSeed >= 0 && playerSeed < 0x7fffffff) {
+      return { kind: 'intake', gameSeed, slot: `${batchKey}-${slotIndex}`, batchKey, period, slotIndex, count: YOUTH_INTAKE_SIZE, preferSlotZero: true, playerSeed }
+    }
+  }
+  return null
+}
+
+function defaultYouthPlan(player: Player): YouthPlan {
+  const gk = (player.basePositions?.GK ?? player.positions.GK) > 0
+  if (gk) return { position: 'GK', focus: 'balanced' }
+  const detailed = player.baseDetailedPositions ?? player.detailedPositions
+  let best: DetailedPosition | undefined
+  let bestVal = -1
+  if (detailed) {
+    for (const pos of DETAILED_POSITIONS) {
+      if (pos === 'GK') continue
+      const val = detailed[pos] ?? 0
+      if (val > bestVal) {
+        bestVal = val
+        best = pos
+      }
+    }
+  }
+  if (best && bestVal > 0) return { position: best, focus: 'balanced' }
+  const posMap = player.basePositions ?? player.positions
+  const coarse = (['CB', 'W', 'CM', 'ST'] as ('CB' | 'W' | 'CM' | 'ST')[]).sort((a, b) => (posMap[b] ?? 0) - (posMap[a] ?? 0))[0]
+  const fallback: Record<'CB' | 'W' | 'CM' | 'ST', DetailedPosition> = { CB: 'CB', W: 'RWF', CM: 'CMF', ST: 'CF' }
+  return { position: fallback[coarse], focus: 'balanced' }
+}
+
+function attrsClose(a: Attributes | undefined, b: Attributes | undefined): boolean {
+  if (!a || !b) return true
+  for (const key of ALL_ATTRIBUTES) {
+    if (Math.abs((a[key] ?? 0) - (b[key] ?? 0)) > 1e-4) return false
+  }
+  return true
+}
+
+function seasonEndForTimestamp(anchorAt: number, season: Pick<SeasonState, 'startedAt' | 'clockShift' | 'index'> | undefined): number {
+  if (!season || !Number.isFinite(season.startedAt)) return anchorAt + YOUTH_WEEK_MS
+  const currentEnd = seasonEndAt(season.startedAt, season.clockShift ?? 0)
+  if (anchorAt >= currentEnd) return anchorAt
+  if (anchorAt >= season.startedAt) return currentEnd
+  const maxSeasonsBefore = Math.max(0, (season.index ?? 1) - 1)
+  const rawSeasonsBefore = Math.ceil((season.startedAt - anchorAt) / YOUTH_WEEK_MS)
+  const seasonsBefore = Math.min(maxSeasonsBefore, Math.max(1, rawSeasonsBefore))
+  return currentEnd - seasonsBefore * YOUTH_WEEK_MS
+}
+
+function rollAgeFromFloats(f1: number, f2: number, youngChance?: number): number {
+  if (youngChance === undefined) return 14 + Math.min(4, Math.floor(f2 * 5))
+  return f1 < youngChance ? 14 + Math.min(1, Math.floor(f2 * 2)) : 16 + Math.min(2, Math.floor(f2 * 3))
+}
+
+function evalGeneratedSpecV3(target: IntakeStarTarget, profile: AcademyIntakeProfile, f0: number, f1: number, f2: number, f3: number) {
+  let ceiling: number
+  let initialAge: number
+  if (target === 'star50') {
+    ceiling = 230 + f0 * 10
+    initialAge = rollAgeFromFloats(f1, f2, profile.goldenYoungAgeChance)
+  } else if (target === 'star45') {
+    ceiling = 220 + f0 * 9.9
+    initialAge = rollAgeFromFloats(f1, f2, profile.youngAgeChance)
+  } else if (target === 'star40') {
+    ceiling = f0 < 0.5 ? 210 + f1 * 5 : 215 + f1 * 4.9
+    initialAge = rollAgeFromFloats(f1, f2)
+  } else {
+    ceiling = f0 < 0.35 ? 200 + f1 * 19.5 : 190 + f1 * 19.5
+    initialAge = rollAgeFromFloats(f1, f2)
+  }
+  const initialCa = initialAge <= 15 ? 60 + f3 * 30 : initialAge <= 17 ? 85 + f3 * 30 : 105 + f3 * 20
+  return { ceiling, initialAge, initialCa }
+}
+
+function evalGeneratedSpecV2(target: IntakeStarTarget, profile: AcademyIntakeProfile, f0: number, f1: number, f2: number, f3: number) {
+  let ceiling: number
+  let initialAge: number
+  if (target === 'star50') {
+    ceiling = 266 + f0 * 8
+    initialAge = rollAgeFromFloats(f1, f2, profile.goldenYoungAgeChance)
+  } else if (target === 'star45') {
+    ceiling = 238 + f0 * 17
+    initialAge = rollAgeFromFloats(f1, f2, profile.youngAgeChance)
+  } else if (target === 'star40') {
+    ceiling = f0 < 0.5 ? 210 + f1 * 15 : 220 + f1 * 17.5
+    initialAge = rollAgeFromFloats(f1, f2)
+  } else {
+    ceiling = f0 < 0.35 ? 190 + f1 * 35 : 190 + f1 * 19.5
+    initialAge = rollAgeFromFloats(f1, f2)
+  }
+  const initialCa = initialAge <= 15 ? 75 + f3 * 35 : initialAge <= 17 ? 105 + f3 * 30 : 125 + f3 * 20
+  return { ceiling, initialAge, initialCa }
+}
+
+function evalGeneratedSpecV1(f0: number, f1: number, f2: number, f3: number) {
+  const range = f0 < 0.01 ? { min: 250, max: 280 }
+    : f0 < 0.06 ? { min: 220, max: 255 }
+    : f0 < 0.30 ? { min: 190, max: 225 }
+    : { min: 190, max: 210 }
+  const ceiling = range.min + f1 * (range.max - range.min)
+  const initialAge = 14 + Math.min(4, Math.floor(f2 * 5))
+  const initialCa = initialAge <= 15 ? 60 + f3 * 40 : initialAge <= 17 ? 80 + f3 * 45 : 100 + f3 * 45
+  return { ceiling, initialAge, initialCa }
+}
+
+/**
+ * 一次性为旧存档已正式提拔（但当年提拔时删除了青训营记录）的青训球员恢复原定基础 CA 目标与成长进度。
+ * 优先按原始生成种子与设施记录精确重演，绝不拿 1500 标尺的 player.pa 充当青训目标。
+ */
+export function recoverLegacyPromotedYouthDevelopment(
+  player: Player,
+  originSources: readonly YouthOriginSource[],
+  fallback?: { season?: Pick<SeasonState, 'startedAt' | 'clockShift' | 'index'>; seed?: number; now?: number },
+): boolean {
+  const origin = player?.youthOrigin
+  if (!origin || origin.promotedAt === undefined || origin.aiIntake || origin.development) return false
+  const currentCa = youthCA(player)
+  const parsed = parseAcademyPlayerId(player.id)
+  const plan = defaultYouthPlan(player)
+  const promotedAt = Math.max(origin.enrolledAt, origin.promotedAt)
+  const basePeriods = Math.max(0, Math.floor((promotedAt - origin.enrolledAt) / DAY_MS))
+
+  if (parsed) {
+    const rankedSources = [...originSources]
+      .filter((source) => source && source.seed === parsed.gameSeed)
+      .sort((a, b) => {
+        const score = (source: YouthOriginSource) => {
+          let s = 0
+          if (origin.originAccountId && source.accountId === origin.originAccountId) s += 4
+          const squadKey = source.world?.clubs.find((c) => c.id === 'player')?.squadKey ?? 'player'
+          if (origin.originClubId && squadKey === origin.originClubId) s += 2
+          if (source.clubName === origin.club) s += 1
+          return s
+        }
+        return score(b) - score(a)
+      })
+
+    for (const source of rankedSources) {
+      const squadKey = source.world?.clubs.find((c) => c.id === 'player')?.squadKey
+      const identities = [...new Set([
+        `${source.createdAt}:${squadKey ?? source.clubName}`,
+        `${source.createdAt}:${source.clubName}`,
+        ...(origin.originClubId ? [`${source.createdAt}:${origin.originClubId}`] : []),
+        ...(origin.club ? [`${source.createdAt}:${origin.club}`] : []),
+      ])]
+      for (const identity of identities) {
+        const rng = derivedRng(parsed.gameSeed, 'youth-v1', identity, parsed.slot)
+        const f0 = rng.float()
+        const f1 = rng.float()
+        const f2 = rng.float()
+        const f3 = rng.float()
+        const f4 = rng.float()
+        rng.float() // player.number
+        const f6 = rng.float() // speed
+        const seedAtStep2 = Math.min(0x7fffffff - 1, Math.floor(f1 * 0x7fffffff))
+        const seedAtStep5 = Math.min(0x7fffffff - 1, Math.floor(f4 * 0x7fffffff))
+
+        if ((parsed.kind === 's4' || parsed.slotIndex === 0) && seedAtStep2 === parsed.playerSeed) {
+          const isS4 = parsed.kind === 's4'
+          const spec = isS4 ? S4_YOUTH_COMPENSATION : YOUTH_DOWNTIME_COMPENSATION
+          const anchorAt = isS4
+            ? origin.enrolledAt
+            : parsed.kind === 'intake' && source.youth
+              ? source.youth.startedAt + parsed.period * YOUTH_WEEK_MS
+              : origin.enrolledAt
+          const anchorSeasonEnd = seasonEndForTimestamp(anchorAt, source.season)
+          const endsAt = isS4
+            ? Math.max(origin.enrolledAt + 1, anchorSeasonEnd)
+            : Math.max(anchorAt, anchorSeasonEnd) + (18 - spec.age) * YOUTH_WEEK_MS
+          player.youthOrigin = {
+            ...origin,
+            development: {
+              targetCa: Math.max(currentCa, spec.ceiling),
+              initialCa: spec.initialCa,
+              speed: spec.minSpeed + f0 * 0.2,
+              endsAt,
+              settledAt: promotedAt,
+              periods: basePeriods,
+              plan,
+              seed: parsed.gameSeed,
+            },
+          }
+          return true
+        }
+
+        if (parsed.kind !== 's4' && seedAtStep5 === parsed.playerSeed) {
+          const anchorAt = parsed.kind === 'initial'
+            ? (source.youth?.startedAt ?? origin.enrolledAt)
+            : parsed.refreshCount === undefined && source.youth
+              ? source.youth.startedAt + parsed.period * YOUTH_WEEK_MS
+              : origin.enrolledAt
+          const facilities = source.youth?.facilities ?? []
+          const stageAtGeneration = [...facilities].reverse().find((f) => f.at <= anchorAt)?.stage
+            ?? facilities[0]?.stage
+            ?? source.economy?.academy
+            ?? 1
+          const level = academyLevelForStage(stageAtGeneration)
+          const resolveTarget = (profiles: Record<1 | 2 | 3 | 4 | 5, AcademyIntakeProfile>, lvl: 1 | 2 | 3 | 4 | 5) => {
+            const planRng = derivedRng(parsed.gameSeed, 'youth-intake-plan-v2', identity, parsed.batchKey)
+            return planIntakeTargets(planRng, parsed.count, profiles[lvl], parsed.preferSlotZero)[parsed.slotIndex]
+          }
+          let spec = evalGeneratedSpecV3(resolveTarget(ACADEMY_INTAKE_PROFILES, level), ACADEMY_INTAKE_PROFILES[level], f0, f1, f2, f3)
+          if (currentCa > spec.ceiling + 0.5) {
+            const v2 = evalGeneratedSpecV2(resolveTarget(LEGACY_ACADEMY_INTAKE_PROFILES_V1, level), LEGACY_ACADEMY_INTAKE_PROFILES_V1[level], f0, f1, f2, f3)
+            if (currentCa <= v2.ceiling + 0.5) {
+              spec = v2
+            } else {
+              const v1 = evalGeneratedSpecV1(f0, f1, f2, f3)
+              spec = v1.ceiling >= v2.ceiling ? v1 : v2
+            }
+          }
+          const anchorSeasonEnd = seasonEndForTimestamp(anchorAt, source.season)
+          const endsAt = Math.max(anchorAt, anchorSeasonEnd) + Math.max(0, 18 - spec.initialAge) * YOUTH_WEEK_MS
+          player.youthOrigin = {
+            ...origin,
+            development: {
+              targetCa: Math.max(currentCa, spec.ceiling),
+              initialCa: Math.min(currentCa, spec.initialCa),
+              speed: 0.8 + f6 * 0.4,
+              endsAt,
+              settledAt: promotedAt,
+              periods: basePeriods,
+              plan,
+              seed: parsed.gameSeed,
+            },
+          }
+          return true
+        }
+      }
+    }
+  }
+
+  // 无匹配原账号（如联机原账号已清理或测试合成球员）：绝不用 player.pa，仅对明确未达最低毕业线的球员保守恢复。
+  if (parsed?.kind === 's4') {
+    const anchorSeasonEnd = seasonEndForTimestamp(origin.enrolledAt, fallback?.season)
+    player.youthOrigin = {
+      ...origin,
+      development: {
+        targetCa: Math.max(currentCa, S4_YOUTH_COMPENSATION.ceiling),
+        initialCa: S4_YOUTH_COMPENSATION.initialCa,
+        speed: S4_YOUTH_COMPENSATION.minSpeed,
+        endsAt: Math.max(origin.enrolledAt + 1, anchorSeasonEnd),
+        settledAt: promotedAt,
+        periods: basePeriods,
+        plan,
+        seed: parsed.gameSeed,
+      },
+    }
+    return true
+  }
+
+  if (currentCa >= YOUTH_TIERS.ordinary.min - 1e-6) {
+    player.youthOrigin = {
+      ...origin,
+      development: {
+        targetCa: currentCa,
+        initialCa: currentCa,
+        speed: 1,
+        endsAt: promotedAt,
+        settledAt: promotedAt,
+        periods: basePeriods,
+        plan,
+        seed: parsed?.gameSeed ?? fallback?.seed ?? 1,
+      },
+    }
+    return true
+  }
+
+  const refNow = fallback?.now ?? promotedAt
+  const seasonsSinceEnrolled = Math.max(0, Math.floor((refNow - origin.enrolledAt) / YOUTH_WEEK_MS))
+  const estimatedInitialAge = clamp((player.age ?? 18) - seasonsSinceEnrolled, 14, 18)
+  const anchorSeasonEnd = seasonEndForTimestamp(origin.enrolledAt, fallback?.season)
+  const endsAt = Math.max(origin.enrolledAt, anchorSeasonEnd) + Math.max(0, 18 - estimatedInitialAge) * YOUTH_WEEK_MS
+  player.youthOrigin = {
+    ...origin,
+    development: {
+      targetCa: YOUTH_TIERS.ordinary.min,
+      initialCa: currentCa,
+      speed: 1,
+      endsAt,
+      settledAt: promotedAt,
+      periods: basePeriods,
+      plan,
+      seed: parsed?.gameSeed ?? fallback?.seed ?? 1,
+    },
+  }
+  return true
+}
+
+export function settlePromotedYouthPlayer(
+  player: Player,
+  now: number,
+  options: {
+    facilityStage?: number
+    facilityStageAt?: (at: number) => number
+    seed?: number
+    matchFactorFor?: (from: number, to: number) => { factor: number; minutes: number }
+    pendingMatch?: (from: number, to: number) => boolean
+    isUntrained?: (player: Player, baseAttrs: Attributes) => boolean
+  } = {},
+): { changed: boolean; currentAttrsChanged: boolean } {
+  const origin = player?.youthOrigin
+  const dev = origin?.development
+  if (!origin || origin.promotedAt === undefined || origin.aiIntake || !dev) {
+    return { changed: false, currentAttrsChanged: false }
+  }
+  if (dev.settledAt >= dev.endsAt) return { changed: false, currentAttrsChanged: false }
+  const plan = validYouthPlan(player, dev.plan) ? dev.plan : defaultYouthPlan(player)
+  const syncCurrentAttrs = options.isUntrained
+    ? options.isUntrained(player, player.baseAttrs)
+    : (!player.equippedCardId && player.version === 0 && attrsClose(player.attrs, player.baseAttrs))
+  let changed = false
+  let currentAttrsChanged = false
+  for (let steps = 0; steps < 40 && dev.settledAt < dev.endsAt; steps++) {
+    const from = dev.settledAt
+    const to = Math.min(from + DAY_MS, dev.endsAt)
+    if (to > now || options.pendingMatch?.(from, to)) break
+    const stage = options.facilityStageAt ? options.facilityStageAt(from) : (options.facilityStage ?? 1)
+    const before = youthCA(player)
+    const progress = clamp((before - dev.initialCa) / Math.max(1, dev.targetCa - dev.initialCa), 0, 1)
+    const potentialScale = clamp((dev.targetCa - dev.initialCa) / 120, 0.95, 1.52)
+    const daysRemaining = (dev.endsAt - from) / DAY_MS
+    const trainingAge = 18 - Math.max(0, Math.ceil(daysRemaining / 7) - 1)
+    const ageFactor = trainingAge >= 18 ? 1.45 : trainingAge >= 16 ? 1.18 : 1.0
+    const match = options.matchFactorFor ? options.matchFactorFor(from, to) : { factor: 1, minutes: 0 }
+    const growthDays = (to - from) / DAY_MS
+    const rollSeed = Number.isFinite(dev.seed) ? dev.seed : (options.seed ?? 1)
+    const budget = YOUTH_BASE_GROWTH * potentialScale * dev.speed * ageFactor * (1 - 0.35 * progress) * youthDailyRoll(rollSeed, player.id, dev.periods, stage) * match.factor * growthDays
+    const gained = growYouthAttributes(player, plan, budget, dev.targetCa, syncCurrentAttrs)
+    const coarse = DETAILED_TO_POSITION[plan.position]
+    const proficiency = Math.min(100, (player.baseDetailedPositions?.[plan.position] ?? 0) + 3 * growthDays)
+    player.baseDetailedPositions = { ...player.baseDetailedPositions, [plan.position]: proficiency }
+    player.basePositions[coarse] = Math.max(player.basePositions[coarse], proficiency)
+    if (syncCurrentAttrs) {
+      player.detailedPositions = { ...player.baseDetailedPositions }
+      player.positions = { ...player.basePositions }
+    } else {
+      if (player.detailedPositions) {
+        player.detailedPositions = { ...player.detailedPositions, [plan.position]: Math.max(player.detailedPositions[plan.position] ?? 0, proficiency) }
+      }
+      player.positions[coarse] = Math.max(player.positions[coarse], proficiency)
+    }
+    const after = youthCA(player)
+    if (player.pa < Math.max(dev.targetCa, after)) player.pa = Math.max(player.pa, dev.targetCa, after)
+    dev.periods += 1
+    dev.settledAt = to
+    changed = true
+    if (syncCurrentAttrs && gained > 1e-8) currentAttrsChanged = true
+  }
+  return { changed, currentAttrsChanged }
+}
+
+function syncPromotedYouthMirror(target: Player, source: Player): void {
+  const wasUntrained = !target.equippedCardId && target.version === 0 && attrsClose(target.attrs, target.baseAttrs)
+  target.baseAttrs = { ...source.baseAttrs }
+  target.basePositions = { ...source.basePositions }
+  target.baseDetailedPositions = source.baseDetailedPositions ? { ...source.baseDetailedPositions } : target.baseDetailedPositions
+  if (wasUntrained) {
+    target.attrs = { ...source.baseAttrs }
+    target.positions = { ...source.basePositions }
+    target.detailedPositions = source.baseDetailedPositions ? { ...source.baseDetailedPositions } : target.detailedPositions
+  } else {
+    for (const pos of Object.keys(source.basePositions) as Position[]) {
+      target.positions[pos] = Math.max(target.positions[pos] ?? 0, source.basePositions[pos] ?? 0)
+    }
+    if (target.detailedPositions && source.baseDetailedPositions) {
+      for (const pos of DETAILED_POSITIONS) {
+        if (source.baseDetailedPositions[pos] !== undefined) {
+          target.detailedPositions[pos] = Math.max(target.detailedPositions[pos] ?? 0, source.baseDetailedPositions[pos] ?? 0)
+        }
+      }
+    }
+  }
+  if (source.ceilings) syncYouthCeilings(target, (target.basePositions?.GK ?? target.positions.GK) > 0)
+  target.pa = Math.max(target.pa, source.pa)
+  if (source.youthOrigin) target.youthOrigin = structuredClone(source.youthOrigin)
+}
+
+/** 结算单支 AI 球队（含其 signings 账本）购入或租入的已提拔青训球员的每日基础成长。 */
+export function settleAIYouthGrowthForClub(
+  team: AITeam | undefined,
+  state: AIClubState | undefined,
+  now: number,
+  options: {
+    originSources?: readonly YouthOriginSource[]
+    season?: Pick<SeasonState, 'startedAt' | 'clockShift' | 'index'>
+    seed?: number
+  } = {},
+): boolean {
+  const stage = clamp(state?.economy?.academy ?? 1, 1, 25)
+  const originSources = options.originSources ?? []
+  const fallback = { season: options.season, seed: options.seed, now }
+  const handled = new Set<string>()
+  let changed = false
+  let lineupRefreshNeeded = false
+
+  if (team?.players?.length) {
+    for (const player of team.players) {
+      if (!player?.youthOrigin || player.youthOrigin.promotedAt === undefined || player.youthOrigin.aiIntake) continue
+      handled.add(player.id)
+      const recovered = recoverLegacyPromotedYouthDevelopment(player, originSources, fallback)
+      const oldBaseCa = youthCA(player)
+      const result = settlePromotedYouthPlayer(player, now, { facilityStage: stage, seed: options.seed })
+      if (recovered || result.changed) {
+        changed = true
+        if (result.currentAttrsChanged) {
+          lineupRefreshNeeded = true
+          if (state?.cards) {
+            const owner = `${player.id}|${player.enName}`
+            const newCa = caOf(player.attrs, player.positions.GK > 0)
+            for (const card of Object.values(state.cards)) {
+              if (!card || card.owner !== owner) continue
+              if (card.rating <= oldBaseCa + 0.5) {
+                card.rating = newCa
+                card.attrs = { ...player.attrs }
+              }
+            }
+          }
+        }
+        const signing = state?.signings?.find((item) => item.id === player.id)
+        if (signing && signing !== player) syncPromotedYouthMirror(signing, player)
+      }
+    }
+    if (lineupRefreshNeeded) refreshAILineup(team)
+  }
+
+  if (state?.signings?.length) {
+    for (const signing of state.signings) {
+      if (handled.has(signing.id)) continue
+      if (!signing?.youthOrigin || signing.youthOrigin.promotedAt === undefined || signing.youthOrigin.aiIntake) continue
+      const recovered = recoverLegacyPromotedYouthDevelopment(signing, originSources, fallback)
+      const result = settlePromotedYouthPlayer(signing, now, { facilityStage: stage, seed: options.seed })
+      if (recovered || result.changed) changed = true
+    }
+  }
+
+  return changed
+}
+
+/** 单机世界：结算所有 AI 球队（本分区、跨区快照及账本签约）持有的已提拔青训成长。 */
+export function settleAIYouthGrowth(game: GameState, now = Date.now(), options?: SettleYouthOptions): boolean {
+  const originSources = options?.originSources ?? [game]
+  const handledClubs = new Set<string>()
+  let changed = false
+  for (const team of game.aiTeams ?? []) {
+    handledClubs.add(team.id)
+    const state = game.aiClubs?.[team.id]
+    if (settleAIYouthGrowthForClub(team, state, now, { originSources, season: game.season, seed: game.seed })) {
+      changed = true
+    }
+  }
+  for (const [clubId, team] of Object.entries(game.world?.transferTeams ?? {})) {
+    if (handledClubs.has(clubId)) continue
+    handledClubs.add(clubId)
+    const state = game.aiClubs?.[clubId]
+    if (settleAIYouthGrowthForClub(team, state, now, { originSources, season: game.season, seed: game.seed })) {
+      changed = true
+    }
+  }
+  for (const [clubId, state] of Object.entries(game.aiClubs ?? {})) {
+    if (handledClubs.has(clubId)) continue
+    if (settleAIYouthGrowthForClub(undefined, state, now, { originSources, season: game.season, seed: game.seed })) {
+      changed = true
+    }
+  }
+  return changed
 }
 
 /**
@@ -676,10 +1266,16 @@ function pendingOfficialMatch(game: GameState, from: number, to: number): boolea
   const clubId = game.world?.clubs.find(c => c.id === 'player')?.squadKey ?? 'player'
   return game.world?.seasonCups?.cups.some(c => c.rounds.some(r => r.fixtures.some(f => !f.played && (f.homeId === clubId || f.awayId === clubId || f.homeId === 'player' || f.awayId === 'player') && f.kickoffAt >= from && f.kickoffAt < to))) ?? false
 }
-export function settleYouth(game: GameState, now = Date.now()): boolean {
+export function settleYouth(game: GameState, now = Date.now(), options?: SettleYouthOptions): boolean {
   let changed = ensureYouth(game, now)
   if (repairLegacyYouthAttributes(game)) changed = true
   const youth = game.youth!
+  const originSources = options?.originSources ?? [game]
+  const fallback = { season: game.season, seed: game.seed, now }
+  // 一次性为旧存档已提拔青训（一线队、市场挂牌及自由池）找回原定基础 CA 目标。
+  for (const player of [...(game.roster ?? []), ...(game.freeStars ?? []), ...(game.market?.listings.map(l => l.player) ?? [])]) {
+    if (recoverLegacyPromotedYouthDevelopment(player, originSources, fallback)) changed = true
+  }
   // Reuse each existing ordinary prospect's percentile; no reroll, no current-attribute boost.
   for (const member of [...youth.members, ...youth.intake.candidates]) {
     if (member.balanceVersion === 2) continue
@@ -733,6 +1329,19 @@ export function settleYouth(game: GameState, now = Date.now()): boolean {
     }
     member.player = player
   }
+  // 正式提拔后尚未到达毕业期的青训球员，仍按原定青训潜力目标每日继续成长基础属性。
+  for (const player of game.roster ?? []) {
+    if (!player?.youthOrigin || player.youthOrigin.promotedAt === undefined || player.youthOrigin.aiIntake) continue
+    const result = settlePromotedYouthPlayer(player, now, {
+      facilityStageAt: (from) => [...youth.facilities].reverse().find(f => f.at <= from)?.stage ?? (game.economy?.academy ?? 1),
+      seed: game.seed,
+      matchFactorFor: (from, to) => youthMatchFactor(youth, player.id, from, to),
+      pendingMatch: (from, to) => pendingOfficialMatch(game, from, to),
+      isUntrained: (p) => !p.equippedCardId && p.version === 0,
+    })
+    if (result.changed) changed = true
+  }
+  if (!game.shared && settleAIYouthGrowth(game, now, { originSources })) changed = true
   const period = Math.max(0, Math.floor((now - youth.startedAt) / YOUTH_WEEK_MS))
   if (period > youth.intake.period) {
     const at = youth.startedAt + period * YOUTH_WEEK_MS
@@ -755,7 +1364,13 @@ export function settleYouth(game: GameState, now = Date.now()): boolean {
   }
   if (grantS4YouthCompensation(game, now)) changed = true
   // Keep only appearances still needed by a pending daily settlement.
-  youth.matches = youth.matches.filter(m => youth.members.some(member => member.player.id === m.playerId && m.at >= member.settledAt))
+  youth.matches = youth.matches.filter(m =>
+    youth.members.some(member => member.player.id === m.playerId && m.at >= member.settledAt)
+    || (game.roster ?? []).some(player => {
+      const dev = player.youthOrigin?.development
+      return player.id === m.playerId && !!dev && dev.settledAt < dev.endsAt && m.at >= dev.settledAt
+    }),
+  )
   return changed
 }
 
@@ -775,11 +1390,24 @@ export function shiftYouthClock(game: GameState, delta: number): void {
     for (const growth of member.growth) growth.at -= delta
     if (!member.calledUp && member.player.recoveryAt !== undefined) member.player.recoveryAt -= delta
   }
-  const players = new Map([...game.roster, ...youth.members.map(m => m.player), ...youth.intake.candidates.map(m => m.player)].map(p => [p.id, p]))
-  for (const player of players.values()) if (player.youthOrigin) {
+  const players = new Set<Player>([
+    ...game.roster,
+    ...youth.members.map(m => m.player),
+    ...youth.intake.candidates.map(m => m.player),
+    ...(game.freeStars ?? []),
+    ...(game.market?.listings.map(l => l.player) ?? []),
+    ...(game.aiTeams?.flatMap(t => t.players) ?? []),
+    ...Object.values(game.world?.transferTeams ?? {}).flatMap(t => t.players),
+    ...Object.values(game.aiClubs ?? {}).flatMap(c => c.signings ?? []),
+  ])
+  for (const player of players) if (player.youthOrigin) {
     player.youthOrigin.enrolledAt -= delta
     player.youthOrigin.transferAfter -= delta
     if (player.youthOrigin.promotedAt !== undefined) player.youthOrigin.promotedAt -= delta
+    if (player.youthOrigin.development) {
+      player.youthOrigin.development.endsAt -= delta
+      player.youthOrigin.development.settledAt -= delta
+    }
   }
 }
 
@@ -794,7 +1422,7 @@ export function youthView(game: GameState, now = Date.now()) {
   if (!youth) return null
   const view = (member: YouthMember) => {
     const player = youthPlayer(game, member)
-    return { id: player.id, name: player.name, age: player.age, youthOrigin: player.youthOrigin, ...(member.compensationId ? { compensation: true } : {}), abilityStars: youthStars(youthCA(player)), potentialStars: youthStars(Math.max(youthCA(player), member.ceiling)), plan: member.plan, calledUp: member.calledUp, ...(member.guidance ? { guidance: { advanced: member.guidance.advancedAt !== undefined, elite: member.guidance.elite === true } } : {}), endsAt: member.endsAt, nextGrowthAt: member.settledAt < member.endsAt ? Math.min(member.settledAt + DAY_MS, member.endsAt) : null, completed: now >= member.endsAt, growth: member.growth.slice(-7).map(g => ({ at: g.at, abilityStars: youthStars(g.caAfter), improved: g.caAfter > g.caBefore + 1e-8, minutes: g.minutes, matchFactor: g.matchFactor, plan: g.plan })) }
+    return { id: player.id, name: player.name, age: player.age, youthOrigin: publicYouthOrigin(player.youthOrigin), ...(member.compensationId ? { compensation: true } : {}), abilityStars: youthStars(youthCA(player)), potentialStars: youthStars(Math.max(youthCA(player), member.ceiling)), plan: member.plan, calledUp: member.calledUp, ...(member.guidance ? { guidance: { advanced: member.guidance.advancedAt !== undefined, elite: member.guidance.elite === true } } : {}), endsAt: member.endsAt, nextGrowthAt: member.settledAt < member.endsAt ? Math.min(member.settledAt + DAY_MS, member.endsAt) : null, completed: now >= member.endsAt, growth: member.growth.slice(-7).map(g => ({ at: g.at, abilityStars: youthStars(g.caAfter), improved: g.caAfter > g.caBefore + 1e-8, minutes: g.minutes, matchFactor: g.matchFactor, plan: g.plan })) }
   }
   return { capacity: YOUTH_CAPACITY, wage: YOUTH_WAGE, pendingCompensation: pendingYouthDowntimeCompensation(game), members: youth.members.map(view), intake: { period: youth.intake.period, remaining: Math.max(0, YOUTH_INTAKE_KEEP - youth.intake.signed.length), nextAt: youthNextIntakeAt(game), candidates: youth.intake.candidates.filter(m => !youth.intake.signed.includes(m.player.id)).map(view) }, recruitPosition: youth.recruitPosition }
 }

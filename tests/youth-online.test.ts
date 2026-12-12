@@ -8,7 +8,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { createAppServer, type AppServer } from '../server/app.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import type { GameState } from '../src/game/types.ts'
+import { DAY_MS } from '../src/game/calendar.ts'
 import { YOUTH_DOWNTIME_COMPENSATION_ID, YOUTH_WEEK_MS, youthCA } from '../src/game/youth.ts'
+import { readStoredWorld, writeStoredWorld } from './account-storage-helpers.ts'
 import { youthStars } from '../src/game/youth-rating.ts'
 import { trainingOptions } from '../src/game/training-calendar.ts'
 import { releasePlayer } from '../src/game/market.ts'
@@ -321,4 +323,115 @@ it('一线队培养或 Agent 非青训改动推进全局 revision 时不误拦�
   clock += YOUTH_WEEK_MS + 1000
   const conflictAfterIntake = await post('/api/youth/action', { action: 'recruit_position', position: 'GK', baseRevision: latest.revision })
   expect(conflictAfterIntake.status).toBe(409)
+})
+
+it('联机提前提拔青训、AI 购入青训与重启旧档恢复均按原定基础 CA 目标成长，且 /api/world 不泄露内部字段', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-youth-post-promo-'))
+  dirs.push(dir)
+  let clock = Date.UTC(2026, 10, 18, 1)
+  let app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
+  apps.push(app)
+  const listen = async () => {
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve))
+    return `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  }
+  let base = await listen()
+
+  const reg = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'promo-coach', password: 'secret123' }) })
+  expect(reg.status).toBe(201)
+  const { token } = await reg.json() as { token: string }
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+  const get = async () => await (await fetch(`${base}/api/game`, { headers })).json() as { game: GameState; revision: number }
+  const post = (url: string, body: unknown) => fetch(`${base}${url}`, { method: 'POST', headers, body: JSON.stringify(body) })
+  const save = (game: GameState, revision: number) => fetch(`${base}/api/game`, { method: 'PUT', headers, body: JSON.stringify({ game, baseRevision: revision }) })
+
+  let state = await get()
+  const memberOwn = state.game.youth!.members[1]
+  const memberForAI = state.game.youth!.members[2]
+  const ownId = memberOwn.player.id
+  const aiBoughtId = memberForAI.player.id
+  const ownCeiling = memberOwn.ceiling
+  const aiBoughtCeiling = memberForAI.ceiling
+
+  // 提前正式提拔两名在营青年
+  expect((await post('/api/youth/action', { action: 'promote', playerId: ownId, baseRevision: state.revision })).status).toBe(200)
+  state = await get()
+  expect((await post('/api/youth/action', { action: 'promote', playerId: aiBoughtId, baseRevision: state.revision })).status).toBe(200)
+  state = await get()
+
+  const ownPromoted = state.game.roster.find(p => p.id === ownId)!
+  const aiPromoted = state.game.roster.find(p => p.id === aiBoughtId)!
+  expect(ownPromoted.youthOrigin?.development?.targetCa).toBeCloseTo(ownCeiling, 8)
+  expect(aiPromoted.youthOrigin?.development?.targetCa).toBeCloseTo(aiBoughtCeiling, 8)
+  const ownCaAtPromo = youthCA(ownPromoted)
+  const aiCaAtPromo = youthCA(aiPromoted)
+
+  // 客户端尝试篡改 development.targetCa：服务端必须拦截还原
+  const tampered = structuredClone(state.game)
+  tampered.roster.find(p => p.id === ownId)!.youthOrigin!.development!.targetCa = 999
+  expect((await save(tampered, state.revision)).status).toBe(200)
+  state = await get()
+  expect(state.game.roster.find(p => p.id === ownId)!.youthOrigin!.development!.targetCa).toBeCloseTo(ownCeiling, 8)
+
+  // 模拟旧存档：关停服务器，擦除两人的 development，并把其中一人放到无主 AI 球队（模拟 AI 买下的旧档青训）
+  await app.shutdown()
+  apps.pop()
+
+  const acctDb = new DatabaseSync(path.join(dir, 'accounts.sqlite'))
+  const row = acctDb.prepare('SELECT id, game_json FROM accounts WHERE username = ?').get('promo-coach') as { id: string; game_json: string }
+  const storedGame = JSON.parse(row.game_json) as GameState
+  const storedOwn = storedGame.roster.find(p => p.id === ownId)!
+  delete storedOwn.youthOrigin!.development
+  const storedForAI = storedGame.roster.find(p => p.id === aiBoughtId)!
+  delete storedForAI.youthOrigin!.development
+  storedGame.roster = storedGame.roster.filter(p => p.id !== aiBoughtId)
+  storedGame.season.fixtures.forEach(f => { f.played = true; f.score = { home: 0, away: 0 } })
+  acctDb.prepare('UPDATE accounts SET game_json = ? WHERE id = ?').run(JSON.stringify(storedGame), row.id)
+  acctDb.close()
+
+  const storedWorld = readStoredWorld(dir)
+  storedWorld.aiRound = 38
+  for (const division of storedWorld.world.divisions) {
+    division.fixtures.forEach(f => { f.played = true; f.score = { home: 0, away: 0 } })
+  }
+  const aiClubId = storedWorld.world.clubs.find(c => !c.isPlayer && !storedWorld.owners[c.id])!.id
+  const aiTeam = storedWorld.teams![aiClubId]
+  aiTeam.players = [...aiTeam.players.slice(0, 22), structuredClone(storedForAI)]
+  storedWorld.aiClubs![aiClubId].economy.academy = 20
+  storedWorld.aiClubs![aiClubId].signings = [structuredClone(storedForAI)]
+  writeStoredWorld(dir, storedWorld)
+
+  // 时间前进 3 天并重启服务器：两边都必须按原账号种子准确找回原定 targetCa 并补齐成长
+  clock += 3 * DAY_MS
+  app = createAppServer({ dataDir: dir, tickMs: 0, now: () => clock })
+  apps.push(app)
+  base = await listen()
+
+  // 真人旧档青训：恢复原定目标并成长，且绝不超过 targetCa
+  state = await get()
+  const recoveredOwn = state.game.roster.find(p => p.id === ownId)!
+  expect(recoveredOwn.youthOrigin?.development?.targetCa).toBeCloseTo(ownCeiling, 8)
+  expect(youthCA(recoveredOwn)).toBeGreaterThan(ownCaAtPromo)
+  expect(youthCA(recoveredOwn)).toBeLessThanOrEqual(ownCeiling + 1e-6)
+
+  // AI 购入的旧档青训：在服务器启动/世界推进时准确找回原定目标并成长
+  const worldAfter3d = readStoredWorld(dir)
+  const aiPlayer3d = worldAfter3d.teams![aiClubId].players.find(p => p.id === aiBoughtId)!
+  expect(aiPlayer3d.youthOrigin?.development?.targetCa).toBeCloseTo(aiBoughtCeiling, 8)
+  const aiCa3d = youthCA(aiPlayer3d)
+  expect(aiCa3d).toBeGreaterThan(aiCaAtPromo)
+  expect(aiCa3d).toBeLessThanOrEqual(aiBoughtCeiling + 1e-6)
+  expect(youthCA(worldAfter3d.aiClubs![aiClubId].signings.find(s => s.id === aiBoughtId)!)).toBeCloseTo(aiCa3d, 5)
+
+  // 再前进 2 天触发常规共享世界请求：AI 队内青训继续成长，且 /api/world/club 公开视图不泄露内部 targetCa/speed
+  clock += 2 * DAY_MS
+  const clubRes = await (await fetch(`${base}/api/world/club?id=${encodeURIComponent(aiClubId)}`, { headers })).json() as { club: { id: string; players: Array<{ id: string; youthOrigin?: Record<string, unknown> }> } }
+  const publicAI = clubRes.club.players.find(p => p.id === aiBoughtId)
+  expect(publicAI?.youthOrigin).toBeTruthy()
+  expect(publicAI?.youthOrigin).not.toHaveProperty('development')
+
+  const worldAfter5d = readStoredWorld(dir)
+  const aiPlayer5d = worldAfter5d.teams![aiClubId].players.find(p => p.id === aiBoughtId)!
+  expect(youthCA(aiPlayer5d)).toBeGreaterThan(aiCa3d)
+  expect(youthCA(aiPlayer5d)).toBeLessThanOrEqual(aiBoughtCeiling + 1e-6)
 })

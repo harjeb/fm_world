@@ -73,6 +73,10 @@ import {
   runBatchOnlineWithRetry,
   shouldAutoRecycleCard,
   shouldFlushActiveMatchOnline,
+  applyBatchGlobalPoints,
+  applyBatchTrainingBookPreset,
+  applyBatchTrainingBooks,
+  batchGlobalTargets,
   syncActiveRoundClock,
   unfinishedTrainingSnapshot,
   type BatchListFilter,
@@ -88,7 +92,7 @@ import { clearTrainingCheckpoint, readPendingTrainingSettlement, writeTrainingCh
 import { DETAILED_POSITION_LABELS, isDetailedPosition } from '../game/detailed-positions.ts'
 import { setPlayerDisplayPosition } from '../game/display-positions.ts'
 import { setPlayerDisplayPositionOnline } from '../online.ts'
-import { hasLegendBook, legendBookLabel } from '../game/legend-books.ts'
+import { bookKey, hasLegendBook, legendBookLabel, upgradeTrainingBookKeys } from '../game/legend-books.ts'
 import { PEAK_STAGE_COUNT, canPreviewPeakStage } from '../game/peak.ts'
 import { isYouthTrainee, youthCA, youthPlayer } from '../game/youth.ts'
 import { youthStars } from '../game/youth-rating.ts'
@@ -216,7 +220,7 @@ import { renderCommentary, renderReview } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
 import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner, syncChatUnreadBadge } from './screens/shell.ts'
-import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining, renderTrainingBookPresetEditor } from './screens/training.ts'
+import { buildTrainingRequest, renderAutoStrategyOverlay, renderBatchBookOverlay, renderBatchGlobalBookOverlay, renderBatchProgressBar, renderBatchStartConfirm, renderTraining, renderTrainingBookPresetEditor } from './screens/training.ts'
 import { removeTrainingBookPreset, storeTrainingBookPreset, trainingBookPresets } from '../game/training-book-presets.ts'
 import { renderWorld } from './screens/world.ts'
 import { renderSeasonCups } from './season-cup-view.ts'
@@ -583,6 +587,7 @@ function render(): void {
     ${renderAccountOverlay()}
     ${renderAutoStrategyOverlay()}
     ${renderBatchBookOverlay()}
+    ${renderBatchGlobalBookOverlay()}
     ${renderTrainingBookPresetEditor()}
     ${renderBatchStartConfirm()}
     ${renderNewGameOverlay()}
@@ -2650,12 +2655,13 @@ document.addEventListener('click', async (event) => {
     render()
     return
   }
-  const bookTierControl = target.closest<HTMLElement>('[data-training-book-tier], [data-batch-book-tier], [data-preset-book-tier]')
-  const trainingBookTier = bookTierControl?.dataset.presetBookTier ?? bookTierControl?.dataset.batchBookTier ?? bookTierControl?.dataset.trainingBookTier
+  const bookTierControl = target.closest<HTMLElement>('[data-training-book-tier], [data-batch-book-tier], [data-batch-global-book-tier], [data-preset-book-tier]')
+  const trainingBookTier = bookTierControl?.dataset.presetBookTier ?? bookTierControl?.dataset.batchGlobalBookTier ?? bookTierControl?.dataset.batchBookTier ?? bookTierControl?.dataset.trainingBookTier
   if (trainingBookTier === 'ALL' || trainingBookTier === 'rainbow' || trainingBookTier === 'gold' || trainingBookTier === 'silver') {
     if (bookTierControl?.dataset.presetBookTier) {
       if (ui.trainingBookPresetEditor) ui.trainingBookPresetEditor.tier = trainingBookTier
-    } else if (bookTierControl?.dataset.batchBookTier) ui.batchBookTier = trainingBookTier
+    } else if (bookTierControl?.dataset.batchGlobalBookTier) ui.batchGlobalBookTier = trainingBookTier
+    else if (bookTierControl?.dataset.batchBookTier) ui.batchBookTier = trainingBookTier
     else ui.trainingBookTier = trainingBookTier
     render()
     return
@@ -2802,7 +2808,7 @@ document.addEventListener('click', async (event) => {
         const newName = await promptModal({
           kicker: '青训营 · 正式提拔',
           title: `确认正式提拔「${currentName}」？`,
-          message: `入队后姓名将固定、基础属性永久定型、不可退回青训；将开放球员卡培养并签订低薪合同。如需改名请在下方输入（最多 ${YOUTH_NAME_MAX} 个字，不可重名），留空则保留原名。${guidanceWarning}`,
+          message: `入队后姓名将固定、不可退回青训；若尚未到毕业期，仍会按原定潜力继续成长基础属性（不可再调整青训培养方向）；将开放球员卡培养并签订低薪合同。如需改名请在下方输入（最多 ${YOUTH_NAME_MAX} 个字，不可重名），留空则保留原名。${guidanceWarning}`,
           defaultValue: '',
           placeholder: `留空保留「${currentName}」`,
           maxLength: YOUTH_NAME_MAX,
@@ -4496,6 +4502,101 @@ document.addEventListener('click', async (event) => {
       }
       ui.batchPlayerConfigs = next
       ui.notice = `已将${hasSelected ? '已选球员' : '全队'}培养次数设为：${rounds === 'max' ? '最大（耗尽精力）' : `${rounds} 次`}。`
+      render()
+      break
+    }
+    case 'batch-global-points': {
+      const players = eligibleBatchPlayers(game)
+      const applied = applyBatchGlobalPoints(ui.batchPlayerConfigs, players, actionEl.dataset.points)
+      ui.batchPlayerConfigs = applied.configs
+      ui.notice = `已将${applied.usedSelection ? '已选球员' : '全队'}每轮培养点设为：${applied.points} 点。`
+      render()
+      break
+    }
+    case 'batch-global-books-open': {
+      const valid = new Set((game.legendBooks ?? []).map(bookKey))
+      ui.batchGlobalBookKeys = upgradeTrainingBookKeys(game, ui.batchGlobalBookKeys).filter((key) => valid.has(key)).slice(0, maxTrainingBooks(game))
+      ui.batchGlobalBookTier = 'ALL'
+      ui.batchGlobalBooksOpen = true
+      render()
+      break
+    }
+    case 'batch-global-books-close':
+      ui.batchGlobalBooksOpen = false
+      render()
+      break
+    case 'batch-global-books-draft-clear':
+      ui.batchGlobalBookKeys = []
+      render()
+      break
+    case 'batch-global-books-load-preset': {
+      const presets = trainingBookPresets(game)
+      const presetId = presets.some((p) => p.id === ui.batchGlobalPresetId) ? ui.batchGlobalPresetId : (presets[0]?.id ?? null)
+      const preset = presets.find((p) => p.id === presetId)
+      if (!preset) break
+      const owned = preset.bookIds
+        .map((id) => game.legendBooks?.find((book) => book.id === id))
+        .filter((book): book is NonNullable<typeof book> => !!book)
+        .slice(0, maxTrainingBooks(game))
+        .map(bookKey)
+      ui.batchGlobalBookKeys = owned
+      if (!owned.length) showNotice(`方案「${preset.name}」中的技能书当前库存均缺失`)
+      render()
+      break
+    }
+    case 'batch-global-books-apply': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
+      const players = eligibleBatchPlayers(game)
+      const { targets, usedSelection } = batchGlobalTargets(players, ui.batchPlayerConfigs)
+      const targetIds = targets.map((p) => p.id)
+      const res = applyBatchTrainingBooks(game, targetIds, ui.batchGlobalBookKeys)
+      if (ui.trainingPlayerId && targetIds.includes(ui.trainingPlayerId)) {
+        ui.trainingBookIds = trainingBookLoadout(game, ui.trainingPlayerId)
+      }
+      ui.batchGlobalBooksOpen = false
+      const scope = usedSelection ? '已选' : '全队'
+      const extra = res.partialCount > 0 || res.skippedCount > 0
+        ? `（${res.partialCount + res.skippedCount} 名球员按位置/基础池自动跳过不适用技能书）`
+        : ''
+      ui.notice = res.chosenCount === 0
+        ? `已清空${scope} ${res.updatedCount} 名球员的技能书配置。`
+        : `已为${scope} ${res.updatedCount} 名球员统一配置 ${res.chosenCount} 本技能书${extra}。`
+      persist()
+      render()
+      break
+    }
+    case 'batch-global-books-clear': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
+      const players = eligibleBatchPlayers(game)
+      const { targets, usedSelection } = batchGlobalTargets(players, ui.batchPlayerConfigs)
+      const targetIds = targets.map((p) => p.id)
+      const res = applyBatchTrainingBooks(game, targetIds, [])
+      if (ui.trainingPlayerId && targetIds.includes(ui.trainingPlayerId)) {
+        ui.trainingBookIds = []
+      }
+      ui.notice = `已清空${usedSelection ? '已选' : '全队'} ${res.updatedCount} 名球员的技能书配置。`
+      persist()
+      render()
+      break
+    }
+    case 'batch-global-books-preset': {
+      if (sharedActionUnavailable()) { showNotice('联机连接已断开，请先重新连接服务器。'); break }
+      const presets = trainingBookPresets(game)
+      const presetId = presets.some((p) => p.id === ui.batchGlobalPresetId) ? ui.batchGlobalPresetId : (presets[0]?.id ?? null)
+      if (presetId === null) break
+      const players = eligibleBatchPlayers(game)
+      const { targets, usedSelection } = batchGlobalTargets(players, ui.batchPlayerConfigs)
+      const targetIds = targets.map((p) => p.id)
+      const res = applyBatchTrainingBookPreset(game, targetIds, presetId)
+      if (!res.ok) { showNotice(res.error); break }
+      if (ui.trainingPlayerId && targetIds.includes(ui.trainingPlayerId)) {
+        ui.trainingBookIds = trainingBookLoadout(game, ui.trainingPlayerId)
+      }
+      const notes: string[] = []
+      if (res.missingCount > 0) notes.push(`库存暂缺 ${res.missingCount} 本`)
+      if (res.partialCount + res.skippedCount > 0) notes.push(`${res.partialCount + res.skippedCount} 人自动跳过不适用书`)
+      ui.notice = `已将方案「${res.presetName}」套用到${usedSelection ? '已选' : '全队'} ${res.updatedCount} 名球员${notes.length ? `（${notes.join('，')}）` : ''}。`
+      persist()
       render()
       break
     }
@@ -6831,6 +6932,24 @@ document.addEventListener('change', async (event) => {
       persist()
       render()
     }
+    return
+  }
+  if (target.dataset.batchGlobalPreset !== undefined) {
+    const id = Number(target.value)
+    ui.batchGlobalPresetId = Number.isSafeInteger(id) && id > 0 ? id : null
+    render()
+    return
+  }
+  if (target.dataset.batchGlobalBookToggle !== undefined) {
+    const key = target.dataset.batchGlobalBookToggle
+    const checked = (target as HTMLInputElement).checked
+    const maxBooks = maxTrainingBooks(game)
+    const valid = new Set((game.legendBooks ?? []).map(bookKey))
+    const current = upgradeTrainingBookKeys(game, ui.batchGlobalBookKeys).filter((item) => valid.has(item))
+    ui.batchGlobalBookKeys = checked
+      ? [...new Set([...current, key])].slice(0, maxBooks)
+      : current.filter((item) => item !== key)
+    render()
     return
   }
   if (target.dataset.batchBookToggle !== undefined) {

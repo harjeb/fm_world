@@ -1,7 +1,7 @@
 import type { Player } from '../../game/types.ts'
 import { clubLook, loanBadge, youthBadge } from '../components.ts'
 import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
-import { isYouthTrainee, youthCA } from '../../game/youth.ts'
+import { isPromotedYouthGrowing, isYouthTrainee, youthCA } from '../../game/youth.ts'
 import { youthRatingSummary } from '../stars.ts'
 import { ATTR_GROUPS } from '../../game/data/attributes.ts'
 import { aiTransferOffers } from '../../game/market.ts'
@@ -283,6 +283,9 @@ export function renderDetailOverlay(): string {
     ['当前属性', worn ? cardName(worn) : player.version === 0 ? '原始属性' : '培养过'],
     [owned && !isYouthTrainee(player) ? '动态身价' : '估值', marketValueLabel(player, true)],
   ]
+  if (owned && isPromotedYouthGrowing(player, isOnlineMode() ? serverNow() : Date.now())) {
+    facts.push(['青训成长', '仍按原定潜力每日成长中'])
+  }
   if (player.contract) {
     facts.push(['合同至', `第 ${player.contract.expiresSeason} 赛季`], ['工资 / 轮', player.contract.wage.toLocaleString()])
     if (owned && !isYouthTrainee(player)) {

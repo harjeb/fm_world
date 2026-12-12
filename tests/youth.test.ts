@@ -4,7 +4,7 @@ import { ALL_ATTRIBUTES, type GameState, type MatchRecord, type PlayerMatchStats
 import { DAY_MS, seasonEndAt } from '../src/game/calendar.ts'
 import { attrLimit, MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../src/game/scale.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
-import { ensureYouth, growYouthAttributes, pendingYouthDowntimeCompensation, recordYouthMatch, repairLegacyYouthAttributes, scaleYouthAttributes, settleYouth, shiftYouthClock, validYouthPlan, YOUTH_DOWNTIME_COMPENSATION, YOUTH_DOWNTIME_COMPENSATION_ID, S4_YOUTH_COMPENSATION_ID, YOUTH_INTAKE_SIZE, YOUTH_TIERS, YOUTH_WEEK_MS, youthCA, youthDailyRoll, youthMatchFactor, youthPerformanceBonus, youthPlayer, youthView } from '../src/game/youth.ts'
+import { ensureYouth, growYouthAttributes, pendingYouthDowntimeCompensation, publicYouthOrigin, recordYouthMatch, recoverLegacyPromotedYouthDevelopment, repairLegacyYouthAttributes, scaleYouthAttributes, settleAIYouthGrowth, settleYouth, shiftYouthClock, validYouthPlan, YOUTH_DOWNTIME_COMPENSATION, YOUTH_DOWNTIME_COMPENSATION_ID, S4_YOUTH_COMPENSATION_ID, YOUTH_INTAKE_SIZE, YOUTH_TIERS, YOUTH_WEEK_MS, youthCA, youthDailyRoll, youthMatchFactor, youthPerformanceBonus, youthPlayer, youthView } from '../src/game/youth.ts'
 import { youthStars } from '../src/game/youth-rating.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { startTraining } from '../src/game/actions.ts'
@@ -13,6 +13,9 @@ import { listPlayer, releasePlayer, SQUAD_LIMIT } from '../src/game/market.ts'
 import { caOf } from '../src/game/ca.ts'
 import { upgradeNames } from '../src/game/names.ts'
 import { youthGuidanceIssue } from '../src/game/youth-guidance.ts'
+import { joinAIClub } from '../src/game/transfers.ts'
+import { offerLoanOutToAI } from '../src/game/transfer-contracts-loans.ts'
+import { releaseDepthSurplus, runAIClubs } from '../src/game/ai-club.ts'
 
 const NOW = Date.UTC(2026, 10, 18, 1)
 let base: GameState
@@ -647,8 +650,10 @@ describe('每日成长、设施、方案与比赛', () => {
 })
 
 describe('征召、提拔、保护与服务器权威', () => {
-  it('征召保留成长，返回不重置体能伤停，提拔定型并开放培养', () => {
+  it('征召保留成长，返回不重置体能伤停，提前提拔保留原定基础 CA 目标并继续成长，同时开放培养', () => {
     const game = fixture(), member = game.youth!.members[1], id = member.player.id
+    const originalCeiling = member.ceiling
+    const originalEndsAt = member.endsAt
     const rosterSize = game.roster.length
     expect(applyYouthAction(game, { action: 'call_up', playerId: id }, NOW).ok).toBe(true)
     const player = game.roster.find(p => p.id === id)!
@@ -667,13 +672,212 @@ describe('征召、提拔、保护与服务器权威', () => {
     expect(youthCA(youthPlayer(game, member))).toBeGreaterThan(member.initialCa)
     expect(applyYouthAction(game, { action: 'promote', playerId: id }, NOW + DAY_MS).ok).toBe(true)
     expect(game.youth!.members.some(m => m.player.id === id)).toBe(false)
-    const baseCa = youthCA(player)
+    expect(player.youthOrigin?.development).toMatchObject({
+      targetCa: originalCeiling,
+      endsAt: originalEndsAt,
+    })
+    const baseCaAtPromote = youthCA(player)
+    expect(player.pa).toBeGreaterThan(originalCeiling * 2) // pa 是 1500 标尺，远高于青训基础上限
     settleYouth(game, NOW + 4 * DAY_MS)
-    expect(youthCA(player)).toBe(baseCa)
+    expect(youthCA(player)).toBeGreaterThan(baseCaAtPromote)
+    expect(youthCA(player)).toBeLessThanOrEqual(originalCeiling + 1e-6)
+    expect(player.attrs).toEqual(player.baseAttrs)
+    settleYouth(game, originalEndsAt + 10 * DAY_MS)
+    const graduatedCa = youthCA(player)
+    expect(graduatedCa).toBeLessThanOrEqual(originalCeiling + 1e-6)
+    settleYouth(game, originalEndsAt + 20 * DAY_MS)
+    expect(youthCA(player)).toBeCloseTo(graduatedCa, 8)
     expect(player.youthOrigin?.promotedAt).toBe(NOW + DAY_MS)
     expect(player.youthOrigin?.transferAfter).toBe(NOW + DAY_MS + YOUTH_WEEK_MS)
     expect(startTraining(game, id, 123, [], 0, false).ok).toBe(true)
     expect(game.training[id].candidate.baseAttrs).toEqual(player.baseAttrs)
+  })
+
+  it('已装备培养卡的提前提拔青训：基础属性继续成长、不倒扣或突破卡上限，后续培养从新基础起步', () => {
+    const game = fixture()
+    const member = game.youth!.members[2]
+    const id = member.player.id
+    const originalCeiling = member.ceiling
+    member.endsAt = NOW + 10 * DAY_MS
+    expect(applyYouthAction(game, { action: 'promote', playerId: id }, NOW).ok).toBe(true)
+    const player = game.roster.find(p => p.id === id)!
+    const trainedAttrs = { ...player.baseAttrs }
+    trainedAttrs.speed = Math.min(player.ceilings.speed, 1180)
+    trainedAttrs.passing = Math.min(player.ceilings.passing, 1150)
+    player.equippedCardId = 'card-early-promo'
+    player.version = 1
+    player.attrs = { ...trainedAttrs }
+    game.cards = [...(game.cards ?? []), {
+      id: 'card-early-promo',
+      playerId: id,
+      playerName: player.name,
+      serial: 1,
+      routeId: null,
+      createdAt: NOW,
+      attrs: { ...trainedAttrs },
+      positions: { ...player.positions },
+      personality: { ...player.personality },
+      skills: [],
+      version: 1,
+    }]
+
+    const baseBefore = youthCA(player)
+    settleYouth(game, NOW + 6 * DAY_MS)
+    expect(youthCA(player)).toBeGreaterThan(baseBefore)
+    expect(youthCA(player)).toBeLessThanOrEqual(originalCeiling + 1e-6)
+    // 现有已装备球员卡保持原样，不因基础成长倒扣也不突破个人上限
+    expect(player.attrs).toEqual(trainedAttrs)
+    expect(game.cards!.find(c => c.id === 'card-early-promo')!.attrs).toEqual(trainedAttrs)
+    // 重新开练时从已成长的新 baseAttrs 起步
+    expect(startTraining(game, id, 456, [], 0, false).ok).toBe(true)
+    expect(youthCA(game.training[id].candidate)).toBeCloseTo(youthCA(player), 6)
+  })
+
+  it('旧存档已提拔青训（丢失青训营记录）可按原始种子准确找回原定目标并补齐成长，绝不用 1500 标尺 player.pa', () => {
+    const game = fixture()
+    // 1. 初始 6 人中的球员在旧版本中提前提拔：删除 development 模拟旧存档
+    const member = game.youth!.members[3]
+    const expectedCeiling = member.ceiling
+    const expectedEndsAt = member.endsAt
+    const expectedSpeed = member.speed
+    const id = member.player.id
+    expect(applyYouthAction(game, { action: 'promote', playerId: id }, NOW).ok).toBe(true)
+    const promoted = game.roster.find(p => p.id === id)!
+    const caBefore = youthCA(promoted)
+    expect(promoted.pa).toBeGreaterThan(expectedCeiling + 150)
+    delete promoted.youthOrigin!.development
+
+    // 2. 再测一次每周期招募并刷新后的旧档恢复
+    settleYouth(game, NOW + YOUTH_WEEK_MS)
+    game.youthRefreshTickets = 1
+    expect(applyYouthAction(game, { action: 'refresh_intake' }, NOW + YOUTH_WEEK_MS).ok).toBe(true)
+    const refreshedCand = game.youth!.intake.candidates[0]
+    const refreshedCeiling = refreshedCand.ceiling
+    expect(applyYouthAction(game, { action: 'sign', playerId: refreshedCand.player.id }, NOW + YOUTH_WEEK_MS).ok).toBe(true)
+    expect(applyYouthAction(game, { action: 'promote', playerId: refreshedCand.player.id }, NOW + YOUTH_WEEK_MS).ok).toBe(true)
+    const refreshedPromoted = game.roster.find(p => p.id === refreshedCand.player.id)!
+    delete refreshedPromoted.youthOrigin!.development
+
+    // 3. 再测 S4 补偿青训旧档恢复（原定目标 268）
+    const s4Game = fixture()
+    s4Game.shared = true
+    s4Game.season.index = 4
+    settleYouth(s4Game, NOW)
+    const s4Cand = s4Game.youth!.intake.candidates.find(c => c.compensationId === S4_YOUTH_COMPENSATION_ID)!
+    expect(applyYouthAction(s4Game, { action: 'sign', playerId: s4Cand.player.id }, NOW).ok).toBe(true)
+    expect(applyYouthAction(s4Game, { action: 'promote', playerId: s4Cand.player.id }, NOW).ok).toBe(true)
+    const s4Promoted = s4Game.roster.find(p => p.id === s4Cand.player.id)!
+    delete s4Promoted.youthOrigin!.development
+    expect(recoverLegacyPromotedYouthDevelopment(s4Promoted, [s4Game], { season: s4Game.season, seed: s4Game.seed, now: NOW })).toBe(true)
+    expect(s4Promoted.youthOrigin!.development?.targetCa).toBe(268)
+
+    // 触发结算：准确恢复原定目标（精确到小数）、补齐错过天数的成长且绝不超过 targetCa
+    settleYouth(game, expectedEndsAt + DAY_MS)
+    expect(promoted.youthOrigin!.development?.targetCa).toBeCloseTo(expectedCeiling, 8)
+    expect(promoted.youthOrigin!.development?.speed).toBeCloseTo(expectedSpeed, 8)
+    expect(promoted.youthOrigin!.development?.endsAt).toBe(expectedEndsAt)
+    expect(youthCA(promoted)).toBeGreaterThan(caBefore)
+    expect(youthCA(promoted)).toBeLessThanOrEqual(expectedCeiling + 1e-6)
+    expect(youthCA(promoted)).toBeLessThan(300) // 绝不会被 player.pa (~1200) 拉爆
+    expect(refreshedPromoted.youthOrigin!.development?.targetCa).toBeCloseTo(refreshedCeiling, 8)
+    expect(youthCA(refreshedPromoted)).toBeLessThanOrEqual(refreshedCeiling + 1e-6)
+    // 对外公开视图不暴露内部 development 数值
+    expect(publicYouthOrigin(promoted.youthOrigin)).not.toHaveProperty('development')
+
+    // 4. 找不到原始账号的孤儿旧档：绝不用 player.pa，仅保守给 190 最低毕业线；>=190 的不再虚增
+    const orphanEarly = structuredClone(promoted)
+    orphanEarly.id = 'academy-99999999-initial-0-zzzz'
+    scaleYouthAttributes(orphanEarly, 110)
+    orphanEarly.age = 16
+    orphanEarly.pa = 1250
+    orphanEarly.youthOrigin = { club: '已注销球队', enrolledAt: NOW, promotedAt: NOW, transferAfter: NOW + YOUTH_WEEK_MS }
+    expect(recoverLegacyPromotedYouthDevelopment(orphanEarly, [game], { season: game.season, seed: game.seed, now: NOW })).toBe(true)
+    expect(orphanEarly.youthOrigin.development?.targetCa).toBe(YOUTH_TIERS.ordinary.min)
+
+    const orphanGraduated = structuredClone(orphanEarly)
+    scaleYouthAttributes(orphanGraduated, 205)
+    delete orphanGraduated.youthOrigin!.development
+    expect(recoverLegacyPromotedYouthDevelopment(orphanGraduated, [game], { season: game.season, seed: game.seed, now: NOW })).toBe(true)
+    expect(orphanGraduated.youthOrigin!.development?.targetCa).toBeCloseTo(205, 5)
+    expect(orphanGraduated.youthOrigin!.development?.endsAt).toBe(NOW)
+  })
+
+  it('AI 买下或租入的提前提拔青训（含 signings 与已练卡共存）能持续按原定目标成长，且不会被冗员清理误裁', () => {
+    const game = fixture()
+    const member = game.youth!.members[4]
+    const originalCeiling = member.ceiling
+    const id = member.player.id
+    member.endsAt = NOW + 14 * DAY_MS
+    expect(applyYouthAction(game, { action: 'promote', playerId: id }, NOW).ok).toBe(true)
+    const promoted = game.roster.find(p => p.id === id)!
+    const baseAtSale = youthCA(promoted)
+
+    // 卖给同区 AI 俱乐部
+    const buyerTeam = game.aiTeams[0]
+    const buyerClub = game.world!.clubs.find(c => c.id === buyerTeam.id)!
+    const buyerState = game.aiClubs![buyerTeam.id]!
+    buyerState.economy.academy = 20
+    buyerTeam.players = buyerTeam.players.slice(0, 22)
+    game.roster = game.roster.filter(p => p.id !== id)
+    joinAIClub(
+      { id: buyerClub.id, name: buyerClub.name, tier: buyerClub.tier, team: buyerTeam, state: buyerState },
+      promoted,
+      50_000,
+      game.season.index,
+      game.world,
+    )
+
+    // 验证 AI 不会因当前基础 CA 低就把高潜力新援当最弱冗员裁掉
+    buyerTeam.players = [...buyerTeam.players]
+    const aiOwned = buyerTeam.players.find(p => p.id === id)!
+    expect(aiOwned.youthOrigin?.development?.targetCa).toBeCloseTo(originalCeiling, 8)
+
+    // 时间推进 5 天：AI 买下的青训通过 settleYouth / runAIClubs 正常成长，且 signings 账本同步更新
+    settleYouth(game, NOW + 5 * DAY_MS)
+    const caAfter5d = youthCA(aiOwned)
+    expect(caAfter5d).toBeGreaterThan(baseAtSale)
+    expect(caAfter5d).toBeLessThanOrEqual(originalCeiling + 1e-6)
+    expect(caOf(aiOwned.attrs, aiOwned.positions.GK > 0)).toBeCloseTo(caAfter5d, 5)
+    const signingCopy = buyerState.signings.find(s => s.id === id)!
+    expect(youthCA(signingCopy)).toBeCloseTo(caAfter5d, 5)
+
+    // AI 随后练出一张强卡装备在身上：继续推进时间时基础 CA 照样成长，但不覆盖 AI 已练好的强卡
+    aiOwned.attrs = { ...aiOwned.baseAttrs, speed: 1100, dribbling: 1100, passing: 1050 }
+    const trainedCa = caOf(aiOwned.attrs, aiOwned.positions.GK > 0)
+    runAIClubs(game, 2, NOW + 10 * DAY_MS)
+    expect(youthCA(aiOwned)).toBeGreaterThan(caAfter5d)
+    expect(youthCA(aiOwned)).toBeLessThanOrEqual(originalCeiling + 1e-6)
+    expect(caOf(aiOwned.attrs, aiOwned.positions.GK > 0)).toBeGreaterThanOrEqual(trainedCa - 1)
+
+    // 离线时钟快进也会同步推进 AI 队内已提拔青训的时间锚点
+    const beforeShiftEnds = aiOwned.youthOrigin!.development!.endsAt
+    shiftYouthClock(game, DAY_MS)
+    expect(aiOwned.youthOrigin!.development!.endsAt).toBe(beforeShiftEnds - DAY_MS)
+
+    // 外租给 AI 俱乐部的提拔青训同样会在 AI 队内继续成长
+    const loanMember = game.youth!.members[0]
+    const loanId = loanMember.player.id
+    const loanCeiling = loanMember.ceiling
+    loanMember.endsAt = NOW + 20 * DAY_MS
+    expect(applyYouthAction(game, { action: 'promote', playerId: loanId }, NOW).ok).toBe(true)
+    const loanPlayer = game.roster.find(p => p.id === loanId)!
+    loanPlayer.youthOrigin!.transferAfter = NOW - 1
+    const loanBefore = youthCA(loanPlayer)
+    const loanClub = game.aiTeams[1]
+    const loanState = game.aiClubs![loanClub.id]!
+    loanClub.players = loanClub.players.slice(0, 22)
+    const loanOut = offerLoanOutToAI({
+      game,
+      playerId: loanId,
+      clubs: [{ id: loanClub.id, name: loanClub.name, tier: 'division2', team: loanClub, state: loanState }],
+      now: NOW + 10 * DAY_MS,
+    })
+    expect(loanOut.ok).toBe(true)
+    const loanedCopy = loanClub.players.find(p => p.id === loanId)!
+    settleAIYouthGrowth(game, NOW + 16 * DAY_MS)
+    expect(youthCA(loanedCopy)).toBeGreaterThan(loanBefore)
+    expect(youthCA(loanedCopy)).toBeLessThanOrEqual(loanCeiling + 1e-6)
+    expect(releaseDepthSurplus(buyerTeam, buyerState, buyerClub, game.freeStars, game.season.index, 3)?.id).not.toBe(id)
   })
   it('正式提拔后可以立即解约，但一周内仍不能挂牌', () => {
     const previous = fixture(), id = previous.youth!.members[1].player.id

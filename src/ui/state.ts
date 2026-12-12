@@ -172,6 +172,11 @@ export type UIState = {
   /** 球员名单与批量培养共用的技能书配置弹窗。 */
   batchBookPlayerId: string | null
   batchBookTier: SkillTier | 'ALL'
+  /** 批量培养统一配书弹窗状态。 */
+  batchGlobalBooksOpen: boolean
+  batchGlobalBookKeys: string[]
+  batchGlobalBookTier: SkillTier | 'ALL'
+  batchGlobalPresetId: number | null
   trainingBookPresetId: number | null
   trainingBookPresetEditor: { id: number | null; name: string; bookIds: SkillId[]; tier: SkillTier | 'ALL' } | null
   /** 开始前确认终止的全队未完成培养；联机时记录预览版本。 */
@@ -394,6 +399,10 @@ export const ui: UIState = {
   batchRecycleRule: { enabled: false, maxCa: 500 },
   batchBookPlayerId: null,
   batchBookTier: 'ALL',
+  batchGlobalBooksOpen: false,
+  batchGlobalBookKeys: [],
+  batchGlobalBookTier: 'ALL',
+  batchGlobalPresetId: null,
   trainingBookPresetId: null,
   trainingBookPresetEditor: null,
   batchStartConfirm: null,

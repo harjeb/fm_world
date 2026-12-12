@@ -53,6 +53,7 @@ import { aiOfferCommitments } from './ai-transfer-commitments.ts'
 import { simulateAITrainingRound } from './ai-training.ts'
 import { SHOP_BREAKTHROUGH_BOOK_ATTRS, SHOP_BREAKTHROUGH_BOOK_SEASON_CAP, shopCatalog } from './shop.ts'
 import { hasInventoryBookAtOrAbove, storeInventoryBook } from './legend-books.ts'
+import { settleAIYouthGrowth } from './youth.ts'
 import { CEILING_BREAK_GOLD_BONUS, LEGEND_SKILL_IDS } from './data/legend-skills.ts'
 import { PEAK_SKILLS } from './data/peak-skills.ts'
 import { legendValue } from './legend-bonus.ts'
@@ -1881,7 +1882,8 @@ export function recordAISigning(state: AIClubState, player: Player, amount: numb
   delete player.releasedToMarket
   if (state.signings.some((item) => item.id === player.id)) return
   state.economy.balance = Math.max(0, state.economy.balance - amount)
-  state.signings = [...state.signings, player].sort((a, b) => playerCa(b) - playerCa(a)).slice(0, AI_SIGNING_LIMIT)
+  const rankCa = (item: Player) => Math.max(playerCa(item), item.youthOrigin?.development?.targetCa ?? 0)
+  state.signings = [...state.signings, player].sort((a, b) => rankCa(b) - rankCa(a)).slice(0, AI_SIGNING_LIMIT)
 }
 
 /**
@@ -1900,6 +1902,11 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
   if (!depth.missing && !trimForUpgrade) return
   const starters = new Set(team.lineup.starters.map(s => s.playerId))
   const untouchables = aiUntouchableIds(team)
+  const effectiveOriginalCa = (player: Player) => {
+    const dev = player.youthOrigin?.development
+    const growingTarget = dev && dev.settledAt < dev.endsAt ? dev.targetCa : 0
+    return Math.max(originalCa(player), growingTarget)
+  }
   const p = team.players.filter(p =>
     depth.expendable.has(p.id)
     && !untouchables.has(p.id)
@@ -1908,7 +1915,7 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
     && !pool.some(f => f.id === p.id)
     && (!trimForUpgrade || !isRealStar(p)),
   )
-    .sort((a, b) => Number(isRealStar(a)) - Number(isRealStar(b)) || originalCa(a) - originalCa(b) || a.id.localeCompare(b.id))[0]
+    .sort((a, b) => Number(isRealStar(a)) - Number(isRealStar(b)) || effectiveOriginalCa(a) - effectiveOriginalCa(b) || a.id.localeCompare(b.id))[0]
   if (!p) return
   team.players = team.players.filter(x => x.id !== p.id)
   team.starPlayerIds = team.starPlayerIds.filter(id => id !== p.id)
@@ -2008,7 +2015,9 @@ export function runAIClubs(
   onSign?: (club: AITeam, state: AIClubState, player: Player) => void,
 ): void {
   if (!game.world) return
-  advanceAIClubs(game, 1, now ?? Date.now())
+  const at = now ?? Date.now()
+  if (!game.shared) settleAIYouthGrowth(game, at)
+  advanceAIClubs(game, 1, at)
   for (const team of game.aiTeams) {
     const state = game.aiClubs?.[team.id], club = game.world.clubs.find(c => c.id === team.id)
     if (state && club) releaseDepthSurplus(team, state, club, game.freeStars, game.season.index, round)

@@ -161,6 +161,16 @@ export function applyYouthAction(game: GameState, raw: unknown, now = Date.now()
       if (customName !== undefined) rename(customName)
       player.youthOrigin!.promotedAt = now
       player.youthOrigin!.transferAfter = Math.max(player.youthOrigin!.transferAfter, now + YOUTH_WEEK_MS)
+      player.youthOrigin!.development = {
+        targetCa: member.ceiling,
+        initialCa: member.initialCa,
+        speed: member.speed,
+        endsAt: member.endsAt,
+        settledAt: member.settledAt,
+        periods: member.growth.length,
+        plan: { ...member.plan },
+        seed: game.seed,
+      }
       youth.members = youth.members.filter(m => m !== member)
       if (game.satisfaction) ensureSatisfaction(game)
     }
