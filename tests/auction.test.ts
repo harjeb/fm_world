@@ -55,11 +55,11 @@ describe('竞拍规则', () => {
     expect(again).toMatchObject({ ok: false, error: '你已经是最高出价' })
   })
 
-  it('最后 2 分钟内有人跟价，倒计时重新回到 2 分钟；时间还多时不延长', () => {
+  it('最后 10 分钟内有人跟价，倒计时重新回到 10 分钟；时间还多时不延长', () => {
     const { market, a, b, player, value } = setup()
     placeBid(market, a, 'a', player.id, value, 0)
     const original = market.auctions[0].endsAt
-    expect(AUCTION_EXTEND_MS).toBe(2 * 60_000)
+    expect(AUCTION_EXTEND_MS).toBe(10 * 60_000)
     placeBid(market, b, 'b', player.id, minimumBid(player, market.auctions[0]), 1000)
     expect(market.auctions[0].endsAt).toBe(original)
     const late = original - 5000

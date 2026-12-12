@@ -9,11 +9,11 @@ import type { GameState, MarketReport, Player } from './types.ts'
 
 /**
  * S5 联机自由球员市场：
- * - 自由球星采用 60 分钟限时竞拍（最后 2 分钟顺延 2 分钟），取消 2% 跟价手续费并支持代理最高价自动跟价；
+ * - 自由球星采用 60 分钟限时竞拍（最后 10 分钟顺延 10 分钟），取消 2% 跟价手续费并支持代理最高价自动跟价；
  * - 普通自由球员可在无进行中竞拍时按身价底价即时直签入队。
  */
 export const AUCTION_DURATION_MS = 60 * 60_000
-export const AUCTION_EXTEND_MS = 2 * 60_000
+export const AUCTION_EXTEND_MS = 10 * 60_000
 /** S5 起取消 2% 沉没跟价手续费。 */
 export const AUCTION_RAISE_FEE_RATE = 0
 export const AUCTION_RAISE_FEE_MIN = 0
@@ -64,7 +64,7 @@ export function auctionRaiseFee(_amount: number): number {
   return 0
 }
 
-/** 跟价：记下这口价；最后 2 分钟以内跟价，倒计时重新回到 2 分钟；若前领跑者设有代理最高封顶，自动替其跟防。 */
+/** 跟价：记下这口价；最后 10 分钟以内跟价，倒计时重新回到 10 分钟；若前领跑者设有代理最高封顶，自动替其跟防。 */
 function raise(auction: Auction, bid: AuctionBid): void {
   auction.bids.push(bid)
   auction.endsAt = Math.max(auction.endsAt, bid.at + AUCTION_EXTEND_MS)
