@@ -91,6 +91,69 @@ const slotPreferenceSchema = z.object({
   gkSweepHigh: preferenceLevelSchema.optional().describe('高位站位（-2 贴近门线 ~ +2 禁区前沿，门将，职责专属：gk_sweeper）'),
 })
 
+const setPiecePenaltyPlanSchema = z.object({
+  takerId: z.string().min(1).optional().describe('常规点球主罚人球员 ID；省略由系统自动选定'),
+  shootoutOrder: z.array(z.string().min(1)).max(5).describe('点球大战顺位球员 ID 数组（最多 5 人，其余轮次自动补全）'),
+})
+
+const setPiecePlanSchema = z.object({
+  corners: z.object({
+    takerId: z.string().min(1).optional().describe('角球主罚人球员 ID'),
+    delivery: z.enum(['auto', 'near_post', 'far_post', 'penalty_spot', 'short']).describe('角球落点/配合偏好'),
+  }).optional(),
+  freeKicks: z.object({
+    directTakerId: z.string().min(1).optional().describe('直接任意球主罚人球员 ID'),
+    deliveryTakerId: z.string().min(1).optional().describe('任意球传中/快发主罚人球员 ID'),
+    preference: z.enum(['auto', 'shoot', 'cross', 'pass']).describe('任意球处理倾向'),
+    crossTarget: z.enum(['auto', 'near_post', 'far_post', 'penalty_spot']).describe('任意球传中落点偏好'),
+  }).optional(),
+  penalties: setPiecePenaltyPlanSchema.optional(),
+})
+
+const routineSlotSchema = z.object({
+  slotId: z.string().min(1).max(64),
+  group: z.enum(['aerial', 'finisher', 'creator', 'cover', 'zone', 'man', 'post', 'wall', 'outlet', 'counter']),
+  instruction: z.string().min(1),
+  fallbackInstruction: z.string().min(1).optional(),
+  candidateIds: z.array(z.string().min(1)).max(12),
+  priority: z.number().int(),
+})
+
+const routineDeploymentSchema = z.object({
+  takerOrder: z.array(z.string().min(1)).max(12).describe('主罚人顺位列表（按优先级从高到低）'),
+  delivery: z.enum(['auto', 'inswing', 'outswing', 'short', 'shot']).describe('传球/主罚方式（shot 仅射门范围任意球 shooting_fk 可用）'),
+  target: z.enum(['auto', 'near', 'far', 'central']).describe('落点区域（near 近门柱 / far 远门柱 / central 中路罚点）'),
+  slots: z.array(routineSlotSchema).max(12).describe('逐人职责槽位列表（见 get_state.setPieceCatalog）'),
+})
+
+const setPieceRoutinesSchema = z.object({
+  version: z.literal(2),
+  routines: z.array(z.object({
+    id: z.string().min(1).max(64),
+    name: z.string().min(1).max(32),
+    kind: z.enum(['corner', 'wide_fk', 'deep_fk', 'shooting_fk']),
+    phase: z.enum(['attack', 'defend']),
+    sides: z.object({
+      left: routineDeploymentSchema,
+      right: routineDeploymentSchema,
+    }),
+  })).min(1).max(40),
+  active: z.record(z.string(), z.string()).describe('`${kind}:${phase}:${side}` → 启用方案 id 映射'),
+  penalties: setPiecePenaltyPlanSchema.optional(),
+})
+
+const styleImprintIdSchema = z.enum([
+  'seal-angle', 'claim-cross', 'quick-release',
+  'box-wall', 'chase-behind', 'clear-the-air',
+  'touchline-lock', 'overlap-outside', 'byline-cutback',
+  'half-turn', 'one-touch-link', 'second-contact',
+  'final-through', 'blindside-arrival', 'drop-and-release',
+  'inside-strong-foot', 'touchline-carry', 'early-far-cross',
+  'box-rebound', 'near-post-run', 'layoff-wall',
+])
+
+const nationalTemplateIdSchema = z.enum(['bra', 'ita', 'chn', 'esp', 'por', 'arg', 'eng', 'ger'])
+
 const lineupInputSchema = z.object({
   formationId: formationIdSchema,
   starters: z.array(z.object({ slotId: z.string(), playerId: z.string(), role: z.string().optional() })).describe('11 名首发；role 可省略，服务器会选该位置默认职责'),
@@ -104,6 +167,8 @@ const lineupInputSchema = z.object({
   customPositions: z.record(z.string(), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })).nullable().optional().describe('可选槽位自定义坐标映射；null 清空'),
   slotPositions: z.record(z.string(), pitchPositionSchema).nullable().optional().describe('可选槽位边界手动切换的实况位置映射（须在对应坐标的合法过渡带内）；null 清空'),
   slotPreferences: z.record(z.string(), slotPreferenceSchema).nullable().optional().describe('可选首发槽位 5 档行动偏好映射（-2 ~ +2 绝对档位；省略的项按该槽位职责的默认习惯，0 表示普通）。只有该职责生效的项会影响比赛：通用 5 项按位置组（中卫/边后卫/边路/中场/前锋/门将），另有 1–2 项职责专属；职责有硬约束时会被裁剪（如拖后中卫不能前插）。null 清空'),
+  setPiecePlan: setPiecePlanSchema.nullable().optional().describe('可选简化定位球配置（角球/任意球/点球主罚与落点偏好；未同时传 setPieceRoutines 时自动同步到 v2 定位球方案）；null 清空'),
+  setPieceRoutines: setPieceRoutinesSchema.nullable().optional().describe('可选定位球战术 v2 完整方案（角球/边路/深位/射门范围任意球攻防左右侧、主罚顺位、逐人职责与点球顺位，详见 state.setPieceCatalog）；null 恢复默认'),
   autoShout: z.boolean().optional().describe('可选：是否开启赛前自动情绪喊话兜底（离线或未观赛时由助教按局势自动喊话）'),
 })
 
@@ -190,11 +255,36 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     })
   }
 
-  register('get_state', '读取游戏状态', '读取当前俱乐部、阵容、球员属性、训练进度、赛程、积分榜与进行中比赛。每次决策前先调用。', {}, () => read('/api/agent/state'))
+  register('get_state', '读取游戏状态', '读取当前俱乐部、阵容、球员属性/风格烙印/满意度摘要、定位球目录与当前方案（setPieceCatalog / lineupAnalysis.setPieceRoutines）、训练与技能书方案、赛程与 S5 球场环境排期（season.environmentPlan）、积分榜与进行中比赛。每次决策前先调用。', {}, () => read('/api/agent/state'))
 
-  register('get_player', '查看球员详情', '按 playerId 读取一名本队球员的可见属性、位置、培养历史、体力、精力，以及运动科学实验室按当前等级解锁的主/隐藏属性上限评估（analyticsCeilings）。', {
+  register('get_player', '查看球员详情', '按 playerId 读取一名本队球员的可见属性、位置、风格烙印与可选路线（styleImprint / eligibleStyleImprints）、满意度与可沟通信件（satisfactionDetail）、培养历史、体力、精力，以及运动科学实验室按当前等级解锁的主/隐藏属性上限评估（analyticsCeilings）。', {
     playerId: z.string().describe('球员 ID，来自 get_state 的 roster'),
   }, (args) => action('get_player', args))
+
+  register('select_style_imprint', '选择或更换球员风格烙印（S5）', '第 5 赛季起为本队正式球员选定 21 条实战风格烙印之一（对应位置熟练度须 ≥ 85，可用列表见 get_state.roster[].eligibleStyleImprints 与 get_state.styleImprints）。通过正式联赛/杯赛累积 XP（80 升金、240 满级彩）。注意：更换路线会将原烙印经验与金/彩进度清 0；赛前锁阵、比赛进行中或联机存在未结算正式赛时不可更换。', {
+    playerId: z.string().min(1).describe('本队正式球员 ID'),
+    imprintId: styleImprintIdSchema.describe('21 条风格烙印 ID 之一，见 get_state.styleImprints'),
+  }, (args) => action('select_style_imprint', args))
+
+  register('set_set_pieces', '配置定位球战术与套路（v2 方案 / 简化配置 / 点球顺位）', '单独保存定位球配置（不改首发/替补/阵型；开赛前 30 分钟锁阵后不可改）。支持传入完整 v2 方案 setPieceRoutines（含角球/边路/深位/射门范围任意球攻防左右侧、主罚顺位与逐人职责，见 get_state.setPieceCatalog）、简化配置 setPiecePlan（自动同步到 v2）、仅调整 penalties 点球主罚与点球大战 5 人顺位，或传 reset=true 恢复默认。', {
+    setPieceRoutines: setPieceRoutinesSchema.nullable().optional().describe('定位球战术 v2 完整配置；null 按 setPiecePlan 重置'),
+    setPiecePlan: setPiecePlanSchema.nullable().optional().describe('简化定位球配置（未传 setPieceRoutines 时自动迁移生效）；null 清空'),
+    penalties: setPiecePenaltyPlanSchema.nullable().optional().describe('快捷设置常规点球主罚人与点球大战顺位（最多 5 人）；null 清空'),
+    reset: z.boolean().optional().describe('传 true 一键恢复全部默认定位球方案'),
+  }, (args) => action('set_set_pieces', args))
+
+  register('get_player_satisfaction', '查看球员满意度详情与可沟通选项', '读取一名本队球员完整的满意度状态（分数/档位/四维因子/承诺/转会申请）及每个未解决关切（concerns）当前可用的对话选项（optionsByConcern）。', {
+    playerId: z.string().min(1).describe('本队球员 ID'),
+  }, (args) => action('get_player_satisfaction', args))
+
+  register('resolve_satisfaction_dialogue', '与球员进行满意度对话沟通', '针对球员当前关切（先调用 get_player_satisfaction 查看 optionsByConcern）提交沟通回应：explain 耐心解释 / promise-playing-time 承诺出场时间 / promise-release 承诺合理标价放人（需 askingPrice） / renew 立即续约安抚 / lower-role 协商下调队内定位（需 newRole） / hard-reject 强硬拒绝。', {
+    playerId: z.string().min(1).describe('本队球员 ID'),
+    choice: z.enum(['explain', 'promise-playing-time', 'promise-release', 'renew', 'lower-role', 'hard-reject']),
+    concernId: z.string().min(1).optional().describe('指定关切 ID，来自 get_player_satisfaction.state.concerns[].id；省略默认当前首要关切'),
+    askingPrice: z.number().int().positive().safe().optional().describe('choice=promise-release 时的放人标价'),
+    newRole: z.enum(['star', 'first-team', 'rotation', 'prospect']).optional().describe('choice=lower-role 时的目标队内定位'),
+    membershipId: z.string().min(1).optional().describe('可选效力期校验键，防止跨效力期误操作'),
+  }, (args) => action('resolve_satisfaction_dialogue', args))
 
   register('upgrade_facility', '升级设施', '可升级的设施以当前俱乐部状态中的 economy.facilities 为准。第 2 赛季起优先消耗董事会本季「独立设施预算」，不足或用完时自动使用俱乐部余额补足。', {
     facilityId: z.enum(['stadium', 'academy', 'medical', 'shop', 'sponsor', 'psychology', 'tactics', 'analytics', 'weather']),
@@ -381,7 +471,7 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     formationId: formationIdSchema.optional().describe('不填则沿用当前阵型'),
   }, (args) => action('auto_lineup', args))
 
-  register('set_lineup', '提交阵容', '提交完整首发、替补和战术。首发必须 11 人并占满阵型的位置，替补最多 7 人；任何球员都能踢任何位置，没学过的位置属性按 60% 发挥。', {
+  register('set_lineup', '提交阵容', '提交完整首发、替补、战术与可选定位球配置（setPieceRoutines / setPiecePlan）。首发必须 11 人并占满阵型的位置，替补最多 7 人；任何球员都能踢任何位置，没学过的位置属性按 60% 发挥。', {
     lineup: lineupInputSchema,
     autoSubs: autoSubsSchema.optional().describe('可同时提交与新阵容匹配的自动换人计划'),
   }, (args) => action('set_lineup', args))
@@ -420,6 +510,27 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     playerId: z.string(),
     bookKeys: z.array(z.string()).max(5),
   }, (args) => action('set_training_books', args))
+
+  register('save_training_book_preset', '保存或修改技能书方案', '将 1–5 本库存技能书保存为命名方案（最多 100 套，见 get_state.trainingBookPresets），供单人或批量培养一键套用；传入 id 时覆盖该方案，省略 id 时新建。', {
+    id: z.number().int().min(1).max(100).nullable().optional().describe('已有方案 ID；省略或 null 表示新建'),
+    name: z.string().min(1).max(30).describe('方案名称（1–30 字，不重名）'),
+    bookIds: z.array(z.string().min(1)).min(1).max(5).describe('技能书 skillId 数组（如 ["lg_drill_master", "lg_vision_master"]）'),
+  }, (args) => action('save_training_book_preset', args))
+
+  register('delete_training_book_preset', '删除技能书方案', '删除指定 ID 的技能书方案（来自 get_state.trainingBookPresets[].id）。', {
+    id: z.number().int().min(1).max(100),
+  }, (args) => action('delete_training_book_preset', args))
+
+  register('apply_training_book_preset', '为单名球员套用技能书方案', '将指定技能书方案整套应用到一名正式球员（要求方案内全部技能书对该球员位置与基础池均合法）。', {
+    playerId: z.string().min(1),
+    presetId: z.number().int().min(1).max(100),
+  }, (args) => action('apply_training_book_preset', args))
+
+  register('set_batch_training_books', '一键批量配置或清空多名球员技能书', '为指定 playerIds（省略则为全队可培养正式球员）统一装备一组技能书（bookKeys，传空数组 [] 清空）或一键套用技能书方案（presetId）；按每名球员的门将/外场位置与基础池自动跳过不适用的技能书，不阻断整批配置。', {
+    playerIds: z.array(z.string().min(1)).optional().describe('目标球员 ID 数组；省略则作用于全队可培养正式球员'),
+    bookKeys: z.array(z.string()).max(5).optional().describe('统一装备的技能书 key 数组（来自 get_state.legendBooks[].key），[] 表示清空'),
+    presetId: z.number().int().min(1).max(100).optional().describe('可选：直接按已有技能书方案 ID 批量套用（与 bookKeys 二选一）'),
+  }, (args) => action('set_batch_training_books', args))
 
   register('buy_shop_book', '商店兑换金色技能书', '消耗商店点数购买当季上架的一本金色技能书（8 外场 + 2 门将 + 2 辅助共 12 本，每赛季轮换；skillId 来自 get_state.shop.catalog）。买后永久进入 legendBooks。', {
     skillId: z.string().min(1),
@@ -474,21 +585,32 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
     z.object({ action: z.literal('draft_sim_round') }),
     z.object({ action: z.literal('draft_live_start') }),
     z.object({ action: z.literal('draft_claim_reward'), bookId: z.string().min(1).optional() }),
+    z.object({ action: z.literal('classic_claim_reward'), seasonIndex: z.number().int().min(5).optional().describe('要领奖的经典国家队杯赛季号；省略默认当前赛季') }),
     z.object({ action: z.literal('start_stage'), mode: z.literal('penalty'), stage: z.number().int().min(1).max(9), playerId: z.string().min(1) }),
     z.object({ action: z.literal('clear_stage'), mode: z.literal('penalty'), stage: z.number().int().min(1).max(9), playerId: z.string().min(1) }),
     z.object({ action: z.literal('claim_book'), mode: z.literal('penalty'), bookId: z.string().min(1).optional() }),
   ])
 
-  register('season_event_action', '参与赛季活动（S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S4 开放「星秀轮抽杯」：draft_start 开局 → draft_pick 选卡 → draft_lineup 调阵 → draft_sim_round 或 draft_live_start 踢 4 轮瑞士轮 → draft_claim_reward 领奖；draft_live_start 开赛后可用 advance_match / play_match 结算。', {
+  register('season_event_action', '参与赛季活动（S5 经典杯领奖 / S4 星秀轮抽杯 / S3 十二码之夜）', '读取 get_state.seasonEvents 后操作赛季活动。S5 经典国家队杯报名与调阵请使用 get_classic_cup / classic_cup_action，完赛后用本工具 action="classic_claim_reward" 领取对应名次奖励（支持 S6+ 补领历史未领奖励）。S4 开放「星秀轮抽杯」：draft_start → draft_pick → draft_lineup → draft_sim_round / draft_live_start → draft_claim_reward。', {
     event: seasonEventSchema,
   }, (args) => action('season_event_action', args))
+
+  register('get_classic_cup', '查看 S5 02 经典国家队杯状态', '读取当前赛季 02 经典国家队杯的报名窗口、每轮开球时间与固定球场环境（environments）、己方已选国家队阵容/体能/伤停（own）、分桌小组积分榜（standings）、淘汰赛赛程（table）及下场对手公开阵容（opponent）。', {}, () => action('get_classic_cup'))
+
+  register('classic_cup_action', '报名或调整 S5 02 经典国家队杯阵容', '参与 S5+ 02 经典国家队杯：cupAction="enroll" 选择 8 支国家队之一（bra/ita/chn/esp/por/arg/eng/ger）报名或截止前换队；cupAction="lineup" 在开赛前 30 分钟锁阵前提交该国家队的独立阵容与自动换人（支持战术风格、十二项指令、比赛计划、备选战术、行动偏好与自动喊话；仅单机可传 play_round 推进已到期轮次）。', {
+    cupAction: z.enum(['enroll', 'lineup', 'play_round']).describe('enroll 报名/换队；lineup 提交活动独立阵容与自动换人；play_round 仅单机推进已到期轮次'),
+    templateId: nationalTemplateIdSchema.optional().describe('cupAction=enroll 时必填的国家队模板 ID'),
+    expected: z.number().int().min(0).optional().describe('可选乐观并发版本号（来自 get_classic_cup.own.entry.lineage）；省略自动沿用当前版本'),
+    lineup: lineupInputSchema.optional().describe('cupAction=lineup 时必填的活动独立阵容（球员 ID 来自 get_classic_cup.own.team.players[].id）'),
+    autoSubs: autoSubsSchema.optional().describe('cupAction=lineup 时可选的活动自动换人计划'),
+  }, (args) => action('classic_cup_action', args))
 
   register('claim_achievement', '领取成就奖励', '领取已达成且未领取的成就奖励（含商店点数、金币福利及联赛 5 连胜 +50 / 10 连胜 +100 独立主属性上限加成等；领取上限加成后同步刷新进行中培养上限）。省略 id 或传 all=true 时一键领取全部可领成就。', {
     id: z.string().min(1).optional().describe('成就 ID，来自 get_state.achievements.items[].id；省略时领取全部可领成就'),
     all: z.boolean().optional().describe('传 true 一键领取当前所有已达成且有奖励的未领成就'),
   }, (args) => action('claim_achievement', args))
 
-  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。sign 可免费签入本期候选或 S4 补偿 5 星球员（补偿不占普通签约名额）；refresh_intake 消耗 1 张青训招募刷新券刷新未签候选（保留补偿候选）；rename 可在营（含临时征召）修改球员显示名（最多 8 字）；buy_guidance 消耗商店碎片（或 ticketOnly=true 仅用免费特级指导券）为指定在营球员兑换指导。正式提拔永久停止基础成长；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
+  register('youth_action', '管理青训', '读取 get_state.youth 后操作青训。sign 可免费签入本期候选或 S4 补偿 5 星球员（补偿不占普通签约名额）；refresh_intake 消耗 1 张青训招募刷新券刷新未签候选（保留补偿候选）；rename 可在营（含临时征召）修改球员显示名（最多 8 字）；buy_guidance 消耗商店碎片（或 ticketOnly=true 仅用免费特级指导券）为指定在营球员兑换指导。正式提拔后仍按原定青训基础 CA 目标继续成长至满额（不再占用青训营名额）；release 仅用于仍在营（含临时征召）的学员，不返资源。已正式提拔的一线队球员请用 release_player。', {
     youth: z.object({
       action: z.enum(['plan', 'recruit_position', 'refresh_intake', 'sign', 'call_up', 'return', 'promote', 'release', 'rename', 'buy_guidance']),
       playerId: z.string().optional(),
@@ -651,6 +773,10 @@ export function createFmMcpServer(config: FmMcpConfig): McpServer {
   }, (args) => action('claim_peak_reward', args))
 
   register('get_world', '查看全服世界', '读取全服所有球队（名单、RANK、是否有教练执教、电脑球队设施）以及各分区的积分榜和赛程，和世界页 / 球队详情一致。', {}, () => action('get_world'))
+
+  register('get_world_club', '查看单支全服球队公开详情', '按 clubId 单独读取全服任意一支球队（含其他教练或 AI 球队）的完整公开名单、风格烙印进度、阵型、RANK、AI 设施与成就，比拉取整个 get_world 更轻量。', {
+    clubId: z.string().min(1).describe('球队 ID，来自 get_world 的 clubs[].id 或赛程中的 homeId/awayId'),
+  }, (args) => action('get_world_club', args))
 
   register('get_chat', '读取全服聊天', '读取最新最多 50 条全服聊天，含教练、俱乐部、文字、时间及可选的分享卡片、@ 提及和小助手跳转链接。', {}, () => action('get_chat'))
 

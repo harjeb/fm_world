@@ -30,11 +30,66 @@ import {
 import { autoOptimizeFfpCards, executeFfpComplianceReset, payFfpTaxArrears, previewGameFfp, registrationAdjustmentWindow, setFfpRegistration } from '../src/game/ffp.ts'
 import { playerTransferStatusOf, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
 import { ensureTransferLedger } from '../src/game/transfer-negotiation.ts'
-import { worldWageBill } from '../src/game/world.ts'
+import { buildOwnerlessTeams, worldWageBill } from '../src/game/world.ts'
 import { isPlayerAutoRenew, previewContractRenewal, setPlayerAutoRenew } from '../src/game/wages.ts'
 import { isRetiringThisSeason } from '../src/game/retirement.ts'
 import { detailedPositionForSlot, effectiveSlotPosition, isDetailedPosition, normalizePitchPosition, readDetailedPositions, slotPositionValue } from '../src/game/detailed-positions.ts'
 import { cloneSlotPreferencesMap, validateLineupSlotPreferences } from '../src/game/action-preferences.ts'
+import {
+  STYLE_IMPRINT_ACTION_HINTS,
+  STYLE_IMPRINT_EFFECT_HINTS,
+  STYLE_IMPRINT_GOLD_XP,
+  STYLE_IMPRINT_GROUPS,
+  STYLE_IMPRINT_MAX_XP,
+  STYLE_IMPRINT_SEASON,
+  canChooseStyleImprint,
+  readStyleImprint,
+  selectStyleImprint,
+  styleImprintRoute,
+  styleImprintTier,
+  type StyleImprintId,
+} from '../src/game/style-imprint.ts'
+import {
+  CORNER_DELIVERY_CHOICES,
+  FREE_KICK_PREFERENCE_CHOICES,
+  FREE_KICK_TARGET_CHOICES,
+  MAX_SHOOTOUT_ORDER,
+  sanitizeSetPiecePlan,
+} from '../src/game/pes/set-piece-plan.ts'
+import {
+  ATTACK_FALLBACK_INSTRUCTIONS,
+  ATTACK_INSTRUCTION_LABELS,
+  ATTACK_INSTRUCTIONS,
+  DEFENSE_FALLBACK_INSTRUCTIONS,
+  DEFENSE_INSTRUCTION_LABELS,
+  DEFENSE_INSTRUCTIONS,
+  MAX_ROUTINES_PER_CONTEXT,
+  MAX_ROUTINE_CANDIDATES,
+  MAX_ROUTINE_SLOTS,
+  ROUTINE_GROUP_LABELS,
+  ROUTINE_KIND_LABELS,
+  SET_PIECE_ROUTINES_VERSION,
+  defaultSetPieceRoutines,
+  migrateSetPiecePlan,
+  routinesForLineup,
+  validateSetPieceRoutinesStrict,
+  type SetPieceRoutines,
+} from '../src/game/set-piece-routines.ts'
+import { applySatisfactionDialogueAction, ensureSatisfaction, satisfactionDialogueOptionsFor } from '../src/game/satisfaction-game.ts'
+import {
+  CLASSIC_CUP_MIN_SEASON,
+  CLASSIC_FINISH,
+  CLASSIC_FINISH_REWARDS,
+  CLASSIC_REWARD_TIERS,
+  CLASSIC_ROUNDS,
+  applyClassicCupAction,
+  classicEntryOf,
+  projectClassicCup,
+} from '../src/game/events/classic-cup.ts'
+import { LOCAL_CLASSIC_COACH, ensureOfflineClassicCup, playDueOfflineClassicRound } from '../src/game/events/classic-cup-offline.ts'
+import { NATIONAL_TEMPLATES } from '../src/game/events/national-templates.ts'
+import { MAX_TRAINING_BOOK_PRESETS, TRAINING_BOOK_PRESET_NAME_LIMIT, removeTrainingBookPreset, storeTrainingBookPreset, trainingBookPresets } from '../src/game/training-book-presets.ts'
+import { applyBatchTrainingBookPreset, applyBatchTrainingBooks, eligibleBatchPlayers } from '../src/game/batch-training.ts'
 import {
   MAX_SCOUT_REPORTS,
   SCOUT_EXPEDITION_LEVELS,
@@ -94,7 +149,8 @@ import {
 } from '../src/game/club-cosmetics.ts'
 import { customDisplayPosition, setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { setShirtNumbers } from '../src/game/shirt-numbers.ts'
-import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment } from '../src/game/match/environment.ts'
+import { adaptationSkillForSurface, matchEnvironmentSummary, peakStageEnvironment, type MatchEnvironment } from '../src/game/match/environment.ts'
+import { leagueRoundEnvironment, OFFICIAL_ENVIRONMENT_MIN_SEASON } from '../src/game/match/official-environment.ts'
 import {
   DRAFT_RANK_REWARDS,
   DRAFT_REWARD_BOOKS,
@@ -117,12 +173,12 @@ import { legendSkillForTeam } from '../src/game/data/legend-skills.ts'
 import { legendTeamById } from '../src/game/legend.ts'
 import { pveContentReady } from '../src/game/pve-content.ts'
 import { ensurePve, legendRecordOf } from '../src/game/pve.ts'
-import { youthView } from '../src/game/youth.ts'
+import { isYouthTrainee, publicYouthOrigin, youthView } from '../src/game/youth.ts'
 import { YOUTH_GUIDANCE_OFFERS } from '../src/game/youth-guidance.ts'
 import { applyYouthAction } from '../src/game/youth-actions.ts'
 import type { TrainingRequest } from '../src/game/training.ts'
 import { isOverseasCampAction, trainingDate, trainingOptions, type TrainingActivityId } from '../src/game/training-calendar.ts'
-import type { SkillId } from '../src/game/types.ts'
+import type { SkillBookId, SkillId } from '../src/game/types.ts'
 import { ROUTE_EFFECT_DESC, ROUTE_LABELS, ROUTE_SKILL } from '../src/game/data/events.ts'
 import { SKILLS, canLearnSkill, skillCategory } from '../src/game/data/skills.ts'
 import {
@@ -210,6 +266,7 @@ import { traitNameOf } from '../src/game/data/star-traits.ts'
 import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusTheme } from '../src/game/data/peak-coach.ts'
 import {
   applyLineupPreset,
+  applyTrainingBookPreset,
   autoLineup,
   autoTrainingConfig,
   autoTrainingRunnable,
@@ -429,10 +486,91 @@ function visibleGains(gains: Partial<Record<AttrKey, number>>, gk: boolean) {
   return result
 }
 
+function environmentView(env: MatchEnvironment | undefined | null) {
+  if (!env) return null
+  return {
+    id: env.id,
+    label: env.label,
+    subtitle: env.subtitle,
+    surface: env.surface,
+    weather: env.weather,
+    windDir: env.windDir,
+    windSpeed: env.windSpeed,
+    summary: matchEnvironmentSummary(env),
+    adaptationSkill: adaptationSkillForSurface(env.surface) ?? null,
+  }
+}
+
+function styleImprintView(player: Pick<GameState['roster'][number], 'styleImprint'>) {
+  const imprint = readStyleImprint(player.styleImprint)
+  if (!imprint) return null
+  const route = styleImprintRoute(imprint.id)
+  const tier = styleImprintTier(imprint.xp)
+  return {
+    id: imprint.id,
+    name: route.name,
+    tier,
+    xp: imprint.xp,
+    goldXp: STYLE_IMPRINT_GOLD_XP,
+    maxXp: STYLE_IMPRINT_MAX_XP,
+    xpPerAction: route.xpPerAction,
+    positions: [...route.positions],
+    actionHint: STYLE_IMPRINT_ACTION_HINTS[imprint.id],
+    effectHint: STYLE_IMPRINT_EFFECT_HINTS[imprint.id],
+  }
+}
+
+function eligibleStyleImprintIds(player: GameState['roster'][number]): StyleImprintId[] {
+  if (isYouthTrainee(player)) return []
+  const ids: StyleImprintId[] = []
+  for (const group of STYLE_IMPRINT_GROUPS) {
+    for (const [id] of group.routes) {
+      if (canChooseStyleImprint(player, id)) ids.push(id)
+    }
+  }
+  return ids
+}
+
+function satisfactionCompactView(game: GameState, playerId: string) {
+  const sat = game.satisfaction?.[playerId]
+  if (!sat) return null
+  return {
+    score: Math.round(sat.score * 10) / 10,
+    band: sat.band,
+    role: sat.role,
+    roleWarning: sat.roleWarning,
+    membershipId: sat.membershipId,
+    openConcerns: sat.concerns
+      .filter((concern) => concern.status !== 'resolved')
+      .map((concern) => ({
+        id: concern.id,
+        kind: concern.kind,
+        status: concern.status,
+        respondByMatchSequence: concern.respondByMatchSequence,
+        nextDiscussibleMatchSequence: concern.nextDiscussibleMatchSequence,
+        escalationApplied: concern.escalationApplied,
+      })),
+    hasTransferRequest: sat.transferRequest?.status === 'active',
+    factors: sat.factors,
+  }
+}
+
+function satisfactionFullView(game: GameState, playerId: string) {
+  const state = game.satisfaction?.[playerId]
+  if (!state) return null
+  const optionsByConcern = Object.fromEntries(
+    state.concerns
+      .filter((concern) => concern.status !== 'resolved')
+      .map((concern) => [concern.id, satisfactionDialogueOptionsFor(game, playerId, concern.id)]),
+  )
+  return { state, optionsByConcern }
+}
+
 export function playerView(player: GameState['roster'][number], game: GameState, now: number, includeHiddenPotential = false) {
   const isGk = player.positions.GK > 0
   const activeRoute = player.routeId ?? null
   const intangible = includeHiddenPotential ? hiddenPotentialSummary(player) : null
+  const satSummary = includeHiddenPotential ? satisfactionCompactView(game, player.id) : null
   return {
     id: player.id,
     name: player.name,
@@ -449,7 +587,7 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     displayPosition: customDisplayPosition(game, player) ?? null,
     ca: displayCA(caOf(player.attrs, isGk)),
     initialCA: initialDisplayCA(player),
-    youthOrigin: player.youthOrigin ?? null,
+    youthOrigin: publicYouthOrigin(player.youthOrigin) ?? null,
     positions: player.positions,
     detailedPositions: readDetailedPositions(player),
     ...visibleAttrs(player),
@@ -465,6 +603,9 @@ export function playerView(player: GameState['roster'][number], game: GameState,
     routeId: activeRoute,
     routeName: activeRoute ? ROUTE_LABELS[activeRoute] : null,
     routeEffect: activeRoute ? ROUTE_EFFECT_DESC[activeRoute] : null,
+    styleImprint: styleImprintView(player),
+    ...(includeHiddenPotential ? { eligibleStyleImprints: eligibleStyleImprintIds(player) } : {}),
+    ...(satSummary ? { satisfaction: satSummary } : {}),
     style: player.style,
     skills: player.skills,
     skillTiers: player.skillTiers ?? {},
@@ -539,6 +680,7 @@ function playerDetailView(player: GameState['roster'][number], game: GameState, 
     ...playerView(player, game, now, true),
     autoTraining: autoTrainingView(game, player.id),
     analyticsCeilings: ownPlayerAnalyticsReport(game, player),
+    satisfactionDetail: satisfactionFullView(game, player.id),
     // 手动详情页只展示历史标题/正文，不展开历史收益。
     history: (player.history ?? []).map((entry) => ({ action: entry.action, week: entry.week, kind: entry.kind, title: entry.title, text: trainingLogText(entry, player.positions.GK > 0) })),
   }
@@ -546,6 +688,7 @@ function playerDetailView(player: GameState['roster'][number], game: GameState, 
 
 function fixtureView(game: GameState, fixture: ReturnType<typeof playerFixture>) {
   if (!fixture) return null
+  const env = leagueRoundEnvironment(game.season, fixture.round)
   return {
     round: fixture.round,
     homeId: fixture.homeId,
@@ -554,6 +697,7 @@ function fixtureView(game: GameState, fixture: ReturnType<typeof playerFixture>)
     awayName: teamName(game, fixture.awayId),
     played: fixture.played,
     score: fixture.score ?? null,
+    ...(env ? { environment: environmentView(env) } : {}),
   }
 }
 
@@ -682,6 +826,7 @@ function matchView(game: GameState, now = Date.now(), options: AgentOptions = {}
       shout: entry.shout,
     })),
     instructions: state.instructions,
+    environment: environmentView(state.environment),
     snapshot: { ...snapshot, clock: displayClock(snapshot.clock, state.durationSeconds) },
   }
 }
@@ -699,6 +844,7 @@ function matchSummary(record: GameState['matchHistory'][number]) {
     shootout: record.shootout ?? null,
     result: record.result,
     autoSimulated: !!record.autoSimulated,
+    ...(record.environment ? { environment: environmentView(record.environment) } : {}),
     bookDrops: (record.bookDrops ?? []).map((drop) => ({ ...drop, key: bookKey(drop), name: bookName(drop.id) })),
   }
 }
@@ -857,6 +1003,29 @@ function seasonEventsView(game: GameState, now: number) {
       })),
     } : null,
     penalty: featuredMode === 'penalty' ? (ev?.penalty ?? { cleared: 0 }) : null,
+    classic: {
+      open: seasonIndex >= CLASSIC_CUP_MIN_SEASON,
+      minSeason: CLASSIC_CUP_MIN_SEASON,
+      rounds: [...CLASSIC_ROUNDS],
+      templates: Object.entries(NATIONAL_TEMPLATES).map(([id, def]) => ({
+        id,
+        name: def.name,
+        formation: def.formation,
+        style: def.style,
+        blurb: def.blurb,
+      })),
+      rewards: CLASSIC_REWARD_TIERS.map((tier) => ({
+        tier,
+        label: CLASSIC_FINISH[tier],
+        money: CLASSIC_FINISH_REWARDS[tier].money,
+        shopPoints: CLASSIC_FINISH_REWARDS[tier].shopPoints,
+        ...(CLASSIC_FINISH_REWARDS[tier].book ? { book: CLASSIC_FINISH_REWARDS[tier].book } : {}),
+      })),
+      finishes: game.classicCupFinishes ?? {},
+      unclaimedSeasons: Object.entries(game.classicCupFinishes ?? {})
+        .filter(([, record]) => record && record.rewardClaimedAt === undefined)
+        .map(([seasonKey, record]) => ({ seasonIndex: Number(seasonKey), finish: record.finish, label: CLASSIC_FINISH[record.finish] })),
+    },
   }
 }
 
@@ -1095,6 +1264,20 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       fixturesPreview: game.season.fixtures
         .filter((fixture) => fixture.round <= 5)
         .map((fixture) => fixtureView(game, fixture)),
+      environmentPlan: game.season.environmentPlan
+        ? {
+            minSeason: OFFICIAL_ENVIRONMENT_MIN_SEASON,
+            seasonIndex: game.season.environmentPlan.seasonIndex,
+            divisionId: game.season.environmentPlan.divisionId,
+            anomalyRounds: [...game.season.environmentPlan.anomalyRounds],
+            galeRounds: [...game.season.environmentPlan.galeRounds],
+            currentRound: environmentView(leagueRoundEnvironment(game.season, game.season.round)),
+            rounds: game.season.environmentPlan.rounds.map((env, idx) => ({
+              round: idx + 1,
+              ...environmentView(env)!,
+            })),
+          }
+        : null,
     },
     economy: economyView(game),
     board: (() => {
@@ -1183,6 +1366,26 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     transferOffers: (game.transferOffers ?? []).map((offer) => ({ ...offer, high: isHighOffer(offer, game) })),
     teams: game.aiTeams.map((team) => ({ id: team.id, name: team.name, strength: team.strength, style: team.style, formationId: team.formationId })),
     youth: youthView(game, now),
+    satisfactionSummary: (() => {
+      const entries = Object.values(game.satisfaction ?? {})
+      const playersWithConcerns = entries
+        .filter((sat) => sat.concerns.some((c) => c.status !== 'resolved') || sat.transferRequest?.status === 'active')
+        .map((sat) => ({
+          playerId: sat.playerId,
+          playerName: game.roster.find((p) => p.id === sat.playerId)?.name ?? sat.playerId,
+          score: Math.round(sat.score * 10) / 10,
+          band: sat.band,
+          openConcernIds: sat.concerns.filter((c) => c.status !== 'resolved').map((c) => c.id),
+          hasTransferRequest: sat.transferRequest?.status === 'active',
+        }))
+      return {
+        trackedCount: entries.length,
+        unhappyCount: entries.filter((sat) => sat.band === 'unhappy').length,
+        criticalCount: entries.filter((sat) => sat.band === 'critical').length,
+        transferRequestCount: entries.filter((sat) => sat.transferRequest?.status === 'active').length,
+        playersWithConcerns,
+      }
+    })(),
     roster: game.roster.map((player) => playerView(player, game, now, true)),
     lineup: game.lineup,
     autoSubs: game.autoSubs ?? emptyAutoSubs(),
@@ -1192,6 +1395,7 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       matchup: lineupCheck.valid ? lineupMatchup(game.lineup) : null,
       tacticalFamiliarity: computeLineupFamiliarity(game.roster, game.lineup, economyOf(game).tactics),
       ageSummary: lineupAgeAnalysis(game.roster, game.lineup),
+      setPieceRoutines: routinesForLineup(game.lineup),
       starters: slots.map((slot) => {
         const formSlot = FORMATIONS[game.lineup.formationId]?.slots.find((s) => s.id === slot.slotId)
         const slotRef = formSlot ?? { id: slot.slotId, position: slot.position, label: slot.label }
@@ -1244,6 +1448,48 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       skillId: ROUTE_SKILL[id],
       skillName: SKILLS[ROUTE_SKILL[id]]?.name ?? ROUTE_SKILL[id],
     })),
+    styleImprints: {
+      open: game.season.index >= STYLE_IMPRINT_SEASON,
+      minSeason: STYLE_IMPRINT_SEASON,
+      goldXp: STYLE_IMPRINT_GOLD_XP,
+      maxXp: STYLE_IMPRINT_MAX_XP,
+      groups: STYLE_IMPRINT_GROUPS.map((group) => ({
+        label: group.label,
+        positions: [...group.positions],
+        routes: group.routes.map(([id, name, xpPerAction]) => ({
+          id,
+          name,
+          xpPerAction,
+          actionHint: STYLE_IMPRINT_ACTION_HINTS[id],
+          effectHint: STYLE_IMPRINT_EFFECT_HINTS[id],
+        })),
+      })),
+    },
+    setPieceCatalog: {
+      version: SET_PIECE_ROUTINES_VERSION,
+      maxRoutinesPerContext: MAX_ROUTINES_PER_CONTEXT,
+      maxSlots: MAX_ROUTINE_SLOTS,
+      maxCandidates: MAX_ROUTINE_CANDIDATES,
+      maxShootoutOrder: MAX_SHOOTOUT_ORDER,
+      kinds: Object.entries(ROUTINE_KIND_LABELS).map(([id, label]) => ({ id, label })),
+      phases: ['attack', 'defend'],
+      sides: ['left', 'right'],
+      deliveries: ['auto', 'inswing', 'outswing', 'short', 'shot'],
+      targets: ['auto', 'near', 'far', 'central'],
+      groupLabels: ROUTINE_GROUP_LABELS,
+      attackInstructions: ATTACK_INSTRUCTIONS,
+      attackInstructionLabels: ATTACK_INSTRUCTION_LABELS,
+      attackFallbackInstructions: [...ATTACK_FALLBACK_INSTRUCTIONS],
+      defenseInstructions: DEFENSE_INSTRUCTIONS,
+      defenseInstructionLabels: DEFENSE_INSTRUCTION_LABELS,
+      defenseFallbackInstructions: [...DEFENSE_FALLBACK_INSTRUCTIONS],
+      legacyPlanChoices: {
+        cornerDelivery: CORNER_DELIVERY_CHOICES,
+        freeKickPreference: FREE_KICK_PREFERENCE_CHOICES,
+        freeKickTarget: FREE_KICK_TARGET_CHOICES,
+      },
+      defaultRoutines: defaultSetPieceRoutines(),
+    },
     trainingSessions: sessionView,
     achievements: publicAchievementSummary(game),
     shop: {
@@ -1307,6 +1553,8 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     legendBooks: (game.legendBooks ?? []).map((book) => ({ ...book, key: bookKey(book), name: bookName(book.id), requirements: bookRequirementText(book) })),
     trainingBookLimit: maxTrainingBooks(game),
     trainingBooksByPlayer: Object.fromEntries(game.roster.map((player) => [player.id, trainingBookLoadout(game, player.id)])),
+    trainingBookPresets: trainingBookPresets(game),
+    trainingBookPresetLimit: MAX_TRAINING_BOOK_PRESETS,
     candidates: Object.values(game.candidates).map((player) => playerView(player, game, now)),
     cards: cardsOf(game).map((card) => cardView(card, game)),
     activeMatch: matchView(game, now, options),
@@ -1314,17 +1562,21 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
     challengeHistory: game.challengeHistory.map(matchSummary),
     recentMatches: game.matchHistory.slice(0, 5).map(matchSummary),
     // 俱乐部页“历史成绩”：每个已完成赛季的级别、名次、战绩和冠军（只统计联赛）。
-    seasonHistory: (game.seasonHistory ?? []).filter((season) => season.index !== game.season.index).map((season) => {
-      const position = season.table.findIndex((row) => row.teamId === 'player')
-      const row = position >= 0 ? season.table[position] : null
-      return {
-        index: season.index, tier: season.tier ?? null, conference: season.conference ?? null,
-        finish: season.playerFinish ?? (position >= 0 ? position + 1 : null), teams: season.table.length,
-        record: row ? { played: row.played, won: row.won, drawn: row.drawn, lost: row.lost, gf: row.gf, ga: row.ga, points: row.points } : null,
-        champion: season.champion === 'player' ? game.clubName : season.champion ? (game.world?.clubs.find((club) => club.id === season.champion)?.name ?? teamName(game, season.champion)) : null,
-        wonTitle: season.champion === 'player',
-      }
-    }),
+    seasonHistory: (() => {
+      const ownSquadKey = game.world?.clubs.find((club) => club.id === 'player')?.squadKey
+      const isOwn = (id: string | null | undefined) => id === 'player' || (!!ownSquadKey && id === ownSquadKey)
+      return (game.seasonHistory ?? []).filter((season) => season.index !== game.season.index).map((season) => {
+        const position = season.table.findIndex((row) => isOwn(row.teamId))
+        const row = position >= 0 ? season.table[position] : null
+        return {
+          index: season.index, tier: season.tier ?? null, conference: season.conference ?? null,
+          finish: (typeof season.playerFinish === 'number' && season.playerFinish > 0 ? season.playerFinish : null) ?? (position >= 0 ? position + 1 : null), teams: season.table.length,
+          record: row ? { played: row.played, won: row.won, drawn: row.drawn, lost: row.lost, gf: row.gf, ga: row.ga, points: row.points } : null,
+          champion: isOwn(season.champion) ? game.clubName : season.champion ? (game.world?.clubs.find((club) => club.id === season.champion || club.squadKey === season.champion)?.name ?? teamName(game, season.champion)) : null,
+          wonTitle: isOwn(season.champion) || position === 0,
+        }
+      })
+    })(),
     trainingActions: TRAINING_ACTION_INFO,
   }
 }
@@ -1510,6 +1762,32 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
     autoShout = raw.autoShout || undefined
   }
 
+  const rosterIds = new Set(game.roster.map((player) => player.id))
+  let setPiecePlan = game.lineup.setPiecePlan ? structuredClone(game.lineup.setPiecePlan) : undefined
+  let setPieceRoutines = game.lineup.setPieceRoutines ? structuredClone(game.lineup.setPieceRoutines) : undefined
+  if (raw.setPiecePlan !== undefined) {
+    if (raw.setPiecePlan === null) {
+      setPiecePlan = undefined
+    } else {
+      if (typeof raw.setPiecePlan !== 'object' || Array.isArray(raw.setPiecePlan)) {
+        return { error: 'setPiecePlan 必须是对象或 null' }
+      }
+      setPiecePlan = sanitizeSetPiecePlan(raw.setPiecePlan, rosterIds)
+      if (raw.setPieceRoutines === undefined) {
+        setPieceRoutines = migrateSetPiecePlan(setPiecePlan)
+      }
+    }
+  }
+  if (raw.setPieceRoutines !== undefined) {
+    if (raw.setPieceRoutines === null) {
+      setPieceRoutines = migrateSetPiecePlan(setPiecePlan)
+    } else {
+      const check = validateSetPieceRoutinesStrict(raw.setPieceRoutines, rosterIds)
+      if (!check.ok) return { error: check.error }
+      setPieceRoutines = check.value
+    }
+  }
+
   const next: Lineup = {
     formationId,
     starters,
@@ -1520,8 +1798,8 @@ function parseLineup(game: GameState, value: unknown): { lineup?: Lineup; error?
     ...(matchPlan ? { matchPlan } : {}),
     ...(backupTactics?.length ? { backupTactics } : {}),
     ...(matchPlanRules?.length ? { matchPlanRules } : {}),
-    ...(game.lineup.setPiecePlan ? { setPiecePlan: structuredClone(game.lineup.setPiecePlan) } : {}),
-    ...(game.lineup.setPieceRoutines ? { setPieceRoutines: structuredClone(game.lineup.setPieceRoutines) } : {}),
+    ...(setPiecePlan ? { setPiecePlan } : {}),
+    ...(setPieceRoutines ? { setPieceRoutines } : {}),
     ...(autoShout ? { autoShout: true } : {}),
   }
   if (raw.customPositions !== undefined) {
@@ -1669,9 +1947,56 @@ function findRecord(game: GameState, id: string) {
   return [...game.matchHistory, ...game.challengeHistory].find((record) => record.id === id)
 }
 
+export function normalizeClassicCupActionBody(
+  cup: Parameters<typeof applyClassicCupAction>[0],
+  coachId: string,
+  rawBody: Record<string, unknown>,
+): { payload?: unknown; error?: string } {
+  const cupAction = text(rawBody.cupAction || rawBody.subAction)
+  const own = classicEntryOf(cup, coachId)
+  const expected = typeof rawBody.expected === 'number' && Number.isSafeInteger(rawBody.expected)
+    ? rawBody.expected
+    : own?.lineage
+  if (cupAction === 'enroll') {
+    const templateId = text(rawBody.templateId)
+    if (!templateId) return { error: '报名经典国家队杯需要提供 templateId（bra/ita/chn/esp/por/arg/eng/ger）' }
+    return { payload: { action: 'enroll', templateId, ...(expected !== undefined ? { expected } : {}) } }
+  }
+  if (cupAction === 'lineup') {
+    if (!own) return { error: '请先报名经典国家队杯再调整阵容' }
+    const rawLineup = asRecord(rawBody.lineup)
+    const formationId = text(rawLineup.formationId) as FormationId
+    const formation = FORMATIONS[formationId]
+    if (!formation || !Array.isArray(rawLineup.starters) || !Array.isArray(rawLineup.bench)) {
+      return { error: '阵容无效：需要合法 formationId、11 名 starters 与 bench' }
+    }
+    const starters = rawLineup.starters.map((entry) => {
+      const s = asRecord(entry)
+      const slotId = text(s.slotId)
+      const playerId = text(s.playerId)
+      const slot = formation.slots.find((item) => item.id === slotId)
+      const rawRole = text(s.role) as RoleId
+      const role = slot && Object.hasOwn(ROLES, rawRole) && ROLES[rawRole]?.position === slot.position
+        ? rawRole
+        : (slot?.defaultRole ?? rawRole)
+      return { slotId, playerId, role }
+    })
+    const lineup = { ...rawLineup, formationId, starters }
+    return {
+      payload: {
+        action: 'lineup',
+        expected: expected ?? own.lineage,
+        lineup,
+        ...(rawBody.autoSubs !== undefined ? { autoSubs: rawBody.autoSubs } : {}),
+      },
+    }
+  }
+  return { error: 'cupAction 只能是 enroll 或 lineup（单机可传 play_round）' }
+}
+
 export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.now(), options: AgentOptions = {}): AgentOutcome {
   const rawAction = (rawBody as { action?: unknown } | null)?.action
-  if ((rawAction === 'auto_lineup' || rawAction === 'set_lineup' || rawAction === 'apply_lineup_preset' || rawAction === 'set_auto_subs' || rawAction === 'set_auto_shout') && lineupLockState(game, now).locked) {
+  if ((rawAction === 'auto_lineup' || rawAction === 'set_lineup' || rawAction === 'apply_lineup_preset' || rawAction === 'set_auto_subs' || rawAction === 'set_auto_shout' || rawAction === 'set_set_pieces') && lineupLockState(game, now).locked) {
     return { ok: false, error: '阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算' }
   }
   const body = asRecord(rawBody)
@@ -1681,6 +2006,211 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
     case 'get_player': {
       const player = game.roster.find((item) => item.id === text(body.playerId))
       return player ? { ok: true, result: playerDetailView(player, game, now) } : { ok: false, error: '球员不存在' }
+    }
+    case 'get_world_club': {
+      const clubId = text(body.clubId || body.teamId)
+      if (!clubId) return { ok: false, error: '请提供 clubId' }
+      const world = game.world
+      if (!world) {
+        const local = game.aiTeams.find((team) => team.id === clubId)
+        if (!local) return { ok: false, error: '找不到这支球队' }
+        return { ok: true, result: { id: local.id, name: local.name, formationId: local.formationId, players: local.players.map((p) => playerView(p, game, now)) } }
+      }
+      const club = world.clubs.find((item) => item.id === clubId || item.squadKey === clubId)
+      if (!club) return { ok: false, error: '找不到这支球队' }
+      if (club.id === 'player') {
+        return { ok: true, result: { id: club.squadKey ?? club.id, name: game.clubName, tier: club.tier, conference: club.conference, formationId: game.lineup.formationId, players: game.roster.map((p) => playerView(p, game, now)) } }
+      }
+      const team = options.teamsById?.()?.[club.id]
+        ?? game.aiTeams.find((item) => item.id === club.id)
+        ?? buildOwnerlessTeams(world, game.seed, game.aiClubs)[club.id]
+      if (!team) return { ok: false, error: '找不到该球队名单' }
+      return { ok: true, result: { id: club.id, name: club.name, tier: club.tier, conference: club.conference, formationId: team.formationId, players: team.players.map((p) => playerView(p, game, now)) } }
+    }
+    case 'select_style_imprint': {
+      const playerId = text(body.playerId)
+      const imprintId = text(body.imprintId || body.id)
+      if (!playerId) return { ok: false, error: '请提供 playerId' }
+      if (!imprintId) return { ok: false, error: '请提供风格烙印 ID（imprintId）' }
+      const outcome = selectStyleImprint(game, playerId, imprintId, lineupLockState(game, now).locked)
+      if (!outcome.ok) return outcome
+      const player = game.roster.find((item) => item.id === playerId)!
+      return { ok: true, result: { changed: outcome.changed, playerId, styleImprint: styleImprintView(player) } }
+    }
+    case 'set_set_pieces': {
+      const hasInput = body.reset === true
+        || body.setPieceRoutines !== undefined
+        || body.setPiecePlan !== undefined
+        || body.penalties !== undefined
+      if (!hasInput) return { ok: false, error: '请提供 setPieceRoutines、setPiecePlan、penalties 或 reset=true' }
+      const rosterIds = new Set(game.roster.map((player) => player.id))
+      const next = structuredClone(game.lineup)
+      if (body.reset === true) {
+        delete next.setPiecePlan
+        next.setPieceRoutines = defaultSetPieceRoutines()
+      } else {
+        if (body.setPiecePlan !== undefined) {
+          if (body.setPiecePlan === null) {
+            delete next.setPiecePlan
+          } else {
+            if (typeof body.setPiecePlan !== 'object' || Array.isArray(body.setPiecePlan)) {
+              return { ok: false, error: 'setPiecePlan 必须是对象或 null' }
+            }
+            const sanitized = sanitizeSetPiecePlan(body.setPiecePlan, rosterIds)
+            if (sanitized) next.setPiecePlan = sanitized
+            else delete next.setPiecePlan
+            if (body.setPieceRoutines === undefined) {
+              next.setPieceRoutines = migrateSetPiecePlan(sanitized)
+            }
+          }
+        }
+        if (body.setPieceRoutines !== undefined) {
+          if (body.setPieceRoutines === null) {
+            next.setPieceRoutines = migrateSetPiecePlan(next.setPiecePlan)
+          } else {
+            const check = validateSetPieceRoutinesStrict(body.setPieceRoutines, rosterIds)
+            if (!check.ok) return { ok: false, error: check.error }
+            next.setPieceRoutines = check.value
+          }
+        }
+        if (body.penalties !== undefined) {
+          const routines: SetPieceRoutines = routinesForLineup(next)
+          if (body.penalties === null) {
+            routines.penalties = { shootoutOrder: [] }
+            if (next.setPiecePlan) delete next.setPiecePlan.penalties
+          } else {
+            if (typeof body.penalties !== 'object' || Array.isArray(body.penalties)) {
+              return { ok: false, error: 'penalties 必须是对象或 null' }
+            }
+            const sanitizedPen = sanitizeSetPiecePlan({ penalties: body.penalties }, rosterIds)?.penalties
+            routines.penalties = sanitizedPen ?? { shootoutOrder: [] }
+            if (next.setPiecePlan) {
+              if (sanitizedPen) next.setPiecePlan.penalties = structuredClone(sanitizedPen)
+              else delete next.setPiecePlan.penalties
+            }
+          }
+          next.setPieceRoutines = routines
+        }
+      }
+      const saved = setLineup(game, next, game.autoSubs ?? emptyAutoSubs())
+      return saved.ok
+        ? { ok: true, result: { setPieceRoutines: routinesForLineup(game.lineup), setPiecePlan: game.lineup.setPiecePlan ?? null } }
+        : { ok: false, error: saved.errors.join('；') }
+    }
+    case 'get_player_satisfaction': {
+      const playerId = text(body.playerId)
+      if (!playerId || !game.roster.some((player) => player.id === playerId)) {
+        return { ok: false, error: '该球员不在你的阵容中' }
+      }
+      ensureSatisfaction(game)
+      const detail = satisfactionFullView(game, playerId)
+      return detail ? { ok: true, result: detail } : { ok: false, error: '未找到球员满意度状态' }
+    }
+    case 'resolve_satisfaction_dialogue': {
+      const playerId = text(body.playerId)
+      const choice = text(body.choice)
+      const choices = ['explain', 'promise-playing-time', 'promise-release', 'renew', 'lower-role', 'hard-reject'] as const
+      if (!playerId || !game.roster.some((player) => player.id === playerId)) {
+        return { ok: false, error: '该球员不在你的阵容中' }
+      }
+      if (!choices.includes(choice as typeof choices[number])) {
+        return { ok: false, error: 'choice 只能是 explain / promise-playing-time / promise-release / renew / lower-role / hard-reject' }
+      }
+      ensureSatisfaction(game)
+      if (typeof body.membershipId === 'string' && game.satisfaction?.[playerId]?.membershipId !== body.membershipId) {
+        return { ok: false, error: '球员效力状态已变化，请重新查询满意度后操作' }
+      }
+      const newRole = body.newRole === 'star' || body.newRole === 'rotation' || body.newRole === 'first-team' || body.newRole === 'prospect'
+        ? body.newRole
+        : undefined
+      if (body.newRole !== undefined && !newRole) {
+        return { ok: false, error: 'newRole 只能是 star / first-team / rotation / prospect' }
+      }
+      const res = applySatisfactionDialogueAction(game, {
+        playerId,
+        choice: choice as typeof choices[number],
+        ...(typeof body.concernId === 'string' && body.concernId ? { concernId: body.concernId } : {}),
+        ...(typeof body.askingPrice === 'number' && Number.isFinite(body.askingPrice) ? { askingPrice: Math.round(body.askingPrice) } : {}),
+        ...(newRole ? { newRole } : {}),
+      })
+      return res.ok
+        ? { ok: true, result: { ...res, satisfaction: satisfactionFullView(game, playerId) } }
+        : { ok: false, error: res.message ?? res.error ?? '满意度沟通失败' }
+    }
+    case 'get_classic_cup': {
+      if (game.season.index < CLASSIC_CUP_MIN_SEASON) {
+        return { ok: false, error: '本赛季尚未开放 02 经典国家队杯（第 5 赛季起开放）' }
+      }
+      const cup = ensureOfflineClassicCup(game)
+      if (!cup) return { ok: false, error: '本赛季未开放经典国家队杯' }
+      return { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now) }
+    }
+    case 'classic_cup_action': {
+      if (game.season.index < CLASSIC_CUP_MIN_SEASON) {
+        return { ok: false, error: '本赛季尚未开放 02 经典国家队杯（第 5 赛季起开放）' }
+      }
+      const cup = ensureOfflineClassicCup(game)
+      if (!cup) return { ok: false, error: '本赛季未开放经典国家队杯' }
+      if (text(body.cupAction || body.subAction) === 'play_round') {
+        const played = playDueOfflineClassicRound(game, now)
+        return played.ok ? { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now) } : played
+      }
+      const normalized = normalizeClassicCupActionBody(cup, LOCAL_CLASSIC_COACH, body)
+      if (!normalized.payload) return { ok: false, error: normalized.error ?? '经典国家队杯操作无效' }
+      const outcome = applyClassicCupAction(cup, LOCAL_CLASSIC_COACH, normalized.payload, now)
+      return outcome.ok ? { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now) } : outcome
+    }
+    case 'save_training_book_preset': {
+      const id = body.id === undefined || body.id === null ? null : Number(body.id)
+      if (id !== null && (!Number.isSafeInteger(id) || id < 1 || id > MAX_TRAINING_BOOK_PRESETS)) {
+        return { ok: false, error: `方案 id 须为 1–${MAX_TRAINING_BOOK_PRESETS} 的整数或省略` }
+      }
+      const name = text(body.name)
+      if (!name.trim() || name.trim().length > TRAINING_BOOK_PRESET_NAME_LIMIT) {
+        return { ok: false, error: `方案名称需为 1–${TRAINING_BOOK_PRESET_NAME_LIMIT} 字` }
+      }
+      if (!Array.isArray(body.bookIds) || body.bookIds.some((item) => typeof item !== 'string')) {
+        return { ok: false, error: 'bookIds 必须是技能书 ID 数组（如 ["lg_drill_master"]）' }
+      }
+      const stored = storeTrainingBookPreset(game, id, name, body.bookIds as SkillBookId[])
+      if (!stored.preset) return { ok: false, error: stored.error ?? '无法保存技能书方案' }
+      return { ok: true, result: { preset: stored.preset, presets: trainingBookPresets(game) } }
+    }
+    case 'delete_training_book_preset': {
+      const id = Number(body.id)
+      if (!Number.isSafeInteger(id) || id < 1) return { ok: false, error: '请提供有效的技能书方案 id' }
+      const exists = trainingBookPresets(game).some((preset) => preset.id === id)
+      if (!exists) return { ok: false, error: '技能书方案不存在' }
+      removeTrainingBookPreset(game, id)
+      return { ok: true, result: { deleted: true, id, presets: trainingBookPresets(game) } }
+    }
+    case 'apply_training_book_preset': {
+      const playerId = text(body.playerId)
+      const presetId = Number(body.presetId)
+      if (!playerId) return { ok: false, error: '请提供 playerId' }
+      if (!Number.isSafeInteger(presetId) || presetId < 1) return { ok: false, error: '请提供有效的 presetId' }
+      const res = applyTrainingBookPreset(game, playerId, presetId)
+      return res.ok ? { ok: true, result: { playerId, bookKeys: trainingBookLoadout(game, playerId) } } : res
+    }
+    case 'set_batch_training_books': {
+      const eligible = eligibleBatchPlayers(game)
+      const targetIds = body.playerIds === undefined
+        ? eligible.map((player) => player.id)
+        : Array.isArray(body.playerIds) && body.playerIds.every((id) => typeof id === 'string')
+          ? (body.playerIds as string[])
+          : null
+      if (!targetIds) return { ok: false, error: 'playerIds 必须是球员 ID 数组或省略（全队可培养球员）' }
+      if (body.presetId !== undefined && body.presetId !== null) {
+        const presetId = Number(body.presetId)
+        if (!Number.isSafeInteger(presetId) || presetId < 1) return { ok: false, error: 'presetId 必须是正整数' }
+        const res = applyBatchTrainingBookPreset(game, targetIds, presetId, false)
+        return res.ok ? { ok: true, result: res } : res
+      }
+      if (!Array.isArray(body.bookKeys) || body.bookKeys.some((key) => typeof key !== 'string')) {
+        return { ok: false, error: '请提供 bookKeys（技能书 key 数组，空数组表示清空）或 presetId' }
+      }
+      const res = applyBatchTrainingBooks(game, targetIds, body.bookKeys as string[], false)
+      return { ok: true, result: res }
     }
     case 'start_next_season': {
       const result = startNextSeasonAction(game, now)

@@ -90,7 +90,7 @@ import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { aiAuctionCommitments, aiAuctionCommitmentId, aiOfferCommitments, type AITransferCommitment } from '../src/game/ai-transfer-commitments.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
 import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
-import { agentView, applyAgentAction, playerView, type AgentOptions } from './agent.ts'
+import { agentView, applyAgentAction, normalizeClassicCupActionBody, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
 import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonGoal, type SquadRole } from '../src/game/negotiation.ts'
@@ -6390,8 +6390,38 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           return
         }
         if (body.action === 'start_league' || body.action === 'simulate_round') return json(res, 400, { error: '联赛由服务器提前排队计算、开球 10 分钟后统一公布，不能手动开赛或模拟' })
-        if (['auto_lineup', 'set_lineup', 'apply_lineup_preset', 'set_auto_subs', 'set_auto_shout'].includes(String(body.action)) && officialLineupLocked(agentAccount, now())) {
+        if (['auto_lineup', 'set_lineup', 'apply_lineup_preset', 'set_auto_subs', 'set_auto_shout', 'set_set_pieces'].includes(String(body.action)) && officialLineupLocked(agentAccount, now())) {
           await sendJson(400, { ok: false, error: '阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算', revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'select_style_imprint') {
+          const game = { ...agentAccount.game, roster: agentAccount.game.roster.map((player) => ({ ...player })) }
+          const imprintId = typeof body.imprintId === 'string' && body.imprintId ? body.imprintId : body.id
+          const outcome = selectStyleImprint(game, body.playerId, imprintId, styleImprintLocked(agentAccount, now()))
+          if (!outcome.ok) {
+            await sendJson(400, { ...outcome, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (outcome.changed) {
+            agentAccount.game = game
+            accountSync.delete(agentAccount)
+            agentAccount.revision++
+            agentAccount.lastUserRevision = agentAccount.revision
+            agentAccount.updatedAt = now()
+            pendingAccountCommits.set(agentAccount.id, Symbol('agent-style-imprint-commit'))
+            persistAccount(agentAccount)
+            if (!await confirmAccountCommit(agentAccount)) return json(res, 503, { error: '风格烙印保存尚未确认，请刷新检查' })
+            publishClub(agentAccount)
+            broadcast(agentAccount)
+          }
+          const updatedPlayer = agentAccount.game.roster.find((p) => p.id === body.playerId)
+          await sendJson(200, {
+            ok: true,
+            changed: outcome.changed,
+            result: { changed: outcome.changed, playerId: body.playerId, styleImprint: updatedPlayer ? playerView(updatedPlayer, agentAccount.game, now(), true).styleImprint : null },
+            revision: agentAccount.revision,
+            game: agentState(),
+          }, true)
           return
         }
         if (body.action === 'release_player' && !agentAccount.game.activeMatch && liveMatchFor(agentAccount)) {
@@ -6436,6 +6466,50 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         /** 全服信息：世界页、球队详情里能看到的所有球队名单、积分榜与赛程。 */
         if (body.action === 'get_world') {
           await sendJson(200, { ok: true, result: worldSnapshot(agentAccount), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'get_world_club') {
+          const targetId = String(body.clubId ?? body.teamId ?? '').trim()
+          const club = sharedWorld.world.clubs.find((item) => item.id === targetId || item.squadKey === targetId)
+          if (!club) {
+            await sendJson(400, { ok: false, error: '找不到这支球队', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          advanceAllMatches()
+          await sendJson(200, { ok: true, result: publicWorldClub(club, true), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'get_classic_cup') {
+          const cup = classicCupForSeason()
+          if (!cup || agentAccount.game.season.index !== cup.seasonIndex) {
+            await sendJson(400, { ok: false, error: '本赛季未开放经典国家队杯', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          await sendJson(200, { ok: true, result: projectClassicCup(cup, agentAccount.id, now()), revision: agentAccount.revision, game: agentState() }, true)
+          return
+        }
+        if (body.action === 'classic_cup_action') {
+          const cup = classicCupForSeason()
+          if (!cup || agentAccount.game.season.index !== cup.seasonIndex) {
+            await sendJson(400, { ok: false, error: '本赛季未开放经典国家队杯', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          if (cup.seasonIndex !== sharedWorld.world.seasonIndex) {
+            await sendJson(409, { ok: false, error: '活动赛季已变更，请刷新', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const normalized = normalizeClassicCupActionBody(cup, agentAccount.id, body)
+          if (!normalized.payload) {
+            await sendJson(400, { ok: false, error: normalized.error ?? '经典国家队杯操作无效', revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          const outcome = applyClassicCupAction(cup, agentAccount.id, normalized.payload, now())
+          if (!outcome.ok) {
+            await sendJson(400, { ok: false, error: outcome.error, revision: agentAccount.revision, game: agentState() }, true)
+            return
+          }
+          persistClassicCup()
+          await sendJson(200, { ok: true, result: projectClassicCup(cup, agentAccount.id, now()), revision: agentAccount.revision, game: agentState() }, true)
           return
         }
         if (body.action === 'get_chat') {
@@ -6841,7 +6915,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           outcome = applyAgentAction(body.action === 'preview_signing' ? transferSnapshot(agentAccount) : agentAccount.game, body, now(), agentOptions)
         }
         if (outcome.ok) commitAiSignings(previousRoster, previousTeams, agentAccount.game)
-        if (outcome.ok && !['get_player', 'get_match', 'get_pve', 'preview_training', 'preview_signing', 'get_scout_reports'].includes(String(body.action))) {
+        if (outcome.ok && !['get_player', 'get_match', 'get_pve', 'preview_training', 'preview_signing', 'get_scout_reports', 'get_player_satisfaction', 'get_world_club', 'get_classic_cup'].includes(String(body.action))) {
           publishClub(agentAccount)
           agentAccount.revision++
           const leagueOnly = agentAccount.game.activeMatch?.context.isLeague && ['start_league', 'set_match_tactics', 'set_match_auto_subs', 'substitute'].includes(String(body.action))
