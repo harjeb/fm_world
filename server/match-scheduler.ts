@@ -1,3 +1,4 @@
+import { recordAwardMatch, refreshSeasonHonours } from '../src/game/season-honours.ts'
 import type { AIClubState, AITeam, Fixture, WorldState } from '../src/game/types.ts'
 import { awardAISeasonCup } from '../src/game/season-cup-rewards.ts'
 import { recordAIMatchAchievements, syncWorldAIAchievements } from '../src/game/achievements.ts'
@@ -235,10 +236,11 @@ export class MatchScheduler {
       const pending = world.divisions.flatMap((division) => division.fixtures.filter((fixture) => fixture.round === round && !fixture.played).map((fixture) => ({ division, fixture, id: matchJobId(world.seasonIndex, division.divisionId!, fixture) })))
       // 同轮全部准备好后一次发布，绝不提前泄露某一场结果，也不让后续轮次越过未完成的轮次。
       if (!pending.every((item) => this.queue.publishReady(item.id))) break
-      for (const { fixture, id } of pending) {
+      for (const { fixture, id, division } of pending) {
         const { input, result } = this.queue.read(id)
         this.applyEffects(input, result)
         Object.assign(fixture, result.fixture, { played: true })
+        recordAwardMatch(division, fixture, result.record, input.home.team, input.away.team)
       }
       const names = new Map(world.clubs.map((club) => [club.id, club.name]))
       const deductions = ffpDeductionsForTable(world.ffpDeductionsByClub)
@@ -246,6 +248,7 @@ export class MatchScheduler {
         division.table = computeWorldTable(division.clubIds ?? [], division.fixtures, names, deductions)
         division.finished = division.fixtures.every((fixture) => fixture.played)
         division.champion = division.finished ? division.table[0]?.teamId ?? null : null
+        refreshSeasonHonours(division, names)
       }
       syncWorldAIAchievements(world, this.shared.aiClubs, this.shared.teams, now, this.shared.owners)
       // 这是发布事务的提交点：比分、成就与球员状态在同一份原子存档中落盘。

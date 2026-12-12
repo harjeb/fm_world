@@ -1549,7 +1549,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         Object.freeze(division.fixtures.map((fixture) => Object.freeze(structuredClone(fixture)))),
       )
       const divisions = sharedWorld.world.divisions.map((division, idx) => {
-        const { fixtures: _omit, ...rest } = division
+        const { fixtures: _omit, awardRace: _race, ...rest } = division
         return Object.freeze({ ...structuredClone(rest), fixtures: divisionFixtures[idx] as Fixture[] })
       })
       const clubs = Object.freeze(sharedWorld.world.clubs.map((club) => Object.freeze(structuredClone(club))))
@@ -2526,6 +2526,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (!hasLegacyLeague && season.round !== division.round) { season.round = division.round; changed = true }
     if (season.gameDayMs !== division.gameDayMs) { season.gameDayMs = division.gameDayMs; changed = true }
     if (season.kickoffSchedule !== division.kickoffSchedule) { season.kickoffSchedule = division.kickoffSchedule; changed = true }
+    if (division.honours && !deepEqual(season.honours, division.honours)) {
+      season.honours = structuredClone(division.honours)
+      changed = true
+    }
     if (changed) {
       const names = new Map(account.game.world?.clubs.map((club) => [club.id, club.name]) ?? [])
       const dMap = ffpDeductionsForTable(sharedWorld.world.ffpDeductionsByClub, clubId, account.game.ffp?.pointsDeducted)
@@ -4747,7 +4751,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     game.scoutReports = visibleScoutReports(original, now(), resolveSharedPlayer) as GameState['scoutReports']
     game.scoutExpeditions = visibleScoutExpeditions(original, now(), resolveSharedPlayer) as GameState['scoutExpeditions']
     if (original.transferOffers?.length) {
-      game.transferOffers = original.transferOffers.map(({ aiMaxWillingness: _omit, ...rest }) => rest)
+      game.transferOffers = original.transferOffers.map(({ aiMaxWillingness: _omit, aiFeeLimit: _limit, ...rest }) => rest)
     }
     const cacheEpoch = `${original.namesVersion ?? 0}:${original.traitsVersion ?? 0}:${original.attrsVersion ?? 0}:${sharedTeamsPublicVersion}`
     game.aiTeams = original.aiTeams.map((team) => projectAiTeamCached(team, slim, cacheEpoch))

@@ -75,9 +75,9 @@ describe('总览下一轮预告', () => {
     setGame(game)
     onlineState.status = 'online'
     const html = renderHome()
-    expect(html).toContain('社区杯 · 第 1 轮')
+    expect(html).toContain('社区杯 · 决赛')
     expect(html).toContain('>社区杯</span>')
-    expect(html).toContain('11/09 18:00')
+    expect(html).toContain('11/09 20:00')
     expect(html).toContain('下一轮预告')
     expect(nextMatchCountdown(game, cupAt - 60 * 60_000)).toBe('1 小时 0 分')
     expect(lineupLockState(game, cupAt - 30 * 60_000 - 1).locked).toBe(false)
@@ -101,7 +101,7 @@ describe('总览下一轮预告', () => {
     const game = createInitialGame(505)
     game.season.index = 5
     game.season.environmentPlan = buildLeagueEnvironmentPlan({ worldSeed: 505, seasonIndex: 5, divisionId: 'champions' })
-    const anomalyRound = game.season.environmentPlan.anomalyRounds[0] ?? 1
+    const anomalyRound = game.season.environmentPlan!.anomalyRounds[0] ?? 1
     game.season.round = anomalyRound
     for (const fixture of game.season.fixtures) {
       if (fixture.round < anomalyRound) { fixture.played = true; fixture.score = { home: 1, away: 0 } }

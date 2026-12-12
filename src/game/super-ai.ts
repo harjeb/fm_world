@@ -8,6 +8,7 @@
  * - 转会/竞拍/报价时按模型给的目标顺序挑人，资金上限与普通 AI 完全同规则。
  */
 import type { FacilityId, Lineup, Player, ScheduledMatchShout, ShoutKind, TierId } from './types.ts'
+import type { managerDefaults } from './super-ai-personality.ts'
 
 export const SUPER_AI_NAME = '超级AI'
 export const SUPER_AI_MARK = '🤖'
@@ -175,7 +176,13 @@ export type SuperAiDecision = {
  */
 export function parseSuperAiDecision(
   raw: string,
-  ctx: { rosterIds: ReadonlySet<string>; candidateIds: ReadonlySet<string>; facilities: readonly FacilityId[] },
+  ctx: {
+    rosterIds: ReadonlySet<string>
+    candidateIds: ReadonlySet<string>
+    facilities: readonly FacilityId[]
+    defaults?: ReturnType<typeof managerDefaults>
+    suggestedTraining?: readonly string[]
+  },
 ): SuperAiDecision | null {
   const data = extractJsonObject(raw)
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null
@@ -184,6 +191,10 @@ export function parseSuperAiDecision(
   const lineupRaw = asRecord(root.lineup)
   const lineup = typeof lineupRaw.formationId === 'string' && Array.isArray(lineupRaw.starters) ? lineupRaw : undefined
   if (lineup) {
+    if (ctx.defaults) {
+      lineup.tacticalStyle ??= ctx.defaults.tacticalStyle
+      lineup.matchPlan ??= ctx.defaults.matchPlan
+    }
     if (!Array.isArray(lineup.bench)) lineup.bench = []
     lineup.starters = (lineup.starters as unknown[]).slice(0, 11)
     lineup.bench = (lineup.bench as unknown[]).filter((id) => typeof id === 'string' && ctx.rosterIds.has(id)).slice(0, 12)
@@ -193,8 +204,9 @@ export function parseSuperAiDecision(
     }
   }
 
-  const restRaw = Number(root.restBelow)
-  const restBelow = Number.isFinite(restRaw) ? Math.max(40, Math.min(85, Math.round(restRaw))) : SUPER_AI_DEFAULT_REST_BELOW
+  const fallbackRest = ctx.defaults?.restBelow ?? SUPER_AI_DEFAULT_REST_BELOW
+  const restRaw = Number(root.restBelow ?? fallbackRest)
+  const restBelow = Number.isFinite(restRaw) ? Math.max(40, Math.min(85, Math.round(restRaw))) : fallbackRest
 
   const shouts: SuperAiShout[] = []
   const usedMinutes = new Set<number>()
@@ -228,7 +240,7 @@ export function parseSuperAiDecision(
   const sell = uniqueIds(transfers.sell, ctx.rosterIds, SUPER_AI_MAX_SELL)
 
   const training = asRecord(root.training)
-  const trainingFocus = uniqueIds(training.focus, ctx.rosterIds, SUPER_AI_MAX_FOCUS)
+  const trainingFocus = uniqueIds(training.focus ?? ctx.suggestedTraining?.filter(id => !sell.includes(id)), ctx.rosterIds, SUPER_AI_MAX_FOCUS)
 
   const facilityPriority: FacilityId[] = []
   for (const item of Array.isArray(root.facilities) ? root.facilities : []) {

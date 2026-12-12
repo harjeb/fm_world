@@ -1190,6 +1190,7 @@ export function worldForClub(base: WorldState, clubId: string, readOnly?: WorldF
   const division = world.divisions.find((item) => item.clubIds?.includes(clubId))
   if (!division) throw new Error('找不到球队所在赛区')
   for (const item of world.divisions) {
+    delete item.awardRace
     item.clubIds = (item.clubIds ?? []).map((id) => id === clubId ? 'player' : id)
     item.table = item.table.map((row) => row.teamId === clubId ? { ...row, teamId: 'player' } : row)
     if (item.champion === clubId) item.champion = 'player'
@@ -2672,7 +2673,7 @@ function divisionForClub(base: WorldState, clubId: string, frozenFixtures?: Read
   const source = base.divisions.find((item) => item.clubIds?.includes(clubId))
   if (!source) throw new Error('找不到球队所在赛区')
   if (frozenFixtures && frozenFixtures.length === source.fixtures.length) {
-    const { fixtures: _omit, clubIds, table, champion, ...rest } = source
+    const { fixtures: _omit, awardRace: _race, clubIds, table, champion, ...rest } = source
     const fixtures: Fixture[] = frozenFixtures.map((fixture) => {
       if (fixture.homeId !== clubId && fixture.awayId !== clubId) {
         return !fixture.isPlayer ? fixture : { ...fixture, isPlayer: false }
@@ -2694,6 +2695,7 @@ function divisionForClub(base: WorldState, clubId: string, frozenFixtures?: Read
     }
   }
   const division = structuredClone(source)
+  delete division.awardRace
   division.clubIds = (division.clubIds ?? []).map((id) => id === clubId ? 'player' : id)
   division.table = division.table.map((row) => row.teamId === clubId ? { ...row, teamId: 'player' } : row)
   if (division.champion === clubId) division.champion = 'player'

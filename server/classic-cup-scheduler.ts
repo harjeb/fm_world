@@ -33,7 +33,7 @@ export function refreshClassicCup(cup: ClassicCup, queue: MatchQueue, now: numbe
       const results = fixtures.map(fixture => ({ fixture, ...queue.read(classicJobId(cup, fixture)) }))
       if (results.every(({ input, result }) => matchPublicationAt(input, result.record) <= now)) {
         for (const { fixture, input, result } of results) {
-          settleClassicFixture(cup, table, fixture, result.record)
+          settleClassicFixture(cup, table, fixture, result.record, result.conditionLoss)
           published.push(input.id)
         }
         changed = advanceClassicTable(cup, table) || changed

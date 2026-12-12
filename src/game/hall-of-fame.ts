@@ -19,6 +19,7 @@ import { displayCA } from './rating.ts'
 import { PLAYER_TEAM_ID } from './season.ts'
 import { isShirtNumber } from './shirt-numbers.ts'
 import type {
+  CareerSeason,
   ClubHallOfFame,
   DetailedPosition,
   GameState,
@@ -133,6 +134,7 @@ function playerMainPosition(player: Player): Position {
 }
 
 type ClubCareerAgg = {
+  seasons: Record<number, CareerSeason>
   playerId: string
   name: string
   apps: number
@@ -143,6 +145,8 @@ type ClubCareerAgg = {
   fromSeason: number
   toSeason: number
   lastNumber?: number
+  lastNumberAt?: number
+  lastNumberSeason?: number
   wornNumbers: Set<number>
   posCounts: Map<Position, number>
   detailedCounts: Map<DetailedPosition, number>
@@ -173,6 +177,7 @@ function seedAggsFromArchived(
     const cupSeasons = new Set<string>(row.cupSeasons ?? [])
     for (const key of cupSeasons) recordedCupKeys.add(key)
     byPlayer.set(playerId, {
+      seasons: Object.fromEntries(Object.entries(row.seasons ?? {}).map(([key, year]) => [key, { ...year }])),
       playerId,
       name: row.name || playerId,
       apps: row.apps,
@@ -183,6 +188,8 @@ function seedAggsFromArchived(
       fromSeason: row.fromSeason || 1,
       toSeason: row.toSeason || 1,
       lastNumber: isShirtNumber(row.lastNumber) ? row.lastNumber : undefined,
+      lastNumberAt: row.lastNumberAt,
+      lastNumberSeason: row.lastNumberSeason ?? row.toSeason,
       wornNumbers,
       posCounts,
       detailedCounts,
@@ -227,6 +234,7 @@ function foldOfficialRecords(
       let agg = byPlayer.get(playerId)
       if (!agg) {
         agg = {
+          seasons: {},
           playerId,
           name: stats.name || playerId,
           apps: 0,
@@ -255,13 +263,26 @@ function foldOfficialRecords(
       }
       const { cleanSheet } = matchKeeperConceded(record, stats)
       const { position, detailed } = normalizePosition(stats.position)
+      const year = agg.seasons[seasonIndex] ??= { apps: 0, minutes: 0, goals: 0, assists: 0, cleanSheets: 0 }
+      year.apps++
+      year.minutes += stats.minutes
+      year.goals += Math.max(0, stats.goals || 0)
+      year.assists += Math.max(0, stats.assists || 0)
       if (cleanSheet && position === 'GK') {
         agg.cleanSheets += 1
+        year.cleanSheets++
       }
       if (seasonIndex < agg.fromSeason) agg.fromSeason = seasonIndex
       if (seasonIndex > agg.toSeason) agg.toSeason = seasonIndex
       if (isShirtNumber(stats.number)) {
-        agg.lastNumber = stats.number
+        const at = record.createdAt ?? 0
+        if (seasonIndex > (agg.lastNumberSeason ?? 0)
+          || (seasonIndex === agg.lastNumberSeason && (at > (agg.lastNumberAt ?? -1)
+            || (at === agg.lastNumberAt && stats.number > (agg.lastNumber ?? 0))))) {
+          agg.lastNumber = stats.number
+          agg.lastNumberSeason = seasonIndex
+          agg.lastNumberAt = at
+        }
         agg.wornNumbers.add(stats.number)
       }
       if (stats.position) {
@@ -298,10 +319,13 @@ export function archivePrunedMatchRecordsForHallOfFame(
   for (const [playerId, agg] of byPlayer) {
     const detailed = dominantDetailedPosition(agg.detailedCounts)
     nextArchived[playerId] = {
+      seasons: agg.seasons,
       name: agg.name,
       position: dominantPosition(agg.posCounts, 'CM'),
       ...(detailed ? { detailedPosition: detailed } : {}),
       ...(isShirtNumber(agg.lastNumber) ? { lastNumber: agg.lastNumber } : {}),
+      lastNumberAt: agg.lastNumberAt,
+      lastNumberSeason: agg.lastNumberSeason,
       ...(agg.wornNumbers.size > 0 ? { wornNumbers: [...agg.wornNumbers].sort((a, b) => a - b) } : {}),
       fromSeason: agg.fromSeason,
       toSeason: agg.toSeason,
@@ -644,6 +668,21 @@ export function archiveDepartingLegend(
   const view = buildCandidateView(game, player.id, agg, recordedCupKeys, leagueTitleSeasons, cupTitles, player, existingCandidate)
   const currentSeason = game.season?.index ?? 1
 
+  if (status === 'retired' && currentSeason >= 6) {
+    const history = game.hallOfFame ??= { entries: [], retiredNumbers: [] }
+    const retirees = history.retirees ??= []
+    const homeIds = ownClubIds(game)
+    const last = game.matchHistory.filter(m => m.isLeague && m.seasonIndex === currentSeason && homeIds.has(m.homeId))
+      .sort((a, b) => (b.round ?? 0) - (a.round ?? 0) || b.createdAt - a.createdAt)[0]
+    const minutes = last?.playerStats?.find(p => p.side === 'home' && sourcePlayerIdOf(p) === player.id)?.minutes
+    if (!retirees.some(p => p.playerId === player.id)) retirees.unshift({
+      playerId: player.id, name: player.name, position: view.position, number: view.shirtNumber,
+      season: currentSeason, stats: view.stats,
+      ...(last && minutes ? { farewell: { round: last.round ?? 0, opponent: last.awayName, scored: last.score.home,
+        conceded: last.score.away, minutes } } : {}),
+    })
+  }
+
   if (existingEntry) {
     existingEntry.status = status
     existingEntry.toSeason = Math.max(existingEntry.toSeason, currentSeason)
@@ -807,7 +846,24 @@ export function unretireShirtNumber(
   const idx = store.retiredNumbers.findIndex((item) => item.number === number)
   if (idx < 0) return { ok: false, error: `#${number} 号球衣尚未封存` }
   const [released] = store.retiredNumbers.splice(idx, 1)
+  if (game.season.index >= 6) {
+    const log = store.succession ??= []
+    log.unshift({ number, legend: released.playerName, season: game.season.index })
+  }
   return { ok: true, released }
+}
+
+export function clubCareer(game: GameState, playerId: string) {
+  const { byPlayer, recordedCupKeys, leagueTitleSeasons, cupTitles } = collectClubOfficialAggs(game)
+  const agg = byPlayer.get(playerId)
+  const active = game.roster.find(p => p.id === playerId)
+  const view = buildCandidateView(game, playerId, agg, recordedCupKeys, leagueTitleSeasons, cupTitles, active,
+    game.hallOfFame?.candidates?.find(p => p.playerId === playerId))
+  const years = Object.entries(agg?.seasons ?? {}).map(([key, year]) => {
+    const index = Number(key)
+    return { ...year, index, champion: !!agg?.leagueSeasons.has(index) && leagueTitleSeasons.has(index) }
+  }).sort((a, b) => b.index - a.index)
+  return { ...view, years, numbers: [...(agg?.wornNumbers ?? [])].sort((a, b) => a - b) }
 }
 
 /** 生成对外公开展示的名人堂与退役球衣数据（不包含私有候选缓存）。 */

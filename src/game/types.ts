@@ -705,6 +705,8 @@ export type TransferOffer = {
   structured?: StructuredOffer
   /** AI 对该目标愿意承受的保密心理上限（供收件箱多轮还价裁定，不暴露给前端）。 */
   aiMaxWillingness?: number
+  /** Gross fee ceiling for a directed bid, including future instalments. */
+  aiFeeLimit?: number
   /** 是否来自玩家「向俱乐部推荐」撮合。 */
   isOfferOut?: boolean
 }
@@ -1627,6 +1629,7 @@ export type MatchInstruction = {
 }
 
 export type Fixture = {
+  formations?: [string, string]
   round: number
   homeId: string
   awayId: string
@@ -1659,6 +1662,8 @@ export type SeasonTableRow = {
 }
 
 export type SeasonState = {
+  awardRace?: import('./season-honours.ts').AwardRace
+  honours?: import('./season-honours.ts').SeasonHonours
   index: number
   round: number
   fixtures: Fixture[]
@@ -2279,6 +2284,9 @@ export type RetiredShirtNumber = {
 
 /** 战报超期/超量裁剪前自动累加归档的本俱乐部正式赛生涯底账（避免 60 场上限导致百场功勋无法累计）。 */
 export type HallOfFameArchivedCareer = {
+  seasons?: Record<number, CareerSeason>
+  lastNumberAt?: number
+  lastNumberSeason?: number
   name: string
   position: Position
   detailedPosition?: DetailedPosition
@@ -2296,7 +2304,27 @@ export type HallOfFameArchivedCareer = {
   cupSeasons: string[]
 }
 
+export type CareerSeason = {
+  apps: number
+  minutes: number
+  goals: number
+  assists: number
+  cleanSheets: number
+}
+
+export type ClubRetiree = {
+  playerId: string
+  name: string
+  number: number
+  position: Position
+  season: number
+  stats: HallOfFameStats
+  farewell?: { round: number; opponent: string; scored: number; conceded: number; minutes: number }
+}
+
 export type ClubHallOfFame = {
+  retirees?: ClubRetiree[]
+  succession?: Array<{ number: number; legend: string; season: number; successor?: string }>
   entries: HallOfFameEntry[]
   retiredNumbers: RetiredShirtNumber[]
   candidates?: HallOfFameCandidate[]

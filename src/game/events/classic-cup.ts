@@ -1,5 +1,6 @@
 import { BEIJING_OFFSET_MS, DAY_MS, HOUR_MS, beijingDayIndex, seasonEndAt } from '../calendar.ts'
 import { matchConditionLoss } from '../condition.ts'
+import { matchEnvironmentPhysics } from '../match/environment.ts'
 import { emptyCupRow, sortCupTable, updateCupTable } from '../cup-table.ts'
 import { recordMatchDiscipline } from '../discipline.ts'
 import { FORMATIONS } from '../data/formations.ts'
@@ -260,7 +261,7 @@ export function activeClassicFixtures(table: ClassicTable): ClassicFixture[] {
 }
 
 /** Only commit finalized worker output. The score is also the per-fixture idempotence guard. */
-export function settleClassicFixture(cup: ClassicCup, table: ClassicTable, fixture: ClassicFixture, record: Pick<MatchRecord, 'id' | 'score' | 'shootout' | 'keyEvents' | 'playerStats'>): boolean {
+export function settleClassicFixture(cup: ClassicCup, table: ClassicTable, fixture: ClassicFixture, record: Pick<MatchRecord, 'id' | 'score' | 'shootout' | 'keyEvents' | 'playerStats'>, settledLoss?: Readonly<Record<string, number>>): boolean {
   if (fixture.score || fixture.round !== table.round) return false
   const knockout = fixture.round >= 4
   const score = record.score
@@ -271,6 +272,7 @@ export function settleClassicFixture(cup: ClassicCup, table: ClassicTable, fixtu
   if (knockout && record.shootout) fixture.shootout = { ...record.shootout }
   fixture.winnerId = winner
   fixture.matchId = record.id
+  const scale = cup.seasonIndex >= 6 ? matchEnvironmentPhysics(classicRoundEnvironment(cup, fixture.round)).conditionLossScale : 1
   for (const id of [fixture.homeId, fixture.awayId]) {
     const entry = cup.entries[id]
     const side = id === fixture.homeId ? 'home' : 'away'
@@ -280,7 +282,8 @@ export function settleClassicFixture(cup: ClassicCup, table: ClassicTable, fixtu
       if (player.side !== side) continue
       const pid = player.sourceId ?? player.playerId.split(':').at(-1)!
       if (!pid.startsWith(prefix)) continue
-      condition[pid] = Math.max(1, (condition[pid] ?? 100) - matchConditionLoss(player.minutes))
+      const loss = cup.seasonIndex >= 6 ? settledLoss?.[pid] : undefined
+      condition[pid] = Math.max(1, (condition[pid] ?? 100) - (loss ?? matchConditionLoss(player.minutes, scale)))
     }
     for (const [pid, ban] of Object.entries(entry.suspensions ?? {})) if (ban.atRound <= table.round && --ban.matches <= 0) delete entry.suspensions![pid]
     entry.suspensions ??= {}; entry.yellowCounts ??= {}

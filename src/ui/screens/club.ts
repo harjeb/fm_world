@@ -1,3 +1,4 @@
+import { alumniPanel } from '../season-features.ts'
 import { GAME_RULES } from '../../game/pes/spec.ts'
 import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { renderKitStudio } from '../kit-studio.ts'
@@ -903,7 +904,7 @@ function hallOfFameTab(): string {
       })
     : ''
 
-  return `<div class="hof-stack">${rulesBar}${jerseyWallPanel}${legendsPanel}${candidatesPanel}${progressPanel}</div>`
+  return `<div class="hof-stack">${rulesBar}${alumniPanel(game)}${jerseyWallPanel}${legendsPanel}${candidatesPanel}${progressPanel}</div>`
 }
 
 function appearanceOptions(

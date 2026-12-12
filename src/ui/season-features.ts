@@ -1,0 +1,120 @@
+import { clubCareer } from '../game/hall-of-fame.ts'
+import { matchPreparation, opponentReport } from '../game/opponent-report.ts'
+import { officialEnvironmentSummary } from '../game/match/official-environment.ts'
+import type { MatchEnvironment } from '../game/match/environment.ts'
+import { isRetiringThisSeason } from '../game/retirement.ts'
+import type { Nominee, SeasonHonours } from '../game/season-honours.ts'
+import type { Fixture, GameState, Player } from '../game/types.ts'
+import { icon, isSuperAiClub, panel, tag } from './components.ts'
+import { superAiPersonality } from '../game/super-ai-personality.ts'
+import { esc, positionLabel } from './format.ts'
+import './season-features.css'
+
+export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 'awayId' | 'round'>, environment?: MatchEnvironment, cup = false): string {
+  if (game.season.index < 6) return ''
+  const home = fixture.homeId === 'player'
+  const id = home ? fixture.awayId : fixture.homeId
+  const team = game.aiTeams.find(t => t.id === id)
+  const club = game.world?.clubs.find(c => c.id === id)
+  const division = game.season.table.some(r => r.teamId === id) ? game.season : game.world?.divisions.find(d => d.clubIds?.includes(id))
+  const name = team?.name ?? club?.name ?? id
+  const manager = isSuperAiClub(id) ? superAiPersonality(id) : undefined
+  const report = opponentReport(division ?? game.season, id, 'player', {
+    beforeRound: cup ? undefined : fixture.round, formation: club?.liveFormationId ?? team?.lineup.formationId ?? club?.formationId,
+    style: club?.liveTacticalStyle ?? team?.lineup.tacticalStyle,
+    rosterIds: team && new Set(team.players.map(p => p.id)),
+  })
+  const prep = matchPreparation(environment, game.economy?.weather, home)
+  const advice = [...report.advice, ...prep.advice]
+  const form = report.form.map(f => `<span class="scout-result" data-result="${f.result}"><small>第 ${f.round} 轮</small><b>${f.gf}:${f.ga} ${f.result}</b></span>`).join('')
+  const lastHome = home && !cup && !game.season.fixtures.some(f => f.homeId === 'player' && f.round > fixture.round)
+  const farewell = lastHome ? game.roster.filter(p => isRetiringThisSeason(game, p)) : []
+  return `${farewell.length ? `<div class="s6-farewell"><b>主场告别日</b> · ${farewell.map(p => esc(p.name)).join('、')} 的最后一个联赛主场。安排出场，留下告别战记录。</div>` : ''}
+    <details class="scout-dossier">
+      <summary><b>${icon('search', 15)} 对手球探报告</b><span>${esc(name)}${report.formation ? ` · ${esc(report.formation)}` : ''}${report.style ? ` · ${esc(report.style)}` : ''}</span></summary>
+      <div class="scout-grid">
+        <section><h4>联赛近况 · 最新在前</h4>${form ? `<div class="scout-form">${form}</div>
+          <p>近 ${report.form.length} 场进 ${report.gf} 球，失 ${report.ga} 球${report.headToHead ? ` · 上次交手我方 ${report.headToHead}` : ''}</p>` : '<p>还没有已结束的联赛，暂按公开阵容研判。</p>'}
+          <p>${report.count ? `常用阵型 ${esc(report.formation ?? '')}（${report.count} 场）` : `公开阵型 ${esc(report.formation ?? '暂无')}`} · ${esc(report.style ?? '战术待观察')}</p>
+          <h4>重点盯防</h4>${report.threats.map(p => `<div class="scout-threat"><b>${esc(p.name)}</b><span>${p.goals} 球 / ${p.assists} 助攻</span></div>`).join('') || '<p>暂无近期进球或助攻记录。</p>'}
+        </section>
+        <section><h4>赛前准备</h4>
+          ${manager ? `<p><b>超级AI · ${esc(manager.label)}</b><br>执教倾向：${esc(manager.tactics)}</p>` : ''}
+          ${environment ? `<p>${esc(officialEnvironmentSummary(environment))}<br>常规计划打满 90 分钟预计消耗 ${prep.loss} 点体能，已计入训练基地。</p>` : ''}
+          <ul>${advice.map(item => `<li>${esc(item)}</li>`).join('') || '<li>暂未发现明显倾向，开局观察对手防线高度。</li>'}</ul>
+          <button class="btn small" data-nav="lineup">调整战术与换人 ${icon('right', 12)}</button>
+        </section>
+      </div>
+    </details>`
+}
+
+const prizes = [
+  ['goldenBall', '金球奖'], ['youngPlayer', '最佳新人 · U21'], ['goldenBoot', '金靴奖'],
+  ['playmaker', '助攻王'], ['goldenGlove', '金手套'],
+] as const
+
+function honoursBoard(board: SeasonHonours, own: Set<string>): string {
+  const player = (p: Nominee) => `<b class="${own.has(p.playerId) ? 's6-own' : ''}">${esc(p.name)}</b>`
+  const coach = board.coach
+  return `<div class="honour-roll">${prizes.map(([key, label]) => {
+    const p = board[key]
+    const score = !p ? '' : key === 'goldenBoot' ? `${p.goals} 球` : key === 'playmaker' ? `${p.assists} 助攻`
+      : key === 'goldenGlove' ? `${p.cleanSheets} 零封` : `${p.rating.toFixed(2)} 分`
+    return `<article><small>${label}</small>${p ? `${player(p)}<span>${esc(p.club)} · ${score}</span>` : '<span>暂无符合条件的球员</span>'}</article>`
+  }).join('')}
+  <article><small>最佳教练</small>${coach ? `<b>${esc(coach.club)}主帅</b><span>${coach.played} 战 ${coach.won} 胜 · ${coach.points} 分</span>` : '待评选'}</article></div>
+  <details class="s6-fold"><summary>赛季最佳阵容 · ${board.eleven.length} / 11</summary>
+    <div class="honour-eleven">${board.eleven.map(p => `<div>${tag(positionLabel(p.position))}${player(p)}<small>${esc(p.club)}</small><strong>${p.rating.toFixed(2)}</strong></div>`).join('')}</div>
+  </details>`
+}
+
+export function seasonHonoursPanel(game: GameState): string {
+  if (game.season.index < 6) return ''
+  const board = game.season.honours
+  const own = new Set(game.roster.map(p => p.id))
+  const history = (game.seasonHistory ?? []).filter(s => s.index < game.season.index && s.honours?.final).slice().reverse()
+  return panel('赛季个人荣誉', `${board ? honoursBoard(board, own) : '<p class="muted">首场联赛结算后开启评选。</p>'}
+    <p class="hint">按本赛区联赛表现评选。金球、新人及最佳阵容按出场时间加权评分，每轮平均至少 30 分钟；新人不超过 21 岁。最佳教练归属积分榜首队主帅。常规赛结束后定榜。</p>
+    ${history.map(s => `<details class="s6-fold"><summary>S${s.index} · 历届荣誉</summary>${honoursBoard(s.honours!, own)}</details>`).join('')}`,
+    { aside: tag(board?.final ? '最终获奖名单' : '实时候选 · 未定榜', board?.final ? 'gold' : 'info') })
+}
+
+function personalAwards(game: GameState, id: string): string {
+  const seasons = [...(game.seasonHistory ?? []), game.season]
+  return seasons.flatMap(s => {
+    if (!s.honours?.final) return []
+    const titles: string[] = prizes.filter(([key]) => s.honours?.[key]?.playerId === id).map(([, label]) => label)
+    if (s.honours.eleven.some(p => p.playerId === id)) titles.push('最佳阵容')
+    return titles.map(title => tag(`S${s.index} ${title}`, 'gold'))
+  }).join(' ')
+}
+
+export function careerPanel(game: GameState, player: Player): string {
+  const career = clubCareer(game, player.id)
+  const { stats, years } = career
+  const retiring = isRetiringThisSeason(game, player)
+  return `<section class="s6-career"><h4>本队职业生涯 ${retiring ? tag('赛季末退役', 'gold') : tag('现役', 'info')}</h4>
+    <p>${stats.apps} 场 · ${stats.goals} 球 · ${stats.assists} 助攻 · ${stats.titles} 冠${career.peakCa ? ` · 巅峰 CA ${career.peakCa}` : ''}</p>
+    ${career.numbers.length ? `<p>正式赛穿过 ${career.numbers.map(n => `#${n}`).join('、')}</p>` : ''}
+    ${personalAwards(game, player.id)}
+    ${years.map(y => `<div class="career-year"><b>S${y.index}</b><span>${y.apps} 场 · ${Math.round(y.minutes)} 分钟<br>${player.positions.GK > 0 ? `${y.cleanSheets} 次零封` : `${y.goals} 球 · ${y.assists} 助攻`}${y.champion ? ' · 联赛冠军' : ''}</span></div>`).join('')}
+    ${!years.length ? '<p>暂无分赛季正式赛记录。</p>' : ''}
+    <p>${career.eligibility.eligible ? `达到名人堂标准：${career.eligibility.reasons.map(esc).join('、')}` : '可在俱乐部名人堂查看入选进度。'}</p>
+    ${retiring ? '<p>退役后可在俱乐部名人堂查看生涯档案和告别战记录。</p>' : ''}
+  </section>`
+}
+
+export function alumniPanel(game: GameState): string {
+  if (game.season.index < 6) return ''
+  const log = game.hallOfFame?.succession ?? []
+  const retired = game.hallOfFame?.retirees ?? []
+  const upcoming = game.roster.filter(p => isRetiringThisSeason(game, p))
+  return panel('球员职业生涯 · 退役与传承', `
+    ${upcoming.length ? `<p>本季告别 · ${upcoming.map(p => esc(p.name)).join('、')}</p>` : ''}
+    ${retired.map(p => `<div class="hof-candidate-row">
+      <div class="hof-candidate-info"><b>${esc(p.name)} · #${p.number}</b> ${tag(`S${p.season} 退役`)} ${personalAwards(game, p.playerId)}
+      <div class="hof-legend-sub">${esc(positionLabel(p.position))} · ${p.stats.apps} 场 · ${p.stats.goals} 球 · ${p.stats.assists} 助攻 · ${p.stats.titles} 冠</div>
+      ${p.farewell ? `<div class="hof-legend-sub">告别战 · 主场 ${p.farewell.scored}:${p.farewell.conceded} ${esc(p.farewell.opponent)} · 出场 ${Math.round(p.farewell.minutes)} 分钟</div>` : ''}</div>
+    </div>`).join('') || '<p class="muted">还没有在本队退役的球员。</p>'}
+    ${log.length ? `<h4>球衣传承</h4>${log.map(row => `<p>S${row.season} · #${row.number}　${esc(row.legend)} → ${esc(row.successor ?? '待分配号码')}</p>`).join('')}<button class="btn small" data-action="go-club" data-tab="shirt-numbers">分配球衣号码</button>` : ''}`)
+}

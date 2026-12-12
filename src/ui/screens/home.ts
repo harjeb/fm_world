@@ -1,3 +1,4 @@
+import { scoutPreview } from '../season-features.ts'
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
 import { FFP_START_SEASON, previewGameFfp } from '../../game/ffp.ts'
@@ -178,7 +179,7 @@ function nextMatchPanel(): string {
         ${startButton}
       </div>
       ${nextMatchSide(fixture.awayId, 'right', !homeIsMe)}
-    </div>${recentLeagueResult()}</div>`, { aside: cupFirst ? tag(`${esc(cup!.cup.name)} · ${esc(cupRoundText)}`, 'gold') : tag(`联赛 · ${esc(cupRoundText)}`, 'info'), className: 'next-match span-8' })
+    </div>${scoutPreview(game, fixture, environment, cupFirst)}${recentLeagueResult()}</div>`, { aside: cupFirst ? tag(`${esc(cup!.cup.name)} · ${esc(cupRoundText)}`, 'gold') : tag(`联赛 · ${esc(cupRoundText)}`, 'info'), className: 'next-match span-8' })
 }
 
 function clubStatusPanel(): string {

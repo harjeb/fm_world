@@ -565,6 +565,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
     // 补位报价/竞拍尚未落地时，不提前按已齐两套去向玩家求购补强目标。
     if (!superTargets && !context.usesPriorities && !context.depth.missing && context.currentDepth.missing > 0) continue
     const budget = aiTransferCashBudget(buyer.state, buyer.tier, context.committedFunds, context.depth)
+    const superFees = superTargets ? new Map(superTargets.map(target => [target.playerId, target.maxFee])) : null
     const candidates = targets
       .filter((t) => !pendingPlayerIds.has(t.player.id)
         && !isClubInOfferCooldown(game, buyer.id, t.player.id, season))
@@ -576,15 +577,15 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
           : t.hasTransferRequest
             ? Math.max(t.value, roundPrice(t.value * (1 + Math.min(0.10, t.terms.requiredPremium ?? 0.10))))
             : Math.max(t.value, roundPrice(t.value * (1 + Math.min(0.35, t.terms.requiredPremium ?? 0.35))))
-        const price = Math.min(t.maxCap, desired)
+        const maxCap = Math.min(t.maxCap, superFees?.get(t.player.id) ?? Infinity)
+        const price = Math.min(maxCap, desired)
         const rejectBelow = t.source.transferSettings?.autoRejectBelow
         if (rejectBelow && price < rejectBelow) return []
-        return [{ ...t, price }]
+        return [{ ...t, price, maxCap }]
       })
-    const superFees = superTargets ? new Map(superTargets.map(target => [target.playerId, target.maxFee])) : null
     const ranked = superTargets
       // 超级AI：只向 LLM 点名的球员报价，报价不超过其心理价位。
-      ? rankSuperAiCandidates(superTargets, candidates.map(t => ({ ...t, price: Math.min(t.price, superFees!.get(t.player.id) ?? t.price) })), context.projectedIds)
+      ? rankSuperAiCandidates(superTargets, candidates, context.projectedIds)
       : rankAIRecruitmentCandidates(context, candidates)
     for (const { candidate: { player, price, value, maxCap }, priority } of ranked) {
       if (!aiFfpAllowsSigning(buyer.state, player, priority === 'starter' || priority === 'backup')) continue
@@ -605,6 +606,7 @@ export function generateAIOffers(input: { game: GameState; clubs: MarketClub[]; 
         ...(isGapFill ? { forGap: true } : {}),
         playerId: player.id, playerName: player.name,
         amount: price, value, createdAt: now, expiresAt: now + OFFER_RESPONSE_MS, status: 'pending', counterRounds: 0, aiMaxWillingness,
+        ...(superTargets ? { aiFeeLimit: maxCap } : {}),
       }
       ;(game.transferOffers ??= []).push(offer)
       pendingPlayerIds.add(player.id)

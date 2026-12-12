@@ -407,9 +407,9 @@ export function syncMatchLiveDom(root: ParentNode): boolean {
 }
 
 /** 记分牌队名：超级AI 一侧在队名旁挂大号发光 🤖。 */
-function scoreTeamName(nameHtml: string, superAi: boolean): string {
+function scoreTeamName(nameHtml: string, superAi: boolean, clubId: string): string {
   return superAi
-    ? `<b class="super-ai-score-name"><span class="super-ai-score-text">${nameHtml}</span>${superAiMark('lg')}</b>`
+    ? `<b class="super-ai-score-name"><span class="super-ai-score-text">${nameHtml}</span>${superAiMark('lg', clubId)}</b>`
     : `<b>${nameHtml}</b>`
 }
 
@@ -512,10 +512,10 @@ export function renderMatch(): string {
   return `
     <div class="match-shell" data-match-shell="${esc(matchShellKey(engine))}" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
       <div class="scoreboard">
-        <div class="score-team home${homeSuperAi ? ' is-super-ai' : ''}">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text">${scoreTeamName(homeName, homeSuperAi)}<small>${active.context.homeAway === 'home' ? '你' : '对手'}${homeSuperAi ? superAiScoreSub() : ''}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
+        <div class="score-team home${homeSuperAi ? ' is-super-ai' : ''}">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text">${scoreTeamName(homeName, homeSuperAi, home.id)}<small>${active.context.homeAway === 'home' ? '你' : '对手'}${homeSuperAi ? superAiScoreSub() : ''}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
         <div class="score-main" data-match-score-main>${matchScoreMainInner(engine)}
         </div>
-        <div class="score-team away${awaySuperAi ? ' is-super-ai' : ''}"><div class="score-team-text">${scoreTeamName(awayName, awaySuperAi)}<small>${awaySuperAi ? superAiScoreSub() : ''}${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
+        <div class="score-team away${awaySuperAi ? ' is-super-ai' : ''}"><div class="score-team-text">${scoreTeamName(awayName, awaySuperAi, away.id)}<small>${awaySuperAi ? superAiScoreSub() : ''}${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
       </div>
       <div class="match-controls">
         ${active.context.environment ? `<span class="tag env-tag" title="${esc(environmentTooltip(active.context.environment))}">${esc(officialEnvironmentSummary(active.context.environment))}</span>` : ''}

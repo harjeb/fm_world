@@ -324,7 +324,7 @@ function spectateSuperAi(team: SpectateTeam): boolean {
 
 function spectateTeamName(team: SpectateTeam): string {
   return spectateSuperAi(team)
-    ? `<b class="super-ai-score-name"><span class="super-ai-score-text">${esc(team.name)}</span>${superAiMark('lg')}</b>`
+    ? `<b class="super-ai-score-name"><span class="super-ai-score-text">${esc(team.name)}</span>${superAiMark('lg', team.id)}</b>`
     : `<b>${esc(team.name)}</b>`
 }
 

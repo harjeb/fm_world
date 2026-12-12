@@ -38,6 +38,26 @@
 }
 @keyframes sai-shift { to { background-position: 200% 50%; } }
 
+.super-ai-dossier {
+  margin: 12px 16px;
+  padding: 12px 16px;
+  border-left: 3px solid var(--sai-cyan, #16b8ca);
+  background: linear-gradient(106deg, rgb(14 172 196 / 11%), transparent);
+  border-radius: 0 9px 9px 0;
+}
+.super-ai-dossier header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.super-ai-dossier strong { font-size: 15px; }
+.super-ai-dossier p {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  margin: 7px 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.super-ai-dossier p b { font-weight: 600; }
+.super-ai-mark[data-tip], .super-ai-tag[data-tip] { cursor: help; }
+
 /* ---------- 🤖 徽记 ---------- */
 .super-ai-mark {
   --sai-size: 17px;

@@ -35,6 +35,7 @@ import { tipAttrs } from './tooltip.ts'
 import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, type LeagueZoneOptions } from './league-zones.ts'
 import { icon } from './icons.ts'
 import { SUPER_AI_MARK, SUPER_AI_NAME } from '../game/super-ai.ts'
+import { superAiPersonality } from '../game/super-ai-personality.ts'
 import './super-ai.css'
 import { game, ui } from './state.ts'
 
@@ -172,17 +173,24 @@ export function isSuperAiClub(id: string | undefined): boolean {
 
 const SUPER_AI_MARK_LABEL = `${SUPER_AI_NAME} 执教 · 大模型实时决策`
 
+function superAiTip(clubId?: string): string {
+  if (!clubId) return `title="${SUPER_AI_MARK_LABEL}" aria-label="${SUPER_AI_MARK_LABEL}"`
+  const manager = superAiPersonality(clubId)
+  const title = `超级AI · ${manager.legend ? manager.legend + ' · ' : ''}${manager.label}`
+  return tipAttrs(title, `战术：${manager.tactics}\n引援：${manager.recruitment}\n发言：${manager.voice}`, { tone: 'info' })
+}
+
 /** 超级AI 文字小标签（聊天发言人旁、球队详情标题）。 */
-export function superAiTag(label = SUPER_AI_NAME): string {
-  return `<span class="super-ai-tag" title="${SUPER_AI_MARK_LABEL}"><span aria-hidden="true">${SUPER_AI_MARK}</span>${esc(label)}</span>`
+export function superAiTag(label = SUPER_AI_NAME, clubId?: string): string {
+  return `<span class="super-ai-tag" ${superAiTip(clubId)}><span aria-hidden="true">${SUPER_AI_MARK}</span>${esc(label)}</span>`
 }
 
 /**
  * 超级AI 徽记：🤖 外圈是旋转的霓虹锥形渐变光环，内部带扫光。
  * size: 'sm' 用在队名后（表格/赛程/榜单），'lg' 用在比赛记分牌。
  */
-export function superAiMark(size: 'sm' | 'lg' = 'sm'): string {
-  return `<span class="super-ai-mark${size === 'lg' ? ' super-ai-mark--lg' : ''}" title="${SUPER_AI_MARK_LABEL}" aria-label="${SUPER_AI_MARK_LABEL}" role="img"><span class="super-ai-mark-face" aria-hidden="true">${SUPER_AI_MARK}</span></span>`
+export function superAiMark(size: 'sm' | 'lg' = 'sm', clubId?: string): string {
+  return `<span class="super-ai-mark${size === 'lg' ? ' super-ai-mark--lg' : ''}" ${superAiTip(clubId)} role="img"><span class="super-ai-mark-face" aria-hidden="true">${SUPER_AI_MARK}</span></span>`
 }
 
 /** 联机时这支玩家球队是否因超过 3 天未上线正由 AI 临时接管（自己的球队当前在线查看，不显示接管）。 */
@@ -194,7 +202,7 @@ export function isAITakeoverClub(id: string): boolean {
 /** 真实玩家执教的球队名右边的人物图标：正常在线绿色，超过 3 天未上线（AI 接管）黄色；超级AI 球队显示发光 🤖；普通电脑球队返回空。 */
 export function humanMark(id: string, managed = false, aiTakeover = false): string {
   // 超级AI 球队：即使调用方传了旧数据里的 managed 标记，也显示 🤖 而不是真人图标。
-  if (isSuperAiClub(id)) return superAiMark()
+  if (isSuperAiClub(id)) return superAiMark('sm', id)
   if (!managed && !isHumanClub(id)) return ''
   const takeover = id !== PLAYER_TEAM_ID && (aiTakeover || isAITakeoverClub(id))
   const label = takeover ? '超过 3 天未上线 · AI 接管中' : '真实玩家执教'

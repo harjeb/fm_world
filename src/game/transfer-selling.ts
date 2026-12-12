@@ -512,7 +512,7 @@ export function counterIncomingOffer(input: {
   offer.counterRounds = rounds + 1
 
   const ownTier = game.season?.tier ?? game.world?.clubs.find(club => club.id === 'player')?.tier
-  if (effectiveDemand <= aiMax) {
+  if (effectiveDemand <= aiMax && upfront + instTotal <= (offer.aiFeeLimit ?? Infinity)) {
     const finalGross = upfront + instTotal
     if (upfront < Math.floor(finalGross * 0.5)) {
       return { ok: false, error: '首付不能低于现金总价的 50%', status: 'compromised', offer }

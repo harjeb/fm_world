@@ -28,7 +28,7 @@ export type SeasonIntroIcon =
   | 'bag'
 
 export type SeasonIntroScreen = 'events' | 'lineup' | 'club' | 'transfer' | 'shop' | 'academy' | 'season'
-export type SeasonIntroClubTab = 'board' | 'ffp' | 'facilities' | 'contracts'
+export type SeasonIntroClubTab = 'board' | 'ffp' | 'facilities' | 'contracts' | 'hall-of-fame'
 export type SeasonIntroTransferTab = 'sell' | 'radar' | 'free' | 'offers' | 'ledger'
 
 export type SeasonIntroHighlight = {
@@ -75,6 +75,55 @@ export type SeasonIntro = {
 export const SEASON_INTRO_STORAGE_KEY = 'fm-world-season-intro-seen'
 
 export const SEASON_INTROS: Readonly<Record<number, SeasonIntro>> = {
+  6: {
+    seasonIndex: 6,
+    kicker: 'SEASON 6 · 新赛季开启',
+    headline: '第 6 赛季 · 传奇与传承',
+    tagline: '读懂对手，见证球员的最后一战，争夺赛季荣誉。',
+    topbarLabel: 'S6 新玩法',
+    startButtonLabel: '开启第 6 赛季',
+    slides: [
+      {
+        id: 'opponent-report', badge: '赛前准备', shortTitle: '球探报告', title: '下一场，怎么踢？',
+        subtitle: '从近期表现识别对手的进攻核心',
+        summary: '在首页下一轮预告或赛季页展开对手球探报告，结合气温、风向和场地调整战术。',
+        image: 'assets/banners/banner-home-matchday.webp', accent: '#36cbb9', icon: 'analytics',
+        chips: ['近期战绩', '重点盯防', '体能预估'],
+        highlights: [
+          { icon: 'club', label: '教练性格', detail: '遇到超级 AI 时，悬停球队旁的机器人徽章，了解其打法和引援偏好。' },
+          { icon: 'tactics', label: '寻找威胁', detail: '查看对手常用阵型，从进球和助攻找到需要盯防的球员。' },
+          { icon: 'weather', label: '应对天气', detail: '根据赛前预报决定是否轮换、何时换人。' },
+        ],
+        cta: { label: '查看赛前报告', screen: 'season' },
+      },
+      {
+        id: 'player-career', badge: '俱乐部故事', shortTitle: '职业生涯', title: '从初次登场到告别战',
+        subtitle: '回顾老将的最后一战，见证传奇号码的传承',
+        summary: '在本队球员详情切换到职业生涯，回顾各季正式赛表现。赛季末，名人堂会留下退役档案。',
+        image: 'assets/banners/banner-youth.webp', accent: '#6ed299', icon: 'club',
+        chips: ['生涯履历', '告别战', '球衣传承'],
+        highlights: [
+          { icon: 'stadium', label: '主场谢幕', detail: '安排即将退役的球员参加最后一个联赛主场。' },
+          { icon: 'badge', label: '球衣传承', detail: '解封传奇号码后，为新一代球员分配号码。' },
+          { icon: 'star', label: '退役档案', detail: '回顾退役球员在本队的出场、进球与荣誉。' },
+        ],
+        cta: { label: '前往名人堂', screen: 'club', clubTab: 'hall-of-fame' },
+      },
+      {
+        id: 'season-honours', badge: '联赛评选', badgeTone: 'gold', shortTitle: '赛季荣誉', title: '谁将捧起金球？',
+        subtitle: '赛季页追踪各项荣誉的候选人',
+        summary: '每轮联赛结束后更新候选名单，常规赛结束后公布最终结果。个人奖项也会出现在球员生涯中。',
+        image: 'assets/banners/banner-achievements.webp', accent: '#efbd5a', icon: 'star',
+        chips: ['金球奖', '最佳新人', '最佳阵容'],
+        highlights: [
+          { icon: 'star', label: '个人荣誉', detail: '关注射手、助攻手、门将和年轻新星。' },
+          { icon: 'lineup', label: '最佳阵容', detail: '查看各位置表现出色的球员。' },
+          { icon: 'flag', label: '历届名单', detail: '在赛季页回顾过往赛季的获奖者。' },
+        ],
+        cta: { label: '查看荣誉榜', screen: 'season' },
+      },
+    ],
+  },
   5: {
     seasonIndex: 5,
     kicker: 'SEASON 5 · 新赛季开启',

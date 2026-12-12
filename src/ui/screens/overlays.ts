@@ -1,3 +1,4 @@
+import { careerPanel } from '../season-features.ts'
 import type { Player } from '../../game/types.ts'
 import { clubLook, loanBadge, youthBadge } from '../components.ts'
 import { DISPLAY_POSITION_MIN } from '../../game/display-positions.ts'
@@ -186,8 +187,9 @@ function statsBlock(player: Player): string {
   return `<section class="player-stats">
     <div class="stat-tabs">
       <button class="tab ${ui.playerStatsTab === 'season' ? 'active' : ''}" data-player-stats-tab="season">本赛季</button>
-      ${own ? `<button class="tab ${ui.playerStatsTab === 'career' ? 'active' : ''}" data-player-stats-tab="career">生涯</button>` : ''}
+      ${own ? `<button class="tab ${ui.playerStatsTab === 'career' ? 'active' : ''}" data-player-stats-tab="career">${game.season.index >= 6 ? '职业生涯' : '生涯'}</button>` : ''}
     </div>
+    ${own && game.season.index >= 6 && ui.playerStatsTab === 'career' ? careerPanel(game, player) + '<p class="hint">下方为保留战报的详细统计。</p>' : ''}
     <dl class="facts">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
     ${own ? `<button type="button" class="btn small" data-action="chat-share-performance" data-player="${esc(player.id)}" data-period="${ui.playerStatsTab}" data-competition="all">发送${ui.playerStatsTab === 'career' ? '生涯' : '赛季'}数据到聊天</button>` : ''}
     ${own ? '' : gk ? '<p class="hint">别队门将未在赛程中记录完整扑救与失球数据；可在「球员表现」查看交手战报。</p>' : '<p class="hint">进球与助攻来自赛程记录；未记录完整出场次数。</p>'}

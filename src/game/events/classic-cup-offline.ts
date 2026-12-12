@@ -7,6 +7,9 @@ import { prepareClassicSide } from './classic-cup-lineup.ts'
 import { prepareMatchInjuries } from '../injury.ts'
 import { splitSeed } from '../rng.ts'
 import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, classicEntryOf, classicRoundEnvironment, classicTableOf, closeClassicCupEnrollment, createClassicCup, settleClassicFixture, type ClassicEntry } from './classic-cup.ts'
+import { effectiveMatchConditionFactor } from '../pes/tactical-plan.ts'
+import { matchConditionLoss } from '../condition.ts'
+import { matchEnvironmentPhysics } from '../match/environment.ts'
 
 export const LOCAL_CLASSIC_COACH = 'local'
 export type OfflineClassicGame = Pick<GameState, 'classicCup' | 'classicCupReplays' | 'classicCupFinishes' | 'challengeHistory' | 'seed' | 'season' | 'shared'>
@@ -57,7 +60,12 @@ export function playDueOfflineClassicRound(game: OfflineClassicGame, now = Date.
       ...(environment ? { environment } : {}),
     })
     record.createdAt = kickoffAt
-    if (settleClassicFixture(cup, table, fixture, record) && kickoff) {
+    const scale = matchEnvironmentPhysics(environment).conditionLossScale
+    const factors = engine.state.teams.map(team => effectiveMatchConditionFactor(team) * scale)
+    const losses = Object.fromEntries(record.playerStats.map(stat => [
+      stat.sourceId ?? stat.playerId.split(':').at(-1)!, matchConditionLoss(stat.minutes, factors[stat.side === 'home' ? 0 : 1]),
+    ]))
+    if (settleClassicFixture(cup, table, fixture, record, losses) && kickoff) {
       Object.assign(record, { classicCupSide: homeAway, hasReplay: true })
       game.challengeHistory.unshift(record)
       const replays = (game.classicCupReplays ??= {})

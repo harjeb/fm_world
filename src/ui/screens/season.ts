@@ -1,3 +1,4 @@
+import { scoutPreview, seasonHonoursPanel } from '../season-features.ts'
 import { PLAYER_TEAM_ID, currentRoundFixtures, inPostseason, matchdayCountdown, nextMatchCountdown, nextSeasonCountdown, playerFixture, roundKickoffAt, teamName } from '../../game/season.ts'
 import { computeTeamRankTrend } from '../../game/standings-history.ts'
 import { division2ZoneCount, hasDualD1, promotionSpotCount, worldDivisionLabel } from '../../game/world.ts'
@@ -180,6 +181,7 @@ export function renderSeason(): string {
       sub: `20 队双循环：每天北京时间 02:00 / 06:00 / 10:00 / 14:00 / 18:00 / 22:00 固定 6 轮（每 4 小时一轮，一周一赛季）；杯赛另行排期，联赛不顺延。联赛允许平局，比赛显示 90 分钟（现实约 10 分钟）。${season.finished ? '' : `距下一轮自动结算：${esc(matchdayCountdown(game))}。`}${tierNote()}`,
       actions,
     })}
+    ${roundFixtures.filter(f => f.isPlayer && !f.played).map(f => scoutPreview(game, f, leagueRoundEnvironment(season, f.round))).join('')}
     ${season.finished ? `<div class="banner ${inPostseason(game) ? 'info' : 'good'}">${icon(inPostseason(game) ? 'clock' : 'star', 18)}<b>${inPostseason(game) ? `赛后休整 · 还剩 ${esc(nextSeasonCountdown(game))}` : '赛季结束'}</b><span>冠军：${ownName(teamName(game, season.champion ?? ''), season.champion === PLAYER_TEAM_ID)} · 你的最终排名：第 ${season.playerFinish ?? '—'} 名${inPostseason(game) ? ` · 休整期间可以约友谊赛，${dualD1 ? '升级杯与精英升级附加赛' : '升级杯'}正在进行` : ''}</span></div>` : ''}
     <div class="grid season-grid">
       ${panel('积分榜', leagueTable(season.table, { tier: season.tier, ...worldLeagueZones(game.world), fixtures: season.fixtures, ratings: clubRatings(game) }), { flush: true })}
@@ -196,6 +198,7 @@ export function renderSeason(): string {
         ${panel('我的赛程', myFixtures(), { flush: true, aside: `<span class="muted small">北京时间 · 联赛近况 ${teamForm(PLAYER_TEAM_ID, season.fixtures).length} 场</span>` })}
       </div>
     </div>
+    ${seasonHonoursPanel(game)}
     ${myRankTrendPanel(division)}
     ${game.world?.seasonCupMode === 1 ? `<div class="btn-row pad"><button class="btn" data-nav="cups">${icon('badge', 14)} 查看赛季杯赛对阵与排行</button>${season.finished && dualD1 ? `<button class="btn${season.tier === 'division1' ? ' primary' : ''}" data-action="go-cup" data-cup="d1-promotion">${icon('flag', 14)} 查看精英升级附加赛</button>` : ''}${season.finished ? `<button class="btn${season.tier === 'division1' && dualD1 ? '' : ' primary'}" data-action="go-cup" data-cup="promotion">${icon('flag', 14)} 查看升级杯赛程与战报</button>` : ''}</div>` : ''}
     ${game.world && season.tier ? dailyBestXIPanel({ world: game.world, tier: season.tier }) : ''}

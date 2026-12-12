@@ -1,0 +1,91 @@
+.scout-dossier, .s6-farewell {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid rgb(45 183 190 / 28%);
+  border-radius: 10px;
+  background: linear-gradient(105deg, rgb(23 175 175 / 10%), transparent);
+  font-size: 13px;
+  text-align: left;
+}
+.s6-farewell {
+  padding: 12px 14px;
+  line-height: 1.65;
+  border-color: rgb(217 161 56 / 38%);
+  background: rgb(217 161 56 / 9%);
+}
+.scout-dossier > summary, .s6-fold > summary {
+  cursor: pointer;
+  padding: 12px 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.scout-dossier > summary svg { vertical-align: -3px; }
+.scout-dossier > summary span { margin-inline-start: 12px; color: var(--text-2); font-weight: 450; }
+.scout-grid, .honour-roll, .honour-eleven {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.scout-grid { padding: 0 14px 14px; gap: 18px; }
+.scout-grid section, .scout-grid li, .honour-roll article, .honour-eleven div { min-width: 0; overflow-wrap: anywhere; }
+.scout-grid h4, .s6-career h4 { margin: 7px 0; font-weight: 700; font-size: 13px; }
+.scout-grid p, .scout-grid ul, .s6-career p {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.65;
+}
+.scout-grid ul { padding-inline-start: 18px; }
+.scout-form { display: flex; flex-wrap: wrap; gap: 5px; }
+.scout-result {
+  display: grid;
+  gap: 2px;
+  padding: 5px 7px;
+  border-bottom: 2px solid #94a3b8;
+  background: rgb(128 153 168 / 12%);
+  border-radius: 5px;
+  text-align: center;
+}
+.scout-result[data-result="胜"] { border-color: #29b587; }
+.scout-result[data-result="负"] { border-color: #ed7561; }
+.scout-threat, .honour-eleven > div, .career-year {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 0;
+  border-bottom: 1px solid rgb(140 155 170 / 20%);
+}
+.scout-threat span { white-space: nowrap; }
+.honour-roll { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.honour-roll article {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 14px;
+  border: 1px solid rgb(175 155 80 / 22%);
+  border-radius: 10px;
+  background: linear-gradient(130deg, rgb(205 160 61 / 11%), transparent);
+}
+.honour-roll article:first-child {
+  background: linear-gradient(120deg, #493310, #765221);
+  color: #fff3d9;
+}
+.honour-roll small { font-weight: 700; letter-spacing: .08em; }
+.honour-roll article:first-child small { color: #ffdb87; }
+.honour-roll b { font-size: 16px; }
+.honour-roll span, .honour-eleven small { font-size: 12px; opacity: .85; }
+.honour-eleven strong { margin-left: auto; }
+.s6-own::before { content: '◆'; margin-right: 4px; color: #18af91; font-size: 10px; }
+.s6-fold { margin-top: 10px; border-top: 1px solid rgb(140 155 170 / 20%); font-size: 13px; }
+.s6-fold > summary { padding-inline: 2px; }
+.s6-career { margin: 10px 0; padding: 8px 12px; border-left: 2px solid #18af91; background: rgb(24 175 145 / 6%); }
+.career-year { font-size: 12px; }
+.career-year span { text-align: right; }
+@media (max-width: 680px) {
+  .honour-roll { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .honour-roll article { padding: 10px; }
+  .scout-dossier > summary span { display: block; margin: 4px 0 0 16px; }
+}

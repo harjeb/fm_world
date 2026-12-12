@@ -56,6 +56,7 @@ import { playerFixture, roundKickoffAt } from './lineup-lock.ts'
 import { beijingDayIndex } from './calendar.ts'
 import { buildLeagueEnvironmentPlan, leagueRoundEnvironment } from './match/official-environment.ts'
 import { extractMatchPerfs, fixtureKickoffMs, recordOfflineMatchPerfs, refreshOfflineDailyBestXI } from './daily-best-xi.ts'
+import { recordAwardMatch, refreshSeasonHonours } from './season-honours.ts'
 import { ensureSatisfaction, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from './satisfaction-game.ts'
 
 export { LINEUP_LOCK_MS, lineupLockState, playerFixture, roundKickoffAt } from './lineup-lock.ts'
@@ -299,6 +300,7 @@ export function updateSeasonTable(game: GameState): void {
   syncPlayerDivision(game)
   const allPlayed = game.season.fixtures.every((fixture) => fixture.played)
   game.season.finished = allPlayed
+  if (!game.shared) refreshSeasonHonours(game.season, names)
   if (allPlayed) {
     game.season.champion = game.season.table[0]?.teamId ?? null
     game.season.playerFinish = game.season.table.findIndex((row) => row.teamId === PLAYER_TEAM_ID) + 1
@@ -615,6 +617,10 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   fixture.scorers = tally.scorers
   fixture.assisters = tally.assisters
   if (auto) fixture.autoSimulated = true
+  if (!game.shared) {
+    const own = { name: game.clubName, lineup: prepared.lineup, players: game.roster }
+    recordAwardMatch(game.season, fixture, record, homeAI ?? own, awayAI ?? own)
+  }
   if (game.world && !game.shared && game.season.tier) {
     const kickoff = fixtureKickoffMs(game.season, fixture)
     const dayIndex = beijingDayIndex(kickoff + (game.season.clockShift ?? game.world.clockShift ?? 0))
@@ -724,6 +730,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
     })
     record.autoSimulated = true
     settleLocalStyleImprints(game, record)
+    if (!game.shared) recordAwardMatch(game.season, fixture, record, home, away)
     recordLocalAIAchievements(game, record, now)
     if (game.world && !game.shared && game.season.tier) {
       const kickoff = fixtureKickoffMs(game.season, fixture)
@@ -1099,6 +1106,11 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
       const tally = fixtureScorers(state)
       fixture.scorers = tally.scorers
       fixture.assisters = tally.assisters
+      if (!game.shared) {
+        const own = { name: game.clubName, lineup: active.lineup ?? game.lineup, players: game.roster }
+        const opp = game.aiTeams.find(team => team.id === active.context.opponentId)
+        if (opp) recordAwardMatch(game.season, fixture, record, fixture.homeId === PLAYER_TEAM_ID ? own : opp, fixture.awayId === PLAYER_TEAM_ID ? own : opp)
+      }
       if (game.world && !game.shared && game.season.tier) {
         const kickoff = fixtureKickoffMs(game.season, fixture)
         const dayIndex = beijingDayIndex(kickoff + (game.season.clockShift ?? game.world.clockShift ?? 0))

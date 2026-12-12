@@ -588,7 +588,7 @@ export function renderChatDrawer(): string {
               const clubNode = msg.clubId
                 ? `<button class="link chat-club" data-club-open="${esc(msg.clubId)}" title="查看球队名单">${styledClubName(msg.clubId, msg.clubName, mine, cosmetics)}</button>${clubTitleBadge(cosmetics)}`
                 : `<b class="chat-club-plain">${styledClubName(undefined, msg.clubName, mine, cosmetics)}</b>`
-              const superAiLabel = superAi ? superAiTag() : ''
+              const superAiLabel = superAi ? superAiTag(SUPER_AI_NAME, msg.clubId) : ''
               const embed = msg.share ? renderAttachmentEmbed(msg.id, msg.share) : ''
               const entities = assistant && msg.entityCards?.length ? `<div class="chat-entity-list">${msg.entityCards.map(renderPublicEntityCard).join('')}</div>` : ''
               const parts = assistant ? assistantBody(msg) : undefined

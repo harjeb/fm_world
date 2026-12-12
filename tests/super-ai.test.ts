@@ -25,6 +25,7 @@ import {
 import { aiUntouchableIds, assessRelease } from '../src/game/transfer-rules.ts'
 import { aiPoachRound, type MarketClub } from '../src/game/transfers.ts'
 import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
+import { superAiPersonality } from '../src/game/super-ai-personality.ts'
 
 const servers: AppServer[] = []
 const dirs: string[] = []
@@ -339,14 +340,14 @@ describe('超级AI 核心规则与服务器集成', () => {
       tickMs: 0,
       now: () => clock,
       superAiCount: 2,
-      superAiCompleter: async (_system, user) => {
+      superAiCompleter: async (system, user) => {
         const payload = JSON.parse(user) as {
           club: { id: string }
           squad: { id: string; pos: string }[]
           candidates: { id: string; price: number }[]
           options: { formations: { id: string; slots: { id?: string }[] | string[] }[] }
         }
-        seenPrompts.push(payload)
+        seenPrompts.push({ ...payload, system })
         const gk = payload.squad.find((p) => p.pos === 'GK') ?? payload.squad[0]
         const outfield = payload.squad.filter((p) => p.id !== gk.id)
         const f4231 = payload.options.formations.find((f) => f.id === '4231') ?? payload.options.formations[0]
@@ -416,6 +417,12 @@ describe('超级AI 核心规则与服务器集成', () => {
     await app.runSuperAiTick()
     expect(seenPrompts).toHaveLength(2)
     for (const payload of seenPrompts) {
+      const { id } = payload.club as { id: string }
+      const profile = superAiPersonality(id)
+      for (const trait of [profile.label, profile.tactics, profile.recruitment, profile.voice]) {
+        expect(payload.system).toContain(trait)
+      }
+      expect(payload.manager).toMatchObject({ defaults: { tacticalStyle: profile.style } })
       expect(JSON.stringify(payload)).not.toContain('coachBond')
     }
 

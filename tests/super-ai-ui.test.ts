@@ -6,6 +6,10 @@ import { createOwnerlessWorld, createWorldGameFromWorld } from '../src/game/worl
 import { chatState, onlineState, worldClubCoaches, type ClubCoaches } from '../src/online.ts'
 import { humanMark, isHumanClub, isSuperAiClub, superAiMark, superAiTag } from '../src/ui/components.ts'
 import { renderChatDrawer } from '../src/ui/screens/chat.ts'
+import { clubRosterPanel } from '../src/ui/club-view.ts'
+import { scoutPreview } from '../src/ui/season-features.ts'
+import { superAiPersonality } from '../src/game/super-ai-personality.ts'
+import { createInitialGame } from '../src/game/state.ts'
 import { superAiShoutBannerHtml, superAiShoutText } from '../src/ui/screens/match.ts'
 import { renderSpectate, spectateCoachLabel } from '../src/ui/spectate.ts'
 import { resetSpectateStore, spectateStore } from '../src/ui/spectate-store.ts'
@@ -42,6 +46,27 @@ afterEach(() => {
 })
 
 describe('超级AI 前端视觉与状态识别', () => {
+  it('shows the same manager in the mark, club and scout report, and removes it after human takeover', () => {
+    const game = createInitialGame(607)
+    game.season.index = 6
+    setGame(game)
+    const club = { id: 'ai_04', name: 'Test', color: '#137977', formationId: game.lineup.formationId, tier: 'champions' as const, players: [] }
+    const fixture = { round: 1, homeId: PLAYER_TEAM_ID, awayId: club.id }
+    onlineState.status = 'online'
+    onlineState.clubCoaches = { [club.id]: 'superAi' }
+    const manager = superAiPersonality(club.id)
+    expect(humanMark(club.id)).toContain(manager.label)
+    const panel = clubRosterPanel(club)
+    expect(panel).toContain('super-ai-dossier')
+    expect(panel).toContain(manager.voice)
+    expect(panel).toContain(manager.recruitment)
+    expect(scoutPreview(game, fixture)).toContain(manager.tactics)
+    onlineState.clubCoaches[club.id] = 'human'
+    expect(humanMark(club.id)).not.toContain(manager.label)
+    expect(clubRosterPanel(club)).not.toContain('super-ai-dossier')
+    expect(scoutPreview(game, fixture)).not.toContain(manager.tactics)
+  })
+
   it('worldClubCoaches 区分真人、接管与超级AI，并对无标记旧快照保留已知超级AI', () => {
     const coaches = worldClubCoaches(
       [
@@ -175,6 +200,7 @@ describe('超级AI 前端视觉与状态识别', () => {
 
     const html = renderChatDrawer()
     expect(html).toContain('chat-msg--super-ai')
+    expect(html).toContain(superAiPersonality('ai_super').label)
     expect(html).toContain('--sai-club:#ff3366')
     expect(html).toContain('super-ai-avatar')
     expect(html).toContain('super-ai-tag')

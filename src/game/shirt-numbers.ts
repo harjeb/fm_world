@@ -90,7 +90,7 @@ export function normalizeTraceRosterNumbers<T extends { ti: 0 | 1; num: number }
 
 /** Check the final squad as a unit, so 2 players can swap numbers in a single save. */
 export function setShirtNumbers(
-  game: Pick<GameState, 'roster' | 'hallOfFame'>,
+  game: Pick<GameState, 'roster' | 'hallOfFame'> & Partial<Pick<GameState, 'season'>>,
   raw: unknown,
 ): { ok: true } | { ok: false; error: string } {
   if (!Array.isArray(raw) || raw.length > game.roster.length) return { ok: false, error: '球衣号码分配无效' }
@@ -120,6 +120,13 @@ export function setShirtNumbers(
     assigned.set(number, player.name)
   }
   for (const [id, number] of changes) players.get(id)!.number = number
+  const history = game.hallOfFame
+  if (game.season && history?.succession?.length) {
+    game.hallOfFame = { ...history, succession: history.succession.map(row => {
+      const successor = assigned.get(row.number)
+      return !row.successor && successor ? { ...row, successor } : row
+    }) }
+  }
   return { ok: true }
 }
 
