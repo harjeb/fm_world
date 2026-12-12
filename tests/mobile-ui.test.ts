@@ -119,5 +119,10 @@ describe('手机端 UI 导航与适配', () => {
     expect(css).toContain('.btn.ghost.auction-chip {')
     expect(css).toContain('.btn.ghost.top-season-intro {')
     expect(css).toContain('.btn.ghost.top-support {')
+
+    // 定位球备用主罚顺位标签内嵌删除按钮时采用自适应 inline-flex，避免 30px 按钮撑破 17px .tag 边框
+    expect(css).toContain('.sp2-backup-list .tag{display:inline-flex;align-items:center;')
+    expect(css).toContain('.sp2-backup-list .tag .btn.tiny{height:18px;')
+    expect(css).toContain('.btn.tiny{height:24px;')
   })
 })

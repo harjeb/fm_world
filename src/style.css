@@ -6883,6 +6883,9 @@ button.nm-recent:hover { background: var(--raised); }
 .sp2-form{display:grid;gap:8px}
 .sp2-form label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .sp2-backup-list{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.sp2-backup-list .tag{display:inline-flex;align-items:center;gap:4px;height:auto;min-height:24px;padding:2px 4px 2px 8px;line-height:1.25;border-radius:4px;background:var(--raised);color:var(--text)}
+.sp2-backup-list .tag .btn.tiny{height:18px;min-width:18px;padding:0 4px;font-size:11px;line-height:1;border:0;color:var(--text-3)}
+.sp2-backup-list .tag .btn.tiny:hover:not(:disabled){color:var(--text);background:var(--hover)}
 .sp2-group{border:1px solid var(--line);border-radius:10px;padding:10px;display:grid;gap:8px;border-left-width:3px}
 .sp2-group.tone-aerial{border-left-color:#fb923c}.sp2-group.tone-aerial .sp2-slot-code{color:#fb923c}
 .sp2-group.tone-finisher{border-left-color:#4ade80}.sp2-group.tone-finisher .sp2-slot-code{color:#4ade80}
@@ -6902,8 +6905,8 @@ button.nm-recent:hover { background: var(--raised); }
 .sp2-slot-line select{flex:1 1 150px;min-width:0}
 .sp2-slot-meta{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11px;flex-wrap:wrap}
 .sp2-slot-actions{display:flex;gap:4px;align-items:center}
-.btn.tiny{padding:1px 6px;font-size:11px;line-height:1.5}
-select.compact.tiny{padding:1px 22px 1px 8px;background-position:right 6px center;font-size:11px;min-height:22px;width:auto}
+.btn.tiny{height:24px;padding:0 7px;font-size:11px;line-height:1}
+select.compact.tiny{height:24px;min-height:24px;padding:0 22px 0 8px;background-position:right 6px center;font-size:11px;width:auto}
 
 /* 重新设计的定位球战术站位板 */
 .sp2-pitch-wrap{
