@@ -143,23 +143,43 @@ export function createWorld(seed: number, requestedClubId?: string, startedAt = 
   return { world, playerClub, freeStars, reserveStars }
 }
 
-function buildFixtures(teamIds: string[], startedAt: number, playerId = 'player', shift = 0): Fixture[] {
-  const ids = [...teamIds]
+/**
+ * 双循环随机赛程：
+ * - 用每赛季独立种子对球队槽位做 Fisher-Yates 洗牌并随机主客极性，避免队伍不变时跨赛季赛程完全重复；
+ * - 底层采用圆桌轮转 + 次循环首轮后置，保证全部球队无 3 连主/3 连客、无背靠背连遇同一对手。
+ */
+export function buildLeagueFixtures(
+  teamIds: readonly string[],
+  startedAt: number,
+  options: { playerId?: string; shift?: number; seed: number },
+): Fixture[] {
+  const playerId = options.playerId ?? 'player'
+  const shift = options.shift ?? 0
+  const rng = derivedRng(options.seed, 'league-fixtures')
+  const order = [...teamIds]
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = rng.int(i + 1)
+    ;[order[i], order[j]] = [order[j], order[i]]
+  }
+  const flipHome = rng.chance(0.5)
   const fixtures: Fixture[] = []
-  let order = [...ids]
   const matches: { round: number; a: string; b: string }[] = []
-  const halfRounds = ids.length - 1
+  const halfRounds = order.length - 1
   for (let round = 1; round <= halfRounds; round++) {
-    for (let index = 0; index < ids.length / 2; index++) {
+    for (let index = 0; index < order.length / 2; index++) {
       const a = order[index]
-      const b = order[ids.length - 1 - index]
+      const b = order[order.length - 1 - index]
+      if (a === 'BYE' || b === 'BYE') continue
       // 固定位按轮次奇偶交替，其余配对按槽位奇偶固定，避免轮转抵消导致连续十几轮主/客场。
-      const homeFirst = index === 0 ? round % 2 === 0 : index % 2 === 1
+      const baseHomeFirst = index === 0 ? round % 2 === 0 : index % 2 === 1
+      const homeFirst = flipHome ? !baseHomeFirst : baseHomeFirst
       const homeId = homeFirst ? a : b
       const awayId = homeFirst ? b : a
       matches.push({ round, a: homeId, b: awayId })
     }
-    order = [order[0], order[order.length - 1], ...order.slice(1, order.length - 1)]
+    const last = order[order.length - 1]
+    for (let i = order.length - 1; i > 1; i--) order[i] = order[i - 1]
+    order[1] = last
   }
   // 次循环主客场对调并将第 1 轮后移至末轮，消除半程交界处的 3 连主/3 连客且不连遇同一对手。
   const second = matches.map((match) => ({
@@ -270,7 +290,15 @@ export function buildWorldDivision(
   const conference: ConferenceId | undefined = conferenceOfDivision(id)
   const clubs = world.clubs.filter((club) => divisionIdForTier(club.tier, club.conference) === id)
   const clubIds = clubs.map((club) => club.id)
-  const fixtures = buildFixtures(clubIds, startedAt, 'player', world.clockShift)
+  const divisionSeed = splitSeed(seed, `division-${id}-${index}`)
+  const canonicalIds = [...clubs]
+    .sort((a, b) => (a.squadKey ?? a.id).localeCompare(b.squadKey ?? b.id))
+    .map((club) => club.id)
+  const fixtures = buildLeagueFixtures(canonicalIds, startedAt, {
+    playerId: 'player',
+    shift: world.clockShift,
+    seed: splitSeed(divisionSeed, 'fixtures'),
+  })
   const names = new Map(clubs.map((club) => [club.id, club.name]))
   const environmentPlan = buildLeagueEnvironmentPlan({ worldSeed: seed, seasonIndex: index, divisionId: id })
   const season: SeasonState = {
@@ -281,7 +309,7 @@ export function buildWorldDivision(
     finished: false,
     champion: null,
     playerFinish: null,
-    seed: splitSeed(seed, `division-${id}-${index}`),
+    seed: divisionSeed,
     startedAt,
     gameDayMs: GAME_DAY_MS,
     roundGameDays: AVERAGE_ROUND_GAME_DAYS,

@@ -16,6 +16,7 @@ import {
   createWorldGameFromWorld,
   advanceOwnerlessWorld,
   buildOwnerlessTeams,
+  buildWorldDivision,
   expandWorldConference,
   ownerlessWorldFromClub,
   rolloverOwnerlessTeams,
@@ -303,6 +304,28 @@ describe('三级共享世界', () => {
     }
     const single = createSeason(42, game.aiTeams, game.clubName)
     assertBalanced(['player', ...game.aiTeams.map((t) => t.id)], single.fixtures)
+
+    // 同一批 20 支球队在连续多个赛季中必须随机重新配对，不能每季赛程完全相同，且每一季都保持主客均衡约束。
+    const signature = (fixtures: GameState['season']['fixtures']) =>
+      fixtures.map((f) => `${f.round}:${f.homeId}>${f.awayId}`).join(',')
+    const world = game.world!
+    const champS1 = buildWorldDivision(world, 'champions', 42, world.seasonStartedAt, 1)
+    const champS1Again = buildWorldDivision(world, 'champions', 42, world.seasonStartedAt, 1)
+    const champS2 = buildWorldDivision(world, 'champions', 42, world.seasonStartedAt, 2)
+    const champS3 = buildWorldDivision(world, 'champions', 42, world.seasonStartedAt, 3)
+    expect(signature(champS1.fixtures)).toBe(signature(champS1Again.fixtures))
+    expect(signature(champS2.fixtures)).not.toBe(signature(champS1.fixtures))
+    expect(signature(champS3.fixtures)).not.toBe(signature(champS2.fixtures))
+    expect(signature(champS3.fixtures)).not.toBe(signature(champS1.fixtures))
+    for (const s of [champS1, champS2, champS3]) assertBalanced(s.clubIds!, s.fixtures)
+
+    // 单联赛连续赛季（队伍完全不变）同样每季随机重新配对且均衡。
+    const soloS1 = createSeason(42, game.aiTeams, game.clubName, world.seasonStartedAt, 0, { index: 1 })
+    const soloS2 = createSeason(42, game.aiTeams, game.clubName, world.seasonStartedAt, 0, { index: 2 })
+    const soloS3 = createSeason(42, game.aiTeams, game.clubName, world.seasonStartedAt, 0, { index: 3 })
+    expect(signature(soloS2.fixtures)).not.toBe(signature(soloS1.fixtures))
+    expect(signature(soloS3.fixtures)).not.toBe(signature(soloS2.fixtures))
+    for (const s of [soloS1, soloS2, soloS3]) assertBalanced(['player', ...game.aiTeams.map((t) => t.id)], s.fixtures)
   })
 
   it('换季时保留合法的玩家自定义首发、战术风格/比赛计划/预设，以及 AI 原班主力与培养卡', () => {
