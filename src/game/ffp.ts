@@ -858,6 +858,142 @@ export function previewGameFfp(
   }
 }
 
+export type FfpOverviewAlert = {
+  severity: 'bad' | 'warn'
+  inOpeningWindow: boolean
+  roundsUntilLock: number
+  unregisteredInLineup: string[]
+  underMinRegistered: boolean
+  seniorCount: number
+  seniorRegisteredCount: number
+  exemptCount: number
+  unregisteredSeniorCount: number
+  tierLevel: number
+  totalCapHit: number
+  capLimit: number
+  overCapAmount: number
+  ratioPct: number
+  forecastLuxuryTax: number
+  taxArrears: number
+  title: string
+  detail: string
+  inboxTitle: string
+  inboxDetail: string
+}
+
+/**
+ * 计算总览页 FFP 注册与薪资帽提示状态：
+ * - 第 1–6 轮开季注册窗口内：只要存在大名单含未注册成年球员、注册人数不足、成年非免额 > 25 人（存在未注册球员）、超帽或欠税，就持续提示直到第 6 轮结束后锁定；
+ * - 第 6 轮锁定后：仅在存在大名单含未注册成年球员、人数不足、超帽或欠税时继续提示。
+ */
+export function ffpOverviewAlert(
+  game: Pick<GameState, 'roster' | 'lineup' | 'season' | 'world' | 'ffp' | 'economy'>,
+  accountId?: string,
+): FfpOverviewAlert | null {
+  const seasonIndex = game.world?.seasonIndex ?? game.season.index
+  if (!isFfpActive(seasonIndex, game.season.tier) || game.season.finished) return null
+  const ctx = ffpClubContext(game, accountId)
+  const evalRes = previewGameFfp(game, accountId, ctx.clubId ?? 'player')
+  const regSplit = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ctx)
+  const eligibleSet = new Set(regSplit.eligibleIds)
+  const rosterMap = new Map(game.roster.map(p => [p.id, p]))
+  const matchIds = [...game.lineup.starters.map(s => s.playerId), ...game.lineup.bench]
+  const unregisteredInLineup = [...new Set(matchIds.filter(id => rosterMap.has(id) && !eligibleSet.has(id)))]
+    .map(id => rosterMap.get(id)!.name)
+  const unregisteredSeniorCount = Math.max(0, regSplit.seniorCount - regSplit.seniorIds.length)
+  const minTotal = Math.min(FFP_MIN_REGISTERED, game.roster.length)
+  const underMinRegistered = regSplit.seniorCount > FFP_MAX_REGISTERED && regSplit.eligibleIds.length < minTotal
+  const r6Played = game.season.fixtures.some(f => f.round === FFP_FREE_REG_MAX_ROUND && f.played)
+  const inOpeningWindow = !r6Played && game.season.round <= FFP_FREE_REG_MAX_ROUND
+  const roundsUntilLock = inOpeningWindow ? Math.max(1, FFP_FREE_REG_MAX_ROUND - game.season.round + 1) : 0
+  const taxArrears = game.economy?.ffpTaxArrears ?? 0
+  const tierLevel = evalRes.tierLevel
+  const overCapAmount = Math.max(0, evalRes.totalCapHit - evalRes.capLimit)
+  const ratioPct = Math.round(evalRes.ratio * 100)
+  const forecastLuxuryTax = evalRes.forecast?.luxuryTax ?? evalRes.luxuryTax
+
+  const hasLineupIssue = unregisteredInLineup.length > 0
+  const hasMinIssue = underMinRegistered
+  const hasArrears = taxArrears > 0
+  const hasOverCap = tierLevel >= 1
+  const hasOpeningUnregistered = inOpeningWindow && unregisteredSeniorCount > 0
+
+  if (!hasLineupIssue && !hasMinIssue && !hasArrears && !hasOverCap && !hasOpeningUnregistered) {
+    return null
+  }
+
+  const severity: 'bad' | 'warn' = (hasLineupIssue || hasMinIssue || hasArrears || tierLevel >= 2) ? 'bad' : 'warn'
+  const lockSuffix = inOpeningWindow ? ` · 第 ${FFP_FREE_REG_MAX_ROUND} 轮结束后锁定` : ''
+  const lockRemainText = `第 ${FFP_FREE_REG_MAX_ROUND} 轮结束前（还剩 ${roundsUntilLock} 轮）可自由调整`
+
+  let title = ''
+  let detail = ''
+  let inboxTitle = ''
+  let inboxDetail = ''
+
+  if (hasLineupIssue) {
+    const names = `${unregisteredInLineup.slice(0, 3).join('、')}${unregisteredInLineup.length > 3 ? ` 等 ${unregisteredInLineup.length} 人` : ''}`
+    title = `FFP 注册异常 · 比赛名单含 ${unregisteredInLineup.length} 名未注册成年球员${lockSuffix}`
+    const extra: string[] = [`${names} 未进入 25 人成年注册名单，无法出战联赛`]
+    if (hasOverCap) extra.push(`同时 FFP ${tierLevel} 档超帽（${ratioPct}%，超 ${overCapAmount.toLocaleString()}）`)
+    if (hasArrears) extra.push(`FFP 欠税 ${taxArrears.toLocaleString()}`)
+    extra.push(inOpeningWindow ? `${lockRemainText}注册名单或换下该球员` : '请调整比赛名单，或通过空位/第 19 轮冬窗补录')
+    detail = extra.join('；')
+    inboxTitle = `比赛名单含 ${unregisteredInLineup.length} 名未注册球员`
+    inboxDetail = `${names} 无法出战联赛，${inOpeningWindow ? `第 ${FFP_FREE_REG_MAX_ROUND} 轮前可调注册` : '请调整阵容或补录'}`
+  } else if (hasMinIssue) {
+    title = `FFP 注册人数不足 · 可出场仅 ${regSplit.eligibleIds.length} / ${minTotal} 人${lockSuffix}`
+    detail = `当前成年注册 ${regSplit.seniorIds.length}/${FFP_MAX_REGISTERED} + 青训/U20 免额 ${regSplit.exemptIds.length} 人，请至少补足至 ${minTotal} 人。`
+    inboxTitle = `FFP 注册人数不足（${regSplit.eligibleIds.length}/${minTotal}）`
+    inboxDetail = `请前往 FFP 薪资帽页补足注册名单`
+  } else if (hasArrears) {
+    title = `FFP 欠税 ${taxArrears.toLocaleString()} 待清偿${hasOverCap ? ` · 当前 ${tierLevel} 档超帽（${ratioPct}%）` : ''}`
+    detail = `已临时开放紧急减帽注册权限；请尽快压帽或筹资还清欠税，避免触发后续处罚。`
+    inboxTitle = `FFP 欠税 ${taxArrears.toLocaleString()}`
+    inboxDetail = hasOverCap ? `当前 ${tierLevel} 档超帽，已开放紧急减帽调整权限` : '请尽快补足余额清偿 FFP 欠税'
+  } else if (hasOverCap) {
+    title = `FFP 薪资帽超标 · ${tierLevel} 档（${ratioPct}%，超 ${overCapAmount.toLocaleString()}）${lockSuffix}`
+    const extra: string[] = [
+      `计帽 ${evalRes.totalCapHit.toLocaleString()} / ${evalRes.capLimit.toLocaleString()}${forecastLuxuryTax > 0 ? `，预估本轮奢侈税 ${forecastLuxuryTax.toLocaleString()}` : ''}`,
+    ]
+    if (unregisteredSeniorCount > 0) {
+      extra.push(`成年非免额 ${regSplit.seniorCount} 人（已注 ${regSplit.seniorIds.length}/${FFP_MAX_REGISTERED}，${unregisteredSeniorCount} 人未注册）`)
+    }
+    extra.push(inOpeningWindow ? `${lockRemainText}注册名单、降配角色卡或出售球员减帽` : '可降配角色卡、出售高薪球员或在第 19 轮冬窗调整注册减帽')
+    detail = extra.join('；')
+    inboxTitle = `FFP ${tierLevel} 档超帽（${ratioPct}%）`
+    inboxDetail = `超帽 ${overCapAmount.toLocaleString()}${forecastLuxuryTax > 0 ? ` · 预估税 ${forecastLuxuryTax.toLocaleString()}/轮` : ''}${inOpeningWindow ? ` · 第 ${FFP_FREE_REG_MAX_ROUND} 轮前可调注册` : ''}`
+  } else {
+    title = `第 ${seasonIndex} 赛季 FFP 25 人注册待确认 · 有 ${unregisteredSeniorCount} 名成年球员未注册（第 ${FFP_FREE_REG_MAX_ROUND} 轮结束后锁定）`
+    detail = `队内成年非免额共 ${regSplit.seniorCount} 人（已注 ${regSplit.seniorIds.length}/${FFP_MAX_REGISTERED}，青训/U20 免额 ${regSplit.exemptIds.length} 人），未注册成年球员无法出战联赛；${lockRemainText}，请尽快核对。`
+    inboxTitle = `FFP 注册待确认（${unregisteredSeniorCount} 名成年球员未注册）`
+    inboxDetail = `成年 ${regSplit.seniorIds.length}/${FFP_MAX_REGISTERED} · 第 ${FFP_FREE_REG_MAX_ROUND} 轮结束后锁定（剩 ${roundsUntilLock} 轮）`
+  }
+
+  return {
+    severity,
+    inOpeningWindow,
+    roundsUntilLock,
+    unregisteredInLineup,
+    underMinRegistered,
+    seniorCount: regSplit.seniorCount,
+    seniorRegisteredCount: regSplit.seniorIds.length,
+    exemptCount: regSplit.exemptIds.length,
+    unregisteredSeniorCount,
+    tierLevel,
+    totalCapHit: evalRes.totalCapHit,
+    capLimit: evalRes.capLimit,
+    overCapAmount,
+    ratioPct,
+    forecastLuxuryTax,
+    taxArrears,
+    title,
+    detail,
+    inboxTitle,
+    inboxDetail,
+  }
+}
+
 export type FfpTransferContext = {
   /** 拟签入/租入的球员。 */
   incoming?: Pick<Player, 'id' | 'attrs' | 'baseAttrs' | 'positions' | 'basePositions' | 'contract' | 'youthOrigin' | 'age'>

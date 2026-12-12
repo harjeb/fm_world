@@ -1,6 +1,6 @@
 import { pendingAchievementRewards } from '../achievement-rewards.ts'
 import { UNPAID_PERFORMANCE, economyOf, wageArrearsOf } from '../../game/economy.ts'
-import { FFP_START_SEASON, previewGameFfp } from '../../game/ffp.ts'
+import { FFP_START_SEASON, ffpOverviewAlert, previewGameFfp } from '../../game/ffp.ts'
 import { matchEdition, transferEdition, type Story } from '../../game/football-news.ts'
 import { FORMATIONS } from '../../game/data/formations.ts'
 import { PLAYER_TEAM_ID, inPostseason, nextSeasonCountdown, roundKickoffAt, shortCountdown, teamName } from '../../game/season.ts'
@@ -297,6 +297,16 @@ function inboxItems(): InboxItem[] {
   if (game.roster.length > SQUAD_LIMIT) {
     items.push({ tone: 'bad', icon: 'alert', title: `阵容超编 ${game.roster.length} / ${SQUAD_LIMIT}`, detail: `裁掉 ${game.roster.length - SQUAD_LIMIT} 人才能进入比赛。`, attrs: 'data-nav="transfer"' })
   }
+  const ffpAlertState = ffpOverviewAlert(game, isOnlineMode() ? onlineState.user?.id : undefined)
+  if (ffpAlertState) {
+    items.push({
+      tone: ffpAlertState.severity,
+      icon: 'alert',
+      title: ffpAlertState.inboxTitle,
+      detail: ffpAlertState.inboxDetail,
+      attrs: 'data-action="go-club" data-tab="ffp"',
+    })
+  }
   const retiring = game.roster.filter((player) => isRetiringThisSeason(game, player))
   if (retiring.length) {
     const names = retiring.slice(0, 3).map((player) => player.name).join('、')
@@ -479,6 +489,22 @@ function achievementAlert(): string {
   </section>`
 }
 
+/** FFP 注册与薪资帽异常/开季前 6 轮窗口提示：直达「俱乐部 → FFP 薪资帽」。 */
+function ffpAlert(): string {
+  const alert = ffpOverviewAlert(game, isOnlineMode() ? onlineState.user?.id : undefined)
+  if (!alert) return ''
+  const bad = alert.severity === 'bad'
+  const lineupBtn = alert.unregisteredInLineup.length > 0
+    ? `<button class="btn small" data-nav="lineup">调整阵容 ${icon('right', 12)}</button>`
+    : ''
+  const ffpBtn = `<button class="btn small ${bad ? 'danger' : 'primary'}" data-action="go-club" data-tab="ffp">前往 FFP 注册 ${icon('right', 12)}</button>`
+  return `<section class="offer-alert ${bad ? 'arrears-alert ffp-alert-bad' : 'ffp-alert-warn'}" role="${bad ? 'alert' : 'status'}">
+    <div class="offer-alert-head">${icon('alert', 18)}<b>${esc(alert.title)}</b>
+      <span class="muted">${esc(alert.detail)}</span>
+      <span class="ffp-alert-actions">${lineupBtn}${ffpBtn}</span></div>
+  </section>`
+}
+
 export function renderHome(): string {
   const look = clubLook(PLAYER_TEAM_ID)
   return `
@@ -492,6 +518,7 @@ export function renderHome(): string {
       accent: look.color,
     })}
     ${wageArrearsAlert()}
+    ${ffpAlert()}
     ${retirementAlert()}
     ${offerAlert()}
     ${boardAlert()}

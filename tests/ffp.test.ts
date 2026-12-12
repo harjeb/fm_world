@@ -54,6 +54,7 @@ import {
   executeFfpComplianceReset,
   ffpCardLockError,
   ffpClubContext,
+  ffpOverviewAlert,
   ffpTransferRestrictionError,
   isFfpHomegrownExempt,
   isFfpSlotExempt,
@@ -979,5 +980,87 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
       },
     })
     expect(subbedOut).not.toContain(striker.id)
+  })
+
+  it('总览页 FFP 注册提示：开季第 1–6 轮不满足时持续提示直至第 6 轮锁定，大名单含未注册/超帽/欠税全季持续警示', () => {
+    const game = createInitialGame(533)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 1
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON
+    // 压低属性和薪资，先把 22 名全队成年球员放到完全合规状态
+    for (const p of game.roster) {
+      p.age = 24
+      for (const k of costAttrs(p.positions.GK > 0)) p.attrs[k] = isMainAttr(k, p.positions.GK > 0) ? 700 : 10
+      p.contract = { clubId: 'player', wage: 5_000, expiresSeason: 7 }
+    }
+    const baseSeniors = game.roster.length
+    expect(ffpOverviewAlert(game)).toBeNull()
+
+    // 加入 4 名 U20 球员（成年非免额仍 ≤ 25 且未超帽），不误报
+    for (let i = 0; i < 4; i++) {
+      const u20 = structuredClone(game.roster[0])
+      u20.id = `u20_ok_${i}`
+      u20.name = `小将${i}`
+      u20.age = 19
+      game.roster.push(u20)
+    }
+    expect(ffpOverviewAlert(game)).toBeNull()
+
+    // 再加入 5 名成年非免额球员（成年非免额 > 25，产生未注册成年球员）
+    for (let i = 0; i < 5; i++) {
+      const adult = structuredClone(game.roster[0])
+      adult.id = `adult_extra_${i}`
+      adult.name = `成年外援${i}`
+      adult.age = 25
+      game.roster.push(adult)
+    }
+    // 第 1 轮与第 6 轮（未赛完）：持续提示直至第 6 轮截止
+    const r1Alert = ffpOverviewAlert(game)
+    expect(r1Alert).not.toBeNull()
+    expect(r1Alert!.severity).toBe('warn')
+    expect(r1Alert!.inOpeningWindow).toBe(true)
+    expect(r1Alert!.roundsUntilLock).toBe(FFP_FREE_REG_MAX_ROUND)
+    expect(r1Alert!.unregisteredSeniorCount).toBe(baseSeniors + 5 - FFP_MAX_REGISTERED)
+    expect(r1Alert!.title).toContain(`第 ${FFP_FREE_REG_MAX_ROUND} 轮`)
+
+    game.season.round = FFP_FREE_REG_MAX_ROUND
+    const r6Alert = ffpOverviewAlert(game)
+    expect(r6Alert).not.toBeNull()
+    expect(r6Alert!.roundsUntilLock).toBe(1)
+
+    // 第 6 轮完赛进入第 7 轮后：若薪资帽合规且 18 人名单无未注册球员，开季窗口提示自动消失
+    for (const f of game.season.fixtures) {
+      if (f.round <= FFP_FREE_REG_MAX_ROUND) f.played = true
+    }
+    game.season.round = FFP_FREE_REG_MAX_ROUND + 1
+    expect(ffpOverviewAlert(game)).toBeNull()
+
+    // 但若把一名未注册成年球员放入 18 人比赛大名单：即使过了第 6 轮依然报红警示
+    const reg = resolveFfpRegistration(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game))
+    const unreg = game.roster.find(p => !reg.eligibleIds.includes(p.id))!
+    expect(unreg).toBeDefined()
+    game.ffp = ensureFfpState(game, FFP_START_SEASON)
+    game.ffp.registeredIds = [...reg.seniorIds]
+    game.lineup.bench[0] = unreg.id
+    const lineupBad = ffpOverviewAlert(game)
+    expect(lineupBad).not.toBeNull()
+    expect(lineupBad!.severity).toBe('bad')
+    expect(lineupBad!.unregisteredInLineup).toContain(unreg.name)
+
+    // 换回合规替补但把薪资拉超 FFP 软帽：继续提示超帽
+    const regBench = game.roster.find(p => reg.eligibleIds.includes(p.id) && !game.lineup.starters.some(s => s.playerId === p.id) && !game.lineup.bench.includes(p.id))!
+    game.lineup.bench[0] = regBench.id
+    const starter = game.roster.find(p => p.id === game.lineup.starters[0].playerId)!
+    starter.contract!.wage = FFP_SOFT_CAP.champions + 200_000
+    const capBad = ffpOverviewAlert(game)
+    expect(capBad).not.toBeNull()
+    expect(capBad!.tierLevel).toBeGreaterThanOrEqual(2)
+    expect(capBad!.severity).toBe('bad')
+
+    // S4 未启用 FFP 或赛季已结束均不提示
+    game.season.index = FFP_START_SEASON - 1
+    if (game.world) game.world.seasonIndex = FFP_START_SEASON - 1
+    expect(ffpOverviewAlert(game)).toBeNull()
   })
 })
