@@ -82,4 +82,42 @@ describe('手机端 UI 导航与适配', () => {
     expect(changelogIdx).toBeGreaterThan(0)
     expect(mobileModalOverrideIdx).toBeGreaterThan(Math.max(negoIdx, autoIdx, changelogIdx))
   })
+
+  it('联机顶栏将“倒计时”标记为 optional，移动端压缩为“下场比赛 · xx 分”避免拥挤', async () => {
+    const { onlineState } = await import('../src/online.ts')
+    const { renderTopbar } = await import('../src/ui/screens/shell.ts')
+    const prevStatus = onlineState.status
+    try {
+      onlineState.status = 'online'
+      const topbar = renderTopbar()
+      expect(topbar).toContain('<span>下场比赛<span class="optional">倒计时</span> · ')
+    } finally {
+      onlineState.status = prevStatus
+    }
+  })
+
+  it('手机端顶栏使用双行网格布局、保留竞拍图标，且胶囊按钮选择器优先级高于 .btn.ghost', () => {
+    const css = fs.readFileSync(path.resolve('src/style.css'), 'utf8')
+    const mobileFallbackIdx = css.lastIndexOf('/* ---------- 手机端横向防溢出统一兜底')
+    expect(mobileFallbackIdx).toBeGreaterThan(0)
+    const mobileBlock = css.slice(mobileFallbackIdx)
+
+    // 末尾手机端兜底采用双行 Grid（.top-actions { display: contents }）而非 3 行 flex-wrap 阶梯
+    expect(mobileBlock).toContain('display: grid;')
+    expect(mobileBlock).toContain('grid-template-columns: minmax(0, 1fr) auto;')
+    expect(mobileBlock).toContain('.top-actions { display: contents; }')
+    expect(mobileBlock).toContain('grid-column: 1 / -1;')
+    expect(mobileBlock).toContain('flex-wrap: nowrap;')
+    expect(mobileBlock).toContain('.top-controls .top-chat { order: 4; margin-left: auto; }')
+
+    // 竞拍胶囊在窄屏仅隐藏“竞拍 N”文字，保留金币图标，避免出现裸数字倒计时
+    expect(css).not.toContain('.auction-chip svg, .auction-chip > span:first-of-type { display: none; }')
+    expect(css).toContain('.auction-chip > span:first-of-type { display: none; }')
+
+    // 顶栏胶囊样式与 --gold 变量定义完整，不被 .btn.ghost 覆盖
+    expect(css).toContain('--gold: #f5b841;')
+    expect(css).toContain('.btn.ghost.auction-chip {')
+    expect(css).toContain('.btn.ghost.top-season-intro {')
+    expect(css).toContain('.btn.ghost.top-support {')
+  })
 })
