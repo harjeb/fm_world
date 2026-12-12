@@ -335,13 +335,15 @@ function maybeNotifySeasonRetirements(force = false): void {
   }
 }
 
-/** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队或新赛季图文介绍打开期间暂缓弹出。 */
-function maybeOpenChangelog(): void {
-  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.seasonIntroSeason !== null) return
+/** 首次进入当前版本时自动弹出一次更新说明；启动引导、选队、比赛或新赛季图文介绍打开期间暂缓弹出。 */
+function maybeOpenChangelog(): boolean {
+  if (ui.bootGate || ui.accountOpen || ui.newGameOpen || ui.seasonIntroSeason !== null || ui.screen === 'match' || ui.screen === 'spectate') return false
   if (!hasSeenLatestChangelog()) {
     ui.changelogOpen = true
     markChangelogSeen()
+    return true
   }
+  return false
 }
 
 function getAutoSubDraft(scope: AutoSubScope) {
@@ -4203,6 +4205,7 @@ document.addEventListener('click', async (event) => {
     case 'season-intro-close': {
       if (ui.seasonIntroSeason !== null) markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
       ui.seasonIntroSeason = null
+      maybeOpenChangelog()
       render()
       break
     }
@@ -4219,6 +4222,7 @@ document.addEventListener('click', async (event) => {
       if (ui.seasonIntroSlide >= intro.slides.length - 1) {
         markSeasonIntroSeen(intro.seasonIndex, seasonIntroScope())
         ui.seasonIntroSeason = null
+        maybeOpenChangelog()
       } else {
         ui.seasonIntroSlide += 1
       }
@@ -5268,6 +5272,7 @@ document.addEventListener('click', async (event) => {
       persist()
       if (next.ok) {
         maybeOpenSeasonIntro()
+        maybeOpenChangelog()
         maybeNotifySeasonRetirements(true)
       }
       render()
@@ -5279,6 +5284,7 @@ document.addEventListener('click', async (event) => {
           await nextWorldSeasonOnline()
           ui.notice = '全服已同步进入新赛季；升降级、年龄与合同已结算。'
           maybeOpenSeasonIntro()
+          maybeOpenChangelog()
           maybeNotifySeasonRetirements(true)
         } catch (error) { ui.notice = error instanceof Error ? error.message : '全服赛季尚未结束' }
       } else {
@@ -5287,6 +5293,7 @@ document.addEventListener('click', async (event) => {
         if (result.ok) {
           persist()
           maybeOpenSeasonIntro()
+          maybeOpenChangelog()
           maybeNotifySeasonRetirements(true)
         }
       }
@@ -7272,6 +7279,7 @@ document.addEventListener('keydown', (event) => {
     } else if (ui.seasonIntroSeason !== null) {
       markSeasonIntroSeen(ui.seasonIntroSeason, seasonIntroScope())
       ui.seasonIntroSeason = null
+      maybeOpenChangelog()
     } else if (ui.changelogOpen) {
       ui.changelogOpen = false
       markChangelogSeen()
