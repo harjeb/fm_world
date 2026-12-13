@@ -259,6 +259,7 @@ function lightningBolts(): string {
 
 /** 已投放（成就奖励）的 6 款花纹：id、颜色与路径保持不变，保证老存档外观一致。 */
 const ACHIEVEMENT_PATTERNS = {
+  tour_away: { name:'超联客场球衣纹样', color:'#7beadb', path:'M0 14L50 42L100 14V23L50 51L0 23Z M0 32L50 60L100 32V35L50 63L0 35Z' },
   feat_season_champion: { name: '金星竖条纹', color: '#fbd469', path: 'M21 0h6v100h-6z M47 0h6v100h-6z M73 0h6v100h-6z' },
   feat_season_100_goals: { name: '烈焰斜绶带', color: '#ff865f', path: 'M0 9L100 71v20L0 29z M0 36L100 98v-3L0 33z' },
   feat_league_unbeaten_15: { name: '凯旋菱格纹', color: '#dcf6ff', path: 'M25 0l17 25-17 25L8 25z M75 0l17 25-17 25-17-25z M50 28l15 22-15 22-15-22z M25 50l17 25-17 25L8 75z M75 50l17 25-17 25-17-25z' },
@@ -355,6 +356,10 @@ const dragonSpine = [
 ]
 
 const RESERVED_DECALS = {
+  kd_tour_shield: { name:'王者盾徽', color:'#eec67c', parts:[
+    'M50 2L92 16V48Q90 79 50 98Q10 79 8 48V16Z M50 10L84 22V48Q82 74 50 88Q18 74 16 48V22Z',
+    'M22 32L38 45L50 24L62 45L78 32L70 62H30Z M32 67H68V72H32Z',
+  ] },
   kd_star: { name: '荣耀之星', parts: [poly(starPts(50, 52, 46, 19))] },
   kd_triple_star: { name: '三星闪耀', parts: [poly(starPts(50, 42, 22, 9)), poly(starPts(18, 60, 15, 6.2)), poly(starPts(82, 60, 15, 6.2))] },
   kd_crown: { name: '王者之冠', parts: [poly([[10, 76], [14, 34], [32, 54], [50, 22], [68, 54], [86, 34], [90, 76]]), rect(11, 81, 78, 9), circle(14, 30, 5), circle(50, 17, 5.5), circle(86, 30, 5)] },

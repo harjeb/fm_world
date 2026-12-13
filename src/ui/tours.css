@@ -1,0 +1,343 @@
+.challenge-mode-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.challenge-mode-tabs button {
+  white-space: nowrap;
+}
+.tours {
+  --tour-brand: #39c6ab;
+  --tour-bg: color-mix(in srgb, var(--tour-brand) 7%, var(--panel));
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-bottom: 28px;
+}
+.tours.tour-league {
+  --tour-brand: #dbab50;
+}
+.tours [hidden] {
+  display: none;
+}
+.tours fieldset {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.tours h3,
+.tours p,
+.tours h4 {
+  margin: 4px 0;
+}
+.tours h3 {
+  font-size: 16px;
+}
+.tours small,
+.tours p,
+.tour-grid span,
+.tour-options span {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.tours summary {
+  cursor: pointer;
+  font-weight: 700;
+  padding: 3px 0;
+}
+.tours details[open] > summary {
+  margin-bottom: 12px;
+}
+.tour-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tour-suggest {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 8px;
+}
+.tour-suggest button {
+  white-space: nowrap;
+}
+.tour-row label,
+.tour-manual {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.tour-row label select {
+  min-width: 0;
+  max-width: 100%;
+}
+.tour-box,
+.tour-options > div,
+.tour-route {
+  min-width: 0;
+  padding: 16px;
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  color: var(--text);
+}
+.tour-box > .tour-row + .tour-row,
+.tour-box > .tour-row:last-child:not(:first-child),
+.tour-manual {
+  margin-top: 12px;
+}
+.tour-resources {
+  padding: 10px 14px;
+  border-left: 3px solid var(--tour-brand);
+  background: var(--tour-bg);
+  gap: 16px;
+}
+.tour-resources strong,
+.tour-versus h3 span,
+.tour-grid small,
+.tour-track .here small {
+  color: var(--tour-brand);
+}
+.tour-resources strong {
+  font-size: 16px;
+  margin-left: 6px;
+}
+.tour-track,
+.tour-grid,
+.tour-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.tour-track {
+  gap: 3px;
+}
+.tour-track > div {
+  display: grid;
+  gap: 5px;
+  background: var(--panel);
+  border-top: 3px solid var(--line-2);
+  padding: 11px 16px;
+  color: var(--muted);
+}
+.tour-track .here {
+  border-color: var(--tour-brand);
+  background: var(--tour-bg);
+  color: var(--text);
+}
+.tour-track span {
+  font-size: 12px;
+}
+.tour-route,
+.tour-options > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+.tour-route {
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.tour-route strong {
+  font-size: 18px;
+}
+.tour-route b {
+  font-size: 13px;
+  margin-top: 4px;
+}
+.tour-route:hover,
+.tour-route.chosen {
+  border-color: var(--tour-brand);
+}
+.tour-route.chosen {
+  background: linear-gradient(115deg, var(--tour-bg) 50%, color-mix(in srgb, var(--tour-brand) 17%, var(--panel)));
+}
+.tour-route.chosen:after {
+  content: '✓';
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  color: var(--tour-brand);
+}
+.tour-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  margin: 12px 0;
+}
+.tour-options > div {
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+.tour-options button:last-child {
+  margin-top: auto;
+}
+.tours button {
+  width: auto;
+  justify-self: start;
+  max-width: 100%;
+}
+.tours .tour-route,
+.tours .tour-checks > button {
+  width: 100%;
+  justify-self: stretch;
+}
+.tour-checks > button.btn.small {
+  background: var(--tour-bg);
+  border-color: var(--line-2);
+  color: var(--text);
+  min-height: 42px;
+}
+.tour-checks > button.btn.small:hover {
+  border-color: var(--tour-brand);
+}
+.tour-options > div {
+  min-width: 0;
+}
+.tour-latest.tour-box,
+.tour-versus {
+  scroll-margin-top: 96px;
+}
+.tour-latest.tour-box {
+  padding: 10px 16px;
+  border-left: 3px solid var(--tour-brand);
+}
+.tour-latest .tour-score {
+  border: none;
+  padding: 0;
+  grid-template-columns: auto 1fr auto;
+}
+.tour-latest .tour-score span {
+  text-align: center;
+}
+.tour-latest .tour-score b {
+  font-size: 18px;
+  color: var(--tour-brand);
+}
+.tours .btn.small {
+  white-space: normal;
+  height: auto;
+  min-height: 30px;
+}
+.tour-xi,
+.tour-checks,
+.tour-fixture {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+  gap: 7px 14px;
+  margin: 14px 0;
+}
+.tour-checks label,
+.tour-xi label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+.tour-checks label {
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  background: var(--panel-2);
+}
+.tour-checks label:has(input:checked) {
+  background: var(--tour-bg);
+}
+.tour-checks input,
+.tour-manual input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--tour-brand);
+  flex-shrink: 0;
+}
+.tour-xi select {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  font-size: 12px;
+}
+.tour-xi label > b {
+  min-width: 38px;
+}
+.tour-risk {
+  color: #ed7068;
+}
+.tour-own,
+.tours tr.tour-own td {
+  color: var(--text);
+  font-weight: 700;
+  background: var(--tour-bg);
+}
+.tour-versus {
+  text-align: center;
+  display: grid;
+  gap: 8px;
+  background: linear-gradient(105deg, var(--tour-bg), var(--panel) 55%);
+}
+.tour-versus h3 {
+  font-size: clamp(16px, 2vw, 23px);
+  font-variant-numeric: tabular-nums;
+}
+.tour-versus .tour-row {
+  justify-content: center;
+}
+.tour-score {
+  display: grid;
+  grid-template-columns: 120px 1fr 82px;
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.tour-score b {
+  font-variant-numeric: tabular-nums;
+  padding: 0 8px;
+}
+.tour-fixture {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+@media (max-width: 720px) {
+  .tour-grid {
+    grid-template-columns: 1fr;
+  }
+  .tour-route {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100% !important;
+    padding: 12px;
+    gap: 4px;
+  }
+  .tour-route small {
+    grid-column: 1/-1;
+  }
+  .tour-route strong {
+    font-size: 15px;
+  }
+  .tour-track > div {
+    padding: 8px 6px;
+    font-size: 12px;
+  }
+  .tour-score,
+  .tour-latest .tour-score {
+    grid-template-columns: 1fr auto;
+    font-size: 12px;
+  }
+  .tour-score small {
+    grid-column: 1/-1;
+  }
+  .tour-resources {
+    gap: 10px;
+  }
+  .tour-box {
+    padding: 12px;
+  }
+}

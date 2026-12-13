@@ -118,6 +118,10 @@ function imprintStatusLine(imprint: StyleImprint): string {
   return `修习中 ${imprint.xp}/${STYLE_IMPRINT_GOLD_XP} XP（满 80 升金后开始生效，还差 ${STYLE_IMPRINT_GOLD_XP - imprint.xp} XP）`
 }
 
+export function imprintEffect(id: StyleImprintId): string {
+  return `${actionHints[id]} ${effectHints[id]}`
+}
+
 function imprintDescription(id: StyleImprintId, imprint?: StyleImprint): string {
   const route = styleImprintRoute(id)
   const tier = imprint ? styleImprintTier(imprint.xp) : null

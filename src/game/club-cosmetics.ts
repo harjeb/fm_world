@@ -5,6 +5,8 @@ export { KIT_DECALS, KIT_DECAL_PLACEMENTS, STARTER_KIT_DECALS, STARTER_KIT_PATTE
 export type ClubTitleDef = { name: string; source: string; grade?: 'SS' | 'SSS' }
 
 export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
+  tour_legend: { name:'传奇征服者', source:'传奇超级联赛 · 24 分完赛' },
+  tour_dynasty: { name:'王朝奠基人', source:'王朝远征 · 正式赛季两次夺冠' },
   feat_season_perfect: { name: '无敌是多么寂寞', source: '联赛全胜赛季' },
   feat_season_invincible: { name: '不败神话', source: '不败赛季' },
   feat_champions_title: { name: '欧陆霸主', source: '冠军联赛夺冠' },
@@ -32,6 +34,7 @@ export const KIT_TEMPLATES = {
 } as const
 
 export const CLUB_NAME_STYLES = {
+  myth: { name:'神话星辉', source:'传奇超级联赛 · 28 分完赛', className:'club-name-myth' },
   gold: { name: '金色流光', source: '传奇挑战 SS 全通', className: 'club-name-gold' },
   rainbow: { name: '彩色流光', source: '传奇挑战 SSS 全通', className: 'club-name-rainbow' },
 } as const

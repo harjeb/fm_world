@@ -61,7 +61,7 @@ export type AiTransferSortKey = 'ca' | 'age' | 'asking' | 'value' | 'minutes' | 
 export type SellTransferSortKey = 'ca' | 'value' | 'suggested' | 'pos' | 'name'
 export type SquadSortKey = 'pos' | 'name' | 'age' | 'ca' | 'condition' | 'energy' | 'value' | `attr${number}`
 export type InventoryTab = 'cards' | 'books'
-export type ChallengeMode = 'friendly' | 'legend' | 'cup' | 'peak'
+export type ChallengeMode = 'friendly' | 'legend' | 'cup' | 'peak' | 'dynasty' | 'superLeague'
 export type PositionFilter = 'ALL' | PositionLine | DetailedPosition
 export type LineupHeatMode = 'auto' | 'team' | 'off'
 

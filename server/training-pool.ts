@@ -1,4 +1,5 @@
 import { fork, type ChildProcess } from 'node:child_process'
+import type { TourGame, TourRequest, Tours } from '../src/game/tours/model.ts'
 import os from 'node:os'
 import { mergeChemistryTraining } from '../src/game/chemistry.ts'
 import type { CoachBondDesignation } from '../src/game/legend-coach-bond.ts'
@@ -22,6 +23,7 @@ export type TrainingBatchWorkerRequest = {
 }
 
 export type TrainingWorkerRequest = TrainingSettleWorkerRequest | TrainingBatchWorkerRequest
+  | { id: number; kind: 'tour'; game: TourGame; action: TourRequest; at: number }
 
 export type TrainingSettleWorkerResult =
   | {
@@ -51,7 +53,7 @@ export type TrainingBatchWorkerResult = {
   coachBond?: CoachBondDesignation
 }
 
-export type TrainingWorkerOkResponse = { id: number; ok: true; settle?: TrainingSettleWorkerResult; batch?: TrainingBatchWorkerResult }
+export type TrainingWorkerOkResponse = { id: number; ok: true; settle?: TrainingSettleWorkerResult; batch?: TrainingBatchWorkerResult; tours?: Tours }
 export type TrainingWorkerResponse =
   | TrainingWorkerOkResponse
   | { id: number; ok: false; error: string }
@@ -131,6 +133,12 @@ export class TrainingWorkerPool {
   private queue: Promise<void> = Promise.resolve()
   private cancelCurrent: ((error: Error) => void) | null = null
 
+  async tour(game: TourGame, action: TourRequest, at: number): Promise<Tours> {
+    const result = await this.enqueue(id => ({ id, kind: 'tour', game, action, at }))
+    if (!result.tours) throw new Error('挑战比赛未返回结果')
+    return result.tours
+  }
+
   async settleRound(game: GameState, playerId: string, now: number): Promise<TrainingSettleWorkerResult> {
     const reply = await this.enqueue((id) => ({ id, kind: 'settle-round', game, playerId, now }))
     if (!reply.settle) throw new Error('训练子进程未返回结算结果')
@@ -194,7 +202,8 @@ export class TrainingWorkerPool {
         if (killWorker) this.stopWorker()
         reject(error)
       }
-      const timeout = setTimeout(() => fail(new Error('批量培养计算超时'), true), WORKER_TIMEOUT_MS)
+      const timeoutMessage = request.kind === 'tour' ? '挑战比赛模拟超时，请重试' : '批量培养计算超时'
+      const timeout = setTimeout(() => fail(new Error(timeoutMessage), true), WORKER_TIMEOUT_MS)
       const onError = (error: Error) => fail(error, true)
       const onExit = (code: number | null) => {
         if (this.child === child) this.child = null

@@ -49,8 +49,14 @@ function handleBatchTraining(game: GameState, body: Record<string, unknown>, now
   }
 }
 
-process.on('message', (msg: TrainingWorkerRequest) => {
+process.on('message', async (msg: TrainingWorkerRequest) => {
   try {
+    if (msg.kind === 'tour') {
+      const { simulateTour } = await import('../src/game/tours.ts')
+      const tours = await simulateTour(msg.game, msg.action, msg.at)
+      process.send?.({ id: msg.id, ok: true, tours } satisfies TrainingWorkerResponse)
+      return
+    }
     if (msg.kind === 'settle-round') {
       const reply: TrainingWorkerResponse = {
         id: msg.id,

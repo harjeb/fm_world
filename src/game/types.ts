@@ -2198,6 +2198,7 @@ export type GameState = {
   challengeHistory: MatchRecord[]
   /** PvE 进度：传奇战绩、巅峰通关、杯赛/奖杯。旧存档读档时补齐。 */
   pve?: PveState
+  tours?: import('./tours/model.ts').Tours
   activeMatch?: ActiveMatchSave
   ui?: { screen: string }
   world?: WorldState

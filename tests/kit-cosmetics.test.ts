@@ -6,7 +6,7 @@ import {
 } from '../src/game/club-cosmetics.ts'
 import { KIT_DECAL_PLACEMENTS, autoKitAccent, autoKitTrim } from '../src/game/kit-catalog.ts'
 import { ACHIEVEMENTS } from '../src/game/achievements.ts'
-import { ACHIEVEMENT_KIT_REWARDS, LEGEND_KIT_REWARDS, PEAK_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
+import { ACHIEVEMENT_KIT_REWARDS, LEGEND_KIT_REWARDS, PEAK_KIT_REWARDS, SUPER_LEAGUE_KIT_REWARDS } from '../src/game/data/kit-rewards.ts'
 import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
 import { jerseyPreview, jerseySymbol, jerseyToken, kitSvgLayers, resolveKit } from '../src/ui/club-kit.ts'
 import { KIT_TEMPLATE_ART } from '../src/ui/kit-templates.ts'
@@ -57,7 +57,7 @@ describe('kit catalog', () => {
     }
     expect([...ACHIEVEMENT_KIT_REWARDS.values()].filter(kit => kit.kind === 'pattern')).toHaveLength(18)
     expect([...ACHIEVEMENT_KIT_REWARDS.values()].filter(kit => kit.kind === 'decal')).toHaveLength(18)
-    const challengeRewards = [...PEAK_KIT_REWARDS.values(), ...LEGEND_KIT_REWARDS.values()]
+    const challengeRewards = [...PEAK_KIT_REWARDS.values(), ...LEGEND_KIT_REWARDS.values(), ...SUPER_LEAGUE_KIT_REWARDS.values()]
     const patterns = [...STARTER_KIT_PATTERNS, ...ACHIEVEMENTS.flatMap(def => def.reward.kitPattern ?? []), ...challengeRewards.flatMap(kit => kit.kind === 'pattern' ? [kit.id] : [])]
     const decals = [...STARTER_KIT_DECALS, ...ACHIEVEMENTS.flatMap(def => def.reward.kitDecal ?? []), ...challengeRewards.flatMap(kit => kit.kind === 'decal' ? [kit.id] : [])]
     expect(patterns.sort()).toEqual(Object.keys(KIT_PATTERNS).sort())

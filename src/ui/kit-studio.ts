@@ -73,6 +73,7 @@ function cached(key: string, build: () => string): string {
 
 function kitRewardSource(id: string): string | undefined {
   const pve = PVE_KIT_SOURCES.get(id)
+  if (pve === 'superLeague') return (game.world?.seasonIndex ?? game.season.index) < 6 ? '后续开放' : '传奇超级联赛完赛'
   if (pve === 'peak') return '巅峰之路首通'
   if (pve === 'legend') return '传奇挑战首胜'
   const def = ACHIEVEMENTS.find(item => item.reward.kitPattern === id || item.reward.kitDecal === id)

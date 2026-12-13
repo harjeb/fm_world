@@ -408,8 +408,12 @@ function dedupeReviewRecords(records: MatchRecord[]): MatchRecord[] {
   return [...byId.values()]
 }
 
+export function reviewRecords(): MatchRecord[] {
+  return [...game.matchHistory, ...game.challengeHistory, ...(game.tours?.records ?? [])]
+}
+
 export function renderReview(): string {
-  const records = dedupeReviewRecords([...game.matchHistory, ...game.challengeHistory])
+  const records = dedupeReviewRecords(reviewRecords())
   const record = ui.reviewId ? records.find((item) => item.id === ui.reviewId) : null
   if (record) return renderRecord(record)
 

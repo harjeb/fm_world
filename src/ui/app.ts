@@ -1,3 +1,8 @@
+import { readTourCommand, tourChange, tourNavigate } from './tours.ts'
+import { applyTour, syncTourHonours, tourSnapshot, toursFor, type TourRequest } from '../game/tours.ts'
+import type { TourReply } from '../game/tours/tour.worker.ts'
+import { submitTourOnline } from '../online.ts'
+
 import { achievementClaimNotice } from './achievement-rewards.ts'
 import { equipClubCosmetics, kitTemplate, type PublicClubCosmetics } from '../game/club-cosmetics.ts'
 import type { AttrKey, AutoTrainingPresetId, DailyBestXIEntry, DetailedPosition, GameState, Lineup, MatchMentality, MatchRecord, Player, Position, RoleId, SkillId, Tactics, TierDailyBestXI, TierId, TrainingSession } from '../game/types.ts'
@@ -213,7 +218,7 @@ import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, rend
 import { renderSeasonIntroOverlay } from './screens/season-intro.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
-import { renderCommentary, renderReview } from './screens/review.ts'
+import { renderCommentary, renderReview, reviewRecords } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
 import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner, syncChatUnreadBadge } from './screens/shell.ts'
@@ -593,6 +598,14 @@ function render(): void {
     ${renderDialogModal()}
     ${renderNotice()}
   `)
+  if (ui.screen === 'challenge') {
+    const tabs = app.querySelector<HTMLElement>('.challenge-mode-tabs')
+    const selected = tabs?.querySelector<HTMLElement>('.active')
+    if (tabs && selected && tabs.scrollWidth > tabs.clientWidth) {
+      const box = tabs.getBoundingClientRect(), active = selected.getBoundingClientRect()
+      if (active.right > box.right || active.left < box.left) tabs.scrollLeft += active.left - box.left
+    }
+  }
   for (const select of document.querySelectorAll<HTMLSelectElement>(`${matchSelects}, ${youthSelects}`)) {
     const value = selections.get(select.id)
     if (value !== undefined && [...select.options].some((option) => option.value === value)) select.value = value
@@ -621,7 +634,7 @@ function render(): void {
   if (ui.screen === 'review') {
     scheduleReplay()
     // 联机联赛和赛季杯赛的战报可以 2D 重看，复盘明细按需拉取。
-    const reviewRecord = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === ui.reviewId)
+    const reviewRecord = reviewRecords().find((item) => item.id === ui.reviewId)
     ensureMatchRecordDetail(reviewRecord)
     ensureReplay2D(reviewRecord)
     drawReplay2D()
@@ -1287,7 +1300,7 @@ async function joinOnline(): Promise<void> {
 
 function scheduleReplay(): void {
   if (!replay.playing || replay.timer !== null) return
-  const record = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === ui.reviewId)
+  const record = reviewRecords().find((item) => item.id === ui.reviewId)
   if (!record) { stopReplay(); return }
   const entries = record.commentary ?? record.keyEvents
   if (replay.index >= entries.length) { stopReplay(); return }
@@ -2333,6 +2346,33 @@ function loadClubRoster(id: string, focusPlayerId?: string): void {
   })
 }
 
+async function localTourMatch(action: TourRequest) {
+  const worker = new Worker(new URL('../game/tours/tour.worker.ts', import.meta.url), { type: 'module' })
+  const source = game
+  try {
+    const reply = await new Promise<TourReply>((resolve, reject) => {
+      worker.onmessage = (event: MessageEvent<TourReply>) => resolve(event.data)
+      worker.onerror = () => reject(new Error('比赛模拟线程加载失败，请重试'))
+      worker.postMessage({ game: tourSnapshot(game), action })
+    })
+    if (!reply.ok) throw new Error(reply.error)
+    if (
+      source !== game ||
+      toursFor(game).season !== action.season ||
+      game.tours?.revision !== action.revision ||
+      isOnlineMode()
+    )
+      throw new Error('存档或赛季已变化，请重新进入挑战')
+    return commitOfflineTransaction(() => {
+      game.tours = reply.tours
+      syncTourHonours(game)
+      return { ok: true }
+    })
+  } finally {
+    worker.terminate()
+  }
+}
+
 let challengeLoadingKey = ''
 let challengeLoadFailedKey = ''
 
@@ -2343,7 +2383,7 @@ async function loadChallengeOpponents(force = false): Promise<void> {
   if (mode === 'friendly') return
   if (mode === 'cup') {
     if (!game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === season) return
-  } else if (mode === 'legend' || mode === 'peak') {
+  } else if (mode === 'legend' || mode === 'peak' || mode === 'superLeague') {
     if (pveContentReady()) return
   } else return
   const key = `${mode}|${season}`
@@ -2405,6 +2445,51 @@ document.addEventListener('click', async (event) => {
     render()
     return
   }
+  const tourTab = target.closest<HTMLElement>('[data-tour-tab]')
+  if (tourTab) {
+    const next = tourNavigate(tourTab)
+    if (next) ui.challengeMode = next
+    render()
+    if (next) void loadChallengeOpponents(true)
+    return
+  }
+  const tourButton = target.closest<HTMLElement>('[data-tour-call]')
+  if (tourButton) {
+    if (ui.completing) return
+    const request = readTourCommand(tourButton)
+    if (tourButton.dataset.question && !window.confirm(tourButton.dataset.question)) return
+    if (request.type === 'play' && (request.out || request.sub) && !window.confirm('换人后无法撤销，确定继续比赛？'))
+      return
+    ui.completing = true
+    render()
+    try {
+      if (isOnlineMode()) await submitTourOnline(request)
+      else {
+        const result =
+          request.type === 'play'
+            ? await localTourMatch(request)
+            : commitOfflineTransaction(() => applyTour(game, request))
+        if (!result.ok) throw new Error(result.error)
+      }
+      if (request.type === 'lineup') showNotice('挑战部署已保存')
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '挑战操作失败')
+    } finally {
+      ui.completing = false
+      render()
+      const panel = app.querySelector<HTMLElement>('[data-tour-mode]')
+      if (
+        request.type === 'play' &&
+        panel?.dataset.tourMode === request.mode &&
+        Number(panel.dataset.version) > request.revision
+      ) {
+        const target = panel.querySelector('.tour-latest, .tour-versus')
+        if (target && target.getBoundingClientRect().top < 92) target.scrollIntoView({ block: 'start' })
+      }
+    }
+    return
+  }
+
   const challengeMode = target.closest<HTMLElement>('[data-challenge-mode]')
   if (challengeMode?.dataset.challengeMode) {
     ui.challengeMode = challengeMode.dataset.challengeMode as typeof ui.challengeMode
@@ -6143,6 +6228,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'open-review':
       if (recordId) {
+        if (game.tours?.replay?.id === recordId) cacheLocalReplay2D(recordId, game.tours.replay.state)
         failedMatchRecords.delete(recordId)
         resetReplay(recordId)
         ui.reviewId = recordId
@@ -6176,7 +6262,7 @@ document.addEventListener('click', async (event) => {
     case 'replay-toggle':
       if (replay.playing) stopReplay()
       else {
-        const record = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === ui.reviewId)
+        const record = reviewRecords().find((item) => item.id === ui.reviewId)
         if (record && replay.index < (record.commentary ?? record.keyEvents).length) replay.playing = true
       }
       render()
@@ -6191,7 +6277,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'replay-jump': {
       const targetClock = Number(actionEl.dataset.clock)
-      const record = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === ui.reviewId)
+      const record = reviewRecords().find((item) => item.id === ui.reviewId)
       if (record && Number.isFinite(targetClock)) {
         stopReplay()
         const entries = record.commentary ?? record.keyEvents
@@ -6287,7 +6373,7 @@ document.addEventListener('click', async (event) => {
     }
     case 'chat-share-match': {
       const targetRecordId = actionEl.dataset.record ?? ''
-      const rec = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === targetRecordId)
+      const rec = reviewRecords().find((item) => item.id === targetRecordId)
       if (rec) {
         openChatWithShare({
           kind: 'match',
@@ -6299,7 +6385,7 @@ document.addEventListener('click', async (event) => {
     }
     case 'chat-share-goal': {
       const targetRecordId = actionEl.dataset.record || ui.reviewId || ''
-      let rec = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === targetRecordId)
+      let rec = reviewRecords().find((item) => item.id === targetRecordId)
       if (!rec) break
       const goalIdx = Number(actionEl.dataset.goalIndex)
       if (!Number.isInteger(goalIdx) || goalIdx < 0) break
@@ -6327,7 +6413,7 @@ document.addEventListener('click', async (event) => {
       break
     }
     case 'chat-pick-last-match': {
-      const latest = [...game.matchHistory, ...game.challengeHistory].sort((a, b) => b.createdAt - a.createdAt)[0]
+      const latest = reviewRecords().sort((a, b) => b.createdAt - a.createdAt)[0]
       if (latest) {
         openChatWithShare({
           kind: 'match',
@@ -6615,7 +6701,7 @@ document.addEventListener('click', async (event) => {
       break
     case 'open-highlight-3d': {
       const targetRecordId = actionEl.dataset.record || ui.reviewId || ''
-      let rec = [...game.matchHistory, ...game.challengeHistory].find((item) => item.id === targetRecordId)
+      let rec = reviewRecords().find((item) => item.id === targetRecordId)
       if (!rec) break
       const rawGoalIdx = actionEl.dataset.goalIndex
       const goalIdx = rawGoalIdx !== undefined ? Number(rawGoalIdx) : undefined
@@ -6721,6 +6807,7 @@ document.addEventListener('submit', (event) => {
 document.addEventListener('change', async (event) => {
   if (trainingStartPending || cardActionPending) return
   const target = event.target as HTMLSelectElement | HTMLInputElement
+  if (tourChange(target, render)) return
   const kitColorField = target.dataset.kitColor
   if (kitColorField === 'kitPatternColor' || kitColorField === 'kitDecalColor' || kitColorField === 'kitTrimColor') {
     await commitKitColor(kitColorField, target.value)

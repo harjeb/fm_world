@@ -77,7 +77,13 @@ export const ACHIEVEMENT_KIT_REWARDS: ReadonlyMap<string, KitReward> = new Map([
   ['kit_shootout_wins_3', { kind: 'decal', id: 'kd_lotus' }],
 ])
 
-export const PVE_KIT_SOURCES: ReadonlyMap<string, 'peak' | 'legend'> = new Map([
+export const SUPER_LEAGUE_KIT_REWARDS: ReadonlyMap<number, KitReward> = new Map([
+  [12, { kind: 'pattern', id: 'tour_away' }],
+  [18, { kind: 'decal', id: 'kd_tour_shield' }],
+])
+
+export const PVE_KIT_SOURCES: ReadonlyMap<string, 'peak' | 'legend' | 'superLeague'> = new Map([
+  ...Array.from(SUPER_LEAGUE_KIT_REWARDS.values(), ({ id }) => [id, 'superLeague'] as const),
   ...Array.from(PEAK_KIT_REWARDS.values(), ({ id }) => [id, 'peak'] as const),
   ...Array.from(LEGEND_KIT_REWARDS.values(), ({ id }) => [id, 'legend'] as const),
 ])

@@ -2486,6 +2486,10 @@ async function requireSyncedOnline(): Promise<void> {
   }
 }
 
+export function submitTourOnline(action: import('./game/tours.ts').TourRequest) {
+  return onlineGameAction('/api/tours', action, 60_000)
+}
+
 async function onlineGameAction(endpoint: string, body: Record<string, unknown>, timeoutMs?: number): Promise<GameState> {
   await requireSyncedOnline()
   return submitGameAction(endpoint, body, timeoutMs)

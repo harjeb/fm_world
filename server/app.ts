@@ -126,6 +126,7 @@ import { legendCoachClubId } from '../src/game/legend-coaches.ts'
 import { coachBondIdsFor } from '../src/game/legend-coach-bond.ts'
 import { preservePeakAttempts, validatePeakSave } from './peak-guard.ts'
 import { preserveLegendAttempts, preserveLegendProgress, validateLegendSave } from './legend-guard.ts'
+import { applyTour, syncTourHonours, toursFor, tourSnapshot, preserveTourUnlocks, type TourRequest } from '../src/game/tours.ts'
 import { validateLegacyCupSave } from './legacy-cup-guard.ts'
 import { MatchQueue, type MatchQueueOptions } from './match-queue.ts'
 import { MatchScheduler } from './match-scheduler.ts'
@@ -481,6 +482,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
   }
   const trainingWorker = new TrainingWorkerPool()
+  const tourWorker = new TrainingWorkerPool()
   const worldPath = path.join(dataDir, WORLD_FILE)
   const worldDualWrite = options.worldDualWrite === true
   const worldExportIntervalMs = options.worldExportIntervalMs ?? 0
@@ -8528,6 +8530,41 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/tours' && req.method === 'POST') {
+      const action = (await readJsonBody(req)) as TourRequest
+      await withAccountSlot(account.id, async () => {
+        advanceAccount(account)
+        const fail = (error: string) =>
+          sendJson(400, { error, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+        if (action?.type === 'play') {
+          if (account.game.activeMatch || liveMatchFor(account)) return fail('请先结束当前比赛')
+          const current = () =>
+            action.season === toursFor(account.game, now()).season &&
+            action.revision === (account.game.tours?.revision ?? 0)
+          if (!current() || !account.game.tours) return fail('挑战进度已更新，请刷新')
+          try {
+            const result = await tourWorker.tour(structuredClone(tourSnapshot(account.game)), action, now())
+            if (!current()) return fail('赛季或挑战进度已变化，请刷新')
+            account.game.tours = result
+            syncTourHonours(account.game)
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : '挑战比赛未完成')
+          }
+        } else {
+          const result = applyTour(account.game, action, now())
+          if (!result.ok) return fail(result.error ?? '挑战操作未完成')
+        }
+        account.revision++
+        account.lastUserRevision = account.revision
+        account.updatedAt = now()
+        persistAccount(account)
+        await accountStore.flush(account.id)
+        broadcast(account, String(req.headers['x-fm-client'] ?? '').slice(0, 128))
+        await sendJson(200, { ok: true, revision: account.revision, game: publicGame(account), serverTime: now() }, true)
+      })
+      return
+    }
+
     if (url.pathname === '/api/legend/start' && req.method === 'POST') {
       const body = await readJsonBody(req)
       await loadPveContent()
@@ -9096,6 +9133,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           endSatisfactionMembership(incomingGame, knownPlayer.id)
         }
       }
+      // Only the authoritative tour action route may advance or replace these runs.
+      body.game.tours = account.game.tours
+      preserveTourUnlocks(account.game, body.game)
       account.game = body.game
       accountSync.delete(account)
       observeYouthFacility(account.game, now())
@@ -9541,6 +9581,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (worldWriteTimer) { clearTimeout(worldWriteTimer); worldWriteTimer = null }
     matchQueue.close()
     trainingWorker.close()
+    tourWorker.close()
     for (const group of [...clients.values()]) {
       for (const client of [...group]) {
         client.cleanup?.()

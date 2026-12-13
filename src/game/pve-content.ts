@@ -48,7 +48,7 @@ export function loadPveContent(): Promise<void> {
   }
   const url = new URL('./data/pve-snapshots.generated.json', import.meta.url)
   // 浏览器直接读取 JSON 资产，避免把 7 MB JSON 编译成数十 MB 的开发期 JS/source map。
-  return loading ??= (typeof window === 'undefined'
+  return loading ??= (typeof window === 'undefined' && typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
     ? Promise.resolve().then(() => {
       const fs = process.getBuiltinModule('fs') as typeof import('node:fs')
       if (fs.existsSync(url)) return JSON.parse(fs.readFileSync(url, 'utf8'))

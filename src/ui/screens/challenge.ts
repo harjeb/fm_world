@@ -44,14 +44,21 @@ import { startingCa } from '../../game/pve-strength.ts'
 import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusText } from '../../game/data/peak-coach.ts'
 import type { SkillId } from '../../game/types.ts'
 
-const MODE_LABEL = { friendly: '友谊赛', legend: '传奇挑战', cup: '杯赛挑战', peak: '巅峰之路' }
+import { isTourPage, renderTours } from '../tours.ts'
+import { tourSeason } from '../../game/tours.ts'
+
+const MODE_LABEL = { friendly: '友谊赛', legend: '传奇挑战', cup: '杯赛挑战', peak: '巅峰之路', dynasty: '王朝远征', superLeague: '传奇超级联赛' }
 const MODE_SUB = {
+  dynasty: '18 人白板队起步。培养、招募、战术三条路，三章九战，打造属于你的冠军阵容。',
+  superLeague: '用你的 23 人名单对阵十支 SSS 传奇队。十场定排名，每季一次正式资格。',
   friendly: '不计联赛积分，平局直接进入点球大战。',
   legend: '经典档位胜平可得技能书，首胜发球迷和资金。SS / SSS 全通解锁荣誉外观。',
   cup: '两个 16 队杯和一个 32 队杯。世界球队 + 随机队，小组循环后淘汰赛；决赛单场。',
   peak: '逐章挑战，最多预览下一章。首通固定路线后进入无尽之路；所有玩家对手相同。',
 }
 const MODE_BANNER = {
+  dynasty: { path: 'assets/banners/banner-challenge-peak.webp', position: '65% 45%', accent: '#39c6ab' },
+  superLeague: { path: 'assets/banners/banner-challenge-legend.webp', position: '82% 40%', accent: '#dbab50' },
   friendly: { path: 'assets/banners/banner-challenge-friendly.webp', position: '84% 56%', accent: '#4fd08a' },
   legend: { path: 'assets/banners/banner-challenge-legend.webp', position: '76% 52%', accent: '#b57bff' },
   cup: { path: 'assets/banners/banner-challenge-cup.webp', position: '82% 38%', accent: '#f2b84b' },
@@ -331,9 +338,12 @@ function selectedRoster(): string {
 export function renderChallenge(): string {
   // 只有正式赛季杯赛已经启用时才替换旧入口，避免功能未开放期间隐藏现有杯赛。
   const seasonCupsEnabled = game.world?.seasonCupMode === 1
-  const mode = seasonCupsEnabled && ui.challengeMode === 'cup' ? 'friendly' : ui.challengeMode
-  const loaded = mode === 'friendly' || (mode === 'cup' ? !game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === game.season.index : pveContentReady())
-  const body = !loaded ? '<p class="banner info" role="status">正在加载对手名单，请稍候；加载失败时可重新选择此模式。</p>' : mode === 'friendly' ? renderFriendly() : mode === 'legend' ? renderLegend() : mode === 'cup' ? renderCup() : renderPeak()
+  const allowed = (key: string) => (!seasonCupsEnabled || key !== 'cup') && (!isTourPage(key) || tourSeason(game) >= 6)
+  const mode = allowed(ui.challengeMode) ? ui.challengeMode : 'friendly'
+  const loaded = mode === 'dynasty' || mode === 'friendly' || (mode === 'cup' ? !game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === game.season.index : pveContentReady())
+  const body = !loaded ? '<p class="banner info" role="status">正在加载对手名单，请稍候；加载失败时可重新选择此模式。</p>' :
+    isTourPage(mode) ? renderTours(game, mode === 'superLeague', ui.completing, isOnlineMode() ? serverNow() : Date.now()) :
+    mode === 'friendly' ? renderFriendly() : mode === 'legend' ? renderLegend() : mode === 'cup' ? renderCup() : renderPeak()
   const banner = MODE_BANNER[mode]
   const challengeNow = isOnlineMode() ? serverNow() : Date.now()
   const draftUnlockAt = draftEventUnlockAt(game)
@@ -353,6 +363,6 @@ export function renderChallenge(): string {
       : featuredEventForSeason(game.season.index) === 'draft'
         ? draftBanner
       : '<div class="toolbar"><strong>S3 · 十二码之夜（3D 点球活动）</strong><button class="btn" data-action="penalty-training">进入 3D 点球训练场</button><button class="btn primary" data-nav="events">打开点球活动</button><small>支持无门将空门与本季环境自由练习</small></div>') : ''}
-    <div class="seg challenge-mode-tabs" aria-label="挑战模式">${(Object.keys(MODE_LABEL) as (keyof typeof MODE_LABEL)[]).filter(key => !seasonCupsEnabled || key !== 'cup').map((key) => `<button data-challenge-mode="${key}" class="${key === mode ? 'active' : ''}">${MODE_LABEL[key]}</button>`).join('')}</div>
-    ${body}${loaded ? selectedRoster() : ''}`
+    <div class="seg challenge-mode-tabs" aria-label="挑战模式">${(Object.keys(MODE_LABEL) as (keyof typeof MODE_LABEL)[]).filter(allowed).map((key) => `<button data-challenge-mode="${key}" class="${key === mode ? 'active' : ''}">${MODE_LABEL[key]}</button>`).join('')}</div>
+    ${body}${loaded && !isTourPage(mode) ? selectedRoster() : ''}`
 }

@@ -6615,6 +6615,10 @@ button.nm-recent:hover { background: var(--raised); }
   white-space: nowrap;
 }
 /* 俱乐部外观与传奇对手的队名流光：平时显示普通文本色，仅流光掠过那一下呈现金色或彩色 */
+.club-name-myth {
+  --club-name-sheen: linear-gradient(110deg, #22ac9d 30%, #92f8fa 42%, #f8dc8f 48%, #b19efb 56%, #22ac9d 70%);
+}
+.club-name-myth,
 .club-name-gold,
 .club-name-rainbow {
   display: inline-block;
