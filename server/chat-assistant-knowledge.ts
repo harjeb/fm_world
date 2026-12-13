@@ -10,6 +10,8 @@ import { skillEffectText, skillTierNote, traitEffectText } from '../src/game/dat
 import { SKILLS, TRAITS, skillCategory } from '../src/game/data/skills.ts'
 import { allStarKeeperTraits } from '../src/game/data/star-keepers.ts'
 import { STAR_TRAITS } from '../src/game/data/star-traits.generated.ts'
+import { FM27_STAR_TRAITS } from '../src/game/data/star-traits-fm27.generated.ts'
+import { FM_LEGEND_STAR_TRAITS } from '../src/game/data/star-traits-fm-legends.generated.ts'
 import { starTraitId, starTraitOf, starTraitText, type StarTrait } from '../src/game/data/star-traits.ts'
 import { TSUBASA_TRAITS, isExclusiveSkill } from '../src/game/data/tsubasa-specials.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS, isMainAttr } from '../src/game/scale.ts'
@@ -44,6 +46,16 @@ type StarTraitEntry = { id: TraitId; trait: StarTrait; key: string; shortKey?: s
 
 const ALL_STAR_TRAITS: readonly StarTraitEntry[] = [
   ...(Object.entries(STAR_TRAITS) as [TraitId, StarTrait][]).map(([id, trait]) => ({
+    id,
+    trait,
+    key: norm(trait.name),
+  })),
+  ...(Object.entries(FM27_STAR_TRAITS) as [TraitId, StarTrait][]).map(([id, trait]) => ({
+    id,
+    trait,
+    key: norm(trait.name),
+  })),
+  ...(Object.entries(FM_LEGEND_STAR_TRAITS) as [TraitId, StarTrait][]).map(([id, trait]) => ({
     id,
     trait,
     key: norm(trait.name),

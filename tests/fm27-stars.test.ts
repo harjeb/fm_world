@@ -11,15 +11,15 @@ import { hashString } from '../src/game/rng.ts'
 import { isMainAttr } from '../src/game/scale.ts'
 
 const idOf = (n: number) => `p${n}`
-const newSeeds = () => PLAYER_SEEDS.slice(LEGACY_PLAYER_COUNT)
+const newSeeds = () => PLAYER_SEEDS.filter(s => s.source === 'fm27')
 const expectedStartingAge = (id: string) => 16 + hashString(id) % 11
 
 describe('FM27 star expansion', () => {
   it('appends exactly 200 distinct real stars with native roles and balanced base CA', () => {
     expect(LEGACY_PLAYER_COUNT).toBe(500)
     expect(newSeeds().map(s => s.id)).toEqual(Array.from({ length: 200 }, (_, i) => idOf(501 + i)))
-    expect(new Set(PLAYER_SEEDS.map(s => s.name)).size).toBe(700)
-    expect(new Set(PLAYER_SEEDS.map(s => s.enName)).size).toBe(700)
+    expect(new Set(PLAYER_SEEDS.map(s => s.name)).size).toBe(1000)
+    expect(new Set(PLAYER_SEEDS.map(s => s.enName)).size).toBe(1000)
     expect(new Set(FM27_STARS.map(s => s.enName)).size).toBe(200)
     const normalize = (name: string) => name.normalize('NFKD').toLowerCase().replace(/[^\p{Letter}\p{Number}]/gu, '')
     const legacyNames = new Set(PLAYER_SEEDS.slice(0, LEGACY_PLAYER_COUNT).map(seed => normalize(seed.enName)))
@@ -98,8 +98,8 @@ describe('FM27 star expansion', () => {
     const input = { world, marketPool: oldMarket.slice(), reserveStars: reserve, humanRosters: [[reborn]], allowUnloadedClubStars: true }
     const before = structuredClone([oldMarket, reserve])
     const first = reconcileWorldStars(input)
-    expect(first.totalSeeds).toBe(700)
-    expect(first.totalPresent).toBe(700)
+    expect(first.totalSeeds).toBe(1000)
+    expect(first.totalPresent).toBe(1000)
     expect(first.recoveredStars).toBe(199)
     expect(input.marketPool.slice(0, oldMarket.length)).toEqual(before[0])
     expect(reserve).toEqual(before[1])

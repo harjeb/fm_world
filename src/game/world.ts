@@ -896,7 +896,7 @@ export function reconcileWorldStars(input: {
   if (recoverMissing) {
     for (const seed of PLAYER_SEEDS) {
       if (presentKeys.has(seed.id)) continue
-      const newMarketStar = seed.source === 'fm27' && !Object.hasOwn(world.starAges, seed.id)
+      const newMarketStar = (seed.source === 'fm27' || seed.source === 'fm_legends') && !Object.hasOwn(world.starAges, seed.id)
       const recovered = createPlayerFromSeed(seed)
       world.starAges[recovered.id] = recovered.age ?? 24
       if (newMarketStar) {

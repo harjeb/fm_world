@@ -19,6 +19,21 @@ npm test -- tests/fm27-stars.test.ts tests/curated-profiles.test.ts tests/club-p
 
 预期：新旧 700 个真实球星 ID 都唯一，旧世界首次补齐缺少的新球星，重复启动不再发放；原 500 人的属性快照依旧一致。
 
+## FMPT 传奇球星扩容（300 人，`p701`–`p1000`）
+
+基于公开的 `domingosc6/FMPT-Legends`（FM 2020，覆盖 33 个国家/地区 `.fmf` 数据库文件、共解析去重得 2,046 名传奇候选）筛选并设计 300 名不重名的历史传奇球星（与 `p001`–`p700` 及测试随机姓名零冲突）。原始 `.fmf` 数据库不入库；每个球星的细分位置、打法风格、惯用脚、身高、星级（3 星 73 / 4 星 156 / 5 星 71）、36 维 `AttrProfile`、初始主/隐藏属性与成长上限均由 FM 1–20 属性映射生成。
+
+- 球星清单：`src/game/data/fm-legend-stars.ts`，ID 为 `p701`–`p1000`（`source: 'fm_legends'`）。PES 13 主位置分布：GK 30、CB 50、LB 22、RB 22、LMF 8、RMF 8、LWF 18、RWF 18、DMF 20、CMF 24、AMF 26、CF 36、SS 18。
+- 属性画像：`src/game/data/fm-legend-profiles.generated.ts`，通过 `profileFromFm()` 转换并接入 `players.ts` 与 `hidden-ceilings.ts`；在保持 `p001`–`p700` 完全冻结的同时，让 300 名新传奇按各自 FM 强弱维度呈现真实数值轮廓。
+- 专属特性：`src/game/data/star-traits-fm-legends.generated.ts`，通过 `npx tsx scripts/generate-star-traits.ts --fm-legends` 生成 300 个不重复中文专属特性，并与前 700 名球星、20 个通用特性和 16 个足球小将特性全局去重。
+- 市场融入：新开世界直接进入常规 28 天自由市场轮换；旧世界通过 `reconcileWorldStars()` 一次性补齐，不挤占原有挂牌与初始俱乐部名额。
+
+验证命令（遵循单核约束）：
+
+```bash
+npx vitest run --maxWorkers=1 tests/fm-legend-stars.test.ts tests/fm27-stars.test.ts tests/core.test.ts tests/star-traits.test.ts tests/attr-ceiling.test.ts tests/hidden-attribute-extension.test.ts tests/curated-profiles.test.ts tests/natural-positions.test.ts tests/names.test.ts tests/world.test.ts tests/unique-players.test.ts tests/club-preview.test.ts tests/tsubasa-specials.test.ts tests/ai-club.test.ts
+```
+
 ## 一、`AUTFabis FM24 Data Spreadsheet v2.rar` 里有什么
 
 | 文件 | 实际内容 |

@@ -3,6 +3,8 @@ import { loadPveContent } from '../src/game/pve-content.ts'
 import { buildPeakTeam } from '../src/game/peak.ts'
 import { claimPeakReward } from '../src/game/peak-reward.ts'
 import { STAR_TRAITS } from '../src/game/data/star-traits.generated.ts'
+import { FM27_STAR_TRAITS } from '../src/game/data/star-traits-fm27.generated.ts'
+import { FM_LEGEND_STAR_TRAITS } from '../src/game/data/star-traits-fm-legends.generated.ts'
 import { starTraitOf, traitNameOf } from '../src/game/data/star-traits.ts'
 import { SKILLS, TRAITS } from '../src/game/data/skills.ts'
 import { skillEffectText, traitEffectText } from '../src/game/data/skill-effects.ts'
@@ -47,6 +49,8 @@ describe('足球小将全明星：原著唯一专属特性与唯一彩虹绝技'
     const existingTraitNames = new Set([
       ...Object.values(TRAITS).map((t) => t.name),
       ...Object.values(STAR_TRAITS).map((t) => t.name),
+      ...Object.values(FM27_STAR_TRAITS).map((t) => t.name),
+      ...Object.values(FM_LEGEND_STAR_TRAITS).map((t) => t.name),
     ])
     const existingSkillNames = new Set(
       Object.values(SKILLS)

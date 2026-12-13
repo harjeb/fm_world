@@ -80,10 +80,10 @@ describe('CA / PA 与初始数据', () => {
     expect(none / full).toBeCloseTo(0.6, 5)
   })
 
-  it('700 real stars, with the original league squad sizes and star allocations', () => {
-    expect(PLAYER_SEEDS).toHaveLength(700)
-    expect(new Set(PLAYER_SEEDS.map((seed) => seed.name)).size).toBe(700)
-    expect(new Set(PLAYER_SEEDS.map((seed) => seed.enName)).size).toBe(700)
+  it('1000 real stars, with the original league squad sizes and star allocations', () => {
+    expect(PLAYER_SEEDS).toHaveLength(1000)
+    expect(new Set(PLAYER_SEEDS.map((seed) => seed.name)).size).toBe(1000)
+    expect(new Set(PLAYER_SEEDS.map((seed) => seed.enName)).size).toBe(1000)
     const game = createInitialGame(1)
     expect(game.roster).toHaveLength(ELEVEN_SQUAD_SIZE)
     expect(game.aiTeams).toHaveLength(19)
