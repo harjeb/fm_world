@@ -16,6 +16,8 @@ import {
   isFfpActive,
 } from './ffp.ts'
 import { basePlayerMarketValue } from './pricing.ts'
+import { lineupLockState } from './lineup-lock.ts'
+import { sanitizeAutoSubPlan } from './match/management.ts'
 import { derivedRng, splitSeed } from './rng.ts'
 import { ensureUniqueShirtNumbers } from './shirt-numbers.ts'
 import { MIN_SQUAD, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
@@ -390,10 +392,14 @@ export function offerLoanOutToAI(input: {
   clubs: ReadonlyArray<{ id: string; name: string; tier: TierId; team: AITeam; state: AIClubState }>
   now?: number
   recallAllowed?: boolean
+  locked?: boolean
 }): { ok: boolean; error?: string; agreement?: LoanAgreement } {
-  const { game, playerId, clubs, now = Date.now(), recallAllowed = false } = input
+  const { game, playerId, clubs, now = Date.now(), recallAllowed = false, locked = false } = input
   const fail = (error: string) => ({ ok: false, error })
   if (game.activeMatch) return fail('比赛进行中不能外租')
+  if (locked || (game.shared && lineupLockState(game, now).locked)) {
+    return fail('阵容已锁定，开赛前 30 分钟内不能外租')
+  }
   const windowErr = loanWindowError(game)
   if (windowErr) return fail(windowErr)
   const player = game.roster.find(p => p.id === playerId)
@@ -481,6 +487,7 @@ export function offerLoanOutToAI(input: {
   // 外租保留球员本人的风格烙印 XP、卡片库存（锁留在库存直至回归）与 continuousClubLoyalty！
   game.roster = rest
   game.lineup = rep.lineup
+  if (game.autoSubs) game.autoSubs = sanitizeAutoSubPlan(game.roster, game.lineup, game.autoSubs)
   const loanedCopy = untrainedPlayer(player)
   loanedCopy.loan = {
     agreementId: agreement.id,

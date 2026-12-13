@@ -4185,7 +4185,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (action === 'loan-out') {
       const playerId = String(body.playerId ?? '')
       const clubs = sharedMarketClubs(undefined, at)
-      const res = offerLoanOutToAI({ game: account.game, playerId, clubs, now: at })
+      const res = offerLoanOutToAI({
+        game: account.game,
+        playerId,
+        clubs,
+        now: at,
+        locked: officialLineupLocked(account, at) || !!liveMatchFor(account),
+      })
       if (!res.ok) return { status: 400, payload: res }
       syncAccountMutation(account, true, source)
       return { status: 200, payload: res }

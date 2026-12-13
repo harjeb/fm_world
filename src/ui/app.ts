@@ -3599,6 +3599,32 @@ document.addEventListener('click', async (event) => {
     }
     case 'loan-out-player': {
       if (!playerId) break
+      const player = game.roster.find(p => p.id === playerId)
+      if (!player) break
+      if (game.activeMatch) {
+        showNotice('比赛进行中不能外租')
+        break
+      }
+      if (isOnlineMode() && lineupLockState(game, serverNow()).locked) {
+        showNotice('阵容已锁定，开赛前 30 分钟内不能外租')
+        break
+      }
+      const inStarters = game.lineup.starters.some(slot => slot.playerId === player.id)
+      const inBench = game.lineup.bench.includes(player.id)
+      const isNotForSale = isPlayerNotForSale(game, player.id)
+      const roleNotes = [
+        inStarters ? '当前首发主力' : inBench ? '当前替补席' : '',
+        isNotForSale ? '已标记为非卖品' : '',
+      ].filter(Boolean)
+      const rolePrefix = roleNotes.length ? `注意：${player.name}（${roleNotes.join('、')}，战力 CA ${playerCA(player)}）。` : `${player.name}（战力 CA ${playerCA(player)}）。`
+      if (!await confirmModal({
+        kicker: '球员外租确认',
+        title: `确认外租 ${player.name}？`,
+        message: `${rolePrefix}外租后将立即离队至有需求的 AI 俱乐部直至本赛季结束，期间无法代表本队出场；若协议包含租借费，冬窗将不可提前召回。个人培养卡、忠臣资格与风格烙印 XP 会保留至归队。`,
+        confirmText: '确认外租',
+        confirmTone: 'danger',
+        cancelText: '取消',
+      })) break
       try {
         if (isOnlineMode()) {
           const next = await loanActionOnline({ action: 'loan-out', playerId })

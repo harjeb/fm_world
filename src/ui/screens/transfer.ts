@@ -53,6 +53,7 @@ import { loanBadge, youthBadge } from '../components.ts'
 import { styleImprintTableTag } from '../style-imprint-view.ts'
 import { youthTransferBlocked } from '../../game/youth.ts'
 import { isRetiringThisSeason, retiringLockReason } from '../../game/retirement.ts'
+import { lineupLockState } from '../../game/season.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 
 const TABS: { id: TransferTab; label: string }[] = [
@@ -202,6 +203,7 @@ function marketTab(): string {
   )
   const taxPct = Math.round(TRANSFER_SOLIDARITY_TAX_RATE * 100)
   const listedIds = new Set((market?.listings ?? []).map(item => item.player.id))
+  const lineupLocked = isOnlineMode() && lineupLockState(game, now).locked
   const sellRows = sellCandidates.map((player) => {
     const tsubasaBlocked = isTsubasaPlayer(player)
     const retiringBlocked = isRetiringThisSeason(game, player)
@@ -234,8 +236,21 @@ function marketTab(): string {
     const actionDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(flipAudit.blockedReason) || !open || Boolean(game.activeMatch)
     const quickSellDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || !open || Boolean(game.activeMatch) || isFloorListed
     const loanOutErr = loanWindowError(game)
-    const loanOutDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(loanOutErr) || Boolean(game.activeMatch)
-    const loanOutTitle = retiringBlocked ? retiringLockReason(player) : loanOutErr ?? ''
+    const loanOutLockedReason = game.activeMatch
+      ? '比赛进行中不能外租'
+      : lineupLocked
+        ? '阵容已锁定，开赛前 30 分钟内不能外租'
+        : ''
+    const loanOutDisabled = tsubasaBlocked || retiringBlocked || youthBlocked || isLoanedIn || Boolean(loanOutErr) || Boolean(loanOutLockedReason)
+    const loanOutTitle = tsubasaBlocked
+      ? '足球小将联动球员不允许外租'
+      : retiringBlocked
+        ? retiringLockReason(player)
+        : isLoanedIn
+          ? '租入球员不可转租'
+          : youthBlocked
+            ? '在营青年或提拔未满一周的青训球员不能外租'
+            : loanOutLockedReason || loanOutErr || '将球员外租至有需求的 AI 俱乐部（需二次确认）'
     return `<tr data-key="${esc(player.id)}">
       <td>${playerPositionBadge(player)}</td>
       ${nameCell(player)}
@@ -246,7 +261,7 @@ function marketTab(): string {
       <td class="num actions-cell">
         <button class="btn small primary" data-action="offer-player-out" data-player="${esc(player.id)}" ${actionDisabled || coolLeft > 0 ? `disabled title="${esc(coolLeft > 0 ? `推荐冷却中（余 ${countdownText(coolLeft)}）` : listTitle)}"` : 'title="向全服 AI 推销，报价将出现在「收到的报价」"'}>推给 AI</button>
         <button class="btn small" data-action="quick-sell-player" data-player="${esc(player.id)}" ${quickSellDisabled ? `disabled title="${esc(isFloorListed ? '已挂 9 折保底，等待下一轮成交' : listTitle || '当前暂不可速卖')}"` : `title="按 9 折系统保底价 ${floorAsk.toLocaleString()} 快速挂牌，下一轮成交"`}>${isFloorListed ? '已挂9折' : '9折速卖'}</button>
-        <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${loanOutDisabled ? `disabled${loanOutTitle ? ` title="${esc(loanOutTitle)}"` : ''}` : ''}>外租</button>
+        <button class="btn small ghost" data-action="loan-out-player" data-player="${esc(player.id)}" ${loanOutDisabled ? `disabled title="${esc(loanOutTitle)}"` : `title="${esc(loanOutTitle)}"`}>外租</button>
       </td>
     </tr>`
   }).join('')

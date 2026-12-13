@@ -559,5 +559,25 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
 
     // 恢复合规条件：窗口内、位置冗余、非核心的 21 岁冷板凳/低出场球员可正常租入
     expect(loanInFromAIClub({ game, team: seller.team, player: wonderkid, wageShare: 0.75, promisedRole: 'first-team' }).ok).toBe(true)
+
+    // 7. 阵容锁定期间禁止外租（含服务端显式锁阵标记与联机赛前 30 分钟锁阵窗口）
+    const lockTestClub = structuredClone(clubs[1])
+    lockTestClub.state.economy.balance = 50_000_000
+    const explicitlyLocked = offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs: [lockTestClub], now: 100_000, locked: true })
+    expect(explicitlyLocked.ok).toBe(false)
+    expect(explicitlyLocked.error).toContain('阵容已锁定')
+
+    const nextFixture = game.season.fixtures.find(f => f.isPlayer && !f.played)
+    if (nextFixture) {
+      game.shared = true
+      const kickoff = nextFixture.kickoffAt ?? (game.season.startedAt + nextFixture.round * 4 * 3_600_000)
+      const lockedOut = offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs: [lockTestClub], now: kickoff - 10 * 60_000 })
+      expect(lockedOut.ok).toBe(false)
+      expect(lockedOut.error).toContain('阵容已锁定')
+      expect(game.roster.some(p => p.id === ownCandidate.id)).toBe(true)
+
+      const unlockedOut = offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs: [lockTestClub], now: kickoff - 45 * 60_000 })
+      expect(unlockedOut.ok).toBe(true)
+    }
   })
 })
