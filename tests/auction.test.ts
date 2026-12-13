@@ -512,7 +512,8 @@ describe('全服自由市场', () => {
     expect(placeProxyBid(market, a, 'a', player.id, proxyMax, 1000).ok).toBe(true)
     const aiClub = { id: 'ai_01', name: '皇马' }
     expect(aiMaxBidsForSeason(5)).toBe(4)
-    expect(aiMaxBidsForSeason(5, 150_000_000)).toBe(5)
+    expect(aiMaxBidsForSeason(5, 35_000_000)).toBe(6)
+    expect(aiMaxBidsForSeason(5, 150_000_000)).toBe(8)
 
     // AI 连续 3 次竞价，每次都被玩家代理上限自动顶回防抢并实质推高当前出价
     for (let i = 0; i < 3; i++) {

@@ -6,6 +6,7 @@ import { caOf } from './ca.ts'
 import { untrainedPlayer } from './cards.ts'
 import { FFP_START_SEASON, aiFfpAllowsSigning } from './ffp.ts'
 import { TIER_RANK, negotiationDemands } from './negotiation.ts'
+import { derivedRng } from './rng.ts'
 import { aiBuyDayOf } from './transfer-rules.ts'
 import type { MarketClub } from './transfers.ts'
 import type { GameState, Player, TierId } from './types.ts'
@@ -51,7 +52,18 @@ export function runAIAuctionMarket(market: FreeMarket, clubs: MarketClub[], seas
   }
   const demandsMinTierCache = season >= FFP_START_SEASON ? new Map<string, TierId | null>() : null
   const demandsGame = season >= FFP_START_SEASON ? { seed, season: { index: season } as GameState['season'] } : null
-  for (const club of clubs) {
+  // 每轮按确定性随机顺序轮换俱乐部出价顺位，消除固定数组排位下前排豪门（如 ai_01）每轮先手低价吃亏的问题。
+  const orderedClubs = clubs.length > 1 ? [...clubs] : clubs
+  if (orderedClubs.length > 1) {
+    let totalBidsNow = 0
+    for (let i = 0; i < market.auctions.length; i++) totalBidsNow += market.auctions[i].bids.length
+    const rng = derivedRng(seed, 'auction-club-order', season, Math.floor(now / 60_000), totalBidsNow)
+    for (let i = orderedClubs.length - 1; i > 0; i--) {
+      const j = rng.int(i + 1)
+      ;[orderedClubs[i], orderedClubs[j]] = [orderedClubs[j], orderedClubs[i]]
+    }
+  }
+  for (const club of orderedClubs) {
     const id = `ai:${club.id}`
     const maxBids = aiMaxBidsForSeason(season, club.state.economy.balance)
     const offers = (club.commitments ?? []).filter(item => item.kind === 'offer')

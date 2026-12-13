@@ -319,4 +319,54 @@ describe('S5 统一引援上下文与优先级', () => {
     expect(champRanked.map(item => item.candidate.player.id)).toEqual([eliteStar.id, midStar.id])
     expect(champRanked[0]?.priority).toBe('upgrade')
   })
+
+  it('S5 补位屏蔽已结束成长的低 CA 解约青训，且多豪门竞拍轮换出价顺位不锁死首位富豪', () => {
+    const { club, team, makePlayer, context } = setup(5, 2)
+    club.tier = team.tier = 'champions'
+    club.state.economy.balance = 45_000_000
+    // 制造 1 个 CF 深度缺口
+    team.players = team.players.filter(player => player.id !== 'backup-stl')
+    const youthDropout = makePlayer('解约低CA青训', ['CF'], 29)
+    youthDropout.youthOrigin = {
+      club: '玩家队',
+      enrolledAt: 1,
+      promotedAt: 2,
+      transferAfter: 3,
+      development: {
+        targetCa: 210,
+        initialCa: 110,
+        speed: 1,
+        endsAt: 100,
+        settledAt: 100,
+        periods: 10,
+        plan: [],
+        seed: 1,
+      },
+    }
+    const solidCf = makePlayer('合格替补前锋', ['CF'], 45)
+    const ranked = rankAIRecruitmentCandidates(context(), [candidate(youthDropout), candidate(solidCf)])
+    expect(ranked.map(item => item.candidate.player.id)).toEqual([solidCf.id])
+
+    // 多家俱乐部同抢 1 名顶级传奇：首位 45M 豪门（ai_01）不应因固定先手 + 4 口上限在半价被后排 20M 队锁出
+    const richFirst = structuredClone(club)
+    richFirst.id = richFirst.team.id = 'ai_01'
+    richFirst.name = richFirst.team.name = '豪门甲'
+    richFirst.state.economy.balance = 45_000_000
+    const rivals = Array.from({ length: 4 }, (_, idx) => {
+      const rival = structuredClone(club)
+      rival.id = rival.team.id = `ai_0${idx + 2}`
+      rival.name = rival.team.name = `对手${idx + 1}`
+      rival.state.economy.balance = 16_000_000
+      return rival
+    })
+    const legend = makePlayer('超级传奇前锋', ['CF'], 62)
+    legend.starKey = 'super-legend-cf'
+    legend.era = '1990s'
+    const market: FreeMarket = { pool: [legend], auctions: [], log: [], version: 1 }
+    for (let tick = 0; tick < 8; tick++) {
+      runAIAuctionMarket(market, [richFirst, ...rivals], 5, NOW + tick * 60_000, () => true, EARLY, 777)
+    }
+    expect(market.auctions).toHaveLength(1)
+    expect(market.auctions[0].bids.at(-1)?.accountId).toBe('ai:ai_01')
+  })
 })

@@ -207,6 +207,16 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     || (topFlight && context.balance >= 25_000_000)
     || (topFlight && eliteStarCount < 4 && context.balance >= 12_000_000)
   )
+  const isFinishedLowYouth = (player: Player, ca: number): boolean => {
+    if (!player.youthOrigin) return false
+    const dev = player.youthOrigin.development
+    const growingTarget = dev && dev.settledAt < dev.endsAt ? dev.targetCa : 0
+    return Math.max(ca, growingTarget) < AI_FILL_MIN_CA
+  }
+  const squadAvgBaseCa = context.projected.length
+    ? context.projected.reduce((sum, player) => sum + caOf(player.baseAttrs ?? player.attrs, (player.basePositions ?? player.positions).GK > 0), 0) / context.projected.length
+    : AI_FILL_MIN_CA
+  const backupMinCa = Math.min(AI_FILL_MIN_CA, Math.max(150, Math.round(squadAvgBaseCa - 45)))
   return candidates.flatMap((candidate): { candidate: T; priority?: AIRecruitmentPriority; improvement: number }[] => {
     const { player, ca } = candidate
     if (context.projectedIds.has(player.id)) return []
@@ -216,7 +226,9 @@ export function rankAIRecruitmentCandidates<T extends Candidate>(context: Recrui
     const qualityScore = Math.round(ca) + (isStar ? 18 : 0) + (matchesReplacementPos ? 14 : 0)
     if (context.fillsStarting(player)) return [{ candidate, priority: 'starter', improvement: qualityScore }]
     if (context.currentStarting.improves(player) && context.projectedStarting.missing < context.currentStarting.missing) return []
-    if (context.isAvailable(player, true) && context.depth.improves(player)) return [{ candidate, priority: 'backup', improvement: qualityScore }]
+    if (context.isAvailable(player, true) && context.depth.improves(player) && !isFinishedLowYouth(player, ca) && ca >= backupMinCa) {
+      return [{ candidate, priority: 'backup', improvement: qualityScore }]
+    }
     if (context.currentDepth.improves(player) && context.depth.missing < context.currentDepth.missing) return []
     if (!context.isAvailable(player)) return []
     if ((context.projected.length < AI_TARGET_SQUAD || context.saleCredits > 0) && matchesReplacementPos && ca >= AI_FILL_MIN_CA) {

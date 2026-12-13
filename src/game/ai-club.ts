@@ -1841,10 +1841,10 @@ export function aiBidFor(input: AIBidInput): number | null {
   if (rival != null && rival >= hardCap) return null
   // 补位按剩余缺口均摊可用资金；低 CA 不拦截，也不突破单名额预算或估值溢价上限。
   if (fillsGap) {
-    // 补位仍按缺口均摊规划预算，但最终报价必须同时通过现金与身价两道硬上限。
+    // 补位仍按缺口均摊规划预算，但最终报价必须同时通过现金与身价两道硬上限；有对手跟价时允许按正常步幅竞价至上限。
     const cap = Math.min(aiTransferCashBudget(state, tier, committed, input.depth), hardCap)
     if (cap < minimum || (rival != null && rival >= cap)) return null
-    return minimum
+    return rival != null ? cap : minimum
   }
 
   // 转会不带培养卡：队内球员统一按原始 CA 与原始身价比较，避免练出培养卡的普通人把未培养的市场球星全部拦死。

@@ -24,12 +24,14 @@ const LOG_SIZE = 30
 export const AI_BID_PREFIX = 'ai:'
 export const isAIBid = (accountId: string): boolean => accountId.startsWith(AI_BID_PREFIX)
 export const aiClubIdOf = (accountId: string): string | null => (isAIBid(accountId) ? accountId.slice(AI_BID_PREFIX.length) : null)
-/** 同一支电脑球队对同一个人最多抬几次；S5 起适度放宽至 4–5 口以形成合理拉锯，避免无限抬价。 */
+/** 同一支电脑球队对同一个人最多抬几次；S5 起按余额分级放宽（4/6/8 口）以防豪门在多人竞拍时过早出局，同时避免无限抬价。 */
 export const AI_MAX_BIDS = 2
 
 export function aiMaxBidsForSeason(seasonIndex?: number, balance = 0): number {
   if ((seasonIndex ?? 1) < FFP_START_SEASON) return AI_MAX_BIDS
-  return balance >= 120_000_000 ? 5 : 4
+  if (balance >= 80_000_000) return 8
+  if (balance >= 25_000_000) return 6
+  return 4
 }
 
 export type AuctionBid = { accountId: string; club: string; amount: number; at: number; maxBid?: number }
