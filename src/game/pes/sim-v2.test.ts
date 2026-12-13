@@ -196,7 +196,8 @@ describe('simV2 2D 动画与 AI 演进回归', () => {
       let tackled = false
       let evIdx = m.events.length
       for (let step = 0; step < 60 * 7 && !shot && !tackled; step++) {
-        g.step()
+        // 直接推进物理层，避免游戏层每秒用原始阵容覆盖本场景指定的速度和爆发力。
+        m.step()
         for (; evIdx < m.events.length; evIdx++) {
           const e = m.events[evIdx]
           if (e.type === 'shot' && e.actors[0] === st.pid) shot = true

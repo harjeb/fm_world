@@ -446,5 +446,90 @@ describe('禁区终结重构（boxFinishing）15 项固定场景与双向回归'
     }
     expect(restored.match.ball).toEqual(game.match.ball)
     expect(match.rules.boxFinishing).toBe(true)
+    expect(match.rules.boxFinishingV2).toBe(true)
+  })
+
+  it.each([1, -1] as const)('16. boxFinishingV2：禁区外围有开阔推进空间时先接近球门，追防逼近或高射门欲望直接起脚（方向 %i）', (dir) => {
+    // 1) 13.8m 正面开阔、无前阻且无贴身追兵：shoot=0 向前推进至更近射程
+    const open = setupBox(dir, 8301)
+    open.st.prefs = { shoot: 0, dribble: 0 }
+    open.st.pos = { x: dir * 38.7, y: 0.4 }
+    open.cm.pos = { x: dir * 26.0, y: -6.0 }
+    open.giveBall(open.st)
+    expect(decide(open.game, open.st.pid)).toBeNull()
+    expect(open.st.mode).toBe('carry')
+    expect(open.st.boxCarryCount).toBe(1)
+
+    // 2) 同场景下关闭 boxFinishingV2 保持旧 v1 行为（快照向后兼容）
+    const legacyV1 = setupBox(dir, 8301)
+    delete legacyV1.match.rules.boxFinishingV2
+    legacyV1.st.prefs = { shoot: 0, dribble: 0 }
+    legacyV1.st.pos = { x: dir * 38.7, y: 0.4 }
+    legacyV1.st.boxCarryCount = 2
+    legacyV1.cm.pos = { x: dir * 26.0, y: -6.0 }
+    legacyV1.giveBall(legacyV1.st)
+    expect(decide(legacyV1.game, legacyV1.st.pid)?.type).toBe('shot')
+
+    // 3) 同场景下 shoot=+2 不拖延推进，直接起脚
+    const eager = setupBox(dir, 8301)
+    eager.st.prefs = { shoot: 2, dribble: 0 }
+    eager.st.pos = { x: dir * 38.7, y: 0.4 }
+    eager.cm.pos = { x: dir * 26.0, y: -6.0 }
+    eager.giveBall(eager.st)
+    expect(decide(eager.game, eager.st.pid)?.type).toBe('shot')
+
+    // 4) 身后 2.4m 有追防逼近时不再继续带球冒险，及时起脚
+    const chased = setupBox(dir, 8301)
+    chased.st.prefs = { shoot: 0, dribble: 0 }
+    chased.st.pos = { x: dir * 38.7, y: 0.4 }
+    chased.opp.players[1].pos = { x: dir * 36.3, y: 0.2 }
+    chased.cm.pos = { x: dir * 26.0, y: -6.0 }
+    chased.giveBall(chased.st)
+    expect(decide(chased.game, chased.st.pid)?.type).toBe('shot')
+  })
+
+  it('17. boxFinishingV2：boxCarryCount 仅在禁区内 16.5m 以内累计，且门将稳守门线中路不误判为空门', () => {
+    const { game, match, opp, st, cm, giveBall } = setupBox(1, 8302)
+    st.prefs = { shoot: 0, dribble: 0 }
+    // 18.0m 禁区外带球不累计 boxCarryCount
+    st.pos = { x: 34.5, y: 0 }
+    cm.pos = { x: 24.0, y: -6.0 }
+    giveBall(st)
+    ;(match as unknown as { execCarry(p: PesPlayer): void }).execCarry(st)
+    expect(st.boxCarryCount).toBeUndefined()
+
+    // 门将稳守门线中路 (51.0, 0) 时，15m 持球不误判为 openGoal
+    st.pos = { x: 37.5, y: 0.5 }
+    opp.players[0].pos = { x: 51.0, y: 0 }
+    const finish = (match as unknown as { finishingContext(p: PesPlayer, o: PesPlayer[]): unknown }).finishingContext(st, opp.players)
+    const lv = (match as unknown as { analyzeBoxLanes(p: PesPlayer, o: PesPlayer[], f: unknown): { openGoal: boolean } }).analyzeBoxLanes(st, opp.players, finish)
+    expect(lv.openGoal).toBe(false)
+
+    // 累计满 3 次禁区内带球后不再触发 canAdvance，转为果断起脚
+    st.boxCarryCount = 3
+    giveBall(st)
+    expect(decide(game, st.pid)?.type).toBe('shot')
+  })
+
+  it.each([1, -1] as const)('18. boxFinishingV2：低射门欲望在 11–16m 允许禁区内短距离做球，高射门欲望直接起脚（方向 %i）', (dir) => {
+    const run = (shoot: -2 | 2) => {
+      const ctx = setupBox(dir, 8305)
+      ctx.st.prefs = { shoot, dribble: 0 }
+      ctx.st.pos = { x: dir * 39.4, y: 1.5 }
+      ctx.wing.pos = { x: dir * 37.6, y: -5.8 }
+      ctx.opp.players[1].pos = { x: dir * 43.4, y: 1.5 }
+      ctx.opp.players[2].pos = { x: dir * 40.9, y: 3.0 }
+      ctx.cm.pos = { x: dir * 26.0, y: 8.0 }
+      ctx.giveBall(ctx.st)
+      const prevShots = ctx.match.events.filter((e) => e.type === 'shot').length
+      const meta = decide(ctx.game, ctx.st.pid)
+      const shotFired = ctx.match.events.filter((e) => e.type === 'shot').length > prevShots
+      return { meta, shotFired, wingPid: ctx.wing.pid }
+    }
+    const low = run(-2)
+    const high = run(2)
+    expect(low.meta).toMatchObject({ type: 'pass', intended: low.wingPid })
+    expect(high.shotFired).toBe(true)
+    expect(['shot', 'blocked']).toContain(high.meta?.type)
   })
 })

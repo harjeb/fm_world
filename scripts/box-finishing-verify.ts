@@ -5,6 +5,7 @@
  * 用法示例：
  *   taskset -c 0-3 npx tsx scripts/box-finishing-verify.ts --pairs 120 --workers 4 --baseline-only --out analysis/box-baseline.json
  *   taskset -c 0-3 npx tsx scripts/box-finishing-verify.ts --pairs 520 --workers 4 --out /tmp/box-paired.json
+ *   taskset -c 0-3 npx tsx scripts/box-finishing-verify.ts --compare-box --sweep-only --pairs 50 --out /tmp/box-forwards.json
  */
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -147,6 +148,7 @@ type GroupKind =
 type TaskSpec = {
   pairIndex: number
   variant: 'before' | 'after'
+  compareBox?: boolean
   seed: number
   group: GroupKind
   shootPrefLevel?: -2 | -1 | 0 | 1 | 2
@@ -191,6 +193,20 @@ type TeamBoxMetrics = {
   openGoalShots: number
 }
 
+type ForwardMetrics = {
+  boxPossessions: number
+  boxShots: number
+  boxPasses: number
+  possessions11to16: number
+  shots11to16: number
+  openPlayShots: number
+  openPlayXg: number
+}
+
+const emptyForward = (): ForwardMetrics => ({
+  boxPossessions: 0, boxShots: 0, boxPasses: 0, possessions11to16: 0, shots11to16: 0, openPlayShots: 0, openPlayXg: 0,
+})
+
 type MatchRow = {
   pairIndex: number
   variant: 'before' | 'after'
@@ -199,6 +215,7 @@ type MatchRow = {
   shootPrefLevel?: number
   score: [number, number]
   teams: [TeamBoxMetrics, TeamBoxMetrics]
+  forwards: [Record<string, ForwardMetrics>, Record<string, ForwardMetrics>]
 }
 
 const emptyTeamMetrics = (): TeamBoxMetrics => ({
@@ -293,7 +310,7 @@ function makeTaskTeams(task: TaskSpec): { home: MatchTeamInput; away: MatchTeamI
     const away = buildUniformTeam('OPP', 'Opp78', 78, '4-2-3-1')
     home.slotPreferences = {}
     for (const s of home.starters) {
-      if (s.slotId.startsWith('st') || s.slotId.startsWith('lw') || s.slotId.startsWith('rw')) {
+      if (s.slotId === 'stl' || s.slotId === 'str') {
         home.slotPreferences[s.slotId] = { shoot: pref }
       }
     }
@@ -309,7 +326,7 @@ function makeTaskTeams(task: TaskSpec): { home: MatchTeamInput; away: MatchTeamI
 
 function runOne(task: TaskSpec): MatchRow {
   const { home, away, env } = makeTaskTeams(task)
-  const rules = { ...GAME_RULES, boxFinishing: task.variant === 'after' }
+  const rules = { ...GAME_RULES, boxFinishing: !!task.compareBox || task.variant === 'after', boxFinishingV2: task.variant === 'after' }
   const game = new PesGame({
     seed: task.seed,
     home,
@@ -324,6 +341,12 @@ function runOne(task: TaskSpec): MatchRow {
   const m = game.match
   const P = m.spec
   const stats: [TeamBoxMetrics, TeamBoxMetrics] = [emptyTeamMetrics(), emptyTeamMetrics()]
+  const forwards: MatchRow['forwards'] = [{}, {}]
+  const forwardFor = (ti: TeamIndex, pid: number) => {
+    if (m.players[pid]?.role !== 'ST') return
+    const slot = game.settlement.gamePlayer(pid).slotId
+    return forwards[ti][slot] ??= emptyForward()
+  }
 
   const inOppBox = (ti: TeamIndex, x: number, y: number): boolean => {
     const dir = m.teams[ti].dir
@@ -343,6 +366,7 @@ function runOne(task: TaskSpec): MatchRow {
     sawClearLaneBackpass: boolean
     sawPingPong: boolean
     sawShot: boolean
+    saw11to16: boolean
   }
   let activePoss: PossTrack | null = null
   type AttackSpellTrack = { ti: TeamIndex; isBreakaway: boolean; isOpenGoal: boolean; endedInShot: boolean }
@@ -394,9 +418,11 @@ function runOne(task: TaskSpec): MatchRow {
       }
 
       // Decision is inside opp box
+      const forward = forwardFor(obs.ti, obs.pid)
       if (!activePoss || activePoss.ti !== obs.ti || activePoss.pid !== obs.pid) {
         closePoss(activePoss && activePoss.ti !== obs.ti ? 'lost' : 'action')
         stats[obs.ti].boxPossessions++
+        if (forward) forward.boxPossessions++
         activePoss = {
           ti: obs.ti,
           pid: obs.pid,
@@ -408,10 +434,16 @@ function runOne(task: TaskSpec): MatchRow {
           sawClearLaneBackpass: false,
           sawPingPong: false,
           sawShot: false,
+          saw11to16: false,
         }
       }
 
       const tm = stats[obs.ti]
+      if (forward && obs.dGoal >= 11 * P.K && obs.dGoal <= 16 * P.K) {
+        if (!activePoss.saw11to16) forward.possessions11to16++
+        activePoss.saw11to16 = true
+        if (obs.action === 'shoot' && !activePoss.sawShot) forward.shots11to16++
+      }
       tm.boxDecisionTicks++
       if (obs.action === 'carry') {
         tm.boxTickCarries++
@@ -421,11 +453,16 @@ function runOne(task: TaskSpec): MatchRow {
         if (!activePoss.sawShot) {
           activePoss.sawShot = true
           tm.boxPossShots++
+          if (forward) forward.boxShots++
         }
         activePoss.endedByAction = true
       } else if (obs.action === 'pass') {
         tm.boxTickPasses++
-        if (!activePoss.sawPass) { activePoss.sawPass = true; tm.boxPossPasses++ }
+        if (!activePoss.sawPass) {
+          activePoss.sawPass = true
+          tm.boxPossPasses++
+          if (forward) forward.boxPasses++
+        }
         if (obs.isBackpass) {
           tm.boxTickBackpasses++
           if (!activePoss.sawBackpass) { activePoss.sawBackpass = true; tm.boxPossBackpasses++ }
@@ -461,6 +498,11 @@ function runOne(task: TaskSpec): MatchRow {
         const isSetPiece = !!e.meta?.penalty || !!e.meta?.freeKick
         if (!isSetPiece) {
           tm.openPlayShots++
+          const forward = forwardFor(e.ti, e.actors[0])
+          if (forward) {
+            forward.openPlayShots++
+            forward.openPlayXg += xg
+          }
           if (dGoal <= 6 * P.K) tm.shots6++
           if (dGoal <= 12 * P.K) tm.shots12++
           if (dGoal <= 16.5 * P.K) tm.shots165++
@@ -557,6 +599,7 @@ function runOne(task: TaskSpec): MatchRow {
     shootPrefLevel: task.shootPrefLevel,
     score: [rec.score.home, rec.score.away],
     teams: stats,
+    forwards,
   }
 }
 
@@ -571,8 +614,8 @@ if (process.argv.includes('--child')) {
   process.exit(0)
 }
 
-function buildPairSpecs(totalPairs: number): Omit<TaskSpec, 'variant'>[] {
-  const jobsCount = getRealJobs().length
+function buildPairSpecs(totalPairs: number, sweepOnly: boolean): Omit<TaskSpec, 'variant'>[] {
+  const jobsCount = sweepOnly ? 0 : getRealJobs().length
   const out: Omit<TaskSpec, 'variant'>[] = []
   const formPairs: [ElevenFormationId, ElevenFormationId][] = [['3-5-2', '5-3-2'], ['4-3-3', '4-2-3-1']]
   const prefLevels: (-2 | -1 | 0 | 1 | 2)[] = [-2, -1, 0, 1, 2]
@@ -587,11 +630,11 @@ function buildPairSpecs(totalPairs: number): Omit<TaskSpec, 'variant'>[] {
     'realSnapshot',
   ]
   for (let i = 0; i < totalPairs; i++) {
-    const group = groups[i % groups.length]
-    const slotInGroup = Math.floor(i / groups.length)
+    const group = sweepOnly ? 'shootPrefSweep' : groups[i % groups.length]
+    const slotInGroup = sweepOnly ? i : Math.floor(i / groups.length)
     out.push({
       pairIndex: i,
-      seed: 90000 + i * 17,
+      seed: 90000 + (sweepOnly ? Math.floor(i / prefLevels.length) : i) * 17,
       group,
       ...(group === 'shootPrefSweep' ? { shootPrefLevel: prefLevels[slotInGroup % prefLevels.length] } : {}),
       ...(group === 'formations' ? { formationPair: formPairs[slotInGroup % formPairs.length] } : {}),
@@ -687,16 +730,44 @@ function summarize(rows: MatchRow[]): Agg {
   }
 }
 
+function summarizeForwards(rows: MatchRow[], homeOnly = false) {
+  const slots: Record<string, ForwardMetrics> = {}
+  const total = emptyForward()
+  for (const row of rows) {
+    for (const side of homeOnly ? [row.forwards[0]] : row.forwards) {
+      for (const [slot, metrics] of Object.entries(side)) {
+        const player = slots[slot] ??= emptyForward()
+        for (const key of Object.keys(metrics) as (keyof ForwardMetrics)[]) {
+          player[key] += metrics[key]
+          total[key] += metrics[key]
+        }
+      }
+    }
+  }
+  const rate = (count: number, n: number) => n ? +(100 * count / n).toFixed(2) : null
+  const format = (metrics: ForwardMetrics) => ({
+    ...metrics,
+    boxShotPct: rate(metrics.boxShots, metrics.boxPossessions),
+    boxPassPct: rate(metrics.boxPasses, metrics.boxPossessions),
+    shotPct11to16: rate(metrics.shots11to16, metrics.possessions11to16),
+    openPlayShotsPerMatch: rows.length ? +(metrics.openPlayShots / rows.length).toFixed(3) : null,
+    openPlayXgPerMatch: rows.length ? +(metrics.openPlayXg / rows.length).toFixed(3) : null,
+  })
+  return { total: format(total), bySlot: Object.fromEntries(Object.entries(slots).map(([slot, metrics]) => [slot, format(metrics)])) }
+}
+
 async function runBatch() {
   const pairs = intOption('pairs', 120)
   const workers = Math.min(4, intOption('workers', 4))
   const baselineOnly = process.argv.includes('--baseline-only')
   const outPath = argValue('out')
 
-  const baseSpecs = buildPairSpecs(pairs)
+  const compareBox = process.argv.includes('--compare-box')
+  const sweepOnly = process.argv.includes('--sweep-only')
+  const baseSpecs = buildPairSpecs(pairs, sweepOnly)
   const tasks: TaskSpec[] = []
   for (const spec of baseSpecs) {
-    tasks.push({ ...spec, variant: 'before' })
+    tasks.push({ ...spec, compareBox, variant: 'before' })
     if (!baselineOnly) tasks.push({ ...spec, variant: 'after' })
   }
 
@@ -730,6 +801,8 @@ async function runBatch() {
   const afterRows = rows.filter((r) => r.variant === 'after')
   const summary: Record<string, unknown> = {
     pairs,
+    compareBox,
+    sweepOnly,
     elapsedSec: +((Date.now() - started) / 1000).toFixed(2),
     overall: {
       before: summarize(beforeRows),
@@ -742,7 +815,11 @@ async function runBatch() {
   for (const group of ['mirror65', 'mirror85', 'strongVsWeak', 'weakVsStrong', 'tacticsPressVsLowShort', 'formations', 'shootPrefSweep', 'realSnapshot'] as GroupKind[]) {
     const bg = beforeRows.filter((r) => r.group === group)
     const ag = afterRows.filter((r) => r.group === group)
-    byGroup[group] = { before: summarize(bg), ...(ag.length ? { after: summarize(ag) } : {}) }
+    if (!bg.length) continue
+    byGroup[group] = {
+      before: { ...summarize(bg), forwards: summarizeForwards(bg) },
+      ...(ag.length ? { after: { ...summarize(ag), forwards: summarizeForwards(ag) } } : {}),
+    }
   }
   summary.byGroup = byGroup
 
@@ -751,6 +828,7 @@ async function runBatch() {
     const agg = summarize(list.map((r) => ({ ...r, teams: [r.teams[0], emptyTeamMetrics()] as [TeamBoxMetrics, TeamBoxMetrics] })))
     return {
       ...agg,
+      forwards: summarizeForwards(list, true),
       goalsScoredByTeam: +(agg.totals.goals / Math.max(1, agg.matches)).toFixed(3),
       shotsByTeam: +(agg.totals.shots / Math.max(1, agg.matches)).toFixed(3),
       xgByTeam: +(agg.totals.xg / Math.max(1, agg.matches)).toFixed(3),

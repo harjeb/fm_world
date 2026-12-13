@@ -1694,7 +1694,8 @@ export class PesMatch {
     const dir = t.dir
     const opps = this.other(t).players
     const press = this.pressure(p)
-    const dGoal = dist(p.pos, this.oppGoalOf(t))
+    const goal = this.oppGoalOf(t)
+    const dGoal = dist(p.pos, goal)
     // 新指令的执行符号：一次决策抽一次，之后所有候选共用，避免每个候选各抽一枚。
     if (t.tactics.instructions) p.bias = this.tacticBias(p, 'passing')
 
@@ -1804,7 +1805,19 @@ export class PesMatch {
       const s = 0.3 + 0.5 * press
       if (s > best.score) best = { type: 'clear', score: s }
     }
-    const sCarry = this.carryValue(p, press, opps, finish, laneView ?? undefined)
+    const boxFinV2 = boxFin && this.rules.boxFinishingV2 === true
+    let canAdvance = false
+    if (boxFinV2 && laneView && dGoal > 11.5 * K && dGoal <= 16.5 * K && !laneView.openGoal
+      && laneView.frontBlockers === 0 && laneView.bestFieldOpen >= 0.78
+      && laneView.keeperDist > 5.5 && laneView.shotPress < 0.22
+      && laneView.tackleUrgency < 0.12 && laneView.chaseUrgency < 0.42
+      && shootPref <= 0 && dribblePref >= 0 && firstTime < 1 && (p.boxCarryCount ?? 0) < 3
+      && this.nearestOpp(p.pos, opps) > 2.6) {
+      const advStart = { x: lerp(p.pos.x, goal.x, 1.2 * K / dGoal), y: lerp(p.pos.y, goal.y, 1.2 * K / dGoal) }
+      const advEnd = { x: lerp(p.pos.x, goal.x, 5.0 * K / dGoal), y: lerp(p.pos.y, goal.y, 5.0 * K / dGoal) }
+      canAdvance = this.laneClearance(advStart, advEnd, opps) > 2.6
+    }
+    const sCarry = this.carryValue(p, press, opps, finish, laneView ?? undefined, canAdvance)
     if (sCarry > best.score) best = { type: 'carry', score: sCarry }
     // 传中：边路持球者在传中区、禁区里有队友时可以选择传中。成败要走结算内核，没接结算的纯物理比赛不传中。
     if (this.rules.cross && this.contact) {
@@ -1820,8 +1833,8 @@ export class PesMatch {
       ? clamp(12.2 + shootPref * 1.0, 10.5, 13.5) * K
       : ((reb ? 15.5 : 18) + shootPref * 4) * K
     const finishNow = finish.clear && p.shotCd <= 0 && (dGoal <= finishNowDist || finish.keeperDistance < 5)
-    if (finishNow && best.type === 'carry') best = { type: 'shoot', score: shotScore }
-    if (boxFin && laneView && p.shotCd <= 0 && best.type === 'carry' && dGoal <= 15.5 * K
+    if (finishNow && !canAdvance && best.type === 'carry') best = { type: 'shoot', score: shotScore }
+    if (boxFin && laneView && !canAdvance && p.shotCd <= 0 && best.type === 'carry' && dGoal <= 15.5 * K
       && (shootPref >= 0 || laneView.openGoal || (dGoal <= 7.5 * K && laneView.bestFieldLane >= 0.95))
       && (laneView.openGoal || (laneView.bestFieldLane >= 1.12 && finish.angle >= 0.18 && (dGoal <= 11.5 * K || laneView.tackleUrgency >= 0.28 || (p.boxCarryCount ?? 0) >= 2)))) {
       best = { type: 'shoot', score: Math.max(shotChoice, shotScore) }
@@ -2395,12 +2408,13 @@ export class PesMatch {
       if (fBounded >= 1.10 && gkOpen >= 0.45) openRays++
     }
 
+    const openGoalGkSeg = this.rules.boxFinishingV2 ? 3.3 : 2.5
     const openGoal = finish.depth > 0.4 * K && finish.distance <= 20 * K && finish.angle >= 0.20 && bestFieldLane >= 1.25 && (
       !keeper
       || (keeper.pos.x - p.pos.x) * dir < -0.4
       || (dist(keeper.pos, g) > 8 * K && keeperDist > 3.2)
       || (Math.abs(keeper.pos.y) > P.GOAL_HALF + 0.9 && bestFieldLane >= 1.2)
-      || bestGkSegOnOpen >= 2.5
+      || bestGkSegOnOpen >= openGoalGkSeg
     )
     const hasReasonableShot = finish.depth > 0.4 * K
       && finish.distance <= 16.5 * K
@@ -2603,7 +2617,10 @@ export class PesMatch {
       }
       if (shootPref > 0) {
         const boxWeight = d <= 16.5 * K ? 1.0 : 0.0
-        score = score * (1 + 0.28 * shootPref * boxWeight) + shootPref * 0.13 * boxWeight * clamp01((16.5 * K - d) / (12 * K))
+        const mul = this.rules.boxFinishingV2 ? 0.34 : 0.28
+        const add = this.rules.boxFinishingV2 ? 0.15 : 0.13
+        const addFrac = this.rules.boxFinishingV2 ? clamp01((17.5 * K - d) / (13 * K)) : clamp01((16.5 * K - d) / (12 * K))
+        score = score * (1 + mul * shootPref * boxWeight) + shootPref * add * boxWeight * addFrac
       } else if (shootPref < 0) {
         const tapInOrOpen = laneView.openGoal || (d <= 7.5 * K && laneView.bestFieldOpen >= 0.58 && ang >= 0.24)
         score *= 1 + (tapInOrOpen ? 0.10 : 0.42) * shootPref
@@ -2671,10 +2688,10 @@ export class PesMatch {
     const laneView = boxFin ? (pLaneView ?? this.analyzeBoxLanes(p, opps, view)) : null
     const ownShot = shotScore == null ? this.shootValue(p, press, opps, view, laneView ?? undefined) : shotScore
     // 这是单刀阶段的候选动作约束，不再依赖某个射门分数恰好超过软阈值。
-    const shootPrefVal = this.pref(p, 'shoot')
+    const shootPref = this.pref(p, 'shoot')
     const trueClear = boxFin && laneView
       ? (laneView.bestFieldLane >= 1.45 && view.angle >= 0.24 && laneView.frontBlockers === 0
-        && (shootPrefVal >= 0 ? view.distance <= 15.0 * K : (view.distance <= 7.0 * K || laneView.openGoal))
+        && (shootPref >= 0 ? view.distance <= 15.0 * K : (view.distance <= 7.0 * K || laneView.openGoal))
         && laneView.shotPress < 0.45)
       : this.rules.rebalanceV2 ? (view.clear && view.distance <= 17 * K && press < 0.35) : view.clear
     if (trueClear && !this.isFinishingAssist(p, mate, opps, ownShot, laneView ?? undefined)) return -1
@@ -2733,10 +2750,18 @@ export class PesMatch {
     const spaceAhead = this.nearestOpp({ x: p.pos.x + dir * 5, y: p.pos.y }, opps)
     s *= 0.80 + 0.30 * clamp01(passPress) - 0.10 * clamp01((spaceAhead - 4) / 8)
     let isCutbackAssist = false
+    let layoffScale = 1
     if (view.distance < 24 * K) {
       const mateCtx = boxFin ? this.finishingContext(mate, opps) : null
       const mateLane = boxFin && mateCtx ? this.analyzeBoxLanes(mate, opps, mateCtx) : null
       const mateShot = this.shootValue(mate, this.pressure(mate), opps, mateCtx, mateLane ?? undefined)
+      if (this.rules.boxFinishingV2 && laneView && mateLane && shootPref < 0
+        && view.distance >= 11 * K && view.distance <= 16 * K && !laneView.openGoal
+        && !offside && lane > 1.35 && d <= 12 * K && aimInOppBox && mateGoalDist <= view.distance + 2 * K
+        && mateLane.hasReasonableShot && mate.shotCd <= 0 && mateShot >= ownShot * 0.85
+        && !(p.lastPasser === mate.pid && this.time - (p.lastPassAt ?? -99) < 5.5)) {
+        layoffScale = 1 + 0.85 * shootPref
+      }
       const betterChance = boxFin && mateCtx && mateLane
         ? (mateLane.openGoal && !laneView!.openGoal)
           || (view.angle < 0.30 && mateCtx.angle >= 0.35 && mateGoalDist <= 15.5 * K && mateLane.bestFieldOpen >= 0.50)
@@ -2749,7 +2774,7 @@ export class PesMatch {
         isCutbackAssist = true
         s += 0.80 * Math.max(mateShot, cutbackTarget ? 0.52 : 0) * clamp01((lane - 0.9) / 2.5) * (0.6 + 0.4 * p.ab.passing)
       } else if (ownShot > 0.35) {
-        if (fwd < -2) s -= 0.22 + 0.35 * clamp01(ownShot)
+        if (fwd < -2) s -= (0.22 + 0.35 * clamp01(ownShot)) * layoffScale
         if (!boxFin && ownShot > 0.60 && (!this.rules.rebalanceV2 || (view.blockers === 0 && press < 0.35))) s = Math.min(s, ownShot - 0.15)
       }
     }
@@ -2765,11 +2790,14 @@ export class PesMatch {
       // 单刀/1v1 正前方有推进空间时，抑制无谓回传重置进攻。
       s -= 0.20 * clamp01((-fwd - 3 * K) / (8 * K))
     }
-    const shootPref = this.pref(p, 'shoot')
     const passRisk = this.pref(p, 'passRisk')
     // 高射门欲望在禁区前沿严禁无谓回传；高传球冒险度鼓励向前直塞并抑制无压回传；低传球冒险度偏爱稳健短传。
     if (shootPref > 0 && view.distance <= ((boxFin ? 17.5 : 24 + shootPref * 4) * K) && fwd < -1.5 * K) {
       s -= (boxFin ? 0.18 : 0.28) * shootPref
+    }
+    if (this.rules.boxFinishingV2 && boxFin && laneView && shootPref > 0 && !isCutbackAssist
+      && view.distance <= 16.5 * K && laneView.hasReasonableShot && fwd < 1.5 * K) {
+      s -= 0.10 * shootPref
     }
     if (passRisk !== 0) {
       // 低传球冒险度只减少冒险向前传球并偏好安全短传，不应负负得正给大幅回传加分。
@@ -2833,7 +2861,7 @@ export class PesMatch {
         if (inOppBox && !aimInOppBox) {
           s -= (0.34 + 0.28 * lanePenalty) * teamScale
         } else if (awayFromGoal) {
-          s -= (0.24 + 0.26 * lanePenalty) * teamScale
+          s -= (0.24 + 0.26 * lanePenalty) * teamScale * layoffScale
         }
         const strongBoxHold = shootPref >= 0 ? (inOppBox || view.distance <= 14.5 * K) : (laneView.openGoal || view.distance <= 7 * K)
         if (strongBoxHold && (laneView.hasReasonableShot || ownShot >= 0.42) && ((inOppBox && !aimInOppBox) || fwd < -1.0 * K)) {
@@ -2935,7 +2963,7 @@ export class PesMatch {
     return dist(mate.pos, target) <= reach + 1 ? target : reject('receiverUnreachable')
   }
 
-  private carryValue(p: PesPlayer, press: number, opps: PesPlayer[], finish?: FinishView, laneView?: BoxLaneView): number {
+  private carryValue(p: PesPlayer, press: number, opps: PesPlayer[], finish?: FinishView, laneView?: BoxLaneView, canAdvance = false): number {
     const K = this.spec.K
     const t = this.teams[p.ti]
     const dir = t.dir
@@ -2966,9 +2994,11 @@ export class PesMatch {
     const wide = Math.abs(p.pos.y) > this.spec.PEN_W / 2 - 3
     if (wide) base += 0.06 * Math.max(0, this.pref(p, 'cutInside')) + 0.05 * Math.max(0, this.pref(p, 'byline'))
     if (this.rules.boxFinishing && this.v2 && this.rules.directFinishing === true && laneView && dGoal <= 16.5 * K) {
+      if (canAdvance) return base + 0.12
       const farBreakaway = breakaway && dGoal > 14.5 * K && laneView.keeperDist > 5.2 && laneView.tackleUrgency < 0.25
       const nearDef = this.nearestOpp(p.pos, opps)
-      const clearAdvanceOuter = dGoal > 10.8 * K && space > 2.6 && laneView.keeperDist > 4.6 && laneView.tackleUrgency < 0.26 && nearDef > 2.1 && (p.boxCarryCount ?? 0) === 0 && !laneView.openGoal
+      const allowOuterAdvance = !this.rules.boxFinishingV2 || (this.pref(p, 'shoot') <= 0 && laneView.chaseUrgency < 0.45 && this.pref(p, 'firstTime') < 1)
+      const clearAdvanceOuter = allowOuterAdvance && dGoal > 10.8 * K && space > 2.6 && laneView.keeperDist > 4.6 && laneView.tackleUrgency < 0.26 && nearDef > 2.1 && (p.boxCarryCount ?? 0) === 0 && !laneView.openGoal
       if (!farBreakaway) {
         if (clearAdvanceOuter) {
           base += 0.15
@@ -3956,7 +3986,8 @@ export class PesMatch {
       const opps = this.other(t).players
       const dGoal = dist(p.pos, g)
       if (this.rules.boxFinishing) {
-        if (dGoal <= 18.5 * K) p.boxCarryCount = (p.boxCarryCount ?? 0) + 1
+        const trackBoxCarry = this.rules.boxFinishingV2 ? (this.inBoxOf(this.other(t), p.pos) && dGoal <= 16.5 * K) : dGoal <= 18.5 * K
+        if (trackBoxCarry) p.boxCarryCount = (p.boxCarryCount ?? 0) + 1
         else delete p.boxCarryCount
       }
       const baseAng = Math.atan2(g.y - p.pos.y, g.x - p.pos.x)
