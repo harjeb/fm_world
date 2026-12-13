@@ -113,7 +113,7 @@ export function ensureAIClubContracts(
 
   for (const team of list) {
     const tier = tierMap.get(team.id) ?? team.tier ?? 'division2'
-    const untouchables = aiUntouchableIds(team)
+    const untouchables = aiUntouchableIds(team, undefined, seasonIndex)
     for (let idx = 0; idx < team.players.length; idx++) {
       const p = team.players[idx]
       if (!p) continue

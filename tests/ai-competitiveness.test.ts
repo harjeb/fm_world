@@ -124,28 +124,42 @@ describe('AI 多赛季竞争力：名额预留与真实缺位', () => {
     expect(aiBuysLeft({ transfers: { season: 5, bought: 8 } }, 6, 0, { round: 10, reserve: true })).toBe(AI_DAILY_BUY_LIMIT)
   })
 
-  it('非卖品只保护 1 名未满 24 岁真实球星；24 岁、青训、随机、联动不保护', () => {
+  it('非卖品采用双核保护（1 名未满 24 岁新星 + 1 名未满 34 岁基石）；34 岁老将、青训、随机、联动不保护', () => {
     const team = freshTeam(8806)
-    const players = team.players.filter(player => !isTsubasaPlayer(player)).slice(0, 5)
+    const players = team.players.filter(player => !isTsubasaPlayer(player)).slice(0, 6)
+    for (const player of team.players) {
+      player.starKey = undefined
+      player.era = 'random'
+    }
     for (const player of players) {
       player.age = 22
       player.starKey = 'test-star'
       player.era = '2000s'
       delete player.youthOrigin
     }
-    // 第 1 人符合；第 2 人刚满 24；第 3 人青训；第 4 人随机；第 5 人同样符合但只能取 1 人。
-    players[1]!.age = 24
+    // 第 0 人：22 岁高潜新星（占 U24 名额）；第 1 人：27 岁高 CA 基石（占 <34 基石名额）；
+    // 第 2 人：青训；第 3 人：随机人；第 4 人：34 岁老将；第 5 人：普通 22 岁球星（名额已满不保护）。
+    players[0]!.pa = 1200
+    players[1]!.age = 27
+    players[1]!.pa = 1000
+    for (const key of Object.keys(players[1]!.attrs) as (keyof Player['attrs'])[]) {
+      players[1]!.attrs[key] = 900
+      players[1]!.baseAttrs![key] = 900
+    }
     players[2]!.youthOrigin = { club: 'test', enrolledAt: 1, transferAfter: 2 }
     players[3]!.starKey = undefined
     players[3]!.era = 'random'
+    players[4]!.age = 34
+    players[5]!.pa = 800
     const protectedIds = aiUntouchableIds(team)
-    expect(protectedIds.size).toBe(1)
-    expect(protectedIds.has(players[0]!.id) || protectedIds.has(players[4]!.id)).toBe(true)
-    expect(protectedIds.has(players[0]!.id) && protectedIds.has(players[4]!.id)).toBe(false)
-    expect(protectedIds.has(players[1]!.id)).toBe(false)
+    expect(protectedIds.size).toBe(2)
+    expect(protectedIds.has(players[0]!.id)).toBe(true)
+    expect(protectedIds.has(players[1]!.id)).toBe(true)
     expect(protectedIds.has(players[2]!.id)).toBe(false)
     expect(protectedIds.has(players[3]!.id)).toBe(false)
-      })
+    expect(protectedIds.has(players[4]!.id)).toBe(false)
+    expect(protectedIds.has(players[5]!.id)).toBe(false)
+  })
 
   it('同一真实缺口在 S1–S4 不启用新增候选门控；S5 才启用', () => {
     const team = freshTeam(8807)

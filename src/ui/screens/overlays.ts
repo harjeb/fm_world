@@ -15,7 +15,7 @@ import { currentEnergy } from '../../game/energy.ts'
 import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
 import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
 import { previewClubSigning } from '../../game/market.ts'
-import { releaseChance, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
+import { releaseChance, sellerSquadError, SQUAD_STATUS_LABELS } from '../../game/transfer-rules.ts'
 import { isPlayerNotForSale } from '../../game/transfers.ts'
 import { isTsubasaPlayer } from '../../game/data/tsubasa-specials.ts'
 import { isRetiringThisSeason } from '../../game/retirement.ts'
@@ -580,8 +580,22 @@ export function renderNegotiationOverlay(): string {
     clubId: 'player',
   })
 
+  const swapOnly = Boolean(quote?.swapOnly || draft.clubIntel?.swapOnly)
   const clubTermsForChance = quote ? { ...quote.terms, asking: effectiveAsking } : draft.clubIntel ? { ...draft.clubIntel.terms, asking: effectiveAsking } : undefined
-  const clubBlocked = quote?.blocked ?? (draft.clubIntel?.stance === 'not-for-sale' ? draft.clubIntel.stanceLabel : null)
+  let clubBlocked: string | null = quote?.blocked ?? (draft.clubIntel?.stance === 'not-for-sale' ? draft.clubIntel.stanceLabel : null)
+  if (swapOnly && stage === 'club') {
+    if (evaluated?.valid && evaluated.acceptedSwaps.length > 0) {
+      if (seller && fullPlayer) {
+        clubBlocked = sellerSquadError(seller, fullPlayer, undefined, game, evaluated.acceptedSwaps)
+      } else if (player.positions.GK > 0 && !evaluated.acceptedSwaps.some((p) => p.positions.GK > 0)) {
+        clubBlocked = '互换门将后对方门将仍不足 2 人，请选择一名门将互换'
+      } else {
+        clubBlocked = null
+      }
+    } else if (!clubBlocked) {
+      clubBlocked = '对方阵容已触底，必须附带同位/升级互换球员才可谈判'
+    }
+  }
   const clubChance = clubTermsForChance && !clubBlocked ? releaseChance(clubTermsForChance, effectiveClubOffer) : 0
   const clubPreview = clubTermsForChance
     ? { value: clubTermsForChance.value, club: { ...clubTermsForChance, blocked: clubBlocked, chance: clubChance }, player: { chance: terms.chance }, chance: clubChance * terms.chance }
@@ -643,7 +657,7 @@ export function renderNegotiationOverlay(): string {
     ? `<div class="banner info compact nego-intel-line"><span>${intelParts.join(' ｜ ')}</span></div>`
     : ''
 
-  const hasAdvancedClub = instTotal > 0 || sellOnPct > 0 || swapIds.length > 0
+  const hasAdvancedClub = swapOnly || instTotal > 0 || sellOnPct > 0 || swapIds.length > 0
     || Boolean(session?.counterOffer && ((session.counterOffer.installments?.total ?? 0) > 0 || (session.counterOffer.sellOnProfitPct ?? 0) > 0))
   const hasAdvancedPlayer = terms.requiredSigningFee > 0 || offeredSigningFee > 0 || Boolean(offeredClause) || offeredYears !== 3 || demands.asksReleaseClause
   const clubAccepted = clubPreview ? (!clubPreview.club.blocked && clubPreview.club.chance >= 0.99) : false
@@ -654,9 +668,11 @@ export function renderNegotiationOverlay(): string {
       ? (wageCheck.error ?? '工资超帽')
       : evaluated && !evaluated.valid
         ? (evaluated.error ?? '报价结构无效')
-        : !clubAccepted
-          ? '当前出价低于俱乐部底价，可提高现金或点「分步谈判」砍价'
-          : '默认个人条款未完全满足，请点「分步谈判 / 自定义条款」微调'
+        : clubPreview?.club.blocked
+          ? clubPreview.club.blocked
+          : !clubAccepted
+            ? '当前出价低于俱乐部底价，可提高现金或点「分步谈判」砍价'
+            : '默认个人条款未完全满足，请点「分步谈判 / 自定义条款」微调'
 
   const counterSummary = session?.counterOffer
     ? [
@@ -692,7 +708,7 @@ export function renderNegotiationOverlay(): string {
           <div class="grid two" style="gap:8px;margin-top:8px">
             <div class="form-row"><label for="nego-inst">2 季分期总额 (×0.88 折算)</label><input id="nego-inst" type="number" min="0" step="1000" value="${instTotal}" data-nego-field="installmentsTotal"></div>
             <div class="form-row"><label for="nego-sellon">二次利润分成 (%)</label><input id="nego-sellon" type="number" min="0" max="25" step="5" value="${Math.round(sellOnPct * 100)}" data-nego-field="sellOnPct"></div>
-            <div class="form-row" style="grid-column:1 / -1"><label for="nego-swap">可选球员互换（命中紧缺位置可免 +45% 溢价）</label>
+            <div class="form-row" style="grid-column:1 / -1"><label for="nego-swap">${swapOnly ? '必选球员互换（对方阵容触底，附带同位/升级球员即可谈判；命中紧缺位置还可免 +45% 溢价）' : '可选球员互换（命中紧缺位置可免 +45% 溢价）'}</label>
               <select id="nego-swap" data-nego-swap>
                 <option value="">不附带互换球员</option>
                 ${game.roster.filter(p => !isTsubasaPlayer(p) && !p.loan && !isRetiringThisSeason(game, p)).map(p => `<option value="${esc(p.id)}" ${swapIds.includes(p.id) ? 'selected' : ''}>${esc(p.name)} (${primaryPosition(p)} · 身价 ${basePlayerMarketValue(p).toLocaleString()})</option>`).join('')}
@@ -724,7 +740,7 @@ export function renderNegotiationOverlay(): string {
         </details>`
 
   const reasons = terms.reasons.map((line) => `<li>${esc(line)}</li>`).join('')
-  const confirmDisabled = !canPay || !wageCheck.ok || (stage === 'club' && evaluated ? !evaluated.valid : false)
+  const confirmDisabled = !canPay || !wageCheck.ok || (stage === 'club' && evaluated ? !evaluated.valid : false) || (stage === 'club' && Boolean(clubPreview?.club.blocked))
   const confirmLabel = draft.kind === 'bid'
     ? (draft.isProxyBid ? '设置代理封顶出价' : '确认出价')
     : stage === 'club'

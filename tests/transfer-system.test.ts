@@ -7,12 +7,15 @@ import { createAppServer, type AppServer } from '../server/app.ts'
 import { readStoredAccounts, readStoredWorld, writeStoredAccounts, writeStoredWorld } from './account-storage-helpers.ts'
 import {
   AI_DAILY_BUY_LIMIT,
+  AI_DAILY_STARTER_SALE_LIMIT,
   AI_HALF_SEASON_BUY_LIMIT,
   AI_HALF_SEASON_BUY_LIMIT_SEASON,
   AI_HALF_SEASON_TOTAL_LIMIT,
   AI_SEASON_BUY_LIMIT,
   AI_SEASON_BUY_LIMIT_EXPANDED,
   AI_SECOND_HALF_START_ROUND,
+  AI_STARTER_OUTFLOW_MAX_PREMIUM,
+  AI_STARTER_OUTFLOW_STEP_PREMIUM,
   AI_UNTOUCHABLE_LIMIT,
   HIGH_OFFER_RATIO,
   MAX_OFFERS_PER_ROUND,
@@ -29,26 +32,31 @@ import {
   aiBuysLeft,
   aiDailyBuysLeft,
   aiPeriodBuysLeft,
+  aiSaleReplacementCreditsOf,
   aiSeasonBuyLimit,
   aiUntouchableIds,
   applySolidarityTax,
   assessRelease,
   minutesShareOf,
   noteAIBuy,
+  recordAIStarterSale,
   releaseChance,
 } from '../src/game/transfer-rules.ts'
 import { resolveOfferOfficeDialog } from '../src/game/transfer-selling.ts'
+import { enquireClubTransfer, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
 import { AI_OFFER_OFFLINE_PAUSE_MS, aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, isHighOffer, isPlayerNotForSale, joinAIClub, localMarketClubs, pendingOffers, respondToOffer, setPlayerNotForSale, type MarketClub } from '../src/game/transfers.ts'
-import { aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, registerAIStar } from '../src/game/ai-club.ts'
+import { analyzeAIDepth } from '../src/game/ai-depth.ts'
+import { AI_DEPTH_TARGET, AI_SQUAD_LIMIT, aiBidFor, aiSignFreeAgents, aiUpgradeFloor, playerValue, primaryPosition, registerAIStar, releaseDepthSurplus } from '../src/game/ai-club.ts'
 import { AI_BID_PREFIX } from '../src/game/auction.ts'
 import { aiTransferOffers, buyFromClub, clubSaleTerms, previewClubSigning, signClubPlayer } from '../src/game/market.ts'
-import { AI_MIN_SQUAD, MIN_SQUAD, refreshAILineups, validateLineup } from '../src/game/squad.ts'
+import { AI_MIN_SQUAD, AI_TARGET_SQUAD, MIN_SQUAD, refreshAILineups, validateLineup } from '../src/game/squad.ts'
 import { currentEnergy, settleEnergy } from '../src/game/energy.ts'
 import { startTraining } from '../src/game/actions.ts'
 import { catchUpSeason } from '../src/game/season.ts'
 import { DAY_MS, GAME_DAY_MS, seasonStartForRound } from '../src/game/calendar.ts'
 import { economyOf } from '../src/game/economy.ts'
 import { playerMarketValue } from '../src/game/pricing.ts'
+import { attrStorage } from '../src/game/scale.ts'
 import { createWorldGame } from '../src/game/world.ts'
 import type { GameState, Lineup, Player } from '../src/game/types.ts'
 
@@ -122,7 +130,7 @@ function easyTarget(game: GameState, budget = Infinity): { teamId: string; playe
 }
 
 describe('玩家向 AI 球队买人', () => {
-  it('AI 只保护一名未满 24 岁的真实球星，五星青训也不占名额', () => {
+  it('AI 双核非卖品最多保护 1 名未满 24 岁真实新星 + 1 名未满 34 岁建队基石，五星青训与 34 岁老将不占名额', () => {
     const game = createWorldGame(2103)
     const team = game.aiTeams[0]
     for (const player of team.players) {
@@ -132,32 +140,38 @@ describe('玩家向 AI 球队买人', () => {
       delete player.youthOrigin
     }
     const starters = new Set(team.lineup.starters.map((s) => s.playerId))
-    const [core, older, unknownAge, graduate] = team.players.filter((p) => !starters.has(p.id) && p.positions.GK === 0)
+    const [core, older, elder, graduate] = team.players.filter((p) => !starters.has(p.id) && p.positions.GK === 0)
     const [otherStar, ordinary] = team.players.filter((p) => starters.has(p.id) && p.positions.GK === 0)
     Object.assign(core, { age: 23, pa: 910, starKey: core.id, era: '2000s' })
-    Object.assign(older, { age: 24, pa: 1200, starKey: older.id, era: '2000s' })
-    Object.assign(unknownAge, { age: undefined, pa: 1200, starKey: unknownAge.id, era: '2000s' })
+    Object.assign(older, { age: 26, pa: 1200, starKey: older.id, era: '2000s' })
+    Object.assign(elder, { age: 34, pa: 1200, starKey: elder.id, era: '2000s' })
     Object.assign(otherStar, { age: 20, pa: 890, starKey: otherStar.id, era: '2000s' })
     Object.assign(ordinary, { age: 19, pa: 1100, era: 'random' })
     graduate.age = 16
     graduate.pa = 1600
     graduate.youthOrigin = { club: team.name, enrolledAt: 0, promotedAt: 0, transferAfter: 0, aiIntake: { clubId: team.id, seasonIndex: 1, stars: 5 } }
-    expect(AI_UNTOUCHABLE_LIMIT).toBe(1)
-    expect(aiUntouchableIds(team)).toEqual(new Set([core.id]))
+    expect(AI_UNTOUCHABLE_LIMIT).toBe(2)
+    // core 占 U24 名额（pa 910 > otherStar 890）；otherStar 是首发球星，占基石名额
+    expect(aiUntouchableIds(team)).toEqual(new Set([core.id, otherStar.id]))
     const offers = aiTransferOffers(game).filter((o) => o.team.id === team.id)
-    expect(offers.filter((o) => o.asking === null).map((o) => o.player.id)).toEqual([core.id])
+    expect(new Set(offers.filter((o) => o.asking === null).map((o) => o.player.id))).toEqual(new Set([core.id, otherStar.id]))
     const answers = { goal: 'title', role: 'star' } as const
     expect(previewClubSigning(game, team, core, 99_000_000, answers)).toMatchObject({ forSale: false, asking: null })
-    expect(previewClubSigning(game, team, otherStar, 99_000_000, answers)).toMatchObject({ forSale: true, asking: expect.any(Number) })
+    expect(previewClubSigning(game, team, older, 99_000_000, answers)).toMatchObject({ forSale: true, asking: expect.any(Number) })
     expect(previewClubSigning(game, team, graduate, 99_000_000, answers)).toMatchObject({ forSale: true, asking: expect.any(Number) })
     expect(signClubPlayer(game, team.id, core.id, 99_000_000, answers)).toMatchObject({
       ok: false,
-      error: expect.stringContaining('未满 24 岁真实球星保护'),
+      error: expect.stringContaining('未满 24 岁核心新星保护'),
     })
     expect(buyFromClub(game, team.id, core.id)).toMatchObject({ ok: false, error: expect.stringContaining('非卖品') })
-    core.age = 24
+    // 无未满 24 岁新星时，只保护 1 名 <34 建队基石（不锁 2 名老将）
+    core.age = 27
+    otherStar.age = 27
     expect(aiUntouchableIds(team)).toEqual(new Set([otherStar.id]))
-    otherStar.age = 24
+    // 全部真实球星年满 34 岁时不再保护
+    core.age = 34
+    otherStar.age = 34
+    older.age = 34
     expect(aiUntouchableIds(team).size).toBe(0)
     expect(aiTransferOffers(game).filter(o => o.team.id === team.id && o.asking === null)).toHaveLength(0)
     expect(clubSaleTerms(game, { lineup: team.lineup }, ordinary).asking).not.toBeNull()
@@ -183,15 +197,176 @@ describe('玩家向 AI 球队买人', () => {
     expect(aiBuysLeft(seller, game.season.index)).toBe(AI_DAILY_BUY_LIMIT)
   })
 
-  it('AI 对方阵容只剩 25 人时不再放人（玩家最低仍为 18 人不变）', () => {
-    expect(AI_MIN_SQUAD).toBe(25)
+  it('AI 阵容底线降至 22 人（建队目标仍为 25 人），触底时纯现金拒放但允许 1 换 1 互换谈判成交', () => {
+    expect(AI_MIN_SQUAD).toBe(22)
+    expect(AI_TARGET_SQUAD).toBe(25)
+    expect(AI_DEPTH_TARGET).toBe(25)
     expect(MIN_SQUAD).toBe(18)
     const game = createWorldGame(2102)
     economyOf(game).balance = 100_000_000
     const { teamId, player, offer } = easyTarget(game)
     const team = game.aiTeams.find((item) => item.id === teamId)!
-    team.players = [player, ...team.players.filter((item) => item.id !== player.id)].slice(0, AI_MIN_SQUAD)
+    // 保留合法首发 + 2 名门将，凑满正好 AI_MIN_SQUAD（22）人
+    const starterSet = new Set(team.lineup.starters.map((s) => s.playerId))
+    const gks = team.players.filter((item) => item.positions.GK > 0)
+    const kept: Player[] = []
+    for (const p of [player, ...team.players.filter((item) => starterSet.has(item.id)), ...gks, ...team.players]) {
+      if (kept.length >= AI_MIN_SQUAD) break
+      if (!kept.some((x) => x.id === p.id)) kept.push(p)
+    }
+    team.players = kept
+    refreshAILineups(game.aiTeams)
     expect(signClubPlayer(game, teamId, player.id, offer, { goal: 'title', role: 'star' })).toMatchObject({ ok: false, error: expect.stringContaining('不再放人') })
+    const listed = aiTransferOffers(game).find((o) => o.team.id === teamId && o.player.id === player.id)!
+    expect(listed.blocked).toContain('不再放人')
+    expect(listed.swapOnly).toBe(true)
+    expect(enquireClubTransfer(game, team, player).swapOnly).toBe(true)
+
+    // 纯现金阶段 1 谈判被拒；附带同位置我方球员互换后可进入阶段 2 并完成成交，对方维持 22 人合法阵容
+    const pureCash = submitClubNegotiationRound({ game, team, player, offer: { upfront: Math.max(offer, listed.asking!) } })
+    expect(pureCash.ok).toBe(false)
+    expect(pureCash.error).toContain('不再放人')
+
+    const targetPos = primaryPosition(player)
+    // 确保我方有可离队的同位置非首发球员（且离队后 ≥ 18 人）
+    const extraSwap = structuredClone(player)
+    extraSwap.id = 'human-swap-same-pos'
+    extraSwap.name = '同位互换球员'
+    extraSwap.enName = 'Swap Fit'
+    delete extraSwap.loan
+    delete extraSwap.youthOrigin
+    game.roster.push(extraSwap)
+    expect(primaryPosition(extraSwap)).toBe(targetPos)
+
+    const withSwap = submitClubNegotiationRound({
+      game,
+      team,
+      player,
+      offer: { upfront: Math.max(offer, listed.asking!), swapPlayerIds: [extraSwap.id] },
+    })
+    expect(withSwap.ok, withSwap.error).toBe(true)
+    expect(withSwap.session?.stage).toBe('player')
+    const agreed = submitPlayerContractStage({
+      game,
+      team,
+      player,
+      session: withSwap.session!,
+      answers: { goal: 'title', role: 'star', wage: 50_000, signingFee: 500_000, years: 3 },
+    })
+    expect(agreed.ok, agreed.error).toBe(true)
+    expect(team.players.length).toBe(AI_MIN_SQUAD)
+    expect(team.players.some((p) => p.id === extraSwap.id)).toBe(true)
+    expect(game.roster.some((p) => p.id === player.id)).toBe(true)
+    expect(validateLineup(team.players, team.lineup).valid).toBe(true)
+  })
+
+  it('卖一补一紧急补员：AI 当日买满 3 人后卖给玩家 1 人可免占额度立刻质量优先补签高 CA 球星，且单日限售 2 名主力与阶梯溢价生效', () => {
+    const game = createWorldGame(2104)
+    game.season.index = 5
+    if (game.world) game.world.seasonIndex = 5
+    game.season.round = 6
+    economyOf(game).balance = 200_000_000
+    const { teamId, player, offer } = easyTarget(game)
+    const team = game.aiTeams.find((item) => item.id === teamId)!
+    const seller = game.aiClubs![teamId]!
+    const now = Date.UTC(2026, 10, 30, 10)
+    const buyDay = aiBuyDayOf(now, game.world?.clockShift ?? game.season.clockShift ?? 0)
+
+    // 1. 卖一补一 + 质量优先：当日普通 3 人额度已用尽
+    const worldClub = game.world!.clubs.find((c) => c.id === team.id)!
+    team.tier = 'champions'
+    worldClub.tier = 'champions'
+    seller.economy.balance = 120_000_000
+    seller.transfers = { season: 5, bought: 3, half: 1, halfBought: 3, day: buyDay, dayBought: AI_DAILY_BUY_LIMIT }
+    expect(aiBuysLeft(seller, 5, 0, { round: 6, day: buyDay })).toBe(0)
+    // 让卖方卖完后人数 < 25
+    const starterIds = new Set(team.lineup.starters.map((s) => s.playerId))
+    const kept: Player[] = []
+    for (const p of [player, ...team.players.filter((x) => starterIds.has(x.id)), ...team.players.filter((x) => x.positions.GK > 0), ...team.players]) {
+      if (kept.length >= 24) break
+      if (!kept.some((x) => x.id === p.id)) kept.push(p)
+    }
+    team.players = kept
+    refreshAILineups(game.aiTeams)
+    const soldRes = signClubPlayer(game, teamId, player.id, offer, { goal: 'title', role: 'star' })
+    expect(soldRes.ok, soldRes.error).toBe(true)
+    expect(aiSaleReplacementCreditsOf(seller, 5)).toBe(1)
+
+    // 自由市场放 1 名便宜低 CA 随机人 + 1 名更高 CA 真实球星（同位置）
+    const isGk = player.positions.GK > 0
+    const cheapRandom = structuredClone(player)
+    cheapRandom.id = 'free-cheap-random'
+    cheapRandom.name = '廉价随机人'
+    cheapRandom.starKey = undefined
+    cheapRandom.era = 'random'
+    cheapRandom.releasedToMarket = true
+    delete cheapRandom.contract
+    for (const key of Object.keys(cheapRandom.attrs) as (keyof Player['attrs'])[]) {
+      cheapRandom.attrs[key] = attrStorage(key, 38, isGk)
+      cheapRandom.baseAttrs![key] = cheapRandom.attrs[key]
+    }
+    const highStar = structuredClone(player)
+    highStar.id = 'free-quality-star'
+    highStar.name = '高质量球星'
+    highStar.starKey = 'free-quality-star-key'
+    highStar.era = '2010s'
+    highStar.age = 25
+    highStar.releasedToMarket = true
+    delete highStar.contract
+    for (const key of Object.keys(highStar.attrs) as (keyof Player['attrs'])[]) {
+      highStar.attrs[key] = attrStorage(key, 52, isGk)
+      highStar.baseAttrs![key] = highStar.attrs[key]
+    }
+    game.aiTeams = [team]
+    game.freeStars = [cheapRandom, highStar]
+    const signedCount = aiSignFreeAgents(game, 6, now)
+    expect(signedCount).toBe(1)
+    expect(team.players.some((p) => p.id === highStar.id)).toBe(true)
+    expect(team.players.some((p) => p.id === cheapRandom.id)).toBe(false)
+    // 消耗卖一补一名额后不透支次日普通名额
+    expect(aiSaleReplacementCreditsOf(seller, 5)).toBe(0)
+    expect(seller.transfers.dayBought).toBe(AI_DAILY_BUY_LIMIT)
+    expect(seller.transfers.bought).toBe(3)
+
+    // 2. 防挖空：主力阶梯溢价（+15% / +30% / 上限 +45%）与单日限售 2 名主力（轮换不受影响）
+    const starterTarget = team.players.find((p) => team.lineup.starters.some((s) => s.playerId === p.id) && p.positions.GK === 0)!
+    starterTarget.age = 27
+    const fringeTarget = team.players.find((p) => !team.lineup.starters.some((s) => s.playerId === p.id) && !team.lineup.bench.includes(p.id))!
+    const baseStarter = assessRelease({ player: starterTarget, lineup: team.lineup, value: 1_000_000, untouchable: false })
+    const afterOne = assessRelease({ player: starterTarget, lineup: team.lineup, value: 1_000_000, untouchable: false, starterOutflowSeason: 1, starterOutflowDay: 1 })
+    expect(afterOne.requiredPremium!).toBeCloseTo(baseStarter.requiredPremium! + AI_STARTER_OUTFLOW_STEP_PREMIUM, 6)
+    const cappedSeason = assessRelease({ player: starterTarget, lineup: team.lineup, value: 1_000_000, untouchable: false, starterOutflowSeason: 5, starterOutflowDay: 1 })
+    expect(cappedSeason.requiredPremium!).toBeCloseTo(baseStarter.requiredPremium! + AI_STARTER_OUTFLOW_MAX_PREMIUM, 6)
+    const dayBlocked = assessRelease({ player: starterTarget, lineup: team.lineup, value: 1_000_000, untouchable: false, starterOutflowSeason: 2, starterOutflowDay: AI_DAILY_STARTER_SALE_LIMIT })
+    expect(dayBlocked.requiredPremium).toBeNull()
+    expect(dayBlocked.reasons.some((r) => r.includes('单日主力限售'))).toBe(true)
+    // 同日轮换/冷板凳照常可谈，次日主力自动恢复谈判
+    const fringeOpen = assessRelease({ player: fringeTarget, lineup: team.lineup, value: 1_000_000, untouchable: false, starterOutflowSeason: 2, starterOutflowDay: AI_DAILY_STARTER_SALE_LIMIT })
+    expect(fringeOpen.requiredPremium).not.toBeNull()
+    recordAIStarterSale(seller, 5, buyDay)
+    recordAIStarterSale(seller, 5, buyDay)
+    const nextDayStarter = assessRelease({ player: starterTarget, lineup: team.lineup, value: 1_000_000, untouchable: false, starterOutflowSeason: 2, starterOutflowDay: 0 })
+    expect(nextDayStarter.requiredPremium!).toBeCloseTo(baseStarter.requiredPremium! + 2 * AI_STARTER_OUTFLOW_STEP_PREMIUM, 6)
+
+    // 3. 顶级/一级队在两套阵容齐全时，裁冗员阈值提高到 28 人（27 人不再主动削到 26 人）
+    const freshGame = createWorldGame(2105)
+    const fullDepthTeam = freshGame.aiTeams.find((t) => analyzeAIDepth(t).missing === 0)!
+    const fullDepthState = freshGame.aiClubs![fullDepthTeam.id]!
+    const fullDepthClub = freshGame.world!.clubs.find((c) => c.id === fullDepthTeam.id)!
+    fullDepthClub.tier = 'champions'
+    while (fullDepthTeam.players.length < AI_SQUAD_LIMIT - 2) {
+      const filler = structuredClone(cheapRandom)
+      filler.id = `pad-filler-${fullDepthTeam.players.length}`
+      fullDepthTeam.players.push(filler)
+    }
+    expect(analyzeAIDepth(fullDepthTeam).missing).toBe(0)
+    expect(fullDepthTeam.players.length).toBe(27)
+    expect(releaseDepthSurplus(fullDepthTeam, fullDepthState, fullDepthClub, [], 5, 7)).toBeUndefined()
+    const filler28 = structuredClone(cheapRandom)
+    filler28.id = 'pad-filler-28'
+    fullDepthTeam.players.push(filler28)
+    expect(fullDepthTeam.players.length).toBe(28)
+    expect(releaseDepthSurplus(fullDepthTeam, fullDepthState, fullDepthClub, [], 5, 8)).toBeDefined()
   })
 })
 

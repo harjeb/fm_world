@@ -63,6 +63,8 @@ export type AITransferOffer = {
   asking: number | null
   terms: ReleaseAssessment
   blocked: string | null
+  /** 仅因对方人数/门将触底而被纯现金拦下：附带合规互换球员即可谈判。 */
+  swapOnly?: boolean
   demands: NegotiationDemands
   /** 签约该球员后的每轮原始合同薪资（用于跨赛区谈判弹窗的工资帽校验）。 */
   wage?: number

@@ -198,7 +198,7 @@ describe('S5 统一引援上下文与优先级', () => {
     seller.id = seller.team.id = 'seller'
     seller.tier = club.tier
     seller.state.transfers = { season: 5, bought: aiSeasonBuyLimit(5) }
-    const right = makePlayer('卖方可出售右后卫', ['RB'], 34)
+    const right = makePlayer('卖方可出售右后卫', ['RB'], 38)
     seller.team.players.push(
       right,
       makePlayer('卖方冗员1', ['CB'], 28),
@@ -285,5 +285,38 @@ describe('S5 统一引援上下文与优先级', () => {
       const header = Object.keys(rows[0])
       writeFileSync(report, [tableRow(header), tableRow(header.map(() => '---')), ...rows.map(row => tableRow(Object.values(row)))].join('\n') + '\n')
     }
+  })
+
+  it('S5 冠联/一级 AI 资金充裕（≥25M）或高星稀缺（260+ 不足 4 人且 ≥12M）时主动升级球星，并优先高 CA 顶级球星', () => {
+    const { club, team, makePlayer, context } = setup(5, 2)
+    // 将两名首发前锋都设为 245 CA 左右的随机人，测试低门槛球星重建
+    for (const id of ['first-stl', 'first-str']) {
+      const st = team.players.find(player => player.id === id)!
+      st.era = 'random'
+      st.starKey = undefined
+      for (const key of Object.keys(st.attrs) as AttrKey[]) {
+        st.attrs[key] = attrStorage(key, 50, false)
+        st.baseAttrs![key] = st.attrs[key]
+      }
+    }
+    const midStar = makePlayer('中档球星前锋', ['CF'], 51)
+    midStar.starKey = 'mid-star-cf'
+    midStar.era = '2020s'
+    const eliteStar = makePlayer('顶级球星前锋', ['CF'], 60)
+    eliteStar.starKey = 'elite-star-cf'
+    eliteStar.era = '2000s'
+
+    // 先锋联赛 30M 余额不触发豪门积极球星升级（不满足 +12 CA 门槛的中档球星会被跳过）
+    club.tier = team.tier = 'division2'
+    club.state.economy.balance = 30_000_000
+    const d2Ranked = rankAIRecruitmentCandidates(context(), [candidate(midStar)])
+    expect(d2Ranked).toEqual([])
+
+    // 冠联 15M 余额且阵中 260+ 球星不足 4 人：触发重建升级，且顶级 280+ 球星排在中档球星前面
+    club.tier = team.tier = 'champions'
+    club.state.economy.balance = 15_000_000
+    const champRanked = rankAIRecruitmentCandidates(context(), [candidate(midStar), candidate(eliteStar)])
+    expect(champRanked.map(item => item.candidate.player.id)).toEqual([eliteStar.id, midStar.id])
+    expect(champRanked[0]?.priority).toBe('upgrade')
   })
 })

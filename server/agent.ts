@@ -1355,9 +1355,10 @@ export function agentView(game: GameState, now = Date.now(), options: AgentOptio
       transferWindowOpen: transferWindowOpen(game),
       /** 和转会页“从 AI 球队买人”同一份列表；用 preview_signing / sign_club_player 谈判。 */
       // 交易只转移原始球员，列表不展示对方装备卡的 CA / 属性 / 技能；非卖品 asking 为 null。
-      clubOffers: aiTransferOffers(options.transferGame?.() ?? game, options.isManaged).map(({ team, player, asking, terms }) => ({
+      clubOffers: aiTransferOffers(options.transferGame?.() ?? game, options.isManaged).map(({ team, player, asking, terms, swapOnly }) => ({
         teamId: team.id, teamName: team.name, player: playerView(untrainedPlayer(player), game, now), asking,
         status: terms.status, ageBand: terms.ageBand, minutesShare: Math.round(terms.minutesShare * 100) / 100, requiredPremium: terms.requiredPremium,
+        ...(swapOnly ? { swapOnly: true } : {}),
       })),
       freeAgents: game.freeStars.map((player) => ({ player: playerView(untrainedPlayer(player), game, now), price: bestMarketValue(game, player) })),
       listings: (game.market?.listings ?? []).map(({ player, price }) => ({ player: playerView(untrainedPlayer(player), game, now), price })),

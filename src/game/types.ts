@@ -2300,6 +2300,18 @@ export type AIClubState = {
   transferLedger?: TransferLedger
   /** S5 AI 被触发解约金/卖出核心后的定向补强窗口。 */
   replacementNeeds?: Array<{ position: string; season: number; untilRound: number }>
+  /** 被真人买走球员后发放的应急补位额度（不受每日 3 人普通限额卡死，仅用于补位与恢复目标编制）。 */
+  saleReplacementCredits?: {
+    season: number
+    credits: number
+  }
+  /** 近期被真人买走主力的计数（用于主力流失阶梯加价与单日主力限售防挖空）。 */
+  starterSales?: {
+    season: number
+    seasonCount: number
+    day: number
+    dayCount: number
+  }
   /** S5 AI FFP 超帽/拮据主动挂牌清洗球员 ID。 */
   fireSalePlayerIds?: string[]
   /** S5 AI 花钱加练与冲冠 CA 专项突破投资账本（按赛季重置，用于限制单季上限）。 */

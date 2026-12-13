@@ -205,4 +205,58 @@ describe('世界 AI 转会界面', () => {
     expect(dialog).toContain('一键签约')
     expect(dialog).toContain('<details class="nego-advanced">')
   })
+
+  it('仅限互换（swapOnly）目标在雷达显示「仅限互换」且保持谈判按钮可点，弹窗自动展开互换区并在选人后解锁', () => {
+    const { team, player, asking, terms } = foreignOffer()
+    const quote: AITransferOffer = {
+      teamId: team.id,
+      teamName: team.name,
+      player: {
+        id: player.id, name: player.name, enName: player.enName, country: player.country, era: player.era, age: player.age,
+        foot: player.foot, height: player.height, positions: player.positions, detailedPositions: player.detailedPositions,
+        traitId: player.traitId, skills: player.skills, skillTiers: player.skillTiers,
+        ca: initialDisplayCA(player),
+        attrs: Object.fromEntries(mainAttrsFor(player.positions.GK > 0).map((key) => [key, player.attrs[key]])),
+      },
+      asking,
+      terms,
+      blocked: '对方阵容只剩 22 人，不再放人（可附带同位置球员互换）',
+      swapOnly: true,
+      demands: negotiationDemands(game, player),
+    }
+    Object.assign(onlineState, { status: 'online', user: { id: 'coach', username: 'coach' } })
+    aiTransferMarket.offers = [quote]
+    aiTransferMarket.loaded = true
+    ui.aiBuySearch = player.name
+    ui.aiBuyOnlyAvailable = true
+    const html = renderTransfer()
+    const row = html.match(new RegExp(`<tr[^>]*data-key="${player.id}"[^>]*>[\\s\\S]*?</tr>`))![0]
+    expect(row).toContain('仅限互换')
+    expect(row).toContain('互换谈')
+    const btn = row.match(new RegExp(`<button[^>]*data-action="club-buy-ai"[^>]*data-team="${team.id}"[^>]*>`))![0]
+    expect(btn).not.toContain('disabled')
+
+    // 未选互换球员时自动展开高级区且拦截纯现金提交
+    const demands = quote.demands
+    ui.negotiation = {
+      kind: 'club', clubId: team.id, playerId: player.id, asking: asking!, value: terms.value,
+      offer: asking!, upfront: asking!, goal: demands.goal, role: demands.role, wage: demands.expectedWage, signingFee: demands.expectedSigningFee, years: 3,
+    }
+    const beforeSwap = renderNegotiationOverlay()
+    expect(beforeSwap).toContain('<details class="nego-advanced" open>')
+    expect(beforeSwap).toContain('必选球员互换')
+    expect(beforeSwap).toContain('不再放人（可附带同位置球员互换）')
+
+    // 选入同位置合规互换球员后解除拦截
+    const swapFit = structuredClone(player)
+    swapFit.id = 'ui-swap-fit'
+    swapFit.name = '互换适配球员'
+    delete swapFit.loan
+    delete swapFit.youthOrigin
+    game.roster.push(swapFit)
+    ui.negotiation.swapIds = [swapFit.id]
+    const afterSwap = renderNegotiationOverlay()
+    expect(afterSwap).not.toContain('不再放人（可附带同位置球员互换）')
+    expect(afterSwap).toContain('当前方案等效估值')
+  })
 })

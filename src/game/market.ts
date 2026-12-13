@@ -7,9 +7,23 @@ import { caOf } from './ca.ts'
 import { basePlayerMarketValue, playerMarketValue } from './pricing.ts'
 import { marketValuation, stampValuationSince, type MarketValueGame } from './market-valuation.ts'
 export { VALUE_AT_CA_205, VALUE_GROWTH_PER_CA, VALUE_CAP, RANDOM_PLAYER_VALUE_SCALE, playerMarketValue } from './pricing.ts'
-import { AI_MIN_SQUAD, FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
-import { aiUntouchableIds, antiFlipCapForPlayer, assessRelease, releaseChance, releaseRoll, transferWindowOpen, type ReleaseAssessment } from './transfer-rules.ts'
-export { transferWindowOpen } from './transfer-rules.ts'
+import { FULL_SQUAD, MIN_SQUAD, repairLineup, validateLineup } from './squad.ts'
+import {
+  aiBuyDayOf,
+  aiStarterSalesOf,
+  aiUntouchableIds,
+  antiFlipCapForPlayer,
+  assessRelease,
+  grantAISaleReplacementCredit,
+  isSwapOnlySquadBlock,
+  recordAIStarterSale,
+  releaseChance,
+  releaseRoll,
+  sellerSquadError,
+  transferWindowOpen,
+  type ReleaseAssessment,
+} from './transfer-rules.ts'
+export { isSwapOnlySquadBlock, sellerSquadError, transferWindowOpen } from './transfer-rules.ts'
 import { aiTermsForTarget } from './transfer-negotiation.ts'
 import { wageForPlayer, worldTransferTeams } from './world.ts'
 import { CONTRACT_RENEWAL_MAX_YEARS, CONTRACT_RENEWAL_MIN_YEARS, previewContractRenewal } from './wages.ts'
@@ -194,8 +208,11 @@ export function clubSaleTerms(
     )
   }
   const untouchable = team.players?.length
-    ? (untouchables ?? aiUntouchableIds(team as Pick<AITeam, 'players' | 'lineup'>)).has(player.id)
+    ? (untouchables ?? aiUntouchableIds(team as Pick<AITeam, 'players' | 'lineup'>, undefined, game.world?.seasonIndex ?? game.season?.index)).has(player.id)
     : false
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index
+  const day = aiBuyDayOf(Date.now(), game.world?.clockShift ?? game.season?.clockShift ?? 0)
+  const outflow = seasonIndex !== undefined ? aiStarterSalesOf(aiClub, seasonIndex, day) : { seasonCount: 0, dayCount: 0 }
   return assessRelease({
     player,
     lineup: team.lineup,
@@ -203,8 +220,10 @@ export function clubSaleTerms(
     value: basePlayerMarketValue(player),
     depthShortage: untouchable ? false : isDepthShortage(team, player, depth),
     untouchable,
-    seasonIndex: game.world?.seasonIndex ?? game.season?.index,
+    seasonIndex,
     round: game.season?.round,
+    starterOutflowSeason: outflow.seasonCount,
+    starterOutflowDay: outflow.dayCount,
   })
 }
 
@@ -217,7 +236,15 @@ export function clubAsking(game: Pick<GameState, 'appearances' | 'cards'>, playe
   return clubSaleTerms(game, team, player).asking ?? 0
 }
 
-export type ClubTransferOffer = { team: GameState['aiTeams'][number]; player: Player; asking: number | null; terms: ReleaseAssessment; blocked: string | null }
+export type ClubTransferOffer = {
+  team: GameState['aiTeams'][number]
+  player: Player
+  asking: number | null
+  terms: ReleaseAssessment
+  blocked: string | null
+  /** 仅因对方人数/门将触及底线而被拦：附带同位置球员互换即可谈判成交。 */
+  swapOnly?: boolean
+}
 
 /**
  * 转会页“从 AI 球队买人”的名单：本联赛所有 AI 球队（联机时跳过有教练执教的）的全部球员，
@@ -227,14 +254,17 @@ export function aiTransferOffers(
   game: Pick<GameState, 'aiTeams' | 'cards' | 'appearances'> & Partial<Pick<GameState, 'season' | 'world' | 'aiClubs'>>,
   isManaged: (clubId: string) => boolean = () => false,
 ): ClubTransferOffer[] {
+  const seasonIndex = game.world?.seasonIndex ?? game.season?.index
   return game.aiTeams
     .filter((team) => !isManaged(team.id))
     .flatMap(team => {
       const depth = analyzeAIDepth(team)
-      const untouchables = aiUntouchableIds(team)
+      const untouchables = aiUntouchableIds(team, undefined, seasonIndex)
       return team.players.map(player => {
         const terms = clubSaleTerms(game, team, player, depth, untouchables)
-        return { team, player, asking: terms.asking, terms, blocked: sellerSquadError(team, player, depth, game) }
+        const blocked = sellerSquadError(team, player, depth, game)
+        const swapOnly = Boolean(blocked && terms.asking !== null && isSwapOnlySquadBlock(team, player, depth, game))
+        return { team, player, asking: terms.asking, terms, blocked, ...(swapOnly ? { swapOnly: true } : {}) }
       })
     })
 }
@@ -271,23 +301,6 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
     player: { demands, chance: playerChance, reasons: playerTerms.reasons },
     chance: clubChance * playerChance,
   }
-}
-
-/** 卖掉这名球员后对方是否仍保有完整一线队规模（≥ 25 人、≥ 2 名门将、可排出 1 套合法首发）。 */
-export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, player: Player, depth?: AIDepth, game?: Partial<Pick<GameState, 'season' | 'world'>>): string | null {
-  if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
-  if (player.loan) return `${player.name} 当前为租借加盟球员，该俱乐部无权出售`
-  const seasonIdx = game?.world?.seasonIndex ?? game?.season?.index
-  if (seasonIdx !== undefined && isRetiringThisSeason(seasonIdx, player)) return retiringLockReason(player)
-  const rest = team.players.filter((item) => item.id !== player.id)
-  if (rest.length < AI_MIN_SQUAD) return `对方阵容只剩 ${team.players.length} 人，不再放人`
-  if (player.positions.GK > 0 && rest.filter((item) => item.positions.GK > 0).length < 2) return '对方门将不够，不放门将'
-  const d = depth ?? analyzeAIDepth(team)
-  if (!d.expendable.has(player.id)) {
-    const repaired = repairLineup(rest, team.lineup)
-    if (!validateLineup(rest, repaired.lineup).valid) return '卖掉后对方无法组成合法首发，暂不可谈'
-  }
-  return null
 }
 
 /** 阵容上限：签人不拦，开赛前必须裁到 25 人以内。 */
@@ -414,7 +427,7 @@ export function signClubPlayer(
   // 先过俱乐部这关：主力 / 年龄 / 最近出场 / 溢价决定肯不肯放人，同一份报价结果固定。
   const terms = clubSaleTerms(game, team, player, depth)
   if (terms.requiredPremium === null) return { ok: false, error: `${player.name} 是${team.name}的非卖品：${terms.reasons[0]}`, club: { chance: 0, reasons: terms.reasons, terms } }
-  const squad = sellerSquadError(team, player, depth)
+  const squad = sellerSquadError(team, player, depth, game)
   if (squad) return fail(squad)
   if (terms.asking === null) return fail('球员数据无效')
   if (!Number.isSafeInteger(offer) || offer < terms.asking) {
@@ -432,14 +445,21 @@ export function signClubPlayer(
   completeSigning(game, player, offer, team.name, answers)
   // 卖人的钱进对方账本（单机；联机由服务器记到共享账本）。
   const seller = game.aiClubs?.[clubId]
+  const seasonIdx = game.world?.seasonIndex ?? game.season?.index ?? 1
+  const round = game.season?.round ?? 1
   if (seller) {
     seller.economy.balance += offer
     seller.signings = seller.signings.filter((item) => item.id !== playerId)
     if (seller.fireSalePlayerIds) seller.fireSalePlayerIds = seller.fireSalePlayerIds.filter((id) => id !== playerId)
     seller.replacementNeeds = [
       ...(seller.replacementNeeds ?? []),
-      { position: primaryPosition(player), season: game.world?.seasonIndex ?? game.season?.index ?? 1, untilRound: 38 },
+      { position: primaryPosition(player), season: seasonIdx, untilRound: Math.min(38, round + 6) },
     ].slice(-8)
+    grantAISaleReplacementCredit(seller, seasonIdx, 1)
+    if (terms.status === 'key') {
+      const day = aiBuyDayOf(Date.now(), game.world?.clockShift ?? game.season?.clockShift ?? 0)
+      recordAIStarterSale(seller, seasonIdx, day)
+    }
   }
   team.players = team.players.filter((item) => item.id !== playerId)
   team.starPlayerIds = team.starPlayerIds.filter((id) => id !== playerId)

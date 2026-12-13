@@ -25,7 +25,7 @@ import { allocateNaturalSquad, neededNaturalPosition } from './natural-positions
 import { DIVISION_IDS, INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, conferenceLabel, conferenceOfDivision, divisionIdForTier, isClubPlayerLocked, pickExpandedZoneClubs, type WorldClubDef } from './data/world-clubs.ts'
 export { INITIAL_CHAMPIONS_CLUB_IDS, isClubPlayerLocked }
 import { ATTRS_VERSION, NAMES_VERSION, TRAITS_VERSION } from './names.ts'
-import { AI_MIN_SQUAD, FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
+import { AI_TARGET_SQUAD, FULL_SQUAD, MIN_SQUAD, autoFillLineup, refreshAILineup, repairLineup, validateLineup } from './squad.ts'
 import { applyAITacticsToLineup } from './ai-tactics.ts'
 import { inferStyleForInstructions } from './pes/tactics.ts'
 import { createAIClub, equipAICards, grantAllAISeasonShopBooks, isRealStar, mergeSignings, registerAIStar, seedAIClubs } from './ai-club.ts'
@@ -725,7 +725,7 @@ export function rolloverOwnerlessTeams(
     const prev = previousTeams[club.id]
     if (!prev?.players?.length) {
       const available = fresh.players.filter((p) => !claimedIds.has(p.id))
-      out[club.id] = buildAITeam(club, available.length >= AI_MIN_SQUAD ? available : fresh.players, allowSigning, true)
+      out[club.id] = buildAITeam(club, available.length >= AI_TARGET_SQUAD ? available : fresh.players, allowSigning, true)
       for (const p of out[club.id].players) claimedIds.add(p.id)
       continue
     }
@@ -766,7 +766,7 @@ export function rolloverOwnerlessTeams(
       if (filler.positions.GK > 0) addPlayer(filler)
     }
     for (const filler of freshRandoms) {
-      if (kept.length >= AI_MIN_SQUAD) break
+      if (kept.length >= AI_TARGET_SQUAD) break
       addPlayer(filler)
     }
     while (kept.length > 29) {

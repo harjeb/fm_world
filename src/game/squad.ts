@@ -56,8 +56,10 @@ export const MAX_SUBS = 5
 export const FULL_SQUAD = STARTERS + BENCH_SIZE
 /** 卖人 / 解约后玩家至少要留几个人：一套完整的比赛名单（首发 + 替补）。 */
 export const MIN_SQUAD = FULL_SQUAD
-/** AI 球队最低保留与补人目标人数（按 11 人制 25 人模板）。 */
-export const AI_MIN_SQUAD = 25
+/** AI 球队纯现金放人的最低人数红线（低于此人数需通过 1 换 1 球员互换保持阵容底线）。 */
+export const AI_MIN_SQUAD = 22
+/** AI 球队日常建队、赛季补员与换血目标人数（维持 25 人双套+余量，为转会市场留出 3 人缓冲）。 */
+export const AI_TARGET_SQUAD = 25
 
 export type LineupSlotView = {
   slotId: string

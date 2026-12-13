@@ -44,9 +44,9 @@ import { CUP_CEILING_BONUS, cupCeilingBonusFromClaims, effectiveClubCeilings } f
 import { ACHIEVEMENT_CEILING_BONUSES, achievementCeilingBonusFromClaims } from './data/achievement-rewards.ts'
 import { ALL_ATTRIBUTES, type AICard, type AIClubState, type AITeam, type AttrKey, type Attributes, type FacilityId, type FfpState, type GameState, type LegendBook, type LegendSkillId, type Player, type SkillId, type SkillTier, type TierId, type WorldClub, type WorldState } from './types.ts'
 import type { SeasonCupId } from './season-cups.ts'
-import { AI_MIN_SQUAD, FULL_SQUAD, refreshAILineup } from './squad.ts'
+import { AI_TARGET_SQUAD, FULL_SQUAD, refreshAILineup } from './squad.ts'
 import { cachedOwnerlessTeams } from './world.ts'
-import { aiBuyDayForRound, aiBuysLeft, aiPeriodBuysLeft, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
+import { aiBuyDayForRound, aiBuysLeft, aiPeriodBuysLeft, aiSaleReplacementCreditsOf, aiUntouchableIds, collectAIOfferCommitments, noteAIBuy } from './transfer-rules.ts'
 import { aiAvailabilityFromGame } from './ai-competitiveness.ts'
 import { aiRecruitmentContext, rankAIRecruitmentCandidates, type AIRecruitmentPriority } from './ai-recruitment.ts'
 import { aiOfferCommitments } from './ai-transfer-commitments.ts'
@@ -228,8 +228,8 @@ export function aiUpgradeFloor(
 export const AI_SQUAD_LIMIT = 29
 /** 补位最低基础 CA：低于这个值的人再便宜也不买，宁可留空等下一轮。 */
 export const AI_FILL_MIN_CA = 220
-/** 名单少于这个数就算“人手不够”，会去自由市场补人（比赛名单 18 人再多几个轮换）。 */
-export const AI_DEPTH_TARGET = AI_MIN_SQUAD
+/** 名单少于这个数就算“人手不够”，会去自由市场补人（保持 25 人目标，为 22 人放人红线留出 3 人缓冲）。 */
+export const AI_DEPTH_TARGET = AI_TARGET_SQUAD
 /** 一个赛季最多攒下几个外来球员，免得存档越滚越大。 */
 const AI_SIGNING_LIMIT = 6
 
@@ -1887,21 +1887,21 @@ export function recordAISigning(state: AIClubState, player: Player, amount: numb
 }
 
 /**
- * 每队每轮最多释放一名冗员；绝不通过裁人减少两套阵容的实际覆盖数。
+ * 每队每轮最多释放一名冗员；绝不通过裁人减少两套阵容的实际覆盖数，也不把人数压到 25 人建队目标以下。
  * - 两套阵容尚有缺口（depth.missing > 0）时，释放可替代的非首发球员腾位置；
- * - 两套阵容已齐但阵容逼近上限（顶级/一级 ≥ 27 人、二级满编 29 人）时，
+ * - 两套阵容已齐但阵容逼近上限（顶级/一级 ≥ 28 人、二级满编 29 人）时，
  *   同样释放最弱的非首发普通随机人（绝不释放真实球星），留出空位持续用市场球星替换普通人。
  */
 export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: WorldClub, pool: Player[], season: number, round: number): Player | undefined {
-  if (team.players.length <= AI_MIN_SQUAD || state.lastDepthRelease === `${season}:${round}`) return
+  if (team.players.length <= AI_DEPTH_TARGET || state.lastDepthRelease === `${season}:${round}`) return
   const depth = analyzeAIDepth(team)
   const trimForUpgrade = !depth.missing && (
     team.players.length >= AI_SQUAD_LIMIT
-    || (club.tier !== 'division2' && team.players.length >= AI_SQUAD_LIMIT - 2)
+    || (club.tier !== 'division2' && team.players.length >= AI_SQUAD_LIMIT - 1)
   )
   if (!depth.missing && !trimForUpgrade) return
   const starters = new Set(team.lineup.starters.map(s => s.playerId))
-  const untouchables = aiUntouchableIds(team)
+  const untouchables = aiUntouchableIds(team, undefined, season)
   const effectiveOriginalCa = (player: Player) => {
     const dev = player.youthOrigin?.development
     const growingTarget = dev && dev.settledAt < dev.endsAt ? dev.targetCa : 0
@@ -1968,15 +1968,17 @@ export function aiSignFreeAgents(
   // 轮换先选的球队，S5 起放宽自由市场抢人到每轮 6 名，兼顾市场流动与防一次抽空高潜。
   const start = derivedRng(game.seed, 'free-buyers', round).int(game.aiTeams.length)
   for (let i = 0; i < game.aiTeams.length; i++) {
-    if (season >= FFP_START_SEASON && signed >= 6) break
     const club = game.aiTeams[(start + i) % game.aiTeams.length], state = game.aiClubs[club.id]
     if (!state) continue
+    const hasSaleCredit = aiSaleReplacementCreditsOf(state, season) > 0
+    if (season >= FFP_START_SEASON && signed >= 6 && (!hasSaleCredit || signed >= 12)) continue
     const tier = club.tier ?? 'division2'
     const availability = aiAvailabilityFromGame(game, club, effectiveNow)
     const commitments = holds.filter(item => item.clubId === club.id)
     for (;;) {
-      if (season >= FFP_START_SEASON && signed >= 6) break
-      const context = aiRecruitmentContext({ team: club, state, season, settledRound: round, now: effectiveNow, buyDay, availability, commitments })
+      const creditNow = aiSaleReplacementCreditsOf(state, season) > 0
+      if (season >= FFP_START_SEASON && signed >= 6 && (!creditNow || signed >= 12)) break
+      const context = aiRecruitmentContext({ team: club, state, season, tier, settledRound: round, now: effectiveNow, buyDay, availability, commitments })
       if (!context.maxBuysLeft || context.projected.length >= AI_SQUAD_LIMIT) break
       const pick = rankAIRecruitmentCandidates(context, targets.filter(({ player }) => !taken.has(player.id)))
         .find(({ candidate: { player, price }, priority }) => {
@@ -1995,7 +1997,12 @@ export function aiSignFreeAgents(
       pick.player.acquiredMeta = { acquiredFee: pick.price, acquiredSeason: season, acquiredRound: round }
       recordAISigning(state, pick.player, pick.price)
       recordTransfer(game, pick.player, club.name, pick.price, 'free', undefined, effectiveNow)
-      noteAIBuy(state, season, buyOptions)
+      noteAIBuy(state, season, { ...buyOptions, useReplacementCredit: context.usesReplacementCredit(pick.player) })
+      if (state.replacementNeeds?.length) {
+        const signedPos = primaryPosition(pick.player)
+        const needIdx = state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
+        if (needIdx >= 0) state.replacementNeeds.splice(needIdx, 1)
+      }
       taken.add(pick.player.id); signed++
       club.players = [...club.players, pick.player]
       registerAIStar(game.world, club.id, club, pick.player)

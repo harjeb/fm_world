@@ -51,6 +51,8 @@ import {
   aiBuyDayOf,
   aiBuysLeft,
   aiPeriodBuysLeft,
+  aiSaleReplacementCreditsOf,
+  aiStarterSalesOf,
   aiUntouchableIds,
   antiFlipCapForPlayer,
   applySolidarityTax,
@@ -193,7 +195,10 @@ export function aiPoachRound(input: {
   for (let i = buyers.length - 1; i > 0; i--) { const j = rng.int(i + 1); [buyers[i], buyers[j]] = [buyers[j], buyers[i]] }
   const eligibleBuyers = buyers.filter((buyer) =>
     buyer.team.players.length < AI_SQUAD_LIMIT
-    && aiBuysLeft(buyer.state, season, buyer.pendingSignings?.length ?? 0, buyOptions) > 0)
+    && (
+      aiBuysLeft(buyer.state, season, buyer.pendingSignings?.length ?? 0, buyOptions) > 0
+      || aiSaleReplacementCreditsOf(buyer.state, season) > (buyer.pendingSignings?.length ?? 0)
+    ))
   if (!eligibleBuyers.length) return moves
 
   // 每轮对卖方计算一次；仅当卖方在本轮发生变动时才按需重算其深度。
@@ -203,7 +208,8 @@ export function aiPoachRound(input: {
   const listed = clubs.flatMap(seller => {
     const depth = analyzeAIDepth(seller.team)
     sellerDepths.set(seller.id, depth)
-    const untouchables = aiUntouchableIds(seller.team)
+    const untouchables = aiUntouchableIds(seller.team, undefined, season)
+    const sellerOutflow = aiStarterSalesOf(seller.state, season, buyOptions.day ?? aiBuyDayOf(now, input.clockShift ?? 0))
     const starterIds = new Set(seller.team.lineup.starters.map(s => s.playerId))
     const lastTier = seller.state.ffp?.history.at(-1)?.tierLevel ?? 0
     const intentionalPush = Boolean(seller.state.paidInvestment?.titlePush)
@@ -213,7 +219,7 @@ export function aiPoachRound(input: {
       if (sellerSquadError(seller.team, player, depth)) return []
       const value = basePlayerMarketValue(player)
       const untouchable = untouchables.has(player.id)
-      const depthShortage = !untouchable && !depth.expendable.has(player.id)
+      const depthShortage = !depth.expendable.has(player.id)
       const fireSale = Boolean(seller.state.fireSalePlayerIds?.includes(player.id))
       const ffpPressure = !fireSale && !intentionalPush && lastTier >= 2
       const clubCrisis = lastTier >= 4 || (lastTier >= 3 && !intentionalPush)
@@ -250,6 +256,8 @@ export function aiPoachRound(input: {
         clubCrisis,
         seasonIndex: season,
         round,
+        starterOutflowSeason: sellerOutflow.seasonCount,
+        starterOutflowDay: sellerOutflow.dayCount,
       })
       return terms.asking === null ? [] : [{ seller, source: player, player: untrainedPlayer(player), price: terms.asking, value, terms, ca: caOfPlayer(player), depthShortage }]
     })
@@ -316,7 +324,12 @@ export function aiPoachRound(input: {
         }
       }
       const { tax } = leaveAIClub(seller, source, finalAmount)
-      joinAIClub(buyer, player, finalAmount, season, undefined, buyOptions)
+      joinAIClub(buyer, player, finalAmount, season, undefined, { ...buyOptions, useReplacementCredit: context.usesReplacementCredit(player) })
+      if (buyer.state.replacementNeeds?.length) {
+        const signedPos = primaryPosition(player)
+        const needIdx = buyer.state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
+        if (needIdx >= 0) buyer.state.replacementNeeds.splice(needIdx, 1)
+      }
       movedOut.add(`${seller.id}:${source.id}`)
       dirtySellers.add(seller.id)
       dirtySellers.add(buyer.id)
@@ -903,8 +916,13 @@ export function respondToOffer(
     season,
     kind: 'offer',
     offerValue: offer.value,
-    buyOptions,
+    buyOptions: { ...buyOptions, useReplacementCredit: context.usesReplacementCredit(signing) },
   })
+  if (buyer.state.replacementNeeds?.length) {
+    const signedPos = primaryPosition(signing)
+    const needIdx = buyer.state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
+    if (needIdx >= 0) buyer.state.replacementNeeds.splice(needIdx, 1)
+  }
   endSatisfactionMembership(game, player.id)
   offer.status = 'accepted'
   offer.resolvedAt = now

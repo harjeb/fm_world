@@ -2271,7 +2271,7 @@ function syncNegotiationInputsFromDom(draft: NonNullable<typeof ui.negotiation>)
 function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerId: string, clubId?: string, extra?: { isProxyBid?: boolean }): void {
   if (kind === 'club' && isOnlineMode()) {
     const quote = aiTransferMarket.offers.find((item) => item.teamId === clubId && item.player.id === playerId)
-    if (!quote || isRetiringThisSeason(game, quote.player) || quote.asking === null || quote.blocked) {
+    if (!quote || isRetiringThisSeason(game, quote.player) || quote.asking === null || (quote.blocked && !quote.swapOnly)) {
       showNotice(quote && isRetiringThisSeason(game, quote.player) ? retiringLockReason(quote.player) : quote?.blocked ?? '球员已不在转会名单，请刷新。')
       return
     }
@@ -2315,7 +2315,7 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
   const team = (kind === 'club' || kind === 'pre-contract') ? worldTransferTeams(game).find((item) => item.id === clubId) : undefined
   const clubTerms = team ? clubSaleTerms(game, team, player) : undefined
   if (kind === 'club' && clubTerms?.asking == null) {
-    showNotice(`${player.name} 是非卖品：${clubTerms?.reasons[0] ?? '俱乐部不卖'}`)
+    showNotice(`${player.name} 暂不可谈：${clubTerms?.reasons[0] ?? '俱乐部不卖'}`)
     return
   }
   const asking = kind === 'free'

@@ -46,7 +46,7 @@ import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cu
 import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
 import { caOf } from '../src/game/ca.ts'
-import { MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
+import { AI_TARGET_SQUAD, MIN_SQUAD, refreshAILineup, refreshAILineups, repairLineup } from '../src/game/squad.ts'
 import { aiAvailabilityFromMatchBook } from '../src/game/ai-competitiveness.ts'
 import { aiRecruitmentContext } from '../src/game/ai-recruitment.ts'
 import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
@@ -89,7 +89,7 @@ import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { aiAuctionCommitments, aiAuctionCommitmentId, aiOfferCommitments, type AITransferCommitment } from '../src/game/ai-transfer-commitments.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, primaryPosition, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, normalizeClassicCupActionBody, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
@@ -102,7 +102,7 @@ import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
 import { migrateGameSchedule, migrateWorldSchedule } from '../src/game/schedule.ts'
-import { aiBuyDayOf, aiBuysLeft, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
+import { aiBuyDayOf, aiBuysLeft, aiSaleReplacementCreditsOf, collectAIOfferCommitments, noteAIBuy } from '../src/game/transfer-rules.ts'
 import { aiTransferOffers, settleMarket, signClubPlayer } from '../src/game/market.ts'
 import { elevenAITeam, upgradeElevenASide } from '../src/game/eleven.ts'
 import { elevenFormationFor, isLegacyFormation } from '../src/game/data/formations.ts'
@@ -3066,8 +3066,24 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       breakYouthLoyalty(signing)
       signing.contract = { clubId, wage: signing.contract?.wage ?? wageForPlayer(signing), expiresSeason: serverSeason() + 3 }
       signing.acquiredMeta = { acquiredFee: amount, acquiredSeason: serverSeason(), acquiredRound: settledWorldRound() }
+      const at = now()
+      const season = serverSeason()
+      const round = worldRound()
+      const settledRound = settledWorldRound()
+      const buyDay = aiBuyDayOf(at, sharedWorld.world.clockShift ?? 0)
+      const ordinaryLeft = aiBuysLeft(state, season, 0, { round: settledRound, day: buyDay, reserve: true })
+      const useReplacementCredit = aiSaleReplacementCreditsOf(state, season) > 0 && (
+        ordinaryLeft <= 0
+        || team.players.length < AI_TARGET_SQUAD
+        || Boolean(state.replacementNeeds?.some((need) => need.season === season && need.position === primaryPosition(signing)))
+      )
       recordAISigning(state, signing, amount)
-      noteAIBuy(state, serverSeason(), { round: worldRound(), day: aiBuyDayOf(now(), sharedWorld.world.clockShift ?? 0) })
+      noteAIBuy(state, season, { round, day: buyDay, useReplacementCredit })
+      if (state.replacementNeeds?.length) {
+        const signedPos = primaryPosition(signing)
+        const needIdx = state.replacementNeeds.findIndex((need) => need.season === season && need.position === signedPos)
+        if (needIdx >= 0) state.replacementNeeds.splice(needIdx, 1)
+      }
       team.players = [...team.players, signing]
       registerAIStar(sharedWorld.world, clubId, team, signing)
       // 拍下的球员要能进首发：只修“不合法”的阵容会让他一直坐在名单外。
@@ -3774,7 +3790,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function transferOffers(account: Account) {
     const game = transferSnapshot(account)
-    return aiTransferOffers(game).map(({ team, player, asking, terms, blocked }) => {
+    return aiTransferOffers(game).map(({ team, player, asking, terms, blocked, swapOnly }) => {
       const base = untrainedPlayer(player)
       return {
         teamId: team.id,
@@ -3786,6 +3802,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         asking,
         terms,
         blocked,
+        ...(swapOnly ? { swapOnly: true } : {}),
         demands: negotiationDemands(game, player),
         wage: wageForPlayer(base),
       }
@@ -3829,6 +3846,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const aiClubs = staged.aiClubs
     staged.aiClubs = sharedWorld.aiClubs?.[teamId] ? { [teamId]: structuredClone(sharedWorld.aiClubs[teamId]) } : undefined
     const result = signClubPlayer(staged, teamId, playerId, offer, { goal, role })
+    const mirroredSeller = staged.aiClubs?.[teamId]
     staged.aiClubs = aiClubs
     if (result.ok) {
       const updated = staged.aiTeams.find(team => team.id === teamId)!
@@ -3841,12 +3859,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const worldClub = sharedWorld.world.clubs.find(club => club.id === teamId)
       if (worldClub) worldClub.starPlayerIds = [...updated.starPlayerIds]
       const seller = sharedWorld.aiClubs?.[teamId]
-      const mirroredSeller = staged.aiClubs?.[teamId]
       if (seller) {
         seller.economy.balance += offer
         seller.signings = seller.signings.filter((item) => item.id !== playerId)
         if (seller.fireSalePlayerIds) seller.fireSalePlayerIds = seller.fireSalePlayerIds.filter((id) => id !== playerId)
         if (mirroredSeller?.replacementNeeds) seller.replacementNeeds = mirroredSeller.replacementNeeds
+        if (mirroredSeller?.saleReplacementCredits) seller.saleReplacementCredits = mirroredSeller.saleReplacementCredits
+        if (mirroredSeller?.starterSales) seller.starterSales = mirroredSeller.starterSales
       }
       publishAccountDeal(account)
       persistWorld()
@@ -4044,6 +4063,8 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       sharedWorld.aiClubs[teamId].signings = stagedSeller.signings
       sharedWorld.aiClubs[teamId].fireSalePlayerIds = stagedSeller.fireSalePlayerIds
       sharedWorld.aiClubs[teamId].replacementNeeds = stagedSeller.replacementNeeds
+      sharedWorld.aiClubs[teamId].saleReplacementCredits = stagedSeller.saleReplacementCredits
+      sharedWorld.aiClubs[teamId].starterSales = stagedSeller.starterSales
     }
     staged.appearances = account.game.appearances
     account.game = staged
