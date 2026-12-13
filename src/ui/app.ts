@@ -3781,17 +3781,21 @@ document.addEventListener('click', async (event) => {
       const lock = actionEl.dataset.lock === '1'
       const label = BOARD_AMBITION_META[ambition].label
       const tierPrefix = tier === 'division1' ? '（若升入精英）' : tier === 'division2' ? '（若留在先锋）' : ''
-      const successText = scope === 'offseason'
-        ? `已预选下赛季目标${tierPrefix}：${label}（换季按实际级别生效）。`
-        : lock
-          ? `已确认并锁定本赛季目标：${label}。`
+      const balBefore = economyOf(game).balance
+      const makeSuccessText = (balAfter: number) => {
+        const covered = Math.max(0, balBefore - balAfter)
+        if (scope === 'offseason') return `已预选下赛季目标${tierPrefix}：${label}（换季按实际级别生效）。`
+        if (lock) return `已确认并锁定本赛季目标：${label}。`
+        return covered > 0
+          ? `已切换本赛季目标为「${label}」，已从余额补足超出预算 ${covered.toLocaleString()}。`
           : `已切换本赛季目标为「${label}」，预算与余额已同步更新。`
+      }
       const chooseOpts = { ...(scope ? { scope } : {}), ...(tier ? { tier } : {}), ...(lock ? { lock: true } : {}) }
       if (isOnlineMode()) {
         try {
           const next = await chooseBoardAmbitionOnline(ambition, chooseOpts)
           ui.boardSliderDraft = 0
-          applyOnlineGame(next, successText)
+          applyOnlineGame(next, makeSuccessText(next.economy?.balance ?? balBefore))
         } catch (failure) {
           showNotice(failure instanceof Error ? failure.message : '董事会操作失败')
         }
@@ -3802,7 +3806,7 @@ document.addEventListener('click', async (event) => {
         ui.boardSliderDraft = 0
         persist()
       }
-      showNotice(result.ok ? successText : (result.error ?? '董事会操作失败'))
+      showNotice(result.ok ? makeSuccessText(economyOf(game).balance) : (result.error ?? '董事会操作失败'))
       break
     }
     case 'board-choose-focus': {

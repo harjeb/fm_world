@@ -708,15 +708,17 @@ describe('转会预算 ↔ 工资帽 38:1 双向滑块与开季档位切换', ()
     expect(overPull.error).toContain('工资帽下限')
   })
 
-  it('开季第 1–6 轮可切换目标档位并独立调整预算差额（不动余额）；已超额花费或第 6 轮结束后禁止更改', () => {
+  it('开季第 1–6 轮可切换目标档位：未超支不动余额，已花超设施/转会预算可用余额补足（且不重复扣款）；余额不足或第 6 轮结束后拦截', () => {
     expect(BOARD_CHOICE_MAX_ROUND).toBe(6)
     const game = makeSeason2Game('division2', 'expected')
     const economy = economyOf(game)
     const mandate = game.board!.current!
     const ambitiousOpt = mandate.options.find((o) => o.ambition === 'ambitious')!
+    const expectedOpt = mandate.options.find((o) => o.ambition === 'expected')!
+    const safeOpt = mandate.options.find((o) => o.ambition === 'safe')!
     const balBefore = economy.balance
 
-    // 第 6 轮仍未结束，允许升级至野心档
+    // 第 6 轮仍未结束，允许升级至野心档（不动余额）
     game.season.round = BOARD_CHOICE_MAX_ROUND
     expect(syncBoardLockState(game)).toBe(false)
     expect(chooseBoardAmbition(game, 'ambitious', { scope: 'current' }).ok).toBe(true)
@@ -725,11 +727,44 @@ describe('转会预算 ↔ 工资帽 38:1 双向滑块与开季档位切换', ()
     expect(mandate.facilityBudget).toBe(ambitiousOpt.facilityGrant)
     expect(economy.balance).toBe(balBefore)
 
-    // 花掉大部分设施预算后，不允许下调至稳妥档
-    mandate.facilityBudget = 50_000
-    const blockedDown = chooseBoardAmbition(game, 'safe', { scope: 'current' })
-    expect(blockedDown.ok).toBe(false)
-    expect(blockedDown.error).toContain('设施预算')
+    // 花掉全部设施预算后：余额不足时仍不允许下调
+    mandate.facilityBudget = 0
+    const shortfallToExpected = ambitiousOpt.facilityGrant - expectedOpt.facilityGrant
+    const shortfallExpectedToSafe = expectedOpt.facilityGrant - safeOpt.facilityGrant
+    economy.balance = Math.max(0, shortfallToExpected - 1)
+    const blockedLowBal = chooseBoardAmbition(game, 'expected', { scope: 'current' })
+    expect(blockedLowBal.ok).toBe(false)
+    expect(blockedLowBal.error).toContain('设施预算')
+    expect(blockedLowBal.error).toContain('余额')
+
+    // 余额充足时，允许从野心档下调至基准档并用余额补足设施预算差额
+    economy.balance = 5_000_000
+    const okExpected = chooseBoardAmbition(game, 'expected', { scope: 'current' })
+    expect(okExpected.ok, okExpected.error).toBe(true)
+    expect(mandate.ambition).toBe('expected')
+    expect(mandate.facilityBudget).toBe(0)
+    expect(mandate.initialFacilityBudget).toBe(expectedOpt.facilityGrant)
+    expect(economy.balance).toBe(5_000_000 - shortfallToExpected)
+
+    // 再从基准档下调至稳妥档，且转会预算也已花完：两项超支一并用余额补足且不重复扣前一次设施差额
+    mandate.transferBudget = 0
+    const transferShortfallToSafe = expectedOpt.transferGrant - safeOpt.transferGrant
+    const balBeforeSafe = 20_000_000
+    economy.balance = balBeforeSafe
+    // 若同时存在高额领先竞拍，扣除差额后总资金不足以覆盖竞拍时拦截
+    const blockedByAuction = chooseBoardAmbition(game, 'safe', {
+      scope: 'current',
+      committedAuctions: balBeforeSafe - shortfallExpectedToSafe - transferShortfallToSafe + 1,
+    })
+    expect(blockedByAuction.ok).toBe(false)
+    expect(blockedByAuction.error).toContain('竞拍')
+
+    const okSafe = chooseBoardAmbition(game, 'safe', { scope: 'current' })
+    expect(okSafe.ok, okSafe.error).toBe(true)
+    expect(mandate.ambition).toBe('safe')
+    expect(mandate.facilityBudget).toBe(0)
+    expect(mandate.transferBudget).toBe(0)
+    expect(economy.balance).toBe(balBeforeSafe - shortfallExpectedToSafe - transferShortfallToSafe)
 
     // 第 6 轮结束推进至第 7 轮后自动锁定
     game.season.round = BOARD_CHOICE_MAX_ROUND + 1

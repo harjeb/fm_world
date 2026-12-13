@@ -3687,12 +3687,12 @@ button.nm-recent:hover { background: var(--raised); }
 
 /* 董事会系统 */
 .board-alert { border-color: rgba(205,243,63,.35); background: rgba(205,243,63,.06); }
-.board-conf-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
-.board-conf-main { flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px; }
-.board-conf-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.board-conf-row { display: flex; align-items: center; justify-content: space-between; gap: 14px 18px; flex-wrap: wrap; }
+.board-conf-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.board-conf-title { display: flex; align-items: baseline; gap: 6px 10px; flex-wrap: wrap; }
 .board-conf-num { font-size: 22px; font-variant-numeric: tabular-nums; }
 .board-conf-num small { font-size: 12px; color: var(--muted); font-weight: 500; }
-.board-policy-pills { display: flex; gap: 12px; flex-wrap: wrap; }
+.board-policy-pills { display: flex; gap: 12px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .board-policy-pills > div { background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 112px; }
 .board-policy-pills b { font-size: 14px; font-variant-numeric: tabular-nums; }
 .board-targets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
@@ -4311,7 +4311,7 @@ button.nm-recent:hover { background: var(--raised); }
   align-items: center;
   gap: 12px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 280px;
 }
 .staff-lead {
   display: flex;
@@ -7259,6 +7259,12 @@ select.compact.tiny{height:24px;min-height:24px;padding:0 22px 0 8px;background-
   .top-controls .top-account { order: 5; }
   .top-controls .btn.top-support { order: 6; padding: 0 6px; }
   .top-controls [data-action="new-game"] { order: 7; }
+
+  /* 董事会信任度与政策卡片：手机端纵向分行，政策胶囊双列铺满，避免文字重叠 */
+  .board-conf-row { align-items: stretch; gap: 12px; }
+  .board-conf-lead { flex: 1 1 100%; align-items: flex-start; }
+  .board-policy-pills { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .board-policy-pills > div { min-width: 0; padding: 8px 10px; }
 
   /* 通用表单、分段开关与长按钮在手机端绝不撑破容器 */
   .btn { max-width: 100%; }

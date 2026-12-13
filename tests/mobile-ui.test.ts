@@ -124,5 +124,10 @@ describe('手机端 UI 导航与适配', () => {
     expect(css).toContain('.sp2-backup-list .tag{display:inline-flex;align-items:center;')
     expect(css).toContain('.sp2-backup-list .tag .btn.tiny{height:18px;')
     expect(css).toContain('.btn.tiny{height:24px;')
+
+    // 董事会信任度卡片：.board-conf-lead 具有明确基础宽度，手机端占满整行且政策胶囊双列排布不重叠
+    expect(css).toContain('flex: 1 1 280px;')
+    expect(mobileBlock).toContain('.board-conf-lead { flex: 1 1 100%; align-items: flex-start; }')
+    expect(mobileBlock).toContain('.board-policy-pills { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }')
   })
 })

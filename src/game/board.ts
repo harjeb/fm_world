@@ -1139,18 +1139,36 @@ export function chooseBoardAmbition(
   const transferDelta = picked.transferGrant - mandate.initialTransferBudget
   const facilityDelta = picked.facilityGrant - mandate.initialFacilityBudget
   const wageDelta = picked.wageCap - mandate.initialWageCap
-  // 转会预算与设施预算均为董事会独立专用池，不混入俱乐部余额；切换档位仅调整两项预算与工资帽。
+  // 切换档位按新旧档位差额调整两项独立预算与工资帽；若下调后已花预算超出新档位额度，允许用俱乐部自有余额补足差额。
   const committed = Math.max(0, options.committedAuctions ?? 0)
 
-  const nextTransferBudget = mandate.transferBudget + transferDelta
-  const nextFacilityBudget = mandate.facilityBudget + facilityDelta
+  const rawNextTransfer = mandate.transferBudget + transferDelta
+  const rawNextFacility = mandate.facilityBudget + facilityDelta
   const nextWageCap = mandate.wageCap + wageDelta
 
-  if (nextTransferBudget < committed) {
-    return { ok: false, error: `无法下调至「${picked.label}」：已花费或竞拍占用的转会预算超出该档位额度` }
+  const transferShortfall = Math.max(0, -rawNextTransfer)
+  const facilityShortfall = Math.max(0, -rawNextFacility)
+  const balanceDeducted = transferShortfall + facilityShortfall
+  const nextTransferBudget = Math.max(0, rawNextTransfer)
+  const nextFacilityBudget = Math.max(0, rawNextFacility)
+
+  if (economy.balance < balanceDeducted) {
+    const reason = transferShortfall > 0 && facilityShortfall > 0
+      ? `本季已花转会与设施预算共超出该档位 ${balanceDeducted.toLocaleString()}`
+      : facilityShortfall > 0
+        ? `本季已花掉的设施预算超出该档位 ${facilityShortfall.toLocaleString()}`
+        : `本季已花掉的转会预算超出该档位 ${transferShortfall.toLocaleString()}`
+    return {
+      ok: false,
+      error: `无法下调至「${picked.label}」：${reason}，当前余额 ${economy.balance.toLocaleString()} 不足补足`,
+    }
   }
-  if (nextFacilityBudget < 0) {
-    return { ok: false, error: `无法下调至「${picked.label}」：本季已花掉的设施预算超出该档位额度` }
+  const balanceAfter = economy.balance - balanceDeducted
+  if (nextTransferBudget + balanceAfter < committed) {
+    return {
+      ok: false,
+      error: `无法下调至「${picked.label}」：扣除差额后剩余转会预算与余额合计不足以覆盖领先竞拍占用（${committed.toLocaleString()}）`,
+    }
   }
   if (!isBoardWageCapReplacedByFfp(game)) {
     const commercialBonus = boardCommercialWageBonus(economy)
@@ -1164,6 +1182,9 @@ export function chooseBoardAmbition(
     }
   }
 
+  if (balanceDeducted > 0) {
+    economy.balance = balanceAfter
+  }
   mandate.ambition = picked.ambition
   if (options.focus !== undefined) mandate.focus = options.focus
   mandate.leagueTarget = picked.leagueTarget

@@ -292,6 +292,7 @@ function boardOptionCard(
   tier?: TierId,
   lockReason?: string | null,
   ffpUnified = false,
+  balanceCover?: { total: number; affordable: boolean } | null,
 ): string {
   const meta = BOARD_AMBITION_META[option.ambition]
   const cupName = BOARD_CUP_LABELS[option.cupId]
@@ -309,13 +310,18 @@ function boardOptionCard(
       ? (scope === 'offseason' ? '已预选（换季生效）' : '当前已选')
       : (scope === 'offseason' ? `预选${meta.label}` : `切换为${meta.label}`)
   const grantText = (value: number) => value === 0 ? '0（信任危机停发）' : value.toLocaleString()
+  const coverNote = !locked && !selected && balanceCover && balanceCover.total > 0
+    ? `<p class="small ${balanceCover.affordable ? 'warn-text' : 'down'} board-opt-lock">${balanceCover.affordable
+      ? `已花预算超出该档位，切换将从余额补足 ${balanceCover.total.toLocaleString()}`
+      : `已花预算超出该档位 ${balanceCover.total.toLocaleString()}，当前余额不足补足`}</p>`
+    : ''
   return `<div class="board-opt ${selected ? 'selected' : ''} ${locked ? 'locked' : ''}">
     <div class="board-opt-head">
       <b>${esc(meta.label)}</b>
       ${badge}
     </div>
     <p class="muted small board-opt-desc">${esc(meta.tagline)}</p>
-    ${locked ? `<p class="small down board-opt-lock">${esc(lockReason!)}</p>` : ''}
+    ${locked ? `<p class="small down board-opt-lock">${esc(lockReason!)}</p>` : coverNote}
     <dl class="board-opt-dl">
       <div><dt>联赛目标</dt><dd><b>前 ${option.leagueTarget} 名</b></dd></div>
       <div><dt>${esc(cupName)}目标</dt><dd><b>${esc(BOARD_CUP_STAGE_LABELS[option.cupTarget])}</b></dd></div>
@@ -516,9 +522,17 @@ function boardTab(): string {
       </div>
       ${canSwitch ? panel(`开季目标确认与档位切换（第 ${game.season.round} / ${BOARD_CHOICE_MAX_ROUND} 轮可调）`, `
         ${shiftedBanner}
-        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算${ffpUnified ? '' : '与工资帽'}，不影响俱乐部自有余额）与联赛/杯赛考核重心，第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
+        <p class="hint">三档目标按本队当前 RANK 在分区的战力排位动态生成；开季前 ${BOARD_CHOICE_MAX_ROUND} 轮内可切换目标档位（按新旧档位差额实时调整独立预算${ffpUnified ? '' : '与工资帽'}；下调时若已花预算超出新档位额度，可用俱乐部余额补足差额）与联赛/杯赛考核重心，第 ${BOARD_CHOICE_MAX_ROUND} 轮结束后自动锁定。</p>
         ${boardFocusSelector(currentFocus, 'current', false)}
-        <div class="board-options">${m.options.map((opt) => boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null, ffpUnified)).join('')}</div>
+        <div class="board-options">${m.options.map((opt) => {
+          const transferShortfall = Math.max(0, -(m.transferBudget + (opt.transferGrant - m.initialTransferBudget)))
+          const facilityShortfall = Math.max(0, -(m.facilityBudget + (opt.facilityGrant - m.initialFacilityBudget)))
+          const totalShortfall = transferShortfall + facilityShortfall
+          const cover = totalShortfall > 0
+            ? { total: totalShortfall, affordable: economy.balance >= totalShortfall }
+            : null
+          return boardOptionCard(opt, opt.ambition === m.ambition, 'current', false, undefined, opt.ambition === 'ambitious' ? currentAmbitiousLock : null, ffpUnified, cover)
+        }).join('')}</div>
         <div class="board-lock-row">
           <button class="btn small ghost" data-action="board-choose" data-ambition="${m.ambition}" data-scope="current" data-lock="1">确认并立即锁定「${esc(ambitionLabel)} · ${esc(focusMeta.label)}」</button>
         </div>
