@@ -276,6 +276,7 @@ export function previewClubSigning(game: GameState, team: AITeam, player: Player
 /** 卖掉这名球员后对方是否仍保有完整一线队规模（≥ 25 人、≥ 2 名门将、可排出 1 套合法首发）。 */
 export function sellerSquadError(team: Pick<AITeam, 'players' | 'lineup'>, player: Player, depth?: AIDepth, game?: Partial<Pick<GameState, 'season' | 'world'>>): string | null {
   if (isTsubasaPlayer(player)) return '足球小将联动球员不允许出售'
+  if (player.loan) return `${player.name} 当前为租借加盟球员，该俱乐部无权出售`
   const seasonIdx = game?.world?.seasonIndex ?? game?.season?.index
   if (seasonIdx !== undefined && isRetiringThisSeason(seasonIdx, player)) return retiringLockReason(player)
   const rest = team.players.filter((item) => item.id !== player.id)
@@ -408,6 +409,7 @@ export function signClubPlayer(
   const player = team?.players.find((item) => item.id === playerId)
   if (!team || !player) return fail('球员不在该球队')
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
+  if (player.loan) return fail(`${player.name} 当前为租借加盟球员，该俱乐部无权出售`)
   const depth = analyzeAIDepth(team)
   // 先过俱乐部这关：主力 / 年龄 / 最近出场 / 溢价决定肯不肯放人，同一份报价结果固定。
   const terms = clubSaleTerms(game, team, player, depth)

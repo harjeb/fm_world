@@ -1908,7 +1908,8 @@ export function releaseDepthSurplus(team: AITeam, state: AIClubState, club: Worl
     return Math.max(originalCa(player), growingTarget)
   }
   const p = team.players.filter(p =>
-    depth.expendable.has(p.id)
+    !p.loan
+    && depth.expendable.has(p.id)
     && !untouchables.has(p.id)
     && !(p.youthOrigin?.aiIntake?.clubId === club.id && p.youthOrigin.aiIntake.seasonIndex === season)
     && !starters.has(p.id)

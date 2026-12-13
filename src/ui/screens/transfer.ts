@@ -498,11 +498,11 @@ function aiTab(): string {
   const sortKey: AiTransferSortKey = ui.aiBuySort
   const sortDir: 1 | -1 = ui.aiBuySortDir
 
-  const isBosmanOk = (p: Pick<Player, 'age'> & { contract?: { expiresSeason?: number } }) => round >= BOSMAN_OPEN_ROUND && (p.age ?? 24) >= BOSMAN_MIN_AGE && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx
-  const isExpiring = (p: { contract?: { expiresSeason?: number } }) => p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx + 1
-  const hasClause = (p: { contract?: { releaseClause?: number; relegationReleaseClause?: number } }, tId: string, tClause?: number) => Boolean(tClause || p.contract?.releaseClause || (p.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(tId)))
+  const isBosmanOk = (p: Pick<Player, 'age' | 'loan'> & { contract?: { expiresSeason?: number } }) => !p.loan && round >= BOSMAN_OPEN_ROUND && (p.age ?? 24) >= BOSMAN_MIN_AGE && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx
+  const isExpiring = (p: Pick<Player, 'loan'> & { contract?: { expiresSeason?: number } }) => !p.loan && p.contract?.expiresSeason !== undefined && p.contract.expiresSeason <= seasonIdx + 1
+  const hasClause = (p: Pick<Player, 'loan'> & { contract?: { releaseClause?: number; relegationReleaseClause?: number } }, tId: string, tClause?: number) => !p.loan && Boolean(tClause || p.contract?.releaseClause || (p.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(tId)))
   const loanWindowErr = loanWindowError(game)
-  const isLoanable = (p: Pick<Player, 'name' | 'age'>, terms: ReleaseAssessment) => loanInRejectionReason({ player: p, terms }) === null
+  const isLoanable = (p: Pick<Player, 'name' | 'age' | 'loan'>, terms: ReleaseAssessment) => loanInRejectionReason({ player: p, terms }) === null
 
   const rows = all
     .filter((item) => (ui.aiBuyTeam === 'ALL' || item.team.id === ui.aiBuyTeam)
@@ -541,24 +541,27 @@ function aiTab(): string {
   ui.aiBuyPage = Math.min(ui.aiBuyPage, pages - 1)
   const body = rows.slice(ui.aiBuyPage * pageSize, ui.aiBuyPage * pageSize + pageSize).map(({ team, player, asking, terms, blocked, ca }) => {
     const retiring = isRetiringThisSeason(game, player) || Boolean(terms.retiring)
-    const bosmanReady = !retiring && isBosmanOk(player)
-    const relClause = retiring
+    const isLoanedPlayer = Boolean(player.loan)
+    const bosmanReady = !retiring && !isLoanedPlayer && isBosmanOk(player)
+    const relClause = retiring || isLoanedPlayer
       ? undefined
       : (terms.releaseClause
         ?? (player.contract?.relegationReleaseClause && round <= 10 && game.world?.relegatedClubIds?.includes(team.id)
           ? player.contract.relegationReleaseClause
           : player.contract?.releaseClause))
-    const loanReady = !loanWindowErr && !retiring && !blocked && isLoanable(player, terms)
+    const loanReady = !loanWindowErr && !retiring && !isLoanedPlayer && !blocked && isLoanable(player, terms)
     const fireTag = terms.fireSale ? ` ${tag('FFP特惠', 'warn')}` : ''
     const expiryText = player.contract?.expiresSeason ? `S${player.contract.expiresSeason}到期` : ''
     const contractSub = [expiryText, relClause ? `解约金 ${relClause.toLocaleString()}` : ''].filter(Boolean).join(' · ')
     const untouchable = terms.requiredPremium === null
-    const unavailableReason = retiring
-      ? (terms.reasons[0] ?? retiringLockReason(player))
-      : untouchable
-        ? terms.reasons[0] ?? '球队保护的年轻球星'
-        : blocked ?? (asking === null ? '球员数据无效' : null)
-    const label = retiring ? '本季末退役' : untouchable ? '非卖品' : isTsubasaPlayer(player) ? '不可出售' : '暂不可谈'
+    const unavailableReason = isLoanedPlayer
+      ? `${player.name} 当前为租借加盟球员，不可谈判转会或转租`
+      : retiring
+        ? (terms.reasons[0] ?? retiringLockReason(player))
+        : untouchable
+          ? terms.reasons[0] ?? '球队保护的年轻球星'
+          : blocked ?? (asking === null ? '球员数据无效' : null)
+    const label = isLoanedPlayer ? '租借中' : retiring ? '本季末退役' : untouchable ? '非卖品' : isTsubasaPlayer(player) ? '不可出售' : '暂不可谈'
     const cooldowns = game.transferLedger?.negotiationCooldowns
     const coolUntil = Math.max(cooldowns?.[`club:${team.id}:${player.id}`] ?? 0, cooldowns?.[`player:${player.id}`] ?? 0)
     return `<tr data-key="${esc(player.id)}">

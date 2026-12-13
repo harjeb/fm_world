@@ -97,7 +97,7 @@ import { negotiationDemands, SEASON_GOAL_LABELS, SQUAD_ROLE_LABELS, type SeasonG
 import { aiOffersPausedForOffline, aiPoachRound, cleanupFloodedOffers, expireOffers, generateAIOffers, pendingOffers, respondToOffer, setPlayerNotForSale, withdrawCompetingAIOffers, type MarketClub } from '../src/game/transfers.ts'
 import { askAgentAvailability, enquireClubTransfer, startBosmanNegotiation, startReleaseClauseNegotiation, submitClubNegotiationRound, submitPlayerContractStage } from '../src/game/transfer-negotiation.ts'
 import { counterIncomingOffer, offerOutAtExistingOffer, offerPlayerOutToClubs, resolveOfferOfficeDialog, setPlayerTransferStatus } from '../src/game/transfer-selling.ts'
-import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer } from '../src/game/transfer-contracts-loans.ts'
+import { aiRenewContractsRound, ensureAIClubContracts, exerciseLoanBuyOption, loanInFromAIClub, offerLoanOutToAI, recallLoanOutPlayer, runAIBosmanTargetsOnPlayer, settleSeasonTransferLedger } from '../src/game/transfer-contracts-loans.ts'
 import type { PlayerTransferStatus, StructuredOffer } from '../src/game/types.ts'
 import { setPlayerDisplayPosition } from '../src/game/display-positions.ts'
 import { marketDayOf, refreshFreeMarket } from '../src/game/free-market.ts'
@@ -2764,6 +2764,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       youthOrigin: publicYouthOrigin(player.youthOrigin),
       styleImprint: player.styleImprint,
       ...(player.retiringSeason !== undefined ? { retiringSeason: player.retiringSeason } : {}),
+      ...(player.loan ? { loan: player.loan } : {}),
     }
   }
   // 清理旧版新账号准备期并补齐真实在线时间戳。
@@ -5622,7 +5623,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             if (finish > 0) awardSeasonShopPoints(game, { index: old.seasonIndex, tier: oldDiv.tier, finished: true, playerFinish: finish })
           }
           // 董事会换季重算推迟到最终 teams（含全部真实教练新季阵容）生成后执行，避免用临时 provisional 误算战力排位。
-          advanceSharedAccountSeason(game, old, next, clubId, provisional!, { deferWorldHydration: true, deferBoardRoll: true })
+          advanceSharedAccountSeason(game, old, next, clubId, provisional!, { deferWorldHydration: true, deferBoardRoll: true, deferMissingLoanOut: true })
           rolledBoard = true
         } else {
           // 兼容此前由个人存档提前进入下一赛季的账号，不能再给球员老化一次；先校验赛区存在性。
@@ -5630,6 +5631,20 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
         return { account, clubId, game, rolledBoard }
       })
+      // 补结算历史二次转租链（例如 A 外租给 AI 后被 B 二次租入）：第一轮已把全部租入球员退回 provisional，
+      // 第二轮再将原属 A 的外租球员从 provisional 归还 A，避免因账号遍历顺序导致外租球员丢失。
+      for (const { game, rolledBoard } of drafts) {
+        if (!rolledBoard) continue
+        if (!game.transferLedger?.activeLoans.some(l => l.fromClubId === 'player' && l.seasonIndex < next.seasonIndex)) continue
+        settleSeasonTransferLedger({
+          game,
+          nextSeasonIndex: next.seasonIndex,
+          aiTeams: Object.values(provisional!),
+          aiClubs: game.aiClubs,
+          deferMissingLoanOut: false,
+        })
+        ensureUniqueShirtNumbers(game.roster)
+      }
       provisional = null
       // 真实教练名单覆盖预生成的 AI 名册，球星归属也以实际签约名单为准。
       for (const { clubId, game } of drafts) {

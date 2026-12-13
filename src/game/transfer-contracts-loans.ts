@@ -69,12 +69,13 @@ export function loanWindowError(game: Pick<GameState, 'season'>): string | null 
 
 /** 统一判定一名 AI 球员是否满足租入条件（后端成交与前端雷达共用同一套口径）。 */
 export function loanInRejectionReason(input: {
-  player: Pick<Player, 'name' | 'age'>
+  player: Pick<Player, 'name' | 'age' | 'loan'>
   teamName?: string
   terms: Pick<ReleaseAssessment, 'status' | 'requiredPremium' | 'minutesShare' | 'depthShortage' | 'fireSale' | 'retiring' | 'reasons'>
   mandatoryBuy?: boolean
 }): string | null {
   const { player, teamName = '对方俱乐部', terms, mandatoryBuy = false } = input
+  if (player.loan) return `${player.name} 当前为租借加盟球员，不能再次转租`
   const age = player.age ?? 24
   if (terms.retiring) return terms.reasons[0] ?? `${player.name} 将在本赛季末退役，不可租借`
   if (terms.requiredPremium === null) {
@@ -187,7 +188,7 @@ export function aiRenewContractsRound(
     const loyaltyById = evalCur ? new Map(evalCur.players.map(item => [item.playerId, item.homegrownLoyaltyDiscount])) : null
 
     const exp = club.team.players
-      .filter(p => p.contract && p.contract.expiresSeason <= seasonIndex && !isRetiringThisSeason(seasonIndex, p))
+      .filter(p => !p.loan && p.contract && p.contract.expiresSeason <= seasonIndex && !isRetiringThisSeason(seasonIndex, p))
       .sort((a, b) => Number(starters.has(b.id)) - Number(starters.has(a.id)) || (a.age ?? 24) - (b.age ?? 24) || caOf(b.baseAttrs ?? b.attrs, b.positions.GK > 0) - caOf(a.baseAttrs ?? a.attrs, a.positions.GK > 0))
     for (const p of exp.slice(0, 3)) {
       const age = p.age ?? 24
@@ -295,6 +296,7 @@ export function loanInFromAIClub(input: {
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player, wageShare })
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
+  if (player.loan) return fail(`${player.name} 当前为租借加盟球员，不能再次转租`)
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
 
   const ledger = ensureTransferLedger(game)
@@ -405,6 +407,7 @@ export function offerLoanOutToAI(input: {
   const player = game.roster.find(p => p.id === playerId)
   if (!player) return fail('球员不在阵容中')
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许外租')
+  if (player.loan) return fail(`${player.name} 当前为租借加盟球员，不能再次转租`)
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
   if (youthTransferBlocked(player, now)) return fail('在营青年或提拔未满一周的青训球员不能外租')
   if (player.loan) return fail('该球员本身为租入球员，不能转租')
@@ -608,8 +611,10 @@ export function settleSeasonTransferLedger(input: {
   world?: Pick<WorldState, 'clubs' | 'starAges'>
   nextTier?: TierId | null
   nextTeamCount?: number
+  /** 联机多账号换季第一轮结算时，若外租球员暂未归位（例如历史二次转租尚未结算），先保留协议供第二轮补结算。 */
+  deferMissingLoanOut?: boolean
 }): void {
-  const { game, nextSeasonIndex, aiTeams, aiClubs } = input
+  const { game, nextSeasonIndex, aiTeams, aiClubs, deferMissingLoanOut = false } = input
   const ledger = ensureTransferLedger(game)
   const economy = economyOf(game)
   const teamById = new Map(aiTeams.map(t => [t.id, t]))
@@ -673,6 +678,8 @@ export function settleSeasonTransferLedger(input: {
         }
         if (!game.roster.some(x => x.id === restored.id)) game.roster.push(restored)
         resetSatisfactionAfterLoanReturn(game, restored.id)
+      } else if (deferMissingLoanOut) {
+        keptLoans.push(agreement)
       }
     }
   }

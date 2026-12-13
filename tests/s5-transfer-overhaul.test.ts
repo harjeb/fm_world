@@ -579,5 +579,77 @@ describe('S5 转会全面重构：估值、谈判、出售、博斯曼与租借'
       const unlockedOut = offerLoanOutToAI({ game, playerId: ownCandidate.id, clubs: [lockTestClub], now: kickoff - 45 * 60_000 })
       expect(unlockedOut.ok).toBe(true)
     }
+
+    // 8. AI 队中处于外租状态（player.loan）的球员：严禁二次租入、谈判买断、触发解约金、博斯曼免签或被 AI 解约
+    const loanedHost = clubs[2]
+    const borrowedPlayer = loanedHost.team.players.find(p => p.positions.GK === 0 && !loanedHost.team.lineup.starters.some(s => s.playerId === p.id))!
+    borrowedPlayer.age = 24
+    borrowedPlayer.contract = { clubId: loanedHost.id, wage: 10_000, expiresSeason: game.season.index, releaseClause: 500_000 }
+    borrowedPlayer.loan = {
+      agreementId: 'loan-out-test-host',
+      fromClubId: 'player',
+      fromClubName: '母队',
+      toClubId: loanedHost.id,
+      toClubName: loanedHost.name,
+      seasonIndex: game.season.index,
+      wageShare: 0.75,
+      loanFee: 50_000,
+      promisedRole: 'first-team',
+      recallAllowed: false,
+    }
+    game.season.round = 20
+    expect(loanInFromAIClub({ game, team: loanedHost.team, player: borrowedPlayer, wageShare: 0.75, promisedRole: 'first-team' }).ok).toBe(false)
+    expect(submitClubNegotiationRound({ game, team: loanedHost.team, player: borrowedPlayer, offer: { upfront: 5_000_000 } }).ok).toBe(false)
+    expect(startReleaseClauseNegotiation({ game, team: loanedHost.team, player: borrowedPlayer }).ok).toBe(false)
+    expect(startBosmanNegotiation({ game, team: loanedHost.team, player: borrowedPlayer }).ok).toBe(false)
+    const enquiryLoaned = enquireClubTransfer(game, loanedHost.team, borrowedPlayer)
+    expect(enquiryLoaned.stance).toBe('not-for-sale')
+    expect(enquiryLoaned.bosmanEligible).toBe(false)
+    expect(enquiryLoaned.releaseClause).toBeUndefined()
+    // 换季两轮补结算：第一轮 AI 队暂未找到该球员时保留协议，待球员退回 AI 队后第二轮准确归还母队
+    const ownerGame = structuredClone(game)
+    ownerGame.roster = ownerGame.roster.filter(p => p.id !== borrowedPlayer.id)
+    const missingLoanId = 'loan-out-chain-1'
+    ownerGame.transferLedger = {
+      installmentsOut: [],
+      installmentsIn: [],
+      sellOnClauses: [],
+      addOnsPending: [],
+      preContracts: [],
+      activeLoans: [{
+        id: missingLoanId,
+        playerId: borrowedPlayer.id,
+        playerName: borrowedPlayer.name,
+        fromClubId: 'player',
+        fromClubName: ownerGame.clubName,
+        toClubId: loanedHost.id,
+        toClubName: loanedHost.name,
+        seasonIndex: ownerGame.season.index,
+        wageShare: 0.75,
+        loanFee: 0,
+        promisedRole: 'first-team',
+        recallAllowed: false,
+        startedRound: 1,
+      }],
+    }
+    const emptyHostTeam = structuredClone(loanedHost.team)
+    emptyHostTeam.players = emptyHostTeam.players.filter(p => p.id !== borrowedPlayer.id)
+    settleSeasonTransferLedger({
+      game: ownerGame,
+      nextSeasonIndex: ownerGame.season.index + 1,
+      aiTeams: [emptyHostTeam],
+      deferMissingLoanOut: true,
+    })
+    expect(ownerGame.transferLedger.activeLoans.some(l => l.id === missingLoanId)).toBe(true)
+    emptyHostTeam.players.push(structuredClone(borrowedPlayer))
+    settleSeasonTransferLedger({
+      game: ownerGame,
+      nextSeasonIndex: ownerGame.season.index + 1,
+      aiTeams: [emptyHostTeam],
+      deferMissingLoanOut: false,
+    })
+    expect(ownerGame.transferLedger.activeLoans.some(l => l.id === missingLoanId)).toBe(false)
+    expect(ownerGame.roster.some(p => p.id === borrowedPlayer.id)).toBe(true)
+    expect(emptyHostTeam.players.some(p => p.id === borrowedPlayer.id)).toBe(false)
   })
 })

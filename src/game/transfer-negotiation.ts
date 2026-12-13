@@ -219,20 +219,25 @@ export function enquireClubTransfer(
   const wantedPositions = aiWantedPositions(team)
   const seasonIdx = game.world?.seasonIndex ?? game.season?.index ?? 1
   const round = game.season?.round ?? 1
+  const isLoanedPlayer = Boolean(player.loan)
   const bosmanEligible = Boolean(
-    round >= BOSMAN_OPEN_ROUND
+    !isLoanedPlayer
+    && round >= BOSMAN_OPEN_ROUND
     && (player.age ?? 24) >= BOSMAN_MIN_AGE
     && player.contract?.expiresSeason !== undefined
     && player.contract.expiresSeason <= seasonIdx,
   )
-  const relClause = player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
+  const relClause = !isLoanedPlayer && player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
     ? player.contract.relegationReleaseClause
     : undefined
-  const activeReleaseClause = relClause ?? player.contract?.releaseClause
+  const activeReleaseClause = isLoanedPlayer ? undefined : (relClause ?? player.contract?.releaseClause)
 
   let stance: ClubEnquiryIntel['stance'] = 'reluctant'
   let stanceLabel = '非主动兜售（高价/互换可谈）'
-  if (terms.asking === null) {
+  if (isLoanedPlayer) {
+    stance = 'not-for-sale'
+    stanceLabel = '租借加盟球员（不可转会/转租）'
+  } else if (terms.asking === null) {
     stance = 'not-for-sale'
     stanceLabel = terms.reasons[0] ?? '球队核心非卖品'
   } else if (terms.fireSale || terms.status === 'fringe' || (terms.requiredPremium ?? 1) <= 0.15) {
@@ -240,7 +245,7 @@ export function enquireClubTransfer(
     stanceLabel = terms.fireSale ? 'FFP 清洗 / 特惠出售中' : '欢迎报价出售'
   }
   const tol = scouted ? 0.05 : 0.15
-  const askingRange: [number, number] | null = terms.asking
+  const askingRange: [number, number] | null = !isLoanedPlayer && terms.asking
     ? [Math.round(terms.asking * (1 - tol) / 1000) * 1000, Math.round(terms.asking * (1 + tol) / 1000) * 1000]
     : null
   const weakestBaseCaByPos: Record<string, number> = {}
@@ -251,7 +256,7 @@ export function enquireClubTransfer(
       weakestBaseCaByPos[pos] = ca
     }
   }
-  const askingWithSwapWaiver = terms.asking === null
+  const askingWithSwapWaiver = isLoanedPlayer || terms.asking === null
     ? null
     : reservationPriceWithSwap(game, team, player, true).asking
   return {
@@ -456,6 +461,7 @@ export function submitClubNegotiationRound(input: {
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player, outgoingPlayerIds: offer.swapPlayerIds })
   if (ffpErr) return fail(ffpErr)
   if (isTsubasaPlayer(player)) return fail('足球小将联动球员不允许出售')
+  if (player.loan) return fail(`${player.name} 当前为租借加盟球员，不可直接谈判转会`)
   if (isRetiringThisSeason(game, player)) return fail(retiringLockReason(player))
 
   const ledger = ensureTransferLedger(game)
@@ -799,6 +805,7 @@ export function startReleaseClauseNegotiation(input: {
   const ffpErr = ffpTransferRestrictionError(game, { incoming: player })
   if (ffpErr) return { ok: false, error: ffpErr }
   if (isRetiringThisSeason(game, player)) return { ok: false, error: retiringLockReason(player) }
+  if (player.loan) return { ok: false, error: `${player.name} 当前为租借加盟球员，不可触发解约金` }
   const round = game.season?.round ?? 1
   const relClause = player.contract?.relegationReleaseClause && round <= 10 && isClubRelegatedInWorld(game, team.id)
     ? player.contract.relegationReleaseClause
@@ -851,6 +858,9 @@ export function startBosmanNegotiation(input: {
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
   if (isRetiringThisSeason(seasonIdx, player)) {
     return { ok: false, error: `${player.name} 已宣布将在本赛季末退役，不可免签预签` }
+  }
+  if (player.loan) {
+    return { ok: false, error: `${player.name} 当前为租借加盟球员，不可免签预签` }
   }
   if (round < BOSMAN_OPEN_ROUND) {
     return { ok: false, error: `博斯曼免签预签将于第 ${BOSMAN_OPEN_ROUND} 轮（半程冬窗）起开放` }

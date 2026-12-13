@@ -2900,7 +2900,7 @@ export function advanceSharedAccountSeason(
   nextWorld: WorldState,
   clubId: string,
   teams: Record<string, AITeam>,
-  options?: { deferWorldHydration?: boolean; deferBoardRoll?: boolean },
+  options?: { deferWorldHydration?: boolean; deferBoardRoll?: boolean; deferMissingLoanOut?: boolean },
 ): void {
   const previousDivision = divisionForClub(oldWorld, clubId)
   const oldPlayerTier = oldWorld.clubs.find((club) => club.id === clubId)?.tier ?? previousDivision.tier
@@ -2958,6 +2958,7 @@ export function advanceSharedAccountSeason(
     aiClubs: game.aiClubs,
     world: personalWorld,
     nextTier: nextPlayerTier,
+    deferMissingLoanOut: options?.deferMissingLoanOut,
   })
   const previousCalendarStart = oldWorld.calendarStartAt ?? oldWorld.seasonStartedAt
   const nextCalendarStart = nextWorld.calendarStartAt ?? nextWorld.seasonStartedAt
