@@ -716,6 +716,7 @@ export function submitPlayerContractStage(input: {
   const signed = untrainedPlayer(player)
   if (team) breakYouthLoyalty(signed)
   delete signed.marketDay
+  delete signed.marketAvailableDay
   delete signed.releasedToMarket
   signed.acquiredMeta = {
     acquiredFee: evaluated?.effectiveValue ?? offerCash,

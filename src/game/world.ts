@@ -817,6 +817,8 @@ export function reconcileWorldStars(input: {
   allowUnloadedClubStars?: boolean
   /** 默认 true；设为 false 时仅同步 AI 队内现役球星归属，不向市场/储备池补回失踪球星。 */
   recoverMissing?: boolean
+  /** 若指定，新增的扩展球星（fm27 / fm_legends）会打上最早可见刷新日，等到下一次 22:30 刷新再按轮换分批挂牌。 */
+  newStarAvailableDay?: number
 }): StarReconcileResult {
   const {
     world,
@@ -827,6 +829,7 @@ export function reconcileWorldStars(input: {
     owners = {},
     allowUnloadedClubStars = false,
     recoverMissing = true,
+    newStarAvailableDay,
   } = input
   const presentKeys = new Set<string>()
   const humanStarIds = new Set<string>()
@@ -901,6 +904,7 @@ export function reconcileWorldStars(input: {
       world.starAges[recovered.id] = recovered.age ?? 24
       if (newMarketStar) {
         // New stars use the regular listing rotation, without replacing existing market players.
+        if (newStarAvailableDay !== undefined) recovered.marketAvailableDay = newStarAvailableDay
         marketPool.push(recovered)
         marketStarCount++
       } else if (marketStarCount < 250) {

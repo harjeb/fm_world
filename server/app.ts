@@ -987,6 +987,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   // Reconcile the real-player registry, including entries added since the save was written.
   sharedWorld.reserveStars ??= []
   const startupOwnerIds = new Set(Object.values(sharedWorld.owners))
+  const startupMarketDay = marketDayOf({ world: sharedWorld.world, createdAt: sharedWorld.startedAt }, now())
+  // 若当日自由市场已经刷新过，新增球星批次顺延到下一个 22:30 刷新日按正常轮换分批上线，避免当天中途突然放量。
+  const newStarAvailableDay = sharedWorld.freeMarketDay === startupMarketDay ? startupMarketDay + 1 : undefined
   const starAudit = reconcileWorldStars({
     world: sharedWorld.world,
     teams: sharedWorld.teams,
@@ -994,6 +997,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     marketPool: sharedWorld.freeStars,
     reserveStars: sharedWorld.reserveStars,
     owners: sharedWorld.owners,
+    ...(newStarAvailableDay !== undefined ? { newStarAvailableDay } : {}),
   })
   if (starAudit.syncedClubStars > 0 || starAudit.recoveredStars > 0) {
     console.info(`全服球星核对完成：同步 AI 球星归属 ${starAudit.syncedClubStars} 人，找回失踪球星 ${starAudit.recoveredStars} 人（当前守恒 ${starAudit.totalPresent}/${starAudit.totalSeeds}）`)
@@ -3116,8 +3120,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   function sharedAvailable(player: Player, t: number, keptIds?: ReadonlySet<string>): boolean {
     const anchor = { world: sharedWorld.world, createdAt: sharedWorld.startedAt }
+    const day = marketDayOf(anchor, t)
+    if (player.marketAvailableDay !== undefined && day < player.marketAvailableDay) return false
     const kept = keptIds ? keptIds.has(player.id) : sharedScoutKeeps(player.id, t)
-    return (player.marketDay === undefined || player.marketDay >= marketDayOf(anchor, t) || kept) &&
+    return (player.marketDay === undefined || player.marketDay >= day || kept) &&
       (kept || isOnMarketToday(anchor, player, t))
   }
 
@@ -3223,11 +3229,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   function offMarketScoutPool(t: number): Player[] {
+    const anchor = { world: sharedWorld.world, createdAt: sharedWorld.startedAt }
+    const day = marketDayOf(anchor, t)
     const keptIds = collectScoutKeptIds(t)
     const auctionIds = new Set(market.auctions.map((item) => item.playerId))
     const pool: Player[] = []
     const seen = new Set<string>()
     for (const candidate of market.pool) {
+      if (candidate.marketAvailableDay !== undefined && day < candidate.marketAvailableDay) continue
       if (seen.has(candidate.id) || onSomeRoster(candidate.id)) continue
       if (auctionIds.has(candidate.id) || sharedAvailable(candidate, t, keptIds)) continue
       seen.add(candidate.id)
@@ -3812,10 +3821,11 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   /** Agent 球探只读取共享名册/自由市场解析目标；费用和报告仍写入账号自己的存档。 */
   function scoutingSnapshot(account: Account): GameState {
     const validClubs = new Set(sharedWorld.world.clubs.map((club) => club.id))
+    const day = marketDayOf({ world: sharedWorld.world, createdAt: sharedWorld.startedAt }, now())
     return {
       ...account.game,
       aiTeams: Object.entries(sharedWorld.teams ?? {}).filter(([id]) => validClubs.has(id)).map(([, team]) => team),
-      freeStars: market.pool,
+      freeStars: market.pool.filter((player) => player.marketAvailableDay === undefined || day >= player.marketAvailableDay),
     }
   }
 

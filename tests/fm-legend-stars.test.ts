@@ -8,7 +8,8 @@ import { FM27_STAR_TRAITS } from '../src/game/data/star-traits-fm27.generated.ts
 import { FM_LEGEND_STAR_TRAITS } from '../src/game/data/star-traits-fm-legends.generated.ts'
 import { starTraitOf } from '../src/game/data/star-traits.ts'
 import { TSUBASA_TRAITS } from '../src/game/data/tsubasa-specials.ts'
-import { starMarketDays } from '../src/game/market-window.ts'
+import { isOnMarketToday, starMarketDays } from '../src/game/market-window.ts'
+import { marketDayOf } from '../src/game/free-market.ts'
 import { createOwnerlessWorld, reconcileWorldStars } from '../src/game/world.ts'
 import { caCeilingOf, caOf } from '../src/game/ca.ts'
 import { DETAILED_POSITIONS } from '../src/game/detailed-positions.ts'
@@ -171,5 +172,38 @@ describe('FMPT Legends star expansion (p701-p1000)', () => {
     expect(input.marketPool.filter(p => p.starKey && legendIds.has(p.starKey))).toHaveLength(299)
     expect(input.marketPool.some(p => p.starKey === reborn.starKey)).toBe(false)
     expect(reconcileWorldStars(input).recoveredStars).toBe(0)
+  })
+
+  it('defers newly injected legends until the next 22:30 refresh when newStarAvailableDay is set', () => {
+    const before2230 = Date.parse('2026-12-13T18:30:00+08:00')
+    const at2230 = Date.parse('2026-12-13T22:30:00+08:00')
+    const setup = createOwnerlessWorld(77, before2230)
+    const legendIds = new Set(legendSeeds().map(s => s.id))
+    const marketPool = setup.freeStars.filter(p => !legendIds.has(p.id))
+    const reserve = setup.reserveStars.slice()
+    const world = setup.world
+    for (const id of legendIds) delete world.starAges[id]
+    const anchor = { world, createdAt: before2230 }
+    const today = marketDayOf(anchor, before2230)
+    const nextRefreshDay = today + 1
+    expect(marketDayOf(anchor, at2230)).toBe(nextRefreshDay)
+
+    const audit = reconcileWorldStars({
+      world,
+      marketPool,
+      reserveStars: reserve,
+      allowUnloadedClubStars: true,
+      newStarAvailableDay: nextRefreshDay,
+    })
+    expect(audit.recoveredStars).toBe(300)
+    const injected = marketPool.filter(p => legendIds.has(p.id))
+    expect(injected).toHaveLength(300)
+    expect(injected.every(p => p.marketAvailableDay === nextRefreshDay)).toBe(true)
+    // 22:30 刷新前：300 名新球星全部不可见
+    expect(injected.filter(p => isOnMarketToday(anchor, p, before2230))).toHaveLength(0)
+    // 到达 22:30 后：按 28 天轮换自动上线首批部分球星（而非全量一次放出）
+    const liveAt2230 = injected.filter(p => isOnMarketToday(anchor, p, at2230))
+    expect(liveAt2230.length).toBeGreaterThan(20)
+    expect(liveAt2230.length).toBeLessThan(100)
   })
 })

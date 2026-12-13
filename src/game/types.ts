@@ -493,6 +493,8 @@ export type Player = {
   unhappy?: { until: number; reason: string }
   /** 自由市场当天补进来的随机球员（第几个游戏日）；第二天没人买就销毁，签下后清掉。 */
   marketDay?: number
+  /** 自由市场最早允许挂牌与球探发现的刷新日编号（freeMarketDayIndex）；未到该刷新日前对玩家和 AI 均不可见，签下后清掉。 */
+  marketAvailableDay?: number
   /** 解约球员持续公开可签，不使用随机球星挂牌日。 */
   releasedToMarket?: true
   /** 本段效力期的动态身价战绩起点（毫秒，排除离队重签前旧比赛）；不设则计入全部可用正式赛。 */

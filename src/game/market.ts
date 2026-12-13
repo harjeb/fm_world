@@ -59,6 +59,7 @@ function arriveWithoutCards(player: Player): void {
   delete player.equippedCardId
   // 自由市场当天补进来的人一旦签下就是正式球员，不会再被销毁。
   delete player.marketDay
+  delete player.marketAvailableDay
   delete player.releasedToMarket
 }
 

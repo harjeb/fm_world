@@ -1879,6 +1879,7 @@ export function aiBidFor(input: AIBidInput): number | null {
 /** 电脑球队把签下的人记进账本，赛季重建时并进名单。 */
 export function recordAISigning(state: AIClubState, player: Player, amount: number): void {
   delete player.marketDay
+  delete player.marketAvailableDay
   delete player.releasedToMarket
   if (state.signings.some((item) => item.id === player.id)) return
   state.economy.balance = Math.max(0, state.economy.balance - amount)

@@ -52,14 +52,17 @@ export const isDailyFiller = (player: Pick<Player, 'marketDay'>): boolean => pla
 
 /** 只判断池内球员的可用性，不会把已离场的球员放回市场。 */
 export function isLocalFreeAgentAvailable(game: GameState, player: Player, now: number): boolean {
+  const day = marketDayOf(game, now)
+  if (player.marketAvailableDay !== undefined && day < player.marketAvailableDay) return false
   const kept = scoutKeepsOnMarket(game, player.id, now)
-  return (player.marketDay === undefined || player.marketDay >= marketDayOf(game, now) || kept) &&
+  return (player.marketDay === undefined || player.marketDay >= day || kept) &&
     (kept || isOnMarketToday(game, player, now))
 }
 
 /** 被签下的人不再是“当天的补充球员”，不会被销毁。 */
 export function keepSignedPlayer(player: Player): void {
   delete player.marketDay
+  delete player.marketAvailableDay
 }
 
 /**
