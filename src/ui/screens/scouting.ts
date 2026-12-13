@@ -31,8 +31,8 @@ import { activeFacilityStage, analyticsBonusExpeditions, analyticsScoutFeeScale,
 import { transferWindowOpen } from '../../game/market.ts'
 import { isMainAttr, mainAttrsFor } from '../../game/scale.ts'
 import { isOnlineMode, serverNow } from '../../online.ts'
-import { game } from '../state.ts'
-import { attrHeat, caHeat, countryLabel, playerPositionBadge, staffAvatar, tag, traitLabel, findAnyPlayer } from '../components.ts'
+import { game, ui } from '../state.ts'
+import { attrHeat, caHeat, countryLabel, icon, playerPositionBadge, staffAvatar, tag, traitLabel, findAnyPlayer } from '../components.ts'
 import { attrLabel, countdownText, esc } from '../format.ts'
 import { starRating } from '../stars.ts'
 import { styleImprintTableTag } from '../style-imprint-view.ts'
@@ -264,18 +264,35 @@ export function renderScoutExpeditionCard(
   const windowInfo = expired
     ? '<span class="muted small">已超过 12 小时查看期</span>'
     : `<span class="muted small">查看与发起首拍剩余 <b data-countdown-end="${exp.expiresAt}">${countdownText(Math.max(0, exp.expiresAt - now))}</b></span>`
-  return `<article class="scout-report scout-expedition-item">
+  return `<article class="scout-report scout-expedition-item" data-key="${esc(exp.id)}">
     <div class="scout-exp-meta">${heading} · 发现 <b>${exp.candidates.length}</b> 名市场外候选 · ${windowInfo}${deleteButton}</div>
     <div class="scout-exp-list">${exp.candidates.map((c) => renderExpeditionCandidate(exp.id, c, expired, pool, refs)).join('')}</div>
   </article>`
 }
 
+const SCOUT_PAGE_SIZE = 5
+
+function scoutPage<T extends { startedAt: number }>(records: readonly T[], kind: 'report' | 'expedition') {
+  const key = kind === 'report' ? 'scoutReportPage' : 'scoutExpeditionPage'
+  const pages = Math.max(1, Math.ceil(records.length / SCOUT_PAGE_SIZE))
+  const page = Math.max(0, Math.min(ui[key], pages - 1))
+  ui[key] = page
+  const start = page * SCOUT_PAGE_SIZE
+  const items = [...records].sort((a, b) => b.startedAt - a.startedAt).slice(start, start + SCOUT_PAGE_SIZE)
+  const pager = pages <= 1 ? '' : `<nav class="pager" aria-label="${kind === 'report' ? '定点球探报告' : '球探外派记录'}翻页">
+    <button class="btn small" data-action="scout-${kind}-page" data-page="${page - 1}" ${page === 0 ? 'disabled' : ''}>${icon('left', 13)}上一页</button>
+    <span class="muted small">${page + 1} / ${pages}</span>
+    <button class="btn small" data-action="scout-${kind}-page" data-page="${page + 1}" ${page === pages - 1 ? 'disabled' : ''}>下一页${icon('right', 13)}</button>
+  </nav>`
+  return { items, pager }
+}
+
 export function renderScoutPanel(): string {
   const now = serverNow()
-  const reports = [...(game.scoutReports ?? [])].sort((a, b) => b.startedAt - a.startedAt)
-  const expeditions = [...(game.scoutExpeditions ?? [])].sort((a, b) => b.startedAt - a.startedAt)
+  const { items: reports, pager: reportPager } = scoutPage(game.scoutReports ?? [], 'report')
+  const { items: expeditions, pager: expeditionPager } = scoutPage(game.scoutExpeditions ?? [], 'expedition')
   const quota = scoutExpeditionQuota(game, now)
-  const hasPendingExp = expeditions.some((exp) => exp.readyAt > now)
+  const hasPendingExp = game.scoutExpeditions?.some((exp) => exp.readyAt > now)
   const eco = economyOf(game)
   const balance = eco.balance
   const labStage = activeFacilityStage(game, 'analytics')
@@ -323,12 +340,16 @@ export function renderScoutPanel(): string {
           hasPendingExp ? '外派进行中…' : quota.remaining <= 0 ? '今日次数已用完' : '派球探外派寻人'
         }</button>
       </div>
+      ${expeditionPager}
       ${expeditions.length ? expeditions.map((exp) => renderScoutExpeditionCard(exp, pool, now, baseReferences)).join('') : '<p class="muted small" style="margin-top:8px">暂无外派记录。选好位置和球探等级即可出发寻找不在市场的潜力目标。</p>'}
+      ${expeditionPager}
     </div>
     <div class="scout-reports-section">
-      <h3>定点球探报告 <small class="muted">${reports.length}/${MAX_SCOUT_REPORTS}</small></h3>
+      <h3>定点球探报告 <small class="muted">${game.scoutReports?.length ?? 0}/${MAX_SCOUT_REPORTS}</small></h3>
       <p class="hint">满额后请删除已完成报告再委托；删除不返费，可能结束该报告的市场暂留。</p>
+      ${reportPager}
       ${reports.length ? reports.map(r => renderScoutReport(r, pool, now, references, baseReferences)).join('') : '<p class="muted">暂无球探报告。</p>'}
+      ${reportPager}
     </div>
   </section>`
 }

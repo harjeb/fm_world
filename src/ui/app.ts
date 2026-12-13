@@ -462,7 +462,11 @@ function go(screen: Screen): void {
   if (screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && isOnlineMode()) {
     void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
-  if (screen === 'transfer' && (ui.transferTab === 'ai' || ui.transferTab === 'radar') && isOnlineMode()) void refreshAITransferMarket()
+  if (screen === 'transfer') {
+    ui.scoutReportPage = 0
+    ui.scoutExpeditionPage = 0
+    if ((ui.transferTab === 'ai' || ui.transferTab === 'radar') && isOnlineMode()) void refreshAITransferMarket()
+  }
   if (screen === 'lineup') {
     ui.lineupDraft = structuredClone(game.lineup)
     ui.autoSubsDraft = structuredClone(game.autoSubs ?? emptyAutoSubs())
@@ -5074,6 +5078,17 @@ document.addEventListener('click', async (event) => {
     case 'card-equip':
       if (playerId) equipFromUI(playerId, actionEl.dataset.card || null)
       break
+    case 'scout-report-page':
+    case 'scout-expedition-page': {
+      const page = Number(actionEl.dataset.page)
+      if (!Number.isInteger(page) || page < 0) break
+      const isReport = action === 'scout-report-page'
+      if (isReport) ui.scoutReportPage = page
+      else ui.scoutExpeditionPage = page
+      render()
+      document.querySelector(isReport ? '.scout-reports-section .pager' : '.scout-expedition-box .pager')?.scrollIntoView({ block: 'start' })
+      break
+    }
     case 'scout-start': {
       const source = actionEl.dataset.source
       const clubId = actionEl.dataset.club
@@ -5105,6 +5120,7 @@ document.addEventListener('click', async (event) => {
           })
           if (!result.ok) throw new Error(result.error ?? '球探委托失败')
         }
+        ui.scoutReportPage = 0
         ui.notice = '球探已出发，报告到期后可在转会页查看。'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '球探委托失败'
@@ -5173,6 +5189,7 @@ document.addEventListener('click', async (event) => {
           })
           if (!result.ok) throw new Error(result.error ?? '球探外派失败')
         }
+        ui.scoutExpeditionPage = 0
         ui.notice = '球探已出发寻人，返回后可在球探中心查看市场外候选人上限报告！'
       } catch (error) {
         ui.notice = error instanceof Error ? error.message : '球探外派失败'

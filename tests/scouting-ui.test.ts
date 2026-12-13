@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
 import { economyOf } from '../src/game/economy.ts'
-import { startScouting, visibleScoutReports } from '../src/game/scouting.ts'
+import { deleteScoutReport, MAX_SCOUT_REPORTS, startScouting, visibleScoutReports } from '../src/game/scouting.ts'
 import { game as originalGame, setGame, ui } from '../src/ui/state.ts'
 import { renderScoutControls, renderScoutPanel, renderScoutReport } from '../src/ui/screens/scouting.ts'
 import { renderDetailOverlay } from '../src/ui/screens/overlays.ts'
@@ -30,6 +30,50 @@ describe('球探 UI', () => {
     expect(club).toContain('data-source="club"'); expect(club).toContain('data-club="team"'); expect(club).toContain('data-scout-level'); expect(club).not.toContain('2级 · 发起')
     expect(renderScoutControls(p.id, 'transfer', 'team')).toContain('data-source="transfer"')
     const panel = renderScoutPanel(); expect(panel).toContain('data-action="scout-refresh"'); expect(panel.indexOf('转会')).toBeLessThan(panel.indexOf('球队'))
+  })
+  it('定点报告按发起时间倒序每页 5 份，保留总数，删空末页后自动回退', () => {
+    const game = createInitialGame(123)
+    economyOf(game).balance = 100000
+    const report = startScouting(game, game.aiTeams[0].players[0], { source: 'club', clubId: 'team' }, 1, 100).report!
+    const times = [1, 9, 5, 3, 8, 2, 10, 7, 4, 11, 6]
+    game.scoutReports = times.map(startedAt => ({ ...report, id: String(startedAt), startedAt }))
+    setGame(game)
+    const ids = (html: string) => [...html.matchAll(/data-report="(\d+)"/g)].map(match => Number(match[1]))
+    const first = renderScoutPanel()
+    expect(ids(first)).toEqual([11, 10, 9, 8, 7])
+    expect(first).toContain(`11/${MAX_SCOUT_REPORTS}`)
+    expect(first).toContain('data-action="scout-report-page" data-page="1"')
+    expect(game.scoutReports.map(item => item.startedAt)).toEqual(times)
+    ui.scoutReportPage = 1
+    expect(ids(renderScoutPanel())).toEqual([6, 5, 4, 3, 2])
+    ui.scoutReportPage = 2
+    const last = renderScoutPanel()
+    expect(ids(last)).toEqual([1])
+    expect(last).toContain('data-page="3" disabled')
+    expect(deleteScoutReport(game, '1', report.readyAt).ok).toBe(true)
+    expect(ids(renderScoutPanel())).toEqual([6, 5, 4, 3, 2])
+    expect(ui.scoutReportPage).toBe(1)
+    game.scoutReports = game.scoutReports.slice(0, 5)
+    expect(renderScoutPanel()).not.toContain('data-action="scout-report-page"')
+    expect(ui.scoutReportPage).toBe(0)
+  })
+  it('外派记录独立分页，查看历史时仍能识别进行中的外派', () => {
+    const game = createInitialGame(123)
+    game.scoutExpeditions = Array.from({ length: 6 }, (_, index) => ({
+      id: `exp-${index}`, startedAt: index, readyAt: index === 5 ? Date.now() + 60000 : 100,
+      position: 'ALL', level: 1, fee: 5000, expiresAt: 200, candidates: [],
+    }))
+    setGame(game)
+    const first = renderScoutPanel()
+    expect(first.match(/scout-expedition-item/g)).toHaveLength(5)
+    expect(first).not.toContain('data-expedition="exp-0"')
+    expect(first).toContain('data-action="scout-expedition-page"')
+    expect(first).not.toContain('data-action="scout-report-page"')
+    ui.scoutExpeditionPage = 1
+    const last = renderScoutPanel()
+    expect(last.match(/scout-expedition-item/g)).toHaveLength(1)
+    expect(last).toContain('data-expedition="exp-0"')
+    expect(last).toMatch(/data-action="scout-expedition-start" disabled>外派进行中/)
   })
   it('球队名单与自由市场详情提供控件且无外队比较入口', () => {
     const game = createInitialGame(123); setGame(game)

@@ -85,6 +85,8 @@ export type UIState = {
   /** 商店「属性突破书」每项当前选中的目标球员 ID（仅界面状态）。 */
   shopBreakthroughPlayerIds: Partial<Record<AttrKey, string>>
   transferTab: TransferTab
+  scoutReportPage: number
+  scoutExpeditionPage: number
   clubSearch: string
   clubPos: PositionFilter
   clubSort: FreeTransferSortKey
@@ -329,6 +331,8 @@ export const ui: UIState = {
   shopYouthPlayerIds: {},
   shopBreakthroughPlayerIds: {},
   transferTab: 'market',
+  scoutReportPage: 0,
+  scoutExpeditionPage: 0,
   clubSearch: '',
   clubPos: 'ALL',
   clubSort: 'ca',
