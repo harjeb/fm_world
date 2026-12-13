@@ -44,6 +44,7 @@ const VALID_PLAN_KEYS = new Set([
   'preMatchStaminaBelow',
   'preMatchReplaceInjured',
   'preMatchPool',
+  'preMatchReserveIds',
   'preMatchPreferBy',
   'preMatchSlotRules',
   'staminaPositions',
@@ -52,7 +53,8 @@ const VALID_PLAN_KEYS = new Set([
   'conditionRules',
   'onInjury',
 ])
-const VALID_PRE_MATCH_POOLS = new Set<string>(['bench', 'squad'])
+const VALID_PRE_MATCH_POOLS = new Set<string>(['bench', 'selected', 'squad'])
+const MAX_PRE_MATCH_RESERVE_IDS = 30
 const VALID_PRE_MATCH_SLOT_RULE_KEYS = new Set<string>(['slotId', 'staminaBelow', 'priority', 'candidateIds', 'allowFallback'])
 const MAX_PRE_MATCH_SLOT_RULES = 11
 const MAX_PRE_MATCH_CANDIDATES = 5
@@ -89,8 +91,15 @@ export function sanitizeAutoSubPlan(roster: Player[], lineup: Lineup, plan: Auto
       return true
     })
   }
+  const rosterIds = new Set(roster.map((p) => p.id))
+  if (next.preMatchReserveIds) {
+    next.preMatchReserveIds = [...new Set(next.preMatchReserveIds.filter((id) => rosterIds.has(id)))].slice(0, MAX_PRE_MATCH_RESERVE_IDS)
+    if (next.preMatchReserveIds.length === 0) {
+      delete next.preMatchReserveIds
+      if (next.preMatchPool === 'selected') delete next.preMatchPool
+    }
+  }
   if (next.preMatchSlotRules) {
-    const rosterIds = new Set(roster.map((p) => p.id))
     const seenSlots = new Set<string>()
     next.preMatchSlotRules = next.preMatchSlotRules
       .filter((r) => {
@@ -234,13 +243,38 @@ export function validateAutoSubPlan(roster: Player[], lineup: Lineup, plan: unkn
         }
       }
     }
+    const rosterIds = new Set(roster.map((x) => x.id))
+    if (p.preMatchReserveIds !== undefined) {
+      validatePreMatchReserveIds(p.preMatchReserveIds, rosterIds, errors)
+    }
     if (p.preMatchSlotRules !== undefined) {
-      validatePreMatchSlotRules(p.preMatchSlotRules, new Set((FORMATIONS[lineup.formationId]?.slots ?? []).map((s) => s.id)), new Set(roster.map((x) => x.id)), errors)
+      validatePreMatchSlotRules(p.preMatchSlotRules, new Set((FORMATIONS[lineup.formationId]?.slots ?? []).map((s) => s.id)), rosterIds, errors)
     }
   } catch {
     errors.push('换人计划或阵容格式错误')
   }
   return errors
+}
+
+function validatePreMatchReserveIds(
+  raw: unknown,
+  rosterIds: ReadonlySet<string> | null,
+  errors: string[],
+): void {
+  if (!Array.isArray(raw)) {
+    errors.push('赛前指定未入选轮换名单必须是数组')
+    return
+  }
+  if (raw.length > MAX_PRE_MATCH_RESERVE_IDS) {
+    errors.push(`赛前指定未入选轮换名单最多 ${MAX_PRE_MATCH_RESERVE_IDS} 人`)
+  }
+  const seen = new Set<string>()
+  for (const id of raw) {
+    if (typeof id !== 'string' || !id) errors.push('赛前指定轮换球员 ID 无效')
+    else if (seen.has(id)) errors.push('赛前指定轮换名单不能包含重复球员')
+    else if (rosterIds && !rosterIds.has(id)) errors.push('赛前指定轮换球员不在当前一线队名单中')
+    else seen.add(id)
+  }
 }
 
 function validatePreMatchSlotRules(
@@ -366,6 +400,9 @@ export function validateLiveAutoSubPlan(team: MatchTeamState, plan: unknown): st
           }
         }
       }
+    }
+    if (p.preMatchReserveIds !== undefined) {
+      validatePreMatchReserveIds(p.preMatchReserveIds, null, errors)
     }
     if (p.preMatchSlotRules !== undefined) {
       validatePreMatchSlotRules(p.preMatchSlotRules, slotIds, null, errors)

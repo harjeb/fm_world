@@ -256,4 +256,65 @@ describe('赛前体能轮换', () => {
     })
     expect(sanitized.preMatchSlotRules).toBeUndefined()
   })
+
+  it('指定未入选 18 人白名单（preMatchPool=selected）：仅勾选人选可顶替疲劳首发并补位低体能替补席，未勾选人选绝不上场', () => {
+    const f = fixture()
+    const [outA, outB] = f.field
+    const posA = f.position(outA.slotId)
+    const posB = f.position(outB.slotId)
+    const starterSet = new Set(f.lineup.starters.map(s => s.playerId))
+    const benchSet = new Set(f.lineup.bench)
+    const reserves = f.roster.filter(p => !starterSet.has(p.id) && !benchSet.has(p.id))
+    expect(reserves.length).toBeGreaterThanOrEqual(3)
+    const [allowed1, allowed2, excluded] = reserves
+
+    // 首发 outA 体能低，替补席 0 号位外场替补低体能；未入选 3 人中 excluded 熟练度最高但未勾选，allowed1/allowed2 已勾选
+    f.byId(outA.playerId).condition = 50
+    f.makeBench(0, posB, 45, 90)
+
+    for (const p of [allowed1, allowed2, excluded]) {
+      p.positions = { GK: 0, CB: 0, W: 0, CM: 0, ST: 0, [posA]: 88, [posB]: 88 }
+      p.detailedPositions = Object.fromEntries(DETAILED_POSITIONS.map(d => [d, p.positions[DETAILED_TO_POSITION[d]]]))
+      p.condition = 96
+    }
+    excluded.positions[posA] = 99
+    excluded.positions[posB] = 99
+    for (const d of DETAILED_POSITIONS) excluded.detailedPositions![d] = excluded.positions[DETAILED_TO_POSITION[d]]
+    allowed1.positions[posA] = 94
+    for (const d of DETAILED_POSITIONS) allowed1.detailedPositions![d] = allowed1.positions[DETAILED_TO_POSITION[d]]
+
+    const planSelected: AutoSubPlan = {
+      ...emptyAutoSubs(),
+      preMatchStaminaBelow: 65,
+      preMatchPool: 'selected',
+      preMatchReserveIds: [allowed1.id, allowed2.id],
+    }
+    expect(validateAutoSubPlan(f.roster, f.lineup, planSelected)).toEqual([])
+    const res = rotatePreMatch(f.roster, f.lineup, planSelected)
+    // 1) 首发由已勾选的 allowed1 顶替，绝不选熟练度 99 但未勾选的 excluded
+    expect(res.changes).toEqual([{ outId: outA.playerId, inId: allowed1.id, slotId: outA.slotId }])
+    // 2) 替补席上的低体能成员由剩下的已勾选 allowed2 自动补位，供赛中自动换人使用；excluded 仍不进 18 人
+    expect(res.benchChanges.some(c => c.inId === allowed2.id)).toBe(true)
+    expect(res.lineup.bench).toContain(allowed2.id)
+    expect(res.lineup.starters.some(s => s.playerId === excluded.id)).toBe(false)
+    expect(res.lineup.bench).not.toContain(excluded.id)
+    expect(new Set([...res.lineup.starters.map(s => s.playerId), ...res.lineup.bench]).size).toBe(res.lineup.starters.length + res.lineup.bench.length)
+
+    // 3) FFP 未注册球员即使在 preMatchReserveIds 中也不会被拉入
+    const eligibleWithoutAllowed1 = new Set(f.roster.filter(p => p.id !== allowed1.id).map(p => p.id))
+    const resFfp = rotatePreMatch(f.roster, f.lineup, planSelected, new Set(), { eligibleIds: eligibleWithoutAllowed1 })
+    expect(resFfp.changes).toEqual([{ outId: outA.playerId, inId: allowed2.id, slotId: outA.slotId }])
+    expect(resFfp.lineup.bench).not.toContain(allowed1.id)
+
+    // 4) 校验与离队清理
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...planSelected, preMatchReserveIds: ['ghost-id'] })).not.toEqual([])
+    expect(validateAutoSubPlan(f.roster, f.lineup, { ...planSelected, preMatchReserveIds: [allowed1.id, allowed1.id] })).not.toEqual([])
+    const sanitizedEmpty = sanitizeAutoSubPlan(
+      f.roster.filter(p => p.id !== allowed1.id && p.id !== allowed2.id),
+      f.lineup,
+      planSelected,
+    )
+    expect(sanitizedEmpty.preMatchReserveIds).toBeUndefined()
+    expect(sanitizedEmpty.preMatchPool).toBeUndefined()
+  })
 })

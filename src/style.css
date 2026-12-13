@@ -2744,6 +2744,41 @@ button.nm-recent:hover { background: var(--raised); }
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 10px; min-width: 0;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
 }
+.pm-reserve-box {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding-top: 6px;
+  border-top: 1px dashed var(--line); min-width: 0;
+}
+.pm-reserve-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.pm-reserve-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.pm-reserve-title b { font-size: 12px; color: var(--text); white-space: nowrap; }
+.pm-reserve-title small { font-size: 11px; color: var(--text-3); line-height: 1.35; }
+.pm-reserve-grid { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.pm-reserve-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 28px; padding: 3px 8px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--panel); color: var(--text-2);
+  font-size: 12px; line-height: 1.2; cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+}
+.pm-reserve-chip:hover:not(:disabled) { border-color: var(--line-2); color: var(--text); }
+.pm-reserve-chip.active {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  color: var(--text);
+}
+.pm-reserve-chip.is-unreg { opacity: .68; border-style: dashed; }
+.pm-reserve-chip:disabled { opacity: .55; cursor: not-allowed; }
+.pm-reserve-pos {
+  font-size: 10.5px; font-weight: 600; padding: 1px 4px; border-radius: 3px;
+  background: var(--panel-2); color: var(--text-3);
+}
+.pm-reserve-chip.active .pm-reserve-pos {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+}
+.pm-reserve-name { font-weight: 500; white-space: nowrap; }
+.pm-reserve-meta { font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
 .pm-slots-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding-top: 4px; border-top: 1px dashed var(--line); min-width: 0; max-width: 100%;

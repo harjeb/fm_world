@@ -2,7 +2,7 @@ import { matchPlayerCa } from './ai-tactics.ts'
 import { PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { slotPositionValue } from './detailed-positions.ts'
-import type { AutoSubPlan, AutoSubPreferBy, Lineup, Player, PreMatchSlotRotationRule } from './types.ts'
+import { POSITIONS, type AutoSubPlan, type AutoSubPreferBy, type Lineup, type Player, type Position, type PreMatchSlotRotationRule } from './types.ts'
 
 export const PRE_MATCH_DEFAULT_PRIORITY = 3
 export const PRE_MATCH_MAX_CANDIDATES = 5
@@ -60,7 +60,9 @@ export type PreMatchRotateOptions = {
 /**
  * 赛前自动轮换：
  * - 支持全局体能阈值、按首发槽位独立体能阈值（或 null 锁定）、槽位抢人优先级（1 最高 – 5 最低）、
- *   每位置 1→N 替补候选顺位、伤病首发自动顶替、替补席/全队大名单可选池与兜底挑人偏好；
+ *   每位置 1→N 替补候选顺位、伤病首发自动顶替、替补席/指定未入选白名单/全队大名单可选池与兜底挑人偏好；
+ * - 启用指定未入选白名单或全队大名单池时，除顶替疲劳/伤病首发外，还会把替补席上的疲劳/伤停成员自动替换为允许轮换的健康未入选球员，
+ *   保障赛中自动换人也能用上新鲜替补；
  * - 未配置新字段时与旧版行为 100% 一致；绝不修改输入参数。
  */
 export function rotatePreMatch(
@@ -69,17 +71,29 @@ export function rotatePreMatch(
   plan: AutoSubPlan | undefined,
   unavailable: ReadonlySet<string> = new Set(),
   options?: PreMatchRotateOptions,
-): { lineup: Lineup; autoSubs: AutoSubPlan | undefined; changes: { outId: string; inId: string; slotId: string }[] } {
+): {
+  lineup: Lineup
+  autoSubs: AutoSubPlan | undefined
+  changes: { outId: string; inId: string; slotId: string }[]
+  benchChanges: { outId: string; inId: string; benchIndex: number }[]
+} {
   const result = structuredClone(lineup)
   const autoSubs = plan === undefined ? undefined : structuredClone(plan)
   const changes: { outId: string; inId: string; slotId: string }[] = []
+  const benchChanges: { outId: string; inId: string; benchIndex: number }[] = []
   if (!hasPreMatchRotation(plan)) {
-    return { lineup: result, autoSubs, changes }
+    return { lineup: result, autoSubs, changes, benchChanges }
   }
 
   const globalThreshold = validPreMatchThreshold(plan?.preMatchStaminaBelow) ? plan!.preMatchStaminaBelow! : null
   const replaceInjured = Boolean(plan?.preMatchReplaceInjured)
-  const useSquadPool = plan?.preMatchPool === 'squad'
+  const poolMode = plan?.preMatchPool ?? 'bench'
+  const selectedReserveSet = poolMode === 'selected' ? new Set(plan?.preMatchReserveIds ?? []) : null
+  const allowReservePlayer = (playerId: string): boolean => {
+    if (poolMode === 'squad') return true
+    if (poolMode === 'selected') return selectedReserveSet!.has(playerId)
+    return false
+  }
   const preferBy: AutoSubPreferBy = plan?.preMatchPreferBy ?? 'proficiency'
   const eligibleIds = options?.eligibleIds
   const ruleBySlot = new Map<string, PreMatchSlotRotationRule>()
@@ -126,6 +140,7 @@ export function rotatePreMatch(
   const occupiedStarters = new Set(result.starters.map((s) => s.playerId))
   const used = new Set<string>()
   const originalBenchSet = new Set(lineup.bench)
+  const benchedStarterThreshold = new Map<string, number | null>()
 
   for (const { starter, index, player, rule, slotThreshold, isInjured } of tasks) {
     const slot = slots.find((s) => s.id === starter.slotId)
@@ -168,9 +183,9 @@ export function rotatePreMatch(
           poolEntries.push({ player: p, order: benchIndex })
         }
       })
-      if (useSquadPool) {
+      if (poolMode === 'squad' || poolMode === 'selected') {
         roster.forEach((p, rosterIndex) => {
-          if (!seen.has(p.id) && !originalBenchSet.has(p.id)) {
+          if (!seen.has(p.id) && !originalBenchSet.has(p.id) && allowReservePlayer(p.id)) {
             seen.add(p.id)
             poolEntries.push({ player: p, order: 1000 + rosterIndex })
           }
@@ -198,8 +213,71 @@ export function rotatePreMatch(
     const benchIdx = result.bench.indexOf(selected.id)
     if (benchIdx >= 0) {
       result.bench[benchIdx] = starter.playerId
+      benchedStarterThreshold.set(starter.playerId, slotThreshold)
     }
     changes.push({ outId: starter.playerId, inId: selected.id, slotId: starter.slotId })
+  }
+
+  // 2. 当开启指定未入选白名单或全队大名单池时，把替补席上的低体能/伤停成员自动补位为健康的可轮换未入选球员，
+  //    保障连续夜场（如 02:00 / 06:00 / 10:00）在赛中自动换人时替补席同样具备充沛体力。
+  if (poolMode === 'squad' || poolMode === 'selected') {
+    const primaryPosOf = (player: Player): Position => {
+      let best: Position = 'CM'
+      let score = -1
+      for (const pos of POSITIONS) {
+        const val = player.positions[pos] ?? 0
+        if (val > score) {
+          score = val
+          best = pos
+        }
+      }
+      return best
+    }
+    const currentBenchSet = new Set(result.bench)
+    for (let benchIndex = 0; benchIndex < result.bench.length; benchIndex++) {
+      const outId = result.bench[benchIndex]
+      const bp = players.get(outId)
+      const threshold = globalThreshold ?? benchedStarterThreshold.get(outId) ?? null
+      const bpUnavailable = !bp || unavailable.has(bp.id)
+      const shouldReplaceUnavailable = bpUnavailable && (replaceInjured || threshold !== null)
+      const shouldReplaceTired = bp != null && threshold !== null && bp.condition < threshold
+      if (!shouldReplaceUnavailable && !shouldReplaceTired) continue
+
+      const needGk = bp ? bp.positions.GK > 0 : false
+      const targetPos: Position = bp ? primaryPosOf(bp) : 'CM'
+      const benchCandidates = roster
+        .map((cand, rosterIndex) => ({ player: cand, order: rosterIndex }))
+        .filter(({ player: cand }) => {
+          if (!allowReservePlayer(cand.id)) return false
+          if (occupiedStarters.has(cand.id) || currentBenchSet.has(cand.id) || used.has(cand.id) || unavailable.has(cand.id)) return false
+          if (eligibleIds && !eligibleIds.has(cand.id)) return false
+          if (needGk ? cand.positions.GK <= 0 : cand.positions.GK > 0) return false
+          if (shouldReplaceUnavailable) {
+            const minHealthyCond = Math.min(threshold ?? 50, 50)
+            return cand.condition >= minHealthyCond
+          }
+          return threshold !== null && cand.condition >= threshold && cand.condition > bp!.condition
+        })
+        .sort((a, b) => {
+          const fitA = Number((a.player.positions[targetPos] ?? 0) >= PLAYABLE_PROFICIENCY)
+          const fitB = Number((b.player.positions[targetPos] ?? 0) >= PLAYABLE_PROFICIENCY)
+          if (fitB !== fitA) return fitB - fitA
+          const profDiff = (b.player.positions[targetPos] ?? 0) - (a.player.positions[targetPos] ?? 0)
+          const condDiff = b.player.condition - a.player.condition
+          const caDiff = matchPlayerCa(b.player) - matchPlayerCa(a.player)
+          if (preferBy === 'ca') return caDiff || profDiff || condDiff || a.order - b.order
+          if (preferBy === 'stamina') return condDiff || profDiff || caDiff || a.order - b.order
+          return profDiff || condDiff || caDiff || a.order - b.order
+        })
+
+      const replacement = benchCandidates[0]?.player
+      if (!replacement) continue
+      currentBenchSet.delete(outId)
+      currentBenchSet.add(replacement.id)
+      used.add(replacement.id)
+      result.bench[benchIndex] = replacement.id
+      benchChanges.push({ outId, inId: replacement.id, benchIndex })
+    }
   }
 
   // 锁定前可能还剔除了停赛球员；即使没有体能轮换，也不能保留本场已失效的规则。
@@ -213,5 +291,5 @@ export function rotatePreMatch(
         && (!rule.inId || bench.has(rule.inId)))
     }
   }
-  return { lineup: result, autoSubs, changes }
+  return { lineup: result, autoSubs, changes, benchChanges }
 }

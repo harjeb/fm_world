@@ -448,7 +448,7 @@ function playersAtFullCondition(players: Player[]): Player[] {
 /** 联赛按开球前已结算的体能轮换；挑战赛本来就是满体能，不需要轮换。 */
 export function preparePlayerMatch(game: GameState, context: MatchContext, now: number): ReturnType<typeof rotatePreMatch> {
   const effectivePlan = game.autoSubs ?? emptyAutoSubs()
-  if (!context.isLeague || !hasPreMatchRotation(effectivePlan)) return { lineup: game.lineup, autoSubs: effectivePlan, changes: [] }
+  if (!context.isLeague || !hasPreMatchRotation(effectivePlan)) return { lineup: game.lineup, autoSubs: effectivePlan, changes: [], benchChanges: [] }
   const unavailable = suspendedPlayerIds(game)
   for (const player of game.roster) if (injuryUntil(game, player, now) !== null) unavailable.add(player.id)
   const seasonIdx = game.world?.seasonIndex ?? game.season.index

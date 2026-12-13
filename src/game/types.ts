@@ -995,7 +995,7 @@ export type Tactics = {
 export type MatchMentality = 'attack' | 'balanced' | 'defend'
 export type AutoSubScoreState = 'any' | 'leading' | 'drawing' | 'trailing' | 'not_leading'
 export type AutoSubPreferBy = 'proficiency' | 'stamina' | 'ca'
-export type PreMatchRotationPool = 'bench' | 'squad'
+export type PreMatchRotationPool = 'bench' | 'selected' | 'squad'
 export type PreMatchSlotRotationRule = {
   /** 对应阵型中的首发槽位 ID（如 gk / lb / lcb / rcb / rb / cm1 / st 等）。 */
   slotId: string
@@ -1025,8 +1025,10 @@ export type AutoSubPlan = {
   preMatchStaminaBelow?: number | null
   /** 赛前轮换是否自动顶替带伤首发（缺省 false 兼容旧档）。 */
   preMatchReplaceInjured?: boolean
-  /** 赛前轮换自动兜底挑人池：'bench' 仅替补席（默认）；'squad' 允许从全队合资格注册大名单挑人。 */
+  /** 赛前轮换自动兜底挑人池：'bench' 仅替补席（默认）；'selected' 替补席 + 指定未入选白名单；'squad' 全队合资格注册大名单。 */
   preMatchPool?: PreMatchRotationPool
+  /** preMatchPool 为 'selected' 时，允许参与低体能/伤停轮换（顶替首发或补入替补席）的未入选大名单球员 ID 列表。 */
+  preMatchReserveIds?: string[]
   /** 赛前轮换兜底挑人排序策略（缺省 'proficiency'）。 */
   preMatchPreferBy?: AutoSubPreferBy
   /** 按首发槽位独立配置的赛前轮换规则（体能阈值/锁定、抢人优先级、1→N 替补候选顺位）。 */

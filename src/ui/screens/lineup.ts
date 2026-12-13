@@ -45,6 +45,7 @@ import { lineupAgeAnalysis } from '../../game/age-profile.ts'
 import { lineupMatchup } from '../../game/lineup-matchup.ts'
 import { emptyAutoSubs, validateAutoSubPlan } from '../../game/match/management.ts'
 import { LINEUP_LOCK_MS, PLAYER_TEAM_ID, lineupLockState, matchdayCountdown, playerFixture, teamName } from '../../game/season.ts'
+import { FFP_START_SEASON, ffpClubContext, resolveRegisteredIds } from '../../game/ffp.ts'
 import { isOnlineMode } from '../../online.ts'
 import { loanBadge, youthBadge } from '../components.ts'
 import {
@@ -617,6 +618,13 @@ function autoSubPanel(draft: Lineup, onlineLock = false): string {
   })
   const starterIds = new Set(draft.starters.map((s) => s.playerId))
   const benchIds = new Set(draft.bench)
+  const now = isOnlineMode() ? serverNow() : Date.now()
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const ffpEligibleIds = seasonIdx >= FFP_START_SEASON
+    && game.roster.length > 25
+    && (game.season.tier === 'champions' || game.season.tier === 'division1')
+    ? new Set(resolveRegisteredIds(game.roster, game.ffp?.registeredIds, draft, ffpClubContext(game)))
+    : null
   const squad = game.roster.map((player) => {
     const slotProf: Record<string, number> = {}
     for (const slot of formation?.slots ?? []) {
@@ -626,17 +634,20 @@ function autoSubPanel(draft: Lineup, onlineLock = false): string {
       playerId: player.id,
       name: player.name,
       position: primaryPosition(player),
+      detailedPos: displayDetailedPosition(player),
       staminaPct: Math.round(player.condition ?? 100),
       ca: Math.round(playerCA(player)),
       inBench: benchIds.has(player.id),
       inStarters: starterIds.has(player.id),
+      injured: injuryUntil(game, player, now) !== null,
+      unregistered: ffpEligibleIds !== null && !ffpEligibleIds.has(player.id),
       slotProf,
     }
   })
   const ruleCount = autoSubs.timed.length + (autoSubs.conditionRules?.length ?? 0) + (autoSubs.preMatchSlotRules?.length ?? 0)
   return panel('自动换人设置', `
     ${renderAutoSubEditor({ scope: 'lineup', plan: autoSubs, formationId: draft.formationId, starters, bench, squad, disabled: onlineLock })}
-    <p class="hint">赛前轮换独立于场内自动换人：联机在赛前 30 分钟锁定阵容，按预计开球体能判断，只有体能低于阈值才轮换（也可开启「伤病首发自动顶替」并按每个位置单独设置体能阈值、抢人优先级与 1→5 替补顺位，选人范围可扩至全队合资格注册名单）。只从健康、未停赛、位置熟练且体力达标的替补中挑选；不消耗场内换人次数，只影响本场，不覆盖保存的阵容。针对指定球员的赛中规则可能因轮换在本场失效。适用于联赛及正式杯赛；挑战赛满体能，不会触发。</p>
+    <p class="hint">赛前轮换独立于场内自动换人：联机在赛前 30 分钟锁定阵容，按预计开球体能判断，只有体能低于阈值才轮换（也可开启「伤病首发自动顶替」、勾选未入选 18 人大名单中允许参与低体能轮换的白名单球员，并按每个位置单独设置体能阈值、抢人优先级与 1→5 替补顺位）。勾选的未入选球员不仅能在首发疲劳/伤停时自动顶替上场，还能自动替换替补席中的低体能或伤停成员，保障连续夜场（如 02:00 / 06:00 / 10:00）在赛中自动换人时同样体力充沛。只从健康、未停赛、位置熟练且体力达标的替补中挑选；不消耗场内换人次数，只影响本场，不覆盖保存的阵容。针对指定球员的赛中规则可能因轮换在本场失效。适用于联赛及正式杯赛；挑战赛满体能，不会触发。</p>
     <p class="hint">修改后请点击顶部「保存阵容」生效；比赛进行中也可在「教练调整」里随时修改本场设置。手动与自动共用 ${MAX_SUBS} 次换人名额，按受伤、定时、条件规则、全局体力顺序处理。受伤与未指定替补的体力规则会先优先挑选该位置熟练度 ≥ 70 且未受伤的替补，无人达标时才退而从其余学过该位置的替补中按所选策略挑选；体力触发还要求替补体力不低于阈值，避免刚换上又立即被换下。红牌停赛 2 场，累计 3 张黄牌停赛 1 场。伤病跟着球员走，换卡不变；恢复前带伤比赛能力下降 30%，不影响精力和培养。</p>
   `, { aside: `<span class="muted small">${ruleCount ? `已配 ${ruleCount} 条规则` : '支持按位置/体力智能换人'}</span>` })
 }
