@@ -2144,7 +2144,7 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       }
       const cup = ensureOfflineClassicCup(game)
       if (!cup) return { ok: false, error: '本赛季未开放经典国家队杯' }
-      return { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now) }
+      return { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now, { clubNameOf: (id) => (id === LOCAL_CLASSIC_COACH ? game.clubName : undefined) }) }
     }
     case 'classic_cup_action': {
       if (game.season.index < CLASSIC_CUP_MIN_SEASON) {
@@ -2152,14 +2152,15 @@ export function applyAgentAction(game: GameState, rawBody: unknown, now = Date.n
       }
       const cup = ensureOfflineClassicCup(game)
       if (!cup) return { ok: false, error: '本赛季未开放经典国家队杯' }
+      const clubNameOf = (id: string) => (id === LOCAL_CLASSIC_COACH ? game.clubName : undefined)
       if (text(body.cupAction || body.subAction) === 'play_round') {
         const played = playDueOfflineClassicRound(game, now)
-        return played.ok ? { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now) } : played
+        return played.ok ? { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now, { clubNameOf }) } : played
       }
       const normalized = normalizeClassicCupActionBody(cup, LOCAL_CLASSIC_COACH, body)
       if (!normalized.payload) return { ok: false, error: normalized.error ?? '经典国家队杯操作无效' }
       const outcome = applyClassicCupAction(cup, LOCAL_CLASSIC_COACH, normalized.payload, now)
-      return outcome.ok ? { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now) } : outcome
+      return outcome.ok ? { ok: true, result: projectClassicCup(cup, LOCAL_CLASSIC_COACH, now, { clubNameOf }) } : outcome
     }
     case 'save_training_book_preset': {
       const id = body.id === undefined || body.id === null ? null : Number(body.id)

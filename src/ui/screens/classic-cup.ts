@@ -35,7 +35,7 @@ import { MATCH_PLAN_LIST, isMatchPlanId } from '../../game/pes/match-plan.ts'
 import type { AITeam, AutoSubPlan, FormationId, Lineup, Player, PreferenceKey, PreferenceLevel, RoleId } from '../../game/types.ts'
 import { classicCupOnline, isOnlineMode, onlineState, serverNow } from '../../online.ts'
 import { game, ui } from '../state.ts'
-import { boardMarkings, boardSpot, bookTitle, distinctKit, pageHead, panel, pick, tag } from '../components.ts'
+import { boardMarkings, boardSpot, bookTitle, distinctKit, icon, pageHead, panel, pick, tag } from '../components.ts'
 import { environmentCompactLabel, environmentTag, environmentTooltip, esc, pitchPositionClass, shortName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
 
@@ -71,7 +71,7 @@ export function classicView(): ClassicCupView | undefined {
   const now = Date.now()
   // After the deadline the UI can show the deterministic draw without playing a fixture.
   closeClassicCupEnrollment(cup, now)
-  return projectClassicCup(cup, LOCAL_CLASSIC_COACH, now)
+  return projectClassicCup(cup, LOCAL_CLASSIC_COACH, now, { clubNameOf: (id) => (id === LOCAL_CLASSIC_COACH ? game.clubName : undefined) })
 }
 
 export async function fetchClassicView(action?: ClassicCupAction): Promise<void> {
@@ -380,7 +380,8 @@ function opponentPanel(view: ClassicCupView): string {
       ? `<tr><td class="num">${player.number}</td><td><b>${esc(player.name)}</b></td><td>${esc(DETAILED_LABEL(position))}</td><td>${esc(ROLES[starter.role]?.label ?? starter.role)}</td><td class="num">${player ? ratingOf(player) : '—'}</td></tr>`
       : ''
   }).join('')
-  return panel('下轮对手 · 公开情报', `<div class="classic-opponent-head"><span class="classic-kit large" style="background:${def.color};border-color:${def.accent}"></span><div><h3>${esc(def.name)} · ${esc(lineup.formationId)}</h3><p>${esc(def.blurb)}</p><p class="muted small">战术风格：${esc(styleName(lineup.tacticalStyle ?? def.style))} · 比赛计划：${esc(planName(lineup.matchPlan))} · 首发平均 ${Math.round(average(lineup.starters.flatMap(starter => { const player = players.get(starter.playerId); return player ? [ratingOf(player)] : [] })))}</p></div></div>
+  const oppTeam = view.teams.find(item => item.id === view.opponent!.id)
+  return panel('下轮对手 · 公开情报', `<div class="classic-opponent-head"><span class="classic-kit large" style="background:${def.color};border-color:${def.accent}"></span><div><h3>${esc(def.name)}${oppTeam ? renderClassicHumanMark(oppTeam) : ''} · ${esc(lineup.formationId)}</h3><p>${esc(def.blurb)}</p><p class="muted small">战术风格：${esc(styleName(lineup.tacticalStyle ?? def.style))} · 比赛计划：${esc(planName(lineup.matchPlan))} · 首发平均 ${Math.round(average(lineup.starters.flatMap(starter => { const player = players.get(starter.playerId); return player ? [ratingOf(player)] : [] })))}</p></div></div>
     <div class="table-scroll"><table class="dt"><thead><tr><th class="num">#</th><th>姓名</th><th>细分位置</th><th>职责</th><th class="num">评分</th></tr></thead><tbody>${rows}</tbody></table></div>
     <p class="hint flat">对手名单为本轮锁定时的公开阵容；只公开国家队模板、阵型、职责和首发，不公开球员体能或伤病。</p>`)
 }
@@ -391,21 +392,29 @@ function fixtureButton(view: ClassicCupView, fixture: ClassicFixture): string {
   return `<button class="btn small ghost" data-action="open-review" data-record="${esc(fixture.matchId)}">战报 / 2D 回放</button>`
 }
 
-function teamLabel(view: ClassicCupView, id: string): string {
+function renderClassicHumanMark(team: ClassicCupView['teams'][number]): string {
+  if (team.ai) return ''
+  const country = NATIONAL_TEMPLATES[team.templateId].name
+  const club = team.clubName?.trim() || '世界球队'
+  return `<span class="human-mark classic-human-mark" ${tipAttrs(`${country} · 真实玩家`, `世界球队：${club}`, { tone: 'good' })}>${icon('user', 12)}</span>`
+}
+
+function renderTeamLabel(view: ClassicCupView, id: string): string {
   const team = view.teams.find(item => item.id === id)
-  if (!team) return id
-  return `${NATIONAL_TEMPLATES[team.templateId].name}${team.id === view.own?.entry.id ? '（你）' : ''}`
+  if (!team) return `<span class="classic-team-text">${esc(id)}</span>`
+  const name = `${NATIONAL_TEMPLATES[team.templateId].name}${team.id === view.own?.entry.id ? '（你）' : ''}`
+  return `<span class="classic-team-label"><span class="classic-team-text">${esc(name)}</span>${renderClassicHumanMark(team)}</span>`
 }
 
 function bracketCard(view: ClassicCupView, fixture: ClassicFixture | undefined, placeholderHome: string, placeholderAway: string, round: number): string {
-  const home = fixture ? teamLabel(view, fixture.homeId) : placeholderHome
-  const away = fixture ? teamLabel(view, fixture.awayId) : placeholderAway
+  const home = fixture ? renderTeamLabel(view, fixture.homeId) : `<span class="classic-team-text">${esc(placeholderHome)}</span>`
+  const away = fixture ? renderTeamLabel(view, fixture.awayId) : `<span class="classic-team-text">${esc(placeholderAway)}</span>`
   const played = !!fixture?.score
   const homeWin = played && fixture?.winnerId === fixture.homeId
   const awayWin = played && fixture?.winnerId === fixture.awayId
   return `<div class="classic-bracket-match${played ? ' played' : ''}">
-    <div class="classic-bracket-team${homeWin ? ' winner' : ''}"><span>${esc(home)}</span><b>${fixture?.score ? fixture.score.home : '—'}</b></div>
-    <div class="classic-bracket-team${awayWin ? ' winner' : ''}"><span>${esc(away)}</span><b>${fixture?.score ? fixture.score.away : '—'}</b></div>
+    <div class="classic-bracket-team${homeWin ? ' winner' : ''}"><span class="classic-bracket-name">${home}</span><b>${fixture?.score ? fixture.score.home : '—'}</b></div>
+    <div class="classic-bracket-team${awayWin ? ' winner' : ''}"><span class="classic-bracket-name">${away}</span><b>${fixture?.score ? fixture.score.away : '—'}</b></div>
     <div class="classic-bracket-meta"><span>${esc(CLASSIC_ROUNDS[round - 1])}${fixture?.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}${view.environments?.[round - 1] ? ` · ${esc(environmentCompactLabel(view.environments[round - 1]))}` : ''}</span>${fixture ? fixtureButton(view, fixture) : ''}</div>
   </div>`
 }
@@ -493,14 +502,14 @@ function rewardsPanel(view: ClassicCupView): string {
 
 function standingsPanel(view: ClassicCupView): string {
   if (!view.standings.length) return ''
-  return panel('A–H 组积分榜', `<div class="grid two pad">${view.standings.map(({ group, rows }) => `<div><h3>${group} 组</h3><table class="dt"><thead><tr><th>队伍</th><th class="num">场</th><th class="num">胜</th><th class="num">平</th><th class="num">负</th><th class="num">进</th><th class="num">失</th><th class="num">净</th><th class="num">分</th></tr></thead><tbody>${rows.map(row => `<tr class="${isOwn(view, row.teamId) ? 'me' : ''}"><td>${esc(teamLabel(view, row.teamId))}</td><td class="num">${row.played}</td><td class="num">${row.won}</td><td class="num">${row.drawn}</td><td class="num">${row.lost}</td><td class="num">${row.gf}</td><td class="num">${row.ga}</td><td class="num">${row.gf - row.ga}</td><td class="num strong">${row.points}</td></tr>`).join('')}</tbody></table></div>`).join('')}</div>`)
+  return panel('A–H 组积分榜', `<div class="grid two pad">${view.standings.map(({ group, rows }) => `<div><h3>${group} 组</h3><table class="dt"><thead><tr><th>队伍</th><th class="num">场</th><th class="num">胜</th><th class="num">平</th><th class="num">负</th><th class="num">进</th><th class="num">失</th><th class="num">净</th><th class="num">分</th></tr></thead><tbody>${rows.map(row => `<tr class="${isOwn(view, row.teamId) ? 'me' : ''}"><td>${renderTeamLabel(view, row.teamId)}</td><td class="num">${row.played}</td><td class="num">${row.won}</td><td class="num">${row.drawn}</td><td class="num">${row.lost}</td><td class="num">${row.gf}</td><td class="num">${row.ga}</td><td class="num">${row.gf - row.ga}</td><td class="num strong">${row.points}</td></tr>`).join('')}</tbody></table></div>`).join('')}</div>`)
 }
 
 function fixturesPanel(view: ClassicCupView): string {
   const table = view.table
   if (!table) return ''
   const rounds = [1, 2, 3, 4, 5, 6, 7].map(round => ({ round, fixtures: table.fixtures.filter(fixture => fixture.round === round) })).filter(item => item.fixtures.length)
-  return panel('本轮与历史对阵', `<div class="classic-fixture-rounds">${rounds.map(({ round, fixtures }) => `<section class="classic-fixture-round"><h4>${esc(CLASSIC_ROUNDS[round - 1])}</h4>${view.environments?.[round - 1] ? `<div class="muted small" title="${esc(environmentTooltip(view.environments[round - 1]))}">${esc(environmentCompactLabel(view.environments[round - 1]))}</div>` : ''}${fixtures.map(fixture => `<div class="row-line classic-fixture${isOwn(view, fixture.homeId) || isOwn(view, fixture.awayId) ? ' mine' : ''}"><span>${esc(teamLabel(view, fixture.homeId))} <b>${fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'vs'}</b> ${esc(teamLabel(view, fixture.awayId))}${fixture.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}</span>${fixtureButton(view, fixture)}</div>`).join('')}</section>`).join('')}</div>`, { flush: true })
+  return panel('本轮与历史对阵', `<div class="classic-fixture-rounds">${rounds.map(({ round, fixtures }) => `<section class="classic-fixture-round"><h4>${esc(CLASSIC_ROUNDS[round - 1])}</h4>${view.environments?.[round - 1] ? `<div class="muted small" title="${esc(environmentTooltip(view.environments[round - 1]))}">${esc(environmentCompactLabel(view.environments[round - 1]))}</div>` : ''}${fixtures.map(fixture => `<div class="row-line classic-fixture${isOwn(view, fixture.homeId) || isOwn(view, fixture.awayId) ? ' mine' : ''}"><span class="classic-fixture-match">${fixture.group ? `<small class="muted classic-fixture-group">${esc(fixture.group)}组</small>` : ''}${renderTeamLabel(view, fixture.homeId)} <b>${fixture.score ? `${fixture.score.home}:${fixture.score.away}` : 'vs'}</b> ${renderTeamLabel(view, fixture.awayId)}${fixture.shootout ? ` · 点球 ${fixture.shootout.home}:${fixture.shootout.away}` : ''}</span>${fixtureButton(view, fixture)}</div>`).join('')}</section>`).join('')}</div>`, { flush: true })
 }
 
 /* ---------- 页面 ---------- */
@@ -516,24 +525,36 @@ export function renderClassicCup(): string {
   const table = view.table
   const own = view.own?.entry
   const active = game.activeMatch?.context.cupId === CLASSIC_CUP_ID
-  const next = table?.fixtures.find(fixture => !fixture.score && (fixture.homeId === own?.id || fixture.awayId === own?.id))
+  const next = own ? table?.fixtures.find(fixture => !fixture.score && (fixture.homeId === own.id || fixture.awayId === own.id)) : undefined
   const due = next && now >= view.kickoffs[next.round - 1]
   const register = view.canEnroll
     ? `<div class="pad"><p class="hint">报名截止前可重复换队；换队会以新国家队的默认首发和战术重置活动阵型。同一国家队可被多名玩家同时选择，各自独立。</p><div class="classic-preview-wrap">${previewPanel(view)}</div></div>`
-    : `<div class="pad"><p class="hint">${own ? '报名已锁定，以下为赛前预览与公开名单。' : '本期报名未开放或已截止。'} ${own ? '' : '仍可查看 8 支国家队的固定名单。'}</p>${previewPanel(view)}</div>`
+    : `<div class="pad"><p class="hint">${own ? '报名已锁定，以下为赛前预览与公开名单。' : table ? '本期报名已截止；未报名仍可查看上方公开赛程、积分榜与以下 8 支国家队固定名单。' : '本期报名未开放或已截止，仍可查看 8 支国家队的固定名单。'}</p>${previewPanel(view)}</div>`
+  const schedulePanel = panel('七轮开球时间 · 全部 :30 档', `<div class="rows">${view.kickoffs.map((time, i) => `<div class="row-line"><b>${CLASSIC_ROUNDS[i]}</b><span>${date(time)}</span>${view.environments?.[i] ? environmentTag(view.environments[i]) : ''}</div>`).join('')}</div>`, { flush: true })
+  const registerPanel = panel('选队报名 · 8 选 1', register)
+  const drawClosed = !view.canEnroll && !!table
   return `${head}<div class="toolbar classic-toolbar"><b>报名至 ${date(view.enrollmentCloses)}（北京时间） · ${view.registered} 名报名</b>
     ${online ? '<button class="btn" data-action="classic-cup-refresh">刷新赛程</button>' : ''}
     ${online && (active || due) ? '<button class="btn primary" data-action="classic-cup-live">查看 2D 直播</button>' : ''}
     ${!online && due && !own?.finish ? `<button class="btn primary" data-action="classic-cup-settle"${ui.completing ? ' disabled' : ''}>${ui.completing ? '正在模拟本轮…' : '结算到期比赛'}</button>` : ''}
+    ${!own && table ? tag('未报名 · 观赛赛程', 'dim') : ''}
     ${own?.finish ? tag(`本季 ${CLASSIC_FINISH[own.finish]}`, finishTone(own.finish)) : ''}</div>
     ${lineupEditor(view)}
-    ${panel('选队报名 · 8 选 1', register)}
-    ${rewardsPanel(view)}
-    ${opponentPanel(view)}
-    ${panel('七轮开球时间 · 全部 :30 档', `<div class="rows">${view.kickoffs.map((time, i) => `<div class="row-line"><b>${CLASSIC_ROUNDS[i]}</b><span>${date(time)}</span>${view.environments?.[i] ? environmentTag(view.environments[i]) : ''}</div>`).join('')}</div>`, { flush: true })}
-    ${bracketPanel(view)}
-    ${standingsPanel(view)}
-    ${fixturesPanel(view)}`
+    ${drawClosed
+      ? `${opponentPanel(view)}
+        ${fixturesPanel(view)}
+        ${standingsPanel(view)}
+        ${bracketPanel(view)}
+        ${schedulePanel}
+        ${rewardsPanel(view)}
+        ${registerPanel}`
+      : `${registerPanel}
+        ${rewardsPanel(view)}
+        ${opponentPanel(view)}
+        ${schedulePanel}
+        ${bracketPanel(view)}
+        ${standingsPanel(view)}
+        ${fixturesPanel(view)}`}`
 }
 
 export function classicEnrollAction(templateId: NationalTemplateId): ClassicCupAction {

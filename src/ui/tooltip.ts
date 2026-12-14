@@ -262,6 +262,10 @@ function place(el: HTMLElement, tip: HTMLDivElement): void {
 
 function show(el: HTMLElement): void {
   if (!box) return
+  if (timer !== null) {
+    window.clearTimeout(timer)
+    timer = null
+  }
   anchor = el
   box.classList.toggle('tooltip-details', el.hasAttribute('data-tip-details'))
   renderTooltipContent(el, box)
@@ -308,6 +312,7 @@ export function installTooltips(): void {
   document.body.appendChild(box)
 
   document.addEventListener('pointerdown', (event) => { lastPointer = event.pointerType }, true)
+  document.addEventListener('touchstart', () => { lastPointer = 'touch' }, { capture: true, passive: true })
   document.addEventListener('mouseover', (event) => {
     if (lastPointer === 'touch') return
     const el = tipTarget(event.target)

@@ -533,10 +533,44 @@
   justify-content: space-between;
   gap: 4px;
 }
-.classic-bracket-team span {
+.classic-bracket-team > .classic-bracket-name {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+.classic-team-label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.classic-team-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.classic-human-mark {
+  cursor: pointer;
+  padding: 2px 3px;
+  margin: -2px -1px -2px 2px;
+  border-radius: 4px;
+  touch-action: manipulation;
+}
+.classic-human-mark:hover,
+.classic-human-mark:focus-visible {
+  background: rgba(56, 198, 126, 0.16);
+  outline: none;
+}
+.classic-fixture-match {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.classic-fixture-group {
+  min-width: 24px;
 }
 .classic-bracket-team b {
   font-family: var(--font-num);

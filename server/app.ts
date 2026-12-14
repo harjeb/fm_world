@@ -1803,6 +1803,19 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return sharedWorld.classicCup
   }
 
+  function projectClassicCupFor(cup: ReturnType<typeof createClassicCup>, coachId: string) {
+    const clubNameByCoach = new Map<string, string>()
+    const clubById = new Map(sharedWorld.world.clubs.map(club => [club.id, club]))
+    for (const [clubId, ownerId] of Object.entries(sharedWorld.owners)) {
+      const name = clubById.get(clubId)?.name
+      if (ownerId && name) clubNameByCoach.set(ownerId, name)
+    }
+    for (const acc of db.accounts) {
+      if (!clubNameByCoach.has(acc.id) && acc.game?.clubName) clubNameByCoach.set(acc.id, acc.game.clubName)
+    }
+    return projectClassicCup(cup, coachId, now(), { clubNameOf: (id) => clubNameByCoach.get(id) })
+  }
+
   function persistClassicCup(): void {
     persistWorld({ world: false, teams: false, matchBook: false, incremental: true, parts: ['meta'], immediate: true })
   }
@@ -6542,7 +6555,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             await sendJson(400, { ok: false, error: '本赛季未开放经典国家队杯', revision: agentAccount.revision, game: agentState() }, true)
             return
           }
-          await sendJson(200, { ok: true, result: projectClassicCup(cup, agentAccount.id, now()), revision: agentAccount.revision, game: agentState() }, true)
+          await sendJson(200, { ok: true, result: projectClassicCupFor(cup, agentAccount.id), revision: agentAccount.revision, game: agentState() }, true)
           return
         }
         if (body.action === 'classic_cup_action') {
@@ -6566,7 +6579,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
             return
           }
           persistClassicCup()
-          await sendJson(200, { ok: true, result: projectClassicCup(cup, agentAccount.id, now()), revision: agentAccount.revision, game: agentState() }, true)
+          await sendJson(200, { ok: true, result: projectClassicCupFor(cup, agentAccount.id), revision: agentAccount.revision, game: agentState() }, true)
           return
         }
         if (body.action === 'get_chat') {
@@ -8230,7 +8243,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         persistClassicCup()
       } else if (req.method !== 'GET') return json(res, 405, { error: '不支持此操作' })
       advanceAccount(account)
-      await sendJson(200, { cup: projectClassicCup(cup, account.id, now()), serverTime: now() }, true)
+      await sendJson(200, { cup: projectClassicCupFor(cup, account.id), serverTime: now() }, true)
       return
     }
 
