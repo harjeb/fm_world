@@ -3,6 +3,7 @@ import { recordTransfer } from './transfer-news.ts'
 import { caCeilingOf, caOf } from './ca.ts'
 import { STAGES_PER_LEVEL, TIER_ROUND_INCOME, facilityLevel, facilityUpgradeCost, fanCapForSeason, isFacilityAvailable, payWageBill, projectedRoundIncome } from './economy.ts'
 import {
+  AI_FFP_ZERO_PAYROLL_CA,
   FFP_CHAMPIONS_TIER2_MAX,
   FFP_SOFT_CAP,
   FFP_START_SEASON,
@@ -796,7 +797,37 @@ export function evaluateAICeilingGoal(
   }
 }
 
-/** S5+ 按 FFP 预算目标对 AI 非核心/超帽替补降配白卡（保留 state.cards 成品卡不销毁）。 */
+/**
+ * 在 baseAttrs（t=0）与当前 attrs（t=1）之间按二分插值将属性平滑降配到不超过 targetCa，
+ * 保留球员原有属性轮廓与技能，避免控帽时一刀切砍成 200+ 白板。
+ */
+function scaleAttrsToTargetCa(
+  attrs: Attributes,
+  baseAttrs: Attributes,
+  isGk: boolean,
+  targetCa: number,
+): Attributes {
+  if (caOf(attrs, isGk) <= targetCa + 0.5) return attrs
+  if (targetCa <= caOf(baseAttrs, isGk) + 0.5) return { ...baseAttrs }
+  let lo = 0
+  let hi = 1
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) * 0.5
+    const probe = { ...attrs }
+    for (const key of ALL_ATTRIBUTES) {
+      probe[key] = baseAttrs[key] + (attrs[key] - baseAttrs[key]) * mid
+    }
+    if (caOf(probe, isGk) <= targetCa) lo = mid
+    else hi = mid
+  }
+  const out = { ...attrs }
+  for (const key of ALL_ATTRIBUTES) {
+    out[key] = baseAttrs[key] + (attrs[key] - baseAttrs[key]) * lo
+  }
+  return out
+}
+
+/** S5+ 按 FFP 预算目标对 AI 非核心/超帽替补做分级柔降配卡（1500→1200 CA，保留 state.cards 成品卡与技能不销毁）。 */
 export function applyAIFfpCardBudget(
   state: AIClubState,
   club: Pick<WorldClub, 'id' | 'tier'>,
@@ -822,13 +853,22 @@ export function applyAIFfpCardBudget(
   })
   let changed = false
   for (const player of players) {
-    if (plan.get(player.id) !== 'base') continue
+    const decision = plan.get(player.id)
+    if (!decision || decision === 'keep') continue
     const baseAttrs = player.baseAttrs ?? player.attrs
     const gk = player.positions.GK > 0
-    if (caOf(player.attrs, gk) > caOf(baseAttrs, gk) + 1) {
-      player.attrs = { ...baseAttrs }
-      if (player.baseSkills) player.skills = [...player.baseSkills]
-      if (player.baseSkillTiers) player.skillTiers = { ...player.baseSkillTiers }
+    if (decision === 'base') {
+      if (caOf(player.attrs, gk) > caOf(baseAttrs, gk) + 1) {
+        player.attrs = { ...baseAttrs }
+        if (player.baseSkills) player.skills = [...player.baseSkills]
+        if (player.baseSkillTiers) player.skillTiers = { ...player.baseSkillTiers }
+        changed = true
+      }
+      continue
+    }
+    const targetCa = Math.max(caOf(baseAttrs, gk), decision.targetCa)
+    if (caOf(player.attrs, gk) > targetCa + 0.5) {
+      player.attrs = scaleAttrsToTargetCa(player.attrs, baseAttrs, gk, targetCa)
       changed = true
     }
   }
@@ -843,6 +883,48 @@ export function applyAIFfpCardBudget(
     lineup: team.lineup,
   })
   return { changed, evaluation }
+}
+
+/**
+ * 幂等修复存量被旧版 FFP 控帽砍回白卡（<1200 CA）但仓库里仍有 ≥1200 成品卡的 AI 俱乐部：
+ * 先恢复全部成品卡并按真实战力重排首发（解放被锁死在板凳上的高卡球星），再按分级柔降重新控帽。
+ */
+export function reconcileAIFfpCardBudgets(
+  world: Pick<WorldState, 'clubs' | 'seasonIndex'>,
+  teams: Record<string, AITeam> | undefined,
+  aiClubs: Record<string, AIClubState> | undefined,
+  owners: Readonly<Record<string, string>> = {},
+  roundIndex = 1,
+): string[] {
+  if (!teams || !aiClubs || world.seasonIndex < FFP_START_SEASON) return []
+  const healed: string[] = []
+  for (const club of world.clubs) {
+    if (club.isPlayer || owners[club.id] || !isFfpActive(world.seasonIndex, club.tier)) continue
+    const state = aiClubs[club.id]
+    const team = teams[club.id]
+    if (!state || !team?.players?.length) continue
+    const byOwner = new Map<string, number>()
+    const legacyBySlot = new Map<string, number>()
+    for (const [slotKey, card] of Object.entries(state.cards)) {
+      if (!card) continue
+      if (card.owner === undefined) {
+        legacyBySlot.set(slotKey, card.rating)
+        continue
+      }
+      byOwner.set(card.owner, Math.max(byOwner.get(card.owner) ?? 0, card.rating))
+    }
+    const hasWhiteCardedHighCard = team.players.some((player, slot) => {
+      const savedRating = byOwner.get(ownerOf(player)) ?? legacyBySlot.get(String(slot)) ?? 0
+      return savedRating >= AI_FFP_ZERO_PAYROLL_CA && playerCa(player) < AI_FFP_ZERO_PAYROLL_CA - 10
+    })
+    if (!hasWhiteCardedHighCard) continue
+    equipAICards(state, team.players, club.id)
+    refreshAILineup(team)
+    applyAIFfpCardBudget(state, club, team, world.seasonIndex, Math.max(1, roundIndex))
+    refreshAILineup(team)
+    healed.push(club.id)
+  }
+  return healed
 }
 
 /** 只处理一个槽位（练完一张卡后用，不必把整个名单再过一遍）。 */
@@ -1289,8 +1371,9 @@ export function advanceAIClub(
   grantAISeasonShopBooks(state, club, worldSeed, seasonIndex)
   const profile = TIER_PROFILE[club.tier] ?? TIER_PROFILE.division2
   const players = team?.players
-  // 练出来的卡装到球员身上后，首发要跟着重排：评分更高的人才会把原来的主力换下来。
+  // 练出来的卡装到球员身上后，先按完整成品卡重排首发再做 FFP 控帽，避免更强的替补高卡被旧首发名单永久锁死在板凳上。
   let equipped = !!players?.length && applyToTeam && equipAICards(state, players, club.id)
+  if (equipped && team) refreshAILineup(team)
 
   const grossPerRound = projectedRoundIncome(state.economy, club.tier)
   const wagePerRound = seasonIndex > 1 && applyToTeam && players?.length ? rosterWageBill(players) : 0

@@ -89,7 +89,7 @@ import { bestElevenRating, lineupRating } from '../src/game/club-rating.ts'
 import { runAIAuctionMarket } from '../src/game/ai-auction-market.ts'
 import { aiAuctionCommitments, aiAuctionCommitmentId, aiOfferCommitments, type AITransferCommitment } from '../src/game/ai-transfer-commitments.ts'
 import { grantAllAISeasonYouth } from '../src/game/ai-academy.ts'
-import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, primaryPosition, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
+import { AI_SQUAD_LIMIT, advanceAIClub, aiTierProfile, catchUpExpansionAIClub, recoverWipedAITeamCards, reconcileAIClubCeilingBreak, reconcileAIFfpCardBudgets, releaseDepthSurplus, backfillAICardSkills, backfillAITierIncome, createAIClub, grantAllAISeasonShopBooks, isRealStar, primaryPosition, recordAISigning, registerAIStar, seedAIClubs } from '../src/game/ai-club.ts'
 import { agentView, applyAgentAction, normalizeClassicCupActionBody, playerView, type AgentOptions } from './agent.ts'
 import { clubNameError, clubNameKey, normalizeClubName } from '../src/game/club-name.ts'
 import { ensureUniqueShirtNumbers, preserveShirtNumbers, setShirtNumbers } from '../src/game/shirt-numbers.ts'
@@ -964,6 +964,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
     sharedWorld.aiRolloverRecoveryVersion = 2
     recoveredAITeams = true
+  }
+  const healedFfpAIClubs = reconcileAIFfpCardBudgets(
+    sharedWorld.world,
+    sharedWorld.teams,
+    sharedWorld.aiClubs,
+    sharedWorld.owners,
+    Math.max(1, sharedWorld.aiRound ?? 1),
+  )
+  if (healedFfpAIClubs.length > 0) {
+    for (const clubId of healedFfpAIClubs) {
+      const club = sharedWorld.world.clubs.find((item) => item.id === clubId)
+      const team = sharedWorld.teams?.[clubId]
+      if (club && team) syncClubLiveTactics(club, team)
+    }
+    recoveredAITeams = true
+    console.info(`AI FFP 分级柔降配卡自愈完成：恢复 ${healedFfpAIClubs.length} 支存量白卡替补 AI 球队（${healedFfpAIClubs.join(', ')}）`)
   }
   let grantedStartupAcademyYouth = false
   // S4 上线时若共享世界已经进入该季，只给尚未提拔的无主球队补发。

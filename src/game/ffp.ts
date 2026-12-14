@@ -1597,9 +1597,18 @@ export function aiFfpBudgetCap(tier: TierId, liveBalance: number, ffp?: Pick<Ffp
   return Math.max(softCap, ffp.seasonTargetCap)
 }
 
+export type AIFfpCardTarget = 'keep' | 'base' | { targetCa: number }
+
+/** AI FFP 控帽时的分级柔降目标：优先保住替补 1500 CA 轮换战力，极端紧缩最多降到 1200 CA（caPayroll=0，与白卡计帽完全一致）。 */
+export const AI_FFP_SOFT_TRIM_CA = 1500
+export const AI_FFP_ZERO_PAYROLL_CA = 1200
+const AI_FFP_STARTER_TRIM_STEPS = [1650, 1600, 1550, AI_FFP_SOFT_TRIM_CA, AI_FFP_ZERO_PAYROLL_CA] as const
+
 /**
  * 为 AI 俱乐部计算按 FFP 预算裁剪后的可装备属性（不销毁 `state.cards` 里的最强成品卡）：
- * - 核心与忠臣青训优先保留高卡；非忠臣替补/轮换在超帽时自动退回原始 CA 或控卡线。
+ * - 优先裁剪预备队 → 替补席 → 仅在仍超帽时温和下调主力；忠臣青训始终排在同位置之后；
+ * - 裁剪采用 1500 CA（低计帽 3,000）→ 1200 CA（零战力附加帽，与白卡计帽完全等价）分级柔降，
+ *   绝不把高卡球员一刀切砍回 200+ 白板，保障体能轮换与替补登场战力。
  */
 export function selectAIFfpCardPlan(input: {
   players: Player[]
@@ -1611,9 +1620,9 @@ export function selectAIFfpCardPlan(input: {
   balance: number
   lineup?: Pick<Lineup, 'starters' | 'bench'>
   ffp?: FfpState
-}): Map<string, 'keep' | 'base'> {
+}): Map<string, AIFfpCardTarget> {
   const { players, clubId, tier, seasonIndex, round, balance, lineup, ffp } = input
-  const plan = new Map<string, 'keep' | 'base'>()
+  const plan = new Map<string, AIFfpCardTarget>()
   if (!isFfpActive(seasonIndex, tier)) {
     for (const p of players) plan.set(p.id, 'keep')
     return plan
@@ -1633,33 +1642,101 @@ export function selectAIFfpCardPlan(input: {
   if (evalCur.totalCapHit <= budgetCap) return plan
 
   const starterIds = new Set(lineup?.starters.map(s => s.playerId) ?? [])
+  const benchIds = new Set(lineup?.bench ?? [])
   const byId = new Map(evalCur.players.map(item => [item.playerId, item]))
-  // 优先级低（替补 -> 次要主力、非忠臣、单人计帽最高）先下调到基础白卡属性
-  const ordered = [...players]
-    .filter(p => evalCur.registeredIds.includes(p.id))
-    .sort((a, b) => {
-      const ba = byId.get(a.id)!
-      const bb = byId.get(b.id)!
-      const sa = (starterIds.has(a.id) ? 2 : 0) + (ba.homegrownLoyaltyDiscount ? 3 : 0)
-      const sb = (starterIds.has(b.id) ? 2 : 0) + (bb.homegrownLoyaltyDiscount ? 3 : 0)
-      if (sa !== sb) return sa - sb
-      return bb.capHit - ba.capHit
-    })
+  const lookbackMinRound = Math.max(1, round - (FFP_PEAK_LOOKBACK_ROUNDS - 1))
+
+  const priorityOf = (p: Player): number => {
+    const b = byId.get(p.id)!
+    const roleRank = starterIds.has(p.id) ? 2 : benchIds.has(p.id) ? 1 : 0
+    return roleRank + (b.homegrownLoyaltyDiscount ? 4 : 0)
+  }
+
+  const registeredPlayers = players.filter(p => evalCur.registeredIds.includes(p.id))
+  const sortByTrimPriority = (list: Player[]): Player[] => [...list].sort((a, b) => {
+    const pa = priorityOf(a)
+    const pb = priorityOf(b)
+    if (pa !== pb) return pa - pb
+    return byId.get(b.id)!.capHit - byId.get(a.id)!.capHit
+  })
+
+  const nonStarters = sortByTrimPriority(registeredPlayers.filter(p => !starterIds.has(p.id)))
+  const starters = sortByTrimPriority(registeredPlayers.filter(p => starterIds.has(p.id)))
+
+  const plannedCa = new Map<string, number>()
+  const plannedHit = new Map<string, number>()
+  for (const p of registeredPlayers) {
+    const b = byId.get(p.id)!
+    plannedCa.set(p.id, b.currentCa)
+    plannedHit.set(p.id, b.capHit)
+  }
 
   let simTotal = evalCur.totalCapHit
-  for (const p of ordered) {
-    if (simTotal <= budgetCap) break
-    const gk = p.positions.GK > 0
-    const baseCa = caOf(p.baseAttrs ?? p.attrs, gk)
-    const curCa = caOf(p.attrs, gk)
-    if (curCa <= baseCa + 5) continue
-    const b = byId.get(p.id)!
-    const baseCapHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(baseCa)
-    const effectiveBaseHit = b.homegrownLoyaltyDiscount ? Math.round(baseCapHit * 0.5) : baseCapHit
-    const saving = Math.max(0, b.capHit - effectiveBaseHit)
-    if (saving <= 0) continue
-    plan.set(p.id, 'base')
-    simTotal -= saving
+  const applyTrimStep = (group: Player[], stepTargetCa: number): void => {
+    for (const p of group) {
+      if (simTotal <= budgetCap) return
+      const gk = p.positions.GK > 0
+      const baseCa = caOf(p.baseAttrs ?? p.attrs, gk)
+      const curCa = plannedCa.get(p.id) ?? caOf(p.attrs, gk)
+      const targetCa = Math.max(baseCa, stepTargetCa)
+      if (curCa <= targetCa + 5) continue
+      const b = byId.get(p.id)!
+      const peakFloor = (ffp?.recentMatchCa?.[p.id] ?? [])
+        .filter(e => e.round >= lookbackMinRound && e.round <= round)
+        .reduce((m, e) => Math.max(m, e.ca), 0)
+      const effectiveTargetCa = Math.max(targetCa, peakFloor)
+      const rawTargetHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(effectiveTargetCa)
+      const effectiveTargetHit = b.homegrownLoyaltyDiscount ? Math.round(rawTargetHit * 0.5) : rawTargetHit
+      const curHit = plannedHit.get(p.id) ?? b.capHit
+      const saving = Math.max(0, curHit - effectiveTargetHit)
+      if (saving <= 0) continue
+      plan.set(p.id, targetCa <= baseCa + 0.5 ? 'base' : { targetCa })
+      plannedCa.set(p.id, targetCa)
+      plannedHit.set(p.id, effectiveTargetHit)
+      simTotal -= saving
+    }
   }
+
+  // 第 1 阶段：预备队 → 替补席柔和降到 1500 CA（保留强力轮换与技能，每名仅占 3,000 战力帽）
+  applyTrimStep(nonStarters, AI_FFP_SOFT_TRIM_CA)
+  // 第 2 阶段：若仍超帽，预备队 → 替补席降到 1200 CA（caPayroll=0，与白卡计帽完全一致）
+  if (simTotal > budgetCap) applyTrimStep(nonStarters, AI_FFP_ZERO_PAYROLL_CA)
+  // 第 3 阶段：若仅靠非首发仍超帽，再对主力按阶梯温和控帽，尽量保住最高首发战力
+  for (const stepCa of AI_FFP_STARTER_TRIM_STEPS) {
+    if (simTotal <= budgetCap) break
+    applyTrimStep(starters, stepCa)
+  }
+
+  // 第 4 阶段（余量回填）：若下调高帽主力后腾出了充裕空间，优先把被压到 1200 的替补/预备队回填到 1500 CA，再尽量回升被裁主力的 CA 档位
+  const tryRaiseTo = (p: Player, raiseCa: number): void => {
+    const decision = plan.get(p.id)
+    if (!decision || decision === 'keep') return
+    const b = byId.get(p.id)!
+    const curPlanned = plannedCa.get(p.id) ?? b.currentCa
+    const nextCa = Math.min(b.currentCa, raiseCa)
+    if (nextCa <= curPlanned + 5) return
+    const peakFloor = (ffp?.recentMatchCa?.[p.id] ?? [])
+      .filter(e => e.round >= lookbackMinRound && e.round <= round)
+      .reduce((m, e) => Math.max(m, e.ca), 0)
+    const rawNextHit = (p.contract?.wage ?? wageForPlayer(p)) + caPayroll(Math.max(nextCa, peakFloor))
+    const nextHit = b.homegrownLoyaltyDiscount ? Math.round(rawNextHit * 0.5) : rawNextHit
+    const prevHit = plannedHit.get(p.id) ?? b.capHit
+    const cost = Math.max(0, nextHit - prevHit)
+    if (simTotal + cost > budgetCap) return
+    plan.set(p.id, nextCa >= b.currentCa - 0.5 ? 'keep' : { targetCa: nextCa })
+    plannedCa.set(p.id, nextCa)
+    plannedHit.set(p.id, nextHit)
+    simTotal += cost
+  }
+  if (simTotal < budgetCap) {
+    // 替补优先于预备队回填到 1500 CA
+    const backfillNonStarters = [...nonStarters].sort((a, b) => priorityOf(b) - priorityOf(a) || byId.get(b.id)!.currentCa - byId.get(a.id)!.currentCa)
+    for (const p of backfillNonStarters) tryRaiseTo(p, AI_FFP_SOFT_TRIM_CA)
+    // 若仍有余量，再把被阶梯下调的主力尽量往高一档回填
+    for (const stepCa of [1750, 1700, 1650, 1600, 1550, AI_FFP_SOFT_TRIM_CA]) {
+      for (const p of starters) tryRaiseTo(p, stepCa)
+    }
+  }
+
   return plan
 }

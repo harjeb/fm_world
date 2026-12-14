@@ -28,13 +28,15 @@ import {
 } from '../src/game/board.ts'
 import { startChallenge, startLeagueMatch } from '../src/game/season.ts'
 import { cancelListing, listPlayer, settleMarket } from '../src/game/market.ts'
-import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget, advanceAIClub, evaluateAICeilingGoal, reconcileAIClubCeilingBreak, AI_PAID_TRAINING_CONFIG, AI_TITLE_PUSH_BREAKTHROUGH_CONFIG, AI_TITLE_PUSH_BOOK_CONFIG } from '../src/game/ai-club.ts'
+import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget, reconcileAIFfpCardBudgets, advanceAIClub, evaluateAICeilingGoal, reconcileAIClubCeilingBreak, AI_PAID_TRAINING_CONFIG, AI_TITLE_PUSH_BREAKTHROUGH_CONFIG, AI_TITLE_PUSH_BOOK_CONFIG } from '../src/game/ai-club.ts'
 import { economyOf, projectedRoundIncome } from '../src/game/economy.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
 import { consumeFfpTransferExemption, creditFfpRecycledCap, aiFfpAllowsSigning, aiFfpBudgetCap, aiSeasonTargetCapFromBalance, isAITitlePushSeason, FFP_RECYCLED_CAP_RATE } from '../src/game/ffp.ts'
 import { AI_POACH_BID_WAR_MAX_MULTIPLIER, DEFAULT_AI_POACH_MAX_MOVES } from '../src/game/transfers.ts'
 import {
   FFP_CHAMPIONS_TIER1_MAX,
+  AI_FFP_SOFT_TRIM_CA,
+  AI_FFP_ZERO_PAYROLL_CA,
   FFP_CHAMPIONS_TIER2_MAX,
   FFP_CHAMPIONS_TIER3_MAX,
   FFP_COMPLIANCE_LOCK_ROUNDS,
@@ -1078,5 +1080,69 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     game.season.index = FFP_START_SEASON - 1
     if (game.world) game.world.seasonIndex = FFP_START_SEASON - 1
     expect(ffpOverviewAlert(game)).toBeNull()
+  })
+
+  it('AI FFP 分级柔降控帽：不再把超帽替补砍回白板，保留技能与 1200–1500 CA，并解放被锁死的板凳高卡球星', () => {
+    const g = createInitialGame(544)
+    const aiTeam = structuredClone(g.aiTeams[0])
+    aiTeam.tier = 'champions'
+    const club = { id: aiTeam.id, tier: 'champions' as const }
+    const aiState = createAIClub(club, 544)
+    aiState.economy.balance = 15_000_000 // < 60M -> 冠联 0 档目标帽 750,000
+    aiState.cupCeilingClaims = { champions: true } // 具备突破 1500 主属性上限的冠军杯奖励
+
+    // 给全队装上 1720 CA 高卡 + 技能，并把一名替补球星拉到全队最高 1830 CA（模拟马特乌斯/克洛泽）
+    const starterIds = new Set(aiTeam.lineup.starters.map(s => s.playerId))
+    const benchStar = aiTeam.players.find(p => !starterIds.has(p.id) && p.positions.GK === 0)!
+    expect(benchStar).toBeDefined()
+    for (let i = 0; i < aiTeam.players.length; i++) {
+      const p = aiTeam.players[i]
+      const gk = p.positions.GK > 0
+      const target = p.id === benchStar.id ? 1830 : (gk ? 1120 : 1720)
+      const ratio = Math.sqrt(target / 1500)
+      const attrs = { ...p.attrs }
+      for (const key of costAttrs(gk)) {
+        attrs[key] = isMainAttr(key, gk) ? Math.min(2000, Math.round(1500 * ratio)) : Math.min(40, Math.round(20 + Math.max(0, target - 1500) / 15))
+      }
+      p.contract = { clubId: aiTeam.id, wage: 4_000, expiresSeason: 7 }
+      const cardSkills = gk ? [...p.skills] : (['box_hunter', 'through_ball'] as const)
+      const cardTiers = gk ? { ...(p.skillTiers ?? {}) } : { box_hunter: 'gold' as const, through_ball: 'silver' as const }
+      aiState.cards[String(i)] = {
+        rating: caOf(attrs, gk),
+        attrs,
+        skills: [...cardSkills],
+        skillTiers: cardTiers,
+        owner: `${p.id}|${p.enName}`,
+      }
+    }
+    equipAICards(aiState, aiTeam.players, aiTeam.id)
+
+    // 1) 直接执行分级柔降控帽：全队压回 ≤ 750,000，且所有外场高卡球员至少保留 ≥ 1200 CA 与原有技能（绝不砍回 200+ 白板）
+    const { evaluation } = applyAIFfpCardBudget(aiState, club, aiTeam, FFP_START_SEASON, 13)
+    expect(evaluation!.totalCapHit).toBeLessThanOrEqual(FFP_SOFT_CAP.champions)
+    for (const p of aiTeam.players) {
+      if (p.positions.GK > 0) continue
+      expect(caOf(p.attrs, false)).toBeGreaterThanOrEqual(AI_FFP_ZERO_PAYROLL_CA - 5)
+      expect(p.skills).toContain('box_hunter')
+    }
+    // 替补席优先保留在 1500 CA 左右或按预算回填，仓库里的 1830 成品卡完整无损
+    const benchStarSlot = aiTeam.players.findIndex(p => p.id === benchStar.id)
+    expect(aiState.cards[String(benchStarSlot)].rating).toBeGreaterThan(1780)
+    const benchOutfield = aiTeam.players.filter(p => aiTeam.lineup.bench.includes(p.id) && p.positions.GK === 0)
+    expect(benchOutfield.every(p => caOf(p.attrs, false) >= AI_FFP_ZERO_PAYROLL_CA - 5)).toBe(true)
+
+    // 2) 模拟旧版遗留现场：把 benchStar 强行扒成白板卡并留在替补，验证 reconcileAIFfpCardBudgets 幂等自愈并让 benchStar 顶进首发
+    benchStar.attrs = { ...(benchStar.baseAttrs ?? benchStar.attrs) }
+    expect(caOf(benchStar.attrs, false)).toBeLessThan(600)
+    const fakeWorld = { clubs: [club as any], seasonIndex: FFP_START_SEASON }
+    const teamsMap = { [club.id]: aiTeam }
+    const aiMap = { [club.id]: aiState }
+    const healed = reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)
+    expect(healed).toEqual([club.id])
+    expect(caOf(benchStar.attrs, false)).toBeGreaterThanOrEqual(AI_FFP_SOFT_TRIM_CA - 5)
+    expect(aiTeam.lineup.starters.some(s => s.playerId === benchStar.id)).toBe(true)
+    expect(evaluateClubFfp({ players: aiTeam.players, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 13, clubId: club.id, isAI: true, ffp: aiState.ffp, lineup: aiTeam.lineup }).totalCapHit).toBeLessThanOrEqual(FFP_SOFT_CAP.champions)
+    // 幂等校验：二次调用不再重复修改
+    expect(reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)).toEqual([])
   })
 })
