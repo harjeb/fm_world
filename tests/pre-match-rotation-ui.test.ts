@@ -158,5 +158,22 @@ describe('赛前轮换界面', () => {
     expect(applyAutoSubAction('auto-sub-pm-reserve-preset', { dataset: { asScope: 'lineup', preset: 'none' }, disabled: false } as unknown as HTMLElement, getDraft)).toBe('lineup')
     expect(draft.preMatchPool).toBeUndefined()
     expect(draft.preMatchReserveIds).toBeUndefined()
+
+    // 下拉框切回仅替补席同步清空残留的 preMatchReserveIds；单位置顺位主动选中未入选球员则自动加入白名单
+    draft.preMatchPool = 'selected'
+    draft.preMatchReserveIds = [r1.id]
+    expect(applyAutoSubFieldChange({ dataset: { asScope: 'lineup', asField: 'preMatchPool' }, value: 'bench', disabled: false } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBeUndefined()
+    expect(draft.preMatchReserveIds).toBeUndefined()
+
+    const slotId = game.lineup.starters[1].slotId
+    expect(applyAutoSubFieldChange({
+      dataset: { asScope: 'lineup', asPmCand: slotId, candIndex: '0' },
+      value: r2.id,
+      disabled: false,
+      selectedOptions: [{ dataset: { reserve: '1' } }],
+    } as unknown as HTMLSelectElement, getDraft)).toBe('lineup')
+    expect(draft.preMatchPool).toBe('selected')
+    expect(draft.preMatchReserveIds).toContain(r2.id)
   })
 })

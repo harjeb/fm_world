@@ -352,14 +352,23 @@ export class MatchScheduler {
   }
 
   private rotateCoached(locked: LockedTeam, kickoffAt: number, eligibleIds?: ReadonlySet<string>): void {
-    if (!hasPreMatchRotation(locked.autoSubs)) return
     const suspended = new Set(locked.suspended)
+    const hasSuspendedInLineup = locked.team.lineup.starters.some((s) => suspended.has(s.playerId))
+      || locked.team.lineup.bench.some((id) => suspended.has(id))
+    const canRotate = hasPreMatchRotation(locked.autoSubs)
+    if (!hasSuspendedInLineup && !canRotate) return
     const unavailable = new Set(suspended)
     for (const player of locked.team.players) {
       if (injuryUntil(locked, player, kickoffAt) !== null) unavailable.add(player.id)
     }
-    // 比赛引擎会剔除停赛球员。提前修复本场名单，避免建队时重排其他首发并丢失战术配置。
-    const lineup = repairSuspendedLineup(locked.team.players, locked.team.lineup, suspended, unavailable)
+    // 比赛引擎会剔除停赛球员。提前按选人范围与轮换白名单修复本场名单，避免建队时退回全队重排拉入未勾选球员或丢失战术配置。
+    const lineup = hasSuspendedInLineup
+      ? repairSuspendedLineup(locked.team.players, locked.team.lineup, suspended, unavailable, { plan: locked.autoSubs, eligibleIds })
+      : locked.team.lineup
+    if (!canRotate) {
+      locked.team.lineup = lineup
+      return
+    }
     const rotated = rotatePreMatch(locked.team.players, lineup, locked.autoSubs, unavailable, eligibleIds ? { eligibleIds } : undefined)
     locked.team.lineup = rotated.lineup
     locked.autoSubs = rotated.autoSubs

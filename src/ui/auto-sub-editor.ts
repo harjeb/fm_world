@@ -153,6 +153,12 @@ export function renderAutoSubEditor(options: {
   const preMatchSection = scope === 'lineup'
     ? (() => {
         const globalStaminaLabel = plan.preMatchStaminaBelow != null ? `${plan.preMatchStaminaBelow}%` : '关闭'
+        const poolMode: PreMatchRotationPool = plan.preMatchPool ?? 'bench'
+        const selectedReserveSet = new Set(plan.preMatchReserveIds ?? [])
+        const reserves = pmPool
+          .filter((opt) => !opt.inStarters && !opt.inBench)
+          .sort((a, b) => RESERVE_POS_ORDER[a.position] - RESERVE_POS_ORDER[b.position] || (b.ca ?? 0) - (a.ca ?? 0))
+        const isReserveActive = (id: string) => poolMode === 'squad' || (poolMode === 'selected' && selectedReserveSet.has(id))
         const slotRows = starters.map((s) => {
           const rule = pmRuleBySlot.get(s.slotId)
           const prio = rule?.priority ?? PRE_MATCH_DEFAULT_PRIORITY
@@ -179,13 +185,15 @@ export function renderAutoSubEditor(options: {
               .filter((opt) => !chosenElsewhere.has(opt.playerId) || opt.playerId === currentId)
               .map((opt) => {
                 const prof = opt.slotProf?.[s.slotId]
-                const tagText = opt.inBench ? '替' : opt.inStarters ? '首' : '队'
+                const isReserve = !opt.inBench && !opt.inStarters
+                const reserveAllowed = !isReserve || isReserveActive(opt.playerId)
+                const tagText = opt.inBench ? '替' : opt.inStarters ? '首' : (reserveAllowed ? '队' : '队·未勾')
                 const meta = [
                   prof !== undefined ? `熟${Math.round(prof)}` : positionLabel(opt.position),
                   opt.ca !== undefined ? `CA${Math.round(opt.ca)}` : '',
                   opt.staminaPct !== undefined ? `体${opt.staminaPct}%` : '',
                 ].filter(Boolean).join('·')
-                return `<option value="${esc(opt.playerId)}" ${currentId === opt.playerId ? 'selected' : ''}>${tagText}·${esc(opt.name)} (${meta})</option>`
+                return `<option value="${esc(opt.playerId)}" ${isReserve ? 'data-reserve="1"' : ''} ${currentId === opt.playerId ? 'selected' : ''}>${tagText}·${esc(opt.name)} (${meta})</option>`
               }).join('')
             return `<select class="compact pm-cand-select" aria-label="${esc(s.slotLabel)} 第${ci + 1}替补顺位" data-as-scope="lineup" data-as-pm-cand="${esc(s.slotId)}" data-cand-index="${ci}" ${dis}><option value="">顺位${ci + 1}：自动</option>${opts}</select>`
           }).join('')
@@ -210,12 +218,6 @@ export function renderAutoSubEditor(options: {
           </div>`
         }).join('')
 
-        const poolMode: PreMatchRotationPool = plan.preMatchPool ?? 'bench'
-        const selectedReserveSet = new Set(plan.preMatchReserveIds ?? [])
-        const reserves = pmPool
-          .filter((opt) => !opt.inStarters && !opt.inBench)
-          .sort((a, b) => RESERVE_POS_ORDER[a.position] - RESERVE_POS_ORDER[b.position] || (b.ca ?? 0) - (a.ca ?? 0))
-        const isReserveActive = (id: string) => poolMode === 'squad' || (poolMode === 'selected' && selectedReserveSet.has(id))
         const activeReserveCount = reserves.filter((opt) => isReserveActive(opt.playerId)).length
         const allReserveIdsAttr = reserves.map((opt) => opt.playerId).join(',')
         const reserveSection = reserves.length
@@ -594,8 +596,12 @@ export function applyAutoSubFieldChange(
   }
   if (field === 'preMatchPool') {
     const val = target.value as PreMatchRotationPool
-    if (val === 'squad' || val === 'selected') plan.preMatchPool = val
-    else delete plan.preMatchPool
+    if (val === 'squad' || val === 'selected') {
+      plan.preMatchPool = val
+    } else {
+      delete plan.preMatchPool
+      delete plan.preMatchReserveIds
+    }
     return scope
   }
   if (field === 'preMatchPreferBy') {
@@ -642,6 +648,13 @@ export function applyAutoSubFieldChange(
       next[candIndex] = target.value
       r.candidateIds = next.filter(Boolean)
     })
+    // 玩家在单位置顺位主动选中某名未入选大名单球员时，自动将其纳入轮换白名单，确保所选即生效。
+    const selectedOpt = (target as HTMLSelectElement).selectedOptions?.[0]
+    if (target.value && selectedOpt?.dataset?.reserve === '1' && plan.preMatchPool !== 'squad') {
+      const merged = [...new Set([...(plan.preMatchReserveIds ?? []), target.value])]
+      plan.preMatchPool = 'selected'
+      plan.preMatchReserveIds = merged
+    }
     return scope
   }
   if (target.dataset.asPmFallback !== undefined) {

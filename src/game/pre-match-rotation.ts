@@ -20,14 +20,81 @@ export function hasPreMatchRotation(plan: AutoSubPlan | undefined): boolean {
   return Boolean(plan.preMatchSlotRules?.some((rule) => validPreMatchThreshold(rule.staminaBelow)))
 }
 
-/** 为停赛首发补人时保留其他首发、职责与整套战术；此改动只用于本场快照。 */
+/**
+ * 战术页「自动填充（部分轮换 / 全部轮换）」与「切换阵型」的选人池：
+ * 严格遵守玩家在自动换人设置中配置的选人范围（仅替补席 / 替补席 + 指定未入选白名单 / 全队合资格名单），
+ * 避免未勾选的低 CA 青训或非轮换未入选球员被体能优先逻辑塞进首发或替补席；
+ * 仅在受限池内健康可用人数不足 11 人或缺少可用门将（而全队存在可用门将）时安全回退全队。
+ */
+export function rotationRosterPoolForPlan(
+  roster: Player[],
+  baseLineup: Pick<Lineup, 'starters' | 'bench'> | undefined,
+  plan: AutoSubPlan | undefined,
+  options?: {
+    unavailable?: ReadonlySet<string>
+    eligibleIds?: ReadonlySet<string>
+  },
+): { pool: Player[]; scope: 'bench' | 'selected' | 'squad'; reserveCount: number; fellBack: boolean } {
+  const eligibleBase = options?.eligibleIds
+    ? roster.filter((p) => options.eligibleIds!.has(p.id))
+    : roster
+  const baseRoster = eligibleBase.length >= 11 ? eligibleBase : roster
+  const poolMode = plan?.preMatchPool ?? 'bench'
+  if (poolMode === 'squad' || !baseLineup) {
+    return { pool: baseRoster, scope: 'squad', reserveCount: 0, fellBack: false }
+  }
+  const in18 = new Set<string>([
+    ...baseLineup.starters.map((s) => s.playerId),
+    ...baseLineup.bench,
+  ])
+  const selectedReserves = poolMode === 'selected'
+    ? new Set((plan?.preMatchReserveIds ?? []).filter((id) => !in18.has(id)))
+    : new Set<string>()
+  const restricted = baseRoster.filter((p) => in18.has(p.id) || selectedReserves.has(p.id))
+  const unavailable = options?.unavailable
+  const isAvailable = (p: Player) => !unavailable?.has(p.id)
+  const healthyRestricted = restricted.filter(isAvailable)
+  const fullHasGk = baseRoster.some((p) => p.positions.GK > 0 && isAvailable(p))
+  const restrictedHasGk = healthyRestricted.some((p) => p.positions.GK > 0)
+  if (healthyRestricted.length < 11 || (fullHasGk && !restrictedHasGk)) {
+    return {
+      pool: baseRoster,
+      scope: poolMode === 'selected' ? 'selected' : 'bench',
+      reserveCount: restricted.filter((p) => selectedReserves.has(p.id)).length,
+      fellBack: true,
+    }
+  }
+  return {
+    pool: restricted,
+    scope: poolMode === 'selected' ? 'selected' : 'bench',
+    reserveCount: restricted.filter((p) => selectedReserves.has(p.id)).length,
+    fellBack: false,
+  }
+}
+
+export type RepairSuspendedOptions = {
+  plan?: AutoSubPlan
+  eligibleIds?: ReadonlySet<string>
+}
+
+/** 为停赛首发补人时保留其他首发、职责与整套战术；优先从替补席与已允许的轮换白名单挑人，绝不越权拉入未勾选的未入选球员（除非允许池内无人可补）。 */
 export function repairSuspendedLineup(
-  roster: Player[], lineup: Lineup, suspended: ReadonlySet<string>, unavailable: ReadonlySet<string>,
+  roster: Player[],
+  lineup: Lineup,
+  suspended: ReadonlySet<string>,
+  unavailable: ReadonlySet<string>,
+  options?: RepairSuspendedOptions,
 ): Lineup {
   const result = structuredClone(lineup)
   result.bench = result.bench.filter((id) => !suspended.has(id))
   const occupied = new Set(result.starters.filter((starter) => !suspended.has(starter.playerId)).map((starter) => starter.playerId))
   const slots = FORMATIONS[result.formationId]?.slots ?? []
+  const poolMode = options?.plan?.preMatchPool ?? 'bench'
+  const selectedReserveSet = poolMode === 'selected' ? new Set(options?.plan?.preMatchReserveIds ?? []) : null
+  const eligibleIds = options?.eligibleIds
+  const isAllowedReserve = (id: string) =>
+    poolMode === 'squad' || (poolMode === 'selected' && Boolean(selectedReserveSet?.has(id)))
+
   for (const starter of result.starters) {
     if (!suspended.has(starter.playerId)) continue
     const slot = slots.find((item) => item.id === starter.slotId)
@@ -36,11 +103,16 @@ export function repairSuspendedLineup(
     const candidates = roster.filter((player) => !suspended.has(player.id) && !occupied.has(player.id))
       .sort((a, b) => {
         const typeFit = (player: Player) => slot.position === 'GK' ? player.positions.GK > 0 : player.positions.GK <= 0
+        const eligibleFit = (player: Player) => !eligibleIds || eligibleIds.has(player.id)
+        const inAllowedPool = (player: Player) => bench.has(player.id) || isAllowedReserve(player.id)
         return Number(!unavailable.has(b.id)) - Number(!unavailable.has(a.id))
+          || Number(eligibleFit(b)) - Number(eligibleFit(a))
           || Number(typeFit(b)) - Number(typeFit(a))
+          || Number(inAllowedPool(b)) - Number(inAllowedPool(a))
           || Number(slotPositionValue(b, slot) >= PLAYABLE_PROFICIENCY) - Number(slotPositionValue(a, slot) >= PLAYABLE_PROFICIENCY)
           || Number(bench.has(b.id)) - Number(bench.has(a.id))
           || slotPositionValue(b, slot) - slotPositionValue(a, slot)
+          || matchPlayerCa(b) - matchPlayerCa(a)
           || (b.condition ?? 100) - (a.condition ?? 100)
       })
     const replacement = candidates[0]
@@ -149,6 +221,7 @@ export function rotatePreMatch(
     const canUseCandidate = (cand: Player | undefined, explicit: boolean): cand is Player => {
       if (!cand) return false
       if (used.has(cand.id) || occupiedStarters.has(cand.id) || unavailable.has(cand.id)) return false
+      if (!originalBenchSet.has(cand.id) && !allowReservePlayer(cand.id)) return false
       if (eligibleIds && !eligibleIds.has(cand.id)) return false
       if (slot.position === 'GK' ? cand.positions.GK <= 0 : cand.positions.GK > 0) return false
       const minProf = explicit ? PRE_MATCH_EXPLICIT_MIN_PROFICIENCY : PLAYABLE_PROFICIENCY

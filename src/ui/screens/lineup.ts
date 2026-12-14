@@ -43,7 +43,7 @@ import { formOf, recentAnalysis, squadForm, type PlayerForm } from '../../game/f
 import { injuryUntil } from '../../game/injury.ts'
 import { lineupAgeAnalysis } from '../../game/age-profile.ts'
 import { lineupMatchup } from '../../game/lineup-matchup.ts'
-import { emptyAutoSubs, validateAutoSubPlan } from '../../game/match/management.ts'
+import { emptyAutoSubs, sanitizeAutoSubPlan, validateAutoSubPlan } from '../../game/match/management.ts'
 import { LINEUP_LOCK_MS, PLAYER_TEAM_ID, lineupLockState, matchdayCountdown, playerFixture, teamName } from '../../game/season.ts'
 import { FFP_START_SEASON, ffpClubContext, resolveRegisteredIds } from '../../game/ffp.ts'
 import { isOnlineMode } from '../../online.ts'
@@ -838,9 +838,16 @@ function applyPresetById(id: string): void {
     return
   }
   let result = setLineup(game, next, game.autoSubs ?? emptyAutoSubs())
+  let sanitizedSubs = false
   let clearedSubs = false
   if (!result.ok) {
-    // 自动换人规则可能指向不在新阵容里的球员：清空规则再试一次。
+    // 优先仅清理与新阵容/阵型冲突的单条换人规则，保留选人范围、未入选轮换白名单与体力阈值设置。
+    const cleaned = sanitizeAutoSubPlan(game.roster, next, game.autoSubs)
+    result = setLineup(game, next, cleaned)
+    sanitizedSubs = result.ok
+  }
+  if (!result.ok) {
+    // 兜底：若仍不合法才清空规则再试一次。
     result = setLineup(game, next, emptyAutoSubs())
     clearedSubs = result.ok
   }
@@ -851,7 +858,13 @@ function applyPresetById(id: string): void {
   ui.lineupDraft = structuredClone(game.lineup)
   ui.autoSubsDraft = structuredClone(game.autoSubs ?? emptyAutoSubs())
   ui.lineupSlot = null
-  announceLineup(clearedSubs ? `已应用战术“${preset.name}”，原自动换人规则与新阵容冲突，已清空。` : `已应用战术“${preset.name}”。`)
+  announceLineup(
+    clearedSubs
+      ? `已应用战术“${preset.name}”，原自动换人规则与新阵容冲突，已清空。`
+      : sanitizedSubs
+        ? `已应用战术“${preset.name}”，已自动清理与新阵型冲突的单条规则（已保留轮换白名单与体能设置）。`
+        : `已应用战术“${preset.name}”。`,
+  )
 }
 
 /** 仅套用预设里的阵型、自定义摆位、职责与十二项指令，不要求原首发全员仍在队。 */

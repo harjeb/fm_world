@@ -137,10 +137,11 @@ import { hasSeenLatestChangelog, markChangelogSeen } from '../game/changelog.ts'
 import { hasSeenSeasonIntro, markSeasonIntroSeen, seasonIntroForGame, seasonIntroForSeason } from '../game/season-intro.ts'
 import { isRetiringThisSeason, retiringLockReason } from '../game/retirement.ts'
 import { emptyAutoSubs, sanitizeAutoSubPlan } from '../game/match/management.ts'
+import { rotationRosterPoolForPlan } from '../game/pre-match-rotation.ts'
 import { SHOUT_META, isShoutKind, resolveShoutTarget } from '../game/match/shouts.ts'
 import { FACILITIES, availableFacilityIds, MAX_FACILITY_STAGE, economyOf, payWageArrears, upgradeFacility, type FacilityId } from '../game/economy.ts'
 import { BOARD_AMBITION_META, BOARD_FOCUS_META, BOARD_WAGE_SLIDER_ROUNDS, adjustBoardBudgetSlider, chooseBoardAmbition, chooseBoardFocus, isBoardAmbition, isBoardFocus, isBoardTier, requestExtraTransferBudget } from '../game/board.ts'
-import { autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, setFfpRegistration } from '../game/ffp.ts'
+import { FFP_START_SEASON, autoOptimizeFfpCards, executeFfpComplianceReset, ffpClubContext, payFfpTaxArrears, resolveFfpRegistration, resolveRegisteredIds, setFfpRegistration } from '../game/ffp.ts'
 import { directSignRegularFreeAgent, leadingBid, placeProxyBid, type Auction, type AuctionResult } from '../game/auction.ts'
 import { bestMarketValue, buyFreeAgent, cancelListing, clubSaleTerms, freeAgentAsking, listPlayer, releasePlayer, renewContract, signWorldClubPlayer, signFreeAgent, suggestedPrice } from '../game/market.ts'
 import { minimumBid } from '../game/auction.ts'
@@ -2348,18 +2349,44 @@ function openNegotiation(kind: 'free' | 'club' | 'bid' | 'pre-contract', playerI
   render()
 }
 
-/** 战术页自动填充：轮换先排除伤停、再看体能和能力；部分轮换基于当前草稿，而不是重新洗掉首发。 */
-function autoFillLineupDraft(): Lineup {
+/** 战术页自动填充：轮换先排除伤停、再看体能和能力；部分/全部轮换严格遵守自动换人的选人范围与未入选白名单。 */
+function autoFillLineupDraft(): { lineup: Lineup; poolScope: 'bench' | 'selected' | 'squad' | 'best'; reserveCount: number; fellBack: boolean } {
   const base = ui.lineupDraft ?? game.lineup
   const minutes = new Map(game.roster.map((player) => [player.id, seasonStats(game, player.id).minutes]))
-  const now = Date.now()
-  const lineup = autoAssignLineup(game.roster, base.formationId, base.tactics, base, ui.lineupAutoMode, {
+  const now = isOnlineMode() ? serverNow() : Date.now()
+  const unavailable = new Set(
+    game.roster
+      .filter((player) => !!game.suspensions?.[player.id] || injuryUntil(game, player, now) !== null)
+      .map((player) => player.id),
+  )
+  const seasonIdx = game.world?.seasonIndex ?? game.season.index
+  const eligibleIds = seasonIdx >= FFP_START_SEASON
+    && game.roster.length > 25
+    && (game.season.tier === 'champions' || game.season.tier === 'division1')
+    ? new Set(resolveRegisteredIds(game.roster, game.ffp?.registeredIds, base, ffpClubContext(game)))
+    : undefined
+  const activePlan = ui.autoSubsDraft ?? game.autoSubs
+  let assignRoster = game.roster
+  let poolScope: 'bench' | 'selected' | 'squad' | 'best' = 'best'
+  let reserveCount = 0
+  let fellBack = false
+  if (ui.lineupAutoMode === 'half' || ui.lineupAutoMode === 'full') {
+    const resolved = rotationRosterPoolForPlan(game.roster, base, activePlan, { unavailable, eligibleIds })
+    assignRoster = resolved.pool
+    poolScope = resolved.scope
+    reserveCount = resolved.reserveCount
+    fellBack = resolved.fellBack
+  } else if (eligibleIds) {
+    const eligibleRoster = game.roster.filter((p) => eligibleIds.has(p.id))
+    if (eligibleRoster.length >= 11) assignRoster = eligibleRoster
+  }
+  const lineup = autoAssignLineup(assignRoster, base.formationId, base.tactics, base, ui.lineupAutoMode, {
     condition: (player) => player.condition ?? 100,
     minutes: (player) => minutes.get(player.id) ?? 0,
     suspended: (player) => !!game.suspensions?.[player.id],
     injured: (player) => injuryUntil(game, player, now) !== null,
   })
-  return structuredClone(lineup)
+  return { lineup: structuredClone(lineup), poolScope, reserveCount, fellBack }
 }
 
 function loadClubRoster(id: string, focusPlayerId?: string): void {
@@ -5398,15 +5425,38 @@ document.addEventListener('click', async (event) => {
       ui.lineupTab = actionEl.dataset.tab === 'set-piece' ? 'set-piece' : 'squad'
       render()
       break
-    case 'lineup-auto':
+    case 'lineup-auto': {
       if (lineupLockedNow()) {
         showNotice('阵容已锁定：开赛前 30 分钟内不能修改，比赛由服务器自动结算。')
         break
       }
-      ui.lineupDraft = autoFillLineupDraft()
-      ui.notice = `${{ best: '已按 CA 和熟练度排出最强阵容（排除伤停）', half: '已部分轮换：保留健康首发，优先替换疲劳球员，体能相同时再看能力', full: '已全部轮换：健康、体能优先，体能相同时再看 CA 和位置适配' }[ui.lineupAutoMode]}，记得保存。`
+      const prevBase = ui.lineupDraft ?? game.lineup
+      const prevIn18 = new Set([...prevBase.starters.map((s) => s.playerId), ...prevBase.bench])
+      const filled = autoFillLineupDraft()
+      ui.lineupDraft = filled.lineup
+      // 若玩家启用了指定未入选白名单，被轮换出 18 人的原主力/替补自动保留在白名单内，确保体能恢复后能自动轮回，同时绝不纳入未勾选的青训/非轮换球员。
+      if (filled.poolScope === 'selected' && ui.autoSubsDraft?.preMatchPool === 'selected') {
+        const nextIn18 = new Set([...filled.lineup.starters.map((s) => s.playerId), ...filled.lineup.bench])
+        const rotatedOut = [...prevIn18].filter((id) => !nextIn18.has(id))
+        if (rotatedOut.length) {
+          const merged = [...new Set([...(ui.autoSubsDraft.preMatchReserveIds ?? []), ...rotatedOut])]
+          ui.autoSubsDraft.preMatchReserveIds = merged
+        }
+      }
+      if (ui.autoSubsDraft) ui.autoSubsDraft = sanitizeAutoSubPlan(game.roster, ui.lineupDraft, ui.autoSubsDraft)
+      const scopeHint = filled.poolScope === 'best'
+        ? ''
+        : filled.fellBack
+          ? '（白名单内健康人数或门将不足，已安全回退全队）'
+          : filled.poolScope === 'bench'
+            ? '（仅在当前 18 人内轮换；如需纳入未入选球员请在下方勾选白名单）'
+            : filled.poolScope === 'selected'
+              ? `（仅在当前 18 人 + ${filled.reserveCount} 名指定未入选白名单内轮换）`
+              : '（全队合资格名单）'
+      ui.notice = `${{ best: '已按 CA 和熟练度排出最强阵容（排除伤停）', half: '已部分轮换：保留健康首发，优先替换疲劳球员，体能相同时再看能力', full: '已全部轮换：健康、体能优先，体能相同时再看 CA 和位置适配' }[ui.lineupAutoMode]}${scopeHint}，记得保存。`
       render()
       break
+    }
     case 'lineup-save':
       applyLineup()
       break
@@ -5438,9 +5488,19 @@ document.addEventListener('click', async (event) => {
         break
       }
       if (ui.lineupDraft && actionEl.dataset.formation && actionEl.dataset.formation !== ui.lineupDraft.formationId) {
-        const available = game.roster.filter((player) => injuryUntil(game, player) === null)
+        const now = isOnlineMode() ? serverNow() : Date.now()
+        const unavailable = new Set(game.roster.filter((player) => injuryUntil(game, player, now) !== null).map((p) => p.id))
+        const seasonIdx = game.world?.seasonIndex ?? game.season.index
+        const eligibleIds = seasonIdx >= FFP_START_SEASON
+          && game.roster.length > 25
+          && (game.season.tier === 'champions' || game.season.tier === 'division1')
+          ? new Set(resolveRegisteredIds(game.roster, game.ffp?.registeredIds, ui.lineupDraft, ffpClubContext(game)))
+          : undefined
+        const resolved = rotationRosterPoolForPlan(game.roster, ui.lineupDraft, ui.autoSubsDraft ?? game.autoSubs, { unavailable, eligibleIds })
+        const available = resolved.pool.filter((player) => !unavailable.has(player.id))
+        const fallbackAvailable = game.roster.filter((player) => !unavailable.has(player.id))
         ui.lineupDraft = structuredClone(
-          autoFillLineup(available, actionEl.dataset.formation as Lineup['formationId'], ui.lineupDraft.tactics, ui.lineupDraft),
+          autoFillLineup(available.length >= 11 ? available : fallbackAvailable, actionEl.dataset.formation as Lineup['formationId'], ui.lineupDraft.tactics, ui.lineupDraft),
         )
         if (ui.autoSubsDraft) ui.autoSubsDraft = sanitizeAutoSubPlan(game.roster, ui.lineupDraft, ui.autoSubsDraft)
         ui.lineupSlot = null
