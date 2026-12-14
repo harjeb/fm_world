@@ -427,12 +427,6 @@ export function renderMatch(): string {
   const commentaryCount = state.commentary ? state.commentary.length : state.log.length
   return `
     <div class="match-shell" data-match-shell="${esc(matchShellKey(engine))}" style="--home:${esc(kits.home)};--away:${esc(kits.away)}">
-      <div class="scoreboard">
-        <div class="score-team home">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
-        <div class="score-main" data-match-score-main>${matchScoreMainInner(engine)}
-        </div>
-        <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
-      </div>
       <div class="match-controls">
         ${active.context.environment ? `<span class="tag env-tag" title="${esc(environmentTooltip(active.context.environment))}">${esc(officialEnvironmentSummary(active.context.environment))}</span>` : ''}
         <div class="seg" role="group" aria-label="球场视图"><button class="${ui.pitchView === 'match' ? 'active' : ''}" data-pitch-view="match">比赛</button><button class="${ui.pitchView === 'tracking' ? 'active' : ''}" data-pitch-view="tracking">战术轨迹</button></div>
@@ -452,7 +446,15 @@ export function renderMatch(): string {
       ${ui.coachPanel && !active.preplayed ? coachPanel(engine) : ''}
       <div class="match-grid">
         <div class="match-main">
-          <div class="pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas></div>
+          <div class="pitch-stage">
+            <div class="scoreboard pitch-scoreboard">
+              <div class="score-team home">${crestWithKit(crest({ ...kits.homeCosmetics, name: home.name, color: kits.home }, 42), { color: kits.home, kit: kits.homeCosmetics, name: home.name }, 'score-home')}<div class="score-team-text"><b>${homeName}</b><small>${active.context.homeAway === 'home' ? '你' : '对手'}</small>${active.context.homeAway === 'away' ? opponentCoach : ''}</div></div>
+              <div class="score-main" data-match-score-main>${matchScoreMainInner(engine)}
+              </div>
+              <div class="score-team away"><div class="score-team-text"><b>${awayName}</b><small>${active.context.homeAway === 'away' ? '你 · ' : ''}${active.context.isLeague ? `联赛第 ${active.context.round} 轮` : active.context.mode === 'cup' ? '杯赛' : active.context.mode === 'peak' ? `巅峰之路 · 第 ${active.context.stage} 关` : active.context.mode === 'legend' ? '传奇挑战' : '友谊赛'}</small>${active.context.homeAway === 'home' ? opponentCoach : ''}</div>${crestWithKit(crest({ ...kits.awayCosmetics, name: away.name, color: kits.away }, 42), { color: kits.away, kit: kits.awayCosmetics, name: away.name }, 'score-away')}</div>
+            </div>
+            <div class="pitch-wrap"><canvas id="pitch" width="1200" height="768"></canvas></div>
+          </div>
           <div class="match-sub-grid">
             ${panel('比赛态势', `<div data-match-stats>${matchStatsInner(engine, homeName, awayName)}</div>`)}
             ${panel('场上球员', `<div class="status-grid" data-match-status>${playerStatusTable(mine, active.context.homeAway === 'home' ? homeName : awayName, mineKit, state.clock, matchMinute)}${playerStatusTable(theirs, active.context.homeAway === 'home' ? awayName : homeName, theirKit, state.clock, matchMinute)}</div>`)}

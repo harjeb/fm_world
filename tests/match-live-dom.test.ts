@@ -80,13 +80,16 @@ describe('比赛页与观战页局部增量 DOM 刷新', () => {
     ui.screen = 'match'
     ui.matchEngine = engine
 
-    // 确保初始 html 包含约定的局部锚点
+    // 确保初始 html 包含约定的局部锚点，且记分牌紧贴在 2D 球场正上方（位于控制栏与喊话栏之后）
     const html = renderMatch()
     expect(html).toContain('data-match-shell=')
     expect(html).toContain('data-match-score-main')
     expect(html).toContain('data-match-stats')
     expect(html).toContain('data-match-status')
     expect(html).toContain('data-match-commentary')
+    expect(html.indexOf('data-match-shout-wrap')).toBeLessThan(html.indexOf('class="pitch-stage"'))
+    expect(html.indexOf('class="pitch-stage"')).toBeLessThan(html.indexOf('class="scoreboard pitch-scoreboard"'))
+    expect(html.indexOf('class="scoreboard pitch-scoreboard"')).toBeLessThan(html.indexOf('class="pitch-wrap"'))
 
     const shellKeyMatch = html.match(/data-match-shell="([^"]+)"/)
     expect(shellKeyMatch).not.toBeNull()
@@ -154,6 +157,9 @@ describe('比赛页与观战页局部增量 DOM 刷新', () => {
     ui.screen = 'spectate'
 
     const html = renderSpectate()
+    expect(html.indexOf('class="spectate-live-meta"')).toBeLessThan(html.indexOf('class="pitch-stage"'))
+    expect(html.indexOf('class="pitch-stage"')).toBeLessThan(html.indexOf('class="scoreboard pitch-scoreboard spectate-scoreboard"'))
+    expect(html.indexOf('class="scoreboard pitch-scoreboard spectate-scoreboard"')).toBeLessThan(html.indexOf('class="pitch-wrap spectate-pitch-wrap"'))
     const shellKey = html.match(/data-spectate-shell="([^"]+)"/)![1]
     const commentaryNode = makeFakeNode({ 'data-mode': 'c', 'data-total': '80' })
     commentaryNode.innerHTML = Array.from({ length: 80 }, () => '<div class="event-line"></div>').join('')
