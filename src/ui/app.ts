@@ -218,7 +218,7 @@ import { renderAccountOverlay, renderChangelogOverlay, renderDetailOverlay, rend
 import { renderSeasonIntroOverlay } from './screens/season-intro.ts'
 import { comparisonCandidates } from './screens/player-comparison.ts'
 import { ownerlessTeamsNow, renderClubOverlay } from './club-view.ts'
-import { renderCommentary, renderReview, reviewRecords } from './screens/review.ts'
+import { renderCommentary, renderReview, reviewRecords, pixelEnabled } from './screens/review.ts'
 import { cacheLocalReplay2D, cycleReplay2DSpeed, drawReplay2D, ensureReplay2D, jumpReplay2DToClock, nextReplay2DHighlight, previewReplay2DSeek, replay2d, resetReplay2D, restartReplay2D, seekReplay2D, setReplay2DHooks, toggleReplay2D, toggleReplay2DDrawer, toggleReplay2DHighlights } from './replay-2d.ts'
 import { renderSeason } from './screens/season.ts'
 import { renderMarketTicker, renderMobileNavSheet, renderRestartBanner, renderSidebar, renderTopbar, renderUpdateBanner, syncChatUnreadBadge } from './screens/shell.ts'
@@ -543,7 +543,15 @@ function renderNotice(): string {
 }
 
 let restoringGame = false
+let pixelRequest = 0
+let pixelSession: { id: string; close: () => void } | undefined
+
 function render(): void {
+  if (pixelSession && (ui.screen !== 'review' || ui.reviewId !== pixelSession.id || !pixelEnabled())) {
+    pixelSession.close()
+    pixelSession = undefined
+    pixelRequest++
+  }
   if (ui.bootGate) {
     morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderNotice()}`)
     syncNoticeTimer()
@@ -6699,6 +6707,27 @@ document.addEventListener('click', async (event) => {
       ui.chatPreviewMsgId = null
       render()
       break
+    case 'open-pixel-replay': {
+      const id = actionEl.dataset.record
+      if (!pixelEnabled() || !id || id !== ui.reviewId) break
+      const seq = ++pixelRequest
+      const raw = actionEl.dataset.goalIndex
+      try {
+        let record = reviewRecords().find(r => r.id === id)
+        if (!record) break
+        if (record.detailDeferred) record = await loadMatchRecordOnline(id)
+        const { openPixel } = await import('./pixel/player.ts')
+        if (seq !== pixelRequest || ui.screen !== 'review' || ui.reviewId !== id || !pixelEnabled()) break
+        pixelSession?.close()
+        const close = openPixel(record, raw === undefined ? undefined : /^\d+$/.test(raw) ? Number(raw) : NaN, () => { pixelSession = undefined })
+        pixelSession = { id, close }
+        if (replay2d.playing) toggleReplay2D()
+        if (replay.playing) stopReplay()
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '像素动画暂时不可用')
+      }
+      break
+    }
     case 'open-highlight-3d': {
       const targetRecordId = actionEl.dataset.record || ui.reviewId || ''
       let rec = reviewRecords().find((item) => item.id === targetRecordId)
