@@ -208,7 +208,7 @@ import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from
 import { renderTransfer } from './screens/transfer.ts'
 import { renderHome, readPollCollapsedPreference, syncPollDraftState, writePollCollapsedPreference } from './screens/home.ts'
 import { POLL_COMMENT_MAX_LENGTH, POLL_COMMENT_MIN_LENGTH_OTHER, formatPollCountdown, isSchedulePollOptionId, normalizePollComment, validatePollVoteInput } from '../game/poll.ts'
-import { refreshPollOnline, submitPollVoteOnline } from '../online.ts'
+import { fetchPlayerCareerOnline, refreshPollOnline, submitPollVoteOnline } from '../online.ts'
 import { renderPlayerGuide } from './screens/player-guide.ts'
 import { recyclableCards, renderInventory, selectedRecycleCards } from './screens/inventory.ts'
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
@@ -431,6 +431,7 @@ function openPlayerDetail(id: string): void {
   ui.playerCompareTab = 'overview'
   ui.playerPerformancePeriod = 'season'
   ui.playerPerformanceCompetition = 'all'
+  if (isOnlineMode()) void fetchPlayerCareerOnline(id)
 }
 
 function go(screen: Screen): void {
@@ -7087,6 +7088,7 @@ document.addEventListener('change', async (event) => {
     if (comparisonCandidates().some((player) => player.id === target.value)) {
       const previous = ui.detailPlayerId
       ui.detailPlayerId = target.value
+      if (isOnlineMode() && ui.detailPlayerId) void fetchPlayerCareerOnline(ui.detailPlayerId)
       if (ui.playerCompareId === target.value) ui.playerCompareId = previous
       render()
     }

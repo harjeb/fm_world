@@ -241,6 +241,7 @@ import {
   type SchedulePollOptionId,
 } from '../src/game/poll.ts'
 import { AccountStore, isVacantSeat, vacantSeatId, type Account } from './account-store.ts'
+import { isOfficialPlayerStatRecord } from '../src/game/player-stats.ts'
 import { hydrateMatchRecord, hydrateSeasonHistoryEntry } from './account-parts.ts'
 import { diffWorldParts, unpackWorldParts, type SharedWorld, type WorldPartScope } from './world-parts.ts'
 
@@ -1799,7 +1800,47 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     lockedTeamFor,
     () => persistWorld({ world: true, teams: true, matchBook: true, immediate: true }),
     options.seasonCups === true,
+    (record) => { accountStore.recordOfficialMatchCareerStats([record], now()) },
   )
+  const CAREER_BACKFILL_KEY = 'player_career_backfill_v1'
+  if (!accountStore.hasMetadataFlag(CAREER_BACKFILL_KEY)) {
+    const batch: MatchRecord[] = []
+    const seenIds = new Set<string>()
+    for (const entry of matchQueue.entries.values()) {
+      if (entry.status !== 'published' || seenIds.has(entry.id) || accountStore.hasRecordedCareerMatch(entry.id)) continue
+      try {
+        const rec = matchQueue.read(entry.id).result.record
+        if (rec?.id && isOfficialPlayerStatRecord(rec) && rec.playerStats?.length) {
+          seenIds.add(rec.id)
+          batch.push(rec)
+        }
+      } catch {
+        // 跳过已清理快照
+      }
+    }
+    for (const acc of db.accounts) {
+      for (const rec of [...(acc.game.matchHistory ?? []), ...(acc.game.challengeHistory ?? [])]) {
+        if (!rec?.id || seenIds.has(rec.id) || accountStore.hasRecordedCareerMatch(rec.id) || !isOfficialPlayerStatRecord(rec)) continue
+        const detailJson = accountStore.getMatchDetail(acc.id, rec.id)
+        let detail: { playerStats?: MatchRecord['playerStats']; goalDetails?: MatchRecord['goalDetails'] } | null = null
+        if (detailJson) {
+          try { detail = JSON.parse(detailJson) as { playerStats?: MatchRecord['playerStats']; goalDetails?: MatchRecord['goalDetails'] } }
+          catch { detail = null }
+        }
+        const fullStats = Array.isArray(detail?.playerStats) && detail.playerStats.length > 0 ? detail.playerStats : rec.playerStats
+        if (!fullStats?.length) continue
+        seenIds.add(rec.id)
+        batch.push({
+          ...rec,
+          ...(detail?.goalDetails ? { goalDetails: detail.goalDetails } : {}),
+          playerStats: fullStats,
+        })
+      }
+    }
+    const count = accountStore.recordOfficialMatchCareerStats(batch, now())
+    accountStore.setMetadataFlag(CAREER_BACKFILL_KEY, String(count))
+    if (count > 0) console.info(`全服球员跨队生涯统计回填完成：收录 ${count} 场历史正式赛`)
+  }
   const market: FreeMarket = {
     pool: sharedWorld.freeStars,
     auctions: sharedWorld.auctions ?? [],
@@ -3736,7 +3777,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const source = { ...account.game, matchHistory: records(account.game.matchHistory ?? []), challengeHistory: records(account.game.challengeHistory ?? []) }
       const built = buildChatSharedPerformance(source, parsedShare.playerId, parsedShare.period, parsedShare.competition)
       if (!built) return { ok: false, error: '找不到这位球员，请先确认存档已同步', status: 400 }
-      share = built
+      const worldCareer = accountStore.loadPlayerCareer(parsedShare.playerId, sharedWorld.world.seasonIndex)[parsedShare.period][parsedShare.competition]
+      share = worldCareer.appearances >= built.totals.appearances
+        ? { ...built, totals: worldCareer }
+        : built
       fallbackText = DEFAULT_PERFORMANCE_SHARE_TEXT
     } else if (parsedShare?.kind === 'facilities') {
       if (!account.game) return { ok: false, error: '存档尚未同步，无法分享俱乐部设施', status: 400 }
@@ -7611,6 +7655,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/poll' && req.method === 'GET') {
       json(res, 200, { poll: pollClientView(account), serverTime: now(), ...buildTokenField() })
+      return
+    }
+
+    if (url.pathname === '/api/player/career' && req.method === 'GET') {
+      const playerId = String(url.searchParams.get('id') ?? '').trim()
+      if (!playerId || playerId.length > 160) return json(res, 400, { error: '无效球员 ID' })
+      json(res, 200, accountStore.loadPlayerCareer(playerId, sharedWorld.world.seasonIndex))
       return
     }
 

@@ -10,7 +10,7 @@ import { initialDisplayCA, mainAttrsFor } from '../../game/rating.ts'
 import { MAIN_FIELD_ATTRS, MAIN_GK_ATTRS } from '../../game/scale.ts'
 import { worldTransferTeams, type ClubPreview } from '../../game/world.ts'
 import { conferenceLabel } from '../../game/data/world-clubs.ts'
-import { aiTransferMarket, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
+import { aiTransferMarket, cachedPlayerCareer, isOnlineMode, marketState, onlineState, publicConfig, registrationClubs, serverNow } from '../../online.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { AUCTION_EXTEND_MS, auctionRaiseFee, committedFunds } from '../../game/auction.ts'
 import { checkWageCapForAmount, checkWageCapForSigning, transferBudgetAvailable } from '../../game/board.ts'
@@ -150,12 +150,18 @@ function cardRows(player: Player): string {
   <p class="hint">换卡不影响体能和精力。${cards.length ? `<button class="link" data-nav="inventory">去库存比较 ${icon('right', 12)}</button>` : '培养一轮后这里会多一张卡。'}</p>`
 }
 
-/** 本赛季 / 生涯数据；门将展示扑救、失球、零封等门将统计，别队球员仅能从赛程读取公开统计。 */
+/** 本赛季 / 生涯数据；门将展示扑救、失球、零封等门将统计；联机模式自动汇总球员在全服各效力球队的正式赛记录。 */
 function statsBlock(player: Player): string {
   const gk = (player.positions?.GK ?? 0) > 0
   const own = isOwnPlayer(game, player.id)
-  const totals = own ? aggregatePerformance(game, player.id, ui.playerStatsTab, 'all') : null
-  const other = own || gk ? null : fixtureTotals(game, player.id)
+  const online = isOnlineMode()
+  const remoteCareer = online ? cachedPlayerCareer(player.id) : null
+  const localTotals = own ? aggregatePerformance(game, player.id, ui.playerStatsTab, 'all') : null
+  const remoteTotals = remoteCareer ? remoteCareer[ui.playerStatsTab].all : null
+  const totals = own
+    ? (remoteTotals && remoteTotals.appearances >= (localTotals?.appearances ?? 0) ? remoteTotals : localTotals)
+    : remoteTotals
+  const other = totals || gk ? null : fixtureTotals(game, player.id)
   const pct = (success: number | null, attempts: number | null) => success !== null && attempts !== null && attempts > 0 && success <= attempts ? `${Math.round(success / attempts * 100)}%` : '—'
   const perMatch = (value: number | null, matches: number) => value !== null && matches > 0 ? (value / matches).toFixed(2) : '—'
   const passPct = totals ? pct(totals.passesCompleted, totals.passes) : '—'
@@ -187,11 +193,11 @@ function statsBlock(player: Player): string {
   return `<section class="player-stats">
     <div class="stat-tabs">
       <button class="tab ${ui.playerStatsTab === 'season' ? 'active' : ''}" data-player-stats-tab="season">本赛季</button>
-      ${own ? `<button class="tab ${ui.playerStatsTab === 'career' ? 'active' : ''}" data-player-stats-tab="career">生涯</button>` : ''}
+      ${own || online ? `<button class="tab ${ui.playerStatsTab === 'career' ? 'active' : ''}" data-player-stats-tab="career">生涯</button>` : ''}
     </div>
     <dl class="facts">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
     ${own ? `<button type="button" class="btn small" data-action="chat-share-performance" data-player="${esc(player.id)}" data-period="${ui.playerStatsTab}" data-competition="all">发送${ui.playerStatsTab === 'career' ? '生涯' : '赛季'}数据到聊天</button>` : ''}
-    ${own ? '' : gk ? '<p class="hint">别队门将未在赛程中记录完整扑救与失球数据；可在「球员表现」查看交手战报。</p>' : '<p class="hint">进球与助攻来自赛程记录；未记录完整出场次数。</p>'}
+    ${totals ? (online ? '<p class="hint">已汇总该球员在全服各效力球队的正式赛（联赛 + 赛季杯赛）记录。</p>' : '') : gk ? '<p class="hint">别队门将未在赛程中记录完整扑救与失球数据；可在「球员表现」查看交手战报。</p>' : '<p class="hint">进球与助攻来自赛程记录；未记录完整出场次数。</p>'}
   </section>`
 }
 

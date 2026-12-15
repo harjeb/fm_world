@@ -8,6 +8,7 @@ import type { CupSeasonState } from './game/cup.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
 import type { PollBroadcastSummary, PollClientView, PollPublicSummary, SchedulePollOptionId } from './game/poll.ts'
+import type { PlayerCareerResponse } from './game/player-performance.ts'
 import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
 import type { SpectateDanmaku, SpectateInfoResponse, SpectateListResponse, SpectateStateResponse } from './game/spectate.ts'
@@ -911,6 +912,8 @@ function resetOnlineSessionBuffers(clearSynced = false): void {
   pendingBatchTraining = null
   syncedChallengeKeys.clear()
   loadedMatchRecords.clear()
+  playerCareerCache.clear()
+  playerCareerInFlight.clear()
   matchRecordRequests.clear()
 }
 
@@ -1378,6 +1381,46 @@ export async function submitPollVoteOnline(
   applyIncomingPoll(data.poll ?? null)
   notify()
   return { updated: Boolean(data.updated), poll: onlineState.poll }
+}
+
+const PLAYER_CAREER_CACHE_TTL_MS = 30_000
+const playerCareerCache = new Map<string, { data: PlayerCareerResponse; fetchedAt: number }>()
+const playerCareerInFlight = new Map<string, Promise<PlayerCareerResponse | null>>()
+
+export function cachedPlayerCareer(playerId: string): PlayerCareerResponse | null {
+  return playerCareerCache.get(playerId)?.data ?? null
+}
+
+export async function fetchPlayerCareerOnline(playerId: string, force = false): Promise<PlayerCareerResponse | null> {
+  if (!isOnlineMode() || !playerId) return null
+  const cached = playerCareerCache.get(playerId)
+  if (!force && cached && Date.now() - cached.fetchedAt < PLAYER_CAREER_CACHE_TTL_MS) {
+    return cached.data
+  }
+  const existing = playerCareerInFlight.get(playerId)
+  if (existing) return existing
+  const epoch = sessionEpoch
+  const run = requestJson<PlayerCareerResponse>(
+    `/api/player/career?id=${encodeURIComponent(playerId)}`,
+    { cache: 'no-store' },
+    ACTION_TIMEOUT_MS,
+  )
+    .then((data) => {
+      if (epoch !== sessionEpoch || !data || data.playerId !== playerId) return null
+      if (playerCareerCache.size >= 120 && !playerCareerCache.has(playerId)) {
+        const oldestKey = playerCareerCache.keys().next().value
+        if (oldestKey) playerCareerCache.delete(oldestKey)
+      }
+      playerCareerCache.set(playerId, { data, fetchedAt: Date.now() })
+      notify()
+      return data
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (playerCareerInFlight.get(playerId) === run) playerCareerInFlight.delete(playerId)
+    })
+  playerCareerInFlight.set(playerId, run)
+  return run
 }
 
 export async function searchChatMentionsOnline(query: string, signal: AbortSignal): Promise<string[]> {

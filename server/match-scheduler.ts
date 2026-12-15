@@ -43,6 +43,8 @@ export class MatchScheduler {
     private readonly persist: () => void,
     /** 开发期安全开关：完整接入和迁移验证前不主动改变生产赛程。 */
     private readonly enableSeasonCups = false,
+    /** 每场正式赛（联赛 / 赛季杯赛）公布后回调，用于实时累计全服球员跨队生涯数据。 */
+    private readonly onMatchPublished?: (record: import('../src/game/types.ts').MatchRecord) => void,
   ) { shared.matchBook ??= emptyMatchBook() }
 
   /**
@@ -456,6 +458,7 @@ export class MatchScheduler {
 
   private applyEffects(job: MatchJob, result: MatchJobResult): void {
     const book = this.shared.matchBook!
+    this.onMatchPublished?.(result.record)
     recordMatchChemistry(book, result.record.playerStats, job.kickoffAt, job.gameDayMs, { prune: false })
     const ids = new Set(Object.keys(result.appearances))
     const discipline = job.competition
