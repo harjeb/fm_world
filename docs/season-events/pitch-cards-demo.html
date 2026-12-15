@@ -1,0 +1,1863 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>绿茵牌局 · S7 异步卡牌天梯 交互式 Demo (v0.2)</title>
+<style>
+  :root {
+    --bg: #0b1310;
+    --panel: #121f1a;
+    --panel-2: #182a23;
+    --line: rgba(134, 239, 172, 0.18);
+    --line-strong: rgba(74, 222, 128, 0.55);
+    --text: #ecfdf5;
+    --muted: #94b4a3;
+    --green: #4ade80;
+    --green-dim: #166534;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --blue: #60a5fa;
+    --purple: #c084fc;
+    --cyan: #22d3ee;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(circle at 50% 0%, #132a1f 0%, var(--bg) 62%);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+  }
+  button {
+    font: inherit;
+    cursor: pointer;
+    border: none;
+    color: inherit;
+    transition: transform .12s ease, opacity .12s ease, background .15s ease, box-shadow .15s ease;
+  }
+  button:disabled { opacity: 0.38; cursor: not-allowed; transform: none !important; }
+
+  /* 顶部栏 */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: rgba(10, 20, 16, 0.9);
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: .4px; }
+  .badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(74, 222, 128, 0.14);
+    border: 1px solid rgba(74, 222, 128, 0.35);
+    color: var(--green);
+  }
+  .scoreboard {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 5px 14px;
+    font-size: 13px;
+  }
+  .score-num { font-size: 22px; font-weight: 800; color: var(--amber); font-variant-numeric: tabular-nums; }
+  .turn-pill {
+    font-size: 12px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: rgba(251, 191, 36, 0.16);
+    color: var(--amber);
+    font-weight: 600;
+  }
+  .top-actions { display: flex; gap: 8px; }
+  .btn-ghost {
+    padding: 6px 11px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .btn-ghost:hover:not(:disabled) { border-color: var(--green); }
+
+  /* 主体两栏 */
+  .main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 290px;
+    gap: 12px;
+    padding: 12px 16px;
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  @media (max-width: 1024px) {
+    .main { grid-template-columns: 1fr; }
+    .log-panel { max-height: 220px; }
+  }
+
+  .board-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+
+  /* 双方状态条 */
+  .status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .status-bar.me { border-color: rgba(74, 222, 128, 0.4); }
+  .status-bar.opp { border-color: rgba(248, 113, 113, 0.3); }
+  .pill-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stat-chip {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .stat-chip strong { color: #fff; }
+  .ap-dots { display: inline-flex; gap: 3px; margin-left: 4px; }
+  .ap-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: #23382e; border: 1px solid rgba(251, 191, 36, 0.4);
+  }
+  .ap-dot.on { background: var(--amber); box-shadow: 0 0 6px rgba(251, 191, 36, 0.7); }
+  .trap-badge {
+    padding: 3px 8px; border-radius: 6px; font-size: 11px;
+    background: rgba(192, 132, 252, 0.16);
+    border: 1px solid rgba(192, 132, 252, 0.45);
+    color: var(--purple);
+  }
+
+  /* 球场三区棋盘 */
+  .pitch {
+    position: relative;
+    background:
+      repeating-linear-gradient(90deg, rgba(22, 101, 52, 0.28) 0 10%, rgba(20, 83, 45, 0.22) 10% 20%),
+      linear-gradient(180deg, #102b1c 0%, #0e2518 100%);
+    border: 2px solid rgba(134, 239, 172, 0.35);
+    border-radius: 14px;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: 112px 1fr 1fr 1fr 112px;
+    gap: 8px;
+    min-height: 290px;
+  }
+  @media (max-width: 780px) {
+    .pitch { grid-template-columns: 1fr; }
+  }
+  .goal-col {
+    background: rgba(8, 17, 13, 0.65);
+    border: 1px dashed rgba(255,255,255,0.22);
+    border-radius: 10px;
+    padding: 8px 6px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    text-align: center;
+    gap: 6px;
+  }
+  .goal-title { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .gk-card {
+    width: 100%;
+    background: linear-gradient(180deg, #1a3327, #11221a);
+    border: 1px solid rgba(96, 165, 250, 0.5);
+    border-radius: 8px;
+    padding: 8px 6px;
+  }
+  .gk-card.opp { border-color: rgba(248, 113, 113, 0.5); }
+  .gk-name { font-size: 12px; font-weight: 700; margin-bottom: 4px; }
+  .gk-save { font-size: 18px; font-weight: 800; color: var(--blue); }
+  .gk-card.opp .gk-save { color: var(--red); }
+  .gk-desc { font-size: 10px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+  .goal-line-total {
+    font-size: 11px;
+    background: rgba(0,0,0,0.4);
+    border-radius: 6px;
+    padding: 3px 6px;
+    width: 100%;
+    color: var(--amber);
+  }
+
+  .zone-col {
+    background: rgba(11, 27, 19, 0.58);
+    border: 1px solid rgba(134, 239, 172, 0.22);
+    border-radius: 10px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    position: relative;
+    transition: border-color .15s, box-shadow .15s, background .15s;
+  }
+  .zone-col.has-ball {
+    border-color: var(--amber);
+    box-shadow: inset 0 0 18px rgba(251, 191, 36, 0.14);
+  }
+  .zone-col.selectable {
+    cursor: pointer;
+    border-color: var(--green);
+    box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.45), inset 0 0 24px rgba(74, 222, 128, 0.16);
+    background: rgba(22, 101, 52, 0.34);
+  }
+  .zone-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    padding-bottom: 4px;
+  }
+  .zone-title { font-weight: 700; color: #d1fae5; }
+  .zone-side { display: flex; flex-direction: column; gap: 5px; min-height: 82px; }
+  .side-label { font-size: 10px; color: var(--muted); display: flex; justify-content: space-between; }
+  .ball-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.28);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .ball-strip.active-me {
+    background: rgba(74, 222, 128, 0.22);
+    border: 1px solid var(--green);
+    color: var(--green);
+  }
+  .ball-strip.active-opp {
+    background: rgba(248, 113, 113, 0.22);
+    border: 1px solid var(--red);
+    color: var(--red);
+  }
+
+  /* 场上球员微卡 */
+  .pitch-player {
+    background: linear-gradient(135deg, #1b3127, #12231b);
+    border: 1px solid rgba(74, 222, 128, 0.4);
+    border-radius: 7px;
+    padding: 5px 7px;
+    font-size: 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .pitch-player.opp {
+    background: linear-gradient(135deg, #321b20, #211216);
+    border-color: rgba(248, 113, 113, 0.45);
+  }
+  .pitch-player.stripped { opacity: 0.55; border-style: dashed; }
+  .pitch-player.sub-target {
+    cursor: pointer;
+    border-color: var(--amber);
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.55);
+  }
+  .pp-top { display: flex; justify-content: space-between; align-items: center; font-weight: 700; gap: 4px; }
+  .pp-stats { display: flex; gap: 6px; font-size: 10px; color: #cbd5e1; flex-wrap: wrap; }
+  .pp-stats b { color: #fff; }
+  .stam-dots { display: inline-flex; gap: 2px; align-items: center; }
+  .stam-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .stam-dot.empty { background: #334155; }
+  .yellow-card {
+    display: inline-block; width: 8px; height: 10px; background: #facc15;
+    border-radius: 1px; margin-left: 3px; vertical-align: middle;
+  }
+
+  /* 提示与快捷指令栏 */
+  .prompt-bar {
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.42);
+    color: #fde68a;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .controls-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 12px;
+  }
+  .ctrl-left, .ctrl-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .btn-cmd {
+    padding: 7px 11px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .btn-cmd:hover:not(:disabled) { border-color: var(--green); background: #1c3429; transform: translateY(-1px); }
+  .btn-cmd.shoot { border-color: rgba(251, 191, 36, 0.5); color: var(--amber); }
+  .btn-cmd.steal { border-color: rgba(96, 165, 250, 0.5); color: var(--blue); }
+  .btn-cmd.coin { border-color: rgba(34, 211, 238, 0.55); color: var(--cyan); }
+  .btn-cmd.discard-mode { border-color: rgba(248, 113, 113, 0.6); color: #fca5a5; }
+  .btn-cmd.discard-mode.active { background: rgba(248, 113, 113, 0.25); color: #fff; }
+  .btn-end {
+    padding: 8px 18px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #22c55e, #16a34a);
+    color: #052e16;
+    font-weight: 800;
+    font-size: 13px;
+    box-shadow: 0 4px 14px rgba(34, 197, 94, 0.28);
+  }
+  .btn-end:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+
+  /* 手牌区 */
+  .hand-wrap {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px;
+  }
+  .hand-title {
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .hand-grid {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .hand-card {
+    flex: 0 0 156px;
+    background: linear-gradient(180deg, #1b2f26 0%, #111d18 100%);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    text-align: left;
+    position: relative;
+  }
+  .hand-card:hover:not(:disabled) {
+    transform: translateY(-4px);
+    border-color: var(--green);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.4);
+  }
+  .hand-card.selected {
+    transform: translateY(-6px);
+    border-color: var(--amber);
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.65);
+  }
+  .hand-card.type-player { border-top: 3px solid var(--green); }
+  .hand-card.type-action { border-top: 3px solid var(--blue); }
+  .hand-card.type-trap { border-top: 3px solid var(--purple); }
+  .hand-card.type-shout { border-top: 3px solid var(--amber); }
+  .hc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 4px; }
+  .hc-name { font-size: 13px; font-weight: 700; line-height: 1.2; }
+  .hc-cost {
+    min-width: 24px; height: 24px; border-radius: 50%;
+    background: #0f172a; border: 1px solid var(--amber);
+    color: var(--amber); font-weight: 800; font-size: 12px;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .hc-cost.discounted { background: rgba(34, 197, 94, 0.25); border-color: var(--green); color: var(--green); }
+  .hc-type { font-size: 10px; color: var(--muted); }
+  .hc-stats {
+    display: flex; flex-wrap: wrap; gap: 4px;
+    font-size: 10px; background: rgba(0,0,0,0.3);
+    padding: 4px 5px; border-radius: 5px;
+  }
+  .hc-desc { font-size: 11px; color: #d1fae5; line-height: 1.35; }
+
+  /* 右侧战报日志 */
+  .log-panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 90px);
+  }
+  .log-head { font-size: 13px; font-weight: 700; padding-bottom: 8px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+  .log-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; font-size: 12px; line-height: 1.4; }
+  .log-item { padding: 5px 7px; border-radius: 6px; background: rgba(255,255,255,0.03); color: #cbd5e1; }
+  .log-item.turn { background: rgba(74, 222, 128, 0.1); color: var(--green); font-weight: 700; }
+  .log-item.goal { background: rgba(251, 191, 36, 0.2); border: 1px solid rgba(251, 191, 36, 0.5); color: #fef08a; font-weight: 800; }
+  .log-item.trap { background: rgba(192, 132, 252, 0.16); color: #e9d5ff; }
+  .log-item.shout { background: rgba(96, 165, 250, 0.15); color: #bfdbfe; }
+  .log-item.warn { color: #fca5a5; }
+
+  /* 弹窗（开局选卡组 / 终场结算） */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 50;
+    background: rgba(5, 11, 8, 0.86);
+    backdrop-filter: blur(4px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.hidden { display: none; }
+  .modal {
+    width: 100%; max-width: 680px;
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  }
+  .modal h2 { font-size: 20px; margin-bottom: 6px; }
+  .modal p.sub { font-size: 13px; color: var(--muted); margin-bottom: 16px; line-height: 1.5; }
+  .deck-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 560px) { .deck-grid { grid-template-columns: 1fr; } }
+  .deck-opt {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    text-align: left;
+  }
+  .deck-opt.selected { border-color: var(--green); box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.4); }
+  .deck-opt .d-title { font-size: 14px; font-weight: 700; margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .deck-opt .d-desc { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .modal-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  select {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 10px; font-size: 13px;
+  }
+
+  /* 复古 FC 像素进球演出浮层 */
+  .pixel-goal-overlay {
+    position: fixed; inset: 0; z-index: 60;
+    background: rgba(0, 0, 0, 0.82);
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+    opacity: 0; transition: opacity .18s ease;
+  }
+  .pixel-goal-overlay.show { opacity: 1; }
+  .pixel-box {
+    background: #020904;
+    border: 4px solid #4ade80;
+    box-shadow: 0 0 36px rgba(74, 222, 128, 0.55);
+    padding: 18px 26px;
+    text-align: center;
+    font-family: "Courier New", monospace;
+    color: #4ade80;
+  }
+  .pixel-title { font-size: 36px; font-weight: 900; letter-spacing: 4px; text-shadow: 0 0 12px #4ade80; }
+  .pixel-sub { font-size: 14px; margin-top: 8px; color: #bbf7d0; }
+  canvas#pixelCanvas { display: block; margin: 12px auto 0; image-rendering: pixelated; border: 2px solid #166534; background: #031208; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <h1>⚽ 绿茵牌局 · Pitch Cards</h1>
+    <span class="badge">S7 异步天梯原型 v0.2</span>
+  </div>
+  <div class="scoreboard">
+    <span id="meDeckLabel">我方</span>
+    <span class="score-num" id="scoreMe">0</span>
+    <span>:</span>
+    <span class="score-num" id="scoreOpp">0</span>
+    <span id="oppDeckLabel">天梯幽灵</span>
+    <span class="turn-pill" id="turnIndicator">第 1 回合 · 我方回合</span>
+  </div>
+  <div class="top-actions">
+    <button class="btn-ghost" onclick="openHelp()">规则速查</button>
+    <button class="btn-ghost" onclick="openSetupModal()">重开 / 换卡组</button>
+  </div>
+</header>
+
+<main class="main">
+  <section class="board-col">
+    <!-- 对手状态条 -->
+    <div class="status-bar opp">
+      <div class="pill-group">
+        <strong>🤖 天梯幽灵对手</strong>
+        <span class="stat-chip">风格 <strong id="oppStyleLabel">稳守反击</strong></span>
+        <span class="stat-chip">手牌 <strong id="oppHandCount">5</strong></span>
+        <span class="stat-chip">牌库 <strong id="oppDeckCount">19</strong></span>
+        <span class="stat-chip">AP <strong id="oppApCount">3/3</strong></span>
+      </div>
+      <div class="pill-group">
+        <span id="oppBuffChip" class="stat-chip" style="display:none;color:var(--amber);"></span>
+        <span id="oppTrapBadge" class="trap-badge" style="display:none;">🟣 预置反制 ×1（暗置）</span>
+      </div>
+    </div>
+
+    <!-- 绿茵三区棋盘 -->
+    <div class="pitch" id="pitchBoard">
+      <!-- 己方球门 -->
+      <div class="goal-col">
+        <div class="goal-title">己方球门</div>
+        <div class="gk-card" id="meGkCard"></div>
+        <div class="goal-line-total" id="meGoalLineTotal">门线防线: 2</div>
+      </div>
+
+      <!-- 区域 0: 己方后场 -->
+      <div class="zone-col" id="zone-0" onclick="onZoneClick(0)">
+        <div class="zone-header">
+          <span class="zone-title">己方后场</span>
+          <span id="zonePower-0">攻0 / 防0</span>
+        </div>
+        <div class="zone-side" id="oppZone-0"></div>
+        <div class="ball-strip" id="ballStrip-0">—</div>
+        <div class="zone-side" id="meZone-0"></div>
+      </div>
+
+      <!-- 区域 1: 中场 -->
+      <div class="zone-col" id="zone-1" onclick="onZoneClick(1)">
+        <div class="zone-header">
+          <span class="zone-title">中场</span>
+          <span id="zonePower-1">攻0 / 防0</span>
+        </div>
+        <div class="zone-side" id="oppZone-1"></div>
+        <div class="ball-strip" id="ballStrip-1">⚽ 中场开球</div>
+        <div class="zone-side" id="meZone-1"></div>
+      </div>
+
+      <!-- 区域 2: 敌方后场 -->
+      <div class="zone-col" id="zone-2" onclick="onZoneClick(2)">
+        <div class="zone-header">
+          <span class="zone-title">敌方后场（禁区）</span>
+          <span id="zonePower-2">攻0 / 防0</span>
+        </div>
+        <div class="zone-side" id="oppZone-2"></div>
+        <div class="ball-strip" id="ballStrip-2">—</div>
+        <div class="zone-side" id="meZone-2"></div>
+      </div>
+
+      <!-- 敌方球门 -->
+      <div class="goal-col">
+        <div class="goal-title">敌方球门</div>
+        <div class="gk-card opp" id="oppGkCard"></div>
+        <div class="goal-line-total" id="oppGoalLineTotal">门线防线: 2</div>
+      </div>
+    </div>
+
+    <!-- 引导提示条 -->
+    <div class="prompt-bar" id="promptBar">
+      <span id="promptText">点击下方手牌部署球员、发动动作或教练喊话；也可以直接用 1 AP 基础战术指令！</span>
+      <button class="btn-ghost" id="cancelSelectBtn" style="display:none;" onclick="cancelSelection()">取消选择</button>
+    </div>
+
+    <!-- 我方状态条 -->
+    <div class="status-bar me">
+      <div class="pill-group">
+        <strong>🧑‍💼 我方经理</strong>
+        <span class="stat-chip">AP <strong id="meApText">2/2</strong> <span class="ap-dots" id="meApDots"></span></span>
+        <span class="stat-chip">牌库 <strong id="meDeckCount">19</strong></span>
+        <span class="stat-chip">弃牌 <strong id="meDiscardCount">0</strong></span>
+        <span class="stat-chip">外场 <strong id="meBoardCount">0/5</strong></span>
+      </div>
+      <div class="pill-group">
+        <span id="meBuffChip" class="stat-chip" style="display:none;color:var(--green);"></span>
+        <span id="meTrapBadge" class="trap-badge" style="display:none;"></span>
+      </div>
+    </div>
+
+    <!-- 快捷基础指令栏 -->
+    <div class="controls-bar">
+      <div class="ctrl-left">
+        <button class="btn-cmd" id="btnBaseAdv" onclick="doBaseAdvance()">⚡ 基础推进 (1 AP)</button>
+        <button class="btn-cmd shoot" id="btnBaseShot" onclick="doBaseShot()">🎯 基础射门 (1 AP)</button>
+        <button class="btn-cmd steal" id="btnBaseSteal" onclick="doBaseSteal()">🛡️ 基础逼抢 (1 AP)</button>
+        <button class="btn-cmd discard-mode" id="btnDiscardAp" onclick="toggleDiscardMode()">♻️ 弃牌调息 (+1 AP)</button>
+        <button class="btn-cmd coin" id="btnCoin" style="display:none;" onclick="useCoin()">🪙 中圈抢开 (+1 AP)</button>
+      </div>
+      <div class="ctrl-right">
+        <button class="btn-end" id="btnEndTurn" onclick="endPlayerTurn()">结束回合 ⏭</button>
+      </div>
+    </div>
+
+    <!-- 手牌区 -->
+    <div class="hand-wrap">
+      <div class="hand-title">
+        <span>我方手牌（上限 7 张 · 每回合抽 2 张）</span>
+        <span id="handHint">先入 3 球获胜 ｜ 牌库耗尽且手牌打光判负</span>
+      </div>
+      <div class="hand-grid" id="handGrid"></div>
+    </div>
+  </section>
+
+  <!-- 右侧战报 -->
+  <aside class="log-panel">
+    <div class="log-head">📋 实时战报日志</div>
+    <div class="log-list" id="logList"></div>
+  </aside>
+</main>
+
+<!-- 开局选卡组弹窗 -->
+<div class="modal-backdrop" id="setupModal">
+  <div class="modal">
+    <h2>⚽ 绿茵牌局 · 选择出战卡组</h2>
+    <p class="sub">
+      24 张足球标准卡组，三区球权推进 + 射门对抗。<b>先入 3 球即胜</b>，或将对手牌库与手牌彻底耗干取胜。<br/>
+      （v0.2 标定规则：先手第 1 回合 2 AP 且首回合禁射，后手第 1 回合 3 AP 并带 1 枚 +1 AP 中圈抢开币）
+    </p>
+    <div class="deck-grid" id="deckChoiceGrid"></div>
+    <div class="modal-row">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;">
+        <label>天梯幽灵对手：
+          <select id="oppSelect">
+            <option value="bus">铁桶防反流（稳守反击）</option>
+            <option value="blitz">闪击快攻流（高位压迫）</option>
+            <option value="control">中场传控重炮流（均衡控场）</option>
+            <option value="balanced">均衡大师流（均衡控场）</option>
+          </select>
+        </label>
+        <label>先后手：
+          <select id="orderSelect">
+            <option value="first">我方先手（T1 2AP）</option>
+            <option value="second">我方后手（T1 3AP + 1抢开币）</option>
+          </select>
+        </label>
+      </div>
+      <button class="btn-end" onclick="startMatchFromModal()">开球对决 ⚽</button>
+    </div>
+  </div>
+</div>
+
+<!-- 规则速查弹窗 -->
+<div class="modal-backdrop hidden" id="helpModal" onclick="if(event.target===this)closeHelp()">
+  <div class="modal">
+    <h2>📖 绿茵牌局 · 30 秒上手指南</h2>
+    <p class="sub" style="margin-bottom:10px;">
+      <b>1. 四个球员属性</b>：<br/>
+      • <b>攻</b>：有球推进 & 护球防抢断（按区域内全员相加）<br/>
+      • <b>防</b>：拦对手推进 & 主动抢断（按区域内全员相加）<br/>
+      • <b>射</b>：在敌方后场（或中场重炮）起脚时的单人射门威力<br/>
+      • <b>体能</b>：替代血量，每次推进/抢断/射门/协防封堵扣 1 点，归 0 下场休息。<br/><br/>
+      <b>2. 怎么进球？</b><br/>
+      • 把球推入<b>敌方后场</b>（或中场打《30米重炮》）起脚，<b>射门威力 &gt; 门线防线</b> 直接得分！<br/>
+      • <b>门线防线</b> = 门将扑救 + 后场后卫的独立<b>门线协防（+1~+2）</b> + 预置反制。<br/>
+      • 相等则触发<b>门将脱手二点球</b>（可接 0 费《二点补射》或再射），小于则门将神扑易主。<br/><br/>
+      <b>3. 不会卡手</b>：<br/>
+      • 场上满员时打新球员卡可直接点击旧球员<b>主动换人</b>；每回合还自带 1 次 <b>1 AP 基础指令</b>与 1 次<b>弃牌换 +1 AP</b>。<br/>
+      • 牌库见底后，回合末触发<b>体力透支</b>（弃 1 手牌且全员 -1 体能）；无牌可出直接判负。
+    </p>
+    <div style="text-align:right;"><button class="btn-end" onclick="closeHelp()">知道了</button></div>
+  </div>
+</div>
+
+<!-- 终场结算弹窗 -->
+<div class="modal-backdrop hidden" id="endModal">
+  <div class="modal" style="text-align:center;">
+    <h2 id="endTitle" style="font-size:26px;">🏆 比赛胜利！</h2>
+    <p class="sub" id="endSubtitle" style="margin-top:8px;"></p>
+    <div style="display:flex;justify-content:center;gap:12px;margin-top:18px;">
+      <button class="btn-ghost" onclick="closeEndModal()">查看最终牌面</button>
+      <button class="btn-end" onclick="openSetupModal()">再来一局 ⚽</button>
+    </div>
+  </div>
+</div>
+
+<!-- 复古 FC 像素进球演出 -->
+<div class="pixel-goal-overlay" id="pixelGoalOverlay">
+  <div class="pixel-box">
+    <div class="pixel-title" id="pixelGoalTitle">GOAL!!</div>
+    <div class="pixel-sub" id="pixelGoalSub">突破妖星 破门得分！</div>
+    <canvas id="pixelCanvas" width="240" height="96"></canvas>
+  </div>
+</div>
+
+<script>
+const CARDS = {
+  // 门将
+  gk_base:    { id:'gk_base', name:'青训门将', type:'player', cost:0, pos:'GK', save:2, desc:'初始门将：扑救 2' },
+  gk_steady:  { id:'gk_steady', name:'稳健门卫', type:'player', cost:2, pos:'GK', save:3, desc:'替换门将：扑救 3' },
+  gk_god:     { id:'gk_god', name:'门线战神', type:'player', cost:3, pos:'GK', save:4, tags:['anti_longshot'], desc:'扑救 4；对手中场远射威力 -1' },
+  gk_sweeper: { id:'gk_sweeper', name:'出击型门将', type:'player', cost:2, pos:'GK', save:3, tags:['counter_draw'], desc:'扑救 3；神扑没收球权时抽 1 张牌' },
+
+  // 后卫
+  def_sweeper:  { id:'def_sweeper', name:'清道夫中卫', type:'player', cost:2, pos:'DEF', atk:1, def:3, shoot:1, blockBonus:2, stamina:3, desc:'后场门线协防 +2' },
+  def_wall:     { id:'def_wall', name:'高空解围兽', type:'player', cost:3, pos:'DEF', atk:1, def:4, shoot:1, blockBonus:2, stamina:3, tags:['anti_cross'], desc:'协防 +2；防《下底传中》额外 +1' },
+  def_fullback: { id:'def_fullback', name:'铁闸边卫', type:'player', cost:1, pos:'DEF', atk:2, def:2, shoot:2, blockBonus:1, stamina:2, desc:'低费万金油，协防 +1' },
+  def_ballplay: { id:'def_ballplay', name:'出球中卫', type:'player', cost:2, pos:'DEF', atk:3, def:2, shoot:2, blockBonus:1, stamina:2, desc:'高推进出球后卫，协防 +1' },
+
+  // 中场
+  mid_tempo:     { id:'mid_tempo', name:'中场节拍器', type:'player', cost:3, pos:'MID', atk:3, def:1, shoot:3, blockBonus:1, stamina:3, tags:['advance_draw'], desc:'每回合首次推进成功时抽 1 张牌' },
+  mid_b2b:       { id:'mid_b2b', name:'全能B2B', type:'player', cost:2, pos:'MID', atk:3, def:2, shoot:3, blockBonus:1, stamina:3, desc:'攻防均衡铁肺中场' },
+  mid_cannon:    { id:'mid_cannon', name:'重炮前腰', type:'player', cost:3, pos:'MID', atk:3, def:1, shoot:4, blockBonus:0, stamina:2, tags:['longshot_2'], desc:'中场发动远射时威力额外 +2' },
+  mid_destroyer: { id:'mid_destroyer', name:'兽腰拦截者', type:'player', cost:2, pos:'MID', atk:1, def:4, shoot:1, blockBonus:1, stamina:3, tags:['steal_1'], desc:'所在区参与抢断时判定 +1' },
+
+  // 前锋
+  fwd_tower:    { id:'fwd_tower', name:'铁塔中锋', type:'player', cost:3, pos:'FWD', atk:3, def:1, shoot:5, blockBonus:1, stamina:3, tags:['cross_3'], desc:'敌方后场接《下底传中》射门额外 +3' },
+  fwd_winger:   { id:'fwd_winger', name:'边路超跑', type:'player', cost:2, pos:'FWD', atk:4, def:1, shoot:4, blockBonus:0, stamina:2, tags:['fast_entry'], desc:'上场当回合所在区推进判定 +2' },
+  fwd_poacher:  { id:'fwd_poacher', name:'禁区刺客', type:'player', cost:1, pos:'FWD', atk:3, def:0, shoot:4, blockBonus:0, stamina:2, tags:['rebound_2'], desc:'低费尖刀；二点球补射威力额外 +2' },
+  fwd_dribbler: { id:'fwd_dribbler', name:'突破妖星', type:'player', cost:2, pos:'FWD', atk:4, def:1, shoot:4, blockBonus:0, stamina:2, desc:'高推进冲击型前锋' },
+
+  // 动作卡
+  act_through:      { id:'act_through', name:'手术刀直塞', type:'action', cost:2, desc:'球在中场且我方中场有人：跳过对抗直接送球进敌方后场并抽 1 牌' },
+  act_cross:        { id:'act_cross', name:'下底传中', type:'action', cost:2, desc:'球在敌方后场且有我方球员：最强射手起脚，威力 +3' },
+  act_longshot:     { id:'act_longshot', name:'30米重炮', type:'action', cost:3, desc:'球在中场且有我方球员：直接远射，威力 +4 且无视 1 名协防后卫' },
+  act_rainbow:      { id:'act_rainbow', name:'彩虹过人', type:'action', cost:1, desc:'令当前球区 1 名敌方最高防后卫本回合防守/协防归 0；若未进禁区则顺势推进 (+2)' },
+  act_lowshot:      { id:'act_lowshot', name:'贴地斩', type:'action', cost:1, desc:'球在敌方后场且有我方球员：起脚低射，威力 +2' },
+  act_onetwo:       { id:'act_onetwo', name:'二过一撞墙', type:'action', cost:1, desc:'有球推进判定 +2，成功前推 1 格并抽 1 张牌' },
+  act_tackle:       { id:'act_tackle', name:'凶狠滑铲', type:'action', cost:1, desc:'无球抢断判定 +3，成功夺权；发动者吃黄牌（两黄下场）' },
+  act_press_steal:  { id:'act_press_steal', name:'全员围抢', type:'action', cost:2, desc:'无球抢断判定 +5；夺权后顺势前推 1 格' },
+  act_counter_long: { id:'act_counter_long', name:'防反长传', type:'action', cost:2, desc:'球在己方后场且有人：直接长传进敌方后场并抽 1 牌' },
+  act_sub_rush:     { id:'act_sub_rush', name:'二点补射', type:'action', cost:0, desc:'仅在敌方后场出现【二点球】时可用：0 费立即补射，威力 +2' },
+  act_rotate:       { id:'act_rotate', name:'战术轮换', type:'action', cost:1, desc:'从弃牌堆洗回最多 4 张牌进牌库并抽 2 张，场上己方全员回 1 体能' },
+
+  // 预置反制
+  trap_save:    { id:'trap_save', name:'门线神扑【预置】', type:'trap', cost:2, desc:'预置反制：对手射门时翻开，本回合门线防线 +3' },
+  trap_offside: { id:'trap_offside', name:'造越位陷阱【预置】', type:'trap', cost:1, desc:'预置反制：对手将球打入我方后场时翻开，打断并夺回球权' },
+  trap_wall:    { id:'trap_wall', name:'禁区人墙【预置】', type:'trap', cost:1, desc:'预置反制：对手射门时翻开，令射门威力 -2 且我方抽 1 牌' },
+
+  // 教练喊话
+  sh_encourage:  { id:'sh_encourage', name:'鼓励', type:'shout', cost:1, desc:'平局或落后时：本回合全队推进/射门 +2 并抽 1 张牌' },
+  sh_fireup:     { id:'sh_fireup', name:'点燃斗志', type:'shout', cost:2, desc:'本回合全队推进与射门 +3（回合末当前球区己方球员额外 -1 体能）' },
+  sh_berate:     { id:'sh_berate', name:'严厉斥责', type:'shout', cost:2, desc:'落后时变 0 费：本回合下一次射门威力 +4' },
+  sh_focus:      { id:'sh_focus', name:'保持专注', type:'shout', cost:2, desc:'领先时减 1 费：直到下回合结束，己方后场防守与门线防线 +2' },
+  sh_calm:       { id:'sh_calm', name:'冷静下来', type:'shout', cost:1, desc:'清除全队黄牌、场上全员恢复 1 体能并抽 1 牌' },
+  sh_nopressure: { id:'sh_nopressure', name:'卸下包袱', type:'shout', cost:1, desc:'本回合下一张动作卡费用 -2' },
+};
+
+const DECKS = {
+  blitz: {
+    label: '闪击快攻流', style: 'high_press', styleName: '高位压迫',
+    desc: '低费边锋+下底传中+点燃斗志，极速抢 3 球；克制传控，怕铁桶预置反制。',
+    cards: ['gk_sweeper','def_fullback','def_fullback','mid_b2b','mid_tempo','fwd_winger','fwd_winger','fwd_poacher','fwd_poacher','fwd_dribbler','fwd_dribbler','fwd_tower','act_cross','act_cross','act_lowshot','act_lowshot','act_rainbow','act_rainbow','act_onetwo','act_press_steal','act_sub_rush','sh_fireup','sh_nopressure','sh_berate'],
+  },
+  bus: {
+    label: '铁桶防反流', style: 'park_bus', styleName: '稳守反击',
+    desc: '厚实后卫+门线战神+满编预置陷阱，拖垮对手牌库并用防反长传偷鸡。',
+    cards: ['gk_god','gk_steady','def_sweeper','def_sweeper','def_wall','def_wall','def_fullback','def_ballplay','mid_destroyer','mid_destroyer','fwd_poacher','fwd_poacher','act_tackle','act_tackle','act_press_steal','act_counter_long','act_counter_long','act_lowshot','act_lowshot','trap_save','trap_save','trap_offside','trap_wall','sh_focus'],
+  },
+  control: {
+    label: '中场传控重炮流', style: 'balanced', styleName: '均衡控场',
+    desc: '节拍器过牌+战术轮换洗牌续航，用手术刀直塞与30米重炮无视铁桶拆墙。',
+    cards: ['gk_steady','def_ballplay','def_fullback','mid_tempo','mid_b2b','mid_b2b','mid_cannon','mid_cannon','mid_destroyer','fwd_dribbler','fwd_poacher','act_through','act_through','act_longshot','act_longshot','act_onetwo','act_onetwo','act_rainbow','act_rotate','act_rotate','trap_wall','sh_encourage','sh_calm','sh_nopressure'],
+  },
+  balanced: {
+    label: '均衡大师流', style: 'balanced', styleName: '均衡控场',
+    desc: '全能攻防配置，既有传中重炮也有预置陷阱，适合全面体验所有机制。',
+    cards: ['gk_steady','gk_sweeper','def_sweeper','def_fullback','def_wall','mid_tempo','mid_b2b','mid_cannon','fwd_tower','fwd_winger','fwd_poacher','act_through','act_cross','act_longshot','act_onetwo','act_lowshot','act_tackle','trap_save','trap_offside','sh_encourage','sh_focus','sh_calm','sh_fireup','sh_nopressure'],
+  },
+};
+
+let selectedMyDeck = 'blitz';
+let G = null; // 游戏全局状态
+let uidSeq = 1;
+let uiState = { selectedCardIdx: null, discardMode: false, subPendingZone: null, aiBusy: false };
+
+const ownBack = s => (s === 0 ? 0 : 2);
+const oppBack = s => (s === 0 ? 2 : 0);
+const nextZone = (s, z) => (s === 0 ? (z === 0 ? 1 : 2) : (z === 2 ? 1 : 0));
+const zName = z => (z === 0 ? '己方后场' : z === 1 ? '中场' : '敌方后场');
+const totalBoard = ps => ps.zones[0].length + ps.zones[1].length + ps.zones[2].length;
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function effectiveCost(ps, opp, c) {
+  let cost = c.cost;
+  if (c.id === 'sh_berate' && ps.score < opp.score) cost = 0;
+  if (c.id === 'sh_focus' && ps.score > opp.score) cost = Math.max(0, cost - 1);
+  if (c.type === 'action') cost = Math.max(0, cost - ps.actionDiscount);
+  return cost;
+}
+
+function zoneAtk(ps, z) {
+  let t = 0;
+  for (const bp of ps.zones[z]) {
+    t += bp.def.atk || 0;
+    if (bp.def.tags?.includes('fast_entry') && bp.enteredTurn === G.round) t += 2;
+  }
+  return t + ps.turnAtkBonus;
+}
+
+function zoneDef(ps, z, opp) {
+  let t = 0;
+  for (const bp of ps.zones[z]) {
+    if (opp.strippedUid === bp.uid) continue;
+    t += bp.def.def || 0;
+  }
+  if (z === ownBack(ps.side) && ps.focusUntilRound >= G.round) t += 2;
+  return t;
+}
+
+function calcGoalLineDef(def, att, shotTags = []) {
+  let t = def.gk.save || 2;
+  if (shotTags.includes('longshot') && def.gk.tags?.includes('anti_longshot')) t += 1;
+  let blockers = def.zones[ownBack(def.side)]
+    .filter(bp => att.strippedUid !== bp.uid)
+    .map(bp => ({
+      bp,
+      blk: (bp.def.blockBonus ?? 1) + (shotTags.includes('cross') && bp.def.tags?.includes('anti_cross') ? 1 : 0),
+    }))
+    .sort((a, b) => b.blk - a.blk);
+  if (shotTags.includes('longshot') && blockers.length > 0) blockers = blockers.slice(1);
+  for (const b of blockers) t += b.blk;
+  if (def.focusUntilRound >= G.round) t += 2;
+  const sd = G.round > 16 ? (G.round - 16) * 2 : 0;
+  return Math.max(1, t - sd);
+}
+
+function pickBestShooter(ps, z, tags = []) {
+  if (!ps.zones[z].length) return null;
+  return [...ps.zones[z]].sort((a, b) => {
+    const va = (a.def.shoot || 0) + (tags.includes('cross') && a.def.tags?.includes('cross_3') ? 3 : 0) + (tags.includes('longshot') && a.def.tags?.includes('longshot_2') ? 2 : 0);
+    const vb = (b.def.shoot || 0) + (tags.includes('cross') && b.def.tags?.includes('cross_3') ? 3 : 0) + (tags.includes('longshot') && b.def.tags?.includes('longshot_2') ? 2 : 0);
+    return vb - va;
+  })[0];
+}
+
+function addLog(text, cls = '') {
+  const list = document.getElementById('logList');
+  const div = document.createElement('div');
+  div.className = 'log-item ' + cls;
+  div.textContent = text;
+  list.prepend(div);
+}
+
+function makeSideState(side, archKey, isFirst) {
+  const tpl = DECKS[archKey];
+  const deck = shuffle(tpl.cards.map(id => CARDS[id]));
+  const hand = deck.splice(0, 5);
+  return {
+    side,
+    archKey,
+    label: tpl.label,
+    style: tpl.style,
+    styleName: tpl.styleName,
+    deck,
+    hand,
+    discard: [],
+    gk: CARDS.gk_base,
+    zones: [[], [], []],
+    trap: null,
+    score: 0,
+    ap: 0,
+    maxAp: isFirst ? 1 : 2, // T1 +1 后先手 2AP, 后手 3AP
+    coinAvailable: !isFirst,
+    turnAtkBonus: 0,
+    turnShotBonus: 0,
+    singleShotBonus: 0,
+    focusUntilRound: -1,
+    actionDiscount: 0,
+    fireUpZone: null,
+    usedAdvanceDraw: false,
+    strippedUid: null,
+    usedBaseAdv: false,
+    usedBaseShot: false,
+    usedBaseSteal: false,
+    usedDiscardAp: false,
+  };
+}
+
+function drawCards(ps, n) {
+  for (let i = 0; i < n; i++) {
+    if (!ps.deck.length) break;
+    const c = ps.deck.shift();
+    if (ps.hand.length < 7) ps.hand.push(c);
+    else ps.discard.push(c);
+  }
+}
+
+function spendStamina(ps, bp, z, amt) {
+  bp.stamina -= amt;
+  if (bp.stamina <= 0) {
+    const idx = ps.zones[z].indexOf(bp);
+    if (idx !== -1) ps.zones[z].splice(idx, 1);
+    ps.discard.push(bp.def);
+    addLog(`💨 ${ps.side === 0 ? '我方' : '对手'}的 ${bp.def.name} 体能耗尽下场休息`, 'warn');
+  }
+}
+
+function checkGameEnd() {
+  if (!G || G.ended) return true;
+  if (G.p[0].score >= 3 || G.p[1].score >= 3) {
+    const win = G.p[0].score >= 3 ? 0 : 1;
+    finishGame(win, `率先攻入 3 球，终场比分 ${G.p[0].score} : ${G.p[1].score}！`);
+    return true;
+  }
+  if (G.round > 16 && G.p[0].score !== G.p[1].score) {
+    const win = G.p[0].score > G.p[1].score ? 0 : 1;
+    finishGame(win, `金球/加时定胜负，最终比分 ${G.p[0].score} : ${G.p[1].score}！`);
+    return true;
+  }
+  return false;
+}
+
+function finishGame(winnerSide, reasonText) {
+  G.ended = true;
+  uiState.aiBusy = false;
+  addLog(`🏁 终场哨响！${winnerSide === 0 ? '我方胜利' : '天梯幽灵胜利'} — ${reasonText}`, 'goal');
+  document.getElementById('endTitle').textContent = winnerSide === 0 ? '🏆 恭喜获胜！' : '😤 惜败对手';
+  document.getElementById('endSubtitle').textContent = `${reasonText}（共进行 ${G.round} 回合）`;
+  document.getElementById('endModal').classList.remove('hidden');
+  render();
+}
+
+function startTurn(side) {
+  if (checkGameEnd()) return;
+  G.activeSide = side;
+  const ps = G.p[side];
+  if (!ps.deck.length && !ps.hand.length) {
+    finishGame(side === 0 ? 1 : 0, `${side === 0 ? '我方' : '对手'}牌库与手牌彻底耗尽，体力崩盘判负！`);
+    return;
+  }
+  ps.maxAp = Math.min(6, ps.maxAp + 1);
+  ps.ap = ps.maxAp;
+  ps.turnAtkBonus = 0;
+  ps.turnShotBonus = 0;
+  ps.singleShotBonus = 0;
+  ps.actionDiscount = 0;
+  ps.fireUpZone = null;
+  ps.usedAdvanceDraw = false;
+  ps.strippedUid = null;
+  ps.usedBaseAdv = false;
+  ps.usedBaseShot = false;
+  ps.usedBaseSteal = false;
+  ps.usedDiscardAp = false;
+
+  drawCards(ps, 2);
+  addLog(`━━ 第 ${G.round} 回合 · ${side === 0 ? '我方回合' : '天梯幽灵回合'} (AP ${ps.ap} / 牌库 ${ps.deck.length}) ━━`, 'turn');
+  uiState.selectedCardIdx = null;
+  uiState.discardMode = false;
+  uiState.subPendingZone = null;
+  render();
+
+  if (side === 1) {
+    uiState.aiBusy = true;
+    render();
+    setTimeout(runAiTurn, 520);
+  } else {
+    uiState.aiBusy = false;
+    render();
+  }
+}
+
+function finishSideTurn(side) {
+  const ps = G.p[side];
+  if (ps.fireUpZone !== null) {
+    for (const bp of [...ps.zones[ps.fireUpZone]]) spendStamina(ps, bp, ps.fireUpZone, 1);
+  }
+  if (ps.deck.length === 0) {
+    if (ps.hand.length > 0) {
+      const dropped = ps.hand.pop();
+      ps.discard.push(dropped);
+      addLog(`⚠️ [体力透支] ${side === 0 ? '我方' : '对手'}牌库见底，弃置手牌 ${dropped.name}`, 'warn');
+    }
+    for (const z of [0, 1, 2]) {
+      for (const bp of [...ps.zones[z]]) spendStamina(ps, bp, z, 1);
+    }
+  }
+  if (checkGameEnd()) return;
+
+  const nextSide = side === 0 ? 1 : 0;
+  if (nextSide === G.firstSide) G.round++;
+  startTurn(nextSide);
+}
+
+/* ================= 射门与推进核心结算 ================= */
+function resolveShot(att, def, shooter, shotZone, actionBonus, tags) {
+  let power = (shooter.def.shoot || 1) + actionBonus + att.turnShotBonus + att.singleShotBonus;
+  att.singleShotBonus = 0;
+  if (tags.includes('cross') && shooter.def.tags?.includes('cross_3')) power += 3;
+  if (tags.includes('longshot') && shooter.def.tags?.includes('longshot_2')) power += 2;
+  if (G.rebound && shooter.def.tags?.includes('rebound_2')) power += 2;
+
+  let trapBonus = 0;
+  if (def.trap && (def.trap.id === 'trap_save' || def.trap.id === 'trap_wall')) {
+    const tr = def.trap;
+    def.trap = null;
+    def.discard.push(tr);
+    if (tr.id === 'trap_save') {
+      trapBonus += 3;
+      addLog(`🟣 翻开预置【${tr.name}】！${def.side === 0 ? '我方' : '对手'}门线防线 +3`, 'trap');
+    } else {
+      power = Math.max(0, power - 2);
+      drawCards(def, 1);
+      addLog(`🟣 翻开预置【${tr.name}】！射门威力 -2 且抽 1 牌`, 'trap');
+    }
+  }
+
+  const gDef = calcGoalLineDef(def, att, tags) + trapBonus;
+  spendStamina(att, shooter, shotZone, 1);
+  const bZ = ownBack(def.side);
+  let skipped = false;
+  for (const blk of [...def.zones[bZ]]) {
+    if (att.strippedUid === blk.uid) continue;
+    if (tags.includes('longshot') && !skipped) { skipped = true; continue; }
+    spendStamina(def, blk, bZ, 1);
+  }
+
+  if (power > gDef) {
+    att.score++;
+    G.ballZone = 1;
+    G.ballOwner = def.side;
+    G.rebound = false;
+    addLog(`⚽ GOAL!! ${shooter.def.name} 破门得分（威力 ${power} > 防线 ${gDef}）！比分 ${G.p[0].score}:${G.p[1].score}`, 'goal');
+    playPixelGoalFx(att.side === 0 ? '我方进球!!' : '对手破门!', `${shooter.def.name} 威力 ${power} 击穿防线 ${gDef}`);
+  } else if (power === gDef) {
+    G.ballZone = oppBack(att.side);
+    G.rebound = true;
+    addLog(`🧤 门将脱手！（威力 ${power} = 防线 ${gDef}）禁区出现【二点球】！`, 'shout');
+  } else {
+    G.ballZone = ownBack(def.side);
+    G.ballOwner = def.side;
+    G.rebound = false;
+    if (def.gk.tags?.includes('counter_draw')) drawCards(def, 1);
+    addLog(`🧤 ${def.gk.name} 神扑没收（威力 ${power} < 防线 ${gDef}）！球权转交${def.side === 0 ? '我方' : '对手'}`);
+  }
+  checkGameEnd();
+}
+
+function tryAdvanceBall(att, def, bonus, cardName, drawOnWin = false) {
+  const z = G.ballZone;
+  if (!att.zones[z].length) return false;
+  const aP = zoneAtk(att, z) + bonus;
+  const dP = zoneDef(def, z, att);
+  if (aP <= dP) {
+    addLog(`❌ 推进被拦截（我方攻 ${aP} ≤ 对手防 ${dP}）`, 'warn');
+    return false;
+  }
+  spendStamina(att, att.zones[z][0], z, 1);
+  if (def.zones[z].length) spendStamina(def, def.zones[z][0], z, 1);
+  const tz = nextZone(att.side, z);
+  if (tz === oppBack(att.side) && def.trap?.id === 'trap_offside') {
+    const tr = def.trap;
+    def.trap = null;
+    def.discard.push(tr);
+    G.ballOwner = def.side;
+    G.ballZone = ownBack(def.side);
+    G.rebound = false;
+    addLog(`🟣 翻开预置【造越位陷阱】！强行打断${cardName}并夺回球权！`, 'trap');
+    return true;
+  }
+  G.ballZone = tz;
+  G.rebound = false;
+  if (drawOnWin) drawCards(att, 1);
+  if (!att.usedAdvanceDraw && att.zones.some(zl => zl.some(bp => bp.def.tags?.includes('advance_draw')))) {
+    att.usedAdvanceDraw = true;
+    drawCards(att, 1);
+    addLog(`✨ 中场节拍器触发：推进成功抽 1 张牌`);
+  }
+  addLog(`➡️ ${att.side === 0 ? '我方' : '对手'}【${cardName}】推进至 ${zName(tz)}（${aP} > ${dP}）`);
+  return true;
+}
+
+function isT1NoShot(side) {
+  return G.round === 1 && side === G.firstSide;
+}
+
+/* ================= 玩家交互操作 ================= */
+function onCardClick(idx) {
+  if (!G || G.ended || G.activeSide !== 0 || uiState.aiBusy) return;
+  const me = G.p[0], opp = G.p[1];
+  const c = me.hand[idx];
+
+  if (uiState.discardMode) {
+    me.hand.splice(idx, 1);
+    me.discard.push(c);
+    me.ap += 1;
+    me.usedDiscardAp = true;
+    uiState.discardMode = false;
+    addLog(`♻️ 我方[弃牌调息]弃置 ${c.name}，获得 +1 AP`);
+    render();
+    return;
+  }
+
+  const cost = effectiveCost(me, opp, c);
+  if (cost > me.ap) {
+    setPrompt(`AP 不足！打出【${c.name}】需要 ${cost} AP（当前 ${me.ap} AP）。`);
+    return;
+  }
+
+  if (c.type === 'player') {
+    if (c.pos === 'GK') {
+      me.ap -= cost;
+      me.hand.splice(idx, 1);
+      if (me.gk.id !== 'gk_base') me.discard.push(me.gk);
+      me.gk = c;
+      addLog(`🧤 我方换上门将【${c.name}】（扑救 ${c.save}）`);
+      uiState.selectedCardIdx = null;
+      render();
+      return;
+    }
+    uiState.selectedCardIdx = (uiState.selectedCardIdx === idx ? null : idx);
+    uiState.subPendingZone = null;
+    if (uiState.selectedCardIdx !== null) {
+      setPrompt(`请点击球场上的【己方后场 / 中场 / 敌方后场】部署 ${c.name}（若区满或满 5 人，将提示选择换下哪位旧球员）。`);
+    }
+    render();
+    return;
+  }
+
+  if (c.type === 'trap') {
+    if (me.trap) { setPrompt('己方预置反制槽已有暗置卡牌！'); return; }
+    me.ap -= cost;
+    me.hand.splice(idx, 1);
+    me.trap = c;
+    addLog(`🟣 我方暗置 1 张预置反制卡【${c.name}】`, 'trap');
+    render();
+    return;
+  }
+
+  if (c.type === 'shout') {
+    if (c.id === 'sh_encourage' && me.score > opp.score) { setPrompt('【鼓励】仅在平局或落后时可用！'); return; }
+    playShoutCard(me, opp, idx, cost);
+    render();
+    return;
+  }
+
+  if (c.type === 'action') {
+    playActionCard(me, opp, idx, cost);
+    render();
+  }
+}
+
+function playShoutCard(ps, opp, idx, cost) {
+  const [c] = ps.hand.splice(idx, 1);
+  ps.ap -= cost;
+  ps.discard.push(c);
+  const who = ps.side === 0 ? '我方' : '对手';
+  if (c.id === 'sh_encourage') {
+    ps.turnAtkBonus += 2; ps.turnShotBonus += 2; drawCards(ps, 1);
+    addLog(`📣 ${who}喊话【鼓励】：全队推进/射门 +2 并抽 1 牌`, 'shout');
+  } else if (c.id === 'sh_fireup') {
+    ps.turnAtkBonus += 3; ps.turnShotBonus += 3; ps.fireUpZone = G.ballZone;
+    addLog(`📣 ${who}喊话【点燃斗志】：本回合全队推进/射门 +3！`, 'shout');
+  } else if (c.id === 'sh_berate') {
+    ps.singleShotBonus += 4;
+    addLog(`📣 ${who}喊话【严厉斥责】：下一次射门威力 +4！`, 'shout');
+  } else if (c.id === 'sh_focus') {
+    ps.focusUntilRound = G.round + 1;
+    addLog(`📣 ${who}喊话【保持专注】：己方后场与门线防线 +2！`, 'shout');
+  } else if (c.id === 'sh_calm') {
+    for (const z of [0, 1, 2]) for (const bp of ps.zones[z]) { bp.yellowCard = false; bp.stamina = Math.min(bp.maxStamina, bp.stamina + 1); }
+    drawCards(ps, 1);
+    addLog(`📣 ${who}喊话【冷静下来】：清黄牌、全员回 1 体能并抽 1 牌`, 'shout');
+  } else if (c.id === 'sh_nopressure') {
+    ps.actionDiscount += 2;
+    addLog(`📣 ${who}喊话【卸下包袱】：下一张动作卡费用 -2！`, 'shout');
+  }
+}
+
+function playActionCard(ps, opp, idx, cost) {
+  const c = ps.hand[idx];
+  const s = ps.side;
+  const who = s === 0 ? '我方' : '对手';
+  const myBall = G.ballOwner === s;
+
+  if (c.id === 'act_rotate') {
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    const rec = ps.discard.splice(0, Math.min(4, ps.discard.length));
+    ps.deck.push(...rec); shuffle(ps.deck);
+    drawCards(ps, 2);
+    for (const z of [0, 1, 2]) for (const bp of ps.zones[z]) bp.stamina = Math.min(bp.maxStamina, bp.stamina + 1);
+    addLog(`🔄 ${who}发动【战术轮换】：洗回 ${rec.length} 张牌、抽 2 张并全员回 1 体能`);
+    return true;
+  }
+
+  if (c.id === 'act_tackle' || c.id === 'act_press_steal') {
+    if (myBall) { if (s === 0) setPrompt('抢断卡只能在无球时使用！'); return false; }
+    if (!ps.zones[G.ballZone].length) { if (s === 0) setPrompt(`你在${zName(G.ballZone)}还没有球员参与抢断！`); return false; }
+    const bonus = (c.id === 'act_press_steal' ? 5 : 3) + (ps.zones[G.ballZone].some(b => b.def.tags?.includes('steal_1')) ? 1 : 0);
+    const myD = zoneDef(ps, G.ballZone, opp) + bonus;
+    const thA = zoneAtk(opp, G.ballZone);
+    if (myD <= thA) { if (s === 0) setPrompt(`抢断力量不足（我方防 ${myD} ≤ 对手攻 ${thA}）！`); return false; }
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    const actor = ps.zones[G.ballZone][0];
+    if (c.id === 'act_tackle') {
+      if (actor.yellowCard) spendStamina(ps, actor, G.ballZone, 99);
+      else { actor.yellowCard = true; spendStamina(ps, actor, G.ballZone, 1); }
+    } else spendStamina(ps, actor, G.ballZone, 1);
+    G.ballOwner = s; G.rebound = false;
+    if (c.id === 'act_press_steal' && G.ballZone !== oppBack(s)) G.ballZone = nextZone(s, G.ballZone);
+    addLog(`💥 ${who}打出【${c.name}】抢断成功（${myD} > ${thA}），球权进入 ${zName(G.ballZone)}！`);
+    return true;
+  }
+
+  if (!myBall) { if (s === 0) setPrompt('当前无球，请先抢断球权或部署防守！'); return false; }
+
+  if (c.id === 'act_through') {
+    if (G.ballZone !== 1 || !ps.zones[1].length) { if (s === 0) setPrompt('【手术刀直塞】需要球在中场且我方中场有球员！'); return false; }
+    if (isT1NoShot(s)) { if (s === 0) setPrompt('先手第 1 回合禁止直接攻入禁区！'); return false; }
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    spendStamina(ps, ps.zones[1][0], 1, 1);
+    if (opp.trap?.id === 'trap_offside') {
+      const tr = opp.trap; opp.trap = null; opp.discard.push(tr);
+      G.ballOwner = opp.side; G.ballZone = ownBack(opp.side);
+      addLog(`🟣 翻开预置【造越位陷阱】！打断${who}的手术刀直塞并夺权！`, 'trap');
+    } else {
+      G.ballZone = oppBack(s); drawCards(ps, 1);
+      addLog(`🗡️ ${who}打出【手术刀直塞】，穿透中场杀入 ${zName(G.ballZone)} 并抽 1 牌！`);
+    }
+    return true;
+  }
+
+  if (c.id === 'act_counter_long') {
+    if (G.ballZone !== ownBack(s) || !ps.zones[ownBack(s)].length) { if (s === 0) setPrompt('【防反长传】仅可在己方后场且有球员时使用！'); return false; }
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    spendStamina(ps, ps.zones[ownBack(s)][0], ownBack(s), 1);
+    if (opp.trap?.id === 'trap_offside') {
+      const tr = opp.trap; opp.trap = null; opp.discard.push(tr);
+      G.ballOwner = opp.side; G.ballZone = ownBack(opp.side);
+      addLog(`🟣 翻开预置【造越位陷阱】！截断${who}防反长传！`, 'trap');
+    } else {
+      G.ballZone = oppBack(s); drawCards(ps, 1);
+      addLog(`🚀 ${who}发动【防反长传】，球直接飞入 ${zName(G.ballZone)} 并抽 1 牌！`);
+    }
+    return true;
+  }
+
+  if (c.id === 'act_longshot') {
+    if (G.ballZone !== 1 || !ps.zones[1].length) { if (s === 0) setPrompt('【30米重炮】需要球在中场且我方中场有球员！'); return false; }
+    if (isT1NoShot(s)) { if (s === 0) setPrompt('先手第 1 回合禁止射门！'); return false; }
+    const shooter = pickBestShooter(ps, 1, ['longshot']);
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    addLog(`💣 ${who}中场发动【30米重炮】，${shooter.def.name} 轰门！`);
+    resolveShot(ps, opp, shooter, 1, 4, ['longshot']);
+    return true;
+  }
+
+  if (c.id === 'act_cross' || c.id === 'act_lowshot' || c.id === 'act_sub_rush') {
+    if (c.id === 'act_sub_rush' && !G.rebound) { if (s === 0) setPrompt('【二点补射】只能在出现脱手二点球时使用！'); return false; }
+    if (G.ballZone !== oppBack(s) || !ps.zones[oppBack(s)].length) { if (s === 0) setPrompt('需要球在敌方后场（禁区）且我方有前锋！'); return false; }
+    if (isT1NoShot(s)) { if (s === 0) setPrompt('先手第 1 回合禁止射门！'); return false; }
+    const tags = c.id === 'act_cross' ? ['cross'] : c.id === 'act_lowshot' ? ['low'] : ['rebound'];
+    const bonus = c.id === 'act_cross' ? 3 : 2;
+    const shooter = pickBestShooter(ps, oppBack(s), tags);
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    addLog(`🎯 ${who}在禁区打出【${c.name}】，${shooter.def.name} 起脚！`);
+    resolveShot(ps, opp, shooter, oppBack(s), bonus, tags);
+    return true;
+  }
+
+  if (c.id === 'act_rainbow') {
+    if (!ps.zones[G.ballZone].length) { if (s === 0) setPrompt(`你在${zName(G.ballZone)}还没有球员！`); return false; }
+    let strippedName = '';
+    if (opp.zones[G.ballZone].length) {
+      const bestDef = [...opp.zones[G.ballZone]].sort((a, b) => (b.def.def || 0) - (a.def.def || 0))[0];
+      ps.strippedUid = bestDef.uid;
+      strippedName = bestDef.def.name;
+    }
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    if (strippedName) addLog(`🌈 ${who}【彩虹过人】晃翻 ${strippedName}（本回合防守/协防归 0）！`);
+    if (G.ballZone !== oppBack(s) && !(isT1NoShot(s) && nextZone(s, G.ballZone) === oppBack(s))) {
+      tryAdvanceBall(ps, opp, 2, '彩虹过人', false);
+    }
+    return true;
+  }
+
+  if (c.id === 'act_onetwo') {
+    if (G.ballZone === oppBack(s)) { if (s === 0) setPrompt('球已经在敌方禁区，可以直接射门了！'); return false; }
+    if (isT1NoShot(s) && nextZone(s, G.ballZone) === oppBack(s)) { if (s === 0) setPrompt('先手第 1 回合禁止推入敌方禁区！'); return false; }
+    if (!ps.zones[G.ballZone].length) { if (s === 0) setPrompt(`你在${zName(G.ballZone)}还没有球员！`); return false; }
+    if (zoneAtk(ps, G.ballZone) + 2 <= zoneDef(opp, G.ballZone, ps)) { if (s === 0) setPrompt('推进力仍不足以突破当前防线！'); return false; }
+    ps.hand.splice(idx, 1); ps.ap -= cost; ps.actionDiscount = 0; ps.discard.push(c);
+    tryAdvanceBall(ps, opp, 2, '二过一撞墙', true);
+    return true;
+  }
+  return false;
+}
+
+function onZoneClick(z) {
+  if (!G || G.ended || G.activeSide !== 0 || uiState.aiBusy) return;
+  if (uiState.selectedCardIdx === null) return;
+  const me = G.p[0];
+  const c = me.hand[uiState.selectedCardIdx];
+  if (!c || c.type !== 'player' || c.pos === 'GK') return;
+
+  const zoneFull = me.zones[z].length >= 2;
+  const boardFull = totalBoard(me) >= 5;
+  if (zoneFull || boardFull) {
+    uiState.subPendingZone = z;
+    setPrompt(`区域/全场已满！请点击一名带【黄框】的己方旧球员，用 ${c.name} 将其换下。`);
+    render();
+    return;
+  }
+
+  me.ap -= c.cost;
+  me.hand.splice(uiState.selectedCardIdx, 1);
+  me.zones[z].push({ uid: uidSeq++, def: c, stamina: c.stamina || 2, maxStamina: c.stamina || 2, yellowCard: false, enteredTurn: G.round });
+  addLog(`🟢 我方在【${zName(z)}】部署 ${c.name}（攻${c.atk}/防${c.def}/射${c.shoot}/体${c.stamina}）`);
+  uiState.selectedCardIdx = null;
+  uiState.subPendingZone = null;
+  render();
+}
+
+function onSubVictimClick(ev, victimZone, victimUid) {
+  ev.stopPropagation();
+  if (uiState.subPendingZone === null || uiState.selectedCardIdx === null) return;
+  const me = G.p[0];
+  const c = me.hand[uiState.selectedCardIdx];
+  const vIdx = me.zones[victimZone].findIndex(b => b.uid === victimUid);
+  if (vIdx === -1) return;
+  const [vic] = me.zones[victimZone].splice(vIdx, 1);
+  me.discard.push(vic.def);
+  me.ap -= c.cost;
+  me.hand.splice(uiState.selectedCardIdx, 1);
+  const targetZ = uiState.subPendingZone;
+  me.zones[targetZ].push({ uid: uidSeq++, def: c, stamina: c.stamina || 2, maxStamina: c.stamina || 2, yellowCard: false, enteredTurn: G.round });
+  addLog(`🔁 [主动换人] 我方用 ${c.name} 换下 ${vic.def.name}（剩余体能 ${vic.stamina}）`);
+  uiState.selectedCardIdx = null;
+  uiState.subPendingZone = null;
+  render();
+}
+
+function doBaseAdvance() {
+  const me = G.p[0], opp = G.p[1];
+  if (me.ap < 1 || me.usedBaseAdv || G.ballOwner !== 0 || G.ballZone === 2) return;
+  if (isT1NoShot(0) && nextZone(0, G.ballZone) === 2) { setPrompt('先手第 1 回合禁止推入敌方禁区！'); return; }
+  if (tryAdvanceBall(me, opp, 0, '基础推进 1AP', false)) {
+    me.ap -= 1; me.usedBaseAdv = true;
+  }
+  render();
+}
+
+function doBaseShot() {
+  const me = G.p[0], opp = G.p[1];
+  if (me.ap < 1 || me.usedBaseShot || G.ballOwner !== 0 || G.ballZone !== 2 || !me.zones[2].length || isT1NoShot(0)) return;
+  const shooter = pickBestShooter(me, 2, []);
+  me.ap -= 1; me.usedBaseShot = true;
+  addLog(`🎯 我方[基础射门 1AP]由 ${shooter.def.name} 起脚！`);
+  resolveShot(me, opp, shooter, 2, 0, []);
+  render();
+}
+
+function doBaseSteal() {
+  const me = G.p[0], opp = G.p[1];
+  if (me.ap < 1 || me.usedBaseSteal || G.ballOwner === 0 || !me.zones[G.ballZone].length) return;
+  const bonus = me.zones[G.ballZone].some(b => b.def.tags?.includes('steal_1')) ? 1 : 0;
+  const myD = zoneDef(me, G.ballZone, opp) + bonus;
+  const thA = zoneAtk(opp, G.ballZone);
+  if (myD <= thA) { setPrompt(`基础逼抢失败（我方防 ${myD} ≤ 对手攻 ${thA}），需要补防守员或打抢断动作卡！`); return; }
+  me.ap -= 1; me.usedBaseSteal = true;
+  spendStamina(me, me.zones[G.ballZone][0], G.ballZone, 1);
+  G.ballOwner = 0; G.rebound = false;
+  addLog(`🛡️ 我方[基础逼抢 1AP]夺回球权（${myD} > ${thA}）！`);
+  render();
+}
+
+function toggleDiscardMode() {
+  if (!G || G.activeSide !== 0 || G.p[0].usedDiscardAp) return;
+  uiState.discardMode = !uiState.discardMode;
+  uiState.selectedCardIdx = null;
+  if (uiState.discardMode) setPrompt('♻️ 弃牌调息模式：请点击下方任意 1 张手牌弃置，立刻获得 +1 AP！');
+  render();
+}
+
+function useCoin() {
+  const me = G.p[0];
+  if (!me.coinAvailable || G.activeSide !== 0) return;
+  me.coinAvailable = false;
+  me.ap += 1;
+  addLog(`🪙 我方使用【中圈抢开】获得 +1 AP！`);
+  render();
+}
+
+function endPlayerTurn() {
+  if (!G || G.ended || G.activeSide !== 0 || uiState.aiBusy) return;
+  finishSideTurn(0);
+}
+
+function cancelSelection() {
+  uiState.selectedCardIdx = null;
+  uiState.discardMode = false;
+  uiState.subPendingZone = null;
+  render();
+}
+
+function setPrompt(msg) {
+  document.getElementById('promptText').textContent = msg;
+}
+
+/* ================= 异步天梯幽灵 AI（带分步延迟演出） ================= */
+function runAiTurn() {
+  if (!G || G.ended || G.activeSide !== 1) return;
+  const ps = G.p[1], opp = G.p[0];
+  const didSomething = aiStepOnce(ps, opp);
+  render();
+  if (G.ended) return;
+  if (didSomething) {
+    setTimeout(runAiTurn, 460);
+  } else {
+    setTimeout(() => { if (!G.ended) finishSideTurn(1); }, 380);
+  }
+}
+
+function aiDeployOrSub(ps, idx, z) {
+  const c = ps.hand[idx];
+  if (c.pos === 'GK') {
+    ps.hand.splice(idx, 1);
+    if (ps.gk.id !== 'gk_base') ps.discard.push(ps.gk);
+    ps.gk = c;
+    addLog(`🧤 对手换上门将【${c.name}】（扑救 ${c.save}）`);
+    return true;
+  }
+  const zoneFull = ps.zones[z].length >= 2;
+  const boardFull = totalBoard(ps) >= 5;
+  if (zoneFull || boardFull) {
+    let vZ = null, vI = -1, minV = 999;
+    for (const sz of zoneFull ? [z] : [0, 1, 2]) {
+      ps.zones[sz].forEach((bp, i) => {
+        const v = bp.stamina * 10 + bp.def.cost;
+        if (v < minV) { minV = v; vZ = sz; vI = i; }
+      });
+    }
+    if (vZ === null || vI === -1) return false;
+    const vic = ps.zones[vZ][vI];
+    if (vic.def.id === c.id && vic.stamina >= vic.maxStamina) return false;
+    ps.zones[vZ].splice(vI, 1);
+    ps.discard.push(vic.def);
+    addLog(`🔁 对手用 ${c.name} 换下 ${vic.def.name}(体${vic.stamina})`);
+  } else {
+    addLog(`🔴 对手在【${zName(z)}】部署 ${c.name}`);
+  }
+  ps.hand.splice(idx, 1);
+  ps.zones[z].push({ uid: uidSeq++, def: c, stamina: c.stamina || 2, maxStamina: c.stamina || 2, yellowCard: false, enteredTurn: G.round });
+  return true;
+}
+
+function aiTryShout(ps, opp, want) {
+  for (let i = 0; i < ps.hand.length; i++) {
+    const c = ps.hand[i];
+    if (c.type !== 'shout') continue;
+    const cost = effectiveCost(ps, opp, c);
+    if (cost > ps.ap) continue;
+    if (c.id === 'sh_encourage' && ps.score <= opp.score && (want === 'attack' || want === 'draw')) { playShoutCard(ps, opp, i, cost); return true; }
+    if (c.id === 'sh_berate' && ps.score < opp.score && want === 'attack' && ps.zones[0].length) { playShoutCard(ps, opp, i, cost); return true; }
+    if (c.id === 'sh_fireup' && want === 'attack' && (ps.style === 'high_press' || ps.score <= opp.score)) { playShoutCard(ps, opp, i, cost); return true; }
+    if (c.id === 'sh_nopressure' && want === 'attack' && ps.hand.some(x => x.type === 'action' && x.cost >= 2)) { playShoutCard(ps, opp, i, cost); return true; }
+    if (c.id === 'sh_focus' && want === 'defense' && ps.score >= opp.score) { playShoutCard(ps, opp, i, cost); return true; }
+    if (c.id === 'sh_calm' && (want === 'draw' || want === 'defense')) {
+      const need = ps.hand.length <= 3 || ps.zones.some(zl => zl.some(b => b.stamina < b.maxStamina || b.yellowCard));
+      if (need) { playShoutCard(ps, opp, i, cost); return true; }
+    }
+  }
+  return false;
+}
+
+function aiStepOnce(ps, opp) {
+  if (ps.coinAvailable && (G.ballOwner === 1 || G.round >= 2)) {
+    ps.coinAvailable = false; ps.ap += 1;
+    addLog(`🪙 对手使用【中圈抢开】+1 AP`);
+    return true;
+  }
+  if (!ps.usedDiscardAp && (ps.ap === 0 || ps.hand.length >= 7)) {
+    const junk = ps.hand.findIndex(c => (c.id === 'sh_focus' && ps.score < opp.score) || (c.id === 'sh_berate' && ps.score >= opp.score) || (c.type === 'trap' && ps.trap) || (c.id === 'act_sub_rush' && !G.rebound));
+    const drop = junk !== -1 ? junk : (ps.hand.length >= 7 ? ps.hand.length - 1 : -1);
+    if (drop !== -1) {
+      ps.usedDiscardAp = true;
+      const [d] = ps.hand.splice(drop, 1);
+      ps.discard.push(d); ps.ap += 1;
+      addLog(`♻️ 对手[弃牌调息]弃置 ${d.name} (+1 AP)`);
+      return true;
+    }
+  }
+  if (ps.ap <= 0 && !ps.hand.some(c => effectiveCost(ps, opp, c) === 0)) return false;
+
+  const gkIdx = ps.hand.findIndex(c => c.pos === 'GK' && c.save > ps.gk.save && c.cost <= ps.ap && (G.ballOwner !== 1 || ps.style === 'park_bus'));
+  if (gkIdx !== -1) { ps.ap -= ps.hand[gkIdx].cost; return aiDeployOrSub(ps, gkIdx, 2); }
+
+  if (G.ballOwner === 1) {
+    const inOppBack = G.ballZone === 0;
+    const inMid = G.ballZone === 1;
+    if (inOppBack && !ps.zones[0].length) {
+      const pIdx = ps.hand.findIndex(c => c.type === 'player' && c.pos !== 'GK' && c.cost <= ps.ap);
+      if (pIdx !== -1) { const cost = ps.hand[pIdx].cost; if (aiDeployOrSub(ps, pIdx, 0)) { ps.ap -= cost; return true; } }
+    }
+    if (inOppBack && ps.zones[0].length && !isT1NoShot(1)) {
+      const rb = ps.hand.findIndex(c => c.id === 'act_rainbow' && effectiveCost(ps, opp, c) <= ps.ap);
+      if (rb !== -1 && opp.zones[0].length && !ps.strippedUid) {
+        return playActionCard(ps, opp, rb, effectiveCost(ps, opp, ps.hand[rb]));
+      }
+      const sIdx = ps.hand.findIndex(c => (c.id === 'act_cross' || c.id === 'act_lowshot' || (c.id === 'act_sub_rush' && G.rebound)) && effectiveCost(ps, opp, c) <= ps.ap);
+      if (sIdx !== -1) {
+        if (aiTryShout(ps, opp, 'attack')) return true;
+        const idx2 = ps.hand.findIndex(c => (c.id === 'act_cross' || c.id === 'act_lowshot' || (c.id === 'act_sub_rush' && G.rebound)) && effectiveCost(ps, opp, c) <= ps.ap);
+        if (idx2 !== -1) return playActionCard(ps, opp, idx2, effectiveCost(ps, opp, ps.hand[idx2]));
+      }
+      if (!ps.usedBaseShot && ps.ap >= 1) {
+        const sh = pickBestShooter(ps, 0, []);
+        const estP = (sh.def.shoot || 1) + ps.turnShotBonus + ps.singleShotBonus + (G.rebound && sh.def.tags?.includes('rebound_2') ? 2 : 0);
+        const estD = calcGoalLineDef(opp, ps, []);
+        if (estP >= estD - 1 || !opp.zones[0].length) {
+          ps.usedBaseShot = true; ps.ap -= 1;
+          addLog(`🎯 对手[基础射门]由 ${sh.def.name} 起脚！`);
+          resolveShot(ps, opp, sh, 0, 0, []);
+          return true;
+        }
+      }
+    }
+    if (inMid && ps.zones[1].length && !isT1NoShot(1)) {
+      const lIdx = ps.hand.findIndex(c => c.id === 'act_longshot' && effectiveCost(ps, opp, c) <= ps.ap);
+      if (lIdx !== -1) {
+        if (aiTryShout(ps, opp, 'attack')) return true;
+        const l2 = ps.hand.findIndex(c => c.id === 'act_longshot' && effectiveCost(ps, opp, c) <= ps.ap);
+        if (l2 !== -1) return playActionCard(ps, opp, l2, effectiveCost(ps, opp, ps.hand[l2]));
+      }
+    }
+    if (!inOppBack) {
+      if (!ps.zones[G.ballZone].length) {
+        const pIdx = ps.hand.findIndex(c => c.type === 'player' && c.pos !== 'GK' && c.cost <= ps.ap);
+        if (pIdx !== -1) { const cost = ps.hand[pIdx].cost; if (aiDeployOrSub(ps, pIdx, G.ballZone)) { ps.ap -= cost; return true; } }
+      }
+      if (G.ballZone === 2) {
+        const cl = ps.hand.findIndex(c => c.id === 'act_counter_long' && effectiveCost(ps, opp, c) <= ps.ap);
+        if (cl !== -1 && ps.zones[2].length) return playActionCard(ps, opp, cl, effectiveCost(ps, opp, ps.hand[cl]));
+      }
+      if (inMid && ps.zones[1].length && !isT1NoShot(1)) {
+        const th = ps.hand.findIndex(c => c.id === 'act_through' && effectiveCost(ps, opp, c) <= ps.ap);
+        if (th !== -1) return playActionCard(ps, opp, th, effectiveCost(ps, opp, ps.hand[th]));
+      }
+      if (ps.zones[G.ballZone].length && !(isT1NoShot(1) && nextZone(1, G.ballZone) === 0)) {
+        const adv = ps.hand.findIndex(c => (c.id === 'act_onetwo' || c.id === 'act_rainbow') && effectiveCost(ps, opp, c) <= ps.ap);
+        if (adv !== -1 && zoneAtk(ps, G.ballZone) + 2 > zoneDef(opp, G.ballZone, ps)) {
+          return playActionCard(ps, opp, adv, effectiveCost(ps, opp, ps.hand[adv]));
+        }
+        if (!ps.usedBaseAdv && ps.ap >= 1) {
+          if (zoneAtk(ps, G.ballZone) <= zoneDef(opp, G.ballZone, ps) && aiTryShout(ps, opp, 'attack')) return true;
+          if (ps.ap >= 1 && zoneAtk(ps, G.ballZone) > zoneDef(opp, G.ballZone, ps)) {
+            ps.usedBaseAdv = true; ps.ap -= 1;
+            tryAdvanceBall(ps, opp, 0, '基础推进 1AP', false);
+            return true;
+          }
+        }
+      }
+    }
+  } else {
+    const st = ps.hand.findIndex(c => (c.id === 'act_tackle' || c.id === 'act_press_steal') && effectiveCost(ps, opp, c) <= ps.ap);
+    if (st !== -1 && ps.zones[G.ballZone].length) {
+      const c = ps.hand[st];
+      const bonus = (c.id === 'act_press_steal' ? 5 : 3) + (ps.zones[G.ballZone].some(b => b.def.tags?.includes('steal_1')) ? 1 : 0);
+      if (zoneDef(ps, G.ballZone, opp) + bonus > zoneAtk(opp, G.ballZone)) {
+        return playActionCard(ps, opp, st, effectiveCost(ps, opp, c));
+      }
+    }
+    if (!ps.usedBaseSteal && ps.ap >= 1 && ps.zones[G.ballZone].length) {
+      const bonus = ps.zones[G.ballZone].some(b => b.def.tags?.includes('steal_1')) ? 1 : 0;
+      if (zoneDef(ps, G.ballZone, opp) + bonus > zoneAtk(opp, G.ballZone)) {
+        ps.usedBaseSteal = true; ps.ap -= 1;
+        spendStamina(ps, ps.zones[G.ballZone][0], G.ballZone, 1);
+        G.ballOwner = 1; G.rebound = false;
+        addLog(`🛡️ 对手[基础逼抢]夺回球权！`);
+        return true;
+      }
+    }
+    const defI = ps.hand.findIndex(c => c.type === 'player' && c.pos === 'DEF' && c.cost <= ps.ap);
+    if (defI !== -1 && (ps.zones[2].length < 2 || ps.zones[2].some(b => b.stamina === 1))) {
+      const cost = ps.hand[defI].cost;
+      if (aiDeployOrSub(ps, defI, 2)) { ps.ap -= cost; return true; }
+    }
+    if (!ps.trap) {
+      const trI = ps.hand.findIndex(c => c.type === 'trap' && c.cost <= ps.ap);
+      if (trI !== -1) {
+        const [tr] = ps.hand.splice(trI, 1); ps.ap -= tr.cost; ps.trap = tr;
+        addLog(`🟣 对手盖下了 1 张【预置反制卡】`, 'trap');
+        return true;
+      }
+    }
+    if ((G.ballZone === 2 || ps.style === 'park_bus') && aiTryShout(ps, opp, 'defense')) return true;
+  }
+
+  const rot = ps.hand.findIndex(c => c.id === 'act_rotate' && effectiveCost(ps, opp, c) <= ps.ap);
+  if (rot !== -1 && (ps.deck.length >= 2 || ps.discard.length >= 2)) {
+    return playActionCard(ps, opp, rot, effectiveCost(ps, opp, ps.hand[rot]));
+  }
+  if (aiTryShout(ps, opp, 'draw')) return true;
+
+  for (let i = 0; i < ps.hand.length; i++) {
+    const c = ps.hand[i];
+    if (c.type !== 'player' || c.pos === 'GK' || c.cost > ps.ap) continue;
+    const prefs = c.pos === 'FWD' ? [0, 1, 2] : c.pos === 'MID' ? [1, 0, 2] : [2, 1, 0];
+    for (const z of prefs) {
+      if ((ps.zones[z].length < 2 && totalBoard(ps) < 5) || ps.zones[z].some(b => b.stamina === 1)) {
+        const cost = c.cost;
+        if (aiDeployOrSub(ps, i, z)) { ps.ap -= cost; return true; }
+      }
+    }
+  }
+  return false;
+}
+
+/* ================= 渲染 UI ================= */
+function render() {
+  if (!G) return;
+  const me = G.p[0], opp = G.p[1];
+  document.getElementById('meDeckLabel').textContent = me.label;
+  document.getElementById('oppDeckLabel').textContent = opp.label;
+  document.getElementById('scoreMe').textContent = me.score;
+  document.getElementById('scoreOpp').textContent = opp.score;
+  document.getElementById('turnIndicator').textContent = G.ended
+    ? `终场 · 第 ${G.round} 回合`
+    : `第 ${G.round} 回合 · ${G.activeSide === 0 ? '我方回合' : '对手思考中...'}`;
+
+  document.getElementById('oppStyleLabel').textContent = opp.styleName;
+  document.getElementById('oppHandCount').textContent = opp.hand.length;
+  document.getElementById('oppDeckCount').textContent = opp.deck.length;
+  document.getElementById('oppApCount').textContent = `${opp.ap}/${opp.maxAp}`;
+  document.getElementById('oppTrapBadge').style.display = opp.trap ? 'inline-block' : 'none';
+  const oppBuff = document.getElementById('oppBuffChip');
+  if (opp.focusUntilRound >= G.round) { oppBuff.style.display = 'inline-flex'; oppBuff.textContent = '🛡️ 保持专注 +2防线'; }
+  else oppBuff.style.display = 'none';
+
+  document.getElementById('meApText').textContent = `${me.ap}/${me.maxAp}`;
+  document.getElementById('meApDots').innerHTML = Array.from({ length: Math.max(me.maxAp, me.ap) }, (_, i) => `<span class="ap-dot ${i < me.ap ? 'on' : ''}"></span>`).join('');
+  document.getElementById('meDeckCount').textContent = me.deck.length;
+  document.getElementById('meDiscardCount').textContent = me.discard.length;
+  document.getElementById('meBoardCount').textContent = `${totalBoard(me)}/5`;
+
+  const meTrap = document.getElementById('meTrapBadge');
+  if (me.trap) { meTrap.style.display = 'inline-block'; meTrap.textContent = `🟣 ${me.trap.name}`; }
+  else meTrap.style.display = 'none';
+
+  const buffs = [];
+  if (me.turnAtkBonus) buffs.push(`攻+${me.turnAtkBonus}`);
+  if (me.turnShotBonus) buffs.push(`射+${me.turnShotBonus}`);
+  if (me.singleShotBonus) buffs.push(`下脚射+${me.singleShotBonus}`);
+  if (me.actionDiscount) buffs.push(`下张动作费-${me.actionDiscount}`);
+  if (me.focusUntilRound >= G.round) buffs.push(`门线+2`);
+  const meBuff = document.getElementById('meBuffChip');
+  if (buffs.length) { meBuff.style.display = 'inline-flex'; meBuff.textContent = '✨ ' + buffs.join(' · '); }
+  else meBuff.style.display = 'none';
+
+  // 门将卡
+  document.getElementById('meGkCard').innerHTML = `<div class="gk-name">${me.gk.name}</div><div class="gk-save">扑救 ${me.gk.save}</div><div class="gk-desc">${me.gk.desc}</div>`;
+  document.getElementById('oppGkCard').innerHTML = `<div class="gk-name">${opp.gk.name}</div><div class="gk-save">扑救 ${opp.gk.save}</div><div class="gk-desc">${opp.gk.desc}</div>`;
+  document.getElementById('meGoalLineTotal').textContent = `总门线防线: ${calcGoalLineDef(me, opp, [])}`;
+  document.getElementById('oppGoalLineTotal').textContent = `总门线防线: ${calcGoalLineDef(opp, me, [])}`;
+
+  // 三区渲染
+  const selectingPlayer = uiState.selectedCardIdx !== null && me.hand[uiState.selectedCardIdx]?.type === 'player';
+  for (const z of [0, 1, 2]) {
+    const col = document.getElementById(`zone-${z}`);
+    col.classList.toggle('has-ball', G.ballZone === z);
+    col.classList.toggle('selectable', selectingPlayer && uiState.subPendingZone === null && G.activeSide === 0);
+
+    document.getElementById(`zonePower-${z}`).textContent = `我攻${zoneAtk(me, z)}/防${zoneDef(me, z, opp)} · 敌攻${zoneAtk(opp, z)}/防${zoneDef(opp, z, me)}`;
+
+    const strip = document.getElementById(`ballStrip-${z}`);
+    if (G.ballZone === z) {
+      strip.className = 'ball-strip ' + (G.ballOwner === 0 ? 'active-me' : 'active-opp');
+      strip.textContent = `⚽ ${G.ballOwner === 0 ? '我方持球' : '对手持球'}${G.rebound ? ' 🔥二点球!' : ''}`;
+    } else {
+      strip.className = 'ball-strip';
+      strip.textContent = '—';
+    }
+
+    const renderPlayerList = (ps, side) => {
+      const list = ps.zones[z];
+      const header = `<div class="side-label"><span>${side === 0 ? '我方' : '对手'} (${list.length}/2)</span></div>`;
+      if (!list.length) return header + `<div style="font-size:11px;color:rgba(255,255,255,0.2);padding:10px 4px;text-align:center;">空位</div>`;
+      return header + list.map(bp => {
+        const stripped = (side === 0 ? opp.strippedUid : me.strippedUid) === bp.uid;
+        const canSubClick = side === 0 && uiState.subPendingZone !== null && (me.zones[uiState.subPendingZone].length >= 2 ? z === uiState.subPendingZone : true);
+        const dots = Array.from({ length: bp.maxStamina }, (_, i) => `<span class="stam-dot ${i < bp.stamina ? '' : 'empty'}"></span>`).join('');
+        const blkTag = bp.def.blockBonus ? ` 协防<b>+${bp.def.blockBonus}</b>` : '';
+        return `<div class="pitch-player ${side === 1 ? 'opp' : ''} ${stripped ? 'stripped' : ''} ${canSubClick ? 'sub-target' : ''}" ${canSubClick ? `onclick="onSubVictimClick(event,${z},${bp.uid})"` : ''}>
+          <div class="pp-top">
+            <span>${bp.def.name}${bp.yellowCard ? '<span class="yellow-card" title="黄牌"></span>' : ''}</span>
+            <span class="stam-dots" title="体能 ${bp.stamina}/${bp.maxStamina}">${dots}</span>
+          </div>
+          <div class="pp-stats">攻<b>${bp.def.atk}</b> 防<b>${stripped ? 0 : bp.def.def}</b> 射<b>${bp.def.shoot}</b>${blkTag}</div>
+        </div>`;
+      }).join('');
+    };
+    document.getElementById(`oppZone-${z}`).innerHTML = renderPlayerList(opp, 1);
+    document.getElementById(`meZone-${z}`).innerHTML = renderPlayerList(me, 0);
+  }
+
+  // 快捷按钮状态与实时判定提示
+  const myTurn = !G.ended && G.activeSide === 0 && !uiState.aiBusy;
+  const advBtn = document.getElementById('btnBaseAdv');
+  const canAdv = myTurn && me.ap >= 1 && !me.usedBaseAdv && G.ballOwner === 0 && G.ballZone !== 2 && me.zones[G.ballZone].length > 0 && !(isT1NoShot(0) && nextZone(0, G.ballZone) === 2);
+  advBtn.disabled = !canAdv;
+  advBtn.textContent = G.ballOwner === 0 && G.ballZone !== 2
+    ? `⚡ 基础推进 1AP (攻${zoneAtk(me, G.ballZone)} vs 防${zoneDef(opp, G.ballZone, me)})`
+    : `⚡ 基础推进 (1 AP)`;
+
+  const shotBtn = document.getElementById('btnBaseShot');
+  const canShot = myTurn && me.ap >= 1 && !me.usedBaseShot && G.ballOwner === 0 && G.ballZone === 2 && me.zones[2].length > 0 && !isT1NoShot(0);
+  shotBtn.disabled = !canShot;
+  if (G.ballOwner === 0 && G.ballZone === 2 && me.zones[2].length) {
+    const sh = pickBestShooter(me, 2, []);
+    const pwr = (sh.def.shoot || 1) + me.turnShotBonus + me.singleShotBonus + (G.rebound && sh.def.tags?.includes('rebound_2') ? 2 : 0);
+    shotBtn.textContent = `🎯 基础射门 1AP (威力${pwr} vs 防线${calcGoalLineDef(opp, me, [])})`;
+  } else {
+    shotBtn.textContent = `🎯 基础射门 (1 AP)`;
+  }
+
+  const stealBtn = document.getElementById('btnBaseSteal');
+  const canSteal = myTurn && me.ap >= 1 && !me.usedBaseSteal && G.ballOwner === 1 && me.zones[G.ballZone].length > 0;
+  stealBtn.disabled = !canSteal;
+  stealBtn.textContent = G.ballOwner === 1 && me.zones[G.ballZone].length
+    ? `🛡️ 基础逼抢 1AP (防${zoneDef(me, G.ballZone, opp) + (me.zones[G.ballZone].some(b => b.def.tags?.includes('steal_1')) ? 1 : 0)} vs 攻${zoneAtk(opp, G.ballZone)})`
+    : `🛡️ 基础逼抢 (1 AP)`;
+
+  const disBtn = document.getElementById('btnDiscardAp');
+  disBtn.disabled = !myTurn || me.usedDiscardAp || !me.hand.length;
+  disBtn.classList.toggle('active', uiState.discardMode);
+
+  const coinBtn = document.getElementById('btnCoin');
+  coinBtn.style.display = me.coinAvailable ? 'inline-block' : 'none';
+  coinBtn.disabled = !myTurn;
+
+  document.getElementById('btnEndTurn').disabled = !myTurn;
+  document.getElementById('cancelSelectBtn').style.display = (uiState.selectedCardIdx !== null || uiState.discardMode) ? 'inline-block' : 'none';
+
+  if (myTurn && uiState.selectedCardIdx === null && !uiState.discardMode) {
+    setPrompt(isT1NoShot(0)
+      ? '先手第 1 回合（2 AP）：可先在中场/后场铺人或用喊话，本回合暂禁攻入禁区射门。'
+      : G.ballOwner === 0
+        ? `当前我方在【${zName(G.ballZone)}】控球！推进至敌方后场（或中场重炮）即可起脚破门。`
+        : `对手在【${zName(G.ballZone)}】持球！可发动抢断夺权，或在后场补后卫、盖下预置反制卡。`);
+  }
+
+  // 手牌区
+  const handGrid = document.getElementById('handGrid');
+  handGrid.innerHTML = me.hand.map((c, idx) => {
+    const cost = effectiveCost(me, opp, c);
+    const discounted = cost < c.cost;
+    const typeLabel = c.type === 'player' ? `球员 · ${c.pos}` : c.type === 'action' ? '赛场动作' : c.type === 'trap' ? '预置反制' : '教练喊话';
+    const statsHtml = c.type === 'player'
+      ? (c.pos === 'GK' ? `<div class="hc-stats">扑救 <b>${c.save}</b></div>` : `<div class="hc-stats">攻<b>${c.atk}</b> 防<b>${c.def}</b> 射<b>${c.shoot}</b> 体<b>${c.stamina}</b>${c.blockBonus ? ` 协<b>+${c.blockBonus}</b>` : ''}</div>`)
+      : '';
+    return `<button class="hand-card type-${c.type} ${uiState.selectedCardIdx === idx ? 'selected' : ''}" ${!myTurn ? 'disabled' : ''} onclick="onCardClick(${idx})">
+      <div>
+        <div class="hc-top">
+          <span class="hc-name">${c.name}</span>
+          <span class="hc-cost ${discounted ? 'discounted' : ''}">${cost}</span>
+        </div>
+        <div class="hc-type">${typeLabel}</div>
+        ${statsHtml}
+      </div>
+      <div class="hc-desc">${c.desc}</div>
+    </button>`;
+  }).join('');
+}
+
+/* ================= 复古 FC 像素进球演出 ================= */
+function playPixelGoalFx(title, sub) {
+  const ov = document.getElementById('pixelGoalOverlay');
+  document.getElementById('pixelGoalTitle').textContent = title;
+  document.getElementById('pixelGoalSub').textContent = sub;
+  ov.classList.add('show');
+  const cv = document.getElementById('pixelCanvas');
+  const ctx = cv.getContext('2d');
+  let frame = 0;
+  const timer = setInterval(() => {
+    ctx.fillStyle = '#031208';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    // 球门网格
+    ctx.strokeStyle = '#166534';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(182, 18, 44, 60);
+    for (let x = 190; x < 226; x += 8) { ctx.beginPath(); ctx.moveTo(x, 18); ctx.lineTo(x, 78); ctx.stroke(); }
+    for (let y = 28; y < 78; y += 10) { ctx.beginPath(); ctx.moveTo(182, y); ctx.lineTo(226, y); ctx.stroke(); }
+    // 像素射手
+    ctx.fillStyle = '#4ade80';
+    ctx.fillRect(36, 42, 8, 8);
+    ctx.fillRect(34, 52, 12, 16);
+    ctx.fillRect(34, 68, 5, 10);
+    ctx.fillRect(42 + (frame > 4 ? 6 : 0), 66, 6, 10);
+    // 像素扑救门将
+    ctx.fillStyle = '#22c55e';
+    const gkY = 42 + Math.min(18, frame * 1.4);
+    ctx.fillRect(172, gkY, 10, 14);
+    // 飞入网窝的像素足球
+    const bx = 54 + Math.min(156, frame * 13);
+    const by = 64 - Math.sin(Math.min(1, frame / 12) * Math.PI) * 28 - Math.min(20, frame * 1.5);
+    ctx.fillStyle = '#bbf7d0';
+    ctx.fillRect(bx, by, 8, 8);
+    frame++;
+    if (frame > 18) {
+      clearInterval(timer);
+      setTimeout(() => ov.classList.remove('show'), 450);
+    }
+  }, 45);
+}
+
+/* ================= 弹窗初始化 ================= */
+function renderDeckChoices() {
+  const grid = document.getElementById('deckChoiceGrid');
+  grid.innerHTML = Object.entries(DECKS).map(([k, d]) => `
+    <button class="deck-opt ${selectedMyDeck === k ? 'selected' : ''}" onclick="selectMyDeck('${k}')">
+      <div class="d-title"><span>${d.label}</span><span class="badge">${d.styleName}</span></div>
+      <div class="d-desc">${d.desc}</div>
+    </button>
+  `).join('');
+}
+function selectMyDeck(k) { selectedMyDeck = k; renderDeckChoices(); }
+function openSetupModal() {
+  document.getElementById('endModal').classList.add('hidden');
+  document.getElementById('setupModal').classList.remove('hidden');
+  renderDeckChoices();
+}
+function openHelp() { document.getElementById('helpModal').classList.remove('hidden'); }
+function closeHelp() { document.getElementById('helpModal').classList.add('hidden'); }
+function closeEndModal() { document.getElementById('endModal').classList.add('hidden'); }
+
+function startMatchFromModal() {
+  const oppKey = document.getElementById('oppSelect').value;
+  const iAmFirst = document.getElementById('orderSelect').value === 'first';
+  const firstSide = iAmFirst ? 0 : 1;
+  document.getElementById('setupModal').classList.add('hidden');
+  document.getElementById('logList').innerHTML = '';
+
+  G = {
+    round: 1,
+    firstSide,
+    activeSide: firstSide,
+    ballZone: 1,
+    ballOwner: firstSide,
+    rebound: false,
+    ended: false,
+    p: [
+      makeSideState(0, selectedMyDeck, iAmFirst),
+      makeSideState(1, oppKey, !iAmFirst),
+    ],
+  };
+  addLog(`⚽ 开球！我方【${G.p[0].label}】 vs 天梯幽灵【${G.p[1].label}】`, 'turn');
+  startTurn(firstSide);
+}
+
+renderDeckChoices();
+</script>
+</body>
+</html>
