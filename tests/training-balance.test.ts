@@ -53,6 +53,7 @@ describe('training reward balance', () => {
     const session = sessionFor(position)
     const main: readonly AttrKey[] = position === 'GK' ? MAIN_GK_ATTRS : MAIN_FIELD_ATTRS
     const seen = new Set<AttrKey>()
+    const seenHidden = new Set<AttrKey>()
     let passing = 0
     for (const action of actions) {
       const plan = matchPlan(session, action)
@@ -64,11 +65,16 @@ describe('training reward balance', () => {
         expect(plan.gains[key]).toBeLessThanOrEqual(33)
       }
       if (keys.includes('passing')) passing++
-      expect(plan.gains.teamwork).toBe(1)
+      const hiddenGains = (Object.entries(plan.gains) as [AttrKey, number][]).filter(([key]) => !main.includes(key))
+      for (const [key] of hiddenGains) seenHidden.add(key)
+      expect(hiddenGains.reduce((sum, [, value]) => sum + value, 0)).toBeCloseTo(1)
+      expect(plan.gains.teamwork).toBeGreaterThanOrEqual(0.5)
+      expect(plan.gains.teamwork).toBeLessThanOrEqual(1)
       expect(plan.fatigue).toBe(0)
       expect(matchPlan(structuredClone(session), action)).toEqual(plan)
     }
     expect(seen.size).toBeGreaterThanOrEqual(position === 'GK' ? 6 : 4)
+    expect(seenHidden.size).toBeGreaterThanOrEqual(4)
     expect(passing).toBeLessThan(5)
     if (position === 'GK') for (const key of seen) expect(MAIN_GK_ATTRS).toContain(key)
   })

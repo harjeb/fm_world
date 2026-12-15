@@ -65,25 +65,25 @@ export const DRAWN_OPTIONS_PER_SLOT = 6
 
 export const ACTIVITIES: TrainingActivity[] = [
   { id: 'video', label: '录像训练', desc: '通过比赛录像学习观察和决策。', stamina: '-8', group: true, cost: 8, gains: { vision: 1, decisions: 1 }, goalkeeperGains: { decisions: 1, composure: 1 } },
-  { id: 'tactics', label: '战术学习', desc: '学习站位、配合和场上判断。', stamina: '-8', group: true, cooperative: true, cost: 8, gains: { decisions: 1, teamwork: 0.75, defPos: 0.5 } },
+  { id: 'tactics', label: '战术学习', desc: '学习站位、配合和场上判断。', stamina: '-8', group: true, cooperative: true, cost: 8, gains: { decisions: 1, teamwork: 0.6, defPos: 0.5 } },
   { id: 'free_kicks', label: '定位球主罚', desc: '加练直接任意球弧线、落点控制与主罚抗压。', stamina: '-10', group: false, cost: 10, gains: { shooting: 1, passing: 0.75, composure: 0.5 } },
   { id: 'shooting', label: '射门练习', desc: '反复练习射门终结；门将练习扑救。', stamina: '-12', group: true, cost: 12, gains: { shooting: 1.5, composure: 0.5 }, goalkeeperGains: { reflexes: 1.5, oneOnOne: 0.5 } },
-  { id: 'passing', label: '传接球练习', desc: '磨合短传渗透和第一脚触球。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { passing: 1.5, firstTouch: 0.5 } },
-  { id: 'long_passing', label: '长传与传中', desc: '练习大范围转移调度与边路传中落点。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { passing: 1.25, vision: 0.75, offBall: 0.5 } },
-  { id: 'dribbling', label: '盘带突破', desc: '练习控球、变向与高速摆脱。', stamina: '-12', group: true, cost: 12, gains: { dribbling: 1.25, acceleration: 0.4, agility: 0.5 }, goalkeeperGains: { passing: 1.5, rushing: 0.5 } },
-  { id: 'ball_control', label: '停球摆脱', desc: '受迫环境下的第一脚卸球、护球与转身。', stamina: '-12', group: true, cost: 12, gains: { dribbling: 0.85, passing: 0.4, firstTouch: 0.65, composure: 0.35, agility: 0.5 } },
-  { id: 'sprint', label: '冲刺跑', desc: '短程起速与长距离全力冲刺训练。', stamina: '-12', group: true, cost: 12, gains: { speed: 1.5, acceleration: 0.5 } },
+  { id: 'passing', label: '传接球练习', desc: '磨合短传渗透和第一脚触球。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { passing: 1.5, firstTouch: 0.7 } },
+  { id: 'long_passing', label: '长传与传中', desc: '练习大范围转移调度与边路传中落点。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { passing: 1.25, vision: 0.75, offBall: 0.7 } },
+  { id: 'dribbling', label: '盘带突破', desc: '练习控球、变向与高速摆脱。', stamina: '-12', group: true, cost: 12, gains: { dribbling: 1.25, acceleration: 0.4, agility: 0.5, firstTouch: 0.4 }, goalkeeperGains: { passing: 1.5, rushing: 0.5 } },
+  { id: 'ball_control', label: '停球摆脱', desc: '受迫环境下的第一脚卸球、护球与转身。', stamina: '-12', group: true, cost: 12, gains: { dribbling: 0.85, passing: 0.4, firstTouch: 0.9, composure: 0.35, agility: 0.5 } },
+  { id: 'sprint', label: '冲刺跑', desc: '短程起速与长距离全力冲刺训练。', stamina: '-12', group: true, cost: 12, gains: { speed: 1.5, acceleration: 0.5, endurance: 0.35 } },
   { id: 'explosive', label: '爆发变向', desc: '折返急停、第一步启动与敏捷重心转换。', stamina: '-12', group: true, cost: 12, gains: { acceleration: 1.25, agility: 0.75 } },
-  { id: 'off_ball_runs', label: '无球前插', desc: '演练反越位启动、肋部穿插与抢点跑位。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { acceleration: 1, shooting: 0.5, offBall: 1 } },
+  { id: 'off_ball_runs', label: '无球前插', desc: '演练反越位启动、肋部穿插与抢点跑位。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { acceleration: 1, shooting: 0.5, offBall: 1.2 } },
   { id: 'duel', label: '身体对抗', desc: '贴身卡位、护球抗撞与一对一力量较量。', stamina: '-12', group: true, cost: 12, gains: { strength: 1.5, tackling: 0.5 } },
-  { id: 'aerial', label: '头球争顶', desc: '传中落点预判、起跳对抗与头球攻防。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { strength: 1, heading: 1, anticipation: 0.5 } },
-  { id: 'interception', label: '卡线拦截', desc: '阅读出球意图、提前移动封堵传球线路。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { tackling: 1, anticipation: 0.75, defPos: 0.75 } },
-  { id: 'fitness', label: '体能训练', desc: '练习冲刺、爆发和身体对抗。', stamina: '-12', group: true, cost: 12, gains: { speed: 0.75, acceleration: 0.75, strength: 0.75 }, goalkeeperGains: { reflexes: 1, rushing: 1 } },
+  { id: 'aerial', label: '头球争顶', desc: '传中落点预判、起跳对抗与头球攻防。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { strength: 1, heading: 1.2, anticipation: 0.6 } },
+  { id: 'interception', label: '卡线拦截', desc: '阅读出球意图、提前移动封堵传球线路。', stamina: '-12', group: true, cooperative: true, cost: 12, gains: { tackling: 1, anticipation: 0.9, defPos: 0.75 } },
+  { id: 'fitness', label: '体能训练', desc: '练习冲刺、爆发和身体对抗。', stamina: '-12', group: true, cost: 12, gains: { speed: 0.75, acceleration: 0.75, strength: 0.75, endurance: 0.5 }, goalkeeperGains: { reflexes: 1, rushing: 1 } },
   { id: 'goalkeeping', label: '门前训练', desc: '练习门前终结；门将练习扑救和接球。', stamina: '-12', group: true, cost: 12, gains: { shooting: 1, strength: 1 }, goalkeeperGains: { reflexes: 1, handling: 1 } },
-  { id: 'stamina_run', label: '耐力拉练', desc: '有氧变速跑与高强度往返，提升持续跑动能力。', stamina: '-14', group: true, cost: 14, gains: { speed: 0.75, strength: 0.75, endurance: 1 } },
-  { id: 'corners', label: '角球练习', desc: '练习角球传递、前点争顶和战术配合。', stamina: '-16', group: true, cooperative: true, cost: 16, gains: { passing: 1, strength: 1, heading: 0.5, teamwork: 0.5 }, goalkeeperGains: { handling: 1, rushing: 1, teamwork: 0.5 } },
-  { id: 'defending', label: '防守配合', desc: '练习抢断、补位与防线协防。', stamina: '-16', group: true, cooperative: true, cost: 16, gains: { tackling: 1.5, teamwork: 0.5, defPos: 0.5 }, goalkeeperGains: { oneOnOne: 1.5, teamwork: 0.5, composure: 0.5 } },
-  { id: 'pressing', label: '高位逼抢', desc: '前场协同围抢、压迫出球与连续反抢。', stamina: '-16', group: true, cooperative: true, cost: 16, gains: { tackling: 1.25, speed: 0.75, endurance: 0.5, anticipation: 0.5 } },
+  { id: 'stamina_run', label: '耐力拉练', desc: '有氧变速跑与高强度往返，提升持续跑动能力。', stamina: '-14', group: true, cost: 14, gains: { speed: 0.75, strength: 0.75, endurance: 1.2 } },
+  { id: 'corners', label: '角球练习', desc: '练习角球传递、前点争顶和战术配合。', stamina: '-16', group: true, cooperative: true, cost: 16, gains: { passing: 1, strength: 1, heading: 0.7, teamwork: 0.4 }, goalkeeperGains: { handling: 1, rushing: 1, teamwork: 0.5 } },
+  { id: 'defending', label: '防守配合', desc: '练习抢断、补位与防线协防。', stamina: '-16', group: true, cooperative: true, cost: 16, gains: { tackling: 1.5, teamwork: 0.4, defPos: 0.5 }, goalkeeperGains: { oneOnOne: 1.5, teamwork: 0.5, composure: 0.5 } },
+  { id: 'pressing', label: '高位逼抢', desc: '前场协同围抢、压迫出球与连续反抢。', stamina: '-16', group: true, cooperative: true, cost: 16, gains: { tackling: 1.25, speed: 0.75, endurance: 0.7, anticipation: 0.5 } },
   { id: 'position', label: '位置学习', desc: '学习位置或提高熟练度。', stamina: '-8', group: false, parameters: 'position' },
   { id: 'mentor', label: '导师复盘', desc: '和导师交流，优先触发培养事件。', stamina: '+5', group: false },
   { id: 'prevention', label: '伤病预防', desc: '学习伤病预防技能。', stamina: '-8', group: false },
@@ -114,7 +114,7 @@ export const GK_ACTIVITIES: TrainingActivity[] = [
 ]
 
 const EXCHANGE: TrainingActivity = { id: 'exchange', label: '交流赛', desc: '使用当前保存的阵容和已装备的属性与 AI 球队比赛，培养中的成果不参与。赛后从技能书、一起培养的队友与位置基础技能中按概率抽取最多三选一；交流赛失利使本课程下周一至周三属性成长减半。不消耗训练体力。', stamina: '不耗体力', group: true, cooperative: true }
-const MATCH: TrainingActivity = { id: 'match', label: '队内比赛', desc: '按位置与职责轮换两项主属性，并练习团队合作。不消耗训练体力。', stamina: '不耗体力', group: true, cooperative: true }
+const MATCH: TrainingActivity = { id: 'match', label: '队内比赛', desc: '按位置与职责轮换两项主属性，并练习团队合作与一项轮换副属性。不消耗训练体力。', stamina: '不耗体力', group: true, cooperative: true }
 const REST: TrainingActivity = { id: 'rest', label: '恢复', desc: '恢复 30 点训练体力。', stamina: '+30', group: false }
 const MATCH_DAY_REST: TrainingActivity = { id: 'rest', label: '休整', desc: '队内比赛后的休整，不恢复训练体力。', stamina: '体力不变', group: false, noRecovery: true }
 const MENTOR_ACTIVITY = ACTIVITIES.find((item) => item.id === 'mentor')!

@@ -35,6 +35,7 @@ import {
   attrMax,
   attrRating,
   hiddenOverflowGain,
+  mainOverflowGain,
   isMainAttr,
   mainAttrsFor,
   playerAttrBreakthroughCount,
@@ -1243,7 +1244,7 @@ function runAIPaidTrainingSession(
     const attrRoom = Math.max(0, cap - cur)
     if (attrRoom < (isMain ? 4 : 0.15)) continue
     const step = isMain ? (intense ? 120 : 60) : (intense ? 3.0 : 1.4)
-    const rawGain = isMain ? step : hiddenOverflowGain(attr, cur, step, gk)
+    const rawGain = isMain ? mainOverflowGain(attr, cur, step, gk) : hiddenOverflowGain(attr, cur, step, gk)
     const gain = Math.min(attrRoom, rawGain)
     const r0 = attrRating(attr, cur, gk) / 100
     const r1 = attrRating(attr, cur + gain, gk) / 100

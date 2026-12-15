@@ -108,14 +108,34 @@ describe('门将与外场扩充训练项目', () => {
     expect(rejected.plan).toBeUndefined()
   })
 
-  it('门将的固定日不变：周一上午交流赛，周五上午队内比赛、下午休整', () => {
-    const { session } = setupGk(2)
+  it('门将的固定日不变：周一上午交流赛，周五上午队内比赛、下午休整，且比赛副属性不混入外场属性', () => {
+    const { game, keeper, session } = setupGk(2)
     expect(mainAttrsFor(true)).toContain('reflexes')
+    const matchHidden = new Set<AttrKey>()
     for (let action = 0; action < 30; action++) {
       session.action = action
       const date = trainingDate(action + 1)
-      if (date.day === 1 && date.slot === '上午') expect(trainingOptions(session).map((item) => item.id)).toEqual(['exchange'])
-      if (date.day === 5) expect(trainingOptions(session).map((item) => item.id)).toEqual([date.slot === '上午' ? 'match' : 'rest'])
+      if (date.day === 1 && date.slot === '上午') {
+        expect(trainingOptions(session).map((item) => item.id)).toEqual(['exchange'])
+        const preview = previewTraining(game, keeper.id, { kind: 'activity', activityId: 'exchange' }, true)
+        expect(preview.error).toBeUndefined()
+        for (const key of Object.keys(preview.plan!.gains) as AttrKey[]) {
+          expect(FIELD_ONLY_ATTRS, `交流赛预览不应出现外场属性 ${key}`).not.toContain(key)
+          if (!mainAttrsFor(true).includes(key)) matchHidden.add(key)
+        }
+      }
+      if (date.day === 5) {
+        expect(trainingOptions(session).map((item) => item.id)).toEqual([date.slot === '上午' ? 'match' : 'rest'])
+        if (date.slot === '上午') {
+          const preview = previewTraining(game, keeper.id, { kind: 'activity', activityId: 'match' }, true)
+          expect(preview.error).toBeUndefined()
+          for (const key of Object.keys(preview.plan!.gains) as AttrKey[]) {
+            expect(FIELD_ONLY_ATTRS, `队内比赛预览不应出现外场属性 ${key}`).not.toContain(key)
+            if (!mainAttrsFor(true).includes(key)) matchHidden.add(key)
+          }
+        }
+      }
     }
+    expect(matchHidden).toEqual(new Set(['teamwork', 'anticipation', 'defPos', 'decisions']))
   })
 })

@@ -98,9 +98,16 @@ describe('自动培养界面', () => {
     ui.autoStrategyDetail = true
     const l2Priority = renderAutoStrategyOverlay()
     expect(l2Priority).toContain('二级细调')
-    expect(l2Priority).toContain('属性优先级')
+    expect(l2Priority).toContain('主属性练满后自动补副属性')
     expect(l2Priority).toContain('data-action="training-auto-reset"')
     expect((l2Priority.match(/>主要</g) ?? []).length).toBe(2)
+
+    const keeper = game.roster.find((p) => p.positions.GK > 0)!
+    ui.trainingPlayerId = keeper.id
+    const l2Keeper = renderAutoStrategyOverlay()
+    expect(l2Keeper).toContain('属性优先级（从上到下依次练满）')
+    expect(l2Keeper).not.toContain('主属性练满后自动补副属性')
+    ui.trainingPlayerId = first.id
 
     setAutoTrainingConfig(game, second.id, { mode: 'targets', preset: 'custom', targets: { passing: 950 } })
     expect(renderAutoStrategyOverlay()).toContain('class="active" data-action="training-auto-mode" data-mode="priority"')

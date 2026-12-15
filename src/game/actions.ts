@@ -4,7 +4,7 @@ import { restoreEngine } from './pes/engine.ts'
 import { sanitizeSetPiecePlan } from './pes/set-piece-plan.ts'
 import { ensureSetPieceRoutines, validateSetPieceRoutinesStrict } from './set-piece-routines.ts'
 import type { MatchState } from './match/types.ts'
-import { branchProbability, createTrainingSession, FAILURE_STAMINA, failureChance, partnersAt, plainChance, planTraining, performTrainingAction, trainingActionsForSeason, trainingActionsTotal, trainingFatigueCost, resolveTrainingEvent, confirmCandidate, discardCandidate, keepCandidate, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, type PerformResult, type ResolveResult, type TrainingRequest, type TrainingPlan } from './training.ts'
+import { branchProbability, createTrainingSession, eventGrowthScale, FAILURE_STAMINA, failureChance, partnersAt, plainChance, planTraining, performTrainingAction, trainingActionsForSeason, trainingActionsTotal, trainingFatigueCost, resolveTrainingEvent, confirmCandidate, discardCandidate, keepCandidate, TRAINING_ENERGY_COST, TRAINING_POINT_TIERS, type PerformResult, type ResolveResult, type TrainingRequest, type TrainingPlan } from './training.ts'
 import { addTrainedCard, closeFinishedTraining, deleteCard, equipCard, untrainedPlayer, type CardOutcome } from './cards.ts'
 import { newTrainingSeed, saveGame } from './state.ts'
 import { nextSeasonCountdown } from './season.ts'
@@ -43,6 +43,7 @@ import { maxBooksForSeason } from './data/legend-skills.ts'
 import { clubCeilingBonus, effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachClubId } from './legend-coaches.ts'
 import { MAIN_ATTR_HARD_MAX, mainAttrsFor } from './rating.ts'
+import { authoredGain, isMainAttr, MAIN_ATTR_SCALE, trainingGainAfterCaps } from './scale.ts'
 import { settleEnergy } from './energy.ts'
 import { isYouthTrainee } from './youth.ts'
 
@@ -507,15 +508,15 @@ export function autoTrainingPresetsFor(player: Player): AutoPresetOption[] {
   if (isGoalkeeper(player)) {
     return [
       { id: 'signature', label: '招牌特长', tag: '推荐', summary: `优先拉满核心：${keyText}`, mode: 'priority', priority: def },
-      { id: 'max', label: '综合收益', summary: '每回合选总成长最高项，兼顾招牌属性', mode: 'max', priority: def },
+      { id: 'max', label: '综合收益', summary: '每回合选实际收益最高项，兼顾招牌属性', mode: 'max', priority: def },
       { id: 'gk_stopper', label: '门线神扑', summary: '主攻扑救反应、一对一与手控球', mode: 'priority', priority: ['reflexes', 'oneOnOne', 'handling', 'composure', 'rushing', 'passing'] },
       { id: 'gk_sweeper', label: '出击清道夫', summary: '主攻出击拦截、传球发动与扑救反应', mode: 'priority', priority: ['rushing', 'passing', 'reflexes', 'oneOnOne', 'composure', 'handling'] },
       { id: 'gk_wall', label: '稳健控场', summary: '主攻手控稳健、门前镇定与扑救反应', mode: 'priority', priority: ['handling', 'composure', 'reflexes', 'passing', 'oneOnOne', 'rushing'] },
     ]
   }
   return [
-    { id: 'signature', label: '招牌特长', tag: '推荐', summary: `优先拉满核心：${keyText}`, mode: 'priority', priority: def },
-    { id: 'max', label: '综合收益', summary: '每回合选总成长最高项，兼顾招牌属性', mode: 'max', priority: def },
+    { id: 'signature', label: '招牌特长', tag: '推荐', summary: `优先拉满核心：${keyText}；练满后补副属性`, mode: 'priority', priority: def },
+    { id: 'max', label: '综合收益', summary: '每回合选实际收益最高项，兼顾招牌属性', mode: 'max', priority: def },
     { id: 'finisher', label: '锋线终结', summary: '主攻射术、爆发启动与冲刺速度', mode: 'priority', priority: ['shooting', 'acceleration', 'speed', 'dribbling', 'strength', 'passing', 'tackling'] },
     { id: 'playmaker', label: '组织传控', summary: '主攻传球调度、盘带控球与爆发', mode: 'priority', priority: ['passing', 'dribbling', 'acceleration', 'shooting', 'speed', 'tackling', 'strength'] },
     { id: 'winger', label: '边路爆破', summary: '主攻冲刺速度、爆发变向与盘带突破', mode: 'priority', priority: ['speed', 'acceleration', 'dribbling', 'passing', 'shooting', 'strength', 'tackling'] },
@@ -607,9 +608,16 @@ function autoTrainingWeights(session: TrainingSession, config: TrainingAutoConfi
       .filter((item) => item.weight > 0.5 && below(item.key))
       .sort((a, b) => b.weight - a.weight || order.indexOf(a.key) - order.indexOf(b.key))
   }
-  return order
+  const primary = order
     .map((key, index) => ({ key, weight: (order.length - index) ** 2 }))
     .filter((item) => below(item.key))
+  if (primary.length > 0 || gk) return primary
+  // 招牌特长/自定义顺序先把主属性练满；主属性全部到顶后，剩余时段自动补还没满的副属性，
+  // 避免把训练次数浪费在导师复盘或已经满值的属性上。门将的 CA 还依赖只能靠事件成长的
+  // 外场属性，仍保留原来的导师复盘策略。
+  return ALL_ATTRIBUTES
+    .filter((key) => !mains.includes(key) && below(key))
+    .map((key) => ({ key, weight: 1 }))
 }
 
 /** 项目对门将/外场球员的实际成长表。 */
@@ -617,10 +625,26 @@ function autoActivityGains(activity: TrainingActivity, gk: boolean): Partial<Rec
   return (gk ? activity.goalkeeperGains ?? activity.gains : activity.gains) ?? {}
 }
 
+/** 按实际存储单位计算本次可落地的有效成长（含软上限与剩余天花板截断），再折回点数尺度便于跨主/副属性计分。 */
+function autoEffectiveGain(session: TrainingSession, key: AttrKey, raw: number, ceiling: number, gk: boolean): number {
+  if (!(raw > 0)) return 0
+  const current = session.candidate.attrs[key]
+  const room = Math.max(0, ceiling - current)
+  if (!(room > 1e-6)) return 0
+  const storageRaw = authoredGain(key, raw, gk)
+  const adjusted = (session.hiddenCeilingVersion ?? 0) >= 1
+    ? trainingGainAfterCaps(key, current, storageRaw, gk)
+    : storageRaw
+  const effective = Math.min(adjusted, room)
+  return isMainAttr(key, gk) ? effective / MAIN_ATTR_SCALE : effective
+}
+
 /** 在当前时段可执行且扣得起体力的项目里，挑一个对目标属性收益最大的；都不涨属性时返回 null。 */
+
 function autoBestActivity(session: TrainingSession, weights: AutoWeight[]): TrainingActivity | null {
   if (weights.length === 0) return null
   const gk = isGoalkeeper(session.candidate)
+  const ceilings = autoTrainableCeilings(session)
   let best: TrainingActivity | null = null
   let bestScore = 0
   for (const activity of trainingOptions(session)) {
@@ -628,7 +652,7 @@ function autoBestActivity(session: TrainingSession, weights: AutoWeight[]): Trai
     const gains = autoActivityGains(activity, gk)
     let score = 0
     for (const item of weights) {
-      const gain = gains[item.key] ?? 0
+      const gain = autoEffectiveGain(session, item.key, gains[item.key] ?? 0, ceilings[item.key], gk)
       if (gain > 0) score += gain * item.weight
     }
     if (score > bestScore + 1e-9) {
@@ -682,17 +706,27 @@ function autoFallbackActivity(session: TrainingSession, options: TrainingActivit
 
 /** 事件自动选项：支持技能书事件，按目标属性期望收益排序；低体力时兼顾疲劳增减。 */
 function autoEventOption(session: TrainingSession, event: EventDef, weights: AutoWeight[], preferEquippedBooks: boolean): EventOption {
+  const gk = isGoalkeeper(session.candidate)
+  const ceilings = autoTrainableCeilings(session)
+  const scale = eventGrowthScale(session)
   const weightOf = new Map(weights.map((item) => [item.key, item.weight]))
   const lowStamina = 100 - session.fatigue <= FAILURE_STAMINA + 8
   const score = (effect: EventEffect | undefined): number => {
     let total = 0
     for (const [key, gain] of Object.entries(effect?.attrs ?? {}) as [AttrKey, number][]) {
       const weight = weightOf.get(key) ?? 0
-      if (gain > 0 && weight > 0) total += gain * weight
+      if (gain > 0 && weight > 0) {
+        total += autoEffectiveGain(session, key, gain * scale, ceilings[key], gk) * weight
+      }
     }
     for (const [key, gain] of Object.entries(effect?.flatAttrs ?? {}) as [AttrKey, number][]) {
       const weight = weightOf.get(key) ?? 0
-      if (gain > 0 && weight > 0) total += gain * weight
+      if (gain > 0 && weight > 0) {
+        const room = Math.max(0, ceilings[key] - session.candidate.attrs[key])
+        const effective = Math.min(gain, room)
+        const points = isMainAttr(key, gk) ? effective / MAIN_ATTR_SCALE : effective
+        if (points > 0) total += points * weight
+      }
     }
     if (lowStamina && effect?.fatigue) total -= effect.fatigue * 0.15
     return total
