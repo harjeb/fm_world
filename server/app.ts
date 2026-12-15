@@ -6,6 +6,7 @@ import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { discardHealedInjuries, preserveRewardAuthority } from './reward-authority.ts'
 import { PUBLIC_CLUB_COSMETIC_FIELDS, equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
+import { recordPitchCardDefenseResult, type PitchCardGhostSnapshot } from '../src/game/events/pitch-cards/index.ts'
 import { healMinorInjury, personKey, useProMedicalTeam } from '../src/game/injury.ts'
 import {
   buildGameDelta,
@@ -7941,19 +7942,66 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const baseRevision = typeof body.baseRevision === 'number' ? body.baseRevision : NaN
       const exact = baseRevision === account.revision
       // 后台推进体能、赛果等也会涨 revision；活动操作仍按最新进度和限次校验。
-      const stageAction = body.action === 'start_stage' || body.action === 'clear_stage' || body.action === 'classic_claim_reward' || (typeof body.action === 'string' && body.action.startsWith('draft_'))
+      const stageAction =
+        body.action === 'start_stage' ||
+        body.action === 'clear_stage' ||
+        body.action === 'classic_claim_reward' ||
+        (typeof body.action === 'string' && (body.action.startsWith('draft_') || body.action.startsWith('pitch_cards_')))
       const onlyServerAdvanced = stageAction && baseRevision >= (account.lastUserRevision ?? account.revision) && baseRevision < account.revision
       if (!Number.isSafeInteger(body.baseRevision) || (!exact && !onlyServerAdvanced)) {
         await sendJson(409, { error: '活动状态已变化，请刷新后重试', revision: account.revision, game: publicGame(account) }, true)
         return
       }
       const game = structuredClone(account.game)
-      const outcome = applySeasonEventAction(game, body, now())
+      const prevMatchEnded = Boolean(game.seasonEvents?.pitchCards?.activeMatch?.ended)
+      const ghostPool: PitchCardGhostSnapshot[] | undefined =
+        body.action === 'pitch_cards_start'
+          ? db.accounts
+              .filter((other) => other.id !== account.id && other.game.seasonEvents?.pitchCards?.deck?.length === 24)
+              .map((other) => {
+                const pc = other.game.seasonEvents!.pitchCards!
+                return {
+                  id: `ghost:${other.id}`,
+                  ownerName: other.game.clubName || '匿名俱乐部',
+                  deckName: pc.deckName,
+                  coachStyle: pc.coachStyle,
+                  mmr: pc.mmr,
+                  cards: [...pc.deck],
+                }
+              })
+          : undefined
+      const outcome = applySeasonEventAction(game, body, now(), {
+        ghostPool,
+        selfGhostId: `ghost:${account.id}`,
+      })
       if (!outcome.ok) {
         await sendJson(400, { error: outcome.error, revision: account.revision, game: publicGame(account) }, true)
         return
       }
       if (body.action === 'draft_live_start') game.ui = { screen: 'match' }
+      // 异步幽灵防守战报回写（绝不扣防守方 MMR，仅记录防守拦截荣誉）
+      const finishedPitchMatch = game.seasonEvents?.pitchCards?.activeMatch
+      if (
+        !prevMatchEnded &&
+        finishedPitchMatch?.ended &&
+        finishedPitchMatch.mode === 'ranked' &&
+        finishedPitchMatch.opponentGhostId.startsWith('ghost:')
+      ) {
+        const defenderId = finishedPitchMatch.opponentGhostId.slice('ghost:'.length)
+        const defender = db.accounts.find((other) => other.id === defenderId)
+        if (defender?.game.seasonEvents?.pitchCards) {
+          recordPitchCardDefenseResult(
+            defender.game.seasonEvents.pitchCards,
+            game.clubName || '挑战者',
+            finishedPitchMatch.winner === 1,
+            `${finishedPitchMatch.sides[0].score}:${finishedPitchMatch.sides[1].score}`,
+            now(),
+          )
+          defender.revision++
+          defender.updatedAt = now()
+          persistAccount(defender)
+        }
+      }
       account.game = game
       accountSync.delete(account)
       account.revision++

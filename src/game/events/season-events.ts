@@ -23,6 +23,21 @@ import {
   type DraftPoolThemeId,
 } from './draft-cup.ts'
 
+import {
+  claimPitchCardBookReward,
+  createInitialPitchCardLadder,
+  forfeitPitchCardMatch,
+  PITCH_CARDS_MIN_SEASON,
+  savePitchCardDeck,
+  startPitchCardMatch,
+  stepPitchCardPlayerMove,
+  type PitchCardCoachStyle,
+  type PitchCardGhostSnapshot,
+  type PitchCardLadderState,
+  type PitchCardMove,
+  type PitchCardSide,
+} from './pitch-cards/index.ts'
+
 export const EVENT_DAILY_LIMIT = 4
 export const EVENT_STAGE_COUNT = 9
 export const MAX_STAGES_PER_PLAYER = 3
@@ -30,7 +45,7 @@ export const STAGE_3_REWARD_COINS = 350_000
 export const STAGE_6_REWARD_COINS = 650_000
 export const DUPLICATE_ALL_BOOKS_SHOP_POINTS = 300
 
-export type SeasonEventMode = 'penalty' | 'draft' | 'classic'
+export type SeasonEventMode = 'penalty' | 'draft' | 'classic' | 'pitch_cards'
 
 /** 正式挑战使用同一名对手；不读取俱乐部阵容或门将属性。 */
 export const PENALTY_EVENT_KEEPER = {
@@ -63,19 +78,22 @@ export interface SeasonEventsState {
   draft?: DraftCupState
   draftBestRankRewarded?: number
   draftBookChosen?: SkillBookId
+  pitchCards?: PitchCardLadderState
 }
 
 export const SEASON_EVENTS_MIN_SEASON = 3
 export const DRAFT_EVENT_MIN_SEASON = 4
-export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic']
+export const ENABLED_SEASON_EVENT_MODES: readonly SeasonEventMode[] = ['penalty', 'draft', 'classic', 'pitch_cards']
 
 export function isSeasonEventsOpen(game: GameState): boolean {
   return (game.season?.index ?? 1) >= SEASON_EVENTS_MIN_SEASON
 }
 
 export function featuredEventForSeason(seasonIndex: number): SeasonEventMode {
-  if (Math.floor(seasonIndex) >= CLASSIC_CUP_MIN_SEASON) return 'classic'
-  return Math.floor(seasonIndex) >= DRAFT_EVENT_MIN_SEASON ? 'draft' : 'penalty'
+  const s = Math.floor(seasonIndex)
+  if (s >= PITCH_CARDS_MIN_SEASON) return 'pitch_cards'
+  if (s >= CLASSIC_CUP_MIN_SEASON) return 'classic'
+  return s >= DRAFT_EVENT_MIN_SEASON ? 'draft' : 'penalty'
 }
 
 export function enabledSeasonEventModesForSeason(seasonIndex: number): readonly SeasonEventMode[] {
@@ -139,12 +157,31 @@ export function ensureSeasonEvents(game: GameState, now = Date.now()): SeasonEve
     delete ev.draft
     delete ev.draftBestRankRewarded
     delete ev.draftBookChosen
+    if (ev.pitchCards) {
+      const keptDeck = [...ev.pitchCards.deck]
+      const keptName = ev.pitchCards.deckName
+      const keptStyle = ev.pitchCards.coachStyle
+      ev.pitchCards = createInitialPitchCardLadder()
+      if (keptDeck.length === 24) {
+        ev.pitchCards.deck = keptDeck
+        ev.pitchCards.deckName = keptName
+        ev.pitchCards.coachStyle = keptStyle
+      }
+    }
   }
   if (!ev.penalty) ev.penalty = { cleared: 0 }
   if (ev.dailyAttempts.day !== day) {
     ev.dailyAttempts = { day, used: 0 }
   }
   return ev
+}
+
+export function ensurePitchCards(game: GameState, now = Date.now()): PitchCardLadderState {
+  const ev = ensureSeasonEvents(game, now)
+  if (!ev.pitchCards || ev.pitchCards.version !== 1) {
+    ev.pitchCards = createInitialPitchCardLadder()
+  }
+  return ev.pitchCards
 }
 
 export function eventDailyQuota(game: GameState, now = Date.now()): {
@@ -617,23 +654,48 @@ export type SeasonEventActionBody =
   | { action: 'draft_live_start' }
   | { action: 'draft_claim_reward'; bookId?: SkillBookId }
   | { action: 'classic_claim_reward'; seasonIndex?: number }
+  | { action: 'pitch_cards_save_deck'; deckName?: string; coachStyle?: PitchCardCoachStyle; cards: unknown }
+  | {
+      action: 'pitch_cards_start'
+      mode?: 'ranked' | 'practice'
+      preferredOpponentId?: string
+      firstSide?: PitchCardSide
+    }
+  | { action: 'pitch_cards_move'; move: PitchCardMove }
+  | { action: 'pitch_cards_forfeit' }
+  | { action: 'pitch_cards_claim_book'; bookId?: SkillBookId }
 
 function seasonModeClosedError(seasonIndex: number): string {
-  if (featuredEventForSeason(seasonIndex) === 'classic') return '本季活动为经典国家队杯'
-  return featuredEventForSeason(seasonIndex) === 'draft'
+  const featured = featuredEventForSeason(seasonIndex)
+  if (featured === 'pitch_cards') return '本季活动为「绿茵牌局」异步卡牌天梯'
+  if (featured === 'classic') return '本季活动为经典国家队杯'
+  return featured === 'draft'
     ? '本赛季活动为 TCG 轮抽「星秀轮抽杯」'
     : '当前仅开放点球活动「十二码之夜」'
+}
+
+export interface SeasonEventActionContext {
+  ghostPool?: readonly PitchCardGhostSnapshot[]
+  selfGhostId?: string
 }
 
 export function applySeasonEventAction(
   game: GameState,
   raw: unknown,
   now = Date.now(),
+  ctx?: SeasonEventActionContext,
 ): SeasonEventActionResult {
   if (!raw || typeof raw !== 'object') return { ok: false, error: '无效的活动请求' }
-  if (!isSeasonEventsOpen(game)) return { ok: false, error: `赛季活动将于第 ${SEASON_EVENTS_MIN_SEASON} 赛季（S3）开放` }
   const body = raw as SeasonEventActionBody
   const seasonIndex = game.season.index
+  const isPitchCardsPracticeAllowed =
+    body.action === 'pitch_cards_save_deck' ||
+    (body.action === 'pitch_cards_start' && body.mode === 'practice') ||
+    body.action === 'pitch_cards_move' ||
+    body.action === 'pitch_cards_forfeit'
+  if (!isPitchCardsPracticeAllowed && !isSeasonEventsOpen(game)) {
+    return { ok: false, error: `赛季活动将于第 ${SEASON_EVENTS_MIN_SEASON} 赛季（S3）开放` }
+  }
   const ev = ensureSeasonEvents(game, now)
 
   switch (body.action) {
@@ -708,9 +770,51 @@ export function applySeasonEventAction(
       // 补领历史赛季奖励时不受“当前赛季活动模式”影响：S6+ 仍可领取 S5 的未领奖励。
       return claimClassicCupReward(game, body.seasonIndex, now)
     }
+    case 'pitch_cards_save_deck': {
+      const ladder = ensurePitchCards(game, now)
+      return savePitchCardDeck(ladder, {
+        deckName: body.deckName,
+        coachStyle: body.coachStyle,
+        cards: body.cards,
+      })
+    }
+    case 'pitch_cards_start': {
+      const mode: 'ranked' | 'practice' = body.mode === 'practice' ? 'practice' : 'ranked'
+      if (mode === 'ranked' && !isSeasonEventModeEnabled('pitch_cards', seasonIndex)) {
+        return { ok: false, error: `绿茵牌局正式天梯将于第 ${PITCH_CARDS_MIN_SEASON} 赛季（S7）开放，当前可进入练习桌体验` }
+      }
+      const ladder = ensurePitchCards(game, now)
+      return startPitchCardMatch(game, ladder, {
+        mode,
+        ghostPool: ctx?.ghostPool,
+        selfGhostId: ctx?.selfGhostId,
+        preferredOpponentId: body.preferredOpponentId,
+        firstSide: body.firstSide,
+        now,
+      })
+    }
+    case 'pitch_cards_move': {
+      const ladder = ensurePitchCards(game, now)
+      const activeMode = ladder.activeMatch?.mode
+      if (activeMode === 'ranked' && !isSeasonEventModeEnabled('pitch_cards', seasonIndex)) {
+        return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      }
+      return stepPitchCardPlayerMove(game, ladder, body.move, now)
+    }
+    case 'pitch_cards_forfeit': {
+      const ladder = ensurePitchCards(game, now)
+      return forfeitPitchCardMatch(game, ladder, now)
+    }
+    case 'pitch_cards_claim_book': {
+      if (!isSeasonEventModeEnabled('pitch_cards', seasonIndex)) {
+        return { ok: false, error: seasonModeClosedError(seasonIndex) }
+      }
+      const ladder = ensurePitchCards(game, now)
+      return claimPitchCardBookReward(game, ladder, body.bookId)
+    }
     default:
       return { ok: false, error: '不支持的活动操作' }
   }
 }
 
-export { draftThemeForSeason }
+export { draftThemeForSeason, PITCH_CARDS_MIN_SEASON }

@@ -1,5 +1,6 @@
 import '../events.css'
 import { renderClassicCup } from './classic-cup.ts'
+import { renderPitchCardsScreen } from './pitch-cards.ts'
 import type { ElevenFormationId, Position, SkillBookId } from '../../game/types.ts'
 import { caOf } from '../../game/ca.ts'
 import { mainAttrsFor } from '../../game/scale.ts'
@@ -64,6 +65,11 @@ const EVENT_TITLES: Record<SeasonEventMode, { name: string; tag: string; desc: s
   draft: {
     name: '星秀轮抽杯',
     tag: '2D TCG 八人轮抽瑞士轮',
+    desc: '',
+  },
+  pitch_cards: {
+    name: '绿茵牌局',
+    tag: '异步卡牌天梯 TCG',
     desc: '',
   },
 }
@@ -557,6 +563,10 @@ export function renderSeasonEvents(): string {
       { flush: true },
     )}`
   }
+  if (ui.pitchCardsPracticeOpen && featuredEventForSeason(game.season.index) !== 'pitch_cards') {
+    return renderPitchCardsScreen({ showBackToEvents: true })
+  }
+  if (featuredEventForSeason(game.season.index) === 'pitch_cards') return renderPitchCardsScreen()
   if (featuredEventForSeason(game.season.index) === 'classic') return renderClassicCup()
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ev = ensureSeasonEvents(game, now)

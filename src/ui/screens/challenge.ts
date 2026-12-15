@@ -358,11 +358,13 @@ export function renderChallenge(): string {
     bannerPosition: banner.position,
     accent: banner.accent,
   })}
-    ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'classic'
-      ? '<div class="toolbar"><strong>02 经典国家队杯</strong><button class="btn primary" data-nav="events">打开活动赛程</button><small>固定国家队 · 小组赛与淘汰赛</small></div>'
-      : featuredEventForSeason(game.season.index) === 'draft'
-        ? draftBanner
-      : '<div class="toolbar"><strong>S3 · 十二码之夜（3D 点球活动）</strong><button class="btn" data-action="penalty-training">进入 3D 点球训练场</button><button class="btn primary" data-nav="events">打开点球活动</button><small>支持无门将空门与本季环境自由练习</small></div>') : ''}
+    ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'pitch_cards'
+      ? '<div class="toolbar"><strong>S' + game.season.index + ' · 绿茵牌局（异步卡牌天梯 TCG）</strong><button class="btn primary" data-nav="events">进入绿茵牌局</button><small>24 张标准卡组 · 三区球权推进 · 异步幽灵天梯</small></div>'
+      : featuredEventForSeason(game.season.index) === 'classic'
+        ? '<div class="toolbar"><strong>02 经典国家队杯</strong><button class="btn primary" data-nav="events">打开活动赛程</button><button class="btn" data-action="open-pitch-cards-practice">绿茵牌局（练习桌）</button><small>固定国家队 · 小组赛与淘汰赛</small></div>'
+        : featuredEventForSeason(game.season.index) === 'draft'
+          ? draftBanner
+          : '<div class="toolbar"><strong>S3 · 十二码之夜（3D 点球活动）</strong><button class="btn" data-action="penalty-training">进入 3D 点球训练场</button><button class="btn primary" data-nav="events">打开点球活动</button><small>支持无门将空门与本季环境自由练习</small></div>') : ''}
     <div class="seg challenge-mode-tabs" aria-label="挑战模式">${(Object.keys(MODE_LABEL) as (keyof typeof MODE_LABEL)[]).filter(allowed).map((key) => `<button data-challenge-mode="${key}" class="${key === mode ? 'active' : ''}">${MODE_LABEL[key]}</button>`).join('')}</div>
     ${body}${loaded && !isTourPage(mode) ? selectedRoster() : ''}`
 }

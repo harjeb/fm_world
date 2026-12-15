@@ -20,6 +20,7 @@ export const CLUB_TITLES: Readonly<Record<string, ClubTitleDef>> = {
   feat_all_facilities_max: { name: '绿茵帝国', source: '全部设施满级' },
   feat_rating_10: { name: '完美大师', source: '单场球员评分 10.0' },
   feat_gk_saves_12: { name: '叹息之墙', source: '单场门将 12 次扑救' },
+  event_pitch_cards_saint: { name: '绿茵牌圣', source: '绿茵牌局 · 传奇牌圣段位' },
 }
 
 export const KIT_PATTERNS = KIT_PATTERN_CATALOG

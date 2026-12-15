@@ -174,6 +174,7 @@ import { applyYouthAction, YOUTH_NAME_MAX, type YouthAction } from '../game/yout
 import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, loadCupSeasonOnline, loadMatchRecordOnline, refreshMatchSnapshotOnline, refreshPublicClub, retireShirtNumberOnline, seasonEventActionOnline, selectStyleImprintOnline, setShirtNumbersOnline, unretireShirtNumberOnline, youthActionOnline } from '../online.ts'
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
+import { handlePitchCardsUiAction } from './screens/pitch-cards.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
 import { CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH, CLASSIC_FINISH_REWARDS } from '../game/events/classic-cup.ts'
 import { DUPLICATE_ALL_BOOKS_SHOP_POINTS } from '../game/events/season-events.ts'
@@ -2818,6 +2819,17 @@ document.addEventListener('click', async (event) => {
   }
   const playerId = actionEl.dataset.player
   const recordId = actionEl.dataset.record
+  if (action === 'open-pitch-cards-practice') {
+    ui.pitchCardsPracticeOpen = true
+    ui.screen = 'events'
+    render()
+    return
+  }
+  if (action.startsWith('pc-')) {
+    await handlePitchCardsUiAction(action, actionEl, commitOfflineTransaction)
+    render()
+    return
+  }
   switch (action) {
     case 'style-imprint-menu': {
       const menu = actionEl.nextElementSibling as HTMLElement | null
