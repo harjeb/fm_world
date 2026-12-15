@@ -206,7 +206,9 @@ import { isYouthGuidanceId, YOUTH_GUIDANCE_OFFERS } from '../game/youth-guidance
 import { SKILLS } from '../game/data/skills.ts'
 import { renderChatAssistantModal, renderChatDrawer, renderChatShareModal } from './screens/chat.ts'
 import { renderTransfer } from './screens/transfer.ts'
-import { renderHome } from './screens/home.ts'
+import { renderHome, readPollCollapsedPreference, syncPollDraftState, writePollCollapsedPreference } from './screens/home.ts'
+import { POLL_COMMENT_MAX_LENGTH, POLL_COMMENT_MIN_LENGTH_OTHER, formatPollCountdown, isSchedulePollOptionId, normalizePollComment, validatePollVoteInput } from '../game/poll.ts'
+import { refreshPollOnline, submitPollVoteOnline } from '../online.ts'
 import { renderPlayerGuide } from './screens/player-guide.ts'
 import { recyclableCards, renderInventory, selectedRecycleCards } from './screens/inventory.ts'
 import { parseLineupTarget, renderLineup, selectedSlotTarget } from './screens/lineup.ts'
@@ -6374,6 +6376,58 @@ document.addEventListener('click', async (event) => {
       openSpectate(matchId)
       break
     }
+    case 'poll-select': {
+      const poll = onlineState.poll
+      const optionId = actionEl.dataset.pollOption
+      if (!poll || !isSchedulePollOptionId(optionId)) break
+      syncPollDraftState(poll)
+      if (!poll.isOpen || serverNow() >= poll.closesAt) break
+      ui.pollSelectedOption = optionId
+      ui.pollError = ''
+      render()
+      if (optionId === 'other') {
+        document.getElementById('poll-comment-input')?.focus()
+      }
+      break
+    }
+    case 'poll-toggle-collapse': {
+      const poll = onlineState.poll
+      if (!poll) break
+      const state = syncPollDraftState(poll)
+      const next = !state.collapsed
+      ui.pollCollapsed = next
+      writePollCollapsedPreference(poll.pollId, next)
+      render()
+      break
+    }
+    case 'poll-submit': {
+      const poll = onlineState.poll
+      if (!poll || ui.pollSubmitting) break
+      const state = syncPollDraftState(poll)
+      const checked = validatePollVoteInput(state.selected, state.comment)
+      if (!checked.ok) {
+        ui.pollError = checked.error
+        render()
+        break
+      }
+      ui.pollSubmitting = true
+      ui.pollError = ''
+      render()
+      try {
+        const res = await submitPollVoteOnline(poll.pollId, checked.optionId, checked.comment)
+        if (res.poll?.myVote) {
+          ui.pollSelectedOption = res.poll.myVote.optionId
+          ui.pollCommentDraft = res.poll.myVote.comment ?? ''
+        }
+        showNotice(res.updated ? '已更新你的赛程投票意向，感谢反馈！' : '投票已记录，48 小时截止前可随时修改。')
+      } catch (error) {
+        ui.pollError = error instanceof Error ? error.message : '提交投票失败，请稍后重试'
+      } finally {
+        ui.pollSubmitting = false
+        render()
+      }
+      break
+    }
     case 'spectate-exit':
       spectateBackToCups()
       break
@@ -7489,6 +7543,28 @@ document.addEventListener('input', (event) => {
     if (!(event as InputEvent).isComposing) setChatMentionQuery(activeChatMentionDraft(target)?.query ?? null)
     return
   }
+  if (target.id === 'poll-comment-input') {
+    ui.pollCommentDraft = target.value
+    ui.pollError = ''
+    const len = normalizePollComment(target.value).length
+    const counter = document.querySelector<HTMLElement>('[data-poll-char-count]')
+    if (counter) counter.textContent = `${len}/${POLL_COMMENT_MAX_LENGTH}`
+    const submitBtn = document.querySelector<HTMLButtonElement>('[data-action="poll-submit"]')
+    const poll = onlineState.poll
+    if (submitBtn && poll && !ui.pollSubmitting) {
+      const unchanged = Boolean(
+        poll.myVote
+        && ui.pollSelectedOption === poll.myVote.optionId
+        && normalizePollComment(target.value) === (poll.myVote.comment ?? ''),
+      )
+      submitBtn.disabled = !poll.isOpen
+        || serverNow() >= poll.closesAt
+        || ui.pollSelectedOption === null
+        || (ui.pollSelectedOption === 'other' && len < POLL_COMMENT_MIN_LENGTH_OTHER)
+        || unchanged
+    }
+    return
+  }
   if (target.id === 'board-budget-slider') {
     const raw = Math.trunc(Number(target.value) || 0)
     const wageDelta = raw === 0
@@ -7911,6 +7987,7 @@ window.setInterval(() => {
   if (ui.bootGate || ui.screen !== 'cups') return
   ensureSpectateList()
 }, 4000)
+let pollCloseRefreshedId = ''
 // 竞拍倒计时每秒走，不用整页重绘。
 window.setInterval(() => {
   if (ui.bootGate) return
@@ -7934,6 +8011,19 @@ window.setInterval(() => {
     if (radar && left <= 0) { radar.replaceWith(document.createTextNode('—')); continue }
     element.textContent = countdownText(left)
     element.classList.toggle('urgent', left < 60_000)
+  }
+  for (const element of document.querySelectorAll<HTMLElement>('[data-poll-countdown-end]')) {
+    const left = Number(element.dataset.pollCountdownEnd) - serverNow()
+    if (left <= 0) {
+      if (onlineState.poll && !onlineState.poll.resultsVisible && pollCloseRefreshedId !== onlineState.poll.pollId) {
+        pollCloseRefreshedId = onlineState.poll.pollId
+        void refreshPollOnline().catch(() => {}).finally(() => render())
+      } else {
+        render()
+      }
+      break
+    }
+    element.textContent = `剩余 ${formatPollCountdown(left)}`
   }
   for (const element of document.querySelectorAll<HTMLElement>('[data-restart-countdown]')) {
     const left = Number(element.dataset.restartCountdown) - serverNow()

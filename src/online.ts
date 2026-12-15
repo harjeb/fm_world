@@ -7,6 +7,7 @@ import type { ScoutExpeditionPosition, ScoutLevel, ScoutSource, VisibleScoutExpe
 import type { CupSeasonState } from './game/cup.ts'
 import { CHAT_ASSISTANT_ID, CHAT_ASSISTANT_NAME, isChatClubMentionName } from './game/chat-mentions.ts'
 import { CHAT_HISTORY_LIMIT, appendChatMessage, isValidChatMessage, type ChatMessage, type ChatShareRequest, type ChatSseMessage } from './game/chat.ts'
+import type { PollBroadcastSummary, PollClientView, PollPublicSummary, SchedulePollOptionId } from './game/poll.ts'
 import type { AITeam, Attributes, DetailedPosition, FacilityId, GameState, MatchRecord, Player, PlayerCard, SeasonTableRow, Fixture, TierId, ConferenceId, TrainingSession } from './game/types.ts'
 import type { TraceWindowMeta } from './game/pes/trace.ts'
 import type { SpectateDanmaku, SpectateInfoResponse, SpectateListResponse, SpectateStateResponse } from './game/spectate.ts'
@@ -39,6 +40,7 @@ export const onlineState: {
   lastSync: number
   clubCoaches: ClubCoaches | null
   restartNotice: RestartNotice | null
+  poll: PollClientView | null
   updateAvailable: boolean
   serverBuildToken: string | null
 } = {
@@ -50,6 +52,7 @@ export const onlineState: {
   lastSync: 0,
   clubCoaches: null,
   restartNotice: null,
+  poll: null,
   updateAvailable: false,
   serverBuildToken: null,
 }
@@ -248,7 +251,7 @@ export async function loadPublicConfig(): Promise<PublicConfig> {
 }
 
 type BuildTagged = { buildToken?: string }
-type AuthResponse = CoachSnapshot & BuildTagged & { token: string; user: OnlineUser; revision: number; game: GameState }
+type AuthResponse = CoachSnapshot & BuildTagged & { token: string; user: OnlineUser; revision: number; game: GameState; poll?: PollClientView | null }
 type StateResponse = CoachSnapshot & BuildTagged & { type: 'state'; revision: number; serverTime?: number; game: GameState; source?: string }
 type StateSyncResponse = CoachSnapshot & BuildTagged & { type: 'state-sync'; revision: number; serverTime?: number; source?: string }
 type StatePatchResponse = CoachSnapshot & BuildTagged & {
@@ -265,10 +268,11 @@ type StateStaleResponse = CoachSnapshot & BuildTagged & { type: 'state-stale'; r
 type AccountSseMessage = { type: 'account'; user: OnlineUser }
 type AuthRevokedSseMessage = { type: 'auth-revoked'; reason?: string }
 type RestartNoticeSseMessage = BuildTagged & { type: 'restart-notice'; notice: RestartNotice | null; serverTime?: number }
+type PollSseMessage = BuildTagged & { type: 'poll'; poll: PollClientView | PollPublicSummary | null; serverTime?: number }
 type ClubCosmeticsSseMessage = PublicClubCosmetics & { type: 'club-cosmetics'; clubId: string }
 type SpectateDanmuSseMessage = { type: 'spectate-danmaku'; matchId: string; message: SpectateDanmaku; serverTime?: number }
 type SpectateEndSseMessage = { type: 'spectate-end'; matchId: string; status: 'finished'; serverTime?: number }
-type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage | SpectateDanmuSseMessage | SpectateEndSseMessage
+type SsePayload = ClubCosmeticsSseMessage | StateResponse | StateSyncResponse | StatePatchResponse | StateStaleResponse | MarketMessage | ChatSseMessage | AccountSseMessage | AuthRevokedSseMessage | RestartNoticeSseMessage | PollSseMessage | SpectateDanmuSseMessage | SpectateEndSseMessage
 
 const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 let token = typeof localStorage === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
@@ -932,6 +936,7 @@ export async function logoutOnline(): Promise<void> {
   onlineState.revision = 0
   onlineState.error = ''
   onlineState.restartNotice = null
+  onlineState.poll = null
   Object.assign(marketState, { pool: [], auctions: [], log: [], version: 0 })
   clearAITransferMarket()
   Object.assign(chatState, { messages: [], unread: 0, mentionUnread: 0, mentionClubs: [], sending: false })
@@ -952,13 +957,14 @@ async function restoreSession(): Promise<GameState | null> {
   onlineState.status = 'connecting'
   notify()
   try {
-    const snapshot = await requestJson<CoachSnapshot & { user?: OnlineUser; game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, 30_000)
+    const snapshot = await requestJson<CoachSnapshot & { user?: OnlineUser; game: GameState; revision: number; poll?: PollClientView | null }>('/api/game', { cache: 'no-store' }, 30_000)
     if (!snapshot.game || !Number.isSafeInteger(snapshot.revision)) throw new Error('服务器返回的存档无效，请重试。')
     hydrateOnlineGame(snapshot.game)
     // 滚动更新期间旧服务端尚未在快照里附带账号信息。
     onlineState.user = snapshot.user ?? (await requestJson<{ user: OnlineUser }>('/api/me', undefined, ACTION_TIMEOUT_MS)).user
     applyTrainingCheckpoint(snapshot.game, onlineState.user?.id)
     onlineState.clubCoaches = snapshot.clubCoaches ?? null
+    onlineState.poll = snapshot.poll ?? null
     onlineState.revision = snapshot.revision
     noteSyncedGame(snapshot.game)
     onlineState.error = ''
@@ -990,6 +996,7 @@ function acceptSession(data: AuthResponse): void {
   hydrateOnlineGame(data.game)
   setToken(data.token)
   onlineState.clubCoaches = data.clubCoaches ?? null
+  onlineState.poll = data.poll ?? null
   onlineState.user = data.user
   applyTrainingCheckpoint(data.game, data.user.id)
   onlineState.revision = data.revision
@@ -1108,6 +1115,16 @@ function connectEvents(): void {
         notify()
         return
       }
+      if (parsed.type === 'poll') {
+        syncServerClock(parsed.serverTime)
+        syncServerBuild(parsed.buildToken)
+        applyIncomingPoll(parsed.poll)
+        if (onlineState.poll?.resultsVisible && !onlineState.poll.myVote && onlineState.poll.isOpen) {
+          void refreshPollOnline().catch(() => {})
+        }
+        notify()
+        return
+      }
       if (parsed.type === 'auth-revoked') {
         ++sessionEpoch
         if (saveTimer !== null) {
@@ -1126,6 +1143,7 @@ function connectEvents(): void {
         onlineState.clubCoaches = null
         onlineState.connected = false
         onlineState.revision = 0
+        onlineState.poll = null
         onlineState.error = parsed.reason || '登录状态已失效，请重新登录'
         notify()
         return
@@ -1315,6 +1333,51 @@ export async function refreshChatOnline(): Promise<void> {
   } catch {
     // 网络暂时中断时保留本地消息列表。
   }
+}
+
+function applyIncomingPoll(incoming: PollClientView | PollBroadcastSummary | PollPublicSummary | null | undefined): void {
+  if (incoming === null) {
+    onlineState.poll = null
+    return
+  }
+  if (!incoming || typeof incoming !== 'object') return
+  const current = onlineState.poll
+  if (current && current.pollId === incoming.pollId && incoming.version < current.version) return
+  if ('myVote' in incoming) {
+    onlineState.poll = incoming
+    return
+  }
+  const prevVote = current?.pollId === incoming.pollId ? current.myVote : null
+  const resultsVisible = 'resultsVisible' in incoming
+    ? (incoming.resultsVisible || Boolean(prevVote) || !incoming.isOpen)
+    : (Boolean(prevVote) || !incoming.isOpen)
+  const counts = 'resultsVisible' in incoming && !incoming.resultsVisible && current?.pollId === incoming.pollId && current.resultsVisible
+    ? current.counts
+    : incoming.counts
+  onlineState.poll = { ...incoming, counts, resultsVisible, myVote: prevVote }
+}
+
+export async function refreshPollOnline(): Promise<PollClientView | null> {
+  if (!isOnlineMode()) return null
+  const data = await requestJson<{ poll: PollClientView | null }>('/api/poll', { cache: 'no-store' }, ACTION_TIMEOUT_MS)
+  applyIncomingPoll(data.poll ?? null)
+  notify()
+  return onlineState.poll
+}
+
+export async function submitPollVoteOnline(
+  pollId: string,
+  optionId: SchedulePollOptionId,
+  comment: string,
+): Promise<{ updated: boolean; poll: PollClientView | null }> {
+  const data = await requestJson<{ ok: boolean; updated: boolean; poll: PollClientView | null }>('/api/poll/vote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pollId, optionId, comment }),
+  }, ACTION_TIMEOUT_MS)
+  applyIncomingPoll(data.poll ?? null)
+  notify()
+  return { updated: Boolean(data.updated), poll: onlineState.poll }
 }
 
 export async function searchChatMentionsOnline(query: string, signal: AbortSignal): Promise<string[]> {

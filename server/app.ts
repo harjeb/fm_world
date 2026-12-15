@@ -226,6 +226,20 @@ export const DEFAULT_REGISTRATION_PREVIEW_LIMIT_PER_10S = 30
 const IDLE_SWEEP_INTERVAL_MS = 5 * 60_000
 const ONLINE_PERSIST_INTERVAL_MS = 5 * 60_000
 
+import {
+  ACTIVE_POLL_ID,
+  POLL_DISPLAY_AFTER_CLOSE_MS,
+  POLL_DURATION_MS,
+  SCHEDULE_POLL_DEF,
+  buildPollClientView,
+  buildPollSummary,
+  isSchedulePollOptionId,
+  maskPollSummary,
+  validatePollVoteInput,
+  type PollClientView,
+  type PollPublicSummary,
+  type SchedulePollOptionId,
+} from '../src/game/poll.ts'
 import { AccountStore, isVacantSeat, vacantSeatId, type Account } from './account-store.ts'
 import { hydrateMatchRecord, hydrateSeasonHistoryEntry } from './account-parts.ts'
 import { diffWorldParts, unpackWorldParts, type SharedWorld, type WorldPartScope } from './world-parts.ts'
@@ -1350,6 +1364,42 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return state
   }
   const chatMessages = accountStore.loadChat(dataDir)
+  const pollWindow = accountStore.ensurePollWindow(ACTIVE_POLL_ID, now(), POLL_DURATION_MS)
+  type StoredPollVote = {
+    accountId: string
+    clubName: string
+    optionId: SchedulePollOptionId
+    comment: string
+    votedAt: number
+    updatedAt: number
+  }
+  const pollVotes = new Map<string, StoredPollVote>()
+  for (const row of accountStore.loadPollVotes(ACTIVE_POLL_ID)) {
+    if (!isSchedulePollOptionId(row.optionId)) continue
+    pollVotes.set(row.accountId, { ...row, optionId: row.optionId })
+  }
+  let pollVersion = 1
+  const activePollVisible = (t = now()): boolean => t < pollWindow.closesAt + POLL_DISPLAY_AFTER_CLOSE_MS
+  const pollSummarySnapshot = (t = now()): PollPublicSummary =>
+    buildPollSummary(SCHEDULE_POLL_DEF, pollWindow, pollVotes.values(), t, pollVersion)
+  const pollPublicSummary = (t = now()): PollPublicSummary | null =>
+    activePollVisible(t) ? pollSummarySnapshot(t) : null
+  const pollClientView = (account: Account, t = now()): PollClientView | null => {
+    const summary = pollPublicSummary(t)
+    if (!summary) return null
+    const vote = pollVotes.get(account.id)
+    return buildPollClientView(
+      summary,
+      vote
+        ? {
+            optionId: vote.optionId,
+            ...(vote.comment ? { comment: vote.comment } : {}),
+            votedAt: vote.votedAt,
+            updatedAt: vote.updatedAt,
+          }
+        : null,
+    )
+  }
   const accountClubName = (account: Account | undefined): string => normalizeChatText(account?.game?.clubName)
   // 旧记录只把已确认的 @用户名 改为队名，不把普通正文或伪造的 @ 变成提醒。
   const historicalChatClubs = new Map(chatMessages.map(message => [message.accountId, message.clubName]))
@@ -3566,6 +3616,32 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     return notified
   }
 
+  function broadcastPollSummary(): void {
+    if (clients.size === 0) return
+    const t = now()
+    const summary = pollPublicSummary(t)
+    const tokenField = buildTokenField()
+    if (!summary) {
+      const hiddenPayload = `data: ${JSON.stringify({ type: 'poll', poll: null, serverTime: t, ...tokenField })}\n\n`
+      for (const group of clients.values()) {
+        for (const client of group) {
+          if (!client.closed && !client.sink.isClosed()) sendClientRaw(client, hiddenPayload)
+        }
+      }
+      return
+    }
+    const revealedPayload = `data: ${JSON.stringify({ type: 'poll', poll: maskPollSummary(summary, true), serverTime: t, ...tokenField })}\n\n`
+    const maskedPayload = summary.isOpen
+      ? `data: ${JSON.stringify({ type: 'poll', poll: maskPollSummary(summary, false), serverTime: t, ...tokenField })}\n\n`
+      : revealedPayload
+    for (const [accountId, group] of clients.entries()) {
+      const payload = !summary.isOpen || pollVotes.has(accountId) ? revealedPayload : maskedPayload
+      for (const client of group) {
+        if (!client.closed && !client.sink.isClosed()) sendClientRaw(client, payload)
+      }
+    }
+  }
+
   function isDirectLoopbackRequest(req: http.IncomingMessage): boolean {
     const remote = req.socket.remoteAddress ?? ''
     if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false
@@ -5445,6 +5521,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   function sweepIdleCoaches(at = now()): number {
     let released = 0
     let worldDirty = false
+    let pollChanged = false
     for (const account of [...db.accounts]) {
       if (isVacantSeat(account.id) || isProtectedAccount(account) || isAccountOnlineNow(account)) continue
       const lastOnline = account.lastOnlineAt ?? account.createdAt
@@ -5453,6 +5530,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (clubId && sharedWorld.world.clubs.some(item => item.id === clubId)) {
         try {
           if (releaseIdleCoach(account, clubId, at)) {
+            if (pollVotes.delete(account.id)) pollChanged = true
             released++
             worldDirty = true
           }
@@ -5462,12 +5540,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       } else {
         try {
           accountStore.deleteAccount(account)
+          if (pollVotes.delete(account.id)) pollChanged = true
           accountSync.delete(account)
           released++
         } catch (error) {
           console.error(`闲置孤儿账号清理失败 (${account.username})`, error)
         }
       }
+    }
+    if (pollChanged) {
+      pollVersion++
+      broadcastPollSummary()
     }
     if (worldDirty) {
       try { persistWorld({ world: true, teams: true, immediate: true }) }
@@ -6170,6 +6253,27 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    // 仅允许本机直连查看完整投票明细与自定义意见（含截止后留存结果）。
+    if (url.pathname === '/api/internal/poll' && req.method === 'GET') {
+      if (!isDirectLoopbackRequest(req)) {
+        return json(res, 403, { error: '仅允许本机维护脚本调用' })
+      }
+      const accountNames = new Map(db.accounts.map((item) => [item.id, item.username]))
+      const votes = [...pollVotes.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map((vote) => ({
+          ...vote,
+          username: accountNames.get(vote.accountId) ?? '',
+        }))
+      return json(res, 200, {
+        ok: true,
+        window: pollWindow,
+        poll: pollSummarySnapshot(),
+        votes,
+        serverTime: now(),
+      })
+    }
+
     // 仅允许本机直连（禁止经过反代/公网访问）触发或清除全服重启倒计时横幅。
     if (url.pathname === '/api/internal/restart-notice' && req.method === 'POST') {
       if (!isDirectLoopbackRequest(req)) {
@@ -6378,7 +6482,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
       advanceAccount(account)
       await accountStore.flush()
-      await sendJson(201, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), ...buildTokenField(), game: publicGame(account) }, true)
+      await sendJson(201, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), poll: pollClientView(account), serverTime: now(), ...buildTokenField(), game: publicGame(account) }, true)
       return
     }
 
@@ -6393,7 +6497,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const token = createSession(account.id)
       advanceAccount(account)
       await accountStore.flush()
-      await sendJson(200, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), ...buildTokenField(), game: publicGame(account) }, true)
+      await sendJson(200, { token, user: publicAccount(account), revision: account.revision, clubCoaches: clubCoaches(), poll: pollClientView(account), serverTime: now(), ...buildTokenField(), game: publicGame(account) }, true)
       return
     }
 
@@ -7501,6 +7605,48 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       return
     }
 
+    if (url.pathname === '/api/poll' && req.method === 'GET') {
+      json(res, 200, { poll: pollClientView(account), serverTime: now(), ...buildTokenField() })
+      return
+    }
+
+    if (url.pathname === '/api/poll/vote' && req.method === 'POST') {
+      if (isVacantSeat(account.id)) return json(res, 403, { error: '当前席位暂不可参与投票' })
+      const body = await readJsonBody(req)
+      const t = now()
+      if (body.pollId !== undefined && body.pollId !== ACTIVE_POLL_ID) {
+        return json(res, 400, { error: '该投票活动不存在或已切换', poll: pollClientView(account, t), serverTime: t })
+      }
+      if (t >= pollWindow.closesAt) {
+        return json(res, 409, { error: '本次 48 小时投票已截止，感谢关注！', poll: pollClientView(account, t), serverTime: t })
+      }
+      const parsed = validatePollVoteInput(body.optionId, body.comment)
+      if (!parsed.ok) {
+        return json(res, 400, { error: parsed.error, poll: pollClientView(account, t), serverTime: t })
+      }
+      const hadVote = pollVotes.has(account.id)
+      const clubName = accountClubName(account) || account.username
+      const saved = accountStore.upsertPollVote(ACTIVE_POLL_ID, account.id, clubName, parsed.optionId, parsed.comment, t)
+      pollVotes.set(account.id, {
+        accountId: account.id,
+        clubName,
+        optionId: parsed.optionId,
+        comment: parsed.comment,
+        votedAt: saved.votedAt,
+        updatedAt: saved.updatedAt,
+      })
+      pollVersion++
+      broadcastPollSummary()
+      json(res, 200, {
+        ok: true,
+        updated: hadVote,
+        poll: pollClientView(account, t),
+        serverTime: t,
+        ...buildTokenField(),
+      })
+      return
+    }
+
     if (url.pathname === '/api/me' && req.method === 'GET') {
       json(res, 200, { user: publicAccount(account), revision: account.revision })
       return
@@ -7834,7 +7980,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/game' && req.method === 'GET') {
       advanceAccount(account)
-      const snapshot = { user: publicAccount(account), game: publicGame(account), revision: account.revision, clubCoaches: clubCoaches(), serverTime: now(), ...buildTokenField() }
+      const snapshot = { user: publicAccount(account), game: publicGame(account), revision: account.revision, clubCoaches: clubCoaches(), poll: pollClientView(account), serverTime: now(), ...buildTokenField() }
       await sendJson(200, snapshot, true)
       return
     }
@@ -9680,6 +9826,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       client.sink.writeRaw(`data: ${JSON.stringify(marketPayload())}\n\n`)
       client.sink.writeRaw(`data: ${JSON.stringify(chatSnapshotPayload())}\n\n`)
       client.sink.writeRaw(`data: ${JSON.stringify(restartNoticePayload())}\n\n`)
+      client.sink.writeRaw(`data: ${JSON.stringify({ type: 'poll', poll: pollClientView(account, serverTime), serverTime, ...buildTokenField() })}\n\n`)
     })
 
     const heartbeat = setInterval(() => {

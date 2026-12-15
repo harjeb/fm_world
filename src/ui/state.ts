@@ -13,6 +13,7 @@ import type { AgentAvailabilityIntel, ClubEnquiryIntel } from '../game/transfer-
 import type { LegendTeamDef } from '../game/data/legend-teams.ts'
 import type { YouthGuidanceId } from '../game/youth-guidance.ts'
 import type { RoutinePhase, RoutineSide, SetPieceType } from '../game/set-piece-routines.ts'
+import type { SchedulePollOptionId } from '../game/poll.ts'
 
 /** 谈判弹窗的状态：报价和承诺放在这里，支持多阶段 FM 结构化谈判、代理最高竞价与条款商谈。 */
 export type NegotiationDraft = {
@@ -272,6 +273,13 @@ export type UIState = {
   chatAssistantDetailMsgId: string | null
   /** 手机端底部“全部页面”导航抽屉是否打开。 */
   mobileNavOpen: boolean
+  /** 总览全服赛程投票卡片本地草稿状态（防止后台 SSE 刷新打断正在选择或输入的内容）。 */
+  pollDraftPollId: string | null
+  pollSelectedOption: SchedulePollOptionId | null
+  pollCommentDraft: string
+  pollSubmitting: boolean
+  pollError: string
+  pollCollapsed: boolean | null
   completing: boolean
   accountOpen: boolean
   accountBusy: boolean
@@ -473,6 +481,12 @@ export const ui: UIState = {
   bestXiPoster: null,
   chatAssistantDetailMsgId: null,
   mobileNavOpen: false,
+  pollDraftPollId: null,
+  pollSelectedOption: null,
+  pollCommentDraft: '',
+  pollSubmitting: false,
+  pollError: '',
+  pollCollapsed: null,
   completing: false,
   accountOpen: false,
   accountBusy: false,

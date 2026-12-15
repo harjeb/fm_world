@@ -54,6 +54,15 @@ function morphNode(from: Node, to: Node): void {
   }
   const a = from as Element
   const b = to as Element
+  if (a instanceof HTMLTextAreaElement && b instanceof HTMLTextAreaElement) {
+    const nextValue = b.value
+    syncAttributes(a, b)
+    if (a.defaultValue !== nextValue) {
+      a.defaultValue = nextValue
+      if (document.activeElement !== a && a.value !== nextValue) a.value = nextValue
+    }
+    return
+  }
   const previousValue = a.getAttribute('value')
   // 必须在合并子节点之前读取：合并会把 option 从模板里移走。
   const wantedOption = a instanceof HTMLSelectElement ? (b.querySelector('option[selected]') as HTMLOptionElement | null)?.value : undefined

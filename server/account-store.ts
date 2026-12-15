@@ -199,7 +199,17 @@ export class AccountStore {
           created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS registration_history_ip ON registration_history(ip, created_at);
-        CREATE INDEX IF NOT EXISTS registration_history_created ON registration_history(created_at);`)
+        CREATE INDEX IF NOT EXISTS registration_history_created ON registration_history(created_at);
+        CREATE TABLE IF NOT EXISTS poll_votes (
+          poll_id TEXT NOT NULL,
+          account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          club_name TEXT NOT NULL DEFAULT '',
+          option_id TEXT NOT NULL,
+          comment TEXT NOT NULL DEFAULT '',
+          voted_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (poll_id, account_id)
+        );`)
       const columns = new Set(this.db.prepare('PRAGMA table_info(accounts)').all().map((row) => row.name as string))
       if (!columns.has('last_online_at')) this.db.exec('ALTER TABLE accounts ADD COLUMN last_online_at INTEGER')
       if (!columns.has('ai_takeover_key')) this.db.exec('ALTER TABLE accounts ADD COLUMN ai_takeover_key TEXT')
@@ -539,6 +549,84 @@ export class AccountStore {
     this.db
       .prepare('INSERT INTO registration_history (ip, account_id, created_at) VALUES (?, ?, ?)')
       .run(ip, accountId, createdAt)
+  }
+
+  /** 读取或首次锁定全服投票窗口；重启后保留首次开投时刻与截止时间，绝不重置 48 小时倒计时。 */
+  ensurePollWindow(pollId: string, now: number, durationMs: number): { startsAt: number; closesAt: number } {
+    this.assertOpen()
+    const key = `poll:${pollId}`
+    const row = this.db.prepare('SELECT value FROM metadata WHERE key = ?').get(key) as { value?: string } | undefined
+    if (typeof row?.value === 'string') {
+      try {
+        const parsed = JSON.parse(row.value) as { startsAt?: unknown; closesAt?: unknown }
+        if (
+          typeof parsed.startsAt === 'number' && Number.isFinite(parsed.startsAt)
+          && typeof parsed.closesAt === 'number' && Number.isFinite(parsed.closesAt)
+        ) {
+          return { startsAt: parsed.startsAt, closesAt: parsed.closesAt }
+        }
+      } catch {
+        // 元数据损坏时按当前时刻重新建立有效窗口。
+      }
+    }
+    const window = { startsAt: now, closesAt: now + durationMs }
+    this.db
+      .prepare('INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, JSON.stringify(window))
+    return window
+  }
+
+  loadPollVotes(pollId: string): Array<{
+    accountId: string
+    clubName: string
+    optionId: string
+    comment: string
+    votedAt: number
+    updatedAt: number
+  }> {
+    if (this.closed) return []
+    const rows = this.db
+      .prepare('SELECT account_id, club_name, option_id, comment, voted_at, updated_at FROM poll_votes WHERE poll_id = ? ORDER BY updated_at DESC')
+      .all(pollId) as Array<{
+        account_id: string
+        club_name: string
+        option_id: string
+        comment: string
+        voted_at: number
+        updated_at: number
+      }>
+    return rows.map((row) => ({
+      accountId: row.account_id,
+      clubName: row.club_name,
+      optionId: row.option_id,
+      comment: row.comment,
+      votedAt: row.voted_at,
+      updatedAt: row.updated_at,
+    }))
+  }
+
+  upsertPollVote(
+    pollId: string,
+    accountId: string,
+    clubName: string,
+    optionId: string,
+    comment: string,
+    at: number,
+  ): { votedAt: number; updatedAt: number } {
+    this.assertOpen()
+    this.db.prepare(`
+      INSERT INTO poll_votes (poll_id, account_id, club_name, option_id, comment, voted_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(poll_id, account_id) DO UPDATE SET
+        club_name = excluded.club_name,
+        option_id = excluded.option_id,
+        comment = excluded.comment,
+        updated_at = excluded.updated_at
+    `).run(pollId, accountId, clubName, optionId, comment, at, at)
+    const row = this.db
+      .prepare('SELECT voted_at, updated_at FROM poll_votes WHERE poll_id = ? AND account_id = ?')
+      .get(pollId, accountId) as { voted_at: number; updated_at: number }
+    return { votedAt: row.voted_at, updatedAt: row.updated_at }
   }
 
   /** SQLite 是交接的提交点；若随后更新 world.json 前宕机，启动时按此表修复归属。 */

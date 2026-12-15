@@ -7353,6 +7353,77 @@ select.compact.tiny{height:24px;min-height:24px;padding:0 22px 0 8px;background-
   .input-icon input { width: 100%; max-width: 100%; }
 }
 
+/* 总览 48 小时赛程意向投票卡片 */
+.poll-card {
+  border-color: rgba(98, 174, 245, 0.45);
+  background: linear-gradient(135deg, rgba(98, 174, 245, 0.08), rgba(22, 27, 33, 0.96) 55%);
+  gap: 10px;
+}
+.poll-card.is-closed {
+  border-color: var(--line-2);
+  background: var(--panel);
+}
+.poll-card .offer-alert-head .ico { color: var(--info); }
+.poll-desc { font-size: 12.5px; line-height: 1.5; margin: 0; }
+.poll-options { display: grid; gap: 8px; }
+.poll-option {
+  display: grid; gap: 6px; width: 100%; padding: 10px 12px; text-align: left;
+  background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--radius);
+  color: var(--text); transition: border-color .15s, background .15s;
+}
+.poll-option:hover:not(:disabled) { border-color: rgba(98, 174, 245, 0.65); background: var(--panel-2); }
+.poll-option.is-selected { border-color: var(--accent); background: rgba(205, 243, 63, 0.08); }
+.poll-option.is-mine:not(.is-selected) { border-color: rgba(79, 208, 138, 0.55); }
+.poll-option:disabled { cursor: default; opacity: 0.95; }
+.poll-opt-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.poll-radio {
+  width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--line-2);
+  display: inline-grid; place-items: center; flex: none;
+}
+.poll-radio i { width: 7px; height: 7px; border-radius: 50%; background: transparent; }
+.poll-option.is-selected .poll-radio { border-color: var(--accent); }
+.poll-option.is-selected .poll-radio i { background: var(--accent); }
+.poll-opt-title { font-weight: 600; font-size: 13px; color: var(--text); }
+.poll-opt-stat { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.poll-opt-desc { font-size: 12px; line-height: 1.45; color: var(--text-3); padding-left: 23px; margin: 0; }
+.poll-bar {
+  display: block; height: 4px; margin-left: 23px; border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08); overflow: hidden;
+}
+.poll-bar i { display: block; height: 100%; border-radius: 2px; background: var(--info); transition: width .2s ease; }
+.poll-option.is-selected .poll-bar i { background: var(--accent); }
+.poll-option.is-mine:not(.is-selected) .poll-bar i { background: var(--good); }
+.poll-comment-box { display: grid; gap: 6px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--radius); }
+.poll-comment-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-2); }
+.poll-comment-input {
+  width: 100%; min-height: 58px; resize: vertical; padding: 8px 10px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: var(--radius);
+  font: inherit; line-height: 1.45;
+}
+.poll-comment-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.poll-saved-note { margin: 0; padding: 6px 10px; background: var(--panel); border-left: 2px solid var(--good); border-radius: 2px; }
+.poll-error { margin: 0; font-size: 12.5px; color: var(--bad); }
+.poll-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+:root[data-theme="light"] .poll-card {
+  background: linear-gradient(135deg, rgba(29, 111, 216, 0.08), var(--panel) 55%);
+  border-color: rgba(29, 111, 216, 0.35);
+}
+:root[data-theme="light"] .poll-option.is-selected {
+  border-color: rgba(47, 125, 24, 0.6);
+  background: rgba(47, 125, 24, 0.07);
+}
+:root[data-theme="light"] .poll-option.is-selected .poll-radio { border-color: #2f7d18; }
+:root[data-theme="light"] .poll-option.is-selected .poll-radio i,
+:root[data-theme="light"] .poll-option.is-selected .poll-bar i { background: #2f7d18; }
+:root[data-theme="light"] .poll-bar { background: rgba(15, 23, 42, 0.08); }
+
+@media (max-width: 720px) {
+  .poll-card { padding: 10px 12px; }
+  .poll-opt-stat { margin-left: 23px; flex-basis: 100%; }
+  .poll-comment-input { font-size: 16px; }
+}
+
 @media (max-width: 600px) {
   .pm-slot-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pm-slot-head { grid-column: 1 / -1; }
