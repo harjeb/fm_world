@@ -526,7 +526,9 @@ export function renderSeasonCups(game: GameState, selected: SeasonCupId = 'commu
   const completedRound = enabled && !cup && selected !== 'legend' ? completedWorldRound(world) : 0
   const badge = enabled ? currentCupEntrantsBadge(game, selected, ownId, cup, completedRound) : ''
   const hasNewCross = season?.cups.some(item => item.id === 'cross' && item.crossFormatVersion === 1)
-  const extraSlots = hasNewCross ? '08:00、00:00' : '08:00 等时段'
+  const coreScheduleSub = hasNewCross
+    ? '星联杯固定优先北京时间 12:00 / 00:00 加赛，传奇杯优先 08:00 / 16:00 / 20:00，其余级别杯赛优先 16:00 / 20:00'
+    : '星联杯优先北京时间 12:00 / 00:00 加赛，传奇杯优先 08:00 / 16:00 / 20:00，其余常规杯赛优先 16:00 / 20:00（档期不足时顺延补齐）'
   const hasD1Promo = !!(world && (hasDualD1(world) || season?.cups.some(item => item.id === 'd1-promotion')))
   const promoSchedule = world ? postseasonScheduleInfo(world, 'promotion').text : ''
   const d1Schedule = hasD1Promo && world ? postseasonScheduleInfo(world, 'd1-promotion').text : ''
@@ -542,7 +544,7 @@ export function renderSeasonCups(game: GameState, selected: SeasonCupId = 'commu
     lead: trophyImage(selected, 54, SEASON_CUP_NAMES[selected]),
     kicker: `第 ${game.season.index} 赛季 · 正式赛事`,
     title: '杯赛',
-    sub: `常规杯赛优先在北京时间 12:00 / 20:00 加赛，档期不足时增开 16:00，必要时再补 ${extraSlots}；${postseasonSub}。联赛每天固定 6 轮，不顺延。杯赛提前 30 分钟锁阵，消耗体能并可能产生伤病。${badge ? ` ${badge}` : ''}`,
+    sub: `${coreScheduleSub}；${postseasonSub}。联赛每天固定 6 轮，不顺延。杯赛提前 30 分钟锁阵，消耗体能并可能产生伤病。${badge ? ` ${badge}` : ''}`,
     banner: assetUrl('assets/banners/banner-season-cups.webp'),
     bannerPosition: '82% 38%',
     accent: '#f2b84b',

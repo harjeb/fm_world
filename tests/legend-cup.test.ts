@@ -268,8 +268,8 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
         expect(group.teamIds.filter((id) => pot4.has(id))).toHaveLength(1)
       }
 
-      // 传奇杯从第 5 轮之后启动，一直延伸到赛季末（seasonEndAt - 2h），全部 8 轮位于 12/16/20 黄金档，各轮间隔 >= 8h；
-      // 全部 5 项杯赛共 23 个不同槽位、零冲突，且常规 4 杯严格留在常规赛结束前（< postseasonStartAt）。
+      // 传奇杯从第 5 轮之后启动，一直延伸到赛季末（seasonEndAt - 4h），全部 8 轮位于 08/16/20 档（避开星联杯 12/00），各轮间隔 >= 8h；
+      // 全部 5 项杯赛共 23 个不同槽位、零冲突，星联杯 10 轮严格排在 12:00 / 00:00（间隔 12h），且常规 4 杯严格留在常规赛结束前（< postseasonStartAt）。
       const postStart = postseasonStartAt(start)
       const sEnd = seasonEndAt(start)
       const round5CupMin = kickoffAtForRound(start, 5) + 2 * 3600_000
@@ -281,12 +281,13 @@ describe('传奇杯欧冠赛制（小组赛 3 轮 + 8 强两回合 + 半决赛�
       expect(legend.dates.at(-1)! - legend.dates[0]).toBeGreaterThanOrEqual(120 * 3600_000)
       for (let i = 0; i < legend.dates.length; i++) {
         const hour = new Date(legend.dates[i] + 8 * 3600_000).getUTCHours()
-        expect([12, 16, 20]).toContain(hour)
+        expect([8, 16, 20]).toContain(hour)
         if (i > 0) expect(legend.dates[i] - legend.dates[i - 1]).toBeGreaterThanOrEqual(8 * 3600_000)
       }
       const allDates = [...champions.dates, ...cross.dates, ...legend.dates]
       expect(new Set(allDates).size).toBe(23)
-      expect(cross.dates.slice(1).every((at, i) => at - cross.dates[i] >= 8 * 3600_000)).toBe(true)
+      expect(cross.dates.every((at) => [0, 12].includes(new Date(at + 8 * 3600_000).getUTCHours()))).toBe(true)
+      expect(cross.dates.slice(1).every((at, i) => at - cross.dates[i] >= 12 * 3600_000)).toBe(true)
       for (const date of [...champions.dates, ...cross.dates]) {
         const hour = new Date(date + 8 * 3600_000).getUTCHours()
         expect([0, 8, 12, 16, 20]).toContain(hour)

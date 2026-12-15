@@ -25,6 +25,9 @@ describe('星联杯 32 队小组赛和 16 强起主客场淘汰赛', () => {
     const cup = plan.cups.find(cup => cup.id === 'cross')!
     expect(cup.entrants).toEqual(seasonCupEntrants(world, 6).cross)
     expect(cup.crossFormatVersion).toBe(1)
+    expect(cup.dates).toHaveLength(10)
+    expect(cup.dates.every(at => [0, 12].includes(new Date(at + 8 * HOUR_MS).getUTCHours()))).toBe(true)
+    expect(cup.dates.slice(1).every((at, i) => at - cup.dates[i] >= 12 * HOUR_MS)).toBe(true)
     expect(cup.groups?.map(group => group.name)).toEqual(['A 组', 'B 组', 'C 组', 'D 组', 'E 组', 'F 组', 'G 组', 'H 组'])
     expect(new Set(cup.groups!.flatMap(group => group.teamIds)).size).toBe(32)
     for (const group of cup.groups!) {

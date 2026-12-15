@@ -430,8 +430,8 @@ function collectCupSlots(
 }
 
 /**
- * 收集传奇杯槽位：从第 5 轮之后一直延伸到赛季结束前 2 小时（横跨常规赛与赛后休整期，决赛在赛季末压轴举行），
- * 并按时间均匀拉开各轮间隔，优先全部使用北京时间 12:00 / 16:00 / 20:00 黄金档。
+ * 收集传奇杯槽位：从第 5 轮之后一直延伸到赛季结束前 4 小时（横跨常规赛与赛后休整期，决赛在赛季末压轴举行），
+ * 并按时间均匀拉开各轮间隔，优先全部使用北京时间 08:00 / 16:00 / 20:00，避开星联杯专用的 12:00 / 00:00 档期。
  */
 function collectLegendCupSlots(
   world: WorldState,
@@ -445,19 +445,19 @@ function collectLegendCupSlots(
   const minAt = Math.max(round5At + CUP_OFFSET, now + MIN_CUP_LEAD)
   const maxAt = seasonEndAt(world.seasonStartedAt, world.clockShift) - LEGEND_CUP_END_BUFFER
   if (minAt > maxAt) return []
-  // 所有与联赛中点（每 4 小时一档）对齐的候选时刻，顺延覆盖赛后休整期直到赛季结束前 2 小时。
+  // 所有与联赛中点（每 4 小时一档）对齐的候选时刻，顺延覆盖赛后休整期直到赛季结束前 4 小时。
   const allCandidates: number[] = []
   for (let t = round5At + CUP_OFFSET; t <= maxAt; t += ROUND_INTERVAL_MS) {
     if (t >= minAt && !excluded.has(t)) allCandidates.push(t)
   }
   const byCupBjtHours = (hours: ReadonlySet<number>) =>
     allCandidates.filter(t => hours.has(new Date(t + 8 * HOUR).getUTCHours()))
-  const golden = byCupBjtHours(new Set([12, 16, 20]))
+  const golden = byCupBjtHours(new Set([8, 16, 20]))
   let pool = golden
   if (pool.length < totalNeeded) {
     const merged = [...golden]
     const seen = new Set(merged)
-    for (const extraHour of [8, 0, 4]) {
+    for (const extraHour of [12, 0, 4]) {
       if (merged.length >= totalNeeded) break
       for (const t of byCupBjtHours(new Set([extraHour]))) {
         if (seen.has(t)) continue
@@ -505,7 +505,19 @@ function splitCupSlots(
   return { tierDays, crossDays }
 }
 
-function cupSlotCost(at: number): number {
+/** 星联杯固定优先北京时间 12:00 与 00:00（24:00），延迟重排不足时再回退至 20:00 / 16:00 / 08:00，不使用 04:00。 */
+function crossSlotCost(at: number): number {
+  switch (new Date(at + 8 * HOUR).getUTCHours()) {
+    case 12: case 0: return 0
+    case 20: return 16
+    case 16: return 32
+    case 8: return 64
+    default: return Infinity
+  }
+}
+
+/** 级别杯（社区杯/联盟杯/冠军杯）优先 20:00 / 12:00 与 16:00，尽量避开 08:00 与午夜 00:00。 */
+function tierSlotCost(at: number): number {
   switch (new Date(at + 8 * HOUR).getUTCHours()) {
     case 12: case 20: return 0
     case 16: return 1
@@ -515,7 +527,7 @@ function cupSlotCost(at: number): number {
   }
 }
 
-/** 在给定间隔下，先最少用午夜档，再尽量使用黄金档。 */
+/** 在给定间隔下，优先全部排入 12:00 / 00:00，槽位不足时再按次优顺序补齐。 */
 function spacedCrossDays(slots: number[], count: number, gap: number, lastCross: number): number[] | undefined {
   const eligible = slots.filter(at => at >= lastCross + gap)
   const next = eligible.map((at, index) => {
@@ -525,13 +537,13 @@ function spacedCrossDays(slots: number[], count: number, gap: number, lastCross:
   const cost = Array.from({ length: eligible.length + 1 }, () => [0, ...Array<number>(count).fill(Infinity)])
   for (let i = eligible.length - 1; i >= 0; i--) {
     for (let n = 1; n <= count; n++) {
-      cost[i][n] = Math.min(cost[i + 1][n], cupSlotCost(eligible[i]) + cost[next[i]][n - 1])
+      cost[i][n] = Math.min(cost[i + 1][n], crossSlotCost(eligible[i]) + cost[next[i]][n - 1])
     }
   }
   if (!Number.isFinite(cost[0][count])) return undefined
   const dates: number[] = []
   for (let i = 0, n = count; n > 0;) {
-    if (cost[i][n] === cupSlotCost(eligible[i]) + cost[next[i]][n - 1]) {
+    if (cost[i][n] === crossSlotCost(eligible[i]) + cost[next[i]][n - 1]) {
       dates.push(eligible[i]); i = next[i]; n--
     } else i++
   }
@@ -547,14 +559,14 @@ function allocateCoreCupSlots(
     const slots = collectCupSlots(world, fromRound, now, needed, reserved)
     return slots.length >= needed ? splitCupSlots(slots, tierRounds, crossRounds) : undefined
   }
-  // 扫描全部联赛中点，但新版星联杯只允许 08/12/16/20 及午夜 00:00，不使用 04:00。
-  const slots = collectCupSlots(world, fromRound, now, Infinity, reserved).filter(at => Number.isFinite(cupSlotCost(at)))
+  // 扫描全部联赛中点，星联杯优先 12:00 / 00:00（不使用 04:00），其余级别杯从剩余槽位优先取 20:00 / 16:00。
+  const slots = collectCupSlots(world, fromRound, now, Infinity, reserved).filter(at => Number.isFinite(crossSlotCost(at)))
   if (slots.length < needed) return undefined
   for (const hours of [12, 8, 4]) {
     const crossDays = spacedCrossDays(slots, crossRounds, hours * HOUR, lastCross)
     if (!crossDays) continue
     const used = new Set(crossDays)
-    const tierDays = slots.filter(at => !used.has(at)).sort((a, b) => cupSlotCost(a) - cupSlotCost(b) || a - b)
+    const tierDays = slots.filter(at => !used.has(at)).sort((a, b) => tierSlotCost(a) - tierSlotCost(b) || a - b)
       .slice(0, tierRounds).sort((a, b) => a - b)
     return { tierDays, crossDays }
   }
