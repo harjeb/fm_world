@@ -435,7 +435,7 @@ export function setFfpRegistration(
   return { ok: true, registeredIds: [...cleanSenior, ...exemptIds] }
 }
 
-/** 在正式联赛赛果公布后，记录当轮实际登场的球员 CA 作为 4 轮滚动峰值基准（仅正式联赛，不含 PvE/友谊赛/杯赛）。 */
+/** 在正式联赛或正式杯赛（星联/传奇/升级杯）赛果公布后，记录实际登场的球员 CA 作为 4 轮滚动峰值基准（同轮取最高值；不含离线 PvE/友谊赛）。 */
 export function recordLeagueMatchCa(
   ffp: FfpState,
   round: number,
@@ -453,8 +453,10 @@ export function recordLeagueMatchCa(
     const p = id ? map.get(id) : undefined
     if (!p) continue
     const ca = Math.round(caOf(p.attrs, p.positions.GK > 0) * 10) / 10
+    const existing = (store[id] ?? []).find(entry => entry.round === round)
+    const nextCa = existing ? Math.max(existing.ca, ca) : ca
     const list = (store[id] ?? []).filter(entry => entry.round >= round - (FFP_PEAK_LOOKBACK_ROUNDS - 1) && entry.round !== round)
-    list.push({ round, ca })
+    list.push({ round, ca: nextCa })
     store[id] = list.slice(-FFP_PEAK_LOOKBACK_ROUNDS)
   }
 }
@@ -860,6 +862,111 @@ export function previewGameFfp(
       revCutRate: evaluation.revCutRate * taxFactor,
       violationPointsAdded: allowDeductions ? evaluation.violationPointsAdded : 0,
     },
+  }
+}
+
+export type FfpTierImpactSummary = {
+  tierLabel: string
+  tierTone: 'good' | 'info' | 'warn' | 'bad'
+  penaltyLabel: string
+  penaltyTone: 'good' | 'info' | 'warn' | 'bad'
+  summary: string
+}
+
+/** 将某次 FFP 评估结果转成面向玩家的档位与具体影响说明（税额、收入预扣、违规点/扣分、引援限制）。 */
+export function describeFfpTierImpact(
+  evaluation: Pick<FfpEvaluation, 'tierLevel' | 'luxuryTax' | 'revCutRate' | 'violationPointsAdded' | 'transferBanned'>,
+): FfpTierImpactSummary {
+  const cutPct = Number((evaluation.revCutRate * 100).toFixed(1))
+  const taxText = evaluation.luxuryTax.toLocaleString()
+  if (evaluation.tierLevel === 0) {
+    return {
+      tierLabel: '0 档合规',
+      tierTone: 'good',
+      penaltyLabel: '无扣分 · 引援不受限',
+      penaltyTone: 'good',
+      summary: '处于 0 档合规线内：不缴奢侈税、无收入预扣、不记违规点，引援不受限。',
+    }
+  }
+  const tierLabel = `${evaluation.tierLevel} 档超帽`
+  const tierTone: 'info' | 'warn' | 'bad' = evaluation.tierLevel === 1 ? 'info' : evaluation.tierLevel === 2 ? 'warn' : 'bad'
+  const parts = [`常规每轮奢侈税 ${taxText}`, `收入预扣 ${cutPct}%`]
+  let penaltyLabel = '无扣分 · 引援不受限'
+  let penaltyTone: 'good' | 'info' | 'warn' | 'bad' = 'info'
+  if (evaluation.violationPointsAdded > 0 && evaluation.transferBanned) {
+    penaltyLabel = `每轮 +${evaluation.violationPointsAdded} 违规点 · 4 档引援受限`
+    penaltyTone = 'bad'
+    parts.push(`每轮记 +${evaluation.violationPointsAdded} 违规点（累计每满 3 点扣 1 联赛积分，单季最多扣 6 分）`)
+    parts.push('触发 4 档引援受限（仅支持净降帽互换、卖人回血 75% 或底薪特例）')
+  } else if (evaluation.violationPointsAdded > 0) {
+    penaltyLabel = `每轮 +${evaluation.violationPointsAdded} 违规点（满3点扣1分）`
+    penaltyTone = 'bad'
+    parts.push(`每轮记 +${evaluation.violationPointsAdded} 违规点（累计每满 3 点扣 1 联赛积分，单季最多扣 6 分）`)
+    parts.push('引援不受限')
+  } else if (evaluation.transferBanned) {
+    penaltyLabel = '4 档引援受限'
+    penaltyTone = 'bad'
+    parts.push('触发 4 档引援受限')
+  } else {
+    parts.push('不记违规点、不扣分，引援不受限')
+  }
+  return {
+    tierLabel,
+    tierTone,
+    penaltyLabel,
+    penaltyTone,
+    summary: `处于 ${tierLabel}：${parts.join('，')}。`,
+  }
+}
+
+/**
+ * 试算「全员装备仓库最高 CA 卡」时的最强阵容 FFP 档位与影响（纯只读预估，不修改存档或球员卡）。
+ */
+export function previewStrongestSquadFfp(
+  game: Pick<GameState, 'roster' | 'lineup' | 'season' | 'world' | 'ffp' | 'cards'>,
+  accountId?: string,
+  clubId = ffpClubContext(game).clubId ?? 'player',
+  registeredIds?: string[],
+) {
+  const bestCardByPlayer = new Map<string, { ca: number; attrs: Player['attrs'] }>()
+  for (const card of game.cards ?? []) {
+    const player = game.roster.find(p => p.id === card.playerId)
+    if (!player) continue
+    const gk = player.positions.GK > 0
+    const ca = caOf(card.attrs, gk)
+    const prev = bestCardByPlayer.get(card.playerId)
+    if (!prev || ca > prev.ca) {
+      bestCardByPlayer.set(card.playerId, { ca, attrs: card.attrs })
+    }
+  }
+  let upgradedPlayers = 0
+  const strongestRoster = game.roster.map((player) => {
+    const best = bestCardByPlayer.get(player.id)
+    if (!best) return player
+    const curCa = caOf(player.attrs, player.positions.GK > 0)
+    if (best.ca <= curCa + 0.5) return player
+    upgradedPlayers++
+    return { ...player, attrs: { ...best.attrs } }
+  })
+  const preview = previewGameFfp(
+    { ...game, roster: strongestRoster },
+    accountId,
+    clubId,
+    registeredIds,
+  )
+  const upgradedRegisteredPlayers = preview.players.filter((row) => {
+    if (!row.registered) return false
+    const best = bestCardByPlayer.get(row.playerId)
+    const cur = game.roster.find(p => p.id === row.playerId)
+    if (!best || !cur) return false
+    return best.ca > caOf(cur.attrs, cur.positions.GK > 0) + 0.5
+  }).length
+  const impact = describeFfpTierImpact(preview)
+  return {
+    ...preview,
+    upgradedPlayers,
+    upgradedRegisteredPlayers,
+    impact,
   }
 }
 
@@ -1550,51 +1657,59 @@ export function autoOptimizeFfpCards(
  * 仅 AI 使用：依据「上赛季期末余额」与连续超帽累犯次数决定本赛季 FFP 目标档位上限。
  * - 冠联（将冲冠资格收窄到真正攒足 ≥ 1.15 亿弹药的少数头部豪门，避免拉高普通保级队）：
  *   - 连续超帽 ≥ 2 季且现金 < 1.6 亿时触发冷静重置季（回归 0 档 750,000 清零累犯并蓄力）；
- *   - 其余按上季末余额分档：≥1.9亿 → 2,150,000（3 档豪赌冲冠，全替补不降白冲 1770–1810）；
- *     ≥1.5亿 → 1,650,000（2 档顶段重金冲冠，无扣分冲 1730–1775）；
- *     ≥1.15亿 → 1,400,000（2 档冲冠，全替补冲 1700–1750）；
- *     ≥6,000万 → 950,000（1 档稳上游，不触发冲冠专项投入）；<6,000万 → 750,000（0 档蓄力）。
- * - 甲级：≥9,500万 → 540,000（2 档冲超）；≥6,500万 → 480,000（2 档初段冲超）；≥3,500万 → 420,000（1 档）；其余 350,000。
+/**
+ * 计算 AI 俱乐部在 S5+ 的 FFP 目标配卡上限：有钱就允许主动升档冲强，不把富裕 AI 卡死在 0 档。
+ * - 冠联（0 档 750k / 1 档顶 975k / 2 档顶 1,650k / 3 档顶 2,400k）：
+ *   - 连续超帽 ≥2 季（累犯系数 ×1.5）时略保守一档：≥1亿 → 1,650,000，≥4,500万 → 1,350,000，≥2,000万 → 975,000，其余 750,000；
+ *   - 常规分档：≥8,000万 → 2,150,000（3 档豪赌冲冠）；≥4,500万 → 1,650,000（2 档顶段无扣分）；
+ *     ≥2,500万 → 1,350,000（2 档强攻）；≥1,000万 → 975,000（1 档满额）；<1,000万 → 750,000（0 档保本）。
+ * - 甲级（0 档 350k / 1 档顶 450k / 2 档顶 600k）：
+ *   - ≥3,500万 → 600,000（2 档顶段冲超）；≥1,800万 → 520,000（2 档冲超）；≥800万 → 450,000（1 档满额）；其余 350,000。
+ * - 先锋（0 档 200k / 1 档顶 260k / 2 档顶 340k）：
+ *   - ≥1,200万 → 340,000（2 档）；≥500万 → 260,000（1 档）；其余 200,000。
  */
 export function aiSeasonTargetCapFromBalance(tier: TierId, prevBalance: number, repeaterSeasons = 0): number {
   const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
   if (tier === 'champions') {
     if (repeaterSeasons >= 2) {
-      if (prevBalance >= 220_000_000) return FFP_CHAMPIONS_TIER2_MAX
-      if (prevBalance >= 160_000_000) return 1_400_000
+      if (prevBalance >= 100_000_000) return FFP_CHAMPIONS_TIER2_MAX
+      if (prevBalance >= 45_000_000) return 1_350_000
+      if (prevBalance >= 20_000_000) return FFP_CHAMPIONS_TIER1_MAX
       return softCap
     }
-    if (prevBalance >= 190_000_000) return 2_150_000
-    if (prevBalance >= 150_000_000) return FFP_CHAMPIONS_TIER2_MAX
-    if (prevBalance >= 115_000_000) return 1_400_000
-    if (prevBalance >= 60_000_000) return 950_000
+    if (prevBalance >= 80_000_000) return 2_150_000
+    if (prevBalance >= 45_000_000) return FFP_CHAMPIONS_TIER2_MAX
+    if (prevBalance >= 25_000_000) return 1_350_000
+    if (prevBalance >= 10_000_000) return FFP_CHAMPIONS_TIER1_MAX
     return softCap
   }
   if (tier === 'division1') {
-    if (prevBalance >= 95_000_000) return 540_000
-    if (prevBalance >= 65_000_000) return 480_000
-    if (prevBalance >= 35_000_000) return 420_000
+    if (prevBalance >= 35_000_000) return 600_000
+    if (prevBalance >= 18_000_000) return 520_000
+    if (prevBalance >= 8_000_000) return 450_000
     return softCap
   }
+  if (prevBalance >= 12_000_000) return 340_000
+  if (prevBalance >= 5_000_000) return 260_000
   return softCap
 }
 
-/** 判定该 AI 本赛季是否进入「冲冠 / 冲超 CA 专项投入」模式（仅少数攒足弹药的头部强队触发）。 */
+/** 判定该 AI 本赛季是否进入「冲冠 / 冲超 CA 专项投入」模式（进入 2 档及以上预算即开启）。 */
 export function isAITitlePushSeason(tier: TierId, seasonTargetCap: number | undefined): boolean {
   if (seasonTargetCap === undefined) return false
-  if (tier === 'champions') return seasonTargetCap >= 1_400_000
-  if (tier === 'division1') return seasonTargetCap >= 480_000
+  if (tier === 'champions') return seasonTargetCap >= 1_350_000
+  if (tier === 'division1') return seasonTargetCap >= 520_000
   return false
 }
 
-/** AI 俱乐部按上赛季余额定标与当轮现金底线计算 FFP 配卡/续约上限（避免资金骤降时硬扛崩盘）。 */
-export function aiFfpBudgetCap(tier: TierId, liveBalance: number, ffp?: Pick<FfpState, 'seasonTargetCap'>): number {
+/** AI 俱乐部按赛季目标与实时现金动态计算 FFP 配卡/续约上限：有钱可盘中随时升档，仅跌破安全底线才回落保本。 */
+export function aiFfpBudgetCap(tier: TierId, liveBalance: number, ffp?: Pick<FfpState, 'seasonTargetCap' | 'repeaterSeasons'>): number {
   const softCap = FFP_SOFT_CAP[tier] ?? FFP_SOFT_CAP.division2
-  const liveCap = aiSeasonTargetCapFromBalance(tier, liveBalance)
+  const liveCap = aiSeasonTargetCapFromBalance(tier, liveBalance, ffp?.repeaterSeasons ?? 0)
   if (ffp?.seasonTargetCap === undefined) return liveCap
-  const emergencyFloor = tier === 'champions' ? 25_000_000 : tier === 'division1' ? 10_000_000 : 0
+  const emergencyFloor = tier === 'champions' ? 6_000_000 : tier === 'division1' ? 3_000_000 : 1_500_000
   if (liveBalance < emergencyFloor) return Math.min(ffp.seasonTargetCap, liveCap)
-  return Math.max(softCap, ffp.seasonTargetCap)
+  return Math.max(softCap, ffp.seasonTargetCap, liveCap)
 }
 
 export type AIFfpCardTarget = 'keep' | 'base' | { targetCa: number }

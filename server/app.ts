@@ -2424,6 +2424,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         if (!applied.has(fixture.matchId)) {
           const gains = awardStyleImprintXp(game.roster, record, locked === input.home ? 'home' : 'away')
           if (gains.length) record.styleImprintGains = gains
+          if (isFfpActive(sharedWorld.world.seasonIndex, game.season.tier)) {
+            const cupPeakRound = Math.max(1, ffpPlanningRound(game))
+            recordLeagueMatchCa(ensureFfpState(game), cupPeakRound, result.record.playerStats, locked.team.players, locked === input.home ? 'home' : 'away')
+          }
         }
         recordYouthMatch(game, record)
         const availability = new Set(locked.suspended)
@@ -7980,7 +7984,22 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     if (url.pathname === '/api/game' && req.method === 'GET') {
       advanceAccount(account)
-      const snapshot = { user: publicAccount(account), game: publicGame(account), revision: account.revision, clubCoaches: clubCoaches(), poll: pollClientView(account), serverTime: now(), ...buildTokenField() }
+      const sinceRev = parseEventRevision(url.searchParams.get('sinceRevision'))
+      if (sinceRev !== undefined && sinceRev === account.revision) {
+        json(res, 200, {
+          unchanged: true,
+          revision: account.revision,
+          clubCoaches: clubCoaches(),
+          poll: pollClientView(account),
+          serverTime: now(),
+          ...buildTokenField(),
+        })
+        return
+      }
+      const lazyCup = url.searchParams.get('lazyCup') === '1'
+      const slim = url.searchParams.get('slim') === '1'
+      const game = lazyCup || slim ? projectGame(account, { lazyCup, slim }) : publicGame(account)
+      const snapshot = { user: publicAccount(account), game, revision: account.revision, clubCoaches: clubCoaches(), poll: pollClientView(account), serverTime: now(), ...buildTokenField() }
       await sendJson(200, snapshot, true)
       return
     }

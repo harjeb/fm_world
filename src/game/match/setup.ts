@@ -16,7 +16,7 @@ import { suspendedPlayerIds } from '../discipline.ts'
 import { satisfactionMatchEffects } from '../satisfaction-effects.ts'
 import { routinesForLineup } from '../set-piece-routines.ts'
 import { hasPreMatchRotation, rotatePreMatch } from '../pre-match-rotation.ts'
-import { FFP_START_SEASON, ffpClubContext, resolveRegisteredIds } from '../ffp.ts'
+import { ffpClubContext, isFfpActive, resolveRegisteredIds } from '../ffp.ts'
 import { emptyAutoSubs } from './management.ts'
 import { LOGIC_MATCH_SECONDS } from './time.ts'
 import { isOfficialEnvironmentContext } from './official-environment.ts'
@@ -452,9 +452,8 @@ export function preparePlayerMatch(game: GameState, context: MatchContext, now: 
   const unavailable = suspendedPlayerIds(game)
   for (const player of game.roster) if (injuryUntil(game, player, now) !== null) unavailable.add(player.id)
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
-  const eligibleIds = seasonIdx >= FFP_START_SEASON
+  const eligibleIds = isFfpActive(seasonIdx, game.season.tier)
     && game.roster.length > 25
-    && (game.season.tier === 'champions' || game.season.tier === 'division1')
     ? new Set(resolveRegisteredIds(game.roster, game.ffp?.registeredIds, game.lineup, ffpClubContext(game)))
     : undefined
   return rotatePreMatch(game.roster, game.lineup, effectivePlan, unavailable, eligibleIds ? { eligibleIds } : undefined)

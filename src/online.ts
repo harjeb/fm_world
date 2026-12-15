@@ -19,9 +19,9 @@ import { dueRound } from './game/season.ts'
 import { applyTrainingCheckpoint, clearPendingTrainingSettlement, writePendingTrainingSettlement, type PendingTrainingSettlement } from './game/training-checkpoint.ts'
 
 const TOKEN_KEY = 'fm-online-token'
-const SAVE_TIMEOUT_MS = 20_000
+const SAVE_TIMEOUT_MS = 35_000
 const ACTION_TIMEOUT_MS = 25_000
-const RECOVERY_TIMEOUT_MS = 15_000
+const RECOVERY_TIMEOUT_MS = 30_000
 const TRAINING_RECOVERY_TIMEOUT_MS = 30_000
 
 type ClubCoaches = Record<string, 'human' | 'takeover'>
@@ -2297,12 +2297,42 @@ export async function startTrainingOnline(playerId: string, bookKeys: string[], 
 export async function prepareBatchTrainingOnline(): Promise<void> {
   const epoch = sessionEpoch
   await syncBatchTrainingOnline(epoch, () => true)
-  const current = await requestJson<{ game: GameState; revision: number }>('/api/game', { cache: 'no-store' }, RECOVERY_TIMEOUT_MS)
+  const canReuseRevision = !deferredResync
+    && !resyncIncomplete
+    && !!syncedGame
+    && Number.isSafeInteger(onlineState.revision)
+    && onlineState.revision > 0
+  const query = new URLSearchParams({ lazyCup: '1', slim: '1' })
+  if (canReuseRevision) query.set('sinceRevision', String(onlineState.revision))
+  const path = `/api/game?${query.toString()}`
+  const fetchSnapshot = () =>
+    requestJson<{ unchanged?: boolean; game?: GameState; revision: number; clubCoaches?: ClubCoaches; poll?: PollClientView | null }>(
+      path,
+      { cache: 'no-store' },
+      TRAINING_RECOVERY_TIMEOUT_MS,
+    )
+  let current: { unchanged?: boolean; game?: GameState; revision: number; clubCoaches?: ClubCoaches; poll?: PollClientView | null }
+  try {
+    current = await fetchSnapshot()
+  } catch (error) {
+    if (!interruptedRequest(error) || epoch !== sessionEpoch || !isOnlineMode()) throw error
+    current = await fetchSnapshot()
+  }
   if (epoch !== sessionEpoch || !isOnlineMode()) throw new Error('联机会话已变化，请重新操作。')
-  if (saving || pendingGame || onlineState.error || !current.game || !Number.isSafeInteger(current.revision) || current.revision < onlineState.revision) {
+  if (saving || pendingGame || onlineState.error || !Number.isSafeInteger(current.revision) || current.revision < onlineState.revision) {
     throw new Error('培养状态正在变化，请重新确认。')
   }
+  if (current.clubCoaches) onlineState.clubCoaches = current.clubCoaches
+  if (current.poll !== undefined) applyIncomingPoll(current.poll)
+  if (current.unchanged && canReuseRevision && current.revision === onlineState.revision) {
+    onlineState.lastSync = Date.now()
+    notify()
+    return
+  }
+  if (!current.game) throw new Error('培养状态正在变化，请重新确认。')
   hydrateOnlineGame(current.game)
+  deferredResync = false
+  resyncIncomplete = false
   onlineState.revision = current.revision
   onlineState.lastSync = Date.now()
   noteSyncedGame(current.game)

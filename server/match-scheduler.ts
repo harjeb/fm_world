@@ -267,14 +267,34 @@ export class MatchScheduler {
         for (const locked of [home, away]) {
           locked.suspended = Object.entries(discipline?.suspensions ?? {}).filter(([, ban]) => ban.matches > 0 && ban.atRound <= round.round).map(([playerId]) => playerId)
           for (const player of locked.team.players) settleCondition(player, round.kickoffAt, world.divisions[0].gameDayMs, this.shared.matchBook!.conditionAt[player.id])
+          const clubTier = locked.ffpMeta?.tier ?? world.clubs.find((club) => club.id === locked.team.id)?.tier
+          const ffpEligible = isFfpActive(world.seasonIndex, clubTier)
+            && locked.team.players.length > 25
+            && locked.ffpMeta?.ffp?.registeredIds?.length
+            ? new Set(resolveRegisteredIds(locked.team.players, locked.ffpMeta.ffp.registeredIds, locked.team.lineup, {
+              clubId: locked.team.id,
+              accountId: locked.ffpMeta?.accountId ?? locked.coachId,
+              isAI: !locked.coachId,
+            }))
+            : undefined
           if (locked.ai || locked.aiTakeover) {
             const injured = new Set(Object.entries(locked.injuries).filter(([, until]) => until > round.kickoffAt).map(([playerId]) => playerId))
             const cupAllIn = Boolean(locked.ai && !locked.aiTakeover && this.aiWantsCupCeiling(locked.team.id, cup.id))
             locked.team.lineup = aiMatchLineup(locked.team, new Set(locked.suspended), true, injured, false, cupAllIn ? 62 : undefined)
             if (cupAllIn) locked.aiCeilingChase = { cupAllIn: true }
           } else {
-            this.rotateCoached(locked, round.kickoffAt)
+            this.rotateCoached(locked, round.kickoffAt, ffpEligible)
           }
+          if (ffpEligible) {
+            const usedIds = [...locked.team.lineup.starters.map(s => s.playerId), ...locked.team.lineup.bench]
+            if (usedIds.some(id => !ffpEligible.has(id))) {
+              const registeredPool = locked.team.players.filter(p => ffpEligible.has(p.id))
+              if (registeredPool.length >= 11) {
+                locked.team.lineup = repairLineup(registeredPool, locked.team.lineup).lineup
+              }
+            }
+          }
+          delete locked.ffpMeta
           locked.chemistry = chemistrySnapshot(this.shared.matchBook!.chemistry, [...locked.team.lineup.starters.map(player => player.playerId), ...locked.team.lineup.bench], round.kickoffAt, world.divisions[0].gameDayMs)
         }
         const plannedEnv = seasonCupRoundEnvironment(cup, round.round)

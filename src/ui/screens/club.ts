@@ -72,7 +72,7 @@ import { CATEGORY_BONUS_PER_LEVEL, STADIUM_BONUS_PER_LEVEL } from '../../game/tr
 import { ACHIEVEMENTS } from '../../game/achievements.ts'
 import { achievementCeilingBonus, cupCeilingBonus } from '../../game/cup-rewards.ts'
 import { legendBookLabel } from '../../game/legend-books.ts'
-import { FFP_MAX_REGISTERED, FFP_MIN_REGISTERED, FFP_SOFT_CAP, FFP_START_SEASON, ffpCardLockError, ffpTransferRestrictionError, isFfpActive, previewGameFfp, registrationAdjustmentWindow, resolveFfpRegistration } from '../../game/ffp.ts'
+import { FFP_MAX_REGISTERED, FFP_MIN_REGISTERED, FFP_SOFT_CAP, FFP_START_SEASON, ffpCardLockError, ffpTransferRestrictionError, isFfpActive, previewGameFfp, previewStrongestSquadFfp, registrationAdjustmentWindow, resolveFfpRegistration } from '../../game/ffp.ts'
 import { wageCapSummary } from '../wage-cap.ts'
 import { bestMarketValue, transferWindowOpen } from '../../game/market.ts'
 import { assetUrl, caHeat, clubLook, clubTitleBadge, crest, styledClubName, icon, loanBadge, meter, pageHead, panel, playerPositionBadge, staffAvatar, tag, tile, trophyImage } from '../components.ts'
@@ -890,6 +890,38 @@ function ffpTab(): string {
   const regDirty = draft !== null && (draft.length !== defaultSeniorReg.length || draft.some(id => !defaultSeniorReg.includes(id)))
   const invalidSize = seniorRegSet.size > FFP_MAX_REGISTERED || seniorRegSet.size + regSplit.exemptIds.length < FFP_MIN_REGISTERED
   const evalRes = previewGameFfp(game, accountId, clubId, regDirty && !invalidSize ? draft : undefined)
+  const strongestRes = previewStrongestSquadFfp(game, accountId, clubId, regDirty && !invalidSize ? draft : undefined)
+  const strongestPct = Math.round(strongestRes.ratio * 100)
+  const strongestDelta = strongestRes.totalCapHit - evalRes.totalCapHit
+  const balanceNow = economyOf(game).balance
+  const strongestTaxRounds = strongestRes.luxuryTax > 0 ? Math.floor(Math.max(0, balanceNow) / strongestRes.luxuryTax) : null
+  const strongestForecastNote = strongestRes.forecast && strongestRes.forecast.taxFactor < 1
+    ? `本轮实缴 ${strongestRes.forecast.luxuryTax.toLocaleString()} 税 · ${Number((strongestRes.forecast.revCutRate * 100).toFixed(1))}% 扣成（${strongestRes.forecast.graceUsed ? '宽限期' : strongestRes.forecast.taxFactor === 0 ? 'S5 前 4 轮免税' : 'S5 减半'}）`
+    : strongestTaxRounds !== null
+      ? `按当前余额 ${balanceNow.toLocaleString()} 约可单靠现金覆盖 ${strongestTaxRounds} 轮奢侈税`
+      : '无奢侈税压力'
+  const strongestPanel = panel('最强阵容 FFP 档位预估', `
+    <div class="kpi-row">
+      ${tile(
+        '最强阵容计帽 / 红线',
+        `${strongestRes.totalCapHit.toLocaleString()} / ${strongestRes.capLimit.toLocaleString()}`,
+        `${strongestPct}% · ${tag(strongestRes.impact.tierLabel, strongestRes.impact.tierTone)}${strongestRes.upgradedRegisteredPlayers > 0 ? ` · 较当前 ${strongestDelta >= 0 ? `+${strongestDelta.toLocaleString()}` : strongestDelta.toLocaleString()}（${strongestRes.upgradedRegisteredPlayers} 名注册球员可换更强卡）` : ' · 已全员穿着仓库最强卡'}`,
+      )}
+      ${tile(
+        '最强阵容常规每轮税费',
+        `${strongestRes.luxuryTax.toLocaleString()} 税 · ${Number((strongestRes.revCutRate * 100).toFixed(1))}% 扣成`,
+        strongestForecastNote,
+      )}
+      ${tile(
+        '违规与引援影响',
+        tag(strongestRes.impact.penaltyLabel, strongestRes.impact.penaltyTone),
+        strongestRes.tierLevel > evalRes.tierLevel
+          ? `较当前 ${evalRes.tierLevel} 档升至 ${strongestRes.tierLevel} 档`
+          : '与当前阵容处于同一 FFP 档位',
+      )}
+    </div>
+    <p class="hint">${esc(strongestRes.impact.summary)}（按当前注册名单为每位球员套用仓库最高 CA 卡试算，不改变实际装备。）</p>
+  `)
   const forecast = evalRes.forecast
   const win = registrationAdjustmentWindow(game)
   const pct = Math.round(evalRes.ratio * 100)
@@ -931,7 +963,7 @@ function ffpTab(): string {
         <td>${regBox}</td>
         <td>${p ? playerPositionBadge(p) : ''}</td>
         <td class="strong">${esc(b.playerName)}${badge}</td>
-        <td class="num">${Math.round(b.currentCa)} / <span class="${b.rollingPeakCa > b.currentCa + 0.5 ? 'down' : 'dim'}" title="近 4 轮正式联赛登场峰值 CA">${Math.round(b.rollingPeakCa)}</span></td>
+        <td class="num">${Math.round(b.currentCa)} / <span class="${b.rollingPeakCa > b.currentCa + 0.5 ? 'down' : 'dim'}" title="近 4 轮正式联赛/杯赛登场峰值 CA">${Math.round(b.rollingPeakCa)}</span></td>
         <td class="num">${b.contractWage.toLocaleString()}</td>
         <td class="num">${b.caPayrollWage.toLocaleString()}</td>
         <td class="num strong">${b.registered ? b.capHit.toLocaleString() : '<span class="muted">未注册 (0)</span>'}</td>
@@ -958,6 +990,7 @@ function ffpTab(): string {
     <p class="hint">注册球员合同周薪 ${contract.toLocaleString()} + 战力附加 ${surcharge.toLocaleString()} − 青训减免 ${discount.toLocaleString()} = 计帽 ${evalRes.totalCapHit.toLocaleString()}。未注册球员仍发合同周薪。${forecast ? '按现有阵容预估，实际按联赛锁阵结算。' : ''}</p>
     ${game.ffp?.promotedGrace && tier === 'champions' && forecast && forecast.round <= 10 ? '<p class="hint">升班马前 10 轮计帽不超过 862,500 免税免罚。</p>' : ''}
     ${seasonIndex === FFP_START_SEASON && forecast && forecast.round <= 10 ? `<p class="hint">S5 前 4 轮免税、免扣成和扣分，第 5–10 轮税和扣成减半，第 11 轮起恢复常规规则。${tier === 'champions' ? '前 10 轮不因四档限制引援。' : ''}按当前阵容，减免前每轮税 ${evalRes.luxuryTax.toLocaleString()}，扣成 ${Math.round(evalRes.revCutRate * 100)}%。</p>` : ''}
+    ${strongestPanel}
     ${panel('FFP 合规管控工具箱', `
       <div class="toolbar">
         <button class="btn small primary" data-action="ffp-auto-cards">一键智能压帽配卡</button>
@@ -965,7 +998,7 @@ function ffpTab(): string {
         <button class="btn small ${regDirty && !invalidSize ? 'primary' : 'ghost'}" data-action="ffp-save-registration" ${regDirty && !invalidSize ? '' : 'disabled'}>保存成年注册名单 (${seniorRegSet.size} / 25)</button>
         ${regDirty ? `<button class="btn small ghost" data-action="ffp-reset-registration">还原</button>` : ''}
       </div>
-      <p class="hint">每季至多 <b>25 名成年（21 岁及以上非本队青训）球员</b>占 A 名单注册席位，<b>开季第 1–6 轮及第 19–24 轮冬窗可自由调整，第 6 / 24 轮结束后锁定</b>；<b>本队青训（在营临时征召 + 本队连续效力自培青训）与 U20（20 岁及以下）球员作为 B 名单免占 25 人名额</b>，自动具备联赛资格并照算 FFP 计帽（仅正式提拔忠臣前 4 名享 50% 减免）。未注册成年球员计帽为 0 且无法进联赛 18 人名单（可训练/挂牌）。</p>
+      <p class="hint">每季至多 <b>25 名成年（21 岁及以上非本队青训）球员</b>占 A 名单注册席位，<b>开季第 1–6 轮及第 19–24 轮冬窗可自由调整，第 6 / 24 轮结束后锁定</b>；<b>本队青训（在营临时征召 + 本队连续效力自培青训）与 U20（20 岁及以下）球员作为 B 名单免占 25 人名额</b>，自动具备联赛与正式杯赛资格并照算 FFP 计帽（仅正式提拔忠臣前 4 名享 50% 减免）。未注册成年球员计帽为 0 且无法进联赛及正式杯赛 18 人名单（可训练/挂牌）。</p>
     `)}
     ${panel('一线队计帽明细', `<div class="table-scroll"><table class="dt"><thead><tr><th>注册</th><th>位置</th><th>球员</th><th class="num">现/峰值CA</th><th class="num">合同薪</th><th class="num">CA绩效</th><th class="num">计帽额度</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`, { flush: true })}
     ${ledgerRows ? panel('最近 FFP 结算记录', `<div class="table-scroll"><table class="dt"><thead><tr><th>轮次</th><th>档位</th><th class="num">计帽总额</th><th class="num">收入预扣</th><th class="num">实缴奢侈税</th><th class="num">累计扣分</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>`, { flush: true }) : ''}`

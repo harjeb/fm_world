@@ -31,7 +31,7 @@ import { cancelListing, listPlayer, settleMarket } from '../src/game/market.ts'
 import { createAIClub, seedAIClubs, equipAICards, applyAIFfpCardBudget, reconcileAIFfpCardBudgets, advanceAIClub, evaluateAICeilingGoal, reconcileAIClubCeilingBreak, AI_PAID_TRAINING_CONFIG, AI_TITLE_PUSH_BREAKTHROUGH_CONFIG, AI_TITLE_PUSH_BOOK_CONFIG } from '../src/game/ai-club.ts'
 import { economyOf, projectedRoundIncome } from '../src/game/economy.ts'
 import { rosterWageBill } from '../src/game/wages.ts'
-import { consumeFfpTransferExemption, creditFfpRecycledCap, aiFfpAllowsSigning, aiFfpBudgetCap, aiSeasonTargetCapFromBalance, isAITitlePushSeason, FFP_RECYCLED_CAP_RATE } from '../src/game/ffp.ts'
+import { consumeFfpTransferExemption, creditFfpRecycledCap, aiFfpAllowsSigning, aiFfpBudgetCap, aiSeasonTargetCapFromBalance, isAITitlePushSeason, FFP_RECYCLED_CAP_RATE, previewGameFfp, previewStrongestSquadFfp } from '../src/game/ffp.ts'
 import { AI_POACH_BID_WAR_MAX_MULTIPLIER, DEFAULT_AI_POACH_MAX_MOVES } from '../src/game/transfers.ts'
 import {
   FFP_CHAMPIONS_TIER1_MAX,
@@ -790,30 +790,34 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     chTierCheck.roster[0].contract!.wage = FFP_CHAMPIONS_TIER3_MAX + 100_000
     expect(evaluateClubFfp({ players: chTierCheck.roster, tier: 'champions', seasonIndex: 5, round: 12, clubId: 'player', lineup: chTierCheck.lineup }).tierLevel).toBe(4)
 
-    // 方案 A + 按上赛季末余额与累犯次数决定 AI 本季 FFP 目标档位（冲冠 2–3 档 + 累犯冷静期）
-    expect(aiSeasonTargetCapFromBalance('champions', 40_000_000)).toBe(FFP_SOFT_CAP.champions)
-    expect(aiSeasonTargetCapFromBalance('champions', 80_000_000)).toBe(950_000)
-    expect(aiSeasonTargetCapFromBalance('champions', 120_000_000)).toBe(1_400_000)
-    expect(aiSeasonTargetCapFromBalance('champions', 160_000_000)).toBe(FFP_CHAMPIONS_TIER2_MAX)
-    expect(aiSeasonTargetCapFromBalance('champions', 200_000_000)).toBe(2_150_000)
-    expect(aiSeasonTargetCapFromBalance('champions', 140_000_000, 2)).toBe(FFP_SOFT_CAP.champions) // 连续超帽 2 季且 <1.6亿进入冷静蓄力季
-    expect(aiSeasonTargetCapFromBalance('champions', 230_000_000, 2)).toBe(FFP_CHAMPIONS_TIER2_MAX)
-    expect(isAITitlePushSeason('champions', 1_400_000)).toBe(true)
-    expect(isAITitlePushSeason('champions', 950_000)).toBe(false)
-    expect(isAITitlePushSeason('division1', 480_000)).toBe(true)
-    expect(isAITitlePushSeason('division1', 420_000)).toBe(false)
-    expect(aiFfpBudgetCap('champions', 200_000_000)).toBe(2_150_000)
-    expect(aiFfpBudgetCap('division1', 10_000_000)).toBe(FFP_SOFT_CAP.division1)
-    expect(aiFfpBudgetCap('division1', 40_000_000)).toBe(420_000)
-    expect(aiFfpBudgetCap('division1', 70_000_000)).toBe(480_000)
-    expect(aiFfpBudgetCap('division1', 100_000_000)).toBe(540_000)
+    // 方案 A + 按现金余额与累犯次数决定 AI FFP 目标档位（有钱即主动升档，不再卡死 0 档）
+    expect(aiSeasonTargetCapFromBalance('champions', 8_000_000)).toBe(FFP_SOFT_CAP.champions)
+    expect(aiSeasonTargetCapFromBalance('champions', 15_000_000)).toBe(FFP_CHAMPIONS_TIER1_MAX)
+    expect(aiSeasonTargetCapFromBalance('champions', 30_000_000)).toBe(1_350_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 50_000_000)).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(aiSeasonTargetCapFromBalance('champions', 90_000_000)).toBe(2_150_000)
+    expect(aiSeasonTargetCapFromBalance('champions', 15_000_000, 2)).toBe(FFP_SOFT_CAP.champions) // 连续超帽 2 季且余额不高时偏保守
+    expect(aiSeasonTargetCapFromBalance('champions', 110_000_000, 2)).toBe(FFP_CHAMPIONS_TIER2_MAX)
+    expect(isAITitlePushSeason('champions', 1_350_000)).toBe(true)
+    expect(isAITitlePushSeason('champions', FFP_CHAMPIONS_TIER1_MAX)).toBe(false)
+    expect(isAITitlePushSeason('division1', 520_000)).toBe(true)
+    expect(isAITitlePushSeason('division1', 450_000)).toBe(false)
+    expect(aiFfpBudgetCap('champions', 90_000_000)).toBe(2_150_000)
+    expect(aiFfpBudgetCap('division1', 5_000_000)).toBe(FFP_SOFT_CAP.division1)
+    expect(aiFfpBudgetCap('division1', 10_000_000)).toBe(450_000)
+    expect(aiFfpBudgetCap('division1', 20_000_000)).toBe(520_000)
+    expect(aiFfpBudgetCap('division1', 40_000_000)).toBe(600_000)
+    expect(aiFfpBudgetCap('division2', 6_000_000)).toBe(260_000)
+    expect(aiFfpBudgetCap('division2', 15_000_000)).toBe(340_000)
     expect(DEFAULT_AI_POACH_MAX_MOVES).toBe(10)
     expect(AI_POACH_BID_WAR_MAX_MULTIPLIER).toBeLessThanOrEqual(1.4)
 
-    // 赛季初锁定上季末余额目标后，即使盘中花掉一部分现金仍继续追赶本季目标；仅跌破急救线才回落
-    const lockedFfp = { ...createInitialFfpState(5), seasonStartBalance: 200_000_000, seasonTargetCap: 2_150_000 }
-    expect(aiFfpBudgetCap('champions', 120_000_000, lockedFfp)).toBe(2_150_000)
-    expect(aiFfpBudgetCap('champions', 15_000_000, lockedFfp)).toBe(FFP_SOFT_CAP.champions)
+    // 赛季初锁定目标后：盘中赚到钱可随时升档；仅跌破急救线才回落
+    const lockedFfp = { ...createInitialFfpState(5), seasonStartBalance: 90_000_000, seasonTargetCap: 2_150_000 }
+    expect(aiFfpBudgetCap('champions', 30_000_000, lockedFfp)).toBe(2_150_000)
+    expect(aiFfpBudgetCap('champions', 4_000_000, lockedFfp)).toBe(FFP_SOFT_CAP.champions)
+    const lowStartFfp = { ...createInitialFfpState(5), seasonStartBalance: 5_000_000, seasonTargetCap: FFP_SOFT_CAP.champions }
+    expect(aiFfpBudgetCap('champions', 30_000_000, lowStartFfp)).toBe(1_350_000)
 
     // 方案 B：4 档限制期依然禁止纯烧钱，但支持 1) 净降帽互换、2) 卖人回血 75%、3) 底薪特例补员
     const g = createWorldGame(515)
@@ -1088,7 +1092,7 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     aiTeam.tier = 'champions'
     const club = { id: aiTeam.id, tier: 'champions' as const }
     const aiState = createAIClub(club, 544)
-    aiState.economy.balance = 15_000_000 // < 60M -> 冠联 0 档目标帽 750,000
+    aiState.economy.balance = 5_000_000 // < 10M -> 冠联 0 档目标帽 750,000
     aiState.cupCeilingClaims = { champions: true } // 具备突破 1500 主属性上限的冠军杯奖励
 
     // 给全队装上 1720 CA 高卡 + 技能，并把一名替补球星拉到全队最高 1830 CA（模拟马特乌斯/克洛泽）
@@ -1144,5 +1148,75 @@ describe('S5 FFP 薪资帽与奢侈税机制', () => {
     expect(evaluateClubFfp({ players: aiTeam.players, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 13, clubId: club.id, isAI: true, ffp: aiState.ffp, lineup: aiTeam.lineup }).totalCapHit).toBeLessThanOrEqual(FFP_SOFT_CAP.champions)
     // 幂等校验：二次调用不再重复修改
     expect(reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)).toEqual([])
+
+    // 3) 一旦资金充裕（30M -> 冠联 2 档 1,350,000），AI 自动升档释放仓库高卡战力，不再卡死在 0 档
+    aiState.economy.balance = 30_000_000
+    expect(reconcileAIFfpCardBudgets(fakeWorld, teamsMap, aiMap, {}, 13)).toEqual([club.id])
+    const upgradedHit = evaluateClubFfp({ players: aiTeam.players, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 13, clubId: club.id, isAI: true, ffp: aiState.ffp, lineup: aiTeam.lineup }).totalCapHit
+    expect(upgradedHit).toBeGreaterThan(FFP_SOFT_CAP.champions)
+    expect(upgradedHit).toBeLessThanOrEqual(1_350_000)
+  })
+
+  it('正式杯赛与联赛同轮记录滚动峰值 CA 时保留最高值，防止杯赛穿高卡后联赛换低卡逃帽', () => {
+    const game = createInitialGame(522)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 11
+    const ffp = ensureFfpState(game, FFP_START_SEASON)
+    const star = game.roster.find(p => p.positions.GK === 0)!
+    const stat = [{ playerId: `home:${star.id}`, sourceId: star.id, side: 'home' as const, minutes: 90, goals: 1, assists: 0, shots: 3, saves: 0, yellow: 0, red: 0, rating: 8 }]
+
+    // 1) 杯赛穿高卡（1750 CA）登场并记入第 11 轮峰值
+    pumpRosterCa([star], 1750, 1)
+    const cupCa = Math.round(caOf(star.attrs, false) * 10) / 10
+    recordLeagueMatchCa(ffp, 11, stat, game.roster, 'home')
+    expect(ffp.recentMatchCa?.[star.id]).toEqual([{ round: 11, ca: cupCa }])
+
+    // 2) 同轮联赛前把高卡卸成低卡（900 CA）登场：不得覆盖刚记入的杯赛高 CA 峰值
+    pumpRosterCa([star], 900, 1)
+    const leagueCa = Math.round(caOf(star.attrs, false) * 10) / 10
+    expect(leagueCa).toBeLessThan(cupCa)
+    recordLeagueMatchCa(ffp, 11, stat, game.roster, 'home')
+    expect(ffp.recentMatchCa?.[star.id]).toEqual([{ round: 11, ca: cupCa }])
+
+    // 3) 评估第 11 轮 FFP 时按杯赛峰值 CA 计帽
+    const evalRes = evaluateClubFfp({ players: game.roster, tier: 'champions', seasonIndex: FFP_START_SEASON, round: 11, clubId: 'player', ffp, lineup: game.lineup })
+    const row = evalRes.players.find(p => p.playerId === star.id)!
+    expect(row.rollingPeakCa).toBe(cupCa)
+    expect(row.effectiveCa).toBe(cupCa)
+  })
+
+  it('previewStrongestSquadFfp 按仓库最高 CA 卡试算最强阵容 FFP 档位与影响，且不修改当前阵容属性', () => {
+    const game = createInitialGame(525)
+    game.season.index = FFP_START_SEASON
+    game.season.tier = 'champions'
+    game.season.round = 12
+    ensureCards(game)
+    // 当前阵容保持低配白卡（0 档），同时在仓库中为 15 名外场球员放入高 CA 成品卡
+    const outfield = game.roster.filter(p => p.positions.GK === 0).slice(0, 15)
+    const beforeCas = outfield.map(p => caOf(p.attrs, false))
+    const clonedForCards = structuredClone(outfield)
+    pumpRosterCa(clonedForCards, 1800, clonedForCards.length)
+    game.cards = clonedForCards.map((p, idx) => ({
+      id: `strong-card-${idx}`,
+      playerId: p.id,
+      serial: idx + 1,
+      name: `${p.name} 巅峰卡`,
+      attrs: { ...p.attrs },
+      positions: { ...p.positions },
+      skills: [...p.skills],
+      createdAt: Date.now(),
+    }))
+
+    const cur = previewGameFfp(game)
+    const strongest = previewStrongestSquadFfp(game)
+    expect(cur.tierLevel).toBe(0)
+    expect(strongest.upgradedRegisteredPlayers).toBe(15)
+    expect(strongest.totalCapHit).toBeGreaterThan(cur.totalCapHit)
+    expect(strongest.tierLevel).toBeGreaterThanOrEqual(2)
+    expect(strongest.impact.tierLabel).toContain(`${strongest.tierLevel} 档`)
+    expect(strongest.impact.summary).toContain('常规每轮奢侈税')
+    // 纯只读试算，不修改玩家当前装备属性
+    expect(outfield.map(p => caOf(p.attrs, false))).toEqual(beforeCas)
   })
 })

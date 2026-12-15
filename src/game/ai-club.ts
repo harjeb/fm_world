@@ -918,12 +918,29 @@ export function reconcileAIFfpCardBudgets(
       const savedRating = byOwner.get(ownerOf(player)) ?? legacyBySlot.get(String(slot)) ?? 0
       return savedRating >= AI_FFP_ZERO_PAYROLL_CA && playerCa(player) < AI_FFP_ZERO_PAYROLL_CA - 10
     })
-    if (!hasWhiteCardedHighCard) continue
+    const ffp = ensureAIFfpState(state, club, world.seasonIndex)
+    const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp)
+    const hasUnderEquippedRoom = !hasWhiteCardedHighCard && team.players.some((player, slot) => {
+      const savedRating = byOwner.get(ownerOf(player)) ?? legacyBySlot.get(String(slot)) ?? 0
+      return savedRating > playerCa(player) + 25
+    }) && evaluateClubFfp({
+      players: team.players,
+      tier: club.tier,
+      seasonIndex: world.seasonIndex,
+      round: Math.max(1, roundIndex),
+      clubId: club.id,
+      isAI: true,
+      ffp,
+      lineup: team.lineup,
+    }).totalCapHit < budgetCap - 25_000
+    if (!hasWhiteCardedHighCard && !hasUnderEquippedRoom) continue
+    const beforeSnapshot = team.players.map((p) => Math.round(playerCa(p))).join(',')
     equipAICards(state, team.players, club.id)
     refreshAILineup(team)
     applyAIFfpCardBudget(state, club, team, world.seasonIndex, Math.max(1, roundIndex))
     refreshAILineup(team)
-    healed.push(club.id)
+    const afterSnapshot = team.players.map((p) => Math.round(playerCa(p))).join(',')
+    if (hasWhiteCardedHighCard || afterSnapshot !== beforeSnapshot) healed.push(club.id)
   }
   return healed
 }
@@ -1387,8 +1404,11 @@ export function advanceAIClub(
   const useFfp = isFfpActive(seasonIndex, club.tier) && !!players?.length && applyToTeam
   if (useFfp) {
     const ffp = ensureAIFfpState(state, club, seasonIndex, world)
-    const { evaluation } = applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex)
     const budgetCap = aiFfpBudgetCap(club.tier, state.economy.balance, ffp)
+    if (budgetCap > (ffp.seasonTargetCap ?? 0)) ffp.seasonTargetCap = budgetCap
+    // 先把仓库成品卡恢复到场上，再按当前可负担的 FFP 档位上限柔降裁剪，确保有钱升档时立刻释放战力。
+    if (equipAICards(state, players, club.id)) refreshAILineup(team!)
+    const { evaluation } = applyAIFfpCardBudget(state, club, team, seasonIndex, roundIndex)
     if (evaluation) {
       for (let step = 0; step < rounds; step++) {
         const r = Math.min(38, Math.max(1, roundIndex - rounds + 1 + step))
@@ -1408,10 +1428,11 @@ export function advanceAIClub(
           ;(world.ffpDeductionsByClub ??= {})[club.id] = entry.pointsDeducted
         }
       }
+      const tier2CashFloor = club.tier === 'champions' ? 12_000_000 : club.tier === 'division1' ? 6_000_000 : 3_000_000
       if (
         evaluation.tierLevel >= 4
         || evaluation.totalCapHit > Math.max(budgetCap, FFP_CHAMPIONS_TIER2_MAX)
-        || (evaluation.tierLevel >= 2 && state.economy.balance < 30_000_000)
+        || (evaluation.tierLevel >= 2 && state.economy.balance < tier2CashFloor)
         || state.economy.balance < profile.reserve * 1.5
         || (state.economy.ffpTaxArrears ?? 0) > 0
         || (state.economy.wageArrears ?? 0) > 0
