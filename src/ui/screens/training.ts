@@ -741,10 +741,10 @@ export function renderAutoStrategyOverlay(): string {
       </div>`
     : config.mode === 'max'
       ? `<div class="auto-detail-pane">
-          <p class="hint">每回合自动挑选总属性成长最高的课程，并将该球员的招牌属性（<b>${keyAttrs.map(attrLabel).join('、')}</b>）按 3 倍权重计分，兼顾上限效率与球员定位。</p>
+          <p class="hint">每回合自动挑选实际可涨属性最多的课程，已满或接近上限的属性不会重复计分；该球员的招牌属性（<b>${keyAttrs.map(attrLabel).join('、')}</b>）按 3 倍权重计分，兼顾上限效率与球员定位。</p>
         </div>`
       : `<div class="auto-detail-pane">
-          <div class="field-title">属性优先级（从上到下依次练满）</div>
+          <div class="field-title">属性优先级（从上到下依次练满${player.positions.GK > 0 ? '' : '，主属性练满后自动补副属性'}）</div>
           <div class="rows">${priorityRows}</div>
           <div class="btn-row"><button class="btn ghost small" data-action="training-auto-reset">恢复默认优先级</button></div>
         </div>`

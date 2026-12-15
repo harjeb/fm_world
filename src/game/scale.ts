@@ -14,7 +14,7 @@ export const MAX_TOTAL_CEILING_BONUS = 500
 export const MAX_ATTR_BREAKTHROUGHS_PER_ATTR = 2
 export const ATTR_BREAKTHROUGH_AMOUNT = 100
 export const HIDDEN_ATTR_MAX = 20
-/** 保持原始/青训生成和设施加成基准 20，仅新培养允许突破至 40（个人差异化上限区间 26–40）。 */
+/** 保持原始/青训生成基准 20，仅新培养允许突破至 40（个人差异化上限区间 26–40）。 */
 export const HIDDEN_ATTR_HARD_MAX = 40
 /** 新版差异化个人隐藏属性上限的下限（26–40）；非擅长维度不低于此值。 */
 export const HIDDEN_ATTR_CEILING_MIN = 26
@@ -22,8 +22,11 @@ export const HIDDEN_ATTR_CEILING_MIN = 26
 export const HIDDEN_ATTR_CEILING_LINK_STEP = 100
 /** CA 使用的基础评分：20 以上每点增加 0.5，0–20 的评分不变。 */
 export const HIDDEN_ATTR_OVERFLOW_SLOPE = 0.5
-/** 新培养超过旧上限后，剩余成长按半速计，避免全员快速顶到新上限。 */
-export const HIDDEN_ATTR_OVERFLOW_GROWTH = 0.5
+/** 新培养超过旧上限后，剩余成长按 65% 计，既保留冲刺上限的成本，又不至于让副属性长期停在 20 出头。 */
+export const HIDDEN_ATTR_OVERFLOW_GROWTH = 0.65
+/** 主属性达到 1200 后进入软上限：超出部分的成长按 60% 计，避免高设施下主属性过快顶满。 */
+export const MAIN_ATTR_SOFT_CAP = 1200
+export const MAIN_ATTR_SOFT_CAP_GROWTH = 0.6
 /** 比赛评分：20 点对应原评分的 70%；35 点回到原 20 点的水平。 */
 export const MATCH_HIDDEN_ATTR_MULTIPLIER = 0.7
 export const MATCH_HIDDEN_ATTR_RESTORE_POINT = 35
@@ -128,6 +131,20 @@ export function hiddenOverflowGain(key: AttrKey, current: number, gain: number, 
   if (isMainAttr(key, gk) || !(gain > 0)) return gain
   const below = Math.min(gain, Math.max(0, HIDDEN_ATTR_MAX - current))
   return below + (gain - below) * HIDDEN_ATTR_OVERFLOW_GROWTH
+}
+
+/** 主属性超过 1200 后，超出部分的成长按 60% 计；未超过的部分不变。 */
+export function mainOverflowGain(key: AttrKey, current: number, gain: number, gk: boolean): number {
+  if (!isMainAttr(key, gk) || !(gain > 0)) return gain
+  const below = Math.min(gain, Math.max(0, MAIN_ATTR_SOFT_CAP - current))
+  return below + (gain - below) * MAIN_ATTR_SOFT_CAP_GROWTH
+}
+
+/** 新培养统一的成长衰减：主属性 1200 后 60%，隐藏属性 20 后 65%。 */
+export function trainingGainAfterCaps(key: AttrKey, current: number, gain: number, gk: boolean): number {
+  return isMainAttr(key, gk)
+    ? mainOverflowGain(key, current, gain, gk)
+    : hiddenOverflowGain(key, current, gain, gk)
 }
 
 /** 事件/训练文本里的 +1/+2 是“点数”：主属性 ×15，隐藏属性原样。 */

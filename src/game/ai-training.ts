@@ -35,7 +35,7 @@ import { isPassiveTrainingBook } from './data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from './cup-rewards.ts'
 import { legendCoachTrainingSkill } from './legend-coaches.ts'
 import { facilityLevel, facilityStageChance } from './economy.ts'
-import { attrMax, attrRating, authoredGain, hiddenOverflowGain, mainAttrsFor, MAIN_ATTR_MAX } from './scale.ts'
+import { HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, attrMax, attrRating, authoredGain, isMainAttr, mainAttrsFor, MAIN_ATTR_MAX, trainingGainAfterCaps } from './scale.ts'
 import { keyAttrsOf } from './data/key-attrs.ts'
 import { untrainedPlayer } from './cards.ts'
 import { caOf } from './ca.ts'
@@ -231,6 +231,13 @@ function expectedFacilityBonus(session: TrainingSession, attr: AttrKey): number 
   return stadium + facilityStageChance(catStage) * CATEGORY_BONUS_PER_LEVEL * facilityLevel(catStage)
 }
 
+/** 与 player training 的 facilityGains 保持一致：新培养的隐藏上限是 40，旧课程仍是 20。 */
+function facilityScaleFor(session: TrainingSession, attr: AttrKey, gk: boolean): number {
+  if (isMainAttr(attr, gk)) return 1
+  const hiddenMax = (session.hiddenCeilingVersion ?? 0) >= 1 ? HIDDEN_ATTR_HARD_MAX : HIDDEN_ATTR_MAX
+  return hiddenMax / MAIN_ATTR_MAX
+}
+
 /** 单项属性从 before 增长 gain（按当前有效上限截断）所带来的精确 CA 平方项净增。 */
 function caDeltaForAttr(attr: AttrKey, before: number, ceiling: number, gain: number, gk: boolean): number {
   if (!(gain > 0)) return 0
@@ -268,10 +275,10 @@ function scoreActivity(
     const before = attrs[attr]
     const ceiling = ceilings[attr]
     if (before + 0.5 >= ceiling) continue
-    const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
+    const partnerScale = attrMax(attr, gk) / MAIN_ATTR_MAX
     const base = authoredGain(attr, points, gk) * (1 + (coach?.attrs.includes(attr) ? coach.growth : 0))
-    const raw = (base + (partnerPerMate * teammates + expectedFacilityBonus(session, attr)) * scaleRatio) * moodScale * campScale
-    const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? hiddenOverflowGain(attr, before, raw, gk) : raw
+    const raw = (base + partnerPerMate * teammates * partnerScale + expectedFacilityBonus(session, attr) * facilityScaleFor(session, attr, gk)) * moodScale * campScale
+    const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? trainingGainAfterCaps(attr, before, raw, gk) : raw
     const delta = caDeltaForAttr(attr, before, ceiling, gain, gk)
     if (delta > 0) total += keyAttrs.has(attr) ? delta * 1.08 : delta
   }
@@ -369,16 +376,14 @@ function optionScore(session: TrainingSession, option: EventOption, keyAttrs: Re
     let total = 0
     for (const [attr, points] of Object.entries(effect.attrs ?? {}) as [AttrKey, number][]) {
       if (!(points > 0)) continue
-      const scaleRatio = attrMax(attr, gk) / MAIN_ATTR_MAX
-      const raw = (authoredGain(attr, points * scale, gk) + expectedFacilityBonus(session, attr) * scaleRatio) * moodScale
-      const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? hiddenOverflowGain(attr, attrs[attr], raw, gk) : raw
+      const raw = (authoredGain(attr, points * scale, gk) + expectedFacilityBonus(session, attr) * facilityScaleFor(session, attr, gk)) * moodScale
+      const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? trainingGainAfterCaps(attr, attrs[attr], raw, gk) : raw
       const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], gain, gk)
       if (delta > 0) total += (keyAttrs.has(attr) ? delta * 1.08 : delta) * 1000
     }
     for (const [attr, flat] of Object.entries(effect.flatAttrs ?? {}) as [AttrKey, number][]) {
       if (!(flat > 0)) continue
-      const gain = (session.hiddenCeilingVersion ?? 0) >= 1 ? hiddenOverflowGain(attr, attrs[attr], flat, gk) : flat
-      const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], gain, gk)
+      const delta = caDeltaForAttr(attr, attrs[attr], ceilings[attr], flat, gk)
       if (delta > 0) total += (keyAttrs.has(attr) ? delta * 1.08 : delta) * 1000
     }
     if (lowStamina && effect.fatigue) total -= effect.fatigue * 0.4

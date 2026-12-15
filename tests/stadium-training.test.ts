@@ -6,6 +6,7 @@ import { createTrainingSession, eligibleEvents, facilityGrowthBonus, performTrai
 import { EVENTS } from '../src/game/data/events.ts'
 import { PLAYER_SEEDS, createPlayerFromSeed } from '../src/game/data/players.ts'
 import { caCeilingOf, caOf } from '../src/game/ca.ts'
+import { effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
 
 describe('facility training growth', () => {
   it('adds exactly one category and stadium, in raw units', () => {
@@ -69,8 +70,8 @@ describe('facility training growth', () => {
     const plan = planTraining(session, request)
     const base = planTraining(old, request)
     expect(plan.gains.passing! - base.gains.passing!).toBeCloseTo(34)
-    expect(plan.gains.firstTouch! - base.gains.firstTouch!).toBeCloseTo(34 * 20 / 1500)
-    expect(plan.gains.teamwork! - base.gains.teamwork!).toBeCloseTo(14 * 20 / 1500)
+    expect(plan.gains.firstTouch! - base.gains.firstTouch!).toBeCloseTo(34 * 40 / 1500)
+    expect(plan.gains.teamwork! - base.gains.teamwork!).toBeCloseTo(14 * 40 / 1500)
     expect(performTrainingAction(session, request).ok).toBe(true)
     expect(session.candidate.attrs.passing).toBeCloseTo(plan.gains.passing!)
     expect(session.candidate.attrs.firstTouch).toBeCloseTo(plan.gains.firstTouch!)
@@ -110,7 +111,7 @@ describe('facility training growth', () => {
       s.lastEventAction = Object.fromEntries(EVENTS.map(event => [event.id, s.action]))
       expect(performTrainingAction(s, { kind: 'mentor' }).ok).toBe(true)
     }
-    expect(session.log.at(-1)!.gains!.decisions! - old.log.at(-1)!.gains!.decisions!).toBeCloseTo(14 * 20 / 1500)
+    expect(session.log.at(-1)!.gains!.decisions! - old.log.at(-1)!.gains!.decisions!).toBeCloseTo(14 * 40 / 1500)
   })
 
   it('snapshots all buildings and charges no gold', () => {
@@ -180,7 +181,7 @@ describe('facility training growth', () => {
       expect(run.ok && run.completed).toBe(true)
       expect(s3.training[star.id].action).toBe(50)
       const trainedCa = caOf(s3.training[star.id].candidate.attrs, false)
-      const ceilingCa = caCeilingOf(star.ceilings, false)
+      const ceilingCa = caCeilingOf(effectiveTrainingCeilings(s3.training[star.id]), false)
       ratios.push(trainedCa / ceilingCa)
     }
     const avgRatio = ratios.reduce((a, b) => a + b, 0) / ratios.length

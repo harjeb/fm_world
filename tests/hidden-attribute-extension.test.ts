@@ -11,9 +11,11 @@ import { buildMaturedDraftPlayer, draftThemeForSeason } from '../src/game/events
 import { createInitialGame, loadGame, saveGame } from '../src/game/state.ts'
 import { addTrainedCard, equipCard } from '../src/game/cards.ts'
 import { caOf, costAttrs } from '../src/game/ca.ts'
-import { createTrainingSession, performTrainingAction, planTraining } from '../src/game/training.ts'
+import { createTrainingSession, performTrainingAction, planTraining, resolveTrainingEvent } from '../src/game/training.ts'
+import { legendStarEventFor } from '../src/game/legend-learning.ts'
+import { LEGEND_CUP_REWARD_BOOK, LEGEND_STAR_EVENT_ID } from '../src/game/data/legend-cup-skill.ts'
 import { effectiveTrainingCeilings } from '../src/game/cup-rewards.ts'
-import { HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, attrHardLimit, attrRating, attrStorage, hiddenOverflowGain, isMainAttr } from '../src/game/scale.ts'
+import { HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, attrHardLimit, attrRating, attrStorage, hiddenOverflowGain, isMainAttr, mainOverflowGain } from '../src/game/scale.ts'
 import { ALL_ATTRIBUTES, type Attributes, type GameState } from '../src/game/types.ts'
 import { toMatchPlayer } from '../src/game/match/team.ts'
 import { startScouting } from '../src/game/scouting.ts'
@@ -56,9 +58,51 @@ describe('隐藏属性 40 上限与历史兼容', () => {
     expect(attrHardLimit('composure', false)).toBe(40)
     expect(attrHardLimit('reflexes', false)).toBe(0)
     expect(hiddenOverflowGain('vision', 10, 3, false)).toBe(3)
-    expect(hiddenOverflowGain('vision', 19, 4, false)).toBe(2.5)
-    expect(hiddenOverflowGain('vision', 25, 4, false)).toBe(2)
+    expect(hiddenOverflowGain('vision', 19, 4, false)).toBeCloseTo(2.95)
+    expect(hiddenOverflowGain('vision', 25, 4, false)).toBeCloseTo(2.6)
     expect(hiddenOverflowGain('composure', 900, 30, true)).toBe(30)
+  })
+
+  it('主属性 1200 后超出部分按 60% 成长，副属性仍走原有 20 后 65%', () => {
+    expect(mainOverflowGain('passing', 1000, 100, false)).toBe(100)
+    expect(mainOverflowGain('passing', 1150, 100, false)).toBeCloseTo(80)
+    expect(mainOverflowGain('passing', 1300, 100, false)).toBeCloseTo(60)
+    expect(mainOverflowGain('composure', 1300, 100, true)).toBeCloseTo(60)
+    expect(mainOverflowGain('vision', 30, 100, false)).toBe(100)
+
+    // 端到端：新课程预览与执行一致且只衰减一次，旧课程不受主属性软上限影响。
+    const player = createInitialGame(305).roster.find(item => item.positions.GK === 0)!
+    const fresh = createTrainingSession(player, 19)
+    delete fresh.scheduleVersion
+    fresh.candidate.attrs.passing = 1300
+    fresh.candidate.ceilings.passing = 1800
+    const legacy = structuredClone(fresh)
+    delete legacy.hiddenCeilingVersion
+    const req = { kind: 'drill', attr: 'passing' } as const
+    const freshPlan = planTraining(fresh, req, undefined, 0, true)
+    const legacyPlan = planTraining(legacy, req, undefined, 0, true)
+    expect(freshPlan.gains.passing!).toBeCloseTo(legacyPlan.gains.passing! * 0.6, 5)
+    const actualPlan = planTraining(fresh, req)
+    expect(actualPlan.gains.passing!).toBeGreaterThan(0)
+    expect(performTrainingAction(fresh, req).ok).toBe(true)
+    expect(fresh.candidate.attrs.passing - 1300).toBeCloseTo(actualPlan.gains.passing!, 5)
+
+    // 《传奇之星》彩色事件的 flatAttrs（+100）在 1200 以上仍精确净增 +100，与选项提示一致。
+    const starSession = createTrainingSession(player, 101, undefined, 1, [LEGEND_CUP_REWARD_BOOK], 50)
+    starSession.cupCeilingBonus = 300
+    for (const key of ['passing', 'shooting', 'dribbling', 'tackling', 'strength', 'speed', 'acceleration'] as const) {
+      starSession.candidate.ceilings[key] = 1500
+      starSession.candidate.attrs[key] = 1350
+    }
+    starSession.pendingEventId = LEGEND_STAR_EVENT_ID
+    starSession.pendingEventAction = 10
+    const starEvent = legendStarEventFor(starSession, 10)!
+    const option = starEvent.options[0]
+    const chosenAttr = option.id.replace('legend-star-', '') as keyof typeof starSession.candidate.attrs
+    expect(option.hint).toContain('预计净增 +100')
+    const resolved = resolveTrainingEvent(starSession, option.id)
+    expect(resolved.ok).toBe(true)
+    expect(starSession.candidate.attrs[chosenAttr] - 1350).toBeCloseTo(100, 5)
   })
 
   it('全部种子球员及旧满值卡属性、CA 不变；比赛中的隐藏属性统一按七折生效', () => {

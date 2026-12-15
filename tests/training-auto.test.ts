@@ -89,6 +89,81 @@ describe('自动培养', () => {
     expect(result.completed).toBe(true)
   })
 
+  it('招牌特长把主属性练满后自动补副属性，不再空转导师复盘', () => {
+    const { game, field } = setup(71)
+    setAutoTrainingConfig(game, field.id, { mode: 'priority', priority: [...mainAttrsFor(false)] })
+    expect(startTraining(game, field.id).ok).toBe(true)
+    const session = game.training[field.id]
+    session.flags = EVENTS.map((event) => event.id)
+    session.lastEventAction = Object.fromEntries(EVENTS.map((event) => [event.id, 1000]))
+    session.eventCounts = Object.fromEntries(EVENTS.map((event) => [event.id, 1000]))
+    const mains = mainAttrsFor(false)
+    for (const key of mains) session.candidate.attrs[key] = session.candidate.ceilings[key]
+    for (const key of Object.keys(session.candidate.attrs) as AttrKey[]) {
+      if (!mains.includes(key)) session.candidate.attrs[key] = Math.min(session.candidate.attrs[key], 8)
+    }
+    // 找一个有副属性课程可选的普通时段。
+    for (let action = 1; action < 30; action++) {
+      session.action = action
+      const options = trainingOptions(session)
+      if (options.some((item) => Object.keys(item.gains ?? {}).some((key) => !mains.includes(key as AttrKey)))) break
+    }
+    session.fatigue = 0
+    const step = autoTrainingStep(game, field.id)
+    expect(step.ok, step.error).toBe(true)
+    expect(step.label).not.toBe('导师活动')
+    const gains = session.log.at(-1)?.gains ?? {}
+    expect(Object.entries(gains).some(([key, value]) => !mains.includes(key as AttrKey) && (value ?? 0) > 0)).toBe(true)
+  })
+
+  it('综合收益按实际存储剩余空间截断主属性，临近上限时不再高估主属性课程', () => {
+    const { game, field } = setup(202)
+    const mains = mainAttrsFor(false)
+    for (const key of mains) field.ceilings[key] = 1500
+    setAutoTrainingConfig(game, field.id, { mode: 'max' })
+    expect(startTraining(game, field.id, 202).ok).toBe(true)
+    const session = game.training[field.id]
+    session.flags = EVENTS.map((event) => event.id)
+    session.lastEventAction = Object.fromEntries(EVENTS.map((event) => [event.id, 1000]))
+    session.eventCounts = Object.fromEntries(EVENTS.map((event) => [event.id, 1000]))
+    for (const key of mains) session.candidate.attrs[key] = 1498
+    for (const key of Object.keys(session.candidate.attrs) as AttrKey[]) {
+      if (!mains.includes(key)) session.candidate.attrs[key] = 10
+    }
+    // 找到同时出现「战术学习」(纯副属性 2.1 点) 与「卡线拦截」(1.0 抢断但只剩 2/15=0.133 点 + 1.65 副属性 = 1.783 点) 的时段。
+    let found = false
+    for (let action = 1; action < 30; action++) {
+      session.action = action
+      const ids = trainingOptions(session).map((item) => item.id)
+      if (ids.includes('tactics') && ids.includes('interception') && !ids.includes('ball_control')) {
+        found = true
+        break
+      }
+    }
+    expect(found).toBe(true)
+    session.fatigue = 0
+    const step = autoTrainingStep(game, field.id)
+    expect(step.ok, step.error).toBe(true)
+    expect(step.label).toBe('战术学习')
+  })
+
+  it('事件自动选择也会按剩余上限空间计分，不会把高收益事件浪费在只差一点就满的主属性上', () => {
+    const { game, field } = setup(203)
+    const mains = mainAttrsFor(false)
+    for (const key of mains) field.ceilings[key] = 1500
+    setAutoTrainingConfig(game, field.id, { mode: 'priority', priority: ['passing', 'tackling', ...mains.filter((k) => k !== 'passing' && k !== 'tackling')] })
+    expect(startTraining(game, field.id, 203).ok).toBe(true)
+    const session = game.training[field.id]
+    session.candidate.attrs.passing = 1498 // 仅剩 2 存储单位（0.133 点）
+    session.candidate.attrs.tackling = 900 // 仍有 600 存储单位空间
+    session.pendingEventId = 'main_intake'
+    session.pendingEventAction = 1
+    const step = autoTrainingStep(game, field.id)
+    expect(step.ok, step.error).toBe(true)
+    expect(step.kind).toBe('event')
+    expect(session.log.at(-1)?.title).toContain('展示对抗与跑动')
+  })
+
   it('自动培养开关每轮结束就自动关掉（默认总是不开），不影响别的球员', () => {
     const { game, field } = setup(54)
     const other = game.roster.find((player) => player.positions.GK <= 0 && player.id !== field.id)!

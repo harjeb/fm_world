@@ -21,7 +21,7 @@ import { derivedRng } from './rng.ts'
 import { PLAYER_COUNT } from './data/players.ts'
 import { FACILITY_STAGE_VERSION, MAX_FACILITY_LEVEL, MAX_FACILITY_STAGE, STAGES_PER_LEVEL, facilityLevel, facilityStageChance, type FacilityId } from './economy.ts'
 import { addTrainedCard, closeFinishedTraining, deleteCard, equipCard } from './cards.ts'
-import { attrMax, attrRating, CA_MAX, MAIN_ATTR_MAX, displayGain, isMainAttr, scaleAuthoredGains } from './rating.ts'
+import { attrMax, attrRating, CA_MAX, HIDDEN_ATTR_HARD_MAX, HIDDEN_ATTR_MAX, MAIN_ATTR_MAX, displayGain, isMainAttr, scaleAuthoredGains } from './rating.ts'
 import { inheritanceChances } from './inheritance.ts'
 import { bookLearnChance, canTriggerLegendStarEvent, canTriggerLegendStarInherit, drawTrainingSkills, eventForSession, grantBookSkill, grantRainbowInheritSkill, grantTrainingSkill, legendStarEventFor, legendStarInheritEventFor, rainbowInheritReplacementError, skillChoiceReplacementError, trainingSkillChance, bookTierLabel, MAX_SKILL_TEACHERS, MATCH_BOOK_EVENT_ID } from './legend-learning.ts'
 import { LEGEND_STAR_EVENT_CHANCE, LEGEND_STAR_EVENT_ID, LEGEND_STAR_INHERIT_CHANCE, LEGEND_STAR_INHERIT_EVENT_ID } from './data/legend-cup-skill.ts'
@@ -31,7 +31,7 @@ import { legendCoachTrainingSkill } from './legend-coaches.ts'
 import { legendMultiplier, legendValue } from './legend-bonus.ts'
 import { isOverseasCampAction, OVERSEAS_CAMP_MIN_ACTIONS, OVERSEAS_CAMP_MULTIPLIER, partnerAssignment, trainingDate, trainingLowMood, trainingOptions, type TrainingActivityId } from './training-calendar.ts'
 import { ROLES } from './data/roles.ts'
-import { hiddenOverflowGain, mainAttrsFor } from './scale.ts'
+import { trainingGainAfterCaps, mainAttrsFor } from './scale.ts'
 import { DETAILED_TO_POSITION, POSITION_TO_DETAILED, detailedPositionValue, isDetailedPosition, readDetailedPositions } from './detailed-positions.ts'
 
 export const BASE_TRAINING_DAYS = 15
@@ -350,8 +350,11 @@ function trainingCeilings(session: TrainingSession): Player['ceilings'] {
 // old academy percentage multiplier and is added only to requested growth.
 function facilityGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>): Partial<Record<AttrKey, number>> {
   const gk = candidateIsGk(session)
+  // 旧课程仍按隐藏属性 20 上限换算；新培养的隐藏上限是 40，设施加成同比放大，
+  // 否则满级设施对副属性只相当于主属性的 1/2 效率。
+  const hiddenMax = (session.hiddenCeilingVersion ?? 0) >= 1 ? HIDDEN_ATTR_HARD_MAX : HIDDEN_ATTR_MAX
   return Object.fromEntries((Object.entries(gains) as [AttrKey, number][]).map(([key, value]) =>
-    [key, value > 0 ? value + facilityGrowthBonus(session, key) * attrMax(key, gk) / MAIN_ATTR_MAX : value]))
+    [key, value > 0 ? value + facilityGrowthBonus(session, key) * (isMainAttr(key, gk) ? 1 : hiddenMax / MAIN_ATTR_MAX) : value]))
 }
 
 function applyPlannedTrainingGains(session: TrainingSession, gains: Partial<Record<AttrKey, number>>) {
@@ -362,7 +365,7 @@ function applyTrainingGains(session: TrainingSession, gains: Partial<Record<Attr
   const gk = candidateIsGk(session)
   const adjusted = (session.hiddenCeilingVersion ?? 0) >= 1
     ? Object.fromEntries((Object.entries(gains) as [AttrKey, number][]).map(([key, gain]) =>
-      [key, hiddenOverflowGain(key, session.candidate.attrs[key], gain, gk)]))
+      [key, trainingGainAfterCaps(key, session.candidate.attrs[key], gain, gk)]))
     : gains
   return applyPlannedTrainingGains(session, adjusted)
 }
@@ -541,6 +544,11 @@ const MATCH_POSITION_FOCUS: Record<Position, readonly AttrKey[]> = {
   ST: ['shooting', 'acceleration', 'speed', 'strength'],
 }
 
+function calendarMatchIndex(session: TrainingSession): number {
+  const date = trainingDate(session.action + 1)
+  return (date.week - 1) * 2 + (date.day === 5 ? 1 : 0)
+}
+
 function calendarMatchFocus(session: TrainingSession): [AttrKey, AttrKey] {
   const gk = candidateIsGk(session)
   const savedRole = session.matchRole && ROLES[session.matchRole]
@@ -550,10 +558,14 @@ function calendarMatchFocus(session: TrainingSession): [AttrKey, AttrKey] {
   const main = mainAttrsFor(gk)
   const roleFocus = main.filter(key => (role?.weights[key] ?? 0) > 0).sort((a, b) => (role?.weights[b] ?? 0) - (role?.weights[a] ?? 0))
   const pool = [...new Set([...roleFocus, ...MATCH_POSITION_FOCUS[position]])].slice(0, gk ? 6 : 4)
-  const date = trainingDate(session.action + 1)
-  const matchIndex = (date.week - 1) * 2 + (date.day === 5 ? 1 : 0)
+  const matchIndex = calendarMatchIndex(session)
   return [pool[matchIndex * 2 % pool.length], pool[(matchIndex * 2 + 1) % pool.length]]
 }
+
+/** 每场固定比赛在团队合作之外轮换练习的副属性，避免所有比赛都只堆团队合作。 */
+const MATCH_HIDDEN_ROTATION: readonly AttrKey[] = ['teamwork', 'anticipation', 'composure', 'offBall', 'firstTouch', 'endurance', 'decisions']
+/** 门将固定比赛的副属性轮换池：只落在门将相关的防守/指挥/心理维度，不混入外场专属属性。 */
+const GK_MATCH_HIDDEN_ROTATION: readonly AttrKey[] = ['teamwork', 'anticipation', 'defPos', 'decisions']
 
 function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingRequest, { kind: 'activity' }>, mentor?: Player, teammateCount = 0, hideQuality = false): TrainingPlan {
   const nextAction = session.action + 1
@@ -646,11 +658,15 @@ function planLegacyTraining(session: TrainingSession, request: Exclude<TrainingR
   if (request.kind === 'match') {
     const key: AttrKey = isGk ? 'reflexes' : 'speed'
     const focus = session.scheduleVersion === 1 ? calendarMatchFocus(session) : ['passing', key] as const
-    const gains: Partial<Record<AttrKey, number>> = { [focus[0]]: 2, [focus[1]]: 2, teamwork: 1 }
+    const rotation = (isGk ? GK_MATCH_HIDDEN_ROTATION : MATCH_HIDDEN_ROTATION).filter(item => !isMainAttr(item, isGk))
+    const hiddenFocus = session.scheduleVersion === 1 ? rotation[calendarMatchIndex(session) % rotation.length] : 'teamwork'
+    const gains: Partial<Record<AttrKey, number>> = { [focus[0]]: 2, [focus[1]]: 2, teamwork: hiddenFocus === 'teamwork' ? 1 : 0.5 }
+    if (hiddenFocus !== 'teamwork') gains[hiddenFocus] = (gains[hiddenFocus] ?? 0) + 0.5
     const quality = hideQuality ? { label: '成功', multiplier: QUALITY_MULTIPLIER.success } : trainingQuality(session)
     const result = actionGains(session, gains, quality.multiplier, teammateCount, 'match')
+    const hiddenText = hiddenFocus === 'teamwork' ? '团队合作' : `团队合作与${attrLabel(hiddenFocus)}`
     return {
-      kind: 'match', label: '队内比赛', text: `按位置与职责练习${attrLabel(focus[0])}、${attrLabel(focus[1])}与团队合作。`,
+      kind: 'match', label: '队内比赛', text: `按位置与职责练习${attrLabel(focus[0])}、${attrLabel(focus[1])}，并练习${hiddenText}。`,
       gains: result.actual, fatigue: cost, energyCost: 0, error: false, quality,
       caBefore: result.caBefore, caAfter: result.caAfter, scale: result.scale,
       cappedByCeiling: result.cappedByCeiling, cappedMain: result.cappedMain, cappedHidden: result.cappedHidden, cappedByPa: result.cappedByPa,
@@ -919,7 +935,7 @@ export function performTrainingAction(session: TrainingSession, request: Trainin
     } else if (id === 'prevention' || id === 'resilience') {
       session.candidate.skills = [...session.candidate.skills, id === 'prevention' ? 'injury_prevention' : 'injury_resilience']
     }
-    // 预览已经换算过 20 以上的成长，落地不能再衰减一次。
+    // 预览已经换算过软上限（主属性 1200+ / 隐藏属性 20+），落地不能再衰减一次。
     const result = applyPlannedTrainingGains(session, plan.gains)
     session.candidate.attrs = result.attrs
     for (const key of Object.keys(plan.gains) as AttrKey[]) {
@@ -1211,11 +1227,15 @@ function applyEventEffect(session: TrainingSession, effect: EventEffect): { gain
   }
   const eventGains = Object.fromEntries((Object.entries(gains) as [AttrKey, number][]).map(([key, value]) => [key, value * eventGrowthScale(session)]))
   const scaled = moodGains(session, facilityGains(session, scaleAuthoredGains(eventGains, isGk)), session.pendingEventAction ?? session.action)
-  const combined: Partial<Record<AttrKey, number>> = { ...scaled }
+  const adjusted: Partial<Record<AttrKey, number>> = (session.hiddenCeilingVersion ?? 0) >= 1
+    ? Object.fromEntries((Object.entries(scaled) as [AttrKey, number][]).map(([key, gain]) =>
+      [key, trainingGainAfterCaps(key, session.candidate.attrs[key], gain, isGk)]))
+    : { ...scaled }
+  // flatAttrs（如《传奇之星》+100）为直接净增，不叠加设施/心情，也不受软上限衰减，仅受个人上限约束。
   for (const [key, value] of Object.entries(effect.flatAttrs ?? {}) as [AttrKey, number][]) {
-    if (value > 0) combined[key] = (combined[key] ?? 0) + value
+    if (value > 0) adjusted[key] = (adjusted[key] ?? 0) + value
   }
-  const result = applyTrainingGains(session, combined)
+  const result = applyPlannedTrainingGains(session, adjusted)
   const capHint = ceilingCapNote(result)
   if (capHint) notes.push(capHint)
   session.candidate.attrs = result.attrs
