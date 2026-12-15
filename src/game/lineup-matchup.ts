@@ -36,7 +36,7 @@ export function lineupMatchup(lineup: Lineup): Matchup | null {
 
   const flanks = [shape.filter(p => p.y < 0.24), shape.filter(p => p.y > 0.76)]
   const exposedFlank = flanks.some(flank => {
-    const hasCover = flank.some(p => p.x < FULL_BACK_DEPTH && (p.role === 'w_back' || p.role === 'w_support'))
+    const hasCover = flank.some(p => p.x < FULL_BACK_DEPTH && (p.role === 'w_back' || p.role === 'w_cover_back' || p.role === 'w_wingback' || p.role === 'w_support'))
     return !hasCover || flank.length < 2
   })
   if (exposedFlank || advanced?.defense?.width === 'narrow') {

@@ -58,13 +58,18 @@ export type RoleId =
   | 'w_support'
   | 'w_inside'
   | 'w_back'
+  | 'w_cover_back'
+  | 'w_wingback'
   | 'cm_organizer'
   | 'cm_destroyer'
   | 'cm_box2box'
+  | 'cm_regista'
+  | 'cm_mezzala'
   | 'ss_shadow'
   | 'st_finisher'
   | 'st_target'
   | 'st_runner'
+  | 'st_pressing'
 
 /** 11 人制阵型（不含门将的写法）。 */
 export type ElevenFormationId = '4-4-2' | '4-3-3' | '4-2-3-1' | '3-5-2' | '5-3-2' | '4-1-4-1' | '3-4-3' | '4-1-2-1-2' | '4-4-1-1' | '3-4-2-1'
@@ -1052,9 +1057,9 @@ export type OutfieldCommonPreferenceKey =
 /** 外场职责专属行动偏好（每个职责 1–2 项，其他职责没有）。 */
 export type OutfieldSignaturePreferenceKey =
   | 'stepUp' | 'sweepCover' | 'longSwitch'
-  | 'overlap' | 'invert' | 'tuckIn' | 'earlyCross' | 'byline' | 'hugLine' | 'cutInside' | 'curlShot'
-  | 'dropDeep' | 'killerPass' | 'screen' | 'tackleHard' | 'lateRun' | 'longShot'
-  | 'poach' | 'firstTime' | 'holdUp' | 'aerialTarget' | 'runBehind' | 'channelRun' | 'pocket' | 'secondBall'
+  | 'overlap' | 'invert' | 'backlineCover' | 'highOverlap' | 'tuckIn' | 'earlyCross' | 'byline' | 'hugLine' | 'cutInside' | 'curlShot'
+  | 'dropDeep' | 'killerPass' | 'screen' | 'tackleHard' | 'lateRun' | 'longShot' | 'tempoSwitch' | 'halfSpace'
+  | 'poach' | 'firstTime' | 'holdUp' | 'aerialTarget' | 'runBehind' | 'channelRun' | 'pocket' | 'secondBall' | 'pressForward'
 export type OutfieldPreferenceKey = OutfieldCommonPreferenceKey | OutfieldSignaturePreferenceKey
 export type GkPreferenceKey = 'gkDistribution' | 'gkRush' | 'gkQuickRelease' | 'gkSweepHigh'
 export type PreferenceKey = OutfieldPreferenceKey | GkPreferenceKey

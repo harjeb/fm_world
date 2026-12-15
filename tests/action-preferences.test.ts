@@ -426,5 +426,35 @@ describe('职责驱动的行动偏好：默认档位、硬约束与职责专属�
     const screen = formationTarget(dm)
     expect(screen.x).toBeLessThanOrEqual(free.x)
     expect(screen.x < free.x || Math.abs(screen.y) < Math.abs(free.y)).toBe(true)
+
+    // 内收边卫（backlineCover）：无球时收窄肋部；中卫上抢后明显内收补中并拖后保护
+    const fullback = team.players.find((q) => q.slot !== 0 && q.line <= 0.35 && Math.abs(q.hn.y - 0.5) >= 0.3)!
+    const cb = team.players.find((q) => q.slot !== 0 && q.line <= 0.35 && Math.abs(q.hn.y - 0.5) < 0.24)!
+    Object.assign(m.ball, { x: -8, y: 2, owner: opp.players[9].pid, frozen: false })
+    for (const q of team.players) {
+      if (q.slot !== 0 && q.line <= 0.35 && Math.abs(q.hn.y - 0.5) < 0.24) q.pos = { x: -30 * team.dir, y: q.pos.y }
+    }
+    team.presser = -1
+    team.presser2 = -1
+    fullback.prefs = {}
+    const fbPlain = formationTarget(fullback)
+    fullback.prefs = { backlineCover: 1 }
+    const fbTuck = formationTarget(fullback)
+    expect(Math.abs(fbTuck.y)).toBeLessThan(Math.abs(fbPlain.y))
+    team.presser = cb.pid
+    const fbStepCover = formationTarget(fullback)
+    expect(Math.abs(fbStepCover.y)).toBeLessThan(Math.abs(fbTuck.y))
+    expect(fbStepCover.x * team.dir).toBeLessThan(fbTuck.x * team.dir)
+  })
+
+  it('新增职责硬约束：内收边卫与节拍器限制压上，且所有新职责均有独立专属行动', () => {
+    expect(preferenceLimits('w_cover_back', 'forwardRun')).toEqual({ min: -2, max: -1 })
+    expect(effectivePreferenceValue('w_cover_back', { forwardRun: 2 }, 'forwardRun')).toBe(-1)
+    expect(effectiveSlotPreferences('w_cover_back', undefined, false)).toMatchObject({ forwardRun: -1, trackBack: 2, backlineCover: 1 })
+    expect(preferenceLimits('cm_regista', 'forwardRun')).toEqual({ min: -2, max: 0 })
+    expect(effectivePreferenceValue('cm_regista', { forwardRun: 2 }, 'forwardRun')).toBe(0)
+    expect(effectiveSlotPreferences('w_wingback', undefined, false)).toMatchObject({ forwardRun: 2, cross: 1, highOverlap: 1 })
+    expect(effectiveSlotPreferences('cm_mezzala', undefined, false)).toMatchObject({ forwardRun: 1, dribble: 1, halfSpace: 1 })
+    expect(effectiveSlotPreferences('st_pressing', undefined, false)).toMatchObject({ press: 2, pressForward: 1 })
   })
 })

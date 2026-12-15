@@ -61,7 +61,7 @@ describe('position-relative scout ratings', () => {
       expect(result.score).toBeCloseTo(roleFit(p.attrs as Record<string, number>, result.role, position === 'GK'))
     }
     const wing = player(60, 'LB')
-    expect(['w_back', 'w_support']).toContain(positionRelativeRating(wing, 'LB', [wing])!.role)
+    expect(ROLES_BY_PITCH_POSITION.LB).toContain(positionRelativeRating(wing, 'LB', [wing])!.role)
     expect(positionRelativeRating(wing, 'LWF', [wing])).toBeNull()
   })
 

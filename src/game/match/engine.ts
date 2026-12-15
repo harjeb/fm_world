@@ -1974,6 +1974,10 @@ export class MatchEngine {
         else x = player.side === 'home' ? Math.min(x, 42) : Math.max(x, 58)
         y = anchorY * 0.7 + ball.y * 0.3
       }
+      if (player.position === 'W' && role.holdBack) {
+        x = player.side === 'home' ? Math.min(x, 48) : Math.max(x, 52)
+        if (role.widthBias <= 0.45) y = anchorY * 0.6 + GOAL_Y * 0.4
+      }
       if (player.position === 'CB' && role.holdBack && progress < 0.55) {
         x = player.side === 'home' ? Math.min(x, 45) : Math.max(x, 55)
       }
@@ -2001,6 +2005,10 @@ export class MatchEngine {
         x = x * (1 - blend) + (marked.x + goalSide) * blend
         y = y * (1 - blend) + marked.y * blend
       }
+    }
+    if (player.position === 'W' && role.holdBack && role.widthBias <= 0.45) {
+      y = y * 0.55 + GOAL_Y * 0.45
+      x -= dir * 3
     }
     if (progress > 0.7) x = player.side === 'home' ? Math.max(x, 10) : Math.min(x, PITCH_LENGTH - 10)
     return { x: clamp(x + dir * mentalityShift, 3, PITCH_LENGTH - 3), y: clamp(y, 3, PITCH_WIDTH - 3) }

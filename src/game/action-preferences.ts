@@ -36,6 +36,8 @@ export const OUTFIELD_PREFERENCE_KEYS: readonly OutfieldPreferenceKey[] = [
   'longSwitch',
   'overlap',
   'invert',
+  'backlineCover',
+  'highOverlap',
   'tuckIn',
   'earlyCross',
   'byline',
@@ -48,6 +50,8 @@ export const OUTFIELD_PREFERENCE_KEYS: readonly OutfieldPreferenceKey[] = [
   'tackleHard',
   'lateRun',
   'longShot',
+  'tempoSwitch',
+  'halfSpace',
   'poach',
   'firstTime',
   'holdUp',
@@ -56,6 +60,7 @@ export const OUTFIELD_PREFERENCE_KEYS: readonly OutfieldPreferenceKey[] = [
   'channelRun',
   'pocket',
   'secondBall',
+  'pressForward',
 ]
 
 export const GK_PREFERENCE_KEYS: readonly GkPreferenceKey[] = [
@@ -320,6 +325,41 @@ export const PREFERENCE_META: Record<PreferenceKey, PreferenceMeta> = {
     highLabel: '弧顶补射',
     desc: '游弋影锋专属：队友在禁区附近持球或传中时，跟到弧顶等待二点球。',
   },
+  backlineCover: {
+    key: 'backlineCover',
+    label: '内收补中',
+    lowLabel: '守住边线',
+    highLabel: '强力补中',
+    desc: '内收边卫专属：无球防守时收窄肋部；中卫前顶上抢时主动内收拖后补防中路空当，控球时也稳守三中卫防线。',
+  },
+  highOverlap: {
+    key: 'highOverlap',
+    label: '高频套边',
+    lowLabel: '适度套边',
+    highLabel: '全线压上',
+    desc: '进攻翼卫专属：控球时大幅压上贴边拉满宽度，高频套边下底传中。',
+  },
+  tempoSwitch: {
+    key: 'tempoSwitch',
+    label: '大范围调度',
+    lowLabel: '稳健短传',
+    highLabel: '频繁转移',
+    desc: '节拍器专属：坐镇防线身前接应，优先用长传转移拉扯对手防线并掌控节奏。',
+  },
+  halfSpace: {
+    key: 'halfSpace',
+    label: '肋部穿插',
+    lowLabel: '留在中路',
+    highLabel: '深插肋部',
+    desc: '肋部前腰专属：控球时主动拉向边中结合的肋部半空间接球并斜插禁区。',
+  },
+  pressForward: {
+    key: 'pressForward',
+    label: '前场缠抢',
+    lowLabel: '保留体力',
+    highLabel: '疯狂反抢',
+    desc: '逼抢前锋专属：无球时第一时间压迫对方中卫与出球点，积极回撤协防。',
+  },
   gkDistribution: {
     key: 'gkDistribution',
     label: '出球倾向',
@@ -388,16 +428,21 @@ export const ROLE_PREFERENCE_GROUP: Record<RoleId, PreferenceGroup> = {
   cb_cover: 'cb',
   cb_ball: 'cb',
   w_back: 'fb',
+  w_cover_back: 'fb',
+  w_wingback: 'fb',
   w_support: 'wide',
   w_winger: 'wide',
   w_inside: 'wide',
   cm_organizer: 'mid',
   cm_destroyer: 'mid',
   cm_box2box: 'mid',
+  cm_regista: 'mid',
+  cm_mezzala: 'mid',
   ss_shadow: 'fwd',
   st_finisher: 'fwd',
   st_target: 'fwd',
   st_runner: 'fwd',
+  st_pressing: 'fwd',
 }
 
 /** 每组共享的通用偏好（外场 5 项、门将 2 项），按该位置最常调的顺序排列。 */
@@ -425,16 +470,21 @@ export const ROLE_SIGNATURE_KEYS: Record<RoleId, readonly PreferenceKey[]> = {
   cb_cover: ['sweepCover'],
   cb_ball: ['longSwitch'],
   w_back: ['overlap', 'invert'],
+  w_cover_back: ['backlineCover'],
+  w_wingback: ['highOverlap'],
   w_support: ['tuckIn', 'earlyCross'],
   w_winger: ['byline', 'hugLine'],
   w_inside: ['cutInside', 'curlShot'],
   cm_organizer: ['dropDeep', 'killerPass'],
   cm_destroyer: ['screen', 'tackleHard'],
   cm_box2box: ['lateRun', 'longShot'],
+  cm_regista: ['tempoSwitch'],
+  cm_mezzala: ['halfSpace'],
   ss_shadow: ['pocket', 'secondBall'],
   st_finisher: ['poach', 'firstTime'],
   st_target: ['holdUp', 'aerialTarget'],
   st_runner: ['runBehind', 'channelRun'],
+  st_pressing: ['pressForward'],
 }
 
 /** 职责默认档位：缺省键 = 0。不碰滑块时引擎就按这里踢，保证同位置不同职责有明显差别。 */
@@ -445,16 +495,21 @@ export const ROLE_PREFERENCE_BASELINE: Record<RoleId, SlotActionPreferences> = {
   cb_cover: { forwardRun: -1, press: -1, sweepCover: 1 },
   cb_ball: { passRisk: 1, dribble: 1, longSwitch: 1 },
   w_back: { trackBack: 1, overlap: 1 },
+  w_cover_back: { forwardRun: -1, trackBack: 2, backlineCover: 1 },
+  w_wingback: { forwardRun: 2, cross: 1, highOverlap: 1 },
   w_support: { dribble: -1, trackBack: 1, tuckIn: 1 },
   w_winger: { dribble: 1, cross: 1, trackBack: -1, byline: 1, hugLine: 1 },
   w_inside: { dribble: 1, cross: -1, cutInside: 1, curlShot: 1 },
   cm_organizer: { passRisk: 1, dribble: -1, dropDeep: 1 },
   cm_destroyer: { forwardRun: -1, press: 1, screen: 1 },
   cm_box2box: { forwardRun: 1, press: 1, lateRun: 1 },
+  cm_regista: { forwardRun: -1, dribble: -1, passRisk: 1, tempoSwitch: 1 },
+  cm_mezzala: { forwardRun: 1, dribble: 1, halfSpace: 1 },
   ss_shadow: { dribble: 1, pocket: 1 },
   st_finisher: { poach: 1, firstTime: 1 },
   st_target: { dribble: -1, holdUp: 1, aerialTarget: 1 },
   st_runner: { forwardRun: 1, runBehind: 1 },
+  st_pressing: { press: 2, pressForward: 1 },
 }
 
 /** 职责硬约束：必须留后的职责不能被个人习惯突破（[最小档, 最大档]）。 */
@@ -462,14 +517,18 @@ export const ROLE_PREFERENCE_LIMITS: Partial<Record<RoleId, Partial<Record<Prefe
   cb_cover: { forwardRun: [-2, -1] },
   cb_stopper: { forwardRun: [-2, 1] },
   cb_ball: { forwardRun: [-2, 1] },
+  w_cover_back: { forwardRun: [-2, -1] },
   cm_destroyer: { forwardRun: [-2, 0] },
+  cm_regista: { forwardRun: [-2, 0] },
 }
 
 export const ROLE_LIMIT_REASONS: Partial<Record<RoleId, string>> = {
   cb_cover: '拖后中卫必须留后保护',
   cb_stopper: '中卫不能完全压上',
   cb_ball: '中卫不能完全压上',
+  w_cover_back: '内收边卫必须留后保护中路',
   cm_destroyer: '防守中场必须保护身后',
+  cm_regista: '节拍器需留在中后场梳理球权',
 }
 
 export function isRoleId(value: unknown): value is RoleId {

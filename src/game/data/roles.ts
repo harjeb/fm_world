@@ -123,6 +123,30 @@ export const ROLES: Record<RoleId, RoleDef> = {
     supportBias: 0.6,
     widthBias: 1,
   },
+  w_cover_back: {
+    id: 'w_cover_back',
+    position: 'W',
+    label: '内收边卫',
+    desc: '进攻留后稳守防线，中卫上抢时主动内收拖后补防中路空当',
+    weights: { defPos: 0.25, tackling: 0.25, anticipation: 0.15, teamwork: 0.15, speed: 0.1, strength: 0.1 },
+    holdBack: true,
+    forwardRun: 0.1,
+    pressBias: 0.35,
+    supportBias: 0.35,
+    widthBias: 0.4,
+  },
+  w_wingback: {
+    id: 'w_wingback',
+    position: 'W',
+    label: '进攻翼卫',
+    desc: '大幅压上套边拉满宽度，高频下底传中，需要队友留后保护',
+    weights: { speed: 0.2, acceleration: 0.15, endurance: 0.2, passing: 0.15, dribbling: 0.15, tackling: 0.15 },
+    holdBack: false,
+    forwardRun: 0.78,
+    pressBias: 0.55,
+    supportBias: 0.75,
+    widthBias: 1,
+  },
   cm_organizer: {
     id: 'cm_organizer',
     position: 'CM',
@@ -158,6 +182,30 @@ export const ROLES: Record<RoleId, RoleDef> = {
     pressBias: 0.7,
     supportBias: 0.7,
     widthBias: 0.4,
+  },
+  cm_regista: {
+    id: 'cm_regista',
+    position: 'CM',
+    label: '节拍器',
+    desc: '拖后坐镇防线身前梳理球权，擅长大范围转移调度节奏',
+    weights: { passing: 0.3, vision: 0.25, composure: 0.15, decisions: 0.15, firstTouch: 0.1, defPos: 0.05 },
+    holdBack: true,
+    forwardRun: 0.1,
+    pressBias: 0.35,
+    supportBias: 0.9,
+    widthBias: 0.25,
+  },
+  cm_mezzala: {
+    id: 'cm_mezzala',
+    position: 'CM',
+    label: '肋部前腰',
+    desc: '拉向肋部半空间接应与穿插，串联边中并斜插禁区威胁球门',
+    weights: { dribbling: 0.22, passing: 0.22, offBall: 0.18, vision: 0.16, acceleration: 0.12, shooting: 0.1 },
+    holdBack: false,
+    forwardRun: 0.75,
+    pressBias: 0.55,
+    supportBias: 0.8,
+    widthBias: 0.65,
   },
   ss_shadow: {
     id: 'ss_shadow',
@@ -207,31 +255,43 @@ export const ROLES: Record<RoleId, RoleDef> = {
     supportBias: 0.4,
     widthBias: 0.5,
   },
+  st_pressing: {
+    id: 'st_pressing',
+    position: 'ST',
+    label: '逼抢前锋',
+    desc: '丢球即反抢压迫对方中卫与出球点，积极回撤协防',
+    weights: { endurance: 0.2, acceleration: 0.2, teamwork: 0.15, shooting: 0.2, tackling: 0.1, offBall: 0.15 },
+    holdBack: false,
+    forwardRun: 0.85,
+    pressBias: 0.95,
+    supportBias: 0.65,
+    widthBias: 0.45,
+  },
 }
 
 export const ROLES_BY_POSITION: Record<Position, RoleId[]> = {
   GK: ['gk_line', 'gk_sweeper'],
   CB: ['cb_stopper', 'cb_cover', 'cb_ball'],
-  W: ['w_winger', 'w_support', 'w_inside', 'w_back'],
-  CM: ['cm_organizer', 'cm_destroyer', 'cm_box2box'],
-  ST: ['st_finisher', 'st_target', 'st_runner', 'ss_shadow'],
+  W: ['w_winger', 'w_support', 'w_inside', 'w_back', 'w_cover_back', 'w_wingback'],
+  CM: ['cm_organizer', 'cm_destroyer', 'cm_box2box', 'cm_regista', 'cm_mezzala'],
+  ST: ['st_finisher', 'st_target', 'st_runner', 'ss_shadow', 'st_pressing'],
 }
 
 /** 实况 13 个球场位置各自对应的合法职责列表（第一项为该位置默认推荐职责）。 */
 export const ROLES_BY_PITCH_POSITION: Record<PitchPosition, RoleId[]> = {
   GK: ['gk_line', 'gk_sweeper'],
   CB: ['cb_stopper', 'cb_cover', 'cb_ball'],
-  LB: ['w_back', 'w_support'],
-  RB: ['w_back', 'w_support'],
-  DMF: ['cm_destroyer', 'cm_organizer', 'cm_box2box'],
-  CMF: ['cm_organizer', 'cm_box2box', 'cm_destroyer'],
-  AMF: ['cm_organizer', 'cm_box2box', 'ss_shadow'],
-  LMF: ['w_support', 'w_winger', 'w_inside', 'w_back'],
-  RMF: ['w_support', 'w_winger', 'w_inside', 'w_back'],
+  LB: ['w_back', 'w_cover_back', 'w_wingback', 'w_support'],
+  RB: ['w_back', 'w_cover_back', 'w_wingback', 'w_support'],
+  DMF: ['cm_destroyer', 'cm_regista', 'cm_organizer', 'cm_box2box'],
+  CMF: ['cm_organizer', 'cm_box2box', 'cm_mezzala', 'cm_regista', 'cm_destroyer'],
+  AMF: ['cm_organizer', 'cm_mezzala', 'cm_box2box', 'ss_shadow'],
+  LMF: ['w_support', 'w_winger', 'w_inside', 'w_wingback', 'w_back'],
+  RMF: ['w_support', 'w_winger', 'w_inside', 'w_wingback', 'w_back'],
   LWF: ['w_winger', 'w_inside', 'w_support'],
   RWF: ['w_winger', 'w_inside', 'w_support'],
-  SS: ['ss_shadow', 'st_runner', 'st_finisher', 'cm_organizer'],
-  CF: ['st_finisher', 'st_target', 'st_runner', 'ss_shadow'],
+  SS: ['ss_shadow', 'st_runner', 'st_finisher', 'st_pressing', 'cm_organizer'],
+  CF: ['st_finisher', 'st_target', 'st_runner', 'st_pressing', 'ss_shadow'],
 }
 
 export function rolesForPitchPosition(position: PitchPosition): RoleId[] {
@@ -263,8 +323,8 @@ export const WING_BACK_DEPTH = 0.45
 export function rolesForSlot(slot: { position: Position; x: number }, pitchPosition?: PitchPosition): RoleId[] {
   if (pitchPosition) return ROLES_BY_PITCH_POSITION[pitchPosition]
   if (slot.position !== 'W') return ROLES_BY_POSITION[slot.position]
-  if (slot.x < FULL_BACK_DEPTH) return ['w_back', 'w_support']
-  if (slot.x < WING_BACK_DEPTH) return ['w_support', 'w_back', 'w_winger']
+  if (slot.x < FULL_BACK_DEPTH) return ['w_back', 'w_cover_back', 'w_wingback', 'w_support']
+  if (slot.x < WING_BACK_DEPTH) return ['w_support', 'w_wingback', 'w_back', 'w_winger']
   return ['w_winger', 'w_support', 'w_inside']
 }
 

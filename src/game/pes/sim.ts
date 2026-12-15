@@ -2436,6 +2436,9 @@ export class PesMatch {
     // 出球中卫：对角长传转移到弱侧。
     const longSwitch = this.pref(p, 'longSwitch')
     if (longSwitch !== 0 && d > 24 * K && Math.abs(aim.y - p.pos.y) > 16 * K) s += 0.16 * longSwitch * clamp01(lane / 2.5)
+    // 节拍器：中后场大范围转移调度。
+    const tempoSwitch = this.pref(p, 'tempoSwitch')
+    if (tempoSwitch !== 0 && d > 20 * K && Math.abs(aim.y - p.pos.y) > 14 * K) s += 0.15 * tempoSwitch * clamp01(lane / 2.5)
     // 组织中场：致命直塞，找防线身后或正在前插的队友。
     const killer = this.pref(p, 'killerPass')
     if (killer !== 0 && fwd > 4 * K) {
@@ -2834,6 +2837,19 @@ export class PesMatch {
     if (trackBack !== 0 && (p.pos.x - b.x) * t.dir > 0) {
       p.urgency = trackBack > 0 ? Math.max(p.urgency, 0.58 + 0.12 * trackBack) : p.urgency * (1 + 0.3 * trackBack)
     }
+    // 内收边卫：本方中卫前顶或球入本方半场时主动提速内收补中，不在边线发呆。
+    const backlineCover = this.pref(p, 'backlineCover')
+    if (backlineCover > 0 && p.line <= 0.35) {
+      const lineX = clamp(K * (-30 + t.tactics.line * 26) + (b.x * t.dir + P.HL) * 0.16, -40 * K, -5 * K)
+      if (b.x * t.dir < 0 || this.hasSteppedUpCentralDefender(t, p, lineX)) {
+        p.urgency = Math.max(p.urgency, 0.68 + 0.08 * backlineCover)
+      }
+    }
+    // 逼抢前锋：无球态提高反抢与回撤协防积极性。
+    const pressForward = this.pref(p, 'pressForward')
+    if (pressForward > 0) {
+      p.urgency = Math.max(p.urgency, 0.56 + 0.08 * pressForward)
+    }
     p.mode = 'idle'
   }
 
@@ -2903,7 +2919,7 @@ export class PesMatch {
     const t = this.teams[p.ti]
     const b = this.ball
     const bxt = b.x * t.dir
-    const overlap = this.pref(p, 'overlap')
+    const overlap = Math.max(this.pref(p, 'overlap'), this.pref(p, 'highOverlap') * 1.25)
     if (overlap > 0 && p.line < 0.45) {
       const homeY = this.homeWorld(p).y
       const sameFlank = Math.sign(b.y) === Math.sign(homeY) && Math.abs(b.y) > 6 * K
@@ -2961,7 +2977,24 @@ export class PesMatch {
     if (screen > 0 && Math.abs(ip.y - p.pos.y) > 10 * K) f += 0.2 * screen
     const sweep = this.pref(p, 'sweepCover')
     if (sweep > 0) f += 0.2 * sweep
+    const backlineCover = this.pref(p, 'backlineCover')
+    if (backlineCover > 0) f += 0.18 * backlineCover
+    const pressForward = this.pref(p, 'pressForward')
+    if (pressForward > 0) f -= 0.20 * pressForward
     return clamp(f, 0.55, 1.5)
+  }
+
+  /** 本方中路后卫（中卫）是否正在上抢或明显前顶离开防线，需要边后卫内收补中。 */
+  private hasSteppedUpCentralDefender(t: PesTeam, self: PesPlayer, lineX: number): boolean {
+    const K = this.spec.K
+    const dir = t.dir
+    for (let i = 0; i < t.players.length; i++) {
+      const q = t.players[i]
+      if (q === self || q.slot === 0 || q.stun > 0) continue
+      if (q.line > 0.35 || Math.abs(q.hn.y - 0.5) >= 0.24) continue
+      if (q.pid === t.presser || q.pid === t.presser2 || q.pos.x * dir > lineX + 2.5 * K) return true
+    }
+    return false
   }
 
   private decideLoose(p: PesPlayer): void {
@@ -3048,6 +3081,17 @@ export class PesMatch {
       // 拖后补位：对手在其半场组织时比防线深一个身位，清理过顶长传；球进入本方半场后回到防线，不破坏越位线。
       const sweep = this.pref(p, 'sweepCover')
       if (sweep !== 0 && p.line <= 0.35 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
+      // 内收边卫：无球时主动收窄肋部；当本方中卫前顶上抢时大幅内收并拖后保护中路空当。
+      const backlineCover = this.pref(p, 'backlineCover')
+      if (backlineCover > 0 && p.line <= 0.35) {
+        ly *= 1 - 0.28 * backlineCover
+        if (this.hasSteppedUpCentralDefender(t, p, lineX)) {
+          ly = lerp(ly, clamp(byt * 0.35, -8 * K, 8 * K), clamp01(0.45 + 0.22 * backlineCover))
+          lx -= K * (2.2 + 1.4 * backlineCover)
+        }
+      }
+      const tempoSwitch = this.pref(p, 'tempoSwitch')
+      if (tempoSwitch > 0) ly *= 1 - 0.2 * tempoSwitch
       lx = Math.max(lx, -P.HL + 6 * K)
     } else {
       const runPref = this.pref(p, 'forwardRun')
@@ -3077,6 +3121,23 @@ export class PesMatch {
     const side = Math.sign(ly0 || ly) || 1
     const sweep = this.pref(p, 'sweepCover')
     if (sweep > 0) lx -= K * 4 * sweep
+    const backlineCover = this.pref(p, 'backlineCover')
+    if (backlineCover > 0) {
+      lx -= K * 3 * backlineCover
+      ly *= 1 - 0.32 * backlineCover
+    }
+    const highOverlap = this.pref(p, 'highOverlap')
+    if (highOverlap > 0) {
+      lx += K * 4.5 * highOverlap
+      ly += side * K * 3.5 * highOverlap
+    }
+    const tempoSwitch = this.pref(p, 'tempoSwitch')
+    if (tempoSwitch > 0) lx -= K * 3 * tempoSwitch
+    const halfSpace = this.pref(p, 'halfSpace')
+    if (halfSpace > 0) {
+      ly = lerp(ly, side * 0.24 * P.W, 0.48 * halfSpace)
+      lx += K * 3.5 * halfSpace
+    }
     const hug = this.pref(p, 'hugLine')
     if (hug !== 0) ly += side * K * 5 * hug
     const tuck = this.pref(p, 'tuckIn')
