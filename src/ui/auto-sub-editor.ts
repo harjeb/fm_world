@@ -387,7 +387,7 @@ export function renderAutoSubEditor(options: {
       </div>
     </div>
     <div class="auto-sub-section-bar">
-      <span class="muted small">精细规则：按「受伤 → 定时 → 条件规则 → 全局体力」优先级依次检查（共用 ${MAX_SUBS} 次换人名额）</span>
+      <span class="muted small">精细规则：按「受伤 → 定时 → 条件规则 → 全局体力」优先级依次检查（共用 ${MAX_SUBS} 次换人名额；已设专属条件规则的球员/槽位/位置不再被全局体力规则提前截胡）</span>
       <div class="btn-row compact">
         <button type="button" class="btn small" data-action="auto-sub-cond-add" data-as-scope="${scope}" ${disabled || condRules.length >= MAX_SUBS ? 'disabled' : ''}>${icon('plus', 13)}条件换人</button>
         <button type="button" class="btn small" data-action="auto-sub-add" data-as-scope="${scope}" ${disabled || plan.timed.length >= MAX_SUBS ? 'disabled' : ''}>${icon('plus', 13)}定时换人</button>

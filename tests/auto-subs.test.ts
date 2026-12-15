@@ -563,4 +563,54 @@ describe('比赛管理', () => {
       expect(pes.getTeam('home').players.some((p) => p.id === subbed.id && p.onPitch)).toBe(true)
     }
   })
+
+  it('已配置专属条件规则的球员/槽位/位置不再被全局体力规则提前截胡，未配置规则的其他球员仍走全局兜底', () => {
+    const { engine: e } = engine()
+    const team = e.getTeam('home')
+    for (const p of team.players) p.stamina = p.maxStamina * 0.95
+    for (const b of team.bench) {
+      b.stamina = b.maxStamina
+      b.positions.CM = 90
+      b.positions.ST = 90
+    }
+    const cms = team.players.filter((p) => p.position === 'CM')
+    const guardedCm = cms[0]
+    const otherCm = cms[1] ?? team.players.find((p) => p.position === 'ST')!
+    const designatedSub = team.bench[2]
+
+    // 全局：45' 后体力 < 50% 换人；专属条件：guardedCm 55' 后体力 < 45% 才换上 designatedSub
+    team.autoSubs = {
+      timed: [],
+      staminaBelow: 50,
+      staminaMinMinute: 45,
+      staminaPositions: ['CB', 'W', 'CM', 'ST'],
+      conditionRules: [
+        { targetKind: 'player', targetValue: guardedCm.sourceId, staminaBelow: 45, minMinute: 55, scoreState: 'any', inId: designatedSub.sourceId },
+      ],
+      onInjury: false,
+    }
+
+    // 50 分钟时两人体力均掉到 47%：未配专属规则的 otherCm 被全局换下，guardedCm 不得被全局提前截胡
+    guardedCm.stamina = guardedCm.maxStamina * 0.47
+    otherCm.stamina = otherCm.maxStamina * 0.47
+    e.state.half = 2
+    e.state.clock = (e.state.durationSeconds * 50) / 90
+    e.step()
+    expect(team.subsUsed).toBe(1)
+    expect(team.players.some((p) => p.id === otherCm.id && p.onPitch)).toBe(false)
+    expect(team.players.some((p) => p.id === guardedCm.id && p.onPitch)).toBe(true)
+
+    // 60 分钟时 guardedCm 体力仍是 47%（未低于 45%）：依然不得被全局 50% 截胡
+    e.state.clock = (e.state.durationSeconds * 60) / 90
+    e.step()
+    expect(team.subsUsed).toBe(1)
+    expect(team.players.some((p) => p.id === guardedCm.id && p.onPitch)).toBe(true)
+
+    // 60 分钟后 guardedCm 体力低于 45%：按专属条件规则精准换上 designatedSub
+    guardedCm.stamina = guardedCm.maxStamina * 0.43
+    e.step()
+    expect(team.subsUsed).toBe(2)
+    expect(team.players.some((p) => p.id === guardedCm.id && p.onPitch)).toBe(false)
+    expect(team.players.some((p) => p.sourceId === designatedSub.sourceId && p.onPitch)).toBe(true)
+  })
 })

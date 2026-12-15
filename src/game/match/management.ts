@@ -537,11 +537,19 @@ export function executeTeamAutoSubs(options: {
     }
   }
 
-  // 4. 全局体力阈值换人（支持生效位置筛选与最早分钟限制）
+  // 4. 全局体力阈值换人（支持生效位置筛选与最早分钟限制；已被专属条件规则覆盖的球员/槽位/位置不再被全局规则提前截胡）
   if (plan.staminaBelow !== null && displayMinute >= (plan.staminaMinMinute ?? 0)) {
     const allowedPositions = plan.staminaPositions !== undefined ? new Set(plan.staminaPositions) : null
+    const specificRules = (plan.conditionRules ?? []).filter((r) => r.targetKind !== 'any')
     for (const out of team.players
-      .filter((p) => p.onPitch && !p.subbedOn && (!allowedPositions || allowedPositions.has(p.position)) && (p.stamina / Math.max(1, p.maxStamina)) * 100 < plan.staminaBelow!)
+      .filter(
+        (p) =>
+          p.onPitch
+          && !p.subbedOn
+          && (!allowedPositions || allowedPositions.has(p.position))
+          && !specificRules.some((rule) => matchesConditionTarget(p, rule))
+          && (p.stamina / Math.max(1, p.maxStamina)) * 100 < plan.staminaBelow!,
+      )
       .sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)) {
       if (team.subsUsed >= MAX_SUBS) break
       const incoming = pickBestBench(availableBench(), out, plan.staminaBelow!, preferBy)
