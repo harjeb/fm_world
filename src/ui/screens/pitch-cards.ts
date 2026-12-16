@@ -11,6 +11,7 @@ import {
   COLLECTIBLE_PITCH_CARDS,
   computeShotPower,
   currentPitchCardTier,
+  defenderGuardValue,
   effectiveCardCost,
   goalLineDefense,
   isPitchCardBookUnlocked,
@@ -30,6 +31,7 @@ import {
   PITCH_CARDS_MAX_BOARD_PLAYERS,
   PITCH_CARDS_MAX_ZONE_PLAYERS,
   PITCH_CARDS_MIN_SEASON,
+  PITCH_CARDS_PER_PACK,
   PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT,
   PITCH_CARDS_REWARD_BOOKS,
   PITCH_CARDS_TIERS,
@@ -68,6 +70,7 @@ export const pitchCardsUi: {
   subPendingZone: PitchCardZone | null
   deckFilter: 'all' | PitchCardType
   rarityFilter: 'all' | PitchCardRarity
+  ownedOnly: boolean
   deckDraft: PitchCardId[] | null
   deckNameDraft: string | null
   coachStyleDraft: PitchCardCoachStyle | null
@@ -78,6 +81,7 @@ export const pitchCardsUi: {
   subPendingZone: null,
   deckFilter: 'all',
   rarityFilter: 'all',
+  ownedOnly: false,
   deckDraft: null,
   deckNameDraft: null,
   coachStyleDraft: null,
@@ -126,7 +130,8 @@ function renderRarityBadge(rarity: PitchCardRarity): string {
 function renderCardStatsLine(c: PitchCardDef): string {
   if (c.type !== 'player') return ''
   if (c.pos === 'GK') return ` · 扑救 ${c.save}`
-  const guard = c.pos === 'DEF' ? (c.tags?.includes('guard_2') ? ' · 协防+2' : ' · 协防+1') : ''
+  const gv = defenderGuardValue(c)
+  const guard = gv > 0 ? ` · 协防+${gv}` : ''
   return ` · 战力 ${c.power} · 体能 ${c.stamina}${guard}`
 }
 
@@ -247,7 +252,8 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
           { length: bp.maxStamina },
           (_, i) => `<span class="pc-stam-dot ${i < bp.stamina ? '' : 'is-empty'}"></span>`,
         ).join('')
-        const guardText = d.pos === 'DEF' ? (d.tags?.includes('guard_2') ? ' · 协防+2' : ' · 协防+1') : ''
+        const gv = defenderGuardValue(d)
+        const guardText = gv > 0 ? ` · 协防+${gv}` : ''
         return `<div class="pc-unit rarity-${d.rarity} ${side === 1 ? 'is-opp' : ''} ${canSub ? 'is-sub-target' : ''}" ${
           canSub ? `data-action="pc-sub-victim" data-zone="${z}" data-uid="${bp.uid}"` : ''
         }>
@@ -455,7 +461,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
         <p class="hint" style="margin-bottom:12px">
           当前出战卡组：<b>${esc(ladder.deckName)}</b>（${COACH_STYLE_LABELS[ladder.coachStyle]} · ${ladder.deck.length}/${PITCH_CARDS_DECK_SIZE} 张）。<br/>
           极简规则：三区比<b>战力</b>推进抢断，攻入敌方后场起脚破门（射门威力 &gt; 门线防线即进球），<b>先入 ${PITCH_CARDS_WIN_GOALS} 球直接获胜</b>！<br/>
-          每包 <b>1 张卡</b>（<b>白 70% / 蓝 25% / 紫 5%</b>），紫卡纯数值与特效碾压，白/蓝/紫同名上限均为 2 张，零氪金靠对战与每日领包集齐王牌！
+          每包 <b>${PITCH_CARDS_PER_PACK} 张卡</b>（单张 <b>白 70% / 蓝 25% / 紫 5%</b>），首批 <b>${stats.totalUnique} 张</b>卡池（紫卡纯数值与特效碾压，白/蓝/紫同名上限均为 2 张），零氪金靠对战与每日领包集齐王牌！
         </p>
         <div class="btn-row" style="align-items:center;flex-wrap:wrap">
           ${
@@ -498,11 +504,14 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
     const rareHit = pulls.filter((p) => p.rarity === 'rare').length
     const commonHit = pulls.filter((p) => p.rarity === 'common').length
     const dustSum = pulls.reduce((s, p) => s + p.dustGained, 0)
+    const sortedPulls = [...pulls].sort(
+      (a, b) => RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity] || Number(b.isNew) - Number(a.isNew),
+    )
     pullsHtml = panel(
       `最近开包战果（共 ${pulls.length} 张 · 紫 ${epicHit} / 蓝 ${rareHit} / 白 ${commonHit}${dustSum > 0 ? ` · 溢出 +${dustSum} 牌尘` : ''}）`,
       `<div class="pad">
         <div class="pc-pulls-grid">
-          ${pulls
+          ${sortedPulls
             .map((p) => {
               const def = PITCH_CARDS[p.cardId]
               const badge = p.isNew
@@ -534,7 +543,7 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
     pullsHtml = panel(
       '开包展示区',
       `<div class="pad">
-        <p class="hint">点击上方「单抽」或「十连抽」拆开绿茵卡包！新抽到的蓝卡与紫卡会自动进入收藏，前往「卡组构筑」即可替换掉初始白卡。</p>
+        <p class="hint">点击上方「单抽（${PITCH_CARDS_PER_PACK} 张）」或「十连抽（${10 * PITCH_CARDS_PER_PACK} 张）」拆开绿茵卡包！新抽到的蓝卡与紫卡会自动进入收藏，前往「卡组构筑」即可替换掉初始白卡。</p>
       </div>`,
       { flush: true },
     )
@@ -545,13 +554,13 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
       <div class="pc-pack-banner">
         <div style="display:flex;flex-direction:column;gap:8px">
           <div class="pc-chips">
-            <b style="font-size:15px">🃏 绿茵标准卡包（每包 1 张）</b>
+            <b style="font-size:15px">🃏 绿茵标准卡包（每包 ${PITCH_CARDS_PER_PACK} 张）</b>
             <span class="pc-chip">剩余卡包 <b>${ladder.packs}</b> 包</span>
             <span class="pc-chip">累计已拆 <b>${ladder.packsOpened}</b> 包</span>
             <span class="pc-chip">牌尘 <b>${ladder.dust}</b></span>
           </div>
           <div class="pc-pack-rates">
-            <span>单包公示概率：</span>
+            <span>单张公示概率：</span>
             <span class="pc-rarity-badge rarity-epic">紫卡 ${epicPct}%</span>
             <span class="pc-rarity-badge rarity-rare">蓝卡 ${rarePct}%</span>
             <span class="pc-rarity-badge rarity-common">白卡 ${commonPct}%</span>
@@ -563,15 +572,15 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
             ${dailyReady ? `领取今日免费 ${PITCH_CARDS_DAILY_FREE_PACKS} 包` : `今日免费 ${PITCH_CARDS_DAILY_FREE_PACKS} 包已领`}
           </button>
           <button class="btn ${ladder.packs >= 1 ? 'primary' : ''}" data-action="pc-open-pack" data-count="1" ${ladder.packs < 1 ? 'disabled' : ''}>
-            单抽（开 1 包）
+            单抽（1 包 · ${PITCH_CARDS_PER_PACK} 张）
           </button>
           ${
             ladder.packs >= 2 && ladder.packs < 10
-              ? `<button class="btn primary" data-action="pc-open-pack" data-count="${openAllCount}">连开 ${openAllCount} 包</button>`
+              ? `<button class="btn primary" data-action="pc-open-pack" data-count="${openAllCount}">连开 ${openAllCount} 包（${openAllCount * PITCH_CARDS_PER_PACK} 张）</button>`
               : ''
           }
           <button class="btn ${ladder.packs >= 10 ? 'primary' : ''}" data-action="pc-open-pack" data-count="10" ${ladder.packs < 10 ? 'disabled' : ''}>
-            十连抽（开 10 包）
+            十连抽（10 包 · ${10 * PITCH_CARDS_PER_PACK} 张）
           </button>
         </div>
       </div>
@@ -582,9 +591,9 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
         '零氪集卡与牌尘合成规则',
         `<div class="pad">
           <ul style="margin:0;padding-left:18px;display:grid;gap:6px;font-size:12px;line-height:1.5">
-            <li><b>卡包完全免费获取（绝不消耗俱乐部金币）</b>：入场赠送 <b>10 包</b>；每日免费领 <b>${PITCH_CARDS_DAILY_FREE_PACKS} 包</b>（北京时间 00:00 刷新）；正式天梯每场 <b>胜 +2 包 / 完赛负 +1 包</b>，段位晋升再赠 <b>3–12 包</b>；练习桌每日胜场前 <b>${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT} 场</b>各送 1 包（今日 ${practicePacksToday}/${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT}）。</li>
-            <li><b>白 / 蓝 / 紫 三档纯强度阶梯</b>：白卡战力 2–3 / 门将扑救 3；蓝卡战力 3–4 / 门将扑救 4；<b>紫卡战力 6–7 / 门将扑救 6（无任何负面副作用）</b>；白/蓝/紫同名上限均为 <b>2 张</b>。</li>
-            <li><b>溢出自动转牌尘 & 定向合成</b>：超过携带上限的重复卡自动转为牌尘（白 <b>+${PITCH_CARD_DUST_REFUND.common}</b> / 蓝 <b>+${PITCH_CARD_DUST_REFUND.rare}</b> / 紫 <b>+${PITCH_CARD_DUST_REFUND.epic}</b>），可在「卡组构筑」页定向合成任意未满卡（白 <b>${PITCH_CARD_DUST_CRAFT_COST.common}</b> / 蓝 <b>${PITCH_CARD_DUST_CRAFT_COST.rare}</b> / 紫 <b>${PITCH_CARD_DUST_CRAFT_COST.epic}</b> 牌尘）。</li>
+            <li><b>卡包完全免费获取（绝不消耗俱乐部金币）</b>：每包开出 <b>${PITCH_CARDS_PER_PACK} 张卡</b>（每张独立按 紫 ${epicPct}% / 蓝 ${rarePct}% / 白 ${commonPct}% 抽取）；入场赠送 <b>10 包</b>；每日免费领 <b>${PITCH_CARDS_DAILY_FREE_PACKS} 包</b>（北京时间 00:00 刷新）；正式天梯每场 <b>胜 +2 包 / 完赛负 +1 包</b>，段位晋升再赠 <b>3–12 包</b>；练习桌每日胜场前 <b>${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT} 场</b>各送 1 包（今日 ${practicePacksToday}/${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT}）。</li>
+            <li><b>第一批 ${stats.totalUnique} 张卡池 · 三档纯强度阶梯</b>：白卡 ${stats.commonTotal} 张（战力 2–4 / 扑救 2–4）；蓝卡 ${stats.rareTotal} 张（战力 3–5 / 扑救 4–5）；<b>紫卡 ${stats.epicTotal} 张（战力 6–8 / 扑救 6，无任何负面副作用）</b>；白/蓝/紫同名上限均为 <b>2 张</b>。</li>
+            <li><b>溢出自动转牌尘 & 定向合成</b>：超过携带上限（2 张）的重复卡自动转为牌尘（白 <b>+${PITCH_CARD_DUST_REFUND.common}</b> / 蓝 <b>+${PITCH_CARD_DUST_REFUND.rare}</b> / 紫 <b>+${PITCH_CARD_DUST_REFUND.epic}</b>），可在「卡组构筑」页定向合成任意未满卡（白 <b>${PITCH_CARD_DUST_CRAFT_COST.common}</b> / 蓝 <b>${PITCH_CARD_DUST_CRAFT_COST.rare}</b> / 紫 <b>${PITCH_CARD_DUST_CRAFT_COST.epic}</b> 牌尘）。</li>
           </ul>
         </div>`,
         { flush: true },
@@ -603,7 +612,8 @@ function renderDeckBuilder(ladder: PitchCardLadderState): string {
   const filtered = COLLECTIBLE_PITCH_CARDS.filter(
     (c) =>
       (pitchCardsUi.deckFilter === 'all' || c.type === pitchCardsUi.deckFilter) &&
-      (pitchCardsUi.rarityFilter === 'all' || c.rarity === pitchCardsUi.rarityFilter),
+      (pitchCardsUi.rarityFilter === 'all' || c.rarity === pitchCardsUi.rarityFilter) &&
+      (!pitchCardsUi.ownedOnly || (ladder.collection[c.id] ?? 0) > 0),
   ).sort((a, b) => {
     const rd = RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity]
     if (rd !== 0) return rd
@@ -637,15 +647,20 @@ function renderDeckBuilder(ladder: PitchCardLadderState): string {
         <button class="btn primary" data-action="pc-save-deck" ${draft.cards.length !== PITCH_CARDS_DECK_SIZE ? 'disabled' : ''}>保存卡组并同步天梯快照</button>
       </div>
       <div class="pc-chips" style="margin-bottom:10px;justify-content:space-between">
-        <div class="seg">
-          ${(['all', 'player', 'action', 'shout'] as const)
-            .map(
-              (f) =>
-                `<button class="${pitchCardsUi.deckFilter === f ? 'active' : ''}" data-action="pc-deck-filter" data-filter="${f}">${
-                  f === 'all' ? '全类型' : f === 'player' ? '球员' : f === 'action' ? '动作' : '喊话'
-                }</button>`,
-            )
-            .join('')}
+        <div class="pc-chips">
+          <div class="seg">
+            ${(['all', 'player', 'action', 'shout'] as const)
+              .map(
+                (f) =>
+                  `<button class="${pitchCardsUi.deckFilter === f ? 'active' : ''}" data-action="pc-deck-filter" data-filter="${f}">${
+                    f === 'all' ? '全类型' : f === 'player' ? '球员' : f === 'action' ? '动作' : '喊话'
+                  }</button>`,
+              )
+              .join('')}
+          </div>
+          <button class="btn small ${pitchCardsUi.ownedOnly ? 'primary' : ''}" data-action="pc-toggle-owned-only">
+            ${pitchCardsUi.ownedOnly ? `✓ 仅看已拥有 (${filtered.length})` : `显示全部 (${filtered.length}/${stats.totalUnique})`}
+          </button>
         </div>
         <div class="seg">
           ${(['all', 'epic', 'rare', 'common'] as const)
@@ -875,11 +890,15 @@ export async function handlePitchCardsUiAction(
     if (r) pitchCardsUi.rarityFilter = r
     return true
   }
+  if (action === 'pc-toggle-owned-only') {
+    pitchCardsUi.ownedOnly = !pitchCardsUi.ownedOnly
+    return true
+  }
   if (action === 'pc-claim-daily-packs') {
     try {
       const res = await dispatchPitchCardsAction({ action: 'pitch_cards_claim_daily_packs' }, commitOffline)
       ui.notice = res.ok
-        ? `成功领取今日免费 ${PITCH_CARDS_DAILY_FREE_PACKS} 包绿茵卡包！`
+        ? `成功领取今日免费 ${PITCH_CARDS_DAILY_FREE_PACKS} 包绿茵卡包（共 ${PITCH_CARDS_DAILY_FREE_PACKS * PITCH_CARDS_PER_PACK} 张）！`
         : (res.error ?? '领取失败')
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '领取失败'
@@ -900,7 +919,7 @@ export async function handlePitchCardsUiAction(
         const rares = pulls.filter((p) => p.rarity === 'rare').length
         const commons = pulls.filter((p) => p.rarity === 'common').length
         const dust = pulls.reduce((s, p) => s + p.dustGained, 0)
-        ui.notice = `开启 ${pulls.length} 包：紫卡 ${epics} / 蓝卡 ${rares} / 白卡 ${commons}${dust > 0 ? `（溢出 +${dust} 牌尘）` : ''}`
+        ui.notice = `开启 ${count} 包（共 ${pulls.length} 张）：紫卡 ${epics} / 蓝卡 ${rares} / 白卡 ${commons}${dust > 0 ? `（溢出 +${dust} 牌尘）` : ''}`
       }
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '开包失败'

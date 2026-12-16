@@ -66,6 +66,51 @@ export function effectiveCardCost(card: PitchCardDef): number {
   return card.cost
 }
 
+export function defenderGuardValue(def: PitchCardDef): number {
+  if (def.pos !== 'DEF') return 0
+  if (def.tags?.includes('guard_3')) return 3
+  if (def.tags?.includes('guard_2')) return 2
+  return 1
+}
+
+function zoneAuraValue(def: PitchCardDef): number {
+  if (def.tags?.includes('zone_aura_2')) return 2
+  if (def.tags?.includes('zone_aura_1')) return 1
+  return 0
+}
+
+function rushValue(def: PitchCardDef): number {
+  if (def.tags?.includes('rush_3')) return 3
+  if (def.tags?.includes('rush_2')) return 2
+  if (def.tags?.includes('rush_1')) return 1
+  return 0
+}
+
+function stealValue(def: PitchCardDef): number {
+  if (def.tags?.includes('steal_2')) return 2
+  if (def.tags?.includes('steal_1')) return 1
+  return 0
+}
+
+function actionShotValue(def: PitchCardDef): number {
+  if (def.tags?.includes('action_shot_3')) return 3
+  if (def.tags?.includes('action_shot_2')) return 2
+  if (def.tags?.includes('action_shot_1')) return 1
+  return 0
+}
+
+function soloShotValue(def: PitchCardDef): number {
+  if (def.tags?.includes('solo_shot_2')) return 2
+  if (def.tags?.includes('solo_shot_1')) return 1
+  return 0
+}
+
+function longshotValue(def: PitchCardDef): number {
+  if (def.tags?.includes('longshot_2')) return 2
+  if (def.tags?.includes('longshot_1')) return 1
+  return 0
+}
+
 export function zonePower(
   match: PitchCardMatchState,
   ps: PitchCardSideState,
@@ -81,9 +126,9 @@ export function zonePower(
   for (const bp of list) {
     const def = PITCH_CARDS[bp.cardId]
     total += def.power ?? 0
-    if (def.tags?.includes('zone_aura_1')) aura += 2
-    if (mode === 'attack' && def.tags?.includes('rush_2') && bp.enteredTurn === match.round) rush += 2
-    if (mode === 'steal' && def.tags?.includes('steal_1')) stealBonus = Math.max(stealBonus, 1)
+    aura += zoneAuraValue(def)
+    if (mode === 'attack' && bp.enteredTurn === match.round) rush += rushValue(def)
+    if (mode === 'steal') stealBonus = Math.max(stealBonus, stealValue(def))
   }
   if (mode === 'attack') return total + aura + rush + ps.turnPowerBonus
   if (mode === 'steal') return total + aura + stealBonus + ps.turnPowerBonus
@@ -101,10 +146,7 @@ export function goalLineDefense(
   if (!opts?.ignoreBlockers) {
     const bz = ownBackZone(def.side)
     for (const bp of def.zones[bz]) {
-      const d = PITCH_CARDS[bp.cardId]
-      if (d.pos === 'DEF') {
-        total += d.tags?.includes('guard_2') ? 2 : 1
-      }
+      total += defenderGuardValue(PITCH_CARDS[bp.cardId])
     }
   }
   if (match.round > PITCH_CARDS_MAX_ROUNDS) {
@@ -121,13 +163,11 @@ export function computeShotPower(
   opts?: { longshot?: boolean },
 ): number {
   const shooterDef = PITCH_CARDS[shooter.cardId]
-  const zoneAura = att.zones[shotZone].reduce(
-    (sum, bp) => sum + (PITCH_CARDS[bp.cardId].tags?.includes('zone_aura_1') ? 2 : 0),
-    0,
-  )
+  const zoneAura = att.zones[shotZone].reduce((sum, bp) => sum + zoneAuraValue(PITCH_CARDS[bp.cardId]), 0)
   let power = (shooterDef.power ?? 1) + actionBonus + zoneAura + att.turnPowerBonus
-  if (actionBonus > 0 && shooterDef.tags?.includes('action_shot_2')) power += 3
-  if (opts?.longshot && shooterDef.tags?.includes('longshot_1')) power += 1
+  if (actionBonus > 0) power += actionShotValue(shooterDef)
+  else power += soloShotValue(shooterDef)
+  if (opts?.longshot) power += longshotValue(shooterDef)
   return power
 }
 
@@ -173,6 +213,14 @@ function drawCards(ps: PitchCardSideState, n: number): number {
     drawn++
   }
   return drawn
+}
+
+function healAllBoard(ps: PitchCardSideState, amount: number): void {
+  for (const z of [0, 1, 2] as PitchCardZone[]) {
+    for (const bp of ps.zones[z]) {
+      bp.stamina = Math.min(bp.maxStamina, bp.stamina + amount)
+    }
+  }
 }
 
 function spendStamina(
@@ -439,9 +487,14 @@ function resolveShot(
       'play',
       `🧤 神扑没收！${sideLabel(def.side)}防线（${gDef}）挡住【${shooterDef.name}】（威力 ${power}），夺回球权`,
     )
-    if (PITCH_CARDS[def.gkId].tags?.includes('counter_draw')) {
+    const gkDef = PITCH_CARDS[def.gkId]
+    if (gkDef.tags?.includes('counter_draw')) {
       drawCards(def, 1)
-      pushLog(match, def.side, 'play', `${sideLabel(def.side)}【出击门将】反击手抛球抽 1 张牌`)
+      pushLog(match, def.side, 'play', `${sideLabel(def.side)}【${gkDef.name}】反击手抛球抽 1 张牌`)
+    }
+    if (gkDef.tags?.includes('counter_heal')) {
+      healAllBoard(def, 1)
+      pushLog(match, def.side, 'play', `${sideLabel(def.side)}【${gkDef.name}】振奋防线，己方全员恢复 1 点体能`)
     }
   }
 }
@@ -556,6 +609,10 @@ export function applyPitchCardMove(
       if (ps.gkId !== 'gk_base') ps.discard.push(ps.gkId)
       ps.gkId = card.id
       pushLog(match, side, 'play', `${sideLabel(side)}换上门将【${card.name}】（扑救 ${card.save}）`)
+      if (card.tags?.includes('enter_heal')) {
+        healAllBoard(ps, 1)
+        pushLog(match, side, 'play', `${sideLabel(side)}【${card.name}】指挥防线，己方全员恢复 1 点体能`)
+      }
       return { ok: true }
     }
     const z = move.zone
@@ -598,120 +655,117 @@ export function applyPitchCardMove(
       drawCards(ps, 1)
       pushLog(match, side, 'play', `${sideLabel(side)}【${card.name}】入场抽 1 张牌`)
     }
+    if (card.tags?.includes('enter_heal')) {
+      healAllBoard(ps, 1)
+      pushLog(match, side, 'play', `${sideLabel(side)}【${card.name}】入场令己方全员恢复 1 点体能`)
+    }
+    if (card.tags?.includes('enter_boost_2')) {
+      ps.turnPowerBonus += 2
+      pushLog(match, side, 'play', `${sideLabel(side)}【${card.name}】入场激励：本回合全队战力与射门 +2`)
+    } else if (card.tags?.includes('enter_boost_1')) {
+      ps.turnPowerBonus += 1
+      pushLog(match, side, 'play', `${sideLabel(side)}【${card.name}】入场激励：本回合全队战力与射门 +1`)
+    }
     return { ok: true }
   }
 
-  // 2. 教练喊话
-  if (card.type === 'shout') {
+  // 2. 教练喊话（数据驱动）
+  if (card.type === 'shout' && card.shoutEffect) {
+    const eff = card.shoutEffect
     ps.ap -= cost
     ps.hand.splice(idx, 1)
     ps.discard.push(card.id)
-    if (card.id === 'sh_encourage') {
-      ps.turnPowerBonus += 1
-      drawCards(ps, 1)
-      pushLog(match, side, 'shout', `${sideLabel(side)}喊话【场边鼓励】：本回合全队战力与射门 +1，抽 1 牌`)
-    } else if (card.id === 'sh_rest') {
-      for (const z of [0, 1, 2] as PitchCardZone[]) {
-        for (const bp of ps.zones[z]) {
-          bp.stamina = Math.min(bp.maxStamina, bp.stamina + 1)
+    const notes: string[] = []
+    if (eff.powerBonus) {
+      ps.turnPowerBonus += eff.powerBonus
+      notes.push(`全队战力与射门 +${eff.powerBonus}`)
+    }
+    if (eff.heal) {
+      healAllBoard(ps, eff.heal)
+      notes.push(`全员回 ${eff.heal} 体能`)
+    }
+    if (eff.draw) {
+      drawCards(ps, eff.draw)
+      notes.push(`抽 ${eff.draw} 牌`)
+    }
+    pushLog(match, side, 'shout', `${sideLabel(side)}发动喊话【${card.name}】：${notes.join('，')}`)
+    return { ok: true }
+  }
+
+  // 3. 赛场动作卡（数据驱动）
+  if (card.type === 'action' && card.actionEffect) {
+    const eff = card.actionEffect
+    if (eff.kind === 'advance') {
+      if (match.ballOwner !== side || match.ballZone === gZone || ps.zones[match.ballZone].length === 0) {
+        return { ok: false, error: `需在我方控球、有球员且未到敌方禁区时使用「${card.name}」` }
+      }
+      if (isT1NoShot(match, side) && nextZoneTowardGoal(side, match.ballZone) === gZone) {
+        return { ok: false, error: '先手第 1 回合暂禁攻入敌方禁区' }
+      }
+      ps.ap -= cost
+      ps.hand.splice(idx, 1)
+      ps.discard.push(card.id)
+      resolveAdvance(match, ps, opp, eff.bonus, false)
+      if (eff.draw) drawCards(ps, eff.draw)
+      return { ok: true }
+    }
+
+    if (eff.kind === 'steal') {
+      if (match.ballOwner === side || ps.zones[match.ballZone].length === 0) {
+        return { ok: false, error: `需在对手控球且当前球区有己方球员时使用「${card.name}」` }
+      }
+      ps.ap -= cost
+      ps.hand.splice(idx, 1)
+      ps.discard.push(card.id)
+      resolveSteal(match, ps, opp, eff.bonus)
+      if (eff.draw) drawCards(ps, eff.draw)
+      return { ok: true }
+    }
+
+    if (eff.kind === 'direct_pass') {
+      if (isT1NoShot(match, side)) return { ok: false, error: '先手第 1 回合暂禁直传攻入敌方禁区' }
+      const validZone =
+        eff.fromZone === 'mid'
+          ? match.ballZone === 1
+          : eff.fromZone === 'back'
+            ? match.ballZone === bZone
+            : match.ballZone !== gZone
+      if (match.ballOwner !== side || !validZone || ps.zones[match.ballZone].length === 0) {
+        return { ok: false, error: `当前球区不满足「${card.name}」的发动条件` }
+      }
+      ps.ap -= cost
+      ps.hand.splice(idx, 1)
+      ps.discard.push(card.id)
+      resolveAdvance(match, ps, opp, 0, true, gZone)
+      if (eff.heal) healAllBoard(ps, eff.heal)
+      if (eff.draw) drawCards(ps, eff.draw)
+      return { ok: true }
+    }
+
+    if (eff.kind === 'shot') {
+      if (isT1NoShot(match, side)) return { ok: false, error: '先手第 1 回合禁止射门' }
+      const shotZone: PitchCardZone = eff.fromMidfield ? 1 : gZone
+      if (match.ballOwner !== side || match.ballZone !== shotZone) {
+        return {
+          ok: false,
+          error: eff.fromMidfield ? `需在中场控球时才能发动「${card.name}」` : `需在敌方后场控球时才能发动「${card.name}」`,
         }
       }
-      drawCards(ps, 1)
-      pushLog(match, side, 'shout', `${sideLabel(side)}喊话【补水调整】：全队恢复 1 点体能并抽 1 牌`)
-    } else if (card.id === 'sh_fireup') {
-      ps.turnPowerBonus += 2
-      pushLog(match, side, 'shout', `${sideLabel(side)}喊话【点燃斗志】：本回合全队战力与射门 +2！`)
-    } else if (card.id === 'sh_berate') {
-      ps.turnPowerBonus += 3
-      drawCards(ps, 1)
-      pushLog(match, side, 'shout', `${sideLabel(side)}发动紫卡喊话【吹风机逆转】：全队战力与射门 +3 并抽 1 牌！`)
+      const shooter = pickBestShooter(ps, shotZone, eff.bonus, { longshot: Boolean(eff.fromMidfield) })
+      if (!shooter) return { ok: false, error: `${eff.fromMidfield ? '中场' : '敌方后场'}没有己方球员可起脚` }
+      ps.ap -= cost
+      ps.hand.splice(idx, 1)
+      ps.discard.push(card.id)
+      resolveShot(match, ps, opp, shooter, shotZone, eff.bonus, {
+        longshot: Boolean(eff.fromMidfield),
+        ignoreBlockers: Boolean(eff.ignoreBlockers),
+      })
+      if (eff.draw && !match.ended) {
+        drawCards(ps, eff.draw)
+        pushLog(match, side, 'play', `${sideLabel(side)}【${card.name}】顺势抽 ${eff.draw} 张牌`)
+      }
+      return { ok: true }
     }
-    return { ok: true }
-  }
-
-  // 3. 赛场动作卡
-  if (card.id === 'act_onetwo') {
-    if (match.ballOwner !== side || match.ballZone === gZone || ps.zones[match.ballZone].length === 0) {
-      return { ok: false, error: '需在我方控球、有球员且未到敌方禁区时使用二过一' }
-    }
-    if (isT1NoShot(match, side) && nextZoneTowardGoal(side, match.ballZone) === gZone) {
-      return { ok: false, error: '先手第 1 回合暂禁攻入敌方禁区' }
-    }
-    ps.ap -= cost
-    ps.hand.splice(idx, 1)
-    ps.discard.push(card.id)
-    resolveAdvance(match, ps, opp, 2, false)
-    return { ok: true }
-  }
-
-  if (card.id === 'act_tackle') {
-    if (match.ballOwner === side || ps.zones[match.ballZone].length === 0) {
-      return { ok: false, error: '需在对手控球且当前球区有己方球员时使用凶狠抢断' }
-    }
-    ps.ap -= cost
-    ps.hand.splice(idx, 1)
-    ps.discard.push(card.id)
-    resolveSteal(match, ps, opp, 2)
-    return { ok: true }
-  }
-
-  if (card.id === 'act_through') {
-    if (isT1NoShot(match, side)) return { ok: false, error: '先手第 1 回合暂禁直塞攻入敌方禁区' }
-    if (match.ballOwner !== side || match.ballZone !== 1 || ps.zones[1].length === 0) {
-      return { ok: false, error: '需在我方中场控球且中场有己方球员时使用手术刀直塞' }
-    }
-    ps.ap -= cost
-    ps.hand.splice(idx, 1)
-    ps.discard.push(card.id)
-    resolveAdvance(match, ps, opp, 0, true, gZone)
-    drawCards(ps, 1)
-    return { ok: true }
-  }
-
-  if (card.id === 'act_counter_long') {
-    if (isT1NoShot(match, side)) return { ok: false, error: '先手第 1 回合暂禁长传攻入敌方禁区' }
-    if (match.ballOwner !== side || match.ballZone !== bZone || ps.zones[bZone].length === 0) {
-      return { ok: false, error: '需在我方后场控球且后场有己方球员时使用防反长传' }
-    }
-    ps.ap -= cost
-    ps.hand.splice(idx, 1)
-    ps.discard.push(card.id)
-    resolveAdvance(match, ps, opp, 0, true, gZone)
-    drawCards(ps, 1)
-    return { ok: true }
-  }
-
-  if (card.id === 'act_lowshot' || card.id === 'act_cross' || card.id === 'act_bicycle') {
-    if (isT1NoShot(match, side)) return { ok: false, error: '先手第 1 回合禁止射门' }
-    if (match.ballOwner !== side || match.ballZone !== gZone) {
-      return { ok: false, error: '需在敌方后场控球时才能起脚射门' }
-    }
-    const bonus = card.id === 'act_bicycle' ? 5 : card.id === 'act_cross' ? 3 : 2
-    const shooter = pickBestShooter(ps, gZone, bonus)
-    if (!shooter) return { ok: false, error: '敌方后场没有己方球员可起脚' }
-    ps.ap -= cost
-    ps.hand.splice(idx, 1)
-    ps.discard.push(card.id)
-    resolveShot(match, ps, opp, shooter, gZone, bonus)
-    if (card.id === 'act_bicycle' && !match.ended) {
-      drawCards(ps, 1)
-      pushLog(match, side, 'play', `${sideLabel(side)}【倒钩绝杀】顺势抽 1 张牌`)
-    }
-    return { ok: true }
-  }
-
-  if (card.id === 'act_longshot') {
-    if (isT1NoShot(match, side)) return { ok: false, error: '先手第 1 回合禁止远射' }
-    if (match.ballOwner !== side || match.ballZone !== 1) {
-      return { ok: false, error: '需在中场控球时才能发动 30 米超级重炮' }
-    }
-    const shooter = pickBestShooter(ps, 1, 5, { longshot: true })
-    if (!shooter) return { ok: false, error: '中场没有己方球员可起脚远射' }
-    ps.ap -= cost
-    ps.hand.splice(idx, 1)
-    ps.discard.push(card.id)
-    resolveShot(match, ps, opp, shooter, 1, 5, { longshot: true, ignoreBlockers: true })
-    return { ok: true }
   }
 
   return { ok: false, error: '该卡牌暂无法在当前局面打出' }

@@ -16,6 +16,7 @@ import {
   PITCH_CARDS,
   PITCH_CARDS_BY_RARITY,
   PITCH_CARDS_DECK_SIZE,
+  PITCH_CARDS_PER_PACK,
   STARTER_NEWBIE_DECK,
   validatePitchCardDeck,
 } from './cards.ts'
@@ -205,7 +206,7 @@ export function rollSinglePackRarity(randValue: number): PitchCardRarity {
   return 'common'
 }
 
-/** 开启 1~10 包卡包（每包 1 张卡：紫 5% / 蓝 25% / 白 70%，溢出自动转牌尘）。 */
+/** 开启 1~10 包卡包（每包 5 张卡，每张独立按 紫 5% / 蓝 25% / 白 70% 抽取，溢出自动转牌尘）。 */
 export function openPitchCardPacks(
   game: GameState,
   ladder: PitchCardLadderState,
@@ -226,8 +227,9 @@ export function openPitchCardPacks(
   )
   const pulls: PitchCardPackPull[] = []
   let totalDust = 0
+  const totalCards = count * PITCH_CARDS_PER_PACK
 
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < totalCards; i++) {
     const rarity = rollSinglePackRarity(rng())
     const pool = PITCH_CARDS_BY_RARITY[rarity]
     const card = pool[Math.floor(rng() * pool.length)]!

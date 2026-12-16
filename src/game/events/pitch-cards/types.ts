@@ -9,37 +9,54 @@ export type PitchCardCoachStyle = 'high_press' | 'park_bus' | 'balanced'
 export type PitchCardTier = 'D' | 'C' | 'B' | 'A' | 'S'
 
 export type PitchCardId =
+  // GK (1 base + 12 collectible)
   | 'gk_base'
-  | 'gk_steady'
-  | 'gk_sweeper'
-  | 'gk_god'
-  | 'def_rookie'
-  | 'def_fullback'
-  | 'def_sweeper'
-  | 'def_wall'
-  | 'def_kaiser'
-  | 'mid_runner'
-  | 'mid_anchor'
-  | 'mid_b2b'
-  | 'mid_cannon'
-  | 'mid_maestro'
-  | 'fwd_youth'
-  | 'fwd_poacher'
-  | 'fwd_winger'
-  | 'fwd_tower'
-  | 'fwd_phenom'
-  | 'act_onetwo'
-  | 'act_lowshot'
-  | 'act_tackle'
-  | 'act_through'
-  | 'act_cross'
-  | 'act_counter_long'
-  | 'act_longshot'
-  | 'act_bicycle'
-  | 'sh_encourage'
-  | 'sh_rest'
-  | 'sh_fireup'
-  | 'sh_berate'
+  | 'gk_steady' | 'gk_academy_pro' | 'gk_tall' | 'gk_reflex' | 'gk_veteran' | 'gk_vocal'
+  | 'gk_sweeper' | 'gk_spider' | 'gk_cat' | 'gk_giant'
+  | 'gk_god' | 'gk_octopus'
+  // DEF (27 collectible)
+  | 'def_rookie' | 'def_fullback' | 'def_marker' | 'def_wingback' | 'def_bouncer'
+  | 'def_stopper' | 'def_ballplay' | 'def_cover' | 'def_slide' | 'def_tower_cb'
+  | 'def_veteran_cb' | 'def_leftback' | 'def_rightback' | 'def_utility'
+  | 'def_sweeper' | 'def_wall' | 'def_turbo_wb' | 'def_interceptor' | 'def_captain_cb'
+  | 'def_regista_cb' | 'def_fortress' | 'def_overlap_rb' | 'def_shadow'
+  | 'def_kaiser' | 'def_titan' | 'def_wing_god' | 'def_emperor'
+  // MID (27 collectible)
+  | 'mid_runner' | 'mid_anchor' | 'mid_press' | 'mid_shuttle' | 'mid_energetic'
+  | 'mid_passer' | 'mid_holding' | 'mid_wide' | 'mid_shooter' | 'mid_med'
+  | 'mid_spark' | 'mid_engine' | 'mid_iron_dm' | 'mid_cam_rookie'
+  | 'mid_b2b' | 'mid_cannon' | 'mid_destroyer' | 'mid_tempo' | 'mid_dynamo'
+  | 'mid_playmaker' | 'mid_mezzala' | 'mid_howitzer' | 'mid_general'
+  | 'mid_maestro' | 'mid_architect' | 'mid_vortex' | 'mid_artillery'
+  // FWD (27 collectible)
+  | 'fwd_youth' | 'fwd_poacher' | 'fwd_sprinter' | 'fwd_fox' | 'fwd_press_st'
+  | 'fwd_target' | 'fwd_wing_sub' | 'fwd_finisher' | 'fwd_header_st' | 'fwd_false9'
+  | 'fwd_joker' | 'fwd_heavy_st' | 'fwd_veteran_9' | 'fwd_inside'
+  | 'fwd_winger' | 'fwd_dribbler' | 'fwd_sniper' | 'fwd_aerial' | 'fwd_shadow_st'
+  | 'fwd_hawk' | 'fwd_cannon_st' | 'fwd_blade' | 'fwd_complete'
+  | 'fwd_tower' | 'fwd_phenom' | 'fwd_goat' | 'fwd_golden_boot'
+  // Action (18 collectible)
+  | 'act_onetwo' | 'act_lowshot' | 'act_tackle' | 'act_overlap'
+  | 'act_volley' | 'act_intercept' | 'act_longball' | 'act_outside_shot'
+  | 'act_through' | 'act_cross' | 'act_counter_long' | 'act_press_trap'
+  | 'act_tiki_taka' | 'act_curler'
+  | 'act_longshot' | 'act_bicycle' | 'act_god_pass' | 'act_trivela'
+  // Shout (9 collectible)
+  | 'sh_encourage' | 'sh_rest' | 'sh_push' | 'sh_regroup'
+  | 'sh_fireup' | 'sh_tactical_pause' | 'sh_all_out'
+  | 'sh_berate' | 'sh_miracle_night'
+
+export type PitchCardActionEffect =
+  | { kind: 'advance'; bonus: number; draw?: number }
+  | { kind: 'steal'; bonus: number; draw?: number }
+  | { kind: 'direct_pass'; fromZone: 'mid' | 'back' | 'any'; draw?: number; heal?: number }
+  | { kind: 'shot'; bonus: number; fromMidfield?: boolean; ignoreBlockers?: boolean; draw?: number }
+
+export interface PitchCardShoutEffect {
+  powerBonus?: number
+  heal?: number
+  draw?: number
+}
 
 export interface PitchCardDef {
   id: PitchCardId
@@ -59,6 +76,8 @@ export interface PitchCardDef {
   /** 外场球员体能豆（参与行动或门线协防扣 1，归 0 下场休息）。 */
   stamina?: number
   tags?: readonly string[]
+  actionEffect?: PitchCardActionEffect
+  shoutEffect?: PitchCardShoutEffect
   desc: string
 }
 
@@ -90,7 +109,7 @@ export interface PitchCardSideState {
   score: number
   ap: number
   maxAp: number
-  /** 本回合全队推进、逼抢与射门加成（来自教练喊话）。 */
+  /** 本回合全队推进、逼抢与射门加成（来自教练喊话/入场激励）。 */
   turnPowerBonus: number
   usedBaseAdv: boolean
   usedBaseShot: boolean
@@ -176,7 +195,7 @@ export interface PitchCardLadderState {
   deck: PitchCardId[]
   /** 玩家已解锁的卡牌收藏（白/蓝/紫同名上限均为 2 张）。 */
   collection: Partial<Record<PitchCardId, number>>
-  /** 剩余未开启卡包（每包 1 张，紫卡概率 5%）。 */
+  /** 剩余未开启卡包（每包 5 张，单张紫卡概率 5%）。 */
   packs: number
   /** 溢出重复卡转化而来的牌尘，可用于定向合成。 */
   dust: number
