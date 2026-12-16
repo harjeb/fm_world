@@ -1,11 +1,11 @@
 import { createServer } from 'node:http'
 import fs from 'node:fs'
-import { buildSourceIndex, searchSource } from '../server/chat-assistant-source.ts'
+import { buildSourceIndex, searchSource, searchTopicFiles } from '../server/chat-assistant-source.ts'
 import { assistantContextText, toAssistantLinks } from '../server/chat-assistant-links.ts'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { chatLlmFromEnv, createChatAssistant } from '../server/chat-assistant.ts'
-import { FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
+import { approvedReplies, FAQ_REFUSAL } from '../server/chat-assistant-faq.ts'
 import { analysisReplies } from '../server/chat-assistant-analysis.ts'
 import { assistantInstructionLabels, assistantShareDetails } from '../server/chat-assistant-context.ts'
 import { highestPublicCA, publicChatAnswer, publicChatContext } from '../server/chat-assistant-public.ts'
@@ -539,5 +539,34 @@ describe('小助手回答范围和频率', () => {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('S5+ 正确召回 FFP / FPP 薪资帽、超帽处罚与 U20 免名额事实、源码和离线 FAQ', () => {
+    const u20Facts = publicGameplayKnowledge('u20免额是什么意思', 5).join('\n')
+    expect(u20Facts).toContain('U20 免名额')
+    expect(u20Facts).toContain('免占 25 人成年注册名额')
+    expect(u20Facts).toContain('仍会计入 FFP 总薪资帽')
+
+    const fppFacts = publicGameplayKnowledge('fpp薪资帽是什么意思', 5).join('\n')
+    expect(fppFacts).toContain('FFP 财政公平与注册薪资帽')
+    expect(fppFacts).toContain('750,000')
+    expect(fppFacts).toContain('超过 FFP 薪资帽的后果')
+
+    const penaltyFacts = publicGameplayKnowledge('超过ffp会怎么样', 5).join('\n')
+    expect(penaltyFacts).toContain('累进奢侈税')
+    expect(penaltyFacts).toContain('违规点')
+
+    // S4 尚未开放 FFP，不提前注入 S5 FFP 事实
+    expect(publicGameplayKnowledge('超过ffp会怎么样', 4).join('\n')).not.toContain('FFP 财政公平与注册薪资帽')
+
+    // 白名单源码按需命中 src/game/ffp.ts
+    expect(searchTopicFiles('u20免额是什么意思')?.join('\n')).toContain('game/ffp.ts')
+    expect(searchTopicFiles('fpp薪资帽是什么意思')?.join('\n')).toContain('game/ffp.ts')
+    expect(searchTopicFiles('超过ffp会怎么样')?.join('\n')).toContain('game/ffp.ts')
+
+    // 离线兜底 FAQ 可直接覆盖这三类高频问法
+    expect(approvedReplies('u20免额是什么意思')?.[0]?.text).toContain('25 人成年注册名额')
+    expect(approvedReplies('fpp薪资帽是什么意思')?.[0]?.text).toContain('FFP 注册薪资帽')
+    expect(approvedReplies('超过ffp会怎么样')?.[0]?.text).toContain('奢侈税')
   })
 })

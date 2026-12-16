@@ -34,6 +34,9 @@ const TOPICS: readonly SourceTopic[] = [
   { match: /杯赛|冠军杯|星联杯|联盟杯|社区杯|传奇杯|升级杯|资格|参赛/iu, files: [
     'src/game/cup-table.ts',
   ] },
+  { match: /ffp|fpp|薪资帽|工资帽|财政公平|奢侈税|超帽|压帽|减帽|罚分|违规点|注册名[单额]|u20|20岁|免名额|免额|豁免|忠臣青训|青训减免/iu, files: [
+    'src/game/ffp.ts', 'src/game/wages.ts',
+  ] },
 ]
 const ALLOWED_FILES = new Set(TOPICS.flatMap(topic => topic.files).map(file => path.resolve(file)))
 const SOURCE_ROOTS = ['src'] as const
