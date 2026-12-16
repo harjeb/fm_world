@@ -43,7 +43,7 @@ export function styleImprintSummary(player: ImprintOwner): string {
   }
   const tier = styleImprintTier(imprint.xp)
   const label = `《${styleImprintRoute(imprint.id).name}》 · ${styleImprintTierLabel(imprint.xp)}`
-  return `${tag(`${label} ${styleImprintProgressText(imprint)}`, tier === 'gold' ? 'gold' : tier === 'rainbow' ? 'purple' : '')}`
+  return `${tag(`${label} ${styleImprintProgressText(imprint)}`, tier === 'gold' ? 'gold' : tier === 'rainbow' ? 'skill-rainbow' : '')}`
 }
 
 /** 表格里的精简标签，保留名称、品级和下一档进度。 */
@@ -53,7 +53,7 @@ export function styleImprintTableTag(player: ImprintOwner): string {
   const tier = styleImprintTier(imprint.xp)
   const tierLabel = tier === 'rainbow' ? '彩（满级）' : tier === 'gold' ? '金' : '修习中'
   const progress = tier === 'rainbow' ? `${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP}` : styleImprintProgressText(imprint)
-  return tag(`${styleImprintRoute(imprint.id).name} · ${tierLabel} ${progress}`, tier === 'gold' ? 'gold' : tier === 'rainbow' ? 'purple' : 'dim')
+  return tag(`${styleImprintRoute(imprint.id).name} · ${tierLabel} ${progress}`, tier === 'gold' ? 'gold' : tier === 'rainbow' ? 'skill-rainbow' : 'dim')
 }
 
 /** 交易成交提示里的纯文本，明确随人保留的路线和进度。 */
@@ -107,9 +107,10 @@ function imprintMenu(player: Player, reason: string): string {
     return options ? `<div class="imprint-menu-group"><div class="imprint-menu-heading">${group}</div>${options}</div>` : ''
   }).join('')
   const tier = imprint ? styleImprintTier(imprint.xp) : null
+  const tierClass = tier === 'rainbow' ? ' is-rainbow' : tier === 'gold' ? ' is-gold' : ''
   const tipBadge = imprint ? `${styleImprintRoute(imprint.id).name} · ${styleImprintTierLabel(imprint.xp)}` : ''
   const tipTone = tier === 'rainbow' ? 'rainbow' : tier === 'gold' ? 'gold' : 'info'
-  return `<div class="imprint-menu-wrap"><button type="button" class="imprint-menu-trigger" data-action="style-imprint-menu" data-style-imprint-player="${esc(player.id)}" aria-label="为${esc(player.name)}选择风格烙印" ${reason ? 'disabled' : ''}>${imprint ? `<span ${tipAttrs('风格烙印说明', imprintDescription(imprint.id, imprint), { details: true, tone: tipTone, badge: tipBadge })}>${esc(label)}</span>` : esc(label)} <span aria-hidden="true">▾</span></button><div class="imprint-menu" popover="auto" data-morph-keep-style role="group" aria-label="可选风格烙印">${groups}</div></div>`
+  return `<div class="imprint-menu-wrap"><button type="button" class="imprint-menu-trigger${tierClass}" data-action="style-imprint-menu" data-style-imprint-player="${esc(player.id)}" aria-label="为${esc(player.name)}选择风格烙印" ${reason ? 'disabled' : ''}>${imprint ? `<span class="imprint-menu-label" ${tipAttrs('风格烙印说明', imprintDescription(imprint.id, imprint), { details: true, tone: tipTone, badge: tipBadge })}>${esc(label)}</span>` : esc(label)} <span aria-hidden="true">▾</span></button><div class="imprint-menu" popover="auto" data-morph-keep-style role="group" aria-label="可选风格烙印">${groups}</div></div>`
 }
 
 function hasEligibleImprint(player: Player): boolean {
@@ -119,10 +120,12 @@ function hasEligibleImprint(player: Player): boolean {
 export function renderStyleImprintInline(player: Player, season: number, locked: boolean): string {
   const reason = season < STYLE_IMPRINT_SEASON ? '第 5 赛季开放' : isYouthTrainee(player) ? '正式提拔后可选择' : locked ? '比赛进行中或阵容锁定时不可更换' : !hasEligibleImprint(player) ? '没有熟练度达到 85 的位置' : ''
   const imprint = readStyleImprint(player.styleImprint)
+  const tier = imprint ? styleImprintTier(imprint.xp) : null
+  const tierClass = tier === 'rainbow' ? ' is-rainbow' : tier === 'gold' ? ' is-gold' : ''
   const summary = imprint ? `${styleImprintTierLabel(imprint.xp)} · ${styleImprintProgressText(imprint)}` : styleImprintTableTag(player)
   return `<div class="imprint-inline"${reason ? ` title="${esc(reason)}"` : ''}>
     ${imprintMenu(player, reason)}
-    <small class="imprint-inline-progress">${imprint ? summary : reason ? esc(reason) : summary}${reason && imprint ? ` · ${esc(reason)}` : ''}</small>
+    <small class="imprint-inline-progress${tierClass}">${imprint ? summary : reason ? esc(reason) : summary}${reason && imprint ? ` · ${esc(reason)}` : ''}</small>
   </div>`
 }
 
