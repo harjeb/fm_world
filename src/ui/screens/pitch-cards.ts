@@ -455,7 +455,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
         <p class="hint" style="margin-bottom:12px">
           当前出战卡组：<b>${esc(ladder.deckName)}</b>（${COACH_STYLE_LABELS[ladder.coachStyle]} · ${ladder.deck.length}/${PITCH_CARDS_DECK_SIZE} 张）。<br/>
           极简规则：三区比<b>战力</b>推进抢断，攻入敌方后场起脚破门（射门威力 &gt; 门线防线即进球），<b>先入 ${PITCH_CARDS_WIN_GOALS} 球直接获胜</b>！<br/>
-          每包 <b>1 张卡</b>（<b>白 70% / 蓝 25% / 紫 5%</b>），紫卡纯数值与特效碾压、同名限带 1 张，零氪金靠对战与每日领包集齐王牌！
+          每包 <b>1 张卡</b>（<b>白 70% / 蓝 25% / 紫 5%</b>），紫卡纯数值与特效碾压，白/蓝/紫同名上限均为 2 张，零氪金靠对战与每日领包集齐王牌！
         </p>
         <div class="btn-row" style="align-items:center;flex-wrap:wrap">
           ${
@@ -583,7 +583,7 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
         `<div class="pad">
           <ul style="margin:0;padding-left:18px;display:grid;gap:6px;font-size:12px;line-height:1.5">
             <li><b>卡包完全免费获取（绝不消耗俱乐部金币）</b>：入场赠送 <b>10 包</b>；每日免费领 <b>${PITCH_CARDS_DAILY_FREE_PACKS} 包</b>（北京时间 00:00 刷新）；正式天梯每场 <b>胜 +2 包 / 完赛负 +1 包</b>，段位晋升再赠 <b>3–12 包</b>；练习桌每日胜场前 <b>${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT} 场</b>各送 1 包（今日 ${practicePacksToday}/${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT}）。</li>
-            <li><b>白 / 蓝 / 紫 三档纯强度阶梯</b>：白卡战力 2–3 / 门将扑救 3（上限 2 张）；蓝卡战力 3–4 / 门将扑救 4（上限 2 张）；<b>紫卡战力 6–7 / 门将扑救 6（同名限 1 张，无任何负面副作用）</b>。</li>
+            <li><b>白 / 蓝 / 紫 三档纯强度阶梯</b>：白卡战力 2–3 / 门将扑救 3；蓝卡战力 3–4 / 门将扑救 4；<b>紫卡战力 6–7 / 门将扑救 6（无任何负面副作用）</b>；白/蓝/紫同名上限均为 <b>2 张</b>。</li>
             <li><b>溢出自动转牌尘 & 定向合成</b>：超过携带上限的重复卡自动转为牌尘（白 <b>+${PITCH_CARD_DUST_REFUND.common}</b> / 蓝 <b>+${PITCH_CARD_DUST_REFUND.rare}</b> / 紫 <b>+${PITCH_CARD_DUST_REFUND.epic}</b>），可在「卡组构筑」页定向合成任意未满卡（白 <b>${PITCH_CARD_DUST_CRAFT_COST.common}</b> / 蓝 <b>${PITCH_CARD_DUST_CRAFT_COST.rare}</b> / 紫 <b>${PITCH_CARD_DUST_CRAFT_COST.epic}</b> 牌尘）。</li>
           </ul>
         </div>`,

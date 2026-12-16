@@ -47,7 +47,7 @@ export interface PitchCardDef {
   type: PitchCardType
   rarity: PitchCardRarity
   cost: number
-  /** 紫卡（epic）同名限带 1 张；白/蓝卡限带 2 张。 */
+  /** 紫卡（epic）王牌标记；白/蓝/紫同名携带与收藏上限均为 2 张。 */
   isLegend?: boolean
   /** 不可放入 20 张主卡组（如初始 0 费青训门将）。 */
   collectible?: boolean
@@ -174,7 +174,7 @@ export interface PitchCardLadderState {
   deckName: string
   coachStyle: PitchCardCoachStyle
   deck: PitchCardId[]
-  /** 玩家已解锁的卡牌收藏（白/蓝上限 2 张，紫上限 1 张）。 */
+  /** 玩家已解锁的卡牌收藏（白/蓝/紫同名上限均为 2 张）。 */
   collection: Partial<Record<PitchCardId, number>>
   /** 剩余未开启卡包（每包 1 张，紫卡概率 5%）。 */
   packs: number

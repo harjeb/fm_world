@@ -8,7 +8,7 @@ import type {
 
 export const PITCH_CARDS_DECK_SIZE = 20
 export const PITCH_CARDS_MAX_COPIES_NORMAL = 2
-export const PITCH_CARDS_MAX_COPIES_EPIC = 1
+export const PITCH_CARDS_MAX_COPIES_EPIC = 2
 
 /** 单包 1 张卡，三档概率严格为：紫 5% / 蓝 25% / 白 70%。 */
 export const PITCH_CARD_PACK_RATES: Readonly<Record<PitchCardRarity, number>> = {
@@ -589,7 +589,7 @@ export function validatePitchCardDeck(
     if (next > limit) {
       return {
         ok: false,
-        error: def.rarity === 'epic' ? `紫卡「${def.name}」最多携带 1 张` : `「${def.name}」最多携带 2 张`,
+        error: `「${def.name}」最多携带 ${limit} 张`,
       }
     }
     if (collection) {

@@ -61,10 +61,13 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
     }
     expect(validatePitchCardDeck(['fwd_poacher']).ok).toBe(false)
 
-    // 紫卡限 1 张
-    const tooManyEpic = [...STARTER_PITCH_CARD_DECKS[0].cards]
-    tooManyEpic[0] = 'fwd_tower'
-    expect(validatePitchCardDeck(tooManyEpic).ok).toBe(false)
+    // 紫卡（史诗）同名上限同样为 2 张：2 张合法，3 张拒绝
+    const twoEpics = [...STARTER_PITCH_CARD_DECKS[0].cards]
+    twoEpics[0] = 'fwd_tower'
+    expect(validatePitchCardDeck(twoEpics).ok).toBe(true)
+    const threeEpics = [...twoEpics]
+    threeEpics[1] = 'fwd_tower'
+    expect(validatePitchCardDeck(threeEpics).ok).toBe(false)
 
     // 初始青训门将不可入组
     const hasBaseGk = [...STARTER_NEWBIE_DECK]
@@ -118,22 +121,25 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
     expect(pulledCounts.common / 10_000).toBeLessThan(0.715)
     expect(ladder.dust).toBeGreaterThan(0)
 
-    // 单独验证溢出转化与牌尘定向合成紫卡
+    // 单独验证溢出转化与牌尘定向合成紫卡（上限 2 张）
     const game2 = createInitialGame()
     const l2 = ensurePitchCards(game2)
     expect(craftPitchCard(l2, 'fwd_phenom').ok).toBe(false) // 牌尘不足
-    l2.dust = PITCH_CARD_DUST_CRAFT_COST.epic
-    const crafted = craftPitchCard(l2, 'fwd_phenom')
-    expect(crafted).toEqual({ ok: true, cardId: 'fwd_phenom', dustSpent: PITCH_CARD_DUST_CRAFT_COST.epic })
+    l2.dust = PITCH_CARD_DUST_CRAFT_COST.epic * 2
+    const crafted1 = craftPitchCard(l2, 'fwd_phenom')
+    expect(crafted1).toEqual({ ok: true, cardId: 'fwd_phenom', dustSpent: PITCH_CARD_DUST_CRAFT_COST.epic })
     expect(l2.collection.fwd_phenom).toBe(1)
+    const crafted2 = craftPitchCard(l2, 'fwd_phenom')
+    expect(crafted2).toEqual({ ok: true, cardId: 'fwd_phenom', dustSpent: PITCH_CARD_DUST_CRAFT_COST.epic })
+    expect(l2.collection.fwd_phenom).toBe(2)
     expect(l2.dust).toBe(0)
-    // 紫卡已满 1 张后不可重复合成
+    // 紫卡满 2 张后不可继续合成
     l2.dust = 999
     expect(craftPitchCard(l2, 'fwd_phenom').ok).toBe(false)
 
-    // 满收藏开包 100% 转化对应牌尘
+    // 满收藏（全卡 2 张）开包 100% 转化对应牌尘
     for (const c of COLLECTIBLE_PITCH_CARDS) {
-      l2.collection[c.id] = c.rarity === 'epic' ? 1 : 2
+      l2.collection[c.id] = 2
     }
     l2.dust = 0
     l2.packs = 5
