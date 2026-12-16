@@ -569,6 +569,7 @@ export function renderChatDrawer(): string {
   const bestXISource = (online ? publicWorld?.dailyBestXI : undefined) ?? game?.world?.dailyBestXI
   const hasBestXI = !!bestXISource && (['champions', 'division1', 'division2'] as const).some((t) => (bestXISource[t]?.players?.length ?? 0) > 0)
   const pending = ui.chatPendingShare
+  const coaches = (game?.world?.clubs ?? []).filter(c => onlineState.clubCoaches?.[c.id] === 'superAi')
 
   const body = !online
     ? `<div class="chat-offline">
@@ -622,6 +623,10 @@ export function renderChatDrawer(): string {
         ${ui.chatNotice ? `<div class="chat-notice" role="status">${esc(ui.chatNotice)}</div>` : ''}
       </div>
       <div class="chat-share-bar">
+        ${coaches.length ? `<div class="chat-super-coaches" role="group" aria-label="快捷提及超级AI">
+          <span>${SUPER_AI_MARK} 超级AI</span>
+          ${coaches.map(c => `<button type="button" class="btn small chat-super-mention" data-action="chat-mention" data-mention="${esc(c.name)}" title="再次 @ 同一支球队可接着聊，回复公开可见" ${chatState.sending ? 'disabled' : ''}>@${esc(c.name)}</button>`).join('')}
+        </div>` : ''}
         ${pending
           ? `<div class="chat-pending-pill">
               <span class="tag solid">${pendingKindLabel(pending.kind)}</span>

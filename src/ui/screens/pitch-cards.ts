@@ -1,4 +1,9 @@
 import '../pitch-cards.css'
+import { foilCard } from '../pitch-card-art.ts'
+import { renderPitchArena } from '../pitch-card-arena.ts'
+import { planDeployment } from '../pitch-card-deployment.ts'
+import { captureTackle, showOpponentPlays, showOurTackle } from '../pitch-card-plays.ts'
+import { advanceLesson, createLesson, lessonSteps, type PitchCardLesson } from '../pitch-card-tutorial.ts'
 import type { SkillBookId } from '../../game/types.ts'
 import { SKILLS } from '../../game/data/skills.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
@@ -10,7 +15,6 @@ import {
   COLLECTIBLE_PITCH_CARDS,
   computeShotPower,
   currentPitchCardTier,
-  defenderGuardValue,
   effectiveCardCost,
   getDailyMatchPacksEarned,
   goalLineDefense,
@@ -31,6 +35,9 @@ import {
   PITCH_CARDS_DUPLICATE_FALLBACK_POINTS,
   PITCH_CARDS_MATCH_PACK_DAILY_LIMIT,
   PITCH_CARDS_MAX_BOARD_PLAYERS,
+  PITCH_CARDS_MAX_COPIES_NORMAL,
+  PITCH_CARDS_MAX_HAND,
+  PITCH_CARDS_MAX_ROUNDS,
   PITCH_CARDS_MAX_ZONE_PLAYERS,
   PITCH_CARDS_MIN_SEASON,
   PITCH_CARDS_PER_PACK,
@@ -45,7 +52,6 @@ import {
   zoneLabelForPlayer,
   zonePower,
   type PitchCardCoachStyle,
-  type PitchCardDef,
   type PitchCardId,
   type PitchCardLadderState,
   type PitchCardMatchState,
@@ -70,10 +76,10 @@ export type PitchCardsTab = 'play' | 'packs' | 'deck' | 'rewards'
 export const pitchCardsUi: {
   tab: PitchCardsTab
   selectedHandIndex: number | null
+  manualDeployment: boolean
   subPendingZone: PitchCardZone | null
   deckFilter: 'all' | PitchCardType
   rarityFilter: 'all' | PitchCardRarity
-  ownedOnly: boolean
   deckDraft: PitchCardId[] | null
   deckNameDraft: string | null
   coachStyleDraft: PitchCardCoachStyle | null
@@ -81,10 +87,10 @@ export const pitchCardsUi: {
 } = {
   tab: 'play',
   selectedHandIndex: null,
+  manualDeployment: false,
   subPendingZone: null,
   deckFilter: 'all',
   rarityFilter: 'all',
-  ownedOnly: false,
   deckDraft: null,
   deckNameDraft: null,
   coachStyleDraft: null,
@@ -92,6 +98,7 @@ export const pitchCardsUi: {
 }
 
 const RARITY_ORDER: Record<PitchCardRarity, number> = { epic: 3, rare: 2, common: 1 }
+let lesson: PitchCardLesson | null = null
 
 function resetPlaySelection(): void {
   pitchCardsUi.selectedHandIndex = null
@@ -117,25 +124,6 @@ function ensureDeckDraft(ladder: PitchCardLadderState): {
 
 function formatCoinsWan(coins: number): string {
   return `${Math.round(coins / 10_000)} 万`
-}
-
-function renderCardTypeBadge(type: PitchCardType, pos?: string): string {
-  if (type === 'player') return `球员 · ${pos ?? ''}`
-  if (type === 'action') return '赛场动作'
-  return '教练喊话'
-}
-
-function renderRarityBadge(rarity: PitchCardRarity): string {
-  const label = rarity === 'epic' ? '紫卡' : rarity === 'rare' ? '蓝卡' : '白卡'
-  return `<span class="pc-rarity-badge rarity-${rarity}">${label}</span>`
-}
-
-function renderCardStatsLine(c: PitchCardDef): string {
-  if (c.type !== 'player') return ''
-  if (c.pos === 'GK') return ` · 扑救 ${c.save}`
-  const gv = defenderGuardValue(c)
-  const guard = gv > 0 ? ` · 协防+${gv}` : ''
-  return ` · 战力 ${c.power} · 体能 ${c.stamina}${guard}`
 }
 
 function computeCollectionStats(ladder: PitchCardLadderState): {
@@ -173,20 +161,90 @@ function computeCollectionStats(ladder: PitchCardLadderState): {
   }
 }
 
-function renderActiveMatchBoard(match: PitchCardMatchState): string {
+const rulesButton = '<button type="button" class="btn small pc-rules-button" data-action="pc-rules" aria-haspopup="dialog">玩法说明</button>'
+
+function showPitchCardRules(): void {
+  const dialog = document.createElement('dialog')
+  dialog.className = 'pc-rules'
+  dialog.setAttribute('aria-labelledby', 'pc-rules-title')
+  dialog.innerHTML = `
+    <form method="dialog">
+      <h2 id="pc-rules-title">绿茵牌局 · 玩法说明</h2>
+      <button class="btn small" autofocus>关闭</button>
+    </form>
+    <div class="pc-rules-body">
+      <h3>先入 ${PITCH_CARDS_WIN_GOALS} 球就赢。每次行动，先看球在哪。</h3>
+      <p>球场上方是对手，下方是你。金色边框标出球所在的区域。看足球旁的文字，判断该抢球还是进攻。</p>
+      <dl>
+        <dt>对手持球</dt><dd>在有球的区域部署球员。战力比对手高时，点「基础逼抢」夺回球权。</dd>
+        <dt>我方持球</dt><dd>点「基础推进」，战力更高就能把球向右送一区。<b>球员不会跟着球走</b>，记得提前在下一站放人。</dd>
+        <dt>球到敌方后场</dt><dd>有我方球员接应，就能点「基础射门」。射门威力必须高于对方防线，平手也会被扑出。</dd>
+      </dl>
+      <p class="pc-rules-example"><b>第一回合怎么打？</b><br>如果你先手，手里有 1 费中场和 1 费前锋，依次点这两张牌就能自动落位，再点「结束回合」。下回合如果球被抢走，先逼抢，再推进、射门。打平时先补人或用牌加成。</p>
+      <details>
+        <summary>AP 是什么？为什么按钮是灰色的？</summary>
+        <p>AP 是本回合能用的行动点。牌左上角是费用。基础逼抢、推进、射门各花 1 AP，每种每回合限一次。结束回合后轮到对手，下次行动时补充 AP 并抽 1 张牌，手牌上限 ${PITCH_CARDS_MAX_HAND} 张。</p>
+        <p>先手首回合只有 2 AP，不能把球推进敌方后场，也不能射门。其他回合若按钮仍是灰色，检查球权、剩余 AP、该动作是否用过，以及球所在区域有没有能行动的己方球员。</p>
+      </details>
+      <details>
+        <summary>三种卡牌怎么出？颜色代表什么？</summary>
+        <p><b>青绿 · 球员</b>　默认点牌自动落位：后卫去己方后场，中场去中场，前锋去敌方后场。门将点出就会替换当前门将。</p>
+        <p><b>跨区补位</b>　切到「手动选区」，点牌后再点区域。比如中场缺人，可以派前锋去中场逼抢。跨区不额外消耗 AP，也不扣战力，但后卫只有在己方后场才能提供门线协防。</p>
+        <p><b>金色 · 动作</b>　满足牌面条件时点击使用。例如「二过一渗透」能加强推进，部分射门牌能从中场起脚。</p>
+        <p><b>砖红 · 喊话</b>　点击直接生效，例如「场边鼓励」能提高本回合战力和射门威力。白、蓝、紫色外框分别代表普通、稀有、史诗。</p>
+      </details>
+      <details>
+        <summary>头像上的数字、圆点和图标怎么看？</summary>
+        <p>头像右下角是战力，下面的圆点是体能。参与推进、逼抢或射门会消耗体能，耗尽就离场。护盾能抵消下一次体能消耗，锁标记表示球员暂时不能行动，也不计入区域战力。</p>
+        <p>每方每区最多 ${PITCH_CARDS_MAX_ZONE_PLAYERS} 名外场球员，全场最多 ${PITCH_CARDS_MAX_BOARD_PLAYERS} 名。满员时不会自动换人，点黄框中的己方球员确认换下，或取消选择。</p>
+      </details>
+      <details>
+        <summary>进球后谁开球？平局或没牌了怎么办？</summary>
+        <p>丢球方在中场重新拿球。打满 ${PITCH_CARDS_MAX_ROUNDS} 回合，比分领先者获胜；打平则进入加时，双方防线逐回合降低，下一球决胜。</p>
+        <p>牌库空了但还有手牌，可以继续打；回合结束时会弃一张牌，场上球员也会消耗体能。轮到你时，若牌库和手牌都空了，就会判负。</p>
+      </details>
+      <details>
+        <summary>从哪里开始练习？怎样换卡？</summary>
+        <p>在「对战牌桌」点「开始新手教学」，跟着金色描边练习进球。也可以用初始卡组开自由练习，熟悉后再打正式天梯。</p>
+        <p>「卡包抽卡」可以领包、开包或用牌尘合成首张卡。「卡组构筑」只显示已拥有的卡，先点 − 移出旧卡，再点 + 加入新卡。凑齐 ${PITCH_CARDS_DECK_SIZE} 张后保存，同名卡最多放 ${PITCH_CARDS_MAX_COPIES_NORMAL} 张。</p>
+      </details>
+    </div>`
+  dialog.addEventListener('keydown', event => event.stopPropagation())
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close() })
+  dialog.addEventListener('close', () => dialog.remove(), { once: true })
+  document.body.append(dialog)
+  dialog.showModal()
+}
+
+function renderLessonPrompt(training: PitchCardLesson): string {
+  const step = lessonSteps[training.step]
+  return `<div class="pc-coach" aria-live="polite" aria-atomic="true">
+    <div class="pc-coach-copy">
+      <b>${step ? `第 ${training.step + 1} / ${lessonSteps.length} 步 · ${step.title}` : '教学完成 · 你打进了第一球！'}</b>
+      <span>${step ? step.hint : `正式对局先入 ${PITCH_CARDS_WIN_GOALS} 球直接获胜。进球后对方在中场开球。记住：没球先逼抢，有球就推进，前场留人射门。`}</span>
+      <progress aria-label="教学进度" value="${training.step}" max="${lessonSteps.length}"></progress>
+    </div>
+    <div class="pc-chips">
+      ${step ? '' : '<button class="btn small" data-action="pc-lesson-start">再练一次</button>'}
+      <button class="btn small ${step ? '' : 'primary'}" data-action="pc-lesson-exit">${step ? '退出教学' : '返回牌桌'}</button>
+    </div>
+  </div>`
+}
+
+function renderActiveMatchBoard(match: PitchCardMatchState, training?: PitchCardLesson): string {
   const me = match.sides[0]
   const opp = match.sides[1]
   const myTurn = !match.ended && match.activeSide === 0
-  const selectedCard =
-    pitchCardsUi.selectedHandIndex !== null && me.hand[pitchCardsUi.selectedHandIndex]
-      ? PITCH_CARDS[me.hand[pitchCardsUi.selectedHandIndex]]
-      : null
+  const step = training && lessonSteps[training.step]
+  const selectedIndex = training ? null : pitchCardsUi.selectedHandIndex
+  const subPendingZone = training ? null : pitchCardsUi.subPendingZone
+  const selectedCard = selectedIndex !== null && me.hand[selectedIndex] ? PITCH_CARDS[me.hand[selectedIndex]] : null
   const selectingOutfield = Boolean(selectedCard && selectedCard.type === 'player' && selectedCard.pos !== 'GK')
-
-  const meGk = PITCH_CARDS[me.gkId]
-  const oppGk = PITCH_CARDS[opp.gkId]
-  const meGoalDef = goalLineDefense(match, me)
-  const oppGoalDef = goalLineDefense(match, opp)
+  const lessonAction = `data-action="pc-lesson-next" data-step="${training?.step}"`
+  function control(action: string, enabled: boolean, target: boolean): string {
+    if (training) return target && enabled ? lessonAction : 'disabled'
+    return `data-action="${action}" ${enabled ? '' : 'disabled'}`
+  }
 
   const canBaseAdv =
     myTurn &&
@@ -228,8 +286,8 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
     ? match.winner === 0
       ? `终场胜利！最终比分 ${me.score}:${opp.score}（共 ${match.round} 回合），可返回大厅再开一局。`
       : `遗憾落败（${me.score}:${opp.score}，共 ${match.round} 回合），去开包或升级卡组再来挑战！`
-    : pitchCardsUi.subPendingZone !== null
-      ? '区域或全场已满 5 人：请点击球场上带黄框的己方球员将其换下。'
+    : subPendingZone !== null
+      ? '区域或全场人数已满：请点击球场上带黄框的己方球员将其换下。'
       : selectingOutfield
         ? `请点击【己方后场 / 中场 / 敌方后场】部署 ${selectedCard!.name}。`
         : isT1NoShot(match, 0)
@@ -238,157 +296,41 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
             ? `我方在【${zoneLabelForPlayer(match.ballZone)}】控球：推进到敌方后场（或中场远射）即可破门，先入 ${PITCH_CARDS_WIN_GOALS} 球胜！`
             : `对手在【${zoneLabelForPlayer(match.ballZone)}】控球：可在球区逼抢夺权，或在己方后场补后卫、升级门将。`
 
-  const renderZoneSide = (side: 0 | 1, z: PitchCardZone): string => {
-    const ps = match.sides[side]
-    const list = ps.zones[z]
-    if (!list.length) {
-      return `<div class="muted" style="font-size:11px;text-align:center;padding:12px 0;opacity:.45">${side === 0 ? '我方空位' : '对手空位'}</div>`
-    }
-    return list
-      .map((bp) => {
-        const d = PITCH_CARDS[bp.cardId]
-        const canSub =
-          side === 0 &&
-          pitchCardsUi.subPendingZone !== null &&
-          (me.zones[pitchCardsUi.subPendingZone].length >= PITCH_CARDS_MAX_ZONE_PLAYERS ? z === pitchCardsUi.subPendingZone : true)
-        const dots = Array.from(
-          { length: bp.maxStamina },
-          (_, i) => `<span class="pc-stam-dot ${i < bp.stamina ? '' : 'is-empty'}"></span>`,
-        ).join('')
-        const gv = defenderGuardValue(d)
-        const guardText = gv > 0 ? ` · 协防+${gv}` : ''
-        const statusBadges = `${bp.shield ? ' <span title="铁人护盾：抵消下次扣体">🛡️</span>' : ''}${
-          bp.locked ? ' <span title="被贴身盯防锁死至其回合结束">🔒</span>' : ''
-        }`
-        return `<div class="pc-unit rarity-${d.rarity} ${side === 1 ? 'is-opp' : ''} ${bp.locked ? 'is-locked' : ''} ${bp.shield ? 'has-shield' : ''} ${canSub ? 'is-sub-target' : ''}" ${
-          canSub ? `data-action="pc-sub-victim" data-zone="${z}" data-uid="${bp.uid}"` : ''
-        }>
-          <div class="pc-unit-top">
-            <span>${esc(d.name)}${statusBadges}</span>
-            <span class="pc-stam-dots" title="体能 ${bp.stamina}/${bp.maxStamina}">${dots}</span>
-          </div>
-          <div class="muted" style="font-size:10px">${bp.locked ? '<b>已盯防锁死</b>' : `战力 <b>${d.power ?? 0}</b>${guardText}`}</div>
-        </div>`
-      })
-      .join('')
-  }
-
-  const zonesHtml = ([0, 1, 2] as PitchCardZone[])
-    .map((z) => {
-      const hasBall = match.ballZone === z
-      const selectable = myTurn && selectingOutfield && pitchCardsUi.subPendingZone === null
-      const stripClass = hasBall ? (match.ballOwner === 0 ? 'is-me' : 'is-opp') : ''
-      const stripText = hasBall
-        ? `⚽ ${match.ballOwner === 0 ? '我方持球' : '对手持球'}`
-        : '—'
-      const myP = zonePower(match, me, z, match.ballOwner === 0 ? 'attack' : 'steal')
-      const oppP = zonePower(match, opp, z, 'defend')
-      return `<div class="pc-zone ${hasBall ? 'has-ball' : ''} ${selectable ? 'is-selectable' : ''}" ${
-        selectable ? `data-action="pc-deploy-zone" data-zone="${z}"` : ''
-      }>
-        <div class="pc-zone-head">
-          <b>${zoneLabelForPlayer(z)}</b>
-          <span>战力 我${myP} : 敌${oppP}</span>
-        </div>
-        <div class="pc-zone-side">${renderZoneSide(1, z)}</div>
-        <div class="pc-ball-strip ${stripClass}">${stripText}</div>
-        <div class="pc-zone-side">${renderZoneSide(0, z)}</div>
-      </div>`
-    })
-    .join('')
-
   const handHtml = me.hand
     .map((id, idx) => {
       const c = PITCH_CARDS[id]
       const cost = effectiveCardCost(c, me)
-      const discounted = cost < c.cost
-      const stats =
-        c.type === 'player'
-          ? c.pos === 'GK'
-            ? `<div style="font-size:11px;opacity:.92">扑救 <b>${c.save}</b></div>`
-            : `<div style="font-size:11px;opacity:.92">战力 <b>${c.power}</b> · 体能 <b>${c.stamina}</b></div>`
-          : ''
-      return `<button class="pc-hand-card type-${c.type} rarity-${c.rarity} ${pitchCardsUi.selectedHandIndex === idx ? 'is-selected' : ''}" data-action="pc-card-click" data-index="${idx}" ${
-        !myTurn ? 'disabled' : ''
-      }>
-        <div>
-          <div class="row-between" style="gap:4px">
-            <b style="font-size:12px">${esc(c.name)}</b>
-            <span class="pc-cost-badge ${discounted ? 'is-discount' : ''}">${cost}</span>
-          </div>
-          <div class="row-between" style="gap:4px;margin:3px 0">
-            <span class="muted" style="font-size:10px">${renderCardTypeBadge(c.type, c.pos)}</span>
-            ${renderRarityBadge(c.rarity)}
-          </div>
-          ${stats}
-        </div>
-        <div style="font-size:11px;line-height:1.3;color:#d1fae5">${esc(c.desc)}</div>
+      const selected = selectedIndex === idx
+      return `<button type="button" class="pc-hand-card ${selected ? 'is-selected' : ''}" data-card-tilt
+        ${control('pc-card-click', myTurn, step?.target === 'hand' && idx === 0)} data-index="${idx}" aria-pressed="${selected}">
+        ${foilCard(c, cost)}
       </button>`
     })
     .join('')
 
-  const lastGoal = match.lastGoalEvent
-  const goalBanner = lastGoal
-    ? `<div class="pc-goal-banner">
-        <span>⚽ GOAL!! ${lastGoal.scorerSide === 0 ? '我方破门!' : '对手进球!'} · ${esc(lastGoal.scorerName)}（威力 ${lastGoal.power} &gt; 防线 ${lastGoal.defense}）</span>
-        <span>比分 ${lastGoal.scoreHome} : ${lastGoal.scoreAway}</span>
-      </div>`
-    : ''
-
   return `
     <div class="pc-board-layout">
+      ${renderPitchArena(match, {
+        deploying: myTurn && selectingOutfield && subPendingZone === null && !training,
+        subZone: subPendingZone,
+      })}
       <div class="pc-board-main">
-        <div class="pc-status-row is-opp">
-          <div class="pc-chips">
-            <b>🤖 ${esc(opp.ownerName)} · ${esc(opp.deckName)}</b>
-            ${tag(COACH_STYLE_LABELS[opp.coachStyle], '')}
-            <span class="pc-chip">比分 <b>${me.score} : ${opp.score}</b>（先入 ${PITCH_CARDS_WIN_GOALS} 球胜）</span>
-            <span class="pc-chip">第 <b>${match.round}</b> 回合</span>
-            <span class="pc-chip">对手手牌 <b>${opp.hand.length}</b> · 牌库 <b>${opp.deck.length}</b></span>
-          </div>
-        </div>
-
-        ${goalBanner}
-
-        <div class="pc-pitch">
-          <div class="pc-goal-box">
-            <small class="muted">己方球门</small>
-            <div class="pc-gk-card">
-              <div style="font-size:11px;font-weight:700">${esc(meGk.name)}</div>
-              <div class="pc-gk-save">扑救 ${meGk.save}</div>
-              <div class="muted" style="font-size:10px">${esc(meGk.desc)}</div>
-            </div>
-            <div class="pc-chip">门线防线 <b>${meGoalDef}</b></div>
-          </div>
-
-          ${zonesHtml}
-
-          <div class="pc-goal-box">
-            <small class="muted">敌方球门</small>
-            <div class="pc-gk-card is-opp">
-              <div style="font-size:11px;font-weight:700">${esc(oppGk.name)}</div>
-              <div class="pc-gk-save">扑救 ${oppGk.save}</div>
-              <div class="muted" style="font-size:10px">${esc(oppGk.desc)}</div>
-            </div>
-            <div class="pc-chip">门线防线 <b>${oppGoalDef}</b></div>
-          </div>
-        </div>
-
-        <div class="pc-prompt">
+        ${training ? renderLessonPrompt(training) : `<div class="pc-prompt">
           <span>${esc(promptText)}</span>
           ${
             pitchCardsUi.selectedHandIndex !== null || pitchCardsUi.subPendingZone !== null
               ? '<button class="btn small" data-action="pc-cancel-select">取消选择</button>'
-              : ''
+              : '<button class="btn small" data-action="pc-lesson-start">新手教学</button>'
           }
-        </div>
+        </div>`}
 
         <div class="pc-status-row is-me">
           <div class="pc-chips">
-            <b>🧑‍💼 ${esc(me.ownerName)} · ${esc(me.deckName)}</b>
-            <span class="pc-chip">AP <b>${me.ap}/${me.maxAp}</b></span>
-            <span class="pc-chip">牌库 <b>${me.deck.length}</b> · 弃牌 <b>${me.discard.length}</b></span>
-            <span class="pc-chip">外场 <b>${totalBoardOutfield(me)}/${PITCH_CARDS_MAX_BOARD_PLAYERS}</b></span>
+            <span class="pc-energy">AP <b>${me.ap}/${me.maxAp}</b><i aria-hidden="true">${Array.from(
+              { length: Math.max(me.ap, me.maxAp) }, (_, i) => `<em class="${i < me.ap ? 'on' : ''}"></em>`,
+            ).join('')}</i></span>
+            <span class="pc-secondary">牌库 ${me.deck.length} · 弃牌 ${me.discard.length}</span>
+            <span>外场 ${totalBoardOutfield(me)}/${PITCH_CARDS_MAX_BOARD_PLAYERS}</span>
           </div>
           <div class="pc-chips">
             ${me.turnPowerBonus > 0 ? tag(`本回合全队战力与射门 +${me.turnPowerBonus}`, 'good') : ''}
@@ -400,25 +342,29 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
           <div class="pc-chips">
             ${
               match.ballOwner === 0 && match.ballZone !== 2
-                ? `<button class="btn small" data-action="pc-base-advance" ${!canBaseAdv ? 'disabled' : ''}>${esc(baseAdvText)}</button>`
+                ? `<button class="btn small" ${control('pc-base-advance', canBaseAdv, step?.target === 'base_advance')}>${esc(baseAdvText)}</button>`
                 : match.ballOwner === 0 && match.ballZone === 2
-                  ? `<button class="btn small" data-action="pc-base-shot" ${!canBaseShot ? 'disabled' : ''}>${esc(baseShotText)}</button>`
-                  : `<button class="btn small" data-action="pc-base-steal" ${!canBaseSteal ? 'disabled' : ''}>${esc(baseStealText)}</button>`
+                  ? `<button class="btn small" ${control('pc-base-shot', canBaseShot, step?.target === 'base_shot')}>${esc(baseShotText)}</button>`
+                  : `<button class="btn small" ${control('pc-base-steal', canBaseSteal, step?.target === 'base_steal')}>${esc(baseStealText)}</button>`
             }
           </div>
           <div class="pc-chips">
             ${
               match.ended
                 ? `<button class="btn primary" data-action="pc-start-match" data-mode="${match.mode}">再来一局</button>`
-                : `<button class="btn small" data-action="pc-forfeit">认输</button>
-                   <button class="btn primary" data-action="pc-end-turn" ${!myTurn ? 'disabled' : ''}>结束回合</button>`
+                : `${training ? '' : '<button class="btn small" data-action="pc-forfeit">认输</button>'}
+                   <button class="btn primary" ${control('pc-end-turn', myTurn, step?.target === 'end_turn')}>结束回合</button>`
             }
           </div>
         </div>
 
         <div>
-          <div class="row-between" style="margin-bottom:4px">
-            <small class="muted">我方手牌（${me.hand.length}/7 · 每回合抽 1 张）</small>
+          <div class="row-between" style="margin-bottom:4px;flex-wrap:wrap;gap:6px">
+            <small class="muted">我方手牌（${me.hand.length}/${PITCH_CARDS_MAX_HAND}）</small>
+            ${training || match.ended ? '' : `<div class="seg" role="group" aria-label="球员部署方式">
+              <button class="${pitchCardsUi.manualDeployment ? '' : 'active'}" aria-pressed="${!pitchCardsUi.manualDeployment}" data-action="pc-deploy-mode" data-mode="auto">自动落位</button>
+              <button class="${pitchCardsUi.manualDeployment ? 'active' : ''}" aria-pressed="${pitchCardsUi.manualDeployment}" data-action="pc-deploy-mode" data-mode="manual">手动选区</button>
+            </div>`}
             <small class="muted">先入 ${PITCH_CARDS_WIN_GOALS} 球直接胜 ｜ 牌库与手牌耗尽判负</small>
           </div>
           <div class="pc-hand-grid">${handHtml || '<span class="muted">当前无手牌</span>'}</div>
@@ -427,10 +373,9 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
 
       <aside class="pc-log-box">
         <b>实战战报</b>
-        ${match.logs
-          .slice(0, 35)
-          .map((l) => `<div class="pc-log-row kind-${l.kind}">[R${l.round}] ${esc(l.text)}</div>`)
-          .join('')}
+        ${match.logs.slice(0, 35).map(l => `<div class="pc-log-row kind-${l.kind}">
+          <span>R${l.round}</span><div>${esc(l.text)}</div>
+        </div>`).join('')}
       </aside>
     </div>
   `
@@ -440,6 +385,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
   const tier = currentPitchCardTier(ladder)
   const defTotal = ladder.defenseReport.wins + ladder.defenseReport.losses
   const defRate = defTotal > 0 ? `${Math.round((ladder.defenseReport.wins / defTotal) * 100)}%` : '暂无防守记录'
+  const preview = ladder.deck.map(id => PITCH_CARDS[id])
   const summary = ladder.lastSummary
   const stats = computeCollectionStats(ladder)
   const dailyReady = canClaimDailyPitchCardPacks(ladder, now)
@@ -454,6 +400,14 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
 
   return `
     ${summaryHtml}
+    <div class="pc-coach">
+      <div class="pc-coach-copy">
+        <b>第一次玩？跟着教练进一球</b>
+        <span>从放下第一张球员卡，到抢球、推进、射门。用教学卡组练习，不计战绩。</span>
+      </div>
+      <button class="btn primary" data-action="pc-lesson-start">开始新手教学</button>
+    </div>
+    <div class="pc-lobby">
     ${panel(
       '异步幽灵天梯大厅（极简 2 球制 · 20 张卡组）',
       `<div class="pad">
@@ -468,8 +422,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
         </div>
         <p class="hint" style="margin-bottom:12px">
           当前出战卡组：<b>${esc(ladder.deckName)}</b>（${COACH_STYLE_LABELS[ladder.coachStyle]} · ${ladder.deck.length}/${PITCH_CARDS_DECK_SIZE} 张）。<br/>
-          极简规则：三区比<b>战力</b>推进抢断，攻入敌方后场起脚破门（射门威力 &gt; 门线防线即进球），<b>先入 ${PITCH_CARDS_WIN_GOALS} 球直接获胜</b>！<br/>
-          每包 <b>${PITCH_CARDS_PER_PACK} 张卡</b>（单张 <b>白 70% / 蓝 25% / 紫 5%</b>），首批 <b>${stats.totalUnique} 张</b>卡池（紫卡纯数值与特效碾压，白/蓝/紫同名上限均为 2 张），零氪金靠对战与每日领包集齐王牌！
+          <b>先入 ${PITCH_CARDS_WIN_GOALS} 球直接获胜。</b> 初始卡组就能玩，推荐先开自由练习，熟悉后再打天梯。
         </p>
         <div class="btn-row" style="align-items:center;flex-wrap:wrap">
           ${
@@ -491,11 +444,23 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
       </div>`,
       { flush: true },
     )}
+    <div class="pc-samples" aria-label="卡组预览">
+      ${(['action', 'player', 'shout'] as const).map(type => preview.find(c => c.type === type))
+        .map((c, i) => c ?? preview[i]).filter(Boolean)
+        .map(c => `<div data-card-tilt>${foilCard(c)}</div>`).join('')}
+    </div>
+    </div>
   `
+}
+
+function craftButton(id: PitchCardId, dust: number): string {
+  const cost = PITCH_CARD_DUST_CRAFT_COST[PITCH_CARDS[id].rarity]
+  return `<button class="btn small" data-action="pc-craft-card" data-card="${id}" ${dust < cost ? 'disabled' : ''} title="消耗 ${cost} 牌尘合成">合成 ${cost}尘</button>`
 }
 
 function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
   const stats = computeCollectionStats(ladder)
+  const missing = COLLECTIBLE_PITCH_CARDS.filter(c => !(ladder.collection[c.id] ?? 0))
   const dailyReady = canClaimDailyPitchCardPacks(ladder, now)
   const matchPacksToday = getDailyMatchPacksEarned(ladder, now)
   const pulls = ladder.lastPackPulls ?? []
@@ -526,19 +491,8 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
                 : p.dustGained > 0
                   ? `<span class="pc-pull-badge is-dust">溢出 +${p.dustGained} 牌尘</span>`
                   : '<span class="pc-pull-badge is-dup">收藏 +1</span>'
-              return `<div class="pc-pull-card rarity-${p.rarity}">
-                <div>
-                  <div class="row-between" style="gap:4px">
-                    ${renderRarityBadge(p.rarity)}
-                    ${badge}
-                  </div>
-                  <div class="row-between" style="gap:4px;margin-top:6px">
-                    <b style="font-size:13px">${esc(def.name)}</b>
-                    <span class="pc-cost-badge">${def.cost}</span>
-                  </div>
-                  <div class="muted" style="font-size:10px;margin:3px 0">${renderCardTypeBadge(def.type, def.pos)}${renderCardStatsLine(def)}</div>
-                </div>
-                <div style="font-size:11px;line-height:1.35;opacity:.92">${esc(def.desc)}</div>
+              return `<div class="pc-pull-card">
+                <div data-card-tilt>${foilCard(def)}</div>${badge}
               </div>`
             })
             .join('')}
@@ -594,13 +548,23 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
 
       ${pullsHtml}
 
+      ${missing.length ? `<details class="pad">
+        <summary>牌尘合成 · 未获得的卡牌（${missing.length}）</summary>
+        <div class="pc-deck-grid">
+          ${missing.map(c => `<div class="pc-deck-card">
+            <div data-card-tilt>${foilCard(c)}</div>
+            ${craftButton(c.id, ladder.dust)}
+          </div>`).join('')}
+        </div>
+      </details>` : ''}
+
       ${panel(
         '零氪集卡与牌尘合成规则',
         `<div class="pad">
           <ul style="margin:0;padding-left:18px;display:grid;gap:6px;font-size:12px;line-height:1.5">
             <li><b>卡包完全免费获取（绝不消耗俱乐部金币）</b>：每包开出 <b>${PITCH_CARDS_PER_PACK} 张卡</b>（每张独立按 紫 ${epicPct}% / 蓝 ${rarePct}% / 白 ${commonPct}% 抽取）；入场赠送 <b>${PITCH_CARDS_STARTER_PACKS} 包</b>；每日免费领 <b>${PITCH_CARDS_DAILY_FREE_PACKS} 包</b>（北京时间 00:00 刷新）；对局胜场（正式天梯 / 练习桌共享）每日最多领 <b>${PITCH_CARDS_MATCH_PACK_DAILY_LIMIT} 包</b>（每胜 +1 包，今日 ${matchPacksToday}/${PITCH_CARDS_MATCH_PACK_DAILY_LIMIT}，满额后仍照常冲天梯分）；赛季段位 D–S 晋升累计再赠 <b>12 包</b>（1/2/2/3/4）。</li>
             <li><b>第一批 ${stats.totalUnique} 张卡池 · 三档纯强度阶梯</b>：白卡 ${stats.commonTotal} 张（战力 2–4 / 扑救 2–4）；蓝卡 ${stats.rareTotal} 张（战力 3–5 / 扑救 4–5）；<b>紫卡 ${stats.epicTotal} 张（战力 6–8 / 扑救 6，无任何负面副作用）</b>；白/蓝/紫同名上限均为 <b>2 张</b>。</li>
-            <li><b>溢出自动转牌尘 & 定向合成</b>：超过携带上限（2 张）的重复卡自动转为牌尘（白 <b>+${PITCH_CARD_DUST_REFUND.common}</b> / 蓝 <b>+${PITCH_CARD_DUST_REFUND.rare}</b> / 紫 <b>+${PITCH_CARD_DUST_REFUND.epic}</b>），可在「卡组构筑」页定向合成任意未满卡（白 <b>${PITCH_CARD_DUST_CRAFT_COST.common}</b> / 蓝 <b>${PITCH_CARD_DUST_CRAFT_COST.rare}</b> / 紫 <b>${PITCH_CARD_DUST_CRAFT_COST.epic}</b> 牌尘）。</li>
+            <li><b>溢出自动转牌尘 & 定向合成</b>：超过携带上限（2 张）的重复卡自动转为牌尘（白 <b>+${PITCH_CARD_DUST_REFUND.common}</b> / 蓝 <b>+${PITCH_CARD_DUST_REFUND.rare}</b> / 紫 <b>+${PITCH_CARD_DUST_REFUND.epic}</b>）。在「卡包抽卡」合成首张，在「卡组构筑」合成第二张（白 <b>${PITCH_CARD_DUST_CRAFT_COST.common}</b> / 蓝 <b>${PITCH_CARD_DUST_CRAFT_COST.rare}</b> / 紫 <b>${PITCH_CARD_DUST_CRAFT_COST.epic}</b> 牌尘）。</li>
           </ul>
         </div>`,
         { flush: true },
@@ -618,17 +582,10 @@ function renderDeckBuilder(ladder: PitchCardLadderState): string {
 
   const filtered = COLLECTIBLE_PITCH_CARDS.filter(
     (c) =>
+      (ladder.collection[c.id] ?? 0) > 0 &&
       (pitchCardsUi.deckFilter === 'all' || c.type === pitchCardsUi.deckFilter) &&
-      (pitchCardsUi.rarityFilter === 'all' || c.rarity === pitchCardsUi.rarityFilter) &&
-      (!pitchCardsUi.ownedOnly || (ladder.collection[c.id] ?? 0) > 0),
-  ).sort((a, b) => {
-    const rd = RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity]
-    if (rd !== 0) return rd
-    const oa = (ladder.collection[a.id] ?? 0) > 0 ? 1 : 0
-    const ob = (ladder.collection[b.id] ?? 0) > 0 ? 1 : 0
-    if (oa !== ob) return ob - oa
-    return a.cost - b.cost
-  })
+      (pitchCardsUi.rarityFilter === 'all' || c.rarity === pitchCardsUi.rarityFilter),
+  ).sort((a, b) => RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity] || a.cost - b.cost)
 
   return panel(
     `${PITCH_CARDS_DECK_SIZE} 张标准卡组构筑（当前 ${draft.cards.length}/${PITCH_CARDS_DECK_SIZE} 张 · 收藏 ${stats.uniqueOwned}/${stats.totalUnique} · 牌尘 ${ladder.dust}）`,
@@ -665,9 +622,7 @@ function renderDeckBuilder(ladder: PitchCardLadderState): string {
               )
               .join('')}
           </div>
-          <button class="btn small ${pitchCardsUi.ownedOnly ? 'primary' : ''}" data-action="pc-toggle-owned-only">
-            ${pitchCardsUi.ownedOnly ? `✓ 仅看已拥有 (${filtered.length})` : `显示全部 (${filtered.length}/${stats.totalUnique})`}
-          </button>
+          <span class="muted">已拥有 · ${filtered.length} 种</span>
         </div>
         <div class="seg">
           ${(['all', 'epic', 'rare', 'common'] as const)
@@ -686,34 +641,19 @@ function renderDeckBuilder(ladder: PitchCardLadderState): string {
             .join('')}
         </div>
       </div>
+      ${filtered.length ? '' : '<p class="hint">还没有符合筛选条件的卡牌，可前往「卡包抽卡」抽取或合成。</p>'}
       <div class="pc-deck-grid">
         ${filtered
           .map((c) => {
             const cnt = counts[c.id] ?? 0
             const max = maxCopiesForCard(c)
             const owned = Math.min(ladder.collection[c.id] ?? 0, max)
-            const craftCost = PITCH_CARD_DUST_CRAFT_COST[c.rarity]
-            const canCraft = owned < max && ladder.dust >= craftCost
-            return `<div class="pc-deck-card rarity-${c.rarity} ${cnt > 0 ? 'in-deck' : ''} ${owned === 0 ? 'is-unowned' : ''}">
-              <div>
-                <div class="row-between" style="gap:4px">
-                  <span class="pc-chips" style="gap:5px">
-                    ${renderRarityBadge(c.rarity)}
-                    <b>${esc(c.name)}</b>
-                  </span>
-                  <span class="pc-cost-badge">${c.cost}</span>
-                </div>
-                <div class="muted" style="font-size:11px;margin:3px 0">${renderCardTypeBadge(c.type, c.pos)}${renderCardStatsLine(c)}</div>
-                <div style="font-size:11px;opacity:.9">${esc(c.desc)}</div>
-              </div>
+            return `<div class="pc-deck-card rarity-${c.rarity} ${cnt > 0 ? 'in-deck' : ''}">
+              <div data-card-tilt>${foilCard(c)}</div>
               <div class="row-between" style="gap:6px;flex-wrap:wrap">
                 <span class="muted" style="font-size:11px">拥有 <b>${owned}/${max}</b> · 编入 <b>${cnt}/${owned}</b></span>
                 <div class="pc-chips" style="gap:4px">
-                  ${
-                    owned < max
-                      ? `<button class="btn small" data-action="pc-craft-card" data-card="${c.id}" ${!canCraft ? 'disabled' : ''} title="消耗 ${craftCost} 牌尘合成">合成 ${craftCost}尘</button>`
-                      : ''
-                  }
+                  ${owned < max ? craftButton(c.id, ladder.dust) : ''}
                   <button class="btn small" data-action="pc-deck-remove" data-card="${c.id}" ${cnt <= 0 ? 'disabled' : ''}>−</button>
                   <button class="btn small" data-action="pc-deck-add" data-card="${c.id}" ${
                     cnt >= owned || draft.cards.length >= PITCH_CARDS_DECK_SIZE ? 'disabled' : ''
@@ -804,6 +744,12 @@ function renderRewardsTab(ladder: PitchCardLadderState, isRankedOpen: boolean): 
 }
 
 export function renderPitchCardsScreen(opts?: { showBackToEvents?: boolean }): string {
+  if (lesson) {
+    return `<div class="pc-shell pc-training">
+      <div class="pc-hero"><b>新手教学 · 打进第一球</b><span class="muted">跟着金色描边操作 · 不计战绩，可随时退出</span>${rulesButton}</div>
+      ${renderActiveMatchBoard(lesson.match, lesson)}
+    </div>`
+  }
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ladder = ensurePitchCards(game, now)
   const isRankedOpen = featuredEventForSeason(game.season.index) === 'pitch_cards'
@@ -828,10 +774,11 @@ export function renderPitchCardsScreen(opts?: { showBackToEvents?: boolean }): s
       <div class="pc-hero">
         <div class="pc-hero-meta">
           ${tag(isRankedOpen ? `S${game.season.index} 正式天梯` : 'TCG 练习桌预览', isRankedOpen ? 'gold' : 'good')}
-          <span class="pc-hero-title">⚽ 绿茵牌局 · 异步卡牌天梯</span>
+          <span class="pc-hero-title">绿茵牌局 · 异步卡牌天梯</span>
+          ${rulesButton}
           <span class="muted" style="font-size:12px">段位 <b>${pitchCardRankLabel(ladder.mmr)}</b> (${ladder.mmr}) · 卡包 <b>${ladder.packs}</b> · 牌尘 <b>${ladder.dust}</b></span>
         </div>
-        <div class="pc-tabs">
+        <div class="pc-event-tabs">
           <div class="seg">
             <button class="${pitchCardsUi.tab === 'play' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="play">对战牌桌</button>
             <button class="${pitchCardsUi.tab === 'packs' ? 'active' : ''}" data-action="pc-switch-tab" data-tab="packs">${packsTabLabel}</button>
@@ -867,6 +814,50 @@ export async function handlePitchCardsUiAction(
   commitOffline: OfflineCommitFn,
 ): Promise<boolean> {
   if (!action.startsWith('pc-')) return false
+  if (action === 'pc-rules') {
+    showPitchCardRules()
+    return true
+  }
+  if (action === 'pc-replay-opponent') {
+    const match = lesson?.match ?? game.seasonEvents?.pitchCards?.activeMatch
+    if (match) showOpponentPlays(match, { replay: true })
+    return true
+  }
+  document.querySelector('.pc-play-layer')?.replaceChildren()
+  if (action === 'pc-lesson-start') {
+    lesson = createLesson()
+  } else if (action === 'pc-lesson-exit') {
+    lesson = null
+    return true
+  } else if (lesson && action === 'pc-lesson-next') {
+    const step = lesson.step
+    const tackle = lessonSteps[step]?.target === 'base_steal' ? captureTackle(lesson.match, { type: 'base_steal' }) : undefined
+    const error = advanceLesson(lesson, Number(el.dataset.step))
+    if (error) ui.notice = error
+    else if (step !== lesson.step && tackle) showOurTackle(tackle, lesson.match)
+    else if (step !== lesson.step && lessonSteps[step]?.target === 'end_turn') showOpponentPlays(lesson.match)
+  }
+  if (lesson) {
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>('.pc-training [data-action="pc-lesson-next"], .pc-training .pc-coach .primary')
+      const coach = document.querySelector<HTMLElement>('.pc-training .pc-coach')
+      if (!target || !coach) return
+      target.focus({ preventScroll: true })
+      // Keep both the instruction and its target clear of the fixed navigation.
+      const rect = target.getBoundingClientRect()
+      const prompt = coach.getBoundingClientRect()
+      const margins = getComputedStyle(coach)
+      const top = parseFloat(margins.scrollMarginTop)
+      const bottom = innerHeight - parseFloat(margins.scrollMarginBottom)
+      if (rect.top < top || rect.bottom > bottom || prompt.top < top || prompt.bottom > bottom) {
+        const first = rect.top < prompt.top ? target : coach
+        first.scrollIntoView({ block: 'start', inline: 'nearest' })
+      }
+      if (target.matches('.pc-hand-card')) target.parentElement?.scrollTo({ left: 0 })
+    })
+    return true
+  }
+  if (action === 'pc-lesson-next') return true
   const now = isOnlineMode() ? serverNow() : Date.now()
   const ladder = ensurePitchCards(game, now)
 
@@ -887,6 +878,11 @@ export async function handlePitchCardsUiAction(
     resetPlaySelection()
     return true
   }
+  if (action === 'pc-deploy-mode') {
+    pitchCardsUi.manualDeployment = el.dataset.mode === 'manual'
+    resetPlaySelection()
+    return true
+  }
   if (action === 'pc-deck-filter') {
     const f = el.dataset.filter as 'all' | PitchCardType | undefined
     if (f) pitchCardsUi.deckFilter = f
@@ -895,10 +891,6 @@ export async function handlePitchCardsUiAction(
   if (action === 'pc-rarity-filter') {
     const r = el.dataset.rarity as 'all' | PitchCardRarity | undefined
     if (r) pitchCardsUi.rarityFilter = r
-    return true
-  }
-  if (action === 'pc-toggle-owned-only') {
-    pitchCardsUi.ownedOnly = !pitchCardsUi.ownedOnly
     return true
   }
   if (action === 'pc-claim-daily-packs') {
@@ -1032,6 +1024,8 @@ export async function handlePitchCardsUiAction(
       else {
         resetPlaySelection()
         pitchCardsUi.tab = 'play'
+        const match = game.seasonEvents?.pitchCards?.activeMatch
+        if (match) showOpponentPlays(match)
       }
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '开局失败'
@@ -1062,9 +1056,18 @@ export async function handlePitchCardsUiAction(
   // ===== 对局内动作 =====
   const sendMove = async (move: PitchCardMove) => {
     try {
+      const before = move.type === 'end_turn' && isOnlineMode() ? ladder.activeMatch : undefined
+      const tackle = ladder.activeMatch && captureTackle(ladder.activeMatch, move)
       const res = await dispatchPitchCardsAction({ action: 'pitch_cards_move', move }, commitOffline)
       if (!res.ok) ui.notice = res.error ?? '无法执行此操作'
-      else resetPlaySelection()
+      else {
+        resetPlaySelection()
+        const match = game.seasonEvents?.pitchCards?.activeMatch
+        if (tackle && match) showOurTackle(tackle, match)
+        if (move.type === 'end_turn' && match && !(match.ended && match.activeSide === 0)) {
+          showOpponentPlays(match, { before })
+        }
+      }
     } catch (err) {
       ui.notice = err instanceof Error ? err.message : '操作失败'
     }
@@ -1075,32 +1078,40 @@ export async function handlePitchCardsUiAction(
   if (action === 'pc-base-steal') { await sendMove({ type: 'base_steal' }); return true }
   if (action === 'pc-end-turn') { await sendMove({ type: 'end_turn' }); return true }
 
-  if (action === 'pc-card-click') {
-    const idx = Number(el.dataset.index)
+  if (action === 'pc-card-click' || action === 'pc-deploy-zone') {
+    const selectingZone = action === 'pc-deploy-zone'
+    const idx = selectingZone ? pitchCardsUi.selectedHandIndex : Number(el.dataset.index)
     const match = ladder.activeMatch
-    if (!match || !Number.isInteger(idx) || idx < 0 || idx >= match.sides[0].hand.length) return true
-    const card = PITCH_CARDS[match.sides[0].hand[idx]]
-    if (card.type === 'player' && card.pos !== 'GK') {
-      pitchCardsUi.selectedHandIndex = pitchCardsUi.selectedHandIndex === idx ? null : idx
-      pitchCardsUi.subPendingZone = null
-      return true
-    }
-    await sendMove({ type: 'play_card', handIndex: idx })
-    return true
-  }
-
-  if (action === 'pc-deploy-zone') {
-    const z = Number(el.dataset.zone) as PitchCardZone
-    const match = ladder.activeMatch
-    if (!match || pitchCardsUi.selectedHandIndex === null) return true
+    if (!match || idx === null || !Number.isInteger(idx) || idx < 0 || idx >= match.sides[0].hand.length) return true
     const me = match.sides[0]
-    const zoneFull = me.zones[z].length >= PITCH_CARDS_MAX_ZONE_PLAYERS
-    const boardFull = totalBoardOutfield(me) >= PITCH_CARDS_MAX_BOARD_PLAYERS
-    if (zoneFull || boardFull) {
-      pitchCardsUi.subPendingZone = z
+    const card = PITCH_CARDS[me.hand[idx]]
+    const cost = effectiveCardCost(card, me)
+    if (cost > me.ap) {
+      ui.notice = `AP 不足（需要 ${cost} AP）`
       return true
     }
-    await sendMove({ type: 'play_card', handIndex: pitchCardsUi.selectedHandIndex, zone: z })
+    if (!selectingZone && pitchCardsUi.selectedHandIndex === idx) {
+      resetPlaySelection()
+      return true
+    }
+    const zone = selectingZone ? Number(el.dataset.zone) as PitchCardZone : undefined
+    if (zone !== undefined && ![0, 1, 2].includes(zone)) return true
+    if (!selectingZone && pitchCardsUi.manualDeployment && card.pos && card.pos !== 'GK') {
+      pitchCardsUi.selectedHandIndex = idx
+      pitchCardsUi.subPendingZone = null
+    } else {
+      const move = planDeployment(me, idx, zone)
+      if (move.type === 'play_card') {
+        await sendMove(move)
+        return true
+      }
+      pitchCardsUi.selectedHandIndex = idx
+      pitchCardsUi.subPendingZone = move.zone
+    }
+    requestAnimationFrame(() => {
+      const lanes = document.querySelector('.pc-lanes')
+      if (lanes && lanes.getBoundingClientRect().top < 130) lanes.scrollIntoView({ block: 'center' })
+    })
     return true
   }
 

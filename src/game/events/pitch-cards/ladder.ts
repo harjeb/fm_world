@@ -33,7 +33,7 @@ import type {
   PitchCardTier,
 } from './types.ts'
 
-export const PITCH_CARDS_MIN_SEASON = 7
+export const PITCH_CARDS_MIN_SEASON = 6
 export const PITCH_CARDS_INITIAL_MMR = 1000
 export const PITCH_CARDS_STARTER_PACKS = 3
 export const PITCH_CARDS_DAILY_FREE_PACKS = 1

@@ -54,7 +54,7 @@ import { displayCA, mainAttrsFor } from '../src/game/rating.ts'
 import { GAME_DAY_MS, kickoffAtForRound, postseasonStartAt, roundsKickedOff, seasonEndAt } from '../src/game/calendar.ts'
 import { S4_YOUTH_COMPENSATION_SEASON, grantS4YouthCompensation, isYouthTrainee, recordYouthMatch, repairLegacyYouthAttributes, repairLegacyYouthPlayer, settleYouth, observeYouthFacility } from '../src/game/youth.ts'
 import { applyYouthAction, clubPlayersForYouthNaming } from '../src/game/youth-actions.ts'
-import { applySeasonEventAction } from '../src/game/events/season-events.ts'
+import { applySeasonEventAction, isSeasonEventModeEnabled } from '../src/game/events/season-events.ts'
 import { preserveYouthState } from '../src/game/youth-authority.ts'
 import { awardStyleImprintXp, selectStyleImprint } from '../src/game/style-imprint.ts'
 import { activeClassicFixtures, applyClassicCupAction, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH_REWARDS, classicEntryOf, classicTableOf, createClassicCup, projectClassicCup, type ClassicFinish } from '../src/game/events/classic-cup.ts'
@@ -331,6 +331,7 @@ export type AppServer = {
   runMarketTick: () => void
   /** 驱动一次超级AI 赛前决策与定时发言检查（运维 / 测试）。 */
   runSuperAiTick: () => Promise<void>
+  runSuperAiBanter: (complete: SuperAiCompleter) => Promise<number>
 }
 
 const WORLD_FILE = 'world.json'
@@ -1807,7 +1808,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
   function classicCupForSeason() {
     const world = sharedWorld.world
-    if (world.seasonIndex < CLASSIC_CUP_MIN_SEASON) return undefined
+    if (!isSeasonEventModeEnabled('classic', world.seasonIndex)) return undefined
     if (sharedWorld.classicCup?.seasonIndex !== world.seasonIndex) {
       sharedWorld.classicCup = createClassicCup({ index: world.seasonIndex, startedAt: world.seasonStartedAt }, sharedWorld.seed)
     }
@@ -3381,11 +3382,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   function chatMentionClubs(): { accountId: string; clubName: string }[] {
-    return db.accounts.flatMap(account => {
+    const clubs = db.accounts.flatMap(account => {
       if (isVacantSeat(account.id)) return []
       const clubName = accountClubName(account)
       return isChatClubMentionName(clubName) && !isChatAssistantName(clubName) ? [{ accountId: account.id, clubName }] : []
     })
+    for (const id of superAiDirector.clubIds()) {
+      const clubName = sharedWorld.teams?.[id]?.name ?? sharedWorld.world.clubs.find(c => c.id === id)?.name
+      if (clubName && isChatClubMentionName(clubName)) clubs.push({ accountId: superAiChatAccountId(id), clubName })
+    }
+    return clubs
   }
 
   function resolveChatMentions(text: string): { mentions: ChatMention[]; assistantTokens: ChatMentionMatch[] } {
@@ -3613,9 +3619,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       persistAccount(account)
     }
     appendPublicChat(message)
+    const coach = superAiDirector.clubIds().find(id => mentions.some(m => m.accountId === superAiChatAccountId(id)))
     const assistant = assistantTokens.length
       ? answerChatQuestion(account, message.text, assistantTokens, share)
-      : undefined
+      : coach ? superAiDirector.reply(coach, message, chatMessages) : undefined
     return { ok: true, message, assistantNotice: assistant?.error, assistantDone: assistant?.done }
   }
 
@@ -5360,7 +5367,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     // 即使强制请求换季，也不能绕过任务队列临时生成未结算的比分。
     if (!old.divisions.every((division) => division.fixtures.every((fixture) => fixture.played))) return { ok: false, error: '全服本赛季仍有比赛未完成' }
     if (old.seasonCups?.cups.some(cup => !cup.championId)) return { ok: false, error: '全服赛季杯赛仍有比赛未完成' }
-    const classic = sharedWorld.classicCup
+    const classic = isSeasonEventModeEnabled('classic', old.seasonIndex) ? sharedWorld.classicCup : undefined
     if (classic?.seasonIndex === old.seasonIndex && classic.tables?.some(table => !table.championId)) return { ok: false, error: '经典国家队杯仍有比赛未完成' }
     const managed = db.accounts.flatMap((account) => {
       const clubId = ownedClubId(account)
@@ -9683,6 +9690,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     runMatchQueue,
     runMarketTick: aiAuctionTick,
     runSuperAiTick: () => superAiDirector.tick(),
+    runSuperAiBanter: superAiDirector.banter,
   }
 }
 

@@ -95,7 +95,7 @@ function rushValue(def: PitchCardDef): number {
   return 0
 }
 
-function stealValue(def: PitchCardDef): number {
+export function stealValue(def: PitchCardDef): number {
   if (def.tags?.includes('steal_2')) return 2
   if (def.tags?.includes('steal_1')) return 1
   return 0
@@ -552,6 +552,7 @@ export function createPitchCardMatch(input: CreatePitchCardMatchInput): PitchCar
 
 export function startTurn(match: PitchCardMatchState, side: PitchCardSide): void {
   if (match.ended) return
+  if (side === 1) match.opponentPlays = []
   match.activeSide = side
   const ps = match.sides[side]
   const opp = match.sides[side === 0 ? 1 : 0]
@@ -865,6 +866,26 @@ function endTurnInternal(match: PitchCardMatchState, side: PitchCardSide): void 
 }
 
 export function applyPitchCardMove(
+  match: PitchCardMatchState,
+  side: PitchCardSide,
+  move: PitchCardMove,
+): { ok: true } | { ok: false; error: string } {
+  if (side !== 1 || move.type === 'end_turn') return resolveMove(match, side, move)
+
+  // A whole AI turn reaches the client at once. Snapshot the card before payment
+  // removes it, and the outcome before the next move changes possession again.
+  const action = move.type === 'play_card' ? match.sides[side].hand[move.handIndex] : move.type
+  const zone = move.type === 'play_card' ? move.zone ?? match.ballZone : match.ballZone
+  const score = match.sides[side].score
+  const result = resolveMove(match, side, move)
+  if (result.ok) {
+    const plays = match.opponentPlays ??= []
+    plays.push({ action, zone, ballZone: match.ballZone, owner: match.ballOwner, scored: match.sides[side].score > score })
+  }
+  return result
+}
+
+function resolveMove(
   match: PitchCardMatchState,
   side: PitchCardSide,
   move: PitchCardMove,

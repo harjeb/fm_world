@@ -333,6 +333,7 @@ describe('超级AI 核心规则与服务器集成', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-super-ai-test-'))
     dirs.push(dir)
     const seenPrompts: Record<string, unknown>[] = []
+    const conversations: { history: { role: string; text: string }[] }[] = []
 
     const app = createAppServer({
       dataDir: dir,
@@ -341,6 +342,12 @@ describe('超级AI 核心规则与服务器集成', () => {
       now: () => clock,
       superAiCount: 2,
       superAiCompleter: async (system, user) => {
+        const request = JSON.parse(user)
+        if (request.history) {
+          conversations.push(request)
+          expect(system).not.toContain('40至')
+          return JSON.stringify({ reply: '球'.repeat(55) })
+        }
         const payload = JSON.parse(user) as {
           club: { id: string }
           squad: { id: string; pos: string }[]
@@ -393,7 +400,7 @@ describe('超级AI 核心规则与服务器集成', () => {
     const reg = await fetch(`${base}/api/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'tester1', password: 'secret123' }),
+      body: JSON.stringify({ username: 'tester1', password: crypto.randomUUID() }),
     })
     expect(reg.status).toBe(201)
     const regData = await reg.json() as { token: string; clubCoaches: Record<string, string> }
@@ -435,12 +442,38 @@ describe('超级AI 核心规则与服务器集成', () => {
     await app.runSuperAiTick()
     expect(seenPrompts).toHaveLength(2) // 同轮不重复调用模型
     const chatAfter = await (await fetch(`${base}/api/chat`)).json() as {
-      messages: { accountId: string; username: string; text: string; clubId: string }[]
+      messages: { accountId: string; username: string; text: string; clubId: string; clubName: string }[]
     }
     const superPosts = chatAfter.messages.filter((m) => superClubs.some((c) => m.accountId === superAiChatAccountId(c.id)))
     expect(superPosts).toHaveLength(2)
     expect(superPosts[0].username).toBe('超级AI')
     expect(superPosts[0].text).toContain('今晚看谁先顶不住节奏')
+
+    expect(await app.runSuperAiBanter(async () => '{"lines":["partial"]}')).toBe(0)
+    const lines = ['⚽'.repeat(50), '🤖'.repeat(51), 'Three', 'Four']
+    expect(await app.runSuperAiBanter(async () => JSON.stringify({ lines }))).toBe(4)
+    const chat = await (await fetch(`${base}/api/chat`)).json() as typeof chatAfter
+    const replies = chat.messages.slice(-4)
+    expect(replies.map(m => m.text)).toEqual([lines[0], '🤖'.repeat(49) + '…', 'Three', 'Four'])
+    expect(replies.map(m => m.clubId)).toEqual([0, 1, 0, 1].map(i => superPosts[i].clubId))
+
+    const ask = async (index: number, text: string) => {
+      clock += 3000
+      const result = await fetch(`${base}/api/chat`, {
+        method: 'POST', headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: `@${superPosts[index].clubName} ${text}` }),
+      })
+      expect(result.status).toBe(200)
+      return (await result.json()).messages.at(-1)
+    }
+    const reply = await ask(0, 'First question')
+    expect(reply.accountId).toBe(superPosts[0].accountId)
+    expect(reply.text.endsWith('球'.repeat(49) + '…')).toBe(true)
+    await ask(0, 'Follow up')
+    expect(conversations[1].history.map(m => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(conversations[1].history[0].text).toContain('First question')
+    await ask(1, 'Different coach')
+    expect(conversations[2].history).toHaveLength(1)
 
     // 未配置 LLM 或 count = 0 时功能完全关闭
     const offDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-super-ai-off-'))
@@ -458,7 +491,7 @@ describe('超级AI 核心规则与服务器集成', () => {
     const offReg = await (await fetch(`http://127.0.0.1:${offPort}/api/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'tester2', password: 'secret123' }),
+      body: JSON.stringify({ username: 'tester2', password: crypto.randomUUID() }),
     })).json() as { token: string }
     const offWorld = await (await fetch(`http://127.0.0.1:${offPort}/api/world/teams`, {
       headers: { Authorization: `Bearer ${offReg.token}`, 'X-FM-World-Summary': '1' },

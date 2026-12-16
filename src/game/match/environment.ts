@@ -51,17 +51,17 @@ export const TEMPERATURE_LABELS: Record<TemperatureBand, string> = {
  * 五档温度划分（°C）：
  * - 严寒：≤ 0°C
  * - 寒冷：1–8°C
- * - 舒适：9–24°C（缺省温度按舒适处理，无任何修正）
- * - 炎热：25–31°C
- * - 酷暑：≥ 32°C
+ * - 舒适：9–29°C（缺省温度按舒适处理，无任何修正）
+ * - 炎热：30–34°C
+ * - 酷暑：≥ 35°C
  */
 export function temperatureBandOf(temperature?: number | null): TemperatureBand {
   if (typeof temperature !== 'number' || !Number.isFinite(temperature)) return 'mild'
   const t = Math.round(temperature)
   if (t <= 0) return 'freezing'
   if (t <= 8) return 'cold'
-  if (t <= 24) return 'mild'
-  if (t <= 31) return 'hot'
+  if (t <= 29) return 'mild'
+  if (t <= 34) return 'hot'
   return 'scorching'
 }
 

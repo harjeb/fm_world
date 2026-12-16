@@ -171,13 +171,13 @@ export function isSuperAiClub(id: string | undefined): boolean {
   return isOnlineMode() && onlineState.clubCoaches?.[id] === 'superAi'
 }
 
-const SUPER_AI_MARK_LABEL = `${SUPER_AI_NAME} 执教 · 大模型实时决策`
+const SUPER_AI_TIP = { tone: 'rainbow', badge: SUPER_AI_MARK } as const
 
 function superAiTip(clubId?: string): string {
-  if (!clubId) return `title="${SUPER_AI_MARK_LABEL}" aria-label="${SUPER_AI_MARK_LABEL}"`
+  if (!clubId) return tipAttrs(`${SUPER_AI_NAME} 执教`, '根据球队阵容和比赛环境制定战术。', SUPER_AI_TIP)
   const manager = superAiPersonality(clubId)
   const title = `超级AI · ${manager.legend ? manager.legend + ' · ' : ''}${manager.label}`
-  return tipAttrs(title, `战术：${manager.tactics}\n引援：${manager.recruitment}\n发言：${manager.voice}`, { tone: 'info' })
+  return tipAttrs(title, `战术：${manager.tactics}\n引援：${manager.recruitment}\n发言：${manager.voice}`, SUPER_AI_TIP)
 }
 
 /** 超级AI 文字小标签（聊天发言人旁、球队详情标题）。 */

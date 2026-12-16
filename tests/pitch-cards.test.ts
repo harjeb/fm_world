@@ -46,7 +46,7 @@ import {
   type PitchCardId,
 } from '../src/game/events/pitch-cards/index.ts'
 
-describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
+describe('S6+ Pitch Cards TCG', () => {
   it('首批卡池为 120 张可收集卡（60 白 / 40 蓝 / 20 紫），20 张卡组校验与收藏绑定严格生效', () => {
     expect(COLLECTIBLE_PITCH_CARDS.length).toBe(120)
     expect(PITCH_CARDS_BY_RARITY.common.length).toBe(60)
@@ -482,16 +482,16 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
   })
 
   it('S6 练习与开包零污染、跨季保留收藏与卡组、S7 段位差额发奖与彩书折算正确', () => {
-    expect(featuredEventForSeason(6)).toBe('classic')
+    expect(featuredEventForSeason(6)).toBe('pitch_cards')
     expect(featuredEventForSeason(7)).toBe('pitch_cards')
 
     const game = createInitialGame()
+    game.season.index = 5
+    expect(applySeasonEventAction(game, { action: 'pitch_cards_start', mode: 'ranked' }).ok).toBe(false)
     game.season.index = 6
     const rosterSnapshot = JSON.stringify(game.roster)
     const moneyBefore = economyOf(game).balance
 
-    // S6 禁止正式天梯，但允许领包、开包、保存收藏卡组与打练习桌
-    expect(applySeasonEventAction(game, { action: 'pitch_cards_start', mode: 'ranked' }).ok).toBe(false)
     expect(applySeasonEventAction(game, { action: 'pitch_cards_claim_daily_packs' }).ok).toBe(true)
     const availPacks = PITCH_CARDS_STARTER_PACKS + PITCH_CARDS_DAILY_FREE_PACKS
     const openRes = applySeasonEventAction(game, { action: 'pitch_cards_open_pack', count: availPacks })
@@ -516,6 +516,8 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
     // 切到 S7：验证收藏、牌尘、卡包与自定义卡组跨季完整保留
     const savedPacks = s6Ladder.packs
     const savedDust = s6Ladder.dust
+    expect(applySeasonEventAction(game, { action: 'pitch_cards_start', mode: 'ranked' }).ok).toBe(true)
+    expect(s6Ladder.activeMatch?.mode).toBe('ranked')
     game.season.index = 7
     const ladder = ensurePitchCards(game)
     expect(ladder.deckName).toBe('我的集卡队')

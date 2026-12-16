@@ -175,8 +175,9 @@ import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, 
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
 import { handlePitchCardsUiAction } from './screens/pitch-cards.ts'
+import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
-import { CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, CLASSIC_FINISH, CLASSIC_FINISH_REWARDS } from '../game/events/classic-cup.ts'
+import { CLASSIC_CUP_ID, CLASSIC_FINISH, CLASSIC_FINISH_REWARDS } from '../game/events/classic-cup.ts'
 import { DUPLICATE_ALL_BOOKS_SHOP_POINTS } from '../game/events/season-events.ts'
 import { isNationalTemplateId } from '../game/events/national-templates.ts'
 import type { ClassicRoundReply, ClassicRoundRequest } from '../game/events/classic-cup.worker.ts'
@@ -236,6 +237,7 @@ import { cancelCurrentDialog, confirmCurrentDialog, confirmModal, isDialogOpen, 
 
 initTheme()
 const app = document.getElementById('app')!
+installCardTilt(app)
 setDialogRender(() => render())
 const SAVE_FAILURE_NOTICE = '存档保存失败：浏览器未能写入本地存档。请勿刷新或关闭页面。'
 let satisfactionDialogueBusy = false
@@ -462,7 +464,7 @@ function go(screen: Screen): void {
   if (screen === 'cups') ensureSpectateList(true)
   if (screen === 'world' && ui.worldClubId) loadClubRoster(ui.worldClubId)
   if (screen === 'challenge') void loadChallengeOpponents(true)
-  if (screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && isOnlineMode()) {
+  if (screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && isOnlineMode()) {
     void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
   if (screen === 'transfer' && (ui.transferTab === 'ai' || ui.transferTab === 'radar') && isOnlineMode()) void refreshAITransferMarket()
@@ -7756,7 +7758,7 @@ window.setInterval(() => {
   if (ui.bootGate) return
   // 联机待办只在服务器持有估计值，到期后自动拉取一次；失败后限频，仍可手动刷新。
   const at = serverNow()
-  if (ui.screen === 'events' && game.season.index >= CLASSIC_CUP_MIN_SEASON && !ui.completing && shouldPollClassicView()) {
+  if (ui.screen === 'events' && isSeasonEventModeEnabled('classic', game.season.index) && !ui.completing && shouldPollClassicView()) {
     void fetchClassicView().catch(() => {}).finally(() => { if (ui.screen === 'events') render() })
   }
   if (isOnlineMode() && !scoutRefreshPending && !cardActionPending && !trainingStartPending && at - lastScoutRefreshAttempt >= 30_000 &&

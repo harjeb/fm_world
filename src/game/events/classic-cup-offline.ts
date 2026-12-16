@@ -6,7 +6,8 @@ import { LOGIC_MATCH_SECONDS } from '../match/time.ts'
 import { prepareClassicSide } from './classic-cup-lineup.ts'
 import { prepareMatchInjuries } from '../injury.ts'
 import { splitSeed } from '../rng.ts'
-import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_ID, CLASSIC_CUP_MIN_SEASON, classicEntryOf, classicRoundEnvironment, classicTableOf, closeClassicCupEnrollment, createClassicCup, settleClassicFixture, type ClassicEntry } from './classic-cup.ts'
+import { activeClassicFixtures, advanceClassicTable, CLASSIC_CUP_ID, classicEntryOf, classicRoundEnvironment, classicTableOf, closeClassicCupEnrollment, createClassicCup, settleClassicFixture, type ClassicEntry } from './classic-cup.ts'
+import { isSeasonEventModeEnabled } from './season-events.ts'
 import { effectiveMatchConditionFactor } from '../pes/tactical-plan.ts'
 import { matchConditionLoss } from '../condition.ts'
 import { matchEnvironmentPhysics } from '../match/environment.ts'
@@ -15,7 +16,7 @@ export const LOCAL_CLASSIC_COACH = 'local'
 export type OfflineClassicGame = Pick<GameState, 'classicCup' | 'classicCupReplays' | 'classicCupFinishes' | 'challengeHistory' | 'seed' | 'season' | 'shared'>
 
 export function ensureOfflineClassicCup(game: OfflineClassicGame) {
-  if (game.shared || game.season.index < CLASSIC_CUP_MIN_SEASON) return undefined
+  if (game.shared || !isSeasonEventModeEnabled('classic', game.season.index)) return undefined
   if (game.classicCup?.seasonIndex !== game.season.index) game.classicCup = createClassicCup(game.season, game.seed)
   return game.classicCup
 }

@@ -114,6 +114,9 @@ describe('超级AI 前端视觉与状态识别', () => {
     expect(superMark).toContain('super-ai-mark')
     expect(superMark).toContain(SUPER_AI_MARK)
     expect(superMark).not.toContain('human-mark')
+    for (const html of [superMark, superAiMark('lg'), superAiTag(), superAiTag(undefined, 'ai_super')]) {
+      expect(html).toContain('data-tip-tone="rainbow"')
+    }
 
     const humanBadge = humanMark('ai_human')
     expect(humanBadge).toContain('human-mark')
@@ -178,7 +181,12 @@ describe('超级AI 前端视觉与状态识别', () => {
     expect(html).toContain('真人教练')
   })
 
-  it('聊天抽屉为 super-ai: 消息渲染全息气泡、🤖 头像与标签，且不显示提及按钮或列入 @ 候选', () => {
+  it('offers a quick mention only for active Super AI coaches', () => {
+    const game = createInitialGame(607)
+    game.world = createOwnerlessWorld(607).world
+    setGame(game)
+    const club = game.world.clubs[0]
+    onlineState.clubCoaches = { [club.id]: 'superAi' }
     onlineState.status = 'online'
     onlineState.user = { id: 'me-1', username: '玩家教练' }
     ui.chatOpen = true
@@ -206,5 +214,8 @@ describe('超级AI 前端视觉与状态识别', () => {
     expect(html).toContain('super-ai-tag')
     expect(html).toContain('chat-text--super-ai')
     expect(html).not.toContain('data-mention="钢铁之翼"')
+    expect(html).toContain(`data-mention="${club.name}"`)
+    onlineState.clubCoaches = { [club.id]: 'human' }
+    expect(renderChatDrawer()).not.toContain('chat-super-mention')
   })
 })

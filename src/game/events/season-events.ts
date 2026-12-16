@@ -828,7 +828,7 @@ export function applySeasonEventAction(
     case 'pitch_cards_start': {
       const mode: 'ranked' | 'practice' = body.mode === 'practice' ? 'practice' : 'ranked'
       if (mode === 'ranked' && !isSeasonEventModeEnabled('pitch_cards', seasonIndex)) {
-        return { ok: false, error: `绿茵牌局正式天梯将于第 ${PITCH_CARDS_MIN_SEASON} 赛季（S7）开放，当前可进入练习桌体验` }
+        return { ok: false, error: `绿茵牌局正式天梯将于 S${PITCH_CARDS_MIN_SEASON} 开放，当前可进入练习桌体验` }
       }
       const ladder = ensurePitchCards(game, now)
       return startPitchCardMatch(game, ladder, {

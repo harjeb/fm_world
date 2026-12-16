@@ -57,6 +57,18 @@
 }
 .super-ai-dossier p b { font-weight: 600; }
 .super-ai-mark[data-tip], .super-ai-tag[data-tip] { cursor: help; }
+.chat-super-coaches {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;
+  color: var(--text-2); font-size: 11.5px; font-weight: 650;
+}
+.chat-super-coaches .chat-super-mention {
+  border: 1px solid color-mix(in srgb, var(--sai-violet) 48%, transparent);
+  background: linear-gradient(105deg, color-mix(in srgb, var(--sai-cyan) 12%, transparent), color-mix(in srgb, var(--sai-magenta) 10%, transparent));
+  color: var(--text); font-size: 12px; padding: 4px 9px; border-radius: 16px;
+}
+.chat-super-coaches .chat-super-mention:is(:hover, :focus-visible) {
+  border-color: var(--sai-cyan); box-shadow: 0 0 7px var(--sai-glow-2);
+}
 
 /* ---------- 🤖 徽记 ---------- */
 .super-ai-mark {

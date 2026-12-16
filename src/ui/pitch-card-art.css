@@ -1,0 +1,195 @@
+.pc-lobby {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(330px, 38%);
+  gap: 12px;
+}
+.pc-samples {
+  min-height: 300px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 80%, #42ffbd30, transparent 62%), linear-gradient(#05142055, #081619aa), url('/assets/banners/banner-home-matchday.webp') center / cover;
+}
+.pc-samples > div { width: min(43%, 188px); flex: none; }
+.pc-samples > :first-child { transform: rotate(-13deg) translateY(10px); margin-right: max(-18%, -62px); }
+.pc-samples > :last-child { transform: rotate(13deg) translateY(10px); margin-left: max(-18%, -62px); }
+.pc-samples > :nth-child(2) { z-index: 1; }
+.pc-samples > :hover { z-index: 2; }
+@media (max-width: 940px) {
+  .pc-lobby { grid-template-columns: minmax(0, 1fr); }
+  .pc-samples { padding: 32px 0; }
+}
+[data-card-tilt] {
+  position: relative;
+  perspective: 680px;
+  min-width: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.pc-samples [data-card-tilt], .pc-deck-card [data-card-tilt], .pc-pull-card [data-card-tilt] { touch-action: pan-y; }
+[data-card-tilt]:hover { z-index: 3; }
+.pc-foil {
+  --rim: #dee9ef;
+  --shade: #658a9b;
+  --mx: 32%;
+  --my: 22%;
+  --shift: 0px;
+  display: block;
+  position: relative;
+  width: 100%;
+  padding: 3px;
+  border-radius: 12px;
+  text-align: left;
+  color: #f5faff;
+  pointer-events: none;
+  user-select: none;
+  transform-style: preserve-3d;
+  transform: translateY(var(--lift, 0px)) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: transform .22s ease-out, box-shadow .22s;
+  background: linear-gradient(125deg, var(--shade), white 18%, var(--rim) 31%, var(--shade) 47%, #fff 61%, var(--rim) 76%, var(--shade)) var(--mx) var(--my) / 180% 180%;
+  box-shadow: 0 2px 0 var(--shade), 0 4px 0 #071621, 0 7px 12px #00101c44;
+}
+.pc-foil.rarity-rare { --rim: #8ce8ff; --shade: #2979e6; }
+.pc-foil.rarity-epic { --rim: #f8baff; --shade: #9851ef; }
+.pc-foil[data-card-type="player"] { --type-bg: #2c4c49; }
+.pc-foil[data-card-type="action"] { --type-bg: #574b2c; --label-ink: #e8ce89; --type-hue: 43deg; }
+.pc-foil[data-card-type="shout"] { --type-bg: #684043; --label-ink: #efbdb1; --type-hue: 6deg; }
+.pc-foil[data-card-pos="GK"] { --label-ink: #ddc18c; }
+.pc-foil[data-card-pos="DEF"] { --label-ink: #9ec1e4; }
+.pc-foil[data-card-pos="MID"] { --label-ink: #98ceb0; }
+.pc-foil[data-card-pos="FWD"] { --label-ink: #ebaea7; }
+.pc-foil[style] {
+  box-shadow: 0 2px 0 var(--shade), 0 4px 0 #071621, 0 12px 20px #00101c5c;
+  transition-duration: .09s;
+}
+.pc-laminate {
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  overflow: hidden;
+  position: relative;
+  border: 1px solid #101c29;
+  border-radius: 9px;
+  background: #0b1925;
+}
+.pc-print {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  position: relative;
+  height: 102px;
+  background: radial-gradient(ellipse at 50% 86%, hsl(var(--type-hue, var(--ink)) 48% 35%), transparent 73%), #0b1728;
+}
+.pc-print img {
+  width: 128px;
+  height: 128px;
+  object-fit: cover;
+  mask-image: radial-gradient(ellipse 48% 68% at 50% 53%, black 47%, transparent 100%);
+  transform: translate(var(--shift), -4px);
+  filter: contrast(1.12);
+}
+.pc-orbit, .pc-etch { position: absolute; }
+.pc-orbit {
+  width: 95px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid var(--rim);
+  outline: 3px double var(--shade);
+  outline-offset: 4px;
+  opacity: .6;
+  transform: translateX(calc(-1 * var(--shift)));
+}
+.pc-etch {
+  font: italic 1000 69px/1 Impact, sans-serif;
+  letter-spacing: -.05em;
+  color: transparent;
+  -webkit-text-stroke: 1px #edfbff38;
+  transform: skew(-10deg);
+}
+.pc-emblem {
+  height: 78px;
+  color: var(--rim);
+  filter: drop-shadow(0 3px 0 #081120) drop-shadow(0 0 8px var(--shade));
+  transform: translateX(var(--shift)) rotate(-9deg);
+}
+.pc-diffraction, .pc-laminate::after {
+  position: absolute;
+  inset: 0;
+  transition: opacity .2s;
+}
+.pc-diffraction {
+  background:
+    repeating-linear-gradient(115deg, #fff5 0 1px, #0004 1px 3px),
+    linear-gradient(119deg, #ef8aea, #6292ff, #71ffe1, #fded82, #ff7b9a, #b498ff, #65f6ff, #ebff89);
+  background-position: var(--mx) var(--my);
+  background-size: 110% 110%, 300% 250%;
+  background-blend-mode: soft-light;
+  mix-blend-mode: color-dodge;
+  opacity: .13;
+}
+.rarity-epic .pc-diffraction { opacity: .35; }
+.pc-foil[style] .pc-diffraction { opacity: .52; }
+.pc-laminate::after {
+  content: '';
+  background:
+    radial-gradient(circle at var(--mx) var(--my), #fff8, #c1ebff25 27%, transparent 58%),
+    linear-gradient(115deg, transparent 35%, #6ffffe30 44%, #fff4 48%, #ff9cf12e 52%, transparent 59%) var(--mx) var(--my) / 240% 170%;
+  mix-blend-mode: screen;
+  opacity: 0;
+}
+.pc-foil[style] .pc-laminate::after { opacity: .65; }
+.pc-gem, .pc-role, .pc-card-grade {
+  position: absolute;
+  font-weight: 800;
+  line-height: 1;
+  background: #091523e6;
+  color: var(--rim);
+  border: 1px solid var(--rim);
+}
+.pc-gem, .pc-role { top: 8px; transform: translateZ(8px); }
+.pc-gem {
+  left: 8px;
+  border-radius: 50%;
+  width: 27px;
+  height: 27px;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  box-shadow: inset 0 0 8px var(--shade), 0 2px 4px #0009;
+}
+.pc-gem.discount { color: #baff66; border-color: currentColor; }
+.pc-role, .pc-card-grade { padding: 3px 5px; font-size: 10px; border-radius: 5px; }
+.pc-role, .pc-card-copy strong {
+  background: var(--type-bg);
+  color: var(--label-ink, #d4e3ef);
+  font-weight: 700;
+  text-shadow: none;
+}
+.pc-role {
+  right: 8px;
+  padding: 4px 7px;
+  font-size: 12px;
+  border-color: #ffffff30;
+  box-shadow: 0 2px 4px #0005;
+}
+.pc-card-grade { top: 78px; right: 5px; border: 0; }
+.pc-card-copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 9px;
+  gap: 4px;
+  background: linear-gradient(170deg, color-mix(in srgb, var(--type-bg) 20%, #0a1823), #08131e 85%);
+  font-size: 11px;
+  line-height: 1.4;
+  color: #d4e3ef;
+}
+.pc-card-copy strong { margin: 0 -8px; padding: 4px 8px; font-size: 14px; line-height: 1.25; }
+.pc-card-copy b { font-size: 10px; color: #edf6ff; }
+.pc-card-copy > span { min-height: 4.2em; }
+@media (prefers-reduced-motion: reduce) {
+  .pc-foil, .pc-foil[style] { transform: none; transition: none; }
+}

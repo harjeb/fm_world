@@ -237,12 +237,11 @@ describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起�
     expect(game.seasonEvents!.draft!.seats[0].players).toHaveLength(1)
   })
 
-  it('活动页 S3 渲染十二码之夜、S4 渲染 TCG 星秀轮抽杯、S5 起轮换经典国家队杯，且不含任意球实验室', () => {
+  it('routes S3 penalties, S4 draft, S5 classic and S6 ranked Pitch Cards', () => {
     expect(featuredEventForSeason(3)).toBe('penalty')
     expect(featuredEventForSeason(4)).toBe('draft')
-    for (const s of [5, 6]) {
-      expect(featuredEventForSeason(s)).toBe('classic')
-    }
+    expect(featuredEventForSeason(5)).toBe('classic')
+    expect(featuredEventForSeason(6)).toBe('pitch_cards')
     expect(PENALTY_STAGES).toHaveLength(9)
 
     for (const st of [3, 8, 9]) {
@@ -290,6 +289,8 @@ describe('赛季活动中心：已移除任意球活动，S3 为点球、S4 起�
     expect(s4Html).toContain('data-action="draft-start-new"')
     expect(s4Html).not.toContain('任意球实验室')
     expect(s4Html).not.toContain('十二码之夜')
+    uiGame.season.index = 6
+    expect(renderSeasonEvents()).toContain('data-mode="ranked"')
   })
 
   it('S4 提前换季但未到开赛时间时，星秀轮抽杯保持锁定并在到达 seasonStartedAt 时解锁', () => {

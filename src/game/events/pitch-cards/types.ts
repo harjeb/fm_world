@@ -146,6 +146,14 @@ export interface PitchCardSideState {
 
 export type PitchCardWinReason = 'goals_2' | 'deck_out' | 'turn_limit_score' | 'sudden_death' | 'forfeit'
 
+export interface PitchCardOpponentPlay {
+  action: PitchCardId | 'base_advance' | 'base_steal' | 'base_shot'
+  zone: PitchCardZone
+  ballZone: PitchCardZone
+  owner: PitchCardSide
+  scored: boolean
+}
+
 export interface PitchCardMatchState {
   version: 2
   matchId: string
@@ -164,6 +172,7 @@ export interface PitchCardMatchState {
   opponentGhostId: string
   sides: [PitchCardSideState, PitchCardSideState]
   logs: PitchCardLogEntry[]
+  opponentPlays?: PitchCardOpponentPlay[]
   lastGoalEvent?: {
     seq: number
     scorerSide: PitchCardSide
