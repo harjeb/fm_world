@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createInitialGame, loadGame, saveGame } from '../src/game/state.ts'
 import { startTrainingWithSupport, trainingAction, previewTraining } from '../src/game/actions.ts'
-import { chemistryKey, chemistryOf, chemistrySnapshot, recordMatchChemistry, recordTrainingChemistry } from '../src/game/chemistry.ts'
+import { CHEMISTRY_ATTR_MAX_BONUS, chemistryAttrMultiplier, chemistryKey, chemistryOf, chemistrySnapshot, chemistryTierLabel, recordMatchChemistry, recordTrainingChemistry } from '../src/game/chemistry.ts'
+import { MAX_ATTR_RATING } from '../src/game/scale.ts'
+import { MatchRatings } from '../src/game/match/ratings.ts'
 import { teamInputFromAI, teamInputFromLineup, withChemistry } from '../src/game/match/setup.ts'
 import { PesEngine } from '../src/game/pes/engine.ts'
 import { MatchEngine } from '../src/game/match/engine.ts'
@@ -83,5 +85,61 @@ describe('chemistry integration', () => {
     expect(loadGame()!.chemistry).toEqual(before)
     vi.spyOn(Date, 'now').mockReturnValue(now + 252 * GAME_DAY_MS + 1)
     expect(loadGame()!.chemistry).toEqual({})
+  })
+
+  it('applies up to +4% on-pitch chemistry boost after the 2000 rating cap and updates on substitution', () => {
+    expect(chemistryTierLabel(29)).toBeUndefined()
+    expect(chemistryTierLabel(30)).toBe('熟悉')
+    expect(chemistryTierLabel(60)).toBe('默契')
+    expect(chemistryTierLabel(85)).toBe('黄金搭档')
+    expect(chemistryAttrMultiplier(100)).toBeCloseTo(1 + CHEMISTRY_ATTR_MAX_BONUS)
+
+    const game = createInitialGame(41)
+    const baseHome = teamInputFromLineup(game.roster, game.lineup, { id: 'player', name: 'Home', color: '#fff', accent: '#000' })
+    const star = baseHome.starters.find(s => !s.player.positions.GK)!
+    star.player = structuredClone(star.player)
+    star.player.positions = { GK: 0, CB: 100, W: 100, CM: 100, ST: 100 }
+    if (star.player.detailedPositions) {
+      for (const k of Object.keys(star.player.detailedPositions) as (keyof typeof star.player.detailedPositions)[]) {
+        if (k !== 'GK') star.player.detailedPositions[k] = 100
+      }
+    }
+    star.player.attrs.shooting = 2000
+    star.player.attrs.passing = 1500
+    const away = teamInputFromAI(game.aiTeams[0])
+
+    const chemHome = structuredClone(baseHome)
+    chemHome.chemistry = {}
+    const ids = chemHome.starters.map(s => s.player.id)
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        chemHome.chemistry[chemistryKey(ids[i], ids[j])] = 100
+      }
+    }
+
+    const e0 = new MatchEngine({ seed: 41, home: baseHome, away: structuredClone(away), knockout: false, durationSeconds: 60, rulesVersion: 2 })
+    const e1 = new MatchEngine({ seed: 41, home: chemHome, away: structuredClone(away), knockout: false, durationSeconds: 60, rulesVersion: 2 })
+    const r0 = new MatchRatings(() => e0.state, () => 60)
+    const r1 = new MatchRatings(() => e1.state, () => 60)
+    const p0 = e0.state.teams[0].players.find(p => p.sourceId === star.player.id)!
+    const p1 = e1.state.teams[0].players.find(p => p.sourceId === star.player.id)!
+
+    expect(r0.onPitchChemistry(p0)).toBe(0)
+    expect(r1.onPitchChemistry(p1)).toBeCloseTo(100)
+    // 2000 上限属性在比赛内依然可以吃到 +4% 默契加成（突破 MAX_ATTR_RATING）
+    const baseShoot = r0.eff(p0, 'shooting')
+    const chemShoot = r1.eff(p1, 'shooting')
+    expect(baseShoot).toBeCloseTo(MAX_ATTR_RATING, 3)
+    expect(chemShoot).toBeCloseTo(MAX_ATTR_RATING * 1.04, 3)
+    expect(chemShoot).toBeGreaterThan(MAX_ATTR_RATING)
+    // 1500 属性同样获得 +4%
+    expect(r1.eff(p1, 'passing')).toBeCloseTo(r0.eff(p0, 'passing') * 1.04, 3)
+
+    // 换上一名与全队 0 默契的替补后，在场平均默契立即从 100 降为 90
+    const outgoing = e1.state.teams[0].players.find(p => p.sourceId !== star.player.id && p.position !== 'GK')!
+    const incoming = e1.state.teams[0].bench.find(p => p.position !== 'GK')!
+    expect(e1.substitute(outgoing.id, incoming.id).ok).toBe(true)
+    expect(r1.onPitchChemistry(p1)).toBeCloseTo(90, 5)
+    expect(r1.eff(p1, 'shooting')).toBeCloseTo(MAX_ATTR_RATING * 1.036, 3)
   })
 })

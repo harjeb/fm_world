@@ -5,7 +5,7 @@ import { MAIN_ATTR_SCALE, isMainAttr, MAX_ATTR_RATING } from '../scale.ts'
 import { TRAITS } from '../data/skills.ts'
 import { effectiveAttr } from '../ca.ts'
 import { detailedPositionValue } from '../detailed-positions.ts'
-import { chemistryKey } from '../chemistry.ts'
+import { chemistryAttrMultiplier, chemistryKey } from '../chemistry.ts'
 import { derivedRng } from '../rng.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import { COACH_BOND_ATTR_MULTIPLIER } from '../legend-coach-bond.ts'
@@ -67,6 +67,23 @@ export class MatchRatings {
     if (a.side !== b.side || a.sourceId === b.sourceId) return 0
     const team = this.stateOf().teams[a.side === 'home' ? 0 : 1]
     return team.chemistry?.[chemistryKey(a.sourceId, b.sourceId)] ?? 0
+  }
+
+  /** 球员与当前在场其余队友的平均默契（0–100）；换人或红牌离场时实时重算。 */
+  onPitchChemistry(player: MatchPlayerState): number {
+    if (!player.onPitch || player.sentOff) return 0
+    const team = this.stateOf().teams[player.side === 'home' ? 0 : 1]
+    const table = team?.chemistry
+    if (!table) return 0
+    let sum = 0
+    let count = 0
+    for (let i = 0; i < team.players.length; i++) {
+      const mate = team.players[i]
+      if (!mate.onPitch || mate.sentOff || mate.sourceId === player.sourceId) continue
+      sum += table[chemistryKey(player.sourceId, mate.sourceId)] ?? 0
+      count++
+    }
+    return count > 0 ? sum / count : 0
   }
 
   teamOf(side: MatchSide): MatchTeamState | undefined {
@@ -203,7 +220,10 @@ export class MatchRatings {
     if (player.routeId) {
       value += routeAttrDelta(player, key, ctx)
     }
-    const rating = clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
+    let rating = clamp(value * (player.injured ? 0.7 : 1), 1, bondedMain ? MAX_ATTR_RATING * COACH_BOND_ATTR_MULTIPLIER : MAX_ATTR_RATING)
+    // 场上队友默契加成（最高 +4%）：在 2000 常规上限之后乘算，满属性球员也能完整吃到；不改面板属性、CA 与 FFP。
+    const chemAvg = this.onPitchChemistry(player)
+    if (chemAvg > 0) rating *= chemistryAttrMultiplier(chemAvg)
     // 巅峰之旅的教练场上加成：在常规上限**之后**叠加，满属性球员也不会把加点吃掉。
     // 首发开球即获得、替补上场即获得；换下或被罚下后不再进入结算。
     const coachPoints = player.coachBonus?.[key]

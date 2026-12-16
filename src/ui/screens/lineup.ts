@@ -90,7 +90,7 @@ import { bindFmTacticalPlanHandlers, renderFmTacticalPlanPanel } from '../tactic
 import { bindSetPiecePageHandlers, renderSetPiecePage, renderSetPieceSummary } from '../set-piece-page.ts'
 import { ensureSetPieceRoutines } from '../../game/set-piece-routines.ts'
 import { game, ui } from '../state.ts'
-import { chemistryKey } from '../../game/chemistry.ts'
+import { CHEMISTRY_ATTR_MAX_BONUS, CHEMISTRY_PASS_MAX_BONUS, chemistryKey, chemistryTierLabel, playerTeamChemistryAverage } from '../../game/chemistry.ts'
 import { selectChemistryLinks } from '../chemistry-links.ts'
 import { tipAttrs } from '../tooltip.ts'
 import { serverNow } from '../../online.ts'
@@ -1434,14 +1434,19 @@ function chemistryLines(draft: Lineup, formation: FormationDef): string {
     const slot = formation.slots.find(s => s.id === starter.slotId)
     return slot && playerOf(starter.playerId) ? [{ id: starter.playerId, ...slotPosition(draft, slot) }] : []
   })
-  const links = selectChemistryLinks(game.chemistry, players, serverNow(), game.season.gameDayMs)
+  const starterIds = players.map(p => p.id)
+  const now = serverNow()
+  const links = selectChemistryLinks(game.chemistry, players, now, game.season.gameDayMs)
   if (!links.length) return ''
   return `<svg class="chemistry-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="主要队友默契">${links.map(({ a, b, value, minutes }) => {
     const start = boardSpot(a.x, a.y)
     const end = boardSpot(b.x, b.y)
     const points = `x1="${start.left}" y1="${start.top}" x2="${end.left}" y2="${end.top}"`
-    const title = `${playerOf(a.id)!.name} ↔ ${playerOf(b.id)!.name}`
-    const body = `默契 ${value.toFixed(1)} / 100；共同上场 ${Math.round(minutes)} 分钟。传球配合评分最多 +${(4 * value / 100).toFixed(1)}，长传减半、传中按八成计算。每人仅显示一名主要搭档，其他队友默契仍生效。超过 21 天未合作会移除。`
+    const tier = chemistryTierLabel(value)
+    const title = `${playerOf(a.id)!.name} ↔ ${playerOf(b.id)!.name}${tier ? ` · ${tier}` : ''}`
+    const avgA = playerTeamChemistryAverage(game.chemistry, a.id, starterIds, now, game.season.gameDayMs)
+    const avgB = playerTeamChemistryAverage(game.chemistry, b.id, starterIds, now, game.season.gameDayMs)
+    const body = `默契 ${value.toFixed(1)} / 100；共同上场 ${Math.round(minutes)} 分钟。双人传球配合评分最多 +${(CHEMISTRY_PASS_MAX_BONUS * value / 100).toFixed(1)}（传中 85%、长传 60%）；全队在场平均默契可带来最高 +${(CHEMISTRY_ATTR_MAX_BONUS * 100).toFixed(0)}% 实时有效属性（当前 ${playerOf(a.id)!.name} +${(CHEMISTRY_ATTR_MAX_BONUS * avgA).toFixed(1)}% / ${playerOf(b.id)!.name} +${(CHEMISTRY_ATTR_MAX_BONUS * avgB).toFixed(1)}%，可超出 2000 常规上限）。超过 21 天未合作会移除。`
     return `<g class="chemistry-link" data-key="${esc(chemistryKey(a.id, b.id))}" data-a="${esc(a.id)}" data-b="${esc(b.id)}" role="img" ${tipAttrs(title, body)}><line class="chemistry-stroke" ${points} opacity="${0.35 + value / 180}" /><line class="chemistry-hit" ${points} /></g>`
   }).join('')}</svg>`
 }

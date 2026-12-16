@@ -320,7 +320,7 @@ export function renderDetailOverlay(): string {
             ${skillGroups(player)}
             ${detailOwned && !isYouthTrainee(player) && game.season.index >= STYLE_IMPRINT_SEASON
               ? renderStyleImprintPicker(player, !!game.activeMatch || (isOnlineMode() && lineupLockState(game, serverNow()).locked)) : styleImprintSummary(player)}
-            ${owned ? `<h3>队友默契</h3>${chemistryPartners(player)}<p class="hint">配合越多，默契越高；换卡保留。超过 21 天未合作会移除。</p>` : ''}
+            ${owned ? `<h3>队友默契</h3>${chemistryPartners(player)}<p class="hint">配合越多，默契越高（30 熟悉 / 60 默契 / 85 黄金搭档）；在场队友平均默契最高 +4% 实时有效属性（可超出 2000 常规上限），双人传球最高 +5 配合评分；换卡保留，超过 21 天未合作会移除。</p>` : ''}
           </section>
           <section class="profile-col">
             ${owned && !isYouthTrainee(player) ? `<h3>球员卡</h3>${cardRows(player)}` : ''}

@@ -10,6 +10,7 @@ import { chooseShotFoot, chooseShotTarget, isWeakShotFoot } from './shooting.ts'
 import { GOAL_WIDTH, GOAL_Y, PITCH_LENGTH, PITCH_WIDTH, skillTierMultiplier } from './team.ts'
 import { legendMultiplier } from '../legend-bonus.ts'
 import { ageProfileOf, lowStaminaStabilityDelta } from '../age-profile.ts'
+import { CHEMISTRY_PASS_CROSS_FACTOR, CHEMISTRY_PASS_LONG_FACTOR, CHEMISTRY_PASS_MAX_BONUS } from '../chemistry.ts'
 import { clamp, dirOf, distance, distanceToSegment, goalXOf, inBox, logit, ownGoalXOf, progressOf, sigmoid, weakFoot, wideZone } from './pitch.ts'
 import {
   reserveAerialBonus,
@@ -266,7 +267,7 @@ export class SettlementKernel {
     }
     let c = -Math.max(0, dist - 12) * 0.35
     const cooperation = this.ratings.pairChemistry?.(carrier, receiver) ?? 0
-    c += 4 * clamp(cooperation, 0, 100) / 100 * (type === 'long' ? 0.5 : type === 'cross' ? 0.8 : 1)
+    c += CHEMISTRY_PASS_MAX_BONUS * clamp(cooperation, 0, 100) / 100 * (type === 'long' ? CHEMISTRY_PASS_LONG_FACTOR : type === 'cross' ? CHEMISTRY_PASS_CROSS_FACTOR : 1)
     const nearestToReceiver = this.nearestOpponent(opp, receiver)
     const receiverPressure = nearestToReceiver ? distance(nearestToReceiver, receiver) : Infinity
     const halfTurnReception = imprint?.groundReception && halfTurnAt(receiver, receiverPressure)

@@ -5,6 +5,41 @@ import { DAY_MS, GAME_DAY_MS } from './calendar.ts'
 export const CHEMISTRY_EXPIRY_REAL_DAYS = 21
 export const CHEMISTRY_EXPIRY_DAYS = (CHEMISTRY_EXPIRY_REAL_DAYS * DAY_MS) / GAME_DAY_MS
 export const CHEMISTRY_TRAINING_DAILY_CAP = 2
+/** 满 100 场上平均默契时的全有效属性加成（+4%，在 2000 常规上限之后乘算，满属性球员也能完整吃到）。 */
+export const CHEMISTRY_ATTR_MAX_BONUS = 0.04
+/** 满 100 双人默契时的短传/直塞配合评分加成（传中 ×0.85，长传 ×0.6）。 */
+export const CHEMISTRY_PASS_MAX_BONUS = 5
+export const CHEMISTRY_PASS_CROSS_FACTOR = 0.85
+export const CHEMISTRY_PASS_LONG_FACTOR = 0.6
+
+export function chemistryTierLabel(value: number): '黄金搭档' | '默契' | '熟悉' | undefined {
+  if (value >= 85) return '黄金搭档'
+  if (value >= 60) return '默契'
+  if (value >= 30) return '熟悉'
+  return undefined
+}
+
+export function chemistryAttrMultiplier(avgChem: number): number {
+  if (!(avgChem > 0)) return 1
+  return 1 + (CHEMISTRY_ATTR_MAX_BONUS * Math.min(100, avgChem)) / 100
+}
+
+export function playerTeamChemistryAverage(
+  store: Chemistry | undefined,
+  playerId: string,
+  teammateIds: readonly string[],
+  now = Date.now(),
+  gameDayMs = GAME_DAY_MS,
+): number {
+  let sum = 0
+  let count = 0
+  for (const otherId of teammateIds) {
+    if (!otherId || otherId === playerId) continue
+    sum += chemistryOf(store, playerId, otherId, now, gameDayMs)
+    count++
+  }
+  return count > 0 ? sum / count : 0
+}
 
 export function chemistryKey(a: string, b: string): string {
   return JSON.stringify(a < b ? [a, b] : [b, a])
