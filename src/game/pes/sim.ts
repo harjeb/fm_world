@@ -1658,11 +1658,15 @@ export class PesMatch {
     const K = this.spec.K
     const distPref = this.pref(p, 'gkDistribution')
     const quick = this.pref(p, 'gkQuickRelease')
+    // 若门将身前仍有贴脸逼抢的对手（如刚门前没收来不及退开），封堵该方向近传；无安全路线时直接大脚越顶
+    const blockers = opps.filter((o) => dist(o.pos, p.pos) < 5.5 * K && (o.pos.x - p.pos.x) * t.dir > -1.0 * K)
     let best: PesPlayer | null = null
     let bs = 0.28
     if (t.tactics.instructions) p.bias = this.tacticBias(p, 'passing')
     for (const mate of t.players) {
       if (mate === p) continue
+      // 严禁把低平球直接踢进贴脸堵门对手的脚下
+      if (blockers.some((o) => segDist(o.pos.x, o.pos.y, p.pos.x, p.pos.y, mate.pos.x, mate.pos.y) < 2.4 * K)) continue
       let s = this.passValue(p, mate, 0.15, opps)
       if (distPref !== 0 && s > -0.5) {
         const md = dist(p.pos, mate.pos)
@@ -3207,6 +3211,20 @@ export class PesMatch {
     if (t.presser === p.pid || t.presser2 === p.pid) {
       const ip = owner ? { x: owner.pos.x + owner.vel.x * 0.55, y: owner.pos.y + owner.vel.y * 0.55 }
         : this.predictBall(0.5)
+      // 足球规则：对方门将在本方禁区抱球/发球时，逼抢球员必须退开至安全距离（≥ 8.5m），不得贴脸 0.4m 堵门将出球
+      if (owner && owner.role === 'GK') {
+        const g = this.goalOf(t)
+        const away = norm(g.x - owner.pos.x, g.y - owner.pos.y)
+        const lateral = t.presser2 === p.pid ? (p.pos.y >= owner.pos.y ? 5.5 * K : -5.5 * K) : 0
+        const safeDist = 9.0 * K
+        p.target = {
+          x: clamp(owner.pos.x + away.x * safeDist, -P.HL + 2, P.HL - 2),
+          y: clamp(owner.pos.y + away.y * safeDist + lateral, -P.HW + 2, P.HW - 2),
+        }
+        p.urgency = 0.65
+        p.mode = 'press'
+        return
+      }
       if (this.tacticalMechanics && t.presser2 === p.pid) {
         p.target = this.secondPresserTarget(t, owner, ip)
         p.urgency = 0.85
@@ -3958,10 +3976,10 @@ export class PesMatch {
     b.owner = -1
     b.x = p.pos.x + u.x * 0.55
     b.y = p.pos.y + u.y * 0.55
-    b.z = 0.5
+    b.z = p.role === 'GK' ? 1.05 : 0.5
     b.vx = u.x * 21
     b.vy = u.y * 21
-    b.vz = 9.0
+    b.vz = p.role === 'GK' ? 9.8 : 9.0
     b.spin = 0
     const high = !b.restartStart && this.teams[1 - p.ti].players.some((q) => this.headerClearer(q, { x: tx, y: ty }))
     b.meta = { type: 'clear', from: p.pid, ...(high ? { defensiveHigh: true } : {}), ...(b.restartStart ? { setPiece: true } : {}) }
