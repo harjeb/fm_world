@@ -109,8 +109,9 @@ describe('新指令接进比赛', () => {
 
   it('熟练度会削弱指令效果：零熟练度的平均传球距离比满熟练度更接近中性', () => {
     const mean = (values: number[]) => values.reduce((x, y) => x + y, 0) / Math.max(1, values.length)
-    const skilled = play(5, (home) => { home.instructions!.possession.passing = 'direct'; home.familiarity = 1 })
-    const raw = play(5, (home) => { home.instructions!.possession.passing = 'direct'; home.familiarity = 0 })
-    expect(mean(skilled.match.metrics!.teams[0].passDistance)).toBeGreaterThan(mean(raw.match.metrics!.teams[0].passDistance))
+    const seeds = [5, 6, 7]
+    const skilledDists = seeds.flatMap((s) => play(s, (home) => { home.instructions!.possession.passing = 'direct'; home.familiarity = 1 }).match.metrics!.teams[0].passDistance)
+    const rawDists = seeds.flatMap((s) => play(s, (home) => { home.instructions!.possession.passing = 'direct'; home.familiarity = 0 }).match.metrics!.teams[0].passDistance)
+    expect(mean(skilledDists)).toBeGreaterThan(mean(rawDists))
   })
 })

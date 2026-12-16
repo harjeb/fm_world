@@ -288,19 +288,19 @@ export type TacticsParams = {
 export const DEFAULT_PARAMS: TacticsParams = {
   // 校准（docs/tactical-validation-report.md）：短传/直接的目标幅度由 8 → 10 补足，
   // 方向从 8 → 6 压回 +6..+18pp 的上界，宽度从 15 → 18 补足 +3..+8 米的下界。
-  wPass: 0.10,
+  wPass: 0.12,
   wFocus: 0.06,
   wWidth: 0.18,
-  wTransition: 0.06,
-  clipPreference: 0.10,
-  transitionWindow: 1.5,
+  wTransition: 0.075,
+  clipPreference: 0.12,
+  transitionWindow: 2.0,
   // 重新锚定（docs/tactical-validation-report.md 5.1）：文档的 0.35/0.60/0.90 与 9/12/15
   // 让「中性」B0 比当前 v4 的逼抢弱 −0.62 xGD，于是每种风格都被高估约半个净胜球。
   // 校准后 mid 复现 v4 的逼抢覆盖，low 才是真的收缩，high 再叠加第二上抢者。
-  engagement: { low: 0.60, mid: 0.90, high: 1.0 },
-  pressRadius: { low: 12, mid: 15, high: 18 },
+  engagement: { low: 0.66, mid: 0.90, high: 1.0 },
+  pressRadius: { low: 13.5, mid: 15, high: 18 },
   pressCount: { low: 1, mid: 1, high: 2 },
-  runnerProb: { hold: 0.08, balanced: 0.12, counter: 0.16 },
+  runnerProb: { hold: 0.08, balanced: 0.12, counter: 0.19 },
   lineValue: { low: 0.10, mid: 0.50, high: 0.90 },
   lineDepth: 8,
   tempoValue: { slow: 0.25, normal: 0.50, fast: 0.80 },
