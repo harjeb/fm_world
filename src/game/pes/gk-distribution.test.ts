@@ -6,7 +6,7 @@ import { GAME_RULES } from './spec.ts'
 describe('门将抱球发球防贴脸堵门回归', () => {
   it('门将抱球准备发球时，高位压迫对手必须退至安全距离外，不得贴到门将 1–3 米内堵门', () => {
     const { home, away } = baselineTeams(2)
-    home.tactics = { attack: 'attack', passing: 'direct', tempo: 'fast', line: 'high', press: 'high' }
+    home.tactics = { attack: 'balanced', passing: 'direct', tempo: 'fast', line: 'high', press: 'high' }
     const game = new PesGame({
       seed: 801,
       home,
