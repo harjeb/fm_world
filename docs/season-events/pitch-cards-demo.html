@@ -401,7 +401,7 @@ var PitchCardsCore=(()=>{var se=Object.defineProperty;var Ee=Object.getOwnProper
       coachStyle: 'balanced',
       deck: [...C.STARTER_NEWBIE_DECK],
       collection: C.createStarterCollection(),
-      packs: 10,
+      packs: 3,
       dust: 0,
       packsOpened: 0,
       mmr: 1000,
@@ -587,19 +587,19 @@ var PitchCardsCore=(()=>{var se=Object.defineProperty;var Ee=Object.getOwnProper
         profile.wins++;
         delta = 25;
         profile.mmr += delta;
-        packsAdded = 2;
+        packsAdded = 1;
       } else {
         profile.losses++;
         delta = profile.mmr < 1100 ? 0 : -12;
         profile.mmr = Math.max(1000, profile.mmr + delta);
-        packsAdded = match.winReason === 'forfeit' ? 0 : 1;
+        packsAdded = 0;
       }
       profile.packs += packsAdded;
       saveProfile();
       showToast(
         won
           ? `🏆 胜利！积分 +${delta}，奖励 +${packsAdded} 卡包（${packsAdded * C.PITCH_CARDS_PER_PACK} 张）！`
-          : `本局落败（积分 ${delta}）${packsAdded ? `，完赛鼓励 +${packsAdded} 卡包` : ''}`,
+          : `本局落败（积分 ${delta}），调整卡组再来挑战！`,
       );
     }
   }
@@ -906,7 +906,7 @@ var PitchCardsCore=(()=>{var se=Object.defineProperty;var Ee=Object.getOwnProper
 
     const promptText = match.ended
       ? match.winner === 0
-        ? `🏆 终场胜利！最终比分 ${me.score}:${opp.score}（共 ${match.round} 回合），已自动发放 +2 卡包！`
+        ? `🏆 终场胜利！最终比分 ${me.score}:${opp.score}（共 ${match.round} 回合），已自动发放 +1 卡包！`
         : `遗憾落败（${me.score}:${opp.score}，共 ${match.round} 回合），可去开包补强或换卡组再战！`
       : aiBusy
         ? '🤖 对手名帅正在思考出牌...'
@@ -1261,7 +1261,7 @@ var PitchCardsCore=(()=>{var se=Object.defineProperty;var Ee=Object.getOwnProper
       ui.deckNameDraft = profile.deckName;
       ui.coachStyleDraft = profile.coachStyle;
       saveProfile();
-      showToast('已重置 Demo 存档：恢复 20 张纯白新手卡组 + 10 包启航卡包！');
+      showToast('已重置 Demo 存档：恢复 20 张纯白新手卡组 + 3 包启航卡包！');
       render();
       return;
     }

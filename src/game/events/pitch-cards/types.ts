@@ -229,6 +229,8 @@ export interface PitchCardLadderState {
   dust: number
   packsOpened: number
   dailyPackDay?: number
+  matchPackDay?: number
+  matchPacksToday?: number
   practicePackDay?: number
   practicePacksToday?: number
   lastPackPulls?: PitchCardPackPull[]

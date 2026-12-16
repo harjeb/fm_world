@@ -35,9 +35,11 @@ import type {
 
 export const PITCH_CARDS_MIN_SEASON = 7
 export const PITCH_CARDS_INITIAL_MMR = 1000
-export const PITCH_CARDS_STARTER_PACKS = 10
-export const PITCH_CARDS_DAILY_FREE_PACKS = 3
-export const PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT = 5
+export const PITCH_CARDS_STARTER_PACKS = 3
+export const PITCH_CARDS_DAILY_FREE_PACKS = 1
+export const PITCH_CARDS_MATCH_PACK_DAILY_LIMIT = 2
+/** 兼容旧常量名：与对局胜场每日拿包上限保持一致。 */
+export const PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT = PITCH_CARDS_MATCH_PACK_DAILY_LIMIT
 export const PITCH_CARDS_TITLE_ID = 'event_pitch_cards_saint'
 export const PITCH_CARDS_REWARD_BOOKS: readonly SkillBookId[] = ['lg_clutch', 'lg_pass_vision']
 export const PITCH_CARDS_DUPLICATE_FALLBACK_POINTS = 300
@@ -54,11 +56,11 @@ export interface PitchCardTierDef {
 }
 
 export const PITCH_CARDS_TIERS: readonly PitchCardTierDef[] = [
-  { tier: 'D', rankName: '青铜牌手', minMmr: 0, minGames: 3, totalCoins: 200_000, totalShopPoints: 50, bonusPacks: 3, note: '完成 3 场正式天梯局' },
-  { tier: 'C', rankName: '白银战术家', minMmr: 1100, minGames: 1, totalCoins: 450_000, totalShopPoints: 100, bonusPacks: 5, note: '天梯 1100 分' },
-  { tier: 'B', rankName: '黄金牌师', minMmr: 1250, minGames: 1, totalCoins: 700_000, totalShopPoints: 150, bonusPacks: 8, note: '1250 分（胜满 12 场解锁彩书）' },
-  { tier: 'A', rankName: '白金主帅', minMmr: 1450, minGames: 1, totalCoins: 900_000, totalShopPoints: 150, bonusPacks: 10, note: '1450 分直接解锁彩书二选一' },
-  { tier: 'S', rankName: '传奇牌圣', minMmr: 1650, minGames: 1, totalCoins: 1_200_000, totalShopPoints: 150, bonusPacks: 12, note: '1650 分解锁「绿茵牌圣」永久称号' },
+  { tier: 'D', rankName: '青铜牌手', minMmr: 0, minGames: 3, totalCoins: 200_000, totalShopPoints: 50, bonusPacks: 1, note: '完成 3 场正式天梯局' },
+  { tier: 'C', rankName: '白银战术家', minMmr: 1100, minGames: 1, totalCoins: 450_000, totalShopPoints: 100, bonusPacks: 2, note: '天梯 1100 分' },
+  { tier: 'B', rankName: '黄金牌师', minMmr: 1250, minGames: 1, totalCoins: 700_000, totalShopPoints: 150, bonusPacks: 2, note: '1250 分（胜满 12 场解锁彩书）' },
+  { tier: 'A', rankName: '白金主帅', minMmr: 1450, minGames: 1, totalCoins: 900_000, totalShopPoints: 150, bonusPacks: 3, note: '1450 分直接解锁彩书二选一' },
+  { tier: 'S', rankName: '传奇牌圣', minMmr: 1650, minGames: 1, totalCoins: 1_200_000, totalShopPoints: 150, bonusPacks: 4, note: '1650 分解锁「绿茵牌圣」永久称号' },
 ]
 
 const TIER_ORDER: Record<PitchCardTier, number> = { D: 1, C: 2, B: 3, A: 4, S: 5 }
@@ -422,6 +424,15 @@ export function forfeitPitchCardMatch(
   return { ok: true, ...payout }
 }
 
+export function getDailyMatchPacksEarned(ladder: PitchCardLadderState, now = Date.now()): number {
+  const day = beijingDayIndex(now)
+  if (ladder.matchPackDay === day) return ladder.matchPacksToday ?? 0
+  if (ladder.matchPackDay === undefined && ladder.practicePackDay === day) {
+    return Math.min(PITCH_CARDS_MATCH_PACK_DAILY_LIMIT, ladder.practicePacksToday ?? 0)
+  }
+  return 0
+}
+
 export function settleFinishedPitchCardMatch(
   game: GameState,
   ladder: PitchCardLadderState,
@@ -444,29 +455,29 @@ export function settleFinishedPitchCardMatch(
       mmrDelta = 25 + streakBonus
       ladder.mmr += mmrDelta
       if (ladder.mmr > ladder.peakMmr) ladder.peakMmr = ladder.mmr
-      packsAwarded = 2
     } else {
       ladder.losses++
       ladder.streak = 0
       const lossPenalty = ladder.mmr < 1100 ? 0 : 12
       mmrDelta = -lossPenalty
       ladder.mmr = Math.max(1000, ladder.mmr + mmrDelta)
-      packsAwarded = match.winReason === 'forfeit' ? 0 : 1
     }
-    ladder.packs += packsAwarded
   } else {
     ladder.practiceGames++
-    if (won) {
-      const day = beijingDayIndex(now)
-      if (ladder.practicePackDay !== day) {
-        ladder.practicePackDay = day
-        ladder.practicePacksToday = 0
-      }
-      if ((ladder.practicePacksToday ?? 0) < PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT) {
-        ladder.practicePacksToday = (ladder.practicePacksToday ?? 0) + 1
-        packsAwarded = 1
-        ladder.packs += 1
-      }
+  }
+
+  // 正式天梯与练习桌共享每日胜场拿包上限（每天最多 2 包，防止无限刷包；超出上限照常计天梯分与段位）
+  if (won) {
+    const day = beijingDayIndex(now)
+    const earnedToday = getDailyMatchPacksEarned(ladder, now)
+    if (ladder.matchPackDay !== day) {
+      ladder.matchPackDay = day
+      ladder.matchPacksToday = earnedToday
+    }
+    if ((ladder.matchPacksToday ?? 0) < PITCH_CARDS_MATCH_PACK_DAILY_LIMIT) {
+      ladder.matchPacksToday = (ladder.matchPacksToday ?? 0) + 1
+      packsAwarded = 1
+      ladder.packs += 1
     }
   }
 

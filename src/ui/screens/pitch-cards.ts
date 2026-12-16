@@ -1,6 +1,5 @@
 import '../pitch-cards.css'
 import type { SkillBookId } from '../../game/types.ts'
-import { beijingDayIndex } from '../../game/calendar.ts'
 import { SKILLS } from '../../game/data/skills.ts'
 import { skillEffectText } from '../../game/data/skill-effects.ts'
 import { hasLegendBook, legendBookLabel } from '../../game/legend-books.ts'
@@ -13,6 +12,7 @@ import {
   currentPitchCardTier,
   defenderGuardValue,
   effectiveCardCost,
+  getDailyMatchPacksEarned,
   goalLineDefense,
   hasActivePlayerInZone,
   isPitchCardBookUnlocked,
@@ -29,12 +29,13 @@ import {
   PITCH_CARDS_DAILY_FREE_PACKS,
   PITCH_CARDS_DECK_SIZE,
   PITCH_CARDS_DUPLICATE_FALLBACK_POINTS,
+  PITCH_CARDS_MATCH_PACK_DAILY_LIMIT,
   PITCH_CARDS_MAX_BOARD_PLAYERS,
   PITCH_CARDS_MAX_ZONE_PLAYERS,
   PITCH_CARDS_MIN_SEASON,
   PITCH_CARDS_PER_PACK,
-  PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT,
   PITCH_CARDS_REWARD_BOOKS,
+  PITCH_CARDS_STARTER_PACKS,
   PITCH_CARDS_TIERS,
   PITCH_CARDS_WIN_GOALS,
   pitchCardRankLabel,
@@ -496,8 +497,7 @@ function renderLobby(ladder: PitchCardLadderState, isRankedOpen: boolean, now: n
 function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
   const stats = computeCollectionStats(ladder)
   const dailyReady = canClaimDailyPitchCardPacks(ladder, now)
-  const today = beijingDayIndex(now)
-  const practicePacksToday = ladder.practicePackDay === today ? (ladder.practicePacksToday ?? 0) : 0
+  const matchPacksToday = getDailyMatchPacksEarned(ladder, now)
   const pulls = ladder.lastPackPulls ?? []
 
   const epicPct = Math.round(PITCH_CARD_PACK_RATES.epic * 100)
@@ -598,7 +598,7 @@ function renderPacksTab(ladder: PitchCardLadderState, now: number): string {
         '零氪集卡与牌尘合成规则',
         `<div class="pad">
           <ul style="margin:0;padding-left:18px;display:grid;gap:6px;font-size:12px;line-height:1.5">
-            <li><b>卡包完全免费获取（绝不消耗俱乐部金币）</b>：每包开出 <b>${PITCH_CARDS_PER_PACK} 张卡</b>（每张独立按 紫 ${epicPct}% / 蓝 ${rarePct}% / 白 ${commonPct}% 抽取）；入场赠送 <b>10 包</b>；每日免费领 <b>${PITCH_CARDS_DAILY_FREE_PACKS} 包</b>（北京时间 00:00 刷新）；正式天梯每场 <b>胜 +2 包 / 完赛负 +1 包</b>，段位晋升再赠 <b>3–12 包</b>；练习桌每日胜场前 <b>${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT} 场</b>各送 1 包（今日 ${practicePacksToday}/${PITCH_CARDS_PRACTICE_PACK_DAILY_LIMIT}）。</li>
+            <li><b>卡包完全免费获取（绝不消耗俱乐部金币）</b>：每包开出 <b>${PITCH_CARDS_PER_PACK} 张卡</b>（每张独立按 紫 ${epicPct}% / 蓝 ${rarePct}% / 白 ${commonPct}% 抽取）；入场赠送 <b>${PITCH_CARDS_STARTER_PACKS} 包</b>；每日免费领 <b>${PITCH_CARDS_DAILY_FREE_PACKS} 包</b>（北京时间 00:00 刷新）；对局胜场（正式天梯 / 练习桌共享）每日最多领 <b>${PITCH_CARDS_MATCH_PACK_DAILY_LIMIT} 包</b>（每胜 +1 包，今日 ${matchPacksToday}/${PITCH_CARDS_MATCH_PACK_DAILY_LIMIT}，满额后仍照常冲天梯分）；赛季段位 D–S 晋升累计再赠 <b>12 包</b>（1/2/2/3/4）。</li>
             <li><b>第一批 ${stats.totalUnique} 张卡池 · 三档纯强度阶梯</b>：白卡 ${stats.commonTotal} 张（战力 2–4 / 扑救 2–4）；蓝卡 ${stats.rareTotal} 张（战力 3–5 / 扑救 4–5）；<b>紫卡 ${stats.epicTotal} 张（战力 6–8 / 扑救 6，无任何负面副作用）</b>；白/蓝/紫同名上限均为 <b>2 张</b>。</li>
             <li><b>溢出自动转牌尘 & 定向合成</b>：超过携带上限（2 张）的重复卡自动转为牌尘（白 <b>+${PITCH_CARD_DUST_REFUND.common}</b> / 蓝 <b>+${PITCH_CARD_DUST_REFUND.rare}</b> / 紫 <b>+${PITCH_CARD_DUST_REFUND.epic}</b>），可在「卡组构筑」页定向合成任意未满卡（白 <b>${PITCH_CARD_DUST_CRAFT_COST.common}</b> / 蓝 <b>${PITCH_CARD_DUST_CRAFT_COST.rare}</b> / 紫 <b>${PITCH_CARD_DUST_CRAFT_COST.epic}</b> 牌尘）。</li>
           </ul>

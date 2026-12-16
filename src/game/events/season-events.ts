@@ -173,12 +173,16 @@ export function ensureSeasonEvents(game: GameState, now = Date.now()): SeasonEve
       const keptDust = ev.pitchCards.dust
       const keptPacksOpened = ev.pitchCards.packsOpened
       const keptDailyPackDay = ev.pitchCards.dailyPackDay
+      const keptMatchPackDay = ev.pitchCards.matchPackDay
+      const keptMatchPacksToday = ev.pitchCards.matchPacksToday
       ev.pitchCards = createInitialPitchCardLadder()
       ev.pitchCards.collection = keptCollection
       ev.pitchCards.packs = keptPacks
       ev.pitchCards.dust = keptDust
       ev.pitchCards.packsOpened = keptPacksOpened
       ev.pitchCards.dailyPackDay = keptDailyPackDay
+      ev.pitchCards.matchPackDay = keptMatchPackDay
+      ev.pitchCards.matchPacksToday = keptMatchPacksToday
       if (keptDeck.length === PITCH_CARDS_DECK_SIZE) {
         ev.pitchCards.deck = keptDeck
         ev.pitchCards.deckName = keptName

@@ -27,6 +27,7 @@ import {
   PITCH_CARDS_DAILY_FREE_PACKS,
   PITCH_CARDS_DECK_SIZE,
   PITCH_CARDS_DUPLICATE_FALLBACK_POINTS,
+  PITCH_CARDS_MATCH_PACK_DAILY_LIMIT,
   PITCH_CARDS_PER_PACK,
   PITCH_CARDS_REWARD_BOOKS,
   PITCH_CARDS_STARTER_PACKS,
@@ -36,6 +37,7 @@ import {
   rollSinglePackRarity,
   runPitchCardAiTurn,
   savePitchCardDeck,
+  settleFinishedPitchCardMatch,
   STARTER_NEWBIE_DECK,
   STARTER_PITCH_CARD_DECKS,
   syncPitchCardTierRewards,
@@ -491,10 +493,11 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
     // S6 禁止正式天梯，但允许领包、开包、保存收藏卡组与打练习桌
     expect(applySeasonEventAction(game, { action: 'pitch_cards_start', mode: 'ranked' }).ok).toBe(false)
     expect(applySeasonEventAction(game, { action: 'pitch_cards_claim_daily_packs' }).ok).toBe(true)
-    const openRes = applySeasonEventAction(game, { action: 'pitch_cards_open_pack', count: 10 })
+    const availPacks = PITCH_CARDS_STARTER_PACKS + PITCH_CARDS_DAILY_FREE_PACKS
+    const openRes = applySeasonEventAction(game, { action: 'pitch_cards_open_pack', count: availPacks })
     expect(openRes.ok).toBe(true)
     const s6Ladder = ensurePitchCards(game)
-    expect(s6Ladder.packsOpened).toBe(10)
+    expect(s6Ladder.packsOpened).toBe(availPacks)
 
     const bestOwned = buildOwnedDeckFromCollection(s6Ladder.collection)
     expect(
@@ -523,23 +526,61 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
     ensureShop(game)
     const startPts = game.shop!.points
 
-    // 达标 D（3 场）：20 万金币 + 50 点券 + 晋级赠 3 卡包
+    // 达标 D（3 场）：20 万金币 + 50 点券 + 晋级赠 1 卡包
     ladder.rankedGames = 3
     const pD = syncPitchCardTierRewards(game, ladder)
     expect(currentPitchCardTier(ladder)).toBe('D')
-    expect(pD).toEqual({ coinsAwarded: 200_000, shopPointsAwarded: 50, packsAwarded: 3 })
+    expect(pD).toEqual({ coinsAwarded: 200_000, shopPointsAwarded: 50, packsAwarded: 1 })
 
-    // 跃升到 S（1650 分）：补发差额 +100万 金币、+100 点券、+35 卡包（5+8+10+12），解锁永久称号
+    // 跃升到 S（1650 分）：补发差额 +100万 金币、+100 点券、+11 卡包（2+2+3+4），解锁永久称号
     ladder.peakMmr = 1660
     const pS = syncPitchCardTierRewards(game, ladder)
-    expect(pS).toEqual({ coinsAwarded: 1_000_000, shopPointsAwarded: 100, packsAwarded: 35 })
+    expect(pS).toEqual({ coinsAwarded: 1_000_000, shopPointsAwarded: 100, packsAwarded: 11 })
     expect(economyOf(game).balance).toBe(startMoney + 1_200_000)
     expect(game.shop!.points).toBe(startPts + 150)
-    expect(ladder.packs).toBe(savedPacks + 38)
+    expect(ladder.packs).toBe(savedPacks + 12)
     expect(game.cosmetics?.unlockedTitles).toContain(PITCH_CARDS_TITLE_ID)
 
     // 重复同步不重复发奖
     expect(syncPitchCardTierRewards(game, ladder)).toEqual({ coinsAwarded: 0, shopPointsAwarded: 0, packsAwarded: 0 })
+
+    // 对局胜场拿包受每日上限（2 包/天，正式天梯与练习桌共享）约束，败场不发包，跨北京时间日重置
+    const dayA = Date.UTC(2026, 6, 1, 5, 0, 0)
+    const dayB = Date.UTC(2026, 6, 2, 5, 0, 0)
+    const makeEndedMatch = (mode: 'ranked' | 'practice', winner: 0 | 1) => {
+      const m = createPitchCardMatch({
+        matchId: `cap-${mode}-${winner}`,
+        mode,
+        seed: 7,
+        firstSide: 0,
+        playerName: '测试队',
+        playerDeckName: '测试组',
+        playerStyle: 'balanced',
+        playerCards: STARTER_NEWBIE_DECK,
+        opponentGhostId: MASTER_GHOST_SNAPSHOTS[0].id,
+        opponentName: MASTER_GHOST_SNAPSHOTS[0].ownerName,
+        opponentDeckName: MASTER_GHOST_SNAPSHOTS[0].deckName,
+        opponentStyle: MASTER_GHOST_SNAPSHOTS[0].coachStyle,
+        opponentCards: MASTER_GHOST_SNAPSHOTS[0].cards,
+      })
+      m.ended = true
+      m.winner = winner
+      m.winReason = 'goals_2'
+      return m
+    }
+    const packsBeforeCap = ladder.packs
+    ladder.activeMatch = makeEndedMatch('ranked', 1) // 败场不发包
+    expect(settleFinishedPitchCardMatch(game, ladder, dayA).packsAwarded).toBe(0)
+    ladder.activeMatch = makeEndedMatch('ranked', 0) // 第 1 胜 +1 包
+    expect(settleFinishedPitchCardMatch(game, ladder, dayA).packsAwarded).toBe(1)
+    ladder.activeMatch = makeEndedMatch('practice', 0) // 第 2 胜（练习桌共享上限）+1 包
+    expect(settleFinishedPitchCardMatch(game, ladder, dayA).packsAwarded).toBe(1)
+    ladder.activeMatch = makeEndedMatch('ranked', 0) // 第 3 胜触发每日 2 包上限 -> 0 包
+    expect(settleFinishedPitchCardMatch(game, ladder, dayA).packsAwarded).toBe(0)
+    expect(ladder.packs).toBe(packsBeforeCap + PITCH_CARDS_MATCH_PACK_DAILY_LIMIT)
+    ladder.activeMatch = makeEndedMatch('ranked', 0) // 次日重置 -> 恢复 +1 包
+    expect(settleFinishedPitchCardMatch(game, ladder, dayB).packsAwarded).toBe(1)
+    delete ladder.activeMatch
 
     // 防守战报绝不扣分
     const mmrBeforeDef = ladder.mmr
