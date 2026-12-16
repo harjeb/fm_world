@@ -67,7 +67,7 @@ import { BOARD_CHOICE_MAX_ROUND, adjustBoardBudgetSlider, boardEffectiveWageCap,
 import { advanceLeagueRealtime } from '../src/game/realtime.ts'
 import { applySatisfactionDialogueAction, applySatisfactionRenewal, endSatisfactionMembership, ensureSatisfaction, maxReleaseAskingPrice, satisfactionDialogueOptionsFor, settleSatisfactionForOfficialMatch, settleSatisfactionSeasonEnd } from '../src/game/satisfaction-game.ts'
 import { satisfactionMatchEffects } from '../src/game/satisfaction-effects.ts'
-import { DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, validateAutoSubPlan } from '../src/game/match/management.ts'
+import { consumeAutoSubDelegation, DEFAULT_PRE_MATCH_STAMINA_BELOW, DEFAULT_STAMINA_BELOW, emptyAutoSubs, isAutoSubDelegated, validateAutoSubPlan } from '../src/game/match/management.ts'
 import type { ActiveMatchSave, GameState, MatchRecord, PlayerCard, TransferOffer } from '../src/game/types.ts'
 import { publishRoundNews } from './round-news.ts'
 import { publishDailyBestXI } from './daily-best-xi.ts'
@@ -2387,6 +2387,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
           if (ownLocked.coachId === account.id) {
             const gains = awardStyleImprintXp(game.roster, record, ownHome ? 'home' : 'away')
             if (gains.length) record.styleImprintGains = gains
+            if (isAutoSubDelegated(ownLocked.autoSubs)) consumeAutoSubDelegation(game.autoSubs)
           }
           if (isFfpActive(sharedWorld.world.seasonIndex, game.season.tier)) {
             recordLeagueMatchCa(ensureFfpState(game), due.round, result.record.playerStats, ownLocked.team.players, ownHome ? 'home' : 'away')
@@ -2463,6 +2464,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (locked.coachId === account.id) {
         const record = recordForClub(input, result, clubId)
         if (!applied.has(fixture.matchId)) {
+          if (isAutoSubDelegated(locked.autoSubs)) consumeAutoSubDelegation(game.autoSubs)
           const gains = awardStyleImprintXp(game.roster, record, locked === input.home ? 'home' : 'away')
           if (gains.length) record.styleImprintGains = gains
           if (isFfpActive(sharedWorld.world.seasonIndex, game.season.tier)) {

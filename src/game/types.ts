@@ -997,6 +997,15 @@ export type Tactics = {
 export type MatchMentality = 'attack' | 'balanced' | 'defend'
 export type AutoSubScoreState = 'any' | 'leading' | 'drawing' | 'trailing' | 'not_leading'
 export type AutoSubPreferBy = 'proficiency' | 'stamina' | 'ca'
+export type AutoSubDelegationMode = 'half' | 'main' | 'stamina'
+export type AutoSubDelegation = {
+  /** 是否开启换人托管（开启后接管赛前与赛中自动换人，并屏蔽手动换人设置界面）。 */
+  enabled: boolean
+  /** 托管策略：'half' 部分轮换 | 'main' 主力优先 | 'stamina' 体力优先。 */
+  mode: AutoSubDelegationMode
+  /** 剩余托管正式赛场次：null 表示一直托管，正整数表示下 N 场，每完赛 1 场自动减 1，归 0 后自动关闭。 */
+  remainingMatches: number | null
+}
 export type PreMatchRotationPool = 'bench' | 'selected' | 'squad'
 export type PreMatchSlotRotationRule = {
   /** 对应阵型中的首发槽位 ID（如 gk / lb / lcb / rcb / rb / cm1 / st 等）。 */
@@ -1045,6 +1054,8 @@ export type AutoSubPlan = {
   strictProficiency?: boolean
   /** 按体力 + 指定位置/槽位/球员/比分触发的智能换人规则（最多 5 条）。 */
   conditionRules?: AutoSubConditionRule[]
+  /** 顶部换人托管：开启后按所选策略接管赛前与赛中自动换人，并屏蔽手动换人设置界面。 */
+  delegation?: AutoSubDelegation
   onInjury: boolean
 }
 

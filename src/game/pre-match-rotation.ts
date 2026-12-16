@@ -2,6 +2,8 @@ import { matchPlayerCa } from './ai-tactics.ts'
 import { PLAYABLE_PROFICIENCY } from './ca.ts'
 import { FORMATIONS } from './data/formations.ts'
 import { slotPositionValue } from './detailed-positions.ts'
+import { isAutoSubDelegated } from './match/management.ts'
+import { autoAssignLineup, type AutoAssignMode } from './squad.ts'
 import { POSITIONS, type AutoSubPlan, type AutoSubPreferBy, type Lineup, type Player, type Position, type PreMatchSlotRotationRule } from './types.ts'
 
 export const PRE_MATCH_DEFAULT_PRIORITY = 3
@@ -12,9 +14,10 @@ export const PRE_MATCH_EXPLICIT_MIN_PROFICIENCY = 60
 const validPreMatchThreshold = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 99
 
-/** 判断赛前轮换计划是否处于激活状态（全局阈值 / 单槽位阈值 / 伤病自动顶替任一生效即可）。 */
+/** 判断赛前轮换计划是否处于激活状态（换人托管 / 全局阈值 / 单槽位阈值 / 伤病自动顶替任一生效即可）。 */
 export function hasPreMatchRotation(plan: AutoSubPlan | undefined): boolean {
   if (!plan) return false
+  if (isAutoSubDelegated(plan)) return true
   if (validPreMatchThreshold(plan.preMatchStaminaBelow)) return true
   if (plan.preMatchReplaceInjured) return true
   return Boolean(plan.preMatchSlotRules?.some((rule) => validPreMatchThreshold(rule.staminaBelow)))
@@ -155,6 +158,39 @@ export function rotatePreMatch(
   const benchChanges: { outId: string; inId: string; benchIndex: number }[] = []
   if (!hasPreMatchRotation(plan)) {
     return { lineup: result, autoSubs, changes, benchChanges }
+  }
+
+  // 顶部「换人托管」接管赛前首发与替补席排布（复用新版 autoAssignLineup + 全位置覆盖替补逻辑，屏蔽手动轮换规则）
+  if (isAutoSubDelegated(plan)) {
+    const modeMap: Record<'half' | 'main' | 'stamina', AutoAssignMode> = {
+      half: 'half',
+      main: 'best',
+      stamina: 'full',
+    }
+    const assignMode = modeMap[plan!.delegation!.mode]
+    const eligiblePool = options?.eligibleIds
+      ? roster.filter((p) => options.eligibleIds!.has(p.id))
+      : roster
+    const healthyEligible = eligiblePool.filter((p) => !unavailable.has(p.id))
+    const pool = healthyEligible.length >= 11 ? eligiblePool : roster
+    const assigned = autoAssignLineup(pool, lineup.formationId, lineup.tactics, lineup, assignMode, {
+      condition: (p) => p.condition ?? 100,
+      minutes: () => 0,
+      suspended: (p) => unavailable.has(p.id),
+    })
+    if (assigned.starters.length === lineup.starters.length) {
+      for (const starter of assigned.starters) {
+        const prev = lineup.starters.find((s) => s.slotId === starter.slotId)
+        if (prev && prev.playerId !== starter.playerId) {
+          changes.push({ outId: prev.playerId, inId: starter.playerId, slotId: starter.slotId })
+        }
+      }
+      assigned.bench.forEach((inId, benchIndex) => {
+        const outId = lineup.bench[benchIndex]
+        if (outId && outId !== inId) benchChanges.push({ outId, inId, benchIndex })
+      })
+      return { lineup: assigned, autoSubs, changes, benchChanges }
+    }
   }
 
   const globalThreshold = validPreMatchThreshold(plan?.preMatchStaminaBelow) ? plan!.preMatchStaminaBelow! : null

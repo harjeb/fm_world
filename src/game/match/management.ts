@@ -1,5 +1,6 @@
 import type {
   AutoSubConditionRule,
+  AutoSubDelegationMode,
   AutoSubPlan,
   AutoSubPreferBy,
   AutoSubScoreState,
@@ -38,6 +39,79 @@ export const AUTO_SUB_PREFER_LABELS: Record<AutoSubPreferBy, string> = {
   ca: '综合能力优先',
 }
 
+export const AUTO_SUB_DELEGATION_LABELS: Record<AutoSubDelegationMode, string> = {
+  half: '部分轮换',
+  main: '主力优先',
+  stamina: '体力优先',
+}
+
+export const AUTO_SUB_DELEGATION_DESC: Record<AutoSubDelegationMode, string> = {
+  half: '赛前轮换最疲劳约一半主力并覆盖全位置替补；赛中 45\' 后体力 < 50% 按位置熟练优先换人（严格 ≥ 70）。',
+  main: '赛前按最强主力排阵并覆盖全位置替补；赛中 55\' 后体力 < 38% 按综合能力优先换人（严格 ≥ 70）。',
+  stamina: '赛前按充沛体能重排首发并覆盖全位置替补；赛中 35\' 后体力 < 58% 按充沛体力优先换人（严格 ≥ 70）。',
+}
+
+export const MAX_DELEGATION_MATCHES = 99
+const VALID_DELEGATION_MODES = new Set<string>(['half', 'main', 'stamina'])
+const VALID_DELEGATION_KEYS = new Set<string>(['enabled', 'mode', 'remainingMatches'])
+
+export function isAutoSubDelegated(plan: AutoSubPlan | undefined): boolean {
+  const d = plan?.delegation
+  return Boolean(d?.enabled && (d.remainingMatches === null || d.remainingMatches > 0))
+}
+
+/** 根据托管策略生成赛中自动换人执行计划（严格位置熟练 ≥ 70 + 受伤自动换人，屏蔽手动定时/条件规则）。 */
+export function effectiveInMatchAutoSubPlan(plan: AutoSubPlan | undefined): AutoSubPlan | undefined {
+  if (!plan) return undefined
+  if (!isAutoSubDelegated(plan)) return plan
+  const mode = plan.delegation!.mode
+  const outfield: Position[] = ['CB', 'W', 'CM', 'ST']
+  if (mode === 'main') {
+    return {
+      timed: [],
+      staminaBelow: 38,
+      staminaMinMinute: 55,
+      staminaPositions: outfield,
+      preferBy: 'ca',
+      strictProficiency: true,
+      onInjury: true,
+    }
+  }
+  if (mode === 'stamina') {
+    return {
+      timed: [],
+      staminaBelow: 58,
+      staminaMinMinute: 35,
+      staminaPositions: outfield,
+      preferBy: 'stamina',
+      strictProficiency: true,
+      onInjury: true,
+    }
+  }
+  return {
+    timed: [],
+    staminaBelow: 50,
+    staminaMinMinute: 45,
+    staminaPositions: outfield,
+    preferBy: 'proficiency',
+    strictProficiency: true,
+    onInjury: true,
+  }
+}
+
+/** 正式赛完赛后扣减 1 场托管计数；若为「一直托管」（null）则保持不变，归 0 时自动关闭托管。返回是否有变更。 */
+export function consumeAutoSubDelegation(plan: AutoSubPlan | undefined): boolean {
+  const d = plan?.delegation
+  if (!d?.enabled || d.remainingMatches === null) return false
+  if (d.remainingMatches <= 1) {
+    d.remainingMatches = 1
+    d.enabled = false
+    return true
+  }
+  d.remainingMatches -= 1
+  return true
+}
+
 const VALID_PLAN_KEYS = new Set([
   'timed',
   'staminaBelow',
@@ -52,6 +126,7 @@ const VALID_PLAN_KEYS = new Set([
   'preferBy',
   'strictProficiency',
   'conditionRules',
+  'delegation',
   'onInjury',
 ])
 const VALID_PRE_MATCH_POOLS = new Set<string>(['bench', 'selected', 'squad'])
@@ -176,6 +251,19 @@ function validateSharedPlanFields(p: Record<string, unknown>, errors: string[]):
   }
   if (p.strictProficiency !== undefined && typeof p.strictProficiency !== 'boolean') {
     errors.push('strictProficiency 必须是布尔值')
+  }
+  if (p.delegation !== undefined) {
+    if (!p.delegation || typeof p.delegation !== 'object' || Array.isArray(p.delegation)) {
+      errors.push('换人托管配置格式错误')
+    } else {
+      const d = p.delegation as Record<string, unknown>
+      if (Object.keys(d).some((k) => !VALID_DELEGATION_KEYS.has(k))) errors.push('换人托管存在未知字段')
+      if (typeof d.enabled !== 'boolean') errors.push('换人托管开关必须是布尔值')
+      if (typeof d.mode !== 'string' || !VALID_DELEGATION_MODES.has(d.mode)) errors.push('换人托管模式无效')
+      if (d.remainingMatches !== null && (typeof d.remainingMatches !== 'number' || !Number.isInteger(d.remainingMatches) || d.remainingMatches < 1 || d.remainingMatches > MAX_DELEGATION_MATCHES)) {
+        errors.push(`托管场次必须为 null（一直）或 1-${MAX_DELEGATION_MATCHES} 的整数`)
+      }
+    }
   }
 }
 
@@ -493,7 +581,7 @@ export function executeTeamAutoSubs(options: {
   substitute: (outId: string, inId: string, reason: 'injury' | 'timed' | 'stamina') => boolean
 }): void {
   const { team, clockSeconds, durationSeconds, scoreDiff, availableBench, substitute } = options
-  const plan = team.autoSubs
+  const plan = effectiveInMatchAutoSubPlan(team.autoSubs)
   if (!plan) return
   const displayMinute = durationSeconds > 0 ? (clockSeconds / durationSeconds) * 90 : 0
   const preferBy = plan.preferBy ?? 'proficiency'

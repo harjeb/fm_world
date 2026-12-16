@@ -1,6 +1,7 @@
 import {
   POSITIONS,
   type AutoSubConditionRule,
+  type AutoSubDelegationMode,
   type AutoSubPlan,
   type AutoSubPreferBy,
   type AutoSubScoreState,
@@ -10,7 +11,15 @@ import {
   type PreMatchSlotRotationRule,
 } from '../game/types.ts'
 import { FORMATIONS } from '../game/data/formations.ts'
-import { AUTO_SUB_PREFER_LABELS, AUTO_SUB_SCORE_LABELS, autoSubDisplaySeconds } from '../game/match/management.ts'
+import {
+  AUTO_SUB_DELEGATION_DESC,
+  AUTO_SUB_DELEGATION_LABELS,
+  AUTO_SUB_PREFER_LABELS,
+  AUTO_SUB_SCORE_LABELS,
+  autoSubDisplaySeconds,
+  isAutoSubDelegated,
+  MAX_DELEGATION_MATCHES,
+} from '../game/match/management.ts'
 import { PRE_MATCH_DEFAULT_PRIORITY, PRE_MATCH_EXPLICIT_MIN_PROFICIENCY, PRE_MATCH_MAX_CANDIDATES } from '../game/pre-match-rotation.ts'
 import { MAX_SUBS } from '../game/squad.ts'
 import { esc, positionLabel } from './format.ts'
@@ -122,6 +131,45 @@ function decodeConditionTarget(encoded: string): Pick<AutoSubConditionRule, 'tar
   return { targetKind: 'any' }
 }
 
+const DELEGATION_MODES: readonly AutoSubDelegationMode[] = ['half', 'main', 'stamina']
+
+/** 战术页顶部「换人托管」快捷条：支持下 N 场或一直托管，开启后接管赛前/赛中换人并屏蔽手动设置界面。 */
+export function renderAutoSubDelegationBar(plan: AutoSubPlan, disabled = false): string {
+  const dis = disabled ? 'disabled' : ''
+  const active = isAutoSubDelegated(plan)
+  const mode: AutoSubDelegationMode = plan.delegation?.mode ?? 'half'
+  const remaining = plan.delegation?.remainingMatches === undefined ? null : plan.delegation.remainingMatches
+  const scopeVal = remaining === null ? 'always' : 'count'
+  const countVal = remaining ?? 3
+  const statusTag = active
+    ? `<span class="tag good">${esc(AUTO_SUB_DELEGATION_LABELS[mode])} · ${remaining === null ? '一直托管' : `剩余 ${remaining} 场`}</span>`
+    : '<span class="tag">未开启</span>'
+  return `<section class="panel delegation-bar${active ? ' is-active' : ''}" aria-label="换人托管">
+    <div class="delegation-bar-row">
+      <label class="field-inline check-field delegation-toggle" for="lineup-delegation-enabled">
+        <input type="checkbox" id="lineup-delegation-enabled" data-as-scope="lineup" data-as-field="delegationEnabled" ${active ? 'checked' : ''} ${dis}>
+        <b>换人托管</b>
+      </label>
+      ${statusTag}
+      <label class="field-inline"><span>策略</span>
+        <select class="compact" aria-label="换人托管策略" data-as-scope="lineup" data-as-field="delegationMode" ${dis}>
+          ${DELEGATION_MODES.map((m) => `<option value="${m}" ${mode === m ? 'selected' : ''}>${AUTO_SUB_DELEGATION_LABELS[m]}</option>`).join('')}
+        </select>
+      </label>
+      <label class="field-inline"><span>范围</span>
+        <select class="compact" aria-label="换人托管范围" data-as-scope="lineup" data-as-field="delegationScope" ${dis}>
+          <option value="always" ${scopeVal === 'always' ? 'selected' : ''}>一直托管</option>
+          <option value="count" ${scopeVal === 'count' ? 'selected' : ''}>下 N 场</option>
+        </select>
+      </label>
+      ${scopeVal === 'count' ? `<label class="field-inline"><span>场次</span><input class="compact delegation-count-input" type="number" min="1" max="${MAX_DELEGATION_MATCHES}" step="1" aria-label="换人托管场次" data-as-scope="lineup" data-as-field="delegationCount" value="${countVal}" ${dis}></label>` : ''}
+    </div>
+    <p class="delegation-bar-hint">${active
+      ? `${esc(AUTO_SUB_DELEGATION_DESC[mode])} 已屏蔽手动换人设置（原有手动规则保留），修改后点「保存阵容」生效。`
+      : '开启后自动接管赛前排阵/替补全位置补位与赛中换人（严格位置熟练 ≥ 70），并屏蔽手动换人设置界面。'}</p>
+  </section>`
+}
+
 export function renderAutoSubEditor(options: {
   scope: AutoSubScope
   plan: AutoSubPlan
@@ -133,6 +181,22 @@ export function renderAutoSubEditor(options: {
 }): string {
   const { scope, plan, formationId, starters, bench, squad, disabled = false } = options
   const dis = disabled ? 'disabled' : ''
+  if (isAutoSubDelegated(plan)) {
+    const mode = plan.delegation!.mode
+    const remaining = plan.delegation!.remainingMatches
+    const durationText = remaining === null ? '一直托管' : `剩余 ${remaining} 场正式赛`
+    return `<div class="auto-sub-editor delegation-masked" data-as-editor="${scope}">
+      <div class="delegation-masked-head">
+        <span class="tag good">换人托管已启用</span>
+        <b>${esc(AUTO_SUB_DELEGATION_LABELS[mode])} · ${durationText}</b>
+      </div>
+      <p class="hint flat">${esc(AUTO_SUB_DELEGATION_DESC[mode])}</p>
+      <p class="hint flat">已屏蔽手动赛前轮换与赛中换人设置界面；你原有的手动规则已保留，关闭托管或场次结束后自动恢复。</p>
+      <div class="btn-row compact">
+        <button type="button" class="btn small ghost" data-action="auto-sub-delegation-off" data-as-scope="${scope}" ${dis}>关闭托管，恢复手动设置</button>
+      </div>
+    </div>`
+  }
   const staminaId = scope === 'lineup' ? 'auto-sub-stamina' : 'match-auto-sub-stamina'
   const injuryId = scope === 'lineup' ? 'auto-sub-injury' : 'match-auto-sub-injury'
   const activePositions = new Set<Position>(plan.staminaPositions ?? POSITIONS)
@@ -407,6 +471,12 @@ export function applyAutoSubAction(
 ): AutoSubScope | null {
   const scope = (actionEl.dataset.asScope === 'match' ? 'match' : 'lineup') as AutoSubScope
   switch (action) {
+    case 'auto-sub-delegation-off': {
+      const plan = getDraft(scope)
+      if (!plan) return null
+      if (plan.delegation) plan.delegation.enabled = false
+      return scope
+    }
     case 'auto-sub-add': {
       const plan = getDraft(scope)
       if (!plan || plan.timed.length >= MAX_SUBS) return null
@@ -585,6 +655,49 @@ export function applyAutoSubFieldChange(
   if (isPreMatchTarget && (rawScope !== 'lineup' || target.disabled)) return null
   const plan = getDraft(scope)
   if (!plan) return null
+
+  if (field === 'delegationEnabled') {
+    const enabled = (target as HTMLInputElement).checked
+    const prev = plan.delegation
+    plan.delegation = {
+      enabled,
+      mode: prev?.mode ?? 'half',
+      remainingMatches: prev ? prev.remainingMatches : null,
+    }
+    return scope
+  }
+  if (field === 'delegationMode') {
+    const val = target.value as AutoSubDelegationMode
+    if (val !== 'half' && val !== 'main' && val !== 'stamina') return null
+    const prev = plan.delegation
+    plan.delegation = {
+      enabled: prev?.enabled ?? true,
+      mode: val,
+      remainingMatches: prev ? prev.remainingMatches : null,
+    }
+    return scope
+  }
+  if (field === 'delegationScope') {
+    const prev = plan.delegation
+    const isCount = target.value === 'count'
+    plan.delegation = {
+      enabled: prev?.enabled ?? true,
+      mode: prev?.mode ?? 'half',
+      remainingMatches: isCount ? (prev?.remainingMatches ?? 3) : null,
+    }
+    return scope
+  }
+  if (field === 'delegationCount') {
+    const raw = Math.round(Number(target.value))
+    const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(MAX_DELEGATION_MATCHES, raw)) : 3
+    const prev = plan.delegation
+    plan.delegation = {
+      enabled: prev?.enabled ?? true,
+      mode: prev?.mode ?? 'half',
+      remainingMatches: clamped,
+    }
+    return scope
+  }
 
   if (field === 'preMatchStaminaBelow') {
     if (target.value === '') plan.preMatchStaminaBelow = null

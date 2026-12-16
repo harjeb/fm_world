@@ -22,7 +22,7 @@ import { legendCupMetaById } from './data/legend-cup-teams.ts'
 import { injuryUntil, recordMatchInjuries } from './injury.ts'
 import { scoutMarketGraceMs } from './scouting.ts'
 import { hasPreMatchRotation } from './pre-match-rotation.ts'
-import { emptyAutoSubs } from './match/management.ts'
+import { consumeAutoSubDelegation, emptyAutoSubs } from './match/management.ts'
 import { applyPveResult, ensurePve } from './pve.ts'
 import { recordAIMatchAchievements, syncUnlockedAchievements } from './achievements.ts'
 import { awardRoundIncome, economyOf } from './economy.ts'
@@ -558,6 +558,7 @@ export function simulateFixture(game: GameState, fixture: Fixture, auto = false,
   settleLocalStyleImprints(game, record)
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
+  consumeAutoSubDelegation(game.autoSubs)
   if (auto) record.autoSimulated = true
   recordLocalAIAchievements(game, record, now)
   fixture.played = true
@@ -692,6 +693,7 @@ export function simulateAIFixturesInRound(game: GameState, round = game.season.r
       }))
     }
     recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
+  consumeAutoSubDelegation(game.autoSubs)
     applyMatchConditions(game, record.playerStats, state.teams)
     recordAppearances(game, fixture.homeId, fixture.awayId, record.playerStats)
   }
@@ -1021,9 +1023,11 @@ export function finishActiveMatch(game: GameState, engine: GameEngine, now = Dat
   }
   recordYouthMatch(game, record)
   recordMatchChemistry(game, record.playerStats, now, game.season.gameDayMs)
+  consumeAutoSubDelegation(game.autoSubs)
   // 只有联赛扣体能：挑战里的比赛（友谊赛、单场挑战、世界挑战）都不扣。
   if (active.context.isLeague) applyMatchConditions(game, record.playerStats, state.teams)
   if (active.context.isLeague) {
+    consumeAutoSubDelegation(game.autoSubs)
     const home = active.context.homeAway === 'home' ? PLAYER_TEAM_ID : active.context.opponentId
     recordAppearances(game, home, home === PLAYER_TEAM_ID ? active.context.opponentId : PLAYER_TEAM_ID, record.playerStats)
     ensureSatisfaction(game)
