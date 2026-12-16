@@ -14,6 +14,7 @@ import {
   defenderGuardValue,
   effectiveCardCost,
   goalLineDefense,
+  hasActivePlayerInZone,
   isPitchCardBookUnlocked,
   isT1NoShot,
   MASTER_GHOST_SNAPSHOTS,
@@ -37,6 +38,7 @@ import {
   PITCH_CARDS_TIERS,
   PITCH_CARDS_WIN_GOALS,
   pitchCardRankLabel,
+  shooterIgnoresBlockers,
   STARTER_PITCH_CARD_DECKS,
   totalBoardOutfield,
   zoneLabelForPlayer,
@@ -191,7 +193,7 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
     !me.usedBaseAdv &&
     match.ballOwner === 0 &&
     match.ballZone !== 2 &&
-    me.zones[match.ballZone].length > 0 &&
+    hasActivePlayerInZone(me, match.ballZone) &&
     !(isT1NoShot(match, 0) && nextZoneTowardGoal(0, match.ballZone) === 2)
   const canBaseShot =
     myTurn &&
@@ -199,15 +201,15 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
     !me.usedBaseShot &&
     match.ballOwner === 0 &&
     match.ballZone === 2 &&
-    me.zones[2].length > 0 &&
+    hasActivePlayerInZone(me, 2) &&
     !isT1NoShot(match, 0)
   const canBaseSteal =
-    myTurn && me.ap >= 1 && !me.usedBaseSteal && match.ballOwner === 1 && me.zones[match.ballZone].length > 0
+    myTurn && me.ap >= 1 && !me.usedBaseSteal && match.ballOwner === 1 && hasActivePlayerInZone(me, match.ballZone)
 
   let baseShotText = '基础射门 (1 AP)'
-  if (match.ballOwner === 0 && match.ballZone === 2 && me.zones[2].length > 0) {
+  if (match.ballOwner === 0 && match.ballZone === 2 && hasActivePlayerInZone(me, 2)) {
     const sh = pickBestShooter(me, 2, 0)!
-    const ignoreBlockers = Boolean(PITCH_CARDS[sh.cardId].tags?.includes('ignore_blockers'))
+    const ignoreBlockers = shooterIgnoresBlockers(me, 2, sh)
     const pwr = computeShotPower(me, 2, sh, 0)
     const expectedDef = goalLineDefense(match, opp, { ignoreBlockers })
     baseShotText = `基础射门 1AP (威力 ${pwr} vs 防线 ${expectedDef})`
@@ -217,7 +219,7 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
       ? `基础推进 1AP (我 ${zonePower(match, me, match.ballZone, 'attack')} vs 敌 ${zonePower(match, opp, match.ballZone, 'defend')})`
       : '基础推进 (1 AP)'
   const baseStealText =
-    match.ballOwner === 1 && me.zones[match.ballZone].length > 0
+    match.ballOwner === 1 && hasActivePlayerInZone(me, match.ballZone)
       ? `基础逼抢 1AP (我 ${zonePower(match, me, match.ballZone, 'steal')} vs 敌 ${zonePower(match, opp, match.ballZone, 'defend')})`
       : '基础逼抢 (1 AP)'
 
@@ -254,14 +256,17 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
         ).join('')
         const gv = defenderGuardValue(d)
         const guardText = gv > 0 ? ` · 协防+${gv}` : ''
-        return `<div class="pc-unit rarity-${d.rarity} ${side === 1 ? 'is-opp' : ''} ${canSub ? 'is-sub-target' : ''}" ${
+        const statusBadges = `${bp.shield ? ' <span title="铁人护盾：抵消下次扣体">🛡️</span>' : ''}${
+          bp.locked ? ' <span title="被贴身盯防锁死至其回合结束">🔒</span>' : ''
+        }`
+        return `<div class="pc-unit rarity-${d.rarity} ${side === 1 ? 'is-opp' : ''} ${bp.locked ? 'is-locked' : ''} ${bp.shield ? 'has-shield' : ''} ${canSub ? 'is-sub-target' : ''}" ${
           canSub ? `data-action="pc-sub-victim" data-zone="${z}" data-uid="${bp.uid}"` : ''
         }>
           <div class="pc-unit-top">
-            <span>${esc(d.name)}</span>
+            <span>${esc(d.name)}${statusBadges}</span>
             <span class="pc-stam-dots" title="体能 ${bp.stamina}/${bp.maxStamina}">${dots}</span>
           </div>
-          <div class="muted" style="font-size:10px">战力 <b>${d.power ?? 0}</b>${guardText}</div>
+          <div class="muted" style="font-size:10px">${bp.locked ? '<b>已盯防锁死</b>' : `战力 <b>${d.power ?? 0}</b>${guardText}`}</div>
         </div>`
       })
       .join('')
@@ -294,7 +299,8 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
   const handHtml = me.hand
     .map((id, idx) => {
       const c = PITCH_CARDS[id]
-      const cost = effectiveCardCost(c)
+      const cost = effectiveCardCost(c, me)
+      const discounted = cost < c.cost
       const stats =
         c.type === 'player'
           ? c.pos === 'GK'
@@ -307,7 +313,7 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
         <div>
           <div class="row-between" style="gap:4px">
             <b style="font-size:12px">${esc(c.name)}</b>
-            <span class="pc-cost-badge">${cost}</span>
+            <span class="pc-cost-badge ${discounted ? 'is-discount' : ''}">${cost}</span>
           </div>
           <div class="row-between" style="gap:4px;margin:3px 0">
             <span class="muted" style="font-size:10px">${renderCardTypeBadge(c.type, c.pos)}</span>
@@ -385,6 +391,7 @@ function renderActiveMatchBoard(match: PitchCardMatchState): string {
           </div>
           <div class="pc-chips">
             ${me.turnPowerBonus > 0 ? tag(`本回合全队战力与射门 +${me.turnPowerBonus}`, 'good') : ''}
+            ${me.nextCardDiscount > 0 ? tag(`下张牌费 -${me.nextCardDiscount} AP`, 'gold') : ''}
           </div>
         </div>
 

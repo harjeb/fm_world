@@ -260,6 +260,138 @@ describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
     expect(match.winReason).toBe('goals_2')
   })
 
+  it('八大非纯比大小机制（走位拉扯、强行解围、断球快反、贴身盯防、体能斩杀、晃倒、返费减费、抛硬币/护盾/以多打少）精准生效', () => {
+    const match = createPitchCardMatch({
+      matchId: 'test-8-mechanics',
+      mode: 'practice',
+      seed: 202606,
+      firstSide: 0,
+      playerName: '主队',
+      playerDeckName: '战术测试',
+      playerStyle: 'balanced',
+      playerCards: STARTER_PITCH_CARD_DECKS[0].cards,
+      opponentGhostId: 'g-mech',
+      opponentName: '客队',
+      opponentDeckName: '防反测试',
+      opponentStyle: 'park_bus',
+      opponentCards: STARTER_PITCH_CARD_DECKS[1].cards,
+    })
+    match.round = 2
+    match.activeSide = 0
+    match.sides[0].ap = 6
+
+    // ① 换区前插（边路套上）与调虎离山（把敌方后卫拉到中场剥离协防）
+    match.sides[0].zones[1] = [{ uid: 101, cardId: 'fwd_poacher', stamina: 2, maxStamina: 2, enteredTurn: 1 }]
+    match.sides[1].zones[2] = [{ uid: 201, cardId: 'def_titan', stamina: 3, maxStamina: 3, enteredTurn: 1, shield: true }]
+    expect(goalLineDefense(match, match.sides[1])).toBe(2 + 3) // 青训门将2 + 传奇铁卫3
+    match.sides[0].hand = ['act_overlap', 'act_tiki_taka']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(match.sides[0].zones[2].some((bp) => bp.uid === 101)).toBe(true)
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(match.sides[1].zones[2].length).toBe(0)
+    expect(match.sides[1].zones[1].some((bp) => bp.uid === 201)).toBe(true)
+    expect(goalLineDefense(match, match.sides[1])).toBe(2)
+
+    // ② 铁人护盾抵消体能消耗 + 晃倒过人（踩单车）
+    match.ballZone = 1
+    match.sides[0].hand = ['act_curler']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    const titan = match.sides[1].zones[1].find((bp) => bp.uid === 201)!
+    expect(titan.shield).toBe(false) // 护盾抵消了第 1 次扣体
+    expect(titan.stamina).toBe(3)
+
+    // ③ 贴身盯防（锁死对手核心，战力归 0；对手回合结束后自动解封）
+    match.sides[0].hand = ['sh_regroup']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(titan.locked).toBe(true)
+    expect(zonePower(match, match.sides[1], 1, 'defend')).toBe(0)
+    // 轮到对手回合并结束 -> 自动解封
+    expect(applyPitchCardMove(match, 0, { type: 'end_turn' }).ok).toBe(true)
+    expect(titan.locked).toBe(true)
+    expect(applyPitchCardMove(match, 1, { type: 'end_turn' }).ok).toBe(true)
+    expect(titan.locked).toBe(false)
+    expect(zonePower(match, match.sides[1], 1, 'defend')).toBe(6)
+
+    // ④ 体能斩杀（持续施压直接清掉 1 体能残血大哥）
+    match.sides[0].ap = 6
+    match.sides[1].zones[1].push({ uid: 202, cardId: 'fwd_phenom', stamina: 1, maxStamina: 3, enteredTurn: 1 })
+    match.sides[0].hand = ['sh_push']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(match.sides[1].zones[1].some((bp) => bp.uid === 202)).toBe(false)
+
+    // ⑤ 强行解围（不比大小！己方后场 2 战力白卡直接把球从 7 战力对手脚下踢回中场）
+    match.ballZone = 0
+    match.ballOwner = 1
+    match.sides[0].zones[0] = [{ uid: 102, cardId: 'def_rookie', stamina: 2, maxStamina: 2, enteredTurn: 2 }]
+    match.sides[1].zones[0] = [{ uid: 203, cardId: 'fwd_phenom', stamina: 3, maxStamina: 3, enteredTurn: 2 }]
+    match.sides[0].hand = ['act_longball']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(match.ballOwner).toBe(0)
+    expect(match.ballZone).toBe(1)
+
+    // ⑥ 断球快反（抢断成功后立刻免费前推 1 格）
+    match.ballZone = 0
+    match.ballOwner = 1
+    match.sides[0].zones[0] = [{ uid: 103, cardId: 'mid_maestro', stamina: 3, maxStamina: 3, enteredTurn: 2 }]
+    match.sides[1].zones[0] = [{ uid: 204, cardId: 'fwd_youth', stamina: 2, maxStamina: 2, enteredTurn: 2 }]
+    match.sides[0].hand = ['act_intercept']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(match.ballOwner).toBe(0)
+    expect(match.ballZone).toBe(1)
+
+    // ⑦ 以多打少（二过一渗透：2 名 2 战力白卡面对对手 6 战力传奇铁卫直接跳过对抗推进！）
+    match.ballZone = 1
+    match.ballOwner = 0
+    match.sides[0].zones[1] = [
+      { uid: 104, cardId: 'mid_runner', stamina: 2, maxStamina: 2, enteredTurn: 2 },
+      { uid: 105, cardId: 'mid_runner', stamina: 2, maxStamina: 2, enteredTurn: 2 },
+    ]
+    match.sides[0].hand = ['act_onetwo']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+    expect(match.ballZone).toBe(2)
+
+    // ⑧ 返还 AP（撞墙配合）+ 下张牌减费（流畅传导）+ 抛硬币破门（大力蒙一脚，多种子验证正反面均存在）
+    const apBeforeCombo = match.sides[0].ap
+    match.sides[0].hand = ['sh_all_out', 'sh_tactical_pause', 'fwd_golden_boot']
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true) // 1费 +2AP -> 净赚 +1AP
+    expect(match.sides[0].ap).toBe(apBeforeCombo + 1)
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true) // 流畅传导 nextCardDiscount = 1
+    expect(match.sides[0].nextCardDiscount).toBe(1)
+
+    let coinGoals = 0
+    let coinSaves = 0
+    for (let s = 1; s <= 40; s++) {
+      const mCoin = createPitchCardMatch({
+        matchId: `coin-${s}`,
+        mode: 'practice',
+        seed: 5000 + s,
+        firstSide: 0,
+        playerName: 'A',
+        playerDeckName: 'A',
+        playerStyle: 'balanced',
+        playerCards: STARTER_NEWBIE_DECK,
+        opponentGhostId: 'b',
+        opponentName: 'B',
+        opponentDeckName: 'B',
+        opponentStyle: 'park_bus',
+        opponentCards: STARTER_PITCH_CARD_DECKS[1].cards,
+      })
+      mCoin.round = 2
+      mCoin.activeSide = 0
+      mCoin.ballOwner = 0
+      mCoin.ballZone = 1
+      mCoin.sides[0].ap = 5
+      mCoin.sides[0].zones[1] = [{ uid: 301, cardId: 'mid_runner', stamina: 2, maxStamina: 2, enteredTurn: 1 }] // 仅 2 战力
+      mCoin.sides[1].gkId = 'gk_god' // 扑救 6（反面绝对进不了，只有抛硬币正面能直接破门）
+      mCoin.sides[0].hand = ['act_outside_shot']
+      expect(applyPitchCardMove(mCoin, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
+      if (mCoin.sides[0].score === 1) coinGoals++
+      else coinSaves++
+    }
+    expect(coinGoals).toBeGreaterThan(8)
+    expect(coinSaves).toBeGreaterThan(8)
+  })
+
   it('AI 对战全部快速完赛，且 紫卡 > 蓝卡 > 白卡 具备显著胜率梯度', () => {
     let totalRounds = 0
     for (let i = 0; i < 60; i++) {

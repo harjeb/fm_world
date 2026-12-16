@@ -47,15 +47,37 @@ export type PitchCardId =
   | 'sh_berate' | 'sh_miracle_night'
 
 export type PitchCardActionEffect =
-  | { kind: 'advance'; bonus: number; draw?: number }
-  | { kind: 'steal'; bonus: number; draw?: number }
-  | { kind: 'direct_pass'; fromZone: 'mid' | 'back' | 'any'; draw?: number; heal?: number }
-  | { kind: 'shot'; bonus: number; fromMidfield?: boolean; ignoreBlockers?: boolean; draw?: number }
+  | { kind: 'advance'; bonus: number; draw?: number; outnumberSkip?: boolean }
+  | { kind: 'steal'; bonus: number; draw?: number; fastBreak?: boolean }
+  | { kind: 'direct_pass'; fromZone: 'mid' | 'back' | 'any'; draw?: number; heal?: number; gainAp?: number }
+  | {
+      kind: 'shot'
+      bonus: number
+      fromMidfield?: boolean
+      anyAttackZone?: boolean
+      ignoreBlockers?: boolean
+      draw?: number
+      /** 抛硬币正面直接无视防线破门得分。 */
+      coinInstantGoal?: boolean
+      /** 抛硬币正面额外增加射门威力。 */
+      coinBonus?: number
+      /** 抛硬币正面本次射门无视后卫协防。 */
+      coinIgnoreBlockers?: boolean
+    }
+  | { kind: 'clear_ball'; toEnemyGoal?: boolean; draw?: number }
+  | { kind: 'move_ally_forward'; draw?: number }
+  | { kind: 'pull_enemy_out'; draw?: number }
+  | { kind: 'sap_stamina'; amount?: number; draw?: number }
 
 export interface PitchCardShoutEffect {
   powerBonus?: number
   heal?: number
   draw?: number
+  gainAp?: number
+  nextCardDiscount?: number
+  lockEnemy?: boolean
+  finishTired?: boolean
+  grantShield?: boolean
 }
 
 export interface PitchCardDef {
@@ -87,6 +109,10 @@ export interface PitchCardBoardPlayer {
   stamina: number
   maxStamina: number
   enteredTurn: number
+  /** 铁人护盾：抵消下一次体能扣除。 */
+  shield?: boolean
+  /** 贴身盯防锁死：在本人下回合结束前，战力、光环、射门与门线协防暂时失效。 */
+  locked?: boolean
 }
 
 export interface PitchCardLogEntry {
@@ -111,6 +137,8 @@ export interface PitchCardSideState {
   maxAp: number
   /** 本回合全队推进、逼抢与射门加成（来自教练喊话/入场激励）。 */
   turnPowerBonus: number
+  /** 本回合下一张打出卡牌的 AP 减免。 */
+  nextCardDiscount: number
   usedBaseAdv: boolean
   usedBaseShot: boolean
   usedBaseSteal: boolean
