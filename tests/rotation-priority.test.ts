@@ -150,4 +150,32 @@ describe('自动填充轮换：伤病和体能优先', () => {
       expect(result.bench).toHaveLength(0)
     }
   })
+
+  it('部分轮换：替补席优先按位置熟练度 + 体能覆盖 GK / CB / ST / CM / W 全位置，不被满体能多中卫挤掉前锋位', () => {
+    const { roster, lineup, assign } = squad()
+    // 构造 3 个满体能 100 的中卫备选 + 1 个满体能二门，让前锋/中场/边路替补体能略低（92）
+    const cbTemplate = roster.find((p) => p.id === 'cbl-backup')!
+    const gkTemplate = roster.find((p) => p.id === 'gk-backup')!
+    for (const extra of ['cb-extra-1', 'cb-extra-2']) {
+      const clone = structuredClone(cbTemplate)
+      clone.id = clone.seedId = extra
+      clone.condition = 100
+      roster.push(clone)
+    }
+    const extraGk = structuredClone(gkTemplate)
+    extraGk.id = extraGk.seedId = 'gk-extra-2'
+    extraGk.condition = 100
+    roster.push(extraGk)
+    for (const id of ['st-backup', 'cml-backup', 'lw-backup', 'rw-backup']) {
+      const p = roster.find((item) => item.id === id)
+      if (p) p.condition = 92
+    }
+    const result = assign('half', lineup)
+    const benchPlayers = result.bench.map((id) => roster.find((p) => p.id === id)!)
+    expect(benchPlayers.filter((p) => p.positions.GK > 0)).toHaveLength(1)
+    expect(benchPlayers.some((p) => p.positions.CB >= 80)).toBe(true)
+    expect(benchPlayers.some((p) => p.positions.ST >= 80)).toBe(true)
+    expect(benchPlayers.some((p) => p.positions.CM >= 80)).toBe(true)
+    expect(benchPlayers.some((p) => p.positions.W >= 80)).toBe(true)
+  })
 })

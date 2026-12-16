@@ -373,9 +373,10 @@ export function renderAutoSubEditor(options: {
         .map((value) => `<option value="${value}" ${plan.staminaBelow === value ? 'selected' : ''}>${value}%</option>`)
         .join('')}</select></label>
       <label class="field-inline"><span>最早触发</span><select class="compact" aria-label="全局体力最早触发分钟" data-as-scope="${scope}" data-as-field="staminaMinMinute" ${dis}>${minuteSelectOptions(plan.staminaMinMinute)}</select></label>
-      <label class="field-inline"><span>替补挑选</span><select class="compact" aria-label="自动换人替补挑选策略" title="无论选择哪种策略，都会先优先挑选目标位置熟练度 ≥ 70 的替补；无人达标时才按体力或综合能力回退挑选" data-as-scope="${scope}" data-as-field="preferBy" ${dis}>${PREFER_MODES.map(
+      <label class="field-inline"><span>替补挑选</span><select class="compact" aria-label="自动换人替补挑选策略" title="优先挑选目标位置熟练度 ≥ 70 的替补；右侧可切换是否严格限制熟练度 ≥ 70" data-as-scope="${scope}" data-as-field="preferBy" ${dis}>${PREFER_MODES.map(
         (mode) => `<option value="${mode}" ${(plan.preferBy ?? 'proficiency') === mode ? 'selected' : ''}>${AUTO_SUB_PREFER_LABELS[mode]}</option>`,
       ).join('')}</select></label>
+      <label class="field-inline check-field" for="${scope}-strict-prof" title="开启（默认）：体力自动换人仅派上目标位置熟练度 ≥ 70 的替补，无人达标时不跨线乱换（如不把后卫换去踢前锋）；关闭：无人达标时允许其他位置替补客串。受伤强制换人不受此限制。"><input type="checkbox" id="${scope}-strict-prof" data-as-scope="${scope}" data-as-field="strictProficiency" ${plan.strictProficiency !== false ? 'checked' : ''} ${dis}><span>严格位置熟练(≥70)</span></label>
       <label class="field-inline check-field" for="${injuryId}"><input type="checkbox" id="${injuryId}" data-as-scope="${scope}" data-as-field="onInjury" ${plan.onInjury ? 'checked' : ''} ${dis}><span>受伤自动换人</span></label>
     </div>
     <div class="auto-sub-pos-bar">
@@ -682,6 +683,11 @@ export function applyAutoSubFieldChange(
     const val = target.value as AutoSubPreferBy
     if (!val || val === 'proficiency') delete plan.preferBy
     else plan.preferBy = val
+    return scope
+  }
+  if (field === 'strictProficiency') {
+    if ((target as HTMLInputElement).checked) delete plan.strictProficiency
+    else plan.strictProficiency = false
     return scope
   }
 

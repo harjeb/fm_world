@@ -146,30 +146,47 @@ export function autoFillLineup(
   }
 }
 
-/** 从没上首发的人里挑替补：门将、后卫、前锋各一个，再补中场和边路，让替补尽量覆盖所有位置。 */
+/** 从没上首发的人里挑替补：先按 GK / CB / ST / CM / W 覆盖全部 5 个位置（每位置先筛高熟练度 ≥80，再按体能/能力挑选），再补满剩余外场席位。 */
 function buildBench(remaining: Player[], priority?: (a: Player, b: Player) => number): string[] {
-  if (priority) remaining = [...remaining].sort(priority)
+  const ordered = priority ? [...remaining].sort(priority) : remaining
   const bench: string[] = []
-  const gk = remaining.find((player) => player.positions.GK > 0)
+  const gk = ordered.find((player) => player.positions.GK > 0)
   if (gk) bench.push(gk.id)
-  const defender = remaining
-    .filter((player) => player.id !== gk?.id)
-    .sort((a, b) => priority?.(a, b) || b.attrs.defPos + b.attrs.tackling - (a.attrs.defPos + a.attrs.tackling))[0]
-  if (defender) bench.push(defender.id)
-  const attacker = remaining
-    .filter((player) => !bench.includes(player.id))
-    .sort((a, b) => priority?.(a, b) || b.attrs.shooting + b.attrs.offBall - (a.attrs.shooting + a.attrs.offBall))[0]
-  if (attacker) bench.push(attacker.id)
-  // 后两席给中场和边路，让替补尽量覆盖所有位置；没人学过就挑外场里最合适的。
-  const cover = (position: Position, score: (player: Player) => number) => {
-    const free = remaining.filter((player) => !bench.includes(player.id) && player.positions.GK <= 0)
+
+  const cover = (position: Position, fallbackScore: (player: Player) => number) => {
+    const free = ordered.filter((player) => !bench.includes(player.id) && player.positions.GK <= 0)
+    if (!free.length) return
     const learned = free.filter((player) => player.positions[position] >= PLAYABLE_PROFICIENCY)
-    const best = [...(learned.length ? learned : free)].sort((a, b) => priority?.(a, b) || score(b) - score(a))[0]
+    const playable = learned.length ? learned : free.filter((player) => player.positions[position] >= 70)
+    const pool = playable.length ? playable : free
+    const best = [...pool].sort((a, b) => {
+      if (priority) {
+        const profA = a.positions[position] ?? 0
+        const profB = b.positions[position] ?? 0
+        // 轮换模式下：先确保在达标池（≥80 或 ≥70）内优先高熟练度，再按体能与 CA 挑选
+        if (playable.length && Math.abs(profB - profA) >= 10) return profB - profA
+        const pri = priority(a, b)
+        if (pri !== 0) return pri
+        if (profB !== profA) return profB - profA
+        return fallbackScore(b) - fallbackScore(a)
+      }
+      return (b.positions[position] ?? 0) - (a.positions[position] ?? 0) || fallbackScore(b) - fallbackScore(a)
+    })[0]
     if (best) bench.push(best.id)
   }
+
+  cover('CB', (player) => player.attrs.defPos + player.attrs.tackling)
+  cover('ST', (player) => player.attrs.shooting + player.attrs.offBall)
   cover('CM', (player) => player.attrs.passing + player.attrs.vision)
   cover('W', (player) => player.attrs.speed + player.attrs.dribbling)
-  for (const player of remaining) {
+
+  // 剩余替补席优先补外场球员（避免在已有门将替补时再塞第 2 名门将挤占外场轮换位）
+  for (const player of ordered) {
+    if (bench.length >= BENCH_SIZE) break
+    if (player.positions.GK > 0) continue
+    if (!bench.includes(player.id)) bench.push(player.id)
+  }
+  for (const player of ordered) {
     if (bench.length >= BENCH_SIZE) break
     if (!bench.includes(player.id)) bench.push(player.id)
   }

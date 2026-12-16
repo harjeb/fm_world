@@ -317,7 +317,19 @@ export function rotatePreMatch(
       if (!shouldReplaceUnavailable && !shouldReplaceTired) continue
 
       const needGk = bp ? bp.positions.GK > 0 : false
-      const targetPos: Position = bp ? primaryPosOf(bp) : 'CM'
+      const originalPos: Position = bp ? primaryPosOf(bp) : 'CM'
+      // 检查除当前被换下者外，替补席是否已经缺少某个外场基础位置（CB / W / CM / ST 均无 ≥ 70 熟练度），
+      // 若原位置已被其他替补覆盖且存在缺失位置，优先补齐缺失位置，尽量让替补席覆盖全位置。
+      const remainingBenchPlayers = result.bench
+        .filter((id) => id !== outId)
+        .map((id) => players.get(id))
+        .filter((p): p is Player => Boolean(p && !unavailable.has(p.id)))
+      const coveredByRemaining = (pos: Position) => remainingBenchPlayers.some((p) => (p.positions[pos] ?? 0) >= 70)
+      const outfieldOrder: Position[] = ['ST', 'W', 'CM', 'CB']
+      const missingOutfieldPos = !needGk && coveredByRemaining(originalPos)
+        ? outfieldOrder.find((pos) => !coveredByRemaining(pos))
+        : undefined
+      const targetPos: Position = missingOutfieldPos ?? originalPos
       const benchCandidates = roster
         .map((cand, rosterIndex) => ({ player: cand, order: rosterIndex }))
         .filter(({ player: cand }) => {

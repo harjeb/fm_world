@@ -50,6 +50,7 @@ const VALID_PLAN_KEYS = new Set([
   'staminaPositions',
   'staminaMinMinute',
   'preferBy',
+  'strictProficiency',
   'conditionRules',
   'onInjury',
 ])
@@ -172,6 +173,9 @@ function validateSharedPlanFields(p: Record<string, unknown>, errors: string[]):
   }
   if (p.preferBy !== undefined && (typeof p.preferBy !== 'string' || !VALID_PREFER_BY.has(p.preferBy))) {
     errors.push('替补选择策略无效')
+  }
+  if (p.strictProficiency !== undefined && typeof p.strictProficiency !== 'boolean') {
+    errors.push('strictProficiency 必须是布尔值')
   }
 }
 
@@ -449,9 +453,11 @@ function pickBestBench(
   out: MatchPlayerState,
   minStaminaPct: number | null,
   preferBy: AutoSubPreferBy = 'proficiency',
+  allowOutOfPositionFallback = false,
 ): MatchPlayerState | undefined {
   const proficiency = (p: MatchPlayerState) => out.detailedPosition ? detailedPositionValue(p, out.detailedPosition) : p.positions[out.position]
-  // 不论按位置熟练、充沛体力还是综合能力挑选，都先优先满足目标位置熟练度 ≥ 70；仅在无人达标时才回退其余位置 > 0 候选，按所选策略比较体力/CA。
+  // 不论按位置熟练、充沛体力还是综合能力挑选，都先优先满足目标位置熟练度 ≥ 70；
+  // 体力自动换人不允许跨线乱塞（无人 ≥ 70 时宁可不换，避免把后卫换去踢前锋），仅受伤强制换人时才回退其余位置 > 0 候选。
   const eligible = bench.filter(
     (p) =>
       !p.injured
@@ -459,7 +465,8 @@ function pickBestBench(
       && (minStaminaPct === null || (p.stamina / Math.max(1, p.maxStamina)) * 100 >= minStaminaPct),
   )
   const qualified = eligible.filter((p) => proficiency(p) >= AUTO_SUB_MIN_PROFICIENCY)
-  const candidates = qualified.length > 0 ? qualified : eligible
+  const candidates = qualified.length > 0 ? qualified : allowOutOfPositionFallback ? eligible : []
+  if (candidates.length === 0) return undefined
   candidates.sort((a, b) => {
     if (preferBy === 'stamina') {
       const diff = b.stamina / Math.max(1, b.maxStamina) - a.stamina / Math.max(1, a.maxStamina)
@@ -490,12 +497,13 @@ export function executeTeamAutoSubs(options: {
   if (!plan) return
   const displayMinute = durationSeconds > 0 ? (clockSeconds / durationSeconds) * 90 : 0
   const preferBy = plan.preferBy ?? 'proficiency'
+  const allowOutOfPositionFallback = plan.strictProficiency === false
 
-  // 1. 受伤自动换人
+  // 1. 受伤自动换人（必须换下伤员，无人 ≥ 70 时允许兜底客串）
   if (plan.onInjury) {
     for (const out of team.players.filter((p) => p.onPitch && p.injured).sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)) {
       if (team.subsUsed >= MAX_SUBS) break
-      const incoming = pickBestBench(availableBench(), out, null, preferBy)
+      const incoming = pickBestBench(availableBench(), out, null, preferBy, true)
       if (incoming) substitute(out.id, incoming.id, 'injury')
     }
   }
@@ -531,7 +539,7 @@ export function executeTeamAutoSubs(options: {
           ? availableBench().find(
               (b) => b.sourceId === rule.inId && !b.injured && (b.stamina / Math.max(1, b.maxStamina)) * 100 >= rule.staminaBelow,
             )
-          : pickBestBench(availableBench(), out, rule.staminaBelow, preferBy)
+          : pickBestBench(availableBench(), out, rule.staminaBelow, preferBy, allowOutOfPositionFallback)
         if (incoming) substitute(out.id, incoming.id, 'stamina')
       }
     }
@@ -552,7 +560,7 @@ export function executeTeamAutoSubs(options: {
       )
       .sort((a, b) => a.stamina / a.maxStamina - b.stamina / b.maxStamina)) {
       if (team.subsUsed >= MAX_SUBS) break
-      const incoming = pickBestBench(availableBench(), out, plan.staminaBelow!, preferBy)
+      const incoming = pickBestBench(availableBench(), out, plan.staminaBelow!, preferBy, allowOutOfPositionFallback)
       if (incoming) substitute(out.id, incoming.id, 'stamina')
     }
   }

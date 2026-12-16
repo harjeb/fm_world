@@ -126,8 +126,12 @@ describe('比赛管理', () => {
     const { engine: e } = engine()
     const { team, out, incoming } = compatible(e)
     for (const p of team.players) p.stamina = p.maxStamina
-    for (const b of team.bench) b.positions[out.position] = 0
-    incoming.positions[out.position] = 1
+    for (const b of team.bench) {
+      b.positions[out.position] = 0
+      if (out.detailedPosition) b.detailedPositions = { ...b.detailedPositions, [out.detailedPosition]: 0 }
+    }
+    incoming.positions[out.position] = 75
+    if (out.detailedPosition) incoming.detailedPositions = { ...incoming.detailedPositions, [out.detailedPosition]: 75 }
     out.stamina = out.maxStamina * 0.5
     team.autoSubs = { timed: [], staminaBelow: 50, onInjury: false }
     e.step()
@@ -248,11 +252,13 @@ describe('比赛管理', () => {
     e.step()
     expect(team.subsUsed).toBe(0)
 
-    // 调整替补体力：让 bench[2] 熟练度较低但体力 100%，bench[0] 熟练度更高但体力 70%
+    // 调整替补体力：让 bench[2] 熟练度较低（仍 ≥ 70）但体力 100%，bench[0] 熟练度更高但体力 70%
     team.bench[0].positions.ST = 100
+    if (st.detailedPosition) team.bench[0].detailedPositions = { ...team.bench[0].detailedPositions, [st.detailedPosition]: 100 }
     team.bench[0].stamina = team.bench[0].maxStamina * 0.7
     for (const b of team.bench.slice(1)) b.stamina = b.maxStamina * 0.65
     team.bench[2].positions.ST = 75
+    if (st.detailedPosition) team.bench[2].detailedPositions = { ...team.bench[2].detailedPositions, [st.detailedPosition]: 75 }
     team.bench[2].stamina = team.bench[2].maxStamina * 1.0
 
     // 65 分钟（下半场）触发：CB 虽更疲惫（25%），但不在 staminaPositions 中；ST 被替换为体力最充沛的 bench[2]
@@ -328,7 +334,7 @@ describe('比赛管理', () => {
       const { engine: e } = engine()
       const team = e.getTeam('home')
       const cb = team.players.find((p) => p.position === 'CB')!
-      cb.stamina = cb.maxStamina * 0.2
+      cb.injured = true
       for (const b of team.bench) {
         b.stamina = b.maxStamina
         b.positions.CB = 0
@@ -347,10 +353,40 @@ describe('比赛管理', () => {
         lowerProfHigherCa.attrs[key] = 1800
       }
 
-      team.autoSubs = { timed: [], staminaBelow: 50, onInjury: false, preferBy: 'ca' }
+      team.autoSubs = { timed: [], staminaBelow: null, onInjury: true, preferBy: 'ca' }
       e.step()
       expect(team.subsUsed).toBe(1)
       expect(team.players.some((p) => p.id === lowerProfHigherCa.id && p.onPitch)).toBe(true)
+    }
+
+    // 体力自动换人（无论位置熟练优先/体力优先/CA优先）：默认严格限制熟练度 ≥ 70，替补席只剩后卫时绝不把后卫换上去踢前锋
+    for (const preferBy of ['proficiency', 'stamina', 'ca'] as const) {
+      const { engine: e } = engine()
+      const team = e.getTeam('home')
+      for (const p of team.players) p.stamina = p.maxStamina * 0.95
+      const st = team.players.find((p) => p.position === 'ST')!
+      st.stamina = st.maxStamina * 0.2
+      for (const b of team.bench) {
+        b.stamina = b.maxStamina
+        b.positions = { GK: 0, CB: 96, W: 55, CM: 45, ST: 38 }
+        b.detailedPositions = { GK: 0, CB: 96, LB: 60, RB: 60, LWB: 50, RWB: 50, DM: 55, CM: 45, AM: 35, LW: 38, RW: 38, CF: 38 }
+      }
+      team.autoSubs = {
+        timed: [],
+        staminaBelow: 50,
+        conditionRules: [{ targetKind: 'position', targetValue: 'ST', staminaBelow: 55, minMinute: 0, scoreState: 'any' }],
+        onInjury: false,
+        preferBy,
+      }
+      e.step()
+      expect(team.subsUsed).toBe(0)
+      expect(team.players.some((p) => p.id === st.id && p.onPitch)).toBe(true)
+
+      // 显式关闭 strictProficiency 后，允许在无人 ≥ 70 时由替补客串顶上
+      team.autoSubs = { ...team.autoSubs, strictProficiency: false }
+      e.step()
+      expect(team.subsUsed).toBe(1)
+      expect(team.players.some((p) => p.id === st.id && p.onPitch)).toBe(false)
     }
   })
 
@@ -499,11 +535,12 @@ describe('比赛管理', () => {
       const { engine: e } = engine()
       const team = e.getTeam('home')
       for (const p of team.players) p.stamina = p.maxStamina * 0.95
+      const st = team.players.find((p) => p.position === 'ST')!
       for (const b of team.bench) {
         b.stamina = b.maxStamina * 0.9
         b.positions.ST = 85
+        if (st.detailedPosition) b.detailedPositions = { ...b.detailedPositions, [st.detailedPosition]: 85 }
       }
-      const st = team.players.find((p) => p.position === 'ST')!
       st.stamina = st.maxStamina * 0.5
       team.autoSubs = {
         timed: [],

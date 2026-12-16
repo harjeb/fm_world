@@ -1041,6 +1041,8 @@ export type AutoSubPlan = {
   staminaMinMinute?: number
   /** 自动挑选替补时的排序偏好（缺省 'proficiency'）。 */
   preferBy?: AutoSubPreferBy
+  /** 体力自动换人是否严格要求替补目标位置熟练度 ≥ 70（缺省 true；关闭后无人达标时允许跨位置客串，受伤强制换人不受此限制）。 */
+  strictProficiency?: boolean
   /** 按体力 + 指定位置/槽位/球员/比分触发的智能换人规则（最多 5 条）。 */
   conditionRules?: AutoSubConditionRule[]
   onInjury: boolean
