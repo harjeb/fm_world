@@ -10,26 +10,49 @@ import {
 } from '../src/game/events/season-events.ts'
 import {
   applyPitchCardMove,
+  buildOwnedDeckFromCollection,
+  claimDailyPitchCardPacks,
   claimPitchCardBookReward,
+  COLLECTIBLE_PITCH_CARDS,
+  craftPitchCard,
   createPitchCardMatch,
   currentPitchCardTier,
-  effectiveCardCost,
   goalLineDefense,
   MASTER_GHOST_SNAPSHOTS,
+  openPitchCardPacks,
+  PITCH_CARD_DUST_CRAFT_COST,
+  PITCH_CARD_DUST_REFUND,
   PITCH_CARDS,
+  PITCH_CARDS_BY_RARITY,
+  PITCH_CARDS_DAILY_FREE_PACKS,
+  PITCH_CARDS_DECK_SIZE,
   PITCH_CARDS_DUPLICATE_FALLBACK_POINTS,
   PITCH_CARDS_REWARD_BOOKS,
+  PITCH_CARDS_STARTER_PACKS,
   PITCH_CARDS_TITLE_ID,
+  PITCH_CARDS_WIN_GOALS,
   recordPitchCardDefenseResult,
+  rollSinglePackRarity,
   runPitchCardAiTurn,
+  savePitchCardDeck,
+  STARTER_NEWBIE_DECK,
   STARTER_PITCH_CARD_DECKS,
   syncPitchCardTierRewards,
   validatePitchCardDeck,
+  zonePower,
   type PitchCardId,
 } from '../src/game/events/pitch-cards/index.ts'
 
-describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
-  it('卡组校验严格执行 24 张、普通卡限 2、王牌卡限 1 且禁止初始青训门将', () => {
+describe('S7 绿茵牌局 TCG v1 极简版 (Pitch Cards)', () => {
+  it('卡池结构为 30 张可收集卡（12 白 / 10 蓝 / 8 紫），20 张卡组校验与收藏绑定严格生效', () => {
+    expect(COLLECTIBLE_PITCH_CARDS.length).toBe(30)
+    expect(PITCH_CARDS_BY_RARITY.common.length).toBe(12)
+    expect(PITCH_CARDS_BY_RARITY.rare.length).toBe(10)
+    expect(PITCH_CARDS_BY_RARITY.epic.length).toBe(8)
+    expect(PITCH_CARDS_DECK_SIZE).toBe(20)
+    expect(PITCH_CARDS_WIN_GOALS).toBe(2)
+
+    expect(validatePitchCardDeck(STARTER_NEWBIE_DECK).ok).toBe(true)
     for (const preset of STARTER_PITCH_CARD_DECKS) {
       expect(validatePitchCardDeck(preset.cards).ok).toBe(true)
     }
@@ -38,22 +61,105 @@ describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
     }
     expect(validatePitchCardDeck(['fwd_poacher']).ok).toBe(false)
 
-    const tooManyLegend = [...STARTER_PITCH_CARD_DECKS[0].cards]
-    tooManyLegend[0] = 'fwd_tower' // blitz already has 1 fwd_tower
-    expect(validatePitchCardDeck(tooManyLegend).ok).toBe(false)
+    // 紫卡限 1 张
+    const tooManyEpic = [...STARTER_PITCH_CARD_DECKS[0].cards]
+    tooManyEpic[0] = 'fwd_tower'
+    expect(validatePitchCardDeck(tooManyEpic).ok).toBe(false)
 
-    const hasBaseGk = [...STARTER_PITCH_CARD_DECKS[0].cards]
+    // 初始青训门将不可入组
+    const hasBaseGk = [...STARTER_NEWBIE_DECK]
     hasBaseGk[0] = 'gk_base'
     expect(validatePitchCardDeck(hasBaseGk).ok).toBe(false)
 
-    const tooManyNormal = [...STARTER_PITCH_CARD_DECKS[0].cards]
-    tooManyNormal[0] = 'fwd_poacher' // already 2 copies
-    expect(validatePitchCardDeck(tooManyNormal).ok).toBe(false)
+    // 白/蓝卡限 2 张
+    const tooManyCommon = [...STARTER_NEWBIE_DECK]
+    tooManyCommon[0] = 'fwd_poacher'
+    expect(validatePitchCardDeck(tooManyCommon).ok).toBe(false)
+
+    // 未拥有紫卡时不可编入卡组
+    const game = createInitialGame()
+    const ladder = ensurePitchCards(game)
+    expect(savePitchCardDeck(ladder, { cards: STARTER_PITCH_CARD_DECKS[0].cards }).ok).toBe(false)
+    expect(savePitchCardDeck(ladder, { cards: STARTER_NEWBIE_DECK }).ok).toBe(true)
   })
 
-  it('先手 T1 2AP 且禁射，后手 T1 3AP 且自带中圈抢开币；基础指令与弃牌调息生效', () => {
+  it('1 张卡包严格满足 紫 5% / 蓝 25% / 白 70% 概率分布，支持溢出转牌尘与定向合成', () => {
+    // 10,000 次均匀抽样验证三档概率精准
+    const counts = { common: 0, rare: 0, epic: 0 }
+    for (let i = 0; i < 10_000; i++) {
+      counts[rollSinglePackRarity((i + 0.5) / 10_000)]++
+    }
+    expect(counts.epic).toBe(500)
+    expect(counts.rare).toBe(2500)
+    expect(counts.common).toBe(7000)
+
+    // 真实开包 RNG 10,000 包统计验证（随机落在合理置信区间）
+    const game = createInitialGame()
+    const ladder = ensurePitchCards(game)
+    expect(ladder.packs).toBe(PITCH_CARDS_STARTER_PACKS)
+
+    const pulledCounts = { common: 0, rare: 0, epic: 0 }
+    ladder.packs = 10_000
+    for (let batch = 0; batch < 1000; batch++) {
+      const res = openPitchCardPacks(game, ladder, 10, 1_700_000_000_000 + batch * 17)
+      expect(res.ok).toBe(true)
+      if (res.ok) {
+        expect(res.pulls.length).toBe(10)
+        for (const p of res.pulls) pulledCounts[p.rarity]++
+      }
+    }
+    expect(ladder.packs).toBe(0)
+    expect(ladder.packsOpened).toBe(10_000)
+    expect(pulledCounts.epic / 10_000).toBeGreaterThan(0.043)
+    expect(pulledCounts.epic / 10_000).toBeLessThan(0.057)
+    expect(pulledCounts.rare / 10_000).toBeGreaterThan(0.235)
+    expect(pulledCounts.rare / 10_000).toBeLessThan(0.265)
+    expect(pulledCounts.common / 10_000).toBeGreaterThan(0.685)
+    expect(pulledCounts.common / 10_000).toBeLessThan(0.715)
+    expect(ladder.dust).toBeGreaterThan(0)
+
+    // 单独验证溢出转化与牌尘定向合成紫卡
+    const game2 = createInitialGame()
+    const l2 = ensurePitchCards(game2)
+    expect(craftPitchCard(l2, 'fwd_phenom').ok).toBe(false) // 牌尘不足
+    l2.dust = PITCH_CARD_DUST_CRAFT_COST.epic
+    const crafted = craftPitchCard(l2, 'fwd_phenom')
+    expect(crafted).toEqual({ ok: true, cardId: 'fwd_phenom', dustSpent: PITCH_CARD_DUST_CRAFT_COST.epic })
+    expect(l2.collection.fwd_phenom).toBe(1)
+    expect(l2.dust).toBe(0)
+    // 紫卡已满 1 张后不可重复合成
+    l2.dust = 999
+    expect(craftPitchCard(l2, 'fwd_phenom').ok).toBe(false)
+
+    // 满收藏开包 100% 转化对应牌尘
+    for (const c of COLLECTIBLE_PITCH_CARDS) {
+      l2.collection[c.id] = c.rarity === 'epic' ? 1 : 2
+    }
+    l2.dust = 0
+    l2.packs = 5
+    const overflow = openPitchCardPacks(game2, l2, 5, 1_700_000_000_000)
+    expect(overflow.ok).toBe(true)
+    if (overflow.ok) {
+      const expectedDust = overflow.pulls.reduce((s, p) => s + PITCH_CARD_DUST_REFUND[p.rarity], 0)
+      expect(overflow.totalDust).toBe(expectedDust)
+      expect(l2.dust).toBe(expectedDust)
+      expect(overflow.pulls.every((p) => !p.isNew && p.dustGained > 0)).toBe(true)
+    }
+
+    // 每日免费 3 包按北京时间自然日去重
+    const day1 = Date.UTC(2026, 5, 10, 4, 0, 0)
+    const day1Later = Date.UTC(2026, 5, 10, 12, 0, 0)
+    const day2 = Date.UTC(2026, 5, 11, 4, 0, 0)
+    const packsBefore = l2.packs
+    expect(claimDailyPitchCardPacks(l2, day1)).toEqual({ ok: true, packsAdded: PITCH_CARDS_DAILY_FREE_PACKS })
+    expect(l2.packs).toBe(packsBefore + PITCH_CARDS_DAILY_FREE_PACKS)
+    expect(claimDailyPitchCardPacks(l2, day1Later).ok).toBe(false)
+    expect(claimDailyPitchCardPacks(l2, day2)).toEqual({ ok: true, packsAdded: PITCH_CARDS_DAILY_FREE_PACKS })
+  })
+
+  it('极简三区推进、统一战力/扑救、紫卡纯数值特效碾压与先入 2 球获胜精准生效', () => {
     const match = createPitchCardMatch({
-      matchId: 'test-t1',
+      matchId: 'test-v1-slim',
       mode: 'practice',
       seed: 12345,
       firstSide: 0,
@@ -68,95 +174,62 @@ describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
       opponentCards: STARTER_PITCH_CARD_DECKS[1].cards,
     })
 
+    // 先手 T1 2AP 且禁攻入禁区；后手 T1 3AP
     expect(match.sides[0].ap).toBe(2)
-    expect(match.sides[0].coinAvailable).toBe(false)
-    expect(match.sides[1].coinAvailable).toBe(true)
-    expect(match.ballZone).toBe(1)
-    expect(match.ballOwner).toBe(0)
-
-    // 先手 T1 即使强行放中场球员也禁止基础推进进入敌方禁区
-    match.sides[0].zones[1].push({ uid: 999, cardId: 'fwd_dribbler', stamina: 2, maxStamina: 2, yellowCard: false, enteredTurn: 1 })
-    const blockedT1 = applyPitchCardMove(match, 0, { type: 'base_advance' })
-    expect(blockedT1.ok).toBe(false)
-
-    // 弃牌调息 +1 AP 每回合限 1 次
-    const prevHand = match.sides[0].hand.length
-    expect(applyPitchCardMove(match, 0, { type: 'discard_for_ap', handIndex: 0 }).ok).toBe(true)
-    expect(match.sides[0].ap).toBe(3)
-    expect(match.sides[0].hand.length).toBe(prevHand - 1)
-    expect(applyPitchCardMove(match, 0, { type: 'discard_for_ap', handIndex: 0 }).ok).toBe(false)
-
-    // 结束先手回合 -> 后手 T1 拿到 3 AP + 可用中圈抢开币变 4 AP
+    match.sides[0].zones[1].push({ uid: 901, cardId: 'fwd_winger', stamina: 2, maxStamina: 2, enteredTurn: 1 })
+    expect(applyPitchCardMove(match, 0, { type: 'base_advance' }).ok).toBe(false)
     expect(applyPitchCardMove(match, 0, { type: 'end_turn' }).ok).toBe(true)
     expect(match.activeSide).toBe(1)
     expect(match.sides[1].ap).toBe(3)
-    expect(applyPitchCardMove(match, 1, { type: 'use_coin' }).ok).toBe(true)
-    expect(match.sides[1].ap).toBe(4)
-  })
 
-  it('独立门线协防、封堵扣体能、二点球补射、预置陷阱与条件喊话精准生效', () => {
-    const match = createPitchCardMatch({
-      matchId: 'test-mechanics',
-      mode: 'practice',
-      seed: 42,
-      firstSide: 0,
-      playerName: '主队',
-      playerDeckName: '测试',
-      playerStyle: 'balanced',
-      playerCards: STARTER_PITCH_CARD_DECKS[3].cards,
-      opponentGhostId: 'g1',
-      opponentName: '客队',
-      opponentDeckName: '测试',
-      opponentStyle: 'park_bus',
-      opponentCards: STARTER_PITCH_CARD_DECKS[1].cards,
-    })
-
-    // 跳过第 1 回合解除 T1 禁射
+    // 切到第 2 回合验证紫卡机制与 2 球获胜
     match.round = 2
     match.activeSide = 0
     match.ballOwner = 0
     match.ballZone = 2
     match.sides[0].ap = 6
-    match.sides[0].score = 0
-    match.sides[1].score = 1
+    match.sides[1].gkId = 'gk_god' // 扑救 6
+    match.sides[1].zones[2].push({ uid: 902, cardId: 'def_kaiser', stamina: 3, maxStamina: 3, enteredTurn: 1 }) // 协防 +2
 
-    // 落后时严厉斥责变 0 费
-    expect(effectiveCardCost(match.sides[0], match.sides[1], PITCH_CARDS.sh_berate)).toBe(0)
-    // 领先时保持专注减为 1 费
-    expect(effectiveCardCost(match.sides[1], match.sides[0], PITCH_CARDS.sh_focus)).toBe(1)
+    // 门线防线 = 门线战神 6 + 绿茵自由人 2 = 8
+    expect(goalLineDefense(match, match.sides[1])).toBe(8)
+    // 远射面对门线战神防线再 +1（无视协防 = 6 + 1 = 7）
+    expect(goalLineDefense(match, match.sides[1], { longshot: true, ignoreBlockers: true })).toBe(7)
 
-    // 对手门将扑救2 + 清道夫独立协防+2 = 4（而不是 def 3 + 2）
-    match.sides[1].zones[2].push({ uid: 500, cardId: 'def_sweeper', stamina: 3, maxStamina: 3, yellowCard: false, enteredTurn: 1 })
-    expect(goalLineDefense(match, match.sides[1], match.sides[0], [])).toBe(4)
-
-    // 禁区刺客射门4 vs 门线防线4 -> 精确触发二点球 + 清道夫协防掉 1 点体能
-    match.sides[0].zones[2].push({ uid: 501, cardId: 'fwd_poacher', stamina: 2, maxStamina: 2, yellowCard: false, enteredTurn: 2 })
+    // 外星人杀手（战力 7，无视全部后卫协防）：7 > 门线战神 6 -> 裸基础射门直接破门（第 1 球）！
+    match.sides[0].zones[2].push({ uid: 903, cardId: 'fwd_phenom', stamina: 3, maxStamina: 3, enteredTurn: 2 })
     expect(applyPitchCardMove(match, 0, { type: 'base_shot' }).ok).toBe(true)
-    expect(match.rebound).toBe(true)
-    expect(match.sides[1].zones[2][0].stamina).toBe(2)
-
-    // 二点球触发 0 费二点补射（4 + 2 + rebound_2(2) = 8 > 4 -> 破门！）
-    match.sides[0].hand = ['act_sub_rush']
-    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
     expect(match.sides[0].score).toBe(1)
-    expect(match.rebound).toBe(false)
+    expect(match.ended).toBe(false)
     expect(match.ballZone).toBe(1)
     expect(match.ballOwner).toBe(1)
 
-    // 造越位陷阱打断手术刀直塞并夺权
+    // 验证十号魔术师区域光环 +2 与吹风机喊话 +3 抽 1 牌
     match.ballOwner = 0
-    match.ballZone = 1
-    match.sides[0].zones[1].push({ uid: 502, cardId: 'mid_b2b', stamina: 3, maxStamina: 3, yellowCard: false, enteredTurn: 2 })
-    match.sides[1].trapId = 'trap_offside'
-    match.sides[0].hand = ['act_through']
+    match.ballZone = 2
+    match.sides[0].zones[2] = [
+      { uid: 904, cardId: 'fwd_tower', stamina: 3, maxStamina: 3, enteredTurn: 2 }, // 战力 6 + 动作射门 +3
+      { uid: 905, cardId: 'mid_maestro', stamina: 3, maxStamina: 3, enteredTurn: 2 }, // 光环 +2
+    ]
+    expect(zonePower(match, match.sides[0], 2, 'attack')).toBe(6 + 6 + 2)
+
+    match.sides[0].hand = ['sh_berate', 'act_bicycle']
+    const handDeckBefore = match.sides[0].deck.length
+    expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true) // +3 抽 1
+    expect(match.sides[0].turnPowerBonus).toBe(3)
+    expect(match.sides[0].deck.length).toBe(handDeckBefore - 1)
+
+    // 铁塔中锋(6) + 倒钩(+5) + 铁塔特效(+3) + 魔术师光环(+2) + 吹风机(+3) = 19 > 防线 8 -> 进第 2 球立刻获胜！
     expect(applyPitchCardMove(match, 0, { type: 'play_card', handIndex: 0 }).ok).toBe(true)
-    expect(match.sides[1].trapId).toBeNull()
-    expect(match.ballOwner).toBe(1)
-    expect(match.ballZone).toBe(2)
+    expect(match.sides[0].score).toBe(2)
+    expect(match.ended).toBe(true)
+    expect(match.winner).toBe(0)
+    expect(match.winReason).toBe('goals_2')
   })
 
-  it('50 场 AI 对战全部正常完赛且 JSON 序列化往返逐位一致', () => {
-    for (let i = 0; i < 50; i++) {
+  it('AI 对战全部快速完赛，且 紫卡 > 蓝卡 > 白卡 具备显著胜率梯度', () => {
+    let totalRounds = 0
+    for (let i = 0; i < 60; i++) {
       const d0 = STARTER_PITCH_CARD_DECKS[i % STARTER_PITCH_CARD_DECKS.length]
       const d1 = STARTER_PITCH_CARD_DECKS[(i + 1) % STARTER_PITCH_CARD_DECKS.length]
       const match = createPitchCardMatch({
@@ -182,10 +255,66 @@ describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
       expect(match.ended).toBe(true)
       expect(match.winner === 0 || match.winner === 1).toBe(true)
       expect(JSON.parse(JSON.stringify(match))).toEqual(match)
+      totalRounds += match.round
     }
+    expect(totalRounds / 60).toBeLessThan(9)
+
+    // 1) 紫蓝满编（闪击快攻流） vs 纯白新手卡组：80 局验证紫蓝碾压纯白
+    let epicVsWhiteWins = 0
+    for (let i = 0; i < 80; i++) {
+      const match = createPitchCardMatch({
+        matchId: `rarity-epic-white-${i}`,
+        mode: 'practice',
+        seed: 90000 + i,
+        firstSide: (i % 2) as 0 | 1,
+        playerName: '紫蓝王牌',
+        playerDeckName: STARTER_PITCH_CARD_DECKS[0].name,
+        playerStyle: STARTER_PITCH_CARD_DECKS[0].coachStyle,
+        playerCards: STARTER_PITCH_CARD_DECKS[0].cards,
+        opponentGhostId: 'white-starter',
+        opponentName: '纯白新手',
+        opponentDeckName: '青训启航卡组',
+        opponentStyle: 'balanced',
+        opponentCards: STARTER_NEWBIE_DECK,
+      })
+      let guard = 0
+      while (!match.ended && guard < 60) {
+        runPitchCardAiTurn(match, match.activeSide)
+        guard++
+      }
+      if (match.winner === 0) epicVsWhiteWins++
+    }
+    expect(epicVsWhiteWins / 80).toBeGreaterThan(0.8)
+
+    // 2) 紫蓝顶配（传控重炮流） vs 全蓝过渡（蓝卡均衡流）：80 局验证紫卡显著高于蓝卡
+    let epicVsBlueWins = 0
+    for (let i = 0; i < 80; i++) {
+      const match = createPitchCardMatch({
+        matchId: `rarity-epic-blue-${i}`,
+        mode: 'practice',
+        seed: 95000 + i,
+        firstSide: (i % 2) as 0 | 1,
+        playerName: '紫蓝顶配',
+        playerDeckName: STARTER_PITCH_CARD_DECKS[2].name,
+        playerStyle: STARTER_PITCH_CARD_DECKS[2].coachStyle,
+        playerCards: STARTER_PITCH_CARD_DECKS[2].cards,
+        opponentGhostId: 'blue-deck',
+        opponentName: '全蓝过渡',
+        opponentDeckName: STARTER_PITCH_CARD_DECKS[3].name,
+        opponentStyle: STARTER_PITCH_CARD_DECKS[3].coachStyle,
+        opponentCards: STARTER_PITCH_CARD_DECKS[3].cards,
+      })
+      let guard = 0
+      while (!match.ended && guard < 60) {
+        runPitchCardAiTurn(match, match.activeSide)
+        guard++
+      }
+      if (match.winner === 0) epicVsBlueWins++
+    }
+    expect(epicVsBlueWins / 80).toBeGreaterThan(0.75)
   })
 
-  it('S7 正式切换为绿茵牌局；练习桌零经济污染；D→S 差额发奖、彩书二选一与 300 点折算正确', () => {
+  it('S6 练习与开包零污染、跨季保留收藏与卡组、S7 段位差额发奖与彩书折算正确', () => {
     expect(featuredEventForSeason(6)).toBe('classic')
     expect(featuredEventForSeason(7)).toBe('pitch_cards')
 
@@ -194,14 +323,21 @@ describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
     const rosterSnapshot = JSON.stringify(game.roster)
     const moneyBefore = economyOf(game).balance
 
-    // S6 不允许正式天梯，但允许练习桌与保存卡组
+    // S6 禁止正式天梯，但允许领包、开包、保存收藏卡组与打练习桌
     expect(applySeasonEventAction(game, { action: 'pitch_cards_start', mode: 'ranked' }).ok).toBe(false)
+    expect(applySeasonEventAction(game, { action: 'pitch_cards_claim_daily_packs' }).ok).toBe(true)
+    const openRes = applySeasonEventAction(game, { action: 'pitch_cards_open_pack', count: 10 })
+    expect(openRes.ok).toBe(true)
+    const s6Ladder = ensurePitchCards(game)
+    expect(s6Ladder.packsOpened).toBe(10)
+
+    const bestOwned = buildOwnedDeckFromCollection(s6Ladder.collection)
     expect(
       applySeasonEventAction(game, {
         action: 'pitch_cards_save_deck',
-        deckName: '自定义铁桶',
-        coachStyle: 'park_bus',
-        cards: STARTER_PITCH_CARD_DECKS[1].cards,
+        deckName: '我的集卡队',
+        coachStyle: 'high_press',
+        cards: bestOwned,
       }).ok,
     ).toBe(true)
     expect(applySeasonEventAction(game, { action: 'pitch_cards_start', mode: 'practice' }).ok).toBe(true)
@@ -209,48 +345,51 @@ describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
     expect(economyOf(game).balance).toBe(moneyBefore)
     expect(JSON.stringify(game.roster)).toBe(rosterSnapshot)
 
-    // 切到 S7：验证 D -> S 差额补发、永久称号解锁与彩书二选一/折算
+    // 切到 S7：验证收藏、牌尘、卡包与自定义卡组跨季完整保留
+    const savedPacks = s6Ladder.packs
+    const savedDust = s6Ladder.dust
     game.season.index = 7
     const ladder = ensurePitchCards(game)
-    // 自定义卡组跨季保留
-    expect(ladder.deckName).toBe('自定义铁桶')
+    expect(ladder.deckName).toBe('我的集卡队')
+    expect(ladder.packs).toBe(savedPacks)
+    expect(ladder.dust).toBe(savedDust)
 
     const startMoney = economyOf(game).balance
     ensureShop(game)
     const startPts = game.shop!.points
 
-    // 达标 D（3 场）
+    // 达标 D（3 场）：20 万金币 + 50 点券 + 晋级赠 3 卡包
     ladder.rankedGames = 3
     const pD = syncPitchCardTierRewards(game, ladder)
     expect(currentPitchCardTier(ladder)).toBe('D')
-    expect(pD).toEqual({ coinsAwarded: 200_000, shopPointsAwarded: 50 })
+    expect(pD).toEqual({ coinsAwarded: 200_000, shopPointsAwarded: 50, packsAwarded: 3 })
 
-    // 直接跃升到 S（1650 分），只补发差额 +100万 金币与 +100 点券，并解锁永久称号
+    // 跃升到 S（1650 分）：补发差额 +100万 金币、+100 点券、+35 卡包（5+8+10+12），解锁永久称号
     ladder.peakMmr = 1660
     const pS = syncPitchCardTierRewards(game, ladder)
-    expect(pS).toEqual({ coinsAwarded: 1_000_000, shopPointsAwarded: 100 })
+    expect(pS).toEqual({ coinsAwarded: 1_000_000, shopPointsAwarded: 100, packsAwarded: 35 })
     expect(economyOf(game).balance).toBe(startMoney + 1_200_000)
     expect(game.shop!.points).toBe(startPts + 150)
+    expect(ladder.packs).toBe(savedPacks + 38)
     expect(game.cosmetics?.unlockedTitles).toContain(PITCH_CARDS_TITLE_ID)
 
     // 重复同步不重复发奖
-    expect(syncPitchCardTierRewards(game, ladder)).toEqual({ coinsAwarded: 0, shopPointsAwarded: 0 })
+    expect(syncPitchCardTierRewards(game, ladder)).toEqual({ coinsAwarded: 0, shopPointsAwarded: 0, packsAwarded: 0 })
 
-    // 防守战报记录绝不扣除 MMR
+    // 防守战报绝不扣分
     const mmrBeforeDef = ladder.mmr
-    recordPitchCardDefenseResult(ladder, '挑战者A', false, '3:1')
-    recordPitchCardDefenseResult(ladder, '挑战者B', true, '1:3')
+    recordPitchCardDefenseResult(ladder, '挑战者A', false, '2:1')
+    recordPitchCardDefenseResult(ladder, '挑战者B', true, '0:2')
     expect(ladder.mmr).toBe(mmrBeforeDef)
     expect(ladder.defenseReport.wins).toBe(1)
     expect(ladder.defenseReport.losses).toBe(1)
 
-    // 彩书二选一领取
+    // 彩书二选一与全拥有折算 300 点券
     const claimRes = claimPitchCardBookReward(game, ladder, PITCH_CARDS_REWARD_BOOKS[0])
     expect(claimRes.ok).toBe(true)
     expect(hasLegendBook(game, PITCH_CARDS_REWARD_BOOKS[0], 'rainbow')).toBe(true)
     expect(claimPitchCardBookReward(game, ladder, PITCH_CARDS_REWARD_BOOKS[1]).ok).toBe(false)
 
-    // 两本彩书全拥有时自动折算 300 商店点券
     const game2 = createInitialGame()
     game2.season.index = 7
     const l2 = ensurePitchCards(game2)
@@ -263,7 +402,6 @@ describe('S7 绿茵牌局 TCG (Pitch Cards)', () => {
     expect(fallback).toEqual({ ok: true, fallbackPoints: PITCH_CARDS_DUPLICATE_FALLBACK_POINTS })
     expect(game2.shop!.points).toBe(pts2Before + PITCH_CARDS_DUPLICATE_FALLBACK_POINTS)
 
-    // 主线阵容全程零污染
     expect(JSON.stringify(game.roster)).toBe(rosterSnapshot)
     void (['gk_base'] as PitchCardId[])
   })

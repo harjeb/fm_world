@@ -1,332 +1,305 @@
 import { PITCH_CARDS } from './cards.ts'
 import {
   applyPitchCardMove,
+  computeShotPower,
   effectiveCardCost,
+  enemyGoalZone,
   goalLineDefense,
   isT1NoShot,
   nextZoneTowardGoal,
-  oppBackZone,
   ownBackZone,
   pickBestShooter,
-  PITCH_CARDS_HAND_CAP,
   PITCH_CARDS_MAX_BOARD_PLAYERS,
   PITCH_CARDS_MAX_ZONE_PLAYERS,
   totalBoardOutfield,
-  zoneAtkPower,
-  zoneDefPower,
+  zonePower,
 } from './engine.ts'
-import type { PitchCardMatchState, PitchCardMove, PitchCardSide, PitchCardSideState, PitchCardZone } from './types.ts'
+import type { PitchCardId, PitchCardMatchState, PitchCardSide, PitchCardZone } from './types.ts'
 
-function findSubVictim(
-  ps: PitchCardSideState,
-  targetZone: PitchCardZone,
-  newCardId: string,
-): { subVictimZone: PitchCardZone; subVictimUid: number } | null {
-  const zoneFull = ps.zones[targetZone].length >= PITCH_CARDS_MAX_ZONE_PLAYERS
-  const boardFull = totalBoardOutfield(ps) >= PITCH_CARDS_MAX_BOARD_PLAYERS
-  if (!zoneFull && !boardFull) return null
-
-  const searchZones: PitchCardZone[] = zoneFull ? [targetZone] : [0, 1, 2]
-  let bestZ: PitchCardZone | null = null
-  let bestUid = -1
-  let lowest = 999
-  let victimCardId = ''
-  let victimFullStamina = false
-
-  for (const z of searchZones) {
-    for (const bp of ps.zones[z]) {
-      const def = PITCH_CARDS[bp.cardId]
-      const score = bp.stamina * 10 + def.cost
-      if (score < lowest) {
-        lowest = score
-        bestZ = z
-        bestUid = bp.uid
-        victimCardId = bp.cardId
-        victimFullStamina = bp.stamina >= bp.maxStamina
-      }
-    }
-  }
-  if (bestZ === null || bestUid === -1) return null
-  if (victimCardId === newCardId && victimFullStamina) return null
-  return { subVictimZone: bestZ, subVictimUid: bestUid }
+function findCardIndex(hand: readonly PitchCardId[], id: PitchCardId): number {
+  return hand.indexOf(id)
 }
 
-function chooseShoutMove(
+function findBestOutfieldToDeploy(
   match: PitchCardMatchState,
-  ps: PitchCardSideState,
-  opp: PitchCardSideState,
-  want: 'attack' | 'defense' | 'draw',
-): PitchCardMove | null {
-  const obZ = oppBackZone(ps.side)
-  for (let i = 0; i < ps.hand.length; i++) {
-    const c = PITCH_CARDS[ps.hand[i]]
-    if (c.type !== 'shout') continue
-    const cost = effectiveCardCost(ps, opp, c)
-    if (cost > ps.ap) continue
-    if (c.id === 'sh_encourage' && ps.score <= opp.score && (want === 'attack' || want === 'draw')) {
-      return { type: 'play_card', handIndex: i }
-    }
-    if (c.id === 'sh_berate' && ps.score < opp.score && want === 'attack' && ps.zones[obZ].length > 0) {
-      return { type: 'play_card', handIndex: i }
-    }
-    if (c.id === 'sh_fireup' && want === 'attack' && (ps.coachStyle === 'high_press' || ps.score <= opp.score)) {
-      return { type: 'play_card', handIndex: i }
-    }
-    if (c.id === 'sh_nopressure' && want === 'attack' && ps.hand.some((id) => PITCH_CARDS[id].type === 'action' && PITCH_CARDS[id].cost >= 2)) {
-      return { type: 'play_card', handIndex: i }
-    }
-    if (c.id === 'sh_focus' && want === 'defense' && ps.score >= opp.score) {
-      return { type: 'play_card', handIndex: i }
-    }
-    if (c.id === 'sh_calm' && (want === 'draw' || want === 'defense')) {
-      const need =
-        ps.hand.length <= 3 ||
-        ps.zones.some((zl) => zl.some((bp) => bp.stamina < bp.maxStamina || bp.yellowCard))
-      if (need) return { type: 'play_card', handIndex: i }
-    }
-  }
-  return null
-}
-
-/** 为指定阵营计算下一步最佳确定性动作；返回 null 表示可以结束回合。 */
-export function chooseNextPitchCardAiMove(match: PitchCardMatchState, side: PitchCardSide): PitchCardMove | null {
-  if (match.ended || match.activeSide !== side) return null
+  side: PitchCardSide,
+  targetZone: PitchCardZone,
+  preferPos?: 'DEF' | 'MID' | 'FWD',
+): number {
   const ps = match.sides[side]
-  const opp = match.sides[side === 0 ? 1 : 0]
-  const myBack = ownBackZone(side)
-  const theirBack = oppBackZone(side)
-
-  if (ps.coinAvailable && (match.ballOwner === side || match.round >= 2)) {
-    return { type: 'use_coin' }
-  }
-
-  if (!ps.usedDiscardAp && (ps.ap === 0 || ps.hand.length >= PITCH_CARDS_HAND_CAP)) {
-    const junk = ps.hand.findIndex((id) => {
-      const c = PITCH_CARDS[id]
-      return (
-        (id === 'sh_focus' && ps.score < opp.score) ||
-        (id === 'sh_berate' && ps.score >= opp.score) ||
-        (c.type === 'trap' && ps.trapId !== null) ||
-        (id === 'act_sub_rush' && !match.rebound)
-      )
-    })
-    const drop = junk !== -1 ? junk : ps.hand.length >= PITCH_CARDS_HAND_CAP ? ps.hand.length - 1 : -1
-    if (drop !== -1) return { type: 'discard_for_ap', handIndex: drop }
-  }
-
-  if (ps.ap <= 0 && !ps.hand.some((id) => effectiveCardCost(ps, opp, PITCH_CARDS[id]) === 0)) {
-    return null
-  }
-
-  // 升级门将
-  const gkIdx = ps.hand.findIndex((id) => {
-    const c = PITCH_CARDS[id]
-    return (
-      c.pos === 'GK' &&
-      (c.save ?? 0) > (PITCH_CARDS[ps.gkId].save ?? 0) &&
-      c.cost <= ps.ap &&
-      (match.ballOwner !== side || ps.coachStyle === 'park_bus')
-    )
-  })
-  if (gkIdx !== -1) return { type: 'play_card', handIndex: gkIdx }
-
-  if (match.ballOwner === side) {
-    const inOppBack = match.ballZone === theirBack
-    const inMid = match.ballZone === 1
-
-    if (inOppBack && ps.zones[theirBack].length === 0) {
-      const pIdx = ps.hand.findIndex((id) => {
-        const c = PITCH_CARDS[id]
-        return c.type === 'player' && c.pos !== 'GK' && c.cost <= ps.ap
-      })
-      if (pIdx !== -1) {
-        const sub = findSubVictim(ps, theirBack, ps.hand[pIdx])
-        if (totalBoardOutfield(ps) < PITCH_CARDS_MAX_BOARD_PLAYERS || sub) {
-          return { type: 'play_card', handIndex: pIdx, zone: theirBack, ...(sub ?? {}) }
-        }
-      }
-    }
-
-    if (inOppBack && ps.zones[theirBack].length > 0 && !isT1NoShot(match, side)) {
-      const rbIdx = ps.hand.findIndex((id) => id === 'act_rainbow' && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap)
-      if (rbIdx !== -1 && opp.zones[theirBack].length > 0 && ps.strippedUid === null) {
-        return { type: 'play_card', handIndex: rbIdx }
-      }
-
-      const shotIdx = ps.hand.findIndex(
-        (id) =>
-          (id === 'act_cross' || id === 'act_lowshot' || (id === 'act_sub_rush' && match.rebound)) &&
-          effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap,
-      )
-      if (shotIdx !== -1) {
-        const sh = chooseShoutMove(match, ps, opp, 'attack')
-        if (sh) return sh
-        return { type: 'play_card', handIndex: shotIdx }
-      }
-
-      if (!ps.usedBaseShot && ps.ap >= 1) {
-        const shooter = pickBestShooter(ps, theirBack, [])!
-        const sDef = PITCH_CARDS[shooter.cardId]
-        const estP =
-          (sDef.shoot ?? 1) +
-          ps.turnShotBonus +
-          ps.singleShotBonus +
-          (match.rebound && sDef.tags?.includes('rebound_2') ? 2 : 0)
-        const estD = goalLineDefense(match, opp, ps, [])
-        if (estP >= estD - 1 || opp.zones[theirBack].length === 0) {
-          const sh = chooseShoutMove(match, ps, opp, 'attack')
-          if (sh && ps.ap - effectiveCardCost(ps, opp, PITCH_CARDS[ps.hand[(sh as { handIndex: number }).handIndex]]) >= 1) {
-            return sh
-          }
-          return { type: 'base_shot' }
-        }
-      }
-    }
-
-    if (inMid && ps.zones[1].length > 0 && !isT1NoShot(match, side)) {
-      const lIdx = ps.hand.findIndex((id) => id === 'act_longshot' && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap)
-      if (lIdx !== -1) {
-        const sh = chooseShoutMove(match, ps, opp, 'attack')
-        if (sh && ps.ap - effectiveCardCost(ps, opp, PITCH_CARDS[ps.hand[(sh as { handIndex: number }).handIndex]]) >= effectiveCardCost(ps, opp, PITCH_CARDS[ps.hand[lIdx]])) {
-          return sh
-        }
-        return { type: 'play_card', handIndex: lIdx }
-      }
-    }
-
-    if (!inOppBack) {
-      if (ps.zones[match.ballZone].length === 0) {
-        const pIdx = ps.hand.findIndex((id) => {
-          const c = PITCH_CARDS[id]
-          return c.type === 'player' && c.pos !== 'GK' && c.cost <= ps.ap
-        })
-        if (pIdx !== -1) {
-          const sub = findSubVictim(ps, match.ballZone, ps.hand[pIdx])
-          if (totalBoardOutfield(ps) < PITCH_CARDS_MAX_BOARD_PLAYERS || sub) {
-            return { type: 'play_card', handIndex: pIdx, zone: match.ballZone, ...(sub ?? {}) }
-          }
-        }
-      }
-
-      if (match.ballZone === myBack && ps.zones[myBack].length > 0) {
-        const clIdx = ps.hand.findIndex((id) => id === 'act_counter_long' && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap)
-        if (clIdx !== -1) return { type: 'play_card', handIndex: clIdx }
-      }
-
-      if (inMid && ps.zones[1].length > 0 && !isT1NoShot(match, side)) {
-        const thIdx = ps.hand.findIndex((id) => id === 'act_through' && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap)
-        if (thIdx !== -1) return { type: 'play_card', handIndex: thIdx }
-      }
-
-      if (
-        ps.zones[match.ballZone].length > 0 &&
-        !(isT1NoShot(match, side) && nextZoneTowardGoal(side, match.ballZone) === theirBack)
-      ) {
-        const advIdx = ps.hand.findIndex(
-          (id) => (id === 'act_onetwo' || id === 'act_rainbow') && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap,
-        )
-        if (advIdx !== -1) {
-          const cId = ps.hand[advIdx]
-          const strippedBonus =
-            cId === 'act_rainbow' && opp.zones[match.ballZone].length > 0
-              ? Math.max(...opp.zones[match.ballZone].map((b) => PITCH_CARDS[b.cardId].def ?? 0))
-              : 0
-          if (zoneAtkPower(match, ps, match.ballZone) + 2 > zoneDefPower(match, opp, match.ballZone, ps) - strippedBonus) {
-            return { type: 'play_card', handIndex: advIdx }
-          }
-        }
-        if (!ps.usedBaseAdv && ps.ap >= 1) {
-          const curAtk = zoneAtkPower(match, ps, match.ballZone)
-          const curDef = zoneDefPower(match, opp, match.ballZone, ps)
-          if (curAtk <= curDef) {
-            const sh = chooseShoutMove(match, ps, opp, 'attack')
-            if (sh) return sh
-          } else {
-            return { type: 'base_advance' }
-          }
-        }
-      }
-    }
-  } else {
-    // 无球方：先试抢断
-    const stIdx = ps.hand.findIndex(
-      (id) => (id === 'act_tackle' || id === 'act_press_steal') && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap,
-    )
-    if (stIdx !== -1 && ps.zones[match.ballZone].length > 0) {
-      const cId = ps.hand[stIdx]
-      const bonus =
-        (cId === 'act_press_steal' ? 5 : 3) +
-        (ps.zones[match.ballZone].some((b) => PITCH_CARDS[b.cardId].tags?.includes('steal_1')) ? 1 : 0)
-      if (zoneDefPower(match, ps, match.ballZone, opp) + bonus > zoneAtkPower(match, opp, match.ballZone)) {
-        return { type: 'play_card', handIndex: stIdx }
-      }
-    }
-
-    if (!ps.usedBaseSteal && ps.ap >= 1 && ps.zones[match.ballZone].length > 0) {
-      const bonus = ps.zones[match.ballZone].some((b) => PITCH_CARDS[b.cardId].tags?.includes('steal_1')) ? 1 : 0
-      if (zoneDefPower(match, ps, match.ballZone, opp) + bonus > zoneAtkPower(match, opp, match.ballZone)) {
-        return { type: 'base_steal' }
-      }
-    }
-
-    const defIdx = ps.hand.findIndex((id) => {
-      const c = PITCH_CARDS[id]
-      return c.type === 'player' && c.pos === 'DEF' && c.cost <= ps.ap
-    })
-    if (defIdx !== -1) {
-      const canEmpty = ps.zones[myBack].length < PITCH_CARDS_MAX_ZONE_PLAYERS && totalBoardOutfield(ps) < PITCH_CARDS_MAX_BOARD_PLAYERS
-      const sub = !canEmpty && ps.zones[myBack].some((b) => b.stamina === 1) ? findSubVictim(ps, myBack, ps.hand[defIdx]) : null
-      if (canEmpty || sub) {
-        return { type: 'play_card', handIndex: defIdx, zone: myBack, ...(sub ?? {}) }
-      }
-    }
-
-    if (!ps.trapId) {
-      const trIdx = ps.hand.findIndex((id) => PITCH_CARDS[id].type === 'trap' && PITCH_CARDS[id].cost <= ps.ap)
-      if (trIdx !== -1) return { type: 'play_card', handIndex: trIdx }
-    }
-
-    if (match.ballZone === myBack || ps.coachStyle === 'park_bus') {
-      const sh = chooseShoutMove(match, ps, opp, 'defense')
-      if (sh) return sh
-    }
-  }
-
-  // 通用收尾：轮换 / 过牌喊话 / 部署外场球员
-  const rotIdx = ps.hand.findIndex((id) => id === 'act_rotate' && effectiveCardCost(ps, opp, PITCH_CARDS[id]) <= ps.ap)
-  if (rotIdx !== -1 && (ps.deck.length >= 2 || ps.discard.length >= 2)) {
-    return { type: 'play_card', handIndex: rotIdx }
-  }
-
-  const drawShout = chooseShoutMove(match, ps, opp, 'draw')
-  if (drawShout) return drawShout
-
+  let bestIdx = -1
+  let bestScore = -999
   for (let i = 0; i < ps.hand.length; i++) {
     const c = PITCH_CARDS[ps.hand[i]]
-    if (c.type !== 'player' || c.pos === 'GK' || c.cost > ps.ap) continue
-    const prefs: PitchCardZone[] =
-      c.pos === 'FWD' ? [theirBack, 1, myBack] : c.pos === 'MID' ? [1, theirBack, myBack] : [myBack, 1, theirBack]
-    for (const z of prefs) {
-      const canEmpty = ps.zones[z].length < PITCH_CARDS_MAX_ZONE_PLAYERS && totalBoardOutfield(ps) < PITCH_CARDS_MAX_BOARD_PLAYERS
-      const sub = !canEmpty && ps.zones[z].some((b) => b.stamina === 1) ? findSubVictim(ps, z, c.id) : null
-      if (canEmpty || sub) {
-        return { type: 'play_card', handIndex: i, zone: z, ...(sub ?? {}) }
+    if (c.type !== 'player' || c.pos === 'GK') continue
+    if (effectiveCardCost(c) > ps.ap) continue
+    let score = (c.power ?? 0) * 3 + (c.stamina ?? 2)
+    if (c.tags?.includes('enter_draw')) score += 4
+    if (c.tags?.includes('zone_aura_1')) score += 3
+    if (targetZone === ownBackZone(side) && c.pos === 'DEF') {
+      score += c.tags?.includes('guard_2') ? 6 : 4
+    }
+    if (targetZone === enemyGoalZone(side) && c.pos === 'FWD') score += 4
+    if (preferPos && c.pos === preferPos) score += 3
+    if (score > bestScore) {
+      bestScore = score
+      bestIdx = i
+    }
+  }
+  return bestIdx
+}
+
+function tryDeployToZone(
+  match: PitchCardMatchState,
+  side: PitchCardSide,
+  handIndex: number,
+  zone: PitchCardZone,
+): boolean {
+  const ps = match.sides[side]
+  if (handIndex < 0 || handIndex >= ps.hand.length) return false
+  const card = PITCH_CARDS[ps.hand[handIndex]]
+  if (card.type !== 'player' || card.pos === 'GK') return false
+
+  const zoneFull = ps.zones[zone].length >= PITCH_CARDS_MAX_ZONE_PLAYERS
+  const boardFull = totalBoardOutfield(ps) >= PITCH_CARDS_MAX_BOARD_PLAYERS
+  if (!zoneFull && !boardFull) {
+    return applyPitchCardMove(match, side, { type: 'play_card', handIndex, zone }).ok
+  }
+
+  // 只换下残血或战力更低的旧球员，避免空转浪费牌
+  const searchZones: PitchCardZone[] = zoneFull ? [zone] : [0, 1, 2]
+  let victim: { z: PitchCardZone; uid: number; score: number } | null = null
+  for (const sz of searchZones) {
+    for (const bp of ps.zones[sz]) {
+      const def = PITCH_CARDS[bp.cardId]
+      const val = (def.power ?? 0) * 2 + bp.stamina * 3
+      if (!victim || val < victim.score) {
+        victim = { z: sz, uid: bp.uid, score: val }
       }
     }
   }
-
-  return null
+  const incomingVal = (card.power ?? 0) * 2 + (card.stamina ?? 2) * 3
+  if (!victim || incomingVal <= victim.score) return false
+  return applyPitchCardMove(match, side, {
+    type: 'play_card',
+    handIndex,
+    zone,
+    subVictimZone: victim.z,
+    subVictimUid: victim.uid,
+  }).ok
 }
 
-/** 连续执行完整的一个 AI 回合直至主动结束回合或终场（最多 16 步防死循环）。 */
-export function runPitchCardAiTurn(match: PitchCardMatchState, side: PitchCardSide = 1): void {
-  for (let step = 0; step < 16; step++) {
-    if (match.ended || match.activeSide !== side) return
-    const move = chooseNextPitchCardAiMove(match, side)
-    if (!move) break
-    const res = applyPitchCardMove(match, side, move)
-    if (!res.ok) break
+export function runPitchCardAiTurn(match: PitchCardMatchState, side: PitchCardSide): void {
+  let guard = 0
+  while (!match.ended && match.activeSide === side && guard < 18) {
+    guard++
+    const ps = match.sides[side]
+    const opp = match.sides[side === 0 ? 1 : 0]
+    const gZone = enemyGoalZone(side)
+    const bZone = ownBackZone(side)
+    let acted = false
+
+    // 1. 升级更强门将（白3 → 蓝4 → 紫6）
+    const curGk = PITCH_CARDS[ps.gkId]
+    const betterGkIdx = ps.hand.findIndex((id) => {
+      const c = PITCH_CARDS[id]
+      if (c.type !== 'player' || c.pos !== 'GK') return false
+      if (effectiveCardCost(c) > ps.ap) return false
+      return (c.save ?? 0) > (curGk.save ?? 0)
+    })
+    if (betterGkIdx !== -1 && (ps.coachStyle === 'park_bus' || match.ballOwner !== side || ps.ap >= 4)) {
+      if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: betterGkIdx }).ok) continue
+    }
+
+    // 2. 体力恢复喊话（场上有受伤球员时优先过牌回体）
+    const injured = [0, 1, 2].some((z) => ps.zones[z as PitchCardZone].some((p) => p.stamina < p.maxStamina))
+    if (injured) {
+      const restIdx = findCardIndex(ps.hand, 'sh_rest')
+      if (restIdx !== -1 && effectiveCardCost(PITCH_CARDS.sh_rest) <= ps.ap) {
+        if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: restIdx }).ok) continue
+      }
+    }
+
+    // 3. 我方持球：优先斩杀射门 -> 喊话补伤害 -> 推进
+    if (match.ballOwner === side) {
+      // 3a. 紫卡《吹风机逆转》或《场边鼓励》：1 费白嫖全队加成 + 抽牌，有球且准备进攻直接打
+      for (const shId of ['sh_berate', 'sh_encourage'] as const) {
+        const sIdx = findCardIndex(ps.hand, shId)
+        if (sIdx !== -1 && effectiveCardCost(PITCH_CARDS[shId]) <= ps.ap && !isT1NoShot(match, side)) {
+          if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: sIdx }).ok) {
+            acted = true
+            break
+          }
+        }
+      }
+      if (acted) continue
+
+      // 3b. 球在敌方后场：若无射手先空降前锋，然后射门！
+      if (match.ballZone === gZone && !isT1NoShot(match, side)) {
+        if (ps.zones[gZone].length === 0) {
+          const fwdIdx = findBestOutfieldToDeploy(match, side, gZone, 'FWD')
+          if (fwdIdx !== -1 && tryDeployToZone(match, side, fwdIdx, gZone)) continue
+        }
+
+        if (ps.zones[gZone].length > 0) {
+          // 若蓝卡点燃斗志能帮当前最佳射门刚好破门，先喊话
+          const fireIdx = findCardIndex(ps.hand, 'sh_fireup')
+          if (fireIdx !== -1 && ps.ap >= effectiveCardCost(PITCH_CARDS.sh_fireup) + 1) {
+            const sh = pickBestShooter(ps, gZone, 0)!
+            const ignoreB = Boolean(PITCH_CARDS[sh.cardId].tags?.includes('ignore_blockers'))
+            const curDef = goalLineDefense(match, opp, { ignoreBlockers: ignoreB })
+            const basePwr = computeShotPower(ps, gZone, sh, 0)
+            if (basePwr <= curDef && basePwr + 2 > curDef) {
+              if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: fireIdx }).ok) continue
+            }
+          }
+
+          // 依次尝试：紫卡倒钩 -> 蓝卡传中 -> 白卡贴地斩 -> 基础射门
+          const shotActions: { id: PitchCardId; bonus: number }[] = [
+            { id: 'act_bicycle', bonus: 5 },
+            { id: 'act_cross', bonus: 3 },
+            { id: 'act_lowshot', bonus: 2 },
+          ]
+          for (const sa of shotActions) {
+            const idx = findCardIndex(ps.hand, sa.id)
+            if (idx === -1 || effectiveCardCost(PITCH_CARDS[sa.id]) > ps.ap) continue
+            const sh = pickBestShooter(ps, gZone, sa.bonus)!
+            const ignoreB = Boolean(PITCH_CARDS[sh.cardId].tags?.includes('ignore_blockers'))
+            const pwr = computeShotPower(ps, gZone, sh, sa.bonus)
+            const gDef = goalLineDefense(match, opp, { ignoreBlockers: ignoreB })
+            if (pwr > gDef) {
+              if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: idx }).ok) {
+                acted = true
+                break
+              }
+            }
+          }
+          if (acted) continue
+
+          if (!ps.usedBaseShot && ps.ap >= 1) {
+            const sh = pickBestShooter(ps, gZone, 0)!
+            const ignoreB = Boolean(PITCH_CARDS[sh.cardId].tags?.includes('ignore_blockers'))
+            const pwr = computeShotPower(ps, gZone, sh, 0)
+            const gDef = goalLineDefense(match, opp, { ignoreBlockers: ignoreB })
+            if (pwr > gDef) {
+              if (applyPitchCardMove(match, side, { type: 'base_shot' }).ok) continue
+            }
+          }
+        }
+      }
+
+      // 3c. 球在中场：30 米超级重炮直接轰门！
+      if (match.ballZone === 1 && !isT1NoShot(match, side)) {
+        const lsIdx = findCardIndex(ps.hand, 'act_longshot')
+        if (lsIdx !== -1 && effectiveCardCost(PITCH_CARDS.act_longshot) <= ps.ap) {
+          if (ps.zones[1].length === 0) {
+            const mIdx = findBestOutfieldToDeploy(match, side, 1, 'MID')
+            if (mIdx !== -1 && ps.ap >= effectiveCardCost(PITCH_CARDS[ps.hand[mIdx]]) + 2) {
+              if (tryDeployToZone(match, side, mIdx, 1)) continue
+            }
+          }
+          if (ps.zones[1].length > 0) {
+            const sh = pickBestShooter(ps, 1, 5, { longshot: true })!
+            const pwr = computeShotPower(ps, 1, sh, 5, { longshot: true })
+            const gDef = goalLineDefense(match, opp, { longshot: true, ignoreBlockers: true })
+            if (pwr > gDef) {
+              if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: lsIdx }).ok) continue
+            }
+          }
+        }
+      }
+
+      // 3d. 穿透传球（手术刀直塞 / 防反长传）直接送入敌方禁区
+      if (!isT1NoShot(match, side)) {
+        if (match.ballZone === 1) {
+          const thrIdx = findCardIndex(ps.hand, 'act_through')
+          if (thrIdx !== -1 && effectiveCardCost(PITCH_CARDS.act_through) <= ps.ap && ps.zones[1].length > 0) {
+            if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: thrIdx }).ok) continue
+          }
+        }
+        if (match.ballZone === bZone) {
+          const clIdx = findCardIndex(ps.hand, 'act_counter_long')
+          if (clIdx !== -1 && effectiveCardCost(PITCH_CARDS.act_counter_long) <= ps.ap && ps.zones[bZone].length > 0) {
+            if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: clIdx }).ok) continue
+          }
+        }
+      }
+
+      // 3e. 常规推进（基础推进 / 二过一 / 先补人再推）
+      if (match.ballZone !== gZone && !(isT1NoShot(match, side) && nextZoneTowardGoal(side, match.ballZone) === gZone)) {
+        if (ps.zones[match.ballZone].length === 0) {
+          const depIdx = findBestOutfieldToDeploy(match, side, match.ballZone)
+          if (depIdx !== -1 && tryDeployToZone(match, side, depIdx, match.ballZone)) continue
+        }
+        if (ps.zones[match.ballZone].length > 0) {
+          const myAtk = zonePower(match, ps, match.ballZone, 'attack')
+          const oppDef = zonePower(match, opp, match.ballZone, 'defend')
+          if (myAtk > oppDef && !ps.usedBaseAdv && ps.ap >= 1) {
+            if (applyPitchCardMove(match, side, { type: 'base_advance' }).ok) continue
+          }
+          const otIdx = findCardIndex(ps.hand, 'act_onetwo')
+          if (otIdx !== -1 && effectiveCardCost(PITCH_CARDS.act_onetwo) <= ps.ap && myAtk + 2 > oppDef) {
+            if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: otIdx }).ok) continue
+          }
+          if (myAtk <= oppDef && ps.zones[match.ballZone].length < PITCH_CARDS_MAX_ZONE_PLAYERS) {
+            const addIdx = findBestOutfieldToDeploy(match, side, match.ballZone)
+            if (addIdx !== -1 && tryDeployToZone(match, side, addIdx, match.ballZone)) continue
+          }
+        }
+      }
+    } else {
+      // 4. 无球防守：先看能否抢断夺权
+      if (ps.zones[match.ballZone].length === 0) {
+        const depIdx = findBestOutfieldToDeploy(match, side, match.ballZone, match.ballZone === bZone ? 'DEF' : 'MID')
+        if (depIdx !== -1 && tryDeployToZone(match, side, depIdx, match.ballZone)) continue
+      }
+      if (ps.zones[match.ballZone].length > 0) {
+        const mySteal = zonePower(match, ps, match.ballZone, 'steal')
+        const oppHold = zonePower(match, opp, match.ballZone, 'defend')
+        if (mySteal > oppHold && !ps.usedBaseSteal && ps.ap >= 1) {
+          if (applyPitchCardMove(match, side, { type: 'base_steal' }).ok) continue
+        }
+        const tkIdx = findCardIndex(ps.hand, 'act_tackle')
+        if (tkIdx !== -1 && effectiveCardCost(PITCH_CARDS.act_tackle) <= ps.ap && mySteal + 2 > oppHold) {
+          if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: tkIdx }).ok) continue
+        }
+      }
+    }
+
+    // 5. 剩余 AP 按教练流派部署球员站场
+    const preferredZones: PitchCardZone[] =
+      ps.coachStyle === 'park_bus'
+        ? [bZone, 1, gZone]
+        : ps.coachStyle === 'high_press'
+          ? [gZone, 1, bZone]
+          : [1, bZone, gZone]
+
+    for (const tz of preferredZones) {
+      if (ps.zones[tz].length >= PITCH_CARDS_MAX_ZONE_PLAYERS) continue
+      const preferPos = tz === bZone ? 'DEF' : tz === gZone ? 'FWD' : 'MID'
+      const pIdx = findBestOutfieldToDeploy(match, side, tz, preferPos)
+      if (pIdx !== -1 && tryDeployToZone(match, side, pIdx, tz)) {
+        acted = true
+        break
+      }
+    }
+    if (acted) continue
+
+    // 若还有闲置 1 AP 且手上有补水/鼓励，顺手过牌
+    for (const shId of ['sh_encourage', 'sh_rest'] as const) {
+      const sIdx = findCardIndex(ps.hand, shId)
+      if (sIdx !== -1 && effectiveCardCost(PITCH_CARDS[shId]) <= ps.ap) {
+        if (applyPitchCardMove(match, side, { type: 'play_card', handIndex: sIdx }).ok) {
+          acted = true
+          break
+        }
+      }
+    }
+    if (acted) continue
+
+    break
   }
+
   if (!match.ended && match.activeSide === side) {
     applyPitchCardMove(match, side, { type: 'end_turn' })
   }

@@ -2,65 +2,61 @@ import type { SkillBookId } from '../../types.ts'
 
 export type PitchCardZone = 0 | 1 | 2 // 0 = 玩家(P0)后场, 1 = 中场, 2 = 对手(P1)后场
 export type PitchCardSide = 0 | 1 // 0 = 玩家, 1 = 异步幽灵对手
-export type PitchCardType = 'player' | 'action' | 'trap' | 'shout'
+export type PitchCardType = 'player' | 'action' | 'shout'
 export type PitchCardPos = 'GK' | 'DEF' | 'MID' | 'FWD'
+export type PitchCardRarity = 'common' | 'rare' | 'epic' // 白 / 蓝 / 紫
 export type PitchCardCoachStyle = 'high_press' | 'park_bus' | 'balanced'
 export type PitchCardTier = 'D' | 'C' | 'B' | 'A' | 'S'
 
 export type PitchCardId =
   | 'gk_base'
   | 'gk_steady'
-  | 'gk_god'
   | 'gk_sweeper'
+  | 'gk_god'
+  | 'def_rookie'
+  | 'def_fullback'
   | 'def_sweeper'
   | 'def_wall'
-  | 'def_fullback'
-  | 'def_ballplay'
-  | 'mid_tempo'
+  | 'def_kaiser'
+  | 'mid_runner'
+  | 'mid_anchor'
   | 'mid_b2b'
   | 'mid_cannon'
-  | 'mid_destroyer'
-  | 'fwd_tower'
-  | 'fwd_winger'
+  | 'mid_maestro'
+  | 'fwd_youth'
   | 'fwd_poacher'
-  | 'fwd_dribbler'
+  | 'fwd_winger'
+  | 'fwd_tower'
+  | 'fwd_phenom'
+  | 'act_onetwo'
+  | 'act_lowshot'
+  | 'act_tackle'
   | 'act_through'
   | 'act_cross'
-  | 'act_longshot'
-  | 'act_rainbow'
-  | 'act_lowshot'
-  | 'act_onetwo'
-  | 'act_tackle'
-  | 'act_press_steal'
   | 'act_counter_long'
-  | 'act_sub_rush'
-  | 'act_rotate'
-  | 'trap_save'
-  | 'trap_offside'
-  | 'trap_wall'
+  | 'act_longshot'
+  | 'act_bicycle'
   | 'sh_encourage'
+  | 'sh_rest'
   | 'sh_fireup'
   | 'sh_berate'
-  | 'sh_focus'
-  | 'sh_calm'
-  | 'sh_nopressure'
 
 export interface PitchCardDef {
   id: PitchCardId
   name: string
   type: PitchCardType
+  rarity: PitchCardRarity
   cost: number
-  /** 传奇/王牌卡同名上限 1 张；普通卡上限 2 张。 */
+  /** 紫卡（epic）同名限带 1 张；白/蓝卡限带 2 张。 */
   isLegend?: boolean
-  /** 不可放入 24 张主卡组（如初始 0 费青训门将）。 */
+  /** 不可放入 20 张主卡组（如初始 0 费青训门将）。 */
   collectible?: boolean
   pos?: PitchCardPos
-  atk?: number
-  def?: number
-  shoot?: number
+  /** 外场球员统一战力（同时用于推进、逼抢与射门）。 */
+  power?: number
+  /** 门将扑救值。 */
   save?: number
-  /** 后卫在己方后场提供的独立门线协防值。 */
-  blockBonus?: number
+  /** 外场球员体能豆（参与行动或门线协防扣 1，归 0 下场休息）。 */
   stamina?: number
   tags?: readonly string[]
   desc: string
@@ -71,14 +67,13 @@ export interface PitchCardBoardPlayer {
   cardId: PitchCardId
   stamina: number
   maxStamina: number
-  yellowCard: boolean
   enteredTurn: number
 }
 
 export interface PitchCardLogEntry {
   round: number
   side: PitchCardSide
-  kind: 'turn' | 'play' | 'goal' | 'trap' | 'shout' | 'warn' | 'end'
+  kind: 'turn' | 'play' | 'goal' | 'shout' | 'warn' | 'end'
   text: string
 }
 
@@ -92,29 +87,20 @@ export interface PitchCardSideState {
   discard: PitchCardId[]
   gkId: PitchCardId
   zones: [PitchCardBoardPlayer[], PitchCardBoardPlayer[], PitchCardBoardPlayer[]]
-  trapId: PitchCardId | null
   score: number
   ap: number
   maxAp: number
-  coinAvailable: boolean
-  turnAtkBonus: number
-  turnShotBonus: number
-  singleShotBonus: number
-  focusUntilRound: number
-  actionDiscount: number
-  fireUpZone: PitchCardZone | null
-  usedAdvanceDraw: boolean
-  strippedUid: number | null
+  /** 本回合全队推进、逼抢与射门加成（来自教练喊话）。 */
+  turnPowerBonus: number
   usedBaseAdv: boolean
   usedBaseShot: boolean
   usedBaseSteal: boolean
-  usedDiscardAp: boolean
 }
 
-export type PitchCardWinReason = 'goals_3' | 'deck_out' | 'turn_limit_score' | 'sudden_death' | 'forfeit'
+export type PitchCardWinReason = 'goals_2' | 'deck_out' | 'turn_limit_score' | 'sudden_death' | 'forfeit'
 
 export interface PitchCardMatchState {
-  version: 1
+  version: 2
   matchId: string
   mode: 'ranked' | 'practice'
   seed: number
@@ -125,14 +111,12 @@ export interface PitchCardMatchState {
   activeSide: PitchCardSide
   ballZone: PitchCardZone
   ballOwner: PitchCardSide
-  rebound: boolean
   ended: boolean
   winner?: PitchCardSide
   winReason?: PitchCardWinReason
   opponentGhostId: string
   sides: [PitchCardSideState, PitchCardSideState]
   logs: PitchCardLogEntry[]
-  /** 最近一粒进球的像素演出信息（供前端触发动画）。 */
   lastGoalEvent?: {
     seq: number
     scorerSide: PitchCardSide
@@ -155,8 +139,6 @@ export type PitchCardMove =
   | { type: 'base_advance' }
   | { type: 'base_shot' }
   | { type: 'base_steal' }
-  | { type: 'discard_for_ap'; handIndex: number }
-  | { type: 'use_coin' }
   | { type: 'end_turn' }
 
 export interface PitchCardGhostSnapshot {
@@ -179,11 +161,30 @@ export interface PitchCardDefenseReport {
   recentLogs: { at: number; challengerName: string; won: boolean; scoreText: string }[]
 }
 
+export interface PitchCardPackPull {
+  cardId: PitchCardId
+  rarity: PitchCardRarity
+  isNew: boolean
+  /** 超过携带上限时自动分解获得的牌尘。 */
+  dustGained: number
+}
+
 export interface PitchCardLadderState {
   version: 1
   deckName: string
   coachStyle: PitchCardCoachStyle
   deck: PitchCardId[]
+  /** 玩家已解锁的卡牌收藏（白/蓝上限 2 张，紫上限 1 张）。 */
+  collection: Partial<Record<PitchCardId, number>>
+  /** 剩余未开启卡包（每包 1 张，紫卡概率 5%）。 */
+  packs: number
+  /** 溢出重复卡转化而来的牌尘，可用于定向合成。 */
+  dust: number
+  packsOpened: number
+  dailyPackDay?: number
+  practicePackDay?: number
+  practicePacksToday?: number
+  lastPackPulls?: PitchCardPackPull[]
   mmr: number
   peakMmr: number
   wins: number
@@ -192,7 +193,6 @@ export interface PitchCardLadderState {
   rankedGames: number
   practiceGames: number
   recentOpponentIds: string[]
-  /** 本季已发基础金币累计与商店点数累计（按最高档只补差额）。 */
   rewardedTier?: PitchCardTier
   coinsClaimed: number
   shopPointsClaimed: number
@@ -208,6 +208,7 @@ export interface PitchCardLadderState {
     scoreOpp: number
     rounds: number
     mmrDelta: number
+    packsAwarded: number
     opponentName: string
     opponentDeckName: string
     at: number

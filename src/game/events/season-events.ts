@@ -24,9 +24,14 @@ import {
 } from './draft-cup.ts'
 
 import {
+  claimDailyPitchCardPacks,
   claimPitchCardBookReward,
+  craftPitchCard,
   createInitialPitchCardLadder,
+  ensurePitchCardCollection,
   forfeitPitchCardMatch,
+  openPitchCardPacks,
+  PITCH_CARDS_DECK_SIZE,
   PITCH_CARDS_MIN_SEASON,
   savePitchCardDeck,
   startPitchCardMatch,
@@ -35,6 +40,7 @@ import {
   type PitchCardGhostSnapshot,
   type PitchCardLadderState,
   type PitchCardMove,
+  type PitchCardPackPull,
   type PitchCardSide,
 } from './pitch-cards/index.ts'
 
@@ -158,15 +164,27 @@ export function ensureSeasonEvents(game: GameState, now = Date.now()): SeasonEve
     delete ev.draftBestRankRewarded
     delete ev.draftBookChosen
     if (ev.pitchCards) {
+      ensurePitchCardCollection(ev.pitchCards)
       const keptDeck = [...ev.pitchCards.deck]
       const keptName = ev.pitchCards.deckName
       const keptStyle = ev.pitchCards.coachStyle
+      const keptCollection = { ...ev.pitchCards.collection }
+      const keptPacks = ev.pitchCards.packs
+      const keptDust = ev.pitchCards.dust
+      const keptPacksOpened = ev.pitchCards.packsOpened
+      const keptDailyPackDay = ev.pitchCards.dailyPackDay
       ev.pitchCards = createInitialPitchCardLadder()
-      if (keptDeck.length === 24) {
+      ev.pitchCards.collection = keptCollection
+      ev.pitchCards.packs = keptPacks
+      ev.pitchCards.dust = keptDust
+      ev.pitchCards.packsOpened = keptPacksOpened
+      ev.pitchCards.dailyPackDay = keptDailyPackDay
+      if (keptDeck.length === PITCH_CARDS_DECK_SIZE) {
         ev.pitchCards.deck = keptDeck
         ev.pitchCards.deckName = keptName
         ev.pitchCards.coachStyle = keptStyle
       }
+      ensurePitchCardCollection(ev.pitchCards)
     }
   }
   if (!ev.penalty) ev.penalty = { cleared: 0 }
@@ -181,6 +199,7 @@ export function ensurePitchCards(game: GameState, now = Date.now()): PitchCardLa
   if (!ev.pitchCards || ev.pitchCards.version !== 1) {
     ev.pitchCards = createInitialPitchCardLadder()
   }
+  ensurePitchCardCollection(ev.pitchCards)
   return ev.pitchCards
 }
 
@@ -467,6 +486,11 @@ export interface SeasonEventActionResult {
   finish?: ClassicFinish
   bookGranted?: LegendBook
   duplicateFallbackPoints?: number
+  packsAdded?: number
+  pulls?: PitchCardPackPull[]
+  totalDust?: number
+  dustSpent?: number
+  packsAwarded?: number
 }
 
 /** 预览星秀轮抽杯指定名次在本赛季实际可领的差额奖励（只读，不修改存档）。 */
@@ -655,6 +679,9 @@ export type SeasonEventActionBody =
   | { action: 'draft_claim_reward'; bookId?: SkillBookId }
   | { action: 'classic_claim_reward'; seasonIndex?: number }
   | { action: 'pitch_cards_save_deck'; deckName?: string; coachStyle?: PitchCardCoachStyle; cards: unknown }
+  | { action: 'pitch_cards_open_pack'; count?: number }
+  | { action: 'pitch_cards_claim_daily_packs' }
+  | { action: 'pitch_cards_craft_card'; cardId: string }
   | {
       action: 'pitch_cards_start'
       mode?: 'ranked' | 'practice'
@@ -690,6 +717,9 @@ export function applySeasonEventAction(
   const seasonIndex = game.season.index
   const isPitchCardsPracticeAllowed =
     body.action === 'pitch_cards_save_deck' ||
+    body.action === 'pitch_cards_open_pack' ||
+    body.action === 'pitch_cards_claim_daily_packs' ||
+    body.action === 'pitch_cards_craft_card' ||
     (body.action === 'pitch_cards_start' && body.mode === 'practice') ||
     body.action === 'pitch_cards_move' ||
     body.action === 'pitch_cards_forfeit'
@@ -777,6 +807,19 @@ export function applySeasonEventAction(
         coachStyle: body.coachStyle,
         cards: body.cards,
       })
+    }
+    case 'pitch_cards_open_pack': {
+      const ladder = ensurePitchCards(game, now)
+      const count = typeof body.count === 'number' ? body.count : 1
+      return openPitchCardPacks(game, ladder, count, now)
+    }
+    case 'pitch_cards_claim_daily_packs': {
+      const ladder = ensurePitchCards(game, now)
+      return claimDailyPitchCardPacks(ladder, now)
+    }
+    case 'pitch_cards_craft_card': {
+      const ladder = ensurePitchCards(game, now)
+      return craftPitchCard(ladder, body.cardId)
     }
     case 'pitch_cards_start': {
       const mode: 'ranked' | 'practice' = body.mode === 'practice' ? 'practice' : 'ranked'

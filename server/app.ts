@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import { discardHealedInjuries, preserveRewardAuthority } from './reward-authority.ts'
 import { PUBLIC_CLUB_COSMETIC_FIELDS, equipClubCosmetics, publicClubCosmetics } from '../src/game/club-cosmetics.ts'
-import { recordPitchCardDefenseResult, type PitchCardGhostSnapshot } from '../src/game/events/pitch-cards/index.ts'
+import { PITCH_CARDS_DECK_SIZE, recordPitchCardDefenseResult, type PitchCardGhostSnapshot } from '../src/game/events/pitch-cards/index.ts'
 import { healMinorInjury, personKey, useProMedicalTeam } from '../src/game/injury.ts'
 import {
   buildGameDelta,
@@ -7957,7 +7957,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       const ghostPool: PitchCardGhostSnapshot[] | undefined =
         body.action === 'pitch_cards_start'
           ? db.accounts
-              .filter((other) => other.id !== account.id && other.game.seasonEvents?.pitchCards?.deck?.length === 24)
+              .filter((other) => other.id !== account.id && other.game.seasonEvents?.pitchCards?.deck?.length === PITCH_CARDS_DECK_SIZE)
               .map((other) => {
                 const pc = other.game.seasonEvents!.pitchCards!
                 return {
