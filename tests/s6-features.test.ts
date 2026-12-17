@@ -74,7 +74,7 @@ describe('S6 pre-match dossier', () => {
     expect(matchPreparation(env, 25, true).loss).toBeLessThan(81)
     const markup = scoutPreview(g, g.season.fixtures[7], env)
     expect(markup).toContain('对手球探报告')
-    expect(markup).toContain('60 分钟')
+    expect(markup.replace(/<[^>]+>/g, '')).toContain('60 分钟')
     expect(markup).not.toContain('<b>goal</b>')
     g.season.index = 5
     expect(scoutPreview(g, g.season.fixtures[7])).toBe('')

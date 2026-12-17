@@ -68,8 +68,9 @@
   line-height: 1.55;
 }
 .super-ai-dossier p b, .super-ai-brief p b {
-  font-weight: 650; color: var(--text);
+  font-weight: 700; color: var(--fm-head, var(--text)); letter-spacing: 0.04em;
 }
+.super-ai-dossier strong, .super-ai-brief-id strong { color: var(--text); }
 
 .super-ai-brief { margin: 4px 0 10px; padding: 10px 12px 10px 14px; }
 .super-ai-brief::before {

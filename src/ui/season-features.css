@@ -31,6 +31,12 @@
 .scout-grid { padding: 0 14px 14px; gap: 18px; }
 .scout-grid section, .scout-grid li, .honour-roll article, .honour-eleven div { min-width: 0; overflow-wrap: anywhere; }
 .scout-grid h4, .s6-career h4 { margin: 7px 0; font-weight: 700; font-size: 13px; }
+.scout-grid h4.fm-h { margin: 8px 0 7px; font-size: 12px; }
+.scout-grid section > h4.fm-h:not(:first-child) { margin-top: 14px; }
+.scout-dossier > summary > b { color: var(--fm-head, var(--text)); }
+.scout-dossier > summary .scout-club { color: var(--text); font-weight: 650; }
+.scout-env { color: var(--text-3); }
+.scout-threat .kw-person { font-size: 12.5px; }
 .scout-grid p, .scout-grid ul, .s6-career p {
   margin: 6px 0 10px;
   font-size: 12px;
@@ -75,7 +81,7 @@
   padding: 7px 0;
   border-bottom: 1px solid rgb(140 155 170 / 20%);
 }
-.scout-threat span { white-space: nowrap; }
+.scout-threat span { white-space: nowrap; color: var(--text-2); font-size: 12px; }
 .honour-roll { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .honour-roll article {
   display: grid;

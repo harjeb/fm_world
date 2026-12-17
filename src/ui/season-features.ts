@@ -11,6 +11,7 @@ import { SUPER_AI_NAME } from '../game/super-ai.ts'
 import { MATCH_PLANS } from '../game/pes/match-plan.ts'
 import { STYLES_REV3 } from '../game/pes/tactics.ts'
 import { esc, positionLabel } from './format.ts'
+import { fmRich, kw } from './fm-text.ts'
 import './season-features.css'
 
 export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 'awayId' | 'round'>, environment?: MatchEnvironment, cup = false): string {
@@ -33,23 +34,27 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
   const lastHome = home && !cup && !game.season.fixtures.some(f => f.homeId === 'player' && f.round > fixture.round)
   const farewell = lastHome ? game.roster.filter(p => isRetiringThisSeason(game, p)) : []
   const clubColor = club?.color ?? team?.color
-  return `${farewell.length ? `<div class="s6-farewell"><b>主场告别日</b> · ${farewell.map(p => esc(p.name)).join('、')} 的最后一个联赛主场。安排出场，留下告别战记录。</div>` : ''}
+  const people = report.threats.map(p => p.name)
+  const tacticNames = [report.formation, report.style].filter((v): v is string => !!v)
+  const rich = (text: string) => fmRich(text, { people, tactics: tacticNames })
+  const num = (value: number | string) => kw(String(value), 'num')
+  return `${farewell.length ? `<div class="s6-farewell"><b>主场告别日</b> · ${farewell.map(p => kw(p.name, 'person')).join('、')} 的最后一个联赛主场。安排出场，留下告别战记录。</div>` : ''}
     <details class="scout-dossier${manager ? ' is-super-ai' : ''}">
-      <summary><b>${icon('search', 15)} 对手球探报告</b><span>${esc(name)}${manager ? superAiMark('sm', id) : ''}${report.formation ? ` · ${esc(report.formation)}` : ''}${report.style ? ` · ${esc(report.style)}` : ''}</span></summary>
+      <summary><b>${icon('search', 15)} 对手球探报告</b><span><strong class="scout-club">${esc(name)}</strong>${manager ? superAiMark('sm', id) : ''}${report.formation ? ` · ${kw(report.formation, 'tactic')}` : ''}${report.style ? ` · ${kw(report.style, 'tactic')}` : ''}</span></summary>
       <div class="scout-grid">
-        <section><h4>联赛近况 · 最新在前</h4>${form ? `<div class="scout-form">${form}</div>
-          <p>近 ${report.form.length} 场进 ${report.gf} 球，失 ${report.ga} 球${report.headToHead ? ` · 上次交手我方 ${report.headToHead}` : ''}</p>` : '<p>还没有已结束的联赛，暂按公开阵容研判。</p>'}
-          <p>${report.count ? `常用阵型 ${esc(report.formation ?? '')}（${report.count} 场）` : `公开阵型 ${esc(report.formation ?? '暂无')}`} · ${esc(report.style ?? '战术待观察')}</p>
-          <h4>重点盯防</h4>${report.threats.map(p => `<div class="scout-threat"><b>${esc(p.name)}</b><span>${p.goals} 球 / ${p.assists} 助攻</span></div>`).join('') || '<p>暂无近期进球或助攻记录。</p>'}
+        <section><h4 class="fm-h">联赛近况 · 最新在前</h4>${form ? `<div class="scout-form">${form}</div>
+          <p>近 ${num(report.form.length)} 场进 ${num(report.gf)} 球，失 ${num(report.ga)} 球${report.headToHead ? ` · 上次交手我方 ${num(report.headToHead)}` : ''}</p>` : '<p>还没有已结束的联赛，暂按公开阵容研判。</p>'}
+          <p>${report.count ? `常用阵型 ${kw(report.formation ?? '', 'tactic')}（${num(report.count)} 场）` : `公开阵型 ${report.formation ? kw(report.formation, 'tactic') : '暂无'}`} · ${report.style ? kw(report.style, 'tactic') : '战术待观察'}</p>
+          <h4 class="fm-h">重点盯防</h4>${report.threats.map(p => `<div class="scout-threat">${kw(p.name, 'person')}<span>${num(p.goals)} 球 / ${num(p.assists)} 助攻</span></div>`).join('') || '<p>暂无近期进球或助攻记录。</p>'}
         </section>
-        <section><h4>赛前准备</h4>
+        <section><h4 class="fm-h">赛前准备</h4>
           ${manager ? `<div class="super-ai-brief"${clubColor ? ` style="--sai-club:${esc(clubColor)}"` : ''}>
-            <header>${superAiMark('lg', id)}<div class="super-ai-brief-id"><span class="super-ai-brief-kicker">${SUPER_AI_NAME} 执教</span><strong>${manager.legend ? `${esc(manager.legend)} · ` : ''}${esc(manager.label)}</strong></div></header>
+            <header>${superAiMark('lg', id)}<div class="super-ai-brief-id"><span class="super-ai-brief-kicker">${SUPER_AI_NAME} 执教</span><strong>${manager.legend ? `${kw(manager.legend, 'person')} · ` : ''}${esc(manager.label)}</strong></div></header>
             <div class="super-ai-brief-tags">${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</div>
-            <p><b>执教倾向</b><span>${esc(manager.tactics)}</span></p>
+            <p><b>执教倾向</b><span>${rich(manager.tactics)}</span></p>
           </div>` : ''}
-          ${environment ? `<p>${esc(officialEnvironmentSummary(environment))}<br>常规计划打满 90 分钟预计消耗 ${prep.loss} 点体能，已计入训练基地。</p>` : ''}
-          <ul class="scout-advice">${advice.map(item => `<li>${esc(item)}</li>`).join('') || '<li>暂未发现明显倾向，开局观察对手防线高度。</li>'}</ul>
+          ${environment ? `<p><span class="scout-env">${esc(officialEnvironmentSummary(environment))}</span><br>${rich(`常规计划打满 90 分钟预计消耗 ${prep.loss} 点体能，已计入训练基地。`)}</p>` : ''}
+          <ul class="scout-advice">${advice.map(item => `<li>${rich(item)}</li>`).join('') || `<li>${rich('暂未发现明显倾向，开局观察对手防线高度。')}</li>`}</ul>
           <button class="btn small" data-nav="lineup">调整战术与换人 ${icon('right', 12)}</button>
         </section>
       </div>

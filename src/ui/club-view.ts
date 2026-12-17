@@ -28,6 +28,7 @@ import { unlockedAIAchievementTitles } from '../game/achievements.ts'
 import { legendCoachClubId } from '../game/legend-coaches.ts'
 import { legendCoachPanel } from './legend-coach.ts'
 import { superAiPersonality } from '../game/super-ai-personality.ts'
+import { fmRich } from './fm-text.ts'
 import { MATCH_PLANS } from '../game/pes/match-plan.ts'
 import { STYLES_REV3 } from '../game/pes/tactics.ts'
 import { applyAbstractStyleImprint } from '../game/style-imprint-abstract.ts'
@@ -248,9 +249,9 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
   return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${manager ? ` ${superAiTag('超级AI 执教', club.id)}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
     ${manager ? `<section class="super-ai-dossier">
       <header>${superAiMark('lg', club.id)}<strong>${esc(manager.label)}</strong>${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</header>
-      <p><b>战术偏好</b>${esc(manager.tactics)}</p>
-      <p><b>引援思路</b>${esc(manager.recruitment)}</p>
-      <p><b>发言风格</b>${esc(manager.voice)}</p>
+      <p><b>战术偏好</b><span>${fmRich(manager.tactics)}</span></p>
+      <p><b>引援思路</b><span>${fmRich(manager.recruitment)}</span></p>
+      <p><b>发言风格</b><span>${fmRich(manager.voice)}</span></p>
     </section>` : ''}
     ${club.facilities ? `<p class="hint">设施：${facilityTags(club.facilities)}</p>` : ''}
     ${club.aiAchievements?.length ? `<details class="hint"><summary>已解锁 ${club.aiAchievements.length} 项成就</summary><p>${club.aiAchievements.map((title) => tag(esc(title), 'gold')).join(' ')}</p></details>` : ''}

@@ -56,15 +56,16 @@ describe('超级AI 前端视觉与状态识别', () => {
     onlineState.clubCoaches = { [club.id]: 'superAi' }
     const manager = superAiPersonality(club.id)
     expect(humanMark(club.id)).toContain(manager.label)
-    const panel = clubRosterPanel(club)
-    expect(panel).toContain('super-ai-dossier')
+    const text = (html: string) => html.replace(/<[^>]+>/g, '')
+    const panel = text(clubRosterPanel(club))
+    expect(clubRosterPanel(club)).toContain('super-ai-dossier')
     expect(panel).toContain(manager.voice)
     expect(panel).toContain(manager.recruitment)
-    expect(scoutPreview(game, fixture)).toContain(manager.tactics)
+    expect(text(scoutPreview(game, fixture))).toContain(manager.tactics)
     onlineState.clubCoaches[club.id] = 'human'
     expect(humanMark(club.id)).not.toContain(manager.label)
     expect(clubRosterPanel(club)).not.toContain('super-ai-dossier')
-    expect(scoutPreview(game, fixture)).not.toContain(manager.tactics)
+    expect(text(scoutPreview(game, fixture))).not.toContain(manager.tactics)
   })
 
   it('worldClubCoaches 区分真人、接管与超级AI，并对无标记旧快照保留已知超级AI', () => {

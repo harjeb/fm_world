@@ -1,0 +1,32 @@
+/* FM 风格文本层级：标题 / 正文 / 专有名词分色。配合 src/ui/fm-text.ts 的 fmRich()/kw() 使用。 */
+:root {
+  --fm-head: #8cc8ff;
+  --fm-body: var(--text-2);
+  --kw-person: #7dd3fc;
+  --kw-tactic: #fcd34d;
+  --kw-zone: #86efac;
+  --kw-num: var(--text);
+}
+:root[data-theme="light"] {
+  --fm-head: #1f5f9e;
+  --kw-person: #0369a1;
+  --kw-tactic: #a16207;
+  --kw-zone: #15803d;
+}
+
+.kw { font-style: normal; }
+.kw-person { color: var(--kw-person); font-weight: 650; }
+.kw-tactic { color: var(--kw-tactic); font-weight: 550; }
+.kw-zone { color: var(--kw-zone); font-weight: 550; }
+.kw-num { color: var(--kw-num); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 小节标题：与正文拉开颜色与字重，带细分隔线 */
+.fm-h {
+  display: flex; align-items: center; gap: 8px;
+  color: var(--fm-head);
+  font-size: 12px; font-weight: 750; letter-spacing: 0.06em;
+}
+.fm-h::after {
+  content: ""; flex: 1; height: 1px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fm-head) 35%, transparent), transparent);
+}
