@@ -359,7 +359,7 @@ export function renderChallenge(): string {
     accent: banner.accent,
   })}
     ${isSeasonEventsOpen(game) ? (featuredEventForSeason(game.season.index) === 'pitch_cards'
-      ? '<div class="toolbar"><strong>S' + game.season.index + ' · 绿茵牌局（异步卡牌天梯 TCG）</strong><button class="btn primary" data-nav="events">进入绿茵牌局</button><small>20 张卡组 · 先入 2 球胜 · 白蓝紫开包集卡</small></div>'
+      ? '<div class="toolbar"><strong>S' + game.season.index + ' · 绿茵牌局（异步卡牌天梯 TCG）</strong><button class="btn primary" data-nav="events">进入绿茵牌局</button><small>20 张卡组 · 六回合争三路 · 白蓝紫开包集卡</small></div>'
       : featuredEventForSeason(game.season.index) === 'classic'
         ? '<div class="toolbar"><strong>02 经典国家队杯</strong><button class="btn primary" data-nav="events">打开活动赛程</button><button class="btn" data-action="open-pitch-cards-practice">绿茵牌局（练习桌）</button><small>固定国家队 · 小组赛与淘汰赛</small></div>'
         : featuredEventForSeason(game.season.index) === 'draft'

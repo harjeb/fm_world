@@ -41,7 +41,6 @@ import {
   type PitchCardLadderState,
   type PitchCardMove,
   type PitchCardPackPull,
-  type PitchCardSide,
 } from './pitch-cards/index.ts'
 
 export const EVENT_DAILY_LIMIT = 4
@@ -690,7 +689,6 @@ export type SeasonEventActionBody =
       action: 'pitch_cards_start'
       mode?: 'ranked' | 'practice'
       preferredOpponentId?: string
-      firstSide?: PitchCardSide
     }
   | { action: 'pitch_cards_move'; move: PitchCardMove }
   | { action: 'pitch_cards_forfeit' }
@@ -836,7 +834,6 @@ export function applySeasonEventAction(
         ghostPool: ctx?.ghostPool,
         selfGhostId: ctx?.selfGhostId,
         preferredOpponentId: body.preferredOpponentId,
-        firstSide: body.firstSide,
         now,
       })
     }

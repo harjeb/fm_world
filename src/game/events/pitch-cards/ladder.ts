@@ -4,7 +4,6 @@ import { economyOf } from '../../economy.ts'
 import { addLegendBook, ensureLegendBooks, hasLegendBook } from '../../legend-books.ts'
 import { ensureShop } from '../../shop.ts'
 import { unlockClubTitle } from '../../club-cosmetics.ts'
-import { runPitchCardAiTurn } from './ai.ts'
 import {
   buildOwnedDeckFromCollection,
   createStarterCollection,
@@ -29,7 +28,6 @@ import type {
   PitchCardMove,
   PitchCardPackPull,
   PitchCardRarity,
-  PitchCardSide,
   PitchCardTier,
 } from './types.ts'
 
@@ -131,7 +129,7 @@ export function ensurePitchCardCollection(ladder: PitchCardLadderState): PitchCa
   }
   if (typeof ladder.dust !== 'number' || !Number.isFinite(ladder.dust)) ladder.dust = 0
   if (typeof ladder.packsOpened !== 'number' || !Number.isFinite(ladder.packsOpened)) ladder.packsOpened = 0
-  if (ladder.activeMatch && (ladder.activeMatch as { version?: number }).version !== 2) {
+  if (ladder.activeMatch && (ladder.activeMatch as { version?: number }).version !== 3) {
     delete ladder.activeMatch
   }
   if (!validatePitchCardDeck(ladder.deck, ladder.collection).ok) {
@@ -334,7 +332,6 @@ export function startPitchCardMatch(
     ghostPool?: readonly PitchCardGhostSnapshot[]
     selfGhostId?: string
     preferredOpponentId?: string
-    firstSide?: PitchCardSide
     now?: number
   },
 ): { ok: true } | { ok: false; error: string } {
@@ -356,14 +353,11 @@ export function startPitchCardMatch(
     seed,
     opts.preferredOpponentId,
   )
-  const firstSide: PitchCardSide =
-    opts.firstSide === 0 || opts.firstSide === 1 ? opts.firstSide : (seed & 1) === 0 ? 0 : 1
 
   const match = createPitchCardMatch({
     matchId: `pc-${game.season.index}-${gameCount + 1}-${seed.toString(36)}`,
     mode: opts.mode,
     seed,
-    firstSide,
     playerName: clubLabel,
     playerDeckName: ladder.deckName,
     playerStyle: ladder.coachStyle,
@@ -375,9 +369,6 @@ export function startPitchCardMatch(
     opponentCards: opp.cards,
   })
 
-  if (match.activeSide === 1 && !match.ended) {
-    runPitchCardAiTurn(match, 1)
-  }
 
   ladder.activeMatch = match
   ladder.recentOpponentIds = [opp.id, ...ladder.recentOpponentIds.filter((id) => id !== opp.id)].slice(0, 5)
@@ -399,9 +390,6 @@ export function stepPitchCardPlayerMove(
   const res = applyPitchCardMove(match, 0, move)
   if (!res.ok) return res
 
-  if (!match.ended && match.activeSide === 1) {
-    runPitchCardAiTurn(match, 1)
-  }
 
   if (match.ended) {
     const payout = settleFinishedPitchCardMatch(game, ladder, now)
@@ -440,15 +428,18 @@ export function settleFinishedPitchCardMatch(
 ): { coinsAwarded: number; shopPointsAwarded: number; packsAwarded: number } {
   ensurePitchCardCollection(ladder)
   const match = ladder.activeMatch
-  if (!match || !match.ended) return { coinsAwarded: 0, shopPointsAwarded: 0, packsAwarded: 0 }
+  if (!match || !match.ended || match.settled) return { coinsAwarded: 0, shopPointsAwarded: 0, packsAwarded: 0 }
 
+  match.settled = true
   const won = match.winner === 0
   let mmrDelta = 0
   let packsAwarded = 0
 
   if (match.mode === 'ranked') {
     ladder.rankedGames++
-    if (won) {
+    if (match.winReason === 'draw') {
+      ladder.streak = 0
+    } else if (won) {
       ladder.wins++
       ladder.streak = ladder.streak > 0 ? ladder.streak + 1 : 1
       const streakBonus = ladder.mmr < 1450 && ladder.streak >= 2 ? Math.min(10, (ladder.streak - 1) * 5) : 0
@@ -487,7 +478,7 @@ export function settleFinishedPitchCardMatch(
   ladder.lastSummary = {
     mode: match.mode,
     won,
-    reason: match.winReason ?? 'goals_2',
+    reason: match.winReason ?? 'lanes',
     scoreMe: match.sides[0].score,
     scoreOpp: match.sides[1].score,
     rounds: match.round,

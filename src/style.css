@@ -1688,6 +1688,26 @@ button.nm-recent:hover { background: var(--raised); }
 .player-detail-nav button { flex: none; padding: 11px 14px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); }
 .player-detail-nav button:hover { color: var(--text); }
 .player-detail-nav button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.player-chemistry { max-width: 1050px; margin: auto; padding: 18px; font-size: 13px; }
+.chem-summary, .chem-score { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.chem-summary { flex-wrap: wrap; }
+.chem-summary strong { font-size: 16px; }
+.chem-summary span, .chem-score span, .chem-pair small { color: var(--text-2); font-size: 12px; }
+.chem-pair { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(170px, 1.2fr) 2fr auto; align-items: center; gap: 8px 20px; padding: 12px 0; border-top: 1px solid var(--line); }
+.chem-pair small { display: block; margin-top: 4px; line-height: 1.5; }
+.chem-pair > :nth-child(2):last-child { grid-column: 2 / -1; }
+.chem-score strong, .chem-pair b { color: var(--accent); font-variant-numeric: tabular-nums; }
+.chem-track { position: relative; margin-top: 7px; height: 6px; background: var(--line); border-radius: 4px; }
+.chem-track div { height: 100%; border-radius: inherit; background: var(--accent); }
+.chem-track::before, .chem-track::after { content: ''; position: absolute; inset: 0 auto 0 50%; border-left: 1px solid var(--text-2); }
+.chem-track::after { left: 80%; }
+.player-chemistry summary { padding-top: 12px; border-top: 1px solid var(--line); cursor: pointer; color: var(--text-2); }
+@media (max-width: 760px) {
+  .player-chemistry { padding: 12px; }
+  .chem-pair { grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+  .chem-pair > :nth-child(3) { grid-column: 1 / -1; }
+  .chem-pair .btn { justify-self: start; }
+}
 .player-analysis-note { margin: 12px 24px 0; color: var(--text-2); }
 .player-analysis-modal > .player-performance { margin: 20px; }
 .profile-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 52px 14px 16px; background: var(--panel-2); border-bottom: 1px solid var(--line); border-radius: 4px 4px 0 0; }

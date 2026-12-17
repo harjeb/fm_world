@@ -1,6 +1,6 @@
 import type { SkillBookId } from '../../types.ts'
 
-export type PitchCardZone = 0 | 1 | 2 // 0 = 玩家(P0)后场, 1 = 中场, 2 = 对手(P1)后场
+export type PitchCardZone = 0 | 1 | 2 // left, center, right
 export type PitchCardSide = 0 | 1 // 0 = 玩家, 1 = 异步幽灵对手
 export type PitchCardType = 'player' | 'action' | 'shout'
 export type PitchCardPos = 'GK' | 'DEF' | 'MID' | 'FWD'
@@ -46,39 +46,7 @@ export type PitchCardId =
   | 'sh_fireup' | 'sh_tactical_pause' | 'sh_all_out'
   | 'sh_berate' | 'sh_miracle_night'
 
-export type PitchCardActionEffect =
-  | { kind: 'advance'; bonus: number; draw?: number; outnumberSkip?: boolean }
-  | { kind: 'steal'; bonus: number; draw?: number; fastBreak?: boolean }
-  | { kind: 'direct_pass'; fromZone: 'mid' | 'back' | 'any'; draw?: number; heal?: number; gainAp?: number }
-  | {
-      kind: 'shot'
-      bonus: number
-      fromMidfield?: boolean
-      anyAttackZone?: boolean
-      ignoreBlockers?: boolean
-      draw?: number
-      /** 抛硬币正面直接无视防线破门得分。 */
-      coinInstantGoal?: boolean
-      /** 抛硬币正面额外增加射门威力。 */
-      coinBonus?: number
-      /** 抛硬币正面本次射门无视后卫协防。 */
-      coinIgnoreBlockers?: boolean
-    }
-  | { kind: 'clear_ball'; toEnemyGoal?: boolean; draw?: number }
-  | { kind: 'move_ally_forward'; draw?: number }
-  | { kind: 'pull_enemy_out'; draw?: number }
-  | { kind: 'sap_stamina'; amount?: number; draw?: number }
-
-export interface PitchCardShoutEffect {
-  powerBonus?: number
-  heal?: number
-  draw?: number
-  gainAp?: number
-  nextCardDiscount?: number
-  lockEnemy?: boolean
-  finishTired?: boolean
-  grantShield?: boolean
-}
+export type LaneEffect = 'solid' | 'wing' | 'center' | 'team' | 'rally' | 'press' | 'shield' | 'solo' | 'draw'
 
 export interface PitchCardDef {
   id: PitchCardId
@@ -86,116 +54,53 @@ export interface PitchCardDef {
   type: PitchCardType
   rarity: PitchCardRarity
   cost: number
-  /** 紫卡（epic）王牌标记；白/蓝/紫同名携带与收藏上限均为 2 张。 */
-  isLegend?: boolean
-  /** 不可放入 20 张主卡组（如初始 0 费青训门将）。 */
   collectible?: boolean
+  isLegend?: boolean
   pos?: PitchCardPos
-  /** 外场球员统一战力（同时用于推进、逼抢与射门）。 */
-  power?: number
-  /** 门将扑救值。 */
-  save?: number
-  /** 外场球员体能豆（参与行动或门线协防扣 1，归 0 下场休息）。 */
-  stamina?: number
-  tags?: readonly string[]
-  actionEffect?: PitchCardActionEffect
-  shoutEffect?: PitchCardShoutEffect
+  power: number
+  effect: LaneEffect
   desc: string
 }
 
-export interface PitchCardBoardPlayer {
-  uid: number
+export interface LanePlay {
   cardId: PitchCardId
-  stamina: number
-  maxStamina: number
-  enteredTurn: number
-  /** 铁人护盾：抵消下一次体能扣除。 */
-  shield?: boolean
-  /** 贴身盯防锁死：在本人下回合结束前，战力、光环、射门与门线协防暂时失效。 */
-  locked?: boolean
-}
-
-export interface PitchCardLogEntry {
-  round: number
-  side: PitchCardSide
-  kind: 'turn' | 'play' | 'goal' | 'shout' | 'warn' | 'end'
-  text: string
+  zone: PitchCardZone
 }
 
 export interface PitchCardSideState {
-  side: PitchCardSide
   ownerName: string
   deckName: string
   coachStyle: PitchCardCoachStyle
   deck: PitchCardId[]
   hand: PitchCardId[]
-  discard: PitchCardId[]
-  gkId: PitchCardId
-  zones: [PitchCardBoardPlayer[], PitchCardBoardPlayer[], PitchCardBoardPlayer[]]
+  zones: [PitchCardId[], PitchCardId[], PitchCardId[]]
   score: number
   ap: number
-  maxAp: number
-  /** 本回合全队推进、逼抢与射门加成（来自教练喊话/入场激励）。 */
-  turnPowerBonus: number
-  /** 本回合下一张打出卡牌的 AP 减免。 */
-  nextCardDiscount: number
-  usedBaseAdv: boolean
-  usedBaseShot: boolean
-  usedBaseSteal: boolean
 }
 
-export type PitchCardWinReason = 'goals_2' | 'deck_out' | 'turn_limit_score' | 'sudden_death' | 'forfeit'
-
-export interface PitchCardOpponentPlay {
-  action: PitchCardId | 'base_advance' | 'base_steal' | 'base_shot'
-  zone: PitchCardZone
-  ballZone: PitchCardZone
-  owner: PitchCardSide
-  scored: boolean
-}
+export type PitchCardWinReason = 'lanes' | 'total' | 'draw' | 'forfeit'
 
 export interface PitchCardMatchState {
-  version: 2
+  version: 3
   matchId: string
   mode: 'ranked' | 'practice'
   seed: number
-  rngState: number
-  uidSeq: number
   round: number
-  firstSide: PitchCardSide
-  activeSide: PitchCardSide
-  ballZone: PitchCardZone
-  ballOwner: PitchCardSide
+  settled?: boolean
   ended: boolean
   winner?: PitchCardSide
   winReason?: PitchCardWinReason
   opponentGhostId: string
   sides: [PitchCardSideState, PitchCardSideState]
-  logs: PitchCardLogEntry[]
-  opponentPlays?: PitchCardOpponentPlay[]
-  lastGoalEvent?: {
-    seq: number
-    scorerSide: PitchCardSide
-    scorerName: string
-    power: number
-    defense: number
-    scoreHome: number
-    scoreAway: number
-  }
+  pending: (LanePlay & { handIndex: number })[]
+  reveals: [LanePlay[], LanePlay[]][]
 }
 
-export type PitchCardMove =
-  | {
-      type: 'play_card'
-      handIndex: number
-      zone?: PitchCardZone
-      subVictimZone?: PitchCardZone
-      subVictimUid?: number
-    }
-  | { type: 'base_advance' }
-  | { type: 'base_shot' }
-  | { type: 'base_steal' }
+export type PitchCardMove = (
+  | { type: 'play_card'; handIndex: number; zone: PitchCardZone }
+  | { type: 'undo' }
   | { type: 'end_turn' }
+) & { matchId: string; round: number; pendingCount: number }
 
 export interface PitchCardGhostSnapshot {
   id: string

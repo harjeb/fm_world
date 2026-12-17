@@ -205,8 +205,8 @@ function statsBlock(player: Player): string {
 }
 
 function detailNavigation(owned: boolean): string {
-  const tabs = ([['profile', '球员档案'], ['performance', '球员表现'], ['compare', '球员对比']] as const).filter(([view]) => owned || view !== 'compare')
-  const active = !owned && ui.playerDetailView === 'compare' ? 'profile' : ui.playerDetailView
+  const tabs = ([['profile', '球员档案'], ['performance', '球员表现'], ['chemistry', '队友默契'], ['compare', '球员对比']] as const).filter(([view]) => owned || view === 'profile' || view === 'performance')
+  const active = tabs.find(([view]) => view === ui.playerDetailView)?.[0] ?? 'profile'
   return `<nav class="player-detail-nav" aria-label="球员详情页面">${tabs.map(([view, label]) => `<button type="button" data-player-detail-view="${view}" class="${active === view ? 'active' : ''}" aria-pressed="${active === view}">${label}</button>`).join('')}</nav>`
 }
 
@@ -250,12 +250,17 @@ export function renderDetailOverlay(): string {
     </div></div>
     ${jersey ? `<div class="kit-show-profile-side">${jersey}${caBlock}</div>` : caBlock}
   </header>`
-  if (ui.playerDetailView !== 'profile' && (detailOwned || ui.playerDetailView !== 'compare')) {
-    const candidates = comparisonCandidates()
-    const opponent = candidates.find((candidate) => candidate.id === ui.playerCompareId)
-    const content = ui.playerDetailView === 'performance'
-      ? renderPlayerPerformance(player, ui.playerPerformancePeriod, ui.playerPerformanceCompetition)
-      : renderPlayerComparison(player, opponent, candidates, ui.playerCompareTab)
+  if (ui.playerDetailView === 'performance' || (detailOwned && ui.playerDetailView !== 'profile')) {
+    let content: string
+    if (ui.playerDetailView === 'chemistry') {
+      content = chemistryPartners(player)
+    } else if (ui.playerDetailView === 'performance') {
+      content = renderPlayerPerformance(player, ui.playerPerformancePeriod, ui.playerPerformanceCompetition)
+    } else {
+      const candidates = comparisonCandidates()
+      const opponent = candidates.find((candidate) => candidate.id === ui.playerCompareId)
+      content = renderPlayerComparison(player, opponent, candidates, ui.playerCompareTab)
+    }
     return `<div class="overlay" data-action="close-detail">
       <div class="modal profile player-analysis-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="${esc(player.name)} 球员详情">
         <button class="modal-close" data-action="close-detail" aria-label="关闭">${icon('close', 16)}</button>
@@ -330,7 +335,6 @@ export function renderDetailOverlay(): string {
             ${skillGroups(player)}
             ${detailOwned && !isYouthTrainee(player) && game.season.index >= STYLE_IMPRINT_SEASON
               ? renderStyleImprintPicker(player, !!game.activeMatch || (isOnlineMode() && lineupLockState(game, serverNow()).locked)) : styleImprintSummary(player)}
-            ${owned ? `<h3>队友默契</h3>${chemistryPartners(player)}<p class="hint">首次达到 50% 时按双方职责小类随机觉醒专属「双人默契技」（50% +1.0%–3.0% / 80% +4.0%–8.0% / 100% +6.0%–13.0%，在传球/射门/盘带/争顶/防守等对应场景实时触发）；每人场上最多激活 3 条，可手动锁定 3 个核心搭档；双人传球保留最高 +5 配合评分；换卡保留，超过 21 天未合作会移除。</p>` : ''}
           </section>
           <section class="profile-col">
             ${owned && !isYouthTrainee(player) ? `<h3>球员卡</h3>${cardRows(player)}` : ''}

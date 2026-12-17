@@ -1,49 +1,72 @@
 import './pitch-card-art.css'
-import { defenderGuardValue } from '../game/events/pitch-cards/engine.ts'
-import type { PitchCardDef } from '../game/events/pitch-cards/types.ts'
+import type { LaneEffect, PitchCardDef } from '../game/events/pitch-cards/types.ts'
 import { hashString } from '../game/rng.ts'
 import { assetUrl } from './components.ts'
 import { esc } from './format.ts'
 
 const portraits = ['ea-field-1', 'eu-field-1', 'lat-field-1', 'af-field-1', 'mena-field-1', 'ea-field-2', 'eu-field-2', 'lat-field-2']
 const keepers = ['lat-gk-1', 'eu-gk-1', 'ea-gk-1']
-const positions = { GK: '门将', DEF: '后卫', MID: '中场', FWD: '前锋' }
+const effectLabels: Record<LaneEffect, string> = {
+  solid: '稳定', wing: '边路', center: '中路', team: '配合', rally: '反击',
+  press: '压制', shield: '保护', solo: '独守', draw: '抽牌',
+}
 
 export function cardPortrait(card: PitchCardDef): string {
   const group = card.pos === 'GK' ? keepers : portraits
   return assetUrl(`assets/portraits/portrait-${group[hashString(card.id) % group.length]}.webp`)
 }
 
+// Shared artwork for the hand, collection, and compact pitch tokens.
+const ball = '<circle r="22" fill="#fff3d7" stroke="#483221"/><path fill="#493020" stroke="none" d="M0-9 9-3 5 7H-5L-9-3ZM-8-21H8L5-16H-5ZM-21-7-17-14-15-4-21 0ZM21-7 17-14 15-4 21 0ZM-17 14-11 12-5 20ZM17 14 11 12 5 20Z"/><path stroke="#745231" stroke-width="1.6" d="M0-9V-16M9-3 15-4M-9-3-15-4M5 7 11 12M-5 7-11 12"/>'
+
 export function emblem(card: PitchCardDef): string {
-  const kind = card.actionEffect?.kind
-  const motif = card.type === 'shout'
-    ? '<path d="M25 40h22L81 21v59L47 61H25Q12 51 25 40ZM34 62l6 19h11l-5-19M90 40q8 10 0 20M98 31q15 20 0 38"/><path d="M48 40v21M73 28v46"/>'
-    : kind === 'shot'
-      ? '<circle cx="67" cy="48" r="31"/><path d="M40 35l16-9 15 9-5 17-18 1ZM48 53l-1 13 18 12 13-14-12-12M71 35l17-5 9 17-9 14-10 3M56 26l2-7M8 44l25-6M3 58l28-6M16 71l21-5"/>'
-      : kind === 'steal' || kind === 'clear_ball'
-        ? '<path d="M60 12 95 25Q95 65 60 86Q25 65 25 25ZM60 23v50M38 38l22 12 22-12M42 53l18 11 18-11"/>'
-        : '<circle cx="26" cy="73" r="9"/><circle cx="91" cy="72" r="7"/><path d="M26 56Q34 17 84 26M70 12l17 14-19 14M56 49l12 12m0-12L56 61M39 72h6m7 0h6m7 0h6"/>'
-  return `<svg class="pc-emblem" viewBox="0 0 120 100" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">${motif}</svg>`
+  let art: string
+  if (card.type === 'shout') {
+    if (card.id === 'sh_rest') {
+      art = '<path fill="#502d38" d="M48 12H72V26L81 35V85H39V35L48 26Z"/><path fill="#fff1d9" d="M45 9H75V20H45ZM39 49H81V72H39Z"/><path fill="#ac4e40" stroke="none" d="M60 50Q47 67 60 68Q73 67 60 50"/>'
+    } else if (card.id === 'sh_tactical_pause' || card.id === 'sh_regroup') {
+      art = '<rect x="30" y="12" width="60" height="77" rx="6" fill="#512c38"/><path d="M47 11H73V20H47ZM42 39 52 49M52 39 42 49M43 72Q73 72 73 36M63 44 73 34 82 44"/><circle cx="43" cy="72" r="5" fill="#fff1d9"/>'
+    } else {
+      art = '<path fill="#552537" d="M31 55H48L56 83H42Z"/><path fill="#ffb492" d="M18 36H42L82 13V77L42 55H18Q7 46 18 36Z"/><path d="M42 36V55M75 19V72" stroke="#893e3a"/><path d="M94 42H111M92 28 104 18M93 57 105 67"/>'
+    }
+  } else if (card.effect === 'press') {
+    art = '<path fill="#604222" d="M60 9 96 22Q96 68 60 91Q24 68 24 22Z"/><path fill="#ffdd8a" stroke="none" d="M60 18 86 28Q84 64 60 80Z"/><path d="M52 29 37 51H52L46 68" stroke-width="5"/>'
+  } else if (card.effect === 'team' || card.effect === 'wing') {
+    art = '<path d="M23 76Q16 29 77 26" stroke-dasharray="6 7"/><path d="M72 15 88 26 74 39M61 51 77 67M77 51 61 67"/><g transform="translate(28 70) scale(.76)">' + ball + '</g>'
+  } else {
+    art = '<path d="M12 63 47 29M27 78 67 44M52 80 96 36" stroke-width="6"/><g transform="translate(73 39) rotate(14) scale(1.3)">' + ball + '</g>'
+  }
+  return `<svg class="pc-emblem" viewBox="0 0 120 100" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">${art}</svg>`
+}
+
+export function pitchArtwork(card: PitchCardDef) {
+  return card.pos ? `<img src="${cardPortrait(card)}" alt="" draggable="false" loading="lazy">` : emblem(card)
+}
+
+export function pitchType(card: PitchCardDef) {
+  return card.type === 'player' ? '球员' : card.type === 'action' ? '动作' : '喊话'
+}
+
+export function effectLabel(card: PitchCardDef): string {
+  return effectLabels[card.effect]
+}
+
+export function effectBadge(card: PitchCardDef): string {
+  const label = effectLabel(card)
+  return `<span class="pc-effect pc-effect-${card.effect}">${label}</span>`
 }
 
 export function foilCard(card: PitchCardDef, cost = card.cost): string {
-  const number = hashString(card.id)
-  const type = card.pos ? positions[card.pos] : card.type === 'shout' ? '喊话' : '动作'
+  const type = pitchType(card)
   const rank = { common: '普通', rare: '稀有', epic: '史诗' }[card.rarity]
-  const guard = defenderGuardValue(card)
-  const stat = card.pos === 'GK' ? `扑救 ${card.save}`
-    : card.pos ? `战力 ${card.power} · 体能 ${card.stamina}${guard ? ` · 协防+${guard}` : ''}`
-      : card.type === 'shout' ? '全队指令' : '赛场动作'
-  const art = card.pos
-    ? `<img src="${cardPortrait(card)}" alt="" draggable="false" loading="lazy">`
-    : emblem(card)
-  return `<span class="pc-foil rarity-${card.rarity}" data-foil="${card.id}" data-card-type="${card.type}"${card.pos ? ` data-card-pos="${card.pos}"` : ''} data-morph-keep-style>
+  const art = pitchArtwork(card)
+  return `<span class="pc-foil rarity-${card.rarity}" data-foil="${card.id}" data-card-type="${card.type}" data-morph-keep-style>
     <span class="pc-laminate">
-      <span class="pc-print" aria-hidden="true" style="--ink:${number % 360}deg">
-        <i class="pc-orbit"></i><i class="pc-etch">${card.pos ?? (card.type === 'action' ? 'ACT' : 'CMD')}</i>
+      <span class="pc-print" aria-hidden="true">
+        <i class="pc-orbit"></i>
         ${art}<i class="pc-diffraction"></i>
       </span>
-      <span class="pc-card-copy"><strong>${esc(card.name)}</strong><b>${stat}</b><span>${esc(card.desc)}</span></span>
+      <span class="pc-card-copy"><strong>${esc(card.name)}</strong><b><span>战力</span> ${card.power}${effectBadge(card)}</b><span>${esc(card.desc)}</span></span>
       <span class="pc-card-grade">${rank}</span>
     </span>
     <span class="pc-gem ${cost < card.cost ? 'discount' : ''}" aria-label="消耗 ${cost} AP">${cost}</span>

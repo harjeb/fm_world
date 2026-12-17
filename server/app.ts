@@ -8694,6 +8694,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       if (
         !prevMatchEnded &&
         finishedPitchMatch?.ended &&
+        finishedPitchMatch.winReason !== 'draw' &&
         finishedPitchMatch.mode === 'ranked' &&
         finishedPitchMatch.opponentGhostId.startsWith('ghost:')
       ) {

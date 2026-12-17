@@ -13,6 +13,26 @@
   margin-bottom: 0;
 }
 
+.facility-section > .panel-head h2 { flex: 1; }
+.facility-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.facility-toggle .ico, .facility-toggle:hover { color: var(--accent); }
+.facility-toggle[aria-expanded="false"] .ico { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .facility-toggle .ico { transition: transform .16s ease; }
+}
+
 .pos-complex-summary {
   display: flex;
   flex-wrap: wrap;

@@ -673,6 +673,16 @@ const POSITION_WING_ICONS: Readonly<Record<PositionFacilityId, IconName>> = {
   gk: 'lock',
 }
 
+function facilityPanel(section: 'basic' | 'complex', title: string, body: string, aside: string): string {
+  const collapsed = ui.facilityCollapsed[section]
+  const toggle = `<button type="button" class="facility-toggle" data-action="toggle-facility-panel" data-section="${section}" aria-expanded="${!collapsed}" aria-controls="facility-${section}">
+    ${title}${icon('chevron', 17)}
+  </button>`
+  return panel(toggle, `<div id="facility-${section}"${collapsed ? ' hidden' : ''}>${collapsed ? '' : body}</div>`, {
+    aside, className: 'facility-section', flush: collapsed,
+  })
+}
+
 function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof economyOf>, wageReserve: number, now: number): string {
   if (!isPositionComplexUnlocked(seasonIndex)) return ''
   settlePositionComplex(eco, now)
@@ -763,9 +773,8 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
     </article>`
   }).join('')
 
-  return panel('绿茵专项训练综合体', `${summaryHtml}<div class="facility-cards pos-complex-cards">${cards}</div>`, {
-    aside: tag(`LV ${totalLv} / ${maxTotal}`, totalLv >= maxTotal ? 'gold' : 'info'),
-  })
+  return facilityPanel('complex', '绿茵专项训练综合体', `${summaryHtml}<div class="facility-cards pos-complex-cards">${cards}</div>`,
+    tag(`LV ${totalLv} / ${maxTotal}`, totalLv >= maxTotal ? 'gold' : 'info'))
 }
 
 function facilitiesTab(): string {
@@ -866,7 +875,7 @@ function facilitiesTab(): string {
   const complexPanel = renderPositionComplexPanel(game.season.index, economy, rosterWageBill(game.roster), isOnlineMode() ? serverNow() : Date.now())
   return `${budgetBanner}<div class="grid club-grid">
     <div class="club-main-col">
-      ${panel('俱乐部设施', `<div class="facility-cards">${cards}</div>`, { aside: `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>` })}
+      ${facilityPanel('basic', '俱乐部设施', `<div class="facility-cards">${cards}</div>`, `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>`)}
       ${complexPanel}
     </div>
     ${panel('设施规则', `<ul class="rule-list">

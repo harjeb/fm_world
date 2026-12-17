@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
+import { chemistryKey } from '../src/game/chemistry.ts'
 import type { MatchRecord, PlayerMatchStats } from '../src/game/types.ts'
 import { game as previousGame, setGame, ui } from '../src/ui/state.ts'
 import { renderDetailOverlay } from '../src/ui/screens/overlays.ts'
@@ -31,13 +32,37 @@ function setup() {
 }
 
 describe('球员详情中的表现与对比页面', () => {
-  it('保留原有档案并显示三个可用入口', () => {
+  it('保留原有档案并显示四个可用入口', () => {
     setup()
     const html = renderDetailOverlay()
     expect(html).toContain('data-player-detail-view="profile" class="active" aria-pressed="true"')
     expect(html).toContain('data-player-detail-view="performance"')
+    expect(html).toContain('data-player-detail-view="chemistry"')
+    expect(html).not.toContain('class="player-chemistry"')
     expect(html).toContain('data-player-detail-view="compare"')
     expect(html).toContain('位置熟练度')
+  })
+  it('队友默契页显示空状态和全部已建立默契的搭档', () => {
+    const { game, player } = setup()
+    ui.playerDetailView = 'chemistry'
+    game.chemistry = {}
+    expect(renderDetailOverlay()).toContain('共同上场')
+    for (const partner of game.roster.filter(p => p.id !== player.id).slice(0, 9)) {
+      game.chemistry[chemistryKey(player.id, partner.id)] = {
+        players: [player.id, partner.id], minutes: 360, training: 0, lastAt: Date.now(),
+      }
+    }
+    const html = renderDetailOverlay()
+    expect(html).toContain('data-player-detail-view="chemistry" class="active"')
+    expect(html.match(/data-action="chemistry-detail"/g)).toHaveLength(9)
+    expect(html).toContain('5.5%')
+    expect(html).not.toContain('位置熟练度')
+    const pair = Object.values(game.chemistry)[0]!
+    pair.minutes = 5400
+    game.chemistryLocks = { [player.id]: [pair.players[1]] }
+    const awakened = renderDetailOverlay()
+    expect(awakened).toContain('data-action="toggle-chemistry-lock"')
+    expect(awakened).toContain('取消锁定')
   })
   it('对比中的球员和数据来自真实战报，支持两侧选择和各分类', () => {
     const { player, other } = setup()
@@ -87,6 +112,10 @@ describe('球员详情中的表现与对比页面', () => {
     Object.assign(ui, { screen: 'transfer', detailPlayerId: player.id, playerCompareId: other.id, playerDetailView: 'compare', playerCompareTab: 'attributes' })
     const foreignHtml = renderDetailOverlay()
     expect(foreignHtml).not.toContain('data-player-detail-view="compare"')
+    expect(foreignHtml).not.toContain('data-player-detail-view="chemistry"')
+    ui.playerDetailView = 'chemistry'
+    expect(renderDetailOverlay()).toContain('位置熟练度')
+    ui.playerDetailView = 'compare'
     expect(foreignHtml).not.toContain('pc-root')
     expect(foreignHtml).toContain('位置熟练度')
     expect(foreignHtml).toContain('转会不包含球员卡')

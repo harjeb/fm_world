@@ -183,6 +183,7 @@ import { applyLoadedCupSeason, applyLoadedMatchRecords, inductHallOfFameOnline, 
 import { renderChallenge } from './screens/challenge.ts'
 import { renderSeasonEvents } from './screens/events.ts'
 import { handlePitchCardsUiAction } from './screens/pitch-cards.ts'
+import { createRevealTimer } from './pitch-card-countdown.ts'
 import { installCardTilt } from './pitch-card-art.ts'
 import { applyOfflineClassicAction, changeClassicCupDraft, classicEnrollAction, classicSaveAction, fetchClassicView, rememberClassicEditorSections, selectClassicSlot, setClassicPreview, shouldPollClassicView } from './screens/classic-cup.ts'
 import { CLASSIC_CUP_ID, CLASSIC_FINISH, CLASSIC_FINISH_REWARDS } from '../game/events/classic-cup.ts'
@@ -248,6 +249,11 @@ import { cancelCurrentDialog, confirmCurrentDialog, confirmModal, isDialogOpen, 
 initTheme()
 const app = document.getElementById('app')!
 installCardTilt(app)
+let pitchMovePending = false
+const pitchReveal = createRevealTimer(
+  () => app.querySelector<HTMLButtonElement>('[data-auto-reveal]'),
+  () => document.hidden || pitchMovePending || app.inert || !!document.querySelector('dialog[open], [aria-modal="true"]'),
+)
 setDialogRender(() => render())
 const SAVE_FAILURE_NOTICE = '存档保存失败：浏览器未能写入本地存档。请勿刷新或关闭页面。'
 let satisfactionDialogueBusy = false
@@ -571,6 +577,7 @@ function render(): void {
     pixelRequest++
   }
   if (ui.bootGate) {
+    pitchReveal.stop()
     morph(app, `${ui.accountOpen ? renderAccountOverlay() : renderBootGate()}${renderNotice()}`)
     syncNoticeTimer()
     mountTurnstile()
@@ -625,6 +632,7 @@ function render(): void {
     ${renderDialogModal()}
     ${renderNotice()}
   `)
+  pitchReveal.sync()
   if (ui.screen === 'challenge') {
     const tabs = app.querySelector<HTMLElement>('.challenge-mode-tabs')
     const selected = tabs?.querySelector<HTMLElement>('.active')
@@ -2706,8 +2714,8 @@ document.addEventListener('click', async (event) => {
   const detailView = target.closest<HTMLElement>('[data-player-detail-view]')
   if (detailView?.dataset.playerDetailView && ui.detailPlayerId) {
     const view = detailView.dataset.playerDetailView
-    if (view === 'profile' || view === 'performance' || view === 'compare') {
-      if (view === 'compare' && !game.roster.some(player => player.id === ui.detailPlayerId)) return
+    if (view === 'profile' || view === 'performance' || view === 'chemistry' || view === 'compare') {
+      if ((view === 'compare' || view === 'chemistry') && !game.roster.some(player => player.id === ui.detailPlayerId)) return
       if (view === 'compare' && !ui.playerCompareId) {
         const candidates = comparisonCandidates()
         const player = candidates.find((item) => item.id === ui.detailPlayerId)
@@ -2916,8 +2924,14 @@ document.addEventListener('click', async (event) => {
     return
   }
   if (action.startsWith('pc-')) {
-    await handlePitchCardsUiAction(action, actionEl, commitOfflineTransaction)
-    render()
+    if (pitchMovePending) return
+    pitchMovePending = true
+    try {
+      await handlePitchCardsUiAction(action, actionEl, commitOfflineTransaction)
+    } finally {
+      pitchMovePending = false
+      render()
+    }
     return
   }
   switch (action) {
@@ -6851,6 +6865,14 @@ document.addEventListener('click', async (event) => {
         })
       }
       break
+    }
+    case 'toggle-facility-panel': {
+      const section = actionEl.dataset.section
+      if (section === 'basic' || section === 'complex') {
+        ui.facilityCollapsed[section] = !ui.facilityCollapsed[section]
+        render()
+      }
+      return
     }
     case 'chat-share-facilities': {
       const eco = economyOf(game)

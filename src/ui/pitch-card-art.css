@@ -51,15 +51,25 @@
   background: linear-gradient(125deg, var(--shade), white 18%, var(--rim) 31%, var(--shade) 47%, #fff 61%, var(--rim) 76%, var(--shade)) var(--mx) var(--my) / 180% 180%;
   box-shadow: 0 2px 0 var(--shade), 0 4px 0 #071621, 0 7px 12px #00101c44;
 }
-.pc-foil.rarity-rare { --rim: #8ce8ff; --shade: #2979e6; }
-.pc-foil.rarity-epic { --rim: #f8baff; --shade: #9851ef; }
-.pc-foil[data-card-type="player"] { --type-bg: #2c4c49; }
-.pc-foil[data-card-type="action"] { --type-bg: #574b2c; --label-ink: #e8ce89; --type-hue: 43deg; }
-.pc-foil[data-card-type="shout"] { --type-bg: #684043; --label-ink: #efbdb1; --type-hue: 6deg; }
-.pc-foil[data-card-pos="GK"] { --label-ink: #ddc18c; }
-.pc-foil[data-card-pos="DEF"] { --label-ink: #9ec1e4; }
-.pc-foil[data-card-pos="MID"] { --label-ink: #98ceb0; }
-.pc-foil[data-card-pos="FWD"] { --label-ink: #ebaea7; }
+.pc-foil,.pc-piece {
+  --face: radial-gradient(ellipse at 50% 10%, #5dafa6, #194650 67%, #0c2330);
+  --type-bg:#244c48;
+  --label-ink:#c4edda;
+}
+:is(.pc-foil,.pc-piece).rarity-rare { --rim: #8ce8ff; --shade: #2979e6; }
+:is(.pc-foil,.pc-piece).rarity-epic { --rim: #f8baff; --shade: #9851ef; }
+:is(.pc-foil,.pc-piece)[data-card-type="action"] {
+  --type-bg:#594323;
+  --label-ink:#ffdda1;
+  --face:repeating-linear-gradient(138deg,transparent 0 9px,#ffe59614 9px 12px),radial-gradient(ellipse at 62% 35%,#b87934,#5f3d1c 62%,#181f29);
+}
+:is(.pc-foil,.pc-piece)[data-card-type="shout"] {
+  --type-bg:#673941;
+  --label-ink:#ffd1be;
+  --face:repeating-conic-gradient(from 0deg at 50% 47%,#ffba8118 0 8deg,transparent 8deg 24deg),radial-gradient(ellipse at 50% 35%,#ac5858,#58273d 62%,#171d2b);
+}
+.pc-foil[data-card-type="action"] .pc-orbit { border-radius:15%; transform:rotate(45deg); }
+.pc-foil[data-card-type="shout"] .pc-orbit { border-radius:50% 50% 20% 20%; }
 .pc-foil[style] {
   box-shadow: 0 2px 0 var(--shade), 0 4px 0 #071621, 0 12px 20px #00101c5c;
   transition-duration: .09s;
@@ -80,7 +90,7 @@
   overflow: hidden;
   position: relative;
   height: 102px;
-  background: radial-gradient(ellipse at 50% 86%, hsl(var(--type-hue, var(--ink)) 48% 35%), transparent 73%), #0b1728;
+  background:var(--face);
 }
 .pc-print img {
   width: 128px;
@@ -90,7 +100,7 @@
   transform: translate(var(--shift), -4px);
   filter: contrast(1.12);
 }
-.pc-orbit, .pc-etch { position: absolute; }
+.pc-orbit { position: absolute; }
 .pc-orbit {
   width: 95px;
   aspect-ratio: 1;
@@ -101,17 +111,10 @@
   opacity: .6;
   transform: translateX(calc(-1 * var(--shift)));
 }
-.pc-etch {
-  font: italic 1000 69px/1 Impact, sans-serif;
-  letter-spacing: -.05em;
-  color: transparent;
-  -webkit-text-stroke: 1px #edfbff38;
-  transform: skew(-10deg);
-}
 .pc-emblem {
   height: 78px;
-  color: var(--rim);
-  filter: drop-shadow(0 3px 0 #081120) drop-shadow(0 0 8px var(--shade));
+  color:var(--label-ink);
+  filter: drop-shadow(0 3px 0 #081120) drop-shadow(0 4px 5px #140b1566);
   transform: translateX(var(--shift)) rotate(-9deg);
 }
 .pc-diffraction, .pc-laminate::after {
@@ -188,7 +191,24 @@
   color: #d4e3ef;
 }
 .pc-card-copy strong { margin: 0 -8px; padding: 4px 8px; font-size: 14px; line-height: 1.25; }
-.pc-card-copy b { font-size: 10px; color: #edf6ff; }
+.pc-card-copy b { font-size:14px; color:#fff; line-height:1.15; }
+.pc-card-copy b span:first-child { font-size:11px; font-weight:500; color:var(--label-ink); }
+.pc-effect {
+  display:inline-block;
+  padding:2px 5px;
+  border-radius:4px;
+  font:700 11px/1.1 system-ui,sans-serif;
+  white-space:nowrap;
+}
+.pc-effect-solid { color:#e0e8ef; background:#394956; }
+.pc-effect-wing, .pc-effect-center { color:#bcf2e1; background:#21594f; }
+.pc-effect-team { color:#d7f2bd; background:#395a32; }
+.pc-effect-rally { color:#ffe1a8; background:#79501e; }
+.pc-effect-solo { color:#e1e8ff; background:#3a5077; }
+.pc-effect-draw { color:#c5f5fa; background:#21616a; }
+.pc-effect-press { color:#ffe0c3; background:#803f29; }
+.pc-effect-shield { color:#cef1ff; background:#215474; }
+.pc-card-copy .pc-effect { float:right; }
 .pc-card-copy > span { min-height: 4.2em; }
 @media (prefers-reduced-motion: reduce) {
   .pc-foil, .pc-foil[style] { transform: none; transition: none; }

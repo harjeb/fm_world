@@ -50,6 +50,8 @@ describe('S6 pre-match dossier', () => {
       expect(seasonIntroForGame(game)?.slides.map(s => s.id)).toEqual([
         'pitch-cards',
         'chemistry-rework',
+        'club-budget',
+        'position-complex',
         'pve-dynasty',
         'opponent-report',
         'player-career',

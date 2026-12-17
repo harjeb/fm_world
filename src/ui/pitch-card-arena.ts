@@ -1,116 +1,69 @@
 import './pitch-card-arena.css'
-import {
-  COACH_STYLE_LABELS, defenderGuardValue, goalLineDefense, ownBackZone, PITCH_CARDS, PITCH_CARDS_MAX_ZONE_PLAYERS,
-  zoneLabelForPlayer, zonePower,
-  type PitchCardBoardPlayer, type PitchCardMatchState, type PitchCardSide, type PitchCardSideState, type PitchCardZone,
-} from '../game/events/pitch-cards/index.ts'
+import { AUTO_REVEAL_SECONDS } from './pitch-card-countdown.ts'
+import { LANES, LANE_NAMES, PITCH_CARDS, PITCH_CARDS_MAX_ROUNDS, PITCH_CARDS_MAX_ZONE_PLAYERS, laneScores, type PitchCardMatchState, type PitchCardId } from '../game/events/pitch-cards/index.ts'
+import { effectBadge, effectLabel, foilCard, pitchArtwork, pitchType } from './pitch-card-art.ts'
+import { deploymentPreview } from './pitch-card-deployment.ts'
+import { renderReveals } from './pitch-card-plays.ts'
+import { coachHint } from './pitch-card-tutorial.ts'
 import { esc } from './format.ts'
-import { cardPortrait } from './pitch-card-art.ts'
-import { opponentPlays } from './pitch-card-plays.ts'
 
-interface ArenaOptions {
-  deploying?: boolean
-  subZone?: PitchCardZone | null
+function piece(id: PitchCardId, status: string) {
+  const card = PITCH_CARDS[id]
+  const label = esc([pitchType(card), card.name, `基础战力 ${card.power}`, effectLabel(card), card.desc].filter(Boolean).join(' · '))
+  return `<button type="button" data-action="pc-inspect" data-card="${id}" aria-label="查看${label}" class="pc-piece rarity-${card.rarity} ${status}" data-card-type="${card.type}" title="${label}">
+    <span class="pc-token-art">${pitchArtwork(card)}</span>
+    <b>${card.power}</b>${effectBadge(card)}<small>${esc(card.name)}</small>
+  </button>`
 }
 
-function teamBadge(team: PitchCardSideState): string {
-  const away = team.side === 1
-  const name = esc(team.ownerName)
-  const deck = esc(team.deckName)
-  return `<div class="pc-team ${away ? 'is-opp' : ''}">
-    <svg viewBox="0 0 42 48" aria-hidden="true">
-      <path d="M21 2 40 8V23Q39 37 21 46Q3 37 2 23V8Z" fill="#0e1b26" stroke="currentColor" stroke-width="2"/>
-      <path fill="currentColor" d="${away
-        ? 'M7 11 21 7 35 11V16L21 12 7 16ZM7 20 21 16 35 20V26L21 21 7 26ZM11 30 21 26 31 30 21 39Z'
-        : 'M7 12 13 10V31L7 23ZM18 9 21 8 24 9V37L21 40 18 37ZM29 10 35 12V23L29 31Z'}"/>
-    </svg>
-    <div><strong title="${name}">${name}</strong><small title="${deck}">${deck} · ${COACH_STYLE_LABELS[team.coachStyle]}</small></div>
-  </div>`
-}
-
-function keeper(team: PitchCardSideState, defense: number): string {
-  const gk = PITCH_CARDS[team.gkId]
-  return `<div class="pc-goal-box ${team.side ? 'is-opp' : ''}" title="${esc(gk.desc)}">
-    <span class="pc-goal-label">${team.side ? '敌方' : '己方'}球门</span>
-    <img src="${cardPortrait(gk)}" alt="" draggable="false">
-    <strong>${esc(gk.name)}</strong>
-    <span>扑救 ${gk.save}</span>
-    <b>防线 ${defense}</b>
-  </div>`
-}
-
-function token(bp: PitchCardBoardPlayer, side: PitchCardSide, zone: PitchCardZone, canSub: boolean): string {
-  const card = PITCH_CARDS[bp.cardId]
-  const name = esc(card.name)
-  const guard = !bp.locked && zone === ownBackZone(side) ? defenderGuardValue(card) : 0
-  const dots = Array.from({ length: bp.maxStamina }, (_, i) =>
-    `<i class="pc-stam-dot ${i < bp.stamina ? '' : 'is-empty'}"></i>`).join('')
-  const status = bp.locked ? '盯防锁定' : bp.shield ? '铁人护盾' : ''
-  return `<div data-key="unit-${bp.uid}" class="pc-unit ${bp.locked ? 'is-locked' : ''} ${canSub ? 'is-sub-target' : ''}"
-    title="${name} · 战力 ${card.power} · 体能 ${bp.stamina}/${bp.maxStamina} ${status}｜${esc(card.desc)}">
-    <div class="pc-token">
-      <img src="${cardPortrait(card)}" alt="" draggable="false">
-      <b aria-label="战力 ${card.power}">${card.power}</b>
-      ${status ? `<span aria-label="${status}">${bp.locked ? '🔒' : '🛡️'}</span>` : ''}
+export function renderPitchArena(match: PitchCardMatchState, selected: number | null, teaching = false): string {
+  const [me, rival] = match.sides
+  const scores = laneScores(match, match.pending)
+  const mine = scores.filter(([a,b]) => a > b).length
+  const theirs = scores.filter(([a,b]) => b > a).length
+  const card = selected === null ? undefined : PITCH_CARDS[me.hand[selected]]
+  const canPlay = me.hand.some(id => PITCH_CARDS[id].cost <= me.ap) && me.zones.flat().length + match.pending.length < LANES.length * PITCH_CARDS_MAX_ZONE_PLAYERS
+  const lanes = LANES.map(z => {
+    const [a,b] = scores[z]
+    const preview = deploymentPreview(match, selected, z)
+    const pending = match.pending.filter(p => p.zone === z)
+    const count = me.zones[z].length + pending.length
+    const row = (i: 0 | 1) => {
+      const cards = match.sides[i].zones[z]
+      const fresh = match.reveals.at(-1)?.[i].filter(p => p.zone === z).length ?? 0
+      const tokens = cards.map((id, j) => piece(id, j >= cards.length - fresh ? 'fresh' : ''))
+      if (i === 0) tokens.push(...pending.map(p => piece(p.cardId, 'queued')))
+      while (tokens.length < PITCH_CARDS_MAX_ZONE_PLAYERS) tokens.push('<span class="pc-slot" aria-hidden="true"></span>')
+      // Keep piece nodes mounted so hand selection cannot restart reveal animations.
+      return `<div class="pc-squad ${i ? 'away' : 'home'}"${card ? ' inert' : ''} role="group" aria-label="${i ? '对手' : '我方'}${LANE_NAMES[z]}">${tokens.join('')}</div>`
+    }
+    return `<div class="pc-route ${a > b ? 'ahead' : a < b ? 'behind' : ''} ${preview ? 'target' : ''}">
+      <div class="pc-lane-title"><strong>${LANE_NAMES[z]}</strong><span>${a > b ? '领先' : a < b ? '落后' : '持平'}</span></div>
+      ${row(1)}
+      <div class="pc-duel"><span>我方</span><b>${a}</b><i>:</i><b>${b}</b><span>对手</span></div>
+      ${row(0)}
+      <span class="pc-drop">${preview ? `放这里 → ${preview[0]} : ${preview[1]}` : count === PITCH_CARDS_MAX_ZONE_PLAYERS ? '已满' : `我方 ${count} / 4`}</span>
+      <button type="button" class="pc-target" data-action="pc-deploy-zone" data-zone="${z}" ${preview ? '' : 'disabled aria-disabled="true"'} aria-label="${LANE_NAMES[z]} 我方 ${a} 对手 ${b}${preview ? `，放置后 ${preview[0]} 比 ${preview[1]}` : ''}"></button>
+    </div>`
+  }).join('')
+  const outcome = match.winReason === 'draw' ? '平局' : match.winner === 0 ? '胜利' : '落败'
+  const totals = [0, 1].map(i => scores.reduce((n, s) => n + s[i], 0)).join(' : ')
+  const countdown = canPlay ? '' : `data-auto-reveal="${esc(match.matchId)}:${match.round}:${match.pending.length}"`
+  const hint = !canPlay ? (match.pending.length ? '本回合已无可出牌，倒计时结束自动翻牌。可撤回重选。' : '没有可出的牌，倒计时结束自动翻牌。')
+    : teaching ? coachHint(match, selected) : card ? `${card.name} · 【${effectLabel(card)}】${card.desc}　点一路放置，预估分数不含对手暗牌。`
+    : '点亮起的手牌，再选一路。赢下两路就赢！'
+  return `<section class="pc-lane-arena">
+    <div class="pc-ribbon pc-match-strip"><strong>${teaching ? '新手教学' : match.mode === 'practice' ? '练习' : '天梯'} · 第 ${match.round} / ${PITCH_CARDS_MAX_ROUNDS} 回合</strong>
+      <span class="pc-match-score"><span>我方</span><b>${mine} : ${theirs}</b><span>${esc(rival.ownerName)}</span><small>${match.pending.length ? '预计' : ''}领先路数</small></span>
+      ${teaching ? '<button class="btn small" data-action="pc-lesson-exit">退出教学</button>' : match.ended ? '' : '<button class="btn small" data-action="pc-forfeit">认输</button>'}
     </div>
-    <strong>${name}</strong>
-    <span class="pc-stamina" aria-label="体能 ${bp.stamina}/${bp.maxStamina}">${dots}${guard ? ` 协+${guard}` : ''}</span>
-    ${canSub ? `<button class="pc-field-target" data-action="pc-sub-victim" data-zone="${zone}" data-uid="${bp.uid}" aria-label="换下${name}"></button>` : ''}
-  </div>`
-}
-
-function renderLane(match: PitchCardMatchState, zone: PitchCardZone, options: ArenaOptions): string {
-  const [me, opp] = match.sides
-  const { subZone, deploying } = options
-  const canSub = subZone != null && (zone === subZone || me.zones[subZone].length < PITCH_CARDS_MAX_ZONE_PLAYERS)
-  const name = zoneLabelForPlayer(zone)
-  const action = deploying ? `data-action="pc-deploy-zone" data-zone="${zone}"` : ''
-  const mine = zonePower(match, me, zone, match.ballOwner === 0 ? 'attack' : 'steal')
-  const theirs = zonePower(match, opp, zone, 'defend')
-  return `<div class="pc-zone ${match.ballZone === zone ? 'has-ball' : ''} ${action ? 'is-selectable' : ''}">
-    <b class="pc-zone-head">${name}</b>
-    <div class="pc-zone-side is-opp">${opp.zones[zone].map(bp => token(bp, opp.side, zone, false)).join('')}</div>
-    <div class="pc-zone-side">${me.zones[zone].map(bp => token(bp, me.side, zone, canSub)).join('')}</div>
-    <div class="pc-zone-power" title="区域战力"><b>我 ${mine}</b> : <b>敌 ${theirs}</b></div>
-    ${action ? `<button class="pc-field-target" ${action} aria-label="部署到${name}"></button>` : ''}
-  </div>`
-}
-
-export function renderPitchArena(match: PitchCardMatchState, options: ArenaOptions = {}): string {
-  const [me, opp] = match.sides
-  const goal = match.lastGoalEvent
-  return `<section class="pc-stadium" aria-label="对战球场">
-    <div class="pc-scoreboard">
-      ${teamBadge(me)}
-      <div class="pc-score">
-        <small>第 ${match.round} 回合</small>
-        <strong aria-label="比分 ${me.score} : ${opp.score}">${me.score} <i>:</i> ${opp.score}</strong>
-      </div>
-      ${teamBadge(opp)}
-    </div>
-    <div class="pc-arena">
-      <div class="pc-markings" aria-hidden="true"><i></i><i></i></div>
-      ${keeper(me, goalLineDefense(match, me))}
-      <div class="pc-lanes">
-        ${([0, 1, 2] as const).map(z => renderLane(match, z, options)).join('')}
-        <div class="pc-possession ${match.ballOwner ? 'is-opp' : ''}" data-ball-zone="${match.ballZone}">
-          <svg viewBox="0 0 32 32" aria-hidden="true">
-            <circle cx="16" cy="16" r="15" fill="#f4f7ee"/>
-            <path fill="#1d303b" d="m16 9 7 5-3 8h-8l-3-8zM10 3q6-3 12 0l-6 3zM2 12l4 1-2 9q-4-5-2-10M30 12l-4 1 2 9q4-5 2-10M5 26l5-2 3 6q-5-1-8-4M27 26l-5-2-3 6q5-1 8-4"/>
-            <path stroke="#1d303b" d="M16 5v5M5 13l5 1m12 0 5-1M9 26l4-5m6 0 4 5"/>
-          </svg>${match.ballOwner ? '对手持球' : '我方持球'}
-        </div>
-      </div>
-      ${keeper(opp, goalLineDefense(match, opp))}
-      <div class="pc-play-layer" data-key="${esc(match.matchId)}" data-morph-skip role="status" aria-live="polite" aria-atomic="true"></div>
-    </div>
-    <div class="pc-sideline">
-      <b>${match.ended ? '已终场' : match.activeSide ? '对手回合' : '我方回合'}</b>
-      ${opponentPlays(match).length ? '<button type="button" class="pc-replay" data-action="pc-replay-opponent">↻ 对手回放</button>' : ''}
-      <span>对手手牌 ${opp.hand.length} · 牌库 ${opp.deck.length}</span>
-    </div>
-    ${goal ? `<div class="pc-goal-banner" data-key="goal-${goal.seq}" role="status">
-      <b>GOAL!</b> ${goal.scorerSide ? '对手' : '我方'} · ${esc(goal.scorerName)}破门！威力 ${goal.power} &gt; 防线 ${goal.defense}
-    </div>` : ''}
+    <div class="pc-routes">${lanes}</div>
+    ${renderReveals(match)}
+    ${match.ended ? `<div class="pc-ribbon"><strong>${outcome} · ${match.winReason === 'forfeit' ? '已认输' : match.winReason === 'lanes' ? '领先路数更多的一方获胜' : '路数相同，总战力 ' + totals}</strong>
+      ${teaching ? '' : '<button class="btn primary" data-action="pc-lobby">返回大厅 · 查看结算</button>'}</div>`
+    : `<div class="pc-ribbon"><strong>费用 ${me.ap} / ${match.round}<span class="pc-energy" aria-hidden="true">${Array.from({length:match.round}, (_,i) => `<i class="${i < me.ap ? 'lit' : ''}"></i>`).join('')}</span></strong><span aria-live="polite">${esc(hint)}</span>
+      <button class="btn small" data-action="pc-undo" ${match.pending.length ? '' : 'disabled'}>撤回</button>
+      <button class="btn primary" data-action="pc-end-turn" ${countdown}>${match.round === 6 ? '最后一轮 · ' : ''}同时翻牌${canPlay ? '' : `<span data-countdown> · ${AUTO_REVEAL_SECONDS}s</span>`}</button></div>
+      <div class="pc-hand-grid">${me.hand.map((id,i) => `<button data-card-tilt class="pc-hand-card ${selected === i ? 'is-selected' : ''}" data-action="pc-card-click" data-index="${i}" aria-pressed="${selected === i}" ${PITCH_CARDS[id].cost > me.ap ? 'disabled' : ''}>${foilCard(PITCH_CARDS[id])}</button>`).join('')}</div>`}
   </section>`
 }

@@ -124,7 +124,9 @@ describe('S6 绿茵专项训练综合体（Position Performance Complex）', () 
   it('俱乐部设施页 UI：S5 隐藏综合体，S6 展示全部 5 座专项馆与施工状态', () => {
     const game = createInitialGame(902)
     const prevTab = ui.clubTab
+    const previousCollapse = ui.facilityCollapsed
     try {
+      ui.facilityCollapsed = { basic: false, complex: false }
       ui.clubTab = 'facilities'
       game.season.index = 5
       setGame(game)
@@ -140,7 +142,19 @@ describe('S6 绿茵专项训练综合体（Position Performance Complex）', () 
       }
       expect(html).not.toContain('定位球战术专精馆')
       expect(html).not.toContain('体能与恢复科学馆')
+      expect(html.match(/data-action="toggle-facility-panel"/g)).toHaveLength(2)
+      ui.facilityCollapsed.basic = true
+      const basicClosed = renderClub()
+      expect(basicClosed).toContain('id="facility-basic" hidden')
+      expect(basicClosed).toContain('data-action="chat-share-facilities"')
+      expect(basicClosed).toContain('pos-complex-cards')
+      ui.facilityCollapsed = { basic: false, complex: true }
+      const complexClosed = renderClub()
+      expect(complexClosed).toContain('id="facility-complex" hidden')
+      expect(complexClosed).toContain('class="facility-cards"')
+      expect(complexClosed).not.toContain('pos-complex-cards')
     } finally {
+      ui.facilityCollapsed = previousCollapse
       ui.clubTab = prevTab
     }
   })
