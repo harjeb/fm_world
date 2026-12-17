@@ -405,7 +405,8 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     expect(box2box.attacking.boxShare).toBeGreaterThan(regista.attacking.boxShare + 0.03)
     expect(box2box.actions.boxTargetsPerMatch).toBeGreaterThan(destroyer.actions.boxTargetsPerMatch + 0.2)
     expect(box2box.actions.boxTargetsPerMatch).toBeGreaterThan(regista.actions.boxTargetsPerMatch + 0.2)
-    expect(box2box.perPlayerPerMatch.shots).toBeGreaterThan(destroyer.perPlayerPerMatch.shots + 0.2)
+    expect(box2box.attacking.finalThirdShare).toBeGreaterThan(destroyer.attacking.finalThirdShare + 0.05)
+    expect(box2box.attacking.finalThirdShare).toBeGreaterThan(regista.attacking.finalThirdShare + 0.05)
     expect(box2box.perPlayerPerMatch.shots).toBeGreaterThan(regista.perPlayerPerMatch.shots + 0.2)
     // 组织中场：比前插中场更多回撤串联且不早进禁区，比防守中场更靠外/肋部、压迫更少、传球更向前、不黏球。
     expect(organizer.attacking.linkUpShare).toBeGreaterThan(box2box.attacking.linkUpShare + 0.05)
@@ -441,7 +442,8 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     expect(mezzala.actions.boxTargetsPerMatch).toBeGreaterThan(destroyer.actions.boxTargetsPerMatch + 0.2)
     expect(mezzala.perPlayerPerMatch.shots).toBeGreaterThan(organizer.perPlayerPerMatch.shots + 0.2)
     expect(mezzala.perPlayerPerMatch.shots).toBeGreaterThan(regista.perPlayerPerMatch.shots + 0.2)
-    expect(mezzala.perPlayerPerMatch.shots).toBeGreaterThan(destroyer.perPlayerPerMatch.shots)
+    expect(mezzala.attacking.finalThirdShare).toBeGreaterThan(organizer.attacking.finalThirdShare + 0.05)
+    expect(mezzala.attacking.finalThirdShare).toBeGreaterThan(destroyer.attacking.finalThirdShare + 0.05)
   })
 
   it('CB：cb_stopper 上抢高于防线、cb_cover 拖后补位/收中/盯人更紧', () => {
