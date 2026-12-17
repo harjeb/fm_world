@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.4.5'
+export const APP_VERSION = 'v1.4.6'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,20 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.4.6',
+    date: '2026-12-17',
+    headline: '修复发球门球时对方前锋仍停留在禁区内守门的问题',
+    summary: '完善实况引擎球门球开球规则，发球门球前要求对方球员全部退出大禁区，避免对手前锋留在禁区内近身堵截门将开球。',
+    items: [
+      {
+        badge: '实况引擎',
+        tone: 'good',
+        title: '球门球开球前强制对方球员退出大禁区',
+        desc: '修复发球门球准备阶段对方进攻球员仍停留在禁区内守门将的问题，现按足球规则待对方球员退至大禁区外后再由门将开球。',
+      },
+    ],
+  },
   {
     version: 'v1.4.5',
     date: '2026-12-17',
