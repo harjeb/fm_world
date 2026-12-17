@@ -608,4 +608,101 @@ describe('simV2 2D 动画与 AI 演进回归', () => {
     expect(k.passModel(mate, att, 'short', aTeam, mate, att, false).a).toBeGreaterThan(beforeMatePass.a + (GAME_RULES.rebalanceV2 ? 2.5 : 3))
     expect(k.shotModel(mate, hTeam, aTeam, { point: { x: 89, y: 32 }, header: false, penalty: false, freeKick: false, foot: 'right' }).finishScore).toBeGreaterThan(beforeMateShot.finishScore + 1)
   })
+
+  it('PesEngine 边后卫感知无球中路单刀前锋：即使球在对方半场也会提前内收并退至球门侧', () => {
+    const g = new PesGame({ seed: 21, ...baselineTeams(1), durationSeconds: 900, offside: true, noInjuries: true })
+    const m = g.match
+    const home = m.teams[0] // dir = +1，己方球门在 x = -HL
+    const away = m.teams[1]
+    const carrier = away.players.find((p) => p.slot === 6)! // 对方中场在对方半场持球
+    carrier.pos.x = 18
+    carrier.pos.y = 20
+    m.ball.owner = carrier.pid
+    m.ball.x = carrier.pos.x
+    m.ball.y = carrier.pos.y
+    m.ball.frozen = false
+
+    const lb = home.players.find((p) => p.line <= 0.35 && p.hn.y < 0.25)!
+    const oppSt = away.players.find((p) => p.line >= 0.7)!
+    // 场景 A：对方前锋仍在对方半场，无中路身后威胁
+    oppSt.pos.x = 22
+    oppSt.pos.y = 0
+    for (const o of away.players) {
+      if (o.pid !== carrier.pid && o.pid !== oppSt.pid && o.slot !== 0) { o.pos.x = 25; o.pos.y = 20 }
+    }
+    const noRunnerTarget = (m as unknown as { formationTarget: (p: typeof lb) => { x: number; y: number } }).formationTarget(lb)
+
+    // 场景 B：球仍在对方半场，但对方前锋已反越位插到我方防线身后中路
+    oppSt.pos.x = -34
+    oppSt.pos.y = 0
+    const withRunnerTarget = (m as unknown as { formationTarget: (p: typeof lb) => { x: number; y: number } }).formationTarget(lb)
+
+    expect(Math.abs(withRunnerTarget.y)).toBeLessThan(Math.abs(noRunnerTarget.y) - 3)
+    expect(withRunnerTarget.x).toBeLessThan(noRunnerTarget.x)
+  })
+
+  it('PesEngine 盯人感知半径随防守者视野属性增强，且中卫/前锋遵守角色分工护栏', () => {
+    const g = new PesGame({ seed: 22, ...baselineTeams(1), durationSeconds: 900, offside: true, noInjuries: true })
+    const m = g.match
+    const home = m.teams[0] // dir = +1
+    const away = m.teams[1]
+    const carrier = away.players.find((p) => p.slot === 1)!
+    carrier.pos.x = 30
+    carrier.pos.y = 25
+    m.ball.owner = carrier.pid
+    m.ball.x = carrier.pos.x
+    m.ball.y = carrier.pos.y
+    m.ball.frozen = false
+
+    const mid = home.players.find((p) => p.line > 0.35 && p.line < 0.7)!
+    const threat = away.players.find((p) => p.line >= 0.7)!
+    // 安排 2 名己方队友在持球人附近负责上抢与协防，其余移远，确保 mid 专注盯人池测试
+    let nearCarrier = 0
+    for (const d of home.players) {
+      if (d.slot === 0 || d.pid === mid.pid) continue
+      if (nearCarrier < 2 && d.line < 0.7) {
+        d.pos.x = carrier.pos.x - 2 - nearCarrier
+        d.pos.y = carrier.pos.y - nearCarrier
+        nearCarrier++
+      } else {
+        d.pos.x = 45
+        d.pos.y = -30
+      }
+    }
+    for (const o of away.players) {
+      if (o.slot === 0 || o.pid === carrier.pid || o.pid === threat.pid) continue
+      o.pos.x = 45
+      o.pos.y = 30
+    }
+    mid.pos.x = -10
+    mid.pos.y = 0
+    threat.pos.x = -10
+    threat.pos.y = 17 * m.spec.K
+
+    const runMarks = () => {
+      home.markEvalAt = undefined
+      ;(m as unknown as { updateShape: () => void }).updateShape()
+    }
+    // 低视野（0.35 → 半径 13.6m）：17m 外无法感知
+    mid.ab.vision = 0.35
+    runMarks()
+    expect(home.marks[mid.slot]).toBe(-1)
+
+    // 高视野（0.95 → 半径 18.4m）：17m 处提前发现并接管盯防
+    mid.ab.vision = 0.95
+    runMarks()
+    expect(home.marks[mid.slot]).toBe(threat.pid)
+
+    // 角色分工护栏：己方前锋（line >= 0.72）不参与我方深度防区（oLx < -10*K）盯人
+    const striker = home.players.find((p) => p.line >= 0.72)!
+    striker.pos.x = -24 * m.spec.K
+    striker.pos.y = 0
+    striker.ab.vision = 0.95
+    mid.pos.x = 45
+    mid.pos.y = -30
+    threat.pos.x = -20 * m.spec.K
+    threat.pos.y = 0
+    runMarks()
+    expect(home.marks[striker.slot]).toBe(-1)
+  })
 })

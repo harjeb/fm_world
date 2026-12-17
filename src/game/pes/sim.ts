@@ -3585,7 +3585,7 @@ export class PesMatch {
       // 内收边卫：无球时主动收窄肋部；当本方中卫前顶上抢时大幅内收并拖后保护中路空当。
       const backlineCover = this.pref(p, 'backlineCover')
       if (this.rules.fullbackDefTuck && p.line <= 0.35 && Math.abs(p.hn.y - 0.5) >= 0.24) {
-        // 所有边后卫的基础防守内收：球在弱侧进入本方半场时收窄保护远门柱/肋部；中卫上抢时适度内收补中。
+        // 所有边后卫的基础防守内收：球在弱侧进入本方半场时收窄保护远门柱/肋部；中卫上抢或对手中路前插单刀时内收补中。
         const fbSide = Math.sign(ly0) || 1
         const depthFactor = clamp01((16 * K - bxt) / (44 * K))
         const weakFactor = clamp01((6 * K - byt * fbSide) / (26 * K))
@@ -3596,6 +3596,29 @@ export class PesMatch {
           const coverBlend = byt * fbSide < 6 * K ? 0.34 : 0.22
           ly = lerp(ly, clamp(byt * 0.35, -10 * K, 10 * K), coverBlend)
           lx -= K * 1.2
+        }
+        // 对方无球中路前锋/跑动者已经插到防线附近或身后：即使球还在中前场或边路，边后卫也立即内收并退至球门侧保护。
+        const opp = this.other(t)
+        let bestRunner: PesPlayer | null = null
+        let bestRunnerLx = Infinity
+        for (let i = 0; i < opp.players.length; i++) {
+          const o = opp.players[i]
+          if (o.slot === 0 || o.pid === b.owner) continue
+          if (Math.abs(o.pos.y) > 16 * K) continue
+          const oLx = o.pos.x * t.dir
+          if (oLx < 8 * K && (oLx < lineX + 5 * K || o.mode === 'run') && oLx < bestRunnerLx) {
+            bestRunnerLx = oLx
+            bestRunner = o
+          }
+        }
+        if (bestRunner) {
+          const runnerThreat = clamp01((10 * K - bestRunnerLx) / (32 * K))
+          const tuckBlend = clamp(0.32 + 0.42 * runnerThreat, 0, 0.78)
+          const coverY = clamp(bestRunner.pos.y * 0.55 + fbSide * 7.5 * K, -12 * K, 12 * K)
+          ly = lerp(ly, coverY, tuckBlend)
+          if (bestRunnerLx < lx + 2 * K) {
+            lx = Math.min(lx, lerp(lx, bestRunnerLx - 2.0 * K, clamp(0.45 + 0.45 * runnerThreat, 0, 0.9)))
+          }
         }
       }
       if (backlineCover > 0 && p.line <= 0.35) {
@@ -5253,19 +5276,27 @@ export class PesMatch {
 
       const dir = t.dir
       const maxMark16 = 16 * K
+      // 视野（vision）驱动的盯人感知半径：以 0.65 为基准 16m，低视野约 13.6m，高视野可达 18.8m。
+      const markRadius = (d: PesPlayer) => (16 + ((d.ab.vision ?? 0.65) - 0.65) * 8) * K
+      // 角色分工护栏：中卫不被拉去对方半场盯回撤球员，前锋不参与我方深度防区盯人以保留反击点。
+      const canMark = (d: PesPlayer, o: PesPlayer) => {
+        const oLx = o.pos.x * dir
+        if (d.line >= 0.72 && oLx < -10 * K) return false
+        if (d.line <= 0.32 && Math.abs(d.hn.y - 0.5) < 0.24 && oLx > 4 * K) return false
+        return true
+      }
       if (this.v2 && prevMarks) {
         const keepMarks = t.markEvalAt !== undefined && this.time < t.markEvalAt
         if (keepMarks) {
           // 0.20s 稳定窗口内保留仍然合法的盯人配对，防止每帧 60Hz 互相切换目标
           const markedStamp = this.scratchMarkedStamp
-          const maxMark17 = 17 * K
           for (let i = 0; i < outfield.length; i++) {
             const d = outfield[i]
             if (usedStamp[d.pid] === stamp) continue
             const mid = prevMarks[d.slot]
             if (mid === undefined || mid < 0 || mid === b.owner || markedStamp[mid] === stamp) continue
             const o = oppStamp[mid] === stamp ? this.players[mid] : undefined
-            if (o && dist(d.pos, o.pos) < maxMark17) {
+            if (o && canMark(d, o) && dist(d.pos, o.pos) < markRadius(d) + 1.0 * K) {
               t.marks[d.slot] = o.pid
               usedStamp[d.pid] = stamp
               markedStamp[o.pid] = stamp
@@ -5278,9 +5309,9 @@ export class PesMatch {
             let bestCost = 1e9
             for (let i = 0; i < outfield.length; i++) {
               const d = outfield[i]
-              if (usedStamp[d.pid] === stamp) continue
+              if (usedStamp[d.pid] === stamp || !canMark(d, o)) continue
               const dd = dist(d.pos, o.pos)
-              if (dd >= maxMark16) continue
+              if (dd >= markRadius(d)) continue
               const hdx = (d.hn.x - 0.5) * P.L * dir - o.pos.x
               const hdy = (d.hn.y - 0.5) * P.W * dir - o.pos.y
               const cost = dd + 0.15 * Math.sqrt(hdx * hdx + hdy * hdy)
@@ -5304,9 +5335,9 @@ export class PesMatch {
             let bestCost = 1e9
             for (let i = 0; i < outfield.length; i++) {
               const d = outfield[i]
-              if (usedStamp[d.pid] === stamp) continue
+              if (usedStamp[d.pid] === stamp || !canMark(d, o)) continue
               const dd = dist(d.pos, o.pos)
-              if (dd >= maxMark16) continue
+              if (dd >= markRadius(d)) continue
               const hdx = (d.hn.x - 0.5) * P.L * dir - o.pos.x
               const hdy = (d.hn.y - 0.5) * P.W * dir - o.pos.y
               const sticky = prevMarks[d.slot] === o.pid ? stickyBonus : 0
