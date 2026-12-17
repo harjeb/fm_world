@@ -290,11 +290,16 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       if (behind) x = lerp(x, coverX, runnerThreat * 0.85)
     }
     const wideY = anchor.y + (ball.y - anchor.y) * 0.36
-    let tuck = danger * (0.36 + 0.58 * centralFactor)
-    if (farSide) tuck += 0.22 * danger
-    else if (ballWide) tuck *= 0.55
+    // 边后卫内收由两部分驱动：球进入本方半场后的整体收缩（danger），
+    // 以及已经穿透中卫线/中场线的中路跑动者（runnerThreat）。
+    // 后者必须独立于球的位置生效：即使球还在前场/边路，只要对方前锋已经
+    // 从中路插到防线身后，边后卫也要立刻收进中路保护。
+    const baseTuck = danger * (0.36 + 0.58 * centralFactor)
+    const runnerTuck = runner ? runnerThreat * (0.55 + 0.25 * centralFactor) : 0
+    const nearTuck = !farSide && ballWide ? baseTuck * 0.55 : baseTuck
+    const farTuck = farSide ? baseTuck + 0.22 * Math.max(danger, runner ? runnerThreat : 0) : baseTuck
+    let tuck = Math.max(nearTuck, farTuck, runnerTuck)
     if (roleId === 'w_cover_back') tuck += 0.35
-    if (runner) tuck += runnerThreat * 0.22
     tuck = clamp(tuck, 0, 0.95)
     // 内收目标：距离中路约 10.5 米，并根据球在哪一侧微调（远端更靠后点）。
     const tuckedY = GOAL_Y + sideSign * 10.5 + (ball.y - GOAL_Y) * (farSide ? 0.05 : 0.12)

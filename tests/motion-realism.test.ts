@@ -146,6 +146,19 @@ describe('防守无球站位目标', () => {
     expect(lw.x).toBeGreaterThan(dm.x)
   })
 
+  it('球还在前场/边路但对方中锋已从中路插到防线身后时，边后卫仍立即内收', () => {
+    // 复现 triage 报告：home RB 原目标 (22.9,51.1)，runner ST (23.6,39.2)，ball (84.7,39.1)。
+    const ball = { x: 84.7, y: 39.1 }
+    const opponents = [{ id: 'opp-st', x: 23.6, y: 39.2, position: 'ST' }]
+    const lb = defendingOffBallTarget(context({ slotId: 'lb', roleId: 'w_back', ball, opponents }))
+    const rb = defendingOffBallTarget(context({ slotId: 'rb', roleId: 'w_back', ball, opponents }))
+    for (const target of [lb, rb]) {
+      expect(distToCenter(target.y)).toBeLessThanOrEqual(14)
+    }
+    // 球在另一侧（右侧）时，左路远端边后卫仍内收保护后点。
+    expect(distToCenter(lb.y)).toBeLessThanOrEqual(14)
+  })
+
   it('防线保持同一高度且落在战术线上，不塌回各自锚点', () => {
     const ball = { x: 30, y: GOAL_Y }
     const cbl = defendingOffBallTarget(context({ slotId: 'cbl', roleId: 'cb_cover', ball }))
