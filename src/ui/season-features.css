@@ -21,7 +21,7 @@
   overflow-wrap: anywhere;
 }
 .scout-dossier > summary svg { vertical-align: -3px; }
-.scout-dossier > summary span { margin-inline-start: 12px; color: var(--text-2); font-weight: 450; }
+.scout-dossier > summary > span { margin-inline-start: 12px; color: var(--text-2); font-weight: 450; }
 .scout-grid, .honour-roll, .honour-eleven {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
@@ -38,6 +38,23 @@
   line-height: 1.65;
 }
 .scout-grid ul { padding-inline-start: 18px; }
+.scout-grid ul.scout-advice { display: grid; gap: 6px; padding: 0; list-style: none; }
+.scout-advice li {
+  position: relative;
+  padding: 6px 10px 6px 26px;
+  border-radius: 7px;
+  background: rgb(128 153 168 / 9%);
+  line-height: 1.55;
+}
+.scout-advice li::before {
+  content: '';
+  position: absolute; left: 10px; top: 0.95em;
+  width: 7px; height: 7px; border-radius: 2px;
+  background: #18af91;
+  transform: rotate(45deg);
+}
+.scout-dossier.is-super-ai .scout-advice li::before { background: linear-gradient(135deg, var(--sai-cyan, #22d3ee), var(--sai-magenta, #e879f9)); }
+.scout-grid .super-ai-brief p { margin: 8px 0 0; }
 .scout-form { display: flex; flex-wrap: wrap; gap: 5px; }
 .scout-result {
   display: grid;
@@ -87,5 +104,5 @@
 @media (max-width: 680px) {
   .honour-roll { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .honour-roll article { padding: 10px; }
-  .scout-dossier > summary span { display: block; margin: 4px 0 0 16px; }
+  .scout-dossier > summary > span { display: block; margin: 4px 0 0 16px; }
 }

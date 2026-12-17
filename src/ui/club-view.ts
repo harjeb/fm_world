@@ -15,7 +15,7 @@ import { isHighLegendTier, legendTierOf } from '../game/data/legend-teams.ts'
 import { legendTeamById } from '../game/legend.ts'
 import { pveContentReady } from '../game/pve-content.ts'
 import { pveRoster } from './pve-details.ts'
-import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, isSuperAiClub, panel, superAiTag, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
+import { attrBarHtml, attrHeat, attributeRadar, caHeat, clubTitleBadge, crest, humanMark, icon, isSuperAiClub, panel, superAiMark, superAiTag, playerPositionBadge, positionMap, skillGroups, styledClubName, tag, traitLabel } from './components.ts'
 import { attrLabel, esc, playerCA, positionLabel } from './format.ts'
 import { tipAttrs } from './tooltip.ts'
 import { renderClubRankTrendPanel } from './rank-chart.ts'
@@ -247,7 +247,7 @@ export function clubRosterPanel(club: WorldPublicClub, selectedId?: string | nul
     : ''
   return `${coach}${panel(`${styledClubName(own ? PLAYER_TEAM_ID : club.id, club.name, own, look)}${humanMark(club.id, !!club.managed, !!club.aiTakeover)}${manager ? ` ${superAiTag('超级AI 执教', club.id)}` : club.aiTakeover ? ` ${tag('AI 接管中', 'gold')}` : ''}${legendMeta ? ` ${tag(`传奇杯 CA ${legendMeta.targetCa}`, 'gold')}` : ''} · 球员名单`, `${badge || appearance ? identity : ''}<p class="hint">${subtitle}</p>
     ${manager ? `<section class="super-ai-dossier">
-      <header><strong>${esc(manager.label)}</strong>${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</header>
+      <header>${superAiMark('lg', club.id)}<strong>${esc(manager.label)}</strong>${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</header>
       <p><b>战术偏好</b>${esc(manager.tactics)}</p>
       <p><b>引援思路</b>${esc(manager.recruitment)}</p>
       <p><b>发言风格</b>${esc(manager.voice)}</p>

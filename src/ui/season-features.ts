@@ -5,8 +5,11 @@ import type { MatchEnvironment } from '../game/match/environment.ts'
 import { isRetiringThisSeason } from '../game/retirement.ts'
 import type { Nominee, SeasonHonours } from '../game/season-honours.ts'
 import type { Fixture, GameState, Player } from '../game/types.ts'
-import { icon, isSuperAiClub, panel, tag } from './components.ts'
+import { icon, isSuperAiClub, panel, superAiMark, tag } from './components.ts'
 import { superAiPersonality } from '../game/super-ai-personality.ts'
+import { SUPER_AI_NAME } from '../game/super-ai.ts'
+import { MATCH_PLANS } from '../game/pes/match-plan.ts'
+import { STYLES_REV3 } from '../game/pes/tactics.ts'
 import { esc, positionLabel } from './format.ts'
 import './season-features.css'
 
@@ -29,9 +32,10 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
   const form = report.form.map(f => `<span class="scout-result" data-result="${f.result}"><small>第 ${f.round} 轮</small><b>${f.gf}:${f.ga} ${f.result}</b></span>`).join('')
   const lastHome = home && !cup && !game.season.fixtures.some(f => f.homeId === 'player' && f.round > fixture.round)
   const farewell = lastHome ? game.roster.filter(p => isRetiringThisSeason(game, p)) : []
+  const clubColor = club?.color ?? team?.color
   return `${farewell.length ? `<div class="s6-farewell"><b>主场告别日</b> · ${farewell.map(p => esc(p.name)).join('、')} 的最后一个联赛主场。安排出场，留下告别战记录。</div>` : ''}
-    <details class="scout-dossier">
-      <summary><b>${icon('search', 15)} 对手球探报告</b><span>${esc(name)}${report.formation ? ` · ${esc(report.formation)}` : ''}${report.style ? ` · ${esc(report.style)}` : ''}</span></summary>
+    <details class="scout-dossier${manager ? ' is-super-ai' : ''}">
+      <summary><b>${icon('search', 15)} 对手球探报告</b><span>${esc(name)}${manager ? superAiMark('sm', id) : ''}${report.formation ? ` · ${esc(report.formation)}` : ''}${report.style ? ` · ${esc(report.style)}` : ''}</span></summary>
       <div class="scout-grid">
         <section><h4>联赛近况 · 最新在前</h4>${form ? `<div class="scout-form">${form}</div>
           <p>近 ${report.form.length} 场进 ${report.gf} 球，失 ${report.ga} 球${report.headToHead ? ` · 上次交手我方 ${report.headToHead}` : ''}</p>` : '<p>还没有已结束的联赛，暂按公开阵容研判。</p>'}
@@ -39,9 +43,13 @@ export function scoutPreview(game: GameState, fixture: Pick<Fixture, 'homeId' | 
           <h4>重点盯防</h4>${report.threats.map(p => `<div class="scout-threat"><b>${esc(p.name)}</b><span>${p.goals} 球 / ${p.assists} 助攻</span></div>`).join('') || '<p>暂无近期进球或助攻记录。</p>'}
         </section>
         <section><h4>赛前准备</h4>
-          ${manager ? `<p><b>超级AI · ${esc(manager.label)}</b><br>执教倾向：${esc(manager.tactics)}</p>` : ''}
+          ${manager ? `<div class="super-ai-brief"${clubColor ? ` style="--sai-club:${esc(clubColor)}"` : ''}>
+            <header>${superAiMark('lg', id)}<div class="super-ai-brief-id"><span class="super-ai-brief-kicker">${SUPER_AI_NAME} 执教</span><strong>${manager.legend ? `${esc(manager.legend)} · ` : ''}${esc(manager.label)}</strong></div></header>
+            <div class="super-ai-brief-tags">${tag(esc(STYLES_REV3[manager.style].name), 'info')}${tag(esc(MATCH_PLANS[manager.plan].name))}</div>
+            <p><b>执教倾向</b><span>${esc(manager.tactics)}</span></p>
+          </div>` : ''}
           ${environment ? `<p>${esc(officialEnvironmentSummary(environment))}<br>常规计划打满 90 分钟预计消耗 ${prep.loss} 点体能，已计入训练基地。</p>` : ''}
-          <ul>${advice.map(item => `<li>${esc(item)}</li>`).join('') || '<li>暂未发现明显倾向，开局观察对手防线高度。</li>'}</ul>
+          <ul class="scout-advice">${advice.map(item => `<li>${esc(item)}</li>`).join('') || '<li>暂未发现明显倾向，开局观察对手防线高度。</li>'}</ul>
           <button class="btn small" data-nav="lineup">调整战术与换人 ${icon('right', 12)}</button>
         </section>
       </div>

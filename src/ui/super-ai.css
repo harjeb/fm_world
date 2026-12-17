@@ -38,16 +38,28 @@
 }
 @keyframes sai-shift { to { background-position: 200% 50%; } }
 
-.super-ai-dossier {
-  margin: 12px 16px;
-  padding: 12px 16px;
-  border-left: 3px solid var(--sai-cyan, #16b8ca);
-  background: linear-gradient(106deg, rgb(14 172 196 / 11%), transparent);
-  border-radius: 0 9px 9px 0;
+/* ---------- 超级AI 档案卡（俱乐部页 .super-ai-dossier / 赛前球探 .super-ai-brief） ---------- */
+.super-ai-dossier, .super-ai-brief {
+  position: relative; overflow: hidden; isolation: isolate;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, var(--sai-cyan) 9%, transparent), color-mix(in srgb, var(--sai-violet) 6%, transparent) 50%, color-mix(in srgb, var(--sai-magenta) 9%, transparent)) padding-box,
+    linear-gradient(var(--panel-2, var(--panel)), var(--panel-2, var(--panel))) padding-box,
+    linear-gradient(120deg, color-mix(in srgb, var(--sai-cyan) 70%, transparent), color-mix(in srgb, var(--sai-violet) 55%, transparent), color-mix(in srgb, var(--sai-magenta) 70%, transparent)) border-box;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--sai-glow-2) 60%, transparent);
 }
+.super-ai-dossier::after, .super-ai-brief::after {
+  content: ""; position: absolute; top: -60%; bottom: -60%; left: 0; width: 30%; z-index: -1;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+  animation: sai-sweep 6s ease-in-out infinite;
+  pointer-events: none;
+}
+.super-ai-dossier { margin: 12px 16px; padding: 12px 16px; }
 .super-ai-dossier header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.super-ai-dossier header .super-ai-mark { margin-left: 0; }
 .super-ai-dossier strong { font-size: 15px; }
-.super-ai-dossier p {
+.super-ai-dossier p, .super-ai-brief p {
   display: grid;
   grid-template-columns: 5em minmax(0, 1fr);
   margin: 7px 0 0;
@@ -55,7 +67,36 @@
   color: var(--text-2);
   line-height: 1.55;
 }
-.super-ai-dossier p b { font-weight: 600; }
+.super-ai-dossier p b, .super-ai-brief p b {
+  font-weight: 650; color: var(--text);
+}
+
+.super-ai-brief { margin: 4px 0 10px; padding: 10px 12px 10px 14px; }
+.super-ai-brief::before {
+  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, var(--sai-club, var(--sai-cyan)), var(--sai-magenta));
+}
+.super-ai-brief header { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.super-ai-brief header .super-ai-mark { margin-left: 0; }
+.super-ai-brief-id { display: grid; gap: 1px; min-width: 0; }
+.super-ai-brief-kicker {
+  font-size: 10.5px; font-weight: 750; letter-spacing: 0.08em;
+  background: linear-gradient(90deg, var(--sai-cyan), var(--sai-magenta));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.super-ai-brief-id strong {
+  font-size: 14px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.super-ai-brief-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.super-ai-brief p { font-size: 12px; margin-top: 8px; }
+
+/* 球探报告外框：对手由超级AI 执教时换成霓虹描边 */
+.scout-dossier.is-super-ai {
+  border-color: color-mix(in srgb, var(--sai-violet) 45%, transparent);
+  background: linear-gradient(105deg, color-mix(in srgb, var(--sai-cyan) 9%, transparent), color-mix(in srgb, var(--sai-magenta) 6%, transparent) 60%, transparent);
+}
+.scout-dossier.is-super-ai > summary .super-ai-mark { margin-inline: 5px 1px; vertical-align: -4px; }
 .super-ai-mark[data-tip], .super-ai-tag[data-tip] { cursor: help; }
 .chat-super-coaches {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;
@@ -246,7 +287,8 @@
 @media (prefers-reduced-motion: reduce) {
   .super-ai-mark, .super-ai-avatar, .super-ai-tag, .chat-msg.chat-msg--super-ai { animation: none; }
   .super-ai-mark::before, .super-ai-avatar::before, .super-ai-shout-fx-bot::before { animation: none; }
-  .super-ai-mark-face::after, .chat-msg.chat-msg--super-ai::after, .super-ai-shout-fx::before { display: none; }
+  .super-ai-mark-face::after, .chat-msg.chat-msg--super-ai::after, .super-ai-shout-fx::before,
+  .super-ai-dossier::after, .super-ai-brief::after { display: none; }
   .super-ai-shout-fx { left: 50%; transform: translateX(-50%); animation: sai-fade 4.6s ease-in-out forwards; }
 }
 @keyframes sai-fade {
