@@ -1665,7 +1665,7 @@ export class MatchEngine {
       if (receiver.role === 'w_wingback' && wideZone(receiver) && forward > 2) tactical += 0.010
       if (receiver.role === 'w_cover_back' && type === 'short' && forward <= 4) tactical += 0.060
       if (receiver.role === 'w_inside' && receiverInBox) tactical += 0.012
-      if (receiver.role === 'cb_ball' && type === 'short' && forward <= 4) tactical += 0.024
+      if (receiver.role === 'cb_ball' && type === 'short' && forward <= 4) tactical += 0.030
       const time = type === 'short' ? 4 : 6
       passChoices.push({
         kind: 'pass',
@@ -1757,11 +1757,11 @@ export class MatchEngine {
       const goal = { x: goalXOf(carrier.side), y: GOAL_Y }
       const model = this.shotModel(carrier, team, opp, { point: carrier, header: false, penalty: false, freeKick: false })
       const p = model.pGoal
-      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 24 ? 0.100 : 0.020) : 0)
-        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 14 ? -0.010 : -0.030) : 0)
-        + (carrier.role === 'st_pressing' ? (carrierGoalDistance <= 24 ? -0.050 : carrierGoalDistance > 22 ? -0.020 : 0) : 0)
-        + (carrier.role === 'st_runner' && carrierGoalDistance <= 24 ? -0.050 : 0)
-        + (carrier.role === 'st_target' ? (carrierGoalDistance > 22 ? -0.022 : 0) : 0)
+      const tactical = (carrier.role === 'st_finisher' ? (carrierGoalDistance <= 16 ? 0.055 : carrierGoalDistance <= 24 ? 0.050 : 0.015) : 0)
+        + (carrier.role === 'ss_shadow' ? (carrierGoalDistance <= 14 ? -0.010 : carrierGoalDistance <= 24 ? -0.025 : -0.030) : 0)
+        + (carrier.role === 'st_pressing' ? (carrierGoalDistance <= 16 ? -0.015 : carrierGoalDistance <= 24 ? -0.028 : -0.020) : 0)
+        + (carrier.role === 'st_runner' && carrierGoalDistance > 16 && carrierGoalDistance <= 24 ? -0.025 : 0)
+        + (carrier.role === 'st_target' && carrierGoalDistance > 22 ? -0.022 : 0)
         + preferenceValue(prefs, 'shoot') * (carrierGoalDistance > 20 ? 0.025 : 0.010)
         + (prefCurlShot > 0 && carrierGoalDistance >= 16 && carrierGoalDistance <= 30 && Math.abs(carrier.y - GOAL_Y) >= 8 && Math.abs(carrier.y - GOAL_Y) <= 26 ? prefCurlShot * 0.008 : 0)
         + (prefLongShot > 0 && carrierGoalDistance > 18 && carrierGoalDistance <= 32 ? prefLongShot * 0.008 : 0)
@@ -2615,12 +2615,21 @@ export class MatchEngine {
   }
 
   private resolveDribble(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, time: number): MatchLogEntry | null {
+    const baseRange = this.state.rebalanceV2 ? 6.5 : 4.2
+    const hardRange = this.state.rebalanceV2 ? 7.5 : 5.8
     let defender = this.nearestOpponent(opp, carrier)
     let hardTacklerSelected = false
     if (defender) {
-      // 防守中场/凶搶职责更愿意主动跨一步上抢对位持球人。
+      const nearestDist = distance(defender, carrier)
+      // 防守中场/凶抢职责在合理上抢距离内更愿意主动跨一步接管对抗；
+      // 不会用远处的球员覆盖贴身防守者，也不允许 12m 隔空抢断。
       const hardTackler = opp.players
-        .filter((p) => p.onPitch && p.id !== defender!.id && (p.role === 'cm_destroyer' || preferenceValue(this.rolePreferences(p), 'tackleHard') > 0) && distance(p, carrier) <= 12)
+        .filter((p) => {
+          if (!p.onPitch || p.id === defender!.id) return false
+          if (p.role !== 'cm_destroyer' && preferenceValue(this.rolePreferences(p), 'tackleHard') <= 0) return false
+          const d = distance(p, carrier)
+          return d <= hardRange && (nearestDist > baseRange || d <= nearestDist + 2.0)
+        })
         .sort((a, b) => distance(a, carrier) - distance(b, carrier))[0]
       if (hardTackler) {
         defender = hardTackler
@@ -2634,9 +2643,11 @@ export class MatchEngine {
         ? preserved
         : undefined
     const inTackleRange = defender
-      ? (this.state.rebalanceV2
-        ? (distance(defender, carrier) < 6.5 || (choice.start ? distanceToSegment(defender, choice.start, carrier) < 5.8 : false))
-        : (distance(defender, carrier) < 4.2 || (hardTacklerSelected && distance(defender, carrier) < 12)))
+      ? (hardTacklerSelected
+        ? distance(defender, carrier) <= hardRange
+        : this.state.rebalanceV2
+          ? (distance(defender, carrier) < baseRange || (choice.start ? distanceToSegment(defender, choice.start, carrier) < 5.8 : false))
+          : distance(defender, carrier) < baseRange)
       : false
     if (!defender || !inTackleRange) {
       carrier.stats.touches++

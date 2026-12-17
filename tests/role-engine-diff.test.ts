@@ -557,4 +557,34 @@ describe('W/CM/CB/FB 职责引擎行为差异回归', () => {
     expect(control.cbAttempts).toBeGreaterThan(0)
     expect(control.destroyerAttempts).toBe(0)
   })
+
+  it('rebalanceV2 下远处 cm_destroyer 不会覆盖贴身防守者导致持球人白嫖过人', () => {
+    const { roster, lineup } = makeTeams(200, '4-3-3')
+    const engine = new MatchEngine({
+      seed: 11,
+      home: inputFor(roster, lineup, 'home', 'Home'),
+      away: inputFor(roster, lineup, 'away', 'Away'),
+      knockout: false,
+      rebalanceV2: true,
+    })
+    const anyEngine = engine as any
+    const home = engine.state.teams[0]
+    const away = engine.state.teams[1]
+    const carrier = place(home, 'cm', 50, 34)
+    carrier.role = 'cm_box2box'
+    const cb = place(away, 'cbl', 53, 34) // 3m 贴身防守者
+    cb.role = 'cb_cover'
+    const destroyer = place(away, 'cm', 60, 34) // 10m 外的防守中场
+    destroyer.role = 'cm_destroyer'
+    for (const player of away.players) {
+      if (player === cb || player === destroyer || player.position === 'GK') continue
+      player.x = 88
+      player.y = player.y < 32 ? 14 : 54
+    }
+    place(away, 'gk', 97, 34)
+    giveBall(engine, carrier)
+    anyEngine.resolveDribble(home, away, carrier, choice('dribble', { x: 52, y: 34 }), 4)
+    expect(cb.stats.tackleAttempts).toBe(1)
+    expect(destroyer.stats.tackleAttempts).toBe(0)
+  })
 })

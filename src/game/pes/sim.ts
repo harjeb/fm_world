@@ -3643,9 +3643,23 @@ export class PesMatch {
       }
       if (p.line <= 0.35) lx = Math.min(lx, lineX)
       if (p.line <= 0.55) lx = Math.min(lx, bxt - 2.0)
-      // 拖后补位：对手在其半场组织时比防线深一个身位，清理过顶长传；球进入本方半场后回到防线，不破坏越位线。
+      // 拖后补位 / 上抢中卫：拖后中卫略深清理身后，上抢中卫略前顶形成前后层次。
       const sweep = this.pref(p, 'sweepCover')
       if (sweep !== 0 && p.line <= 0.35 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
+      const stepUp = this.pref(p, 'stepUp')
+      if (stepUp > 0 && p.line <= 0.35 && bxt > -12 * K) lx += K * stepUp * 1.5
+      // 逼抢前锋：无球时顶在更高位置并向球侧靠拢，方便就地反抢对手出球。
+      const pressForward = this.pref(p, 'pressForward')
+      if (pressForward > 0 && p.line >= 0.7) {
+        lx += K * 4.5 * pressForward
+        ly = lerp(ly, byt, 0.25 * clamp(pressForward, 0, 1.5))
+      }
+      // 肋部前腰：无球回防时保持肋部半空间站位，与屏障后腰（收中）区分。
+      const defHalfSpace = this.pref(p, 'halfSpace')
+      if (defHalfSpace > 0 && p.line > 0.35 && p.line < 0.8) {
+        const hsSide = Math.sign(ly0 || ly) || 1
+        ly = lerp(ly, hsSide * 0.22 * P.W, 0.35 * clamp(defHalfSpace, 0, 1.5))
+      }
       // 内收边卫：无球时主动收窄肋部；当本方中卫前顶上抢时大幅内收并拖后保护中路空当。
       const backlineCover = this.pref(p, 'backlineCover')
       if (this.rules.fullbackDefTuck && p.line <= 0.35 && Math.abs(p.hn.y - 0.5) >= 0.24) {
@@ -3716,13 +3730,15 @@ export class PesMatch {
     return { x: lx * dir, y: ly * dir }
   }
 
-  /** 职责专属的控球站位：贴边拉开、收中接应、内收组织、回撤要球、游弋线间、拖后补位。 */
+  /** 职责专属的控球站位：贴边拉开、内切半空间、收中接应、出球前提、内收组织、回撤要球、背身支点、游弋线间、拖后补位。 */
   private signatureShape(p: PesPlayer, lx: number, ly: number, lx0: number, ly0: number, bxt: number, byt: number): { lx: number; ly: number } {
     const P = this.spec
     const K = P.K
     const side = Math.sign(ly0 || ly) || 1
     const sweep = this.pref(p, 'sweepCover')
     if (sweep > 0) lx -= K * 4 * sweep
+    const longSwitch = this.pref(p, 'longSwitch')
+    if (longSwitch > 0) lx += K * 2.5 * longSwitch
     const backlineCover = this.pref(p, 'backlineCover')
     if (backlineCover > 0) {
       lx -= K * 3 * backlineCover
@@ -3742,8 +3758,17 @@ export class PesMatch {
     }
     const hug = this.pref(p, 'hugLine')
     if (hug !== 0) ly += side * K * 5 * hug
+    const cutInside = this.pref(p, 'cutInside')
+    if (cutInside > 0) {
+      const prog = clamp01((bxt + 10 * K) / (36 * K))
+      ly = lerp(ly, side * 0.19 * P.W, 0.45 * clamp(cutInside, 0, 1.5) * prog)
+      lx += K * 3.0 * cutInside * prog
+    }
     const tuck = this.pref(p, 'tuckIn')
-    if (tuck !== 0) ly *= 1 - 0.35 * tuck
+    if (tuck !== 0) {
+      ly *= 1 - 0.35 * tuck
+      if (tuck > 0) lx = Math.min(lx, P.HL - P.PEN_D - 2 * K)
+    }
     const invert = this.pref(p, 'invert')
     if (invert > 0) {
       ly *= 1 - 0.5 * invert
@@ -3755,6 +3780,13 @@ export class PesMatch {
       ly = lerp(ly, byt * 0.6, 0.3 * drop)
     } else if (drop < 0) {
       lx += K * 3 * -drop
+    }
+    const holdUp = this.pref(p, 'holdUp')
+    if (holdUp > 0) {
+      ly *= 1 - 0.35 * clamp(holdUp, 0, 1.5)
+      if (bxt < 8 * K) {
+        lx = lerp(lx, Math.min(lx, bxt + 18 * K), 0.35 * clamp(holdUp, 0, 1.5))
+      }
     }
     const pocket = this.pref(p, 'pocket')
     if (pocket > 0) {
