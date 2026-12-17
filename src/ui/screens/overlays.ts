@@ -782,6 +782,12 @@ export function renderChangelogOverlay(): string {
   if (!ui.changelogOpen) return ''
   const [latest, ...older] = CHANGELOG_RELEASES
   if (!latest) return ''
+  const recentOlder = older.slice(0, 3)
+  const archivedOlder = older.slice(3)
+  const renderOldBlock = (rel: (typeof CHANGELOG_RELEASES)[number]) => `<div class="changelog-old-block">
+    <div class="changelog-old-head"><b>${esc(rel.version)} · ${esc(rel.headline)}</b><span class="muted small">${esc(rel.date)}</span></div>
+    <ul>${rel.items.map((it) => `<li><b>${esc(it.title)}：</b>${esc(it.desc)}</li>`).join('')}</ul>
+  </div>`
   return `
     <div class="overlay" data-action="changelog-close">
       <div class="modal changelog-modal" data-stop="true" role="dialog" aria-modal="true" aria-label="版本更新说明">
@@ -804,15 +810,14 @@ export function renderChangelogOverlay(): string {
         </div>
         ${older.length
           ? `<details class="changelog-history">
-              <summary>往期版本记录（${older.map((r) => esc(r.version)).join(' / ')}）</summary>
-              ${older
-                .map(
-                  (rel) => `<div class="changelog-old-block">
-                    <div class="changelog-old-head"><b>${esc(rel.version)} · ${esc(rel.headline)}</b><span class="muted small">${esc(rel.date)}</span></div>
-                    <ul>${rel.items.map((it) => `<li><b>${esc(it.title)}：</b>${esc(it.desc)}</li>`).join('')}</ul>
-                  </div>`,
-                )
-                .join('')}
+              <summary>往期版本记录（${recentOlder.map((r) => esc(r.version)).join(' / ')}${archivedOlder.length ? ` 等共 ${older.length} 个` : ''}）</summary>
+              ${recentOlder.map(renderOldBlock).join('')}
+              ${archivedOlder.length
+                ? `<details class="changelog-history changelog-archive">
+                    <summary>更早的历史版本（共 ${archivedOlder.length} 个：${esc(archivedOlder[0].version)} ～ ${esc(archivedOlder[archivedOlder.length - 1].version)}）</summary>
+                    ${archivedOlder.map(renderOldBlock).join('')}
+                  </details>`
+                : ''}
             </details>`
           : ''}
         <div class="btn-row modal-actions">
