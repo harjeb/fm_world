@@ -24,14 +24,14 @@ type ImprintOwner = Pick<Player, 'styleImprint'> & Partial<Pick<Player, 'routeId
 
 export function styleImprintTierLabel(xp: number): string {
   const tier = styleImprintTier(xp)
-  return tier === 'rainbow' ? '彩色（满级）' : tier === 'gold' ? '金色' : '修习中'
+  return tier === 'rainbow' ? '彩色' : tier === 'gold' ? '金色' : '修习中'
 }
 
 /** 统一进度口径：未满 80 看金色门槛，80 以后看彩色门槛，240 封顶。 */
 export function styleImprintProgressText(value: unknown): string {
   const imprint = readStyleImprint(value)
   if (!imprint) return ''
-  if (imprint.xp >= STYLE_IMPRINT_MAX_XP) return `${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP} 彩（满级）`
+  if (imprint.xp >= STYLE_IMPRINT_MAX_XP) return `${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP}`
   if (imprint.xp >= STYLE_IMPRINT_GOLD_XP) return `${imprint.xp}/${STYLE_IMPRINT_MAX_XP} → 彩`
   return `${imprint.xp}/${STYLE_IMPRINT_GOLD_XP} → 金`
 }
@@ -51,7 +51,7 @@ export function styleImprintTableTag(player: ImprintOwner): string {
   const imprint = readStyleImprint(player.styleImprint)
   if (!imprint) return player.routeId && ROUTE_LABELS[player.routeId] ? tag(`旧卡银色 · ${esc(ROUTE_LABELS[player.routeId])}`, 'dim') : '<span class="muted small">未选</span>'
   const tier = styleImprintTier(imprint.xp)
-  const tierLabel = tier === 'rainbow' ? '彩（满级）' : tier === 'gold' ? '金' : '修习中'
+  const tierLabel = tier === 'rainbow' ? '彩' : tier === 'gold' ? '金' : '修习中'
   const progress = tier === 'rainbow' ? `${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP}` : styleImprintProgressText(imprint)
   return tag(`${styleImprintRoute(imprint.id).name} · ${tierLabel} ${progress}`, tier === 'gold' ? 'gold' : tier === 'rainbow' ? 'skill-rainbow' : 'dim')
 }
@@ -62,7 +62,7 @@ export function styleImprintNotice(player: ImprintOwner): string {
   if (!imprint) return ''
   const name = styleImprintRoute(imprint.id).name
   const tier = styleImprintTier(imprint.xp)
-  return `随人保留《${name}》${tier === 'rainbow' ? '彩色（满级）' : tier === 'gold' ? '金色' : '修习中'} ${styleImprintProgressText(imprint)}`
+  return `随人保留《${name}》${tier === 'rainbow' ? '彩色' : tier === 'gold' ? '金色' : '修习中'} ${styleImprintProgressText(imprint)}`
 }
 
 const actionHints = STYLE_IMPRINT_ACTION_HINTS
@@ -159,7 +159,7 @@ export function styleImprintGainText(gain: StyleImprintGain): { gained: number; 
       ? '出场保底'
       : gain.actions > 0 ? `动作 ×${gain.actions} +${gain.actionXp}` : '') + (gain.base + gain.actionXp > 20 ? '（单场封顶 20）' : '')
   const progress = gain.after >= STYLE_IMPRINT_MAX_XP
-    ? `${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP} 彩（满级）`
+    ? `${STYLE_IMPRINT_MAX_XP}/${STYLE_IMPRINT_MAX_XP}`
     : gain.after >= STYLE_IMPRINT_GOLD_XP
       ? `${gain.after}/${STYLE_IMPRINT_MAX_XP} → 彩`
       : `${gain.after}/${STYLE_IMPRINT_GOLD_XP} → 金`
