@@ -249,14 +249,14 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     } else if (ctx.roleId === 'w_back') {
       // 边后卫：稳健压上，球进前场后套边支援，但不过度下底。
       const overlap = smoothstep((progress - 0.5) / 0.28)
-      x = anchor.x + dir * push * (0.78 + 0.16 * overlap)
-      const wideY = anchor.y + (ball.y - anchor.y) * lerp(0.2, 0.08, finalThird)
+      x = anchor.x + dir * push * (0.74 + 0.14 * overlap)
+      const wideY = anchor.y + (ball.y - anchor.y) * lerp(0.22, 0.1, finalThird)
       y = lerp(wideY, anchor.y * 0.9 + GOAL_Y * 0.1, 0.25)
     } else if (ctx.roleId === 'w_wingback') {
       // 进攻翼卫：套边压上更深，保持边线宽度，与同侧边锋形成重叠。
       const overlap = smoothstep((progress - 0.45) / 0.3)
-      x = anchor.x + dir * (push * (1.04 + 0.38 * overlap) + 2 * runRamp)
-      y = anchor.y + (ball.y - anchor.y) * lerp(0.16, 0.04, finalThird)
+      x = anchor.x + dir * (push * (1.06 + 0.4 * overlap) + 3 * runRamp)
+      y = anchor.y + (ball.y - anchor.y) * lerp(0.1, 0.02, finalThird)
     } else if (ctx.roleId === 'w_winger') {
       // 突击边路：贴边拉开宽度，球推进后压到底线附近传中。
       const byline = smoothstep((progress - 0.45) / 0.35)
