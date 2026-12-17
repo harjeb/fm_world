@@ -477,4 +477,45 @@ describe('职责驱动的行动偏好：默认档位、硬约束与职责专属�
     expect(effectiveSlotPreferences('cm_mezzala', undefined, false)).toMatchObject({ forwardRun: 1, dribble: 1, halfSpace: 1 })
     expect(effectiveSlotPreferences('st_pressing', undefined, false)).toMatchObject({ press: 2, pressForward: 1 })
   })
+
+  it('普通边后卫无球防守具备基础弱侧内收与中卫补位，且仍弱于内收边卫职责', () => {
+    const { m, team, opp } = setupDecisionMatch()
+    const formationTarget = (p: PesPlayer) => (m as unknown as { formationTarget(p: PesPlayer): { x: number; y: number } }).formationTarget(p)
+    const fullback = team.players.find((q) => q.slot !== 0 && q.line <= 0.35 && q.hn.y > 0.74)!
+    const cb = team.players.find((q) => q.slot !== 0 && q.line <= 0.35 && Math.abs(q.hn.y - 0.5) < 0.24)!
+    for (const q of team.players) {
+      if (q.slot !== 0 && q.line <= 0.35 && Math.abs(q.hn.y - 0.5) < 0.24) q.pos = { x: -30 * team.dir, y: q.pos.y }
+    }
+    team.presser = -1
+    team.presser2 = -1
+    fullback.prefs = {}
+
+    // 1. 球在弱侧进入本方半场：普通边后卫较旧规则明显内收保护远门柱/肋部
+    Object.assign(m.ball, { x: -24 * team.dir, y: -24 * team.dir, owner: opp.players[9].pid, frozen: false })
+    m.rules.fullbackDefTuck = false
+    const legacyWeak = formationTarget(fullback)
+    m.rules.fullbackDefTuck = true
+    const normalWeak = formationTarget(fullback)
+    expect(Math.abs(normalWeak.y)).toBeLessThan(Math.abs(legacyWeak.y) - 3)
+
+    // 2. 球在边后卫同侧边路：不因弱侧内收放弃盯防同侧边锋
+    Object.assign(m.ball, { x: -24 * team.dir, y: 24 * team.dir, owner: opp.players[9].pid, frozen: false })
+    m.rules.fullbackDefTuck = false
+    const legacyStrong = formationTarget(fullback)
+    m.rules.fullbackDefTuck = true
+    const normalStrong = formationTarget(fullback)
+    expect(normalStrong.y).toBeCloseTo(legacyStrong.y, 4)
+
+    // 3. 中卫前顶上抢：普通边后卫适度内收补位，但内收边卫职责仍更深更靠中
+    Object.assign(m.ball, { x: -10 * team.dir, y: 0, owner: opp.players[9].pid, frozen: false })
+    const normalBase = formationTarget(fullback)
+    team.presser = cb.pid
+    const normalCover = formationTarget(fullback)
+    expect(Math.abs(normalCover.y)).toBeLessThan(Math.abs(normalBase.y))
+    expect(normalCover.x * team.dir).toBeLessThan(normalBase.x * team.dir)
+    fullback.prefs = { backlineCover: 1 }
+    const roleCover = formationTarget(fullback)
+    expect(Math.abs(roleCover.y)).toBeLessThan(Math.abs(normalCover.y))
+    expect(roleCover.x * team.dir).toBeLessThan(normalCover.x * team.dir)
+  })
 })

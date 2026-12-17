@@ -3584,6 +3584,20 @@ export class PesMatch {
       if (sweep !== 0 && p.line <= 0.35 && bxt > 0) lx -= K * sweep * 2.5 * clamp01(bxt / (12 * K))
       // 内收边卫：无球时主动收窄肋部；当本方中卫前顶上抢时大幅内收并拖后保护中路空当。
       const backlineCover = this.pref(p, 'backlineCover')
+      if (this.rules.fullbackDefTuck && p.line <= 0.35 && Math.abs(p.hn.y - 0.5) >= 0.24) {
+        // 所有边后卫的基础防守内收：球在弱侧进入本方半场时收窄保护远门柱/肋部；中卫上抢时适度内收补中。
+        const fbSide = Math.sign(ly0) || 1
+        const depthFactor = clamp01((16 * K - bxt) / (44 * K))
+        const weakFactor = clamp01((6 * K - byt * fbSide) / (26 * K))
+        if (depthFactor > 0 && weakFactor > 0) {
+          ly = lerp(ly, fbSide * 7.5 * K, 0.50 * depthFactor * weakFactor)
+        }
+        if (backlineCover === 0 && byt * fbSide < 22 * K && this.hasSteppedUpCentralDefender(t, p, lineX)) {
+          const coverBlend = byt * fbSide < 6 * K ? 0.34 : 0.22
+          ly = lerp(ly, clamp(byt * 0.35, -10 * K, 10 * K), coverBlend)
+          lx -= K * 1.2
+        }
+      }
       if (backlineCover > 0 && p.line <= 0.35) {
         ly *= 1 - 0.28 * backlineCover
         if (this.hasSteppedUpCentralDefender(t, p, lineX)) {
