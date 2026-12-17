@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { MatchEngine } from '../src/game/match/engine.ts'
 import { assignDefensiveRoles, buildDefensiveMarking, isFullback } from '../src/game/match/tactical-counters.ts'
+import { progressOf } from '../src/game/match/pitch.ts'
+import { GOAL_Y, PITCH_LENGTH } from '../src/game/match/team.ts'
 import { makeTeams, inputFor } from './helpers.ts'
-import { GOAL_Y } from '../src/game/match/team.ts'
 import type { MatchPlayerState, MatchTeamState } from '../src/game/match/types.ts'
 import type { FormationId } from '../src/game/types.ts'
 
@@ -193,6 +194,40 @@ describe('防守职责分配：边后卫内收、中卫/自由人保护、跑动
       const d = counter.home.players.find((p) => p.id === a.defenderId)!
       return d.position === 'CB' || isFullback(d)
     })).toBe(true)
+  })
+  it('真实比赛状态采样：对手前锋插入防线身后时，总有边后卫内收协防，而不是全部滞留边线', () => {
+    const engine = makeEngine()
+    let situations = 0
+    let covered = 0
+    let guard = 0
+    while (!engine.state.finished && guard++ < 4000) {
+      engine.step()
+      if (guard % 5 !== 0) continue
+      const [home, away] = engine.state.teams
+      for (const [def, att] of [[home, away], [away, home]] as const) {
+        const depth = (p: MatchPlayerState) => progressOf(def.side, p.x) * PITCH_LENGTH
+        const cbs = def.players.filter((p) => p.onPitch && p.position === 'CB')
+        const lineDepth = cbs.length ? Math.min(...cbs.map(depth)) : 40
+        const runners = att.players.filter((p) =>
+          p.onPitch && p.position !== 'GK'
+          && Math.abs(p.y - GOAL_Y) <= 16
+          && depth(p) < lineDepth - 1
+          && depth(p) < 55)
+        if (!runners.length) continue
+        situations++
+        const roles = assignDefensiveRoles(def, att)
+        const fbs = def.players.filter((p) => p.onPitch && isFullback(p))
+        const tucked = fbs.some((fb) => {
+          const role = roles.get(fb.id)
+          return !!role?.markId
+            && runners.some((runner) => runner.id === role.markId)
+            && (role.responsibility === 'cover' || role.responsibility === 'track')
+        })
+        if (tucked) covered++
+      }
+    }
+    expect(situations).toBeGreaterThan(5)
+    expect(covered).toBe(situations)
   })
 })
 
