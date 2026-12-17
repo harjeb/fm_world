@@ -225,7 +225,7 @@ describe('防守无球站位目标', () => {
       for (const side of ['home', 'away'] as const) {
         const attackDir = side === 'home' ? 1 : -1
         const mirrorBall = side === 'home' ? ball : { x: PITCH_LENGTH - ball.x, y: ball.y }
-        const mirrorRunner = side === 'home' ? runner : { x: PITCH_LENGTH - runner.x, y: runner.y }
+        const mirrorRunner = side === 'home' ? runner : { ...runner, x: PITCH_LENGTH - runner.x }
         const backLine: number[] = []
         for (const slot of def.slots) {
           if (slot.position === 'GK') continue
