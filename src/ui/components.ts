@@ -36,6 +36,7 @@ import { directPromotionRanks, promotionCupRankLimit, promotionCupZoneLabel, typ
 import { icon } from './icons.ts'
 import { SUPER_AI_MARK, SUPER_AI_NAME } from '../game/super-ai.ts'
 import { superAiPersonality } from '../game/super-ai-personality.ts'
+import './fm-text.css'
 import './super-ai.css'
 import { game, ui } from './state.ts'
 

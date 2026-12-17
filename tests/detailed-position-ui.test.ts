@@ -36,14 +36,14 @@ describe('教练检查', () => {
   it('只显示一条「被克制阵容」，并随未保存的战术变化', () => {
     const draft = autoFillLineup(game.roster, '4-3-3')
     ui.lineupDraft = draft
-    const check = () => renderLineup().match(/<h3>教练检查<\/h3>([\s\S]*?)<\/section>/)![1]
+    const check = () => renderLineup().match(/<h3>教练检查<\/h3>([\s\S]*?)<\/section>/)![1].replace(/<[^>]+>/g, '')
     const first = check()
-    expect(first).toContain('<b>被克制阵容：</b>5-3-2 低位直传反击')
+    expect(first).toContain('被克制阵容：5-3-2 低位直传反击')
     expect(first).toContain('教练建议：')
     expect(first.match(/被克制阵容：/g)).toHaveLength(1)
     expect(first).not.toContain('最怕遇到')
     draft.tacticalInstructions = structuredClone(STYLES_REV3.blank.instructions)
-    expect(check()).toContain('<b>被克制阵容：</b>4-3-3 高位压迫')
+    expect(check()).toContain('被克制阵容：4-3-3 高位压迫')
     draft.starters.pop()
     expect(check()).not.toContain('被克制阵容：')
   })
@@ -58,8 +58,8 @@ describe('教练检查', () => {
       'd2n_05-former-player': { matches: 4, atRound: 2 },
     }
     const html = renderLineup()
-    const check = html.match(/<h3>教练检查<\/h3>([\s\S]*?)<\/section>/)![1]
-    expect(check).toContain(`<span>${suspended.name} 停赛 1 场</span>`)
+    const check = html.match(/<h3>教练检查<\/h3>([\s\S]*?)<\/section>/)![1].replace(/<[^>]+>/g, '')
+    expect(check).toContain(`${suspended.name} 停赛 1 场`)
     expect(check.match(/停赛 \d+ 场/g)).toEqual(['停赛 1 场'])
     expect(game.suspensions[opponent.id]?.matches).toBe(2)
   })

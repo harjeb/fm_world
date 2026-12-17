@@ -18,6 +18,7 @@ import { POLL_COMMENT_MAX_LENGTH, POLL_COMMENT_MIN_LENGTH_OTHER, formatPollCount
 import { assetUrl, boardMarkings, boardSpot, caHeat, clubLook, crest, distinctKit, emptyState, environmentVisualBadge, formPills, humanMark, icon, injuryLabel, leagueTable, meter, pageHead, panel, recordResult, resultPill, styledClubName, tag, teamForm, tile } from '../components.ts'
 import { isHighOffer } from '../../game/transfers.ts'
 import { countdownText, esc, kickoffTimeLabel, matchModeLabel, playerCA, pveModeLabel, seasonCupRoundLabel, shortName } from '../format.ts'
+import { fmRich } from '../fm-text.ts'
 import { leagueRoundEnvironment } from '../../game/match/official-environment.ts'
 import { seasonCupRoundEnvironment } from '../../game/season-cups.ts'
 import { game, ui } from '../state.ts'
@@ -245,9 +246,10 @@ function newsPanel(): string {
     matches = matchEdition(season, names, true).slice(0, deals.length ? 3 : 4)
     transfers = deals.slice(0, 4 - matches.length)
   }
+  const newsTerms = { dict: false, clubs: [game.clubName, ...(world?.clubs.map(c => c.name) ?? [])], people: game.roster.map(p => p.name) }
   const article = (s: Story, date = '') => `<details data-key="${esc(s.title + s.detail)}">
     <summary>${esc(s.title)}</summary>
-    <small class="muted">${esc(s.angle)}${date ? ' · ' + esc(date) : ''}</small>${s.detail.split('\n\n').map(paragraph => `<p>${esc(paragraph)}</p>`).join('')}
+    <small class="muted">${esc(s.angle)}${date ? ' · ' + esc(date) : ''}</small>${s.detail.split('\n\n').map(paragraph => `<p>${fmRich(paragraph, newsTerms)}</p>`).join('')}
     ${s.recordId && game.matchHistory.some(r => r.id === s.recordId) ? `<button class="link" data-action="open-review" data-record="${esc(s.recordId)}">查看战报</button>` : ''}
   </details>`
   return panel('足坛新闻' + (shared && fixed ? ` · 第 ${fixed.round} 轮` : ''), `<div class="news-columns"><section><h3>赛区战报</h3>${matches.map(s => article(s)).join('') || '<p class="muted">本赛区整轮结束后刊出战报。</p>'}</section><section><h3>转会动态</h3>${transfers.map(s => article(s, kickoffTimeLabel(s.at))).join('') || '<p class="muted">本期暂无转会新闻。</p>'}</section></div>`, { className: 'football-news', aside: selector })
@@ -395,7 +397,7 @@ function inboxPanel(): string {
     ? emptyState('一切就绪。')
     : `<div class="rows inbox">${items.slice(0, 7).map((item) => `<button class="row-btn msg msg-${item.tone}" ${item.attrs}>
         ${icon(item.icon, 15)}
-        <span class="msg-text"><b>${esc(item.title)}</b><small>${esc(item.detail)}</small></span>
+        <span class="msg-text"><b>${esc(item.title)}</b><small>${fmRich(item.detail, { people: game.roster.map(p => p.name) })}</small></span>
       </button>`).join('')}</div>`, { flush: true, aside: items.length ? `<span class="muted">${items.length}</span>` : '' })
 }
 
@@ -502,7 +504,7 @@ function ffpAlert(): string {
   const ffpBtn = `<button class="btn small ${bad ? 'danger' : 'primary'}" data-action="go-club" data-tab="ffp">前往 FFP 注册 ${icon('right', 12)}</button>`
   return `<section class="offer-alert ${bad ? 'arrears-alert ffp-alert-bad' : 'ffp-alert-warn'}" role="${bad ? 'alert' : 'status'}">
     <div class="offer-alert-head">${icon('alert', 18)}<b>${esc(alert.title)}</b>
-      <span class="muted">${esc(alert.detail)}</span>
+      <span class="muted">${fmRich(alert.detail)}</span>
       <span class="ffp-alert-actions">${lineupBtn}${ffpBtn}</span></div>
   </section>`
 }

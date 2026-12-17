@@ -12,6 +12,7 @@ import { isStyleImprintMatch, styleImprintRoute } from '../../game/style-imprint
 import { styleImprintGainText } from '../style-imprint-view.ts'
 import { clockText, esc, matchModeLabel, matchSeasonCupId, seasonCupRoundLabel, skillName } from '../format.ts'
 import { tipAttrs } from '../tooltip.ts'
+import { fmRich } from '../fm-text.ts'
 import { game, replay, resetReplay, ui } from '../state.ts'
 import { hasReplay2D, renderReplay2D } from '../replay-2d.ts'
 import { officialEnvironmentHint, officialEnvironmentSummary, officialWindFromText, officialWindTowardText } from '../../game/match/official-environment.ts'
@@ -35,17 +36,24 @@ function probabilityText(probs: Record<string, number>): string {
   return Object.entries(probs).map(([key, value]) => `${labels[key] ?? key} ${(value * 100).toFixed(0)}%`).join(' / ')
 }
 
-export function renderCommentary(entry: CommentaryEntry, durationSeconds = 600, names?: CommentaryTeamNames): string {
-  const shootout = entry.shootoutScore ? ` · 点球 ${entry.shootoutScore.home}:${entry.shootoutScore.away}` : ''
-  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${esc(tacticCommentaryText(entry, names))} <small>${entry.score.home}:${entry.score.away}${shootout}</small></p></div>`
+/** 解说文本的着色名单：队名 + 双方球员名（可缺省）。 */
+export type CommentaryNames = CommentaryTeamNames & { people?: readonly string[] }
+
+function commentaryHtml(text: string, names?: CommentaryNames): string {
+  return fmRich(text, { dict: false, people: names?.people, clubs: names ? [names.homeName, names.awayName] : undefined })
 }
 
-export function renderEvent(entry: MatchLogEntry, durationSeconds = 600, names?: CommentaryTeamNames): string {
+export function renderCommentary(entry: CommentaryEntry, durationSeconds = 600, names?: CommentaryNames): string {
+  const shootout = entry.shootoutScore ? ` · 点球 ${entry.shootoutScore.home}:${entry.shootoutScore.away}` : ''
+  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${commentaryHtml(tacticCommentaryText(entry, names), names)} <small>${entry.score.home}:${entry.score.away}${shootout}</small></p></div>`
+}
+
+export function renderEvent(entry: MatchLogEntry, durationSeconds = 600, names?: CommentaryNames): string {
   const chance = entry.shotChance ? ` <small class="tag">${esc(entry.shotChance.label)} · 保底 ${(entry.shotChance.floor * 100).toFixed(0)}%</small>` : ['shot', 'goal', 'save', 'block', 'miss'].includes(entry.type) ? ' <small class="tag">旧版未记录机会类型</small>' : ''
   const probs = entry.probabilities ? ` <small>${probabilityText(entry.probabilities)}</small>` : ''
   const ratings = entry.ratings ? ` <small class="ratings">${ratingText(entry.ratings)}</small>` : ''
   const skill = entry.skill ? ` <small class="tag" ${tipAttrs(skillName(entry.skill.id), `${skillEffectText(entry.skill.id)}（银级数值）`)}>${esc(skillName(entry.skill.id))}${entry.skill.condition ? ' 生效' : ' 未满足'}</small>` : ''
-  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${esc(tacticCommentaryText(entry, names))}${chance}${probs}${ratings}${skill}</p></div>`
+  return `<div class="event-line ${esc(entry.type)}"><span class="clock">${clockText(displayClock(entry.clock, durationSeconds))}</span><span class="type">${esc(eventTypeLabel(entry.type))}</span><p>${commentaryHtml(tacticCommentaryText(entry, names), names)}${chance}${probs}${ratings}${skill}</p></div>`
 }
 
 function recordKits(record: MatchRecord): string {
@@ -75,6 +83,7 @@ function renderReplay(record: MatchRecord): string {
   const shown = entries?.slice(0, replay.index)
   const last = shown?.at(-1)
   const highlights = !hasReplay2D(record) ? extractMatchHighlights(record) : []
+  const names: CommentaryNames = { homeName: record.homeName, awayName: record.awayName, people: record.playerStats?.map(p => p.name) }
   const drawerShown = replay.drawerOpen || replay.index >= count
 
   const textQuickBar = highlights.length > 0
@@ -94,13 +103,13 @@ function renderReplay(record: MatchRecord): string {
         .filter((e) => !replay.highlightsOnly || isKeyCommentaryEntry(e))
         .slice()
         .reverse()
-        .map((entry) => renderCommentary(entry, duration, record))
+        .map((entry) => renderCommentary(entry, duration, names))
         .join('')
     : record.keyEvents
         .slice(0, replay.index)
         .filter((e) => !replay.highlightsOnly || isKeyCommentaryEntry(e))
         .reverse()
-        .map((entry) => renderEvent(entry, duration, record))
+        .map((entry) => renderEvent(entry, duration, names))
         .join('')
 
   return panel('文字播放器', `
@@ -135,7 +144,7 @@ function renderAssistantDiagnosis(record: MatchRecord): string {
         ${tag(esc(item.tag), toneTag)}
       </div>
       <b class="diag-title">${esc(item.title)}</b>
-      <p class="diag-detail">${esc(item.detail)}</p>
+      <p class="diag-detail">${fmRich(item.detail, { people: record.playerStats?.map(p => p.name), clubs: [record.homeName, record.awayName] })}</p>
       ${item.cta ? `<div class="diag-cta"><button type="button" class="btn small ghost" data-nav="${item.cta.nav}">${esc(item.cta.label)} ${icon('right', 12)}</button></div>` : ''}
     </div>`
   }).join('')
@@ -381,7 +390,7 @@ function renderRecord(record: MatchRecord): string {
             ${compareRow('黄牌', home.yellowCards ?? 0, away.yellowCards ?? 0)}
             ${compareRow('红牌', home.redCards ?? 0, away.redCards ?? 0)}
           `)}
-          ${panel('详细指标提示', review.map((item) => `<div class="advice ${item.tone}"><b>${esc(item.title)}</b><p>${esc(item.detail)}</p></div>`).join('') || '<p class="muted">没有特别的建议。</p>')}
+          ${panel('详细指标提示', review.map((item) => `<div class="advice ${item.tone}"><b>${esc(item.title)}</b><p>${fmRich(item.detail, { people: record.playerStats?.map(p => p.name) })}</p></div>`).join('') || '<p class="muted">没有特别的建议。</p>')}
         </div>
         <div class="grid two">
           ${panel('关键事件', `<div class="event-log">${record.keyEvents.slice().reverse().map((entry) => renderEvent(entry, record.durationSeconds ?? 600, record)).join('')}</div>`, { flush: true })}

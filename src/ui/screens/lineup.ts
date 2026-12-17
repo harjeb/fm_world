@@ -85,6 +85,7 @@ import { MATCH_PLANS, MATCH_PLAN_GROUPS, isMatchPlanId, type MatchPlanId } from 
 import { worldDivisionLabel } from '../../game/world.ts'
 import { FIT_STOPS, RATING_STOPS, boardMarkings, boardSpot, boardSpotFromPercent, boardZoneHeatmapSvg, caHeat, cardSelect, clampSpot, clubLook, detailedPositionBadge, distinctKit, fitHeat, formBars, heatLegend, icon, injuryLabel, displayDetailedPosition, meter, pageHead, panel, pick, pitchCodeBadge, playerPositionBadge, playerPositionLabel, posBadge, primaryPosition, proficiencyHeatTier, tag } from '../components.ts'
 import { esc, lineupStyleLabel, pct, pitchPositionClass, playerCA, positionLabel, shortName } from '../format.ts'
+import { fmRich, kw } from '../fm-text.ts'
 import { morph } from '../morph.ts'
 import { renderAutoSubDelegationBar, renderAutoSubEditor } from '../auto-sub-editor.ts'
 import { isAutoSubDelegated } from '../../game/match/management.ts'
@@ -280,7 +281,7 @@ function instructionRow(active: TacticalInstructionsV2, field: InstructionFieldD
 function planColumn(draft: Lineup, formation: FormationDef, disabled: boolean): string {
   const active = draft.tacticalInstructions ?? instructionsFromLegacyTactics(draft.tactics)
   return `${INSTRUCTION_GROUPS.map((group) => `<section class="tac-phase"><h3>${esc(group.title)}</h3>${group.fields.map((field) => instructionRow(active, field, disabled)).join('')}</section>`).join('')}
-    <section class="tac-phase"><h3>阵型特点</h3><p class="hint flat">${esc(formation.desc)}</p></section>`
+    <section class="tac-phase"><h3>阵型特点</h3><p class="hint flat">${fmRich(formation.desc)}</p></section>`
 }
 
 function tacticalStyleBar(draft: Lineup, disabled: boolean): string {
@@ -408,10 +409,11 @@ function coachCheck(draft: Lineup): string {
         ? `<li class="check-line warn">${icon('alert', 14)}<span>下场计划「${esc(plan.name)}」高耗能，当前首发平均体能 ${Math.round(avgCond)}%，联赛出战需提防末段崩盘（挑战赛满体能不受影响）。</span></li>`
         : `<li class="check-line good">${icon('check', 14)}<span>下场计划「${esc(plan.name)}」已部署：将同步作用于赛季联赛与挑战赛。</span></li>`
   const matchup = check.valid ? lineupMatchup(draft) : null
-  const line = (tone: string, iconName: 'alert' | 'check' | 'cross' | 'flag', text: string) => `<li class="check-line ${tone}">${icon(iconName, 14)}<span>${esc(text)}</span></li>`
+  const people = game.roster.map(p => p.name)
+  const line = (tone: string, iconName: 'alert' | 'check' | 'cross' | 'flag', text: string) => `<li class="check-line ${tone}">${icon(iconName, 14)}<span>${fmRich(text, { people })}</span></li>`
   return `<ul class="check-list">
     ${check.valid ? line('good', 'check', '阵容合法，可以开始比赛。') : check.errors.map((error) => line('bad', 'alert', error)).join('')}
-    ${matchup ? `<li class="check-line warn">${icon('alert', 14)}<span><b>被克制阵容：</b>${esc(FORMATIONS[matchup.formation].label)} ${esc(matchup.style)}<br>${esc(matchup.reason)}<br><b>教练建议：</b>${esc(matchup.advice)}</span></li>` : ''}
+    ${matchup ? `<li class="check-line warn">${icon('alert', 14)}<span><b>被克制阵容：</b>${kw(FORMATIONS[matchup.formation].label, 'tactic')} ${kw(matchup.style, 'tactic')}<br>${fmRich(matchup.reason)}<br><b>教练建议：</b>${fmRich(matchup.advice)}</span></li>` : ''}
     ${planLine}
     ${autoErrors.map((error) => line('bad', 'alert', error)).join('')}
     ${check.warnings.map((warning) => line('warn', 'alert', warning)).join('')}

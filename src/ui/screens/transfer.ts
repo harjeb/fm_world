@@ -46,6 +46,7 @@ import { FREE_MARKET_REFRESH_LABEL } from '../../game/calendar.ts'
 import { initialDisplayCA } from '../../game/rating.ts'
 import { assetUrl, caHeat, clubName, countryLabel, emptyState, icon, marketValueLabel, matchesPositionFilter, ownName, pageHead, panel, mainDetailedPosition, pesPositionFilterBar, playerPositionBadge, primaryPosition, tag, tile, traitLabel } from '../components.ts'
 import { countdownText, esc, positionLabel } from '../format.ts'
+import { kw } from '../fm-text.ts'
 import { aiTransferMarket, isOnlineMode, marketState, onlineState, serverNow } from '../../online.ts'
 import { game, ui, type AiTransferSortKey, type FreeTransferSortKey, type RadarQuickFilter, type SellTransferSortKey, type TransferTab } from '../state.ts'
 import { renderScoutPanel } from './scouting.ts'
@@ -708,7 +709,7 @@ function offersTab(): string {
       </details>
     </td></tr>` : ''}`
   }).join('')
-  const history = done.map((offer) => `<li><b>${esc(offer.clubName)}</b> 出价 ${offer.amount.toLocaleString()} 求购 <b>${esc(offer.playerName)}</b> · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
+  const history = done.map((offer) => `<li>${kw(offer.clubName, 'club')} 出价 ${kw(offer.amount.toLocaleString(), 'num')} 求购 ${kw(offer.playerName, 'person')} · ${OFFER_STATUS[offer.status]}${offer.note ? ` · <span class="muted">${esc(offer.note)}</span>` : ''}</li>`).join('')
   return `${officePanel}${panel(`待回复的报价 <small>${pending.length}</small>`, rows
       ? `${acceptReason ? `<p class="hint">${esc(acceptReason)}</p>` : ''}<div class="table-scroll"><table class="dt transfer-table"><thead><tr><th>求购球队</th><th>位置</th><th>球员</th><th class="num">报价 / 税后</th><th class="num">身价</th><th class="num">溢价</th><th>状态</th><th class="num">剩余</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : emptyState('暂时没有报价。可在「卖人与外租」点击「推给 AI」主动招揽买家。'), { flush: true })}

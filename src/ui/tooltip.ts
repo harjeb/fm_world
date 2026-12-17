@@ -1,4 +1,5 @@
 import { esc } from './format.ts'
+import { fmSegments } from './fm-text.ts'
 
 export type TipTone = 'accent' | 'gold' | 'rainbow' | 'silver' | 'info' | 'good' | 'warn' | 'bad'
 
@@ -73,9 +74,7 @@ function appendRichText(parent: HTMLElement, text: string): void {
   let cursor = 0
   let match: RegExpExecArray | null
   while ((match = HIGHLIGHT_RE.exec(text)) !== null) {
-    if (match.index > cursor) {
-      parent.appendChild(document.createTextNode(text.slice(cursor, match.index)))
-    }
+    if (match.index > cursor) appendKeywords(parent, text.slice(cursor, match.index))
     const token = match[0]
     if (token === '→') {
       const arrow = document.createElement('span')
@@ -94,8 +93,20 @@ function appendRichText(parent: HTMLElement, text: string): void {
     }
     cursor = match.index + token.length
   }
-  if (cursor < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(cursor)))
+  if (cursor < text.length) appendKeywords(parent, text.slice(cursor))
+}
+
+/** 普通文字里的战术 / 位置 / 状态词按 FM 风格着色（数字仍由上面的 tip-num 规则处理）。 */
+function appendKeywords(parent: HTMLElement, text: string): void {
+  for (const seg of fmSegments(text)) {
+    if (!seg.kind || seg.kind === 'num') {
+      parent.appendChild(document.createTextNode(seg.text))
+      continue
+    }
+    const em = document.createElement('em')
+    em.className = `kw kw-${seg.kind}`
+    em.textContent = seg.text
+    parent.appendChild(em)
   }
 }
 

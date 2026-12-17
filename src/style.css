@@ -341,8 +341,8 @@ select.compact, input.compact { height: 24px; font-size: 12px; }
 .panel-body { padding: 12px; min-width: 0; }
 .panel-body.flush { padding: 0; }
 .panel-body.flush > .hint:not(.pad), .panel-body.flush > .warn-text:not(.pad), .panel-body.flush > p.muted:not(.pad) { padding: 8px 12px; margin: 0; }
-h3 { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 14px 0 8px; }
-h3 small { margin-left: 6px; color: var(--text-3); font-weight: 400; }
+h3 { font-size: 12px; font-weight: 650; color: var(--fm-head, var(--text-2)); letter-spacing: 0.04em; margin: 14px 0 8px; }
+h3 small { margin-left: 6px; color: var(--text-3); font-weight: 400; letter-spacing: 0; }
 h3:first-child { margin-top: 0; }
 
 .grid { display: grid; gap: 12px; margin-bottom: 12px; align-items: start; }

@@ -38,6 +38,11 @@ export function cacheLocalReplay2D(id: string, engineState: unknown, durationSec
   }
 }
 
+/** 解说着色名单：双方队名 + 场上与替补球员名。 */
+function feedNames(teams: readonly { name: string; players: { name: string }[]; bench?: { name: string }[] }[]) {
+  return { homeName: teams[0].name, awayName: teams[1].name, people: teams.flatMap(t => [...t.players, ...(t.bench ?? [])].map(p => p.name)) }
+}
+
 export function hasReplay2D(record: MatchRecord | undefined | null): boolean {
   return !!record && (game?.shared ? !!record.hasReplay || localReplays.has(record.id)
     : !!game?.classicCupReplays?.[record.id] || localReplays.has(record.id) || (!!record.hasReplay && !record.classicCupSide))
@@ -47,7 +52,7 @@ type ReplayHooks = {
   /** 整页重绘（按钮文字、载入完成）。 */
   refresh(): void
   /** 把最近的文字直播渲染成 HTML（复用复盘页的行样式）。 */
-  feed(entries: CommentaryEntry[], durationSeconds: number, names: CommentaryTeamNames): string
+  feed(entries: CommentaryEntry[], durationSeconds: number, names: CommentaryTeamNames & { people?: readonly string[] }): string
 }
 let hooks: ReplayHooks | null = null
 export function setReplay2DHooks(next: ReplayHooks): void {
@@ -205,7 +210,7 @@ function syncDom(sim: PesEngine): void {
   if (commentary.length !== replay2d.feedCount) {
     replay2d.feedCount = commentary.length
     const feed = document.querySelector<HTMLElement>('[data-rp-feed]')
-    if (feed && hooks) feed.innerHTML = hooks.feed(commentary.slice(-FEED_LINES).reverse(), replay2d.duration, { homeName: sim.state.teams[0].name, awayName: sim.state.teams[1].name })
+    if (feed && hooks) feed.innerHTML = hooks.feed(commentary.slice(-FEED_LINES).reverse(), replay2d.duration, feedNames(sim.state.teams))
   }
 }
 
@@ -481,6 +486,6 @@ export function renderReplay2D(record: MatchRecord): string {
       </div>
     </div>
     ${chipsHtml}
-    <div class="event-log commentary-log rp-feed" data-rp-feed>${hooks ? hooks.feed(feed, replay2d.duration, record) : ''}</div>
+    <div class="event-log commentary-log rp-feed" data-rp-feed>${hooks ? hooks.feed(feed, replay2d.duration, feedNames(sim.state.teams)) : ''}</div>
   `, { className: 'replay2d-panel', aside: `<span class="muted small">${record.hasReplay ? '服务器保存的开球状态' : '本场开球快照'} · 与公布的比分一致</span>` })
 }

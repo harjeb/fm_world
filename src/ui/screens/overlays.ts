@@ -48,6 +48,7 @@ import { PLAYER_TEAM_ID, lineupLockState } from '../../game/season.ts'
 import { renderStyleImprintPicker, styleImprintSummary } from '../style-imprint-view.ts'
 import { playerBackJersey } from '../kit-showcase.ts'
 import { renderSatisfactionPanel } from '../satisfaction-view.ts'
+import { fmRich } from '../fm-text.ts'
 
 const HIDDEN_GRADE_TONE: Record<HiddenCeilingGrade, string> = {
   ordinary: 'dim',
@@ -281,7 +282,7 @@ export function renderDetailOverlay(): string {
   const ageInfo = ageProfileOf(player.age ?? 24, gk)
   const facts: [string, string][] = [
     ['年龄', `${player.age ?? 24} 岁 · ${esc(ageInfo.stageLabel)}`],
-    ['年龄影响', esc(ageInfo.summary)],
+    ['年龄影响', fmRich(ageInfo.summary)],
     ['国籍', esc(countryLabel(player))],
     ['年代', esc(eraLabel(player.era))],
     ['惯用脚', esc(player.foot)],

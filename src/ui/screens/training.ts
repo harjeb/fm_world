@@ -19,6 +19,7 @@ import { isPassiveTrainingBook, LEGEND_STAR_MAX_TRIGGERS } from '../../game/data
 import { keyAttrsOf } from '../../game/data/key-attrs.ts'
 import { activityColor, assetUrl, attrBreakthroughBadge, attrColor, attributeRadar, attrHeat, bookArt, bookTitle, cardName, icon, mainAttrs, meter, pageHead, panel, playerPortrait, playerPositionBadge, playerPositionLabel, posBadge, skillGroups, tag, tile, traitLabel } from '../components.ts'
 import { attrLabel, attrValue, caDelta, displayEventHint, esc, gainHtml, gainText, pct, playerCA, positionLabel, skillName, trainingLogText } from '../format.ts'
+import { fmRich } from '../fm-text.ts'
 import { game, ui } from '../state.ts'
 import { currentEnergy } from '../../game/energy.ts'
 import { serverNow } from '../../online.ts'
@@ -1113,7 +1114,7 @@ function calendarActionPanel(session: TrainingSession): string {
         ${options.map((item) => `<button class="activity ${item.id === selected.id ? 'active' : ''}" style="--act-color:${activityColor(isGk ? item.goalkeeperGains ?? item.gains : item.gains, isGk)}" data-training-activity="${esc(item.id)}"><b>${esc(item.label)}</b><span class="act-right">${activityMates(session, item.id)}<small class="${item.stamina.startsWith('+') ? 'up' : 'muted'}">${esc(activityStamina(session, item))}</small></span></button>`).join('')}
       </div>
       <div class="action-detail">
-        <p class="action-desc small">${esc(selected.desc)}</p>
+        <p class="action-desc small">${fmRich(selected.desc)}</p>
         ${camp ? `<p class="camp-hint small">国外特训：本时段常规训练属性成长 ×${OVERSEAS_CAMP_MULTIPLIER}（事件不翻倍）。</p>` : ''}
         ${lowMood ? '<p class="warn-text small">低落情绪：本周一至周三成长 -50%。</p>' : ''}
         ${selected.parameters === 'position' ? positionField(session, isGk) : ''}
@@ -1159,7 +1160,7 @@ function eventPanel(session: TrainingSession, event: NonNullable<ReturnType<type
   const isGk = session.candidate.positions.GK > 0
   const isRainbow = event.rarity === 'rainbow'
   return panel(esc(event.title), `
-    <p class="event-text">${esc(event.text)}</p>
+    <p class="event-text">${fmRich(event.text, { people: [session.candidate.name] })}</p>
     <div class="options">
       ${event.options.map((option) => {
         const choice = option.trainingSkill
@@ -1178,10 +1179,10 @@ function eventPanel(session: TrainingSession, event: NonNullable<ReturnType<type
             : `<b>${esc(option.label)}</b>`
         return `<div class="skill-choice"><button class="option${isRainbow ? ' option-rainbow' : ''}" data-action="event-option" data-option="${esc(option.id)}">
           <span class="option-head">${optionHeadHtml}${p !== undefined ? `<span class="prob">${inherit ? '必成' : choice || option.book ? '成功率' : esc(option.branch?.chanceText ?? '成功率')} ${pct(p, 0)}</span>` : ''}</span>
-          <span class="option-hint">${esc(hintText)}</span>
+          <span class="option-hint">${fmRich(hintText)}</span>
           ${choice ? `<span class="option-hint">${esc(skillEffectText(choice.id, choice.source === 'book' ? choice.tier : choice.source === 'teammate' ? getSkillTier(choice.mentor, choice.id) : 'silver'))}</span>` : ''}
           ${inherit ? `<span class="option-hint">${esc(skillEffectText(inherit.skill, 'rainbow'))}</span>` : ''}
-          ${option.branch ? `<span class="branch-preview"><span class="up">成功：${esc(option.branch.success.text ?? '')}</span><span class="down">失败：${esc(option.branch.failure.text ?? '')}</span></span>` : choice || option.book ? `<span class="branch-preview"><span class="up">成功：学会技能${replacement ? '并替换所选技能' : ''}</span><span class="down">失败：保留原技能和技能书</span></span>` : ''}
+          ${option.branch ? `<span class="branch-preview"><span class="up">成功：${fmRich(option.branch.success.text ?? '')}</span><span class="down">失败：${fmRich(option.branch.failure.text ?? '')}</span></span>` : choice || option.book ? `<span class="branch-preview"><span class="up">成功：学会技能${replacement ? '并替换所选技能' : ''}</span><span class="down">失败：保留原技能和技能书</span></span>` : ''}
         </button>${select}</div>`
       }).join('')}
     </div>

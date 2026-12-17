@@ -6,18 +6,29 @@
   --kw-tactic: #fcd34d;
   --kw-zone: #86efac;
   --kw-num: var(--text);
+  --kw-club: var(--text);
+  --kw-good: #4fd08a;
+  --kw-warn: #f2b84b;
+  --kw-bad: #f2706a;
 }
 :root[data-theme="light"] {
   --fm-head: #1f5f9e;
   --kw-person: #0369a1;
   --kw-tactic: #a16207;
   --kw-zone: #15803d;
+  --kw-good: #15803d;
+  --kw-warn: #b45309;
+  --kw-bad: #c2410c;
 }
 
 .kw { font-style: normal; }
 .kw-person { color: var(--kw-person); font-weight: 650; }
 .kw-tactic { color: var(--kw-tactic); font-weight: 550; }
 .kw-zone { color: var(--kw-zone); font-weight: 550; }
+.kw-club { color: var(--kw-club); font-weight: 700; }
+.kw-good { color: var(--kw-good); font-weight: 700; }
+.kw-warn { color: var(--kw-warn); font-weight: 700; }
+.kw-bad { color: var(--kw-bad); font-weight: 700; }
 .kw-num { color: var(--kw-num); font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* 小节标题：与正文拉开颜色与字重，带细分隔线 */
@@ -30,3 +41,4 @@
   content: ""; flex: 1; height: 1px;
   background: linear-gradient(90deg, color-mix(in srgb, var(--fm-head) 35%, transparent), transparent);
 }
+

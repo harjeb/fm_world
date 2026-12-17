@@ -34,7 +34,7 @@ import { tipAttrs } from '../tooltip.ts'
 import { crestWithKit } from '../kit-showcase.ts'
 import { matchPlanLabel, matchPlanPhaseName } from '../../game/pes/match-plan.ts'
 import { game, ui } from '../state.ts'
-import { renderCommentary, renderEvent } from './review.ts'
+import { renderCommentary, renderEvent, type CommentaryNames } from './review.ts'
 import { isPesEngine, pesViewEngine } from '../pes-pitch.ts'
 import { officialEnvironmentSummary } from '../../game/match/official-environment.ts'
 import { environmentTooltip } from '../format.ts'
@@ -323,7 +323,7 @@ export function syncMatchLiveDom(root: ParentNode): boolean {
   const active = game.activeMatch
   const home = state.teams[0]
   const away = state.teams[1]
-  const names = { homeName: home.name, awayName: away.name }
+  const names = matchCommentaryNames(home, away)
   const kits = matchKits(engine)
   const mine = active.context.homeAway === 'home' ? home : away
   const theirs = active.context.homeAway === 'home' ? away : home
@@ -404,6 +404,11 @@ export function syncMatchLiveDom(root: ParentNode): boolean {
   }
   announceSuperAiShouts(shell, engine)
   return true
+}
+
+/** 文字直播着色名单：双方队名 + 场上与替补球员名。 */
+function matchCommentaryNames(home: { name: string; players: { name: string }[]; bench?: { name: string }[] }, away: typeof home): CommentaryNames {
+  return { homeName: home.name, awayName: away.name, people: [home, away].flatMap(t => [...t.players, ...(t.bench ?? [])].map(p => p.name)) }
 }
 
 /** 记分牌队名：超级AI 一侧在队名旁挂大号发光 🤖。 */
@@ -492,7 +497,7 @@ export function renderMatch(): string {
   const state = engine.state
   const home = state.teams[0]
   const away = state.teams[1]
-  const names = { homeName: home.name, awayName: away.name }
+  const names = matchCommentaryNames(home, away)
   const active = game.activeMatch
   const kits = matchKits(engine)
   const mine = active.context.homeAway === 'home' ? home : away

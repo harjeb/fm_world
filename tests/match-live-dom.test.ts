@@ -125,7 +125,7 @@ describe('比赛页与观战页局部增量 DOM 刷新', () => {
     expect(syncMatchLiveDom(root)).toBe(true)
     expect(commentaryNode.inserted).toHaveLength(1)
     expect(commentaryNode.inserted[0].pos).toBe('afterbegin')
-    expect(commentaryNode.inserted[0].html).toContain('增量插入验证进球')
+    expect(commentaryNode.inserted[0].html.replace(/<[^>]+>/g, '')).toContain('增量插入验证进球')
     expect(commentaryNode.dataset.count).toBe(String(baseLen + 1))
 
     // 没有新增解说再次同步：零插入
@@ -182,7 +182,7 @@ describe('比赛页与观战页局部增量 DOM 刷新', () => {
     expect(syncSpectateLiveDom(root)).toBe(true)
     expect(commentaryNode.inserted).toHaveLength(1)
     expect(commentaryNode.inserted[0].pos).toBe('afterbegin')
-    expect(commentaryNode.inserted[0].html).toContain('观战第81条绝杀')
+    expect(commentaryNode.inserted[0].html.replace(/<[^>]+>/g, '')).toContain('观战第81条绝杀')
     expect(commentaryNode.childElementCount).toBe(80)
     expect(asideNode.textContent).toBe('已释放 81 条')
   })

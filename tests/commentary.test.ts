@@ -190,7 +190,7 @@ describe('文字直播与进球', () => {
     expect(latest.text).toBe('客队教练临场调整：放慢节奏。')
     const names = { homeName: '主队', awayName: '客队' }
     expect(renderCommentary(latest, 600, names)).not.toContain('客队客队')
-    expect(renderCommentary({ ...latest, text: entry.text }, 600, names)).toContain('客队教练临场调整')
+    expect(renderCommentary({ ...latest, text: entry.text }, 600, names).replace(/<[^>]+>/g, '')).toContain('客队教练临场调整')
     commentLog(state, { ...entry, team: 'home', text: '触发赛前预案「控球」。' })
     expect(state.commentary!.at(-1)!.text).toBe('主队：触发赛前预案「控球」。')
   })
