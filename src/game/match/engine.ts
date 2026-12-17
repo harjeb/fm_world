@@ -5,7 +5,7 @@ import { skillTierMultiplier } from './team.ts'
 import { recordStyleImprintAction } from '../style-imprint.ts'
 import { recordChance, recordChanceGoal, recordConceded, recordKeeperShoutXg, recordSave, recordShot, recordTackleAttempt } from './performance.ts'
 import { MatchRatings } from './ratings.ts'
-import { reserveStaminaDrainScale } from './tactical-counters.ts'
+import { buildDefensiveMarking, reserveStaminaDrainScale } from './tactical-counters.ts'
 import type { InjuryContactKind } from './injury-skills.ts'
 import { FREE_KICK_DELIVERY_RANGE, FREE_KICK_SHOT_RANGE, PRESS_LEVEL, SettlementKernel, pickByWeight, totalWeight } from './resolution.ts'
 import type { DribbleModel, ImprintPassContext, PassModel, PassType, ShotModel } from './resolution.ts'
@@ -86,7 +86,7 @@ import type {
   StepResult,
 } from './types.ts'
 import type { ShotChanceDetail } from '../types.ts'
-import { clamp, dirOf, distance, distanceToSegment, goalXOf, inBox, ownGoalXOf, progressOf, wideZone } from './pitch.ts'
+import { attackingOffBallTarget, clamp, defendingOffBallTarget, dirOf, distance, distanceToSegment, goalXOf, inBox, ownGoalXOf, progressOf, wideZone } from './pitch.ts'
 
 const TEMPO_MULT = { slow: 1.2, normal: 1, fast: 0.8 } as const
 const LINE_X = { low: 16, mid: 27, high: 39 } as const
@@ -1933,55 +1933,28 @@ export class MatchEngine {
       return { x: choice.point.x, y: choice.point.y }
     }
 
+    const markedId = marking.get(player.id)
+    const markedPlayer = markedId ? this.playerById(markedId) : undefined
+    const shape = {
+      side: player.side,
+      position: player.position,
+      roleId: player.role,
+      role,
+      anchor: { x: anchorX, y: anchorY },
+      ball: { x: ball.x, y: ball.y },
+      carrier: { id: carrier.id, x: carrier.x, y: carrier.y, side: carrier.side },
+      line: team.tactics.line,
+      mentalityShift,
+      offBall: this.eff(player, 'offBall'),
+      defPos: this.eff(player, 'defPos'),
+      runPreference: team.aiCoach ? preferenceValue(player.actionPreferences, 'forwardRun') : 0,
+      opponents: opp.players.filter((p) => p.onPitch).map((p) => ({ id: p.id, x: p.x, y: p.y, position: p.position })),
+      marked: markedPlayer ? { x: markedPlayer.x, y: markedPlayer.y } : null,
+    }
+
     if (attacking) {
-      let x: number
-      let y: number
-      if (progress < 0.42) {
-        // 后场组织时也要给纵深：整条线跟着球往前挪，而不是钉在原地。
-        x = anchorX + dir * (3 + progress * 11)
-        y = anchorY + (ball.y - anchorY) * 0.18
-      } else {
-        const push = 10 + progress * 20
-        x = anchorX + dir * push
-        y = anchorY + (ball.y - anchorY) * (0.16 + role.widthBias * 0.12)
-      }
-      const runPreference = team.aiCoach ? preferenceValue(player.actionPreferences, 'forwardRun') : 0
-      if (player.position === 'ST' || player.position === 'W') {
-        const run = clamp(role.forwardRun + 0.14 * runPreference, 0, 1.3)
-        // 前锋更早开始跑：球一过中线就压向对方防线身后，而不是等球到 60% 才动。
-        if (run > 0.45 && progress > 0.35) {
-          const trace = player.imprintRun
-          const offBall =
-            this.eff(player, 'offBall') +
-            (play.active(player, 'blindside-arrival') && trace?.owner === carrier.id && this.imprintTime() - trace.at <= 3
-              ? play.rating(player)
-              : 0)
-          x = ball.x + dir * (7 + run * 14 + offBall / 20)
-          if (player.position === 'W') y = anchorY * 0.5 + ball.y * 0.5 + (anchorY - GOAL_Y) * 0.3
-          else y = GOAL_Y + (anchorY - GOAL_Y) * 0.35
-        }
-      } else if (player.position === 'CM') {
-        const support = role.supportBias
-        // 中场不再永远躲在球后面：盒到盒/边中场在进攻时插到球前，给持球人一个向前的出口。
-        const advanced = player.role === 'cm_box2box' || player.role === 'cm_organizer'
-        x = advanced && progress > 0.45
-          ? ball.x + dir * (4 + support * 3)
-          : ball.x - dir * (3 + support * 6)
-        x += dir * runPreference * 2
-        y = ball.y * 0.45 + anchorY * 0.55 + (player.role === 'cm_destroyer' ? (GOAL_Y - ball.y) * 0.15 : 0)
-      } else if (player.position === 'CB') {
-        if (role.holdBack) x = player.side === 'home' ? Math.min(x, 53) : Math.max(x, 47)
-        else x = player.side === 'home' ? Math.min(x, 42) : Math.max(x, 58)
-        y = anchorY * 0.7 + ball.y * 0.3
-      }
-      if (player.position === 'W' && role.holdBack) {
-        x = player.side === 'home' ? Math.min(x, 48) : Math.max(x, 52)
-        if (role.widthBias <= 0.45) y = anchorY * 0.6 + GOAL_Y * 0.4
-      }
-      if (player.position === 'CB' && role.holdBack && progress < 0.55) {
-        x = player.side === 'home' ? Math.min(x, 45) : Math.max(x, 55)
-      }
-      const spaced = this.spacingAdjust(player, { x: x + dir * mentalityShift, y }, team)
+      const target = attackingOffBallTarget(shape)
+      const spaced = this.spacingAdjust(player, target, team)
       return { x: clamp(spaced.x, 4, PITCH_LENGTH - 4), y: clamp(spaced.y, 3, PITCH_WIDTH - 3) }
     }
 
@@ -1990,28 +1963,7 @@ export class MatchEngine {
       const targetY = carrier.y
       return { x: clamp(targetX, 3, PITCH_LENGTH - 3), y: clamp(targetY, 3, PITCH_WIDTH - 3) }
     }
-    const lineX = LINE_X[team.tactics.line]
-    const linePos = player.side === 'home' ? lineX : PITCH_LENGTH - lineX
-    const defensiveAnchorX = player.side === 'home' ? Math.min(anchorX, linePos) : Math.max(anchorX, linePos)
-    const pressureShift = (ball.x - defensiveAnchorX) * 0.18
-    let x = defensiveAnchorX + pressureShift
-    let y = anchorY + (ball.y - anchorY) * 0.36
-    if (player.position === 'CB' || player.position === 'CM') {
-      const markId = marking.get(player.id)
-      const marked = markId ? this.playerById(markId) : undefined
-      if (marked) {
-        const goalSide = player.side === 'home' ? -2.2 : 2.2
-        const blend = clamp(0.5 + this.eff(player, 'defPos') / 220, 0.55, 0.95)
-        x = x * (1 - blend) + (marked.x + goalSide) * blend
-        y = y * (1 - blend) + marked.y * blend
-      }
-    }
-    if (player.position === 'W' && role.holdBack && role.widthBias <= 0.45) {
-      y = y * 0.55 + GOAL_Y * 0.45
-      x -= dir * 3
-    }
-    if (progress > 0.7) x = player.side === 'home' ? Math.max(x, 10) : Math.min(x, PITCH_LENGTH - 10)
-    return { x: clamp(x + dir * mentalityShift, 3, PITCH_LENGTH - 3), y: clamp(y, 3, PITCH_WIDTH - 3) }
+    return defendingOffBallTarget(shape)
   }
 
   private pickPresser(team: MatchTeamState, carrier: MatchPlayerState): string | null {
@@ -2036,29 +1988,7 @@ export class MatchEngine {
   }
 
   private buildMarking(team: MatchTeamState, opp: MatchTeamState): Map<string, string> {
-    const map = new Map<string, string>()
-    const defenders = team.players.filter((player) => player.onPitch && player.position !== 'GK')
-    const attackers = opp.players
-      .filter((player) => player.onPitch && player.position !== 'GK')
-      .sort((a, b) => progressOf(opp.side, b.x) - progressOf(opp.side, a.x))
-    const used = new Set<string>()
-    for (const defender of defenders) {
-      let best: MatchPlayerState | null = null
-      let bestDist = Infinity
-      for (const attacker of attackers) {
-        if (used.has(attacker.id)) continue
-        const dist = distance(defender, attacker)
-        if (dist < bestDist) {
-          bestDist = dist
-          best = attacker
-        }
-      }
-      if (best && bestDist < 30) {
-        map.set(defender.id, best.id)
-        used.add(best.id)
-      }
-    }
-    return map
+    return buildDefensiveMarking(team, opp)
   }
 
   private resolveChoice(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, timing: { prep: number; total: number }): MatchLogEntry | null {
