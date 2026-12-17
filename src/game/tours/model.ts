@@ -13,6 +13,8 @@ import type { StyleId } from '../pes/tactics.ts'
 import type { MatchPlanId } from '../pes/match-plan.ts'
 import type { StyleImprintId } from '../style-imprint.ts'
 
+// Keep expedition saves readable while the mode is out of rotation.
+export const DYNASTY_ENABLED = false
 export type TourMode = 'expedition' | 'free' | 'superLeague' | 'sparring'
 export type TourGame = Pick<GameState, 'seed' | 'clubName' | 'lineup' | 'roster' | 'tours' | 'cosmetics'> & {
   season: { index: number; startedAt: number }

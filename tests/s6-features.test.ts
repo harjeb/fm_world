@@ -52,11 +52,12 @@ describe('S6 pre-match dossier', () => {
         'chemistry-rework',
         'club-budget',
         'position-complex',
-        'pve-dynasty',
+        'pve-super-league',
         'opponent-report',
         'player-career',
         'season-honours',
       ])
+      expect(JSON.stringify(seasonIntroForGame(game))).not.toContain('远征')
       expect(renderHome()).toContain('对手球探报告')
       expect(renderSeason()).toContain('对手球探报告')
       expect(renderSeason()).toContain('赛季个人荣誉')

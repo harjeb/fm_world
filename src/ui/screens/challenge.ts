@@ -45,6 +45,7 @@ import { peakCoachBonus, peakCoachBonusPoints, peakCoachBonusText } from '../../
 import type { SkillId } from '../../game/types.ts'
 
 import { isTourPage, renderTours } from '../tours.ts'
+import { DYNASTY_ENABLED } from '../../game/tours/model.ts'
 import { tourSeason } from '../../game/tours.ts'
 
 const MODE_LABEL = { friendly: '友谊赛', legend: '传奇挑战', cup: '杯赛挑战', peak: '巅峰之路', dynasty: '王朝远征', superLeague: '传奇超级联赛' }
@@ -338,7 +339,10 @@ function selectedRoster(): string {
 export function renderChallenge(): string {
   // 只有正式赛季杯赛已经启用时才替换旧入口，避免功能未开放期间隐藏现有杯赛。
   const seasonCupsEnabled = game.world?.seasonCupMode === 1
-  const allowed = (key: string) => (!seasonCupsEnabled || key !== 'cup') && (!isTourPage(key) || tourSeason(game) >= 6)
+  const allowed = (key: string) =>
+    (DYNASTY_ENABLED || key !== 'dynasty') &&
+    (!seasonCupsEnabled || key !== 'cup') &&
+    (!isTourPage(key) || tourSeason(game) >= 6)
   const mode = allowed(ui.challengeMode) ? ui.challengeMode : 'friendly'
   const loaded = mode === 'dynasty' || mode === 'friendly' || (mode === 'cup' ? !game.pve?.cupSeasonDeferred || game.pve.cupSeason?.seasonIndex === game.season.index : pveContentReady())
   const body = !loaded ? '<p class="banner info" role="status">正在加载对手名单，请稍候；加载失败时可重新选择此模式。</p>' :

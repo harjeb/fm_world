@@ -18,7 +18,7 @@ import { renderClubOverlay } from '../src/ui/club-view.ts'
 import { renderChatDrawer, renderChatShareModal } from '../src/ui/screens/chat.ts'
 import { clubName, leagueTable } from '../src/ui/components.ts'
 import { SS_LEGEND_TEAMS, SSS_LEGEND_TEAMS } from '../src/game/data/legend-teams.ts'
-import { equipClubCosmetics } from '../src/game/club-cosmetics.ts'
+import { equipClubCosmetics, unlockClubTitle } from '../src/game/club-cosmetics.ts'
 import { ensurePve } from '../src/game/pve.ts'
 import { buildChatSharedMatch } from '../src/game/chat.ts'
 import { chatState, onlineState } from '../src/online.ts'
@@ -117,6 +117,9 @@ describe('挑战页面', () => {
       const next = createInitialGame(432)
       setGame(next)
       ui.clubTab = 'appearance'
+      expect(renderClub()).not.toContain('data-cosmetic-id="tour_dynasty"')
+      unlockClubTitle(next, 'tour_dynasty')
+      expect(renderClub()).toContain('data-cosmetic-id="tour_dynasty" aria-pressed="false"')
       expect(renderClub()).toMatch(/data-cosmetic-id="gold" aria-pressed="false" disabled/)
       for (const { id } of [...SS_LEGEND_TEAMS, ...SSS_LEGEND_TEAMS]) {
         next.pve!.legends[id] = { played: 1, won: 1, drawn: 0, lost: 0, goals: 1, conceded: 0 }

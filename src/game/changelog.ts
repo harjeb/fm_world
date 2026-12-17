@@ -30,7 +30,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
     version: 'v1.5.0',
     date: '2026-12-17',
     headline: '第 6 赛季：绿茵牌局开赛，职责默契与引援规则更新',
-    summary: '组牌冲天梯，从零建队踏上王朝远征，或带主力挑战传奇豪门。联赛中，超级 AI 名帅加入竞争，球员职责更鲜明，引援开支与俱乐部收入规则也有变化。',
+    summary: '组牌冲天梯，或带主力挑战传奇豪门。联赛中，超级 AI 名帅加入竞争，球员职责更鲜明，引援开支与俱乐部收入规则也有变化。',
     items: [
       {
         badge: '赛季活动',
@@ -59,8 +59,8 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       {
         badge: '单人挑战',
         tone: 'gold',
-        title: '新增「王朝远征」与「传奇超级联赛」两大 PvE 玩法',
-        desc: '挑战页开放「王朝远征」与「传奇超级联赛」，迎战风格各异的经典强队与传奇阵容，完赛与夺冠可解锁专属球衣外观与荣誉称号。',
+        title: '新增单人挑战「传奇超级联赛」',
+        desc: '带上自己的阵容迎战十支传奇豪门，争夺专属球衣外观与荣誉称号。也可以先选一支对手进行单场演练。',
       },
       {
         badge: '荣誉与传承',

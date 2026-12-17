@@ -1,5 +1,6 @@
 import { alumniPanel } from '../season-features.ts'
 import { GAME_RULES } from '../../game/pes/spec.ts'
+import { DYNASTY_ENABLED } from '../../game/tours/model.ts'
 import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { renderKitStudio } from '../kit-studio.ts'
 import type { BoardAmbition, BoardEvaluation, BoardFocus, BoardGoalOption, Player, PositionFacilityId, SeasonState, TierId } from '../../game/types.ts'
@@ -1132,6 +1133,7 @@ function appearanceOptions(
   const button = (id: string, name: string, source?: string) => {
     const selected = (equipped ?? '') === id
     const locked = id !== '' && !owned?.includes(id)
+    if (locked && id === 'tour_dynasty' && !DYNASTY_ENABLED) return ''
     return `<button type="button" class="appearance-choice${selected ? ' selected' : ''}" data-action="equip-club-cosmetics" data-cosmetic-slot="${slot}" data-cosmetic-id="${esc(id)}" aria-pressed="${selected}" ${selected || locked ? 'disabled' : ''}><b>${esc(name)}</b>${locked && source ? `<small>${esc(source)}</small>` : ''}</button>`
   }
   return `<section class="appearance-options"><h3>${title}</h3><div class="appearance-choices">

@@ -2,6 +2,7 @@ import type { DetailedPosition, GameState, Player } from '../game/types.ts'
 import { graceDeadline, tourSeason, toursFor } from '../game/tours.ts'
 import {
   unavailable,
+  DYNASTY_ENABLED,
   type TourAction,
   type TourMode,
   type Expedition,
@@ -480,6 +481,7 @@ function leagueTable(run: League) {
 }
 
 export function renderTours(game: GameState, leaguePage: boolean, busy = false, now = Date.now()) {
+  if (!leaguePage && !DYNASTY_ENABLED) return ''
   const state = toursFor(game, now)
   const deadline = seasonEndAt(game.season.startedAt, game.season.clockShift)
   const cutoff =
@@ -527,7 +529,7 @@ export function renderTours(game: GameState, leaguePage: boolean, busy = false, 
     .reverse()
     .map(
       (row) =>
-        `<p>S${row.season} · ${medals[row.grade]}　${row.league ? `超联第 ${row.league.rank} 名 / ${row.league.points} 分　${esc(row.league.titles.join(' · '))}` : '超联未完赛'}</p>`,
+        `<p>S${row.season} · ${leaguePage ? '' : medals[row.grade] + '　'}${row.league ? `超联第 ${row.league.rank} 名 / ${row.league.points} 分　${esc(row.league.titles.join(' · '))}` : '超联未完赛'}</p>`,
     )
     .join('')
   // Do not reset unsaved picks on unrelated live updates. Change the key on each new decision.
@@ -550,6 +552,7 @@ export function renderTours(game: GameState, leaguePage: boolean, busy = false, 
 export function tourNavigate(el: Pick<HTMLElement, 'dataset'>) {
   const { tourTab, value } = el.dataset
   if (tourTab === 'resume') {
+    if (!DYNASTY_ENABLED && value !== 'sparring' && value !== 'superLeague') return
     draft.practice = value === 'sparring'
     draft.free = value === 'free'
     return value === 'sparring' || value === 'superLeague' ? 'superLeague' : 'dynasty'

@@ -6,7 +6,7 @@ import { splitSeed } from './rng.ts'
 import { camp, chooseManual, chooseService, expeditionGrade, keepsake, newExpedition } from './tours/expedition.ts'
 import { leagueHonours, missingLegends, registerLeague } from './tours/league.ts'
 import { arrangeTour, play } from './tours/match.ts'
-import { requireTour, type Tours, type TourRequest } from './tours/model.ts'
+import { DYNASTY_ENABLED, requireTour, type Tours, type TourRequest } from './tours/model.ts'
 
 export type { TourAction, TourMode, TourRequest } from './tours/model.ts'
 export const tourSeason = (game: GameState) => game.world?.seasonIndex ?? game.season.index
@@ -70,14 +70,17 @@ export async function simulateTour(game: GameState, action: TourRequest, at = Da
 export const graceDeadline = (game: GameState) => game.season.startedAt + 30 * 60 * 1000
 
 export function toursFor(game: GameState, at = Date.now()): Tours {
-  const season = tourSeason(game),
-    old = game.tours
-  if (old?.season === season) return old
+  const season = tourSeason(game)
+  const old = game.tours
+  // A retired checkpoint must not lock league play or extend the previous season.
+  const live = !DYNASTY_ENABLED && (old?.live?.mode === 'free' || old?.live?.mode === 'expedition')
+    ? undefined
+    : old?.live
+  if (old?.season === season) return live === old.live ? old : { ...old, live }
   // A committed checkpoint may finish exactly one previous-season match. No new kickoffs.
   if (
     old?.season === season - 1 &&
-    old.live &&
-    (old.live.mode === 'superLeague' || old.live.mode === 'expedition') &&
+    (live?.mode === 'superLeague' || live?.mode === 'expedition') &&
     at < graceDeadline(game)
   )
     return old
@@ -101,7 +104,7 @@ export function toursFor(game: GameState, at = Date.now()): Tours {
     records: old?.records ?? [],
     keepsakes: old?.keepsakes,
     free: old?.free,
-    live: old?.live?.mode === 'free' ? old.live : undefined,
+    live: live?.mode === 'free' ? live : undefined,
     replay: old?.replay,
   }
 }
@@ -109,6 +112,7 @@ export function toursFor(game: GameState, at = Date.now()): Tours {
 function dispatch(game: GameState, tours: Tours, a: TourRequest) {
   const { mode } = a
   requireTour(typeof mode === 'string' && ['free', 'expedition', 'superLeague', 'sparring'].includes(mode), '未知挑战')
+  requireTour(DYNASTY_ENABLED || (mode !== 'free' && mode !== 'expedition'), '该挑战已下线，请刷新挑战页')
   requireTour(!tours.live || (tours.live.mode === mode && a.type === 'play'), '请先继续完成已开球的比赛')
   const run = tours[mode]
   if (a.type === 'begin') {

@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeAll } from 'vitest'
 import { createInitialGame } from '../src/game/state.ts'
-import { applyTour } from '../src/game/tours.ts'
+import { toursFor } from '../src/game/tours.ts'
 import { loadPveContent } from '../src/game/pve-content.ts'
 import { renderChallenge } from '../src/ui/screens/challenge.ts'
 import { setGame, ui } from '../src/ui/state.ts'
@@ -19,44 +19,23 @@ describe('S6 challenge screens', () => {
     if (game.world) game.world.seasonIndex = 6
     const view = renderChallenge()
     expect(view).toContain('正式资格')
-    expect(view).toContain('data-challenge-mode="dynasty"')
+    expect(view).toContain('data-challenge-mode="superLeague"')
+    expect(view).not.toContain('data-challenge-mode="dynasty"')
     expect(view).toContain('单场演练')
     ui.challengeMode = 'dynasty'
-    expect(renderChallenge()).toContain('18 名白板球员')
-    expect(renderChallenge()).toContain('自由远征')
+    expect(renderChallenge()).not.toMatch(/王朝远征|自由远征|18 名白板球员/)
+    expect(renderTours(game, false)).toBe('')
+    expect(tourNavigate({ dataset: { tourTab: 'resume', value: 'free' } })).not.toBe('dynasty')
   })
 
-  it('previews all training paths without spending coins and keeps the last result above the next decision', () => {
+  it('keeps retired expedition medals out of the league archive', () => {
     const game = createInitialGame(4500)
-    game.season.index = 6
-    if (game.world) game.world.seasonIndex = 6
-    expect(applyTour(game, { type: 'begin', season: 6, revision: 0, mode: 'expedition' }).ok).toBe(true)
-    const view = () => renderTours(game, false)
-    const choose = (value: string) => tourNavigate({ dataset: { tourTab: 'station', value } })
-    expect(view()).toContain('建队核心推荐')
-    expect(view()).toContain('850 → 970')
-    choose('market')
-    expect(view()).toContain('潜力新星')
-    expect(view()).toContain('成名老将')
-    choose('studio')
-    expect(view()).toContain('技能课')
-    expect(view()).toContain('金色烙印')
-    const run = game.tours!.expedition!
-    expect(run.coins).toBe(4)
-    expect(run.stage).toBe('prepare')
-    run.stage = 'manual'
-    run.matches = 1
-    run.history.push({
-      id: 'sample',
-      result: 'win',
-      score: { home: 2, away: 1 },
-      homeName: 'A',
-      awayName: 'B',
-      home: true,
-      title: '首战',
-    })
-    const after = view()
-    expect(after).toContain('2 : 1')
-    expect(after.indexOf('2 : 1')).toBeLessThan(after.indexOf('获得一本战术手册'))
+    game.season.index = 7
+    if (game.world) game.world.seasonIndex = 7
+    game.tours = toursFor(game)
+    game.tours.archive.push({ season: 6, grade: 3, scores: [3, 3], league: { points: 21, rank: 2, titles: [] } })
+    const view = renderTours(game, true)
+    expect(view).toContain('超联第 2 名')
+    expect(view).not.toContain('王朝奠基人')
   })
 })

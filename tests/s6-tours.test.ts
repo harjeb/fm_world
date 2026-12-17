@@ -25,6 +25,7 @@ import {
   chooseService,
   playerCa,
 } from '../src/game/tours/expedition.ts'
+import { play } from '../src/game/tours/match.ts'
 import { leaguePairs, registerLeague, standings } from '../src/game/tours/league.ts'
 
 function seasonSix() {
@@ -34,7 +35,7 @@ function seasonSix() {
   return game
 }
 type Save = ReturnType<typeof seasonSix>
-function action(game: Save, a: TourAction, mode: 'free' | 'expedition' | 'superLeague' | 'sparring' = 'expedition') {
+function action(game: Save, a: TourAction, mode: 'superLeague' | 'sparring') {
   const result = applyTour(game, { ...a, mode, season: tourSeason(game), revision: game.tours?.revision ?? 0 })
   expect(result.error).toBeUndefined()
   expect(result.ok).toBe(true)
@@ -110,8 +111,8 @@ describe('S6 tour rules', () => {
   })
   it('protects official cosmetics and only awards them once, even after changing seasons', () => {
     const game = seasonSix()
-    action(game, { type: 'begin' })
-    const tours = game.tours!
+    const tours = toursFor(game)
+    game.tours = tours
     const team = registerLeague(game, 6, undefined, 0)
     delete team.practice
     team.stage = 'ended'
@@ -141,13 +142,13 @@ describe('S6 tour rules', () => {
     expect(other.cosmetics!.unlockedNameStyles).toContain('myth')
     game.season.index = 7
     if (game.world) game.world.seasonIndex = 7
-    action(game, { type: 'begin' }, 'free')
+    action(game, { type: 'begin', slot: 0 }, 'sparring')
     expect(game.tours!.archive[0]).toMatchObject({ grade: 3, season: 6, league: { points: 30, rank: 1 } })
     expect(game.tours!.scores).toEqual([])
   })
   it('rejects replays, invalid targets, stale seasons and fabricated rewards atomically', () => {
     const game = seasonSix()
-    action(game, { type: 'begin' })
+    action(game, { type: 'begin', slot: 0 }, 'sparring')
     const old = JSON.stringify(game.tours)
     for (const input of [
       { type: 'begin', revision: 0 },
@@ -156,7 +157,7 @@ describe('S6 tour rules', () => {
       { type: 'service', service: 'focus', players: ['missing'] },
       { type: 'service', service: 'group', players: ['x', 'x'] },
     ]) {
-      expect(applyTour(game, { season: 6, revision: 1, mode: 'expedition', ...input }).ok).toBe(false)
+      expect(applyTour(game, { season: 6, revision: 1, mode: 'sparring', ...input }).ok).toBe(false)
       expect(JSON.stringify(game.tours)).toBe(old)
     }
   })
@@ -171,48 +172,30 @@ describe('S6 tour rules', () => {
     const table = standings([{ round: 0, home: 1, away: 5, hg: 0, ag: 2, discipline: [0, 0] }])
     expect(table[0]).toMatchObject({ slot: 5, points: 3, gf: 2 })
   })
-  it('settles a real match, saves a checkpoint and never writes to club players or old challenges', () => {
+  it.each(['free', 'expedition'] as const)('retires %s without blocking league matches or mutating old saves', async mode => {
+    await loadPveContent()
     const game = seasonSix()
-    const old = JSON.stringify([game.roster, game.pve, game.lineup, game.challengeHistory])
-    action(game, { type: 'begin' })
-    const id = game.tours!.expedition!.team.players[0].id
-    action(game, { type: 'service', service: 'basic', players: [id], station: 'academy' })
-    action(game, { type: 'play', segment: true })
-    expect(game.tours?.live).toBeTruthy()
-    const restored = JSON.parse(JSON.stringify(game)) as Save
-    const nextSeason = structuredClone(restored)
+    const tours = toursFor(game)
+    game.tours = tours
+    const run = newExpedition(6, 0)
+    tours[mode] = run
+    chooseService(run, { type: 'service', service: 'basic', players: [run.team.players[0].id], station: 'academy' })
+    play(tours, mode, run, { type: 'play', segment: true })
+    expect(tours.live?.mode).toBe(mode)
+    const saved = structuredClone(tours)
+    for (const type of ['begin', 'play', 'service', 'quit']) {
+      expect(applyTour(game, { season: 6, revision: tours.revision, mode, type }).ok).toBe(false)
+    }
+    expect(toursFor(game).live).toBeUndefined()
+    expect(game.tours).toEqual(saved)
+    const nextSeason = structuredClone(game)
     nextSeason.season.index = 7
     if (nextSeason.world) nextSeason.world.seasonIndex = 7
-    const deadline = graceDeadline(nextSeason)
-    expect(toursFor(nextSeason, deadline - 1).live?.mode).toBe('expedition')
-    expect(toursFor(nextSeason, deadline).live).toBeUndefined()
-    expect(toursFor(nextSeason, deadline).archive[0].season).toBe(6)
-    action(game, { type: 'play' })
-    const resume = { type: 'play', mode: 'expedition', season: 6, revision: restored.tours!.revision }
-    expect(applyTour(nextSeason, resume, deadline - 1).ok).toBe(true)
-    expect(toursFor(nextSeason, deadline - 1).season).toBe(7)
-    expect(applyTour(nextSeason, resume, deadline - 1).ok).toBe(false)
-    expect(nextSeason.tours?.expedition?.history).toEqual(game.tours?.expedition?.history)
-    action(restored, { type: 'play' })
-    expect(restored.tours?.expedition?.history).toEqual(game.tours?.expedition?.history)
-    expect(game.tours?.expedition?.stage).toBe('manual')
-    action(game, { type: 'quit' })
-    action(game, { type: 'remember', players: [id] })
-    const cards = game.tours!.keepsakes!
-    expect(cards).toHaveLength(1)
-    expect(cards[0]).toMatchObject({ season: 6, free: false, initial: 850, matches: 1 })
-    expect(
-      applyTour(game, {
-        type: 'remember',
-        players: [id],
-        season: 6,
-        mode: 'expedition',
-        revision: game.tours!.revision,
-      }).ok,
-    ).toBe(false)
-    action(game, { type: 'begin' })
-    expect(game.tours!.keepsakes).toEqual(cards)
-    expect(JSON.stringify([game.roster, game.pve, game.lineup, game.challengeHistory])).toBe(old)
+    expect(toursFor(nextSeason, graceDeadline(nextSeason) - 1)).toMatchObject({ season: 7, live: undefined })
+    action(game, { type: 'begin', slot: 0 }, 'sparring')
+    action(game, { type: 'play' }, 'sparring')
+    expect(game.tours?.sparring?.stage).toBe('ended')
+    expect(game.tours?.[mode]).toEqual(saved[mode])
   })
   it('gates official league entry, permits independent practice and correctly settles ten matches', async () => {
     await loadPveContent()
@@ -230,8 +213,21 @@ describe('S6 tour rules', () => {
       ...game.roster.filter((p) => !p.positions.GK).slice(0, 21),
     ].map((p) => p.id)
     action(game, { type: 'begin', players }, 'superLeague')
+    const before = JSON.stringify([game.roster, game.pve, game.lineup, game.challengeHistory])
+    action(game, { type: 'play', segment: true }, 'superLeague')
+    const nextSeason = structuredClone(game)
+    nextSeason.season.index = 7
+    if (nextSeason.world) nextSeason.world.seasonIndex = 7
+    const deadline = graceDeadline(nextSeason)
+    expect(toursFor(nextSeason, deadline - 1).live?.mode).toBe('superLeague')
+    expect(toursFor(nextSeason, deadline).live).toBeUndefined()
+    const resume = { type: 'play', mode: 'superLeague', season: 6, revision: game.tours!.revision }
+    expect(applyTour(nextSeason, resume, deadline - 1).ok).toBe(true)
+    expect(applyTour(nextSeason, resume, deadline - 1).ok).toBe(false)
     for (let i = 0; i < 10; i++) action(game, { type: 'play' }, 'superLeague')
     const season = game.tours!.superLeague!
+    expect(season.history[0]).toEqual(nextSeason.tours?.superLeague?.history[0])
+    expect(JSON.stringify([game.roster, game.pve, game.lineup, game.challengeHistory])).toBe(before)
     expect(season.results).toHaveLength(55)
     expect(standings(season.results).every((t) => t.played === 10)).toBe(true)
     expect(season.stage).toBe('ended')

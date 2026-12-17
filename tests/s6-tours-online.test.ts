@@ -8,7 +8,7 @@ import { createAppServer } from '../server/app.ts'
 import type { GameState } from '../src/game/types.ts'
 import { buildOwnerlessTeams, createOwnerlessWorld } from '../src/game/world.ts'
 
-it('keeps the S6 expedition authoritative across duplicate requests, worker simulation and reload', async () => {
+it('blocks retired expeditions and keeps S6 practice authoritative across duplicate requests, worker simulation and reload', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fm-s6-tour-test-'))
   const seed = 9124,
     startedAt = Date.UTC(2026, 11, 1, 6)
@@ -44,18 +44,21 @@ it('keeps the S6 expedition authoritative across duplicate requests, worker simu
       const res = await fetch(base + '/api/tours', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ mode: 'expedition', season: 6, revision, type, ...params }),
+        body: JSON.stringify({ mode: 'sparring', season: 6, revision, type, ...params }),
       })
       const body = (await res.json()) as { game: GameState; revision: number; error?: string }
       return { ...body, status: res.status }
     }
-    const started = await send(0, 'begin')
+    for (const mode of ['free', 'expedition']) {
+      expect((await send(0, 'begin', { mode })).status).toBe(400)
+    }
+    const started = await send(0, 'begin', { slot: 0 })
     expect(started.status, started.error).toBe(200)
-    expect(started.game.tours?.expedition?.team.players.length).toBe(18)
-    expect((await send(0, 'begin')).status).toBe(400)
-    const player = started.game.tours!.expedition!.team.players[0]
-    const chosen = await send(1, 'service', { players: [player.id], service: 'focus', coins: 999 })
-    expect(chosen.game.tours?.expedition?.coins).toBe(2)
+    expect(started.game.tours?.sparring?.stage).toBe('ready')
+    expect((await send(0, 'begin', { slot: 0 })).status).toBe(400)
+    const paused = await send(1, 'play', { segment: true })
+    expect(paused.game.tours?.live?.mode).toBe('sparring')
+    expect((await send(2, 'play', { mode: 'expedition' })).status).toBe(400)
     const match = await send(2, 'play', { score: { home: 99, away: 0 } })
     expect(match.status, match.error).toBe(200)
     expect(match.game.tours?.records).toHaveLength(1)
@@ -65,7 +68,7 @@ it('keeps the S6 expedition authoritative across duplicate requests, worker simu
       game: GameState
       revision: number
     }
-    expect(current.game.tours?.expedition?.matches).toBe(1)
+    expect(current.game.tours?.sparring?.history.length).toBe(1)
     current.game.tours = started.game.tours
     const put = await fetch(base + '/api/game', {
       method: 'PUT',
@@ -75,7 +78,7 @@ it('keeps the S6 expedition authoritative across duplicate requests, worker simu
     await put.arrayBuffer()
     expect([200, 409]).toContain(put.status)
     const saved = (await (await fetch(base + '/api/game', { headers })).json()) as { game: GameState }
-    expect(saved.game.tours?.expedition?.matches).toBe(1)
+    expect(saved.game.tours?.sparring?.history.length).toBe(1)
     expect(saved.game.tours?.revision).toBe(3)
   } finally {
     await app.shutdown()
