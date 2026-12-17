@@ -163,7 +163,80 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   const widthBlend = 0.18 + role.widthBias * 0.1 * smoothstep((progress - 0.3) / 0.3)
   let y = anchor.y + (ball.y - anchor.y) * widthBlend
 
-  if (position === 'ST' || position === 'W') {
+  if (position === 'ST') {
+    // 前锋按职责分开站位：终结者贴最后防线/进禁区抢点，跑位前锋冲击身后并走肋部，
+    // 支点回撤到中场背身接应但更靠前居中，影锋回撤更深并在防线与中场之间游弋，
+    // 逼抢前锋保持高位并朝球侧压迫。
+    const offBall = ctx.offBall ?? 50
+    const anchorDepthM = progressOf(side, anchor.x) * PITCH_LENGTH
+    const ballDepthM = progress * PITCH_LENGTH
+    // 对方最后一条防线在本方进攻方向上的深度（米）。
+    let offsideLineM: number | null = null
+    for (const opponent of ctx.opponents ?? []) {
+      if (opponent.position === 'GK') continue
+      const depthM = progressOf(side, opponent.x) * PITCH_LENGTH
+      if (offsideLineM === null || depthM > offsideLineM) offsideLineM = depthM
+    }
+    if (offsideLineM !== null) offsideLineM = clamp(offsideLineM, 25, 88)
+    const runRamp = smoothstep((progress - 0.3) / 0.28)
+    const boxRamp = smoothstep((progress - 0.52) / 0.2)
+    const dropRamp = 1 - smoothstep((progress - 0.34) / 0.24)
+    const channelSign = anchor.y >= GOAL_Y ? 1 : -1
+    let depthM: number
+    let lateralY: number
+
+    if (ctx.roleId === 'st_runner') {
+      // 冲击身后：越过最后防线要空间，从肋部通道斜插禁区。
+      const behind = offsideLineM !== null ? offsideLineM + 8 + 6 * runRamp : 0
+      depthM = Math.max(
+        anchorDepthM + 3 + push * 0.72,
+        ballDepthM + 12 + role.forwardRun * 12 + offBall / 25,
+        behind,
+      )
+      depthM = clamp(depthM, 30, 95)
+      const channelOffset = 7 + role.widthBias * 8
+      const channelY = GOAL_Y + (anchor.y - GOAL_Y) * 0.4 + channelSign * channelOffset
+      const cutY = GOAL_Y + (anchor.y - GOAL_Y) * 0.2 + channelSign * 2.5
+      lateralY = lerp(channelY, cutY, smoothstep((depthM - 82) / 12))
+    } else if (ctx.roleId === 'st_finisher') {
+      // 抢点型：贴着最后一名后卫的肩线，始终留在高位；球进前场后压入禁区中央。
+      const shoulder = offsideLineM !== null ? offsideLineM + 2 : 0
+      const hold = Math.max(anchorDepthM + push * 0.35, shoulder)
+      depthM = lerp(hold, Math.max(hold, 88), boxRamp)
+      lateralY = lerp(GOAL_Y + (anchor.y - GOAL_Y) * 0.4, GOAL_Y + (anchor.y - GOAL_Y) * 0.15, boxRamp)
+    } else if (ctx.roleId === 'st_target') {
+      // 支点：球在后场时回撤到中场背身做墙（比影锋更靠前、更居中），前场压入禁区。
+      const holdDepth = 47 + role.supportBias * 7
+      const attackDepth = Math.min(
+        Math.max(
+          anchorDepthM + push * 0.55,
+          offsideLineM !== null ? offsideLineM + 3 : 0,
+          ballDepthM + 2 + role.supportBias * 2,
+          lerp(0, 84, boxRamp),
+        ),
+        88,
+      )
+      depthM = clamp(lerp(attackDepth, holdDepth, dropRamp), 38, 92)
+      lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.35 + (ball.y - GOAL_Y) * 0.1
+    } else if (ctx.roleId === 'ss_shadow') {
+      // 影锋：回撤到防线与中场之间的空当串联，向球侧横向接应，前场在禁区弧顶游弋。
+      const holeDepth = 37 + role.supportBias * 7
+      const supportDepth = clamp(ballDepthM + 6 + role.supportBias * 5, 56, 80)
+      const runDepth = Math.max(offsideLineM !== null ? offsideLineM + 1 : 0, supportDepth)
+      depthM = clamp(lerp(runDepth, holeDepth, dropRamp), 32, 86)
+      lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.25 + (ball.y - GOAL_Y) * 0.38
+    } else if (ctx.roleId === 'st_pressing') {
+      // 逼抢前锋：进攻时保持高位并跟随球侧，为丢球后的就地反抢保持距离。
+      depthM = clamp(Math.max(anchorDepthM + push * 0.45, ballDepthM + 14 + role.forwardRun * 8 + offBall / 30), 36, 90)
+      lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.3 + (ball.y - GOAL_Y) * 0.25
+    } else {
+      const offsideLine = offsideLineM ?? anchorDepthM + push
+      depthM = clamp(lerp(anchorDepthM + push, Math.max(offsideLine + 2, ballDepthM + 14), runRamp), 30, 92)
+      lateralY = GOAL_Y + (anchor.y - GOAL_Y) * 0.35
+    }
+    x = ownGoalXOf(side) + dir * depthM
+    y = lateralY
+  } else if (position === 'W') {
     if (run > 0.45) {
       const offBall = ctx.offBall ?? 50
       const runRamp = smoothstep((progress - 0.3) / 0.25)
@@ -235,8 +308,26 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   if (position === 'ST') {
     const halfway = PITCH_LENGTH / 2
     const drop = clamp((0.5 - progress) / 0.35, 0, 1)
-    const x = halfway + dir * (2 - 10 * drop) + (ball.x - halfway) * 0.12
-    const y = GOAL_Y + (anchor.y - GOAL_Y) * 0.45 + (ball.y - GOAL_Y) * 0.15
+    let x = halfway + dir * (2 - 10 * drop) + (ball.x - halfway) * 0.12
+    let y = GOAL_Y + (anchor.y - GOAL_Y) * 0.45 + (ball.y - GOAL_Y) * 0.15
+    if (roleId === 'st_pressing') {
+      // 高位反抢：丢球后仍顶在对方半场，并朝球侧压迫出球点。
+      x = halfway + dir * (9 - 5 * drop) + (ball.x - halfway) * 0.22
+      y = GOAL_Y + (anchor.y - GOAL_Y) * 0.3 + (ball.y - GOAL_Y) * 0.4
+    } else if (roleId === 'st_runner') {
+      // 反击箭头：顶在中线前方并拉边，等待身后球。
+      const channelSign = anchor.y >= GOAL_Y ? 1 : -1
+      x = halfway + dir * (5.5 - 8 * drop) + (ball.x - halfway) * 0.14
+      y = GOAL_Y + (anchor.y - GOAL_Y) * 0.35 + channelSign * 5
+    } else if (roleId === 'ss_shadow') {
+      // 影锋：回收到中场线附近串联，站位比支点更深、更靠球侧。
+      x = halfway + dir * (-1 - 9 * drop) + (ball.x - halfway) * 0.1
+      y = GOAL_Y + (anchor.y - GOAL_Y) * 0.3 + (ball.y - GOAL_Y) * 0.3
+    } else if (roleId === 'st_target') {
+      // 支点：留在中线附近作护球出口，站位居中、回撤较浅。
+      x = halfway + dir * (3 - 6.5 * drop) + (ball.x - halfway) * 0.1
+      y = GOAL_Y + (anchor.y - GOAL_Y) * 0.3 + (ball.y - GOAL_Y) * 0.1
+    }
     return clampTarget(x + dir * mentalityShift, y)
   }
 
