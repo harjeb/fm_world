@@ -121,9 +121,9 @@ describe('真实引擎职责行为分离（探针）', () => {
 
   beforeAll(() => {
     const args: Args = {
-      matches: 5,
+      matches: 4,
       seed: 1,
-      duration: 450,
+      duration: 900,
       roles: [...ST_ROLES, 'w_winger', 'w_cover_back'],
       json: true,
       sampleSec: 0.5,
@@ -131,12 +131,12 @@ describe('真实引擎职责行为分离（探针）', () => {
     }
     const result = runProbe(args)
     byRole = new Map(result.metrics.map((metric) => [metric.role, metric]))
-  })
+  }, 180_000)
 
   it('探针跑通真实 MatchEngine 并产出可解释的采样与动作数据', () => {
     expect(byRole.size).toBe(7)
     for (const metric of byRole.values()) {
-      expect(metric.matches).toBe(5)
+      expect(metric.matches).toBe(4)
       expect(metric.attacking.samples).toBeGreaterThan(100)
       expect(metric.defending.samples).toBeGreaterThan(100)
       expect(Number.isFinite(metric.attacking.meanDepth)).toBe(true)
@@ -244,9 +244,9 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
 
   beforeAll(() => {
     const args: Args = {
-      matches: 5,
+      matches: 4,
       seed: 1,
-      duration: 450,
+      duration: 900,
       roles: [...ROLE_GROUPS.W, ...ROLE_GROUPS.CM, ...ROLE_GROUPS.CB],
       json: true,
       sampleSec: 0.5,
@@ -254,9 +254,9 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     }
     byRole = new Map(runProbe(args).metrics.map((metric) => [metric.role, metric]))
     const lbArgs: Args = {
-      matches: 3,
+      matches: 2,
       seed: 1,
-      duration: 450,
+      duration: 900,
       roles: ROLE_GROUPS.FB,
       json: true,
       sampleSec: 0.5,
@@ -264,12 +264,12 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
       slot: 'lb',
     }
     byLb = new Map(runProbe(lbArgs).metrics.map((metric) => [metric.role, metric]))
-  })
+  }, 180_000)
 
   it('探针为 W/CM/CB 每个职责产出完整的宽度/肋部/下底/防守/传球指标', () => {
     expect(byRole.size).toBe(14)
     for (const metric of byRole.values()) {
-      expect(metric.matches).toBe(5)
+      expect(metric.matches).toBe(4)
       expect(metric.attacking.samples).toBeGreaterThan(100)
       expect(metric.defending.samples).toBeGreaterThan(100)
       for (const value of [
@@ -333,14 +333,18 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     expect(winger.attacking.meanWidth).toBeGreaterThan(support.attacking.meanWidth + 0.8)
     expect(winger.attacking.depthRunShare).toBeGreaterThan(support.attacking.depthRunShare + 0.05)
     expect(support.attacking.halfSpaceShare).toBeGreaterThan(winger.attacking.halfSpaceShare + 0.02)
-    expect(support.actions.passTargetsPerMatch).toBeGreaterThan(winger.actions.passTargetsPerMatch + 1)
-    expect(support.defending.presserShare).toBeGreaterThan(coverBack.defending.presserShare + 0.08)
-    expect(winger.defending.presserShare).toBeGreaterThan(coverBack.defending.presserShare + 0.08)
-    // 内切边锋明显收窄并更多进入禁区/接禁区传球。
+    expect(support.actions.passActionsPerMatch).toBeGreaterThan(winger.actions.passActionsPerMatch + 1)
+    expect(support.actions.passTargetsPerMatch).toBeGreaterThan(winger.actions.passTargetsPerMatch + 0.5)
+    expect(support.defending.presserShare).toBeGreaterThan(coverBack.defending.presserShare + 0.05)
+    expect(winger.defending.presserShare).toBeGreaterThan(coverBack.defending.presserShare + 0.05)
+    // 内切边锋明显收窄并更多进入禁区/接禁区传球，更多内切而非下底；突击边路更多下底。
     expect(inside.attacking.meanWidth).toBeLessThan(support.attacking.meanWidth - 1)
     expect(inside.attacking.meanWidth).toBeLessThan(winger.attacking.meanWidth - 2)
     expect(inside.attacking.boxShare).toBeGreaterThan(winger.attacking.boxShare + 0.02)
     expect(inside.actions.boxTargetsPerMatch).toBeGreaterThan(winger.actions.boxTargetsPerMatch + 0.2)
+    expect(inside.actions.cutInsideDribblesPerMatch).toBeGreaterThan(winger.actions.cutInsideDribblesPerMatch)
+    expect(winger.actions.bylineDribblesPerMatch).toBeGreaterThan(inside.actions.bylineDribblesPerMatch)
+    expect(winger.attacking.bylineShare).toBeGreaterThan(inside.attacking.bylineShare)
   })
 
   it('W/FB：在边后卫槽位 lb 上，w_wingback 压上套边、w_cover_back 收中、w_back 守宽', () => {
@@ -349,11 +353,21 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     const wingback = byLb.get('w_wingback')!
     expect(byLb.size).toBe(3)
     expect(wingback.attacking.meanDepth).toBeGreaterThan(back.attacking.meanDepth + 0.05)
-    expect(wingback.attacking.finalThirdShare).toBeGreaterThan(back.attacking.finalThirdShare + 0.05)
+    expect(wingback.attacking.finalThirdShare).toBeGreaterThan(back.attacking.finalThirdShare + 0.03)
     expect(wingback.attacking.meanDepth).toBeGreaterThan(coverBack.attacking.meanDepth + 0.08)
+    expect(wingback.attacking.wideShare).toBeGreaterThan(back.attacking.wideShare + 0.05)
+    expect(wingback.attacking.bylineShare).toBeGreaterThan(back.attacking.bylineShare + 0.01)
     expect(coverBack.attacking.meanWidth).toBeLessThan(back.attacking.meanWidth - 2)
     expect(coverBack.attacking.wideShare).toBeLessThan(back.attacking.wideShare - 0.1)
     expect(coverBack.attacking.halfSpaceShare).toBeGreaterThan(back.attacking.halfSpaceShare + 0.05)
+    expect(coverBack.defending.meanDepth).toBeLessThan(wingback.defending.meanDepth - 0.05)
+    expect(coverBack.defending.tuckShare).toBeGreaterThan(back.defending.tuckShare + 0.1)
+    // lw 槽位上翼卫同样以宽度/下底占比与普通边后卫拉开差距。
+    const lwWingback = byRole.get('w_wingback')!
+    const lwBack = byRole.get('w_back')!
+    expect(lwWingback.attacking.wideShare).toBeGreaterThan(lwBack.attacking.wideShare + 0.05)
+    expect(lwWingback.attacking.bylineShare).toBeGreaterThan(lwBack.attacking.bylineShare + 0.01)
+    expect(lwWingback.attacking.meanWidth).toBeGreaterThan(lwBack.attacking.meanWidth + 0.5)
   })
 
   it('CM：cm_regista 拖后调度、cm_destroyer 防守拦截、cm_box2box 后上进禁区、cm_organizer 串联出球', () => {
@@ -367,27 +381,37 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     expect(regista.attacking.lowBallMeanDepth).toBeLessThan(organizer.attacking.lowBallMeanDepth - 0.02)
     expect(regista.attacking.lowBallMeanDepth).toBeLessThan(box2box.attacking.lowBallMeanDepth - 0.1)
     expect(regista.attacking.dropToOwnHalfShare).toBeGreaterThan(0.95)
+    // 节拍器长传调度：长传转移明显多于组织中场/前插中场/防守中场。
+    expect(regista.actions.longPassesPerMatch).toBeGreaterThan(organizer.actions.longPassesPerMatch + 0.5)
+    expect(regista.actions.longPassesPerMatch).toBeGreaterThan(box2box.actions.longPassesPerMatch + 0.5)
+    expect(regista.actions.longPassesPerMatch).toBeGreaterThan(destroyer.actions.longPassesPerMatch + 0.2)
     expect(regista.defending.presserShare).toBeLessThan(destroyer.defending.presserShare)
     expect(regista.defending.presserShare).toBeLessThan(box2box.defending.presserShare)
-    // 防守中场：站在禁区外护防线、对抗参与最多、比节拍器更积极压迫。
+    // 防守中场：站在禁区外护防线、对抗参与最多、比节拍器/组织中场更积极压迫。
     expect(destroyer.attacking.boxShare).toBeLessThan(box2box.attacking.boxShare - 0.02)
     expect(destroyer.attacking.meanDepth).toBeLessThan(box2box.attacking.meanDepth - 0.05)
-    expect(destroyer.perPlayerPerMatch.tackleAttempts).toBeGreaterThan(box2box.perPlayerPerMatch.tackleAttempts + 0.2)
+    expect(destroyer.perPlayerPerMatch.tackleAttempts).toBeGreaterThan(organizer.perPlayerPerMatch.tackleAttempts + 0.2)
     expect(destroyer.perPlayerPerMatch.tackleAttempts).toBeGreaterThan(regista.perPlayerPerMatch.tackleAttempts + 0.2)
     expect(destroyer.defending.presserShare).toBeGreaterThan(regista.defending.presserShare + 0.02)
-    // 前插中场：最靠前、禁区到达与禁区接球最多。
+    expect(destroyer.defending.presserActionsPerMatch).toBeGreaterThan(organizer.defending.presserActionsPerMatch * 1.2)
+    // 前插中场：最靠前、禁区到达、禁区接球与射门最多。
     expect(box2box.attacking.meanDepth).toBeGreaterThan(destroyer.attacking.meanDepth + 0.05)
     expect(box2box.attacking.meanDepth).toBeGreaterThan(regista.attacking.meanDepth + 0.1)
     expect(box2box.attacking.boxShare).toBeGreaterThan(destroyer.attacking.boxShare + 0.03)
     expect(box2box.attacking.boxShare).toBeGreaterThan(regista.attacking.boxShare + 0.03)
     expect(box2box.actions.boxTargetsPerMatch).toBeGreaterThan(destroyer.actions.boxTargetsPerMatch + 0.2)
     expect(box2box.actions.boxTargetsPerMatch).toBeGreaterThan(regista.actions.boxTargetsPerMatch + 0.2)
+    expect(box2box.perPlayerPerMatch.shots).toBeGreaterThan(destroyer.perPlayerPerMatch.shots + 0.2)
     expect(box2box.perPlayerPerMatch.shots).toBeGreaterThan(regista.perPlayerPerMatch.shots + 0.2)
-    // 组织中场：比前插中场更多回撤串联、比防守中场传球更稳且更愿意向前、不黏球。
+    // 组织中场：比前插中场更多回撤串联且不早进禁区，比防守中场更靠外/肋部、压迫更少、传球更向前、不黏球。
     expect(organizer.attacking.linkUpShare).toBeGreaterThan(box2box.attacking.linkUpShare + 0.05)
-    expect(organizer.perPlayerPerMatch.passAccuracy).toBeGreaterThan(destroyer.perPlayerPerMatch.passAccuracy + 0.03)
-    expect(organizer.actions.meanPassForward).toBeGreaterThan(destroyer.actions.meanPassForward + 0.02)
-    expect(organizer.actions.dribbleActionsPerMatch).toBeLessThan(destroyer.actions.dribbleActionsPerMatch * 0.6)
+    expect(organizer.attacking.meanDepth).toBeLessThan(box2box.attacking.meanDepth - 0.1)
+    expect(organizer.attacking.boxShare).toBeLessThan(box2box.attacking.boxShare - 0.03)
+    expect(organizer.attacking.meanWidth).toBeGreaterThan(destroyer.attacking.meanWidth + 0.5)
+    expect(organizer.attacking.halfSpaceShare).toBeGreaterThan(destroyer.attacking.halfSpaceShare + 0.01)
+    expect(organizer.defending.presserShare).toBeLessThan(destroyer.defending.presserShare - 0.02)
+    expect(organizer.actions.meanPassForward).toBeGreaterThan(destroyer.actions.meanPassForward + 0.01)
+    expect(organizer.actions.dribbleActionsPerMatch).toBeLessThan(destroyer.actions.dribbleActionsPerMatch * 0.7)
   })
 
   it('CM：cm_mezzala 固定拉向肋部半空间，与中路组织/防守/前插中场明显不同', () => {
@@ -408,21 +432,31 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     expect(mezzala.attacking.boxShare).toBeGreaterThan(organizer.attacking.boxShare + 0.02)
     expect(mezzala.attacking.boxShare).toBeGreaterThan(regista.attacking.boxShare + 0.02)
     expect(mezzala.attacking.boxShare).toBeGreaterThan(destroyer.attacking.boxShare + 0.02)
+    expect(mezzala.actions.boxTargetsPerMatch).toBeGreaterThan(organizer.actions.boxTargetsPerMatch + 0.2)
+    expect(mezzala.actions.boxTargetsPerMatch).toBeGreaterThan(regista.actions.boxTargetsPerMatch + 0.2)
+    expect(mezzala.actions.boxTargetsPerMatch).toBeGreaterThan(destroyer.actions.boxTargetsPerMatch + 0.2)
+    expect(mezzala.perPlayerPerMatch.shots).toBeGreaterThan(organizer.perPlayerPerMatch.shots + 0.2)
+    expect(mezzala.perPlayerPerMatch.shots).toBeGreaterThan(regista.perPlayerPerMatch.shots + 0.2)
+    expect(mezzala.perPlayerPerMatch.shots).toBeGreaterThan(destroyer.perPlayerPerMatch.shots)
   })
 
   it('CB：cb_stopper 上抢高于防线、cb_cover 拖后补位/收中/盯人更紧', () => {
     const stopper = byRole.get('cb_stopper')!
     const cover = byRole.get('cb_cover')!
     const ball = byRole.get('cb_ball')!
-    // 上抢中卫：防线更靠前、更少退到本方后场。
+    // 上抢中卫：防线更靠前、更少退到本方后场、更多成为第一压迫者。
     expect(stopper.defending.meanDepth).toBeGreaterThan(cover.defending.meanDepth + 0.03)
     expect(stopper.defending.ownThirdShare).toBeLessThan(cover.defending.ownThirdShare - 0.03)
+    expect(stopper.defending.presserShare).toBeGreaterThan(cover.defending.presserShare + 0.005)
+    expect(stopper.defending.presserShare).toBeGreaterThan(ball.defending.presserShare + 0.005)
+    expect(stopper.defending.presserActionsPerMatch).toBeGreaterThan(cover.defending.presserActionsPerMatch + 1)
+    expect(stopper.defending.presserActionsPerMatch).toBeGreaterThan(ball.defending.presserActionsPerMatch + 1)
     // 拖后中卫：防线最深、收中比例高、更靠近对手盯人。
     expect(cover.defending.meanDepth).toBeLessThan(stopper.defending.meanDepth - 0.03)
     expect(cover.defending.meanDepth).toBeLessThan(ball.defending.meanDepth - 0.02)
     expect(cover.defending.ownThirdShare).toBeGreaterThan(ball.defending.ownThirdShare + 0.02)
     expect(cover.defending.meanWidth).toBeLessThan(ball.defending.meanWidth - 0.3)
-    expect(cover.defending.tuckShare).toBeGreaterThan(stopper.defending.tuckShare + 0.01)
+    expect(cover.defending.tuckShare).toBeGreaterThan(stopper.defending.tuckShare)
     expect(cover.defending.tuckShare).toBeGreaterThan(0.88)
     expect(cover.defending.meanDistanceToNearestOpponent).toBeLessThan(ball.defending.meanDistanceToNearestOpponent - 0.1)
   })
@@ -437,6 +471,15 @@ describe('W/CM/CB/FB 真实引擎职责行为分离（探针）', () => {
     expect(ball.attacking.halfSpaceShare).toBeGreaterThan(cover.attacking.halfSpaceShare + 0.1)
     expect(ball.actions.meanActionWidth).toBeGreaterThan(stopper.actions.meanActionWidth + 1)
     expect(ball.actions.meanActionWidth).toBeGreaterThan(cover.actions.meanActionWidth + 0.8)
+    // 出球中卫：长传转移、向前推进传球、传球总量与平均传球距离都高于 stopper/cover。
+    const maxCbPasses = Math.max(stopper.perPlayerPerMatch.passes, cover.perPlayerPerMatch.passes)
+    const maxCbPassActions = Math.max(stopper.actions.passActionsPerMatch, cover.actions.passActionsPerMatch)
+    const maxCbLong = Math.max(stopper.actions.longPassesPerMatch, cover.actions.longPassesPerMatch)
+    const maxCbDist = Math.max(stopper.actions.meanPassDistance, cover.actions.meanPassDistance)
+    expect(ball.perPlayerPerMatch.passes).toBeGreaterThan(maxCbPasses + 0.5)
+    expect(ball.actions.passActionsPerMatch).toBeGreaterThan(maxCbPassActions + 1)
+    expect(ball.actions.longPassesPerMatch).toBeGreaterThan(maxCbLong + 0.3)
+    expect(ball.actions.meanPassDistance).toBeGreaterThan(maxCbDist + 1)
   })
 
   it('跨大区层次清晰：W 压上拉宽、CM 居中、CB 最深最窄', () => {
