@@ -1552,11 +1552,7 @@ export class MatchEngine {
       const receiverDist = distance(carrier, receiver)
       const forward = (receiver.x - carrier.x) * dir
       const receiverInBox = inBox(carrier.side, receiver)
-      const carrierWide = wideZone(carrier)
-      let type: ActionChoice['type'] = 'short'
-      if (carrierWide && receiverInBox && receiverDist > 17) type = 'cross'
-      else if (forward > 8 && receiverDist > 13) type = 'through'
-      else if (receiverDist > 30) type = 'long'
+      let type: ActionChoice['type'] = this.passTypeFor(carrier, receiver, opp)
       const intended = this.estimatedReceptionPoint(carrier, receiver, type)
       const lineRisk = this.countLineRisk(opp, carrier, intended)
       const safe = forward <= 4 || (type === 'short' && lineRisk <= 1)
@@ -1736,7 +1732,13 @@ export class MatchEngine {
   private estimatedReceptionPoint(carrier: MatchPlayerState, receiver: MatchPlayerState, type: ActionChoice['type']): { x: number; y: number } {
     const dir = dirOf(carrier.side)
     if (type === 'through') {
-      return { x: clamp(receiver.x + dir * 10, 3, PITCH_LENGTH - 3), y: clamp(receiver.y + (receiver.y - GOAL_Y) * 0.08, 4, PITCH_WIDTH - 4) }
+      const opp = this.getOpponent(carrier.side)
+      const lineDepth = this.attackingLineDepth(carrier.side, opp)
+      const receiverDepth = this.depthFromOwnGoal(carrier.side, receiver.x)
+      // 直塞落点在接球人身前、防线身后，但不直接送出底线/门将。
+      const desired = Math.max(receiverDepth + 7, lineDepth + 3)
+      const depth = clamp(Math.min(desired, 92, receiverDepth + 15), receiverDepth + 4, 94)
+      return { x: this.xFromDepth(carrier.side, depth), y: clamp(receiver.y + (receiver.y - GOAL_Y) * 0.05, 5, PITCH_WIDTH - 5) }
     }
     if (type === 'cross') {
       return { x: goalXOf(carrier.side) - dir * 9, y: clamp(GOAL_Y + (receiver.y - GOAL_Y) * 0.35, 20, 44) }
@@ -1885,6 +1887,102 @@ export class MatchEngine {
     return { x, y }
   }
 
+  /** 从本方球门线算起的推进深度：0 = 本方门线，100 = 对方门线。 */
+  private depthFromOwnGoal(side: MatchSide, x: number): number {
+    return (x - ownGoalXOf(side)) * dirOf(side)
+  }
+
+  private xFromDepth(side: MatchSide, depth: number): number {
+    return ownGoalXOf(side) + dirOf(side) * depth
+  }
+
+  /** 对方最后一道防线（不含门将）在本方进攻方向上的深度：越大越靠近对方球门。 */
+  private attackingLineDepth(side: MatchSide, defenders: MatchTeamState): number {
+    const depths = defenders.players
+      .filter((player) => player.onPitch && player.position !== 'GK')
+      .map((player) => this.depthFromOwnGoal(side, player.x))
+    if (!depths.length) return 55
+    return Math.max(...depths)
+  }
+
+  private isFullback(player: MatchPlayerState): boolean {
+    if (player.position !== 'W') return false
+    if (player.slotId === 'lb' || player.slotId === 'rb' || player.slotId === 'lwb' || player.slotId === 'rwb') return true
+    return player.role === 'w_back' || player.role === 'w_cover_back' || player.role === 'w_wingback'
+  }
+
+  /**
+   * 防守方视角下的中路渗透威胁：对方最靠近本方球门、且位于中路危险区域的前插者。
+   * inBehind 表示他已经越过了本方最后一道外场防线；danger 用来决定追/补选择。
+   */
+  private centralThreat(team: MatchTeamState, opp: MatchTeamState): {
+    runner: MatchPlayerState
+    centrality: number
+    goalDist: number
+    lineDepth: number
+    inBehind: boolean
+    danger: number
+  } | null {
+    const defenders = team.players.filter((player) => player.onPitch && player.position !== 'GK')
+    const lineDepth = defenders.length
+      ? Math.min(...defenders.map((player) => this.depthFromOwnGoal(team.side, player.x)))
+      : 35
+    const ballDepth = this.depthFromOwnGoal(team.side, this.state.ball.x)
+    const ballAdvanced = clamp((46 - ballDepth) / 24, 0, 1)
+    let best: { runner: MatchPlayerState; centrality: number; goalDist: number; lineDepth: number; inBehind: boolean; danger: number } | null = null
+    for (const attacker of opp.players) {
+      if (!attacker.onPitch || attacker.position === 'GK') continue
+      const goalDist = this.depthFromOwnGoal(team.side, attacker.x)
+      const centrality = clamp(1 - Math.abs(attacker.y - GOAL_Y) / 16, 0, 1)
+      if (centrality <= 0.3 || goalDist > 52) continue
+      const inBehind = goalDist < lineDepth - 1.5
+      const advancement = clamp((48 - goalDist) / 28, 0, 1)
+      const base = (0.5 + 0.5 * centrality) * advancement
+      const danger = clamp(base * (inBehind ? 1 : 0.35 + 0.65 * ballAdvanced) + (inBehind ? 0.15 : 0), 0, 1)
+      if (danger <= 0.15) continue
+      if (!best || danger > best.danger || (danger === best.danger && goalDist < best.goalDist)) {
+        best = { runner: attacker, centrality, goalDist, lineDepth, inBehind, danger }
+      }
+    }
+    return best
+  }
+
+  /**
+   * 判定一次传球类型。只有真正打到防线身后、给前插者追的球才算直塞；
+   * 普通的向前短传（例如回撤接应的支点前锋）不再一律被当成直塞。
+   */
+  private passTypeFor(carrier: MatchPlayerState, receiver: MatchPlayerState, opp: MatchTeamState): 'short' | 'long' | 'through' | 'cross' {
+    const dist = distance(carrier, receiver)
+    const forward = (receiver.x - carrier.x) * dirOf(carrier.side)
+    if (wideZone(carrier) && inBox(carrier.side, receiver) && dist > 17) return 'cross'
+    const oppLineDepth = this.attackingLineDepth(carrier.side, opp)
+    const receiverDepth = this.depthFromOwnGoal(carrier.side, receiver.x)
+    const carrierDepth = this.depthFromOwnGoal(carrier.side, carrier.x)
+    const ballProgress = progressOf(carrier.side, carrier.x)
+    const receiverProgress = progressOf(carrier.side, receiver.x)
+    const runner = receiver.position === 'ST' || receiver.position === 'W' || receiver.role === 'cm_box2box' || receiver.role === 'cm_mezzala' || receiver.role === 'ss_shadow'
+    const runningForward = (receiver.motion?.vx ?? 0) * dirOf(receiver.side) > 0.6
+    const onsideAtPass = receiverDepth <= oppLineDepth + 0.5
+    const throughTarget = Math.min(oppLineDepth + 6, 92) > receiverDepth + 4
+    const spaceBehindLine = oppLineDepth - receiverDepth
+    if (
+      forward > 6 &&
+      dist > 11 &&
+      dist <= 38 &&
+      receiverDepth > carrierDepth + 4 &&
+      ballProgress > 0.22 &&
+      receiverProgress > 0.36 &&
+      onsideAtPass &&
+      throughTarget &&
+      spaceBehindLine < 18 &&
+      (runner || runningForward) &&
+      (runningForward || spaceBehindLine < 12)
+    )
+      return 'through'
+    if (dist > 30) return 'long'
+    return 'short'
+  }
+
   private desiredTarget(
     player: MatchPlayerState,
     attacking: boolean,
@@ -1954,6 +2052,19 @@ export class MatchEngine {
 
     if (attacking) {
       const target = attackingOffBallTarget(shape)
+      // 支点/影锋在后场组织阶段回撤到中场接应，随球推进平滑前插，避免在 0.58 处跳变。
+      const dropRole = player.position === 'ST' && (player.role === 'st_target' || player.role === 'ss_shadow')
+      if (dropRole) {
+        const dropWeight = clamp((0.58 - progress) / 0.18, 0, 1)
+        if (dropWeight > 0) {
+          const ballDepth = this.depthFromOwnGoal(player.side, ball.x)
+          const dropDepth = clamp(ballDepth + 10 + role.supportBias * 7 + (player.role === 'ss_shadow' ? 2 : 0), 34, 56)
+          const dropX = this.xFromDepth(player.side, dropDepth)
+          const dropY = GOAL_Y + (anchorY - GOAL_Y) * 0.4 + (ball.y - GOAL_Y) * (player.role === 'ss_shadow' ? 0.12 : 0.05)
+          target.x = target.x * (1 - dropWeight) + dropX * dropWeight
+          target.y = target.y * (1 - dropWeight) + dropY * dropWeight
+        }
+      }
       const spaced = this.spacingAdjust(player, target, team)
       return { x: clamp(spaced.x, 4, PITCH_LENGTH - 4), y: clamp(spaced.y, 3, PITCH_WIDTH - 3) }
     }
@@ -1970,13 +2081,25 @@ export class MatchEngine {
     // 中/高位压迫要从较远处主动接近持球人，而非等他进入防守三区。
     const range = PRESS_RANGE[team.tactics.press] + (team.tactics.press === 'low' ? 0 : team.tactics.press === 'mid' ? 18 : 22)
     const level = PRESS_LEVEL[team.tactics.press]
+    const opp = this.getOpponent(team.side)
+    const threat = this.centralThreat(team, opp)
+    const carrierDepth = this.depthFromOwnGoal(team.side, carrier.x)
     let best: MatchPlayerState | null = null
     let bestScore = Infinity
     for (const player of team.players) {
       if (!player.onPitch || player.position === 'GK') continue
       const dist = distance(player, carrier)
       if (dist > range + 12) continue
-      const score = dist - ROLES[player.role].pressBias * 4 - level * 3
+      let score = dist - ROLES[player.role].pressBias * 4 - level * 3
+      // 追 vs 补：对方已有中路身后威胁时，中卫优先留在覆盖位置；
+      // 持球人还在对方半场时，中卫也不应该第一个冲出去上抢。
+      if (player.position === 'CB') {
+        if (carrierDepth > 52) score += 6
+        else if (threat?.inBehind && carrier.id !== threat.runner.id) score += 8
+      }
+      if (player.position === 'CM' && threat?.inBehind) score -= 1.5
+      // 本方防守三区内优先让后卫/中场落位防守，不靠前锋回追当第一压迫点。
+      if (carrierDepth < 38 && player.position !== 'CM' && (player.position === 'ST' || !this.isFullback(player))) score += 8
       if (score < bestScore) {
         bestScore = score
         best = player
@@ -1988,7 +2111,29 @@ export class MatchEngine {
   }
 
   private buildMarking(team: MatchTeamState, opp: MatchTeamState): Map<string, string> {
-    return buildDefensiveMarking(team, opp)
+    const map = buildDefensiveMarking(team, opp)
+    const owner = this.playerById(this.state.ball.ownerId)
+    // 持球人由 pickPresser 选出的第一名防守者上抢；其余人不重复盯防持球人。
+    if (owner && owner.side === opp.side) {
+      for (const [defenderId, attackerId] of [...map.entries()]) {
+        if (attackerId === owner.id) map.delete(defenderId)
+      }
+    }
+    // 回撤到对方半场/中场接应的前锋交给中场跟防，中卫不被拉出防线。
+    const mids = team.players.filter((player) => player.onPitch && player.position === 'CM')
+    const cbIds = new Set(team.players.filter((player) => player.onPitch && player.position === 'CB').map((player) => player.id))
+    for (const [defenderId, attackerId] of [...map.entries()]) {
+      if (!cbIds.has(defenderId)) continue
+      const attacker = this.playerById(attackerId)
+      if (!attacker || this.depthFromOwnGoal(team.side, attacker.x) < 50) continue
+      const midCandidates = mids
+        .filter((mid) => [...map.entries()].every(([d, a]) => d !== mid.id || a === attackerId))
+        .sort((a, b) => distance(a, attacker) - distance(b, attacker))
+      const mid = midCandidates[0]
+      if (mid && distance(mid, attacker) < 40) map.set(mid.id, attackerId)
+      map.delete(defenderId)
+    }
+    return map
   }
 
   private resolveChoice(team: MatchTeamState, opp: MatchTeamState, carrier: MatchPlayerState, choice: ActionChoice, timing: { prep: number; total: number }): MatchLogEntry | null {
@@ -3009,8 +3154,14 @@ export class MatchEngine {
    * 用派生随机数判定，不犯规时不影响比赛主随机流。
    */
   private maybeTacticalFoul(opp: MatchTeamState, carrier: MatchPlayerState): MatchLogEntry | null {
+    // 追 vs 补：只有被指定上抢的压迫者才会在贴身时伸脚战术犯规；
+    // 补位/回收的防守者不会在身旁盲目放铲，避免“谁离得近谁背锅”。
+    const presserId = this.pickPresser(opp, carrier)
+    if (!presserId) return null
+    const chaser = this.playerById(presserId)
+    if (!chaser || distance(chaser, carrier) > 5) return null
     const odds = this.kernel.tacticalFoulOdds(carrier, opp)
-    if (!odds) return null
+    if (!odds || odds.defender.id !== presserId) return null
     const { defender, chance } = odds
     if (!derivedRng(this.state.seed, 'tactical-foul', this.state.step, carrier.id).chance(chance)) return null
     this.statsOf(opp).fouls++
