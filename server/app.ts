@@ -42,7 +42,7 @@ import { INITIAL_CHAMPIONS_CLUB_IDS, WORLD_CLUB_DEFS, isClubPlayerLocked, pickEx
 import { isTsubasaPlayer } from '../src/game/data/tsubasa-specials.ts'
 import { rescaleLegacyRandomPlayer } from '../src/game/data/players.ts'
 import { LINEUP_LOCK_MS, lineupLockState } from '../src/game/season.ts'
-import { completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonCupRoundEnvironment, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound, type SeasonCups } from '../src/game/season-cups.ts'
+import { alignLegendCupFinalSlot, completedWorldRound, isPromotionCupId, isSeasonRolloverReady, paysSeasonCupAppearanceGold, seasonCupChampions, seasonCupRoundEnvironment, seasonRoundKickoff, worldRoundsKickedOff, type SeasonCup, type SeasonCupFixture, type SeasonCupRound, type SeasonCups } from '../src/game/season-cups.ts'
 import { legendCupMetaById, legendCupTeamById } from '../src/game/data/legend-cup-teams.ts'
 import { LEGEND_STAR_BOOK_ID, isUniqueCupBook } from '../src/game/data/legend-cup-skill.ts'
 import type { AIClubState, AITeam, Chemistry, Fixture, PairChemistry, Player, ScheduledMatchShout, SeasonState, TrainingSession, WorldClub, WorldState } from '../src/game/types.ts'
@@ -1815,12 +1815,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (changed) persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
   }
   const historyRepaired = ensureWorldHistoryDivisions(sharedWorld.world)
+  const legendFinalAligned = alignLegendCupFinalSlot(sharedWorld.world, now())
+  if (legendFinalAligned) console.log('已将本赛季传奇杯决赛开球时间校准至周六 18:00')
   let aiBooksBackfilled = false
   for (const [id, ai] of Object.entries(sharedWorld.aiClubs ?? {})) {
     if (!sharedWorld.owners[id]) aiBooksBackfilled = backfillAISeasonCupBooks(ai) || aiBooksBackfilled
   }
   const aiAchievementsSynced = syncWorldAIAchievements(sharedWorld.world, sharedWorld.aiClubs, sharedWorld.teams, now(), sharedWorld.owners)
-  if (historyRepaired || aiBooksBackfilled || aiAchievementsSynced) {
+  if (historyRepaired || legendFinalAligned || aiBooksBackfilled || aiAchievementsSynced) {
     persistWorld({ world: true, teams: false, matchBook: false, immediate: true })
   }
   const matchScheduler = new MatchScheduler(
@@ -6009,6 +6011,14 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         }
       }
       syncAllClubLiveTactics(next, teams)
+      // 赛季结束换季时全服所有球员（含玩家与 AI）统一回满体能
+      for (const team of Object.values(teams)) {
+        for (const player of team.players) {
+          player.condition = 100
+          delete player.recoveryAt
+        }
+      }
+      if (sharedWorld.matchBook) sharedWorld.matchBook.conditionAt = {}
       if (options.seasonCups === true) next.seasonCupMode = 1
       sharedWorld.world = next
       sharedWorld.teams = teams

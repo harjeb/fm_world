@@ -1016,13 +1016,14 @@ export class PesMatch {
         : { x: b.x - this.teams[taker.ti].dir * 0.7, y: b.y }
       taker.urgency = this.v2 ? (d > 1.8 ? 1.0 : 0.75) : (d > 2.5 ? 0.9 : 0.5)
       taker.mode = 'support'
-      // 点球：留 2 秒让双方退出禁区，主罚人到位后才出脚；simV2 放宽超时至 10 秒并提高跑速，杜绝 5 秒空气开球
+      // 点球：留 2 秒让双方退出禁区，主罚人到位后才出脚；球门球：等对方球员退出大禁区（最多等 2.5 秒）；simV2 放宽超时至 10 秒并提高跑速
       const waitForPenalty = this.contact !== null && r.type === 'penalty'
+      const waitForGoalKick = r.type === 'goalkick' && r.t < 3.5 && !this.goalKickBoxCleared(r)
       const waitForSetup = this.contact !== null && this.rules.setPieceSetupTime === true
         && (r.type === 'corner' || r.type === 'fk') && !!(r.resolvedAttack || r.resolvedDefense)
       // Keep the clock stopped while players move. Bound the wait for unreachable assignments.
       const timeout = waitForSetup ? 20 : this.v2 ? 10 : 5
-      const ready = r.t > timeout || (d < 1.3 && (!waitForPenalty || r.t >= 2.2)
+      const ready = r.t > timeout || (d < 1.3 && (!waitForPenalty || r.t >= 2.2) && !waitForGoalKick
         && (!waitForSetup || this.setPieceBoxSettled(r)))
       if (ready) {
         if (this.contact && r.type === 'corner') {
@@ -1065,6 +1066,20 @@ export class PesMatch {
       this.phase = 'play'
       this.restart = null
     }
+  }
+
+  /** 球门球开出前检查对方球员是否均已退出开球方大禁区（足球规则 Law 16）。 */
+  private goalKickBoxCleared(r: PesRestart): boolean {
+    const P = this.spec
+    const kicking = this.teams[r.ti]
+    const opp = this.other(kicking)
+    const boxEdgeDepth = P.HL - P.PEN_D - 0.5
+    const halfPenW = P.PEN_W / 2 + 0.5
+    for (const o of opp.players) {
+      const inOwnBoxX = kicking.dir > 0 ? o.pos.x < -boxEdgeDepth : o.pos.x > boxEdgeDepth
+      if (inOwnBoxX && Math.abs(o.pos.y) < halfPenW) return false
+    }
+    return true
   }
 
   /** 点球时除主罚人和门将外，所有人退到禁区线外（攻守双方站在两侧）。 */
@@ -1563,6 +1578,16 @@ export class PesMatch {
     if (this.contact && r?.type === 'penalty') {
       p.target = this.penaltyPosition(p, r)
       p.urgency = 0.6
+    } else if (r?.type === 'goalkick' && p.ti !== r.ti) {
+      // 球门球：对方全部球员必须退到开球方大禁区（16.5m）之外，禁止留在禁区内守门将
+      const P = this.spec
+      const kicking = this.teams[r.ti]
+      const base = this.formationTarget(p)
+      const safeEdgeX = -kicking.dir * (P.HL - P.PEN_D - 2.0)
+      const insideOrTooClose = kicking.dir > 0 ? base.x < safeEdgeX : base.x > safeEdgeX
+      const curInside = kicking.dir > 0 ? p.pos.x < safeEdgeX : p.pos.x > safeEdgeX
+      p.target = insideOrTooClose ? { x: safeEdgeX, y: base.y } : base
+      p.urgency = curInside ? 0.95 : 0.35
     } else {
       const box = this.contact && r ? this.boxPosition(p, r) : null
       p.target = box ?? this.formationTarget(p)

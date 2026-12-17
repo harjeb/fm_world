@@ -234,7 +234,7 @@ function cardTile(card: PlayerCard, owner: Player | undefined): string {
   const ffpActive = isFfpActive(seasonIdx, game.season.tier)
   const ffpCardLock = owner && ffpActive ? ffpCardLockError(game, owner.id, card) : null
   const ffpDelta = owner && !equipped && ffpActive
-    ? caPayroll(caOf(card.attrs, card.positions.GK > 0)) - caPayroll(caOf(owner.attrs, owner.positions.GK > 0))
+    ? caPayroll(caOf(card.attrs, card.positions.GK > 0), card.positions.GK > 0) - caPayroll(caOf(owner.attrs, owner.positions.GK > 0), owner.positions.GK > 0)
     : 0
   const ffpHint = ffpCardLock
     ? `<small class="down">${esc(ffpCardLock)}</small>`

@@ -83,4 +83,43 @@ describe('门将抱球发球防贴脸堵门回归', () => {
     expect(m.ball.owner).not.toBe(homeSt.pid)
     expect(m.teams[0].stats.shots).toBe(shotsBefore)
   })
+
+  it('发球门球准备阶段：停留在禁区内的对方前锋会被强制请出大禁区（16.5m）外再开球', () => {
+    const { home, away } = baselineTeams(4)
+    const game = new PesGame({
+      seed: 803,
+      home,
+      away,
+      durationSeconds: 180,
+      offside: true,
+      noInjuries: true,
+      rules: { ...GAME_RULES },
+    })
+    const m = game.match
+    game.advance(3)
+    const gk = m.teams[1].players.find((p) => p.role === 'GK')!
+    const homeSt = m.teams[0].players.find((p) => p.role === 'ST')!
+    // 模拟客队球门球（球门在 +52.5），主队前锋原本停在禁区内 x=46（离门仅 6.5m）
+    gk.pos = { x: 47.0, y: 0 }
+    homeSt.pos = { x: 46.0, y: 1.0 }
+    homeSt.vel = { x: 0, y: 0 }
+    m.phase = 'restart'
+    m.restart = { type: 'goalkick', ti: 1, t: 0, taker: gk.pid, x: 47.0, y: 0 }
+    m.ball.owner = -1
+    m.ball.frozen = true
+    m.ball.x = 47.0
+    m.ball.y = 0
+
+    // 推进 1.0 秒：对方前锋正迅速退向大禁区外（x <= 34），且球门球尚未在对手还站禁区内时直接开出
+    const steps1s = Math.round(1.0 / m.spec.DT)
+    for (let i = 0; i < steps1s; i++) m.step()
+    expect(homeSt.target.x).toBeLessThanOrEqual(m.spec.HL - m.spec.PEN_D)
+    expect(homeSt.pos.x).toBeLessThan(43.5)
+    expect(m.phase).toBe('restart')
+    // 再推进 3.0 秒后应已清场并恢复比赛
+    const steps3s = Math.round(3.0 / m.spec.DT)
+    for (let i = 0; i < steps3s; i++) m.step()
+    expect(m.phase).toBe('play')
+    expect(homeSt.pos.x).toBeLessThanOrEqual(m.spec.HL - m.spec.PEN_D + 1.5)
+  })
 })

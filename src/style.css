@@ -2942,6 +2942,7 @@ button.nm-recent:hover { background: var(--raised); }
   border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; color: var(--text-2);
 }
 .changelog-history > summary { cursor: pointer; font-weight: 600; color: var(--text-3); }
+.changelog-archive { margin-top: 10px; margin-bottom: 0; background: var(--panel); }
 .changelog-old-block { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .changelog-old-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
 .changelog-old-block ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; color: var(--text-3); }
