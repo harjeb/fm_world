@@ -2,7 +2,7 @@ import { alumniPanel } from '../season-features.ts'
 import { GAME_RULES } from '../../game/pes/spec.ts'
 import { CLUB_NAME_STYLES, CLUB_TITLES, type PublicClubCosmetics } from '../../game/club-cosmetics.ts'
 import { renderKitStudio } from '../kit-studio.ts'
-import type { BoardAmbition, BoardEvaluation, BoardFocus, BoardGoalOption, Player, SeasonState, TierId } from '../../game/types.ts'
+import type { BoardAmbition, BoardEvaluation, BoardFocus, BoardGoalOption, Player, PositionFacilityId, SeasonState, TierId } from '../../game/types.ts'
 import { CLUB_NAME_MAX } from '../../game/club-name.ts'
 import { lineupRating } from '../../game/club-rating.ts'
 import { PLAYER_TEAM_ID } from '../../game/season.ts'
@@ -665,6 +665,14 @@ function boardTab(): string {
   return `${offseasonSection}${headerCard}${currentSection}${historySection}`
 }
 
+const POSITION_WING_ICONS: Readonly<Record<PositionFacilityId, IconName>> = {
+  st: 'challenge',
+  cb: 'badge',
+  cm: 'tactics',
+  w: 'training',
+  gk: 'lock',
+}
+
 function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof economyOf>, wageReserve: number, now: number): string {
   if (!isPositionComplexUnlocked(seasonIndex)) return ''
   settlePositionComplex(eco, now)
@@ -677,24 +685,27 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
   const jobSpan = job ? Math.max(1, job.finishAt - job.startedAt) : 1
   const jobPct = job ? Math.max(0, Math.min(100, Math.round(((now - job.startedAt) / jobSpan) * 100))) : 0
 
-  const summaryHtml = `<div class="pos-complex-summary">
+  const summaryHtml = `<div class="pos-complex-summary${job ? ' is-busy' : ''}">
     <div class="pos-complex-builder">
       ${job && jobDef
         ? `${tag('施工中', 'info')}<span>正在扩建 <b>${esc(jobDef.name)}</b>（LV${job.targetLevel - 1} → LV${job.targetLevel}）· 剩余 <b class="num-text">${esc(formatConstructionRemaining(job.finishAt - now))}</b></span><span class="pos-complex-bar" aria-hidden="true"><i style="width:${jobPct}%"></i></span>`
-        : `${tag('施工队空闲', 'good')}<span>全局固定 <b>1</b> 个施工队 · 消耗俱乐部现金（不计入 FFP 工资帽），仅提供非属性场内执行微调。</span>`}
+        : `${tag('施工队空闲', 'good')}<span>全局固定 <b>1</b> 个施工队 · 消耗俱乐部现金（不计入 FFP 工资帽），提供非属性场内执行微调。</span>`}
     </div>
-    <span class="muted small num-text">总等级 <b>${totalLv}</b> / ${maxTotal}</span>
+    <span class="pos-complex-total num-text">总等级 <b>${totalLv}</b> / ${maxTotal}</span>
   </div>`
 
-  const cards = wings.map((wingId) => {
+  const cards = wings.map((wingId, idx) => {
     const def = POSITION_FACILITIES[wingId]
     const lv = positionWingLevel(complex, wingId)
     const isMax = lv >= POSITION_FACILITY_MAX_LEVEL
     const isBuilding = job?.wing === wingId
+    const featured = idx === 0
     const nextLv = lv + 1
     const cost = isMax ? 0 : positionWingUpgradeCost(nextLv)
     const hours = isMax ? 0 : positionWingUpgradeHours(nextLv)
     const mainPct = (lv * 0.25).toFixed(2)
+    const fillPct = Math.round((lv / POSITION_FACILITY_MAX_LEVEL) * 100)
+    const unlockedMilestones = def.milestones.filter((m) => lv >= m.level).length
     let disabledReason = ''
     if (isMax) disabledReason = '该专项训练馆已满级'
     else if (isBuilding) disabledReason = '施工队正在扩建该场馆'
@@ -707,29 +718,52 @@ function renderPositionComplexPanel(seasonIndex: number, eco: ReturnType<typeof 
       return `<span class="pos-wing-ms${unlocked ? ' is-unlocked' : ''}" ${tipAttrs(`${def.shortName} · LV${ms.level} ${ms.title}`, `${ms.desc}（${unlocked ? '已解锁' : `需升至 LV${ms.level} 解锁`}）`)}><b>LV${ms.level}</b><span>${esc(ms.title)}</span></span>`
     }).join('')
 
+    const costLabel = cost >= 10_000 ? `${(cost / 10_000).toFixed(0)}万` : cost.toLocaleString()
     const btnText = isMax
       ? '已满级'
       : isBuilding
         ? `施工中 · ${formatConstructionRemaining(job!.finishAt - now)}`
-        : `升级 LV${nextLv} · ${(cost / 10_000).toFixed(0)}万`
+        : `升级 LV${nextLv} · ${costLabel}`
+    const imgUrl = assetUrl(def.image)
+    const canUpgrade = !disabledReason
+    const rightMetricLabel = isMax ? '里程碑' : isBuilding ? '当前进度' : `LV${nextLv} 工期`
+    const rightMetricValue = isMax
+      ? `${unlockedMilestones} / 4 已解锁`
+      : isBuilding
+        ? `${jobPct}% · ${esc(formatConstructionRemaining(job!.finishAt - now))}`
+        : `${hours} 小时`
 
-    return `<article class="pos-wing-card${isBuilding ? ' is-building' : ''}${isMax ? ' is-max' : ''}" data-position-wing="${wingId}">
-      <div class="pos-wing-head">
-        <div class="pos-wing-title">${tag(def.position, 'info')}<b>${esc(def.name)}</b></div>
-        <span class="pos-wing-lv">LV ${lv} / ${POSITION_FACILITY_MAX_LEVEL}</span>
+    return `<article class="facility-card pos-wing-card${featured ? ' is-featured' : ''}${isBuilding ? ' is-building' : ''}${isMax ? ' is-max' : ''}" data-position-wing="${wingId}">
+      <div class="facility-media">
+        <img src="${esc(imgUrl)}" alt="${esc(def.name)}" loading="lazy" decoding="async">
+        ${isBuilding ? `<span class="pos-wing-live-badge"><i aria-hidden="true"></i>施工中 · ${esc(formatConstructionRemaining(job!.finishAt - now))}</span>` : ''}
+        <span class="facility-badge">${esc(def.badge)}</span>
+        <div class="facility-media-title">
+          <span class="facility-name">${icon(POSITION_WING_ICONS[wingId], 15)}<b>${esc(def.name)}</b><span class="lv">LV${lv}</span></span>
+        </div>
       </div>
-      <p class="pos-wing-desc">${esc(def.shortDesc)}</p>
-      <div class="pos-wing-main"><span>${esc(def.mainEffectLabel)}</span><b>+${mainPct}%</b></div>
-      <div class="pos-wing-meter"><i style="width:${Math.round((lv / POSITION_FACILITY_MAX_LEVEL) * 100)}%"></i></div>
-      <div class="pos-wing-milestones">${milestonesHtml}</div>
-      <div class="pos-wing-foot">
-        <span class="pos-wing-meta">${isMax ? '满级达成' : `工期 ${hours} 小时`}</span>
-        <button class="btn small${!disabledReason ? ' primary' : ''}" data-action="position-complex-upgrade" data-wing="${wingId}" ${disabledReason ? `disabled title="${esc(disabledReason)}"` : ''}>${esc(btnText)}</button>
+      <div class="facility-body">
+        <div class="facility-progress">
+          <div class="pos-wing-meter" aria-hidden="true">
+            <i style="width:${fillPct}%"></i>
+            <s style="left:25%"></s><s style="left:50%"></s><s style="left:75%"></s>
+          </div>
+          <small class="muted stage-count num-text">${lv} / ${POSITION_FACILITY_MAX_LEVEL} 级</small>
+        </div>
+        <div class="facility-metrics">
+          <div><span class="muted small">${esc(def.mainEffectLabel)}</span><b class="num-text${lv > 0 ? ' up' : ' muted'}">+${mainPct}%</b></div>
+          <div><span class="muted small">${rightMetricLabel}</span><b class="num-text">${rightMetricValue}</b></div>
+        </div>
+        <p class="facility-effect dim">${esc(def.shortDesc)}</p>
+        <div class="pos-wing-milestones">${milestonesHtml}</div>
+        <div class="facility-foot">
+          <button class="btn small${canUpgrade ? ' primary' : ''}" data-action="position-complex-upgrade" data-wing="${wingId}" ${disabledReason ? `disabled title="${esc(disabledReason)}"` : ''}>${esc(btnText)}</button>
+        </div>
       </div>
     </article>`
   }).join('')
 
-  return panel('🏛️ 绿茵专项训练综合体', `${summaryHtml}<div class="pos-complex-grid">${cards}</div>`, {
+  return panel('绿茵专项训练综合体', `${summaryHtml}<div class="facility-cards pos-complex-cards">${cards}</div>`, {
     aside: tag(`LV ${totalLv} / ${maxTotal}`, totalLv >= maxTotal ? 'gold' : 'info'),
   })
 }
@@ -831,8 +865,10 @@ function facilitiesTab(): string {
     : ''
   const complexPanel = renderPositionComplexPanel(game.season.index, economy, rosterWageBill(game.roster), isOnlineMode() ? serverNow() : Date.now())
   return `${budgetBanner}<div class="grid club-grid">
-    ${panel('俱乐部设施', `<div class="facility-cards">${cards}</div>`, { aside: `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>` })}
-    ${complexPanel}
+    <div class="club-main-col">
+      ${panel('俱乐部设施', `<div class="facility-cards">${cards}</div>`, { aside: `<button type="button" class="btn small ghost" data-action="chat-share-facilities" title="把俱乐部设施等级晒到全服聊天">${icon('chat', 12)}晒设施</button>` })}
+      ${complexPanel}
+    </div>
     ${panel('设施规则', `<ul class="rule-list">
       <li>${icon('coin', 13)}每轮保底 ${BASE_ROUND_INCOME.toLocaleString()}；球迷门票按分段边际递减计收（0–5 万 2.0/人、5–15 万 1.2/人、15–30 万 0.7/人、30 万以上 0.4/人）并受联赛有效球迷上限约束（先锋 ${(TIER_EFFECTIVE_FAN_CAP.division2 / 10_000).toFixed(0)} 万封顶 ${TIER_FAN_INCOME_CAP.division2.toLocaleString()} / 精英 ${(TIER_EFFECTIVE_FAN_CAP.division1 / 10_000).toFixed(0)} 万封顶 ${TIER_FAN_INCOME_CAP.division1.toLocaleString()} / 冠联 ${(TIER_EFFECTIVE_FAN_CAP.champions / 10_000).toFixed(0)} 万封顶 ${TIER_FAN_INCOME_CAP.champions.toLocaleString()}），球场、商店、赞助收入随球迷规模增长（最多按 4 倍计算）；其中<b>球场门票仅联赛主场发放</b>。</li>
       <li>${icon('stadium', 13)}球场在联赛/杯赛主场为全队提供微弱主场氛围加成（LV1 约 +${minAtmo} 至 LV5 满级约 +${maxAtmo} 主属性有效值），客场及中立挑战赛不生效。</li>

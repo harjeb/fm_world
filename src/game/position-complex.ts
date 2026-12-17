@@ -43,6 +43,8 @@ export interface PositionFacilityDef {
   name: string
   shortName: string
   position: Position
+  badge: string
+  image: string
   unlockSeason: number
   shortDesc: string
   mainEffectLabel: string
@@ -55,9 +57,11 @@ export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFa
     name: '锋线终结射击馆',
     shortName: '锋线馆',
     position: 'ST',
+    badge: 'ST · 锋线终结',
+    image: 'assets/facilities/facility-wing-st.webp',
     unlockSeason: 6,
     shortDesc: '提升禁区射正转化、抗干扰终结与单刀第一脚处理',
-    mainEffectLabel: '射门与禁区终结执行',
+    mainEffectLabel: '射门与终结执行',
     milestones: [
       { level: 5, title: '射正校准', desc: '禁区内射门射正率 +4%' },
       { level: 10, title: '抗干扰终结', desc: '受贴身干扰起脚的终结衰减减免 +4%' },
@@ -70,9 +74,11 @@ export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFa
     name: '防线协同训练馆',
     shortName: '防线馆',
     position: 'CB',
+    badge: 'CB · 防线协同',
+    image: 'assets/facilities/facility-wing-cb.webp',
     unlockSeason: 6,
     shortDesc: '提升禁区封堵概率、干净抢断率与防空争顶胜率',
-    mainEffectLabel: '防线封堵与抢断执行',
+    mainEffectLabel: '封堵与抢断执行',
     milestones: [
       { level: 5, title: '禁区封堵', desc: '本方禁区封堵对手射门的有效封堵率 +4%' },
       { level: 10, title: '干净断球', desc: '对抗断球干净率 +3.5%，降低禁区前沿犯规风险' },
@@ -85,9 +91,11 @@ export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFa
     name: '中场节拍战术馆',
     shortName: '中场馆',
     position: 'CM',
+    badge: 'CM · 中场节拍',
+    image: 'assets/facilities/facility-wing-cm.webp',
     unlockSeason: 6,
     shortDesc: '提升受压出球、直塞转移穿透与二点球控制',
-    mainEffectLabel: '中场传控与拦截执行',
+    mainEffectLabel: '传控与拦截执行',
     milestones: [
       { level: 5, title: '受压出球', desc: '受压迫状态下的短传/出球成功率 +4%' },
       { level: 10, title: '二点嗅觉', desc: '中场无球二点球与散球抢占权重 +5%' },
@@ -100,9 +108,11 @@ export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFa
     name: '两翼走廊冲刺馆',
     shortName: '两翼馆',
     position: 'W',
+    badge: 'W · 两翼走廊',
+    image: 'assets/facilities/facility-wing-w.webp',
     unlockSeason: 6,
     shortDesc: '提升边路传中到位、1v1 摆脱与往返跑动体能经济性',
-    mainEffectLabel: '边路传中与突破执行',
+    mainEffectLabel: '传中与突破执行',
     milestones: [
       { level: 5, title: '精准传中', desc: '进攻三区边路传中到位率 +4%' },
       { level: 10, title: '走廊续航', desc: '边路球员比赛往返跑动体力消耗 -4%' },
@@ -115,9 +125,11 @@ export const POSITION_FACILITIES: Readonly<Record<PositionFacilityId, PositionFa
     name: '门将反应实验室',
     shortName: '门将馆',
     position: 'GK',
+    badge: 'GK · 门将反应',
+    image: 'assets/facilities/facility-wing-gk.webp',
     unlockSeason: 6,
     shortDesc: '降低扑救脱手风险，提升远射/单刀扑救与高球摘球稳健度',
-    mainEffectLabel: '门将扑救综合执行',
+    mainEffectLabel: '扑救综合执行',
     milestones: [
       { level: 5, title: '稳健没收', desc: '扑救后脱手/二次补射风险 -4%' },
       { level: 10, title: '远射预判', desc: '面对禁区外远射的扑救稳定性额外 +3%' },

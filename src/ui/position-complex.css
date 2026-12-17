@@ -1,15 +1,35 @@
-/* S6 绿茵专项训练综合体（Position Performance Complex）UI 样式 */
+/* S6 绿茵专项训练综合体（Position Performance Complex）UI 样式
+ * 复用 .facility-cards / .facility-card / .facility-media / .facility-body 视觉体系，
+ * 仅补充单施工队状态条、20 级分段进度条、里程碑徽章与施工态高亮。
+ */
+.club-main-col {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+
+.club-main-col > .panel {
+  margin-bottom: 0;
+}
+
 .pos-complex-summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 12px;
+  gap: 8px 14px;
+  padding: 9px 12px;
   margin-bottom: 12px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
   background: var(--panel-2);
+}
+
+.pos-complex-summary.is-busy {
+  border-left-color: var(--info);
+  background: color-mix(in srgb, var(--info) 6%, var(--panel-2));
 }
 
 .pos-complex-builder {
@@ -18,123 +38,120 @@
   align-items: center;
   gap: 8px 10px;
   font-size: 12.5px;
-  color: var(--text-2);
+  color: var(--dim);
+  min-width: 0;
 }
 
 .pos-complex-builder b {
   color: var(--text);
+  font-weight: 600;
 }
 
 .pos-complex-bar {
-  width: 140px;
+  width: 132px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--raised);
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
   overflow: hidden;
 }
 
 .pos-complex-bar > i {
   display: block;
   height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #36cbb9, #62aef5);
+  background: linear-gradient(90deg, var(--info), var(--accent));
 }
 
-.pos-complex-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
-  gap: 10px;
+.pos-complex-total {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
-.pos-wing-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  transition: border-color 0.15s ease;
+.pos-complex-total b {
+  color: var(--text);
+  font-weight: 600;
 }
 
+/* 场馆卡片状态强调（叠加在 .facility-card 之上） */
 .pos-wing-card.is-building {
-  border-color: color-mix(in srgb, var(--info) 55%, var(--line));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--info) 20%, transparent);
+  border-color: color-mix(in srgb, var(--info) 60%, var(--line));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--info) 18%, transparent);
 }
 
 .pos-wing-card.is-max {
   border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
 }
 
-.pos-wing-head {
-  display: flex;
+.pos-wing-card.is-max .facility-media-title .facility-name .lv {
+  color: #ffd666;
+  border-color: rgba(255, 214, 102, 0.6);
+}
+
+.pos-wing-live-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pos-wing-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.pos-wing-title b {
-  font-size: 13.5px;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pos-wing-lv {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--fm-head, var(--info));
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 2px;
+  background: rgba(13, 16, 20, 0.78);
+  border: 1px solid rgba(98, 174, 245, 0.55);
+  color: #bfe1ff;
+  font-size: 11px;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  backdrop-filter: blur(4px);
 }
 
-.pos-wing-desc {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-2);
+.pos-wing-live-badge > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #62aef5;
+  box-shadow: 0 0 6px rgba(98, 174, 245, 0.85);
 }
 
-.pos-wing-main {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--text-3);
-}
-
-.pos-wing-main b {
-  color: var(--good);
-  font-variant-numeric: tabular-nums;
-}
-
+/* 20 级分段进度条（在 LV5 / 10 / 15 处保留刻度线） */
 .pos-wing-meter {
-  height: 5px;
-  border-radius: 999px;
-  background: var(--raised);
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
   overflow: hidden;
 }
 
 .pos-wing-meter > i {
   display: block;
   height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #29b587, #36cbb9);
+  background: var(--accent);
+  transition: width 220ms ease;
 }
 
+.pos-wing-card.is-max .pos-wing-meter > i {
+  background: var(--warn);
+}
+
+.pos-wing-meter > s {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--panel-2);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+/* 4 档里程碑芯片（与 .facility-metrics 共享方正几何与配色） */
 .pos-wing-milestones {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  gap: 5px;
 }
 
 .pos-wing-ms {
@@ -143,41 +160,52 @@
   align-items: center;
   gap: 1px;
   padding: 4px 3px;
-  border-radius: 6px;
+  border-radius: 2px;
   border: 1px solid var(--line);
-  background: var(--raised);
+  background: var(--panel);
   font-size: 10.5px;
-  color: var(--text-3);
+  line-height: 1.25;
+  color: var(--muted);
   text-align: center;
   cursor: help;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .pos-wing-ms b {
   font-size: 10px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: var(--dim);
+}
+
+.pos-wing-ms span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .pos-wing-ms.is-unlocked {
-  border-color: color-mix(in srgb, var(--good) 45%, var(--line));
-  background: color-mix(in srgb, var(--good) 12%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
   color: var(--text);
 }
 
 .pos-wing-ms.is-unlocked b {
-  color: var(--good);
+  color: var(--accent);
 }
 
-.pos-wing-foot {
-  margin-top: auto;
-  padding-top: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.pos-wing-card.is-max .pos-wing-ms.is-unlocked {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
 }
 
-.pos-wing-meta {
-  font-size: 11px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
+.pos-wing-card.is-max .pos-wing-ms.is-unlocked b {
+  color: var(--warn);
+}
+
+@media (max-width: 480px) {
+  .pos-wing-milestones {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
