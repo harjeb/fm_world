@@ -226,9 +226,9 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   const highBound = ownGoal + dir * 50
   const lineX = clamp(linePos + lineShift, Math.min(lowBound, highBound), Math.max(lowBound, highBound))
 
-  const centralFactor = clamp(1 - Math.max(0, Math.abs(ball.y - GOAL_Y) - 12) / 20, 0, 1)
-  // 球越接近本方球门，防守收缩程度越高（0.58 之前开始收，0.26 后收满）。
-  const danger = clamp((0.58 - progress) / 0.32, 0, 1)
+  const centralFactor = clamp(1 - Math.max(0, Math.abs(ball.y - GOAL_Y) - 14) / 18, 0, 1)
+  // 球越接近本方球门，防守收缩程度越高（0.62 之前开始收，0.32 后收满）。
+  const danger = clamp((0.62 - progress) / 0.3, 0, 1)
   const runner = findCentralRunner(ctx)
   const runnerThreat = runner ? clamp((0.6 - progressOf(side, runner.x)) / 0.3, 0, 1) : 0
 
@@ -290,7 +290,7 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
       if (behind) x = lerp(x, coverX, runnerThreat * 0.85)
     }
     const wideY = anchor.y + (ball.y - anchor.y) * 0.36
-    let tuck = danger * (0.25 + 0.55 * centralFactor)
+    let tuck = danger * (0.36 + 0.58 * centralFactor)
     if (farSide) tuck += 0.22 * danger
     else if (ballWide) tuck *= 0.55
     if (roleId === 'w_cover_back') tuck += 0.35

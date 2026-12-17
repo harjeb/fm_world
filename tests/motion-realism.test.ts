@@ -126,6 +126,25 @@ describe('防守无球站位目标', () => {
     expect(lb.y).toBeLessThan(rb.y)
   })
 
+  it('球在肋部中路时，近端边后卫也会收窄到 14 米内，不给中路直塞留通道', () => {
+    const ball = { x: 30, y: 46 }
+    const lb = defendingOffBallTarget(context({ slotId: 'lb', roleId: 'w_back', ball }))
+    const rb = defendingOffBallTarget(context({ slotId: 'rb', roleId: 'w_back', ball }))
+    expect(distToCenter(lb.y)).toBeLessThanOrEqual(14)
+    expect(distToCenter(rb.y)).toBeLessThanOrEqual(14)
+  })
+
+  it('中场保护落在防线身前，边锋回收到第二道线而非与后卫重合', () => {
+    const ball = { x: 30, y: GOAL_Y }
+    const dm = defendingOffBallTarget(context({ slotId: 'cm', roleId: 'cm_destroyer', ball }))
+    const lw = defendingOffBallTarget(context({ slotId: 'lw', roleId: 'w_winger', ball }))
+    expect(dm.x).toBeGreaterThanOrEqual(30)
+    expect(dm.x).toBeLessThanOrEqual(38)
+    expect(lw.x).toBeGreaterThanOrEqual(35)
+    expect(lw.x).toBeLessThanOrEqual(45)
+    expect(lw.x).toBeGreaterThan(dm.x)
+  })
+
   it('防线保持同一高度且落在战术线上，不塌回各自锚点', () => {
     const ball = { x: 30, y: GOAL_Y }
     const cbl = defendingOffBallTarget(context({ slotId: 'cbl', roleId: 'cb_cover', ball }))
