@@ -237,42 +237,134 @@ export function attackingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     x = ownGoalXOf(side) + dir * depthM
     y = lateralY
   } else if (position === 'W') {
-    if (run > 0.45) {
-      const offBall = ctx.offBall ?? 50
-      const runRamp = smoothstep((progress - 0.3) / 0.25)
-      const depth = 7 + run * 14 + offBall / 20
-      const runX = ball.x + dir * depth
-      const ahead = (runX - x) * dir
-      if (ahead > 0) x += dir * ahead * runRamp
-      if (runRamp > 0) {
-        const runY =
-          position === 'W'
-            ? anchor.y * 0.5 + ball.y * 0.5 + (anchor.y - GOAL_Y) * 0.3
-            : GOAL_Y + (anchor.y - GOAL_Y) * 0.35
-        y = lerp(y, runY, runRamp)
+    const offBall = ctx.offBall ?? 50
+    const sideSign = anchor.y < GOAL_Y ? -1 : 1
+    const runRamp = smoothstep((progress - 0.3) / 0.25)
+    const finalThird = smoothstep((progress - 0.55) / 0.22)
+    if (ctx.roleId === 'w_cover_back') {
+      // 内收边卫：进攻时留在后场收中保护，不随球压上。
+      x = anchor.x + dir * (push * 0.32 + 2 * progress)
+      const tuckY = GOAL_Y + sideSign * (8 + 2 * (1 - progress))
+      y = lerp(anchor.y + (ball.y - anchor.y) * 0.18, tuckY, 0.72)
+    } else if (ctx.roleId === 'w_back') {
+      // 边后卫：稳健压上，球进前场后套边支援，但不过度下底。
+      const overlap = smoothstep((progress - 0.5) / 0.28)
+      x = anchor.x + dir * push * (0.78 + 0.16 * overlap)
+      const wideY = anchor.y + (ball.y - anchor.y) * lerp(0.2, 0.08, finalThird)
+      y = lerp(wideY, anchor.y * 0.9 + GOAL_Y * 0.1, 0.25)
+    } else if (ctx.roleId === 'w_wingback') {
+      // 进攻翼卫：套边压上更深，保持边线宽度，与同侧边锋形成重叠。
+      const overlap = smoothstep((progress - 0.45) / 0.3)
+      x = anchor.x + dir * (push * (1.04 + 0.38 * overlap) + 2 * runRamp)
+      y = anchor.y + (ball.y - anchor.y) * lerp(0.16, 0.04, finalThird)
+    } else if (ctx.roleId === 'w_winger') {
+      // 突击边路：贴边拉开宽度，球推进后压到底线附近传中。
+      const byline = smoothstep((progress - 0.45) / 0.35)
+      x = anchor.x + dir * (push * (0.95 + 0.22 * byline) + (run - 0.6) * 3 * runRamp)
+      y = anchor.y + (ball.y - anchor.y) * lerp(0.16, 0.05, finalThird)
+    } else if (ctx.roleId === 'w_inside') {
+      // 内切边锋：从边路切入肋部半空间，前场收进禁区抢点。
+      const insideRun = smoothstep((progress - 0.35) / 0.32)
+      x = anchor.x + dir * (push * (1.02 + 0.16 * insideRun) + 2 * runRamp)
+      const halfY = anchor.y + (GOAL_Y - anchor.y) * 0.48
+      const boxY = GOAL_Y + sideSign * 11
+      y = lerp(halfY, boxY, insideRun)
+    } else if (ctx.roleId === 'w_support') {
+      // 边路接应：向内收进肋部接应，纵深落在球后支援，回防更积极。
+      const follow = smoothstep((progress - 0.3) / 0.4)
+      const anchorX = anchor.x + dir * push * 0.82
+      const ballX = ball.x + dir * (2 + 4 * progress)
+      x = lerp(anchorX, ballX, follow * 0.65)
+      const tuckRamp = smoothstep((progress - 0.3) / 0.35)
+      const tuckedY = GOAL_Y + (anchor.y - GOAL_Y) * 0.58 + (ball.y - GOAL_Y) * 0.18
+      y = lerp(anchor.y + (ball.y - anchor.y) * 0.2, tuckedY, 0.25 + 0.65 * tuckRamp)
+    } else {
+      // 其他边路职责沿用原有前插逻辑。
+      if (run > 0.45) {
+        const depth = 7 + run * 14 + offBall / 20
+        const runX = ball.x + dir * depth
+        const ahead = (runX - x) * dir
+        if (ahead > 0) x += dir * ahead * runRamp
+        if (runRamp > 0) {
+          const runY = anchor.y * 0.5 + ball.y * 0.5 + (anchor.y - GOAL_Y) * 0.3
+          y = lerp(y, runY, runRamp)
+        }
       }
     }
   } else if (position === 'CM') {
-    const support = role.supportBias
-    const advanced = ctx.roleId === 'cm_box2box' || ctx.roleId === 'cm_organizer'
-    const advanceRamp = advanced ? smoothstep((progress - 0.35) / 0.3) : 0
-    const behindX = ball.x - dir * (3 + support * 6)
-    const aheadX = ball.x + dir * (4 + support * 3)
-    x = lerp(behindX, aheadX, advanceRamp)
-    x += dir * runPreference * 2
-    y = ball.y * 0.45 + anchor.y * 0.55 + (ctx.roleId === 'cm_destroyer' ? (GOAL_Y - ball.y) * 0.15 : 0)
+    const ownGoal = ownGoalXOf(side)
+    if (ctx.roleId === 'cm_regista') {
+      // 节拍器：始终落在防线身前/球后组织，球到前场也不压进禁区。
+      const deepCap = 20 + 20 * progress
+      x = clamp(ball.x - dir * (7 + 2 * progress), ownGoal + dir * 17, ownGoal + dir * deepCap)
+      y = lerp(anchor.y, GOAL_Y, 0.45) + (ball.y - GOAL_Y) * 0.14
+    } else if (ctx.roleId === 'cm_destroyer') {
+      // 防守中场：进攻时在中卫线前保持居中屏障，不跟着球压进前场。
+      x = ownGoal + dir * (25 + 17 * progress)
+      x = side === 'home' ? Math.min(x, 44) : Math.max(x, 56)
+      y = lerp(anchor.y, GOAL_Y, 0.45) + (ball.y - GOAL_Y) * 0.12
+    } else if (ctx.roleId === 'cm_organizer') {
+      // 组织中场：深位接应与串联，跟球推进但不抢前插中场的线路。
+      const deepX = ball.x - dir * (3 + 3 * (1 - progress))
+      x = clamp(deepX, ownGoal + dir * 22, ownGoal + dir * (58 + 16 * progress))
+      x += dir * runPreference * 2
+      y = anchor.y * 0.72 + ball.y * 0.28
+    } else if (ctx.roleId === 'cm_box2box') {
+      // 前插中场：从纵深前插，球进前场后后上进入禁区。
+      const join = smoothstep((progress - 0.25) / 0.35)
+      const startX = anchor.x + dir * (4 + 15 * progress)
+      const runX = ball.x + dir * (4 + 5 * progress)
+      x = lerp(startX, runX, join) + dir * runPreference * 2
+      const late = smoothstep((progress - 0.55) / 0.22)
+      const sideSign = anchor.y < GOAL_Y ? -1 : 1
+      const linkY = anchor.y * 0.85 + ball.y * 0.15
+      y = lerp(linkY, GOAL_Y + sideSign * 8, late * 0.8)
+    } else if (ctx.roleId === 'cm_mezzala') {
+      // 肋部前腰：斜插肋部半空间接应，前场持续前插形成后上禁区威胁。
+      const join = smoothstep((progress - 0.28) / 0.34)
+      const startX = anchor.x + dir * (2 + 10 * progress)
+      const runX = ball.x + dir * (4 + 7 * progress)
+      x = lerp(startX, runX, join) + dir * runPreference * 2
+      const sideSign = Math.abs(anchor.y - GOAL_Y) > 3 ? (anchor.y >= GOAL_Y ? 1 : -1) : 1
+      const late = smoothstep((progress - 0.55) / 0.25)
+      const halfY = GOAL_Y + sideSign * (12 + 1.5 * (1 - late))
+      y = lerp(anchor.y, halfY, 0.9) + (ball.y - GOAL_Y) * 0.06
+    } else {
+      const support = role.supportBias
+      const advanced = ctx.roleId === 'cm_organizer'
+      const advanceRamp = advanced ? smoothstep((progress - 0.35) / 0.3) : 0
+      const behindX = ball.x - dir * (3 + support * 6)
+      const aheadX = ball.x + dir * (4 + support * 3)
+      x = lerp(behindX, aheadX, advanceRamp)
+      x += dir * runPreference * 2
+      y = ball.y * 0.45 + anchor.y * 0.55
+    }
   } else if (position === 'CB') {
-    if (role.holdBack) x = side === 'home' ? Math.min(x, 53) : Math.max(x, 47)
-    else x = side === 'home' ? Math.min(x, 42) : Math.max(x, 58)
-    y = anchor.y * 0.7 + ball.y * 0.3
+    if (ctx.roleId === 'cb_cover') {
+      // 拖后中卫：进攻时留在后场保护，不越过中线太多。
+      x = anchor.x + dir * (2 + 8 * progress + 4 * progress * progress)
+      y = GOAL_Y + (anchor.y - GOAL_Y) * 0.62 + (ball.y - GOAL_Y) * 0.12
+    } else if (ctx.roleId === 'cb_stopper') {
+      // 上抢中卫：带球压过中场线，保持侵略性站位，但落后于出球中卫。
+      x = anchor.x + dir * push * 0.8
+      x = side === 'home' ? Math.min(x, 50) : Math.max(x, 50)
+      y = anchor.y * 0.7 + ball.y * 0.3
+    } else if (ctx.roleId === 'cb_ball') {
+      // 出球中卫：回撤接球后带球推进到中场支援，并拉开传球角度。
+      const advance = smoothstep((progress - 0.22) / 0.32)
+      x = anchor.x + dir * (push * 1.12 + 4 * advance)
+      x = side === 'home' ? Math.min(x, 58) : Math.max(x, 42)
+      const spread = 1 + 0.35 * (1 - smoothstep((progress - 0.45) / 0.25))
+      y = GOAL_Y + (anchor.y - GOAL_Y) * spread + (ball.y - GOAL_Y) * 0.12
+    } else {
+      if (role.holdBack) x = side === 'home' ? Math.min(x, 53) : Math.max(x, 47)
+      else x = side === 'home' ? Math.min(x, 42) : Math.max(x, 58)
+      y = anchor.y * 0.7 + ball.y * 0.3
+    }
   }
 
   if (position === 'W' && role.holdBack) {
     x = side === 'home' ? Math.min(x, 48) : Math.max(x, 52)
-    if (role.widthBias <= 0.45) y = anchor.y * 0.6 + GOAL_Y * 0.4
-  }
-  if (position === 'CB' && role.holdBack && progress < 0.55) {
-    x = side === 'home' ? Math.min(x, 45) : Math.max(x, 55)
   }
 
   return clampTarget(x + dir * mentalityShift, y)
@@ -332,12 +424,26 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   }
 
   if (position === 'CB') {
-    // 拖后中卫比防线略深，上抢中卫略靠前，形成层次/补位阴影。
-    const depthOffset = roleId === 'cb_cover' ? -1.5 : roleId === 'cb_stopper' ? 1 : 0
+    // 拖后中卫比防线略深，上抢中卫略靠前，出球中卫居中形成层次/补位阴影。
+    const depthOffset =
+      roleId === 'cb_cover'
+        ? -2
+        : roleId === 'cb_stopper'
+          ? runner
+            ? 0.5
+            : 2
+          : roleId === 'cb_ball'
+            ? 0.5
+            : 0
     let x = lineX + dir * depthOffset
     let y = anchor.y + (ball.y - anchor.y) * 0.36
     const compactY = GOAL_Y + (anchor.y - GOAL_Y) * 0.6
     y = lerp(y, compactY, danger * centralFactor * (runner ? 0.55 : 0.35))
+    if (roleId === 'cb_cover') {
+      // 补位阴影：更靠中路保护球门与跑动者身后，同时封住中路传球线。
+      const shadowY = GOAL_Y + (anchor.y - GOAL_Y) * 0.55 + (ball.y - GOAL_Y) * 0.08
+      y = lerp(y, shadowY, 0.42)
+    }
     if (ctx.marked) {
       const goalSide = side === 'home' ? -2.2 : 2.2
       const blend = clamp(0.5 + (ctx.defPos ?? 50) / 220, 0.55, 0.95)
@@ -347,7 +453,7 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     if (runner && (!ctx.marked || roleId === 'cb_cover')) {
       const coverX = runner.x - dir * 2.5
       const behind = (lineX - coverX) * dir > 0
-      const coverBlend = roleId === 'cb_cover' ? 0.8 : 0.35
+      const coverBlend = roleId === 'cb_cover' ? 0.85 : roleId === 'cb_ball' ? 0.5 : 0.35
       if (behind) x = lerp(x, coverX, runnerThreat * coverBlend)
     }
     return clampTarget(x + dir * mentalityShift, y)
@@ -356,11 +462,20 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   if (position === 'CM') {
     const baseX = anchor.x + (ball.x - anchor.x) * 0.18
     const drop = clamp((0.62 - progress) / 0.32, 0, 1)
-    const lineOffset = role.holdBack ? 4.5 : 7
+    const lineOffset =
+      roleId === 'cm_destroyer' ? 4.5 : roleId === 'cm_regista' ? 6 : roleId === 'cm_organizer' ? 7 : roleId === 'cm_mezzala' ? 9 : 9.5
     let x = lerp(baseX, lineX + dir * lineOffset, drop)
     let y = anchor.y + (ball.y - anchor.y) * 0.36
     const compactY = GOAL_Y + (anchor.y - GOAL_Y) * 0.65
     y = lerp(y, compactY, danger * centralFactor * 0.35)
+    if (roleId === 'cm_destroyer') {
+      // 防守中场：收在防线正前方中路，封堵肋部与弧顶。
+      y = lerp(y, GOAL_Y + (anchor.y - GOAL_Y) * 0.3, 0.55)
+    } else if (roleId === 'cm_mezzala') {
+      // 肋部前腰回防时保持肋部半空间站位，封住对手肋部出球。
+      const sideSign = Math.abs(anchor.y - GOAL_Y) > 3 ? (anchor.y >= GOAL_Y ? 1 : -1) : 1
+      y = lerp(y, GOAL_Y + sideSign * 13, 0.85)
+    }
     if (ctx.marked) {
       const goalSide = side === 'home' ? -2.2 : 2.2
       const blend = clamp(0.5 + (ctx.defPos ?? 50) / 220, 0.55, 0.95)
@@ -374,11 +489,12 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     const sideSign = anchor.y < GOAL_Y ? -1 : 1
     const farSide = (ball.y - GOAL_Y) * sideSign < 0
     const ballWide = Math.abs(ball.y - GOAL_Y) > 17
-    let x = lineX + dir * 1.5
+    let x = lineX + dir * (roleId === 'w_cover_back' ? -2 : roleId === 'w_wingback' ? (runner ? 2.4 : 4) : 1.5)
     if (runner) {
       const coverX = runner.x - dir * 3
       const behind = (lineX - coverX) * dir > 0
-      if (behind) x = lerp(x, coverX, runnerThreat * 0.85)
+      const coverBlend = roleId === 'w_cover_back' ? 0.9 : roleId === 'w_wingback' ? 0.8 : 0.85
+      if (behind) x = lerp(x, coverX, runnerThreat * coverBlend)
     }
     const wideY = anchor.y + (ball.y - anchor.y) * 0.36
     // 边后卫内收由两部分驱动：球进入本方半场后的整体收缩（danger），
@@ -391,6 +507,7 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
     const farTuck = farSide ? baseTuck + 0.22 * Math.max(danger, runner ? runnerThreat : 0) : baseTuck
     let tuck = Math.max(nearTuck, farTuck, runnerTuck)
     if (roleId === 'w_cover_back') tuck += 0.35
+    if (roleId === 'w_wingback') tuck = Math.max(runnerTuck * 0.9, tuck * 0.45)
     tuck = clamp(tuck, 0, 0.95)
     // 内收目标：距离中路约 10.5 米，并根据球在哪一侧微调（远端更靠后点）。
     const tuckedY = GOAL_Y + sideSign * 10.5 + (ball.y - GOAL_Y) * (farSide ? 0.05 : 0.12)
@@ -401,17 +518,28 @@ export function defendingOffBallTarget(ctx: OffBallContext): { x: number; y: num
   // 边锋/边前卫：回收到防线身前的第二道线，保持边路宽度但不和后卫站成一条线。
   const drop = clamp((0.62 - progress) / 0.32, 0, 1)
   const baseX = anchor.x + (ball.x - anchor.x) * 0.18
-  const bankX = lineX + dir * (10 + (role.holdBack ? 0 : 2))
+  const bankOffset = roleId === 'w_support' ? 8 : roleId === 'w_inside' ? 10 : 12
+  const bankX = lineX + dir * bankOffset
   let x = lerp(baseX, bankX, drop)
   let y = anchor.y + (ball.y - anchor.y) * 0.28
-  if (role.holdBack && role.widthBias <= 0.45) {
-    y = y * 0.55 + GOAL_Y * 0.45
-    x -= dir * 3
+  if (roleId === 'w_support') {
+    // 边路接应回防更深，向肋部收窄保护。
+    const innerY = GOAL_Y + (anchor.y - GOAL_Y) * 0.5
+    y = lerp(y, innerY, 0.55 + 0.25 * drop)
+    x -= dir * 2 * drop
+  } else if (roleId === 'w_inside') {
+    // 内切边锋防守时收回肋部/中路，不贴边。
+    const halfY = GOAL_Y + (anchor.y - GOAL_Y) * 0.48
+    y = lerp(y, halfY, 0.6)
+  } else if (roleId === 'w_winger') {
+    // 突击边路回防保持宽度，盯防边路。
+    y = anchor.y + (ball.y - anchor.y) * 0.34
   }
   if (danger > 0 && centralFactor > 0) {
     const sideSign = anchor.y < GOAL_Y ? -1 : 1
     const compactY = GOAL_Y + sideSign * 17 + (ball.y - GOAL_Y) * 0.1
-    y = lerp(y, compactY, danger * centralFactor * 0.5)
+    const compactScale = roleId === 'w_support' ? 0.15 : roleId === 'w_inside' ? 0.25 : 0.5
+    y = lerp(y, compactY, danger * centralFactor * compactScale)
   }
   return clampTarget(x + dir * mentalityShift, y)
 }
