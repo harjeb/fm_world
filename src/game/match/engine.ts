@@ -2122,7 +2122,7 @@ export class MatchEngine {
       // 前锋压迫分工：逼抢前锋在对方后场组织时主动领抢，其他前锋留在前面等反击。
       if (player.position === 'ST') {
         if (carrierDepth > 50) {
-          if (player.role === 'st_pressing') score -= 1.0
+          if (player.role === 'st_pressing') score -= 0.5
           else score += 5 - role.pressBias * 4
         } else if (player.role === 'st_pressing') {
           score -= 1
