@@ -245,6 +245,7 @@ describe('超级AI 核心规则与服务器集成', () => {
     buyerState.economy.balance = 500_000_000
     const sellerTeam = teams[sellerClub.id]
     const sellerState = book[sellerClub.id]
+    sellerState.economy.balance = 0
     // 默认建队恰好 25 人（AI_MIN_SQUAD）；塞入第 26 名非核心外场球员后卖方才会放行
     const extraBase = freeStars.find((p) => p.positions.GK === 0)!
     const candidate = structuredClone(extraBase)
