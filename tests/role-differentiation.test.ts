@@ -164,6 +164,22 @@ describe('真实引擎职责行为分离（探针）', () => {
     expect(target.actions.passTargetsPerMatch).toBeGreaterThan(runner.actions.passTargetsPerMatch * 1.5)
   })
 
+  it('st_target 回撤做中路支点，ss_shadow 游弋到肋部空当串联，二者行为明显不同', () => {
+    const target = byRole.get('st_target')!
+    const ss = byRole.get('ss_shadow')!
+    // 支点回撤更深、更居中，作为后场出球接应点接到更多中路传球；影锋位置更高、拉边/走肋部通道更多。
+    expect(target.attacking.lowBallMeanDepth).toBeLessThan(ss.attacking.lowBallMeanDepth - 0.05)
+    expect(target.attacking.dropToOwnHalfShare).toBeGreaterThan(ss.attacking.dropToOwnHalfShare + 0.15)
+    expect(target.attacking.centralShare).toBeGreaterThan(ss.attacking.centralShare)
+    expect(target.attacking.linkUpShare).toBeGreaterThan(ss.attacking.linkUpShare + 0.1)
+    expect(ss.attacking.channelShare).toBeGreaterThan(target.attacking.channelShare)
+    // 传球落点与支援：支点更多接中路传球，影锋更多接肋部/通道传球并回撤串联。
+    expect(target.actions.centralTargetsPerMatch).toBeGreaterThan(ss.actions.centralTargetsPerMatch)
+    expect(ss.actions.channelTargetsPerMatch).toBeGreaterThan(target.actions.channelTargetsPerMatch)
+    expect(target.actions.passTargetsPerMatch).toBeGreaterThan(ss.actions.passTargetsPerMatch)
+    expect(target.actions.linkPassesPerMatch).toBeGreaterThan(ss.actions.linkPassesPerMatch)
+  })
+
   it('st_pressing 比终结前锋更多被选为第一压迫者，且压迫发生在高位', () => {
     const pressing = byRole.get('st_pressing')!
     const finisher = byRole.get('st_finisher')!
