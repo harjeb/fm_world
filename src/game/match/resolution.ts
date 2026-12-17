@@ -832,7 +832,11 @@ export class SettlementKernel {
     const gk = this.teamGoalkeeper(opp)
     const gkOut = !gk || distance(gk, { x: ownGoalXOf(gk.side), y: GOAL_Y }) > 10
     const outfield = opp.players.filter((player) => player.onPitch && player.position !== 'GK')
-    const nearest = outfield.length ? Math.min(...outfield.map((player) => distance(player, point))) : 99
+    // 只有球门侧（或贴身到能伸脚干扰）的防守者才算真正压迫/破坏单刀；
+    // 被甩在身后的追防者即使离得近，也不应把一次干净的单刀/边路内切机会降级。
+    const dir = dirOf(shooter.side)
+    const threats = outfield.filter((player) => (player.x - point.x) * dir >= -1.5 || distance(player, point) <= 3)
+    const nearest = threats.length ? Math.min(...threats.map((player) => distance(player, point))) : 99
     const blockers = this.findBlockers(opp, point, target).length
     const pressure = clamp((7 - nearest) / 7, 0, 1)
     const mk = (type: ShotChanceDetail['type'], label: string, base: number, floor: number, ceiling: number, goalBase: number, reason: string): ShotChanceDetail => ({
@@ -924,9 +928,12 @@ export class SettlementKernel {
       // 贴身受压射门：按射手 vs 贴身防守人/门将的相对差值结算（零和），高评分均势对抗不虚高进球
       if (!opts.penalty && !opts.freeKick && chance.pressure > 0.15) {
         let bestD = Infinity
+        const dir = dirOf(shooter.side)
         for (const p of opp.players) {
           if (!p.onPitch || p.position === 'GK') continue
           const d = distance(p, opts.point)
+          // 被甩在身后的追防者不构成贴身压迫（与 classifyShotChance 的球门侧判定一致）。
+          if ((p.x - opts.point.x) * dir < -1.5 && d > 3) continue
           if (d < bestD) { bestD = d; nearestDef = p }
         }
         const defStr = nearestDef ? this.ratings.eff(nearestDef, 'strength') : 50
