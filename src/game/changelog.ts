@@ -7,7 +7,7 @@
  * - 玩家也可随时通过顶栏版本号按钮重新打开查看。
  */
 
-export const APP_VERSION = 'v1.4.3'
+export const APP_VERSION = 'v1.4.4'
 export const CHANGELOG_STORAGE_KEY = 'fm-world-changelog-seen'
 
 export type ChangelogItem = {
@@ -26,6 +26,26 @@ export type ChangelogRelease = {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: 'v1.4.4',
+    date: '2026-12-17',
+    headline: '门将身价与 FFP 对等校准，更新说明往期版本折叠优化',
+    summary: '修复门将身价与 FFP 计帽相对同档外场偏低的问题，并优化更新说明弹窗的往期版本折叠展示。',
+    items: [
+      {
+        badge: '门将与 FFP',
+        tone: 'gold',
+        title: '门将身价、周薪基准与 FFP 计帽与外场对等校准',
+        desc: '修复门将因位置属性构成差异导致身价评估、转会估值、周薪基准与 FFP 计帽明显偏低的问题，现已与同档外场球员对等计算；门将面板 CA 与赛场表现不受影响。',
+      },
+      {
+        badge: '界面优化',
+        tone: '',
+        title: '更新说明往期版本默认展示最近 3 个，其余二级折叠',
+        desc: '「往期版本记录」默认仅展示最近 3 个往期版本，更早的历史版本自动收进二级折叠，方便快速查阅近期改动。',
+      },
+    ],
+  },
   {
     version: 'v1.4.3',
     date: '2026-12-16',

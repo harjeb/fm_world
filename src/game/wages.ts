@@ -1,4 +1,4 @@
-import { caOf } from './ca.ts'
+import { caOf, equivalentCaForEconomy } from './ca.ts'
 import { isTsubasaPlayer } from './data/tsubasa-specials.ts'
 import { isRetiringThisSeason } from './retirement.ts'
 import type { GameState, Player } from './types.ts'
@@ -44,7 +44,8 @@ export function wageForPlayer(player: Player): number {
   // 避免 AI 持续培养或装备高阶球员卡后把 CA 拉到 450–600 触发指数级天价工资。
   const attrs = player.baseAttrs ?? player.attrs
   const positions = player.basePositions ?? player.positions
-  const ca = caOf(attrs, positions.GK > 0)
+  const isGk = positions.GK > 0
+  const ca = equivalentCaForEconomy(caOf(attrs, isGk), isGk)
   const baseRaw = 800 * SQUAD_WAGE_SCALE * Math.pow(1.035, ca - 200)
   const raw = player.starKey ? Math.max(STAR_WAGE_FLOOR, baseRaw * STAR_WAGE_MULTIPLIER) : baseRaw
   return Math.min(WAGE_CAP, roundWage(raw))

@@ -120,9 +120,10 @@ function cardRows(player: Player): string {
   const locked = game.activeMatch ? 'disabled title="比赛进行中不能换卡"' : ''
   const seasonIdx = game.world?.seasonIndex ?? game.season.index
   const ffpActive = isFfpActive(seasonIdx, game.season.tier)
-  const curCa = caOf(player.attrs, player.positions.GK > 0)
+  const isGk = player.positions.GK > 0
+  const curCa = caOf(player.attrs, isGk)
   const row = (id: string, name: string, sub: string, ca: number, active: boolean, lockMsg: string | null = null, rawCa?: number) => {
-    const delta = ffpActive && !active && rawCa !== undefined ? caPayroll(rawCa) - caPayroll(curCa) : 0
+    const delta = ffpActive && !active && rawCa !== undefined ? caPayroll(rawCa, isGk) - caPayroll(curCa, isGk) : 0
     const hint = lockMsg
       ? ` <small class="down">${esc(lockMsg)}</small>`
       : ffpActive && !active && delta !== 0

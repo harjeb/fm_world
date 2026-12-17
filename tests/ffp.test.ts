@@ -96,12 +96,16 @@ function pumpRosterCa(players: Player[], targetCa: number, count = 11): void {
 }
 
 describe('S5 FFP 薪资帽与奢侈税机制', () => {
-  it('S1–S4 及二级联赛全周期豁免，S5 才开始按 CA 阶梯计入 caPayroll', () => {
+  it('S1–S4 及二级联赛全周期豁免，S5 才开始按 CA 阶梯计入 caPayroll（门将按对等经济 CA 换算）', () => {
     expect(caPayroll(1100)).toBe(0)
     expect(caPayroll(1200)).toBe(0)
     expect(caPayroll(1350)).toBeGreaterThan(0)
     expect(caPayroll(1550)).toBeGreaterThan(caPayroll(1450))
     expect(caPayroll(1750)).toBeGreaterThan(caPayroll(1600) * 3)
+    // 门将按 170 基准 1.35× 换算对等经济 CA：未满练 750 CA 仍为 0，1200 CA 成品门将对等 ~1560 正常计入 FFP
+    expect(caPayroll(750, true)).toBe(0)
+    expect(caPayroll(1200, true)).toBeGreaterThan(8_000)
+    expect(caPayroll(1250, true)).toBeGreaterThan(20_000)
 
     const s4 = createWorldGame(501)
     s4.season.index = 4
