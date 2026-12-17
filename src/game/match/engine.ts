@@ -1645,8 +1645,8 @@ export class MatchEngine {
       }
       if (receiver.role === 'w_support') {
         const destWidth = Math.abs(intended.y - GOAL_Y)
-        if (destWidth >= 10 && destWidth < 20) tactical += 0.100
-        else if (type === 'short' && receiverDist <= 24) tactical += 0.065
+        if (destWidth >= 10 && destWidth < 20) tactical += 0.030
+        else if (type === 'short' && receiverDist <= 24) tactical += 0.020
       }
       const receiverLateRun = preferenceValue(this.rolePreferences(receiver), 'lateRun')
       if (receiverLateRun > 0 && receiverInBox) tactical += receiverLateRun * 0.010
@@ -1728,9 +1728,9 @@ export class MatchEngine {
         }
         if (prefHugLine > 0) {
           if (diagonal && towardCenter) tactical -= prefHugLine * 0.010
-          else if (dx > 0.5) tactical += prefHugLine * 0.012
+          else if (dx > 0.5) tactical += prefHugLine * 0.006
         }
-        if (prefByline > 0 && dx > 0.5) tactical += prefByline * 0.012
+        if (prefByline > 0 && dx > 0.5) tactical += prefByline * 0.006
         if (prefHighOverlap > 0 && dx > 0.5) tactical += prefHighOverlap * 0.012
         if (prefOverlap > 0 && dx > 0.5) tactical += prefOverlap * 0.008
       }
@@ -1767,7 +1767,8 @@ export class MatchEngine {
         + (prefLongShot > 0 && carrierGoalDistance > 18 && carrierGoalDistance <= 32 ? prefLongShot * 0.008 : 0)
         + (prefHalfSpace > 0 && carrierGoalDistance <= 28 && Math.abs(carrier.y - GOAL_Y) >= 8 ? prefHalfSpace * 0.016 : 0)
         + (prefLateRun > 0 && inBox(carrier.side, carrier) ? prefLateRun * 0.004 : 0)
-        + (prefByline > 0 && carrierGoalDistance <= 26 && Math.abs(carrier.y - GOAL_Y) <= 22 ? prefByline * 0.006 : 0)
+        + (prefByline > 0 && carrierGoalDistance <= 28 && Math.abs(carrier.y - GOAL_Y) <= 24 ? prefByline * 0.024 : 0)
+        + (prefHugLine > 0 && carrierGoalDistance <= 28 && Math.abs(carrier.y - GOAL_Y) <= 24 ? prefHugLine * 0.012 : 0)
         - (carrier.role === 'w_support' && carrierGoalDistance > 14 ? 0.025 : 0)
       const opportunist = carrier.skills.includes('lg_opportunist') ? (carrier.skillTiers?.lg_opportunist === 'rainbow' ? 1.5 : 1.35) : 1
       const chanceValue = this.shotChanceValue(model.chance.type) * opportunist
@@ -2146,7 +2147,7 @@ export class MatchEngine {
       if (tempoSwitch > 0 && progress < 0.45) x -= dir * 3.2
       if (tuckIn > 0) {
         const tuckY = GOAL_Y + sideSign * (13 + 2 * progress)
-        y += (tuckY - y) * 0.30
+        y += (tuckY - y) * 0.18
       }
       if (highOverlap > 0 && progress > 0.25) {
         const overlapX = ball.x + dir * (10 + 12 * progress)
